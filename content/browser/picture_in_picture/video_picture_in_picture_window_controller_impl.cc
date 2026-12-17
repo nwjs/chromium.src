@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "base/memory/weak_ptr.h"
+#include "build/build_config.h"
 #include "components/viz/common/surfaces/surface_id.h"
 #include "content/browser/media/media_web_contents_observer.h"
 #include "content/browser/media/session/media_session_impl.h"
@@ -107,8 +108,25 @@ void VideoPictureInPictureWindowControllerImpl::FocusInitiator() {
 }
 
 void VideoPictureInPictureWindowControllerImpl::Close(bool should_pause_video) {
-  if (!window_ || !window_->IsVisible())
+  // Nothing to close if the overlay window was never created or has already
+  // been destroyed.
+  if (!window_) {
     return;
+  }
+
+  // `WebContentsDestroyed()` closes `window_` directly, so ignore `Close()`
+  // once `WebContents` destruction has started.
+  if (!web_contents() || web_contents()->IsBeingDestroyed()) {
+    return;
+  }
+
+  // Return early if `WebContents` already exited PiP (including re-entrant
+  // `Close()` calls from `ExitPictureInPicture()`). Do not check `IsVisible()`
+  // alone, as `window_` can be hidden while `WebContents` is still in PiP.
+  if (!window_->IsVisible() &&
+      !GetWebContentsImpl()->HasPictureInPictureVideo()) {
+    return;
+  }
 
   window_->Hide();
   // The call to `Hide()` may cause `window_` to be cleared.
@@ -116,8 +134,20 @@ void VideoPictureInPictureWindowControllerImpl::Close(bool should_pause_video) {
 }
 
 void VideoPictureInPictureWindowControllerImpl::CloseAndFocusInitiator() {
+#if BUILDFLAG(IS_ANDROID)
+  // Android relies on the window being closed before the initiator is focused
+  // to avoid racing with auto picture-in-picture; see
+  // `OverlayWindowAndroid::OnBackToTab()`.
   Close(false /* should_pause_video */);
   FocusInitiator();
+#else
+  // Focus the initiator while the picture-in-picture window is still shown.
+  // Some window systems (e.g. Wayland with xdg-activation) only allow the
+  // activation if it is requested on behalf of a surface the user interacted
+  // with, which is the picture-in-picture window here.
+  FocusInitiator();
+  Close(false /* should_pause_video */);
+#endif
 }
 
 void VideoPictureInPictureWindowControllerImpl::OnWindowDestroyed(
@@ -402,6 +432,14 @@ void VideoPictureInPictureWindowControllerImpl::OnServiceDeleted(
   active_session_ = nullptr;
   pip_session_media_position_ = std::nullopt;
   is_immersive_ = false;
+
+  // `Shutdown()` asks the `WebContentsDelegate` to exit PiP, which normally
+  // closes the window and clears `HasPictureInPictureVideo`. Clear it here too
+  // in case there is no delegate or it does not close the window. Skip this if
+  // `WebContents` is already being destroyed.
+  if (web_contents() && !web_contents()->IsBeingDestroyed()) {
+    GetWebContentsImpl()->SetHasPictureInPictureVideo(false);
+  }
 }
 
 void VideoPictureInPictureWindowControllerImpl::SetShowPlayPauseButton(

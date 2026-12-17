@@ -16,6 +16,7 @@
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/frame/window_frame_util.h"
 #include "chrome/browser/ui/immersive/immersive_mode_controller.h"
 #include "chrome/browser/ui/layout_constants.h"
@@ -759,6 +760,11 @@ HorizontalTabStripRegionViewNew::HorizontalTabStripRegionViewNew(
         TabStripControlButton::kIconSize,
         TabStripControlButton::kButtonSize.width() / 2.0f);
     new_tab_button->SetPaintTransparent(true);
+    new_tab_button->SetForegroundFrameActiveColorId(
+        kColorTabForegroundInactiveFrameActive);
+    new_tab_button->SetForegroundFrameInactiveColorId(
+        kColorNewTabButtonCRForegroundFrameInactive);
+    new_tab_button->SetExtendHitTestToTop(true);
     new_tab_button_pressed_subscription_ =
         new_tab_button->RegisterWillInvokeActionCallback(base::BindRepeating(
             &HorizontalTabStripRegionViewNew::RecordNewTabButtonPressed,
@@ -860,6 +866,10 @@ bool HorizontalTabStripRegionViewNew::HasLeadingButtons() const {
   return false;
 }
 
+views::Button* HorizontalTabStripRegionViewNew::new_tab_button_for_testing() {
+  return new_tab_button_;
+}
+
 void HorizontalTabStripRegionViewNew::Layout(PassKey) {
   UpdateTabStripMargin();
   LayoutSuperclass<BaseTabStripRegionView>(this);
@@ -872,12 +882,8 @@ void HorizontalTabStripRegionViewNew::Layout(PassKey) {
     const gfx::Size button_size = new_tab_button_->GetPreferredSize();
     const int x =
         tab_strip_view()->bounds().right() - GetNewTabButtonTrailingOverlap();
-    const int y = GetInsets().top() +
-                  (GetLayoutConstant(LayoutConstant::kTabStripHeight) -
-                   GetLayoutConstant(LayoutConstant::kTabstripToolbarOverlap) -
-                   button_size.height()) /
-                      2;
-    new_tab_button_->SetBoundsRect(gfx::Rect(gfx::Point(x, y), button_size));
+    new_tab_button_->SetBoundsRect(
+        gfx::Rect(gfx::Point(x, GetInsets().top()), button_size));
   }
 }
 
@@ -1048,6 +1054,9 @@ void HorizontalTabStripRegionViewNew::UpdateButtonBorders() {
   }
   if (combo_button_) {
     UpdateBorderInsetsIfNeeded(combo_button_, border_insets);
+  }
+  if (new_tab_button_) {
+    new_tab_button_->SetOuterInsets(border_insets);
   }
 }
 

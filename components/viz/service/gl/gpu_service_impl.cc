@@ -10,13 +10,11 @@
 #include <vector>
 
 #include "base/allocator/partition_alloc_support.h"
-#include "base/android/android_info.h"
 #include "base/command_line.h"
 #include "base/debug/asan_invalid_access.h"
 #include "base/debug/crash_logging.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
-#include "base/memory/memory_pressure_listener_registry.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/no_destructor.h"
@@ -87,6 +85,7 @@
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_ANDROID)
+#include "base/android/android_info.h"
 #include "base/android/scudo_features.h"
 #include "base/android/scudo_purge_coordinator.h"
 #include "components/viz/service/gl/throw_uncaught_exception.h"
@@ -272,6 +271,10 @@ GpuServiceImpl::GpuServiceImpl(
     dawn_context_provider_ = std::move(init_params.dawn_context_provider);
 
     if (dawn_context_provider_) {
+      if (!in_host_process()) {
+        dawn_context_provider_->SetErrorExitCallback(
+            base::BindRepeating(&RestartGpuProcessForContextLoss));
+      }
       // GpuServiceImpl holds the instance of DawnContextProvider, so it
       // outlives the DawnContextProvider.
       if (features::SkiaGraphiteUsesPersistentCache()) {
@@ -665,6 +668,10 @@ void GpuServiceImpl::CreateVideoEncodeAcceleratorProvider(
 #elif BUILDFLAG(IS_WIN)
   // Windows hardware encoder requires a COM STA thread.
   runner = base::ThreadPool::CreateCOMSTATaskRunner({base::MayBlock()});
+#elif BUILDFLAG(IS_ANDROID)
+  // NdkVideoEncodeAccelerator requires a SingleThreadTaskRunner to create a
+  // gpu::Scheduler sequence on its own thread.
+  runner = base::ThreadPool::CreateSingleThreadTaskRunner({base::MayBlock()});
 #else
   // MayBlock() because MF VEA can take long time running GetSupportedProfiles()
   if (base::FeatureList::IsEnabled(
@@ -679,7 +686,7 @@ void GpuServiceImpl::CreateVideoEncodeAcceleratorProvider(
       base::BindRepeating(&media::GpuVideoEncodeAcceleratorFactory::CreateVEA),
       gpu_preferences_, gpu_channel_manager_->gpu_driver_bug_workarounds(),
       gpu_info_.active_gpu(), std::move(runner),
-      media_gpu_channel_manager_->AsWeakPtr(), main_runner_);
+      media_gpu_channel_manager_->AsWeakPtr(), main_runner_, GetGpuScheduler());
 }
 
 void GpuServiceImpl::BindWebNNContextProvider(
@@ -1412,7 +1419,7 @@ gpu::SharedImageManager* GpuServiceImpl::CreateSharedImageManager(
 
 gpu::Scheduler* GpuServiceImpl::CreateScheduler(
     gpu::SyncPointManager* sync_point_manager) {
-  owned_scheduler_ = std::make_unique<gpu::Scheduler>(sync_point_manager);
+  owned_scheduler_ = gpu::Scheduler::Create(sync_point_manager);
   return owned_scheduler_.get();
 }
 
@@ -1460,7 +1467,8 @@ void GpuServiceImpl::GetDawnInfoOnMain(bool collect_metrics,
   // record, skewing the results.
   {
     SCOPED_UMA_HISTOGRAM_TIMER("GPU.Dawn.InfoCollectionTimeMS");
-    gpu::CollectDawnInfo(gpu_preferences_, collect_metrics, &dawn_info_list);
+    gpu::CollectDawnInfo(gpu_preferences_, gpu_feature_info_, collect_metrics,
+                         &dawn_info_list);
   }
 
   if (watchdog_thread_) {

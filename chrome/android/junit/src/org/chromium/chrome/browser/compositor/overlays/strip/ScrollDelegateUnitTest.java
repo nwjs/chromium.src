@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 
 import android.content.Context;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -49,7 +50,7 @@ public class ScrollDelegateUnitTest {
 
     private static final long TIMESTAMP = 0;
 
-    private final Context mContext = RuntimeEnvironment.systemContext;
+    private final Context mContext = RuntimeEnvironment.getApplication();
     private ScrollDelegate mScrollDelegate;
 
     @Mock private StripLayoutGroupTitle mGroupTitle;
@@ -65,6 +66,11 @@ public class ScrollDelegateUnitTest {
     public void setup() {
         mScrollDelegate = new ScrollDelegate(mContext);
         mScrollDelegate.setScrollOffsetLimitForTesting(TEST_SCROLL_OFFSET_LIMIT);
+    }
+
+    @After
+    public void tearDown() {
+        DragDropGlobalState.clearForTesting();
     }
 
     @Test

@@ -4,8 +4,10 @@
 
 package org.chromium.chrome.browser.pdf;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
@@ -62,6 +64,31 @@ import kotlin.Unit;
 import kotlin.coroutines.Continuation;
 import kotlin.coroutines.intrinsics.IntrinsicsKt;
 
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+import org.mockito.Mock;
+import org.mockito.Mockito;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
+import org.robolectric.Robolectric;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.annotation.RealObject;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowContentResolver;
+import org.robolectric.shadows.ShadowDialog;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowParcelFileDescriptor;
+import org.robolectric.shadows.ShadowToast;
+import org.robolectric.shadows.ShadowView;
+
 import org.chromium.base.TriState;
 import org.chromium.base.UserDataHost;
 import org.chromium.base.task.PostTask;
@@ -90,30 +117,6 @@ import org.chromium.ui.test.util.modaldialog.FakeModalDialogManager;
 import org.chromium.ui.widget.ToastManager;
 import org.chromium.url.GURL;
 import org.chromium.url.Origin;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
-import org.mockito.Mock;
-import org.mockito.Mockito;
-import org.mockito.junit.MockitoJUnit;
-import org.mockito.junit.MockitoRule;
-import org.robolectric.Robolectric;
-import org.robolectric.Shadows;
-import org.robolectric.annotation.Config;
-import org.robolectric.annotation.Implementation;
-import org.robolectric.annotation.Implements;
-import org.robolectric.annotation.RealObject;
-import org.robolectric.shadow.api.Shadow;
-import org.robolectric.shadows.ShadowContentResolver;
-import org.robolectric.shadows.ShadowDialog;
-import org.robolectric.shadows.ShadowLooper;
-import org.robolectric.shadows.ShadowParcelFileDescriptor;
-import org.robolectric.shadows.ShadowToast;
-import org.robolectric.shadows.ShadowView;
 
 import java.io.File;
 import java.io.FileNotFoundException;
@@ -122,10 +125,12 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(BaseRobolectricTestRunner.class)
 @DisableFeatures(ChromeFeatureList.PDF_REUSE_FRAGMENT)
@@ -159,7 +164,8 @@ public class PdfCoordinatorUnitTest {
     private static final String PDF_TITLE = "fw4.pdf";
     private static final String LINK_URL = "https://www.bar.com";
     private String mFilePath;
-    private static final String TEST_CONTENT_URI = "content://com.android.chrome.provider/fw4.pdf";
+    private static final String TEST_CONTENT_URI =
+            "content://org.chromium.chrome.FileProvider/fw4.pdf";
     private static final int TAB_ID = 123;
     private static final int PDF_CONTENT_HEIGHT = 1000;
 
@@ -1539,16 +1545,17 @@ public class PdfCoordinatorUnitTest {
     public void testFinishExitingEditMode_WithFormOnlyEdits_EnablesFormFillingEditModeBeforeReset()
             throws Exception {
         ChromeFileProvider.setGeneratedUriForTesting(
-                Uri.parse("content://com.android.chrome.provider/test.pdf"));
+                Uri.parse("content://org.chromium.chrome.FileProvider/test.pdf"));
         File tempFile = File.createTempFile("test_form_pdf", ".pdf");
         tempFile.deleteOnExit();
         ParcelFileDescriptor pfd =
                 ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_WRITE);
         TestContentProvider provider = new TestContentProvider(pfd);
         ProviderInfo providerInfo = new ProviderInfo();
-        providerInfo.authority = "com.android.chrome.provider";
+        providerInfo.authority = "org.chromium.chrome.FileProvider";
         provider.attachInfo(mActivity, providerInfo);
-        ShadowContentResolver.registerProviderInternal("com.android.chrome.provider", provider);
+        ShadowContentResolver.registerProviderInternal(
+                "org.chromium.chrome.FileProvider", provider);
 
         createPdfCoordinator();
         mPdfCoordinator.onDownloadComplete(mFilePath, PDF_TITLE);
@@ -1582,7 +1589,7 @@ public class PdfCoordinatorUnitTest {
 
         // finishExitingEditMode() should have enabled EDITING_JOURNEY_FORM_FILLING on the flow
         // before calling setEditModeEnabled(false), and onPdfEditsSaved() should have called
-        // downloadAnnotatedPdf() directly rather than calling applyDraftEdits() a second time.
+        // downloadLocalPdf() directly rather than calling applyDraftEdits() a second time.
         assertEquals(
                 new PdfEditMode.Enabled(PdfEditMode.EDITING_JOURNEY_FORM_FILLING),
                 fakeViewModel.mObfuscatedFlowField.getValue());
@@ -1590,9 +1597,9 @@ public class PdfCoordinatorUnitTest {
         assertFalse(
                 "download() should not re-trigger applyDraftEdits() after save",
                 shadowFragment.wasApplyDraftEditsCalled());
-        assertTrue(
-                ShadowToast.showedCustomToast(
-                        mActivity.getString(R.string.pdf_downloading), R.id.toast_text));
+        verify(mNativePageHost)
+                .downloadLocalFile(
+                        "content://org.chromium.chrome.FileProvider/test.pdf", PDF_TITLE);
         pfd.close();
     }
 
@@ -2632,7 +2639,12 @@ public class PdfCoordinatorUnitTest {
         doReturn(true).when(spyFragment).isAdded();
 
         mPdfCoordinator.onEditModeChanged(true);
-        assertTrue(mPdfCoordinator.hasChanges());
+        assertFalse(
+                "hasChanges should be false when entering edit mode without edits",
+                mPdfCoordinator.hasChanges());
+
+        mPdfCoordinator.onEditsApplied();
+        assertTrue("hasChanges should be true after edits applied", mPdfCoordinator.hasChanges());
 
         mPdfCoordinator.resetLoadState();
 
@@ -2704,6 +2716,85 @@ public class PdfCoordinatorUnitTest {
         mPdfCoordinator.onDownloadComplete(newFilePath, newFileName);
         assertEquals(newUrl, mPdfCoordinator.getLoadedUrlForTesting());
         assertTrue("Restored local file should not be deleted", new File(mFilePath).exists());
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.INLINE_PDF_V2, ChromeFeatureList.PDF_REUSE_FRAGMENT})
+    @Config(shadows = {ShadowEditablePdfViewerFragment.class, ShadowPdfView.class})
+    public void testFragmentRestored_PreservesSavedFallbackFilePathOverDerivedContentUrl()
+            throws Exception {
+        File fallbackFile = File.createTempFile("fallback", ".pdf");
+        fallbackFile.deleteOnExit();
+        String fallbackFilePath = fallbackFile.getAbsolutePath();
+        TestChromePdfViewerFragment existingFragment = new TestChromePdfViewerFragment();
+        existingFragment.setFilePath(fallbackFilePath);
+        mActivity
+                .getSupportFragmentManager()
+                .beginTransaction()
+                .add(existingFragment, String.valueOf(TAB_ID))
+                .commitNow();
+        PdfView pdfView = new PdfView(mActivity);
+        ShadowPdfView shadowPdfView = Shadow.extract(pdfView);
+        PdfDocument mockDocument = Mockito.mock(PdfDocument.class);
+        when(mockDocument.getPageCount()).thenReturn(3);
+        shadowPdfView.mPdfDocument = mockDocument;
+        existingFragment.onPdfViewCreated(pdfView);
+
+        // Simulate Activity recreation for a local content:// PDF where PdfPage derives
+        // TEST_CONTENT_URI as filepath while the restored fragment holds the fallback annotated
+        // file path.
+        createPdfCoordinator(TEST_CONTENT_URI, TEST_CONTENT_URI);
+        assertEquals(fallbackFilePath, mPdfCoordinator.getFilepath());
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.INLINE_PDF_V2, ChromeFeatureList.PDF_REUSE_FRAGMENT})
+    @Config(shadows = {ShadowEditablePdfViewerFragment.class, ShadowPdfView.class})
+    public void testFragmentRestored_DeletedFallbackFilePath_FallsBackToDerivedContentUrl() {
+        String missingFallbackPath =
+                new File(mActivity.getCacheDir(), "missing_fallback.pdf").getAbsolutePath();
+        TestChromePdfViewerFragment existingFragment = new TestChromePdfViewerFragment();
+        existingFragment.setFilePath(missingFallbackPath);
+        mActivity
+                .getSupportFragmentManager()
+                .beginTransaction()
+                .add(existingFragment, String.valueOf(TAB_ID))
+                .commitNow();
+        PdfView pdfView = new PdfView(mActivity);
+        ShadowPdfView shadowPdfView = Shadow.extract(pdfView);
+        PdfDocument mockDocument = Mockito.mock(PdfDocument.class);
+        when(mockDocument.getPageCount()).thenReturn(3);
+        shadowPdfView.mPdfDocument = mockDocument;
+        existingFragment.onPdfViewCreated(pdfView);
+
+        createPdfCoordinator(TEST_CONTENT_URI, TEST_CONTENT_URI);
+        assertEquals(TEST_CONTENT_URI, mPdfCoordinator.getFilepath());
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.INLINE_PDF_V2, ChromeFeatureList.PDF_REUSE_FRAGMENT})
+    public void testHasPendingLoad_ResetAndFailureTransitionsToFalse() {
+        PdfCoordinator coordinator =
+                new PdfCoordinator(
+                        mNativePageHost,
+                        mProfile,
+                        mActivity,
+                        mFilePath,
+                        PDF_TITLE,
+                        mTab,
+                        PDF_URL,
+                        mPdfFragmentViewTracker);
+        assertFalse(coordinator.isPdfLoaded());
+        assertTrue(coordinator.hasPendingLoad());
+
+        coordinator.resetLoadState();
+        assertFalse(coordinator.hasPendingLoad());
+
+        coordinator.onDownloadComplete(mFilePath, PDF_TITLE);
+        assertTrue(coordinator.hasPendingLoad());
+
+        coordinator.onDocumentLoadFailed();
+        assertFalse(coordinator.hasPendingLoad());
     }
 
     @Test
@@ -3095,7 +3186,7 @@ public class PdfCoordinatorUnitTest {
     public void testExitEditMode_WithUnsavedChanges_Flow() throws Exception {
         // Use a content URI to test the save flow
         ChromeFileProvider.setGeneratedUriForTesting(
-                Uri.parse("content://com.android.chrome.provider/test.pdf"));
+                Uri.parse("content://org.chromium.chrome.FileProvider/test.pdf"));
         createPdfCoordinator();
 
         // Manually attach the fragment because loadPdfInternal skips it in tests due to
@@ -3119,9 +3210,10 @@ public class PdfCoordinatorUnitTest {
         // Register TestContentProvider
         TestContentProvider provider = new TestContentProvider(pfd);
         ProviderInfo providerInfo = new ProviderInfo();
-        providerInfo.authority = "com.android.chrome.provider";
+        providerInfo.authority = "org.chromium.chrome.FileProvider";
         provider.attachInfo(mActivity, providerInfo);
-        ShadowContentResolver.registerProviderInternal("com.android.chrome.provider", provider);
+        ShadowContentResolver.registerProviderInternal(
+                "org.chromium.chrome.FileProvider", provider);
 
         mPdfCoordinator.exitEditMode();
 
@@ -3151,7 +3243,7 @@ public class PdfCoordinatorUnitTest {
     @Config(shadows = {ShadowEditablePdfViewerFragment.class})
     public void testExitEditMode_WithUnsavedChanges_AsyncFailureFlow() throws Exception {
         ChromeFileProvider.setGeneratedUriForTesting(
-                Uri.parse("content://com.android.chrome.provider/test.pdf"));
+                Uri.parse("content://org.chromium.chrome.FileProvider/test.pdf"));
         createPdfCoordinator();
 
         // Manually attach the fragment because loadPdfInternal skips it in tests due to
@@ -3174,9 +3266,10 @@ public class PdfCoordinatorUnitTest {
 
         TestContentProvider provider = new TestContentProvider(pfd);
         ProviderInfo providerInfo = new ProviderInfo();
-        providerInfo.authority = "com.android.chrome.provider";
+        providerInfo.authority = "org.chromium.chrome.FileProvider";
         provider.attachInfo(mActivity, providerInfo);
-        ShadowContentResolver.registerProviderInternal("com.android.chrome.provider", provider);
+        ShadowContentResolver.registerProviderInternal(
+                "org.chromium.chrome.FileProvider", provider);
 
         mPdfCoordinator.exitEditMode();
 
@@ -3203,7 +3296,7 @@ public class PdfCoordinatorUnitTest {
     @Config(shadows = {ShadowEditablePdfViewerFragment.class})
     public void testExitEditMode_WithUnsavedChanges_SyncSuccessFlow() throws Exception {
         ChromeFileProvider.setGeneratedUriForTesting(
-                Uri.parse("content://com.android.chrome.provider/test.pdf"));
+                Uri.parse("content://org.chromium.chrome.FileProvider/test.pdf"));
         createPdfCoordinator();
 
         // Manually attach the fragment because loadPdfInternal skips it in tests due to
@@ -3226,9 +3319,10 @@ public class PdfCoordinatorUnitTest {
 
         TestContentProvider provider = new TestContentProvider(pfd);
         ProviderInfo providerInfo = new ProviderInfo();
-        providerInfo.authority = "com.android.chrome.provider";
+        providerInfo.authority = "org.chromium.chrome.FileProvider";
         provider.attachInfo(mActivity, providerInfo);
-        ShadowContentResolver.registerProviderInternal("com.android.chrome.provider", provider);
+        ShadowContentResolver.registerProviderInternal(
+                "org.chromium.chrome.FileProvider", provider);
 
         mPdfCoordinator.exitEditMode();
 
@@ -3415,7 +3509,7 @@ public class PdfCoordinatorUnitTest {
     @Config(shadows = {ShadowEditablePdfViewerFragment.class})
     public void testSetEditMode_False_WithUnsavedChanges_RuntimeExceptionFlow() throws Exception {
         ChromeFileProvider.setGeneratedUriForTesting(
-                Uri.parse("content://com.android.chrome.provider/test.pdf"));
+                Uri.parse("content://org.chromium.chrome.FileProvider/test.pdf"));
         createPdfCoordinator();
 
         mActivity
@@ -3435,9 +3529,10 @@ public class PdfCoordinatorUnitTest {
 
         TestContentProvider provider = new TestContentProvider(pfd);
         ProviderInfo providerInfo = new ProviderInfo();
-        providerInfo.authority = "com.android.chrome.provider";
+        providerInfo.authority = "org.chromium.chrome.FileProvider";
         provider.attachInfo(mActivity, providerInfo);
-        ShadowContentResolver.registerProviderInternal("com.android.chrome.provider", provider);
+        ShadowContentResolver.registerProviderInternal(
+                "org.chromium.chrome.FileProvider", provider);
 
         mPdfCoordinator.exitEditMode();
 
@@ -3500,140 +3595,165 @@ public class PdfCoordinatorUnitTest {
 
     @Test
     @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
-    public void testDownload_WithAnnotations_ShowsDownloadingToastImmediately() {
-        PostTask.setPrenativeThreadPoolExecutorForTesting(r -> {});
+    @Config(shadows = {ShadowEditablePdfViewerFragment.class})
+    public void testDownload_InEditModeWithoutChanges_CallsHostDownloadUrl() {
         createPdfCoordinator();
         mPdfCoordinator.onDownloadComplete(mFilePath, PDF_TITLE);
-        mPdfCoordinator.onEditsApplied();
+        mPdfCoordinator.onEditModeChanged(true);
+
+        mActivity
+                .getSupportFragmentManager()
+                .beginTransaction()
+                .add(mPdfCoordinator.mChromePdfViewerFragment, "test_pdf_tag")
+                .commitNow();
+
+        ShadowEditablePdfViewerFragment shadowFragment =
+                Shadow.extract(mPdfCoordinator.mChromePdfViewerFragment);
+        shadowFragment.setHasUnsavedChanges(false);
 
         mPdfCoordinator.download();
 
-        assertTrue(
-                ShadowToast.showedCustomToast(
-                        mActivity.getString(R.string.pdf_downloading), R.id.toast_text));
+        assertFalse(shadowFragment.wasApplyDraftEditsCalled());
+        verify(mNativePageHost).downloadUrl(PDF_DOWNLOAD_URL);
     }
 
     @Test
     @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
-    public void testDownload_WithAnnotations_InsertReturnsNull_ShowsFailureToast() {
+    @Config(shadows = {ShadowEditablePdfViewerFragment.class})
+    public void testDownload_WithUnsavedChanges_IncludeAnnotationsFalse_DoesNotApplyEdits() {
         createPdfCoordinator();
         mPdfCoordinator.onDownloadComplete(mFilePath, PDF_TITLE);
-        mPdfCoordinator.onEditsApplied();
 
-        TestContentProvider mediaProvider =
-                new TestContentProvider(/* pfd= */ null) {
-                    @Override
-                    public Uri insert(Uri uri, ContentValues values) {
-                        return null;
-                    }
-                };
-        ProviderInfo providerInfo = new ProviderInfo();
-        providerInfo.authority = "media";
-        mediaProvider.attachInfo(mActivity, providerInfo);
-        ShadowContentResolver.registerProviderInternal("media", mediaProvider);
+        mActivity
+                .getSupportFragmentManager()
+                .beginTransaction()
+                .add(mPdfCoordinator.mChromePdfViewerFragment, "test_pdf_tag")
+                .commitNow();
 
-        mPdfCoordinator.download();
-        ShadowLooper.idleMainLooper();
+        ShadowEditablePdfViewerFragment shadowFragment =
+                Shadow.extract(mPdfCoordinator.mChromePdfViewerFragment);
+        shadowFragment.setHasUnsavedChanges(true);
 
-        assertTrue(
-                ShadowToast.showedCustomToast(
-                        mActivity.getString(R.string.pdf_download_failed), R.id.toast_text));
+        mPdfCoordinator.download(/* includeAnnotations= */ false);
+
+        assertFalse(shadowFragment.wasApplyDraftEditsCalled());
+        verify(mNativePageHost).downloadUrl(PDF_DOWNLOAD_URL);
+        verify(mNativePageHost, never()).downloadLocalFile(any(), any());
     }
 
     @Test
     @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
-    public void testDownload_WithAnnotations_CopyFails_DeletesUriAndShowsFailureToast() {
+    public void testDownload_WithAnnotations_IncludeAnnotationsFalse_CallsHostDownloadUrl() {
         createPdfCoordinator();
         mPdfCoordinator.onDownloadComplete(mFilePath, PDF_TITLE);
         mPdfCoordinator.onEditsApplied();
 
-        Uri insertedUri = Uri.parse("content://media/external/downloads/1");
-        AtomicBoolean deleted = new AtomicBoolean(false);
-        TestContentProvider mediaProvider =
-                new TestContentProvider(/* pfd= */ null) {
-                    @Override
-                    public Uri insert(Uri uri, ContentValues values) {
-                        return insertedUri;
-                    }
+        mPdfCoordinator.download(/* includeAnnotations= */ false);
 
-                    @Override
-                    public int delete(Uri uri, String selection, String[] selectionArgs) {
-                        if (insertedUri.equals(uri)) {
-                            deleted.set(true);
-                        }
-                        return 1;
-                    }
-                };
-        ProviderInfo providerInfo = new ProviderInfo();
-        providerInfo.authority = "media";
-        mediaProvider.attachInfo(mActivity, providerInfo);
-        ShadowContentResolver.registerProviderInternal("media", mediaProvider);
-
-        mPdfCoordinator.download();
-        ShadowLooper.idleMainLooper();
-
-        assertTrue("Pending MediaStore entry should be deleted on failure", deleted.get());
-        assertTrue(
-                ShadowToast.showedCustomToast(
-                        mActivity.getString(R.string.pdf_download_failed), R.id.toast_text));
+        verify(mNativePageHost).downloadUrl(PDF_DOWNLOAD_URL);
+        verify(mNativePageHost, never()).downloadLocalFile(any(), any());
     }
 
     @Test
     @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
-    public void testDownload_WithAnnotations_Success_UpdatesPendingAndDoesNotShowFailureToast()
-            throws Exception {
-        File sourceFile = File.createTempFile("source_pdf", ".pdf");
-        sourceFile.deleteOnExit();
-        try (FileWriter writer = new FileWriter(sourceFile)) {
-            writer.write("annotated pdf content");
-        }
-        ChromeFileProvider.setGeneratedUriForTesting(Uri.fromFile(sourceFile));
-
+    public void testDownload_WithAnnotations_IncludeAnnotationsTrue_CallsDownloadLocalFile() {
         createPdfCoordinator();
-        mPdfCoordinator.onDownloadComplete(sourceFile.getPath(), PDF_TITLE);
+        mPdfCoordinator.onDownloadComplete(mFilePath, PDF_TITLE);
         mPdfCoordinator.onEditsApplied();
 
-        File destFile = File.createTempFile("dest_pdf", ".pdf");
-        destFile.deleteOnExit();
-        try (ParcelFileDescriptor pfd =
-                ParcelFileDescriptor.open(destFile, ParcelFileDescriptor.MODE_WRITE_ONLY)) {
-            Uri insertedUri = Uri.parse("content://media/external/downloads/2");
-            AtomicBoolean updated = new AtomicBoolean(false);
-            TestContentProvider mediaProvider =
-                    new TestContentProvider(pfd) {
-                        @Override
-                        public Uri insert(Uri uri, ContentValues values) {
-                            return insertedUri;
-                        }
+        mPdfCoordinator.download(/* includeAnnotations= */ true);
 
-                        @Override
-                        public int update(
-                                Uri uri,
-                                ContentValues values,
-                                String selection,
-                                String[] selectionArgs) {
-                            if (insertedUri.equals(uri)) {
-                                updated.set(true);
-                            }
-                            return 1;
-                        }
-                    };
-            ProviderInfo providerInfo = new ProviderInfo();
-            providerInfo.authority = "media";
-            mediaProvider.attachInfo(mActivity, providerInfo);
-            ShadowContentResolver.registerProviderInternal("media", mediaProvider);
+        verify(mNativePageHost, never()).downloadUrl(any());
+        verify(mNativePageHost).downloadLocalFile(TEST_CONTENT_URI, PDF_TITLE);
+    }
 
-            mPdfCoordinator.download();
-            ShadowLooper.idleMainLooper();
+    @Test
+    @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    public void testDownload_WithAnnotations_StripsReloadQueryAndCallsDownloadLocalFile() {
+        createPdfCoordinator();
+        mPdfCoordinator.onDownloadComplete(mFilePath, PDF_TITLE);
+        mPdfCoordinator.onEditsApplied();
+        assertNotNull(mPdfCoordinator.getUri());
+        assertNotNull(mPdfCoordinator.getUri().getQueryParameter("reload"));
 
-            assertTrue("MediaStore entry should be updated on success", updated.get());
-            assertTrue(
-                    ShadowToast.showedCustomToast(
-                            mActivity.getString(R.string.pdf_downloading), R.id.toast_text));
-        } finally {
-            sourceFile.delete();
-            destFile.delete();
-        }
+        mPdfCoordinator.download();
+
+        verify(mNativePageHost, never()).downloadUrl(any());
+        verify(mNativePageHost).downloadLocalFile(TEST_CONTENT_URI, PDF_TITLE);
+        assertNull(ShadowToast.getLatestToast());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    public void testDownload_WithAnnotations_Incognito_UsesPdfContentProviderUri() {
+        when(mProfile.isOffTheRecord()).thenReturn(true);
+        createPdfCoordinator();
+        mPdfCoordinator.onEditsApplied();
+        Uri expectedUri = mPdfCoordinator.getUri();
+        assertNotNull(expectedUri);
+        assertTrue(expectedUri.getAuthority().endsWith(".PdfContentProvider"));
+
+        mPdfCoordinator.download();
+
+        verify(mNativePageHost, never()).downloadUrl(any());
+        verify(mNativePageHost).downloadLocalFile(expectedUri.toString(), PDF_TITLE);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    public void testDownload_WithAnnotations_ThirdPartyContentUri_UsesOriginalUri() {
+        String thirdPartyUri = "content://com.third-party.provider/my_doc.pdf?token=abc";
+        createPdfCoordinator(thirdPartyUri, thirdPartyUri);
+        assertEquals(Uri.parse(thirdPartyUri), mPdfCoordinator.getUri());
+        mPdfCoordinator.onEditsApplied();
+
+        mPdfCoordinator.download();
+
+        verify(mNativePageHost, never()).downloadUrl(any());
+        verify(mNativePageHost).downloadLocalFile(thirdPartyUri, PDF_TITLE);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    public void testDownload_WithAnnotations_ThirdPartyContentUriWithReloadParam_UsesOriginalUri() {
+        String thirdPartyUri = "content://com.third-party.provider/my_doc.pdf?token=abc&reload=1";
+        createPdfCoordinator(thirdPartyUri, thirdPartyUri);
+        assertEquals(Uri.parse(thirdPartyUri), mPdfCoordinator.getUri());
+        mPdfCoordinator.onEditsApplied();
+
+        mPdfCoordinator.download();
+
+        verify(mNativePageHost, never()).downloadUrl(any());
+        verify(mNativePageHost).downloadLocalFile(thirdPartyUri, PDF_TITLE);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    public void testDownload_WithAnnotations_OpaqueUri_UsesOriginalUri() {
+        String opaqueUri = "content:opaque_data";
+        createPdfCoordinator(opaqueUri, opaqueUri);
+        assertEquals(Uri.parse(opaqueUri), mPdfCoordinator.getUri());
+        mPdfCoordinator.onEditsApplied();
+
+        mPdfCoordinator.download();
+
+        verify(mNativePageHost, never()).downloadUrl(any());
+        verify(mNativePageHost).downloadLocalFile(opaqueUri, PDF_TITLE);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    public void testDownload_WithAnnotations_NullUriRawPath_UsesFileUri() {
+        ChromeFileProvider.setGeneratedUriForTesting(null);
+        createPdfCoordinator(mFilePath, PDF_URL);
+        assertNull(mPdfCoordinator.getUri());
+        mPdfCoordinator.onEditsApplied();
+
+        mPdfCoordinator.download();
+
+        verify(mNativePageHost, never()).downloadUrl(any());
+        verify(mNativePageHost)
+                .downloadLocalFile(Uri.fromFile(new File(mFilePath)).toString(), PDF_TITLE);
     }
 
     @Test
@@ -3645,12 +3765,13 @@ public class PdfCoordinatorUnitTest {
         mPdfCoordinator.download();
 
         verify(mNativePageHost).downloadUrl(PDF_DOWNLOAD_URL);
+        verify(mNativePageHost, never()).downloadLocalFile(any(), any());
         assertNull(ShadowToast.getLatestToast());
     }
 
     @Test
     @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
-    public void testDownload_NoAnnotations_LocalPdf_IsNoOp() {
+    public void testDownload_NoChanges_LocalFilePdf_CallsDownloadLocalFile() {
         mPdfCoordinator =
                 new PdfCoordinator(
                         mNativePageHost,
@@ -3663,9 +3784,44 @@ public class PdfCoordinatorUnitTest {
                         mPdfFragmentViewTracker);
         mPdfCoordinator.onDownloadComplete(mFilePath, PDF_TITLE);
 
+        assertFalse(mPdfCoordinator.hasChanges());
+        assertNull(mPdfCoordinator.getDownloadUrl());
         mPdfCoordinator.download();
 
         verify(mNativePageHost, never()).downloadUrl(any());
+        verify(mNativePageHost)
+                .downloadLocalFile(Uri.fromFile(new File(mFilePath)).toString(), PDF_TITLE);
+        assertNull(ShadowToast.getLatestToast());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    public void testDownload_NoChanges_ContentUriPdf_CallsDownloadLocalFile() {
+        createPdfCoordinator(TEST_CONTENT_URI, TEST_CONTENT_URI);
+
+        assertFalse(mPdfCoordinator.hasChanges());
+        assertNull(mPdfCoordinator.getDownloadUrl());
+        assertEquals(Uri.parse(TEST_CONTENT_URI), mPdfCoordinator.getUri());
+        mPdfCoordinator.download();
+
+        verify(mNativePageHost, never()).downloadUrl(any());
+        verify(mNativePageHost).downloadLocalFile(TEST_CONTENT_URI, PDF_TITLE);
+        assertNull(ShadowToast.getLatestToast());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    public void testDownload_NoAnnotations_LocalPdf_CallsDownloadLocalFile() {
+        createPdfCoordinator(mFilePath, TEST_CONTENT_URI);
+        mPdfCoordinator.onEditsApplied();
+
+        // Local PDFs are saved in place, so the on-device file is the only copy even when
+        // annotations are excluded.
+        assertNull(mPdfCoordinator.getDownloadUrl());
+        mPdfCoordinator.download(/* includeAnnotations= */ false);
+
+        verify(mNativePageHost, never()).downloadUrl(any());
+        verify(mNativePageHost).downloadLocalFile(TEST_CONTENT_URI, PDF_TITLE);
         assertNull(ShadowToast.getLatestToast());
     }
 
@@ -3717,7 +3873,7 @@ public class PdfCoordinatorUnitTest {
 
     @Test
     @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
-    public void testDownload_NoAnnotations_DisallowedScheme_IsNoOp() {
+    public void testDownload_NoAnnotations_DisallowedScheme_FallsBackToLocalFile() {
         String disallowedUrl = "javascript:alert(1)";
         String encodedUrl = PdfUtils.encodePdfPageUrl(disallowedUrl);
         mPdfCoordinator =
@@ -3734,14 +3890,17 @@ public class PdfCoordinatorUnitTest {
 
         mPdfCoordinator.download();
 
+        // Disallowed origin URLs are never passed to downloadUrl(); since mFilePath is populated,
+        // the coordinator falls back to downloading the local file.
         verify(mNativePageHost, never()).downloadUrl(any());
+        verify(mNativePageHost)
+                .downloadLocalFile(Uri.fromFile(new File(mFilePath)).toString(), PDF_TITLE);
         assertNull(ShadowToast.getLatestToast());
     }
 
     @Test
     @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
-    public void testDownload_WithAnnotations_LocalPdf_CallsDownloadAnnotatedPdf() {
-        PostTask.setPrenativeThreadPoolExecutorForTesting(r -> {});
+    public void testDownload_WithAnnotations_LocalPdf_CallsDownloadLocalFile() {
         mPdfCoordinator =
                 new PdfCoordinator(
                         mNativePageHost,
@@ -3755,12 +3914,26 @@ public class PdfCoordinatorUnitTest {
         mPdfCoordinator.onDownloadComplete(mFilePath, PDF_TITLE);
         mPdfCoordinator.onEditsApplied();
 
+        assertNull(mPdfCoordinator.getDownloadUrl());
         mPdfCoordinator.download();
 
         verify(mNativePageHost, never()).downloadUrl(any());
-        assertTrue(
-                ShadowToast.showedCustomToast(
-                        mActivity.getString(R.string.pdf_downloading), R.id.toast_text));
+        verify(mNativePageHost)
+                .downloadLocalFile(Uri.fromFile(new File(mFilePath)).toString(), PDF_TITLE);
+        assertNull(ShadowToast.getLatestToast());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    public void testGetDownloadUrl_ReturnsUrlForDownloadableSchemesAndNullForLocalPdf() {
+        createPdfCoordinator();
+        assertEquals(PDF_DOWNLOAD_URL, mPdfCoordinator.getDownloadUrl());
+
+        mPdfCoordinator.onUrlChanged(TEST_CONTENT_URI);
+        assertNull(mPdfCoordinator.getDownloadUrl());
+
+        mPdfCoordinator.onUrlChanged(Uri.fromFile(new File(mFilePath)).toString());
+        assertNull(mPdfCoordinator.getDownloadUrl());
     }
 
     @Test
@@ -3773,6 +3946,20 @@ public class PdfCoordinatorUnitTest {
         mPdfCoordinator.download();
 
         verify(mNativePageHost).downloadUrl(PDF_DOWNLOAD_URL);
+        verify(mNativePageHost, never()).downloadLocalFile(any(), any());
+        assertNull(ShadowToast.getLatestToast());
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    public void testDownload_FeatureDisabled_LocalPdf_IsNoOp() {
+        createPdfCoordinator(TEST_CONTENT_URI, TEST_CONTENT_URI);
+        assertNull(mPdfCoordinator.getDownloadUrl());
+
+        mPdfCoordinator.download();
+
+        verify(mNativePageHost, never()).downloadUrl(any());
+        verify(mNativePageHost, never()).downloadLocalFile(any(), any());
         assertNull(ShadowToast.getLatestToast());
     }
 
@@ -3780,7 +3967,6 @@ public class PdfCoordinatorUnitTest {
     @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
     @Config(shadows = {ShadowEditablePdfViewerFragment.class})
     public void testOnPdfEditsSaved_TriggersDownloadIfDownloadAfterSave() throws Exception {
-        PostTask.setPrenativeThreadPoolExecutorForTesting(r -> {});
         createPdfCoordinator();
         mPdfCoordinator.onDownloadComplete(mFilePath, PDF_TITLE);
 
@@ -3800,7 +3986,6 @@ public class PdfCoordinatorUnitTest {
 
         File tempFile = File.createTempFile("test_saved_pdf", ".pdf");
         tempFile.deleteOnExit();
-        ChromeFileProvider.setGeneratedUriForTesting(Uri.fromFile(tempFile));
         java.util.concurrent.atomic.AtomicBoolean onDoneCalled =
                 new java.util.concurrent.atomic.AtomicBoolean(false);
 
@@ -3810,9 +3995,7 @@ public class PdfCoordinatorUnitTest {
         assertTrue(onDoneCalled.get());
         assertTrue(mPdfCoordinator.hasChanges());
         assertFalse(mPdfCoordinator.hasUnsavedChanges());
-        assertTrue(
-                ShadowToast.showedCustomToast(
-                        mActivity.getString(R.string.pdf_downloading), R.id.toast_text));
+        verify(mNativePageHost).downloadLocalFile(TEST_CONTENT_URI, PDF_TITLE);
     }
 
     @Test
@@ -3842,7 +4025,7 @@ public class PdfCoordinatorUnitTest {
                 ShadowToast.showedCustomToast(
                         mActivity.getString(R.string.pdf_apply_edits_failed), R.id.toast_text));
 
-        // Subsequent save without download flag should not trigger download toast
+        // Subsequent save without download flag should not trigger download
         File tempFile = File.createTempFile("test_saved_pdf2", ".pdf");
         tempFile.deleteOnExit();
         ShadowToast.reset();
@@ -3850,6 +4033,7 @@ public class PdfCoordinatorUnitTest {
 
         mPdfCoordinator.onPdfEditsSaved(tempFile, /* pfd= */ null, () -> {});
         ShadowLooper.idleMainLooper();
+        verify(mNativePageHost, never()).downloadLocalFile(any(), any());
         assertNull(ShadowToast.getLatestToast());
     }
 
@@ -4109,13 +4293,27 @@ public class PdfCoordinatorUnitTest {
         ParcelFileDescriptor pfd =
                 ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_WRITE);
 
-        java.util.concurrent.atomic.AtomicBoolean onDoneCalled =
-                new java.util.concurrent.atomic.AtomicBoolean(false);
+        Uri initialUri = Uri.parse("content://test.PdfContentProvider/initial_stream");
+        mPdfCoordinator.mChromePdfViewerFragment.setDocumentUri(initialUri);
+        mPdfCoordinator.mChromePdfViewerFragment.setFileName(null);
 
-        mPdfCoordinator.onPdfEditsSaved(null, pfd, () -> onDoneCalled.set(true));
+        AtomicBoolean onDoneCalled = new AtomicBoolean(false);
+        AtomicReference<Uri> uriDuringOnDone = new AtomicReference<>();
+
+        mPdfCoordinator.onPdfEditsSaved(
+                null,
+                pfd,
+                () -> {
+                    uriDuringOnDone.set(mPdfCoordinator.mChromePdfViewerFragment.getDocumentUri());
+                    onDoneCalled.set(true);
+                });
 
         ShadowLooper.idleMainLooper();
         assertTrue(onDoneCalled.get());
+        assertEquals(
+                "Document URI must not be updated before onDone (finishExitingEditMode()) executes",
+                initialUri,
+                uriDuringOnDone.get());
         assertTrue(mPdfCoordinator.hasChanges());
         assertFalse(mPdfCoordinator.hasUnsavedChanges());
         assertNotNull(mPdfCoordinator.getUri());
@@ -4123,6 +4321,188 @@ public class PdfCoordinatorUnitTest {
         assertEquals(
                 mPdfCoordinator.getUri(),
                 mPdfCoordinator.mChromePdfViewerFragment.getDocumentUri());
+        assertEquals(PDF_TITLE, mPdfCoordinator.mChromePdfViewerFragment.getFileName());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    @Config(shadows = {ShadowEditablePdfViewerFragment.class})
+    public void testOnPdfEditsSaved_NonIncognito_FallbackUpdatesFragmentUri() throws Exception {
+        createPdfCoordinator(TEST_CONTENT_URI, TEST_CONTENT_URI);
+        mPdfCoordinator.mChromePdfViewerFragment.setFileName(null);
+
+        File tempFile = File.createTempFile("test_saved_local_fallback", ".pdf");
+        tempFile.deleteOnExit();
+
+        AtomicBoolean onDoneCalled = new AtomicBoolean(false);
+        AtomicReference<Uri> uriDuringOnDone = new AtomicReference<>();
+
+        mPdfCoordinator.onPdfEditsSaved(
+                tempFile,
+                /* pfd= */ null,
+                () -> {
+                    uriDuringOnDone.set(mPdfCoordinator.mChromePdfViewerFragment.getDocumentUri());
+                    onDoneCalled.set(true);
+                });
+
+        ShadowLooper.idleMainLooper();
+        assertTrue(onDoneCalled.get());
+        assertEquals(
+                "Document URI must not be updated before onDone (finishExitingEditMode()) executes",
+                Uri.parse(TEST_CONTENT_URI),
+                uriDuringOnDone.get());
+        assertTrue(mPdfCoordinator.hasChanges());
+        assertFalse(mPdfCoordinator.hasUnsavedChanges());
+        assertNotNull(mPdfCoordinator.getUri());
+        assertEquals(
+                mPdfCoordinator.getUri(),
+                mPdfCoordinator.mChromePdfViewerFragment.getDocumentUri());
+        assertEquals(PDF_TITLE, mPdfCoordinator.mChromePdfViewerFragment.getFileName());
+        assertEquals(
+                tempFile.getAbsolutePath(), mPdfCoordinator.mChromePdfViewerFragment.getFilePath());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    @Config(shadows = {ShadowEditablePdfViewerFragment.class})
+    public void testOnPdfEditsSaved_NonIncognito_OverwriteOriginalFileUpdatesFragmentUri()
+            throws Exception {
+        File originalFile = File.createTempFile("test_original_pdf", ".pdf");
+        originalFile.deleteOnExit();
+        createPdfCoordinator(originalFile.getAbsolutePath());
+
+        Uri initialUri = Uri.parse("content://initial.test/pdf");
+        mPdfCoordinator.mChromePdfViewerFragment.setDocumentUri(initialUri);
+        mPdfCoordinator.mChromePdfViewerFragment.setFileName(null);
+
+        File tempFile = File.createTempFile("test_saved_pdf_overwrite", ".pdf");
+        tempFile.deleteOnExit();
+
+        AtomicBoolean onDoneCalled = new AtomicBoolean(false);
+        AtomicReference<Uri> uriDuringOnDone = new AtomicReference<>();
+
+        mPdfCoordinator.onPdfEditsSaved(
+                tempFile,
+                /* pfd= */ null,
+                () -> {
+                    uriDuringOnDone.set(mPdfCoordinator.mChromePdfViewerFragment.getDocumentUri());
+                    onDoneCalled.set(true);
+                });
+
+        ShadowLooper.idleMainLooper();
+        assertTrue(onDoneCalled.get());
+        assertEquals(
+                "Document URI must not be updated before onDone (finishExitingEditMode()) executes",
+                initialUri,
+                uriDuringOnDone.get());
+        assertTrue(mPdfCoordinator.hasChanges());
+        assertFalse(mPdfCoordinator.hasUnsavedChanges());
+        assertNotNull(mPdfCoordinator.getUri());
+        assertEquals(
+                mPdfCoordinator.getUri(),
+                mPdfCoordinator.mChromePdfViewerFragment.getDocumentUri());
+        assertEquals(PDF_TITLE, mPdfCoordinator.mChromePdfViewerFragment.getFileName());
+        assertEquals(
+                originalFile.getAbsolutePath(),
+                mPdfCoordinator.mChromePdfViewerFragment.getFilePath());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    @Config(shadows = {ShadowEditablePdfViewerFragment.class})
+    public void testOnPdfEditsSaved_NonIncognito_OverwriteOriginalContentUriUpdatesFragmentUri()
+            throws Exception {
+        createPdfCoordinator(TEST_CONTENT_URI, TEST_CONTENT_URI);
+
+        Uri initialUri = Uri.parse("content://initial.test/pdf");
+        mPdfCoordinator.mChromePdfViewerFragment.setDocumentUri(initialUri);
+        mPdfCoordinator.mChromePdfViewerFragment.setFileName(null);
+
+        File targetFile = File.createTempFile("test_target_content_pdf", ".pdf");
+        targetFile.deleteOnExit();
+        ParcelFileDescriptor pfd =
+                ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_WRITE);
+
+        TestContentProvider provider = new TestContentProvider(pfd);
+        ProviderInfo providerInfo = new ProviderInfo();
+        providerInfo.authority = "org.chromium.chrome.FileProvider";
+        provider.attachInfo(mActivity, providerInfo);
+        ShadowContentResolver.registerProviderInternal(
+                "org.chromium.chrome.FileProvider", provider);
+
+        File tempFile = File.createTempFile("test_saved_pdf_overwrite_content", ".pdf");
+        tempFile.deleteOnExit();
+
+        AtomicBoolean onDoneCalled = new AtomicBoolean(false);
+        AtomicReference<Uri> uriDuringOnDone = new AtomicReference<>();
+
+        mPdfCoordinator.onPdfEditsSaved(
+                tempFile,
+                /* pfd= */ null,
+                () -> {
+                    uriDuringOnDone.set(mPdfCoordinator.mChromePdfViewerFragment.getDocumentUri());
+                    onDoneCalled.set(true);
+                });
+
+        ShadowLooper.idleMainLooper();
+        assertTrue(onDoneCalled.get());
+        assertEquals(
+                "Document URI must not be updated before onDone (finishExitingEditMode()) executes",
+                initialUri,
+                uriDuringOnDone.get());
+        assertTrue(mPdfCoordinator.hasChanges());
+        assertFalse(mPdfCoordinator.hasUnsavedChanges());
+        assertNotNull(mPdfCoordinator.getUri());
+        assertEquals(
+                Uri.parse(TEST_CONTENT_URI),
+                mPdfCoordinator.mChromePdfViewerFragment.getDocumentUri());
+        assertEquals(PDF_TITLE, mPdfCoordinator.mChromePdfViewerFragment.getFileName());
+        assertEquals(TEST_CONTENT_URI, mPdfCoordinator.mChromePdfViewerFragment.getFilePath());
+        assertFalse(tempFile.exists());
+        pfd.close();
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    @Config(shadows = {ShadowEditablePdfViewerFragment.class})
+    public void testOnApplyEditsSuccess_RunsFinishExitingEditModeBeforeUpdatingDocumentUri()
+            throws Exception {
+        createPdfCoordinator(TEST_CONTENT_URI, TEST_CONTENT_URI);
+        mPdfCoordinator.mChromePdfViewerFragment.setFileName(null);
+
+        mActivity
+                .getSupportFragmentManager()
+                .beginTransaction()
+                .add(mPdfCoordinator.mChromePdfViewerFragment, "test_apply_edits_finish_tag")
+                .commitNow();
+
+        ShadowEditablePdfViewerFragment shadowFragment =
+                Shadow.extract(mPdfCoordinator.mChromePdfViewerFragment);
+        shadowFragment.setEditModeEnabled(true);
+        shadowFragment.getEditModeHistory().clear();
+
+        FakePdfWriteHandle fakeHandle = new FakePdfWriteHandle();
+        fakeHandle.mResult = Unit.INSTANCE;
+
+        mPdfCoordinator.mChromePdfViewerFragment.onApplyEditsSuccess(fakeHandle);
+
+        ShadowLooper.idleMainLooper();
+        assertEquals(List.of(false), shadowFragment.getEditModeHistory());
+        assertFalse(shadowFragment.isEditModeEnabled());
+        assertEquals(
+                "finishExitingEditMode() must run before setDocumentUri() updates the URI",
+                Uri.parse(TEST_CONTENT_URI),
+                shadowFragment.getDocumentUriOnExitEditMode());
+        assertTrue(mPdfCoordinator.hasChanges());
+        assertFalse(mPdfCoordinator.hasUnsavedChanges());
+        assertNotNull(mPdfCoordinator.getUri());
+        assertNotEquals(
+                Uri.parse(TEST_CONTENT_URI),
+                mPdfCoordinator.mChromePdfViewerFragment.getDocumentUri());
+        assertEquals(
+                mPdfCoordinator.getUri(),
+                mPdfCoordinator.mChromePdfViewerFragment.getDocumentUri());
+        assertEquals(PDF_TITLE, mPdfCoordinator.mChromePdfViewerFragment.getFileName());
     }
 
     private static final String ACTION_ANNOTATE = "android.intent.action.ANNOTATE";
@@ -4308,7 +4688,7 @@ public class PdfCoordinatorUnitTest {
     @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
     public void testReload_WithAppliedChanges_ShowsConfirmation() throws Exception {
         ChromeFileProvider.setGeneratedUriForTesting(
-                Uri.parse("content://com.android.chrome.provider/test.pdf"));
+                Uri.parse("content://org.chromium.chrome.FileProvider/test.pdf"));
         createPdfCoordinator();
 
         mActivity
@@ -4328,9 +4708,10 @@ public class PdfCoordinatorUnitTest {
 
         TestContentProvider provider = new TestContentProvider(pfd);
         ProviderInfo providerInfo = new ProviderInfo();
-        providerInfo.authority = "com.android.chrome.provider";
+        providerInfo.authority = "org.chromium.chrome.FileProvider";
         provider.attachInfo(mActivity, providerInfo);
-        ShadowContentResolver.registerProviderInternal("com.android.chrome.provider", provider);
+        ShadowContentResolver.registerProviderInternal(
+                "org.chromium.chrome.FileProvider", provider);
 
         // Exit edit mode, which calls applyDraftEdits
         mPdfCoordinator.exitEditMode();
@@ -4533,6 +4914,126 @@ public class PdfCoordinatorUnitTest {
         }
     }
 
+    @Test
+    @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    @Config(shadows = {ShadowEditablePdfViewerFragment.class})
+    public void testOnPdfEditsSaved_NonIncognito_OverwriteOriginalFileUriPreservesFileScheme()
+            throws Exception {
+        ChromeFileProvider.setGeneratedUriForTesting(null);
+
+        File originalFile = File.createTempFile("test_original_file_uri_pdf", ".pdf");
+        originalFile.deleteOnExit();
+        try (FileOutputStream fos = new FileOutputStream(originalFile)) {
+            fos.write(new byte[] {9, 8, 7, 6, 5});
+        }
+        Uri expectedFileUri = Uri.fromFile(originalFile);
+        String fileUriString = expectedFileUri.toString();
+        createPdfCoordinator(fileUriString, fileUriString);
+
+        Uri initialUri = Uri.parse("content://initial.test/pdf");
+        mPdfCoordinator.mChromePdfViewerFragment.setDocumentUri(initialUri);
+        mPdfCoordinator.mChromePdfViewerFragment.setFilePath(null);
+        mPdfCoordinator.mChromePdfViewerFragment.setFileName(null);
+
+        File tempFile = File.createTempFile("test_saved_file_uri_overwrite", ".pdf");
+        tempFile.deleteOnExit();
+        byte[] savedBytes = new byte[] {1, 2, 3};
+        try (FileOutputStream fos = new FileOutputStream(tempFile)) {
+            fos.write(savedBytes);
+        }
+
+        AtomicBoolean onDoneCalled = new AtomicBoolean(false);
+        AtomicReference<Uri> uriDuringOnDone = new AtomicReference<>();
+
+        mPdfCoordinator.onPdfEditsSaved(
+                tempFile,
+                /* pfd= */ null,
+                () -> {
+                    uriDuringOnDone.set(mPdfCoordinator.mChromePdfViewerFragment.getDocumentUri());
+                    onDoneCalled.set(true);
+                });
+
+        ShadowLooper.idleMainLooper();
+        assertTrue(onDoneCalled.get());
+        assertEquals(
+                "Document URI must not be updated before onDone (finishExitingEditMode()) executes",
+                initialUri,
+                uriDuringOnDone.get());
+        assertTrue(mPdfCoordinator.hasChanges());
+        assertFalse(mPdfCoordinator.hasUnsavedChanges());
+        assertNotNull(mPdfCoordinator.getUri());
+        assertEquals(expectedFileUri, mPdfCoordinator.getUri());
+        assertEquals(
+                expectedFileUri, mPdfCoordinator.mChromePdfViewerFragment.getDocumentUri());
+        assertEquals(PDF_TITLE, mPdfCoordinator.mChromePdfViewerFragment.getFileName());
+        assertEquals(fileUriString, mPdfCoordinator.mChromePdfViewerFragment.getFilePath());
+        assertFalse(tempFile.exists());
+        assertEquals(savedBytes.length, originalFile.length());
+        assertArrayEquals(savedBytes, Files.readAllBytes(originalFile.toPath()));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.INLINE_PDF_V2)
+    @Config(shadows = {ShadowEditablePdfViewerFragment.class})
+    public void
+            testOnPdfEditsSaved_NonIncognito_OverwriteOriginalContentUriTruncatesAndSkipsSameUriSet()
+                    throws Exception {
+        createPdfCoordinator(TEST_CONTENT_URI, TEST_CONTENT_URI);
+
+        Uri initialUri = Uri.parse(TEST_CONTENT_URI);
+        assertEquals(initialUri, mPdfCoordinator.mChromePdfViewerFragment.getDocumentUri());
+        mPdfCoordinator.mChromePdfViewerFragment.setFilePath(null);
+        mPdfCoordinator.mChromePdfViewerFragment.setFileName(null);
+
+        ShadowEditablePdfViewerFragment shadowFragment =
+                Shadow.extract(mPdfCoordinator.mChromePdfViewerFragment);
+        shadowFragment.resetSetDocumentUriCallCount();
+
+        File targetFile = File.createTempFile("test_target_content_truncate_pdf", ".pdf");
+        targetFile.deleteOnExit();
+        try (FileOutputStream fos = new FileOutputStream(targetFile)) {
+            fos.write(new byte[] {10, 20, 30, 40, 50, 60, 70, 80, 90, 100});
+        }
+        assertEquals(10L, targetFile.length());
+
+        TestContentProvider provider = new TestContentProvider(targetFile);
+        ProviderInfo providerInfo = new ProviderInfo();
+        providerInfo.authority = "org.chromium.chrome.FileProvider";
+        provider.attachInfo(mActivity, providerInfo);
+        ShadowContentResolver.registerProviderInternal(
+                "org.chromium.chrome.FileProvider", provider);
+
+        File tempFile = File.createTempFile("test_saved_pdf_smaller_content", ".pdf");
+        tempFile.deleteOnExit();
+        byte[] smallerSavedBytes = new byte[] {1, 2, 3, 4};
+        try (FileOutputStream fos = new FileOutputStream(tempFile)) {
+            fos.write(smallerSavedBytes);
+        }
+
+        AtomicBoolean onDoneCalled = new AtomicBoolean(false);
+
+        mPdfCoordinator.onPdfEditsSaved(
+                tempFile, /* pfd= */ null, () -> onDoneCalled.set(true));
+
+        ShadowLooper.idleMainLooper();
+        assertTrue(onDoneCalled.get());
+        assertEquals("wt", provider.getLastOpenMode());
+        assertEquals(smallerSavedBytes.length, targetFile.length());
+        assertArrayEquals(smallerSavedBytes, Files.readAllBytes(targetFile.toPath()));
+        assertTrue(mPdfCoordinator.hasChanges());
+        assertFalse(mPdfCoordinator.hasUnsavedChanges());
+        assertNotNull(mPdfCoordinator.getUri());
+        assertEquals(initialUri, mPdfCoordinator.getUri());
+        assertEquals(initialUri, mPdfCoordinator.mChromePdfViewerFragment.getDocumentUri());
+        assertEquals(
+                "setDocumentUri() should be skipped when saved URI matches current document URI",
+                0,
+                shadowFragment.getSetDocumentUriCallCount());
+        assertEquals(PDF_TITLE, mPdfCoordinator.mChromePdfViewerFragment.getFileName());
+        assertEquals(TEST_CONTENT_URI, mPdfCoordinator.mChromePdfViewerFragment.getFilePath());
+        assertFalse(tempFile.exists());
+    }
+
     public static class TestChromePdfViewerFragment extends PdfCoordinator.ChromePdfViewerFragment {
         public TestChromePdfViewerFragment() {
             super();
@@ -4555,6 +5056,7 @@ public class PdfCoordinatorUnitTest {
         private boolean mUnsavedChanges;
         private boolean mApplyDraftEditsCalled;
         private Boolean mEditModeEnabled;
+        private @Nullable Uri mDocumentUriOnExitEditMode;
         private final List<Boolean> mEditModeHistory = new ArrayList<>();
 
         @Implementation
@@ -4580,8 +5082,15 @@ public class PdfCoordinatorUnitTest {
 
         @Implementation
         public void setEditModeEnabled(boolean enabled) {
+            if (!enabled) {
+                mDocumentUriOnExitEditMode = getDocumentUri();
+            }
             mEditModeEnabled = enabled;
             mEditModeHistory.add(enabled);
+        }
+
+        public @Nullable Uri getDocumentUriOnExitEditMode() {
+            return mDocumentUriOnExitEditMode;
         }
 
         public List<Boolean> getEditModeHistory() {
@@ -4622,6 +5131,7 @@ public class PdfCoordinatorUnitTest {
     public static class ShadowPdfViewerFragment {
         @RealObject private PdfViewerFragment mRealFragment;
         private Uri mDocumentUri;
+        private int mSetDocumentUriCallCount;
         private boolean mIsTextSearchActive;
 
         @Implementation
@@ -4637,11 +5147,20 @@ public class PdfCoordinatorUnitTest {
         @Implementation
         public void setDocumentUri(Uri uri) {
             mDocumentUri = uri;
+            mSetDocumentUriCallCount++;
         }
 
         @Implementation
         public Uri getDocumentUri() {
             return mDocumentUri;
+        }
+
+        public int getSetDocumentUriCallCount() {
+            return mSetDocumentUriCallCount;
+        }
+
+        public void resetSetDocumentUriCallCount() {
+            mSetDocumentUriCallCount = 0;
         }
 
         @Implementation
@@ -4707,10 +5226,22 @@ public class PdfCoordinatorUnitTest {
     }
 
     private static class TestContentProvider extends ContentProvider {
-        private final ParcelFileDescriptor mPfd;
+        private final @Nullable ParcelFileDescriptor mPfd;
+        private final @Nullable File mFile;
+        private @Nullable String mLastOpenMode;
 
         TestContentProvider(ParcelFileDescriptor pfd) {
             mPfd = pfd;
+            mFile = null;
+        }
+
+        TestContentProvider(File file) {
+            mPfd = null;
+            mFile = file;
+        }
+
+        @Nullable String getLastOpenMode() {
+            return mLastOpenMode;
         }
 
         @Override
@@ -4750,7 +5281,31 @@ public class PdfCoordinatorUnitTest {
 
         @Override
         public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-            if ("w".equals(mode) || "rw".equals(mode) || "r".equals(mode)) {
+            mLastOpenMode = mode;
+            if (mFile != null) {
+                if ("wt".equals(mode) || "rwt".equals(mode)) {
+                    try {
+                        new FileOutputStream(mFile, /* append= */ false).close();
+                    } catch (IOException e) {
+                        throw new FileNotFoundException(e.getMessage());
+                    }
+                    return ParcelFileDescriptor.open(
+                            mFile, ParcelFileDescriptor.MODE_READ_WRITE);
+                }
+                if ("w".equals(mode) || "rw".equals(mode)) {
+                    return ParcelFileDescriptor.open(
+                            mFile, ParcelFileDescriptor.MODE_READ_WRITE);
+                }
+                if ("r".equals(mode)) {
+                    return ParcelFileDescriptor.open(
+                            mFile, ParcelFileDescriptor.MODE_READ_ONLY);
+                }
+            }
+            if ("w".equals(mode)
+                    || "wt".equals(mode)
+                    || "rw".equals(mode)
+                    || "rwt".equals(mode)
+                    || "r".equals(mode)) {
                 return mPfd;
             }
             return super.openFile(uri, mode);

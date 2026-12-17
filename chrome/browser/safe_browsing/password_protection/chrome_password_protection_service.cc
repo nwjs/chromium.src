@@ -47,7 +47,6 @@
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/enterprise/connectors/core/reporting_event_router.h"
 #include "components/google/core/common/google_util.h"
-#include "components/omnibox/common/omnibox_features.h"
 #include "components/os_crypt/async/browser/os_crypt_async.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/form_parsing/form_data_parser.h"
@@ -59,7 +58,7 @@
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
-#include "components/safe_browsing/content/browser/client_side_detection_host.h"
+#include "components/safe_browsing/content/browser/client_side_detection/client_side_detection_host.h"
 #include "components/safe_browsing/content/browser/interstitials/content_unsafe_resource_util.h"
 #include "components/safe_browsing/content/browser/interstitials/ui_manager.h"
 #include "components/safe_browsing/content/browser/navigation_observer/safe_browsing_navigation_observer_manager.h"
@@ -463,17 +462,6 @@ bool ChromePasswordProtectionService::ShouldShowPasswordReusePageInfoBubble(
   return unhandled_sync_password_reuses.Find(web_contents->GetPrimaryMainFrame()
                                                  ->GetLastCommittedOrigin()
                                                  .Serialize());
-}
-
-safe_browsing::LoginReputationClientRequest::UrlDisplayExperiment
-ChromePasswordProtectionService::GetUrlDisplayExperiment() const {
-  safe_browsing::LoginReputationClientRequest::UrlDisplayExperiment experiment;
-  // Delayed warnings parameters:
-  experiment.set_delayed_warnings_enabled(
-      base::FeatureList::IsEnabled(safe_browsing::kDelayedWarnings));
-  experiment.set_delayed_warnings_mouse_clicks_enabled(
-      safe_browsing::kDelayedWarningsEnableMouseClicks.Get());
-  return experiment;
 }
 
 void ChromePasswordProtectionService::ShowModalWarning(
@@ -1754,14 +1742,17 @@ bool ChromePasswordProtectionService::IsPingingEnabled(
       return extended_reporting_enabled;
     }
 
-// Only saved password reuse, GAIA password reuse, and OTP field detection can
-// result in enforcement for Android users. Therefore, other types of password
-// reuse events should be gated by Safe Browsing extended reporting because
-// phishy verdicts won't be enforced making the pings telemetry-only.
+// Only saved password reuse, GAIA password reuse, enterprise password reuse,
+// and OTP field detection can result in enforcement for Android users.
+// Therefore, other types of password reuse events should be gated by Safe
+// Browsing extended reporting because phishy verdicts won't be enforced making
+// the pings telemetry-only.
 #if BUILDFLAG(IS_ANDROID)
     if (password_type.account_type() ==
             ReusedPasswordAccountType::SAVED_PASSWORD ||
         password_type.account_type() == ReusedPasswordAccountType::GMAIL ||
+        password_type.account_type() ==
+            ReusedPasswordAccountType::NON_GAIA_ENTERPRISE ||
         trigger_type ==
             LoginReputationClientRequest::ONE_TIME_PASSWORD_FIELD_DETECTED) {
       return true;

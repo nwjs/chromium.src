@@ -8,6 +8,7 @@
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/layout/base_layout_algorithm_test.h"
 #include "third_party/blink/renderer/core/layout/gap/gap_geometry.h"
+#include "third_party/blink/renderer/core/layout/gap/grid_lanes_gap_geometry.h"
 #include "third_party/blink/renderer/core/layout/grid/grid_item.h"
 #include "third_party/blink/renderer/core/layout/grid/grid_layout_utils.h"
 #include "third_party/blink/renderer/core/layout/grid/grid_sizing_tree.h"
@@ -2964,7 +2965,22 @@ TEST_F(GridLanesLayoutAlgorithmTest, GapGeometryColumn) {
             GapGeometry::ContainerType::kGridLanes);
   EXPECT_EQ(gap_geometry->GetMainDirection(), kForColumns);
   EXPECT_EQ(gap_geometry->GetInlineGapSize(), LayoutUnit(14));
-  EXPECT_EQ(gap_geometry->CrossGapCount(), 0u);
+  const Vector<CrossGap> expected_cross_gaps = {
+      CrossGap(LogicalOffset(LayoutUnit(5), LayoutUnit(45)),
+               CrossGap::Type::kItemEnd),
+      CrossGap(LogicalOffset(LayoutUnit(92), LayoutUnit(45)),
+               CrossGap::Type::kItemEnd),
+      CrossGap(LogicalOffset(LayoutUnit(226), LayoutUnit(45)),
+               CrossGap::Type::kItemEnd)};
+  EXPECT_EQ(gap_geometry->GetCrossGaps(), expected_cross_gaps);
+  using Kind = GridLanesOccupancyEvent::Kind;
+  const Vector<GridLanesOccupancyEvent> expected_occupancy = {
+      {LayoutUnit(5), Kind::kItemStart}, {LayoutUnit(45), Kind::kItemEnd}};
+  for (wtf_size_t lane = 0; lane < 3; ++lane) {
+    EXPECT_EQ(
+        To<GridLanesGapGeometry>(*gap_geometry).ItemOccupancyForLane(lane),
+        expected_occupancy);
+  }
 
   const auto& main_gaps = gap_geometry->GetMainGaps();
   ASSERT_EQ(main_gaps.size(), 2u);
@@ -3016,7 +3032,22 @@ TEST_F(GridLanesLayoutAlgorithmTest, GapGeometryRow) {
   ASSERT_NE(gap_geometry, nullptr);
   EXPECT_EQ(gap_geometry->GetMainDirection(), kForRows);
   EXPECT_EQ(gap_geometry->GetBlockGapSize(), LayoutUnit(12));
-  EXPECT_EQ(gap_geometry->CrossGapCount(), 0u);
+  const Vector<CrossGap> expected_cross_gaps = {
+      CrossGap(LogicalOffset(LayoutUnit(45), LayoutUnit(5)),
+               CrossGap::Type::kItemEnd),
+      CrossGap(LogicalOffset(LayoutUnit(45), LayoutUnit(101)),
+               CrossGap::Type::kItemEnd),
+      CrossGap(LogicalOffset(LayoutUnit(45), LayoutUnit(243)),
+               CrossGap::Type::kItemEnd)};
+  EXPECT_EQ(gap_geometry->GetCrossGaps(), expected_cross_gaps);
+  using Kind = GridLanesOccupancyEvent::Kind;
+  const Vector<GridLanesOccupancyEvent> expected_occupancy = {
+      {LayoutUnit(5), Kind::kItemStart}, {LayoutUnit(45), Kind::kItemEnd}};
+  for (wtf_size_t lane = 0; lane < 3; ++lane) {
+    EXPECT_EQ(
+        To<GridLanesGapGeometry>(*gap_geometry).ItemOccupancyForLane(lane),
+        expected_occupancy);
+  }
 
   const auto& main_gaps = gap_geometry->GetMainGaps();
   ASSERT_EQ(main_gaps.size(), 2u);
@@ -3162,7 +3193,16 @@ TEST_F(GridLanesLayoutAlgorithmTest, GapGeometryCollapsedAutoFitTracks) {
   const GapGeometry* gap_geometry = algorithm.GetGapGeometry();
   ASSERT_NE(gap_geometry, nullptr);
   ASSERT_EQ(gap_geometry->MainGapCount(), 4u);
-  EXPECT_EQ(gap_geometry->CrossGapCount(), 0u);
+  EXPECT_TRUE(gap_geometry->GetCrossGaps().empty());
+  using Kind = GridLanesOccupancyEvent::Kind;
+  const Vector<GridLanesOccupancyEvent> expected_occupancy = {
+      {LayoutUnit(5), Kind::kOccupiedStart},
+      {LayoutUnit(105), Kind::kOccupiedEnd}};
+  for (wtf_size_t lane = 0; lane < 5; ++lane) {
+    EXPECT_EQ(
+        To<GridLanesGapGeometry>(*gap_geometry).ItemOccupancyForLane(lane),
+        expected_occupancy);
+  }
   for (const auto& main_gap : gap_geometry->GetMainGaps()) {
     EXPECT_NE(main_gap.GetGapOffset(), LayoutUnit::Max());
   }
@@ -3307,6 +3347,70 @@ TEST_F(GridLanesLayoutAlgorithmTest, GapGeometryRowStackingAxisOverflow) {
   EXPECT_EQ(gap_geometry->GetContentInlineEnd(), LayoutUnit(91));
 }
 
+TEST_F(GridLanesLayoutAlgorithmTest,
+       GapDecorationsInkOverflowWithColumnMainGap) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #grid-lanes {
+        display: grid-lanes;
+        grid-template-columns: 200px 200px;
+        column-gap: 20px;
+        column-rule: 4px solid blue;
+        row-rule-width: 0;
+        width: 420px;
+        height: 20px;
+      }
+      #grid-lanes > div { height: 10px; }
+    </style>
+    <div id="grid-lanes"><div></div><div></div></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  const PhysicalBoxFragment* fragment =
+      GetLayoutBoxByElementId("grid-lanes")->GetPhysicalFragment(0);
+  ASSERT_NE(fragment, nullptr);
+  const GapGeometry* gaps = fragment->GetGapGeometry();
+  ASSERT_NE(gaps, nullptr);
+  ASSERT_EQ(gaps->MainGapCount(), 1u);
+  EXPECT_EQ(fragment->SelfInkOverflowRect().Bottom(), LayoutUnit(20));
+}
+
+TEST_F(GridLanesLayoutAlgorithmTest,
+       GapDecorationsInkOverflowWithNegativeMarginCrossGap) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { margin: 0; }
+      #grid-lanes {
+        display: grid-lanes;
+        grid-template-columns: 400px;
+        height: 20px;
+        row-gap: 600px;
+        row-rule: 200px solid red;
+      }
+      #first {
+        height: 10px;
+        margin-bottom: -610px;
+      }
+      #second {
+        height: 10px;
+      }
+    </style>
+    <div id="grid-lanes">
+      <div id="first"></div>
+      <div id="second"></div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  const PhysicalBoxFragment* fragment =
+      GetLayoutBoxByElementId("grid-lanes")->GetPhysicalFragment(0);
+  ASSERT_NE(fragment, nullptr);
+  const PhysicalRect self_ink_overflow = fragment->SelfInkOverflowRect();
+  EXPECT_LE(self_ink_overflow.offset.top, LayoutUnit(-400));
+  EXPECT_TRUE(self_ink_overflow.Contains(PhysicalRect(
+      LayoutUnit(0), LayoutUnit(-400), LayoutUnit(400), LayoutUnit(200))));
+}
+
 TEST_F(GridLanesLayoutAlgorithmTest, PopulateGridLanesBreakTokenData) {
   SetBodyInnerHTML(R"HTML(
     <div id="grid-lanes" style="display: grid-lanes; height: 200px;
@@ -3414,6 +3518,46 @@ TEST_F(GridLanesLayoutAlgorithmTest, ShareExpansionDataAcrossFragments) {
   EXPECT_EQ(
       grid_lanes[0].item_data[0]->grid_lanes_placement_data->total_block_size,
       LayoutUnit(40));
+}
+
+TEST_F(GridLanesLayoutAlgorithmTest, ShareRowExpansionDataAcrossFragments) {
+  SetBodyInnerHTML(R"HTML(
+    <div id="grid-lanes" style="display: grid-lanes; height: 200px;
+        grid-template-rows: auto 0px 10px; align-content: start;">
+      <div style="grid-row: 1; width: 20px;">
+        <div style="height: 20px;"></div>
+        <div style="height: 20px; break-before: column;"></div>
+      </div>
+      <div style="grid-row: 1; width: 20px;"></div>
+      <div style="grid-row: 3; width: 20px;"></div>
+    </div>
+  )HTML");
+
+  const auto grid_lanes = GetFragmentedGridLanesData();
+  const LayoutBox* box = GetLayoutBoxByElementId("grid-lanes");
+  ASSERT_GT(box->PhysicalFragmentCount(), 2u);
+  const auto* first = To<GridLanesBreakTokenData>(
+      box->GetPhysicalFragment(0)->GetBreakToken()->TokenData());
+  const auto* second = To<GridLanesBreakTokenData>(
+      box->GetPhysicalFragment(1)->GetBreakToken()->TokenData());
+
+  ASSERT_EQ(first->grid_lanes.size(), 3u);
+  ASSERT_EQ(second->grid_lanes.size(), 3u);
+  EXPECT_TRUE(first->grid_lanes[1].item_data.empty());
+  EXPECT_TRUE(second->grid_lanes[1].item_data.empty());
+  for (wtf_size_t row : {0u, 2u}) {
+    EXPECT_EQ(first->grid_lanes[row].item_data,
+              second->grid_lanes[row].item_data);
+    EXPECT_EQ(first->grid_lanes[row].item_offset_adjustment, LayoutUnit());
+    EXPECT_EQ(first->grid_lanes[row].row_block_size_adjustment, LayoutUnit());
+  }
+  EXPECT_EQ(second->grid_lanes[0].row_block_size_adjustment, LayoutUnit(10));
+  EXPECT_EQ(second->grid_lanes[2].item_offset_adjustment, LayoutUnit(10));
+  EXPECT_EQ(
+      grid_lanes[0].item_data[0]->grid_lanes_placement_data->total_block_size,
+      LayoutUnit(40));
+  EXPECT_EQ(grid_lanes[2].item_data[0]->PlacementData().offset.block_offset,
+            LayoutUnit(40));
 }
 
 TEST_F(GridLanesLayoutAlgorithmTest, PopulateRowGridLanesBreakTokenData) {

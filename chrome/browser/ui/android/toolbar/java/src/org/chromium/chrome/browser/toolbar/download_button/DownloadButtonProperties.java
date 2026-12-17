@@ -5,8 +5,8 @@
 package org.chromium.chrome.browser.toolbar.download_button;
 
 import android.content.res.ColorStateList;
-import android.view.View;
 
+import org.chromium.base.Callback;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel.WritableBooleanPropertyKey;
@@ -27,8 +27,8 @@ final class DownloadButtonProperties {
     public static final WritableBooleanPropertyKey IS_VISIBLE =
             new WritableBooleanPropertyKey("is_visible");
 
-    /** Click listener for the download button. */
-    public static final WritableObjectPropertyKey<View.OnClickListener> ON_CLICK =
+    /** Click callback for the download button; receives whether the click came from touch. */
+    public static final WritableObjectPropertyKey<Callback<Boolean>> ON_CLICK =
             new WritableObjectPropertyKey<>("on_click");
 
     /** The tint color applied to the download button icon. */
@@ -58,6 +58,10 @@ final class DownloadButtonProperties {
     public static final WritableIntPropertyKey BADGE_BACKGROUND_COLOR =
             new WritableIntPropertyKey("badge_background_color");
 
+    /** Content description and hover tooltip for the download button. */
+    public static final WritableObjectPropertyKey<String> CONTENT_DESCRIPTION =
+            new WritableObjectPropertyKey<>("content_description");
+
     public static final PropertyKey[] ALL_KEYS =
             new PropertyKey[] {
                 SHOULD_SHOW,
@@ -69,6 +73,7 @@ final class DownloadButtonProperties {
                 RING_STATUS,
                 PROGRESS_PERCENT,
                 BADGE_COUNT,
-                BADGE_BACKGROUND_COLOR
+                BADGE_BACKGROUND_COLOR,
+                CONTENT_DESCRIPTION
             };
 }

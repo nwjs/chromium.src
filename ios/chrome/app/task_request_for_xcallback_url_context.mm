@@ -7,24 +7,50 @@
 #import <UIKit/UIKit.h>
 
 #import <map>
+#import <memory>
 #import <optional>
 #import <string>
 
+#import "base/check.h"
+#import "base/functional/bind.h"
+#import "base/ios/block_types.h"
+#import "base/location.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/metrics/histogram_macros.h"
 #import "base/strings/sys_string_conversions.h"
+#import "base/task/sequenced_task_runner.h"
+#import "ios/chrome/app/profile/profile_state.h"
 #import "ios/chrome/app/startup/app_group_command_payload.h"
 #import "ios/chrome/app/startup/app_launch_metrics.h"
 #import "ios/chrome/app/startup/app_startup_utils.h"
 #import "ios/chrome/app/task_request_url_context_private.h"
+#import "ios/chrome/app/task_request_utils.h"
+#import "ios/chrome/browser/lens/ui_bundled/lens_availability.h"
+#import "ios/chrome/browser/lens/ui_bundled/lens_entrypoint.h"
+#import "ios/chrome/browser/search_engines/model/search_engines_util.h"
+#import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
+#import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
+#import "ios/chrome/browser/shared/model/browser/browser.h"
+#import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
+#import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
+#import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/lens_commands.h"
+#import "ios/chrome/browser/shared/public/commands/search_image_with_lens_command.h"
+#import "ios/chrome/browser/url_loading/model/image_search_param_generator.h"
+#import "ios/chrome/browser/url_loading/model/url_loading_params.h"
 #import "ios/chrome/common/app_group/app_group_constants.h"
 #import "ios/chrome/common/app_group/app_group_utils.h"
 #import "ios/chrome/common/x_callback_url.h"
+#import "ios/web/public/js_image_transcoder/java_script_image_transcoder.h"
 #import "net/base/apple/url_conversions.h"
 #import "url/gurl.h"
 
 namespace {
+
+// Format to which images from outside the app are transcoded before being
+// searched with Lens, as in the legacy startup flow.
+NSString* const kTranscodedImageType = @"image/jpeg";
 
 // Commands that a Chrome extension can request through the App Group.
 enum class AppGroupCommandType {
@@ -127,53 +153,23 @@ std::optional<AppGroupCommandTab> OpenURLTabForAppGroupCommand(
   return AppGroupCommandTab{url, target_mode};
 }
 
-// Returns the tab to open for a command of `type` carrying `external_text`, or
-// `std::nullopt` if the command must be discarded.
-std::optional<AppGroupCommandTab> TabForAppGroupCommand(
-    AppGroupCommandType type,
-    NSString* external_text) {
-  switch (type) {
-    case AppGroupCommandType::kOpenURL:
-      return OpenURLTabForAppGroupCommand(
-          external_text, ApplicationModeForTabOpening::UNDETERMINED);
-    case AppGroupCommandType::kOpenURLInIncognito:
-      return OpenURLTabForAppGroupCommand(
-          external_text, ApplicationModeForTabOpening::INCOGNITO);
-    case AppGroupCommandType::kSearchText:
-    case AppGroupCommandType::kIncognitoSearchText:
-    case AppGroupCommandType::kSearchImage:
-    case AppGroupCommandType::kIncognitoSearchImage:
-      // TODO(crbug.com/493816082): Search the text or image sent by the
-      // extension, discarding commands without one, and flag the task as
-      // opened via the share extension, as the legacy startup flow does.
-      return std::nullopt;
-    case AppGroupCommandType::kVoiceSearch:
-      return AppGroupCommandTab{
-          GURL(kChromeUINewTabURL), ApplicationModeForTabOpening::NORMAL,
-          TabOpeningPostOpeningAction::START_VOICE_SEARCH};
-    case AppGroupCommandType::kNewTab:
-      return AppGroupCommandTab{GURL(kChromeUINewTabURL),
-                                ApplicationModeForTabOpening::NORMAL};
-    case AppGroupCommandType::kFocusOmnibox:
-      return AppGroupCommandTab{GURL(kChromeUINewTabURL),
-                                ApplicationModeForTabOpening::NORMAL,
-                                TabOpeningPostOpeningAction::FOCUS_OMNIBOX};
-    case AppGroupCommandType::kIncognitoSearch:
-      return AppGroupCommandTab{GURL(kChromeUINewTabURL),
-                                ApplicationModeForTabOpening::INCOGNITO,
-                                TabOpeningPostOpeningAction::FOCUS_OMNIBOX};
-    case AppGroupCommandType::kQRScanner:
-      return AppGroupCommandTab{
-          GURL(kChromeUINewTabURL), ApplicationModeForTabOpening::NORMAL,
-          TabOpeningPostOpeningAction::START_QR_CODE_SCANNER};
-    case AppGroupCommandType::kLens:
-      return AppGroupCommandTab{
-          GURL(), ApplicationModeForTabOpening::NORMAL,
-          TabOpeningPostOpeningAction::START_LENS_FROM_HOME_SCREEN_WIDGET};
-    case AppGroupCommandType::kSearchPasswords:
-      return AppGroupCommandTab{GURL(), ApplicationModeForTabOpening::NORMAL,
-                                TabOpeningPostOpeningAction::SEARCH_PASSWORDS};
+// Returns the tab searching `external_text` in `target_mode` with the default
+// search engine of `profile`, or `std::nullopt` if there is no text. An empty
+// text is still searched. Opens the NTP if `profile` has no valid default
+// search engine (e.g. disabled by policy).
+std::optional<AppGroupCommandTab> SearchTextTabForAppGroupCommand(
+    NSString* external_text,
+    ApplicationModeForTabOpening target_mode,
+    ProfileIOS* profile) {
+  if (!external_text) {
+    return std::nullopt;
   }
+  // Incognito uses the default search engine of its original profile, so
+  // `profile` is used in both modes.
+  const GURL url = GenerateResultGURLFromSearchQuery(external_text, profile);
+  return AppGroupCommandTab{
+      .url = url.is_valid() ? url : GURL(kChromeUINewTabURL),
+      .target_mode = target_mode};
 }
 
 }  // namespace
@@ -186,6 +182,8 @@ std::optional<AppGroupCommandTab> TabForAppGroupCommand(
   AppGroupCommandPayload _appGroupCommand;
   // Whether the request is an App Group command from the share extension.
   BOOL _isFromShareExtension;
+  // Re-encodes the image to search with Lens, as it comes from outside the app.
+  std::unique_ptr<web::JavaScriptImageTranscoder> _imageTranscoder;
 }
 
 - (instancetype)initWithURLContext:(UIOpenURLContext*)URLContext
@@ -259,19 +257,240 @@ std::optional<AppGroupCommandTab> TabForAppGroupCommand(
   if (!type) {
     return;
   }
-  std::optional<AppGroupCommandTab> tab =
-      TabForAppGroupCommand(*type, _appGroupCommand.external_text);
+  NSString* externalText = _appGroupCommand.external_text;
+  ProfileIOS* profile = sceneState.profileState.profile;
+  // Image searches don't map to a single tab, as how they open a tab depends on
+  // the default search engine and may be asynchronous. Every other command
+  // opens `tab`, unless it is `std::nullopt` and the command is discarded.
+  std::optional<AppGroupCommandTab> tab;
+  switch (*type) {
+    case AppGroupCommandType::kSearchImage:
+      [self searchAppGroupImageInMode:ApplicationModeForTabOpening::UNDETERMINED
+                           sceneState:sceneState];
+      return;
+    case AppGroupCommandType::kIncognitoSearchImage:
+      [self searchAppGroupImageInMode:ApplicationModeForTabOpening::INCOGNITO
+                           sceneState:sceneState];
+      return;
+    case AppGroupCommandType::kOpenURL:
+      tab = OpenURLTabForAppGroupCommand(
+          externalText, ApplicationModeForTabOpening::UNDETERMINED);
+      break;
+    case AppGroupCommandType::kOpenURLInIncognito:
+      tab = OpenURLTabForAppGroupCommand(
+          externalText, ApplicationModeForTabOpening::INCOGNITO);
+      break;
+    case AppGroupCommandType::kSearchText:
+      tab = SearchTextTabForAppGroupCommand(
+          externalText, ApplicationModeForTabOpening::UNDETERMINED, profile);
+      break;
+    case AppGroupCommandType::kIncognitoSearchText:
+      tab = SearchTextTabForAppGroupCommand(
+          externalText, ApplicationModeForTabOpening::INCOGNITO, profile);
+      break;
+    case AppGroupCommandType::kVoiceSearch:
+      tab = AppGroupCommandTab{GURL(kChromeUINewTabURL),
+                               ApplicationModeForTabOpening::NORMAL,
+                               TabOpeningPostOpeningAction::START_VOICE_SEARCH};
+      break;
+    case AppGroupCommandType::kNewTab:
+      tab = AppGroupCommandTab{GURL(kChromeUINewTabURL),
+                               ApplicationModeForTabOpening::NORMAL};
+      break;
+    case AppGroupCommandType::kFocusOmnibox:
+      tab = AppGroupCommandTab{GURL(kChromeUINewTabURL),
+                               ApplicationModeForTabOpening::NORMAL,
+                               TabOpeningPostOpeningAction::FOCUS_OMNIBOX};
+      break;
+    case AppGroupCommandType::kIncognitoSearch:
+      tab = AppGroupCommandTab{GURL(kChromeUINewTabURL),
+                               ApplicationModeForTabOpening::INCOGNITO,
+                               TabOpeningPostOpeningAction::FOCUS_OMNIBOX};
+      break;
+    case AppGroupCommandType::kQRScanner:
+      tab = AppGroupCommandTab{
+          GURL(kChromeUINewTabURL), ApplicationModeForTabOpening::NORMAL,
+          TabOpeningPostOpeningAction::START_QR_CODE_SCANNER};
+      break;
+    case AppGroupCommandType::kLens:
+      tab = AppGroupCommandTab{
+          GURL(), ApplicationModeForTabOpening::NORMAL,
+          TabOpeningPostOpeningAction::START_LENS_FROM_HOME_SCREEN_WIDGET};
+      break;
+    case AppGroupCommandType::kSearchPasswords:
+      tab = AppGroupCommandTab{GURL(), ApplicationModeForTabOpening::NORMAL,
+                               TabOpeningPostOpeningAction::SEARCH_PASSWORDS};
+      break;
+  }
   if (!tab) {
     return;
   }
 
+  UrlLoadParams urlLoadParams = UrlLoadParams::InNewTab(tab->url);
   [self openTabWithSceneState:sceneState
-                  externalURL:tab->url
-                   virtualURL:GURL()
+                urlLoadParams:urlLoadParams
                    targetMode:tab->target_mode
             postOpeningAction:tab->post_opening_action
-        postOpeningCompletion:nil
-             fromWidgetOrSiri:NO];
+        postOpeningCompletion:nil];
+}
+
+// Searches the image sent by the extension in `targetMode` as the legacy
+// startup flow does: with Lens when available, otherwise with the default
+// search engine if it supports image search, otherwise by only opening the NTP.
+// Commands without an image are discarded.
+- (void)searchAppGroupImageInMode:(ApplicationModeForTabOpening)targetMode
+                       sceneState:(SceneState*)sceneState {
+  NSData* imageData = _appGroupCommand.external_data;
+  if (!imageData) {
+    return;
+  }
+  TemplateURLService* templateURLService =
+      ios::TemplateURLServiceFactory::GetForProfile(
+          sceneState.profileState.profile);
+  if ([self shouldSearchImageWithLens:templateURLService]) {
+    [self openNTPAndSearchImageWithLens:imageData
+                             targetMode:targetMode
+                             sceneState:sceneState];
+    return;
+  }
+  if (!search_engines::SupportsSearchByImage(templateURLService)) {
+    [self openImageSearchTabWithURLLoadParams:UrlLoadParams::InNewTab(
+                                                  GURL(kChromeUINewTabURL))
+                                   targetMode:targetMode
+                        postOpeningCompletion:nil
+                                   sceneState:sceneState];
+    return;
+  }
+  // The block retains `self` until the image is resized for the search
+  // request, while `sceneState` is captured weakly to avoid retaining a scene
+  // that disconnects in the meantime.
+  __weak SceneState* weakSceneState = sceneState;
+  ImageSearchParamGenerator::PrepareImageDataFromDataAsync(
+      imageData, base::BindOnce(^(NSData* resizedImageData) {
+        [self openImageSearchResultsForResizedImageData:resizedImageData
+                                             targetMode:targetMode
+                                             sceneState:weakSceneState];
+      }));
+}
+
+// Returns whether images must be searched with Lens. Logs the Lens
+// availability, with the same entry point as the legacy startup flow.
+- (BOOL)shouldSearchImageWithLens:(TemplateURLService*)templateURLService {
+  return lens_availability::CheckAndLogAvailabilityForLensEntryPoint(
+      LensEntrypoint::ContextMenu,
+      search_engines::SupportsSearchImageWithLens(templateURLService));
+}
+
+// Opens the NTP in `targetMode`, then searches `imageData` with Lens.
+- (void)openNTPAndSearchImageWithLens:(NSData*)imageData
+                           targetMode:(ApplicationModeForTabOpening)targetMode
+                           sceneState:(SceneState*)sceneState {
+  __weak SceneState* weakSceneState = sceneState;
+  ProceduralBlock completion = ^{
+    [self transcodeAndSearchImageWithLens:imageData sceneState:weakSceneState];
+  };
+  [self openImageSearchTabWithURLLoadParams:UrlLoadParams::InNewTab(
+                                                GURL(kChromeUINewTabURL))
+                                 targetMode:targetMode
+                      postOpeningCompletion:completion
+                                 sceneState:sceneState];
+}
+
+// LINT.IfChange(ShareExtensionLensImageSearch)
+// Searches `imageData` with Lens in the current browser of `sceneState`, once
+// it is transcoded, as it comes from outside the app and can't be trusted.
+// `self` owns the transcoder and is retained by its callback until it replies,
+// so that the search outlives the request execution. A request searches at
+// most one image.
+- (void)transcodeAndSearchImageWithLens:(NSData*)imageData
+                             sceneState:(SceneState*)sceneState {
+  CHECK(!_imageTranscoder);
+  if (!sceneState) {
+    return;
+  }
+  _imageTranscoder = std::make_unique<web::JavaScriptImageTranscoder>();
+  __weak SceneState* weakSceneState = sceneState;
+  // TODO(crbug.com/541315801): C2PA: Shared image could have C2PA metadata;
+  // candidate to pass raw bytes.
+  _imageTranscoder->TranscodeImage(
+      imageData, kTranscodedImageType, nil, nil, nil,
+      base::BindOnce(^(NSData* transcodedImageData, NSError* error) {
+        [self searchTranscodedImageWithLens:error ? nil : transcodedImageData
+                                 sceneState:weakSceneState];
+      }));
+}
+
+// Searches the transcoded `imageData` with Lens in the current browser of
+// `sceneState`. Does nothing if `imageData` is nil or can't be decoded, as
+// Lens requires an image, or if the scene has no browser anymore.
+- (void)searchTranscodedImageWithLens:(NSData*)imageData
+                           sceneState:(SceneState*)sceneState {
+  // This is called from the transcoder's callback, so the transcoder must not
+  // be destroyed synchronously.
+  base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(
+      FROM_HERE, std::move(_imageTranscoder));
+  if (!imageData) {
+    return;
+  }
+  // TODO(crbug.com/541315801): C2PA: Shared image could have C2PA metadata;
+  // candidate to pass raw bytes.
+  UIImage* image = [UIImage imageWithData:imageData];
+  Browser* browser = sceneState.browserProviderInterface.currentBrowser;
+  if (!image || !browser) {
+    return;
+  }
+  id<LensCommands> lensHandler =
+      HandlerForProtocol(browser->GetCommandDispatcher(), LensCommands);
+  SearchImageWithLensCommand* command = [[SearchImageWithLensCommand alloc]
+      initWithImage:image
+         entryPoint:LensEntrypoint::ContextMenu];
+  [lensHandler searchImageWithLens:command];
+}
+// LINT.ThenChange(//ios/chrome/browser/shared/coordinator/scene/scene_controller.mm:ShareExtensionLensImageSearch)
+
+// Opens the default search engine results for `resizedImageData`. Does nothing
+// if the scene or its profile went away, or if the default search engine
+// stopped supporting image search while the image was resized.
+- (void)openImageSearchResultsForResizedImageData:(NSData*)resizedImageData
+                                       targetMode:(ApplicationModeForTabOpening)
+                                                      targetMode
+                                       sceneState:(SceneState*)sceneState {
+  ProfileIOS* profile = sceneState.profileState.profile;
+  if (!profile) {
+    // The scene was disconnected or its profile unloaded during the resize.
+    return;
+  }
+  TemplateURLService* templateURLService =
+      ios::TemplateURLServiceFactory::GetForProfile(profile);
+  if (!search_engines::SupportsSearchByImage(templateURLService)) {
+    // The default search engine changed during the resize. Loading the
+    // results would fail the checks of `LoadParamsForResizedImageData()`.
+    return;
+  }
+  UrlLoadParams urlLoadParams =
+      UrlLoadParams::InNewTab(GURL(kChromeUINewTabURL));
+  urlLoadParams.web_params =
+      ImageSearchParamGenerator::LoadParamsForResizedImageData(
+          resizedImageData, GURL(), templateURLService);
+  [self openImageSearchTabWithURLLoadParams:urlLoadParams
+                                 targetMode:targetMode
+                      postOpeningCompletion:nil
+                                 sceneState:sceneState];
+}
+
+// Opens a tab loading `urlLoadParams` in `targetMode` for an image search.
+// Image searches are external requests, so they skip the new tab animation.
+- (void)
+    openImageSearchTabWithURLLoadParams:(UrlLoadParams)urlLoadParams
+                             targetMode:(ApplicationModeForTabOpening)targetMode
+                  postOpeningCompletion:(ProceduralBlock)postOpeningCompletion
+                             sceneState:(SceneState*)sceneState {
+  urlLoadParams.from_external = true;
+  [self openTabWithSceneState:sceneState
+                urlLoadParams:urlLoadParams
+                   targetMode:targetMode
+            postOpeningAction:TabOpeningPostOpeningAction::NO_ACTION
+        postOpeningCompletion:postOpeningCompletion];
 }
 
 // Opens the http(s) URL passed in the `url` query parameter of the `/open`
@@ -286,13 +505,11 @@ std::optional<AppGroupCommandTab> TabForAppGroupCommand(
   }
 
   [self openTabWithSceneState:sceneState
-                  externalURL:externalURL
-                   virtualURL:GURL()
+                urlLoadParams:UrlLoadParams::InNewTab(externalURL)
                    targetMode:ApplicationModeForTabOpening::UNDETERMINED
             postOpeningAction:XCallbackPoaToPostOpeningAction(
                                   parameters[kPostOpeningActionParameter])
-        postOpeningCompletion:nil
-             fromWidgetOrSiri:NO];
+        postOpeningCompletion:nil];
 }
 
 @end

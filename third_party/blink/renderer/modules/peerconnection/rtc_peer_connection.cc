@@ -32,7 +32,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -42,6 +41,7 @@
 #include "base/check.h"
 #include "base/check_op.h"
 #include "base/containers/to_vector.h"
+#include "base/feature_list.h"
 #include "base/lazy_instance.h"
 #include "base/location.h"
 #include "base/logging.h"
@@ -116,6 +116,7 @@
 #include "third_party/blink/renderer/modules/mediastream/media_stream_event.h"
 #include "third_party/blink/renderer/modules/mediastream/media_stream_track_impl.h"
 #include "third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.h"
+#include "third_party/blink/renderer/modules/peerconnection/peer_connection_features.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_certificate.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_certificate_generator.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_data_channel.h"
@@ -246,6 +247,22 @@ bool CallErrorCallbackIfSignalingStateClosed(
   }
 
   return false;
+}
+
+// `type` is a required member of RTCSessionDescriptionInit. The IDL does not
+// enforce it yet so that it can be controlled with the
+// RTCRequireSessionDescriptionType runtime-enabled feature.
+bool ThrowIfSessionDescriptionTypeMissing(
+    const RTCSessionDescriptionInit* session_description_init,
+    ExceptionState& exception_state) {
+  if (session_description_init->hasType() ||
+      !RuntimeEnabledFeatures::RTCRequireSessionDescriptionTypeEnabled()) {
+    return false;
+  }
+  exception_state.ThrowTypeError(
+      "Failed to read the 'type' property from 'RTCSessionDescriptionInit': "
+      "Required member is undefined.");
+  return true;
 }
 
 bool IsIceCandidateMissingSdpMidAndMLineIndex(
@@ -815,7 +832,7 @@ RTCPeerConnection::RTCPeerConnection(
         std::move(g_create_rpc_peer_connection_handler_callback_.Get()).Run();
   } else {
     peer_handler_ = dependency_factory.CreateRTCPeerConnectionHandler(
-        this, window->GetTaskRunner(TaskType::kInternalMedia),
+        this, window->GetTaskRunner(TaskType::kNetworking),
         encoded_insertable_streams_);
   }
 
@@ -892,9 +909,13 @@ ScriptPromise<RTCSessionDescriptionInit> RTCPeerConnection::createOffer(
       MakeGarbageCollected<ScriptPromiseResolver<RTCSessionDescriptionInit>>(
           script_state, exception_state.GetContext());
   auto promise = resolver->Promise();
+  // Must be evaluated before creating the request, which adds itself to the
+  // operations chain.
+  const bool allow_synchronous_failure = AllowSynchronousSdpCreationFailure();
   RTCSessionDescriptionRequest* request =
       RTCSessionDescriptionRequestPromiseImpl::Create(this, resolver,
                                                       /*is_offer=*/true);
+  request->set_allow_synchronous_failure(allow_synchronous_failure);
   ++pending_create_offer_count_;
 
   ExecutionContext* context = ExecutionContext::From(script_state);
@@ -932,10 +953,12 @@ ScriptPromise<IDLUndefined> RTCPeerConnection::createOffer(
     return ToResolvedUndefinedPromise(script_state);
   }
 
+  const bool allow_synchronous_failure = AllowSynchronousSdpCreationFailure();
   RTCSessionDescriptionRequest* request =
       RTCSessionDescriptionRequestImpl::Create(
           GetExecutionContext(), this, success_callback, error_callback,
           /*is_offer=*/true);
+  request->set_allow_synchronous_failure(allow_synchronous_failure);
   ++pending_create_offer_count_;
 
   Vector<std::unique_ptr<RTCRtpTransceiverPlatform>> platform_transceivers =
@@ -967,9 +990,11 @@ ScriptPromise<RTCSessionDescriptionInit> RTCPeerConnection::createAnswer(
       MakeGarbageCollected<ScriptPromiseResolver<RTCSessionDescriptionInit>>(
           script_state, exception_state.GetContext());
   auto promise = resolver->Promise();
+  const bool allow_synchronous_failure = AllowSynchronousSdpCreationFailure();
   RTCSessionDescriptionRequest* request =
       RTCSessionDescriptionRequestPromiseImpl::Create(this, resolver,
                                                       /*is_offer=*/false);
+  request->set_allow_synchronous_failure(allow_synchronous_failure);
   ++pending_create_answer_count_;
   peer_handler_->CreateAnswer(request,
                               ConvertToRTCAnswerOptionsPlatform(options));
@@ -994,10 +1019,12 @@ ScriptPromise<IDLUndefined> RTCPeerConnection::createAnswer(
     return ToResolvedUndefinedPromise(script_state);
   }
 
+  const bool allow_synchronous_failure = AllowSynchronousSdpCreationFailure();
   RTCSessionDescriptionRequest* request =
       RTCSessionDescriptionRequestImpl::Create(
           GetExecutionContext(), this, success_callback, error_callback,
           /*is_offer=*/false);
+  request->set_allow_synchronous_failure(allow_synchronous_failure);
   ++pending_create_answer_count_;
   peer_handler_->CreateAnswer(request, nullptr);
   return ToResolvedUndefinedPromise(script_state);
@@ -1320,6 +1347,13 @@ ScriptPromise<IDLUndefined> RTCPeerConnection::setRemoteDescription(
     ScriptState* script_state,
     const RTCSessionDescriptionInit* session_description_init,
     ExceptionState& exception_state) {
+  // Dictionary conversion happens before the method steps, so this must be
+  // checked first.
+  if (ThrowIfSessionDescriptionTypeMissing(session_description_init,
+                                           exception_state)) {
+    return EmptyPromise();
+  }
+
   if (closed_) {
     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
                                       kSignalingStateClosedMessage);
@@ -1363,7 +1397,16 @@ ScriptPromise<IDLUndefined> RTCPeerConnection::setRemoteDescription(
     ScriptState* script_state,
     const RTCSessionDescriptionInit* session_description_init,
     V8VoidFunction* success_callback,
-    V8RTCPeerConnectionErrorCallback* error_callback) {
+    V8RTCPeerConnectionErrorCallback* error_callback,
+    ExceptionState& exception_state) {
+  // Dictionary conversion happens before the method steps. For
+  // promise-returning methods, a conversion failure rejects the returned
+  // promise and the callbacks are not invoked.
+  if (ThrowIfSessionDescriptionTypeMissing(session_description_init,
+                                           exception_state)) {
+    return EmptyPromise();
+  }
+
   if (CallErrorCallbackIfSignalingStateClosed(
           ExecutionContext::From(script_state), signaling_state_,
           error_callback)) {
@@ -1716,7 +1759,7 @@ ScriptPromise<RTCCertificate> RTCPeerConnection::generateCertificate(
   // destruction as well as the resolver's destruction.
   scoped_refptr<base::SingleThreadTaskRunner> task_runner =
       ExecutionContext::From(script_state)
-          ->GetTaskRunner(blink::TaskType::kInternalMedia);
+          ->GetTaskRunner(blink::TaskType::kNetworking);
   if (!expires) {
     certificate_generator->GenerateCertificate(
         key_params.value(), std::move(completion_callback),
@@ -2030,14 +2073,14 @@ ScriptPromise<RTCStatsReport> RTCPeerConnection::getStats(
   // Find the sender or receiver that represent the selector.
   size_t track_uses = 0u;
   RTCRtpSender* track_sender = nullptr;
-  for (const auto& sender : rtp_senders_) {
+  for (const auto& sender : getSenders()) {
     if (sender->track() == selector) {
       ++track_uses;
       track_sender = sender;
     }
   }
   RTCRtpReceiver* track_receiver = nullptr;
-  for (const auto& receiver : rtp_receivers_) {
+  for (const auto& receiver : getReceivers()) {
     if (receiver->track() == selector) {
       ++track_uses;
       track_receiver = receiver;
@@ -2069,13 +2112,26 @@ RTCPeerConnection::getTransceivers() const {
   return transceivers_;
 }
 
-const HeapVector<Member<RTCRtpSender>>& RTCPeerConnection::getSenders() const {
-  return rtp_senders_;
+HeapVector<Member<RTCRtpSender>> RTCPeerConnection::getSenders() const {
+  HeapVector<Member<RTCRtpSender>> senders;
+  for (const auto& transceiver : transceivers_) {
+    if (transceiver->currentDirection() !=
+        V8RTCRtpTransceiverDirection::Enum::kStopped) {
+      senders.push_back(transceiver->sender());
+    }
+  }
+  return senders;
 }
 
-const HeapVector<Member<RTCRtpReceiver>>& RTCPeerConnection::getReceivers()
-    const {
-  return rtp_receivers_;
+HeapVector<Member<RTCRtpReceiver>> RTCPeerConnection::getReceivers() const {
+  HeapVector<Member<RTCRtpReceiver>> receivers;
+  for (const auto& transceiver : transceivers_) {
+    if (transceiver->currentDirection() !=
+        V8RTCRtpTransceiverDirection::Enum::kStopped) {
+      receivers.push_back(transceiver->receiver());
+    }
+  }
+  return receivers;
 }
 
 RtpContributingSourceCache& RTCPeerConnection::GetRtpContributingSourceCache() {
@@ -2174,7 +2230,7 @@ RTCRtpSender* RTCPeerConnection::addTrack(MediaStreamTrack* track,
                                            &exception_state)) {
     return nullptr;
   }
-  for (const auto& sender : rtp_senders_) {
+  for (const auto& sender : getSenders()) {
     if (sender->track() == track) {
       exception_state.ThrowDOMException(
           DOMExceptionCode::kInvalidAccessError,
@@ -2219,8 +2275,9 @@ void RTCPeerConnection::removeTrack(RTCRtpSender* sender,
                                            &exception_state)) {
     return;
   }
-  auto it = FindSender(*sender->web_sender());
-  if (it == rtp_senders_.end()) {
+  if (!std::ranges::any_of(transceivers_, [&](const auto& transceiver) {
+        return transceiver->sender() == sender;
+      })) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kInvalidAccessError,
         "The sender was not created by this peer connection.");
@@ -2348,29 +2405,16 @@ MediaStreamTrack* RTCPeerConnection::GetTrackForTesting(
 RTCRtpSender* RTCPeerConnection::FindSenderForTrackAndStream(
     MediaStreamTrack* track,
     MediaStream* stream) {
-  for (const auto& rtp_sender : rtp_senders_) {
+  for (const auto& transceiver : transceivers_) {
+    RTCRtpSender* rtp_sender = transceiver->sender();
     if (rtp_sender->track() == track) {
       auto streams = rtp_sender->streams();
       if (streams.size() == 1u && streams[0] == stream) {
-        return rtp_sender.Get();
+        return rtp_sender;
       }
     }
   }
   return nullptr;
-}
-
-HeapVector<Member<RTCRtpSender>>::iterator RTCPeerConnection::FindSender(
-    const RTCRtpSenderPlatform& web_sender) {
-  return std::ranges::find_if(rtp_senders_, [&](const auto& sender) {
-    return sender->web_sender()->Id() == web_sender.Id();
-  });
-}
-
-HeapVector<Member<RTCRtpReceiver>>::iterator RTCPeerConnection::FindReceiver(
-    const RTCRtpReceiverPlatform& platform_receiver) {
-  return std::ranges::find_if(rtp_receivers_, [&](const auto& receiver) {
-    return receiver->platform_receiver()->Id() == platform_receiver.Id();
-  });
 }
 
 HeapVector<Member<RTCRtpTransceiver>>::iterator
@@ -2387,6 +2431,7 @@ RTCPeerConnection::FindTransceiver(
 }
 
 RTCRtpSender* RTCPeerConnection::CreateOrUpdateSender(
+    RTCRtpSender* sender,
     std::unique_ptr<RTCRtpSenderPlatform> rtp_sender_platform,
     String kind) {
   // The track corresponding to |web_track| must already be known to us by being
@@ -2400,18 +2445,14 @@ RTCRtpSender* RTCPeerConnection::CreateOrUpdateSender(
 
   // Create or update sender. If the web sender has stream IDs the sender's
   // streams need to be set separately outside of this method.
-  auto sender_it = FindSender(*rtp_sender_platform);
-  RTCRtpSender* sender;
-  if (sender_it == rtp_senders_.end()) {
+  if (!sender) {
     // Create new sender (with empty stream set).
     sender = MakeGarbageCollected<RTCRtpSender>(
         this, std::move(rtp_sender_platform), kind, track, MediaStreamVector(),
         encoded_insertable_streams_,
-        GetExecutionContext()->GetTaskRunner(TaskType::kInternalMedia));
-    rtp_senders_.push_back(sender);
+        GetExecutionContext()->GetTaskRunner(TaskType::kNetworking));
   } else {
     // Update existing sender (not touching the stream set).
-    sender = *sender_it;
     DCHECK_EQ(sender->web_sender()->Id(), rtp_sender_platform->Id());
     sender->SetTrack(track);
   }
@@ -2422,27 +2463,18 @@ RTCRtpSender* RTCPeerConnection::CreateOrUpdateSender(
 }
 
 RTCRtpReceiver* RTCPeerConnection::CreateOrUpdateReceiver(
+    RTCRtpReceiver* receiver,
     std::unique_ptr<RTCRtpReceiverPlatform> platform_receiver) {
-  auto receiver_it = FindReceiver(*platform_receiver);
-  // Create track.
-  MediaStreamTrack* track;
-  if (receiver_it == rtp_receivers_.end()) {
-    track = MakeGarbageCollected<MediaStreamTrackImpl>(
-        GetExecutionContext(), platform_receiver->Track());
-    RegisterTrack(track);
-  } else {
-    track = (*receiver_it)->track();
-  }
-
   // Create or update receiver. If the web receiver has stream IDs the
   // receiver's streams need to be set separately outside of this method.
-  RTCRtpReceiver* receiver;
-  if (receiver_it == rtp_receivers_.end()) {
-    // Create new receiver.
+  if (!receiver) {
+    MediaStreamTrack* track = MakeGarbageCollected<MediaStreamTrackImpl>(
+        GetExecutionContext(), platform_receiver->Track());
+    RegisterTrack(track);
     receiver = MakeGarbageCollected<RTCRtpReceiver>(
         this, std::move(platform_receiver), track, MediaStreamVector(),
         encoded_insertable_streams_,
-        GetExecutionContext()->GetTaskRunner(TaskType::kInternalMedia));
+        GetExecutionContext()->GetTaskRunner(TaskType::kNetworking));
     // Receiving tracks should be muted by default. SetReadyState() propagates
     // the related state changes to ensure it is muted on all layers. It also
     // fires events - which is not desired - but because they fire synchronously
@@ -2450,12 +2482,9 @@ RTCRtpReceiver* RTCPeerConnection::CreateOrUpdateReceiver(
     // having constructed the track in an already muted state.
     receiver->track()->Component()->Source()->SetReadyState(
         MediaStreamSource::kReadyStateMuted);
-    rtp_receivers_.push_back(receiver);
   } else {
     // Update existing receiver is a no-op.
-    receiver = *receiver_it;
     DCHECK_EQ(receiver->platform_receiver()->Id(), platform_receiver->Id());
-    DCHECK_EQ(receiver->track(), track);  // Its track should never change.
   }
   receiver->set_transport(CreateOrUpdateDtlsTransport(
       receiver->platform_receiver()->DtlsTransport(),
@@ -2469,26 +2498,23 @@ RTCRtpTransceiver* RTCPeerConnection::CreateOrUpdateTransceiver(
                  MediaStreamSource::kTypeAudio)
                     ? "audio"
                     : "video";
-  RTCRtpSender* sender =
-      CreateOrUpdateSender(platform_transceiver->Sender(), kind);
-  RTCRtpReceiver* receiver =
-      CreateOrUpdateReceiver(platform_transceiver->Receiver());
-
-  RTCRtpTransceiver* transceiver;
   auto transceiver_it = FindTransceiver(*platform_transceiver);
-  if (transceiver_it == transceivers_.end()) {
-    // Create new tranceiver.
-    transceiver = MakeGarbageCollected<RTCRtpTransceiver>(
-        this, std::move(platform_transceiver), sender, receiver);
-    transceivers_.push_back(transceiver);
-  } else {
-    // Update existing transceiver.
-    transceiver = *transceiver_it;
-    // The sender and receiver have already been updated above.
-    DCHECK_EQ(transceiver->sender(), sender);
-    DCHECK_EQ(transceiver->receiver(), receiver);
+  if (transceiver_it != transceivers_.end()) {
+    RTCRtpTransceiver* transceiver = *transceiver_it;
+    CreateOrUpdateSender(transceiver->sender(), platform_transceiver->Sender(),
+                         kind);
+    CreateOrUpdateReceiver(transceiver->receiver(),
+                           platform_transceiver->Receiver());
     transceiver->UpdateMembers();
+    return transceiver;
   }
+  RTCRtpSender* sender =
+      CreateOrUpdateSender(nullptr, platform_transceiver->Sender(), kind);
+  RTCRtpReceiver* receiver =
+      CreateOrUpdateReceiver(nullptr, platform_transceiver->Receiver());
+  auto* transceiver = MakeGarbageCollected<RTCRtpTransceiver>(
+      this, std::move(platform_transceiver), sender, receiver);
+  transceivers_.push_back(transceiver);
   return transceiver;
 }
 
@@ -2539,7 +2565,7 @@ RTCDTMFSender* RTCPeerConnection::createDTMFSender(
     return nullptr;
   }
   RTCRtpSender* found_rtp_sender = nullptr;
-  for (const auto& rtp_sender : rtp_senders_) {
+  for (const auto& rtp_sender : getSenders()) {
     if (rtp_sender->track() == track) {
       found_rtp_sender = rtp_sender;
       break;
@@ -2596,6 +2622,21 @@ void RTCPeerConnection::NoteCreateOfferFailed() {
 void RTCPeerConnection::NoteCreateAnswerFailed() {
   DCHECK_GT(pending_create_answer_count_, 0);
   --pending_create_answer_count_;
+}
+
+void RTCPeerConnection::NoteChainedOperationStarted() {
+  ++unsettled_chained_operations_count_;
+}
+
+void RTCPeerConnection::NoteChainedOperationSettled() {
+  DCHECK_GT(unsettled_chained_operations_count_, 0);
+  --unsettled_chained_operations_count_;
+}
+
+bool RTCPeerConnection::AllowSynchronousSdpCreationFailure() const {
+  return unsettled_chained_operations_count_ == 0 ||
+         !base::FeatureList::IsEnabled(
+             kWebRtcOperationsChainTracksUnsettledPromises);
 }
 
 void RTCPeerConnection::OnStreamAddTrack(MediaStream* stream,
@@ -2764,22 +2805,26 @@ void RTCPeerConnection::DidModifyTransceivers(
       }
     }
   }
-  // Update the rtp_senders_ and rtp_receivers_ members to only contain
-  // senders and receivers that are in the current set of transceivers.
-  rtp_senders_.clear();
-  rtp_receivers_.clear();
-  for (auto& transceiver : transceivers_) {
-    rtp_senders_.push_back(transceiver->sender());
-    rtp_receivers_.push_back(transceiver->receiver());
-  }
-
   MediaStreamVector current_streams = getRemoteStreams();
 
   // Modify and fire "pc.onsignalingchange" synchronously.
   if (signaling_state_ == webrtc::PeerConnectionInterface::kHaveLocalOffer &&
       signaling_state == webrtc::PeerConnectionInterface::kHaveRemoteOffer) {
     // Inject missing kStable in case of implicit rollback.
-    ChangeSignalingState(webrtc::PeerConnectionInterface::kStable, true);
+    if (base::FeatureList::IsEnabled(
+            kWebRtcImplicitRollbackClearsPendingRemoteDescription)) {
+      // The new remote offer has already been stored by
+      // DidChangeSessionDescriptions(), but it must not be visible until the
+      // transition to kHaveRemoteOffer. Keep pendingRemoteDescription null
+      // while firing the event for the injected kStable state.
+      RTCSessionDescription* new_pending_remote_description =
+          pending_remote_description_.Get();
+      pending_remote_description_ = nullptr;
+      ChangeSignalingState(webrtc::PeerConnectionInterface::kStable, true);
+      pending_remote_description_ = new_pending_remote_description;
+    } else {
+      ChangeSignalingState(webrtc::PeerConnectionInterface::kStable, true);
+    }
   }
   ChangeSignalingState(signaling_state, true);
 
@@ -3258,8 +3303,6 @@ void RTCPeerConnection::Trace(Visitor* visitor) const {
   visitor->Trace(pending_remote_description_);
   visitor->Trace(current_remote_description_);
   visitor->Trace(tracks_);
-  visitor->Trace(rtp_senders_);
-  visitor->Trace(rtp_receivers_);
   visitor->Trace(transceivers_);
   visitor->Trace(scheduled_events_);
   visitor->Trace(dtls_transports_by_native_transport_);

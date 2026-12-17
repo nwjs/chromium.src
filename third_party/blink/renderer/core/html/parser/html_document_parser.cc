@@ -31,6 +31,7 @@
 #include "base/feature_list.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/no_destructor.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/rand_util.h"
 #include "base/strings/strcat.h"
@@ -143,12 +144,11 @@ NonMainThread* GetPreloadScannerThread() {
   // The preload scanner relies on parsing CSS, which requires creating garbage
   // collected objects. This means the thread the scanning runs on must be GC
   // enabled.
-  DEFINE_STATIC_LOCAL(
-      std::unique_ptr<NonMainThread>, preload_scanner_thread,
-      (NonMainThread::CreateThread(
+  static base::NoDestructor<std::unique_ptr<NonMainThread>>
+      preload_scanner_thread(NonMainThread::CreateThread(
           ThreadCreationParams(ThreadType::kPreloadScannerThread)
-              .SetSupportsGC(true))));
-  return preload_scanner_thread.get();
+              .SetSupportsGC(true)));
+  return preload_scanner_thread->get();
 }
 
 PreloadProcessingMode GetPreloadProcessingMode() {
@@ -233,7 +233,7 @@ base::TimeDelta GetTimedBudget(int times_yielded) {
   return kLongParserBudgetValue;
 }
 
-class EndIfDelayedForbiddenScope {
+class [[nodiscard]] EndIfDelayedForbiddenScope {
   STACK_ALLOCATED();
 
  public:
@@ -247,7 +247,7 @@ class EndIfDelayedForbiddenScope {
   HTMLDocumentParserState* state_;
 };
 
-class AttemptToEndForbiddenScope {
+class [[nodiscard]] AttemptToEndForbiddenScope {
   STACK_ALLOCATED();
 
  public:
@@ -260,7 +260,7 @@ class AttemptToEndForbiddenScope {
   HTMLDocumentParserState* state_;
 };
 
-class ShouldCompleteScope {
+class [[nodiscard]] ShouldCompleteScope {
   STACK_ALLOCATED();
 
  public:
@@ -1744,19 +1744,6 @@ void HTMLDocumentParser::ProcessPreloadData(
     }
   }
 
-  if (base::FeatureList::IsEnabled(
-          features::kLowPriorityAsyncScriptExecution) &&
-      features::kLowPriorityAsyncScriptExecutionDisableWhenLcpNotInHtmlParam
-          .Get()) {
-    // Update main document whether LCP element was discovered in HTML.
-    Document* document = GetDocument();
-    LocalFrame* frame = document->GetFrame();
-    if (preload_data->has_located_potential_lcp_element && frame &&
-        frame->IsMainFrame()) {
-      document->SetLcpElementFoundInHtml(true);
-    }
-  }
-
   MaybeFetchQueuedPreloads();
 }
 
@@ -1772,9 +1759,6 @@ void HTMLDocumentParser::MaybeFetchQueuedPreloads() {
   base::ElapsedTimer timer;
   preloader_->TakeAndPreload(queued_preloads_);
   base::TimeDelta elapsed_time = timer.Elapsed();
-  base::UmaHistogramTimes(base::StrCat({"Blink.FetchQueuedPreloadsTime",
-                                        GetPreloadHistogramSuffix()}),
-                          elapsed_time);
   if (metrics_reporter_) {
     metrics_reporter_->AddFetchQueuedPreloadsTime(
         elapsed_time.InMicroseconds());

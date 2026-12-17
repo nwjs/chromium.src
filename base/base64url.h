@@ -5,6 +5,8 @@
 #ifndef BASE_BASE64URL_H_
 #define BASE_BASE64URL_H_
 
+#include <stdint.h>
+
 #include <optional>
 #include <string>
 #include <string_view>
@@ -23,19 +25,19 @@ enum class Base64UrlEncodePolicy {
   OMIT_PADDING
 };
 
-// Encodes the |input| binary data in base64url, defined in RFC 4648:
+// Encodes the `input` binary data in base64url, defined in RFC 4648:
 // https://tools.ietf.org/html/rfc4648#section-5
 //
-// The |policy| defines whether padding should be included or omitted from the
-// encoded |*output|. |input| and |*output| may reference the same storage.
-BASE_EXPORT void Base64UrlEncode(span<const uint8_t> input,
-                                 Base64UrlEncodePolicy policy,
-                                 std::string* output);
+// The `policy` defines whether padding should be included or omitted from the
+// encoded output.
+[[nodiscard]] BASE_EXPORT std::string Base64UrlEncode(
+    span<const uint8_t> input,
+    Base64UrlEncodePolicy policy);
 
 // Same as the previous function, but accepts an input string.
-BASE_EXPORT void Base64UrlEncode(std::string_view input,
-                                 Base64UrlEncodePolicy policy,
-                                 std::string* output);
+[[nodiscard]] BASE_EXPORT std::string Base64UrlEncode(
+    std::string_view input,
+    Base64UrlEncodePolicy policy);
 
 // Same as Base64UrlEncode(), but does not access any base::Feature.
 // This is only necessary for code that runs at early startup before

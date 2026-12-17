@@ -205,22 +205,24 @@ bool PaintOpBufferSerializer::SerializeOpWithFlags<float>(
     const PaintOpWithFlags& flags_op,
     const PlaybackParams& params,
     float alpha) {
-  if (alpha == 1.0f && flags_op.flags.isAntiAlias()) {
+  if (alpha == 1.0f && flags_op.flags.isAntiAlias() &&
+      !flags_op.flags.getPaintColor().has_deferred_color()) {
     // There's no need to spend CPU time on copying and restoring the flags
     // struct below (verified by the DCHECK). Note that this if test depends
     // on the internal logic of ScopedRasterFlags not calling MutableFlags().
     DCHECK_EQ(
         &flags_op.flags,
         ScopedRasterFlags(&flags_op.flags, nullptr, canvas->getTotalMatrix(),
-                          options_.max_texture_size, alpha)
+                          options_.max_texture_size, alpha,
+                          options_.raster_inducing_values)
             .flags());
     return SerializeOp(canvas, flags_op, &flags_op.flags, params);
   }
   // We use a null |image_provider| here because images are decoded during
   // serialization.
-  const ScopedRasterFlags scoped_flags(&flags_op.flags, nullptr,
-                                       canvas->getTotalMatrix(),
-                                       options_.max_texture_size, alpha);
+  const ScopedRasterFlags scoped_flags(
+      &flags_op.flags, nullptr, canvas->getTotalMatrix(),
+      options_.max_texture_size, alpha, options_.raster_inducing_values);
   const PaintFlags* flags_to_serialize = scoped_flags.flags();
   if (!flags_to_serialize) {
     return true;
@@ -324,9 +326,9 @@ bool PaintOpBufferSerializer::WillSerializeNextOp<float>(
                              paint_image.height());
     }
 
-    ImageProvider::ScopedResult result =
-        options_.image_provider->GetRasterContent(DrawImage(paint_image));
-    if (!result || !result.has_paint_record()) {
+    std::optional<PaintRecord> record =
+        options_.image_provider->GetPaintRecord(paint_image);
+    if (!record) {
       return true;
     }
 
@@ -359,7 +361,7 @@ bool PaintOpBufferSerializer::WillSerializeNextOp<float>(
       }
     }
 
-    SerializeBuffer(canvas, result.ReleaseAsRecord().buffer(), nullptr);
+    SerializeBuffer(canvas, record->buffer(), nullptr);
     RestoreToCount(canvas, save_count, params);
     return true;
   } else {

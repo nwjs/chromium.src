@@ -7,7 +7,6 @@ import './password_list_item.js';
 import './dialogs/add_password_dialog.js';
 import './dialogs/auth_timed_out_dialog.js';
 import './notification_cards/notification_card.js';
-import './notification_cards/notification_cards_browser_proxy.js';
 
 import {PrefServiceObserverMixinLit} from '/shared/settings/prefs2/pref_service_observer_mixin_lit.js';
 import {getInstance as getAnnouncerInstance} from 'chrome://resources/cr_elements/cr_a11y_announcer/cr_a11y_announcer.js';
@@ -29,8 +28,8 @@ import {getCss} from './passwords_section.css.js';
 import {getHtml} from './passwords_section.html.js';
 import {isSavingNewPasswordsBlockedByMandatoryPolicy} from './prefs/policy_utils.js';
 import type {Route} from './router.js';
-import {Page, RouteObserverMixinLit, Router, UrlParam} from './router.js';
-import {UserUtilMixinLit} from './user_utils_mixin_lit.js';
+import {Page, RouteObserverMixin, Router, UrlParam} from './router.js';
+import {TrustedVaultUnlockDialogSource, UserUtilMixin} from './user_utils_mixin.js';
 
 export interface PasswordsSectionElement {
   $: {
@@ -44,7 +43,7 @@ export interface PasswordsSectionElement {
 }
 
 const PasswordsSectionElementBase = PrefServiceObserverMixinLit(
-    UserUtilMixinLit(RouteObserverMixinLit(I18nMixinLit(CrLitElement))));
+    UserUtilMixin(RouteObserverMixin(I18nMixinLit(CrLitElement))));
 
 export class PasswordsSectionElement extends PasswordsSectionElementBase {
   static get is() {
@@ -79,7 +78,7 @@ export class PasswordsSectionElement extends PasswordsSectionElementBase {
     };
   }
 
-  accessor focusConfig: FocusConfig;
+  accessor focusConfig: FocusConfig = new Map();
   private accessor groups_: chrome.passwordsPrivate.CredentialGroup[]|null =
       null;
   protected accessor filteredGroups_:
@@ -222,7 +221,7 @@ export class PasswordsSectionElement extends PasswordsSectionElementBase {
   protected onAddPasswordClick_() {
     this.executeIfTrustedVaultUnlocked(() => {
       this.showAddPasswordDialog_ = true;
-    });
+    }, TrustedVaultUnlockDialogSource.ADD_PASSWORD);
   }
 
   protected onAddPasswordDialogClose_() {

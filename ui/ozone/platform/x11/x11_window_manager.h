@@ -49,6 +49,11 @@ class X11WindowManager {
   // OnLostCapture.
   void UngrabEvents(X11Window* window);
 
+  // Notifies all other X11Windows that `window` synchronously claimed input
+  // focus via SetInputFocus, so they drop stale focus state immediately rather
+  // than waiting for an asynchronous FocusOut event.
+  void OnWindowFocused(X11Window* window);
+
   // Gets the current X11PlatformWindow recipient of mouse events.
   X11Window* located_events_grabber() const { return located_events_grabber_; }
 
@@ -56,6 +61,7 @@ class X11WindowManager {
   void AddWindow(X11Window* window);
   void RemoveWindow(X11Window* window);
   X11Window* GetWindow(gfx::AcceleratedWidget widget) const;
+  X11Window* GetCurrentActiveWindow() const;
 
   // Returns true if pointer events are currently being delivered to Chrome,
   // i.e. the pointer is inside one of the windows or Chrome holds an active
@@ -88,8 +94,7 @@ class X11WindowManager {
   raw_ptr<X11Window> located_events_grabber_ = nullptr;
   raw_ptr<X11Window> window_mouse_currently_on_ = nullptr;
 
-  base::flat_map<gfx::AcceleratedWidget, raw_ptr<X11Window, CtnExperimental>>
-      windows_;
+  base::flat_map<gfx::AcceleratedWidget, raw_ptr<X11Window>> windows_;
 
   // Touch sequences that were dispatched to a window and have not ended, keyed
   // by id.

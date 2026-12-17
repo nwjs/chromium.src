@@ -455,7 +455,7 @@ class CORE_EXPORT FragmentItem final {
   // Layout-generated text has two offsets; one for its own generated string,
   // and the other for the container. |TextOffset| returns the former, while
   // this function returns the latter.
-  unsigned StartOffsetInContainer(const InlineCursor& container) const;
+  wtf_size_t StartOffsetInContainer(const InlineCursor& container) const;
 
   StringView Text(const FragmentItems& items) const;
   StringView GeneratedText() const {
@@ -467,7 +467,7 @@ class CORE_EXPORT FragmentItem final {
   // Compute the inline position from text offset, in logical coordinate
   // relative to this fragment suitable for |LocalCaretRect|.
   LayoutUnit CaretInlinePositionForOffset(StringView text,
-                                          unsigned offset) const;
+                                          wtf_size_t offset) const;
 
   // Compute line-relative coordinates for given offsets, this is not
   // flow-relative:
@@ -475,15 +475,15 @@ class CORE_EXPORT FragmentItem final {
   // https://drafts.csswg.org/css-writing-modes-3/#line-directions
   std::pair<LayoutUnit, LayoutUnit> LineLeftAndRightForOffsets(
       StringView text,
-      unsigned start_offset,
-      unsigned end_offset) const;
+      wtf_size_t start_offset,
+      wtf_size_t end_offset) const;
 
   // The layout box of text in (start, end) range in local coordinate.
   // Start and end offsets must be between StartOffset() and EndOffset().
   // This returns a scaled PhysicalRect for kSVGText type.
   PhysicalRect LocalRect(StringView text,
-                         unsigned start_offset,
-                         unsigned end_offset) const;
+                         wtf_size_t start_offset,
+                         wtf_size_t end_offset) const;
 
   // The base direction of line. Also known as the paragraph direction. This may
   // be different from the direction of the container box when first-line style
@@ -505,10 +505,10 @@ class CORE_EXPORT FragmentItem final {
   // in DOM tree.
   PositionWithAffinity PositionForPointInText(const PhysicalOffset& point,
                                               const InlineCursor& cursor) const;
-  PositionWithAffinity PositionForPointInText(unsigned text_offset,
+  PositionWithAffinity PositionForPointInText(wtf_size_t text_offset,
                                               const InlineCursor& cursor) const;
-  unsigned TextOffsetForPoint(const PhysicalOffset& point,
-                              const FragmentItems& items) const;
+  wtf_size_t TextOffsetForPoint(const PhysicalOffset& point,
+                                const FragmentItems& items) const;
 
   // True if this item is associated with over/under ruby annotations.
   // These functions are valid only if IsText() is true.
@@ -665,21 +665,21 @@ class CORE_EXPORT FragmentItem final {
   static constexpr size_t kSubTypeBits = 3;
 
   // Note: We should not add |bidi_level_| because it is used only for layout.
-  const unsigned const_type_ : kConstTypeBits;  // ItemType
-  unsigned sub_type_ : kSubTypeBits;            // TextItemType or LineBoxType
-  unsigned style_variant_ : 2;                  // StyleVariant
-  unsigned is_hidden_due_to_layout_ : 1;
+  const uint32_t const_type_ : kConstTypeBits;  // ItemType
+  uint32_t sub_type_ : kSubTypeBits;            // TextItemType or LineBoxType
+  uint32_t style_variant_ : 2;                  // StyleVariant
+  uint32_t is_hidden_due_to_layout_ : 1;
   // Note: For |TextItem| and |GeneratedTextItem|, |text_direction_| equals to
   // |ShapeResult::Direction()|.
-  unsigned text_direction_ : 1;  // TextDirection.
-  unsigned has_over_annotation_ : 1 = 0;
-  unsigned has_under_annotation_ : 1 = 0;
+  uint32_t text_direction_ : 1;  // TextDirection.
+  uint32_t has_over_annotation_ : 1 = 0;
+  uint32_t has_under_annotation_ : 1 = 0;
 
-  unsigned ink_overflow_type_ : InkOverflow::kTypeBits;
+  uint32_t ink_overflow_type_ : InkOverflow::kTypeBits;
 
-  mutable unsigned is_dirty_ : 1;
+  mutable uint32_t is_dirty_ : 1;
 
-  mutable unsigned is_last_for_node_ : 1;
+  mutable uint32_t is_last_for_node_ : 1;
 };
 
 inline bool FragmentItem::CanReuse() const {

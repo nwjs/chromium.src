@@ -1,0 +1,26 @@
+upstream {
+  version: "android-17.0.0_r1"
+  artifacts {
+    git {
+      repository: "https://android.googlesource.com/platform/art"
+      commit: "b753cf97923c3695338d21466fa14c57b480a59a"
+    }
+  }
+}
+stages {
+  input {
+    patch { copybara {} }
+  }
+  publish { git {} }
+}
+latest {
+  generic {
+    format: "android-${n0}.0.0_r${n1}"
+    regex_groups { key: "n0" value: "[0-9]+" }
+    regex_groups { key: "n1" value: "[0-9]+" }
+  }
+  git {
+    repository: "https://android.googlesource.com/platform/art"
+    tags {}
+  }
+}

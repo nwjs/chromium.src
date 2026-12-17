@@ -6,7 +6,10 @@
 #define CONTENT_BROWSER_DECLARATIVE_PERFORMANCE_OBSERVER_DECLARATIVE_PERFORMANCE_OBSERVER_H_
 
 #include <optional>
+#include <string>
 
+#include "base/containers/enum_set.h"
+#include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/time/time.h"
 #include "base/values.h"
@@ -20,9 +23,11 @@
 #include "services/network/public/mojom/declarative_performance_observer.mojom.h"
 #include "third_party/blink/public/mojom/timing/declarative_performance_observer.mojom.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 namespace content {
 
+class DeclarativePerformanceObserverStore;
 class NavigationHandle;
 class StoragePartition;
 
@@ -59,9 +64,23 @@ class CONTENT_EXPORT DeclarativePerformanceObserver
       std::vector<blink::mojom::DeclarativePerformanceEntryPtr> entries)
       override;
 
+  // Records a pre-header navigation failure entry for `handle`'s origin into
+  // `partition`'s persistent store when that origin has opted in to early
+  // failure capture. No-ops when `handle` or `partition` is null or when the
+  // origin has no opt-in policy.
   static void RecordEarlyNavigationFailure(NavigationHandle* handle,
-                                           StoragePartition* partition,
-                                           int net_error);
+                                           StoragePartition* partition);
+
+  // Queues and dispatches a single-session report using a transient reporting
+  // source when a primary main-frame navigation with cryptographic non-opaque
+  // commit `origin` is aborted after receiving response headers and before
+  // committing a document.
+  static void FlushAbortedPostHeaderNavigation(
+      NavigationHandle* handle,
+      const url::Origin& origin,
+      StoragePartition* partition,
+      const std::optional<base::flat_map<std::string, std::string>>&
+          reporting_endpoints);
 
   static void Bind(
       RenderFrameHost* rfh,
@@ -94,10 +113,19 @@ class CONTENT_EXPORT DeclarativePerformanceObserver
   void FlushMetrics();
   void AppendSessionEndEntry();
   void EndSessionAndFlush();
+
+  // The persistent store backing this document's partition, or null if the
+  // partition has none.
+  DeclarativePerformanceObserverStore* GetEarlyFailureStore() const;
+
+  // Hands the stored early failure reports for this document's origin over to
+  // `OnEarlyFailureReportsTaken`, deleting them from the store.
+  void TakeEarlyFailureReports();
+
   void OnEarlyFailureReportsTaken(base::ListValue reports);
 
   std::string reporting_endpoint_;
-  base::flat_set<network::mojom::PerformanceEntryType> enabled_types_;
+  base::EnumSet<network::mojom::PerformanceEntryType> enabled_types_;
   std::optional<base::flat_set<std::string>> include_user_timing_;
 
   static constexpr size_t kMaxDocumentBufferBytes = 640 * 1024;

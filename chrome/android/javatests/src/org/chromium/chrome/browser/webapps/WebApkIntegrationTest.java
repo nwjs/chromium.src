@@ -53,6 +53,8 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.test.MockCertVerifierRuleAndroid;
 import org.chromium.chrome.test.ChromeActivityTestRule;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
+import org.chromium.chrome.test.transit.page.BasePageStation;
+import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.components.webapk.lib.client.WebApkValidator;
 import org.chromium.components.webapk.proto.WebApkProto;
@@ -364,8 +366,7 @@ public class WebApkIntegrationTest {
                     ChromeActivityTestRule.waitFor(ChromeTabbedActivity.class, STARTUP_TIMEOUT);
             ChromeActivityTestRule.waitForActivityCompletelyLoaded(tabbedActivity);
             Tab tab = ThreadUtils.runOnUiThreadBlocking(() -> tabbedActivity.getActivityTab());
-            ChromeTabUtils.loadUrlOnUiThread(tab, pageUrl);
-            ChromeTabUtils.waitForTabPageLoaded(tab, pageUrl);
+            BasePageStation.loadUrlTo(tab, pageUrl).reach(WebPageStation.at(pageUrl).shownIn(tab));
 
             HistogramWatcher installWatcher =
                     HistogramWatcher.newSingleRecordWatcher("WebApk.Install.InstallEvent", 3);

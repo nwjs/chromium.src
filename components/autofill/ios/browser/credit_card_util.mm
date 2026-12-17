@@ -4,13 +4,14 @@
 
 #import "components/autofill/ios/browser/credit_card_util.h"
 
+#import "base/i18n/language_tag.h"
 #import "base/strings/sys_string_conversions.h"
 #import "components/autofill/core/browser/data_model/payments/credit_card.h"
 
 namespace autofill {
 
 NSString* GetCreditCardName(const CreditCard& credit_card,
-                            const std::string& locale) {
+                            const base::i18n::LanguageTag& locale) {
   return base::SysUTF16ToNSString(
       credit_card.GetInfo(autofill::CREDIT_CARD_NAME_FULL, locale));
 }

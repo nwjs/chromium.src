@@ -48,6 +48,31 @@ try_.builder(
 )
 
 try_.builder(
+    name = "3pp-linux-arm64-packager",
+    description_html = "Chromium 3PP packager for the Linux ARM64 platform.",
+    executable = "recipe:chromium_3pp",
+    builderless = False,
+    cores = 8,
+    os = os.LINUX_DEFAULT,
+    contact_team_email = "chrome-linux-engprod@google.com",
+    # TODO(crbug.com/579508504): Uncomment once the builder is verified to work.
+    # cq_settings = try_.cq_settings(
+    #     location_filters = [
+    #         # Only the snap runtime is built by this linux-arm64 packager.
+    #         "chrome/installer/linux/snap/runtime/3pp/.+",
+    #     ],
+    # ),
+    execution_timeout = 6 * time.hour,
+    properties = {
+        "$build/chromium_3pp": {
+            "platform": "linux-arm64",
+            "package_prefix": "chromium_3pp",
+            "gclient_config": "chromium",
+        },
+    },
+)
+
+try_.builder(
     name = "3pp-mac-amd64-packager",
     description_html = "Chromium 3PP packager on Mac AMD64 platform.",
     executable = "recipe:chromium_3pp",
@@ -432,5 +457,10 @@ try_.builder(
     cores = 2,
     os = os.LINUX_DEFAULT,
     contact_team_email = "chrome-test-infra-mx@google.com",
+    experiments = {
+        # Like the CQ builders, so the test IDs match their LUCI Analysis
+        # history, e.g. to exonerate known flaky failures.
+        "chromium_tests.resultdb_module": 100,
+    },
     service_account = "chromium-orchestrator@chops-service-accounts.iam.gserviceaccount.com",
 )

@@ -185,9 +185,8 @@ void OptimizationGuideService::OnNavigationStartOrRedirect(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(navigation_data);
 
-  base::flat_set<optimization_guide::proto::OptimizationType>
-      registered_optimization_types =
-          hints_manager_->registered_optimization_types();
+  optimization_guide::OptimizationTypeSet registered_optimization_types =
+      hints_manager_->registered_optimization_types();
   if (!registered_optimization_types.empty()) {
     hints_manager_->OnNavigationStartOrRedirect(navigation_data,
                                                 base::DoNothing());
@@ -205,8 +204,7 @@ void OptimizationGuideService::OnNavigationFinish(
 }
 
 void OptimizationGuideService::RegisterOptimizationTypes(
-    const std::vector<optimization_guide::proto::OptimizationType>&
-        optimization_types) {
+    optimization_guide::OptimizationTypeSet optimization_types) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   hints_manager_->RegisterOptimizationTypes(optimization_types);
 }
@@ -240,8 +238,7 @@ OptimizationGuideService::CanApplyOptimization(
 
 void OptimizationGuideService::CanApplyOptimizationOnDemand(
     const std::vector<GURL>& urls,
-    const base::flat_set<optimization_guide::proto::OptimizationType>&
-        optimization_types,
+    optimization_guide::OptimizationTypeSet optimization_types,
     optimization_guide::proto::RequestContext request_context,
     optimization_guide::OnDemandOptimizationGuideDecisionRepeatingCallback
         callback,

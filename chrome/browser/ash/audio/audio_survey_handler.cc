@@ -4,13 +4,28 @@
 
 #include "chrome/browser/ash/audio/audio_survey_handler.h"
 
+#include "base/check_deref.h"
 #include "base/feature_list.h"
 #include "base/logging.h"
 #include "chrome/browser/ash/hats/hats_config.h"
 #include "chrome/browser/ash/hats/hats_notification_controller.h"
-#include "chrome/browser/profiles/profile_manager.h"
+#include "components/account_id/account_id.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
+#include "components/user_manager/user.h"
+#include "components/user_manager/user_manager.h"
 
 namespace ash {
+
+namespace {
+
+// The user `account_id` names, who is signed in whenever this is reached.
+user_manager::User& FindUser(const AccountId& account_id) {
+  return CHECK_DEREF(
+      user_manager::UserManager::Get()->FindUserAndModify(account_id));
+}
+
+}  // namespace
 
 const HatsConfig& GetHatsConfig(CrasAudioHandler::SurveyType type) {
   switch (type) {
@@ -37,23 +52,26 @@ class AudioSurveyHandlerDelegate : public AudioSurveyHandler::Delegate {
     CrasAudioHandler::Get()->RemoveAudioObserver(observer);
   }
 
-  bool ShouldShowSurvey(CrasAudioHandler::SurveyType type) const override {
+  bool ShouldShowSurvey(CrasAudioHandler::SurveyType type,
+                        const AccountId& account_id) const override {
     return !hats_notification_controllers_.contains(type) &&
-           HatsNotificationController::ShouldShowSurveyToProfile(
-               ProfileManager::GetActiveUserProfile(), GetHatsConfig(type));
+           HatsNotificationController::ShouldShowSurveyToUser(
+               FindUser(account_id), GetHatsConfig(type));
   }
 
   void ShowSurvey(CrasAudioHandler::SurveyType type,
-                  const CrasAudioHandler::AudioSurveyData& data) override {
+                  const CrasAudioHandler::AudioSurveyData& data,
+                  const AccountId& account_id) override {
     base::SysInfo::GetHardwareInfo(
         base::BindOnce(&AudioSurveyHandlerDelegate::OnHardwareInfoFetched,
-                       weak_ptr_factory_.GetWeakPtr(), type, data));
+                       weak_ptr_factory_.GetWeakPtr(), type, data, account_id));
   }
 
  private:
   void OnHardwareInfoFetched(
       CrasAudioHandler::SurveyType type,
       const CrasAudioHandler::AudioSurveyData& audio_specific_data,
+      const AccountId& account_id,
       base::SysInfo::HardwareInfo hardware_info);
 
   base::flat_map<CrasAudioHandler::SurveyType,
@@ -80,19 +98,27 @@ AudioSurveyHandler::~AudioSurveyHandler() = default;
 
 void AudioSurveyHandler::OnSurveyTriggered(
     const CrasAudioHandler::AudioSurvey& survey) {
-  auto type = survey.type();
-  if (!delegate_->ShouldShowSurvey(type)) {
+  // The audio server decides when to trigger, so this is the first point that
+  // can say who the survey is for. There is nobody to ask before log in.
+  const session_manager::Session* const session =
+      session_manager::SessionManager::Get()->GetActiveSession();
+  if (!session) {
     return;
   }
 
-  delegate_->ShowSurvey(type, survey.data());
+  auto type = survey.type();
+  if (!delegate_->ShouldShowSurvey(type, session->account_id())) {
+    return;
+  }
+
+  delegate_->ShowSurvey(type, survey.data(), session->account_id());
 }
 
 void AudioSurveyHandlerDelegate::OnHardwareInfoFetched(
     CrasAudioHandler::SurveyType type,
     const CrasAudioHandler::AudioSurveyData& audio_specific_data,
+    const AccountId& account_id,
     base::SysInfo::HardwareInfo hardware_info) {
-  Profile* profile = ProfileManager::GetActiveUserProfile();
   base::flat_map<std::string, std::string> survey_data = {
       {"Board", base::SysInfo::GetLsbReleaseBoard()},
       {"Model", hardware_info.model}};
@@ -100,7 +126,7 @@ void AudioSurveyHandlerDelegate::OnHardwareInfoFetched(
 
   hats_notification_controllers_[type] =
       base::MakeRefCounted<HatsNotificationController>(
-          profile, GetHatsConfig(type), survey_data);
+          &FindUser(account_id), GetHatsConfig(type), survey_data);
 }
 
 }  // namespace ash

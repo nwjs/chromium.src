@@ -80,6 +80,7 @@ enum class ChildBindingState;
 }  // namespace base
 
 namespace blink {
+enum class RendererProcessCapability : uint32_t;
 class StorageKey;
 }  // namespace blink
 
@@ -143,6 +144,27 @@ class CONTENT_EXPORT RenderProcessHost : public IPC::Listener,
   enum class CrashReportMode {
     NO_CRASH_DUMP,
     GENERATE_CRASH_DUMP,
+  };
+
+  // Browser-side timestamps for the most recent launch of this process
+  // (reset by each `Init()`). Fields stay null until the corresponding event
+  // happens. For the in-process renderer, `launch_begin` and `launch_complete`
+  // are set to `GetProcessLaunchedTime()`. For a spare process, these reflect
+  // when it was pre-launched, not when it was assigned.
+  struct StartupTimings {
+    // When `Init()` started launching the process
+    // (`ChildProcessLauncherHelper` construction). Unlike `GetLastInitTime()`,
+    // which is set at the end of `Init()` after `OnRenderProcessHostCreated()`
+    // observers run (and can therefore be later than `launch_begin`), this is
+    // recorded before the `OnRenderProcessHostCreated()` observers run.
+    base::TimeTicks init_start;
+
+    // When the process launcher thread started launching the process.
+    base::TimeTicks launch_begin;
+
+    // When the process launcher thread finished launching the process. On
+    // Android this is after the child service has connected.
+    base::TimeTicks launch_complete;
   };
 
   enum class NotificationServiceCreatorType {
@@ -251,12 +273,12 @@ class CONTENT_EXPORT RenderProcessHost : public IPC::Listener,
   virtual void OnImmersiveXrSessionStopped() = 0;
   virtual bool HasImmersiveXrSessionForTesting() const = 0;
 
-  // Returns true if the process is hosting a Top Chrome WebUI, e.g., Tab
-  // Search, Side Panel, Initial WebUI. High-privilege WebUIs that share
-  // processes use this to ensure they don't share with non-Top Chrome WebUIs.
-  //
-  // This function is defined on all platforms, but is expected to always return
-  // false on platforms that do not support Top Chrome WebUIs, e.g., Android.
+  // Returns true if this process was created for a Top Chrome WebUI, i.e. for
+  // a `SiteInstance` whose site URL satisfies
+  // `ContentBrowserClient::IsTopChromeWebUIURL()`. The value is set once when
+  // the process is created. Such a renderer is launched with
+  // `--top-chrome-webui` and gets Top Chrome WebUI-specific behavior, and the
+  // browser process also checks this to treat the process differently.
   virtual bool IsForTopChromeWebUI() const = 0;
 
   // Returns true if the GPU channel should be established early for this
@@ -544,8 +566,17 @@ class CONTENT_EXPORT RenderProcessHost : public IPC::Listener,
   // Returns the priority of this process.
   virtual base::Process::Priority GetPriority() const = 0;
 
-  // Returns the time when this process was launched.
+  // Returns the time when the most recent launch of this process completed on
+  // the UI thread (reset by each `Init()`, staying null until
+  // `OnProcessLaunched()` runs).
   virtual base::TimeTicks GetProcessLaunchedTime() const = 0;
+
+  // Returns browser-side timestamps for the most recent launch of this
+  // process. Reset by each `Init()`, with `init_start` set during `Init()` and
+  // `launch_begin` / `launch_complete` set when `OnProcessLaunched()` runs on
+  // the UI thread (at `GetProcessLaunchedTime()`). See `StartupTimings` for
+  // field details and how `init_start` differs from `GetLastInitTime()`.
+  virtual const StartupTimings& GetStartupTimings() const = 0;
 
   // Returns a list of durations for active KeepAlive requests.
   // For debugging only. TODO(wjmaclean): Remove once the causes behind
@@ -578,6 +609,13 @@ class CONTENT_EXPORT RenderProcessHost : public IPC::Listener,
   virtual void UnregisterRenderFrameHost(
       const GlobalRenderFrameHostId& render_frame_host_id,
       bool is_outermost_main_frame) = 0;
+
+  // Grants `capability` to this renderer process. Grants are monotonic for the
+  // lifetime of this RenderProcessHost (including across Init() and renderer
+  // restarts) and are written only by the browser; the renderer receives
+  // read-only state. Must only be called from trusted authorization paths.
+  virtual void GrantRendererProcessCapability(
+      blink::RendererProcessCapability capability) = 0;
 
   // "Worker ref count" is similar to "Keep alive ref count", but is specific to
   // workers since they do not have pre-defined timeouts. Also affected by
@@ -800,9 +838,9 @@ class CONTENT_EXPORT RenderProcessHost : public IPC::Listener,
 
   // Note: The following two methods are exposed here rather than kept
   // internal to RenderProcessHostImpl so that callers like
-  // RenderFrameHostImpl::MaybeGenerateCrashReport() can inspect unresponsive
-  // state without unsafe downcasts, ensuring compatibility with test
-  // environments where GetProcess() returns a MockRenderProcessHost.
+  // crash_report::MaybeGenerate() can inspect unresponsive state without
+  // unsafe downcasts, ensuring compatibility with test environments where
+  // GetProcess() returns a MockRenderProcessHost.
 
   // Returns the JavaScript call stack captured while the renderer process was
   // unresponsive, if any.

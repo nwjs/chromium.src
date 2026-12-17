@@ -32,6 +32,7 @@ import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.CorrectionInfo;
 import android.view.inputmethod.DeleteGesture;
@@ -92,6 +93,7 @@ import org.chromium.mojo.system.MojoException;
 import org.chromium.mojo.system.impl.CoreImpl;
 import org.chromium.ui.base.EventForwarder;
 import org.chromium.ui.base.EventForwarder.TouchSequenceObserver;
+import org.chromium.ui.base.ViewAndroidDelegate;
 import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.base.ime.TextInputAction;
@@ -132,6 +134,7 @@ import java.util.Set;
 public class ImeAdapterImpl
         implements ImeAdapter,
                 WindowEventObserver,
+                ViewAndroidDelegate.ContainerViewObserver,
                 UserData,
                 InputMethodManagerWrapper.Delegate,
                 AutocorrectManager.Delegate,
@@ -157,6 +160,8 @@ public class ImeAdapterImpl
     private InputMethodManagerWrapper mInputMethodManagerWrapper;
     private @Nullable ChromiumBaseInputConnection mInputConnection;
     private ChromiumBaseInputConnection.@Nullable Factory mInputConnectionFactory;
+    private @Nullable WeakReference<View> mInputConnectionView;
+    private @Nullable ViewAndroidDelegate mLastViewDelegate;
 
     // NOTE: This object will not be released by Android framework until the matching
     // ResultReceiver in the InputMethodService (IME app) gets gc'ed.
@@ -198,6 +203,9 @@ public class ImeAdapterImpl
     private int mLastCompositionStart;
     private int mLastCompositionEnd;
     private boolean mRestartInputOnNextStateUpdate;
+    // True if a restartInput() was skipped while the keyboard was hidden, so the IME still has the
+    // EditorInfo of a previously focused field.
+    private boolean mPendingRestartInput;
     // Do not access directly, use getStylusWritingImeCallback() instead.
     private @Nullable StylusWritingImeCallback mStylusWritingImeCallback;
     private final SparseArray<OngoingGesture> mOngoingGestures = new SparseArray<>();
@@ -361,6 +369,7 @@ public class ImeAdapterImpl
         sNativeHelperMap.put(mNativeImeAdapterAndroid, new WeakReference<>(this));
         ImeAdapterImplJni.get().initialize(mNativeImeAdapterAndroid);
         WindowEventObserverManager.from(mWebContents).addObserver(this);
+        ensureViewAndroidDelegate();
         if (ContentFeatureMap.isEnabled(ContentFeatures.ANDROID_PK_AUTOCORRECT_UNDERLINE)
                 || ContentFeatureMap.isEnabled(
                         ContentFeatures.ANDROID_PK_AUTOCORRECT_UNDERLINE_V2)) {
@@ -514,7 +523,23 @@ public class ImeAdapterImpl
         return mTextInputType != TextInputType.NONE && mTextInputMode != WebTextInputMode.NONE;
     }
 
+    private void ensureViewAndroidDelegate() {
+        if (mNativeImeAdapterAndroid == 0) return;
+        ViewAndroidDelegate viewDelegate = mWebContents.getViewAndroidDelegate();
+        if (mLastViewDelegate == viewDelegate) return;
+        if (mLastViewDelegate != null) {
+            mLastViewDelegate.removeObserver(this);
+        }
+        mLastViewDelegate = viewDelegate;
+        if (viewDelegate != null) {
+            viewDelegate.addObserver(this);
+        }
+        resetInputConnectionIfContainerViewChanged(
+                viewDelegate != null ? viewDelegate.getContainerView() : null);
+    }
+
     private View getContainerView() {
+        ensureViewAndroidDelegate();
         var viewDelegate = assumeNonNull(mWebContents.getViewAndroidDelegate());
         if (viewDelegate == null) {
             // This may be null on destruction.
@@ -558,6 +583,7 @@ public class ImeAdapterImpl
         }
         if (mInputConnectionFactory == null) return null;
         View containerView = getContainerView();
+        mInputConnectionView = new WeakReference<>(containerView);
         if (DEBUG_LOGS) Log.i(TAG, "Last text: " + mLastText);
         setInputConnection(
                 mInputConnectionFactory.initializeAndGet(
@@ -840,9 +866,17 @@ public class ImeAdapterImpl
                 }
             } else {
                 if (hide || alwaysHide) {
+                    // Don't restart input while hidden, since the IME may react to the new
+                    // EditorInfo (e.g. by switching keyboards). Restart before the next show.
+                    if (needsRestart
+                            && ContentFeatureMap.isEnabled(
+                                    ContentInternalFeatures
+                                            .ANDROID_RESTART_INPUT_AFTER_HIDDEN_STATE_UPDATE)) {
+                        mPendingRestartInput = true;
+                    }
                     hideKeyboard();
                 } else {
-                    if (needsRestart) restartInput();
+                    if (needsRestart || mPendingRestartInput) restartInput();
                     if (showIfNeeded && focusedNodeAllowsSoftKeyboard()) {
                         // There is no API for us to get notified of user's dismissal of keyboard.
                         // Therefore, we should try to show keyboard even when text input type
@@ -1079,6 +1113,27 @@ public class ImeAdapterImpl
         }
     }
 
+    // ViewAndroidDelegate.ContainerViewObserver
+
+    @Override
+    public void onUpdateContainerView(@Nullable ViewGroup view) {
+        resetInputConnectionIfContainerViewChanged(view);
+    }
+
+    private void resetInputConnectionIfContainerViewChanged(@Nullable View view) {
+        if (view != null && mInputConnectionView != null && view == mInputConnectionView.get()) {
+            return;
+        }
+        // The input connection and factory hold the previous container view. Drop them so they
+        // don't keep the old view (and its Activity) alive or reuse a connection bound to it when
+        // the WebContents moves to a new container view.
+        setInputConnection(null);
+        mInputConnectionView = null;
+        if (mInputConnectionFactory != null) {
+            mInputConnectionFactory.onUpdateContainerView();
+        }
+    }
+
     // WindowEventObserver
 
     @Override
@@ -1140,6 +1195,7 @@ public class ImeAdapterImpl
 
     @Override
     public void onWindowAndroidChanged(@Nullable WindowAndroid windowAndroid) {
+        ensureViewAndroidDelegate();
         if (mInputMethodManagerWrapper != null) {
             mInputMethodManagerWrapper.onWindowAndroidChanged(windowAndroid);
         }
@@ -1248,6 +1304,11 @@ public class ImeAdapterImpl
         assert oldValue != null;
         assert oldValue.get() == this;
         mNativeImeAdapterAndroid = 0;
+        if (mLastViewDelegate != null) {
+            mLastViewDelegate.removeObserver(this);
+            mLastViewDelegate = null;
+        }
+        mInputConnectionView = null;
     }
 
     /**
@@ -1272,6 +1333,7 @@ public class ImeAdapterImpl
     /** Restart input (finish composition and change EditorInfo, such as input type). */
     void restartInput() {
         if (!isValid()) return;
+        mPendingRestartInput = false;
         // This will eventually cause input method manager to call View#onCreateInputConnection().
         mInputMethodManagerWrapper.restartInput(getContainerView());
         if (mInputConnection != null) mInputConnection.onRestartInputOnUiThread();
@@ -1707,7 +1769,7 @@ public class ImeAdapterImpl
                             isEditable,
                             containerView,
                             coords.getDeviceScaleFactor(),
-                            coords.getContentOffsetYPixInt());
+                            coords.getContentOffsetTopPixInt());
         }
 
         // Request view system keeps focused element on screen.
@@ -1762,7 +1824,7 @@ public class ImeAdapterImpl
 
         int[] screenLocation = new int[2];
         getContainerView().getLocationOnScreen(screenLocation);
-        int contentOffsetY = mWebContents.getRenderCoordinates().getContentOffsetYPixInt();
+        int contentOffsetY = mWebContents.getRenderCoordinates().getContentOffsetTopPixInt();
         cursorPosition.offset(screenLocation[0], screenLocation[1] + contentOffsetY);
 
         Rect roundedBounds = new Rect();
@@ -1886,7 +1948,7 @@ public class ImeAdapterImpl
                                     (int)
                                             mWebContents
                                                     .getRenderCoordinates()
-                                                    .getContentOffsetYPix();
+                                                    .getContentOffsetTopPix();
                             gestureData.startRect.y -= contentOffsetY;
                             if (gestureData.endRect != null) {
                                 gestureData.endRect.y -= contentOffsetY;
@@ -1931,7 +1993,7 @@ public class ImeAdapterImpl
 
         // Scale bounds to device pixels in Android view coordinates.
         RenderCoordinatesImpl coords = mWebContents.getRenderCoordinates();
-        final int topOffset = coords.getContentOffsetYPixInt(); // Offset for Chrome address bar.
+        final int topOffset = coords.getContentOffsetTopPixInt(); // Offset for Chrome address bar.
         final float scale = coords.getDeviceScaleFactor();
         Rect bounds =
                 new Rect(

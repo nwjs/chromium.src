@@ -42,7 +42,6 @@
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "components/history/core/browser/download_row.h"
-#include "components/history/core/browser/features.h"
 #include "components/history/core/browser/history_backend.h"
 #include "components/history/core/browser/history_backend_client.h"
 #include "components/history/core/browser/history_backend_runner.h"
@@ -574,6 +573,8 @@ void HistoryService::ScheduleDBTaskForUI(
 }
 
 void HistoryService::FlushForTest(base::OnceClosure flushed) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  EnsureBackendInitScheduled();
   GetBackendTaskRunner()->PostTaskAndReply(FROM_HERE, base::DoNothing(),
                                            std::move(flushed));
 }
@@ -614,10 +615,8 @@ void HistoryService::AddPage(const GURL& url,
                              bool did_replace_entry) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  bool consider_for_ntp_most_visited = true;
-#if !BUILDFLAG(IS_IOS)
-  consider_for_ntp_most_visited = visit_source != VisitSource::SOURCE_ACTOR;
-#endif
+  bool consider_for_ntp_most_visited =
+      visit_source != VisitSource::SOURCE_ACTOR;
 
   AddPage(HistoryAddPageArgs(url, time, context_id, nav_entry_id,
                              /*local_navigation_id=*/std::nullopt, referrer,
@@ -632,10 +631,8 @@ void HistoryService::AddPage(const GURL& url,
                              VisitSource visit_source) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  bool consider_for_ntp_most_visited = true;
-#if !BUILDFLAG(IS_IOS)
-  consider_for_ntp_most_visited = visit_source != VisitSource::SOURCE_ACTOR;
-#endif
+  bool consider_for_ntp_most_visited =
+      visit_source != VisitSource::SOURCE_ACTOR;
 
   // This function will construct the following "self-links" entry in the
   // VisitedLinkDatabase: `<url, url, url>`.
@@ -688,6 +685,7 @@ void HistoryService::AddPage(HistoryAddPageArgs add_page_args) {
         add_page_args.bookmark_id.value(), add_page_args.time);
   }
 
+  EnsureBackendInitScheduled();
   ScheduleTask(PRIORITY_NORMAL,
                base::BindOnce(&HistoryBackend::AddPage, history_backend_,
                               add_page_args));
@@ -1552,15 +1550,23 @@ void HistoryService::Cleanup() {
     // Get rid of the in-memory backend.
     in_memory_backend_.reset();
 
+    // Reset `backend_runner_` before moving `history_backend_` into
+    // `HistoryBackend::Closing` so any unexecuted closures queued in
+    // `backend_runner_` are destroyed on the UI thread while `history_backend_`
+    // still holds a strong reference, ensuring the final `HistoryBackend`
+    // reference is released on `task_runner`.
+    scoped_refptr<base::SequencedTaskRunner> task_runner =
+        backend_runner_->task_runner();
+    backend_runner_.reset();
+
     // Unload the backend without forcing DB initialization if it was never
     // loaded.
-    PostBackendTaskWithoutInit(
+    task_runner->PostTask(
         FROM_HERE,
         base::BindOnce(&HistoryBackend::Closing, std::move(history_backend_)));
+  } else {
+    backend_runner_.reset();
   }
-
-  // Clear `backend_runner_` to make sure it's not used after Cleanup().
-  backend_runner_.reset();
 
   local_device_info_available_subscription_ = {};
   local_device_info_provider_ = nullptr;
@@ -1642,7 +1648,7 @@ void HistoryService::Init(
 }
 
 bool HistoryService::ShouldDeferBackendInit() const {
-  return base::FeatureList::IsEnabled(kDeferHistoryBackendInit);
+  return history_client_ && history_client_->CanDeferBackendInit();
 }
 
 void HistoryService::EnsureBackendInitScheduled() const {
@@ -1714,7 +1720,7 @@ HistoryService::GetHistorySyncControllerDelegate() {
   // because this getter itself must also run in the backend sequence, and the
   // proxy object below will take care of that.
   return std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
-      backend_runner_->task_runner(),
+      GetBackendTaskRunner(),
       base::BindRepeating(&HistoryBackend::GetHistorySyncControllerDelegate,
                           base::Unretained(history_backend_.get())));
 }
@@ -1724,7 +1730,7 @@ HistoryService::GetJourneysSyncControllerDelegate() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(backend_runner_);
   return std::make_unique<syncer::ProxyDataTypeControllerDelegate>(
-      backend_runner_->task_runner(),
+      GetBackendTaskRunner(),
       base::BindRepeating(&HistoryBackend::GetJourneysSyncControllerDelegate,
                           base::Unretained(history_backend_.get())));
 }
@@ -1956,15 +1962,13 @@ void HistoryService::NotifyVisitedLinksDeleted(
   if (!visit_delegate_) {
     return;
   }
-  std::vector<VisitedLink> partitioned_links;
-  for (const DeletedVisitedLink& link : links) {
-    net::SchemefulSite top_level_site(link.visited_link_row.top_level_url);
-    url::Origin frame_origin =
-        url::Origin::Create(link.visited_link_row.frame_url);
-    VisitedLink partitioned_link = {link.link_url, top_level_site,
-                                    frame_origin};
-    partitioned_links.push_back(partitioned_link);
-  }
+  std::vector<VisitedLink> partitioned_links =
+      base::ToVector(links, [](const DeletedVisitedLink& link) {
+        return VisitedLink{
+            link.link_url,
+            net::SchemefulSite(link.visited_link_row.top_level_url),
+            url::Origin::Create(link.visited_link_row.frame_url)};
+      });
   visit_delegate_->DeleteVisitedLinks(partitioned_links);
 }
 

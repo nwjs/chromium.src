@@ -5,7 +5,6 @@
 #ifndef CHROME_BROWSER_DICTATION_STREAM_PROVIDER_H_
 #define CHROME_BROWSER_DICTATION_STREAM_PROVIDER_H_
 
-#include <memory>
 #include <string>
 
 namespace dictation {
@@ -17,7 +16,11 @@ enum class DictationStreamEndTrigger {
   kDoneButton,           // User clicked 'Done' in the bubble UI.
   kCancelButton,         // User clicked 'Cancel'/'X' in the bubble UI.
   kHotkeyToggle,         // User pressed the dictation toggle hotkey.
+  kHotkeyHoldReleased,   // User released the held dictation hotkey.
+  kHotkeyHoldAbort,      // Hold ended due to blur, tab switch, or secondary
+                         // key.
   kEscapeKey,            // User pressed Esc.
+  kEnterKey,             // User pressed Enter.
   kUserTyping,           // User typed text into an editable element.
   kFocusChange,          // Focus changed away or to a non-editable element.
   kNewSessionTriggered,  // A new session/stream was started elsewhere.
@@ -51,8 +54,14 @@ class StreamProvider {
   virtual ~StreamProvider() = default;
 
   // Sets the target that the stream provider's output will be committed to, and
-  // requests the stream provider to start listening and transcribing.
-  virtual void BindToTargetAndConnect(std::unique_ptr<Target> target) = 0;
+  // requests the stream provider to start listening and transcribing. `target`
+  // must outlive this stream provider until `DetachTarget()` is called.
+  virtual void BindToTargetAndConnect(Target& target) = 0;
+
+  // Releases any non-owning reference to the bound target. Called before the
+  // provider is queued for asynchronous deletion while its target may move or
+  // be destroyed independently.
+  virtual void DetachTarget() {}
 
   // Requests the stream provider to stop listening and transcribing.
   virtual void Stop(DictationStreamEndTrigger trigger) = 0;

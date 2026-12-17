@@ -7,24 +7,23 @@
 
 #include <stdint.h>
 
+#include <list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
 #include "ash/public/cpp/shell_window_ids.h"
 #include "ash/session/test_session_controller_client.h"
-#include "ash/system/privacy_hub/sensor_disabled_notification_delegate.h"
 #include "ash/test/ash_test_helper.h"
 #include "ash/test/login_info.h"
 #include "ash/test/pixel/ash_pixel_test_init_params.h"
 #include "ash/wm/desks/desks_util.h"
 #include "ash/wm/overview/overview_types.h"
 #include "base/compiler_specific.h"
-#include "base/memory/raw_ptr.h"
+#include "base/functional/callback_forward.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
-#include "base/threading/thread.h"
-#include "base/traits_bag.h"
 #include "chromeos/ui/base/app_types.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/user_manager/user_type.h"
@@ -33,7 +32,6 @@
 #include "ui/aura/client/window_types.h"
 #include "ui/aura/env.h"
 #include "ui/aura/test/test_windows.h"
-#include "ui/compositor/test/test_context_factories.h"
 #include "ui/display/display.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/test/event_generator.h"
@@ -66,6 +64,11 @@ namespace gfx {
 class Rect;
 }
 
+namespace ui {
+class InProcessContextFactory;
+class TestContextFactories;
+}  // namespace ui
+
 namespace ash {
 
 class AmbientAshTestHelper;
@@ -74,6 +77,7 @@ class AshPixelDiffer;
 class AshPixelTestHelper;
 class AshTestHelper;
 class NotificationCenterTray;
+class ScopedSensorDisabledNotificationDelegateForTest;
 class Shelf;
 class TestAppListClient;
 class TestSystemTrayClient;
@@ -280,11 +284,7 @@ class AshTestBase : public testing::Test {
   AshPixelTestHelper* pixel_test_helper() { return pixel_test_helper_.get(); }
 
   // Returns nullptr before SetUp() is called.
-  ui::InProcessContextFactory* GetContextFactory() {
-    return test_context_factories_
-               ? test_context_factories_->GetContextFactory()
-               : nullptr;
-  }
+  ui::InProcessContextFactory* GetContextFactory();
 
   void SetUserPref(const std::string& user_email,
                    const std::string& path,

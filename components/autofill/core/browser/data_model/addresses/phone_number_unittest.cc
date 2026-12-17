@@ -8,6 +8,7 @@
 #include <string>
 
 #include "base/feature_list.h"
+#include "base/i18n/language_tag.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
 #include "components/autofill/core/browser/autofill_type.h"
@@ -24,7 +25,8 @@ using base::ASCIIToUTF16;
 
 namespace autofill {
 
-constexpr char kLocale[] = "en_US";
+constexpr base::i18n::LanguageTag kLocale =
+    base::i18n::GetKnownLanguageTag("en-US");
 
 struct MatchingTypesTestCase {
   std::u16string input;
@@ -43,11 +45,13 @@ void MatchingTypesTest(const std::u16string& number,
   profile.SetRawInfo(ADDRESS_HOME_COUNTRY, country);
   PhoneNumber phone_number(&profile);
   // `kLocale` is irrelevant, because `profile` has country information.
-  phone_number.SetInfo(PHONE_HOME_WHOLE_NUMBER, number, kLocale);
+  phone_number.SetInfo(PHONE_HOME_WHOLE_NUMBER, number,
+                       base::i18n::GetKnownLanguageTag("en-US"));
   for (const MatchingTypesTestCase& test : tests) {
     SCOPED_TRACE(::testing::Message() << "test.input: " << test.input);
     FieldTypeSet matching_types;
-    phone_number.GetMatchingTypes(test.input, kLocale, &matching_types);
+    phone_number.GetMatchingTypes(
+        test.input, base::i18n::GetKnownLanguageTag("en-US"), &matching_types);
     EXPECT_EQ(matching_types, test.expected_types);
   }
 }
@@ -167,22 +171,25 @@ TEST(PhoneNumberTest, SetInfo) {
   EXPECT_TRUE(phone.GetInfo(PHONE_HOME_WHOLE_NUMBER, kLocale).empty());
 
   // Set the formatted info directly.
-  EXPECT_TRUE(
-      phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"(650) 234-5678", kLocale));
+  EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"(650) 234-5678",
+                            base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(phone.GetRawInfo(PHONE_HOME_WHOLE_NUMBER), u"+1 650-234-5678");
   EXPECT_EQ(phone.GetInfo(PHONE_HOME_WHOLE_NUMBER, kLocale), u"16502345678");
 
   // Unformatted numbers should be formatted.
-  EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"8887776666", kLocale));
+  EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"8887776666",
+                            base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(phone.GetRawInfo(PHONE_HOME_WHOLE_NUMBER), u"+1 888-777-6666");
   EXPECT_EQ(phone.GetInfo(PHONE_HOME_WHOLE_NUMBER, kLocale), u"18887776666");
 
-  EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"+18887776666", kLocale));
+  EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"+18887776666",
+                            base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(phone.GetRawInfo(PHONE_HOME_WHOLE_NUMBER), u"+1 888-777-6666");
   EXPECT_EQ(phone.GetInfo(PHONE_HOME_WHOLE_NUMBER, kLocale), u"18887776666");
 
   // Differently formatted numbers should not be left formatted as is.
-  EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"800-432-8765", kLocale));
+  EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"800-432-8765",
+                            base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(phone.GetRawInfo(PHONE_HOME_WHOLE_NUMBER), u"+1 800-432-8765");
   EXPECT_EQ(phone.GetInfo(PHONE_HOME_WHOLE_NUMBER, kLocale), u"18004328765");
 
@@ -192,7 +199,8 @@ TEST(PhoneNumberTest, SetInfo) {
 
   // Invalid numbers should not be stored. In the US, phone numbers cannot start
   // with the digit '1'.
-  EXPECT_FALSE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"650111111", kLocale));
+  EXPECT_FALSE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"650111111",
+                             base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_TRUE(phone.GetRawInfo(PHONE_HOME_WHOLE_NUMBER).empty());
   EXPECT_TRUE(phone.GetInfo(PHONE_HOME_WHOLE_NUMBER, kLocale).empty());
 
@@ -200,7 +208,8 @@ TEST(PhoneNumberTest, SetInfo) {
   // carrier code for example), but otherwise is a possible number and can be
   // parsed into different components, we should respond to queries with best
   // effort as if it is a valid number.
-  EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"5141231234", kLocale));
+  EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"5141231234",
+                            base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(phone.GetInfo(PHONE_HOME_CITY_AND_NUMBER, kLocale), u"5141231234");
   EXPECT_EQ(phone.GetInfo(PHONE_HOME_WHOLE_NUMBER, kLocale), u"+15141231234");
   EXPECT_EQ(phone.GetInfo(PHONE_HOME_CITY_CODE, kLocale), u"514");
@@ -213,8 +222,8 @@ TEST(PhoneNumberTest, InferCountryCallingCode) {
   PhoneNumber phone(&profile);
 
   // No country information available and thus no calling code inferred.
-  EXPECT_TRUE(
-      phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"(650) 234-5678", kLocale));
+  EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"(650) 234-5678",
+                            base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_TRUE(phone.GetInfo(PHONE_HOME_COUNTRY_CODE, kLocale).empty());
   EXPECT_EQ(phone.GetInfo(PHONE_HOME_WHOLE_NUMBER, kLocale), u"6502345678");
   EXPECT_EQ(phone.GetRawInfo(PHONE_HOME_WHOLE_NUMBER), u"(650) 234-5678");
@@ -222,7 +231,8 @@ TEST(PhoneNumberTest, InferCountryCallingCode) {
 
   // With country information available, the calling code is inferred.
   profile.SetRawInfo(ADDRESS_HOME_COUNTRY, u"US");
-  EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"6502345678", kLocale));
+  EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"6502345678",
+                            base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(phone.GetInfo(PHONE_HOME_COUNTRY_CODE, kLocale), u"1");
   EXPECT_EQ(phone.GetInfo(PHONE_HOME_WHOLE_NUMBER, kLocale), u"16502345678");
   EXPECT_EQ(phone.GetRawInfo(PHONE_HOME_WHOLE_NUMBER), u"+1 650-234-5678");
@@ -231,8 +241,8 @@ TEST(PhoneNumberTest, InferCountryCallingCode) {
   // Pre-formatted number.
   // In this case the calling code is inferred for the raw info and the filling
   // information.
-  EXPECT_TRUE(
-      phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"(650) 234-5678", kLocale));
+  EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"(650) 234-5678",
+                            base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(phone.GetInfo(PHONE_HOME_COUNTRY_CODE, kLocale), u"1");
   EXPECT_EQ(phone.GetInfo(PHONE_HOME_WHOLE_NUMBER, kLocale), u"16502345678");
   EXPECT_EQ(phone.GetRawInfo(PHONE_HOME_WHOLE_NUMBER), u"+1 650-234-5678");
@@ -240,7 +250,8 @@ TEST(PhoneNumberTest, InferCountryCallingCode) {
 
   // Different country.
   profile.SetRawInfo(ADDRESS_HOME_COUNTRY, u"DE");
-  EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"015787912345", kLocale));
+  EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"015787912345",
+                            base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(phone.GetInfo(PHONE_HOME_COUNTRY_CODE, kLocale), u"49");
   EXPECT_EQ(phone.GetInfo(PHONE_HOME_WHOLE_NUMBER, kLocale), u"+4915787912345");
   EXPECT_EQ(phone.GetRawInfo(PHONE_HOME_WHOLE_NUMBER), u"+49 1578 7912345");
@@ -255,16 +266,16 @@ TEST(PhoneNumberTest, UpdateCachedPhoneNumber) {
 
   PhoneNumber phone(&profile);
   phone.SetRawInfo(PHONE_HOME_WHOLE_NUMBER, u"6502345678");
-  EXPECT_EQ(phone.GetInfo(PHONE_HOME_CITY_CODE, "US"), u"650");
+  EXPECT_EQ(phone.GetInfo(PHONE_HOME_CITY_CODE, kLocale), u"650");
 
   // Update the area code.
   phone.SetRawInfo(PHONE_HOME_WHOLE_NUMBER, u"8322345678");
-  EXPECT_EQ(phone.GetInfo(PHONE_HOME_CITY_CODE, "US"), u"832");
+  EXPECT_EQ(phone.GetInfo(PHONE_HOME_CITY_CODE, kLocale), u"832");
 
   // Change the phone number to have a UK format, but try to parse with the
   // wrong locale.
   phone.SetRawInfo(PHONE_HOME_WHOLE_NUMBER, u"07023456789");
-  EXPECT_EQ(phone.GetInfo(PHONE_HOME_CITY_CODE, "US"), std::u16string());
+  EXPECT_EQ(phone.GetInfo(PHONE_HOME_CITY_CODE, kLocale), std::u16string());
 
   // Now try parsing using the correct locale.  Note that the profile's country
   // code should override the app locale, which is still set to "US".
@@ -272,7 +283,7 @@ TEST(PhoneNumberTest, UpdateCachedPhoneNumber) {
   // Set profile country after phone number to ensure the change of the profile
   // country triggers the cache invalidation.
   profile.SetRawInfo(ADDRESS_HOME_COUNTRY, u"GB");
-  EXPECT_EQ(phone.GetInfo(PHONE_HOME_CITY_CODE, "US"), u"70");
+  EXPECT_EQ(phone.GetInfo(PHONE_HOME_CITY_CODE, kLocale), u"70");
 }
 
 // Tests that adding a country to the profile re-parses the cached number, even
@@ -421,8 +432,9 @@ TEST(PhoneNumberTest, InternationalPhoneHomeCityAndNumber_US) {
   // Set phone number so country_code == 1, city_code = 650, number = 2345678.
   std::u16string phone(u"+1 (650) 234-5678");
   PhoneNumber phone_number(&profile);
-  phone_number.SetInfo(PHONE_HOME_WHOLE_NUMBER, phone, "en-US");
-  EXPECT_EQ(phone_number.GetInfo(PHONE_HOME_CITY_AND_NUMBER, "en-US"),
+  phone_number.SetInfo(PHONE_HOME_WHOLE_NUMBER, phone,
+                       base::i18n::GetKnownLanguageTag("en-US"));
+  EXPECT_EQ(phone_number.GetInfo(PHONE_HOME_CITY_AND_NUMBER, kLocale),
             u"6502345678");
 }
 
@@ -434,10 +446,11 @@ TEST(PhoneNumberTest, InternationalPhoneHomeCityAndNumber_DE) {
   // 567.
   std::u16string phone(u"+49 (174) 12 34 567");
   PhoneNumber phone_number(&profile);
-  phone_number.SetInfo(PHONE_HOME_WHOLE_NUMBER, phone, "en-US");
+  phone_number.SetInfo(PHONE_HOME_WHOLE_NUMBER, phone,
+                       base::i18n::GetKnownLanguageTag("en-US"));
   // Note that for German numbers (unlike US numbers), the
   // PHONE_HOME_CITY_AND_NUMBER should start with a 0.
-  EXPECT_EQ(phone_number.GetInfo(PHONE_HOME_CITY_AND_NUMBER, "en-US"),
+  EXPECT_EQ(phone_number.GetInfo(PHONE_HOME_CITY_AND_NUMBER, kLocale),
             u"01741234567");
 }
 
@@ -453,9 +466,11 @@ TEST(PhoneNumberTest, TrunkPrefix) {
                         const std::u16string& city_number_with_trunk,
                         const std::u16string& city_number_without_trunk) {
     // The `locale` is irrelevant, as the `profile` has country information.
-    const std::string locale = "en-US";
+    const base::i18n::LanguageTag locale =
+        base::i18n::GetKnownLanguageTag("en-US");
     PhoneNumber phone_number(&profile);
-    phone_number.SetInfo(PHONE_HOME_WHOLE_NUMBER, number, locale);
+    phone_number.SetInfo(PHONE_HOME_WHOLE_NUMBER, number,
+                         base::i18n::GetKnownLanguageTag("en-US"));
     EXPECT_EQ(
         city_code_with_trunk,
         phone_number.GetInfo(PHONE_HOME_CITY_CODE_WITH_TRUNK_PREFIX, locale));
@@ -518,9 +533,11 @@ TEST(PhoneNumberTest, NumberPreAndSuffixes) {
                         const std::u16string& prefix,
                         const std::u16string& suffix) {
     // The `locale` is irrelevant, as the `profile` has country information.
-    const std::string locale = "en-US";
+    const base::i18n::LanguageTag locale =
+        base::i18n::GetKnownLanguageTag("en-US");
     PhoneNumber phone_number(&profile);
-    EXPECT_TRUE(phone_number.SetInfo(PHONE_HOME_WHOLE_NUMBER, number, locale));
+    EXPECT_TRUE(phone_number.SetInfo(PHONE_HOME_WHOLE_NUMBER, number,
+                                     base::i18n::GetKnownLanguageTag("en-US")));
     EXPECT_EQ(prefix, phone_number.GetInfo(PHONE_HOME_NUMBER_PREFIX, locale));
     EXPECT_EQ(suffix, phone_number.GetInfo(PHONE_HOME_NUMBER_SUFFIX, locale));
   };
@@ -549,9 +566,10 @@ TEST(PhoneNumberTest, NumberPreAndSuffixes) {
 TEST(PhoneNumberTest, Extension) {
   AutofillProfile profile(i18n_model_definition::kLegacyHierarchyCountryCode);
   PhoneNumber phone(&profile);
-  const std::string locale = "en-US";
+  const base::i18n::LanguageTag locale =
+      base::i18n::GetKnownLanguageTag("en-US");
   EXPECT_TRUE(phone.SetInfo(PHONE_HOME_WHOLE_NUMBER, u"(650) 234-2345 ext. 234",
-                            locale));
+                            base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(phone.GetRawInfo(PHONE_HOME_WHOLE_NUMBER), u"(650) 234-2345");
   EXPECT_EQ(phone.GetInfo(PHONE_HOME_WHOLE_NUMBER, locale), u"6502342345");
   EXPECT_TRUE(phone.GetInfo(PHONE_HOME_EXTENSION, locale).empty());
@@ -607,14 +625,10 @@ TEST_P(PhoneImportAndGetTest, TestSettingAndParsing) {
   // The locale currently plays no role in the test because the profile contains
   // a country. This just stays here to be as close as possible to actual user
   // experiences.
-  std::string faked_app_locale;
-  if (test.default_country == u"DE") {
-    faked_app_locale = "de_DE";
-  } else if (test.default_country == u"US") {
-    faked_app_locale = "en_US";
-  } else {
-    ASSERT_TRUE(false);
-  }
+  ASSERT_TRUE(test.default_country == u"DE" || test.default_country == u"US");
+  const base::i18n::LanguageTag faked_app_locale =
+      test.default_country == u"DE" ? base::i18n::GetKnownLanguageTag("de-DE")
+                                    : base::i18n::GetKnownLanguageTag("en-US");
 
   // Gather all data in the PhoneCombineHelper.
   PhoneNumber::PhoneCombineHelper number;

@@ -11,6 +11,7 @@
 
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/read_only_shared_memory_region.h"
@@ -67,7 +68,7 @@ class PagePrintRequestHandler;
 //   safe_browsing::ContentAnalysisDelegate::Data data;
 //   if (safe_browsing::ContentAnalysisDelegate::IsEnabled(
 //           profile, contents->GetLastCommittedURL(), &data)) {
-//     data.text.push_back(...);  // As needed.
+//     data.text.emplace_back(format_type, ...);  // As needed.
 //     data.paths.push_back(...);  // As needed.
 //     safe_browsing::ContentAnalysisDelegate::CreateForWebContents(
 //         contents, std::move(data), base::BindOnce(...));
@@ -93,6 +94,10 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
     // ID of the frame initiating the action. If provided, frame URL chain
     // collection starts from this frame instead of the currently focused frame.
     std::optional<content::GlobalRenderFrameHostId> initiating_frame_id;
+
+    // Optional cleanup action run when the scan finishes and this Data is
+    // destroyed, e.g. to delete temporary files created for the scan.
+    base::ScopedClosureRunner cleanup_closure;
   };
 
   // Result of deep scanning.  Each Result contains the verdicts of deep scans
@@ -168,6 +173,9 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
 
   // Called when the user decides to bypass the verdict they obtained from DLP.
   // This will allow the upload of files marked as DLP warnings.
+  // Must not delete `this`: CopyWarningDelegateTracker, and a copy warning for
+  // its `copy_warning_followers_`, call Delete() right after, which would then
+  // be a use-after-free.
   void BypassWarnings(
       std::optional<std::u16string> user_justification) override;
 
@@ -175,6 +183,7 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
   // upload to Chrome since the scan wasn't allowed to complete. If `warning` is
   // true, it means the user clicked Cancel after getting a warning, meaning the
   // "CancelledByUser" metrics should not be recorded.
+  // Must not delete `this`, for the same reason as BypassWarnings().
   void Cancel(bool warning) override;
 
   // Returns both rule-based and policy-based custom message without the prefix.
@@ -306,9 +315,10 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
   // true if `this` must stay alive for the UI to finish handling the result,
   // and false if the caller may delete `this` right away. The dialog methods
   // return false when there is no dialog. ShowFinalResultInToast() returns
-  // true only for a warning, which the user may still bypass from the toast;
-  // it returns false after showing any other toast, such as a blocked or
-  // audit one, as those need nothing further from `this`.
+  // true only for a warning shown in a toast, which the user may still bypass;
+  // a warning that can't be shown blocks the copy instead. It returns false
+  // after showing any other toast, such as a blocked or audit one, as those
+  // need nothing further from `this`.
   virtual bool ShowFinalResultInDialog();
   virtual bool ShowFinalResultInToast();
   virtual bool CancelDialog();
@@ -523,9 +533,22 @@ class ContentAnalysisDelegate : public ContentAnalysisDelegateBase,
   base::TimeTicks upload_start_time_;
   base::TimeTicks creation_time_;
 
+  // Whether this copied image is a video frame marked by
+  // `ClipboardToastTracker::MarkVideoFrameCopy()`, known once its verdict is
+  // shown.
+  bool is_video_frame_ = false;
+
   // Custom message for rule.
   ContentAnalysisResponse::Result::TriggeredRule::CustomRuleMessage
       custom_rule_message_;
+
+  // Other formats of the same copy, like an image's markup and bitmap, whose
+  // warning verdict came in while this delegate's warning was showing. They get
+  // the user's answer to it.
+  std::vector<base::WeakPtr<ContentAnalysisDelegate>> copy_warning_followers_;
+
+  // When this delegate showed its copy warning, or null if it didn't.
+  base::TimeTicks copy_warning_time_;
 
   base::WeakPtrFactory<ContentAnalysisDelegate> weak_ptr_factory_{this};
 };

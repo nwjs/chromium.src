@@ -49,11 +49,14 @@ bool BrowserShortcutManagerAndroid::AcceleratorPressed(
   }
 
   int command_id = it->second;
-  base::UmaHistogramSparse("Browser.Shortcuts.TriggeredCommandId", command_id);
-
   // ExecuteCommand() returns false when the command is disabled or unhandled
   // so the event keeps propagating (required for Escape).
-  return command_delegate_->ExecuteCommand(command_id);
+  if (command_delegate_->ExecuteCommand(command_id)) {
+    base::UmaHistogramSparse("Browser.Shortcuts.TriggeredCommandId",
+                             command_id);
+    return true;
+  }
+  return false;
 }
 
 bool BrowserShortcutManagerAndroid::CanHandleAccelerators() const {

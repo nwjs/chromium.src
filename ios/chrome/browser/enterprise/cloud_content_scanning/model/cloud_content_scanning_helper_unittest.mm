@@ -39,6 +39,7 @@
 #import "ios/web/public/test/fakes/fake_navigation_context.h"
 #import "ios/web/public/test/fakes/fake_web_state.h"
 #import "ios/web/public/test/web_task_environment.h"
+#import "testing/gtest/include/gtest/gtest.h"
 #import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
@@ -92,11 +93,6 @@ class FakeBinaryUploadService : public BinaryUploadService {
   base::WeakPtrFactory<FakeBinaryUploadService> weak_ptr_factory_{this};
 };
 
-std::unique_ptr<KeyedService> BuildFakeBinaryUploadService(
-    ProfileIOS* profile) {
-  return std::make_unique<FakeBinaryUploadService>();
-}
-
 // Unit tests for CloudContentScanningHelper testing:
 // 1. Starting the cloud content scanning process and preparing scanning
 // resources correctly.
@@ -109,7 +105,7 @@ class CloudContentScanningHelperTest : public PlatformTest {
     TestProfileIOS::Builder profile_builder;
     profile_builder.AddTestingFactory(
         IOSCloudBinaryUploadServiceFactory::GetInstance(),
-        base::BindOnce(&BuildFakeBinaryUploadService));
+        base::BindOnce(&std::make_unique<FakeBinaryUploadService>));
     profile_ = std::move(profile_builder).Build();
     browser_ = std::make_unique<TestBrowser>(profile_.get());
 
@@ -193,7 +189,7 @@ TEST_F(CloudContentScanningHelperTest, ScanResultSuccess) {
 
 // Tests that file download can proceed if scan result is warning and user
 // choose to ignore.
-TEST_F(CloudContentScanningHelperTest, ScanResultWarnProcceed) {
+TEST_F(CloudContentScanningHelperTest, ScanResultWarnProceed) {
   base::test::TestFuture<bool> future;
 
   RequestHandlerResult result =

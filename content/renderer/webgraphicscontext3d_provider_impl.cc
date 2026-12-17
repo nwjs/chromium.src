@@ -11,9 +11,9 @@
 #include "cc/tiles/gpu_image_decode_cache.h"
 #include "content/public/common/content_switches.h"
 #include "gpu/command_buffer/client/context_support.h"
+#include "gpu/config/gpu_driver_bug_workaround_type.h"
 #include "gpu/config/gpu_feature_info.h"
 #include "services/viz/public/cpp/gpu/context_provider_command_buffer.h"
-#include "third_party/skia/include/gpu/ganesh/GrDirectContext.h"
 
 namespace content {
 
@@ -92,8 +92,9 @@ WebGraphicsContext3DProviderImpl::GetWebglPreferences() const {
         base::CommandLine::ForCurrentProcess();
     auto gpu_feature_info = GetGpuFeatureInfo();
 
-    if (gpu_feature_info.IsWorkaroundEnabled(MAX_MSAA_SAMPLE_COUNT_2))
+    if (gpu_feature_info.IsWorkaroundEnabled(gpu::MAX_MSAA_SAMPLE_COUNT_2)) {
       prefs.msaa_sample_count = 2;
+    }
 
     if (command_line->HasSwitch(switches::kWebglMSAASampleCount)) {
       std::string sample_count =
@@ -157,25 +158,18 @@ void WebGraphicsContext3DProviderImpl::OnContextLost() {
     context_lost_callback_.Run();
 }
 
-cc::ImageDecodeCache* WebGraphicsContext3DProviderImpl::ImageDecodeCache(
-    SkColorType color_type) {
-  auto cache_iterator = image_decode_cache_map_.find(color_type);
-  if (cache_iterator != image_decode_cache_map_.end())
-    return cache_iterator->second.get();
+cc::ImageDecodeCache* WebGraphicsContext3DProviderImpl::ImageDecodeCache() {
+  if (!image_decode_cache_) {
+    // This denotes the allocated GPU memory budget for the cache used for
+    // book-keeping. The cache indicates when the total memory locked exceeds
+    // this budget in cc::DecodedDrawImage.
+    static const size_t kMaxWorkingSetBytes = 64 * 1024 * 1024;
 
-  // This denotes the allocated GPU memory budget for the cache used for
-  // book-keeping. The cache indicates when the total memory locked exceeds this
-  // budget in cc::DecodedDrawImage.
-  static const size_t kMaxWorkingSetBytes = 64 * 1024 * 1024;
-
-  auto insertion_result = image_decode_cache_map_.emplace(
-      color_type,
-      std::make_unique<cc::GpuImageDecodeCache>(
-          provider_.get(), color_type, kMaxWorkingSetBytes,
-          provider_->ContextCapabilities().max_texture_size, nullptr));
-  DCHECK(insertion_result.second);
-  cache_iterator = insertion_result.first;
-  return cache_iterator->second.get();
+    image_decode_cache_ = std::make_unique<cc::GpuImageDecodeCache>(
+        provider_.get(), kN32_SkColorType, kMaxWorkingSetBytes,
+        provider_->ContextCapabilities().max_texture_size, nullptr);
+  }
+  return image_decode_cache_.get();
 }
 
 gpu::SharedImageInterface*

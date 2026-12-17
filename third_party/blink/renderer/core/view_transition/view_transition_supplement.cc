@@ -18,6 +18,7 @@
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+#include "third_party/blink/renderer/core/html/html_capability_element_base.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/page/page_animator.h"
@@ -50,6 +51,7 @@ DOMViewTransition* ViewTransitionSupplement::StartViewTransitionForElement(
     Element* element,
     V8ViewTransitionCallback* callback,
     const std::optional<Vector<String>>& types,
+    const HeapVector<Member<ShadowRoot>>* shadow_roots,
     ExceptionState& exception_state) {
   DCHECK(script_state);
   if (!element) {
@@ -57,7 +59,7 @@ DOMViewTransition* ViewTransitionSupplement::StartViewTransitionForElement(
   }
 
   return element->GetDocument().GetViewTransitions().StartTransition(
-      *element, callback, types, exception_state);
+      *element, callback, types, shadow_roots, exception_state);
 }
 
 DOMViewTransition* ViewTransitionSupplement::startViewTransition(
@@ -65,8 +67,9 @@ DOMViewTransition* ViewTransitionSupplement::startViewTransition(
     Document& document,
     V8ViewTransitionCallback* callback,
     ExceptionState& exception_state) {
-  return StartViewTransitionForElement(script_state, document.documentElement(),
-                                       callback, std::nullopt, exception_state);
+  return StartViewTransitionForElement(
+      script_state, document.documentElement(), callback, std::nullopt,
+      /*shadow_roots=*/nullptr, exception_state);
 }
 
 DOMViewTransition* ViewTransitionSupplement::startViewTransition(
@@ -75,10 +78,12 @@ DOMViewTransition* ViewTransitionSupplement::startViewTransition(
     ViewTransitionOptions* options,
     ExceptionState& exception_state) {
   CHECK(!options || (options->hasUpdate() && options->hasTypes()));
+  const HeapVector<Member<ShadowRoot>>* shadow_roots =
+      (options && options->hasShadowRoots()) ? &options->shadowRoots() : nullptr;
   return StartViewTransitionForElement(
       script_state, document.documentElement(),
       options ? options->update() : nullptr,
-      options ? options->types() : std::nullopt, exception_state);
+      options ? options->types() : std::nullopt, shadow_roots, exception_state);
 }
 
 DOMViewTransition* ViewTransitionSupplement::startViewTransition(
@@ -88,7 +93,7 @@ DOMViewTransition* ViewTransitionSupplement::startViewTransition(
   return StartViewTransitionForElement(
       script_state, document.documentElement(),
       static_cast<V8ViewTransitionCallback*>(nullptr), std::nullopt,
-      exception_state);
+      /*shadow_roots=*/nullptr, exception_state);
 }
 
 // static
@@ -107,27 +112,43 @@ DOMViewTransition* ViewTransitionSupplement::StartTransition(
     Element& element,
     V8ViewTransitionCallback* callback,
     const std::optional<Vector<String>>& types,
+    const HeapVector<Member<ShadowRoot>>* shadow_roots,
     ExceptionState& exception_state) {
-  bool for_document = element.IsDocumentElement();
-  Document& document = element.GetDocument();
+  ViewTransition* active_transition = nullptr;
+  while (true) {
+    // Disallow script initiated transitions during a navigation initiated
+    // transition.
+    if (document_transition_ &&
+        !document_transition_->IsCreatedViaScriptAPI()) {
+      return ViewTransition::CreateSkipped(
+                 &element, callback,
+                 ViewTransition::PromiseResponse::kRejectAbort,
+                 ViewTransitionSkipReason::kNavigationTransitionActive, types)
+          ->GetScriptDelegate();
+    }
 
-  // Disallow script initiated transitions during a navigation initiated
-  // transition.
-  if (document_transition_ && !document_transition_->IsCreatedViaScriptAPI()) {
-    return ViewTransition::CreateSkipped(
-               &element, callback,
-               ViewTransition::PromiseResponse::kRejectAbort,
-               ViewTransitionSkipReason::kNavigationTransitionActive, types)
-        ->GetScriptDelegate();
-  }
+    active_transition = GetTransition(element);
+    if (active_transition) {
+      // Starting a view-transition skips the currently active view-transition.
+      active_transition->SkipTransition(
+          ViewTransition::PromiseResponse::kRejectAbort,
+          ViewTransitionSkipReason::kNewTransitionStarted);
+      if (&element.GetDocument() != document_) {
+        // If `element` moved to a different Document during SkipTransition(),
+        // skip the new transition rather than mutating this supplement or
+        // starting a transition on the new Document.
+        return ViewTransition::CreateSkipped(
+                   &element, callback,
+                   ViewTransition::PromiseResponse::kRejectInvalidState,
+                   ViewTransitionSkipReason::kUnsupportedCapture, types)
+            ->GetScriptDelegate();
+      }
+      // SkipTransition() can synchronously advance captured transitions and run
+      // their DOM callbacks, which may start another transition on `element`.
+      // Loop to re-check navigation and active transitions.
+      continue;
+    }
 
-  ViewTransition* active_transition = GetTransition(element);
-  if (active_transition) {
-    // Starting a view-transition skips the currently active view-transition.
-    active_transition->SkipTransition(
-        ViewTransition::PromiseResponse::kRejectAbort,
-        ViewTransitionSkipReason::kNewTransitionStarted);
-  } else {
     auto it = skipped_with_pending_dom_callback_.find(&element);
     if (it != skipped_with_pending_dom_callback_.end()) {
       // A recently skipped view transition might not have triggered its DOM
@@ -135,13 +156,20 @@ DOMViewTransition* ViewTransitionSupplement::StartTransition(
       // the new view-transition.
       active_transition = it->value;
     }
+    break;
   }
 
+  DCHECK_EQ(&element.GetDocument(), document_);
   DCHECK(!GetTransition(element))
       << "SkipTransition() should finish previously active view transition";
 
-  // We need to be connected to a view to have a transition.
-  if (!element.isConnected() || !document.View()) {
+  bool for_document = element.IsDocumentElement();
+  Document& document = element.GetDocument();
+
+  // We need to be connected to a view to have a transition. Capability
+  // elements cannot host view transitions.
+  if (!element.isConnected() || !document.View() ||
+      IsA<HTMLCapabilityElementBase>(element)) {
     return ViewTransition::CreateSkipped(
                &element, callback,
                ViewTransition::PromiseResponse::kRejectInvalidState,
@@ -150,7 +178,7 @@ DOMViewTransition* ViewTransitionSupplement::StartTransition(
   }
 
   ViewTransition* transition = ViewTransition::CreateFromScript(
-      &element, callback, types, this, active_transition);
+      &element, callback, types, shadow_roots, this, active_transition);
   DCHECK(transition);
 
   if (for_document) {

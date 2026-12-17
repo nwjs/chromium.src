@@ -64,6 +64,7 @@ source_set("net") {
     ":probe_message_proto",
     "//base",
     "//build:chromeos_buildflags",
+    "//build/config/linux/dbus:buildflags",
     "//chrome/browser/enterprise",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/ssl",
@@ -180,6 +181,7 @@ source_set("impl") {
     "//chrome/browser/browsing_data:constants",
     "//chrome/browser/component_updater",
     "//chrome/browser/content_settings:content_settings_factory",
+    "//chrome/browser/dino",
     "//chrome/browser/domain_reliability",
     "//chrome/browser/glic/public:request_headers",
     "//chrome/browser/policy:path_parser",
@@ -216,8 +218,6 @@ source_set("impl") {
     "//components/pref_registry",
     "//components/privacy_sandbox",
     "//components/proxy_config",
-    "//components/safe_browsing/core/common",
-    "//components/safe_browsing/core/common:safe_browsing_prefs",
     "//components/signin/public/base:signin_buildflags",
     "//components/strings:components_strings",
     "//components/variations",
@@ -453,6 +453,7 @@ source_set("unit_tests") {
     ":test_support",
     "//base",
     "//base/test:test_support",
+    "//chrome/browser/dino",
     "//chrome/browser/prefs:util",
     "//chrome/common:constants",
     "//chrome/test:test_support",
@@ -548,6 +549,7 @@ if (!is_android) {
       ":storage_test_utils",
       ":test_support",
       "//base",
+      "//build/config/linux/dbus:buildflags",
       "//chrome/browser",
       "//chrome/browser:browser_process_platform_part",
       "//chrome/browser:chrome_content_browser_client",
@@ -567,6 +569,7 @@ if (!is_android) {
       "//components/embedder_support",
       "//components/embedder_support:user_agent",
       "//components/enterprise/encryption/core:features",
+      "//components/enterprise/isolated_mode:test_support",
       "//components/error_page/content/browser",
       "//components/proxy_config",
       "//content/test:browsertest_support",
@@ -596,8 +599,12 @@ if (!is_android) {
     if (is_mac) {
       sources += [ "chrome_mojo_proxy_resolver_mac_browsertest.cc" ]
     }
+    if (is_linux && use_dbus) {
+      deps += [ "//components/dbus" ]
+    }
     if (enable_device_bound_sessions) {
       sources += [ "device_bound_sessions_browsertest.cc" ]
+      deps += [ "//chrome/browser/prefs:util" ]
     }
     if (enable_reporting) {
       sources += [ "reporting_browsertest.cc" ]

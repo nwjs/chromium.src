@@ -18,7 +18,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
 
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -40,7 +40,6 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
-import org.chromium.base.FeatureOverrides;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.Batch;
@@ -68,10 +67,6 @@ import java.util.Locale;
 /** Tests for the Settings menu. */
 @RunWith(ChromeJUnit4ClassRunner.class)
 @Batch(Batch.PER_CLASS)
-@DisableFeatures({
-    ChromeFeatureList.SETTINGS_IN_TAB, // crbug.com/521895796
-    ChromeFeatureList.SETTINGS_IN_TAB_DESKTOP // crbug.com/556881398
-})
 public class SettingsActivityTest {
     @Rule
     public SettingsActivityTestRule<MainSettings> mSettingsActivityTestRule =
@@ -141,6 +136,9 @@ public class SettingsActivityTest {
     @Test
     @SmallTest
     public void testStandaloneFragments() {
+        // On tablets and desktop, embeddable fragments would otherwise open in a tab.
+        SettingsInTab.setShouldOpenSettingsInTabForTesting(false);
+
         // Start the main settings, which is an embeddable fragment.
         SettingsActivity activity = mSettingsActivityTestRule.startSettingsActivity();
 
@@ -217,7 +215,7 @@ public class SettingsActivityTest {
                 });
 
         // The root settings title should be unambiguous, i.e. only rendered once.
-        onViewWaiting(withText(R.string.search_engine_settings)).check(matches(isDisplayed()));
+        waitForView(withText(R.string.search_engine_settings));
     }
 
     /** Regression test for https://crbug.com/548848118. */
@@ -249,13 +247,13 @@ public class SettingsActivityTest {
                             .setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
                 });
 
-        onViewWaiting(withId(R.id.search_box)).check(matches(isDisplayed()));
+        waitForView(withId(R.id.search_box));
 
         Rect searchBoxBounds = getViewScreenBounds(R.id.search_box);
         Rect searchIconBounds = getViewScreenBounds(R.id.search_icon);
 
-        onViewWaiting(withId(R.id.search_box)).perform(click());
-        onViewWaiting(withId(R.id.search_query_container)).check(matches(isDisplayed()));
+        waitForView(withId(R.id.search_box)).click();
+        waitForView(withId(R.id.search_query_container));
 
         Rect queryBounds = getViewScreenBounds(R.id.search_query_container);
         Rect backArrowBounds = getViewScreenBounds(R.id.back_arrow_icon);
@@ -281,7 +279,7 @@ public class SettingsActivityTest {
         ensureActivityOrientation(activity, Configuration.ORIENTATION_LANDSCAPE);
 
         ensureActivityOrientation(activity, Configuration.ORIENTATION_PORTRAIT);
-        onViewWaiting(withId(R.id.search_box)).check(matches(isDisplayed()));
+        waitForView(withId(R.id.search_box));
 
         Rect searchBoxBoundsAfterRotate = getViewScreenBounds(R.id.search_box);
         Rect searchIconBoundsAfterRotate = getViewScreenBounds(R.id.search_icon);
@@ -312,7 +310,6 @@ public class SettingsActivityTest {
     @Test
     @SmallTest
     public void testUnfoldKeepsSettingsActivity() {
-        FeatureOverrides.enable(ChromeFeatureList.SETTINGS_IN_TAB);
         SettingsActivity activity = mSettingsActivityTestRule.startSettingsActivity();
         assertNull(
                 "SettingsActivity should not have SettingsHostFragment",
@@ -344,11 +341,9 @@ public class SettingsActivityTest {
             assertFalse(
                     "Recreated settings fragment should still not be shown in tab",
                     SettingsHostUtil.isShownInTab(recreated.getMainFragment()));
-            onViewWaiting(
-                            Matchers.allOf(
-                                    withText(R.string.search_engine_settings),
-                                    isDescendantOfA(withId(R.id.preferences_header))))
-                    .check(matches(isDisplayed()));
+            waitForView(
+                    withText(R.string.search_engine_settings),
+                    isDescendantOfA(withId(R.id.preferences_header)));
         } finally {
             ThreadUtils.runOnUiThreadBlocking(
                     () -> {
@@ -398,13 +393,14 @@ public class SettingsActivityTest {
         // Automotive devices do not support display rotation.
         DeviceRestriction.RESTRICTION_TYPE_NON_AUTO,
     })
+    @DisabledTest(message = "https://crbug.com/586171951")
     public void testRootSettingsShownAfterEnteringSearchAndRotatingLandscapeToPortrait() {
         SettingsActivity activity = mSettingsActivityTestRule.startSettingsActivity();
         assumeNotLandscapeDeviceOnAndroid14OrEarlier(activity);
 
         ensureActivityOrientation(activity, Configuration.ORIENTATION_PORTRAIT);
-        onViewWaiting(withId(R.id.search_box)).perform(click());
-        onViewWaiting(withId(R.id.search_query_container)).check(matches(isDisplayed()));
+        waitForView(withId(R.id.search_box)).click();
+        waitForView(withId(R.id.search_query_container));
 
         ensureActivityOrientation(activity, Configuration.ORIENTATION_LANDSCAPE);
         ensureActivityOrientation(activity, Configuration.ORIENTATION_PORTRAIT);
@@ -422,11 +418,9 @@ public class SettingsActivityTest {
      * to be checked directly.
      */
     private void assertRootSettingsShown(SettingsActivity activity) {
-        onViewWaiting(
-                        Matchers.allOf(
-                                withText(R.string.search_engine_settings),
-                                isDescendantOfA(withId(R.id.preferences_header))))
-                .check(matches(isDisplayed()));
+        waitForView(
+                withText(R.string.search_engine_settings),
+                isDescendantOfA(withId(R.id.preferences_header)));
 
         boolean rootShown =
                 ThreadUtils.runOnUiThreadBlocking(

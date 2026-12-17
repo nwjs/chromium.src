@@ -10,6 +10,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "cc/input/browser_controls_offset_tag_modifications.h"
 #include "cc/input/browser_controls_state.h"
+#include "chrome/browser/android/chrome_window_color_provider_delegate.h"
 #include "components/embedder_support/android/delegate/web_contents_delegate_android.h"
 #include "components/navigation_interception/intercept_navigation_delegate.h"
 #include "content/public/browser/render_frame_host.h"
@@ -23,12 +24,8 @@
 using base::android::JavaRef;
 
 // This class manages the native behavior of the panel.
-// Instances of this class are owned by the Java OverlayPanelContentl.
-OverlayPanelContent::OverlayPanelContent(
-    JNIEnv* env,
-    const base::android::JavaRef<jobject>& obj) {
-  java_manager_.Reset(env, obj);
-}
+// Instances of this class are owned by the Java OverlayPanelContent.
+OverlayPanelContent::OverlayPanelContent() = default;
 
 OverlayPanelContent::~OverlayPanelContent() = default;
 
@@ -52,6 +49,8 @@ void OverlayPanelContent::SetWebContents(
   // is accurate.
   web_contents_.reset(web_contents);
   web_contents_->SetOwnerLocationForDebug(FROM_HERE);
+  ChromeWindowColorProviderDelegate::InitWebContentsColorProviderSource(
+      web_contents_.get());
 
   web_contents_->SetIsOverlayContent(true);
   web_contents_delegate_ = std::make_unique<
@@ -98,9 +97,8 @@ void OverlayPanelContent::UpdateBrowserControlsState(JNIEnv* env,
 }
 
 static jni_zero::JniUniquePtr<OverlayPanelContent> JNI_OverlayPanelContent_Init(
-    JNIEnv* env,
-    const JavaRef<jobject>& obj) {
-  return jni_zero::MakeUnique<OverlayPanelContent>(env, obj);
+    JNIEnv* env) {
+  return jni_zero::MakeUnique<OverlayPanelContent>();
 }
 
 DEFINE_JNI(OverlayPanelContent)

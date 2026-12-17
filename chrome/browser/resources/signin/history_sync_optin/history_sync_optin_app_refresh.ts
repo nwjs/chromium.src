@@ -8,14 +8,12 @@ import '//resources/cr_elements/cr_button/cr_button.js';
 import {ColorChangeUpdater} from '//resources/cr_components/color_change_listener/colors_css_updater.js';
 import type {CrButtonElement} from '//resources/cr_elements/cr_button/cr_button.js';
 import {I18nMixinLit} from '//resources/cr_elements/i18n_mixin_lit.js';
-import {assert} from '//resources/js/assert.js';
+import {assert, assertNotReachedCase} from '//resources/js/assert.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 
-import {HistorySyncOptInBrowserProxyImpl} from './browser_proxy.js';
-import type {HistorySyncOptInBrowserProxy} from './browser_proxy.js';
-import type {AccountInfo} from './history_sync_optin.mojom-webui.js';
-import {LaunchContext, ScreenMode} from './history_sync_optin.mojom-webui.js';
+import type {AccountInfo, BrowserProxy} from './history_sync_optin.mojom-webui.js';
+import {browserProxyFactory, LaunchContext, ScreenMode} from './history_sync_optin.mojom-webui.js';
 import {getCss} from './history_sync_optin_app_refresh.css.js';
 import {getHtml} from './history_sync_optin_app_refresh.html.js';
 
@@ -62,8 +60,8 @@ export class HistorySyncOptinAppRefreshElement extends
       this.isLaunchContext_(LaunchContext.kModal);
   protected accessor buttonsDisabled_: boolean = false;
 
-  private historySyncOptInBrowserProxy_: HistorySyncOptInBrowserProxy =
-      HistorySyncOptInBrowserProxyImpl.getInstance();
+  private historySyncOptInBrowserProxy_: BrowserProxy =
+      browserProxyFactory.getInstance();
   private onAccountInfoDataReceivedListenerId_: number|null = null;
   private onScreenModeDataReceivedListenerId_: number|null = null;
   private accessor screenMode_: ScreenMode = ScreenMode.kPending;
@@ -121,10 +119,13 @@ export class HistorySyncOptinAppRefreshElement extends
         return 'visibility-hidden';
       case ScreenMode.kUnrestricted:
         return 'tonal-button';
-      default:
+      case ScreenMode.kRestricted:
+      case ScreenMode.kDeadlined:
         // Default cr-button styling, appears equally weighted with the other
         // button.
         return '';
+      default:
+        assertNotReachedCase(this.screenMode_);
     }
   }
 
@@ -134,10 +135,13 @@ export class HistorySyncOptinAppRefreshElement extends
         return 'visibility-hidden';
       case ScreenMode.kUnrestricted:
         return 'action-button';
-      default:
+      case ScreenMode.kRestricted:
+      case ScreenMode.kDeadlined:
         // Default cr-button styling, appears equally weighted with the other
         // button.
         return '';
+      default:
+        assertNotReachedCase(this.screenMode_);
     }
   }
 

@@ -35,6 +35,7 @@ import org.chromium.components.omnibox.OmniboxCapabilities;
 import org.chromium.components.omnibox.OmniboxFeatures;
 import org.chromium.components.omnibox.OmniboxSuggestionKind;
 import org.chromium.components.omnibox.OmniboxSuggestionType;
+import org.chromium.components.omnibox.SuggestTemplateInfoProto.SuggestTemplateInfo;
 import org.chromium.components.omnibox.SuggestTemplateInfoProtoIntDef.IconType;
 import org.chromium.components.omnibox.suggestions.OmniboxSuggestionUiType;
 import org.chromium.components.search_engines.StarterPackId;
@@ -148,6 +149,9 @@ public class BasicSuggestionProcessor extends BaseSuggestionViewProcessor {
 
             case IconType.PROMPT_SUGGESTION:
                 return R.drawable.ic_prompt_suggestion_24dp;
+
+            case IconType.SCHEDULE_AUTO:
+                return R.drawable.ic_schedule_auto_24dp;
 
             default: // Icon type is specified, but not recognized
                 assert false : "Unrecognized IconType: " + iconType;
@@ -269,6 +273,11 @@ public class BasicSuggestionProcessor extends BaseSuggestionViewProcessor {
             }
         } else {
             textLine2 = getSuggestionDescription(suggestion);
+            if (textLine2 != null) {
+                // The parser puts the server's bolding of the secondary text in the description
+                // classifications.
+                applyHighlightToMatchRegions(textLine2, suggestion.getDescriptionClassifications());
+            }
             textLine2Color = mUiContext.resourceProvider.getSuggestionSecondaryTextColor();
         }
 
@@ -276,8 +285,17 @@ public class BasicSuggestionProcessor extends BaseSuggestionViewProcessor {
                 getSuggestedQuery(
                         suggestion, !isSearchSuggestion && !isDocumentSuggestion, !urlHighlighted);
 
-        applyTextColor(textLine1, mUiContext.resourceProvider.getSuggestionPrimaryTextColor());
         applyTextColor(textLine2, textLine2Color);
+        // The classifications don't carry the server's colors, so take them from the template.
+        SuggestTemplateInfo suggestTemplate = suggestion.getSuggestTemplate();
+        if (suggestTemplate != null) {
+            textLine1.applyFormattedStringColors(
+                    suggestTemplate.getPrimaryText(), mUiContext.resourceProvider);
+            if (textLine2 != null) {
+                textLine2.applyFormattedStringColors(
+                        suggestTemplate.getSecondaryText(), mUiContext.resourceProvider);
+            }
+        }
 
         // Tab search on desktop is exempt from the standard single-line desktop layout.
         if (!isTabSearch
@@ -430,7 +448,9 @@ public class BasicSuggestionProcessor extends BaseSuggestionViewProcessor {
         // Non-search takeover matches (e.g., Lens pedal) inline "contents - description" on line
         // 1; search/document suggestions already populate `textLine2` with the description.
         if (showDescriptionIfPresent && suggestion.getTakeoverAction() != null) {
-            return getTakeoverActionSuggestedQuery(suggestion);
+            SuggestionSpannable str = getTakeoverActionSuggestedQuery(suggestion);
+            applyTextColor(str, mUiContext.resourceProvider.getSuggestionPrimaryTextColor());
+            return str;
         }
 
         String suggestedQuery = null;
@@ -453,6 +473,13 @@ public class BasicSuggestionProcessor extends BaseSuggestionViewProcessor {
 
         SuggestionSpannable str = new SuggestionSpannable(suggestedQuery);
         if (shouldHighlight) applyHighlightToMatchRegions(str, classifications);
+        if (showDescriptionIfPresent
+                && !suggestion.getUrl().isEmpty()
+                && TextUtils.isEmpty(suggestion.getDescription())) {
+            applyTextColor(str, mUiContext.resourceProvider.getSuggestionPrimaryTextColor());
+        } else {
+            str.applyTextColor(classifications, mUiContext.resourceProvider);
+        }
         return str;
     }
 

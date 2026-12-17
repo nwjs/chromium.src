@@ -39,6 +39,7 @@
 #include "components/password_manager/core/browser/passkey_credential.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_util.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/stub_password_manager_client.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/ukm/test_ukm_recorder.h"
@@ -110,7 +111,11 @@ class MockPasswordManagerClient
 struct MockTouchToFillView : TouchToFillPasswordManagerView {
   MOCK_METHOD(bool,
               Show,
-              (const GURL&, IsOriginSecure, base::span<const Credential>, int),
+              (const GURL&,
+               const std::u16string&,
+               IsOriginSecure,
+               base::span<const Credential>,
+               int),
               (override));
   MOCK_METHOD(void, OnCredentialSelected, (const UiCredential&));
   MOCK_METHOD(void, OnDismiss, ());
@@ -128,7 +133,8 @@ struct MakeUiCredentialParams {
 
 UiCredential MakeUiCredential(MakeUiCredentialParams params) {
   return UiCredential(
-      base::UTF8ToUTF16(params.username), base::UTF8ToUTF16(params.password),
+      base::UTF8ToUTF16(params.username),
+      password_manager::PasswordString(base::UTF8ToUTF16(params.password)),
       url::Origin::Create(GURL(params.origin)), std::string(params.origin),
       params.match_type, base::Time::Now() - params.time_since_last_use,
       params.backup);
@@ -283,7 +289,7 @@ TEST_F(TouchToFillControllerAutofillTest, Show_Fill_And_Submit) {
   ON_CALL(*last_mock_filler(), ShouldTriggerSubmission())
       .WillByDefault(Return(true));
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kTriggerSubmission));
   Show(credentials,
@@ -312,7 +318,7 @@ TEST_F(TouchToFillControllerAutofillTest, Show_Fill_And_Dont_Submit) {
   ON_CALL(*last_mock_filler(), ShouldTriggerSubmission())
       .WillByDefault(Return(false));
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials,
@@ -344,7 +350,7 @@ TEST_F(TouchToFillControllerAutofillTest, Dont_Submit_With_Empty_Username) {
 
   // As we don't know which credential will be selected, don't disable
   // submission for now.
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kTriggerSubmission));
   EXPECT_CALL(*last_mock_filler(), UpdateTriggerSubmission(true));
@@ -379,7 +385,7 @@ TEST_F(TouchToFillControllerAutofillTest,
       .WillByDefault(Return(false));
 
   // Only one credential with empty username - submission is impossible.
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   EXPECT_CALL(*last_mock_filler(), UpdateTriggerSubmission(false));
@@ -418,7 +424,7 @@ TEST_P(TouchToFillControllerAutofillReauthTest,
       MakeUiCredential({.username = "alice", .password = "p4ssw0rd"});
   Credential credentials[] = {credential};
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials,
@@ -461,7 +467,7 @@ TEST_P(TouchToFillControllerAutofillReauthTest,
   ON_CALL(*last_mock_filler(), ShouldTriggerSubmission())
       .WillByDefault(Return(true));
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kTriggerSubmission));
   Show(credentials,
@@ -499,7 +505,7 @@ TEST_P(TouchToFillControllerAutofillReauthTest,
       MakeUiCredential({.username = "alice", .password = "p4ssw0rd"});
   Credential credentials[] = {credential};
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials,
@@ -535,7 +541,7 @@ TEST_P(TouchToFillControllerAutofillReauthTest, DestroyedWhileAuthRunning) {
       MakeUiCredential({.username = "alice", .password = "p4ssw0rd"});
   Credential credentials[] = {credential};
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials,
@@ -583,7 +589,7 @@ TEST_F(TouchToFillControllerAutofillTest, Show_Insecure_Origin) {
   Credential credentials[] = {
       MakeUiCredential({.username = "alice", .password = "p4ssw0rd"})};
 
-  EXPECT_CALL(view(), Show(Eq(GURL("http://example.com")),
+  EXPECT_CALL(view(), Show(Eq(GURL("http://example.com")), Eq(u"example.com"),
                            IsOriginSecure(false), ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials,
@@ -593,6 +599,48 @@ TEST_F(TouchToFillControllerAutofillTest, Show_Insecure_Origin) {
            TouchToFillPasswordManagerCredentialDelegate::ShowHybridOption(
                false)),
        /*cred_man_delegate=*/nullptr);
+}
+
+TEST_F(TouchToFillControllerAutofillTest, Show_Names_Origin_Of_About_Blank) {
+  auto filler_to_pass = CreateMockFiller();
+  // The URL stays about:blank when a document of example.com writes into the
+  // frame.
+  const GURL url("about:blank#<b>login.example.org</b>");
+  EXPECT_CALL(*last_mock_filler(), GetFrameUrl()).WillOnce(Return(url));
+
+  Credential credentials[] = {
+      MakeUiCredential({.username = "alice", .password = "p4ssw0rd"})};
+
+  EXPECT_CALL(view(), Show(Eq(url), Eq(u"example.com"), IsOriginSecure(true),
+                           ElementsAreArray(credentials),
+                           TouchToFillPasswordManagerView::kNone));
+  Show(credentials,
+       MakeTouchToFillPasswordManagerDelegate(
+           SubmissionReadinessState::kNoInformation, std::move(filler_to_pass),
+           form_to_fill(), form_to_fill()->password_element_renderer_id,
+           TouchToFillPasswordManagerCredentialDelegate::ShowHybridOption(
+               false)),
+       /*cred_man_delegate=*/nullptr);
+}
+
+TEST_F(TouchToFillControllerAutofillTest, Show_Nothing_For_Opaque_Origin) {
+  auto filler_to_pass = CreateMockFiller();
+  EXPECT_CALL(*last_mock_filler(), GetFrameOrigin())
+      .WillRepeatedly(Return(url::Origin()));
+
+  Credential credentials[] = {
+      MakeUiCredential({.username = "alice", .password = "p4ssw0rd"})};
+
+  EXPECT_CALL(view(), Show).Times(0);
+  EXPECT_CALL(visibility_controller(), SetShown());
+  EXPECT_FALSE(Show(
+      credentials,
+      MakeTouchToFillPasswordManagerDelegate(
+          SubmissionReadinessState::kNoInformation, std::move(filler_to_pass),
+          form_to_fill(), form_to_fill()->password_element_renderer_id,
+          TouchToFillPasswordManagerCredentialDelegate::ShowHybridOption(
+              false)),
+      /*cred_man_delegate=*/nullptr));
 }
 
 TEST_F(TouchToFillControllerAutofillTest, Show_And_Fill_Android_Credential) {
@@ -613,7 +661,7 @@ TEST_F(TouchToFillControllerAutofillTest, Show_And_Fill_Android_Credential) {
       credential2,
   };
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials,
@@ -684,7 +732,7 @@ TEST_F(TouchToFillControllerAutofillTest, Show_Orders_Credentials) {
   Credential credentials[] = {alice,      charlie_backup, bob,    charlie,
                               bob_backup, david,          ernesto};
   EXPECT_CALL(view(),
-              Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+              Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                    testing::ElementsAre(ernesto, charlie, charlie_backup, alice,
                                         bob, bob_backup, david),
                    TouchToFillPasswordManagerView::kNone));
@@ -701,7 +749,7 @@ TEST_F(TouchToFillControllerAutofillTest, Dismiss) {
   Credential credentials[] = {
       MakeUiCredential({.username = "alice", .password = "p4ssw0rd"})};
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials,
@@ -733,7 +781,7 @@ TEST_F(TouchToFillControllerAutofillTest, ManagePasswordsSelected) {
   Credential credentials[] = {
       MakeUiCredential({.username = "alice", .password = "p4ssw0rd"})};
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials,
@@ -776,7 +824,7 @@ TEST_F(TouchToFillControllerAutofillTest, ShowWebAuthnCredential) {
       PasskeyCredential::Username("alice@example.com"));
   std::vector<Credential> credentials({credential});
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials,
@@ -803,7 +851,7 @@ TEST_F(TouchToFillControllerAutofillTest, ShowAndSelectHybrid) {
       MakeUiCredential({.username = "alice", .password = "p4ssw0rd"})};
 
   EXPECT_CALL(view(),
-              Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+              Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                    ElementsAreArray(credentials),
                    TouchToFillPasswordManagerView::kShouldShowHybridOption));
   Show(
@@ -832,7 +880,7 @@ TEST_F(TouchToFillControllerAutofillTest, ShowCredManEntryIfThereArePasskeys) {
       .WillRepeatedly(Return(WebAuthnCredManDelegate::State::kHasPasskeys));
   EXPECT_CALL(cred_man_delegate, SetRequestCompletionCallback(_));
   EXPECT_CALL(view(),
-              Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+              Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                    ElementsAreArray(credentials),
                    TouchToFillPasswordManagerView::kShouldShowCredManEntry));
   Show(credentials,
@@ -852,7 +900,7 @@ TEST_F(TouchToFillControllerAutofillTest,
   EXPECT_CALL(
       cred_man_delegate,
       TriggerCredManUi(WebAuthnCredManDelegate::RequestPasswords(false)));
-  EXPECT_CALL(view(), Show(_, _, _, _)).Times(0);
+  EXPECT_CALL(view(), Show(_, _, _, _, _)).Times(0);
   Show({},
        MakeTouchToFillPasswordManagerDelegate(
            SubmissionReadinessState::kNoInformation, CreateMockFiller(),
@@ -868,7 +916,7 @@ TEST_F(TouchToFillControllerAutofillTest, NoCredManEntryIfNoPasskeys) {
   MockWebAuthnCredManDelegate cred_man_delegate;
   EXPECT_CALL(cred_man_delegate, HasPasskeys()).Times(2);
   EXPECT_CALL(cred_man_delegate, SetRequestCompletionCallback(_)).Times(0);
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials), 0));
   Show(credentials,
        MakeTouchToFillPasswordManagerDelegate(
@@ -905,7 +953,7 @@ TEST_F(TouchToFillControllerAutofillTest,
   // Test multiple credentials with one of them being an Android credential.
   std::string display_name = "Example android app";
   auto credential = UiCredential(
-      /*username=*/u"bob", /*password=*/u"s3cr3t",
+      /*username=*/u"bob", password_manager::PasswordString(u"s3cr3t"),
       url::Origin::Create(GURL("")), display_name,
       password_manager_util::GetLoginMatchType::kGrouped,
       base::Time::Now() - base::Minutes(3), IsBackupCredential(false));
@@ -1018,7 +1066,7 @@ TEST_P(TouchToFillControllerAutofillTestWithSubmissionReadinessVariationTest,
   Credential credentials[] = {
       MakeUiCredential({.username = "alice", .password = "p4ssw0rd"})};
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            /*flags=*/_));
   Show(credentials,

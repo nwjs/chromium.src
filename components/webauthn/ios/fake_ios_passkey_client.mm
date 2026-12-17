@@ -4,7 +4,12 @@
 
 #import "components/webauthn/ios/fake_ios_passkey_client.h"
 
-#include "base/functional/callback.h"
+#import <memory>
+#import <utility>
+#import <vector>
+
+#import "base/functional/callback.h"
+#import "components/sync/protocol/webauthn_credential_specifics.pb.h"
 
 namespace webauthn {
 
@@ -18,22 +23,31 @@ void FakeIOSPasskeyClient::SetIOSPasskeyClientCommandsHandler(
 void FakeIOSPasskeyClient::FetchTrustedVaultKeys(
     ReauthenticatePurpose purpose,
     PasskeyUserVerificationStatus user_verification_status,
+    bool allow_ui,
     FetchTrustedVaultKeysCallback callback) {
-  static const size_t kKeyLength = 32u;
+  static constexpr size_t kKeyLength = 32u;
   fetch_trusted_vault_keys_called_ = true;
   last_user_verification_status_ = user_verification_status;
+  last_allow_trusted_vault_ui_ = allow_ui;
   if (!callback.is_null()) {
-    // Return a single 32 bytes key (zeroed out).
+    // Return a single 32 bytes key (zeroed out) by default.
     bool did_complete_uv =
         user_verification_status == PasskeyUserVerificationStatus::kCompleted;
-    std::move(callback).Run({std::vector<uint8_t>(kKeyLength, 0)},
-                            did_complete_uv);
+    std::vector<trusted_vault::TrustedVaultKeyAndVersion> keys =
+        trusted_vault_keys_.has_value()
+            ? *trusted_vault_keys_
+            : std::vector<trusted_vault::TrustedVaultKeyAndVersion>{
+                  trusted_vault::TrustedVaultKeyAndVersion(
+                      std::vector<uint8_t>(kKeyLength, 0), /*version=*/0)};
+    std::move(callback).Run(std::move(keys), did_complete_uv);
   }
 }
 
 void FakeIOSPasskeyClient::FetchDeviceAuthorizationKeys(
+    bool allow_reauth,
     FetchDeviceAuthKeysCallback callback) {
   fetch_device_authorization_keys_called_ = true;
+  last_device_auth_allow_reauth_ = allow_reauth;
   std::move(callback).Run(device_auth_fetch_result_);
 }
 
@@ -50,7 +64,12 @@ void FakeIOSPasskeyClient::ShowInterstitial(InterstitialCallback callback) {
   std::move(callback).Run(interstitial_proceeds_);
 }
 
-void FakeIOSPasskeyClient::AllowPasskeyCreationInfobar(bool allowed) {}
+void FakeIOSPasskeyClient::ShowPasskeyCreationInfobar(
+    const sync_pb::WebauthnCredentialSpecifics& passkey) {
+  ++show_passkey_creation_infobar_count_;
+  last_infobar_passkey_ =
+      std::make_unique<sync_pb::WebauthnCredentialSpecifics>(passkey);
+}
 
 bool FakeIOSPasskeyClient::DidShowSuggestionBottomSheet() const {
   return show_suggestion_bottom_sheet_called_;
@@ -60,12 +79,39 @@ bool FakeIOSPasskeyClient::DidShowCreationBottomSheet() const {
   return show_creation_bottom_sheet_called_;
 }
 
+bool FakeIOSPasskeyClient::DidShowPasskeyCreationInfobar() const {
+  return show_passkey_creation_infobar_count_ > 0;
+}
+
+size_t FakeIOSPasskeyClient::show_passkey_creation_infobar_count() const {
+  return show_passkey_creation_infobar_count_;
+}
+
+const sync_pb::WebauthnCredentialSpecifics*
+FakeIOSPasskeyClient::last_infobar_passkey() const {
+  return last_infobar_passkey_.get();
+}
+
 bool FakeIOSPasskeyClient::DidFetchTrustedVaultKeys() const {
   return fetch_trusted_vault_keys_called_;
 }
 
+void FakeIOSPasskeyClient::SetTrustedVaultKeys(
+    std::vector<trusted_vault::TrustedVaultKeyAndVersion> keys) {
+  trusted_vault_keys_ = std::move(keys);
+}
+
+std::optional<bool> FakeIOSPasskeyClient::last_allow_trusted_vault_ui() const {
+  return last_allow_trusted_vault_ui_;
+}
+
 bool FakeIOSPasskeyClient::DidFetchDeviceAuthorizationKeys() const {
   return fetch_device_authorization_keys_called_;
+}
+
+std::optional<bool> FakeIOSPasskeyClient::last_device_auth_allow_reauth()
+    const {
+  return last_device_auth_allow_reauth_;
 }
 
 void FakeIOSPasskeyClient::SetDeviceAuthFetchResult(
@@ -81,7 +127,16 @@ void FakeIOSPasskeyClient::SetInterstitialProceeds(bool proceeds) {
   interstitial_proceeds_ = proceeds;
 }
 
-void FakeIOSPasskeyClient::CancelPasskeyRequest(RequestInfo request_info) {}
+void FakeIOSPasskeyClient::CancelPasskeyRequest(RequestInfo request_info) {
+  if (cancel_passkey_request_callback_) {
+    cancel_passkey_request_callback_.Run(std::move(request_info));
+  }
+}
+
+void FakeIOSPasskeyClient::SetCancelPasskeyRequestCallback(
+    CancelPasskeyRequestCallback callback) {
+  cancel_passkey_request_callback_ = std::move(callback);
+}
 
 bool FakeIOSPasskeyClient::IsGpmPasskeySavingEnabled() const {
   return gpm_passkey_saving_enabled_;

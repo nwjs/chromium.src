@@ -104,17 +104,17 @@ public class NtpBackgroundDataColorUnitTest {
     }
 
     @Test
-    public void testHasSameThemeAndColor() {
-        assertTrue(mDailyAqua.hasSameThemeAndColor(mDailyAquaOtherPlatform));
-        // A rotated color is a visual change, so hasSameThemeAndColor still compares the color ID.
-        assertFalse(mDailyAqua.hasSameThemeAndColor(mDailyBlue));
-        assertFalse(mDailyBlue.hasSameThemeAndColor(mDailyAqua));
+    public void testIsIdentical() {
+        assertTrue(mDailyAqua.isIdentical(mDailyAquaOtherPlatform));
+        // A rotated color is a visual change, so isIdentical still compares the color ID.
+        assertFalse(mDailyAqua.isIdentical(mDailyBlue));
+        assertFalse(mDailyBlue.isIdentical(mDailyAqua));
         // Turning daily refresh on or off is a theme change even for the same color.
-        assertFalse(mDailyAqua.hasSameThemeAndColor(mStaticAqua));
-        assertFalse(mStaticAqua.hasSameThemeAndColor(mDailyAqua));
+        assertFalse(mDailyAqua.isIdentical(mStaticAqua));
+        assertFalse(mStaticAqua.isIdentical(mDailyAqua));
         // Static colors still compare by color ID.
-        assertTrue(mStaticAqua.hasSameThemeAndColor(mStaticAquaOtherPlatform));
-        assertFalse(mStaticAqua.hasSameThemeAndColor(mStaticBlue));
+        assertTrue(mStaticAqua.isIdentical(mStaticAquaOtherPlatform));
+        assertFalse(mStaticAqua.isIdentical(mStaticBlue));
     }
 
     @Test

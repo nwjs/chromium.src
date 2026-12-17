@@ -8,12 +8,14 @@
 
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include "base/check_deref.h"
 #include "base/functional/bind.h"
 #include "base/i18n/time_formatting.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/autofill/autofill_ai_model_cache_factory.h"
@@ -22,29 +24,33 @@
 #include "chrome/browser/autofill/personal_context_entity_metadata_manager_factory.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/personal_context/personal_context_eligibility_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/channel_info.h"
 #include "components/autofill/content/browser/content_autofill_client.h"
-#include "components/autofill/core/browser/at_memory/at_memory_enablement_util.h"
 #include "components/autofill/core/browser/data_manager/autofill_ai/entity_data_manager.h"
 #include "components/autofill/core/browser/data_manager/autofill_ai/personal_context_entity_metadata_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/logging/log_router.h"
 #include "components/autofill/core/browser/ml_model/autofill_ai/autofill_ai_model_cache.h"
 #include "components/autofill/core/browser/permissions/autofill_ai/autofill_ai_permission_util.h"
 #include "components/autofill/core/common/autofill_prefs.h"
+#include "components/autofill/core/common/dense_set.h"
 #include "components/autofill/core/common/logging/log_buffer.h"
 #include "components/device_reauth/device_authenticator.h"
 #include "components/embedder_support/user_agent_utils.h"
 #include "components/grit/autofill_and_password_manager_internals_resources.h"
 #include "components/grit/autofill_and_password_manager_internals_resources_map.h"
 #include "components/password_manager/content/browser/content_password_manager_driver_factory.h"
-#include "components/password_manager/core/browser/password_change_service_interface.h"
+#include "components/password_manager/core/browser/password_change/password_change_service_interface.h"
 #include "components/password_manager/core/browser/password_manager_client.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
+#include "components/personal_context/core/personal_context_eligibility_service.h"
+#include "components/personal_context/core/personal_context_types.h"
 #include "components/prefs/pref_service.h"
 #include "components/version_info/version_info.h"
 #include "components/webui/version/version_handler_helper.h"
@@ -172,10 +178,6 @@ void InternalsUIHandler::RegisterMessages() {
   web_ui()->RegisterMessageCallback(
       "removeAutofillAiCacheEntry",
       base::BindRepeating(&InternalsUIHandler::OnDeleteAutofillAiCacheEntry,
-                          base::Unretained(this)));
-  web_ui()->RegisterMessageCallback(
-      "checkAtMemoryPermissions",
-      base::BindRepeating(&InternalsUIHandler::CheckAtMemoryPermissions,
                           base::Unretained(this)));
 #if !BUILDFLAG(IS_ANDROID)
   web_ui()->RegisterMessageCallback(
@@ -461,7 +463,7 @@ void InternalsUIHandler::OnClearAutofillAiEntitySuppressions(
   if (PersonalContextEntityMetadataManager* entity_metadata_manager =
           PersonalContextEntityMetadataManagerFactory::GetForProfile(
               Profile::FromWebUI(web_ui()))) {
-    entity_metadata_manager->ClearSuppressions(base::Time(), base::Time::Max());
+    entity_metadata_manager->ClearEntries(base::Time(), base::Time::Max());
   }
   FireWebUIListener("notify-reset-done",
                     base::Value(kClearAutofillAiEntitySuppressionsDone));
@@ -493,84 +495,50 @@ void InternalsUIHandler::OnDumpAddresses(const base::ListValue& args) {
   }
 }
 
-void InternalsUIHandler::CheckAtMemoryPermissions(const base::ListValue& args) {
-  if (args.size() < 1 || !args[0].is_string()) {
-    return;
-  }
-  std::optional<AtMemoryAction> action;
-  const std::string& action_str = args[0].GetString();
-  // LINT.IfChange(AtMemoryAction)
-  if (action_str == "kTriggerSearchUI") {
-    action = AtMemoryAction::kTriggerSearchUI;
-  } else if (action_str == "kShowAtMemoryInSettings") {
-    action = AtMemoryAction::kShowAtMemoryInSettings;
-  } else if (action_str == "kAllowCustomizeAtMemoryShortcut") {
-    action = AtMemoryAction::kAllowCustomizeAtMemoryShortcut;
-  } else if (action_str == "kShowIph") {
-    action = AtMemoryAction::kShowIph;
-  } else if (action_str == "kShowAutocompleteAtMemoryButton") {
-    action = AtMemoryAction::kShowAutocompleteAtMemoryButton;
-  } else if (action_str == "kRetrievePaymentsForFilling") {
-    action = AtMemoryAction::kRetrievePaymentsForFilling;
-  } else if (action_str == "kRetrieveContactInfoForFilling") {
-    action = AtMemoryAction::kRetrieveContactInfoForFilling;
-  } else if (action_str == "kRetrieveIdentityDocsForFilling") {
-    action = AtMemoryAction::kRetrieveIdentityDocsForFilling;
-  } else if (action_str == "kRetrieveTravelDataForFilling") {
-    action = AtMemoryAction::kRetrieveTravelDataForFilling;
-  } else if (action_str == "kRetrieveShoppingDataForFilling") {
-    action = AtMemoryAction::kRetrieveShoppingDataForFilling;
-  }
-  // LINT.ThenChange(/components/autofill/core/browser/at_memory/at_memory_enablement_util.h:AtMemoryAction)
-  if (!action.has_value()) {
-    return;
-  }
-
-  std::optional<GURL> url;
-  if (args.size() >= 2 && args[1].is_string() && !args[1].GetString().empty()) {
-    GURL parsed_url(args[1].GetString());
-    if (parsed_url.is_valid()) {
-      url = std::move(parsed_url);
-    }
-  }
-
-  ContentAutofillClient& client = CHECK_DEREF(
-      ContentAutofillClient::FromWebContents(web_ui()->GetWebContents()));
-  std::string debug_message;
-  const auto sources =
-      std::to_array({MemoryEntrySource{MemoryEntrySourceType::kAutofill}});
-  std::optional<RetrieveForFillingParams> retrieve_params;
-  if (IsRetrieveForFillingAction(*action)) {
-    retrieve_params =
-        RetrieveForFillingParams{.is_spii = false,
-                                 .sources = sources,
-                                 .is_context_secure = client.IsContextSecure()};
-  }
-
-  const bool may_perform = MayPerformAtMemoryAction(
-      *action, client, url, retrieve_params, &debug_message);
-  FireWebUIListener(
-      "on-at-memory-permission-check-done",
-      base::Value(may_perform
-                      ? "AtMemory action is allowed"
-                      : base::StrCat({"AtMemory action is not allowed: ",
-                                      debug_message})));
-}
-
 #if !BUILDFLAG(IS_ANDROID)
 void InternalsUIHandler::CheckAutofillAiPermissions(
     const base::ListValue& args) {
-  std::string debug_message;
-  const bool may_opt_in = MayPerformAutofillAiAction(
-      CHECK_DEREF(
-          ContentAutofillClient::FromWebContents(web_ui()->GetWebContents())),
-      AutofillAiAction::kOptIn, /*entity_type=*/std::nullopt, &debug_message);
-  FireWebUIListener(
-      "on-autofill-ai-permission-check-done",
-      base::Value(
-          may_opt_in ? "Autofill with AI opt-in is allowed"
-                     : base::StrCat({"Autofill with AI opt-in is not allowed: ",
-                                     debug_message})));
+  ContentAutofillClient& client = CHECK_DEREF(
+      ContentAutofillClient::FromWebContents(web_ui()->GetWebContents()));
+  auto get_permission = [&](AutofillAiAction action,
+                            std::optional<EntityType> type = std::nullopt) {
+    std::string debug_message;
+    const bool allowed =
+        MayPerformAutofillAiAction(client, action, type, &debug_message);
+    return allowed ? std::string("Allowed")
+                   : base::StrCat({"Blocked (", debug_message, ")"});
+  };
+
+  std::vector<std::string> lines;
+  lines.push_back("[Global Checks]");
+  if (auto* eligibility_service =
+          PersonalContextEligibilityServiceFactory::GetForProfile(
+              Profile::FromWebUI(web_ui()))) {
+    std::optional<personal_context::PersonalContextNonEligibilityReason>
+        reason = eligibility_service->GetNonEligibilityReason();
+    lines.push_back(base::StrCat(
+        {"• PersonalContextEligibilityService: ",
+         reason ? personal_context::PersonalContextNonEligibilityReasonToString(
+                      *reason)
+                : "Not initialized"}));
+  }
+  lines.push_back(
+      base::StrCat({"• kOptIn: ", get_permission(AutofillAiAction::kOptIn)}));
+  lines.push_back(
+      base::StrCat({"• kAmbientAutofill: ",
+                    get_permission(AutofillAiAction::kAmbientAutofill)}));
+  lines.push_back(
+      "\n[Per-EntityType Checks (kTypeSupportsAmbientAutofillData / "
+      "kFilling)]");
+  for (EntityType type : DenseSet<EntityType>::all()) {
+    lines.push_back(base::StrCat(
+        {"• ", type.name_as_string(), ": ",
+         get_permission(AutofillAiAction::kTypeSupportsAmbientAutofillData,
+                        type),
+         " / ", get_permission(AutofillAiAction::kFilling, type)}));
+  }
+  FireWebUIListener("on-autofill-ai-permission-check-done",
+                    base::Value(base::JoinString(lines, "\n")));
 }
 
 void InternalsUIHandler::SetDomNodeId(const base::ListValue& args) {

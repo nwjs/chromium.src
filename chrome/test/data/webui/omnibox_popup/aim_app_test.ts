@@ -46,7 +46,6 @@ suite('AimAppTest', function() {
       omniboxAimWebUIShadowEnabled: false,
       composeboxSmartTabSharingVisible: false,
       contextManagementInComposeboxEnabled: false,
-      contextualMenuUsePecApi: false,
     });
   });
 
@@ -55,7 +54,6 @@ suite('AimAppTest', function() {
     loadTimeData.overrideValues({
       voiceSearchCoherenceComposeboxesEnabled: false,
       voiceSearchCoherenceCobrowsingComposeboxEnabled: false,
-      contextualMenuUsePecApi: false,
     });
   });
   // TODO(crbug.com/479888362): Disabled by gardener due to failure without
@@ -328,6 +326,10 @@ suite('AimAppTest', function() {
 
     // Enable the context menu so the real entrypoint button is rendered.
     app.$.composebox.contextMenuEnabled = true;
+    app.$.composebox.inputState = {
+      ...createDefaultInputState(),
+      allowedModels: [1],
+    };
     await microtasksFinished();
 
     const contextButton = app.$.composebox.getContextEntrypointElement();
@@ -547,7 +549,6 @@ suite('AimAppTest', function() {
     loadTimeData.overrideValues({
       composeboxSmartComposeEnabled: true,
       caretAnimationEnabled: false,
-      contextualMenuUsePecApi: true,
       searchboxLayoutMode: 'TallBottomContext',
       contextButtonShapeIsOblong: true,
       webuiOmniboxSimplificationEnabled: true,
@@ -577,7 +578,6 @@ suite('AimAppTest', function() {
     assertTrue(composebox.showVoiceSearch);
     assertFalse(composebox.disableVoiceSearchAnimation);
     assertFalse(composebox.showMenuOnClick);
-    assertTrue(composebox.usePecApi);
     assertTrue(composebox.smartComposeEnabled);
     assertTrue(composebox.composeboxNoFlickerSuggestionsFix);
 

@@ -17,6 +17,10 @@
 
 class PrefService;
 
+namespace base {
+class ListValue;
+}  // namespace base
+
 namespace user_prefs {
 class PrefRegistrySyncable;
 }
@@ -33,6 +37,35 @@ class PolicyProvider : public ObservableProvider {
 
   ~PolicyProvider() override;
   static void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
+
+  // Parses `pref_list`, where each element is a JSON-encoded string
+  // representing `{ "pattern": <string>, "filter": <dict> }` (used by existing
+  // enterprise policies such as `AutoSelectCertificateForUrls` and
+  // `DeviceLoginScreenAutoSelectCertificateForUrls`, which remain supported
+  // long-term for backward compatibility via `LEGACY_EMBEDDED_JSON_ALLOWLIST`).
+  // Non-string entries and invalid entries (including entries whose `filter` is
+  // not a dictionary) are ignored. Appends
+  // `ContentSettingsType::AUTO_SELECT_CERTIFICATE` entries to `value_map`;
+  // callers should clear existing entries first (or pass a fresh map) if they
+  // want to replace them.
+  static void PopulateAutoSelectCertificateSettings(
+      const base::ListValue& pref_list,
+      OriginValueMap& value_map) EXCLUSIVE_LOCKS_REQUIRED(value_map.GetLock());
+
+  // Structured-dict counterpart to `PopulateAutoSelectCertificateSettings()`
+  // above: each element of `rule_list` must already be a `base::DictValue` with
+  // `{ "pattern": <string>, "filter": <dict> }`. No JSON parsing is performed,
+  // and non-dict entries (including JSON strings) are ignored. Required for new
+  // policies such as `DeviceSystemNetworkRequestsAutoSelectCertificateForUrls`,
+  // since embedding JSON strings in new policies is disallowed (see
+  // `LEGACY_EMBEDDED_JSON_ALLOWLIST` in
+  // `components/policy/tools/syntax_check_policy_template_json.py`). Appends
+  // `ContentSettingsType::AUTO_SELECT_CERTIFICATE` entries to `value_map`;
+  // callers should clear existing entries first (or pass a fresh map) if they
+  // want to replace them.
+  static void PopulateAutoSelectCertificateSettingsFromDicts(
+      const base::ListValue& rule_list,
+      OriginValueMap& value_map) EXCLUSIVE_LOCKS_REQUIRED(value_map.GetLock());
 
   // ProviderInterface implementations.
   std::unique_ptr<RuleIterator> GetRuleIterator(

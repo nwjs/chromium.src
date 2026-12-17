@@ -19,6 +19,7 @@
 #include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
@@ -60,8 +61,6 @@
 #include "chrome/browser/permissions/system/mock_platform_handle.h"
 #include "chrome/browser/permissions/system/system_permission_settings.h"
 #include "chrome/browser/prefs/browser_prefs.h"
-#include "chrome/browser/privacy_sandbox/mock_privacy_sandbox_service.h"
-#include "chrome/browser/privacy_sandbox/privacy_sandbox_service_factory.h"
 #include "chrome/browser/serial/serial_chooser_context.h"
 #include "chrome/browser/serial/serial_chooser_context_factory.h"
 #include "chrome/browser/tab_list/mock_tab_list_interface.h"
@@ -145,6 +144,7 @@
 #include "device/bluetooth/test/mock_bluetooth_device.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/unloaded_extension_reason.h"
 #include "extensions/common/extension_builder.h"
 #include "google_apis/gaia/gaia_id.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -236,52 +236,6 @@ MATCHER_P(IsEtldPlus1, etld_plus1, "") {
 
 MATCHER_P(IsOrigin, origin, "") {
   return arg == std::string("origin:") + origin.spec();
-}
-
-// Converts |etld_plus1| into an HTTPS SchemefulSite.
-net::SchemefulSite ConvertEtldToSchemefulSite(const std::string etld_plus1) {
-  return net::SchemefulSite(GURL(std::string(url::kHttpsScheme) +
-                                 url::kStandardSchemeSeparator + etld_plus1 +
-                                 "/"));
-}
-
-// Validates that the list of sites are aligned with the related website sets
-// mapping.
-void ValidateSitesWithRws(
-    const base::ListValue& storage_and_cookie_list,
-    base::flat_map<net::SchemefulSite, net::SchemefulSite>&
-        related_website_sets) {
-  for (const base::Value& site_group_value : storage_and_cookie_list) {
-    const base::DictValue& site_group = site_group_value.GetDict();
-    GroupingKey grouping_key = GroupingKey::Deserialize(
-        CHECK_DEREF(site_group.FindString("groupingKey")));
-    if (!grouping_key.GetEtldPlusOne().has_value()) {
-      return;
-    }
-    std::string etld_plus1 = *grouping_key.GetEtldPlusOne();
-    auto schemeful_site = ConvertEtldToSchemefulSite(etld_plus1);
-
-    if (related_website_sets.count(schemeful_site)) {
-      // Ensure that the `rwsOwner` is set correctly and aligned with
-      // |related_website_sets| mapping of site group owners.
-      std::string owner_etldplus1 =
-          related_website_sets[schemeful_site].GetURL().GetHost();
-      ASSERT_EQ(owner_etldplus1, *site_group.FindString("rwsOwner"));
-      if (owner_etldplus1 == "google.com") {
-        ASSERT_EQ(2, *site_group.FindInt("rwsNumMembers"));
-        ASSERT_EQ(false, *site_group.FindBool("rwsEnterpriseManaged"));
-      } else if (owner_etldplus1 == "example.com") {
-        ASSERT_EQ(1, *site_group.FindInt("rwsNumMembers"));
-        ASSERT_EQ(true, *site_group.FindBool("rwsEnterpriseManaged"));
-      }
-    } else {
-      // The site is not part of a RWS therefore doesn't have `rwsOwner` or
-      // `rwsNumMembers` set. `FindString` and `FindInt` should return null.
-      ASSERT_FALSE(site_group.FindString("rwsOwner"));
-      ASSERT_FALSE(site_group.FindInt("rwsNumMembers"));
-      ASSERT_FALSE(site_group.FindBool("rwsEnterpriseManaged"));
-    }
-  }
 }
 
 apps::AppPtr MakeApp(const std::string& app_id,
@@ -383,11 +337,6 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
     SetUpUserManager(profile_.get());
 #endif
 
-
-    mock_privacy_sandbox_service_ = static_cast<MockPrivacySandboxService*>(
-        PrivacySandboxServiceFactory::GetInstance()->SetTestingFactoryAndUse(
-            profile(), base::BindRepeating(&BuildMockPrivacySandboxService)));
-
     profile()->SetPermissionControllerDelegate(
         permissions::GetPermissionControllerDelegate(profile()));
 
@@ -420,7 +369,6 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
 #if BUILDFLAG(IS_CHROMEOS)
     scoped_user_manager_.reset();
 #endif  // BUILDFLAG(IS_CHROMEOS)
-    mock_privacy_sandbox_service_ = nullptr;
     incognito_profile_ = nullptr;
     profile_ = nullptr;
     profile_manager_ = nullptr;
@@ -451,9 +399,6 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
   Profile* incognito_profile() { return incognito_profile_; }
   content::TestWebUI* web_ui() { return &web_ui_; }
   SiteSettingsHandler* handler() { return handler_.get(); }
-  MockPrivacySandboxService* mock_privacy_sandbox_service() {
-    return mock_privacy_sandbox_service_.get();
-  }
 
   void ValidateBlockAutoplay(bool expected_value, bool expected_enabled) {
     const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
@@ -564,18 +509,12 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
       ContentSetting content_setting,
       size_t expected_total_calls = 1U,
       bool is_incognito = false,
-      base::TimeDelta lifetime = base::TimeDelta(),
-      bool is_auto_granted = false) {
+      base::TimeDelta lifetime = base::TimeDelta()) {
     HostContentSettingsMap* map = HostContentSettingsMapFactory::GetForProfile(
         is_incognito ? incognito_profile() : profile());
 
     content_settings::ContentSettingConstraints constraints;
     constraints.set_lifetime(lifetime);
-    if (is_auto_granted) {
-      constraints.set_session_model(
-          content_settings::mojom::SessionModel::DURABLE);
-      constraints.set_decided_by_related_website_sets(true);
-    }
 
     map->SetContentSettingCustomScope(
         ContentSettingsPattern::FromString(primary_pattern),
@@ -865,9 +804,7 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
 
   void ValidateUsageInfo(const std::string& expected_usage_origin,
                          const std::string& expected_usage_string,
-                         const std::string& expected_cookie_string,
-                         const std::string& expected_rws_member_count_string,
-                         const bool expected_rws_policy) {
+                         const std::string& expected_cookie_string) {
     const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
     EXPECT_EQ("cr.webUIListenerCallback", data.function_name());
 
@@ -882,12 +819,6 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
 
     ASSERT_TRUE(data.arg_nth(3)->is_string());
     EXPECT_EQ(expected_cookie_string, data.arg_nth(3)->GetString());
-
-    ASSERT_TRUE(data.arg_nth(4)->is_string());
-    EXPECT_EQ(expected_rws_member_count_string, data.arg_nth(4)->GetString());
-
-    ASSERT_TRUE(data.arg_nth(5)->is_bool());
-    EXPECT_EQ(expected_rws_policy, data.arg_nth(5)->GetBool());
   }
 
   void CreateIncognitoProfile() {
@@ -965,34 +896,6 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
 
     const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
     return data.arg2()->GetList().Clone();
-  }
-
-  void SetupDefaultRelatedWebsiteSets(MockPrivacySandboxService* mock_service) {
-    EXPECT_CALL(*mock_service, GetRelatedWebsiteSetOwner(_))
-        .WillRepeatedly(
-            [&](const GURL& url) -> std::optional<net::SchemefulSite> {
-              auto related_website_sets = GetTestRelatedWebsiteSets();
-              if (related_website_sets.count(net::SchemefulSite(url))) {
-                return related_website_sets[net::SchemefulSite(url)];
-              }
-
-              return std::nullopt;
-            });
-  }
-
-  base::flat_map<net::SchemefulSite, net::SchemefulSite>
-  GetTestRelatedWebsiteSets() {
-    base::flat_map<net::SchemefulSite, net::SchemefulSite>
-        related_website_sets = {{ConvertEtldToSchemefulSite("google.com"),
-                                 ConvertEtldToSchemefulSite("google.com")},
-                                {ConvertEtldToSchemefulSite("google.com.au"),
-                                 ConvertEtldToSchemefulSite("google.com")},
-                                {ConvertEtldToSchemefulSite("example.com"),
-                                 ConvertEtldToSchemefulSite("example.com")},
-                                {ConvertEtldToSchemefulSite("unrelated.com"),
-                                 ConvertEtldToSchemefulSite("unrelated.com")}};
-
-    return related_website_sets;
   }
 
   scoped_refptr<const extensions::Extension> LoadExtension(
@@ -1219,7 +1122,6 @@ class SiteSettingsHandlerBaseTest : public testing::Test {
 #if BUILDFLAG(IS_CHROMEOS)
   std::unique_ptr<user_manager::ScopedUserManager> scoped_user_manager_;
 #endif
-  raw_ptr<MockPrivacySandboxService> mock_privacy_sandbox_service_;
 };
 
 class SiteSettingsHandlerSchemeTest : public SiteSettingsHandlerBaseTest,
@@ -2211,6 +2113,21 @@ TEST_F(SiteSettingsHandlerTest, IncognitoExceptions) {
 TEST_F(SiteSettingsHandlerTest, ResetCategoryPermissionForEmbargoedOrigins) {
   constexpr char kOriginToBlock[] = "https://www.blocked.com:443";
   constexpr char kOriginToEmbargo[] = "https://embargoed.co.uk";
+  const std::string embargoed_origin_pattern =
+      ContentSettingsPattern::FromURLNoWildcard(GURL(kOriginToEmbargo))
+          .ToString();
+
+  // Checks that at least one WebUI call was made since `previous_calls` and
+  // that the last one notified a site permission change for `origin`.
+  auto expect_site_permission_changed = [&](size_t previous_calls,
+                                            const std::string& origin) {
+    ASSERT_GT(web_ui()->call_data().size(), previous_calls);
+    const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
+    EXPECT_EQ("cr.webUIListenerCallback", data.function_name());
+    EXPECT_EQ("contentSettingSitePermissionChanged", data.arg1()->GetString());
+    EXPECT_EQ(kNotifications, data.arg2()->GetString());
+    EXPECT_EQ(origin, data.arg3()->GetString());
+  };
 
   // Add and test 1 blocked origin
   {
@@ -2231,16 +2148,18 @@ TEST_F(SiteSettingsHandlerTest, ResetCategoryPermissionForEmbargoedOrigins) {
   {
     auto* auto_blocker =
         PermissionDecisionAutoBlockerFactory::GetForProfile(profile());
+    const size_t previous_calls = web_ui()->call_data().size();
     for (size_t i = 0; i < 3; ++i) {
       auto_blocker->RecordDismissAndEmbargo(GURL(kOriginToEmbargo),
                                             kPermissionNotifications, false);
     }
-    // Check that origin is under embargo.
+    // Check that origin is under embargo and notified the WebUI.
     EXPECT_EQ(
         PermissionStatus::DENIED,
         auto_blocker
             ->GetEmbargoResult(GURL(kOriginToEmbargo), kPermissionNotifications)
             ->status);
+    expect_site_permission_changed(previous_calls, embargoed_origin_pattern);
   }
 
   // Check there are 2 blocked origins.
@@ -2261,7 +2180,9 @@ TEST_F(SiteSettingsHandlerTest, ResetCategoryPermissionForEmbargoedOrigins) {
     reset_args.Append(std::string());
     reset_args.Append(kNotifications);
     reset_args.Append(false);  // Incognito.
+    const size_t previous_calls = web_ui()->call_data().size();
     handler()->HandleResetCategoryPermissionForPattern(reset_args);
+    expect_site_permission_changed(previous_calls, kOriginToBlock);
 
     // Check there is 1 blocked origin.
     base::ListValue exceptions;
@@ -2278,7 +2199,10 @@ TEST_F(SiteSettingsHandlerTest, ResetCategoryPermissionForEmbargoedOrigins) {
     reset_args.Append(std::string());
     reset_args.Append(kNotifications);
     reset_args.Append(false);  // Incognito.
+    const size_t previous_calls = web_ui()->call_data().size();
     handler()->HandleResetCategoryPermissionForPattern(reset_args);
+    // Lifting the embargo notifies the WebUI.
+    expect_site_permission_changed(previous_calls, embargoed_origin_pattern);
 
     // Check that there are no blocked or embargoed origins.
     base::ListValue exceptions;
@@ -2286,6 +2210,88 @@ TEST_F(SiteSettingsHandlerTest, ResetCategoryPermissionForEmbargoedOrigins) {
         kPermissionNotifications, profile(), web_ui(),
         /*incognito=*/false, &exceptions);
     ASSERT_TRUE(exceptions.empty());
+  }
+
+  // Embargo the origin again and reset it via HandleSetOriginPermissions
+  // (used by chrome://settings/content/siteDetails).
+  {
+    auto* auto_blocker =
+        PermissionDecisionAutoBlockerFactory::GetForProfile(profile());
+    size_t previous_calls = web_ui()->call_data().size();
+    for (size_t i = 0; i < 3; ++i) {
+      auto_blocker->RecordDismissAndEmbargo(GURL(kOriginToEmbargo),
+                                            kPermissionNotifications, false);
+    }
+    ASSERT_TRUE(auto_blocker->IsEmbargoed(GURL(kOriginToEmbargo),
+                                          kPermissionNotifications));
+    expect_site_permission_changed(previous_calls, embargoed_origin_pattern);
+
+    base::ListValue reset_args;
+    reset_args.Append(kOriginToEmbargo);
+    reset_args.Append(kNotifications);
+    reset_args.Append(
+        content_settings::ContentSettingToString(CONTENT_SETTING_DEFAULT));
+    previous_calls = web_ui()->call_data().size();
+    handler()->HandleSetOriginPermissions(reset_args);
+
+    EXPECT_FALSE(auto_blocker->IsEmbargoed(GURL(kOriginToEmbargo),
+                                           kPermissionNotifications));
+    expect_site_permission_changed(previous_calls, embargoed_origin_pattern);
+  }
+}
+
+TEST_F(SiteSettingsHandlerTest,
+       ExceptionListHidesEmbargoForMediaCapturePolicyAllowedUrl) {
+  // GetExceptionsForContentType() reads the mic policy allowlist via
+  // Profile::FromWebUI(), so it needs a WebUI backed by a WebContents.
+  content::RenderViewHostTestEnabler rvh_test_enabler;
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
+  content::TestWebUI test_web_ui;
+  test_web_ui.set_web_contents(web_contents.get());
+
+  constexpr char kOrigin[] = "https://embargoed.example.com:443";
+  auto* auto_blocker =
+      PermissionDecisionAutoBlockerFactory::GetForProfile(profile());
+  for (size_t i = 0; i < 3; ++i) {
+    auto_blocker->RecordDismissAndEmbargo(
+        GURL(kOrigin), ContentSettingsType::MEDIASTREAM_MIC, false);
+  }
+  ASSERT_TRUE(auto_blocker->IsEmbargoed(GURL(kOrigin),
+                                        ContentSettingsType::MEDIASTREAM_MIC));
+
+  // Without the policy, the embargoed origin is listed as blocked.
+  {
+    base::ListValue exceptions;
+    site_settings::GetExceptionsForContentType(
+        ContentSettingsType::MEDIASTREAM_MIC, profile(), &test_web_ui,
+        /*incognito=*/false, &exceptions);
+    ASSERT_EQ(1U, exceptions.size());
+    EXPECT_TRUE(exceptions[0]
+                    .GetDict()
+                    .FindBool(site_settings::kIsEmbargoed)
+                    .value_or(false));
+  }
+
+  // AudioCaptureAllowedUrls allows the origin regardless of the embargo, so
+  // only the policy exception is listed.
+  base::ListValue allowed_urls;
+  allowed_urls.Append(kOrigin);
+  profile()->GetTestingPrefService()->SetManagedPref(
+      prefs::kAudioCaptureAllowedUrls,
+      std::make_unique<base::Value>(std::move(allowed_urls)));
+  {
+    base::ListValue exceptions;
+    site_settings::GetExceptionsForContentType(
+        ContentSettingsType::MEDIASTREAM_MIC, profile(), &test_web_ui,
+        /*incognito=*/false, &exceptions);
+    ASSERT_EQ(1U, exceptions.size());
+    const base::DictValue& exception = exceptions[0].GetDict();
+    EXPECT_EQ(kOrigin, *exception.FindString(site_settings::kOrigin));
+    EXPECT_EQ(content_settings::ContentSettingToString(CONTENT_SETTING_ALLOW),
+              *exception.FindString(site_settings::kSetting));
+    EXPECT_FALSE(
+        exception.FindBool(site_settings::kIsEmbargoed).value_or(false));
   }
 }
 
@@ -3906,27 +3912,6 @@ TEST_F(SiteSettingsHandlerTest, StorageAccessExceptions_DiffType) {
   ValidateNoOrigin(2U);
 }
 
-TEST_F(SiteSettingsHandlerTest, StorageAccessExceptions_AutoGranted) {
-  const std::string kOrigin("https://[*.]google.com:443");
-  const std::string kEmbeddingOrigin("https://[*.]example.com:443");
-
-  SetContentSettingCustomScope(
-      kOrigin, kEmbeddingOrigin, kPermissionStorageAccess,
-      CONTENT_SETTING_BLOCK, /*expected_total_calls=*/1U,
-      /*is_incognito=*/false, /*lifetime=*/base::TimeDelta(),
-      /*is_auto_granted=*/true);
-
-  base::ListValue get_exception_list_args;
-  get_exception_list_args.Append(kCallbackId);
-  get_exception_list_args.Append(
-      content_settings::ContentSettingToString(CONTENT_SETTING_BLOCK));
-  handler()->HandleGetStorageAccessExceptionList(get_exception_list_args);
-
-  // Verify that no exception is returned since auto granted exceptions should
-  // not be returned.
-  ValidateNoOrigin(2U);
-}
-
 TEST_F(SiteSettingsHandlerTest, StorageAccessExceptions_Incognito) {
   const std::string kOrigin("https://[*.]google.com:443");
   const std::string kDisplayName("google.com");
@@ -4112,7 +4097,7 @@ TEST_F(SiteSettingsHandlerTest, StorageAccessExceptions_Description_Embargoed) {
   handler()->HandleGetStorageAccessExceptionList(get_exception_list_args);
 
   // Verify that group exception with an embargoed is correct.
-  ValidateStorageAccessList(/*expected_total_calls=*/1U,
+  ValidateStorageAccessList(/*expected_total_calls=*/2U,
                             /*expected_num_groups=*/1U);
   ValidateStaticStorageAccessException(kOrigin, kDisplayName,
                                        CONTENT_SETTING_BLOCK,
@@ -4160,8 +4145,10 @@ TEST_F(SiteSettingsHandlerTest,
   handler()->HandleGetStorageAccessExceptionList(get_exception_list_args);
 
   // Verify that group exception with an embargoed origin in two profiles is
-  // correct.
-  ValidateStorageAccessList(/*expected_total_calls=*/2U,
+  // correct. Expected calls: 1 for the regular profile embargo, 1 for the
+  // incognito profile creation, 1 for the incognito embargo, and 1 for the
+  // exception list response.
+  ValidateStorageAccessList(/*expected_total_calls=*/4U,
                             /*expected_num_groups=*/1U);
   ValidateStorageAccessException(kOrigin, kDisplayName, CONTENT_SETTING_BLOCK,
                                  {{std::string(), "*", /*incognito=*/false,
@@ -4170,7 +4157,7 @@ TEST_F(SiteSettingsHandlerTest,
                                    /*embargoed=*/true, 0}});
 }
 
-typedef std::pair<std::string_view, std::string_view> OriginStringParams;
+using OriginStringParams = std::pair<std::string_view, std::string_view>;
 class StorageAccessSiteSettingsHandlerTest
     : public SiteSettingsHandlerBaseTest,
       public testing::WithParamInterface<
@@ -6413,88 +6400,6 @@ TEST_F(SiteSettingsHandlerTest, ClearClientHints) {
   EXPECT_EQ(0U, client_hints_settings.size());
 }
 
-TEST_F(SiteSettingsHandlerTest, ClearReducedAcceptLanguage) {
-  // Confirm that when the user clears unpartitioned storage, or the eTLD+1
-  // group, reduce accept language are also cleared.
-  SetupModel();
-  handler()->OnStorageFetched();
-
-  auto hosts = std::to_array<GURL>({
-      GURL("https://example.com/"),
-      GURL("https://www.example.com"),
-      GURL("https://google.com/"),
-      GURL("https://www.google.com/"),
-  });
-
-  HostContentSettingsMap* host_content_settings_map =
-      HostContentSettingsMapFactory::GetForProfile(profile());
-
-  std::string language = "en-us";
-  base::DictValue accept_language_dictionary;
-  accept_language_dictionary.Set("reduce-accept-language", language);
-
-  // Add setting for the hosts.
-  for (const auto& host : hosts) {
-    host_content_settings_map->SetWebsiteSettingDefaultScope(
-        host, GURL(), ContentSettingsType::REDUCED_ACCEPT_LANGUAGE,
-        base::Value(accept_language_dictionary.Clone()));
-  }
-
-  // Clear at the eTLD+1 level and ensure affected origins are cleared.
-  base::ListValue args;
-  args.Append(GroupingKey::CreateFromEtldPlus1("example.com").Serialize());
-  handler()->HandleClearSiteGroupDataAndCookies(args);
-  ContentSettingsForOneType accept_language_settings =
-      host_content_settings_map->GetSettingsForOneType(
-          ContentSettingsType::REDUCED_ACCEPT_LANGUAGE);
-  EXPECT_EQ(2U, accept_language_settings.size());
-
-  EXPECT_EQ(ContentSettingsPattern::FromURLNoWildcard(hosts[3]),
-            accept_language_settings.at(0).primary_pattern);
-  EXPECT_EQ(ContentSettingsPattern::Wildcard(),
-            accept_language_settings.at(0).secondary_pattern);
-  EXPECT_EQ(accept_language_dictionary,
-            accept_language_settings.at(0).setting_value);
-
-  EXPECT_EQ(ContentSettingsPattern::FromURLNoWildcard(hosts[2]),
-            accept_language_settings.at(1).primary_pattern);
-  EXPECT_EQ(ContentSettingsPattern::Wildcard(),
-            accept_language_settings.at(1).secondary_pattern);
-  EXPECT_EQ(accept_language_dictionary,
-            accept_language_settings.at(1).setting_value);
-
-  // Clear unpartitioned usage data, which should only affect the specific
-  // origin.
-  args.clear();
-  args.Append("https://google.com/");
-  handler()->HandleClearUnpartitionedUsage(args);
-
-  // Validate the reduce accept language has been cleared.
-  accept_language_settings = host_content_settings_map->GetSettingsForOneType(
-      ContentSettingsType::REDUCED_ACCEPT_LANGUAGE);
-  EXPECT_EQ(1U, accept_language_settings.size());
-
-  // www.google.com should be the only remaining entry.
-  EXPECT_EQ(ContentSettingsPattern::FromURLNoWildcard(hosts[3]),
-            accept_language_settings.at(0).primary_pattern);
-  EXPECT_EQ(ContentSettingsPattern::Wildcard(),
-            accept_language_settings.at(0).secondary_pattern);
-  EXPECT_EQ(accept_language_dictionary,
-            accept_language_settings.at(0).setting_value);
-
-  // Clear unpartitioned usage data through HTTPS scheme, make sure https site
-  // reduced accept language have been cleared when the specific origin HTTPS
-  // scheme exist.
-  args.clear();
-  args.Append("http://www.google.com/");
-  handler()->HandleClearUnpartitionedUsage(args);
-
-  // Validate the reduced accept language has been cleared.
-  accept_language_settings = host_content_settings_map->GetSettingsForOneType(
-      ContentSettingsType::REDUCED_ACCEPT_LANGUAGE);
-  EXPECT_EQ(0U, accept_language_settings.size());
-}
-
 TEST_F(SiteSettingsHandlerTest, ClearPersistentStorage) {
   // Confirm that when the user clears persistent storage or the eTLD+1
   // group, persistent storage are also cleared.
@@ -6771,20 +6676,6 @@ TEST_F(SiteSettingsHandlerTest,
   EXPECT_EQ(1, other_origin_on_google_au_after->FindDouble("numCookies"));
 }
 
-TEST_F(SiteSettingsHandlerTest, HandleGetRwsMembershipLabel) {
-  base::ListValue args;
-  args.Append("getRwsMembershipLabel");
-  args.Append(5);
-  args.Append("google.com");
-  handler()->HandleGetRwsMembershipLabel(args);
-  const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
-
-  EXPECT_EQ("cr.webUIResponse", data.function_name());
-  EXPECT_EQ("getRwsMembershipLabel", data.arg1()->GetString());
-  ASSERT_TRUE(data.arg2()->GetBool());
-  EXPECT_EQ("5 sites in google.com's group", data.arg3()->GetString());
-}
-
 TEST_F(SiteSettingsHandlerTest, HandleGetFormattedBytes) {
   const double size = 120000000000;
   base::ListValue get_args;
@@ -6803,18 +6694,6 @@ TEST_F(SiteSettingsHandlerTest, HandleGetFormattedBytes) {
 }
 
 TEST_F(SiteSettingsHandlerTest, HandleGetUsageInfo) {
-  SetupDefaultRelatedWebsiteSets(mock_privacy_sandbox_service());
-
-  EXPECT_CALL(*mock_privacy_sandbox_service(),
-              IsPartOfManagedRelatedWebsiteSet(_))
-      .Times(1)
-      .WillOnce(Return(false));
-  EXPECT_CALL(*mock_privacy_sandbox_service(),
-              IsPartOfManagedRelatedWebsiteSet(
-                  ConvertEtldToSchemefulSite("example.com")))
-      .Times(2)
-      .WillRepeatedly(Return(true));
-
   // Confirm that usage info for an origin returns its total storage summed
   // across all partitions (both unpartitioned and partitioned). This is
   // intentionally different from OnStorageFetched, which reports each partition
@@ -6833,28 +6712,25 @@ TEST_F(SiteSettingsHandlerTest, HandleGetUsageInfo) {
   // quota) + 2 (local storage) + 100 (partitioned on google.com, secure) + 100
   // (partitioned on google.com, insecure) + 400 (partitioned on google.com.au)
   // = 702 B.
-  ValidateUsageInfo("http://www.example.com", "702 B", "1 cookie",
-                    "1 site in example.com's group", true);
+  ValidateUsageInfo("http://www.example.com", "702 B", "1 cookie");
 
   args.clear();
   args.Append("http://example.com");
   handler()->HandleFetchUsageTotal(args);
   handler()->ServicePendingRequests();
-  ValidateUsageInfo("http://example.com", "", "1 cookie",
-                    "1 site in example.com's group", true);
+  ValidateUsageInfo("http://example.com", "", "1 cookie");
 
   args.clear();
   args.Append("http://google.com");
   handler()->HandleFetchUsageTotal(args);
   handler()->ServicePendingRequests();
-  ValidateUsageInfo("http://google.com", "100 B", "2 cookies",
-                    "2 sites in google.com's group", false);
+  ValidateUsageInfo("http://google.com", "100 B", "2 cookies");
 
   args.clear();
   args.Append("http://ungrouped.com");
   handler()->HandleFetchUsageTotal(args);
   handler()->ServicePendingRequests();
-  ValidateUsageInfo("http://ungrouped.com", "", "1 cookie", "", false);
+  ValidateUsageInfo("http://ungrouped.com", "", "1 cookie");
 
   // Test that the argument URL formatting is preserved in the response because
   // the UI ignores responses with different URL strings.
@@ -6862,40 +6738,7 @@ TEST_F(SiteSettingsHandlerTest, HandleGetUsageInfo) {
   args.Append("http://ungrouped.com//");
   handler()->HandleFetchUsageTotal(args);
   handler()->ServicePendingRequests();
-  ValidateUsageInfo("http://ungrouped.com//", "", "1 cookie", "", false);
-}
-
-TEST_F(SiteSettingsHandlerTest, RelatedWebsiteSetsMembership) {
-  SetupDefaultRelatedWebsiteSets(mock_privacy_sandbox_service());
-
-  EXPECT_CALL(*mock_privacy_sandbox_service(),
-              IsPartOfManagedRelatedWebsiteSet(_))
-      .Times(2)
-      .WillRepeatedly(Return(false));
-  EXPECT_CALL(*mock_privacy_sandbox_service(),
-              IsPartOfManagedRelatedWebsiteSet(
-                  ConvertEtldToSchemefulSite("example.com")))
-      .Times(1)
-      .WillOnce(Return(true));
-
-  SetupModel();
-
-  handler()->ClearAllSitesMapForTesting();
-
-  handler()->OnStorageFetched();
-  const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
-  EXPECT_EQ("cr.webUIListenerCallback", data.function_name());
-
-  ASSERT_TRUE(data.arg1()->is_string());
-  EXPECT_EQ("onStorageListFetched", data.arg1()->GetString());
-
-  ASSERT_TRUE(data.arg2()->is_list());
-  const base::ListValue& storage_and_cookie_list = data.arg2()->GetList();
-  EXPECT_EQ(4U, storage_and_cookie_list.size());
-
-  auto related_website_sets = GetTestRelatedWebsiteSets();
-
-  ValidateSitesWithRws(storage_and_cookie_list, related_website_sets);
+  ValidateUsageInfo("http://ungrouped.com//", "", "1 cookie");
 }
 
 TEST_F(SiteSettingsHandlerTest, IsolatedWebAppUsageInfo) {
@@ -6911,8 +6754,7 @@ TEST_F(SiteSettingsHandlerTest, IsolatedWebAppUsageInfo) {
 
   ValidateUsageInfo(
       /*expected_usage_origin=*/iwa_url, /*expected_usage_string=*/"1,000 B",
-      /*expected_cookie_string=*/"",
-      /*expected_rws_member_count_string=*/"", /*expected_rws_policy=*/false);
+      /*expected_cookie_string=*/"");
 }
 
 TEST_F(SiteSettingsHandlerTest, IsolatedWebAppClearSiteGroupDataAndCookies) {
@@ -6965,8 +6807,7 @@ TEST_F(SiteSettingsHandlerTest, IsolatedWebAppClearUnpartitionedUsage) {
   ValidateUsageInfo(
       /*expected_usage_origin=*/iwa_url.spec(),
       /*expected_usage_string=*/"1,000 B",
-      /*expected_cookie_string=*/"",
-      /*expected_rws_member_count_string=*/"", /*expected_rws_policy=*/false);
+      /*expected_cookie_string=*/"");
 
   base::ListValue clear_args;
   clear_args.Append(iwa_url.spec());
@@ -6978,8 +6819,7 @@ TEST_F(SiteSettingsHandlerTest, IsolatedWebAppClearUnpartitionedUsage) {
   ValidateUsageInfo(
       /*expected_usage_origin=*/iwa_url.spec(),
       /*expected_usage_string=*/"",
-      /*expected_cookie_string=*/"",
-      /*expected_rws_member_count_string=*/"", /*expected_rws_policy=*/false);
+      /*expected_cookie_string=*/"");
 }
 
 TEST_F(SiteSettingsHandlerTest, SiteExceptionScopeTypeMetrics) {
@@ -7524,6 +7364,108 @@ TEST_F(SiteSettingsHandlerNotificationRevocationHistogramTest,
                                 safe_browsing::NotificationRevocationSource::
                                     kUserManuallyChangedSiteSetting,
                                 1);
+}
+
+namespace {
+
+// Counts the embargo notifications sent by a PermissionDecisionAutoBlocker.
+class EmbargoRemovedCounter
+    : public permissions::PermissionDecisionAutoBlocker::Observer {
+ public:
+  void OnEmbargoStarted(const GURL& origin,
+                        ContentSettingsType content_type) override {}
+  void OnEmbargoRemoved(const GURL& origin,
+                        ContentSettingsType content_type) override {
+    ++removed_count;
+  }
+
+  int removed_count = 0;
+};
+
+}  // namespace
+
+// The origin is embargoed in both profiles, and the embargo is then reset
+// through the incognito profile's auto blocker. The reset should lift the
+// embargo for the incognito profile only.
+TEST_F(SiteSettingsHandlerTest, IncognitoResetLiftsEmbargo) {
+  const GURL url("https://embargoed.co.uk");
+  auto* regular_auto_blocker =
+      PermissionDecisionAutoBlockerFactory::GetForProfile(profile());
+  for (int i = 0; i < 3; ++i) {
+    regular_auto_blocker->RecordDismissAndEmbargo(url, kPermissionNotifications,
+                                                  false);
+  }
+  ASSERT_TRUE(regular_auto_blocker->IsEmbargoed(url, kPermissionNotifications));
+
+  CreateIncognitoProfile();
+  auto* incognito_auto_blocker =
+      PermissionDecisionAutoBlockerFactory::GetForProfile(incognito_profile());
+  ASSERT_NE(regular_auto_blocker, incognito_auto_blocker);
+  for (int i = 0; i < 3; ++i) {
+    incognito_auto_blocker->RecordDismissAndEmbargo(
+        url, kPermissionNotifications, false);
+  }
+  ASSERT_TRUE(
+      incognito_auto_blocker->IsEmbargoed(url, kPermissionNotifications));
+
+  EmbargoRemovedCounter counter;
+  incognito_auto_blocker->AddObserver(&counter);
+  incognito_auto_blocker->RemoveEmbargoAndResetCounts(url,
+                                                      kPermissionNotifications);
+  incognito_auto_blocker->RemoveObserver(&counter);
+
+  EXPECT_FALSE(
+      incognito_auto_blocker->IsEmbargoed(url, kPermissionNotifications));
+  EXPECT_EQ(0, incognito_auto_blocker->GetDismissCount(
+                   url, kPermissionNotifications));
+  EXPECT_EQ(1, counter.removed_count);
+  // Resetting in incognito does not change the regular profile.
+  EXPECT_TRUE(regular_auto_blocker->IsEmbargoed(url, kPermissionNotifications));
+}
+
+// Same scenario as IncognitoResetLiftsEmbargo, driven through the handler the
+// way the incognito exception list resets an entry.
+TEST_F(SiteSettingsHandlerTest, IncognitoResetViaHandlerLiftsEmbargo) {
+  constexpr char kOrigin[] = "https://embargoed.co.uk";
+  const GURL url(kOrigin);
+  auto* regular_auto_blocker =
+      PermissionDecisionAutoBlockerFactory::GetForProfile(profile());
+  for (int i = 0; i < 3; ++i) {
+    regular_auto_blocker->RecordDismissAndEmbargo(url, kPermissionNotifications,
+                                                  false);
+  }
+  ASSERT_TRUE(regular_auto_blocker->IsEmbargoed(url, kPermissionNotifications));
+
+  CreateIncognitoProfile();
+  auto* incognito_auto_blocker =
+      PermissionDecisionAutoBlockerFactory::GetForProfile(incognito_profile());
+  for (int i = 0; i < 3; ++i) {
+    incognito_auto_blocker->RecordDismissAndEmbargo(
+        url, kPermissionNotifications, false);
+  }
+  ASSERT_TRUE(
+      incognito_auto_blocker->IsEmbargoed(url, kPermissionNotifications));
+
+  base::ListValue exceptions_before_reset;
+  site_settings::GetExceptionsForContentType(
+      kPermissionNotifications, incognito_profile(), web_ui(),
+      /*incognito=*/true, &exceptions_before_reset);
+  ASSERT_EQ(1U, exceptions_before_reset.size());
+
+  base::ListValue reset_args;
+  reset_args.Append(kOrigin);
+  reset_args.Append(std::string());
+  reset_args.Append(kNotifications);
+  reset_args.Append(true);  // Incognito.
+  handler()->HandleResetCategoryPermissionForPattern(reset_args);
+
+  EXPECT_FALSE(
+      incognito_auto_blocker->IsEmbargoed(url, kPermissionNotifications));
+  base::ListValue exceptions_after_reset;
+  site_settings::GetExceptionsForContentType(
+      kPermissionNotifications, incognito_profile(), web_ui(),
+      /*incognito=*/true, &exceptions_after_reset);
+  EXPECT_TRUE(exceptions_after_reset.empty());
 }
 
 }  // namespace settings

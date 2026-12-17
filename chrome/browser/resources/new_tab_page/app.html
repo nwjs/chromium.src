@@ -5,7 +5,7 @@ import {SubmitButtonIconType} from 'chrome://resources/cr_components/composebox/
   ${this.enableThreadsRail_ ? html`
     <cr-left-hand-side id="lhsWrapper"
         .isDark="${this.theme_?.isDark}"
-        @open-composebox="${this.onOpenComposebox_}">
+        @open-composebox="${this.onLhsOpenComposebox_}">
     </cr-left-hand-side>` : ''}
   <div id="rhsWrapper">
     <div id="backgroundImageContainer"
@@ -33,6 +33,14 @@ import {SubmitButtonIconType} from 'chrome://resources/cr_components/composebox/
           </ntp-iframe>
         `}
       ` : ''}
+      ${this.lazyRender_ && this.widgetPlatformEnabled_ ? html`
+        <ntp-preset-chip id="presetChip"
+            .presets="${this.presets_}"
+            .activePresetId="${this.activePresetId_}"
+            ?show-background-image="${this.showBackgroundImage_}"
+            @preset-selected="${this.onPresetSelected_}">
+        </ntp-preset-chip>
+      ` : ''}
       <!-- TODO(crbug.com/40743294): Instead of ?hidden="\${!this.logoEnabled_}" it would
           be nicer to use Lit's conditional rendering. However, that breaks
           StartupBrowserCreatorPickerNoParamsTest.ShowPickerWhenAlreadyLaunched on
@@ -49,12 +57,13 @@ import {SubmitButtonIconType} from 'chrome://resources/cr_components/composebox/
           @focusin="${this.onSearchboxContainerFocusin_}"
           @focusout="${this.onSearchboxContainerFocusout_}">
         <ntp-searchbox id="searchbox" ?is-dark="${this.isThemeDark_()}"
-            placeholder-text="$i18n{searchBoxPlaceholder}"
+            placeholder-text="${this.i18n('searchBoxPlaceholder')}"
             ?color-source-is-baseline="${this.colorSourceIsBaseline}"
             @open-composebox="${this.onOpenComposebox_}"
             @open-lens-search="${this.onOpenLensSearch_}"
             @open-voice-search="${this.onOpenVoiceSearch_}" ?shown="${this.realboxShown_}"
             @context-menu-entrypoint-click="${this.onContextMenuEntrypointClick_}"
+            @contextual-entrypoint-changed="${this.onContextualEntrypointChanged_}"
             ?can-show-secondary-side="${this.realboxCanShowSecondarySide}"
             ?compose-button-enabled="${this.composeButtonEnabled}"
             ?composebox-enabled="${this.composeboxEnabled}"
@@ -76,7 +85,6 @@ import {SubmitButtonIconType} from 'chrome://resources/cr_components/composebox/
                   searchbox-layout-mode="Compact"
                   searchbox-next-enabled
                   ?disable-caret-color-animation="${!this.caretAnimationsEnabled_}"
-                  .usePecApi="${this.usePecApi_}"
                   .showVoiceSearch="${true}"
                   .smartTabSharingVisible="${this.smartTabSharingVisible_}"
                   .contextManagementInComposeboxEnabled="${this.contextManagementInComposeboxEnabled_}"
@@ -104,15 +112,14 @@ import {SubmitButtonIconType} from 'chrome://resources/cr_components/composebox/
         <ntp-action-chips
             ?show-background="${this.showActionChipsBackground_()}"
             @action-chip-click="${this.onActionChipClick_}"
-            @action-chips-retrieval-state-changed="${this.onActionChipsRetrievalStateChanged_}"
-            @action-chips-disabled="${this.onActionChipsDisabled_}">
+            @action-chips-retrieval-state-changed="${this.onActionChipsRetrievalStateChanged_}">
         </ntp-action-chips>
       ` : ''}
       ${this.lazyRender_ ? html`
         <cr-toast id="webstoreToast" duration="10000" hidden>
-          <div>$i18n{webstoreThemesToastMessage}</div>
+          <div>${this.i18n('webstoreThemesToastMessage')}</div>
           <cr-button @click="${this.onWebstoreToastButtonClick_}">
-            $i18n{webstoreThemesToastButtonText}
+            ${this.i18n('webstoreThemesToastButtonText')}
           </cr-button>
         </cr-toast>
       ` : ''}
@@ -146,13 +153,13 @@ import {SubmitButtonIconType} from 'chrome://resources/cr_components/composebox/
           <cr-toast id="undoToast" duration="10000">
             <div id="undoToastMessage">${this.undoToastMessage_ || ''}</div>
             <cr-button id="undoButton"
-                aria-label="$i18n{undoDescription}"
+                aria-label="${this.i18n('undoDescription')}"
                 @click="${this.onUndoButtonClick_}">
-              $i18n{undo}
+              ${this.i18n('undo')}
             </cr-button>
           </cr-toast>
         ` : ''}
-        ${ this.showBrowserPromo_ && this.browserPromoType_ === 'simple' ? html`
+        ${ this.showIndividualPromos_() ? html`
             <individual-promos></individual-promos>
         ` : '' }
       ${!this.isFooterVisible_ ? html`
@@ -186,7 +193,7 @@ import {SubmitButtonIconType} from 'chrome://resources/cr_components/composebox/
         ` : ''}
         ${this.showThemeAttribution_() ? html`
           <div id="themeAttribution">
-            <div>$i18n{themeCreatedBy}</div>
+            <div>${this.i18n('themeCreatedBy')}</div>
             <img src="${this.theme_!.backgroundImage!.attributionUrl!}">
           </div>
         ` : ''}

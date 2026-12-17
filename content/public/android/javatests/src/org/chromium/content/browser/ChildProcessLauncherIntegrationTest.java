@@ -55,20 +55,20 @@ public class ChildProcessLauncherIntegrationTest {
                 Context context,
                 ComponentName serviceName,
                 ComponentName fallbackServiceName,
-                boolean bindToCaller,
                 boolean bindAsExternalService,
                 Bundle serviceBundle,
                 String instanceName,
                 boolean independentFallback,
+                boolean allowBindFailure,
                 boolean isSandboxedForHistograms) {
             TestChildProcessConnection connection =
                     new TestChildProcessConnection(
                             context,
                             serviceName,
-                            bindToCaller,
                             bindAsExternalService,
                             serviceBundle,
                             independentFallback,
+                            allowBindFailure,
                             isSandboxedForHistograms);
             mConnections.add(connection);
             return connection;
@@ -85,20 +85,20 @@ public class ChildProcessLauncherIntegrationTest {
         public TestChildProcessConnection(
                 Context context,
                 ComponentName serviceName,
-                boolean bindToCaller,
                 boolean bindAsExternalService,
                 Bundle childProcessCommonParameters,
                 boolean independentFallback,
+                boolean allowBindFailure,
                 boolean isSandboxedForHistograms) {
             super(
                     context,
                     serviceName,
                     /* fallbackServiceName= */ null,
-                    bindToCaller,
                     bindAsExternalService,
                     childProcessCommonParameters,
                     /* instanceName= */ null,
                     independentFallback,
+                    allowBindFailure,
                     isSandboxedForHistograms);
         }
 
@@ -271,18 +271,18 @@ public class ChildProcessLauncherIntegrationTest {
         public CrashOnLaunchChildProcessConnection(
                 Context context,
                 ComponentName serviceName,
-                boolean bindToCaller,
                 boolean bindAsExternalService,
                 Bundle childProcessCommonParameters,
                 boolean independentFallback,
+                boolean allowBindFailure,
                 boolean isSandboxedForHistograms) {
             super(
                     context,
                     serviceName,
-                    bindToCaller,
                     bindAsExternalService,
                     childProcessCommonParameters,
                     independentFallback,
+                    allowBindFailure,
                     isSandboxedForHistograms);
         }
 
@@ -338,21 +338,21 @@ public class ChildProcessLauncherIntegrationTest {
                 Context context,
                 ComponentName serviceName,
                 ComponentName fallbackServiceName,
-                boolean bindToCaller,
                 boolean bindAsExternalService,
                 Bundle serviceBundle,
                 String instanceName,
                 boolean independentFallback,
+                boolean allowBindFailure,
                 boolean isSandboxedForHistograms) {
             if (mCrashConnection == null) {
                 mCrashConnection =
                         new CrashOnLaunchChildProcessConnection(
                                 context,
                                 serviceName,
-                                bindToCaller,
                                 bindAsExternalService,
                                 serviceBundle,
                                 independentFallback,
+                                allowBindFailure,
                                 isSandboxedForHistograms);
                 return mCrashConnection;
             }
@@ -360,11 +360,11 @@ public class ChildProcessLauncherIntegrationTest {
                     context,
                     serviceName,
                     fallbackServiceName,
-                    bindToCaller,
                     bindAsExternalService,
                     serviceBundle,
                     instanceName,
                     independentFallback,
+                    allowBindFailure,
                     isSandboxedForHistograms);
         }
 

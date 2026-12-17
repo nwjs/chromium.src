@@ -514,6 +514,10 @@ class PermissionRequestManager
 
   void PreIgnoreQuietPromptInternal();
 
+  // Returns true if the embedded permission prompt flow can continue to show
+  // the current prompt variant for `requests_`.
+  bool CanContinueEmbeddedPromptFlow() const;
+
   // Returns true if there is a request in progress that is for exclusive
   // access.
   bool IsCurrentRequestExclusiveAccess() const;
@@ -715,6 +719,16 @@ class PermissionRequestManager
   // those callbacks requesting a permission that would preempt the current one
   // and thus invalidate the iterator being used to issue the callback.
   bool can_preempt_current_request_ = true;
+
+  // True while `Accept()`, `AcceptThisTime()`, `Deny()`, `Dismiss()` or
+  // `Ignore()` runs. They run the requests' callbacks and notify observers
+  // synchronously, and that can lead to another decision on the same requests
+  // (e.g. the location bar refreshes and resets its permission chip, which
+  // calls `Ignore()`). That nested decision would finalize and free the
+  // requests that the outer one is still using, so it is ignored instead.
+  // `RecreateView()` clears this around its own `Ignore()`, which can
+  // legitimately run once the outer decision has finished its callbacks.
+  bool is_deciding_current_requests_ = false;
 
   std::optional<base::TimeDelta> time_to_decision_for_test_;
 

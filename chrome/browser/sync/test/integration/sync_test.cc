@@ -26,9 +26,6 @@
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/task/sequenced_task_runner.h"
-#include "base/task/task_traits.h"
-#include "base/task/thread_pool.h"
 #include "base/test/test_timeouts.h"
 #include "base/threading/thread_restrictions.h"
 #include "build/build_config.h"
@@ -36,8 +33,6 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/chrome_browser_main.h"
 #include "chrome/browser/chrome_browser_main_extra_parts.h"
-#include "chrome/browser/gcm/gcm_profile_service_factory.h"
-#include "chrome/browser/gcm/instance_id/instance_id_profile_service_factory.h"
 #include "chrome/browser/net/system_network_context_manager.h"
 #include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -48,7 +43,6 @@
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/sync/test/integration/committed_all_nudged_changes_checker.h"
-#include "chrome/browser/sync/test/integration/fake_sync_gcm_driver_for_instance_id.h"
 #include "chrome/browser/sync/test/integration/session_hierarchy_match_checker.h"
 #include "chrome/browser/sync/test/integration/sync_datatype_helper.h"
 #include "chrome/browser/sync/test/integration/sync_disabled_checker.h"
@@ -62,12 +56,6 @@
 #include "components/browser_sync/browser_sync_switches.h"
 #include "components/commerce/core/commerce_feature_list.h"
 #include "components/data_sharing/public/features.h"
-#include "components/gcm_driver/fake_gcm_profile_service.h"
-#include "components/gcm_driver/gcm_profile_service.h"
-#include "components/gcm_driver/instance_id/instance_id.h"
-#include "components/gcm_driver/instance_id/instance_id_driver.h"
-#include "components/gcm_driver/instance_id/instance_id_profile_service.h"
-#include "components/keyed_service/core/keyed_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/base/signin_switches.h"
@@ -79,7 +67,6 @@
 #include "components/sync/base/features.h"
 #include "components/sync/engine/sync_protocol_error.h"
 #include "components/sync/engine/sync_scheduler_impl.h"
-#include "components/sync/invalidations/sync_invalidations_service_impl.h"
 #include "components/sync/service/glue/sync_transport_data_prefs.h"
 #include "components/sync/service/sync_service_impl.h"
 #include "components/sync/service/sync_user_settings.h"
@@ -128,6 +115,7 @@
 
 #if BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/sync/test/integration/sync_test_utils_android.h"
+#include "components/sync/test/fake_sync_invalidation_sender_android.h"
 #else  // BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
@@ -136,6 +124,7 @@
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/sync/test/fake_gcm_server_sync_invalidation_sender.h"
 #include "components/trusted_vault/command_line_switches.h"
 #endif  // BUILDFLAG(IS_ANDROID)
 
@@ -171,37 +160,6 @@ int GetNumClients(SyncTest::TestType test_type) {
       return 2;
   }
   NOTREACHED();
-}
-
-// Creates a fake GCMProfileService to simulate sync invalidations.
-std::unique_ptr<KeyedService> CreateGCMProfileService(
-    base::WeakPtr<fake_server::FakeServerSyncInvalidationSender>
-        invalidation_sender,
-    content::BrowserContext* context) {
-  // Use `USER_VISIBLE` so `GCMKeyStore` initialization is not blocked by
-  // `BEST_EFFORT` execution fences while tests await device info or sharing
-  // registration.
-  scoped_refptr<base::SequencedTaskRunner> blocking_task_runner(
-      base::ThreadPool::CreateSequencedTaskRunner(
-          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
-           base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN}));
-
-  Profile* profile = Profile::FromBrowserContext(context);
-  auto fake_gcm_driver =
-      std::make_unique<FakeSyncGCMDriver>(profile, blocking_task_runner);
-
-  CHECK(invalidation_sender);
-  invalidation_sender->AddFakeGCMDriver(fake_gcm_driver.get());
-  // `FakeSyncGCMDriver` may outlive `invalidation_sender`, as `SyncTest`
-  // destroys `fake_server_sync_invalidation_sender_` in
-  // `TearDownOnMainThread()` before `ProfileManager` destroys profiles and
-  // their `KeyedService`s.
-  fake_gcm_driver->SetOnDestroyedCallback(base::BindOnce(
-      &fake_server::FakeServerSyncInvalidationSender::RemoveFakeGCMDriver,
-      invalidation_sender, fake_gcm_driver.get()));
-
-  return std::make_unique<gcm::FakeGCMProfileService>(
-      std::move(fake_gcm_driver));
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -281,8 +239,15 @@ void SyncTest::SetUp() {
     case IN_PROCESS_FAKE_SERVER: {
       ASSERT_TRUE(embedded_test_server()->InitializeAndListen());
 #if BUILDFLAG(IS_ANDROID)
+      fake_sync_invalidation_sender_ =
+          std::make_unique<fake_server::FakeSyncInvalidationSenderAndroid>();
       sync_test_utils_android::SetUpFakeAuthForTesting();
+#else
+      fake_sync_invalidation_sender_ =
+          std::make_unique<fake_server::FakeGCMServerSyncInvalidationSender>();
 #endif
+      fake_sync_invalidation_sender_->InitializeAndListen(
+          *embedded_test_server());
       break;
     }
   }
@@ -375,6 +340,8 @@ void SyncTest::SetUpCommandLine(base::CommandLine* cl) {
           embedded_test_server()
               ->GetURL(fake_server::EmbeddedFakeServerAdapter::kPath)
               .spec());
+      fake_sync_invalidation_sender_->AppendCommandLineSwitches(
+          cl, *embedded_test_server());
       break;
     }
   }
@@ -456,9 +423,9 @@ void SyncTest::PostCreateThreads() {
       embedded_fake_server_adapter_ =
           std::make_unique<fake_server::EmbeddedFakeServerAdapter>(
               fake_server_->AsWeakPtr());
-      fake_server_sync_invalidation_sender_ =
-          std::make_unique<fake_server::FakeServerSyncInvalidationSender>(
-              fake_server_.get(), fake_server_dir);
+      fake_sync_invalidation_sender_->Start(
+          fake_server_.get(), fake_server_dir,
+          /*reflection_blocking_enabled=*/!TestUsesSelfNotifications());
 
       SetupMockGaiaResponses();
 
@@ -539,8 +506,8 @@ Profile* SyncTest::GetProfile(int index) const {
   return profile;
 }
 
-std::vector<raw_ptr<Profile, VectorExperimental>> SyncTest::GetAllProfiles() {
-  std::vector<raw_ptr<Profile, VectorExperimental>> profiles;
+std::vector<raw_ptr<Profile>> SyncTest::GetAllProfiles() {
+  std::vector<raw_ptr<Profile>> profiles;
   for (const SyncClientState& client : clients_) {
     // Profile can be null if it was destroyed earlier (e.g. in
     // OnProfileWillBeDestroyed).
@@ -586,7 +553,7 @@ BrowserWindowInterface* SyncTest::GetBrowser(int profile_index,
 
 BrowserWindowInterface* SyncTest::AddBrowser(int profile_index) {
   Profile* profile = GetProfile(profile_index);
-  BrowserWindowInterface* browser = CreateBrowserWindow(
+  BrowserWindowInterface* browser = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(profile, /*from_user_gesture=*/true));
   clients_[profile_index].browsers.push_back(browser);
 
@@ -645,9 +612,8 @@ GURL SyncTest::GetInitialURL() const {
   return GURL(url::kAboutBlankURL);
 }
 
-std::vector<raw_ptr<SyncServiceImpl, VectorExperimental>>
-SyncTest::GetSyncServices() {
-  std::vector<raw_ptr<SyncServiceImpl, VectorExperimental>> services;
+std::vector<raw_ptr<SyncServiceImpl>> SyncTest::GetSyncServices() {
+  std::vector<raw_ptr<SyncServiceImpl>> services;
   for (int i = 0; i < num_clients(); ++i) {
     services.push_back(GetSyncService(i));
   }
@@ -715,7 +681,7 @@ void SyncTest::InitializeProfile(int index, Profile* profile) {
   // This is needed for performance reasons, mostly to reduce flakiness due to
   // test timeouts during initialization and teardown.
   if (index == 0) {
-    BrowserWindowInterface* browser = CreateBrowserWindow(
+    BrowserWindowInterface* browser = CreateBrowserWindowForTesting(
         BrowserWindowCreateParams(profile, /*from_user_gesture=*/true));
     clients_[index].browsers.push_back(browser);
 
@@ -729,14 +695,18 @@ void SyncTest::InitializeProfile(int index, Profile* profile) {
   }
 #endif
 
-  SyncServiceImplHarness::SigninType signin_type =
-      server_type_ == EXTERNAL_LIVE_SERVER
-          ? SyncServiceImplHarness::SigninType::UI_SIGNIN
-          : SyncServiceImplHarness::SigninType::FAKE_SIGNIN;
-
   CHECK(!clients_[index].harness);
-  clients_[index].harness =
-      SyncServiceImplHarness::Create(GetProfile(index), signin_type);
+  switch (server_type_) {
+    case EXTERNAL_LIVE_SERVER:
+      clients_[index].harness = SyncServiceImplHarness::Create(
+          GetProfile(index), SyncServiceImplHarness::SigninType::UI_SIGNIN);
+      break;
+    case IN_PROCESS_FAKE_SERVER:
+      clients_[index].harness = SyncServiceImplHarness::CreateWithFakeServer(
+          GetProfile(index), SyncServiceImplHarness::SigninType::FAKE_SIGNIN,
+          CHECK_DEREF(GetFakeServer()), TestUsesSelfNotifications());
+      break;
+  }
   EXPECT_NE(nullptr, GetClient(index)) << "Could not create Client " << index;
 }
 
@@ -944,23 +914,17 @@ void SyncTest::TearDownOnMainThread() {
     previous_profile_ = nullptr;
   }
 
-  if (fake_server_.get()) {
-    fake_server_sync_invalidation_sender_.reset();
-    embedded_fake_server_adapter_.reset();
-    fake_server_.reset();
-  }
-
   for (SyncClientState& client : clients_) {
+    client.harness.reset();
+
     Profile* profile = client.profile;
     // Profile could be removed earlier.
     if (profile) {
       profile->RemoveObserver(this);
 
-      // Clear `harness` and `profile` now since `this` is no longer observing
-      // `profile` (so `OnProfileWillBeDestroyed()` will not be called), and
-      // closing the browsers below may destroy `profile` before `clients_` is
-      // cleared.
-      client.harness.reset();
+      // Clear `profile` now since `this` is no longer observing `profile` (so
+      // `OnProfileWillBeDestroyed()` will not be called), and closing the
+      // browsers below may destroy `profile` before `clients_` is cleared.
       client.profile = nullptr;
 
 #if BUILDFLAG(IS_ANDROID)
@@ -999,6 +963,14 @@ void SyncTest::TearDownOnMainThread() {
       }
 #endif  // BUILDFLAG(IS_ANDROID)
     }
+  }
+
+  // Tear down `fake_server_` after resetting client harnesses so `fake_server_`
+  // strictly outlives `SyncServiceImplHarness::fake_server_`.
+  if (fake_server_) {
+    fake_sync_invalidation_sender_.reset();
+    embedded_fake_server_adapter_.reset();
+    fake_server_.reset();
   }
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -1092,12 +1064,8 @@ void SyncTest::OnProfileCreationStarted(Profile* profile) {
   }
 
   CHECK(GetFakeServer());
-  CHECK(fake_server_sync_invalidation_sender_);
+  CHECK(fake_sync_invalidation_sender_);
 
-  gcm::GCMProfileServiceFactory::GetInstance()->SetTestingFactory(
-      profile,
-      base::BindRepeating(&CreateGCMProfileService,
-                          fake_server_sync_invalidation_sender_->GetWeakPtr()));
   ChromeSigninClientFactory::GetInstance()->SetTestingFactory(
       profile, base::BindRepeating(&BuildChromeSigninClientWithURLLoader,
                                    &test_url_loader_factory_));
@@ -1212,8 +1180,8 @@ void SyncTest::DisableNetwork() {
   connection_change_simulator_.SetConnectionType(
       net::NetworkChangeNotifier::ConnectionType::CONNECTION_NONE);
 
-  if (fake_server_sync_invalidation_sender_) {
-    fake_server_sync_invalidation_sender_->SetOfflineAllClients(true);
+  if (fake_sync_invalidation_sender_) {
+    fake_sync_invalidation_sender_->SetOfflineAllClients(true);
   }
 }
 
@@ -1221,8 +1189,8 @@ void SyncTest::EnableNetwork() {
   url_loader_interceptor_.reset();
   connection_change_simulator_.SetConnectionType(
       net::NetworkChangeNotifier::ConnectionType::CONNECTION_ETHERNET);
-  if (fake_server_sync_invalidation_sender_) {
-    fake_server_sync_invalidation_sender_->SetOfflineAllClients(false);
+  if (fake_sync_invalidation_sender_) {
+    fake_sync_invalidation_sender_->SetOfflineAllClients(false);
   }
 }
 
@@ -1319,84 +1287,70 @@ syncer::DataTypeSet AllowedTypesInStandaloneTransportMode() {
   static_assert(64 == syncer::GetNumDataTypes(),
                 "Add new types below if they can run in transport mode");
 
-#if BUILDFLAG(IS_ANDROID)
-  CHECK(syncer::IsReplaceSyncPromosWithSignInPromosEnabled());
-#endif  // BUILDFLAG(IS_ANDROID)
-
   // Only some types will run by default in transport mode (i.e. without their
   // own separate opt-in).
-  syncer::DataTypeSet allowed_types = {syncer::AUTOFILL_WALLET_CREDENTIAL,
+  syncer::DataTypeSet allowed_types = {syncer::AUTOFILL_VALUABLE,
+                                       syncer::AUTOFILL_WALLET_CREDENTIAL,
                                        syncer::AUTOFILL_WALLET_DATA,
+                                       syncer::AUTOFILL_WALLET_METADATA,
                                        syncer::AUTOFILL_WALLET_USAGE,
+                                       syncer::CONTACT_INFO,
                                        syncer::DEVICE_INFO,
+                                       syncer::HISTORY,
+                                       syncer::HISTORY_DELETE_DIRECTIVES,
+                                       syncer::PASSWORDS,
+                                       syncer::READING_LIST,
+                                       syncer::SAVED_TAB_GROUP,
                                        syncer::SECURITY_EVENTS,
                                        syncer::SEND_TAB_TO_SELF,
+                                       syncer::SESSIONS,
                                        syncer::SHARING_MESSAGE,
-                                       syncer::USER_CONSENTS};
+                                       syncer::USER_CONSENTS,
+                                       syncer::USER_EVENTS};
   allowed_types.PutAll(syncer::ControlTypes());
-  allowed_types.Put(syncer::CONTACT_INFO);
-  allowed_types.Put(syncer::PASSWORDS);
 
 #if BUILDFLAG(IS_CHROMEOS)
   // OS sync types run in transport mode.
-  allowed_types.PutAll({syncer::APP_LIST, syncer::ARC_PACKAGE, syncer::WEB_APPS,
-                        syncer::OS_PREFERENCES,
-                        syncer::OS_PRIORITY_PREFERENCES});
+  allowed_types.PutAll({syncer::APPS, syncer::APP_LIST, syncer::APP_SETTINGS,
+                        syncer::ARC_PACKAGE, syncer::OS_PREFERENCES,
+                        syncer::OS_PRIORITY_PREFERENCES, syncer::PRINTERS,
+                        syncer::WEB_APPS, syncer::WIFI_CONFIGURATIONS,
+                        syncer::WORKSPACE_DESK});
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
-  if (base::FeatureList::IsEnabled(
-          switches::kEnablePreferencesAccountStorage)) {
-    allowed_types.Put(syncer::PRIORITY_PREFERENCES);
-    allowed_types.Put(syncer::PREFERENCES);
-  }
+  allowed_types.Put(syncer::PRIORITY_PREFERENCES);
+  allowed_types.Put(syncer::PREFERENCES);
   if (base::FeatureList::IsEnabled(
           switches::kSyncEnableBookmarksInTransportMode)) {
     allowed_types.Put(syncer::BOOKMARKS);
   }
-  allowed_types.Put(syncer::READING_LIST);
-  if (syncer::IsReplaceSyncPromosWithSignInPromosEnabled()) {
-    allowed_types.Put(syncer::AUTOFILL_WALLET_METADATA);
-    if (base::FeatureList::IsEnabled(syncer::kSyncEncryptedTabContext)) {
-      allowed_types.Put(syncer::ENCRYPTED_TAB_CONTEXT_CONTAINER);
-      allowed_types.Put(syncer::ENCRYPTED_TAB_CONTEXT_ITEM);
-    }
-    if (base::FeatureList::IsEnabled(syncer::kSyncNotebook)) {
-      allowed_types.Put(syncer::NOTEBOOK);
-    }
-    allowed_types.Put(syncer::HISTORY);
-    allowed_types.Put(syncer::HISTORY_DELETE_DIRECTIVES);
-    allowed_types.Put(syncer::SAVED_TAB_GROUP);
-    allowed_types.Put(syncer::SESSIONS);
-    allowed_types.Put(syncer::USER_EVENTS);
-#if BUILDFLAG(IS_CHROMEOS)
-    allowed_types.Put(syncer::APPS);
-    allowed_types.Put(syncer::APP_SETTINGS);
-    allowed_types.Put(syncer::PRINTERS);
-    allowed_types.Put(syncer::WIFI_CONFIGURATIONS);
-    allowed_types.Put(syncer::WORKSPACE_DESK);
-#endif  // BUILDFLAG(IS_CHROMEOS)
+  if (base::FeatureList::IsEnabled(syncer::kSyncEncryptedTabContext)) {
+    allowed_types.Put(syncer::ENCRYPTED_TAB_CONTEXT_CONTAINER);
+    allowed_types.Put(syncer::ENCRYPTED_TAB_CONTEXT_ITEM);
+  }
+  if (base::FeatureList::IsEnabled(syncer::kSyncNotebook)) {
+    allowed_types.Put(syncer::NOTEBOOK);
+  }
 
 #if BUILDFLAG(ENABLE_EXTENSIONS) && !BUILDFLAG(IS_CHROMEOS)
-    allowed_types.Put(syncer::WEB_APPS);
+  allowed_types.Put(syncer::WEB_APPS);
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS) && !BUILDFLAG(IS_CHROMEOS)
 
-    if (data_sharing::features::IsDataSharingFunctionalityEnabled()) {
-      allowed_types.Put(syncer::SHARED_TAB_GROUP_DATA);
-      allowed_types.Put(syncer::COLLABORATION_GROUP);
+  if (data_sharing::features::IsDataSharingFunctionalityEnabled()) {
+    allowed_types.Put(syncer::SHARED_TAB_GROUP_DATA);
+    allowed_types.Put(syncer::COLLABORATION_GROUP);
 
-      allowed_types.Put(syncer::SHARED_TAB_GROUP_ACCOUNT_DATA);
+    allowed_types.Put(syncer::SHARED_TAB_GROUP_ACCOUNT_DATA);
 
-      if (base::FeatureList::IsEnabled(syncer::kSyncSharedComment)) {
-        allowed_types.Put(syncer::SHARED_COMMENT);
-      }
+    if (base::FeatureList::IsEnabled(syncer::kSyncSharedComment)) {
+      allowed_types.Put(syncer::SHARED_COMMENT);
     }
+  }
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-    allowed_types.Put(syncer::EXTENSIONS);
-    allowed_types.Put(syncer::EXTENSION_SETTINGS);
+  allowed_types.Put(syncer::EXTENSIONS);
+  allowed_types.Put(syncer::EXTENSION_SETTINGS);
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-  }
-  allowed_types.Put(syncer::AUTOFILL_VALUABLE);
 
   if (base::FeatureList::IsEnabled(syncer::kSyncAutofillValuableMetadata)) {
     allowed_types.Put(syncer::AUTOFILL_VALUABLE_METADATA);
@@ -1410,16 +1364,8 @@ syncer::DataTypeSet AllowedTypesInStandaloneTransportMode() {
     allowed_types.Put(syncer::GEMINI_THREAD);
   }
 
-  if (base::FeatureList::IsEnabled(syncer::kSyncThemesIos)) {
-    allowed_types.Put(syncer::THEMES_IOS);
-  }
-
   if (base::FeatureList::IsEnabled(syncer::kNewTabPageCustomizationThemeSync)) {
     allowed_types.Put(syncer::THEMES_ANDROID);
-  }
-
-  if (base::FeatureList::IsEnabled(syncer::kSyncNotebook)) {
-    allowed_types.Put(syncer::NOTEBOOK);
   }
 
   if (base::FeatureList::IsEnabled(syncer::kSyncJourney)) {
@@ -1442,16 +1388,13 @@ syncer::DataTypeSet AllowedTypesInStandaloneTransportMode() {
     allowed_types.Put(syncer::CONTEXTUAL_TASK);
   }
 
-  if (
-      // Support for transport mode for search engines is implemented alongside
-      // that of preferences.
-      base::FeatureList::IsEnabled(switches::kEnablePreferencesAccountStorage)
 #if BUILDFLAG(IS_ANDROID)
-      && base::FeatureList::IsEnabled(syncer::kSyncSearchEnginesAndroidLFF)
-#endif
-  ) {
+  if (base::FeatureList::IsEnabled(syncer::kSyncSearchEnginesAndroidLFF)) {
     allowed_types.Put(syncer::SEARCH_ENGINES);
   }
+#else
+  allowed_types.Put(syncer::SEARCH_ENGINES);
+#endif
 
 #if !BUILDFLAG(IS_ANDROID)
   allowed_types.Put(syncer::THEMES);

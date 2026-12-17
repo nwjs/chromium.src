@@ -5,6 +5,7 @@
 package org.chromium.components.browser_ui.adaptive_ui;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
@@ -15,12 +16,15 @@ import org.junit.runner.RunWith;
 import org.robolectric.annotation.Config;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
+import org.chromium.components.browser_ui.bottomsheet.UserCriticalFeature;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel;
 
 import java.lang.reflect.Field;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 
 /** Unit tests for {@link AdaptiveUiEntry} and {@link AdaptiveUiProperties}. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -38,23 +42,31 @@ public class AdaptiveUiEntryTest {
                         .build();
 
         assertEquals(AdaptiveUiScope.WINDOW, entry.getScope());
-        int expectedMask = AdaptiveUiContainer.BOTTOM_SHEET | AdaptiveUiContainer.MODAL_DIALOG;
-        assertEquals(expectedMask, entry.getAllowedContainers());
+        assertEquals(
+                Set.of(AdaptiveUiContainer.BOTTOM_SHEET, AdaptiveUiContainer.MODAL_DIALOG),
+                entry.getAllowedContainers());
         assertSame(model, entry.getPropertyModel());
-        assertNull(entry.getObserver());
     }
 
     @Test
-    public void testBuilderSetsObserver() {
+    public void testLifecycleAndSheetKeyDefaults() {
         PropertyModel model = new PropertyModel.Builder(AdaptiveUiProperties.ALL_KEYS).build();
-        AdaptiveUiObserver observer = reason -> {};
-        AdaptiveUiEntry entry =
-                new AdaptiveUiEntry.Builder(model)
-                        .addAllowedContainer(AdaptiveUiContainer.BOTTOM_SHEET)
-                        .setObserver(observer)
-                        .build();
 
-        assertEquals(observer, entry.getObserver());
+        assertNull(model.get(AdaptiveUiProperties.DELEGATE));
+        assertEquals(SheetState.FULL, model.get(AdaptiveUiProperties.SHEET_INITIAL_STATE));
+        assertFalse(model.get(AdaptiveUiProperties.SHEET_USER_INITIATED));
+        assertEquals(UserCriticalFeature.NONE, model.get(AdaptiveUiProperties.SHEET_USER_CRITICAL));
+    }
+
+    @Test
+    public void testBuilderRejectsUnsupportedSheetInitialState() {
+        for (int state : new int[] {SheetState.PEEK, SheetState.HIDDEN, SheetState.SCROLLING}) {
+            PropertyModel model =
+                    new PropertyModel.Builder(AdaptiveUiProperties.ALL_KEYS)
+                            .with(AdaptiveUiProperties.SHEET_INITIAL_STATE, state)
+                            .build();
+            assertThrows(IllegalArgumentException.class, () -> new AdaptiveUiEntry.Builder(model));
+        }
     }
 
     @Test

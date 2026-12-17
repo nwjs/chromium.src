@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'chrome://webui-toolbar.top-chrome/lazy_load.js';
+import 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
@@ -417,6 +417,66 @@ suite('PinnedToolbarAction', function() {
     assertEquals(2, invokeCalls);
   });
 
+  test(
+      'Skips reopening context menu when right-click dismissed it',
+      async () => {
+        let showContextMenuCalls = 0;
+        const mockHandler = {
+          showContextMenu: () => {
+            showContextMenuCalls++;
+          },
+        };
+        BrowserProxyImpl.setInstance({toolbarUIHandler: mockHandler} as any);
+
+        const button = action.shadowRoot!.querySelector('toolbar-chip-button')!;
+        const rightClick = () => {
+          button.dispatchEvent(new PointerEvent(
+              'pointerdown', {button: 2, pointerType: 'mouse', bubbles: true}));
+          button.dispatchEvent(new PointerEvent('contextmenu', {
+            button: 2,
+            pointerType: 'mouse',
+            bubbles: true,
+            cancelable: true,
+          }));
+        };
+
+        // When the context menu isn't showing, a right-click opens it.
+        rightClick();
+        assertEquals(1, showContextMenuCalls);
+
+        // A right-click while the context menu is showing doesn't reopen it.
+        action.state = {...action.state, isContextMenuVisible: true};
+        await microtasksFinished();
+        rightClick();
+        assertEquals(1, showContextMenuCalls);
+
+        // Nor does a right-click arriving just after the menu closed, as the
+        // closing state may arrive before the dismissing right-click.
+        action.state = {...action.state, isContextMenuVisible: false};
+        await microtasksFinished();
+        rightClick();
+        assertEquals(1, showContextMenuCalls);
+
+        // A right-click well after the menu closed opens it again.
+        action.contextMenuTracker.lastUnhighlightedTime =
+            performance.now() - 200;
+        rightClick();
+        assertEquals(2, showContextMenuCalls);
+
+        // Keyboard-initiated context menus are never skipped, even after a
+        // right press while the menu is showing.
+        action.state = {...action.state, isContextMenuVisible: true};
+        await microtasksFinished();
+        button.dispatchEvent(new PointerEvent(
+            'pointerdown', {button: 2, pointerType: 'mouse', bubbles: true}));
+        button.dispatchEvent(new PointerEvent('contextmenu', {
+          pointerType: '',
+          bubbles: true,
+          cancelable: true,
+        }));
+        assertEquals(3, showContextMenuCalls);
+      });
+
   test('Disabled action ignores pointer events', async () => {
     const button = action.shadowRoot!.querySelector('toolbar-chip-button')!;
     assertFalse(getComputedStyle(button).pointerEvents === 'none');
@@ -503,7 +563,7 @@ suite('PinnedToolbarAction', function() {
 
           style = getComputedStyle(button);
           assertEquals('rgb(1, 2, 3)', style.color);
-          assertEquals('auto', style.forcedColorAdjust);
+          assertEquals('none', style.forcedColorAdjust);
           assertEquals('1', getComputedStyle(innerButton).opacity);
         } finally {
           rootStyle.removeProperty('--color-toolbar-button-icon');
@@ -522,7 +582,7 @@ suite('PinnedToolbarAction', function() {
         '--color-toolbar-feature-promo-highlight', 'rgb(70, 80, 90)');
     try {
       const button = action.shadowRoot!.querySelector('toolbar-chip-button')!;
-      const innerButton = button.shadowRoot!.querySelector('#button')!;
+      const background = button.shadowRoot!.querySelector('#background')!;
       const indicator: HTMLElement =
           action.shadowRoot!.querySelector('.status-indicator');
 
@@ -559,7 +619,7 @@ suite('PinnedToolbarAction', function() {
       assertTrue(button.hasAttribute('has-circle-highlight'));
       assertEquals('rgb(1, 2, 3)', getComputedStyle(button).color);
       assertEquals(
-          'rgb(40, 50, 60)', getComputedStyle(innerButton).backgroundColor);
+          'rgb(40, 50, 60)', getComputedStyle(background).backgroundColor);
 
       // During an IPH, the circle highlight background is suppressed by the
       // pulsing IPH highlight and the icon uses the feature promo highlight
@@ -569,14 +629,14 @@ suite('PinnedToolbarAction', function() {
       assertTrue(button.classList.contains('help-anchor-highlight'));
       assertEquals('rgb(70, 80, 90)', getComputedStyle(button).color);
       assertEquals(
-          'rgba(0, 0, 0, 0)', getComputedStyle(innerButton).backgroundColor);
+          'rgba(0, 0, 0, 0)', getComputedStyle(background).backgroundColor);
 
       action.hasHelpBubble = false;
       await microtasksFinished();
       assertFalse(button.classList.contains('help-anchor-highlight'));
       assertEquals('rgb(1, 2, 3)', getComputedStyle(button).color);
       assertEquals(
-          'rgb(40, 50, 60)', getComputedStyle(innerButton).backgroundColor);
+          'rgb(40, 50, 60)', getComputedStyle(background).backgroundColor);
 
       // Highlighting the button (e.g. open side panel or bubble) suppresses
       // the circle highlight background, matching native !IsActive().

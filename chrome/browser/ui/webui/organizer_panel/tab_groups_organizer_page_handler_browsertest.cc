@@ -4,34 +4,22 @@
 
 #include "chrome/browser/ui/webui/organizer_panel/tab_groups_organizer_page_handler.h"
 
+#include <optional>
 #include <string>
 #include <vector>
 
-#include "base/callback_list.h"
-#include "base/run_loop.h"
+#include "base/functional/callback_helpers.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/metrics/user_action_tester.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "base/uuid.h"
-#include "chrome/browser/collaboration/messaging/messaging_backend_service_factory.h"
-#include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/tabs/organizer/organizer_panel_controller.h"
-#include "chrome/browser/ui/tabs/organizer/organizer_panel_utils.h"
-#include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_metrics.h"
-#include "chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/browser/ui/ui_features.h"
-#include "chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_tabs_menu_model.h"
 #include "chrome/browser/ui/webui/organizer_panel/tab_groups.mojom.h"
-#include "chrome/test/base/in_process_browser_test.h"
+#include "chrome/browser/ui/webui/organizer_panel/tab_groups_organizer_page_handler_test_support.h"
 #include "chrome/test/base/ui_test_utils.h"
-#include "components/collaboration/public/messaging/empty_messaging_backend_service.h"
-#include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/saved_tab_groups/public/saved_tab_group.h"
 #include "components/saved_tab_groups/public/saved_tab_group_tab.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
@@ -40,142 +28,18 @@
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tab_groups/tab_group_visual_data.h"
 #include "content/public/test/browser_test.h"
-#include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "ui/base/interaction/element_identifier.h"
 #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
-#include "ui/base/page_transition_types.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/range/range.h"
 #include "url/gurl.h"
 
 namespace {
 
-class FakeTabGroupsOrganizerPage
-    : public organizer_panel::mojom::TabGroupsOrganizerPage {
- public:
-  mojo::PendingRemote<organizer_panel::mojom::TabGroupsOrganizerPage>
-  BindAndPassRemote() {
-    return receiver_.BindNewPipeAndPassRemote();
-  }
-
-  void TabGroupAdded(organizer_panel::mojom::TabGroupPtr tab_group) override {
-    added_groups_.push_back(std::move(tab_group));
-    if (added_quit_closure_ && added_groups_.size() >= expected_added_count_) {
-      std::move(added_quit_closure_).Run();
-    }
-  }
-
-  void TabGroupRemoved(const std::string& id) override {
-    removed_group_ids_.push_back(id);
-    if (removed_quit_closure_ &&
-        removed_group_ids_.size() >= expected_removed_count_) {
-      std::move(removed_quit_closure_).Run();
-    }
-  }
-
-  void TabGroupUpdated(organizer_panel::mojom::TabGroupPtr tab_group) override {
-    updated_groups_.push_back(std::move(tab_group));
-    if (updated_quit_closure_ &&
-        updated_groups_.size() >= expected_updated_count_) {
-      std::move(updated_quit_closure_).Run();
-    }
-  }
-
-  void WaitForTabGroupAdded() { WaitForAddedCount(added_groups_.size() + 1); }
-
-  void WaitForAddedCount(size_t count) {
-    if (added_groups_.size() >= count) {
-      return;
-    }
-    expected_added_count_ = count;
-    base::RunLoop run_loop;
-    added_quit_closure_ = run_loop.QuitClosure();
-    run_loop.Run();
-  }
-
-  void WaitForTabGroupRemoved() {
-    WaitForRemovedCount(removed_group_ids_.size() + 1);
-  }
-
-  void WaitForRemovedCount(size_t count) {
-    if (removed_group_ids_.size() >= count) {
-      return;
-    }
-    expected_removed_count_ = count;
-    base::RunLoop run_loop;
-    removed_quit_closure_ = run_loop.QuitClosure();
-    run_loop.Run();
-  }
-
-  void WaitForTabGroupUpdated() {
-    WaitForUpdatedCount(updated_groups_.size() + 1);
-  }
-
-  void WaitForUpdatedCount(size_t count) {
-    if (updated_groups_.size() >= count) {
-      return;
-    }
-    expected_updated_count_ = count;
-    base::RunLoop run_loop;
-    updated_quit_closure_ = run_loop.QuitClosure();
-    run_loop.Run();
-  }
-
-  const std::vector<organizer_panel::mojom::TabGroupPtr>& added_groups() const {
-    return added_groups_;
-  }
-  const std::vector<std::string>& removed_group_ids() const {
-    return removed_group_ids_;
-  }
-  const std::vector<organizer_panel::mojom::TabGroupPtr>& updated_groups()
-      const {
-    return updated_groups_;
-  }
-
- private:
-  mojo::Receiver<organizer_panel::mojom::TabGroupsOrganizerPage> receiver_{
-      this};
-  std::vector<organizer_panel::mojom::TabGroupPtr> added_groups_;
-  std::vector<std::string> removed_group_ids_;
-  std::vector<organizer_panel::mojom::TabGroupPtr> updated_groups_;
-  base::OnceClosure added_quit_closure_;
-  base::OnceClosure removed_quit_closure_;
-  base::OnceClosure updated_quit_closure_;
-  size_t expected_added_count_ = 0;
-  size_t expected_removed_count_ = 0;
-  size_t expected_updated_count_ = 0;
-};
-
-class TabGroupsOrganizerPageHandlerBrowserTest : public InProcessBrowserTest {
- public:
-  TabGroupsOrganizerPageHandlerBrowserTest() {
-    dependency_manager_subscription_ =
-        BrowserContextDependencyManager::GetInstance()
-            ->RegisterCreateServicesCallbackForTesting(base::BindRepeating(
-                &TabGroupsOrganizerPageHandlerBrowserTest::RegisterFakeServices,
-                base::Unretained(this)));
-  }
-
-  void RegisterFakeServices(content::BrowserContext* context) {
-    collaboration::messaging::MessagingBackendServiceFactory::GetInstance()
-        ->SetTestingFactory(
-            context, base::BindRepeating([](content::BrowserContext* context)
-                                             -> std::unique_ptr<KeyedService> {
-              return std::make_unique<
-                  collaboration::messaging::EmptyMessagingBackendService>();
-            }));
-  }
-
-  tab_groups::TabGroupSyncService* sync_service() {
-    return tab_groups::TabGroupSyncServiceFactory::GetForProfile(
-        browser()->GetProfile());
-  }
-
- private:
-  base::CallbackListSubscription dependency_manager_subscription_;
-};
+using TabGroupsOrganizerPageHandlerBrowserTest =
+    TabGroupsOrganizerPageHandlerTestBase;
 
 IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerBrowserTest,
                        GetTabGroupsSortedByMostRecentlyUsed) {
@@ -270,16 +134,19 @@ IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerBrowserTest,
   EXPECT_EQ(returned_groups[0]->title, "Group 1");
   EXPECT_EQ(returned_groups[0]->color, tab_groups::TabGroupColorId::kBlue);
   EXPECT_FALSE(returned_groups[0]->last_active_elapsed_text.empty());
+  EXPECT_EQ(returned_groups[0]->last_active_time, now - base::Minutes(1));
 
   EXPECT_EQ(returned_groups[1]->id, id2.AsLowercaseString());
   EXPECT_EQ(returned_groups[1]->title, "Group 2");
   EXPECT_EQ(returned_groups[1]->color, tab_groups::TabGroupColorId::kRed);
   EXPECT_FALSE(returned_groups[1]->last_active_elapsed_text.empty());
+  EXPECT_EQ(returned_groups[1]->last_active_time, now - base::Minutes(5));
 
   EXPECT_EQ(returned_groups[2]->id, id3.AsLowercaseString());
   EXPECT_EQ(returned_groups[2]->title, "Group 3");
   EXPECT_EQ(returned_groups[2]->color, tab_groups::TabGroupColorId::kGreen);
   EXPECT_FALSE(returned_groups[2]->last_active_elapsed_text.empty());
+  EXPECT_EQ(returned_groups[2]->last_active_time, now - base::Minutes(8));
 }
 
 IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerBrowserTest,
@@ -383,6 +250,7 @@ IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerBrowserTest,
   EXPECT_EQ(page.added_groups()[0]->color,
             tab_groups::TabGroupColorId::kYellow);
   EXPECT_FALSE(page.added_groups()[0]->last_active_elapsed_text.empty());
+  EXPECT_FALSE(page.added_groups()[0]->last_active_time.is_null());
 }
 
 IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerBrowserTest,
@@ -442,38 +310,7 @@ IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerBrowserTest,
   EXPECT_EQ(page.updated_groups()[0]->title, "Updated Title");
   EXPECT_EQ(page.updated_groups()[0]->color, tab_groups::TabGroupColorId::kRed);
   EXPECT_FALSE(page.updated_groups()[0]->last_active_elapsed_text.empty());
-}
-
-IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerBrowserTest,
-                       ShowContextMenu) {
-  tab_groups::TabGroupSyncService* service = sync_service();
-  ASSERT_TRUE(service);
-
-  base::Uuid id = base::Uuid::GenerateRandomV4();
-  tab_groups::SavedTabGroupTab tab(GURL("https://www.google.com"), u"Google",
-                                   id, /*position=*/0);
-  tab_groups::SavedTabGroup group(u"Group 1",
-                                  tab_groups::TabGroupColorId::kBlue, {tab},
-                                  /*position=*/std::nullopt, id);
-  service->AddGroup(group);
-
-  FakeTabGroupsOrganizerPage page;
-  mojo::Remote<organizer_panel::mojom::TabGroupsOrganizerPageHandler>
-      handler_remote;
-  TabGroupsOrganizerPageHandler handler(
-      handler_remote.BindNewPipeAndPassReceiver(), page.BindAndPassRemote(),
-      browser()->GetTabStripModel()->GetActiveWebContents());
-
-  base::HistogramTester histogram_tester;
-  handler_remote->ShowContextMenu(id.AsLowercaseString(),
-                                  gfx::Rect(10, 20, 30, 40), base::DoNothing());
-  handler_remote.FlushForTesting();
-  EXPECT_TRUE(handler.IsContextMenuRunningForTesting());
-  histogram_tester.ExpectUniqueSample(
-      "TabGroups.ContextMenu.Accessed",
-      tab_groups::saved_tab_groups::metrics::SavedTabGroupOpenedSubmenuDesktop::
-          kOrganizerPanel,
-      1);
+  EXPECT_FALSE(page.updated_groups()[0]->last_active_time.is_null());
 }
 
 IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerBrowserTest,
@@ -565,6 +402,7 @@ IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerBrowserTest,
   EXPECT_EQ(returned_groups[0]->color, tab_groups::TabGroupColorId::kGreen);
   EXPECT_TRUE(returned_groups[0]->is_open);
   EXPECT_FALSE(returned_groups[0]->last_active_elapsed_text.empty());
+  EXPECT_FALSE(returned_groups[0]->last_active_time.is_null());
 
   EXPECT_EQ(returned_groups[1]->id, saved_id.AsLowercaseString());
   EXPECT_EQ(returned_groups[1]->title, "Saved Group");
@@ -641,6 +479,7 @@ IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerBrowserTest,
   std::string unsaved_id = page.added_groups()[0]->id;
   EXPECT_EQ(unsaved_id, tab_groups::LocalTabGroupIDToString(local_id));
   EXPECT_TRUE(page.added_groups()[0]->is_open);
+  EXPECT_FALSE(page.added_groups()[0]->last_active_time.is_null());
 
   tab_groups::TabGroupVisualData visual_data(
       u"Updated Unsaved Group", tab_groups::TabGroupColorId::kPurple);
@@ -652,6 +491,7 @@ IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerBrowserTest,
   EXPECT_EQ(page.updated_groups()[0]->title, "Updated Unsaved Group");
   EXPECT_EQ(page.updated_groups()[0]->color,
             tab_groups::TabGroupColorId::kPurple);
+  EXPECT_FALSE(page.updated_groups()[0]->last_active_time.is_null());
 
   browser()->GetTabStripModel()->RemoveFromGroup({0});
   page.WaitForTabGroupRemoved();
@@ -823,6 +663,80 @@ IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerBrowserTest,
+                       NonSavedTabGroupPersistsWhenMovedToAnotherWindow) {
+  tab_groups::TabGroupSyncService* service = sync_service();
+  ASSERT_TRUE(service);
+  service->SetIsInitializedForTesting(false);
+
+  // Add a second tab so detaching the grouped tab leaves the host window open.
+  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+      browser(), GURL("about:blank"),
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  ASSERT_EQ(2, browser()->GetTabStripModel()->count());
+
+  tab_groups::TabGroupId local_id =
+      browser()->GetTabStripModel()->AddToNewGroup({0});
+  tab_groups::TabGroupVisualData initial_visuals(
+      u"Moved Unsaved Group", tab_groups::TabGroupColorId::kCyan);
+  browser()->GetTabStripModel()->ChangeTabGroupVisuals(local_id,
+                                                       initial_visuals);
+  ASSERT_FALSE(service->GetGroup(local_id).has_value());
+
+  // Host the handler in the ungrouped tab so detaching tab 0 does not affect
+  // the WebContents it points to.
+  browser()->GetTabStripModel()->ActivateTabAt(1);
+  FakeTabGroupsOrganizerPage page;
+  mojo::Remote<organizer_panel::mojom::TabGroupsOrganizerPageHandler>
+      handler_remote;
+  TabGroupsOrganizerPageHandler handler(
+      handler_remote.BindNewPipeAndPassReceiver(), page.BindAndPassRemote(),
+      browser()->GetTabStripModel()->GetActiveWebContents());
+
+  const std::string unsaved_id = tab_groups::LocalTabGroupIDToString(local_id);
+
+  BrowserWindowInterface* browser2 = CreateBrowser(browser()->GetProfile());
+  ASSERT_TRUE(browser2);
+  browser2->GetTabStripModel()->InsertDetachedTabGroupAt(
+      browser()->GetTabStripModel()->DetachTabGroupForInsertion(local_id), 0);
+  page.FlushForTesting();
+
+  ASSERT_TRUE(page.removed_group_ids().empty());
+  ASSERT_TRUE(page.added_groups().empty());
+  ASSERT_EQ(1u, page.updated_groups().size());
+  EXPECT_EQ(page.updated_groups()[0]->id, unsaved_id);
+  EXPECT_EQ(page.updated_groups()[0]->title, "Moved Unsaved Group");
+  EXPECT_EQ(page.updated_groups()[0]->color,
+            tab_groups::TabGroupColorId::kCyan);
+  EXPECT_TRUE(page.updated_groups()[0]->is_open);
+
+  base::test::TestFuture<std::vector<organizer_panel::mojom::TabGroupPtr>>
+      future;
+  handler_remote->GetTabGroups(future.GetCallback());
+  const std::vector<organizer_panel::mojom::TabGroupPtr>& returned_groups =
+      future.Get();
+  ASSERT_EQ(1u, returned_groups.size());
+  EXPECT_EQ(returned_groups[0]->id, unsaved_id);
+  EXPECT_EQ(returned_groups[0]->title, "Moved Unsaved Group");
+
+  // Updates and closure in the destination window continue to notify the page.
+  tab_groups::TabGroupVisualData updated_visuals(
+      u"Renamed After Move", tab_groups::TabGroupColorId::kOrange);
+  browser2->GetTabStripModel()->ChangeTabGroupVisuals(local_id,
+                                                      updated_visuals);
+  page.WaitForUpdatedCount(2);
+  EXPECT_EQ(page.updated_groups()[1]->id, unsaved_id);
+  EXPECT_EQ(page.updated_groups()[1]->title, "Renamed After Move");
+  EXPECT_EQ(page.updated_groups()[1]->color,
+            tab_groups::TabGroupColorId::kOrange);
+
+  browser2->GetTabStripModel()->RemoveFromGroup({0});
+  page.WaitForTabGroupRemoved();
+  ASSERT_EQ(1u, page.removed_group_ids().size());
+  EXPECT_EQ(page.removed_group_ids()[0], unsaved_id);
+}
+
+IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerBrowserTest,
                        OpenTabGroupFocusesNonSavedGroupInAnotherWindow) {
   tab_groups::TabGroupSyncService* service = sync_service();
   ASSERT_TRUE(service);
@@ -880,160 +794,6 @@ IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerBrowserTest,
   EXPECT_EQ(1, user_action_tester.GetActionCount(
                    "TabGroups_SavedTabGroups_"
                    "CreateNewGroupTriggeredFromOrganizerPanel"));
-}
-
-class TabGroupsOrganizerPageHandlerContextMenuBrowserTest
-    : public TabGroupsOrganizerPageHandlerBrowserTest {
- public:
-  TabGroupsOrganizerPageHandlerContextMenuBrowserTest() {
-    scoped_feature_list_.InitWithFeatures(
-        {features::kTabGroupsFocusing, organizer_panel::kOrganizerPanel}, {});
-  }
-
-  std::optional<size_t> GetIndexOfElementId(tab_groups::STGTabsMenuModel* model,
-                                            ui::ElementIdentifier id) {
-    for (size_t i = 0; i < model->GetItemCount(); ++i) {
-      if (model->GetElementIdentifierAt(i) == id) {
-        return i;
-      }
-    }
-    return std::nullopt;
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerContextMenuBrowserTest,
-                       ContextMenuActionsClosePanel) {
-  tab_groups::TabGroupSyncService* service = sync_service();
-  ASSERT_TRUE(service);
-
-  OrganizerPanelController* organizer_controller =
-      OrganizerPanelController::From(browser());
-  ASSERT_TRUE(organizer_controller);
-
-  // Add a second tab so moving/closing groups leaves at least one tab.
-  ASSERT_TRUE(AddTabAtIndex(0, GURL("about:blank"), ui::PAGE_TRANSITION_LINK));
-  // Host the handler in an ungrouped tab so that none of the group actions
-  // below (e.g. closing the group) destroy the WebContents it points to.
-  content::WebContents* host_contents =
-      browser()->GetTabStripModel()->GetWebContentsAt(0);
-
-  base::Uuid group_guid = base::Uuid::GenerateRandomV4();
-  tab_groups::SavedTabGroupTab tab(GURL("about:blank"), u"Blank", group_guid,
-                                   /*position=*/0);
-  tab_groups::SavedTabGroup group(u"Test Group",
-                                  tab_groups::TabGroupColorId::kGrey, {tab},
-                                  /*position=*/std::nullopt, group_guid);
-  service->AddGroup(group);
-
-  auto activate_item_and_expect_panel_closed =
-      [&](ui::ElementIdentifier element_id) {
-        // Host the handler in the active ungrouped tab so closing the group
-        // doesn't free it. Skip while focused, since that would exit focus.
-        TabStripModel* tab_strip_model = browser()->GetTabStripModel();
-        if (!tab_strip_model->GetFocusedGroup().has_value()) {
-          tab_strip_model->ActivateTabAt(
-              tab_strip_model->GetIndexOfWebContents(host_contents));
-        }
-        organizer_controller->SetOrganizerVisible(true, /*immediate=*/true);
-        ASSERT_TRUE(organizer_controller->IsOrganizerPanelVisible());
-
-        FakeTabGroupsOrganizerPage page;
-        mojo::Remote<organizer_panel::mojom::TabGroupsOrganizerPageHandler>
-            handler_remote;
-        TabGroupsOrganizerPageHandler handler(
-            handler_remote.BindNewPipeAndPassReceiver(),
-            page.BindAndPassRemote(), tab_strip_model->GetActiveWebContents());
-
-        handler_remote->ShowContextMenu(group_guid.AsLowercaseString(),
-                                        gfx::Rect(10, 20, 30, 40),
-                                        base::DoNothing());
-        handler_remote.FlushForTesting();
-
-        tab_groups::STGTabsMenuModel* model = handler.menu_model_for_testing();
-        ASSERT_TRUE(model);
-
-        std::optional<size_t> index = GetIndexOfElementId(model, element_id);
-        ASSERT_TRUE(index.has_value());
-        model->ActivatedAt(index.value());
-        EXPECT_FALSE(organizer_controller->IsOrganizerPanelVisible());
-      };
-
-  // Open URL in tab.
-  activate_item_and_expect_panel_closed(tab_groups::STGTabsMenuModel::kTab);
-
-  // Open group in browser (group starts closed).
-  activate_item_and_expect_panel_closed(
-      tab_groups::STGTabsMenuModel::kOpenGroup);
-
-  // Focus group.
-  activate_item_and_expect_panel_closed(
-      tab_groups::STGTabsMenuModel::kToggleGroupFocusStateMenuItem);
-  EXPECT_TRUE(browser()->GetTabStripModel()->GetFocusedGroup().has_value());
-
-  // Unfocus group.
-  activate_item_and_expect_panel_closed(
-      tab_groups::STGTabsMenuModel::kToggleGroupFocusStateMenuItem);
-  EXPECT_FALSE(browser()->GetTabStripModel()->GetFocusedGroup().has_value());
-
-  // Close group.
-  activate_item_and_expect_panel_closed(
-      tab_groups::STGTabsMenuModel::kCloseGroup);
-
-  // Open/Move group to new window.
-  activate_item_and_expect_panel_closed(
-      tab_groups::STGTabsMenuModel::kMoveGroupToNewWindowMenuItem);
-}
-
-IN_PROC_BROWSER_TEST_F(TabGroupsOrganizerPageHandlerContextMenuBrowserTest,
-                       ContextMenuDeleteGroupKeepsPanelOpen) {
-  if (tab_groups::DeletionDialogController::From(browser())) {
-    tab_groups::DeletionDialogController::From(browser())
-        ->SetPrefsPreventShowingDialogForTesting(
-            /*should_prevent_dialog=*/true);
-  }
-
-  tab_groups::TabGroupSyncService* service = sync_service();
-  ASSERT_TRUE(service);
-
-  OrganizerPanelController* organizer_controller =
-      OrganizerPanelController::From(browser());
-  ASSERT_TRUE(organizer_controller);
-
-  base::Uuid group_guid = base::Uuid::GenerateRandomV4();
-  tab_groups::SavedTabGroupTab tab(GURL("about:blank"), u"Blank", group_guid,
-                                   /*position=*/0);
-  tab_groups::SavedTabGroup group(u"Test Group",
-                                  tab_groups::TabGroupColorId::kGrey, {tab},
-                                  /*position=*/std::nullopt, group_guid);
-  service->AddGroup(group);
-
-  organizer_controller->SetOrganizerVisible(true, /*immediate=*/true);
-  ASSERT_TRUE(organizer_controller->IsOrganizerPanelVisible());
-
-  FakeTabGroupsOrganizerPage page;
-  mojo::Remote<organizer_panel::mojom::TabGroupsOrganizerPageHandler>
-      handler_remote;
-  TabGroupsOrganizerPageHandler handler(
-      handler_remote.BindNewPipeAndPassReceiver(), page.BindAndPassRemote(),
-      browser()->GetTabStripModel()->GetActiveWebContents());
-
-  handler_remote->ShowContextMenu(group_guid.AsLowercaseString(),
-                                  gfx::Rect(10, 20, 30, 40), base::DoNothing());
-  handler_remote.FlushForTesting();
-
-  tab_groups::STGTabsMenuModel* model = handler.menu_model_for_testing();
-  ASSERT_TRUE(model);
-
-  std::optional<size_t> delete_index = GetIndexOfElementId(
-      model, tab_groups::STGTabsMenuModel::kDeleteGroupMenuItem);
-  ASSERT_TRUE(delete_index.has_value());
-  model->ActivatedAt(delete_index.value());
-
-  EXPECT_TRUE(organizer_controller->IsOrganizerPanelVisible());
-  EXPECT_FALSE(service->GetGroup(group_guid).has_value());
 }
 
 }  // namespace

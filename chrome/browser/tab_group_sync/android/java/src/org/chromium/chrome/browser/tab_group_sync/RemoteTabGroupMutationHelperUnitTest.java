@@ -23,7 +23,6 @@ import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
-import org.chromium.base.Token;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
@@ -32,6 +31,7 @@ import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.url.GURL;
 
 import java.util.ArrayList;
@@ -42,8 +42,8 @@ import java.util.List;
 public class RemoteTabGroupMutationHelperUnitTest {
     private static final int TAB_ID_1 = 1;
     private static final int TAB_ID_2 = 2;
-    private static final Token TOKEN_1 = new Token(2, 3);
-    private static final LocalTabGroupId LOCAL_TAB_GROUP_ID_1 = new LocalTabGroupId(TOKEN_1);
+    private static final TabGroupId TAB_GROUP_ID_1 = TabGroupId.generateNew();
+    private static final LocalTabGroupId LOCAL_TAB_GROUP_ID_1 = new LocalTabGroupId(TAB_GROUP_ID_1);
     private static final String TAB_TITLE_1 = "Tab Title";
     private static final GURL TAB_URL_1 = new GURL("https://google.com");
 
@@ -58,7 +58,7 @@ public class RemoteTabGroupMutationHelperUnitTest {
     private RemoteTabGroupMutationHelper mRemoteMutationHelper;
     private @Captor ArgumentCaptor<SavedTabGroup> mSavedTabGroupCaptor;
 
-    private static Tab prepareTab(int tabId, Token tabGroupId) {
+    private static Tab prepareTab(int tabId, TabGroupId tabGroupId) {
         Tab tab = mock(Tab.class);
         when(tab.getId()).thenReturn(tabId);
         when(tab.getTabGroupId()).thenReturn(tabGroupId);
@@ -70,15 +70,15 @@ public class RemoteTabGroupMutationHelperUnitTest {
     @Before
     public void setUp() {
         mTabGroupSyncService = spy(new TestTabGroupSyncService());
-        mTab1 = prepareTab(TAB_ID_1, TOKEN_1);
-        mTab2 = prepareTab(TAB_ID_2, TOKEN_1);
+        mTab1 = prepareTab(TAB_ID_1, TAB_GROUP_ID_1);
+        mTab2 = prepareTab(TAB_ID_2, TAB_GROUP_ID_1);
 
         List<Tab> tabs = new ArrayList<>();
         tabs.add(mTab1);
         tabs.add(mTab2);
 
         mTabModel = spy(new MockTabModel(mProfile, null));
-        when(mTabModel.getTabsInGroup(eq(TOKEN_1))).thenReturn(tabs);
+        when(mTabModel.getTabsInGroup(eq(TAB_GROUP_ID_1))).thenReturn(tabs);
         mRemoteMutationHelper =
                 new RemoteTabGroupMutationHelper(
                         mTabModel, mTabGroupSyncService, mLocalTabGroupMutationHelper);
@@ -104,6 +104,6 @@ public class RemoteTabGroupMutationHelperUnitTest {
         assertEquals(TAB_URL_1, savedTab2.url);
         assertEquals(mSavedTabGroupCaptor.getValue().syncId, savedTab2.syncGroupId);
 
-        verify(mTabModel).getTabsInGroup(eq(TOKEN_1));
+        verify(mTabModel).getTabsInGroup(eq(TAB_GROUP_ID_1));
     }
 }

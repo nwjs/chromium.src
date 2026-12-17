@@ -428,7 +428,8 @@ void IOSChromeMetricsServiceClient::RegisterUKMProviders() {
   PrefService* local_state = GetApplicationContext()->GetLocalState();
 
   ukm_service_->RegisterMetricsProvider(
-      std::make_unique<metrics::InstallDateProvider>(local_state));
+      std::make_unique<metrics::InstallDateProvider>(
+          local_state, metrics::InstallDateProvider::Granularity::kDay));
 
   ukm_service_->RegisterMetricsProvider(
       std::make_unique<metrics::CPUMetricsProvider>());
@@ -441,9 +442,6 @@ void IOSChromeMetricsServiceClient::RegisterUKMProviders() {
 
   ukm_service_->RegisterMetricsProvider(
       ukm::CreateFieldTrialsProviderForUkm(synthetic_trial_registry_.get()));
-
-  ukm_service_->RegisterMetricsProvider(
-      std::make_unique<metrics::EntropyStateProvider>(local_state));
   // LINT.ThenChange(/chrome/browser/metrics/chrome_metrics_service_client.cc:UkmProviders)
 }
 

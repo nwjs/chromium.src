@@ -28,11 +28,11 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Process;
 import android.view.DragAndDropPermissions;
 import android.view.DragEvent;
 import android.view.View;
-import android.webkit.MimeTypeMap;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -47,9 +47,7 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.mockito.quality.Strictness;
 import org.robolectric.Robolectric;
-import org.robolectric.Shadows;
 import org.robolectric.shadows.ShadowContentResolver;
-import org.robolectric.shadows.ShadowMimeTypeMap;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
@@ -109,12 +107,6 @@ public class LocationBarDragDropHandlerUnitTest {
         lenient().when(mDataProvider.getTab()).thenReturn(mTab);
         lenient().when(mTab.getWindowAndroid()).thenReturn(mWindowAndroid);
         mHandler = new LocationBarDragDropHandler(mOmniboxStub, mDataProvider);
-
-        ShadowMimeTypeMap shadowMimeTypeMap = Shadows.shadowOf(MimeTypeMap.getSingleton());
-        shadowMimeTypeMap.addExtensionMimeTypeMapping("html", "text/html");
-        shadowMimeTypeMap.addExtensionMimeTypeMapping("png", "image/png");
-        shadowMimeTypeMap.addExtensionMimeTypeMapping("txt", "text/plain");
-        shadowMimeTypeMap.addExtensionMimeTypeMapping("pdf", "application/pdf");
     }
 
     /**
@@ -342,6 +334,30 @@ public class LocationBarDragDropHandlerUnitTest {
     }
 
     @Test
+    @EnableFeatures({
+        UiAndroidFeatures.CLIPBOARD_CONFUSED_DEPUTY_DEFENSE_FILES,
+        UiAndroidFeatures.DRAG_DROP_REQUIRES_URI_PERMISSIONS
+    })
+    public void testOnDrag_Drop_ContentUriWithoutPermissions_Rejected() {
+        mActivity.mPermissions = null;
+        when(mDragEvent.getAction()).thenReturn(DragEvent.ACTION_DROP);
+        when(mDragEvent.getClipData()).thenReturn(mClipData);
+        when(mClipData.getItemCount()).thenReturn(1);
+        when(mClipData.getItemAt(0)).thenReturn(mClipDataItem);
+
+        Uri contentUri = Uri.parse("content://com.example.provider/document.pdf");
+        when(mClipDataItem.getUri()).thenReturn(contentUri);
+
+        when(mContentProvider.getType(contentUri)).thenReturn("application/pdf");
+        ShadowContentResolver.registerProviderInternal("com.example.provider", mContentProvider);
+
+        when(mWindowAndroid.getActivity()).thenReturn(new WeakReference<>(mActivity));
+
+        assertFalse(mHandler.onDrag(new View(mContext), mDragEvent));
+        verify(mOmniboxStub, never()).loadUrl(any());
+    }
+
+    @Test
     @EnableFeatures(UiAndroidFeatures.CLIPBOARD_CONFUSED_DEPUTY_DEFENSE_FILES)
     public void testOnDrag_Drop_ContentUri_LoadFailed() {
         when(mDragEvent.getAction()).thenReturn(DragEvent.ACTION_DROP);
@@ -428,9 +444,14 @@ public class LocationBarDragDropHandlerUnitTest {
         assertEquals("image/jpeg", mHandler.getMimeType(mContext, contentUri));
 
         // File URI
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            assertEquals(
+                    "text/html",
+                    mHandler.getMimeType(mContext, Uri.parse("file:///path/to/file.html")));
+        }
         assertEquals(
-                "text/html",
-                mHandler.getMimeType(mContext, Uri.parse("file:///path/to/file.html")));
+                "text/plain",
+                mHandler.getMimeType(mContext, Uri.parse("file:///path/to/file.txt")));
         assertEquals(
                 "image/png", mHandler.getMimeType(mContext, Uri.parse("file:///path/to/file.PNG")));
         assertNull(mHandler.getMimeType(mContext, Uri.parse("file:///path/to/file.unknown")));

@@ -30,7 +30,7 @@
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_form_digest.h"
-#include "components/password_manager/core/browser/password_store/password_form_converters.h"
+#include "components/password_manager/core/browser/password_manager_util.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
 #include "components/password_manager/core/browser/password_store/stored_credential.h"
 #include "components/password_manager/core/browser/password_store/test_password_store.h"
@@ -44,11 +44,8 @@
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "components/strings/grit/components_strings.h"
-#include "components/sync/base/data_type.h"
-#include "components/sync/base/user_selectable_type.h"
 #include "components/sync/protocol/password_specifics.pb.h"
-#include "components/sync/service/sync_service.h"
-#include "components/sync/test/mock_sync_service.h"
+#include "components/sync/test/test_sync_service.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -72,8 +69,20 @@ using testing::Return;
 using testing::UnorderedElementsAre;
 
 constexpr char kTaskId[] = "actor_id";
-constexpr char kResultHistogram[] =
+constexpr std::string_view kResultHistogram =
     "PasswordManager.RemoteActorCredentialSharing.Result";
+
+StoredCredential MakeCredential(std::string_view url_spec,
+                                std::u16string_view username = u"user",
+                                std::u16string_view password = u"pass") {
+  StoredCredential credential;
+  credential.url = GURL(url_spec);
+  credential.signon_realm =
+      password_manager_util::GetSignonRealm(credential.url);
+  credential.username_value = std::u16string(username);
+  credential.password_value = PasswordString(std::u16string(password));
+  return credential;
+}
 
 std::u16string ExpectedReauthMessage(std::u16string_view domain) {
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS) || \
@@ -124,7 +133,6 @@ class MockRemoteActorCredentialSharingService
 
 class FakeDelegate : public RemoteActorCredentialSharingController::Delegate {
  public:
-  // RemoteActorCredentialSharingController::Delegate:
   void ShowCredentialSelection(
       std::vector<std::unique_ptr<PasswordForm>> credentials,
       const url::Origin& origin,
@@ -186,8 +194,11 @@ class RemoteActorCredentialSharingControllerTest : public testing::Test {
   void SetUp() override {
     profile_store_->Init();
     account_store_->Init();
-    profile_store_->SetAffiliatedMatchHelper(&mock_match_helper_);
-    SetSyncActive(true);
+    account_store_->SetAffiliatedMatchHelper(&mock_match_helper_);
+
+    account_info_ = identity_test_env_.MakePrimaryAccountAvailable(
+        "user@gmail.com", signin::ConsentLevel::kSignin);
+
     ON_CALL(mock_client_, GetDeviceAuthAvailabilityChecker).WillByDefault([]() {
       return std::make_unique<testing::NiceMock<
           device_reauth::MockDeviceAuthAvailabilityChecker>>();
@@ -203,68 +214,38 @@ class RemoteActorCredentialSharingControllerTest : public testing::Test {
     profile_store_->ShutdownOnUIThread();
   }
 
-  void SignIn(const std::string& email) {
-    account_info_ = identity_test_env_.MakePrimaryAccountAvailable(
-        email, signin::ConsentLevel::kSignin);
-  }
-
   std::string gaia_id() const { return account_info_.GetGaiaId().ToString(); }
 
   void AddProfileLogin(std::string_view url_spec = "https://example.com",
                        std::u16string_view username = u"user",
                        std::u16string_view password = u"pass") {
-    PasswordForm form;
-    form.url = GURL(url_spec);
-    form.signon_realm = form.url.spec();
-    form.username_value = std::u16string(username);
-    form.password_value = PasswordString(std::u16string(password));
-    form.in_store = PasswordForm::Store::kProfileStore;
-    profile_store_->AddLogin(FromPasswordForm(form));
+    StoredCredential credential = MakeCredential(url_spec, username, password);
+    credential.in_store = PasswordForm::Store::kProfileStore;
+    profile_store_->AddLogin(std::move(credential));
   }
 
-  void SetSyncActive(bool active) {
-    ON_CALL(sync_service_, GetDisableReasons())
-        .WillByDefault(Return(syncer::SyncService::DisableReasonSet()));
-    ON_CALL(sync_service_, HasSyncConsent()).WillByDefault(Return(active));
-    ON_CALL(*sync_service_.GetMockUserSettings(),
-            IsInitialSyncFeatureSetupComplete())
-        .WillByDefault(Return(active));
-    ON_CALL(*sync_service_.GetMockUserSettings(), GetSelectedTypes())
-        .WillByDefault(
-            Return(active ? syncer::UserSelectableTypeSet(
-                                {syncer::UserSelectableType::kPasswords})
-                          : syncer::UserSelectableTypeSet()));
-    ON_CALL(sync_service_, GetActiveDataTypes())
-        .WillByDefault(Return(active ? syncer::DataTypeSet({syncer::PASSWORDS})
-                                     : syncer::DataTypeSet()));
+  void AddAccountLogin(StoredCredential credential) {
+    credential.in_store = PasswordForm::Store::kAccountStore;
+    account_store_->AddLogin(std::move(credential));
   }
 
-  void SetAccountStorageState(bool active) {
-    ON_CALL(sync_service_, HasSyncConsent()).WillByDefault(Return(false));
-    ON_CALL(*sync_service_.GetMockUserSettings(),
-            IsInitialSyncFeatureSetupComplete())
-        .WillByDefault(Return(false));
-    ON_CALL(sync_service_, GetTransportState())
-        .WillByDefault(
-            Return(active ? syncer::SyncService::TransportState::ACTIVE
-                          : syncer::SyncService::TransportState::DISABLED));
-    ON_CALL(*sync_service_.GetMockUserSettings(), GetSelectedTypes())
-        .WillByDefault(
-            Return(active ? syncer::UserSelectableTypeSet(
-                                {syncer::UserSelectableType::kPasswords})
-                          : syncer::UserSelectableTypeSet()));
-    ON_CALL(sync_service_, GetActiveDataTypes())
-        .WillByDefault(Return(active ? syncer::DataTypeSet({syncer::PASSWORDS})
-                                     : syncer::DataTypeSet()));
+  void AddAccountLogin(std::string_view url_spec = "https://example.com",
+                       std::u16string_view username = u"user",
+                       std::u16string_view password = u"pass") {
+    AddAccountLogin(MakeCredential(url_spec, username, password));
   }
 
   std::unique_ptr<RemoteActorCredentialSharingController> CreateController(
       PasswordManagerClient* client,
-      RemoteActorCredentialSharingService* sharing_service) {
+      RemoteActorCredentialSharingService* sharing_service,
+      PasswordStoreInterface* profile_store = nullptr,
+      PasswordStoreInterface* account_store = nullptr,
+      bool use_default_stores = true) {
     return std::make_unique<RemoteActorCredentialSharingController>(
         identity_test_env_.identity_manager(), &sync_service_,
-        profile_store_.get(), account_store_.get(), sharing_service, client,
-        &delegate_);
+        use_default_stores ? profile_store_.get() : profile_store,
+        use_default_stores ? account_store_.get() : account_store,
+        sharing_service, client, &delegate_);
   }
 
   std::unique_ptr<RemoteActorCredentialSharingController> CreateController() {
@@ -272,42 +253,31 @@ class RemoteActorCredentialSharingControllerTest : public testing::Test {
   }
 
   std::unique_ptr<RemoteActorCredentialSharingController> StartController(
-      std::string_view gaia_id,
-      std::string_view domain,
-      RemoteActorCredentialSharingController::ResultCallback callback) {
+      std::string_view domain = "example.com",
+      RemoteActorCredentialSharingController::ResultCallback callback =
+          base::DoNothing()) {
     auto controller = CreateController();
-    controller->Start(gaia_id, domain, kTaskId, std::move(callback));
+    controller->Start(gaia_id(), domain, kTaskId, std::move(callback));
     return controller;
   }
 
   RemoteActorCredentialSharingResult RunSharingFlowAndSelect() {
-    PasswordForm form;
-    form.signon_realm = "https://example.com/";
-    form.url = GURL("https://example.com");
-    form.username_value = u"user";
-    form.password_value = PasswordString(u"pass");
-    form.in_store = PasswordForm::Store::kProfileStore;
-    profile_store_->AddLogin(FromPasswordForm(form));
-
+    AddAccountLogin();
     base::test::TestFuture<RemoteActorCredentialSharingResult> result;
-    std::unique_ptr<RemoteActorCredentialSharingController> controller =
-        StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                        /*domain=*/"example.com", result.GetCallback());
-
+    auto controller = StartController("example.com", result.GetCallback());
     std::vector<std::unique_ptr<PasswordForm>> credentials =
         delegate_.TakeShownCredentials();
     EXPECT_EQ(credentials.size(), 1u);
     if (credentials.size() != 1u) {
       return RemoteActorCredentialSharingResult::kOtherError;
     }
-
     delegate_.SelectCredential(*credentials[0]);
     return result.Get();
   }
 
   base::test::TaskEnvironment task_environment_;
   signin::IdentityTestEnvironment identity_test_env_;
-  testing::NiceMock<syncer::MockSyncService> sync_service_;
+  syncer::TestSyncService sync_service_;
   scoped_refptr<TestPasswordStore> profile_store_ =
       base::MakeRefCounted<TestPasswordStore>(IsAccountStore(false));
   scoped_refptr<TestPasswordStore> account_store_ =
@@ -321,13 +291,12 @@ class RemoteActorCredentialSharingControllerTest : public testing::Test {
   AccountInfo account_info_;
 };
 
-// Verify behavior with empty Gaia ID (fails).
 TEST_F(RemoteActorCredentialSharingControllerTest,
        RequestWithEmptyGaiaIdReturnsFalse) {
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(/*gaia_id=*/"", /*domain=*/"example.com",
-                      result.GetCallback());
+  auto controller = CreateController();
+  controller->Start(/*gaia_id=*/"", "example.com", kTaskId,
+                    result.GetCallback());
   EXPECT_EQ(
       result.Get(),
       RemoteActorCredentialSharingResult::kUserIdentityOrSyncStateInvalid);
@@ -335,116 +304,49 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        SyncInactive_OnlyAccountStoreQueried) {
-  SignIn("user@gmail.com");
-  SetAccountStorageState(true);
+  AddProfileLogin("https://example.com", u"profile_user");
+  AddAccountLogin("https://example.com", u"account_user");
 
-  // Add password to profile store (local-only because sync is inactive).
-  PasswordForm profile_form;
-  profile_form.signon_realm = "https://example.com/";
-  profile_form.url = GURL("https://example.com");
-  profile_form.username_value = u"profile_user";
-  profile_form.password_value = PasswordString(u"pass");
-  profile_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(profile_form));
-
-  // Add password to account store.
-  PasswordForm account_form;
-  account_form.signon_realm = "https://example.com/";
-  account_form.url = GURL("https://example.com");
-  account_form.username_value = u"account_user";
-  account_form.password_value = PasswordString(u"pass");
-  account_form.in_store = PasswordForm::Store::kAccountStore;
-  account_store_->AddLogin(FromPasswordForm(account_form));
-
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                      /*domain=*/"example.com", base::DoNothing());
-  std::vector<std::unique_ptr<PasswordForm>> credentials =
-      delegate_.TakeShownCredentials();
-
-  // Only account_user should be in the picker.
-  ASSERT_EQ(credentials.size(), 1u);
-  EXPECT_EQ(credentials[0]->username_value, u"account_user");
+  auto controller = StartController("example.com");
+  EXPECT_THAT(delegate_.TakeShownCredentials(),
+              UnorderedElementsAre(Pointee(
+                  Field(&PasswordForm::username_value, u"account_user"))));
 }
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        SyncInactive_LocalOnlyCredentialNotOffered) {
-  SignIn("user@gmail.com");
-  SetAccountStorageState(true);
-
-  // Add password only to the local profile store (not in the account store).
-  PasswordForm profile_form;
-  profile_form.signon_realm = "https://example.com/";
-  profile_form.url = GURL("https://example.com");
-  profile_form.username_value = u"local_only_user";
-  profile_form.password_value = PasswordString(u"pass");
-  profile_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(profile_form));
+  AddProfileLogin("https://example.com", u"local_only_user");
 
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                      /*domain=*/"example.com", result.GetCallback());
-
+  auto controller = StartController("example.com", result.GetCallback());
   EXPECT_EQ(result.Get(),
             RemoteActorCredentialSharingResult::kNoPasswordsFound);
 }
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        DuplicateCredentials_CollapsedToBestMatch) {
-  SignIn("user@gmail.com");
+  StoredCredential older_exact = MakeCredential("https://example.com/login",
+                                                u"alice", u"older_exact_pass");
+  older_exact.username_element = u"old_user_field";
+  older_exact.date_last_used = base::Time::FromTimeT(100);
+  AddAccountLogin(std::move(older_exact));
 
-  // Older exact match for "alice".
-  PasswordForm older_exact_form;
-  older_exact_form.signon_realm = "https://example.com/";
-  older_exact_form.url = GURL("https://example.com/login");
-  older_exact_form.username_element = u"old_user_field";
-  older_exact_form.username_value = u"alice";
-  older_exact_form.password_value = PasswordString(u"older_exact_pass");
-  older_exact_form.date_last_used = base::Time::FromTimeT(100);
-  older_exact_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(older_exact_form));
+  StoredCredential newer_exact = MakeCredential("https://example.com/signin",
+                                                u"alice", u"newer_exact_pass");
+  newer_exact.username_element = u"new_user_field";
+  newer_exact.date_last_used = base::Time::FromTimeT(200);
+  AddAccountLogin(std::move(newer_exact));
 
-  // Newer exact match for "alice" (on a different form element).
-  PasswordForm newer_exact_form;
-  newer_exact_form.signon_realm = "https://example.com/";
-  newer_exact_form.url = GURL("https://example.com/signin");
-  newer_exact_form.username_element = u"new_user_field";
-  newer_exact_form.username_value = u"alice";
-  newer_exact_form.password_value = PasswordString(u"newer_exact_pass");
-  newer_exact_form.date_last_used = base::Time::FromTimeT(200);
-  newer_exact_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(newer_exact_form));
+  // Even newer PSL match for "alice"; exact match still takes priority.
+  StoredCredential psl =
+      MakeCredential("https://sub.example.com/login", u"alice", u"psl_pass");
+  psl.date_last_used = base::Time::FromTimeT(300);
+  AddAccountLogin(std::move(psl));
 
-  // Even newer PSL match for "alice" (exact match still takes priority over
-  // PSL).
-  PasswordForm psl_form;
-  psl_form.signon_realm = "https://sub.example.com/";
-  psl_form.url = GURL("https://sub.example.com/login");
-  psl_form.username_value = u"alice";
-  psl_form.password_value = PasswordString(u"psl_pass");
-  psl_form.date_last_used = base::Time::FromTimeT(300);
-  psl_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(psl_form));
+  AddAccountLogin("https://example.com/login", u"bob", u"bob_pass");
 
-  // Second distinct username "bob".
-  PasswordForm bob_form;
-  bob_form.signon_realm = "https://example.com/";
-  bob_form.url = GURL("https://example.com/login");
-  bob_form.username_value = u"bob";
-  bob_form.password_value = PasswordString(u"bob_pass");
-  bob_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(bob_form));
-
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                      /*domain=*/"example.com", base::DoNothing());
-  std::vector<std::unique_ptr<PasswordForm>> credentials =
-      delegate_.TakeShownCredentials();
-
-  // Duplicate rows for "alice" collapse to a single entry with the best match
-  // (the newer exact match).
-  EXPECT_THAT(credentials,
+  auto controller = StartController("example.com");
+  EXPECT_THAT(delegate_.TakeShownCredentials(),
               UnorderedElementsAre(
                   Pointee(AllOf(Field(&PasswordForm::username_value, u"alice"),
                                 Field(&PasswordForm::password_value,
@@ -456,70 +358,33 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        BlockedByUserAndNonPasswordEntries_AreNotOffered) {
-  SignIn("user@gmail.com");
+  StoredCredential blocked = MakeCredential("https://example.com", u"", u"");
+  blocked.blocked_by_user = true;
+  AddAccountLogin(std::move(blocked));
 
-  // Blocklisted ("Never save") entry.
-  PasswordForm blocked_form;
-  blocked_form.signon_realm = "https://example.com/";
-  blocked_form.url = GURL("https://example.com");
-  blocked_form.blocked_by_user = true;
-  blocked_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(blocked_form));
+  StoredCredential basic_auth =
+      MakeCredential("https://example.com", u"basic_user", u"basic_pass");
+  basic_auth.scheme = PasswordForm::Scheme::kBasic;
+  AddAccountLogin(std::move(basic_auth));
 
-  // Non-HTML (e.g. HTTP Basic auth) entry.
-  PasswordForm basic_auth_form;
-  basic_auth_form.scheme = PasswordForm::Scheme::kBasic;
-  basic_auth_form.signon_realm = "https://example.com/";
-  basic_auth_form.url = GURL("https://example.com");
-  basic_auth_form.username_value = u"basic_user";
-  basic_auth_form.password_value = PasswordString(u"basic_pass");
-  basic_auth_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(basic_auth_form));
-
-  // Federated credential entry (with non-empty password so
-  // `federation_origin.IsValid()` is exercised independently).
-  PasswordForm federated_form;
-  federated_form.signon_realm = "federation://example.com/idp.example.com";
-  federated_form.url = GURL("https://example.com");
-  federated_form.username_value = u"federated_user";
-  federated_form.password_value = PasswordString(u"federated_pass");
-  federated_form.federation_origin =
+  StoredCredential federated = MakeCredential(
+      "https://example.com", u"federated_user", u"federated_pass");
+  federated.signon_realm = "federation://example.com/idp.example.com";
+  federated.federation_origin =
       url::SchemeHostPort(GURL("https://idp.example.com"));
-  federated_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(federated_form));
+  AddAccountLogin(std::move(federated));
 
-  // Empty-password entry.
-  PasswordForm empty_password_form;
-  empty_password_form.signon_realm = "https://example.com/";
-  empty_password_form.url = GURL("https://example.com");
-  empty_password_form.username_value = u"empty_pass_user";
-  empty_password_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(empty_password_form));
+  AddAccountLogin("https://example.com", u"empty_pass_user", /*password=*/u"");
 
-  // When only non-offer-eligible entries exist, the request fails with
-  // `kNoPasswordsFound`.
   {
     base::test::TestFuture<RemoteActorCredentialSharingResult> result;
-    std::unique_ptr<RemoteActorCredentialSharingController> controller =
-        StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                        /*domain=*/"example.com", result.GetCallback());
+    auto controller = StartController("example.com", result.GetCallback());
     EXPECT_EQ(result.Get(),
               RemoteActorCredentialSharingResult::kNoPasswordsFound);
   }
 
-  // When a valid password also exists alongside them, only the valid password
-  // is offered.
-  PasswordForm valid_form;
-  valid_form.signon_realm = "https://example.com/";
-  valid_form.url = GURL("https://example.com");
-  valid_form.username_value = u"valid_user";
-  valid_form.password_value = PasswordString(u"valid_pass");
-  valid_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(valid_form));
-
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                      /*domain=*/"example.com", base::DoNothing());
+  AddAccountLogin("https://example.com", u"valid_user", u"valid_pass");
+  auto controller = StartController("example.com");
   EXPECT_THAT(delegate_.TakeShownCredentials(),
               UnorderedElementsAre(Pointee(
                   Field(&PasswordForm::username_value, u"valid_user"))));
@@ -527,52 +392,24 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        SyncActive_OnlyProfileStoreQueried) {
-  SignIn("user@gmail.com");
-  SetSyncActive(true);
+  // Explicitly exercise the legacy sync-the-feature state where synced
+  // passwords reside in the profile store.
+  sync_service_.SetSignedIn(signin::ConsentLevel::kSync);
+  AddProfileLogin("https://example.com", u"profile_user");
+  AddAccountLogin("https://example.com", u"account_user");
 
-  // Add password to profile store (will be kept because sync is active).
-  PasswordForm profile_form;
-  profile_form.signon_realm = "https://example.com/";
-  profile_form.url = GURL("https://example.com");
-  profile_form.username_value = u"profile_user";
-  profile_form.password_value = PasswordString(u"pass");
-  profile_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(profile_form));
-
-  // Add password to account store (should be ignored because sync feature is
-  // active, which means account store is not active).
-  PasswordForm account_form;
-  account_form.signon_realm = "https://example.com/";
-  account_form.url = GURL("https://example.com");
-  account_form.username_value = u"account_user";
-  account_form.password_value = PasswordString(u"pass");
-  account_form.in_store = PasswordForm::Store::kAccountStore;
-  account_store_->AddLogin(FromPasswordForm(account_form));
-
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                      /*domain=*/"example.com", base::DoNothing());
-  std::vector<std::unique_ptr<PasswordForm>> credentials =
-      delegate_.TakeShownCredentials();
-
-  // Only profile_user should be in the picker.
-  ASSERT_EQ(credentials.size(), 1u);
-  EXPECT_EQ(credentials[0]->username_value, u"profile_user");
+  auto controller = StartController("example.com");
+  EXPECT_THAT(delegate_.TakeShownCredentials(),
+              UnorderedElementsAre(Pointee(
+                  Field(&PasswordForm::username_value, u"profile_user"))));
 }
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        RequestFailsWhenTrustedVaultKeyRequired) {
-  SignIn("user@gmail.com");
-
-  // Set trusted vault key required.
-  ON_CALL(*sync_service_.GetMockUserSettings(),
-          IsTrustedVaultKeyRequiredForPreferredDataTypes())
-      .WillByDefault(Return(true));
+  sync_service_.SetTrustedVaultKeyRequired(true);
 
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(account_info_.GetGaiaId().ToString(), "example.com",
-                      result.GetCallback());
+  auto controller = StartController("example.com", result.GetCallback());
   EXPECT_EQ(
       result.Get(),
       RemoteActorCredentialSharingResult::kUserIdentityOrSyncStateInvalid);
@@ -580,39 +417,10 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        ExactAffiliatedAndPSLAllowed_GroupedIgnored) {
-  SignIn("user@gmail.com");
-
-  PasswordForm exact_form;
-  exact_form.signon_realm = "https://example.com/";
-  exact_form.url = GURL("https://example.com");
-  exact_form.username_value = u"exact_user";
-  exact_form.password_value = PasswordString(u"pass");
-  exact_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(exact_form));
-
-  PasswordForm affiliated_form;
-  affiliated_form.signon_realm = "https://affiliated.com/";
-  affiliated_form.url = GURL("https://affiliated.com");
-  affiliated_form.username_value = u"affiliated_user";
-  affiliated_form.password_value = PasswordString(u"pass");
-  affiliated_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(affiliated_form));
-
-  PasswordForm psl_form;
-  psl_form.signon_realm = "https://www.example.com/";
-  psl_form.url = GURL("https://www.example.com");
-  psl_form.username_value = u"psl_user";
-  psl_form.password_value = PasswordString(u"pass");
-  psl_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(psl_form));
-
-  PasswordForm grouped_form;
-  grouped_form.signon_realm = "https://grouped.com/";
-  grouped_form.url = GURL("https://grouped.com");
-  grouped_form.username_value = u"grouped_user";
-  grouped_form.password_value = PasswordString(u"pass");
-  grouped_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(grouped_form));
+  AddAccountLogin("https://example.com", u"exact_user");
+  AddAccountLogin("https://affiliated.com", u"affiliated_user");
+  AddAccountLogin("https://www.example.com", u"psl_user");
+  AddAccountLogin("https://grouped.com", u"grouped_user");
 
   mock_match_helper_.ExpectCallToGetAffiliatedAndGrouped(
       PasswordFormDigest(PasswordForm::Scheme::kHtml, "https://example.com/",
@@ -620,86 +428,46 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
       /*affiliated_realms=*/{"https://affiliated.com/"},
       /*grouped_realms=*/{"https://grouped.com/"});
 
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                      /*domain=*/"example.com", base::DoNothing());
-  std::vector<std::unique_ptr<PasswordForm>> credentials =
-      delegate_.TakeShownCredentials();
-
-  // exact_user, affiliated_user, and psl_user should be in the picker;
-  // grouped_user must be ignored.
+  auto controller = StartController("example.com");
   EXPECT_THAT(
-      credentials,
+      delegate_.TakeShownCredentials(),
       UnorderedElementsAre(
           Pointee(Field(&PasswordForm::username_value, u"exact_user")),
           Pointee(Field(&PasswordForm::username_value, u"affiliated_user")),
           Pointee(Field(&PasswordForm::username_value, u"psl_user"))));
 }
 
-// Tests that a domain sent as a full origin (with the "https://" scheme) is
-// handled the same way as a bare host.
 TEST_F(RemoteActorCredentialSharingControllerTest,
        DomainWithHttpsScheme_IsAccepted) {
-  SignIn("user@gmail.com");
-
-  PasswordForm exact_form;
-  exact_form.signon_realm = "https://example.com/";
-  exact_form.url = GURL("https://example.com");
-  exact_form.username_value = u"exact_user";
-  exact_form.password_value = PasswordString(u"pass");
-  exact_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(exact_form));
-
+  AddAccountLogin("https://example.com", u"exact_user");
   mock_match_helper_.ExpectCallToGetAffiliatedAndGrouped(
       PasswordFormDigest(PasswordForm::Scheme::kHtml, "https://example.com/",
                          GURL("https://example.com/")),
       /*affiliated_realms=*/{}, /*grouped_realms=*/{});
 
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                      /*domain=*/"https://example.com", base::DoNothing());
-
+  auto controller = StartController("https://example.com");
   EXPECT_THAT(delegate_.TakeShownCredentials(),
               UnorderedElementsAre(Pointee(
                   Field(&PasswordForm::username_value, u"exact_user"))));
 }
 
-// Tests that a full HTTPS URL with mixed case, a non-default port and a path is
-// canonicalized to its origin before querying the stores.
 TEST_F(RemoteActorCredentialSharingControllerTest,
        DomainWithFullHttpsUrl_IsCanonicalizedToOrigin) {
-  SignIn("user@gmail.com");
-
-  PasswordForm https_form;
-  https_form.signon_realm = "https://example.com:8443/";
-  https_form.url = GURL("https://example.com:8443");
-  https_form.username_value = u"https_user";
-  https_form.password_value = PasswordString(u"pass");
-  https_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(https_form));
-
+  AddAccountLogin("https://example.com:8443", u"https_user");
   mock_match_helper_.ExpectCallToGetAffiliatedAndGrouped(
       PasswordFormDigest(PasswordForm::Scheme::kHtml,
                          "https://example.com:8443/",
                          GURL("https://example.com:8443/")),
       /*affiliated_realms=*/{}, /*grouped_realms=*/{});
 
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                      /*domain=*/"https://Example.COM:8443/login?x=1",
-                      base::DoNothing());
-
+  auto controller = StartController("https://Example.COM:8443/login?x=1");
   EXPECT_THAT(delegate_.TakeShownCredentials(),
               UnorderedElementsAre(Pointee(
                   Field(&PasswordForm::username_value, u"https_user"))));
 }
 
-// Tests that a domain that does not form a valid origin is rejected with
-// `kOtherError` instead of querying the stores with an opaque origin.
 TEST_F(RemoteActorCredentialSharingControllerTest,
        DomainWithInvalidOrigin_IsRejected) {
-  SignIn("user@gmail.com");
-
   constexpr std::string_view kInvalidDomains[] = {
       "",
       "https://",
@@ -718,36 +486,22 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
   for (std::string_view domain : kInvalidDomains) {
     SCOPED_TRACE(domain);
     base::test::TestFuture<RemoteActorCredentialSharingResult> result;
-    std::unique_ptr<RemoteActorCredentialSharingController> controller =
-        StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                        domain, result.GetCallback());
-
+    auto controller = StartController(domain, result.GetCallback());
     EXPECT_EQ(result.Get(), RemoteActorCredentialSharingResult::kOtherError);
   }
-  histograms.ExpectUniqueSample(
-      "PasswordManager.RemoteActorCredentialSharing.Result",
-      RemoteActorCredentialSharingResult::kOtherError,
-      std::size(kInvalidDomains));
+  histograms.ExpectUniqueSample(kResultHistogram,
+                                RemoteActorCredentialSharingResult::kOtherError,
+                                std::size(kInvalidDomains));
 }
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        SuccessFlow_SelectCredential) {
+  using ShareParams = RemoteActorCredentialSharingService::ShareParameters;
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-
-  PasswordForm form;
-  form.signon_realm = "https://example.com/";
-  form.url = GURL("https://example.com");
-  form.username_value = u"user";
-  form.password_value = PasswordString(u"pass");
-  form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(form));
+  AddAccountLogin();
 
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                      /*domain=*/"example.com", result.GetCallback());
-
+  auto controller = StartController("example.com", result.GetCallback());
   std::vector<std::unique_ptr<PasswordForm>> credentials =
       delegate_.TakeShownCredentials();
   ASSERT_EQ(credentials.size(), 1u);
@@ -757,59 +511,38 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
   EXPECT_CALL(
       sharing_service_,
       SharePassword(
-          AllOf(Field(&RemoteActorCredentialSharingService::ShareParameters::
-                          password_data,
-                      Property(&sync_pb::PasswordSpecificsData::username_value,
-                               "user")),
-                Field(&RemoteActorCredentialSharingService::ShareParameters::
-                          password_data,
-                      Property(&sync_pb::PasswordSpecificsData::password_value,
-                               "pass")),
-                Field(&RemoteActorCredentialSharingService::ShareParameters::
-                          web_origin,
-                      "https://example.com"),
-                Field(&RemoteActorCredentialSharingService::ShareParameters::
-                          task_id,
-                      "actor_id"),
-                Field(&RemoteActorCredentialSharingService::ShareParameters::
-                          actor_oauth_client_id,
-                      IsEmpty()),
-                Field(&RemoteActorCredentialSharingService::ShareParameters::
-                          task_namespace_id,
-                      Eq(std::nullopt)),
-                Property(&RemoteActorCredentialSharingService::ShareParameters::
-                             password_client_tag_hash,
-                         Not(IsEmpty()))),
+          AllOf(
+              Field(&ShareParams::password_data,
+                    Property(&sync_pb::PasswordSpecificsData::username_value,
+                             "user")),
+              Field(&ShareParams::password_data,
+                    Property(&sync_pb::PasswordSpecificsData::password_value,
+                             "pass")),
+              Field(&ShareParams::web_origin, "https://example.com"),
+              Field(&ShareParams::task_id, "actor_id"),
+              Field(&ShareParams::actor_oauth_client_id, IsEmpty()),
+              Field(&ShareParams::task_namespace_id, Eq(std::nullopt)),
+              Property(&ShareParams::password_client_tag_hash, Not(IsEmpty()))),
           _))
       .WillOnce(base::test::RunOnceCallback<1>(true));
 
   delegate_.SelectCredential(*credentials[0]);
-
   EXPECT_EQ(result.Get(), RemoteActorCredentialSharingResult::kSuccess);
   histograms.ExpectUniqueSample(
-      "PasswordManager.RemoteActorCredentialSharing.Result",
-      RemoteActorCredentialSharingResult::kSuccess, 1);
+      kResultHistogram, RemoteActorCredentialSharingResult::kSuccess, 1);
 }
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        SuccessFlow_ForwardsConfiguredAgentParameters) {
+  using ShareParams = RemoteActorCredentialSharingService::ShareParameters;
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-
-  PasswordForm form;
-  form.signon_realm = "https://example.com/";
-  form.url = GURL("https://example.com");
-  form.username_value = u"user";
-  form.password_value = PasswordString(u"pass");
-  form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(form));
+  AddAccountLogin();
 
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
   auto controller = CreateController();
   controller->SetActorParameters(RemoteActorType::kSearch,
                                  "test_agent_client_id", 41);
-  controller->Start(account_info_.GetGaiaId().ToString(), "example.com",
-                    kTaskId, result.GetCallback());
+  controller->Start(gaia_id(), "example.com", kTaskId, result.GetCallback());
 
   std::vector<std::unique_ptr<PasswordForm>> credentials =
       delegate_.TakeShownCredentials();
@@ -817,23 +550,17 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
   EXPECT_CALL(
       sharing_service_,
-      SharePassword(AllOf(Field(&RemoteActorCredentialSharingService::
-                                    ShareParameters::task_id,
-                                "actor_id"),
-                          Field(&RemoteActorCredentialSharingService::
-                                    ShareParameters::actor_oauth_client_id,
+      SharePassword(AllOf(Field(&ShareParams::task_id, "actor_id"),
+                          Field(&ShareParams::actor_oauth_client_id,
                                 "test_agent_client_id"),
-                          Field(&RemoteActorCredentialSharingService::
-                                    ShareParameters::task_namespace_id,
-                                Eq(41))),
+                          Field(&ShareParams::task_namespace_id, Eq(41))),
                     _))
       .WillOnce(base::test::RunOnceCallback<1>(true));
 
   delegate_.SelectCredential(*credentials[0]);
   EXPECT_EQ(result.Get(), RemoteActorCredentialSharingResult::kSuccess);
   histograms.ExpectUniqueSample(
-      "PasswordManager.RemoteActorCredentialSharing.Result",
-      RemoteActorCredentialSharingResult::kSuccess, 1);
+      kResultHistogram, RemoteActorCredentialSharingResult::kSuccess, 1);
   histograms.ExpectUniqueSample(
       "PasswordManager.RemoteActorCredentialSharing.Search.Result",
       RemoteActorCredentialSharingResult::kSuccess, 1);
@@ -843,64 +570,29 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest, FailureFlow_SharingFailed) {
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-
-  PasswordForm form;
-  form.signon_realm = "https://example.com/";
-  form.url = GURL("https://example.com");
-  form.username_value = u"user";
-  form.password_value = PasswordString(u"pass");
-  form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(form));
-
-  base::test::TestFuture<RemoteActorCredentialSharingResult> result;
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                      /*domain=*/"example.com", result.GetCallback());
-
-  std::vector<std::unique_ptr<PasswordForm>> credentials =
-      delegate_.TakeShownCredentials();
-  ASSERT_EQ(credentials.size(), 1u);
-
   EXPECT_CALL(sharing_service_, SharePassword)
       .WillOnce(base::test::RunOnceCallback<1>(false));
 
-  delegate_.SelectCredential(*credentials[0]);
-
-  EXPECT_EQ(result.Get(), RemoteActorCredentialSharingResult::kSharingFailed);
+  EXPECT_EQ(RunSharingFlowAndSelect(),
+            RemoteActorCredentialSharingResult::kSharingFailed);
   histograms.ExpectUniqueSample(
-      "PasswordManager.RemoteActorCredentialSharing.Result",
-      RemoteActorCredentialSharingResult::kSharingFailed, 1);
+      kResultHistogram, RemoteActorCredentialSharingResult::kSharingFailed, 1);
 }
 
 TEST_F(RemoteActorCredentialSharingControllerTest, SuccessFlow_CancelDialog) {
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-
-  PasswordForm form;
-  form.signon_realm = "https://example.com/";
-  form.url = GURL("https://example.com");
-  form.username_value = u"user";
-  form.password_value = PasswordString(u"pass");
-  form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(form));
+  AddAccountLogin();
 
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                      /*domain=*/"example.com", result.GetCallback());
-
-  std::vector<std::unique_ptr<PasswordForm>> credentials =
-      delegate_.TakeShownCredentials();
-  ASSERT_EQ(credentials.size(), 1u);
+  auto controller = StartController("example.com", result.GetCallback());
+  ASSERT_EQ(delegate_.TakeShownCredentials().size(), 1u);
 
   delegate_.SelectCredential(base::unexpected(
       RemoteActorCredentialSharingResult::kUserCancelledDialog));
-
   EXPECT_EQ(result.Get(),
             RemoteActorCredentialSharingResult::kUserCancelledDialog);
   histograms.ExpectUniqueSample(
-      "PasswordManager.RemoteActorCredentialSharing.Result",
+      kResultHistogram,
       RemoteActorCredentialSharingResult::kUserCancelledDialog, 1);
 }
 
@@ -911,140 +603,82 @@ class RemoteActorCredentialSharingControllerReauthTest
   RemoteActorCredentialSharingControllerReauthTest()
       : base::test::WithFeatureOverride(features::kDeviceReauthRefactor) {}
 
-  bool is_refactor_enabled() const { return IsParamFeatureEnabled(); }
+ protected:
+  void ExpectReauthCheck(bool reauth_required) {
+    ON_CALL(mock_client_, IsReauthBeforeFillingRequired)
+        .WillByDefault(Return(reauth_required));
+    ON_CALL(mock_client_, IsReauthBeforeFillingRequiredLegacy)
+        .WillByDefault(Return(reauth_required));
+    EXPECT_CALL(mock_client_, IsReauthBeforeFillingRequired)
+        .Times(IsParamFeatureEnabled() ? 1 : 0);
+    EXPECT_CALL(mock_client_, IsReauthBeforeFillingRequiredLegacy)
+        .Times(IsParamFeatureEnabled() ? 0 : 1);
+  }
+
+  void ExpectReauthPromptResult(bool auth_succeeds) {
+    ExpectReauthCheck(/*reauth_required=*/true);
+    auto authenticator =
+        std::make_unique<device_reauth::MockDeviceAuthenticator>();
+    EXPECT_CALL(*authenticator, AuthenticateWithMessage(
+                                    ExpectedReauthMessage(u"example.com"), _))
+        .WillOnce(base::test::RunOnceCallback<1>(auth_succeeds));
+    EXPECT_CALL(mock_client_, GetDeviceAuthenticator)
+        .WillOnce(Return(ByMove(std::move(authenticator))));
+  }
 };
 
 TEST_P(RemoteActorCredentialSharingControllerReauthTest,
        ReauthEnabled_Success) {
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-
-  auto authenticator =
-      std::make_unique<device_reauth::MockDeviceAuthenticator>();
-  device_reauth::MockDeviceAuthenticator* raw_authenticator =
-      authenticator.get();
-
-  std::u16string expected_message;
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS) || \
-    BUILDFLAG(IS_IOS)
-  expected_message = l10n_util::GetStringFUTF16(
-      IDS_PASSWORD_MANAGER_FILLING_REAUTH, u"example.com");
-#endif
-  EXPECT_CALL(*raw_authenticator, AuthenticateWithMessage(expected_message, _))
-      .WillOnce(base::test::RunOnceCallback<1>(true));
-
-  EXPECT_CALL(mock_client_, GetDeviceAuthenticator)
-      .WillOnce(Return(ByMove(std::move(authenticator))));
-
-  ON_CALL(mock_client_, IsReauthBeforeFillingRequired)
-      .WillByDefault(Return(true));
-  ON_CALL(mock_client_, IsReauthBeforeFillingRequiredLegacy)
-      .WillByDefault(Return(true));
-  EXPECT_CALL(mock_client_, IsReauthBeforeFillingRequired)
-      .Times(is_refactor_enabled() ? 1 : 0);
-  EXPECT_CALL(mock_client_, IsReauthBeforeFillingRequiredLegacy)
-      .Times(is_refactor_enabled() ? 0 : 1);
-
+  ExpectReauthPromptResult(/*auth_succeeds=*/true);
   EXPECT_CALL(sharing_service_, SharePassword)
       .WillOnce(base::test::RunOnceCallback<1>(true));
+
   EXPECT_EQ(RunSharingFlowAndSelect(),
             RemoteActorCredentialSharingResult::kSuccess);
   histograms.ExpectUniqueSample(
-      "PasswordManager.RemoteActorCredentialSharing.Result",
-      RemoteActorCredentialSharingResult::kSuccess, 1);
+      kResultHistogram, RemoteActorCredentialSharingResult::kSuccess, 1);
 }
 
 TEST_P(RemoteActorCredentialSharingControllerReauthTest,
        ReauthEnabled_Failure) {
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-
-  auto authenticator =
-      std::make_unique<device_reauth::MockDeviceAuthenticator>();
-  device_reauth::MockDeviceAuthenticator* raw_authenticator =
-      authenticator.get();
-
-  std::u16string expected_message;
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS) || \
-    BUILDFLAG(IS_IOS)
-  expected_message = l10n_util::GetStringFUTF16(
-      IDS_PASSWORD_MANAGER_FILLING_REAUTH, u"example.com");
-#endif
-  EXPECT_CALL(*raw_authenticator, AuthenticateWithMessage(expected_message, _))
-      .WillOnce(base::test::RunOnceCallback<1>(false));
-
-  EXPECT_CALL(mock_client_, GetDeviceAuthenticator)
-      .WillOnce(Return(ByMove(std::move(authenticator))));
-
-  ON_CALL(mock_client_, IsReauthBeforeFillingRequired)
-      .WillByDefault(Return(true));
-  ON_CALL(mock_client_, IsReauthBeforeFillingRequiredLegacy)
-      .WillByDefault(Return(true));
-  EXPECT_CALL(mock_client_, IsReauthBeforeFillingRequired)
-      .Times(is_refactor_enabled() ? 1 : 0);
-  EXPECT_CALL(mock_client_, IsReauthBeforeFillingRequiredLegacy)
-      .Times(is_refactor_enabled() ? 0 : 1);
-
+  ExpectReauthPromptResult(/*auth_succeeds=*/false);
   EXPECT_CALL(sharing_service_, SharePassword).Times(0);
+
   EXPECT_EQ(RunSharingFlowAndSelect(),
             RemoteActorCredentialSharingResult::kAuthenticatorFailed);
   histograms.ExpectUniqueSample(
-      "PasswordManager.RemoteActorCredentialSharing.Result",
+      kResultHistogram,
       RemoteActorCredentialSharingResult::kAuthenticatorFailed, 1);
+}
+
+TEST_P(RemoteActorCredentialSharingControllerReauthTest,
+       ReauthDisabled_NoPrompt) {
+  ExpectReauthCheck(/*reauth_required=*/false);
+  if (IsParamFeatureEnabled()) {
+    EXPECT_CALL(mock_client_, GetDeviceAuthenticator).Times(0);
+  } else {
+    auto authenticator =
+        std::make_unique<device_reauth::MockDeviceAuthenticator>();
+    EXPECT_CALL(*authenticator, AuthenticateWithMessage).Times(0);
+    EXPECT_CALL(mock_client_, GetDeviceAuthenticator)
+        .WillOnce(Return(ByMove(std::move(authenticator))));
+  }
+  EXPECT_CALL(sharing_service_, SharePassword)
+      .WillOnce(base::test::RunOnceCallback<1>(true));
+
+  EXPECT_EQ(RunSharingFlowAndSelect(),
+            RemoteActorCredentialSharingResult::kSuccess);
 }
 
 INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(
     RemoteActorCredentialSharingControllerReauthTest);
 
-TEST_F(RemoteActorCredentialSharingControllerTest, ReauthDisabled_NoPrompt) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kDeviceReauthRefactor);
-
-  SignIn("user@gmail.com");
-
-  ON_CALL(mock_client_, IsReauthBeforeFillingRequired)
-      .WillByDefault(Return(false));
-  EXPECT_CALL(mock_client_, IsReauthBeforeFillingRequired);
-  EXPECT_CALL(mock_client_, IsReauthBeforeFillingRequiredLegacy).Times(0);
-  EXPECT_CALL(mock_client_, GetDeviceAuthenticator).Times(0);
-
-  EXPECT_CALL(sharing_service_, SharePassword)
-      .WillOnce(base::test::RunOnceCallback<1>(true));
-  EXPECT_EQ(RunSharingFlowAndSelect(),
-            RemoteActorCredentialSharingResult::kSuccess);
-}
-
-TEST_F(RemoteActorCredentialSharingControllerTest,
-       ReauthDisabled_NoPrompt_FeatureDisabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(features::kDeviceReauthRefactor);
-
-  SignIn("user@gmail.com");
-
-  auto authenticator =
-      std::make_unique<device_reauth::MockDeviceAuthenticator>();
-  EXPECT_CALL(*authenticator, AuthenticateWithMessage).Times(0);
-  EXPECT_CALL(mock_client_, GetDeviceAuthenticator)
-      .WillOnce(Return(ByMove(std::move(authenticator))));
-
-  ON_CALL(mock_client_, IsReauthBeforeFillingRequiredLegacy)
-      .WillByDefault(Return(false));
-  EXPECT_CALL(mock_client_, IsReauthBeforeFillingRequired).Times(0);
-  EXPECT_CALL(mock_client_, IsReauthBeforeFillingRequiredLegacy);
-
-  EXPECT_CALL(sharing_service_, SharePassword)
-      .WillOnce(base::test::RunOnceCallback<1>(true));
-  EXPECT_EQ(RunSharingFlowAndSelect(),
-            RemoteActorCredentialSharingResult::kSuccess);
-}
-
 TEST_F(RemoteActorCredentialSharingControllerTest,
        ReauthRequired_NullAuthenticatorFailsClosed) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kDeviceReauthRefactor);
+  base::test::ScopedFeatureList feature_list(features::kDeviceReauthRefactor);
   base::HistogramTester histograms;
-
-  SignIn("user@gmail.com");
 
   ON_CALL(mock_client_, IsReauthBeforeFillingRequired)
       .WillByDefault(Return(true));
@@ -1055,40 +689,26 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
   EXPECT_EQ(RunSharingFlowAndSelect(),
             RemoteActorCredentialSharingResult::kAuthenticatorFailed);
   histograms.ExpectUniqueSample(
-      "PasswordManager.RemoteActorCredentialSharing.Result",
+      kResultHistogram,
       RemoteActorCredentialSharingResult::kAuthenticatorFailed, 1);
 }
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        DestructorCancelsOngoingAuthentication) {
-  SignIn("user@gmail.com");
-
-  PasswordForm form;
-  form.signon_realm = "https://example.com/";
-  form.url = GURL("https://example.com");
-  form.username_value = u"user";
-  form.password_value = PasswordString(u"pass");
-  form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(form));
+  AddAccountLogin();
 
   auto authenticator =
       std::make_unique<device_reauth::MockDeviceAuthenticator>();
-  device_reauth::MockDeviceAuthenticator* raw_authenticator =
-      authenticator.get();
-
   ON_CALL(mock_client_, IsReauthBeforeFillingRequired)
       .WillByDefault(Return(true));
   ON_CALL(mock_client_, IsReauthBeforeFillingRequiredLegacy)
       .WillByDefault(Return(true));
+  EXPECT_CALL(*authenticator, AuthenticateWithMessage);
+  EXPECT_CALL(*authenticator, Cancel);
   EXPECT_CALL(mock_client_, GetDeviceAuthenticator)
       .WillOnce(Return(ByMove(std::move(authenticator))));
-  EXPECT_CALL(*raw_authenticator, AuthenticateWithMessage);
-  EXPECT_CALL(*raw_authenticator, Cancel);
 
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                      /*domain=*/"example.com", base::DoNothing());
-
+  auto controller = StartController("example.com");
   std::vector<std::unique_ptr<PasswordForm>> credentials =
       delegate_.TakeShownCredentials();
   ASSERT_EQ(credentials.size(), 1u);
@@ -1100,101 +720,67 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 TEST_F(RemoteActorCredentialSharingControllerTest,
        FailureFlow_NoPasswordsFound) {
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(/*gaia_id=*/account_info_.GetGaiaId().ToString(),
-                      /*domain=*/"example.com", result.GetCallback());
+  auto controller = StartController("example.com", result.GetCallback());
 
   EXPECT_EQ(result.Get(),
             RemoteActorCredentialSharingResult::kNoPasswordsFound);
   histograms.ExpectUniqueSample(
-      "PasswordManager.RemoteActorCredentialSharing.Result",
-      RemoteActorCredentialSharingResult::kNoPasswordsFound, 1);
+      kResultHistogram, RemoteActorCredentialSharingResult::kNoPasswordsFound,
+      1);
 }
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        FailureFlow_ClientUnavailable) {
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
-  auto controller = std::make_unique<RemoteActorCredentialSharingController>(
-      identity_test_env_.identity_manager(), &sync_service_,
-      profile_store_.get(), account_store_.get(), &sharing_service_,
-      /*client=*/nullptr, &delegate_);
-  controller->Start(account_info_.GetGaiaId().ToString(), "example.com",
-                    kTaskId, result.GetCallback());
+  auto controller = CreateController(/*client=*/nullptr, &sharing_service_);
+  controller->Start(gaia_id(), "example.com", kTaskId, result.GetCallback());
 
   EXPECT_EQ(result.Get(), RemoteActorCredentialSharingResult::kOtherError);
   histograms.ExpectUniqueSample(
-      "PasswordManager.RemoteActorCredentialSharing.Result",
-      RemoteActorCredentialSharingResult::kOtherError, 1);
+      kResultHistogram, RemoteActorCredentialSharingResult::kOtherError, 1);
 }
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        FailureFlow_SharingServiceUnavailable) {
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-
-  PasswordForm form;
-  form.signon_realm = "https://example.com/";
-  form.url = GURL("https://example.com");
-  form.username_value = u"user";
-  form.password_value = PasswordString(u"pass");
-  form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(form));
+  AddAccountLogin();
 
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
-  auto controller = std::make_unique<RemoteActorCredentialSharingController>(
-      identity_test_env_.identity_manager(), &sync_service_,
-      profile_store_.get(), account_store_.get(), /*sharing_service=*/nullptr,
-      &mock_client_, &delegate_);
-  controller->Start(account_info_.GetGaiaId().ToString(), "example.com",
-                    kTaskId, result.GetCallback());
+  auto controller =
+      CreateController(&mock_client_, /*sharing_service=*/nullptr);
+  controller->Start(gaia_id(), "example.com", kTaskId, result.GetCallback());
 
   std::vector<std::unique_ptr<PasswordForm>> credentials =
       delegate_.TakeShownCredentials();
   ASSERT_EQ(credentials.size(), 1u);
-
   delegate_.SelectCredential(*credentials[0]);
 
   EXPECT_EQ(result.Get(),
             RemoteActorCredentialSharingResult::kSharingServiceUnavailable);
   histograms.ExpectUniqueSample(
-      "PasswordManager.RemoteActorCredentialSharing.Result",
+      kResultHistogram,
       RemoteActorCredentialSharingResult::kSharingServiceUnavailable, 1);
 }
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        RequestWithEmptyTaskIdRejected) {
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
   auto controller = CreateController();
-  controller->Start(account_info_.GetGaiaId().ToString(), "example.com",
-                    /*task_id=*/"", result.GetCallback());
+  controller->Start(gaia_id(), "example.com", /*task_id=*/"",
+                    result.GetCallback());
 
   EXPECT_EQ(result.Get(), RemoteActorCredentialSharingResult::kOtherError);
   histograms.ExpectUniqueSample(
-      "PasswordManager.RemoteActorCredentialSharing.Result",
-      RemoteActorCredentialSharingResult::kOtherError, 1);
+      kResultHistogram, RemoteActorCredentialSharingResult::kOtherError, 1);
 }
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        CancelDuringAuthentication_CancelsAuthAndLogsCancelledOnce) {
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-
-  PasswordForm form;
-  form.signon_realm = "https://example.com/";
-  form.url = GURL("https://example.com");
-  form.username_value = u"user";
-  form.password_value = PasswordString(u"pass");
-  form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(form));
+  AddAccountLogin();
 
   auto authenticator =
       std::make_unique<device_reauth::MockDeviceAuthenticator>();
@@ -1210,7 +796,7 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
   auto controller = CreateController();
   controller->SetActorParameters(RemoteActorType::kGemini, "", std::nullopt);
   controller->Start(
-      account_info_.GetGaiaId().ToString(), "example.com", kTaskId,
+      gaia_id(), "example.com", kTaskId,
       base::BindOnce([](RemoteActorCredentialSharingResult) { FAIL(); }));
 
   std::vector<std::unique_ptr<PasswordForm>> credentials =
@@ -1224,7 +810,7 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
   EXPECT_FALSE(controller->IsActive());
   histograms.ExpectUniqueSample(
-      "PasswordManager.RemoteActorCredentialSharing.Result",
+      kResultHistogram,
       RemoteActorCredentialSharingResult::kUserCancelledDialog, 1);
   histograms.ExpectUniqueSample(
       "PasswordManager.RemoteActorCredentialSharing.Gemini.Result",
@@ -1234,15 +820,7 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 TEST_F(RemoteActorCredentialSharingControllerTest,
        CancelDuringSharePassword_LogsCancelledAndDropsLateCompletion) {
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-
-  PasswordForm form;
-  form.signon_realm = "https://example.com/";
-  form.url = GURL("https://example.com");
-  form.username_value = u"user";
-  form.password_value = PasswordString(u"pass");
-  form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(form));
+  AddAccountLogin();
 
   RemoteActorCredentialSharingService::SharePasswordCallback share_callback;
   EXPECT_CALL(sharing_service_, SharePassword(_, _))
@@ -1253,7 +831,7 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
   auto controller = CreateController();
   controller->SetActorParameters(RemoteActorType::kGemini, "", std::nullopt);
   controller->Start(
-      account_info_.GetGaiaId().ToString(), "example.com", kTaskId,
+      gaia_id(), "example.com", kTaskId,
       base::BindOnce([](RemoteActorCredentialSharingResult) { FAIL(); }));
 
   std::vector<std::unique_ptr<PasswordForm>> credentials =
@@ -1269,7 +847,7 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
   task_environment_.RunUntilIdle();
 
   histograms.ExpectUniqueSample(
-      "PasswordManager.RemoteActorCredentialSharing.Result",
+      kResultHistogram,
       RemoteActorCredentialSharingResult::kUserCancelledDialog, 1);
   histograms.ExpectUniqueSample(
       "PasswordManager.RemoteActorCredentialSharing.Gemini.Result",
@@ -1279,15 +857,10 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 TEST_F(RemoteActorCredentialSharingControllerTest,
        CancelAfterPostedError_DoesNotOverwriteLoggedResult) {
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-
-  auto controller = std::make_unique<RemoteActorCredentialSharingController>(
-      identity_test_env_.identity_manager(), &sync_service_,
-      profile_store_.get(), account_store_.get(), &sharing_service_,
-      /*client=*/nullptr, &delegate_);
+  auto controller = CreateController(/*client=*/nullptr, &sharing_service_);
   controller->SetActorParameters(RemoteActorType::kGemini, "", std::nullopt);
   controller->Start(
-      account_info_.GetGaiaId().ToString(), "example.com", kTaskId,
+      gaia_id(), "example.com", kTaskId,
       base::BindOnce([](RemoteActorCredentialSharingResult) { FAIL(); }));
 
   EXPECT_TRUE(controller->IsActive());
@@ -1296,8 +869,7 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
   task_environment_.RunUntilIdle();
 
   histograms.ExpectUniqueSample(
-      "PasswordManager.RemoteActorCredentialSharing.Result",
-      RemoteActorCredentialSharingResult::kOtherError, 1);
+      kResultHistogram, RemoteActorCredentialSharingResult::kOtherError, 1);
   histograms.ExpectUniqueSample(
       "PasswordManager.RemoteActorCredentialSharing.Gemini.Result",
       RemoteActorCredentialSharingResult::kOtherError, 1);
@@ -1305,15 +877,10 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        RequestFailsWhenPassphraseRequired) {
-  SignIn("user@gmail.com");
-  ON_CALL(*sync_service_.GetMockUserSettings(),
-          IsPassphraseRequiredForPreferredDataTypes())
-      .WillByDefault(Return(true));
+  sync_service_.SetPassphraseRequired();
 
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(account_info_.GetGaiaId().ToString(), "example.com",
-                      result.GetCallback());
+  auto controller = StartController("example.com", result.GetCallback());
   EXPECT_EQ(
       result.Get(),
       RemoteActorCredentialSharingResult::kUserIdentityOrSyncStateInvalid);
@@ -1321,41 +888,21 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        StoreBackendErrorReturnsOtherError) {
-  SignIn("user@gmail.com");
-
-  PasswordForm form;
-  form.signon_realm = "https://example.com/";
-  form.url = GURL("https://example.com");
-  form.username_value = u"user";
-  form.password_value = PasswordString(u"pass");
-  form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(form));
-  profile_store_->ReturnErrorOnRequest(
+  AddAccountLogin("https://example.com", u"user");
+  account_store_->ReturnErrorOnRequest(
       PasswordStoreBackendError(PasswordStoreBackendErrorType::kUncategorized));
 
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(account_info_.GetGaiaId().ToString(), "example.com",
-                      result.GetCallback());
+  auto controller = StartController("example.com", result.GetCallback());
   EXPECT_EQ(result.Get(), RemoteActorCredentialSharingResult::kOtherError);
 }
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        UnrelatedInactionableStoreErrorDoesNotBlockSharing) {
-  SignIn("user@gmail.com");
+  AddAccountLogin("https://example.com", u"user");
+  account_store_->SetError(ActionableError::kInactionable);
 
-  PasswordForm form;
-  form.signon_realm = "https://example.com/";
-  form.url = GURL("https://example.com");
-  form.username_value = u"user";
-  form.password_value = PasswordString(u"pass");
-  form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(form));
-  profile_store_->SetError(ActionableError::kInactionable);
-
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(account_info_.GetGaiaId().ToString(), "example.com",
-                      base::DoNothing());
+  auto controller = StartController("example.com");
   EXPECT_THAT(delegate_.TakeShownCredentials(),
               UnorderedElementsAre(
                   Pointee(Field(&PasswordForm::username_value, u"user"))));
@@ -1363,55 +910,28 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        NullSyncedStoreReturnsOtherError) {
-  SignIn("user@gmail.com");
-
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
-  auto controller = std::make_unique<RemoteActorCredentialSharingController>(
-      identity_test_env_.identity_manager(), &sync_service_,
-      /*profile_store=*/nullptr, /*account_store=*/nullptr, &sharing_service_,
-      &mock_client_, &delegate_);
-  controller->Start(account_info_.GetGaiaId().ToString(), "example.com",
-                    kTaskId, result.GetCallback());
+  auto controller = CreateController(
+      &mock_client_, &sharing_service_, /*profile_store=*/nullptr,
+      /*account_store=*/nullptr, /*use_default_stores=*/false);
+  controller->Start(gaia_id(), "example.com", kTaskId, result.GetCallback());
   EXPECT_EQ(result.Get(), RemoteActorCredentialSharingResult::kOtherError);
 }
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        GoogleAndGaiaLoginsFilteredOut) {
-  SignIn("user@gmail.com");
+  AddAccountLogin("https://example.com", u"valid_user");
+  AddAccountLogin("https://accounts.google.com", u"gaia_user");
 
-  PasswordForm valid_form;
-  valid_form.signon_realm = "https://example.com/";
-  valid_form.url = GURL("https://example.com");
-  valid_form.username_value = u"valid_user";
-  valid_form.password_value = PasswordString(u"pass");
-  valid_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(valid_form));
+  StoredCredential google_url =
+      MakeCredential("https://example.com", u"google_url_user");
+  google_url.url = GURL("https://google.com/login");
+  AddAccountLogin(std::move(google_url));
 
-  PasswordForm gaia_form;
-  gaia_form.signon_realm = "https://accounts.google.com/";
-  gaia_form.url = GURL("https://accounts.google.com");
-  gaia_form.username_value = u"gaia_user";
-  gaia_form.password_value = PasswordString(u"pass");
-  gaia_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(gaia_form));
-
-  PasswordForm google_url_form;
-  google_url_form.signon_realm = "https://example.com/";
-  google_url_form.url = GURL("https://google.com/login");
-  google_url_form.username_value = u"google_url_user";
-  google_url_form.password_value = PasswordString(u"pass");
-  google_url_form.in_store = PasswordForm::Store::kProfileStore;
-  profile_store_->AddLogin(FromPasswordForm(google_url_form));
-
-  PasswordForm google_affiliated_form;
-  google_affiliated_form.signon_realm = "https://example.com/";
-  google_affiliated_form.url = GURL("https://example.com");
-  google_affiliated_form.username_value = u"google_affiliated_user";
-  google_affiliated_form.password_value = PasswordString(u"pass");
-  google_affiliated_form.in_store = PasswordForm::Store::kProfileStore;
-  StoredCredential google_affiliated = FromPasswordForm(google_affiliated_form);
+  StoredCredential google_affiliated =
+      MakeCredential("https://example.com", u"google_affiliated_user");
   google_affiliated.affiliated_web_realm = "https://accounts.google.com/";
-  profile_store_->AddLogin(std::move(google_affiliated));
+  AddAccountLogin(std::move(google_affiliated));
 
   mock_match_helper_.ExpectCallToGetAffiliatedAndGrouped(
       PasswordFormDigest(PasswordForm::Scheme::kHtml, "https://example.com/",
@@ -1419,9 +939,7 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
       /*affiliated_realms=*/{"https://accounts.google.com/"},
       /*grouped_realms=*/{});
 
-  std::unique_ptr<RemoteActorCredentialSharingController> controller =
-      StartController(account_info_.GetGaiaId().ToString(), "example.com",
-                      base::DoNothing());
+  auto controller = StartController("example.com");
   EXPECT_THAT(delegate_.TakeShownCredentials(),
               UnorderedElementsAre(Pointee(
                   Field(&PasswordForm::username_value, u"valid_user"))));
@@ -1430,10 +948,11 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 #if BUILDFLAG(IS_IOS)
 TEST_F(RemoteActorCredentialSharingControllerTest,
        AutoShareWithConsent_SingleCredential_SucceedsWithoutReauth) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kRemoteActorCredentialSharingAlreadyConsented);
   using ShareParams = RemoteActorCredentialSharingService::ShareParameters;
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-  AddProfileLogin("https://example.com", u"user", u"pass");
+  AddAccountLogin("https://example.com", u"user", u"pass");
 
   ON_CALL(mock_client_, IsReauthBeforeFillingRequired)
       .WillByDefault(Return(true));
@@ -1471,10 +990,11 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 #else
 TEST_F(RemoteActorCredentialSharingControllerTest,
        AutoShareWithConsent_SingleCredential_RequiresReauthWhenEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kRemoteActorCredentialSharingAlreadyConsented);
   using ShareParams = RemoteActorCredentialSharingService::ShareParameters;
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-  AddProfileLogin("https://example.com", u"user", u"pass");
+  AddAccountLogin("https://example.com", u"user", u"pass");
 
   ON_CALL(mock_client_, IsReauthBeforeFillingRequired)
       .WillByDefault(Return(true));
@@ -1518,9 +1038,10 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        AutoShareWithConsent_SingleCredential_ReauthFailed) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kRemoteActorCredentialSharingAlreadyConsented);
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-  AddProfileLogin("https://example.com", u"user", u"pass");
+  AddAccountLogin("https://example.com", u"user", u"pass");
 
   ON_CALL(mock_client_, IsReauthBeforeFillingRequired)
       .WillByDefault(Return(true));
@@ -1552,9 +1073,10 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        AutoShareWithConsent_SingleCredential_SharingFailed) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kRemoteActorCredentialSharingAlreadyConsented);
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-  AddProfileLogin();
+  AddAccountLogin();
 
   EXPECT_CALL(sharing_service_, SharePassword)
       .WillOnce(base::test::RunOnceCallback<1>(false));
@@ -1573,9 +1095,10 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        AutoShareWithConsent_SingleCredential_SharingServiceUnavailable) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kRemoteActorCredentialSharingAlreadyConsented);
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-  AddProfileLogin();
+  AddAccountLogin();
 
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
   auto controller =
@@ -1594,8 +1117,9 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        AutoShareWithConsent_SingleCredential_DelegateDestroysController) {
-  SignIn("user@gmail.com");
-  AddProfileLogin();
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kRemoteActorCredentialSharingAlreadyConsented);
+  AddAccountLogin();
 
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
   auto controller = CreateController();
@@ -1621,10 +1145,11 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        AutoShareWithConsent_MultipleCredentials_FallsBackToSelectionAndReauth) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kRemoteActorCredentialSharingAlreadyConsented);
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-  AddProfileLogin("https://example.com", u"user1", u"pass1");
-  AddProfileLogin("https://example.com", u"user2", u"pass2");
+  AddAccountLogin("https://example.com", u"user1", u"pass1");
+  AddAccountLogin("https://example.com", u"user2", u"pass2");
 
   ON_CALL(mock_client_, IsReauthBeforeFillingRequired)
       .WillByDefault(Return(true));
@@ -1658,8 +1183,9 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        AutoShareWithConsent_NoCredentials_ReportsNoPasswordsFound) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kRemoteActorCredentialSharingAlreadyConsented);
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
   EXPECT_CALL(sharing_service_, SharePassword).Times(0);
 
   base::test::TestFuture<RemoteActorCredentialSharingResult> result;
@@ -1682,8 +1208,7 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitAndDisableFeature(
       features::kRemoteActorCredentialSharingAlreadyConsented);
-  SignIn("user@gmail.com");
-  AddProfileLogin("https://example.com", u"user", u"pass");
+  AddAccountLogin("https://example.com", u"user", u"pass");
 
   ON_CALL(mock_client_, IsReauthBeforeFillingRequired)
       .WillByDefault(Return(true));
@@ -1721,9 +1246,10 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        AutoShareWithConsent_PSLMatch_ShowsSelectionAndReauthenticates) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kRemoteActorCredentialSharingAlreadyConsented);
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-  AddProfileLogin("https://admin.example.com", u"psl_user", u"psl_pass");
+  AddAccountLogin("https://admin.example.com", u"psl_user", u"psl_pass");
   mock_match_helper_.ExpectCallToGetAffiliatedAndGrouped(
       PasswordFormDigest(PasswordForm::Scheme::kHtml,
                          "https://blog.example.com/",
@@ -1769,9 +1295,10 @@ TEST_F(RemoteActorCredentialSharingControllerTest,
 
 TEST_F(RemoteActorCredentialSharingControllerTest,
        AutoShareWithConsent_AffiliatedMatch_AutoShares) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kRemoteActorCredentialSharingAlreadyConsented);
   base::HistogramTester histograms;
-  SignIn("user@gmail.com");
-  AddProfileLogin("https://affiliated.com", u"affiliated_user", u"pass");
+  AddAccountLogin("https://affiliated.com", u"affiliated_user", u"pass");
   mock_match_helper_.ExpectCallToGetAffiliatedAndGrouped(
       PasswordFormDigest(PasswordForm::Scheme::kHtml, "https://example.com/",
                          GURL("https://example.com/")),

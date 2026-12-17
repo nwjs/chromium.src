@@ -5,6 +5,8 @@
 #import <UIKit/UIKit.h>
 #import <XCTest/XCTest.h>
 
+#import "base/i18n/language_tag.h"
+#import "base/i18n/tag_converters.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
 #import "base/time/time.h"
@@ -13,16 +15,19 @@
 #import "components/autofill/core/common/autofill_payments_features.h"
 #import "components/autofill/ios/common/features.h"
 #import "components/strings/grit/components_strings.h"
+#import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
 #import "ios/chrome/browser/autofill/authentication/test/authentication_egtest_util.h"
 #import "ios/chrome/browser/autofill/manual_fill/test/manual_fill_matchers.h"
 #import "ios/chrome/browser/autofill/model/features.h"
 #import "ios/chrome/browser/autofill/payments/coordinator/payments_suggestion_bottom_sheet_exit_reason.h"
-#import "ios/chrome/browser/autofill/ui_bundled/autofill_app_interface.h"
+#import "ios/chrome/browser/autofill/payments/ui/credit_card_suggestion_bottom_sheet_constants.h"
+#import "ios/chrome/browser/autofill/test/autofill_app_interface.h"
 #import "ios/chrome/browser/autofill/ui_bundled/autofill_ui_constants.h"
 #import "ios/chrome/browser/device_reauth/test/reauthentication_app_interface.h"
 #import "ios/chrome/browser/metrics/model/metrics_app_interface.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_root_table_constants.h"
 #import "ios/chrome/browser/shared/ui/bottom_sheet/bottom_sheet_util.h"
+#import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/earl_grey/chrome_actions.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey.h"
@@ -61,7 +66,9 @@ id<GREYMatcher> KeyboardAccessoryCreditCardSuggestionChip() {
   autofill::CreditCard serverCard = autofill::test::GetMaskedServerCard();
 
   NSString* username = base::SysUTF16ToNSString(serverCard.GetInfo(
-      autofill::CREDIT_CARD_NAME_FULL, l10n_util::GetLocaleOverride()));
+      autofill::CREDIT_CARD_NAME_FULL,
+      base::i18n::GetLanguageTagFromString(l10n_util::GetLocaleOverride())
+          .value_or(base::i18n::GetKnownLanguageTag("und"))));
   if ([ChromeEarlGrey isIPadIdiom]) {
     // On iPad, the suggestion text is an attributed string containing the
     // obfuscated credit card on the 2nd line.
@@ -93,6 +100,9 @@ id<GREYMatcher> KeyboardAccessoryCreditCardSuggestionChip() {
 - (void)setUp {
   [super setUp];
 
+  [SigninEarlGrey
+      signinWithFakeIdentity:[FakeSystemIdentity fakeIdentityWithMissingNames]];
+
   // Set up server.
   net::test_server::RegisterDefaultHandlers(self.testServer);
   GREYAssertTrue(self.testServer->Start(), @"Server did not start.");
@@ -121,12 +131,6 @@ id<GREYMatcher> KeyboardAccessoryCreditCardSuggestionChip() {
 
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config;
-  if ([self isRunningTest:@selector
-            (testOpenPaymentsBottomSheetUseCreditCardOnV3)] ||
-      [self isRunningTest:@selector
-            (testAttemptToOpenPaymentsBottomSheetWithoutCreditCardOnV3)]) {
-    config.features_enabled.push_back(kAutofillPaymentsSheetV3Ios);
-  }
   if ([self isRunningTest:
                 @selector(
                     testPaymentsBottomSheetNotShownAfterFieldTypeChanges)]) {
@@ -153,6 +157,19 @@ id<GREYMatcher> ContinueButton() {
 id<GREYMatcher> UseKeyboardButton() {
   return chrome_test_util::ButtonWithAccessibilityLabelId(
       IDS_IOS_PAYMENT_BOTTOM_SHEET_USE_KEYBOARD);
+}
+
+// Matcher for the payments bottom sheet.
+id<GREYMatcher> PaymentsBottomSheet() {
+  return grey_accessibilityID(
+      kCreditCardSuggestionBottomSheetAccessibilityIdentifier);
+}
+
+// Dismisses the payments bottom sheet by tapping outside of it.
+void DismissPaymentsBottomSheetByTappingOutside() {
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:PaymentsBottomSheet()];
+  [ChromeEarlGreyUI tapOutsideElementWithMatcher:PaymentsBottomSheet()];
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:PaymentsBottomSheet()];
 }
 
 // Matcher for the toolbar's done button.
@@ -230,6 +247,9 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
   // overridden for the tests to work. This will allow us to fill the textfields
   // on the web page.
   [AutofillAppInterface considerCreditCardFormSecureForTesting];
+
+  GREYAssertTrue([AutofillAppInterface waitForFormToBeCachedInMainFrame],
+                 @"Forms were not parsed and cached.");
 }
 
 // Loads a page on local host to test payment and autofocus.
@@ -244,7 +264,9 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
 
 // Verify credit card infos are filled.
 - (void)verifyCreditCardInfosHaveBeenFilled:(autofill::CreditCard)card {
-  std::string locale = l10n_util::GetLocaleOverride();
+  base::i18n::LanguageTag locale =
+      base::i18n::GetLanguageTagFromString(l10n_util::GetLocaleOverride())
+          .value_or(base::i18n::GetKnownLanguageTag("und"));
 
   // Credit card name.
   NSString* name = base::SysUTF16ToNSString(
@@ -351,43 +373,9 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
   [self verifyCreditCardInfosHaveBeenFilled:autofill::test::GetCreditCard()];
 }
 
-// Tests that the Payments Bottom Sheet V3 can fill the credit card information.
-- (void)testOpenPaymentsBottomSheetUseCreditCardOnV3 {
-  [self loadPaymentsPage];
-
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
-      performAction:chrome_test_util::TapWebElementWithId(kFormCardName)];
-
-  id<GREYMatcher> continueButton = WaitOnResponsiveContinueButton();
-
-  // Verify that the credit card is visible to the user.
-  [[EarlGrey selectElementWithMatcher:grey_text(_lastDigits)]
-      assertWithMatcher:grey_notNil()];
-
-  // Make sure the user is seeing 1 card on the bottom sheet.
-  GREYAssertEqual(1, [AutofillAppInterface localCreditCount],
-                  @"Wrong number of stored credit cards.");
-
-  [[EarlGrey selectElementWithMatcher:continueButton] performAction:grey_tap()];
-
-  // No histogram logged because there is only 1 credential shown to the user.
-  GREYAssertNil(
-      [MetricsAppInterface
-          expectTotalCount:0
-              forHistogram:@"Autofill.TouchToFill.CreditCard.SelectedIndex"],
-      @"Unexpected histogram error for touch to fill credit card selected");
-
-  // Verify that the acceptance of the card suggestion at index 0 was correctly
-  // recorded.
-  CheckAutofillSuggestionAcceptedIndexMetricsCount(/*suggestion_index=*/0);
-
-  // Verify that the page is filled properly.
-  [self verifyCreditCardInfosHaveBeenFilled:autofill::test::GetCreditCard()];
-}
-
 // Tests that the sheet isn't displayed when there are no credit card
-// suggestions for the credit card form, on V3.
-- (void)testAttemptToOpenPaymentsBottomSheetWithoutCreditCardOnV3 {
+// suggestions for the credit card form.
+- (void)testAttemptToOpenPaymentsBottomSheetWithoutCreditCard {
   [self loadPaymentsPage];
 
   // Clear the credit cards after the listeners are attached to be able to test
@@ -659,8 +647,7 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
       performAction:chrome_test_util::TapWebElementWithId(kFormCardName)];
 
   // Dismiss the bottom sheet by tapping outside.
-  [[EarlGrey selectElementWithMatcher:grey_keyWindow()]
-      performAction:grey_tap()];
+  DismissPaymentsBottomSheetByTappingOutside();
 
   [ChromeEarlGrey waitForKeyboardToAppear];
 }
@@ -694,8 +681,7 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
       assertWithMatcher:grey_sufficientlyVisible()];
 
   // Dismiss the bottom sheet by tapping outside.
-  [[EarlGrey selectElementWithMatcher:grey_keyWindow()]
-      performAction:grey_tap()];
+  DismissPaymentsBottomSheetByTappingOutside();
 }
 
 // Tests that the payment sheet doesn't spam after filling from the KA on an
@@ -858,10 +844,11 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
                  @"kNavigationOrTabChange upon navigation dismissal.");
 }
 
-// Tests that the Payments Bottom Sheet is not shown when a credit card field
-// in a child frame is autofocused without user interaction.
-- (void)testPaymentsBottomSheetNotShownOnChildFrameAutofocus {
-  net::test_server::EmbeddedTestServer secondTestServer;
+// Loads a page hosted on `self.testServer` containing a cross-origin child
+// credit card iframe served from `secondTestServer`, and waits for Autofill to
+// parse the child frame form.
+- (void)loadCrossOriginChildFrameWithServer:
+    (net::test_server::EmbeddedTestServer&)secondTestServer {
   secondTestServer.ServeFilesFromSourceDirectory(
       "ios/testing/data/http_server_files");
   GREYAssertTrue(secondTestServer.Start(),
@@ -879,7 +866,7 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
   [AutofillAppInterface considerCreditCardFormSecureForTesting];
 
   // Wait for Autofill to parse the child frame credit card form so that
-  // bottom-sheet listeners are attached before triggering programmatic focus.
+  // bottom-sheet listeners are attached before interacting with the input.
   bool formParsed = base::test::ios::WaitUntilConditionOrTimeout(
       base::test::ios::kWaitForActionTimeout, ^bool {
         return [MetricsAppInterface
@@ -887,6 +874,27 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
                        forHistogram:@"Autofill.FormEvents.CreditCard"] != nil;
       });
   GREYAssertTrue(formParsed, @"Autofill did not parse the child frame form.");
+}
+
+// Taps the credit card input inside the cross-origin child frame and returns a
+// matcher for the Payments Bottom Sheet's Continue button once visible.
+- (id<GREYMatcher>)openPaymentsBottomSheetFromCrossOriginChildFrame {
+  XCUIApplication* app = [[XCUIApplication alloc] init];
+  XCUIElement* childCardField = app.webViews.textFields.firstMatch;
+  GREYAssertTrue(
+      [childCardField
+          waitForExistenceWithTimeout:base::test::ios::kWaitForUIElementTimeout
+                                          .InSecondsF()],
+      @"Credit card input in cross-origin child frame did not appear.");
+  [childCardField tap];
+  return WaitOnResponsiveContinueButton();
+}
+
+// Tests that the Payments Bottom Sheet is not shown when a credit card field
+// in a child frame is autofocused without user interaction.
+- (void)testPaymentsBottomSheetNotShownOnChildFrameAutofocus {
+  net::test_server::EmbeddedTestServer secondTestServer;
+  [self loadCrossOriginChildFrameWithServer:secondTestServer];
 
   // Trigger programmatic focus in the child frame after listeners attach.
   [ChromeEarlGrey evaluateJavaScriptForSideEffect:
@@ -916,6 +924,117 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
   // Verify that the sheet was not shown.
   [[EarlGrey selectElementWithMatcher:ContinueButton()]
       assertWithMatcher:grey_nil()];
+}
+
+// Tests that when an originating cross-origin child frame is replaced while the
+// Payments Bottom Sheet is visible, accepting the sheet fails closed and does
+// not fill any credit card data into the replacement frame.
+- (void)testPaymentsBottomSheetDoesNotFillReplacedCrossOriginChildFrame {
+  net::test_server::EmbeddedTestServer secondTestServer;
+  [self loadCrossOriginChildFrameWithServer:secondTestServer];
+
+  id<GREYMatcher> continueButton =
+      [self openPaymentsBottomSheetFromCrossOriginChildFrame];
+
+  // While the bottom sheet is open, replace the originating cross-origin child
+  // frame with a different-origin credit card form (hosted on self.testServer)
+  // and trigger focus in the replacement frame to simulate the frame-hijack
+  // repro from b/579075257.
+  const GURL replacementFrameURL =
+      self.testServer->GetURL(kCreditCardChildFrameUrl);
+  [ChromeEarlGrey
+      evaluateJavaScriptForSideEffect:
+          [NSString stringWithFormat:
+                        @"window.childFrameLoaded = false;"
+                        @"window.childAutofocusTriggered = false;"
+                        @"document.getElementById('child_frame').src = '%s';",
+                        replacementFrameURL.spec().c_str()]];
+  [ChromeEarlGrey
+      waitForJavaScriptCondition:@"window.childFrameLoaded === true"];
+  [ChromeEarlGrey evaluateJavaScriptForSideEffect:
+                      @"document.getElementById('child_frame').contentWindow."
+                      @"postMessage({type: 'triggerAutofocus'}, '*');"];
+  [ChromeEarlGrey
+      waitForJavaScriptCondition:@"window.childAutofocusTriggered === true"];
+
+  // Accept the card on the sheet; AutofillAgent must fail closed because the
+  // originating frame is no longer live.
+  [[EarlGrey selectElementWithMatcher:continueButton] performAction:grey_tap()];
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:continueButton];
+
+  // Wait before checking so a late asynchronous fill would be caught.
+  base::test::ios::SpinRunLoopWithMinDelay(kBottomSheetAbsenceCheckDelay);
+
+  // Verify no credit card data was filled into the replacement frame.
+  [ChromeEarlGrey waitForJavaScriptCondition:
+                      @"document.getElementById('child_frame').contentDocument."
+                      @"getElementById('CCNo').value === '' && "
+                      @"document.getElementById('child_frame').contentDocument."
+                      @"getElementById('CCName').value === ''"];
+}
+
+// Tests end-to-end resilience when the originating cross-origin child frame
+// stays alive while a different-origin sibling iframe is inserted and
+// programmatically focuses its own credit card field: depending on async focus
+// timing, accepting the Payments Bottom Sheet either fills Frame A or fails
+// closed, and never fills sibling Frame B.
+- (void)testPaymentsBottomSheetDoesNotFillSiblingFrameAfterFocusShift {
+  net::test_server::EmbeddedTestServer secondTestServer;
+  [self loadCrossOriginChildFrameWithServer:secondTestServer];
+
+  id<GREYMatcher> continueButton =
+      [self openPaymentsBottomSheetFromCrossOriginChildFrame];
+
+  // Keep Frame A alive and insert a different-origin sibling Frame B (hosted on
+  // self.testServer) that programmatically focuses its own credit card field
+  // (gestureless focus shift; `_lastReceived*` frame mismatch is also covered
+  // directly in `AutofillAgentTest`).
+  const GURL siblingFrameURL =
+      self.testServer->GetURL(kCreditCardChildFrameUrl);
+  [ChromeEarlGrey
+      evaluateJavaScriptForSideEffect:
+          [NSString stringWithFormat:
+                        @"(function() {"
+                        @"  window.siblingFrameLoaded = false;"
+                        @"  window.childAutofocusTriggered = false;"
+                        @"  const sibling = document.createElement('iframe');"
+                        @"  sibling.id = 'sibling_frame';"
+                        @"  sibling.addEventListener('load', function() {"
+                        @"    window.siblingFrameLoaded = true;"
+                        @"  });"
+                        @"  sibling.src = '%s';"
+                        @"  document.body.appendChild(sibling);"
+                        @"})();",
+                        siblingFrameURL.spec().c_str()]];
+  [ChromeEarlGrey
+      waitForJavaScriptCondition:@"window.siblingFrameLoaded === true"];
+  [ChromeEarlGrey
+      waitForJavaScriptCondition:
+          @"document.getElementById('sibling_frame').contentDocument."
+          @"getElementById('CCName') !== null"];
+  [ChromeEarlGrey evaluateJavaScriptForSideEffect:
+                      @"document.getElementById('sibling_frame').contentWindow."
+                      @"postMessage({type: 'triggerAutofocus'}, '*');"];
+  [ChromeEarlGrey
+      waitForJavaScriptCondition:@"window.childAutofocusTriggered === true"];
+
+  // Accept the card on Frame A's Payments Bottom Sheet.
+  [[EarlGrey selectElementWithMatcher:continueButton] performAction:grey_tap()];
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:continueButton];
+
+  // Wait before checking so a late asynchronous fill would be caught.
+  base::test::ios::SpinRunLoopWithMinDelay(kBottomSheetAbsenceCheckDelay);
+
+  // Depending on async focus/listener timing, Frame B's programmatic focus may
+  // or may not overwrite `AutofillAgent`'s `_lastReceived*` before the tap, so
+  // either Frame A is filled or `AutofillAgent` fails closed; in both cases
+  // sibling Frame B must receive zero card data.
+  [ChromeEarlGrey
+      waitForJavaScriptCondition:
+          @"document.getElementById('sibling_frame').contentDocument."
+          @"getElementById('CCNo').value === '' && "
+          @"document.getElementById('sibling_frame').contentDocument."
+          @"getElementById('CCName').value === ''"];
 }
 
 @end

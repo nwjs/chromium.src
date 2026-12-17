@@ -23,6 +23,8 @@ public class ChildProcessCreationParamsImpl {
             "org.chromium.content.common.child_service_params.library_process_type";
     private static final String PRIVILEGED_SERVICES_NAME =
             "org.chromium.content.app.PrivilegedProcessService";
+    private static final String SANDBOXED_GPU_SERVICES_NAME =
+            "org.chromium.content.app.SandboxedGpuProcessService";
     private static final String SANDBOXED_SERVICES_NAME =
             "org.chromium.content.app.SandboxedProcessService";
     private static final String NATIVE_SANDBOXED_SERVICES_NAME =
@@ -33,7 +35,6 @@ public class ChildProcessCreationParamsImpl {
     private static @Nullable String sPackageNameForSandboxedService;
     private static boolean sIsSandboxedServiceExternal;
     private static int sLibraryProcessType;
-    private static boolean sBindToCallerCheck;
     // Use only the explicit WebContents.setImportance signal, and ignore other implicit
     // signals in content.
     private static boolean sIgnoreVisibilityForImportance;
@@ -49,7 +50,6 @@ public class ChildProcessCreationParamsImpl {
             String sandboxedPackageName,
             boolean isExternalSandboxedService,
             int libraryProcessType,
-            boolean bindToCallerCheck,
             boolean ignoreVisibilityForImportance,
             boolean forceNativeSandboxedService) {
         assert !sInitialized;
@@ -60,7 +60,6 @@ public class ChildProcessCreationParamsImpl {
         sPackageNameForSandboxedService = sandboxedPackageName;
         sIsSandboxedServiceExternal = isExternalSandboxedService;
         sLibraryProcessType = libraryProcessType;
-        sBindToCallerCheck = bindToCallerCheck;
         sIgnoreVisibilityForImportance = ignoreVisibilityForImportance;
         sForceNativeSandboxedService = TriStateUtils.from(forceNativeSandboxedService);
         sInitialized = true;
@@ -90,10 +89,6 @@ public class ChildProcessCreationParamsImpl {
         return sInitialized && sIsSandboxedServiceExternal;
     }
 
-    public static boolean getBindToCallerCheck() {
-        return sInitialized && sBindToCallerCheck;
-    }
-
     public static boolean getIgnoreVisibilityForImportance() {
         return sInitialized && sIgnoreVisibilityForImportance;
     }
@@ -104,6 +99,10 @@ public class ChildProcessCreationParamsImpl {
 
     public static String getPrivilegedServicesName() {
         return PRIVILEGED_SERVICES_NAME;
+    }
+
+    public static String getSandboxedGpuServicesName() {
+        return SANDBOXED_GPU_SERVICES_NAME;
     }
 
     private static boolean isPrimaryAbi64Bit() {

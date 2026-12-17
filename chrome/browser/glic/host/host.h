@@ -25,6 +25,7 @@
 #include "chrome/browser/glic/public/glic_passkeys.h"
 #include "chrome/browser/glic/public/glic_provider_change.h"
 #include "components/autofill/core/browser/integrators/actor/actor_form_filling_types.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/visibility.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
@@ -42,6 +43,7 @@ class GlicWebContentsManager;
 class GlicInstanceMetrics;
 class GlicInstanceMetricsBackwardsCompatibility;
 
+class GlicActuationLocalityTracker;
 class GlicPinCandidateProvider;
 class GlicSkillsManager;
 class GlicExperimentalTriggeringManager;
@@ -85,6 +87,14 @@ class Host : public GlicSharingManagerProvider {
 
     // Called when the microphone status changes in the web client.
     virtual void OnMicrophoneStatusChanged(mojom::MicrophoneStatus status) = 0;
+
+    // Returns true if the embedder currently holds focus that should be
+    // preserved across `Host::Reload()`.
+    virtual bool ShouldRestoreFocusAfterReload();
+
+    // Restores focus onto replacement contents (or parks focus on the panel
+    // container while loading) after `Host::Reload()` completes `Awaken()`.
+    virtual void RestoreFocusAfterReload();
   };
 
   // Functions that are on either GlicInstance or GlidKeyedService.
@@ -121,6 +131,8 @@ class Host : public GlicSharingManagerProvider {
     virtual void PrepareForOpen() = 0;
     virtual void OnUserInputSubmitted(mojom::WebClientMode mode,
                                       mojom::PromptType prompt_type) = 0;
+    virtual void OnResponseStarted() = 0;
+    virtual void OnResponseStopped(mojom::ResponseStopCause cause) = 0;
 
     virtual void OnInteractionModeChange(mojom::WebClientMode new_mode) = 0;
     virtual GlicInstanceMetrics& instance_metrics() = 0;
@@ -133,6 +145,8 @@ class Host : public GlicSharingManagerProvider {
     CreateWebContentsManager() = 0;
     virtual GlicExperimentalTriggeringManager*
     GetExperimentalTriggeringManager() = 0;
+
+    virtual GlicActuationLocalityTracker& actuation_locality_tracker() = 0;
   };
 
   class Observer : public base::CheckedObserver {
@@ -253,8 +267,18 @@ class Host : public GlicSharingManagerProvider {
     return pending_provider_change_;
   }
 
-  // Request panel closing.
-  void Close();
+  // The provider switch to tell the user about in this host, or `kNone`. Set
+  // when the host is created, unless a provider change is pending, and cleared
+  // once the user acknowledges it, in this or another instance.
+  GlicProviderChange provider_switch_notice() const {
+    return provider_switch_notice_;
+  }
+
+  // Records that the user acknowledged the provider switch notice, so that
+  // it's no longer shown in this or later instances. No-op if this host has no
+  // notice.
+  void AcknowledgeProviderSwitchNotice();
+
   // Reload the web contents.
   void Reload();
 
@@ -267,6 +291,13 @@ class Host : public GlicSharingManagerProvider {
 
   // Signals the glic WebUI to adjust the zoom level of its hosted webview.
   void Zoom(mojom::ZoomAction zoom_action, ZoomSource source);
+
+  // Initiates printing for the active Glic web contents if printing is enabled.
+  // Returns true if the print shortcut was handled (even if no new print was
+  // started, e.g. when nothing printable is available or a modal dialog is
+  // already active); returns false if printing is disabled so the shortcut can
+  // fall through.
+  bool Print();
 
   // GlicSharingManagerProvider Implementation.
   GlicSharingManagerInternal& GetSharingManagerInternal() override;
@@ -405,6 +436,11 @@ class Host : public GlicSharingManagerProvider {
   // Informs the web client that additional context is available.
   void NotifyAdditionalContext(mojom::AdditionalContextPtr context);
 
+  // Informs the web client that a paste or drop into Glic was blocked by
+  // product or context eligibility checks.
+  void NotifyDataTransferActionsBlocked(
+      mojom::DataTransferActionsBlockedNoticePtr notice);
+
   // Returns the RenderProcessHost for the WebClient, or nullptr if none.
   content::RenderProcessHost* GetWebClientRenderProcessHost() const;
 
@@ -528,9 +564,17 @@ class Host : public GlicSharingManagerProvider {
 
   void OnActiveWebContentsChanged(content::WebContents* new_contents);
 
+  // Clears the provider switch notice once it's no longer due, e.g. because
+  // the user continued from it in another instance.
+  void OnKnownProviderChanged();
+
   raw_ptr<Profile> profile_;
 
   const GlicProviderChange pending_provider_change_;
+
+  GlicProviderChange provider_switch_notice_;
+  // Watches the known provider while `provider_switch_notice_` is set.
+  PrefChangeRegistrar known_provider_registrar_;
 
   // The instance that owns this host.
   raw_ptr<InstanceDelegate> instance_delegate_;

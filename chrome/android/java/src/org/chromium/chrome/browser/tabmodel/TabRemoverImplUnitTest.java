@@ -59,6 +59,7 @@ import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 
 import java.util.ArrayList;
@@ -69,7 +70,8 @@ import java.util.List;
 public class TabRemoverImplUnitTest {
     private static final String SYNC_ID = "sync_id";
     private static final String COLLABORATION_ID = "collaboration_id";
-    private static final LocalTabGroupId TAB_GROUP_ID = new LocalTabGroupId(new Token(1L, 2L));
+    private static final LocalTabGroupId TAB_GROUP_ID =
+            new LocalTabGroupId(TabGroupId.fromRawToken(new Token(1L, 2L)));
     private static final String TITLE = "My title";
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();

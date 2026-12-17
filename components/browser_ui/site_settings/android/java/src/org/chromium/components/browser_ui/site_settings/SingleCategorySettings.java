@@ -158,7 +158,6 @@ public class SingleCategorySettings extends BaseSiteSettingsFragment
     // e.g. Location/Popups/All sites (if blank).
     public static final String EXTRA_CATEGORY = "category";
     public static final String EXTRA_TITLE = "title";
-    public static final String POLICY = "policy";
 
     @SuppressWarnings("NullAway.Init")
     private SettingsNavigation mSettingsNavigation;
@@ -1514,8 +1513,6 @@ public class SingleCategorySettings extends BaseSiteSettingsFragment
         CookieSettingsPreference.Params params = new CookieSettingsPreference.Params();
         params.cookieControlsMode = getCookieControlsMode();
         params.cookieControlsModeEnforced = mCategory.isManaged();
-        params.isRelatedWebsiteSetsDataAccessEnabled =
-                getSiteSettingsDelegate().isRelatedWebsiteSetsDataAccessEnabled();
         cookieToggle.setState(params);
     }
 

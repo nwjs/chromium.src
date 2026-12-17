@@ -11,14 +11,14 @@ export function getHtml(this: ManagedUserProfileNoticeAppRefreshElement) {
   return html`<!--_html_template_start_-->
 <div class="main-container">
   ${this.isState_(State.VALUE_PROPOSITION) ? html`
-    <managed-user-profile-notice-value-prop id="value-prop"
+    <managed-user-profile-notice-value-prop-refresh id="value-prop"
         title="${this.i18n('valuePropTitle')}"
         subtitle="${this.i18n('valuePropSubtitle')}"
         picture-url="${this.profileInfo_.pictureUrl}"
         email="${this.profileInfo_.email}"
         account-name="${this.profileInfo_.accountName}"
         ?show-enterprise-badge="${this.profileInfo_.showEnterpriseBadge}">
-    </managed-user-profile-notice-value-prop>
+    </managed-user-profile-notice-value-prop-refresh>
   ` : ''}
   ${this.isState_(State.DISCLOSURE) ? html`
     <managed-user-profile-notice-disclosure-refresh id="disclosure"
@@ -30,7 +30,8 @@ export function getHtml(this: ManagedUserProfileNoticeAppRefreshElement) {
     </managed-user-profile-notice-disclosure-refresh>
   ` : ''}
   ${this.isAnyState_(
-      [State.PROCESSING, State.SUCCESS, State.TIMEOUT, State.ERROR]) ? html`
+      [State.PROCESSING, State.SUCCESS, State.TIMEOUT, State.ERROR]) ?
+      html`
     <managed-user-profile-notice-state-refresh id="state"
         .state="${this.currentState_}">
     </managed-user-profile-notice-state-refresh>
@@ -58,15 +59,13 @@ export function getHtml(this: ManagedUserProfileNoticeAppRefreshElement) {
 </div>
 <div class="action-container">
   <cr-button id="proceedButton" aria-label="${this.proceedLabel_}"
-      class="action-button"
-      @click="${this.onProceedButtonClick_}"
+      class="action-button" @click="${this.onProceedButtonClick_}"
       ?disabled="${this.shouldDisableProceedButton_()}"
       ?hidden="${this.isState_(State.PROCESSING)}">
     ${this.proceedLabel_}
   </cr-button>
   <cr-button id="cancelButton" aria-label="${this.getCancelLabel_()}"
-      class="tonal-button"
-      @click="${this.onCancelButtonClick_}"
+      class="tonal-button" @click="${this.onCancelButtonClick_}"
       ?hidden="${!this.allowCancel_()}">
     ${this.getCancelLabel_()}
   </cr-button>

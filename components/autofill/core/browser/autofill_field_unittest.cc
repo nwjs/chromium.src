@@ -4,6 +4,7 @@
 
 #include "components/autofill/core/browser/autofill_field.h"
 
+#include <cstdint>
 #include <optional>
 #include <variant>
 
@@ -19,6 +20,7 @@
 #include "components/autofill/core/browser/test_utils/field_prediction_test_matchers.h"
 #include "components/autofill/core/common/autofill_clock.h"
 #include "components/autofill/core/common/autofill_features.h"
+#include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/autofill/core/common/form_field_data.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -971,6 +973,35 @@ INSTANTIATE_TEST_SUITE_P(
             .expected_result = PHONE_HOME_NUMBER,
             .expected_source = AutofillPredictionSource::kHeuristics}));
 
+// Tests that password manager OTP classifications do not override autofill
+// merchant promo code heuristics if Wallet direct offers are enabled.
+TEST_F(AutofillFieldTest, PasswordManagerOtpDoesNotOverridePromoCode) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillEnableWalletDirectOffers);
+  AutofillField field;
+  field.set_heuristic_type(GetActiveHeuristicSource(), MERCHANT_PROMO_CODE);
+  field.set_heuristic_type(HeuristicSource::kPasswordManagerMachineLearning,
+                           ONE_TIME_CODE);
+  EXPECT_THAT(field.ComputedType().GetTypes(),
+              ElementsAre(MERCHANT_PROMO_CODE));
+  EXPECT_EQ(field.PredictionSource(), AutofillPredictionSource::kHeuristics);
+}
+
+// Tests that password manager OTP classifications override autofill merchant
+// promo code heuristics if Wallet direct offers are disabled.
+TEST_F(AutofillFieldTest,
+       PasswordManagerOtpOverridesPromoCode_WalletDirectOffersDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kAutofillEnableWalletDirectOffers);
+  AutofillField field;
+  field.set_heuristic_type(GetActiveHeuristicSource(), MERCHANT_PROMO_CODE);
+  field.set_heuristic_type(HeuristicSource::kPasswordManagerMachineLearning,
+                           ONE_TIME_CODE);
+  EXPECT_THAT(field.ComputedType().GetTypes(), ElementsAre(ONE_TIME_CODE));
+  EXPECT_EQ(field.PredictionSource(), AutofillPredictionSource::kHeuristics);
+}
+
 // Tests the behavior of `AutofillField::last_modifier()` when the purpose is to
 // figure out whether a field was last modified by autofill.
 TEST_F(AutofillFieldTest, IsLastModifierAutofill) {
@@ -1024,6 +1055,30 @@ TEST_F(AutofillFieldTest, IsUserEdited) {
 
   field.AddFieldModifier(FieldModifier::kAutofill);
   EXPECT_TRUE(field.all_modifiers().contains(FieldModifier::kUser));
+}
+
+// Tests that `field_modifiers_generation()` changes whenever the modifiers are
+// written, even if the sequence of modifiers stays the same.
+TEST_F(AutofillFieldTest, FieldModifiersGeneration) {
+  AutofillField field;
+  const uint32_t initial_generation = field.field_modifiers_generation();
+  EXPECT_EQ(initial_generation, 0u);
+
+  field.AddFieldModifier(FieldModifier::kUser);
+  const uint32_t generation_after_user_edit =
+      field.field_modifiers_generation();
+  EXPECT_NE(generation_after_user_edit, initial_generation);
+
+  // Adding the last modifier again does not change the modifiers but bumps
+  // the generation.
+  field.AddFieldModifier(FieldModifier::kUser);
+  EXPECT_EQ(field.last_modifier(), FieldModifier::kUser);
+  EXPECT_NE(field.field_modifiers_generation(), generation_after_user_edit);
+
+  // Overwriting the modifiers bumps the generation, too.
+  const uint32_t generation_before_set = field.field_modifiers_generation();
+  test_api(field).set_field_modifiers({FieldModifier::kUser});
+  EXPECT_NE(field.field_modifiers_generation(), generation_before_set);
 }
 
 }  // namespace

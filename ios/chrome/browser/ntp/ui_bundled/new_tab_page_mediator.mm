@@ -10,13 +10,12 @@
 
 #import "base/apple/foundation_util.h"
 #import "base/cancelable_callback.h"
-#import "base/files/file_util.h"
+#import "base/files/file_path.h"
 #import "base/memory/raw_ptr.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/metrics/user_metrics.h"
 #import "base/metrics/user_metrics_action.h"
 #import "base/strings/sys_string_conversions.h"
-#import "base/task/thread_pool.h"
 #import "base/time/time.h"
 #import "base/trace_event/trace_event.h"
 #import "base/values.h"
@@ -30,6 +29,7 @@
 #import "components/omnibox/browser/omnibox_pref_names.h"
 #import "components/omnibox/browser/omnibox_prefs.h"
 #import "components/omnibox/common/omnibox_features.h"
+#import "components/policy/core/common/policy_pref_names.h"
 #import "components/prefs/ios/pref_observer_bridge.h"
 #import "components/prefs/pref_change_registrar.h"
 #import "components/prefs/pref_service.h"
@@ -111,15 +111,10 @@
 #import "ios/web/public/navigation/navigation_item.h"
 #import "ios/web/public/navigation/navigation_manager.h"
 #import "ios/web/public/navigation/referrer.h"
-#import "ios/web/public/web_state.h"
 #import "skia/ext/skia_utils_ios.h"
 #import "ui/base/l10n/l10n_util.h"
 #import "ui/gfx/image/image.h"
 #import "url/gurl.h"
-
-@interface NewTabPageMediator (ImageFetcher)
-- (image_fetcher::ImageFetcherService*)imageFetcherService;
-@end
 
 namespace {
 
@@ -180,125 +175,6 @@ const net::NetworkTrafficAnnotationTag kTrafficAnnotation =
         }
         }
         )");
-
-// Enum for the IOS.HomeCustomization.Background.Ntp.CacheCleanupEvent
-// histogram.
-// These values are persisted to logs. Entries should not be renumbered and
-// numeric values should never be reused.
-// LINT.IfChange(NtpBackgroundCacheCleanupEvent)
-enum class NtpBackgroundCacheCleanupEvent {
-  // The cleanup was skipped because the user is a new background customization
-  // user.
-  kCleanupSkippedNewUser = 0,
-  // The cleanup was triggered (files deletion started).
-  kCleanupTriggered = 1,
-  // The cleanup completed successfully (files deleted).
-  kCleanupCompletedSuccess = 2,
-  // The cleanup failed to delete files.
-  kCleanupCompletedFailure = 3,
-  // The refetch of the current background was triggered.
-  kRefetchTriggered = 4,
-  // The refetch of the current background completed successfully.
-  kRefetchCompletedSuccess = 5,
-  // The refetch of the current background failed.
-  kRefetchCompletedFailure = 6,
-  kMaxValue = kRefetchCompletedFailure,
-};
-// LINT.ThenChange(/tools/metrics/histograms/metadata/ios/enums.xml)
-
-// Before M149, an upscaling and transcoding bug caused the image fetcher to
-// store unnecessarily large background images, making a cache cleanup
-// necessary. However, new background customization users (M149+) bypass this
-// step entirely since their caches are clean.
-void DisableImageFetcherCacheCleanupIfNeeded(PrefService* pref_service) {
-  // The default value for `kIosRecentlyUsedBackgrounds` is a list containing
-  // a single boolean `true`, which is used as a signal for a new user.
-  const auto& recently_used =
-      pref_service->GetList(prefs::kIosRecentlyUsedBackgrounds);
-  if (recently_used.size() == 1 && recently_used[0].is_bool() &&
-      recently_used[0].GetBool()) {
-    pref_service->SetBoolean(prefs::kIosImageFetcherShouldClearCache, false);
-    base::UmaHistogramEnumeration(
-        "IOS.HomeCustomization.Background.Ntp.CacheCleanupEvent",
-        NtpBackgroundCacheCleanupEvent::kCleanupSkippedNewUser);
-  }
-}
-
-// Before M149, there was an upscale & transcoding issue on background images
-// stored in the image fetcher image cache resulting in storing very large files
-// increasing the memory footprint for no reason. This function has been
-// introduced after the fix to clean up the image cache and will be removed in
-// a future version of Chrome.
-void CleanupImageFetcherCacheIfNeeded(PrefService* pref_service,
-                                      web::BrowserState* browser_state,
-                                      NewTabPageMediator* mediator,
-                                      HomeCustomBackground custom_background) {
-  if (!pref_service->GetBoolean(prefs::kIosImageFetcherShouldClearCache)) {
-    return;
-  }
-
-  base::UmaHistogramEnumeration(
-      "IOS.HomeCustomization.Background.Ntp.CacheCleanupEvent",
-      NtpBackgroundCacheCleanupEvent::kCleanupTriggered);
-
-  base::FilePath cache_path = browser_state->GetStatePath();
-  base::FilePath storage_path =
-      cache_path.Append(FILE_PATH_LITERAL("image_data_storage"));
-
-  __weak NewTabPageMediator* weakMediator = mediator;
-  // Refetches the image.
-  void (^refetchCurrentImage)(void) = ^{
-    NewTabPageMediator* strongMediator = weakMediator;
-    if (!strongMediator) {
-      return;
-    }
-    // Refetch the image to populate the cache in the new format.
-    if (const sync_pb::NtpCustomBackground* ntpBackground =
-            std::get_if<sync_pb::NtpCustomBackground>(&custom_background)) {
-      image_fetcher::ImageFetcher* imageFetcher =
-          [strongMediator imageFetcherService]->GetImageFetcher(
-              image_fetcher::ImageFetcherConfig::kDiskCacheOnly);
-      GURL imageURL = GURL(ntpBackground->url());
-      image_fetcher::ImageFetcherParams params(kTrafficAnnotation,
-                                               kImageFetcherUmaClient);
-      params.set_transcode_format(
-          image_fetcher::ImageFetcherParams::TranscodeFormat::kJpeg);
-      imageFetcher->FetchImage(
-          imageURL,
-          base::BindOnce(^(const gfx::Image& image,
-                           const image_fetcher::RequestMetadata& metadata) {
-            bool success = !image.IsEmpty();
-            base::UmaHistogramEnumeration(
-                "IOS.HomeCustomization.Background.Ntp.CacheCleanupEvent",
-                success
-                    ? NtpBackgroundCacheCleanupEvent::kCleanupCompletedSuccess
-                    : NtpBackgroundCacheCleanupEvent::kCleanupCompletedFailure);
-          }),
-          params);
-      base::UmaHistogramEnumeration(
-          "IOS.HomeCustomization.Background.Ntp.CacheCleanupEvent",
-          NtpBackgroundCacheCleanupEvent::kRefetchTriggered);
-    }
-  };
-
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
-      base::BindOnce(
-          ^(const base::FilePath& path) {
-            return base::DeletePathRecursively(path) &&
-                   base::CreateDirectory(path);
-          },
-          storage_path),
-      base::BindOnce(^(bool success) {
-        base::UmaHistogramEnumeration(
-            "IOS.HomeCustomization.Background.Ntp.CacheCleanupEvent",
-            success ? NtpBackgroundCacheCleanupEvent::kCleanupCompletedSuccess
-                    : NtpBackgroundCacheCleanupEvent::kCleanupCompletedFailure);
-        refetchCurrentImage();
-      }));
-
-  pref_service->SetBoolean(prefs::kIosImageFetcherShouldClearCache, false);
-}
 
 }  // namespace
 
@@ -513,6 +389,9 @@ void CleanupImageFetcherCacheIfNeeded(PrefService* pref_service,
       [self.consumer setOmniboxInBottomPosition:_bottomOmniboxEnabled.value];
     }
   }
+  if (_consumer) {
+    [self updateIncognitoAvailability];
+  }
 }
 
 - (void)setScrollConsumer:(id<NewTabPageScrollConsumer>)scrollConsumer {
@@ -535,9 +414,7 @@ void CleanupImageFetcherCacheIfNeeded(PrefService* pref_service,
 
 - (void)setComposeboxInputStateManager:
     (ComposeboxInputStateManager*)composeboxInputStateManager {
-  AimButtonRefactorArm arm = GetAimButtonRefactorArm();
-  if (arm != AimButtonRefactorArm::kImageGenerationQuickAction &&
-      arm != AimButtonRefactorArm::kAttachImageQuickAction) {
+  if (!AreAimMerchandisingQuickActionsEnabled()) {
     return;
   }
 
@@ -592,8 +469,6 @@ void CleanupImageFetcherCacheIfNeeded(PrefService* pref_service,
 }
 
 - (void)setUp {
-  DisableImageFetcherCacheCleanupIfNeeded(_prefService);
-
   self.templateURLService->Load();
   [self updateModuleVisibilityForConsumer];
   [self.headerConsumer
@@ -671,13 +546,13 @@ void CleanupImageFetcherCacheIfNeeded(PrefService* pref_service,
   _backgroundCustomizationService = nullptr;
   _imageFetcherService = nullptr;
   self.placeholderService = nullptr;
-  AimButtonRefactorArm arm = GetAimButtonRefactorArm();
-  if (arm == AimButtonRefactorArm::kImageGenerationQuickAction ||
-      arm == AimButtonRefactorArm::kAttachImageQuickAction) {
+
+  if (AreAimMerchandisingQuickActionsEnabled()) {
     [self.composeboxInputStateManager disconnect];
     self.composeboxInputStateManager.delegate = nil;
     self.composeboxInputStateManager = nil;
   }
+
   _fullscreenBrowserAgentObserverBridge.reset();
   _fullscreenBrowserAgent = nullptr;
   [_bottomOmniboxEnabled stop];
@@ -771,8 +646,7 @@ void CleanupImageFetcherCacheIfNeeded(PrefService* pref_service,
   _signedInIdentity = self.authService->GetPrimaryIdentity();
   [self updateAccountImage];
   [self updateAccountErrorBadge];
-  if (GetAimButtonRefactorArm() ==
-      AimButtonRefactorArm::kImageGenerationQuickAction) {
+  if (IsImageGenerationQuickActionEnabled()) {
     [self updateAIMQuickActionsAvailability];
   }
 }
@@ -815,6 +689,9 @@ void CleanupImageFetcherCacheIfNeeded(PrefService* pref_service,
       preferenceName == ntp_tiles::prefs::kMagicStackHomeModuleEnabled) {
     [self updateModuleVisibilityForConsumer];
     [self.NTPContentDelegate updateModuleVisibility];
+  } else if (preferenceName ==
+             policy::policy_prefs::kIncognitoModeAvailability) {
+    [self updateIncognitoAvailability];
   }
 }
 
@@ -871,11 +748,6 @@ void CleanupImageFetcherCacheIfNeeded(PrefService* pref_service,
 
   UIColor* tintColor = image ? UIColor.whiteColor : nil;
   [self.logoMediator setLogoTintColor:tintColor];
-
-  if (self.webState) {
-    CleanupImageFetcherCacheIfNeeded(
-        _prefService, self.webState->GetBrowserState(), self, customBackground);
-  }
 }
 
 // Records any necessary logging for after a custom background loaded..
@@ -898,9 +770,7 @@ void CleanupImageFetcherCacheIfNeeded(PrefService* pref_service,
     aimAllowed = _aiModeButtonServiceIOS->IsButtonAvailable();
   }
 
-  AimButtonRefactorArm arm = GetAimButtonRefactorArm();
-  if (arm == AimButtonRefactorArm::kImageGenerationQuickAction ||
-      arm == AimButtonRefactorArm::kAttachImageQuickAction) {
+  if (AreAimMerchandisingQuickActionsEnabled()) {
     [self updateAIMQuickActionsAvailability];
   } else {
     BOOL fuseboxEligible = NO;
@@ -936,9 +806,7 @@ void CleanupImageFetcherCacheIfNeeded(PrefService* pref_service,
 // Updates the availability of the AI Mode buttons in the Quick Actions row
 // based on tool and input state availability.
 - (void)updateAIMQuickActionsAvailability {
-  AimButtonRefactorArm arm = GetAimButtonRefactorArm();
-  CHECK(arm == AimButtonRefactorArm::kImageGenerationQuickAction ||
-        arm == AimButtonRefactorArm::kAttachImageQuickAction);
+  CHECK(AreAimMerchandisingQuickActionsEnabled());
 
   BOOL fuseboxEligible = [self.composeboxInputStateManager isEligibleToAIM];
 
@@ -946,10 +814,8 @@ void CleanupImageFetcherCacheIfNeeded(PrefService* pref_service,
       [self.composeboxInputStateManager computeUIInputStateWithFavicon:nil
                                                    attachedWebStateIDs:{}];
   BOOL imageGenerationAllowed =
-      arm == AimButtonRefactorArm::kAttachImageQuickAction
-          ? NO
-          : _signedInIdentity &&
-                [inputState isToolAvailable:ComposeboxMode::kImageGeneration];
+      IsImageGenerationQuickActionEnabled() && _signedInIdentity &&
+      [inputState isToolAvailable:ComposeboxMode::kImageGeneration];
   BOOL attachImagesAllowed =
       [inputState isAttachmentAvailable:ComposeboxAttachmentOption::kGallery] &&
       inputState.remainingNumberOfImagesAllowed > 0;
@@ -1000,6 +866,14 @@ void CleanupImageFetcherCacheIfNeeded(PrefService* pref_service,
       _prefService->GetBoolean(ntp_tiles::prefs::kMagicStackHomeModuleEnabled);
 }
 
+// Updates the consumer with whether incognito mode is allowed.
+- (void)updateIncognitoAvailability {
+  if (!_prefService) {
+    return;
+  }
+  [self.consumer setIncognitoAllowed:!IsIncognitoModeDisabled(_prefService)];
+}
+
 // Starts observing some prefs.
 - (void)startObservingPrefs {
   _prefChangeRegistrar = std::make_unique<PrefChangeRegistrar>();
@@ -1012,6 +886,11 @@ void CleanupImageFetcherCacheIfNeeded(PrefService* pref_service,
       _prefChangeRegistrar.get());
   _prefObserverBridge->ObserveChangesForPreference(
       ntp_tiles::prefs::kMagicStackHomeModuleEnabled,
+      _prefChangeRegistrar.get());
+
+  // Observe incognito availability policy/parental control changes.
+  _prefObserverBridge->ObserveChangesForPreference(
+      policy::policy_prefs::kIncognitoModeAvailability,
       _prefChangeRegistrar.get());
 }
 
@@ -1261,10 +1140,6 @@ void CleanupImageFetcherCacheIfNeeded(PrefService* pref_service,
                                       SetUpListItemType::kSafariImport);
 }
 
-- (image_fetcher::ImageFetcherService*)imageFetcherService {
-  return _imageFetcherService;
-}
-
 #pragma mark - ComposeboxInputStateManagerDelegate
 
 - (void)inputStateManager:(ComposeboxInputStateManager*)manager
@@ -1275,9 +1150,7 @@ void CleanupImageFetcherCacheIfNeeded(PrefService* pref_service,
 
 - (void)inputStateManagerDidUpdateUIState:
     (ComposeboxInputStateManager*)manager {
-  AimButtonRefactorArm arm = GetAimButtonRefactorArm();
-  if (arm != AimButtonRefactorArm::kImageGenerationQuickAction &&
-      arm != AimButtonRefactorArm::kAttachImageQuickAction) {
+  if (!AreAimMerchandisingQuickActionsEnabled()) {
     return;
   }
   [self updateAIMQuickActionsAvailability];

@@ -167,14 +167,14 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.CompactInfobar.Event" enum="TranslateCompactUIEvent"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>megjablon@google.com</owner>
   <owner>chrome-language@google.com</owner>
   <summary>Various user actions performed in the translate infobar.</summary>
 </histogram>
 
 <histogram name="Translate.HrefHint.Status" enum="HrefTranslateStatus"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>sclittle@google.com</owner>
   <owner>megjablon@google.com</owner>
   <owner>chrome-language@google.com</owner>
@@ -199,7 +199,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.LanguageDetection.LanguageVerification"
-    enum="TranslateLanguageVerification" expires_after="2027-03-07">
+    enum="TranslateLanguageVerification" expires_after="2027-05-09">
   <owner>megjablon@google.com</owner>
   <owner>chrome-language@google.com</owner>
   <summary>
@@ -225,22 +225,8 @@ chromium-metrics-reviews@google.com.
   <owner>chrome-language@google.com</owner>
   <summary>
     Records the time taken for the TFLite language detection model to determine
-    page language. Unlike Translate.LanguageDeterminedDuration, this metric does
-    not record the duration for CDL3 language detection when the TFLite model is
-    unavailable.
-  </summary>
-</histogram>
-
-<histogram name="Translate.LanguageDeterminedDuration" units="ms"
-    expires_after="2022-06-30">
-  <owner>sclittle@chromium.org</owner>
-  <owner>megjablon@chromium.org</owner>
-  <owner>chrome-language@google.com</owner>
-  <summary>
-    Records the time from when a navigation finishes to when its page language
-    is determined. This includes the time to load the frame(s), capturing the
-    text content of the page, and running language classification on that
-    content.
+    page language. This metric does not record the duration for CDL3 language
+    detection when the TFLite model is unavailable.
   </summary>
 </histogram>
 
@@ -278,7 +264,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.OnDeviceTranslation.CreateFailed.LanguagePair"
-    units="int" expires_after="2027-02-07">
+    units="int" expires_after="2027-05-23">
   <owner>danft@google.com</owner>
   <owner>chrome-builtin-ai@google.com</owner>
   <summary>
@@ -291,8 +277,32 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram
+    name="Translate.OnDeviceTranslation.CreateTranslator.EngineLatency.{ServiceState}"
+    units="ms" expires_after="2027-10-01">
+  <owner>jaeone@google.com</owner>
+  <owner>chrome-builtin-ai@google.com</owner>
+  <summary>
+    The time from the browser sending CreateTranslator to the on-device
+    translation service until the service replies with success. Recorded once
+    per successful translator creation, after any language pack download has
+    finished. {ServiceState}
+  </summary>
+  <token key="ServiceState">
+    <variant name="ServiceRunning"
+        summary="The service pipe was already bound (including requests sent
+                 while the process was still starting), so this time is
+                 mostly the model load, or less if the service still had the
+                 model of the language pair."/>
+    <variant name="ServiceStarted"
+        summary="The service was started for this request, so this time also
+                 includes the process launch, the TranslateKit library load
+                 and the language pack config."/>
+  </token>
+</histogram>
+
 <histogram name="Translate.OnDeviceTranslation.Download.LanguagePair"
-    units="int" expires_after="2027-03-01">
+    units="int" expires_after="2027-11-15">
   <owner>evliu@google.com</owner>
   <owner>chrome-builtin-ai@google.com</owner>
   <summary>
@@ -307,7 +317,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Translate.OnDeviceTranslation.DownloadExceedLimit.LanguagePair"
-    units="int" expires_after="2027-03-01">
+    units="int" expires_after="2027-11-15">
   <owner>evliu@google.com</owner>
   <owner>chrome-builtin-ai@google.com</owner>
   <summary>
@@ -318,8 +328,43 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Translate.OnDeviceTranslation.FreeDiskSpaceAtInstall"
+    units="MiB" expires_after="2027-04-30">
+  <owner>jaeone@google.com</owner>
+  <owner>chrome-builtin-ai@google.com</owner>
+  <summary>
+    Records the free disk space in MiB on the component updater volume when
+    Chrome checks disk space before downloading a missing on-device translation
+    language pack. Emitted per missing language pack in InstallLanguagePack() on
+    desktop and Android after offline, Data Saver, and metered-connection checks
+    pass and the volume query succeeds, before comparing against
+    TranslationAPILanguagePackMinFreeDiskSpaceMB (configured in MiB despite the
+    MB suffix; setting it to 0 records asynchronously without blocking the
+    download). An indirect language pair pivoting through English emits two
+    samples per create() request, and retries emit again after failures
+    (including kNotEnoughDiskSpace). Triggered by the Web Translator API, Live
+    Translate, and chrome://on-device-translation-internals; not emitted for
+    --translate-kit-packages, auto-download
+    (kAutoDownloadTranslateLanguagePacks), or startup resume of registered
+    packs. Samples at or above 10,000,000 MiB (~9.5 TiB, including unlimited
+    Linux/ChromeOS tmpfs or ramfs volumes) land in the overflow bucket. Used to
+    tune TranslationAPILanguagePackMinFreeDiskSpaceMB.
+  </summary>
+</histogram>
+
+<histogram name="Translate.OnDeviceTranslation.InstalledLanguagePackCount"
+    units="packs" expires_after="2027-04-30">
+  <owner>jaeone@google.com</owner>
+  <owner>chrome-builtin-ai@google.com</owner>
+  <summary>
+    Records the number of installed TranslateKit language packs during startup
+    component registration on desktop and Android. Emitted only when at least
+    one language pack is installed on disk.
+  </summary>
+</histogram>
+
 <histogram name="Translate.OnDeviceTranslation.ModelFileMmapSuccess"
-    enum="BooleanSuccess" expires_after="2027-02-07">
+    enum="BooleanSuccess" expires_after="2027-11-15">
   <owner>danft@google.com</owner>
   <owner>chrome-builtin-ai@google.com</owner>
   <summary>
@@ -334,7 +379,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.OnDeviceTranslation.ModelFileOpenError"
-    enum="PlatformFileError" expires_after="2027-02-07">
+    enum="PlatformFileError" expires_after="2027-11-15">
   <owner>danft@google.com</owner>
   <owner>chrome-builtin-ai@google.com</owner>
   <summary>
@@ -348,7 +393,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.OnDeviceTranslation.TranslationLength" units="int"
-    expires_after="2027-03-01">
+    expires_after="2027-11-15">
   <owner>danft@google.com</owner>
   <owner>chrome-builtin-ai@google.com</owner>
   <summary>
@@ -372,7 +417,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Translate.OnDeviceTranslation.{LanguageRole}.{SupportedLanguage}.TranslationLength"
-    units="int" expires_after="2027-03-01">
+    units="int" expires_after="2027-11-15">
   <owner>danft@google.com</owner>
   <owner>chrome-builtin-ai@google.com</owner>
   <summary>
@@ -447,7 +492,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.PageLoad.FinalState" enum="TranslateState"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>megjablon@google.com</owner>
   <owner>chrome-language@google.com</owner>
   <summary>
@@ -626,7 +671,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.PageLoad.TriggerDecision"
-    enum="TranslateTriggerDecision" expires_after="2027-03-07">
+    enum="TranslateTriggerDecision" expires_after="2027-05-09">
   <owner>megjablon@google.com</owner>
   <owner>chrome-language@google.com</owner>
   <summary>
@@ -644,7 +689,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.PartialTranslation.HttpResponseCode"
-    enum="HttpResponseCode" expires_after="2027-03-07">
+    enum="HttpResponseCode" expires_after="2027-05-09">
   <owner>basiaz@google.com</owner>
   <owner>cuianthony@google.com</owner>
   <summary>
@@ -654,7 +699,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.PartialTranslation.ResponseTime" units="ms"
-    expires_after="2027-02-14">
+    expires_after="2027-05-23">
   <owner>cuianthony@google.com</owner>
   <owner>chrome-language@google.com</owner>
   <summary>
@@ -706,7 +751,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.PartialTranslation.TranslationStatus"
-    enum="PartialTranslateTranslationStatus" expires_after="2027-03-07">
+    enum="PartialTranslateTranslationStatus" expires_after="2027-05-09">
   <owner>cuianthony@google.com</owner>
   <owner>chrome-language@google.com</owner>
   <summary>
@@ -758,7 +803,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.Translation.ShowErrorUI" enum="TranslateError"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>megjablon@google.com</owner>
   <owner>chrome-language@google.com</owner>
   <summary>
@@ -772,7 +817,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.Translation.SourceLanguage" enum="LocaleCodeBCP47"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>megjablon@google.com</owner>
   <owner>chrome-language@google.com</owner>
   <summary>
@@ -784,7 +829,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.Translation.Status" enum="TranslationStatus"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>megjablon@google.com</owner>
   <owner>chrome-language@google.com</owner>
   <summary>
@@ -803,7 +848,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.Translation.TargetLanguage" enum="LocaleCodeBCP47"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>megjablon@google.com</owner>
   <owner>chrome-language@google.com</owner>
   <summary>
@@ -862,7 +907,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.Translation.Type" enum="TranslationType"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>megjablon@google.com</owner>
   <owner>chrome-language@google.com</owner>
   <summary>
@@ -874,8 +919,22 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Translate.TranslatorApi.CreateTranslatorError"
+    enum="TranslatorApiCreateTranslatorError" expires_after="2027-04-30">
+  <owner>jaeone@google.com</owner>
+  <owner>chrome-builtin-ai@google.com</owner>
+  <summary>
+    Recorded when a Translator.create() call that reached the on-device
+    translation service controller manager fails while the renderer client is
+    still connected, with the error value sent to the renderer. Successful calls
+    are not recorded. Calls that disconnect before they finish (such as on abort
+    or frame teardown) or fail before reaching the service controller manager
+    (such as policy or unsupported language checks) are also excluded.
+  </summary>
+</histogram>
+
 <histogram name="Translate.TranslatorApi.TranslationLength" units="int"
-    expires_after="2027-03-01">
+    expires_after="2027-11-15">
   <owner>evliu@google.com</owner>
   <owner>chrome-builtin-ai@google.com</owner>
   <summary>
@@ -886,7 +945,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Translate.TranslatorApi.{LanguageRole}.{SupportedLanguage}.TranslationLength"
-    units="int" expires_after="2027-03-01">
+    units="int" expires_after="2027-11-15">
   <owner>evliu@google.com</owner>
   <owner>chrome-builtin-ai@google.com</owner>
   <summary>
@@ -899,7 +958,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Translate.TranslatorApi.{OnDeviceTranslationAction}.LanguagePair"
-    units="int" expires_after="2027-03-01">
+    units="int" expires_after="2027-11-15">
   <owner>evliu@google.com</owner>
   <owner>chrome-builtin-ai@google.com</owner>
   <summary>
@@ -914,7 +973,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Translate.TranslatorApi.{OnDeviceTranslationAction}.{LanguageRole}"
-    enum="SupportedLanguage" expires_after="2027-03-01">
+    enum="SupportedLanguage" expires_after="2027-11-15">
   <owner>evliu@google.com</owner>
   <owner>chrome-builtin-ai@google.com</owner>
   <summary>
@@ -928,7 +987,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Translate.UiInteraction.Event" enum="TranslateUIInteraction"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>megjablon@google.com</owner>
   <owner>chrome-language@google.com</owner>
   <summary>
@@ -942,7 +1001,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="TranslateModelService.LanguageDetectionModel.WasLoaded"
-    enum="BooleanLoaded" expires_after="2027-03-21">
+    enum="BooleanLoaded" expires_after="2027-05-23">
   <owner>mcrouse@chromium.org</owner>
   <owner>chrome-language@chromium.org</owner>
   <summary>

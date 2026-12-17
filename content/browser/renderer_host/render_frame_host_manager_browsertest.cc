@@ -231,9 +231,8 @@ bool IsMainFrameOriginOpaqueAndCompatibleWithURL(Shell* shell,
       url);
 }
 
-bool HasErrorPageSiteInfo(SiteInstance* site_instance) {
-  auto* site_instance_impl = static_cast<SiteInstanceImpl*>(site_instance);
-  return site_instance_impl->GetSiteInfo().is_error_page();
+bool HasErrorPageSecurityPrincipal(SiteInstance* site_instance) {
+  return site_instance->GetSecurityPrincipal().IsErrorPage();
 }
 
 bool HasErrorPageProcessLock(SiteInstance* site_instance) {
@@ -2154,7 +2153,8 @@ class RenderViewHostDestructionObserver : public WebContentsObserver {
     watched_render_view_hosts_.erase(rvh);
   }
 
-  std::set<raw_ptr<RenderViewHost, SetExperimental>> watched_render_view_hosts_;
+  std::set<raw_ptr<RenderViewHost, DanglingUntriaged>>
+      watched_render_view_hosts_;
 };
 
 // Crashes under ThreadSanitizer, http://crbug.com/356758.
@@ -4517,10 +4517,9 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
       EXPECT_TRUE(success_site_instance->IsRelatedSiteInstance(
           error_site_instance.get()));
     }
-    EXPECT_NE(success_site_instance->GetOrCreateProcessForTesting()
-                  ->GetDeprecatedID(),
-              error_site_instance->GetProcess()->GetDeprecatedID());
-    EXPECT_TRUE(HasErrorPageSiteInfo(error_site_instance.get()));
+    EXPECT_NE(success_site_instance->GetOrCreateProcessForTesting()->GetID(),
+              error_site_instance->GetProcess()->GetID());
+    EXPECT_TRUE(HasErrorPageSecurityPrincipal(error_site_instance.get()));
 
     // Verify that the error page process is locked to origin
     EXPECT_TRUE(HasErrorPageProcessLock(error_site_instance.get()));
@@ -4557,10 +4556,9 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
       EXPECT_TRUE(success_site_instance->IsRelatedSiteInstance(
           error_site_instance.get()));
     }
-    EXPECT_NE(success_site_instance->GetOrCreateProcessForTesting()
-                  ->GetDeprecatedID(),
-              error_site_instance->GetProcess()->GetDeprecatedID());
-    EXPECT_TRUE(HasErrorPageSiteInfo(error_site_instance.get()));
+    EXPECT_NE(success_site_instance->GetOrCreateProcessForTesting()->GetID(),
+              error_site_instance->GetProcess()->GetID());
+    EXPECT_TRUE(HasErrorPageSecurityPrincipal(error_site_instance.get()));
 
     // Verify that the error page process is locked to origin
     EXPECT_TRUE(HasErrorPageProcessLock(error_site_instance.get()));
@@ -4636,7 +4634,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
   scoped_refptr<SiteInstance> error_site_instance =
       new_shell->web_contents()->GetPrimaryMainFrame()->GetSiteInstance();
   EXPECT_NE(main_site_instance, error_site_instance);
-  EXPECT_TRUE(HasErrorPageSiteInfo(error_site_instance.get()));
+  EXPECT_TRUE(HasErrorPageSecurityPrincipal(error_site_instance.get()));
 
   // Verify that the error page process is locked to origin
   EXPECT_TRUE(HasErrorPageProcessLock(error_site_instance.get()));
@@ -4667,7 +4665,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
         shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance();
     EXPECT_TRUE(observer.is_error());
     EXPECT_EQ(net::ERR_DNS_TIMED_OUT, observer.net_error_code());
-    EXPECT_TRUE(HasErrorPageSiteInfo(error_site_instance.get()));
+    EXPECT_TRUE(HasErrorPageSecurityPrincipal(error_site_instance.get()));
     EXPECT_TRUE(
         IsMainFrameOriginOpaqueAndCompatibleWithURL(shell(), error_url));
   }
@@ -4682,7 +4680,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
         new_shell->web_contents()->GetPrimaryMainFrame()->GetSiteInstance();
     EXPECT_TRUE(observer.is_error());
     EXPECT_EQ(net::ERR_DNS_TIMED_OUT, observer.net_error_code());
-    EXPECT_TRUE(HasErrorPageSiteInfo(error_site_instance.get()));
+    EXPECT_TRUE(HasErrorPageSecurityPrincipal(error_site_instance.get()));
     EXPECT_TRUE(
         IsMainFrameOriginOpaqueAndCompatibleWithURL(new_shell, error_url));
   }
@@ -4795,7 +4793,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest, ErrorPageNavigationReload) {
   }
   EXPECT_EQ(3, nav_controller.GetEntryCount());
   EXPECT_EQ(1, nav_controller.GetLastCommittedEntryIndex());
-  EXPECT_FALSE(HasErrorPageSiteInfo(
+  EXPECT_FALSE(HasErrorPageSecurityPrincipal(
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance()));
   EXPECT_FALSE(HasErrorPageProcessLock(
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance()));
@@ -4819,7 +4817,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest, ErrorPageNavigationReload) {
   }
   EXPECT_EQ(3, nav_controller.GetEntryCount());
   EXPECT_EQ(1, nav_controller.GetLastCommittedEntryIndex());
-  EXPECT_TRUE(HasErrorPageSiteInfo(
+  EXPECT_TRUE(HasErrorPageSecurityPrincipal(
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance()));
   EXPECT_TRUE(HasErrorPageProcessLock(
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance()));
@@ -4836,7 +4834,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest, ErrorPageNavigationReload) {
   }
   EXPECT_EQ(3, nav_controller.GetEntryCount());
   EXPECT_EQ(1, nav_controller.GetLastCommittedEntryIndex());
-  EXPECT_FALSE(HasErrorPageSiteInfo(
+  EXPECT_FALSE(HasErrorPageSecurityPrincipal(
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance()));
   EXPECT_FALSE(HasErrorPageProcessLock(
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance()));
@@ -5206,7 +5204,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
 
   // Navigate to an url resulting in an error page.
   EXPECT_FALSE(NavigateToURL(shell(), error_url));
-  EXPECT_TRUE(HasErrorPageSiteInfo(
+  EXPECT_TRUE(HasErrorPageSecurityPrincipal(
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance()));
   EXPECT_TRUE(HasErrorPageProcessLock(
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance()));
@@ -5221,7 +5219,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
   EXPECT_TRUE(NavigateToURL(shell(), url));
   SiteInstanceImpl* site_instance = static_cast<SiteInstanceImpl*>(
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance());
-  EXPECT_FALSE(HasErrorPageSiteInfo(site_instance));
+  EXPECT_FALSE(HasErrorPageSecurityPrincipal(site_instance));
 
   // Verify that we get the default SiteInstance or SiteInstanceGroup because
   // the original URL does not require a dedicated process.
@@ -5243,7 +5241,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
 
   // Repeat again using a renderer-initiated navigation for the successful one.
   EXPECT_FALSE(NavigateToURL(shell(), error_url));
-  EXPECT_TRUE(HasErrorPageSiteInfo(
+  EXPECT_TRUE(HasErrorPageSecurityPrincipal(
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance()));
   EXPECT_TRUE(HasErrorPageProcessLock(
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance()));
@@ -5255,7 +5253,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
     EXPECT_TRUE(observer.last_navigation_succeeded());
   }
   EXPECT_EQ(5, nav_controller.GetEntryCount());
-  EXPECT_FALSE(HasErrorPageSiteInfo(
+  EXPECT_FALSE(HasErrorPageSecurityPrincipal(
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance()));
 }
 
@@ -5286,7 +5284,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
 
   // Navigate to an url resulting in an error page.
   EXPECT_FALSE(NavigateToURL(shell(), error_url));
-  EXPECT_TRUE(HasErrorPageSiteInfo(
+  EXPECT_TRUE(HasErrorPageSecurityPrincipal(
       web_contents->GetPrimaryMainFrame()->GetSiteInstance()));
   EXPECT_TRUE(HasErrorPageProcessLock(
       web_contents->GetPrimaryMainFrame()->GetSiteInstance()));
@@ -5355,7 +5353,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
   EXPECT_EQ(2, nav_controller.GetEntryCount());
   EXPECT_EQ(0, nav_controller.GetLastCommittedEntryIndex());
 
-  EXPECT_TRUE(HasErrorPageSiteInfo(
+  EXPECT_TRUE(HasErrorPageSecurityPrincipal(
       web_contents->GetPrimaryMainFrame()->GetSiteInstance()));
   EXPECT_TRUE(HasErrorPageProcessLock(
       web_contents->GetPrimaryMainFrame()->GetSiteInstance()));
@@ -5385,7 +5383,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
       SetupRequestFailForURL(url2);
 
   EXPECT_FALSE(NavigateToURL(shell(), url2));
-  EXPECT_TRUE(HasErrorPageSiteInfo(
+  EXPECT_TRUE(HasErrorPageSecurityPrincipal(
       web_contents->GetPrimaryMainFrame()->GetSiteInstance()));
   EXPECT_TRUE(HasErrorPageProcessLock(
       web_contents->GetPrimaryMainFrame()->GetSiteInstance()));
@@ -5411,7 +5409,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
   EXPECT_EQ(3, nav_controller.GetEntryCount());
   EXPECT_EQ(1, nav_controller.GetLastCommittedEntryIndex());
 
-  EXPECT_FALSE(HasErrorPageSiteInfo(
+  EXPECT_FALSE(HasErrorPageSecurityPrincipal(
       web_contents->GetPrimaryMainFrame()->GetSiteInstance()));
   EXPECT_FALSE(HasErrorPageProcessLock(
       web_contents->GetPrimaryMainFrame()->GetSiteInstance()));
@@ -5446,7 +5444,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
   scoped_refptr<SiteInstance> error_site_instance =
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance();
   EXPECT_TRUE(observer.is_error());
-  EXPECT_TRUE(HasErrorPageSiteInfo(error_site_instance.get()));
+  EXPECT_TRUE(HasErrorPageSecurityPrincipal(error_site_instance.get()));
   EXPECT_TRUE(HasErrorPageProcessLock(error_site_instance.get()));
   EXPECT_FALSE(ChildProcessSecurityPolicy::GetInstance()->HasWebUIBindings(
       error_site_instance->GetProcess()->GetID()));
@@ -5479,7 +5477,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
     EXPECT_TRUE(observer.is_error());
     scoped_refptr<SiteInstance> error_site_instance =
         shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance();
-    EXPECT_TRUE(HasErrorPageSiteInfo(error_site_instance.get()));
+    EXPECT_TRUE(HasErrorPageSecurityPrincipal(error_site_instance.get()));
     EXPECT_FALSE(ChildProcessSecurityPolicy::GetInstance()->HasWebUIBindings(
         error_site_instance->GetProcess()->GetID()));
   }
@@ -5618,7 +5616,7 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostManagerTest,
 
   scoped_refptr<SiteInstance> initial_instance =
       shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance();
-  EXPECT_TRUE(HasErrorPageSiteInfo(initial_instance.get()));
+  EXPECT_TRUE(HasErrorPageSecurityPrincipal(initial_instance.get()));
   EXPECT_TRUE(IsMainFrameOriginOpaqueAndCompatibleWithURL(shell(), error_url));
   if (CanCrossSiteNavigationsProactivelySwapBrowsingInstances()) {
     EXPECT_FALSE(
@@ -7189,10 +7187,6 @@ IN_PROC_BROWSER_TEST_P(
       histogram_tester.ExpectUniqueSample(
           "Navigation.All.WastedSpeculativeRFH.ReplacementRFHCreatedNewProcess",
           true, 1);
-      // Process differs between the wasted speculative RFH and the newly picked
-      // RFH.
-      histogram_tester.ExpectUniqueSample(
-          "Navigation.All.WastedSpeculativeRFH.ProcessDiffers", true, 1);
       // No cross-origin isolation difference.
       histogram_tester.ExpectUniqueSample(
           "Navigation.All.WastedSpeculativeRFH.CrossOriginIsolationDiffers",
@@ -7304,12 +7298,6 @@ IN_PROC_BROWSER_TEST_P(
       histogram_tester.ExpectUniqueSample(
           "Navigation.All.WastedSpeculativeRFH.ReplacementRFHCreatedNewProcess",
           false, 1);
-      // Process differs between the wasted speculative RFH and the newly picked
-      // RFH if the wasted one created a new process. The new RFH must be in the
-      // current / D's process.
-      histogram_tester.ExpectUniqueSample(
-          "Navigation.All.WastedSpeculativeRFH.ProcessDiffers",
-          first_call_created_new_process, 1);
       // No cross-origin isolation difference.
       histogram_tester.ExpectUniqueSample(
           "Navigation.All.WastedSpeculativeRFH.CrossOriginIsolationDiffers",
@@ -7378,18 +7366,13 @@ IN_PROC_BROWSER_TEST_P(
       // TODO(https://crbug.com/419469455): These metrics do not behave properly
       // with default SiteInstanceGroups. They indicate that in this case, a new
       // process is created, whereas in fact it is not created but rather
-      // reused.  As a result, ProcessDiffers and ReplacementRFHCreateNewProcess
-      // are both incorrect (true instead of false) with default
-      // SiteInstanceGroups, which should be fixed.
+      // reused.  As a result, ReplacementRFHCreateNewProcess is incorrect (true
+      // instead of false) with default SiteInstanceGroups, which should be
+      // fixed.
       if (!ShouldUseDefaultSiteInstanceGroup()) {
         histogram_tester.ExpectUniqueSample(
             "Navigation.All.WastedSpeculativeRFH."
             "ReplacementRFHCreatedNewProcess",
-            AreAllSitesIsolatedForTesting() || IsBackForwardCacheEnabled(), 1);
-        // Process differs between the wasted RFH and the newly chosen RFH if a
-        // new process is created for E.
-        histogram_tester.ExpectUniqueSample(
-            "Navigation.All.WastedSpeculativeRFH.ProcessDiffers",
             AreAllSitesIsolatedForTesting() || IsBackForwardCacheEnabled(), 1);
       }
       // No cross-origin isolation difference.

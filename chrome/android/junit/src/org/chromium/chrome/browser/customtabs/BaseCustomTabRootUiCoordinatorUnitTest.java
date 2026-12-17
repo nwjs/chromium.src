@@ -17,8 +17,11 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import android.os.Bundle;
 import android.text.format.DateUtils;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
@@ -50,6 +53,7 @@ import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ActivityTabProvider;
 import org.chromium.chrome.browser.back_press.BackPressManager;
 import org.chromium.chrome.browser.bookmarks.BookmarkModel;
@@ -63,17 +67,24 @@ import org.chromium.chrome.browser.compositor.layouts.LayoutManagerImpl;
 import org.chromium.chrome.browser.customtabs.content.CustomTabActivityTabController;
 import org.chromium.chrome.browser.customtabs.content.CustomTabActivityTabProvider;
 import org.chromium.chrome.browser.customtabs.features.minimizedcustomtab.CustomTabMinimizeDelegate;
+import org.chromium.chrome.browser.customtabs.features.partialcustomtab.PartialCustomTabBaseStrategy.PartialCustomTabType;
+import org.chromium.chrome.browser.customtabs.features.partialcustomtab.PartialCustomTabDisplayManager;
 import org.chromium.chrome.browser.customtabs.features.toolbar.BrowserServicesThemeColorProvider;
+import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbar;
+import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarButtonsCoordinator;
 import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarCoordinator;
+import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbarTestUtils;
 import org.chromium.chrome.browser.ephemeraltab.EphemeralTabCoordinator;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.flags.ActivityType;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.fullscreen.BrowserControlsManager;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
+import org.chromium.chrome.browser.fullscreen.FullscreenOptions;
 import org.chromium.chrome.browser.incognito.reauth.IncognitoReauthManager;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcher;
+import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -85,6 +96,7 @@ import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.toolbar.ToolbarManager;
+import org.chromium.chrome.browser.ui.ExclusiveAccessManager;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuBlocker;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuCoordinator;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuDelegate;
@@ -247,6 +259,11 @@ public final class BaseCustomTabRootUiCoordinatorUnitTest {
     }
 
     private BaseCustomTabRootUiCoordinator createCoordinator(@ActivityType int activityType) {
+        return createCoordinator(activityType, /* savedInstanceState= */ null);
+    }
+
+    private BaseCustomTabRootUiCoordinator createCoordinator(
+            @ActivityType int activityType, @Nullable Bundle savedInstanceState) {
         return new BaseCustomTabRootUiCoordinator(
                 mActivity,
                 mShareDelegateSupplier,
@@ -289,7 +306,9 @@ public final class BaseCustomTabRootUiCoordinatorUnitTest {
                 mEdgeToEdgeManager,
                 mDesktopWindowStateManager,
                 mBrowserServicesColorProviderSupplier,
-                null) {
+                null,
+                savedInstanceState,
+                /* persistentState= */ null) {
             {
                 mMessageDispatcher = mManagedMessageDispatcher;
                 mAppMenuCoordinator =
@@ -303,6 +322,34 @@ public final class BaseCustomTabRootUiCoordinatorUnitTest {
                 return mGoogleBottomBarCoordinator;
             }
         };
+    }
+
+    @Test
+    public void testSavedFullscreenOptionsArePendingAfterRecreation() {
+        Bundle savedInstanceState = new Bundle();
+        savedInstanceState.putParcelable(
+                ExclusiveAccessManager.LATEST_FULLSCREEN_OPTIONS,
+                new FullscreenOptions(
+                        /* showNavigationBar= */ false,
+                        /* showStatusBar= */ false,
+                        /* displayId= */ 1));
+
+        BaseCustomTabRootUiCoordinator coordinator =
+                createCoordinator(ActivityType.CUSTOM_TAB, savedInstanceState);
+
+        ExclusiveAccessManager exclusiveAccessManager = coordinator.getExclusiveAccessManager();
+        assertNotNull(exclusiveAccessManager);
+        assertTrue(
+                "Saved fullscreen should be pending re-entry",
+                exclusiveAccessManager.isFullscreenForTabOrPending(null));
+    }
+
+    @Test
+    public void testNoSavedState_noPendingFullscreen() {
+        ExclusiveAccessManager exclusiveAccessManager =
+                mBaseCustomTabRootUiCoordinator.getExclusiveAccessManager();
+        assertNotNull(exclusiveAccessManager);
+        assertFalse(exclusiveAccessManager.isFullscreenForTabOrPending(null));
     }
 
     @Test
@@ -457,7 +504,9 @@ public final class BaseCustomTabRootUiCoordinatorUnitTest {
                         .build();
         CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
         CustomTabsConnection.setInstanceForTesting(connection);
-        when(connection.isAppForAccountMismatchNotification(any())).thenReturn(true);
+        when(connection.isAppForAccountMismatchNotification(
+                        any(BrowserServicesIntentDataProvider.class)))
+                .thenReturn(true);
         mProfileSupplier.set(mProfile);
         when(mProfile.isOffTheRecord()).thenReturn(false);
 
@@ -466,11 +515,15 @@ public final class BaseCustomTabRootUiCoordinatorUnitTest {
                 mBaseCustomTabRootUiCoordinator.createMismatchNotificationChecker("app-id"));
 
         // Not the right app
-        when(connection.isAppForAccountMismatchNotification(any())).thenReturn(false);
+        when(connection.isAppForAccountMismatchNotification(
+                        any(BrowserServicesIntentDataProvider.class)))
+                .thenReturn(false);
         assertNull(
                 "Should NOT create a checker for a wrong app",
                 mBaseCustomTabRootUiCoordinator.createMismatchNotificationChecker("app-id"));
-        when(connection.isAppForAccountMismatchNotification(any())).thenReturn(true);
+        when(connection.isAppForAccountMismatchNotification(
+                        any(BrowserServicesIntentDataProvider.class)))
+                .thenReturn(true);
 
         // Nulled-out app ID
         assertNull(
@@ -540,6 +593,92 @@ public final class BaseCustomTabRootUiCoordinatorUnitTest {
                     "DesktopSiteSettingsIphController should not be created for activityType="
                             + activityType,
                     coordinator.getDesktopSiteSettingsIphControllerForTesting());
+        }
+    }
+
+    @Test
+    public void testPartialCustomTabConfigurationChange_MinimizeDelegateNullAndNonNull() {
+        CustomTabsConnection connection = Mockito.mock(CustomTabsConnection.class);
+        CustomTabsConnection.setInstanceForTesting(connection);
+        MultiWindowUtils.getInstance().setIsInMultiWindowModeForTesting(true);
+        try {
+            mActivity.setContentView(R.layout.custom_tabs_handle_view);
+            FrameLayout coordinatorLayout = new FrameLayout(mActivity);
+            coordinatorLayout.setId(R.id.coordinator);
+            FrameLayout compositorViewHolder = new FrameLayout(mActivity);
+            compositorViewHolder.setId(R.id.compositor_view_holder);
+            coordinatorLayout.addView(compositorViewHolder);
+            mActivity.addContentView(
+                    coordinatorLayout,
+                    new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+
+            CustomTabToolbar toolbar = CustomTabToolbarTestUtils.inflateToolbar(mActivity);
+            View toolbarCoordinator = new View(mActivity);
+            toolbarCoordinator.setLayoutParams(
+                    new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+            CustomTabToolbarButtonsCoordinator toolbarButtonsCoordinator =
+                    Mockito.mock(CustomTabToolbarButtonsCoordinator.class);
+
+            when(mBrowserServicesIntentDataProvider.isPartialCustomTab()).thenReturn(true);
+            when(mBrowserServicesIntentDataProvider.getInitialActivityHeight()).thenReturn(500);
+            when(mMinimizeDelegateSupplier.get()).thenReturn(null);
+
+            BaseCustomTabRootUiCoordinator coordinator = createCoordinator(ActivityType.CUSTOM_TAB);
+            coordinator.onPreInflationStartup();
+
+            PartialCustomTabDisplayManager displayManager =
+                    (PartialCustomTabDisplayManager)
+                            coordinator.getCustomTabSizeStrategyForTesting();
+            assertNotNull(displayManager);
+            displayManager.onToolbarInitialized(
+                    toolbarCoordinator,
+                    toolbar,
+                    /* toolbarCornerRadius= */ 5,
+                    toolbarButtonsCoordinator);
+            Assert.assertEquals(
+                    PartialCustomTabType.FULL_SIZE, displayManager.getActiveStrategyType());
+
+            // 1. Null CustomTabMinimizeDelegate: switching strategy invokes mIsEnteringPip and must
+            // not throw NullPointerException.
+            verify(mMinimizeDelegateSupplier, never()).get();
+            MultiWindowUtils.getInstance().setIsInMultiWindowModeForTesting(false);
+            displayManager.onConfigurationChanged(mActivity.getResources().getConfiguration());
+            Assert.assertEquals(
+                    PartialCustomTabType.BOTTOM_SHEET, displayManager.getActiveStrategyType());
+            verify(mMinimizeDelegateSupplier, Mockito.times(2)).get();
+
+            // 2. Non-null CustomTabMinimizeDelegate with isMinimized() == false.
+            CustomTabMinimizeDelegate minimizeDelegate =
+                    Mockito.mock(CustomTabMinimizeDelegate.class);
+            when(mMinimizeDelegateSupplier.get()).thenReturn(minimizeDelegate);
+            when(minimizeDelegate.isMinimized()).thenReturn(false);
+            MultiWindowUtils.getInstance().setIsInMultiWindowModeForTesting(true);
+            displayManager.onConfigurationChanged(mActivity.getResources().getConfiguration());
+            Assert.assertEquals(
+                    PartialCustomTabType.FULL_SIZE, displayManager.getActiveStrategyType());
+            verify(minimizeDelegate, Mockito.times(2)).isMinimized();
+
+            // Reset back to BOTTOM_SHEET while isMinimized() == false, then test isMinimized() ==
+            // true transitioning to FULL_SIZE.
+            MultiWindowUtils.getInstance().setIsInMultiWindowModeForTesting(false);
+            displayManager.onConfigurationChanged(mActivity.getResources().getConfiguration());
+            Assert.assertEquals(
+                    PartialCustomTabType.BOTTOM_SHEET, displayManager.getActiveStrategyType());
+            verify(minimizeDelegate, Mockito.times(4)).isMinimized();
+
+            // 3. Non-null CustomTabMinimizeDelegate with isMinimized() == true.
+            when(minimizeDelegate.isMinimized()).thenReturn(true);
+            MultiWindowUtils.getInstance().setIsInMultiWindowModeForTesting(true);
+            displayManager.onConfigurationChanged(mActivity.getResources().getConfiguration());
+            Assert.assertEquals(
+                    PartialCustomTabType.FULL_SIZE, displayManager.getActiveStrategyType());
+            verify(minimizeDelegate, Mockito.times(6)).isMinimized();
+        } finally {
+            MultiWindowUtils.getInstance().setIsInMultiWindowModeForTesting(false);
         }
     }
 }

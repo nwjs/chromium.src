@@ -4,11 +4,14 @@
 
 #import "ios/chrome/common/credential_provider/passkey_keychain_provider_bridge.h"
 
+#import <algorithm>
+
 #import "base/apple/foundation_util.h"
-#import "base/containers/to_vector.h"
+#import "base/check.h"
 #import "base/functional/callback.h"
 #import "base/memory/raw_ptr.h"
 #import "components/sync/protocol/webauthn_credential_specifics.pb.h"
+#import "components/trusted_vault/trusted_vault_key_and_version.h"
 #import "components/webauthn/core/browser/passkey_model_utils.h"
 #import "ios/chrome/common/credential_provider/archivable_credential+passkey.h"
 
@@ -20,15 +23,34 @@ NSString* const kPasskeyKeychainProviderBridgeErrorDomain =
 
 namespace {
 
-// Returns whether there's at least one valid key in the keys array.
-bool ContainsValidKey(const webauthn::SharedKeyList& keys,
-                      id<Credential> credential) {
-  for (const webauthn::SharedKey& key : keys) {
+// Controls whether trusted vault key fetching may present user-facing prompts.
+enum class KeyFetchInteractionMode {
+  // Allow enrollment, reauthentication, degraded-recoverability, and user
+  // verification UI.
+  kInteractive,
+  // Allow degraded-recoverability and user verification UI, but do not
+  // re-prompt for reauthentication (used after enrollment or reauthentication
+  // already ran).
+  kInteractiveNoReauth,
+  // Never present enrollment, reauthentication, degraded-recoverability, or
+  // user verification UI.
+  kSilent,
+};
+
+// Returns whether there's at least one valid key in `keys`.
+bool ContainsValidKey(
+    const std::vector<trusted_vault::TrustedVaultKeyAndVersion>& keys,
+    id<Credential> credential) {
+  for (const trusted_vault::TrustedVaultKeyAndVersion& key_with_version :
+       keys) {
     sync_pb::WebauthnCredentialSpecifics_Encrypted decrypted;
     // TODO(crbug.com/405036154): Validate only the trusted vault key for
     // passkeys in the `security_domain_encrypted` format.
+    // TODO(crbug.com/588274186): Check if `key_version` of
+    // `WebauthnCredentialSpecifics` matches `key_with_version.version` before
+    // attempting decryption, and consider extracting a shared helper.
     if (webauthn::passkey_model_utils::DecryptWebauthnCredentialSpecificsData(
-            key, /*device_authorization_key=*/{},
+            key_with_version.key, /*device_authorization_key=*/{},
             PasskeyFromCredential(credential), &decrypted)) {
       return true;
     }
@@ -78,6 +100,26 @@ bool ContainsValidKey(const webauthn::SharedKeyList& keys,
 - (void)fetchTrustedVaultKeysForGaia:(NSString*)gaia
                           credential:(id<Credential>)credential
                              purpose:(webauthn::ReauthenticatePurpose)purpose
+                             allowUI:(BOOL)allowUI
+                          completion:(FetchTrustedVaultKeysCompletionBlock)
+                                         fetchTrustedVaultKeysCompletion {
+  [self fetchTrustedVaultKeysForGaia:gaia
+                          credential:credential
+                             purpose:purpose
+                     interactionMode:allowUI
+                                         ? KeyFetchInteractionMode::kInteractive
+                                         : KeyFetchInteractionMode::kSilent
+                          completion:fetchTrustedVaultKeysCompletion];
+}
+
+#pragma mark - Private
+
+// Shared implementation for fetching trusted vault keys using the specified
+// `interactionMode`.
+- (void)fetchTrustedVaultKeysForGaia:(NSString*)gaia
+                          credential:(id<Credential>)credential
+                             purpose:(webauthn::ReauthenticatePurpose)purpose
+                     interactionMode:(KeyFetchInteractionMode)interactionMode
                           completion:(FetchTrustedVaultKeysCompletionBlock)
                                          fetchTrustedVaultKeysCompletion {
   // Ensure that the completion is invoked only once, since for the main app,
@@ -85,7 +127,8 @@ bool ContainsValidKey(const webauthn::SharedKeyList& keys,
   // case of e.g. a double tap. More details in crbug.com/525411441.
   __block bool completion_executed = false;
   FetchTrustedVaultKeysCompletionBlock completion =
-      ^(webauthn::SharedKeyList keyList, NSError* error) {
+      ^(std::vector<trusted_vault::TrustedVaultKeyAndVersion> keyList,
+        NSError* error) {
         if (!completion_executed) {
           completion_executed = true;
           fetchTrustedVaultKeysCompletion(std::move(keyList), error);
@@ -97,14 +140,13 @@ bool ContainsValidKey(const webauthn::SharedKeyList& keys,
     [weakSelf onIsEnrolledForGaia:gaia
                        credential:credential
                           purpose:purpose
+                  interactionMode:interactionMode
                        completion:completion
                        isEnrolled:is_enrolled
                             error:error];
   };
   [self checkEnrolledForGaia:gaia completion:checkEnrolledCompletion];
 }
-
-#pragma mark - Private
 
 // Marks the trusted vault keys as stale and calls the completion block.
 - (void)markKeysAsStaleForGaia:(NSString*)gaia
@@ -125,11 +167,13 @@ bool ContainsValidKey(const webauthn::SharedKeyList& keys,
 }
 
 // Handles the enrollment status of the account associated with the provided
-// gaia ID. If enrolled, fetches the keys for that account. If not, enrolls the
-// account.
+// `gaia` ID. If enrolled, fetches the keys for that account. If not and
+// `interactionMode` is interactive, enrolls the account; otherwise completes
+// with empty keys.
 - (void)onIsEnrolledForGaia:(NSString*)gaia
                  credential:(id<Credential>)credential
                     purpose:(webauthn::ReauthenticatePurpose)purpose
+            interactionMode:(KeyFetchInteractionMode)interactionMode
                  completion:(FetchTrustedVaultKeysCompletionBlock)
                                 fetchTrustedVaultKeysCompletion
                  isEnrolled:(BOOL)isEnrolled
@@ -145,9 +189,11 @@ bool ContainsValidKey(const webauthn::SharedKeyList& keys,
                 credential:credential
         canMarkKeysAsStale:YES
                    purpose:purpose
-         canReauthenticate:YES
+           interactionMode:interactionMode
                 completion:fetchTrustedVaultKeysCompletion
                      error:nil];
+  } else if (interactionMode == KeyFetchInteractionMode::kSilent) {
+    fetchTrustedVaultKeysCompletion(/*trustedVaultKeys=*/{}, /*error=*/nil);
   } else {
     __weak __typeof(self) weakSelf = self;
     auto enrollCompletion = ^(NSError* enroll_error) {
@@ -155,7 +201,7 @@ bool ContainsValidKey(const webauthn::SharedKeyList& keys,
                       credential:credential
               canMarkKeysAsStale:YES
                          purpose:purpose
-               canReauthenticate:NO
+                 interactionMode:KeyFetchInteractionMode::kInteractiveNoReauth
                       completion:fetchTrustedVaultKeysCompletion
                            error:enroll_error];
     };
@@ -183,16 +229,14 @@ bool ContainsValidKey(const webauthn::SharedKeyList& keys,
                                    }));
 }
 
-// Attempts to fetch the keys for the account associated with the provided gaia
-// ID if no error occurred at the previous stage. `canReauthenticate` indicates
-// whether the user can be asked to reauthenticate by entering their GPM PIN.
-// This argument should only be set to `NO` if the user has already been asked
-// to reauthenticate.
+// Attempts to fetch the keys for the account associated with the provided
+// `gaia` ID if no error occurred at the previous stage. `interactionMode`
+// controls whether reauthentication or degraded-recoverability UI may be shown.
 - (void)fetchKeysForGaia:(NSString*)gaia
               credential:(id<Credential>)credential
       canMarkKeysAsStale:(BOOL)canMarkKeysAsStale
                  purpose:(webauthn::ReauthenticatePurpose)purpose
-       canReauthenticate:(BOOL)canReauthenticate
+         interactionMode:(KeyFetchInteractionMode)interactionMode
               completion:(FetchTrustedVaultKeysCompletionBlock)
                              fetchTrustedVaultKeysCompletion
                    error:(NSError*)error {
@@ -204,14 +248,15 @@ bool ContainsValidKey(const webauthn::SharedKeyList& keys,
 
   __weak __typeof(self) weakSelf = self;
   auto fetchKeysCompletion =
-      ^(webauthn::SharedKeyList key_list, NSError* fetchKeysError) {
+      ^(std::vector<trusted_vault::TrustedVaultKeyAndVersion> keyList,
+        NSError* fetchKeysError) {
         [weakSelf onKeysFetchedForGaia:gaia
                             credential:credential
                     canMarkKeysAsStale:canMarkKeysAsStale
                                purpose:purpose
+                       interactionMode:interactionMode
                             completion:fetchTrustedVaultKeysCompletion
-                               keyList:std::move(key_list)
-                     canReauthenticate:canReauthenticate
+                               keyList:std::move(keyList)
                                  error:fetchKeysError];
       };
   [self fetchKeysForGaia:gaia purpose:purpose completion:fetchKeysCompletion];
@@ -222,25 +267,28 @@ bool ContainsValidKey(const webauthn::SharedKeyList& keys,
 - (void)fetchKeysForGaia:(NSString*)gaia
                  purpose:(webauthn::ReauthenticatePurpose)purpose
               completion:(FetchTrustedVaultKeysCompletionBlock)completion {
-  _passkeyKeychainProvider->FetchKeys(
-      gaia, purpose,
-      base::BindOnce(
-          ^(webauthn::SharedKeyList trustedVaultKeys, NSError* error) {
-            completion(std::move(trustedVaultKeys), error);
-          }));
+  CHECK(completion);
+  _passkeyKeychainProvider->FetchKeys(gaia, purpose,
+                                      base::BindOnce(completion));
 }
 
 // Handles the outcome of the key fetch process.
-// If `sharedKeys` is empty, triggers the reauthentication process.
-// If not, triggers the `completion`.
+// If `keyList` is empty and `interactionMode` is `kInteractive`, triggers the
+// reauthentication process. If not empty, checks degraded recoverability when
+// interactive and finishes via `completion`.
 - (void)onKeysFetchedForGaia:(NSString*)gaia
                   credential:(id<Credential>)credential
           canMarkKeysAsStale:(BOOL)canMarkKeysAsStale
                      purpose:(webauthn::ReauthenticatePurpose)purpose
+             interactionMode:(KeyFetchInteractionMode)interactionMode
                   completion:(FetchTrustedVaultKeysCompletionBlock)completion
-                     keyList:(webauthn::SharedKeyList)keyList
-           canReauthenticate:(BOOL)canReauthenticate
+                     keyList:
+                         (std::vector<trusted_vault::TrustedVaultKeyAndVersion>)
+                             keyList
                        error:(NSError*)error {
+  CHECK(std::ranges::is_sorted(
+      keyList, {}, &trusted_vault::TrustedVaultKeyAndVersion::version));
+
   __weak __typeof(self) weakSelf = self;
   if (!keyList.empty()) {
     if (purpose == webauthn::ReauthenticatePurpose::kDecrypt &&
@@ -254,10 +302,18 @@ bool ContainsValidKey(const webauthn::SharedKeyList& keys,
                                           credential:credential
                                   canMarkKeysAsStale:NO
                                              purpose:purpose
-                                   canReauthenticate:canReauthenticate
+                                     interactionMode:interactionMode
                                           completion:completion
                                                error:nil];
                         }];
+      return;
+    }
+
+    if (interactionMode == KeyFetchInteractionMode::kSilent) {
+      // Skip degraded-recoverability and user verification prompts during
+      // silent fetches so conditional passkey creation succeeds silently
+      // whenever valid keys are present.
+      completion(std::move(keyList), /*error=*/nil);
       return;
     }
 
@@ -276,7 +332,7 @@ bool ContainsValidKey(const webauthn::SharedKeyList& keys,
     [self checkDegradedRecoverabilityForGaia:gaia
                                   completion:degradedRecoverabilityCompletion];
   } else {
-    if (canReauthenticate) {
+    if (interactionMode == KeyFetchInteractionMode::kInteractive) {
       [self.delegate
           showWelcomeScreenWithPurpose:webauthn::PasskeyWelcomeScreenPurpose::
                                            kReauthenticate
@@ -307,21 +363,24 @@ bool ContainsValidKey(const webauthn::SharedKeyList& keys,
   __weak __typeof(self) weakSelf = self;
   _passkeyKeychainProvider->Reauthenticate(
       gaia, navigationController, _navigationItemTitleView, purpose,
-      base::BindOnce(^(webauthn::SharedKeyList key_list, NSError* error) {
+      base::BindOnce(^(std::vector<trusted_vault::TrustedVaultKeyAndVersion>
+                           trustedVaultKeys,
+                       NSError* error) {
         // If we got nonempty keys, that means the reauthentication was a
         // success. Report this back to the delegate.
-        if (!key_list.empty()) {
+        if (!trustedVaultKeys.empty()) {
           [weakSelf.delegate providerDidCompleteReauthentication];
         }
 
-        [weakSelf onKeysFetchedForGaia:gaia
-                            credential:credential
-                    canMarkKeysAsStale:canMarkKeysAsStale
-                               purpose:purpose
-                            completion:completion
-                               keyList:std::move(key_list)
-                     canReauthenticate:NO
-                                 error:error];
+        [weakSelf
+            onKeysFetchedForGaia:gaia
+                      credential:credential
+              canMarkKeysAsStale:canMarkKeysAsStale
+                         purpose:purpose
+                 interactionMode:KeyFetchInteractionMode::kInteractiveNoReauth
+                      completion:completion
+                         keyList:std::move(trustedVaultKeys)
+                           error:error];
       }));
 }
 
@@ -369,7 +428,7 @@ bool ContainsValidKey(const webauthn::SharedKeyList& keys,
 // completion block.
 - (void)
     performUserVerificationIfNeededAndCallCompletionWithKeys:
-        (webauthn::SharedKeyList)keys
+        (std::vector<trusted_vault::TrustedVaultKeyAndVersion>)keys
                                                   completion:
                                                       (FetchTrustedVaultKeysCompletionBlock)
                                                           completion {

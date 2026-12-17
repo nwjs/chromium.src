@@ -40,7 +40,7 @@
 #import "ios/chrome/browser/policy/model/browser_policy_connector_ios.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
-#import "ios/chrome/browser/shared/public/commands/browser_commands.h"
+#import "ios/chrome/browser/shared/model/utils/web_state_keyboard_util.h"
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
 #import "ios/chrome/browser/shared/public/snackbar/snackbar_message.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
@@ -138,12 +138,20 @@ void DataControlsTabHelper::ShouldAllowCopy(
 
 void DataControlsTabHelper::ShouldAllowPaste(
     base::OnceCallback<void(bool)> callback) {
-  // If there is a `pasteboard_content_handler_` instance then the previous scan
-  // is not completed and user is trying to paste again. Block the current and
-  // following paste event directly until the previous scan is done.
-  if (pasteboard_content_handler_) {
-    base::UmaHistogramBoolean(
-        kIOSPasteProtectionScanTriggeredConsecutivePasteBlockedHistogram, true);
+  // A previous paste event (warning dialog, pasteboard read, or content
+  // analysis) is still in progress. Block this paste until it finishes so the
+  // previous paste's callback isn't dropped.
+  if (paste_event_state_ != PasteEventState::kIdle) {
+    // Only record consecutive paste blocked triggered by content analysis. When
+    // a warning dialog is showing but there is no
+    // `pasteboard_content_handler_`, the warning dialog originates from Data
+    // Controls and we don't record the block.
+    if (paste_event_state_ != PasteEventState::kDisplayingWarningDialog ||
+        pasteboard_content_handler_) {
+      base::UmaHistogramBoolean(
+          kIOSPasteProtectionScanTriggeredConsecutivePasteBlockedHistogram,
+          true);
+    }
     std::move(callback).Run(false);
     return;
   }
@@ -414,7 +422,10 @@ void DataControlsTabHelper::RunBlockingPastedContentAnalysis(
   // prevent user trying to bypass the rules.
   // 2. The user navigates away from the page while we were trying to get
   // the pasteboard content.
-  if (!profile || destination_url != web_state_->GetLastCommittedURL()) {
+  // 3. The paste was invalidated (pasteboard changed, tab hidden, spinner
+  // interrupted) while the pasteboard content was being read.
+  if (!profile || destination_url != web_state_->GetLastCommittedURL() ||
+      paste_event_state_ == PasteEventState::kPasteEventStale) {
     FinishPaste(std::move(callback), /*verdict_or_scan_success=*/false,
                 /*analysis_warn_bypassed=*/false);
     return;
@@ -591,11 +602,6 @@ void DataControlsTabHelper::SetSnackbarHandler(
   snackbar_handler_ = snackbar_handler;
 }
 
-void DataControlsTabHelper::SetBrowserHandler(
-    id<BrowserCommands> browser_handler) {
-  browser_handler_ = browser_handler;
-}
-
 void DataControlsTabHelper::DidFinishClipboardRead() {
   DataControlsPasteboardManager::GetInstance()
       ->RestorePlaceholderToGeneralPasteboardIfNeeded();
@@ -739,7 +745,7 @@ void DataControlsTabHelper::ShowPasteSpinner(const GURL& destination_url) {
   }
 
   // Dismiss the keyboard before showing the spinning overlay.
-  [browser_handler_ dismissSoftKeyboard];
+  DismissKeyboardForWebState(web_state_);
 
   OverlayRequestQueue* queue = OverlayRequestQueue::FromWebState(
       web_state_, OverlayModality::kWebContentArea);

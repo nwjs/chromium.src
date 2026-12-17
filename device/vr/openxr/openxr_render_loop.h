@@ -46,6 +46,10 @@
 #include "base/android/java_handler_thread.h"
 #endif
 
+namespace gpu {
+class SharedImageFenceHelper;
+}  // namespace gpu
+
 namespace gpu::gles2 {
 class GLES2Interface;
 }  // namespace gpu::gles2
@@ -81,6 +85,7 @@ class OpenXrRenderLoop : public XRThread,
                          public mojom::ImmersiveOverlay,
                          public mojom::XREnvironmentIntegrationProvider,
                          public mojom::XRLayerManager,
+                         public mojom::XRFrameRateController,
                          public viz::ContextLostObserver {
  public:
   using RequestSessionCallback =
@@ -262,6 +267,10 @@ class OpenXrRenderLoop : public XRThread,
   void SetEnabledCompositionLayers(
       const std::vector<LayerId>& layer_ids) override;
 
+  // XRFrameRateController
+  void UpdateTargetFrameRate(float rate,
+                             UpdateTargetFrameRateCallback callback) override;
+
   void CreateAnchor(
       mojom::XRNativeOriginInformationPtr native_origin_information,
       const device::Pose& native_origin_from_anchor,
@@ -309,6 +318,8 @@ class OpenXrRenderLoop : public XRThread,
 
   scoped_refptr<viz::ContextProvider> context_provider_;
   VizContextProviderFactoryAsync context_provider_factory_async_;
+  // For each WebXR frame's GPU fence, on `context_provider_`'s context.
+  std::unique_ptr<gpu::SharedImageFenceHelper> fence_helper_;
 
   // Whether this context advertises GL_CHROMIUM_gpu_fence (backed by
   // EGL_ANDROID_native_fence_sync). Set once in OnContextProviderCreated();
@@ -348,6 +359,8 @@ class OpenXrRenderLoop : public XRThread,
   mojo::Receiver<mojom::XRPresentationProvider> presentation_receiver_{this};
   mojo::Receiver<mojom::XRFrameDataProvider> frame_data_receiver_{this};
   mojo::Receiver<mojom::XRLayerManager> layer_manager_receiver_{this};
+  mojo::Receiver<mojom::XRFrameRateController> frame_rate_controller_receiver_{
+      this};
   mojo::Receiver<mojom::ImmersiveOverlay> overlay_receiver_{this};
   mojom::XRVisibilityState visibility_state_ =
       mojom::XRVisibilityState::VISIBLE;

@@ -122,6 +122,7 @@ void RenderAccessibilityImpl::DidCreateNewDocument() {
   const WebDocument& document = GetMainDocument();
   DCHECK(!document.IsNull());
   ax_context_ = std::make_unique<WebAXContext>(document, accessibility_mode_);
+  ax_annotators_manager_->DidCreateNewDocument();
 
   // Set reset token which will be returned to browser in the next IPC, so that
   // RenderFrameHostImpl can discard stale data, when the token does not match
@@ -365,8 +366,9 @@ void RenderAccessibilityImpl::PerformAction(const ui::AXActionData& data) {
       OnLoadInlineTextBoxes(target.get());
       break;
     case ax::mojom::Action::kSetSelection:
-      anchor->SetSelection(anchor.get(), data.anchor_offset, focus.get(),
-                           data.focus_offset);
+      anchor->SetSelection(anchor.get(), data.anchor_offset,
+                           data.anchor_offset_type, focus.get(),
+                           data.focus_offset, data.focus_offset_type);
       break;
     case ax::mojom::Action::kScrollToMakeVisible:
       if (data.target_rect) {

@@ -334,7 +334,23 @@ NavigationEntryImpl::TreeNode::CloneAndReplace(
   if (is_target_frame) {
     new_entry = frame_navigation_entry;
   } else if (clone_policy == ClonePolicy::kShareFrameEntries) {
-    new_entry = frame_entry;
+    if (current_frame_tree_node &&
+        base::FeatureList::IsEnabled(
+            features::kSessionHistoryUseFrameCommittedEntry)) {
+      // Share what is committed in the frame. This differs from `frame_entry`
+      // while a cross-document history navigation is pending in this frame or
+      // one of its ancestors: `this` belongs to the target NavigationEntry,
+      // while the frame still displays its previous document.
+      new_entry = current_frame_tree_node->current_frame_host()
+                      ->last_committed_frame_entry();
+    }
+    // Otherwise, keep this entry's FrameNavigationEntry. This happens when:
+    // - NavigationEntryImpl::Clone() passes no frame tree.
+    // - The frame has not committed yet, e.g. a subframe recreated by a reload
+    //   or a history navigation of its parent.
+    if (!new_entry) {
+      new_entry = frame_entry;
+    }
   } else {
     if (restore_context) {
       // If |restore_context| is given and already has a FrameNavigationEntry
@@ -1097,12 +1113,9 @@ NavigationEntryImpl::ConstructCommitNavigationParams(
           /*force_new_document_sequence_number=*/false,
           /*navigation_metrics_token=*/base::UnguessableToken::Create(),
           /*commit_target_frame_token=*/std::nullopt,
-  /*is_initial_webui=*/
-#if !BUILDFLAG(IS_ANDROID)
-          GetContentClient()->browser()->IsInitialWebUIURL(frame_entry.url()),
-#else
-          false,
-#endif
+          // Whether this is an initial WebUI navigation is decided by the
+          // `NavigationRequest`.
+          /*is_initial_webui=*/false,
           /*permissions_policy_override=*/std::nullopt,
           /*internal_scroll_to_text_fragment=*/std::nullopt,
           /*is_secure_context_root=*/false,

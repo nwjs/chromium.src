@@ -4,21 +4,33 @@
 
 package org.chromium.chrome.test.transit.browser_controls;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import org.chromium.base.test.transit.Condition;
 import org.chromium.base.test.transit.ConditionStatus;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
+import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
+import org.chromium.chrome.browser.browser_controls.BrowserControlsUtils;
 
 import java.util.function.Supplier;
 
-/** Condition to check the physical offset of browser controls (shown or hidden). */
+/**
+ * Condition to check the physical offset of browser controls (shown or hidden).
+ *
+ * <p>Checks the controls at their current {@link ControlsPosition}, top or bottom. Use {@link
+ * BrowserControlsPositionCondition} to also expect a position.
+ */
+@NullMarked
 public class BrowserControlsOffsetCondition<ActivityT extends ChromeActivity> extends Condition {
-    private final Supplier<ActivityT> mActivitySupplier;
+    private final Supplier<@Nullable ActivityT> mActivitySupplier;
     private final boolean mExpectPhysicallyShown;
     private final boolean mHeightSynced;
 
     BrowserControlsOffsetCondition(
-            Supplier<ActivityT> activitySupplier,
+            Supplier<@Nullable ActivityT> activitySupplier,
             boolean expectPhysicallyShown,
             boolean heightSynced) {
         super(/* isRunOnUiThread= */ true);
@@ -27,63 +39,85 @@ public class BrowserControlsOffsetCondition<ActivityT extends ChromeActivity> ex
         mHeightSynced = heightSynced;
     }
 
+    /** The controls are fully shown. */
     public static <ActivityT extends ChromeActivity>
-            BrowserControlsOffsetCondition<ActivityT> showAndScrollable(
-                    Supplier<ActivityT> activitySupplier) {
+            BrowserControlsOffsetCondition<ActivityT> shown(
+                    Supplier<@Nullable ActivityT> activitySupplier) {
         return new BrowserControlsOffsetCondition<>(activitySupplier, true, false);
     }
 
+    /** The controls are fully shown and can't scroll off (min height equals height). */
     public static <ActivityT extends ChromeActivity>
-            BrowserControlsOffsetCondition<ActivityT> showAndHeightSynced(
-                    Supplier<ActivityT> activitySupplier) {
+            BrowserControlsOffsetCondition<ActivityT> shownAndHeightSynced(
+                    Supplier<@Nullable ActivityT> activitySupplier) {
         return new BrowserControlsOffsetCondition<>(activitySupplier, true, true);
     }
 
+    /** The controls are scrolled off down to their min height. */
     public static <ActivityT extends ChromeActivity>
             BrowserControlsOffsetCondition<ActivityT> scrolledOff(
-                    Supplier<ActivityT> activitySupplier) {
+                    Supplier<@Nullable ActivityT> activitySupplier) {
         return new BrowserControlsOffsetCondition<>(activitySupplier, false, false);
     }
 
     @Override
     protected ConditionStatus checkWithSuppliers() {
-        BrowserControlsStateProvider provider = mActivitySupplier.get().getBrowserControlsManager();
-        int topControlsHeight = provider.getTopControlsHeight();
-        int topControlsMinHeight = provider.getTopControlsMinHeight();
-        int contentOffset = provider.getContentOffset();
+        BrowserControlsStateProvider provider =
+                assumeNonNull(mActivitySupplier.get()).getBrowserControlsManager();
+        @ControlsPosition int position = provider.getControlsPosition();
+        boolean isBottom = position == ControlsPosition.BOTTOM;
+        int controlsHeight =
+                isBottom ? provider.getBottomControlsHeight() : provider.getTopControlsHeight();
+        int controlsMinHeight =
+                isBottom
+                        ? provider.getBottomControlsMinHeight()
+                        : provider.getTopControlsMinHeight();
+        int contentOffset =
+                isBottom
+                        ? BrowserControlsUtils.getBottomContentOffset(provider)
+                        : provider.getContentOffset();
 
         if (mHeightSynced) {
-            if (topControlsHeight != topControlsMinHeight) {
+            if (controlsHeight != controlsMinHeight) {
                 return notFulfilled(
                         "Expected controls height and minHeight to be in sync."
                                 + " (height: %d) (minHeight: %d)",
-                        topControlsHeight, topControlsMinHeight);
+                        controlsHeight, controlsMinHeight);
             }
         }
 
         if (mExpectPhysicallyShown) {
-            if (contentOffset != topControlsHeight) {
+            // The offsets are clamped to 0 when the height is 0, so the check below would pass.
+            if (controlsHeight <= 0) {
+                return notFulfilled("Expected controls height > 0, but got %d", controlsHeight);
+            }
+            if (contentOffset != controlsHeight) {
                 return notFulfilled(
                         "Expected controls to be fully shown (content offset %d), but got %d"
                                 + " (height: %d)",
-                        topControlsHeight, contentOffset, topControlsHeight);
+                        controlsHeight, contentOffset, controlsHeight);
             }
         } else {
-            if (contentOffset != topControlsMinHeight) {
+            if (contentOffset != controlsMinHeight) {
                 return notFulfilled(
                         "Expected controls to be fully hidden (content offset %d), but got %d"
                                 + " (min height: %d)",
-                        topControlsMinHeight, contentOffset, topControlsMinHeight);
+                        controlsMinHeight, contentOffset, controlsMinHeight);
             }
         }
 
         return fulfilled(
-                "Content Offset: %d, Height: %d, MinHeight: %d",
-                contentOffset, topControlsHeight, topControlsMinHeight);
+                "Position: %s, Content Offset: %d, Height: %d, MinHeight: %d",
+                BrowserControlsPositionCondition.positionToString(position),
+                contentOffset,
+                controlsHeight,
+                controlsMinHeight);
     }
 
     @Override
     public String buildDescription() {
-        return "Browser controls physically " + (mExpectPhysicallyShown ? "shown" : "hidden");
+        return "Browser controls physically "
+                + (mExpectPhysicallyShown ? "shown" : "hidden")
+                + (mHeightSynced ? ", height synced" : "");
     }
 }

@@ -14,6 +14,20 @@ import sys
 
 from filter_clang_args import filter_clang_args
 
+# Characters special to LLVM's `TokenizeGNUCommandLine` in `@<file>` response
+# files.
+_RESPONSE_FILE_ESCAPE_TRANSLATION = str.maketrans(
+    {
+        '\\': '\\\\',
+        '"': '\\"',
+        "'": "\\'",
+        ' ': '\\ ',
+        '\t': '\\\t',
+        '\r': '\\\r',
+        '\n': '\\\n',
+    }
+)
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -45,24 +59,22 @@ def main():
             f'--ir_out={args.flagfile_path.with_suffix(".ir")}'
         )
 
-    with open(args.target_args_path, 'r') as f:
+    with open(args.target_args_path, 'r', encoding='utf-8') as f:
         target_args = json.load(f)
     generator_args.append(f'--target_args={json.dumps(target_args)}')
 
-    # Long cmdlines may not work - work around that by using Abseil's
-    # `--flagfile` (see also
-    # https://abseil.io/docs/python/guides/flags#a-note-about---flagfile).
-    #
-    # Note that `clang_args` are not written to the flag file, because Abseil's
-    # flag parsing code is only aware of `ABSL_FLAG`-declared flags and doesn't
-    # know about Clang args (e.g. `-W...` or `-I...`).
-    with open(args.flagfile_path, 'w') as f:
-        for line in generator_args:
-            print(line, file=f)
+    # Long cmdlines may not work - work around that by writing Crubit flags
+    # to an `@<file>` response file, one argument per `\n`-terminated line
+    # with characters special to LLVM's `TokenizeGNUCommandLine` escaped.
+    # `newline='\n'` prevents Python on Windows from translating `\n`
+    # (including escaped newlines) into `\r\n`.
+    with open(args.flagfile_path, 'w', encoding='utf-8', newline='\n') as f:
+        for arg in generator_args:
+            f.write(arg.translate(_RESPONSE_FILE_ESCAPE_TRANSLATION) + '\n')
 
     cmdline = [
         str(args.rust_api_from_cpp_exe_path),
-        f'--flagfile={args.flagfile_path}',
+        f'@{args.flagfile_path}',
         '--',
         *clang_args,
     ]

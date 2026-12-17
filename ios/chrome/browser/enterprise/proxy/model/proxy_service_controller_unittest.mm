@@ -6,6 +6,7 @@
 
 #import <Foundation/Foundation.h>
 
+#import <algorithm>
 #import <memory>
 #import <optional>
 #import <string>
@@ -17,6 +18,7 @@
 #import "base/memory/raw_ptr.h"
 #import "base/memory/scoped_refptr.h"
 #import "base/strings/sys_string_conversions.h"
+#import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/test/test_future.h"
 #import "components/enterprise/net/core/enterprise_proxy_error_service.h"
@@ -42,6 +44,7 @@
 #import "ios/web/public/test/web_task_environment.h"
 #import "ios/web/public/web_state.h"
 #import "net/base/auth.h"
+#import "net/base/proxy_chain.h"
 #import "net/base/proxy_server.h"
 #import "net/http/http_response_headers.h"
 #import "net/log/net_log_with_source.h"
@@ -71,22 +74,53 @@ constexpr uint16_t kProxyPort = 8443;
 constexpr uint16_t kDefaultHTTPSPort = 443;
 constexpr std::string_view kFirstDestinationPattern = "corp1.example.com";
 constexpr std::string_view kSecondDestinationPattern = "corp2.example.com";
+constexpr std::string_view kThirdDestinationPattern = "corp3.example.com";
 constexpr char16_t kUsername[] = u"test-user";
 constexpr char16_t kPassword[] = u"test-password";
+constexpr char kProxyAuthChallengeResultHistogram[] =
+    "Enterprise.SecureGateway.ProxyAuthChallengeResult";
+
+// Histograms of the routing rules given to WebKit.
+constexpr char kRoutingRuleCountHistogram[] =
+    "Enterprise.SecureGateway.Routing.RuleCount";
+constexpr char kRoutingMatchDomainCountHistogram[] =
+    "Enterprise.SecureGateway.Routing.MatchDomainCount";
+constexpr char kRoutingUnsupportedRuleCountHistogram[] =
+    "Enterprise.SecureGateway.Routing.UnsupportedRuleCount";
+constexpr char kRoutingApplyTimeHistogram[] =
+    "Enterprise.SecureGateway.Routing.ApplyTime";
+constexpr char kRoutingNativeConfigCountHistogram[] =
+    "Enterprise.SecureGateway.Routing.NativeConfigCount";
 
 class TestProxyConfigurationProvider : public web::ProxyConfigurationProvider {
  public:
   explicit TestProxyConfigurationProvider(web::BrowserState* browser_state)
       : web::ProxyConfigurationProvider(browser_state) {}
 
-  void UpdateProxyConfiguration(std::vector<web::ProxyRule> rules) override {
+  RequestId UpdateProxyConfiguration(
+      std::vector<web::ProxyRule> rules) override {
     rules_ = std::move(rules);
+    last_request_id_ = request_id_generator_.GenerateNextId();
+    return last_request_id_;
+  }
+
+  // Simulates that the configurations of the latest call are set on the data
+  // store, with one native configuration per rule with a proxy, like the real
+  // provider when it supports all the proxies.
+  void ApplyProxyConfigurations() {
+    NotifyProxyConfigurationsApplied(
+        last_request_id_, static_cast<size_t>(std::ranges::count_if(
+                              rules_, [](const web::ProxyRule& rule) {
+                                return rule.proxy_server.has_value();
+                              })));
   }
 
   const std::vector<web::ProxyRule>& rules() const { return rules_; }
 
  private:
   std::vector<web::ProxyRule> rules_;
+  RequestId::Generator request_id_generator_;
+  RequestId last_request_id_;
 };
 
 net::ProxyConfig::DynamicRoutingConfig CreateSampleRoutingConfig(
@@ -98,6 +132,21 @@ net::ProxyConfig::DynamicRoutingConfig CreateSampleRoutingConfig(
   rule.destination_matchers.AddRuleFromString(std::string(destination_pattern));
   config.routing_rules.push_back(std::move(rule));
   return config;
+}
+
+// Returns a routing rule sending the traffic to `destination_patterns` through
+// a proxy of `scheme`.
+net::ProxyConfig::DynamicRoutingRule CreateRoutingRule(
+    net::ProxyServer::Scheme scheme,
+    const std::vector<std::string_view>& destination_patterns) {
+  net::ProxyConfig::DynamicRoutingRule rule;
+  rule.proxy_list.AddProxyServer(net::ProxyServer::FromSchemeHostAndPort(
+      scheme, std::string(kProxyHost), kProxyPort));
+  for (std::string_view destination_pattern : destination_patterns) {
+    rule.destination_matchers.AddRuleFromString(
+        std::string(destination_pattern));
+  }
+  return rule;
 }
 
 // Test double capturing the arguments forwarded by `ProxyServiceController`
@@ -175,10 +224,6 @@ class FakeEnterpriseProxyService
   scoped_refptr<net::HttpResponseHeaders> last_response_headers_;
 };
 
-std::unique_ptr<KeyedService> BuildFakeEnterpriseProxyService(ProfileIOS*) {
-  return std::make_unique<FakeEnterpriseProxyService>();
-}
-
 // Builds a proxy protection space, defaulting to the HTTPS proxy shape that
 // enterprise Provisioning Domain gateways produce. No realm is passed because
 // Foundation discards the realm of a proxy protection space; the realm reaches
@@ -205,6 +250,12 @@ NSHTTPURLResponse* Make407Response() {
       }];
 }
 
+// Returns whether `error` cancels the challenge without failing the navigation.
+bool IsCancellationError(NSError* error) {
+  return [error.domain isEqualToString:NSURLErrorDomain] &&
+         error.code == NSURLErrorCancelled;
+}
+
 class ProxyServiceControllerTest : public PlatformTest {
  public:
   ProxyServiceControllerTest() {
@@ -214,8 +265,9 @@ class ProxyServiceControllerTest : public PlatformTest {
         {});
 
     TestProfileIOS::Builder builder;
-    builder.AddTestingFactory(EnterpriseProxyServiceFactoryIOS::GetInstance(),
-                              base::BindOnce(&BuildFakeEnterpriseProxyService));
+    builder.AddTestingFactory(
+        EnterpriseProxyServiceFactoryIOS::GetInstance(),
+        base::BindOnce(&std::make_unique<FakeEnterpriseProxyService>));
     builder.AddTestingFactory(
         EnterpriseProxyErrorServiceFactoryIOS::GetInstance(),
         EnterpriseProxyErrorServiceFactoryIOS::GetDefaultFactory());
@@ -241,10 +293,11 @@ class ProxyServiceControllerTest : public PlatformTest {
   // by enterprise proxy logic. Values passed to the callback, if any, are
   // stored in `credentials_future_`.
   bool HandleChallenge(NSURLProtectionSpace* protection_space,
-                       NSURLResponse* failure_response) {
+                       NSURLResponse* failure_response,
+                       NSURLCredential* proposed_credential = nil) {
     return controller_->MaybeHandleProxyAuthChallenge(
-        &web_state_, protection_space, /*proposed_credential=*/nil,
-        failure_response, credentials_future_.GetCallback());
+        &web_state_, protection_space, proposed_credential, failure_response,
+        credentials_future_.GetCallback());
   }
 
   bool HandleDefaultChallenge() {
@@ -354,17 +407,343 @@ TEST_F(ProxyServiceControllerTest, ClearsRoutesWhenUpdatedWithEmptyConfig) {
   EXPECT_TRUE(provider.rules().empty());
 }
 
+// Tests that the routing rules are recorded when they change, but not when
+// unchanged rules are forwarded again, e.g. when a route refresh starts.
+TEST_F(ProxyServiceControllerTest, RecordsRoutingRulesWhenTheyChange) {
+  if (!@available(iOS 18.1, *)) {
+    GTEST_SKIP() << "Dynamic proxy routing requires iOS 18.1+.";
+  }
+
+  net::ProxyConfig::DynamicRoutingConfig two_rule_config;
+  two_rule_config.routing_rules.push_back(
+      CreateRoutingRule(net::ProxyServer::SCHEME_HTTPS,
+                        {kFirstDestinationPattern, kSecondDestinationPattern}));
+  two_rule_config.routing_rules.push_back(CreateRoutingRule(
+      net::ProxyServer::SCHEME_HTTPS, {kThirdDestinationPattern}));
+  net::ProxyConfig::DynamicRoutingConfig refreshing_config =
+      CreateSampleRoutingConfig(kFirstDestinationPattern);
+  refreshing_config.is_update_in_progress = true;
+  NiceMock<enterprise_net::MockEnterpriseProxyService> mock_service;
+  EXPECT_CALL(mock_service, GetDynamicRoutingConfig())
+      .WillOnce(Return(CreateSampleRoutingConfig(kFirstDestinationPattern)))
+      .WillOnce(Return(refreshing_config))
+      .WillOnce(Return(two_rule_config));
+  base::HistogramTester histogram_tester;
+
+  TestProxyConfigurationProvider provider(personal_profile_);
+  enterprise_net::EnterpriseProxyErrorService error_service(&mock_service);
+  ProxyServiceController controller(&mock_service, &error_service, &provider);
+
+  histogram_tester.ExpectUniqueSample(kRoutingRuleCountHistogram, 1, 1);
+  histogram_tester.ExpectUniqueSample(kRoutingMatchDomainCountHistogram, 1, 1);
+  histogram_tester.ExpectUniqueSample(kRoutingUnsupportedRuleCountHistogram, 0,
+                                      1);
+
+  // Unchanged rules, while a route refresh is in progress.
+  mock_service.NotifyObservers();
+
+  histogram_tester.ExpectTotalCount(kRoutingRuleCountHistogram, 1);
+
+  mock_service.NotifyObservers();
+
+  histogram_tester.ExpectBucketCount(kRoutingRuleCountHistogram, 2, 1);
+  histogram_tester.ExpectBucketCount(kRoutingMatchDomainCountHistogram, 3, 1);
+  histogram_tester.ExpectBucketCount(kRoutingUnsupportedRuleCountHistogram, 0,
+                                     2);
+  histogram_tester.ExpectTotalCount(kRoutingRuleCountHistogram, 2);
+}
+
+// Tests that nothing is recorded for a profile without routes.
+TEST_F(ProxyServiceControllerTest, DoesNotRecordRoutingRulesWithoutRoutes) {
+  if (!@available(iOS 18.1, *)) {
+    GTEST_SKIP() << "Dynamic proxy routing requires iOS 18.1+.";
+  }
+
+  NiceMock<enterprise_net::MockEnterpriseProxyService> mock_service;
+  base::HistogramTester histogram_tester;
+
+  TestProxyConfigurationProvider provider(personal_profile_);
+  enterprise_net::EnterpriseProxyErrorService error_service(&mock_service);
+  ProxyServiceController controller(&mock_service, &error_service, &provider);
+  mock_service.NotifyObservers();
+  provider.ApplyProxyConfigurations();
+
+  histogram_tester.ExpectTotalCount(kRoutingRuleCountHistogram, 0);
+  histogram_tester.ExpectTotalCount(kRoutingMatchDomainCountHistogram, 0);
+  histogram_tester.ExpectTotalCount(kRoutingUnsupportedRuleCountHistogram, 0);
+  histogram_tester.ExpectTotalCount(kRoutingApplyTimeHistogram, 0);
+  histogram_tester.ExpectTotalCount(kRoutingNativeConfigCountHistogram, 0);
+}
+
+// Tests that removing the routes is recorded as no rules.
+TEST_F(ProxyServiceControllerTest, RecordsRemovedRoutingRules) {
+  if (!@available(iOS 18.1, *)) {
+    GTEST_SKIP() << "Dynamic proxy routing requires iOS 18.1+.";
+  }
+
+  NiceMock<enterprise_net::MockEnterpriseProxyService> mock_service;
+  EXPECT_CALL(mock_service, GetDynamicRoutingConfig())
+      .WillOnce(Return(CreateSampleRoutingConfig(kFirstDestinationPattern)))
+      .WillOnce(Return(net::ProxyConfig::DynamicRoutingConfig{}));
+  base::HistogramTester histogram_tester;
+
+  TestProxyConfigurationProvider provider(personal_profile_);
+  enterprise_net::EnterpriseProxyErrorService error_service(&mock_service);
+  ProxyServiceController controller(&mock_service, &error_service, &provider);
+  mock_service.NotifyObservers();
+
+  histogram_tester.ExpectBucketCount(kRoutingRuleCountHistogram, 1, 1);
+  histogram_tester.ExpectBucketCount(kRoutingRuleCountHistogram, 0, 1);
+  histogram_tester.ExpectBucketCount(kRoutingMatchDomainCountHistogram, 0, 1);
+}
+
+// Tests that the routing rules without a proxy that WebKit supports are
+// recorded as unsupported.
+TEST_F(ProxyServiceControllerTest, RecordsUnsupportedRoutingRules) {
+  if (!@available(iOS 18.1, *)) {
+    GTEST_SKIP() << "Dynamic proxy routing requires iOS 18.1+.";
+  }
+
+  net::ProxyConfig::DynamicRoutingConfig config;
+  config.routing_rules.push_back(CreateRoutingRule(
+      net::ProxyServer::SCHEME_SOCKS5, {kFirstDestinationPattern}));
+  config.routing_rules.push_back(CreateRoutingRule(
+      net::ProxyServer::SCHEME_HTTPS, {kSecondDestinationPattern}));
+  NiceMock<enterprise_net::MockEnterpriseProxyService> mock_service;
+  EXPECT_CALL(mock_service, GetDynamicRoutingConfig()).WillOnce(Return(config));
+  base::HistogramTester histogram_tester;
+
+  TestProxyConfigurationProvider provider(personal_profile_);
+  enterprise_net::EnterpriseProxyErrorService error_service(&mock_service);
+  ProxyServiceController controller(&mock_service, &error_service, &provider);
+
+  histogram_tester.ExpectUniqueSample(kRoutingRuleCountHistogram, 1, 1);
+  histogram_tester.ExpectUniqueSample(kRoutingUnsupportedRuleCountHistogram, 1,
+                                      1);
+}
+
+// Tests that the routing rules are recorded when WebKit supports none of them,
+// which leaves WebKit without routes.
+TEST_F(ProxyServiceControllerTest, RecordsRoutingRulesWithoutSupportedProxy) {
+  if (!@available(iOS 18.1, *)) {
+    GTEST_SKIP() << "Dynamic proxy routing requires iOS 18.1+.";
+  }
+
+  net::ProxyConfig::DynamicRoutingConfig config;
+  config.routing_rules.push_back(CreateRoutingRule(
+      net::ProxyServer::SCHEME_SOCKS5, {kFirstDestinationPattern}));
+  NiceMock<enterprise_net::MockEnterpriseProxyService> mock_service;
+  EXPECT_CALL(mock_service, GetDynamicRoutingConfig()).WillOnce(Return(config));
+  base::HistogramTester histogram_tester;
+
+  TestProxyConfigurationProvider provider(personal_profile_);
+  enterprise_net::EnterpriseProxyErrorService error_service(&mock_service);
+  ProxyServiceController controller(&mock_service, &error_service, &provider);
+
+  EXPECT_TRUE(provider.rules().empty());
+  histogram_tester.ExpectUniqueSample(kRoutingRuleCountHistogram, 0, 1);
+  histogram_tester.ExpectUniqueSample(kRoutingUnsupportedRuleCountHistogram, 1,
+                                      1);
+}
+
+// Tests that a change of the rules left out is recorded, although the rules
+// given to WebKit don't change.
+TEST_F(ProxyServiceControllerTest, RecordsAddedUnsupportedRoutingRules) {
+  if (!@available(iOS 18.1, *)) {
+    GTEST_SKIP() << "Dynamic proxy routing requires iOS 18.1+.";
+  }
+
+  net::ProxyConfig::DynamicRoutingConfig config_with_unsupported_rule =
+      CreateSampleRoutingConfig(kFirstDestinationPattern);
+  config_with_unsupported_rule.routing_rules.push_back(CreateRoutingRule(
+      net::ProxyServer::SCHEME_SOCKS5, {kSecondDestinationPattern}));
+  NiceMock<enterprise_net::MockEnterpriseProxyService> mock_service;
+  EXPECT_CALL(mock_service, GetDynamicRoutingConfig())
+      .WillOnce(Return(CreateSampleRoutingConfig(kFirstDestinationPattern)))
+      .WillOnce(Return(config_with_unsupported_rule));
+  base::HistogramTester histogram_tester;
+
+  TestProxyConfigurationProvider provider(personal_profile_);
+  enterprise_net::EnterpriseProxyErrorService error_service(&mock_service);
+  ProxyServiceController controller(&mock_service, &error_service, &provider);
+  mock_service.NotifyObservers();
+
+  histogram_tester.ExpectUniqueSample(kRoutingRuleCountHistogram, 1, 2);
+  histogram_tester.ExpectBucketCount(kRoutingUnsupportedRuleCountHistogram, 0,
+                                     1);
+  histogram_tester.ExpectBucketCount(kRoutingUnsupportedRuleCountHistogram, 1,
+                                     1);
+}
+
+// Tests that the time to apply the routing rules is recorded once changed rules
+// are set on the data store, but not when unchanged rules are set again.
+TEST_F(ProxyServiceControllerTest, RecordsApplyTimeOfChangedRoutingRules) {
+  if (!@available(iOS 18.1, *)) {
+    GTEST_SKIP() << "Dynamic proxy routing requires iOS 18.1+.";
+  }
+
+  net::ProxyConfig::DynamicRoutingConfig config_with_unsupported_rule =
+      CreateSampleRoutingConfig(kFirstDestinationPattern);
+  config_with_unsupported_rule.routing_rules.push_back(CreateRoutingRule(
+      net::ProxyServer::SCHEME_SOCKS5, {kSecondDestinationPattern}));
+  NiceMock<enterprise_net::MockEnterpriseProxyService> mock_service;
+  EXPECT_CALL(mock_service, GetDynamicRoutingConfig())
+      .WillOnce(Return(CreateSampleRoutingConfig(kFirstDestinationPattern)))
+      .WillOnce(Return(CreateSampleRoutingConfig(kFirstDestinationPattern)))
+      .WillOnce(Return(config_with_unsupported_rule))
+      .WillOnce(Return(CreateSampleRoutingConfig(kSecondDestinationPattern)));
+  base::HistogramTester histogram_tester;
+
+  TestProxyConfigurationProvider provider(personal_profile_);
+  enterprise_net::EnterpriseProxyErrorService error_service(&mock_service);
+  ProxyServiceController controller(&mock_service, &error_service, &provider);
+
+  histogram_tester.ExpectTotalCount(kRoutingApplyTimeHistogram, 0);
+
+  provider.ApplyProxyConfigurations();
+
+  histogram_tester.ExpectTotalCount(kRoutingApplyTimeHistogram, 1);
+
+  // Unchanged rules.
+  mock_service.NotifyObservers();
+  provider.ApplyProxyConfigurations();
+
+  histogram_tester.ExpectTotalCount(kRoutingApplyTimeHistogram, 1);
+
+  // Only the rules left out change, not the rules given to WebKit.
+  mock_service.NotifyObservers();
+  provider.ApplyProxyConfigurations();
+
+  histogram_tester.ExpectTotalCount(kRoutingApplyTimeHistogram, 1);
+
+  mock_service.NotifyObservers();
+  provider.ApplyProxyConfigurations();
+
+  histogram_tester.ExpectTotalCount(kRoutingApplyTimeHistogram, 2);
+}
+
+// Tests that the number of native configurations set for changed rules is
+// recorded, without the rules connecting directly, but not when unchanged rules
+// are set again.
+TEST_F(ProxyServiceControllerTest,
+       RecordsNativeConfigCountOfChangedRoutingRules) {
+  if (!@available(iOS 18.1, *)) {
+    GTEST_SKIP() << "Dynamic proxy routing requires iOS 18.1+.";
+  }
+
+  net::ProxyConfig::DynamicRoutingConfig config =
+      CreateSampleRoutingConfig(kFirstDestinationPattern);
+  net::ProxyConfig::DynamicRoutingRule direct_rule;
+  direct_rule.proxy_list.AddProxyChain(net::ProxyChain::Direct());
+  direct_rule.destination_matchers.AddRuleFromString(
+      std::string(kSecondDestinationPattern));
+  config.routing_rules.push_back(std::move(direct_rule));
+  NiceMock<enterprise_net::MockEnterpriseProxyService> mock_service;
+  EXPECT_CALL(mock_service, GetDynamicRoutingConfig())
+      .WillOnce(Return(config))
+      .WillOnce(Return(config));
+  base::HistogramTester histogram_tester;
+
+  TestProxyConfigurationProvider provider(personal_profile_);
+  enterprise_net::EnterpriseProxyErrorService error_service(&mock_service);
+  ProxyServiceController controller(&mock_service, &error_service, &provider);
+  provider.ApplyProxyConfigurations();
+
+  histogram_tester.ExpectUniqueSample(kRoutingRuleCountHistogram, 2, 1);
+  histogram_tester.ExpectUniqueSample(kRoutingNativeConfigCountHistogram, 1, 1);
+
+  // Unchanged rules.
+  mock_service.NotifyObservers();
+  provider.ApplyProxyConfigurations();
+
+  histogram_tester.ExpectTotalCount(kRoutingNativeConfigCountHistogram, 1);
+}
+
+// Tests that the time to apply changed routing rules is recorded once when the
+// same rules are given again before they're set on the data store, e.g. on a
+// route refresh.
+TEST_F(ProxyServiceControllerTest, RecordsApplyTimeOfChangedRulesGivenAgain) {
+  if (!@available(iOS 18.1, *)) {
+    GTEST_SKIP() << "Dynamic proxy routing requires iOS 18.1+.";
+  }
+
+  NiceMock<enterprise_net::MockEnterpriseProxyService> mock_service;
+  EXPECT_CALL(mock_service, GetDynamicRoutingConfig())
+      .WillOnce(Return(CreateSampleRoutingConfig(kFirstDestinationPattern)))
+      .WillOnce(Return(CreateSampleRoutingConfig(kFirstDestinationPattern)));
+  base::HistogramTester histogram_tester;
+
+  TestProxyConfigurationProvider provider(personal_profile_);
+  enterprise_net::EnterpriseProxyErrorService error_service(&mock_service);
+  ProxyServiceController controller(&mock_service, &error_service, &provider);
+  // The unchanged rules replace the changed ones before these are set.
+  mock_service.NotifyObservers();
+  provider.ApplyProxyConfigurations();
+
+  histogram_tester.ExpectTotalCount(kRoutingApplyTimeHistogram, 1);
+  histogram_tester.ExpectTotalCount(kRoutingNativeConfigCountHistogram, 1);
+}
+
+// Tests that configurations set for another caller's
+// `UpdateProxyConfiguration()` call aren't recorded.
+TEST_F(ProxyServiceControllerTest,
+       DoesNotRecordConfigurationsSetForOtherCallers) {
+  if (!@available(iOS 18.1, *)) {
+    GTEST_SKIP() << "Dynamic proxy routing requires iOS 18.1+.";
+  }
+
+  NiceMock<enterprise_net::MockEnterpriseProxyService> mock_service;
+  EXPECT_CALL(mock_service, GetDynamicRoutingConfig())
+      .WillOnce(Return(CreateSampleRoutingConfig(kFirstDestinationPattern)))
+      .WillOnce(Return(CreateSampleRoutingConfig(kSecondDestinationPattern)));
+  base::HistogramTester histogram_tester;
+
+  TestProxyConfigurationProvider provider(personal_profile_);
+  enterprise_net::EnterpriseProxyErrorService error_service(&mock_service);
+  ProxyServiceController controller(&mock_service, &error_service, &provider);
+  provider.UpdateProxyConfiguration({});
+  provider.ApplyProxyConfigurations();
+
+  histogram_tester.ExpectTotalCount(kRoutingApplyTimeHistogram, 0);
+  histogram_tester.ExpectTotalCount(kRoutingNativeConfigCountHistogram, 0);
+
+  mock_service.NotifyObservers();
+  provider.ApplyProxyConfigurations();
+
+  histogram_tester.ExpectTotalCount(kRoutingApplyTimeHistogram, 1);
+  histogram_tester.ExpectTotalCount(kRoutingNativeConfigCountHistogram, 1);
+}
+
+// Tests that the controller stops recording the applied configurations on
+// shutdown.
+TEST_F(ProxyServiceControllerTest, StopsRecordingApplyTimeOnShutdown) {
+  if (!@available(iOS 18.1, *)) {
+    GTEST_SKIP() << "Dynamic proxy routing requires iOS 18.1+.";
+  }
+
+  NiceMock<enterprise_net::MockEnterpriseProxyService> mock_service;
+  EXPECT_CALL(mock_service, GetDynamicRoutingConfig())
+      .WillOnce(Return(CreateSampleRoutingConfig(kFirstDestinationPattern)));
+  base::HistogramTester histogram_tester;
+
+  TestProxyConfigurationProvider provider(personal_profile_);
+  enterprise_net::EnterpriseProxyErrorService error_service(&mock_service);
+  ProxyServiceController controller(&mock_service, &error_service, &provider);
+  controller.Shutdown();
+  provider.ApplyProxyConfigurations();
+
+  histogram_tester.ExpectTotalCount(kRoutingApplyTimeHistogram, 0);
+  histogram_tester.ExpectTotalCount(kRoutingNativeConfigCountHistogram, 0);
+}
+
 // Test that ProxyServiceControllerFactory creates a controller for a regular
 // profile and returns null for an off-the-record profile.
 TEST_F(ProxyServiceControllerTest, FactoryCreatesControllerForProfile) {
   TestProfileIOS::Builder builder;
   builder.AddTestingFactory(
       EnterpriseProxyServiceFactoryIOS::GetInstance(),
-      base::BindRepeating(
-          [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
-            return std::make_unique<
-                NiceMock<enterprise_net::MockEnterpriseProxyService>>();
-          }));
+      base::BindOnce(&std::make_unique<
+                     NiceMock<enterprise_net::MockEnterpriseProxyService>>));
   builder.AddTestingFactory(
       EnterpriseProxyErrorServiceFactoryIOS::GetInstance(),
       EnterpriseProxyErrorServiceFactoryIOS::GetDefaultFactory());
@@ -391,11 +770,16 @@ TEST_F(ProxyServiceControllerTest, RejectNilProtectionSpace) {
 // Test that a proxy type without a standard URL scheme is rejected before
 // reaching the enterprise proxy service.
 TEST_F(ProxyServiceControllerTest, RejectSOCKSProxyChallenge) {
+  base::HistogramTester histogram_tester;
+
   EXPECT_FALSE(HandleChallenge(
       MakeProxyProtectionSpace(kProxyPort, NSURLProtectionSpaceSOCKSProxy),
       Make407Response()));
   EXPECT_FALSE(credentials_future_.IsReady());
   EXPECT_FALSE(proxy_service_->last_auth_info().has_value());
+  histogram_tester.ExpectUniqueSample(
+      kProxyAuthChallengeResultHistogram,
+      SecureGatewayProxyAuthChallengeResult::kNotSecureGateway, 1);
 }
 
 // Test that a challenge for a proxy with no matching routing rule is not
@@ -403,14 +787,19 @@ TEST_F(ProxyServiceControllerTest, RejectSOCKSProxyChallenge) {
 // The callback must be left unrun: the caller owns a second half of it and
 // runs the default flow with it.
 TEST_F(ProxyServiceControllerTest, NotApplicableChallengeIsNotHandled) {
+  base::HistogramTester histogram_tester;
   proxy_service_->SetDecision(Decision::kNotApplicable);
 
   EXPECT_FALSE(HandleDefaultChallenge());
   EXPECT_FALSE(credentials_future_.IsReady());
+  histogram_tester.ExpectUniqueSample(
+      kProxyAuthChallengeResultHistogram,
+      SecureGatewayProxyAuthChallengeResult::kNotSecureGateway, 1);
 }
 
-// Test that the decisions which resolve the challenge without ever fetching
-// credentials all cancel authentication.
+// Tests that the decisions which resolve an unattributed challenge without ever
+// fetching credentials all cancel authentication without rejecting the
+// protection space, which would show the system proxy authentication prompt.
 TEST_F(ProxyServiceControllerTest, TerminalDecisionsCancelAuthentication) {
   const struct {
     Decision decision;
@@ -428,12 +817,13 @@ TEST_F(ProxyServiceControllerTest, TerminalDecisionsCancelAuthentication) {
     ASSERT_TRUE(credentials_future_.IsReady());
     EXPECT_NSEQ(nil, credentials_future_.Get<0>());
     EXPECT_NSEQ(nil, credentials_future_.Get<1>());
-    EXPECT_NSEQ(nil, credentials_future_.Get<2>());
+    EXPECT_TRUE(IsCancellationError(credentials_future_.Get<2>()));
     credentials_future_.Clear();
   }
 }
 
-// Test that every unsuccessful credential fetch cancels authentication.
+// Tests that every unsuccessful credential fetch for an unattributed challenge
+// cancels authentication without rejecting the protection space.
 TEST_F(ProxyServiceControllerTest, FailedCredentialFetchCancelsAuthentication) {
   const struct {
     CredentialFetchOutcome outcome;
@@ -453,13 +843,14 @@ TEST_F(ProxyServiceControllerTest, FailedCredentialFetchCancelsAuthentication) {
     ASSERT_TRUE(credentials_future_.IsReady());
     EXPECT_NSEQ(nil, credentials_future_.Get<0>());
     EXPECT_NSEQ(nil, credentials_future_.Get<1>());
-    EXPECT_NSEQ(nil, credentials_future_.Get<2>());
+    EXPECT_TRUE(IsCancellationError(credentials_future_.Get<2>()));
     credentials_future_.Clear();
   }
 }
 
 // Test that fetched credentials are forwarded back to WebKit as strings.
 TEST_F(ProxyServiceControllerTest, FetchedCredentialsAreForwarded) {
+  base::HistogramTester histogram_tester;
   proxy_service_->SetDecision(Decision::kNeedsCredentials);
   proxy_service_->SetFetchResult(CredentialFetchOutcome::kSuccess,
                                  net::AuthCredentials(kUsername, kPassword));
@@ -469,6 +860,54 @@ TEST_F(ProxyServiceControllerTest, FetchedCredentialsAreForwarded) {
   EXPECT_NSEQ(@"test-user", credentials_future_.Get<0>());
   EXPECT_NSEQ(@"test-password", credentials_future_.Get<1>());
   EXPECT_NSEQ(nil, credentials_future_.Get<2>());
+  histogram_tester.ExpectUniqueSample(
+      kProxyAuthChallengeResultHistogram,
+      SecureGatewayProxyAuthChallengeResult::kCredentialsGiven, 1);
+}
+
+// Tests that credentials given for a challenge with a proposed credential, e.g.
+// because the proxy rejected the previous credentials, are recorded apart.
+TEST_F(ProxyServiceControllerTest,
+       ChallengeWithProposedCredentialRecordsCredentialsGivenAgain) {
+  base::HistogramTester histogram_tester;
+  proxy_service_->SetDecision(Decision::kNeedsCredentials);
+  proxy_service_->SetFetchResult(CredentialFetchOutcome::kSuccess,
+                                 net::AuthCredentials(kUsername, kPassword));
+  NSURLCredential* proposed_credential =
+      [NSURLCredential credentialWithUser:@"stale-user"
+                                 password:@"stale-password"
+                              persistence:NSURLCredentialPersistenceForSession];
+
+  EXPECT_TRUE(HandleChallenge(MakeProxyProtectionSpace(), Make407Response(),
+                              proposed_credential));
+  ASSERT_TRUE(credentials_future_.IsReady());
+  EXPECT_NSEQ(@"test-user", credentials_future_.Get<0>());
+  histogram_tester.ExpectUniqueSample(
+      kProxyAuthChallengeResultHistogram,
+      SecureGatewayProxyAuthChallengeResult::kCredentialsGivenAgain, 1);
+}
+
+// Tests that a disguised error for the pending navigation, which the proxy
+// reports by challenging again after accepting the credentials, records its
+// result even though WebKit proposes the accepted credentials.
+TEST_F(ProxyServiceControllerTest,
+       DisguisedErrorWithProposedCredentialRecordsSecureGatewayError) {
+  base::HistogramTester histogram_tester;
+  proxy_service_->SetDecision(Decision::kDisguisedError);
+  std::unique_ptr<web::FakeNavigationContext> context =
+      StartNavigation(GURL(base::SysNSStringToUTF8(kDestinationURL)));
+  NSURLCredential* accepted_credential =
+      [NSURLCredential credentialWithUser:@"accepted-user"
+                                 password:@"accepted-password"
+                              persistence:NSURLCredentialPersistenceForSession];
+
+  EXPECT_TRUE(HandleChallenge(MakeProxyProtectionSpace(), Make407Response(),
+                              accepted_credential));
+  ASSERT_TRUE(credentials_future_.IsReady());
+  EXPECT_NSEQ(kEnterpriseProxyErrorDomain, credentials_future_.Get<2>().domain);
+  histogram_tester.ExpectUniqueSample(
+      kProxyAuthChallengeResultHistogram,
+      SecureGatewayProxyAuthChallengeResult::kSecureGatewayError, 1);
 }
 
 // Test that a challenge claimed but answered later, which is the production
@@ -487,6 +926,18 @@ TEST_F(ProxyServiceControllerTest, DeferredReplyForwardsCredentials) {
   ASSERT_TRUE(credentials_future_.IsReady());
   EXPECT_NSEQ(@"test-user", credentials_future_.Get<0>());
   EXPECT_NSEQ(@"test-password", credentials_future_.Get<1>());
+}
+
+// Tests that a challenge received after `Shutdown()` is not handled, and that
+// nothing is recorded for it.
+TEST_F(ProxyServiceControllerTest, ChallengeAfterShutdownIsNotRecorded) {
+  base::HistogramTester histogram_tester;
+  proxy_service_->SetDecision(Decision::kNeedsCredentials);
+  controller_->Shutdown();
+
+  EXPECT_FALSE(HandleDefaultChallenge());
+  EXPECT_FALSE(credentials_future_.IsReady());
+  histogram_tester.ExpectTotalCount(kProxyAuthChallengeResultHistogram, 0);
 }
 
 // Test that the challenge is translated into the `net::` types expected by the
@@ -540,6 +991,7 @@ TEST_F(ProxyServiceControllerTest, ChallengeWithoutFailureResponse) {
 // Test that a challenge for the pending navigation's URL that gets no
 // credentials fails the navigation and records the error for it.
 TEST_F(ProxyServiceControllerTest, PendingNavigationChallengeFailsNavigation) {
+  base::HistogramTester histogram_tester;
   proxy_service_->SetDecision(Decision::kDisguisedError);
   std::unique_ptr<web::FakeNavigationContext> context =
       StartNavigation(GURL(base::SysNSStringToUTF8(kDestinationURL)));
@@ -549,24 +1001,32 @@ TEST_F(ProxyServiceControllerTest, PendingNavigationChallengeFailsNavigation) {
   EXPECT_NSEQ(kEnterpriseProxyErrorDomain, credentials_future_.Get<2>().domain);
   EXPECT_TRUE(error_service_->TakeDisguisedError(context->GetNavigationId())
                   .has_value());
+  histogram_tester.ExpectUniqueSample(
+      kProxyAuthChallengeResultHistogram,
+      SecureGatewayProxyAuthChallengeResult::kSecureGatewayError, 1);
 }
 
-// Test that with enterprise proxy error handling disabled, a challenge for the
-// pending navigation's URL that gets no credentials doesn't fail the
-// navigation, but still records the error for it.
+// Tests that with enterprise proxy error handling disabled, a challenge for the
+// pending navigation's URL that gets no credentials is cancelled instead of
+// failing the navigation with the enterprise proxy error, but still records the
+// error for it.
 TEST_F(ProxyServiceControllerTest, ErrorHandlingDisabledDoesNotFailNavigation) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitAndDisableFeature(
       enterprise_net::kEnterpriseProxyErrorHandling);
+  base::HistogramTester histogram_tester;
   proxy_service_->SetDecision(Decision::kDisguisedError);
   std::unique_ptr<web::FakeNavigationContext> context =
       StartNavigation(GURL(base::SysNSStringToUTF8(kDestinationURL)));
 
   EXPECT_TRUE(HandleDefaultChallenge());
   ASSERT_TRUE(credentials_future_.IsReady());
-  EXPECT_NSEQ(nil, credentials_future_.Get<2>());
+  EXPECT_TRUE(IsCancellationError(credentials_future_.Get<2>()));
   EXPECT_TRUE(error_service_->TakeDisguisedError(context->GetNavigationId())
                   .has_value());
+  histogram_tester.ExpectUniqueSample(
+      kProxyAuthChallengeResultHistogram,
+      SecureGatewayProxyAuthChallengeResult::kErrorHandlingDisabled, 1);
 }
 
 // Test that a challenge for the pending navigation that is resolved after an
@@ -605,15 +1065,19 @@ TEST_F(ProxyServiceControllerTest, AttributionIgnoresFragment) {
 // Test that a challenge for another URL than the pending navigation's, e.g. a
 // subresource of the previous page, is not attributed to the navigation.
 TEST_F(ProxyServiceControllerTest, OtherURLChallengeIsNotAttributed) {
+  base::HistogramTester histogram_tester;
   proxy_service_->SetDecision(Decision::kDisguisedError);
   std::unique_ptr<web::FakeNavigationContext> context =
       StartNavigation(GURL(kOtherURL));
 
   EXPECT_TRUE(HandleDefaultChallenge());
   ASSERT_TRUE(credentials_future_.IsReady());
-  EXPECT_NSEQ(nil, credentials_future_.Get<2>());
+  EXPECT_TRUE(IsCancellationError(credentials_future_.Get<2>()));
   EXPECT_FALSE(error_service_->TakeDisguisedError(context->GetNavigationId())
                    .has_value());
+  histogram_tester.ExpectUniqueSample(
+      kProxyAuthChallengeResultHistogram,
+      SecureGatewayProxyAuthChallengeResult::kNotAttributed, 1);
 }
 
 // Test that a challenge received after the navigation committed is not
@@ -627,7 +1091,7 @@ TEST_F(ProxyServiceControllerTest, ChallengeAfterCommitIsNotAttributed) {
 
   EXPECT_TRUE(HandleDefaultChallenge());
   ASSERT_TRUE(credentials_future_.IsReady());
-  EXPECT_NSEQ(nil, credentials_future_.Get<2>());
+  EXPECT_TRUE(IsCancellationError(credentials_future_.Get<2>()));
   EXPECT_FALSE(error_service_->TakeDisguisedError(context->GetNavigationId())
                    .has_value());
 }
@@ -641,6 +1105,7 @@ TEST_F(ProxyServiceControllerTest, ChallengeWithoutURLIsNotAttributed) {
   EXPECT_TRUE(HandleChallenge(MakeProxyProtectionSpace(),
                               /*failure_response=*/nil));
   ASSERT_TRUE(credentials_future_.IsReady());
+  EXPECT_TRUE(IsCancellationError(credentials_future_.Get<2>()));
   EXPECT_FALSE(error_service_->TakeDisguisedError(context->GetNavigationId())
                    .has_value());
 }
@@ -648,6 +1113,7 @@ TEST_F(ProxyServiceControllerTest, ChallengeWithoutURLIsNotAttributed) {
 // Test that a challenge resolved after its navigation stopped being pending
 // drops the error recorded for that navigation.
 TEST_F(ProxyServiceControllerTest, ResolvedAfterNavigationFinishedDropsError) {
+  base::HistogramTester histogram_tester;
   proxy_service_->SetDecision(Decision::kNeedsCredentials);
   proxy_service_->SetFetchResult(CredentialFetchOutcome::kSignInRequired);
   proxy_service_->DeferReply();
@@ -659,9 +1125,12 @@ TEST_F(ProxyServiceControllerTest, ResolvedAfterNavigationFinishedDropsError) {
   proxy_service_->RunDeferredReply();
 
   ASSERT_TRUE(credentials_future_.IsReady());
-  EXPECT_NSEQ(nil, credentials_future_.Get<2>());
+  EXPECT_TRUE(IsCancellationError(credentials_future_.Get<2>()));
   EXPECT_FALSE(error_service_->TakeDisguisedError(context->GetNavigationId())
                    .has_value());
+  histogram_tester.ExpectUniqueSample(
+      kProxyAuthChallengeResultHistogram,
+      SecureGatewayProxyAuthChallengeResult::kErrorDropped, 1);
 }
 
 // Test that a challenge resolved after its navigation was replaced by a new one
@@ -679,7 +1148,7 @@ TEST_F(ProxyServiceControllerTest, ResolvedAfterNavigationReplacedDropsError) {
   proxy_service_->RunDeferredReply();
 
   ASSERT_TRUE(credentials_future_.IsReady());
-  EXPECT_NSEQ(nil, credentials_future_.Get<2>());
+  EXPECT_TRUE(IsCancellationError(credentials_future_.Get<2>()));
   EXPECT_FALSE(error_service_->TakeDisguisedError(context->GetNavigationId())
                    .has_value());
   EXPECT_FALSE(
@@ -690,6 +1159,7 @@ TEST_F(ProxyServiceControllerTest, ResolvedAfterNavigationReplacedDropsError) {
 // Test that a challenge resolved after its WebState was destroyed drops the
 // error recorded for the WebState's navigation.
 TEST_F(ProxyServiceControllerTest, ResolvedAfterWebStateDestroyedDropsError) {
+  base::HistogramTester histogram_tester;
   proxy_service_->SetDecision(Decision::kNeedsCredentials);
   proxy_service_->SetFetchResult(CredentialFetchOutcome::kSignInRequired);
   proxy_service_->DeferReply();
@@ -709,9 +1179,12 @@ TEST_F(ProxyServiceControllerTest, ResolvedAfterWebStateDestroyedDropsError) {
   proxy_service_->RunDeferredReply();
 
   ASSERT_TRUE(credentials_future_.IsReady());
-  EXPECT_NSEQ(nil, credentials_future_.Get<2>());
+  EXPECT_TRUE(IsCancellationError(credentials_future_.Get<2>()));
   EXPECT_FALSE(error_service_->TakeDisguisedError(context.GetNavigationId())
                    .has_value());
+  histogram_tester.ExpectUniqueSample(
+      kProxyAuthChallengeResultHistogram,
+      SecureGatewayProxyAuthChallengeResult::kErrorDropped, 1);
 }
 
 }  // namespace

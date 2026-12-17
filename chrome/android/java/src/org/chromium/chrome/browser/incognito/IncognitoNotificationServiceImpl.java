@@ -28,6 +28,7 @@ import org.chromium.chrome.browser.document.ChromeLauncherActivity;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.tabmodel.IncognitoTabHostUtils;
+import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
 import org.chromium.chrome.browser.util.AndroidTaskUtils;
 import org.chromium.components.browser_ui.notifications.PendingIntentProvider;
 import org.chromium.content_public.browser.BrowserStartupController;
@@ -40,6 +41,7 @@ import java.util.Set;
 public class IncognitoNotificationServiceImpl extends SplitCompatIntentService.Impl {
     private static final String ACTION_CLOSE_ALL_INCOGNITO =
             "com.google.android.apps.chrome.incognito.CLOSE_ALL_INCOGNITO";
+    private static final int INVALID_TASK_ID = -1;
 
     @VisibleForTesting
     public static PendingIntentProvider getRemoveAllIncognitoTabsIntent(Context context) {
@@ -51,9 +53,16 @@ public class IncognitoNotificationServiceImpl extends SplitCompatIntentService.I
 
     @Override
     protected void onHandleIntent(@Nullable Intent intent) {
-        PostTask.runSynchronously(
-                TaskTraits.UI_DEFAULT, IncognitoTabHostUtils::closeAllIncognitoTabs);
+        // Capture tasks whose live activities are exclusively regular-only tabbed windows before
+        // closing incognito tabs, so a non-regular activity sharing a task cannot be finished and
+        // destroyed before the recents sweep runs. Tasks with no live activity in ApplicationStatus
+        // (e.g. after background process death) intentionally remain excluded so recents entries
+        // that might show incognito content fail closed.
+        Set<Integer> regularOnlyTaskIds =
+                PostTask.runSynchronously(
+                        TaskTraits.UI_DEFAULT, this::getRegularOnlyTaskIdsAndCloseIncognitoTabs);
 
+        // TODO(crbug.com/40254448): Update once incognito tab state storage is scoped per profile.
         boolean clearedIncognito = IncognitoTabPersistence.deleteIncognitoStateFiles();
         RecordHistogram.recordBooleanHistogram(
                 "Android.IncognitoNotification.FileNotDeleted", !clearedIncognito);
@@ -70,25 +79,68 @@ public class IncognitoNotificationServiceImpl extends SplitCompatIntentService.I
                     }
                     IncognitoNotificationManager.dismissIncognitoNotification();
 
-                    if (BrowserStartupController.getInstance().isFullBrowserStarted()
-                            && !IncognitoTabHostUtils.isIncognitoTabModelActive()) {
-                        Profile otrProfile =
-                                ProfileManager.getLastUsedRegularProfile()
-                                        .getPrimaryOtrProfile(/* createIfNeeded= */ false);
-                        if (otrProfile != null && !otrProfile.shutdownStarted()) {
-                            ProfileManager.destroyWhenAppropriate(otrProfile);
+                    if (BrowserStartupController.getInstance().isFullBrowserStarted()) {
+                        for (Profile profile : ProfileManager.getLoadedProfiles()) {
+                            Profile otrProfile =
+                                    profile.getPrimaryOtrProfile(/* createIfNeeded= */ false);
+                            if (otrProfile != null
+                                    && !otrProfile.shutdownStarted()
+                                    && !IncognitoTabHostUtils.isIncognitoTabModelActive(
+                                            otrProfile)) {
+                                ProfileManager.destroyWhenAppropriate(otrProfile);
+                            }
                         }
                     }
                 });
 
-        // Now ensure that the snapshots in recents are all cleared for Tabbed
-        // activities to remove any trace of incognito mode.
+        // Now ensure that the snapshots in recents that may show incognito mode are
+        // cleared to remove any trace of incognito mode.
         PostTask.runSynchronously(
-                TaskTraits.UI_DEFAULT, this::removeNonVisibleChromeTabbedRecentEntries);
+                TaskTraits.UI_DEFAULT,
+                () -> removeRecentEntriesThatMayShowIncognito(regularOnlyTaskIds));
     }
 
-    private void removeNonVisibleChromeTabbedRecentEntries() {
-        Set<Integer> visibleTaskIds = getTaskIdsForVisibleActivities();
+    private Set<Integer> getRegularOnlyTaskIdsAndCloseIncognitoTabs() {
+        Set<Integer> regularTaskIds = new HashSet<>();
+        Set<Integer> nonRegularTaskIds = new HashSet<>();
+        for (Activity activity : ApplicationStatus.getRunningActivities()) {
+            if (ApplicationStatus.getStateForActivity(activity) == ActivityState.DESTROYED) {
+                continue;
+            }
+            int taskId = activity.getTaskId();
+            if (taskId == INVALID_TASK_ID) {
+                continue;
+            }
+            if (isRegularOnlyTabbedActivity(activity)) {
+                regularTaskIds.add(taskId);
+            } else {
+                nonRegularTaskIds.add(taskId);
+            }
+        }
+        regularTaskIds.removeAll(nonRegularTaskIds);
+        IncognitoTabHostUtils.closeAllIncognitoTabs();
+        return regularTaskIds;
+    }
+
+    private static boolean isRegularOnlyTabbedActivity(Activity activity) {
+        if (!(activity instanceof ChromeTabbedActivity cta)) {
+            return false;
+        }
+        if (cta.isActivityFinishingOrDestroyed()) {
+            return false;
+        }
+        if (cta.getSupportedProfileType() != SupportedProfileType.REGULAR) {
+            return false;
+        }
+        if (!cta.areTabModelsInitialized()) {
+            return true;
+        }
+        return cta.getTabModelSelector().getModel(/* incognito= */ true).getCount() == 0;
+    }
+
+    private void removeRecentEntriesThatMayShowIncognito(Set<Integer> regularOnlyTaskIds) {
+        Set<Integer> taskIdsToKeep = getTaskIdsForVisibleActivities();
+        taskIdsToKeep.addAll(regularOnlyTaskIds);
         HashSet<String> componentNames =
                 new HashSet<>(ChromeTabbedActivity.TABBED_MODE_COMPONENT_NAMES);
         // It is not easily possible to distinguish between tasks sitting on top of
@@ -101,7 +153,7 @@ public class IncognitoNotificationServiceImpl extends SplitCompatIntentService.I
 
         for (Pair<AppTask, RecentTaskInfo> pair : matchingTasks) {
             RecentTaskInfo info = pair.second;
-            if (!visibleTaskIds.contains(info.id)) {
+            if (info.id == INVALID_TASK_ID || !taskIdsToKeep.contains(info.id)) {
                 AppTask task = pair.first;
                 task.finishAndRemoveTask();
             }
@@ -114,7 +166,10 @@ public class IncognitoNotificationServiceImpl extends SplitCompatIntentService.I
             int activityState = ApplicationStatus.getStateForActivity(activity);
             if (activityState != ActivityState.STOPPED
                     && activityState != ActivityState.DESTROYED) {
-                visibleTaskIds.add(activity.getTaskId());
+                int taskId = activity.getTaskId();
+                if (taskId != INVALID_TASK_ID) {
+                    visibleTaskIds.add(taskId);
+                }
             }
         }
         return visibleTaskIds;

@@ -18,6 +18,7 @@
 #include "base/values.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
+#include "chrome/browser/after_startup_task_utils.h"
 #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/new_tab_page/new_tab_page_util.h"
@@ -30,6 +31,7 @@
 #include "chrome/browser/ui/webui/cr_components/most_visited/most_visited_handler.h"
 #include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.h"
 #include "chrome/browser/ui/webui/favicon_source.h"
+#include "chrome/browser/ui/webui/new_tab_page/action_chips/action_chips_eligibility.h"
 #include "chrome/browser/ui/webui/new_tab_page/composebox/variations/composebox_fieldtrial.h"
 #include "chrome/browser/ui/webui/new_tab_page/untrusted_source.h"
 #include "chrome/browser/ui/webui/sanitized_image/sanitized_image_source.h"
@@ -71,7 +73,6 @@
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/ui/views/side_panel/customize_chrome/customize_chrome_utils.h"
-#include "chrome/browser/ui/webui/new_tab_page/ntp_promo/ntp_promo_handler.h"
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 namespace ntp {
@@ -114,16 +115,6 @@ bool IsThreadsRailEnabled(bool aim_eligible, bool has_lhs_rail_config) {
 #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
 }
 
-std::string_view GetNtpPromoType(Profile* profile,
-                                 content::WebContents* web_contents) {
-// TODO(b/502297163): Implement for Android.
-#if BUILDFLAG(IS_ANDROID)
-  return "disabled";
-#else
-  return NtpPromoHandler::GetNtpPromoType(profile, web_contents);
-#endif  // BUILDFLAG(IS_ANDROID)
-}
-
 }  // namespace
 
 void AddDataSources(Profile* profile) {
@@ -153,40 +144,6 @@ void AddThirdPartyCookieGrants(Profile* profile) {
           ContentSettingsPattern::FromURL(GURL("https://corp.google.com")),
       });
 #endif  // !BUILDFLAG(IS_CHROMEOS)
-}
-
-bool AreActionChipsEnabled(Profile* profile) {
-  const auto* aim_eligibility_service =
-      AimEligibilityServiceFactory::GetForProfile(profile);
-  int num_tools_eligible = 0;
-  if (aim_eligibility_service) {
-    if (aim_eligibility_service->IsDeepSearchEligible()) {
-      num_tools_eligible++;
-    }
-    if (aim_eligibility_service->IsCreateImagesEligible()) {
-      num_tools_eligible++;
-      if (base::FeatureList::IsEnabled(ntp_features::kNtpStarterChip)) {
-        num_tools_eligible++;
-      }
-    }
-    if (base::FeatureList::IsEnabled(ntp_features::kNtpNextCanvasChip) &&
-        aim_eligibility_service->IsCanvasEligible()) {
-      num_tools_eligible++;
-    }
-  }
-  bool ntp_next_features_enabled =
-      ntp_realbox::IsNtpRealboxNextEnabled(profile) &&
-      base::FeatureList::IsEnabled(ntp_features::kNtpNextFeatures);
-  bool action_chips_eligible =
-      ntp_next_features_enabled &&
-      ((base::FeatureList::IsEnabled(ntp_features::kNtpScaledActionChips) ||
-        base::FeatureList::IsEnabled(
-            ntp_features::kNtpScaledActionChipsSmall)) ||
-       (aim_eligibility_service && aim_eligibility_service->IsAimEligible() &&
-        num_tools_eligible >= 2));
-  return action_chips_eligible &&
-         (!ntp_features::kNtpNextDisablementParam.Get() ||
-          profile->GetPrefs()->GetBoolean(prefs::kNtpToolChipsVisible));
 }
 
 base::DictValue BuildLoadTimeData(Profile* profile,
@@ -259,10 +216,6 @@ base::DictValue BuildLoadTimeData(Profile* profile,
       ntp_realbox::IsNtpRealboxNextEnabled(profile) &&
       base::FeatureList::IsEnabled(ntp_features::kNtpNextFeatures);
   dict.Set("ntpNextFeaturesEnabled", ntp_next_features_enabled);
-  dict.Set("ntpNextShowDismissalUIEnabled",
-           ntp_features::kNtpNextShowDismissalUIParam.Get());
-  dict.Set("ntpNextDisablementContextMenuEnabled",
-           ntp_features::kNtpNextDisablementContextMenuParam.Get());
   dict.Set("oneGoogleBarEnabled",
            base::FeatureList::IsEnabled(ntp_features::kNtpOneGoogleBar));
   dict.Set("shortcutsEnabled",
@@ -289,6 +242,8 @@ base::DictValue BuildLoadTimeData(Profile* profile,
           ntp_features::kNtpMostRelevantTabResumptionModuleFallbackToHost));
   dict.Set("footerEnabled",
            base::FeatureList::IsEnabled(ntp_features::kNtpFooter));
+  dict.Set("widgetPlatformEnabled",
+           base::FeatureList::IsEnabled(ntp_features::kNtpWidgetPlatform));
   dict.Set(
       "showCustomizeButton",
       base::FeatureList::IsEnabled(ntp_features::kNtpCustomizeWebUiAndroid) ||
@@ -335,9 +290,6 @@ base::DictValue BuildLoadTimeData(Profile* profile,
       {"title", IDS_NEW_TAB_TITLE},
       {"undo", IDS_NEW_TAB_UNDO_THUMBNAIL_REMOVE},
       {"controlledSettingPolicy", IDS_CONTROLLED_SETTING_POLICY},
-      {"disableSuggestion", IDS_NTP_ACTION_CHIP_DISABLE_TEXT},
-      {"actionChipsUndoDisablementToastMessage",
-       IDS_NTP_ACTION_CHIPS_UNDO_DISABLEMENT_TOAST_MESSAGE},
 
       {"moduleInactivityRemovalMsg", IDS_NTP_MODULE_INACTIVITY_REMOVAL},
       {"modulesInactivityRemovalMsg", IDS_NTP_MODULES_INACTIVITY_REMOVAL},
@@ -567,19 +519,49 @@ base::DictValue BuildLoadTimeData(Profile* profile,
        IDS_NTP_MODULES_TAB_GROUPS_ZERO_STATE_TITLE},
       {"modulesTabGroupsZeroStateText",
        IDS_NTP_MODULES_TAB_GROUPS_ZERO_STATE_TEXT},
+      {"modulesLaunchpadTitle", IDS_NTP_MODULES_LAUNCHPAD_TITLE},
+      {"modulesLaunchpadZeroStateGreeting",
+       IDS_NTP_MODULES_LAUNCHPAD_ZERO_STATE_GREETING},
+
+      // Widget platform onboarding.
+      {"widgetPlatformOnboardingCurrentPreset",
+       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_CURRENT_PRESET},
+      {"widgetPlatformOnboardingDescription",
+       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_DESCRIPTION},
+      {"widgetPlatformOnboardingDismissButton",
+       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_DISMISS_BUTTON},
+      {"widgetPlatformOnboardingEyebrow",
+       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_EYEBROW},
+      {"widgetPlatformOnboardingKeepPresetButton",
+       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_KEEP_PRESET_BUTTON},
+      {"widgetPlatformOnboardingSwitchBackButton",
+       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_SWITCH_BACK_BUTTON},
+      {"widgetPlatformOnboardingTitle",
+       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_TITLE},
+      {"widgetPlatformOnboardingTryPresetButton",
+       IDS_NTP_WIDGET_PLATFORM_ONBOARDING_TRY_PRESET_BUTTON},
 
       {"mobilePromoDescription", IDS_NTP_MOBILE_PROMO_DESCRIPTION},
       {"mobilePromoHeader", IDS_NTP_MOBILE_PROMO_HEADER},
       {"mobilePromoQrCode", IDS_NTP_MOBILE_PROMO_QR_CODE_LABEL},
 
       // Threads rail.
+      {"aimThreadsCloseSidebarLabel", IDS_NTP_THREADS_CLOSE_SIDEBAR_LABEL},
       {"aimThreadsGoogleSearchLabel", IDS_NTP_THREADS_GOOGLE_SEARCH_LABEL},
       {"aimThreadsHistoryLabel", IDS_NTP_THREADS_HISTORY_LABEL},
       {"aimThreadsNewSearchLabel", IDS_NTP_THREADS_NEW_SEARCH_LABEL},
+      {"aimThreadsOfflineDescription", IDS_NTP_THREADS_OFFLINE_DESCRIPTION},
+      {"aimThreadsOfflineTitle", IDS_NTP_THREADS_OFFLINE_TITLE},
+      {"aimThreadsRetryLabel", IDS_NTP_THREADS_RETRY_LABEL},
 
       // Webstore toast.
       {"webstoreThemesToastMessage", IDS_NTP_WEBSTORE_TOAST_MESSAGE},
       {"webstoreThemesToastButtonText", IDS_NTP_WEBSTORE_TOAST_BUTTON_TEXT},
+
+      // Widget platform preset chip.
+      {"presetChipAriaLabel", IDS_NTP_PRESET_CHIP_ARIA_LABEL},
+      {"presetMenuEditedLabel", IDS_NTP_PRESET_MENU_EDITED_LABEL},
+      {"presetMenuManageAction", IDS_NTP_PRESET_MENU_MANAGE_ACTION},
   };
 
   for (const auto& str : kStrings) {
@@ -605,6 +587,12 @@ base::DictValue BuildLoadTimeData(Profile* profile,
   dict.Set("lensBypassCompressionForC2pa",
            base::FeatureList::IsEnabled(
                lens::features::kLensBypassCompressionForC2pa));
+  dict.Set("lensDesktopImageUploadParamsEnabled",
+           lens::features::IsLensDesktopImageUploadParamsEnabled());
+  dict.Set("lensDesktopImageUploadJpegQuality",
+           lens::features::GetLensDesktopImageUploadJpegQuality());
+  dict.Set("lensDesktopNtpImageUploadMaxArea",
+           lens::features::GetLensDesktopNtpImageUploadMaxArea());
   const std::string attachment_mime_types =
       composebox_config.attachment_upload().mime_types_allowed();
   dict.Set("composeboxAttachmentFileTypes", attachment_mime_types);
@@ -662,8 +650,6 @@ base::DictValue BuildLoadTimeData(Profile* profile,
   dict.Set("composeboxShowContextMenu", ntp_composebox::kShowContextMenu.Get());
   dict.Set("composeboxShowContextMenuTabPreviews",
            ntp_composebox::kShowContextMenuTabPreviews.Get());
-  dict.Set("composeboxContextMenuEnableMultiTabSelection",
-           ntp_composebox::kContextMenuEnableMultiTabSelection.Get());
   dict.Set("composeboxSkillsEnabled",
            base::FeatureList::IsEnabled(omnibox::kComposeboxSkillsNtp));
   dict.Set(
@@ -695,6 +681,10 @@ base::DictValue BuildLoadTimeData(Profile* profile,
   const bool enable_threads_rail =
       IsThreadsRailEnabled(aim_eligible, lhs_rail_config != nullptr);
   dict.Set("enableThreadsRail", enable_threads_rail);
+  dict.Set("enableThreadsRailBrandmarkOverlay",
+           enable_threads_rail &&
+               base::FeatureList::IsEnabled(
+                   ntp_features::kNtpThreadsRailBrandmarkOverlay));
   dict.Set("threadsRailPreloadDebounceMs",
            ntp_features::kNtpThreadsRailPreloadDebounceMsParam.Get());
   if (enable_threads_rail && lhs_rail_config) {
@@ -735,7 +725,7 @@ base::DictValue BuildLoadTimeData(Profile* profile,
       ntp_features::kAddTabUploadDelayOnActionChipClick.Get();
   dict.Set("addTabUploadDelayOnActionChipClick",
            add_tab_upload_delay_on_action_chip_click);
-  dict.Set("actionChipsEnabled", AreActionChipsEnabled(profile));
+  dict.Set("actionChipsEnabled", action_chips::AreActionChipsEligible(profile));
   dict.Set(
       "ntpSmallActionChipsEnabled",
       base::FeatureList::IsEnabled(ntp_features::kNtpScaledActionChipsSmall));
@@ -745,16 +735,23 @@ base::DictValue BuildLoadTimeData(Profile* profile,
           ntp_features::kNtpScaledActionChipsUncappedWidth));
 
   // User education browser promos.
+  bool browser_promos_enabled = false;
   int browser_promo_limit = 0;
   int browser_completed_promo_limit = 0;
   switch (user_education::features::GetNtpBrowserPromoType()) {
     case user_education::features::NtpBrowserPromoType::kSimple:
+      browser_promos_enabled = true;
       // Hard code the limit to 1 for now, as we removed the param accessor.
       browser_promo_limit = 1;
       break;
     case user_education::features::NtpBrowserPromoType::kNone:
       break;
   }
+#if BUILDFLAG(IS_ANDROID)
+  // TODO(b/502297163): Implement for Android.
+  browser_promos_enabled = false;
+#endif  // BUILDFLAG(IS_ANDROID)
+  dict.Set("browserPromosEnabled", browser_promos_enabled);
   dict.Set("browserPromoLimit", browser_promo_limit);
   dict.Set("browserPromoCompletedLimit", browser_completed_promo_limit);
 
@@ -813,13 +810,16 @@ base::DictValue BuildLoadTimeData(Profile* profile,
 
 base::DictValue BuildNavigationLoadTimeData(
     Profile* profile,
-    content::WebContents* web_contents,
     const std::vector<ModuleIdDetail>& module_id_details) {
   base::DictValue update;
   update.Set("modulesEnabled",
              HasModulesEnabled(module_id_details,
                                IdentityManagerFactory::GetForProfile(profile)));
-  update.Set("browserPromoType", GetNtpPromoType(profile, web_contents));
+
+  // Used to split NTP request timing metrics by startup and non-startup loads.
+  update.Set("ntpLoadDuringStartup",
+             !AfterStartupTaskUtils::IsBrowserStartupComplete());
+
   return update;
 }
 

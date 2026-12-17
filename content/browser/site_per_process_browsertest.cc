@@ -64,6 +64,7 @@
 #include "content/browser/compositor/surface_utils.h"
 #include "content/browser/gpu/compositor_util.h"
 #include "content/browser/gpu/gpu_data_manager_impl.h"
+#include "content/browser/media/session/media_session_impl.h"
 #include "content/browser/process_lock.h"
 #include "content/browser/process_reuse_policy.h"
 #include "content/browser/renderer_host/agent_scheduling_group_host.h"
@@ -104,8 +105,11 @@
 #include "content/public/browser/javascript_dialog_manager.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_process_host_priority_client.h"
+#include "content/public/browser/render_widget_host_observer.h"
 #include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_isolation_policy.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "content/public/common/child_process_id.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
@@ -129,7 +133,6 @@
 #include "content/public/test/test_utils.h"
 #include "content/public/test/url_loader_interceptor.h"
 #include "content/shell/browser/shell.h"
-#include "content/shell/common/main_frame_counter_test_impl.h"
 #include "content/shell/common/shell_switches.h"
 #include "content/test/content_browser_test_utils_internal.h"
 #include "content/test/did_commit_navigation_interceptor.h"
@@ -188,6 +191,10 @@
 #include "ui/aura/window.h"
 #endif
 
+#if BUILDFLAG(IS_WIN)
+#include "ui/base/ui_base_features.h"
+#endif
+
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
@@ -215,15 +222,6 @@ using ::testing::ElementsAre;
 namespace content {
 
 namespace {
-
-void VerifyChildProcessHasMainFrame(
-    mojo::Remote<mojom::MainFrameCounterTest>& main_frame_counter,
-    bool expected_state) {
-  main_frame_counter.FlushForTesting();
-  base::test::TestFuture<bool> has_main_frame_future;
-  main_frame_counter->HasMainFrame(has_main_frame_future.GetCallback());
-  EXPECT_EQ(expected_state, has_main_frame_future.Get());
-}
 
 using CrashVisibility = CrossProcessFrameConnector::CrashVisibility;
 
@@ -501,9 +499,16 @@ SitePerProcessBrowserTestBase::SitePerProcessBrowserTestBase() {
   // Overlay scrollbar will be turned off with both conditions satisfied:
   // 1) feature flag `kOverlayScrollbar` is off
   // 2) always show scrollbar preference setting on.
-  feature_list_.InitWithFeatures(
-      /*enabled_features=*/{},
-      /*disabled_features=*/{features::kOverlayScrollbar});
+  std::vector<base::test::FeatureRef> disabled_features = {
+      features::kOverlayScrollbar};
+#if BUILDFLAG(IS_WIN)
+  // Native window occlusion is calculated asynchronously on Windows, so an
+  // occlusion update can arrive after a test calls
+  // UpdateWebContentsVisibility(Visibility::HIDDEN) and make the WebContents
+  // visible again.
+  disabled_features.push_back(features::kCalculateNativeWinOcclusion);
+#endif
+  feature_list_.InitWithFeatures(/*enabled_features=*/{}, disabled_features);
 #endif
 }
 
@@ -606,6 +611,43 @@ class MainFrameThresholdTestBrowserClient
 
 // SitePerProcessAutoplayBrowserTest
 
+class SitePerProcessContentVisibilityMediaPlaybackBrowserTest
+    : public SitePerProcessBrowserTest {
+ public:
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    SitePerProcessBrowserTest::SetUpCommandLine(command_line);
+    command_line->AppendSwitchASCII(switches::kEnableBlinkFeatures,
+                                    "ContentVisibilityMediaPlayback");
+  }
+};
+
+class AudioStateWaiter : public WebContentsObserver {
+ public:
+  explicit AudioStateWaiter(WebContents* web_contents)
+      : WebContentsObserver(web_contents) {}
+
+  void WaitFor(bool audible) {
+    if (web_contents()->IsCurrentlyAudible() == audible) {
+      return;
+    }
+    expected_audible_ = audible;
+    base::RunLoop run_loop;
+    quit_closure_ = run_loop.QuitClosure();
+    run_loop.Run();
+    quit_closure_.Reset();
+  }
+
+  void OnAudioStateChanged(bool audible) override {
+    if (quit_closure_ && audible == expected_audible_) {
+      std::move(quit_closure_).Run();
+    }
+  }
+
+ private:
+  bool expected_audible_ = false;
+  base::OnceClosure quit_closure_;
+};
+
 class SitePerProcessAutoplayBrowserTest : public SitePerProcessBrowserTest {
  public:
   SitePerProcessAutoplayBrowserTest() = default;
@@ -706,17 +748,6 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest, CrossSiteIframe) {
         web_contents()->GetRenderWidgetHostViewsInWebContentsTree();
     EXPECT_EQ(2U, views_set.size());
   }
-  mojo::Remote<mojom::MainFrameCounterTest> main_frame_counter;
-  shell()->web_contents()->GetPrimaryMainFrame()->GetProcess()->BindReceiver(
-      main_frame_counter.BindNewPipeAndPassReceiver());
-
-  VerifyChildProcessHasMainFrame(main_frame_counter, true);
-
-  mojo::Remote<mojom::MainFrameCounterTest> main_frame_counter_child;
-  rph->BindReceiver(main_frame_counter_child.BindNewPipeAndPassReceiver());
-
-  VerifyChildProcessHasMainFrame(main_frame_counter_child, false);
-
   RenderFrameProxyHost* proxy_to_parent =
       child->render_manager()->GetProxyToParent();
   EXPECT_TRUE(proxy_to_parent);
@@ -763,7 +794,6 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest, CrossSiteIframe) {
   EXPECT_NE(shell()->web_contents()->GetPrimaryMainFrame()->GetProcess(),
             child->current_frame_host()->GetProcess());
   EXPECT_NE(rph, child->current_frame_host()->GetProcess());
-  VerifyChildProcessHasMainFrame(main_frame_counter, true);
   {
     std::set<RenderWidgetHostViewBase*> views_set =
         web_contents()->GetRenderWidgetHostViewsInWebContentsTree();
@@ -846,61 +876,6 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest, NavigateABCToABD) {
       "      B = http://b.com/\n"
       "      D = http://d.com/",
       DepictFrameTree(root));
-}
-
-// Ensure that processes for iframes correctly track whether or not they have a
-// local main frame.
-IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
-                       CrossSiteIframeMainFrameCount) {
-  GURL main_url(embedded_test_server()->GetURL(
-      "a.com", "/cross_site_iframe_factory.html?a(a,a,a(a,a))"));
-  EXPECT_TRUE(NavigateToURL(shell(), main_url));
-
-  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
-
-  TestNavigationObserver observer(shell()->web_contents());
-
-  EXPECT_EQ(
-      " Site A\n"
-      "   |--Site A\n"
-      "   |--Site A\n"
-      "   +--Site A\n"
-      "        |--Site A\n"
-      "        +--Site A\n"
-      "Where A = http://a.com/",
-      DepictFrameTree(root));
-
-  mojo::Remote<mojom::MainFrameCounterTest> main_frame_counter;
-  shell()->web_contents()->GetPrimaryMainFrame()->GetProcess()->BindReceiver(
-      main_frame_counter.BindNewPipeAndPassReceiver());
-  VerifyChildProcessHasMainFrame(main_frame_counter, true);
-
-  GURL url = embedded_test_server()->GetURL(
-      "b.com", "/cross_site_iframe_factory.html?b(a,a)");
-  {
-    RenderFrameDeletedObserver deleted_observer(
-        root->child_at(2)->current_frame_host());
-    EXPECT_TRUE(NavigateToURLFromRenderer(root->child_at(2), url));
-    deleted_observer.WaitUntilDeleted();
-  }
-
-  EXPECT_EQ(
-      " Site A ------------ proxies for B\n"
-      "   |--Site A ------- proxies for B\n"
-      "   |--Site A ------- proxies for B\n"
-      "   +--Site B ------- proxies for A\n"
-      "        |--Site A -- proxies for B\n"
-      "        +--Site A -- proxies for B\n"
-      "Where A = http://a.com/\n"
-      "      B = http://b.com/",
-      DepictFrameTree(root));
-
-  VerifyChildProcessHasMainFrame(main_frame_counter, true);
-
-  mojo::Remote<mojom::MainFrameCounterTest> main_frame_counter_child;
-  root->child_at(2)->current_frame_host()->GetProcess()->BindReceiver(
-      main_frame_counter_child.BindNewPipeAndPassReceiver());
-  VerifyChildProcessHasMainFrame(main_frame_counter_child, false);
 }
 
 // Ensure that title updates affect the correct NavigationEntry after a new
@@ -4141,7 +4116,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
   RenderFrameHostImpl* rfh = root->current_frame_host();
   RenderViewHostImpl* rvh = rfh->render_view_host();
   int rvh_routing_id = rvh->GetRoutingID();
-  int rvh_process_id = rvh->GetProcess()->GetDeprecatedID();
+  ChildProcessId rvh_process_id = rvh->GetProcess()->GetID();
   SiteInstanceImpl* site_instance = rfh->GetSiteInstance();
   RenderFrameDeletedObserver deleted_observer(rfh);
 
@@ -4202,7 +4177,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
     EXPECT_EQ(site_instance, pending_rfh->GetSiteInstance());
 
   EXPECT_FALSE(rvh_routing_id == pending_rvh->GetRoutingID() &&
-               rvh_process_id == pending_rvh->GetProcess()->GetDeprecatedID());
+               rvh_process_id == pending_rvh->GetProcess()->GetID());
 
   // Make sure the last navigation finishes without crashing.
   ASSERT_TRUE(navigation_manager.WaitForNavigationFinished());
@@ -6249,26 +6224,29 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
   EXPECT_EQ(orig_site_instance, child->current_frame_host()->GetSiteInstance());
 }
 
-// Intercepts calls to PopupWidgetHost's ShowPopup mojo method, and
-// invokes the provided callback. The caller has to guarantee that
-// `render_widget_host` lives at least as long as
-// ShowCreatedPopupWidgetInterceptor.
+// Intercepts a single `ShowPopup()` call on `render_widget_host`, invokes
+// `test_callback`, and restores the receiver implementation once intercepted
+// (or if `render_widget_host` is destroyed first) so the interceptor may safely
+// outlive the popup widget and compose with subsequent interceptors such as
+// `RequestCloseWidgetInterceptor`.
 class ShowCreatedPopupWidgetInterceptor
-    : public blink::mojom::PopupWidgetHostInterceptorForTesting {
+    : public blink::mojom::PopupWidgetHostInterceptorForTesting,
+      public RenderWidgetHostObserver {
  public:
   ShowCreatedPopupWidgetInterceptor(
       RenderWidgetHostImpl* render_widget_host,
       base::OnceCallback<void(int32_t pending_widget_routing_id)> test_callback)
-      : render_widget_host_(render_widget_host),
-        test_callback_(std::move(test_callback)),
-        swapped_impl_(
-            render_widget_host_->popup_widget_host_receiver_for_testing(),
-            this) {}
+      : test_callback_(std::move(test_callback)) {
+    swapped_impl_.emplace(
+        render_widget_host->popup_widget_host_receiver_for_testing(), this);
+    widget_observation_.Observe(render_widget_host);
+  }
 
   ~ShowCreatedPopupWidgetInterceptor() override = default;
 
   blink::mojom::PopupWidgetHost* GetForwardingInterface() override {
-    return swapped_impl_.old_impl();
+    CHECK(swapped_impl_);
+    return swapped_impl_->old_impl();
   }
 
   void ShowPopup(const gfx::Rect& initial_rect,
@@ -6276,27 +6254,38 @@ class ShowCreatedPopupWidgetInterceptor
                  ShowPopupCallback callback) override {
     show_callback_ = std::move(callback);
     initial_rect_ = initial_rect;
-    std::move(test_callback_).Run(render_widget_host_->GetRoutingID());
+    int32_t routing_id = widget_observation_.GetSource()->GetRoutingID();
+    swapped_impl_.reset();
+    std::move(test_callback_).Run(routing_id);
   }
 
   void ResumeShowPopupWidget() {
+    RenderWidgetHostImpl* host = widget_observation_.GetSource();
+    CHECK(host);
     // Let anchor have same origin as bounds, but its width and height should be
     // 1,1 as RenderWidgetHostViewAura sets OwnedWindowAnchorPosition as
     // kBottomLeft. Otherwise, the bottom left point of the |initial_rect|'s
     // size is going to be used as the origin of a popup.
     gfx::Rect anchor = initial_rect_;
     anchor.set_size({1, 1});
-    GetForwardingInterface()->ShowPopup(initial_rect_, anchor,
-                                        std::move(show_callback_));
+    host->ShowPopup(initial_rect_, anchor, std::move(show_callback_));
+  }
+
+  // RenderWidgetHostObserver:
+  void RenderWidgetHostDestroyed(RenderWidgetHost* widget_host) override {
+    widget_observation_.Reset();
+    swapped_impl_.reset();
   }
 
  private:
-  raw_ptr<RenderWidgetHostImpl> render_widget_host_;
   base::OnceCallback<void(int32_t pending_widget_routing_id)> test_callback_;
   ShowPopupCallback show_callback_;
   gfx::Rect initial_rect_;
-  mojo::test::ScopedSwapImplForTesting<blink::mojom::PopupWidgetHost>
+  std::optional<
+      mojo::test::ScopedSwapImplForTesting<blink::mojom::PopupWidgetHost>>
       swapped_impl_;
+  base::ScopedObservation<RenderWidgetHostImpl, RenderWidgetHostObserver>
+      widget_observation_{this};
 };
 
 // Listens for the source RenderFrameHost opening the new popup widget then
@@ -6323,6 +6312,26 @@ class NewPopupWidgetCreatedObserver {
   CreateNewPopupWidgetInterceptor create_new_popup_widget_interceptor_;
   std::unique_ptr<ShowCreatedPopupWidgetInterceptor> show_interceptor_;
   base::OnceCallback<void(int32_t pending_widget_routing_id)> test_callback_;
+};
+
+// Drops LocalFrameHost::DidFocusFrame() calls from a frame, so that the
+// browser doesn't learn that the frame got focus.
+class DropDidFocusFrameInterceptor
+    : public blink::mojom::LocalFrameHostInterceptorForTesting {
+ public:
+  explicit DropDidFocusFrameInterceptor(RenderFrameHostImpl* frame_host)
+      : swapped_impl_(frame_host->local_frame_host_receiver_for_testing(),
+                      this) {}
+
+  blink::mojom::LocalFrameHost* GetForwardingInterface() override {
+    return swapped_impl_.old_impl();
+  }
+
+  void DidFocusFrame() override {}
+
+ private:
+  mojo::test::ScopedSwapImplForTesting<blink::mojom::LocalFrameHost>
+      swapped_impl_;
 };
 
 // Test for https://crbug.com/612276.  Similar to
@@ -6364,8 +6373,8 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
 
   // Open both <select> menus by focusing each item and sending a space key
   // at the focused node. This creates a popup widget in both processes.
-  // Wait for and then drop the ViewHostMsg_ShowWidget messages, so that both
-  // widgets are left in pending-but-not-shown state.
+  // Wait for and then drop the ShowPopup messages, so that both widgets are
+  // left in pending-but-not-shown state.
   input::NativeWebKeyboardEvent event(
       blink::WebKeyboardEvent::Type::kChar, blink::WebInputEvent::kNoModifiers,
       blink::WebInputEvent::GetStaticTimeStampForTests());
@@ -6393,6 +6402,11 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
       static_cast<RenderWidgetHostImpl*>(
           web_contents()->pending_widgets_[first_popup_global_id]));
 
+  // Don't let the browser learn that the second subframe got focus, since that
+  // would close the first subframe's pending popup.
+  DropDidFocusFrameInterceptor drop_focus_interceptor(
+      child2->current_frame_host());
+
   base::RunLoop run_loop2;
   int32_t routing_id2;
   NewPopupWidgetCreatedObserver interceptor2(
@@ -6416,13 +6430,23 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
   // pending widgets map in the original bug).
   EXPECT_EQ(routing_id1, routing_id2);
 
-  // Now simulate both widgets being shown.
+  // Now simulate both widgets being shown. Each ShowPopup should find its own
+  // widget despite the matching routing IDs. Only the first subframe's popup
+  // should be shown, since the browser still considers the first subframe to
+  // be the focused frame.
   interceptor1.ResumeShowPopupWidget();
   interceptor2.ResumeShowPopupWidget();
   EXPECT_FALSE(web_contents()->pending_widgets_.contains(
       GlobalRoutingID(process1->GetID(), routing_id1)));
   EXPECT_FALSE(web_contents()->pending_widgets_.contains(
       GlobalRoutingID(process2->GetID(), routing_id2)));
+
+  std::vector<RenderWidgetHostView*> popups = web_contents()->GetPopupWidgets();
+  ASSERT_EQ(1u, popups.size());
+  EXPECT_EQ(process1, popups[0]->GetRenderWidgetHost()->GetProcess());
+  EXPECT_TRUE(popups[0]->IsShowing());
+  EXPECT_FALSE(
+      RenderWidgetHostImpl::FromID(process2->GetDeprecatedID(), routing_id2));
 
   // There are posted tasks that must be run before the test shuts down, lest
   // they access deleted state.
@@ -7823,7 +7847,7 @@ class SitePerProcessAndroidImeTest : public SitePerProcessBrowserTest {
     ime_adapter()->CommitText(env, caller, jtext, jtext, 0);
   }
 
-  std::vector<raw_ptr<RenderFrameHostImpl, VectorExperimental>> frames_;
+  std::vector<raw_ptr<RenderFrameHostImpl>> frames_;
 };
 
 // This test verifies that committing text will be applied on the focused
@@ -9388,13 +9412,13 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest, TestChildProcessImportance) {
       child->current_frame_host()->GetProcess()->GetEffectiveImportance());
 
   // Check importance is maintained if child navigates to new domain.
-  int old_child_process_id =
-      child->current_frame_host()->GetProcess()->GetDeprecatedID();
+  ChildProcessId old_child_process_id =
+      child->current_frame_host()->GetProcess()->GetID();
   EXPECT_TRUE(NavigateToURLFromRenderer(
       root->child_at(0),
       embedded_test_server()->GetURL("foo.com", "/title2.html")));
-  int new_child_process_id =
-      child->current_frame_host()->GetProcess()->GetDeprecatedID();
+  ChildProcessId new_child_process_id =
+      child->current_frame_host()->GetProcess()->GetID();
   EXPECT_NE(old_child_process_id, new_child_process_id);
   EXPECT_EQ(
       ChildProcessImportance::MODERATE,
@@ -9403,21 +9427,21 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest, TestChildProcessImportance) {
             root->current_frame_host()->GetProcess()->GetEffectiveImportance());
 
   // Check importance is maintained if root navigates to new domain.
-  int old_root_process_id =
-      root->current_frame_host()->GetProcess()->GetDeprecatedID();
+  ChildProcessId old_root_process_id =
+      root->current_frame_host()->GetProcess()->GetID();
   EXPECT_TRUE(NavigateToURLFromRenderer(
       root, embedded_test_server()->GetURL(
                 "b.com", "/cross_site_iframe_factory.html?b(a)")));
-  int new_root_process_id =
-      root->current_frame_host()->GetProcess()->GetDeprecatedID();
+  ChildProcessId new_root_process_id =
+      root->current_frame_host()->GetProcess()->GetID();
   EXPECT_NE(old_root_process_id, new_root_process_id);
   EXPECT_EQ(ChildProcessImportance::IMPORTANT,
             root->current_frame_host()->GetProcess()->GetEffectiveImportance());
 
   ASSERT_EQ(1u, root->child_count());
   child = root->child_at(0);
-  int new_child_process_id_2 =
-      child->current_frame_host()->GetProcess()->GetDeprecatedID();
+  ChildProcessId new_child_process_id_2 =
+      child->current_frame_host()->GetProcess()->GetID();
   EXPECT_NE(new_child_process_id, new_child_process_id_2);
   EXPECT_EQ(
       ChildProcessImportance::MODERATE,
@@ -9463,12 +9487,12 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
       child->current_frame_host()->GetProcess()->GetEffectiveImportance());
 
   // Check importance is maintained if child navigates to new domain.
-  int old_child_process_id =
-      child->current_frame_host()->GetProcess()->GetDeprecatedID();
+  ChildProcessId old_child_process_id =
+      child->current_frame_host()->GetProcess()->GetID();
   GURL url = embedded_test_server()->GetURL("foo.com", "/title2.html");
   EXPECT_TRUE(NavigateToURLFromRenderer(root->child_at(0), url));
-  int new_child_process_id =
-      child->current_frame_host()->GetProcess()->GetDeprecatedID();
+  ChildProcessId new_child_process_id =
+      child->current_frame_host()->GetProcess()->GetID();
   EXPECT_NE(old_child_process_id, new_child_process_id);
   EXPECT_EQ(
       ChildProcessImportance::NORMAL,
@@ -9477,13 +9501,13 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
             root->current_frame_host()->GetProcess()->GetEffectiveImportance());
 
   // Check importance is maintained if root navigates to new domain.
-  int old_root_process_id =
-      root->current_frame_host()->GetProcess()->GetDeprecatedID();
+  ChildProcessId old_root_process_id =
+      root->current_frame_host()->GetProcess()->GetID();
   child = nullptr;  // Going to navigate root to page without any child.
   EXPECT_TRUE(NavigateToURLFromRenderer(root, url));
   EXPECT_EQ(0u, root->child_count());
-  int new_root_process_id =
-      root->current_frame_host()->GetProcess()->GetDeprecatedID();
+  ChildProcessId new_root_process_id =
+      root->current_frame_host()->GetProcess()->GetID();
   EXPECT_NE(old_root_process_id, new_root_process_id);
   EXPECT_EQ(ChildProcessImportance::IMPORTANT,
             root->current_frame_host()->GetProcess()->GetEffectiveImportance());
@@ -11416,6 +11440,69 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest, DisplayLockThrottlesOOPIF) {
                   .is_ok());
   EvalJsResult result2 = EvalJs(b_frame->current_frame_host(), kObserverScript);
   EXPECT_EQ(result2.ExtractString(), "true");
+}
+
+IN_PROC_BROWSER_TEST_P(SitePerProcessContentVisibilityMediaPlaybackBrowserTest,
+                       DisplayLockMutesAndDefersMediaEventsInOOPIF) {
+  GURL url_a(embedded_test_server()->GetURL(
+      "a.com", "/cross_site_iframe_factory.html?a(b)"));
+  ASSERT_TRUE(NavigateToURL(shell(), url_a));
+  FrameTreeNode* a_frame = web_contents()->GetPrimaryFrameTree().root();
+  FrameTreeNode* b_frame = a_frame->child_at(0);
+  ASSERT_NE(a_frame->current_frame_host()->GetProcess(),
+            b_frame->current_frame_host()->GetProcess());
+
+  AudioStateWaiter audio_state_waiter(web_contents());
+  ASSERT_TRUE(ExecJs(b_frame->current_frame_host(), R"(
+    window.mediaEventCount = 0;
+    const media = document.createElement('audio');
+    media.id = 'media';
+    media.loop = true;
+    media.src = '/media/bear-320x240-audio-only.webm';
+    media.addEventListener('volumechange', () => ++mediaEventCount);
+    document.body.append(media);
+    media.play();
+  )"));
+  audio_state_waiter.WaitFor(true);
+  EXPECT_FALSE(
+      EvalJs(b_frame->current_frame_host(), "media.paused").ExtractBool());
+  MediaSessionImpl* media_session = MediaSessionImpl::Get(web_contents());
+  ASSERT_EQ(media_session::mojom::MediaSessionInfo::SessionState::kActive,
+            media_session->GetMediaSessionInfoSync()->state);
+
+  ASSERT_TRUE(EvalJsAfterLifecycleUpdate(
+                  a_frame->current_frame_host(),
+                  "document.body.style = 'content-visibility: hidden'", "")
+                  .is_ok());
+  audio_state_waiter.WaitFor(false);
+  EXPECT_FALSE(
+      EvalJs(b_frame->current_frame_host(), "media.paused").ExtractBool());
+  EXPECT_EQ(media_session::mojom::MediaSessionInfo::SessionState::kActive,
+            media_session->GetMediaSessionInfoSync()->state);
+
+  EXPECT_EQ(0, EvalJs(b_frame->current_frame_host(), R"(
+    (async () => {
+      media.volume = 0.5;
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return mediaEventCount;
+    })()
+  )")
+                   .ExtractInt());
+
+  ASSERT_TRUE(ExecJs(b_frame->current_frame_host(), R"(
+    window.nextVolumeEvent = new Promise(resolve =>
+      media.addEventListener('volumechange', resolve, {once: true}));
+    media.volume = 0.75;
+  )"));
+  ASSERT_TRUE(EvalJsAfterLifecycleUpdate(a_frame->current_frame_host(),
+                                         "document.body.style = ''", "")
+                  .is_ok());
+  EXPECT_TRUE(
+      EvalJs(b_frame->current_frame_host(), "nextVolumeEvent.then(() => true)")
+          .ExtractBool());
+  audio_state_waiter.WaitFor(true);
+  EXPECT_FALSE(
+      EvalJs(b_frame->current_frame_host(), "media.paused").ExtractBool());
 }
 
 namespace {
@@ -14975,6 +15062,10 @@ INSTANTIATE_TEST_SUITE_P(All,
 INSTANTIATE_TEST_SUITE_P(All,
                          SitePerProcessAutoplayBrowserTest,
                          testing::ValuesIn(RenderDocumentFeatureLevelValues()));
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    SitePerProcessContentVisibilityMediaPlaybackBrowserTest,
+    testing::ValuesIn(RenderDocumentFeatureLevelValues()));
 INSTANTIATE_TEST_SUITE_P(All,
                          SitePerProcessBrowserTest,
                          testing::ValuesIn(RenderDocumentFeatureLevelValues()));

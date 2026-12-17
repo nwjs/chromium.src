@@ -38,6 +38,7 @@
 #include "chrome/browser/browser_features.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_impl.h"
+#include "chrome/browser/chrome_browser_field_trials.h"
 #include "chrome/browser/chrome_browser_main_extra_parts.h"
 #include "chrome/browser/component_updater/registration.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
@@ -84,6 +85,8 @@
 #include "chrome/browser/ui/webui/chrome_untrusted_web_ui_configs.h"
 #include "chrome/browser/ui/webui/chrome_web_ui_configs.h"
 #include "chrome/browser/ui/webui/chrome_web_ui_controller_factory.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_metrics_mapping.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_profile.h"
 #include "chrome/browser/updater/updater.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_paths.h"
@@ -138,7 +141,6 @@
 #include "media/base/localized_strings.h"
 #include "net/base/data_url.h"
 #include "net/base/module/net_module.h"
-#include "pdf/buildflags.h"
 #include "rlz/buildflags/buildflags.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
@@ -165,13 +167,10 @@
 #include "base/no_destructor.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/apps/app_service/publishers/publisher_host_factory_impl.h"
-#include "chrome/browser/child_module/child_module_paths.h"
-#include "chrome/browser/child_module/features.h"
 #include "chrome/browser/headless/chrome_browser_main_extra_parts_headless.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/resource_coordinator/tab_manager.h"
 #include "chrome/browser/ui/uma_browsing_activity_observer.h"
-#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_profile.h"
 #include "chrome/browser/upgrade_detector/upgrade_detector.h"
 #include "chrome/browser/usb/web_usb_detector.h"
 #include "components/soda/soda_installer.h"
@@ -211,6 +210,8 @@
 #endif
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+#include "chrome/browser/child_module/child_module_paths.h"
+#include "chrome/browser/child_module/features.h"
 #include "chrome/browser/headless/headless_mode_metrics.h"  // nogncheck
 #include "chrome/browser/headless/headless_mode_util.h"     // nogncheck
 #include "chrome/browser/metrics/desktop_session_duration/desktop_session_duration_tracker.h"
@@ -250,7 +251,6 @@
 #endif
 
 #if BUILDFLAG(IS_WIN)
-#include "base/win/win_util.h"
 #include "chrome/browser/first_run/upgrade_util_win.h"
 #include "chrome/browser/notifications/win/notification_launch_id.h"
 #include "chrome/browser/startup/startup_launch_manager.h"
@@ -284,11 +284,6 @@
 
 #if BUILDFLAG(ENABLE_OFFLINE_PAGES)
 #include "chrome/browser/offline_pages/offline_page_info_handler.h"
-#endif
-
-#if BUILDFLAG(ENABLE_PDF)
-#include "chrome/browser/pdf/pdf_pref_names.h"
-#include "pdf/pdf_features.h"
 #endif
 
 #if BUILDFLAG(ENABLE_PRINTING)
@@ -479,18 +474,10 @@ StartupProfileInfo CreateInitialProfile(
   }
 #endif
 
-  bool profile_dir_specified =
-      profiles::IsMultipleProfilesEnabled() &&
-      parsed_command_line.HasSwitch(switches::kProfileDirectory);
   base::FilePath last_used_profile;
-  if (!last_used_profile_set && profile_dir_specified) {
-    last_used_profile =
-        parsed_command_line.GetSwitchValuePath(switches::kProfileDirectory);
-  }
-  if (parsed_command_line.HasSwitch(
-          switches::kIgnoreProfileDirectoryIfNotExists) &&
-      !base::DirectoryExists(user_data_dir.Append(last_used_profile))) {
-    last_used_profile.clear();
+  if (!last_used_profile_set) {
+    last_used_profile = profiles::GetProfileDirFromCommandLine(
+        parsed_command_line, user_data_dir);
   }
   if (!last_used_profile.empty()) {
     profiles::SetLastUsedProfile(last_used_profile);
@@ -526,6 +513,9 @@ StartupProfileInfo CreateInitialProfile(
   }
 
   if (profile_info.mode == StartupProfileMode::kError) {
+    bool profile_dir_specified =
+        profiles::IsMultipleProfilesEnabled() &&
+        parsed_command_line.HasSwitch(switches::kProfileDirectory);
     ProfileErrorType error_type =
         profile_dir_specified ? ProfileErrorType::CREATE_FAILURE_SPECIFIED
                               : ProfileErrorType::CREATE_FAILURE_ALL;
@@ -704,6 +694,49 @@ class ChromeBrowserMainExtraPartsThreadNotifier final
  private:
   base::OnceClosure threads_ready_closure_;
 };
+
+#if BUILDFLAG(IS_WIN)
+// Returns the `ParallelPreReadFileMainDllWin` synthetic trial group name for
+// this client, or an empty view if the client should not be enrolled.
+// Also activates any field trials associated with `SeparateRendererBinary`
+// when the client is in the `kSeparateParallel` or `kSeparateSyncBrowser`
+// groups.
+std::string_view DetermineParallelPreReadExperimentGroup() {
+#if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
+  // Withhold enrollment symmetrically across all arms when
+  // `SeparateRendererBinary` is explicitly overridden on the command line.
+  if (base::FeatureList::GetInstance()->IsFeatureOverriddenFromCommandLine(
+          features::kSeparateRendererBinary.name)) {
+    return {};
+  }
+#endif
+  switch (startup_metric_utils::GetCommon().preread_group()) {
+    case startup_metric_utils::PrereadExperimentGroup::kParallel:
+      return "Enabled";
+    case startup_metric_utils::PrereadExperimentGroup::kSynchronous:
+      return "Control";
+    // Skip enrollment when `kSeparateRendererBinary` is disabled via the
+    // variations framework (kill-switch) so clients running renderers on
+    // `chrome.dll` are not reported under `Separate_*`.
+    case startup_metric_utils::PrereadExperimentGroup::kSeparateParallel:
+#if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
+      if (base::FeatureList::IsEnabled(features::kSeparateRendererBinary)) {
+        return "Separate_Parallel";
+      }
+#endif
+      return {};
+    case startup_metric_utils::PrereadExperimentGroup::kSeparateSyncBrowser:
+#if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
+      if (base::FeatureList::IsEnabled(features::kSeparateRendererBinary)) {
+        return "Separate_SyncBrowser";
+      }
+#endif
+      return {};
+    case startup_metric_utils::PrereadExperimentGroup::kUnknown:
+      return {};
+  }
+}
+#endif  // BUILDFLAG(IS_WIN)
 
 }  // namespace
 
@@ -918,6 +951,7 @@ ChromeBrowserMainParts::~ChromeBrowserMainParts() {
 
 void ChromeBrowserMainParts::SetupMetrics() {
   TRACE_EVENT0("startup", "ChromeBrowserMainParts::SetupMetrics");
+  RegisterTopChromeWebUIMetricsMappingDefaults();
   CHECK(metrics::SubprocessMetricsProvider::CreateInstance());
   metrics::MetricsService* metrics = browser_process_->metrics_service();
   metrics->GetSyntheticTrialRegistry()->AddObserver(
@@ -929,9 +963,7 @@ void ChromeBrowserMainParts::SetupMetrics() {
   // Now that field trials have been created, initializes metrics recording.
   metrics->InitializeMetricsRecordingState();
 
-  startup_data_->chrome_feature_list_creator()
-      ->browser_field_trials()
-      ->RegisterSyntheticTrials();
+  ChromeBrowserFieldTrials::RegisterSyntheticTrials();
 }
 
 // static
@@ -968,38 +1000,21 @@ void ChromeBrowserMainParts::StartMetricsRecording() {
   g_browser_process->metrics_service()->CheckForClonedInstall();
 
 #if BUILDFLAG(IS_WIN)
-  if (base::TimeTicks::GetHighResolutionTimeTicksFieldTrial(&trial_name,
-                                                            &group_name)) {
-    ChromeMetricsServiceAccessor::RegisterSyntheticFieldTrial(
-        trial_name, group_name,
-        variations::SyntheticTrialAnnotationMode::kCurrentLog);
-  }
-
   // The last live timestamp is used to assess whether a browser crash occurred
   // due to a full system crash. Update the last live timestamp on a slow
   // schedule to get the bast possible accuracy for the assessment.
   g_browser_process->metrics_service()->StartUpdatingLastLiveTimestamp();
 
-  // This code runs in the browser process only and the only reason to skip the
-  // preread there is to be part of the ParallelPreReadFileMainDllWin synthetic
-  // trial. Enroll the client accordingly.
-  const bool synchronous_preread_was_skipped =
-      !startup_metric_utils::GetCommon().DidRecordPreRead();
-  ChromeMetricsServiceAccessor::RegisterSyntheticFieldTrial(
-      "ParallelPreReadFileMainDllWin",
-      synchronous_preread_was_skipped ? "Enabled" : "Control");
-
-  if (const std::string_view pin_user32_and_gdi32_group =
-          base::win::GetPinUser32AndGdi32TrialGroup();
-      !pin_user32_and_gdi32_group.empty()) {
-    // Register which arm of the PinUser32AndGdi32InAvailabilityCheck study this
-    // client was enrolled into; see crbug.com/577860802.
+  // Enroll the client in the ParallelPreReadFileMainDllWin synthetic trial
+  // if eligible.
+  if (std::string_view preread_group =
+          DetermineParallelPreReadExperimentGroup();
+      !preread_group.empty()) {
     ChromeMetricsServiceAccessor::RegisterSyntheticFieldTrial(
-        "PinUser32AndGdi32InAvailabilityCheck", pin_user32_and_gdi32_group,
-        variations::SyntheticTrialAnnotationMode::kCurrentLog);
+        "ParallelPreReadFileMainDllWin", preread_group);
   }
 
-#endif
+#endif  // BUILDFLAG(IS_WIN)
 
   g_browser_process->GetMetricsServicesManager()->UpdateUploadPermissions(false);
 }
@@ -1308,7 +1323,7 @@ int ChromeBrowserMainParts::PreCreateThreadsImpl() {
 
   CHECK(!user_data_dir_.empty(), base::NotFatalUntil::M162);
 
-#if !BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
   // Set chrome::DIR_CHILD_MODULE_ROOT before its consumers (e.g.,
   // ChildModuleManager) are created in PreMainMessageLoopRunImpl().
   if (base::FeatureList::IsEnabled(child_module::features::kDynamicPatching)) {
@@ -1752,11 +1767,7 @@ void ChromeBrowserMainParts::PreBrowserStart() {
   // Start the tab manager here so that we give the most amount of time for the
   // other services to start up before we start adjusting the oom priority.
   g_browser_process->GetTabManager()->Start();
-
-  if (webui::ShouldUseTopChromeWebUIProfile()) {
-    webui::CreateTopChromeWebUIProfile();
-  }
-#endif
+#endif  // !BUILDFLAG(IS_ANDROID)
 
   // The RulesetService will make the filtering rules available to renderers
   // immediately after its construction, provided that the rules are already
@@ -1957,6 +1968,16 @@ int ChromeBrowserMainParts::PreMainMessageLoopRunImpl() {
   RegisterChromeWebUIConfigs();
   RegisterChromeUntrustedWebUIConfigs();
 
+  // Created before the initial profile, since, on Android, Java creates the
+  // WebUI tab strip new tab button of the first window as soon as it is
+  // notified of that profile, inside CreateInitialProfile(). Note: This profile
+  // is never destroyed on Android. Android kills the browser process without
+  // running the shutdown path that destroys the profiles, since
+  // PostMainMessageLoopRun() is never reached there.
+  if (webui::ShouldUseTopChromeWebUIProfile()) {
+    webui::CreateTopChromeWebUIProfile();
+  }
+
   // This step is costly and is already measured in Startup.CreateFirstProfile
   // and more directly Profile.CreateAndInitializeProfile.
   StartupProfileInfo profile_info = CreateInitialProfile(
@@ -2081,12 +2102,6 @@ int ChromeBrowserMainParts::PreMainMessageLoopRunImpl() {
   // This can't be created in the BrowserProcessImpl constructor because it
   // needs to read prefs that get set after that runs.
   //browser_process_->intranet_redirect_detector();
-
-#if BUILDFLAG(ENABLE_PDF)
-  chrome_pdf::features::SetIsOopifPdfPolicyEnabled(
-      g_browser_process->local_state()->GetBoolean(
-          prefs::kPdfViewerOutOfProcessIframeEnabled));
-#endif
 
 #if BUILDFLAG(ENABLE_PRINT_PREVIEW) && !defined(OFFICIAL_BUILD)
   if (base::CommandLine::ForCurrentProcess()->HasSwitch(

@@ -4,6 +4,8 @@
 
 #include "third_party/blink/renderer/modules/csspaint/nativepaint/clip_path_paint_definition.h"
 
+#include <cmath>
+
 #include "cc/paint/paint_recorder.h"
 #include "third_party/blink/renderer/core/animation/basic_shape_interpolation_functions.h"
 #include "third_party/blink/renderer/core/animation/css/compositor_keyframe_double.h"
@@ -34,6 +36,7 @@
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
 #include "third_party/blink/renderer/core/style/geometry_box_clip_path_operation.h"
 #include "third_party/blink/renderer/core/style/shape_clip_path_operation.h"
+#include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
 #include "third_party/blink/renderer/platform/geometry/path_builder.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/heap/member.h"
@@ -433,12 +436,13 @@ struct DowncastTraits<ClipPathPaintWorkletInput> {
 // static
 Animation* ClipPathPaintDefinition::GetAnimationIfCompositable(
     const Element* element) {
-  if (!element->GetElementAnimations()) {
+  if (!element->GetComputedStyle() || !element->GetElementAnimations()) {
     return nullptr;
   }
 
+  ElementAnimations* element_animations = element->GetElementAnimations();
   Animation* compositable_animation =
-      element->GetElementAnimations()->PaintWorkletClipPathAnimation();
+      element_animations->PaintWorkletClipPathAnimation();
 
   if (!compositable_animation) {
     return nullptr;
@@ -446,7 +450,15 @@ Animation* ClipPathPaintDefinition::GetAnimationIfCompositable(
 
   DCHECK(compositable_animation->Affects(*element, GetCSSPropertyClipPath()));
 
-  if (element->GetElementAnimations()->CompositedClipPathStatus() ==
+  if (element->GetDocument().NeedsLayoutTreeUpdate()) {
+    if (NativePaintWorkletData* npw_data =
+            element_animations->GetClipPathNpwData()) {
+      npw_data->DeferCompositingDecision();
+    }
+    return nullptr;
+  }
+
+  if (element_animations->CompositedClipPathStatus() ==
       ElementAnimations::CompositedPaintStatus::kComposited) {
     DCHECK(AnimationIsValidForPaintWorklets(compositable_animation, element,
                                             GetCSSPropertyClipPath(),
@@ -459,11 +471,10 @@ Animation* ClipPathPaintDefinition::GetAnimationIfCompositable(
                                         ValidateClipPathValue)) {
     return nullptr;
   }
-  if (!element->GetComputedStyle() || !element->GetElementAnimations() ||
-      element->GetElementAnimations()->PaintWorkletClipPathAnimation() !=
-          compositable_animation) {
-    return nullptr;
-  }
+  DCHECK(element->GetComputedStyle());
+  DCHECK_EQ(element->GetElementAnimations(), element_animations);
+  DCHECK_EQ(element_animations->PaintWorkletClipPathAnimation(),
+            compositable_animation);
   return compositable_animation;
 }
 
@@ -556,6 +567,8 @@ scoped_refptr<Image> ClipPathPaintDefinition::Paint(
     int worklet_id) {
   DCHECK(node.IsElementNode());
   const Element* element = To<Element>(&node);
+  DCHECK(!element->GetDocument().NeedsLayoutTreeUpdate());
+  ScriptForbiddenScope forbid_script;
   StyleResolverState state(element->GetDocument(),
                            *const_cast<Element*>(element));
   state.CreateNewClonedStyle(element->ComputedStyleRef());
@@ -614,14 +627,7 @@ scoped_refptr<Image> ClipPathPaintDefinition::Paint(
     }
 
     offsets.push_back(frame->Offset());
-
-    const TimingFunction& timing_function = frame->Easing();
-    // LinearTimingFunction::CloneToCC() returns nullptr as it is shared.
-    if (timing_function.GetType() == TimingFunction::Type::LINEAR) {
-      timing_functions.push_back(gfx::LinearTimingFunction::Create());
-    } else {
-      timing_functions.push_back(timing_function.CloneToCC());
-    }
+    timing_functions.push_back(frame->Easing().CloneToCC());
   }
   progress = effect->Progress();
   SkPath static_path =
@@ -661,6 +667,8 @@ std::optional<gfx::RectF> ComputeKeyframeUnionIncludingExtrapolation(
     const Element* element,
     const KeyframeEffect* effect,
     bool* rounded_inset_is_empty) {
+  DCHECK(!element->GetDocument().NeedsLayoutTreeUpdate());
+  ScriptForbiddenScope forbid_script;
   StyleResolverState state(element->GetDocument(),
                            *const_cast<Element*>(element));
   state.CreateNewClonedStyle(element->ComputedStyleRef());
@@ -709,6 +717,10 @@ std::optional<gfx::RectF> ComputeKeyframeUnionIncludingExtrapolation(
   double min_total_progress = 0.0;
   double max_total_progress = 1.0;
   effect_timing->Range(&min_total_progress, &max_total_progress);
+  if (!std::isfinite(min_total_progress) ||
+      !std::isfinite(max_total_progress)) {
+    return std::nullopt;
+  }
 
   for (unsigned i = 0; i < frames->size(); i++) {
     const BasicShape* cur_shape = animated_shapes[i];
@@ -727,15 +739,35 @@ std::optional<gfx::RectF> ComputeKeyframeUnionIncludingExtrapolation(
     if (range <= 0.0) {
       continue;
     }
+
     double min_progress =
-        i == 0 ? ((min_total_progress - frames->at(0)->Offset()) / range) : 0.0;
+        (min_total_progress - frames->at(i)->Offset()) / range;
     double max_progress =
-        (i + 2) == frames->size()
-            ? ((max_total_progress - frames->at(i)->Offset()) / range)
-            : 1.0;
+        (max_total_progress - frames->at(i)->Offset()) / range;
+
+    // This can happen when an effect timing function prevents global progress
+    // from reaching certain keyframe pairs. In this case, we do nothing, as no
+    // interpolation will occur.
+    if (!(min_progress < max_progress)) {
+      continue;
+    }
+
+    // Extrapolation only occurs for the 1st and last keyframes.
+    // Function should return early if neither of these are true once
+    // crbug.com/474206417 is fixed.
+    if (i > 0) {
+      min_progress = 0.0;
+    }
+    if (i + 2 < frames->size()) {
+      max_progress = 1.0;
+    }
 
     TimingFunction& timing = frames->at(i)->Easing();
     timing.Range(&min_progress, &max_progress);
+    if (!std::isfinite(static_cast<float>(min_progress)) ||
+        !std::isfinite(static_cast<float>(max_progress))) {
+      return std::nullopt;
+    }
 
     // If the timing function results in values outside [0,1], this
     // will result in extrapolated values that could potentially be

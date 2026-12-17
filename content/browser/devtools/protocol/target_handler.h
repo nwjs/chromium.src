@@ -97,6 +97,7 @@ class TargetHandler : public DevToolsDomainHandler,
       std::optional<std::string> target_id,
       std::unique_ptr<Target::TargetInfo>* target_info) override;
   Response ActivateTarget(const std::string& target_id) override;
+  Response LoadTarget(const std::string& target_id) override;
   Response CloseTarget(const std::string& target_id,
                        bool* out_success) override;
   void ExposeDevToolsProtocol(
@@ -117,6 +118,11 @@ class TargetHandler : public DevToolsDomainHandler,
   Response GetBrowserContexts(
       std::unique_ptr<protocol::Array<String>>* browser_context_ids,
       std::optional<std::string>* default_browser_context_id) override;
+  // `browser_context_id` is only permitted in `AccessMode::kBrowser`. Hidden
+  // targets created from other sessions are scoped to the attached
+  // `BrowserContext`; non-hidden targets are created by the embedder via
+  // `DevToolsManagerDelegate::CreateNewTarget()`, which is responsible for
+  // choosing the `BrowserContext` (the Chrome embedder uses the attached one).
   Response CreateTarget(const std::string& url,
                         std::optional<int> left,
                         std::optional<int> top,
@@ -186,6 +192,8 @@ class TargetHandler : public DevToolsDomainHandler,
                              bool wait_for_debugger_on_start,
                              bool flatten,
                              base::OnceClosure callback);
+  // Returns true if an auto-attached session is attached to a tab target.
+  bool HasAutoAttachedTab() const;
   void UpdateAgentHostObserver();
 
   // DevToolsAgentHostObserver implementation.
@@ -213,8 +221,7 @@ class TargetHandler : public DevToolsDomainHandler,
   // !auto_attach_related_targets_.empty())
   std::unique_ptr<TargetFilter> auto_attach_target_filter_;
   bool wait_for_debugger_on_start_ = false;
-  std::map<DevToolsAgentHost*, raw_ptr<Session, CtnExperimental>>
-      auto_attached_sessions_;
+  std::map<DevToolsAgentHost*, raw_ptr<Session>> auto_attached_sessions_;
   base::flat_map<TargetAutoAttacher*, bool /* wait_for_debugger_on_start */>
       auto_attach_related_targets_;
   bool auto_attach_service_workers_ = true;
@@ -222,10 +229,10 @@ class TargetHandler : public DevToolsDomainHandler,
   std::unique_ptr<TargetFilter> discover_target_filter_;
   bool observing_agent_hosts_ = false;
   std::map<std::string, std::unique_ptr<Session>> attached_sessions_;
-  std::set<raw_ptr<DevToolsAgentHost, SetExperimental>> reported_hosts_;
+  std::set<raw_ptr<DevToolsAgentHost>> reported_hosts_;
   base::flat_set<std::string> dispose_on_detach_context_ids_;
   base::flat_map<std::string, net::ProxyConfig> contexts_with_overridden_proxy_;
-  base::flat_set<raw_ptr<Throttle, CtnExperimental>> throttles_;
+  base::flat_set<raw_ptr<Throttle>> throttles_;
   std::optional<net::ProxyConfig> pending_proxy_config_;
   HiddenTargetManager hidden_target_manager_;
 

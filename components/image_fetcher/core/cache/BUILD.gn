@@ -19,11 +19,13 @@ static_library("cache") {
     "//components/image_fetcher/core:metrics",
     "//components/leveldb_proto",
     "//components/prefs",
+    "//crypto",
     "//net",
   ]
   public_deps = [
     ":types",
     "//base",
+    "//components/image_fetcher/core:types",
   ]
 }
 

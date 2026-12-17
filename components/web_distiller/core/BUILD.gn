@@ -6,6 +6,10 @@ source_set("prefs") {
   sources = [ "pref_names.h" ]
 }
 
+source_set("url_constants") {
+  sources = [ "url_constants.h" ]
+}
+
 component("web_distiller_features") {
   defines = [ "IS_WEB_DISTILLER_FEATURES_IMPL" ]
 
@@ -20,10 +24,6 @@ component("web_distiller_features") {
     ":prefs",
     "//base",
   ]
-
-  if (is_android) {
-    deps += [ "//components/web_distiller/core/android:jni_headers" ]
-  }
 }
 
 action("web_distiller_viewer_js") {
@@ -67,7 +67,6 @@ static_library("core") {
     "page_features.h",
     "task_tracker.cc",
     "task_tracker.h",
-    "url_constants.h",
     "url_utils.cc",
     "url_utils.h",
     "viewer.cc",
@@ -82,6 +81,7 @@ static_library("core") {
 
   public_deps = [
     ":prefs",
+    ":url_constants",
     "//components/web_distiller/core:web_distiller_features",
     "//components/web_distiller/core/proto",
     "//net",
@@ -173,6 +173,7 @@ source_set("unit_tests") {
     "//components/resources",
     "//components/strings",
     "//components/sync_preferences:test_support",
+    "//components/web_distiller/core/eligibility:unit_tests",
     "//testing/gmock",
     "//testing/gtest",
     "//ui/base",

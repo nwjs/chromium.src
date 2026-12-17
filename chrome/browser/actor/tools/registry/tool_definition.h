@@ -106,7 +106,11 @@ enum class ToolId {
   // Searches within the currently active website using its search bar or
   // OpenSearch Description Document (OSDD) template.
   kSiteBasedSearch = 40,
-  kMaxValue = kSiteBasedSearch,
+  // Captures a screenshot of the active webpage's current viewport.
+  kGetScreenshot = 41,
+  // Reports what the user pointed at on the active webpage.
+  kGetPointer = 42,
+  kMaxValue = kGetPointer,
 };
 // In-memory metadata and parameter schema for a shared browser tool. Prefer
 // building instances with `ToolDefinitionBuilder`.

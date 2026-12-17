@@ -37,17 +37,14 @@ class ProfileMenuCoordinator {
   ProfileMenuCoordinator& operator=(const ProfileMenuCoordinator&) = delete;
   ~ProfileMenuCoordinator();
 
-  // Shows the the profile bubble for this browser.
+  // Shows the profile bubble for this browser.
   //
   // If `from_avatar_promo` is set, then trigger of the menu originated from a
   // promo that was shown on the AvatarButton.
   //
-  // `keep_anchor_visible` is kept alive until the menu is closed, or destroyed
-  // immediately if no menu is shown, so callers can keep the avatar button
-  // visible while the menu is anchored to it.
-  void Show(bool is_source_accelerator,
-            bool from_avatar_promo = false,
-            base::ScopedClosureRunner keep_anchor_visible = {});
+  // The avatar button is kept visible (e.g. popped out of toolbar overflow)
+  // while the menu is anchored to it.
+  void Show(bool is_source_accelerator, bool from_avatar_promo = false);
 
   // Returns true if the bubble is currently showing for the owning browser.
   bool IsShowing() const;
@@ -60,16 +57,24 @@ class ProfileMenuCoordinator {
   BrowserWindowInterface* GetBrowser();
   Profile* GetProfile();
 
-  views::BubbleAnchor GetAvatarToolbarButton();
-
   void ShowWithPromoResults(bool is_source_accelerator,
-                            bool from_avatar_promo,
-                            base::ScopedClosureRunner keep_anchor_visible
+                            bool from_avatar_promo
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
                             ,
                             signin::ProfileMenuAvatarButtonPromoInfo promo_info
 #endif
   );
+
+  // `keep_anchor_visible` is the lock from `ShowWithPromoResults()`'s
+  // `RunWhenVisible()` call (empty for the `BrowserElements` fallback), and is
+  // held until the bubble closes.
+  void ShowBubble(bool is_source_accelerator,
+                  bool from_avatar_promo,
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+                  signin::ProfileMenuAvatarButtonPromoInfo promo_info,
+#endif
+                  views::BubbleAnchor anchor,
+                  base::ScopedClosureRunner keep_anchor_visible);
 
   // TODO(crbug.com/425953501): Replace with `ToolbarButtonProvider` once this
   // bug is fixed.

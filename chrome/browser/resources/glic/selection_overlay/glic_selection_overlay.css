@@ -25,6 +25,8 @@
   display: grid;
   pointer-events: auto;
   position: relative;
+  /* Prevent browser touch gestures from cancelling region selection drags. */
+  touch-action: none;
 
   /* Disable native dragging */
   user-select: none;
@@ -174,13 +176,13 @@
   visibility: hidden;
 }
 
-/* Clicks dismiss the overlay instead of drawing a region, so show the normal
- * cursor. */
-:host([disable-multi-select]) #selectionOverlay {
+/* With a selection and the side panel closed, another region can't be drawn,
+ * so show the normal cursor. */
+:host([has-selection]:not([side-panel-open])) #selectionOverlay {
   cursor: default;
 }
 
-:host([disable-multi-select]) #cursor {
+:host([has-selection]:not([side-panel-open])) #cursor {
   visibility: hidden;
 }
 
@@ -304,6 +306,7 @@
   flex-direction: row;
   gap: 6px;
   max-width: 100%;
+  position: relative;
 }
 
 .searchbox-pill {
@@ -316,29 +319,73 @@
   display: flex;
   height: 44px;
   max-width: 100%;
+  overflow: hidden;
   padding: 0;
   padding-inline-end: 6px;
   padding-inline-start: 12px;
+  position: relative;
   transition: box-shadow 200ms ease;
   width: 320px;
+  z-index: 2;
 }
 
-.sparkle-icon {
+.searchbox-pill-ghost {
+  margin: 0;
+  pointer-events: none;
+  position: absolute;
+  transition: none;
+  z-index: 1;
+}
+
+.searchbox-pill-spacer {
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.endpoint-icon {
   align-items: center;
+  border-radius: 50%;
   display: flex;
   flex-shrink: 0;
-  height: 20px;
+  height: 28px;
   justify-content: center;
-  margin-right: 8px;
+  margin-inline: -4px 4px;
+  width: 28px;
+}
+
+.endpoint-icon-image {
+  flex-shrink: 0;
+  height: 20px;
   width: 20px;
 }
 
-.sparkle-icon img {
-  height: 100%;
-  width: 100%;
+.endpoint-icon-image.gemini {
+  background: url('/spark.svg') center / 20px no-repeat;
 }
 
-#promptInput {
+/* <if expr="_google_chrome"> */
+.endpoint-icon-image.google-search {
+  background: url('/google_search.svg') center / 20px no-repeat;
+}
+/* </if> */
+/* <if expr="not _google_chrome"> */
+.endpoint-icon-image.google-search {
+  background-color: var(--cr-fallback-color-on-surface-subtle);
+  mask: url('/google_search.svg') center / 16px no-repeat;
+}
+/* </if> */
+
+.visually-hidden {
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+.prompt-input {
   background: transparent;
   border: none;
   color: var(--cr-primary-text-color);
@@ -346,15 +393,16 @@
   font-family: inherit;
   font-size: 14px;
   line-height: 20px;
+  min-width: 0;
   outline: none;
   padding: 0;
 }
 
-#promptInput::placeholder {
+.prompt-input::placeholder {
   color: var(--cr-fallback-color-outline);
 }
 
-#submitPromptButton {
+.submit-prompt-button {
   --cr-icon-button-fill-color: #000;
   --cr-icon-button-hover-background-color: #A8C7FA;
   --cr-icon-button-icon-size: 18px;
@@ -365,13 +413,13 @@
   background-color: #9dd2ff;
 }
 
-#submitPromptButton[hidden] {
+.submit-prompt-button[hidden] {
   display: none;
 }
 
 /* cr-icon-button turns off pointer events when disabled, which would hide
    the tooltip. */
-#submitPromptButton[disabled] {
+.submit-prompt-button[disabled] {
   pointer-events: auto;
 }
 
@@ -389,7 +437,9 @@
   align-items: flex-start;
   flex-direction: column;
   gap: 6px;
+  position: relative;
   width: 320px;
+  z-index: 3;
 }
 
 #floatingPromptContainer[above-selection] .searchbox-row + .action-chips-row {
@@ -398,7 +448,8 @@
 
 .action-chip,
 .settings-button,
-.dogfood-feedback-button {
+.dogfood-feedback-button,
+.endpoint-switcher-button {
   --cr-button-background-color: var(--cr-fallback-color-surface);
   --cr-button-border: none;
   --cr-button-height: 30px;
@@ -410,6 +461,18 @@
   padding-block: 5px;
   padding-inline: 10px;
   white-space: nowrap;
+}
+
+.endpoint-switcher-button {
+  --cr-button-height: 44px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  height: 44px;
+  min-width: 44px;
+  padding: 0;
+  position: relative;
+  width: 44px;
+  z-index: 0;
 }
 
 .searchbox-row + .action-chips-row > .action-chip {
@@ -446,7 +509,8 @@
 /* The hover background is a capsule inset from the edge of the button. */
 .action-chip::part(hoverBackground),
 .settings-button::part(hoverBackground),
-.dogfood-feedback-button::part(hoverBackground) {
+.dogfood-feedback-button::part(hoverBackground),
+.endpoint-switcher-button::part(hoverBackground) {
   background: var(--cr-hover-on-subtle-background-color);
   border-radius: inherit;
   inset: 2px;
@@ -568,7 +632,8 @@
   display: none;
 }
 
-/* The card takes the chips' place. */
+/* The card takes the prompt box and chips' place. */
+.searchbox-row:has(~ #inlineFulfillmentHost > *),
 .action-chips-row:has(~ #inlineFulfillmentHost > *) {
   display: none;
 }
@@ -664,7 +729,8 @@
   .action-chip,
   .searchbox-pill,
   .settings-button,
-  .dogfood-feedback-button {
+  .dogfood-feedback-button,
+  .endpoint-switcher-button {
     border: 1px solid ButtonBorder;
   }
 }

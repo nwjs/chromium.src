@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -356,6 +357,42 @@ TEST_F(FamilyLinkSettingsServiceTest, SetLocalSetting) {
   EXPECT_EQ(kSettingsValue, string_value);
 }
 
+TEST_F(FamilyLinkSettingsServiceTest, SetLocalSettings) {
+  settings_service_.SetLocalSetting(kSettingsName, base::Value(kSettingsValue));
+  settings_service_.SetLocalSetting(kSafeSitesEnabled, base::Value(true));
+
+  MockSubscriber mock_subscriber;
+  std::optional<base::DictValue> notified_settings;
+
+  // Expect the initial notification upon subscription.
+  EXPECT_CALL(mock_subscriber, OnNewSettingsAvailable(testing::_)).Times(1);
+  base::CallbackListSubscription subscription =
+      settings_service_.SubscribeForSettingsChange(
+          base::BindRepeating(&MockSubscriber::OnNewSettingsAvailable,
+                              base::Unretained(&mock_subscriber)));
+  testing::Mock::VerifyAndClearExpectations(&mock_subscriber);
+
+  // Updating multiple local settings at once should invoke subscribers once
+  // with all updated values while preserving existing keys.
+  EXPECT_CALL(mock_subscriber, OnNewSettingsAvailable(testing::_))
+      .Times(1)
+      .WillOnce([&notified_settings](const base::DictValue& settings) {
+        notified_settings = settings.Clone();
+      });
+
+  base::DictValue new_settings;
+  new_settings.Set(kContentPackDefaultFilteringBehavior,
+                   static_cast<int>(FilteringBehavior::kAllow));
+  new_settings.Set(kSafeSitesEnabled, false);
+  settings_service_.SetLocalSettings(std::move(new_settings));
+
+  ASSERT_TRUE(notified_settings.has_value());
+  EXPECT_EQ(notified_settings->FindStr(kSettingsName), kSettingsValue);
+  EXPECT_EQ(notified_settings->FindInt(kContentPackDefaultFilteringBehavior),
+            static_cast<int>(FilteringBehavior::kAllow));
+  EXPECT_EQ(notified_settings->FindBool(kSafeSitesEnabled), false);
+}
+
 TEST_F(FamilyLinkSettingsServiceTest, UploadItem) {
   UploadSplitItem("foo", "bar");
   UploadSplitItem("blurp", "baz");
@@ -479,8 +516,6 @@ TEST_F(FamilyLinkSettingsServiceTest, CheckDefaultValues) {
   // at settings service initialization.
   EXPECT_FALSE(pref_store->GetValue(
       prefs::kSkipParentApprovalToInstallExtensions, &value));
-  EXPECT_FALSE(pref_store->GetValue(
-      prefs::kDefaultSupervisedUserFilteringBehavior, &value));
 }
 
 class FamilyLinkSettingsServiceValuePropagationTest
@@ -522,10 +557,6 @@ INSTANTIATE_TEST_SUITE_P(
          supervised_user::kSkipParentApprovalToInstallExtensions,
          prefs::kSkipParentApprovalToInstallExtensions,
          []() { return base::Value(true); }},
-        {"kDefaultSupervisedUserFilteringBehavior",
-         supervised_user::kContentPackDefaultFilteringBehavior,
-         prefs::kDefaultSupervisedUserFilteringBehavior,
-         []() { return base::Value(0); }},
     }),
     [](const testing::TestParamInfo<
         FamilyLinkSettingsServiceValuePropagationTest::ParamType>& info) {

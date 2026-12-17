@@ -13,7 +13,6 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
-#include "chrome/browser/apps/app_service/app_service_proxy_forward.h"
 #include "chrome/browser/ash/app_list/search/search_provider.h"
 #include "components/services/app_service/public/cpp/app_registry_cache.h"
 #include "components/services/app_service/public/cpp/icon_cache.h"
@@ -57,6 +56,9 @@ class AppSearchDataSource : public apps::AppRegistryCache::Observer {
 
   // Immediately update the app info cache if it's not fresh.
   void RefreshIfNeeded();
+
+  // Sweeps unreferenced icons from `icon_cache_`.
+  void SweepIconCache();
 
   // Returns app recommendations (zero-state search results).
   SearchProvider::Results GetRecommendations();

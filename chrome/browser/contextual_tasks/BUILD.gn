@@ -2,6 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//build/config/ui.gni")
 import("//components/guest_view/buildflags/buildflags.gni")
 import("//components/signin/features.gni")
 import("//extensions/buildflags/buildflags.gni")
@@ -58,6 +59,7 @@ source_set("contextual_tasks") {
     "//extensions/buildflags",
     "//net",
     "//ui/base/unowned_user_data",
+    "//ui/gfx/geometry",
   ]
 
   public_deps = [
@@ -72,6 +74,7 @@ source_set("contextual_tasks") {
     "//components/keyed_service/core",
     "//components/lens",
     "//components/lens:lens_url_utils",
+    "//components/omnibox/common",
     "//components/page_content_annotations/content:page_embeddings",
     "//components/page_content_annotations/core",
     "//components/passage_embeddings/core:passage_embeddings_types",
@@ -192,6 +195,7 @@ source_set("impl") {
     "//chrome/browser/search",
     "//chrome/browser/search_engines",
     "//chrome/browser/signin",
+    "//chrome/browser/speech",
     "//chrome/browser/subscription_eligibility",
     "//chrome/browser/sync",
     "//chrome/browser/tab_list",
@@ -200,6 +204,7 @@ source_set("impl") {
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/contextual_search",
     "//chrome/browser/ui/omnibox",
+    "//chrome/browser/ui/tabs:page_context_eligibility_helper",
     "//chrome/browser/ui/tabs:tabs_public",
     "//chrome/browser/ui/webui/new_tab_page/composebox/variations",
     "//chrome/common:channel_info",
@@ -213,10 +218,12 @@ source_set("impl") {
     "//components/omnibox/browser",
     "//components/omnibox/common",
     "//components/omnibox/common:features",
+    "//components/optimization_guide/content/browser:page_context_eligibility",
     "//components/optimization_guide/core:model_execution",
     "//components/optimization_guide/proto:optimization_guide_proto",
     "//components/page_content_annotations/core",
     "//components/search",
+    "//components/search_engines",
     "//components/sessions",
     "//components/sessions:session_id",
     "//components/sync/base",
@@ -231,9 +238,11 @@ source_set("impl") {
 
   if (enable_extensions_core) {
     deps += [
+      "//chrome/browser:browser_process",
       "//chrome/browser/ui/webui/cr_components/searchbox:plural_string_provider",
       "//extensions/browser",
       "//extensions/common",
+      "//ui/base",
     ]
   }
 
@@ -389,6 +398,7 @@ source_set("user_data") {
     "//base",
     "//chrome/browser/autocomplete:aim_eligibility_service",
     "//chrome/browser/contextual_search",
+    "//chrome/browser/media/webrtc",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/signin",
     "//chrome/browser/tab_list",
@@ -402,6 +412,7 @@ source_set("user_data") {
     "//components/omnibox/browser",
     "//components/omnibox/common",
     "//components/omnibox/common:features",
+    "//components/permissions",
     "//components/sessions",
     "//components/signin/public/identity_manager",
     "//components/tabs:public",
@@ -435,10 +446,6 @@ source_set("tab_restore") {
   ]
 }
 
-proto_library("list_accounts_proto") {
-  sources = [ "list_accounts_response.proto" ]
-}
-
 source_set("ui_impl") {
   sources = [
     "contextual_search_session_finder.cc",
@@ -468,7 +475,6 @@ source_set("ui_impl") {
   ]
   deps = [
     ":impl",
-    ":list_accounts_proto",
     ":tab_restore",
     ":ui",
     ":user_data",
@@ -484,6 +490,7 @@ source_set("ui_impl") {
     "//chrome/browser/feedback",
     "//chrome/browser/feedback:feedback_enum",
     "//chrome/browser/glic/browser_ui",
+    "//chrome/browser/media/webrtc",
     "//chrome/browser/optimization_guide",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/profiles:profile_manager",
@@ -510,6 +517,7 @@ source_set("ui_impl") {
     "//chrome/browser/ui/webui/cr_components/searchbox:searchbox_impl",
     "//chrome/browser/ui/webui/new_tab_page/composebox/variations",
     "//chrome/browser/ui/webui/sanitized_image:sanitized_image_source",
+    "//chrome/common:channel_info",
     "//components/application_locale_storage",
     "//components/content_settings/browser",
     "//components/contextual_search:prefs",
@@ -530,6 +538,7 @@ source_set("ui_impl") {
     "//components/shared_highlighting/core/common",
     "//components/tabs:public",
     "//components/url_deduplication",
+    "//components/version_info:channel",
     "//components/zoom",
     "//content/public/browser",
     "//extensions/buildflags",
@@ -554,7 +563,6 @@ source_set("ui_impl") {
       ":jni_headers",
       "//chrome/browser/android:tabs_public",
       "//chrome/browser/context_sharing/tab_bottom_sheet/android",
-      "//chrome/browser/media/webrtc",
       "//chrome/browser/ui/side_panel/android",
       "//components/messages/android",
     ]
@@ -568,16 +576,19 @@ source_set("ui_impl") {
       "location_bar_stub.cc",
     ]
     deps += [
+      "//chrome/app:command_ids",
       "//chrome/browser:file_select_helper",
       "//chrome/browser/pdf",
       "//chrome/browser/resources/contextual_tasks:resources",
       "//chrome/browser/resources/webui_toolbar_shared:resources",
       "//chrome/browser/tab_list",
+      "//chrome/browser/ui:accelerator_table",
       "//chrome/browser/ui:browser_actions",
       "//chrome/browser/ui:browser_content_setting_bubble_model_delegate",
       "//chrome/browser/ui/interaction",
       "//chrome/browser/ui/lens",
       "//chrome/browser/ui/tabs:tab_strip",
+      "//chrome/browser/ui/toasts",
       "//chrome/browser/ui/user_education",
       "//chrome/browser/ui/views:bubble_anchor_util_views",
       "//chrome/browser/ui/views/bubble",
@@ -593,12 +604,13 @@ source_set("ui_impl") {
       "//components/embedder_support:user_agent",
       "//components/feature_engagement/public",
       "//components/page_info",
-      "//components/subresource_filter/core/browser",
       "//services/network/public/cpp",
       "//services/network/public/mojom",
       "//third_party/blink/public/common:headers",
       "//third_party/lens_server_proto:lens_overlay_proto",
       "//third_party/protobuf:protobuf_lite",
+      "//ui/base",
+      "//ui/content_accelerators",
       "//ui/views/controls/webview",
       "//url",
     ]
@@ -646,6 +658,7 @@ source_set("ui_impl") {
     deps += [
       "//chrome/browser/ui:browser_window_header",
       "//chrome/browser/ui/views/frame:browser_view_header",
+      "//chrome/browser/ui/views/frame:top_container_view",
     ]
   }
 }
@@ -735,9 +748,11 @@ if (!is_android) {
       ":user_data",
       "//base",
       "//base/test:test_support",
+      "//chrome/app:branded_strings",
       "//chrome/browser",
       "//chrome/browser:browser_process",
       "//chrome/browser/contextual_cueing",
+      "//chrome/browser/feedback:feedback_enum",
       "//chrome/browser/optimization_guide",
       "//chrome/browser/optimization_guide:test_support",
       "//chrome/browser/page_content_annotations",
@@ -750,6 +765,7 @@ if (!is_android) {
       "//chrome/browser/ui:browser_commands",
       "//chrome/browser/ui:browser_tabstrip",
       "//chrome/browser/ui/actions:actions_headers",
+      "//chrome/browser/ui/browser_window",
       "//chrome/browser/ui/browser_window:create_browser_window",
       "//chrome/browser/ui/browser_window/test:test_support",
       "//chrome/browser/ui/hats:test_support",
@@ -760,13 +776,18 @@ if (!is_android) {
       "//chrome/browser/ui/side_panel",
       "//chrome/browser/ui/tabs:page_context_eligibility_helper",
       "//chrome/browser/ui/test:dialog",
+      "//chrome/browser/ui/toasts",
       "//chrome/browser/ui/views:bubble_anchor_util_views",
       "//chrome/browser/ui/views/frame:browser_view_header",
       "//chrome/browser/ui/views/permissions",
       "//chrome/browser/ui/views/profiles:profiles_pixel_test_utils",
       "//chrome/browser/ui/webui:webui_util",
+      "//chrome/browser/ui/webui/feedback",
       "//chrome/browser/ui/webui/searchbox:searchbox_test_utils",
+      "//chrome/common:constants",
       "//chrome/test:test_support",
+      "//chrome/test/base:browser_test_waiters",
+      "//chrome/test/permissions",
       "//components/content_settings/browser",
       "//components/contextual_search:test_support",
       "//components/contextual_tasks/public:feature_list",
@@ -782,6 +803,7 @@ if (!is_android) {
       "//components/page_content_annotations/core:test_support",
       "//components/passage_embeddings/core",
       "//components/passage_embeddings/core:test_support",
+      "//components/prefs",
       "//components/sessions",
       "//components/signin/public/base",
       "//components/signin/public/identity_manager",
@@ -808,6 +830,13 @@ if (!is_android) {
 
     if (enable_pdf) {
       deps += [ "//chrome/browser/pdf:pdf_extension_test_base" ]
+    }
+
+    if (is_chromeos) {
+      deps += [
+        "//ash/webui/os_feedback_ui:url_constants",
+        "//chrome/browser/ash/system_web_apps",
+      ]
     }
   }
 }
@@ -846,6 +875,7 @@ source_set("unit_tests") {
     sources += [
       "android/contextual_tasks_bridge_unittest.cc",
       "android/contextual_tasks_omnibox_query_helper_unittest.cc",
+      "android/contextual_tasks_panel_host_desktop_android_unittest.cc",
     ]
   } else {
     sources += [
@@ -860,6 +890,7 @@ source_set("unit_tests") {
 
   if (enable_extensions_core) {
     sources += [
+      "contextual_tasks_extension_config_provider_unittest.cc",
       "contextual_tasks_extension_service_worker_handler_unittest.cc",
       "contextual_tasks_url_loader_throttle_unittest.cc",
     ]
@@ -871,7 +902,6 @@ source_set("unit_tests") {
   deps = [
     ":contextual_tasks",
     ":impl",
-    ":list_accounts_proto",
     ":tab_restore",
     ":test_support",
     ":ui",
@@ -883,8 +913,10 @@ source_set("unit_tests") {
     "//chrome/browser/autocomplete:aim_eligibility_service",
     "//chrome/browser/content_settings",
     "//chrome/browser/contextual_search",
+    "//chrome/browser/media/webrtc",
     "//chrome/browser/optimization_guide",
     "//chrome/browser/optimization_guide:test_support",
+    "//chrome/browser/permissions",
     "//chrome/browser/search_engines",
     "//chrome/browser/sync",
     "//chrome/browser/tab_list",
@@ -897,6 +929,7 @@ source_set("unit_tests") {
     "//chrome/browser/ui/contextual_search",
     "//chrome/browser/ui/hats",
     "//chrome/browser/ui/side_panel:test_support",
+    "//chrome/browser/ui/tabs:page_context_eligibility_helper",
     "//chrome/browser/ui/toolbar/pinned_toolbar",
     "//chrome/browser/ui/webui:webui_util",
     "//chrome/browser/ui/webui/cr_components/searchbox",
@@ -913,20 +946,26 @@ source_set("unit_tests") {
     "//components/omnibox/browser:test_support",
     "//components/omnibox/common",
     "//components/omnibox/common:features",
+    "//components/optimization_guide/content/browser:page_context_eligibility",
     "//components/optimization_guide/core:test_support",
     "//components/optimization_guide/proto:optimization_guide_proto",
     "//components/page_content_annotations/content:page_embeddings",
+    "//components/permissions",
     "//components/permissions:test_support",
     "//components/search_engines:test_support",
     "//components/tabs:test_support",
     "//components/variations:test_support",
+    "//components/vector_icons",
     "//content/test:test_support",
+    "//google_apis:test_support",
     "//services/network:test_support",
     "//services/network/public/cpp",
     "//testing/gmock",
     "//testing/gtest",
+    "//third_party/blink/public/common",
     "//third_party/lens_server_proto:lens_overlay_proto",
     "//ui/actions:actions_headers",
+    "//ui/base",
     "//ui/base/interaction:test_support",
     "//ui/base/unowned_user_data",
     "//ui/display:test_support",
@@ -934,7 +973,9 @@ source_set("unit_tests") {
     "//ui/webui/tracked_element",
   ]
 
-  if (!is_android) {
+  if (is_android) {
+    deps += [ "//ui/android" ]
+  } else {
     deps += [
       "//chrome/app:branded_strings",
       "//chrome/app:generated_resources",
@@ -947,6 +988,7 @@ source_set("unit_tests") {
       "//chrome/browser/ui/tabs:tab_list_bridge",
       "//chrome/browser/ui/tabs:test_support",
       "//chrome/browser/ui/views/contextual_tasks:onboarding_bubble",
+      "//chrome/browser/ui/views/infobars",
       "//chrome/browser/ui/webui/searchbox:searchbox_test_utils",
       "//chrome/test/user_education:impl",
       "//components/feature_engagement/public",
@@ -960,10 +1002,23 @@ source_set("unit_tests") {
       "//ui/views",
       "//ui/views:test_support",
     ]
+
+    if (use_aura) {
+      deps += [
+        "//ui/aura",
+        "//ui/aura:test_support",
+        "//ui/compositor",
+        "//ui/compositor:test_support",
+        "//ui/gfx",
+        "//ui/gfx:test_support",
+        "//ui/wm",
+      ]
+    }
   }
 
   if (enable_extensions_core) {
     deps += [
+      "//base/i18n:test_support",
       "//chrome/browser/extensions",
       "//extensions/common",
     ]
@@ -1109,6 +1164,9 @@ source_set("interactive_ui_tests") {
       "//chrome/browser/contextual_cueing",
       "//chrome/browser/extensions",
       "//chrome/browser/infobars",
+      "//chrome/browser/media/webrtc",
+      "//chrome/browser/signin",
+      "//chrome/browser/signin:test_support",
       "//chrome/browser/ui/omnibox",
       "//chrome/browser/ui/tabs:tab_menu",
 
@@ -1129,6 +1187,7 @@ source_set("interactive_ui_tests") {
       "//chrome/browser/ui/views/frame:browser_view_header",
       "//chrome/browser/ui/views/infobars",
       "//chrome/browser/ui/views/page_action",
+      "//chrome/browser/ui/views/page_action:interactive_test_support",
       "//chrome/browser/ui/views/page_info",
       "//chrome/browser/ui/views/site_data",
       "//chrome/browser/ui/views/toolbar",
@@ -1146,6 +1205,8 @@ source_set("interactive_ui_tests") {
       "//components/sessions",
       "//components/strings:components_strings",
       "//extensions/common",
+      "//google_apis",
+      "//services/network:test_support",
       "//third_party/lens_server_proto:lens_overlay_proto",
       "//ui/base/interaction:test_support",
       "//ui/views",
@@ -1160,6 +1221,8 @@ source_set("interactive_ui_tests") {
       "//chrome/browser/ui/extensions",
       "//chrome/browser/ui/toolbar",
       "//chrome/browser/ui/views/extensions:extensions_menu_entry_view",
+      "//chrome/browser/ui/views/extensions:extensions_menu_main_page_view",
+      "//chrome/browser/ui/views/extensions:extensions_menu_view",
       "//chrome/browser/ui/views/page_info",
       "//extensions:test_support",
       "//extensions/browser",
@@ -1199,6 +1262,7 @@ if (is_android) {
     resources_package = "org.chromium.chrome.browser.contextual_tasks"
 
     sources = [
+      "android/java/src/org/chromium/chrome/browser/contextual_tasks/AskGoogleToolbarButtonController.java",
       "android/java/src/org/chromium/chrome/browser/contextual_tasks/ContextualTaskBottomSheetComponentProvider.java",
       "android/java/src/org/chromium/chrome/browser/contextual_tasks/ContextualTaskBottomSheetContent.java",
       "android/java/src/org/chromium/chrome/browser/contextual_tasks/ContextualTasksBridge.java",
@@ -1221,8 +1285,12 @@ if (is_android) {
       "//chrome/browser/profiles/android:java",
       "//chrome/browser/tab:java",
       "//chrome/browser/tabmodel:java",
+      "//chrome/browser/ui/android/lens:java",
       "//chrome/browser/ui/android/omnibox:java",
       "//chrome/browser/ui/android/strings:ui_strings_grd",
+      "//chrome/browser/ui/android/toolbar:adaptive_features_java",
+      "//chrome/browser/ui/android/toolbar:optional_button_java",
+      "//chrome/browser/ui/browser_window/public/android:browser_window_interface_java",
       "//chrome/browser/ui/browser_window/public/android:java",
       "//chrome/browser/ui/messages/android:java",
       "//components/browser_ui/bottomsheet/android:java",
@@ -1251,6 +1319,7 @@ if (is_android) {
 
   robolectric_library("junit") {
     sources = [
+      "android/java/src/org/chromium/chrome/browser/contextual_tasks/AskGoogleToolbarButtonControllerUnitTest.java",
       "android/java/src/org/chromium/chrome/browser/contextual_tasks/ContextualTasksBridgeRegistrarUnitTest.java",
       "android/java/src/org/chromium/chrome/browser/contextual_tasks/ContextualTasksBridgeUnitTest.java",
       "android/java/src/org/chromium/chrome/browser/contextual_tasks/ContextualTasksUtilsUnitTest.java",
@@ -1273,6 +1342,9 @@ if (is_android) {
       "//chrome/browser/tabmodel:java",
       "//chrome/browser/ui/android/lens:java",
       "//chrome/browser/ui/android/omnibox:java",
+      "//chrome/browser/ui/android/toolbar:adaptive_features_java",
+      "//chrome/browser/ui/android/toolbar:optional_button_java",
+      "//chrome/browser/ui/browser_window/public/android:browser_window_interface_java",
       "//chrome/browser/ui/browser_window/public/android:java",
       "//chrome/browser/ui/messages/android:java",
       "//components/browser_ui/styles/android:java",
@@ -1313,5 +1385,6 @@ source_set("test_support") {
     "//testing/gmock",
     "//testing/gtest",
     "//third_party/omnibox_proto",
+    "//ui/gfx/geometry",
   ]
 }

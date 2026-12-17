@@ -98,9 +98,6 @@ class ASH_EXPORT ScopedOverviewTransformWindow
   // `OverviewItem::RestoreWindow()` for details why we need this.
   void RestoreWindow(bool reset_transform, bool animate);
 
-  // Prepares for overview mode by doing any necessary actions before entering.
-  void PrepareForOverview();
-
   // Sets the opacity of the managed windows.
   void SetOpacity(float opacity);
 
@@ -170,7 +167,7 @@ class ASH_EXPORT ScopedOverviewTransformWindow
   // windows are hidden in overview mode and the visibility of the windows is
   // recovered after overview mode.
   void AddHiddenTransientWindows(
-      const std::vector<raw_ptr<aura::Window, VectorExperimental>>&
+      const std::vector<raw_ptr<aura::Window, DanglingUntriaged>>&
           transient_windows);
 
   void RestoreWindowTree();
@@ -198,11 +195,12 @@ class ASH_EXPORT ScopedOverviewTransformWindow
   // event targeting policy will be sent to NONE. In addition, bubble should not
   // adjust their bounds using the display info as it should stay as is.  Store
   // the original states so we can change them back when destroying |this|.
+  // The decoration (e.g. shadow) of the window is also hidden.
   class TransientInfo {
    public:
     explicit TransientInfo(aura::Window* transient);
     TransientInfo(const TransientInfo&) = delete;
-    TransientInfo& operator=(aura::Window* transient) = delete;
+    TransientInfo& operator=(const TransientInfo&) = delete;
     ~TransientInfo();
 
    private:

@@ -5,7 +5,6 @@
 #ifndef EXTENSIONS_BROWSER_EXTENSION_REGISTRAR_H_
 #define EXTENSIONS_BROWSER_EXTENSION_REGISTRAR_H_
 
-#include <memory>
 #include <set>
 
 #include "base/auto_reset.h"
@@ -17,34 +16,39 @@
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "components/keyed_service/core/keyed_service.h"
-#include "components/sync/model/string_ordinal.h"
-#include "extensions/browser/blocklist_state.h"
 #include "extensions/browser/delayed_install_manager.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_prefs.h"
-#include "extensions/browser/process_manager.h"
 #include "extensions/browser/process_manager_observer.h"
-#include "extensions/browser/unloaded_extension_reason.h"
-#include "extensions/common/extension.h"
+#include "extensions/browser/uninstall_reason.h"
 #include "extensions/common/extension_id.h"
-#include "third_party/blink/public/common/service_worker/service_worker_status_code.h"
 
 namespace base {
 class CommandLine;
 }  // namespace base
+
+namespace blink {
+enum class ServiceWorkerStatusCode;
+}  // namespace blink
 
 namespace content {
 class BrowserContext;
 class DevToolsAgentHost;
 }  // namespace content
 
+namespace syncer {
+class StringOrdinal;
+}  // namespace syncer
+
 namespace extensions {
 class Extension;
 class ExtensionHost;
-class ExtensionPrefs;
 class ExtensionRegistry;
 class ExtensionSystem;
+class ProcessManager;
 class RendererStartupHelper;
+enum class BitMapBlocklistState;
+enum class UnloadedExtensionReason;
 
 // ExtensionRegistrar drives the stages of registering and unregistering
 // extensions for a BrowserContext. It uses the ExtensionRegistry to track
@@ -408,6 +412,12 @@ class ExtensionRegistrar : public KeyedService,
   // about it.
   void ActivateExtension(const Extension* extension, bool is_newly_added);
 
+  // Notifies observers that the extension with `extension_id` was enabled, if
+  // re-adding it through `AddExtension()` left it in `enabled_extensions()`.
+  // Used when the extension is re-added after it was blocklisted or blocked,
+  // which doesn't go through `EnableExtension()`.
+  void TriggerOnEnabledIfReAddedAsEnabled(const ExtensionId& extension_id);
+
   // Triggers the unloaded notifications to deactivate an extension.
   void DeactivateExtension(const Extension* extension,
                            UnloadedExtensionReason reason);
@@ -492,6 +502,12 @@ class ExtensionRegistrar : public KeyedService,
   // Store the ids of reloading extensions. We use this to re-enable extensions
   // which were disabled for a reload.
   ExtensionIdSet reloading_extensions_;
+
+  // Store the ids of terminated extensions that are being reloaded. Unlike
+  // `reloading_extensions_`, these extensions aren't disabled for the reload,
+  // so this is how `AddExtension()` knows to notify observers that the
+  // extension was reloaded.
+  ExtensionIdSet reloading_terminated_extensions_;
 
   // Store the paths of extensions that failed to reload. We use this to retry
   // reload.

@@ -54,6 +54,12 @@ public interface ControlContainer extends TabStripTransitionDelegate {
     int getToolbarHairlineHeight();
 
     /**
+     * Returns the height of the captured toolbar screenshot, which may include the tab strip on
+     * large form factors or edge-to-edge top padding before a recapture.
+     */
+    int getToolbarCaptureHeight();
+
+    /**
      * @param handler The swipe handler to be notified of swipe events on this container.
      */
     void setSwipeHandler(SwipeHandler handler);
@@ -72,6 +78,14 @@ public interface ControlContainer extends TabStripTransitionDelegate {
 
     /** Set the compositor background is initialized. */
     void setCompositorBackgroundInitialized();
+
+    /**
+     * Sets the top margin for the control container, deferring the update while a temporary startup
+     * background drawable is active until it is cleared.
+     *
+     * @param topMargin The top margin in pixels.
+     */
+    void setTopMargin(int topMargin);
 
     /**
      * Returns an instance of the underlying view's layout params that can be mutated; changes will

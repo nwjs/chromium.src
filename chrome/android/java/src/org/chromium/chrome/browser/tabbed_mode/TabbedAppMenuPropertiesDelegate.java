@@ -1646,7 +1646,6 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
         if (currentTab == null
                 || currentTab.isIncognito()
                 || currentTab.getWebContents() == null
-                || !TtcSessionCoordinator.usesMobileSessionUi(mContext)
                 || TtcSessionCoordinator.getServiceIfAvailable(currentTab.getProfile()) == null) {
             return null;
         }
@@ -1658,7 +1657,7 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
                         R.id.ttc_menu_id,
                         R.string.ttc_entrypoint_label,
                         shouldShowIconBeforeItem()
-                                ? R.drawable.ic_mic_white_24dp
+                                ? R.drawable.ic_audio_spark_24dp
                                 : Resources.ID_NULL,
                         isMenuIconAtStart()));
     }
@@ -1676,9 +1675,10 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
             if (MultiWindowUtils.getInstanceCount(PersistedInstanceType.ACTIVE)
                     >= MultiWindowUtils.getMaxInstances()) return false;
 
-            // On phones, show the menu only when in split-screen, with a single instance
-            // running on the foreground.
+            // On phones, show the menu only when on the New Tab Page (NTP), or when in
+            // split-screen with a single instance running on the foreground.
             return isTabletSizeScreen()
+                    || isCurrentTabNtp()
                     || (!mMultiWindowModeStateDispatcher.isChromeRunningInAdjacentWindow()
                             && (mMultiWindowModeStateDispatcher.isInMultiWindowMode()
                                     || mMultiWindowModeStateDispatcher.isInMultiDisplayMode()));
@@ -1714,7 +1714,13 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
      */
     protected boolean shouldShowMoveToOtherWindow() {
         if (!isMultiInstanceEnabled() && shouldShowNewWindow()) return false;
+        if (isCurrentTabNtp()) return false;
         return mMultiWindowModeStateDispatcher.isMoveToOtherWindowSupported(mTabModelSelector);
+    }
+
+    private boolean isCurrentTabNtp() {
+        Tab currentTab = mActivityTabProvider.get();
+        return currentTab != null && UrlUtilities.isNtpUrl(currentTab.getUrl());
     }
 
     @VisibleForTesting

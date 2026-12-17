@@ -28,10 +28,13 @@
 #import "ios/chrome/browser/contextual_panel/sample/model/sample_panel_item_configuration.h"
 #import "ios/chrome/browser/contextual_panel/utils/contextual_panel_metrics.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
+#import "ios/chrome/browser/fullscreen/model/fullscreen_browser_agent.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/test/test_fullscreen_controller.h"
 #import "ios/chrome/browser/infobars/model/infobar_badge_tab_helper.h"
 #import "ios/chrome/browser/infobars/model/infobar_manager_impl.h"
+#import "ios/chrome/browser/intelligence/bwg/metrics/gemini_metrics.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_browser_agent.h"
+#import "ios/chrome/browser/intelligence/bwg/model/gemini_capabilities_manager_factory.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_service_factory.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_tab_helper.h"
 #import "ios/chrome/browser/intelligence/bwg/utils/gemini_constants.h"
@@ -136,13 +139,6 @@ class FakeContextualPanelTabHelper : public ContextualPanelTabHelper {
   std::vector<std::unique_ptr<ContextualPanelItemConfiguration>> configs_;
 };
 
-namespace {
-std::unique_ptr<KeyedService> CreateTestTracker(ProfileIOS* context) {
-  return std::make_unique<
-      testing::NiceMock<feature_engagement::test::MockTracker>>();
-}
-}  // namespace
-
 @interface LocationBarBadgeMediator (Testing)
 - (void)webState:(web::WebState*)webState
     didStartNavigation:(web::NavigationContext*)navigationContext;
@@ -160,13 +156,16 @@ class LocationBarBadgeMediatorTest : public PlatformTest {
 
     // Set up test factories.
     TestProfileIOS::Builder builder;
-    builder.AddTestingFactory(feature_engagement::TrackerFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestTracker));
+    builder.AddTestingFactory(
+        feature_engagement::TrackerFactory::GetInstance(),
+        base::BindOnce(
+            &std::make_unique<
+                testing::NiceMock<feature_engagement::test::MockTracker>>));
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
         AuthenticationServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateMockSyncService));
+                              base::BindOnce(&CreateMockSyncService));
     builder.AddTestingFactory(
         OptimizationGuideServiceFactory::GetInstance(),
         OptimizationGuideServiceFactory::GetDefaultFactory());
@@ -199,10 +198,15 @@ class LocationBarBadgeMediatorTest : public PlatformTest {
         std::move(web_state),
         WebStateList::InsertionParams::Automatic().Activate());
 
-    // Seed a fake FullscreenController to satisfy the GeminiBrowserAgent's
-    // dependency without crashing.
+    // Seed fullscreen agents to satisfy the GeminiBrowserAgent's dependency
+    // without crashing.
+    FullscreenBrowserAgent::CreateForBrowser(browser_.get());
     TestFullscreenController::CreateForBrowser(browser_.get());
-    GeminiBrowserAgent::CreateForBrowser(browser_.get());
+    GeminiBrowserAgent::CreateForBrowser(
+        browser_.get(), IdentityManagerFactory::GetForProfile(profile_.get()),
+        AuthenticationServiceFactory::GetForProfile(profile_.get()),
+        feature_engagement::TrackerFactory::GetForProfile(profile_.get()),
+        GeminiCapabilitiesManagerFactory::GetForProfile(profile_.get()));
 
     mediator_ = [[LocationBarBadgeMediator alloc]
         initWithWebStateList:web_state_list_
@@ -211,6 +215,7 @@ class LocationBarBadgeMediatorTest : public PlatformTest {
                  prefService:profile_->GetPrefs()
                geminiService:GeminiServiceFactory::GetForProfile(profile_)
           geminiBrowserAgent:GeminiBrowserAgent::FromBrowser(browser_.get())];
+    mediator_.active = YES;
     SignInAndSetCapability(true);
 
     mock_consumer_ = OCMProtocolMock(@protocol(LocationBarBadgeConsumer));
@@ -492,9 +497,12 @@ TEST_F(LocationBarBadgeMediatorTest, TestGeminiChipNotShownIfFloatyInvoked) {
   EXPECT_OCMOCK_VERIFY(mock_consumer_);
 }
 
-// Tests that collapsing the Gemini contextual cue chip records cue dismissal.
+// Tests that collapsing the Gemini contextual cue chip ends the cue
+// presentation without recording a dismissal interaction, as the chip collapses
+// on its own.
 TEST_F(LocationBarBadgeMediatorTest,
        TestGeminiContextualCueChipCollapsedDismissed) {
+  const base::HistogramTester histogram_tester;
   auto* tab_helper = contextual_cueing::ContextualCueingTabHelper::FromWebState(
       web_state_list_->GetActiveWebState());
   ASSERT_TRUE(tab_helper);
@@ -514,6 +522,8 @@ TEST_F(LocationBarBadgeMediatorTest,
 
   [mediator_ handleBadgeContainerCollapse:LocationBarBadgeType::
                                               kGeminiContextualCueChip];
+
+  histogram_tester.ExpectTotalCount(kContextualCueInteractionHistogram, 0);
 }
 
 #pragma mark - Contextual Panel Tests
@@ -811,6 +821,112 @@ TEST_F(LocationBarBadgeMediatorTest, TestDidStartNavigationDifferentPage) {
   navigation_context->SetIsSameDocument(false);
   [mediator_ webState:activeWebState
       didStartNavigation:navigation_context.get()];
+
+  EXPECT_OCMOCK_VERIFY(mock_consumer_);
+}
+
+// Tests that the Ask Gemini contextual cue chip has strict priority over the
+// Reader Mode contextual panel entrypoint and is not hidden or replaced when
+// `ContextualPanelTabHelper` updates arrive.
+TEST_F(LocationBarBadgeMediatorTest,
+       TestGeminiContextualCueChipPreventsReaderModeEntrypoint) {
+  web::WebState* active_web_state = web_state_list_->GetActiveWebState();
+  GeminiTabHelper* gemini_tab_helper =
+      GeminiTabHelper::FromWebState(active_web_state);
+  ASSERT_TRUE(gemini_tab_helper);
+  ASSERT_FALSE(gemini_tab_helper->ShouldPreventContextualPanelEntryPoint());
+
+  // Present the Gemini contextual cue chip using `kAskGeminiChipIgnoreCriteria`
+  // so that suppression relies on `ShouldPreventContextualPanelEntryPoint()`
+  // rather than `_isFETPromoShowing`.
+  base::test::ScopedFeatureList ignore_criteria_feature_list;
+  ignore_criteria_feature_list.InitAndEnableFeature(
+      kAskGeminiChipIgnoreCriteria);
+
+  OCMExpect([mock_consumer_ isBadgeVisible]).andReturn(NO);
+  OCMExpect([mock_consumer_ setBadgeConfig:[OCMArg any]]);
+  OCMExpect([mock_consumer_ showBadge]);
+
+  LocationBarBadgeConfiguration* gemini_config =
+      CreateBadgeConfiguration(LocationBarBadgeType::kGeminiContextualCueChip);
+  gemini_config.badgeText = kTestAccessibilityLabel;
+  [mediator_ updateBadgeConfig:gemini_config];
+
+  EXPECT_TRUE(gemini_tab_helper->ShouldPreventContextualPanelEntryPoint());
+  EXPECT_OCMOCK_VERIFY(mock_consumer_);
+
+  // Reset consumer mock to strictly reject any hide or override while the
+  // Gemini chip is active.
+  mock_consumer_ = OCMProtocolMock(@protocol(LocationBarBadgeConsumer));
+  mediator_.consumer = mock_consumer_;
+  OCMReject([mock_consumer_ hideBadge]);
+  OCMReject([mock_consumer_ setBadgeConfig:[OCMArg any]]);
+
+  FakeContextualPanelTabHelper* contextual_panel_tab_helper =
+      static_cast<FakeContextualPanelTabHelper*>(
+          FakeContextualPanelTabHelper::FromWebState(active_web_state));
+
+  // Case 1: `ReaderModeModel` returns `nullptr` at 1s, delivering empty
+  // configs.
+  contextual_panel_tab_helper->CallContextualPanelHasNewData({});
+
+  // Case 2: Even if a `ReaderModeItem` config is delivered, it is suppressed.
+  ContextualPanelItemConfiguration reader_mode_config(
+      ContextualPanelItemType::ReaderModeItem);
+  reader_mode_config.entrypoint_symbol = SymbolReaderMode;
+  contextual_panel_tab_helper->CallContextualPanelHasNewData(
+      {reader_mode_config.weak_ptr_factory.GetWeakPtr()});
+
+  // The Gemini chip should still expand on schedule at 2s.
+  OCMStub([mock_delegate_ canShowChip:[OCMArg any]]).andReturn(YES);
+  OCMExpect([mock_consumer_ expandBadgeContainer]);
+  task_environment_.FastForwardBy(base::Seconds(2));
+  EXPECT_OCMOCK_VERIFY(mock_consumer_);
+
+  // Once the Gemini chip collapses, Contextual Panel suppression is cleared.
+  [mediator_ handleBadgeContainerCollapse:LocationBarBadgeType::
+                                              kGeminiContextualCueChip];
+  EXPECT_FALSE(gemini_tab_helper->ShouldPreventContextualPanelEntryPoint());
+}
+
+// Tests that when `GeminiTabHelper::ShouldPreventContextualPanelEntryPoint()`
+// is true while a non-Gemini badge (such as `kReaderMode`) is displayed, an
+// entrypoint update still resets state and hides the non-Gemini badge without
+// presenting a new entrypoint.
+TEST_F(LocationBarBadgeMediatorTest,
+       TestGeminiPreventionHidesNonGeminiBadgeOnEntrypointUpdate) {
+  web::WebState* active_web_state = web_state_list_->GetActiveWebState();
+  GeminiTabHelper* gemini_tab_helper =
+      GeminiTabHelper::FromWebState(active_web_state);
+  ASSERT_TRUE(gemini_tab_helper);
+
+  OCMExpect([mock_consumer_ isBadgeVisible]).andReturn(NO);
+  OCMExpect([mock_consumer_ setBadgeConfig:[OCMArg any]]);
+  OCMExpect([mock_consumer_ showBadge]);
+
+  LocationBarBadgeConfiguration* reader_mode_badge_config =
+      CreateBadgeConfiguration(LocationBarBadgeType::kReaderMode);
+  [mediator_ updateBadgeConfig:reader_mode_badge_config];
+  EXPECT_OCMOCK_VERIFY(mock_consumer_);
+
+  gemini_tab_helper->SetPreventContextualPanelEntryPoint(true);
+  ASSERT_TRUE(gemini_tab_helper->ShouldPreventContextualPanelEntryPoint());
+
+  mock_consumer_ = OCMProtocolMock(@protocol(LocationBarBadgeConsumer));
+  mediator_.consumer = mock_consumer_;
+  OCMExpect([mock_consumer_ collapseBadgeContainer]);
+  OCMExpect([mock_consumer_ hideBadge]);
+  OCMReject([mock_consumer_ setBadgeConfig:[OCMArg any]]);
+  OCMReject([mock_consumer_ showBadge]);
+
+  FakeContextualPanelTabHelper* contextual_panel_tab_helper =
+      static_cast<FakeContextualPanelTabHelper*>(
+          FakeContextualPanelTabHelper::FromWebState(active_web_state));
+  ContextualPanelItemConfiguration reader_mode_config(
+      ContextualPanelItemType::ReaderModeItem);
+  reader_mode_config.entrypoint_symbol = SymbolReaderMode;
+  contextual_panel_tab_helper->CallContextualPanelHasNewData(
+      {reader_mode_config.weak_ptr_factory.GetWeakPtr()});
 
   EXPECT_OCMOCK_VERIFY(mock_consumer_);
 }

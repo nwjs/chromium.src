@@ -22,7 +22,6 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
-import org.chromium.chrome.browser.tabmodel.TabGroupUtils;
 import org.chromium.chrome.browser.tabmodel.TabList;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tasks.tab_management.TabListModel.CardProperties.ModelType;
@@ -30,6 +29,7 @@ import org.chromium.chrome.tab_ui.R;
 import org.chromium.components.tab_group_sync.EitherId.EitherGroupId;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.accessibility.AccessibilityState;
 import org.chromium.ui.modelutil.PropertyModel;
 
@@ -62,11 +62,12 @@ class NestedLayoutDelegate extends TabListLayoutDelegate {
     @Override
     int getInsertionIndexOfTab(Tab tab) {
         TabModel tabModel = mMediator.getCurrentTabModelChecked();
-        Token targetTabGroupId = tab.getTabGroupId();
+        TabGroupId targetTabGroupId = tab.getTabGroupId();
 
         if (targetTabGroupId != null
                 && tabModel.getTabGroupCollapsed(targetTabGroupId)
-                && mModelList.indexFromTabGroupId(targetTabGroupId) != TabModel.INVALID_TAB_INDEX) {
+                && mModelList.indexFromTabGroupId(targetTabGroupId.getToken())
+                        != TabModel.INVALID_TAB_INDEX) {
             // Hidden if the group is collapsed and a valid header exists.
             return TabList.INVALID_TAB_INDEX;
         }
@@ -79,7 +80,7 @@ class NestedLayoutDelegate extends TabListLayoutDelegate {
             Tab t = tabModel.getTabAt(i);
             if (t != null) {
                 tabIdToBackendIndexMap.put(t.getId(), i);
-                Token groupId = t.getTabGroupId();
+                Token groupId = TabGroupId.toOptionalToken(t.getTabGroupId());
                 // Store the first occurrence (lowest index) for each group.
                 if (groupId != null) {
                     groupIdToFirstBackendIndexMap.putIfAbsent(groupId, i);
@@ -132,12 +133,13 @@ class NestedLayoutDelegate extends TabListLayoutDelegate {
         // Tabs should be inserted only after the archived message card.
         if (newIndex == 0 && isOnlyArchivedMsg(mModelList)) newIndex++;
 
-        Token groupId = tab.getTabGroupId();
+        TabGroupId groupId = tab.getTabGroupId();
         if (groupId != null) {
-            if (ensureGroupHeaderExists(tab, groupId, newIndex)) {
+            Token groupToken = groupId.getToken();
+            if (ensureGroupHeaderExists(tab, groupToken, newIndex)) {
                 newIndex++;
             }
-            mMediator.updateTabGroupTitle(groupId);
+            mMediator.updateTabGroupTitle(groupToken);
 
             if (newIndex == TabList.INVALID_TAB_INDEX
                     || mMediator.getCurrentTabModelChecked().getTabGroupCollapsed(groupId)) {
@@ -162,7 +164,7 @@ class NestedLayoutDelegate extends TabListLayoutDelegate {
                         tabUiIndex, tab, /* isUpdatingId= */ false, /* quickMode= */ false);
             }
             if (tab.getTabGroupId() != null) {
-                mMediator.updateTabGroupTitle(tab.getTabGroupId());
+                mMediator.updateTabGroupTitle(tab.getTabGroupId().getToken());
             }
         }
     }
@@ -170,10 +172,9 @@ class NestedLayoutDelegate extends TabListLayoutDelegate {
     @Override
     void onTabClose(Tab tab) {
         TabModel tabModel = mMediator.getCurrentTabModelChecked();
-        Token tabGroupId = tab.getTabGroupId();
+        TabGroupId tabGroupId = tab.getTabGroupId();
         if (tabGroupId != null && tabModel.containsTabGroup(tabGroupId)) {
-            updateTabGroupHeaderId(tabGroupId);
-            mMediator.updateTabGroupTitle(tabGroupId);
+            mMediator.updateTabGroupTitle(tabGroupId.getToken());
         }
 
         super.onTabClose(tab);
@@ -196,7 +197,8 @@ class NestedLayoutDelegate extends TabListLayoutDelegate {
         if (headerIndex != TabModel.INVALID_TAB_INDEX) {
             PropertyModel headerModel = mModelList.get(headerIndex).model;
             EitherGroupId eitherGroupId =
-                    EitherGroupId.createLocalId(new LocalTabGroupId(tabGroupId));
+                    EitherGroupId.createLocalId(
+                            new LocalTabGroupId(TabGroupId.fromRawToken(tabGroupId)));
             mMediator.updateTabGroupColorViewProvider(eitherGroupId, headerModel, newColor);
         }
         // Sync the color down to the child models so decorations (like the group spine) can
@@ -225,9 +227,6 @@ class NestedLayoutDelegate extends TabListLayoutDelegate {
 
     @Override
     public void didMoveTabOutOfGroup(Tab movedTab, Token oldTabGroupId) {
-        if (!isRemovingTabGroup(oldTabGroupId)) {
-            updateTabGroupHeaderId(oldTabGroupId);
-        }
         syncChildTab(movedTab, oldTabGroupId);
     }
 
@@ -245,7 +244,7 @@ class NestedLayoutDelegate extends TabListLayoutDelegate {
         if (sourceUiIndex == TabModel.INVALID_TAB_INDEX) return;
 
         TabModel tabModel = mMediator.getCurrentTabModelChecked();
-        int tabCount = tabModel.getTabCountForGroup(tabGroupId);
+        int tabCount = tabModel.getTabCountForGroup(TabGroupId.fromRawToken(tabGroupId));
         if (tabCount == 0) return;
 
         int itemsToMove = 1;
@@ -275,12 +274,13 @@ class NestedLayoutDelegate extends TabListLayoutDelegate {
 
     @Override
     void setupGroupPropertiesForChildTab(Tab tab, PropertyModel model) {
-        Token tabGroupId = tab.getTabGroupId();
+        TabGroupId tabGroupId = tab.getTabGroupId();
         if (tabGroupId != null) {
-            model.set(TabProperties.TAB_GROUP_ID, tabGroupId);
+            Token token = tabGroupId.getToken();
+            model.set(TabProperties.TAB_GROUP_ID, token);
             TabModel tabModel = mMediator.getCurrentTabModelChecked();
             @TabGroupColorId int colorId = tabModel.getTabGroupColorWithFallback(tabGroupId);
-            mMediator.updateTabGroupProperties(model, tabGroupId, colorId);
+            mMediator.updateTabGroupProperties(model, token, colorId);
         } else {
             mMediator.clearTabGroupProperties(model);
         }
@@ -316,7 +316,7 @@ class NestedLayoutDelegate extends TabListLayoutDelegate {
     private void syncChildTab(Tab tab, @Nullable Token oldTabGroupId) {
         int srcIndex = getIndexFromTabId(tab.getId());
 
-        Token newTabGroupId = tab.getTabGroupId();
+        Token newTabGroupId = TabGroupId.toOptionalToken(tab.getTabGroupId());
         int desIndex = getInsertionIndexOfTab(tab);
 
         if (srcIndex == TabModel.INVALID_TAB_INDEX && desIndex != TabModel.INVALID_TAB_INDEX) {
@@ -349,26 +349,11 @@ class NestedLayoutDelegate extends TabListLayoutDelegate {
         }
     }
 
-    // TODO(crbug.com/517544602): Setting TabProperties.TAB_ID on group headers should be
-    // deprecated in favor of Token, but removing this breaks Vertical Tabs group drag-and-drop and
-    // expansion.
-    private void updateTabGroupHeaderId(Token tabGroupId) {
-        int headerIndex = mModelList.indexFromTabGroupId(tabGroupId);
-        if (headerIndex == TabModel.INVALID_TAB_INDEX) return;
-
-        int firstTabId =
-                TabGroupUtils.getFirstTabIdInGroup(
-                        mMediator.getCurrentTabModelChecked(), tabGroupId);
-        if (firstTabId != Tab.INVALID_TAB_ID) {
-            mModelList.get(headerIndex).model.set(TabProperties.TAB_ID, firstTabId);
-        }
-    }
-
     private void removeChildTabs(Token tabGroupId) {
         int headerIndex = mModelList.indexFromTabGroupId(tabGroupId);
         if (headerIndex == TabModel.INVALID_TAB_INDEX) return;
         TabModel tabModel = mMediator.getCurrentTabModelChecked();
-        int childCount = tabModel.getTabCountForGroup(tabGroupId);
+        int childCount = tabModel.getTabCountForGroup(TabGroupId.fromRawToken(tabGroupId));
 
         for (int i = 0; i < childCount; i++) {
             if (headerIndex + 1 < mModelList.size()) {
@@ -398,7 +383,7 @@ class NestedLayoutDelegate extends TabListLayoutDelegate {
         // If the anchor tab belongs to another group, we must anchor our moving block relative to
         // that group's header card. If it's a standalone tab, we simply map it to its direct UI
         // index.
-        Token tabAfterGroupId = tabAfter.getTabGroupId();
+        Token tabAfterGroupId = TabGroupId.toOptionalToken(tabAfter.getTabGroupId());
         if (tabAfterGroupId != null) {
             return mModelList.indexFromTabGroupId(tabAfterGroupId);
         }
@@ -414,7 +399,7 @@ class NestedLayoutDelegate extends TabListLayoutDelegate {
     @Override
     boolean isGroupCollapsed(Token tabGroupId) {
         TabModel tabModel = mMediator.getCurrentTabModelChecked();
-        return tabModel.getTabGroupCollapsed(tabGroupId);
+        return tabModel.getTabGroupCollapsed(TabGroupId.fromRawToken(tabGroupId));
     }
 
     @Override

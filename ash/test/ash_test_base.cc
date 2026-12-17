@@ -32,6 +32,7 @@
 #include "ash/shelf/shelf_view_test_api.h"
 #include "ash/shell.h"
 #include "ash/system/privacy_hub/privacy_hub_notification_controller.h"
+#include "ash/system/privacy_hub/sensor_disabled_notification_delegate.h"
 #include "ash/system/status_area_widget.h"
 #include "ash/test/ash_test_helper.h"
 #include "ash/test/login_info.h"
@@ -71,6 +72,7 @@
 #include "ui/aura/window_tree_host.h"
 #include "ui/base/ime/init/input_method_initializer.h"
 #include "ui/compositor/compositor_switches.h"
+#include "ui/compositor/test/test_context_factories.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/display/test/display_manager_test_api.h"
@@ -98,7 +100,7 @@ namespace {
 // Constants -------------------------------------------------------------------
 
 constexpr char kKioskUserEmail[] =
-    "fake_kiosk@kioks-apps.device-local.localhost";
+    "fake_kiosk@kiosk-apps.device-local.localhost";
 
 // AshEventGeneratorDelegate ---------------------------------------------------
 
@@ -302,6 +304,11 @@ TestingPrefServiceSimple* AshTestBase::local_state() {
     RegisterLocalStatePrefs(local_state_->registry(), true);
   }
   return local_state_.get();
+}
+
+ui::InProcessContextFactory* AshTestBase::GetContextFactory() {
+  return test_context_factories_ ? test_context_factories_->GetContextFactory()
+                                 : nullptr;
 }
 
 void AshTestBase::UpdateDisplay(const std::string& display_specs,

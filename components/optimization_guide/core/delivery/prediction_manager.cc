@@ -49,6 +49,7 @@
 #include "components/services/unzip/public/cpp/unzip.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "url/gurl.h"
 
 namespace optimization_guide {
 
@@ -380,7 +381,8 @@ void PredictionManager::StartModelDownload(
               "target",
               GetStringNameForOptimizationTarget(optimization_target));
 
-  if (download_url.is_valid()) {
+  const bool is_valid_download_url = IsValidModelDownloadURL(download_url);
+  if (is_valid_download_url) {
     std::optional<download::SchedulingParams> scheduling_params;
     auto it = custom_scheduling_params_.find(optimization_target);
     if (it != custom_scheduling_params_.end()) {
@@ -397,7 +399,7 @@ void PredictionManager::StartModelDownload(
     }
   }
   ModelProviderRegistry::RecordLifecycleState(
-      optimization_target, download_url.is_valid()
+      optimization_target, is_valid_download_url
                                ? ModelDeliveryEvent::kDownloadServiceRequest
                                : ModelDeliveryEvent::kDownloadURLInvalid);
 }
@@ -716,12 +718,8 @@ void PredictionManager::OverrideTargetModelForTesting(
     proto::OptimizationTarget optimization_target,
     std::optional<ModelInfo> model_info) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (model_info) {
-    registry_.UpdateModelImmediatelyForTesting(  // IN-TEST
-        optimization_target, std::move(*model_info));
-  } else {
-    registry_.RemoveModel(optimization_target);
-  }
+  registry_.OverrideTargetModelForTesting(  // IN-TEST
+      optimization_target, std::move(model_info));
 }
 
 void PredictionManager::SetUrlLoaderFactoryForTesting(

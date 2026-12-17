@@ -14,6 +14,7 @@ import static org.chromium.chrome.browser.autofill.editors.autofill_ai.EntityEdi
 import static org.chromium.chrome.browser.autofill.editors.autofill_ai.EntityEditorProperties.DONE_RUNNABLE;
 import static org.chromium.chrome.browser.autofill.editors.autofill_ai.EntityEditorProperties.EDITOR_FIELDS;
 import static org.chromium.chrome.browser.autofill.editors.autofill_ai.EntityEditorProperties.EDITOR_TITLE;
+import static org.chromium.chrome.browser.autofill.editors.autofill_ai.EntityEditorProperties.EQUALLY_WEIGHTED_BUTTONS;
 import static org.chromium.chrome.browser.autofill.editors.autofill_ai.EntityEditorProperties.OPEN_HELP_CALLBACK;
 import static org.chromium.chrome.browser.autofill.editors.autofill_ai.EntityEditorProperties.TOOLBAR_BRANDING_ICON_ID;
 import static org.chromium.chrome.browser.autofill.editors.autofill_ai.EntityEditorProperties.VALIDATE_ON_SHOW;
@@ -46,6 +47,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.text.SpannableStringBuilder;
 import android.text.TextUtils;
+import android.util.Pair;
 
 import androidx.annotation.VisibleForTesting;
 
@@ -57,6 +59,8 @@ import org.chromium.chrome.browser.autofill.AutofillProfileBridge;
 import org.chromium.chrome.browser.autofill.AutofillUiUtils;
 import org.chromium.chrome.browser.autofill.PersonalDataManager;
 import org.chromium.chrome.browser.autofill.R;
+import org.chromium.chrome.browser.autofill.autofill_ai.EntityDataManager;
+import org.chromium.chrome.browser.autofill.autofill_ai.EntityDataManager.WalletSourceNotice;
 import org.chromium.chrome.browser.autofill.editors.autofill_ai.EntityEditorCoordinator.Delegate;
 import org.chromium.chrome.browser.autofill.editors.common.EditorComponentsProperties.EditorItem;
 import org.chromium.chrome.browser.autofill.editors.common.date_field.DateFieldValidator;
@@ -74,8 +78,6 @@ import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.ui.modelutil.ListModel;
 import org.chromium.ui.modelutil.PropertyModel;
-import org.chromium.ui.text.ChromeClickableSpan;
-import org.chromium.ui.text.SpanApplier;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -100,6 +102,7 @@ class EntityEditorMediator {
     private final Profile mProfile;
     private final IdentityManager mIdentityManager;
     private final PersonalDataManager mPersonalDataManager;
+    private final EntityDataManager mEntityDataManager;
     private final EntityInstance mEntityInstance;
     private final @Nullable List<LegalMessageLine> mLegalMessageLines;
     private final byte @Nullable [] mLegalMessageToken;
@@ -107,6 +110,7 @@ class EntityEditorMediator {
     private final Map<AttributeType, PropertyModel> mAttributeFields = new HashMap<>();
     private @Nullable EditorItem mRequiredSourceNotice;
     private @Nullable EditorItem mEntitySourceNotice;
+    private int[] mSourceNoticeStringIds = new int[0];
 
     EntityEditorMediator(
             Context context,
@@ -114,6 +118,7 @@ class EntityEditorMediator {
             Profile profile,
             IdentityManager identityManager,
             PersonalDataManager personalDataManager,
+            EntityDataManager entityDataManager,
             EntityInstance entityInstance,
             @Nullable List<LegalMessageLine> legalMessageLines,
             byte @Nullable [] legalMessageToken) {
@@ -122,6 +127,7 @@ class EntityEditorMediator {
         mProfile = profile;
         mIdentityManager = identityManager;
         mPersonalDataManager = personalDataManager;
+        mEntityDataManager = entityDataManager;
         mEntityInstance = entityInstance;
         mLegalMessageLines = legalMessageLines;
         mLegalMessageToken = legalMessageToken;
@@ -145,6 +151,10 @@ class EntityEditorMediator {
                 .with(DONE_RUNNABLE, this::onDone)
                 .with(CANCEL_RUNNABLE, this::onCancel)
                 .with(
+                        EQUALLY_WEIGHTED_BUTTONS,
+                        mEntityDataManager.mustShowEquallyWeightedButtons(
+                                mEntityInstance.getEntityType().getTypeName()))
+                .with(
                         DELETE_CONFIRMATION_TITLE,
                         mEntityInstance.getEntityType().getDeleteEntityTypeString())
                 .with(
@@ -163,7 +173,7 @@ class EntityEditorMediator {
                 .with(OPEN_HELP_CALLBACK, this::onOpenHelpAndFeedback)
                 .with(
                         TOOLBAR_BRANDING_ICON_ID,
-                        isNewWalletEntity ? R.layout.autofill_editor_toolbar_icon : 0)
+                        isNewWalletEntity ? AutofillUiUtils.getGoogleWalletIconDrawableId() : 0)
                 .build();
     }
 
@@ -205,9 +215,7 @@ class EntityEditorMediator {
         commitChanges();
         mDelegate.onDone(
                 mEntityInstance,
-                mEntityInstance.getRecordType() == RecordType.LOCAL
-                        ? R.string.autofill_ai_save_or_update_local_entity_source_notice
-                        : R.string.autofill_ai_save_entity_in_wallet_source_notice,
+                mSourceNoticeStringIds,
                 R.string.done,
                 hasLegalMessage() ? mLegalMessageToken : null);
     }
@@ -481,7 +489,9 @@ class EntityEditorMediator {
             ListModel<EditorItem> editorFields,
             @RecordType int recordType,
             boolean isPrivateEntity) {
-        CharSequence sourceNotice = getEntitySourceNotice(recordType, isPrivateEntity);
+        Pair<CharSequence, int[]> notice = getEntitySourceNotice(recordType, isPrivateEntity);
+        mSourceNoticeStringIds = notice.second;
+        CharSequence sourceNotice = notice.first;
         if (TextUtils.isEmpty(sourceNotice)) {
             return;
         }
@@ -524,34 +534,33 @@ class EntityEditorMediator {
         return mLegalMessageLines != null && !mLegalMessageLines.isEmpty();
     }
 
-    private CharSequence getEntitySourceNotice(
+    /** Returns the formatted source notice text and its shown string resource IDs. */
+    private Pair<CharSequence, int[]> getEntitySourceNotice(
             @RecordType int recordType, boolean isPrivateEntity) {
         switch (recordType) {
             case RecordType.LOCAL:
-                return mContext.getString(
-                        R.string.autofill_ai_save_or_update_local_entity_source_notice);
+                return new Pair<>(
+                        mContext.getString(
+                                R.string.autofill_ai_save_or_update_local_entity_source_notice),
+                        new int[] {R.string.autofill_ai_save_or_update_local_entity_source_notice});
             case RecordType.SERVER_WALLET:
                 String email = getUserEmail();
-                if (email == null) {
-                    return "";
+                if (TextUtils.isEmpty(email)) {
+                    return new Pair<>("", new int[0]);
                 }
-                String walletTitle = mContext.getString(R.string.autofill_google_wallet_title);
-                String sourceNotice =
-                        mContext.getString(R.string.autofill_ai_save_entity_in_wallet_source_notice)
-                                .replace("$1", walletTitle)
-                                .replace("$2", walletTitle)
-                                .replace("$3", email);
-                return SpanApplier.applySpans(
-                        sourceNotice,
-                        new SpanApplier.SpanInfo(
-                                "<link>",
-                                "</link>",
-                                new ChromeClickableSpan(
-                                        mContext,
-                                        view -> mDelegate.onOpenGoogleWallet(isPrivateEntity))));
+                WalletSourceNotice sourceNotice =
+                        EntityDataManager.getWalletSaveEntityNotice(
+                                mEntityInstance.getEntityType().getTypeName(), email);
+                CharSequence formattedText =
+                        AutofillUiUtils.applyWalletSourceNoticeSpans(
+                                mContext,
+                                sourceNotice.text,
+                                () -> mDelegate.onOpenGoogleWallet(isPrivateEntity),
+                                mDelegate::onOpenPrivacyPolicy);
+                return new Pair<>(formattedText, sourceNotice.stringIds);
         }
         assert false : "Invalid entity record type: " + recordType;
-        return "";
+        return new Pair<>("", new int[0]);
     }
 
     private @Nullable String getUserEmail() {

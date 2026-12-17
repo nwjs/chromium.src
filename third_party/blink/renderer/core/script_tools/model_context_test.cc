@@ -30,7 +30,11 @@
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
+#include "third_party/blink/renderer/core/inspector/console_message.h"
+#include "third_party/blink/renderer/core/inspector/console_message_storage.h"
+#include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/page/validation_message_client.h"
+#include "third_party/blink/renderer/core/script_tools/dom_model_context.h"
 #include "third_party/blink/renderer/core/script_tools/model_context_supplement.h"
 #include "third_party/blink/renderer/core/script_tools/script_tool_types.h"
 #include "third_party/blink/renderer/core/testing/sim/sim_request.h"
@@ -174,6 +178,11 @@ class MockModelContextHost : public mojom::blink::ModelContextHost {
 
 class ModelContextTestBase : public SimTest {
  public:
+  ModelContextTestBase() = default;
+  explicit ModelContextTestBase(
+      base::test::TaskEnvironment::TimeSource time_source)
+      : SimTest(time_source) {}
+
   bool EvalJsBoolean(const char* script) {
     return MainFrame()
         .ExecuteScriptAndReturnValue(
@@ -681,6 +690,7 @@ class ReentrantListener : public NativeEventListener {
   explicit ReentrantListener(ModelContext* model_context)
       : model_context_(model_context) {}
   void Invoke(ExecutionContext*, Event*) override {
+    ++invoke_count_;
     // Trigger HashMap modification by adding a new execution.
     model_context_->ExecuteTool(ToolInvocationToken(),
                                 ToolIdFor(model_context_, "echo"), "{}",
@@ -690,9 +700,11 @@ class ReentrantListener : public NativeEventListener {
     visitor->Trace(model_context_);
     NativeEventListener::Trace(visitor);
   }
+  int invoke_count() const { return invoke_count_; }
 
  private:
   Member<ModelContext> model_context_;
+  int invoke_count_ = 0;
 };
 
 TEST_F(ModelContextTest, CancelToolReentrancy) {
@@ -726,9 +738,9 @@ TEST_F(ModelContextTest, CancelToolReentrancy) {
 
   auto* model_context = ModelContextSupplement::modelContext(GetDocument());
 
-  model_context->addEventListener(
-      event_type_names::kToolcancel,
-      MakeGarbageCollected<ReentrantListener>(model_context), false);
+  auto* listener = MakeGarbageCollected<ReentrantListener>(model_context);
+  ModelContextSupplement::domModelContext(GetDocument())
+      ->addEventListener(event_type_names::kToolcancel, listener, false);
 
   base::RunLoop run_loop;
 
@@ -749,6 +761,7 @@ TEST_F(ModelContextTest, CancelToolReentrancy) {
   model_context->CancelTool(invocation_id);
 
   run_loop.Run();
+  EXPECT_EQ(listener->invoke_count(), 1);
 }
 
 TEST_F(ModelContextTest, CancelToolNonExistent) {
@@ -999,14 +1012,9 @@ TEST_F(ModelContextTest, ListTools) {
   EXPECT_EQ("squash", tools[2]->Name());
 }
 
-class ModelContextWaitForToolsUntilTest : public ModelContextTest {
- private:
-  ScopedWebMCPWaitForToolsUntilForTest scoped_wait_for_tools_until_{true};
-};
-
 // `waitForToolsUntil()` only tells the browser when the document's tools stop
 // and start being ready, however many promises it was given.
-TEST_F(ModelContextWaitForToolsUntilTest, NotifiesHostOnReadyTransitions) {
+TEST_F(ModelContextTest, WaitForToolsUntilNotifiesHostOnReadyTransitions) {
   SimRequest main_resource("https://example.com/", "text/html");
   LoadURL("https://example.com/");
 
@@ -1056,29 +1064,37 @@ TEST_F(ModelContextWaitForToolsUntilTest, NotifiesHostOnReadyTransitions) {
               testing::ElementsAre(false, true, false, true));
 }
 
-// Uses mock time, to run past how long agents wait for a page's tools.
-class ModelContextWaitForToolsUntilWarningTest : public SimTest {
+// Uses mock time, to run past when promises passed to `waitForToolsUntil()`
+// expire.
+class ModelContextWaitForToolsUntilExpiryTest : public ModelContextTestBase {
  public:
-  ModelContextWaitForToolsUntilWarningTest()
-      : SimTest(base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
+  ModelContextWaitForToolsUntilExpiryTest()
+      : ModelContextTestBase(
+            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
 
  protected:
-  // Returns how many times the page was warned that its tools stayed not ready.
-  size_t WarningCount() {
-    return std::ranges::count_if(ConsoleMessages(), [](const String& message) {
-      return message.contains("waitForToolsUntil()");
-    });
+  // Returns the line of the `waitForToolsUntil()` call for each warning that
+  // its promise expired, in the order they were logged.
+  Vector<unsigned> WarningLineNumbers() {
+    Vector<unsigned> line_numbers;
+    const ConsoleMessageStorage& storage =
+        GetDocument().GetPage()->GetConsoleMessageStorage();
+    for (wtf_size_t i = 0; i < storage.size(); ++i) {
+      const ConsoleMessage* message = storage.at(i);
+      if (message->Message().contains("waitForToolsUntil()")) {
+        line_numbers.push_back(message->Location()->LineNumber());
+      }
+    }
+    return line_numbers;
   }
 
  private:
   ScopedWebMCPForTest scoped_webmcp_{true};
-  ScopedWebMCPWaitForToolsUntilForTest scoped_wait_for_tools_until_{true};
 };
 
-// The page is warned when promises passed to `waitForToolsUntil()` keep its
-// tools not ready for as long as agents wait for them, whether or not an agent
-// is waiting.
-TEST_F(ModelContextWaitForToolsUntilWarningTest, WarnsWhenToolsStayNotReady) {
+// A promise that doesn't settle stops keeping tools not ready after 10 seconds,
+// with a warning, and settling it after that changes nothing.
+TEST_F(ModelContextWaitForToolsUntilExpiryTest, PendingPromiseExpires) {
   SimRequest main_resource("https://example.com/", "text/html");
   LoadURL("https://example.com/");
   main_resource.Complete(R"(<!DOCTYPE html>
@@ -1089,16 +1105,102 @@ TEST_F(ModelContextWaitForToolsUntilWarningTest, WarnsWhenToolsStayNotReady) {
   )");
 
   task_environment().FastForwardBy(base::Seconds(9));
-  MainFrame().ExecuteScript(WebScriptSource("first.resolve()"));
-  task_environment().FastForwardBy(base::Seconds(1));
-  EXPECT_EQ(WarningCount(), 0u);
+  EXPECT_THAT(mock_model_context_host_.script_tools_ready_updates(),
+              testing::ElementsAre(false));
+  EXPECT_THAT(WarningLineNumbers(), testing::IsEmpty());
 
-  MainFrame().ExecuteScript(WebScriptSource(
-      "document.modelContext.waitForToolsUntil(new Promise(() => {}))"));
-  task_environment().FastForwardBy(base::Seconds(9));
-  EXPECT_EQ(WarningCount(), 0u);
+  // The warning points at the `waitForToolsUntil()` call.
   task_environment().FastForwardBy(base::Seconds(1));
-  EXPECT_EQ(WarningCount(), 1u);
+  EXPECT_THAT(mock_model_context_host_.script_tools_ready_updates(),
+              testing::ElementsAre(false, true));
+  EXPECT_THAT(WarningLineNumbers(), testing::ElementsAre(4u));
+
+  MainFrame().ExecuteScript(WebScriptSource("first.resolve()"));
+  task_environment().FastForwardBy(base::Seconds(10));
+  EXPECT_THAT(mock_model_context_host_.script_tools_ready_updates(),
+              testing::ElementsAre(false, true));
+  EXPECT_THAT(WarningLineNumbers(), testing::ElementsAre(4u));
+}
+
+// Pending promises passed at different times each expire 10 seconds after
+// they were passed.
+TEST_F(ModelContextWaitForToolsUntilExpiryTest, PromisesExpireIndependently) {
+  SimRequest main_resource("https://example.com/", "text/html");
+  LoadURL("https://example.com/");
+  main_resource.Complete(R"(<!DOCTYPE html>
+    <script>
+    document.modelContext.waitForToolsUntil(new Promise(() => {}));
+    </script>
+  )");
+
+  task_environment().FastForwardBy(base::Seconds(5));
+  MainFrame().ExecuteScript(WebScriptSource(
+      "document.modelContext.waitForToolsUntil(new Promise(() => {}));"));
+
+  task_environment().FastForwardBy(base::Seconds(5));
+  EXPECT_THAT(mock_model_context_host_.script_tools_ready_updates(),
+              testing::ElementsAre(false));
+  EXPECT_THAT(WarningLineNumbers(), testing::ElementsAre(3u));
+
+  task_environment().FastForwardBy(base::Seconds(5));
+  EXPECT_THAT(mock_model_context_host_.script_tools_ready_updates(),
+              testing::ElementsAre(false, true));
+  EXPECT_THAT(WarningLineNumbers(), testing::ElementsAre(3u, 1u));
+}
+
+// Each call that a promise is passed to expires on its own.
+TEST_F(ModelContextWaitForToolsUntilExpiryTest, SamePromisePassedTwice) {
+  SimRequest main_resource("https://example.com/", "text/html");
+  LoadURL("https://example.com/");
+  main_resource.Complete(R"(<!DOCTYPE html>
+    <script>
+    const pending = new Promise(() => {});
+    document.modelContext.waitForToolsUntil(pending);
+    </script>
+  )");
+
+  task_environment().FastForwardBy(base::Seconds(5));
+  MainFrame().ExecuteScript(
+      WebScriptSource("document.modelContext.waitForToolsUntil(pending);"));
+
+  task_environment().FastForwardBy(base::Seconds(5));
+  EXPECT_THAT(mock_model_context_host_.script_tools_ready_updates(),
+              testing::ElementsAre(false));
+  EXPECT_THAT(WarningLineNumbers(), testing::ElementsAre(4u));
+
+  task_environment().FastForwardBy(base::Seconds(5));
+  EXPECT_THAT(mock_model_context_host_.script_tools_ready_updates(),
+              testing::ElementsAre(false, true));
+  EXPECT_THAT(WarningLineNumbers(), testing::ElementsAre(4u, 1u));
+}
+
+// Each promise expires on its own, and a promise that already settled neither
+// counts again nor warns when it would have expired.
+TEST_F(ModelContextWaitForToolsUntilExpiryTest, EachPromiseExpiresOnce) {
+  SimRequest main_resource("https://example.com/", "text/html");
+  LoadURL("https://example.com/");
+  main_resource.Complete(R"(<!DOCTYPE html>
+    <script>
+    const first = Promise.withResolvers();
+    document.modelContext.waitForToolsUntil(first.promise);
+    </script>
+  )");
+
+  task_environment().FastForwardBy(base::Seconds(5));
+  MainFrame().ExecuteScript(WebScriptSource(
+      "document.modelContext.waitForToolsUntil(new Promise(() => {}));"
+      "first.resolve();"));
+
+  // `first` would have expired now, but the second promise is still pending.
+  task_environment().FastForwardBy(base::Seconds(5));
+  EXPECT_THAT(mock_model_context_host_.script_tools_ready_updates(),
+              testing::ElementsAre(false));
+  EXPECT_THAT(WarningLineNumbers(), testing::IsEmpty());
+
+  task_environment().FastForwardBy(base::Seconds(5));
+  EXPECT_THAT(mock_model_context_host_.script_tools_ready_updates(),
+              testing::ElementsAre(false, true));
+  EXPECT_THAT(WarningLineNumbers(), testing::ElementsAre(1u));
 }
 
 TEST_F(ModelContextTest, SourceLocation) {

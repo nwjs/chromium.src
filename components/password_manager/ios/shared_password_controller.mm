@@ -620,7 +620,10 @@ autofill::LocalFrameToken GetLocalFrameToken(web::WebFrame* frame) {
                           self.passwordGeneratedIdentifier.renderer_id.value());
 
   DCHECK_EQ(_webState, webState);
-  if (!webState->GetLastCommittedURLIfTrusted()) {
+  // Rich-text `kContentEditable` hosts never use password autofill or input
+  // state tracking; return early to avoid password form JS scans.
+  if (!webState->GetLastCommittedURLIfTrusted() ||
+      formQuery.fieldType == FieldType::kContentEditable) {
     completion(NO);
     return;
   }
@@ -702,7 +705,8 @@ autofill::LocalFrameToken GetLocalFrameToken(web::WebFrame* frame) {
                           webState:(web::WebState*)webState
                  completionHandler:(SuggestionsReadyCompletion)completion {
   DCHECK_EQ(_webState, webState);
-  if (!webState->GetLastCommittedURLIfTrusted()) {
+  if (!webState->GetLastCommittedURLIfTrusted() ||
+      formQuery.fieldType == FieldType::kContentEditable) {
     completion({}, self);
     return;
   }
@@ -794,6 +798,10 @@ autofill::LocalFrameToken GetLocalFrameToken(web::WebFrame* frame) {
       return;
     }
     case autofill::SuggestionType::kWebauthnCredential: {
+      password_manager::metrics_util::LogPasswordSuggestionSelected(
+          password_manager::metrics_util::PasswordDropdownSelectedOption::
+              kWebAuthn,
+          [self IsOffTheRecord]);
       WebAuthnCredentialsDelegate* webAuthnCredentialsDelegate =
           [self retrieveWebAuthnCredentialsDelegateForFrame:frame];
       CHECK(webAuthnCredentialsDelegate);
@@ -809,14 +817,12 @@ autofill::LocalFrameToken GetLocalFrameToken(web::WebFrame* frame) {
               kPassword,
           [self IsOffTheRecord]);
       NSString* username = suggestion.value;
-      bool stateless = base::FeatureList::IsEnabled(
-          password_manager::features::kIOSStatelessFillDataFlow);
       bool isBackupCredential =
           suggestion.type == autofill::SuggestionType::kBackupPasswordEntry;
 
       ASSIGN_OR_RETURN(
           password_manager::FillDataRetrievalResult fill_data_result,
-          (stateless && suggestion.params.has_value())
+          suggestion.params.has_value()
               ? [self.suggestionHelper
                     passwordFillDataForUsername:username
                              isBackupCredential:isBackupCredential
@@ -1393,6 +1399,7 @@ autofill::LocalFrameToken GetLocalFrameToken(web::WebFrame* frame) {
     return @[];
   }
 
+  webAuthnCredentialsDelegate->NotifyForPasskeysDisplay();
   base::expected<const std::vector<password_manager::PasskeyCredential>*,
                  WebAuthnCredentialsDelegate::PasskeysUnavailableReason>
       passkeys = webAuthnCredentialsDelegate->GetPasskeys();
@@ -1451,7 +1458,11 @@ autofill::LocalFrameToken GetLocalFrameToken(web::WebFrame* frame) {
   DCHECK_EQ(_webState, webState);
 
   std::optional<GURL> pageURL = webState->GetLastCommittedURLIfTrusted();
-  if (!pageURL || !frame || params.input_missing) {
+  // Reset `_lastFocused*` and return early on `kContentEditable` activity so
+  // prior password fields do not remain targeted and submission tracking is
+  // not updated.
+  if (!pageURL || !frame || params.input_missing ||
+      params.field_type == FieldType::kContentEditable) {
     _lastFocusedFormIdentifier = FormRendererId();
     _lastFocusedFieldIdentifier = FieldRendererId();
     _lastFocusedFrame = nullptr;

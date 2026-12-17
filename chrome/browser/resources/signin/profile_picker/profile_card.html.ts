@@ -17,7 +17,7 @@ export function getHtml(this: ProfileCardElement) {
       <img
           class="profile-avatar ${
               this.profileState.hasAvatarRing ? 'with-avatar-ring' : ''}"
-          alt="" .src="${this.profileState.avatarIcon}">
+          alt="" .src="${this.profileState.avatarIcon}" draggable="false">
       <div id="iconContainer"
           ?hidden="${!this.profileState.avatarBadge.length}">
         <cr-icon icon="${this.profileState.avatarBadge}"></cr-icon>
@@ -55,7 +55,8 @@ export function getHtml(this: ProfileCardElement) {
   </div>
   <profile-card-menu .profileState="${this.profileState}"
       .profileIndex="${this.profileIndex}"
-      .profilesCount="${this.profilesCount}" ?hidden="${isGlicVersion()}">
+      .profilesCount="${this.profilesCount}" .disabled="${this.disabled}"
+      ?hidden="${isGlicVersion()}">
   </profile-card-menu>
 </div>
 <cr-tooltip id="gaiaNameTooltip" for="gaiaName" manual-mode offset="0"

@@ -73,10 +73,6 @@ class ASH_EXPORT ShellDelegate {
   // The Shell owns the delegate.
   virtual ~ShellDelegate() = default;
 
-  // Returns true if |window| can be shown for the delegate's concept of current
-  // user.
-  virtual bool CanShowWindowForUser(const aura::Window* window) const = 0;
-
   // Creates and returns the delegate of the Capture Mode feature.
   virtual std::unique_ptr<CaptureModeDelegate> CreateCaptureModeDelegate(
       PrefService* local_state) const = 0;
@@ -194,6 +190,10 @@ class ASH_EXPORT ShellDelegate {
   // primary user Downloads folder if user has already logged in.
   virtual base::FilePath GetPrimaryUserDownloadsFolder() const = 0;
 
+  // Returns the file path from cracking the specified `file_system_url`.
+  virtual base::FilePath CrackFileSystemUrl(
+      const GURL& file_system_url) const = 0;
+
   // Opens the feedback page with pre-populated `source` and
   // `description_template` fields. Note, this will only be used by features
   // before they are fully launched or removed.
@@ -226,8 +226,7 @@ class ASH_EXPORT ShellDelegate {
   // Tells browsers not to ask the user to confirm that they want to close a
   // window when that window is closed.
   virtual void ForceSkipWarningUserOnClose(
-      const std::vector<raw_ptr<aura::Window, VectorExperimental>>&
-          windows) = 0;
+      const std::vector<raw_ptr<aura::Window, DanglingUntriaged>>& windows) = 0;
 
   // Retrieves the official Chrome version string e.g. 105.0.5178.0.
   virtual std::string GetVersionString() = 0;

@@ -82,21 +82,19 @@ inline constexpr char kAutofillHasSeenBnpl[] = "autofill.has_seen_bnpl";
 // terms.
 inline constexpr char kAutofillAmountExtractionAiTermsSeen[] =
     "autofill.amount_extraction_ai_terms_seen";
-// Boolean that is true if the Double Ctrl / Double Command trigger for
-// AtMemory is enabled.
-inline constexpr char kAutofillAtMemoryDoubleCtrlTriggerEnabled[] =
-    "autofill.at_memory.double_ctrl_trigger_enabled";
-// String representing the keyboard shortcut configured for AtMemory.
-inline constexpr char kAutofillAtMemoryShortcut[] =
-    "autofill.at_memory.shortcut";
-// Integer tracking the number of times the AtMemory keyboard shortcut
-// educational promo has been shown.
-inline constexpr char kAutofillAtMemoryShortcutPromoImpressionCount[] =
-    "autofill.at_memory.shortcut_promo_impression_count";
 // Boolean that is true if Autofill is enabled and allowed to save credit card
 // data.
 inline constexpr char kAutofillCreditCardEnabled[] =
     "autofill.credit_card_enabled";
+// Boolean that is true if Google Wallet offers and loyalty cards are enabled
+// for autofill. Otherwise, filling of offers and loyalty cards is disabled.
+inline constexpr char kAutofillOffersAndLoyaltyCardsEnabled[] =
+    "autofill.offers_and_loyalty_cards_enabled";
+// Boolean that is true once `kAutofillOffersAndLoyaltyCardsEnabled` has been
+// initialized from `kAutofillCreditCardEnabled`, so that this only happens once
+// per profile.
+inline constexpr char kAutofillOffersAndLoyaltyCardsMigrated[] =
+    "autofill.offers_and_loyalty_cards_migrated";
 // Boolean that is true if FIDO Authentication is enabled for card unmasking.
 inline constexpr char kAutofillCreditCardFidoAuthEnabled[] =
     "autofill.credit_card_fido_auth_enabled";
@@ -113,6 +111,8 @@ inline constexpr char kAutofillEmailVerificationEnabled[] =
 // The value is a dictionary mapping email addresses to a dictionary containing:
 // - `allowed`: boolean indicating if the user allowed it.
 // - `issuer_site`: string indicating the site that issued the token.
+// - `issuer_logo_url`: optional string with the URL of the issuer's logo, from
+//   its `.well-known/email-verification` file.
 // - `timestamp`: timestamp when the decision was made.
 inline constexpr char kAutofillEmailVerificationState[] =
     "autofill.email_verification_state";

@@ -4,20 +4,56 @@
 
 #include "chrome/browser/ui/webui/settings/on_device_ai_settings_handler.h"
 
+#include <algorithm>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <utility>
+
+#include "base/byte_size.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/feedback/show_feedback_page.h"
+#include "chrome/browser/global_features.h"
+#include "chrome/browser/optimization_guide/model_execution/on_device_model_ui_metadata.h"
+#include "chrome/browser/optimization_guide/model_execution/optimization_guide_global_state.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
+#include "components/optimization_guide/core/model_execution/on_device_model_names.h"
 #include "components/optimization_guide/core/model_execution/on_device_prefs.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/web_ui.h"
+#include "ui/base/text/bytes_formatting.h"
 
 using optimization_guide::model_execution::prefs::localstate::
     kOnDeviceAiUserSettingsEnabled;
 
 namespace {
+
+struct VisibleCapabilityRow {
+  optimization_guide::OnDeviceBaseModel base_model;
+  optimization_guide::OnDeviceModelControl::ModelStatus status;
+  optimization_guide::OnDeviceModelUiMetadata metadata;
+  base::ByteSize size;
+
+  base::DictValue ToDict() const {
+    base::DictValue item;
+    item.Set("id", static_cast<int>(base_model));
+    item.Set("status", static_cast<int>(status));
+    item.Set("category", static_cast<int>(metadata.category));
+    item.Set("categoryTitle", metadata.category_title);
+    item.Set("description", metadata.category_description);
+    item.Set("modelName", metadata.model_display_name);
+    item.Set("size", ui::FormatBytes(size));
+    base::ListValue details_list;
+    for (const auto& detail : metadata.details) {
+      details_list.Append(detail);
+    }
+    item.Set("details", std::move(details_list));
+    return item;
+  }
+};
 
 bool IsAllowedByEnterprisePolicy(const PrefService* local_state) {
   return optimization_guide::model_execution::prefs::
@@ -31,7 +67,7 @@ bool IsAllowedByEnterprisePolicy(const PrefService* local_state) {
 
 namespace features {
 // Feature flag for advanced On-device AI settings subpage.
-BASE_FEATURE(kOnDeviceModelAdvancedSettings, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kOnDeviceModelAdvancedSettings, base::FEATURE_ENABLED_BY_DEFAULT);
 }  // namespace features
 
 namespace settings {
@@ -55,6 +91,16 @@ void OnDeviceAiSettingsHandler::RegisterMessages() {
       "openOnDeviceAiFeedbackDialog",
       base::BindRepeating(&OnDeviceAiSettingsHandler::HandleOpenFeedbackDialog,
                           base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "getOnDeviceAiCapabilities",
+      base::BindRepeating(
+          &OnDeviceAiSettingsHandler::HandleGetOnDeviceAiCapabilities,
+          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "deleteOnDeviceAiCapability",
+      base::BindRepeating(
+          &OnDeviceAiSettingsHandler::HandleDeleteOnDeviceAiCapability,
+          base::Unretained(this)));
 }
 
 void OnDeviceAiSettingsHandler::OnJavascriptAllowed() {
@@ -67,6 +113,7 @@ void OnDeviceAiSettingsHandler::OnJavascriptAllowed() {
 
 void OnDeviceAiSettingsHandler::OnJavascriptDisallowed() {
   pref_member_.reset();
+  weak_ptr_factory_.InvalidateWeakPtrs();
 }
 
 void OnDeviceAiSettingsHandler::OnPrefChange() {
@@ -116,6 +163,93 @@ void OnDeviceAiSettingsHandler::HandleOpenFeedbackDialog(
   std::string unused;
   chrome::ShowFeedbackPage(browser, feedback::kFeedbackSourceOnDeviceAI, unused,
                            unused, "on_device_ai", unused);
+}
+
+void OnDeviceAiSettingsHandler::HandleGetOnDeviceAiCapabilities(
+    const base::ListValue& args) {
+  AllowJavascript();
+  CHECK_EQ(1U, args.size());
+  QueryAndResolveCapabilities(args[0].GetString());
+}
+
+void OnDeviceAiSettingsHandler::HandleDeleteOnDeviceAiCapability(
+    const base::ListValue& args) {
+  AllowJavascript();
+  CHECK_EQ(2U, args.size());
+  const std::string& callback_id = args[0].GetString();
+  std::optional<int> base_model_int = args[1].GetIfInt();
+  if (base_model_int.has_value() && *base_model_int >= 0 &&
+      *base_model_int <=
+          static_cast<int>(optimization_guide::OnDeviceBaseModel::kMaxValue)) {
+    auto base_model =
+        static_cast<optimization_guide::OnDeviceBaseModel>(*base_model_int);
+    if (optimization_guide::GetOnDeviceModelUiMetadata(base_model)
+            .has_value()) {
+      if (optimization_guide::OnDeviceModelControl* model_control =
+              GetModelControl()) {
+        model_control->UninstallCapability(base_model);
+      }
+    }
+  }
+  QueryAndResolveCapabilities(callback_id);
+}
+
+optimization_guide::OnDeviceModelControl*
+OnDeviceAiSettingsHandler::GetModelControl() {
+  if (!g_browser_process || !g_browser_process->GetFeatures() ||
+      !g_browser_process->GetFeatures()->optimization_guide_global_feature()) {
+    return nullptr;
+  }
+  return g_browser_process->GetFeatures()
+      ->optimization_guide_global_feature()
+      ->Get()
+      .on_device_capability()
+      .GetModelControl();
+}
+
+void OnDeviceAiSettingsHandler::QueryAndResolveCapabilities(
+    const std::string& callback_id) {
+  optimization_guide::OnDeviceModelControl* model_control = GetModelControl();
+  if (!model_control) {
+    OnCapabilitiesLoaded(callback_id, {});
+    return;
+  }
+  model_control->GetModels(
+      base::BindOnce(&OnDeviceAiSettingsHandler::OnCapabilitiesLoaded,
+                     weak_ptr_factory_.GetWeakPtr(), callback_id));
+}
+
+void OnDeviceAiSettingsHandler::OnCapabilitiesLoaded(
+    const std::string& callback_id,
+    std::vector<optimization_guide::OnDeviceModelControl::ModelInfo> models) {
+  std::vector<VisibleCapabilityRow> rows;
+
+  for (const auto& model : models) {
+    std::optional<optimization_guide::OnDeviceModelUiMetadata> metadata =
+        optimization_guide::GetOnDeviceModelUiMetadata(model.base_model);
+    if (!metadata) {
+      continue;
+    }
+    rows.push_back(VisibleCapabilityRow{
+        .base_model = model.base_model,
+        .status = model.status,
+        .metadata = std::move(*metadata),
+        .size = base::ByteSize(model.size_bytes),
+    });
+  }
+
+  std::ranges::sort(
+      rows, [](const VisibleCapabilityRow& a, const VisibleCapabilityRow& b) {
+        return std::tie(a.metadata.category, b.size, a.status, a.base_model) <
+               std::tie(b.metadata.category, a.size, b.status, b.base_model);
+      });
+
+  base::ListValue capabilities_list;
+  for (const auto& row : rows) {
+    capabilities_list.Append(row.ToDict());
+  }
+
+  ResolveJavascriptCallback(base::Value(callback_id), capabilities_list);
 }
 
 void OnDeviceAiSettingsHandler::SendOnDeviceAiEnabledChange() {

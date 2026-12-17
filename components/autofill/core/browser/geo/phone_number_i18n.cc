@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "base/check_op.h"
+#include "base/i18n/language_tag.h"
 #include "base/notreached.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
@@ -75,7 +76,7 @@ std::string FormatPhoneNumber(std::string_view phone_number,
 }
 
 std::string SanitizeRegion(std::string_view region,
-                           std::string_view app_locale) {
+                           const base::i18n::LanguageTag& app_locale) {
   if (region.length() == 2)
     return std::string(region);
 
@@ -180,7 +181,7 @@ bool ParsePhoneNumber(std::u16string_view value,
     return false;
 
   std::string number_text;
-  if (!base::UTF16ToUTF8(value.data(), value.size(), &number_text) ||
+  if (!base::UTF16ToUTF8(value, &number_text) ||
       !base::IsStringUTF8(number_text) || !IsPrintable(number_text)) {
     return false;
   }
@@ -305,7 +306,7 @@ bool PhoneNumbersMatch(const ::i18n::phonenumbers::PhoneNumber& number_a,
 bool PhoneNumbersMatch(std::u16string_view number_a,
                        std::u16string_view number_b,
                        std::string_view raw_region,
-                       std::string_view app_locale,
+                       const base::i18n::LanguageTag& app_locale,
                        bool support_short_nsn_match) {
   if (number_a.empty() && number_b.empty()) {
     return true;
@@ -336,8 +337,9 @@ bool PhoneNumbersMatch(std::u16string_view number_a,
   return PhoneNumbersMatch(i18n_number1, i18n_number2, support_short_nsn_match);
 }
 
-std::u16string GetFormattedPhoneNumberForDisplay(const AutofillProfile& profile,
-                                                 const std::string& locale) {
+std::u16string GetFormattedPhoneNumberForDisplay(
+    const AutofillProfile& profile,
+    const base::i18n::LanguageTag& locale) {
   // Since the "+" is removed for some country's phone numbers, try to add a "+"
   // and see if it is a valid phone number for a country.
   // Having two "+" in front of a number has no effect on the formatted number.

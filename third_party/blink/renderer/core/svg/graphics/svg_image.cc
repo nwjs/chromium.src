@@ -29,6 +29,7 @@
 
 #include "base/check.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/no_destructor.h"
 #include "third_party/blink/renderer/core/animation/document_animations.h"
 #include "third_party/blink/renderer/core/animation/document_timeline.h"
 #include "third_party/blink/renderer/core/css/document_style_environment_variables.h"
@@ -765,6 +766,14 @@ void SVGImage::ServiceAnimations(
   if (!GetImageObserver())
     return;
 
+  // Keep `this` (and transitively `chrome_client_` and `document_host_`) alive
+  // across observer callbacks and lifecycle updates. Retaining only
+  // `ImageObserver` (`ImageResourceContent`) is not sufficient because
+  // `ImageResourceContent::ClearImage()` can drop its reference to this
+  // `SVGImage` while the observer itself remains alive.
+  scoped_refptr<SVGImage> protect_self(this);
+  Persistent<ImageObserver> protect_observer(GetImageObserver());
+
   // If none of our observers (sic!) are visible, or for some other reason
   // does not want us to keep running animations, stop them until further
   // notice (next paint.)
@@ -779,11 +788,6 @@ void SVGImage::ServiceAnimations(
 
   LocalFrame* frame = GetFrame();
 
-  // The calls below may trigger GCs, so set up the required persistent
-  // reference on the ImageResourceContent which owns this SVGImage. By
-  // transitivity, that will keep the associated SVGImageChromeClient object
-  // alive.
-  Persistent<ImageObserver> protect(GetImageObserver());
   frame->GetPage()->Animator().ServiceScriptedAnimations(
       monotonic_animation_start_time);
 
@@ -968,9 +972,9 @@ String SVGImage::FilenameExtension() const {
 }
 
 const AtomicString& SVGImage::MimeType() const {
-  DEFINE_STATIC_LOCAL(const AtomicString, svg_mime_type,
-                      (AtomicString::FromLiteral<"image/svg+xml">()));
-  return svg_mime_type;
+  static const base::NoDestructor<AtomicString> svg_mime_type(
+      AtomicString::FromLiteral<"image/svg+xml">());
+  return *svg_mime_type;
 }
 
 }  // namespace blink

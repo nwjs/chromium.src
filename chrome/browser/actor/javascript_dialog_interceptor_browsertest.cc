@@ -30,11 +30,11 @@
 #include "chrome/browser/actor/actor_task_metadata.h"
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/tools/execute_js_tool_request.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/actor/tools/tools_test_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/common/actor.mojom.h"
-#include "chrome/common/actor/action_result.h"
 #include "chrome/common/chrome_features.h"
 #include "components/actor/core/actor_features.h"
 #include "components/javascript_dialogs/app_modal_dialog_controller.h"
@@ -279,11 +279,10 @@ IN_PROC_BROWSER_TEST_F(JavaScriptDialogInterceptorBrowserTest,
       ActorTaskMetadata(), perform_future.GetCallback());
   ExpectOkResult(perform_future);
 
-  std::vector<ActionResultWithLatencyInfo> cloned_results =
-      perform_future.Get();
+  std::vector<ToolResultWithLatencyInfo> cloned_results = perform_future.Get();
 
   base::test::TestFuture<
-      base::TimeTicks, std::vector<ActionResultWithLatencyInfo>, TaskId, bool,
+      base::TimeTicks, std::vector<ToolResultWithLatencyInfo>, TaskId, bool,
       std::optional<page_content_annotations::ScreenshotOptions::
                         ScreenshotCollectionOptions>,
       std::unique_ptr<optimization_guide::proto::ActionsResult>,
@@ -337,13 +336,14 @@ IN_PROC_BROWSER_TEST_F(JavaScriptDialogInterceptorBrowserTest,
                     mojom::ActionResultCode::kExecuteJsNavigated);
 
   ASSERT_EQ(perform_future.Get().size(), 1u);
-  EXPECT_FALSE(perform_future.Get()[0].result->execute_js_response);
+  EXPECT_FALSE(perform_future.Get()[0]
+                   .tool_result.deprecated_action_result()
+                   ->execute_js_response);
   EXPECT_EQ(perform_future.Get()[0].tool_name, ExecuteJsToolRequest::kName);
 
-  std::vector<ActionResultWithLatencyInfo> cloned_results =
-      perform_future.Get();
+  std::vector<ToolResultWithLatencyInfo> cloned_results = perform_future.Get();
   base::test::TestFuture<
-      base::TimeTicks, std::vector<ActionResultWithLatencyInfo>, TaskId, bool,
+      base::TimeTicks, std::vector<ToolResultWithLatencyInfo>, TaskId, bool,
       std::optional<page_content_annotations::ScreenshotOptions::
                         ScreenshotCollectionOptions>,
       std::unique_ptr<optimization_guide::proto::ActionsResult>,
@@ -539,8 +539,13 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_FALSE(tab_modal_manager->IsShowingDialogForTesting());
   EXPECT_EQ(false, content::EvalJs(web_contents(), "window.confirm_result"));
   ASSERT_EQ(result.Get().size(), 1u);
-  ASSERT_TRUE(result.Get()[0].result->execute_js_response);
-  EXPECT_EQ(result.Get()[0].result->execute_js_response->result, "2");
+  ASSERT_TRUE(result.Get()[0]
+                  .tool_result.deprecated_action_result()
+                  ->execute_js_response);
+  EXPECT_EQ(result.Get()[0]
+                .tool_result.deprecated_action_result()
+                ->execute_js_response->result,
+            "2");
   EXPECT_TRUE(result.Get()[0].javascript_dialogs.empty());
 }
 
@@ -583,8 +588,13 @@ IN_PROC_BROWSER_TEST_F(JavaScriptDialogInterceptorBrowserTest,
       resumed_result.GetCallback());
   ExpectOkResult(resumed_result);
   ASSERT_EQ(resumed_result.Get().size(), 1u);
-  ASSERT_TRUE(resumed_result.Get()[0].result->execute_js_response);
-  EXPECT_EQ(resumed_result.Get()[0].result->execute_js_response->result, "4");
+  ASSERT_TRUE(resumed_result.Get()[0]
+                  .tool_result.deprecated_action_result()
+                  ->execute_js_response);
+  EXPECT_EQ(resumed_result.Get()[0]
+                .tool_result.deprecated_action_result()
+                ->execute_js_response->result,
+            "4");
   EXPECT_TRUE(resumed_result.Get()[0].javascript_dialogs.empty());
 }
 
@@ -629,8 +639,13 @@ IN_PROC_BROWSER_TEST_F(JavaScriptDialogInterceptorBrowserTest,
       result.GetCallback());
   ExpectOkResult(result);
   ASSERT_EQ(result.Get().size(), 1u);
-  ASSERT_TRUE(result.Get()[0].result->execute_js_response);
-  EXPECT_EQ(result.Get()[0].result->execute_js_response->result, "6");
+  ASSERT_TRUE(result.Get()[0]
+                  .tool_result.deprecated_action_result()
+                  ->execute_js_response);
+  EXPECT_EQ(result.Get()[0]
+                .tool_result.deprecated_action_result()
+                ->execute_js_response->result,
+            "6");
   EXPECT_TRUE(result.Get()[0].javascript_dialogs.empty());
 }
 
@@ -688,8 +703,13 @@ IN_PROC_BROWSER_TEST_F(
       result.GetCallback());
   ExpectOkResult(result);
   ASSERT_EQ(result.Get().size(), 1u);
-  ASSERT_TRUE(result.Get()[0].result->execute_js_response);
-  EXPECT_EQ(result.Get()[0].result->execute_js_response->result, "8");
+  ASSERT_TRUE(result.Get()[0]
+                  .tool_result.deprecated_action_result()
+                  ->execute_js_response);
+  EXPECT_EQ(result.Get()[0]
+                .tool_result.deprecated_action_result()
+                ->execute_js_response->result,
+            "8");
   const auto& dialogs = result.Get()[0].javascript_dialogs;
   ASSERT_EQ(dialogs.size(), 1u);
   EXPECT_EQ(dialogs[0].type, JavaScriptDialogType::kAlert);
@@ -794,8 +814,12 @@ IN_PROC_BROWSER_TEST_F(JavaScriptDialogInterceptorBrowserTest,
   EXPECT_FALSE(tab_modal_manager->IsShowingDialogForTesting());
 
   ASSERT_EQ(result.Get().size(), 1u);
-  ASSERT_TRUE(result.Get()[0].result->execute_js_response);
-  EXPECT_EQ(result.Get()[0].result->execute_js_response->result,
+  ASSERT_TRUE(result.Get()[0]
+                  .tool_result.deprecated_action_result()
+                  ->execute_js_response);
+  EXPECT_EQ(result.Get()[0]
+                .tool_result.deprecated_action_result()
+                ->execute_js_response->result,
             "\"sandbox_done:false\"");
   const auto& dialogs = result.Get()[0].javascript_dialogs;
   ASSERT_EQ(dialogs.size(), 1u);
@@ -839,27 +863,65 @@ IN_PROC_BROWSER_TEST_F(JavaScriptDialogInterceptorBrowserTest,
   EXPECT_EQ(dialogs[0].dialog_message, "same origin iframe alert");
 }
 
+#if !BUILDFLAG(IS_ANDROID)
+// A tab demoted to a headless actor surface retains its former tab's
+// TabModalDialogManager UserData; beforeunload dialogs on that demoted surface
+// must auto-proceed rather than delegating into the orphaned manager and
+// showing an unparented app-modal dialog.
+IN_PROC_BROWSER_TEST_F(JavaScriptDialogInterceptorBrowserTest,
+                       BeforeUnloadAutoProceedsOnDemotedHeadlessSurface) {
+  const GURL beforeunload_url = GetTestPageUrl("/actor/beforeunload.html");
+  const GURL target_url = GetTestPageUrl("/title2.html");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), beforeunload_url));
+  tabs::TabInterface* actor_tab = active_tab();
+  content::WebContents* actor_contents = actor_tab->GetContents();
+  const ActorSurfaceHandle actor_surface =
+      ActorSurfaceHandle::From(actor_tab->GetHandle());
+  content::PrepContentsForBeforeUnloadTest(actor_contents);
+  ASSERT_TRUE(actor_contents->NeedToFireBeforeUnloadOrUnloadEvents());
+  ASSERT_TRUE(javascript_dialogs::TabModalDialogManager::FromWebContents(
+      actor_contents));
+
+  // Open a second tab so demoting `actor_tab` does not close the window.
+  ASSERT_NO_FATAL_FAILURE(OpenForegroundTab(GetTestPageUrl("/title1.html")));
+  ASSERT_NE(active_tab(), actor_tab);
+
+  base::test::TestFuture<mojom::ActionResultPtr> add_result;
+  actor_task().AddActorSurface(actor_surface, /*stop_task_on_detach=*/false,
+                               add_result.GetCallback());
+  ExpectOkResult(*add_result.Get());
+  actor_task().SetState(ActorTask::State::kReflecting);
+
+  std::optional<ScopedHeadlessActorSurface> headless =
+      actor_keyed_service().DemoteTabToHeadlessActorSurface(actor_surface);
+  ASSERT_TRUE(headless);
+  ASSERT_TRUE(actor_surface.Get());
+  ASSERT_FALSE(actor_surface.Get()->IsTab());
+  ASSERT_TRUE(javascript_dialogs::TabModalDialogManager::FromWebContents(
+      actor_contents));
+  ASSERT_EQ(JavaScriptDialogInterceptor::FromWebContents(actor_contents),
+            nullptr);
+
+  ASSERT_TRUE(content::NavigateToURL(actor_contents, target_url));
+  EXPECT_NE(JavaScriptDialogInterceptor::FromWebContents(actor_contents),
+            nullptr);
+  EXPECT_EQ(actor_contents->GetLastCommittedURL(), target_url);
+  EXPECT_FALSE(actor_contents->NeedToFireBeforeUnloadOrUnloadEvents());
+  EXPECT_FALSE(javascript_dialogs::AppModalDialogQueue::GetInstance()
+                   ->HasActiveDialog());
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
 // On a regular actor-controlled tab, beforeunload dialogs continue delegating
 // to TabModalDialogManager / AppModalDialogManager rather than being
 // intercepted.
 IN_PROC_BROWSER_TEST_F(JavaScriptDialogInterceptorBrowserTest,
                        BeforeUnloadDelegatesToAppModalDialogOnRegularTab) {
-  const GURL beforeunload_url = GetTestPageUrl("/title1.html");
+  const GURL beforeunload_url = GetTestPageUrl("/actor/beforeunload.html");
   const GURL target_url = GetTestPageUrl("/title2.html");
   ASSERT_TRUE(content::NavigateToURL(web_contents(), beforeunload_url));
-  // Register via `window.onbeforeunload` rather than `/actor/beforeunload.html`
-  // (which uses an anonymous `addEventListener('beforeunload', ...)` on M159)
-  // so the handler can be cleared before browser teardown.
-  ASSERT_TRUE(content::ExecJs(web_contents(), R"JS(
-    window.onbeforeunload = function(event) {
-      event.preventDefault();
-      event.returnValue = 'Test';
-    };
-  )JS"));
   content::PrepContentsForBeforeUnloadTest(web_contents());
-  ASSERT_TRUE(base::test::RunUntil([this]() {
-    return web_contents()->NeedToFireBeforeUnloadOrUnloadEvents();
-  }));
+  ASSERT_TRUE(web_contents()->NeedToFireBeforeUnloadOrUnloadEvents());
 
   const ActorSurfaceHandle surface =
       ActorSurfaceHandle::From(active_tab()->GetHandle());
@@ -886,9 +948,6 @@ IN_PROC_BROWSER_TEST_F(JavaScriptDialogInterceptorBrowserTest,
   // Clear `window.onbeforeunload` so browser teardown is not blocked and wait
   // for the renderer's cancelled beforeunload reply to settle.
   ASSERT_TRUE(content::ExecJs(web_contents(), "window.onbeforeunload = null;"));
-  ASSERT_TRUE(base::test::RunUntil([this]() {
-    return !web_contents()->NeedToFireBeforeUnloadOrUnloadEvents();
-  }));
   ASSERT_TRUE(content::WaitForLoadStop(web_contents()));
   EXPECT_EQ(web_contents()->GetLastCommittedURL(), beforeunload_url);
 }
@@ -935,9 +994,9 @@ IN_PROC_BROWSER_TEST_F(JavaScriptDialogInterceptorBrowserTest,
   ASSERT_EQ(results[2].javascript_dialogs.size(), 1u);
   EXPECT_EQ(results[2].javascript_dialogs[0].dialog_message, "second js");
 
-  std::vector<ActionResultWithLatencyInfo> cloned_results = results;
+  std::vector<ToolResultWithLatencyInfo> cloned_results = results;
   base::test::TestFuture<
-      base::TimeTicks, std::vector<ActionResultWithLatencyInfo>, TaskId, bool,
+      base::TimeTicks, std::vector<ToolResultWithLatencyInfo>, TaskId, bool,
       std::optional<page_content_annotations::ScreenshotOptions::
                         ScreenshotCollectionOptions>,
       std::unique_ptr<optimization_guide::proto::ActionsResult>,

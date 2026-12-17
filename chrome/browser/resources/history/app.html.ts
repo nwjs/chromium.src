@@ -52,19 +52,32 @@ export function getHtml(this: HistoryAppElement) {
           </cr-tabs>
         </div>
       ` : ''}
-      ${this.showFilterChips_() ? html`
-        <history-filter-chips id="historyFilterChips"
-            .devices="${this.devices_}"
-            .timePeriodOptions="${this.timePeriodOptions_}"
-            .showActorFilter="${this.showActorFilter_()}"
-            .showDeviceFilter="${this.showDeviceFilter_()}"
-            .showTimePeriodFilter="${this.showTimePeriodFilter_()}"
-            .userVisits="${this.includeUserVisits_}"
-            .actorVisits="${this.includeActorVisits_}"
-            .clientIds="${this.clientIds_}"
-            .selectedTimePeriodOptionId="${this.selectedTimePeriodOptionId_}"
-            @filter-changed="${this.onFilterChanged_}">
-        </history-filter-chips>
+      ${this.showFilterChips_() || this.showGroupViewButton_() ? html`
+        <div id="historyControls">
+          ${this.showFilterChips_() ? html`
+            <history-filter-chips id="historyFilterChips"
+                .devices="${this.devices_}" .domain="${this.domain_}"
+                .timePeriodOptions="${this.timePeriodOptions_}"
+                .showActorFilter="${this.showActorFilter_()}"
+                .showDeviceFilter="${this.showDeviceFilter_()}"
+                .showDomainFilter="${this.showDomainFilter_()}"
+                .showTimePeriodFilter="${this.showTimePeriodFilter_()}"
+                .userVisits="${this.includeUserVisits_}"
+                .actorVisits="${this.includeActorVisits_}"
+                .clientIds="${this.clientIds_}" .selectedTimePeriodOptionId="${
+                    this.selectedTimePeriodOptionId_}"
+                @filter-changed="${this.onFilterChanged_}">
+            </history-filter-chips>
+          ` : ''}
+          ${this.showGroupViewButton_() ? html`
+            <cr-chip id="groupViewButton"
+                ?selected="${this.getShowResultsByGroup_()}"
+                @click="${this.onGroupViewButtonClick_}">
+              <cr-icon icon="${this.getGroupViewButtonIcon_()}"></cr-icon>
+              $i18n{sortByGroupsButtonLabel}
+            </cr-chip>
+          ` : ''}
+        </div>
       ` : ''}
       <div id="tabsScrollContainer" class="cr-scrollable">
         <div class="cr-scrollable-top-shadow" ?hidden="${this.showTabs_}"></div>
@@ -74,6 +87,8 @@ export function getHtml(this: HistoryAppElement) {
             <history-sync-promo></history-sync-promo>
           </div>
         ` : ''}
+</if>
+<if expr="not is_chromeos and not is_android">
         <div class="history-cards"
             ?hidden="${!this.shouldShowHistoryCrossDeviceSigninPromo_}">
           <history-cross-device-signin-promo id="historyCrossDeviceSigninPromo"
@@ -89,6 +104,7 @@ export function getHtml(this: HistoryAppElement) {
               ?is-active="${this.getShowHistoryList_()}"
               searched-term="${this.queryResult_.info?.term}"
               ?pending-delete="${this.pendingDelete_}"
+              @domain-filter-selected="${this.onDomainFilterSelected_}"
               @pending-delete-changed="${this.onListPendingDeleteChanged_}"
               path="history" .scrollTarget="${this.scrollTarget_}">
           </history-list>

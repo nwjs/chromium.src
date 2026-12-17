@@ -54,7 +54,6 @@
 #include "chrome/browser/profiles/profile_selections.h"
 #include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/browser/regional_capabilities/regional_capabilities_metrics_provider.h"
-#include "chrome/browser/regional_capabilities/regional_capabilities_service_factory.h"
 #include "chrome/browser/safe_browsing/metrics/bundled_settings_metrics_provider.h"
 #include "chrome/browser/safe_browsing/metrics/safe_browsing_metrics_provider.h"
 #include "chrome/browser/subscription_eligibility/subscription_eligibility_metrics_provider.h"
@@ -97,7 +96,6 @@
 #include "components/metrics/net/network_metrics_provider.h"
 #include "components/metrics/persistent_histograms.h"
 #include "components/metrics/persistent_synthetic_trial_observer.h"
-#include "components/metrics/private_metrics/puma_service.h"
 #include "components/metrics/sampling_metrics_provider.h"
 #include "components/metrics/stability_metrics_helper.h"
 #include "components/metrics/structured/structured_metrics_features.h"  // nogncheck
@@ -112,8 +110,6 @@
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
-#include "components/regional_capabilities/regional_capabilities_country_id.h"
-#include "components/regional_capabilities/regional_capabilities_service.h"
 #include "components/safe_browsing/buildflags.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/site_token_provider/features.h"
@@ -583,7 +579,6 @@ void ChromeMetricsServiceClient::RegisterPrefs(PrefRegistrySimple* registry) {
   metrics::MetricsService::RegisterPrefs(registry);
   ukm::UkmService::RegisterPrefs(registry);
   metrics::dwa::DwaService::RegisterPrefs(registry);
-  metrics::private_metrics::PumaService::RegisterPrefs(registry);
   metrics::StabilityMetricsHelper::RegisterPrefs(registry);
 
   RegisterFileMetricsPreferences(registry);
@@ -599,7 +594,7 @@ void ChromeMetricsServiceClient::RegisterPrefs(PrefRegistrySimple* registry) {
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
-    BUILDFLAG(IS_MAC)
+    BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID)
   metrics::structured::StructuredMetricsService::RegisterPrefs(registry);
 
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -607,7 +602,7 @@ void ChromeMetricsServiceClient::RegisterPrefs(PrefRegistrySimple* registry) {
       registry);
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) ||
-        // \ BUILDFLAG(IS_MAC)
+        // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_ANDROID)
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -637,22 +632,6 @@ ChromeMetricsServiceClient::GetStructuredMetricsService() {
 
 metrics::dwa::DwaService* ChromeMetricsServiceClient::GetDwaService() {
   return dwa_service_.get();
-}
-
-metrics::private_metrics::PumaService*
-ChromeMetricsServiceClient::GetPumaService() {
-  return puma_service_.get();
-}
-
-std::optional<regional_capabilities::CountryIdHolder>
-ChromeMetricsServiceClient::GetProfileCountryIdForPrivateMetricsReporting() {
-  auto* service =
-      regional_capabilities::RegionalCapabilitiesServiceFactory::GetForProfile(
-          cached_profile_.GetMetricsProfile());
-  if (service) {
-    return service->GetCountryId();
-  }
-  return std::nullopt;
 }
 
 void ChromeMetricsServiceClient::SetMetricsClientId(
@@ -799,12 +778,8 @@ void ChromeMetricsServiceClient::Initialize() {
     dwa_service_ = std::make_unique<metrics::dwa::DwaService>(
         this, local_state, g_browser_process->shared_url_loader_factory());
   }
-  if (metrics::private_metrics::PumaService::IsPumaEnabled()) {
-    puma_service_ = std::make_unique<metrics::private_metrics::PumaService>(
-        this, local_state);
-  }
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
-    BUILDFLAG(IS_CHROMEOS)
+    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
   metrics::structured::Recorder::GetInstance()->SetUiTaskRunner(
       base::SequencedTaskRunner::GetCurrentDefault());
 #endif
@@ -1131,7 +1106,8 @@ void ChromeMetricsServiceClient::RegisterUKMProviders() {
 
   PrefService* local_state = g_browser_process->local_state();
   ukm_service_->RegisterMetricsProvider(
-      std::make_unique<metrics::InstallDateProvider>(local_state));
+      std::make_unique<metrics::InstallDateProvider>(
+          local_state, metrics::InstallDateProvider::Granularity::kDay));
 
   ukm_service_->RegisterMetricsProvider(
       std::make_unique<metrics::GPUMetricsProvider>());
@@ -1152,9 +1128,6 @@ void ChromeMetricsServiceClient::RegisterUKMProviders() {
       std::make_unique<metrics::ComponentMetricsProvider>(
           std::make_unique<ChromeComponentMetricsProviderDelegate>(
               g_browser_process->component_updater())));
-
-  ukm_service_->RegisterMetricsProvider(
-      std::make_unique<metrics::EntropyStateProvider>(local_state));
 
 #if BUILDFLAG(IS_ANDROID)
   ukm_service_->RegisterMetricsProvider(
@@ -1751,7 +1724,8 @@ void ChromeMetricsServiceClient::CreateStructuredMetricsService() {
   recorder =
       std::make_unique<metrics::structured::AshStructuredMetricsRecorder>(
           cros_system_profile_provider_.get());
-#elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
+#elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+    BUILDFLAG(IS_ANDROID)
 
   // Make sure that Structured Metrics recording delegates have been created
   // before the service is created. This is handled in other places for ChromeOS
@@ -1765,8 +1739,9 @@ void ChromeMetricsServiceClient::CreateStructuredMetricsService() {
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
   // Only create the Structured Metrics Service if there is a recorder. It will
-  // not be created on Windows, Mac, and Linux if the kChromeStructuredMetrics
-  // feature is disabled. It will always be created on ChromeOS.
+  // not be created on Windows, Mac, Linux, and Android if the
+  // kChromeStructuredMetrics feature is disabled. It will always be created on
+  // ChromeOS.
   if (recorder) {
     structured_metrics_service_ =
         std::make_unique<metrics::structured::StructuredMetricsService>(

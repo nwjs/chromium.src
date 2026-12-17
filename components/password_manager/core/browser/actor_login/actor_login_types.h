@@ -199,8 +199,16 @@ enum class LoginStatusResult {
 actor::mojom::ActionResultCode LoginResultToActorResult(
     LoginStatusResult login_result);
 
+// Returns whether `login_result` indicates successful password credential
+// filling.
+bool IsSuccessfulPasswordCredentialFilling(LoginStatusResult login_result);
+
+// Invoked once password filling starts in `global_frame_ids`.
+// `login_form_origin` is the login origin that the origin of a later OTP form
+// is compared against.
 using FrameFillingStartedCallback =
-    base::OnceCallback<void(base::span<const int> global_frame_ids)>;
+    base::OnceCallback<void(const url::Origin& login_form_origin,
+                            base::span<const int> global_frame_ids)>;
 using LoginStatusResultOrError =
     base::expected<LoginStatusResult, ActorLoginError>;
 using LoginStatusResultOrErrorReply =

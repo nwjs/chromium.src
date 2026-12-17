@@ -24,21 +24,26 @@
 
 #include "third_party/blink/renderer/platform/fonts/font_cache.h"
 
+#include "base/no_destructor.h"
 #include "build/build_config.h"
 #include "third_party/blink/public/platform/linux/web_sandbox_support.h"
 #include "third_party/blink/public/platform/platform.h"
+#include "third_party/blink/renderer/platform/font_family_names.h"
 #include "third_party/blink/renderer/platform/fonts/font_fallback_priority.h"
 #include "third_party/blink/renderer/platform/fonts/font_platform_data.h"
 #include "third_party/blink/renderer/platform/fonts/simple_font_data.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/text/character.h"
+#include "third_party/skia/include/core/SkFontStyle.h"
+#include "third_party/skia/include/core/SkString.h"
+#include "third_party/skia/include/core/SkTypeface.h"
 #include "ui/gfx/font_fallback_linux.h"
 
 namespace blink {
 
 static AtomicString& MutableSystemFontFamily() {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(AtomicString, system_font_family, ());
-  return system_font_family;
+  static base::NoDestructor<AtomicString> system_font_family;
+  return *system_font_family;
 }
 
 // static
@@ -95,11 +100,10 @@ const SimpleFontData* FontCache::PlatformFallbackFontForCharacter(
   if (font_description.GetScriptForFont() == USCRIPT_ARABIC_NASTALIQ &&
       unicode::GetScriptBasedOnUnicodeBlock(c) == USCRIPT_ARABIC &&
       RuntimeEnabledFeatures::NastaliqScriptEnabled()) [[unlikely]] {
-    DEFINE_THREAD_SAFE_STATIC_LOCAL(
-        const AtomicString, kNotoNastaliqUrdu,
-        (AtomicString::FromLiteral<"Noto Nastaliq Urdu">()));
+    static const base::NoDestructor<AtomicString> kNotoNastaliqUrdu(
+        AtomicString::FromLiteral<"Noto Nastaliq Urdu">());
     if (const SimpleFontData* nastaliq =
-            GetFontData(font_description, kNotoNastaliqUrdu)) {
+            GetFontData(font_description, *kNotoNastaliqUrdu)) {
       if (nastaliq->GlyphForCharacter(c)) {
         return nastaliq;
       }
@@ -114,6 +118,37 @@ const SimpleFontData* FontCache::PlatformFallbackFontForCharacter(
               : font_description.LocaleOrDefault().Ascii().c_str(),
           &fallback_font)) {
     return nullptr;
+  }
+
+  // fontconfig's character fallback ignores the requested weight and slant,
+  // so it usually returns the regular face of the fallback family. Look up
+  // the requested style in that family before synthesizing bold or italic.
+  const bool wants_bold =
+      font_description.Weight() >= kBoldThreshold && !fallback_font.is_bold;
+  const bool wants_italic =
+      font_description.Style() == kItalicSlopeValue && !fallback_font.is_italic;
+  const AtomicString family_name = AtomicString::FromUtf8(fallback_font.name);
+  if ((wants_bold || wants_italic) && !family_name.empty() &&
+      family_name != font_family_names::kSystemUi) {
+    const SimpleFontData* styled_font_data = GetFontData(
+        font_description, family_name, AlternateFontName::kNoAlternate);
+    // Only use the result if it is the same family and a real face with the
+    // missing style; otherwise fall through to synthesize it below.
+    const SkTypeface* typeface =
+        styled_font_data ? styled_font_data->PlatformData().Typeface()
+                         : nullptr;
+    SkString typeface_family;
+    if (typeface) {
+      typeface->getFamilyName(&typeface_family);
+    }
+    if (typeface && fallback_font.name == typeface_family.c_str() &&
+        (!wants_bold || FontSelectionValue(typeface->fontStyle().weight()) >=
+                            kBoldThreshold) &&
+        (!wants_italic ||
+         typeface->fontStyle().slant() != SkFontStyle::kUpright_Slant) &&
+        styled_font_data->GlyphForCharacter(c)) {
+      return styled_font_data;
+    }
   }
 
   FontFaceCreationParams creation_params;

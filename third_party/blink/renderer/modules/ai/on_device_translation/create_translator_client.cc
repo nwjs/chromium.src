@@ -46,6 +46,27 @@ String ConvertCreateTranslatorErrorToDebugString(CreateTranslatorError error) {
     case CreateTranslatorError::kNotSupportedLanguage:
       return "Unable to create translator for the given source and target "
              "language, because one or both languages are not supported.";
+    case CreateTranslatorError::kLibraryInstallFailed:
+      return "Failed to download or install the translation library.";
+    case CreateTranslatorError::kLanguagePackDownloadFailed:
+      return "Failed to download the language pack.";
+    case CreateTranslatorError::kNotEnoughDiskSpace:
+      return "There is not enough free disk space to download the translation "
+             "model.";
+    case CreateTranslatorError::kOffline:
+      return "The translation model must be downloaded, but the device is "
+             "offline.";
+    case CreateTranslatorError::kUnsupportedDevice:
+      return "Translation is not supported on this device.";
+    case CreateTranslatorError::kDataSaverEnabled:
+      return "The translation model must be downloaded, but Data Saver is "
+             "enabled.";
+    case CreateTranslatorError::kExceedsLanguagePackCountLimitation:
+      return "The number of installed translation language packs exceeded the "
+             "limitation.";
+    case CreateTranslatorError::kMeteredConnectionBlocked:
+      return "The translation model must be downloaded, but downloads on "
+             "metered connections are disabled.";
   }
 }
 
@@ -74,45 +95,62 @@ String ConvertCanCreateTranslatorResultToDebugString(
     case CanCreateTranslatorResult::kNoInvalidStoragePartition:
       equivalent_error = CreateTranslatorError::kInvalidStoragePartition;
       break;
+    case CanCreateTranslatorResult::kNoUnsupportedDevice:
+      equivalent_error = CreateTranslatorError::kUnsupportedDevice;
+      break;
+    case CanCreateTranslatorResult::kNoNotEnoughDiskSpace:
+      equivalent_error = CreateTranslatorError::kNotEnoughDiskSpace;
+      break;
+    case CanCreateTranslatorResult::kNoDataSaverEnabled:
+      equivalent_error = CreateTranslatorError::kDataSaverEnabled;
+      break;
+    case CanCreateTranslatorResult::kNoMeteredConnectionBlocked:
+      equivalent_error = CreateTranslatorError::kMeteredConnectionBlocked;
+      break;
   }
   return ConvertCreateTranslatorErrorToDebugString(equivalent_error);
 }
 
-bool RequiresUserActivation(CanCreateTranslatorResult result) {
-  switch (result) {
-    case CanCreateTranslatorResult::kAfterDownloadLibraryNotReady:
-    case CanCreateTranslatorResult::kAfterDownloadLanguagePackNotReady:
-    case CanCreateTranslatorResult::
-        kAfterDownloadLibraryAndLanguagePackNotReady:
-    case mojom::blink::CanCreateTranslatorResult::
-        kAfterDownloadTranslatorCreationRequired:
-      return true;
-    case CanCreateTranslatorResult::kReadily:
-    case CanCreateTranslatorResult::kNoNotSupportedLanguage:
-    case CanCreateTranslatorResult::kNoServiceCrashed:
-    case CanCreateTranslatorResult::kNoDisallowedByPolicy:
-    case CanCreateTranslatorResult::kNoExceedsServiceCountLimitation:
-    case CanCreateTranslatorResult::kNoInvalidStoragePartition:
-      return false;
-  }
-}
+enum class AvailabilityAction {
+  kProceed,
+  kRequireUserActivation,
+  kRequireUserActivationOrRejectUnavailable,
+  kRejectUnavailable,
+};
 
-bool TranslatorIsUnavailable(CanCreateTranslatorResult result) {
+AvailabilityAction GetAvailabilityAction(CanCreateTranslatorResult result) {
   switch (result) {
     case CanCreateTranslatorResult::kReadily:
+      return AvailabilityAction::kProceed;
     case CanCreateTranslatorResult::kAfterDownloadLibraryNotReady:
     case CanCreateTranslatorResult::kAfterDownloadLanguagePackNotReady:
     case CanCreateTranslatorResult::
         kAfterDownloadLibraryAndLanguagePackNotReady:
     case CanCreateTranslatorResult::kAfterDownloadTranslatorCreationRequired:
-      return false;
+      return AvailabilityAction::kRequireUserActivation;
+    case CanCreateTranslatorResult::kNoNotEnoughDiskSpace:
+    case CanCreateTranslatorResult::kNoDataSaverEnabled:
+    case CanCreateTranslatorResult::kNoMeteredConnectionBlocked:
+      return AvailabilityAction::kRequireUserActivationOrRejectUnavailable;
     case CanCreateTranslatorResult::kNoNotSupportedLanguage:
     case CanCreateTranslatorResult::kNoServiceCrashed:
     case CanCreateTranslatorResult::kNoDisallowedByPolicy:
     case CanCreateTranslatorResult::kNoExceedsServiceCountLimitation:
     case CanCreateTranslatorResult::kNoInvalidStoragePartition:
-      return true;
+    case CanCreateTranslatorResult::kNoUnsupportedDevice:
+      return AvailabilityAction::kRejectUnavailable;
   }
+}
+
+void RejectUnavailable(ExecutionContext* context,
+                       ScriptPromiseResolver<Translator>* resolver,
+                       CanCreateTranslatorResult result) {
+  context->AddConsoleMessage(
+      mojom::blink::ConsoleMessageSource::kJavaScript,
+      mojom::blink::ConsoleMessageLevel::kWarning,
+      ConvertCanCreateTranslatorResultToDebugString(result));
+  resolver->RejectWithDOMException(DOMExceptionCode::kNotSupportedError,
+                                   kExceptionMessageUnableToCreateTranslator);
 }
 
 }  // namespace
@@ -152,7 +190,8 @@ void CreateTranslatorClient::Trace(Visitor* visitor) const {
 void CreateTranslatorClient::OnResult(
     mojom::blink::CreateTranslatorResultPtr result,
     mojom::blink::TranslatorLanguageCodePtr source_language,
-    mojom::blink::TranslatorLanguageCodePtr target_language) {
+    mojom::blink::TranslatorLanguageCodePtr target_language,
+    std::optional<uint64_t> input_quota) {
   // Call `Cleanup` when this function returns.
   RunOnDestruction run_on_destruction(
       BindOnce(&CreateTranslatorClient::Cleanup, WrapWeakPersistent(this)));
@@ -167,6 +206,7 @@ void CreateTranslatorClient::OnResult(
     CHECK(result->is_error());
     CHECK(!source_language);
     CHECK(!target_language);
+    CHECK(!input_quota);
 
     GetExecutionContext()->AddConsoleMessage(
         mojom::blink::ConsoleMessageSource::kJavaScript,
@@ -190,23 +230,22 @@ void CreateTranslatorClient::OnResult(
   GetResolver()->Resolve(MakeGarbageCollected<Translator>(
       GetScriptState(), std::move(result->get_translator()), task_runner_,
       std::move(source_language_), std::move(target_language_),
-      GetAbortSignal()));
+      GetAbortSignal(), input_quota));
 }
 
 void CreateTranslatorClient::OnGotAvailability(
     CanCreateTranslatorResult result) {
+  if (!GetResolver()) {
+    return;
+  }
   ScriptState* script_state = GetScriptState();
   ExecutionContext* context = GetExecutionContext();
   LocalDOMWindow* const window = LocalDOMWindow::From(script_state);
 
-  if (TranslatorIsUnavailable(result)) {
-    GetExecutionContext()->AddConsoleMessage(
-        mojom::blink::ConsoleMessageSource::kJavaScript,
-        mojom::blink::ConsoleMessageLevel::kWarning,
-        ConvertCanCreateTranslatorResultToDebugString(result));
-    GetResolver()->RejectWithDOMException(
-        DOMExceptionCode::kNotSupportedError,
-        kExceptionMessageUnableToCreateTranslator);
+  const AvailabilityAction action = GetAvailabilityAction(result);
+  if (action == AvailabilityAction::kRejectUnavailable) {
+    RejectUnavailable(context, GetResolver(), result);
+    Cleanup();
     return;
   }
 
@@ -216,11 +255,21 @@ void CreateTranslatorClient::OnGotAvailability(
   CHECK(window != nullptr || context->IsServiceWorkerGlobalScope());
 
   if (!context->IsServiceWorkerGlobalScope() &&
-      RequiresUserActivation(result) &&
+      action != AvailabilityAction::kProceed &&
       !LocalFrame::ConsumeTransientUserActivation(window->GetFrame())) {
-    GetResolver()->RejectWithDOMException(
-        DOMExceptionCode::kNotAllowedError,
-        kExceptionMessageUserActivationRequired);
+    if (action ==
+        AvailabilityAction::kRequireUserActivationOrRejectUnavailable) {
+      // Reject with `NotSupportedError` so installed masked pairs and missing
+      // pairs fail identically without a user gesture. With user activation,
+      // proceed to `CreateTranslator` so installed masked pairs open from disk
+      // and missing pairs record `CreateTranslatorError` in the browser.
+      RejectUnavailable(context, GetResolver(), result);
+    } else {
+      GetResolver()->RejectWithDOMException(
+          DOMExceptionCode::kNotAllowedError,
+          kExceptionMessageUserActivationRequired);
+    }
+    Cleanup();
     return;
   }
   mojo::PendingRemote<mojom::blink::TranslationManagerCreateTranslatorClient>

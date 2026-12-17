@@ -2,6 +2,20 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+source_set("custom_ui") {
+  sources = [
+    "gemini_block_data_types.h",
+    "gemini_browser_actuation_confirmation_card.h",
+    "gemini_browser_actuations_block.h",
+    "gemini_custom_ui_delegate.h",
+    "gemini_custom_ui_handler.h",
+    "gemini_custom_ui_handler.mm",
+    "gemini_custom_ui_view_provider.h",
+  ]
+  deps = [ "//base" ]
+  frameworks = [ "UIKit.framework" ]
+}
+
 source_set("model") {
   sources = [
     "bwg_link_opening_delegate.h",
@@ -91,12 +105,13 @@ source_set("browser_agent") {
     "gemini_browser_agent.mm",
     "gemini_browser_agent_observer_bridge.h",
     "gemini_browser_agent_observer_bridge.mm",
+    "gemini_shared_tabs_manager_impl.h",
+    "gemini_shared_tabs_manager_impl.mm",
   ]
   deps = [
     ":config",
     ":gateway_manager",
     ":gemini_capabilities_manager",
-    ":gemini_capabilities_manager_factory",
     ":gemini_service",
     ":gemini_service_factory",
     ":model",
@@ -104,7 +119,6 @@ source_set("browser_agent") {
     ":tab_helper",
     ":utils",
     "//base",
-    "//components/favicon/ios",
     "//components/feature_engagement/public",
     "//components/keyed_service/core",
     "//components/optimization_guide/proto:optimization_guide_proto",
@@ -117,7 +131,6 @@ source_set("browser_agent") {
     "//ios/chrome/browser/fullscreen/public:metrics",
     "//ios/chrome/browser/fullscreen/ui_bundled",
     "//ios/chrome/browser/fullscreen/ui_bundled:ui",
-    "//ios/chrome/browser/intelligence/actor/model",
     "//ios/chrome/browser/intelligence/bwg/coordinator:container_mediator",
     "//ios/chrome/browser/intelligence/bwg/metrics",
     "//ios/chrome/browser/intelligence/bwg/utils:availability",
@@ -127,8 +140,6 @@ source_set("browser_agent") {
     "//ios/chrome/browser/intelligence/bwg/utils:prefs",
     "//ios/chrome/browser/intelligence/features",
     "//ios/chrome/browser/intelligence/persist_tab_context/model",
-    "//ios/chrome/browser/intelligence/proto_wrappers",
-    "//ios/chrome/browser/intelligence/proto_wrappers:utils",
     "//ios/chrome/browser/omnibox/model/omnibox_focus",
     "//ios/chrome/browser/shared/coordinator/layout_guide",
     "//ios/chrome/browser/shared/coordinator/scene:scene_state_header",
@@ -137,7 +148,6 @@ source_set("browser_agent") {
     "//ios/chrome/browser/shared/model/browser",
     "//ios/chrome/browser/shared/model/prefs:pref_names",
     "//ios/chrome/browser/shared/model/profile",
-    "//ios/chrome/browser/shared/model/profile:profile_keyed_service_factory",
     "//ios/chrome/browser/shared/model/web_state_list",
     "//ios/chrome/browser/shared/model/web_state_list:utils",
     "//ios/chrome/browser/shared/public/commands",
@@ -148,13 +158,12 @@ source_set("browser_agent") {
     "//ios/chrome/browser/shared/ui/util:util_swift",
     "//ios/chrome/browser/signin/model",
     "//ios/chrome/browser/signin/model:authentication_service",
-    "//ios/chrome/browser/signin/model:authentication_service_factory",
     "//ios/chrome/browser/snapshots/model",
     "//ios/chrome/browser/tabs/model:dependency_installer",
     "//ios/chrome/browser/url_loading/model",
     "//ios/chrome/common/app_group",
     "//ios/public/provider/chrome/browser/bwg:gemini_api",
-    "//ui/gfx",
+    "//ios/web/public",
   ]
 }
 
@@ -254,6 +263,8 @@ source_set("gemini_service") {
   ]
   deps = [
     "//components/keyed_service/core",
+    "//components/optimization_guide/core",
+    "//components/policy/core/common",
     "//components/prefs",
     "//components/signin/public/identity_manager",
     "//ios/chrome/app:tests_hook",
@@ -283,6 +294,8 @@ source_set("gemini_service_factory") {
     "//components/signin/public/identity_manager",
     "//ios/chrome/browser/intelligence/features",
     "//ios/chrome/browser/optimization_guide/model",
+    "//ios/chrome/browser/policy/model",
+    "//ios/chrome/browser/shared/model/application_context",
     "//ios/chrome/browser/shared/model/profile",
     "//ios/chrome/browser/shared/model/profile:profile_keyed_service_factory",
     "//ios/chrome/browser/signin/model",
@@ -296,6 +309,7 @@ source_set("gateway_manager") {
     "gemini_gateway_manager.mm",
   ]
   deps = [
+    ":custom_ui",
     ":model",
     "//base",
     "//components/feature_engagement/public",
@@ -355,12 +369,15 @@ source_set("utils") {
 source_set("test_support") {
   testonly = true
   sources = [
+    "fake_gemini_block_data_types.h",
+    "fake_gemini_block_data_types.mm",
     "fake_gemini_capabilities_manager.h",
     "fake_gemini_capabilities_manager.mm",
     "fake_gemini_service.h",
     "fake_gemini_service.mm",
   ]
   public_deps = [
+    ":custom_ui",
     ":gemini_capabilities_manager",
     ":gemini_service",
     "//ios/chrome/browser/intelligence/bwg/metrics",
@@ -376,6 +393,7 @@ source_set("unit_tests") {
     "gemini_capabilities_manager_factory_unittest.mm",
     "gemini_capabilities_manager_unittest.mm",
     "gemini_configuration_unittest.mm",
+    "gemini_custom_ui_handler_unittest.mm",
     "gemini_gateway_manager_unittest.mm",
     "gemini_link_opening_handler_unittest.mm",
     "gemini_page_context_unittest.mm",
@@ -384,6 +402,7 @@ source_set("unit_tests") {
     "gemini_service_factory_unittest.mm",
     "gemini_service_impl_unittest.mm",
     "gemini_session_handler_unittest.mm",
+    "gemini_shared_tabs_manager_impl_unittest.mm",
     "gemini_startup_configuration_unittest.mm",
     "gemini_suggestion_handler_unittest.mm",
     "gemini_tab_helper_unittest.mm",
@@ -408,7 +427,10 @@ source_set("unit_tests") {
     "//components/favicon/ios",
     "//components/feature_engagement/public",
     "//components/feature_engagement/test:test_support",
+    "//components/optimization_guide/core",
     "//components/optimization_guide/proto:optimization_guide_proto",
+    "//components/policy/core/common",
+    "//components/policy/core/common:test_support",
     "//components/prefs:test_support",
     "//components/signin/public/identity_manager:test_support",
     "//components/sync:test_support",
@@ -444,6 +466,7 @@ source_set("unit_tests") {
     "//ios/chrome/browser/intelligence/zero_state_suggestions",
     "//ios/chrome/browser/optimization_guide/model",
     "//ios/chrome/browser/optimization_guide/mojom",
+    "//ios/chrome/browser/policy/model",
     "//ios/chrome/browser/shared/coordinator/scene:scene_state_header",
     "//ios/chrome/browser/shared/model/application_context",
     "//ios/chrome/browser/shared/model/browser",

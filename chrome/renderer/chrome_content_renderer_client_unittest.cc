@@ -15,6 +15,8 @@
 #include "content/public/common/content_switches.h"
 #include "extensions/buildflags/buildflags.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/webui/buildflags.h"
+#include "url/gurl.h"
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 #include "chrome/common/extensions/extension_test_util.h"
@@ -47,3 +49,16 @@ TEST_F(ChromeContentRendererClientTest, ExtensionsClientInitialized) {
   }
 }
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+
+TEST_F(ChromeContentRendererClientTest, GetWebUIBundledCodeCacheResourceId) {
+  ChromeContentRendererClient client(/*create_extensions_client=*/false);
+  const GURL url("chrome://resources/lit/v3_0/lit.rollup.js");
+
+#if BUILDFLAG(ENABLE_WEBUI_GENERATE_CODE_CACHE) && !BUILDFLAG(IS_ANDROID)
+  EXPECT_TRUE(client.GetWebUIBundledCodeCacheResourceId(url).has_value());
+  EXPECT_EQ(std::nullopt, client.GetWebUIBundledCodeCacheResourceId(GURL(
+                              "chrome://settings/lit/v3_0/lit.rollup.js")));
+#else
+  EXPECT_EQ(std::nullopt, client.GetWebUIBundledCodeCacheResourceId(url));
+#endif
+}

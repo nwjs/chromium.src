@@ -5,6 +5,8 @@
 #include "cc/tiles/gpu_image_decode_cache.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <limits>
 #include <map>
 #include <memory>
@@ -17,9 +19,13 @@
 #include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/memory/raw_ptr.h"
+#include "base/synchronization/waitable_event.h"
+#include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/simple_test_tick_clock.h"
 #include "base/test/test_mock_time_task_runner.h"
+#include "base/threading/thread.h"
+#include "base/threading/thread_restrictions.h"
 #include "cc/base/features.h"
 #include "cc/base/switches.h"
 #include "cc/paint/color_filter.h"
@@ -33,6 +39,8 @@
 #include "cc/test/test_tile_task_runner.h"
 #include "cc/test/transfer_cache_test_helper.h"
 #include "cc/tiles/raster_dark_mode_filter.h"
+#include "components/viz/common/gpu/context_cache_controller.h"
+#include "components/viz/common/gpu/raster_context_provider.h"
 #include "components/viz/test/test_context_provider.h"
 #include "components/viz/test/test_raster_interface.h"
 #include "gpu/command_buffer/common/command_buffer_id.h"
@@ -41,12 +49,14 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "third_party/skia/include/core/SkColorFilter.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkImageGenerator.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
 #include "third_party/skia/include/core/SkM44.h"
+#include "third_party/skia/include/core/SkPixmap.h"
 #include "third_party/skia/include/core/SkRect.h"
 #include "third_party/skia/include/core/SkRefCnt.h"
 #include "third_party/skia/include/core/SkSize.h"
@@ -96,6 +106,32 @@ class FakeGPUImageDecodeTestRasterInterface : public viz::TestRasterInterface,
     transfer_cache_helper_->DeleteEntryDirect(MakeEntryKey(type, id));
   }
 
+  void SetAggressivelyFreeResources(bool aggressively_free_resources) override {
+    viz::TestContextSupport::SetAggressivelyFreeResources(
+        aggressively_free_resources);
+    if (aggressively_free_resources) {
+      ++aggressively_free_resources_count_;
+    }
+  }
+
+  void FlushPendingWork() override {
+    viz::TestContextSupport::FlushPendingWork();
+    ++flush_pending_work_count_;
+  }
+
+  void ShallowFlushCHROMIUM() override {
+    viz::TestRasterInterface::ShallowFlushCHROMIUM();
+    ++shallow_flush_count_;
+  }
+
+  size_t aggressively_free_resources_count() const {
+    return aggressively_free_resources_count_;
+  }
+
+  size_t flush_pending_work_count() const { return flush_pending_work_count_; }
+
+  size_t shallow_flush_count() const { return shallow_flush_count_; }
+
   std::pair<TransferCacheEntryType, uint32_t> MakeEntryKey(uint32_t type,
                                                            uint32_t id) {
     DCHECK_LE(type, static_cast<uint32_t>(TransferCacheEntryType::kLast));
@@ -106,6 +142,9 @@ class FakeGPUImageDecodeTestRasterInterface : public viz::TestRasterInterface,
   raw_ptr<TransferCacheTestHelper> transfer_cache_helper_;
   size_t mapped_entry_size_ = 0;
   base::AlignedHeapArray<uint8_t> mapped_entry_;
+  size_t aggressively_free_resources_count_ = 0;
+  size_t flush_pending_work_count_ = 0;
+  size_t shallow_flush_count_ = 0;
 };
 
 class FakeRasterDarkModeFilter : public RasterDarkModeFilter {
@@ -267,7 +306,7 @@ class GpuImageDecodeCacheTest
     return TargetColorParams(DefaultColorSpace());
   }
 
-  DrawImage CreateDrawImageInternal(
+  DrawImageWithTarget CreateDrawImageInternal(
       const PaintImage& paint_image,
       const SkM44& matrix = SkM44(),
       gfx::ColorSpace* color_space = nullptr,
@@ -287,11 +326,12 @@ class GpuImageDecodeCacheTest
     if (color_space)
       target_color_params.color_space = *color_space;
 
-    return DrawImage(paint_image, use_dark_mode, *src_rect, filter_quality,
-                     matrix, frame_index, target_color_params);
+    return DrawImageWithTarget(paint_image, use_dark_mode, *src_rect,
+                               filter_quality, matrix, frame_index,
+                               target_color_params);
   }
 
-  DrawImage CreateDrawImageWithDarkModeInternal(
+  DrawImageWithTarget CreateDrawImageWithDarkModeInternal(
       const PaintImage& paint_image,
       const SkM44& matrix = SkM44(),
       gfx::ColorSpace* color_space = nullptr,
@@ -307,7 +347,7 @@ class GpuImageDecodeCacheTest
 
   void GetImageAndDrawFinishedForDarkMode(
       GpuImageDecodeCache* cache,
-      const DrawImage& draw_image,
+      const DrawImageWithTarget& draw_image,
       FakeRasterDarkModeFilter* dark_mode_filter) {
     DCHECK(cache);
     DCHECK(dark_mode_filter);
@@ -383,7 +423,7 @@ class GpuImageDecodeCacheTest
 
   void CompareAllPlanesToMippedVersions(
       GpuImageDecodeCache* cache,
-      const DrawImage& draw_image,
+      const DrawImageWithTarget& draw_image,
       const std::optional<uint32_t> transfer_cache_id,
       bool should_have_mips) {
     for (size_t i = 0; i < kNumYUVPlanes; ++i) {
@@ -394,9 +434,9 @@ class GpuImageDecodeCacheTest
           transfer_cache_helper_.GetEntryAs<ServiceImageTransferCacheEntry>(id);
       original_uploaded_plane = image_entry->GetPlaneImage(i);
       ASSERT_TRUE(original_uploaded_plane);
-      // In test frameworks, Skia is unable to generate mipmaps for A16 formats.
-      if (original_uploaded_plane->colorType() == kA16_unorm_SkColorType ||
-          original_uploaded_plane->colorType() == kA16_float_SkColorType) {
+      // In test frameworks, Skia is unable to generate mipmaps for R16 formats.
+      if (original_uploaded_plane->colorType() == kR16_unorm_SkColorType ||
+          original_uploaded_plane->colorType() == kR16_float_SkColorType) {
         break;
       }
       EXPECT_EQ(original_uploaded_plane->hasMipmaps(), should_have_mips);
@@ -405,7 +445,7 @@ class GpuImageDecodeCacheTest
 
   void VerifyUploadedPlaneSizes(
       GpuImageDecodeCache* cache,
-      const DrawImage& draw_image,
+      const DrawImageWithTarget& draw_image,
       const std::optional<uint32_t> transfer_cache_id,
       const SkISize plane_sizes[SkYUVAInfo::kMaxPlanes],
       SkYUVAPixmapInfo::DataType expected_type =
@@ -454,14 +494,14 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageSameImage) {
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
 
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(result.need_unref);
   EXPECT_TRUE(result.task);
 
-  DrawImage another_draw_image =
+  DrawImageWithTarget another_draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
   ImageDecodeCache::TaskResult another_result = cache->GetTaskForImageAndRef(
       client_id, another_draw_image, ImageDecodeCache::TracingInfo());
@@ -483,7 +523,7 @@ TEST_P(GpuImageDecodeCacheTest, GetRasterTaskBeforeStandAloneTaskSameImage) {
   const uint32_t client_id = cache->GenerateClientId();
 
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
 
   ImageDecodeCache::TaskResult raster_result = cache->GetTaskForImageAndRef(
@@ -521,7 +561,7 @@ TEST_P(GpuImageDecodeCacheTest, GetStandAloneTaskBeforeRasterTaskSameImage) {
   const uint32_t client_id = cache->GenerateClientId();
 
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
 
   ImageDecodeCache::TaskResult stand_alone_result =
@@ -562,7 +602,7 @@ TEST_P(GpuImageDecodeCacheTest,
   const uint32_t client_id = cache->GenerateClientId();
 
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
 
   ImageDecodeCache::TaskResult stand_alone_result =
@@ -609,7 +649,7 @@ TEST_P(GpuImageDecodeCacheTest, ExternalDependentRasterTaskCanceled) {
   const uint32_t client_id = cache->GenerateClientId();
 
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
 
   ImageDecodeCache::TaskResult stand_alone_result =
@@ -692,7 +732,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageSameImageDifferentClients) {
             .set_decoding_mode(PaintImage::DecodingMode::kUnspecified)
             .TakePaintImage();
 
-    DrawImage draw_image =
+    DrawImageWithTarget draw_image =
         CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
     EXPECT_EQ(draw_image.frame_index(), PaintImage::kDefaultFrameIndex);
     ImageDecodeCache::TaskResult result1 = cache->GetTaskForImageAndRef(
@@ -708,7 +748,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageSameImageDifferentClients) {
     // Ensure each client gets own task.
     EXPECT_NE(result1.task, result2.task);
 
-    DrawImage draw_image2 =
+    DrawImageWithTarget draw_image2 =
         CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
     EXPECT_EQ(draw_image2.frame_index(), PaintImage::kDefaultFrameIndex);
     ImageDecodeCache::TaskResult another_result = cache->GetTaskForImageAndRef(
@@ -716,7 +756,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageSameImageDifferentClients) {
     EXPECT_TRUE(another_result.need_unref);
     EXPECT_TRUE(result1.task.get() == another_result.task.get());
 
-    DrawImage draw_image3 =
+    DrawImageWithTarget draw_image3 =
         CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
     EXPECT_EQ(draw_image3.frame_index(), PaintImage::kDefaultFrameIndex);
     ImageDecodeCache::TaskResult another_result2 = cache->GetTaskForImageAndRef(
@@ -796,7 +836,7 @@ TEST_P(GpuImageDecodeCacheTest, DoesNotCreateATaskForAlreadyUploadedImage) {
           .set_decoding_mode(PaintImage::DecodingMode::kUnspecified)
           .TakePaintImage();
 
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
   EXPECT_EQ(draw_image.frame_index(), PaintImage::kDefaultFrameIndex);
   ImageDecodeCache::TaskResult result1 = cache->GetTaskForImageAndRef(
@@ -810,7 +850,7 @@ TEST_P(GpuImageDecodeCacheTest, DoesNotCreateATaskForAlreadyUploadedImage) {
   TestTileTaskRunner::ScheduleTask(result1.task.get());
   TestTileTaskRunner::RunTask(result1.task.get());
 
-  DrawImage another_draw_image =
+  DrawImageWithTarget another_draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
   EXPECT_EQ(another_draw_image.frame_index(), PaintImage::kDefaultFrameIndex);
   ImageDecodeCache::TaskResult result2 = cache->GetTaskForImageAndRef(
@@ -840,7 +880,7 @@ TEST_P(GpuImageDecodeCacheTest, DoesNotCreateATaskForAlreadyUploadedImage2) {
           .set_decoding_mode(PaintImage::DecodingMode::kUnspecified)
           .TakePaintImage();
 
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
   EXPECT_EQ(draw_image.frame_index(), PaintImage::kDefaultFrameIndex);
   // Get upload/decode task.
@@ -852,7 +892,7 @@ TEST_P(GpuImageDecodeCacheTest, DoesNotCreateATaskForAlreadyUploadedImage2) {
   EXPECT_EQ(result1.task->dependencies().size(), 1u);
 
   // Get stand-alone decode task.
-  DrawImage another_draw_image =
+  DrawImageWithTarget another_draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
   EXPECT_EQ(another_draw_image.frame_index(), PaintImage::kDefaultFrameIndex);
   ImageDecodeCache::TaskResult result2 =
@@ -873,7 +913,7 @@ TEST_P(GpuImageDecodeCacheTest, DoesNotCreateATaskForAlreadyUploadedImage2) {
   TestTileTaskRunner::ScheduleTask(result1.task.get());
   TestTileTaskRunner::RunTask(result1.task.get());
 
-  DrawImage yet_another_draw_image =
+  DrawImageWithTarget yet_another_draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
   EXPECT_EQ(yet_another_draw_image.frame_index(),
             PaintImage::kDefaultFrameIndex);
@@ -899,7 +939,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageSmallerScale) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -910,7 +950,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageSmallerScale) {
   EXPECT_EQ(result.task->dependencies().size(), 1u);
   EXPECT_TRUE(result.task->dependencies()[0]);
 
-  DrawImage another_draw_image =
+  DrawImageWithTarget another_draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult another_result = cache->GetTaskForImageAndRef(
       client_id, another_draw_image, ImageDecodeCache::TracingInfo());
@@ -936,13 +976,13 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageLowerQuality) {
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
   SkM44 matrix = CreateMatrix(SkSize::Make(0.4f, 0.4f));
-  DrawImage draw_image = CreateDrawImageInternal(image, matrix);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image, matrix);
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(result.need_unref);
   EXPECT_TRUE(result.task);
 
-  DrawImage another_draw_image =
+  DrawImageWithTarget another_draw_image =
       CreateDrawImageInternal(image, matrix, nullptr /* color_space */,
                               PaintFlags::FilterQuality::kLow);
   ImageDecodeCache::TaskResult another_result = cache->GetTaskForImageAndRef(
@@ -962,7 +1002,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageDifferentImage) {
   const uint32_t client_id = cache->GenerateClientId();
 
   PaintImage first_image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage first_draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget first_draw_image = CreateDrawImageInternal(
       first_image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult first_result = cache->GetTaskForImageAndRef(
       client_id, first_draw_image, ImageDecodeCache::TracingInfo());
@@ -970,7 +1010,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageDifferentImage) {
   EXPECT_TRUE(first_result.task);
 
   PaintImage second_image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage second_draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget second_draw_image = CreateDrawImageInternal(
       second_image, CreateMatrix(SkSize::Make(0.25f, 0.25f)));
   ImageDecodeCache::TaskResult second_result = cache->GetTaskForImageAndRef(
       client_id, second_draw_image, ImageDecodeCache::TracingInfo());
@@ -992,7 +1032,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageLargerScale) {
   const uint32_t client_id = cache->GenerateClientId();
 
   PaintImage first_image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage first_draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget first_draw_image = CreateDrawImageInternal(
       first_image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult first_result = cache->GetTaskForImageAndRef(
       client_id, first_draw_image, ImageDecodeCache::TracingInfo());
@@ -1004,14 +1044,14 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageLargerScale) {
 
   cache->UnrefImage(first_draw_image);
 
-  DrawImage second_draw_image = CreateDrawImageInternal(first_image);
+  DrawImageWithTarget second_draw_image = CreateDrawImageInternal(first_image);
   ImageDecodeCache::TaskResult second_result = cache->GetTaskForImageAndRef(
       client_id, second_draw_image, ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(second_result.need_unref);
   EXPECT_TRUE(second_result.task);
   EXPECT_TRUE(first_result.task.get() != second_result.task.get());
 
-  DrawImage third_draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget third_draw_image = CreateDrawImageInternal(
       first_image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult third_result = cache->GetTaskForImageAndRef(
       client_id, third_draw_image, ImageDecodeCache::TracingInfo());
@@ -1029,21 +1069,21 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageLargerScaleNoReuse) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage first_image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage first_draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget first_draw_image = CreateDrawImageInternal(
       first_image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult first_result = cache->GetTaskForImageAndRef(
       client_id, first_draw_image, ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(first_result.need_unref);
   EXPECT_TRUE(first_result.task);
 
-  DrawImage second_draw_image = CreateDrawImageInternal(first_image);
+  DrawImageWithTarget second_draw_image = CreateDrawImageInternal(first_image);
   ImageDecodeCache::TaskResult second_result = cache->GetTaskForImageAndRef(
       client_id, second_draw_image, ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(second_result.need_unref);
   EXPECT_TRUE(second_result.task);
   EXPECT_TRUE(first_result.task.get() != second_result.task.get());
 
-  DrawImage third_draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget third_draw_image = CreateDrawImageInternal(
       first_image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult third_result = cache->GetTaskForImageAndRef(
       client_id, third_draw_image, ImageDecodeCache::TracingInfo());
@@ -1065,7 +1105,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageHigherQuality) {
   const uint32_t client_id = cache->GenerateClientId();
   SkM44 matrix = CreateMatrix(SkSize::Make(0.4f, 0.4f));
   PaintImage first_image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage first_draw_image =
+  DrawImageWithTarget first_draw_image =
       CreateDrawImageInternal(first_image, matrix, nullptr /* color_space */,
                               PaintFlags::FilterQuality::kLow);
   ImageDecodeCache::TaskResult first_result = cache->GetTaskForImageAndRef(
@@ -1078,7 +1118,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageHigherQuality) {
 
   cache->UnrefImage(first_draw_image);
 
-  DrawImage second_draw_image =
+  DrawImageWithTarget second_draw_image =
       CreateDrawImageInternal(first_image, matrix, nullptr /* color_space */,
                               PaintFlags::FilterQuality::kMedium);
   ImageDecodeCache::TaskResult second_result = cache->GetTaskForImageAndRef(
@@ -1096,7 +1136,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageAlreadyDecodedAndLocked) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -1134,7 +1174,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageAlreadyDecodedNotLocked) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -1172,7 +1212,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageAlreadyUploaded) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -1199,7 +1239,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageCanceledGetsNewTask) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -1238,7 +1278,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageCanceledWhileReffedGetsNewTask) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -1281,7 +1321,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageUploadCanceledButDecodeRun) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -1306,7 +1346,7 @@ TEST_P(GpuImageDecodeCacheTest, NoTaskForImageAlreadyFailedDecoding) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -1332,7 +1372,7 @@ TEST_P(GpuImageDecodeCacheTest, GetDecodedImageForDraw) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -1371,13 +1411,12 @@ TEST_P(GpuImageDecodeCacheTest, GetHdrDecodedImageForDrawToHdr) {
   bitmap.allocPixels(info);
   PaintImage image = PaintImageBuilder::WithDefault()
                          .set_id(PaintImage::kInvalidId)
-                         .set_is_high_bit_depth(true)
                          .set_image(SkImages::RasterFromBitmap(bitmap),
                                     PaintImage::GetNextContentId())
                          .TakePaintImage();
 
   constexpr float kCustomWhiteLevel = 200.f;
-  DrawImage draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(
       image, CreateMatrix(SkSize::Make(0.5f, 0.5f)), &color_space,
       PaintFlags::FilterQuality::kMedium, nullptr,
       PaintImage::kDefaultFrameIndex, kCustomWhiteLevel);
@@ -1414,6 +1453,125 @@ TEST_P(GpuImageDecodeCacheTest, GetHdrDecodedImageForDrawToHdr) {
   cache->UnrefImage(draw_image);
 }
 
+TEST_P(GpuImageDecodeCacheTest, PreserveImagePrecision) {
+  auto cache = CreateCache();
+  const uint32_t client_id = cache->GenerateClientId();
+
+  // Create a high bit depth image and a low bit depth image, both with sRGB
+  // content.
+  PaintImage f16_image = CreateDiscardablePaintImage(
+      GetNormalImageSize(), SkColorSpace::MakeSRGB(),
+      /*allocate_encoded_memory=*/true, PaintImage::kInvalidId,
+      kRGBA_F16_SkColorType);
+  PaintImage n32_image = CreateDiscardablePaintImage(
+      GetNormalImageSize(), SkColorSpace::MakeSRGB(),
+      /*allocate_encoded_memory=*/true, PaintImage::kInvalidId,
+      kN32_SkColorType);
+
+  auto create_draw_image = [&](const PaintImage& image,
+                               bool preserve_image_precision) {
+    TargetColorParams target_color_params = DefaultTargetColorParams();
+    target_color_params.preserve_image_precision = preserve_image_precision;
+    return DrawImageWithTarget(
+        image, false, SkIRect::MakeWH(image.width(), image.height()),
+        PaintFlags::FilterQuality::kMedium,
+        CreateMatrix(SkSize::Make(1.f, 1.f)), PaintImage::kDefaultFrameIndex,
+        target_color_params);
+  };
+  DrawImageWithTarget f16_reduce =
+      create_draw_image(f16_image, /*preserve_image_precision=*/false);
+  DrawImageWithTarget f16_preserve =
+      create_draw_image(f16_image, /*preserve_image_precision=*/true);
+  DrawImageWithTarget n32_reduce =
+      create_draw_image(n32_image, /*preserve_image_precision=*/false);
+  DrawImageWithTarget n32_preserve =
+      create_draw_image(n32_image, /*preserve_image_precision=*/true);
+
+  // Images are stored using the cache's SkColorType, unless the target
+  // requests that precision be preserved. In that case, images are not stored
+  // at a lower precision than the SkColorType that most naturally represents
+  // them. Images are never stored at a higher precision than the SkColorType
+  // that most naturally represents them.
+  const size_t pixel_count = GetNormalImageSize().GetArea();
+  const size_t cache_bpp = SkColorTypeBytesPerPixel(color_type_);
+  const size_t n32_bpp = SkColorTypeBytesPerPixel(kN32_SkColorType);
+  const size_t f16_bpp = SkColorTypeBytesPerPixel(kRGBA_F16_SkColorType);
+  EXPECT_EQ(cache->GetDrawImageSizeForTesting(f16_reduce),
+            pixel_count * cache_bpp);
+  EXPECT_EQ(cache->GetDrawImageSizeForTesting(n32_reduce),
+            pixel_count * std::min(cache_bpp, n32_bpp));
+  EXPECT_EQ(cache->GetDrawImageSizeForTesting(f16_preserve),
+            pixel_count * f16_bpp);
+  EXPECT_EQ(cache->GetDrawImageSizeForTesting(n32_preserve),
+            pixel_count * n32_bpp);
+
+  // The rest of this test requires that the high bit depth image be stored
+  // differently when reduced and when preserved.
+  if (color_type_ == kRGBA_F16_SkColorType) {
+    return;
+  }
+
+  // Decode the high bit depth image at reduced precision.
+  ImageDecodeCache::TaskResult reduce_result = cache->GetTaskForImageAndRef(
+      client_id, f16_reduce, ImageDecodeCache::TracingInfo());
+  EXPECT_TRUE(reduce_result.need_unref);
+  ASSERT_TRUE(reduce_result.task);
+  TestTileTaskRunner::ProcessTask(reduce_result.task->dependencies()[0].get());
+  TestTileTaskRunner::ProcessTask(reduce_result.task.get());
+
+  // The reduced precision decode is not used when precision is to be
+  // preserved.
+  ImageDecodeCache::TaskResult preserve_result = cache->GetTaskForImageAndRef(
+      client_id, f16_preserve, ImageDecodeCache::TracingInfo());
+  EXPECT_TRUE(preserve_result.need_unref);
+  ASSERT_TRUE(preserve_result.task);
+  EXPECT_NE(reduce_result.task.get(), preserve_result.task.get());
+  TestTileTaskRunner::ProcessTask(
+      preserve_result.task->dependencies()[0].get());
+  TestTileTaskRunner::ProcessTask(preserve_result.task.get());
+
+  // Both decodes are in use, and are re-used for subsequent requests.
+  ImageDecodeCache::TaskResult reduce_result_again =
+      cache->GetTaskForImageAndRef(client_id, f16_reduce,
+                                   ImageDecodeCache::TracingInfo());
+  EXPECT_TRUE(reduce_result_again.need_unref);
+  EXPECT_FALSE(reduce_result_again.task);
+  ImageDecodeCache::TaskResult preserve_result_again =
+      cache->GetTaskForImageAndRef(client_id, f16_preserve,
+                                   ImageDecodeCache::TracingInfo());
+  EXPECT_TRUE(preserve_result_again.need_unref);
+  EXPECT_FALSE(preserve_result_again.task);
+
+  cache->UnrefImage(f16_reduce);
+  cache->UnrefImage(f16_reduce);
+  cache->UnrefImage(f16_preserve);
+  cache->UnrefImage(f16_preserve);
+
+  // In a new cache, decode the high bit depth image with its precision
+  // preserved.
+  auto other_cache = CreateCache();
+  const uint32_t other_client_id = other_cache->GenerateClientId();
+  ImageDecodeCache::TaskResult other_preserve_result =
+      other_cache->GetTaskForImageAndRef(other_client_id, f16_preserve,
+                                         ImageDecodeCache::TracingInfo());
+  EXPECT_TRUE(other_preserve_result.need_unref);
+  ASSERT_TRUE(other_preserve_result.task);
+  TestTileTaskRunner::ProcessTask(
+      other_preserve_result.task->dependencies()[0].get());
+  TestTileTaskRunner::ProcessTask(other_preserve_result.task.get());
+
+  // The decode that preserved precision is used when precision does not need
+  // to be preserved.
+  ImageDecodeCache::TaskResult other_reduce_result =
+      other_cache->GetTaskForImageAndRef(other_client_id, f16_reduce,
+                                         ImageDecodeCache::TracingInfo());
+  EXPECT_TRUE(other_reduce_result.need_unref);
+  EXPECT_FALSE(other_reduce_result.task);
+
+  other_cache->UnrefImage(f16_preserve);
+  other_cache->UnrefImage(f16_reduce);
+}
+
 TEST_P(GpuImageDecodeCacheTest, GetHdrDecodedImageForDrawToSdr) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
@@ -1426,13 +1584,12 @@ TEST_P(GpuImageDecodeCacheTest, GetHdrDecodedImageForDrawToSdr) {
   bitmap.allocPixels(info);
   PaintImage image = PaintImageBuilder::WithDefault()
                          .set_id(PaintImage::kInvalidId)
-                         .set_is_high_bit_depth(true)
                          .set_image(SkImages::RasterFromBitmap(bitmap),
                                     PaintImage::GetNextContentId())
                          .TakePaintImage();
 
   auto raster_color_space = gfx::ColorSpace::CreateSRGB();
-  DrawImage draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(
       image, CreateMatrix(SkSize::Make(0.5f, 0.5f)), &raster_color_space);
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -1471,7 +1628,7 @@ TEST_P(GpuImageDecodeCacheTest, GetLargeDecodedImageForDraw) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreateLargePaintImageForSoftwareFallback();
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.0f, 1.0f)));
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -1502,7 +1659,7 @@ TEST_P(GpuImageDecodeCacheTest, GetDecodedImageForDrawAtRasterDecode) {
   cache->SetWorkingSetLimitsForTesting(0 /* max_bytes */, 0 /* max_items */);
 
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.0f, 1.0f)));
 
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
@@ -1533,7 +1690,7 @@ TEST_P(GpuImageDecodeCacheTest, GetDecodedImageForDrawLargerScale) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(
       image, CreateMatrix(SkSize::Make(0.5f, 0.5f)), nullptr /* color_space */,
       PaintFlags::FilterQuality::kLow);
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
@@ -1544,7 +1701,7 @@ TEST_P(GpuImageDecodeCacheTest, GetDecodedImageForDrawLargerScale) {
   TestTileTaskRunner::ProcessTask(result.task->dependencies()[0].get());
   TestTileTaskRunner::ProcessTask(result.task.get());
 
-  DrawImage larger_draw_image =
+  DrawImageWithTarget larger_draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(1.5f, 1.5f)));
   ImageDecodeCache::TaskResult larger_result = cache->GetTaskForImageAndRef(
       client_id, larger_draw_image, ImageDecodeCache::TracingInfo());
@@ -1585,7 +1742,7 @@ TEST_P(GpuImageDecodeCacheTest, GetDecodedImageForDrawHigherQuality) {
   const uint32_t client_id = cache->GenerateClientId();
   SkM44 matrix = CreateMatrix(SkSize::Make(0.5f, 0.5f));
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, matrix, nullptr /* color_space */,
                               PaintFlags::FilterQuality::kLow);
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
@@ -1596,7 +1753,8 @@ TEST_P(GpuImageDecodeCacheTest, GetDecodedImageForDrawHigherQuality) {
   TestTileTaskRunner::ProcessTask(result.task->dependencies()[0].get());
   TestTileTaskRunner::ProcessTask(result.task.get());
 
-  DrawImage higher_quality_draw_image = CreateDrawImageInternal(image, matrix);
+  DrawImageWithTarget higher_quality_draw_image =
+      CreateDrawImageInternal(image, matrix);
   ImageDecodeCache::TaskResult hq_result = cache->GetTaskForImageAndRef(
       client_id, higher_quality_draw_image, ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(hq_result.need_unref);
@@ -1634,7 +1792,7 @@ TEST_P(GpuImageDecodeCacheTest, GetDecodedImageForDrawNegative) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(-0.5f, 0.5f)));
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -1670,7 +1828,7 @@ TEST_P(GpuImageDecodeCacheTest, GetLargeScaledDecodedImageForDraw) {
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageForFallbackToRGB(
       gfx::Size(GetLargeImageSize().width(), GetLargeImageSize().height() * 2));
-  DrawImage draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(
       image, CreateMatrix(SkSize::Make(0.5f, 0.5f)), nullptr /* color_space */,
       PaintFlags::FilterQuality::kHigh);
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
@@ -1710,7 +1868,7 @@ TEST_P(GpuImageDecodeCacheTest, AtRasterUsedDirectlyIfSpaceAllows) {
   cache->SetWorkingSetLimitsForTesting(0 /* max_bytes */, 0 /* max_items */);
 
   PaintImage image = CreatePaintImageInternal(test_image_size);
-  DrawImage draw_image = CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
 
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -1748,7 +1906,7 @@ TEST_P(GpuImageDecodeCacheTest,
   cache->SetWorkingSetLimitsForTesting(0 /* max_bytes */, 0 /* max_items */);
 
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
 
   // Must hold context lock before calling GetDecodedImageForDraw /
@@ -1782,7 +1940,7 @@ TEST_P(GpuImageDecodeCacheTest,
   cache->SetWorkingSetLimitsForTesting(0 /* max_bytes */, 0 /* max_items */);
 
   PaintImage image = CreateLargePaintImageForSoftwareFallback();
-  DrawImage draw_image = CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
 
   // Must hold context lock before calling GetDecodedImageForDraw /
   // DrawWithImageFinished.
@@ -1811,7 +1969,7 @@ TEST_P(GpuImageDecodeCacheTest, ZeroSizedImagesAreSkipped) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.f, 0.f)));
 
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
@@ -1834,7 +1992,7 @@ TEST_P(GpuImageDecodeCacheTest, NonOverlappingSrcRectImagesAreSkipped) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       image, false,
       SkIRect::MakeXYWH(image.width() + 1, image.height() + 1, image.width(),
                         image.height()),
@@ -1862,7 +2020,7 @@ TEST_P(GpuImageDecodeCacheTest, CanceledTasksDoNotCountAgainstBudget) {
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
   SkIRect src_rect = SkIRect::MakeXYWH(0, 0, image.width(), image.height());
-  DrawImage draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(
       image, CreateMatrix(SkSize::Make(1.f, 1.f)), nullptr /* color_space */,
       PaintFlags::FilterQuality::kMedium, &src_rect);
 
@@ -1885,7 +2043,7 @@ TEST_P(GpuImageDecodeCacheTest, ShouldAggressivelyFreeResources) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   {
     ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
@@ -1943,7 +2101,7 @@ TEST_P(GpuImageDecodeCacheTest, OrphanedImagesFreeOnReachingZeroRefs) {
   const uint32_t client_id = cache->GenerateClientId();
   // Create a downscaled image.
   PaintImage first_image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage first_draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget first_draw_image = CreateDrawImageInternal(
       first_image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult first_result = cache->GetTaskForImageAndRef(
       client_id, first_draw_image, ImageDecodeCache::TracingInfo());
@@ -1956,7 +2114,7 @@ TEST_P(GpuImageDecodeCacheTest, OrphanedImagesFreeOnReachingZeroRefs) {
 
   // Create a larger version of |first_image|, this should immediately free the
   // memory used by |first_image| for the smaller scale.
-  DrawImage second_draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget second_draw_image = CreateDrawImageInternal(
       first_image, CreateMatrix(SkSize::Make(1.0f, 1.0f)));
   ImageDecodeCache::TaskResult second_result = cache->GetTaskForImageAndRef(
       client_id, second_draw_image, ImageDecodeCache::TracingInfo());
@@ -1985,7 +2143,7 @@ TEST_P(GpuImageDecodeCacheTest, OrphanedZeroRefImagesImmediatelyDeleted) {
   const uint32_t client_id = cache->GenerateClientId();
   // Create a downscaled image.
   PaintImage first_image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage first_draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget first_draw_image = CreateDrawImageInternal(
       first_image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult first_result = cache->GetTaskForImageAndRef(
       client_id, first_draw_image, ImageDecodeCache::TracingInfo());
@@ -2002,7 +2160,7 @@ TEST_P(GpuImageDecodeCacheTest, OrphanedZeroRefImagesImmediatelyDeleted) {
 
   // Create a larger version of |first_image|, this should immediately free the
   // memory used by |first_image| for the smaller scale.
-  DrawImage second_draw_image = CreateDrawImageInternal(first_image);
+  DrawImageWithTarget second_draw_image = CreateDrawImageInternal(first_image);
   ImageDecodeCache::TaskResult second_result = cache->GetTaskForImageAndRef(
       client_id, second_draw_image, ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(second_result.need_unref);
@@ -2026,7 +2184,7 @@ TEST_P(GpuImageDecodeCacheTest, QualityCappedAtMedium) {
   SkM44 matrix = CreateMatrix(SkSize::Make(0.4f, 0.4f));
 
   // Create an image with kLow_FilterQuality.
-  DrawImage low_draw_image =
+  DrawImageWithTarget low_draw_image =
       CreateDrawImageInternal(image, matrix, nullptr /* color_space */,
                               PaintFlags::FilterQuality::kLow);
   ImageDecodeCache::TaskResult low_result = cache->GetTaskForImageAndRef(
@@ -2036,7 +2194,7 @@ TEST_P(GpuImageDecodeCacheTest, QualityCappedAtMedium) {
 
   // Get the same image at PaintFlags::FilterQuality::kMedium. We can't re-use
   // low, so we should get a new task/ref.
-  DrawImage medium_draw_image = CreateDrawImageInternal(image);
+  DrawImageWithTarget medium_draw_image = CreateDrawImageInternal(image);
   ImageDecodeCache::TaskResult medium_result = cache->GetTaskForImageAndRef(
       client_id, medium_draw_image, ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(medium_result.need_unref);
@@ -2045,7 +2203,7 @@ TEST_P(GpuImageDecodeCacheTest, QualityCappedAtMedium) {
 
   // Get the same image at PaintFlags::FilterQuality::kHigh. We should re-use
   // medium.
-  DrawImage high_quality_draw_image =
+  DrawImageWithTarget high_quality_draw_image =
       CreateDrawImageInternal(image, matrix, nullptr /* color_space */,
                               PaintFlags::FilterQuality::kHigh);
   ImageDecodeCache::TaskResult high_quality_result =
@@ -2071,7 +2229,7 @@ TEST_P(GpuImageDecodeCacheTest, GetDecodedImageForDrawMipUsageChange) {
   const uint32_t client_id = cache->GenerateClientId();
   // Create an image decode task and cache entry that does not need mips.
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image = CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(result.need_unref);
@@ -2091,7 +2249,7 @@ TEST_P(GpuImageDecodeCacheTest, GetDecodedImageForDrawMipUsageChange) {
       context_provider());
 
   // Do an at-raster decode of the above image that *does* require mips.
-  DrawImage draw_image_mips =
+  DrawImageWithTarget draw_image_mips =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.6f, 0.6f)));
   DecodedDrawImage decoded_draw_image =
       EnsureImageBacked(cache->GetDecodedImageForDraw(draw_image_mips));
@@ -2103,7 +2261,7 @@ TEST_P(GpuImageDecodeCacheTest, OutOfRasterDecodeTask) {
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
   SkM44 matrix = CreateMatrix(SkSize::Make(1.0f, 1.0f));
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, matrix, nullptr /* color_space */,
                               PaintFlags::FilterQuality::kLow);
 
@@ -2140,7 +2298,7 @@ TEST_P(GpuImageDecodeCacheTest, OutOfRasterDecodeTaskMultipleClients) {
             .TakePaintImage();
 
     SkM44 matrix = CreateMatrix(SkSize::Make(1.0f, 1.0f));
-    DrawImage draw_image =
+    DrawImageWithTarget draw_image =
         CreateDrawImageInternal(image, matrix, nullptr /* color_space */,
                                 PaintFlags::FilterQuality::kLow);
 
@@ -2151,7 +2309,7 @@ TEST_P(GpuImageDecodeCacheTest, OutOfRasterDecodeTaskMultipleClients) {
     EXPECT_TRUE(result1.task);
     EXPECT_TRUE(cache->IsInInUseCacheForTesting(draw_image));
 
-    DrawImage draw_image2 =
+    DrawImageWithTarget draw_image2 =
         CreateDrawImageInternal(image, matrix, nullptr /* color_space */,
                                 PaintFlags::FilterQuality::kLow);
     ImageDecodeCache::TaskResult result2 =
@@ -2201,7 +2359,7 @@ TEST_P(GpuImageDecodeCacheTest,
           .TakePaintImage();
 
   SkM44 matrix = CreateMatrix(SkSize::Make(1.0f, 1.0f));
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, matrix, nullptr /* color_space */,
                               PaintFlags::FilterQuality::kLow);
 
@@ -2215,7 +2373,7 @@ TEST_P(GpuImageDecodeCacheTest,
   TestTileTaskRunner::ScheduleTask(result1.task.get());
   TestTileTaskRunner::RunTask(result1.task.get());
 
-  DrawImage draw_image2 =
+  DrawImageWithTarget draw_image2 =
       CreateDrawImageInternal(image, matrix, nullptr /* color_space */,
                               PaintFlags::FilterQuality::kLow);
   ImageDecodeCache::TaskResult result2 =
@@ -2243,7 +2401,7 @@ TEST_P(GpuImageDecodeCacheTest, ZeroCacheNormalWorkingSet) {
   // Add an image to the cache-> Due to normal working set, this should produce
   // a task and a ref.
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image = CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(result.need_unref);
@@ -2289,10 +2447,10 @@ TEST_P(GpuImageDecodeCacheTest, SmallCacheNormalWorkingSet) {
   auto cache = CreateCache();
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image = CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
 
   PaintImage image2 = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image2(
+  DrawImageWithTarget draw_image2(
       image2, false, SkIRect::MakeWH(image2.width(), image2.height()),
       PaintFlags::FilterQuality::kMedium,
       CreateMatrix(SkSize::Make(1.0f, 1.0f)), PaintImage::kDefaultFrameIndex,
@@ -2368,7 +2526,7 @@ TEST_P(GpuImageDecodeCacheTest, ClearCache) {
   const uint32_t client_id = cache->GenerateClientId();
   for (int i = 0; i < 10; ++i) {
     PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-    DrawImage draw_image = CreateDrawImageInternal(image);
+    DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
     ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
         client_id, draw_image, ImageDecodeCache::TracingInfo());
     EXPECT_TRUE(result.need_unref);
@@ -2393,7 +2551,7 @@ TEST_P(GpuImageDecodeCacheTest, ClearCacheInUse) {
   const uint32_t client_id = cache->GenerateClientId();
   // Create an image but keep it reffed so it can't be immediately freed.
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image = CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(result.need_unref);
@@ -2425,14 +2583,14 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageDifferentColorSpace) {
   gfx::ColorSpace color_space_b = gfx::ColorSpace::CreateXYZD50();
 
   PaintImage first_image = CreatePaintImageInternal(gfx::Size(100, 100));
-  DrawImage first_draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget first_draw_image = CreateDrawImageInternal(
       first_image, CreateMatrix(SkSize::Make(1.0f, 1.0f)), &color_space_a);
   ImageDecodeCache::TaskResult first_result = cache->GetTaskForImageAndRef(
       client_id, first_draw_image, ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(first_result.need_unref);
   EXPECT_TRUE(first_result.task);
 
-  DrawImage second_draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget second_draw_image = CreateDrawImageInternal(
       first_image, CreateMatrix(SkSize::Make(1.0f, 1.0f)), &color_space_b);
   ImageDecodeCache::TaskResult second_result = cache->GetTaskForImageAndRef(
       client_id, second_draw_image, ImageDecodeCache::TracingInfo());
@@ -2440,7 +2598,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForImageDifferentColorSpace) {
   EXPECT_TRUE(second_result.task);
   EXPECT_TRUE(first_result.task.get() != second_result.task.get());
 
-  DrawImage third_draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget third_draw_image = CreateDrawImageInternal(
       first_image, CreateMatrix(SkSize::Make(1.0f, 1.0f)), &color_space_a);
   ImageDecodeCache::TaskResult third_result = cache->GetTaskForImageAndRef(
       client_id, third_draw_image, ImageDecodeCache::TracingInfo());
@@ -2462,7 +2620,7 @@ TEST_P(GpuImageDecodeCacheTest, GetTaskForLargeImageNonSRGBColorSpace) {
   const uint32_t client_id = cache->GenerateClientId();
   gfx::ColorSpace color_space = gfx::ColorSpace::CreateXYZD50();
   PaintImage image = CreateLargePaintImageForSoftwareFallback();
-  DrawImage draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(
       image, CreateMatrix(SkSize::Make(1.0f, 1.0f)), &color_space);
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -2505,7 +2663,7 @@ TEST_P(GpuImageDecodeCacheTest, CacheDecodesExpectedFrames) {
       context_provider());
 
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       image, false, SkIRect::MakeWH(image.width(), image.height()), quality,
       CreateMatrix(SkSize::Make(1.0f, 1.0f)), 1u, DefaultTargetColorParams());
   auto decoded_image =
@@ -2519,7 +2677,8 @@ TEST_P(GpuImageDecodeCacheTest, CacheDecodesExpectedFrames) {
   // Scaled.
   TargetColorParams target_color_params;
   target_color_params.color_space = draw_image.target_color_space();
-  DrawImage scaled_draw_image(draw_image, 0.5f, 2u, target_color_params);
+  DrawImageWithTarget scaled_draw_image(draw_image.draw_image(), 0.5f, 2u,
+                                        target_color_params);
   decoded_image =
       EnsureImageBacked(cache->GetDecodedImageForDraw(scaled_draw_image));
   ASSERT_TRUE(decoded_image.image());
@@ -2533,7 +2692,7 @@ TEST_P(GpuImageDecodeCacheTest, CacheDecodesExpectedFrames) {
   const int32_t subset_height = 5;
   ASSERT_LT(subset_width, test_image_size.width());
   ASSERT_LT(subset_height, test_image_size.height());
-  DrawImage subset_draw_image(
+  DrawImageWithTarget subset_draw_image(
       image, false, SkIRect::MakeWH(subset_width, subset_height), quality,
       CreateMatrix(SkSize::Make(1.0f, 1.0f)), 3u, DefaultTargetColorParams());
   decoded_image =
@@ -2550,7 +2709,7 @@ TEST_P(GpuImageDecodeCacheTest, OrphanedDataCancelledWhileReplaced) {
   const uint32_t client_id = cache->GenerateClientId();
   // Create a downscaled image.
   PaintImage first_image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage first_draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget first_draw_image = CreateDrawImageInternal(
       first_image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   ImageDecodeCache::TaskResult first_result = cache->GetTaskForImageAndRef(
       client_id, first_draw_image, ImageDecodeCache::TracingInfo());
@@ -2562,7 +2721,7 @@ TEST_P(GpuImageDecodeCacheTest, OrphanedDataCancelledWhileReplaced) {
 
   // Create a larger version of |first_image|, this should immediately free
   // the memory used by |first_image| for the smaller scale.
-  DrawImage second_draw_image = CreateDrawImageInternal(first_image);
+  DrawImageWithTarget second_draw_image = CreateDrawImageInternal(first_image);
   ImageDecodeCache::TaskResult second_result = cache->GetTaskForImageAndRef(
       client_id, second_draw_image, ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(second_result.need_unref);
@@ -2599,7 +2758,7 @@ TEST_P(GpuImageDecodeCacheTest, AlreadyBudgetedImagesAreNotAtRaster) {
   const gfx::Size test_image_size = GetNormalImageSize();
 
   PaintImage image = CreatePaintImageInternal(test_image_size);
-  DrawImage draw_image = CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
   const size_t bytes_for_test_image =
       GetBytesNeededForSingleImage(test_image_size);
 
@@ -2643,7 +2802,7 @@ TEST_P(GpuImageDecodeCacheTest, ImageBudgetingByCount) {
   cache->SetWorkingSetLimitsForTesting(
       bytes_for_test_image * 100 /* max_bytes */, 1u /* max_items */);
   PaintImage image = CreatePaintImageInternal(test_image_size);
-  DrawImage draw_image = CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
 
   // The image counts against our budget.
   viz::RasterContextProvider::ScopedRasterContextLock context_lock(
@@ -2656,7 +2815,8 @@ TEST_P(GpuImageDecodeCacheTest, ImageBudgetingByCount) {
   // Try another image, it shouldn't be budgeted and should be at-raster.
   PaintImage second_paint_image =
       CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage second_draw_image = CreateDrawImageInternal(second_paint_image);
+  DrawImageWithTarget second_draw_image =
+      CreateDrawImageInternal(second_paint_image);
 
   // Should be at raster.
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
@@ -2679,7 +2839,7 @@ TEST_P(GpuImageDecodeCacheTest, ImageBudgetingBySize) {
   const gfx::Size test_image_size = GetNormalImageSize();
 
   PaintImage image = CreatePaintImageInternal(test_image_size);
-  DrawImage draw_image = CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
 
   const size_t bytes_for_test_image =
       GetBytesNeededForSingleImage(test_image_size);
@@ -2699,7 +2859,8 @@ TEST_P(GpuImageDecodeCacheTest, ImageBudgetingBySize) {
 
   // Try another image, it shouldn't be budgeted and should be at-raster.
   PaintImage test_paint_image = CreatePaintImageInternal(test_image_size);
-  DrawImage second_draw_image = CreateDrawImageInternal(test_paint_image);
+  DrawImageWithTarget second_draw_image =
+      CreateDrawImageInternal(test_paint_image);
 
   // Should be at raster.
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
@@ -2726,7 +2887,7 @@ TEST_P(GpuImageDecodeCacheTest,
 
   PaintImage image =
       CreateLargePaintImageForSoftwareFallback(image_color_space);
-  DrawImage draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(
       image, CreateMatrix(SkSize::Make(1.0f, 1.0f)), &color_space);
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -2768,7 +2929,7 @@ TEST_P(GpuImageDecodeCacheTest,
   gfx::ColorSpace color_space = gfx::ColorSpace::CreateDisplayP3D65();
 
   PaintImage image = CreatePaintImageInternal(gfx::Size(11, 12));
-  DrawImage draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(
       image, CreateMatrix(SkSize::Make(1.0f, 1.0f)), &color_space);
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -2813,7 +2974,7 @@ TEST_P(GpuImageDecodeCacheTest, NonLazyImageUploadNoScale) {
   auto cache = CreateCache();
 
   PaintImage image = CreateBitmapImageInternal(GetNormalImageSize());
-  DrawImage draw_image = CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
   viz::RasterContextProvider::ScopedRasterContextLock context_lock(
       context_provider());
   DecodedDrawImage decoded_draw_image =
@@ -2835,7 +2996,7 @@ TEST_P(GpuImageDecodeCacheTest, NonLazyImageUploadTaskHasNoDeps) {
   const uint32_t client_id = cache->GenerateClientId();
 
   PaintImage image = CreateBitmapImageInternal(GetNormalImageSize());
-  DrawImage draw_image = CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
   auto result = cache->GetTaskForImageAndRef(client_id, draw_image,
                                              ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(result.need_unref);
@@ -2855,7 +3016,7 @@ TEST_P(GpuImageDecodeCacheTest, NonLazyImageUploadTaskCancelled) {
   const uint32_t client_id = cache->GenerateClientId();
 
   PaintImage image = CreateBitmapImageInternal(GetNormalImageSize());
-  DrawImage draw_image = CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
   auto result = cache->GetTaskForImageAndRef(client_id, draw_image,
                                              ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(result.need_unref);
@@ -2879,14 +3040,14 @@ TEST_P(GpuImageDecodeCacheTest,
   const uint32_t client_id2 = cache->GenerateClientId();
 
   PaintImage image = CreateBitmapImageInternal(GetNormalImageSize());
-  DrawImage draw_image = CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
   auto result = cache->GetTaskForImageAndRef(client_id, draw_image,
                                              ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(result.need_unref);
   EXPECT_TRUE(result.task);
   EXPECT_TRUE(result.task->dependencies().empty());
 
-  DrawImage draw_image2 = CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image2 = CreateDrawImageInternal(image);
   auto result2 = cache->GetTaskForImageAndRef(client_id2, draw_image2,
                                               ImageDecodeCache::TracingInfo());
 
@@ -2913,7 +3074,7 @@ TEST_P(GpuImageDecodeCacheTest, NonLazyImageLargeImageNotColorConverted) {
 
   PaintImage image = CreateBitmapImageInternal(GetLargeImageSize());
   gfx::ColorSpace target_color_space = gfx::ColorSpace::CreateDisplayP3D65();
-  DrawImage draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(
       image, CreateMatrix(SkSize::Make(1.0f, 1.0f)), &target_color_space);
   viz::RasterContextProvider::ScopedRasterContextLock context_lock(
       context_provider());
@@ -2934,7 +3095,7 @@ TEST_P(GpuImageDecodeCacheTest, NonLazyImageUploadDownscaled) {
   auto cache = CreateCache();
 
   PaintImage image = CreateBitmapImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
   viz::RasterContextProvider::ScopedRasterContextLock context_lock(
       context_provider());
@@ -2951,13 +3112,13 @@ TEST_P(GpuImageDecodeCacheTest, KeepOnlyLast2ContentIds) {
   viz::RasterContextProvider::ScopedRasterContextLock context_lock(
       context_provider());
   const PaintImage::Id paint_image_id = PaintImage::GetNextId();
-  std::vector<DrawImage> draw_images;
+  std::vector<DrawImageWithTarget> draw_images;
   std::vector<DecodedDrawImage> decoded_draw_images;
 
   for (int i = 0; i < 10; ++i) {
     PaintImage image = CreatePaintImageInternal(
         GetNormalImageSize(), SkColorSpace::MakeSRGB(), paint_image_id);
-    DrawImage draw_image =
+    DrawImageWithTarget draw_image =
         CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
     DecodedDrawImage decoded_draw_image =
         EnsureImageBacked(cache->GetDecodedImageForDraw(draw_image));
@@ -3008,7 +3169,7 @@ TEST_P(GpuImageDecodeCacheTest, DecodeToScale) {
                                .set_paint_image_generator(generator)
                                .TakePaintImage();
 
-  DrawImage draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(
       paint_image, CreateMatrix(SkSize::Make(0.5, 0.5)));
   DecodedDrawImage decoded_image =
       EnsureImageBacked(cache->GetDecodedImageForDraw(draw_image));
@@ -3052,7 +3213,7 @@ TEST_P(GpuImageDecodeCacheTest, DecodeToScaleNoneQuality) {
                                .set_paint_image_generator(generator)
                                .TakePaintImage();
 
-  DrawImage draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(
       paint_image, CreateMatrix(SkSize::Make(0.5, 0.5)),
       nullptr /* color_space */, PaintFlags::FilterQuality::kNone);
   DecodedDrawImage decoded_image =
@@ -3080,7 +3241,7 @@ TEST_P(GpuImageDecodeCacheTest, BasicMips) {
     const uint32_t client_id = cache->GenerateClientId();
 
     PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-    DrawImage draw_image = CreateDrawImageInternal(
+    DrawImageWithTarget draw_image = CreateDrawImageInternal(
         image, CreateMatrix(scale), &color_space, filter_quality);
     ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
         client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -3148,7 +3309,7 @@ TEST_P(GpuImageDecodeCacheTest, MipsAddedSubsequentDraw) {
 
   // Create an image with no scaling. It will not have mips.
   {
-    DrawImage draw_image = CreateDrawImageInternal(image);
+    DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
     ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
         client_id, draw_image, ImageDecodeCache::TracingInfo());
     EXPECT_TRUE(result.need_unref);
@@ -3194,7 +3355,7 @@ TEST_P(GpuImageDecodeCacheTest, MipsAddedSubsequentDraw) {
   // no new task (re-uses the existing image), but mips should have been
   // added.
   {
-    DrawImage draw_image =
+    DrawImageWithTarget draw_image =
         CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.6f, 0.6f)));
     ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
         client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -3239,14 +3400,14 @@ TEST_P(GpuImageDecodeCacheTest, MipsAddedWhileOriginalInUse) {
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
 
   struct Decode {
-    DrawImage image;
+    DrawImageWithTarget image;
     DecodedDrawImage decoded_image;
   };
   std::vector<Decode> images_to_unlock;
 
   // Create an image with no scaling. It will not have mips.
   {
-    DrawImage draw_image = CreateDrawImageInternal(image);
+    DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
     ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
         client_id, draw_image, ImageDecodeCache::TracingInfo());
     EXPECT_TRUE(result.need_unref);
@@ -3286,7 +3447,7 @@ TEST_P(GpuImageDecodeCacheTest, MipsAddedWhileOriginalInUse) {
 
   // Second decode with mips.
   {
-    DrawImage draw_image =
+    DrawImageWithTarget draw_image =
         CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.6f, 0.6f)));
     ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
         client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -3360,7 +3521,7 @@ TEST_P(GpuImageDecodeCacheTest,
     SkSize requires_decode_at_original_scale = SkSize::Make(0.8f, 0.8f);
 
     PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-    DrawImage draw_image(
+    DrawImageWithTarget draw_image(
         image, false, SkIRect::MakeWH(image.width(), image.height()),
         filter_quality, CreateMatrix(requires_decode_at_original_scale),
         PaintImage::kDefaultFrameIndex, DefaultTargetColorParams());
@@ -3456,7 +3617,7 @@ TEST_P(GpuImageDecodeCacheTest, HighBitDepthYUVDecoding) {
     TargetColorParams target_color_params;
     target_color_params.color_space = target_cs;
 
-    DrawImage draw_image(
+    DrawImageWithTarget draw_image(
         image, false, SkIRect::MakeWH(image.width(), image.height()),
         filter_quality, CreateMatrix(requires_decode_at_original_scale),
         PaintImage::kDefaultFrameIndex, target_color_params);
@@ -3658,7 +3819,7 @@ TEST_P(GpuImageDecodeCacheTest, ScaledYUVDecodeScaledDrawCorrectlyMipsPlanes) {
 
         gfx::Size image_size = GetNormalImageSize();
         PaintImage image = CreatePaintImageInternal(image_size);
-        DrawImage draw_image(
+        DrawImageWithTarget draw_image(
             image, false, SkIRect::MakeWH(image.width(), image.height()),
             filter_quality, CreateMatrix(scaled_size),
             PaintImage::kDefaultFrameIndex, DefaultTargetColorParams());
@@ -3761,7 +3922,8 @@ TEST_P(GpuImageDecodeCacheTest, GetBorderlineLargeDecodedImageForDraw) {
 
   PaintImage almost_too_large_image =
       CreatePaintImageInternal(gfx::Size(max_texture_size_, max_texture_size_));
-  DrawImage draw_image = CreateDrawImageInternal(almost_too_large_image);
+  DrawImageWithTarget draw_image =
+      CreateDrawImageInternal(almost_too_large_image);
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
 
@@ -3793,7 +3955,7 @@ TEST_P(GpuImageDecodeCacheTest, OutOfRasterDecodeForBitmaps) {
   const uint32_t client_id = cache->GenerateClientId();
 
   PaintImage image = CreateBitmapImageInternal(GetNormalImageSize());
-  DrawImage draw_image = CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
   ImageDecodeCache::TaskResult result =
       cache->GetOutOfRasterDecodeTaskForImageAndRef(client_id, draw_image,
                                                     /*speculative*/ false);
@@ -3813,7 +3975,7 @@ TEST_P(GpuImageDecodeCacheTest, DarkModeDecodedDrawImage) {
   auto cache = CreateCache(kGpuMemoryLimitBytes, dark_mode_filter.get());
   const uint32_t client_id = cache->GenerateClientId();
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image = CreateDrawImageWithDarkModeInternal(image);
+  DrawImageWithTarget draw_image = CreateDrawImageWithDarkModeInternal(image);
 
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -3837,7 +3999,8 @@ TEST_P(GpuImageDecodeCacheTest, DarkModeImageCacheSize) {
   PaintImage image2 = CreatePaintImageInternal(gfx::Size(50, 50));
 
   // DrawImage with full src rect for image1.
-  DrawImage draw_image11 = CreateDrawImageWithDarkModeInternal(image1);
+  DrawImageWithTarget draw_image11 =
+      CreateDrawImageWithDarkModeInternal(image1);
   EXPECT_EQ(cache->GetDarkModeImageCacheSizeForTesting(draw_image11), 0u);
   ImageDecodeCache::TaskResult result11 = cache->GetTaskForImageAndRef(
       client_id, draw_image11, ImageDecodeCache::TracingInfo());
@@ -3854,7 +4017,7 @@ TEST_P(GpuImageDecodeCacheTest, DarkModeImageCacheSize) {
 
   // Another draw image with smaller src rect for image1.
   SkIRect src = SkIRect::MakeWH(10, 10);
-  DrawImage draw_image12 = CreateDrawImageWithDarkModeInternal(
+  DrawImageWithTarget draw_image12 = CreateDrawImageWithDarkModeInternal(
       image1, SkM44(), nullptr, PaintFlags::FilterQuality::kMedium, &src);
   ImageDecodeCache::TaskResult result12 = cache->GetTaskForImageAndRef(
       client_id, draw_image12, ImageDecodeCache::TracingInfo());
@@ -3863,7 +4026,8 @@ TEST_P(GpuImageDecodeCacheTest, DarkModeImageCacheSize) {
   EXPECT_EQ(cache->GetDarkModeImageCacheSizeForTesting(draw_image12), 2u);
 
   // Another draw image with full src rect for image1.
-  DrawImage draw_image13 = CreateDrawImageWithDarkModeInternal(image1);
+  DrawImageWithTarget draw_image13 =
+      CreateDrawImageWithDarkModeInternal(image1);
   ImageDecodeCache::TaskResult result13 = cache->GetTaskForImageAndRef(
       client_id, draw_image13, ImageDecodeCache::TracingInfo());
   GetImageAndDrawFinishedForDarkMode(cache.get(), draw_image13,
@@ -3871,7 +4035,8 @@ TEST_P(GpuImageDecodeCacheTest, DarkModeImageCacheSize) {
   EXPECT_EQ(cache->GetDarkModeImageCacheSizeForTesting(draw_image13), 2u);
 
   // DrawImage with full src rect for image2.
-  DrawImage draw_image21 = CreateDrawImageWithDarkModeInternal(image2);
+  DrawImageWithTarget draw_image21 =
+      CreateDrawImageWithDarkModeInternal(image2);
   EXPECT_EQ(cache->GetDarkModeImageCacheSizeForTesting(draw_image21), 0u);
   ImageDecodeCache::TaskResult result21 = cache->GetTaskForImageAndRef(
       client_id, draw_image21, ImageDecodeCache::TracingInfo());
@@ -3892,8 +4057,9 @@ TEST_P(GpuImageDecodeCacheTest, DarkModeImageCacheSize) {
 
 TEST_P(GpuImageDecodeCacheTest, DarkModeNeedsDarkModeFilter) {
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image_without_dark_mode = CreateDrawImageInternal(image);
-  DrawImage draw_image_with_dark_mode =
+  DrawImageWithTarget draw_image_without_dark_mode =
+      CreateDrawImageInternal(image);
+  DrawImageWithTarget draw_image_with_dark_mode =
       CreateDrawImageWithDarkModeInternal(image);
 
   std::unique_ptr<FakeRasterDarkModeFilter> dark_mode_filter =
@@ -3934,7 +4100,7 @@ TEST_P(GpuImageDecodeCacheTest, ClippedAndScaledDrawImageRemovesCacheEntry) {
   cache->SetWorkingSetLimitsForTesting(0 /* max_bytes */, 0 /* max_items */);
 
   PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-  DrawImage draw_image =
+  DrawImageWithTarget draw_image =
       CreateDrawImageInternal(image, CreateMatrix(SkSize::Make(0.5f, 0.5f)));
 
   // Must hold context lock before calling GetDecodedImageForDraw /
@@ -3953,7 +4119,7 @@ TEST_P(GpuImageDecodeCacheTest, ClippedAndScaledDrawImageRemovesCacheEntry) {
 
   // Get task for clipped and scaled image.
   auto clipped_rect = SkIRect::MakeWH(image.width() * 0.9f, image.height());
-  DrawImage clipped_draw_image = CreateDrawImageInternal(
+  DrawImageWithTarget clipped_draw_image = CreateDrawImageInternal(
       image, CreateMatrix(SkSize::Make(0.5f, 0.5f)), nullptr,
       PaintFlags::FilterQuality::kMedium, &clipped_rect);
   ImageDecodeCache::TaskResult clipped_result = cache->GetTaskForImageAndRef(
@@ -3990,6 +4156,7 @@ class GpuImageDecodeCachePurgeOnTimerTest : public GpuImageDecodeCacheTest {
     current_default_handle_ = std::make_unique<
         base::SingleThreadTaskRunner::CurrentHandleOverrideForTesting>(
         task_runner_);
+    context_provider_->SetCacheControllerTaskRunnerForTesting(task_runner_);
 
     cache_ = CreateCache();
     client_id_ = cache_->GenerateClientId();
@@ -4015,7 +4182,7 @@ class GpuImageDecodeCachePurgeOnTimerTest : public GpuImageDecodeCacheTest {
   void CreateAndUnrefImage(unsigned n = 1) {
     while (n--) {
       PaintImage image = CreatePaintImageInternal(GetNormalImageSize());
-      DrawImage draw_image = CreateDrawImageInternal(image);
+      DrawImageWithTarget draw_image = CreateDrawImageInternal(image);
       ImageDecodeCache::TaskResult result = cache_->GetTaskForImageAndRef(
           client_id_, draw_image, ImageDecodeCache::TracingInfo());
       EXPECT_TRUE(result.need_unref);
@@ -4215,7 +4382,7 @@ TEST_P(GpuImageDecodeCachePurgeOnTimerTest, NoCache) {
           CreatePaintImageInternal(GetNormalImageSize()))
           .set_no_cache(true)
           .TakePaintImage();
-  DrawImage draw_image = CreateDrawImageInternal(image_no_cache);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(image_no_cache);
 
   ImageDecodeCache::TaskResult result = cache_->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
@@ -4233,6 +4400,78 @@ TEST_P(GpuImageDecodeCachePurgeOnTimerTest, NoCache) {
   cache_->UnrefImage(draw_image);
   EXPECT_EQ(cache_->GetWorkingSetBytesForTesting(), 0u);
   EXPECT_EQ(cache_->GetNumCacheEntriesForTesting(), 0u);
+}
+
+TEST_P(GpuImageDecodeCachePurgeOnTimerTest,
+       PurgeNotifiesCacheControllerAndFreesResourcesOnIdle) {
+  auto* test_support = static_cast<FakeGPUImageDecodeTestRasterInterface*>(
+      context_provider_->support());
+  auto* test_raster = static_cast<FakeGPUImageDecodeTestRasterInterface*>(
+      context_provider_->UnboundTestRasterInterface());
+
+  std::unique_ptr<viz::ContextCacheController::ScopedVisibility> visibility;
+  {
+    viz::RasterContextProvider::ScopedRasterContextLock context_lock(
+        context_provider_.get());
+    visibility = context_provider_->CacheController()->ClientBecameVisible();
+  }
+  FastForwardBy(base::Seconds(1));
+  EXPECT_EQ(test_support->aggressively_free_resources_count(), 1u);
+
+  CreateAndUnrefImage(1);
+
+  // Let the post-upload ContextCacheController idle task run 1s after upload.
+  FastForwardBy(base::Seconds(1));
+  EXPECT_EQ(test_support->aggressively_free_resources_count(), 2u);
+  EXPECT_EQ(test_raster->shallow_flush_count(), 0u);
+
+  // UnrefImage() queued a pending unlock (with no pending deletion). Flushing
+  // via ReduceCacheUsage() flushes the unlock and schedules 1s idle cleanup.
+  cache_->ReduceCacheUsage();
+  EXPECT_EQ(cache_->GetNumCacheEntriesForTesting(), 1u);
+  EXPECT_EQ(test_raster->shallow_flush_count(), 1u);
+  FastForwardBy(base::Seconds(1));
+  EXPECT_EQ(test_support->aggressively_free_resources_count(), 3u);
+
+  // 30s after upload, the entry is purged. TryFlushPendingWork() deletes the
+  // transfer cache entry (with no pending unlock), flushes, and notifies
+  // ContextCacheController so idle cleanup runs 1s later.
+  FastForwardBy(GpuImageDecodeCache::get_purge_interval() - base::Seconds(2));
+  EXPECT_EQ(cache_->GetNumCacheEntriesForTesting(), 0u);
+  EXPECT_FALSE(cache_->HasPendingPurgeTaskForTesting());
+  EXPECT_EQ(cache_->ids_pending_deletion_count_for_testing(), 0u);
+  EXPECT_EQ(test_support->flush_pending_work_count(), 5u);
+  EXPECT_EQ(test_raster->shallow_flush_count(), 2u);
+  EXPECT_EQ(test_support->aggressively_free_resources_count(), 3u);
+
+  // A per-frame `ReduceCacheUsage()` call with no pending unlock or deletion
+  // work while the 1s idle cleanup is pending still flushes context work, but
+  // does not notify `ContextCacheController` or delay the scheduled cleanup.
+  FastForwardBy(base::Milliseconds(500));
+  cache_->ReduceCacheUsage();
+  EXPECT_EQ(test_support->flush_pending_work_count(), 6u);
+  EXPECT_EQ(test_raster->shallow_flush_count(), 3u);
+  EXPECT_EQ(test_support->aggressively_free_resources_count(), 3u);
+
+  FastForwardBy(base::Milliseconds(500));
+  EXPECT_EQ(test_support->aggressively_free_resources_count(), 4u);
+  EXPECT_EQ(test_support->flush_pending_work_count(), 7u);
+
+  // Once already idle, another no-op `ReduceCacheUsage()` still flushes
+  // pending context work without scheduling a new idle cleanup.
+  cache_->ReduceCacheUsage();
+  EXPECT_EQ(test_support->flush_pending_work_count(), 8u);
+  EXPECT_EQ(test_raster->shallow_flush_count(), 4u);
+  FastForwardBy(base::Seconds(1));
+  EXPECT_EQ(test_support->aggressively_free_resources_count(), 4u);
+  EXPECT_EQ(test_support->flush_pending_work_count(), 8u);
+
+  {
+    viz::RasterContextProvider::ScopedRasterContextLock context_lock(
+        context_provider_.get());
+    context_provider_->CacheController()->ClientBecameNotVisible(
+        std::move(visibility));
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -4271,7 +4510,7 @@ TEST_P(GpuImageDecodeCacheTest, GainmapImage) {
             .TakePaintImage();
   }
 
-  DrawImage draw_image = CreateDrawImageInternal(paint_image);
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(paint_image);
   ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
       client_id, draw_image, ImageDecodeCache::TracingInfo());
   EXPECT_TRUE(result.need_unref);
@@ -4303,6 +4542,104 @@ TEST_P(GpuImageDecodeCacheTest, GainmapImage) {
 
   cache->DrawWithImageFinished(draw_image, decoded_draw_image);
   cache->UnrefImage(draw_image);
+}
+
+TEST_P(GpuImageDecodeCacheTest, GainmapDecodePreservesRawSamples) {
+  if (color_type_ == kARGB_4444_SkColorType) {
+    GTEST_SKIP() << "ARGB_4444 does not support color-space conversion.";
+  }
+
+  class GainmapRecordingGenerator : public FakePaintImageGenerator {
+   public:
+    explicit GainmapRecordingGenerator(const SkImageInfo& info)
+        : FakePaintImageGenerator(info) {}
+
+    bool GetPixels(SkPixmap pixmap,
+                   size_t frame_index,
+                   PaintImage::GeneratorClientId client_id,
+                   uint64_t lazy_pixel_ref) override {
+      if (!FakePaintImageGenerator::GetPixels(pixmap, frame_index, client_id,
+                                              lazy_pixel_ref)) {
+        return false;
+      }
+      decoded_samples.clear();
+      for (int x = 0; x < pixmap.width(); ++x) {
+        decoded_samples.push_back(pixmap.getColor(x, 0));
+      }
+      return true;
+    }
+
+    std::vector<SkColor> decoded_samples;
+  };
+
+  for (bool use_pq_transfer : {false, true}) {
+    SCOPED_TRACE(use_pq_transfer ? "PQ Rec. 2020" : "linear Rec. 2020");
+    const skcms_TransferFunction& transfer_function =
+        use_pq_transfer ? SkNamedTransferFn::kPQ : SkNamedTransferFn::kLinear;
+    sk_sp<SkColorSpace> base_color_space =
+        SkColorSpace::MakeRGB(transfer_function, SkNamedGamut::kRec2020);
+    constexpr int kWidth = 3;
+    const SkImageInfo base_info = SkImageInfo::Make(
+        kWidth, 1, kN32_SkColorType, kPremul_SkAlphaType, base_color_space);
+    const SkImageInfo gainmap_sk_image_info = SkImageInfo::Make(
+        kWidth, 1, kN32_SkColorType, kOpaque_SkAlphaType, nullptr);
+    auto base_generator = sk_make_sp<FakePaintImageGenerator>(base_info);
+    auto gainmap_generator =
+        sk_make_sp<GainmapRecordingGenerator>(gainmap_sk_image_info);
+    constexpr std::array<uint8_t, kWidth> kSamples = {0, 128, 255};
+    for (int x = 0; x < kWidth; ++x) {
+      gainmap_generator->GetPixmap().writable_addr32(x, 0)[0] =
+          SkColorSetARGB(255, kSamples.at(x), kSamples.at(x), kSamples.at(x));
+    }
+
+    PaintImage paint_image = PaintImageBuilder::WithDefault()
+                                 .set_id(PaintImage::GetNextId())
+                                 .set_paint_image_generator(base_generator)
+                                 .set_gainmap_paint_image_generator(
+                                     gainmap_generator, SkGainmapInfo())
+                                 .TakePaintImage();
+    DrawImageWithTarget draw_image = CreateDrawImageInternal(paint_image);
+    auto cache = CreateCache();
+    const uint32_t client_id = cache->GenerateClientId();
+    ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
+        client_id, draw_image, ImageDecodeCache::TracingInfo());
+    ASSERT_TRUE(result.need_unref);
+    ASSERT_TRUE(result.task);
+    ASSERT_FALSE(result.task->dependencies().empty());
+
+    TestTileTaskRunner::ProcessTask(result.task->dependencies()[0].get());
+    TestTileTaskRunner::ProcessTask(result.task.get());
+
+    {
+      viz::RasterContextProvider::ScopedRasterContextLock context_lock(
+          context_provider());
+      DecodedDrawImage decoded_draw_image =
+          cache->GetDecodedImageForDraw(draw_image);
+      cache->DrawWithImageFinished(draw_image, decoded_draw_image);
+    }
+    cache->UnrefImage(draw_image);
+
+    const std::vector<SkImageInfo> base_decode_infos =
+        base_generator->decode_infos();
+    ASSERT_FALSE(base_decode_infos.empty());
+    for (const SkImageInfo& decode_info : base_decode_infos) {
+      EXPECT_TRUE(SkColorSpace::Equals(base_color_space.get(),
+                                       decode_info.colorSpace()));
+    }
+    const std::vector<SkImageInfo> gainmap_decode_infos =
+        gainmap_generator->decode_infos();
+    ASSERT_FALSE(gainmap_decode_infos.empty());
+    for (const SkImageInfo& decode_info : gainmap_decode_infos) {
+      EXPECT_EQ(nullptr, decode_info.colorSpace());
+    }
+    ASSERT_EQ(kWidth,
+              static_cast<int>(gainmap_generator->decoded_samples.size()));
+    for (int x = 0; x < kWidth; ++x) {
+      const SkColor expected =
+          SkColorSetARGB(255, kSamples.at(x), kSamples.at(x), kSamples.at(x));
+      EXPECT_EQ(expected, gainmap_generator->decoded_samples[x]);
+    }
+  }
 }
 
 TEST_P(GpuImageDecodeCacheTest, GainmapImageFailsDecode) {
@@ -4341,7 +4678,7 @@ TEST_P(GpuImageDecodeCacheTest, GainmapImageFailsDecode) {
               .TakePaintImage();
     }
 
-    DrawImage draw_image = CreateDrawImageInternal(paint_image);
+    DrawImageWithTarget draw_image = CreateDrawImageInternal(paint_image);
     ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
         client_id, draw_image, ImageDecodeCache::TracingInfo());
     EXPECT_TRUE(result.need_unref);
@@ -4373,6 +4710,125 @@ TEST_P(GpuImageDecodeCacheTest, GainmapImageFailsDecode) {
     }
 
     cache->DrawWithImageFinished(draw_image, decoded_draw_image);
+    cache->UnrefImage(draw_image);
+  }
+}
+
+// Lets a test make two uploads of the same image race. The first
+// MapTransferCacheEntry() call blocks until AllowFirstUploadToFail() is called,
+// and then fails by returning an empty span. All other calls succeed right
+// away.
+class FirstUploadFailsRasterInterface
+    : public FakeGPUImageDecodeTestRasterInterface {
+ public:
+  explicit FirstUploadFailsRasterInterface(
+      TransferCacheTestHelper* transfer_cache_helper)
+      : FakeGPUImageDecodeTestRasterInterface(transfer_cache_helper) {}
+
+  base::span<uint8_t> MapTransferCacheEntry(uint32_t serialized_size) override {
+    if (num_uploads_.fetch_add(1) == 0) {
+      base::ScopedAllowBaseSyncPrimitivesForTesting allow_sync;
+      first_upload_started_.Signal();
+      allow_first_upload_to_fail_.Wait();
+      return {};
+    }
+    return FakeGPUImageDecodeTestRasterInterface::MapTransferCacheEntry(
+        serialized_size);
+  }
+
+  void WaitUntilFirstUploadStarted() {
+    base::ScopedAllowBaseSyncPrimitivesForTesting allow_sync;
+    first_upload_started_.Wait();
+  }
+  void AllowFirstUploadToFail() { allow_first_upload_to_fail_.Signal(); }
+
+ private:
+  std::atomic<int> num_uploads_{0};
+  base::WaitableEvent first_upload_started_;
+  base::WaitableEvent allow_first_upload_to_fail_;
+};
+
+// UploadImageIfNecessary() unlocks `lock_` while uploading when
+// kUnlockDuringGpuImageOperations is enabled, so two threads can upload the
+// same image concurrently. If one thread succeeds and populates the entry's
+// uploaded data while the other thread's upload fails, the failing thread must
+// not mark the entry as decode_failure = true.
+TEST_P(GpuImageDecodeCacheTest, FailedUploadAfterConcurrentSuccessfulUpload) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kUnlockDuringGpuImageOperations);
+
+  std::unique_ptr<viz::TestContextSupport> support =
+      std::make_unique<FirstUploadFailsRasterInterface>(
+          &transfer_cache_helper_);
+  FirstUploadFailsRasterInterface* support_ptr =
+      static_cast<FirstUploadFailsRasterInterface*>(support.get());
+  scoped_refptr<viz::TestContextProvider> context_provider =
+      viz::TestContextProvider::CreateRaster(std::move(support));
+  ASSERT_EQ(context_provider->BindToCurrentSequence(),
+            gpu::ContextResult::kSuccess);
+
+  auto cache = std::make_unique<GpuImageDecodeCache>(
+      context_provider.get(), color_type_, kGpuMemoryLimitBytes,
+      max_texture_size_, nullptr);
+  const uint32_t client_id = cache->GenerateClientId();
+
+  PaintImage paint_image = CreatePaintImageInternal(GetNormalImageSize());
+  DrawImageWithTarget draw_image = CreateDrawImageInternal(paint_image);
+
+  ImageDecodeCache::TaskResult result = cache->GetTaskForImageAndRef(
+      client_id, draw_image, ImageDecodeCache::TracingInfo());
+  ASSERT_TRUE(result.need_unref);
+  ASSERT_TRUE(result.task);
+  ASSERT_EQ(result.task->dependencies().size(), 1u);
+
+  // Decode the image on this thread first so both threads enter
+  // UploadImageIfNecessary().
+  TestTileTaskRunner::ProcessTask(result.task->dependencies()[0].get());
+
+  // Thread B runs the upload task and blocks in MapTransferCacheEntry().
+  base::Thread thread_b("ThreadB");
+  ASSERT_TRUE(thread_b.Start());
+  thread_b.task_runner()->PostTask(
+      FROM_HERE, base::BindLambdaForTesting([&] {
+        TestTileTaskRunner::ProcessTask(result.task.get());
+      }));
+  support_ptr->WaitUntilFirstUploadStarted();
+
+  // Thread A (this thread) concurrently uploads the same image and succeeds.
+  DecodedDrawImage decoded_draw_image =
+      cache->GetDecodedImageForDraw(draw_image);
+  ASSERT_TRUE(decoded_draw_image.transfer_cache_entry_id().has_value());
+  EXPECT_NE(transfer_cache_helper_.GetEntryInternal(
+                TransferCacheEntryType::kImage,
+                *decoded_draw_image.transfer_cache_entry_id()),
+            nullptr);
+
+  // Now let Thread B's upload fail. That must not mark the image as
+  // decode_failure = true.
+  support_ptr->AllowFirstUploadToFail();
+  thread_b.Stop();
+
+  // Verify the concurrently uploaded image is usable.
+  EXPECT_NE(transfer_cache_helper_.GetEntryInternal(
+                TransferCacheEntryType::kImage,
+                *decoded_draw_image.transfer_cache_entry_id()),
+            nullptr);
+  cache->DrawWithImageFinished(draw_image, decoded_draw_image);
+  cache->UnrefImage(draw_image);
+
+  // If decode_failure were wrongly set to true by Thread B's failed upload,
+  // GetTaskForImageAndRef() would return need_unref=false.
+  ImageDecodeCache::TaskResult post_race_result = cache->GetTaskForImageAndRef(
+      client_id, draw_image, ImageDecodeCache::TracingInfo());
+  EXPECT_TRUE(post_race_result.need_unref);
+  if (post_race_result.task) {
+    if (!post_race_result.task->dependencies().empty()) {
+      TestTileTaskRunner::ProcessTask(
+          post_race_result.task->dependencies()[0].get());
+    }
+    TestTileTaskRunner::ProcessTask(post_race_result.task.get());
+  }
+  if (post_race_result.need_unref) {
     cache->UnrefImage(draw_image);
   }
 }

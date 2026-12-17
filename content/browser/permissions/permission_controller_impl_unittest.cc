@@ -221,6 +221,45 @@ class PermissionControllerImplTestWithApproxLocation
 INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(
     PermissionControllerImplTestWithApproxLocation);
 
+TEST_F(PermissionControllerImplTest, RemoteClientDataJsonRequestDelegates) {
+  RenderViewHostTestEnabler enabler;
+  std::unique_ptr<WebContents> web_contents(
+      WebContentsTester::CreateTestWebContents(
+          WebContents::CreateParams(browser_context())));
+  WebContentsTester::For(web_contents.get())->NavigateAndCommit(GURL(kTestUrl));
+  RenderFrameHost* render_frame_host = web_contents->GetPrimaryMainFrame();
+  auto permissions =
+      PermissionDescriptorUtil::CreatePermissionDescriptorForPermissionTypes(
+          {PermissionType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON});
+
+  EXPECT_CALL(
+      *mock_manager(),
+      RequestPermissionsFromCurrentDocument(
+          render_frame_host,
+          PermissionRequestDescription(
+              PermissionDescriptorUtil::
+                  CreatePermissionDescriptorForPermissionTypes(
+                      {PermissionType::
+                           PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON}),
+              /*user_gesture=*/true),
+          testing::_))
+      .WillOnce(testing::WithArg<2>(
+          [](base::OnceCallback<void(const std::vector<PermissionResult>&)>
+                 callback) {
+            std::move(callback).Run({PermissionResult(PermissionStatus::ASK)});
+          }));
+
+  base::MockCallback<RequestsCallback> callback;
+  EXPECT_CALL(
+      callback,
+      Run(testing::ElementsAre(PermissionResult(PermissionStatus::ASK))));
+  PermissionControllerRequestPermissionsFromCurrentDocument(
+      render_frame_host,
+      PermissionRequestDescription(std::move(permissions),
+                                   /*user_gesture=*/true),
+      callback.Get());
+}
+
 TEST_P(PermissionControllerImplTestWithApproxLocation,
        RequestPermissionsFromCurrentDocumentDelegatesIffMissingOverrides) {
   url::Origin kTestOrigin = url::Origin::Create(GURL(kTestUrl));
@@ -868,6 +907,115 @@ TEST_F(PermissionControllerImplWithDelegateTest, PermissionPolicyTest) {
   EXPECT_EQ(PermissionStatus::DENIED,
             permission_controller->GetPermissionStatusForCurrentDocument(
                 geolocation_permission_descriptor, child_without_policy));
+}
+
+TEST_F(PermissionControllerImplWithDelegateTest,
+       CameraPanTiltZoomPermissionPolicyTest) {
+  const char* kOrigin1 = "https://example.com";
+  const char* kOrigin2 = "https://example-child.com";
+
+  NavigateAndCommit(GURL(kOrigin1));
+  PermissionController* permission_controller =
+      GetBrowserContext()->GetPermissionController();
+  RenderFrameHost* parent = main_rfh();
+  ASSERT_TRUE(parent);
+
+  const auto ptz_descriptor = content::PermissionDescriptorUtil::
+      CreatePermissionDescriptorForPermissionType(
+          PermissionType::CAMERA_PAN_TILT_ZOOM);
+
+  // Top level frame initially has permission in ASK state.
+  EXPECT_EQ(PermissionStatus::ASK,
+            permission_controller->GetPermissionStatusForCurrentDocument(
+                ptz_descriptor, parent));
+
+  // Cross-origin iframe without 'camera' policy must be DENIED.
+  content::RenderFrameHost* child_without_policy =
+      AddChildRFH(parent, GURL(kOrigin2));
+  ASSERT_TRUE(child_without_policy);
+  EXPECT_EQ(PermissionStatus::DENIED,
+            permission_controller->GetPermissionStatusForCurrentDocument(
+                ptz_descriptor, child_without_policy));
+
+  // Requesting permission from child frame without policy must be rejected
+  // immediately with FEATURE_POLICY source without prompting.
+  base::test::TestFuture<const std::vector<content::PermissionResult>&> future;
+  content::PermissionRequestDescription request_description(
+      content::PermissionDescriptorUtil::
+          CreatePermissionDescriptorForPermissionType(
+              PermissionType::CAMERA_PAN_TILT_ZOOM),
+      /*user_gesture=*/true);
+  permission_controller->RequestPermissionsFromCurrentDocument(
+      child_without_policy, request_description, future.GetCallback());
+  const std::vector<content::PermissionResult>& results = future.Get();
+  ASSERT_EQ(1u, results.size());
+  EXPECT_EQ(PermissionStatus::DENIED, results[0].status);
+  EXPECT_EQ(content::PermissionStatusSource::FEATURE_POLICY, results[0].source);
+
+  // Cross-origin iframe with 'camera' policy must follow top-level state.
+  content::RenderFrameHost* child_with_policy =
+      AddChildRFH(parent, GURL(kOrigin2),
+                  network::mojom::PermissionsPolicyFeature::kCamera);
+  ASSERT_TRUE(child_with_policy);
+  EXPECT_EQ(PermissionStatus::ASK,
+            permission_controller->GetPermissionStatusForCurrentDocument(
+                ptz_descriptor, child_with_policy));
+
+  permission_manager()->SetPermissionStatus(GURL(kOrigin1),
+                                            PermissionStatus::GRANTED);
+  EXPECT_EQ(PermissionStatus::GRANTED,
+            permission_controller->GetPermissionStatusForCurrentDocument(
+                ptz_descriptor, parent));
+  EXPECT_EQ(PermissionStatus::GRANTED,
+            permission_controller->GetPermissionStatusForCurrentDocument(
+                ptz_descriptor, child_with_policy));
+  EXPECT_EQ(PermissionStatus::DENIED,
+            permission_controller->GetPermissionStatusForCurrentDocument(
+                ptz_descriptor, child_without_policy));
+}
+
+TEST_F(PermissionControllerImplWithDelegateTest,
+       RemoteClientDataJsonPermissionPolicyTest) {
+  const GURL kTopOrigin("https://example.com");
+  const GURL kChildOrigin("https://example-child.com");
+  NavigateAndCommit(kTopOrigin);
+  PermissionController* permission_controller =
+      GetBrowserContext()->GetPermissionController();
+  RenderFrameHost* parent = main_rfh();
+  ASSERT_TRUE(parent);
+
+  const auto permission_descriptor =
+      PermissionDescriptorUtil::CreatePermissionDescriptorForPermissionType(
+          PermissionType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON);
+
+  // ASK comes from TestPermissionManager's default for an origin without a
+  // set status; in production this permission is only ever GRANTED or DENIED.
+  // This test covers the Permissions Policy check in PermissionControllerImpl.
+  EXPECT_EQ(PermissionStatus::ASK,
+            permission_controller->GetPermissionStatusForCurrentDocument(
+                permission_descriptor, parent));
+
+  RenderFrameHost* child_without_policy = AddChildRFH(parent, kChildOrigin);
+  ASSERT_TRUE(child_without_policy);
+  EXPECT_EQ(PermissionStatus::DENIED,
+            permission_controller->GetPermissionStatusForCurrentDocument(
+                permission_descriptor, child_without_policy));
+
+  RenderFrameHost* child_with_policy =
+      AddChildRFH(parent, kChildOrigin,
+                  network::mojom::PermissionsPolicyFeature::
+                      kPublicKeyCredentialsRemoteClientDataJson);
+  ASSERT_TRUE(child_with_policy);
+  EXPECT_EQ(PermissionStatus::ASK,
+            permission_controller->GetPermissionStatusForCurrentDocument(
+                permission_descriptor, child_with_policy));
+
+  // The delegation mode is tested in components/permissions.
+  permission_manager()->SetPermissionStatus(kTopOrigin,
+                                            PermissionStatus::GRANTED);
+  EXPECT_EQ(PermissionStatus::DENIED,
+            permission_controller->GetPermissionStatusForCurrentDocument(
+                permission_descriptor, child_without_policy));
 }
 #endif
 

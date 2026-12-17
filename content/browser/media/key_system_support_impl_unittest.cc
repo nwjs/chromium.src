@@ -254,7 +254,7 @@ TEST_F(KeySystemSupportImplTest, TwoObservers_ObserverAlreadyBound) {
   key_system_support_->SetObserver(std::move(observer_1_remote));
   key_system_support_->SetObserver(std::move(observer_2_remote));
 
-  mojo::SetDefaultProcessErrorHandler(
+  mojo::ScopedDefaultProcessErrorHandlerForTesting error_handler(
       base::BindLambdaForTesting([&](const std::string& error) {
         EXPECT_EQ(error,
                   std::string(media::mojom::KeySystemSupportObserver::Name_) +
@@ -345,6 +345,19 @@ TEST_F(KeySystemSupportImplTest, PendingCapabilityCheck) {
   EXPECT_TRUE(results_[0][kTestKeySystem].IsPending());
   EXPECT_EQ(results_[0][kTestKeySystem].hw_cdm_capability_or_status.error(),
             media::CdmCapabilityQueryStatus::kPending);
+}
+
+TEST_F(KeySystemSupportImplTest, RequestKeySystemCapabilities) {
+  base::MockCallback<KeySystemSupportImpl::RequestKeySystemCapabilitiesCB>
+      request_cb;
+  KeySystemSupportImpl::GetForCurrentDocument(main_rfh())
+      ->SetRequestKeySystemCapabilitiesCbForTesting(request_cb.Get());
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(request_cb, Run(std::string(kTestKeySystem)))
+      .WillOnce(base::test::RunOnceClosure(run_loop.QuitClosure()));
+  key_system_support_->RequestKeySystemCapabilities(kTestKeySystem);
+  run_loop.Run();
 }
 
 }  // namespace content

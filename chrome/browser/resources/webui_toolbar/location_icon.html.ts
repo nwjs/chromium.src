@@ -19,13 +19,14 @@ export function getHtml(this: LocationIconElement) {
     ?is-menu-open="${this.trackedHighlighted}"
     ?disable-hover-highlight="${!this.clickable}"
     ?disable-pressed-highlight="${!this.clickable || this.glowUpActive}"
-    .buttonTabIndex="${this.clickable ? 0 : -1}"
+    .buttonTabIndex="${this.clickable ? this.buttonTabIndex : -1}"
     .buttonRole="${this.getAccessibilityRole_()}"
     .tooltip="${this.state.tooltip}"
     .ariaLabel="${this.state.accessibilityState.label}"
     .ariaDescription="${this.state.accessibilityState.description}"
-    @pointerdown="${this.onPointerdown_}" @click="${this.onClick_}"
-    @auxclick="${this.onAuxclick_}" @contextmenu="${this.onContextmenu_}">
+    @mousedown="${this.onMousedown_}" @pointerdown="${this.onPointerdown_}"
+    @click="${this.onClick_}" @auxclick="${this.onAuxclick_}"
+    @contextmenu="${this.onContextmenu_}">
   ${this.glowUpActive ? html`
     <cr-icon id="icon" slot="prefix-icon"
         icon="${this.state.isContextMenuVisible ?

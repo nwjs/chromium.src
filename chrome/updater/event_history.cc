@@ -442,17 +442,6 @@ std::optional<base::DictValue> ActivateEndEvent::BuildInternal(
   return event;
 }
 
-PersistedDataEvent::RegisteredApp::RegisteredApp() = default;
-PersistedDataEvent::RegisteredApp::RegisteredApp(const RegisteredApp&) =
-    default;
-PersistedDataEvent::RegisteredApp& PersistedDataEvent::RegisteredApp::operator=(
-    const RegisteredApp&) = default;
-PersistedDataEvent::RegisteredApp::RegisteredApp(RegisteredApp&&) noexcept =
-    default;
-PersistedDataEvent::RegisteredApp& PersistedDataEvent::RegisteredApp::operator=(
-    RegisteredApp&&) noexcept = default;
-PersistedDataEvent::RegisteredApp::~RegisteredApp() = default;
-
 PersistedDataEvent::PersistedDataEvent() = default;
 PersistedDataEvent::PersistedDataEvent(PersistedDataEvent&&) noexcept = default;
 PersistedDataEvent& PersistedDataEvent::operator=(
@@ -644,6 +633,9 @@ UpdateEndEvent& UpdateEndEvent::SetNextVersion(
 
 UpdateEndEvent& UpdateEndEvent::AddUpdateState(
     UpdateService::UpdateState::State state) {
+  if (!update_states_.empty() && update_states_.back().state == state) {
+    return *this;
+  }
   update_states_.push_back(
       State{.deviceUptime = base::SysInfo::Uptime(), .state = state});
   return *this;

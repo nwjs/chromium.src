@@ -33,11 +33,11 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
-#include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/tab_ui_helper.h"
 #include "chrome/browser/ui/tabs/alert/tab_alert_controller.h"
 #include "chrome/browser/ui/tabs/features.h"
+#include "chrome/browser/ui/tabs/organizer/organizer_panel_controller.h"
 #include "chrome/browser/ui/tabs/tab_data.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_api/tab_strip_model_impl/browser_tab_strip_service_tracker.h"
@@ -48,12 +48,10 @@
 #include "chrome/browser/ui/webui/metrics_reporter/metrics_reporter.h"
 #include "chrome/browser/ui/webui/tab_search/tab_search.mojom.h"
 #include "chrome/browser/ui/webui/tab_search/tab_search_prefs.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/browser/ui/webui/top_chrome/webui_contents_preload_manager.h"
 #include "chrome/browser/ui/webui/util/image_util.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
-#include "chrome/browser/user_education/tutorial_identifiers.h"
-#include "chrome/browser/user_education/user_education_service.h"
-#include "chrome/browser/user_education/user_education_service_factory.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/browser_apis/tab_strip/aggregation/tab_strip_service_aggregator.h"
@@ -69,8 +67,6 @@
 #include "components/tabs/public/tab_alert.h"
 #include "components/tabs/public/tab_group_tab_collection.h"
 #include "components/tabs/public/tab_interface.h"
-#include "components/user_education/common/tutorial/tutorial_identifier.h"
-#include "components/user_education/common/tutorial/tutorial_service.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
@@ -182,7 +178,7 @@ TabSearchPageHandler::TabSearchPageHandler(
       receiver_(this, std::move(receiver)),
       page_(std::move(page)),
       web_ui_(web_ui),
-      profile_(Profile::FromWebUI(web_ui_)),
+      profile_(webui::GetUserProfile(web_ui->GetWebContents())),
       webui_controller_(webui_controller),
       metrics_reporter_(metrics_reporter),
       debounce_timer_(std::make_unique<base::RetainingOneShotTimer>(
@@ -203,10 +199,22 @@ TabSearchPageHandler::TabSearchPageHandler(
               base::BindRepeating(&ShouldTrackBrowser, profile_)),
           base::BindRepeating(&TabSearchPageHandler::OnTabEvents,
                               base::Unretained(this)))) {
+  if (sessions::TabRestoreService* tab_restore_service =
+          TabRestoreServiceFactory::GetForProfile(profile_)) {
+    for (const auto& entry : tab_restore_service->entries()) {
+      existing_tab_restore_ids_.insert(entry->id);
+    }
+    tab_restore_service_observation_.Observe(tab_restore_service);
+  }
   if (IsWebContentsVisible()) {
     bubble_showing_ = true;
   }
   BrowserWindowInterfaceChanged();
+  if (tabs::TabInterface* tab =
+          webui::GetTabInterface(web_ui_->GetWebContents())) {
+    split_changed_subscription_ = tab->RegisterSplitChanged(base::BindRepeating(
+        &TabSearchPageHandler::OnSplitChanged, base::Unretained(this)));
+  }
 }
 
 TabSearchPageHandler::~TabSearchPageHandler() {
@@ -230,6 +238,11 @@ void TabSearchPageHandler::CloseTab(int32_t tab_id) {
   }
 
   ++num_tabs_closed_;
+
+  if (auto* organizer_controller = GetOrganizerPanelController()) {
+    organizer_controller->SetCloseAction(OrganizerPanelCloseAction::kClosedTab);
+    organizer_controller->IncrementNumTabsClosed(1);
+  }
 
   // CloseTab() can target the WebContents hosting Tab Search if the Tab Search
   // WebUI is open in a chrome browser tab rather than its bubble. In this case
@@ -278,6 +291,11 @@ void TabSearchPageHandler::CloseTabs(const std::vector<int32_t>& tab_ids) {
 
   num_tabs_closed_ += nodes.size();
 
+  if (auto* organizer_controller = GetOrganizerPanelController()) {
+    organizer_controller->SetCloseAction(OrganizerPanelCloseAction::kClosedTab);
+    organizer_controller->IncrementNumTabsClosed(nodes.size());
+  }
+
   if (split_id.has_value()) {
     BrowserWindowInterface* browser = valid_tab->GetBrowserWindowInterface();
     TabStripModel* tab_strip_model =
@@ -308,6 +326,12 @@ void TabSearchPageHandler::CloseWebUiTab() {
 void TabSearchPageHandler::BrowserWindowInterfaceChanged() {
   browser_ = webui::GetBrowserWindowInterface(web_ui_->GetWebContents());
   page_->HostWindowChanged();
+}
+
+OrganizerPanelController* TabSearchPageHandler::GetOrganizerPanelController()
+    const {
+  return !log_metrics_ && browser_ ? OrganizerPanelController::From(browser_)
+                                   : nullptr;
 }
 
 void TabSearchPageHandler::GetProfileData(GetProfileDataCallback callback) {
@@ -351,10 +375,10 @@ tabs::TabInterface* TabSearchPageHandler::GetTabInterface(int32_t tab_id) {
 
 void TabSearchPageHandler::GetIsSplit(GetIsSplitCallback callback) {
   bool is_split = false;
-  GURL url = web_ui_->GetWebContents()->GetURL();
+  const GURL& url = web_ui_->GetWebContents()->GetLastCommittedURL();
   if (search::IsSplitViewNewTabPage(url)) {
-    is_split = tabs::TabInterface::GetFromContents(web_ui_->GetWebContents())
-                   ->IsSplit();
+    tabs::TabInterface* tab = webui::GetTabInterface(web_ui_->GetWebContents());
+    is_split = tab && tab->IsSplit();
   }
   std::move(callback).Run(is_split);
 }
@@ -369,6 +393,11 @@ void TabSearchPageHandler::SwitchToTab(
   action_ = action_ == TabSearchCloseAction::kCloseTab
                 ? TabSearchCloseAction::kSwitchTabAndCloseTab
                 : TabSearchCloseAction::kSwitchTab;
+
+  if (auto* organizer_controller = GetOrganizerPanelController()) {
+    organizer_controller->SetCloseAction(
+        OrganizerPanelCloseAction::kSwitchToTab);
+  }
 
   tabs_api::TabStripService* const service =
       GetTabStripService(tab->GetBrowserWindowInterface());
@@ -404,6 +433,11 @@ void TabSearchPageHandler::OpenRecentlyClosedEntry(int32_t session_id) {
                 ? TabSearchCloseAction::kOpenRecentTabAndCloseTab
                 : TabSearchCloseAction::kOpenRecentTab;
 
+  if (auto* organizer_controller = GetOrganizerPanelController()) {
+    organizer_controller->SetCloseAction(
+        OrganizerPanelCloseAction::kOpenRecentlyClosed);
+  }
+
   tab_restore_service->RestoreEntryById(
       BrowserLiveTabContext::FindContextForWebContents(
           browser_->GetActiveTabInterface()->GetContents()),
@@ -417,7 +451,9 @@ void TabSearchPageHandler::ReplaceActiveSplitTab(int32_t replacement_tab_id) {
     const auto result = GetTabStripService(browser_)->ReplaceTabInSplit(
         tabs_api::NodeId::FromTabHandle(active_tab->GetHandle()),
         tabs_api::NodeId::FromTabHandle(tabs::TabHandle(replacement_tab_id)));
-    CHECK(result.has_value(), base::NotFatalUntil::M162);
+    // TODO(crbug.com/590111100): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
+    DCHECK(result.has_value());
   }
 }
 
@@ -431,28 +467,6 @@ void TabSearchPageHandler::SaveRecentlyClosedExpandedPref(bool expanded) {
         expanded ? TabSearchRecentlyClosedToggleAction::kExpand
                  : TabSearchRecentlyClosedToggleAction::kCollapse);
   }
-}
-
-void TabSearchPageHandler::StartTabGroupTutorial() {
-  // Close the tab search bubble if showing.
-  auto embedder = webui_controller_->embedder();
-  if (embedder) {
-    embedder->CloseUI();
-  }
-
-  auto* const user_education_service =
-      UserEducationServiceFactory::GetForBrowserContext(browser_->GetProfile());
-  user_education::TutorialService* const tutorial_service =
-      user_education_service ? user_education_service->tutorial_service()
-                             : nullptr;
-  CHECK(tutorial_service);
-
-  const ui::ElementContext context =
-      BrowserElements::From(browser_)->GetContext();
-  CHECK(context);
-
-  user_education::TutorialIdentifier tutorial_id = kTabGroupTutorialId;
-  tutorial_service->StartTutorial(tutorial_id, context);
 }
 
 void TabSearchPageHandler::MaybeShowUI() {
@@ -501,6 +515,7 @@ tab_search::mojom::ProfileDataPtr TabSearchPageHandler::CreateProfileData() {
                            profile_data->recently_closed_split_views,
                            tab_group_ids, profile_data->tab_groups,
                            tab_dedup_keys);
+  recently_closed_tab_restore_ids_.clear();
   profile_data->recently_closed_section_expanded =
       profile_->GetPrefs()->GetBoolean(
           tab_search_prefs::kTabSearchRecentlyClosedSectionExpanded);
@@ -915,31 +930,46 @@ void TabSearchPageHandler::OnTabEvents(
   }
 }
 
+void TabSearchPageHandler::TabRestoreServiceChanged(
+    sessions::TabRestoreService* service) {
+  std::set<SessionID> current_ids;
+  const auto* preload_state =
+      WebUIContentsPreloadState::FromWebContents(web_ui_->GetWebContents());
+  const bool should_record = IsWebContentsVisible() &&
+                             !(preload_state && preload_state->pending_request);
+
+  for (const auto& entry : service->entries()) {
+    current_ids.insert(entry->id);
+    if (should_record && entry->type == sessions::tab_restore::Type::TAB &&
+        !entry->original_id.is_valid() &&
+        !existing_tab_restore_ids_.contains(entry->id)) {
+      recently_closed_tab_restore_ids_.insert(entry->id);
+    }
+  }
+  existing_tab_restore_ids_ = std::move(current_ids);
+}
+
+void TabSearchPageHandler::TabRestoreServiceDestroyed(
+    sessions::TabRestoreService* service) {
+  tab_restore_service_observation_.Reset();
+}
+
 void TabSearchPageHandler::OnNodesRemoved(
     const tabs_api::mojom::OnNodesClosedEventPtr& event) {
   std::vector<int> tab_ids;
-  std::set<SessionID> tab_restore_ids;
 
   for (const auto& node_id : event->node_ids) {
     if (node_id.Type() == tabs_api::NodeId::Type::kContent) {
       int32_t tab_id;
       if (base::StringToInt(node_id.Id(), &tab_id)) {
         tab_ids.push_back(tab_id);
-        std::optional<int32_t> session_id =
-            tabs::SessionMappedTabHandleFactory::GetInstance()
-                .GetSessionIdForHandle(tab_id);
-        if (session_id.has_value()) {
-          tab_restore_ids.insert(
-              SessionID::FromSerializedValue(session_id.value()));
-        }
       }
-    } else if (node_id.Type() == tabs_api::NodeId::Type::kCollection) {
-      OnSplitTabRemoved();
     }
   }
 
-  if (!tab_ids.empty() || !tab_restore_ids.empty()) {
-    OnTabsRemoved(std::move(tab_ids), std::move(tab_restore_ids));
+  if (!tab_ids.empty()) {
+    OnTabsRemoved(std::move(tab_ids),
+                  std::exchange(recently_closed_tab_restore_ids_, {}));
   }
 }
 
@@ -1000,13 +1030,14 @@ void TabSearchPageHandler::OnTabDataChanged(
   page_->TabUpdated(std::move(tab_update_info));
 }
 
-void TabSearchPageHandler::OnSplitTabRemoved() {
-  GURL url = web_ui_->GetWebContents()->GetURL();
-  if (!search::IsSplitViewNewTabPage(url)) {
+void TabSearchPageHandler::OnSplitChanged(
+    tabs::TabInterface* /*tab*/,
+    std::optional<split_tabs::SplitTabId> new_split) {
+  if (new_split.has_value()) {
     return;
   }
-  if (!tabs::TabInterface::GetFromContents(web_ui_->GetWebContents())
-           ->IsSplit()) {
+  const GURL& url = web_ui_->GetWebContents()->GetLastCommittedURL();
+  if (search::IsSplitViewNewTabPage(url)) {
     page_->TabUnsplit();
   }
 }
@@ -1026,8 +1057,11 @@ void TabSearchPageHandler::NotifyTabsChanged() {
 }
 
 void TabSearchPageHandler::OnVisibilityChanged(content::Visibility visibility) {
-  if (bubble_showing_ && visibility == content::Visibility::HIDDEN) {
-    LogCloseMetrics();
+  if (visibility == content::Visibility::HIDDEN) {
+    recently_closed_tab_restore_ids_.clear();
+    if (bubble_showing_) {
+      LogCloseMetrics();
+    }
   }
 }
 

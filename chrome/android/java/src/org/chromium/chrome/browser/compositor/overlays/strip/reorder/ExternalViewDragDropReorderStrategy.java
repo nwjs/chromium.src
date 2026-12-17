@@ -23,6 +23,7 @@ import org.chromium.chrome.browser.compositor.overlays.strip.reorder.ReorderDele
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabGroupMergeNotificationType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.LocalizationUtils;
 
 import java.util.ArrayList;
@@ -207,7 +208,9 @@ public class ExternalViewDragDropReorderStrategy extends ReorderStrategyBase {
         if (mInteractingViewDuringStop instanceof StripLayoutTab interactingStripTab) {
             Tab interactingTab = mModel.getTabByIdChecked(interactingStripTab.getTabId());
             groupTitle =
-                    StripLayoutUtils.findGroupTitle(groupTitles, interactingTab.getTabGroupId());
+                    StripLayoutUtils.findGroupTitle(
+                            groupTitles,
+                            TabGroupId.toOptionalToken(interactingTab.getTabGroupId()));
         } else {
             groupTitle = (StripLayoutGroupTitle) mInteractingViewDuringStop;
         }
@@ -225,11 +228,12 @@ public class ExternalViewDragDropReorderStrategy extends ReorderStrategyBase {
             tabsToMerge.add(0, mModel.getTabByIdChecked(tabId));
         }
         Token destinationTabGroupId = groupTitle.getTabGroupId();
-        List<Tab> destinationTabList = mModel.getTabsInGroup(destinationTabGroupId);
+        List<Tab> destinationTabList =
+                mModel.getTabsInGroup(TabGroupId.fromOptionalToken(destinationTabGroupId));
         int mergeIndex = dropIndex - mModel.indexOf(destinationTabList.get(0));
         mModel.mergeListOfTabsToExistingGroup(
                 tabsToMerge,
-                destinationTabGroupId,
+                TabGroupId.fromRawToken(destinationTabGroupId),
                 /* indexInGroup= */ mergeIndex,
                 TabGroupMergeNotificationType.DONT_NOTIFY);
 

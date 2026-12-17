@@ -26,7 +26,8 @@ class FilePath;
 
 namespace actor {
 class AggregatedJournalFileSerializer;
-}
+class AggregatedJournalInMemorySerializer;
+}  // namespace actor
 
 namespace ttc {
 
@@ -40,9 +41,11 @@ struct ServerJournalEvent;
 // own, updated whenever the active page changes (e.g. from ActiveTabTracker).
 class SessionJournalImpl : public SessionJournal {
  public:
-  // An async event that ends when EndEntry() is called on it or when it's
-  // destroyed.
-  using PendingAsyncEvent = actor::AggregatedJournal::PendingAsyncEntry;
+  // Whether a session's actor journal should be serialized in memory. On
+  // desktop platforms, enabled when `kTtcInMemoryJournal` is enabled, or by
+  // default on dogfood clients when `kTtcInMemoryJournal` is not explicitly
+  // disabled.
+  static bool IsInMemoryJournalEnabled();
 
   // `journal` must outlive `this`.
   SessionJournalImpl(actor::AggregatedJournal& journal, actor::TaskId task_id);
@@ -70,14 +73,20 @@ class SessionJournalImpl : public SessionJournal {
   void HandleServerJournalEvent(const ServerJournalEvent& event) override;
   void LogAudio(std::string_view mime_type,
                 base::span<const uint8_t> data) override;
-
-  // Begins an async event, which lasts until the returned object ends it.
   [[nodiscard]] std::unique_ptr<PendingAsyncEvent> BeginAsyncEvent(
       std::string_view event_name,
-      std::vector<actor::mojom::JournalDetailsPtr> details);
+      std::vector<actor::mojom::JournalDetailsPtr> details) override;
 
   actor::TaskId task_id() const { return task_id_; }
   base::TimeDelta server_clock_delta() const { return server_clock_delta_; }
+
+  bool HasInMemorySerializer() const {
+    return in_memory_journal_serializer_ != nullptr;
+  }
+
+  // Returns a snapshot of the trace serialized in memory so far, or empty if
+  // in-memory serialization is not enabled.
+  std::vector<uint8_t> GetSnapshot();
 
  private:
   void StartSerializingToFile(const base::FilePath& file_path);
@@ -89,6 +98,8 @@ class SessionJournalImpl : public SessionJournal {
   base::TimeDelta server_clock_delta_;
   std::unique_ptr<actor::AggregatedJournalFileSerializer>
       file_journal_serializer_;
+  std::unique_ptr<actor::AggregatedJournalInMemorySerializer>
+      in_memory_journal_serializer_;
   absl::flat_hash_map<int32_t, std::unique_ptr<PendingAsyncEvent>>
       pending_server_async_events_;
   base::WeakPtrFactory<SessionJournalImpl> weak_ptr_factory_{this};

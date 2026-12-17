@@ -4,9 +4,11 @@
 
 #include "content/public/browser/document_picture_in_picture_window_controller.h"
 
+#include <utility>
 #include <vector>
 
 #include "base/barrier_closure.h"
+#include "base/containers/flat_map.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -18,14 +20,23 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/to_string.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
 #include "base/test/test_timeouts.h"
 #include "build/build_config.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/chrome_content_browser_client.h"
 #include "chrome/browser/devtools/devtools_window_testing.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager_uma_helper.h"
 #include "chrome/browser/platform_util.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_init_params.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -86,9 +97,11 @@
 #include "ui/gfx/geometry/rect.h"
 #include "ui/shell_dialogs/select_file_dialog.h"
 #include "ui/shell_dialogs/select_file_dialog_factory.h"
+#include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/button/image_button.h"
 #include "ui/views/test/button_test_api.h"
 #include "ui/views/test/widget_test.h"
+#include "ui/views/view.h"
 #include "ui/views/view_observer.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
@@ -99,6 +112,8 @@
 #include "ui/views/window/non_client_view.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
+#include "ash/constants/ash_features.h"
+#include "ash/wm/window_pin_util.h"
 #include "chromeos/ui/base/chromeos_ui_constants.h"
 #include "ui/aura/window.h"
 #include "ui/base/hit_test.h"
@@ -118,6 +133,10 @@ namespace {
 const base::FilePath::CharType kPictureInPictureDocumentPipPage[] =
     FILE_PATH_LITERAL("media/picture-in-picture/document-pip.html");
 
+std::string BackendParamName(const testing::TestParamInfo<bool>& info) {
+  return info.param ? "Standalone" : "BrowserBacked";
+}
+
 // Observes a views::Widget and waits for it to be active or inactive.
 class WidgetActivationWaiter : public views::WidgetObserver {
  public:
@@ -136,23 +155,15 @@ class WidgetActivationWaiter : public views::WidgetObserver {
 
   // Eventually returns true if the actual activation state matches `activated`.
   // Returns false if the Widget is destroyed before that activation state ever
-  // matches `activated`.
+  // matches `activated`. Activation may change more than once before settling
+  // (e.g. while a previous window closes), so keep waiting until it matches.
   bool WaitForActivationState(bool activated) {
-    if (!widget_) {
-      return false;
+    while (widget_ && widget_->IsActive() != activated) {
+      run_loop_ = std::make_unique<base::RunLoop>();
+      run_loop_->Run();
+      run_loop_.reset();
     }
-
-    if (widget_->IsActive() == activated) {
-      return true;
-    }
-
-    run_loop_ = std::make_unique<base::RunLoop>();
-    run_loop_->Run();
-
-    if (!widget_) {
-      return false;
-    }
-    return widget_->IsActive() == activated;
+    return !!widget_;
   }
 
   // views::WidgetObserver:
@@ -160,7 +171,9 @@ class WidgetActivationWaiter : public views::WidgetObserver {
   void OnWidgetDestroying(views::Widget*) override {
     widget_->RemoveObserver(this);
     widget_ = nullptr;
-    run_loop_->Quit();
+    if (run_loop_) {
+      run_loop_->Quit();
+    }
   }
 
   void OnWidgetActivationChanged(views::Widget*, bool active) override {
@@ -231,11 +244,15 @@ class DocumentPictureInPictureWindowControllerBrowserTest
   }
 
   void SetUp() override {
-    scoped_feature_list_.InitWithFeatureStates(
-        {{blink::features::kDocumentPictureInPictureAPI, true},
-         {blink::features::kDocumentPictureInPicturePreferInitialPlacement,
-          true},
-         {features::kDocumentPipStandaloneWindow, UseStandaloneDocumentPip()}});
+    base::flat_map<base::test::FeatureRef, bool> feature_states = {
+        {blink::features::kDocumentPictureInPictureAPI, true},
+        {blink::features::kDocumentPictureInPicturePreferInitialPlacement,
+         true},
+        {features::kDocumentPipStandaloneWindow, UseStandaloneDocumentPip()}};
+    for (const auto& [feature, enabled] : GetAdditionalFeatureStates()) {
+      feature_states[feature] = enabled;
+    }
+    scoped_feature_list_.InitWithFeatureStates(feature_states);
     InProcessBrowserTest::SetUp();
   }
 
@@ -345,21 +362,14 @@ class DocumentPictureInPictureWindowControllerBrowserTest
     return EvalJs(web_contents, "getWindowPageTitle();").ExtractString();
   }
 
-  // Watch for destruction of a WebContents. `is_destroyed()` will report if the
-  // WebContents has been destroyed yet.
-  class DestructionObserver : public content::WebContentsObserver {
-   public:
-    explicit DestructionObserver(content::WebContents* web_contents)
-        : content::WebContentsObserver(web_contents) {}
-
-    void WebContentsDestroyed() override { Observe(/*web_contents=*/nullptr); }
-
-    // If we've stopped observing, it's because the WebContents was destroyed.
-    bool is_destroyed() const { return !web_contents(); }
-  };
-
  protected:
   virtual bool UseStandaloneDocumentPip() const { return false; }
+
+  // Features to override on top of the defaults in SetUp().
+  virtual std::vector<std::pair<base::test::FeatureRef, bool>>
+  GetAdditionalFeatureStates() const {
+    return {};
+  }
 
  private:
   raw_ptr<content::DocumentPictureInPictureWindowController,
@@ -427,6 +437,16 @@ class DocumentPictureInPictureWindowControllerLifecycleTest
     WidgetActivationWaiter widget_activation_waiter(pip_widget);
     ASSERT_TRUE(widget_activation_waiter.WaitForActivationState(true));
     EXPECT_TRUE(GetRenderWidgetHostView()->HasFocus());
+  }
+
+  bool WaitForSuccessfulCreates(const base::HistogramTester& histograms,
+                                int count) {
+    return base::test::RunUntil([&] {
+      return histograms.GetBucketCount(
+                 "Media.DocumentPictureInPicture.CreateResult",
+                 PictureInPictureWindowManagerUmaHelper::
+                     DocumentPipCreateResult::kSuccess) == count;
+    });
   }
 };
 
@@ -506,39 +526,29 @@ class DocumentPictureInPictureWindowControllerBoundsCacheTest
 INSTANTIATE_TEST_SUITE_P(All,
                          DocumentPictureInPictureWindowControllerBackendTest,
                          testing::Bool(),
-                         [](const testing::TestParamInfo<bool>& info) {
-                           return info.param ? "Standalone" : "BrowserBacked";
-                         });
+                         BackendParamName);
 
 INSTANTIATE_TEST_SUITE_P(All,
                          DocumentPictureInPictureWindowControllerLifecycleTest,
                          testing::Bool(),
-                         [](const testing::TestParamInfo<bool>& info) {
-                           return info.param ? "Standalone" : "BrowserBacked";
-                         });
+                         BackendParamName);
 
 INSTANTIATE_TEST_SUITE_P(
     All,
     DocumentPictureInPictureWindowControllerRequestedSizeTest,
     testing::Bool(),
-    [](const testing::TestParamInfo<bool>& info) {
-      return info.param ? "Standalone" : "BrowserBacked";
-    });
+    BackendParamName);
 
 INSTANTIATE_TEST_SUITE_P(All,
                          DocumentPictureInPictureWindowControllerFrameViewTest,
                          testing::Bool(),
-                         [](const testing::TestParamInfo<bool>& info) {
-                           return info.param ? "Standalone" : "BrowserBacked";
-                         });
+                         BackendParamName);
 
 INSTANTIATE_TEST_SUITE_P(
     All,
     DocumentPictureInPictureWindowControllerBoundsCacheTest,
     testing::Bool(),
-    [](const testing::TestParamInfo<bool>& info) {
-      return info.param ? "Standalone" : "BrowserBacked";
-    });
+    BackendParamName);
 
 // Helper class that waits without polling a run loop until a condition is met.
 // Note that it does not ever check the condition itself; some other thing, like
@@ -623,11 +633,14 @@ IN_PROC_BROWSER_TEST_P(DocumentPictureInPictureWindowControllerLifecycleTest,
 // window before opening the new one.
 IN_PROC_BROWSER_TEST_P(DocumentPictureInPictureWindowControllerLifecycleTest,
                        CreateTwice) {
+  base::HistogramTester histogram_tester;
   LoadTabAndEnterPictureInPicture(browser());
+  ASSERT_TRUE(WaitForSuccessfulCreates(histogram_tester, 1));
 
   ASSERT_TRUE(window_controller()->GetWebContents());
   ASSERT_TRUE(window_controller()->GetChildWebContents());
-  DestructionObserver w(window_controller()->GetChildWebContents());
+  content::WebContentsDestroyedWatcher destroyed_watcher(
+      window_controller()->GetChildWebContents());
 
   // Now open the window a second time, without previously closing the
   // original window.
@@ -636,16 +649,51 @@ IN_PROC_BROWSER_TEST_P(DocumentPictureInPictureWindowControllerLifecycleTest,
   ASSERT_EQ(true, EvalJs(active_web_contents,
                          "documentPictureInPicture.requestWindow()"
                          ".then(w => true)"));
-  base::RunLoop().RunUntilIdle();
 
-  // The first WebContents should be destroyed.
-  EXPECT_TRUE(w.is_destroyed());
+  // The first WebContents should be destroyed. Closing it runs the page's
+  // unload handlers in the renderer first, so it is destroyed asynchronously.
+  destroyed_watcher.Wait();
+  EXPECT_TRUE(destroyed_watcher.IsDestroyed());
 
   // The new window should be visible, active, and focused.
   ASSERT_TRUE(GetRenderWidgetHostView());
   EXPECT_TRUE(GetRenderWidgetHostView()->IsShowing());
   ExpectPipWindowVisibleAndFocused();
   ExpectPipWindowOwner();
+  ASSERT_TRUE(WaitForSuccessfulCreates(histogram_tester, 2));
+  histogram_tester.ExpectBucketCount(
+      "Media.DocumentPictureInPicture.CreateResult",
+      PictureInPictureWindowManagerUmaHelper::DocumentPipCreateResult::kAttempt,
+      2);
+  histogram_tester.ExpectBucketCount(
+      "Media.DocumentPictureInPicture.CreateResult",
+      PictureInPictureWindowManagerUmaHelper::DocumentPipCreateResult::kSuccess,
+      2);
+  histogram_tester.ExpectTotalCount(
+      "Media.DocumentPictureInPicture.CreateResult", 4);
+}
+
+// Opening a window records one attempt and one successful create result.
+IN_PROC_BROWSER_TEST_P(DocumentPictureInPictureWindowControllerLifecycleTest,
+                       RecordsCreateResult) {
+  base::HistogramTester histogram_tester;
+  LoadTabAndEnterPictureInPicture(browser());
+
+  ASSERT_TRUE(WaitForSuccessfulCreates(histogram_tester, 1));
+  content::WebContentsDestroyedWatcher destroyed_watcher(
+      window_controller()->GetChildWebContents());
+  window_controller()->Close(/*should_pause_video=*/true);
+  destroyed_watcher.Wait();
+  histogram_tester.ExpectBucketCount(
+      "Media.DocumentPictureInPicture.CreateResult",
+      PictureInPictureWindowManagerUmaHelper::DocumentPipCreateResult::kAttempt,
+      1);
+  histogram_tester.ExpectBucketCount(
+      "Media.DocumentPictureInPicture.CreateResult",
+      PictureInPictureWindowManagerUmaHelper::DocumentPipCreateResult::kSuccess,
+      1);
+  histogram_tester.ExpectTotalCount(
+      "Media.DocumentPictureInPicture.CreateResult", 2);
 }
 
 // Tests closing the document picture-in-picture window.
@@ -1354,6 +1402,68 @@ IN_PROC_BROWSER_TEST_P(DocumentPictureInPictureWindowControllerBackendTest,
   EXPECT_TRUE(widget_activation_waiter.WaitForActivationState(false));
 }
 
+IN_PROC_BROWSER_TEST_P(DocumentPictureInPictureWindowControllerBackendTest,
+                       AccessibleWindowNameTracksOpenerTitle) {
+  auto* profile_manager = g_browser_process->profile_manager();
+  auto* profile_entry =
+      profile_manager->GetProfileAttributesStorage()
+          .GetProfileAttributesWithPath(browser()->GetProfile()->GetPath());
+  ASSERT_TRUE(profile_entry);
+  profile_entry->SetLocalProfileName(u"Test profile",
+                                     /*is_default_name=*/false);
+  ProfileAttributesInitParams profile_params;
+  profile_params.profile_path =
+      profile_manager->user_data_dir().AppendASCII("Other profile");
+  profile_params.profile_name = u"Other profile";
+  profile_manager->GetProfileAttributesStorage().AddProfile(
+      std::move(profile_params));
+  ASSERT_GT(profile_manager->GetNumberOfProfiles(), 1u);
+
+  ASSERT_NO_FATAL_FAILURE(LoadTabAndEnterPictureInPicture(browser()));
+  auto* opener = window_controller()->GetWebContents();
+  auto* child = window_controller()->GetChildWebContents();
+  ASSERT_TRUE(child);
+  ASSERT_TRUE(content::WaitForLoadStop(child));
+  auto* widget = GetPipWidget();
+  ASSERT_TRUE(widget);
+
+  EXPECT_EQ(u"Document Picture-in-Picture - Test profile",
+            widget->GetRootView()->GetViewAccessibility().GetCachedName());
+
+  content::TitleWatcher child_title_watcher(child, u"PiP child title");
+  SetPipWindowPageTitle(opener, "PiP child title");
+  EXPECT_EQ(u"PiP child title", child_title_watcher.WaitAndGetTitle());
+  EXPECT_EQ(u"Document Picture-in-Picture - Test profile",
+            widget->GetRootView()->GetViewAccessibility().GetCachedName());
+
+  const std::u16string updated_opener_title = u"Updated opener title";
+  content::TitleWatcher opener_title_watcher(opener, updated_opener_title);
+  ASSERT_TRUE(ExecJs(opener, content::JsReplace("document.title = $1;",
+                                                updated_opener_title)));
+  ASSERT_EQ(updated_opener_title, opener_title_watcher.WaitAndGetTitle());
+  EXPECT_EQ(u"Updated opener title - Test profile",
+            widget->widget_delegate()->GetAccessibleWindowTitle());
+  // BrowserView does not observe opener title changes, so only check the
+  // updated cached name on standalone PiP.
+  if (standalone_enabled()) {
+    EXPECT_EQ(u"Updated opener title - Test profile",
+              widget->GetRootView()->GetViewAccessibility().GetCachedName());
+  }
+}
+
+IN_PROC_BROWSER_TEST_P(DocumentPictureInPictureWindowControllerBackendTest,
+                       AccessibleWindowNameIncludesIncognito) {
+  auto* incognito_browser = CreateIncognitoBrowser();
+  ASSERT_NO_FATAL_FAILURE(LoadTabAndEnterPictureInPicture(incognito_browser));
+  ASSERT_TRUE(
+      content::WaitForLoadStop(window_controller()->GetChildWebContents()));
+  auto* widget = GetPipWidget();
+  ASSERT_TRUE(widget);
+
+  EXPECT_EQ(u"Document Picture-in-Picture (Incognito)",
+            widget->GetRootView()->GetViewAccessibility().GetCachedName());
+}
+
 IN_PROC_BROWSER_TEST_F(DocumentPictureInPictureWindowControllerBrowserTest,
                        AccessibleTabLabelReturnsCorrectTitle) {
   LoadTabAndEnterPictureInPicture(browser());
@@ -1396,15 +1506,15 @@ IN_PROC_BROWSER_TEST_F(DocumentPictureInPictureWindowControllerBrowserTest,
                 /*is_for_tab=*/false));
 }
 
-// A dialog that checks if the picture-in-picture window is force-tucked
-// when the dialog is shown, and then immediately cancels itself.
+// Keeps the picker open until the test observes tucking and cancels it.
 class TuckingTestSelectFileDialog : public ui::SelectFileDialog {
  public:
-  TuckingTestSelectFileDialog(Listener* listener,
-                              std::unique_ptr<ui::SelectFilePolicy> policy,
-                              bool* was_tucked)
+  TuckingTestSelectFileDialog(
+      Listener* listener,
+      std::unique_ptr<ui::SelectFilePolicy> policy,
+      base::OnceCallback<void(base::OnceClosure)> on_shown)
       : ui::SelectFileDialog(listener, std::move(policy)),
-        was_tucked_(was_tucked) {}
+        on_shown_(std::move(on_shown)) {}
 
  private:
   ~TuckingTestSelectFileDialog() override = default;
@@ -1418,9 +1528,8 @@ class TuckingTestSelectFileDialog : public ui::SelectFileDialog {
                       const base::FilePath::StringType& default_extension,
                       gfx::NativeWindow owning_window,
                       const GURL* caller) override {
-    *was_tucked_ = PictureInPictureWindowManager::GetInstance()
-                       ->IsPictureInPictureForceTucked();
-    listener_->FileSelectionCanceled();
+    std::move(on_shown_).Run(base::BindOnce(
+        &TuckingTestSelectFileDialog::Cancel, weak_factory_.GetWeakPtr()));
   }
 
   bool IsRunning(gfx::NativeWindow owning_window) const override {
@@ -1429,64 +1538,83 @@ class TuckingTestSelectFileDialog : public ui::SelectFileDialog {
   void ListenerDestroyed() override {}
   bool HasMultipleFileTypeChoicesImpl() override { return false; }
 
-  raw_ptr<bool> was_tucked_;
+  void Cancel() { listener_->FileSelectionCanceled(); }
+
+  base::OnceCallback<void(base::OnceClosure)> on_shown_;
   base::WeakPtrFactory<TuckingTestSelectFileDialog> weak_factory_{this};
 };
 
 class TuckingTestSelectFileDialogFactory : public ui::SelectFileDialogFactory {
  public:
-  explicit TuckingTestSelectFileDialogFactory(bool* was_tucked)
-      : was_tucked_(was_tucked) {}
+  explicit TuckingTestSelectFileDialogFactory(
+      base::OnceCallback<void(base::OnceClosure)> on_shown)
+      : on_shown_(std::move(on_shown)) {}
   ~TuckingTestSelectFileDialogFactory() override = default;
 
   ui::SelectFileDialog* Create(
       ui::SelectFileDialog::Listener* listener,
       std::unique_ptr<ui::SelectFilePolicy> policy) override {
     return new TuckingTestSelectFileDialog(listener, std::move(policy),
-                                           was_tucked_);
+                                           std::move(on_shown_));
   }
 
  private:
-  raw_ptr<bool> was_tucked_;
+  base::OnceCallback<void(base::OnceClosure)> on_shown_;
 };
 
 class DocumentPictureInPictureWindowControllerTuckingBrowserTest
-    : public DocumentPictureInPictureWindowControllerBrowserTest {
- public:
-  DocumentPictureInPictureWindowControllerTuckingBrowserTest() = default;
-
-  void SetUp() override {
-    feature_list_.InitWithFeatures(
-        {blink::features::kDocumentPictureInPictureAPI,
-         blink::features::kDocumentPictureInPicturePreferInitialPlacement,
-         media::kFileDialogsTuckPictureInPicture},
-        {});
-    InProcessBrowserTest::SetUp();
+    : public DocumentPictureInPictureWindowControllerBackendTest {
+ protected:
+  std::vector<std::pair<base::test::FeatureRef, bool>>
+  GetAdditionalFeatureStates() const override {
+    return {{media::kFileDialogsTuckPictureInPicture, true}};
   }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
 };
 
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    DocumentPictureInPictureWindowControllerTuckingBrowserTest,
+    testing::Bool(),
+    BackendParamName);
+
 // Test when the file picker is opened, the pip window is tucked.
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     DocumentPictureInPictureWindowControllerTuckingBrowserTest,
     TuckOnOpenFilePicker) {
+#if BUILDFLAG(IS_OZONE)
+  if (!ui::OzonePlatform::GetInstance()
+           ->GetPlatformProperties()
+           .supports_global_screen_coordinates) {
+    GTEST_SKIP() << "Window tucking requires global screen coordinates.";
+  }
+#endif
   LoadTabAndEnterPictureInPicture(browser());
+  views::Widget* pip_widget = GetPipWidget();
+  ASSERT_TRUE(pip_widget);
+  CheckOriginSet(pip_widget);
+  const gfx::Rect initial_bounds = pip_widget->GetWindowBoundsInScreen();
   // Initially it was not tucked
   EXPECT_FALSE(PictureInPictureWindowManager::GetInstance()
                    ->IsPictureInPictureForceTucked());
 
-  // `was_tucked_during_picker` will be updated if the window is tucked while
-  // the file picker dialog is open.
-  bool was_tucked_during_picker = false;
+  base::test::TestFuture<base::OnceClosure> picker_shown;
   ui::SelectFileDialog::SetFactory(
       std::make_unique<TuckingTestSelectFileDialogFactory>(
-          &was_tucked_during_picker));
+          picker_shown.GetCallback()));
 
   content::WebContents* web_contents =
       browser()->GetTabStripModel()->GetActiveWebContents();
-  auto result = EvalJs(web_contents, "window.showOpenFilePicker();");
+  ASSERT_TRUE(ExecJs(web_contents,
+                     "window.filePickerPromise = window.showOpenFilePicker();"
+                     "void 0;"));
+  ASSERT_TRUE(picker_shown.Wait());
+  EXPECT_TRUE(PictureInPictureWindowManager::GetInstance()
+                  ->IsPictureInPictureForceTucked());
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return pip_widget->GetWindowBoundsInScreen().x() != initial_bounds.x();
+  }));
+  picker_shown.Take().Run();
+  auto result = EvalJs(web_contents, "window.filePickerPromise;");
   EXPECT_TRUE(result.ExtractError().find("aborted") != std::string::npos)
       << result;
 
@@ -1494,7 +1622,86 @@ IN_PROC_BROWSER_TEST_F(
 
   // The pip window should be tucked once, and now it's back to non-tucked
   // state.
-  EXPECT_TRUE(was_tucked_during_picker);
   EXPECT_FALSE(PictureInPictureWindowManager::GetInstance()
                    ->IsPictureInPictureForceTucked());
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return pip_widget->GetWindowBoundsInScreen() == initial_bounds; }));
 }
+
+#if BUILDFLAG(IS_CHROMEOS)
+class DocumentPictureInPicturePinnedWindowBrowserTest
+    : public DocumentPictureInPictureWindowControllerBrowserTest,
+      public testing::WithParamInterface<std::tuple<bool, bool>> {
+ protected:
+  bool trusted_pinned() const { return std::get<1>(GetParam()); }
+
+  views::Widget* GetPipWidget() {
+    content::WebContents* pip_web_contents =
+        window_controller()->GetChildWebContents();
+    CHECK(pip_web_contents);
+    return views::Widget::GetWidgetForNativeWindow(
+        pip_web_contents->GetTopLevelNativeWindow());
+  }
+
+  // DocumentPictureInPictureWindowControllerBrowserTest:
+  bool UseStandaloneDocumentPip() const override {
+    return std::get<0>(GetParam());
+  }
+
+  std::vector<std::pair<base::test::FeatureRef, bool>>
+  GetAdditionalFeatureStates() const override {
+    return {{ash::features::kPipAutoLayoutToggle, true}};
+  }
+};
+
+IN_PROC_BROWSER_TEST_P(DocumentPictureInPicturePinnedWindowBrowserTest,
+                       ExitsExistingPipAndAllowsOpeningFromPinnedWindow) {
+  LoadTabAndEnterPictureInPicture(browser());
+  views::Widget* pip_widget = GetPipWidget();
+  ASSERT_NE(nullptr, pip_widget);
+  views::test::WidgetDestroyedWaiter destroyed_waiter(pip_widget);
+
+  // Entering pinned or trusted-pinned mode closes the pre-existing Document
+  // PiP window.
+  aura::Window* browser_window = browser()->GetWindow()->GetNativeWindow();
+  ash::PinWindow(browser_window, trusted_pinned());
+  ASSERT_TRUE(ash::IsWindowPinned(browser_window));
+  destroyed_waiter.Wait();
+  EXPECT_EQ(nullptr, window_controller()->GetChildWebContents());
+
+  // TODO(crbug.com/585621058): Opening Document PiP from a trusted-pinned
+  // (locked-fullscreen) browser window is currently blocked by `NavigateImpl`
+  // in `browser_navigator.cc` rejecting all `Navigate()` requests (including
+  // `WindowOpenDisposition::kNewPictureInPicture`) while in locked fullscreen.
+  if (trusted_pinned()) {
+    return;
+  }
+
+  // The pinned window itself can still open Document PiP while pinned.
+  content::WebContents* active_web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  ASSERT_NE(nullptr, active_web_contents);
+  ASSERT_EQ(true, EvalJs(active_web_contents,
+                         "createDocumentPipWindow({width: 500, height: 500})"));
+  ASSERT_NE(nullptr, window_controller()->GetChildWebContents());
+  views::Widget* new_pip_widget = GetPipWidget();
+  ASSERT_NE(nullptr, new_pip_widget);
+  EXPECT_TRUE(new_pip_widget->IsVisible());
+
+  // Exiting pinned mode keeps the Document PiP window open.
+  ash::UnpinWindow(browser_window);
+  EXPECT_FALSE(ash::IsWindowPinned(browser_window));
+  EXPECT_NE(nullptr, window_controller()->GetChildWebContents());
+  EXPECT_TRUE(new_pip_widget->IsVisible());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    DocumentPictureInPicturePinnedWindowBrowserTest,
+    testing::Combine(testing::Bool(), testing::Bool()),
+    [](const testing::TestParamInfo<std::tuple<bool, bool>>& info) {
+      return base::StrCat(
+          {std::get<0>(info.param) ? "Standalone" : "BrowserBacked", "_",
+           std::get<1>(info.param) ? "TrustedPinned" : "Pinned"});
+    });
+#endif  // BUILDFLAG(IS_CHROMEOS)

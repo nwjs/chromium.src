@@ -48,6 +48,9 @@ public interface EducationTipModuleActionDelegate {
     /** Opens the NTP theme customization bottom sheet. */
     void openNtpThemeCustomizationBottomSheet();
 
+    /** Opts the user in to Tips notifications and confirms it with a snackbar. */
+    void optInToTipsNotifications();
+
     /**
      * Opens the the history sync opt in page.
      *
@@ -77,15 +80,14 @@ public interface EducationTipModuleActionDelegate {
     BottomSheetSigninAndHistorySyncConfig createHistorySyncBottomSheetConfig();
 
     /**
-     * Launch the Role Manager for the Setup list default browser promo if eligible.
-     *
-     * @return True if the Role Manager was shown.
-     */
-    boolean maybeShowDefaultBrowserPromoWithRoleManager();
-
-    /**
      * Returns whether customized NTP background can be displayed on this device. It returns true on
      * tablets, while checks whether edge-to-edge is enabled on phones.
      */
     boolean supportCustomizedNtpTheme();
+
+    /** Returns whether the Fusebox guided tour is currently eligible on this device and profile. */
+    boolean isFuseboxGuidedTourEligible();
+
+    /** Starts the Fusebox guided tour in the Omnibox. */
+    void startFuseboxGuidedTour();
 }

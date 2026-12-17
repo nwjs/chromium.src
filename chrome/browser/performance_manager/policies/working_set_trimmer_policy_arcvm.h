@@ -5,7 +5,6 @@
 #ifndef CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_WORKING_SET_TRIMMER_POLICY_ARCVM_H_
 #define CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_WORKING_SET_TRIMMER_POLICY_ARCVM_H_
 
-#include "base/memory/memory_pressure_listener.h"
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/time/time.h"
@@ -59,7 +58,6 @@ class WorkingSetTrimmerPolicyArcVm
   static constexpr bool kNotFirstReclaimPostBoot = false;
   mechanism::ArcVmReclaimType IsEligibleForReclaim(
       const base::TimeDelta& arcvm_inactivity_time,
-      mechanism::ArcVmReclaimType trim_once_type_after_arcvm_boot,
       bool* is_first_trim_post_boot) override;
 
   // ArcMetricsService::UserInteractionObserver overrides.
@@ -97,8 +95,8 @@ class WorkingSetTrimmerPolicyArcVm
   // The time of the last user interacted with ARCVM.
   base::TimeTicks last_user_interaction_;
 
-  // True if IsEligibleForReclaim() has already returned true for the single
-  // trim that happens after boot when `trim_once_after_arcvm_boot` is set.
+  // True if IsEligibleForReclaim() has already returned
+  // kReclaimGuestPageCaches for the single trim that happens after boot.
   bool trimmed_at_boot_ = false;
   // True if observing the user's interactions with ARCVM via ArcMetricsService.
   bool observing_user_interactions_ = false;

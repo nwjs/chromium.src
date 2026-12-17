@@ -10,6 +10,7 @@
 
 #include "base/check_op.h"
 #include "base/functional/callback.h"
+#include "base/i18n/language_tag.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
 #include "base/notreached.h"
@@ -58,9 +59,9 @@ std::string CreateCardRequest::GetRequestContentType() {
 std::string CreateCardRequest::GetRequestContent() {
   base::DictValue request_dict;
 
-  const std::string& app_locale = request_details_.app_locale;
+  const base::i18n::LanguageTag& app_locale = request_details_.app_locale;
   base::DictValue context;
-  context.Set("language_code", app_locale);
+  context.Set("language_code", app_locale.tag_string());
   context.Set("billable_service", kUploadPaymentMethodBillableServiceNumber);
   if (request_details_.billing_customer_number != 0) {
     context.Set("customer_context",

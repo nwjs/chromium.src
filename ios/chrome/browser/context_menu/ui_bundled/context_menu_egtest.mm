@@ -24,7 +24,6 @@
 #import "ios/chrome/browser/popup_menu/public/popup_menu_constants.h"
 #import "ios/chrome/browser/reader_mode/test/reader_mode_app_interface.h"
 #import "ios/chrome/browser/reader_mode/ui/constants.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/buildflags.h"
@@ -56,7 +55,6 @@ using chrome_test_util::ContextMenuItemWithAccessibilityLabel;
 using chrome_test_util::ContextMenuItemWithAccessibilityLabelId;
 using chrome_test_util::OpenLinkInNewTabButton;
 using chrome_test_util::SystemSelectionCalloutCopyButton;
-using chrome_test_util::WebViewMatcher;
 
 namespace {
 // Directory containing the `kLogoPagePath` and `kLogoPageImageSourcePath`
@@ -99,11 +97,6 @@ const char kInitialPageDestinationLinkId[] = "link";
 // The text of the link to the destination page.
 const char kInitialPageDestinationLinkText[] = "link";
 
-// The DOM element ID of the long link to the destination page.
-const char kInitialPageDestinationLongLinkID[] = "LongLink";
-// The text of the long link to the destination page.
-const char kInitialPageDestinationLongLinkText[] = "LongLink";
-
 // Returns an ElementSelector for the chromium image on the logo page.
 ElementSelector* LogoPageChromiumImageIdSelector() {
   return [ElementSelector selectorWithElementID:kLogoPageChromiumImageId];
@@ -113,12 +106,6 @@ ElementSelector* LogoPageChromiumImageIdSelector() {
 // initial page.
 ElementSelector* InitialPageDestinationLinkIdSelector() {
   return [ElementSelector selectorWithElementID:kInitialPageDestinationLinkId];
-}
-
-// Returns an ElementSelector for the long link to the destination page.
-ElementSelector* InitialPageDestinationLongLinkIDSelector() {
-  return
-      [ElementSelector selectorWithElementID:kInitialPageDestinationLongLinkID];
 }
 
 // URL to a page with a link with a javascript: scheme.
@@ -158,8 +145,6 @@ NSString* const kTruncationTestPageTemplateHtml =
 const char kShortTruncationPageUrl[] = "/shortTruncation";
 
 const char kLongTruncationPageUrl[] = "/longTruncation";
-
-const char kLongLinkPageURL[] = "/longLink";
 
 NSString* const kShortLinkHref = @"/destination";
 
@@ -202,18 +187,6 @@ NSString* const kLongImgTitle =
      "characters, so formulated as to test the very limits of the context "
      "menu layout system, and to ensure that all users can enjoy the full "
      "majesty of image titles, however sesquipedalian they may be!";
-
-// Template HTML, URLs, and link and title values for title truncation tests.
-// (Use NSString for easier format printing and matching).
-// Template params:
-//    [0] NSString - link href.
-//    [1] char[]   - link element ID.
-NSString* const kLongLinkTestPageTemplateHtml =
-    @"<html><head><meta name='viewport' content='width=device-width, "
-     "initial-scale=1.0, maximum-scale=1.0, user-scalable=no' "
-     "/></head><body><p style='margin-bottom:50px'>Short title test.</p>"
-     "<p><a style='margin-left:150px' href='%@' id='%s'>LongLink</a></p>"
-     "</body></html>";
 
 // Returns an ElementSelector for long pressing the first link in the page.
 ElementSelector* ElementSelectorToLongPressLink() {
@@ -317,11 +290,6 @@ std::unique_ptr<net::test_server::HttpResponse> StandardResponse(
                                    kInitialPageDestinationLinkId,
                                    kShortImgTitle, kLogoPageChromiumImageId];
     http_response->set_content(base::SysNSStringToUTF8(content));
-  } else if (request.relative_url == kLongLinkPageURL) {
-    NSString* content =
-        [NSString stringWithFormat:kLongLinkTestPageTemplateHtml, kLongLinkHref,
-                                   kInitialPageDestinationLongLinkText];
-    http_response->set_content(base::SysNSStringToUTF8(content));
 #if BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
   } else if (request.relative_url == kInvalidImagePageUrl) {
     http_response->set_content(
@@ -341,11 +309,12 @@ std::unique_ptr<net::test_server::HttpResponse> StandardResponse(
   return std::move(http_response);
 }
 
-// Taps on the web view to dismiss the context menu without using anything on
-// it.
+// Dismisses the presented context menu and waits for it to disappear.
 void ClearContextMenu() {
-  [[EarlGrey selectElementWithMatcher:WebViewMatcher()]
-      performAction:grey_tapAtPoint(CGPointMake(0, 0))];
+  GREYAssertTrue([ChromeEarlGreyUI dismissContextMenuIfPresent],
+                 @"Failed to dismiss context menu.");
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:
+                      grey_kindOfClassName(@"_UIContextMenuContainerView")];
 }
 
 // Taps on `context_menu_item_button` context menu item.
@@ -365,21 +334,47 @@ void RelaunchApp() {
 }
 
 #if BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
-// Allows system permission if shown on Springboard without using eDO calls.
-void CheckAndAcceptSystemDialog(base::TimeDelta timeout) {
-  XCUIApplication* springboardApp = [[XCUIApplication alloc]
+// Timeout for the save image error alert to appear, including accepting the
+// system Photos permission dialog and cold-boot PhotoKit initialization.
+constexpr base::TimeDelta kSaveImageErrorAlertTimeout = base::Seconds(20);
+
+// Time to wait for SpringBoard to dismiss a system alert after tapping its
+// allow button before retrying the tap.
+constexpr base::TimeDelta kSystemAlertDismissalTimeout = base::Seconds(3);
+
+// Allows the system Photos permission dialog if shown on SpringBoard without
+// using eDO calls. Retries tapping the "Allow" button until the alert
+// disappears, because SpringBoard can ignore taps synthesized before
+// `_SBAlertController` finishes presenting (`viewDidAppear:`). Returns whether
+// no Photos permission alert remains visible.
+bool CheckAndAcceptSystemDialog(base::TimeDelta timeout) {
+  XCUIApplication* springboard_app = [[XCUIApplication alloc]
       initWithBundleIdentifier:@"com.apple.springboard"];
-  XCUIElement* alert = [[springboardApp
-      descendantsMatchingType:XCUIElementTypeAlert] firstMatch];
-  if ([alert waitForExistenceWithTimeout:timeout.InSecondsF()]) {
-    XCUIElement* allowButton = alert.buttons[@"Allow"].firstMatch;
-    if (![allowButton exists]) {
-      allowButton = [alert.buttons elementBoundByIndex:1];
-    }
-    if ([allowButton exists]) {
-      [allowButton tap];
-    }
+  NSPredicate* photos_alert_predicate =
+      [NSPredicate predicateWithFormat:@"label CONTAINS[c] 'photo'"];
+  XCUIElement* alert = [[springboard_app.alerts
+      matchingPredicate:photos_alert_predicate] firstMatch];
+  bool alert_exists =
+      timeout.is_positive()
+          ? [alert waitForExistenceWithTimeout:timeout.InSecondsF()]
+          : alert.exists;
+  if (!alert_exists) {
+    return true;
   }
+  return base::test::ios::WaitUntilConditionOrTimeout(
+      base::test::ios::kWaitForActionTimeout, ^{
+        if (!alert.exists) {
+          return YES;
+        }
+        XCUIElement* allow_button = alert.buttons[@"Allow"].firstMatch;
+        if (allow_button.exists && allow_button.hittable) {
+          [allow_button tap];
+          return
+              [alert waitForNonExistenceWithTimeout:kSystemAlertDismissalTimeout
+                                                        .InSecondsF()];
+        }
+        return NO;
+      });
 }
 #endif  // BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
 
@@ -401,10 +396,6 @@ void CheckAndAcceptSystemDialog(base::TimeDelta timeout) {
       data_sharing::features::kDataSharingFeature);
   config.features_disabled.push_back(web::features::kSmoothScrollingDefault);
 
-  if ([self isRunningTest:@selector(testShowFullURLInWebContextMenu)]) {
-    config.features_disabled.push_back(kIOSWebContextMenuNewTitle);
-  }
-
   return config;
 }
 
@@ -425,7 +416,9 @@ void CheckAndAcceptSystemDialog(base::TimeDelta timeout) {
 
 - (void)tearDownHelper {
 #if BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
-  CheckAndAcceptSystemDialog(base::Seconds(1));
+  if ([self isRunningTest:@selector(testSaveInvalidImageShowsErrorAlert)]) {
+    CheckAndAcceptSystemDialog(base::Seconds(1));
+  }
 #endif  // BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
   if (_setUpHistogramTesterCalled) {
     chrome_test_util::GREYAssertErrorNil(
@@ -1239,39 +1232,6 @@ TAG_SMOKE_TEST(ContextMenuTestCase, testCopyLink);
   [DataControlsAppInterface clearDataControlRules];
 }
 
-// Tests that one (and only one, meaning the menu title is not present) button
-// partially containing the url is present and tapping on it shows an alert
-// showing the full URL.
-- (void)testShowFullURLInWebContextMenu {
-  const GURL pageURL = self.testServer->GetURL(kLongLinkPageURL);
-  const GURL longURL =
-      self.testServer->GetURL(base::SysNSStringToUTF8(kLongLinkHref));
-
-  [ChromeEarlGrey loadURL:pageURL];
-  [ChromeEarlGrey
-      waitForWebStateContainingText:kInitialPageDestinationLongLinkText];
-  [ChromeEarlGrey waitForWebStateZoomScale:1.0];
-
-  [ChromeEarlGreyUI
-      longPressElementOnWebView:InitialPageDestinationLongLinkIDSelector()];
-
-  std::u16string formattedURL = url_formatter::FormatUrl(longURL);
-  NSString* stringURL = base::SysUTF16ToNSString(formattedURL);
-
-  [ChromeEarlGrey waitForForegroundWindowCount:1];
-  [[EarlGrey selectElementWithMatcher:
-                 chrome_test_util::ContextMenuButtonContainingText([stringURL
-                     substringToIndex:20])] performAction:grey_tap()];
-
-  [[EarlGrey
-      selectElementWithMatcher:grey_allOf(grey_ancestor(grey_accessibilityID(
-                                              @"AlertAccessibilityIdentifier")),
-                                          chrome_test_util::ContainsPartialText(
-                                              stringURL),
-                                          nil)]
-      assertWithMatcher:grey_notNil()];
-}
-
 // Tests "Share Image" action in the web context menu when long
 // pressing an image in a web page, and tests that triggering the
 // action does present the Share menu as expected.
@@ -1561,12 +1521,29 @@ TAG_SMOKE_TEST(ContextMenuTestCase, testCopyLink);
 
   TapOnContextMenuButton(SaveImageButton());
 
-  CheckAndAcceptSystemDialog(base::test::ios::kWaitForUIElementTimeout);
+  // Wait for the error alert to appear, accepting the Photos permission dialog
+  // on SpringBoard if shown. Uses pure XCUITest so it handles both slow
+  // permission dialog presentation and already-granted permission without
+  // making eDO calls while a system alert is presented.
+  NSString* errorAlertTitle =
+      l10n_util::GetNSString(IDS_IOS_SAVE_IMAGE_PRIVACY_ALERT_TITLE);
+  XCUIApplication* chromeApp = [[XCUIApplication alloc] init];
+  XCUIElement* errorAlert = chromeApp.alerts[errorAlertTitle].firstMatch;
+  BOOL errorAlertAppeared = base::test::ios::WaitUntilConditionOrTimeout(
+      kSaveImageErrorAlertTimeout, ^{
+        if ([errorAlert waitForExistenceWithTimeout:1.0]) {
+          return YES;
+        }
+        GREYAssertTrue(CheckAndAcceptSystemDialog(base::TimeDelta()),
+                       @"Timed out dismissing system permission dialog.");
+        return errorAlert.exists;
+      });
+  GREYAssertTrue(errorAlertAppeared,
+                 @"Timed out waiting for save image error alert.");
 
   // Verify that the error alert is presented when saving invalid image data.
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:
-                      grey_text(l10n_util::GetNSString(
-                          IDS_IOS_SAVE_IMAGE_PRIVACY_ALERT_TITLE))];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:grey_text(errorAlertTitle)];
   [ChromeEarlGrey
       waitForUIElementToAppearWithMatcher:grey_text(l10n_util::GetNSString(
                                               IDS_IOS_SAVE_IMAGE_ERROR))];
@@ -1578,9 +1555,8 @@ TAG_SMOKE_TEST(ContextMenuTestCase, testCopyLink);
   [ChromeEarlGrey waitForUIElementToAppearWithMatcher:okButtonMatcher];
   [[EarlGrey selectElementWithMatcher:okButtonMatcher]
       performAction:grey_tap()];
-  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:
-                      grey_text(l10n_util::GetNSString(
-                          IDS_IOS_SAVE_IMAGE_PRIVACY_ALERT_TITLE))];
+  [ChromeEarlGrey
+      waitForUIElementToDisappearWithMatcher:grey_text(errorAlertTitle)];
 }
 #endif  // BUILDFLAG(IOS_CHROME_ENABLE_PROFILE_ALTERING_TESTS)
 

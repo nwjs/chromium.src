@@ -7,10 +7,10 @@
 #include <memory>
 #include <utility>
 
-#include "base/check_deref.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_selections.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "components/password_manager/core/browser/ode/on_device_encryption_metrics_reporter.h"
 #include "components/password_manager/core/browser/ode/on_device_encryption_state_tracker.h"
@@ -20,6 +20,7 @@
 
 #if BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/trusted_vault/trusted_vault_service_factory.h"
+#include "components/password_manager/core/browser/ode/caching_security_domain_checker.h"
 #include "components/password_manager/core/browser/ode/passkey_trusted_vault_on_device_encryption_state_tracker.h"
 #include "components/trusted_vault/trusted_vault_service.h"
 #else
@@ -48,6 +49,7 @@ OnDeviceEncryptionMetricsReporterFactory::
     OnDeviceEncryptionMetricsReporterFactory()
     : ProfileKeyedServiceFactory("OnDeviceEncryptionMetricsReporter",
                                  ProfileSelections::BuildForRegularProfile()) {
+  DependsOn(IdentityManagerFactory::GetInstance());
   DependsOn(SyncServiceFactory::GetInstance());
 #if BUILDFLAG(IS_ANDROID)
   DependsOn(TrustedVaultServiceFactory::GetInstance());
@@ -70,17 +72,21 @@ OnDeviceEncryptionMetricsReporterFactory::BuildServiceInstanceForBrowserContext(
       SyncServiceFactory::GetForProfile(profile);
 
 #if BUILDFLAG(IS_ANDROID)
-  // TODO(crbug.com/540854648): Handle cases when `GetForProfile()` returns
-  // null here and use `CHECK` in the state tracker constructors instead.
   trusted_vault::TrustedVaultService* trusted_vault_service =
       TrustedVaultServiceFactory::GetForProfile(profile);
   trusted_vault::TrustedVaultClient* passkey_trusted_vault_client =
       trusted_vault_service ? trusted_vault_service->GetTrustedVaultClient(
                                   trusted_vault::SecurityDomainId::kPasskeys)
                             : nullptr;
-  auto passkey_tracker =
-      std::make_unique<PasskeyTrustedVaultOnDeviceEncryptionStateTracker>(
-          sync_service, passkey_trusted_vault_client);
+  std::unique_ptr<OnDeviceEncryptionStateTracker> passkey_tracker;
+  if (sync_service && passkey_trusted_vault_client) {
+    passkey_tracker =
+        std::make_unique<PasskeyTrustedVaultOnDeviceEncryptionStateTracker>(
+            sync_service, passkey_trusted_vault_client, profile->GetPrefs());
+  } else {
+    // Use a no-op tracker when underlying services are unavailable.
+    passkey_tracker = std::make_unique<OnDeviceEncryptionStateTracker>();
+  }
 #else
   // TODO(crbug.com/540854648): Handle cases when `GetForProfile()` returns
   // null here and use `CHECK` in the state tracker constructors instead.
@@ -100,12 +106,15 @@ OnDeviceEncryptionMetricsReporterFactory::BuildServiceInstanceForBrowserContext(
 
   return std::make_unique<OnDeviceEncryptionMetricsReporter>(
       std::move(passkey_tracker), std::move(password_tracker),
-      CHECK_DEREF(profile->GetPrefs()));
+      profile->GetPrefs(), IdentityManagerFactory::GetForProfile(profile));
 }
 
 void OnDeviceEncryptionMetricsReporterFactory::RegisterProfilePrefs(
     user_prefs::PrefRegistrySyncable* registry) {
   OnDeviceEncryptionMetricsReporter::RegisterProfilePrefs(registry);
+#if BUILDFLAG(IS_ANDROID)
+  CachingSecurityDomainChecker::RegisterProfilePrefs(registry);
+#endif
 }
 
 bool OnDeviceEncryptionMetricsReporterFactory::

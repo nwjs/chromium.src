@@ -5,6 +5,9 @@
 #import "ios/chrome/browser/popup_menu/overflow_menu/coordinator/overflow_menu_mediator.h"
 
 #import "base/apple/foundation_util.h"
+#import "base/callback_list.h"
+#import "base/check_op.h"
+#import "base/functional/bind.h"
 #import "base/ios/block_types.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/metrics/user_metrics.h"
@@ -49,10 +52,10 @@
 #import "ios/chrome/browser/default_browser/model/default_browser_interest_signals.h"
 #import "ios/chrome/browser/default_browser/model/features.h"
 #import "ios/chrome/browser/default_browser/model/utils.h"
-#import "ios/chrome/browser/default_browser/promo/public/features.h"
 #import "ios/chrome/browser/find_in_page/model/find_tab_helper.h"
 #import "ios/chrome/browser/home_customization/model/home_background_customization_service.h"
 #import "ios/chrome/browser/home_customization/model/user_uploaded_image_manager.h"
+#import "ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_service.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_service_factory.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_tab_helper.h"
@@ -98,6 +101,7 @@
 #import "ios/chrome/browser/shared/public/commands/bookmarks_commands.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/cobalt_commands.h"
+#import "ios/chrome/browser/shared/public/commands/download_list_commands.h"
 #import "ios/chrome/browser/shared/public/commands/find_in_page_commands.h"
 #import "ios/chrome/browser/shared/public/commands/fullscreen_commands.h"
 #import "ios/chrome/browser/shared/public/commands/gemini_commands.h"
@@ -317,6 +321,7 @@ void GetPresetNTPBackgroundPreview(
                                     WebStateListObserving> {
   std::unique_ptr<web::WebStateObserverBridge> _webStateObserver;
   std::unique_ptr<WebStateListObserverBridge> _webStateListObserver;
+  base::CallbackListSubscription _webStateControlSubscription;
 
   // Observer for the content area overlay events
   std::unique_ptr<OverlayPresenterObserver> _overlayPresenterObserver;
@@ -660,6 +665,7 @@ void GetPresetNTPBackgroundPreview(
   }
 
   _webState = webState;
+  [self updateWebStateControlObservation];
 
   if (_webState) {
     [self updateModel];
@@ -1145,10 +1151,9 @@ void GetPresetNTPBackgroundPreview(
 
   // Show "New" label icon if Reader mode is eligible for triggering and
   // currently available for the page.
-  if (self.engagementTracker &&
+  if (self.isReaderModeEnabled && self.engagementTracker &&
       self.engagementTracker->ShouldTriggerHelpUI(
-          feature_engagement::kIPHBadgedReaderModeFeature) &&
-      self.isReaderModeEnabled) {
+          feature_engagement::kIPHBadgedReaderModeFeature)) {
     action.displayNewLabelIcon = YES;
 
     self.engagementTracker->Dismissed(
@@ -2005,6 +2010,14 @@ void GetPresetNTPBackgroundPreview(
   self.translateAction.enabled = [self isTranslateEnabled];
   self.findInPageAction.enabled = [self isFindInPageEnabled];
   self.textZoomAction.enabled = [self isTextZoomEnabled];
+  // Default to enabled when `navigationAgent` is unset (e.g., in tests that
+  // do not configure a `WebNavigationBrowserAgent`).
+  WebNavigationBrowserAgent* navigationAgent = self.navigationAgent;
+  web::WebState* webState = self.webState;
+  self.reloadAction.enabled =
+      !navigationAgent || navigationAgent->CanReload(webState);
+  self.stopLoadAction.enabled =
+      !navigationAgent || navigationAgent->CanStopLoading(webState);
   self.requestDesktopAction.enabled =
       [self userAgentType] == web::UserAgentType::MOBILE;
   self.requestMobileAction.enabled =
@@ -2467,6 +2480,16 @@ void GetPresetNTPBackgroundPreview(
       .enabled;
 }
 
+// Subscribes to actor control state changes on `self.webState` so the reload
+// and stop menu actions stay in sync while the menu is open.
+- (void)updateWebStateControlObservation {
+  __weak __typeof(self) weakSelf = self;
+  _webStateControlSubscription =
+      ActorTabHelper::ObserveControlState(self.webState, base::BindRepeating(^{
+                                            [weakSelf updateModel];
+                                          }));
+}
+
 #pragma mark - CRWWebStateObserver
 
 - (void)webState:(web::WebState*)webState didLoadPageWithSuccess:(BOOL)success {
@@ -2503,6 +2526,12 @@ void GetPresetNTPBackgroundPreview(
 
 - (void)webStateDidChangeVisibleSecurityState:(web::WebState*)webState {
   DCHECK_EQ(_webState, webState);
+  [self updateModel];
+}
+
+- (void)webStateRealized:(web::WebState*)webState {
+  CHECK_EQ(self.webState, webState);
+  [self updateWebStateControlObservation];
   [self updateModel];
 }
 
@@ -3196,7 +3225,7 @@ void GetPresetNTPBackgroundPreview(
   __weak id<PictureInPictureCommands> weakPipHandler =
       self.pictureInPictureHandler;
   [self dismissMenuWithCompletion:^{
-    OpenIOSDefaultBrowserSettingsPage(IsDefaultAppsPictureInPictureVariant(),
+    OpenIOSDefaultBrowserSettingsPage(/*force_default_apps_if_available=*/true,
                                       /*ui_application_to_use=*/nil,
                                       weakPipHandler);
   }];
@@ -3253,12 +3282,7 @@ void GetPresetNTPBackgroundPreview(
 // Dismisses the menu and opens downloads.
 - (void)openDownloads {
   [self dismissMenu];
-  profile_metrics::BrowserProfileType type =
-      self.incognito ? profile_metrics::BrowserProfileType::kIncognito
-                     : profile_metrics::BrowserProfileType::kRegular;
-  UmaHistogramEnumeration("Download.OpenDownloadsFromMenu.PerProfileType",
-                          type);
-  [self.browserCoordinatorHandler showDownloadsFolder];
+  [self.downloadListHandler showDownloadList];
 }
 
 // Dismisses the menu and opens recent tabs.
@@ -3313,7 +3337,7 @@ void GetPresetNTPBackgroundPreview(
   __weak id<PictureInPictureCommands> weakPipHandler =
       self.pictureInPictureHandler;
   [self dismissMenuWithCompletion:^{
-    OpenIOSDefaultBrowserSettingsPage(IsDefaultAppsPictureInPictureVariant(),
+    OpenIOSDefaultBrowserSettingsPage(/*force_default_apps_if_available=*/true,
                                       /*ui_application_to_use=*/nil,
                                       weakPipHandler);
   }];

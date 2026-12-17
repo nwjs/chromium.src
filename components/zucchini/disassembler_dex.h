@@ -25,7 +25,9 @@ namespace zucchini {
 
 class DisassemblerDex : public Disassembler {
  public:
+  static constexpr char kExeTypeString[] = "DEX";
   static constexpr uint16_t kVersion = 1;
+
   // Pools follow canonical order.
   enum ReferencePool : uint8_t {
     kStringId,
@@ -38,7 +40,7 @@ class DisassemblerDex : public Disassembler {
     kMethodHandle,
     kTypeList,
     kAnnotationSetRefList,
-    kAnnotionSet,
+    kAnnotationSet,
     kClassData,
     kCode,
     kStringData,
@@ -255,8 +257,7 @@ class DisassemblerDex : public Disassembler {
 
  private:
   friend Disassembler;
-  using MapItemMap =
-      std::map<uint16_t, raw_ptr<const dex::MapItem, CtnExperimental>>;
+  using MapItemMap = std::map<uint16_t, raw_ptr<const dex::MapItem>>;
 
   // Disassembler:
   bool Parse(ConstBufferView image) override;

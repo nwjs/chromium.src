@@ -5,17 +5,28 @@
 #include "chrome/browser/contextual_tasks/contextual_tasks_permission_controller.h"
 
 #include <string>
+#include <utility>
+#include <variant>
+#include <vector>
 
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
+#include "base/location.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/run_loop.h"
 #include "base/scoped_observation.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
-#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_location_bar.h"
 #include "chrome/browser/contextual_tasks/mock_contextual_tasks_panel_controller.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+#include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
 #include "chrome/browser/ui/browser_content_setting_bubble_model_delegate.h"
 #include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
 #include "chrome/browser/ui/content_settings/content_setting_image_model.h"
@@ -26,6 +37,7 @@
 #include "chrome/browser/ui/views/permissions/chip/permission_dashboard_controller.h"
 #include "chrome/browser/ui/views/permissions/chip/webui_permission_chip.h"
 #include "chrome/browser/ui/views/permissions/chip/webui_permission_dashboard.h"
+#include "chrome/browser/ui/views/permissions/permission_prompt_style.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "components/content_settings/browser/page_specific_content_settings.h"
@@ -37,10 +49,23 @@
 #include "components/permissions/permission_util.h"
 #include "components/permissions/request_type.h"
 #include "components/permissions/resolvers/permission_prompt_options.h"
+#include "components/permissions/test/mock_permission_prompt_factory.h"
 #include "components/permissions/test/mock_permission_request.h"
+#include "components/vector_icons/vector_icons.h"
+#include "content/public/browser/browser_thread.h"
+#include "content/public/browser/global_routing_id.h"
+#include "content/public/browser/media_stream_request.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/speech_recognition_manager.h"
+#include "content/public/browser/visibility.h"
+#include "content/public/test/fake_speech_recognition_manager.h"
 #include "content/public/test/navigation_simulator.h"
+#include "content/public/test/test_renderer_host.h"
+#include "media/mojo/mojom/display_media_information.mojom.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/mediastream/media_stream_request.h"
+#include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/base/unowned_user_data/unowned_user_data_host.h"
@@ -163,7 +188,9 @@ TEST_F(ContextualTasksPermissionControllerTest, GetStateReflectsChipChanges) {
 
   auto* request_chip = dashboard->request_chip();
   const gfx::VectorIcon& icon =
-      features::IsRoundedIconsEnabled() ? kPhotoCameraIcon : kCameraOldIcon;
+      features::IsRoundedIconsEnabled()
+          ? vector_icons::kVideocamIcon
+          : vector_icons::kVideocamChromeRefreshOldIcon;
   request_chip->SetVisible(true);
   request_chip->SetChipIcon(icon);
   request_chip->SetMessage(u"Use your camera?");
@@ -178,7 +205,7 @@ TEST_F(ContextualTasksPermissionControllerTest, GetStateReflectsChipChanges) {
   ASSERT_TRUE(state);
   ASSERT_TRUE(state->request_chip);
   EXPECT_TRUE(state->request_chip->is_visible);
-  EXPECT_EQ(state->request_chip->icon_name, icon.name);
+  EXPECT_EQ(state->request_chip->icon_name, "webui-toolbar-shared:videocam");
   EXPECT_EQ(state->request_chip->message, u"Use your camera?");
   EXPECT_EQ(state->request_chip->tooltip, u"Camera tooltip");
   EXPECT_EQ(state->request_chip->theme,
@@ -534,9 +561,10 @@ TEST_F(ContextualTasksPermissionControllerTest,
   WebUIPermissionChip* indicator_chip = dashboard->indicator_chip();
   dashboard->SetVisible(true);
 
-  // Showing a request chip and setting its theme in the same synchronous turn
-  // coalesces into a single impression when `PushStateToWebUINow()` runs.
+  // Showing a request chip and setting its prompt style in the same synchronous
+  // turn coalesces into a single impression when `PushStateToWebUINow()` runs.
   request_chip->SetVisible(true);
+  request_chip->SetPermissionPromptStyle(PermissionPromptStyle::kQuietChip);
   request_chip->SetTheme(PermissionChipTheme::kLowVisibility);
   task_environment()->RunUntilIdle();
   histogram_tester.ExpectBucketCount(
@@ -557,6 +585,7 @@ TEST_F(ContextualTasksPermissionControllerTest,
   request_chip->SetVisible(false);
   task_environment()->RunUntilIdle();
   request_chip->SetVisible(true);
+  request_chip->SetPermissionPromptStyle(PermissionPromptStyle::kChip);
   request_chip->SetTheme(PermissionChipTheme::kNormalVisibility);
   task_environment()->RunUntilIdle();
   histogram_tester.ExpectBucketCount(
@@ -1067,11 +1096,25 @@ TEST_F(ContextualTasksPermissionControllerTest,
       location_bar->GetContentSettingBubbleModelDelegate();
   ASSERT_NE(delegate, nullptr);
 
-  EXPECT_CALL(
-      mock_panel_controller(),
-      OpenUrlInNewTab(GURL("https://support.google.com/chrome/answer/3220216")))
+  EXPECT_TRUE(BrowserContentSettingBubbleModelDelegate::GetLearnMoreUrl(
+                  ContentSettingsType::MEDIASTREAM_MIC)
+                  .is_empty());
+  EXPECT_FALSE(BrowserContentSettingBubbleModelDelegate::GetLearnMoreUrl(
+                   ContentSettingsType::ADS)
+                   .is_empty());
+  EXPECT_FALSE(BrowserContentSettingBubbleModelDelegate::GetLearnMoreUrl(
+                   ContentSettingsType::MIXEDSCRIPT)
+                   .is_empty());
+
+  const GURL notifications_help_url =
+      BrowserContentSettingBubbleModelDelegate::GetLearnMoreUrl(
+          ContentSettingsType::NOTIFICATIONS);
+  EXPECT_EQ(notifications_help_url,
+            GURL("https://support.google.com/chrome/answer/3220216"));
+  EXPECT_CALL(mock_panel_controller(), OpenUrlInNewTab(notifications_help_url))
       .Times(1);
   delegate->ShowLearnMorePage(ContentSettingsType::NOTIFICATIONS);
+  delegate->ShowLearnMorePage(ContentSettingsType::MEDIASTREAM_MIC);
 }
 
 TEST_F(ContextualTasksPermissionControllerTest,
@@ -1113,6 +1156,655 @@ TEST_F(ContextualTasksPermissionControllerTest,
 
   EXPECT_EQ(captured_announcement, expected_announcement);
   EXPECT_EQ(captured_announcement.find(address_bar_hint), std::u16string::npos);
+}
+
+TEST_F(ContextualTasksPermissionControllerTest,
+       RequestChipMetricsUsePromptStyleAndExcludeConfirmations) {
+  base::HistogramTester histogram_tester;
+  WebUIPermissionDashboard* dashboard =
+      controller()->GetLocationBarForTesting()->permission_dashboard();
+  WebUIPermissionChip* request_chip = dashboard->request_chip();
+  dashboard->SetVisible(true);
+
+  int click_callback_count = 0;
+  request_chip->SetPressedCallback(base::BindLambdaForTesting(
+      [&click_callback_count](bool) { ++click_callback_count; }));
+
+  // 1. Loud request prompt (`kChip`, `kNormalVisibility`) records one loud
+  // request impression.
+  request_chip->SetPermissionPromptStyle(PermissionPromptStyle::kChip);
+  request_chip->SetTheme(PermissionChipTheme::kNormalVisibility);
+  request_chip->SetUserDecision(std::nullopt);
+  request_chip->SetVisible(true);
+  task_environment()->RunUntilIdle();
+  histogram_tester.ExpectBucketCount(
+      "ContextualTasks.PermissionChip.Impression",
+      ContextualTasksPermissionChipType::kPermissionRequest, 1);
+  histogram_tester.ExpectTotalCount("ContextualTasks.PermissionChip.Impression",
+                                    1);
+
+  // 2. Auto-collapsing the loud prompt flips `theme` to `kLowVisibility` while
+  // keeping `prompt_style == kChip`. It must not emit a quiet-chip impression,
+  // and clicking the collapsed chip must record `kPermissionRequest`.
+  request_chip->SetTheme(PermissionChipTheme::kLowVisibility);
+  task_environment()->RunUntilIdle();
+  histogram_tester.ExpectTotalCount("ContextualTasks.PermissionChip.Impression",
+                                    1);
+
+  controller()->OnChipClicked(
+      toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionRequest,
+      /*is_mouse_interaction=*/true, request_chip->state_token());
+  EXPECT_EQ(click_callback_count, 1);
+  histogram_tester.ExpectBucketCount(
+      "ContextualTasks.PermissionChip.Click",
+      ContextualTasksPermissionChipType::kPermissionRequest, 1);
+  histogram_tester.ExpectBucketCount(
+      "ContextualTasks.PermissionChip.Click",
+      ContextualTasksPermissionChipType::kQuietPermissionRequest, 0);
+
+  // 3. Denying the request transitions the chip to a confirmation chip
+  // (`user_decision == DENIED`, `theme == kLowVisibility`). Neither the
+  // confirmation state push nor clicking the confirmation chip may record
+  // request impressions or clicks, while the Page Info callback still runs.
+  request_chip->SetUserDecision(permissions::PermissionAction::DENIED);
+  task_environment()->RunUntilIdle();
+  histogram_tester.ExpectTotalCount("ContextualTasks.PermissionChip.Impression",
+                                    1);
+
+  controller()->OnChipClicked(
+      toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionRequest,
+      /*is_mouse_interaction=*/true, request_chip->state_token());
+  EXPECT_EQ(click_callback_count, 2);
+  histogram_tester.ExpectTotalCount("ContextualTasks.PermissionChip.Click", 1);
+
+  // 4. Starting a new quiet request immediately after confirmation (even
+  // without hiding first) records a quiet request impression, and granting it
+  // (`theme == kNormalVisibility`) does not emit a loud request impression.
+  request_chip->SetUserDecision(std::nullopt);
+  request_chip->SetPermissionPromptStyle(PermissionPromptStyle::kQuietChip);
+  request_chip->SetTheme(PermissionChipTheme::kLowVisibility);
+  task_environment()->RunUntilIdle();
+  histogram_tester.ExpectBucketCount(
+      "ContextualTasks.PermissionChip.Impression",
+      ContextualTasksPermissionChipType::kQuietPermissionRequest, 1);
+  histogram_tester.ExpectTotalCount("ContextualTasks.PermissionChip.Impression",
+                                    2);
+
+  request_chip->SetUserDecision(permissions::PermissionAction::GRANTED);
+  request_chip->SetTheme(PermissionChipTheme::kNormalVisibility);
+  task_environment()->RunUntilIdle();
+  histogram_tester.ExpectTotalCount("ContextualTasks.PermissionChip.Impression",
+                                    2);
+}
+
+TEST_F(ContextualTasksPermissionControllerTest,
+       OnChipClickedWithoutPressedCallbackDoesNotRecordClickHistogram) {
+  base::HistogramTester histogram_tester;
+  WebUIPermissionDashboard* dashboard =
+      controller()->GetLocationBarForTesting()->permission_dashboard();
+  WebUIPermissionChip* request_chip = dashboard->request_chip();
+  WebUIPermissionChip* indicator_chip = dashboard->indicator_chip();
+
+  request_chip->SetVisible(true);
+  request_chip->SetPermissionPromptStyle(PermissionPromptStyle::kChip);
+  request_chip->SetPressedCallback(base::NullCallback());
+  EXPECT_FALSE(request_chip->has_pressed_callback());
+
+  // `OnClickedIfCurrent()` preserves its token-match return value contract even
+  // when no callback is registered, while `OnChipClicked()` skips recording a
+  // click metric for no-op clicks.
+  EXPECT_FALSE(request_chip->OnClickedIfCurrent(
+      /*is_pointer_interaction=*/true, request_chip->state_token() - 1));
+  EXPECT_TRUE(request_chip->OnClickedIfCurrent(
+      /*is_pointer_interaction=*/true, request_chip->state_token()));
+
+  controller()->OnChipClicked(
+      toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionRequest,
+      /*is_mouse_interaction=*/true, request_chip->state_token());
+  histogram_tester.ExpectTotalCount("ContextualTasks.PermissionChip.Click", 0);
+
+  // If a callback clears itself when invoked, the click that invoked it still
+  // records once, and a subsequent click without a callback does not record.
+  indicator_chip->SetVisible(true);
+  indicator_chip->SetTheme(PermissionChipTheme::kInUseActivityIndicator);
+  indicator_chip->SetPressedCallback(base::BindLambdaForTesting(
+      [indicator_chip](bool) { indicator_chip->SetPressedCallback({}); }));
+  EXPECT_TRUE(indicator_chip->has_pressed_callback());
+
+  controller()->OnChipClicked(
+      toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionIndicator,
+      /*is_mouse_interaction=*/true, indicator_chip->state_token());
+  histogram_tester.ExpectBucketCount(
+      "ContextualTasks.PermissionChip.Click",
+      ContextualTasksPermissionChipType::kInUseActivityIndicator, 1);
+  histogram_tester.ExpectTotalCount("ContextualTasks.PermissionChip.Click", 1);
+
+  EXPECT_FALSE(indicator_chip->has_pressed_callback());
+  controller()->OnChipClicked(
+      toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionIndicator,
+      /*is_mouse_interaction=*/true, indicator_chip->state_token());
+  histogram_tester.ExpectTotalCount("ContextualTasks.PermissionChip.Click", 1);
+}
+
+TEST_F(ContextualTasksPermissionControllerTest,
+       CompletePendingCollapseAnimationsSettlesCollapsingChipsOnly) {
+  const GURL url("https://example.com");
+  ContextualTasksLocationBar* location_bar =
+      controller()->GetLocationBarForTesting();
+  ASSERT_TRUE(location_bar);
+  WebUIPermissionDashboard* dashboard = location_bar->permission_dashboard();
+  WebUIPermissionChip* request_chip = dashboard->request_chip();
+  WebUIPermissionChip* indicator_chip = dashboard->indicator_chip();
+  PermissionDashboardController* dashboard_controller =
+      location_bar->GetPermissionDashboardController();
+
+  NavigateAndCommit(url);
+  content_settings::PageSpecificContentSettings::CreateForWebContents(
+      web_contents(),
+      std::make_unique<PageSpecificContentSettingsDelegate>(web_contents()));
+  content_settings::PageSpecificContentSettings* pscs =
+      content_settings::PageSpecificContentSettings::GetForFrame(
+          web_contents()->GetPrimaryMainFrame());
+  ASSERT_TRUE(pscs);
+  pscs->OnMediaStreamPermissionSet(
+      url, {content_settings::PageSpecificContentSettings::kMicrophoneAccessed,
+            content_settings::PageSpecificContentSettings::kMicrophoneBlocked});
+
+  // While the indicator chip is animating expand (`!should_collapse`), binding
+  // a new toolbar observer must leave the expand animation intact so the fresh
+  // WebUI chip still plays its expand transition (and `is_verbose()` remains
+  // false until `OnChipExpandAnimationEnded()` fires).
+  ASSERT_TRUE(indicator_chip->GetVisible());
+  ASSERT_TRUE(indicator_chip->IsAnimating());
+  ASSERT_FALSE(indicator_chip->IsFullyCollapsed());
+  controller()->CompletePendingCollapseAnimations();
+  EXPECT_TRUE(indicator_chip->IsAnimating());
+  EXPECT_FALSE(indicator_chip->IsFullyCollapsed());
+  EXPECT_FALSE(dashboard_controller->is_verbose());
+
+  // Finish the expand and start the collapse animation, then simulate a WebUI
+  // bind mid-collapse: `CompletePendingCollapseAnimations()` must settle the
+  // collapse, clear `is_verbose()`, and mark the verbose indicator displayed.
+  controller()->OnChipExpandAnimationEnded(
+      toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionIndicator);
+  EXPECT_TRUE(dashboard_controller->is_verbose());
+  dashboard_controller->get_collapse_timer_for_testing().FireNow();
+  ASSERT_TRUE(indicator_chip->IsAnimating());
+  EXPECT_TRUE(dashboard_controller->is_verbose());
+
+  controller()->CompletePendingCollapseAnimations();
+  EXPECT_FALSE(indicator_chip->IsAnimating());
+  EXPECT_TRUE(indicator_chip->IsFullyCollapsed());
+  EXPECT_FALSE(dashboard_controller->is_verbose());
+
+  // Re-triggering the same blocked-mic indicator after hiding must stay
+  // collapsed rather than re-expanding, confirming `OnCollapseAnimationEnded()`
+  // marked the verbose indicator as already displayed for this origin.
+  pscs->OnMediaStreamPermissionSet(url, {});
+  pscs->OnMediaStreamPermissionSet(
+      url, {content_settings::PageSpecificContentSettings::kMicrophoneAccessed,
+            content_settings::PageSpecificContentSettings::kMicrophoneBlocked});
+  EXPECT_TRUE(indicator_chip->GetVisible());
+  EXPECT_FALSE(indicator_chip->IsAnimating());
+  EXPECT_TRUE(indicator_chip->IsFullyCollapsed());
+  EXPECT_FALSE(dashboard_controller->is_verbose());
+
+  // A request chip mid-collapse is likewise settled synchronously.
+  request_chip->SetVisible(true);
+  request_chip->AnimateExpand(base::Milliseconds(350));
+  controller()->OnChipExpandAnimationEnded(
+      toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionRequest);
+  request_chip->AnimateCollapse(base::Milliseconds(250));
+  ASSERT_TRUE(request_chip->IsAnimating());
+
+  controller()->CompletePendingCollapseAnimations();
+  EXPECT_FALSE(request_chip->IsAnimating());
+  EXPECT_TRUE(request_chip->IsFullyCollapsed());
+}
+
+TEST_F(ContextualTasksPermissionControllerTest,
+       DeactivatingStopsMediaSpeechSuppressesNewPromptsAndIsIdempotent) {
+  class RecordingSpeechRecognitionManager
+      : public content::FakeSpeechRecognitionManager {
+   public:
+    void AbortAllSessionsForRenderFrame(
+        content::GlobalRenderFrameHostId global_id) override {
+      aborted_frames_.push_back(global_id);
+      content::FakeSpeechRecognitionManager::AbortAllSessionsForRenderFrame(
+          global_id);
+    }
+
+    const std::vector<content::GlobalRenderFrameHostId>& aborted_frames()
+        const {
+      return aborted_frames_;
+    }
+
+   private:
+    std::vector<content::GlobalRenderFrameHostId> aborted_frames_;
+  };
+
+  const GURL url("https://example.com");
+  NavigateAndCommit(url);
+
+  content::RenderFrameHost* subframe =
+      content::RenderFrameHostTester::For(main_rfh())->AppendChild("subframe");
+  content::RenderFrameHostTester::For(subframe)
+      ->InitializeRenderFrameIfNeeded();
+
+  std::unique_ptr<content::WebContents> inner_contents =
+      CreateTestWebContents();
+  content::WebContents* inner_wc = inner_contents.get();
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(inner_wc, url);
+  content::RenderFrameHost* guest_anchor =
+      content::RenderFrameHostTester::For(main_rfh())->AppendChild("guest");
+  web_contents()->AttachInnerWebContents(std::move(inner_contents),
+                                         guest_anchor,
+                                         /*is_full_page=*/false);
+
+  permissions::PermissionRequestManager::CreateForWebContents(web_contents());
+  auto* prm =
+      permissions::PermissionRequestManager::FromWebContents(web_contents());
+  permissions::MockPermissionPromptFactory prompt_factory(prm);
+  prm->DocumentOnLoadCompletedInPrimaryMainFrame();
+
+  controller()->SetActiveWebContents(web_contents());
+  EXPECT_TRUE(controller()->IsActiveWebContents(web_contents()));
+
+  // Add an in-progress permission prompt before deactivating.
+  permissions::MockPermissionRequest::MockPermissionRequestState existing_state;
+  prm->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                  std::make_unique<permissions::MockPermissionRequest>(
+                      permissions::RequestType::kMicStream,
+                      permissions::PermissionRequestGestureType::GESTURE,
+                      existing_state.GetWeakPtr()));
+  prompt_factory.WaitForPermissionBubble();
+  ASSERT_TRUE(prm->IsRequestInProgress());
+
+  // Register active microphone and display capture streams.
+  scoped_refptr<MediaStreamCaptureIndicator> indicator =
+      MediaCaptureDevicesDispatcher::GetInstance()
+          ->GetMediaStreamCaptureIndicator();
+  blink::mojom::StreamDevices audio_devices;
+  audio_devices.audio_device = blink::MediaStreamDevice(
+      blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE, "mic", "Mic");
+  bool audio_stopped = false;
+  std::unique_ptr<content::MediaStreamUI> audio_ui =
+      indicator->RegisterMediaStream(web_contents(), audio_devices);
+  audio_ui->OnStarted(
+      base::BindLambdaForTesting([&audio_stopped]() { audio_stopped = true; }),
+      content::MediaStreamUI::SourceCallback(),
+      /*label=*/std::string(), /*screen_capture_ids=*/{},
+      content::MediaStreamUI::StateChangeCallback());
+
+  blink::mojom::StreamDevices display_devices;
+  display_devices.video_device = blink::MediaStreamDevice(
+      blink::mojom::MediaStreamType::DISPLAY_VIDEO_CAPTURE, "screen:0:0",
+      "Screen");
+  display_devices.video_device->display_media_info =
+      media::mojom::DisplayMediaInformation::New(
+          media::mojom::DisplayCaptureSurfaceType::MONITOR,
+          /*logical_surface=*/true, media::mojom::CursorCaptureType::NEVER,
+          /*capture_handle=*/nullptr, /*initial_zoom_level=*/100);
+  bool display_stopped = false;
+  std::unique_ptr<content::MediaStreamUI> display_ui =
+      indicator->RegisterMediaStream(web_contents(), display_devices);
+  display_ui->OnStarted(base::BindLambdaForTesting(
+                            [&display_stopped]() { display_stopped = true; }),
+                        content::MediaStreamUI::SourceCallback(),
+                        /*label=*/std::string(), /*screen_capture_ids=*/{},
+                        content::MediaStreamUI::StateChangeCallback());
+
+  RecordingSpeechRecognitionManager speech_manager;
+  content::SpeechRecognitionManager::SetManagerForTesting(&speech_manager);
+  base::ScopedClosureRunner reset_speech_manager(base::BindOnce(
+      &content::SpeechRecognitionManager::SetManagerForTesting, nullptr));
+
+  controller()->SetActiveWebContents(nullptr);
+  base::RunLoop abort_run_loop;
+  content::GetIOThreadTaskRunner({})->PostTaskAndReply(
+      FROM_HERE, base::DoNothing(), abort_run_loop.QuitClosure());
+  abort_run_loop.Run();
+
+  EXPECT_TRUE(audio_stopped);
+  EXPECT_TRUE(display_stopped);
+  EXPECT_THAT(speech_manager.aborted_frames(),
+              testing::IsSupersetOf(
+                  {web_contents()->GetPrimaryMainFrame()->GetGlobalId(),
+                   subframe->GetGlobalId(),
+                   inner_wc->GetPrimaryMainFrame()->GetGlobalId()}));
+  EXPECT_FALSE(controller()->IsActiveWebContents(web_contents()));
+
+  // A repeated `SetActiveWebContents(nullptr)` is a no-op and does not repost
+  // speech abort tasks.
+  const size_t abort_count_after_first_close =
+      speech_manager.aborted_frames().size();
+  controller()->SetActiveWebContents(nullptr);
+  base::RunLoop idempotent_run_loop;
+  content::GetIOThreadTaskRunner({})->PostTaskAndReply(
+      FROM_HERE, base::DoNothing(), idempotent_run_loop.QuitClosure());
+  idempotent_run_loop.Run();
+  EXPECT_EQ(speech_manager.aborted_frames().size(),
+            abort_count_after_first_close);
+
+  // The already-pending prompt is preserved, while new requests are cancelled.
+  EXPECT_TRUE(prm->IsRequestInProgress());
+  EXPECT_FALSE(existing_state.cancelled);
+
+  permissions::MockPermissionRequest::MockPermissionRequestState blocked_state;
+  prm->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                  std::make_unique<permissions::MockPermissionRequest>(
+                      permissions::RequestType::kGeolocation,
+                      permissions::PermissionRequestGestureType::GESTURE,
+                      blocked_state.GetWeakPtr()));
+  EXPECT_TRUE(blocked_state.cancelled);
+
+  // Re-activating lifts prompt suppression and allows new prompts again.
+  prm->Ignore(/*prompt_options=*/std::monostate());
+  EXPECT_FALSE(prm->IsRequestInProgress());
+
+  controller()->SetActiveWebContents(web_contents());
+  EXPECT_TRUE(controller()->IsActiveWebContents(web_contents()));
+
+  permissions::MockPermissionRequest::MockPermissionRequestState resumed_state;
+  prm->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                  std::make_unique<permissions::MockPermissionRequest>(
+                      permissions::RequestType::kCameraStream,
+                      permissions::PermissionRequestGestureType::GESTURE,
+                      resumed_state.GetWeakPtr()));
+  EXPECT_FALSE(resumed_state.cancelled);
+  prompt_factory.WaitForPermissionBubble();
+  EXPECT_TRUE(prm->IsRequestInProgress());
+  prm->Ignore(/*prompt_options=*/std::monostate());
+  EXPECT_FALSE(prm->IsRequestInProgress());
+}
+
+TEST_F(ContextualTasksPermissionControllerTest,
+       RegisterStartInactiveSuppressesPromptsUntilActivated) {
+  const GURL url("https://example.com");
+  NavigateAndCommit(url);
+
+  permissions::PermissionRequestManager::CreateForWebContents(web_contents());
+  auto* prm =
+      permissions::PermissionRequestManager::FromWebContents(web_contents());
+  permissions::MockPermissionPromptFactory prompt_factory(prm);
+  prm->DocumentOnLoadCompletedInPrimaryMainFrame();
+
+  controller()->RegisterWebContents(web_contents(), /*start_inactive=*/true);
+  EXPECT_FALSE(controller()->IsActiveWebContents(web_contents()));
+
+  permissions::MockPermissionRequest::MockPermissionRequestState inactive_state;
+  prm->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                  std::make_unique<permissions::MockPermissionRequest>(
+                      permissions::RequestType::kMicStream,
+                      permissions::PermissionRequestGestureType::GESTURE,
+                      inactive_state.GetWeakPtr()));
+  EXPECT_TRUE(inactive_state.cancelled);
+
+  controller()->SetActiveWebContents(web_contents());
+  EXPECT_TRUE(controller()->IsActiveWebContents(web_contents()));
+
+  permissions::MockPermissionRequest::MockPermissionRequestState request_state;
+  prm->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                  std::make_unique<permissions::MockPermissionRequest>(
+                      permissions::RequestType::kMicStream,
+                      permissions::PermissionRequestGestureType::GESTURE,
+                      request_state.GetWeakPtr()));
+  EXPECT_FALSE(request_state.cancelled);
+  prompt_factory.WaitForPermissionBubble();
+  EXPECT_TRUE(prm->IsRequestInProgress());
+  prm->Ignore(/*prompt_options=*/std::monostate());
+
+  // Re-registering an already-active `WebContents` with `start_inactive = true`
+  // clears `active_web_contents_` so a subsequent `SetActiveWebContents()`
+  // re-enables prompts.
+  controller()->RegisterWebContents(web_contents(), /*start_inactive=*/true);
+  permissions::MockPermissionRequest::MockPermissionRequestState
+      reregistered_inactive_state;
+  prm->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                  std::make_unique<permissions::MockPermissionRequest>(
+                      permissions::RequestType::kMicStream,
+                      permissions::PermissionRequestGestureType::GESTURE,
+                      reregistered_inactive_state.GetWeakPtr()));
+  EXPECT_TRUE(reregistered_inactive_state.cancelled);
+
+  controller()->SetActiveWebContents(web_contents());
+  permissions::MockPermissionRequest::MockPermissionRequestState
+      reactivated_state;
+  prm->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                  std::make_unique<permissions::MockPermissionRequest>(
+                      permissions::RequestType::kMicStream,
+                      permissions::PermissionRequestGestureType::GESTURE,
+                      reactivated_state.GetWeakPtr()));
+  EXPECT_FALSE(reactivated_state.cancelled);
+  prompt_factory.WaitForPermissionBubble();
+  EXPECT_TRUE(prm->IsRequestInProgress());
+  prm->Ignore(/*prompt_options=*/std::monostate());
+}
+
+TEST_F(ContextualTasksPermissionControllerTest,
+       UnregisterRestoresPermissionPromptSupportForInactiveWebContents) {
+  const GURL url("https://example.com");
+  NavigateAndCommit(url);
+
+  permissions::PermissionRequestManager::CreateForWebContents(web_contents());
+  auto* prm =
+      permissions::PermissionRequestManager::FromWebContents(web_contents());
+  permissions::MockPermissionPromptFactory prompt_factory(prm);
+  prm->DocumentOnLoadCompletedInPrimaryMainFrame();
+
+  // Detaching an inactive `WebContents` restores permission prompt support for
+  // subsequent tab requests.
+  controller()->RegisterWebContents(web_contents(), /*start_inactive=*/true);
+  permissions::MockPermissionRequest::MockPermissionRequestState inactive_state;
+  prm->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                  std::make_unique<permissions::MockPermissionRequest>(
+                      permissions::RequestType::kMicStream,
+                      permissions::PermissionRequestGestureType::GESTURE,
+                      inactive_state.GetWeakPtr()));
+  EXPECT_TRUE(inactive_state.cancelled);
+
+  controller()->UnregisterWebContents(web_contents());
+  permissions::MockPermissionRequest::MockPermissionRequestState detached_state;
+  prm->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                  std::make_unique<permissions::MockPermissionRequest>(
+                      permissions::RequestType::kMicStream,
+                      permissions::PermissionRequestGestureType::GESTURE,
+                      detached_state.GetWeakPtr()));
+  EXPECT_FALSE(detached_state.cancelled);
+  prompt_factory.WaitForPermissionBubble();
+  EXPECT_TRUE(prm->IsRequestInProgress());
+  prm->Ignore(/*prompt_options=*/std::monostate());
+
+  // Detaching a previously deactivated `WebContents` also restores prompt
+  // support.
+  controller()->RegisterWebContents(web_contents(), /*start_inactive=*/false);
+  controller()->SetActiveWebContents(web_contents());
+  controller()->DeactivateWebContents(web_contents());
+  permissions::MockPermissionRequest::MockPermissionRequestState
+      deactivated_state;
+  prm->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                  std::make_unique<permissions::MockPermissionRequest>(
+                      permissions::RequestType::kCameraStream,
+                      permissions::PermissionRequestGestureType::GESTURE,
+                      deactivated_state.GetWeakPtr()));
+  EXPECT_TRUE(deactivated_state.cancelled);
+
+  controller()->UnregisterWebContents(web_contents());
+  permissions::MockPermissionRequest::MockPermissionRequestState
+      re_detached_state;
+  prm->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                  std::make_unique<permissions::MockPermissionRequest>(
+                      permissions::RequestType::kCameraStream,
+                      permissions::PermissionRequestGestureType::GESTURE,
+                      re_detached_state.GetWeakPtr()));
+  EXPECT_FALSE(re_detached_state.cancelled);
+  prompt_factory.WaitForPermissionBubble();
+  EXPECT_TRUE(prm->IsRequestInProgress());
+  prm->Ignore(/*prompt_options=*/std::monostate());
+}
+
+TEST_F(ContextualTasksPermissionControllerTest,
+       UnregisterClearsActiveWebContents) {
+  controller()->SetActiveWebContents(web_contents());
+  controller()->UnregisterWebContents(web_contents());
+
+  scoped_refptr<MediaStreamCaptureIndicator> indicator =
+      MediaCaptureDevicesDispatcher::GetInstance()
+          ->GetMediaStreamCaptureIndicator();
+  blink::mojom::StreamDevices audio_devices;
+  audio_devices.audio_device = blink::MediaStreamDevice(
+      blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE, "mic", "Mic");
+  bool audio_stopped = false;
+  std::unique_ptr<content::MediaStreamUI> audio_ui =
+      indicator->RegisterMediaStream(web_contents(), audio_devices);
+  audio_ui->OnStarted(
+      base::BindLambdaForTesting([&audio_stopped]() { audio_stopped = true; }),
+      content::MediaStreamUI::SourceCallback(),
+      /*label=*/std::string(), /*screen_capture_ids=*/{},
+      content::MediaStreamUI::StateChangeCallback());
+
+  controller()->SetActiveWebContents(nullptr);
+  base::RunLoop run_loop;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, run_loop.QuitClosure());
+  run_loop.Run();
+  EXPECT_FALSE(audio_stopped);
+}
+
+TEST_F(ContextualTasksPermissionControllerTest,
+       DeactivatesInactivePanelWhenMidSetupCaptureCompletes) {
+  auto flush_tasks = []() {
+    base::RunLoop run_loop;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, run_loop.QuitClosure());
+    run_loop.Run();
+  };
+
+  const GURL url("https://example.com");
+  NavigateAndCommit(url);
+
+  std::unique_ptr<content::WebContents> inner_contents =
+      CreateTestWebContents();
+  content::WebContents* inner_wc = inner_contents.get();
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(inner_wc, url);
+  content::RenderFrameHost* guest_anchor =
+      content::RenderFrameHostTester::For(main_rfh())->AppendChild("guest");
+  web_contents()->AttachInnerWebContents(std::move(inner_contents),
+                                         guest_anchor,
+                                         /*is_full_page=*/false);
+
+  std::unique_ptr<content::WebContents> unregistered_contents =
+      CreateTestWebContents();
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      unregistered_contents.get(), url);
+
+  scoped_refptr<MediaStreamCaptureIndicator> indicator =
+      MediaCaptureDevicesDispatcher::GetInstance()
+          ->GetMediaStreamCaptureIndicator();
+  blink::mojom::StreamDevices audio_devices;
+  audio_devices.audio_device = blink::MediaStreamDevice(
+      blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE, "mic", "Mic");
+
+  // Capture completing on an inactive panel `WebContents` is stopped once the
+  // posted deactivation runs.
+  bool panel_audio_stopped = false;
+  std::unique_ptr<content::MediaStreamUI> panel_audio_ui =
+      indicator->RegisterMediaStream(web_contents(), audio_devices);
+  panel_audio_ui->OnStarted(
+      base::BindLambdaForTesting(
+          [&panel_audio_stopped]() { panel_audio_stopped = true; }),
+      content::MediaStreamUI::SourceCallback(),
+      /*label=*/std::string(), /*screen_capture_ids=*/{},
+      content::MediaStreamUI::StateChangeCallback());
+
+  // Capture completing on an inner guest of an inactive panel `WebContents`
+  // also stops cleanly.
+  bool inner_audio_stopped = false;
+  std::unique_ptr<content::MediaStreamUI> inner_audio_ui =
+      indicator->RegisterMediaStream(inner_wc, audio_devices);
+  inner_audio_ui->OnStarted(
+      base::BindLambdaForTesting(
+          [&inner_audio_stopped]() { inner_audio_stopped = true; }),
+      content::MediaStreamUI::SourceCallback(),
+      /*label=*/std::string(), /*screen_capture_ids=*/{},
+      content::MediaStreamUI::StateChangeCallback());
+
+  // Capture on an unrelated non-panel `WebContents` is left untouched.
+  bool unregistered_audio_stopped = false;
+  std::unique_ptr<content::MediaStreamUI> unregistered_audio_ui =
+      indicator->RegisterMediaStream(unregistered_contents.get(),
+                                     audio_devices);
+  unregistered_audio_ui->OnStarted(
+      base::BindLambdaForTesting([&unregistered_audio_stopped]() {
+        unregistered_audio_stopped = true;
+      }),
+      content::MediaStreamUI::SourceCallback(),
+      /*label=*/std::string(), /*screen_capture_ids=*/{},
+      content::MediaStreamUI::StateChangeCallback());
+
+  flush_tasks();
+  EXPECT_TRUE(panel_audio_stopped);
+  EXPECT_TRUE(inner_audio_stopped);
+  EXPECT_FALSE(unregistered_audio_stopped);
+
+  // Capture completing while the panel `WebContents` is active stays running.
+  controller()->SetActiveWebContents(web_contents());
+  bool active_audio_stopped = false;
+  std::unique_ptr<content::MediaStreamUI> active_audio_ui =
+      indicator->RegisterMediaStream(web_contents(), audio_devices);
+  active_audio_ui->OnStarted(
+      base::BindLambdaForTesting(
+          [&active_audio_stopped]() { active_audio_stopped = true; }),
+      content::MediaStreamUI::SourceCallback(),
+      /*label=*/std::string(), /*screen_capture_ids=*/{},
+      content::MediaStreamUI::StateChangeCallback());
+  flush_tasks();
+  EXPECT_FALSE(active_audio_stopped);
+}
+
+TEST_F(ContextualTasksPermissionControllerTest,
+       IsMediaAccessAllowedFailsClosedWhenUnavailableOrInactive) {
+  ASSERT_EQ(web_contents()->GetVisibility(), content::Visibility::VISIBLE);
+
+  // Null pointers fail closed.
+  EXPECT_FALSE(ContextualTasksPermissionController::IsMediaAccessAllowed(
+      /*browser_window=*/nullptr, web_contents()));
+  EXPECT_FALSE(ContextualTasksPermissionController::IsMediaAccessAllowed(
+      mock_browser_window(), /*web_contents=*/nullptr));
+
+  // A browser window without a registered `ContextualTasksPanelController`
+  // fails closed.
+  ui::UnownedUserDataHost empty_host;
+  testing::NiceMock<MockBrowserWindowInterface> window_without_controller;
+  ON_CALL(window_without_controller, GetUnownedUserDataHost())
+      .WillByDefault(testing::ReturnRef(empty_host));
+  EXPECT_FALSE(ContextualTasksPermissionController::IsMediaAccessAllowed(
+      &window_without_controller, web_contents()));
+
+  // A panel controller with a null permission controller fails closed.
+  ON_CALL(mock_panel_controller(), permission_controller())
+      .WillByDefault(testing::Return(nullptr));
+  EXPECT_FALSE(ContextualTasksPermissionController::IsMediaAccessAllowed(
+      mock_browser_window(), web_contents()));
+
+  // With a permission controller attached, media access requires the
+  // `WebContents` to be both active and visible.
+  ON_CALL(mock_panel_controller(), permission_controller())
+      .WillByDefault(testing::Return(controller()));
+  EXPECT_FALSE(ContextualTasksPermissionController::IsMediaAccessAllowed(
+      mock_browser_window(), web_contents()));
+
+  controller()->SetActiveWebContents(web_contents());
+  EXPECT_TRUE(ContextualTasksPermissionController::IsMediaAccessAllowed(
+      mock_browser_window(), web_contents()));
+
+  web_contents()->WasHidden();
+  EXPECT_FALSE(ContextualTasksPermissionController::IsMediaAccessAllowed(
+      mock_browser_window(), web_contents()));
+
+  web_contents()->WasShown();
+  EXPECT_TRUE(ContextualTasksPermissionController::IsMediaAccessAllowed(
+      mock_browser_window(), web_contents()));
 }
 
 }  // namespace contextual_tasks

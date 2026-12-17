@@ -17,6 +17,22 @@ export const BUTTON_LEFT = 0;
 export const BUTTON_MIDDLE = 1;
 export const BUTTON_RIGHT = 2;
 
+/**
+ * Returns true if `e` is a Mac Ctrl+LeftClick, which macOS treats as a
+ * secondary (context menu) click rather than a primary click.
+ */
+export function isMacContextClick(e: MouseEvent): boolean {
+  return isMac && e.button === BUTTON_LEFT && e.ctrlKey;
+}
+
+/**
+ * Returns true if `e` is a primary (left) button interaction, excluding Mac
+ * Ctrl+LeftClick which macOS treats as a secondary (context menu) click.
+ */
+export function isPrimaryClick(e: MouseEvent): boolean {
+  return e.button === BUTTON_LEFT && !isMacContextClick(e);
+}
+
 
 export interface GetEventDispositionFlagsOptions {
   ignoreCtrlKey?: boolean;
@@ -82,6 +98,13 @@ export function setHasHelpBubble(el: Element, value: boolean) {
  *   handler.
  * - Call shouldSkipClick() from the element's click handler, and ignore the
  *   click if it returns true.
+ *
+ * A tracker constructed with `BUTTON_RIGHT` can similarly be used to avoid
+ * reopening a context menu when the right-click that dismissed it is delivered
+ * to the element (as happens on Windows, where the dismissing press is reposted
+ * and the `contextmenu` event fires on mouse up). In that case, feed it the
+ * context menu's visibility via onHighlightChanged() and call
+ * shouldSkipClick() from the `contextmenu` handler.
  */
 export class HighlightTracker {
   // How long after an element is unhighlighted a pointerdown on it is still
@@ -110,6 +133,13 @@ export class HighlightTracker {
 
   private skipNextClick_: boolean = false;
 
+  /**
+   * @param button_ The mouse button whose presses may dismiss the bubble or
+   *     menu, e.g. `BUTTON_LEFT` for bubbles opened by clicking the element,
+   *     or `BUTTON_RIGHT` for context menus.
+   */
+  constructor(private readonly button_: number = BUTTON_LEFT) {}
+
   onHighlightChanged = (highlighted: boolean) => {
     if (this.highlighted && !highlighted) {
       this.lastUnhighlightedTime = performance.now();
@@ -124,9 +154,18 @@ export class HighlightTracker {
    * listener.
    */
   onPointerdown = (e: PointerEvent) => {
-    // Ignore non-primary clicks or clicks not coming from a pointer (i.e.
-    // keyboard).
-    if (e.button !== BUTTON_LEFT || e.pointerType === '') {
+    // Ignore presses of other buttons or presses not coming from a pointer
+    // (i.e. keyboard). Mac Ctrl+LeftClick is treated as a secondary (right)
+    // click rather than a primary (left) click.
+    let isTrackedButton: boolean;
+    if (this.button_ === BUTTON_LEFT) {
+      isTrackedButton = isPrimaryClick(e);
+    } else if (this.button_ === BUTTON_RIGHT) {
+      isTrackedButton = e.button === BUTTON_RIGHT || isMacContextClick(e);
+    } else {
+      isTrackedButton = e.button === this.button_;
+    }
+    if (!isTrackedButton || e.pointerType === '') {
       this.skipNextClick_ = false;
       return;
     }
@@ -136,9 +175,9 @@ export class HighlightTracker {
   };
 
   /**
-   * Returns true if click `e` should be ignored, because the pointerdown that
-   * started it dismissed a bubble anchored to the element. Keyboard clicks are
-   * never skipped.
+   * Returns true if click (or contextmenu) event `e` should be ignored, because
+   * the pointerdown that started it dismissed a bubble or menu anchored to the
+   * element. Keyboard-initiated events are never skipped.
    */
   shouldSkipClick(e: PointerEvent): boolean {
     if (this.skipNextClick_ && e.pointerType !== '') {
@@ -156,12 +195,18 @@ export class HighlightTracker {
 // menu.
 //
 // A press may be determined to be long based on either press duration or
-// vertical mouse movement.
+// vertical mouse movement. If long presses are not allowed at that point, long
+// press detection stops, but mouse presses continue to be tracked, so releasing
+// the pointer results in a short press. Touch and pen presses are not tracked
+// any further, so they never result in a short press, matching Views.
 interface ContextMenuState {
   // True as long as the pointer is down, and the interaction has not been
-  // passed along as a long or short press.
+  // passed along as a long or short press. May remain true after the press
+  // ends, if no pointerup or pointercancel event is received. See
+  // `resetStalePress_()`.
   isListening: boolean;
   activePointerId: number;
+  activePointerType: string;
   activeElement: HTMLElement|null;
 
   longPressTimer: TimerHelper;
@@ -189,6 +234,11 @@ function isMouseEventOverTarget(e: MouseEvent, target: HTMLElement) {
  * interaction should result in a short press, a long press (often used to show
  * a context menu), or a direct context menu trigger (e.g., right-click or Mac
  * Ctrl+LeftClick).
+ *
+ * Consumers that can't always show a context menu should pass a `canLongPress`
+ * predicate to the constructor, rather than ignoring calls to `onLongPress`, so
+ * that holding or dragging the mouse still results in a short press on release
+ * when a menu can't be shown.
  *
  * Safe usage of this class requires the caller to route all relevant pointer
  * events (pointerdown, pointerup, pointercancel) and the contextmenu event
@@ -223,52 +273,101 @@ function isMouseEventOverTarget(e: MouseEvent, target: HTMLElement) {
  * ```
  */
 export class PressHandler {
-  // This follows what is done in the views' ToolbarButton.
-  private static readonly LONG_PRESS_TIMER_THRESHOLD_MS = 500;
-  private static readonly DRAG_THRESHOLD_PX = 8;
+  // This follows what is done in the views' ToolbarButton. Public for tests.
+  static readonly LONG_PRESS_TIMER_THRESHOLD_MS = 500;
+  static readonly DRAG_THRESHOLD_PX = 8;
   private static readonly NO_ACTIVE_POINTER_ID = -1;
 
   private onLongPress_: (source: MenuSourceType) => void;
   private onShortPress_: (e: PointerEvent) => void;
+  private canLongPress_: () => boolean;
 
-  private contextMenuState_: ContextMenuState|null = null;
+  private contextMenuState_: ContextMenuState = {
+    isListening: false,
+    activePointerId: PressHandler.NO_ACTIVE_POINTER_ID,
+    activePointerType: '',
+    activeElement: null,
+    longPressTimer: new TimerHelper(),
+    initialY: 0,
+  };
 
   // Do we expect the pointer to be captured between pointerDown and pointerUp?
   // Mostly true, but false for screen reader synthetic mouse clicks.
   private expectPointerCapture_: boolean = true;
 
+  // `canLongPress` is queried whenever a long press would otherwise be
+  // triggered. If it returns false, `onLongPress` is not called. Mouse presses
+  // held or dragged long enough to be long presses are then treated as short
+  // presses if the pointer is released over the button, while touch and pen
+  // presses are ignored, matching Views.
   constructor(
       onLongPress: (source: MenuSourceType) => void,
       onShortPress: (e: PointerEvent) => void,
-      enableContextMenu: boolean = true) {
+      canLongPress: () => boolean = () => true) {
     this.onLongPress_ = onLongPress;
     this.onShortPress_ = onShortPress;
-    if (enableContextMenu) {
-      this.contextMenuState_ = {
-        isListening: false,
-        activePointerId: PressHandler.NO_ACTIVE_POINTER_ID,
-        activeElement: null,
-        longPressTimer: new TimerHelper(),
-        initialY: 0,
-      };
-    }
+    this.canLongPress_ = canLongPress;
   }
 
   private onPointermove_ = (e: PointerEvent) => {
-    if (!this.contextMenuState_ ||
-        e.pointerId !== this.contextMenuState_.activePointerId) {
+    if (e.pointerId !== this.contextMenuState_.activePointerId) {
       return;
     }
     // Detect downward drag.
     if (e.clientY - this.contextMenuState_.initialY >
         PressHandler.DRAG_THRESHOLD_PX) {
-      this.onLongPress_(getContextMenuSourceType(e));
-      this.resetContextMenuState_();
+      this.onLongPressDetected_(getContextMenuSourceType(e));
     }
   };
 
+  // Called when the tracked press is held or dragged long enough to become a
+  // long press. If long presses are allowed, stops tracking the press and
+  // invokes `onLongPress_`. Otherwise, for touch and pen presses, stops
+  // tracking the press, so it will be ignored on release, matching Views. For
+  // other presses, stops long press detection, but keeps tracking the press,
+  // so it will be treated as a short press on release.
+  private onLongPressDetected_(source: MenuSourceType) {
+    assert(this.contextMenuState_.isListening);
+    this.resetStalePress_();
+    if (!this.contextMenuState_.isListening) {
+      return;
+    }
+    if (this.canLongPress_()) {
+      // Have to release capture so that a short press will not be triggered.
+      this.resetContextMenuState_();
+      this.onLongPress_(source);
+      return;
+    }
+    const pointerType = this.contextMenuState_.activePointerType;
+    if (pointerType === 'touch' || pointerType === 'pen') {
+      // Releasing capture means the press will be ignored on release.
+      this.resetContextMenuState_();
+      return;
+    }
+    this.contextMenuState_.longPressTimer.clearTimeout();
+    this.contextMenuState_.activeElement?.removeEventListener(
+        'pointermove', this.onPointermove_);
+  }
+
+  // Resets state if a press is being tracked, but it ended without a pointerup
+  // or pointercancel reaching us. This can happen if the element is removed
+  // from the DOM mid-press, or otherwise loses pointer capture.
+  private resetStalePress_() {
+    const {isListening, activeElement, activePointerId} =
+        this.contextMenuState_;
+    if (!isListening) {
+      return;
+    }
+    const isLive = !!activeElement?.isConnected &&
+        (!this.expectPointerCapture_ ||
+         activeElement.hasPointerCapture(activePointerId));
+    if (!isLive) {
+      this.resetContextMenuState_();
+    }
+  }
+
   private resetContextMenuState_() {
-    if (this.contextMenuState_?.isListening) {
+    if (this.contextMenuState_.isListening) {
       this.contextMenuState_.longPressTimer.clearTimeout();
 
       if (this.contextMenuState_.activeElement) {
@@ -292,9 +391,8 @@ export class PressHandler {
   }
 
   private shouldCancelClick_(e: PointerEvent): boolean {
-    if (!this.contextMenuState_?.activeElement) {
-      // If drag-to-open-menu is not enabled or we're not actively tracking an
-      // element, don't cancel the click.
+    if (!this.contextMenuState_.activeElement) {
+      // If we're not actively tracking an element, don't cancel the click.
       return false;
     }
     const rect = this.contextMenuState_.activeElement.getBoundingClientRect();
@@ -302,17 +400,19 @@ export class PressHandler {
         e.clientY < rect.top || e.clientY > rect.bottom;
   }
 
-  onPointerdown = (e: PointerEvent, skipLongPress: boolean = false) => {
+  onPointerdown = (e: PointerEvent) => {
     // Ignore secondary pointers if we are actively listening to a primary
-    // pointer.
-    if (this.contextMenuState_?.isListening) {
+    // pointer. If the primary pointer's press ended without us being notified,
+    // drop its state rather than ignoring all future presses.
+    this.resetStalePress_();
+    if (this.contextMenuState_.isListening) {
       return;
     }
 
     // On Mac, Ctrl+LeftClick is a Context Menu action. We return early to
     // bypass pointer capture and short-press logic, and let the native
     // contextmenu event handle it.
-    if (isMac && e.button === BUTTON_LEFT && e.ctrlKey) {
+    if (isMacContextClick(e)) {
       return;
     }
 
@@ -329,12 +429,9 @@ export class PressHandler {
       return;
     }
 
-    if (skipLongPress || !this.contextMenuState_) {
-      return;
-    }
-
-    // If can show a context menu, need to initialize `contextMenuState_` and
-    // start a timer.
+    // Start tracking the press, and start the long press timer. Whether a long
+    // press is currently allowed is only checked when a long press is
+    // detected, since that may change during the press.
 
     this.contextMenuState_.isListening = true;
     // Use currentTarget to ensure we are capturing the button element that
@@ -342,11 +439,10 @@ export class PressHandler {
     // element (like an icon).
     this.contextMenuState_.activeElement = target;
     this.contextMenuState_.activePointerId = e.pointerId;
+    this.contextMenuState_.activePointerType = e.pointerType;
 
     this.contextMenuState_.longPressTimer.setTimeout(() => {
-      // Have to release capture so that a short press will not be triggered.
-      this.resetContextMenuState_();
-      this.onLongPress_(MenuSourceType.kLongPress);
+      this.onLongPressDetected_(MenuSourceType.kLongPress);
     }, PressHandler.LONG_PRESS_TIMER_THRESHOLD_MS);
 
     this.contextMenuState_.initialY = e.clientY;
@@ -354,6 +450,8 @@ export class PressHandler {
   };
 
   onPointerup = (e: PointerEvent) => {
+    this.resetStalePress_();
+
     const target = e.currentTarget as HTMLElement;
     // Ignore pointers that are not captured, indicating that there was no
     // corresponding pointer down event over this button.
@@ -366,7 +464,7 @@ export class PressHandler {
 
     // Ignore secondary pointers if we are actively listening to a primary
     // pointer.
-    if (this.contextMenuState_?.isListening &&
+    if (this.contextMenuState_.isListening &&
         e.pointerId !== this.contextMenuState_.activePointerId) {
       return;
     }
@@ -386,7 +484,7 @@ export class PressHandler {
     }
 
     // If it's Ctrl+LeftClick on Mac, abort the click.
-    if (isMac && e.button === BUTTON_LEFT && e.ctrlKey) {
+    if (isMacContextClick(e)) {
       this.resetContextMenuState_();
       return;
     }
@@ -404,7 +502,7 @@ export class PressHandler {
   onPointercancel = (e: PointerEvent) => {
     // Ignore secondary pointers if we are actively listening to a primary
     // pointer.
-    if (this.contextMenuState_?.isListening &&
+    if (this.contextMenuState_.isListening &&
         e.pointerId !== this.contextMenuState_.activePointerId) {
       return;
     }
@@ -416,7 +514,9 @@ export class PressHandler {
     // For Mac Ctrl+LeftClick, the browser natively fires this event immediately
     // after pointerdown (no wait for pointerup), perfectly matching Views'
     // context menu timing.
-    this.onLongPress_(getContextMenuSourceType(e));
+    if (this.canLongPress_()) {
+      this.onLongPress_(getContextMenuSourceType(e));
+    }
   };
 }
 
@@ -425,6 +525,10 @@ export function getContextMenuPosition(element: HTMLElement) {
   // CSS pixels.
   return element.getBoundingClientRect();
 }
+
+// `PointerEvent.button` value when no button is involved (e.g. a
+// keyboard-triggered `contextmenu` event).
+const BUTTON_NONE = -1;
 
 // Should match ui::GetMenuSourceTypeForEvent().
 // * keyboard event -> keyboard
@@ -438,11 +542,12 @@ export function getClickSourceType(e: Event): MenuSourceType {
   // Keyboard activations on `<cr-icon-button>` or `<button>` (Space or Enter)
   // programmatically synthesize standard `click` events with `detail` 0, while
   // direct keydown activations (e.g. ArrowDown/ArrowUp) pass a `KeyboardEvent`.
-  // TODO(crbug.com/543376027): Handle pointer events correctly. Physical
-  // pointer events can have detail === 0, which incorrectly classifies them as
-  // keyboard events.
+  // Only `click` events are checked for `detail` 0: other mouse/pointer events
+  // (e.g. pointerdown, pointerup, pointermove, mousemove) natively have
+  // `detail` 0 even for physical interactions, so they must not be classified
+  // as keyboard.
   if (e instanceof KeyboardEvent ||
-      (e instanceof MouseEvent && e.detail === 0)) {
+      (e instanceof MouseEvent && e.type === 'click' && e.detail === 0)) {
     return MenuSourceType.kKeyboard;
   }
   return MenuSourceType.kMouse;
@@ -453,14 +558,19 @@ export function getClickSourceType(e: Event): MenuSourceType {
 // * touch/gesture event -> touch
 // * others -> mouse
 export function getContextMenuSourceType(e: Event): MenuSourceType {
-  if (e instanceof PointerEvent || e instanceof KeyboardEvent) {
+  if (e.type !== 'contextmenu') {
     return getClickSourceType(e);
   }
-  if (e instanceof MouseEvent && e.button === BUTTON_LEFT) {
-    // Mac Ctrl+Click (ctrlKey + button 0) should be Mouse for context menu.
-    if (e.type === 'contextmenu' && e.ctrlKey) {
-      return MenuSourceType.kMouse;
-    }
+  if (e instanceof PointerEvent &&
+      (e.pointerType === 'touch' || e.pointerType === 'pen')) {
+    return MenuSourceType.kTouch;
+  }
+  // Blink never populates `detail` for `contextmenu` events, so use `button`
+  // instead: keyboard-triggered context menus (e.g. Menu key or Shift+F10) have
+  // no button (reported as -1 on `PointerEvent` and 0 on `MouseEvent`) and no
+  // modifiers. Mac Ctrl+Click (button 0 + ctrlKey) is a mouse interaction.
+  if (e instanceof MouseEvent &&
+      (e.button === BUTTON_NONE || e.button === BUTTON_LEFT) && !e.ctrlKey) {
     return MenuSourceType.kKeyboard;
   }
   return MenuSourceType.kMouse;

@@ -50,6 +50,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
@@ -85,6 +86,7 @@ import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.KeyboardShortcuts;
 import org.chromium.chrome.browser.KeyboardShortcutsJni;
 import org.chromium.chrome.browser.contextmenu.ChromeContextMenuPopulator.ContextMenuMode;
+import org.chromium.chrome.browser.contextmenu.ContextMenuCoordinator.ContextMenuItemType;
 import org.chromium.chrome.browser.download.DownloadUtils;
 import org.chromium.chrome.browser.enterprise.util.DataProtectionBridge;
 import org.chromium.chrome.browser.ephemeraltab.EphemeralTabCoordinator;
@@ -204,6 +206,8 @@ public class ChromeContextMenuPopulatorTest {
     @Mock private TranslateBridge.Natives mTranslateBridgeMock;
     @Mock private KeyboardShortcuts.Natives mKeyboardShortcutsJniMock;
     @Mock private GlicKeyedService mGlicKeyedService;
+    @Captor private ArgumentCaptor<Callback<Uri>> mImageSavedCallbackCaptor;
+    @Captor private ArgumentCaptor<Callback<Boolean>> mPolicyCallbackCaptor;
 
     private Activity mActivity;
     private UserDataHost mUserDataHost;
@@ -217,6 +221,7 @@ public class ChromeContextMenuPopulatorTest {
         mAutomotiveRule.setIsAutomotive(false);
         DownloadUtils.setIsDownloadRestrictedByPolicyForTesting(TriState.FALSE);
         NativeLibraryTestUtils.loadNativeLibraryNoBrowserProcess();
+        GlicEnabling.setEnabledForTesting(false);
         ExternalAuthUtils.setInstanceForTesting(mExternalAuthUtils);
         SendTabToSelfAndroidBridgeJni.setInstanceForTesting(mSendTabToSelfAndroidBridgeNatives);
         when(mSendTabToSelfAndroidBridgeNatives.getEntryPointDisplayReason(any(), anyString()))
@@ -442,7 +447,7 @@ public class ChromeContextMenuPopulatorTest {
 
     private ContextMenuParams getPageParams() {
         return new ContextMenuParams(
-                0,
+                null,
                 mMenuModelBridge,
                 ContextMenuDataMediaType.NONE,
                 ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -464,7 +469,7 @@ public class ChromeContextMenuPopulatorTest {
 
     private ContextMenuParams getLinkParamsWithUrl(String linkUrl) {
         return new ContextMenuParams(
-                0,
+                null,
                 mMenuModelBridge,
                 ContextMenuDataMediaType.NONE,
                 ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -486,7 +491,7 @@ public class ChromeContextMenuPopulatorTest {
 
     private ContextMenuParams getImageLinkParams() {
         return new ContextMenuParams(
-                0,
+                null,
                 mMenuModelBridge,
                 ContextMenuDataMediaType.IMAGE,
                 ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -512,7 +517,7 @@ public class ChromeContextMenuPopulatorTest {
 
     private ContextMenuParams getInterestForLinkParams() {
         return new ContextMenuParams(
-                0,
+                null,
                 mMenuModelBridge,
                 ContextMenuDataMediaType.NONE,
                 ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -536,7 +541,7 @@ public class ChromeContextMenuPopulatorTest {
         GURL sourceUrl = new GURL("http://www.blah.com/");
         GURL url = new GURL(sourceUrl.getSpec() + "I_love_mouse_video.avi");
         return new ContextMenuParams(
-                0,
+                null,
                 mMenuModelBridge,
                 ContextMenuDataMediaType.VIDEO,
                 mediaFlags,
@@ -716,7 +721,7 @@ public class ChromeContextMenuPopulatorTest {
         DownloadUtils.setIsDownloadRestrictedByPolicyForTesting(TriState.TRUE);
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -805,7 +810,7 @@ public class ChromeContextMenuPopulatorTest {
     public void testHttpLinkWithPreviewTabEnabled() {
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -897,7 +902,7 @@ public class ChromeContextMenuPopulatorTest {
     public void testDataUrlDisablesPreviewTab() {
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -980,7 +985,7 @@ public class ChromeContextMenuPopulatorTest {
     public void testDataSrcUrlDisablesImagePreviewTab() {
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.IMAGE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -1030,7 +1035,7 @@ public class ChromeContextMenuPopulatorTest {
         GURL mailto = new GURL("mailto:fake@email.com");
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -1123,7 +1128,7 @@ public class ChromeContextMenuPopulatorTest {
         GURL tel = new GURL("tel:0048221234567");
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -1277,6 +1282,80 @@ public class ChromeContextMenuPopulatorTest {
     @Test
     @SmallTest
     @UiThreadTest
+    public void testCopyImage() {
+        setAllMandatoryFlowsComplete();
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, getImageParams());
+        // Mock this method because it goes into native code to record a histogram.
+        doNothing().when(mPopulator).recordContextMenuSelection(anyInt());
+
+        assertTrue(
+                "Clicking on copy image should be handled.",
+                mPopulator.onItemSelected(R.id.contextmenu_copy_image));
+        verify(mNativeDelegate)
+                .retrieveImageForShare(
+                        eq(ContextMenuImageFormat.ORIGINAL), mImageSavedCallbackCaptor.capture());
+        mImageSavedCallbackCaptor.getValue().onResult(RETRIEVED_IMAGE_URI);
+
+        verify(mDataProtectionBridgeMock)
+                .verifyCopyImageIsAllowedByPolicy(
+                        eq(RETRIEVED_IMAGE_URI.getPath()),
+                        eq(mRenderFrameHost),
+                        mPolicyCallbackCaptor.capture());
+        mPolicyCallbackCaptor.getValue().onResult(true);
+        verify(mItemDelegate).onSaveImageToClipboard(RETRIEVED_IMAGE_URI);
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
+    public void testCopyImage_tabClosedWhileImageSaves() {
+        setAllMandatoryFlowsComplete();
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, getImageParams());
+        // Mock this method because it goes into native code to record a histogram.
+        doNothing().when(mPopulator).recordContextMenuSelection(anyInt());
+
+        assertTrue(
+                "Clicking on copy image should be handled.",
+                mPopulator.onItemSelected(R.id.contextmenu_copy_image));
+        verify(mNativeDelegate)
+                .retrieveImageForShare(
+                        eq(ContextMenuImageFormat.ORIGINAL), mImageSavedCallbackCaptor.capture());
+        // Closing the tab destroys its WebContents before the image finishes saving.
+        when(mItemDelegate.getWebContents()).thenReturn(null);
+        mImageSavedCallbackCaptor.getValue().onResult(RETRIEVED_IMAGE_URI);
+
+        verify(mDataProtectionBridgeMock, never())
+                .verifyCopyImageIsAllowedByPolicy(anyString(), any(), any());
+        verify(mItemDelegate, never()).onSaveImageToClipboard(any());
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
+    public void testCopyImage_webContentsDestroyedWhileImageSaves() {
+        setAllMandatoryFlowsComplete();
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, getImageParams());
+        // Mock this method because it goes into native code to record a histogram.
+        doNothing().when(mPopulator).recordContextMenuSelection(anyInt());
+
+        assertTrue(
+                "Clicking on copy image should be handled.",
+                mPopulator.onItemSelected(R.id.contextmenu_copy_image));
+        verify(mNativeDelegate)
+                .retrieveImageForShare(
+                        eq(ContextMenuImageFormat.ORIGINAL), mImageSavedCallbackCaptor.capture());
+        // Closing a Preview Tab destroys its WebContents, but its item delegate still returns it.
+        when(mWebContents.isDestroyed()).thenReturn(true);
+        mImageSavedCallbackCaptor.getValue().onResult(RETRIEVED_IMAGE_URI);
+
+        verify(mDataProtectionBridgeMock, never())
+                .verifyCopyImageIsAllowedByPolicy(anyString(), any(), any());
+        verify(mItemDelegate, never()).onSaveImageToClipboard(any());
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
     @EnableFeatures(ChromeFeatureList.CONTEXT_MENU_DOWNLOAD_VIDEO_FRAME_ANDROID)
     @DisableFeatures({
         ChromeFeatureList.CONTEXT_MENU_PICTURE_IN_PICTURE_ANDROID,
@@ -1381,7 +1460,7 @@ public class ChromeContextMenuPopulatorTest {
         // Set canSaveMedia to false (e.g., MediaSource video like YouTube).
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.VIDEO,
                         ContextMenuDataMediaFlags.MEDIA_HAS_READABLE_VIDEO_FRAME,
@@ -1431,7 +1510,7 @@ public class ChromeContextMenuPopulatorTest {
         GURL internalUrl = new GURL("chrome://history");
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.VIDEO,
                         ContextMenuDataMediaFlags.MEDIA_HAS_READABLE_VIDEO_FRAME,
@@ -1519,7 +1598,7 @@ public class ChromeContextMenuPopulatorTest {
         GURL url = new GURL(sourceUrl.getSpec() + "I_love_mouse_video.avi");
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.VIDEO,
                         ContextMenuDataMediaFlags.MEDIA_HAS_READABLE_VIDEO_FRAME,
@@ -1667,7 +1746,7 @@ public class ChromeContextMenuPopulatorTest {
         GURL url = new GURL(sourceUrl.getSpec() + "I_love_mouse_video.avi");
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.VIDEO,
                         ContextMenuDataMediaFlags.MEDIA_HAS_READABLE_VIDEO_FRAME,
@@ -1866,7 +1945,7 @@ public class ChromeContextMenuPopulatorTest {
         setMandatoryFlowCompleted(isForcedSigninShowing, /* isCompleted= */ false);
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.IMAGE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -1967,7 +2046,7 @@ public class ChromeContextMenuPopulatorTest {
         setMandatoryFlowCompleted(isForcedSigninShowing, /* isCompleted= */ false);
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.IMAGE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -2099,7 +2178,7 @@ public class ChromeContextMenuPopulatorTest {
         DownloadUtils.setIsDownloadRestrictedByPolicyForTesting(TriState.TRUE);
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.IMAGE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -2177,7 +2256,7 @@ public class ChromeContextMenuPopulatorTest {
 
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -2264,7 +2343,7 @@ public class ChromeContextMenuPopulatorTest {
         // Non-http scheme should not include read later context menu item.
         params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -2309,7 +2388,7 @@ public class ChromeContextMenuPopulatorTest {
 
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -2366,7 +2445,7 @@ public class ChromeContextMenuPopulatorTest {
 
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -2457,7 +2536,7 @@ public class ChromeContextMenuPopulatorTest {
         when(mIdentityManager.getPrimaryAccountInfo()).thenReturn(TestAccounts.ACCOUNT1);
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -2539,7 +2618,7 @@ public class ChromeContextMenuPopulatorTest {
         // The setup requires only the openedFromHighlight param.
         ContextMenuParams params =
                 new ContextMenuParams(
-                        /* nativePtr= */ 0,
+                        /* nativePtr= */ null,
                         /* menuModelBridge= */ mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -2589,7 +2668,7 @@ public class ChromeContextMenuPopulatorTest {
 
         ContextMenuParams linkParams =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -2630,7 +2709,7 @@ public class ChromeContextMenuPopulatorTest {
 
         ContextMenuParams imageParams =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.IMAGE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -3108,7 +3187,6 @@ public class ChromeContextMenuPopulatorTest {
     @Test
     @SmallTest
     @UiThreadTest
-    @EnableFeatures(ChromeFeatureList.CCT_CONTEXTUAL_MENU_ITEMS)
     public void testCustomContentActions_Link() throws PendingIntent.CanceledException {
         var linkHistogramWatcher =
                 HistogramWatcher.newBuilder()
@@ -3196,7 +3274,6 @@ public class ChromeContextMenuPopulatorTest {
     @Test
     @SmallTest
     @UiThreadTest
-    @EnableFeatures(ChromeFeatureList.CCT_CONTEXTUAL_MENU_ITEMS)
     public void testCustomContentActions_Image() throws PendingIntent.CanceledException {
         var imageHistogramWatcher =
                 HistogramWatcher.newBuilder()
@@ -3231,7 +3308,7 @@ public class ChromeContextMenuPopulatorTest {
 
         ContextMenuParams imageParams =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.IMAGE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -3325,7 +3402,6 @@ public class ChromeContextMenuPopulatorTest {
     @Test
     @SmallTest
     @UiThreadTest
-    @EnableFeatures(ChromeFeatureList.CCT_CONTEXTUAL_MENU_ITEMS)
     public void testCustomContentActions_ImageLink_DoesNotSetPageUri()
             throws PendingIntent.CanceledException {
         var imageHistogramWatcher =
@@ -3361,7 +3437,7 @@ public class ChromeContextMenuPopulatorTest {
 
         ContextMenuParams imageParams =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.IMAGE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -3427,7 +3503,6 @@ public class ChromeContextMenuPopulatorTest {
     @Test
     @SmallTest
     @UiThreadTest
-    @EnableFeatures(ChromeFeatureList.CCT_CONTEXTUAL_MENU_ITEMS)
     public void testCustomContentActions_enforcesLimitWithMixedActionTypes() {
         setAllMandatoryFlowsComplete();
 
@@ -3507,7 +3582,7 @@ public class ChromeContextMenuPopulatorTest {
 
         ContextMenuParams mixedParams =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.IMAGE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -3557,8 +3632,7 @@ public class ChromeContextMenuPopulatorTest {
     @Test
     @SmallTest
     @UiThreadTest
-    @EnableFeatures(ChromeFeatureList.CCT_CONTEXTUAL_MENU_ITEMS)
-    public void testHasCustomContextItems_DoesHaveWithFlagEnabled() {
+    public void testHasCustomContextItems_DoesHave() {
         setAllMandatoryFlowsComplete();
         List<CustomContentAction> customActions =
                 List.of(
@@ -3577,8 +3651,7 @@ public class ChromeContextMenuPopulatorTest {
     @Test
     @SmallTest
     @UiThreadTest
-    @EnableFeatures(ChromeFeatureList.CCT_CONTEXTUAL_MENU_ITEMS)
-    public void testHasCustomContextItems_HasNoneWithFlagEnabled() {
+    public void testHasCustomContextItems_HasNone() {
         setAllMandatoryFlowsComplete();
         initializePopulator(
                 ChromeContextMenuPopulator.ContextMenuMode.CUSTOM_TAB,
@@ -3586,29 +3659,8 @@ public class ChromeContextMenuPopulatorTest {
                 /** actions= */
                 List.of());
 
-        assertFalse("Custom context menu items should be present.", mPopulator.hasCustomItems());
-    }
-
-    @Test
-    @SmallTest
-    @UiThreadTest
-    @DisableFeatures(ChromeFeatureList.CCT_CONTEXTUAL_MENU_ITEMS)
-    public void testHasCustomContextItems_ShouldNotHaveWithFlagDisabled() {
-        setAllMandatoryFlowsComplete();
-        List<CustomContentAction> customActions =
-                List.of(
-                        createSimpleContentAction(
-                                /** actionId= */
-                                101));
-
-        initializePopulator(
-                ChromeContextMenuPopulator.ContextMenuMode.CUSTOM_TAB,
-                getHttpLinkParams(),
-                customActions);
-
         assertFalse(
-                "Custom context menu items should not be present when the flag is disabled.",
-                mPopulator.hasCustomItems());
+                "Custom context menu items should not be present.", mPopulator.hasCustomItems());
     }
 
     @Test
@@ -3949,7 +4001,7 @@ public class ChromeContextMenuPopulatorTest {
         // 3. Test Video (excludes SAVE_VIDEO, DOWNLOAD_VIDEO_FRAME)
         ContextMenuParams videoParams =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.VIDEO,
                         ContextMenuDataMediaFlags.MEDIA_HAS_READABLE_VIDEO_FRAME,
@@ -4043,15 +4095,25 @@ public class ChromeContextMenuPopulatorTest {
      */
     private ListItem findItemWithId(List<ModelList> menuState, int itemId) {
         for (ModelList group : menuState) {
-            for (ListItem item : group) {
-                if (item.type == MENU_ITEM) {
-                    if (item.model.get(MENU_ITEM_ID) == itemId) {
-                        return item;
-                    }
-                }
+            int index = findItemIndex(group, itemId);
+            if (index != -1) {
+                return group.get(index);
             }
         }
         return null;
+    }
+
+    private int findItemIndex(ModelList group, int itemId) {
+        for (int i = 0; i < group.size(); i++) {
+            ListItem item = group.get(i);
+            if (item.type == MENU_ITEM
+                    || item.type == ContextMenuItemType.CONTEXT_MENU_ITEM_WITH_ICON_BUTTON) {
+                if (item.model.get(MENU_ITEM_ID) == itemId) {
+                    return i;
+                }
+            }
+        }
+        return -1;
     }
 
     private CustomContentAction createSimpleContentAction(int actionId) {
@@ -4112,7 +4174,7 @@ public class ChromeContextMenuPopulatorTest {
 
     private ContextMenuParams getLinkParams(String url) {
         return new ContextMenuParams(
-                0,
+                null,
                 mMenuModelBridge,
                 ContextMenuDataMediaType.NONE,
                 ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -4134,7 +4196,7 @@ public class ChromeContextMenuPopulatorTest {
 
     private ContextMenuParams getImageParams() {
         return new ContextMenuParams(
-                0,
+                null,
                 mMenuModelBridge,
                 ContextMenuDataMediaType.IMAGE,
                 ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -4156,7 +4218,7 @@ public class ChromeContextMenuPopulatorTest {
 
     private ContextMenuParams getKeyboardPageParams() {
         return new ContextMenuParams(
-                0,
+                null,
                 mMenuModelBridge,
                 ContextMenuDataMediaType.NONE,
                 ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -4284,6 +4346,7 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @DisableFeatures(ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU)
     public void testAskGeminiForLinkIneligibleWhenFlagDisabled() {
+        GlicEnabling.setEnabledForTesting(true);
         ContextMenuParams params = getHttpLinkParams();
         initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
         assertFalse(mPopulator.shouldShowAskGeminiForLink());
@@ -4349,6 +4412,61 @@ public class ChromeContextMenuPopulatorTest {
     @Test
     @SmallTest
     @UiThreadTest
+    @EnableFeatures({ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU, ChromeFeatureList.TAB_BOTTOM_SHEET})
+    public void testBuildContextMenu_askGeminiLink_defaultPosition() {
+        setAllMandatoryFlowsComplete();
+        GlicEnabling.setEnabledForTesting(true);
+        ContextMenuParams params = getHttpLinkParams();
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
+        ModelList linkGroup = mPopulator.buildContextMenu().get(0);
+        int askGeminiIndex = findItemIndex(linkGroup, R.id.contextmenu_ask_gemini);
+        int copyLinkAddressIndex = findItemIndex(linkGroup, R.id.contextmenu_copy_link_address);
+        assertTrue(askGeminiIndex > 0);
+        assertEquals(copyLinkAddressIndex - 1, askGeminiIndex);
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
+    @EnableFeatures({
+        ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":link_menu_position/after_copy",
+        ChromeFeatureList.TAB_BOTTOM_SHEET
+    })
+    public void testBuildContextMenu_askGeminiLink_afterCopyPosition() {
+        setAllMandatoryFlowsComplete();
+        GlicEnabling.setEnabledForTesting(true);
+        ContextMenuParams params = getHttpLinkParams();
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
+        ModelList linkGroup = mPopulator.buildContextMenu().get(0);
+        int askGeminiIndex = findItemIndex(linkGroup, R.id.contextmenu_ask_gemini);
+        int copyLinkTextIndex = findItemIndex(linkGroup, R.id.contextmenu_copy_link_text);
+        int saveLinkIndex = findItemIndex(linkGroup, R.id.contextmenu_save_link_as);
+        assertEquals(copyLinkTextIndex + 1, askGeminiIndex);
+        assertEquals(saveLinkIndex - 1, askGeminiIndex);
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
+    @EnableFeatures({
+        ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":link_menu_position/bottom",
+        ChromeFeatureList.TAB_BOTTOM_SHEET
+    })
+    public void testBuildContextMenu_askGeminiLink_bottomPosition() {
+        setAllMandatoryFlowsComplete();
+        GlicEnabling.setEnabledForTesting(true);
+        ContextMenuParams params = getHttpLinkParams();
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
+        ModelList linkGroup = mPopulator.buildContextMenu().get(0);
+        int askGeminiIndex = findItemIndex(linkGroup, R.id.contextmenu_ask_gemini);
+        int shareLinkIndex = findItemIndex(linkGroup, R.id.contextmenu_share_link);
+        assertEquals(linkGroup.size() - 1, askGeminiIndex);
+        assertEquals(shareLinkIndex + 1, askGeminiIndex);
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_page/true",
         ChromeFeatureList.ENABLE_ANDROID_SIDE_PANEL
@@ -4397,7 +4515,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testAskGeminiForImageEligibleWhenFlagAndParamEnabled() {
@@ -4416,9 +4533,9 @@ public class ChromeContextMenuPopulatorTest {
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
-    @DisableFeatures(ChromeFeatureList.GLIC_SHARE_IMAGE)
     public void testAskGeminiForImageIneligibleWhenShareImageDisabled() {
         GlicEnabling.setEnabledForTesting(true);
+        GlicEnabling.setShareImageEnabledForTesting(false);
         ContextMenuParams params = getImageParams();
         initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
         assertFalse(mPopulator.shouldShowAskGeminiForImage());
@@ -4429,7 +4546,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU,
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testAskGeminiForImageIneligibleWhenParamDisabled() {
@@ -4445,7 +4561,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testAskGeminiForImageIneligibleWhenIncognito() {
@@ -4462,7 +4577,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testAskGeminiForImageIneligibleOnAutomotive() {
@@ -4478,7 +4592,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testBuildContextMenu_askGeminiImageIncludedWhenEnabled() {
@@ -4499,10 +4612,10 @@ public class ChromeContextMenuPopulatorTest {
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
-    @DisableFeatures(ChromeFeatureList.GLIC_SHARE_IMAGE)
     public void testBuildContextMenu_askGeminiImageOmittedWhenDisabled() {
         setAllMandatoryFlowsComplete();
         GlicEnabling.setEnabledForTesting(true);
+        GlicEnabling.setShareImageEnabledForTesting(false);
         ContextMenuParams params = getImageParams();
         initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
         List<ModelList> menuState = mPopulator.buildContextMenu();
@@ -4514,7 +4627,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testOnItemSelected_askGemini_image() {
@@ -4649,7 +4761,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testOnMenuClosed_imageLinkImageClicked_recordsLinkIgnoredAndImageExecuted() {
@@ -4736,5 +4847,222 @@ public class ChromeContextMenuPopulatorTest {
         return delegate.getMenuItem("", null, 0, id, null, true, false, true, null, 0)
                 .model
                 .get(ListMenuItemProperties.SHORTCUT_TEXT);
+    }
+
+    private ContextMenuParams createCanvasParams(
+            int sourceType, String linkUrl, boolean hasImageContents) {
+        return new ContextMenuParams(
+                null,
+                mMenuModelBridge,
+                ContextMenuDataMediaType.CANVAS,
+                ContextMenuDataMediaFlags.MEDIA_NONE,
+                new GURL(PAGE_URL),
+                linkUrl.isEmpty() ? GURL.emptyGURL() : new GURL(linkUrl),
+                linkUrl.isEmpty() ? "" : LINK_TEXT,
+                linkUrl.isEmpty() ? GURL.emptyGURL() : new GURL(linkUrl),
+                GURL.emptyGURL(),
+                "",
+                null,
+                /* canSaveMedia= */ false,
+                0,
+                0,
+                sourceType,
+                /* openedFromHighlight= */ false,
+                /* openedFromInterestFor= */ false,
+                /* additionalNavigationParams= */ null,
+                hasImageContents);
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
+    @EnableFeatures(BlinkFeatures.ANDROID_KEYBOARD_CONTEXT_MENU)
+    public void testCanvas_MouseRightClick() {
+        setAllMandatoryFlowsComplete();
+        ContextMenuParams mouseParams =
+                createCanvasParams(MenuSourceType.MOUSE, "", /* hasImageContents= */ true);
+
+        int[][] expectedCanvas = {
+            {
+                R.id.contextmenu_copy_image,
+                R.id.contextmenu_save_image,
+                R.id.contextmenu_share_image,
+            }
+        };
+
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, mouseParams);
+        checkMenuOptions(expectedCanvas);
+
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.CUSTOM_TAB, mouseParams);
+        checkMenuOptions(expectedCanvas);
+
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.WEB_APP, mouseParams);
+        checkMenuOptions(expectedCanvas);
+
+        initializePopulator(
+                ChromeContextMenuPopulator.ContextMenuMode.NETWORK_BOUND_TAB, mouseParams);
+        checkMenuOptions(expectedCanvas);
+
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.THIN_WEB_VIEW, mouseParams);
+        checkMenuOptions(expectedCanvas);
+
+        when(mItemDelegate.supportsSaveImage()).thenReturn(false);
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.THIN_WEB_VIEW, mouseParams);
+        checkMenuOptions(new int[][] {{R.id.contextmenu_copy_image, R.id.contextmenu_share_image}});
+        when(mItemDelegate.supportsSaveImage()).thenReturn(true);
+
+        // Developer menu appends Inspect Element in a second group.
+        int[][] expectedCanvasWithDevMenu = {
+            {
+                R.id.contextmenu_copy_image,
+                R.id.contextmenu_save_image,
+                R.id.contextmenu_share_image,
+            },
+            {R.id.contextmenu_inspect_element}
+        };
+        initializePopulator(
+                ChromeContextMenuPopulator.ContextMenuMode.NORMAL,
+                mouseParams,
+                /* shouldShowDeveloperMenu= */ true,
+                /* shouldShowViewPageSourceMenu= */ true,
+                /* supportPrint= */ true);
+        checkMenuOptions(expectedCanvasWithDevMenu);
+
+        // Keyboard context menu on <canvas> matches mouse right-click when flag is enabled.
+        ContextMenuParams keyboardParams =
+                createCanvasParams(MenuSourceType.KEYBOARD, "", /* hasImageContents= */ true);
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, keyboardParams);
+        checkMenuOptions(expectedCanvas);
+
+        // Linked <canvas> shows Link group first (excluding copy link text & reading list), then
+        // Canvas group.
+        ContextMenuParams linkedCanvasParams =
+                createCanvasParams(MenuSourceType.MOUSE, LINK_URL, /* hasImageContents= */ true);
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, linkedCanvasParams);
+        List<ModelList> linkedMenu = mPopulator.buildContextMenu();
+        assertEquals(2, linkedMenu.size());
+        assertNotNull(
+                findItemWithId(List.of(linkedMenu.get(0)), R.id.contextmenu_copy_link_address));
+        assertNull(findItemWithId(List.of(linkedMenu.get(0)), R.id.contextmenu_copy_link_text));
+        assertNull(findItemWithId(List.of(linkedMenu.get(0)), R.id.contextmenu_read_later));
+        assertEquals(3, linkedMenu.get(1).size());
+        assertEquals(R.id.contextmenu_copy_image, linkedMenu.get(1).get(0).model.get(MENU_ITEM_ID));
+        assertEquals(R.id.contextmenu_save_image, linkedMenu.get(1).get(1).model.get(MENU_ITEM_ID));
+        assertEquals(
+                R.id.contextmenu_share_image, linkedMenu.get(1).get(2).model.get(MENU_ITEM_ID));
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
+    public void testCanvas_TaintedCanvasDisablesImageItems() {
+        setAllMandatoryFlowsComplete();
+        ContextMenuParams taintedParams =
+                createCanvasParams(MenuSourceType.MOUSE, "", /* hasImageContents= */ false);
+
+        int[][] expectedCanvas = {
+            {
+                R.id.contextmenu_copy_image,
+                R.id.contextmenu_save_image,
+                R.id.contextmenu_share_image,
+            }
+        };
+        List<Integer> expectedDisabled =
+                Arrays.asList(
+                        R.id.contextmenu_copy_image,
+                        R.id.contextmenu_save_image,
+                        R.id.contextmenu_share_image);
+
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, taintedParams);
+        checkMenuOptions(expectedDisabled, expectedCanvas);
+
+        List<ModelList> menuState = mPopulator.buildContextMenu();
+        ListItem shareItem = findItemWithId(menuState, R.id.contextmenu_share_image);
+        assertNotNull(shareItem);
+        assertFalse(shareItem.model.get(ENABLED));
+        assertNull(shareItem.model.get(ContextMenuItemWithIconButtonProperties.END_BUTTON_IMAGE));
+        assertNull(
+                shareItem.model.get(
+                        ContextMenuItemWithIconButtonProperties.END_BUTTON_CONTENT_DESC));
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
+    public void testCanvas_TouchLongPress_SuppressesCanvasMenu() {
+        setAllMandatoryFlowsComplete();
+
+        // Bare <canvas> on LONG_PRESS and TOUCH suppresses the menu even with developer menu on.
+        ContextMenuParams longPressBare =
+                createCanvasParams(MenuSourceType.LONG_PRESS, "", /* hasImageContents= */ true);
+        initializePopulator(
+                ChromeContextMenuPopulator.ContextMenuMode.NORMAL,
+                longPressBare,
+                /* shouldShowDeveloperMenu= */ true,
+                /* shouldShowViewPageSourceMenu= */ true,
+                /* supportPrint= */ true);
+        assertTrue(mPopulator.buildContextMenu().isEmpty());
+
+        ContextMenuParams touchBare =
+                createCanvasParams(MenuSourceType.TOUCH, "", /* hasImageContents= */ true);
+        initializePopulator(
+                ChromeContextMenuPopulator.ContextMenuMode.NORMAL,
+                touchBare,
+                /* shouldShowDeveloperMenu= */ true,
+                /* shouldShowViewPageSourceMenu= */ true,
+                /* supportPrint= */ true);
+        assertTrue(mPopulator.buildContextMenu().isEmpty());
+
+        // Linked <canvas> on LONG_PRESS shows only Link group (plus developer group if enabled).
+        ContextMenuParams longPressLinked =
+                createCanvasParams(
+                        MenuSourceType.LONG_PRESS, LINK_URL, /* hasImageContents= */ true);
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, longPressLinked);
+        List<ModelList> linkedMenuNoDev = mPopulator.buildContextMenu();
+        assertEquals(1, linkedMenuNoDev.size());
+        assertNotNull(findItemWithId(linkedMenuNoDev, R.id.contextmenu_copy_link_address));
+        assertNull(findItemWithId(linkedMenuNoDev, R.id.contextmenu_copy_image));
+
+        initializePopulator(
+                ChromeContextMenuPopulator.ContextMenuMode.NORMAL,
+                longPressLinked,
+                /* shouldShowDeveloperMenu= */ true,
+                /* shouldShowViewPageSourceMenu= */ true,
+                /* supportPrint= */ true);
+        List<ModelList> linkedMenuWithDev = mPopulator.buildContextMenu();
+        assertEquals(2, linkedMenuWithDev.size());
+        assertNull(findItemWithId(linkedMenuWithDev, R.id.contextmenu_copy_image));
+        assertEquals(1, linkedMenuWithDev.get(1).size());
+        assertEquals(
+                R.id.contextmenu_inspect_element,
+                linkedMenuWithDev.get(1).get(0).model.get(MENU_ITEM_ID));
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
+    public void testCanvas_ActionsUsePngAndStartDownload() {
+        ContextMenuParams params =
+                createCanvasParams(MenuSourceType.MOUSE, "", /* hasImageContents= */ true);
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
+        when(mItemDelegate.startDownload(eq(GURL.emptyGURL()), eq(false))).thenReturn(true);
+
+        mPopulator.onItemSelected(R.id.contextmenu_copy_image);
+        verify(mNativeDelegate, Mockito.times(1))
+                .retrieveImageForShare(eq(ContextMenuImageFormat.PNG), any());
+
+        mPopulator.onItemSelected(R.id.contextmenu_share_image);
+        verify(mNativeDelegate, Mockito.times(2))
+                .retrieveImageForShare(eq(ContextMenuImageFormat.PNG), any());
+
+        mPopulator.onItemSelected(R.id.contextmenu_direct_share_image);
+        verify(mNativeDelegate, Mockito.times(3))
+                .retrieveImageForShare(eq(ContextMenuImageFormat.PNG), any());
+        verify(mNativeDelegate, never())
+                .retrieveImageForShare(eq(ContextMenuImageFormat.ORIGINAL), any());
+
+        mPopulator.onItemSelected(R.id.contextmenu_save_image);
+        verify(mItemDelegate).startDownload(eq(GURL.emptyGURL()), eq(false));
+        verify(mNativeDelegate).startDownload(eq(GURL.emptyGURL()), eq(true));
     }
 }

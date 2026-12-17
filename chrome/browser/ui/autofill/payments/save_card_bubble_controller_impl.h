@@ -18,9 +18,7 @@
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "components/autofill/core/browser/payments/legal_message_line.h"
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
-#include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
-#include "ui/actions/action_id.h"
 
 namespace syncer {
 class SyncService;
@@ -172,11 +170,8 @@ class SaveCardBubbleControllerImpl
   // Opens the Payments settings page.
   virtual void ShowPaymentsSettingsPage();
 
-  // AutofillBubbleControllerBase::
-  void OnVisibilityChanged(content::Visibility visibility) override;
-  void DoShowBubble() override;
 #if !BUILDFLAG(IS_ANDROID)
-  std::optional<actions::ActionId> GetActionIdForPageAction() override;
+  // AutofillBubbleControllerBase:
   std::optional<std::u16string> GetPageActionTooltipText() override;
 #endif  // !BUILDFLAG(IS_ANDROID)
 
@@ -184,6 +179,9 @@ class SaveCardBubbleControllerImpl
   friend class content::WebContentsUserData<SaveCardBubbleControllerImpl>;
   friend class SaveCardBubbleControllerImplTest;
   friend class SaveCardBubbleViewsFullFormBrowserTest;
+
+  // AutofillBubbleControllerBase:
+  AutofillBubbleBase* DoShowBubble() override;
 
   // Prepares the controller to offer a local credit card save. This sets all
   // the necessary state for the bubble, including the card details and the

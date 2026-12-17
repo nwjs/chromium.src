@@ -12,10 +12,12 @@
 @protocol BookmarksCommands;
 class Browser;
 @protocol BrowserCoordinatorCommands;
+@protocol DownloadListCommands;
 @protocol FindInPageCommands;
 @protocol QuickDeleteCommands;
 @protocol SceneCommands;
 @protocol SettingsCommands;
+@protocol VoiceSearchCommands;
 
 // Handles the keyboard commands registration and handling for the
 // BrowserViewController.
@@ -29,6 +31,10 @@ class Browser;
 @property(nonatomic, weak) id<BrowserCoordinatorCommands>
     browserCoordinatorHandler;
 @property(nonatomic, weak) id<QuickDeleteCommands> quickDeleteHandler;
+// Handler used to start voice search from the keyboard shortcut.
+@property(nonatomic, weak) id<VoiceSearchCommands> voiceSearchHandler;
+// Handler used to show the downloads from the keyboard shortcut.
+@property(nonatomic, weak) id<DownloadListCommands> downloadListHandler;
 
 - (instancetype)initWithBrowser:(Browser*)browser NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;

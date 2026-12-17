@@ -21,6 +21,7 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.CriteriaNotSatisfiedException;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.content.browser.RenderCoordinatesImpl;
 import org.chromium.content.browser.webcontents.WebContentsImpl;
 import org.chromium.content_public.browser.ImeAdapter;
@@ -246,10 +247,25 @@ public class DOMUtils {
     public static Rect getNodeClientRect(final WebContents webContents, String nodeId)
             throws TimeoutException {
         String elementGetterJs = "document.getElementById('" + nodeId + "')";
+        Rect clientRect = getNodeClientRectByJsOrNull(webContents, elementGetterJs);
+        Assert.assertNotNull(
+                "Failed to retrieve client rect for element: " + elementGetterJs, clientRect);
+        return clientRect;
+    }
 
+    /**
+     * Returns the client rect for a node by the javascript to get the node, or null if the node
+     * isn't found.
+     *
+     * @param webContents The WebContents in which the node lives.
+     * @param jsCode The javascript to get the node.
+     * @return The client rect for the node, or null if the node isn't found.
+     */
+    public static @Nullable Rect getNodeClientRectByJsOrNull(
+            final WebContents webContents, String jsCode) throws TimeoutException {
         StringBuilder sb = new StringBuilder();
         sb.append("(function() {");
-        sb.append("  var node = " + elementGetterJs + ";");
+        sb.append("  var node = " + jsCode + ";");
         sb.append("  if (!node) return null;");
         sb.append("  var r = node.getBoundingClientRect();");
         sb.append(
@@ -259,10 +275,9 @@ public class DOMUtils {
 
         String jsonText =
                 JavaScriptUtils.executeJavaScriptAndWaitForResult(webContents, sb.toString());
-
-        Assert.assertFalse(
-                "Failed to retrieve client rect for element: " + elementGetterJs,
-                jsonText.trim().equalsIgnoreCase("null"));
+        if (jsonText.trim().equalsIgnoreCase("null")) {
+            return null;
+        }
         int[] r = readJsonIntArray(jsonText, 4);
 
         return new Rect(r[0], r[1], r[2], r[3]);
@@ -364,19 +379,67 @@ public class DOMUtils {
     }
 
     /**
-     * Click a DOM node returned by JS code, scrolling it into view first.
+     * Click a DOM node returned by JS code, scrolling it into view first. Fails if the center of
+     * the node is still outside the visual viewport after scrolling.
+     *
      * @param webContents The WebContents in which the node lives.
      * @param jsCode The JS code to find the node.
      */
     public static void clickNodeByJs(final WebContents webContents, String jsCode)
             throws TimeoutException {
-        scrollNodeIntoViewByJs(webContents, jsCode);
-        int[] clickTarget = getClickTargetForNodeByJs(webContents, jsCode);
+        int[] clickTarget = scrollIntoViewAndGetClickTargetByJs(webContents, jsCode);
         TouchCommon.singleClickView(getContainerView(webContents), clickTarget[0], clickTarget[1]);
     }
 
     /**
+     * Long-press a DOM node returned by JS code, scrolling it into view first. Fails if the center
+     * of the node is still outside the visual viewport after scrolling.
+     *
+     * @param webContents The WebContents in which the node lives.
+     * @param jsCode The JS code to find the node.
+     */
+    public static void longPressNodeInViewByJs(final WebContents webContents, String jsCode)
+            throws TimeoutException {
+        int[] target = scrollIntoViewAndGetClickTargetByJs(webContents, jsCode);
+        TouchCommon.longPressView(getContainerView(webContents), target[0], target[1]);
+    }
+
+    private static int[] scrollIntoViewAndGetClickTargetByJs(WebContents webContents, String jsCode)
+            throws TimeoutException {
+        scrollNodeIntoViewByJs(webContents, jsCode);
+        // Use the client rect, which includes CSS transforms, rather than the offset-based bounds.
+        Rect bounds = getNodeClientRectByJsOrNull(webContents, jsCode);
+        Assert.assertNotNull("Failed to retrieve client rect for element: " + jsCode, bounds);
+        Assert.assertFalse(
+                "Client rect for element='" + jsCode + "' is empty: " + bounds.toShortString(),
+                bounds.isEmpty());
+        // The client rect and the visual viewport offsets are in CSS pixels relative to the layout
+        // viewport. The visual viewport size excludes browser controls.
+        ViewportInfo viewport = getViewportInfo(webContents);
+        double centerX = bounds.exactCenterX() - viewport.offsetLeft;
+        double centerY = bounds.exactCenterY() - viewport.offsetTop;
+        Assert.assertTrue(
+                "Center ("
+                        + centerX
+                        + ", "
+                        + centerY
+                        + ") of element='"
+                        + jsCode
+                        + "' is outside the "
+                        + viewport.width
+                        + "x"
+                        + viewport.height
+                        + " visual viewport.",
+                centerX >= 0
+                        && centerX < viewport.width
+                        && centerY >= 0
+                        && centerY < viewport.height);
+        return getClickTargetForBounds(webContents, bounds, viewport);
+    }
+
+    /**
      * Click a given rect in the page. Does not move the rect into view.
+     *
      * @param webContents The WebContents in which the node lives.
      * @param rect The rect to click.
      */
@@ -541,28 +604,32 @@ public class DOMUtils {
 
     /**
      * Returns the text contents of a given node.
+     *
      * @param webContents The WebContents in which the node lives.
      * @param nodeId The id of the node.
      * @return the text contents of the node.
      */
     public static String getNodeContents(WebContents webContents, String nodeId)
             throws TimeoutException {
-        return getNodeField("textContent", webContents, nodeId, String.class);
+        return getNodeField("textContent", webContents, nodeId);
     }
 
     /**
      * Returns the value of a given node.
+     *
      * @param webContents The WebContents in which the node lives.
      * @param nodeId The id of the node.
      * @return the value of the node.
      */
     public static String getNodeValue(final WebContents webContents, String nodeId)
             throws TimeoutException {
-        return getNodeField("value", webContents, nodeId, String.class);
+        return getNodeField("value", webContents, nodeId);
     }
 
     /**
-     * Returns the string value of a field of a given node.
+     * Returns the string value of a field of a given node. Fails if the node isn't found or the
+     * field is null or undefined.
+     *
      * @param fieldName The field to return the value from.
      * @param webContents The WebContents in which the node lives.
      * @param nodeId The id of the node.
@@ -571,7 +638,11 @@ public class DOMUtils {
     public static String getNodeField(
             String fieldName, final WebContents webContents, String nodeId)
             throws TimeoutException {
-        return getNodeField(fieldName, webContents, nodeId, String.class);
+        String value =
+                getNodeFieldByJsOrNull(
+                        webContents, "document.getElementById('" + nodeId + "')", fieldName);
+        Assert.assertNotNull("Failed to retrieve " + fieldName + " for " + nodeId, value);
+        return value;
     }
 
     /**
@@ -736,42 +807,60 @@ public class DOMUtils {
      * @return the click target of the node in the form of a [ x, y ] array.
      */
     private static int[] getClickTargetForBounds(WebContents webContents, Rect bounds) {
-        RenderCoordinatesImpl coord = ((WebContentsImpl) webContents).getRenderCoordinates();
-        double[] viewport = getViewportInfo(webContents);
-        double devicePixelRatio = viewport[0];
-        double visualViewportOffsetLeft = viewport[1];
-        double visualViewportOffsetTop = viewport[2];
+        return getClickTargetForBounds(webContents, bounds, getViewportInfo(webContents));
+    }
 
-        double cssToPix = coord.getPageScaleFactor() * devicePixelRatio;
-        int clickX = (int) ((bounds.exactCenterX() - visualViewportOffsetLeft) * cssToPix);
+    private static int[] getClickTargetForBounds(
+            WebContents webContents, Rect bounds, ViewportInfo viewport) {
+        RenderCoordinatesImpl coord = ((WebContentsImpl) webContents).getRenderCoordinates();
+        double cssToPix = coord.getPageScaleFactor() * viewport.devicePixelRatio;
+        int clickX = (int) ((bounds.exactCenterX() - viewport.offsetLeft) * cssToPix);
         int clickY =
-                (int) ((bounds.exactCenterY() - visualViewportOffsetTop) * cssToPix)
+                (int) ((bounds.exactCenterY() - viewport.offsetTop) * cssToPix)
                         + getMaybeTopControlsHeight(webContents);
         return new int[] {clickX, clickY};
     }
 
+    /** {@code window.devicePixelRatio} and the {@code visualViewport} offsets and size. */
+    private static class ViewportInfo {
+        public final double devicePixelRatio;
+        public final double offsetLeft;
+        public final double offsetTop;
+        public final double width;
+        public final double height;
+
+        ViewportInfo(double[] values) {
+            devicePixelRatio = values[0];
+            offsetLeft = values[1];
+            offsetTop = values[2];
+            width = values[3];
+            height = values[4];
+        }
+    }
+
     /**
-     * Returns {@code [devicePixelRatio, visualViewport.offsetLeft, visualViewport.offsetTop]}.
+     * Returns {@code window.devicePixelRatio} and the {@code visualViewport} offsets and size.
      *
-     * <p>Both are read from the renderer because the browser side cannot derive them. {@link
+     * <p>They are read from the renderer because the browser side cannot derive them. {@link
      * RenderCoordinatesImpl#getDeviceScaleFactor()} only knows the display density, so it misses
      * browser zoom -- Desktop Android renders every page at 109% by default, see
      * content::features::kAndroidDesktopZoomScaling. And scrolling a node into view can move the
      * visual viewport rather than the layout viewport, leaving {@code window.scrollY} (the only
      * scroll measured bounds are adjusted by) at 0.
      */
-    private static double[] getViewportInfo(WebContents webContents) {
+    private static ViewportInfo getViewportInfo(WebContents webContents) {
         String json;
         try {
             json =
                     JavaScriptUtils.executeJavaScriptAndWaitForResult(
                             webContents,
                             "[window.devicePixelRatio, visualViewport.offsetLeft,"
-                                    + " visualViewport.offsetTop]");
+                                    + " visualViewport.offsetTop, visualViewport.width,"
+                                    + " visualViewport.height]");
         } catch (TimeoutException e) {
             throw new AssertionError("Failed to read the viewport info.", e);
         }
-        return readJsonDoubleArray(json, 3);
+        return new ViewportInfo(readJsonDoubleArray(json, 5));
     }
 
     private static int getMaybeTopControlsHeight(final WebContents webContents) {
@@ -781,12 +870,57 @@ public class DOMUtils {
 
     /**
      * Returns the rect boundaries for a node by the javascript to get the node.
+     *
      * @param webContents The WebContents in which the node lives.
      * @param jsCode The javascript to get the node.
      * @return The rect boundaries for the node.
      */
     private static Rect getNodeBoundsByJs(final WebContents webContents, String jsCode)
             throws TimeoutException {
+        Rect bounds = getNodeBoundsByJsOrNull(webContents, jsCode);
+        Assert.assertNotNull("Failed to retrieve bounds for element: " + jsCode, bounds);
+        return bounds;
+    }
+
+    /**
+     * Returns the string value of a field of a node found by javascript, or null if the node isn't
+     * found or the field is null or undefined.
+     *
+     * @param webContents The WebContents in which the node lives.
+     * @param jsCode The javascript to get the node.
+     * @param fieldName The field to return the value from.
+     * @return The field's value as a string, or null.
+     */
+    public static @Nullable String getNodeFieldByJsOrNull(
+            final WebContents webContents, String jsCode, String fieldName)
+            throws TimeoutException {
+        StringBuilder sb = new StringBuilder();
+        sb.append("(function() {");
+        sb.append("  var node = " + jsCode + ";");
+        sb.append("  if (!node) return null;");
+        sb.append("  var value = node." + fieldName + ";");
+        sb.append("  if (value == null) return null;");
+        sb.append("  return [ value ];");
+        sb.append("})();");
+
+        String jsonText =
+                JavaScriptUtils.executeJavaScriptAndWaitForResult(webContents, sb.toString());
+        if (jsonText.trim().equalsIgnoreCase("null")) {
+            return null;
+        }
+        return readValue(jsonText, String.class);
+    }
+
+    /**
+     * Returns the rect boundaries for a node by the javascript to get the node, or null if the node
+     * isn't found.
+     *
+     * @param webContents The WebContents in which the node lives.
+     * @param jsCode The javascript to get the node.
+     * @return The rect boundaries for the node, or null if the node isn't found.
+     */
+    public static @Nullable Rect getNodeBoundsByJsOrNull(
+            final WebContents webContents, String jsCode) throws TimeoutException {
         StringBuilder sb = new StringBuilder();
         sb.append("(function() {");
         sb.append("  var node = " + jsCode + ";");
@@ -804,10 +938,9 @@ public class DOMUtils {
 
         String jsonText =
                 JavaScriptUtils.executeJavaScriptAndWaitForResult(webContents, sb.toString());
-
-        Assert.assertFalse(
-                "Failed to retrieve bounds for element: " + jsCode,
-                jsonText.trim().equalsIgnoreCase("null"));
+        if (jsonText.trim().equalsIgnoreCase("null")) {
+            return null;
+        }
 
         int[] bounds = readJsonIntArray(jsonText, 4);
         return new Rect(bounds[0], bounds[1], bounds[0] + bounds[2], bounds[1] + bounds[3]);

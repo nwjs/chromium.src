@@ -73,6 +73,7 @@ public class InterceptNavigationDelegateClientImpl implements InterceptNavigatio
                     @Override
                     public void onDidFinishNavigationInPrimaryMainFrame(
                             Tab tab, NavigationHandle navigation) {
+                        RedirectHandlerTabHelper.maybeCreateForInitialNavigation(tab, navigation);
                         mInterceptNavigationDelegate.onNavigationFinishedInPrimaryMainFrame(
                                 navigation);
                     }
@@ -220,6 +221,11 @@ public class InterceptNavigationDelegateClientImpl implements InterceptNavigatio
         // approach.
         // return MultiWindowUtils.getInstance().isInMultiWindowMode(getActivity());
         return DeviceInfo.isDesktop();
+    }
+
+    @Override
+    public boolean shouldBlockUnhandledExternalProtocolNavigation() {
+        return true;
     }
 
     @Override

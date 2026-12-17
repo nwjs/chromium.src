@@ -7,8 +7,10 @@
 #include <algorithm>
 
 #include "base/command_line.h"
+#include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/test/task_environment.h"
 #include "build/build_config.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -25,6 +27,7 @@
 #include "ui/gfx/geometry/transform.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/gfx/x/connection.h"
+#include "ui/gfx/x/sync.h"
 #include "ui/gfx/x/xproto.h"
 #include "ui/ozone/test/mock_platform_window_delegate.h"
 #include "ui/platform_window/extensions/x11_extension_delegate.h"
@@ -100,10 +103,21 @@ class TestPlatformWindowDelegate : public PlatformWindowDelegate {
         /*isClosed=*/true);
   }
 
+  gfx::Insets CalculateInsetsInDIP(
+      PlatformWindowState window_state) const override {
+    return insets_;
+  }
+
+  bool CanMaximize() const override { return can_maximize_; }
+
   void set_window(X11Window* window) { window_ = window; }
+  void set_insets(const gfx::Insets& insets) { insets_ = insets; }
+  void set_can_maximize(bool can_maximize) { can_maximize_ = can_maximize; }
 
  private:
   raw_ptr<X11Window> window_ = nullptr;
+  gfx::Insets insets_;
+  bool can_maximize_ = false;
   gfx::AcceleratedWidget widget_ = gfx::kNullAcceleratedWidget;
   PlatformWindowState state_ = PlatformWindowState::kUnknown;
   PlatformWindowDelegate::BoundsChange changed_{false};
@@ -207,6 +221,20 @@ class DestructionWindowDelegate : public TestPlatformWindowDelegate {
   std::unique_ptr<X11Window> window_;
 };
 
+class ActivationTrackingWindowDelegate : public TestPlatformWindowDelegate {
+ public:
+  ActivationTrackingWindowDelegate() = default;
+  ~ActivationTrackingWindowDelegate() override = default;
+
+  bool active() const { return active_; }
+
+  // PlatformWindowDelegate:
+  void OnActivationChanged(bool active) override { active_ = active; }
+
+ private:
+  bool active_ = false;
+};
+
 // Returns the list of rectangles which describe |window|'s bounding region via
 // the X shape extension.
 std::vector<gfx::Rect> GetShapeRects(x11::Window window) {
@@ -294,6 +322,31 @@ class X11WindowTest : public testing::Test {
     return window;
   }
 
+  // Runs the tasks that are already posted to the current sequence.
+  void RunPendingTasks() {
+    base::RunLoop run_loop;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
+  void DispatchCrossingEvent(x11::Window window,
+                             bool enter,
+                             x11::NotifyMode mode,
+                             x11::NotifyDetail detail) {
+    x11::CrossingEvent crossing_event;
+    crossing_event.opcode = enter ? x11::CrossingEvent::EnterNotify
+                                  : x11::CrossingEvent::LeaveNotify;
+    crossing_event.event = window;
+    crossing_event.root = x11::Connection::Get()->default_root();
+    // Set CROSSING_FLAG_FOCUS: the focus is the PointerRoot or an ancestor.
+    crossing_event.same_screen_focus = 1;
+    crossing_event.mode = mode;
+    crossing_event.detail = detail;
+    x11::Event xev(false, std::move(crossing_event));
+    x11::Connection::Get()->DispatchEvent(xev);
+  }
+
   void DispatchSingleEventToWidget(x11::Event* x11_event, x11::Window window) {
     auto* device_event = x11_event->As<x11::Input::DeviceEvent>();
     DCHECK(device_event);
@@ -307,6 +360,115 @@ class X11WindowTest : public testing::Test {
 
   std::optional<TestScreen> test_screen_;
 };
+
+// Returns the value of _GTK_FRAME_EXTENTS on |window|, or an empty vector if
+// the property is not set.
+std::vector<uint32_t> GetGtkFrameExtents(x11::Window window) {
+  std::vector<uint32_t> extents;
+  auto* connection = x11::Connection::Get();
+  connection->GetArrayProperty(
+      window, connection->GetAtom("_GTK_FRAME_EXTENTS"), &extents);
+  return extents;
+}
+
+// Switching between the system title bar and the custom frame must update
+// _GTK_FRAME_EXTENTS and keep the area inside the client-side decorations
+// unchanged. https://crbug.com/394152435
+TEST_F(X11WindowTest, FrameTypeChangeUpdatesDecorationInsets) {
+  TestPlatformWindowDelegate delegate;
+  constexpr gfx::Insets kInsets = gfx::Insets::TLBR(19, 22, 25, 22);
+  delegate.set_insets(kInsets);
+  constexpr gfx::Rect kBounds(100, 80, 1000, 700);
+  auto window = CreateX11Window(&delegate, kBounds, nullptr);
+  delegate.set_window(window.get());
+
+  // Before the window is mapped, the initial bounds already include the
+  // insets of the current frame, so a frame type change must not adjust them.
+  window->OnFrameTypeChanged();
+  EXPECT_EQ(kBounds, window->GetBoundsInPixels());
+
+  window->Show(false);
+  const x11::Window x11_window = static_cast<x11::Window>(delegate.widget());
+  ASSERT_NE(x11_window, x11::Window::None);
+
+  EXPECT_EQ(kBounds, window->GetBoundsInPixels());
+
+  if (!window->CanSetDecorationInsets()) {
+    // Without a window manager that supports _GTK_FRAME_EXTENTS (e.g. on Xvfb
+    // without one), the property is never set and the bounds never change.
+    EXPECT_TRUE(GetGtkFrameExtents(x11_window).empty());
+    delegate.set_insets(gfx::Insets());
+    window->OnFrameTypeChanged();
+    EXPECT_TRUE(GetGtkFrameExtents(x11_window).empty());
+    EXPECT_EQ(kBounds, window->GetBoundsInPixels());
+    delegate.set_insets(kInsets);
+    window->OnFrameTypeChanged();
+    EXPECT_TRUE(GetGtkFrameExtents(x11_window).empty());
+    EXPECT_EQ(kBounds, window->GetBoundsInPixels());
+    delegate.set_window(nullptr);
+    return;
+  }
+
+  EXPECT_EQ(std::vector<uint32_t>({22, 22, 19, 25}),
+            GetGtkFrameExtents(x11_window));
+
+  // Switch to the system title bar: the new frame has no client-side shadow.
+  delegate.set_insets(gfx::Insets());
+  window->OnFrameTypeChanged();
+  EXPECT_TRUE(GetGtkFrameExtents(x11_window).empty());
+  gfx::Rect visible_bounds = kBounds;
+  visible_bounds.Inset(kInsets);
+  EXPECT_EQ(visible_bounds, window->GetBoundsInPixels());
+
+  // Switch back to the custom frame: the original bounds are restored.
+  delegate.set_insets(kInsets);
+  window->OnFrameTypeChanged();
+  EXPECT_EQ(std::vector<uint32_t>({22, 22, 19, 25}),
+            GetGtkFrameExtents(x11_window));
+  EXPECT_EQ(kBounds, window->GetBoundsInPixels());
+
+  // No change in the insets leaves the bounds alone.
+  window->OnFrameTypeChanged();
+  EXPECT_EQ(kBounds, window->GetBoundsInPixels());
+
+  delegate.set_window(nullptr);
+}
+
+// Windows that can't be maximized must not advertise the maximize function in
+// _MOTIF_WM_HINTS, or window managers like Muffin edge-tile them, e.g. a
+// Picture-in-Picture window dragged to a screen edge.
+// https://crbug.com/41399355
+TEST_F(X11WindowTest, MotifHintsOmitMaximizeWhenCannotMaximize) {
+  constexpr uint32_t kMwmHintsFunctions = 1u << 0;
+  constexpr uint32_t kMwmFuncMaximize = 1u << 4;
+  auto get_motif_hints = [](x11::Window window) {
+    std::vector<uint32_t> hints;
+    auto* connection = x11::Connection::Get();
+    connection->GetArrayProperty(window, connection->GetAtom("_MOTIF_WM_HINTS"),
+                                 &hints);
+    return hints;
+  };
+
+  TestPlatformWindowDelegate delegate;
+  delegate.set_can_maximize(false);
+  auto window =
+      CreateX11Window(&delegate, gfx::Rect(10, 10, 100, 100), nullptr);
+  const x11::Window x11_window = static_cast<x11::Window>(delegate.widget());
+  ASSERT_NE(x11_window, x11::Window::None);
+
+  std::vector<uint32_t> hints = get_motif_hints(x11_window);
+  ASSERT_EQ(5u, hints.size());
+  EXPECT_TRUE(hints[0] & kMwmHintsFunctions);
+  EXPECT_FALSE(hints[1] & kMwmFuncMaximize);
+  EXPECT_NE(0u, hints[1]);
+
+  // Once the window can be maximized, no function restrictions are set.
+  delegate.set_can_maximize(true);
+  window->SizeConstraintsChanged();
+  hints = get_motif_hints(x11_window);
+  ASSERT_EQ(5u, hints.size());
+  EXPECT_FALSE(hints[0] & kMwmHintsFunctions);
+}
 
 // https://crbug.com/898742: Test is flaky.
 TEST_F(X11WindowTest, DISABLED_Shape) {
@@ -556,16 +718,38 @@ TEST_F(X11WindowTest, SetInputRegionDegenerateRects) {
   delegate.set_window(nullptr);
 }
 
-// Flaky on Linux ASAN and ChromeOS. https://crbug.com/1291868
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-#define MAYBE_WindowManagerTogglesFullscreen \
-  DISABLED_WindowManagerTogglesFullscreen
-#else
-#define MAYBE_WindowManagerTogglesFullscreen WindowManagerTogglesFullscreen
-#endif
+// A window that doesn't accept events has an empty input region, which
+// SetInputRegion() doesn't reset.
+TEST_F(X11WindowTest, NoInputRegionWhenNotAcceptingEvents) {
+  if (!IsShapeExtensionAvailable()) {
+    return;
+  }
+
+  TestPlatformWindowDelegate delegate;
+  PlatformWindowInitProperties init_params(gfx::Rect(30, 80, 800, 600));
+  init_params.accept_events = false;
+  auto window = std::make_unique<X11Window>(&delegate);
+  window->Initialize(std::move(init_params));
+  delegate.set_window(window.get());
+  window->Show(false);
+
+  const auto x11_window = static_cast<x11::Window>(delegate.widget());
+  ASSERT_NE(x11_window, x11::Window::None);
+
+  auto* connection = x11::Connection::Get();
+  connection->DispatchAll();
+  EXPECT_TRUE(GetInputShapeRects(x11_window).empty());
+
+  window->SetInputRegion(std::nullopt);
+  connection->DispatchAll();
+  EXPECT_TRUE(GetInputShapeRects(x11_window).empty());
+
+  delegate.set_window(nullptr);
+}
+
 // Test that the widget reacts on changes in fullscreen state initiated by the
 // window manager (e.g. via a window manager accelerator key).
-TEST_F(X11WindowTest, MAYBE_WindowManagerTogglesFullscreen) {
+TEST_F(X11WindowTest, WindowManagerTogglesFullscreen) {
   auto* connection = x11::Connection::Get();
   if (!connection->WmSupportsHint(
           connection->GetAtom("_NET_WM_STATE_FULLSCREEN"))) {
@@ -581,60 +765,80 @@ TEST_F(X11WindowTest, MAYBE_WindowManagerTogglesFullscreen) {
   x11::Window x11_window = window->window();
   window->Show(false);
 
-  connection->DispatchAll();
+  // `WMStateWaiter` reads _NET_WM_STATE directly from the server, so it may
+  // observe the window manager's update before `X11Window` has processed the
+  // corresponding PropertyNotify. Round-trip and dispatch pending events so
+  // `X11Window` sees the latest state before checking it.
+  auto sync_and_dispatch = [connection]() {
+    connection->Sync();
+    connection->DispatchAll();
+  };
+  sync_and_dispatch();
 
   EXPECT_NE(window->GetPlatformWindowState(), PlatformWindowState::kFullScreen);
 
-  gfx::Rect initial_bounds = window->GetBoundsInPixels();
+  // Window manager entering fullscreen on a normal window should not put the
+  // window into browser fullscreen mode (crbug.com/40664422).
   {
     WMStateWaiter waiter(x11_window, "_NET_WM_STATE_FULLSCREEN", true);
-    window->SetFullscreen(true, display::kInvalidDisplayId);
+    ui::SendClientMessage(
+        x11_window, ui::GetX11RootWindow(),
+        connection->GetAtom("_NET_WM_STATE"),
+        {1,
+         static_cast<uint32_t>(connection->GetAtom("_NET_WM_STATE_FULLSCREEN")),
+         0, 1, 0});
     waiter.Wait();
+    sync_and_dispatch();
   }
-  EXPECT_EQ(window->GetPlatformWindowState(), PlatformWindowState::kFullScreen);
+  EXPECT_NE(window->GetPlatformWindowState(), PlatformWindowState::kFullScreen);
 
-  // Emulate the window manager exiting fullscreen via a window manager
-  // accelerator key.
   {
+    WMStateWaiter waiter(x11_window, "_NET_WM_STATE_FULLSCREEN", false);
     ui::SendClientMessage(
         x11_window, ui::GetX11RootWindow(),
         connection->GetAtom("_NET_WM_STATE"),
         {0,
          static_cast<uint32_t>(connection->GetAtom("_NET_WM_STATE_FULLSCREEN")),
          0, 1, 0});
-
-    WMStateWaiter waiter(x11_window, "_NET_WM_STATE_FULLSCREEN", false);
     waiter.Wait();
+    sync_and_dispatch();
   }
-
-  // Ensure it continues in browser fullscreen mode and bounds are restored to
-  // |initial_bounds|.
-  EXPECT_EQ(window->GetPlatformWindowState(), PlatformWindowState::kFullScreen);
-  delegate.WaitForBoundsChange({false});
-  EXPECT_EQ(initial_bounds, window->GetBoundsInPixels());
-
-  // Emulate window resize (through X11 configure events) while in browser
-  // fullscreen mode and ensure bounds are tracked correctly.
-  initial_bounds.set_size({400, 400});
-  {
-    connection->ConfigureWindow({
-        .window = x11_window,
-        .width = initial_bounds.width(),
-        .height = initial_bounds.height(),
-    });
-    // Ensure that the task which is posted when a window is resized is run.
-    base::RunLoop().RunUntilIdle();
-  }
-  EXPECT_EQ(window->GetPlatformWindowState(), PlatformWindowState::kFullScreen);
-  delegate.WaitForBoundsChange({false});
-  EXPECT_EQ(initial_bounds, window->GetBoundsInPixels());
-
-  // Calling Widget::SetFullscreen(false) should clear the widget's fullscreen
-  // state and clean things up.
-  window->SetFullscreen(false, display::kInvalidDisplayId);
   EXPECT_NE(window->GetPlatformWindowState(), PlatformWindowState::kFullScreen);
-  delegate.WaitForBoundsChange({false});
-  EXPECT_EQ(initial_bounds, window->GetBoundsInPixels());
+
+  // Enter browser fullscreen mode via SetFullscreen(true).
+  {
+    WMStateWaiter waiter(x11_window, "_NET_WM_STATE_FULLSCREEN", true);
+    window->SetFullscreen(true, display::kInvalidDisplayId);
+    // An unrelated _NET_WM_STATE update arriving before the WM sets
+    // _NET_WM_STATE_FULLSCREEN must not cancel the pending fullscreen state.
+    window->UpdateWindowProperties(
+        {connection->GetAtom("_NET_WM_STATE_FOCUSED")});
+    EXPECT_EQ(window->GetPlatformWindowState(),
+              PlatformWindowState::kFullScreen);
+    waiter.Wait();
+    sync_and_dispatch();
+  }
+  EXPECT_EQ(window->GetPlatformWindowState(), PlatformWindowState::kFullScreen);
+
+  // Emulate the window manager exiting fullscreen via a window manager
+  // accelerator key (crbug.com/40260096). The platform window should exit
+  // fullscreen state and notify its delegate.
+  {
+    WMStateWaiter waiter(x11_window, "_NET_WM_STATE_FULLSCREEN", false);
+    ui::SendClientMessage(
+        x11_window, ui::GetX11RootWindow(),
+        connection->GetAtom("_NET_WM_STATE"),
+        {0,
+         static_cast<uint32_t>(connection->GetAtom("_NET_WM_STATE_FULLSCREEN")),
+         0, 1, 0});
+    waiter.Wait();
+    sync_and_dispatch();
+  }
+
+  EXPECT_EQ(window->GetPlatformWindowState(), PlatformWindowState::kNormal);
+  EXPECT_EQ(delegate.state(), PlatformWindowState::kNormal);
+
+  delegate.set_window(nullptr);
 }
 
 // TODO(crbug.com/40820331): Flaky on both Linux and ChromeOS.
@@ -709,6 +913,256 @@ TEST_F(X11WindowTest, SynchronousDestructionDuringEventDispatch) {
   // DispatchUiEvent will then continue and should return safely due to the
   // liveness check.
   window_ptr->DispatchUiEvent(&mouse_event, xev);
+}
+
+class X11WindowSyncCounterTest : public X11WindowTest {
+ protected:
+  void SetUp() override {
+    X11WindowTest::SetUp();
+    window_ = CreateX11Window(&delegate_, gfx::Rect(10, 10, 100, 100), nullptr);
+    delegate_.set_window(window_.get());
+    auto* connection = x11::Connection::Get();
+    uint32_t counter = 0;
+    if (connection->GetPropertyAs(
+            xwindow(), connection->GetAtom("_NET_WM_SYNC_REQUEST_COUNTER"),
+            &counter)) {
+      counter_ = static_cast<x11::Sync::Counter>(counter);
+    }
+  }
+
+  void TearDown() override {
+    delegate_.set_window(nullptr);
+    window_.reset();
+    X11WindowTest::TearDown();
+  }
+
+  void SendSyncRequest(uint32_t value) {
+    auto* connection = x11::Connection::Get();
+    x11::ClientMessageEvent event{
+        .format = 32,
+        .window = xwindow(),
+        .type = connection->GetAtom("WM_PROTOCOLS"),
+    };
+    event.data.data32 = {
+        static_cast<uint32_t>(connection->GetAtom("_NET_WM_SYNC_REQUEST")), 0,
+        value, 0, 0};
+    connection->DispatchEvent(x11::Event(false, std::move(event)));
+  }
+
+  void SendConfigure(const gfx::Size& size) {
+    x11::ConfigureNotifyEvent event{
+        .event = xwindow(),
+        .window = xwindow(),
+        .width = static_cast<uint16_t>(size.width()),
+        .height = static_cast<uint16_t>(size.height()),
+    };
+    x11::Connection::Get()->DispatchEvent(x11::Event(false, std::move(event)));
+  }
+
+  uint32_t GetCounterValue() {
+    auto reply = x11::Connection::Get()->sync().QueryCounter(counter_).Sync();
+    EXPECT_TRUE(reply);
+    return reply ? reply->counter_value.lo : 0;
+  }
+
+  x11::Window xwindow() const {
+    return static_cast<x11::Window>(delegate_.widget());
+  }
+
+  TestPlatformWindowDelegate delegate_;
+  std::unique_ptr<X11Window> window_;
+  x11::Sync::Counter counter_{};
+};
+
+// Tests that the sync counter is updated once a frame of the most recent
+// configured size is swapped when the WM sends several ConfigureNotify events
+// for a single _NET_WM_SYNC_REQUEST. Regression test for
+// https://crbug.com/504189540.
+TEST_F(X11WindowSyncCounterTest, MultipleConfiguresForOneSyncRequest) {
+  if (counter_ == x11::Sync::Counter{}) {
+    GTEST_SKIP() << "XSync is unavailable";
+  }
+  EXPECT_EQ(GetCounterValue(), 0u);
+
+  SendSyncRequest(1);
+  SendConfigure(gfx::Size(100, 100));
+  SendConfigure(gfx::Size(101, 101));
+
+  // A frame of the stale size must not update the counter.
+  window_->OnCompleteSwapAfterResize(gfx::Size(100, 100));
+  EXPECT_EQ(GetCounterValue(), 0u);
+
+  window_->OnCompleteSwapAfterResize(gfx::Size(101, 101));
+  EXPECT_EQ(GetCounterValue(), 1u);
+}
+
+// Tests that a new _NET_WM_SYNC_REQUEST discards the configured size from an
+// earlier request that was never acknowledged.
+TEST_F(X11WindowSyncCounterTest, NewSyncRequestResetsConfigureSize) {
+  if (counter_ == x11::Sync::Counter{}) {
+    GTEST_SKIP() << "XSync is unavailable";
+  }
+
+  SendSyncRequest(1);
+  SendConfigure(gfx::Size(120, 120));
+
+  // The counter must not be updated before the ConfigureNotify that follows
+  // the new request has been handled.
+  SendSyncRequest(2);
+  window_->OnCompleteSwapAfterResize(gfx::Size(120, 120));
+  EXPECT_EQ(GetCounterValue(), 0u);
+
+  SendConfigure(gfx::Size(130, 130));
+  window_->OnCompleteSwapAfterResize(gfx::Size(130, 130));
+  EXPECT_EQ(GetCounterValue(), 2u);
+}
+
+// Under PointerRoot focus, a window that has the pointer stays active while
+// one of its menus grabs the pointer. https://crbug.com/40134309
+TEST_F(X11WindowTest, PointerFocusSurvivesPointerGrab) {
+  ActivationTrackingWindowDelegate delegate;
+  constexpr gfx::Rect bounds(10, 10, 100, 100);
+  auto window = CreateX11Window(&delegate, bounds, nullptr);
+  delegate.set_window(window.get());
+  const auto x11_window = static_cast<x11::Window>(delegate.widget());
+  ASSERT_NE(x11_window, x11::Window::None);
+
+  // The pointer enters the window while the PointerRoot is focused.
+  DispatchCrossingEvent(x11_window, true, x11::NotifyMode::Normal,
+                        x11::NotifyDetail::Ancestor);
+  EXPECT_TRUE(delegate.active());
+
+  // Another window (e.g. a menu) grabs the pointer.  The pointer does not move,
+  // so the window still receives keyboard input and stays active.
+  DispatchCrossingEvent(x11_window, false, x11::NotifyMode::Grab,
+                        x11::NotifyDetail::Nonlinear);
+  EXPECT_TRUE(delegate.active());
+
+  // The grab ends with the pointer still in the window.
+  DispatchCrossingEvent(x11_window, true, x11::NotifyMode::Ungrab,
+                        x11::NotifyDetail::Nonlinear);
+  EXPECT_TRUE(delegate.active());
+
+  // The pointer leaves the window, so the PointerRoot no longer focuses it.
+  DispatchCrossingEvent(x11_window, false, x11::NotifyMode::Normal,
+                        x11::NotifyDetail::Ancestor);
+  EXPECT_FALSE(delegate.active());
+
+  // A grab ending with the pointer outside the window leaves it inactive.
+  DispatchCrossingEvent(x11_window, true, x11::NotifyMode::Normal,
+                        x11::NotifyDetail::Ancestor);
+  EXPECT_TRUE(delegate.active());
+  DispatchCrossingEvent(x11_window, false, x11::NotifyMode::Grab,
+                        x11::NotifyDetail::Nonlinear);
+  EXPECT_TRUE(delegate.active());
+  DispatchCrossingEvent(x11_window, false, x11::NotifyMode::Ungrab,
+                        x11::NotifyDetail::Nonlinear);
+  EXPECT_FALSE(delegate.active());
+
+  delegate.set_window(nullptr);
+}
+
+// Under PointerRoot focus, a window stays active while the pointer moves into
+// a window that has capture, e.g. its menu, and the activation change is
+// applied when capture is released. https://crbug.com/40134309
+TEST_F(X11WindowTest, PointerFocusDeferredWhileCaptured) {
+  ActivationTrackingWindowDelegate delegate;
+  auto window =
+      CreateX11Window(&delegate, gfx::Rect(10, 10, 100, 100), nullptr);
+  delegate.set_window(window.get());
+  const auto x11_window = static_cast<x11::Window>(delegate.widget());
+  ASSERT_NE(x11_window, x11::Window::None);
+
+  TestPlatformWindowDelegate menu_delegate;
+  auto menu =
+      CreateX11Window(&menu_delegate, gfx::Rect(50, 50, 100, 100), nullptr);
+  menu_delegate.set_window(menu.get());
+
+  DispatchCrossingEvent(x11_window, true, x11::NotifyMode::Normal,
+                        x11::NotifyDetail::Ancestor);
+  EXPECT_TRUE(delegate.active());
+
+  // The pointer moves into the menu, which has capture.
+  menu->SetCapture();
+  DispatchCrossingEvent(x11_window, false, x11::NotifyMode::Normal,
+                        x11::NotifyDetail::Nonlinear);
+  EXPECT_TRUE(delegate.active());
+
+  // Capture is released with the pointer outside the window.
+  menu->ReleaseCapture();
+  RunPendingTasks();
+  EXPECT_FALSE(delegate.active());
+
+  // The pointer moves into the menu and back before capture is released.
+  DispatchCrossingEvent(x11_window, true, x11::NotifyMode::Normal,
+                        x11::NotifyDetail::Ancestor);
+  EXPECT_TRUE(delegate.active());
+  menu->SetCapture();
+  DispatchCrossingEvent(x11_window, false, x11::NotifyMode::Normal,
+                        x11::NotifyDetail::Nonlinear);
+  DispatchCrossingEvent(x11_window, true, x11::NotifyMode::Normal,
+                        x11::NotifyDetail::Nonlinear);
+  EXPECT_TRUE(delegate.active());
+  menu->ReleaseCapture();
+  RunPendingTasks();
+  EXPECT_TRUE(delegate.active());
+
+  menu_delegate.set_window(nullptr);
+  delegate.set_window(nullptr);
+}
+
+// Activating an override-redirect window gives it input focus directly with
+// SetInputFocus and marks it active right away. Any other window must then be
+// deactivated right away too, instead of when its FocusOut event is processed
+// later, which may be after the override-redirect window was closed.
+// https://crbug.com/372283580
+TEST_F(X11WindowTest, ActivatingOverrideRedirectWindowDeactivatesOthers) {
+  ActivationTrackingWindowDelegate delegate;
+  auto window =
+      CreateX11Window(&delegate, gfx::Rect(10, 10, 100, 100), nullptr);
+  delegate.set_window(window.get());
+  const auto x11_window = static_cast<x11::Window>(delegate.widget());
+  ASSERT_NE(x11_window, x11::Window::None);
+
+  ActivationTrackingWindowDelegate bubble_delegate;
+  PlatformWindowInitProperties bubble_params(gfx::Rect(50, 50, 100, 100));
+  bubble_params.type = PlatformWindowType::kBubble;
+  auto bubble = std::make_unique<X11Window>(&bubble_delegate);
+  bubble->Initialize(std::move(bubble_params));
+  bubble_delegate.set_window(bubble.get());
+
+  auto dispatch_focus_event = [](x11::Window target, bool focus_in) {
+    x11::FocusEvent focus_event;
+    focus_event.opcode = focus_in ? x11::FocusEvent::In : x11::FocusEvent::Out;
+    focus_event.event = target;
+    focus_event.mode = x11::NotifyMode::Normal;
+    focus_event.detail = x11::NotifyDetail::Nonlinear;
+    x11::Connection::Get()->DispatchEvent(
+        x11::Event(false, std::move(focus_event)));
+  };
+
+  // The window manager focuses the main window.
+  dispatch_focus_event(x11_window, true);
+  EXPECT_TRUE(delegate.active());
+
+  bubble->Show(false);
+  bubble->Activate();
+  EXPECT_TRUE(bubble_delegate.active());
+  EXPECT_FALSE(delegate.active());
+
+  // The FocusOut that the X server sends for the main window must not change
+  // anything.
+  dispatch_focus_event(x11_window, false);
+  EXPECT_FALSE(delegate.active());
+  EXPECT_TRUE(bubble_delegate.active());
+
+  // When the bubble is closed, focus returns to the main window.
+  bubble_delegate.set_window(nullptr);
+  bubble.reset();
+  dispatch_focus_event(x11_window, true);
+  EXPECT_TRUE(delegate.active());
+
+  delegate.set_window(nullptr);
 }
 
 }  // namespace ui

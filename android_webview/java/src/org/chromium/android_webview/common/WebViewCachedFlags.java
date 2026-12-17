@@ -55,6 +55,13 @@ public class WebViewCachedFlags {
     private static final String CACHED_ENABLED_FLAGS_PREF = "CachedFlagsEnabled";
     private static final String CACHED_DISABLED_FLAGS_PREF = "CachedFlagsDisabled";
     private static final String CACHED_PARAMS_PREF = "CachedParams";
+
+    /**
+     * The delay param of AwFeatures.WEBVIEW_LOWER_WARM_UP_PROCESS_PRIORITY. Defaults to 10 seconds.
+     * 0 lowers the warm-up renderer right away. A negative value disables lowering.
+     */
+    public static final String LOWER_PRIORITY_DELAY_MS_PARAM = "lower_priority_delay_ms";
+
     private static final String CACHED_FLAGS_EXIST_HISTOGRAM_NAME =
             "Android.WebView.CachedFlagsExist";
 
@@ -76,6 +83,7 @@ public class WebViewCachedFlags {
     private final Set<String> mOverrideDisabled;
     private final Map<String, String> mDefaultParams;
     private final Map<String, String> mOverrideParams;
+    private final boolean mLogEarlyAccess;
     private volatile boolean mIsStartupComplete;
 
     /*
@@ -108,6 +116,9 @@ public class WebViewCachedFlags {
     private static final Map<String, @DefaultState Integer> FLAG_DEFINITIONS =
             Map.ofEntries(
                     Map.entry(AwFeatures.WEBVIEW_BACKGROUND_CLASS_PRELOADING, DefaultState.ENABLED),
+                    Map.entry(
+                            AwFeatures.WEBVIEW_SKIP_CACHED_FLAGS_EARLY_ACCESS_LOGGING,
+                            DefaultState.ENABLED),
                     Map.entry(AwFeatures.WEBVIEW_AW_CLASS_PRELOADER, DefaultState.ENABLED),
                     Map.entry(AwFeatures.WEBVIEW_MOVE_WORK_TO_PROVIDER_INIT, DefaultState.DISABLED),
                     Map.entry(
@@ -116,9 +127,8 @@ public class WebViewCachedFlags {
                     Map.entry(AwFeatures.WEBVIEW_EARLY_TRACING_INIT, DefaultState.DISABLED),
                     Map.entry(AwFeatures.WEBVIEW_BACKGROUND_TRACING_INIT, DefaultState.DISABLED),
                     Map.entry(AwFeatures.WEBVIEW_EARLY_STARTUP_TRACING, DefaultState.DISABLED),
-                    Map.entry(AwFeatures.WEBVIEW_REDUCED_SEED_EXPIRATION, DefaultState.DISABLED),
-                    Map.entry(
-                            AwFeatures.WEBVIEW_REDUCED_SEED_REQUEST_PERIOD, DefaultState.DISABLED),
+                    Map.entry(AwFeatures.WEBVIEW_REDUCED_SEED_EXPIRATION, DefaultState.ENABLED),
+                    Map.entry(AwFeatures.WEBVIEW_REDUCED_SEED_REQUEST_PERIOD, DefaultState.ENABLED),
                     Map.entry(
                             TracingServiceFeatures.ENABLE_PERFETTO_SYSTEM_TRACING,
                             DefaultState.DISABLED),
@@ -158,9 +168,18 @@ public class WebViewCachedFlags {
                             DefaultState.DISABLED),
                     Map.entry(AwFeatures.WEBVIEW_CROSS_ORIGIN_ALLOWLIST_API, DefaultState.ENABLED),
                     Map.entry(AwFeatures.WEBVIEW_INIT_IN_CONSTRUCTOR, DefaultState.DISABLED),
-                    Map.entry(AwFeatures.WEBVIEW_RELAX_DATA_DIR_LOCKING, DefaultState.DISABLED));
+                    Map.entry(AwFeatures.WEBVIEW_RELAX_DATA_DIR_LOCKING, DefaultState.DISABLED),
+                    Map.entry(AwFeatures.WEBVIEW_WEB_GRAPHICS_SWITCH_ENABLED, DefaultState.ENABLED),
+                    Map.entry(
+                            AwFeatures.WEBVIEW_LOWER_WARM_UP_PROCESS_PRIORITY,
+                            DefaultState.DISABLED));
 
-    private static final Map<String, String> PARAM_DEFINITIONS = Map.of();
+    private static final Map<String, String> PARAM_DEFINITIONS =
+            Map.ofEntries(
+                    param(
+                            AwFeatures.WEBVIEW_LOWER_WARM_UP_PROCESS_PRIORITY,
+                            LOWER_PRIORITY_DELAY_MS_PARAM,
+                            "10000"));
 
     /**
      * Initializes the singleton instance and reads the cached values from prefs. This method must
@@ -214,9 +233,7 @@ public class WebViewCachedFlags {
         }
     }
 
-    /**
-     * @return the singleton instance of this class.
-     */
+    /** Returns the singleton instance of this class. */
     public static WebViewCachedFlags get() {
         synchronized (sLock) {
             if (sInstance == null) {
@@ -239,15 +256,32 @@ public class WebViewCachedFlags {
             RecordHistogram.recordSparseHistogram("Variations.FeatureAccess", featureHash);
         }
 
-        // In addition to the general access log, we also log "Variations.FeatureAccessEarly" if the
-        // feature is accessed before startup is complete.
-        if (!mIsStartupComplete && mFeaturesLoggedEarly.add(feature)) {
+        // Cached flags are not logged to "Variations.FeatureAccessEarly" by default, even though
+        // they are read before startup completes. That histogram means that Finch had no effect on
+        // the read. A cached flag holds the Finch state saved by the previous run, so Finch still
+        // controls it, one launch later. The WebViewSkipCachedFlagsEarlyAccessLogging kill switch
+        // restores the old logging.
+        if (mLogEarlyAccess && !mIsStartupComplete && mFeaturesLoggedEarly.add(feature)) {
             if (!featureHashInitialized) {
                 featureHash = hashFieldTrialName(feature);
-                featureHashInitialized = true;
             }
             RecordHistogram.recordSparseHistogram("Variations.FeatureAccessEarly", featureHash);
         }
+    }
+
+    /**
+     * Returns the cached state of a feature without logging the access: the cached override if
+     * there is one, otherwise the registered default, or null if the feature is not registered.
+     */
+    private @Nullable Boolean getCachedState(String feature) {
+        if (mOverrideEnabled.contains(feature)) {
+            return true;
+        } else if (mOverrideDisabled.contains(feature)) {
+            return false;
+        } else if (mDefaults.containsKey(feature)) {
+            return mDefaults.get(feature) == DefaultState.ENABLED;
+        }
+        return null;
     }
 
     /**
@@ -258,14 +292,11 @@ public class WebViewCachedFlags {
      */
     public boolean isCachedFeatureEnabled(String feature) {
         logFeatureAccess(feature);
-        if (mOverrideEnabled.contains(feature)) {
-            return true;
-        } else if (mOverrideDisabled.contains(feature)) {
-            return false;
-        } else if (mDefaults.containsKey(feature)) {
-            return mDefaults.get(feature) == DefaultState.ENABLED;
+        Boolean state = getCachedState(feature);
+        if (state == null) {
+            throw new IllegalArgumentException("Cached feature not registered");
         }
-        throw new IllegalArgumentException("Cached feature not registered");
+        return state;
     }
 
     /**
@@ -372,6 +403,12 @@ public class WebViewCachedFlags {
                 mOverrideParams.put(toParamKey(parts[0], parts[1]), parts[2]);
             }
         }
+
+        // Read without logging, since this flag only controls the logging itself. Unregistered
+        // (e.g. in tests) means the default, i.e. no early access logging.
+        Boolean skipEarlyAccessLogging =
+                getCachedState(AwFeatures.WEBVIEW_SKIP_CACHED_FLAGS_EARLY_ACCESS_LOGGING);
+        mLogEarlyAccess = skipEarlyAccessLogging != null && !skipEarlyAccessLogging;
 
         prefs.edit()
                 .remove(CACHED_ENABLED_FLAGS_PREF)

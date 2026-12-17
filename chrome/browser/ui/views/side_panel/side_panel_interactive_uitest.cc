@@ -9,7 +9,6 @@
 #include "base/test/bind.h"
 #include "base/test/gtest_util.h"
 #include "base/test/metrics/histogram_tester.h"
-#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
@@ -44,19 +43,17 @@
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
 #include "chrome/common/read_anything/read_anything.mojom.h"
 #include "chrome/common/webui_url_constants.h"
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
-#include "chrome/test/base/scoped_channel_override.h"
-#endif
 #include "chrome/test/interaction/interaction_test_util_browser.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "chrome/test/interaction/tracked_element_webcontents.h"
 #include "chrome/test/interaction/webcontents_interaction_test_util.h"
 #include "chrome/test/user_education/interactive_feature_promo_test.h"
-#include "components/enterprise/isolated_mode/isolated_mode_features.h"
+#include "components/enterprise/isolated_mode/scoped_isolated_mode_override_for_testing.h"
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/prefs/pref_service.h"
 #include "components/reading_list/core/reading_list_entry.h"
 #include "content/public/test/browser_test.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/actions/actions.h"
@@ -498,19 +495,9 @@ IN_PROC_BROWSER_TEST_F(PinnedSidePanelInteractiveTest,
 
 class SidePanelEnterpriseIsolatedModeTest
     : public PinnedSidePanelInteractiveTest {
- public:
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    PinnedSidePanelInteractiveTest::SetUpCommandLine(command_line);
-    command_line->AppendSwitch(
-        enterprise_isolated_mode::switches::
-            kForceEnterpriseIsolatedModeReplacesIncognito);
-  }
-
  private:
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
-  chrome::ScopedChannelOverride channel_override_{
-      chrome::ScopedChannelOverride::Channel::kDev};
-#endif
+  enterprise_isolated_mode::ScopedIsolatedModeOverrideForTesting
+      scoped_isolated_mode_;
 };
 
 IN_PROC_BROWSER_TEST_F(SidePanelEnterpriseIsolatedModeTest,
@@ -925,4 +912,71 @@ IN_PROC_BROWSER_TEST_F(PinnedSidePanelInteractiveTest,
 
       // Verify it is no longer pinned and is removed from the toolbar.
       CheckActionPinnedToToolbar(kActionSidePanelShowReadingList, false));
+}
+
+IN_PROC_BROWSER_TEST_F(SidePanelInteractiveTest, GetAccessiblePanes) {
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSidePanelReadyIndicatorId);
+  SidePanel* side_panel =
+      BrowserView::GetBrowserViewForBrowser(browser())->side_panel();
+  ASSERT_NE(side_panel, nullptr);
+  ASSERT_FALSE(side_panel->GetVisible());
+
+  // When hidden/closed with an empty content parent, falls back to `this`.
+  std::vector<views::View*> panes;
+  side_panel->GetAccessiblePanes(&panes);
+  EXPECT_THAT(panes, testing::ElementsAre(side_panel));
+
+  views::View sub_pane_1;
+  views::View sub_pane_2;
+
+  RunTestSequence(
+      RegisterAndShowBasicSidePanel(kSidePanelReadyIndicatorId), Do([&]() {
+        ASSERT_TRUE(side_panel->GetVisible());
+        ASSERT_FALSE(side_panel->GetContentParentView()->children().empty());
+        views::View* content_view =
+            side_panel->GetContentParentView()->children()[0];
+
+        // Without an accessible-panes callback, falls back to `side_panel`.
+        panes.clear();
+        side_panel->GetAccessiblePanes(&panes);
+        EXPECT_THAT(panes, testing::ElementsAre(side_panel));
+
+        // Returning an empty sub-pane list also falls back to `side_panel`.
+        SidePanel::SetAccessiblePanesCallback(
+            content_view,
+            base::BindRepeating(
+                []() -> std::vector<views::View*> { return {}; }));
+        panes.clear();
+        side_panel->GetAccessiblePanes(&panes);
+        EXPECT_THAT(panes, testing::ElementsAre(side_panel));
+
+        // Custom sub-panes are only supported for headerless entries.
+        side_panel->RemoveHeaderView();
+
+        // With custom sub-panes, visible `resize_area_` precedes `sub_panes`.
+        SidePanel::SetAccessiblePanesCallback(
+            content_view,
+            base::BindLambdaForTesting([&]() -> std::vector<views::View*> {
+              return {&sub_pane_1, &sub_pane_2};
+            }));
+        panes.clear();
+        side_panel->GetAccessiblePanes(&panes);
+        EXPECT_THAT(panes,
+                    testing::ElementsAre(side_panel->resize_area_for_testing(),
+                                         &sub_pane_1, &sub_pane_2));
+
+        // Hidden `resize_area_` is omitted.
+        side_panel->resize_area_for_testing()->SetVisible(false);
+        panes.clear();
+        side_panel->GetAccessiblePanes(&panes);
+        EXPECT_THAT(panes, testing::ElementsAre(&sub_pane_1, &sub_pane_2));
+        side_panel->resize_area_for_testing()->SetVisible(true);
+
+        // Clearing the callback restores the default `side_panel` fallback and
+        // releases references to stack-local sub-panes.
+        SidePanel::SetAccessiblePanesCallback(content_view, {});
+        panes.clear();
+        side_panel->GetAccessiblePanes(&panes);
+        EXPECT_THAT(panes, testing::ElementsAre(side_panel));
+      }));
 }

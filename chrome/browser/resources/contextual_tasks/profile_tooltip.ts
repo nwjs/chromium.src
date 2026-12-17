@@ -8,7 +8,6 @@ import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 
 import {getCss} from './profile_tooltip.css.js';
 import {getHtml} from './profile_tooltip.html.js';
-import type {UnboundedElement} from './utils.js';
 
 // Hover delays matching the OneGoogle Bar account tooltip (`ogb.ui.Tooltip`,
 // which keeps the `goog.ui.Tooltip` 500ms show delay and sets a 100ms hide
@@ -80,7 +79,7 @@ export class ProfileTooltipElement extends CrLitElement {
   override updated(changedProperties: PropertyValues<this>) {
     super.updated(changedProperties);
     // Recenter under the anchor when the content width changes while open.
-    if (this.open_ && this.anchor_ &&
+    if (this.open_ && this.anchor_ && !this.useUnbounded_ &&
         (changedProperties.has('fullName') || changedProperties.has('email'))) {
       this.position_(this.anchor_);
     }
@@ -125,15 +124,20 @@ export class ProfileTooltipElement extends CrLitElement {
       return;
     }
 
-    this.position_(anchor);
-
     if (useUnbounded) {
-      this.$.tooltip.showUnboundedElement?.().catch(err => {
+      this.$.tooltip.style.left = '';
+      this.$.tooltip.style.top = '';
+      this.$.tooltip.showUnboundedElement?.({source: anchor}).catch(err => {
         if (err instanceof DOMException && err.name === 'AbortError') {
           return;
         }
         this.useUnbounded_ = false;
+        if (this.open_ && this.anchor_) {
+          this.position_(this.anchor_);
+        }
       });
+    } else {
+      this.position_(anchor);
     }
   }
 

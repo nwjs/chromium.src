@@ -8,85 +8,149 @@ import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.Opcodes;
 
+import org.chromium.bytecode.MethodCheckerClassAdapter.ParentCache;
+
 import java.io.File;
 import java.io.IOException;
-import java.net.MalformedURLException;
-import java.net.URL;
-import java.net.URLClassLoader;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Java application that modifies all implementations of "draw", "onMeasure" and "onLayout" on all
  * {@link android.view.View} subclasses to wrap them in trace events.
  */
 public class TraceEventAdder extends ByteCodeRewriter {
-    private ArrayList<MethodDescription> mMethodsToTrace;
+    // Cap worker threads because this runs as one build step alongside other compile/dex actions.
+    private static final int MAX_WORKER_THREADS = 4;
 
-    /**
-     * Loads a list of jars and returns a ClassLoader capable of loading all classes found in the
-     * given jars.
-     */
-    static ClassLoader loadJars(Collection<String> paths) {
-        URL[] jarUrls = new URL[paths.size()];
-        int i = 0;
-        for (String path : paths) {
-            try {
-                jarUrls[i++] = new File(path).toURI().toURL();
-            } catch (MalformedURLException e) {
-                throw new RuntimeException(e);
-            }
-        }
-        return new URLClassLoader(jarUrls);
-    }
+    private final ParentCache mParentCache;
+    private ArrayList<MethodDescription> mMethodsToTrace;
 
     public static void main(String[] args) throws IOException {
         // Invoke this script using //build/android/gyp/trace_event_bytecode_rewriter.py
-        args = ByteCodeRewriter.expandArgs(args);
+        ClassHierarchy.ParsedArgs parsed = ClassHierarchy.ParsedArgs.parse(args);
+        String[] positionalArgs = parsed.positionalArgs;
 
-        if (args.length < 2) {
+        if (positionalArgs.length < 2) {
             System.err.println(
-                    "Expected arguments: <':' separated list of input jar paths> "
-                            + "<':' separated list of output jar paths>");
+                    "Expected arguments: [--classpath <cp>]"
+                            + " <':' separated list of input jar paths>"
+                            + " <':' separated list of output jar paths>");
             System.exit(1);
         }
 
-        String[] inputJars = args[0].split(":");
-        String[] outputJars = args[1].split(":");
+        String[] inputJars = positionalArgs[0].split(":");
+        String[] outputJars = positionalArgs[1].split(":");
 
-        assert inputJars.length >= outputJars.length
-                : "Input list must be a superset of the output list, where the "
-                        + "first N entries match, and N is the length of the output list."
-                        + inputJars.length
-                        + " Outputs: "
-                        + outputJars.length;
+        if (inputJars.length < outputJars.length) {
+            throw new IllegalArgumentException(
+                    "Input list must be a superset of the output list, where the "
+                            + "first N entries match, and N is the length of the output list. "
+                            + "Inputs: "
+                            + inputJars.length
+                            + " Outputs: "
+                            + outputJars.length);
+        }
 
         // outputJars[n] must be the same as inputJars[n] but with a suffix, validate this.
         for (int i = 0; i < outputJars.length; i++) {
-            File inputJarPath = new File(inputJars[i]);
-            String inputJarFilename = inputJarPath.getName();
-            File outputJarPath = new File(outputJars[i]);
-
-            String inputFilenameNoExtension =
-                    inputJarFilename.substring(0, inputJarFilename.lastIndexOf(".jar"));
+            String inputJarFilename = new File(inputJars[i]).getName();
+            String outputJarFilename = new File(outputJars[i]).getName();
+            int jarExtIdx = inputJarFilename.lastIndexOf(".jar");
+            if (jarExtIdx < 0) {
+                throw new IllegalArgumentException(
+                        "Expected .jar input path, got: " + inputJars[i]);
+            }
+            String inputFilenameNoExtension = inputJarFilename.substring(0, jarExtIdx);
 
             // Ensuring that for every output, we have the matching input.
-            assert outputJarPath.getName().startsWith(inputFilenameNoExtension);
+            if (!outputJarFilename.startsWith(inputFilenameNoExtension)) {
+                throw new IllegalArgumentException(
+                        "Output jar "
+                                + outputJarFilename
+                                + " does not start with "
+                                + inputFilenameNoExtension);
+            }
         }
 
-        ArrayList<String> classPathJarsPaths = new ArrayList<>();
+        ArrayList<String> classPathJarsPaths = new ArrayList<>(parsed.classpath);
         classPathJarsPaths.addAll(Arrays.asList(inputJars));
-        ClassLoader classPathJarsClassLoader = loadJars(classPathJarsPaths);
 
-        TraceEventAdder adder = new TraceEventAdder(classPathJarsClassLoader);
-        for (int i = 0; i < outputJars.length; i++) {
-            adder.rewrite(new File(inputJars[i]), new File(outputJars[i]));
+        try (ClassHierarchy classHierarchy = new ClassHierarchy(classPathJarsPaths)) {
+            ParentCache parentCache = new ParentCache(classHierarchy);
+            rewriteAll(classHierarchy, parentCache, inputJars, outputJars);
         }
     }
 
-    TraceEventAdder(ClassLoader classLoader) {
-        super(classLoader);
+    private static void rewriteAll(
+            ClassHierarchy classHierarchy,
+            ParentCache parentCache,
+            String[] inputJars,
+            String[] outputJars)
+            throws IOException {
+        int numThreads =
+                Math.min(
+                        outputJars.length,
+                        Math.min(Runtime.getRuntime().availableProcessors(), MAX_WORKER_THREADS));
+        AtomicInteger nextIndex = new AtomicInteger();
+        AtomicReference<Throwable> firstError = new AtomicReference<>();
+        Runnable workerTask =
+                () -> {
+                    TraceEventAdder adder = new TraceEventAdder(classHierarchy, parentCache);
+                    while (firstError.get() == null) {
+                        int idx = nextIndex.getAndIncrement();
+                        if (idx >= outputJars.length) {
+                            break;
+                        }
+                        try {
+                            adder.rewrite(new File(inputJars[idx]), new File(outputJars[idx]));
+                        } catch (Throwable e) {
+                            firstError.compareAndSet(null, e);
+                            return;
+                        }
+                    }
+                };
+        Thread[] workers = new Thread[Math.max(0, numThreads - 1)];
+        for (int t = 0; t < workers.length; t++) {
+            workers[t] = new Thread(workerTask);
+            workers[t].start();
+        }
+        workerTask.run();
+        boolean interrupted = false;
+        for (Thread worker : workers) {
+            while (true) {
+                try {
+                    worker.join();
+                    break;
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                    firstError.compareAndSet(null, e);
+                }
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        Throwable err = firstError.get();
+        if (err instanceof IOException) {
+            throw (IOException) err;
+        }
+        if (err instanceof RuntimeException) {
+            throw (RuntimeException) err;
+        }
+        if (err instanceof Error) {
+            throw (Error) err;
+        }
+        if (err != null) {
+            throw new RuntimeException(err);
+        }
+    }
+
+    TraceEventAdder(ClassHierarchy classHierarchy, ParentCache parentCache) {
+        super(classHierarchy);
+        mParentCache = parentCache;
     }
 
     @Override
@@ -96,6 +160,13 @@ public class TraceEventAdder extends ByteCodeRewriter {
 
     @Override
     protected boolean shouldRewriteClass(ClassReader classReader) {
+        int access = classReader.getAccess();
+        if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_INTERFACE)) != 0
+                || !MethodCheckerClassAdapter.shouldTraceClass(
+                        classReader.getClassName(), getClassHierarchy())) {
+            return false;
+        }
+
         mMethodsToTrace =
                 new ArrayList<>(
                         Arrays.asList(
@@ -127,12 +198,13 @@ public class TraceEventAdder extends ByteCodeRewriter {
                                         Opcodes.ACC_PUBLIC)));
 
         // This adapter will modify mMethodsToTrace to indicate which methods already exist in the
-        // class and which ones need to be overridden. In case the class is not an Android view
-        // we'll clear the list and skip rewriting.
+        // class and which ones need to be overridden.
         MethodCheckerClassAdapter methodChecker =
-                new MethodCheckerClassAdapter(mMethodsToTrace, getClassLoader());
+                new MethodCheckerClassAdapter(mMethodsToTrace, mParentCache);
 
-        classReader.accept(methodChecker, ClassReader.EXPAND_FRAMES);
+        classReader.accept(
+                methodChecker,
+                ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
 
         return !mMethodsToTrace.isEmpty();
     }

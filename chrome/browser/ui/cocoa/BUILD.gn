@@ -169,6 +169,7 @@ source_set("cocoa") {
     "//chrome/browser/ui/tabs/saved_tab_groups",
     "//chrome/browser/ui/views/frame:browser_native_widget_mac",
     "//chrome/browser/ui/views/frame:browser_view_header",
+    "//chrome/browser/ui/waap:window_creation",
     "//chrome/browser/ui/window_metadata",
     "//chrome/browser/web_applications",
     "//components/bookmarks/browser",
@@ -254,6 +255,7 @@ source_set("unit_tests") {
     "//chrome/browser/search_engines",
     "//chrome/browser/search_engines:test_support",
     "//chrome/browser/sessions",
+    "//chrome/browser/signin",
     "//chrome/browser/spellchecker",
     "//chrome/browser/status_icons",
     "//chrome/browser/tab_group_sync:factories",
@@ -280,6 +282,7 @@ source_set("unit_tests") {
     "//components/bookmarks/common",
     "//components/bookmarks/test",
     "//components/favicon_base",
+    "//components/keyed_service/core",
     "//components/os_crypt/async/browser:test_support",
     "//components/pref_registry",
     "//components/prefs",
@@ -350,6 +353,9 @@ source_set("browser_tests") {
     "//chrome/browser/devtools:test_support",
     "//chrome/browser/lifetime",
     "//chrome/browser/profiles",
+    "//chrome/browser/profiles:profile_manager",
+    "//chrome/browser/profiles:profile_util",
+    "//chrome/browser/signin",
     "//chrome/browser/spellchecker",
     "//chrome/browser/tab_group_sync:factories",
     "//chrome/browser/ui:browser_tabstrip",
@@ -404,6 +410,12 @@ source_set("browser_tests") {
     "//ui/menus",
     "//ui/views",
     "//ui/views:test_support",
+  ]
+
+  data = [
+    # Source file, but loaded by applescript_test_utils.mm to generate a working
+    # test environment.
+    "applescript/scripting.sdef",
   ]
 }
 

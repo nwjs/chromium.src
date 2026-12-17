@@ -7,13 +7,23 @@
 #import <UIKit/UIKit.h>
 
 #import <optional>
+#import <string>
 
 #import "base/command_line.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/metrics/histogram_tester.h"
 #import "base/test/metrics/user_action_tester.h"
+#import "base/test/run_until.h"
 #import "base/test/scoped_feature_list.h"
+#import "base/values.h"
+#import "components/password_manager/core/common/remote_actor/remote_actor_features.h"
+#import "components/policy/core/common/policy_pref_names.h"
 #import "components/prefs/pref_service.h"
+#import "components/search_engines/default_search_manager.h"
+#import "components/search_engines/template_url.h"
+#import "components/search_engines/template_url_data.h"
+#import "components/search_engines/template_url_service.h"
+#import "components/sync_preferences/testing_pref_service_syncable.h"
 #import "google_apis/gaia/gaia_id.h"
 #import "ios/chrome/app/application_delegate/app_state.h"
 #import "ios/chrome/app/application_delegate/startup_information.h"
@@ -22,11 +32,18 @@
 #import "ios/chrome/app/profile/profile_state.h"
 #import "ios/chrome/app/startup/app_launch_metrics.h"
 #import "ios/chrome/app/startup/app_startup_utils.h"
+#import "ios/chrome/app/task_request_for_xcallback_url_context_testing.h"
+#import "ios/chrome/browser/app_switcher/test/test_app_switcher_helper.h"
 #import "ios/chrome/browser/default_browser/model/utils.h"
 #import "ios/chrome/browser/default_browser/model/utils_test_support.h"
 #import "ios/chrome/browser/first_run/model/first_run_metrics.h"
 #import "ios/chrome/browser/flags/chrome_switches.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
+#import "ios/chrome/browser/lens/ui_bundled/lens_availability.h"
+#import "ios/chrome/browser/passwords/model/remote_actor/remote_actor_constants.h"
+#import "ios/chrome/browser/passwords/model/remote_actor/remote_actor_metrics.h"
+#import "ios/chrome/browser/policy/model/policy_util.h"
+#import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_controller.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/coordinator/scene/test/fake_scene_state.h"
@@ -39,12 +56,17 @@
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/google_one_commands.h"
+#import "ios/chrome/browser/shared/public/commands/lens_commands.h"
+#import "ios/chrome/browser/shared/public/commands/search_image_with_lens_command.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_params.h"
 #import "ios/chrome/common/app_group/app_group_constants.h"
+#import "ios/chrome/test/providers/app_switcher/test_app_switcher.h"
+#import "ios/chrome/test/providers/application_mode_fetcher/test_application_mode_fetcher.h"
 #import "ios/web/public/test/web_task_environment.h"
+#import "net/base/apple/url_conversions.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
@@ -64,6 +86,8 @@
 @property(nonatomic, assign) TabOpeningPostOpeningAction completionAction;
 // Whether the post-opening completion was executed.
 @property(nonatomic, assign) BOOL completionActionExecuted;
+// Whether a tab was requested to be opened.
+@property(nonatomic, assign) BOOL tabOpeningRequested;
 
 @end
 
@@ -82,6 +106,7 @@
                                  withUrlLoadParams:(UrlLoadParams)urlLoadParams
                                     dismissOmnibox:(BOOL)dismissOmnibox
                                         completion:(ProceduralBlock)completion {
+  self.tabOpeningRequested = YES;
   self.targetMode = targetMode;
   self.urlLoadParams = urlLoadParams;
   self.dismissOmnibox = dismissOmnibox;
@@ -109,7 +134,11 @@ class TaskRequestForURLContextTest : public PlatformTest {
     mock_startup_information_ = OCMProtocolMock(@protocol(StartupInformation));
     app_state_ =
         [[AppState alloc] initWithStartupInformation:mock_startup_information_];
-    profile_ = TestProfileIOS::Builder().Build();
+    TestProfileIOS::Builder builder;
+    builder.AddTestingFactory(
+        ios::TemplateURLServiceFactory::GetInstance(),
+        ios::TemplateURLServiceFactory::GetDefaultFactory());
+    profile_ = std::move(builder).Build();
     profile_state_ = [[ProfileState alloc] initWithAppState:app_state_];
     profile_state_.profile = profile_.get();
     scene_state_ = [[FakeSceneState alloc] initWithProfile:profile_.get()];
@@ -183,6 +212,16 @@ class TaskRequestForURLContextTest : public PlatformTest {
   void WriteRecentAppGroupCommand(NSString* command,
                                   NSString* caller_app,
                                   NSString* external_text) {
+    WriteRecentAppGroupCommand(command, caller_app, external_text,
+                               /*external_data=*/nil);
+  }
+
+  // Writes a recent App Group `command` sent by `caller_app`, with an optional
+  // `external_text` and `external_data`, to the shared defaults.
+  void WriteRecentAppGroupCommand(NSString* command,
+                                  NSString* caller_app,
+                                  NSString* external_text,
+                                  NSData* external_data) {
     NSMutableDictionary* dictionary = [@{
       base::SysUTF8ToNSString(app_group::kChromeAppGroupCommandAppPreference) :
           caller_app,
@@ -194,6 +233,10 @@ class TaskRequestForURLContextTest : public PlatformTest {
     if (external_text) {
       dictionary[base::SysUTF8ToNSString(
           app_group::kChromeAppGroupCommandTextPreference)] = external_text;
+    }
+    if (external_data) {
+      dictionary[base::SysUTF8ToNSString(
+          app_group::kChromeAppGroupCommandDataPreference)] = external_data;
     }
     WriteAppGroupCommand(dictionary);
   }
@@ -212,6 +255,57 @@ class TaskRequestForURLContextTest : public PlatformTest {
     scene_state_.controller = tab_opener;
     [request execute];
     return tab_opener;
+  }
+
+  // Same as `ExecuteAppGroupCommandRequest()`, with Lens available, as Lens is
+  // not supported in tests.
+  TaskRequestURLContextTestTabOpener* ExecuteAppGroupCommandRequestWithLens() {
+    TaskRequestForURLContext* request = [TaskRequestForURLContext
+        taskRequestWithURLContext:CreateMockURLContext(
+                                      [NSURL URLWithString:kAppGroupCommandURL])
+                       sceneState:scene_state_
+                      isColdStart:YES];
+    TaskRequestURLContextTestTabOpener* tab_opener =
+        [[TaskRequestURLContextTestTabOpener alloc]
+            initWithSceneState:scene_state_];
+    scene_state_.controller = tab_opener;
+    id request_mock = OCMPartialMock(request);
+    OCMStub([request_mock
+                shouldSearchImageWithLens:static_cast<TemplateURLService*>(
+                                              [OCMArg anyPointer])])
+        .andReturn(YES);
+    [request execute];
+    // Lens availability is only checked when the request executes.
+    [request_mock stopMocking];
+    return tab_opener;
+  }
+
+  // Dispatches the Lens commands of the current browser to a mock, returning
+  // the commands it receives.
+  NSMutableArray<SearchImageWithLensCommand*>* RecordLensCommands() {
+    id mock_lens_handler = OCMProtocolMock(@protocol(LensCommands));
+    NSMutableArray<SearchImageWithLensCommand*>* received_commands =
+        [NSMutableArray array];
+    OCMStub([mock_lens_handler
+        searchImageWithLens:[OCMArg checkWithBlock:^BOOL(
+                                        SearchImageWithLensCommand* command) {
+          [received_commands addObject:command];
+          return YES;
+        }]]);
+    [scene_state_.browserProviderInterface.currentBrowser
+            ->GetCommandDispatcher()
+        startDispatchingToTarget:mock_lens_handler
+                     forProtocol:@protocol(LensCommands)];
+    return received_commands;
+  }
+
+  // Returns the PNG data of a decodable image.
+  NSData* CreateDecodableImageData() {
+    UIGraphicsImageRenderer* renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(1, 1)];
+    return
+        [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext* context){
+        }];
   }
 
   // Returns whether an App Group command is in the shared defaults.
@@ -238,9 +332,66 @@ class TaskRequestForURLContextTest : public PlatformTest {
                       isColdStart:YES];
   }
 
+  // Sets a default search engine so that search URLs can be generated.
+  void SetUpDefaultSearchEngine() {
+    SetUpDefaultSearchEngine(u"test", /*supports_image_search=*/false);
+  }
+
+  // Sets a default search engine that can also search images.
+  void SetUpImageSearchDefaultSearchEngine() {
+    SetUpDefaultSearchEngine(u"image", /*supports_image_search=*/true);
+  }
+
+  // Sets a default search engine named `keyword`, which supports searching
+  // images if `supports_image_search` is true.
+  void SetUpDefaultSearchEngine(const std::u16string& keyword,
+                                bool supports_image_search) {
+    TemplateURLService* template_url_service =
+        ios::TemplateURLServiceFactory::GetForProfile(profile_.get());
+    template_url_service->Load();
+    TemplateURLData data;
+    data.SetShortName(keyword);
+    data.SetKeyword(keyword);
+    data.SetURL(kTestSearchURL);
+    if (supports_image_search) {
+      data.image_url = kTestImageSearchURL;
+      data.image_url_post_params = kTestImageSearchPostParams;
+    }
+    TemplateURL* template_url =
+        template_url_service->Add(std::make_unique<TemplateURL>(data));
+    template_url_service->SetUserSelectedDefaultSearchProvider(template_url);
+  }
+
   NSString* const kTestGaiaID = @"test_gaia_id";
+  // URL template of the default search engine used in tests.
+  const std::string kTestSearchURL =
+      "https://www.example.com/search?q={searchTerms}";
+  // Text searched in tests, and its results URL with `kTestSearchURL`.
+  NSString* const kTestSearchQuery = @"chromium";
+  const GURL kTestSearchQueryResultsURL =
+      GURL("https://www.example.com/search?q=chromium");
   NSString* const kAppGroupCommandURL =
       @"googlechrome://x-callback-url/app-group-command";
+  // Image search URL and POST parameters of the default search engine used in
+  // tests.
+  const std::string kTestImageSearchURL = "https://www.example.com/image";
+  const std::string kTestImageSearchPostParams =
+      "encoded_image={google:imageThumbnail}";
+  // Image search commands and the mode they request.
+  struct ImageSearchTestCase {
+    NSString* command;
+    ApplicationModeForTabOpening expected_mode;
+  };
+  const ImageSearchTestCase kImageSearchTestCases[2] = {
+      {base::SysUTF8ToNSString(app_group::kChromeAppGroupSearchImageCommand),
+       ApplicationModeForTabOpening::UNDETERMINED},
+      {app_group::kChromeAppGroupIncognitoSearchImageCommand,
+       ApplicationModeForTabOpening::INCOGNITO},
+  };
+  // Image data shared by an extension. Not a decodable image, which image
+  // search sends as is.
+  NSData* const kTestImageData =
+      [@"image" dataUsingEncoding:NSUTF8StringEncoding];
 
   web::WebTaskEnvironment task_environment_;
   base::test::ScopedFeatureList scoped_feature_list_;
@@ -596,6 +747,22 @@ TEST_F(TaskRequestForURLContextTest, TestWidgetURLSetsGaiaID) {
 
   EXPECT_FALSE(request.isFromShareExtension);
   EXPECT_NSEQ(kTestGaiaID, request.gaiaID);
+}
+
+// Tests that widget URLs with an empty `gaia_id` query item leave `gaiaID`
+// nil.
+TEST_F(TaskRequestForURLContextTest, TestWidgetURLWithEmptyGaiaIDIgnored) {
+  NSString* url_string =
+      [NSString stringWithFormat:@"chromewidgetkit://search-widget/search?%s=",
+                                 app_group::kGaiaIDQueryItemName];
+  TaskRequestForURLContext* request = [TaskRequestForURLContext
+      taskRequestWithURLContext:CreateMockURLContext(
+                                    [NSURL URLWithString:url_string])
+                     sceneState:scene_state_
+                    isColdStart:YES];
+
+  EXPECT_FALSE(request.isFromShareExtension);
+  EXPECT_NSEQ(nil, request.gaiaID);
 }
 
 // Tests that standard URLs don't allow an account switch.
@@ -1231,13 +1398,199 @@ TEST_F(TaskRequestForURLContextTest, TestAppGroupOpenURLCommandWithoutHTTPURL) {
   }
 }
 
-// Tests that unknown App Group commands, and the search commands not yet
-// supported by the new startup flow, don't open a tab.
+// Tests that App Group text search commands open the results of the default
+// search engine in the requested mode.
+TEST_F(TaskRequestForURLContextTest, TestAppGroupTextSearchCommandExecution) {
+  SetUpDefaultSearchEngine();
+  struct TestCase {
+    NSString* command;
+    ApplicationModeForTabOpening expected_mode;
+  } test_cases[] = {
+      {base::SysUTF8ToNSString(app_group::kChromeAppGroupSearchTextCommand),
+       ApplicationModeForTabOpening::UNDETERMINED},
+      {app_group::kChromeAppGroupIncognitoSearchTextCommand,
+       ApplicationModeForTabOpening::INCOGNITO},
+  };
+
+  for (const auto& test_case : test_cases) {
+    SCOPED_TRACE(base::SysNSStringToUTF8(test_case.command));
+    WriteRecentAppGroupCommand(test_case.command,
+                               app_group::kOpenCommandSourceShareExtension,
+                               kTestSearchQuery);
+
+    TaskRequestURLContextTestTabOpener* tab_opener =
+        ExecuteAppGroupCommandRequest();
+
+    EXPECT_EQ(tab_opener.targetMode, test_case.expected_mode);
+    EXPECT_EQ(tab_opener.urlLoadParams.web_params.url,
+              kTestSearchQueryResultsURL);
+    EXPECT_TRUE(tab_opener.urlLoadParams.web_params.virtual_url.is_empty());
+    EXPECT_FALSE(tab_opener.urlLoadParams.from_widget_or_siri);
+    EXPECT_TRUE(tab_opener.dismissOmnibox);
+    EXPECT_EQ(tab_opener.completionAction,
+              TabOpeningPostOpeningAction::NO_ACTION);
+    EXPECT_TRUE(tab_opener.completionActionExecuted);
+  }
+}
+
+// Tests that an App Group text search command with an empty text still opens
+// the search results.
+TEST_F(TaskRequestForURLContextTest, TestAppGroupTextSearchCommandEmptyText) {
+  SetUpDefaultSearchEngine();
+  WriteRecentAppGroupCommand(
+      base::SysUTF8ToNSString(app_group::kChromeAppGroupSearchTextCommand),
+      app_group::kOpenCommandSourceShareExtension, @"");
+
+  TaskRequestURLContextTestTabOpener* tab_opener =
+      ExecuteAppGroupCommandRequest();
+
+  EXPECT_EQ(tab_opener.urlLoadParams.web_params.url,
+            GURL("https://www.example.com/search?q="));
+  EXPECT_TRUE(tab_opener.completionActionExecuted);
+}
+
+// Tests that App Group text search commands without a text are discarded.
+TEST_F(TaskRequestForURLContextTest,
+       TestAppGroupTextSearchCommandWithoutTextIgnored) {
+  SetUpDefaultSearchEngine();
+  NSString* commands[] = {
+      base::SysUTF8ToNSString(app_group::kChromeAppGroupSearchTextCommand),
+      app_group::kChromeAppGroupIncognitoSearchTextCommand,
+  };
+
+  for (NSString* command : commands) {
+    SCOPED_TRACE(base::SysNSStringToUTF8(command));
+    WriteRecentAppGroupCommand(
+        command, app_group::kOpenCommandSourceShareExtension, nil);
+
+    TaskRequestURLContextTestTabOpener* tab_opener =
+        ExecuteAppGroupCommandRequest();
+
+    EXPECT_FALSE(tab_opener.completionActionExecuted);
+    EXPECT_TRUE(tab_opener.urlLoadParams.web_params.url.is_empty());
+  }
+}
+
+// Tests that an App Group text search command opens the NTP when the default
+// search engine is disabled by policy.
+TEST_F(TaskRequestForURLContextTest,
+       TestAppGroupTextSearchCommandWithoutDefaultSearchEngine) {
+  base::DictValue policy;
+  policy.Set(DefaultSearchManager::kDisabledByPolicy, true);
+  profile_->GetTestingPrefService()->SetManagedPref(
+      DefaultSearchManager::kDefaultSearchProviderDataPrefName,
+      std::move(policy));
+  ASSERT_FALSE(ios::TemplateURLServiceFactory::GetForProfile(profile_.get())
+                   ->GetDefaultSearchProvider());
+  WriteRecentAppGroupCommand(
+      base::SysUTF8ToNSString(app_group::kChromeAppGroupSearchTextCommand),
+      app_group::kOpenCommandSourceShareExtension, kTestSearchQuery);
+
+  TaskRequestURLContextTestTabOpener* tab_opener =
+      ExecuteAppGroupCommandRequest();
+
+  EXPECT_EQ(tab_opener.urlLoadParams.web_params.url, GURL(kChromeUINewTabURL));
+  EXPECT_EQ(tab_opener.targetMode, ApplicationModeForTabOpening::UNDETERMINED);
+  EXPECT_TRUE(tab_opener.completionActionExecuted);
+}
+
+// Tests that App Group image search commands open the NTP then search the
+// transcoded image with Lens when available, even if the default search engine
+// can search images, without the new tab animation.
+TEST_F(TaskRequestForURLContextTest, TestAppGroupImageSearchCommandWithLens) {
+  SetUpImageSearchDefaultSearchEngine();
+  NSMutableArray<SearchImageWithLensCommand*>* lens_commands =
+      RecordLensCommands();
+  for (const auto& test_case : kImageSearchTestCases) {
+    SCOPED_TRACE(base::SysNSStringToUTF8(test_case.command));
+    [lens_commands removeAllObjects];
+    WriteRecentAppGroupCommand(test_case.command,
+                               app_group::kOpenCommandSourceShareExtension, nil,
+                               CreateDecodableImageData());
+
+    TaskRequestURLContextTestTabOpener* tab_opener =
+        ExecuteAppGroupCommandRequestWithLens();
+
+    EXPECT_EQ(tab_opener.targetMode, test_case.expected_mode);
+    EXPECT_EQ(tab_opener.urlLoadParams.web_params.url,
+              GURL(kChromeUINewTabURL));
+    EXPECT_TRUE(tab_opener.urlLoadParams.from_external);
+    EXPECT_TRUE(tab_opener.dismissOmnibox);
+    // The Lens search replaces the default post-opening action.
+    EXPECT_FALSE(tab_opener.completionActionExecuted);
+    // Transcoding runs JavaScript in a web view, outside of the task
+    // environment.
+    ASSERT_TRUE(base::test::RunUntil([&] { return lens_commands.count > 0; }));
+    ASSERT_EQ(lens_commands.count, 1u);
+    EXPECT_TRUE(lens_commands.firstObject.image);
+    EXPECT_EQ(lens_commands.firstObject.entryPoint,
+              LensEntrypoint::ContextMenu);
+  }
+}
+
+// Tests that App Group image search commands open the image search results of
+// the default search engine when Lens isn't available, without the new tab
+// animation.
+TEST_F(TaskRequestForURLContextTest,
+       TestAppGroupImageSearchCommandWithDefaultSearchEngine) {
+  SetUpImageSearchDefaultSearchEngine();
+  for (const auto& test_case : kImageSearchTestCases) {
+    SCOPED_TRACE(base::SysNSStringToUTF8(test_case.command));
+    WriteRecentAppGroupCommand(test_case.command,
+                               app_group::kOpenCommandSourceShareExtension, nil,
+                               kTestImageData);
+
+    TaskRequestURLContextTestTabOpener* tab_opener =
+        ExecuteAppGroupCommandRequest();
+
+    // The image is resized asynchronously before the tab is opened.
+    ASSERT_TRUE(base::test::RunUntil(^{
+      return tab_opener.completionActionExecuted;
+    }));
+    EXPECT_EQ(tab_opener.targetMode, test_case.expected_mode);
+    EXPECT_EQ(tab_opener.urlLoadParams.web_params.url,
+              GURL(kTestImageSearchURL));
+    EXPECT_TRUE(tab_opener.urlLoadParams.web_params.post_data);
+    EXPECT_TRUE(tab_opener.urlLoadParams.from_external);
+    EXPECT_TRUE(tab_opener.dismissOmnibox);
+    EXPECT_EQ(tab_opener.completionAction,
+              TabOpeningPostOpeningAction::NO_ACTION);
+  }
+}
+
+// Tests that App Group image search commands only open the NTP when neither
+// Lens nor the default search engine can search images, and that the Lens
+// availability is logged.
+TEST_F(TaskRequestForURLContextTest,
+       TestAppGroupImageSearchCommandWithoutImageSearchSupport) {
+  SetUpDefaultSearchEngine();
+  for (const auto& test_case : kImageSearchTestCases) {
+    SCOPED_TRACE(base::SysNSStringToUTF8(test_case.command));
+    base::HistogramTester histogram_tester;
+    WriteRecentAppGroupCommand(test_case.command,
+                               app_group::kOpenCommandSourceShareExtension, nil,
+                               kTestImageData);
+
+    TaskRequestURLContextTestTabOpener* tab_opener =
+        ExecuteAppGroupCommandRequest();
+
+    EXPECT_EQ(tab_opener.targetMode, test_case.expected_mode);
+    EXPECT_EQ(tab_opener.urlLoadParams.web_params.url,
+              GURL(kChromeUINewTabURL));
+    EXPECT_TRUE(tab_opener.urlLoadParams.from_external);
+    EXPECT_TRUE(tab_opener.dismissOmnibox);
+    EXPECT_TRUE(tab_opener.completionActionExecuted);
+    histogram_tester.ExpectUniqueSample(
+        kIOSLensContextMenuSupportStatusHistogramName,
+        LensSupportStatus::ProviderUnsupported, 1);
+  }
+}
+
+// Tests that unknown App Group commands, and image search commands without an
+// image, don't open a tab.
 TEST_F(TaskRequestForURLContextTest, TestUnhandledAppGroupCommandIgnored) {
   NSString* commands[] = {
       @"unknowncommand",
-      base::SysUTF8ToNSString(app_group::kChromeAppGroupSearchTextCommand),
-      app_group::kChromeAppGroupIncognitoSearchTextCommand,
       base::SysUTF8ToNSString(app_group::kChromeAppGroupSearchImageCommand),
       app_group::kChromeAppGroupIncognitoSearchImageCommand,
   };
@@ -1323,4 +1676,314 @@ TEST_F(TaskRequestForURLContextTest, TestGoogleOneDeepLinkGaiaID) {
                                               isColdStart:YES];
   ASSERT_NE(disabled_request, nil);
   EXPECT_NSEQ(nil, disabled_request.gaiaID);
+}
+
+namespace {
+
+NSString* const kYouTubeSourceAppID = @"com.google.ios.youtube";
+NSString* const kGmailSourceAppID = @"com.google.Gmail";
+
+// `IOS.AppModeFetching.Outcome` bucket for an incognito response.
+constexpr int kAppModeFetchingOutcomeIncognito = 0;
+
+}  // namespace
+
+// Application mode fetcher helper that defers the response until
+// `-completeWithIncognito:` is called.
+@interface TaskRequestDeferredModeFetcherTestHelper
+    : NSObject <ApplicationModeFetcherProviderTestHelper>
+
+// Invokes the pending completion with the given incognito response.
+- (void)completeWithIncognito:(BOOL)incognito;
+
+@end
+
+@implementation TaskRequestDeferredModeFetcherTestHelper {
+  FetchingResponseCompletion _completion;
+}
+
+- (void)sendFetchingResponseForUrl:(const GURL&)url
+                        completion:(FetchingResponseCompletion)completion {
+  _completion = [completion copy];
+}
+
+- (void)completeWithIncognito:(BOOL)incognito {
+  FetchingResponseCompletion completion = _completion;
+  _completion = nil;
+  completion(incognito, nil);
+}
+
+@end
+
+// Tests App Switcher parameter fetching in `TaskRequestForStandardURLContext`.
+class TaskRequestAppSwitcherParamsTest : public TaskRequestForURLContextTest {
+ protected:
+  void SetUp() override {
+    TaskRequestForURLContextTest::SetUp();
+    app_switcher_feature_list_.InitWithFeatures(
+        {kAppSwitcherAISummarization, kPageActionMenu}, {});
+    app_switcher_helper_ = [[TestAppSwitcherProviderTestHelper alloc] init];
+    ios::provider::test::SetAppSwitcherProviderTestHelper(app_switcher_helper_);
+  }
+
+  void TearDown() override {
+    ios::provider::test::SetAppSwitcherProviderTestHelper(nil);
+    ios::provider::test::SetApplicationModeFetcherProviderTestHelper(nil);
+    TaskRequestForURLContextTest::TearDown();
+  }
+
+  // Disables AI summarization and installs a deferred application mode
+  // fetcher, which is then used instead of the App Switcher.
+  TaskRequestDeferredModeFetcherTestHelper* UseDeferredModeFetcher() {
+    disable_ai_feature_list_.InitAndDisableFeature(kAppSwitcherAISummarization);
+    TaskRequestDeferredModeFetcherTestHelper* helper =
+        [[TaskRequestDeferredModeFetcherTestHelper alloc] init];
+    ios::provider::test::SetApplicationModeFetcherProviderTestHelper(helper);
+    return helper;
+  }
+
+  // Sets the incognito availability policy to `availability`.
+  void SetIncognitoPolicy(IncognitoModePrefs availability) {
+    profile_->GetTestingPrefService()->SetManagedPref(
+        policy::policy_prefs::kIncognitoModeAvailability,
+        std::make_unique<base::Value>(static_cast<int>(availability)));
+  }
+
+  // Executes a standard URL request for `url` from `source_app_id` and returns
+  // the tab opener capturing the resulting tab opening.
+  TaskRequestURLContextTestTabOpener* ExecuteStandardURLRequest(
+      const GURL& url,
+      NSString* source_app_id) {
+    TaskRequestURLContextTestTabOpener* tab_opener =
+        [[TaskRequestURLContextTestTabOpener alloc]
+            initWithSceneState:scene_state_];
+    scene_state_.controller = tab_opener;
+    // The autorelease pool ensures that the request is not retained by the
+    // test, as `TaskOrchestrator` releases it once `-execute` returns.
+    @autoreleasepool {
+      UIOpenURLContext* context =
+          CreateMockURLContext(net::NSURLWithGURL(url), source_app_id);
+      [[TaskRequestForURLContext taskRequestWithURLContext:context
+                                                sceneState:scene_state_
+                                               isColdStart:YES] execute];
+    }
+    return tab_opener;
+  }
+
+  base::test::ScopedFeatureList app_switcher_feature_list_;
+  base::test::ScopedFeatureList disable_ai_feature_list_;
+  TestAppSwitcherProviderTestHelper* app_switcher_helper_;
+};
+
+// Tests that an incognito response for an allowlisted caller app opens the tab
+// in `APP_SWITCHER_INCOGNITO` and records the fetch metrics.
+TEST_F(TaskRequestAppSwitcherParamsTest, TestIncognitoResponse) {
+  base::HistogramTester histogram_tester;
+  TaskRequestURLContextTestTabOpener* tab_opener =
+      ExecuteStandardURLRequest(GURL(kIncognitoModeUrl), kYouTubeSourceAppID);
+
+  EXPECT_EQ(tab_opener.targetMode,
+            ApplicationModeForTabOpening::APP_SWITCHER_INCOGNITO);
+  EXPECT_EQ(tab_opener.urlLoadParams.web_params.url, GURL(kIncognitoModeUrl));
+  histogram_tester.ExpectBucketCount("IOS.AppSwitcher.FetchOutcome", true, 1);
+  histogram_tester.ExpectTotalCount("IOS.AppSwitcher.FetchDuration", 1);
+}
+
+// Tests that a failed fetch opens the tab in `APP_SWITCHER_UNDETERMINED`.
+TEST_F(TaskRequestAppSwitcherParamsTest, TestErrorResponse) {
+  base::HistogramTester histogram_tester;
+  TaskRequestURLContextTestTabOpener* tab_opener =
+      ExecuteStandardURLRequest(GURL(kTimeOutErrorUrl), kYouTubeSourceAppID);
+
+  EXPECT_EQ(tab_opener.targetMode,
+            ApplicationModeForTabOpening::APP_SWITCHER_UNDETERMINED);
+  histogram_tester.ExpectBucketCount("IOS.AppSwitcher.FetchOutcome", false, 1);
+}
+
+// Tests that no fetch occurs for a caller app that is not allowlisted.
+TEST_F(TaskRequestAppSwitcherParamsTest, TestNotAllowlistedSourceApp) {
+  base::HistogramTester histogram_tester;
+  TaskRequestURLContextTestTabOpener* tab_opener =
+      ExecuteStandardURLRequest(GURL(kIncognitoModeUrl), nil);
+
+  EXPECT_EQ(tab_opener.targetMode, ApplicationModeForTabOpening::UNDETERMINED);
+  histogram_tester.ExpectTotalCount("IOS.AppSwitcher.FetchOutcome", 0);
+}
+
+// Tests that no fetch occurs when incognito is forced by policy.
+TEST_F(TaskRequestAppSwitcherParamsTest, TestForcedIncognitoPolicy) {
+  base::HistogramTester histogram_tester;
+  SetIncognitoPolicy(IncognitoModePrefs::kForced);
+  TaskRequestURLContextTestTabOpener* tab_opener =
+      ExecuteStandardURLRequest(GURL(kErrorUrl), kYouTubeSourceAppID);
+
+  EXPECT_EQ(tab_opener.targetMode, ApplicationModeForTabOpening::INCOGNITO);
+  histogram_tester.ExpectTotalCount("IOS.AppSwitcher.FetchOutcome", 0);
+}
+
+// Tests that the fetched incognito mode is neither applied nor recorded when
+// incognito is disabled by policy.
+TEST_F(TaskRequestAppSwitcherParamsTest, TestDisabledIncognitoPolicy) {
+  TaskRequestDeferredModeFetcherTestHelper* mode_fetcher_helper =
+      UseDeferredModeFetcher();
+  SetIncognitoPolicy(IncognitoModePrefs::kDisabled);
+  base::HistogramTester histogram_tester;
+  TaskRequestURLContextTestTabOpener* tab_opener =
+      ExecuteStandardURLRequest(GURL(kIncognitoModeUrl), kYouTubeSourceAppID);
+
+  [mode_fetcher_helper completeWithIncognito:YES];
+
+  EXPECT_EQ(tab_opener.targetMode, ApplicationModeForTabOpening::NORMAL);
+  histogram_tester.ExpectTotalCount("IOS.AppModeFetching.Outcome", 0);
+}
+
+// Tests that no fetch occurs for a caller app only allowlisted for AI
+// summarization, as it is not supported yet in the new startup flow.
+TEST_F(TaskRequestAppSwitcherParamsTest, TestAISummarizationOnlySourceApp) {
+  base::HistogramTester histogram_tester;
+  TaskRequestURLContextTestTabOpener* tab_opener =
+      ExecuteStandardURLRequest(GURL(kAISummarizationUrl), kGmailSourceAppID);
+
+  EXPECT_EQ(tab_opener.urlLoadParams.web_params.url, GURL(kAISummarizationUrl));
+  EXPECT_EQ(tab_opener.targetMode, ApplicationModeForTabOpening::UNDETERMINED);
+  histogram_tester.ExpectTotalCount("IOS.AppSwitcher.FetchOutcome", 0);
+}
+
+// Tests that, with AI summarization disabled, the application mode fetcher is
+// used and the tab opens once its asynchronous response arrives, even though
+// the request was released in the meantime.
+TEST_F(TaskRequestAppSwitcherParamsTest,
+       TestDeferredApplicationModeResponseAfterRequestReleased) {
+  TaskRequestDeferredModeFetcherTestHelper* mode_fetcher_helper =
+      UseDeferredModeFetcher();
+  base::HistogramTester histogram_tester;
+
+  const GURL url(kIncognitoModeUrl);
+  TaskRequestURLContextTestTabOpener* tab_opener =
+      ExecuteStandardURLRequest(url, kYouTubeSourceAppID);
+  EXPECT_TRUE(tab_opener.urlLoadParams.web_params.url.is_empty());
+
+  [mode_fetcher_helper completeWithIncognito:YES];
+
+  EXPECT_EQ(tab_opener.targetMode,
+            ApplicationModeForTabOpening::APP_SWITCHER_INCOGNITO);
+  EXPECT_EQ(tab_opener.urlLoadParams.web_params.url, url);
+  histogram_tester.ExpectUniqueSample("IOS.AppModeFetching.Outcome",
+                                      kAppModeFetchingOutcomeIncognito, 1);
+}
+
+// Tests that no tab is opened, and the fetched application mode isn't
+// recorded, if the profile is unloaded while the App Switcher parameters are
+// fetched.
+TEST_F(TaskRequestAppSwitcherParamsTest, TestProfileUnloadedDuringFetch) {
+  TaskRequestDeferredModeFetcherTestHelper* mode_fetcher_helper =
+      UseDeferredModeFetcher();
+  base::HistogramTester histogram_tester;
+  TaskRequestURLContextTestTabOpener* tab_opener =
+      ExecuteStandardURLRequest(GURL(kIncognitoModeUrl), kYouTubeSourceAppID);
+
+  profile_state_.profile = nullptr;
+  [mode_fetcher_helper completeWithIncognito:YES];
+
+  EXPECT_TRUE(tab_opener.urlLoadParams.web_params.url.is_empty());
+  histogram_tester.ExpectTotalCount("IOS.AppModeFetching.Outcome", 0);
+}
+
+// Test fixture for Remote Actor credential sharing requests in the new startup
+// flow.
+class TaskRequestRemoteActorTest : public TaskRequestForURLContextTest {
+ protected:
+  // Returns a Remote Actor URL carrying `query`.
+  NSURL* RemoteActorURL(NSString* query) {
+    return [NSURL
+        URLWithString:[NSString
+                          stringWithFormat:@"%s://%@?%@",
+                                           BUILDFLAG(SECURE_CUSTOM_SCHEME),
+                                           kRemoteActorURLHost, query]];
+  }
+
+  // Returns a Remote Actor URL with both the payload and the nonce.
+  NSURL* ValidRemoteActorURL() {
+    return RemoteActorURL(
+        [NSString stringWithFormat:@"%@=payload_value&%@=nonce_value",
+                                   kRemoteActorPayloadQueryParam,
+                                   kRemoteActorNonceQueryParam]);
+  }
+
+  // Executes a task request for `url` and returns the tab opener it used.
+  TaskRequestURLContextTestTabOpener* ExecuteURL(NSURL* url) {
+    TaskRequestForURLContext* request = [TaskRequestForURLContext
+        taskRequestWithURLContext:CreateMockURLContext(url)
+                       sceneState:scene_state_
+                      isColdStart:YES];
+    tab_opener_ = [[TaskRequestURLContextTestTabOpener alloc]
+        initWithSceneState:scene_state_];
+    scene_state_.controller = tab_opener_;
+    [request execute];
+    return tab_opener_;
+  }
+
+  TaskRequestURLContextTestTabOpener* tab_opener_;
+};
+
+// Tests that a valid Remote Actor request opens a tab in the current mode,
+// without any default post-opening action.
+TEST_F(TaskRequestRemoteActorTest, TestRemoteActorRequestOpensTab) {
+  base::test::ScopedFeatureList feature_list(
+      password_manager::features::kRemoteActorCredentialSharing);
+
+  TaskRequestURLContextTestTabOpener* tab_opener =
+      ExecuteURL(ValidRemoteActorURL());
+
+  EXPECT_TRUE(tab_opener.tabOpeningRequested);
+  EXPECT_EQ(tab_opener.targetMode, ApplicationModeForTabOpening::UNDETERMINED);
+  EXPECT_TRUE(tab_opener.urlLoadParams.web_params.url.is_empty());
+  EXPECT_FALSE(tab_opener.completionActionExecuted);
+}
+
+// Tests that Remote Actor requests are discarded when the feature is disabled.
+TEST_F(TaskRequestRemoteActorTest, TestRemoteActorRequestFeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      password_manager::features::kRemoteActorCredentialSharing);
+
+  TaskRequestURLContextTestTabOpener* tab_opener =
+      ExecuteURL(ValidRemoteActorURL());
+
+  EXPECT_FALSE(tab_opener.tabOpeningRequested);
+}
+
+// Tests that Remote Actor requests without a payload or a nonce are discarded.
+TEST_F(TaskRequestRemoteActorTest, TestRemoteActorRequestIncomplete) {
+  base::test::ScopedFeatureList feature_list(
+      password_manager::features::kRemoteActorCredentialSharing);
+
+  for (NSString* query : @[
+         [NSString
+             stringWithFormat:@"%@=nonce_value", kRemoteActorNonceQueryParam],
+         [NSString stringWithFormat:@"%@=payload_value",
+                                    kRemoteActorPayloadQueryParam],
+       ]) {
+    SCOPED_TRACE(base::SysNSStringToUTF8(query));
+    base::HistogramTester histogram_tester;
+    TaskRequestURLContextTestTabOpener* tab_opener =
+        ExecuteURL(RemoteActorURL(query));
+
+    EXPECT_FALSE(tab_opener.tabOpeningRequested);
+    histogram_tester.ExpectUniqueSample(
+        kRemoteActorRequestParsingResultHistogram,
+        IOSRemoteActorRequestParsingResult::kMissingQueryParameters, 1);
+  }
+}
+
+// Tests that Remote Actor requests don't record a session start action, as in
+// the legacy startup flow.
+TEST_F(TaskRequestRemoteActorTest, TestRemoteActorRequestRecordsNoStartAction) {
+  base::test::ScopedFeatureList feature_list(
+      password_manager::features::kRemoteActorCredentialSharing);
+  base::HistogramTester histogram_tester;
+
+  ExecuteURL(ValidRemoteActorURL());
+
+  histogram_tester.ExpectTotalCount(kUMAMobileSessionStartActionHistogram, 0);
 }

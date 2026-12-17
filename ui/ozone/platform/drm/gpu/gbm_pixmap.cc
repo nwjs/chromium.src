@@ -18,11 +18,17 @@
 namespace ui {
 
 GbmPixmap::GbmPixmap(GbmSurfaceFactory* surface_manager,
+                     scoped_refptr<DrmDevice> drm_device,
                      std::unique_ptr<GbmBuffer> buffer,
                      scoped_refptr<DrmFramebuffer> framebuffer)
     : surface_manager_(surface_manager),
+      drm_device_(std::move(drm_device)),
       buffer_(std::move(buffer)),
-      framebuffer_(std::move(framebuffer)) {}
+      framebuffer_(std::move(framebuffer)) {
+  CHECK(drm_device_);
+  CHECK(buffer_);
+  CHECK(!framebuffer_ || framebuffer_->drm_device() == drm_device_);
+}
 
 gfx::NativePixmapHandle GbmPixmap::ExportHandle() const {
   return buffer_->ExportHandle();
@@ -76,7 +82,9 @@ bool GbmPixmap::ScheduleOverlayPlane(
     gfx::AcceleratedWidget widget,
     const gfx::OverlayPlaneData& overlay_plane_data,
     gfx::GpuFenceHandle acquire_fence) {
-  CHECK(buffer_->GetFlags() & GBM_BO_USE_SCANOUT, base::NotFatalUntil::M163);
+  // TODO(crbug.com/586874932): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(buffer_->GetFlags() & GBM_BO_USE_SCANOUT);
   // |framebuffer_id| might be 0 if AddFramebuffer2 failed, in that case we
   // already logged the error in GbmBuffer ctor. We avoid logging the error
   // here since this method might be called every pageflip.

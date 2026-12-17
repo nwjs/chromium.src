@@ -4,9 +4,11 @@
 
 #include "chrome/browser/screen_ai/screen_ai_service_handler_base.h"
 
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/containers/flat_map.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
@@ -16,6 +18,7 @@
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/process/process.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_split.h"
@@ -23,8 +26,7 @@
 #include "base/system/sys_info.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
-#include "chrome/browser/screen_ai/screen_ai_install_state.h"
-#include "chrome/browser/screen_ai/screen_ai_service_router.h"
+#include "chrome/browser/screen_ai/screen_ai_library_provider.h"
 #include "content/public/browser/network_service_instance.h"
 #include "content/public/browser/service_process_host.h"
 #include "content/public/browser/service_process_host_passkeys.h"
@@ -36,23 +38,48 @@
 #include "base/strings/utf_string_conversions.h"
 #endif
 
+namespace {
+
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// If any value is added, please update `ComponentAvailability` in `enums.xml`.
+enum class ComponentAvailability {
+  kAvailable = 0,
+  kUnavailableWithNetwork = 1,
+  kUnavailableWithoutNetwork = 2,
+
+  kMaxValue = kUnavailableWithoutNetwork,
+};
+
+void RecordComponentAvailability(bool available) {
+  ComponentAvailability availability = ComponentAvailability::kAvailable;
+  if (!available) {
+    availability = content::GetNetworkConnectionTracker()->IsOffline()
+                       ? ComponentAvailability::kUnavailableWithoutNetwork
+                       : ComponentAvailability::kUnavailableWithNetwork;
+  }
+  base::UmaHistogramEnumeration("Accessibility.ScreenAI.Component.Available2",
+                                availability);
+}
+
+}  // namespace
+
 namespace screen_ai {
 
 bool IsModelFileContentReadable(base::File& file) {
   if (!file.IsValid()) {
     return false;
   }
-  int file_size = file.GetLength();
-  if (!file_size) {
+  int64_t file_size = file.GetLength();
+  if (file_size <= 0) {
     return false;
   }
-  std::vector<uint8_t> buffer(file_size);
+  std::vector<uint8_t> buffer(base::checked_cast<size_t>(file_size));
   return file.ReadAndCheck(0, base::span(buffer));
 }
 
-ComponentFiles::ComponentFiles(
-    const base::FilePath& library_binary_path,
-    const base::FilePath::CharType* files_list_file_name)
+ComponentFiles::ComponentFiles(const base::FilePath& library_binary_path,
+                               const base::FilePath& files_list_file_name)
     : library_binary_path_(library_binary_path) {
   base::FilePath component_folder = library_binary_path.DirName();
 
@@ -81,6 +108,13 @@ ComponentFiles::ComponentFiles(
 #else
     base::FilePath relative_path(relative_file_path);
 #endif
+    // The files list comes from the disk. Do not let it point outside of the
+    // component folder.
+    if (relative_path.IsAbsolute() || relative_path.ReferencesParent()) {
+      VLOG(0) << "Invalid file path in " << files_list_file_name;
+      model_files_.clear();
+      return;
+    }
     const base::FilePath full_path = component_folder.Append(relative_path);
     model_files_[relative_path] =
         base::File(full_path, base::File::FLAG_OPEN | base::File::FLAG_READ);
@@ -106,17 +140,28 @@ ComponentFiles::~ComponentFiles() {
 }
 
 std::unique_ptr<ComponentFiles> ComponentFiles::Load(
-    const base::FilePath::CharType* files_list_file_name) {
-  return std::make_unique<ComponentFiles>(
-      screen_ai::ScreenAIInstallState::GetInstance()
-          ->get_component_binary_path(),
-      files_list_file_name);
+    const base::FilePath& library_binary_path,
+    const base::FilePath& files_list_file_name) {
+  return std::make_unique<ComponentFiles>(library_binary_path,
+                                          files_list_file_name);
 }
 
-ScreenAIServiceHandlerBase::ScreenAIServiceHandlerBase()
-    : screen_ai_service_shutdown_handler_(this) {}
+ScreenAIServiceHandlerBase::ScreenAIServiceHandlerBase(
+    ScreenAILibraryProvider* library_provider)
+    : library_provider_(library_provider),
+      screen_ai_service_shutdown_handler_(this) {
+  CHECK(library_provider_);
+}
 
 ScreenAIServiceHandlerBase::~ScreenAIServiceHandlerBase() = default;
+
+// static
+// LINT.IfChange(SuggestedWaitTimeBeforeReAttempt)
+base::TimeDelta ScreenAIServiceHandlerBase::SuggestedWaitTimeBeforeReAttempt(
+    uint32_t reattempt_number) {
+  return base::Minutes(reattempt_number * reattempt_number);
+}
+// LINT.ThenChange(//chrome/browser/ash/app_list/search/local_image_search/image_annotation_worker.cc:SuggestedWaitTimeBeforeReAttempt)
 
 std::string ScreenAIServiceHandlerBase::GetMetricFullName(
     std::string_view metric_name) const {
@@ -137,24 +182,47 @@ std::optional<bool> ScreenAIServiceHandlerBase::GetServiceState() {
   return false;
 }
 
-std::optional<bool> ScreenAIServiceHandlerBase::GetServiceStateAsync(
+void ScreenAIServiceHandlerBase::GetServiceStateAsync(
     ServiceStateCallback callback) {
   auto service_state = GetServiceState();
 
-  // If `service_state` has value, the service is already initialized or
-  // disabled.
+  // If `service_state` has value, either the service is already initialized or
+  // disabled. In both cases we can assume the component was ready.
   if (service_state) {
+    RecordComponentAvailability(true);
     std::move(callback).Run(*service_state);
-  } else {
-    // Put the request in queue and wait for ScreenAIServiceRouter to announce
-    // that library download state is changed.
-    pending_state_requests_.emplace_back(std::move(callback));
+    return;
   }
 
-  return service_state;
+  // Put the request in queue. It is answered after the library provider tells
+  // if the library is available.
+  pending_state_requests_.emplace_back(std::move(callback));
+
+  // Ask for the library, unless an earlier request already waits for it.
+  if (waiting_for_library_) {
+    return;
+  }
+  waiting_for_library_ = true;
+  base::WeakPtr<ScreenAIServiceHandlerBase> weak_this =
+      weak_ptr_factory_.GetWeakPtr();
+  base::CallbackListSubscription subscription =
+      library_provider_->EnsureLibraryAvailable(base::BindOnce(
+          &ScreenAIServiceHandlerBase::OnLibraryAvailabilityChanged,
+          weak_this));
+  // The provider can answer before it returns. The callbacks that are then
+  // told that the service is not available can destroy this object, or ask
+  // for the service again, which stores a new subscription. So keep this
+  // subscription only if it is still the request to wait for.
+  if (weak_this && waiting_for_library_ && !library_subscription_) {
+    library_subscription_ = std::move(subscription);
+  }
 }
 
-void ScreenAIServiceHandlerBase::OnLibraryAvailablityChanged(bool available) {
+void ScreenAIServiceHandlerBase::OnLibraryAvailabilityChanged(bool available) {
+  waiting_for_library_ = false;
+  library_subscription_ = {};
+  RecordComponentAvailability(available);
+
   if (pending_state_requests_.empty()) {
     return;
   }
@@ -206,8 +274,7 @@ void ScreenAIServiceHandlerBase::OnScreenAIServiceDisconnected() {
   shutdown_handler_data_.crash_count++;
   shutdown_handler_data_.suspended = true;
   base::TimeDelta suspense_time =
-      ScreenAIServiceRouter::SuggestedWaitTimeBeforeReAttempt(
-          shutdown_handler_data_.crash_count);
+      SuggestedWaitTimeBeforeReAttempt(shutdown_handler_data_.crash_count);
   base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE,
       base::BindOnce(&ScreenAIServiceHandlerBase::ResetSuspend,
@@ -225,12 +292,12 @@ void ScreenAIServiceHandlerBase::CallPendingStatusRequests(bool successful) {
 }
 
 void ScreenAIServiceHandlerBase::LaunchIfNotRunning() {
-  ScreenAIInstallState::GetInstance()->SetLastUsageTime();
+  library_provider_->RecordUsage();
   if (screen_ai_service_factory_.is_bound()) {
     return;
   }
 
-  auto* state_instance = ScreenAIInstallState::GetInstance();
+  base::FilePath binary_path = library_provider_->GetBinaryPath();
 
   // To have a smooth user experience, the callers of the service should ensure
   // that the component is downloaded before promising it to the users and
@@ -238,10 +305,19 @@ void ScreenAIServiceHandlerBase::LaunchIfNotRunning() {
   // If it is not done, the calling feature will receive no reply when it tries
   // to use this service. However, they can detect it by using an on-disconnect
   // handler.
-  if (!state_instance->IsComponentAvailable()) {
+  if (binary_path.empty()) {
     VLOG(0) << "ScreenAI service launch triggered when component is not "
                "available.";
-    state_instance->DownloadComponent();
+    // Start the download of the library. Nobody waits for it here.
+    std::ignore = library_provider_->EnsureLibraryAvailable(base::DoNothing());
+    return;
+  }
+
+  // The library is loaded before the sandbox is set up, so only accept a full
+  // path that does not go through a parent directory.
+  if (!binary_path.IsAbsolute() || binary_path.ReferencesParent()) {
+    VLOG(0) << "ScreenAI service launch triggered with an invalid library "
+               "path.";
     return;
   }
 
@@ -250,7 +326,6 @@ void ScreenAIServiceHandlerBase::LaunchIfNotRunning() {
     return;
   }
 
-  base::FilePath binary_path = state_instance->get_component_binary_path();
 #if BUILDFLAG(IS_WIN)
   std::vector<base::FilePath> preload_libraries = {binary_path};
 #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
@@ -328,7 +403,33 @@ void ScreenAIServiceHandlerBase::InitializeServiceIfNeeded() {
     return;
   }
 
-  LoadModelFilesAndInitialize(request_start_time);
+  // The model files are loaded on a thread that may block. The connection to
+  // the service is bound now, so that its users can already send requests.
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE,
+      {base::MayBlock(), base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+      base::BindOnce(&ComponentFiles::Load, library_provider_->GetBinaryPath(),
+                     GetFilesListFileName()),
+      base::BindOnce(&ScreenAIServiceHandlerBase::OnModelFilesLoaded,
+                     weak_ptr_factory_.GetWeakPtr(), request_start_time,
+                     BindConnection()));
+}
+
+void ScreenAIServiceHandlerBase::OnModelFilesLoaded(
+    base::TimeTicks request_start_time,
+    mojo::GenericPendingReceiver service_receiver,
+    std::unique_ptr<ComponentFiles> component_files) {
+  if (component_files->model_files_.empty() ||
+      !screen_ai_service_factory_.is_bound()) {
+    SetLibraryLoadState(request_start_time, false);
+    return;
+  }
+
+  InitializeService(
+      component_files->library_binary_path_,
+      std::move(component_files->model_files_), std::move(service_receiver),
+      base::BindOnce(&ScreenAIServiceHandlerBase::SetLibraryLoadState,
+                     weak_ptr_factory_.GetWeakPtr(), request_start_time));
 }
 
 void ScreenAIServiceHandlerBase::SetLibraryLoadState(

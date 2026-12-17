@@ -14,6 +14,9 @@ import static org.junit.Assert.assertTrue;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewGroup.MarginLayoutParams;
 
 import androidx.core.graphics.Insets;
 import androidx.test.filters.MediumTest;
@@ -24,6 +27,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.ExternalResource;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
@@ -39,24 +43,42 @@ import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.base.test.util.UserActionTester;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.compositor.layouts.Layout.Orientation;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.ntp.NewTabPage;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
+import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThemeColorInfo.NtpThemeColorId;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgroundDataColor;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.data.PlatformType;
+import org.chromium.chrome.browser.status_indicator.StatusIndicatorCoordinator;
+import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabLaunchType;
+import org.chromium.chrome.browser.tabbed_mode.TabbedRootUiCoordinator;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper;
+import org.chromium.chrome.browser.ui.RootUiCoordinator;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeControllerImpl;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils;
+import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils.TopScalpPageLoadState;
 import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
+import org.chromium.chrome.browser.ui.system.StatusBarColorController;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.ChromeTriggers;
+import org.chromium.chrome.test.transit.tabmodel.TabClosingCondition;
 import org.chromium.chrome.test.util.ActivityTestUtils;
+import org.chromium.chrome.test.util.NewTabPageTestUtils;
+import org.chromium.components.browser_ui.widget.scrim.ScrimManager;
+import org.chromium.components.browser_ui.widget.scrim.ScrimProperties;
 import org.chromium.content_public.browser.test.util.UiUtils;
 import org.chromium.net.test.EmbeddedTestServer;
 import org.chromium.ui.UiSwitches;
 import org.chromium.ui.base.DeviceFormFactor;
+import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.test.util.DeviceRestriction;
 import org.chromium.ui.test.util.RenderTestRule;
 import org.chromium.ui.test.util.RenderTestRule.Component;
@@ -70,7 +92,20 @@ import java.io.IOException;
 @MinAndroidSdkLevel(Build.VERSION_CODES.R)
 @EnableFeatures(ChromeFeatureList.DRAW_CUTOUT_EDGE_TO_EDGE)
 public class EdgeToEdgeInstrumentationTest {
-    @Rule
+
+    @Rule(order = 0)
+    public final ExternalResource mOverrideNavBarRule =
+            new ExternalResource() {
+                @Override
+                protected void before() {
+                    // Must be set before mActivityTestRule launches ChromeTabbedActivity so
+                    // startup eligibility histograms and EdgeToEdgeController creation observe
+                    // gesture navigation even on 3-button-nav emulators (Android 11 & 12).
+                    EdgeToEdgeUtils.setHas3ButtonNavBarForTesting(false);
+                }
+            };
+
+    @Rule(order = 1)
     public final AutoResetCtaTransitTestRule mActivityTestRule =
             ChromeTransitTestRules.fastAutoResetCtaActivityRule();
 
@@ -79,7 +114,7 @@ public class EdgeToEdgeInstrumentationTest {
             new RenderTestRule.Builder()
                     .setBugComponent(Component.UI_BROWSER_MOBILE_EDGE_TO_EDGE)
                     .setCorpus(Corpus.ANDROID_RENDER_TESTS_PUBLIC)
-                    .setRevision(1)
+                    .setRevision(2)
                     .build();
 
     private static final String TEST_AUTO_PAGE =
@@ -101,6 +136,12 @@ public class EdgeToEdgeInstrumentationTest {
                     .expectNoRecords("Android.EdgeToEdge.IneligibilityReason2.OnCreateController")
                     .build();
 
+    HistogramWatcher mTopEligibleHistograms =
+            HistogramWatcher.newBuilder()
+                    .expectBooleanRecord("Android.EdgeToEdge.Top.Eligible", true)
+                    .expectNoRecords("Android.EdgeToEdge.Top.IneligibilityReason")
+                    .build();
+
     @Before
     public void setUp() {
         mActivityTestRule.getEmbeddedTestServerRule().setServerPort(12345);
@@ -119,7 +160,6 @@ public class EdgeToEdgeInstrumentationTest {
         assertFalse(
                 "Setup error, all tests start not opted into edge-to-edge!",
                 mEdgeToEdgeController.isPageOptedIntoEdgeToEdge());
-        EdgeToEdgeUtils.setHas3ButtonNavBarForTesting(false);
     }
 
     @After
@@ -189,6 +229,9 @@ public class EdgeToEdgeInstrumentationTest {
     /** Tests a failure case when rotating while ToNormal after going ToEdge. */
     @Test
     @MediumTest
+    // Bots <= VERSION_CODES.S use 3-button nav bar, which moves to the side in landscape and
+    // leaves bottomInset == 0 (disallowing the bottom chin). See crbug.com/352402600.
+    @MinAndroidSdkLevel(Build.VERSION_CODES.S_V2)
     public void testRotationToLandscape_WhileNotOptedIntoE2E() {
         // We must activate ToEdge to test the closure capturing the local toEdge value instead of
         // the updated private member and passing that to adjustEdges.
@@ -306,6 +349,28 @@ public class EdgeToEdgeInstrumentationTest {
 
     @Test
     @MediumTest
+    @EnableFeatures(ChromeFeatureList.EDGE_TO_EDGE_TOP_INSET + ":enable_top_edge_to_edge/true")
+    public void testTopEdgeToEdge_PageLoadMetrics() {
+        mTopEligibleHistograms.assertExpected("Incorrect top eligibility histogram recordings");
+        UserActionTester userActionTester = new UserActionTester();
+        try {
+            var watcher =
+                    HistogramWatcher.newSingleRecordWatcher(
+                            "Android.EdgeToEdge.TopScalp.PageLoadState",
+                            TopScalpPageLoadState.OPTED_IN_SCROLLABLE_SCALP);
+            goToEdge();
+            watcher.assertExpected();
+            Assert.assertTrue(
+                    "MobilePageLoadedWithTopToEdge should be recorded on viewport-fit=cover"
+                            + " page load",
+                    userActionTester.getActions().contains("MobilePageLoadedWithTopToEdge"));
+        } finally {
+            userActionTester.tearDown();
+        }
+    }
+
+    @Test
+    @MediumTest
     @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
     public void testNavigationBarColor() {
         optOutOfToEdge();
@@ -413,10 +478,10 @@ public class EdgeToEdgeInstrumentationTest {
     }
 
     private void assertDrawingToEdge() {
-        assertTrue(
+        CriteriaHelper.pollUiThread(
+                () -> mEdgeToEdgeController.isDrawingToEdge(),
                 "Rotation did not preserve ToEdge setting. The device should still be drawing"
-                        + " ToEdge for the bottom chin.",
-                mEdgeToEdgeController.isDrawingToEdge());
+                        + " ToEdge for the bottom chin.");
     }
 
     private void assertNavigationBarColor(int color) {
@@ -430,10 +495,86 @@ public class EdgeToEdgeInstrumentationTest {
     }
 
     /**
-     * Verifies that when NEW_TAB_PAGE_CUSTOMIZATION_V2 and EDGE_TO_EDGE_TOP_INSET are enabled,
-     * navigating from an NTP with a customized background theme (where top edge-to-edge is active)
-     * to a standard web page properly transitions isDrawingToTopEdge to false without displacing
-     * browser controls.
+     * Verifies that when the edge-to-edge top scalp draws the status bar area, a scrim that affects
+     * the status bar is not also blended into the status bar color. The scrim view already draws
+     * over the scalp, so blending would darken it twice.
+     */
+    @Test
+    @MediumTest
+    @EnableFeatures(ChromeFeatureList.EDGE_TO_EDGE_TOP_INSET + ":enable_top_edge_to_edge/true")
+    public void testTopScalp_statusBarScrimNotBlendedIntoStatusBarColor() {
+        assertTrue(
+                "Top edge-to-edge (top scalp) should be enabled for this test.",
+                EdgeToEdgeUtils.isTopEdgeToEdgeEnabled()
+                        && EdgeToEdgeUtils.isEdgelessTopInsetSupported(mActivity));
+        optOutOfToEdge();
+
+        RootUiCoordinator rootUiCoordinator = mActivity.getRootUiCoordinatorForTesting();
+        StatusBarColorController statusBarColorController =
+                rootUiCoordinator.getStatusBarColorController();
+        ScrimManager scrimManager = rootUiCoordinator.getScrimManager();
+        View anchorView = mActivity.findViewById(R.id.compositor_view_holder);
+
+        int unscrimmedStatusBarColor =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () ->
+                                mActivity
+                                        .getEdgeToEdgeManager()
+                                        .getEdgeToEdgeSystemBarColorHelper()
+                                        .getStatusBarColor());
+
+        PropertyModel scrimModel =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            PropertyModel model =
+                                    new PropertyModel.Builder(ScrimProperties.ALL_KEYS)
+                                            .with(ScrimProperties.ANCHOR_VIEW, anchorView)
+                                            .with(
+                                                    ScrimProperties.SHOW_IN_FRONT_OF_ANCHOR_VIEW,
+                                                    true)
+                                            .with(ScrimProperties.AFFECTS_STATUS_BAR, true)
+                                            .build();
+                            scrimManager.showScrim(model);
+                            scrimManager.forceAnimationToFinish(model);
+                            return model;
+                        });
+
+        try {
+            CriteriaHelper.pollUiThread(
+                    () -> {
+                        Integer scrimStatusBarColor =
+                                scrimManager.getStatusBarColorSupplier().get();
+                        boolean isScrimStatusBarColorApplied =
+                                scrimStatusBarColor != null
+                                        && scrimStatusBarColor != Color.TRANSPARENT;
+                        Criteria.checkThat(isScrimStatusBarColorApplied, is(true));
+                        Criteria.checkThat(
+                                statusBarColorController.getScrimColorForTesting(),
+                                is(scrimStatusBarColor));
+                    });
+
+            ThreadUtils.runOnUiThreadBlocking(
+                    () ->
+                            assertEquals(
+                                    "Scrim should not be blended into the status bar color when"
+                                            + " the top scalp draws the status bar area.",
+                                    unscrimmedStatusBarColor,
+                                    mActivity
+                                            .getEdgeToEdgeManager()
+                                            .getEdgeToEdgeSystemBarColorHelper()
+                                            .getStatusBarColor()));
+        } finally {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () ->
+                            scrimManager.hideScrim(
+                                    scrimModel, /* animate= */ false, /* duration= */ 0));
+        }
+    }
+
+    /**
+     * Verifies that when EDGE_TO_EDGE_TOP_INSET is enabled, navigating from an NTP with a
+     * customized background theme (where top edge-to-edge is active) to a standard web page
+     * properly transitions isDrawingToTopEdge to false without displacing browser controls.
      */
     @Test
     @MediumTest
@@ -462,5 +603,222 @@ public class EdgeToEdgeInstrumentationTest {
                         NtpCustomizationConfigManager.getInstance().resetForTesting();
                     });
         }
+    }
+
+    /**
+     * Verifies that when top edge-to-edge is enabled, switching directly from a
+     * customized-background NTP tab (where TOP_SCALP is hidden and control container topMargin is
+     * 0) back to an already-loaded viewport-fit=cover tab (where TOP_SCALP is scrollable and
+     * onControlsOffsetChanged does not fire) restores the control container's topMargin so the
+     * toolbar does not overlap the status bar.
+     */
+    @Test
+    @MediumTest
+    @EnableFeatures({
+        ChromeFeatureList.EDGE_TO_EDGE_TOP_INSET + ":enable_top_edge_to_edge/true",
+        ChromeFeatureList.EDGE_TO_EDGE_EVERYWHERE
+    })
+    public void testTopEdgeToEdge_controlContainerTopMarginRestoredOnDirectTabSwitch() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    NtpCustomizationConfigManager.getInstance()
+                            .setBackgroundTypeForTesting(NtpBackgroundType.CHROME_COLOR);
+                });
+
+        // 1. Load an opted-in viewport-fit=cover web page in the initial tab.
+        mActivityTestRule.loadUrl(mTestServer.getURL(TEST_COVER_PAGE));
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(mEdgeToEdgeController.isDrawingToTopEdge(), is(true));
+                    Criteria.checkThat(
+                            mEdgeToEdgeController.tabShouldDrawFullTopEdgeToEdge(), is(false));
+                });
+        int systemTopInset =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> mEdgeToEdgeController.getSystemTopInsetPx());
+        assertTrue("Expected positive systemTopInset on phone", systemTopInset > 0);
+
+        View controlContainer =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> mActivity.findViewById(R.id.control_container));
+        View toolbar =
+                ThreadUtils.runOnUiThreadBlocking(() -> mActivity.findViewById(R.id.toolbar));
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(
+                            ((MarginLayoutParams) controlContainer.getLayoutParams()).topMargin,
+                            is(systemTopInset));
+                    Criteria.checkThat(toolbar.getPaddingTop(), is(0));
+                });
+
+        // 2. Open a new customized-background NTP tab on top; TOP_SCALP hides and topMargin
+        // becomes 0 while internal toolbar padding handles the status bar inset.
+        Tab ntpTab =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            mActivity.getTabCreator(false).launchNtp(TabLaunchType.FROM_STARTUP);
+                            return mActivity.getActivityTab();
+                        });
+        NewTabPageTestUtils.waitForNtpLoaded(ntpTab);
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(
+                            mEdgeToEdgeController.tabShouldDrawFullTopEdgeToEdge(), is(true));
+                    Criteria.checkThat(
+                            ((MarginLayoutParams) controlContainer.getLayoutParams()).topMargin,
+                            is(0));
+                    Criteria.checkThat(toolbar.getPaddingTop(), is(systemTopInset));
+                });
+
+        // 3. Close the customized NTP tab directly (without entering the Tab Switcher Hub) so the
+        // already-loaded viewport-fit=cover tab becomes active without an offset delta.
+        ChromeTriggers.closeCurrentTabTo(mActivity)
+                .waitFor(new TabClosingCondition(mActivity::getCurrentTabModel));
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(
+                            mEdgeToEdgeController.tabShouldDrawFullTopEdgeToEdge(), is(false));
+                    Criteria.checkThat(
+                            ((MarginLayoutParams) controlContainer.getLayoutParams()).topMargin,
+                            is(systemTopInset));
+                    Criteria.checkThat(toolbar.getPaddingTop(), is(0));
+                });
+    }
+
+    /**
+     * Verifies that showing StatusIndicator on a customized-background NTP exits full top
+     * edge-to-edge cleanly so StatusIndicator, TopControlsStacker, Toolbar, and NewTabPage top
+     * insets stay synchronized and restore when hidden.
+     */
+    @Test
+    @MediumTest
+    @EnableFeatures({
+        ChromeFeatureList.EDGE_TO_EDGE_TOP_INSET + ":enable_top_edge_to_edge/true",
+        ChromeFeatureList.EDGE_TO_EDGE_EVERYWHERE
+    })
+    public void testTopEdgeToEdge_customNtpWithStatusIndicator() {
+        TabbedRootUiCoordinator.setDisableTopControlsAnimationsForTesting(true);
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        NtpCustomizationConfigManager.getInstance()
+                                .onBackgroundDataChanged(
+                                        mActivity,
+                                        new NtpBackgroundDataColor(
+                                                mActivity,
+                                                PlatformType.ANDROID,
+                                                NtpThemeColorId.NTP_COLORS_BLUE,
+                                                /* isChromeColorDailyRefreshEnabled= */ false),
+                                        /* shouldNotifySyncedThemeManager= */ false));
+
+        mActivityTestRule.loadUrl("chrome-native://newtab/");
+        Tab tab = ThreadUtils.runOnUiThreadBlocking(() -> mActivityTestRule.getActivityTab());
+        NewTabPageTestUtils.waitForNtpLoaded(tab);
+        NewTabPage ntp = ThreadUtils.runOnUiThreadBlocking(() -> (NewTabPage) tab.getNativePage());
+
+        int systemTopInset =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> mEdgeToEdgeController.getSystemTopInsetPx());
+        int toolbarHeightNoShadow =
+                mActivity.getResources().getDimensionPixelSize(R.dimen.toolbar_height_no_shadow);
+        int expectedBaseStartOffset =
+                mActivity
+                        .getResources()
+                        .getDimensionPixelSize(R.dimen.ntp_search_box_transition_start_offset);
+        assertTrue("Expected positive status bar top inset on phone", systemTopInset > 0);
+
+        View controlContainer = mActivity.findViewById(R.id.control_container);
+        View toolbarView = mActivity.findViewById(R.id.toolbar);
+        View ntpRootView = ntp.getView();
+        View ntpContentLayout = ntpRootView.findViewById(R.id.ntp_content);
+        StatusIndicatorCoordinator statusIndicatorCoordinator =
+                ((TabbedRootUiCoordinator) mActivity.getRootUiCoordinatorForTesting())
+                        .getStatusIndicatorCoordinatorForTesting();
+        assertNotNull(statusIndicatorCoordinator);
+
+        // 1. Initial customized NTP draws full top edge-to-edge.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(mEdgeToEdgeController.isDrawingToTopEdge(), is(true));
+                    Criteria.checkThat(
+                            mEdgeToEdgeController.tabShouldDrawFullTopEdgeToEdge(), is(true));
+                    Criteria.checkThat(toolbarView.getPaddingTop(), is(systemTopInset));
+                    Criteria.checkThat(
+                            ntpContentLayout.getPaddingTop(),
+                            is(toolbarHeightNoShadow + systemTopInset));
+                    Criteria.checkThat(
+                            ntp.getNewTabPageCoordinator()
+                                    .getCurrentNtpFakeSearchBoxTransitionStartOffset(),
+                            is(expectedBaseStartOffset + systemTopInset));
+                    Criteria.checkThat(
+                            ((ViewGroup.MarginLayoutParams) controlContainer.getLayoutParams())
+                                    .topMargin,
+                            is(0));
+                    Criteria.checkThat(
+                            ((ViewGroup.MarginLayoutParams) ntpRootView.getLayoutParams())
+                                    .topMargin,
+                            is(0));
+                });
+
+        // 2. Showing StatusIndicator clears NTP/toolbar internal top padding while top scalp +
+        // StatusIndicator offset controlContainer and NTP root view.
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        statusIndicatorCoordinator.show(
+                                "No connection", null, Color.BLACK, Color.WHITE, Color.WHITE));
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    View statusIndicator = mActivity.findViewById(R.id.status_indicator);
+                    Criteria.checkThat(statusIndicator != null, is(true));
+                    Criteria.checkThat(statusIndicator.getVisibility(), is(View.VISIBLE));
+                    int indicatorHeight = statusIndicator.getHeight();
+                    Criteria.checkThat(indicatorHeight > 0, is(true));
+                    Criteria.checkThat(mEdgeToEdgeController.isDrawingToTopEdge(), is(false));
+                    Criteria.checkThat(
+                            mEdgeToEdgeController.tabShouldDrawFullTopEdgeToEdge(), is(false));
+                    Criteria.checkThat(
+                            Math.round(statusIndicator.getTranslationY()), is(systemTopInset));
+                    Criteria.checkThat(
+                            ((ViewGroup.MarginLayoutParams) controlContainer.getLayoutParams())
+                                    .topMargin,
+                            is(systemTopInset + indicatorHeight));
+                    Criteria.checkThat(
+                            ((ViewGroup.MarginLayoutParams) ntpRootView.getLayoutParams())
+                                    .topMargin,
+                            is(systemTopInset + indicatorHeight));
+                    Criteria.checkThat(toolbarView.getPaddingTop(), is(0));
+                    Criteria.checkThat(ntpContentLayout.getPaddingTop(), is(toolbarHeightNoShadow));
+                    Criteria.checkThat(
+                            ntp.getNewTabPageCoordinator()
+                                    .getCurrentNtpFakeSearchBoxTransitionStartOffset(),
+                            is(expectedBaseStartOffset));
+                });
+
+        // 3. Hiding StatusIndicator restores full top edge-to-edge on the NTP.
+        ThreadUtils.runOnUiThreadBlocking(() -> statusIndicatorCoordinator.hide());
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    View statusIndicator = mActivity.findViewById(R.id.status_indicator);
+                    Criteria.checkThat(statusIndicator != null, is(true));
+                    Criteria.checkThat(statusIndicator.getVisibility(), is(View.GONE));
+                    Criteria.checkThat(mEdgeToEdgeController.isDrawingToTopEdge(), is(true));
+                    Criteria.checkThat(
+                            mEdgeToEdgeController.tabShouldDrawFullTopEdgeToEdge(), is(true));
+                    Criteria.checkThat(
+                            ((ViewGroup.MarginLayoutParams) controlContainer.getLayoutParams())
+                                    .topMargin,
+                            is(0));
+                    Criteria.checkThat(
+                            ((ViewGroup.MarginLayoutParams) ntpRootView.getLayoutParams())
+                                    .topMargin,
+                            is(0));
+                    Criteria.checkThat(toolbarView.getPaddingTop(), is(systemTopInset));
+                    Criteria.checkThat(
+                            ntpContentLayout.getPaddingTop(),
+                            is(toolbarHeightNoShadow + systemTopInset));
+                    Criteria.checkThat(
+                            ntp.getNewTabPageCoordinator()
+                                    .getCurrentNtpFakeSearchBoxTransitionStartOffset(),
+                            is(expectedBaseStartOffset + systemTopInset));
+                });
     }
 }

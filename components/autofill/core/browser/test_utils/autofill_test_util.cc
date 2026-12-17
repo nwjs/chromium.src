@@ -643,10 +643,11 @@ AutofillOfferData GetPromoCodeOfferData(GURL origin,
   std::string promo_code = "5PCTOFFSHOES";
   std::string offer_short_title = "5% off on shoes.";
   GURL offer_details_url = GURL("https://pay.google.com");
+  std::string issuer_name = "Shoe Store";
 
   return AutofillOfferData(std::move(offer_id), expiry, merchant_origins,
                            offer_details_url, display_strings, promo_code,
-                           offer_short_title, issue_time);
+                           offer_short_title, issue_time, issuer_name);
 }
 
 VirtualCardUsageData GetVirtualCardUsageData1() {
@@ -993,12 +994,18 @@ void FillUploadField(AutofillUploadContents::Field* field,
                      unsigned autofill_type) {
   field->set_signature(signature);
   field->add_autofill_type(autofill_type);
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+  field->mutable_traits()->set_triggers_javascript_autofill(false);
+#endif
 }
 
 void FillUploadField(AutofillUploadContents::Field* field,
                      unsigned signature,
                      const std::vector<unsigned>& autofill_types) {
   field->set_signature(signature);
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+  field->mutable_traits()->set_triggers_javascript_autofill(false);
+#endif
 
   for (unsigned i = 0; i < autofill_types.size(); ++i) {
     field->add_autofill_type(autofill_types[i]);
@@ -1023,8 +1030,7 @@ void GenerateTestAutofillPopup(
   std::vector<Suggestion> suggestions;
   suggestions.emplace_back(u"Test suggestion",
                            SuggestionType::kAutocompleteEntry);
-  autofill_external_delegate->OnSuggestionsReturned(field, suggestions,
-                                                    /*prefilled_query=*/{});
+  autofill_external_delegate->OnSuggestionsReturned(field, suggestions);
 }
 
 std::string ObfuscatedCardDigitsAsUTF8(const std::string& str,

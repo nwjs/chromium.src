@@ -4,10 +4,16 @@
 
 #import "ios/chrome/browser/webauthn/model/ios_chrome_passkey_client.h"
 
+#import <utility>
+#import <vector>
+
 #import "base/apple/foundation_util.h"
+#import "base/check_op.h"
 #import "base/containers/span.h"
+#import "base/functional/bind.h"
 #import "base/functional/callback.h"
-#import "base/memory/raw_ptr.h"
+#import "base/memory/weak_ptr.h"
+#import "base/strings/sys_string_conversions.h"
 #import "components/metrics/metrics_pref_names.h"
 #import "components/metrics/metrics_reporting_choice_service.h"
 #import "components/password_manager/core/browser/password_manager_client.h"
@@ -18,8 +24,10 @@
 #import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/identity_manager/account_info.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
+#import "components/sync/protocol/webauthn_credential_specifics.pb.h"
 #import "components/sync/service/sync_service.h"
 #import "components/sync/service/sync_user_settings.h"
+#import "components/trusted_vault/trusted_vault_key_and_version.h"
 #import "components/webauthn/core/browser/device_authorization/device_authorization_service.h"
 #import "components/webauthn/core/browser/device_authorization/device_authorization_types.h"
 #import "components/webauthn/ios/features.h"
@@ -31,8 +39,6 @@
 #import "ios/chrome/browser/device_reauth/model/reauthentication_service_factory.h"
 #import "ios/chrome/browser/passwords/model/password_tab_helper.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
-#import "ios/chrome/browser/shared/model/browser/browser_list.h"
-#import "ios/chrome/browser/shared/model/browser/browser_list_factory.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
@@ -45,14 +51,35 @@
 #import "ui/base/l10n/l10n_util.h"
 
 #if BUILDFLAG(IOS_CREDENTIAL_PROVIDER_ENABLED)
-#import "ios/chrome/browser/credential_provider/model/credential_provider_browser_agent.h"
+#import "ios/chrome/browser/credential_provider/model/ios_credential_provider_infobar_delegate.h"
+#import "ios/chrome/browser/shared/model/browser/browser.h"
+#import "ios/chrome/browser/shared/model/browser/browser_list.h"
+#import "ios/chrome/browser/shared/model/browser/browser_list_factory.h"
+#import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
+#import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/settings_commands.h"
 #endif
+
+namespace {
+
+// Returns the signed-in primary account info for `profile`, or an empty
+// `CoreAccountInfo` if unavailable.
+CoreAccountInfo GetPrimaryAccountInfo(ProfileIOS* profile) {
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(profile);
+  if (!identity_manager) {
+    return CoreAccountInfo();
+  }
+  return identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
+}
+
+}  // namespace
 
 // Helper class to act as a delegate for the PasskeyKeychainProviderBridge.
 @interface IOSChromePasskeyClientBridgeDelegate
     : NSObject <PasskeyKeychainProviderBridgeDelegate>
 
-- (instancetype)initWithClient:(IOSChromePasskeyClient*)client
+- (instancetype)initWithClient:(base::WeakPtr<IOSChromePasskeyClient>)client
                   reauthModule:(id<ReauthenticationProtocol>)reauthModule;
 
 - (void)setUserVerificationStatus:
@@ -63,16 +90,19 @@
 @end
 
 @implementation IOSChromePasskeyClientBridgeDelegate {
-  raw_ptr<IOSChromePasskeyClient> _client;
+  // Weak reference because Objective-C retain cycles or autorelease pools (for
+  // example in tests) may outlive `IOSChromePasskeyClient`.
+  base::WeakPtr<IOSChromePasskeyClient> _client;
   __weak id<ReauthenticationProtocol> _reauthModule;
   webauthn::PasskeyUserVerificationStatus _userVerificationStatus;
 }
 
-- (instancetype)initWithClient:(IOSChromePasskeyClient*)client
+- (instancetype)initWithClient:(base::WeakPtr<IOSChromePasskeyClient>)client
                   reauthModule:(id<ReauthenticationProtocol>)reauthModule {
   self = [super init];
   if (self) {
-    _client = client;
+    CHECK(client);
+    _client = std::move(client);
     _reauthModule = reauthModule;
   }
   return self;
@@ -116,6 +146,9 @@
             (webauthn::PasskeyWelcomeScreenPurpose)purpose
                           completion:
                               (webauthn::PasskeyWelcomeScreenAction)completion {
+  if (!_client) {
+    return;
+  }
   [_client->GetCommandHandler() showPasskeyWelcomeScreenForPurpose:purpose
                                                         completion:completion];
 }
@@ -163,7 +196,7 @@ IOSChromePasskeyClient::GetPasskeyKeychainProviderBridge() {
       ReauthenticationServiceFactory::GetForProfile(profile_)
           ->GetReauthModule();
   bridge_delegate_ = [[IOSChromePasskeyClientBridgeDelegate alloc]
-      initWithClient:this
+      initWithClient:weak_ptr_factory_.GetWeakPtr()
         reauthModule:reauthModule];
   passkey_keychain_provider_bridge_.delegate = bridge_delegate_;
 
@@ -182,38 +215,48 @@ id<IOSPasskeyClientCommands> IOSChromePasskeyClient::GetCommandHandler() const {
 void IOSChromePasskeyClient::FetchTrustedVaultKeys(
     webauthn::ReauthenticatePurpose purpose,
     webauthn::PasskeyUserVerificationStatus user_verification_status,
+    bool allow_ui,
     webauthn::FetchTrustedVaultKeysCallback callback) {
+  if (!allow_ui) {
+    CHECK_NE(user_verification_status,
+             webauthn::PasskeyUserVerificationStatus::kRequired);
+  }
+
   IOSChromePasskeyClientBridgeDelegate* delegate =
       base::apple::ObjCCast<IOSChromePasskeyClientBridgeDelegate>(
           GetPasskeyKeychainProviderBridge().delegate);
 
   [delegate setUserVerificationStatus:user_verification_status];
 
-  CoreAccountInfo account =
-      IdentityManagerFactory::GetForProfile(profile_)->GetPrimaryAccountInfo(
-          signin::ConsentLevel::kSignin);
+  CoreAccountInfo account = GetPrimaryAccountInfo(profile_);
 
   auto completion_block = base::CallbackToBlock(base::BindOnce(
       [](id<IOSPasskeyClientCommands> handler,
-         IOSChromePasskeyClientBridgeDelegate* delegate,
+         IOSChromePasskeyClientBridgeDelegate* delegate, bool allow_ui,
          webauthn::FetchTrustedVaultKeysCallback inner_callback,
-         webauthn::SharedKeyList trusted_vault_keys, NSError* error) {
+         std::vector<trusted_vault::TrustedVaultKeyAndVersion>
+             trusted_vault_keys,
+         NSError* error) {
         bool did_complete_uv =
             [delegate userVerificationStatus] ==
             webauthn::PasskeyUserVerificationStatus::kCompleted;
         std::move(inner_callback)
             .Run(std::move(trusted_vault_keys), did_complete_uv);
-        [handler dismissPasskeyWelcomeScreen];
+        if (allow_ui) {
+          [handler dismissPasskeyWelcomeScreen];
+        }
       },
-      command_handler_, delegate, std::move(callback)));
+      command_handler_, delegate, allow_ui, std::move(callback)));
   [GetPasskeyKeychainProviderBridge()
       fetchTrustedVaultKeysForGaia:account.gaia.ToNSString()
                         credential:nil
                            purpose:purpose
+                           allowUI:allow_ui
                         completion:completion_block];
 }
 
 void IOSChromePasskeyClient::FetchDeviceAuthorizationKeys(
+    bool allow_reauth,
     webauthn::FetchDeviceAuthKeysCallback callback) {
   webauthn::DeviceAuthorizationService* service =
       IOSDeviceAuthorizationServiceFactory::GetForProfile(profile_);
@@ -222,8 +265,53 @@ void IOSChromePasskeyClient::FetchDeviceAuthorizationKeys(
     return;
   }
 
-  // TODO(crbug.com/405036154): Show the ReAuth UI if ReAuth is required.
-  service->GetOrFetchKeys(std::move(callback));
+  // TODO(crbug.com/586442316): Explore showing a spinner while fetching keys.
+  service->GetOrFetchKeys(base::BindOnce(
+      &IOSChromePasskeyClient::OnDeviceAuthorizationKeysFetched,
+      weak_ptr_factory_.GetWeakPtr(), allow_reauth, std::move(callback)));
+}
+
+void IOSChromePasskeyClient::OnDeviceAuthorizationKeysFetched(
+    bool allow_reauth,
+    webauthn::FetchDeviceAuthKeysCallback callback,
+    webauthn::DeviceAuthFetchResult result) {
+  if (result.status() !=
+      webauthn::DeviceAuthFetchResult::Status::kReAuthRequired) {
+    std::move(callback).Run(std::move(result));
+    return;
+  }
+
+  const webauthn::DeviceAuthorizationReAuthParams* reauth_params =
+      result.reauth_params();
+  if (!allow_reauth || !command_handler_ || !reauth_params ||
+      reauth_params->plt().empty()) {
+    std::move(callback).Run(webauthn::DeviceAuthFetchResult());
+    return;
+  }
+
+  NSString* packaged_lookup_token =
+      base::SysUTF8ToNSString(reauth_params->plt());
+  EmbeddedReAuthCallback reauth_callback =
+      base::BindOnce(&IOSChromePasskeyClient::OnEmbeddedReAuthCompleted,
+                     weak_ptr_factory_.GetWeakPtr(), std::move(callback));
+  [command_handler_
+      showPasskeyEmbeddedReAuthWithPackagedLookupToken:packaged_lookup_token
+                                              callback:std::move(
+                                                           reauth_callback)];
+}
+
+void IOSChromePasskeyClient::OnEmbeddedReAuthCompleted(
+    webauthn::FetchDeviceAuthKeysCallback callback,
+    std::string reauth_proof_token) {
+  webauthn::DeviceAuthorizationService* service =
+      IOSDeviceAuthorizationServiceFactory::GetForProfile(profile_);
+  if (!service || reauth_proof_token.empty()) {
+    std::move(callback).Run(webauthn::DeviceAuthFetchResult());
+    return;
+  }
+
+  service->FetchKeysWithReAuthToken(std::move(reauth_proof_token),
+                                    std::move(callback));
 }
 
 void IOSChromePasskeyClient::ShowSuggestionBottomSheet(
@@ -244,17 +332,32 @@ void IOSChromePasskeyClient::ShowInterstitial(InterstitialCallback callback) {
   [command_handler_ showPasskeyIncognitoInterstitial:std::move(callback)];
 }
 
-void IOSChromePasskeyClient::AllowPasskeyCreationInfobar(bool allowed) {
+void IOSChromePasskeyClient::ShowPasskeyCreationInfobar(
+    const sync_pb::WebauthnCredentialSpecifics& passkey) {
 #if BUILDFLAG(IOS_CREDENTIAL_PROVIDER_ENABLED)
-  if (!web_state_) {
+  // `web_state_` may have been destroyed while async passkey creation was in
+  // flight, or backgrounded before completion.
+  if (!web_state_ || !web_state_->IsVisible()) {
     return;
   }
 
-  BrowserList* browserList = BrowserListFactory::GetForProfile(profile_);
-  for (Browser* browser :
-       browserList->BrowsersOfType(BrowserList::BrowserType::kAll)) {
-    if (auto* agent = CredentialProviderBrowserAgent::FromBrowser(browser)) {
-      agent->SetInfobarAllowed(allowed);
+  // The primary account may have signed out while key fetching was in flight.
+  CoreAccountInfo account = GetPrimaryAccountInfo(profile_);
+  if (account.email.empty()) {
+    return;
+  }
+
+  BrowserList* browser_list = BrowserListFactory::GetForProfile(profile_);
+  for (Browser* browser : browser_list->BrowsersOfType(
+           BrowserList::BrowserType::kRegularAndIncognito)) {
+    if (browser->GetWebStateList()->GetIndexOfWebState(web_state_.get()) !=
+        WebStateList::kInvalidIndex) {
+      id<SettingsCommands> settings_handler =
+          HandlerForProtocol(browser->GetCommandDispatcher(), SettingsCommands);
+      IOSCredentialProviderInfoBarDelegate::DisplayForWebState(
+          web_state_.get(), std::move(account.email), passkey,
+          settings_handler);
+      return;
     }
   }
 #endif  // BUILDFLAG(IOS_CREDENTIAL_PROVIDER_ENABLED)

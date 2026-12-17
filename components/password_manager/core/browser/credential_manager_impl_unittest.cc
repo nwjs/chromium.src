@@ -21,6 +21,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/gmock_move_support.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "build/build_config.h"
@@ -40,6 +41,7 @@
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_form_manager_for_ui.h"
 #include "components/password_manager/core/browser/password_manager.h"
+#include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_store/test_password_store.h"
 #include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/stub_password_manager_client.h"
@@ -194,6 +196,12 @@ class MockPasswordManagerClient : public StubPasswordManagerClient {
       const url::Origin& origin,
       CredentialsCallback callback) override {
     EXPECT_FALSE(local_forms.empty());
+    if (!prompt_user_to_choose_credentials_result_) {
+      PromptUserToChooseCredentialsPtr(
+          base::ToVector(local_forms, &std::unique_ptr<PasswordForm>::get),
+          origin, base::DoNothing());
+      return false;
+    }
     if (should_store_callback_) {
       stored_choose_callback_ = std::move(callback);
     } else {
@@ -227,6 +235,15 @@ class MockPasswordManagerClient : public StubPasswordManagerClient {
   // simulate an open chooser dialog.
   void capture_callback() { should_store_callback_ = true; }
 
+  void RunStoredChooseCallback(const PasswordForm* form) {
+    ASSERT_TRUE(stored_choose_callback_);
+    std::move(stored_choose_callback_).Run(form);
+  }
+
+  void set_prompt_user_to_choose_credentials_result(bool result) {
+    prompt_user_to_choose_credentials_result_ = result;
+  }
+
   void set_zero_click_enabled(bool zero_click_enabled) {
     auto_sign_in_enabled_ = zero_click_enabled;
   }
@@ -248,6 +265,7 @@ class MockPasswordManagerClient : public StubPasswordManagerClient {
   GURL last_committed_url_{kTestWebOrigin};
   bool auto_sign_in_enabled_ = true;
   bool should_store_callback_ = false;
+  bool prompt_user_to_choose_credentials_result_ = true;
   CredentialsCallback stored_choose_callback_;
 };
 
@@ -655,34 +673,263 @@ TEST_P(CredentialManagerImplTest, CredentialManagerStoreOverwrite) {
             passwords[form_.signon_realm][1].icon_url);
 }
 
+// Storing a credential identical to a PSL match must not silently copy it to
+// the current origin, otherwise the page learns whether its guess matches.
 TEST_P(CredentialManagerImplTest,
-       CredentialManagerStorePSLMatchDoesNotTriggerBubble) {
+       CredentialManagerStorePSLMatchTriggersBubble) {
   PasswordForm psl_form = subdomain_form_;
   psl_form.username_value = form_.username_value;
   psl_form.password_value = form_.password_value;
   store_->AddLogin(password_manager::FromPasswordForm(psl_form));
 
-  // Calling 'Store' with a new credential that is a PSL match for an existing
-  // credential with identical username and password should result in a silent
-  // save without prompting the user.
   auto info = PasswordFormToCredentialInfo(form_);
-  EXPECT_CALL(*client_, PromptUserToSaveOrUpdatePassword).Times(0);
+  std::unique_ptr<PasswordFormManagerForUI> pending_manager;
+  EXPECT_CALL(*client_, PromptUserToSaveOrUpdatePassword)
+      .WillOnce(MoveArgAndReturn<0>(&pending_manager, true));
   EXPECT_CALL(*client_, NotifyStorePasswordCalled);
   bool called = false;
   CallStore(info, base::BindOnce(&RespondCallback, &called));
   RunAllPendingTasks();
   EXPECT_TRUE(called);
 
-  // Check that both credentials are present in the password store.
+  // Only the original credential is stored; the new one is pending.
   TestPasswordStore::PasswordMap passwords = GetAllLoginsSync(store_.get());
-  EXPECT_EQ(2U, passwords.size());
-  EXPECT_EQ(1U, passwords[form_.signon_realm].size());
-  EXPECT_EQ(1U, passwords[psl_form.signon_realm].size());
+  EXPECT_THAT(passwords,
+              testing::ElementsAre(testing::Key(psl_form.signon_realm)));
+  ASSERT_TRUE(pending_manager);
+  EXPECT_EQ(info.id, pending_manager->GetPendingCredentials().username_value);
 }
 
-// Checks that using grouped match credential does not trigger save bubble.
+// A PSL match that `Get()` returned to the page (e.g. picked by the user in the
+// account chooser) is already known to the page, so storing it saves a copy for
+// the current origin without a prompt.
 TEST_P(CredentialManagerImplTest,
-       CredentialManagerStoreGroupedMatchDoesNotTriggerBubble) {
+       CredentialManagerStorePSLMatchReturnedByGetDoesNotTriggerBubble) {
+  store_->AddLogin(password_manager::FromPasswordForm(subdomain_form_));
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr);
+  bool called = false;
+  CredentialManagerError error;
+  std::optional<CredentialInfo> credential;
+  CallGet(CredentialMediationRequirement::kOptional,
+          /*include_passwords=*/true, /*federations=*/{},
+          base::BindOnce(&GetCredentialCallback, &called, &error, &credential));
+  RunAllPendingTasks();
+  ASSERT_TRUE(called);
+  ASSERT_TRUE(credential);
+  ASSERT_EQ(CredentialType::CREDENTIAL_TYPE_PASSWORD, credential->type);
+
+  EXPECT_CALL(*client_, PromptUserToSaveOrUpdatePassword).Times(0);
+  EXPECT_CALL(*client_, NotifyStorePasswordCalled);
+  called = false;
+  CallStore(*credential, base::BindOnce(&RespondCallback, &called));
+  RunAllPendingTasks();
+  EXPECT_TRUE(called);
+
+  TestPasswordStore::PasswordMap passwords = GetAllLoginsSync(store_.get());
+  EXPECT_THAT(passwords, testing::UnorderedElementsAre(
+                             testing::Key(form_.signon_realm),
+                             testing::Key(subdomain_form_.signon_realm)));
+}
+
+// The exception above applies only to the credential `Get()` returned: after a
+// failed guess has been processed, a later store() of the PSL credential still
+// prompts.
+TEST_P(CredentialManagerImplTest,
+       CredentialManagerStorePSLMatchAfterOtherStoreTriggersBubble) {
+  store_->AddLogin(password_manager::FromPasswordForm(subdomain_form_));
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr);
+  bool called = false;
+  CredentialManagerError error;
+  std::optional<CredentialInfo> credential;
+  CallGet(CredentialMediationRequirement::kOptional,
+          /*include_passwords=*/true, /*federations=*/{},
+          base::BindOnce(&GetCredentialCallback, &called, &error, &credential));
+  RunAllPendingTasks();
+  ASSERT_TRUE(called);
+  ASSERT_TRUE(credential);
+
+  // Store a credential with a different password first; this consumes the
+  // returned credential.
+  CredentialInfo other_info = *credential;
+  other_info.password = u"other_password";
+  EXPECT_CALL(*client_, PromptUserToSaveOrUpdatePassword).Times(2);
+  EXPECT_CALL(*client_, NotifyStorePasswordCalled).Times(2);
+  called = false;
+  CallStore(other_info, base::BindOnce(&RespondCallback, &called));
+  RunAllPendingTasks();
+  EXPECT_TRUE(called);
+
+  called = false;
+  CallStore(*credential, base::BindOnce(&RespondCallback, &called));
+  RunAllPendingTasks();
+  EXPECT_TRUE(called);
+
+  TestPasswordStore::PasswordMap passwords = GetAllLoginsSync(store_.get());
+  EXPECT_THAT(passwords,
+              testing::ElementsAre(testing::Key(subdomain_form_.signon_realm)));
+}
+
+// Disconnecting the Mojo pipe (e.g. on navigation) clears the credential
+// returned by `Get()`, so a subsequent `Store()` prompts.
+TEST_P(CredentialManagerImplTest,
+       CredentialManagerStorePSLMatchAfterDisconnectTriggersBubble) {
+  store_->AddLogin(password_manager::FromPasswordForm(subdomain_form_));
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr);
+  bool called = false;
+  CredentialManagerError error;
+  std::optional<CredentialInfo> credential;
+  CallGet(CredentialMediationRequirement::kOptional,
+          /*include_passwords=*/true, /*federations=*/{},
+          base::BindOnce(&GetCredentialCallback, &called, &error, &credential));
+  RunAllPendingTasks();
+  ASSERT_TRUE(called);
+  ASSERT_TRUE(credential);
+
+  cm_service_impl_->ResetAfterDisconnecting();
+
+  EXPECT_CALL(*client_, PromptUserToSaveOrUpdatePassword);
+  EXPECT_CALL(*client_, NotifyStorePasswordCalled);
+  called = false;
+  CallStore(*credential, base::BindOnce(&RespondCallback, &called));
+  RunAllPendingTasks();
+  EXPECT_TRUE(called);
+
+  TestPasswordStore::PasswordMap passwords = GetAllLoginsSync(store_.get());
+  EXPECT_THAT(passwords,
+              testing::ElementsAre(testing::Key(subdomain_form_.signon_realm)));
+}
+
+// A PSL match returned by `Get()` to one origin must still prompt if `Store()`
+// is called from a different origin.
+TEST_P(CredentialManagerImplTest,
+       CredentialManagerStorePSLMatchFromDifferentOriginTriggersBubble) {
+  store_->AddLogin(password_manager::FromPasswordForm(subdomain_form_));
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr);
+  bool called = false;
+  CredentialManagerError error;
+  std::optional<CredentialInfo> credential;
+  CallGet(CredentialMediationRequirement::kOptional,
+          /*include_passwords=*/true, /*federations=*/{},
+          base::BindOnce(&GetCredentialCallback, &called, &error, &credential));
+  RunAllPendingTasks();
+  ASSERT_TRUE(called);
+  ASSERT_TRUE(credential);
+
+  client_->set_last_committed_url(GURL("https://other.example.com/"));
+  EXPECT_CALL(*client_, PromptUserToSaveOrUpdatePassword);
+  EXPECT_CALL(*client_, NotifyStorePasswordCalled);
+  called = false;
+  CallStore(*credential, base::BindOnce(&RespondCallback, &called));
+  RunAllPendingTasks();
+  EXPECT_TRUE(called);
+
+  TestPasswordStore::PasswordMap passwords = GetAllLoginsSync(store_.get());
+  EXPECT_THAT(passwords,
+              testing::ElementsAre(testing::Key(subdomain_form_.signon_realm)));
+}
+
+// If `Store()` is called while still on the origin that received the credential
+// from `Get()`, navigating before the store fetch completes still saves
+// silently.
+TEST_P(CredentialManagerImplTest,
+       CredentialManagerStorePSLMatchNavigatedDuringStoreDoesNotTriggerBubble) {
+  store_->AddLogin(password_manager::FromPasswordForm(subdomain_form_));
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr);
+  bool called = false;
+  CredentialManagerError error;
+  std::optional<CredentialInfo> credential;
+  CallGet(CredentialMediationRequirement::kOptional,
+          /*include_passwords=*/true, /*federations=*/{},
+          base::BindOnce(&GetCredentialCallback, &called, &error, &credential));
+  RunAllPendingTasks();
+  ASSERT_TRUE(called);
+  ASSERT_TRUE(credential);
+
+  EXPECT_CALL(*client_, PromptUserToSaveOrUpdatePassword).Times(0);
+  EXPECT_CALL(*client_, NotifyStorePasswordCalled);
+  called = false;
+  CallStore(*credential, base::BindOnce(&RespondCallback, &called));
+  // Simulate immediate navigation after `store()` resolves, before the async
+  // store fetch completes.
+  client_->set_last_committed_url(GURL("https://other.example.com/"));
+  cm_service_impl_->ResetAfterDisconnecting();
+  RunAllPendingTasks();
+  EXPECT_TRUE(called);
+
+  TestPasswordStore::PasswordMap passwords = GetAllLoginsSync(store_.get());
+  EXPECT_THAT(passwords, testing::UnorderedElementsAre(
+                             testing::Key(form_.signon_realm),
+                             testing::Key(subdomain_form_.signon_realm)));
+}
+
+// Storing a federated credential identical to a PSL match without `Get()` must
+// prompt rather than silently creating a copy for the current origin.
+TEST_P(CredentialManagerImplTest,
+       CredentialManagerStoreFederatedPSLMatchTriggersBubble) {
+  PasswordForm psl_federated = subdomain_form_;
+  psl_federated.federation_origin =
+      url::SchemeHostPort(GURL("https://google.com/"));
+  psl_federated.password_value = PasswordString();
+  store_->AddLogin(password_manager::FromPasswordForm(psl_federated));
+
+  CredentialInfo info = PasswordFormToCredentialInfo(psl_federated);
+  std::unique_ptr<PasswordFormManagerForUI> pending_manager;
+  EXPECT_CALL(*client_, PromptUserToSaveOrUpdatePassword)
+      .WillOnce(MoveArgAndReturn<0>(&pending_manager, true));
+  EXPECT_CALL(*client_, NotifyStorePasswordCalled);
+  bool called = false;
+  CallStore(info, base::BindOnce(&RespondCallback, &called));
+  RunAllPendingTasks();
+  EXPECT_TRUE(called);
+
+  TestPasswordStore::PasswordMap passwords = GetAllLoginsSync(store_.get());
+  EXPECT_THAT(passwords,
+              testing::ElementsAre(testing::Key(psl_federated.signon_realm)));
+  ASSERT_TRUE(pending_manager);
+  EXPECT_EQ(info.id, pending_manager->GetPendingCredentials().username_value);
+}
+
+// A PSL federated credential returned by `Get()` can be stored silently for the
+// current origin.
+TEST_P(
+    CredentialManagerImplTest,
+    CredentialManagerStoreFederatedPSLMatchReturnedByGetDoesNotTriggerBubble) {
+  PasswordForm psl_federated = subdomain_form_;
+  psl_federated.federation_origin =
+      url::SchemeHostPort(GURL("https://google.com/"));
+  psl_federated.password_value = PasswordString();
+  store_->AddLogin(password_manager::FromPasswordForm(psl_federated));
+
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr);
+  bool called = false;
+  CredentialManagerError error;
+  std::optional<CredentialInfo> credential;
+  CallGet(CredentialMediationRequirement::kOptional,
+          /*include_passwords=*/false,
+          /*federations=*/{GURL("https://google.com/")},
+          base::BindOnce(&GetCredentialCallback, &called, &error, &credential));
+  RunAllPendingTasks();
+  ASSERT_TRUE(called);
+  ASSERT_TRUE(credential);
+  ASSERT_EQ(CredentialType::CREDENTIAL_TYPE_FEDERATED, credential->type);
+
+  EXPECT_CALL(*client_, PromptUserToSaveOrUpdatePassword).Times(0);
+  EXPECT_CALL(*client_, NotifyStorePasswordCalled);
+  called = false;
+  CallStore(*credential, base::BindOnce(&RespondCallback, &called));
+  RunAllPendingTasks();
+  EXPECT_TRUE(called);
+
+  TestPasswordStore::PasswordMap passwords = GetAllLoginsSync(store_.get());
+  EXPECT_THAT(passwords,
+              testing::UnorderedElementsAre(
+                  testing::Key("federation://example.com/google.com"),
+                  testing::Key(psl_federated.signon_realm)));
+}
+
+// Storing a credential identical to a grouped match must prompt as well.
+TEST_P(CredentialManagerImplTest,
+       CredentialManagerStoreGroupedMatchTriggersBubble) {
   PasswordForm grouped_form = affiliated_form1_;
   grouped_form.skip_zero_click = false;
   grouped_form.match_type = affiliations::MatchType::kGrouped;
@@ -690,14 +937,38 @@ TEST_P(CredentialManagerImplTest,
   grouped_form.password_value = form_.password_value;
   store_->AddLogin(password_manager::FromPasswordForm(grouped_form));
 
-  // Calling 'Store' with a new credential that is a grouped match for an
-  // existing credential with identical username and password should result in a
-  // silent save without prompting the user.
   SetupAffiliatedAndGroupedRealms(
       cm_service_impl_->GetSynthesizedFormForOrigin(),
       /*affiliated_realms=*/{},
       /*grouped_realms=*/{kTestAndroidRealm1});
   auto info = PasswordFormToCredentialInfo(form_);
+  std::unique_ptr<PasswordFormManagerForUI> pending_manager;
+  EXPECT_CALL(*client_, PromptUserToSaveOrUpdatePassword)
+      .WillOnce(MoveArgAndReturn<0>(&pending_manager, true));
+  EXPECT_CALL(*client_, NotifyStorePasswordCalled);
+  bool called = false;
+  CallStore(info, base::BindOnce(&RespondCallback, &called));
+  RunAllPendingTasks();
+  EXPECT_TRUE(called);
+
+  // Only the original credential is stored; the new one is pending.
+  TestPasswordStore::PasswordMap passwords = GetAllLoginsSync(store_.get());
+  EXPECT_THAT(passwords,
+              testing::ElementsAre(testing::Key(grouped_form.signon_realm)));
+  ASSERT_TRUE(pending_manager);
+  EXPECT_EQ(info.id, pending_manager->GetPendingCredentials().username_value);
+}
+
+// Affiliated credentials are already available to the current origin, so
+// storing an identical one doesn't prompt and doesn't create a copy.
+TEST_P(CredentialManagerImplTest,
+       CredentialManagerStoreAffiliatedMatchDoesNotTriggerBubble) {
+  store_->AddLogin(password_manager::FromPasswordForm(affiliated_form1_));
+  SetupAffiliatedAndGroupedRealms(
+      cm_service_impl_->GetSynthesizedFormForOrigin(),
+      /*affiliated_realms=*/{kTestAndroidRealm1});
+
+  CredentialInfo info = PasswordFormToCredentialInfo(affiliated_form1_);
   EXPECT_CALL(*client_, PromptUserToSaveOrUpdatePassword).Times(0);
   EXPECT_CALL(*client_, NotifyStorePasswordCalled);
   bool called = false;
@@ -705,11 +976,9 @@ TEST_P(CredentialManagerImplTest,
   RunAllPendingTasks();
   EXPECT_TRUE(called);
 
-  // Check that both credentials are present in the password store.
   TestPasswordStore::PasswordMap passwords = GetAllLoginsSync(store_.get());
-  EXPECT_THAT(passwords, testing::UnorderedElementsAre(
-                             testing::Key(form_.signon_realm),
-                             testing::Key(grouped_form.signon_realm)));
+  EXPECT_THAT(passwords, testing::ElementsAre(
+                             testing::Key(affiliated_form1_.signon_realm)));
 }
 
 TEST_P(CredentialManagerImplTest,
@@ -853,6 +1122,53 @@ TEST_P(CredentialManagerImplTest, CredentialManagerGetOverwriteZeroClick) {
   EXPECT_FALSE(passwords[form_.signon_realm][0].skip_zero_click);
 }
 
+// Verifies that choosing an unnotified shared credential in the Credential
+// Management API's account chooser does not clear `skip_zero_click` (since the
+// chooser does not show sharing attribution), whereas choosing it after
+// `sharing_notification_displayed` is true opts into zero-click as usual.
+TEST_P(CredentialManagerImplTest,
+       CredentialManagerGetPreservesZeroClickForUnnotifiedSharedCredential) {
+  client_->set_zero_click_enabled(true);
+  form_.type = PasswordForm::Type::kReceivedViaSharing;
+  form_.sharing_notification_displayed = false;
+  form_.skip_zero_click = true;
+  store_->AddLogin(password_manager::FromPasswordForm(form_));
+
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr);
+  EXPECT_CALL(*client_, NotifyUserAutoSigninPtr).Times(0);
+
+  bool called = false;
+  CredentialManagerError error;
+  std::optional<CredentialInfo> credential;
+  CallGet(CredentialMediationRequirement::kOptional, true, /*federations=*/{},
+          base::BindOnce(&GetCredentialCallback, &called, &error, &credential));
+  RunAllPendingTasks();
+
+  EXPECT_TRUE(called);
+  EXPECT_EQ(CredentialManagerError::SUCCESS, error);
+  EXPECT_EQ(CredentialType::CREDENTIAL_TYPE_PASSWORD, credential->type);
+
+  // `skip_zero_click` remains true while the sharing notification is unshown.
+  TestPasswordStore::PasswordMap passwords = GetAllLoginsSync(store_.get());
+  EXPECT_TRUE(passwords[form_.signon_realm][0].skip_zero_click);
+
+  // After the user has been notified about the shared credential, selecting it
+  // in the account chooser clears `skip_zero_click` for future auto-sign-in.
+  form_.sharing_notification_displayed = true;
+  store_->UpdateLogin(password_manager::FromPasswordForm(form_));
+  RunAllPendingTasks();
+
+  called = false;
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr);
+  CallGet(CredentialMediationRequirement::kOptional, true, /*federations=*/{},
+          base::BindOnce(&GetCredentialCallback, &called, &error, &credential));
+  RunAllPendingTasks();
+
+  EXPECT_TRUE(called);
+  passwords = GetAllLoginsSync(store_.get());
+  EXPECT_FALSE(passwords[form_.signon_realm][0].skip_zero_click);
+}
+
 TEST_P(CredentialManagerImplTest,
        CredentialManagerSignInWithSavingDisabledForCurrentPage) {
   auto info = PasswordFormToCredentialInfo(form_);
@@ -868,6 +1184,72 @@ TEST_P(CredentialManagerImplTest,
   RunAllPendingTasks();
 
   EXPECT_TRUE(called);
+}
+
+// Tests that `Store()` aborts without prompting when saving becomes disabled
+// while the password store fetch is in flight.
+TEST_P(CredentialManagerImplTest, StoreAbortedWhenSavingDisabledMidFetch) {
+  bool saving_enabled = true;
+  ON_CALL(*client_, IsSavingAndFillingEnabled)
+      .WillByDefault(testing::ReturnPointee(&saving_enabled));
+  EXPECT_CALL(*client_, NotifyStorePasswordCalled);
+  EXPECT_CALL(*client_, PromptUserToSaveOrUpdatePassword).Times(0);
+
+  CallStore(PasswordFormToCredentialInfo(form_), base::DoNothing());
+  saving_enabled = false;
+  RunAllPendingTasks();
+}
+
+// Tests that `Get()` returns an empty credential without auto-signing in when
+// filling becomes disabled while the password store fetch is in flight.
+TEST_P(CredentialManagerImplTest, GetEmptyWhenFillingDisabledMidFetch) {
+  store_->AddLogin(FromPasswordForm(form_));
+  bool filling_enabled = true;
+  ON_CALL(*client_, IsFillingEnabled)
+      .WillByDefault(testing::ReturnPointee(&filling_enabled));
+  EXPECT_CALL(*client_, NotifyUserAutoSigninPtr).Times(0);
+
+  bool called = false;
+  CredentialManagerError error;
+  std::optional<CredentialInfo> credential;
+  CallGet(CredentialMediationRequirement::kSilent, /*include_passwords=*/true,
+          /*federations=*/{},
+          base::BindOnce(&GetCredentialCallback, &called, &error, &credential));
+  filling_enabled = false;
+  RunAllPendingTasks();
+
+  ASSERT_TRUE(called);
+  EXPECT_EQ(CredentialManagerError::SUCCESS, error);
+  EXPECT_EQ(CredentialType::CREDENTIAL_TYPE_EMPTY, credential->type);
+}
+
+// Tests that `Get()` returns an empty credential and leaves `skip_zero_click`
+// unchanged when filling becomes disabled while the account chooser is open.
+TEST_P(CredentialManagerImplTest, GetEmptyWhenFillingDisabledDuringChooser) {
+  form_.skip_zero_click = true;
+  store_->AddLogin(FromPasswordForm(form_));
+  bool filling_enabled = true;
+  ON_CALL(*client_, IsFillingEnabled)
+      .WillByDefault(testing::ReturnPointee(&filling_enabled));
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr).WillOnce([&] {
+    filling_enabled = false;
+    return true;
+  });
+
+  bool called = false;
+  CredentialManagerError error;
+  std::optional<CredentialInfo> credential;
+  CallGet(CredentialMediationRequirement::kOptional, /*include_passwords=*/true,
+          /*federations=*/{},
+          base::BindOnce(&GetCredentialCallback, &called, &error, &credential));
+  RunAllPendingTasks();
+
+  ASSERT_TRUE(called);
+  EXPECT_EQ(CredentialManagerError::SUCCESS, error);
+  EXPECT_EQ(CredentialType::CREDENTIAL_TYPE_EMPTY, credential->type);
+  TestPasswordStore::PasswordMap passwords = GetAllLoginsSync(store_.get());
+  ASSERT_EQ(1U, passwords[form_.signon_realm].size());
+  EXPECT_TRUE(passwords[form_.signon_realm][0].skip_zero_click);
 }
 
 TEST_P(CredentialManagerImplTest, CredentialManagerOnPreventSilentAccess) {
@@ -1972,6 +2354,250 @@ TEST_P(CredentialManagerImplTest,
   EXPECT_EQ(form_.username_value, credential2->id);
 }
 
+TEST_P(CredentialManagerImplTest,
+       FederatedCredentialGetNotLoggedWhenActorTaskActive) {
+  ON_CALL(*client_, IsActorTaskActive()).WillByDefault(Return(true));
+  base::HistogramTester histogram_tester;
+
+  ExpectCredentialType(CredentialMediationRequirement::kOptional,
+                       /*include_passwords=*/false,
+                       /*federations=*/{GURL("https://google.com/")},
+                       CredentialType::CREDENTIAL_TYPE_EMPTY);
+  histogram_tester.ExpectTotalCount(
+      "PasswordManager.CredentialManager.FederatedCredentialGet", 0);
+}
+
+TEST_P(CredentialManagerImplTest,
+       FederatedCredentialGetNotLoggedWhenIncognito) {
+  ON_CALL(*client_, IsOffTheRecord()).WillByDefault(Return(true));
+  base::HistogramTester histogram_tester;
+
+  ExpectCredentialType(CredentialMediationRequirement::kOptional,
+                       /*include_passwords=*/false,
+                       /*federations=*/{GURL("https://google.com/")},
+                       CredentialType::CREDENTIAL_TYPE_EMPTY);
+  histogram_tester.ExpectTotalCount(
+      "PasswordManager.CredentialManager.FederatedCredentialGet", 0);
+}
+
+TEST_P(CredentialManagerImplTest,
+       FederatedCredentialGetNotLoggedWhenFillingDisabled) {
+  ON_CALL(*client_, IsFillingEnabled).WillByDefault(Return(false));
+  base::HistogramTester histogram_tester;
+
+  ExpectCredentialType(CredentialMediationRequirement::kOptional,
+                       /*include_passwords=*/false,
+                       /*federations=*/{GURL("https://google.com/")},
+                       CredentialType::CREDENTIAL_TYPE_EMPTY);
+  histogram_tester.ExpectTotalCount(
+      "PasswordManager.CredentialManager.FederatedCredentialGet", 0);
+}
+
+TEST_P(CredentialManagerImplTest,
+       FederatedCredentialGetNotLoggedWhenSilentAndZeroClickDisabled) {
+  client_->set_zero_click_enabled(false);
+  base::HistogramTester histogram_tester;
+
+  ExpectCredentialType(CredentialMediationRequirement::kSilent,
+                       /*include_passwords=*/false,
+                       /*federations=*/{GURL("https://google.com/")},
+                       CredentialType::CREDENTIAL_TYPE_EMPTY);
+  histogram_tester.ExpectTotalCount(
+      "PasswordManager.CredentialManager.FederatedCredentialGet", 0);
+}
+
+TEST_P(CredentialManagerImplTest,
+       FederatedCredentialGetNotLoggedWhenPendingRequest) {
+  base::HistogramTester histogram_tester;
+  const std::vector<GURL> federations = {GURL("https://google.com/")};
+
+  bool called_1 = false;
+  CredentialManagerError error_1;
+  std::optional<CredentialInfo> credential_1;
+  CallGet(CredentialMediationRequirement::kOptional,
+          /*include_passwords=*/false, federations,
+          base::BindOnce(&GetCredentialCallback, &called_1, &error_1,
+                         &credential_1));
+
+  bool called_2 = false;
+  CredentialManagerError error_2;
+  std::optional<CredentialInfo> credential_2;
+  CallGet(CredentialMediationRequirement::kOptional,
+          /*include_passwords=*/false, federations,
+          base::BindOnce(&GetCredentialCallback, &called_2, &error_2,
+                         &credential_2));
+
+  RunAllPendingTasks();
+
+  EXPECT_TRUE(called_1);
+  EXPECT_EQ(CredentialManagerError::SUCCESS, error_1);
+  EXPECT_TRUE(called_2);
+  EXPECT_EQ(CredentialManagerError::PENDING_REQUEST, error_2);
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.CredentialManager.FederatedCredentialGet",
+      metrics_util::CredentialManagerFederatedCredentialGet::kRequested, 1);
+}
+
+TEST_P(CredentialManagerImplTest, FederatedCredentialGetAutoSignInPassword) {
+  client_->set_first_run_seen(true);
+  store_->AddLogin(password_manager::FromPasswordForm(form_));
+  base::HistogramTester histogram_tester;
+
+  ExpectZeroClickSignInSuccess(CredentialMediationRequirement::kSilent,
+                               /*include_passwords=*/true,
+                               /*federations=*/{},
+                               CredentialType::CREDENTIAL_TYPE_PASSWORD);
+  histogram_tester.ExpectTotalCount(
+      "PasswordManager.CredentialManager.FederatedCredentialGet", 0);
+}
+
+TEST_P(CredentialManagerImplTest, FederatedCredentialGetAutoSignInFederated) {
+  client_->set_first_run_seen(true);
+  PasswordForm federated_form = form_;
+  federated_form.federation_origin =
+      url::SchemeHostPort(GURL("https://google.com/"));
+  federated_form.password_value = PasswordString();
+  federated_form.signon_realm = "federation://example.com/google.com";
+  store_->AddLogin(password_manager::FromPasswordForm(federated_form));
+  base::HistogramTester histogram_tester;
+
+  ExpectZeroClickSignInSuccess(CredentialMediationRequirement::kSilent,
+                               /*include_passwords=*/false,
+                               /*federations=*/{GURL("https://google.com/")},
+                               CredentialType::CREDENTIAL_TYPE_FEDERATED);
+  EXPECT_THAT(
+      histogram_tester.GetAllSamples(
+          "PasswordManager.CredentialManager.FederatedCredentialGet"),
+      base::BucketsAre(
+          base::Bucket(
+              metrics_util::CredentialManagerFederatedCredentialGet::kRequested,
+              1),
+          base::Bucket(metrics_util::CredentialManagerFederatedCredentialGet::
+                           kReturnedViaAutoSignIn,
+                       1)));
+}
+
+TEST_P(CredentialManagerImplTest,
+       FederatedCredentialGetAccountChooserPassword) {
+  store_->AddLogin(password_manager::FromPasswordForm(form_));
+  base::HistogramTester histogram_tester;
+
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr);
+  ExpectCredentialType(CredentialMediationRequirement::kRequired,
+                       /*include_passwords=*/true,
+                       /*federations=*/{},
+                       CredentialType::CREDENTIAL_TYPE_PASSWORD);
+  histogram_tester.ExpectTotalCount(
+      "PasswordManager.CredentialManager.FederatedCredentialGet", 0);
+}
+
+TEST_P(CredentialManagerImplTest,
+       FederatedCredentialGetAccountChooserPasswordOnlyWithFederations) {
+  store_->AddLogin(password_manager::FromPasswordForm(form_));
+  base::HistogramTester histogram_tester;
+
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr);
+  ExpectCredentialType(CredentialMediationRequirement::kRequired,
+                       /*include_passwords=*/true,
+                       /*federations=*/{GURL("https://google.com/")},
+                       CredentialType::CREDENTIAL_TYPE_PASSWORD);
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.CredentialManager.FederatedCredentialGet",
+      metrics_util::CredentialManagerFederatedCredentialGet::kRequested, 1);
+}
+
+TEST_P(CredentialManagerImplTest,
+       FederatedCredentialGetAccountChooserFederated) {
+  PasswordForm federated_form = form_;
+  federated_form.federation_origin =
+      url::SchemeHostPort(GURL("https://google.com/"));
+  federated_form.password_value = PasswordString();
+  federated_form.signon_realm = "federation://example.com/google.com";
+  store_->AddLogin(password_manager::FromPasswordForm(federated_form));
+  base::HistogramTester histogram_tester;
+
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr);
+  ExpectCredentialType(CredentialMediationRequirement::kRequired,
+                       /*include_passwords=*/false,
+                       /*federations=*/{GURL("https://google.com/")},
+                       CredentialType::CREDENTIAL_TYPE_FEDERATED);
+  EXPECT_THAT(
+      histogram_tester.GetAllSamples(
+          "PasswordManager.CredentialManager.FederatedCredentialGet"),
+      base::BucketsAre(
+          base::Bucket(
+              metrics_util::CredentialManagerFederatedCredentialGet::kRequested,
+              1),
+          base::Bucket(metrics_util::CredentialManagerFederatedCredentialGet::
+                           kAccountChooserShown,
+                       1),
+          base::Bucket(metrics_util::CredentialManagerFederatedCredentialGet::
+                           kReturnedViaAccountChooser,
+                       1)));
+}
+
+TEST_P(CredentialManagerImplTest,
+       FederatedCredentialGetAccountChooserDismissed) {
+  PasswordForm federated_form = form_;
+  federated_form.federation_origin =
+      url::SchemeHostPort(GURL("https://google.com/"));
+  federated_form.password_value = PasswordString();
+  federated_form.signon_realm = "federation://example.com/google.com";
+  store_->AddLogin(password_manager::FromPasswordForm(federated_form));
+  client_->capture_callback();
+  base::HistogramTester histogram_tester;
+
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr);
+  bool called = false;
+  CredentialManagerError error;
+  std::optional<CredentialInfo> credential;
+  CallGet(CredentialMediationRequirement::kRequired,
+          /*include_passwords=*/false,
+          /*federations=*/{GURL("https://google.com/")},
+          base::BindOnce(&GetCredentialCallback, &called, &error, &credential));
+  RunAllPendingTasks();
+  EXPECT_FALSE(called);
+
+  client_->RunStoredChooseCallback(nullptr);
+  RunAllPendingTasks();
+
+  ASSERT_TRUE(called);
+  EXPECT_EQ(CredentialManagerError::SUCCESS, error);
+  ASSERT_TRUE(credential.has_value());
+  EXPECT_EQ(CredentialType::CREDENTIAL_TYPE_EMPTY, credential->type);
+  EXPECT_THAT(
+      histogram_tester.GetAllSamples(
+          "PasswordManager.CredentialManager.FederatedCredentialGet"),
+      base::BucketsAre(
+          base::Bucket(
+              metrics_util::CredentialManagerFederatedCredentialGet::kRequested,
+              1),
+          base::Bucket(metrics_util::CredentialManagerFederatedCredentialGet::
+                           kAccountChooserShown,
+                       1)));
+}
+
+TEST_P(CredentialManagerImplTest,
+       FederatedCredentialGetAccountChooserNotShownWhenPromptFails) {
+  PasswordForm federated_form = form_;
+  federated_form.federation_origin =
+      url::SchemeHostPort(GURL("https://google.com/"));
+  federated_form.password_value = PasswordString();
+  federated_form.signon_realm = "federation://example.com/google.com";
+  store_->AddLogin(password_manager::FromPasswordForm(federated_form));
+  client_->set_prompt_user_to_choose_credentials_result(false);
+  base::HistogramTester histogram_tester;
+
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr);
+  ExpectCredentialType(CredentialMediationRequirement::kRequired,
+                       /*include_passwords=*/false,
+                       /*federations=*/{GURL("https://google.com/")},
+                       CredentialType::CREDENTIAL_TYPE_EMPTY);
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.CredentialManager.FederatedCredentialGet",
+      metrics_util::CredentialManagerFederatedCredentialGet::kRequested, 1);
+}
+
 INSTANTIATE_TEST_SUITE_P(All, CredentialManagerImplTest, testing::Bool());
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
@@ -2145,6 +2771,7 @@ class CredentialManagerImplReauthTest
 };
 
 TEST_P(CredentialManagerImplReauthTest, ReauthAfterAccountSelection) {
+  base::HistogramTester histogram_tester;
   ON_CALL(*client_, IsReauthBeforeFillingRequired).WillByDefault(Return(true));
   ON_CALL(*client_, IsReauthBeforeFillingRequiredLegacy)
       .WillByDefault(Return(true));
@@ -2204,6 +2831,8 @@ TEST_P(CredentialManagerImplReauthTest, ReauthAfterAccountSelection) {
   EXPECT_TRUE(called);
   EXPECT_EQ(CredentialManagerError::SUCCESS, error);
   EXPECT_EQ(form_.username_value, credential->id);
+  histogram_tester.ExpectTotalCount(
+      "PasswordManager.CredentialManager.FederatedCredentialGet", 0);
 }
 
 TEST_P(CredentialManagerImplReauthTest, ReauthBeforeSilentCredentialRetrieval) {
@@ -2298,6 +2927,265 @@ TEST_P(CredentialManagerImplReauthTest, DestructionCancelsOngoingReauth) {
   EXPECT_FALSE(called);
 }
 
+// Tests that `Get()` returns an empty credential when filling becomes disabled
+// while device re-authentication is in progress.
+TEST_P(CredentialManagerImplReauthTest,
+       GetEmptyWhenFillingDisabledDuringReauth) {
+  base::HistogramTester histogram_tester;
+  ON_CALL(*client_, IsReauthBeforeFillingRequired).WillByDefault(Return(true));
+  ON_CALL(*client_, IsReauthBeforeFillingRequiredLegacy)
+      .WillByDefault(Return(true));
+  store_->AddLogin(FromPasswordForm(form_));
+
+  bool filling_enabled = true;
+  ON_CALL(*client_, IsFillingEnabled)
+      .WillByDefault(testing::ReturnPointee(&filling_enabled));
+
+  auto mock_authenticator =
+      std::make_unique<device_reauth::MockDeviceAuthenticator>();
+  EXPECT_CALL(*mock_authenticator, AuthenticateWithMessage)
+      .WillOnce([&](const std::u16string&,
+                    device_reauth::MockDeviceAuthenticator::AuthenticateCallback
+                        callback) {
+        filling_enabled = false;
+        std::move(callback).Run(true);
+      });
+  int call_count = 0;
+  ON_CALL(*client_, GetDeviceAuthenticator).WillByDefault([&] {
+    return (IsRefactorEnabled() || ++call_count == 2)
+               ? std::move(mock_authenticator)
+               : nullptr;
+  });
+
+  bool called = false;
+  CredentialManagerError error;
+  std::optional<CredentialInfo> credential;
+  CallGet(CredentialMediationRequirement::kOptional, /*include_passwords=*/true,
+          /*federations=*/{},
+          base::BindOnce(&GetCredentialCallback, &called, &error, &credential));
+  RunAllPendingTasks();
+
+  ASSERT_TRUE(called);
+  EXPECT_EQ(CredentialManagerError::SUCCESS, error);
+  EXPECT_EQ(CredentialType::CREDENTIAL_TYPE_EMPTY, credential->type);
+  histogram_tester.ExpectTotalCount(
+      "PasswordManager.CredentialManager.FederatedCredentialGet", 0);
+}
+
+TEST_P(CredentialManagerImplReauthTest,
+       FederatedCredentialGetAfterReauthSuccess) {
+  base::HistogramTester histogram_tester;
+  ON_CALL(*client_, IsReauthBeforeFillingRequired).WillByDefault(Return(true));
+  ON_CALL(*client_, IsReauthBeforeFillingRequiredLegacy)
+      .WillByDefault(Return(true));
+  EXPECT_CALL(*client_, IsReauthBeforeFillingRequired)
+      .Times(IsRefactorEnabled() ? 2 : 0);
+  EXPECT_CALL(*client_, IsReauthBeforeFillingRequiredLegacy)
+      .Times(IsRefactorEnabled() ? 0 : 2);
+
+  form_.federation_origin = url::SchemeHostPort(GURL("https://google.com/"));
+  form_.password_value = PasswordString();
+  form_.signon_realm = "federation://example.com/google.com";
+  store_->AddLogin(password_manager::FromPasswordForm(form_));
+
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr).Times(1);
+
+  auto mock_authenticator =
+      std::make_unique<device_reauth::MockDeviceAuthenticator>();
+  device_reauth::MockDeviceAuthenticator* raw_authenticator =
+      mock_authenticator.get();
+  int get_authenticator_call_count = 0;
+  EXPECT_CALL(*client_, GetDeviceAuthenticator)
+      .Times(IsRefactorEnabled() ? 1 : 2)
+      .WillRepeatedly(
+          [&mock_authenticator, &get_authenticator_call_count,
+           this]() -> std::unique_ptr<device_reauth::DeviceAuthenticator> {
+            get_authenticator_call_count++;
+            if (IsRefactorEnabled() || get_authenticator_call_count == 2) {
+              return std::move(mock_authenticator);
+            }
+            return nullptr;
+          });
+
+  EXPECT_CALL(*raw_authenticator, AuthenticateWithMessage)
+      .WillOnce([](const std::u16string& message,
+                   device_reauth::MockDeviceAuthenticator::AuthenticateCallback
+                       callback) { std::move(callback).Run(true); });
+
+  bool called = false;
+  CredentialManagerError error;
+  std::optional<CredentialInfo> credential;
+  CallGet(CredentialMediationRequirement::kOptional,
+          /*include_passwords=*/false,
+          /*federations=*/{GURL("https://google.com/")},
+          base::BindOnce(&GetCredentialCallback, &called, &error, &credential));
+
+  RunAllPendingTasks();
+
+  ASSERT_TRUE(called);
+  EXPECT_EQ(CredentialManagerError::SUCCESS, error);
+  ASSERT_TRUE(credential.has_value());
+  EXPECT_EQ(CredentialType::CREDENTIAL_TYPE_FEDERATED, credential->type);
+  EXPECT_THAT(
+      histogram_tester.GetAllSamples(
+          "PasswordManager.CredentialManager.FederatedCredentialGet"),
+      base::BucketsAre(
+          base::Bucket(
+              metrics_util::CredentialManagerFederatedCredentialGet::kRequested,
+              1),
+          base::Bucket(metrics_util::CredentialManagerFederatedCredentialGet::
+                           kAccountChooserShown,
+                       1),
+          base::Bucket(metrics_util::CredentialManagerFederatedCredentialGet::
+                           kReturnedViaAccountChooser,
+                       1)));
+}
+
+TEST_P(CredentialManagerImplReauthTest,
+       FederatedCredentialGetAfterReauthFailure) {
+  base::HistogramTester histogram_tester;
+  ON_CALL(*client_, IsReauthBeforeFillingRequired).WillByDefault(Return(true));
+  ON_CALL(*client_, IsReauthBeforeFillingRequiredLegacy)
+      .WillByDefault(Return(true));
+  EXPECT_CALL(*client_, IsReauthBeforeFillingRequired)
+      .Times(IsRefactorEnabled() ? 2 : 0);
+  EXPECT_CALL(*client_, IsReauthBeforeFillingRequiredLegacy)
+      .Times(IsRefactorEnabled() ? 0 : 2);
+
+  form_.federation_origin = url::SchemeHostPort(GURL("https://google.com/"));
+  form_.password_value = PasswordString();
+  form_.signon_realm = "federation://example.com/google.com";
+  store_->AddLogin(password_manager::FromPasswordForm(form_));
+
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr).Times(1);
+
+  auto mock_authenticator =
+      std::make_unique<device_reauth::MockDeviceAuthenticator>();
+  device_reauth::MockDeviceAuthenticator* raw_authenticator =
+      mock_authenticator.get();
+  int get_authenticator_call_count = 0;
+  EXPECT_CALL(*client_, GetDeviceAuthenticator)
+      .Times(IsRefactorEnabled() ? 1 : 2)
+      .WillRepeatedly(
+          [&mock_authenticator, &get_authenticator_call_count,
+           this]() -> std::unique_ptr<device_reauth::DeviceAuthenticator> {
+            get_authenticator_call_count++;
+            if (IsRefactorEnabled() || get_authenticator_call_count == 2) {
+              return std::move(mock_authenticator);
+            }
+            return nullptr;
+          });
+
+  EXPECT_CALL(*raw_authenticator, AuthenticateWithMessage)
+      .WillOnce([](const std::u16string& message,
+                   device_reauth::MockDeviceAuthenticator::AuthenticateCallback
+                       callback) { std::move(callback).Run(false); });
+
+  bool called = false;
+  CredentialManagerError error;
+  std::optional<CredentialInfo> credential;
+  CallGet(CredentialMediationRequirement::kOptional,
+          /*include_passwords=*/false,
+          /*federations=*/{GURL("https://google.com/")},
+          base::BindOnce(&GetCredentialCallback, &called, &error, &credential));
+
+  RunAllPendingTasks();
+
+  ASSERT_TRUE(called);
+  EXPECT_EQ(CredentialManagerError::SUCCESS, error);
+  ASSERT_TRUE(credential.has_value());
+  EXPECT_EQ(CredentialType::CREDENTIAL_TYPE_EMPTY, credential->type);
+  EXPECT_THAT(
+      histogram_tester.GetAllSamples(
+          "PasswordManager.CredentialManager.FederatedCredentialGet"),
+      base::BucketsAre(
+          base::Bucket(
+              metrics_util::CredentialManagerFederatedCredentialGet::kRequested,
+              1),
+          base::Bucket(metrics_util::CredentialManagerFederatedCredentialGet::
+                           kAccountChooserShown,
+                       1),
+          base::Bucket(metrics_util::CredentialManagerFederatedCredentialGet::
+                           kReauthFailed,
+                       1)));
+}
+
+TEST_P(CredentialManagerImplReauthTest,
+       FederatedCredentialGetAfterFillingDisabledDuringReauth) {
+  base::HistogramTester histogram_tester;
+  ON_CALL(*client_, IsReauthBeforeFillingRequired).WillByDefault(Return(true));
+  ON_CALL(*client_, IsReauthBeforeFillingRequiredLegacy)
+      .WillByDefault(Return(true));
+  EXPECT_CALL(*client_, IsReauthBeforeFillingRequired)
+      .Times(IsRefactorEnabled() ? 2 : 0);
+  EXPECT_CALL(*client_, IsReauthBeforeFillingRequiredLegacy)
+      .Times(IsRefactorEnabled() ? 0 : 2);
+
+  form_.federation_origin = url::SchemeHostPort(GURL("https://google.com/"));
+  form_.password_value = PasswordString();
+  form_.signon_realm = "federation://example.com/google.com";
+  store_->AddLogin(password_manager::FromPasswordForm(form_));
+
+  bool filling_enabled = true;
+  ON_CALL(*client_, IsFillingEnabled)
+      .WillByDefault(testing::ReturnPointee(&filling_enabled));
+
+  EXPECT_CALL(*client_, PromptUserToChooseCredentialsPtr).Times(1);
+
+  auto mock_authenticator =
+      std::make_unique<device_reauth::MockDeviceAuthenticator>();
+  device_reauth::MockDeviceAuthenticator* raw_authenticator =
+      mock_authenticator.get();
+  int get_authenticator_call_count = 0;
+  EXPECT_CALL(*client_, GetDeviceAuthenticator)
+      .Times(IsRefactorEnabled() ? 1 : 2)
+      .WillRepeatedly(
+          [&mock_authenticator, &get_authenticator_call_count,
+           this]() -> std::unique_ptr<device_reauth::DeviceAuthenticator> {
+            get_authenticator_call_count++;
+            if (IsRefactorEnabled() || get_authenticator_call_count == 2) {
+              return std::move(mock_authenticator);
+            }
+            return nullptr;
+          });
+
+  EXPECT_CALL(*raw_authenticator, AuthenticateWithMessage)
+      .WillOnce([&filling_enabled](
+                    const std::u16string& message,
+                    device_reauth::MockDeviceAuthenticator::AuthenticateCallback
+                        callback) {
+        filling_enabled = false;
+        std::move(callback).Run(true);
+      });
+
+  bool called = false;
+  CredentialManagerError error;
+  std::optional<CredentialInfo> credential;
+  CallGet(CredentialMediationRequirement::kOptional,
+          /*include_passwords=*/false,
+          /*federations=*/{GURL("https://google.com/")},
+          base::BindOnce(&GetCredentialCallback, &called, &error, &credential));
+
+  RunAllPendingTasks();
+
+  ASSERT_TRUE(called);
+  EXPECT_EQ(CredentialManagerError::SUCCESS, error);
+  ASSERT_TRUE(credential.has_value());
+  EXPECT_EQ(CredentialType::CREDENTIAL_TYPE_EMPTY, credential->type);
+  EXPECT_THAT(
+      histogram_tester.GetAllSamples(
+          "PasswordManager.CredentialManager.FederatedCredentialGet"),
+      base::BucketsAre(
+          base::Bucket(
+              metrics_util::CredentialManagerFederatedCredentialGet::kRequested,
+              1),
+          base::Bucket(metrics_util::CredentialManagerFederatedCredentialGet::
+                           kAccountChooserShown,
+                       1),
+          base::Bucket(metrics_util::CredentialManagerFederatedCredentialGet::
+                           kReauthFailed,
+                       1)));
+}
 INSTANTIATE_TEST_SUITE_P(,
                          CredentialManagerImplReauthTest,
                          testing::Combine(testing::Bool(), testing::Bool()));

@@ -16,7 +16,6 @@ source_set("coordinator") {
     ":common_deps",
     ":input_plate",
     ":lens_deps",
-    ":mode_holder",
     ":ntp_deps",
     ":omnibox_deps",
     ":search_deps",
@@ -70,7 +69,7 @@ source_set("input_plate") {
   ]
   public_deps = [
     ":availability",
-    ":mode_holder",
+    ":constants",
     "//third_party/omnibox_proto",
   ]
   deps = [
@@ -127,6 +126,7 @@ source_set("input_plate") {
     "//ios/chrome/browser/tabs/model",
     "//ios/chrome/browser/variations/model/client",
     "//ios/chrome/browser/voice/model",
+    "//ios/chrome/browser/voice/model:url_rewriter",
     "//ios/chrome/browser/web/model",
     "//ios/chrome/browser/web/model:page_placeholder",
     "//ios/web",
@@ -266,24 +266,6 @@ group("bookmarks_deps") {
   ]
 }
 
-source_set("mode_holder") {
-  visibility = [
-    ":*",
-    "//ios/chrome/browser/composebox/menu/coordinator:*",
-    "//ios/chrome/browser/ntp/ui_bundled:*",
-  ]
-  sources = [
-    "composebox_mode_holder.h",
-    "composebox_mode_holder.mm",
-  ]
-  public_deps = [ ":constants" ]
-  deps = [
-    "//base",
-    "//ios/chrome/browser/shared/public/commands",
-    "//ios/chrome/browser/shared/public/features",
-  ]
-}
-
 source_set("constants") {
   sources = [
     "composebox_constants.h",
@@ -314,7 +296,6 @@ source_set("input_state_manager") {
     "//components/signin/public/identity_manager/objc",
     "//components/strings",
     "//ios/chrome/browser/composebox/coordinator:constants",
-    "//ios/chrome/browser/composebox/coordinator:mode_holder",
     "//ios/chrome/browser/composebox/menu/coordinator:shared_tab",
     "//ios/chrome/browser/composebox/public:attachment_options",
     "//ios/chrome/browser/composebox/public:composebox_mode",
@@ -343,11 +324,11 @@ source_set("unit_tests") {
     "composebox_input_state_manager_unittest.mm",
   ]
   deps = [
+    ":constants",
     ":coordinator",
     ":input_plate",
     ":input_state_manager",
     ":lens_deps",
-    ":mode_holder",
     ":ntp_deps",
     ":url_loading_deps",
     "//base",
@@ -362,6 +343,7 @@ source_set("unit_tests") {
     "//components/feature_engagement/test:test_support",
     "//components/omnibox/browser",
     "//components/omnibox/browser:test_support",
+    "//components/omnibox/common:features",
     "//components/optimization_guide/proto:optimization_guide_proto",
     "//components/search_engines",
     "//components/search_engines:test_support",
@@ -376,6 +358,7 @@ source_set("unit_tests") {
     "//ios/chrome/browser/composebox/debugger",
     "//ios/chrome/browser/composebox/menu/coordinator:shared_tab",
     "//ios/chrome/browser/composebox/public",
+    "//ios/chrome/browser/composebox/shared/metrics",
     "//ios/chrome/browser/composebox/shared/metrics:unit_tests",
     "//ios/chrome/browser/composebox/ui",
     "//ios/chrome/browser/composebox/ui:state",
@@ -391,6 +374,7 @@ source_set("unit_tests") {
     "//ios/chrome/browser/voice/model",
     "//ios/web/public/test",
     "//ios/web/public/test/fakes",
+    "//net",
     "//services/network:test_support",
     "//services/network/public/cpp",
     "//testing/gmock",

@@ -85,6 +85,12 @@ COMPONENT_EXPORT(SIGNIN_SWITCHES)
 extern const char kGaiaCookieLastListAccountsBinaryData[];
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
 extern const char kSigninAllowedOnNextStartup[];
+// Local cache of the effective value of `kSigninAllowedOnNextStartup` from the
+// previous session, persisted in user prefs to avoid startup races when policy
+// loading is delayed. Managed internally by `AccountConsistencyModeManager`;
+// other callers should use `kSigninAllowed` or `kSigninAllowedOnNextStartup`.
+inline constexpr char kSigninAllowedOnNextStartupCache[] =
+    "signin.allowed_on_next_startup_cache";
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
 extern const char kAddressSignInPromoShownCountPerProfile[];
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
@@ -101,8 +107,6 @@ COMPONENT_EXPORT(SIGNIN_SWITCHES)
 extern const char kUserCloudSigninPolicyResponseFromPolicyTestPage[];
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
 extern const char kExplicitBrowserSignin[];
-COMPONENT_EXPORT(SIGNIN_SWITCHES)
-extern const char kPrefsThemesSearchEnginesAccountStorageEnabled[];
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
 extern const char kBoundSessionCredentialsEnabled[];
 COMPONENT_EXPORT(SIGNIN_SWITCHES)

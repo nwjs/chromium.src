@@ -4,6 +4,7 @@
 
 #import "ios/web/web_state/ui/crw_web_controller.h"
 
+#import <Foundation/Foundation.h>
 #import <WebKit/WebKit.h>
 
 #import <optional>
@@ -25,6 +26,7 @@
 #import "base/trace_event/trace_event.h"
 #import "build/branding_buildflags.h"
 #import "build/config/ios/buildflags.h"
+#import "ios/public/provider/web/zoom_api.h"
 #import "ios/web/common/annotations_utils.h"
 #import "ios/web/common/crw_edit_menu_builder.h"
 #import "ios/web/common/crw_input_view_provider.h"
@@ -208,7 +210,7 @@ JavaScriptCompletionBlock WrapCompletionBlock(
   // YES if the current URL load was triggered in Web Controller. NO by default
   // and after web usage was disabled. Used by `-loadCurrentURLIfNecessary` to
   // prevent extra loads.
-  BOOL _currentURLLoadWasTrigerred;
+  BOOL _currentURLLoadWasTriggered;
   BOOL _isBeingDestroyed;  // YES if in the process of closing.
   // The actual URL of the document object (i.e., the last committed URL).
   // TODO(crbug.com/41213672): Remove this in favor of just updating the
@@ -398,7 +400,7 @@ JavaScriptCompletionBlock WrapCompletionBlock(
         _touchTrackingRecognizer.touchTrackingDelegate = nil;
         _touchTrackingRecognizer = nil;
       }
-      _currentURLLoadWasTrigerred = NO;
+      _currentURLLoadWasTriggered = NO;
     }
   }
 }
@@ -724,7 +726,7 @@ JavaScriptCompletionBlock WrapCompletionBlock(
     return;
   }
 
-  _currentURLLoadWasTrigerred = YES;
+  _currentURLLoadWasTriggered = YES;
 
   [_requestController
       loadCurrentURLWithRendererInitiatedNavigation:rendererInitiated];
@@ -736,7 +738,7 @@ JavaScriptCompletionBlock WrapCompletionBlock(
     base::RecordAction(
         base::UserMetricsAction("IOSMobileReloadCrashedRenderer"));
     [self loadCurrentURLWithRendererInitiatedNavigation:NO];
-  } else if (!_currentURLLoadWasTrigerred) {
+  } else if (!_currentURLLoadWasTriggered) {
     [self ensureContainerViewCreated];
 
     // TODO(crbug.com/41361784): end the practice of calling `loadCurrentURL`
@@ -992,7 +994,7 @@ JavaScriptCompletionBlock WrapCompletionBlock(
   self.navigationHandler.blockUniversalLinksOnNextDecidePolicy = true;
   [self.webView setInteractionState:interactionState];
   if (!base::FeatureList::IsEnabled(kIOSSessionRestoreLoadTriggerKillSwitch)) {
-    _currentURLLoadWasTrigerred = YES;
+    _currentURLLoadWasTriggered = YES;
   }
   return YES;
 }
@@ -1176,6 +1178,10 @@ JavaScriptCompletionBlock WrapCompletionBlock(
 
 - (UIColor*)underPageBackgroundColor {
   return self.webView.underPageBackgroundColor;
+}
+
+- (BOOL)setZoomSize:(int)size {
+  return web::provider::SetZoomForWebView(self.webView, size);
 }
 
 #pragma mark - JavaScript
@@ -1972,7 +1978,6 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
 
 - (void)navigationHandlerDidStartLoading:
     (CRWWKNavigationHandler*)navigationHandler {
-  [_containerView.webViewContentView setObscuredInsets:UIEdgeInsetsZero];
   [self didStartLoading];
 }
 
@@ -2112,7 +2117,7 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
 #pragma mark - Testing-Only Methods
 
 - (void)injectWebViewContentView:(CRWWebViewContentView*)webViewContentView {
-  _currentURLLoadWasTrigerred = NO;
+  _currentURLLoadWasTriggered = NO;
   [self removeWebView];
 
   [_containerView displayWebViewContentView:webViewContentView];
@@ -2120,7 +2125,7 @@ CrFullscreenState CrFullscreenStateFromWKFullscreenState(
 }
 
 - (void)resetInjectedWebViewContentView {
-  _currentURLLoadWasTrigerred = NO;
+  _currentURLLoadWasTriggered = NO;
   [self setWebView:nil];
   [_containerView removeFromSuperview];
   _containerView = nil;

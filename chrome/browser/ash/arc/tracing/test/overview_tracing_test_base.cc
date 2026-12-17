@@ -8,12 +8,14 @@
 #include <time.h>
 
 #include "ash/constants/ash_switches.h"
+#include "base/command_line.h"
 #include "base/test/test_file_util.h"
 #include "chrome/browser/ash/arc/tracing/test/overview_tracing_test_handler.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/exo/surface.h"
 #include "components/exo/wm_helper.h"
 #include "content/public/test/browser_task_environment.h"
+#include "ui/gfx/presentation_feedback.h"
 
 namespace arc {
 

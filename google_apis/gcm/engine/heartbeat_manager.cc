@@ -6,6 +6,8 @@
 
 #include <utility>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/location.h"
@@ -80,6 +82,16 @@ void HeartbeatManager::Start(
   RestartTimer();
 }
 
+void HeartbeatManager::SendImmediateHeartbeat() {
+  CHECK_GT(heartbeat_interval_ms_, 0);
+  CHECK(send_heartbeat_callback_);
+  CHECK(trigger_reconnect_callback_);
+  if (!heartbeat_timer_->IsRunning() || waiting_for_ack_) {
+    return;
+  }
+  OnHeartbeatTriggered();
+}
+
 void HeartbeatManager::Stop() {
   heartbeat_expected_time_ = base::Time();
   heartbeat_interval_ms_ = 0;
@@ -114,7 +126,7 @@ void HeartbeatManager::UpdateHeartbeatConfig(
   UpdateHeartbeatInterval();
 }
 
-base::TimeTicks HeartbeatManager::GetNextHeartbeatTime() const {
+base::TimeTicks HeartbeatManager::GetNextHeartbeatTimeForTesting() const {
   if (heartbeat_timer_->IsRunning())
     return heartbeat_timer_->desired_run_time();
   else

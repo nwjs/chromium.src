@@ -6,17 +6,29 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <map>
+#include <memory>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "base/containers/flat_map.h"
 #include "base/feature_list.h"
+#include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkBlendMode.h"
+#include "third_party/skia/include/core/SkCanvas.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkImageInfo.h"
 #include "third_party/skia/include/core/SkSamplingOptions.h"
 #include "ui/base/glib/glib_cast.h"
 #include "ui/base/glib/scoped_gobject.h"
+#include "ui/base/glib/scoped_gsignal.h"
+#include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_rep.h"
 #include "ui/gfx/image/image_skia_source.h"
@@ -28,6 +40,7 @@
 namespace gtk {
 
 BASE_FEATURE(kGtkPrefetchNavButtonIcons, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kGtkCacheNavButtonIcons, base::FEATURE_DISABLED_BY_DEFAULT);
 
 namespace {
 
@@ -44,6 +57,99 @@ const int kNavButtonIconSize = 16;
 
 // Specified in GtkHeaderBar spec.
 const int kHeaderSpacing = 6;
+
+GtkStyleContext* GetSymbolicMaskContext() {
+  static base::NoDestructor<GtkCssContext> context([] {
+    auto ctx = GetStyleContextFromCss("image");
+    ApplyCssToContext(ctx, "* { color: #ffffff; }");
+    return ctx;
+  }());
+  return *context;
+}
+
+ScopedGObject<GdkPixbuf> TintSymbolicPixbuf(
+    const ScopedGObject<GdkPixbuf>& mask,
+    SkColor fg) {
+  // `kRGBA_8888_SkColorType` requires 8-bit RGBA. Return opaque RGB icons
+  // untinted rather than overwriting them.
+  if (!gdk_pixbuf_get_has_alpha(mask) ||
+      gdk_pixbuf_get_bits_per_sample(mask) != 8) {
+    return mask;
+  }
+  int width = gdk_pixbuf_get_width(mask);
+  int height = gdk_pixbuf_get_height(mask);
+  auto info = SkImageInfo::Make(width, height, kRGBA_8888_SkColorType,
+                                kUnpremul_SkAlphaType);
+  SkBitmap bitmap;
+  bitmap.allocN32Pixels(width, height);
+  SkCanvas canvas(bitmap);
+  if (!canvas.writePixels(info, gdk_pixbuf_get_pixels(mask),
+                          gdk_pixbuf_get_rowstride(mask), 0, 0)) {
+    return mask;
+  }
+  canvas.drawColor(fg, SkBlendMode::kSrcIn);
+  auto out =
+      TakeGObject(gdk_pixbuf_new(GDK_COLORSPACE_RGB, true, 8, width, height));
+  if (!out || !bitmap.readPixels(info, gdk_pixbuf_get_pixels(out),
+                                 gdk_pixbuf_get_rowstride(out), 0, 0)) {
+    return mask;
+  }
+  return out;
+}
+
+// Caches decoded GTK3 caption-button icons across `NavButtonProviderGtk`
+// instances and button states (`:backdrop`, `:hover`, `:active`). Symbolic SVGs
+// are decoded once into a white mask and tinted in memory per state.
+struct NavButtonCache {
+  struct Icon {
+    ScopedGObject<GdkPixbuf> pixbuf;
+    bool was_symbolic = false;
+
+    gfx::Size Resolve(GtkStyleContext* context, NavButtonIcon* icon) const {
+      if (icon) {
+        icon->pixbuf =
+            was_symbolic
+                ? TintSymbolicPixbuf(pixbuf, GtkStyleContextGetColor(context))
+                : pixbuf;
+      }
+      return {gdk_pixbuf_get_width(pixbuf), gdk_pixbuf_get_height(pixbuf)};
+    }
+  };
+
+  static NavButtonCache& Get() {
+    static base::NoDestructor<NavButtonCache> cache;
+    return *cache;
+  }
+
+  NavButtonCache() {
+    if (GtkCheckVersion(4)) {
+      return;
+    }
+    GtkSettings* settings = gtk_settings_get_default();
+    auto on_settings = base::BindRepeating(
+        [](GtkSettings*, GParamSpec*) { NavButtonCache::Get().Clear(); });
+    // Connect without `G_CONNECT_AFTER` so the cache is cleared before
+    // `GtkUi::OnThemeChanged` notifies `NativeTheme` observers to redraw.
+    theme_name_signal =
+        ScopedGSignal(settings, "notify::gtk-theme-name", on_settings);
+    icon_theme_name_signal =
+        ScopedGSignal(settings, "notify::gtk-icon-theme-name", on_settings);
+  }
+
+  void Clear() {
+    icons.clear();
+    prefetched = false;
+    ++generation;
+  }
+
+  base::flat_map<std::pair<ui::NavButtonProvider::FrameButtonDisplayType, int>,
+                 Icon>
+      icons;
+  bool prefetched = false;
+  uint64_t generation = 0;
+  ScopedGSignal theme_name_signal;
+  ScopedGSignal icon_theme_name_signal;
+};
 
 const char* ButtonStyleClassFromButtonType(
     ui::NavButtonProvider::FrameButtonDisplayType type) {
@@ -99,6 +205,14 @@ gfx::Size LoadNavButtonIcon(ui::NavButtonProvider::FrameButtonDisplayType type,
                             NavButtonIcon* icon = nullptr) {
   const char* icon_name = IconNameFromButtonType(type);
   if (!GtkCheckVersion(4)) {
+    const bool use_cache =
+        base::FeatureList::IsEnabled(kGtkCacheNavButtonIcons);
+    if (use_cache) {
+      auto& icons = NavButtonCache::Get().icons;
+      if (auto it = icons.find({type, scale}); it != icons.end()) {
+        return it->second.Resolve(button_context, icon);
+      }
+    }
     auto icon_info = TakeGObject(gtk_icon_theme_lookup_icon_for_scale(
         GetDefaultIconTheme(), icon_name, kNavButtonIconSize, scale,
         static_cast<GtkIconLookupFlags>(GTK_ICON_LOOKUP_USE_BUILTIN |
@@ -117,6 +231,22 @@ gfx::Size LoadNavButtonIcon(ui::NavButtonProvider::FrameButtonDisplayType type,
           gtk_icon_info_get_base_scale(icon_info) == 1) {
         return {kNavButtonIconSize, kNavButtonIconSize};
       }
+    }
+    if (use_cache) {
+      if (!icon_info) {
+        return {};
+      }
+      gboolean was_symbolic = FALSE;
+      auto icon_pixbuf = TakeGObject(gtk_icon_info_load_symbolic_for_context(
+          icon_info, GetSymbolicMaskContext(), &was_symbolic, nullptr));
+      if (!icon_pixbuf) {
+        return {};
+      }
+      auto [it, _] = NavButtonCache::Get().icons.emplace(
+          std::pair(type, scale),
+          NavButtonCache::Icon{std::move(icon_pixbuf),
+                               static_cast<bool>(was_symbolic)});
+      return it->second.Resolve(button_context, icon);
     }
     auto icon_pixbuf = TakeGObject(gtk_icon_info_load_symbolic_for_context(
         icon_info, button_context, nullptr, nullptr));
@@ -290,38 +420,7 @@ class NavButtonImageSource : public gfx::ImageSkiaSource {
     // be downsized when it would have clipped.  In GTK, the image is always
     // scaled to fit the drawing region (preserving aspect ratio).  Only add
     // "contain" if clipping would occur.
-    int bg_width = 0;
-    int bg_height = 0;
-    if (GtkCheckVersion(4)) {
-      auto* snapshot = gtk_snapshot_new();
-      gtk_snapshot_render_background(snapshot, button_context, 0, 0,
-                                     button_size_.width(),
-                                     button_size_.height());
-      if (auto* node = gtk_snapshot_free_to_node(snapshot)) {
-        if (GdkTexture* texture = GetTextureFromRenderNode(node)) {
-          bg_width = gdk_texture_get_width(texture);
-          bg_height = gdk_texture_get_height(texture);
-        }
-        gsk_render_node_unref(node);
-      }
-    } else {
-      cairo_pattern_t* cr_pattern = nullptr;
-      cairo_surface_t* cr_surface = nullptr;
-      GtkStyleContextGet(
-          button_context,
-          "background-image" /* GTK_STYLE_PROPERTY_BACKGROUND_IMAGE */,
-          &cr_pattern, nullptr);
-      if (cr_pattern) {
-        cairo_pattern_get_surface(cr_pattern, &cr_surface);
-        if (cr_surface &&
-            cairo_surface_get_type(cr_surface) == CAIRO_SURFACE_TYPE_IMAGE) {
-          bg_width = cairo_image_surface_get_width(cr_surface);
-          bg_height = cairo_image_surface_get_height(cr_surface);
-        }
-        cairo_pattern_destroy(cr_pattern);
-      }
-    }
-    if (bg_width > button_size_.width() || bg_height > button_size_.height()) {
+    if (BackgroundImageFillsButton(pixbuf_scale)) {
       ApplyCssToContext(button_context,
                         ".titlebutton { background-size: contain; }");
     }
@@ -391,6 +490,45 @@ class NavButtonImageSource : public gfx::ImageSkiaSource {
   bool HasRepresentationAtAllScales() const override { return true; }
 
  private:
+  // Returns whether the button's background image, drawn in an area of
+  // `button_size_`, reaches the edges of the area (so it is clipped or exactly
+  // fits).  This uses the size the image is drawn at, which respects
+  // `background-size` (e.g. Breeze draws its 36px SVG assets at 18px).
+  bool BackgroundImageFillsButton(int pixbuf_scale) const {
+    // Use a separate context: the CSS below must not affect the context used
+    // for rendering.  Measure only the background image, drawn once.
+    auto context = CreateButtonContext(frame_type_, type_, state_, maximized_,
+                                       active_, pixbuf_scale);
+    ApplyCssToContext(context,
+                      ".titlebutton {"
+                      "  background-color: transparent;"
+                      "  background-position: center;"
+                      "  background-repeat: no-repeat;"
+                      "  border: none;"
+                      "  box-shadow: none;"
+                      "  padding: 0;"
+                      "}");
+    cairo_surface_t* surface =
+        cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, nullptr);
+    // GTK3 caches the rasterized background image by its logical size only, so
+    // drawing it here at a lower device scale than the real render would make
+    // that render reuse the low-resolution copy.
+    cairo_surface_set_device_scale(surface, pixbuf_scale, pixbuf_scale);
+    cairo_t* cr = cairo_create(surface);
+    gtk_render_background(context, cr, 0, 0, button_size_.width(),
+                          button_size_.height());
+    cairo_destroy(cr);
+    double x = 0;
+    double y = 0;
+    double width = 0;
+    double height = 0;
+    // The extents are in device pixels.
+    cairo_recording_surface_ink_extents(surface, &x, &y, &width, &height);
+    cairo_surface_destroy(surface);
+    return width >= pixbuf_scale * button_size_.width() ||
+           height >= pixbuf_scale * button_size_.height();
+  }
+
   ui::FrameType frame_type_;
   ui::NavButtonProvider::FrameButtonDisplayType type_;
   ui::NavButtonProvider::ButtonState state_;
@@ -401,32 +539,55 @@ class NavButtonImageSource : public gfx::ImageSkiaSource {
 
 int g_pending_prefetches = 0;
 
+struct PrefetchRequest {
+  ui::NavButtonProvider::FrameButtonDisplayType type;
+  uint64_t generation;
+};
+
 void OnNavButtonIconPrefetched(GObject* source,
                                GAsyncResult* result,
                                gpointer user_data) {
-  // Finishing the load stores the pixbuf in the symbolic icon cache of the
-  // `GtkIconInfo`, which the synchronous load at paint time then hits.
-  GdkPixbuf* pixbuf = gtk_icon_info_load_symbolic_for_context_finish(
-      reinterpret_cast<GtkIconInfo*>(source), result, nullptr, nullptr);
-  if (pixbuf) {
-    g_object_unref(pixbuf);
-  }
+  std::unique_ptr<PrefetchRequest> request(
+      static_cast<PrefetchRequest*>(user_data));
+  // When `kGtkCacheNavButtonIcons` is disabled, finishing the load stores the
+  // pixbuf in the symbolic icon cache of the `GtkIconInfo`, which the
+  // synchronous load at paint time then hits.
+  gboolean was_symbolic = FALSE;
+  auto pixbuf = TakeGObject(gtk_icon_info_load_symbolic_for_context_finish(
+      reinterpret_cast<GtkIconInfo*>(source), result, &was_symbolic, nullptr));
   --g_pending_prefetches;
+  if (request) {
+    auto& cache = NavButtonCache::Get();
+    if (pixbuf && request->generation == cache.generation) {
+      cache.icons.try_emplace(
+          std::pair(request->type, 1),
+          NavButtonCache::Icon{std::move(pixbuf),
+                               static_cast<bool>(was_symbolic)});
+    }
+  }
 }
 
 // GTK3 only. Starts asynchronous loads of the icons that the first browser
 // window paints (normal state, active, restored, 1x), so that painting does not
 // decode them on the UI thread. Paints with other parameters fall back to a
-// synchronous load. This cannot use the parameters of the first
-// `RedrawImages()` call because `Widget::Init()` runs initial layout before the
-// window is shown, activated, or maximized, so `maximized` and `active` are
-// both false there.
+// synchronous load unless `kGtkCacheNavButtonIcons` is enabled. This cannot use
+// the parameters of the first `RedrawImages()` call because `Widget::Init()`
+// runs initial layout before the window is shown, activated, or maximized, so
+// `maximized` and `active` are both false there.
 void PrefetchNavButtonIcons() {
-  static bool prefetched = false;
-  if (prefetched) {
-    return;
+  const bool use_cache = base::FeatureList::IsEnabled(kGtkCacheNavButtonIcons);
+  if (use_cache) {
+    if (NavButtonCache::Get().prefetched) {
+      return;
+    }
+    NavButtonCache::Get().prefetched = true;
+  } else {
+    static bool prefetched = false;
+    if (prefetched) {
+      return;
+    }
+    prefetched = true;
   }
-  prefetched = true;
 
   // The icon theme returns the same cached `GtkIconInfo`, and with it the
   // symbolic icon cache, only while the info is alive, so keep them alive.
@@ -434,12 +595,24 @@ void PrefetchNavButtonIcons() {
   for (auto type : {ui::NavButtonProvider::FrameButtonDisplayType::kMinimize,
                     ui::NavButtonProvider::FrameButtonDisplayType::kMaximize,
                     ui::NavButtonProvider::FrameButtonDisplayType::kClose}) {
+    if (use_cache && NavButtonCache::Get().icons.contains({type, 1})) {
+      continue;
+    }
     auto icon_info = TakeGObject(gtk_icon_theme_lookup_icon_for_scale(
         GetDefaultIconTheme(), IconNameFromButtonType(type), kNavButtonIconSize,
         /*scale=*/1,
         static_cast<GtkIconLookupFlags>(GTK_ICON_LOOKUP_USE_BUILTIN |
                                         GTK_ICON_LOOKUP_GENERIC_FALLBACK)));
     if (!icon_info) {
+      continue;
+    }
+    if (use_cache) {
+      auto request = std::make_unique<PrefetchRequest>(
+          PrefetchRequest{type, NavButtonCache::Get().generation});
+      ++g_pending_prefetches;
+      gtk_icon_info_load_symbolic_for_context_async(
+          icon_info, GetSymbolicMaskContext(), nullptr,
+          &OnNavButtonIconPrefetched, request.release());
       continue;
     }
     // Must match the context that `NavButtonImageSource` loads the icon with,
@@ -480,6 +653,11 @@ NavButtonProviderGtk::NavButtonProviderGtk(ui::FrameType frame_type)
 }
 
 NavButtonProviderGtk::~NavButtonProviderGtk() = default;
+
+// static
+void NavButtonProviderGtk::ClearIconCacheForTesting() {
+  NavButtonCache::Get().Clear();
+}
 
 // static
 void NavButtonProviderGtk::WaitForPrefetchForTesting() {

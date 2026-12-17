@@ -12,6 +12,7 @@
 #include "base/check_op.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/i18n/char_iterator.h"
 #include "base/i18n/rtl.h"
 #include "base/notreached.h"
 #include "base/observer_list.h"
@@ -19,6 +20,7 @@
 #include "base/task/current_thread.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
+#include "third_party/icu/source/common/unicode/uchar.h"
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/platform/ax_platform.h"
 #include "ui/base/cursor/cursor.h"
@@ -54,7 +56,6 @@
 #include "ui/views/focus/focus_manager_factory.h"
 #include "ui/views/focus/native_view_focus_manager.h"
 #include "ui/views/input_protection/default_input_protection_policy.h"
-#include "ui/views/input_protection/input_protection_event_handler.h"
 #include "ui/views/input_protection/occluded_widget_input_protector.h"
 #include "ui/views/input_protection/window_activation_input_protection_policy.h"
 #include "ui/views/views_delegate.h"
@@ -79,6 +80,10 @@
 
 #if BUILDFLAG(IS_OZONE)
 #include "ui/ozone/public/ozone_platform.h"
+#endif
+
+#if defined(USE_AURA)
+#include "ui/aura/window_occlusion_tracker.h"
 #endif
 
 namespace views {
@@ -146,6 +151,19 @@ ui::mojom::WindowShowState GetShowState(views::Widget* widget) {
   return ui::mojom::WindowShowState::kNormal;
 }
 #endif
+
+bool HasLtrParagraphDirection(const std::u16string& text) {
+  for (base::i18n::UTF16CharIterator it(text); !it.end(); it.Advance()) {
+    const UCharDirection dir = u_charDirection(it.get());
+    if (dir == U_LEFT_TO_RIGHT) {
+      return true;
+    }
+    if (dir == U_RIGHT_TO_LEFT || dir == U_RIGHT_TO_LEFT_ARABIC) {
+      return false;
+    }
+  }
+  return true;
+}
 
 }  // namespace
 
@@ -280,6 +298,10 @@ Widget::~Widget() {
   // is unnecessary.
   is_destroying_ = true;
   widget_closed_ = true;
+  // `override_close_` is still set here when the owner destroys the widget
+  // directly via `widget_.reset()` without calling `Close()`. Reset it now so
+  // native widget teardown below cannot run it during `~Widget()`.
+  override_close_.Reset();
   autosize_task_factory_.InvalidateWeakPtrs();
 
   // The following Notification order is preserved here:
@@ -332,7 +354,6 @@ Widget::~Widget() {
   CHECK(widget_destroying_handled_);
   CHECK(native_widget_destroyed_);
 
-  RemoveObserver(&root_view_->GetViewAccessibility());
   // Destroy RootView after the native widget, so in case the WidgetDelegate is
   // a View in the RootView hierarchy it gets destroyed as a WidgetDelegate
   // first.
@@ -684,11 +705,6 @@ void Widget::InitAccessibility() {
   // connected to the RootView will be able to send accessible events.
   root_view_->GetViewAccessibility().SetRootViewIsReadyToNotifyEvents();
 
-  // We need to add the RootView's ViewAccessibility as an observer of the
-  // widget, so that when the widget is closed, the accessible data is set
-  // accordingly.
-  AddObserver(&root_view_->GetViewAccessibility());
-
   ax_mode_observation_.Observe(&ui::AXPlatform::GetInstance());
 
   // Must be called after `root_view_` is initialized.
@@ -763,10 +779,6 @@ void Widget::ViewHierarchyChanged(const ViewHierarchyChangedDetails& details) {
   if (!details.is_add) {
     if (details.child == dragged_view_) {
       dragged_view_ = nullptr;
-    }
-    FocusManager* focus_manager = GetFocusManager();
-    if (focus_manager) {
-      focus_manager->ViewRemoved(details.child);
     }
     if (native_widget_) {
       native_widget_->ViewRemoved(details.child);
@@ -1011,26 +1023,38 @@ void Widget::SetShape(std::unique_ptr<ShapeRects> shape) {
 }
 
 void Widget::CloseWithReason(ClosedReason closed_reason, bool force) {
-  // This logic intentionally exists before the 5 early returns below. If a
-  // client does not want a Widget to Close(), the client should not call
-  // Close(). Each of the cases below is to handle client-specific cases that
-  // added logic into this class, rather than modifying the client to not call
-  // Close().
-  if (override_close_) {
-    std::move(override_close_).Run(closed_reason);
-    return;
-  }
-
   if (widget_closed_) {
     // It appears we can hit this code path if you close a modal dialog then
     // close the last browser before the destructor is hit, which triggers
     // invoking Close again.
     return;
   }
+
+  // This logic intentionally exists before the 4 early returns below. If a
+  // client does not want a Widget to Close(), the client should not call
+  // Close(). Each of the cases below is to handle client-specific cases that
+  // added logic into this class, rather than modifying the client to not call
+  // Close().
+  if (override_close_) {
+    auto override_close = std::move(override_close_);
+    // Cancelling a callback via `WeakPtr` invalidation does not make it null.
+    // Skip cancelled callbacks so the `return` below does not swallow the close
+    // request after a no-op `Run()`.
+    if (!override_close.IsCancelled()) {
+      const ClosedReason previous_closed_reason = closed_reason_;
+      closed_reason_ = closed_reason;
+      auto weak_this = GetWeakPtr();
+      std::move(override_close).Run(closed_reason);
+      if (weak_this && !widget_closed_) {
+        closed_reason_ = previous_closed_reason;
+      }
+      return;
+    }
+  }
   if (!force && !force_closing_ && !NWCanClose())
     return;
   if (force)
-    force_closing_ = true; //for reentering this function after force close
+    force_closing_ = true;  // for reentering this function after force close
 
   if (block_close_) {
     return;
@@ -1065,6 +1089,9 @@ void Widget::CloseWithReason(ClosedReason closed_reason, bool force) {
   ax_mode_observation_.Reset();
 
   ScopedCallStackLock on_stack(this);
+  if (root_view_) {
+    root_view_->GetViewAccessibility().OnWidgetClosed(this);
+  }
   observers_.Notify(&WidgetObserver::OnWidgetClosing, this);
 
   internal::AnyWidgetObserverSingleton::GetInstance()->OnAnyWidgetClosing(this);
@@ -1096,6 +1123,9 @@ void Widget::CloseNow() {
 
   {
     ScopedCallStackLock on_stack(this);
+    if (root_view_) {
+      root_view_->GetViewAccessibility().OnWidgetClosed(this);
+    }
     observers_.Notify(&WidgetObserver::OnWidgetClosing, this);
     internal::AnyWidgetObserverSingleton::GetInstance()->OnAnyWidgetClosing(
         this);
@@ -1387,7 +1417,9 @@ bool Widget::IsVisibleOnScreen() const {
 }
 
 void Widget::EnableInputEventActivationProtection(
-    std::unique_ptr<InputEventActivationProtector> custom_protector) {
+    std::unique_ptr<InputEventActivationProtector> custom_protector,
+    std::optional<InputProtectionEventHandler::InputProtectionWidgetIdentifier>
+        widget_identifier) {
   if (!base::FeatureList::IsEnabled(features::kEnableInputProtection)) {
     return;
   }
@@ -1400,6 +1432,11 @@ void Widget::EnableInputEventActivationProtection(
   }
 
   input_event_activation_protection_enabled_ = true;
+
+  if (input_protection_event_handler_) {
+    input_protection_event_handler_->set_widget_identifier(widget_identifier);
+  }
+
   if (custom_protector) {
     input_protector_ = std::move(custom_protector);
     return;
@@ -1583,7 +1620,15 @@ void Widget::UpdateWindowTitle() {
   // Update the native frame's text. We do this regardless of whether or not
   // the native frame is being used, since this also updates the taskbar, etc.
   std::u16string window_title = widget_delegate_->GetWindowTitle();
-  base::i18n::AdjustStringForLocaleDirection(&window_title);
+  // In an LTR UI, AdjustStringForLocaleDirection() wraps any string with RTL
+  // characters in RLE...PDF, reordering LTR runs in mixed-direction titles.
+  // Skip it when the first UAX #9 P2 strong {L, AL, R} character is already L
+  // (ignoring LRE so LRE...PDF RTL URLs still receive an outer LRM).
+  // TODO(crbug.com/40882137): Isolate untrusted title tokens in FSI...PDI at
+  // composition time and anchor only the outer paragraph direction here.
+  if (base::i18n::IsRTL() || !HasLtrParagraphDirection(window_title)) {
+    base::i18n::AdjustStringForLocaleDirection(&window_title);
+  }
   bool title_changed = native_widget_->SetWindowTitle(window_title);
 
   // Continue UpdateWindowTitle() only if the title or title visibility changes.
@@ -2467,11 +2512,24 @@ void Widget::OnScrollEvent(ui::ScrollEvent* event) {
   ui::ScrollEvent event_copy(*event);
   SendEventToSink(&event_copy);
 
+  // `ui::ScrollEvent` also represents fling events (`kScrollFlingStart` and
+  // `kScrollFlingCancel`), which should not be converted into mouse wheel
+  // events.
+  if (event_copy.type() != ui::EventType::kScroll) {
+    return;
+  }
+
   // Convert unhandled ui::EventType::kScroll events into
-  // ui::EventType::kMousewheel events.
-  if (!event_copy.handled() && event_copy.type() == ui::EventType::kScroll) {
-    ui::MouseWheelEvent wheel(*event);
-    OnMouseEvent(&wheel);
+  // ui::EventType::kMousewheel events, and report whether either one was
+  // handled so that callers do not convert the event again.
+  if (event_copy.handled()) {
+    event->SetHandled();
+    return;
+  }
+  ui::MouseWheelEvent wheel(*event);
+  OnMouseEvent(&wheel);
+  if (wheel.handled()) {
+    event->SetHandled();
   }
 }
 
@@ -2775,6 +2833,12 @@ void Widget::SetAllowScreenshots(bool allow) {
   if (native_widget_) {
     native_widget_->SetAllowScreenshots(allow);
   }
+  allow_screenshots_changed_callbacks_.Notify(allow);
+}
+
+base::CallbackListSubscription Widget::RegisterAllowScreenshotsChangedCallback(
+    base::RepeatingCallback<void(bool)> callback) {
+  return allow_screenshots_changed_callbacks_.Add(std::move(callback));
 }
 
 bool Widget::AreScreenshotsAllowed() {
@@ -3027,7 +3091,7 @@ void Widget::ClearFocusManagerFromWidget() {
   // We are being removed from a window hierarchy.  Treat this as
   // the root_view_ being removed.
   if (focus_manager) {
-    focus_manager->ViewRemoved(root_view_.get());
+    focus_manager->ViewRemoved(root_view_.get(), /*new_parent=*/nullptr);
     CHECK(root_view_);
     // Also notify the view tree in the child widget
     // to perform actions when focus is cleared.
@@ -3054,6 +3118,12 @@ void Widget::MaybeNotifyParentAboutWindowModalVisibilityChanged(bool visible) {
 }
 
 void Widget::HandleShowRequested() {
+#if defined(USE_AURA)
+  // Defer occlusion notifications until after sublevel ordering and
+  // `OnAnyWidgetShown()` complete so occlusion observers cannot destroy `this`
+  // before `OnAnyWidgetShown()` runs.
+  aura::WindowOcclusionTracker::ScopedPause pause_occlusion;
+#endif
   sublevel_manager_->EnsureOwnerSublevel();
   internal::AnyWidgetObserverSingleton::GetInstance()->OnAnyWidgetShown(this);
 }
@@ -3095,6 +3165,9 @@ void Widget::HandleWidgetDestroyed() {
 
   ax_mode_observation_.Reset();
 
+  if (root_view_) {
+    root_view_->GetViewAccessibility().OnWidgetClosed(this);
+  }
   observers_.Notify(&WidgetObserver::OnWidgetDestroyed, this);
 
   native_widget_destroyed_ = true;

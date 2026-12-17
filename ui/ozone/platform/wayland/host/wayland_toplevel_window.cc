@@ -5,15 +5,18 @@
 #include "ui/ozone/platform/wayland/host/wayland_toplevel_window.h"
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/nix/xdg_util.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/unguessable_token.h"
 #include "third_party/skia/include/core/SkPath.h"
 #include "ui/base/hit_test.h"
@@ -22,6 +25,7 @@
 #include "ui/events/base_event_utils.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/ozone/common/features.h"
 #include "ui/ozone/platform/wayland/host/dump_util.h"
 #include "ui/ozone/platform/wayland/host/org_kde_kwin_appmenu.h"
 #include "ui/ozone/platform/wayland/host/wayland_bubble.h"
@@ -65,6 +69,7 @@ WaylandToplevelWindow::WaylandToplevelWindow(PlatformWindowDelegate* delegate,
 }
 
 WaylandToplevelWindow::~WaylandToplevelWindow() {
+  set_shutting_down();
   // Child popups must be unmapped before `xdg_toplevel_` is destroyed.
   HideChildPopups();
 }
@@ -87,18 +92,19 @@ bool WaylandToplevelWindow::CreateXdgToplevel() {
   xdg_toplevel_->SetTitle(window_title_);
   SetSizeConstraints();
   if (base::FeatureList::IsEnabled(features::kAsyncFullscreenWindowState)) {
-    switch (GetPlatformWindowState()) {
-      case PlatformWindowState::kMaximized:
-        Maximize();
-        break;
-      case PlatformWindowState::kFullScreen:
-        SetFullscreen(true, display::kInvalidDisplayId);
-        break;
-      case PlatformWindowState::kMinimized:
-        Minimize();
-        break;
-      default:
-        break;
+    if (fullscreen_state_ == FullscreenState::kClient) {
+      SetFullscreen(true, display::kInvalidDisplayId);
+    } else {
+      switch (GetPlatformWindowState()) {
+        case PlatformWindowState::kMaximized:
+          Maximize();
+          break;
+        case PlatformWindowState::kMinimized:
+          Minimize();
+          break;
+        default:
+          break;
+      }
     }
   } else {
     TriggerStateChanges(GetPlatformWindowState(), display::kInvalidDisplayId);
@@ -111,7 +117,7 @@ bool WaylandToplevelWindow::CreateXdgToplevel() {
   // must be done now, before the first wl_surface commit. The remaining
   // handling steps are done when the first xdg_surface.configure comes in
   // (see HandleToplevelConfigure and UpdateSessionStateIfNeeded).
-  if (session_ && session_data_->restore_id) {
+  if (IsRestoredFromSession()) {
     toplevel_session_ = session_->TrackToplevel(
         this, session_data_->restore_id.value(), XdgSession::Action::kRestore);
   }
@@ -154,6 +160,17 @@ void WaylandToplevelWindow::DispatchHostWindowDragMovement(
 }
 
 void WaylandToplevelWindow::Show(bool inactive) {
+  if (hide_deferred_) {
+    // Finish the deferred Hide() now and map the window again from scratch, as
+    // configure events have been ignored meanwhile.
+    hide_deferred_ = false;
+    auto weak_this = AsWeakPtr();
+    HideNow();
+    if (!weak_this) {
+      return;
+    }
+  }
+
   if (xdg_toplevel_) {
     return;
   }
@@ -171,20 +188,47 @@ void WaylandToplevelWindow::Show(bool inactive) {
     Activate();
   }
 
+  auto weak_this = AsWeakPtr();
   WaylandWindow::Show(inactive);
+  if (!weak_this) {
+    return;
+  }
+  MaybeUpdateOcclusionState();
 }
 
 void WaylandToplevelWindow::Hide() {
+  if (!xdg_toplevel_ || hide_deferred_) {
+    return;
+  }
+
+  // If this window is the requestor of an in-flight activation token request
+  // (e.g. it activated another window right before being hidden), keep it
+  // mapped until the token has been used. Some compositors (e.g. Mutter) check
+  // that the requestor surface still has input focus at that point.
+  if (const auto* xdg_activation = connection()->xdg_activation()) {
+    if (xdg_activation->RunAfterTokenRequestFrom(
+            this, base::BindOnce(&WaylandToplevelWindow::OnDeferredHide,
+                                 weak_ptr_factory_.GetWeakPtr()))) {
+      hide_deferred_ = true;
+      MaybeUpdateOcclusionState();
+      return;
+    }
+  }
+
+  HideNow();
+}
+
+void WaylandToplevelWindow::HideNow() {
   if (!xdg_toplevel_) {
     return;
   }
 
   auto weak_this = AsWeakPtr();
-  // Reject bubble activation while hiding so that hiding children doesn't
-  // reactivate a bubble or this toplevel. Cleared right before `xdg_toplevel_`
-  // is reset, which every early return below with `this` alive implies.
+  // Reject bubble activation while hiding so that hiding children runs no
+  // delegate code. Cleared right before `xdg_toplevel_` is reset, which every
+  // early return below with `this` alive implies.
   hiding_ = true;
-  ActivateBubble(nullptr);
+  SetActiveBubble(nullptr);
   if (!weak_this || !xdg_toplevel_) {
     return;
   }
@@ -193,20 +237,8 @@ void WaylandToplevelWindow::Hide() {
     return;
   }
   set_child_popup(nullptr);
-  // Bubbles may have active bubbles of their own, so hiding one may still run
-  // delegate code that adds or removes bubbles.
-  std::vector<base::WeakPtr<WaylandWindow>> bubbles;
-  bubbles.reserve(child_bubbles().size());
   for (WaylandBubble* bubble : child_bubbles()) {
-    bubbles.push_back(bubble->AsWeakPtr());
-  }
-  for (const auto& bubble : bubbles) {
-    if (bubble) {
-      bubble->Hide();
-    }
-    if (!weak_this || !xdg_toplevel_) {
-      return;
-    }
+    bubble->Hide();
   }
   hiding_ = false;
 
@@ -222,6 +254,14 @@ void WaylandToplevelWindow::Hide() {
   // makes sense only if the xdg_toplevel object is going to be reused, which is
   // not the case here.
   xdg_toplevel_.reset();
+  if (fullscreen_state_ == FullscreenState::kCompositor) {
+    fullscreen_state_ = FullscreenState::kNone;
+  }
+  last_configured_window_state_ = PlatformWindowState::kUnknown;
+  if (is_suspended_) {
+    is_suspended_ = false;
+    frame_manager()->OnWindowSuspensionChanged();
+  }
   minimize_sync_callback_.reset();
   fullscreen_sync_callback_.reset();
   last_sent_geometry_size_dip_ = gfx::Size();
@@ -230,7 +270,14 @@ void WaylandToplevelWindow::Hide() {
   appmenu_.reset();
 
   WaylandWindow::Hide();
+  if (!weak_this) {
+    return;
+  }
   ClearInFlightRequestsSerial();
+  MaybeUpdateOcclusionState();
+  if (!weak_this) {
+    return;
+  }
 
   connection()->Flush();
 }
@@ -238,7 +285,15 @@ void WaylandToplevelWindow::Hide() {
 bool WaylandToplevelWindow::IsVisible() const {
   // X and Windows return true if the window is minimized. For consistency, do
   // the same.
-  return !!xdg_toplevel_;
+  return xdg_toplevel_ && !hide_deferred_;
+}
+
+void WaylandToplevelWindow::OnDeferredHide() {
+  if (!hide_deferred_) {
+    return;
+  }
+  hide_deferred_ = false;
+  HideNow();
 }
 
 void WaylandToplevelWindow::SetTitle(const std::u16string& title) {
@@ -284,14 +339,24 @@ void WaylandToplevelWindow::SetFullscreen(bool fullscreen,
 
   if (base::FeatureList::IsEnabled(features::kAsyncFullscreenWindowState)) {
     if (!xdg_toplevel_) {
+      fullscreen_state_ =
+          fullscreen ? FullscreenState::kClient : FullscreenState::kNone;
       return;
     }
     if (fullscreen) {
       ClearPendingBoundsSync();
-      xdg_toplevel_->SetFullscreen(
-          GetWaylandOutputForDisplayId(target_display_id));
+      SendSetFullscreen(target_display_id);
+      auto state = GetLatestRequestedState();
+      // Compositors such as Sway and Mutter do not emit a new configure when
+      // set_fullscreen is requested on an already-fullscreen toplevel.
+      if (last_configured_window_state_ == PlatformWindowState::kFullScreen &&
+          !pending_minimize_ &&
+          state.window_state != PlatformWindowState::kMinimized) {
+        state.window_state = PlatformWindowState::kFullScreen;
+        RequestStateFromClient(state);
+      }
     } else {
-      xdg_toplevel_->UnSetFullscreen();
+      SendUnsetFullscreen();
       if (previously_maximized_) {
         xdg_toplevel_->SetMaximized();
       }
@@ -319,10 +384,11 @@ void WaylandToplevelWindow::SetFullscreen(bool fullscreen,
 void WaylandToplevelWindow::Maximize() {
   if (base::FeatureList::IsEnabled(features::kAsyncFullscreenWindowState)) {
     if (!xdg_toplevel_) {
+      fullscreen_state_ = FullscreenState::kNone;
       return;
     }
-    if (applied_state().window_state == PlatformWindowState::kFullScreen) {
-      xdg_toplevel_->UnSetFullscreen();
+    if (fullscreen_state_ != FullscreenState::kNone) {
+      SendUnsetFullscreen();
     }
     ClearPendingBoundsSync();
     xdg_toplevel_->SetMaximized();
@@ -345,7 +411,8 @@ void WaylandToplevelWindow::Minimize() {
       pending_minimize_ = true;
     } else {
       auto previous_state = applied_state().window_state;
-      previously_maximized_ = previous_state == PlatformWindowState::kMaximized;
+      UpdatePreviouslyMaximized(GetRawAppliedWindowState(),
+                                PlatformWindowState::kMinimized);
       fullscreen_sync_callback_.reset();
       SendSetMinimized();
       ForceApplyWindowStateDoNotUse(PlatformWindowState::kMinimized);
@@ -374,7 +441,10 @@ void WaylandToplevelWindow::Restore() {
     PlatformWindowState current_state = applied_state().window_state;
     // If the window is minimized, the DesktopWindowTreeHostPlatform::Restore()
     // calls DesktopWindowTreeHostPlatform::Show() which unminimizes the window.
-    if (current_state == PlatformWindowState::kFullScreen) {
+    if (current_state == PlatformWindowState::kMinimized) {
+      return;
+    }
+    if (fullscreen_state_ != FullscreenState::kNone) {
       SetFullscreen(false, display::kInvalidDisplayId);
     } else if (current_state == PlatformWindowState::kMaximized) {
       xdg_toplevel_->UnSetMaximized();
@@ -414,6 +484,12 @@ void WaylandToplevelWindow::ActivateWithToken(std::string token) {
 
 void WaylandToplevelWindow::Activate() {
   if (connection()->xdg_activation()) {
+    // While a session-restored toplevel is not yet configured, leave any
+    // launch token in `base::nix` for a window opened for the launch itself
+    // (if any). Once configured, runtime tokens (e.g. from external links or
+    // notifications) may activate it.
+    const bool restoring_from_session =
+        IsRestoredFromSession() && !IsSurfaceConfigured();
     if (pending_configure_activation_token_.has_value()) {
       if (IsSurfaceConfigured()) {
         connection()->xdg_activation()->Activate(
@@ -421,16 +497,25 @@ void WaylandToplevelWindow::Activate() {
             pending_configure_activation_token_.value());
         pending_configure_activation_token_.reset();
       }
-    } else if (auto token = base::nix::TakeXdgActivationToken()) {
+    } else if (auto token = restoring_from_session
+                                ? std::nullopt
+                                : base::nix::TakeXdgActivationToken()) {
       ActivateWithToken(token.value());
-    } else {
+    } else if (!IsRestoredFromSession() ||
+               connection()->xdg_activation()->HasUserPressSerial()) {
+      // A toplevel restored from a session is placed by the compositor, e.g.
+      // on another workspace. A token requested without a user press serial
+      // (including one with only a wl_pointer.enter serial from mapping under
+      // the cursor) cannot activate it on compositors such as Mutter, which
+      // mark the window as demanding attention instead, so do not request one
+      // until there is a press event.
       connection()->xdg_activation()->RequestNewToken(
           base::BindOnce(&WaylandToplevelWindow::ActivateWithToken,
                          weak_ptr_factory_.GetWeakPtr()));
     }
     connection()->Flush();
   }
-  WaylandWindow::Activate();
+  SetActiveBubble(nullptr);
 }
 
 void WaylandToplevelWindow::SetWindowIcons(const gfx::ImageSkia& window_icon,
@@ -481,6 +566,7 @@ void WaylandToplevelWindow::SetUseNativeFrame(bool use_native_frame) {
   }
   use_native_frame_ = use_native_frame;
   if (xdg_toplevel_) {
+    frame_type_changed_ = true;
     OnDecorationModeChanged();
   }
 
@@ -516,17 +602,82 @@ void WaylandToplevelWindow::SetInputRegion(
 
 void WaylandToplevelWindow::UpdateWindowScale(bool update_bounds) {
   auto old_scale = applied_state().window_scale;
+  auto old_ui_scale = applied_state().ui_scale;
+  auto weak_this = AsWeakPtr();
   WaylandWindow::UpdateWindowScale(update_bounds);
-  if (old_scale == applied_state().window_scale) {
+  if (!weak_this) {
+    return;
+  }
+  if (old_scale == applied_state().window_scale &&
+      old_ui_scale == applied_state().ui_scale) {
     return;
   }
 
-  // Update min/max size in DIP if buffer scale is updated.
+  // Update min/max size if buffer or ui scale is updated.
   SizeConstraintsChanged();
 }
 
 WaylandToplevelWindow* WaylandToplevelWindow::AsWaylandToplevelWindow() {
   return this;
+}
+
+const WaylandToplevelWindow* WaylandToplevelWindow::AsWaylandToplevelWindow()
+    const {
+  return this;
+}
+
+void WaylandToplevelWindow::SetActiveBubble(WaylandBubble* new_bubble) {
+  // Like Aura activation, a bubble may become active within an unfocused
+  // toplevel (e.g. one shown before the compositor activates the toplevel).
+  const auto can_activate = [this]() {
+    return !shutting_down() && !hide_deferred_ && !hiding_;
+  };
+  if (new_bubble) {
+    CHECK(new_bubble->activatable());
+    CHECK_EQ(new_bubble->GetRootParentWindow(), this);
+    if (!can_activate() || !new_bubble->IsVisible() ||
+        new_bubble->shutting_down()) {
+      return;
+    }
+  }
+  if (active_bubble_ == new_bubble) {
+    return;
+  }
+
+  const uint64_t epoch = ++bubble_activation_epoch_;
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+  base::WeakPtr<WaylandWindow> weak_new =
+      new_bubble ? new_bubble->AsWeakPtr() : nullptr;
+
+  if (WaylandBubble* prev = std::exchange(active_bubble_, nullptr)) {
+    if (!prev->shutting_down()) {
+      prev->delegate()->OnActivationChanged(false);
+    }
+  } else if (new_bubble) {
+    delegate()->OnActivationChanged(false);
+  }
+  if (!weak_this || bubble_activation_epoch_ != epoch || !can_activate()) {
+    return;
+  }
+
+  if (weak_new && new_bubble->IsVisible() && !new_bubble->shutting_down() &&
+      new_bubble->GetRootParentWindow() == this) {
+    active_bubble_ = new_bubble;
+    new_bubble->delegate()->OnActivationChanged(true);
+  } else if (is_active_) {
+    delegate()->OnActivationChanged(true);
+  }
+}
+
+bool WaylandToplevelWindow::IsInBubbleAncestry(
+    const WaylandWindow* window) const {
+  for (const WaylandWindow* cur = active_bubble_; cur;
+       cur = cur->parent_window()) {
+    if (cur == window) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void WaylandToplevelWindow::UpdateActivationState() {
@@ -559,8 +710,14 @@ void WaylandToplevelWindow::UpdateActivationState() {
   }
 
   if (prev_is_active != is_active_) {
-    if (active_bubble()) {
-      ActivateBubble(is_active_ ? active_bubble() : nullptr);
+    ++bubble_activation_epoch_;
+    // `active_bubble_` is kept across OS deactivation, so that it rather than
+    // this toplevel is reactivated when the toplevel regains activation, e.g.
+    // after a file chooser opened from the bubble closes.
+    if (active_bubble_) {
+      if (!active_bubble_->shutting_down()) {
+        active_bubble_->delegate()->OnActivationChanged(is_active_);
+      }
     } else {
       delegate()->OnActivationChanged(is_active_);
     }
@@ -571,6 +728,9 @@ void WaylandToplevelWindow::HandleToplevelConfigure(
     int32_t width_dip,
     int32_t height_dip,
     const WindowStates& window_states) {
+  if (hide_deferred_) {
+    return;
+  }
   // HandleToplevelConfigureWithOrigin() calls into the delegate
   // (OnActivationChanged et al.), which the views layer documents may
   // synchronously close the widget and destroy this platform window. See
@@ -583,6 +743,84 @@ void WaylandToplevelWindow::HandleToplevelConfigure(
   UpdateSessionStateIfNeeded();
 }
 
+PlatformWindowState WaylandToplevelWindow::UpdateConfiguredWindowState(
+    int32_t width_dip,
+    int32_t height_dip,
+    const WindowStates& window_states) {
+  const bool async_fullscreen =
+      base::FeatureList::IsEnabled(features::kAsyncFullscreenWindowState);
+  // The compositor does not report the minimized state, so a client-requested
+  // minimize is assumed to persist until the compositor activates the window.
+  // An activated configure sent before the compositor processed set_minimized
+  // does not count, since it predates the minimize.
+  const bool can_unminimize =
+      window_states.is_activated && !minimize_sync_callback_;
+  const bool is_minimized = window_states.is_minimized ||
+                            ((GetLatestRequestedState().window_state ==
+                                  PlatformWindowState::kMinimized ||
+                              (async_fullscreen && pending_minimize_)) &&
+                             !can_unminimize);
+  pending_minimize_ = false;
+  const PlatformWindowState compositor_state =
+      window_states.is_minimized    ? PlatformWindowState::kMinimized
+      : window_states.is_fullscreen ? PlatformWindowState::kFullScreen
+      : window_states.is_maximized  ? PlatformWindowState::kMaximized
+                                    : PlatformWindowState::kNormal;
+  // Some compositors (e.g. Sway) send a 0x0 unactivated configure for the
+  // initial commit before applying the requested state on map.
+  const bool is_pre_map_configure =
+      !IsSurfaceConfigured() && width_dip == 0 && height_dip == 0 &&
+      !window_states.is_activated &&
+      compositor_state == PlatformWindowState::kNormal;
+  // Configures sent before the compositor processed set_fullscreen do not yet
+  // report fullscreen.
+  const bool is_pending_fullscreen =
+      fullscreen_state_ == FullscreenState::kClient &&
+      (fullscreen_sync_callback_ || is_pre_map_configure);
+
+  // `raw_window_state` reports any xdg_toplevel fullscreen as kFullScreen.
+  PlatformWindowState raw_window_state = compositor_state;
+  if (is_minimized) {
+    raw_window_state = PlatformWindowState::kMinimized;
+  } else if (window_states.is_fullscreen) {
+    if (fullscreen_state_ == FullscreenState::kNone) {
+      fullscreen_state_ = FullscreenState::kCompositor;
+    }
+  } else if (is_pending_fullscreen) {
+    if (!async_fullscreen) {
+      raw_window_state = PlatformWindowState::kFullScreen;
+    }
+  } else {
+    fullscreen_state_ = FullscreenState::kNone;
+  }
+
+  // The compositor does not report the minimized state, and a configure that
+  // predates set_fullscreen does not yet report fullscreen, but either still
+  // reports the state underneath, which is what Restore() or exiting
+  // fullscreen should return to. Use that instead of the previous configure
+  // while the client keeps the window minimized or fullscreen.
+  if (!is_pre_map_configure) {
+    const PlatformWindowState previous_state =
+        raw_window_state != compositor_state ? compositor_state
+                                             : last_configured_window_state_;
+    UpdatePreviouslyMaximized(previous_state, raw_window_state);
+    // Some compositors (e.g. Mutter) keep reporting the maximized state under
+    // fullscreen.
+    if (window_states.is_fullscreen && window_states.is_maximized) {
+      previously_maximized_ = true;
+    }
+    last_configured_window_state_ = raw_window_state;
+  }
+
+  // Follow X11 / EWMH (crbug.com/1035772, crbug.com/374101953): map
+  // compositor-initiated fullscreen to kMaximized so browser chrome stays
+  // visible while filling the output without frame borders or shadows.
+  return raw_window_state == PlatformWindowState::kFullScreen &&
+                 fullscreen_state_ != FullscreenState::kClient
+             ? PlatformWindowState::kMaximized
+             : raw_window_state;
+}
+
 void WaylandToplevelWindow::HandleToplevelConfigureWithOrigin(
     int32_t x,
     int32_t y,
@@ -592,37 +830,10 @@ void WaylandToplevelWindow::HandleToplevelConfigureWithOrigin(
   // TODO(crbug.com/369952980): Remove once arrays get logged by libwayland.
   VLOG(3) << __func__ << " states=[ " << window_states.ToString() << "]";
 
-  PlatformWindowState window_state = PlatformWindowState::kUnknown;
-  // The compositor does not report the minimized state, so a client-requested
-  // minimize is assumed to persist until the compositor activates the window.
-  // An activated configure sent before the compositor processed set_minimized
-  // does not count, since it predates the minimize.
-  const bool can_unminimize =
-      window_states.is_activated && !minimize_sync_callback_;
-  bool is_minimized =
-      base::FeatureList::IsEnabled(features::kAsyncFullscreenWindowState)
-          ? ((pending_minimize_ || GetLatestRequestedState().window_state ==
-                                       PlatformWindowState::kMinimized) &&
-             !can_unminimize)
-          : (GetLatestRequestedState().window_state ==
-                 PlatformWindowState::kMinimized &&
-             !can_unminimize);
-  // With kAsyncFullscreenWindowState disabled, SetFullscreen(true) applies
-  // kFullScreen immediately and sets fullscreen_sync_callback_. A configure
-  // sent before the compositor processed set_fullscreen does not mean
-  // fullscreen was exited.
-  const bool is_pending_fullscreen = !!fullscreen_sync_callback_;
-
-  if (is_minimized || window_states.is_minimized) {
-    window_state = PlatformWindowState::kMinimized;
-  } else if (is_pending_fullscreen || window_states.is_fullscreen) {
-    window_state = PlatformWindowState::kFullScreen;
-  } else if (window_states.is_maximized) {
-    window_state = PlatformWindowState::kMaximized;
-  } else {
-    window_state = PlatformWindowState::kNormal;
-  }
-  pending_minimize_ = false;
+  const PlatformWindowState window_state =
+      UpdateConfiguredWindowState(width_dip, height_dip, window_states);
+  const bool frame_type_changed = frame_type_changed_;
+  frame_type_changed_ = false;
 
   // Update state before notifying delegate.
   bool prev_xdg_active = is_xdg_active_;
@@ -638,24 +849,6 @@ void WaylandToplevelWindow::HandleToplevelConfigureWithOrigin(
   }
   bool prev_suspended = is_suspended_;
   is_suspended_ = window_states.is_suspended;
-
-  // The compositor does not report the minimized state, and a configure that
-  // predates set_fullscreen does not yet report fullscreen, but either still
-  // reports the state underneath, which is what Restore() or exiting
-  // fullscreen should return to. Use that instead of the previous configure
-  // while the client keeps the window minimized or fullscreen.
-  PlatformWindowState previous_state = last_configured_window_state_;
-  if ((window_state == PlatformWindowState::kMinimized &&
-       !window_states.is_minimized) ||
-      (window_state == PlatformWindowState::kFullScreen &&
-       !window_states.is_fullscreen)) {
-    previous_state =
-        window_states.is_fullscreen  ? PlatformWindowState::kFullScreen
-        : window_states.is_maximized ? PlatformWindowState::kMaximized
-                                     : PlatformWindowState::kNormal;
-  }
-  UpdatePreviouslyMaximized(previous_state, window_state);
-  last_configured_window_state_ = window_state;
 
   // The tiled state affects the window geometry, so apply it here.
   // TODO(crbug.com/414831391): Remove this and notify in
@@ -743,6 +936,14 @@ void WaylandToplevelWindow::HandleToplevelConfigureWithOrigin(
       bounds_dip = GetBoundsInDIP();
       pending_configure_state_.geometry_size_dip =
           applied_state().geometry_size_dip;
+      // The frame type changed, so the bounds still have the old frame's
+      // insets. Keep the window geometry size and derive the bounds from it
+      // with the new insets (crbug.com/378939144).
+      if (frame_type_changed && !applied_state().geometry_size_dip.IsEmpty()) {
+        bounds_dip.set_size(GeometrySizeToBoundsSizeDIP(
+            applied_state().geometry_size_dip, window_state,
+            applied_state().ui_scale));
+      }
     }
   } else if (bounds_dip.IsEmpty()) {
     // 0x0 maximized/fullscreen configure with no size from an earlier
@@ -783,7 +984,32 @@ void WaylandToplevelWindow::HandleToplevelConfigureWithOrigin(
   }
   if (prev_suspended != is_suspended_) {
     frame_manager()->OnWindowSuspensionChanged();
+    MaybeUpdateOcclusionState();
   }
+}
+
+void WaylandToplevelWindow::SetBoundsInDIP(const gfx::Rect& bounds_dip) {
+  auto state = GetLatestRequestedState();
+  const bool compositor_sized =
+      state.window_state == PlatformWindowState::kMaximized ||
+      state.window_state == PlatformWindowState::kFullScreen ||
+      (ShouldSetBounds(state.window_state) &&
+       state.tiled_edges != WindowTiledEdges());
+  if (!compositor_sized || !IsSurfaceConfigured() ||
+      state.geometry_size_dip.IsEmpty()) {
+    WaylandWindow::SetBoundsInDIP(bounds_dip);
+    return;
+  }
+
+  // The size of a maximized, fullscreen or tiled window is set by the
+  // compositor, which may keep it at the configured size regardless of the
+  // committed window geometry, and committing a different size while maximized
+  // is a protocol error. Keep the configured size so that a client-initiated
+  // resize (e.g. window.resizeTo()) does not shrink the window inside its tile
+  // or work area (crbug.com/586203821). This matches OnStateRequestApplied(),
+  // which treats any tiled edge as compositor-sized.
+  state.bounds_dip.set_origin(bounds_dip.origin());
+  RequestStateFromClient(state);
 }
 
 void WaylandToplevelWindow::SetOrigin(const gfx::Point& origin) {
@@ -792,7 +1018,24 @@ void WaylandToplevelWindow::SetOrigin(const gfx::Point& origin) {
 }
 
 void WaylandToplevelWindow::HandleSurfaceConfigure(uint32_t serial) {
+  if (hide_deferred_) {
+    return;
+  }
   ProcessPendingConfigureState(serial);
+}
+
+void WaylandToplevelWindow::OnCloseRequest() {
+  if (hide_deferred_) {
+    return;
+  }
+  WaylandWindow::OnCloseRequest();
+}
+
+uint32_t WaylandToplevelWindow::DispatchEvent(const PlatformEvent& event) {
+  if (hide_deferred_) {
+    return POST_DISPATCH_STOP_PROPAGATION;
+  }
+  return WaylandWindow::DispatchEvent(event);
 }
 
 void WaylandToplevelWindow::OnSequencePoint(int64_t seq) {
@@ -800,11 +1043,18 @@ void WaylandToplevelWindow::OnSequencePoint(int64_t seq) {
     return;
   }
 
+  // `ProcessSequencePoint()` may call `OnStateUpdate()`, which may destroy
+  // `this`.
+  auto weak_this = AsWeakPtr();
   ProcessSequencePoint(seq);
+  if (!weak_this) {
+    return;
+  }
   MaybeApplyLatestStateRequest(/*force=*/false);
 }
 
 void WaylandToplevelWindow::OnFrameCommitted(int64_t seq) {
+  WaylandWindow::OnFrameCommitted(seq);
   if (pending_bounds_viz_seq_.has_value() &&
       (seq == -1 || seq >= *pending_bounds_viz_seq_)) {
     pending_bounds_viz_seq_.reset();
@@ -865,8 +1115,22 @@ bool WaylandToplevelWindow::IsSuspended() const {
   return is_suspended_;
 }
 
+void WaylandToplevelWindow::OnFrameCallbackOcclusionChanged() {
+  // Called from WaylandFrameManager while it plays back frames or handles a
+  // frame callback, so notify the delegate asynchronously rather than
+  // re-entering aura from there.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&WaylandToplevelWindow::MaybeUpdateOcclusionState,
+                     weak_ptr_factory_.GetWeakPtr()));
+}
+
 bool WaylandToplevelWindow::IsSurfaceConfigured() {
   return xdg_toplevel() ? xdg_toplevel()->IsConfigured() : false;
+}
+
+bool WaylandToplevelWindow::IsRestoredFromSession() const {
+  return session_ && session_data_ && session_data_->restore_id.has_value();
 }
 
 void WaylandToplevelWindow::SetWindowGeometry(
@@ -1036,6 +1300,10 @@ void WaylandToplevelWindow::TriggerStateChanges(
         window_state == PlatformWindowState::kFullScreen);
   CHECK(!base::FeatureList::IsEnabled(features::kAsyncFullscreenWindowState));
 
+  const bool was_fullscreen = fullscreen_state_ != FullscreenState::kNone;
+  fullscreen_state_ = window_state == PlatformWindowState::kFullScreen
+                          ? FullscreenState::kClient
+                          : FullscreenState::kNone;
   if (window_state != PlatformWindowState::kFullScreen) {
     fullscreen_sync_callback_.reset();
   }
@@ -1043,12 +1311,6 @@ void WaylandToplevelWindow::TriggerStateChanges(
     ClearPendingBoundsSync();
   }
   if (xdg_toplevel_) {
-    // A client-initiated state is in applied_state() before any request
-    // carries it, so check both for the state being left.
-    const auto is_leaving = [&](PlatformWindowState state) {
-      return applied_state().window_state == state ||
-             GetLatestRequestedState().window_state == state;
-    };
     // Call UnSetMaximized only if current state is normal. Otherwise, if the
     // current state is fullscreen and the previous is maximized, calling
     // UnSetMaximized may result in wrong restored window position that clients
@@ -1059,14 +1321,19 @@ void WaylandToplevelWindow::TriggerStateChanges(
     } else if (window_state == PlatformWindowState::kFullScreen) {
       SendSetFullscreen(fullscreen_display_id);
     } else if (window_state == PlatformWindowState::kMaximized) {
-      if (is_leaving(PlatformWindowState::kFullScreen)) {
-        xdg_toplevel_->UnSetFullscreen();
+      if (was_fullscreen) {
+        SendUnsetFullscreen();
       }
       xdg_toplevel_->SetMaximized();
     } else if (window_state == PlatformWindowState::kNormal) {
-      if (is_leaving(PlatformWindowState::kFullScreen)) {
-        xdg_toplevel_->UnSetFullscreen();
-      } else if (is_leaving(PlatformWindowState::kMaximized)) {
+      if (was_fullscreen) {
+        SendUnsetFullscreen();
+      } else if (applied_state().window_state ==
+                     PlatformWindowState::kMaximized ||
+                 GetLatestRequestedState().window_state ==
+                     PlatformWindowState::kMaximized) {
+        // A client-initiated state is in applied_state() before any request
+        // carries it, so check both for the state being left.
         xdg_toplevel_->UnSetMaximized();
       }
     }
@@ -1074,10 +1341,12 @@ void WaylandToplevelWindow::TriggerStateChanges(
 
   auto previous_state = applied_state().window_state;
   ForceApplyWindowStateDoNotUse(window_state);
-  auto weak_this = AsWeakPtr();
-  delegate()->OnWindowStateChanged(previous_state, window_state);
-  if (!weak_this) {
-    return;
+  if (previous_state != window_state) {
+    auto weak_this = AsWeakPtr();
+    delegate()->OnWindowStateChanged(previous_state, window_state);
+    if (!weak_this) {
+      return;
+    }
   }
   connection()->Flush();
 }
@@ -1086,7 +1355,7 @@ void WaylandToplevelWindow::SetWindowState(PlatformWindowState window_state,
                                            int64_t target_display_id) {
   CHECK(!base::FeatureList::IsEnabled(features::kAsyncFullscreenWindowState));
   if (ShouldTriggerStateChange(window_state, target_display_id)) {
-    UpdatePreviouslyMaximized(applied_state().window_state, window_state);
+    UpdatePreviouslyMaximized(GetRawAppliedWindowState(), window_state);
     TriggerStateChanges(window_state, target_display_id);
   }
 }
@@ -1094,9 +1363,11 @@ void WaylandToplevelWindow::SetWindowState(PlatformWindowState window_state,
 bool WaylandToplevelWindow::ShouldTriggerStateChange(
     PlatformWindowState window_state,
     int64_t target_display_id) const {
-  // Allow the state transition if the state is different.
-  const PlatformWindowState current_state = applied_state().window_state;
-  if (current_state != window_state) {
+  // Allow the state transition if the state is different. This includes
+  // leaving compositor-initiated fullscreen (mapped to kMaximized) into genuine
+  // kMaximized.
+  if (applied_state().window_state != window_state ||
+      GetRawAppliedWindowState() != window_state) {
     return true;
   }
 
@@ -1137,6 +1408,7 @@ void WaylandToplevelWindow::OnMinimizeSyncDone(void* data,
 
 void WaylandToplevelWindow::SendSetFullscreen(int64_t fullscreen_display_id) {
   CHECK(xdg_toplevel_);
+  fullscreen_state_ = FullscreenState::kClient;
   xdg_toplevel_->SetFullscreen(
       GetWaylandOutputForDisplayId(fullscreen_display_id));
 
@@ -1149,6 +1421,21 @@ void WaylandToplevelWindow::SendSetFullscreen(int64_t fullscreen_display_id) {
   wl_callback_add_listener(fullscreen_sync_callback_.get(),
                            &kFullscreenSyncListener, this);
   connection()->Flush();
+}
+
+void WaylandToplevelWindow::SendUnsetFullscreen() {
+  CHECK(xdg_toplevel_);
+  fullscreen_state_ = FullscreenState::kNone;
+  fullscreen_sync_callback_.reset();
+  xdg_toplevel_->UnSetFullscreen();
+}
+
+PlatformWindowState WaylandToplevelWindow::GetRawAppliedWindowState() const {
+  const PlatformWindowState state = applied_state().window_state;
+  return state != PlatformWindowState::kMinimized &&
+                 fullscreen_state_ == FullscreenState::kCompositor
+             ? PlatformWindowState::kFullScreen
+             : state;
 }
 
 // static
@@ -1248,7 +1535,11 @@ void WaylandToplevelWindow::ClearPendingBoundsSync() {
 void WaylandToplevelWindow::UpdatePreviouslyMaximized(
     PlatformWindowState previous_state,
     PlatformWindowState new_state) {
-  if (previous_state != new_state) {
+  if (new_state == PlatformWindowState::kNormal ||
+      new_state == PlatformWindowState::kMaximized) {
+    previously_maximized_ = false;
+  } else if (previous_state == PlatformWindowState::kNormal ||
+             previous_state == PlatformWindowState::kMaximized) {
     previously_maximized_ = previous_state == PlatformWindowState::kMaximized;
   }
 }
@@ -1271,27 +1562,27 @@ void WaylandToplevelWindow::SetSizeConstraints() {
 
   auto min_size_dip = delegate()->GetMinimumSizeForWindow();
   auto max_size_dip = delegate()->GetMaximumSizeForWindow();
-  const gfx::Insets insets_dip =
-      delegate()->CalculateInsetsInDIP(applied_state().window_state);
+  // Size constraints apply to the window geometry, so convert them like its
+  // size.
+  const PlatformWindowState window_state = applied_state().window_state;
+  const float ui_scale = applied_state().ui_scale;
 
   if (min_size_dip.has_value()) {
-    gfx::Size adjusted_min_size = *min_size_dip;
-    adjusted_min_size.Enlarge(-insets_dip.width(), -insets_dip.height());
-    adjusted_min_size.SetToMax(gfx::Size(1, 1));
+    gfx::Size adjusted_min_size =
+        BoundsSizeToGeometrySizeDIP(*min_size_dip, window_state, ui_scale);
     xdg_toplevel_->SetMinSize(adjusted_min_size.width(),
                               adjusted_min_size.height());
   }
 
   if (max_size_dip.has_value()) {
-    gfx::Size adjusted_max_size = *max_size_dip;
+    gfx::Size adjusted_max_size =
+        BoundsSizeToGeometrySizeDIP(*max_size_dip, window_state, ui_scale);
     // Zero means "no maximum" and should be preserved.
-    if (adjusted_max_size.width() > 0) {
-      adjusted_max_size.set_width(
-          std::max(1, adjusted_max_size.width() - insets_dip.width()));
+    if (max_size_dip->width() == 0) {
+      adjusted_max_size.set_width(0);
     }
-    if (adjusted_max_size.height() > 0) {
-      adjusted_max_size.set_height(
-          std::max(1, adjusted_max_size.height() - insets_dip.height()));
+    if (max_size_dip->height() == 0) {
+      adjusted_max_size.set_height(0);
     }
     xdg_toplevel_->SetMaxSize(adjusted_max_size.width(),
                               adjusted_max_size.height());
@@ -1315,10 +1606,6 @@ void WaylandToplevelWindow::OnDecorationModeChanged() {
   } else {
     xdg_toplevel_->SetDecoration(XdgToplevel::DecorationMode::kClientSide);
   }
-}
-
-bool WaylandToplevelWindow::CanActivateBubble() const {
-  return !hiding_;
 }
 
 void WaylandToplevelWindow::UpdateWindowMask() {
@@ -1373,6 +1660,26 @@ void WaylandToplevelWindow::TryAnnounceAppmenu() {
       appmenu_ = appmenu_manager->Create(root_surface()->surface());
       appmenu_->SetAddress(appmenu_service_name_, appmenu_object_path_);
     }
+  }
+}
+
+void WaylandToplevelWindow::MaybeUpdateOcclusionState() {
+  if (!IsWaylandWindowOcclusionEnabled() || shutting_down()) {
+    return;
+  }
+
+  PlatformWindowOcclusionState occlusion_state =
+      (is_suspended_ || frame_manager()->is_frame_callback_occluded())
+          ? PlatformWindowOcclusionState::kOccluded
+          : PlatformWindowOcclusionState::kVisible;
+
+  if (!IsVisible()) {
+    occlusion_state = PlatformWindowOcclusionState::kHidden;
+  }
+
+  if (occlusion_state != occlusion_state_) {
+    occlusion_state_ = occlusion_state;
+    delegate()->OnOcclusionStateChanged(occlusion_state);
   }
 }
 

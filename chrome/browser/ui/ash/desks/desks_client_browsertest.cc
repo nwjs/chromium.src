@@ -79,8 +79,6 @@
 #include "chrome/browser/extensions/extension_apitest.h"
 #include "chrome/browser/policy/policy_test_utils.h"
 #include "chrome/browser/prefs/session_startup_pref.h"
-#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
-#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/ash/desks/chrome_desks_util.h"
 #include "chrome/browser/ui/ash/desks/desks_templates_app_launch_handler.h"
@@ -118,8 +116,6 @@
 #include "components/desks_storage/core/admin_template_service.h"
 #include "components/desks_storage/core/desk_model.h"
 #include "components/desks_storage/core/saved_desk_builder.h"
-#include "components/keep_alive_registry/keep_alive_types.h"
-#include "components/keep_alive_registry/scoped_keep_alive.h"
 #include "components/policy/policy_constants.h"
 #include "components/services/app_service/public/cpp/app_launch_util.h"
 #include "components/services/app_service/public/cpp/app_types.h"
@@ -251,15 +247,15 @@ std::unique_ptr<ash::DeskTemplate> CaptureActiveDeskAndSaveTemplate(
   return desk_template;
 }
 
-std::vector<raw_ptr<const ash::DeskTemplate, VectorExperimental>>
+std::vector<raw_ptr<const ash::DeskTemplate, DanglingUntriaged>>
 GetDeskTemplates() {
   base::RunLoop run_loop;
-  std::vector<raw_ptr<const ash::DeskTemplate, VectorExperimental>> templates;
+  std::vector<raw_ptr<const ash::DeskTemplate, DanglingUntriaged>> templates;
 
   DesksClient::Get()->GetDeskTemplates(base::BindLambdaForTesting(
       [&](std::optional<DesksClient::DeskActionError> error,
           const std::vector<raw_ptr<const ash::DeskTemplate,
-                                    VectorExperimental>>& desk_templates) {
+                                    DanglingUntriaged>>& desk_templates) {
         templates = desk_templates;
         run_loop.Quit();
       }));
@@ -272,7 +268,7 @@ GetDeskTemplates() {
 // false if not.
 bool ContainUuidInTemplates(
     const base::Uuid& uuid,
-    const std::vector<raw_ptr<const ash::DeskTemplate, VectorExperimental>>&
+    const std::vector<raw_ptr<const ash::DeskTemplate, DanglingUntriaged>>&
         desk_templates) {
   DCHECK(uuid.is_valid());
   return std::ranges::contains(desk_templates, uuid, &ash::DeskTemplate::uuid);
@@ -374,7 +370,7 @@ void ClickFirstTemplateItem() {
   ClickView(template_item);
 }
 
-const std::vector<raw_ptr<const ash::DeskTemplate, VectorExperimental>>
+const std::vector<raw_ptr<const ash::DeskTemplate, DanglingUntriaged>>
 GetAllEntries() {
   std::vector<const ash::DeskTemplate*> templates;
   auto error = DesksClient::Get()->GetDeskModel()->GetAllEntries();
@@ -491,6 +487,7 @@ class ScopedDesksTemplatesAppLaunchHandlerSetter {
 class DesksClientTest : public extensions::PlatformAppBrowserTest {
  public:
   DesksClientTest() {
+    set_exit_when_last_browser_closes(false);
     std::vector<base::test::FeatureRef> enabled_features = {
         ash::features::kDesksTemplates};
     std::vector<base::test::FeatureRef> disabled_features = {
@@ -631,7 +628,7 @@ IN_PROC_BROWSER_TEST_F(DesksClientTest, CaptureBrowserTabGroupsTest) {
 
   ClickSaveDeskAsTemplateMenuItem();
 
-  std::vector<raw_ptr<const ash::DeskTemplate, VectorExperimental>> templates =
+  std::vector<raw_ptr<const ash::DeskTemplate, DanglingUntriaged>> templates =
       GetAllEntries();
   ASSERT_EQ(1u, templates.size());
 
@@ -703,7 +700,7 @@ IN_PROC_BROWSER_TEST_F(DesksClientTest, CaptureBrowserWithPinnedTabs) {
 
   ClickSaveDeskAsTemplateMenuItem();
 
-  std::vector<raw_ptr<const ash::DeskTemplate, VectorExperimental>> templates =
+  std::vector<raw_ptr<const ash::DeskTemplate, DanglingUntriaged>> templates =
       GetAllEntries();
   ASSERT_EQ(1u, templates.size());
 
@@ -1210,12 +1207,6 @@ IN_PROC_BROWSER_TEST_F(DesksClientTest, LaunchBrowserWithPinnedTabs) {
 IN_PROC_BROWSER_TEST_F(DesksClientTest, PreventBrowserSessionRestoreTest) {
   ASSERT_TRUE(DesksClient::Get());
 
-  // Do not exit from test or delete the Profile* when last browser is closed.
-  ScopedKeepAlive keep_alive(KeepAliveOrigin::BROWSER,
-                             KeepAliveRestartOption::DISABLED);
-  ScopedProfileKeepAlive profile_keep_alive(
-      browser()->GetProfile(), ProfileKeepAliveOrigin::kBrowserWindow);
-
   // Enable session service.
   SessionStartupPref pref(SessionStartupPref::LAST);
   Profile* profile = browser()->GetProfile();
@@ -1603,7 +1594,7 @@ IN_PROC_BROWSER_TEST_F(DesksClientTest, SystemUICaptureBrowserUrlsTest) {
 
   ClickSaveDeskAsTemplateMenuItem();
 
-  std::vector<raw_ptr<const ash::DeskTemplate, VectorExperimental>> templates =
+  std::vector<raw_ptr<const ash::DeskTemplate, DanglingUntriaged>> templates =
       GetAllEntries();
   ASSERT_EQ(1u, templates.size());
 
@@ -1775,7 +1766,7 @@ IN_PROC_BROWSER_TEST_F(DesksClientTest, SystemUICaptureIncognitoBrowserTest) {
     event_generator.PressAndReleaseKey(ui::VKEY_RETURN);
   }
 
-  std::vector<raw_ptr<const ash::DeskTemplate, VectorExperimental>> templates =
+  std::vector<raw_ptr<const ash::DeskTemplate, DanglingUntriaged>> templates =
       GetAllEntries();
   ASSERT_EQ(1u, templates.size());
 
@@ -2049,7 +2040,7 @@ IN_PROC_BROWSER_TEST_F(DesksClientTest, SystemUILaunchTemplateWithPWA) {
   ash::WaitForOverviewEnterAnimation();
   ClickSaveDeskAsTemplateMenuItem();
 
-  std::vector<raw_ptr<const ash::DeskTemplate, VectorExperimental>> templates =
+  std::vector<raw_ptr<const ash::DeskTemplate, DanglingUntriaged>> templates =
       GetAllEntries();
   ASSERT_EQ(1u, templates.size());
 
@@ -2096,7 +2087,7 @@ IN_PROC_BROWSER_TEST_F(DesksClientTest,
   ash::WaitForOverviewEnterAnimation();
   ClickSaveDeskAsTemplateMenuItem();
 
-  std::vector<raw_ptr<const ash::DeskTemplate, VectorExperimental>> templates =
+  std::vector<raw_ptr<const ash::DeskTemplate, DanglingUntriaged>> templates =
       GetAllEntries();
   ASSERT_EQ(1u, templates.size());
 
@@ -2145,7 +2136,7 @@ IN_PROC_BROWSER_TEST_F(DesksClientTest,
 
   ClickSaveDeskAsTemplateMenuItem();
 
-  std::vector<raw_ptr<const ash::DeskTemplate, VectorExperimental>> templates =
+  std::vector<raw_ptr<const ash::DeskTemplate, DanglingUntriaged>> templates =
       GetAllEntries();
   ASSERT_EQ(1u, templates.size());
 
@@ -2351,12 +2342,7 @@ IN_PROC_BROWSER_TEST_F(DesksClientTest,
 
 IN_PROC_BROWSER_TEST_F(DesksClientTest,
                        SystemUIPreventBrowserSessionRestoreTest) {
-  // Do not exit from test or delete the Profile* when last browser is closed.
-  ScopedKeepAlive keep_alive(KeepAliveOrigin::BROWSER,
-                             KeepAliveRestartOption::DISABLED);
   Profile* profile = browser()->GetProfile();
-  ScopedProfileKeepAlive profile_keep_alive(
-      profile, ProfileKeepAliveOrigin::kBrowserWindow);
 
   // Enable session service.
   SessionStartupPref pref(SessionStartupPref::LAST);
@@ -3068,7 +3054,7 @@ IN_PROC_BROWSER_TEST_F(SaveAndRecallBrowserTest,
   ASSERT_TRUE(overview_grid);
   EXPECT_TRUE(overview_grid->IsShowingSavedDeskLibrary());
 
-  std::vector<raw_ptr<const ash::DeskTemplate, VectorExperimental>> templates =
+  std::vector<raw_ptr<const ash::DeskTemplate, DanglingUntriaged>> templates =
       GetAllEntries();
   EXPECT_EQ(1u, templates.size());
 }

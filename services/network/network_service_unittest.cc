@@ -141,6 +141,11 @@ class NetworkServiceTest : public testing::Test {
 
   void DestroyService() { service_.reset(); }
 
+  void RecreateService(mojom::NetworkServiceParamsPtr params) {
+    service_.reset();
+    service_ = NetworkService::CreateForTesting(std::move(params));
+  }
+
  private:
   base::test::TaskEnvironment task_environment_;
   std::unique_ptr<NetworkService> service_;
@@ -1855,6 +1860,71 @@ TEST_F(NetworkServiceTestWithService, SetNetworkConditions) {
   EXPECT_EQ(net::OK, client()->completion_status().error_code);
 }
 
+// The throttling profile of the factory takes precedence over the throttling
+// profile of the request.
+TEST_F(NetworkServiceTestWithService,
+       FactoryDevToolsThrottlingProfileTakesPrecedence) {
+  const base::UnguessableToken offline_profile_id =
+      base::UnguessableToken::Create();
+  const base::UnguessableToken online_profile_id =
+      base::UnguessableToken::Create();
+  const base::UnguessableToken client_id = base::UnguessableToken::Create();
+  CreateNetworkContext();
+  {
+    std::vector<mojom::MatchedNetworkConditionsPtr> network_conditions;
+    network_conditions.emplace_back(mojom::MatchedNetworkConditions::New());
+    network_conditions.back()->conditions = mojom::NetworkConditions::New();
+    network_conditions.back()->conditions->offline = true;
+    context()->SetNetworkConditions(offline_profile_id, client_id,
+                                    std::move(network_conditions));
+  }
+
+  ResourceRequest request;
+  request.url = test_server()->GetURL("/nocache.html");
+  request.request_initiator =
+      url::Origin::Create(GURL("https://initiator.example.com"));
+  request.method = "GET";
+
+  // Loads `request` with a factory that has `factory_profile_id` as its
+  // throttling profile, and returns the net error.
+  auto load = [&](const base::UnguessableToken& factory_profile_id) {
+    client_ = std::make_unique<TestURLLoaderClient>();
+    mojo::Remote<mojom::URLLoaderFactory> loader_factory;
+    mojom::URLLoaderFactoryParamsPtr params =
+        mojom::URLLoaderFactoryParams::New();
+    params->process_id = OriginatingProcessId::browser();
+    params->request_initiator_origin_lock =
+        url::Origin::Create(GURL("https://initiator.example.com"));
+    params->is_orb_enabled = false;
+    params->devtools_throttling_profile_id = factory_profile_id;
+    network_context_->CreateURLLoaderFactory(
+        loader_factory.BindNewPipeAndPassReceiver(), std::move(params));
+
+    loader_.reset();
+    loader_factory->CreateLoaderAndStart(
+        loader_.BindNewPipeAndPassReceiver(), 1, mojom::kURLLoadOptionNone,
+        request, client_->CreateRemote(),
+        net::MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS));
+    client_->RunUntilComplete();
+    return client_->completion_status().error_code;
+  };
+
+  // The request has no profile: the profile of the factory applies.
+  EXPECT_EQ(net::ERR_INTERNET_DISCONNECTED, load(offline_profile_id));
+
+  // The request has a profile without conditions: the profile of the factory
+  // applies.
+  request.throttling_profile_id = online_profile_id;
+  EXPECT_EQ(net::ERR_INTERNET_DISCONNECTED, load(offline_profile_id));
+
+  // The request has the offline profile: the profile of the factory, which has
+  // no conditions, applies.
+  request.throttling_profile_id = offline_profile_id;
+  EXPECT_EQ(net::OK, load(online_profile_id));
+
+  context()->SetNetworkConditions(offline_profile_id, client_id, {});
+}
+
 // Integration test confirming that the SetTrustTokenKeyCommitments IPC is wired
 // up correctly by verifying that it's possible to read a value previously
 // passed to the setter.
@@ -2152,6 +2222,15 @@ class NetworkServiceNetworkDelegateTest : public NetworkServiceTest {
   // parameters in the url.
   std::unique_ptr<net::test_server::HttpResponse> HandleHTTPSRequest(
       const net::test_server::HttpRequest& request) {
+    std::string redirect_target;
+    if (net::GetValueForKeyInQuery(request.GetURL(), "redirect",
+                                   &redirect_target)) {
+      auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+      response->set_code(net::HTTP_FOUND);
+      response->AddCustomHeader("Location", redirect_target);
+      return response;
+    }
+
     std::string header;
     if (net::GetValueForKeyInQuery(request.GetURL(), "header", &header)) {
       std::unique_ptr<net::test_server::RawHttpResponse> response(
@@ -2194,6 +2273,7 @@ class ClearSiteDataAuthCertObserver : public TestURLLoaderNetworkObserver {
       OnClearSiteDataCallback callback) override {
     ++on_clear_site_data_counter_;
     last_on_clear_site_data_header_value_ = header_value;
+    last_cookie_partition_key_ = cookie_partition_key;
     last_partitioned_state_allowed_only_ = partitioned_state_allowed_only;
     std::move(callback).Run();
   }
@@ -2204,6 +2284,11 @@ class ClearSiteDataAuthCertObserver : public TestURLLoaderNetworkObserver {
     return last_on_clear_site_data_header_value_;
   }
 
+  const std::optional<net::CookiePartitionKey>& last_cookie_partition_key()
+      const {
+    return last_cookie_partition_key_;
+  }
+
   bool last_partitioned_state_allowed_only() const {
     return last_partitioned_state_allowed_only_;
   }
@@ -2211,12 +2296,14 @@ class ClearSiteDataAuthCertObserver : public TestURLLoaderNetworkObserver {
   void ClearOnClearSiteDataCounter() {
     on_clear_site_data_counter_ = 0;
     last_on_clear_site_data_header_value_.clear();
+    last_cookie_partition_key_.reset();
     last_partitioned_state_allowed_only_ = false;
   }
 
  private:
   int on_clear_site_data_counter_ = 0;
   std::string last_on_clear_site_data_header_value_;
+  std::optional<net::CookiePartitionKey> last_cookie_partition_key_;
   bool last_partitioned_state_allowed_only_ = false;
 };
 
@@ -2242,6 +2329,57 @@ TEST_F(NetworkServiceNetworkDelegateTest, ClearSiteDataObserver) {
   LoadURL(url, mojom::kURLLoadOptionNone, clear_site_observer.Bind());
   EXPECT_EQ(net::OK, client()->completion_status().error_code);
   EXPECT_EQ(1, clear_site_observer.on_clear_site_data_counter());
+}
+
+// Verifies the observer precedence:
+// per-URLLoaderFactory > per-NetworkContext > per-NetworkService.
+TEST_F(NetworkServiceNetworkDelegateTest,
+       DefaultURLLoaderNetworkObserverPrecedence) {
+  const char kClearCookiesHeader[] = "Clear-Site-Data: \"cookies\"";
+  ClearSiteDataAuthCertObserver service_observer;
+  mojom::NetworkServiceParamsPtr service_params =
+      mojom::NetworkServiceParams::New();
+  service_params->default_observer = service_observer.Bind();
+  RecreateService(std::move(service_params));
+
+  // 1. When NetworkContext and URLLoaderFactory do not specify an observer,
+  // the NetworkService default observer is used.
+  CreateNetworkContext();
+  GURL url = AddQuery(https_server()->GetURL("/service"), "header",
+                      kClearCookiesHeader);
+  LoadURL(url);
+  EXPECT_EQ(net::OK, client()->completion_status().error_code);
+  EXPECT_EQ(1, service_observer.on_clear_site_data_counter());
+  service_observer.ClearOnClearSiteDataCounter();
+
+  // 2. When NetworkContext specifies `default_url_loader_network_observer` and
+  // URLLoaderFactory does not specify an observer, the NetworkContext default
+  // observer is used instead of the NetworkService default observer.
+  network_context_.reset();
+  ClearSiteDataAuthCertObserver context_observer;
+  mojom::NetworkContextParamsPtr context_params =
+      mojom::NetworkContextParams::New();
+  context_params->default_url_loader_network_observer = context_observer.Bind();
+  CreateNetworkContext(std::move(context_params));
+
+  url = AddQuery(https_server()->GetURL("/context"), "header",
+                 kClearCookiesHeader);
+  LoadURL(url);
+  EXPECT_EQ(net::OK, client()->completion_status().error_code);
+  EXPECT_EQ(1, context_observer.on_clear_site_data_counter());
+  EXPECT_EQ(0, service_observer.on_clear_site_data_counter());
+  context_observer.ClearOnClearSiteDataCounter();
+
+  // 3. When URLLoaderFactory also specifies `url_loader_network_observer`, the
+  // per-factory observer takes precedence over both defaults.
+  ClearSiteDataAuthCertObserver factory_observer;
+  url = AddQuery(https_server()->GetURL("/factory"), "header",
+                 kClearCookiesHeader);
+  LoadURL(url, mojom::kURLLoadOptionNone, factory_observer.Bind());
+  EXPECT_EQ(net::OK, client()->completion_status().error_code);
+  EXPECT_EQ(1, factory_observer.on_clear_site_data_counter());
+  EXPECT_EQ(0, context_observer.on_clear_site_data_counter());
+  EXPECT_EQ(0, service_observer.on_clear_site_data_counter());
 }
 
 // Check that headers are handled and passed to the client correctly.
@@ -2354,6 +2492,180 @@ TEST_F(NetworkServiceNetworkDelegateTest,
 
   EXPECT_EQ(1, clear_site_observer.on_clear_site_data_counter());
   EXPECT_TRUE(clear_site_observer.last_partitioned_state_allowed_only());
+}
+
+TEST_F(NetworkServiceNetworkDelegateTest,
+       ClearSiteDataForRestrictedAndRecursivePrefetch) {
+  const char kClearCookiesHeader[] = "Clear-Site-Data: \"cookies\"";
+  const GURL target_url = AddQuery(https_server()->GetURL("127.0.0.1", "/foo"),
+                                   "header", kClearCookiesHeader);
+  const GURL redirect_url =
+      AddQuery(https_server()->GetURL("localhost", "/start"), "redirect",
+               target_url.spec());
+  ASSERT_NE(net::SchemefulSite(redirect_url), net::SchemefulSite(target_url));
+  const url::Origin initiator_origin =
+      url::Origin::Create(GURL("https://initiator.test"));
+
+  struct TestCase {
+    const char* description;
+    bool block_third_party_cookies;
+    bool is_recursive;
+    bool via_redirect;
+    bool has_nonce;
+    bool expected_should_clear_site_data;
+  };
+  const TestCase kTestCases[] = {
+      {"restricted_3pc_allowed", /*block_third_party_cookies=*/false,
+       /*is_recursive=*/false, /*via_redirect=*/false, /*has_nonce=*/false,
+       /*expected_should_clear_site_data=*/true},
+      {"restricted_3pc_blocked", /*block_third_party_cookies=*/true,
+       /*is_recursive=*/false, /*via_redirect=*/false, /*has_nonce=*/false,
+       /*expected_should_clear_site_data=*/false},
+      {"restricted_redirect_3pc_allowed", /*block_third_party_cookies=*/false,
+       /*is_recursive=*/false, /*via_redirect=*/true, /*has_nonce=*/false,
+       /*expected_should_clear_site_data=*/true},
+      {"restricted_redirect_3pc_blocked", /*block_third_party_cookies=*/true,
+       /*is_recursive=*/false, /*via_redirect=*/true, /*has_nonce=*/false,
+       /*expected_should_clear_site_data=*/false},
+      {"restricted_nonced_3pc_allowed", /*block_third_party_cookies=*/false,
+       /*is_recursive=*/false, /*via_redirect=*/false, /*has_nonce=*/true,
+       /*expected_should_clear_site_data=*/false},
+      {"recursive_3pc_allowed", /*block_third_party_cookies=*/false,
+       /*is_recursive=*/true, /*via_redirect=*/false, /*has_nonce=*/false,
+       /*expected_should_clear_site_data=*/true},
+      {"recursive_3pc_blocked", /*block_third_party_cookies=*/true,
+       /*is_recursive=*/true, /*via_redirect=*/false, /*has_nonce=*/false,
+       /*expected_should_clear_site_data=*/false},
+      {"recursive_redirect_3pc_allowed", /*block_third_party_cookies=*/false,
+       /*is_recursive=*/true, /*via_redirect=*/true, /*has_nonce=*/false,
+       /*expected_should_clear_site_data=*/true},
+      {"recursive_redirect_3pc_blocked", /*block_third_party_cookies=*/true,
+       /*is_recursive=*/true, /*via_redirect=*/true, /*has_nonce=*/false,
+       /*expected_should_clear_site_data=*/false},
+  };
+
+  for (const auto& test_case : kTestCases) {
+    SCOPED_TRACE(test_case.description);
+    mojom::NetworkContextParamsPtr context_params =
+        mojom::NetworkContextParams::New();
+    context_params->cookie_manager_params = mojom::CookieManagerParams::New();
+    context_params->cookie_manager_params->block_third_party_cookies =
+        test_case.block_third_party_cookies;
+    network_context_.reset();
+    CreateNetworkContext(std::move(context_params));
+
+    ClearSiteDataAuthCertObserver observer;
+    mojo::Remote<mojom::URLLoaderFactory> loader_factory;
+    mojom::URLLoaderFactoryParamsPtr params =
+        mojom::URLLoaderFactoryParams::New();
+    params->process_id = OriginatingProcessId::browser();
+    params->is_trusted = true;
+    params->is_orb_enabled = false;
+    params->cookie_setting_overrides.Put(
+        net::CookieSettingOverride::kForceDisablePartitionedCookies);
+    params->url_loader_network_observer = observer.Bind();
+    network_context_->CreateURLLoaderFactory(
+        loader_factory.BindNewPipeAndPassReceiver(), std::move(params));
+
+    ResourceRequest request;
+    request.url = test_case.via_redirect ? redirect_url : target_url;
+    request.method = "GET";
+    request.request_initiator = initiator_origin;
+    request.site_for_cookies = net::SiteForCookies();
+    request.update_first_party_url_on_redirect = false;
+    request.load_flags = net::LOAD_PREFETCH;
+    if (test_case.is_recursive) {
+      request.recursive_prefetch_token = base::UnguessableToken::Create();
+    } else {
+      request.load_flags |= net::LOAD_RESTRICTED_PREFETCH_FOR_MAIN_FRAME;
+    }
+    const url::Origin initial_hop_origin = url::Origin::Create(request.url);
+    request.trusted_params = ResourceRequest::TrustedParams();
+    request.trusted_params->isolation_info = net::IsolationInfo::Create(
+        test_case.is_recursive ? net::IsolationInfo::RequestType::kOther
+                               : net::IsolationInfo::RequestType::kMainFrame,
+        initial_hop_origin, initial_hop_origin, net::SiteForCookies(),
+        test_case.has_nonce
+            ? std::make_optional(base::UnguessableToken::Create())
+            : std::nullopt);
+
+    client_ = std::make_unique<TestURLLoaderClient>();
+    loader_.reset();
+    loader_factory->CreateLoaderAndStart(
+        loader_.BindNewPipeAndPassReceiver(), 1, mojom::kURLLoadOptionNone,
+        request, client_->CreateRemote(),
+        net::MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS));
+    if (test_case.via_redirect) {
+      client_->RunUntilRedirectReceived();
+      loader_->FollowRedirect({}, std::nullopt);
+    }
+    client_->RunUntilComplete();
+    EXPECT_EQ(net::OK, client_->completion_status().error_code);
+
+    if (test_case.expected_should_clear_site_data) {
+      EXPECT_EQ(1, observer.on_clear_site_data_counter());
+      EXPECT_FALSE(observer.last_cookie_partition_key());
+      EXPECT_FALSE(observer.last_partitioned_state_allowed_only());
+    } else {
+      EXPECT_EQ(0, observer.on_clear_site_data_counter());
+    }
+  }
+}
+
+TEST_F(NetworkServiceNetworkDelegateTest,
+       ClearSiteDataForRedirectedMainFrameNavigation) {
+  const char kClearCookiesHeader[] = "Clear-Site-Data: \"cookies\"";
+  const GURL target_url = AddQuery(https_server()->GetURL("127.0.0.1", "/foo"),
+                                   "header", kClearCookiesHeader);
+  const GURL redirect_url =
+      AddQuery(https_server()->GetURL("localhost", "/start"), "redirect",
+               target_url.spec());
+  ASSERT_NE(net::SchemefulSite(redirect_url), net::SchemefulSite(target_url));
+  const url::Origin initial_origin = url::Origin::Create(redirect_url);
+
+  mojom::NetworkContextParamsPtr context_params =
+      mojom::NetworkContextParams::New();
+  context_params->cookie_manager_params = mojom::CookieManagerParams::New();
+  context_params->cookie_manager_params->block_third_party_cookies = true;
+  CreateNetworkContext(std::move(context_params));
+
+  ClearSiteDataAuthCertObserver observer;
+  mojo::Remote<mojom::URLLoaderFactory> loader_factory;
+  mojom::URLLoaderFactoryParamsPtr params =
+      mojom::URLLoaderFactoryParams::New();
+  params->process_id = OriginatingProcessId::browser();
+  params->is_trusted = true;
+  params->is_orb_enabled = false;
+  params->is_outermost_main_frame = true;
+  params->url_loader_network_observer = observer.Bind();
+  network_context_->CreateURLLoaderFactory(
+      loader_factory.BindNewPipeAndPassReceiver(), std::move(params));
+
+  ResourceRequest request;
+  request.url = redirect_url;
+  request.method = "GET";
+  request.is_outermost_main_frame = true;
+  request.site_for_cookies = net::SiteForCookies::FromOrigin(initial_origin);
+  request.update_first_party_url_on_redirect = true;
+  request.trusted_params = ResourceRequest::TrustedParams();
+  request.trusted_params->isolation_info = net::IsolationInfo::Create(
+      net::IsolationInfo::RequestType::kMainFrame, initial_origin,
+      initial_origin, net::SiteForCookies::FromOrigin(initial_origin));
+
+  client_ = std::make_unique<TestURLLoaderClient>();
+  loader_.reset();
+  loader_factory->CreateLoaderAndStart(
+      loader_.BindNewPipeAndPassReceiver(), 1, mojom::kURLLoadOptionNone,
+      request, client_->CreateRemote(),
+      net::MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS));
+  client_->RunUntilRedirectReceived();
+  loader_->FollowRedirect({}, std::nullopt);
+  client_->RunUntilComplete();
+  EXPECT_EQ(net::OK, client_->completion_status().error_code);
+
+  EXPECT_EQ(1, observer.on_clear_site_data_counter());
+  EXPECT_TRUE(observer.last_cookie_partition_key());
+  EXPECT_FALSE(observer.last_partitioned_state_allowed_only());
 }
 
 class TestNetworkAnnotationMonitor : public mojom::NetworkAnnotationMonitor {

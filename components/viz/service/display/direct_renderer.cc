@@ -58,20 +58,28 @@ namespace viz {
 
 namespace {
 
-// Enum used for UMA histogram. These enum values must not be changed or
-// reused.
-enum class RenderPassDrawRectAssign {
-  // New assignment. The output was empty before this point.
-  kNewOutputRect = 0,
-  // Assignment to a drawn rect that already has been set. This is likely an
-  // expansion of the 'output_rect' of a render pass.
-  kReassign = 1,
-  //  Output rects match. No re-assignment was done.
-  kNoAssign = 2,
-  // Assigned 'output_rect' to drawn rect but it was full damage regardless.
-  kFullDamage = 3,
-  kMaxValue = kFullDamage,
-};
+#if BUILDFLAG(IS_WIN)
+// Heuristic to guess if a render pass is the root pass of a web contents
+// surface. We check if it's large enough and close to two edges of the window.
+bool IsLikelyWebPageContent(const AggregatedRenderPass& render_pass,
+                            const AggregatedRenderPass& root_render_pass) {
+  if (!render_pass.is_from_surface_root_pass) {
+    return false;
+  }
+
+  gfx::Rect root_rect = root_render_pass.output_rect;
+  gfx::Rect pass_rect = cc::MathUtil::MapEnclosingClippedRect(
+      render_pass.transform_to_root_target, render_pass.output_rect);
+  pass_rect.Intersect(root_rect);
+
+  if (root_rect.IsEmpty() ||
+      pass_rect.size().Area64() < root_rect.size().Area64() / 4) {
+    return false;
+  }
+
+  return true;
+}
+#endif
 
 }  // namespace
 
@@ -123,10 +131,10 @@ gfx::AxisTransform2d DirectRenderer::CalculateTargetToDeviceTransform(
 
 gfx::Rect DirectRenderer::MoveFromDrawToWindowSpace(
     const gfx::Rect& draw_rect) const {
-  gfx::Rect window_rect = draw_rect;
-  window_rect -=
-      current_frame()->current_render_pass->output_rect.OffsetFromOrigin();
-  return window_rect;
+  return gfx::Rect(
+      draw_rect.origin() -
+          current_frame()->current_render_pass->output_rect.OffsetFromOrigin(),
+      draw_rect.size());
 }
 
 std::optional<const DrawQuad*> DirectRenderer::CanPassBeDrawnDirectly(
@@ -609,8 +617,9 @@ void DirectRenderer::DrawRenderPassAndExecuteCopyRequests(
     // possible result bounds. If there will be zero pixels of output or the
     // scaling ratio was not reasonable, do not proceed.
     gfx::Rect output_rect = render_pass->output_rect;
-    if (request->has_area())
+    if (request->has_area()) {
       output_rect.Intersect(request->area());
+    }
 
     copy_output::RenderPassGeometry geometry;
     geometry.result_bounds =
@@ -626,17 +635,20 @@ void DirectRenderer::DrawRenderPassAndExecuteCopyRequests(
         request->result_format() == CopyOutputRequest::ResultFormat::RGBA
             ? geometry.result_bounds
             : media::MinimallyShrinkRectForI420(geometry.result_bounds);
-    if (request->has_result_selection())
+    if (request->has_result_selection()) {
       geometry.result_selection.Intersect(request->result_selection());
-    if (geometry.result_selection.IsEmpty())
+    }
+
+    if (geometry.result_selection.IsEmpty()) {
       continue;
+    }
 
     geometry.sampling_bounds = MoveFromDrawToWindowSpace(output_rect);
 
-    geometry.readback_offset =
-        MoveFromDrawToWindowSpace(geometry.result_selection +
-                                  output_rect.OffsetFromOrigin())
-            .OffsetFromOrigin();
+    geometry.readback_offset = geometry.sampling_bounds.OffsetFromOrigin() +
+                               geometry.result_selection.OffsetFromOrigin();
+    CHECK_GE(geometry.readback_offset.x(), 0);
+    CHECK_GE(geometry.readback_offset.y(), 0);
 
     // Tracked element rects should be transformed to the coordinate space of
     // the result bitmap from the CopyOutputRequest.
@@ -655,7 +667,9 @@ void DirectRenderer::DrawRenderPassAndExecuteCopyRequests(
                                static_cast<float>(request->scale_to().y()) /
                                    request->scale_from().y());
         }
-        pass_to_result.Translate(-output_rect.OffsetFromOrigin());
+        // Cast origin to Vector2dF before negation to avoid overflow.
+        pass_to_result.Translate(
+            -gfx::Vector2dF(output_rect.OffsetFromOrigin()));
 
         // Combined transform that maps from the root target space to the
         // coordinate space of the result bitmap.
@@ -831,26 +845,11 @@ void DirectRenderer::DrawRenderPass(const AggregatedRenderPass* render_pass) {
 
   if (!is_root_render_pass) {
     const gfx::Rect drawn_rect = GetRenderPassBackingDrawnRect(render_pass->id);
-    constexpr char kDrawnRectAssignmentType[] =
-        "Compositing.DirectRenderer.DrawnRectAssignmentType";
     if (drawn_rect != render_pass->output_rect) {
       CHECK_EQ(render_pass->output_rect, render_pass_scissor_in_draw_space);
       CHECK_EQ(surface_rect_in_draw_space, render_pass_scissor_in_draw_space);
       CHECK(!render_pass_is_clipped);
-      if (render_pass->output_rect == render_pass->damage_rect) {
-        UMA_HISTOGRAM_ENUMERATION(kDrawnRectAssignmentType,
-                                  RenderPassDrawRectAssign::kFullDamage);
-      } else {
-        UMA_HISTOGRAM_ENUMERATION(kDrawnRectAssignmentType,
-                                  drawn_rect.IsEmpty()
-                                      ? RenderPassDrawRectAssign::kNewOutputRect
-                                      : RenderPassDrawRectAssign::kReassign);
-      }
-
       SetRenderPassBackingDrawnRect(render_pass->id, render_pass->output_rect);
-    } else {
-      UMA_HISTOGRAM_ENUMERATION(kDrawnRectAssignmentType,
-                                RenderPassDrawRectAssign::kNoAssign);
     }
   }
 }
@@ -899,8 +898,10 @@ DirectRenderer::CalculateRenderPassRequirements(
           output_surface_->capabilities().dc_support_level)) {
     // Windows also can support scanout backings for non-root passes to optimize
     // partially delegated compositing iff they will not be read in Viz.
-    requirements.is_scanout |= render_pass->is_from_surface_root_pass &&
-                               !render_pass->will_backing_be_read_by_viz;
+    requirements.is_scanout |=
+        IsLikelyWebPageContent(*render_pass,
+                               *current_frame()->root_render_pass) &&
+        !render_pass->will_backing_be_read_by_viz;
   }
 
   // When kBufferQueuePerRenderPass is enabled, all scanout passes use
@@ -921,15 +922,12 @@ DirectRenderer::CalculateRenderPassRequirements(
   }
 
   if (requirements.is_scanout) {
-    CHECK(!render_pass->generate_mipmap);
-    requirements.generate_mipmap = false;
     requirements.color_space = reshape_color_space();
     requirements.format = reshape_si_format();
     requirements.alpha_type = render_pass->has_transparent_background
                                   ? RenderPassAlphaType::kPremul
                                   : RenderPassAlphaType::kOpaque;
   } else {
-    requirements.generate_mipmap = render_pass->generate_mipmap;
     requirements.color_space = RenderPassColorSpace(render_pass);
     requirements.format =
         GetColorSpaceSharedImageFormat(requirements.color_space);
@@ -1078,15 +1076,6 @@ gfx::Rect DirectRenderer::ComputeScissorRectForRenderPass(
         root_damage_rect.size().GetCheckedArea();
     if (display_area.IsValid() && root_damage_area.IsValid()) {
       DCHECK_GT(static_cast<int64_t>(display_area.ValueOrDie()), 0);
-      {
-        base::CheckedNumeric<int64_t> frame_buffer_damage_area =
-            frame_buffer_damage.size().GetCheckedArea();
-        int64_t percentage = ((frame_buffer_damage_area * 100ll) / display_area)
-                                 .ValueOrDefault(INT_MAX);
-        UMA_HISTOGRAM_PERCENTAGE(
-            "Compositing.DirectRenderer.PartialSwap.FrameBufferDamage",
-            percentage);
-      }
       {
         int64_t percentage =
             ((root_damage_area * 100ll) / display_area).ValueOrDie();

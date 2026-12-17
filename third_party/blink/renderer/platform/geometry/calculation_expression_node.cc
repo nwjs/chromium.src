@@ -15,6 +15,7 @@
 #include "third_party/blink/renderer/platform/geometry/length.h"
 #include "third_party/blink/renderer/platform/geometry/length_functions.h"
 #include "third_party/blink/renderer/platform/geometry/math_functions.h"
+#include "third_party/blink/renderer/platform/wtf/math_extras.h"
 
 namespace blink {
 
@@ -31,7 +32,7 @@ bool CalculationExpressionNumberNode::Equals(
   if (!other_number) {
     return false;
   }
-  return value_ == other_number->Value();
+  return EqualsPreservingZeroSign(value_, other_number->Value());
 }
 
 // ------ CalculationExpressionSizingKeywordNode ------
@@ -102,15 +103,12 @@ float CalculationExpressionSizingKeywordNode::Evaluate(
     // TODO(https://crbug.com/313072): I'd like to be able to CHECK() this
     // instead.  However, we hit this code in three cases:
     //  * the code in ContentMinimumInlineSize, which passes max_value of 0
-    //  * the (questionable) code in EvaluateValueIfNaNorInfinity(), which
-    //    passes max_value of 1 or -1
     //  * the DCHECK()s in
     //    CSSLengthInterpolationType::ApplyStandardPropertyValue pass a max
     //    value of 100
     // So we have to return something.  Return 0 for now, though this may
     // not be ideal.
-    CHECK(max_value == 1.0f || max_value == -1.0f || max_value == 0.0f ||
-          max_value == 100.0f);
+    CHECK(max_value == 0.0f || max_value == 100.0f);
     return 0.0f;
   }
   CHECK(input.intrinsic_evaluator);
@@ -121,9 +119,7 @@ float CalculationExpressionSizingKeywordNode::Evaluate(
 
 CalculationExpressionColorChannelKeywordNode::
     CalculationExpressionColorChannelKeywordNode(ColorChannelKeyword channel)
-    : channel_(channel) {
-  has_color_channel_keyword_ = true;
-}
+    : channel_(channel) {}
 
 float CalculationExpressionColorChannelKeywordNode::Evaluate(
     float max_value,
@@ -152,8 +148,10 @@ bool CalculationExpressionPixelsAndPercentNode::Equals(
   if (!other_pixels_and_percent) {
     return false;
   }
-  return value_.pixels == other_pixels_and_percent->value_.pixels &&
-         value_.percent == other_pixels_and_percent->value_.percent;
+  return EqualsPreservingZeroSign(value_.pixels,
+                                  other_pixels_and_percent->value_.pixels) &&
+         EqualsPreservingZeroSign(value_.percent,
+                                  other_pixels_and_percent->value_.percent);
 }
 
 const CalculationExpressionNode*
@@ -492,9 +490,6 @@ CalculationExpressionOperationNode::CalculationExpressionOperationNode(
       DCHECK(!child->HasStretch());
       if (child->HasPercent()) {
         has_percent_ = true;
-      }
-      if (child->HasColorChannelKeyword()) {
-        has_color_channel_keyword_ = true;
       }
     }
   }

@@ -22,6 +22,7 @@
 #include "chrome/browser/android/seccomp_support_detector.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/data_saver/data_saver.h"
+#include "chrome/browser/flags/android/chrome_feature_list.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/browser/webauthn/android/cable_module_android.h"
@@ -36,9 +37,15 @@
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/base/resource/resource_bundle_android.h"
 #include "ui/base/ui_base_paths.h"
+#include "ui/native_theme/native_theme.h"
+
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+#include "chrome/browser/extensions/api/image_writer_private/removable_storage_provider_android.h"
+#endif
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "chrome/android/chrome_jni_headers/ChromeBackupWatcher_jni.h"
+#include "chrome/android/chrome_jni_headers/ProcessInitializationHandler_jni.h"
 
 ChromeBrowserMainPartsAndroid::ChromeBrowserMainPartsAndroid(
     bool is_integration_test,
@@ -61,13 +68,30 @@ int ChromeBrowserMainPartsAndroid::PreCreateThreads() {
   return result_code;
 }
 
+void ChromeBrowserMainPartsAndroid::PreProfileInit() {
+  ChromeBrowserMainParts::PreProfileInit();
+
+  // The tab strip NTB WebUI attaches its WebContents to the activity's
+  // WindowAndroid during profile creation, which happens before
+  // ProcessInitializationHandler pushes the OS theme settings in post-native
+  // init. Each of those pushes resets the ColorProvider cache. Push the initial
+  // values now, while nothing uses the cache, so that the later push is a
+  // no-op.
+  if (base::FeatureList::IsEnabled(
+          chrome::android::kAndroidNewTabButtonTabstripWebUI)) {
+    // Batch the night mode and accent color updates into one notification.
+    ui::NativeTheme::UpdateNotificationDelayScoper scoper;
+    ProcessInitializationHandlerJni::pushInitialOsThemeSettings(
+        base::android::AttachCurrentThread());
+  }
+}
+
 void ChromeBrowserMainPartsAndroid::PostProfileInit(Profile* profile,
                                                     bool is_initial_profile) {
   // Only the initial profile is loaded unless profile startup supports
   // multiple profiles.
-  CHECK(
-      is_initial_profile || profiles::IsAndroidMultiprofileStartupDataEnabled(),
-      base::NotFatalUntil::M162);
+  CHECK(is_initial_profile || profiles::IsMultipleProfilesEnabled(),
+        base::NotFatalUntil::M162);
   ChromeBrowserMainParts::PostProfileInit(profile, is_initial_profile);
 
   // The Android-specific work below is process-wide, or only for the initial
@@ -115,6 +139,23 @@ int ChromeBrowserMainPartsAndroid::PreEarlyInitialization() {
   return ChromeBrowserMainParts::PreEarlyInitialization();
 }
 
+int ChromeBrowserMainPartsAndroid::PreMainMessageLoopRun() {
+  TRACE_EVENT0("startup",
+               "ChromeBrowserMainPartsAndroid::PreMainMessageLoopRun");
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  android_usb_storage_provider_ =
+      std::make_unique<extensions::image_writer::AndroidUsbStorageProvider>();
+#endif
+  return ChromeBrowserMainParts::PreMainMessageLoopRun();
+}
+
+void ChromeBrowserMainPartsAndroid::PostMainMessageLoopRun() {
+  ChromeBrowserMainParts::PostMainMessageLoopRun();
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  android_usb_storage_provider_.reset();
+#endif
+}
+
 void ChromeBrowserMainPartsAndroid::PostBrowserStart() {
   ChromeBrowserMainParts::PostBrowserStart();
 
@@ -139,8 +180,8 @@ void ChromeBrowserMainPartsAndroid::PostBrowserStart() {
     // `base::Unretained(this)` is safe because `app_status_listener_` is owned
     // by `this` and unregisters the listener upon destruction, ensuring the
     // callback cannot be invoked after `this` is destroyed.
-    app_status_listener_ = base::android::ApplicationStatusListener::New(
-        base::BindRepeating(
+    app_status_listener_ =
+        base::android::ApplicationStatusListener::New(base::BindRepeating(
             &ChromeBrowserMainPartsAndroid::OnApplicationStateChange,
             base::Unretained(this)));
 

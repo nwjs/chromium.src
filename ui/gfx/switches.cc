@@ -77,7 +77,8 @@ BASE_FEATURE(kTransparentIconWorkaround,
 
 BASE_FEATURE(kHarfBuzzZeroCopyFontTable, base::FEATURE_DISABLED_BY_DEFAULT);
 
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-BASE_FEATURE(kAsyncFontconfigInitialization, base::FEATURE_ENABLED_BY_DEFAULT);
-#endif
+#if BUILDFLAG(IS_LINUX)
+BASE_FEATURE(kSlightHintingWithSubpixelPositioning,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_LINUX)
 }  // namespace features

@@ -57,6 +57,7 @@
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "components/tabs/public/tab_alert.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/back_forward_cache.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/test/back_forward_cache_util.h"
@@ -65,6 +66,7 @@
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/test_utils.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/views/controls/animated_image_view.h"
@@ -117,8 +119,7 @@ class ActorUiTabControllerTest : public BaseActorUiTabControllerTest {
   ActorUiTabControllerTest() {
     feature_list_.InitWithFeaturesAndParameters(
         {{features::kGlicActorUi,
-          {{features::kGlicActorUiTabIndicator.name, "true"}}},
-         {features::kGlicActorUiTabIndicatorSpinnerIgnoreReducedMotion, {}}},
+          {{features::kGlicActorUiTabIndicator.name, "true"}}}},
         {});
   }
   ~ActorUiTabControllerTest() override = default;
@@ -347,64 +348,6 @@ IN_PROC_BROWSER_TEST_F(ActorUiTabControllerDisabledTest,
   EXPECT_FALSE(
       tab_alert_controller->IsAlertActive(tabs::TabAlert::kActorAccessing));
   EXPECT_EQ(GetSpinner(), nullptr);
-}
-
-class ActorUiTabIndicatorSpinnerIgnoreReducedMotionDisabled
-    : public BaseActorUiTabControllerTest {
- public:
-  ActorUiTabIndicatorSpinnerIgnoreReducedMotionDisabled() {
-    feature_list_.InitWithFeaturesAndParameters(
-        {{features::kGlicActorUi,
-          {{features::kGlicActorUiTabIndicator.name, "true"}}}},
-        {features::kGlicActorUiTabIndicatorSpinnerIgnoreReducedMotion});
-  }
-  ~ActorUiTabIndicatorSpinnerIgnoreReducedMotionDisabled() override = default;
-};
-
-IN_PROC_BROWSER_TEST_F(ActorUiTabIndicatorSpinnerIgnoreReducedMotionDisabled,
-                       TabIndicatorVisibleDuringActuation) {
-  Profile* const profile = browser()->GetProfile();
-  ActorUiStateManager* state_manager = ActorUiStateManager::Get(profile);
-  ASSERT_NE(state_manager, nullptr);
-  tabs::TabInterface* tab = browser()->GetTabStripModel()->GetActiveTab();
-  ASSERT_NE(tab, nullptr);
-  ActorUiTabControllerInterface* controller = ActorUiTabController::From(tab);
-  ASSERT_NE(controller, nullptr);
-
-  // Initially, the indicator should not be visible.
-  tabs::TabAlertController* const tab_alert_controller =
-      tabs::TabAlertController::From(tab);
-  EXPECT_FALSE(
-      tab_alert_controller->IsAlertActive(tabs::TabAlert::kActorAccessing));
-  EXPECT_EQ(GetSpinner(), nullptr);
-
-  // Start acting on the tab.
-  TestFuture<ActionResultPtr> result;
-  state_manager->OnUiEvent(
-      StartingToActOnTab(tab->GetHandle(), actor::TaskId(1)),
-      result.GetCallback());
-  ASSERT_TRUE(result.Wait());
-  actor::ExpectOkResult(result);
-
-  // The indicator should now be visible.
-  EXPECT_TRUE(
-      tab_alert_controller->IsAlertActive(tabs::TabAlert::kActorAccessing));
-  ASSERT_NE(GetSpinner(), nullptr);
-  EXPECT_EQ(GetSpinner()->state(), views::AnimatedImageView::State::kPlaying);
-  EXPECT_TRUE(GetSpinner()->GetVisible());
-  EXPECT_FALSE(GetSpinner()->bounds().IsEmpty());
-  EXPECT_FALSE(GetSpinner()
-                   ->animated_image()
-                   ->GetPlaybackConfig()
-                   ->ignore_reduced_motion);
-
-  // Stop acting on the tab.
-  state_manager->OnUiEvent(StoppedActingOnTab(tab->GetHandle()));
-
-  // The indicator should be hidden again.
-  EXPECT_FALSE(
-      tab_alert_controller->IsAlertActive(tabs::TabAlert::kActorAccessing));
-  EXPECT_EQ(GetSpinner()->state(), views::AnimatedImageView::State::kStopped);
 }
 
 class ActorUiTabControllerNavigationConfirmTest
@@ -789,6 +732,11 @@ IN_PROC_BROWSER_TEST_F(ActorUiTabControllerNavigationConfirmTest,
 // ActorCommitDeferringCondition confirms the user Back before it commits.
 IN_PROC_BROWSER_TEST_F(ActorUiTabControllerNavigationConfirmTest,
                        UserBackFromBackForwardCache_CancelKeepsTaskActive) {
+  // This test relies on BFCache so don't run it if it's not available.
+  if (!content::BackForwardCache::IsBackForwardCacheFeatureEnabled()) {
+    GTEST_SKIP();
+  }
+
   tabs::TabInterface* tab = browser()->GetTabStripModel()->GetActiveTab();
   ActorUiTabControllerInterface* controller =
       ActorUiTabControllerInterface::From(tab);
@@ -814,6 +762,11 @@ IN_PROC_BROWSER_TEST_F(ActorUiTabControllerNavigationConfirmTest,
 IN_PROC_BROWSER_TEST_F(
     ActorUiTabControllerNavigationConfirmTest,
     UserBackFromBackForwardCache_AcceptStopsTaskAndGoesBack) {
+  // This test relies on BFCache so don't run it if it's not available.
+  if (!content::BackForwardCache::IsBackForwardCacheFeatureEnabled()) {
+    GTEST_SKIP();
+  }
+
   base::HistogramTester histogram_tester;
   tabs::TabInterface* tab = browser()->GetTabStripModel()->GetActiveTab();
   ActorUiTabControllerInterface* controller =
@@ -840,6 +793,11 @@ IN_PROC_BROWSER_TEST_F(
 // A user Forward restored from BFCache is confirmed like Back.
 IN_PROC_BROWSER_TEST_F(ActorUiTabControllerNavigationConfirmTest,
                        UserForwardFromBackForwardCache_CancelKeepsTaskActive) {
+  // This test relies on BFCache so don't run it if it's not available.
+  if (!content::BackForwardCache::IsBackForwardCacheFeatureEnabled()) {
+    GTEST_SKIP();
+  }
+
   tabs::TabInterface* tab = browser()->GetTabStripModel()->GetActiveTab();
   ActorUiTabControllerInterface* controller =
       ActorUiTabControllerInterface::From(tab);
@@ -868,6 +826,11 @@ IN_PROC_BROWSER_TEST_F(ActorUiTabControllerNavigationConfirmTest,
 // Cancelling it keeps the tab, the page and the task.
 IN_PROC_BROWSER_TEST_F(ActorUiTabControllerNavigationConfirmTest,
                        UserBackFromBackForwardCache_CloseTabWhileDialogOpen) {
+  // This test relies on BFCache so don't run it if it's not available.
+  if (!content::BackForwardCache::IsBackForwardCacheFeatureEnabled()) {
+    GTEST_SKIP();
+  }
+
   TabStripModel* tab_strip = browser()->GetTabStripModel();
   tabs::TabInterface* tab = tab_strip->GetActiveTab();
   ASSERT_TRUE(CommitTwoPages(tab));
@@ -916,6 +879,11 @@ IN_PROC_BROWSER_TEST_F(ActorUiTabControllerNavigationConfirmTest,
 IN_PROC_BROWSER_TEST_F(
     ActorUiTabControllerNavigationConfirmTest,
     UserBackFromBackForwardCache_CloseTabWhileDialogOpen_Accept) {
+  // This test relies on BFCache so don't run it if it's not available.
+  if (!content::BackForwardCache::IsBackForwardCacheFeatureEnabled()) {
+    GTEST_SKIP();
+  }
+
   base::HistogramTester histogram_tester;
   TabStripModel* tab_strip = browser()->GetTabStripModel();
   tabs::TabInterface* tab = tab_strip->GetActiveTab();
@@ -965,6 +933,11 @@ IN_PROC_BROWSER_TEST_F(
 // confirmation are still pending.
 IN_PROC_BROWSER_TEST_F(ActorUiTabControllerNavigationConfirmTest,
                        UserBackFromBackForwardCache_CloseTabAfterTaskStops) {
+  // This test relies on BFCache so don't run it if it's not available.
+  if (!content::BackForwardCache::IsBackForwardCacheFeatureEnabled()) {
+    GTEST_SKIP();
+  }
+
   TabStripModel* tab_strip = browser()->GetTabStripModel();
   tabs::TabInterface* tab = tab_strip->GetActiveTab();
   ASSERT_TRUE(CommitTwoPages(tab));
@@ -1002,6 +975,11 @@ IN_PROC_BROWSER_TEST_F(ActorUiTabControllerNavigationConfirmTest,
 IN_PROC_BROWSER_TEST_F(
     ActorUiTabControllerNavigationConfirmTest,
     UserBackFromBackForwardCache_SupersededByUserNavigation) {
+  // This test relies on BFCache so don't run it if it's not available.
+  if (!content::BackForwardCache::IsBackForwardCacheFeatureEnabled()) {
+    GTEST_SKIP();
+  }
+
   base::HistogramTester histogram_tester;
   tabs::TabInterface* tab = browser()->GetTabStripModel()->GetActiveTab();
   ActorUiTabControllerInterface* controller =
@@ -1041,6 +1019,11 @@ IN_PROC_BROWSER_TEST_F(
 // Back restored from BFCache. The restore commits and the task stays paused.
 IN_PROC_BROWSER_TEST_F(ActorUiTabControllerNavigationConfirmTest,
                        UserBackFromBackForwardCache_PausedTaskShowsNoDialog) {
+  // This test relies on BFCache so don't run it if it's not available.
+  if (!content::BackForwardCache::IsBackForwardCacheFeatureEnabled()) {
+    GTEST_SKIP();
+  }
+
   tabs::TabInterface* tab = browser()->GetTabStripModel()->GetActiveTab();
   ActorUiTabControllerInterface* controller =
       ActorUiTabControllerInterface::From(tab);

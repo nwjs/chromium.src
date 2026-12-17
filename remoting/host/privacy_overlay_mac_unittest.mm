@@ -5,7 +5,12 @@
 #import "remoting/host/privacy_overlay_mac.h"
 
 #import <Cocoa/Cocoa.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <unistd.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -13,16 +18,74 @@
 #include <vector>
 
 #include "base/apple/foundation_util.h"
+#include "base/apple/scoped_cftyperef.h"
 #include "base/auto_reset.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
+#include "base/i18n/rtl.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/run_loop.h"
+#include "base/strings/sys_string_conversions.h"
 #include "base/test/bind.h"
+#include "base/test/icu_test_util.h"
 #include "base/test/mock_chrome_application_mac.h"
 #include "base/test/task_environment.h"
+#include "base/time/time.h"
+#include "remoting/base/string_resources.h"
 #include "remoting/host/host_mock_objects.h"
 #include "remoting/host/input_monitor/local_input_monitor.h"
+#include "remoting/host/resources.h"
 #include "remoting/protocol/errors.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "testing/gtest_mac.h"
+#include "third_party/webrtc/modules/desktop_capture/desktop_geometry.h"
+#include "ui/base/resource/resource_bundle.h"
+#include "ui/events/types/event_type.h"
+
+@interface TestPrivacyOverlayBackdropView : PrivacyOverlayBackdropView
+@property(nonatomic, readonly) NSUInteger displayInvalidationCount;
+@end
+
+@implementation TestPrivacyOverlayBackdropView {
+  NSUInteger _displayInvalidationCount;
+}
+
+- (NSUInteger)displayInvalidationCount {
+  return _displayInvalidationCount;
+}
+
+- (void)setNeedsDisplay:(BOOL)needsDisplay {
+  if (needsDisplay) {
+    ++_displayInvalidationCount;
+  }
+  [super setNeedsDisplay:needsDisplay];
+}
+
+@end
+
+@interface TestPrivacyOverlayButtonView : PrivacyOverlayButtonView
+@property(nonatomic, readonly) NSUInteger displayInvalidationCount;
+@end
+
+@implementation TestPrivacyOverlayButtonView {
+  NSUInteger _displayInvalidationCount;
+}
+
+- (NSUInteger)displayInvalidationCount {
+  return _displayInvalidationCount;
+}
+
+- (void)setNeedsDisplay:(BOOL)needsDisplay {
+  if (needsDisplay) {
+    ++_displayInvalidationCount;
+  }
+  [super setNeedsDisplay:needsDisplay];
+}
+
+@end
 
 namespace remoting {
 
@@ -36,6 +99,8 @@ constexpr CGFloat kGoogleBlueRed = 26.0 / 255.0;
 constexpr CGFloat kGoogleBlueGreen = 115.0 / 255.0;
 constexpr CGFloat kGoogleBlueBlue = 232.0 / 255.0;
 constexpr CGFloat kColorComponentTolerance = 0.04;
+// Matches `kVerticalSpacing` in `privacy_overlay_mac.mm`.
+constexpr CGFloat kVerticalMargin = 16.0;
 
 NSColor* GoogleBlueColor() {
   return [NSColor colorWithSRGBRed:kGoogleBlueRed
@@ -69,9 +134,42 @@ void ExpectBitmapPixelNearColor(NSBitmapImageRep* rep,
               kColorComponentTolerance);
 }
 
+int CountNonBackgroundCenterPixels(NSBitmapImageRep* rep, NSSize point_size) {
+  NSColor* corner_color = [rep colorAtX:10 y:10];
+  if (!corner_color || point_size.width <= 0.0 || point_size.height <= 0.0) {
+    return 0;
+  }
+  CGFloat scale_x = static_cast<CGFloat>(rep.pixelsWide) / point_size.width;
+  CGFloat scale_y = static_cast<CGFloat>(rep.pixelsHigh) / point_size.height;
+  NSInteger center_x = rep.pixelsWide / 2;
+  NSInteger center_y = rep.pixelsHigh / 2;
+  NSInteger half_box_x =
+      std::min<NSInteger>(std::lround(160.0 * scale_x), center_x - 1);
+  NSInteger half_box_y =
+      std::min<NSInteger>(std::lround(160.0 * scale_y), center_y - 1);
+  NSInteger step_x = std::max<NSInteger>(2, std::lround(2.0 * scale_x));
+  NSInteger step_y = std::max<NSInteger>(2, std::lround(2.0 * scale_y));
+  int non_background_pixels = 0;
+  for (NSInteger y = center_y - half_box_y; y < center_y + half_box_y;
+       y += step_y) {
+    for (NSInteger x = center_x - half_box_x; x < center_x + half_box_x;
+         x += step_x) {
+      NSColor* pixel = [rep colorAtX:x y:y];
+      if (pixel && ![pixel isEqual:corner_color]) {
+        ++non_background_pixels;
+      }
+    }
+  }
+  return non_background_pixels;
+}
+
 class FakeLocalInputMonitor : public LocalInputMonitor {
  public:
-  FakeLocalInputMonitor() = default;
+  using StartMonitoringCallback = base::OnceCallback<
+      void(PointerMoveCallback, KeyPressedCallback, base::RepeatingClosure)>;
+
+  explicit FakeLocalInputMonitor(StartMonitoringCallback callback)
+      : callback_(std::move(callback)) {}
   ~FakeLocalInputMonitor() override = default;
 
   void StartMonitoringForClientSession(
@@ -79,7 +177,39 @@ class FakeLocalInputMonitor : public LocalInputMonitor {
 
   void StartMonitoring(PointerMoveCallback on_pointer_input,
                        KeyPressedCallback on_keyboard_input,
-                       base::RepeatingClosure on_error) override {}
+                       base::RepeatingClosure on_error) override {
+    std::move(callback_).Run(std::move(on_pointer_input),
+                             std::move(on_keyboard_input), std::move(on_error));
+  }
+
+ private:
+  StartMonitoringCallback callback_;
+};
+
+class SynchronousErrorLocalInputMonitor : public LocalInputMonitor {
+ public:
+  explicit SynchronousErrorLocalInputMonitor(bool* destroyed_flag)
+      : destroyed_flag_(destroyed_flag) {}
+  ~SynchronousErrorLocalInputMonitor() override {
+    if (destroyed_flag_) {
+      *destroyed_flag_ = true;
+    }
+  }
+
+  void StartMonitoringForClientSession(
+      base::WeakPtr<ClientSessionControl> client_session_control) override {}
+
+  void StartMonitoring(PointerMoveCallback /*on_pointer_input*/,
+                       KeyPressedCallback /*on_keyboard_input*/,
+                       base::RepeatingClosure on_error) override {
+    // `StopAutoHideBehavior()` defers monitor destruction via `DeleteSoon`;
+    // ASan covers the synchronous use-after-free case while the test asserts
+    // `*destroyed_flag_` remains false until the task queue runs.
+    on_error.Run();
+  }
+
+ private:
+  raw_ptr<bool> destroyed_flag_;
 };
 
 class PrivacyOverlayMacTest : public testing::Test {
@@ -88,24 +218,78 @@ class PrivacyOverlayMacTest : public testing::Test {
     if (!NSApp) {
       mock_cr_app::RegisterMockCrApp();
     }
+    ASSERT_TRUE(LoadResources("en-US"));
     ON_CALL(client_session_control_, client_jid())
         .WillByDefault(ReturnRef(client_jid_));
   }
 
-  void TearDown() override { DestroyOverlay(); }
-
-  void StartOverlay() {
-    auto monitor = std::make_unique<FakeLocalInputMonitor>();
-    overlay_ = std::make_unique<PrivacyOverlayMac>(std::move(monitor));
-    overlay_->Start(weak_factory_.GetWeakPtr());
+  void TearDown() override {
+    DestroyOverlay();
+    UnloadResources();
   }
 
-  void DestroyOverlay() { overlay_.reset(); }
+  void StartOverlay() {
+    auto monitor = std::make_unique<FakeLocalInputMonitor>(base::BindOnce(
+        [](PrivacyOverlayMacTest* test,
+           LocalInputMonitor::PointerMoveCallback on_pointer,
+           LocalInputMonitor::KeyPressedCallback on_keyboard,
+           base::RepeatingClosure on_error) {
+          test->pointer_callback_ = std::move(on_pointer);
+          test->keyboard_callback_ = std::move(on_keyboard);
+          test->error_callback_ = std::move(on_error);
+        },
+        base::Unretained(this)));
+    overlay_ = std::make_unique<PrivacyOverlayMac>(std::move(monitor));
+    overlay_->Start(weak_factory_.GetWeakPtr());
+    if (overlay_->button_window_for_testing() != nil) {
+      ASSERT_TRUE(pointer_callback_);
+      ASSERT_TRUE(keyboard_callback_);
+      ASSERT_TRUE(error_callback_);
+    }
+  }
 
+  void DestroyOverlay() {
+    pointer_callback_.Reset();
+    keyboard_callback_.Reset();
+    error_callback_.Reset();
+    overlay_.reset();
+  }
+
+  void SimulatePointerMove(const webrtc::DesktopVector& pos,
+                           ui::EventType type = ui::EventType::kMouseMoved) {
+    ASSERT_TRUE(pointer_callback_);
+    pointer_callback_.Run(pos, type);
+  }
+
+  void SimulateKeyPress(uint32_t usb_keycode) {
+    ASSERT_TRUE(keyboard_callback_);
+    keyboard_callback_.Run(usb_keycode);
+  }
+
+  void SimulateError() {
+    ASSERT_TRUE(error_callback_);
+    error_callback_.Run();
+  }
+
+  void ActivateDisconnectButtonOnPrimaryScreen() {
+    NSScreen* primary_screen = NSScreen.screens.firstObject;
+    ASSERT_NE(primary_screen, nil);
+    overlay_->ActivateDisconnectButtonForTesting(NSMakePoint(
+        NSMidX(primary_screen.frame), NSMidY(primary_screen.frame)));
+  }
+
+  // Declared before `task_environment_` so it outlives any pending `DeleteSoon`
+  // task if an assertion aborts a test before `RunUntilIdle()`.
+  bool synchronous_error_monitor_destroyed_ = false;
   base::test::SingleThreadTaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
+  base::ScopedClosureRunner universal_access_override_ =
+      PrivacyOverlayMac::SetUniversalAccessDefaultsForTesting(nil, nil);
   std::string client_jid_ = "user@domain/jid123";
   NiceMock<MockClientSessionControl> client_session_control_;
+  LocalInputMonitor::PointerMoveCallback pointer_callback_;
+  LocalInputMonitor::KeyPressedCallback keyboard_callback_;
+  base::RepeatingClosure error_callback_;
   std::unique_ptr<PrivacyOverlayMac> overlay_;
   base::WeakPtrFactory<ClientSessionControl> weak_factory_{
       &client_session_control_};
@@ -162,10 +346,15 @@ TEST_F(PrivacyOverlayMacTest,
 TEST_F(PrivacyOverlayMacTest,
        DestroyingOverlayClosesBackdropWindowsWithoutDisconnectingSession) {
   StartOverlay();
+  ActivateDisconnectButtonOnPrimaryScreen();
 
   NSArray<PrivacyOverlayBackdropWindow*>* backdrops =
       [overlay_->backdrop_windows_for_testing() copy];
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
   ASSERT_GT(backdrops.count, 0u);
+  ASSERT_NE(button_window, nil);
+  EXPECT_TRUE(button_window.isVisible);
   for (PrivacyOverlayBackdropWindow* window in backdrops) {
     EXPECT_TRUE(window.isVisible);
   }
@@ -176,6 +365,7 @@ TEST_F(PrivacyOverlayMacTest,
   for (PrivacyOverlayBackdropWindow* window in backdrops) {
     EXPECT_FALSE(window.isVisible);
   }
+  EXPECT_FALSE(button_window.isVisible);
 }
 
 TEST_F(PrivacyOverlayMacTest, PaintsGoogleBlueBackdropBackgroundByDefault) {
@@ -236,6 +426,7 @@ TEST_F(PrivacyOverlayMacTest, DisconnectsSessionWhenNoDisplaysFound) {
   StartOverlay();
 
   EXPECT_EQ(overlay_->backdrop_windows_for_testing().count, 0u);
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
 }
 
 TEST_F(PrivacyOverlayMacTest,
@@ -262,6 +453,7 @@ TEST_F(PrivacyOverlayMacTest,
 
   EXPECT_EQ(call_count, 2);
   EXPECT_EQ(overlay_->backdrop_windows_for_testing().count, 0u);
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
 }
 
 TEST_F(PrivacyOverlayMacTest,
@@ -296,6 +488,19 @@ TEST_F(PrivacyOverlayMacTest,
   EXPECT_EQ(calls[0].window_number, primary_window.windowNumber);
   EXPECT_TRUE(NSEqualSizes(calls[0].size, NSMakeSize(1440.0, 900.0)));
 
+  PrivacyOverlayBackdropView* initial_view =
+      base::apple::ObjCCastStrict<PrivacyOverlayBackdropView>(
+          primary_window.contentView);
+  TestPrivacyOverlayBackdropView* tracked_view =
+      [[TestPrivacyOverlayBackdropView alloc] initWithFrame:initial_view.frame];
+  tracked_view.titleText = initial_view.titleText;
+  tracked_view.sharingText = initial_view.sharingText;
+  tracked_view.iconImage = initial_view.iconImage;
+  tracked_view.isRTL = initial_view.isRTL;
+  primary_window.contentView = tracked_view;
+  const NSUInteger invalidations_before_grow =
+      tracked_view.displayInvalidationCount;
+
   // Transition 1 -> 2 displays while growing display 0 (`1440x900` ->
   // `2560x1440`). `primary_window` must be reused in-place with both a
   // pre-resize `union_size` exclusion update and a post-`setFrame:` exclusion
@@ -311,6 +516,9 @@ TEST_F(PrivacyOverlayMacTest,
       NSEqualRects(primary_window.frame, NSMakeRect(0.0, 0.0, 2560.0, 1440.0)));
   EXPECT_TRUE(NSEqualSizes(primary_window.contentView.frame.size,
                            NSMakeSize(2560.0, 1440.0)));
+  const NSUInteger invalidations_after_grow =
+      tracked_view.displayInvalidationCount;
+  EXPECT_GT(invalidations_after_grow, invalidations_before_grow);
 
   PrivacyOverlayBackdropWindow* secondary_window = backdrops[1];
   EXPECT_TRUE(secondary_window.isVisible);
@@ -339,10 +547,18 @@ TEST_F(PrivacyOverlayMacTest,
       NSEqualRects(primary_window.frame, NSMakeRect(0.0, 0.0, 1280.0, 720.0)));
   EXPECT_TRUE(NSEqualSizes(primary_window.contentView.frame.size,
                            NSMakeSize(1280.0, 720.0)));
+  const NSUInteger invalidations_after_shrink =
+      tracked_view.displayInvalidationCount;
+  EXPECT_GT(invalidations_after_shrink, invalidations_after_grow);
 
   ASSERT_EQ(calls.size(), 1u);
   EXPECT_EQ(calls[0].window_number, primary_window.windowNumber);
   EXPECT_TRUE(NSEqualSizes(calls[0].size, NSMakeSize(1280.0, 720.0)));
+
+  // Re-running `UpdateBackdrops()` with unchanged screen geometry must not
+  // trigger redundant display invalidations.
+  ASSERT_TRUE(overlay_->UpdateBackdropsForTesting());
+  EXPECT_EQ(tracked_view.displayInvalidationCount, invalidations_after_shrink);
 }
 
 TEST_F(PrivacyOverlayMacTest,
@@ -365,6 +581,1590 @@ TEST_F(PrivacyOverlayMacTest,
   // Shrinking fails closed on the post-`setFrame:` exclusion refresh.
   frames = {NSMakeRect(0.0, 0.0, 1280.0, 720.0)};
   EXPECT_FALSE(overlay_->UpdateBackdropsForTesting());
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       RendersCenteredContentAndConfiguresAccessibilityOnBackdrop) {
+  StartOverlay();
+
+  ASSERT_GT(overlay_->backdrop_windows_for_testing().count, 0u);
+  PrivacyOverlayBackdropWindow* window =
+      overlay_->backdrop_windows_for_testing().firstObject;
+  EXPECT_GT(window.title.length, 0u);
+
+  PrivacyOverlayBackdropView* view =
+      base::apple::ObjCCastStrict<PrivacyOverlayBackdropView>(
+          window.contentView);
+  ASSERT_NE(view, nil);
+  EXPECT_NE(view.iconImage, nil);
+  EXPECT_TRUE(view.isAccessibilityElement);
+  EXPECT_NSEQ(view.accessibilityRole, NSAccessibilityStaticTextRole);
+  EXPECT_EQ(view.accessibilityLabel.length, 0u);
+  EXPECT_NSEQ(view.accessibilityValue, view.sharingText);
+  EXPECT_TRUE([view.accessibilityValue containsString:@"user@domain"]);
+
+  NSRect bounds = view.bounds;
+  [view setHighContrastOverrideForTesting:false];
+  NSBitmapImageRep* blue_rep =
+      [view bitmapImageRepForCachingDisplayInRect:bounds];
+  ASSERT_NE(blue_rep, nil);
+  [view cacheDisplayInRect:bounds toBitmapImageRep:blue_rep];
+  EXPECT_GT(CountNonBackgroundCenterPixels(blue_rep, bounds.size), 0);
+
+  [view setHighContrastOverrideForTesting:true];
+  NSBitmapImageRep* hc_rep =
+      [view bitmapImageRepForCachingDisplayInRect:bounds];
+  ASSERT_NE(hc_rep, nil);
+  [view cacheDisplayInRect:bounds toBitmapImageRep:hc_rep];
+  EXPECT_GT(CountNonBackgroundCenterPixels(hc_rep, bounds.size), 0);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       BackdropViewRendersIconOnlyAndSkipsRedundantInvalidations) {
+  NSRect bounds = NSMakeRect(0.0, 0.0, 400.0, 400.0);
+  TestPrivacyOverlayBackdropView* view =
+      [[TestPrivacyOverlayBackdropView alloc] initWithFrame:bounds];
+  [view setHighContrastOverrideForTesting:false];
+
+  NSBitmapImageRep* empty_rep =
+      [view bitmapImageRepForCachingDisplayInRect:bounds];
+  ASSERT_NE(empty_rep, nil);
+  [view cacheDisplayInRect:bounds toBitmapImageRep:empty_rep];
+  EXPECT_EQ(CountNonBackgroundCenterPixels(empty_rep, bounds.size), 0);
+
+  NSImage* white_icon = [NSImage imageWithSize:NSMakeSize(64.0, 64.0)
+                                       flipped:NO
+                                drawingHandler:^BOOL(NSRect dst_rect) {
+                                  [NSColor.whiteColor setFill];
+                                  NSRectFill(dst_rect);
+                                  return YES;
+                                }];
+  view.iconImage = white_icon;
+  NSBitmapImageRep* icon_rep =
+      [view bitmapImageRepForCachingDisplayInRect:bounds];
+  ASSERT_NE(icon_rep, nil);
+  [view cacheDisplayInRect:bounds toBitmapImageRep:icon_rep];
+  EXPECT_GT(CountNonBackgroundCenterPixels(icon_rep, bounds.size), 0);
+
+  view.titleText = @"Chrome Remote Desktop";
+  view.sharingText = @"Sharing with user@domain.com";
+  view.isRTL = YES;
+  const NSUInteger baseline_invalidations = view.displayInvalidationCount;
+
+  // Reassigning equal values or identical frame size must not trigger display
+  // invalidations.
+  view.titleText = [NSMutableString stringWithString:@"Chrome Remote Desktop"];
+  view.sharingText =
+      [NSMutableString stringWithString:@"Sharing with user@domain.com"];
+  view.iconImage = white_icon;
+  view.isRTL = YES;
+  [view setFrameSize:bounds.size];
+  EXPECT_EQ(view.displayInvalidationCount, baseline_invalidations);
+
+  // Mutating each property or resizing must trigger a display invalidation.
+  view.titleText = @"Updated Title";
+  const NSUInteger after_title = view.displayInvalidationCount;
+  EXPECT_GT(after_title, baseline_invalidations);
+
+  view.sharingText = @"Sharing with other@domain.com";
+  const NSUInteger after_sharing = view.displayInvalidationCount;
+  EXPECT_GT(after_sharing, after_title);
+
+  NSImage* second_icon = [[NSImage alloc] initWithSize:NSMakeSize(32.0, 32.0)];
+  view.iconImage = second_icon;
+  const NSUInteger after_icon = view.displayInvalidationCount;
+  EXPECT_GT(after_icon, after_sharing);
+
+  view.isRTL = NO;
+  const NSUInteger after_rtl = view.displayInvalidationCount;
+  EXPECT_GT(after_rtl, after_icon);
+
+  [view setFrameSize:NSMakeSize(600.0, 500.0)];
+  EXPECT_GT(view.displayInvalidationCount, after_rtl);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       ConfiguresLtrReadingOrderWithoutBiDiEmailWrapping) {
+  base::test::ScopedRestoreICUDefaultLocale ltr_locale("en-US");
+  ASSERT_FALSE(base::i18n::IsRTL());
+
+  client_jid_ = "user@domain.com/resource123";
+  StartOverlay();
+
+  EXPECT_FALSE(overlay_->is_rtl_for_testing());
+  ASSERT_GT(overlay_->backdrop_windows_for_testing().count, 0u);
+  PrivacyOverlayBackdropView* view =
+      base::apple::ObjCCastStrict<PrivacyOverlayBackdropView>(
+          overlay_->backdrop_windows_for_testing().firstObject.contentView);
+  ASSERT_NE(view, nil);
+  EXPECT_FALSE(view.isRTL);
+  EXPECT_EQ(view.userInterfaceLayoutDirection,
+            NSUserInterfaceLayoutDirectionLeftToRight);
+
+  std::u16string sharing_text = base::SysNSStringToUTF16(view.sharingText);
+  EXPECT_NE(sharing_text.find(u"user@domain.com"), std::u16string::npos);
+  EXPECT_EQ(sharing_text.find(base::i18n::kLeftToRightEmbeddingMark),
+            std::u16string::npos);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       ConfiguresRtlReadingOrderAndWrapsEmailWithLtrMarks) {
+  base::test::ScopedRestoreICUDefaultLocale rtl_locale("ar");
+  ASSERT_TRUE(base::i18n::IsRTL());
+
+  client_jid_ = "user@domain.com/resource123";
+  StartOverlay();
+
+  EXPECT_TRUE(overlay_->is_rtl_for_testing());
+  ASSERT_GT(overlay_->backdrop_windows_for_testing().count, 0u);
+  PrivacyOverlayBackdropView* view =
+      base::apple::ObjCCastStrict<PrivacyOverlayBackdropView>(
+          overlay_->backdrop_windows_for_testing().firstObject.contentView);
+  ASSERT_NE(view, nil);
+  EXPECT_TRUE(view.isRTL);
+  EXPECT_EQ(view.userInterfaceLayoutDirection,
+            NSUserInterfaceLayoutDirectionRightToLeft);
+
+  // `FormatEmailForDisplay()` already wraps LTR emails as
+  // `RLM + LRE + email + PDF + RLM` on macOS when `base::i18n::IsRTL()` is
+  // true; `BeginOverlay()` must preserve those marks without nesting an outer
+  // `LRE` around `RLM`.
+  std::u16string expected_locale_adjusted_email =
+      u"\u200F\u202Auser@domain.com\u202C\u200F";
+  std::u16string sharing_text = base::SysNSStringToUTF16(view.sharingText);
+  EXPECT_NE(sharing_text.find(expected_locale_adjusted_email),
+            std::u16string::npos);
+  EXPECT_EQ(sharing_text.find(u"\u202A\u200F"), std::u16string::npos);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       WrapsEmailWithLtrMarksWhenMessageContainsRtlInLtrLocale) {
+  base::test::ScopedRestoreICUDefaultLocale ltr_locale("en-US");
+  ASSERT_FALSE(base::i18n::IsRTL());
+
+  ui::ResourceBundle::GetSharedInstance().OverrideLocaleStringResource(
+      IDS_MESSAGE_SHARED,
+      u"\u0645\u0634\u0627\u0631\u0643\u0629 \u0645\u0639 $1");
+
+  client_jid_ = "user@domain.com/resource123";
+  StartOverlay();
+
+  EXPECT_TRUE(overlay_->is_rtl_for_testing());
+  ASSERT_GT(overlay_->backdrop_windows_for_testing().count, 0u);
+  PrivacyOverlayBackdropView* view =
+      base::apple::ObjCCastStrict<PrivacyOverlayBackdropView>(
+          overlay_->backdrop_windows_for_testing().firstObject.contentView);
+  ASSERT_NE(view, nil);
+  EXPECT_TRUE(view.isRTL);
+  EXPECT_EQ(view.userInterfaceLayoutDirection,
+            NSUserInterfaceLayoutDirectionRightToLeft);
+
+  std::u16string expected_wrapped_email = u"user@domain.com";
+  base::i18n::WrapStringWithLTRFormatting(&expected_wrapped_email);
+  std::u16string sharing_text = base::SysNSStringToUTF16(view.sharingText);
+  EXPECT_NE(sharing_text.find(expected_wrapped_email), std::u16string::npos);
+  EXPECT_EQ(sharing_text.find(u"\u202A\u200F"), std::u16string::npos);
+}
+
+TEST_F(PrivacyOverlayMacTest, TruncatesOverlongClientEmailWithEllipsis) {
+  std::string long_local_part(180, 'a');
+  std::string long_domain_part(180, 'b');
+  client_jid_ =
+      long_local_part + "@" + long_domain_part + ".example.com/resource123";
+  StartOverlay();
+
+  ASSERT_GT(overlay_->backdrop_windows_for_testing().count, 0u);
+  PrivacyOverlayBackdropView* view =
+      base::apple::ObjCCastStrict<PrivacyOverlayBackdropView>(
+          overlay_->backdrop_windows_for_testing().firstObject.contentView);
+  ASSERT_NE(view, nil);
+
+  std::u16string sharing_text = base::SysNSStringToUTF16(view.sharingText);
+  EXPECT_NE(sharing_text.find(u"\u2026"), std::u16string::npos);
+
+  NSRect sharing_rect = [view contentLayoutForBounds:view.bounds].sharing_rect;
+  EXPECT_GT(NSWidth(sharing_rect), 0.0);
+  EXPECT_GT(NSHeight(sharing_rect), 0.0);
+
+  // Verify `contentLayoutForBounds:` remains origin-invariant even on short
+  // bounds where the top-overflow clamp engages.
+  NSRect zero_origin_short_bounds = NSMakeRect(0.0, 0.0, 300.0, 140.0);
+  NSRect offset_short_bounds = NSMakeRect(120.0, 240.0, 300.0, 140.0);
+  NSRect rect_at_zero =
+      [view contentLayoutForBounds:zero_origin_short_bounds].sharing_rect;
+  NSRect rect_at_offset =
+      [view contentLayoutForBounds:offset_short_bounds].sharing_rect;
+  EXPECT_TRUE(
+      NSEqualRects(rect_at_offset, NSOffsetRect(rect_at_zero, 120.0, 240.0)));
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       CreatesButtonWindowHiddenAndClickThroughInitially) {
+  StartOverlay();
+
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
+  EXPECT_FALSE(button_window.isVisible);
+  EXPECT_TRUE(button_window.ignoresMouseEvents);
+  EXPECT_DOUBLE_EQ(button_window.alphaValue, 0.0);
+  EXPECT_EQ(button_window.styleMask,
+            NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel);
+  EXPECT_FALSE(button_window.hidesOnDeactivate);
+  EXPECT_FALSE(button_window.canHide);
+  EXPECT_FALSE(button_window.isMovable);
+  EXPECT_EQ(button_window.level, NSScreenSaverWindowLevel + 1);
+  EXPECT_EQ(button_window.sharingType, NSWindowSharingNone);
+  EXPECT_FALSE(button_window.canBecomeKeyWindow);
+  EXPECT_FALSE(button_window.canBecomeMainWindow);
+  NSRect unconstrained_rect = NSMakeRect(-50.0, -50.0, 400.0, 100.0);
+  EXPECT_TRUE(NSEqualRects(
+      [button_window constrainFrameRect:unconstrained_rect
+                               toScreen:NSScreen.screens.firstObject],
+      unconstrained_rect));
+  ASSERT_NE(button_window.disconnectButton, nil);
+  EXPECT_GT(button_window.disconnectButton.title.length, 0u);
+  EXPECT_GT(button_window.disconnectButton.accessibilityLabel.length, 0u);
+  EXPECT_DOUBLE_EQ(NSWidth(button_window.frame),
+                   NSWidth(button_window.disconnectButton.frame) + 24.0);
+  EXPECT_DOUBLE_EQ(NSHeight(button_window.frame),
+                   NSHeight(button_window.disconnectButton.frame) + 24.0);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       PaintsGoogleBlueAndHighContrastButtonWindowBackgrounds) {
+  StartOverlay();
+
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  PrivacyOverlayButtonView* button_view = button_window.buttonView;
+  ASSERT_NE(button_view, nil);
+
+  NSRect bounds = button_view.bounds;
+  ASSERT_GT(NSWidth(bounds), 24.0);
+  ASSERT_GT(NSHeight(bounds), 24.0);
+
+  [button_view setHighContrastOverrideForTesting:false];
+  NSBitmapImageRep* blue_rep =
+      [button_view bitmapImageRepForCachingDisplayInRect:bounds];
+  ASSERT_NE(blue_rep, nil);
+  [button_view cacheDisplayInRect:bounds toBitmapImageRep:blue_rep];
+  CGFloat scale_x = static_cast<CGFloat>(blue_rep.pixelsWide) / NSWidth(bounds);
+  NSInteger sample_x = std::max<NSInteger>(3, std::lround(6.0 * scale_x));
+  NSInteger sample_y = blue_rep.pixelsHigh / 2;
+
+  ExpectBitmapPixelNearColor(blue_rep, sample_x, sample_y, GoogleBlueColor());
+
+  [button_view setHighContrastOverrideForTesting:true];
+  NSBitmapImageRep* hc_rep =
+      [button_view bitmapImageRepForCachingDisplayInRect:bounds];
+  ASSERT_NE(hc_rep, nil);
+  [button_view cacheDisplayInRect:bounds toBitmapImageRep:hc_rep];
+  ExpectBitmapPixelNearColor(hc_rep, sample_x, sample_y,
+                             NSColor.windowBackgroundColor);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       LocalClickOnDisconnectButtonDisconnectsSessionAndKeepsBackdropsUp) {
+  StartOverlay();
+  ActivateDisconnectButtonOnPrimaryScreen();
+
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  ASSERT_GT(overlay_->backdrop_windows_for_testing().count, 0u);
+  NSArray<PrivacyOverlayBackdropWindow*>* backdrop_windows =
+      [overlay_->backdrop_windows_for_testing() copy];
+
+  base::RunLoop disconnect_loop;
+  EXPECT_CALL(client_session_control_,
+              DisconnectSession(protocol::ErrorCode::OK, _, _))
+      .WillOnce([&disconnect_loop]() { disconnect_loop.Quit(); });
+  [button_window.disconnectButton performClick:nil];
+  disconnect_loop.Run();
+  testing::Mock::VerifyAndClearExpectations(&client_session_control_);
+
+  // The button is hidden, but the backdrops stay up until session teardown
+  // destroys the overlay.
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
+  EXPECT_FALSE(button_window.isVisible);
+  EXPECT_EQ(overlay_->backdrop_windows_for_testing().count,
+            backdrop_windows.count);
+  for (PrivacyOverlayBackdropWindow* window in backdrop_windows) {
+    EXPECT_TRUE(window.isVisible);
+  }
+
+  // Local input and monitor errors that were queued before the monitor was
+  // released do not reveal the button again.
+  SimulatePointerMove(webrtc::DesktopVector(10, 10));
+  SimulatePointerMove(webrtc::DesktopVector(400, 400),
+                      ui::EventType::kMousePressed);
+  SimulateKeyPress(0x04);
+  SimulateError();
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
+  EXPECT_FALSE(button_window.isVisible);
+  for (PrivacyOverlayBackdropWindow* window in backdrop_windows) {
+    EXPECT_TRUE(window.isVisible);
+  }
+
+  // Session teardown destroys the overlay and closes its windows.
+  EXPECT_CALL(client_session_control_, DisconnectSession(_, _, _)).Times(0);
+  DestroyOverlay();
+  for (PrivacyOverlayBackdropWindow* window in backdrop_windows) {
+    EXPECT_FALSE(window.isVisible);
+  }
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       LocalDisconnectEndsOverlayIfSessionTeardownTimesOut) {
+  StartOverlay();
+  ActivateDisconnectButtonOnPrimaryScreen();
+
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  ASSERT_GT(overlay_->backdrop_windows_for_testing().count, 0u);
+
+  base::RunLoop disconnect_loop;
+  EXPECT_CALL(client_session_control_,
+              DisconnectSession(protocol::ErrorCode::OK, _, _))
+      .WillOnce([&disconnect_loop]() { disconnect_loop.Quit(); });
+  [button_window.disconnectButton performClick:nil];
+  disconnect_loop.Run();
+  testing::Mock::VerifyAndClearExpectations(&client_session_control_);
+
+  task_environment_.FastForwardBy(
+      DisconnectWindowBase::kSessionTeardownTimeout - base::Milliseconds(1));
+  EXPECT_GT(overlay_->backdrop_windows_for_testing().count, 0u);
+
+  // The overlay is removed without a second disconnect request.
+  EXPECT_CALL(client_session_control_, DisconnectSession(_, _, _)).Times(0);
+  task_environment_.FastForwardBy(base::Milliseconds(1));
+
+  EXPECT_EQ(overlay_->button_window_for_testing(), nil);
+  EXPECT_EQ(overlay_->backdrop_windows_for_testing().count, 0u);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       BackdropUpdateFailureWhileDisconnectPendingRemovesOverlayImmediately) {
+  std::vector<NSRect> frames = {NSMakeRect(0.0, 0.0, 1440.0, 900.0)};
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting([&frames]() { return frames; }));
+
+  StartOverlay();
+  ActivateDisconnectButtonOnPrimaryScreen();
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  ASSERT_EQ(overlay_->backdrop_windows_for_testing().count, 1u);
+
+  base::RunLoop disconnect_loop;
+  EXPECT_CALL(client_session_control_,
+              DisconnectSession(protocol::ErrorCode::OK, _, _))
+      .WillOnce([&disconnect_loop]() { disconnect_loop.Quit(); });
+  [button_window.disconnectButton performClick:nil];
+  disconnect_loop.Run();
+  testing::Mock::VerifyAndClearExpectations(&client_session_control_);
+  ASSERT_EQ(overlay_->backdrop_windows_for_testing().count, 1u);
+
+  // Fail-closed paths still remove the overlay right away while a disconnect
+  // is pending.
+  frames.clear();
+  EXPECT_CALL(client_session_control_,
+              DisconnectSession(protocol::ErrorCode::OK, _, _))
+      .Times(1);
+  [NSNotificationCenter.defaultCenter
+      postNotificationName:NSApplicationDidChangeScreenParametersNotification
+                    object:NSApp];
+  testing::Mock::VerifyAndClearExpectations(&client_session_control_);
+  EXPECT_EQ(overlay_->button_window_for_testing(), nil);
+  EXPECT_EQ(overlay_->backdrop_windows_for_testing().count, 0u);
+
+  // The pending teardown timeout then does nothing.
+  EXPECT_CALL(client_session_control_, DisconnectSession(_, _, _)).Times(0);
+  task_environment_.FastForwardBy(
+      DisconnectWindowBase::kSessionTeardownTimeout);
+  testing::Mock::VerifyAndClearExpectations(&client_session_control_);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       LocalClickHandlesSynchronousSessionTeardownInDisconnectSession) {
+  StartOverlay();
+  ActivateDisconnectButtonOnPrimaryScreen();
+
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  ASSERT_GT(overlay_->backdrop_windows_for_testing().count, 0u);
+  NSArray<PrivacyOverlayBackdropWindow*>* backdrop_windows =
+      [overlay_->backdrop_windows_for_testing() copy];
+
+  base::RunLoop disconnect_loop;
+  EXPECT_CALL(client_session_control_,
+              DisconnectSession(protocol::ErrorCode::OK, _, _))
+      .WillOnce([this, &disconnect_loop]() {
+        DestroyOverlay();
+        disconnect_loop.Quit();
+      });
+  [button_window.disconnectButton performClick:nil];
+  disconnect_loop.Run();
+
+  EXPECT_EQ(overlay_, nullptr);
+  EXPECT_FALSE(button_window.isVisible);
+  for (PrivacyOverlayBackdropWindow* window in backdrop_windows) {
+    EXPECT_FALSE(window.isVisible);
+  }
+  task_environment_.FastForwardBy(
+      DisconnectWindowBase::kSessionTeardownTimeout);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       IgnoresRemoteInjectedMouseEventOnDisconnectButton) {
+  StartOverlay();
+  ActivateDisconnectButtonOnPrimaryScreen();
+
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+
+  // `CGEventCreateMouseEvent` and `CGEventCreateKeyboardEvent` stamp
+  // `kCGEventSourceUnixProcessID` with `getpid()`, matching events synthesized
+  // by `InputInjectorMac`.
+  CGFloat primary_height = NSHeight(NSScreen.screens.firstObject.frame);
+  NSRect button_screen_rect =
+      [button_window convertRectToScreen:button_window.disconnectButton.frame];
+  CGPoint quartz_click_point = CGPointMake(
+      NSMidX(button_screen_rect), primary_height - NSMidY(button_screen_rect));
+  base::apple::ScopedCFTypeRef<CGEventRef> cg_down(CGEventCreateMouseEvent(
+      nullptr, kCGEventLeftMouseDown, quartz_click_point, kCGMouseButtonLeft));
+  ASSERT_TRUE(cg_down);
+  ASSERT_EQ(
+      CGEventGetIntegerValueField(cg_down.get(), kCGEventSourceUnixProcessID),
+      static_cast<int64_t>(getpid()));
+
+  NSEvent* injected_mouse_down = [NSEvent eventWithCGEvent:cg_down.get()];
+  ASSERT_NE(injected_mouse_down, nil);
+  EXPECT_TRUE(
+      PrivacyOverlayMac::IsRemoteInjectedEventForTesting(injected_mouse_down));
+
+  // Negative control: clearing `kCGEventSourceUnixProcessID` to `0` on a
+  // separate `CGEventRef` (matching physical hardware events) must not be
+  // classified as remote-injected.
+  base::apple::ScopedCFTypeRef<CGEventRef> cg_local_down(
+      CGEventCreateMouseEvent(nullptr, kCGEventLeftMouseDown,
+                              quartz_click_point, kCGMouseButtonLeft));
+  ASSERT_TRUE(cg_local_down);
+  CGEventSetIntegerValueField(cg_local_down.get(), kCGEventSourceUnixProcessID,
+                              0);
+  NSEvent* local_mouse_down = [NSEvent eventWithCGEvent:cg_local_down.get()];
+  ASSERT_NE(local_mouse_down, nil);
+  ASSERT_EQ(CGEventGetIntegerValueField(local_mouse_down.CGEvent,
+                                        kCGEventSourceUnixProcessID),
+            0);
+  EXPECT_FALSE(
+      PrivacyOverlayMac::IsRemoteInjectedEventForTesting(local_mouse_down));
+
+  // Keyboard positive (`getpid()`) and negative (`0`) controls.
+  base::apple::ScopedCFTypeRef<CGEventRef> cg_key(
+      CGEventCreateKeyboardEvent(nullptr, /*virtualKey=*/0, /*keyDown=*/true));
+  ASSERT_TRUE(cg_key);
+  NSEvent* injected_key_down = [NSEvent eventWithCGEvent:cg_key.get()];
+  ASSERT_NE(injected_key_down, nil);
+  EXPECT_TRUE(
+      PrivacyOverlayMac::IsRemoteInjectedEventForTesting(injected_key_down));
+  CGEventSetIntegerValueField(cg_key.get(), kCGEventSourceUnixProcessID, 0);
+  NSEvent* local_key_down = [NSEvent eventWithCGEvent:cg_key.get()];
+  ASSERT_NE(local_key_down, nil);
+  EXPECT_FALSE(
+      PrivacyOverlayMac::IsRemoteInjectedEventForTesting(local_key_down));
+
+  // `NSEventTypeFlagsChanged` must not be filtered even when stamped with
+  // `getpid()` (crbug.com/578661739).
+  base::apple::ScopedCFTypeRef<CGEventRef> cg_flags(
+      CGEventCreateKeyboardEvent(nullptr, /*virtualKey=*/56, /*keyDown=*/true));
+  ASSERT_TRUE(cg_flags);
+  CGEventSetType(cg_flags.get(), kCGEventFlagsChanged);
+  CGEventSetFlags(cg_flags.get(), kCGEventFlagMaskShift);
+  NSEvent* flags_changed = [NSEvent eventWithCGEvent:cg_flags.get()];
+  ASSERT_NE(flags_changed, nil);
+  EXPECT_EQ(flags_changed.type, NSEventTypeFlagsChanged);
+  EXPECT_FALSE(
+      PrivacyOverlayMac::IsRemoteInjectedEventForTesting(flags_changed));
+
+  // Non-input AppKit housekeeping events and `nil` must never be filtered.
+  NSEvent* app_defined =
+      [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                         location:NSZeroPoint
+                    modifierFlags:0
+                        timestamp:0
+                     windowNumber:button_window.windowNumber
+                          context:nil
+                          subtype:0
+                            data1:0
+                            data2:0];
+  EXPECT_FALSE(PrivacyOverlayMac::IsRemoteInjectedEventForTesting(app_defined));
+  NSEvent* mouse_entered =
+      [NSEvent enterExitEventWithType:NSEventTypeMouseEntered
+                             location:NSZeroPoint
+                        modifierFlags:0
+                            timestamp:0
+                         windowNumber:button_window.windowNumber
+                              context:nil
+                          eventNumber:0
+                       trackingNumber:0
+                             userData:nullptr];
+  EXPECT_FALSE(
+      PrivacyOverlayMac::IsRemoteInjectedEventForTesting(mouse_entered));
+  EXPECT_FALSE(PrivacyOverlayMac::IsRemoteInjectedEventForTesting(nil));
+
+  EXPECT_CALL(client_session_control_, DisconnectSession(_, _, _)).Times(0);
+  [button_window sendEvent:injected_mouse_down];
+  task_environment_.RunUntilIdle();
+  testing::Mock::VerifyAndClearExpectations(&client_session_control_);
+
+  EXPECT_NE(overlay_->button_window_for_testing(), nil);
+  EXPECT_GT(overlay_->backdrop_windows_for_testing().count, 0u);
+
+  // Local assistive technology (`AXPress` -> `accessibilityPerformPress`) must
+  // still disconnect cleanly after a remote-injected event was dropped.
+  EXPECT_CALL(client_session_control_,
+              DisconnectSession(protocol::ErrorCode::OK, _, _))
+      .Times(1);
+  [button_window.disconnectButton accessibilityPerformPress];
+  task_environment_.RunUntilIdle();
+  testing::Mock::VerifyAndClearExpectations(&client_session_control_);
+
+  // The backdrops stay up until session teardown destroys the overlay.
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
+  EXPECT_GT(overlay_->backdrop_windows_for_testing().count, 0u);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       KeepsSessionActiveWhenButtonWindowInitialCaptureExclusionFails) {
+  int button_applier_calls = 0;
+  auto reset_applier = PrivacyOverlayMac::SetCaptureExclusionApplierForTesting(
+      base::BindLambdaForTesting(
+          [&button_applier_calls](NSWindow* window, NSSize /*size*/) {
+            if ([window isKindOfClass:[PrivacyOverlayButtonWindow class]]) {
+              ++button_applier_calls;
+              return false;
+            }
+            return true;
+          }));
+
+  EXPECT_CALL(client_session_control_, DisconnectSession(_, _, _)).Times(0);
+  StartOverlay();
+  testing::Mock::VerifyAndClearExpectations(&client_session_control_);
+
+  EXPECT_EQ(button_applier_calls, 1);
+  EXPECT_GT(overlay_->backdrop_windows_for_testing().count, 0u);
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  EXPECT_EQ(button_window.sharingType, NSWindowSharingNone);
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       KeepsSessionAndRevealsButtonWhenActivateCaptureExclusionFails) {
+  StartOverlay();
+
+  NSArray<PrivacyOverlayBackdropWindow*>* backdrops =
+      [overlay_->backdrop_windows_for_testing() copy];
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_GT(backdrops.count, 0u);
+  ASSERT_NE(button_window, nil);
+  ASSERT_FALSE(button_window.isVisible);
+
+  auto reset_applier = PrivacyOverlayMac::SetCaptureExclusionApplierForTesting(
+      base::BindLambdaForTesting(
+          [](NSWindow* /*window*/, NSSize /*size*/) { return false; }));
+
+  EXPECT_CALL(client_session_control_, DisconnectSession(_, _, _)).Times(0);
+  ActivateDisconnectButtonOnPrimaryScreen();
+  testing::Mock::VerifyAndClearExpectations(&client_session_control_);
+
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+  EXPECT_FALSE(button_window.ignoresMouseEvents);
+  EXPECT_EQ(button_window.sharingType, NSWindowSharingNone);
+  for (PrivacyOverlayBackdropWindow* backdrop in backdrops) {
+    EXPECT_TRUE(backdrop.isVisible);
+  }
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       ActivateDisconnectButtonSkipsRedundantWorkWhenAlreadyVisible) {
+  std::vector<NSRect> frames = {NSMakeRect(0.0, 0.0, 1440.0, 900.0)};
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting([&frames]() { return frames; }));
+
+  int button_exclusion_calls = 0;
+  auto reset_applier = PrivacyOverlayMac::SetCaptureExclusionApplierForTesting(
+      base::BindLambdaForTesting(
+          [&button_exclusion_calls](NSWindow* window, NSSize /*size*/) {
+            if ([window isKindOfClass:[PrivacyOverlayButtonWindow class]]) {
+              ++button_exclusion_calls;
+            }
+            return true;
+          }));
+
+  StartOverlay();
+  ASSERT_EQ(button_exclusion_calls, 1);
+
+  // First activation transitions `is_button_hidden_` from true to false and
+  // refreshes capture exclusion.
+  overlay_->ActivateDisconnectButtonForTesting(NSMakePoint(720.0, 450.0));
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_EQ(button_exclusion_calls, 2);
+
+  // Repeated activation while already visible at the same origin is a no-op.
+  overlay_->ActivateDisconnectButtonForTesting(NSMakePoint(720.0, 450.0));
+  EXPECT_EQ(button_exclusion_calls, 2);
+
+  // Changing the target origin refreshes capture exclusion even while visible.
+  frames = {NSMakeRect(200.0, 100.0, 1440.0, 900.0)};
+  overlay_->ActivateDisconnectButtonForTesting(NSMakePoint(720.0, 450.0));
+  EXPECT_EQ(button_exclusion_calls, 3);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       PositionsButtonWindowCenteredAndBelowBackdropSharingText) {
+  const NSRect kScreenFrame = NSMakeRect(0.0, 0.0, 1440.0, 900.0);
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting(
+          [kScreenFrame]() { return std::vector<NSRect>{kScreenFrame}; }));
+
+  StartOverlay();
+  overlay_->ActivateDisconnectButtonForTesting(
+      NSMakePoint(NSMidX(kScreenFrame), NSMidY(kScreenFrame)));
+
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+  EXPECT_FALSE(button_window.ignoresMouseEvents);
+  EXPECT_DOUBLE_EQ(button_window.alphaValue, 1.0);
+
+  NSRect button_frame = button_window.frame;
+  EXPECT_NEAR(NSMidX(button_frame), NSMidX(kScreenFrame), 1.0);
+  EXPECT_GE(NSMinY(button_frame), NSMinY(kScreenFrame) + kVerticalMargin);
+
+  ASSERT_TRUE(overlay_->expected_x().has_value());
+  ASSERT_TRUE(overlay_->expected_y().has_value());
+  EXPECT_EQ(*overlay_->expected_x(),
+            static_cast<int>(std::lround(NSMinX(button_frame))));
+  EXPECT_EQ(*overlay_->expected_y(),
+            static_cast<int>(std::lround(NSMinY(button_frame))));
+
+  PrivacyOverlayBackdropView* backdrop_view =
+      base::apple::ObjCCastStrict<PrivacyOverlayBackdropView>(
+          overlay_->backdrop_windows_for_testing().firstObject.contentView);
+  ASSERT_NE(backdrop_view, nil);
+  NSRect sharing_rect =
+      [backdrop_view contentLayoutForBounds:backdrop_view.bounds].sharing_rect;
+  CGFloat sharing_bottom_in_cocoa = NSMaxY(kScreenFrame) - NSMaxY(sharing_rect);
+  EXPECT_LE(NSMaxY(button_frame), sharing_bottom_in_cocoa);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       PositionsButtonBelowMultiLineWrappedSharingTextWithoutOverlap) {
+  std::vector<NSRect> frames = {NSMakeRect(0.0, 0.0, 500.0, 900.0)};
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting([&frames]() { return frames; }));
+
+  // Measure the baseline sharing-text height and button top for the default
+  // short message first.
+  const NSRect narrow_frame = frames[0];
+  StartOverlay();
+  overlay_->ActivateDisconnectButtonForTesting(
+      NSMakePoint(NSMidX(narrow_frame), NSMidY(narrow_frame)));
+  PrivacyOverlayBackdropView* baseline_view =
+      base::apple::ObjCCastStrict<PrivacyOverlayBackdropView>(
+          overlay_->backdrop_windows_for_testing().firstObject.contentView);
+  ASSERT_NE(baseline_view, nil);
+  const CGFloat baseline_sharing_height = NSHeight(
+      [baseline_view contentLayoutForBounds:baseline_view.bounds].sharing_rect);
+  const CGFloat baseline_button_max_y =
+      NSMaxY(overlay_->button_window_for_testing().frame);
+  DestroyOverlay();
+
+  // `FormatEmailForDisplay()` elides `client_jid_` to 36 characters, so
+  // override `IDS_MESSAGE_SHARED` with a multi-sentence string that wraps
+  // across enough lines on the 500pt display to exceed `kButtonTopOffset` and
+  // overflow a 240pt display.
+  ui::ResourceBundle::GetSharedInstance().OverrideLocaleStringResource(
+      IDS_MESSAGE_SHARED,
+      u"Your desktop is currently being shared in privacy mode with $1 while "
+      u"remote assistance is active on this machine. Local screen contents are "
+      u"hidden from people nearby, and moving the physical mouse or pressing a "
+      u"local key reveals the Stop Sharing button below this message so you "
+      u"can end the remote session at any time without exposing your screen.");
+  StartOverlay();
+
+  overlay_->ActivateDisconnectButtonForTesting(
+      NSMakePoint(NSMidX(narrow_frame), NSMidY(narrow_frame)));
+
+  PrivacyOverlayBackdropView* backdrop_view =
+      base::apple::ObjCCastStrict<PrivacyOverlayBackdropView>(
+          overlay_->backdrop_windows_for_testing().firstObject.contentView);
+  ASSERT_NE(backdrop_view, nil);
+  NSRect sharing_rect =
+      [backdrop_view contentLayoutForBounds:backdrop_view.bounds].sharing_rect;
+  ASSERT_GT(NSHeight(sharing_rect), baseline_sharing_height);
+  CGFloat sharing_bottom_in_cocoa = NSMaxY(narrow_frame) - NSMaxY(sharing_rect);
+
+  NSRect button_frame = overlay_->button_window_for_testing().frame;
+  EXPECT_LT(NSMaxY(button_frame), baseline_button_max_y);
+  EXPECT_NEAR(NSMaxY(button_frame), sharing_bottom_in_cocoa - kVerticalMargin,
+              1.0);
+  EXPECT_GE(NSMinY(button_frame), NSMinY(narrow_frame) + kVerticalMargin);
+
+  // On an extremely short display where wrapped text extends past the bottom,
+  // `max_flipped_button_top` wins so the button clamps to `kVerticalMargin`
+  // above the bottom edge (overlapping the wrapped text to stay on-screen).
+  const NSRect short_frame = NSMakeRect(0.0, 0.0, 500.0, 240.0);
+  frames = {short_frame};
+  overlay_->ActivateDisconnectButtonForTesting(
+      NSMakePoint(NSMidX(short_frame), NSMidY(short_frame)));
+  NSRect clamped_frame = overlay_->button_window_for_testing().frame;
+  EXPECT_DOUBLE_EQ(NSMinY(clamped_frame), kVerticalMargin);
+  NSRect short_sharing_rect =
+      [backdrop_view
+          contentLayoutForBounds:NSMakeRect(0.0, 0.0, NSWidth(short_frame),
+                                            NSHeight(short_frame))]
+          .sharing_rect;
+  CGFloat short_sharing_bottom_in_cocoa =
+      NSMaxY(short_frame) - NSMaxY(short_sharing_rect);
+  EXPECT_GT(NSMaxY(clamped_frame), short_sharing_bottom_in_cocoa);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       PositionsButtonOnTargetDisplayIncludingTopEdgeAndNearestFallback) {
+  const NSRect kPrimaryFrame = NSMakeRect(0.0, 0.0, 1440.0, 900.0);
+  const NSRect kRightGapFrame = NSMakeRect(1600.0, -120.0, 1920.0, 1080.0);
+  // Touching vertical neighbors sharing `y == 900` and `y == 0` with
+  // `kPrimaryFrame`, offset horizontally so `NSMidX` distinguishes displays.
+  const NSRect kUpperFrame = NSMakeRect(200.0, 900.0, 1920.0, 1080.0);
+  const NSRect kBelowFrame = NSMakeRect(200.0, -900.0, 1920.0, 900.0);
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting(
+          [kPrimaryFrame, kRightGapFrame, kUpperFrame, kBelowFrame]() {
+            return std::vector<NSRect>{kPrimaryFrame, kRightGapFrame,
+                                       kUpperFrame, kBelowFrame};
+          }));
+
+  StartOverlay();
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+
+  // 1. Interior point on `kRightGapFrame` centers the button there and records
+  // global Cocoa coordinates.
+  overlay_->ActivateDisconnectButtonForTesting(
+      NSMakePoint(NSMidX(kRightGapFrame), NSMidY(kRightGapFrame)));
+  NSRect button_frame = button_window.frame;
+  EXPECT_NEAR(NSMidX(button_frame), NSMidX(kRightGapFrame), 1.0);
+  EXPECT_GE(NSMinY(button_frame), NSMinY(kRightGapFrame) + kVerticalMargin);
+  EXPECT_LE(NSMaxY(button_frame), NSMaxY(kRightGapFrame) - kVerticalMargin);
+  EXPECT_EQ(overlay_->expected_x(),
+            static_cast<int>(std::lround(NSMinX(button_frame))));
+  EXPECT_EQ(overlay_->expected_y(),
+            static_cast<int>(std::lround(NSMinY(button_frame))));
+
+  // 2. Shared boundary `y == 900` (`NSMaxY(kPrimaryFrame) ==
+  // NSMinY(kUpperFrame)`): start on `kUpperFrame`, then activate at `y == 900`.
+  // `NSMouseInRect(..., NO)` selects `kPrimaryFrame` (whereas `NSPointInRect`
+  // would select `kUpperFrame`).
+  overlay_->ActivateDisconnectButtonForTesting(
+      NSMakePoint(NSMidX(kUpperFrame), NSMidY(kUpperFrame)));
+  ASSERT_NEAR(NSMidX(button_window.frame), NSMidX(kUpperFrame), 1.0);
+
+  overlay_->ActivateDisconnectButtonForTesting(NSMakePoint(720.0, 900.0));
+  EXPECT_NEAR(NSMidX(button_window.frame), NSMidX(kPrimaryFrame), 1.0);
+  EXPECT_LE(NSMaxY(button_window.frame),
+            NSMaxY(kPrimaryFrame) - kVerticalMargin);
+
+  // 3. Shared boundary `y == 0` (`NSMaxY(kBelowFrame) ==
+  // NSMinY(kPrimaryFrame)`): `NSMouseInRect(..., NO)` rejects `kPrimaryFrame`
+  // (`y > NSMinY` is false) and selects the secondary `kBelowFrame` (`y <=
+  // NSMaxY` is true), whereas `NSPointInRect` would match `kPrimaryFrame`.
+  overlay_->ActivateDisconnectButtonForTesting(NSMakePoint(720.0, 0.0));
+  EXPECT_NEAR(NSMidX(button_window.frame), NSMidX(kBelowFrame), 1.0);
+  EXPECT_LE(NSMaxY(button_window.frame), NSMaxY(kBelowFrame) - kVerticalMargin);
+
+  // 4. Points in the inter-display gap `[1440, 1600)` select the nearest
+  // display (`1460` -> `kPrimaryFrame`, `1580` -> `kRightGapFrame`), and a far
+  // off-screen point (`4000, -100`) selects `kRightGapFrame`.
+  overlay_->ActivateDisconnectButtonForTesting(NSMakePoint(1460.0, 450.0));
+  EXPECT_NEAR(NSMidX(button_window.frame), NSMidX(kPrimaryFrame), 1.0);
+
+  overlay_->ActivateDisconnectButtonForTesting(NSMakePoint(1580.0, 450.0));
+  EXPECT_NEAR(NSMidX(button_window.frame), NSMidX(kRightGapFrame), 1.0);
+
+  overlay_->ActivateDisconnectButtonForTesting(NSMakePoint(4000.0, -100.0));
+  EXPECT_NEAR(NSMidX(button_window.frame), NSMidX(kRightGapFrame), 1.0);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       LocalMouseMovementRevealsButtonAndAutoHidesAfterTimeout) {
+  const NSRect kPrimaryFrame = NSMakeRect(0.0, 0.0, 1440.0, 900.0);
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting(
+          [kPrimaryFrame]() { return std::vector<NSRect>{kPrimaryFrame}; }));
+  // Cocoa `(400, 500)` on a `1440 x 900` primary display corresponds to Quartz
+  // `(400, 400)`.
+  auto reset_mouse = PrivacyOverlayMac::SetMouseLocationProviderForTesting(
+      base::BindLambdaForTesting([]() { return NSMakePoint(400.0, 500.0); }));
+
+  StartOverlay();
+
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
+  EXPECT_FALSE(button_window.isVisible);
+
+  SimulatePointerMove(webrtc::DesktopVector(425, 425));
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+  EXPECT_FALSE(button_window.ignoresMouseEvents);
+  EXPECT_DOUBLE_EQ(button_window.alphaValue, 1.0);
+
+  // Move again after 5s to reset the 10s auto-hide timer.
+  task_environment_.FastForwardBy(base::Seconds(5));
+  SimulatePointerMove(webrtc::DesktopVector(450, 450));
+  task_environment_.FastForwardBy(base::Seconds(6));
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+
+  // Advance the remaining 4s of the 10s timeout.
+  task_environment_.FastForwardBy(base::Seconds(4));
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
+  EXPECT_FALSE(button_window.isVisible);
+  EXPECT_TRUE(button_window.ignoresMouseEvents);
+  EXPECT_DOUBLE_EQ(button_window.alphaValue, 0.0);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       LocalMouseMovementMigratesButtonAcrossVerticallyStackedDisplays) {
+  const NSRect kPrimaryFrame = NSMakeRect(0.0, 0.0, 1440.0, 900.0);
+  // Upper display above primary (`Cocoa y in [900, 1980)` <-> negative Quartz
+  // `y in [-1080, 0)`), and lower display below primary (`Cocoa y in [-900, 0)`
+  // <-> Quartz `y in [900, 1800)`), offset horizontally so `NSMidX` uniquely
+  // identifies each display.
+  const NSRect kUpperFrame = NSMakeRect(200.0, 900.0, 1920.0, 1080.0);
+  const NSRect kLowerFrame = NSMakeRect(400.0, -900.0, 1600.0, 900.0);
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting([kPrimaryFrame, kUpperFrame, kLowerFrame]() {
+        return std::vector<NSRect>{kPrimaryFrame, kUpperFrame, kLowerFrame};
+      }));
+  auto reset_mouse = PrivacyOverlayMac::SetMouseLocationProviderForTesting(
+      base::BindLambdaForTesting([]() { return NSMakePoint(720.0, 450.0); }));
+
+  int button_exclusion_calls = 0;
+  auto reset_applier = PrivacyOverlayMac::SetCaptureExclusionApplierForTesting(
+      base::BindLambdaForTesting(
+          [&button_exclusion_calls](NSWindow* window, NSSize /*size*/) {
+            if ([window isKindOfClass:[PrivacyOverlayButtonWindow class]]) {
+              ++button_exclusion_calls;
+            }
+            return true;
+          }));
+
+  StartOverlay();
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  ASSERT_TRUE(overlay_->is_button_hidden_for_testing());
+  const int baseline_exclusion_calls = button_exclusion_calls;
+
+  // 1. Move to negative Quartz Y `(1160, -540)` -> Cocoa `(1160, 1440)` on
+  // `kUpperFrame`.
+  SimulatePointerMove(webrtc::DesktopVector(1160, -540));
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+  EXPECT_NEAR(NSMidX(button_window.frame), NSMidX(kUpperFrame), 1.0);
+  EXPECT_GE(NSMinY(button_window.frame), NSMinY(kUpperFrame));
+  EXPECT_LE(NSMaxY(button_window.frame), NSMaxY(kUpperFrame));
+  EXPECT_EQ(button_exclusion_calls, baseline_exclusion_calls + 1);
+
+  // 2. Subsequent local pointer movement on the same display (`kUpperFrame`)
+  // keeps the button visible and skips redundant repositioning / capture
+  // exclusion work.
+  SimulatePointerMove(webrtc::DesktopVector(1200, -500));
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_NEAR(NSMidX(button_window.frame), NSMidX(kUpperFrame), 1.0);
+  EXPECT_EQ(button_exclusion_calls, baseline_exclusion_calls + 1);
+
+  // 3. Move to Quartz Y >= primary height `(1200, 1350)` -> Cocoa
+  // `(1200, -450)` on `kLowerFrame`.
+  SimulatePointerMove(webrtc::DesktopVector(1200, 1350));
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_NEAR(NSMidX(button_window.frame), NSMidX(kLowerFrame), 1.0);
+  EXPECT_GE(NSMinY(button_window.frame), NSMinY(kLowerFrame));
+  EXPECT_LE(NSMaxY(button_window.frame), NSMaxY(kLowerFrame));
+  EXPECT_EQ(button_exclusion_calls, baseline_exclusion_calls + 2);
+
+  // 4. Move back onto `kPrimaryFrame` at Quartz `(720, 450)` -> Cocoa
+  // `(720, 450)`.
+  SimulatePointerMove(webrtc::DesktopVector(720, 450));
+  EXPECT_NEAR(NSMidX(button_window.frame), NSMidX(kPrimaryFrame), 1.0);
+  EXPECT_GE(NSMinY(button_window.frame), NSMinY(kPrimaryFrame));
+  EXPECT_LE(NSMaxY(button_window.frame), NSMaxY(kPrimaryFrame));
+  EXPECT_EQ(button_exclusion_calls, baseline_exclusion_calls + 3);
+}
+
+TEST_F(PrivacyOverlayMacTest, SubThresholdMouseJitterDoesNotRevealButton) {
+  const NSRect kPrimaryFrame = NSMakeRect(0.0, 0.0, 1440.0, 900.0);
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting(
+          [kPrimaryFrame]() { return std::vector<NSRect>{kPrimaryFrame}; }));
+  // Initial Cocoa `(400, 500)` -> Quartz `(400, 400)`.
+  auto reset_mouse = PrivacyOverlayMac::SetMouseLocationProviderForTesting(
+      base::BindLambdaForTesting([]() { return NSMakePoint(400.0, 500.0); }));
+
+  StartOverlay();
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+
+  // Sub-threshold moves (`<= 2pt` per axis, including diagonal `(2, 2)`) must
+  // not reveal the button or update `mouse_position_`.
+  SimulatePointerMove(webrtc::DesktopVector(400, 400),
+                      ui::EventType::kMouseMoved);
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
+  EXPECT_FALSE(button_window.isVisible);
+
+  SimulatePointerMove(webrtc::DesktopVector(402, 402),
+                      ui::EventType::kMouseMoved);
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
+  EXPECT_FALSE(button_window.isVisible);
+
+  SimulatePointerMove(webrtc::DesktopVector(398, 398),
+                      ui::EventType::kMouseMoved);
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
+  EXPECT_FALSE(button_window.isVisible);
+
+  // Cumulative sub-threshold moves (`(400, 400)` -> `(402, 402)` ->
+  // `(403, 402)`) reach +3pt from the last revealed baseline `(400, 400)` and
+  // reveal the button.
+  SimulatePointerMove(webrtc::DesktopVector(402, 402),
+                      ui::EventType::kMouseMoved);
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
+  SimulatePointerMove(webrtc::DesktopVector(403, 402),
+                      ui::EventType::kMouseMoved);
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+
+  // Auto-hide (`mouse_position_` is now `(403, 402)`), then verify the direct
+  // +3pt boundary check (`(403, 405)`).
+  task_environment_.FastForwardBy(base::Seconds(10));
+  ASSERT_TRUE(overlay_->is_button_hidden_for_testing());
+  SimulatePointerMove(webrtc::DesktopVector(403, 405),
+                      ui::EventType::kMouseMoved);
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+
+  // Auto-hide (`mouse_position_` is now `(403, 405)`), then verify a stationary
+  // sub-threshold `kMousePressed` click still reveals the button.
+  task_environment_.FastForwardBy(base::Seconds(10));
+  ASSERT_TRUE(overlay_->is_button_hidden_for_testing());
+  SimulatePointerMove(webrtc::DesktopVector(403, 405),
+                      ui::EventType::kMousePressed);
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       LocalKeyPressRevealsButtonAndAutoHidesAfterTimeout) {
+  const NSRect kPrimaryFrame = NSMakeRect(0.0, 0.0, 1440.0, 900.0);
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting(
+          [kPrimaryFrame]() { return std::vector<NSRect>{kPrimaryFrame}; }));
+  auto reset_mouse = PrivacyOverlayMac::SetMouseLocationProviderForTesting(
+      base::BindLambdaForTesting([]() { return NSMakePoint(400.0, 500.0); }));
+
+  StartOverlay();
+
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
+
+  SimulateKeyPress(0x070029);
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+  EXPECT_FALSE(button_window.ignoresMouseEvents);
+
+  task_environment_.FastForwardBy(base::Seconds(10));
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
+  EXPECT_FALSE(button_window.isVisible);
+  EXPECT_TRUE(button_window.ignoresMouseEvents);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       InputMonitorErrorPermanentlyRevealsDisconnectButton) {
+  const NSRect kPrimaryFrame = NSMakeRect(0.0, 0.0, 1440.0, 900.0);
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting(
+          [kPrimaryFrame]() { return std::vector<NSRect>{kPrimaryFrame}; }));
+  auto reset_mouse = PrivacyOverlayMac::SetMouseLocationProviderForTesting(
+      base::BindLambdaForTesting([]() { return NSMakePoint(400.0, 500.0); }));
+
+  // 1. Error while the button is still in its initial hidden state reveals it
+  // permanently.
+  StartOverlay();
+
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  EXPECT_TRUE(overlay_->is_button_hidden_for_testing());
+
+  SimulateError();
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+  EXPECT_FALSE(button_window.ignoresMouseEvents);
+
+  task_environment_.FastForwardBy(base::Seconds(60));
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+
+  // 2. Error after local input has already revealed the button cancels the
+  // pending 10s auto-hide timer and keeps the button permanently visible.
+  DestroyOverlay();
+  StartOverlay();
+  button_window = overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+
+  SimulateKeyPress(0x070029);
+  ASSERT_FALSE(overlay_->is_button_hidden_for_testing());
+  ASSERT_TRUE(button_window.isVisible);
+
+  task_environment_.FastForwardBy(base::Seconds(4));
+  SimulateError();
+  task_environment_.FastForwardBy(base::Seconds(60));
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+  EXPECT_FALSE(button_window.ignoresMouseEvents);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       SynchronousErrorDuringStartMonitoringDefersDestructionAndRevealsButton) {
+  const NSRect kPrimaryFrame = NSMakeRect(0.0, 0.0, 1440.0, 900.0);
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting(
+          [kPrimaryFrame]() { return std::vector<NSRect>{kPrimaryFrame}; }));
+  auto reset_mouse = PrivacyOverlayMac::SetMouseLocationProviderForTesting(
+      base::BindLambdaForTesting([]() { return NSMakePoint(400.0, 500.0); }));
+
+  synchronous_error_monitor_destroyed_ = false;
+  overlay_ = std::make_unique<PrivacyOverlayMac>(
+      std::make_unique<SynchronousErrorLocalInputMonitor>(
+          &synchronous_error_monitor_destroyed_));
+  overlay_->Start(weak_factory_.GetWeakPtr());
+
+  // `DeleteSoon` keeps the monitor alive until the current task unwinds, while
+  // `StopAutoHideBehavior()` has already revealed the Disconnect button.
+  EXPECT_FALSE(synchronous_error_monitor_destroyed_);
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(synchronous_error_monitor_destroyed_);
+
+  task_environment_.FastForwardBy(base::Seconds(60));
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       NullInputMonitorStartsWithDisconnectButtonPermanentlyVisible) {
+  overlay_ = std::make_unique<PrivacyOverlayMac>(nullptr);
+  overlay_->Start(weak_factory_.GetWeakPtr());
+
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+  EXPECT_FALSE(button_window.ignoresMouseEvents);
+
+  task_environment_.FastForwardBy(base::Seconds(60));
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       SnapBackRepositionsDisplacedButtonWindowWithLoopGuard) {
+  const NSRect kPrimaryFrame = NSMakeRect(0.0, 0.0, 1440.0, 900.0);
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting(
+          [kPrimaryFrame]() { return std::vector<NSRect>{kPrimaryFrame}; }));
+  auto reset_mouse = PrivacyOverlayMac::SetMouseLocationProviderForTesting(
+      base::BindLambdaForTesting([]() { return NSMakePoint(720.0, 450.0); }));
+
+  StartOverlay();
+  overlay_->ActivateDisconnectButtonForTesting(NSMakePoint(720.0, 450.0));
+
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  ASSERT_TRUE(overlay_->expected_x().has_value());
+  ASSERT_TRUE(overlay_->expected_y().has_value());
+  const int expected_x = *overlay_->expected_x();
+  const int expected_y = *overlay_->expected_y();
+  EXPECT_EQ(overlay_->consecutive_reposition_attempts(), 0);
+
+  // First `kMaxRepositionAttempts` (3) displacements should snap back to
+  // `(expected_x, expected_y)`.
+  for (int i = 1; i <= DisconnectWindowBase::kMaxRepositionAttempts; ++i) {
+    [button_window
+        setFrameOrigin:NSMakePoint(expected_x + 50, expected_y + 50)];
+    EXPECT_EQ(overlay_->consecutive_reposition_attempts(), i);
+    EXPECT_EQ(static_cast<int>(std::lround(button_window.frame.origin.x)),
+              expected_x);
+    EXPECT_EQ(static_cast<int>(std::lround(button_window.frame.origin.y)),
+              expected_y);
+  }
+
+  // The 4th consecutive displacement hits the loop guard and does not snap
+  // back.
+  [button_window setFrameOrigin:NSMakePoint(expected_x + 50, expected_y + 50)];
+  EXPECT_EQ(overlay_->consecutive_reposition_attempts(),
+            DisconnectWindowBase::kMaxRepositionAttempts);
+  EXPECT_EQ(static_cast<int>(std::lround(button_window.frame.origin.x)),
+            expected_x + 50);
+  EXPECT_EQ(static_cast<int>(std::lround(button_window.frame.origin.y)),
+            expected_y + 50);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       ScreenParametersChangedUpdatesBackdropsRecentersButtonAndResetsGuard) {
+  const NSRect kInitialPrimary = NSMakeRect(0.0, 0.0, 1440.0, 900.0);
+  const NSRect kResizedPrimary = NSMakeRect(0.0, 0.0, 1920.0, 1080.0);
+  const NSRect kSecondary = NSMakeRect(1920.0, 0.0, 1280.0, 800.0);
+  std::vector<NSRect> frames = {kInitialPrimary};
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting([&frames]() { return frames; }));
+  auto reset_mouse = PrivacyOverlayMac::SetMouseLocationProviderForTesting(
+      base::BindLambdaForTesting([]() { return NSMakePoint(720.0, 450.0); }));
+
+  StartOverlay();
+  ASSERT_EQ(overlay_->backdrop_windows_for_testing().count, 1u);
+  EXPECT_TRUE(NSEqualRects(overlay_->backdrop_windows_for_testing()[0].frame,
+                           kInitialPrimary));
+
+  overlay_->ActivateDisconnectButtonForTesting(NSMakePoint(720.0, 450.0));
+
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  ASSERT_TRUE(overlay_->expected_x().has_value());
+  ASSERT_TRUE(overlay_->expected_y().has_value());
+  const int initial_expected_x = *overlay_->expected_x();
+  const int initial_expected_y = *overlay_->expected_y();
+
+  [button_window setFrameOrigin:NSMakePoint(initial_expected_x + 30,
+                                            initial_expected_y + 30)];
+  EXPECT_EQ(overlay_->consecutive_reposition_attempts(), 1);
+
+  // 1 -> 2 displays (with resized primary) via the real notification exercises
+  // observer wiring plus backdrop resize, backdrop addition, reposition-guard
+  // reset, and button recentering.
+  frames = {kResizedPrimary, kSecondary};
+  [NSNotificationCenter.defaultCenter
+      postNotificationName:NSApplicationDidChangeScreenParametersNotification
+                    object:NSApp];
+
+  EXPECT_EQ(overlay_->consecutive_reposition_attempts(), 0);
+  ASSERT_EQ(overlay_->backdrop_windows_for_testing().count, 2u);
+  EXPECT_TRUE(NSEqualRects(overlay_->backdrop_windows_for_testing()[0].frame,
+                           kResizedPrimary));
+  EXPECT_TRUE(NSEqualRects(overlay_->backdrop_windows_for_testing()[1].frame,
+                           kSecondary));
+  ASSERT_TRUE(overlay_->expected_x().has_value());
+  ASSERT_TRUE(overlay_->expected_y().has_value());
+  EXPECT_NE(*overlay_->expected_x(), initial_expected_x);
+  EXPECT_NEAR(NSMidX(button_window.frame), NSMidX(kResizedPrimary), 1.0);
+  EXPECT_EQ(static_cast<int>(std::lround(button_window.frame.origin.x)),
+            *overlay_->expected_x());
+  EXPECT_EQ(static_cast<int>(std::lround(button_window.frame.origin.y)),
+            *overlay_->expected_y());
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       IgnoresSnapBackWhenDisplayRemovedBeforeScreenParametersChangedFires) {
+  const NSRect kPrimary = NSMakeRect(0.0, 0.0, 1920.0, 1080.0);
+  const NSRect kSecondary = NSMakeRect(1920.0, 0.0, 1280.0, 800.0);
+  std::vector<NSRect> frames = {kPrimary, kSecondary};
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting([&frames]() { return frames; }));
+  auto reset_mouse = PrivacyOverlayMac::SetMouseLocationProviderForTesting(
+      base::BindLambdaForTesting([]() { return NSMakePoint(960.0, 540.0); }));
+
+  StartOverlay();
+  ASSERT_EQ(overlay_->backdrop_windows_for_testing().count, 2u);
+
+  // Reveal `button_window` on `kSecondary`, then remove `kSecondary`. If AppKit
+  // relocates `button_window` onto `kPrimary` (`NSWindowDidMove`) before
+  // `OnScreenParametersChanged()` runs, snap-back must not pull the button back
+  // onto the removed display or consume a reposition attempt.
+  SimulatePointerMove(webrtc::DesktopVector(2560, 400));
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  ASSERT_TRUE(overlay_->expected_x().has_value());
+  ASSERT_GE(*overlay_->expected_x(), 1920);
+
+  frames = {kPrimary};
+  [button_window setFrameOrigin:NSMakePoint(100.0, 100.0)];
+  EXPECT_EQ(overlay_->consecutive_reposition_attempts(), 0);
+  EXPECT_EQ(static_cast<int>(std::lround(button_window.frame.origin.x)), 100);
+  EXPECT_EQ(static_cast<int>(std::lround(button_window.frame.origin.y)), 100);
+
+  overlay_->OnScreenParametersChanged();
+  ASSERT_EQ(overlay_->backdrop_windows_for_testing().count, 1u);
+  EXPECT_TRUE(NSEqualRects(overlay_->backdrop_windows_for_testing()[0].frame,
+                           kPrimary));
+  ASSERT_TRUE(overlay_->expected_x().has_value());
+  ASSERT_TRUE(overlay_->expected_y().has_value());
+  EXPECT_NEAR(NSMidX(button_window.frame), NSMidX(kPrimary), 1.0);
+  EXPECT_EQ(static_cast<int>(std::lround(button_window.frame.origin.x)),
+            *overlay_->expected_x());
+  EXPECT_EQ(static_cast<int>(std::lround(button_window.frame.origin.y)),
+            *overlay_->expected_y());
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       AccessibilityDisplayOptionsChangedMarksOverlayViewsNeedsDisplay) {
+  StartOverlay();
+
+  ASSERT_GT(overlay_->backdrop_windows_for_testing().count, 0u);
+  PrivacyOverlayBackdropWindow* backdrop_window =
+      overlay_->backdrop_windows_for_testing().firstObject;
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(backdrop_window, nil);
+  ASSERT_NE(button_window, nil);
+
+  TestPrivacyOverlayBackdropView* backdrop_view =
+      [[TestPrivacyOverlayBackdropView alloc]
+          initWithFrame:backdrop_window.contentView.frame];
+  TestPrivacyOverlayButtonView* button_view =
+      [[TestPrivacyOverlayButtonView alloc]
+          initWithFrame:button_window.contentView.frame];
+  backdrop_window.contentView = backdrop_view;
+  button_window.contentView = button_view;
+
+  const NSUInteger backdrop_invalidations_before =
+      backdrop_view.displayInvalidationCount;
+  const NSUInteger button_invalidations_before =
+      button_view.displayInvalidationCount;
+
+  [NSWorkspace.sharedWorkspace.notificationCenter
+      postNotificationName:
+          NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+                    object:NSWorkspace.sharedWorkspace];
+
+  EXPECT_GT(backdrop_view.displayInvalidationCount,
+            backdrop_invalidations_before);
+  EXPECT_GT(button_view.displayInvalidationCount, button_invalidations_before);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       ScreenParametersChangedDisconnectsSessionWhenUpdateBackdropsFails) {
+  std::vector<NSRect> frames = {NSMakeRect(0.0, 0.0, 1440.0, 900.0)};
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting([&frames]() { return frames; }));
+
+  StartOverlay();
+  ASSERT_EQ(overlay_->backdrop_windows_for_testing().count, 1u);
+  PrivacyOverlayBackdropWindow* backdrop_window =
+      overlay_->backdrop_windows_for_testing().firstObject;
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(backdrop_window, nil);
+  ASSERT_NE(button_window, nil);
+
+  frames.clear();
+  // Destroy `overlay_` synchronously inside `DisconnectSession()` while
+  // `-[PrivacyOverlayNotificationObserver onScreenParametersChanged:]` is still
+  // on the stack to exercise the re-entrant observer teardown path.
+  EXPECT_CALL(client_session_control_,
+              DisconnectSession(protocol::ErrorCode::OK, _, _))
+      .WillOnce([this]() { DestroyOverlay(); });
+
+  [NSNotificationCenter.defaultCenter
+      postNotificationName:NSApplicationDidChangeScreenParametersNotification
+                    object:NSApp];
+
+  EXPECT_EQ(overlay_, nullptr);
+  EXPECT_FALSE(backdrop_window.isVisible);
+  EXPECT_FALSE(button_window.isVisible);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       ScreenParametersChangedKeepsSessionWhenButtonCaptureExclusionFails) {
+  const NSRect kInitialPrimary = NSMakeRect(0.0, 0.0, 1440.0, 900.0);
+  const NSRect kResizedPrimary = NSMakeRect(0.0, 0.0, 1920.0, 1080.0);
+  std::vector<NSRect> frames = {kInitialPrimary};
+  auto reset_screens = PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+      base::BindLambdaForTesting([&frames]() { return frames; }));
+  auto reset_mouse = PrivacyOverlayMac::SetMouseLocationProviderForTesting(
+      base::BindLambdaForTesting([]() { return NSMakePoint(720.0, 450.0); }));
+
+  StartOverlay();
+  overlay_->ActivateDisconnectButtonForTesting(NSMakePoint(720.0, 450.0));
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  ASSERT_NE(button_window, nil);
+  ASSERT_TRUE(button_window.isVisible);
+
+  int button_applier_calls = 0;
+  auto reset_applier = PrivacyOverlayMac::SetCaptureExclusionApplierForTesting(
+      base::BindLambdaForTesting(
+          [&button_applier_calls](NSWindow* window, NSSize /*size*/) {
+            if ([window isKindOfClass:[PrivacyOverlayButtonWindow class]]) {
+              ++button_applier_calls;
+              return false;
+            }
+            return true;
+          }));
+
+  EXPECT_CALL(client_session_control_, DisconnectSession(_, _, _)).Times(0);
+  frames = {kResizedPrimary};
+  [NSNotificationCenter.defaultCenter
+      postNotificationName:NSApplicationDidChangeScreenParametersNotification
+                    object:NSApp];
+  testing::Mock::VerifyAndClearExpectations(&client_session_control_);
+
+  EXPECT_EQ(button_applier_calls, 1);
+  ASSERT_EQ(overlay_->backdrop_windows_for_testing().count, 1u);
+  EXPECT_TRUE(NSEqualRects(overlay_->backdrop_windows_for_testing()[0].frame,
+                           kResizedPrimary));
+  EXPECT_FALSE(overlay_->is_button_hidden_for_testing());
+  EXPECT_TRUE(button_window.isVisible);
+  EXPECT_NEAR(NSMidX(button_window.frame), NSMidX(kResizedPrimary), 1.0);
+}
+
+TEST_F(PrivacyOverlayMacTest,
+       MapsAccessibilityFontSizeCategoryNamesToClampedScaleFactors) {
+  EXPECT_DOUBLE_EQ(
+      PrivacyOverlayMac::TextScaleFactorForCategoryNameForTesting(nil), 1.0);
+  EXPECT_DOUBLE_EQ(
+      PrivacyOverlayMac::TextScaleFactorForCategoryNameForTesting(@"DEFAULT"),
+      1.0);
+  EXPECT_DOUBLE_EQ(
+      PrivacyOverlayMac::TextScaleFactorForCategoryNameForTesting(@"M"), 1.0);
+  EXPECT_DOUBLE_EQ(
+      PrivacyOverlayMac::TextScaleFactorForCategoryNameForTesting(@"XS"), 1.0);
+  EXPECT_NEAR(PrivacyOverlayMac::TextScaleFactorForCategoryNameForTesting(@"L"),
+              14.0 / 13.0, 1e-6);
+  EXPECT_NEAR(
+      PrivacyOverlayMac::TextScaleFactorForCategoryNameForTesting(@"XL"),
+      15.0 / 13.0, 1e-6);
+  EXPECT_NEAR(
+      PrivacyOverlayMac::TextScaleFactorForCategoryNameForTesting(@"XXL"),
+      16.0 / 13.0, 1e-6);
+  EXPECT_NEAR(
+      PrivacyOverlayMac::TextScaleFactorForCategoryNameForTesting(@"XXXL"),
+      17.0 / 13.0, 1e-6);
+  EXPECT_NEAR(
+      PrivacyOverlayMac::TextScaleFactorForCategoryNameForTesting(@"AX1"),
+      20.0 / 13.0, 1e-6);
+  EXPECT_NEAR(
+      PrivacyOverlayMac::TextScaleFactorForCategoryNameForTesting(@"AX2"),
+      24.0 / 13.0, 1e-6);
+  EXPECT_NEAR(
+      PrivacyOverlayMac::TextScaleFactorForCategoryNameForTesting(@"AX3"),
+      29.0 / 13.0, 1e-6);
+  // `AX4` (35pt / 13pt ~= 2.69x) and `AX5` (42pt / 13pt ~= 3.23x) clamp to
+  // `kMaxTextScaleFactor` (2.5x).
+  EXPECT_DOUBLE_EQ(
+      PrivacyOverlayMac::TextScaleFactorForCategoryNameForTesting(@"AX4"), 2.5);
+  EXPECT_DOUBLE_EQ(
+      PrivacyOverlayMac::TextScaleFactorForCategoryNameForTesting(@"AX5"), 2.5);
+}
+
+class PrivacyOverlayMacTextScaleTest : public PrivacyOverlayMacTest {
+ protected:
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(PrivacyOverlayMacTest::SetUp());
+    suite_name_ = [NSString
+        stringWithFormat:@"org.chromium.remoting.PrivacyOverlayMac.%@",
+                         NSUUID.UUID.UUIDString];
+    test_defaults_ = [[NSUserDefaults alloc] initWithSuiteName:suite_name_];
+    ASSERT_NE(test_defaults_, nil);
+    [test_defaults_ setObject:@{
+      @"global" : @"DEFAULT",
+      test_bundle_id_ : @"UseGlobal",
+    }
+                       forKey:@"FontSizeCategory"];
+    reset_defaults_ = PrivacyOverlayMac::SetUniversalAccessDefaultsForTesting(
+        test_defaults_, test_bundle_id_);
+  }
+
+  void TearDown() override {
+    // Destroy `overlay_` before removing the persistent suite domain, even on
+    // early `ASSERT_*`.
+    DestroyOverlay();
+    reset_defaults_.RunAndReset();
+    if (test_defaults_ && suite_name_) {
+      [test_defaults_ removePersistentDomainForName:suite_name_];
+    }
+    test_defaults_ = nil;
+    suite_name_ = nil;
+    PrivacyOverlayMacTest::TearDown();
+  }
+
+  void StartOverlayAndRevealButton() {
+    ASSERT_NO_FATAL_FAILURE(StartOverlay());
+    ASSERT_NE(overlay_, nullptr);
+    overlay_->ActivateDisconnectButtonForTesting(NSMakePoint(640.0, 360.0));
+    ASSERT_NE(overlay_->button_window_for_testing(), nil);
+    ASSERT_NE(PrimaryBackdropView(), nil);
+  }
+
+  PrivacyOverlayBackdropView* PrimaryBackdropView() const {
+    return base::apple::ObjCCastStrict<PrivacyOverlayBackdropView>(
+        overlay_->backdrop_windows_for_testing().firstObject.contentView);
+  }
+
+  // Matches `PrivacyOverlayMac`'s 1x baseline typography and minimum button
+  // window bounds (`kTitleFontSize = 21`, `kBodyFontSize = 14`,
+  // `kVerticalSpacing = 16`, `kMinButtonWidth = 100`, `kMinButtonHeight = 24`,
+  // `kButtonMargin = 12`).
+  static constexpr CGFloat kBaselineTitleFontSizePt = 21.0;
+  static constexpr CGFloat kBaselineBodyFontSizePt = 14.0;
+  static constexpr CGFloat kBaselineSharingMinHeightPt =
+      kBaselineBodyFontSizePt + 16.0;
+  static constexpr CGFloat kBaselineMinButtonWindowWidth = 100.0 + 12.0 * 2.0;
+  static constexpr CGFloat kBaselineMinButtonWindowHeight = 24.0 + 12.0 * 2.0;
+
+  std::vector<NSRect> screen_frames_{NSMakeRect(0.0, 0.0, 1280.0, 720.0)};
+  base::AutoReset<PrivacyOverlayMac::ScreenFramesProvider> reset_screens_ =
+      PrivacyOverlayMac::SetScreenFramesProviderForTesting(
+          base::BindLambdaForTesting([this]() { return screen_frames_; }));
+  base::AutoReset<PrivacyOverlayMac::MouseLocationProvider> reset_mouse_ =
+      PrivacyOverlayMac::SetMouseLocationProviderForTesting(
+          base::BindLambdaForTesting(
+              []() { return NSMakePoint(640.0, 360.0); }));
+  base::AutoReset<PrivacyOverlayMac::CaptureExclusionApplier> reset_exclusion_ =
+      PrivacyOverlayMac::SetCaptureExclusionApplierForTesting(
+          base::BindRepeating(
+              [](NSWindow* /*window*/, NSSize /*size*/) { return true; }));
+  NSString* __strong test_bundle_id_ = @"com.google.chromeremoting.test";
+  NSString* __strong suite_name_;
+  NSUserDefaults* __strong test_defaults_;
+  base::ScopedClosureRunner reset_defaults_;
+};
+
+TEST_F(PrivacyOverlayMacTextScaleTest,
+       ScalesBackdropAndButtonFontsFromInitialGlobalFontSizeCategory) {
+  // With the per-app entry set to `UseGlobal`, `BeginOverlay()` resolves the
+  // `global` tier (`AX2`).
+  constexpr CGFloat kAx2Scale = 24.0 / 13.0;
+  [test_defaults_ setObject:@{
+    @"global" : @"AX2",
+    test_bundle_id_ : @"UseGlobal",
+  }
+                     forKey:@"FontSizeCategory"];
+
+  ASSERT_NO_FATAL_FAILURE(StartOverlayAndRevealButton());
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  PrivacyOverlayBackdropView* backdrop_view = PrimaryBackdropView();
+  const NSRect button_frame = button_window.frame;
+  const BackdropContentLayout content_layout =
+      [backdrop_view contentLayoutForBounds:backdrop_view.bounds];
+
+  EXPECT_DOUBLE_EQ(backdrop_view.textScale, kAx2Scale);
+  EXPECT_DOUBLE_EQ(button_window.disconnectButton.font.pointSize,
+                   std::round(kBaselineBodyFontSizePt * kAx2Scale));
+  EXPECT_GT(NSWidth(button_frame), kBaselineMinButtonWindowWidth);
+  EXPECT_GT(NSHeight(button_frame), kBaselineMinButtonWindowHeight);
+  EXPECT_NEAR(NSMidX(button_frame), NSMidX(screen_frames_.front()), 1.0);
+  EXPECT_GE(NSHeight(content_layout.title_rect),
+            std::round(kBaselineTitleFontSizePt * kAx2Scale));
+  EXPECT_GT(NSHeight(content_layout.sharing_rect), kBaselineSharingMinHeightPt);
+}
+
+TEST_F(PrivacyOverlayMacTextScaleTest,
+       PerAppFontSizeCategoryOverrideTakesPrecedenceOverGlobal) {
+  constexpr CGFloat kXlScale = 15.0 / 13.0;
+  [test_defaults_ setObject:@{
+    @"global" : @"AX2",
+    test_bundle_id_ : @"XL",
+  }
+                     forKey:@"FontSizeCategory"];
+
+  ASSERT_NO_FATAL_FAILURE(StartOverlayAndRevealButton());
+  EXPECT_DOUBLE_EQ(
+      overlay_->button_window_for_testing().disconnectButton.font.pointSize,
+      std::round(kBaselineBodyFontSizePt * kXlScale));
+  EXPECT_DOUBLE_EQ(PrimaryBackdropView().textScale, kXlScale);
+}
+
+TEST_F(PrivacyOverlayMacTextScaleTest,
+       PreventsBackdropElementOverlapAtMaxClampedTextScaleOnShortDisplay) {
+  // Verify at max clamped scale (`AX5` -> 2.5x) on a short 1280x720 display
+  // that `icon_rect`, `title_rect`, and `sharing_rect` never overlap.
+  [test_defaults_ setObject:@{
+    @"global" : @"AX5",
+  }
+                     forKey:@"FontSizeCategory"];
+  ASSERT_NO_FATAL_FAILURE(StartOverlayAndRevealButton());
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  PrivacyOverlayBackdropView* backdrop_view = PrimaryBackdropView();
+
+  EXPECT_DOUBLE_EQ(button_window.disconnectButton.font.pointSize,
+                   std::round(kBaselineBodyFontSizePt * 2.5));
+  const BackdropContentLayout layout_max =
+      [backdrop_view contentLayoutForBounds:backdrop_view.bounds];
+  EXPECT_LE(NSMaxY(layout_max.icon_rect), NSMinY(layout_max.title_rect));
+  EXPECT_LE(NSMaxY(layout_max.title_rect), NSMinY(layout_max.sharing_rect));
+}
+
+TEST_F(PrivacyOverlayMacTextScaleTest,
+       ClampsDisconnectButtonWidthOnNarrowDisplayPreservingAccessibilityLabel) {
+  [test_defaults_ setObject:@{
+    @"global" : @"AX5",
+  }
+                     forKey:@"FontSizeCategory"];
+
+  ASSERT_NO_FATAL_FAILURE(StartOverlayAndRevealButton());
+  PrivacyOverlayButtonWindow* button_window =
+      overlay_->button_window_for_testing();
+  const CGFloat unclamped_width = NSWidth(button_window.frame);
+  ASSERT_GT(unclamped_width, 180.0);
+
+  // Transition to a narrow display (180x480) at 2.5x scale and verify
+  // `button_window_` clamps horizontally within the display bounds while
+  // preserving the full VoiceOver `accessibilityLabel`.
+  screen_frames_ = {NSMakeRect(0.0, 0.0, 180.0, 480.0)};
+  overlay_->OnScreenParametersChanged();
+
+  const NSRect clamped_button_frame = button_window.frame;
+  EXPECT_LE(NSWidth(clamped_button_frame), 180.0);
+  EXPECT_GE(NSMinX(clamped_button_frame), 0.0);
+  EXPECT_LE(NSMaxX(clamped_button_frame), 180.0);
+  EXPECT_GT(button_window.disconnectButton.accessibilityLabel.length, 0u);
+  EXPECT_TRUE([button_window.disconnectButton.accessibilityLabel
+      isEqualToString:button_window.disconnectButton.title]);
+
+  // Returning to the wider display restores the natural unclamped button width.
+  screen_frames_ = {NSMakeRect(0.0, 0.0, 1280.0, 720.0)};
+  overlay_->OnScreenParametersChanged();
+  EXPECT_DOUBLE_EQ(NSWidth(button_window.frame), unclamped_width);
 }
 
 }  // namespace

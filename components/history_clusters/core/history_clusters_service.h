@@ -141,8 +141,8 @@ class HistoryClustersService : public base::SupportsUserData,
       bool recluster,
       QueryClustersCallback callback);
 
-  // Entrypoint to the `HistoryClustersServiceTaskUpdateClusters`. Updates the
-  // persisted clusters in the history DB and invokes `callback` when done.
+  // Entrypoint to the `HistoryClustersServiceTaskUpdateClusterTriggerability`.
+  // Updates the triggerability of persisted clusters in the history DB.
   void UpdateClusters();
 
   // Returns matched keyword data from cache synchronously if `query` matches a
@@ -183,7 +183,7 @@ class HistoryClustersService : public base::SupportsUserData,
   //  `PopulateClusterKeywordCache()` should be encapsulated into their own task
   //  to avoid cluttering `HistoryClusterService` with their callbacks. Similar
   //  to the `HistoryClustersServiceTaskGetMostRecentClusters` and
-  //  `HistoryClustersServiceTaskUpdateClusters` tasks.
+  //  `HistoryClustersServiceTaskUpdateClusterTriggerability` tasks.
   void StartKeywordCacheRefresh();
 
   // This is a callback used for the `QueryClusters()` call from
@@ -258,8 +258,8 @@ class HistoryClustersService : public base::SupportsUserData,
   // `update_clusters_task_.Done()` will be true if there is no ongoing task.
   std::unique_ptr<HistoryClustersServiceTask> update_clusters_task_;
 
-  // The time of the last `UpdateClusters()` call. Used for logging and to limit
-  // requests when `persist_on_query` is enabled.
+  // The time of the last `UpdateClusters()` call. Used to limit requests when
+  // `persist_on_query` is enabled.
   base::ElapsedTimer update_clusters_timer_;
 
   // Whether a synced visit was received since the last `UpdateClusters()` call.

@@ -48,8 +48,6 @@ BASE_FEATURE_PARAM(int,
                    "frames",
                    4);
 
-BASE_FEATURE(kReclaimPrepaintTilesWhenIdle, base::FEATURE_DISABLED_BY_DEFAULT);
-
 // This saves memory on all platforms, but while on Android savings are
 // significant (~10MiB or more of foreground memory), on desktop they were
 // small, so only enable on Android.
@@ -63,14 +61,6 @@ BASE_FEATURE_PARAM(int,
                    &kSmallerInterestArea,
                    "size_in_pixels",
                    kDefaultInterestAreaSizeInPixels);
-
-BASE_FEATURE(kReclaimOldPrepaintTiles, base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE_PARAM(int,
-                   kReclaimDelayInSeconds,
-                   &kReclaimOldPrepaintTiles,
-                   "reclaim_delay_s",
-                   30);
 
 BASE_FEATURE(kTileOOMFreezeMitigation, base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -299,7 +289,7 @@ BASE_FEATURE_PARAM(double,
                    "fling_continuity_threshold_pixels",
                    0.2);
 
-BASE_FEATURE(kScrollJankV4MetricFastScrollContinuityRequiresSameDirection,
+BASE_FEATURE(kScrollJankV4MetricRoundPercentageUp,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 #if BUILDFLAG(IS_ANDROID)
@@ -323,9 +313,6 @@ BASE_FEATURE(kUnlockDuringGpuImageOperations, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kBrowserControlsHeightChangeCancelAnimations,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Killswitch for disabling Webview scheduler state machine.
-BASE_FEATURE(kWebviewSchedulerStateMachine, base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kBrowserControlsScrollSnapAnimation,
 #if BUILDFLAG(IS_ANDROID)
              base::FEATURE_ENABLED_BY_DEFAULT
@@ -341,7 +328,7 @@ BASE_FEATURE(kResourcePoolPreferExactSizeReuse,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Killswitch for disabling SendEarlyBeginMainFrame function in cc/scheduler.
-BASE_FEATURE(kSendEarlyFinalBeginMainFrame, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kSendEarlyFinalBeginMainFrame, base::FEATURE_ENABLED_BY_DEFAULT);
 
 bool SendEarlyFinalBeginMainFrameIsEnabled() {
   return base::FeatureList::IsEnabled(kSendEarlyFinalBeginMainFrame);
@@ -367,6 +354,9 @@ BASE_FEATURE(kViewTransitionsAvoidDuplicateCaptureRenderPass,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kViewTransitionEarlySnapshotRelease,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kExcludeUiCompositorCommitAndDrawFromSafetyChecks,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 }  // namespace features

@@ -27,6 +27,7 @@
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/browser/actor/tools/observation_delay_controller.h"
 #include "chrome/browser/actor/tools/tool_callbacks.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/actor/tools/validate_url_util.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -74,7 +75,7 @@ void FillInTabObservationMetadata(
   }
 }
 
-void OnValidatedAllUrls(ToolCallback overall_callback,
+void OnValidatedAllUrls(DeprecatedToolCallback overall_callback,
                         std::vector<mojom::ActionResultPtr> results) {
   for (auto& result : results) {
     // In the case of multiple errors, we arbitrarily return the first.
@@ -373,7 +374,8 @@ void LoadAndExtractContentTool::Cancel() {
   }
 }
 
-void LoadAndExtractContentTool::Validate(ToolCallback overall_callback) {
+void LoadAndExtractContentTool::Validate(
+    DeprecatedToolCallback overall_callback) {
   // TODO(b/478282022): Consider imposing a limit on the number of URLs.
   if (per_tab_state_.empty()) {
     journal().Log(GURL::EmptyGURL(), task_id(),
@@ -407,7 +409,7 @@ void LoadAndExtractContentTool::Validate(ToolCallback overall_callback) {
   }
 }
 
-void LoadAndExtractContentTool::Invoke(ToolCallback callback) {
+void LoadAndExtractContentTool::Invoke(DeprecatedToolCallback callback) {
   CHECK(!invoke_callback_);
   invoke_callback_ = std::move(callback);
 
@@ -659,8 +661,8 @@ void LoadAndExtractContentTool::OnAllUrlsCompleted() {
 
 void LoadAndExtractContentTool::UpdateTaskAfterInvoke(
     ActorTask& task,
-    mojom::ActionResultPtr result,
-    ToolCallback callback) const {
+    ToolResult result,
+    ToolResultCallback callback) const {
   std::vector<TabObservation> tab_observations;
   for (const auto& per_tab_state : per_tab_state_) {
     if (per_tab_state.tab_observation.has_value()) {

@@ -89,7 +89,7 @@ class GCMDriver {
   constexpr static size_t kMaxSenders = 100;
 
   using GCMAppHandlerMap =
-      std::map<std::string, raw_ptr<GCMAppHandler, CtnExperimental>>;
+      std::map<std::string, raw_ptr<GCMAppHandler, DanglingUntriaged>>;
   using RegisterCallback =
       base::OnceCallback<void(const std::string& registration_id,
                               GCMClient::Result result)>;
@@ -209,6 +209,12 @@ class GCMDriver {
   virtual void Shutdown();
 
   // Adds a handler for a given app.
+  //
+  // May synchronously invoke `handler->OnMessage()` before returning to replay
+  // buffered messages received prior to registration. Callers must finish
+  // initializing `handler` before calling `AddAppHandler()`, and `handler` must
+  // not unregister or destroy itself while buffered messages are being
+  // replayed.
   virtual void AddAppHandler(const std::string& app_id, GCMAppHandler* handler);
 
   // Remove the handler for a given app.
@@ -217,6 +223,15 @@ class GCMDriver {
   // Returns the handler for the given app. May return a nullptr when no handler
   // could be found for the |app_id|.
   GCMAppHandler* GetAppHandler(const std::string& app_id);
+
+  // Invokes `callback` once the driver has established its initial push
+  // connection and dispatched any queued startup messages (prior to any
+  // asynchronous payload decryption), or immediately for implementations
+  // without an in-process push connection. `callback` is not invoked if GCM
+  // cannot be started (e.g. no `GCMAppHandler` is registered), if GCM is
+  // stopped, reset, or shut down before readiness is reached, or if the
+  // connection never succeeds.
+  virtual void WaitForInitialConnectionReady(base::OnceClosure callback) = 0;
 
   // For testing purpose. Always NULL on Android.
   virtual GCMClient* GetGCMClientForTesting() const = 0;
@@ -243,7 +258,7 @@ class GCMDriver {
   // The InstanceIDHandler provides an implementation for the InstanceID system.
   virtual InstanceIDHandler* GetInstanceIDHandlerInternal() = 0;
   // Allows the InstanceID system to integrate with GCM encryption storage.
-  virtual GCMEncryptionProvider* GetEncryptionProviderInternal();
+  GCMEncryptionProvider* GetEncryptionProviderInternal();
 
  protected:
   // Ensures that the GCM service starts (if necessary conditions are met).

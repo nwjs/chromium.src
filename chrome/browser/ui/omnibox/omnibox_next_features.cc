@@ -10,6 +10,7 @@
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
 #include "chrome/browser/browser_process.h"
@@ -33,8 +34,7 @@
 #include "ui/base/l10n/l10n_util.h"
 
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/contextual_tasks/contextual_tasks_ui_service.h"
-#include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_factory.h"
+#include "chrome/browser/ui/ui_features.h"
 #endif
 
 namespace {
@@ -137,15 +137,14 @@ BASE_FEATURE(kOmniboxEverywhere, DISABLED);
 // If enabled, defers creating the Omnibox Everywhere status tray icon and
 // context menu during `Profile` initialization until browser startup is
 // complete.
-BASE_FEATURE(kOmniboxEverywhereDeferStatusIcon, ENABLED);
-// Kill switch. If enabled, Omnibox Everywhere drags its window from
-// WebContentsDelegate::PreHandleMouseEvent() on all platforms. If disabled,
-// it falls back to the legacy Aura pre-target handler and macOS HTCAPTION.
-BASE_FEATURE(kOmniboxEverywherePreHandleMouseDrag, ENABLED);
+BASE_FEATURE(kOmniboxEverywhereDeferStatusIcon, DISABLED);
 // If enabled, shows the Send Feedback item in OmniboxEverywhere menus for
 // dogfooders/teamfooders (targeted via g/loomnibox-dogfood and
 // g/loomnibox-teamfood).
 BASE_FEATURE(kOmniboxEverywhereDogfoodFeedback, DISABLED);
+// If enabled, Omnibox Everywhere lists the user's open desktop windows for
+// smart chips.
+BASE_FEATURE(kOmniboxEverywhereSmartChips, DISABLED);
 // If enabled, submitting a query with screenshots attached in Omnibox
 // Everywhere opens the result in a new browser window aligned with the
 // Omnibox Everywhere popup.
@@ -163,6 +162,9 @@ const base::FeatureParam<int> kOmniboxEverywhereScreenshotNewWindowHeightParam{
 const base::FeatureParam<int>
     kOmniboxEverywhereScreenshotNewWindowVerticalOffsetParam{
         &kOmniboxEverywhereScreenshotNewWindow, "VerticalOffset", 200};
+// If enabled, every query submitted from Omnibox Everywhere opens its result
+// in a new browser window, not just queries with screenshots attached.
+BASE_FEATURE(kOmniboxEverywhereNewWindowForAllQueries, DISABLED);
 // Controls multiline searchbox support in OmniboxEverywhere.
 const base::FeatureParam<bool> kOmniboxEverywhereMultilineParam{
     &kOmniboxEverywhere, "Multiline", true};
@@ -175,6 +177,9 @@ const base::FeatureParam<bool>
 // OmniboxEverywhere.
 const base::FeatureParam<bool> kOmniboxEverywhereProfilePickerParam{
     &kOmniboxEverywhere, "ProfilePicker", true};
+// Controls whether WebUI menus in OmniboxEverywhere use unbounded dialogs.
+const base::FeatureParam<bool> kOmniboxEverywhereUnboundedParam{
+    &kOmniboxEverywhere, "OmniboxEverywhereUnbounded", false};
 // Controls showing most visited tiles in OmniboxEverywhere.
 const base::FeatureParam<bool> kOmniboxEverywhereMostVisitedParam{
     &kOmniboxEverywhere, "MostVisited", true};
@@ -195,6 +200,14 @@ const base::FeatureParam<bool> kOmniboxEverywhereSmallFontParam{
 // Controls showing titles under most visited tiles in OmniboxEverywhere.
 const base::FeatureParam<bool> kOmniboxEverywhereMostVisitedShowTitleParam{
     &kOmniboxEverywhere, "MostVisitedShowTitle", true};
+// Controls showing the New Tab Page promo for OmniboxEverywhere.
+const base::FeatureParam<bool> kOmniboxEverywhereNtpPromoParam{
+    &kOmniboxEverywhere, "NtpPromo", true};
+// Controls how long a screen capture session cached by
+// `CachedScreenSessionStore` may go unused before it is released.
+const base::FeatureParam<base::TimeDelta>
+    kOmniboxEverywhereCachedScreenSessionIdleTimeoutParam{
+        &kOmniboxEverywhere, "CachedScreenSessionIdleTimeout", base::Hours(8)};
 // Enables the WebUI for omnibox suggestions without modifying the popup UI.
 BASE_FEATURE(kWebUIOmniboxPopupDebug, DISABLED);
 // Enables side-by-side comparison omnibox suggestions in WebUI and Views.
@@ -238,6 +251,30 @@ bool ParseProtoFromBase64String(const std::string& input,
   // Parse the decoded string into the proto object.
   return output.ParseFromString(decoded_input);
 }
+
+namespace {
+
+// Overrides the image upload params in `image_upload` with the values from
+// `lens::features::kLensDesktopImageUploadParams` if it is enabled. This is a
+// no-op on Android, since the params only apply to Desktop.
+void MaybeApplyDesktopImageUploadParams(
+    omnibox::NTPComposeboxConfig::Composebox::ImageUpload& image_upload) {
+#if !BUILDFLAG(IS_ANDROID)
+  if (!lens::features::IsLensDesktopImageUploadParamsEnabled()) {
+    return;
+  }
+  image_upload.set_downscale_max_image_size(
+      lens::features::GetLensDesktopImageUploadMaxArea());
+  image_upload.set_downscale_max_image_width(
+      lens::features::GetLensDesktopImageUploadMaxWidth());
+  image_upload.set_downscale_max_image_height(
+      lens::features::GetLensDesktopImageUploadMaxHeight());
+  image_upload.set_image_compression_quality(
+      lens::features::GetLensDesktopImageUploadJpegQuality());
+#endif  // !BUILDFLAG(IS_ANDROID)
+}
+
+}  // namespace
 
 // Populates and returns the Composebox configuration proto.
 omnibox::NTPComposeboxConfig GetNTPComposeboxConfig() {
@@ -291,6 +328,7 @@ omnibox::NTPComposeboxConfig GetNTPComposeboxConfig() {
         RecordConfigParseSuccess(
             contextual_search::ContextualSearchSource::kOmnibox, parsed);
     if (!parsed) {
+      MaybeApplyDesktopImageUploadParams(*image_upload);
       return default_config;
     }
     // A present `MimeTypesAllowed` message will clear the image and attachment
@@ -316,6 +354,10 @@ omnibox::NTPComposeboxConfig GetNTPComposeboxConfig() {
   // cleared before calling `MergeFrom()` iff the repeated fields have been set
   // in `fieldtrial_config`.
   default_config.MergeFrom(fieldtrial_config);
+
+  // Applied after the merge so that the shared Desktop image upload params take
+  // precedence over the fieldtrial config.
+  MaybeApplyDesktopImageUploadParams(*image_upload);
   return default_config;
 }
 
@@ -351,14 +393,16 @@ bool ShouldUseWebUIOmniboxFullHandler() {
              omnibox::kWebUISearchboxWithoutModelController);
 }
 
-bool IsWebUIOmniboxInBrowserViewEnabled() {
-  return internal::IsWebUIOmniboxFullPopupEnabled() &&
-         kWebUIOmniboxFullPopupUseBrowserView.Get();
-}
-
 bool ShouldHostUnboundedOmniboxInLocationBar() {
-  // TODO(crbug.com/584371333): WebUILocationBar doesn't host the omnibox in
-  // the location bar yet.
+#if !BUILDFLAG(IS_ANDROID)
+  // TODO(crbug.com/584371333): Host the omnibox in `WebUILocationBar` too.
+  // Until then it keeps using `OmniboxPopupFullPresenter`, so the page must not
+  // use the unbounded layout, unless enabled for development.
+  if (features::IsWebUILocationBarEnabled() &&
+      !kWebUIOmniboxFullPopupHostUnboundedInWebUILocationBar.Get()) {
+    return false;
+  }
+#endif
   // The page needs HTMLElement.showUnboundedElement() to pop its dropdown out
   // of the location bar. Without it the dropdown would be clipped.
   return internal::IsWebUIOmniboxFullPopupEnabled() &&
@@ -507,26 +551,7 @@ bool IsDeepSearchEnabled(Profile* profile) {
 
 bool AreContextualTasksEligible(Profile* profile) {
 #if !BUILDFLAG(IS_ANDROID)
-  if (!profile) {
-    return false;
-  }
-
-  if (!lens::features::IsLensSidePanelUnificationEnabled() ||
-      !contextual_tasks::IsContextualTasksUIEnabled()) {
-    return false;
-  }
-
-  if (!lens::features::IsLensSidePanelUnificationAllowSignedOut()) {
-    auto* ui_service =
-        contextual_tasks::ContextualTasksUiServiceFactory::GetForBrowserContext(
-            profile);
-    if (!ui_service || !ui_service->IsSignedInToBrowserWithValidCredentials() ||
-        !ui_service->CookieJarContainsPrimaryAccount()) {
-      return false;
-    }
-  }
-
-  return true;
+  return profile && contextual_tasks::IsContextualTasksUIEnabled();
 #else
   return false;
 #endif
@@ -545,10 +570,6 @@ CreateQueryControllerConfigParams() {
 
 const base::FeatureParam<std::string>
     kConfigParam(&internal::kWebUIOmniboxAimPopup, "Omnibox_ConfigParam", "");
-const base::FeatureParam<bool> kContextMenuEnableMultiTabSelection(
-    &internal::kWebUIOmniboxAimPopup,
-    "Omnibox_ContextMenuEnableMultiTabSelection",
-    true);
 const base::FeatureParam<int> kContextMenuMaxTabSuggestions(
     &internal::kWebUIOmniboxAimPopup,
     "Omnibox_ContextMenuMaxTabSuggestions",
@@ -602,11 +623,13 @@ const base::FeatureParam<bool> kContextButtonShapeIsOblong{
 const base::FeatureParam<bool> kContextButtonShowSuggestionLabel{
     &internal::kWebUIOmniboxSimplification,
     "Omnibox_ContextButtonShowSuggestionLabel", false};
-const base::FeatureParam<bool> kWebUIOmniboxFullPopupUseBrowserView{
-    &internal::kWebUIOmniboxFullPopup, "Omnibox_UseBrowserView", false};
 const base::FeatureParam<bool> kWebUIOmniboxFullPopupHostUnboundedInLocationBar{
     &internal::kWebUIOmniboxFullPopup, "Omnibox_HostUnboundedInLocationBar",
     false};
+const base::FeatureParam<bool>
+    kWebUIOmniboxFullPopupHostUnboundedInWebUILocationBar{
+        &internal::kWebUIOmniboxFullPopup,
+        "Omnibox_HostUnboundedInWebUILocationBar", false};
 const base::FeatureParam<bool> kWebUIOmniboxFullPopupMultiline{
     &internal::kWebUIOmniboxFullPopup, "Omnibox_Multiline", false};
 const base::FeatureParam<bool> kWebUIOmniboxFullPopupDogfoodFeedback{

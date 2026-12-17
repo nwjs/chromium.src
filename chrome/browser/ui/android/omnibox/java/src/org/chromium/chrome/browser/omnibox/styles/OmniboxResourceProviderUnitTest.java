@@ -46,6 +46,7 @@ import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.components.browser_ui.styles.ChromeColors;
 import org.chromium.components.browser_ui.styles.IncognitoColors;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
+import org.chromium.components.omnibox.FormattedStringProtoIntDef.ColorType;
 import org.chromium.components.omnibox.OmniboxCapabilities;
 import org.chromium.components.omnibox.OmniboxFeatureList;
 
@@ -310,6 +311,31 @@ public class OmniboxResourceProviderUnitTest {
     }
 
     @Test
+    public void colorTypeToSuggestionTextColor() {
+        for (@BrandedColorScheme
+        int scheme : new int[] {BrandedColorScheme.APP_DEFAULT, BrandedColorScheme.INCOGNITO}) {
+            mProvider.setBrandedColorScheme(scheme);
+            assertEquals(
+                    mProvider.getSuggestionPrimaryTextColor(),
+                    mProvider.colorTypeToSuggestionTextColor(ColorType.COLOR_SUGGEST_QUERY_TEXT));
+            assertEquals(
+                    mProvider.getSuggestionSecondaryTextColor(),
+                    mProvider.colorTypeToSuggestionTextColor(ColorType.COLOR_SUGGEST_HINT_TEXT));
+            assertEquals(
+                    mProvider.getSuggestionUrlTextColor(),
+                    mProvider.colorTypeToSuggestionTextColor(ColorType.COLOR_SUGGEST_ACTION_HIGH));
+            // Types without a suggestion text color, including future ones, get the primary
+            // text color.
+            assertEquals(
+                    mProvider.getSuggestionPrimaryTextColor(),
+                    mProvider.colorTypeToSuggestionTextColor(ColorType.COLOR_PRIMARY));
+            assertEquals(
+                    mProvider.getSuggestionPrimaryTextColor(),
+                    mProvider.colorTypeToSuggestionTextColor(/* colorType= */ 1000));
+        }
+    }
+
+    @Test
     public void getStandardSuggestionBackgroundColor() {
         final int incognitoColor = mContext.getColor(R.color.search_suggestion_bg_color_incognito);
         final int defaultColor = mContext.getColor(R.color.search_suggestion_bg_color);
@@ -563,6 +589,22 @@ public class OmniboxResourceProviderUnitTest {
 
         Drawable popoverPlusBackground = mProvider.getPopoverPlusButtonBackground();
         assertNotNull(popoverPlusBackground);
+    }
+
+    @Test
+    public void getTintedDrawable_cachesDrawableConstantState() {
+        Drawable tinted1 =
+                mProvider.getTintedDrawable(
+                        R.drawable.btn_suggestion_refine_up, R.color.default_icon_color_tint_list);
+        assertNotNull(tinted1);
+        assertNotNull(
+                mProvider.getDrawableCacheForTesting().get(R.drawable.btn_suggestion_refine_up));
+
+        Drawable tinted2 =
+                mProvider.getTintedDrawable(
+                        R.drawable.btn_suggestion_refine_up, R.color.default_icon_color_tint_list);
+        assertNotNull(tinted2);
+        assertEquals(1, mProvider.getDrawableCacheForTesting().size());
     }
 
     @Test

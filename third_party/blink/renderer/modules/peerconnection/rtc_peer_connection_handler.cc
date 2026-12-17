@@ -7,7 +7,6 @@
 #include <string.h>
 
 #include <algorithm>
-#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -270,11 +269,13 @@ std::set<RTCPeerConnectionHandler*>* GetPeerConnectionHandlers() {
 
 // Counts the number of senders that have |stream_id| as an associated stream.
 size_t GetLocalStreamUsageCount(
-    const Vector<std::unique_ptr<blink::RTCRtpSenderImpl>>& rtp_senders,
+    const Vector<std::unique_ptr<blink::RTCRtpTransceiverImpl>>&
+        rtp_transceivers,
     const std::string& stream_id) {
   size_t usage_count = 0;
-  for (const auto& sender : rtp_senders) {
-    for (const auto& sender_stream_id : sender->state().stream_ids()) {
+  for (const auto& transceiver : rtp_transceivers) {
+    for (const auto& sender_stream_id :
+         transceiver->content_sender()->state().stream_ids()) {
       if (sender_stream_id == stream_id) {
         ++usage_count;
         break;
@@ -770,8 +771,6 @@ RTCPeerConnectionHandler::~RTCPeerConnectionHandler() {
   }
   // Delete RTP Media API objects that may have references to the native peer
   // connection.
-  rtp_senders_.clear();
-  rtp_receivers_.clear();
   rtp_transceivers_.clear();
   // `signaling_thread_` may be null in some testing-only environments.
   if (!signaling_thread_) {
@@ -952,6 +951,7 @@ RTCPeerConnectionHandler::CreateOffer(RTCSessionDescriptionRequest* request,
           CrossThreadUnretained(this),
           CrossThreadUnretained(description_request.get()),
           std::move(webrtc_options),
+          !request || request->allow_synchronous_failure(),
           CrossThreadUnretained(&transceiver_state_surfacer))),
       "CreateOfferOnSignalingThread");
   if (std::optional<webrtc::RTCError> error =
@@ -974,11 +974,16 @@ RTCPeerConnectionHandler::CreateOffer(RTCSessionDescriptionRequest* request,
 void RTCPeerConnectionHandler::CreateOfferOnSignalingThread(
     webrtc::CreateSessionDescriptionObserver* observer,
     webrtc::PeerConnectionInterface::RTCOfferAnswerOptions offer_options,
+    bool capture_synchronous_failure,
     blink::TransceiverStateSurfacer* transceiver_state_surfacer) {
   auto* request = static_cast<CreateSessionDescriptionRequest*>(observer);
-  request->BeginSynchronousFailureCapture();
+  if (capture_synchronous_failure) {
+    request->BeginSynchronousFailureCapture();
+  }
   native_peer_connection_->CreateOffer(observer, offer_options);
-  request->EndSynchronousFailureCapture();
+  if (capture_synchronous_failure) {
+    request->EndSynchronousFailureCapture();
+  }
   std::vector<webrtc::scoped_refptr<webrtc::RtpTransceiverInterface>>
       transceivers = native_peer_connection_->GetTransceivers();
   transceiver_state_surfacer->Initialize(
@@ -1005,7 +1010,8 @@ void RTCPeerConnectionHandler::CreateAnswer(
       ConvertToBaseOnceCallback(CrossThreadBindOnce(
           &RTCPeerConnectionHandler::CreateAnswerOnSignalingThread,
           CrossThreadUnretained(this),
-          CrossThreadUnretained(description_request.get()), webrtc_options)),
+          CrossThreadUnretained(description_request.get()), webrtc_options,
+          !request || request->allow_synchronous_failure())),
       "CreateAnswerOnSignalingThread");
   if (std::optional<webrtc::RTCError> error =
           description_request->TakeSynchronousFailure()) {
@@ -1015,11 +1021,16 @@ void RTCPeerConnectionHandler::CreateAnswer(
 
 void RTCPeerConnectionHandler::CreateAnswerOnSignalingThread(
     webrtc::CreateSessionDescriptionObserver* observer,
-    webrtc::PeerConnectionInterface::RTCOfferAnswerOptions answer_options) {
+    webrtc::PeerConnectionInterface::RTCOfferAnswerOptions answer_options,
+    bool capture_synchronous_failure) {
   auto* request = static_cast<CreateSessionDescriptionRequest*>(observer);
-  request->BeginSynchronousFailureCapture();
+  if (capture_synchronous_failure) {
+    request->BeginSynchronousFailureCapture();
+  }
   native_peer_connection_->CreateAnswer(observer, answer_options);
-  request->EndSynchronousFailureCapture();
+  if (capture_synchronous_failure) {
+    request->EndSynchronousFailureCapture();
+  }
 }
 
 bool IsOfferOrAnswer(const webrtc::SessionDescriptionInterface* native_desc) {
@@ -1076,7 +1087,7 @@ void RTCPeerConnectionHandler::SetLocalDescription(
     reason_str.Append(error.line.c_str());
     reason_str.Append(" ");
     reason_str.Append(error.description.c_str());
-    LOG(ERROR) << reason_str.ToString();
+    LOG(ERROR) << StringView(reason_str);
     if (peer_connection_tracker_) {
       peer_connection_tracker_->TrackSessionDescriptionCallback(
           this, PeerConnectionTracker::kActionSetLocalDescription, "OnFailure",
@@ -1147,7 +1158,7 @@ void RTCPeerConnectionHandler::SetRemoteDescription(
     reason_str.Append(error.line.c_str());
     reason_str.Append(" ");
     reason_str.Append(error.description.c_str());
-    LOG(ERROR) << reason_str.ToString();
+    LOG(ERROR) << StringView(reason_str);
     if (peer_connection_tracker_) {
       peer_connection_tracker_->TrackSessionDescriptionCallback(
           this, PeerConnectionTracker::kActionSetRemoteDescription, "OnFailure",
@@ -1540,24 +1551,25 @@ RTCPeerConnectionHandler::AddTrack(
   DCHECK_EQ(transceiver_states.size(), 1u);
   auto transceiver_state = std::move(transceiver_states[0]);
 
-  std::unique_ptr<RTCRtpTransceiverPlatform> platform_transceiver;
   // Create or recycle a transceiver.
   auto transceiver = CreateOrUpdateTransceiver(
       std::move(transceiver_state), blink::TransceiverStateUpdateMode::kAll);
-  platform_transceiver = std::move(transceiver);
   if (peer_connection_tracker_) {
-    size_t transceiver_index = GetTransceiverIndex(*platform_transceiver);
+    size_t transceiver_index = GetTransceiverIndex(*transceiver);
     peer_connection_tracker_->TrackAddTransceiver(
         this, PeerConnectionTracker::TransceiverUpdatedReason::kAddTrack,
-        *platform_transceiver, transceiver_index);
+        *transceiver, transceiver_index);
   }
-  for (const auto& stream_id : rtp_senders_.back()->state().stream_ids()) {
-    if (GetLocalStreamUsageCount(rtp_senders_, stream_id) == 1u) {
+  for (const auto& stream_id :
+       transceiver->content_sender()->state().stream_ids()) {
+    if (GetLocalStreamUsageCount(rtp_transceivers_, stream_id) == 1u) {
       // This is the first occurrence of this stream.
       blink::PerSessionWebRTCAPIMetrics::GetInstance()
           ->IncrementStreamCounter();
     }
   }
+  std::unique_ptr<RTCRtpTransceiverPlatform> platform_transceiver =
+      std::move(transceiver);
   return platform_transceiver;
 }
 
@@ -1593,12 +1605,13 @@ webrtc::RTCErrorOr<std::unique_ptr<RTCRtpTransceiverPlatform>>
 RTCPeerConnectionHandler::RemoveTrack(blink::RTCRtpSenderPlatform* web_sender) {
   DCHECK(task_runner_->RunsTasksInCurrentSequence());
   TRACE_EVENT0("webrtc", "RTCPeerConnectionHandler::RemoveTrack");
-  auto it = FindSender(web_sender->Id());
-  if (it == rtp_senders_.end()) {
+  auto it = std::ranges::find_if(rtp_transceivers_, [&](const auto& t) {
+    return t->content_sender()->Id() == web_sender->Id();
+  });
+  if (it == rtp_transceivers_.end()) {
     return webrtc::RTCError(webrtc::RTCErrorType::INVALID_PARAMETER);
   }
-  const auto& sender = *it;
-  auto webrtc_sender = sender->state().webrtc_sender();
+  auto webrtc_sender = (*it)->content_sender()->state().webrtc_sender();
 
   blink::TransceiverStateSurfacer transceiver_state_surfacer(
       task_runner_, signaling_thread());
@@ -1672,8 +1685,8 @@ void RTCPeerConnectionHandler::RemoveTrackOnSignalingThread(
 Vector<std::unique_ptr<blink::RTCRtpSenderPlatform>>
 RTCPeerConnectionHandler::GetPlatformSenders() const {
   Vector<std::unique_ptr<blink::RTCRtpSenderPlatform>> senders;
-  for (const auto& sender : rtp_senders_) {
-    senders.push_back(sender->ShallowCopy());
+  for (const auto& transceiver : rtp_transceivers_) {
+    senders.push_back(transceiver->Sender());
   }
   return senders;
 }
@@ -2063,19 +2076,6 @@ void RTCPeerConnectionHandler::ReportFirstSessionDescriptions(
   // video or not.
 }
 
-Vector<std::unique_ptr<blink::RTCRtpSenderImpl>>::iterator
-RTCPeerConnectionHandler::FindSender(uintptr_t id) {
-  return std::ranges::find_if(
-      rtp_senders_, [id](const auto& sender) { return sender->Id() == id; });
-}
-
-Vector<std::unique_ptr<blink::RTCRtpReceiverImpl>>::iterator
-RTCPeerConnectionHandler::FindReceiver(uintptr_t id) {
-  return std::ranges::find_if(rtp_receivers_, [id](const auto& receiver) {
-    return receiver->Id() == id;
-  });
-}
-
 Vector<std::unique_ptr<blink::RTCRtpTransceiverImpl>>::iterator
 RTCPeerConnectionHandler::FindTransceiver(uintptr_t id) {
   return std::ranges::find_if(rtp_transceivers_, [id](const auto& transceiver) {
@@ -2102,8 +2102,6 @@ RTCPeerConnectionHandler::CreateOrUpdateTransceiver(
   DCHECK(transceiver_state.sender_state());
   DCHECK(transceiver_state.receiver_state());
   auto webrtc_transceiver = transceiver_state.webrtc_transceiver();
-  auto webrtc_sender = transceiver_state.sender_state()->webrtc_sender();
-  auto webrtc_receiver = transceiver_state.receiver_state()->webrtc_receiver();
 
   std::unique_ptr<blink::RTCRtpTransceiverImpl> transceiver;
   auto it = FindTransceiver(
@@ -2115,22 +2113,10 @@ RTCPeerConnectionHandler::CreateOrUpdateTransceiver(
         std::move(transceiver_state),
         dependency_factory_->CreateDecodeMetronome());
     rtp_transceivers_.push_back(transceiver->ShallowCopy());
-    DCHECK(FindSender(blink::RTCRtpSenderImpl::getId(webrtc_sender.get())) ==
-           rtp_senders_.end());
-    rtp_senders_.push_back(std::make_unique<blink::RTCRtpSenderImpl>(
-        *transceiver->content_sender()));
-    DCHECK(FindReceiver(blink::RTCRtpReceiverImpl::getId(
-               webrtc_receiver.get())) == rtp_receivers_.end());
-    rtp_receivers_.push_back(std::make_unique<blink::RTCRtpReceiverImpl>(
-        *transceiver->content_receiver()));
   } else {
     // Update the transceiver. This also updates the sender and receiver.
     transceiver = (*it)->ShallowCopy();
     transceiver->set_state(std::move(transceiver_state), update_mode);
-    DCHECK(FindSender(blink::RTCRtpSenderImpl::getId(webrtc_sender.get())) !=
-           rtp_senders_.end());
-    DCHECK(FindReceiver(blink::RTCRtpReceiverImpl::getId(
-               webrtc_receiver.get())) != rtp_receivers_.end());
   }
   return transceiver;
 }

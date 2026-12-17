@@ -82,6 +82,8 @@ class ProfileMetrics {
 
   // These values are persisted to logs. Entries should not be renumbered and
   // numeric values should never be reused.
+  //
+  // LINT.IfChange(ProfileDeleteAction)
   enum ProfileDelete {
     // Delete profile from settings page.
     DELETE_PROFILE_SETTINGS = 0,
@@ -99,8 +101,12 @@ class ProfileMetrics {
     DELETE_PROFILE_PRIMARY_ACCOUNT_NOT_ALLOWED = 6,
     // DELETE_PROFILE_PRIMARY_ACCOUNT_REMOVED_LACROS = 7,  // No longer used.
     // DELETE_PROFILE_SIGNIN_REQUIRED_MIRROR_LACROS = 8,   // No longer used.
+    // Delete a newly created profile when the initiator account is removed from
+    // the source profile while profile creation is in progress.
+    DELETE_PROFILE_ACCOUNT_REMOVED_WHILE_CREATING = 9,
     NUM_DELETE_PROFILE_METRICS
   };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/profile/enums.xml:ProfileDeleteAction)
 
   enum ProfileAuth {
     AUTH_UNNECESSARY,     // Profile was not locked
@@ -114,32 +120,32 @@ class ProfileMetrics {
   // This enum is used for histograms. Do not change existing values. Append new
   // values at the end.
   enum ProfileAvatar {
-    AVATAR_GENERIC = 0,  // The names for avatar icons
-    AVATAR_GENERIC_AQUA = 1,
-    AVATAR_GENERIC_BLUE = 2,
-    AVATAR_GENERIC_GREEN = 3,
-    AVATAR_GENERIC_ORANGE = 4,
-    AVATAR_GENERIC_PURPLE = 5,
-    AVATAR_GENERIC_RED = 6,
-    AVATAR_GENERIC_YELLOW = 7,
-    AVATAR_SECRET_AGENT = 8,
-    AVATAR_SUPERHERO = 9,
-    AVATAR_VOLLEYBALL = 10,
-    AVATAR_BUSINESSMAN = 11,
-    AVATAR_NINJA = 12,
-    AVATAR_ALIEN = 13,
-    AVATAR_AWESOME = 14,
-    AVATAR_FLOWER = 15,
-    AVATAR_PIZZA = 16,
-    AVATAR_SOCCER = 17,
-    AVATAR_BURGER = 18,
-    AVATAR_CAT = 19,
-    AVATAR_CUPCAKE = 20,
-    AVATAR_DOG = 21,
-    AVATAR_HORSE = 22,
-    AVATAR_MARGARITA = 23,
-    AVATAR_NOTE = 24,
-    AVATAR_SUN_CLOUD = 25,
+    AVATAR_GENERIC = 0,  // The names for avatar icons (Android only).
+    // DEPRECATED: AVATAR_GENERIC_AQUA = 1,
+    // DEPRECATED: AVATAR_GENERIC_BLUE = 2,
+    // DEPRECATED: AVATAR_GENERIC_GREEN = 3,
+    // DEPRECATED: AVATAR_GENERIC_ORANGE = 4,
+    // DEPRECATED: AVATAR_GENERIC_PURPLE = 5,
+    // DEPRECATED: AVATAR_GENERIC_RED = 6,
+    // DEPRECATED: AVATAR_GENERIC_YELLOW = 7,
+    // DEPRECATED: AVATAR_SECRET_AGENT = 8,
+    // DEPRECATED: AVATAR_SUPERHERO = 9,
+    // DEPRECATED: AVATAR_VOLLEYBALL = 10,
+    // DEPRECATED: AVATAR_BUSINESSMAN = 11,
+    // DEPRECATED: AVATAR_NINJA = 12,
+    // DEPRECATED: AVATAR_ALIEN = 13,
+    // DEPRECATED: AVATAR_AWESOME = 14,
+    // DEPRECATED: AVATAR_FLOWER = 15,
+    // DEPRECATED: AVATAR_PIZZA = 16,
+    // DEPRECATED: AVATAR_SOCCER = 17,
+    // DEPRECATED: AVATAR_BURGER = 18,
+    // DEPRECATED: AVATAR_CAT = 19,
+    // DEPRECATED: AVATAR_CUPCAKE = 20,
+    // DEPRECATED: AVATAR_DOG = 21,
+    // DEPRECATED: AVATAR_HORSE = 22,
+    // DEPRECATED: AVATAR_MARGARITA = 23,
+    // DEPRECATED: AVATAR_NOTE = 24,
+    // DEPRECATED: AVATAR_SUN_CLOUD = 25,
     AVATAR_PLACEHOLDER = 26,
     AVATAR_UNKNOWN = 27,
     AVATAR_GAIA = 28,

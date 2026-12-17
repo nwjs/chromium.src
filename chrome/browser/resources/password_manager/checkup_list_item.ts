@@ -11,7 +11,7 @@ import './site_favicon.js';
 
 import type {CrIconButtonElement} from 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
-import {assert, assertNotReached} from 'chrome://resources/js/assert.js';
+import {assert, assertNotReached, assertNotReachedCase} from 'chrome://resources/js/assert.js';
 import {OpenWindowProxyImpl} from 'chrome://resources/js/open_window_proxy.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
@@ -19,21 +19,22 @@ import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import {getCss} from './checkup_list_item.css.js';
 import {getHtml} from './checkup_list_item.html.js';
 import {PasswordAutomaticChangeState} from './password_manager.mojom-webui.js';
-import {PasswordManagerImpl} from './password_manager_proxy.js';
-import type {ShowPasswordMixinLitInterface} from './show_password_mixin_lit.js';
-import {ShowPasswordMixinLit} from './show_password_mixin_lit.js';
+import {createEmptyPasswordUiEntry, PasswordManagerImpl} from './password_manager_proxy.js';
+import type {ShowPasswordMixinInterface} from './show_password_mixin.js';
+import {ShowPasswordMixin} from './show_password_mixin.js';
 
-export interface CheckupListItemElement extends ShowPasswordMixinLitInterface {
+export interface CheckupListItemElement extends ShowPasswordMixinInterface {
   $: {
-    shownUrl: HTMLElement,
-    username: HTMLElement,
     insecurePassword: HTMLInputElement,
     more: CrIconButtonElement,
+    openInNew: CrIconButtonElement,
+    shownUrl: HTMLElement,
+    username: HTMLElement,
   };
 }
 
 const CheckupListItemElementBase =
-    ShowPasswordMixinLit(I18nMixinLit(CrLitElement));
+    ShowPasswordMixin(I18nMixinLit(CrLitElement));
 
 export class CheckupListItemElement extends CheckupListItemElementBase {
   static get is() {
@@ -63,7 +64,8 @@ export class CheckupListItemElement extends CheckupListItemElementBase {
     };
   }
 
-  accessor item: chrome.passwordsPrivate.PasswordUiEntry;
+  accessor item: chrome.passwordsPrivate.PasswordUiEntry =
+      createEmptyPasswordUiEntry();
   accessor group: chrome.passwordsPrivate.CredentialGroup|undefined;
   accessor first: boolean = false;
   accessor showDetails: boolean = false;
@@ -269,8 +271,10 @@ export class CheckupListItemElement extends CheckupListItemElementBase {
         return this.i18n('automatedPasswordChangeConfirmingChangedPassword');
       case PasswordAutomaticChangeState.kPasswordChangedSuccessfully:
         return this.i18n('automatedPasswordChangeChangedSuccessfully');
-      default:
+      case PasswordAutomaticChangeState.kError:
         return this.i18n('automatedPasswordChangeError');
+      default:
+        assertNotReachedCase(this.passwordChangeState);
     }
   }
 

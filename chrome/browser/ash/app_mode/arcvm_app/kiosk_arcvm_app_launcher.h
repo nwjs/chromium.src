@@ -15,6 +15,8 @@
 #include "ui/aura/window.h"
 #include "ui/aura/window_observer.h"
 
+class PrefService;
+
 // TODO(crbug.com/418946082): Use forward decl to move applicable headers to
 // .cc.
 namespace ash {
@@ -48,7 +50,9 @@ class KioskArcvmAppLauncher : public ArcAppListPrefs::Observer,
 
   // Launches the app associated with this launcher instance in landscape mode
   // and in non-touch mode.
-  void LaunchApp(content::BrowserContext* context);
+  // `local_state` must not be null and must remain valid until
+  // `ChromeShelfController` is destroyed.
+  void LaunchApp(PrefService* local_state, content::BrowserContext* context);
 
   // ArcAppListPrefs::Observer overrides.
   void OnTaskCreated(int32_t task_id,
@@ -71,7 +75,7 @@ class KioskArcvmAppLauncher : public ArcAppListPrefs::Observer,
   const std::string app_id_;
   const raw_ptr<ArcAppListPrefs> prefs_;
   std::optional<int> task_id_;
-  std::set<raw_ptr<aura::Window, SetExperimental>> windows_;
+  std::set<raw_ptr<aura::Window>> windows_;
   // Pointer to the owner of this class.
   const raw_ptr<Owner> owner_;
 };

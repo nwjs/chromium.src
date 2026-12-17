@@ -112,13 +112,34 @@ _signflinger_binary_path =
 
 # zipbuilder.py falls back to the .jar on hosts (including some remote workers)
 # that lack the CPU features the native-image requires.
-_signflinger_inputs = java_paths_for_inputs + [
-                        _signflinger_binary_path,
-                        _signflinger_jar_path,
-                      ]
+signflinger_inputs = java_paths_for_inputs + [
+                       _signflinger_binary_path,
+                       _signflinger_jar_path,
+                     ]
 _global_synthetics_dex_path =
     "//third_party/r8/cipd/lib/global_synthetics.dex.jar"
 _default_lint_jar_path = "//third_party/android_build_tools/lint/cipd/lint.jar"
+
+# The default lint jar compiled to a native image, which skips the JVM's class
+# loading and JIT warm-up that dominate short lint runs. lint.py runs it on
+# linux-x64 and falls back to the JVM elsewhere. It reads Kotlin builtins from
+# lint-builtins.jar next to it.
+_native_lint_path =
+    "//third_party/android_build_tools/lint/cipd/bin/lint-graalvm"
+_native_lint_inputs = [
+  _native_lint_path,
+  "//third_party/android_build_tools/lint/cipd/bin/lint-builtins.jar",
+
+  # JDK libraries the native image loads from its own directory.
+  "//third_party/android_build_tools/lint/cipd/bin/libawt.so",
+  "//third_party/android_build_tools/lint/cipd/bin/libawt_headless.so",
+  "//third_party/android_build_tools/lint/cipd/bin/libawt_xawt.so",
+  "//third_party/android_build_tools/lint/cipd/bin/libfontmanager.so",
+  "//third_party/android_build_tools/lint/cipd/bin/libjava.so",
+  "//third_party/android_build_tools/lint/cipd/bin/libjavajpeg.so",
+  "//third_party/android_build_tools/lint/cipd/bin/libjvm.so",
+  "//third_party/android_build_tools/lint/cipd/bin/liblcms.so",
+]
 _manifest_merger_jar_path =
     "//third_party/android_build_tools/manifest_merger/cipd/manifest-merger.jar"
 
@@ -126,23 +147,34 @@ _manifest_merger_jar_path =
 # the error message about why non-existent dependencies are there.
 build_config_target_suffix = "__build_config_crbug_908819"
 
-# Paths for Java location rewriter
-_asm_deps = [
-  "//third_party/android_deps:org_ow2_asm_asm_commons_java",
-  "//third_party/android_deps:org_ow2_asm_asm_java",
-]
-
-rebased_asm_params_path = []
-foreach(_asm_dep, _asm_deps) {
-  _asm_dep_gen_dir = get_label_info(_asm_dep, "target_gen_dir")
-  _asm_dep_name = get_label_info(_asm_dep, "name")
-  rebased_asm_params_path +=
-      [ rebase_path("$_asm_dep_gen_dir/$_asm_dep_name.params.json",
-                    root_build_dir) ]
+# GraalVM native-image bundling location_rewriter, trace_event_adder, and
+# system_load_library_remover. Used on linux-x64 (including remote actions),
+# falling back to bytecode_rewriter.jar on the JVM elsewhere.
+bytecode_rewriter_inputs = native_image_java_paths_for_inputs +
+                           [ "//build/android/bytecode/cipd/bytecode_rewriter" ]
+if (!use_native_image_inputs) {
+  bytecode_rewriter_inputs +=
+      java_paths_for_inputs +
+      [ "//build/android/bytecode/cipd/bytecode_rewriter.jar" ]
 }
 
-rebased_location_rewriter_path =
-    rebase_path("$root_build_dir/bin/helper/location_rewriter", root_build_dir)
+# Creates a dep-only generated_file() target that walks metadata starting at
+# |walk_deps| (without depending on them) and depends only on the targets
+# emitted under |dep_keys|.
+template("walk_deps_group") {
+  generated_file(target_name) {
+    forward_variables_from(invoker,
+                           [
+                             "dep_keys",
+                             "testonly",
+                             "walk_deps",
+                             "walk_keys",
+                           ])
+    visibility = [ ":*" ]
+    outputs = [ "$target_gen_dir/${target_name}.txt" ]
+    data_keys = dep_keys
+  }
+}
 
 # Write the target's .build_config.json file. This is a json file that contains
 # a dictionary of information about how to build this target (things that
@@ -193,7 +225,8 @@ template("write_build_config") {
     ]
   }
 
-  if (defined(invoker.enable_lint) && invoker.enable_lint) {
+  if ((defined(invoker.enable_lint) && invoker.enable_lint) ||
+      defined(invoker.lint_analysis_dir)) {
     _outputs += [ string_replace(invoker.build_config,
                                  ".build_config.json",
                                  ".lint.build_config.json") ]
@@ -214,14 +247,6 @@ template("write_build_config") {
     _outputs += [ string_replace(invoker.build_config,
                                  ".build_config.json",
                                  ".res.build_config.json") ]
-  }
-
-  # ParamsJson.needs_transitive_rtxt()
-  if (_type == "dist_aar" ||
-      (_type == "java_library" && !invoker.is_prebuilt)) {
-    _outputs += [ string_replace(invoker.build_config,
-                                 ".build_config.json",
-                                 ".rtxt.build_config.json") ]
   }
 
   if (defined(invoker.enable_bytecode_checks) &&
@@ -291,7 +316,23 @@ template("write_build_config") {
     }
     if (defined(invoker.possible_config_deps)) {
       _is_bundle = _type == "android_app_bundle"
-      not_needed([ "_is_bundle" ])
+
+      # Restrict to java_group and non-prebuilt java_library targets. Other
+      # types legitimately receive non-Java "*jni*" targets in deps, e.g.:
+      # - android_apk: gtest APKs (//base:base_unittests__apk__java) inherit
+      #   native test deps like //base:base_unittest_support_jni.
+      # - dist_jar: cronet_test() jars (//net:net_unittests_single_jar_java)
+      #   likewise receive native test deps like //net:net_jni_headers.
+      # - Prebuilt java_library:
+      #   //components/cronet/android:repackage_test_jars_without_jni_java
+      #   depends on its jar-producing target :repackage_test_jars_without_jni.
+      _forbid_jni_deps = _type == "group" || (_type == "java_library" &&
+                                              !(defined(invoker.is_prebuilt) &&
+                                                invoker.is_prebuilt))
+      not_needed([
+                   "_forbid_jni_deps",
+                   "_is_bundle",
+                 ])
       foreach(_possible_dep, invoker.possible_config_deps) {
         _dep_label = get_label_info(_possible_dep, "label_no_toolchain")
         if (filter_exclude([ _dep_label ], java_target_patterns) == []) {
@@ -303,6 +344,23 @@ template("write_build_config") {
             _inputs += [ "$_dep_gen_dir/$_dep_name.build_config.json" ]
             _deps += [ "$_dep_label$build_config_target_suffix" ]
           }
+        } else if (_forbid_jni_deps) {
+          # generate_jni() targets (which always contain "jni" in their target
+          # name) must be referenced via <target>_java in deps, never directly
+          # in deps where they are treated as non-Java targets. Exclude:
+          # - *__action: generate_jni_impl()'s <target>_java java_library must
+          #   depend on its own action subtarget to generate its srcjar.
+          # - *__unpack_aar: android_aar_prebuilt()'s wrapper java_group depends
+          #   on its unpack action, which matches "*:*jni*" for AARs with "jni"
+          #   in their name.
+          assert(filter_exclude(filter_include([ _dep_label ], [ "*:*jni*" ]),
+                                [
+                                  "*__action",
+                                  "*__unpack_aar",
+                                ]) == [],
+                 "Do not depend on generate_jni() target $_possible_dep " +
+                     "directly in deps of $_target_label; depend on " +
+                     "${_dep_label}_java instead.")
         }
       }
     }
@@ -374,6 +432,14 @@ template("write_build_config") {
     }
     if (defined(invoker.android_manifest)) {
       _inputs += [ invoker.android_manifest ]
+    }
+    if (defined(invoker.shared_libraries_runtime_deps_file)) {
+      _inputs += [ invoker.shared_libraries_runtime_deps_file ]
+      _deps += [ invoker.shared_libraries_runtime_deps_target ]
+    }
+    if (defined(invoker.secondary_abi_shared_libraries_runtime_deps_file)) {
+      _inputs += [ invoker.secondary_abi_shared_libraries_runtime_deps_file ]
+      _deps += [ invoker.secondary_abi_shared_libraries_runtime_deps_target ]
     }
     if (defined(invoker.suffix_apk_assets_used_by)) {
       _dep_label = invoker.suffix_apk_assets_used_by
@@ -451,7 +517,6 @@ template("write_build_config") {
                              [
                                "assets",
                                "bypass_platform_checks",
-                               "bytecode_rewriter_target",
                                "chromium_code",
                                "create_locales_java_list",
                                "dex_needs_classpath",
@@ -462,6 +527,7 @@ template("write_build_config") {
                                "gradle_treat_as_prebuilt",
                                "is_prebuilt",
                                "library_always_compress",
+                               "lint_reuse_library_analysis",
                                "low_classpath_priority",
                                "main_class",
                                "module_name",
@@ -489,6 +555,14 @@ template("write_build_config") {
       }
       if (defined(invoker.aar_path)) {
         aar_path = rebase_path(invoker.aar_path, root_build_dir)
+      }
+      if (defined(invoker.lint_analysis_dir)) {
+        lint_analysis_dir =
+            rebase_path(invoker.lint_analysis_dir, root_build_dir)
+      }
+      if (defined(invoker.lint_annotations_zip)) {
+        lint_annotations_zip =
+            rebase_path(invoker.lint_annotations_zip, root_build_dir)
       }
       if (defined(invoker.processed_jar_path)) {
         processed_jar_path =
@@ -561,12 +635,6 @@ template("write_build_config") {
         } else {
           module_pathmap_path = ""
         }
-        if (defined(invoker.base_allowlist_rtxt_path)) {
-          base_allowlist_rtxt_path =
-              rebase_path(invoker.base_allowlist_rtxt_path, root_build_dir)
-        } else {
-          base_allowlist_rtxt_path = ""
-        }
       }
 
       if (defined(assets)) {
@@ -574,9 +642,6 @@ template("write_build_config") {
         assets.sources = _rebased_asset_sources
       }
       if (defined(invoker.shared_libraries_runtime_deps_file)) {
-        # Don't list shared_libraries_runtime_deps_file as an input in order to
-        # avoid having to depend on the runtime_deps target. See comment in
-        # rules.gni for why we do this.
         shared_libraries_runtime_deps_file =
             rebase_path(invoker.shared_libraries_runtime_deps_file,
                         root_build_dir)
@@ -642,9 +707,9 @@ template("write_build_config") {
                  "target_name",
                ])
   } else {
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker, [ "testonly" ])
-      script = "//build/android/gyp/write_build_config.py"
+      python_binary = "//build/android:write_build_config"
       depfile = "$target_gen_dir/$target_name.d"
       inputs = _inputs
       outputs = _outputs
@@ -682,20 +747,37 @@ template("generate_android_wrapper") {
 }
 
 template("generate_r_java") {
-  action_with_pydeps(target_name) {
-    forward_variables_from(invoker, TESTONLY_AND_VISIBILITY + [ "deps" ])
+  # Lists the R.txt files of android_resources() visible to this target: direct
+  # deps, their resource deps, and those exposed via public_deps of java deps.
+  # Uses walk_deps so that this does not depend on the targets that it walks,
+  # and dep_keys so that it depends on only the prepare_resources() actions.
+  _rtxts_target_name = "${target_name}__rtxts"
+  _rtxts_file = "$target_gen_dir/$target_name.rtxts.json"
+
+  generated_file(_rtxts_target_name) {
+    forward_variables_from(invoker, [ "testonly" ])
+    walk_deps = invoker.walk_deps
+    outputs = [ _rtxts_file ]
+    data_keys = [ "android_resources_rtxt" ]
+    dep_keys = [ "android_resources_rtxt_deps" ]
+    walk_keys = [ "android_resources_walk_keys" ]
+    output_conversion = "json"
+  }
+
+  python_action(target_name) {
+    forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
+    deps = [ ":$_rtxts_target_name" ]
     depfile = "$target_gen_dir/${invoker.target_name}.d"
-    inputs = [ invoker.rtxt_build_config ]
+    inputs = [ _rtxts_file ]
     outputs = [ invoker.srcjar_path ]
-    _rebased_rtxt_build_config =
-        rebase_path(invoker.rtxt_build_config, root_build_dir)
-    script = "//build/android/gyp/create_r_java.py"
+    _rebased_rtxts_file = rebase_path(_rtxts_file, root_build_dir)
+    python_binary = "//build/android:create_r_java"
     args = [
       "--depfile",
       rebase_path(depfile, root_build_dir),
       "--srcjar-out",
       rebase_path(invoker.srcjar_path, root_build_dir),
-      "--deps-rtxts=@FileArg($_rebased_rtxt_build_config:dependency_rtxt_files)",
+      "--deps-rtxts=@FileArg($_rebased_rtxts_file)",
       "--r-package=${invoker.package}",
     ]
   }
@@ -753,7 +835,9 @@ template("test_runner_script") {
     _install_artifacts_target_name = "${target_name}__install_artifacts"
 
     generated_file(_install_artifacts_target_name) {
-      deps = [ invoker.apk_under_test ]
+      # Use walk_deps so collecting install_artifacts metadata does not make
+      # the test runner script wait for apk_under_test to build.
+      walk_deps = [ invoker.apk_under_test ]
       output_conversion = "json"
       outputs = [ _install_artifacts_json ]
       data_keys = [ "install_artifacts" ]
@@ -1042,156 +1126,389 @@ template("test_runner_script") {
 }
 
 if (enable_java_templates) {
-  template("android_lint") {
-    action_with_pydeps(target_name) {
-      forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
+  template("android_lint_app_analysis") {
+    # Lint runs in two steps: "__app_analysis" writes the partial results of
+    # the app module, and this target merges them with those of libraries and
+    # reports the issues. With reuse_library_analysis, libraries are analyzed
+    # by their own __lint_analysis targets, which leaves the app module with
+    # only resources and the sources of targets that have no such analysis.
+    _reuse_library_analysis = invoker.reuse_library_analysis
 
-      # https://crbug.com/1098752 Fix for bot OOM (https://crbug.com/1098333).
+    # https://crbug.com/1098752 Fix for bot OOM (https://crbug.com/1098333).
+    if (defined(java_cmd_pool_size)) {
+      _pool = "//build/config/android:java_cmd_pool($default_toolchain)"
+    } else {
+      _pool = "//build/toolchain:link_pool($default_toolchain)"
+    }
+
+    # Lint requires generated sources and generated resources from the build.
+    # Turbine __header targets depend on all generated sources, and walking
+    # __assetres collects only targets producing generated lint resources
+    # (skipping prepare_resources() and android_assets()).
+    _deps = []
+    _lint_res_walk_deps = []
+    _lib_partials_deps = []
+    _lib_annotations_deps = []
+    _non_lib_deps = []
+    if (defined(invoker.deps)) {
+      _lib_deps =
+          filter_exclude(filter_include(invoker.deps, java_library_patterns),
+                         java_resource_patterns)
+      foreach(_lib_dep, _lib_deps) {
+        # Expand //foo/java -> //foo/java:java
+        _lib_dep = get_label_info(_lib_dep, "label_no_toolchain")
+        _deps += [ "${_lib_dep}__header" ]
+        _lint_res_walk_deps += [ "${_lib_dep}__assetres" ]
+        _lib_partials_deps += [ "${_lib_dep}__lint_partials" ]
+        _lib_annotations_deps += [ "${_lib_dep}__lint_annotations" ]
+      }
+
+      # Keep non-java deps as they may generate files used only by lint.
+      # e.g. generated suppressions.xml files.
+      _non_lib_deps = filter_exclude(invoker.deps, _lib_deps)
+      _deps += _non_lib_deps
+    }
+    if (defined(invoker.manifest_dep)) {
+      _non_lib_deps += [ invoker.manifest_dep ]
+      _deps += [ invoker.manifest_dep ]
+    }
+    if (_lint_res_walk_deps != []) {
+      # Walk __assetres deps without depending on them so lint only waits on
+      # targets that generate first-party resource files (skipping
+      # prepare_resources() and android_assets()).
+      _lint_res_deps_target = "${target_name}__res_deps"
+
+      walk_deps_group(_lint_res_deps_target) {
+        forward_variables_from(invoker, [ "testonly" ])
+        walk_deps = _lint_res_walk_deps
+        dep_keys = [ "android_lint_resource_deps" ]
+        walk_keys = [ "android_assetres_walk_keys" ]
+      }
+      _deps += [ ":$_lint_res_deps_target" ]
+    }
+    _deps += [ invoker.build_config_dep ]
+
+    if (defined(invoker.lint_jar_path)) {
+      _lint_jar_path = invoker.lint_jar_path
+    } else {
+      _lint_jar_path = _default_lint_jar_path
+    }
+
+    # Save generated xml files in a consistent location for debugging.
+    if (defined(invoker.lint_gen_dir)) {
+      _lint_gen_dir = invoker.lint_gen_dir
+    } else {
+      _lint_gen_dir = "$target_gen_dir/$target_name"
+    }
+    _backported_methods = "//third_party/r8/backported_methods.txt"
+    _lint_json = string_replace(invoker.build_config,
+                                ".build_config.json",
+                                ".lint.build_config.json")
+    _rebased_lint_json = rebase_path(_lint_json, root_build_dir)
+
+    _common_inputs = [
+      _backported_methods,
+      _lint_json,
+    ]
+    _common_args = [
+      "--lint-jar-path",
+      rebase_path(_lint_jar_path, root_build_dir),
+      "--android-sdk-root",
+      rebase_path(lint_android_sdk_root, root_build_dir),
+      "--backported-methods",
+      rebase_path(_backported_methods, root_build_dir),
+    ]
+    _use_native_lint = _lint_jar_path == _default_lint_jar_path
+    if (_use_native_lint) {
+      # lint.py uses the native image only on linux-x64 (as remote actions
+      # do), and the JVM elsewhere.
+      _common_inputs += native_image_java_paths_for_inputs + _native_lint_inputs
+      _common_args += [
+        "--native-lint-path",
+        rebase_path(_native_lint_path, root_build_dir),
+      ]
+    }
+    if (!_use_native_lint || !use_native_image_inputs) {
+      _common_inputs += java_paths_for_inputs + [ _lint_jar_path ]
+    }
+    if (defined(invoker.lint_suppressions_file)) {
+      _common_inputs += [ invoker.lint_suppressions_file ]
+      _common_args += [
+        "--config-path",
+        rebase_path(invoker.lint_suppressions_file, root_build_dir),
+      ]
+    }
+    _report_target_name = target_name
+    _analysis_target_name = "${target_name}__app_analysis"
+
+    # Analyzes the app module and writes its partial results. Reports no
+    # issues and does not read the baseline.
+    python_action(_analysis_target_name) {
+      forward_variables_from(invoker, [ "testonly" ])
+      visibility = [ ":$_report_target_name" ]
+      pool = _pool
+      deps = _deps
+      if (_reuse_library_analysis) {
+        deps += _lib_annotations_deps
+      } else {
+        not_needed([ "_lib_annotations_deps" ])
+      }
+      python_binary = "//build/android:lint"
+      depfile = "$target_gen_dir/$target_name.d"
+      inputs = _common_inputs + [
+                 invoker.manifest,
+                 invoker.merged_manifest,
+               ]
+      _stamp_path = "$target_out_dir/$target_name/build.lint.stamp"
+      outputs = [ _stamp_path ]
+
+      args =
+          _common_args + [
+            "--mode=analyze-app",
+            "--depfile",
+            rebase_path(depfile, root_build_dir),
+            "--stamp",
+            rebase_path(_stamp_path, root_build_dir),
+            "--lint-gen-dir",
+            rebase_path(_lint_gen_dir, root_build_dir),
+            "--android-sdk-version=${lint_android_sdk_version}",
+            "--manifest",
+            rebase_path(invoker.manifest, root_build_dir),
+            "--merged-manifest",
+            rebase_path(invoker.merged_manifest, root_build_dir),
+
+            # Lint requires all resource files to be passed in the same
+            # invocation for checks like UnusedResources. Sources of analyzed
+            # libraries are left out.
+            "--sources=@FileArg($_rebased_lint_json:sources)",
+            "--aars=@FileArg($_rebased_lint_json:aars)",
+            "--aar-dirs=@FileArg($_rebased_lint_json:aar_dirs)",
+            "--srcjars=@FileArg($_rebased_lint_json:srcjars)",
+            "--resource-sources=@FileArg($_rebased_lint_json:resource_sources)",
+            "--resource-zips=@FileArg($_rebased_lint_json:resource_zips)",
+
+            # The required for annotation checks like @IntDef.
+            "--classpath=@FileArg($_rebased_lint_json:classpath)",
+            "--annotation-zips=@FileArg($_rebased_lint_json:annotation_zips)",
+          ]
+    }
+
+    # Merges the partial results of the app module and of analyzed libraries,
+    # and fails on issues that are not in the baseline. Takes about 1 second,
+    # and is the only lint step that re-runs for a changed baseline.
+    python_action(target_name) {
+      forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
+      pool = _pool
+      deps = _non_lib_deps + [
+               ":$_analysis_target_name",
+               invoker.build_config_dep,
+             ]
+      if (_reuse_library_analysis) {
+        deps += _lib_partials_deps
+      } else {
+        not_needed([ "_lib_partials_deps" ])
+      }
+      python_binary = "//build/android:lint"
+      depfile = "$target_gen_dir/$target_name.d"
+
+      # The report reads the manifests named in project.xml (e.g. merged
+      # manifest for MissingPermission in library partial results), which may
+      # change without changing the app's partial results.
+      inputs = _common_inputs + [
+                 invoker.manifest,
+                 invoker.merged_manifest,
+               ]
+      _stamp_path = "$target_out_dir/$target_name/build.lint.stamp"
+      outputs = [ _stamp_path ]
+      args = _common_args + [
+               "--mode=report",
+               "--depfile",
+               rebase_path(depfile, root_build_dir),
+               "--stamp",
+               rebase_path(_stamp_path, root_build_dir),
+               "--lint-gen-dir",
+               rebase_path("$_lint_gen_dir/report", root_build_dir),
+               "--app-lint-gen-dir",
+               rebase_path(_lint_gen_dir, root_build_dir),
+               "--library-analysis-dirs=@FileArg($_rebased_lint_json:lint_analysis_dirs)",
+             ]
+      if (treat_warnings_as_errors) {
+        args += [ "--warnings-as-errors" ]
+      }
+      if (defined(invoker.lint_baseline_file)) {
+        if (compute_inputs_for_analyze) {
+          # The baseline file is included in lint.py as a depfile dep. Since
+          # removing it regenerates the file, it is useful to not have this
+          # as a gn input during local development. Add it only for bots'
+          # analyze.
+          inputs += [ invoker.lint_baseline_file ]
+        }
+        args += [
+          # Baseline allows us to turn on lint warnings without fixing all
+          # the pre-existing issues. This stops the flood of new issues while
+          # the existing ones are being fixed.
+          "--baseline",
+          rebase_path(invoker.lint_baseline_file, root_build_dir),
+        ]
+      }
+    }
+  }
+
+  # Analyzes one library for lint: extracts its typedefs for the analyses of
+  # its dependents, and writes partial results for the lint step of each apk
+  # that includes it.
+  #
+  # Variables:
+  #   build_config, build_config_dep, javac_build_config: Of the library.
+  #   header_jar_path, header_dep: Header jar of the library.
+  #   annotations_target_name, annotations_zip: Typedefs target and output.
+  #   lint_gen_dir: Where the partial results go.
+  #   lib_deps: Library deps, whose typedefs the analysis reads.
+  #   target_sources_file: (optional) File that lists the sources.
+  #   enable_shards: Whether lint.py may split the sources across several
+  #     lint processes. Needs header_jar_path to have every class of the
+  #     library.
+  template("android_lint_library_analysis") {
+    _lint_json = string_replace(invoker.build_config,
+                                ".build_config.json",
+                                ".lint.build_config.json")
+    _rebased_lint_json = rebase_path(_lint_json, root_build_dir)
+    _rebased_javac_json =
+        rebase_path(invoker.javac_build_config, root_build_dir)
+    _turbine_json = string_replace(invoker.build_config,
+                                   ".build_config.json",
+                                   ".turbine.build_config.json")
+    _rebased_turbine_json = rebase_path(_turbine_json, root_build_dir)
+    _backported_methods = "//third_party/r8/backported_methods.txt"
+    _rebased_header_jar = rebase_path(invoker.header_jar_path, root_build_dir)
+
+    _common_inputs = [
+      _lint_json,
+      invoker.javac_build_config,
+      _turbine_json,
+    ]
+    _common_deps = [
+      invoker.build_config_dep,
+
+      # The header jar target depends on the srcjars of this target, and
+      # transitively on the header jars and srcjars of its deps.
+      invoker.header_dep,
+    ]
+    _common_args = [
+      "--lint-jar-path",
+      rebase_path(_default_lint_jar_path, root_build_dir),
+      "--native-lint-path",
+      rebase_path(_native_lint_path, root_build_dir),
+      "--android-sdk-root",
+      rebase_path(lint_android_sdk_root, root_build_dir),
+      "--srcjars=@FileArg($_rebased_lint_json:srcjars)",
+    ]
+    if (defined(invoker.target_sources_file)) {
+      _common_inputs += [ invoker.target_sources_file ]
+      _common_args += [
+        "--sources",
+        rebase_path(invoker.target_sources_file, root_build_dir),
+      ]
+    }
+
+    # As in android_lint_app_analysis().
+    _common_inputs += native_image_java_paths_for_inputs + _native_lint_inputs
+    if (!use_native_image_inputs) {
+      _common_inputs += java_paths_for_inputs + [ _default_lint_jar_path ]
+    }
+
+    # Not in the java_cmd_pool: the native extractor takes 0.2 s and
+    # 200 MB for most libraries, and analyses of dependents wait on it.
+    python_action(invoker.annotations_target_name) {
+      python_binary = "//build/android:lint"
+      depfile = "$target_gen_dir/$target_name.d"
+      outputs = [ invoker.annotations_zip ]
+      inputs = _common_inputs
+      deps = _common_deps
+      args = _common_args + [
+               "--mode=extract-annotations",
+               "--depfile",
+               rebase_path(depfile, root_build_dir),
+               "--output",
+               rebase_path(invoker.annotations_zip, root_build_dir),
+               "--lint-gen-dir",
+               rebase_path("$target_gen_dir/$target_name", root_build_dir),
+               "--classpath=@FileArg($_rebased_javac_json:sdk_interface_jars)",
+               "--classpath=@FileArg($_rebased_javac_json:javac_full_interface_classpath)",
+               "--classpath",
+               _rebased_header_jar,
+               "--depfile-classpath=@FileArg($_rebased_turbine_json:interface_classpath)",
+             ]
+    }
+
+    python_action(target_name) {
       if (defined(java_cmd_pool_size)) {
         pool = "//build/config/android:java_cmd_pool($default_toolchain)"
       } else {
         pool = "//build/toolchain:link_pool($default_toolchain)"
       }
-
-      # Lint requires generated sources and generated resources from the build.
-      # Turbine __header targets depend on all generated sources, and the
-      # __assetres targets depend on all generated resources.
-      deps = []
-      if (defined(invoker.deps)) {
-        _lib_deps =
-            filter_exclude(filter_include(invoker.deps, java_library_patterns),
-                           java_resource_patterns)
-        foreach(_lib_dep, _lib_deps) {
-          # Expand //foo/java -> //foo/java:java
-          _lib_dep = get_label_info(_lib_dep, "label_no_toolchain")
-          deps += [
-            "${_lib_dep}__assetres",
-            "${_lib_dep}__header",
-          ]
-        }
-
-        # Keep non-java deps as they may generate files used only by lint.
-        # e.g. generated suppressions.xml files.
-        deps += filter_exclude(invoker.deps, _lib_deps)
-      }
-
-      if (defined(invoker.min_sdk_version)) {
-        _min_sdk_version = invoker.min_sdk_version
-      } else {
-        _min_sdk_version = default_min_sdk_version
-      }
-
-      if (defined(invoker.lint_jar_path)) {
-        _lint_jar_path = invoker.lint_jar_path
-      } else {
-        _lint_jar_path = _default_lint_jar_path
-      }
-
-      # Save generated xml files in a consistent location for debugging.
-      if (defined(invoker.lint_gen_dir)) {
-        _lint_gen_dir = invoker.lint_gen_dir
-      } else {
-        _lint_gen_dir = "$target_gen_dir/$target_name"
-      }
-      _backported_methods = "//third_party/r8/backported_methods.txt"
-
-      script = "//build/android/gyp/lint.py"
+      python_binary = "//build/android:lint"
       depfile = "$target_gen_dir/$target_name.d"
-      inputs = java_paths_for_inputs + [
-                 _lint_jar_path,
-                 _backported_methods,
-               ]
 
-      args = [
-        "--target-name",
-        get_label_info(":${target_name}", "label_no_toolchain"),
-        "--depfile",
-        rebase_path(depfile, root_build_dir),
-        "--lint-jar-path",
-        rebase_path(_lint_jar_path, root_build_dir),
-        "--lint-gen-dir",
-        rebase_path(_lint_gen_dir, root_build_dir),
-        "--android-sdk-version=${lint_android_sdk_version}",
-        "--android-sdk-root",
-        rebase_path(lint_android_sdk_root, root_build_dir),
-        "--backported-methods",
-        rebase_path(_backported_methods, root_build_dir),
-      ]
+      _stamp = "${invoker.lint_gen_dir}.stamp"
+      outputs = [ _stamp ]
+      inputs = _common_inputs + [ _backported_methods ]
 
-      if (android_static_analysis == "build_server") {
-        args += [ "--use-build-server" ]
+      # Analyses read the typedefs of deps.
+      deps = _common_deps
+      foreach(_lib_dep, invoker.lib_deps) {
+        _lib_dep = get_label_info(_lib_dep, "label_no_toolchain")
+        deps += [ "${_lib_dep}__lint_annotations" ]
       }
+      args = _common_args + [
+               "--mode=analyze-library",
+               "--depfile",
+               rebase_path(depfile, root_build_dir),
+               "--stamp",
+               rebase_path(_stamp, root_build_dir),
+               "--lint-gen-dir",
+               rebase_path(invoker.lint_gen_dir, root_build_dir),
+               "--android-sdk-version=${lint_android_sdk_version}",
+               "--backported-methods",
+               rebase_path(_backported_methods, root_build_dir),
+               "--min-sdk-version=$default_min_sdk_version",
+               "--target-sdk-version=$default_target_sdk_version",
+               "--classpath=@FileArg($_rebased_javac_json:javac_full_interface_classpath)",
 
-      if (defined(invoker.lint_suppressions_file)) {
-        inputs += [ invoker.lint_suppressions_file ]
+               # Like turbine, re-analyze only for API changes of direct deps:
+               # classes a library references must come from its direct deps.
+               # Changes of transitive header jars (6x more analyses for the
+               # same 30 upstream commits) otherwise rerun most dependents.
+               "--depfile-classpath=@FileArg($_rebased_turbine_json:interface_classpath)",
+               "--aars=@FileArg($_rebased_lint_json:aars)",
+               "--aar-dirs=@FileArg($_rebased_lint_json:aar_dirs)",
+               "--annotation-zips=@FileArg($_rebased_lint_json:annotation_zips)",
 
+               # The library's own header jar has classes of other shards, its
+               # R class and annotation processor output, none of which are in
+               # its sources.
+               "--classpath",
+               _rebased_header_jar,
+               "--depfile-classpath",
+               _rebased_header_jar,
+             ]
+      if (invoker.enable_shards) {
+        # An input here: the typedefs of this library, which the action above
+        # extracts. Each shard reads it for the typedefs declared in other
+        # shards (unsharded analyses see them in the sources).
+        deps += [ ":${invoker.annotations_target_name}" ]
         args += [
-          "--config-path",
-          rebase_path(invoker.lint_suppressions_file, root_build_dir),
+          "--own-annotations-zip",
+          rebase_path(invoker.annotations_zip, root_build_dir),
         ]
       }
-
-      if (defined(invoker.manifest_package)) {
-        args += [ "--manifest-package=${invoker.manifest_package}" ]
-      }
-
-      if (treat_warnings_as_errors) {
-        args += [ "--warnings-as-errors" ]
-      }
-
-      if (defined(invoker.lint_baseline_file)) {
-        if (compute_inputs_for_analyze) {
-          # The baseline file is included in lint.py as a depfile dep. Since
-          # removing it regenerates the file, it is useful to not have this as
-          # a gn input during local development. Add it only for bots' analyze.
-          inputs += [ invoker.lint_baseline_file ]
-        }
-        args += [
-          # Baseline allows us to turn on lint warnings without fixing all the
-          # pre-existing issues. This stops the flood of new issues while the
-          # existing ones are being fixed.
-          "--baseline",
-          rebase_path(invoker.lint_baseline_file, root_build_dir),
-        ]
-      }
-
-      _stamp_path = "$target_out_dir/$target_name/build.lint.stamp"
-      deps += [ invoker.build_config_dep ]
-      _lint_json = string_replace(invoker.build_config,
-                                  ".build_config.json",
-                                  ".lint.build_config.json")
-      inputs += [ _lint_json ]
-      _rebased_lint_json = rebase_path(_lint_json, root_build_dir)
-
-      inputs += [ invoker.manifest ]
-      args += [
-        "--manifest",
-        rebase_path(invoker.manifest, root_build_dir),
-
-        # Lint requires all source and all resource files to be passed in the
-        # same invocation for checks like UnusedResources.
-        "--sources=@FileArg($_rebased_lint_json:sources)",
-        "--aars=@FileArg($_rebased_lint_json:aars)",
-        "--srcjars=@FileArg($_rebased_lint_json:srcjars)",
-        "--resource-sources=@FileArg($_rebased_lint_json:resource_sources)",
-        "--resource-zips=@FileArg($_rebased_lint_json:resource_zips)",
-
-        # The required for annotation checks like @IntDef.
-        "--classpath=@FileArg($_rebased_lint_json:classpath)",
-      ]
-
-      outputs = [ _stamp_path ]
-      args += [
-        "--stamp",
-        rebase_path(_stamp_path, root_build_dir),
-      ]
     }
   }
 
   template("trace_references") {
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker, TESTONLY_AND_VISIBILITY + [ "deps" ])
-      script = "//build/android/gyp/tracereferences.py"
+      python_binary = "//build/android:tracereferences"
       inputs = java_paths_for_inputs + [
                  _r8_path,
                  _chrome_r8_binary_path,
@@ -1207,9 +1524,6 @@ if (enable_java_templates) {
         "--stamp",
         rebase_path(outputs[0], root_build_dir),
       ]
-      if (android_static_analysis == "build_server") {
-        args += [ "--use-build-server" ]
-      }
       if (treat_warnings_as_errors) {
         args += [ "--warnings-as-errors" ]
       }
@@ -1225,8 +1539,22 @@ if (enable_java_templates) {
 
   template("proguard") {
     forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
-    _script = "//build/android/gyp/proguard.py"
-    _deps = invoker.deps
+    _python_binary = "//build/android:proguard"
+
+    # Walk java targets without depending on them and depend only on targets
+    # producing generated proguard configs (e.g. unpacked AAR proguard.txt)
+    # and SDK API databases, avoiding library __dex and asset deps.
+    _proguard_deps_target = "${target_name}__proguard_deps"
+
+    walk_deps_group(_proguard_deps_target) {
+      walk_deps = invoker.proguard_walk_deps
+      dep_keys = [
+        "proguard_config_deps",
+        "sdk_api_database_deps",
+      ]
+      walk_keys = [ "android_java_walk_keys" ]
+    }
+    _deps = invoker.deps + [ ":$_proguard_deps_target" ]
 
     _inputs = java_paths_for_inputs + [
                 invoker.build_config,
@@ -1253,7 +1581,6 @@ if (enable_java_templates) {
     ]
 
     _rebased_build_config = rebase_path(invoker.build_config, root_build_dir)
-    _resource_shrinking = optimize_android_resources
 
     # This is generally the apk name, and serves to identify the mapping
     # file that would be required to deobfuscate a stacktrace.
@@ -1272,53 +1599,63 @@ if (enable_java_templates) {
     _source_file_template =
         "chromium-$_mapping_basename-$android_channel-$_version_code"
 
-    _args = [
-      "--min-api=${invoker.min_sdk_version}",
-      "--mapping-output",
-      rebase_path(_mapping_path, root_build_dir),
-      "--keep-radius-output",
-      rebase_path(_keep_radius_path, root_build_dir),
-      "--sdk-jars",
-      "@FileArg($_rebased_build_config:sdk_jars)",
-      "--sdk-api-databases",
-      "@FileArg($_rebased_build_config:sdk_api_databases)",
-      "--sdk-extension-jars",
-      "@FileArg($_rebased_build_config:proguard_classpath_jars)",
-      "--r8-path",
-      rebase_path(_r8_path, root_build_dir),
-      "--custom-r8-path",
-      rebase_path(_custom_r8_path, root_build_dir),
+    # Config inputs and flags shared between R8 optimization and the
+    # expectations verification target.
+    _config_inputs = []
+    _config_args = [
       "--package-name=$_package_name",
-      "--source-file",
-      _source_file_template,
       "--proguard-configs=@FileArg($_rebased_build_config:proguard_all_configs)",
     ]
+    if ((!defined(invoker.proguard_enable_obfuscation) ||
+         invoker.proguard_enable_obfuscation) && enable_proguard_obfuscation) {
+      _config_args += [ "--enable-obfuscation" ]
+    }
+    if (defined(invoker.repackage_classes)) {
+      _config_args += [ "--repackage-classes=" + invoker.repackage_classes ]
+    }
+    if (defined(invoker.app_as_shared_lib) && invoker.app_as_shared_lib) {
+      _config_args += [ "--app-as-shared-lib" ]
+    }
+    if (defined(invoker.apply_mapping)) {
+      # Only the main R8 action reads the mapping file; _expectations_target
+      # only formats the path into -applymapping without opening it.
+      _inputs += [ invoker.apply_mapping ]
+      _rebased_apply_mapping_path =
+          rebase_path(invoker.apply_mapping, root_build_dir)
+      _config_args += [ "--apply-mapping=$_rebased_apply_mapping_path" ]
+    }
+    if (defined(invoker.proguard_configs)) {
+      _config_inputs += invoker.proguard_configs
+      _rebased_proguard_configs =
+          rebase_path(invoker.proguard_configs, root_build_dir)
+      _config_args += [ "--proguard-configs=$_rebased_proguard_configs" ]
+    }
+
+    _inputs += _config_inputs
+    _args = [
+              "--min-api=${invoker.min_sdk_version}",
+              "--mapping-output",
+              rebase_path(_mapping_path, root_build_dir),
+              "--keep-radius-output",
+              rebase_path(_keep_radius_path, root_build_dir),
+              "--sdk-jars",
+              "@FileArg($_rebased_build_config:sdk_jars)",
+              "--sdk-api-databases",
+              "@FileArg($_rebased_build_config:sdk_api_databases)",
+              "--sdk-extension-jars",
+              "@FileArg($_rebased_build_config:proguard_classpath_jars)",
+              "--r8-path",
+              rebase_path(_r8_path, root_build_dir),
+              "--custom-r8-path",
+              rebase_path(_custom_r8_path, root_build_dir),
+              "--source-file",
+              _source_file_template,
+            ] + _config_args
     if (treat_warnings_as_errors) {
       _args += [ "--warnings-as-errors" ]
     }
 
-    if ((!defined(invoker.proguard_enable_obfuscation) ||
-         invoker.proguard_enable_obfuscation) && enable_proguard_obfuscation) {
-      _args += [ "--enable-obfuscation" ]
-    }
-    if (defined(invoker.repackage_classes)) {
-      _args += [ "--repackage-classes=" + invoker.repackage_classes ]
-    }
-    if (defined(invoker.apply_mapping)) {
-      _inputs += [ invoker.apply_mapping ]
-      _rebased_apply_mapping_path =
-          rebase_path(invoker.apply_mapping, root_build_dir)
-      args += [ "--apply-mapping=$_rebased_apply_mapping_path" ]
-    }
-
-    if (defined(invoker.proguard_configs)) {
-      _inputs += invoker.proguard_configs
-      _rebased_proguard_configs =
-          rebase_path(invoker.proguard_configs, root_build_dir)
-      _args += [ "--proguard-configs=$_rebased_proguard_configs" ]
-    }
-
-    if (_resource_shrinking && defined(invoker.resources_input)) {
+    if (defined(invoker.resources_input)) {
       _usage_log = "${invoker.resources_output}.log"
       _inputs += [ invoker.resources_input ]
       _outputs += [
@@ -1355,51 +1692,42 @@ if (enable_java_templates) {
           _args += [ "--uses-split=${_feature_module.name}:${_feature_module.uses_split}" ]
         }
 
-        if (_resource_shrinking) {
-          _module_target_dir =
-              get_label_info(_feature_module.module_target, "target_out_dir")
-          _module_target_name =
-              get_label_info(_feature_module.module_target, "name")
-          _module_proto_path =
-              "$_module_target_dir/$_module_target_name.proto.ap_"
-          _module_shrunk_proto_path =
-              "$_module_target_dir/$_module_target_name.shrunk.proto.ap_"
+        _module_target_dir =
+            get_label_info(_feature_module.module_target, "target_out_dir")
+        _module_target_name =
+            get_label_info(_feature_module.module_target, "name")
+        _module_proto_path =
+            "$_module_target_dir/$_module_target_name.proto.ap_"
+        _module_shrunk_proto_path =
+            "$_module_target_dir/$_module_target_name.shrunk.proto.ap_"
 
-          if (_feature_module.name == "base") {
-            _usage_log = "${_module_shrunk_proto_path}.log"
-            _outputs += [ _usage_log ]
-            _args += [
-              "--resources-input",
-              rebase_path(_module_proto_path, root_build_dir),
-              "--resources-output",
-              rebase_path(_module_shrunk_proto_path, root_build_dir),
-              "--resources-usage-log",
-              rebase_path(_usage_log, root_build_dir),
-            ]
-          } else {
-            _args += [
-              "--feature-resources",
-              "${_feature_module.name}:" +
-                  rebase_path(_module_proto_path, root_build_dir) + ":" +
-                  rebase_path(_module_shrunk_proto_path, root_build_dir),
-            ]
-          }
-          _inputs += [ _module_proto_path ]
-          _outputs += [ _module_shrunk_proto_path ]
-          _deps += [ "${_feature_module.module_target}__compile_resources" ]
+        if (_feature_module.name == "base") {
+          _usage_log = "${_module_shrunk_proto_path}.log"
+          _outputs += [ _usage_log ]
+          _args += [
+            "--resources-input",
+            rebase_path(_module_proto_path, root_build_dir),
+            "--resources-output",
+            rebase_path(_module_shrunk_proto_path, root_build_dir),
+            "--resources-usage-log",
+            rebase_path(_usage_log, root_build_dir),
+          ]
+        } else {
+          _args += [
+            "--feature-resources",
+            "${_feature_module.name}:" +
+                rebase_path(_module_proto_path, root_build_dir) + ":" +
+                rebase_path(_module_shrunk_proto_path, root_build_dir),
+          ]
         }
+        _inputs += [ _module_proto_path ]
+        _outputs += [ _module_shrunk_proto_path ]
+        _deps += [ "${_feature_module.module_target}__compile_resources" ]
         _deps += [ _feature_module.build_config_target ]
       }
-      _output_args = []
     } else {
       _args += [
         "--input-paths=@FileArg($_rebased_build_config:processed_classpath)",
-      ]
-
-      # We don't directly set the output arg on the _args variable since it is
-      # shared with the expectation target that uses its own stamp file and
-      # does not take an --output-path.
-      _output_args = [
         "--output-path",
         rebase_path(invoker.output, root_build_dir),
       ]
@@ -1437,17 +1765,37 @@ if (enable_java_templates) {
       _expectations_target =
           "${invoker.top_target_name}_validate_proguard_config"
 
-      action_with_pydeps(_expectations_target) {
-        script = _script
+      # Collect only jars that can carry embedded proguard configs (prebuilts
+      # and jars with additional_jar_files) plus generated proguard_configs
+      # (AAR proguard.txt), so expectation checks do not wait on Java/native
+      # compilation or resource linking.
+      _expectations_jars_target =
+          "${invoker.top_target_name}__proguard_expected_jars"
+      _expectations_jars_file =
+          "$target_gen_dir/${_expectations_jars_target}.json"
 
-        # Need to depend on all deps so that proguard.txt within .aar files get
-        # extracted.
-        deps = _deps
+      generated_file(_expectations_jars_target) {
+        visibility = []
+        visibility = [ ":*" ]
+        walk_deps = invoker.proguard_walk_deps
+        outputs = [ _expectations_jars_file ]
+        output_conversion = "json"
+        data_keys = [ "proguard_embedded_config_jars" ]
+        dep_keys = [
+          "proguard_config_deps",
+          "proguard_embedded_config_jar_deps",
+        ]
+        walk_keys = [ "android_java_walk_keys" ]
+      }
+
+      python_action(_expectations_target) {
+        python_binary = _python_binary
         depfile = "${target_gen_dir}/${target_name}.d"
         inputs = [
-          invoker.build_config,
-          invoker.expected_proguard_config,
-        ]
+                   invoker.build_config,
+                   invoker.expected_proguard_config,
+                   _expectations_jars_file,
+                 ] + _config_inputs
         _actual_file = "$target_gen_dir/$target_name.proguard_configs"
         _failure_file =
             "$expectations_failure_dir/" +
@@ -1456,7 +1804,14 @@ if (enable_java_templates) {
           _actual_file,
           _failure_file,
         ]
-        args = _args + [
+        deps = [
+          ":$_expectations_jars_target",
+          invoker.build_config_dep,
+        ]
+        _rebased_expectations_jars_file =
+            rebase_path(_expectations_jars_file, root_build_dir)
+        args = _config_args + [
+                 "--input-paths=@FileArg($_rebased_expectations_jars_file)",
                  "--depfile",
                  rebase_path(depfile, root_build_dir),
                  "--failure-file",
@@ -1498,19 +1853,19 @@ if (enable_java_templates) {
       not_needed(invoker, [ "disallowed_library_classes" ])
     }
 
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker,
                              [
                                "data",
                                "data_deps",
                                "public_deps",
                              ])
-      script = _script
+      python_binary = _python_binary
       deps = _deps
       inputs = _inputs
       outputs = _outputs
       depfile = "${target_gen_dir}/${target_name}.d"
-      args = _args + _output_args + [
+      args = _args + [
                "--depfile",
                rebase_path(depfile, root_build_dir),
              ]
@@ -1542,7 +1897,7 @@ if (enable_java_templates) {
   #   tiered_stop_at_level_one: Whether to pass --tiered-stop-at-level-one
   #
   template("java_binary_script") {
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
 
       _main_class = invoker.main_class
@@ -1554,7 +1909,7 @@ if (enable_java_templates) {
         _max_heap_size = "1G"
       }
 
-      script = "//build/android/gyp/create_java_binary_script.py"
+      python_binary = "//build/android:create_java_binary_script"
       inputs = [ _build_config ]
       _java_script = "$root_build_dir/bin/$_script_name"
       outputs = [ _java_script ]
@@ -1645,8 +2000,10 @@ if (enable_java_templates) {
         forward_variables_from(invoker,
                                TESTONLY_AND_VISIBILITY + [
                                      "add_view_trace_events",
+                                     "app_as_shared_lib",
                                      "apply_mapping",
                                      "build_config",
+                                     "build_config_dep",
                                      "custom_assertion_handler",
                                      "data",
                                      "data_deps",
@@ -1666,6 +2023,7 @@ if (enable_java_templates) {
                                      "proguard_enable_obfuscation",
                                      "proguard_mapping_path",
                                      "proguard_sourcefile_suffix",
+                                     "proguard_walk_deps",
                                      "repackage_classes",
                                      "resources_input",
                                      "resources_output",
@@ -1693,6 +2051,27 @@ if (enable_java_templates) {
         _input_dex_jars = invoker.input_dex_jars
       }
       _deps = invoker.deps
+      if (defined(invoker.dex_walk_deps)) {
+        assert(!_enable_desugar,
+               "dex_walk_deps only covers __dex targets, not desugar classpath")
+
+        # Walk java targets without depending on them and depend only on the
+        # library __dex targets needed for this merge (or partition).
+        _dex_deps_target = "${target_name}__dex_deps"
+        if (defined(invoker.dex_dep_key)) {
+          _dex_dep_key = invoker.dex_dep_key
+        } else {
+          _dex_dep_key = "android_dex_deps"
+        }
+
+        walk_deps_group(_dex_deps_target) {
+          forward_variables_from(invoker, [ "testonly" ])
+          walk_deps = invoker.dex_walk_deps
+          dep_keys = [ _dex_dep_key ]
+          walk_keys = [ "android_java_walk_keys" ]
+        }
+        _deps += [ ":$_dex_deps_target" ]
+      }
 
       # Per-library dexing discards D8's "global synthetics" (classes shared
       # app-wide, e.g. RecordTag from record desugaring), so the final dex of
@@ -1709,23 +2088,23 @@ if (enable_java_templates) {
             rebase_path(_input_class_jars, root_build_dir)
       }
 
-      action_with_pydeps(target_name) {
+      python_action(target_name) {
         forward_variables_from(invoker,
                                TESTONLY_AND_VISIBILITY + [
                                      "data",
                                      "data_deps",
                                    ])
-        script = "//build/android/gyp/dex.py"
+        python_binary = "//build/android:dex"
         deps = _deps
         depfile = "$target_gen_dir/$target_name.d"
         outputs = [ invoker.output ]
         inputs = native_image_java_paths_for_inputs +
-                 [ _chrome_d8_binary_path ] + _signflinger_inputs
+                 [ _chrome_d8_binary_path ] + signflinger_inputs
         if (_allow_chrome_r8) {
           inputs += [ _chrome_r8_binary_path ]
         }
         if (!use_native_image_inputs) {
-          # Local actions on other hosts run D8 on the JVM. _signflinger_inputs
+          # Local actions on other hosts run D8 on the JVM. signflinger_inputs
           # already includes java_paths_for_inputs.
           inputs += [
             _custom_d8_path,
@@ -1843,7 +2222,7 @@ if (enable_java_templates) {
   }
 
   template("jacoco_instr") {
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker,
                              TESTONLY_AND_VISIBILITY + [
                                    "deps",
@@ -1855,7 +2234,7 @@ if (enable_java_templates) {
       _sources_json_file = "$target_out_dir/${target_name}__jacoco_sources.json"
       _jacococli_jar = "//third_party/jacoco/cipd/lib/jacococli.jar"
 
-      script = "//build/android/gyp/jacoco_instr.py"
+      python_binary = "//build/android:jacoco_instr"
       inputs = invoker.source_files + java_paths_for_inputs + [
                  _jacococli_jar,
                  invoker.input_jar_path,
@@ -1888,8 +2267,8 @@ if (enable_java_templates) {
   }
 
   template("filter_jar") {
-    action_with_pydeps(target_name) {
-      script = "//build/android/gyp/filter_zip.py"
+    python_action(target_name) {
+      python_binary = "//build/android:filter_zip"
       forward_variables_from(invoker,
                              TESTONLY_AND_VISIBILITY + [
                                    "deps",
@@ -1922,14 +2301,14 @@ if (enable_java_templates) {
   }
 
   template("check_for_missing_direct_deps") {
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker,
                              TESTONLY_AND_VISIBILITY + [
                                    "data_deps",
                                    "deps",
                                  ])
-      script = "//build/android/gyp/check_for_missing_direct_deps.py"
-      inputs = java_paths_for_inputs + [
+      python_binary = "//build/android:check_for_missing_direct_deps"
+      inputs = jdk_tools_paths_for_inputs + [
                  invoker.input_jar,
                  invoker.javac_build_config,
                  invoker.targets_build_config,
@@ -1964,9 +2343,6 @@ if (enable_java_templates) {
             rebase_path(invoker.header_jar_path, root_build_dir)
         args += [ "--direct-classpath-jars=$_rebased_header_jar_path" ]
       }
-      if (android_static_analysis == "build_server") {
-        args += [ "--use-build-server" ]
-      }
       if (invoker.include_android_sdk) {
         args += [ "--sdk-classpath-jars=@FileArg($_rebased_turbine_build_config:sdk_interface_jars)" ]
       }
@@ -1977,12 +2353,26 @@ if (enable_java_templates) {
   }
 
   template("merge_manifests") {
-    action_with_pydeps(target_name) {
+    # Produces a dep-only target for merge_manifests() by walking __assetres
+    # deps without depending on them and depending only on targets that produce
+    # generated mergeable manifests (e.g. unpacked AARs), so unrelated resource
+    # changes do not trigger manifest merging.
+    _manifest_deps_target = "${target_name}__deps"
+
+    walk_deps_group(_manifest_deps_target) {
+      forward_variables_from(invoker, [ "testonly" ])
+      walk_deps = invoker.manifest_walk_deps
+      dep_keys = [ "mergeable_android_manifest_deps" ]
+      walk_keys = [ "android_assetres_walk_keys" ]
+    }
+
+    python_action(target_name) {
       assert(
           invoker.min_sdk_version >= min_supported_sdk_version,
           get_label_info(":$target_name", "label_no_toolchain") + " has an unsupported min_sdk_version of ${invoker.min_sdk_version} (min is $min_supported_sdk_version)")
       forward_variables_from(invoker, TESTONLY_AND_VISIBILITY + [ "deps" ])
-      script = "//build/android/gyp/merge_manifest.py"
+      deps += [ ":$_manifest_deps_target" ]
+      python_binary = "//build/android:merge_manifest"
       depfile = "$target_gen_dir/$target_name.d"
 
       inputs = java_paths_for_inputs + [
@@ -2060,14 +2450,14 @@ if (enable_java_templates) {
   #   rtxt_out_path: Path for the generated R.txt file.
   #
   template("prepare_resources") {
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker,
                              TESTONLY_AND_VISIBILITY + [
                                    "deps",
                                    "public_deps",
                                    "sources",
                                  ])
-      script = "//build/android/gyp/prepare_resources.py"
+      python_binary = "//build/android:prepare_resources"
 
       outputs = [
         invoker.resources_zip,
@@ -2130,7 +2520,11 @@ if (enable_java_templates) {
   # Input variables:
   #   android_sdk_dep: The sdk dep that these resources should compile against.
   #
-  #   deps: Specifies the input dependencies for this target.
+  #   deps: (optional) Specifies additional input dependencies for this target.
+  #
+  #   resources_walk_deps: (optional) Targets to walk for android_resources
+  #     __prepare deps via android_resources_rtxt_deps /
+  #     android_assetres_walk_keys.
   #
   #   build_config: Path to the .build_config.json file corresponding to the target.
   #
@@ -2193,15 +2587,27 @@ if (enable_java_templates) {
   #   rtxt_out_path: (optional):
   #       Path for the corresponding generated R.txt file.
   #
-  #   proguard_file: (optional)
-  #       Path to proguard configuration file for this apk target.
-  #
   template("compile_resources") {
     forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
 
-    _deps = invoker.deps + [ invoker.build_config_dep ]
+    _deps = [ invoker.build_config_dep ]
+    if (defined(invoker.deps)) {
+      _deps += invoker.deps
+    }
     if (defined(invoker.android_manifest_dep)) {
       _deps += [ invoker.android_manifest_dep ]
+    }
+    if (defined(invoker.resources_walk_deps)) {
+      # Walk __assetres deps without depending on them and depend only on the
+      # prepare_resources() actions, avoiding unrelated asset or non-java deps.
+      _res_deps_target = "${target_name}__res_deps"
+
+      walk_deps_group(_res_deps_target) {
+        walk_deps = invoker.resources_walk_deps
+        dep_keys = [ "android_resources_rtxt_deps" ]
+        walk_keys = [ "android_assetres_walk_keys" ]
+      }
+      _deps += [ ":$_res_deps_target" ]
     }
 
     if (defined(invoker.arsc_output)) {
@@ -2209,7 +2615,7 @@ if (enable_java_templates) {
     }
     _final_srcjar_path = "${target_gen_dir}/${target_name}.srcjar"
 
-    _script = "//build/android/gyp/compile_resources.py"
+    _python_binary = "//build/android:compile_resources"
 
     _target_sdk_version = invoker.target_sdk_version
     if (defined(invoker.override_target_sdk)) {
@@ -2220,67 +2626,6 @@ if (enable_java_templates) {
       invoker.build_config,
       android_sdk_tools_bundle_aapt2,
       android_sdk_jar,
-
-      # TODO(b/315080809#comment4): remove these files after fixing
-      # build/print_python_deps.py.
-      "//third_party/protobuf/python/google/__init__.py",
-      "//third_party/protobuf/python/google/protobuf/__init__.py",
-      "//third_party/protobuf/python/google/protobuf/compiler/__init__.py",
-      "//third_party/protobuf/python/google/protobuf/compiler/plugin_pb2.py",
-      "//third_party/protobuf/python/google/protobuf/descriptor.py",
-      "//third_party/protobuf/python/google/protobuf/descriptor_database.py",
-      "//third_party/protobuf/python/google/protobuf/descriptor_pb2.py",
-      "//third_party/protobuf/python/google/protobuf/descriptor_pool.py",
-      "//third_party/protobuf/python/google/protobuf/internal/__init__.py",
-      "//third_party/protobuf/python/google/protobuf/internal/api_implementation.py",
-      "//third_party/protobuf/python/google/protobuf/internal/builder.py",
-      "//third_party/protobuf/python/google/protobuf/internal/containers.py",
-      "//third_party/protobuf/python/google/protobuf/internal/decoder.py",
-      "//third_party/protobuf/python/google/protobuf/internal/descriptor_database_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/descriptor_pool_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/descriptor_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/encoder.py",
-      "//third_party/protobuf/python/google/protobuf/internal/enum_type_wrapper.py",
-      "//third_party/protobuf/python/google/protobuf/internal/extension_dict.py",
-      "//third_party/protobuf/python/google/protobuf/internal/field_mask.py",
-      "//third_party/protobuf/python/google/protobuf/internal/generator_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/import_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/import_test_package/__init__.py",
-      "//third_party/protobuf/python/google/protobuf/internal/json_format_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/keywords_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/message_factory_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/message_listener.py",
-      "//third_party/protobuf/python/google/protobuf/internal/message_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/proto_builder_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/python_edition_defaults.py",
-      "//third_party/protobuf/python/google/protobuf/internal/python_message.py",
-      "//third_party/protobuf/python/google/protobuf/internal/reflection_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/service_reflection_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/symbol_database_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/test_util.py",
-      "//third_party/protobuf/python/google/protobuf/internal/testing_refleaks.py",
-      "//third_party/protobuf/python/google/protobuf/internal/text_encoding_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/text_format_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/type_checkers.py",
-      "//third_party/protobuf/python/google/protobuf/internal/unknown_fields_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/well_known_types.py",
-      "//third_party/protobuf/python/google/protobuf/internal/well_known_types_test.py",
-      "//third_party/protobuf/python/google/protobuf/internal/wire_format.py",
-      "//third_party/protobuf/python/google/protobuf/internal/wire_format_test.py",
-      "//third_party/protobuf/python/google/protobuf/json_format.py",
-      "//third_party/protobuf/python/google/protobuf/message.py",
-      "//third_party/protobuf/python/google/protobuf/message_factory.py",
-      "//third_party/protobuf/python/google/protobuf/proto_builder.py",
-      "//third_party/protobuf/python/google/protobuf/pyext/__init__.py",
-      "//third_party/protobuf/python/google/protobuf/pyext/cpp_message.py",
-      "//third_party/protobuf/python/google/protobuf/reflection.py",
-      "//third_party/protobuf/python/google/protobuf/runtime_version.py",
-      "//third_party/protobuf/python/google/protobuf/service_reflection.py",
-      "//third_party/protobuf/python/google/protobuf/symbol_database.py",
-      "//third_party/protobuf/python/google/protobuf/text_encoding.py",
-      "//third_party/protobuf/python/google/protobuf/text_format.py",
-      "//third_party/protobuf/python/google/protobuf/unknown_fields.py",
-      "//third_party/protobuf/python/google/protobuf/util/__init__.py",
     ]
 
     # Remote resource compilation runs on Linux workers, which need the Linux
@@ -2427,17 +2772,6 @@ if (enable_java_templates) {
       ]
     }
 
-    if (defined(invoker.proguard_file)) {
-      _outputs += [ invoker.proguard_file ]
-      _args += [
-        "--proguard-file",
-        rebase_path(invoker.proguard_file, root_build_dir),
-      ]
-      if (optimize_android_resources) {
-        _args += [ "--use-r8-resource-shrinking" ]
-      }
-    }
-
     if (defined(invoker.aapt_locale_allowlist)) {
       _args += [ "--locale-allowlist=${invoker.aapt_locale_allowlist}" ]
     }
@@ -2505,7 +2839,7 @@ if (enable_java_templates) {
       _expectations_target =
           "${invoker.top_target_name}_validate_android_manifest"
 
-      action_with_pydeps(_expectations_target) {
+      python_action(_expectations_target) {
         _actual_file = "${invoker.android_manifest}.normalized"
         _failure_file =
             "$expectations_failure_dir/" +
@@ -2522,7 +2856,7 @@ if (enable_java_templates) {
           invoker.android_manifest_dep,
           invoker.build_config_dep,
         ]
-        script = _script
+        python_binary = _python_binary
         args = _args + [
                  "--expected-file",
                  rebase_path(invoker.expected_android_manifest, root_build_dir),
@@ -2552,8 +2886,8 @@ if (enable_java_templates) {
       _deps += [ ":$_expectations_target" ]
     }
 
-    action_with_pydeps(target_name) {
-      script = _script
+    python_action(target_name) {
+      python_binary = _python_binary
       depfile = "$target_gen_dir/${target_name}.d"
       inputs = _inputs
       outputs = _outputs
@@ -2565,16 +2899,23 @@ if (enable_java_templates) {
     }
   }
 
-  # A template that is used to optimize compiled resources using aapt2 optimize.
+  # A template that is used to optimize and/or convert compiled resources using
+  # aapt2.
   #
   #   proto_input_path:
   #     Path to input compiled .proto.ap_ file.
   #
-  #   resources_configs_paths: (optional)
+  #   skip_optimize: (optional)
+  #     If true, skip `aapt2 optimize` and only run `aapt2 convert`.
+  #
+  #   rtxt_path: (required unless skip_optimize is true)
+  #     Path to R.txt. Used to exclude id/ and mipmap/ resources from collapsing.
+  #
+  #   resources_config_paths: (optional)
   #     List of resource configs to use for optimization.
   #
-  #   optimized_proto_output:
-  #     Path to output optimized .proto.ap_ file.
+  #   optimized_proto_output / optimized_arsc_output:
+  #     Path to output .proto.ap_ or binary .ap_ file.
   #
   #   resources_path_map_out_path: (optional):
   #       Path for the generated map between original resource paths and
@@ -2582,20 +2923,26 @@ if (enable_java_templates) {
   template("optimize_resources") {
     forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
 
-    action_with_pydeps(target_name) {
+    _skip_optimize = defined(invoker.skip_optimize) && invoker.skip_optimize
+
+    python_action(target_name) {
       forward_variables_from(invoker, [ "deps" ])
-      script = "//build/android/gyp/optimize_resources.py"
-      inputs = [
-        android_sdk_tools_bundle_aapt2,
-        invoker.rtxt_path,
-      ]
+      python_binary = "//build/android:optimize_resources"
+      inputs = [ android_sdk_tools_bundle_aapt2 ]
       outputs = []
       args = [
         "--aapt2-path",
         rebase_path(android_sdk_tools_bundle_aapt2, root_build_dir),
-        "--r-text-in",
-        rebase_path(invoker.rtxt_path, root_build_dir),
       ]
+      if (_skip_optimize) {
+        args += [ "--skip-optimize" ]
+      } else {
+        inputs += [ invoker.rtxt_path ]
+        args += [
+          "--r-text-in",
+          rebase_path(invoker.rtxt_path, root_build_dir),
+        ]
+      }
       if (defined(invoker.optimized_proto_output)) {
         _output_path = invoker.optimized_proto_output
       } else {
@@ -2638,12 +2985,31 @@ if (enable_java_templates) {
   #   build_config: Path to APK's build config file. Used to extract the
   #       list of input .jar files from its dependencies.
   #   name: Name of the apk or app bundle (e.g. "Foo.apk").
+  #   pak_assets_walk_deps: (optional) Targets to walk for .pak android_assets
+  #       deps via android_pak_assets_deps / android_assetres_walk_keys.
   #   res_size_info_path: Path to input .ap_.info file (for apks).
   #
   template("create_size_info_files") {
-    action_with_pydeps(target_name) {
-      forward_variables_from(invoker, TESTONLY_AND_VISIBILITY + [ "deps" ])
-      script = "//build/android/gyp/create_size_info_files.py"
+    _deps = invoker.deps
+    if (defined(invoker.pak_assets_walk_deps) &&
+        invoker.pak_assets_walk_deps != []) {
+      # Walk asset/resource graphs without depending on them and depend only on
+      # android_assets() targets that package .pak files (which emit .pak.info).
+      _pak_assets_deps_target = "${target_name}__pak_assets_deps"
+
+      walk_deps_group(_pak_assets_deps_target) {
+        forward_variables_from(invoker, [ "testonly" ])
+        walk_deps = invoker.pak_assets_walk_deps
+        dep_keys = [ "android_pak_assets_deps" ]
+        walk_keys = [ "android_assetres_walk_keys" ]
+      }
+      _deps += [ ":$_pak_assets_deps_target" ]
+    }
+
+    python_action(target_name) {
+      forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
+      deps = _deps
+      python_binary = "//build/android:create_size_info_files"
       _jar_info_path = "$root_build_dir/size-info/${invoker.name}.jar.info"
       outputs = [ _jar_info_path ]
       depfile = "$target_gen_dir/$target_name.d"
@@ -2714,12 +3080,17 @@ if (enable_java_templates) {
   #       be used to generate .info files later used by the supersize tool.
   #   assets_build_config: Path to android_apk .build_config.json containing merged
   #       asset information.
+  #   assets_walk_deps: (optional) Targets to walk for android_assets deps via
+  #       android_assets_deps / android_assetres_walk_keys.
   #   deps: Specifies the dependencies of this target.
   #   dex_paths: List of paths to classes.dex or dex.jar files to include (optional).
   #   expected_libs_and_assets: Verify the list of included native libraries
   #     and assets is consistent with the given expectation file.
   #   expected_libs_and_assets_base: Treat expected_libs_and_assets as a diff
   #     with this file as the base.
+  #   java_walk_deps: (optional) Targets to walk for packaged java resources and
+  #       extracted AAR native libs via java_resources_deps /
+  #       aar_native_libs_deps / android_java_walk_keys.
   #   packaged_resources_path: Path to .ap_ to use.
   #   output_apk_path: Output path for the generated .apk.
   #   min_sdk_version: The minimum Android SDK version this target supports.
@@ -2737,10 +3108,37 @@ if (enable_java_templates) {
   #   keystore_name: Key alias to use.
   #   keystore_password: Keystore password.
   template("package_apk") {
-    forward_variables_from(invoker, TESTONLY_AND_VISIBILITY + [ "public_deps" ])
+    forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
     _is_robolectric_apk =
         defined(invoker.is_robolectric_apk) && invoker.is_robolectric_apk
     _deps = invoker.deps
+    if (defined(invoker.assets_walk_deps) && invoker.assets_walk_deps != []) {
+      # Walk asset/resource graphs without depending on them and depend only on
+      # android_assets() targets that actually package asset files.
+      _assets_deps_target = "${target_name}__assets_deps"
+
+      walk_deps_group(_assets_deps_target) {
+        walk_deps = invoker.assets_walk_deps
+        dep_keys = [ "android_assets_deps" ]
+        walk_keys = [ "android_assetres_walk_keys" ]
+      }
+      _deps += [ ":$_assets_deps_target" ]
+    }
+    if (defined(invoker.java_walk_deps) && invoker.java_walk_deps != []) {
+      # Walk java targets without depending on them and depend only on targets
+      # providing packaged java resources or extracted AAR native libraries.
+      _java_deps_target = "${target_name}__java_deps"
+
+      walk_deps_group(_java_deps_target) {
+        walk_deps = invoker.java_walk_deps
+        dep_keys = [
+          "aar_native_libs_deps",
+          "java_resources_deps",
+        ]
+        walk_keys = [ "android_java_walk_keys" ]
+      }
+      _deps += [ ":$_java_deps_target" ]
+    }
     _native_lib_placeholders = []
     if (defined(invoker.native_lib_placeholders)) {
       _native_lib_placeholders = invoker.native_lib_placeholders
@@ -2751,9 +3149,9 @@ if (enable_java_templates) {
           invoker.secondary_native_lib_placeholders
     }
 
-    _script = "//build/android/gyp/apkbuilder.py"
+    _python_binary = "//build/android:apkbuilder"
 
-    _inputs = [ invoker.packaged_resources_path ] + _signflinger_inputs
+    _inputs = [ invoker.packaged_resources_path ] + signflinger_inputs
 
     _outputs = [ invoker.output_apk_path ]
     _data = [ invoker.output_apk_path ]
@@ -2842,9 +3240,15 @@ if (enable_java_templates) {
       _args += [ "--secondary-android-abi=$android_app_secondary_abi" ]
     }
     if (defined(invoker.loadable_modules) && invoker.loadable_modules != []) {
-      _inputs += invoker.loadable_modules
+      # Checked-in loadable_modules are listed in inputs for gn analyze;
+      # generated ones (e.g. extracted by __unpack_aar via dep_keys) are
+      # tracked by the depfile and Siso handler.
       _rebased_loadable_modules =
           rebase_path(invoker.loadable_modules, root_build_dir)
+      _inputs +=
+          rebase_path(filter_include(_rebased_loadable_modules, [ "../*" ]),
+                      ".",
+                      root_build_dir)
       _args += [ "--native-libs=$_rebased_loadable_modules" ]
     }
     if (defined(invoker.native_libs_filearg)) {
@@ -2860,9 +3264,11 @@ if (enable_java_templates) {
       ]
     }
     if (defined(invoker.secondary_abi_loadable_modules)) {
-      _inputs += invoker.secondary_abi_loadable_modules
       _rebased_secondary_abi_loadable_modules =
           rebase_path(invoker.secondary_abi_loadable_modules, root_build_dir)
+      _inputs +=
+          rebase_path(filter_include(_rebased_secondary_abi_loadable_modules,
+                                     [ "../*" ]), ".", root_build_dir)
       _args +=
           [ "--secondary-native-libs=$_rebased_secondary_abi_loadable_modules" ]
     }
@@ -2877,7 +3283,7 @@ if (enable_java_templates) {
       _expectations_target =
           "${invoker.top_target_name}_validate_libs_and_assets"
 
-      action_with_pydeps(_expectations_target) {
+      python_action(_expectations_target) {
         _actual_file = "$target_gen_dir/$target_name.libs_and_assets"
         _failure_file =
             "$expectations_failure_dir/" +
@@ -2891,7 +3297,7 @@ if (enable_java_templates) {
           _actual_file,
           _failure_file,
         ]
-        script = _script
+        python_binary = _python_binary
         args = _args + [
                  "--expected-file",
                  rebase_path(invoker.expected_libs_and_assets, root_build_dir),
@@ -2915,13 +3321,14 @@ if (enable_java_templates) {
       _deps += [ ":$_expectations_target" ]
     }
 
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
+      forward_variables_from(invoker, [ "public_deps" ])
       depfile = "$target_gen_dir/$target_name.d"
       inputs = _inputs
       deps = _deps
       data = _data
       outputs = _outputs
-      script = _script
+      python_binary = _python_binary
       args = _args + [
                "--depfile",
                rebase_path(depfile, root_build_dir),
@@ -2975,7 +3382,7 @@ if (enable_java_templates) {
   # [1] https://docs.oracle.com/javase/7/docs/api/java/util/ServiceLoader.html
   #
   template("compile_java") {
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker,
                              [ "validations" ] + TESTONLY_AND_VISIBILITY)
 
@@ -3020,10 +3427,10 @@ if (enable_java_templates) {
       }
 
       if (invoker.use_turbine) {
-        script = "//build/android/gyp/turbine.py"
+        python_binary = "//build/android:turbine"
         inputs = [ android_sdk_jar ]
       } else if (invoker.enable_errorprone) {
-        script = "//build/android/gyp/errorprone.py"
+        python_binary = "//build/android:errorprone"
         inputs = []
 
         # errorprone.py uses the native-image only with Chromium's plugin.
@@ -3036,8 +3443,8 @@ if (enable_java_templates) {
           inputs += java_paths_for_inputs
         }
       } else {
-        script = "//build/android/gyp/compile_java.py"
-        inputs = javac_paths_for_inputs
+        python_binary = "//build/android:compile_java"
+        inputs = jdk_tools_paths_for_inputs
       }
 
       if (target_name == "chrome_java__header") {
@@ -3229,9 +3636,6 @@ if (enable_java_templates) {
         if (defined(testonly) && testonly) {
           args += [ "--testonly" ]
         }
-        if (android_static_analysis == "build_server") {
-          args += [ "--use-build-server" ]
-        }
       }
 
       foreach(e, _processor_args) {
@@ -3305,8 +3709,8 @@ if (enable_java_templates) {
       _kotlin_srcjars += [ "$_dep_gen_dir/$_dep_name.srcjar" ]
     }
 
-    action_with_pydeps(target_name) {
-      script = "//build/android/gyp/compile_kt.py"
+    python_action(target_name) {
+      python_binary = "//build/android:compile_kt"
       depfile = "$target_gen_dir/$target_name.d"
       deps = _srcjar_deps + _kotlin_srcjar_deps
       if (defined(invoker.deps)) {
@@ -3395,7 +3799,7 @@ if (enable_java_templates) {
   #   output_jar: Path to output .ijar.
   #
   template("generate_interface_jar") {
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       _ijar_executable =
           "//third_party/android_build_tools/bazel_tools/cipd/ijar"
       forward_variables_from(invoker,
@@ -3405,7 +3809,7 @@ if (enable_java_templates) {
                                    "deps",
                                    "public_deps",
                                  ])
-      script = "//build/android/gyp/ijar.py"
+      python_binary = "//build/android:ijar"
       inputs = [
         invoker.input_jar,
         _ijar_executable,
@@ -3518,7 +3922,11 @@ if (enable_java_templates) {
   #  proguard_mapping_path: Path to .mapping file produced from ProGuard step.
   #  shared_libraries_runtime_deps_file: Optional. Path to a file listing the
   #    native shared libraries required at runtime by the APK.
+  #  shared_libraries_runtime_deps_target: Target that writes
+  #    shared_libraries_runtime_deps_file.
   #  secondary_abi_shared_libraries_runtime_deps_file:
+  #  secondary_abi_shared_libraries_runtime_deps_target: Target that writes
+  #    secondary_abi_shared_libraries_runtime_deps_file.
   #  secondary_native_lib_placeholders: Optional. List of placeholder filenames
   #    to add to the APK for the secondary ABI.
   #  loadable_modules: Optional list of extra native libraries to
@@ -3532,9 +3940,6 @@ if (enable_java_templates) {
   #    resources for this target.
   #  module_pathmap_path: The path of the pathmap file generated when compiling
   #    the resources for the bundle module, if path shortening is enabled.
-  #  base_allowlist_rtxt_path: The path of the R.txt file containing the
-  #    list of string resources to keep in the base split APK for any bundle
-  #    that uses this target.
   #
   # For 'java_binary' and 'robolectric_binary' targets only. Ignored by others:
   #
@@ -3747,14 +4152,14 @@ if (enable_java_templates) {
           }
         }
       } else if (_is_prebuilt && _build_host_jar) {
-        if (defined(invoker.bytecode_rewriter_target)) {
+        if (defined(invoker.bytecode_rewriter)) {
           _processed_jar_path = "$target_out_dir/$target_name.rewritten.jar"
         } else {
           # Skip "process device" step if the step would be just a copy.
           _processed_jar_path = invoker.jar_path
         }
       } else if (_has_sources) {
-        if (defined(invoker.bytecode_rewriter_target)) {
+        if (defined(invoker.bytecode_rewriter)) {
           _processed_jar_path = "$target_out_dir/$target_name.rewritten.jar"
         } else {
           # Filter directly in compile_java.py when no other processing is
@@ -3796,28 +4201,32 @@ if (enable_java_templates) {
       }
     }
 
-    _java_assetres_deps = filter_include(_invoker_deps, java_resource_patterns)
-
-    # Cannot use minus operator because it does not work when the operand has
-    # repeated entries.
-    _invoker_deps_minus_assetres =
-        filter_exclude(_invoker_deps, _java_assetres_deps)
-    _lib_deps =
-        filter_include(_invoker_deps_minus_assetres, java_library_patterns)
-    _non_java_deps = filter_exclude(_invoker_deps_minus_assetres, _lib_deps)
-
+    _java_assetres_deps = []
     _java_header_deps = []  # Turbine / ijar
 
     # It would be more ideal to split this into __host and __javac, but we
     # combine the two concepts to save on a group() target.
     _java_host_deps = []  # Processed host .jar + javac .jar.
-
-    foreach(_lib_dep, _lib_deps) {
-      # Expand //foo/java -> //foo/java:java
-      _lib_dep = get_label_info(_lib_dep, "label_no_toolchain")
-      _java_assetres_deps += [ "${_lib_dep}__assetres" ]
-      _java_header_deps += [ "${_lib_dep}__header" ]
-      _java_host_deps += [ "${_lib_dep}__host" ]
+    _lib_deps = []
+    _lib_walk_deps = []
+    _non_java_deps = []
+    foreach(_dep, _invoker_deps) {
+      # Expand labels before matching patterns like "*android*:resources"
+      # (e.g., ":resources" in //android_webview) and "//foo/java" ->
+      # "//foo/java:java". Keep original _dep for non-Java deps to preserve
+      # toolchains.
+      _dep_label = get_label_info(_dep, "label_no_toolchain")
+      if (filter_include([ _dep_label ], java_resource_patterns) != []) {
+        _java_assetres_deps += [ _dep ]
+      } else if (filter_include([ _dep_label ], java_library_patterns) != []) {
+        _lib_deps += [ _dep_label ]
+        _lib_walk_deps += [ _dep ]
+        _java_assetres_deps += [ "${_dep_label}__assetres" ]
+        _java_header_deps += [ "${_dep_label}__header" ]
+        _java_host_deps += [ "${_dep_label}__host" ]
+      } else {
+        _non_java_deps += [ _dep ]
+      }
     }
 
     # APK and base module targets are special because:
@@ -3847,17 +4256,46 @@ if (enable_java_templates) {
     }
 
     if (_is_prebuilt || _has_sources) {
+      # Only include _non_java_deps in compile classpaths when compile inputs
+      # may be generated (under root_build_dir) or referenced by javac args.
+      _compile_non_java_deps = []
+      if (_non_java_deps != []) {
+        _has_generated_compile_inputs =
+            defined(invoker.javac_args) || defined(invoker.processor_args_javac)
+        if (!_has_generated_compile_inputs) {
+          _compile_input_paths = _source_files + _srcjars
+          if (defined(invoker.input_jars_paths)) {
+            _compile_input_paths += invoker.input_jars_paths
+          }
+          if (defined(invoker.additional_jar_files)) {
+            foreach(_tuple, invoker.additional_jar_files) {
+              _compile_input_paths += [ _tuple[0] ]
+            }
+          }
+          if (_compile_input_paths != []) {
+            # Paths under root_build_dir do not start with "../" once rebased,
+            # so any remaining entry is a generated compile input.
+            _has_generated_compile_inputs =
+                filter_exclude(
+                    rebase_path(_compile_input_paths, root_build_dir),
+                    [ "../*" ]) != []
+          }
+        }
+        if (_has_generated_compile_inputs) {
+          _compile_non_java_deps = _non_java_deps
+        }
+      }
+
       # Classpath deps are used for header and dex targets, they do not need
       # __assetres deps.
-      # _non_java_deps are needed for input_jars_paths that are generated.
       _header_classpath_deps =
-          _non_java_deps + [ ":$_build_config_target_name" ]
+          _compile_non_java_deps + [ ":$_build_config_target_name" ]
       if (!_omit_apk_classpath) {
         _header_classpath_deps += _java_header_deps
       }
 
-      _javac_classpath_deps =
-          _java_host_deps + _non_java_deps + [ ":$_build_config_target_name" ]
+      _javac_classpath_deps = _java_host_deps + _compile_non_java_deps +
+                              [ ":$_build_config_target_name" ]
 
       _include_android_sdk = _requires_android
       if (defined(invoker.include_android_sdk)) {
@@ -3871,14 +4309,17 @@ if (enable_java_templates) {
         }
 
         _header_classpath_deps += [ "${_android_sdk_dep}__header" ]
-        _javac_classpath_deps += [ "${_android_sdk_dep}" ]
+        _javac_classpath_deps += [ "${_android_sdk_dep}__host" ]
       }
     }
 
     # Often needed, but too hard to figure out when ahead of time.
     not_needed([
                  "_header_classpath_deps",
+                 "_java_assetres_deps",
                  "_javac_classpath_deps",
+                 "_lib_deps",
+                 "_lib_walk_deps",
                  "_non_java_deps",
                  "_rjava_srcjar_deps",
                  "_supports_host",
@@ -3890,18 +4331,38 @@ if (enable_java_templates) {
                  rebase_path(_source_files, root_build_dir))
     }
 
+    # Each Android library writes partial lint results that the lint step of
+    # each apk that includes it merges. testonly libraries are skipped:
+    # lint-enabled apks rarely include them, so their analyses would only run
+    # when building "all" (as bots do). An apk that includes one analyzes its
+    # sources in its own __app_analysis step.
+    _enable_lint_analysis =
+        !disable_android_lint && _is_library && _requires_android &&
+        _chromium_code && _has_sources &&
+        current_toolchain == default_toolchain &&
+        !(defined(invoker.testonly) && invoker.testonly)
+    if (_enable_lint_analysis) {
+      _lint_analysis_target_name = "${target_name}__lint_analysis"
+      _lint_analysis_dir = "$target_gen_dir/$_lint_analysis_target_name"
+
+      # The typedefs of this library, for the analyses of its dependents. Lint
+      # reads only zips named annotations.zip.
+      _lint_annotations_target_name = "${target_name}__lint_annotations_zip"
+      _lint_annotations_zip =
+          "$target_gen_dir/$_lint_annotations_target_name/annotations.zip"
+    }
+
     write_build_config(_build_config_target_name) {
       forward_variables_from(invoker,
                              [
                                "aar_path",
                                "annotation_processor_deps",
-                               "base_allowlist_rtxt_path",
-                               "bytecode_rewriter_target",
                                "create_locales_java_list",
                                "direct_deps_only",
                                "enable_lint",
                                "gradle_treat_as_prebuilt",
                                "input_jars_paths",
+                               "lint_reuse_library_analysis",
                                "preferred_dep",
                                "low_classpath_priority",
                                "main_class",
@@ -3934,8 +4395,10 @@ if (enable_java_templates) {
               "res_size_info_path",
               "secondary_abi_loadable_modules",
               "secondary_abi_shared_libraries_runtime_deps_file",
+              "secondary_abi_shared_libraries_runtime_deps_target",
               "secondary_native_lib_placeholders",
               "shared_libraries_runtime_deps_file",
+              "shared_libraries_runtime_deps_target",
               "uses_split",
             ])
       }
@@ -3959,9 +4422,13 @@ if (enable_java_templates) {
       chromium_code = _chromium_code
       build_config = _build_config
       is_prebuilt = _is_prebuilt
+      if (_enable_lint_analysis) {
+        lint_analysis_dir = _lint_analysis_dir
+        lint_annotations_zip = _lint_annotations_zip
+      }
       if (defined(_dex_needs_classpath)) {
         dex_needs_classpath = _dex_needs_classpath
-      } else if (defined(invoker.bytecode_rewriter_target)) {
+      } else if (defined(invoker.bytecode_rewriter)) {
         needs_full_javac_classpath = true
       }
       if (defined(_enable_bytecode_checks) && _enable_bytecode_checks) {
@@ -3979,9 +4446,6 @@ if (enable_java_templates) {
       }
       if (defined(invoker.asset_deps)) {
         possible_config_deps += invoker.asset_deps
-      }
-      if (defined(apk_under_test)) {
-        possible_config_deps += [ apk_under_test ]
       }
       if (defined(_jacoco_instrument) && _jacoco_instrument) {
         possible_config_deps += [ _jacoco_dep ]
@@ -4016,7 +4480,10 @@ if (enable_java_templates) {
         processed_jar_path = _processed_jar_path
       }
       if (_build_device_jar) {
-        dex_path = _dex_path
+        if (!defined(invoker.omit_dex_path_from_build_config) ||
+            !invoker.omit_dex_path_from_build_config) {
+          dex_path = _dex_path
+        }
       }
       if (_source_files != []) {
         target_sources_file = _target_sources_file
@@ -4086,11 +4553,7 @@ if (enable_java_templates) {
         _rjava_target = "${target_name}__rjava"
 
         generate_r_java(_rjava_target) {
-          deps = [ ":$_build_config_target_name" ] + _java_assetres_deps +
-                 _non_java_deps
-          _rtxt_build_config =
-              "$target_gen_dir/$_main_target_name.rtxt.build_config.json"
-          rtxt_build_config = _rtxt_build_config
+          walk_deps = _java_assetres_deps
 
           # Filepath has to be exactly this because compile_java looks for the
           # srcjar of srcjar_deps at $target_gen_dir/$_rjava_target.srcjar.
@@ -4336,31 +4799,57 @@ if (enable_java_templates) {
           }
         }
       }
+
+      if (_enable_lint_analysis) {
+        android_lint_library_analysis(_lint_analysis_target_name) {
+          build_config = _build_config
+          build_config_dep = ":$_build_config_target_name"
+          javac_build_config = _javac_build_config
+          header_jar_path = _header_jar_path
+          header_dep = ":$_header_target_name"
+          annotations_target_name = _lint_annotations_target_name
+          annotations_zip = _lint_annotations_zip
+          lint_gen_dir = _lint_analysis_dir
+          lib_deps = _lib_deps
+          if (defined(_target_sources_file)) {
+            target_sources_file = _target_sources_file
+          }
+
+          # Shards resolve the classes of other shards through the library's
+          # own header jar.
+          enable_shards = !_skip_header_jar
+        }
+      }
     }  # _has_sources
 
     if (_is_prebuilt || _build_device_jar || _build_host_jar) {
       if (_has_sources) {
         _unprocessed_jar_deps = [ ":$_compile_java_target" ]
-      } else {
-        # jars might be generated by a dep.
+      } else if (_non_java_deps != [] &&
+                 (_compile_non_java_deps != [] ||
+                  # Exclude checked-in paths ("../*") to detect generated
+                  # _unprocessed_jar_path under root_build_dir (e.g.
+                  # __unpack_aar).
+                  filter_exclude([ rebase_path(_unprocessed_jar_path,
+                                               root_build_dir) ],
+                                 [ "../*" ]) != [])) {
         _unprocessed_jar_deps = _non_java_deps
+      } else {
+        _unprocessed_jar_deps = []
       }
     }
 
-    if (defined(invoker.bytecode_rewriter_target)) {
+    if (defined(invoker.bytecode_rewriter)) {
       assert(_build_host_jar || _build_device_jar,
              "A host or device jar must be created to use bytecode rewriting")
 
       _rewritten_jar = "$target_out_dir/${target_name}.rewritten.jar"
       _rewritten_jar_target_name = "${target_name}__rewritten"
-      _rewriter_path = root_build_dir + "/bin/helper/" +
-                       get_label_info(invoker.bytecode_rewriter_target, "name")
       _rebased_build_config = rebase_path(_build_config, root_build_dir)
 
-      action_with_pydeps(_rewritten_jar_target_name) {
-        script = "//build/android/gyp/bytecode_rewriter.py"
-        inputs = java_paths_for_inputs + [
-                   _rewriter_path,
+      python_action(_rewritten_jar_target_name) {
+        python_binary = "//build/android:bytecode_rewriter"
+        inputs = bytecode_rewriter_inputs + [
                    _build_config,
                    _unprocessed_jar_path,
                  ]
@@ -4369,8 +4858,8 @@ if (enable_java_templates) {
         args = [
           "--depfile",
           rebase_path(depfile, root_build_dir),
-          "--script",
-          rebase_path(_rewriter_path, root_build_dir),
+          "--tool",
+          invoker.bytecode_rewriter,
           "--classpath",
           "@FileArg($_rebased_build_config:javac_full_classpath)",
           "--classpath",
@@ -4383,8 +4872,7 @@ if (enable_java_templates) {
         if (defined(invoker.bytecode_rewriter_args)) {
           args += invoker.bytecode_rewriter_args
         }
-        deps = _unprocessed_jar_deps + _javac_classpath_deps +
-               [ invoker.bytecode_rewriter_target ]
+        deps = _unprocessed_jar_deps + _javac_classpath_deps
       }
 
       _unprocessed_jar_deps += [ ":$_rewritten_jar_target_name" ]
@@ -4393,16 +4881,25 @@ if (enable_java_templates) {
     }
 
     if (_is_prebuilt) {
-      generate_interface_jar(_header_target_name) {
+      if (_java_header_deps != []) {
+        _ijar_target_name = "${target_name}__ijar"
+      } else {
+        _ijar_target_name = _header_target_name
+      }
+
+      generate_interface_jar(_ijar_target_name) {
         # Always used the unfiltered .jar to create the interface jar so that
         # other targets will resolve filtered classes when depending on
         # BuildConfig, NativeLibraries, etc.
         input_jar = _unprocessed_jar_path
         output_jar = _header_jar_path
-
-        # ijar needs only _unprocessed_jar_deps, but this also needs to export
-        # __header and __build_config targets from deps.
-        deps = _unprocessed_jar_deps + _java_header_deps
+        deps = _unprocessed_jar_deps
+      }
+      if (_java_header_deps != []) {
+        # Export __header targets from deps without making ijar wait on them.
+        group(_header_target_name) {
+          public_deps = [ ":$_ijar_target_name" ] + _java_header_deps
+        }
       }
     }
 
@@ -4458,8 +4955,16 @@ if (enable_java_templates) {
           source_files = _source_files
           target_sources_file = _target_sources_file
 
-          # Needed for generated sources
-          deps = _non_java_deps
+          deps = []
+
+          # Exclude checked-in sources ("../*") so _non_java_deps are only
+          # included when at least one source file is generated under
+          # root_build_dir.
+          if (_non_java_deps != [] &&
+              filter_exclude(rebase_path(_source_files, root_build_dir),
+                             [ "../*" ]) != []) {
+            deps += _non_java_deps
+          }
           if (defined(_filter_jar_target_name)) {
             deps += [ ":$_filter_jar_target_name" ]
             input_jar_path = _filter_jar_path
@@ -4527,9 +5032,7 @@ if (enable_java_templates) {
           # https://crbug.com/827197
           if (compute_inputs_for_analyze && defined(invoker.proguard_configs)) {
             inputs = invoker.proguard_configs
-
-            # For the aapt-generated proguard rules.
-            deps += _non_java_deps + _srcjar_deps + _rjava_srcjar_deps
+            deps += _non_java_deps
           }
         }
       }
@@ -4575,9 +5078,10 @@ if (enable_java_templates) {
       deps = _java_host_deps
       data = []
 
-      if (_build_host_jar) {
+      if (_build_host_jar || _build_device_jar) {
         deps += _processed_jar_deps
-
+      }
+      if (_build_host_jar) {
         # Robolectric tests require these to be on swarming.
         data += [ _processed_jar_path ]
       }
@@ -4589,6 +5093,11 @@ if (enable_java_templates) {
       }
       if (defined(invoker.data_deps)) {
         data_deps = invoker.data_deps
+        metadata = {
+          # Exclude data_deps (e.g. native test helpers) from jni_zero's Java
+          # walk.
+          java_walk_keys = deps
+        }
       }
     }
 
@@ -4599,6 +5108,74 @@ if (enable_java_templates) {
         if (_supports_android || _requires_robolectric ||
             _bypass_platform_checks) {
           deps = _java_assetres_deps
+
+          # Emit deps only if any mergeable manifest is generated (under
+          # root_build_dir).
+          _has_generated_manifest_deps =
+              _non_java_deps != [] &&
+              defined(invoker.mergeable_android_manifests) &&
+              filter_exclude(rebase_path(invoker.mergeable_android_manifests,
+                                         root_build_dir),
+                             [ "../*" ]) != []
+          if (_has_generated_manifest_deps) {
+            deps += _non_java_deps
+          }
+
+          # Only android_resources() reachable through public_deps are visible
+          # to targets that depend on this one.
+          _walk_keys = []
+          if (defined(invoker.public_deps)) {
+            foreach(_dep, invoker.public_deps) {
+              _dep_label = get_label_info(_dep, "label_no_toolchain")
+              if (filter_include([ _dep_label ], java_resource_patterns) !=
+                  []) {
+                _walk_keys += [ _dep ]
+              } else if (filter_include([ _dep_label ],
+                                        java_library_patterns) != []) {
+                _walk_keys += [ "${_dep_label}__assetres" ]
+              }
+            }
+          }
+          metadata = {
+            # Consumed by generate_r_java() to restrict its R.txt metadata walk
+            # to public_deps.
+            android_resources_walk_keys = _walk_keys
+
+            # Consumed by resource, manifest, lint, asset, and size-info walks.
+            android_assetres_walk_keys = _java_assetres_deps
+            if (_has_generated_manifest_deps) {
+              # Consumed by merge_manifests() so it depends on targets
+              # generating mergeable_android_manifests.
+              mergeable_android_manifest_deps = _non_java_deps
+            }
+          }
+        }
+      }
+    }
+
+    if (!disable_android_lint &&
+        (_is_library || _supports_android || _requires_robolectric)) {
+      # The partial lint results of this target and its transitive deps, for
+      # the lint step of apks. Must be defined wherever __assetres is.
+      group("${target_name}__lint_partials") {
+        deps = []
+        foreach(_lib_dep, _lib_deps) {
+          deps += [ "${_lib_dep}__lint_partials" ]
+        }
+        if (_enable_lint_analysis) {
+          deps += [ ":$_lint_analysis_target_name" ]
+        }
+      }
+
+      # The annotations.zip of this target and its transitive deps, for the
+      # analyses of dependents.
+      group("${target_name}__lint_annotations") {
+        deps = []
+        foreach(_lib_dep, _lib_deps) {
+          deps += [ "${_lib_dep}__lint_annotations" ]
+        }
+        if (_enable_lint_analysis) {
+          deps += [ ":$_lint_annotations_target_name" ]
         }
       }
     }
@@ -4607,6 +5184,41 @@ if (enable_java_templates) {
     # 1) To allow building the target explicitly via ninja,
     # 2) To trigger all analysis deps,
     # 3) By custom action() targets that want to use artifacts as inputs.
+    # Exclude checked-in paths ("../*") to detect generated proguard configs
+    # under root_build_dir (e.g. unpacked AAR proguard.txt).
+    _has_generated_proguard_configs =
+        _non_java_deps != [] && defined(invoker.proguard_configs) &&
+        filter_exclude(rebase_path(invoker.proguard_configs, root_build_dir),
+                       [ "../*" ]) != []
+    _has_embedded_proguard_configs =
+        _is_library && _build_host_jar &&
+        (_is_prebuilt || defined(invoker.additional_jar_files))
+    _has_java_resources =
+        _build_host_jar && defined(invoker.include_java_resources) &&
+        invoker.include_java_resources
+    _emit_dex_metadata = defined(_dex_target_name) &&
+                         !(defined(invoker.omit_dex_path_from_build_config) &&
+                           invoker.omit_dex_path_from_build_config)
+    if (_emit_dex_metadata && tiered_dex_assembly) {
+      _rebased_dex_path = rebase_path(_dex_path, root_build_dir)
+      _dex_partition_idx = -1
+      _dex_fallback_idx = -1
+      _idx = 0
+      foreach(_partition, tiered_dex_partitions) {
+        if (defined(_partition.fallback) && _partition.fallback) {
+          _dex_fallback_idx = _idx
+        } else if (_dex_partition_idx == -1 && defined(_partition.patterns) &&
+                   filter_include([ _rebased_dex_path ], _partition.patterns) !=
+                   []) {
+          _dex_partition_idx = _idx
+        }
+        _idx += 1
+      }
+      if (_dex_partition_idx == -1) {
+        _dex_partition_idx = _dex_fallback_idx
+      }
+    }
+
     group(target_name) {
       forward_variables_from(invoker,
                              [
@@ -4626,6 +5238,7 @@ if (enable_java_templates) {
         if (defined(invoker.public_deps)) {
           public_deps += invoker.public_deps
         }
+        _java_walk_deps = _lib_walk_deps
         if (is_cronet_build) {
           # See crbug/1449896 for more details about the metadata fields
           # and why they are added.
@@ -4686,12 +5299,29 @@ if (enable_java_templates) {
           public_deps +=
               filter_exclude(invoker.public_deps, java_target_patterns)
         }
+        _java_walk_deps = []
+      }
+      if (defined(invoker.proguard_enabled) && invoker.proguard_enabled &&
+          defined(_android_sdk_dep)) {
+        # Allow proguard()'s walk_deps to discover sdk_api_database_deps for
+        # default_android_sdk_dep or alternative_android_sdk_dep without
+        # making debug or library builds depend on generate_api_database.
+        deps += [ _android_sdk_dep ]
+        _java_walk_deps += [ _android_sdk_dep ]
       }
       if (defined(_jacoco_instrument) && _jacoco_instrument) {
         deps += [ _jacoco_dep ]
       }
       if (defined(invoker.apk_under_test)) {
         deps += [ invoker.apk_under_test ]
+      }
+      if (defined(invoker.api_database_dep)) {
+        deps += [ invoker.api_database_dep ]
+      }
+      if ((_has_embedded_proguard_configs || _has_java_resources) &&
+          !defined(_process_jar_target_name) && _has_sources) {
+        # Needed so dep_keys can reference :$_compile_java_target directly.
+        deps += [ ":$_compile_java_target" ]
       }
       if (defined(_process_jar_target_name)) {
         public_deps += [ ":$_process_jar_target_name" ]
@@ -4710,24 +5340,82 @@ if (enable_java_templates) {
       if (!defined(data_deps)) {
         data_deps = []
       }
+
+      if (!defined(metadata)) {
+        metadata = {
+        }
+      }
+      metadata.android_java_walk_keys = _java_walk_deps
+
+      # Consumed by jni_zero to walk only Java deps (avoiding __dex,
+      # __assetres, and non-Java deps).
+      metadata.java_walk_keys = [ ":${target_name}__host" ]
+      if (defined(invoker.api_database_dep)) {
+        metadata.sdk_api_database_deps = [ invoker.api_database_dep ]
+      }
+      if (_has_generated_proguard_configs) {
+        metadata.proguard_config_deps = _non_java_deps
+      }
+      if (_has_embedded_proguard_configs) {
+        metadata.proguard_embedded_config_jars =
+            [ rebase_path(_processed_jar_path, root_build_dir) ]
+        metadata.proguard_embedded_config_jar_deps = _processed_jar_deps
+      }
+      if (_has_java_resources) {
+        metadata.java_resources_deps = _processed_jar_deps
+      }
+      if (_emit_dex_metadata) {
+        metadata.android_dex_deps = [ ":$_dex_target_name" ]
+        if (tiered_dex_assembly) {
+          # GN metadata keys must be static identifiers; up to 12 partitions
+          # get dedicated keys and any partition at index >= 12 falls back to
+          # android_dex_deps.
+          # LINT.IfChange(TieredDexPartitionKeys)
+          if (_dex_partition_idx == 0) {
+            metadata.android_dex_deps_0 = [ ":$_dex_target_name" ]
+          } else if (_dex_partition_idx == 1) {
+            metadata.android_dex_deps_1 = [ ":$_dex_target_name" ]
+          } else if (_dex_partition_idx == 2) {
+            metadata.android_dex_deps_2 = [ ":$_dex_target_name" ]
+          } else if (_dex_partition_idx == 3) {
+            metadata.android_dex_deps_3 = [ ":$_dex_target_name" ]
+          } else if (_dex_partition_idx == 4) {
+            metadata.android_dex_deps_4 = [ ":$_dex_target_name" ]
+          } else if (_dex_partition_idx == 5) {
+            metadata.android_dex_deps_5 = [ ":$_dex_target_name" ]
+          } else if (_dex_partition_idx == 6) {
+            metadata.android_dex_deps_6 = [ ":$_dex_target_name" ]
+          } else if (_dex_partition_idx == 7) {
+            metadata.android_dex_deps_7 = [ ":$_dex_target_name" ]
+          } else if (_dex_partition_idx == 8) {
+            metadata.android_dex_deps_8 = [ ":$_dex_target_name" ]
+          } else if (_dex_partition_idx == 9) {
+            metadata.android_dex_deps_9 = [ ":$_dex_target_name" ]
+          } else if (_dex_partition_idx == 10) {
+            metadata.android_dex_deps_10 = [ ":$_dex_target_name" ]
+          } else if (_dex_partition_idx == 11) {
+            metadata.android_dex_deps_11 = [ ":$_dex_target_name" ]
+          }
+          # LINT.ThenChange(//build/config/android/tiered_dex.gni:TieredDexPartitionKeys)
+        }
+      }
     }
   }
 }
 
-# Create a zip archive corresponding to an application bundle module.
+# Create a skeleton module zip and ZipBuilder spec for an app bundle module.
 #
-# Compile all the components of a given android_apk_or_module() target into a
-# zip archive suitable to later create an android_app_bundle() target. This
-# archive's format is very similar to that on an APK, except for a few
-# differences in internal directory layouts, and the fact that resources, as
-# well as xml files, are compiled using a protocol-buffer based format (instead
-# of the regular binary xml + resources.arsc).
-#
-# A final application bundle is built from one or more module bundle modules,
-# plus some configuration file.
+# Emits a lightweight skeleton zip (manifest, inline data, and directory
+# placeholders for bundletool) alongside a ZipBuilder spec referencing all
+# module inputs. create_app_bundle.py uses both to assemble the final
+# android_app_bundle() target without materializing full intermediate module
+# zips.
 #
 # Variables:
-#   module_zip_path: Output module path.
+#   assets_walk_deps: Targets to walk for android_assets deps via
+#     android_assets_deps / android_assetres_walk_keys.
+#   module_zip_path: Output skeleton module zip path.
+#   module_spec_path: Output ZipBuilder spec path.
 #   build_config: Path to build_config of the android_apk_or_module() target.
 #   dex_path: If module is proguarded separately from the base module, dex_path
 #     is the path to its dex file and is passed directly to the creation script.
@@ -4739,6 +5427,9 @@ if (enable_java_templates) {
 #     with this file as the base.
 #   is_multi_abi: If true will add a library placeholder for the missing ABI if
 #     either the primary or the secondary ABI has no native libraries set.
+#   add_64_bit_abi_placeholder: If true, adds a library placeholder for the
+#     64-bit counterpart of the 32-bit target_cpu if the module contains
+#     native libraries.
 #   module_name: The module's name.
 #   native_libraries_config: Path to file listing native libraries to be
 #     packaged into each module.
@@ -4751,24 +5442,39 @@ template("create_android_app_bundle_module") {
       rebase_path(invoker.app_bundle_build_config, root_build_dir)
 
   forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
-  _deps = invoker.deps
-  _script = "//build/android/gyp/apkbuilder.py"
+
+  # Walk asset/resource graphs without depending on them and depend only on
+  # android_assets() targets that actually package asset files.
+  _assets_deps_target = "${target_name}__assets_deps"
+
+  walk_deps_group(_assets_deps_target) {
+    walk_deps = invoker.assets_walk_deps
+    dep_keys = [ "android_assets_deps" ]
+    walk_keys = [ "android_assetres_walk_keys" ]
+  }
+  _deps = invoker.deps + [ ":$_assets_deps_target" ]
+  _python_binary = "//build/android:apkbuilder"
 
   # NOTE: Compared to the inputs of the "package_apk" template action,
-  #       this list is much smaller, since signing is never done by
-  #       apkbuilder.py --format=bundle-module. Other dependencies like
-  #       extra native libraries are all pulled from the .build_config.json
-  #       through @FileArg() references (see below) and will be listed in the
-  #       generated depfile instead.
+  #       this list is much smaller, since apkbuilder.py --format=bundle-module
+  #       neither signs nor invokes signflinger. Native library paths are only
+  #       recorded in the zipspec (tracked in create_app_bundle.py's depfile);
+  #       other @FileArg() inputs (resources, dex, assets) are listed in this
+  #       action's depfile instead.
   _inputs = [
-              invoker.build_config,
-              invoker.app_bundle_build_config,
-            ] + _signflinger_inputs
-  _outputs = [ invoker.module_zip_path ]
+    invoker.build_config,
+    invoker.app_bundle_build_config,
+  ]
+  _outputs = [
+    invoker.module_zip_path,
+    invoker.module_spec_path,
+  ]
   _args = [
     "--format=bundle-module",
     "--output-apk",
     rebase_path(invoker.module_zip_path, root_build_dir),
+    "--output-spec",
+    rebase_path(invoker.module_spec_path, root_build_dir),
   ]
   if (defined(invoker.proto_resources_path)) {
     _args += [
@@ -4798,11 +5504,20 @@ template("create_android_app_bundle_module") {
       "--secondary-native-lib-placeholders=@FileArg($_rebased_build_config:native:secondary_abi_placeholders)",
     ]
   }
-  if (defined(invoker.is_multi_abi) && invoker.is_multi_abi) {
-    _args += [ "--is-multi-abi" ]
+  _is_multi_abi = defined(invoker.is_multi_abi) && invoker.is_multi_abi
+  if (defined(invoker.add_64_bit_abi_placeholder) &&
+      invoker.add_64_bit_abi_placeholder) {
+    assert(target_cpu == "arm" || target_cpu == "x86",
+           "add_64_bit_abi_placeholder not supported for $target_cpu")
+    _placeholder_abi = "arm64-v8a"
+    if (target_cpu == "x86") {
+      _placeholder_abi = "x86_64"
+    }
+    _args += [ "--secondary-android-abi=$_placeholder_abi" ]
+    _is_multi_abi = true
   }
-  if (defined(invoker.uncompress_dex) && invoker.uncompress_dex) {
-    _args += [ "--uncompress-dex" ]
+  if (_is_multi_abi) {
+    _args += [ "--is-multi-abi" ]
   }
   if (defined(invoker.extra_assets)) {
     _args += [ "--assets=${invoker.extra_assets}" ]
@@ -4817,14 +5532,10 @@ template("create_android_app_bundle_module") {
     _args += [ "--dex-file=@FileArg($_rebased_build_config:final_dex_path)" ]
   }
 
-  if (treat_warnings_as_errors) {
-    _args += [ "--warnings-as-errors" ]
-  }
-
   if (defined(invoker.expected_libs_and_assets)) {
     _expectations_target = "${invoker.top_target_name}_validate_libs_and_assets"
 
-    action_with_pydeps(_expectations_target) {
+    python_action(_expectations_target) {
       _actual_file = "$target_gen_dir/$target_name.libs_and_assets"
       _failure_file = "$expectations_failure_dir/" +
                       string_replace(invoker.expected_libs_and_assets, "/", "_")
@@ -4840,7 +5551,7 @@ template("create_android_app_bundle_module") {
         _actual_file,
         _failure_file,
       ]
-      script = _script
+      python_binary = _python_binary
       args = _args + [
                "--expected-file",
                rebase_path(invoker.expected_libs_and_assets, root_build_dir),
@@ -4864,11 +5575,11 @@ template("create_android_app_bundle_module") {
     _deps += [ ":$_expectations_target" ]
   }
 
-  action_with_pydeps(target_name) {
+  python_action(target_name) {
     deps = _deps
     inputs = _inputs
     outputs = _outputs
-    script = _script
+    python_binary = _python_binary
     depfile = "$target_gen_dir/$target_name.d"
     args = _args + [
              "--depfile",
@@ -4878,14 +5589,14 @@ template("create_android_app_bundle_module") {
 }
 
 template("rename_jar_classes") {
-  action_with_pydeps(target_name) {
+  python_action(target_name) {
     forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
     forward_variables_from(invoker,
                            [
                              "deps",
                              "public_deps",
                            ])
-    script = "//build/android/gyp/rename_java_classes.py"
+    python_binary = "//build/android:rename_java_classes"
     inputs = [
       _r8_path,
       invoker.input,

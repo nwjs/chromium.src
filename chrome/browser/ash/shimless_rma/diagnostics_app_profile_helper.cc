@@ -30,13 +30,14 @@
 #include "chrome/browser/web_applications/isolated_web_apps/commands/install_isolated_web_app_command.h"
 #include "chrome/browser/web_applications/isolated_web_apps/install/isolated_web_app_install_source.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
+#include "chrome/browser/web_applications/isolated_web_apps/iwa_command_scheduler.h"
 #include "chrome/browser/web_applications/isolated_web_apps/iwa_permissions_policy_cache.h"
 #include "chrome/browser/web_applications/web_app.h"
 #include "chrome/browser/web_applications/web_app_command_scheduler.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
-#include "chrome/common/chromeos/extensions/chromeos_system_extension_info.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "chromeos/ash/experiences/extensions/common/telemetry/chromeos_system_extension_info.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/web_package/signed_web_bundles/signed_web_bundle_id.h"
 #include "components/webapps/browser/uninstall_result_code.h"
@@ -259,12 +260,9 @@ void InstallIsolatedWebApp(
   auto install_source = web_app::IsolatedWebAppInstallSource::FromShimlessRma(
       web_app::IwaSourceBundleProdModeWithFileOp(
           state->swbn_path, web_app::IwaSourceBundleProdFileOp::kCopy));
-  state->delegate->GetWebAppCommandScheduler(state->context)
-      ->InstallIsolatedWebApp(
-          url_info, install_source,
-          /*expected_version=*/std::nullopt, /*optional_keep_alive=*/nullptr,
-          /*optional_profile_keep_alive=*/nullptr,
-          base::BindOnce(&OnIsolatedWebAppInstalled, std::move(state)));
+  state->delegate->InstallIsolatedWebApp(
+      state->context, url_info, install_source,
+      base::BindOnce(&OnIsolatedWebAppInstalled, std::move(state)));
 }
 
 void OnIsolatedWebAppRemoved(
@@ -305,11 +303,10 @@ void PrepareIsolatedWebApp(
   // It is safe to run uninstall job here since Shimless RMA is the only install
   // source for the third-party diagnostics IWA.
   // Note that the flow will be broken if there are multiple install sources.
-  state->delegate->GetWebAppCommandScheduler(state->context)
-      ->RemoveInstallManagementMaybeUninstall(
-          url_info.app_id(), web_app::WebAppManagement::Type::kIwaShimlessRma,
-          webapps::WebappUninstallSource::kUnknown,
-          base::BindOnce(&OnIsolatedWebAppRemoved, std::move(state)));
+  state->delegate->RemoveShimlessRmaKnownIwa(
+      state->context, url_info.app_id(),
+      webapps::WebappUninstallSource::kUnknown,
+      base::BindOnce(&OnIsolatedWebAppRemoved, std::move(state)));
 }
 
 void CheckExtensionIsReady(
@@ -499,13 +496,33 @@ DiagnosticsAppProfileHelperDelegate::GetServiceWorkerContextForExtensionId(
       extension_id, browser_context);
 }
 
-web_app::WebAppCommandScheduler*
-DiagnosticsAppProfileHelperDelegate::GetWebAppCommandScheduler(
-    content::BrowserContext* browser_context) {
+void DiagnosticsAppProfileHelperDelegate::InstallIsolatedWebApp(
+    content::BrowserContext* browser_context,
+    const web_app::IsolatedWebAppUrlInfo& url_info,
+    const web_app::IsolatedWebAppInstallSource& install_source,
+    InstallIsolatedWebAppCallback callback) {
   auto* web_app_provider = web_app::WebAppProvider::GetForWebApps(
       Profile::FromBrowserContext(browser_context));
   CHECK(web_app_provider);
-  return &web_app_provider->scheduler();
+  web_app::IwaCommandScheduler::From(*web_app_provider)
+      .InstallIsolatedWebApp(url_info, install_source,
+                             /*expected_version=*/std::nullopt,
+                             /*optional_keep_alive=*/nullptr,
+                             /*optional_profile_keep_alive=*/nullptr,
+                             std::move(callback));
+}
+
+void DiagnosticsAppProfileHelperDelegate::RemoveShimlessRmaKnownIwa(
+    content::BrowserContext* browser_context,
+    const webapps::AppId& app_id,
+    webapps::WebappUninstallSource uninstall_source,
+    base::OnceCallback<void(webapps::UninstallResultCode)> callback) {
+  auto* web_app_provider = web_app::WebAppProvider::GetForWebApps(
+      Profile::FromBrowserContext(browser_context));
+  CHECK(web_app_provider);
+  web_app_provider->scheduler().RemoveInstallManagementMaybeUninstall(
+      app_id, web_app::WebAppManagement::Type::kIwaShimlessRma,
+      uninstall_source, std::move(callback));
 }
 
 const web_app::WebApp* DiagnosticsAppProfileHelperDelegate::GetWebAppByIdUnsafe(

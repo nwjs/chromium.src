@@ -167,7 +167,10 @@ SharedWorkerHost::SharedWorkerHost(
     scoped_refptr<SiteInstanceImpl> site_instance,
     std::vector<network::mojom::ContentSecurityPolicyPtr>
         content_security_policies,
-    scoped_refptr<PolicyContainerHost> creator_policy_container_host)
+    scoped_refptr<PolicyContainerHost> creator_policy_container_host,
+    net::StorageAccessApiStatus storage_access_api_status,
+    base::flat_set<url::Origin> creator_cos_scope_ceiling,
+    WeakDocumentPtr creator_document)
     : service_(service),
       token_(blink::SharedWorkerToken()),
       instance_(instance),
@@ -184,7 +187,10 @@ SharedWorkerHost::SharedWorkerHost(
                                             ukm::SourceIdType::WORKER_ID)),
       reporting_source_(base::UnguessableToken::Create()),
       creator_policy_container_host_(std::move(creator_policy_container_host)),
-      network_restrictions_id_(base::UnguessableToken::Create()) {
+      creator_cos_scope_ceiling_(std::move(creator_cos_scope_ceiling)),
+      creator_document_(std::move(creator_document)),
+      network_restrictions_id_(base::UnguessableToken::Create()),
+      storage_access_api_status_(storage_access_api_status) {
   CHECK(GetProcessHost(), base::NotFatalUntil::M160);
   CHECK(GetProcessHost()->IsInitializedAndNotDead(), base::NotFatalUntil::M160);
   CHECK(creator_policy_container_host_);
@@ -372,7 +378,7 @@ void SharedWorkerHost::Start(
       mojo::Clone(content_security_policies_),
       std::move(outside_fetch_client_settings_object),
       std::move(outside_settings_reporter), instance_.same_site_cookies(),
-      instance_.extended_lifetime(), instance_.permissions_policy()));
+      instance_.extended_lifetime(), instance_.allow_parameter()));
 
   auto renderer_preferences = blink::RendererPreferences();
   UpdateRendererPreferencesForWorkerHelper(
@@ -395,8 +401,17 @@ void SharedWorkerHost::Start(
   // Set up BrowserInterfaceBroker interface
   mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker>
       browser_interface_broker;
-  broker_receiver_.Bind(
-      browser_interface_broker.InitWithNewPipeAndPassReceiver());
+  mojo::PendingReceiver<blink::mojom::BrowserInterfaceBroker> broker_receiver =
+      browser_interface_broker.InitWithNewPipeAndPassReceiver();
+  if (base::FeatureList::IsEnabled(
+          blink::features::kPermissionsPolicyForSharedWorkers)) {
+    // Defer binding until `SetPermissionsPolicyHeader()` has initialized
+    // `permissions_policy_`, so binders checking `IsFeatureEnabled()` cannot
+    // race with header delivery.
+    pending_broker_receiver_ = std::move(broker_receiver);
+  } else {
+    broker_receiver_.Bind(std::move(broker_receiver));
+  }
 
   // Set the default factory to the bundle for subresource loading to pass to
   // the renderer.
@@ -496,8 +511,8 @@ void SharedWorkerHost::Start(
       receiver_.BindNewPipeAndPassRemote(), std::move(worker_receiver_),
       std::move(browser_interface_broker), ukm_source_id_,
       instance_.DoesRequireCrossSiteRequestForCookies(),
-      std::move(coep_reporting_observer), std::move(dip_reporting_observer),
-      cross_origin_isolated);
+      storage_access_api_status_, std::move(coep_reporting_observer),
+      std::move(dip_reporting_observer), cross_origin_isolated);
   if (service_worker_handle_ &&
       service_worker_handle_->service_worker_client()) {
     service_worker_handle_->service_worker_client()->SetContainerReady();
@@ -702,7 +717,8 @@ void SharedWorkerHost::CreateWebTransportConnector(
       std::make_unique<WebTransportConnectorImpl>(
           GetProcessHost()->GetDeprecatedID(), /*frame=*/nullptr,
           WeakDocumentPtr(), origin, GetNetworkAnonymizationKey(),
-          worker_client_security_state_->Clone(), network_restrictions_id_),
+          worker_client_security_state_->Clone(), network_restrictions_id_,
+          GetDevToolsToken()),
       std::move(receiver));
 }
 
@@ -982,6 +998,24 @@ void SharedWorkerHost::OnFeatureUsed(blink::mojom::WebFeature feature) {
   }
 }
 
+void SharedWorkerHost::SetPermissionsPolicyHeader(
+    const network::ParsedPermissionsPolicy& permissions_policy_header) {
+  if (!base::FeatureList::IsEnabled(
+          blink::features::kPermissionsPolicyForSharedWorkers)) {
+    mojo::ReportBadMessage("SWH_PERMISSIONS_POLICY_DISABLED");
+    return;
+  }
+  if (permissions_policy_) {
+    mojo::ReportBadMessage("SWH_PERMISSIONS_POLICY_HEADER_ALREADY_SET");
+    return;
+  }
+  permissions_policy_ = network::PermissionsPolicy::CreateFromInheritedPolicy(
+      instance_.allow_parameter(), permissions_policy_header,
+      instance_.renderer_origin());
+  CHECK(pending_broker_receiver_.is_valid());
+  broker_receiver_.Bind(std::move(pending_broker_receiver_));
+}
+
 void SharedWorkerHost::RenderProcessHostDestroyed(RenderProcessHost* host) {
   // Remove `this` as a RenderProcessHost observer. The destructor for `this`
   // also calls RemoveObserver, but the process may be cleared by the time that
@@ -1040,6 +1074,11 @@ net::NetworkAnonymizationKey SharedWorkerHost::GetNetworkAnonymizationKey()
 
 const blink::StorageKey& SharedWorkerHost::GetWorkerStorageKey() const {
   return instance().worker_storage_key();
+}
+
+bool SharedWorkerHost::IsFeatureEnabled(
+    network::mojom::PermissionsPolicyFeature feature) const {
+  return permissions_policy_ && permissions_policy_->IsFeatureEnabled(feature);
 }
 
 void SharedWorkerHost::ReportNoBinderForInterface(const std::string& error) {

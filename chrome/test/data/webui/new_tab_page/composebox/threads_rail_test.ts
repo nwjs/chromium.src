@@ -5,13 +5,13 @@
 import type {LhsRailConfig, ThreadsRailElement} from 'chrome://new-tab-page/lazy_load.js';
 import {ComposeboxWindowProxy, LhsClientAction, ThreadsRailAction} from 'chrome://new-tab-page/lazy_load.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
-import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {assertEquals, assertFalse, assertNear, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import type {MetricsTracker} from 'chrome://webui-test/metrics_test_support.js';
 import {fakeMetricsPrivate} from 'chrome://webui-test/metrics_test_support.js';
 import type {TestMock} from 'chrome://webui-test/test_mock.js';
 import {eventToPromise, isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
-import {installMock} from '../test_support.js';
+import {installMock, LAYOUT_TOLERANCE_PX} from '../test_support.js';
 
 const AIM_THREADS_GOOGLE_SEARCH_LABEL = 'Google Search';
 const GOOGLE_BASE_URL = 'https://www.google.com/';
@@ -357,9 +357,48 @@ suite('NewTabPageThreadsRailTest', () => {
             ThreadsRailAction.RAIL_BACKGROUND_CLICKED));
   });
 
-  test('suppresses stale pointer hover after leaving inert', async () => {
+  test(
+      'omits logo button and preserves layout when hideLogo is true',
+      async () => {
+        await createThreadsRail({
+          items: [
+            {
+              iconSvg: '<svg></svg>',
+              name: 'AI Mode history',
+              clientAction: LhsClientAction.EXPAND_RAIL,
+            },
+          ],
+        });
+        const rail =
+            threadsRailElement.shadowRoot.querySelector<HTMLElement>('#rail')!;
+        const iconsContainer =
+            threadsRailElement.shadowRoot.querySelector<HTMLElement>(
+                '#iconsContainer')!;
+        const defaultWidth = rail.offsetWidth;
+        const defaultIconsTop = iconsContainer.getBoundingClientRect().top -
+            rail.getBoundingClientRect().top;
+
+        threadsRailElement.hideLogo = true;
+        await microtasksFinished();
+
+        assertFalse(
+            !!threadsRailElement.shadowRoot.querySelector('#logoButton'));
+        assertEquals(defaultWidth, rail.offsetWidth);
+        assertNear(
+            defaultIconsTop,
+            iconsContainer.getBoundingClientRect().top -
+                rail.getBoundingClientRect().top,
+            LAYOUT_TOLERANCE_PX);
+      });
+
+  test('focuses the item with the requested action', async () => {
     await createThreadsRail({
       items: [
+        {
+          iconSvg: '<svg></svg>',
+          name: 'New thread',
+          clientAction: LhsClientAction.FOCUS_REALBOX_AIM,
+        },
         {
           iconSvg: '<svg></svg>',
           name: 'Open sidebar',
@@ -368,66 +407,70 @@ suite('NewTabPageThreadsRailTest', () => {
       ],
     });
 
-    const rail =
-        threadsRailElement.shadowRoot.querySelector<HTMLElement>('#rail');
-    assertTrue(!!rail);
+    const newThreadButton =
+        threadsRailElement.shadowRoot.querySelector<HTMLElement>(
+            '[data-index="0"]')!;
     const expandButton =
         threadsRailElement.shadowRoot.querySelector<HTMLElement>(
-            '[data-index="0"]');
-    assertTrue(!!expandButton);
+            '[data-index="1"]')!;
 
-    // Initial render does not suppress pointer hover.
-    assertFalse(threadsRailElement.hasAttribute('suppress-pointer-hover_'));
-    assertEquals('auto', getComputedStyle(expandButton).pointerEvents);
+    threadsRailElement.focusItemWithAction(LhsClientAction.FOCUS_REALBOX_AIM);
+    assertEquals(newThreadButton, threadsRailElement.shadowRoot.activeElement);
 
-    // Becoming inert does not suppress pointer hover.
-    threadsRailElement.inert = true;
+    threadsRailElement.focusItemWithAction(LhsClientAction.EXPAND_RAIL);
     await microtasksFinished();
-    assertTrue(threadsRailElement.hasAttribute('inert'));
-    assertFalse(threadsRailElement.hasAttribute('suppress-pointer-hover_'));
 
-    // Leaving inert suppresses pointer hit-testing so Blink's hover
-    // recomputation at a stale mouse position cannot re-trigger :hover.
-    threadsRailElement.inert = false;
-    await microtasksFinished();
-    assertFalse(threadsRailElement.hasAttribute('inert'));
-    assertTrue(threadsRailElement.hasAttribute('suppress-pointer-hover_'));
-    assertEquals('none', getComputedStyle(rail).pointerEvents);
-    assertEquals('none', getComputedStyle(expandButton).pointerEvents);
-
-    // A real pointermove restores pointer hit-testing.
-    window.dispatchEvent(new PointerEvent('pointermove'));
-    await microtasksFinished();
-    assertFalse(threadsRailElement.hasAttribute('suppress-pointer-hover_'));
-    assertEquals('auto', getComputedStyle(expandButton).pointerEvents);
+    assertEquals(expandButton, threadsRailElement.shadowRoot.activeElement);
   });
 
   test(
-      'keeps rail buttons focusable while pointer hover is suppressed',
+      'aligns rail width, logo, and icons container in LTR and RTL',
       async () => {
+        const emptyRail =
+            threadsRailElement.shadowRoot.querySelector<HTMLElement>('#rail')!;
+        assertEquals(64, emptyRail.offsetWidth);
+
         await createThreadsRail({
           items: [
             {
               iconSvg: '<svg></svg>',
-              name: 'Open sidebar',
+              name: 'AI Mode history',
               clientAction: LhsClientAction.EXPAND_RAIL,
             },
           ],
         });
 
-        const expandButton =
+        const rail =
+            threadsRailElement.shadowRoot.querySelector<HTMLElement>('#rail')!;
+        const logoButton =
             threadsRailElement.shadowRoot.querySelector<HTMLElement>(
-                '[data-index="0"]')!;
+                '#logoButton')!;
+        const iconsContainer =
+            threadsRailElement.shadowRoot.querySelector<HTMLElement>(
+                '#iconsContainer')!;
 
-        threadsRailElement.inert = true;
-        await microtasksFinished();
-        threadsRailElement.inert = false;
-        await microtasksFinished();
-        assertTrue(threadsRailElement.hasAttribute('suppress-pointer-hover_'));
+        assertEquals(64, rail.offsetWidth);
+        const ltrRailRect = rail.getBoundingClientRect();
+        const ltrLogoRect = logoButton.getBoundingClientRect();
+        const ltrIconsRect = iconsContainer.getBoundingClientRect();
+        assertNear(
+            ltrRailRect.left + 12, ltrLogoRect.left, LAYOUT_TOLERANCE_PX);
+        assertNear(ltrRailRect.top + 30, ltrLogoRect.top, LAYOUT_TOLERANCE_PX);
+        assertNear(ltrRailRect.top + 88, ltrIconsRect.top, LAYOUT_TOLERANCE_PX);
 
-        expandButton.focus();
-        await microtasksFinished();
-        assertEquals(expandButton, threadsRailElement.shadowRoot.activeElement);
-        assertTrue(threadsRailElement.hasAttribute('suppress-pointer-hover_'));
+        document.documentElement.dir = 'rtl';
+        try {
+          const rtlRailRect = rail.getBoundingClientRect();
+          const rtlLogoRect = logoButton.getBoundingClientRect();
+          const rtlIconsRect = iconsContainer.getBoundingClientRect();
+          assertNear(
+              rtlRailRect.right - 12, rtlLogoRect.right, LAYOUT_TOLERANCE_PX);
+          assertNear(
+              rtlRailRect.top + 30, rtlLogoRect.top, LAYOUT_TOLERANCE_PX);
+          assertNear(
+              rtlRailRect.top + 88, rtlIconsRect.top, LAYOUT_TOLERANCE_PX);
+        } finally {
+          document.documentElement.dir = '';
+        }
       });
 });

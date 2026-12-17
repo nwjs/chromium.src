@@ -55,7 +55,7 @@ using ::chrome_test_util::PrimaryToolbar;
 // visible.
 id<GREYMatcher> ReaderModeBadge() {
   NSString* const badge_identifier =
-      [ChromeEarlGrey isProactiveSuggestionsFrameworkEnabled]
+      [ChromeEarlGrey isPageActionMenuEnabled]
           ? kBadgeButtonReaderModeAccessibilityIdentifier
           : kReaderModeChipViewAccessibilityIdentifier;
   return grey_allOf(grey_accessibilityID(badge_identifier),
@@ -117,7 +117,7 @@ id<GREYMatcher> VisibleContextMenuItem(int message_id) {
 
 // Returns the Contextual Panel's entrypoint view GREY matcher.
 id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
-  if ([ChromeEarlGrey isProactiveSuggestionsFrameworkEnabled]) {
+  if ([ChromeEarlGrey isPageActionMenuEnabled]) {
     return grey_allOf(
         grey_accessibilityID(kLocationBarBadgeImageViewIdentifier),
         grey_interactable(), nil);
@@ -201,15 +201,13 @@ std::unique_ptr<net::test_server::HttpResponse> HandleReaderModeTestRequests(
       feature_engagement::kIPHiOSReaderModeLargeOmniboxEntrypointFeature.name;
 
   if ([self isRunningTest:@selector(testTurnOnReaderModeViaPageActionMenu)] ||
-      [self isRunningTest:@selector(testReaderModeDistillationFailure)] ||
-      [self isRunningTest:@selector(testReaderModeDistillationTimeout)] ||
       [self isRunningTest:@selector(testReaderModeChipShowsAIHubIfAvailable)] ||
       [self isRunningTest:@selector(
                               testPageActionMenuDismissedOnReaderModeHide)] ||
       [self isRunningTest:@selector(
-                              testSampleContextualChipVisibleInReaderMode)]) {
+                              testSampleContextualChipVisibleInReaderMode)] ||
+      [self isRunningTest:@selector(testReaderModeChipHiddenInReaderMode)]) {
     config.features_enabled.push_back(kPageActionMenu);
-    config.features_enabled.push_back(kProactiveSuggestionsFramework);
   } else {
     // Force an app restart before any tests that require the Gemini kill
     // switch. This is required to ensure that
@@ -222,13 +220,21 @@ std::unique_ptr<net::test_server::HttpResponse> HandleReaderModeTestRequests(
 
   // TODO(crbug.com/517120013): Fix or clean up legacy contextual panel and
   // incognito badge tests under Chrome Next.
-  if ([self isRunningTest:@selector(testReaderModeDistillationFailure)] ||
+  if ([self
+          isRunningTest:
+              @selector(
+                  testToggleReaderModeInContextualPanelEntrypointForDistillablePage)] ||
+      [self isRunningTest:@selector(testReaderModeDistillationFailure)] ||
       [self isRunningTest:@selector(testReaderModeDistillationTimeout)] ||
       [self isRunningTest:@selector(testTurnOnReaderModeViaPageActionMenu)] ||
       [self isRunningTest:
                 @selector(
                     testToggleReaderModeForDistillablePageInIncognitoMode)] ||
-      [self isRunningTest:@selector(testReaderModeBadgeVisibleInIncognito)]) {
+      [self isRunningTest:@selector(testReaderModeBadgeVisibleInIncognito)] ||
+      [self
+          isRunningTest:
+              @selector(
+                  testReaderModeChipVisibleWhenLeavingReaderModeWithPageActionMenuDisabled)]) {
     config.features_disabled.push_back(kChromeNextIa);
   }
 
@@ -238,7 +244,6 @@ std::unique_ptr<net::test_server::HttpResponse> HandleReaderModeTestRequests(
   }
   if ([self isRunningTest:@selector(
                               testSampleContextualChipVisibleInReaderMode)]) {
-    config.features_enabled.push_back(kProactiveSuggestionsFramework);
     config.features_enabled.push_back(kContextualPanelForceShowEntrypoint);
   }
   return config;
@@ -248,7 +253,7 @@ std::unique_ptr<net::test_server::HttpResponse> HandleReaderModeTestRequests(
 
 // Opens Reader mode via the contextual panel badge entrypoint UI.
 - (void)openReaderModeWithBadgeEntrypoint {
-  if ([ChromeEarlGrey isProactiveSuggestionsFrameworkEnabled]) {
+  if ([ChromeEarlGrey isPageActionMenuEnabled]) {
     // Tap the AI hub entrypoint.
     id<GREYMatcher> entrypointMatcher = grey_allOf(
         grey_accessibilityID(kAIHubEntrypointAccessibilityIdentifier),
@@ -338,7 +343,7 @@ std::unique_ptr<net::test_server::HttpResponse> HandleReaderModeTestRequests(
 
 // Open the customization options UI via the Reader Mode badge.
 - (void)openReaderModeCustomizationOptions {
-  if ([ChromeEarlGrey isProactiveSuggestionsFrameworkEnabled]) {
+  if ([ChromeEarlGrey isPageActionMenuEnabled]) {
     // Tap the Reader Mode chip.
     [[EarlGrey selectElementWithMatcher:ReaderModeBadge()]
         performAction:grey_tap()];
@@ -458,6 +463,23 @@ TAG_SMOKE_TEST(ReaderModeTestCase, testToggleReaderModeForDistillablePage);
   // Verifies that the navigation to the destination page happened.
   GREYAssertEqual(nonReaderModeURL, [ChromeEarlGrey webStateVisibleURL],
                   @"Did not navigate to non-Reader Mode url.");
+}
+
+// Tests that the user can show Reader Mode from the contextual panel entrypoint
+// on an eligible web page.
+- (void)testToggleReaderModeInContextualPanelEntrypointForDistillablePage {
+  [SigninEarlGrey signinWithFakeIdentity:self.fakeIdentity];
+  [self loadURLWithOptimizationGuideHints:self.testServer->GetURL(
+                                              "/article.html")];
+
+  // Open Reader Mode UI.
+  [self openReaderModeWithBadgeEntrypoint];
+  [self assertReaderModePageIsVisible];
+
+  // Check that the chip is a button with the expected accessibility label.
+  [[EarlGrey selectElementWithMatcher:ReaderModeBadge()]
+      assertWithMatcher:chrome_test_util::ButtonWithAccessibilityLabelId(
+                            IDS_IOS_READER_MODE_CHIP_ACCESSIBILITY_LABEL)];
 }
 
 // Tests that theme change is applied to the Reading Mode web page.
@@ -800,7 +822,7 @@ TAG_SMOKE_TEST(ReaderModeTestCase, testToggleReaderModeForDistillablePage);
   [self openReaderModeCustomizationOptions];
 
   // Tap the "Turn off" button.
-  if ([ChromeEarlGrey isProactiveSuggestionsFrameworkEnabled]) {
+  if ([ChromeEarlGrey isPageActionMenuEnabled]) {
     [[EarlGrey selectElementWithMatcher:testing::NavigationBarBackButton()]
         performAction:grey_tap()];
     [[EarlGrey selectElementWithMatcher:
@@ -836,9 +858,10 @@ TAG_SMOKE_TEST(ReaderModeTestCase, testToggleReaderModeForDistillablePage);
   // Open Reading Mode options view.
   [self openReaderModeCustomizationOptions];
 
-  // Tap on the top left corner of the screen to dismiss the options view.
-  [[EarlGrey selectElementWithMatcher:grey_keyWindow()]
-      performAction:grey_tapAtPoint(CGPointMake(5, 5))];
+  // Tap outside of the options view to dismiss it.
+  [ChromeEarlGreyUI
+      tapOutsideElementWithMatcher:
+          grey_accessibilityID(kReaderModeOptionsViewAccessibilityIdentifier)];
 
   // The options view should be hidden.
   [ChromeEarlGrey
@@ -863,18 +886,27 @@ TAG_SMOKE_TEST(ReaderModeTestCase, testToggleReaderModeForDistillablePage);
   [ChromeEarlGrey verifyAccessibilityForCurrentScreen];
 }
 
-// Tests that a failure snackbar is presented when distillation fails.
+// Tests that the contextual panel entrypoint disappears and a failure snackbar
+// is presented when distillation fails.
 - (void)testReaderModeDistillationFailure {
   [SigninEarlGrey signinWithFakeIdentity:self.fakeIdentity];
   [self loadURLWithOptimizationGuideHints:self.testServer->GetURL(
                                               "/article.html")];
 
+  // Wait for the contextual panel entrypoint to appear.
+  id<GREYMatcher> entrypoint = chrome_test_util::ButtonWithAccessibilityLabelId(
+      IDS_IOS_CONTEXTUAL_PANEL_READER_MODE_MODEL_ENTRYPOINT_MESSAGE);
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:entrypoint];
+
   // Make the page not distillable.
   [ChromeEarlGrey
       evaluateJavaScriptForSideEffect:@"document.body.outerHTML = ''"];
 
-  // Trigger distillation.
+  // Tap the entrypoint to trigger distillation.
   [self openReaderModeWithBadgeEntrypoint];
+
+  // The entrypoint should disappear.
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:entrypoint];
 
   // A snackbar should be displayed with a failure message.
   NSString* failureMessage =
@@ -885,13 +917,19 @@ TAG_SMOKE_TEST(ReaderModeTestCase, testToggleReaderModeForDistillablePage);
   [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:snackbarMatcher];
 }
 
-// Tests that a failure snackbar is presented when distillation times out.
+// Tests that the contextual panel entrypoint disappears and a failure snackbar
+// is presented when distillation times out.
 - (void)testReaderModeDistillationTimeout {
   [SigninEarlGrey signinWithFakeIdentity:self.fakeIdentity];
   [self loadURLWithOptimizationGuideHints:self.testServer->GetURL(
                                               "/article.html")];
 
   [self openReaderModeWithBadgeEntrypoint];
+
+  // The entrypoint should disappear.
+  id<GREYMatcher> entrypoint = chrome_test_util::ButtonWithAccessibilityLabelId(
+      IDS_IOS_CONTEXTUAL_PANEL_READER_MODE_MODEL_ENTRYPOINT_MESSAGE);
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:entrypoint];
 
   // A snackbar should be displayed with a failure message.
   NSString* failureMessage =
@@ -934,14 +972,46 @@ TAG_SMOKE_TEST(ReaderModeTestCase, testToggleReaderModeForDistillablePage);
       assertWithMatcher:grey_sufficientlyVisible()];
 }
 
+// Tests that the Reader mode contextual chip is hidden inside Reader mode.
+- (void)testReaderModeChipHiddenInReaderMode {
+  [SigninEarlGrey signinWithFakeIdentity:self.fakeIdentity];
+  [self loadURLWithOptimizationGuideHints:self.testServer->GetURL(
+                                              "/article.html")];
+
+  // Wait for the Reader Mode contextual entrypoint to appear.
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      ContextualPanelEntrypointImageViewMatcher()];
+
+  // Open Reader Mode UI.
+  GREYAssertTrue(
+      [ChromeEarlGrey showReaderModeAndWaitUntilReaderModeWebStateIsReady],
+      @"Reader mode content could not be loaded");
+  [self assertReaderModePageIsVisible];
+
+  // The Reader Mode contextual entrypoint should be hidden.
+  [[EarlGrey
+      selectElementWithMatcher:ContextualPanelEntrypointImageViewMatcher()]
+      assertWithMatcher:grey_notVisible()];
+  // The Reader mode badge button should be visible instead.
+  [[EarlGrey selectElementWithMatcher:ReaderModeBadge()]
+      assertWithMatcher:grey_sufficientlyVisible()];
+}
+
 // Tests that the user can turn on Reader Mode from the page action menu.
 - (void)testTurnOnReaderModeViaPageActionMenu {
-  GREYAssertTrue([ChromeEarlGrey isProactiveSuggestionsFrameworkEnabled],
-                 @"Proactive suggestions framework feature must be enabled");
+  GREYAssertTrue([ChromeEarlGrey isPageActionMenuEnabled],
+                 @"Page action menu feature must be enabled");
 
   [SigninEarlGrey signinWithFakeIdentity:self.fakeIdentity];
   [self loadURLWithOptimizationGuideHints:self.testServer->GetURL(
                                               "/article.html")];
+
+  // Wait for the contextual chip to appear and then disappear.
+  id<GREYMatcher> entrypoint = chrome_test_util::ButtonWithAccessibilityLabelId(
+      IDS_IOS_CONTEXTUAL_PANEL_READER_MODE_MODEL_ENTRYPOINT_MESSAGE);
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:entrypoint];
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:entrypoint
+                                                 timeout:base::Seconds(10)];
 
   [self openReaderModeWithBadgeEntrypoint];
 
@@ -1195,11 +1265,42 @@ TAG_SMOKE_TEST(ReaderModeTestCase, testToggleReaderModeForDistillablePage);
   }
 }
 
+// Tests that the Reader mode chip is visible when leaving Reader mode if
+// the Page Action Menu is disabled.
+- (void)
+    testReaderModeChipVisibleWhenLeavingReaderModeWithPageActionMenuDisabled {
+  [self loadURLWithOptimizationGuideHints:self.testServer->GetURL(
+                                              "/article.html")];
+
+  // Wait for the Reader mode contextual panel entry point chip to be visible.
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      ContextualPanelEntrypointImageViewMatcher()];
+
+  // Open Reader Mode UI.
+  GREYAssertTrue(
+      [ChromeEarlGrey showReaderModeAndWaitUntilReaderModeWebStateIsReady],
+      @"Reader mode content could not be loaded");
+  [self assertReaderModePageIsVisible];
+
+  // Close Reader Mode UI.
+  [ChromeEarlGrey hideReaderMode];
+
+  [self assertReaderModePageIsHidden];
+
+  // Wait for the Reader mode contextual panel entry point chip to be visible.
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      ContextualPanelEntrypointImageViewMatcher()];
+}
+
 // Tests that the Reading Mode section in Content Settings shows multiple
 // options.
 - (void)testReaderModeContentSettingsNewOptions {
   [self loadURLWithOptimizationGuideHints:self.testServer->GetURL(
                                               "/article.html")];
+
+  // Wait for the contextual panel entrypoint to appear.
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      ContextualPanelEntrypointImageViewMatcher()];
 
   // Open Content Settings.
   [ChromeEarlGreyUI openSettingsMenu];
@@ -1233,6 +1334,13 @@ TAG_SMOKE_TEST(ReaderModeTestCase, testToggleReaderModeForDistillablePage);
   // Go back to the page.
   [[EarlGrey selectElementWithMatcher:chrome_test_util::SettingsDoneButton()]
       performAction:grey_tap()];
+
+  // Reload the page to ensure the contextual panel entrypoint is updated.
+  [ChromeEarlGrey reload];
+
+  // The contextual panel entrypoint should be hidden.
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:
+                      ContextualPanelEntrypointImageViewMatcher()];
 
   // Open Reader Mode UI to check for links-hidden class.
   GREYAssertTrue(

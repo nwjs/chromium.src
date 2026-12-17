@@ -142,21 +142,19 @@ UPLOAD_SKIA_JSON_BUILDERS = frozenset(
     'android-builder-perf',
     'android-go-wembley-perf',
     'android-go-wembley_webview-perf',
-    'android-pixel-fold-perf',
     'android-pixel-tangor-perf',
     'android-pixel4-perf',
     'android-pixel4_webview-perf',  # One of the mobile testers.
     'android-pixel4_webview-perf-pgo',
     'android-pixel6-perf-pgo',
     'android-pixel9-perf',
-    'android-pixel9-pro-perf',
-    'android-pixel9-pro-xl-perf',
     'android-pixel10-perf',
     'android-pixel10_webview-perf',
     'android-pixel10_webview-perf-pgo',
     'android-pixel10_webview-perf-pgo-fieldtrial',
     'android-pixel10_webview-perf-pgo-heapdump',
     'android-brya-kano-i5-8gb-perf',
+    'ios-iphone15pro-perf',
     'ios-iphone15pro-perf-fyi',
     'linux-arm-builder-perf',
     'linux-builder-perf',
@@ -179,6 +177,7 @@ UPLOAD_SKIA_JSON_BUILDERS = frozenset(
     'mac-m3-pro-perf',
     'mac-m4-mini-processor-perf',
     'mac-m4-pro-processor-perf',
+    'mac-m5-pro-perf',
     'win-10-processor-perf',
     'win-10_amd_laptop-perf',
     'win-10_laptop_low_end-processor-perf',
@@ -196,15 +195,12 @@ PUBLIC_PERF_BUILDERS = [
   'android-builder-perf',
   'android-go-wembley-perf',
   'android-go-wembley_webview-perf',
-  'android-pixel-fold-perf',
   'android-pixel-tangor-perf',
   'android-pixel4-perf',
   'android-pixel4_webview-perf',  # One of the mobile testers.
   'android-pixel4_webview-perf-pgo',
   'android-pixel6-perf-pgo',
   'android-pixel9-perf',
-  'android-pixel9-pro-perf',
-  'android-pixel9-pro-xl-perf',
   'android-pixel10-perf',
   'android-pixel10_webview-perf',
   'android-pixel10_webview-perf-pgo',
@@ -233,6 +229,7 @@ PUBLIC_PERF_BUILDERS = [
   'mac-m4-pro-perf',
   'mac-m4-pro-processor-perf',
   'win-10-perf',
+  'mac-m5-pro-perf',
   'win-10-processor-perf',
   'win-10_amd_laptop-perf',
   'win-10_laptop_low_end-perf',
@@ -253,6 +250,10 @@ PUBLIC_PERF_BUILDERS = [
 # https://crsrc.org/c/tools/perf/core/bot_platforms.py
 #   ;drc=93a804bc8c5871e1fb70a762e461d787749cb2d7;l=470
 _COMMON_FUCHSIA_ARGS = ['-d', '--os-check=ignore']
+
+# Xcode used by the iOS device perf testers.
+# TODO(crbug.com/570775933): Keep synced with xcode.ios.xcode_default.
+_IOS_XCODE_BUILD_VERSION = '27a266a'
 
 # This is an opt-in list for builders which uses dynamic sharding.
 DYNAMIC_SHARDING_TESTERS = []
@@ -287,8 +288,7 @@ FYI_BUILDERS = {
         'timeout': 3600,
         'extra_args': [
           '--benchmark-name=bling',
-          # TODO(crbug.com/570775933): Keep synced with xcode.ios.xcode_default.
-          '--xcode-build-version=27a266a',
+          f'--xcode-build-version={_IOS_XCODE_BUILD_VERSION}',
           '--out-dir=${ISOLATED_OUTDIR}',
           '--xcodebuild-device-runner',
           '--xctest',
@@ -313,7 +313,7 @@ FYI_BUILDERS = {
     },
     'named_caches': [
       {
-        'name': 'xcode_ios_27a266a',
+        'name': f'xcode_ios_{_IOS_XCODE_BUILD_VERSION}',
         'path': 'Xcode.app',
       },
     ],
@@ -767,21 +767,6 @@ BUILDERS = {
       'device_os_flavor': 'google',
     },
   },
-  'android-pixel-fold-perf': {
-    'tests': [
-      {
-        'isolate': 'performance_test_suite_android_chrome_google_bundle',
-      }
-    ],
-    'platform': 'android-chrome-bundle',
-    'dimension': {
-      'pool': 'chrome.tests.perf',
-      'os': 'Android',
-      'device_type': 'felix',
-      # 'device_os': 'UQ1A.240205.002', # relax before all pixel folds are reimaged
-      'device_os_flavor': 'google',
-    },
-  },
   'android-pixel-tangor-perf': {
     'tests': [
       {
@@ -822,36 +807,6 @@ BUILDERS = {
       'pool': 'chrome.tests.perf',
       'os': 'Android',
       'device_type': 'tokay',
-      'device_os': 'B',
-      'device_os_flavor': 'google',
-    },
-  },
-  'android-pixel9-pro-perf': {
-    'tests': [
-      {
-        'isolate': 'performance_test_suite_android_chrome_google_bundle',
-      }
-    ],
-    'platform': 'android-chrome-bundle',
-    'dimension': {
-      'pool': 'chrome.tests.perf',
-      'os': 'Android',
-      'device_type': 'caiman',
-      'device_os': 'B',
-      'device_os_flavor': 'google',
-    },
-  },
-  'android-pixel9-pro-xl-perf': {
-    'tests': [
-      {
-        'isolate': 'performance_test_suite_android_chrome_google_bundle',
-      }
-    ],
-    'platform': 'android-chrome-bundle',
-    'dimension': {
-      'pool': 'chrome.tests.perf',
-      'os': 'Android',
-      'device_type': 'komodo',
       'device_os': 'B',
       'device_os_flavor': 'google',
     },
@@ -977,6 +932,42 @@ BUILDERS = {
       'device_type': 'wembley_2GB',
       'device_os_flavor': 'google',
     },
+  },
+  'ios-iphone15pro-perf': {
+    'tests': [
+      {
+        'isolate': 'ios_chrome_perf_benchmarks_eg2tests_module',
+        'type': TEST_TYPES.GENERIC,
+        'num_shards': 1,
+        'timeout': 3600,
+        'extra_args': [
+          '--benchmark-name=bling',
+          f'--xcode-build-version={_IOS_XCODE_BUILD_VERSION}',
+          '--out-dir=${ISOLATED_OUTDIR}',
+          '--xcodebuild-device-runner',
+          '--xctest',
+        ],
+      }
+    ],
+    'platform': 'ios',
+    'dimension': {
+      'cpu': None,
+      'device': 'iPhone16,1',
+      'device_status': 'available',
+      'os': 'iOS-26',
+      'pool': 'chrome.tests.perf',
+    },
+    'cipd': {
+      'cipd_package': 'infra/tools/mac_toolchain/${platform}',
+      'location': '.',
+      'revision': 'git_revision:ed58ac9443fe1754e84d596bdaf9961cbaa6e85b',
+    },
+    'named_caches': [
+      {
+        'name': f'xcode_ios_{_IOS_XCODE_BUILD_VERSION}',
+        'path': 'Xcode.app',
+      },
+    ],
   },
   'linux-perf': {
     'tests': [
@@ -1708,6 +1699,14 @@ OTHER_BENCHMARKS.update(
         'src/+/HEAD/tools/binary_size/README.md#resource_sizes_py'
       ),
     ),
+    'ios_chrome_perf_benchmarks_eg2tests_module': BenchmarkMetadata(
+      emails='justincohen@chromium.org, bling-engprod@google.com',
+      component='UI>Browser>Mobile',
+      documentation_url=(
+        'https://chromium.googlesource.com/chromium/'
+        'src/+/HEAD/ios/chrome/test/perf/perf_egtest.mm'
+      ),
+    ),
   }
 )
 
@@ -1810,6 +1809,17 @@ def is_perf_benchmarks_scheduling_valid(
         'builders. Either schedule or remove it from OTHER_BENCHMARKS.'
         % test_name
       )
+
+    for platform in bot_platforms.ALL_PLATFORMS:
+      if not platform.is_fyi and not platform.pinpoint_only:
+        if (
+          platform.name not in UPLOAD_SKIA_JSON_BUILDERS
+          and platform.name not in LIGHTWEIGHT_TESTERS
+        ):
+          error_messages.append(
+            'Builder %s is a primary waterfall tester but is missing from '
+            'UPLOAD_SKIA_JSON_BUILDERS and LIGHTWEIGHT_TESTERS.' % platform.name
+          )
 
   for test_name in scheduled_non_telemetry_tests.difference(
     all_perf_gtests, all_perf_other_tests

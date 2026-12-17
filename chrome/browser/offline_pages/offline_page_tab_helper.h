@@ -7,8 +7,10 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
@@ -99,6 +101,14 @@ class OfflinePageTabHelper
     return offline_info_.trusted_state;
   }
 
+  // Returns the HTTP/HTTPS URL an untrusted archive claims to have been saved
+  // from, or an empty URL if there is none. It is unverified, so it must only
+  // be used as a navigation target for reaching the online version of the page
+  // and never be presented as the identity of the displayed content.
+  const GURL& untrusted_online_url() const {
+    return offline_info_.untrusted_online_url;
+  }
+
   // Returns whether a trusted offline page is being displayed.
   bool IsShowingTrustedOfflinePage() const;
 
@@ -116,10 +126,22 @@ class OfflinePageTabHelper
   // Returns trusted state of provisional offline page.
   OfflinePageTrustedState GetTrustedStateForTest() const;
 
+  using TabIdGetter =
+      base::RepeatingCallback<bool(content::WebContents*, int*)>;
+
   // Sets the target frame, useful for unit testing the MhtmlPageNotifier
   // interface.
   void SetCurrentTargetFrameForTest(
       content::RenderFrameHost* render_frame_host);
+
+  void SetTabIdGetterForTesting(TabIdGetter tab_id_getter) {
+    tab_id_getter_for_testing_ = std::move(tab_id_getter);
+  }
+
+  void SelectPagesForURLDoneForTesting(
+      const std::vector<OfflinePageItem>& offline_pages) {
+    SelectPagesForURLDone(offline_pages);
+  }
 
   // Helper function which normally should only be called by
   // OfflinePageUtils::ScheduleDownload to do the work. This is because we need
@@ -158,6 +180,11 @@ class OfflinePageTabHelper
     // The trusted state of the page.
     OfflinePageTrustedState trusted_state;
 
+    // For untrusted pages only: the online URL reported by the renderer from
+    // the archive's contents. Kept apart from |offline_page->url| because the
+    // latter is shown to the user as the page's origin.
+    GURL untrusted_online_url;
+
     // Whether the page is an offline preview. Offline page previews are shown
     // when a user's effective connection type is prohibitively slow.
     bool is_showing_offline_preview = false;
@@ -172,6 +199,8 @@ class OfflinePageTabHelper
 
   // Overridden from content::WebContentsObserver:
   void DidStartNavigation(
+      content::NavigationHandle* navigation_handle) override;
+  void DidRedirectNavigation(
       content::NavigationHandle* navigation_handle) override;
   void DidFinishNavigation(
       content::NavigationHandle* navigation_handle) override;
@@ -213,6 +242,7 @@ class OfflinePageTabHelper
   LoadedOfflinePageInfo offline_info_;
 
   bool reloading_url_on_net_error_ = false;
+  TabIdGetter tab_id_getter_for_testing_;
 
   // TODO(crbug.com/40569331): We only really want interface messages for the
   // main frame but this is not easily done with the current helper classes.

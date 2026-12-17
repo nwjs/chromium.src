@@ -14,13 +14,13 @@ import static org.chromium.chrome.browser.tab_group_sync.TabGroupSyncUtils.NEW_T
 
 import com.google.protobuf.InvalidProtocolBufferException;
 
-import org.chromium.base.Token;
 import org.chromium.build.annotations.EnsuresNonNull;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.sync.SyncTestRule;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModel;
+import org.chromium.chrome.test.transit.BaseCtaTransitTestRule;
 import org.chromium.chrome.test.util.browser.sync.SyncTestUtil;
 import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.sync.DataType;
@@ -30,6 +30,7 @@ import org.chromium.components.sync.protocol.SavedTabGroup.SavedTabGroupColor;
 import org.chromium.components.sync.protocol.SavedTabGroupSpecifics;
 import org.chromium.components.sync.protocol.SavedTabGroupTab;
 import org.chromium.components.sync.protocol.SyncEntity;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.url.GURL;
 
 import java.util.ArrayList;
@@ -65,14 +66,18 @@ public class TabGroupSyncIntegrationTestHelper {
 
     private Iterator<String> mGuidIterator;
     private final SyncTestRule mSyncTestRule;
+    private final BaseCtaTransitTestRule mCtaTestRule;
 
     /**
      * Helper for handling or asserting on changes to the fake sync server.
      *
      * @param syncTestRule The {@link SyncTestRule} for the test harness using this helper.
+     * @param ctaTestRule The rule that started ChromeTabbedActivity for the test.
      */
-    public TabGroupSyncIntegrationTestHelper(SyncTestRule syncTestRule) {
+    public TabGroupSyncIntegrationTestHelper(
+            SyncTestRule syncTestRule, BaseCtaTransitTestRule ctaTestRule) {
         mSyncTestRule = syncTestRule;
+        mCtaTestRule = ctaTestRule;
         resetGuidIterator();
     }
 
@@ -276,7 +281,7 @@ public class TabGroupSyncIntegrationTestHelper {
 
     /** Returns the regular tab model. */
     public TabModel getTabModel() {
-        return mSyncTestRule.getActivity().getTabModelSelector().getModel(false);
+        return mCtaTestRule.getActivity().getTabModelSelector().getModel(false);
     }
 
     /** Gets the {@link SyncEntity} for a particular sync GUID. */
@@ -369,7 +374,7 @@ public class TabGroupSyncIntegrationTestHelper {
      */
     public void verifyGroupInfoMatchesLocalData(int index, GroupInfo expectedGroup) {
         TabModel tabModel = getTabModel();
-        Token tabGroupId = getTabGroupIdAt(index);
+        TabGroupId tabGroupId = getTabGroupIdAt(index);
         String actualTitle = runOnUiThreadBlocking(() -> tabModel.getTabGroupTitle(tabGroupId));
         int actualColor =
                 runOnUiThreadBlocking(() -> tabModel.getTabGroupColorWithFallback(tabGroupId));
@@ -394,19 +399,19 @@ public class TabGroupSyncIntegrationTestHelper {
         }
     }
 
-    private Token getTabGroupIdAt(int index) {
-        List<Token> tabGroupIds = getTabGroupIds();
+    private TabGroupId getTabGroupIdAt(int index) {
+        List<TabGroupId> tabGroupIds = getTabGroupIds();
         assertTrue(index < tabGroupIds.size());
         return tabGroupIds.get(index);
     }
 
-    private List<Token> getTabGroupIds() {
-        Set<Token> tabGroupIds = new HashSet<>();
+    private List<TabGroupId> getTabGroupIds() {
+        Set<TabGroupId> tabGroupIds = new HashSet<>();
         TabModel tabModel = getTabModel();
         runOnUiThreadBlocking(
                 () -> {
                     for (Tab tab : tabModel) {
-                        Token tabGroupId = tab.getTabGroupId();
+                        TabGroupId tabGroupId = tab.getTabGroupId();
                         if (tabGroupId == null) continue;
                         tabGroupIds.add(tabGroupId);
                     }

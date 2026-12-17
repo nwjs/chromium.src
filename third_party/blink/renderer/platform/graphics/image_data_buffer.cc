@@ -89,8 +89,7 @@ ImageDataBuffer::ImageDataBuffer(scoped_refptr<StaticBitmapImage> image) {
     // enabled.
     sk_sp<SkData> data = SkData::MakeZeroInitialized(size);
     pixmap_ = {info, data->writable_data(), info.minRowBytes()};
-    if (!paint_image.readPixels(info, pixmap_.writable_addr(), row_bytes, 0,
-                                0)) {
+    if (!paint_image.readPixels(pixmap_, 0, 0)) {
       pixmap_.reset();
       return;
     }

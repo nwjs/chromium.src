@@ -4,6 +4,7 @@
 
 #include "chrome/browser/extensions/open_tab_helper.h"
 
+#include "base/feature_list.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/time/time.h"
@@ -26,6 +27,7 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/url_constants.h"
 #include "extensions/browser/extension_function.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension_features.h"
@@ -34,6 +36,7 @@
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/ui/unload_controller.h"
@@ -251,6 +254,7 @@ base::expected<content::WebContents*, std::string> OpenTabHelper::OpenTab(
   navigate_params.web_app_navigation_data->SetNavigationCapturingForceOff(true);
 
   MaybeSetPdfNavigateParams(function, navigate_params);
+  MaybeSetInitiatorOrigin(function, navigate_params);
 
   base::WeakPtr<content::NavigationHandle> handle = Navigate(&navigate_params);
   if (handle && params.bookmark_id) {
@@ -302,6 +306,52 @@ bool OpenTabHelper::MaybeSetPdfNavigateParams(const ExtensionFunction& function,
   navigate_params.source_site_instance = content::SiteInstance::CreateForURL(
       function.browser_context(), navigate_params.initiator_origin->GetURL());
   return true;
+}
+
+// static
+void OpenTabHelper::MaybeSetInitiatorOrigin(const ExtensionFunction& function,
+                                            NavigateParams& navigate_params) {
+  if (!base::FeatureList::IsEnabled(
+          extensions_features::kExtensionOpenTabSetInitiatorOrigin)) {
+    return;
+  }
+
+  const Extension* extension = function.extension();
+  // PDF Viewer navigations are configured separately by
+  // `MaybeSetPdfNavigateParams()`, which marks them as renderer-initiated with
+  // a matching `source_site_instance` and `initiator_origin` (including for
+  // `chrome://` and `about:blank` URLs), so do not overwrite them here.
+  if (!extension || extension->id() == extension_misc::kPdfExtensionId) {
+    return;
+  }
+
+  // Without an opener relationship, `about:blank` tabs should commit with an
+  // opaque origin rather than inheriting the extension's origin.
+  if (navigate_params.url.IsAboutBlank()) {
+    navigate_params.initiator_origin = url::Origin();
+    return;
+  }
+
+  // Leave `initiator_origin` unset (browser-initiated) for URLs whose loading
+  // depends on the navigation having no cross-origin initiator:
+  // - `chrome://` URLs, so URL overrides (e.g. a third-party NTP extension
+  //   whose page is not listed in `web_accessible_resources`) load when
+  //   another extension opens a new tab.
+  // - `chrome-extension://` URLs, so another extension's pages that are not
+  //   listed in `web_accessible_resources` load (crbug.com/586047471).
+  // `view-source:` URLs load the wrapped URL, so check that instead.
+  // Other schemes keep the extension as initiator; e.g. external protocol
+  // handling relies on it to attribute and gate the launch.
+  const GURL& url = navigate_params.url;
+  const GURL effective_url = url.SchemeIs(content::kViewSourceScheme)
+                                 ? GURL(url.GetContentPiece())
+                                 : url;
+  if (effective_url.SchemeIs(content::kChromeUIScheme) ||
+      effective_url.SchemeIs(kExtensionScheme)) {
+    return;
+  }
+
+  navigate_params.initiator_origin = extension->origin();
 }
 
 }  // namespace extensions

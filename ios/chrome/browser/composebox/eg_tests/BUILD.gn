@@ -12,9 +12,11 @@ source_set("eg2_tests") {
     "//base:i18n",
     "//base/test:test_support",
     "//components/omnibox/browser:aim_eligibility_service_features",
+    "//components/omnibox/common:features",
     "//ios/chrome/app/strings",
     "//ios/chrome/browser/assistant/ui:constants",
     "//ios/chrome/browser/composebox/coordinator:constants",
+    "//ios/chrome/browser/composebox/public:features",
     "//ios/chrome/browser/composebox/shared/metrics:metrics_constants",
     "//ios/chrome/browser/composebox/shared/ui:ui_constants",
     "//ios/chrome/browser/metrics/model:eg_test_support+eg2",
@@ -44,7 +46,6 @@ source_set("eg_app_support+eg2") {
     "//ios/chrome/browser/aim/model:test_support",
     "//ios/chrome/browser/composebox/model",
     "//ios/chrome/browser/composebox/model:test_support",
-    "//ios/chrome/browser/composebox/public:features",
     "//ios/chrome/browser/shared/model/profile",
     "//ios/chrome/test/app:test_support",
     "//testing/gmock",
@@ -58,7 +59,15 @@ source_set("eg_test_support+eg2") {
   sources = [
     "composebox_app_interface.h",
     "composebox_app_interface_stub.mm",
+    "composebox_egtest_util.h",
+    "composebox_egtest_util.mm",
   ]
-  deps = [ "//ios/testing/earl_grey:eg_test_support+eg2" ]
+  deps = [
+    "//ios/chrome/browser/composebox/shared/ui:ui_constants",
+    "//ios/chrome/browser/tab_picker/ui:ui_constants",
+    "//ios/chrome/browser/tab_switcher/ui_bundled/test:utils",
+    "//ios/chrome/test/earl_grey:eg_test_support+eg2",
+    "//ios/testing/earl_grey:eg_test_support+eg2",
+  ]
   public_deps = [ "//third_party/omnibox_proto" ]
 }

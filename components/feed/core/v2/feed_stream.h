@@ -163,7 +163,6 @@ class FeedStream : public FeedApi,
   void ReportSliceViewed(SurfaceId surface_id,
                          const std::string& slice_id) override;
   void ReportFeedViewed(SurfaceId surface_id) override;
-  void ReportPageLoaded(SurfaceId surface_id) override;
   void ReportOpenAction(const GURL& url,
                         SurfaceId surface_id,
                         const std::string& slice_id,
@@ -426,6 +425,7 @@ class FeedStream : public FeedApi,
   void OnUserFeedbackPolicyChanged();
   void CheckDuplicatedContentsOnRefresh();
   void AddViewedContentHashes(const feedstore::Content& content);
+  void ClearClientDataPrefs();
 
   feedwire::DefaultSearchEngine::SearchEngine GetDefaultSearchEngine() const;
 

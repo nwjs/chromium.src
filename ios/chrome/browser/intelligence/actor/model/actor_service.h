@@ -43,6 +43,7 @@ class ActorTaskBackgroundWorker;
 class ActorToolRequest;
 class ActorToolFactory;
 class AggregatedJournal;
+class ProfileContextResolver;
 struct TaskSourceInfo;
 
 // Service responsible for handling Actor requests. The normal flow is to
@@ -54,9 +55,9 @@ struct TaskSourceInfo;
 // Ordering model. Callers observe a single timeline, and may call any method
 // from anywhere on the service's sequence, including from observer and
 // delegate callbacks:
-// - Commands (`PerformActions`, `InterruptTask`, `StopTask`, `StopAllTasks`)
-//   are enqueued and return immediately. They run in call order, each as its
-//   own task, so task logic never runs on the caller's stack.
+// - Commands (`PerformActions`, `PauseTask`, `ResumeTask`, `InterruptTask`,
+//   `StopTask`) are enqueued and return immediately. They run in call order,
+//   each as its own task, so task logic never runs on the caller's stack.
 // - Task setup (`CreateTask`, `AddControlledWebState`) applies immediately, so
 //   that the task is usable as soon as the call returns.
 // - Replies and notifications are posted, in the order of the effects that
@@ -64,7 +65,8 @@ struct TaskSourceInfo;
 //   and notifications are dropped on `Shutdown()`. Callers holding state keyed
 //   on a pending reply must release it in their own teardown, which always
 //   precedes `Shutdown()`.
-// - Registrations (observers and the intervention delegate) apply immediately:
+// - Registrations (observers and the intervention delegate, and the navigation
+//   confirmation callback) apply immediately:
 //   an observer receives a notification if and only if it was posted after
 //   the observer is added and is delivered before it is removed.
 // - Getters return the state applied so far: commands still queued are not
@@ -101,7 +103,10 @@ class ActorService : public KeyedService {
   // task is still executing a previous request, it runs with a single
   // `mojom::ActionResultCode::kExecutionEngineExistingAction` result and
   // neither the request's target WebStates nor
-  // `added_writable_mainframe_origins` are added to the task.
+  // `added_writable_mainframe_origins` are added to the task. If the user
+  // paused the task since the last reply, it runs with a single
+  // `mojom::ActionResultCode::kTaskPaused` result without executing the
+  // actions, once the task resumes.
   // Unless the request is rejected or the task stops, `page_contexts` holds an
   // observation of the task's first live controlled WebState, if any, even if
   // an action failed.
@@ -112,45 +117,50 @@ class ActorService : public KeyedService {
       absl::flat_hash_set<url::Origin> added_writable_mainframe_origins,
       PerformActionsCallback callback);
 
-  // Pauses a task, cancelling in-progress actions and returning control of the
-  // WebState to the user.
-  void PauseTask(ActorTaskId task_id, bool from_actor);
+  // Enqueues a pause of a task from outside the actuation requests (e.g. by the
+  // user, or when the background task expires): in-progress actions are
+  // cancelled and the task transitions to `kPausedByUser`. The reply to the
+  // pending or next request waits until `ResumeTask()` or `StopTask()`.
+  void PauseTask(ActorTaskId task_id);
+
+  // Enqueues a resume of a task paused by `PauseTask()`. The held request, if
+  // any, is answered with a fresh observation and `kTaskPaused` for
+  // `PerformActions()` or `kPausedAndResumed` for `InterruptTask()`.
+  void ResumeTask(ActorTaskId task_id);
 
   // Sets the intervention delegate for UI interaction on the given task.
   void SetTaskInterventionDelegate(ActorTaskId task_id,
                                    id<ActorTaskInterventionDelegate> delegate);
 
+  // Registers the safety-check callback for an active task's out-of-turn
+  // navigations. Confined to the ActorService sequence. Safely does nothing if
+  // the task has already ended.
+  void SetNavigationConfirmationCallback(
+      ActorTaskId task_id,
+      NavigationConfirmationCallback callback);
+
   // Enqueues the interrupt described by `request`. `callback` runs at most
   // once, asynchronously and never after `Shutdown()`: with the user's answer
-  // and an observation of the task's tab, `kRejected` if the task cannot take
-  // the interrupt, or `kTaskWentAway` if the task does not exist or stops
-  // first. When `callback` runs with an answer, the task has resumed.
+  // and an observation of the task's tab, `kTaskRejected` if the task cannot
+  // take the interrupt, `kTaskWentAway` if the task does not exist or stops
+  // first, or the intervention delegate's error. The answer is
+  // `kPausedAndResumed` if the user paused the task since the last reply, once
+  // the task resumes. When `callback` runs with an answer or a delegate error,
+  // the task has resumed.
   void InterruptTask(ActorTaskId task_id,
                      InterruptRequest request,
-                     ActorTaskResultCallback<InterruptTaskResult> callback);
+                     InterventionResultCallback<InterruptTaskResult> callback);
 
   // Enqueues a stop of a task. The task remains active, e.g. for getters,
   // until the command runs. A stop still queued at `Shutdown()` never runs: the
   // task is then destroyed without `ActorTask::Stop()` nor a stop notification.
   void StopTask(ActorTaskId task_id, ActorTaskStoppedReason reason);
 
-  // TODO(crbug.com/517583120): Remove when the temporary actuation prototype is
-  // cleaned up.
-  // Enqueues a stop of the tasks that are active when this is called. Tasks
-  // created afterwards are not stopped.
-  void StopAllTasks();
-
   // Returns the aggregated journal for this service.
   AggregatedJournal* GetJournal() {
     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
     return journal_.get();
   }
-
-  // Registers `observer` for updates of all tasks, including future ones.
-  void AddTaskUpdatesObserver(id<ActorTaskUpdatesObserver> observer);
-
-  // Removes a registered observer for task updates.
-  void RemoveTaskUpdatesObserver(id<ActorTaskUpdatesObserver> observer);
 
   // Registers `observer` for updates of the task identified by `task_id` only.
   // Returns false if there is no active task with `task_id`. A stop enqueued
@@ -200,12 +210,11 @@ class ActorService : public KeyedService {
  private:
   friend class ActorServiceTest;
 
-  // The profile associated with this service instance. Owned by the
-  // ProfileManager, which is guaranteed to outlive this KeyedService.
-  raw_ptr<ProfileIOS> profile_;
-
   // Actor tool factory.
   std::unique_ptr<ActorToolFactory> tool_factory_;
+
+  // Resolves profile-scoped services and browser state for tasks.
+  std::unique_ptr<ProfileContextResolver> profile_context_resolver_;
 
   // Journal used for logging task tools, state transitions, and results.
   std::unique_ptr<AggregatedJournal> journal_;
@@ -222,9 +231,6 @@ class ActorService : public KeyedService {
   // Stopped tasks awaiting asynchronous destruction.
   std::map<ActorTaskId, std::unique_ptr<ActorTask>> pending_delete_tasks_;
 
-  // Observers for task updates.
-  std::vector<__weak id<ActorTaskUpdatesObserver>> task_observers_;
-
   // Observers notified of task start and stop, held weakly.
   __strong PostedObserverList<id<ActorTaskLifecycleObserver>>*
       lifecycle_observers_;
@@ -232,7 +238,8 @@ class ActorService : public KeyedService {
   // Map of pending PageContext extractions ("observations"). Used to keep the
   // wrapper alive while the extraction is in progress.
   // TODO(crbug.com/568339898): Move tab observation into `ActorTask` so it is
-  // covered by `pending_act_`.
+  // covered by `pending_act_`. Until then, a pause during the observation is
+  // answered on the next request instead of this one.
   std::map<web::WebStateID, PageContextWrapper*> pending_observations_;
 
   // Posts `method` with `args` as a command. Commands run in call order, each
@@ -257,9 +264,12 @@ class ActorService : public KeyedService {
       std::string task_update,
       const absl::flat_hash_set<url::Origin>& added_writable_mainframe_origins,
       PerformActionsCallback callback);
-  void DoInterruptTask(ActorTaskId task_id,
-                       InterruptRequest request,
-                       ActorTaskResultCallback<InterruptTaskResult> callback);
+  void DoInterruptTask(
+      ActorTaskId task_id,
+      InterruptRequest request,
+      InterventionResultCallback<InterruptTaskResult> callback);
+  void DoPauseTask(ActorTaskId task_id);
+  void DoResumeTask(ActorTaskId task_id);
   void DoStopTask(ActorTaskId task_id, ActorTaskStoppedReason reason);
 
   // Starts a PageContext extraction of `web_state` for the task `task_id`.
@@ -276,17 +286,19 @@ class ActorService : public KeyedService {
   // interrupt, then runs `callback`.
   void OnInterruptCompleted(
       ActorTaskId task_id,
-      ActorTaskResultCallback<InterruptTaskResult> callback,
-      ActorTaskResult<InterruptResponse> result);
+      InterventionResultCallback<InterruptTaskResult> callback,
+      InterventionResult<InterruptReply> result);
 
-  // Runs `callback` with `response` and the observation of the tab
+  // Runs `callback` with `reply` and the observation of the tab
   // `web_state_id`, or with `kTaskWentAway` if the task stopped meanwhile.
   // TODO(crbug.com/568338837): Move the interrupt observation into `ActorTask`.
+  // Until then, a pause during the observation is answered on the next request
+  // instead of this one.
   void OnInterruptObservationComplete(
       ActorTaskId task_id,
       web::WebStateID web_state_id,
-      InterruptResponse response,
-      ActorTaskResultCallback<InterruptTaskResult> callback,
+      InterruptReply reply,
+      InterventionResultCallback<InterruptTaskResult> callback,
       PageContextWrapperCallbackResponse page_context_response);
 
   // Returns the active task identified by `task_id`, or nullptr.
@@ -332,11 +344,6 @@ class ActorService : public KeyedService {
 
   // Stops all active tasks when enterprise policy disables web actuation.
   void OnCanActOnWebChanged(bool can_act_on_web);
-
-  // Returns the WebState associated with the given `web_state_id`, or nullptr
-  // if it cannot be found.
-  web::WebState* GetWebState(web::WebStateID web_state_id,
-                             bool allows_incognito);
 
   // Ensures the service is only used on the sequence it was created on.
   SEQUENCE_CHECKER(sequence_checker_);

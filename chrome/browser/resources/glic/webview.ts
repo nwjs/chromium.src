@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import {assertNotReachedCase} from '//resources/js/assert.js';
 import {EventTracker} from '//resources/js/event_tracker.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
 import {getInstance as getAnnouncerInstance} from 'chrome://resources/cr_elements/cr_a11y_announcer/cr_a11y_announcer.js';
@@ -61,8 +62,6 @@ function isZoomChangeEvent(e: Event): e is Event&ZoomChangeEventData {
 
 // Calls from the webview to its owner.
 export interface WebviewDelegate {
-  // Called when there is an error during page load.
-  webviewError(reason: string): void;
   // Called when a page commits inside the webview.
   webviewPageCommit(pageType: GuestPageType, isApiAllowed: boolean): void;
   // Called when the webview redirects to an access error page.
@@ -152,8 +151,11 @@ export class WebviewController {
                 case WebClientState.kError:
                   this.resetWebClientState(WebClientState.kError);
                   break;
-                default:
+                case WebClientState.kUninitialized:
+                case WebClientState.kUnresponsive:
                   break;
+                default:
+                  assertNotReachedCase(state);
               }
             });
 
@@ -206,6 +208,7 @@ export class WebviewController {
 
   focus(): void {
     this.webview.focus();
+    this.webview.shadowRoot?.querySelector('iframe')?.focus();
   }
 
   destroy() {
@@ -256,7 +259,7 @@ export class WebviewController {
 
   private onLoadStop(): void {
     if (this.webview.checkVisibility()) {
-      this.webview.focus();
+      this.focus();
     }
   }
 

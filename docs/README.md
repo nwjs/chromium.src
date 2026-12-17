@@ -131,6 +131,14 @@ used when committed.
 *   [Dependency management](dependencies.md) - Managing dependencies (DEPS, git submodules)
 *   [Respectful Code Reviews](cr_respect.md) - A guide for code reviewers
 *   [Respectful Changes](cl_respect.md) - A guide for code authors
+*   [Accountability of Authors and Reviewers in the Age of
+    Agents](accountability.md) - Balancing author and reviewer responsibilities
+    when working with AI agents
+*   [Chromium Engineering Principles](engineering_principles.md) - Default
+    stances for balancing design and implementation trade-offs
+*   [How To Think About and Structure Your Chromium
+    Migration](migration_guidance.md) - Guidance and questions for planning and
+    executing large cross-platform migrations
 *   [Mandatory Code-Review Rollout](code_review_owners.md) - Upcoming policy changes related to code review and OWNERS
 *   [LUCI Migration FAQ](luci_migration_faq.md) - FAQ on Buildbot-to-LUCI
     builder migration for Chromium
@@ -236,8 +244,6 @@ used when committed.
 *   [Tips for Debugging on Linux](linux/debugging.md)
 *   [Linux GTK Theme Integration](linux/gtk_theme_integration.md) - Having
     Chrome match the GTK+ theme.
-*   [Browser Plugins on Linux](linux/plugins.md) - A collection of links to
-    information on how browser plugins work on Linux
 *   [Linux Crash Dumping](linux/crash_dumping.md) - How Breakpad uploads crash
     reports to Google crash servers.
 *   [Linux Minidump to Core](linux/minidump_to_core.md) - How to convert a
@@ -254,13 +260,8 @@ used when committed.
     between Chromium and Linux.
 *   [Linux Sublime Development](sublime_ide.md) - Using Sublime as an IDE
     for Chromium development on Linux.
-*   [Building and Debugging GTK](linux/building_debug_gtk.md) - Building
-    Chromium against GTK using lower optimization levels and/or more debugging
-    symbols.
 *   [Debugging GTK](linux/debugging_gtk.md) - Using the GTK Debug packages and
     related tools.
-*   [Chroot Notes](linux/using_a_chroot.md) - Setting up a chroot to work around
-    libfreetype differences in some versions of Linux.
 *   [Linux Sandboxing](../sandbox/linux/README.md) - The Linux multi-process model to
     isolate browser components with different privileges.
 *   [Zygote Process](linux/zygote.md) - How the Linux Zygote process, used to

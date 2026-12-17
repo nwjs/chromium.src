@@ -26,6 +26,7 @@
 #include "base/scoped_environment_variable_override.h"
 #include "base/strings/cstring_view.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
@@ -90,6 +91,18 @@ class MockEnvironment : public base::Environment {
  private:
   std::map<std::string, std::string> variables_;
 };
+
+// Expects that "MimeType=" appears in `contents` only as the key at the start
+// of a line.
+void ExpectMimeTypeOnlyAsKey(const std::string& contents) {
+  constexpr std::string_view kKey = "MimeType=";
+  for (std::string_view line : base::SplitStringPiece(
+           contents, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL)) {
+    size_t offset = line.starts_with(kKey) ? kKey.size() : 0;
+    EXPECT_EQ(line.find(kKey, offset), std::string_view::npos)
+        << "Line: " << line;
+  }
+}
 
 }  // namespace
 
@@ -934,6 +947,17 @@ TEST(ShellIntegrationTest, WmClass) {
       internal::GetProgramClassClass(command_line, "foo.desktop"));
 }
 
+TEST(ShellIntegrationTest, WmClassForDesktopId) {
+  base::CommandLine command_line((base::FilePath()));
+  EXPECT_EQ("chrome-abc-Default", internal::GetProgramClassClassForDesktopId(
+                                      command_line, "chrome-abc-Default"));
+
+  // An explicit --class takes precedence for all windows.
+  command_line.AppendSwitchASCII("class", "baR");
+  EXPECT_EQ("baR", internal::GetProgramClassClassForDesktopId(
+                       command_line, "chrome-abc-Default"));
+}
+
 TEST(ShellIntegrationTest, GetDesktopEntryStringValueFromFromDesktopFile) {
   const char* const kDesktopFileContents =
       "[Desktop Entry]\n"
@@ -1177,6 +1201,54 @@ TEST(ShellIntegrationLinuxTest, GetDesktopFileContentsEscapesPercent) {
       << "Contents: " << contents;
 }
 
+TEST(ShellIntegrationLinuxTest, GetDesktopFileContentsNeutralizesMimeType) {
+  base::ScopedEnvironmentVariableOverride scoped_override(
+      "CHROME_WEB_APP_DESKTOP_ID_PREFIX");
+  const base::FilePath kChromeExePath("/opt/google/chrome/google-chrome");
+  std::set<web_app::DesktopActionInfo> action_info = {
+      web_app::DesktopActionInfo("action1", "Name MimeType=text/html;",
+                                 GURL("https://example.com/a")),
+      web_app::DesktopActionInfo(
+          "action2", "Action 2",
+          GURL("https://example.com/MimeType=a/b?MimeType=x-scheme-handler/"
+               "https;inode/directory")),
+  };
+
+  std::string contents = GetDesktopFileContents(
+      kChromeExePath, web_app::GenerateApplicationNameFromAppId("TestAppId"),
+      GURL("https://example.com"), "TestAppId", u"App MimeType=text/plain;",
+      "IconName", base::FilePath("Default"), "", "image/png", false, "",
+      action_info);
+
+  ExpectMimeTypeOnlyAsKey(contents);
+  EXPECT_THAT(contents, testing::HasSubstr("\nMimeType=image/png;"));
+  EXPECT_THAT(contents,
+              testing::HasSubstr("\nName=App MimeType\u200B=text/plain;\n"));
+  EXPECT_THAT(contents,
+              testing::HasSubstr("\nName=Name MimeType\u200B=text/html;\n"));
+  // The launch URL is percent-encoded, which keeps it equivalent.
+  EXPECT_THAT(contents,
+              testing::HasSubstr("--app-launch-url-for-shortcuts-menu-item="
+                                 "https://example.com/%%4DimeType=a/"
+                                 "b?%%4DimeType=x-scheme-handler/"
+                                 "https;inode/directory\"\n"));
+}
+
+TEST(ShellIntegrationLinuxTest,
+     GetDesktopFileContentsForUrlShortcutNeutralizesMimeType) {
+  std::string contents = GetDesktopFileContentsForUrlShortcut(
+      "Title MimeType=text/html;",
+      GURL("https://evil.example/?MimeType=x-scheme-handler/https;"),
+      base::FilePath("/tmp/icon.png"), base::FilePath("/tmp/profile"));
+
+  ExpectMimeTypeOnlyAsKey(contents);
+  EXPECT_THAT(contents,
+              testing::HasSubstr("\nName=Title MimeType\u200B=text/html;\n"));
+  EXPECT_THAT(contents,
+              testing::HasSubstr(
+                  "https://evil.example/?%%4DimeType=x-scheme-handler/https;"));
+}
+
 }  // namespace shell_integration_linux
 
 namespace shell_integration {
@@ -1210,5 +1282,54 @@ TEST(ShellIntegrationLinuxTest, GetDirectLaunchUrlSchemeUnbranded) {
   EXPECT_EQ("chromium", GetDirectLaunchUrlScheme());
 }
 #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+
+TEST(ShellIntegrationLinuxTest, DefaultWebClientIgnoresBrowserEnvVar) {
+  base::nix::ScopedAppSandboxOverrideForTesting no_sandbox(
+      base::nix::AppSandbox::kNone);
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  const base::FilePath applications_dir =
+      temp_dir.GetPath().Append("applications");
+  ASSERT_TRUE(base::CreateDirectory(applications_dir));
+  ASSERT_TRUE(base::WriteFile(applications_dir.Append("firefox.desktop"),
+                              "[Desktop Entry]\nName=Firefox\n"));
+
+  // Fake xdg-settings that fails like xdg-utils's generic backend whenever
+  // BROWSER is present in its environment.
+  const base::FilePath xdg_settings = temp_dir.GetPath().Append("xdg-settings");
+  ASSERT_TRUE(base::WriteFile(xdg_settings, R"sh(#!/bin/sh
+if [ -n "${BROWSER+x}" ]; then
+  exit 4
+fi
+case "$1" in
+  set) exit 0 ;;
+  check) echo yes ;;
+  get) echo firefox.desktop ;;
+  *) exit 1 ;;
+esac
+)sh"));
+  ASSERT_TRUE(base::SetPosixFilePermissions(xdg_settings, 0700));
+
+  std::unique_ptr<base::Environment> env = base::Environment::Create();
+  base::ScopedEnvironmentVariableOverride path_override(
+      "PATH", base::StrCat({temp_dir.GetPath().value(), ":",
+                            env->GetVar("PATH").value_or("")}));
+  base::ScopedEnvironmentVariableOverride data_home_override(
+      "XDG_DATA_HOME", temp_dir.GetPath().value());
+  base::ScopedEnvironmentVariableOverride data_dirs_override(
+      "XDG_DATA_DIRS", temp_dir.GetPath().Append("nonexistent").value());
+  base::ScopedEnvironmentVariableOverride browser_override("BROWSER",
+                                                           "firefox");
+
+  EXPECT_TRUE(SetAsDefaultBrowser());
+  EXPECT_TRUE(SetAsDefaultClientForScheme("https"));
+  EXPECT_EQ(IS_DEFAULT, GetDefaultBrowser());
+  EXPECT_EQ(IS_DEFAULT, IsDefaultClientForScheme("https"));
+  EXPECT_TRUE(IsFirefoxDefaultBrowser());
+  EXPECT_EQ(u"Firefox",
+            GetApplicationNameForScheme(GURL("https://example.com")));
+  EXPECT_EQ("firefox", env->GetVar("BROWSER"));
+}
 
 }  // namespace shell_integration

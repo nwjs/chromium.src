@@ -16,6 +16,10 @@
 
 class HostContentSettingsMap;
 
+namespace user_prefs {
+class PrefRegistrySyncable;
+}  // namespace user_prefs
+
 namespace content_settings {
 class PermissionSettingsInfo;
 
@@ -95,11 +99,6 @@ bool CanBeAutoRevokedAsUnusedPermission(ContentSettingsType type,
                                         const PermissionSetting& setting,
                                         bool is_one_time = false);
 
-// Returns true if the type and metadata correspond
-// to a permission decision that was made by Related Website Sets.
-bool IsGrantedByRelatedWebsiteSets(ContentSettingsType type,
-                                   const RuleMetaData& metadata);
-
 // Returns the list of ContentSettingsTypes that can be granted for a short
 // period of time. This means the following:
 // - Permission prompts will have a button that is labeled along the lines of
@@ -129,6 +128,10 @@ PermissionSetting ValueToPermissionSetting(const PermissionSettingsInfo* info,
 // |info|. Expects that the setting is valid.
 base::Value PermissionSettingToValue(const PermissionSettingsInfo* info,
                                      const PermissionSetting& setting);
+
+// Registers profile preferences backing the audio and video capture policies.
+void RegisterMediaCaptureProfilePrefs(
+    user_prefs::PrefRegistrySyncable* registry);
 
 }  // namespace content_settings
 

@@ -205,8 +205,8 @@ public final class ContextMenuUtils {
 
     /**
      * Get the suffix for the context menu type determined by the params. Histogram values should
-     * match with the values defined in tools/metrics/histograms/metadata/ui/histograms.xml under
-     * ContextMenuAndroidTypes.
+     * match with the values defined in tools/metrics/histograms/metadata/android/histograms.xml
+     * under ContextMenuAndroidTypes.
      *
      * @param params The list of params for the opened context menu.
      * @return A string value for the histogram suffix.
@@ -214,15 +214,16 @@ public final class ContextMenuUtils {
     public static String getContextMenuTypeForHistogram(ContextMenuParams params) {
         if (params.isVideo()) {
             return "Video";
-        } else if (params.isImage()) {
+        } else if (params.isImage() || params.isCanvas()) {
             return params.isAnchor() ? "ImageLink" : "Image";
         } else if (params.getOpenedFromHighlight()) {
             return "SharedHighlightingInteraction";
         } else if (params.isPage()) {
             return "Page";
+        } else if (params.isAnchor()) {
+            return "Link";
         }
-        assert params.isAnchor();
-        return "Link";
+        return "Other";
     }
 
     /**

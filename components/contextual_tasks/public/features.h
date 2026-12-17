@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "base/containers/flat_map.h"
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
 #include "components/contextual_tasks/public/host_override.h"
@@ -18,6 +19,7 @@ namespace contextual_tasks {
 BASE_DECLARE_FEATURE(kContextualTasks);
 BASE_DECLARE_FEATURE(kContextualTasksPrivateApiNoAnimation);
 BASE_DECLARE_FEATURE(kContextualTasksSidePanel);
+BASE_DECLARE_FEATURE(kContextualTasksSidePanelContentHeight);
 BASE_DECLARE_FEATURE(kContextualTasksSidePanelDefaultRight);
 BASE_DECLARE_FEATURE(kContextualTasksEphemeralBrandedEntryPoint);
 BASE_DECLARE_FEATURE(kContextualTasksUpdatedEntryPoints);
@@ -154,6 +156,11 @@ BASE_DECLARE_FEATURE(kContextualTasksSidePanelRearchitecture);
 // a full tab ("Open in new tab"). Has no effect unless
 // `kContextualTasksSidePanelRearchitecture` is enabled.
 BASE_DECLARE_FEATURE(kContextualTasksSidePanelRearchitectureExpandToFullTab);
+
+// Killswitch for allowing `window.open()` to create windows natively from the
+// desktop rearchitected side panel. Has no effect unless
+// `kContextualTasksSidePanelRearchitecture` is enabled.
+BASE_DECLARE_FEATURE(kContextualTasksSidePanelAllowWindowOpen);
 
 // Enables sticky conversation UI that follows the user around.
 BASE_DECLARE_FEATURE(kContextualTasksEnableStickyConversation);
@@ -595,6 +602,19 @@ extern std::optional<HostOverride> GetForcedEmbeddedPageHost();
 extern void SetForcedEmbeddedPageHostOverride(
     std::optional<HostOverride> host_override);
 
+// Returns the URL query parameters forced onto embedded pages in the Contextual
+// Tasks side panel. Runtime overrides take precedence over the
+// `contextual-tasks-forced-embedded-page-params` feature param.
+extern const base::flat_map<std::string, std::string>&
+GetForcedEmbeddedPageParams();
+
+// Allows overriding the forced embedded page URL query parameters at runtime
+// for debugging. Passing `std::nullopt` clears the runtime override and falls
+// back to the feature param; passing an empty map explicitly clears all forced
+// parameters. Entries with empty keys are ignored.
+extern void SetForcedEmbeddedPageParamsOverride(
+    std::optional<base::flat_map<std::string, std::string>> params);
+
 // Returns the domains for the sign in page.
 extern std::vector<std::string> GetContextualTasksSignInDomains();
 
@@ -742,6 +762,8 @@ extern bool IsContextualTasksRearchitectureEnabled();
 extern bool IsContextualTasksSidePanelRearchitectureEnabled();
 // Returns whether the rearchitected side panel may expand to a full tab.
 extern bool IsContextualTasksSidePanelRearchitectureExpandToFullTabEnabled();
+// Returns whether the rearchitected side panel allows native `window.open()`.
+extern bool IsContextualTasksSidePanelAllowWindowOpenEnabled();
 extern bool IsContextualTasksClobberActiveTabEnabled();
 extern bool IsContextualTasksTabBasedSuggestionsEnabled();
 extern bool IsContextualTasksUnboundedMenuEnabled();
@@ -758,8 +780,21 @@ inline constexpr char kContextualTasksSearchCapabilitiesHeaderName[] =
 // Version 1: Initial version/implementation.
 // Version 1.1: Adds `TAB_PICKER` `InjectChromeInput` support to show and hide
 //              the tab picker based on eligible open tabs.
+// Version 1.2: Adds `has_explicit_context` on `OnContextStateChanged` to
+//              distinguish explicit user context from auto-attached context.
+// Version 1.3: `lens_button.html` omits the host hover layer so the AIM host
+//              can expand the iframe to 46px to unclip the native keyboard
+//              focus ring.
+// Version 1.4: Adds `OnContextLibraryStateChanged` on
+//              `ClientToSearchMessage` to report the shared tab count
+//              displayed in the context library.
+// Version 1.5: `tab_picker.html` supports the `font` query parameter
+//              (`google_sans`, `google_sans_flex`, `arial`, `roboto`) and
+//              loads Google Sans webfonts when requested by Search.
+// Version 1.6: Adds `UpdateThreadTitle` on `SearchToClientMessage` to
+//              synchronize active thread titles with Chrome.
 inline constexpr char kContextualTasksSearchCapabilitiesDefaultVersion[] =
-    "1.1";
+    "1.6";
 
 extern const base::FeatureParam<std::string>
     kContextualTasksSearchCapabilitiesVersion;
@@ -773,6 +808,11 @@ extern const char kContextualTasksName[];
 extern const char kContextualTasksDescription[];
 extern const char kContextualTasksSidePanelName[];
 extern const char kContextualTasksSidePanelDescription[];
+inline constexpr char kContextualTasksSidePanelContentHeightName[] =
+    "Contextual Tasks Side Panel Content Height";
+inline constexpr char kContextualTasksSidePanelContentHeightDescription[] =
+    "Aligns the Contextual Tasks side panel height with the primary web "
+    "contents below the browser toolbar.";
 extern const char kContextualTasksSidePanelDefaultRightName[];
 extern const char kContextualTasksSidePanelDefaultRightDescription[];
 extern const char kContextualTasksContextLibraryName[];

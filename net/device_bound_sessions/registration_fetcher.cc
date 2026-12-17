@@ -6,22 +6,26 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/barrier_closure.h"
-#include "base/check_deref.h"
+#include "base/check.h"
 #include "base/feature_list.h"
+#include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ref.h"
+#include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/rand_util.h"
 #include "base/strings/string_split.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "base/types/expected.h"
 #include "base/types/expected_macros.h"
 #include "base/types/optional_util.h"
 #include "components/unexportable_keys/background_task_priority.h"
@@ -34,6 +38,7 @@
 #include "net/base/net_errors.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/base/request_priority.h"
+#include "net/base/schemeful_site.h"
 #include "net/base/url_util.h"
 #include "net/device_bound_sessions/registration_request_param.h"
 #include "net/device_bound_sessions/session.h"
@@ -56,6 +61,12 @@
 #include "url/origin.h"
 
 namespace net::device_bound_sessions {
+
+BASE_FEATURE(kDeviceBoundSessionsRequireSameSiteRefresh,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kDeviceBoundSessionsCheckSubdomainOnRefresh,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 namespace {
 
@@ -389,7 +400,7 @@ SessionErrorOr<void> CheckRelyingOrigin(
   // a non-registrable target origin could never match any registrable label
   // in `relying_origins`.
   ASSIGN_OR_RETURN(std::string target_label, GetOriginLabel(target_origin),
-                   [] { return SessionError::kTooManyRelyingOriginLabels; });
+                   base::unexpected(SessionError::kTooManyRelyingOriginLabels));
 
   constexpr size_t kMaxLabels = 5;
   absl::flat_hash_set<std::string> labels_seen;
@@ -497,23 +508,22 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
 
   void StartFetch(std::optional<std::string> challenge,
                   std::optional<std::string> authorization) {
-    CHECK(key_id_.has_value());
+    // Only a refresh can start before its key is available, see
+    // `StartFetchWithPendingKey()`.
+    CHECK(key_id_.has_value() || IsForRefreshRequest());
 
     current_challenge_ = std::move(challenge);
     current_authorization_ = std::move(authorization);
 
     if (current_challenge_.has_value() || current_authorization_.has_value()) {
-      number_of_challenges_++;
-      if (number_of_challenges_ < kMaxChallenges) {
+      if (key_id_) {
         AttemptChallengeSigning();
         // `this` may be deleted.
-        return;
       } else {
-        RunCallback(CreateErrorRegistrationResult(
-            SessionError(SessionError::kTooManyChallenges)));
-        // `this` may be deleted.
-        return;
+        CHECK(!waiting_for_key_);
+        waiting_for_key_ = true;
       }
+      return;
     }
 
     StartFetcherEndpointRequest();
@@ -537,6 +547,7 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
     CHECK(callback_.is_null());
     callback_ = std::move(callback);
     CHECK(callback_);
+    had_initial_challenge_ = registration_params.challenge().has_value();
 
     // TODO(crbug.com/578130078): Check the signing quota before generating
     // keys.
@@ -586,6 +597,7 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
 
     CHECK(callback_.is_null());
     callback_ = std::move(callback);
+    had_initial_challenge_ = request_params.challenge().has_value();
 
     key_id_ = key_id;
     provider_url_ = provider_url;
@@ -616,6 +628,40 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
       RegistrationRequestParam& request_params,
       unexportable_keys::UnexportableSigningKeyId key_id,
       RegistrationCompleteCallback callback) override {
+    StartFetchWithOptionalKey(request_params, key_id, std::move(callback));
+  }
+
+  void StartFetchWithPendingKey(
+      RegistrationRequestParam& request_params,
+      RegistrationCompleteCallback callback) override {
+    CHECK(IsForRefreshRequest());
+    // The session of a refresh without its key gets the key by site and session
+    // ID, which on another site is the key of an unrelated session.
+    CHECK(base::FeatureList::IsEnabled(
+        kDeviceBoundSessionsRequireSameSiteRefresh));
+    StartFetchWithOptionalKey(request_params, /*key_id=*/std::nullopt,
+                              std::move(callback));
+  }
+
+  void ProvideSessionKey(
+      unexportable_keys::UnexportableSigningKeyId key_id) override {
+    CHECK(!key_id_.has_value());
+    key_id_ = key_id;
+    if (std::exchange(waiting_for_key_, false)) {
+      AttemptChallengeSigning();
+      // `this` may be deleted.
+    }
+  }
+
+  base::WeakPtr<RegistrationFetcher> AsWeakPtr() override {
+    return weak_ptr_factory_.GetWeakPtr();
+  }
+
+ private:
+  void StartFetchWithOptionalKey(
+      RegistrationRequestParam& request_params,
+      std::optional<unexportable_keys::UnexportableSigningKeyId> key_id,
+      RegistrationCompleteCallback callback) {
     // Using mock fetcher for testing.
     if (g_mock_fetcher) {
       g_mock_fetcher->Run(std::move(callback));
@@ -625,7 +671,7 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
 
     CHECK(callback_.is_null());
     callback_ = std::move(callback);
-
+    had_initial_challenge_ = request_params.challenge().has_value();
     key_id_ = key_id;
 
     StartFetch(request_params.TakeChallenge(),
@@ -633,7 +679,6 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
     // `this` may be deleted.
   }
 
- private:
   base::TimeDelta GetTimeout() const {
     return priority_ == unexportable_keys::BackgroundTaskPriority::kUserBlocking
                ? kInteractiveFetchTimeout
@@ -677,6 +722,9 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
   }
 
   void StartFetcherEndpointRequest() {
+    if (attempts_made_ == 0) {
+      round_trip_count_++;
+    }
     url_fetcher_ = std::make_unique<URLFetcher>(
         context_, fetcher_endpoint_, referring_origin_, net_log_source_,
         IsForRefreshRequest(), GetRequestPriority(), GetTimeout());
@@ -735,10 +783,10 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
           SessionError::kSessionProviderWellKnownUnavailable);
     }
 
-    ASSIGN_OR_RETURN(WellKnownParams params,
-                     ParseWellKnownJson(url_fetcher_->data_received()), [] {
-                       return SessionError::kSessionProviderWellKnownMalformed;
-                     });
+    ASSIGN_OR_RETURN(
+        WellKnownParams params,
+        ParseWellKnownJson(url_fetcher_->data_received()),
+        base::unexpected(SessionError::kSessionProviderWellKnownMalformed));
 
     if (params.provider_origin.has_value()) {
       return base::unexpected(
@@ -781,10 +829,10 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
       return base::unexpected(SessionError::kRelyingPartyWellKnownUnavailable);
     }
 
-    ASSIGN_OR_RETURN(WellKnownParams params,
-                     ParseWellKnownJson(url_fetcher_->data_received()), [] {
-                       return SessionError::kRelyingPartyWellKnownMalformed;
-                     });
+    ASSIGN_OR_RETURN(
+        WellKnownParams params,
+        ParseWellKnownJson(url_fetcher_->data_received()),
+        base::unexpected(SessionError::kRelyingPartyWellKnownMalformed));
 
     if (params.relying_origins.has_value()) {
       return base::unexpected(
@@ -804,7 +852,9 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
     return base::ok();
   }
 
-  static constexpr size_t kMaxChallenges = 5;
+  // Maximum number of protocol request/response round-trips allowed in a single
+  // refresh.
+  static constexpr size_t kMaxRoundTrips = 5;
 
   void AttemptChallengeSigning() {
     base::OnceCallback<void(
@@ -925,6 +975,16 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
       return;
     }
 
+    // Limit the number of round-trips in a single refresh, regardless of
+    // whether the initial request or any subsequent retry used a cached
+    // challenge.
+    if (round_trip_count_ >= kMaxRoundTrips) {
+      RunCallback(CreateErrorRegistrationResult(
+          SessionError(SessionError::kTooManyChallenges)));
+      // `this` may be deleted.
+      return;
+    }
+
     // Reset the number of attempts because we are transitioning to a new
     // challenge (a new roundtrip), and each roundtrip should have its own
     // retry budget.
@@ -1038,7 +1098,28 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
           RunCallback(CreateErrorRegistrationResult(std::move(error)));
         });
 
-    params.key_id = CHECK_DEREF(key_id_);
+    // A refresh may not move a session to another site. Because
+    // `Session::CreateIfValid()` requires the scope origin to be same-site with
+    // `final_registration_url`, a cross-site responder can at most return an
+    // empty-body refresh, terminate the session (`continue: false`), or
+    // redirect back to the original site.
+    // TODO(crbug.com/516490575): Propose this restriction to the DBSC spec
+    // (https://w3c.github.io/webappsec-dbsc/#algo-refresh-request).
+    if (IsForRefreshRequest() &&
+        !SchemefulSite(fetcher_endpoint_)
+             .IsSameSiteWith(final_registration_url) &&
+        base::FeatureList::IsEnabled(
+            kDeviceBoundSessionsRequireSameSiteRefresh)) {
+      RunCallback(CreateErrorRegistrationResult(
+          SessionError(SessionError::kCrossSiteRefreshSessionConfig)));
+      // `this` may be deleted.
+      return;
+    }
+
+    // A refresh started before its key was restored may still not have one.
+    // The session is then created without a key, and the session service sets
+    // the key once the restore is done.
+    params.key_id = key_id_;
     params.attestation_key_id = attestation_key_id_;
     // Returns early on error, which runs the callback and may delete `this`.
     ASSIGN_OR_RETURN(
@@ -1077,24 +1158,16 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
       return;
     }
 
-    // Session::CreateIfValid confirms that the registration endpoint is
-    // same-site with the scope origin and allowed to register a session for the
-    // scope origin. But for cross-origin same-site registrations, we still need
-    // to validate that this subdomain is allowed to register a session for the
-    // scope origin via a .well-known check.
-    if (features::kDeviceBoundSessionsCheckSubdomainRegistration.Get() &&
-        !IsForRefreshRequest() && params.scope.include_site &&
-        // We compare hosts rather than origins here because the DBSC spec
-        // (https://w3c.github.io/webappsec-dbsc/#algo-create-session) defines
-        // the scope of .well-known files to be the host.
-        // Skip all validations if the fetcher endpoint is not a subdomain but
-        // rather the top-level site (which matches the origin when including
-        // the site).
-        final_registration_url.host() != session->origin().host()) {
+    // `Session::CreateIfValid()` confirms that the serving endpoint is
+    // same-site with the scope origin and allowed to set a session for the
+    // scope origin. For cross-origin same-site registrations and
+    // scope-widening refreshes, we still need to validate that this subdomain
+    // is authorized for the scope origin via a .well-known check.
+    if (ShouldCheckSubdomainRegistration(final_registration_url, *session)) {
       GURL well_known_url = CreateWellKnownUrl(session->origin());
       url_fetcher_ = std::make_unique<URLFetcher>(
           context_, well_known_url, referring_origin_, net_log_source_,
-          /*is_refresh=*/false, GetRequestPriority(), GetTimeout());
+          IsForRefreshRequest(), GetRequestPriority(), GetTimeout());
       ConfigureWellKnownRequest(url_fetcher_->request());
       url_fetcher_->Start(base::BindOnce(
           &RegistrationFetcherImpl::
@@ -1161,9 +1234,13 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
     }
     AddNetLogResult(registration_result);
     if (IsForRefreshRequest()) {
-      base::UmaHistogramCounts100(
-          "Net.DeviceBoundSessions.RefreshChallengeCount",
-          number_of_challenges_);
+      base::UmaHistogramExactLinear(
+          had_initial_challenge_
+              ? "Net.DeviceBoundSessions.RefreshRequestCount."
+                "InitialCachedChallenge"
+              : "Net.DeviceBoundSessions.RefreshRequestCount."
+                "NoInitialCachedChallenge",
+          round_trip_count_, kMaxRoundTrips + 1);
     }
     std::move(callback_).Run(this, std::move(registration_result));
     // `this` may be deleted.
@@ -1243,6 +1320,42 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
                features::kDeviceBoundSessionsRetryTransientRefreshErrors);
   }
 
+  bool ShouldCheckSubdomainRegistration(const GURL& final_registration_url,
+                                        const Session& new_session) const {
+    if (!features::kDeviceBoundSessionsCheckSubdomainRegistration.Get()) {
+      return false;
+    }
+    if (!new_session.includes_site()) {
+      return false;
+    }
+    // We compare hosts rather than origins here because the DBSC spec
+    // (https://w3c.github.io/webappsec-dbsc/#algo-create-session) defines
+    // the scope of .well-known files to be the host.
+    // Skip all validations if the serving endpoint is not a subdomain but
+    // rather the top-level site (which matches the origin when including
+    // the site).
+    if (final_registration_url.host() == new_session.origin().host()) {
+      return false;
+    }
+    if (!IsForRefreshRequest()) {
+      return true;
+    }
+    // Checking scope-widening refreshes currently diverges from the DBSC spec
+    // (https://w3c.github.io/webappsec-dbsc/#algo-create-session).
+    // TODO(crbug.com/589696317): Propose a spec update.
+    if (!base::FeatureList::IsEnabled(
+            kDeviceBoundSessionsCheckSubdomainOnRefresh)) {
+      return false;
+    }
+    // If the session being refreshed already included the entire site, apex
+    // authorization was already established when the session was created (or
+    // widened), so avoid an extra .well-known network round-trip on routine
+    // refreshes.
+    const Session* existing_session = session_service_->GetSession(SessionKey{
+        SchemefulSite(fetcher_endpoint_), Session::Id(*session_identifier_)});
+    return !existing_session || !existing_session->includes_site();
+  }
+
   //// This section of fields is state passed into the constructor. ////
   // Refers to the endpoint this class will use when triggering a registration
   // or refresh request.
@@ -1256,6 +1369,8 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
   const raw_ref<SessionService> session_service_;
   const raw_ref<unexportable_keys::UnexportableKeyService> key_service_;
   std::optional<unexportable_keys::UnexportableSigningKeyId> key_id_;
+  // Whether `AttemptChallengeSigning()` is waiting for `ProvideSessionKey()`.
+  bool waiting_for_key_ = false;
   std::optional<unexportable_keys::UnexportableAttestationKeyId>
       attestation_key_id_;
   raw_ptr<const URLRequestContext> context_;
@@ -1272,9 +1387,15 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
   std::unique_ptr<URLFetcher> url_fetcher_;
 
   GURL provider_url_;
+  // Whether the initial request carried a challenge.
+  bool had_initial_challenge_ = false;
   std::optional<std::string> current_challenge_;
   std::optional<std::string> current_authorization_;
-  size_t number_of_challenges_ = 0;
+  // Number of protocol request/response round-trips started against
+  // `fetcher_endpoint_` (excludes transient network/proxy retries within the
+  // same round-trip). Incremented right before sending the first network
+  // attempt of each round-trip.
+  size_t round_trip_count_ = 0;
 
   // The first redirect of the federated registration request. Recorded in UMA
   // once the request completes, because blocked redirects never make it into
@@ -1282,6 +1403,10 @@ class RegistrationFetcherImpl : public RegistrationFetcher {
   FederatedRegistrationRedirect federated_redirect_ =
       FederatedRegistrationRedirect::kNoRedirect;
 
+  // Number of completed network attempts within the current round-trip,
+  // incremented after each attempt finishes (1 after the first try, 2 after a
+  // transient-error retry). Reset to 0 when starting a new challenge
+  // round-trip so each round-trip gets its own transient-error retry budget.
   size_t attempts_made_ = 0;
   std::optional<RegistrationToken> last_registration_token_;
 

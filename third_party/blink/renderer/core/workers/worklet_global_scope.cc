@@ -11,6 +11,7 @@
 #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
 #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom-blink.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+#include "third_party/blink/public/mojom/frame/lifecycle.mojom-blink.h"
 #include "third_party/blink/public/mojom/loader/code_cache.mojom-blink.h"
 #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
 #include "third_party/blink/public/platform/task_type.h"
@@ -110,6 +111,7 @@ WorkletGlobalScope::WorkletGlobalScope(
       parent_cross_origin_isolated_capability_(
           creation_params->cross_origin_isolated_capability),
       parent_is_isolated_context_(creation_params->parent_is_isolated_context),
+      time_origin_(creation_params->time_origin),
       browser_interface_broker_proxy_(this) {
   DCHECK((thread_type_ == ThreadType::kMainThread && frame_) ||
          (thread_type_ == ThreadType::kOffMainThread && worker_thread_));
@@ -249,9 +251,47 @@ void WorkletGlobalScope::ExceptionThrown(
 }
 
 void WorkletGlobalScope::Dispose() {
+  freeze_pause_handle_.reset();
   frame_ = nullptr;
   worker_thread_ = nullptr;
   WorkerOrWorkletGlobalScope::Dispose();
+}
+
+void WorkletGlobalScope::Freeze(bool is_in_back_forward_cache) {
+  DCHECK(IsContextThread());
+  SetIsInBackForwardCache(is_in_back_forward_cache);
+  SetLifecycleState(mojom::blink::FrameLifecycleState::kFrozen);
+  SetDefersLoadingForResourceFetchers(GetLoaderFreezeMode());
+  if (IsThreadedWorkletGlobalScope() && worker_thread_ &&
+      !freeze_pause_handle_) {
+    freeze_pause_handle_ = worker_thread_->GetScheduler()->Pause();
+  }
+}
+
+void WorkletGlobalScope::Resume() {
+  DCHECK(IsContextThread());
+  if (IsThreadedWorkletGlobalScope()) {
+    freeze_pause_handle_.reset();
+  }
+  SetDefersLoadingForResourceFetchers(LoaderFreezeMode::kNone);
+  SetIsInBackForwardCache(false);
+  SetLifecycleState(mojom::blink::FrameLifecycleState::kRunning);
+}
+
+void WorkletGlobalScope::EvictFromBackForwardCache(
+    mojom::blink::RendererEvictionReason reason,
+    SourceLocation* source_location) {
+  if (!is_in_back_forward_cache()) {
+    return;
+  }
+  if (IsMainThreadWorkletGlobalScope()) {
+    if (frame_) {
+      frame_->EvictFromBackForwardCache(reason, source_location);
+    }
+    return;
+  }
+  CHECK(!source_location);
+  ReportingProxy().EvictFromBackForwardCache(reason);
 }
 
 WorkerThread* WorkletGlobalScope::GetThread() const {

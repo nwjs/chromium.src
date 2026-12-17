@@ -48,11 +48,6 @@ namespace {
 const base::TimeDelta kTestSessionDuration = base::Seconds(5);
 const base::TimeDelta kTestResponseLatency = base::Milliseconds(500);
 NSString* const kTestServerID = @"server_id";
-
-std::unique_ptr<KeyedService> BuildFeatureEngagementMockTracker(
-    ProfileIOS* profile) {
-  return std::make_unique<feature_engagement::test::MockTracker>();
-}
 }  // namespace
 
 class GeminiSessionHandlerTest : public PlatformTest {
@@ -70,7 +65,8 @@ class GeminiSessionHandlerTest : public PlatformTest {
         OptimizationGuideServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(
         feature_engagement::TrackerFactory::GetInstance(),
-        base::BindRepeating(&BuildFeatureEngagementMockTracker));
+        base::BindOnce(
+            &std::make_unique<feature_engagement::test::MockTracker>));
     profile_ = std::move(builder).Build();
     mock_tracker_ = static_cast<feature_engagement::test::MockTracker*>(
         feature_engagement::TrackerFactory::GetForProfile(profile_.get()));
@@ -378,6 +374,23 @@ TEST_F(GeminiSessionHandlerTest, TestDifferentInputTypes) {
   histogram_tester_.ExpectBucketCount(
       kFirstPromptSubmissionMethodHistogram,
       IOSGeminiFirstPromptSubmissionMethod::kUnknown, 1);
+}
+
+// Tests that a contextual cue prompt is recorded with its own submission
+// method.
+TEST_F(GeminiSessionHandlerTest, TestContextualCueInputTypeRecorded) {
+  [session_handler_ didSendQueryWithInputType:gemini::InputType::kContextualCue
+                     isNanoBananaToolSelected:NO
+                          imagesAttachedCount:0
+                               longPressImage:NO
+                          pageContextAttached:YES];
+
+  histogram_tester_.ExpectUniqueSample(
+      kFirstPromptSubmissionMethodHistogram,
+      IOSGeminiFirstPromptSubmissionMethod::kContextualCue, 1);
+  histogram_tester_.ExpectUniqueSample(
+      kPromptSubmissionMethodHistogram,
+      IOSGeminiFirstPromptSubmissionMethod::kContextualCue, 1);
 }
 
 // Tests that updateSessionWithClientID handles invalid client IDs gracefully.

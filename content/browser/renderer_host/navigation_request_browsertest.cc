@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include "base/command_line.h"
@@ -47,6 +48,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/bindings_policy.h"
+#include "content/public/common/child_process_id.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/common/isolated_world_ids.h"
@@ -79,6 +81,7 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/expectation_handler.h"
 #include "net/test/url_request/url_request_failed_job.h"
+#include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/loading_params.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -2458,12 +2461,12 @@ IN_PROC_BROWSER_TEST_F(NavigationRequestBrowserTest,
       EXPECT_NE(
           site_instance,
           shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance());
-      EXPECT_EQ(kUnreachableWebDataURL, shell()
-                                            ->web_contents()
-                                            ->GetPrimaryMainFrame()
-                                            ->GetSiteInstance()
-                                            ->GetSecurityPrincipal()
-                                            .GetDeprecatedSiteURL());
+      EXPECT_TRUE(shell()
+                      ->web_contents()
+                      ->GetPrimaryMainFrame()
+                      ->GetSiteInstance()
+                      ->GetSecurityPrincipal()
+                      .IsErrorPage());
     } else {
       EXPECT_EQ(
           site_instance,
@@ -2474,11 +2477,8 @@ IN_PROC_BROWSER_TEST_F(NavigationRequestBrowserTest,
   {
     // Reloading the blocked document from the browser process still ends up
     // in the error page process.
-    int process_id = shell()
-                         ->web_contents()
-                         ->GetPrimaryMainFrame()
-                         ->GetProcess()
-                         ->GetDeprecatedID();
+    ChildProcessId process_id =
+        shell()->web_contents()->GetPrimaryMainFrame()->GetProcess()->GetID();
     NavigationHandleObserver observer(shell()->web_contents(), blocked_url);
     TestNavigationObserver navigation_observer(shell()->web_contents(), 1);
 
@@ -2487,17 +2487,17 @@ IN_PROC_BROWSER_TEST_F(NavigationRequestBrowserTest,
     EXPECT_TRUE(observer.has_committed());
     EXPECT_TRUE(observer.is_error());
     if (SiteIsolationPolicy::IsErrorPageIsolationEnabled(true)) {
-      EXPECT_EQ(kUnreachableWebDataURL, shell()
-                                            ->web_contents()
-                                            ->GetPrimaryMainFrame()
-                                            ->GetSiteInstance()
-                                            ->GetSecurityPrincipal()
-                                            .GetDeprecatedSiteURL());
+      EXPECT_TRUE(shell()
+                      ->web_contents()
+                      ->GetPrimaryMainFrame()
+                      ->GetSiteInstance()
+                      ->GetSecurityPrincipal()
+                      .IsErrorPage());
       EXPECT_EQ(process_id, shell()
                                 ->web_contents()
                                 ->GetPrimaryMainFrame()
                                 ->GetProcess()
-                                ->GetDeprecatedID());
+                                ->GetID());
     } else if (AreAllSitesIsolatedForTesting()) {
       EXPECT_NE(
           site_instance,
@@ -2546,12 +2546,12 @@ IN_PROC_BROWSER_TEST_F(NavigationRequestBrowserTest,
         site_instance,
         shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance());
     if (SiteIsolationPolicy::IsErrorPageIsolationEnabled(true)) {
-      EXPECT_EQ(kUnreachableWebDataURL, shell()
-                                            ->web_contents()
-                                            ->GetPrimaryMainFrame()
-                                            ->GetSiteInstance()
-                                            ->GetSecurityPrincipal()
-                                            .GetDeprecatedSiteURL());
+      EXPECT_TRUE(shell()
+                      ->web_contents()
+                      ->GetPrimaryMainFrame()
+                      ->GetSiteInstance()
+                      ->GetSecurityPrincipal()
+                      .IsErrorPage());
     }
   }
 
@@ -2619,12 +2619,12 @@ IN_PROC_BROWSER_TEST_F(NavigationRequestBrowserTest, ErrorPageNetworkError) {
         site_instance,
         shell()->web_contents()->GetPrimaryMainFrame()->GetSiteInstance());
     if (SiteIsolationPolicy::IsErrorPageIsolationEnabled(true)) {
-      EXPECT_EQ(kUnreachableWebDataURL, shell()
-                                            ->web_contents()
-                                            ->GetPrimaryMainFrame()
-                                            ->GetSiteInstance()
-                                            ->GetSecurityPrincipal()
-                                            .GetDeprecatedSiteURL());
+      EXPECT_TRUE(shell()
+                      ->web_contents()
+                      ->GetPrimaryMainFrame()
+                      ->GetSiteInstance()
+                      ->GetSecurityPrincipal()
+                      .IsErrorPage());
     }
   }
 }
@@ -3462,17 +3462,12 @@ IN_PROC_BROWSER_TEST_F(NavigationRequestBrowserTest_IsolateAllSites,
   }
   {
     base::HistogramTester histograms;
-    int previous_process_id = shell()
-                                  ->web_contents()
-                                  ->GetPrimaryMainFrame()
-                                  ->GetProcess()
-                                  ->GetDeprecatedID();
+    ChildProcessId previous_process_id =
+        shell()->web_contents()->GetPrimaryMainFrame()->GetProcess()->GetID();
     EXPECT_TRUE(NavigateToURL(shell(), GURL(url::kAboutBlankURL)));
-    bool process_changed = (previous_process_id != shell()
-                                                       ->web_contents()
-                                                       ->GetPrimaryMainFrame()
-                                                       ->GetProcess()
-                                                       ->GetDeprecatedID());
+    bool process_changed =
+        (previous_process_id !=
+         shell()->web_contents()->GetPrimaryMainFrame()->GetProcess()->GetID());
     check_navigation(histograms,
                      process_changed ? ProcessType::kCross : ProcessType::kSame,
                      FrameType::kMain, TransitionType::kNew);
@@ -4664,8 +4659,8 @@ IN_PROC_BROWSER_TEST_F(NavigationRequestNonStandardErrorPageBrowserTest,
   ASSERT_TRUE(WaitForLoadStop(shell()->web_contents()));
   auto* root = contents()->GetPrimaryFrameTree().root();
   ASSERT_EQ(1u, root->child_count());
-  const int process_id =
-      root->child_at(0)->current_frame_host()->GetProcess()->GetDeprecatedID();
+  const ChildProcessId process_id =
+      root->child_at(0)->current_frame_host()->GetProcess()->GetID();
 
   class ErrorPageCommitObserver : public DidCommitNavigationInterceptor {
    public:
@@ -4706,7 +4701,7 @@ IN_PROC_BROWSER_TEST_F(NavigationRequestNonStandardErrorPageBrowserTest,
 
   RenderFrameHostImpl* error_frame = root->child_at(0)->current_frame_host();
   EXPECT_TRUE(error_frame->IsErrorDocument());
-  EXPECT_EQ(process_id, error_frame->GetProcess()->GetDeprecatedID());
+  EXPECT_EQ(process_id, error_frame->GetProcess()->GetID());
   EXPECT_EQ(kUnreachableWebDataURL, EvalJs(error_frame, "document.URL"));
   EXPECT_EQ("null", EvalJs(error_frame, "self.origin"));
 }
@@ -4797,11 +4792,10 @@ IN_PROC_BROWSER_TEST_F(NavigationRequestBrowserTest,
     ASSERT_FALSE(NavigateToURL(shell(), url));
     EXPECT_FALSE(observer.last_navigation_succeeded());
     if (SiteIsolationPolicy::IsErrorPageIsolationEnabled(true)) {
-      EXPECT_EQ(GURL(kUnreachableWebDataURL),
-                web_contents->GetPrimaryMainFrame()
-                    ->GetSiteInstance()
-                    ->GetSecurityPrincipal()
-                    .GetDeprecatedSiteURL());
+      EXPECT_TRUE(web_contents->GetPrimaryMainFrame()
+                      ->GetSiteInstance()
+                      ->GetSecurityPrincipal()
+                      .IsErrorPage());
     }
   }
 
@@ -4818,9 +4812,7 @@ IN_PROC_BROWSER_TEST_F(NavigationRequestBrowserTest,
   }
   RenderFrameHostImpl* rfh =
       static_cast<RenderFrameHostImpl*>(web_contents->GetPrimaryMainFrame());
-  EXPECT_NE(
-      GURL(kUnreachableWebDataURL),
-      rfh->GetSiteInstance()->GetSecurityPrincipal().GetDeprecatedSiteURL());
+  EXPECT_FALSE(rfh->GetSiteInstance()->GetSecurityPrincipal().IsErrorPage());
 
   // Note that the error page's origin was opaque with a.com as the precursor.
   // This becomes the initiator origin for the about:blank navigation, and it
@@ -4856,6 +4848,102 @@ IN_PROC_BROWSER_TEST_F(NavigationRequestBrowserTest,
 }
 
 using CSPEmbeddedEnforcementBrowserTest = NavigationRequestBrowserTest;
+
+class CSPEmbeddedEnforcementConsoleBrowserTest
+    : public CSPEmbeddedEnforcementBrowserTest,
+      public ::testing::WithParamInterface<bool> {
+ public:
+  CSPEmbeddedEnforcementConsoleBrowserTest() {
+    feature_list_.InitWithFeatureState(
+        network::features::kCSPEmbeddedEnforcementTrustedTypes, GetParam());
+  }
+  CSPEmbeddedEnforcementConsoleBrowserTest(
+      const CSPEmbeddedEnforcementConsoleBrowserTest&) = delete;
+  CSPEmbeddedEnforcementConsoleBrowserTest& operator=(
+      const CSPEmbeddedEnforcementConsoleBrowserTest&) = delete;
+  ~CSPEmbeddedEnforcementConsoleBrowserTest() override = default;
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_P(CSPEmbeddedEnforcementConsoleBrowserTest,
+                       BlockedFrameDiagnostic) {
+  struct TestCase {
+    const char* required_csp;
+    const char* returned_csp;
+    bool has_trusted_types;
+    bool requires_only_trusted_types;
+  } cases[] = {
+      {"trusted-types a; script-src 'none'", "trusted-types b", true, false},
+      {"trusted-types a; script-src 'none'", "trusted-types a", true, false},
+      {"script-src 'none'", "", false, false},
+      {"require-trusted-types-for 'script'", "", false, true},
+  };
+
+  for (const auto& test : cases) {
+    SCOPED_TRACE(test.required_csp);
+    SCOPED_TRACE(test.returned_csp);
+    ASSERT_TRUE(NavigateToURL(
+        shell(), embedded_test_server()->GetURL("a.test", "/empty.html")));
+    const GURL frame_url = embedded_test_server()->GetURL(
+        "b.test", base::StrCat({"/set-header?Content-Security-Policy: ",
+                                test.returned_csp}));
+    TestNavigationManager navigation_observer(shell()->web_contents(),
+                                              frame_url);
+    WebContentsConsoleObserver console_observer(shell()->web_contents());
+    console_observer.SetPattern("Refused to display *");
+
+    ASSERT_TRUE(ExecJs(shell(), JsReplace(R"(
+      const iframe = document.createElement('iframe');
+      iframe.csp = $1;
+      iframe.src = $2;
+      document.body.appendChild(iframe);
+    )",
+                                          test.required_csp, frame_url)));
+    ASSERT_TRUE(navigation_observer.WaitForNavigationFinished());
+    if (test.requires_only_trusted_types && !GetParam()) {
+      EXPECT_TRUE(navigation_observer.was_successful());
+      EXPECT_TRUE(console_observer.messages().empty());
+      continue;
+    }
+
+    EXPECT_FALSE(navigation_observer.was_successful());
+    ASSERT_TRUE(console_observer.Wait());
+    ASSERT_EQ(1u, console_observer.messages().size());
+    const std::string sanitized_url =
+        frame_url.DeprecatedGetOriginAsURL().spec();
+    const std::string expected_message =
+        GetParam() && test.has_trusted_types
+            ? base::StringPrintf(
+                  "Refused to display '%s' in a frame. The embedder requires "
+                  "the "
+                  "following Content Security Policy: '%s'. The frame neither "
+                  "accepts that policy using the Allow-CSP-From header nor "
+                  "passes "
+                  "the browser's embedded policy checks. For 'trusted-types', "
+                  "these checks require an exact match of normalized "
+                  "configurations; even a more restrictive configuration can "
+                  "be "
+                  "rejected.",
+                  sanitized_url.c_str(), test.required_csp)
+            : base::StringPrintf(
+                  "Refused to display '%s' in a frame. The embedder requires "
+                  "it "
+                  "to enforce the following Content Security Policy: '%s'. "
+                  "However, the frame neither accepts that policy using the "
+                  "Allow-CSP-From header nor delivers a Content Security "
+                  "Policy "
+                  "which is at least as strong as that one.",
+                  sanitized_url.c_str(), test.required_csp);
+    EXPECT_EQ(expected_message,
+              base::UTF16ToUTF8(console_observer.messages()[0].message));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         CSPEmbeddedEnforcementConsoleBrowserTest,
+                         ::testing::Bool());
 
 IN_PROC_BROWSER_TEST_F(CSPEmbeddedEnforcementBrowserTest,
                        CheckCSPEmbeddedEnforcement) {

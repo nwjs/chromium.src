@@ -10,11 +10,14 @@
 #include <string>
 #include <utility>
 
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/task_traits.h"
@@ -22,16 +25,28 @@
 #include "base/time/time.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/default_browser/default_browser_features.h"
+#include "chrome/browser/default_browser/default_browser_metrics.h"
 #include "chrome/browser/default_browser/default_browser_monitor.h"
 #include "chrome/browser/default_browser/default_browser_notification_observer.h"
+#include "chrome/browser/default_browser/setters/default_browser_annotated_shell_integration_setter.h"
 #include "chrome/browser/default_browser/setters/default_browser_visual_guided_setter.h"
 #include "chrome/browser/default_browser/setters/shell_integration_default_browser_setter.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/shell_integration.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/hats/hats_service.h"
+#include "chrome/browser/ui/hats/hats_service_factory.h"
+#include "chrome/browser/ui/hats/survey_config.h"
+#include "chrome/browser/ui/toasts/api/toast_id.h"
+#include "chrome/browser/ui/toasts/toast_controller.h"
+#include "chrome/common/chrome_features.h"
+#include "chrome/common/pref_names.h"
+#include "components/prefs/pref_service.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_WIN)
 #include "base/win/registry.h"
-#include "chrome/browser/default_browser/setters/default_browser_annotated_shell_integration_setter.h"
 #endif  // BUILDFLAG(IS_WIN)
 
 namespace default_browser {
@@ -82,6 +97,12 @@ enum class DefaultBrowserStateValidationResult {
   kMaxValue = kFalseNegative
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/ui/enums.xml:DefaultBrowserStateValidationResult)
+
+// LINT.IfChange(DefaultBrowserHatsPsdFields)
+constexpr char kHatsPromptSurfacePsd[] = "Prompt surface";
+constexpr char kHatsSetterTypePsd[] = "Setter type";
+constexpr char kHatsDismissCountPsd[] = "Dismiss count";
+// LINT.ThenChange(//chrome/browser/ui/hats/survey_config.cc:DefaultBrowserHatsPsdFields)
 
 #if BUILDFLAG(IS_WIN)
 constexpr wchar_t kHttpUserChoiceKeyPath[] =
@@ -149,29 +170,32 @@ DefaultBrowserManager::DefaultBrowserManager(
     BrowserProcess* browser_process,
     std::unique_ptr<ShellDelegate> shell_delegate,
     ProfileProviderCallback profile_provider_callback,
-    std::unique_ptr<DefaultBrowserMonitor> monitor)
+    std::unique_ptr<DefaultBrowserMonitor> monitor,
+    SetterFactory setter_factory)
     : shell_delegate_(std::move(shell_delegate)),
       profile_provider_callback_(std::move(profile_provider_callback)),
       scoped_unowned_user_data_(browser_process->GetUnownedUserDataHost(),
                                 *this) {
   CHECK(!profile_provider_callback_.is_null());
-  if (IsDefaultBrowserFrameworkEnabled()) {
-    monitor_ = monitor ? std::move(monitor)
-                       : std::make_unique<DefaultBrowserMonitor>();
+  monitor_ =
+      monitor ? std::move(monitor) : std::make_unique<DefaultBrowserMonitor>();
+  setter_factory_ =
+      setter_factory ? std::move(setter_factory)
+                     : base::BindRepeating(&DefaultBrowserManager::CreateSetter,
+                                           base::Unretained(this));
 
-    monitor_subscription_ = monitor_->RegisterDefaultBrowserChanged(
-        base::BindRepeating(&DefaultBrowserManager::OnMonitorDetectedChange,
-                            base::Unretained(this)));
-    if (IsDefaultBrowserChangedOsNotificationEnabled()) {
-      notification_observer_ =
-          std::make_unique<DefaultBrowserNotificationObserver>(
-              base::BindOnce(
-                  &DefaultBrowserManager::RegisterDefaultBrowserChanged,
-                  base::Unretained(this)),
-              base::BindOnce(&DefaultBrowserManager::GetDefaultBrowserState,
-                             base::Unretained(this)),
-              *this);
-    }
+  monitor_subscription_ = monitor_->RegisterDefaultBrowserChanged(
+      base::BindRepeating(&DefaultBrowserManager::OnMonitorDetectedChange,
+                          base::Unretained(this)));
+  if (IsDefaultBrowserChangedOsNotificationEnabled()) {
+    notification_observer_ =
+        std::make_unique<DefaultBrowserNotificationObserver>(
+            base::BindOnce(
+                &DefaultBrowserManager::RegisterDefaultBrowserChanged,
+                base::Unretained(this)),
+            base::BindOnce(&DefaultBrowserManager::GetDefaultBrowserState,
+                           base::Unretained(this)),
+            *this);
   }
 }
 
@@ -190,31 +214,24 @@ DefaultBrowserManager::CreateDefaultDelegate() {
   return std::make_unique<ShellDelegateImpl>();
 }
 
-// static
 std::unique_ptr<DefaultBrowserController>
 DefaultBrowserManager::CreateControllerFor(
     DefaultBrowserEntrypointType entrypoint) {
-  std::unique_ptr<DefaultBrowserSetter> setter;
-  switch (GetDefaultBrowserSetterType()) {
-    case DefaultBrowserSetterType::kShellIntegration:
-      setter = std::make_unique<ShellIntegrationDefaultBrowserSetter>();
-      break;
-    case DefaultBrowserSetterType::kVisualGuide:
-      setter = std::make_unique<DefaultBrowserVisualGuidedSetter>(
-          DefaultBrowserManager::From(g_browser_process)->GetProfile());
-      break;
-#if BUILDFLAG(IS_WIN)
-    case DefaultBrowserSetterType::kAnnotatedShellIntegration:
-      setter =
-          std::make_unique<DefaultBrowserAnnotatedShellIntegrationSetter>();
-      break;
-#endif  // BUILDFLAG(IS_WIN)
-    default:
-      NOTREACHED();
-  }
+  return std::make_unique<DefaultBrowserController>(
+      setter_factory_.Run(GetDefaultBrowserSetterType()), entrypoint);
+}
 
-  return std::make_unique<DefaultBrowserController>(std::move(setter),
-                                                    entrypoint);
+std::unique_ptr<DefaultBrowserSetter> DefaultBrowserManager::CreateSetter(
+    DefaultBrowserSetterType setter_type) {
+  switch (setter_type) {
+    case DefaultBrowserSetterType::kShellIntegration:
+      return std::make_unique<ShellIntegrationDefaultBrowserSetter>();
+    case DefaultBrowserSetterType::kVisualGuide:
+      return std::make_unique<DefaultBrowserVisualGuidedSetter>(GetProfile());
+    case DefaultBrowserSetterType::kAnnotatedShellIntegration:
+      return std::make_unique<DefaultBrowserAnnotatedShellIntegrationSetter>();
+  }
+  NOTREACHED();
 }
 
 Profile& DefaultBrowserManager::GetProfile() {
@@ -281,6 +298,28 @@ void DefaultBrowserManager::NotifyObservers(DefaultBrowserState state) {
   observers_.Notify(state);
 }
 
+void DefaultBrowserManager::HandleSetterResult(
+    DefaultBrowserEntrypointType ui_entrypoint,
+    DefaultBrowserSetterType setter_type,
+    base::TimeDelta duration,
+    DefaultBrowserState state) {
+  const bool success = state == DefaultBrowserState::IS_DEFAULT;
+  RecordSetterResult(ui_entrypoint, setter_type, success, duration);
+
+  if (success) {
+    if (BrowserWindowInterface* browser =
+            GlobalBrowserCollection::GetInstance()->GetLastActiveBrowser()) {
+      if (ToastController* toast_controller = ToastController::From(browser)) {
+        toast_controller->MaybeShowToast(
+            ToastParams(ToastId::kDefaultBrowserUpdateSuccess));
+      }
+    }
+  } else {
+    TrackTimeAfterSetterFailure(ui_entrypoint, setter_type);
+    MaybeLaunchHatsSurvey(ui_entrypoint, setter_type);
+  }
+}
+
 void DefaultBrowserManager::TrackTimeAfterSetterFailure(
     DefaultBrowserEntrypointType entrypoint,
     DefaultBrowserSetterType setter) {
@@ -304,6 +343,36 @@ void DefaultBrowserManager::OnDefaultBrowserStateChangedForTracker(
     tracker_subscription_ = {};
     tracker_.reset();
   }
+}
+
+void DefaultBrowserManager::MaybeLaunchHatsSurvey(
+    DefaultBrowserEntrypointType entrypoint,
+    DefaultBrowserSetterType setter) {
+  if (!base::FeatureList::IsEnabled(
+          features::kHappinessTrackingSurveysForDesktopDefaultBrowser)) {
+    return;
+  }
+
+  Profile* const profile = profile_provider_callback_.Run();
+  if (!profile) {
+    return;
+  }
+
+  HatsService* const hats_service =
+      HatsServiceFactory::GetForProfile(profile, /*create_if_necessary=*/true);
+  if (!hats_service) {
+    return;
+  }
+
+  const int dismiss_count = g_browser_process->local_state()->GetInteger(
+      prefs::kDefaultBrowserDeclinedCount);
+
+  hats_service->LaunchSurvey(
+      kHatsSurveyTriggerDefaultBrowser, base::DoNothing(), base::DoNothing(),
+      /*product_specific_bits_data=*/{},
+      {{kHatsPromptSurfacePsd, UiEntrypointTypeToString(entrypoint)},
+       {kHatsSetterTypePsd, SetterTypeToString(setter)},
+       {kHatsDismissCountPsd, base::NumberToString(dismiss_count)}});
 }
 
 }  // namespace default_browser

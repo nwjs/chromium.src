@@ -123,16 +123,6 @@ struct LcppDataInputs {
   // This field keeps the number of font URLs without omitting due to
   // reaching `kLCPPFontURLPredictorMaxUrlCountPerOrigin` or deduplication.
   size_t font_url_count = 0;
-  // This field keeps the number of preloaded font hit. i.e. it is incremented
-  // if the fetched font URL is listed in the list of predicted fonts.
-  size_t font_url_hit_count = 0;
-  // This field keeps the number of same-site font URLs.
-  size_t same_site_font_url_count = 0;
-  // This field keeps the number of cross-site font URLs.
-  size_t cross_site_font_url_count = 0;
-  // This field keeps the number of preloaded font that is going to be recorded
-  // to the database again.
-  size_t font_url_reenter_count = 0;
   // This field keeps the subresource URLs as a key, and the TimeDelta and
   // destination as a value. TimeDelta stores the duration from navigation
   // start to resource loading start time.
@@ -256,6 +246,10 @@ class LcppDataMap {
   using OriginTable = sqlite_proto::KeyValueTable<LcppOrigin>;
   using OriginMap =
       sqlite_proto::KeyValueData<LcppOrigin, lcpp::LastVisitTimeCompare>;
+
+  static constexpr char kLcppTableName[] = "lcp_critical_path_predictor";
+  static constexpr char kLcppTableNameInitiatorOrigin[] =
+      "lcp_critical_path_predictor_initiator_origin";
 
   LcppDataMap(scoped_refptr<sqlite_proto::TableManager> manager,
               const LoadingPredictorConfig& config);

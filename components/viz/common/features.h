@@ -21,6 +21,8 @@ namespace features {
 
 #if BUILDFLAG(IS_ANDROID)
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kAndroidDumpForBadCompositedUiState);
+VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(
+    kAndroidEarlyGpuChannelAndCompositorPrewarm);
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kAndroidSurfaceControlHdrOverlays);
 // Controls whether Android window occlusion state is propagated from the
 // browser client compositor to Viz display visibility.
@@ -78,6 +80,8 @@ VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kAndroidFrameIntervalContinuousRange);
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kCalculateDeadlineDerivedInterval);
 VIZ_COMMON_EXPORT extern const base::FeatureParam<double>
     kCalculateDeadlineDerivedIntervalSnapToleranceParam;
+VIZ_COMMON_EXPORT extern const base::FeatureParam<bool>
+    kCalculateDeadlineDerivedIntervalSnapToOsProvidedParam;
 #endif
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kUseMultipleOverlays);
 VIZ_COMMON_EXPORT extern const char kMaxOverlaysParam[];
@@ -103,6 +107,7 @@ VIZ_COMMON_EXPORT extern const base::FeatureParam<int>
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kVSyncAlignedPresentationForScrolling);
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kVSyncAlignedPresentation);
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kUseDisplayRefreshRateForTimer);
+VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kForceMacVSyncTimerForDebugging);
 VIZ_COMMON_EXPORT extern const base::FeatureParam<std::string> kTargetForVSync;
 VIZ_COMMON_EXPORT extern const char kTargetForVSyncAllFrames[];
 VIZ_COMMON_EXPORT extern const char kTargetForVSyncAnimation[];

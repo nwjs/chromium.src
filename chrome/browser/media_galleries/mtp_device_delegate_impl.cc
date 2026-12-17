@@ -75,7 +75,9 @@ std::string GetDeviceRelativePath(const base::FilePath& registered_dev_path,
                                   const base::FilePath& file_path) {
   CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M161);
   CHECK(!registered_dev_path.empty(), base::NotFatalUntil::M161);
-  CHECK(!file_path.empty(), base::NotFatalUntil::M161);
+  // TODO(crbug.com/590196300): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!file_path.empty());
   std::string result;
   if (registered_dev_path == file_path) {
     result = kRootPath;
@@ -626,7 +628,9 @@ void MTPDeviceDelegateImpl::GetFileInfo(
     GetFileInfoSuccessCallback success_callback,
     ErrorCallback error_callback) {
   CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M161);
-  CHECK(!file_path.empty(), base::NotFatalUntil::M161);
+  // TODO(crbug.com/590196600): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!file_path.empty());
 
   // If a ReadDirectory operation is in progress, the file info may already be
   // cached.
@@ -1582,7 +1586,9 @@ void MTPDeviceDelegateImpl::OnDidGetFileInfoToCreateSnapshotFile(
     std::unique_ptr<SnapshotRequestInfo> snapshot_request_info,
     const base::File::Info& file_info) {
   CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M161);
-  CHECK(!current_snapshot_request_info_.get(), base::NotFatalUntil::M161);
+  // TODO(crbug.com/584382770): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!current_snapshot_request_info_.get());
   CHECK(snapshot_request_info.get(), base::NotFatalUntil::M161);
   CHECK(task_in_progress_, base::NotFatalUntil::M161);
   base::File::Error error = base::File::FILE_OK;

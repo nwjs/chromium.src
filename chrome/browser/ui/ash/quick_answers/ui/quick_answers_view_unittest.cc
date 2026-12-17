@@ -22,7 +22,7 @@
 #include "chromeos/components/quick_answers/public/cpp/quick_answers_state.h"
 #include "chromeos/components/quick_answers/quick_answers_client.h"
 #include "chromeos/components/quick_answers/quick_answers_model.h"
-#include "chromeos/strings/grit/chromeos_strings.h"
+#include "chromeos/resources/grit/chromeos_strings.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #include "services/network/test/test_url_loader_factory.h"
@@ -149,7 +149,7 @@ class QuickAnswersViewsTest : public ChromeQuickAnswersTestBase {
         ->SetVisibility(QuickAnswersVisibility::kQuickAnswersVisible);
     // TODO(b/222422130): Rewrite QuickAnswersViewsTest to expand coverage.
     GetUiController()->CreateQuickAnswersView(
-        GetProfile(), "title", kTestQuery, intent, feature_type, is_internal);
+        GetUser(), "title", kTestQuery, intent, feature_type, is_internal);
   }
 
   void SendResult(const DefinitionResult& definition_result) {

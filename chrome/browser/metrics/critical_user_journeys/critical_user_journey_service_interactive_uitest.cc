@@ -5,6 +5,8 @@
 #include "chrome/browser/metrics/critical_user_journeys/critical_user_journey_service.h"
 
 #include <memory>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "base/path_service.h"
@@ -29,6 +31,12 @@
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/hats/hats_service_factory.h"
 #include "chrome/browser/ui/hats/mock_hats_service.h"
+#include "chrome/browser/ui/tabs/split_tab_menu_model.h"
+#include "chrome/browser/ui/tabs/split_tab_metrics.h"
+#include "chrome/browser/ui/tabs/split_view_cuj_controller.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/toolbar/app_menu_model.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/browser/ui/webui/test_support/webui_interactive_test_mixin.h"
@@ -48,6 +56,10 @@
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/interaction/interaction_sequence.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/events/event_constants.h"
+#include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/views/controls/menu/menu_item_view.h"
+#include "ui/views/view_utils.h"
 
 #if !BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ui/download/download_display.h"
@@ -358,7 +370,8 @@ class RealCriticalUserJourneyServiceInteractiveTest
   RealCriticalUserJourneyServiceInteractiveTest() {
     feature_list_.InitWithFeatures(
         {kCriticalUserJourneyService, kViewDownloadedFileJourney,
-         kViewDownloadedFileFromAppMenuJourney, kClearBrowsingHistoryJourney},
+         kViewDownloadedFileFromAppMenuJourney, kClearBrowsingHistoryJourney,
+         kSplitViewJourney},
         {});
   }
   ~RealCriticalUserJourneyServiceInteractiveTest() override = default;
@@ -595,6 +608,133 @@ IN_PROC_BROWSER_TEST_F(RealCriticalUserJourneyServiceInteractiveTest,
                                1);  // Clear browsing data history event
   histograms.ExpectUniqueSample(
       result, CriticalUserJourneySession::JourneyResult::kCompleted, 1);
+}
+
+IN_PROC_BROWSER_TEST_F(RealCriticalUserJourneyServiceInteractiveTest,
+                       SplitViewJourneyCompletionAndNtpExit) {
+  auto fast_delay =
+      SplitViewCujController::SetSustainedComparisonDelayForTesting(
+          base::Milliseconds(50));
+  base::HistogramTester histograms;
+
+  const std::string step_reached =
+      base::StrCat({GetMetricJourneyPrefix(kSplitViewJourney), ".StepReached"});
+  const std::string result =
+      base::StrCat({GetMetricJourneyPrefix(kSplitViewJourney), ".Result"});
+
+  browser()->GetProfile()->GetPrefs()->SetBoolean(prefs::kPinSplitTabButton,
+                                                  true);
+
+  // Toolbar Split View opens an NTP 2nd pane; exiting without populating it
+  // routes to the exit branch (`JourneyResult::kAbandoned`).
+  RunTestSequence(WaitForShow(kToolbarSplitTabsToolbarButtonElementId),
+                  PressButton(kToolbarSplitTabsToolbarButtonElementId),
+                  PressButton(kToolbarSplitTabsToolbarButtonElementId),
+                  WaitForShow(SplitTabMenuModel::kExitSplitMenuItem),
+                  SelectMenuItem(SplitTabMenuModel::kExitSplitMenuItem),
+                  WaitForHide(SplitTabMenuModel::kExitSplitMenuItem));
+
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return histograms.GetBucketCount(
+               result, CriticalUserJourneySession::JourneyResult::kAbandoned) ==
+           1;
+  }));
+  histograms.ExpectBucketCount(
+      step_reached, static_cast<int>(SplitViewJourneySteps::kEnteredViaToolbar),
+      1);
+  histograms.ExpectBucketCount(
+      step_reached, static_cast<int>(SplitViewJourneySteps::kExitedOnNtp), 1);
+
+  // Splitting two non-NTP tabs sustains past the dwell floor to complete
+  // (`JourneyResult::kCompleted`).
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(),
+                                           GURL(chrome::kChromeUIVersionURL)));
+  browser()->tab_strip_model()->AddToNewSplit(
+      {0}, {}, split_tabs::SplitTabCreatedSource::kTabContextMenu);
+
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return histograms.GetBucketCount(
+               result, CriticalUserJourneySession::JourneyResult::kCompleted) ==
+           1;
+  }));
+  histograms.ExpectBucketCount(
+      step_reached,
+      static_cast<int>(SplitViewJourneySteps::kEnteredViaTabContextMenu), 1);
+  histograms.ExpectBucketCount(
+      step_reached,
+      static_cast<int>(SplitViewJourneySteps::kSustainedComparison), 1);
+}
+
+class ChroMenuSearchJourneyInteractiveTest : public InteractiveBrowserTest {
+ public:
+  ChroMenuSearchJourneyInteractiveTest() {
+    feature_list_.InitWithFeatures(
+        {features::kAppMenuGlowUp, features::kChroMenuSearch,
+         kCriticalUserJourneyService, kChroMenuSearchJourney},
+        {});
+  }
+  ~ChroMenuSearchJourneyInteractiveTest() override = default;
+
+ protected:
+  static std::string HistogramName(std::string_view suffix) {
+    return base::StrCat(
+        {GetMetricJourneyPrefix(kChroMenuSearchJourney), ".", suffix});
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(ChroMenuSearchJourneyInteractiveTest,
+                       SearchResultClickCompletesJourney) {
+  static constexpr char kDownloadsResult[] = "downloads_result";
+  base::HistogramTester histograms;
+
+  RunTestSequence(
+      MoveMouseTo(kToolbarBackButtonElementId),
+      PressButton(kToolbarAppMenuButtonElementId),
+      WaitForShow(kAppMenuSearchFieldElementId),
+      WaitForShow(AppMenuModel::kMoreToolsMenuItem),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_DOWN, ui::EF_NONE),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_D, ui::EF_NONE),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_O, ui::EF_NONE),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_W, ui::EF_NONE),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_N, ui::EF_NONE),
+      WaitForHide(AppMenuModel::kMoreToolsMenuItem),
+      NameViewRelative(
+          kAppMenuSearchFieldElementId, kDownloadsResult,
+          [](views::View* search_field) -> views::View* {
+            for (views::View* view = search_field; view;
+                 view = view->parent()) {
+              if (auto* const item =
+                      views::AsViewClass<views::MenuItemView>(view)) {
+                return item->GetRootMenuItem()->GetMenuItemByID(
+                    kActionShowDownloadsPage);
+              }
+            }
+            return nullptr;
+          }),
+      SelectMenuItem(kDownloadsResult),
+      WaitForHide(kAppMenuSearchFieldElementId));
+
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return histograms.GetBucketCount(
+               HistogramName("Result"),
+               CriticalUserJourneySession::JourneyResult::kCompleted) > 0;
+  }));
+
+  for (const auto step : {ChroMenuSearchJourneySteps::kAppMenuOpened,
+                          ChroMenuSearchJourneySteps::kSearchQueryEntered,
+                          ChroMenuSearchJourneySteps::kSearchResultClicked}) {
+    histograms.ExpectBucketCount(HistogramName("StepReached"),
+                                 static_cast<int>(step), 1);
+  }
+  histograms.ExpectUniqueSample(
+      HistogramName("Result"),
+      CriticalUserJourneySession::JourneyResult::kCompleted, 1);
+  histograms.ExpectTotalCount(HistogramName("Step1ToStep2Duration"), 1);
+  histograms.ExpectTotalCount(HistogramName("Step2ToStep3Duration"), 1);
+  histograms.ExpectTotalCount(HistogramName("OverallDuration"), 1);
 }
 
 }  // namespace metrics

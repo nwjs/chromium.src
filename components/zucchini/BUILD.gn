@@ -6,11 +6,16 @@ import("//build/buildflag_header.gni")
 import("//chrome/process_version_rc_template.gni")
 import("//testing/test.gni")
 
+if (is_android) {
+  import("//build/config/android/config.gni")
+}
+
+# Disable DEX on Windows Official Builds.
+_enable_dex = !(is_win && is_official_build)
+
 buildflag_header("buildflags") {
   header = "buildflags.h"
 
-  # Disable DEX on Windows Official Builds.
-  _enable_dex = !(is_win && is_official_build)
   _enable_elf = true
   _enable_win = true
 
@@ -221,6 +226,55 @@ if (is_win) {
   }
 }
 
+if (current_toolchain == default_toolchain && is_android && _enable_dex) {
+  template("dex_test_archive") {
+    action(target_name) {
+      testonly = true
+      visibility = [ ":*" ]
+      script = "testdata/build_dex_test_archive.py"
+      inputs = [
+        "//third_party/jdk/current/bin/javac",
+        "//third_party/jdk/current/bin/java",
+        "//third_party/r8/cipd/lib/r8.jar",
+        android_sdk_jar,
+        invoker.java_src,
+      ]
+      _output = "$root_out_dir/zucchini_testdata/${target_name}.zip"
+      outputs = [ _output ]
+      args = [
+        "--javac",
+        rebase_path("//third_party/jdk/current/bin/javac", root_build_dir),
+        "--java",
+        rebase_path("//third_party/jdk/current/bin/java", root_build_dir),
+        "--r8-jar",
+        rebase_path("//third_party/r8/cipd/lib/r8.jar", root_build_dir),
+        "--android-jar",
+        rebase_path(android_sdk_jar, root_build_dir),
+        "--min-api",
+        "${invoker.min_api}",
+        "--expected-dex-version",
+        invoker.expected_dex_version,
+        "--java-src",
+        rebase_path(invoker.java_src, root_build_dir),
+        "--output",
+        rebase_path(_output, root_build_dir),
+      ]
+    }
+  }
+
+  dex_test_archive("dex_v039_old") {
+    java_src = "testdata/dex_v039_old/TestSample.java"
+    min_api = 28
+    expected_dex_version = "039"
+  }
+
+  dex_test_archive("dex_v039_new") {
+    java_src = "testdata/dex_v039_new/TestSample.java"
+    min_api = 28
+    expected_dex_version = "039"
+  }
+}
+
 test("zucchini_unittests") {
   sources = [
     "abs32_utils_unittest.cc",
@@ -262,9 +316,11 @@ test("zucchini_unittests") {
     "typed_value_unittest.cc",
     "zucchini_apply_unittest.cc",
     "zucchini_gen_unittest.cc",
+    "zucchini_tools_unittest.cc",
   ]
 
   deps = [
+    ":buildflags",
     ":zucchini_io",
     ":zucchini_lib",
     "//base",
@@ -276,6 +332,55 @@ test("zucchini_unittests") {
 
   if (is_win) {
     sources += [ "exception_filter_helper_win_unittest.cc" ]
+  }
+}
+
+if (current_toolchain == host_toolchain && target_os == "android" &&
+    _enable_dex) {
+  _dex_test_archives = [
+    "dex_v039_old",
+    "dex_v039_new",
+  ]
+
+  copy("copy_dex_testdata") {
+    testonly = true
+    sources = []
+    deps = []
+    foreach(_name, _dex_test_archives) {
+      sources += [ "$root_build_dir/zucchini_testdata/${_name}.zip" ]
+      deps += [ ":${_name}($default_toolchain)" ]
+    }
+    outputs = [ "$root_out_dir/zucchini_testdata/{{source_file_part}}" ]
+  }
+
+  test("zucchini_dex_integration_test_bin") {
+    sources = [ "dex_integration_unittest.cc" ]
+
+    deps = [
+      ":zucchini_lib",
+      "//base",
+      "//base/test:run_all_unittests",
+      "//base/test:test_support",
+      "//testing/gtest",
+    ]
+
+    data_deps = [ ":copy_dex_testdata" ]
+  }
+}
+
+if (current_toolchain == default_toolchain && is_android && _enable_dex) {
+  script_test("zucchini_dex_integration_test") {
+    script = "run_dex_integration_test.py"
+    _host_out_dir =
+        get_label_info(":zucchini_dex_integration_test_bin($host_toolchain)",
+                       "root_out_dir")
+    args = [
+      "@WrappedPath(" +
+          rebase_path("$_host_out_dir/zucchini_dex_integration_test_bin",
+                      root_build_dir) + ")",
+      "--test-launcher-bot-mode",
+    ]
+    data_deps = [ ":zucchini_dex_integration_test_bin($host_toolchain)" ]
   }
 }
 

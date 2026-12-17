@@ -69,7 +69,6 @@
 #include "chrome/browser/ash/floating_workspace/floating_workspace_service_factory.h"
 #include "chrome/browser/ash/floating_workspace/floating_workspace_util.h"
 #include "chrome/browser/ash/hats/hats_config.h"
-#include "chrome/browser/ash/logging/logging.h"
 #include "chrome/browser/ash/login/auth/chrome_safe_mode_delegate.h"
 #include "chrome/browser/ash/login/chrome_restart_request.h"
 #include "chrome/browser/ash/login/demo_mode/demo_session.h"
@@ -133,6 +132,7 @@
 #include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
 #include "chromeos/ash/components/demo_mode/utils/demo_session_utils.h"
 #include "chromeos/ash/components/install_attributes/install_attributes.h"
+#include "chromeos/ash/components/logging/log_redirect.h"
 #include "chromeos/ash/components/login/auth/auth_session_authenticator.h"
 #include "chromeos/ash/components/login/auth/authenticator_builder.h"
 #include "chromeos/ash/components/login/auth/challenge_response/known_user_pref_utils.h"
@@ -1388,7 +1388,7 @@ void UserSessionManager::InitDemoSessionIfNeeded(base::OnceClosure callback) {
 
 void UserSessionManager::UpdateArcFileSystemCompatibilityAndPrepareProfile() {
   arc::UpdateArcFileSystemCompatibilityPrefIfNeeded(
-      user_context_.GetAccountId(),
+      &local_state_.get(), user_context_.GetAccountId(),
       ProfileHelper::GetProfilePathByUserIdHash(user_context_.GetUserIDHash()),
       base::BindOnce(&UserSessionManager::InitializeAccountManager,
                      GetUserSessionManagerAsWeakPtr()));
@@ -2220,10 +2220,10 @@ void UserSessionManager::ShowNotificationsIfNeeded(Profile* profile) {
 void UserSessionManager::PerformPostBrowserLaunchOOBEActions(Profile* profile) {
   SyncConsentScreen::MaybeLaunchSyncConsentSettings(profile);
   if (features::IsOobeDisplaySizeEnabled()) {
-    DisplaySizeScreen::MaybeUpdateZoomFactor(profile);
+    DisplaySizeScreen::MaybeUpdateZoomFactor(CHECK_DEREF(profile->GetPrefs()));
   }
   if (drive::util::IsOobeDrivePinningAvailable(profile)) {
-    DrivePinningScreen::ApplyDrivePinningPref(profile);
+    DrivePinningScreen::ApplyDrivePinningPref(CHECK_DEREF(profile->GetPrefs()));
   }
 }
 
@@ -2436,7 +2436,8 @@ void UserSessionManager::DoBrowserLaunchInternal(Profile* profile,
   TRACE_EVENT0("login", "LaunchBrowser");
   if (should_launch_browser_) {
     const bool floating_workspace_handles_restore =
-        floating_workspace_util::IsFloatingWorkspaceV2Enabled();
+        floating_workspace_util::IsFloatingWorkspaceEnabled(
+            CHECK_DEREF(profile->GetPrefs()));
     if (floating_workspace_handles_restore ||
         floating_workspace_util::IsFloatingSsoEnabled(profile)) {
       // Calling `GetForProfile` here ensures that `FloatingWorkspaceService` is
@@ -2467,30 +2468,35 @@ void UserSessionManager::DoBrowserLaunchInternal(Profile* profile,
             /*window_ids=*/{}, /*restore_automatically=*/false);
   }
 
-  if (HatsNotificationController::ShouldShowSurveyToProfile(
-          profile, kHatsGeneralSurvey)) {
-    hats_notification_controller_ =
-        new HatsNotificationController(profile, kHatsGeneralSurvey);
-  } else if (HatsNotificationController::ShouldShowSurveyToProfile(
-                 profile, kHatsSlowAndLaggyDeepDive)) {
-    hats_notification_controller_ =
-        new HatsNotificationController(profile, kHatsSlowAndLaggyDeepDive);
-  } else if (HatsNotificationController::ShouldShowSurveyToProfile(
-                 profile, kHatsStabilitySurvey)) {
-    hats_notification_controller_ =
-        new HatsNotificationController(profile, kHatsStabilitySurvey);
-  } else if (HatsNotificationController::ShouldShowSurveyToProfile(
-                 profile, kHatsPerformanceSurvey)) {
-    hats_notification_controller_ =
-        new HatsNotificationController(profile, kHatsPerformanceSurvey);
-  } else if (HatsNotificationController::ShouldShowSurveyToProfile(
-                 profile, kHatsBatteryLifeSurvey)) {
-    hats_notification_controller_ =
-        new HatsNotificationController(profile, kHatsBatteryLifeSurvey);
-  } else if (HatsNotificationController::ShouldShowSurveyToProfile(
-                 profile, kHatsPeripheralsSurvey)) {
-    hats_notification_controller_ =
-        new HatsNotificationController(profile, kHatsPeripheralsSurvey);
+  // There is no user for ash-internal browser contexts, which never reach a
+  // survey.
+  if (user_manager::User* const hats_user =
+          BrowserContextHelper::Get()->GetUserByBrowserContext(profile)) {
+    if (HatsNotificationController::ShouldShowSurveyToUser(
+            *hats_user, kHatsGeneralSurvey)) {
+      hats_notification_controller_ =
+          new HatsNotificationController(hats_user, kHatsGeneralSurvey);
+    } else if (HatsNotificationController::ShouldShowSurveyToUser(
+                   *hats_user, kHatsSlowAndLaggyDeepDive)) {
+      hats_notification_controller_ =
+          new HatsNotificationController(hats_user, kHatsSlowAndLaggyDeepDive);
+    } else if (HatsNotificationController::ShouldShowSurveyToUser(
+                   *hats_user, kHatsStabilitySurvey)) {
+      hats_notification_controller_ =
+          new HatsNotificationController(hats_user, kHatsStabilitySurvey);
+    } else if (HatsNotificationController::ShouldShowSurveyToUser(
+                   *hats_user, kHatsPerformanceSurvey)) {
+      hats_notification_controller_ =
+          new HatsNotificationController(hats_user, kHatsPerformanceSurvey);
+    } else if (HatsNotificationController::ShouldShowSurveyToUser(
+                   *hats_user, kHatsBatteryLifeSurvey)) {
+      hats_notification_controller_ =
+          new HatsNotificationController(hats_user, kHatsBatteryLifeSurvey);
+    } else if (HatsNotificationController::ShouldShowSurveyToUser(
+                   *hats_user, kHatsPeripheralsSurvey)) {
+      hats_notification_controller_ =
+          new HatsNotificationController(hats_user, kHatsPeripheralsSurvey);
+    }
   }
 
   base::OnceClosure login_host_finalized_callback = base::BindOnce(

@@ -78,6 +78,16 @@ export class HistoryItemElement extends HistoryItemElementBase {
         reflect: true,
       },
 
+      isSessionStart: {
+        type: Boolean,
+        reflect: true,
+      },
+
+      isSessionEnd: {
+        type: Boolean,
+        reflect: true,
+      },
+
       isCardCollapsed: {
         type: Boolean,
         reflect: true,
@@ -87,8 +97,6 @@ export class HistoryItemElement extends HistoryItemElementBase {
         type: Boolean,
         reflect: true,
       },
-
-      selectionNotAllowed_: {type: Boolean},
 
       hasTimeGap: {type: Boolean},
 
@@ -112,8 +120,6 @@ export class HistoryItemElement extends HistoryItemElementBase {
   }
 
   private isShiftKeyDown_: boolean = false;
-  protected accessor selectionNotAllowed_: boolean =
-      !loadTimeData.getBoolean('allowDeletingHistory');
   protected accessor isCollapsibleDayCardsEnabled_: boolean =
       loadTimeData.valueExists('isBrowsingHistoryCollapsibleDayCardsEnabled') &&
       loadTimeData.getBoolean('isBrowsingHistoryCollapsibleDayCardsEnabled');
@@ -126,10 +132,15 @@ export class HistoryItemElement extends HistoryItemElementBase {
   accessor searchTerm: string = '';
   accessor isCardStart: boolean = false;
   accessor isCardEnd: boolean = false;
+  accessor isSessionStart: boolean = false;
+  accessor isSessionEnd: boolean = false;
   accessor isCardCollapsed: boolean = false;
   accessor numberOfItems: number = 0;
   accessor selected: boolean = false;
   accessor isExpanded_: boolean = false;
+
+  protected readonly selectionNotAllowed_: boolean =
+      !loadTimeData.getBoolean('allowDeletingHistory');
 
   override connectedCallback() {
     super.connectedCallback();
@@ -153,7 +164,6 @@ export class HistoryItemElement extends HistoryItemElementBase {
     if (changedProperties.has('item')) {
       this.isExpanded_ = false;
       this.itemChanged_();
-      this.fire('iron-resize');
     }
   }
 
@@ -319,7 +329,6 @@ export class HistoryItemElement extends HistoryItemElementBase {
     BrowserProxyImpl.getInstance().recordAction(
         this.isExpanded_ ? 'HistoryPage_CriticalActionsExpanded' :
                            'HistoryPage_CriticalActionsCollapsed');
-    this.fire('iron-resize');
   }
 
   protected getCriticalActions_(): CriticalAction[] {

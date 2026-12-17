@@ -77,6 +77,7 @@ import org.chromium.chrome.browser.ui.side_ui.SideUiObserver;
 import org.chromium.chrome.browser.ui.side_ui.SideUiStateProvider;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.chrome.browser.ui.vertical_tabs.VerticalTabUtils;
+import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.metrics.OmniboxEventProtosIntDef.PageClassification;
 import org.chromium.components.omnibox.AutocompleteInput;
 import org.chromium.components.omnibox.AutocompleteInput.AutocompleteState;
@@ -99,6 +100,7 @@ import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.omnibox.mojom.NavigationPredictor;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.PageTransition;
 import org.chromium.ui.base.WindowAndroid;
@@ -348,6 +350,16 @@ class AutocompleteMediator
         return mDropdownViewInfoListBuilder;
     }
 
+    /**
+     * Returns the URL bar text (including inline autocompletion) at the time the most recent
+     * suggestions were received, or null if none have been received in this session. This is the
+     * text that {@link #loadTypedOmniboxText} compares against to decide whether the current
+     * suggestions apply to what the user typed.
+     */
+    @Nullable String getUrlTextAfterSuggestionsReceivedForTesting() {
+        return mUrlTextAfterSuggestionsReceived;
+    }
+
     public void destroy() {
         stopAutocomplete(AutocompleteStopReason.INTERACTION);
         endInput();
@@ -410,16 +422,29 @@ class AutocompleteMediator
     }
 
     /**
+     * Retrieve the default (first) omnibox suggestion, if available.
+     *
+     * @return The default suggestion, or {@code null} if unavailable.
+     */
+    @Nullable AutocompleteMatch getDefaultMatch() {
+        if (mAutocompleteResult == null) return null;
+        var suggestions = mAutocompleteResult.getSuggestionsList();
+        return suggestions.isEmpty() ? null : suggestions.get(0);
+    }
+
+    /**
      * Retrieve the omnibox suggestion at the specified index. The index represents the ordering in
      * the underlying model. The index does not represent visibility due to the current scroll
      * position of the list.
      *
      * @param matchIndex The index of the suggestion to fetch.
-     * @return The suggestion at the given index.
+     * @return The suggestion at the given index, or {@code null} if unavailable or out of bounds.
      */
-    public @Nullable AutocompleteMatch getSuggestionAt(int matchIndex) {
-        return mAutocompleteResult != null
-                ? mAutocompleteResult.getSuggestionsList().get(matchIndex)
+    @Nullable AutocompleteMatch getSuggestionAtForTest(int matchIndex) {
+        if (mAutocompleteResult == null) return null;
+        var suggestions = mAutocompleteResult.getSuggestionsList();
+        return (matchIndex >= 0 && matchIndex < suggestions.size())
+                ? suggestions.get(matchIndex)
                 : null;
     }
 
@@ -453,41 +478,12 @@ class AutocompleteMediator
     void startZeroSuggest() {
         if (!isInInputSession()) return;
 
-        if (OmniboxFeatures.sServeJavaCachedZeroSuggest.isEnabled()) {
-            // Serve suggestions anticipating higher latency from the server?
-            serveCachedZeroSuggest(mAutocompleteInput);
-        }
-
-        fetchZeroSuggest();
-    }
-
-    /** Save AutocompleteResult to Cache for early serving. */
-    private void maybeCacheResult(AutocompleteResult result) {
-        if (!isInInputSession()
-                || !mAutocompleteInput.isInCacheableContext()
-                || result.isFromCachedResult()) {
-            return;
-        }
-
-        CachedZeroSuggestionsManager.saveToCache(
-                mAutocompleteInput.getPageClassification(), result);
-    }
-
-    /**
-     * Show cached zero suggest results. Enables Autocomplete subsystem to offer most recently
-     * presented suggestions in the event where Native counterpart is not yet initialized.
-     *
-     * @param input The AutocompleteInput for which to show cached suggestions.
-     */
-    public void serveCachedZeroSuggest(AutocompleteInput input) {
-        if (input == null || !input.isInCacheableContext()) {
-            return;
-        }
-
-        showSuggestions(
-                input,
-                CachedZeroSuggestionsManager.readFromCache(input.getPageClassification()),
-                true);
+        // Reset "edited" state in the omnibox if zero suggest is triggered -- new edits
+        // now count as a new session.
+        mNewOmniboxEditSessionTimestamp = -1;
+        startMeasuringSuggestionRequestToUiModelTime();
+        mAutocomplete.startZeroSuggest(
+                mSessionState.getContextualTasksWebContents(), mAutocompleteInput);
     }
 
     /** Notify the mediator that a item selection is pending and should be accepted. */
@@ -795,7 +791,7 @@ class AutocompleteMediator
         if (!isInInputSession()) return;
 
         if (suggestion.getTakeoverAction() != null) {
-            onOmniboxActionClicked(suggestion.getTakeoverAction(), matchIndex);
+            onOmniboxActionClicked(suggestion, suggestion.getTakeoverAction(), matchIndex);
             return;
         }
 
@@ -829,11 +825,15 @@ class AutocompleteMediator
             return;
         }
 
+        boolean isAltOrCtrlPressed =
+                (modifiers & (KeyEvent.META_ALT_ON | KeyEvent.META_CTRL_ON)) != 0;
         boolean isShiftPressed = (modifiers & KeyEvent.META_SHIFT_ON) != 0;
+        // Shift alone opens in the current tab(intended behavior, not in a new window).
+        // Alt/Ctrl opens a new tab (in the background when combined with Shift).
         boolean openInNewTab =
-                (modifiers & (KeyEvent.META_ALT_ON | KeyEvent.META_CTRL_ON)) != 0
-                        || (!isShiftPressed && shouldOpenAimRequestInNewTab());
+                isAltOrCtrlPressed || (!isShiftPressed && shouldOpenAimRequestInNewTab());
         boolean openInNewWindow = !openInNewTab && isShiftPressed;
+        boolean openInBackground = isAltOrCtrlPressed && isShiftPressed;
 
         loadUrlForOmniboxMatch(
                 matchIndex,
@@ -842,7 +842,7 @@ class AutocompleteMediator
                 mLastActionUpTimestamp,
                 openInNewTab,
                 openInNewWindow,
-                /* openInBackground= */ false);
+                openInBackground);
     }
 
     /**
@@ -855,6 +855,23 @@ class AutocompleteMediator
     @Override
     public void onSuggestionTouchDown(
             AutocompleteMatch suggestion, int matchIndex, long eventTime) {
+        onNavigationLikely(suggestion, matchIndex, eventTime, NavigationPredictor.TOUCH_DOWN);
+    }
+
+    /**
+     * Signals that the user is likely about to navigate to a suggestion (non-search matches are
+     * ignored natively).
+     *
+     * @param suggestion The AutocompleteMatch that is about to be opened.
+     * @param matchIndex Position of the suggestion in the drop down view.
+     * @param eventTime Uptime of the triggering input event in milliseconds.
+     * @param navigationPredictor The user interaction that triggered this signal.
+     */
+    void onNavigationLikely(
+            AutocompleteMatch suggestion,
+            int matchIndex,
+            long eventTime,
+            @NavigationPredictor.EnumType int navigationPredictor) {
         if (!isInInputSession()) return;
         if (mNumTouchDownEventForwardedInOmniboxSession
                 >= OmniboxFeatures.getMaxPrefetchesPerOmniboxSession()) {
@@ -865,9 +882,10 @@ class AutocompleteMediator
         OmniboxMetrics.recordSuggestionTouchDownDelay(
                 new UptimeMillisTimer(eventTime).getElapsedMillis());
 
+        @Nullable WebContents webContents = mSessionState.getContextualTasksWebContents();
         boolean wasPrefetchStarted =
-                mAutocomplete.onSuggestionTouchDown(
-                        mSessionState.getContextualTasksWebContents(), suggestion, matchIndex);
+                mAutocomplete.onNavigationLikely(
+                        webContents, suggestion, matchIndex, navigationPredictor);
         if (wasPrefetchStarted) {
             mNumPrefetchesStartedInOmniboxSession++;
             mLastPrefetchStartedSuggestion = suggestion;
@@ -875,11 +893,9 @@ class AutocompleteMediator
     }
 
     @Override
-    public void onOmniboxActionClicked(OmniboxAction action, int position) {
-        var match = getSuggestionAt(position);
-        if (match != null) {
-            recordMetrics(match, action, position, action.disposition);
-        }
+    public void onOmniboxActionClicked(
+            AutocompleteMatch suggestion, OmniboxAction action, int position) {
+        recordMetrics(suggestion, action, position, action.disposition);
         if (action.execute(mOmniboxActionDelegate)) {
             finishInteraction();
         }
@@ -1250,12 +1266,6 @@ class AutocompleteMediator
 
     @Override
     public void onSuggestionsReceived(AutocompleteResult autocompleteResult, boolean isFinal) {
-        // Persist AutocompleteResult in cache even if the interaction has just finished.
-        // This allows us to cache most up-to-date information even after navigation was initiated.
-        if (isFinal && !autocompleteResult.getSuggestionsList().isEmpty()) {
-            maybeCacheResult(autocompleteResult);
-        }
-
         if (!isInInputSession()) return;
 
         if (PreloadingFeatureMap.getInstance().shouldPrewarmOnAutocomplete()) {
@@ -1596,6 +1606,10 @@ class AutocompleteMediator
     /**
      * Navigate using the pasted omnibox text, disabling inline autocompletion.
      *
+     * <p>The text is only loaded when {@link #canLoadPastedMatchWithoutReview} permits its
+     * destination. Otherwise it is treated as a regular paste: it stays in the Omnibox and
+     * suggestions are requested for it.
+     *
      * @param text The pasted text to load.
      * @param eventTime The timestamp when the navigation was triggered (e.g., uptimeMillis).
      * @param target The target destination for the navigation (current tab, new tab, new window).
@@ -1616,6 +1630,12 @@ class AutocompleteMediator
             AutocompleteMatch suggestionMatch =
                     mAutocomplete != null ? mAutocomplete.classify(text) : null;
             if (suggestionMatch == null) return;
+            if (!canLoadPastedMatchWithoutReview(suggestionMatch)) {
+                // classify() replaced the autocomplete results. Request suggestions for the pasted
+                // text, as a regular paste does.
+                onInputChanged();
+                return;
+            }
             loadUrlForOmniboxMatch(
                     0,
                     suggestionMatch,
@@ -1625,6 +1645,23 @@ class AutocompleteMediator
                     openInNewWindow,
                     openInBackground);
         }
+    }
+
+    /**
+     * Returns whether a match classified from pasted text may be loaded before the user has seen
+     * the text in the Omnibox.
+     *
+     * <p>Typed input is visible while it is being committed, pasted text is not. Loading it right
+     * away is therefore limited to valid HTTP(S) destinations, i.e. the ones any web link can lead
+     * to. The destination URL decides, not the type of the match: a search is loaded because its
+     * results page is an HTTP(S) URL. Anything else has to be committed from the Omnibox
+     * explicitly.
+     *
+     * @param match The match classified from the pasted text.
+     */
+    private static boolean canLoadPastedMatchWithoutReview(AutocompleteMatch match) {
+        GURL url = match.getUrl();
+        return url.isValid() && UrlUtilities.isHttpOrHttps(url);
     }
 
     /**
@@ -1663,7 +1700,7 @@ class AutocompleteMediator
                 && urlText.trim().equals(mUrlTextAfterSuggestionsReceived.trim())) {
             // Common case: the user typed something, received suggestions, then pressed enter.
             // This triggers the Default Match.
-            return getSuggestionAt(0);
+            return getDefaultMatch();
         } else {
             // Less common case: there are no valid omnibox suggestions. This can happen if the
             // user tapped the URL bar to dismiss the suggestions, then pressed enter. This can
@@ -1814,8 +1851,18 @@ class AutocompleteMediator
                 Tab tab = mDataProvider.getTab();
                 WebContents webContents = tab != null ? tab.getWebContents() : null;
                 if (webContents != null) {
+                    @WindowOpenDisposition.EnumType
+                    int disposition = WindowOpenDisposition.CURRENT_TAB;
+                    if (openInNewWindow) {
+                        disposition = WindowOpenDisposition.NEW_WINDOW;
+                    } else if (openInNewTab) {
+                        disposition =
+                                openInBackground
+                                        ? WindowOpenDisposition.NEW_BACKGROUND_TAB
+                                        : WindowOpenDisposition.NEW_FOREGROUND_TAB;
+                    }
                     ExtensionUi.onOmniboxExtensionInputEntered(
-                            webContents, url.getSpec(), openInNewTab, openInNewWindow);
+                            webContents, url.getSpec(), disposition);
                 }
                 // Dismiss the suggestions list and clear focus immediately. This is an extension
                 // match, so an event is fired to the extension rather than having any kind of
@@ -1892,14 +1939,16 @@ class AutocompleteMediator
         @Nullable AutocompleteMatch match =
                 autocomplete != null ? autocomplete.classify(query) : null;
 
-        GURL url;
-        if (match == null
-                || match.isSearchSuggestion()
-                || ToolModeUtils.isAimRequest(requestType)) {
-            url = TemplateUrlServiceFactory.getForProfile(profile).getUrlForVoiceSearchQuery(query);
-        } else {
-            url = match.getUrl();
-        }
+        @Nullable GURL directUrl =
+                ToolModeUtils.isAimRequest(requestType)
+                        ? null
+                        : OmniboxUrlUtils.getDirectVoiceNavigationUrl(match);
+        GURL url =
+                directUrl != null
+                        ? directUrl
+                        : TemplateUrlServiceFactory.getForProfile(profile)
+                                .getUrlForVoiceSearchQuery(query);
+        if (GURL.isEmptyOrInvalid(url)) return;
 
         boolean openInNewTab = shouldOpenAimRequestInNewTab();
         adjustGurlForRequestType(url, finalUrl -> finishLoadUrlFromVoice(finalUrl, openInNewTab));
@@ -1946,22 +1995,6 @@ class AutocompleteMediator
         PostTask.postTask(
                 TaskTraits.UI_BEST_EFFORT,
                 () -> autocomplete.startPrefetch(dataProvider.getWebContents(), input));
-    }
-
-    /**
-     * Make a zero suggest request if: - The URL bar has focus. - The the tab/overview is not
-     * incognito. This method should not be called directly. Schedule execution using
-     * postAutocompleteRequest.
-     */
-    private void fetchZeroSuggest() {
-        // Reset "edited" state in the omnibox if zero suggest is triggered -- new edits
-        // now count as a new session.
-        mNewOmniboxEditSessionTimestamp = -1;
-        startMeasuringSuggestionRequestToUiModelTime();
-
-        if (!isInInputSession()) return;
-        mAutocomplete.startZeroSuggest(
-                mSessionState.getContextualTasksWebContents(), mAutocompleteInput);
     }
 
     /** Update whether the Omnibox session is active. */
@@ -2050,6 +2083,7 @@ class AutocompleteMediator
 
         mDropdownViewInfoListManager.clear();
         mAutocompleteResult = null;
+        mUrlTextAfterSuggestionsReceived = null;
     }
 
     /**
@@ -2144,16 +2178,7 @@ class AutocompleteMediator
             if (mAutocompleteResult == null) return;
             assert isInInputSession();
 
-            boolean autocompleteResultIsFromCache =
-                    mAutocompleteResult != null ? mAutocompleteResult.isFromCachedResult() : true;
-
-            OmniboxMetrics.recordUsedSuggestionFromCache(autocompleteResultIsFromCache);
             OmniboxMetrics.recordTouchDownPrefetchResult(match, mLastPrefetchStartedSuggestion);
-
-            // Do not attempt to record other metrics for cached suggestions if the source of the
-            // list is local cache. These suggestions do not have corresponding native objects and
-            // will fail validation.
-            if (autocompleteResultIsFromCache) return;
 
             GURL currentPageUrl = mAutocompleteInput.getPageUrl();
             long elapsedTimeSinceModified = getElapsedTimeSinceInputChange();

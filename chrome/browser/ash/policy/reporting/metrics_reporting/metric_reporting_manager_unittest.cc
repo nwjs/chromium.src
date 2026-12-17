@@ -20,23 +20,23 @@
 #include "chrome/browser/ash/policy/reporting/metrics_reporting/metric_reporting_prefs.h"
 #include "chrome/browser/ash/settings/scoped_testing_cros_settings.h"
 #include "chrome/browser/ash/settings/stub_cros_settings_provider.h"
-#include "chrome/browser/chromeos/reporting/metric_default_utils.h"
-#include "chrome/browser/chromeos/reporting/metric_reporting_prefs.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
 #include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
 #include "chromeos/ash/components/login/session/session_termination_manager.h"
+#include "chromeos/ash/components/metrics_reporting/collector_base.h"
+#include "chromeos/ash/components/metrics_reporting/fakes/fake_metric_event_observer.h"
+#include "chromeos/ash/components/metrics_reporting/fakes/fake_metric_report_queue.h"
+#include "chromeos/ash/components/metrics_reporting/fakes/fake_reporting_settings.h"
+#include "chromeos/ash/components/metrics_reporting/fakes/fake_sampler.h"
+#include "chromeos/ash/components/metrics_reporting/metric_default_utils.h"
+#include "chromeos/ash/components/metrics_reporting/metric_event_observer.h"
+#include "chromeos/ash/components/metrics_reporting/metric_event_observer_manager.h"
+#include "chromeos/ash/components/metrics_reporting/metric_report_queue.h"
+#include "chromeos/ash/components/metrics_reporting/metric_reporting_prefs.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
 #include "chromeos/constants/chromeos_features.h"
-#include "components/reporting/metrics/collector_base.h"
-#include "components/reporting/metrics/fakes/fake_metric_event_observer.h"
-#include "components/reporting/metrics/fakes/fake_metric_report_queue.h"
-#include "components/reporting/metrics/fakes/fake_reporting_settings.h"
-#include "components/reporting/metrics/fakes/fake_sampler.h"
-#include "components/reporting/metrics/metric_event_observer.h"
-#include "components/reporting/metrics/metric_event_observer_manager.h"
-#include "components/reporting/metrics/metric_report_queue.h"
 #include "components/reporting/proto/synced/metric_data.pb.h"
 #include "components/reporting/proto/synced/record_constants.pb.h"
 #include "content/public/test/browser_task_environment.h"
@@ -1092,7 +1092,7 @@ TEST_P(EventDrivenTelemetryCollectorPoolTest,
           TestingBrowserProcess::GetGlobal()->network_quality_tracker(),
           std::move(mock_delegate_), nullptr);
 
-  std::vector<raw_ptr<CollectorBase, VectorExperimental>> event_telemetry =
+  std::vector<raw_ptr<CollectorBase>> event_telemetry =
       metric_reporting_manager->GetTelemetryCollectors(test_case.event_type);
 
   ASSERT_TRUE(event_telemetry.empty());

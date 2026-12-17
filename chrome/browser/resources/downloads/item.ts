@@ -24,7 +24,7 @@ import type {CrIconButtonElement} from 'chrome://resources/cr_elements/cr_icon_b
 import {getToastManager} from 'chrome://resources/cr_elements/cr_toast/cr_toast_manager.js';
 import {FocusRowMixinLit} from 'chrome://resources/cr_elements/focus_row_mixin_lit.js';
 import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
-import {assert, assertNotReached} from 'chrome://resources/js/assert.js';
+import {assert, assertNotReachedCase} from 'chrome://resources/js/assert.js';
 import type {SubstitutedStringPiece} from 'chrome://resources/js/load_time_data.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {sanitizeInnerHtml} from 'chrome://resources/js/parse_html_subset.js';
@@ -78,7 +78,6 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
 
   static override get properties() {
     return {
-      webuiRoundedIconsEnabled_: {type: Boolean},
       data: {type: Object},
       completelyOnDisk_: {type: Boolean},
       shouldLinkFilename_: {type: Boolean},
@@ -119,7 +118,7 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
   private accessor displayType_: DisplayType = DisplayType.NORMAL;
   private accessor completelyOnDisk_: boolean = true;
   protected accessor shouldLinkFilename_: boolean = true;
-  protected accessor webuiRoundedIconsEnabled_: boolean =
+  protected readonly webuiRoundedIconsEnabled_: boolean =
       loadTimeData.getBoolean('webuiRoundedIconsEnabled');
   override overrideCustomEquivalent: boolean = true;
 
@@ -141,7 +140,8 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
     }
   }
 
-  override firstUpdated() {
+  override firstUpdated(changedProperties: PropertyValues<this>) {
+    super.firstUpdated(changedProperties);
     this.setAttribute('role', 'row');
   }
 
@@ -226,7 +226,7 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case State.kPromptForLocalPasswordScanning:
         return false;
       default:
-        assertNotReached('Unhandled State encountered');
+        assertNotReachedCase(this.data.state, 'Unhandled State encountered');
     }
   }
 
@@ -263,7 +263,8 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case DangerType.kForcedSaveToOnedrive:
         return true;
       default:
-        assertNotReached('Unhandled DangerType encountered');
+        assertNotReachedCase(
+            this.data.dangerType, 'Unhandled DangerType encountered');
     }
   }
 
@@ -300,7 +301,8 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case DangerType.kForcedSaveToOnedrive:
         return true;
       default:
-        assertNotReached('Unhandled DangerType encountered');
+        assertNotReachedCase(
+            this.data.dangerType, 'Unhandled DangerType encountered');
     }
   }
 
@@ -348,7 +350,7 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case State.kPromptForLocalPasswordScanning:
         return false;
       default:
-        assertNotReached('Unhandled State encountered');
+        assertNotReachedCase(this.data.state, 'Unhandled State encountered');
     }
   }
 
@@ -379,7 +381,7 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case DangerType.kForcedSaveToOnedrive:
         return false;
       default:
-        assertNotReached('Unhandled DangerType encountered');
+        assertNotReachedCase(dangerType, 'Unhandled DangerType encountered');
     }
   }
 
@@ -408,7 +410,7 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case State.kInterrupted:
         break;
       default:
-        assertNotReached('Unhandled State encountered');
+        assertNotReachedCase(this.data.state, 'Unhandled State encountered');
     }
 
     // Enterprise AP verdicts.
@@ -448,7 +450,8 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case DangerType.kForcedSaveToOnedrive:
         return DisplayType.ERROR;
       default:
-        assertNotReached('Unhandled DangerType encountered');
+        assertNotReachedCase(
+            this.data.dangerType, 'Unhandled DangerType encountered');
     }
   }
 
@@ -472,7 +475,7 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case State.kAsyncScanning:
         return '';
       default:
-        assertNotReached('Unhandled State encountered');
+        assertNotReachedCase(this.data.state, 'Unhandled State encountered');
     }
   }
 
@@ -490,7 +493,8 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case DisplayType.ERROR:
         return '';
       default:
-        assertNotReached('Unhandled DisplayType encountered');
+        assertNotReachedCase(
+            this.displayType_, 'Unhandled DisplayType encountered');
     }
   }
 
@@ -528,7 +532,8 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
           case DangerType.kForcedSaveToOnedrive:
             return '';
           default:
-            assertNotReached('Unhandled DangerType encountered');
+            assertNotReachedCase(
+                data.dangerType, 'Unhandled DangerType encountered');
         }
       case State.kInsecure:
         return loadTimeData.getString('insecureDownloadDesc');
@@ -553,7 +558,9 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
               case TailoredWarningType.kNoApplicableTailoredWarningType:
                 return loadTimeData.getString('dangerDownloadDesc');
               default:
-                assertNotReached('Unhandled TailoredWarningType encountered');
+                assertNotReachedCase(
+                    data.tailoredWarningType,
+                    'Unhandled TailoredWarningType encountered');
             }
           case DangerType.kUncommonContent:
             switch (data.tailoredWarningType) {
@@ -564,7 +571,9 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
               case TailoredWarningType.kNoApplicableTailoredWarningType:
                 return loadTimeData.getString('dangerUncommonDesc');
               default:
-                assertNotReached('Unhandled TailoredWarningType encountered');
+                assertNotReachedCase(
+                    data.tailoredWarningType,
+                    'Unhandled TailoredWarningType encountered');
             }
           case DangerType.kPotentiallyUnwanted:
             return loadTimeData.getString('dangerSettingsDesc');
@@ -584,7 +593,8 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
           case DangerType.kForcedSaveToOnedrive:
             return '';
           default:
-            assertNotReached('Unhandled DangerType encountered');
+            assertNotReachedCase(
+                data.dangerType, 'Unhandled DangerType encountered');
         }
       case State.kAsyncScanning:
         return loadTimeData.getString('asyncScanningDownloadDesc');
@@ -625,12 +635,13 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
           case DangerType.kBlockedScanFailed:
             return '';
           default:
-            assertNotReached('Unhandled DangerType encountered');
+            assertNotReachedCase(
+                data.dangerType, 'Unhandled DangerType encountered');
         }
       case State.kCancelled:
         return '';
       default:
-        assertNotReached('Unhandled State encountered');
+        assertNotReachedCase(data.state, 'Unhandled State encountered');
     }
   }
 
@@ -655,7 +666,8 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case DisplayType.ERROR:
         return '';
       default:
-        assertNotReached('Unhandled DisplayType encountered');
+        assertNotReachedCase(
+            this.displayType_, 'Unhandled DisplayType encountered');
     }
   }
 
@@ -671,7 +683,8 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case DisplayType.NORMAL:
         return '';
       default:
-        assertNotReached('Unhandled DisplayType encountered');
+        assertNotReachedCase(
+            this.displayType_, 'Unhandled DisplayType encountered');
     }
   }
 
@@ -691,7 +704,8 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
         case DisplayType.NORMAL:
           break;
         default:
-          assertNotReached('Unhandled DisplayType encountered');
+          assertNotReachedCase(
+              this.displayType_, 'Unhandled DisplayType encountered');
       }
 
       assert(this.displayType_ === DisplayType.NORMAL);
@@ -726,7 +740,7 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
         case DangerType.kBlockedScanFailed:
           break;
         default:
-          assertNotReached('Unhandled DangerType encountered');
+          assertNotReachedCase(dangerType, 'Unhandled DangerType encountered');
       }
 
       switch (this.data.state) {
@@ -743,7 +757,7 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
         case State.kInsecure:
           break;
         default:
-          assertNotReached('Unhandled State encountered');
+          assertNotReachedCase(this.data.state, 'Unhandled State encountered');
       }
     }
     if (this.isDangerous_) {
@@ -791,7 +805,7 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case State.kPromptForLocalPasswordScanning:
         return false;
       default:
-        assertNotReached('Unhandled State encountered');
+        assertNotReachedCase(this.data.state, 'Unhandled State encountered');
     }
   }
 
@@ -813,7 +827,7 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case State.kPromptForLocalPasswordScanning:
         return false;
       default:
-        assertNotReached('Unhandled State encountered');
+        assertNotReachedCase(this.data.state, 'Unhandled State encountered');
     }
   }
 
@@ -841,15 +855,11 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
     return !hideRemove;
   }
 
-  protected computeRemoveStyle_(): string {
-    return this.computeShowRemove_() ? '' : 'visibility: hidden';
-  }
-
   protected computeShowControlsForDangerous_(): boolean {
     return !this.isReviewable_ && this.isDangerous_;
   }
 
-  protected computeShowCancel_(): boolean {
+  private computeShowCancel_(): boolean {
     if (!this.data) {
       return false;
     }
@@ -867,7 +877,7 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case State.kPromptForLocalPasswordScanning:
         return false;
       default:
-        assertNotReached('Unhandled State encountered');
+        assertNotReachedCase(this.data.state, 'Unhandled State encountered');
     }
   }
 
@@ -890,7 +900,7 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case State.kPromptForLocalPasswordScanning:
         return false;
       default:
-        assertNotReached('Unhandled State encountered');
+        assertNotReachedCase(this.data.state, 'Unhandled State encountered');
     }
   }
 
@@ -912,7 +922,7 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case State.kAsyncScanning:
         return false;
       default:
-        assertNotReached('Unhandled State encountered');
+        assertNotReachedCase(this.data.state, 'Unhandled State encountered');
     }
   }
 
@@ -944,7 +954,8 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case DangerType.kForcedSaveToOnedrive:
         return false;
       default:
-        assertNotReached('Unhandled DangerType encountered');
+        assertNotReachedCase(
+            this.data.dangerType, 'Unhandled DangerType encountered');
     }
   }
 
@@ -1002,7 +1013,7 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case State.kPromptForLocalPasswordScanning:
         return '';
       default:
-        assertNotReached('Unhandled State encountered');
+        assertNotReachedCase(this.data.state, 'Unhandled State encountered');
     }
   }
 
@@ -1024,7 +1035,7 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
       case State.kPromptForLocalPasswordScanning:
         return false;
       default:
-        assertNotReached('Unhandled State encountered');
+        assertNotReachedCase(this.data.state, 'Unhandled State encountered');
     }
   }
 
@@ -1172,14 +1183,6 @@ export class DownloadsItemElement extends DownloadsItemElementBase {
   protected onFileLinkClick_(e: Event) {
     e.preventDefault();
     this.browserProxy_.handler.openFileRequiringGesture(this.dataId_());
-  }
-
-  protected onUrlClick_() {
-    if (!this.data || !this.data.url) {
-      return;
-    }
-    chrome.send(
-        'metricsHandler:recordAction', ['Downloads_OpenUrlOfDownloadedItem']);
   }
 
   private doPause_() {

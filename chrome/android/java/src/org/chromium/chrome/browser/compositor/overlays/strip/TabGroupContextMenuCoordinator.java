@@ -88,7 +88,8 @@ import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_groups.TabGroupColorId;
 import org.chromium.components.tab_groups.TabGroupColorPickerUtils;
-import org.chromium.ui.KeyboardVisibilityDelegate;
+import org.chromium.components.tab_groups.TabGroupId;
+import org.chromium.ui.KeyboardVisibilityDelegate.KeyboardVisibilityListener;
 import org.chromium.ui.UiUtils;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.listmenu.ListMenuItemProperties;
@@ -130,7 +131,7 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
     private final WindowAndroid mWindowAndroid;
     private final @TabStripLayoutType int mTabStripLayout;
     private @Nullable Runnable mOnMenuDismissedCallback;
-    private final KeyboardVisibilityDelegate.KeyboardVisibilityListener mKeyboardVisibilityListener;
+    private final KeyboardVisibilityListener mKeyboardVisibilityListener;
 
     @SuppressWarnings("HidingField")
     protected CollaborationService mCollaborationService;
@@ -201,25 +202,31 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
         mTabStripLayout = tabStripLayout;
         mOnMenuDismissedCallback = onMenuDismissedCallback;
         mKeyboardVisibilityListener =
-                isShowing -> {
-                    if (!isShowing) {
-                        updateTabGroupTitle();
-                    }
+                new KeyboardVisibilityListener() {
+                    @Override
+                    public void keyboardObscuringChanged(boolean isObscuring) {
+                        if (!isObscuring) {
+                            updateTabGroupTitle();
+                        }
 
-                    // Determine whether to update the menu layout based on visibility and layout
-                    // type. Only update on menu show for vertical tabs; re-laying out on hide
-                    // causes vertical tabs to flip-flop above/below the anchor and jump jarringly.
-                    boolean shouldUpdateLayout =
-                            !isShowing
-                                    ? mTabStripLayout == TabStripLayoutType.HORIZONTAL
-                                    : isMenuShowing();
+                        // Determine whether to update the menu layout based on visibility and
+                        // layout
+                        // type. Only update on menu show for vertical tabs; re-laying out on hide
+                        // causes vertical tabs to flip-flop above/below the anchor and jump
+                        // jarringly.
+                        boolean shouldUpdateLayout =
+                                !isObscuring
+                                        ? mTabStripLayout == TabStripLayoutType.HORIZONTAL
+                                        : isMenuShowing();
 
-                    if (shouldUpdateLayout) {
-                        // Using .post() to ensure the Android OS has finished resizing the
-                        // window (shrinking the visible viewport) to accommodate the keyboard
-                        // before we calculate the menu's new positioning coordinates (layout
-                        // pass).
-                        assumeNonNull(mContentView).post(this::updateMenuLayout);
+                        if (shouldUpdateLayout) {
+                            // Using .post() to ensure the Android OS has finished resizing the
+                            // window (shrinking the visible viewport) to accommodate the keyboard
+                            // before we calculate the menu's new positioning coordinates (layout
+                            // pass).
+                            assumeNonNull(mContentView)
+                                    .post(TabGroupContextMenuCoordinator.this::updateMenuLayout);
+                        }
                     }
                 };
         getTabModel().addTabGroupObserver(mTabGroupObserver);
@@ -280,9 +287,11 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
             @TabStripLayoutType int tabStripLayout) {
         return (menuId, tabGroupId, collaborationId, listViewTouchTracker) -> {
             TabModel tabModel = tabModelSupplier.get();
-            if (!tabModel.containsTabGroup(tabGroupId)) return;
+            if (!tabModel.containsTabGroup(TabGroupId.fromOptionalToken(tabGroupId))) return;
 
-            EitherGroupId eitherId = EitherGroupId.createLocalId(new LocalTabGroupId(tabGroupId));
+            EitherGroupId eitherId =
+                    EitherGroupId.createLocalId(
+                            new LocalTabGroupId(TabGroupId.fromRawToken(tabGroupId)));
 
             if (menuId == R.id.ungroup_tab) {
                 TabUiUtils.ungroupTabGroup(tabModel, tabGroupId);
@@ -316,7 +325,7 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
                 TabGroupUtils.openUrlInGroup(
                         tabModel,
                         resolver.getNtpUrl(),
-                        tabGroupId,
+                        TabGroupId.fromOptionalToken(tabGroupId),
                         TabLaunchType.FROM_TAB_GROUP_UI);
                 TabStripMenuMetricsUtils.recordGroupMenuUserAction(
                         GroupMenuAction.NEW_TAB_IN_GROUP, tabStripLayout);
@@ -335,7 +344,8 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
                 @Nullable TabGroupMetadata tabGroupMetadata =
                         TabGroupMetadataExtractor.extractTabGroupMetadata(
                                 currentTabModel,
-                                currentTabModel.getTabsInGroup(tabGroupId),
+                                currentTabModel.getTabsInGroup(
+                                        TabGroupId.fromOptionalToken(tabGroupId)),
                                 TabWindowManagerSingleton.getInstance().getIdForWindow(activity),
                                 assumeNonNull(currentTabModel.getTabAt(currentTabModel.index()))
                                         .getId());
@@ -399,7 +409,7 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
         mTabGroupId = tabGroupId;
         mHandler.removeCallbacks(mDebouncedLiveUpdateRunnable);
         mCurrentModifiedTitle = null;
-        mInitialTitle = getTabModel().getTabGroupTitle(tabGroupId);
+        mInitialTitle = getTabModel().getTabGroupTitle(TabGroupId.fromRawToken(tabGroupId));
         createAndShowMenu(
                 anchorViewRectProvider,
                 tabGroupId,
@@ -743,7 +753,7 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
     @Override
     protected boolean canItemMoveTowardStart(Token groupId) {
         TabModel tabModel = mTabModelSupplier.get();
-        Tab firstTab = tabModel.getTabsInGroup(groupId).get(0);
+        Tab firstTab = tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId)).get(0);
         int idx = tabModel.indexOf(firstTab);
         return idx > tabModel.findFirstNonPinnedTabIndex();
     }
@@ -751,7 +761,7 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
     @Override
     protected boolean canItemMoveTowardEnd(Token groupId) {
         TabModel tabModel = mTabModelSupplier.get();
-        List<Tab> tabs = tabModel.getTabsInGroup(groupId);
+        List<Tab> tabs = tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId));
         for (Tab tab : tabs) {
             if (tab.getIsPinned()) return false;
         }
@@ -764,7 +774,7 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
         TabModel tabModel = mTabModelSupplier.get();
         return TabGroupMetadataExtractor.extractTabGroupMetadata(
                 tabModel,
-                tabModel.getTabsInGroup(groupId),
+                tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId)),
                 TabWindowManagerSingleton.getInstance()
                         .getIdForWindow(assumeNonNull(mWindowAndroid.getActivity().get())),
                 assumeNonNull(tabModel.getTabAt(tabModel.index())).getId());
@@ -795,7 +805,7 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
             if (isTitleUnset(newTitle) || newTitle.equals(getDefaultTitle())) {
                 // Delete the title in TabModel so the tab strip visually updates to the default
                 // ("N tabs"), without clobbering the text in the active EditText.
-                getTabModel().deleteTabGroupTitle(mTabGroupId);
+                getTabModel().deleteTabGroupTitle(TabGroupId.fromRawToken(mTabGroupId));
             } else {
                 TabUiUtils.updateTabGroupTitle(getTabModel(), mTabGroupId, newTitle);
             }
@@ -818,7 +828,7 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
     }
 
     private void recordTitleChangeMetrics() {
-        String finalTitle = getTabModel().getTabGroupTitle(mTabGroupId);
+        String finalTitle = getTabModel().getTabGroupTitle(TabGroupId.fromRawToken(mTabGroupId));
         if (finalTitle == null) finalTitle = "";
         if (!Objects.equals(mInitialTitle, finalTitle)) {
             if (isTitleUnset(finalTitle)) {
@@ -842,7 +852,8 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
 
     private String getDefaultTitle() {
         return TabGroupTitleUtils.getDefaultTitle(
-                assumeNonNull(mContext), getTabModel().getTabCountForGroup(mTabGroupId));
+                assumeNonNull(mContext),
+                getTabModel().getTabCountForGroup(TabGroupId.fromOptionalToken(mTabGroupId)));
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -892,7 +903,8 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
                 });
 
         setExistingOrDefaultTitle(
-                TabGroupTitleUtils.getDisplayableTitle(context, getTabModel(), mTabGroupId));
+                TabGroupTitleUtils.getDisplayableTitle(
+                        context, getTabModel(), TabGroupId.fromOptionalToken(mTabGroupId)));
 
         final EditText titleEditText = mGroupTitleEditText;
 
@@ -954,7 +966,8 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
 
         // The color picker should select the current color of the tab group when it is displayed.
         @TabGroupColorId
-        int curGroupColor = getTabModel().getTabGroupColorWithFallback(mTabGroupId);
+        int curGroupColor =
+                getTabModel().getTabGroupColorWithFallback(TabGroupId.fromRawToken(mTabGroupId));
         mTabGroupColorPickerCoordinator.setSelectedColorItem(curGroupColor);
     }
 
@@ -972,8 +985,7 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
         return mTabGroupColorPickerCoordinator;
     }
 
-    KeyboardVisibilityDelegate.KeyboardVisibilityListener
-            getKeyboardVisibilityListenerForTesting() {
+    KeyboardVisibilityListener getKeyboardVisibilityListenerForTesting() {
         return mKeyboardVisibilityListener;
     }
 
@@ -983,7 +995,7 @@ public class TabGroupContextMenuCoordinator extends TabStripReorderingHelper<Tok
 
     void setGroupDataForTesting(Token tabGroupId) {
         mTabGroupId = tabGroupId;
-        mInitialTitle = getTabModel().getTabGroupTitle(tabGroupId);
+        mInitialTitle = getTabModel().getTabGroupTitle(TabGroupId.fromRawToken(tabGroupId));
     }
 
     void setTabGroupSyncServiceForTesting(TabGroupSyncService tabGroupSyncService) {

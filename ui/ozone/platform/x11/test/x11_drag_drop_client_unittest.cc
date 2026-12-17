@@ -216,8 +216,7 @@ class TestDragDropClient : public SimpleTestDragDropClient {
 
   // Map of x11::Windows to the collector which intercepts
   // x11::ClientMessageEvents for that window.
-  std::map<x11::Window, raw_ptr<ClientMessageEventCollector, CtnExperimental>>
-      collectors_;
+  std::map<x11::Window, raw_ptr<ClientMessageEventCollector>> collectors_;
 };
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -701,6 +700,43 @@ void QueuePositionStep2(TestDragDropClient* client) {
 TEST_F(X11DragDropClientTest, QueuePosition) {
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(&QueuePositionStep2, client()));
+  DragOperation result = StartDragAndDrop();
+  EXPECT_EQ(DragOperation::kCopy, result);
+}
+
+namespace {
+
+void ActionPrivateStep2(TestDragDropClient* client) {
+  EXPECT_TRUE(client->IsMoveLoopRunning());
+
+  x11::Window toplevel = static_cast<x11::Window>(1);
+  ClientMessageEventCollector collector(toplevel, client);
+  client->SetTopmostXWindowAndMoveMouse(toplevel);
+
+  std::vector<x11::ClientMessageEvent> events = collector.PopAllEvents();
+  ASSERT_EQ(2u, events.size());
+  EXPECT_TRUE(client->MessageHasType(events[0], "XdndEnter"));
+  EXPECT_TRUE(client->MessageHasType(events[1], "XdndPosition"));
+
+  client->OnStatus(toplevel, true, client->GetAtom("XdndActionPrivate"));
+  client->HandleMouseReleased();
+
+  events = collector.PopAllEvents();
+  ASSERT_EQ(1u, events.size());
+  EXPECT_TRUE(client->MessageHasType(events[0], "XdndDrop"));
+
+  EXPECT_TRUE(client->IsMoveLoopRunning());
+  client->OnFinished(toplevel, true, client->GetAtom("XdndActionPrivate"));
+  EXPECT_FALSE(client->IsMoveLoopRunning());
+}
+
+}  // namespace
+
+// Test that the drop is sent to a target that accepts it with
+// XdndActionPrivate (e.g. Emacs), which is treated as a copy.
+TEST_F(X11DragDropClientTest, ActionPrivate) {
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&ActionPrivateStep2, client()));
   DragOperation result = StartDragAndDrop();
   EXPECT_EQ(DragOperation::kCopy, result);
 }

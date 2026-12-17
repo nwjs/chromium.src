@@ -4,6 +4,9 @@
 
 #include "third_party/blink/renderer/core/layout/inline/fragment_item.h"
 
+#include <optional>
+#include <utility>
+
 #include "base/debug/dump_without_crashing.h"
 #include "third_party/blink/renderer/core/editing/bidi_adjustment.h"
 #include "third_party/blink/renderer/core/editing/position_with_affinity.h"
@@ -20,6 +23,7 @@
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_inline_text.h"
 #include "third_party/blink/renderer/core/paint/inline_paint_context.h"
 #include "third_party/blink/renderer/platform/fonts/text_fragment_paint_info.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/size_assertions.h"
 
 namespace blink {
@@ -37,7 +41,7 @@ struct SameSizeAsFragmentItem {
   InkOverflow ink_overflow;
   Member<void*> member;
   wtf_size_t sizes[2];
-  unsigned flags;
+  uint32_t flags;
 };
 
 ASSERT_SIZE(FragmentItem, SameSizeAsFragmentItem);
@@ -53,11 +57,11 @@ FragmentItem::FragmentItem(const InlineItem& inline_item,
       rect_({PhysicalOffset(), size}),
       layout_object_(inline_item.GetLayoutObject()),
       const_type_(kText),
-      sub_type_(static_cast<unsigned>(inline_item.TextType())),
-      style_variant_(static_cast<unsigned>(inline_item.GetStyleVariant())),
+      sub_type_(std::to_underlying(inline_item.TextType())),
+      style_variant_(std::to_underlying(inline_item.GetStyleVariant())),
       is_hidden_due_to_layout_(is_hidden_due_to_layout),
-      text_direction_(static_cast<unsigned>(inline_item.Direction())),
-      ink_overflow_type_(static_cast<unsigned>(InkOverflow::Type::kNotSet)),
+      text_direction_(std::to_underlying(inline_item.Direction())),
+      ink_overflow_type_(std::to_underlying(InkOverflow::Type::kNotSet)),
       is_dirty_(false),
       is_last_for_node_(true) {
   static_assert(std::to_underlying(ItemType::kMaxValue) <
@@ -89,11 +93,11 @@ FragmentItem::FragmentItem(const LayoutObject& layout_object,
       rect_({PhysicalOffset(), size}),
       layout_object_(&layout_object),
       const_type_(kGeneratedText),
-      sub_type_(static_cast<unsigned>(text_type)),
-      style_variant_(static_cast<unsigned>(style_variant)),
+      sub_type_(std::to_underlying(text_type)),
+      style_variant_(std::to_underlying(style_variant)),
       is_hidden_due_to_layout_(is_hidden_due_to_layout),
-      text_direction_(static_cast<unsigned>(direction)),
-      ink_overflow_type_(static_cast<unsigned>(InkOverflow::Type::kNotSet)),
+      text_direction_(std::to_underlying(direction)),
+      ink_overflow_type_(std::to_underlying(InkOverflow::Type::kNotSet)),
       is_dirty_(false),
       is_last_for_node_(true) {
   DCHECK(layout_object_);
@@ -121,11 +125,11 @@ FragmentItem::FragmentItem(const PhysicalLineBoxFragment& line)
       rect_({PhysicalOffset(), line.Size()}),
       layout_object_(line.ContainerLayoutObject()),
       const_type_(kLine),
-      sub_type_(static_cast<unsigned>(line.GetLineBoxType())),
-      style_variant_(static_cast<unsigned>(line.GetStyleVariant())),
+      sub_type_(std::to_underlying(line.GetLineBoxType())),
+      style_variant_(std::to_underlying(line.GetStyleVariant())),
       is_hidden_due_to_layout_(line.IsHiddenDueToLayout()),
-      text_direction_(static_cast<unsigned>(line.BaseDirection())),
-      ink_overflow_type_(static_cast<unsigned>(InkOverflow::Type::kNotSet)),
+      text_direction_(std::to_underlying(line.BaseDirection())),
+      ink_overflow_type_(std::to_underlying(InkOverflow::Type::kNotSet)),
       is_dirty_(false),
       is_last_for_node_(true) {
   DCHECK(!IsFormattingContextRoot());
@@ -137,11 +141,11 @@ FragmentItem::FragmentItem(const PhysicalSize& size,
       rect_({PhysicalOffset(), size}),
       layout_object_(base_line.ContainerLayoutObject()),
       const_type_(kLine),
-      sub_type_(static_cast<unsigned>(FragmentItem::LineBoxType::kRubyLineBox)),
-      style_variant_(static_cast<unsigned>(base_line.GetStyleVariant())),
+      sub_type_(std::to_underlying(FragmentItem::LineBoxType::kRubyLineBox)),
+      style_variant_(std::to_underlying(base_line.GetStyleVariant())),
       is_hidden_due_to_layout_(false),
-      text_direction_(static_cast<unsigned>(base_line.BaseDirection())),
-      ink_overflow_type_(static_cast<unsigned>(InkOverflow::Type::kNotSet)),
+      text_direction_(std::to_underlying(base_line.BaseDirection())),
+      ink_overflow_type_(std::to_underlying(InkOverflow::Type::kNotSet)),
       is_dirty_(false),
       is_last_for_node_(true) {
   DCHECK(!IsFormattingContextRoot());
@@ -153,10 +157,10 @@ FragmentItem::FragmentItem(const PhysicalBoxFragment& box,
       rect_({PhysicalOffset(), box.Size()}),
       layout_object_(box.GetLayoutObject()),
       const_type_(kBox),
-      style_variant_(static_cast<unsigned>(box.GetStyleVariant())),
+      style_variant_(std::to_underlying(box.GetStyleVariant())),
       is_hidden_due_to_layout_(box.IsHiddenDueToLayout()),
-      text_direction_(static_cast<unsigned>(resolved_direction)),
-      ink_overflow_type_(static_cast<unsigned>(InkOverflow::Type::kNotSet)),
+      text_direction_(std::to_underlying(resolved_direction)),
+      ink_overflow_type_(std::to_underlying(InkOverflow::Type::kNotSet)),
       is_dirty_(false),
       is_last_for_node_(true) {
   DCHECK_EQ(IsFormattingContextRoot(), box.IsFormattingContextRoot());
@@ -196,6 +200,7 @@ FragmentItem::FragmentItem(LogicalLineItem&& line_item,
   if (line_item.layout_result) {
     const auto& box_fragment =
         To<PhysicalBoxFragment>(line_item.layout_result->GetPhysicalFragment());
+    box_fragment.GetMutableForContainerLayout().SetMargins(line_item.margins);
     new (this) FragmentItem(box_fragment, line_item.ResolvedDirection());
     return;
   }
@@ -229,7 +234,7 @@ FragmentItem::FragmentItem(const FragmentItem& source)
       text_direction_(source.text_direction_),
       has_over_annotation_(source.has_over_annotation_),
       has_under_annotation_(source.has_under_annotation_),
-      ink_overflow_type_(static_cast<unsigned>(InkOverflow::Type::kNotSet)),
+      ink_overflow_type_(std::to_underlying(InkOverflow::Type::kNotSet)),
       is_dirty_(source.is_dirty_),
       is_last_for_node_(source.is_last_for_node_) {
   switch (Type()) {
@@ -250,7 +255,7 @@ FragmentItem::FragmentItem(const FragmentItem& source)
   }
 
   if (source.IsInkOverflowComputed()) {
-    ink_overflow_type_ = static_cast<unsigned>(source.InkOverflowType());
+    ink_overflow_type_ = std::to_underlying(source.InkOverflowType());
     new (&ink_overflow_)
         InkOverflow(source.InkOverflowType(), source.ink_overflow_);
   }
@@ -616,7 +621,7 @@ TextOffsetRange FragmentItem::TextOffset() const {
   NOTREACHED();
 }
 
-unsigned FragmentItem::StartOffsetInContainer(
+wtf_size_t FragmentItem::StartOffsetInContainer(
     const InlineCursor& container) const {
   DCHECK_EQ(Type(), kGeneratedText);
   DCHECK(!IsEllipsis());
@@ -930,7 +935,7 @@ String FragmentItem::ToString() const {
       const FragmentItems* fragment_items = nullptr;
       if (const LayoutBlockFlow* block_flow =
               layout_object_->FragmentItemsContainer()) {
-        for (unsigned i = 0; i < block_flow->PhysicalFragmentCount(); ++i) {
+        for (wtf_size_t i = 0; i < block_flow->PhysicalFragmentCount(); ++i) {
           const PhysicalBoxFragment* containing_fragment =
               block_flow->GetPhysicalFragment(i);
           fragment_items = containing_fragment->Items();
@@ -984,7 +989,7 @@ PhysicalRect FragmentItem::LocalVisualRectFor(
 
 void FragmentItem::InvalidateInkOverflow() {
   ink_overflow_type_ =
-      static_cast<unsigned>(ink_overflow_.Invalidate(InkOverflowType()));
+      std::to_underlying(ink_overflow_.Invalidate(InkOverflowType()));
 }
 
 PhysicalRect FragmentItem::RecalcInkOverflowForCursor(
@@ -1041,7 +1046,7 @@ void FragmentItem::RecalcInkOverflow(const InlineCursor& cursor,
     if (paint_info.shape_result) {
       if (const TextFragmentRareData* svg_data = GetSvgFragmentData()) {
         ink_overflow_type_ =
-            static_cast<unsigned>(ink_overflow_.SetSvgTextInkOverflow(
+            std::to_underlying(ink_overflow_.SetSvgTextInkOverflow(
                 InkOverflowType(), cursor, paint_info, Style(), svg_data->rect,
                 SvgScalingFactor(), svg_data->length_adjust_scale,
                 BuildSvgTransformForBoundingBox(), self_and_contents_rect_out));
@@ -1051,16 +1056,15 @@ void FragmentItem::RecalcInkOverflow(const InlineCursor& cursor,
       // supported for SVG.
       InlinePaintContext::ScopedInlineItem scoped_inline_item(*this,
                                                               inline_context);
-      ink_overflow_type_ =
-          static_cast<unsigned>(ink_overflow_.SetTextInkOverflow(
-              InkOverflowType(), cursor, paint_info, Style(),
-              RectInContainerFragment(), inline_context,
-              self_and_contents_rect_out));
+      ink_overflow_type_ = std::to_underlying(ink_overflow_.SetTextInkOverflow(
+          InkOverflowType(), cursor, paint_info, Style(),
+          RectInContainerFragment(), inline_context,
+          self_and_contents_rect_out));
       return;
     }
 
     ink_overflow_type_ =
-        static_cast<unsigned>(ink_overflow_.Reset(InkOverflowType()));
+        std::to_underlying(ink_overflow_.Reset(InkOverflowType()));
     *self_and_contents_rect_out = LocalRect();
     return;
   }
@@ -1090,7 +1094,8 @@ void FragmentItem::RecalcInkOverflow(const InlineCursor& cursor,
   }
 
   if (Type() == kLine) {
-    if (!LineBoxFragment()) {
+    const PhysicalLineBoxFragment* line_box = LineBoxFragment();
+    if (!line_box) {
       // InlinePaintContext::ScopedLineBox doesn't support nested scopes.
       // Nested kLine items are placed at the end of the base line. So it's ok
       // to clear the current line before handling nested lines.
@@ -1104,9 +1109,29 @@ void FragmentItem::RecalcInkOverflow(const InlineCursor& cursor,
     if (text_combine) [[unlikely]] {
       contents_rect = text_combine->AdjustRectForBoundingBox(contents_rect);
     }
-    // Line boxes don't have self overflow. Compute content overflow only.
+    if (line_box && !IsHiddenDueToLayout() &&
+        RuntimeEnabledFeatures::FirstLineBoxDecorationInkOverflowEnabled()) {
+      // `LineBoxFragmentPainter` paints `::first-line` backgrounds and
+      // box-shadows at the `::first-line` font height, which may extend outside
+      // the line box.
+      if (const ComputedStyle* first_line_style =
+              line_box->FirstLineBoxDecorationStyle()) {
+        if (std::optional<PhysicalRect> first_line_overflow =
+                line_box->FirstLineBoxInkOverflow(*first_line_style)) {
+          DCHECK_EQ(Size(), line_box->Size());
+          const PhysicalRect self_rect =
+              UnionRect(LocalRect(), *first_line_overflow);
+          *self_and_contents_rect_out = UnionRect(self_rect, contents_rect);
+          ink_overflow_type_ = std::to_underlying(ink_overflow_.Set(
+              InkOverflowType(), self_rect, contents_rect, Size()));
+          return;
+        }
+      }
+    }
+    // Line boxes without painted `::first-line` decorations don't have self
+    // overflow. Compute content overflow only.
     *self_and_contents_rect_out = UnionRect(LocalRect(), contents_rect);
-    ink_overflow_type_ = static_cast<unsigned>(
+    ink_overflow_type_ = std::to_underlying(
         ink_overflow_.SetContents(InkOverflowType(), contents_rect, Size()));
     return;
   }
@@ -1134,7 +1159,7 @@ void FragmentItem::SetDeltaToNextForSameLayoutObject(wtf_size_t delta) const {
 }
 
 LayoutUnit FragmentItem::CaretInlinePositionForOffset(StringView text,
-                                                      unsigned offset) const {
+                                                      wtf_size_t offset) const {
   DCHECK_GE(offset, StartOffset());
   DCHECK_LE(offset, EndOffset());
   DCHECK_EQ(text.length(), TextLength());
@@ -1168,8 +1193,8 @@ LayoutUnit FragmentItem::CaretInlinePositionForOffset(StringView text,
 
 std::pair<LayoutUnit, LayoutUnit> FragmentItem::LineLeftAndRightForOffsets(
     StringView text,
-    unsigned start_offset,
-    unsigned end_offset) const {
+    wtf_size_t start_offset,
+    wtf_size_t end_offset) const {
   DCHECK_LE(start_offset, EndOffset());
   DCHECK_GE(start_offset, StartOffset());
   DCHECK_GE(end_offset, StartOffset());
@@ -1236,8 +1261,8 @@ std::pair<LayoutUnit, LayoutUnit> FragmentItem::LineLeftAndRightForOffsets(
 }
 
 PhysicalRect FragmentItem::LocalRect(StringView text,
-                                     unsigned start_offset,
-                                     unsigned end_offset) const {
+                                     wtf_size_t start_offset,
+                                     wtf_size_t end_offset) const {
   LayoutUnit width = Size().width;
   LayoutUnit height = Size().height;
   if (const TextFragmentRareData* svg_data = GetSvgFragmentData()) {
@@ -1304,7 +1329,7 @@ PositionWithAffinity FragmentItem::PositionForPointInText(
 }
 
 PositionWithAffinity FragmentItem::PositionForPointInText(
-    unsigned text_offset,
+    wtf_size_t text_offset,
     const InlineCursor& cursor) const {
   DCHECK_EQ(Type(), kText);
   DCHECK_EQ(cursor.CurrentItem(), this);
@@ -1316,12 +1341,18 @@ PositionWithAffinity FragmentItem::PositionForPointInText(
     return unadjusted_position.ToPositionInDOMTreeWithAffinity();
   if (text_offset > StartOffset() && text_offset < EndOffset())
     return unadjusted_position.ToPositionInDOMTreeWithAffinity();
-  return BidiAdjustment::AdjustForHitTest(unadjusted_position)
-      .ToPositionInDOMTreeWithAffinity();
+  const PositionWithAffinity adjusted =
+      BidiAdjustment::AdjustForHitTest(unadjusted_position)
+          .ToPositionInDOMTreeWithAffinity();
+  if (adjusted.IsNotNull() ||
+      !RuntimeEnabledFeatures::PositionForPointSkipPseudoElementEnabled()) {
+    return adjusted;
+  }
+  return unadjusted_position.ToPositionInDOMTreeWithAffinity();
 }
 
-unsigned FragmentItem::TextOffsetForPoint(const PhysicalOffset& point,
-                                          const FragmentItems& items) const {
+wtf_size_t FragmentItem::TextOffsetForPoint(const PhysicalOffset& point,
+                                            const FragmentItems& items) const {
   DCHECK_EQ(Type(), kText);
   WritingModeConverter converter({GetWritingMode(), TextDirection::kLtr},
                                  Size());

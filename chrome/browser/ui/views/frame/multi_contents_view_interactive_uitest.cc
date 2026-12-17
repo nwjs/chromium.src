@@ -11,9 +11,12 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/location_bar/location_bar.h"
+#include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/side_panel/side_panel_action_callback.h"
 #include "chrome/browser/ui/side_panel/side_panel_enums.h"
 #include "chrome/browser/ui/tabs/features.h"
@@ -108,8 +111,8 @@ class MultiContentsViewUiTest
   MultiContentsViewUiTest() = default;
 
   const std::vector<base::test::FeatureRef> GetDisabledFeatures() override {
-    // TODO(crbug.com/579025166): Fix test failures related to missing tab
-    // search bubble.
+    // TODO(crbug.com/584313535): Remove the Tab Search tests and re-enable
+    // kOrganizerPanel.
     return {organizer_panel::kOrganizerPanel};
   }
 
@@ -340,18 +343,24 @@ IN_PROC_BROWSER_TEST_P(MultiContentsViewUiTest, ResizesInSplitView) {
                      /*other_tab=*/1,
                      /*ratio=*/0.75),
       ResizeContents(500),
-      // In side-by-side mode, wait for the initial 500px resize layout to
-      // complete before triggering the second resize. Otherwise, subsequent
-      // SetContentsSize() calls read stale bounds and calculate incorrect
-      // target window sizes. In stacked mode, 500px total container height is
-      // clamped by minimum window height (~752px), so the initial active height
-      // does not equal 500px and this check is skipped.
-      If([is_side_by_side]() { return is_side_by_side; },
-         Then(CheckResizeValues(
-             base::BindRepeating([](double start_size, double end_size) {
-               return base::IsApproximatelyEqual(start_size, 500.0, 1.0);
-             }),
-             kFirstLayoutObserver))),
+      // Wait for the initial resize layout to complete before triggering the
+      // second resize. Otherwise, subsequent SetContentsSize() calls read stale
+      // bounds and calculate incorrect target window sizes. In stacked mode,
+      // 500px active height may be clamped by the display work area (e.g. to
+      // ~456px on 1024x720 bots), so accept any clamped height in [450, 501].
+      CheckResizeValues(
+          base::BindRepeating(
+              [](bool is_side_by_side, double start_size, double end_size) {
+                return is_side_by_side
+                           ? base::IsApproximatelyEqual(start_size, 500.0,
+                                                        1.0) &&
+                                 base::IsApproximatelyEqual(end_size, 500.0 / 3,
+                                                            1.0)
+                           : start_size >= 450.0 && start_size <= 501.0 &&
+                                 end_size >= 150.0;
+              },
+              is_side_by_side),
+          kFirstLayoutObserver),
 
       // Set the contents size to 450. This value is chosen to be small enough
       // that the window bounds will not get clamped due to screen size
@@ -987,6 +996,18 @@ class MultiContentsViewOutlineHighlightUiTest : public MultiContentsViewUiTest {
  public:
   MultiContentsViewOutlineHighlightUiTest() = default;
 
+  auto FocusOmniboxAndEnterQuery(const std::u16string& query = u"query") {
+    return Do([this, query]() {
+      chrome::FocusLocationBar(browser());
+      OmniboxView* const omnibox_view =
+          BrowserView::GetBrowserViewForBrowser(browser())
+              ->GetLocationBar()
+              ->GetOmniboxView();
+      ASSERT_TRUE(omnibox_view);
+      omnibox_view->SetUserText(query);
+    });
+  }
+
   auto SimulateTriggeringPermissionPrompt(bool show_prompt) {
     return Do([this, show_prompt]() {
       split_tabs::SplitTabHighlightController* const
@@ -1039,13 +1060,13 @@ IN_PROC_BROWSER_TEST_P(MultiContentsViewOutlineHighlightUiTest,
       FocusElement(kNewTab), CheckOutlineHighlightState(0, false),
       CheckOutlineHighlightState(1, false),
       // Focus omnibox and verify the start tab has an outline
-      FocusElement(kOmniboxElementId), EnterText(kOmniboxElementId, u"query"),
-      CheckOutlineHighlightState(0, true), CheckOutlineHighlightState(1, false),
-      // Move focus to the end tab and verify start tab outline is hidden
+      FocusOmniboxAndEnterQuery(), CheckOutlineHighlightState(0, true),
+      CheckOutlineHighlightState(1, false),
+      // Move focus to the end tab and verify neither tab is highlighted
       FocusInactiveTabInSplit(), CheckOutlineHighlightState(0, false),
+      CheckOutlineHighlightState(1, false),
       // Focus omnibox and confirm that highlight is shown in the end tab
-      FocusElement(kOmniboxElementId), EnterText(kOmniboxElementId, u"query"),
-      CheckOutlineHighlightState(0, false),
+      FocusOmniboxAndEnterQuery(), CheckOutlineHighlightState(0, false),
       CheckOutlineHighlightState(1, true));
 }
 

@@ -23,6 +23,7 @@ source_set("tab_model") {
     "//chrome/browser/flags:chrome_browser_flags_enums_srcjar",
     "//chrome/browser/flags:flags_android",
     "//chrome/browser/tab_list",
+    "//chrome/browser/tabmodel:jni_headers",
     "//chrome/browser/ui/tabs:tab_enums",
     "//chrome/browser/ui/tabs:utils",
     "//components/omnibox/browser:location_bar",
@@ -65,8 +66,11 @@ source_set("impl") {
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/navigator",
     "//chrome/browser/ui/tabs:tabs_public",
+    "//chrome/browser/ui/tabs/tab_strip_api",
+    "//chrome/browser/ui/tabs/tab_strip_api/android_tab_model_impl",
     "//components/content_settings/core/browser",
     "//components/performance_manager",
+    "//components/split_tabs",
     "//content/public/browser",
     "//content/public/common",
     "//ui/android",
@@ -131,11 +135,13 @@ source_set("browser_tests") {
   ]
   deps = [
     ":test_support",
+    "//chrome/browser/android",
     "//chrome/browser/content_settings:content_settings_factory",
     "//chrome/browser/flags:flags_android",
     "//chrome/browser/performance_manager",
     "//chrome/test:test_support",
     "//components/performance_manager",
+    "//components/split_tabs",
     "//content/public/browser",
   ]
 }

@@ -228,6 +228,17 @@
       valid_type: "str",
     },
 
+    // - always_ua_exposed
+    // If true, a property gated by `runtime_flag` remains exposed to UA
+    // stylesheets (CSSExposure::kUA) when the flag is disabled, while staying
+    // unexposed to author stylesheets and CSSOM. Used for Origin Trial
+    // properties declared in html.css (which is parsed once per process without
+    // an ExecutionContext).
+    always_ua_exposed: {
+      default: false,
+      valid_type: "bool",
+    },
+
     // - field_group
     // Name of the group that this field belongs to. Fields in the same group
     // are stored together as a nested class inside ComputedStyle and
@@ -275,8 +286,10 @@
         // Field is stored as an enum and has a initial/getter/setter/resetter.
         // If include_paths is empty, we would also generate the corresponding
         // enum definition in ComputedStyleConstants.h.
-        // "keyword" properties are required to be parsed in
-        // CSSParserFastPaths.
+        // Parsing for most "keyword" properties is generated
+        // by build/scripts/core/css/make_css_property_keywords.py
+        // using build/scripts/core/css/templates/css_property_keywords.cc.tmpl,
+        // but some exceptional cases are parsed in CSSParserFastPaths.
         // Use "keyword_custom" if a custom ParseSingleValue implementation is
         // necessary.
         "keyword",
@@ -469,9 +482,11 @@
         "Image"
       ],
     },
-    // If typedom_types include "Keyword", these keywords are the ones reified
-    // and accepted as CSSKeywordValue objects when set on StylePropertyMap.
-    // Defaults to the same as 'keywords'.
+    // If typedom_types include "Keyword", these keywords are the ones
+    // accepted as CSSKeywordValue objects when set on StylePropertyMap.
+    // Defaults to the same as 'keywords'. runtime_enabled_keywords are included
+    // in either case. This does not change the parser's keyword lookup or
+    // determine how parsed values are reified.
     typedom_keywords: {
     },
 
@@ -1598,7 +1613,6 @@
       property_methods: ["ParseSingleValue", "CSSValueFromComputedStyleInternal"],
       interpolable: true,
       inherited: true,
-      runtime_flag: "CSSFontSizeAdjust",
       font: true,
       name_for_methods: "SizeAdjust",
       converter: "ConvertFontSizeAdjust",
@@ -1890,7 +1904,6 @@
       property_methods: ["ParseSingleValue", "CSSValueFromComputedStyleInternal"],
       inherited: true,
       font: true,
-      runtime_flag: "FontLanguageOverride",
       priority: 1,
       keywords: ["normal"],
       typedom_types: ["Keyword"],
@@ -2047,6 +2060,7 @@
     {
       name: "-webkit-writing-mode",
       property_methods: ["CSSValueFromComputedStyleInternal"],
+      keywords: ["horizontal-tb", "vertical-rl", "vertical-lr"],
       inherited: true,
       type_name: "WritingMode",
       priority: 1,
@@ -3523,8 +3537,11 @@
         "table-row", "table-column-group", "table-column", "table-cell",
         "table-caption", "-webkit-box", "-webkit-inline-box", "flex",
         "inline-flex", "grid", "inline-grid", "contents", "flow-root", "none",
-        "flow", "math", "ruby", "ruby-text", "grid-lanes", "inline-grid-lanes"
+        "flow", "math", "ruby", "ruby-text"
       ],
+      runtime_enabled_keywords: {
+        CSSGridLanesLayout: ["grid-lanes", "inline-grid-lanes"],
+      },
       // `grid-lanes` and `inline-grid-lanes` are experimental keywords and
       // currently behind the CSSGridLanesLayout flag. Since they are not
       // fully supported yet, they are not being exposed to devtools.
@@ -3675,6 +3692,9 @@
       converter: "ConvertLengthSizing",
       typedom_types: ["Keyword", "Length", "Percentage"],
       keywords: ["auto", "fit-content", "min-content", "max-content", "content"],
+      runtime_enabled_keywords: {
+        CssSizeShrinkContent: ["shrink-content"],
+      },
       valid_for_permission_element: true,
       invalidate: ["layout", "paint"],
       percentages_depend_on_used_value: true,
@@ -4016,6 +4036,9 @@
       field_group: "box",
       field_template: "<length>",
       keywords: ["auto", "fit-content", "min-content", "max-content"],
+      runtime_enabled_keywords: {
+        CssSizeShrinkContent: ["shrink-content"],
+      },
       default_value: "Length()",
       typedom_types: ["Keyword", "Length", "Percentage"],
       converter: "ConvertLengthSizing",
@@ -4675,6 +4698,9 @@
       affected_by_zoom: true,
       percentages_depend_on_used_value: true,
       keywords: ["auto", "min-content", "max-content", "fit-content", "stretch"],
+      runtime_enabled_keywords: {
+        CssSizeShrinkContent: ["shrink-content"],
+      },
     },
     {
       name: "min-width",
@@ -4699,6 +4725,9 @@
       affected_by_zoom: true,
       percentages_depend_on_used_value: true,
       keywords: ["auto", "min-content", "max-content", "fit-content", "stretch"],
+      runtime_enabled_keywords: {
+        CssSizeShrinkContent: ["shrink-content"],
+      },
     },
     {
       name: "mix-blend-mode",
@@ -4838,8 +4867,8 @@
     },
     {
       name: "opacity",
-      property_methods: ["CSSValueFromComputedStyleInternal"],
-      parse_helper: "ConsumeAlphaValue",
+      property_methods: ["ParseSingleValue", "CSSValueFromComputedStyleInternal"],
+      style_builder_custom_functions: ["inherit"],
       interpolable: true,
       compositable: true,
       tracks_animated_source: true,
@@ -4847,8 +4876,12 @@
       field_template: "primitive",
       default_value: "1.0",
       type_name: "float",
+      converter: "ConvertOpacity",
       computed_style_custom_functions: ["setter"],
-      typedom_types: ["Number", "Percentage"],
+      runtime_enabled_keywords: {
+        CSSCustomHighlightExtensions: ["auto"],
+      },
+      typedom_types: ["Keyword", "Number", "Percentage"],
       valid_for_first_letter: true,
       valid_for_first_line: true,
       valid_for_cue: true,
@@ -5146,7 +5179,6 @@
       keywords: ["none", "auto"],
       typedom_types: ["Keyword"],
       default_value: "none",
-      runtime_flag: "OverscrollAreas",
     },
     {
       name: "-internal-unbounded",
@@ -5281,6 +5313,7 @@
     },
     {
       name: "page-orientation",
+      keywords: ["upright", "rotate-left", "rotate-right"],
       is_descriptor: true,
       field_template: "primitive",
       field_group: "*",
@@ -5493,9 +5526,8 @@
       field_template: "keyword",
       keywords: ["normal", "flex-visual", "flex-flow", "grid-rows", "grid-columns", "grid-order", "source-order"],
       runtime_enabled_keywords: {
-        CSSGridLanesLayout: [
-          "grid-lanes-flow", "grid-lanes-track", "grid-lanes-order"
-        ],
+        CSSGridLanesCrossTrackReadingFlow: ["grid-lanes-flow"],
+        CSSGridLanesLayout: ["grid-lanes-track", "grid-lanes-order"],
       },
       typedom_types: ["Keyword"],
       default_value: "normal",
@@ -6706,6 +6738,7 @@
       typedom_types: ["Keyword"],
       valid_for_first_letter: true,
       valid_for_first_line: true,
+      valid_for_highlight: true,
       valid_for_page_context: true,
       invalidate: ["text-decoration"],
     },
@@ -7002,7 +7035,7 @@
       default_value: "nullptr",
       field_template: "external",
       include_paths: ["third_party/blink/renderer/core/style/style_view_transition_name.h"],
-      keywords: ["none", "auto"],
+      keywords: ["none", "auto", "match-element"],
       // `auto` is an experimental keyword and currently behind the
       // CSSViewTransitionNameAuto flag. Since it is not fully supported yet,
       // it is not being exposed to devtools.
@@ -7096,6 +7129,7 @@
     {
       name: "app-region",
       property_methods: ["CSSValueFromComputedStyleInternal"],
+      keywords: ["drag", "no-drag", "none"],
       surrogate_for: "window-drag",
       devtools_keywords: ["none", "move", "no-drag"],
     },
@@ -7223,7 +7257,7 @@
       property_methods: ["CSSValueFromComputedStyleInternal"],
       field_group: "*",
       field_template: "keyword",
-      keywords: ["horizontal", "vertical"],
+      keywords: ["horizontal", "vertical", "inline-axis", "block-axis"],
       default_value: "horizontal",
       invalidate: ["layout", "paint"],
     },
@@ -7346,7 +7380,7 @@
       keywords: ["overlap-join"],
       typedom_types: ["Keyword", "Length", "Percentage"],
       converter: "ConvertGapDecorationInsetLength",
-      invalidate: ["paint"],
+      invalidate: ["paint", "visual-overflow"],
       percentages_depend_on_used_value: true,
       affected_by_zoom: true,
     },
@@ -7361,7 +7395,7 @@
       keywords: ["overlap-join"],
       typedom_types: ["Keyword", "Length", "Percentage"],
       converter: "ConvertGapDecorationInsetLength",
-      invalidate: ["paint"],
+      invalidate: ["paint", "visual-overflow"],
       percentages_depend_on_used_value: true,
       affected_by_zoom: true,
     },
@@ -7376,7 +7410,7 @@
       keywords: ["overlap-join"],
       typedom_types: ["Keyword", "Length", "Percentage"],
       converter: "ConvertGapDecorationInsetLength",
-      invalidate: ["paint"],
+      invalidate: ["paint", "visual-overflow"],
       percentages_depend_on_used_value: true,
       affected_by_zoom: true,
     },
@@ -7391,7 +7425,7 @@
       keywords: ["overlap-join"],
       typedom_types: ["Keyword", "Length", "Percentage"],
       converter: "ConvertGapDecorationInsetLength",
-      invalidate: ["paint"],
+      invalidate: ["paint", "visual-overflow"],
       percentages_depend_on_used_value: true,
       affected_by_zoom: true,
     },
@@ -7406,7 +7440,7 @@
       keywords: ["overlap-join"],
       typedom_types: ["Keyword", "Length", "Percentage"],
       converter: "ConvertGapDecorationInsetLength",
-      invalidate: ["paint"],
+      invalidate: ["paint", "visual-overflow"],
       percentages_depend_on_used_value: true,
       affected_by_zoom: true,
     },
@@ -7421,7 +7455,7 @@
       keywords: ["overlap-join"],
       typedom_types: ["Keyword", "Length", "Percentage"],
       converter: "ConvertGapDecorationInsetLength",
-      invalidate: ["paint"],
+      invalidate: ["paint", "visual-overflow"],
       percentages_depend_on_used_value: true,
       affected_by_zoom: true,
     },
@@ -7436,7 +7470,7 @@
       keywords: ["overlap-join"],
       typedom_types: ["Keyword", "Length", "Percentage"],
       converter: "ConvertGapDecorationInsetLength",
-      invalidate: ["paint"],
+      invalidate: ["paint", "visual-overflow"],
       percentages_depend_on_used_value: true,
       affected_by_zoom: true,
     },
@@ -7451,7 +7485,7 @@
       keywords: ["overlap-join"],
       typedom_types: ["Keyword", "Length", "Percentage"],
       converter: "ConvertGapDecorationInsetLength",
-      invalidate: ["paint"],
+      invalidate: ["paint", "visual-overflow"],
       percentages_depend_on_used_value: true,
       affected_by_zoom: true,
     },
@@ -7470,7 +7504,7 @@
       includes_currentcolor: true,
       typedom_types: ["Keyword"],
       converter: "ConvertGapDecorationColorDataList",
-      invalidate: ["paint"],
+      invalidate: ["paint", "gap-decorations"],
     },
     {
       name: "row-rule-color",
@@ -7487,7 +7521,7 @@
       includes_currentcolor: true,
       typedom_types: ["Keyword"],
       converter: "ConvertGapDecorationColorDataList",
-      invalidate: ["paint"],
+      invalidate: ["paint", "gap-decorations"],
     },
     {
       name: "column-rule-style",
@@ -7504,7 +7538,7 @@
       type_name: "GapDataList<EBorderStyle>",
       typedom_types: ["Keyword"],
       converter: "ConvertGapDecorationStyleDataList",
-      invalidate: ["paint", "gap-decorations"],
+      invalidate: ["paint", "gap-decorations", "visual-overflow"],
     },
     {
       name: "row-rule-style",
@@ -7521,7 +7555,7 @@
       type_name: "GapDataList<EBorderStyle>",
       typedom_types: ["Keyword"],
       converter: "ConvertGapDecorationStyleDataList",
-      invalidate: ["paint", "gap-decorations"],
+      invalidate: ["paint", "gap-decorations", "visual-overflow"],
     },
     {
       name: "column-rule-visibility-items",
@@ -7561,7 +7595,7 @@
       converter: "ConvertGapDecorationWidthDataList",
       keywords: ["thin", "medium", "thick"],
       typedom_types: ["Keyword", "Length"],
-      invalidate: ["paint"],
+      invalidate: ["paint", "gap-decorations", "visual-overflow"],
       affected_by_zoom: true,
     },
     {
@@ -7578,7 +7612,7 @@
       converter: "ConvertGapDecorationWidthDataList",
       keywords: ["thin", "medium", "thick"],
       typedom_types: ["Keyword", "Length"],
-      invalidate: ["paint"],
+      invalidate: ["paint", "gap-decorations", "visual-overflow"],
       affected_by_zoom: true,
     },
     {
@@ -8339,6 +8373,9 @@
       field_group: "box",
       field_template: "<length>",
       keywords: ["auto", "fit-content", "min-content", "max-content"],
+      runtime_enabled_keywords: {
+        CssSizeShrinkContent: ["shrink-content"],
+      },
       default_value: "Length()",
       typedom_types: ["Keyword", "Length", "Percentage"],
       converter: "ConvertLengthSizing",
@@ -8472,6 +8509,9 @@
       valid_for_page_context: true,
       percentages_depend_on_used_value: true,
       keywords: ["auto", "min-content", "max-content", "fit-content", "stretch"],
+      runtime_enabled_keywords: {
+        CssSizeShrinkContent: ["shrink-content"],
+      },
     },
     {
       name: "min-block-size",
@@ -8486,6 +8526,9 @@
       valid_for_page_context: true,
       percentages_depend_on_used_value: true,
       keywords: ["auto", "min-content", "max-content", "fit-content", "stretch"],
+      runtime_enabled_keywords: {
+        CssSizeShrinkContent: ["shrink-content"],
+      },
     },
     {
       name: "max-inline-size",

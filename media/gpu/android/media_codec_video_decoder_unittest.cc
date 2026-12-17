@@ -4,14 +4,20 @@
 
 #include "media/gpu/android/media_codec_video_decoder.h"
 
+#include <optional>
+#include <string>
+#include <utility>
+
 #include "base/android/android_info.h"
 #include "base/android/jni_android.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/metrics/field_trial.h"
 #include "base/run_loop.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/gmock_callback_support.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
@@ -27,6 +33,7 @@
 #include "media/base/decoder_buffer.h"
 #include "media/base/media_switches.h"
 #include "media/base/media_util.h"
+#include "media/base/mock_media_log.h"
 #include "media/base/supported_video_decoder_config.h"
 #include "media/base/test_helpers.h"
 #include "media/base/video_codecs.h"
@@ -35,12 +42,16 @@
 #include "media/gpu/android/fake_codec_allocator.h"
 #include "media/gpu/android/mock_android_video_surface_chooser.h"
 #include "media/gpu/android/mock_device_info.h"
+#include "media/gpu/android/output_frame_metrics.h"
 #include "media/gpu/android/video_accelerator_util.h"
 #include "media/gpu/android/video_frame_factory.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 using base::test::RunCallback;
 using testing::_;
+using testing::AnyNumber;
+using testing::HasSubstr;
 using testing::NiceMock;
 using testing::NotNull;
 using testing::Return;
@@ -95,6 +106,27 @@ class FakeCdmContextRef final : public CdmContextRef {
   raw_ptr<bool> destroyed_;
   base::OnceClosure on_destroyed_;
 };
+
+constexpr char kOutputFrameEligibilityHistogram[] =
+    "Media.Android.MediaCodec.OutputFrame.Eligibility";
+
+MediaCodecDecoderInfo MakeDecoderInfo(
+    VideoCodecProfile profile,
+    bool is_software_codec,
+    LowLatencyCapability low_latency_capability,
+    SecureCodecCapability secure_codec_capability,
+    std::string name) {
+  MediaCodecDecoderInfo info;
+  info.profile = profile;
+  info.level = kNoVideoCodecLevel;
+  info.coded_size_min = gfx::Size(64, 64);
+  info.coded_size_max = gfx::Size(1920, 1080);
+  info.is_software_codec = is_software_codec;
+  info.low_latency_capability = low_latency_capability;
+  info.secure_codec_capability = secure_codec_capability;
+  info.name = std::move(name);
+  return info;
+}
 
 }  // namespace
 
@@ -184,6 +216,7 @@ class MediaCodecVideoDecoderTest : public testing::TestWithParam<VideoCodec> {
     // MCVD calls DeleteSoon() on itself, so we have to run a RunLoop.
     mcvd_.reset();
     base::RunLoop().RunUntilIdle();
+    SetDecoderInfoCacheForTesting(std::nullopt);
   }
 
   void CreateMcvd() {
@@ -202,11 +235,13 @@ class MediaCodecVideoDecoderTest : public testing::TestWithParam<VideoCodec> {
     ON_CALL(*video_frame_factory_, Initialize(ExpectedOverlayMode(), _))
         .WillByDefault(RunCallback<1>(texture_owner));
 
-    bool is_surface_control_enabled = false;
+    std::unique_ptr<MediaLog> media_log = std::move(media_log_);
+    if (!media_log) {
+      media_log = std::make_unique<NullMediaLog>();
+    }
     auto* mcvd = new MediaCodecVideoDecoder(
-        gpu_preferences_, is_surface_control_enabled,
-        std::make_unique<NullMediaLog>(), device_info_.get(),
-        codec_allocator_.get(), std::move(surface_chooser),
+        gpu_preferences_, is_surface_control_enabled_, std::move(media_log),
+        device_info_.get(), codec_allocator_.get(), std::move(surface_chooser),
         base::BindRepeating(&CreateAndroidOverlayCb),
         base::BindRepeating(&MediaCodecVideoDecoderTest::RequestOverlayInfoCb,
                             base::Unretained(this)),
@@ -220,6 +255,11 @@ class MediaCodecVideoDecoderTest : public testing::TestWithParam<VideoCodec> {
   }
 
   VideoFrameFactory::OverlayMode ExpectedOverlayMode() const {
+    if (is_surface_control_enabled_) {
+      return require_secure_video_decoder_
+                 ? VideoFrameFactory::OverlayMode::kSurfaceControlSecure
+                 : VideoFrameFactory::OverlayMode::kSurfaceControlInsecure;
+    }
     return VideoFrameFactory::OverlayMode::kRequestPromotionHints;
   }
 
@@ -237,7 +277,7 @@ class MediaCodecVideoDecoderTest : public testing::TestWithParam<VideoCodec> {
 
   // Just call Initialize(). MCVD will be waiting for a call to Decode() before
   // continuining initialization.
-  bool Initialize(VideoDecoderConfig config) {
+  bool Initialize(VideoDecoderConfig config, bool low_delay = false) {
     if (!mcvd_)
       CreateMcvd();
     bool result = false;
@@ -245,7 +285,7 @@ class MediaCodecVideoDecoderTest : public testing::TestWithParam<VideoCodec> {
       *result_out = result.is_ok();
     };
     mcvd_->Initialize(
-        config, false, cdm_.get(), base::BindOnce(init_cb, &result),
+        config, low_delay, cdm_.get(), base::BindOnce(init_cb, &result),
         base::BindRepeating(&OutputCb, &most_recent_frame_), base::DoNothing());
     base::RunLoop().RunUntilIdle();
 
@@ -264,8 +304,9 @@ class MediaCodecVideoDecoderTest : public testing::TestWithParam<VideoCodec> {
   // Call Initialize() and Decode() to start lazy init. MCVD will be waiting for
   // a codec and have one decode pending.
   MockAndroidOverlay* InitializeWithOverlay_OneDecodePending(
-      VideoDecoderConfig config) {
-    if (!Initialize(config)) {
+      VideoDecoderConfig config,
+      bool low_delay = false) {
+    if (!Initialize(config, low_delay)) {
       return nullptr;
     }
     mcvd_->Decode(fake_decoder_buffer_, decode_cb_.Get());
@@ -288,8 +329,9 @@ class MediaCodecVideoDecoderTest : public testing::TestWithParam<VideoCodec> {
 
   // Call Initialize() and Decode() to start lazy init. MCVD will be waiting for
   // a codec and have one decode pending.
-  bool InitializeWithTextureOwner_OneDecodePending(VideoDecoderConfig config) {
-    if (!Initialize(config)) {
+  bool InitializeWithTextureOwner_OneDecodePending(VideoDecoderConfig config,
+                                                   bool low_delay = false) {
+    if (!Initialize(config, low_delay)) {
       return false;
     }
     mcvd_->Decode(fake_decoder_buffer_, decode_cb_.Get());
@@ -301,8 +343,9 @@ class MediaCodecVideoDecoderTest : public testing::TestWithParam<VideoCodec> {
   // Fully initializes MCVD and returns the codec it's configured with. MCVD
   // will have one decode pending.
   MockMediaCodecBridge* InitializeFully_OneDecodePending(
-      VideoDecoderConfig config) {
-    if (!InitializeWithTextureOwner_OneDecodePending(config)) {
+      VideoDecoderConfig config,
+      bool low_delay = false) {
+    if (!InitializeWithTextureOwner_OneDecodePending(config, low_delay)) {
       return nullptr;
     }
     codec_allocator_->most_recent_config->on_buffers_available_cb.Run();
@@ -328,6 +371,36 @@ class MediaCodecVideoDecoderTest : public testing::TestWithParam<VideoCodec> {
       PumpCodec();
       EXPECT_TRUE(reset_complete);
     }
+  }
+
+  // Enables block model and, if |enable_output|, kMediaCodecBlockModelOutput.
+  // Call before Initialize(): MCVD reads the features when it is created.
+  void EnableBlockModel(bool enable_output) {
+    if (enable_output) {
+      block_model_feature_list_.InitWithFeatures(
+          {kMediaCodecBlockModel, kMediaCodecBlockModelOutput}, {});
+    } else {
+      block_model_feature_list_.InitWithFeatures({kMediaCodecBlockModel},
+                                                 {kMediaCodecBlockModelOutput});
+    }
+    ON_CALL(*device_info_, SdkVersionFull())
+        .WillByDefault(Return(
+            base::android::android_info::SDK_VERSION_FULL_CINNAMON_BUN_2));
+  }
+
+  // Makes CreateMcvd() give MCVD a MockMediaLog instead of a NullMediaLog.
+  // CreateMcvd() moves |media_log_| into MCVD, so set all expectations on it
+  // before Initialize().
+  void UseMockMediaLog() {
+    media_log_ = std::make_unique<NiceMock<MockMediaLog>>();
+    EXPECT_CALL(*media_log_, DoAddLogRecordLogString(_)).Times(AnyNumber());
+  }
+
+  // Expects exactly one MediaCodec OutputFrame MediaLog entry with |value|.
+  // Call after UseMockMediaLog().
+  void ExpectOutputFrameLog(const std::string& value) {
+    EXPECT_CALL(*media_log_, DoAddLogRecordLogString(HasSubstr(
+                                 "\"MediaCodec OutputFrame: " + value + "\"")));
   }
 
   void RequestOverlayInfoCb(ProvideOverlayInfoCB provide_overlay_info_cb) {
@@ -359,6 +432,8 @@ class MediaCodecVideoDecoderTest : public testing::TestWithParam<VideoCodec> {
 
  protected:
   base::test::ScopedFeatureList scoped_feature_list_;
+  // Declared after |scoped_feature_list_| so it is destroyed first.
+  base::test::ScopedFeatureList block_model_feature_list_;
   const VideoCodec codec_;
   base::test::SingleThreadTaskEnvironment task_environment_;
   base::android::ScopedJavaGlobalRef<jobject> java_surface_;
@@ -371,6 +446,8 @@ class MediaCodecVideoDecoderTest : public testing::TestWithParam<VideoCodec> {
   NiceMock<base::MockCallback<VideoDecoder::DecodeCB>> decode_cb_;
   ProvideOverlayInfoCB provide_overlay_info_cb_;
   gpu::GpuPreferences gpu_preferences_;
+  bool is_surface_control_enabled_ = false;
+  std::unique_ptr<MockMediaLog> media_log_;
   scoped_refptr<VideoFrame> most_recent_frame_;
 
   // This is not an actual media crypto object.
@@ -1317,6 +1394,346 @@ TEST_P(MediaCodecVideoDecoderTest,
       InitializeWithOverlay_OneDecodePending(TestVideoConfig::Large(codec_)));
   ASSERT_TRUE(codec_allocator_->most_recent_config->media_crypto);
   EXPECT_FALSE(codec_allocator_->most_recent_config->use_block_model);
+}
+
+TEST_P(MediaCodecVideoDecoderTest, OutputFrameEligibility_Eligible) {
+  base::HistogramTester histogram_tester;
+  EnableBlockModel(/*enable_output=*/true);
+  is_surface_control_enabled_ = true;
+  gpu_preferences_.gr_context_type = gpu::GrContextType::kVulkan;
+  UseMockMediaLog();
+  ExpectOutputFrameLog("eligible/GaneshVulkan");
+
+  ASSERT_TRUE(InitializeFully_OneDecodePending(TestVideoConfig::Large(codec_)));
+
+  histogram_tester.ExpectUniqueSample(kOutputFrameEligibilityHistogram,
+                                      OutputFrameEligibility::kEligible, 1);
+}
+
+TEST_P(MediaCodecVideoDecoderTest, OutputFrameEligibility_FeatureDisabled) {
+  base::HistogramTester histogram_tester;
+  EnableBlockModel(/*enable_output=*/false);
+  is_surface_control_enabled_ = true;
+  UseMockMediaLog();
+  ExpectOutputFrameLog("off: feature_disabled");
+
+  ASSERT_TRUE(InitializeFully_OneDecodePending(TestVideoConfig::Large(codec_)));
+
+  histogram_tester.ExpectUniqueSample(kOutputFrameEligibilityHistogram,
+                                      OutputFrameEligibility::kFeatureDisabled,
+                                      1);
+}
+
+TEST_P(MediaCodecVideoDecoderTest, OutputFrameEligibility_NoSurfaceControl) {
+  base::HistogramTester histogram_tester;
+  EnableBlockModel(/*enable_output=*/true);
+  UseMockMediaLog();
+  ExpectOutputFrameLog("off: no_surface_control");
+
+  ASSERT_TRUE(InitializeFully_OneDecodePending(TestVideoConfig::Large(codec_)));
+
+  histogram_tester.ExpectUniqueSample(kOutputFrameEligibilityHistogram,
+                                      OutputFrameEligibility::kNoSurfaceControl,
+                                      1);
+}
+
+TEST_P(MediaCodecVideoDecoderTest, OutputFrameEligibility_SecureCodec) {
+  base::HistogramTester histogram_tester;
+  // Block model with a MediaCrypto requires kMediaCodecBlockModelEncrypted.
+  block_model_feature_list_.InitWithFeatures(
+      {kMediaCodecBlockModel, kMediaCodecBlockModelEncrypted,
+       kMediaCodecBlockModelOutput},
+      {});
+  ON_CALL(*device_info_, SdkVersionFull())
+      .WillByDefault(
+          Return(base::android::android_info::SDK_VERSION_FULL_CINNAMON_BUN_2));
+  is_surface_control_enabled_ = true;
+  CreateCdm(/*has_media_crypto_context=*/true,
+            /*require_secure_video_decoder=*/true);
+  UseMockMediaLog();
+  ExpectOutputFrameLog("off: secure_codec");
+
+  ASSERT_TRUE(InitializeWithOverlay_OneDecodePending(
+      TestVideoConfig::NormalEncrypted(codec_)));
+  ASSERT_TRUE(codec_allocator_->ProvideMockCodecAsync());
+
+  histogram_tester.ExpectUniqueSample(kOutputFrameEligibilityHistogram,
+                                      OutputFrameEligibility::kSecureCodec, 1);
+}
+
+TEST_P(MediaCodecVideoDecoderTest,
+       OutputFrameEligibility_ThreadedTextureMailboxes) {
+  base::HistogramTester histogram_tester;
+  EnableBlockModel(/*enable_output=*/true);
+  is_surface_control_enabled_ = true;
+  gpu_preferences_.enable_threaded_texture_mailboxes = true;
+  UseMockMediaLog();
+  ExpectOutputFrameLog("off: threaded_texture_mailboxes");
+
+  // With threaded texture mailboxes, MCVD doesn't ask for overlay info. It
+  // creates the codec on the TextureOwner right after the first Decode().
+  ASSERT_TRUE(Initialize(TestVideoConfig::Large(codec_)));
+  mcvd_->Decode(fake_decoder_buffer_, decode_cb_.Get());
+  ASSERT_TRUE(codec_allocator_->most_recent_config);
+  codec_allocator_->most_recent_config->on_buffers_available_cb.Run();
+  ASSERT_TRUE(codec_allocator_->ProvideMockCodecAsync());
+
+  histogram_tester.ExpectUniqueSample(
+      kOutputFrameEligibilityHistogram,
+      OutputFrameEligibility::kThreadedTextureMailboxes, 1);
+}
+
+TEST_P(MediaCodecVideoDecoderTest, OutputFrameEligibility_NotTextureOwner) {
+  base::HistogramTester histogram_tester;
+  EnableBlockModel(/*enable_output=*/true);
+  is_surface_control_enabled_ = true;
+  UseMockMediaLog();
+  ExpectOutputFrameLog("off: not_texture_owner");
+
+  ASSERT_TRUE(
+      InitializeWithOverlay_OneDecodePending(TestVideoConfig::Large(codec_)));
+  ASSERT_TRUE(codec_allocator_->ProvideMockCodecAsync());
+
+  histogram_tester.ExpectUniqueSample(kOutputFrameEligibilityHistogram,
+                                      OutputFrameEligibility::kNotTextureOwner,
+                                      1);
+}
+
+TEST_P(MediaCodecVideoDecoderTest, OutputFrameEligibility_SoftwareCodec) {
+  base::HistogramTester histogram_tester;
+  EnableBlockModel(/*enable_output=*/true);
+  is_surface_control_enabled_ = true;
+  UseMockMediaLog();
+  ExpectOutputFrameLog("off: software_codec");
+
+  ASSERT_TRUE(InitializeWithTextureOwner_OneDecodePending(
+      TestVideoConfig::Large(codec_)));
+  // FakeCodecAllocator builds the mock codec from this config, and a
+  // kSoftware config gives a codec whose IsSoftwareCodec() is true.
+  codec_allocator_->most_recent_config->codec_type = CodecType::kSoftware;
+  codec_allocator_->most_recent_config->on_buffers_available_cb.Run();
+  ASSERT_TRUE(codec_allocator_->ProvideMockCodecAsync());
+
+  histogram_tester.ExpectUniqueSample(kOutputFrameEligibilityHistogram,
+                                      OutputFrameEligibility::kSoftwareCodec,
+                                      1);
+}
+
+TEST_P(MediaCodecVideoDecoderTest,
+       OutputFrameEligibility_ConfigBlockerWinsOverFeatureDisabled) {
+  base::HistogramTester histogram_tester;
+  EnableBlockModel(/*enable_output=*/false);
+  is_surface_control_enabled_ = true;
+  UseMockMediaLog();
+  ExpectOutputFrameLog("off: software_codec");
+
+  ASSERT_TRUE(InitializeWithTextureOwner_OneDecodePending(
+      TestVideoConfig::Large(codec_)));
+  codec_allocator_->most_recent_config->codec_type = CodecType::kSoftware;
+  codec_allocator_->most_recent_config->on_buffers_available_cb.Run();
+  ASSERT_TRUE(codec_allocator_->ProvideMockCodecAsync());
+
+  histogram_tester.ExpectUniqueSample(kOutputFrameEligibilityHistogram,
+                                      OutputFrameEligibility::kSoftwareCodec,
+                                      1);
+}
+
+TEST_P(MediaCodecVideoDecoderTest,
+       OutputFrameEligibility_NotRecordedWithoutBlockModel) {
+  base::HistogramTester histogram_tester;
+  // kMediaCodecBlockModelOutput alone does nothing without block model and
+  // must not activate its field trial.
+  block_model_feature_list_.InitWithFeaturesAndParameters(
+      {{kMediaCodecBlockModelOutput, {}}}, {kMediaCodecBlockModel});
+  auto* output_trial =
+      base::FeatureList::GetFieldTrial(kMediaCodecBlockModelOutput);
+  ASSERT_TRUE(output_trial);
+  ASSERT_FALSE(base::FieldTrialList::IsTrialActive(output_trial->trial_name()));
+
+  ON_CALL(*device_info_, SdkVersionFull())
+      .WillByDefault(
+          Return(base::android::android_info::SDK_VERSION_FULL_CINNAMON_BUN_2));
+  is_surface_control_enabled_ = true;
+  UseMockMediaLog();
+  EXPECT_CALL(*media_log_,
+              DoAddLogRecordLogString(HasSubstr("MediaCodec OutputFrame:")))
+      .Times(0);
+
+  ASSERT_TRUE(InitializeFully_OneDecodePending(TestVideoConfig::Large(codec_)));
+
+  histogram_tester.ExpectTotalCount(kOutputFrameEligibilityHistogram, 0);
+  EXPECT_FALSE(base::FieldTrialList::IsTrialActive(output_trial->trial_name()));
+}
+
+TEST_P(MediaCodecVideoDecoderTest,
+       OutputFrameEligibility_NoBlockModelWithMediaCrypto) {
+  base::HistogramTester histogram_tester;
+  // Without kMediaCodecBlockModelEncrypted, a MediaCrypto disables block model.
+  block_model_feature_list_.InitWithFeatures(
+      {kMediaCodecBlockModel, kMediaCodecBlockModelOutput},
+      {kMediaCodecBlockModelEncrypted});
+  ON_CALL(*device_info_, SdkVersionFull())
+      .WillByDefault(
+          Return(base::android::android_info::SDK_VERSION_FULL_CINNAMON_BUN_2));
+  is_surface_control_enabled_ = true;
+  CreateCdm(/*has_media_crypto_context=*/true,
+            /*require_secure_video_decoder=*/false);
+  UseMockMediaLog();
+  ExpectOutputFrameLog("off: no_block_model");
+
+  ASSERT_TRUE(InitializeWithTextureOwner_OneDecodePending(
+      TestVideoConfig::Large(codec_)));
+  ASSERT_TRUE(codec_allocator_->most_recent_config->media_crypto);
+  codec_allocator_->most_recent_config->on_buffers_available_cb.Run();
+  ASSERT_TRUE(codec_allocator_->ProvideMockCodecAsync());
+
+  histogram_tester.ExpectUniqueSample(kOutputFrameEligibilityHistogram,
+                                      OutputFrameEligibility::kNoBlockModel, 1);
+}
+
+TEST_P(MediaCodecVideoDecoderTest,
+       OutputFrameEligibility_DoesNotActivateTrialWhenIneligible) {
+  block_model_feature_list_.InitWithFeaturesAndParameters(
+      {{kMediaCodecBlockModel, {}}, {kMediaCodecBlockModelOutput, {}}}, {});
+  auto* output_trial =
+      base::FeatureList::GetFieldTrial(kMediaCodecBlockModelOutput);
+  ASSERT_TRUE(output_trial);
+  ASSERT_FALSE(base::FieldTrialList::IsTrialActive(output_trial->trial_name()));
+
+  ON_CALL(*device_info_, SdkVersionFull())
+      .WillByDefault(
+          Return(base::android::android_info::SDK_VERSION_FULL_CINNAMON_BUN_2));
+  // SurfaceControl is off, so the feature must not be queried.
+  ASSERT_TRUE(InitializeFully_OneDecodePending(TestVideoConfig::Large(codec_)));
+
+  EXPECT_FALSE(base::FieldTrialList::IsTrialActive(output_trial->trial_name()));
+}
+
+TEST_P(MediaCodecVideoDecoderTest,
+       OutputFrameEligibility_ActivatesTrialWhenEligible) {
+  block_model_feature_list_.InitWithFeaturesAndParameters(
+      {{kMediaCodecBlockModel, {}}, {kMediaCodecBlockModelOutput, {}}}, {});
+  auto* output_trial =
+      base::FeatureList::GetFieldTrial(kMediaCodecBlockModelOutput);
+  ASSERT_TRUE(output_trial);
+  ASSERT_FALSE(base::FieldTrialList::IsTrialActive(output_trial->trial_name()));
+
+  ON_CALL(*device_info_, SdkVersionFull())
+      .WillByDefault(
+          Return(base::android::android_info::SDK_VERSION_FULL_CINNAMON_BUN_2));
+  is_surface_control_enabled_ = true;
+  ASSERT_TRUE(InitializeFully_OneDecodePending(TestVideoConfig::Large(codec_)));
+
+  EXPECT_TRUE(base::FieldTrialList::IsTrialActive(output_trial->trial_name()));
+}
+
+TEST_P(MediaCodecVideoDecoderTest, LowDelayCodecSelectionFallback) {
+  base::test::ScopedFeatureList scoped_features(kMediaCodecLowDelayMode);
+  const auto config = TestVideoConfig::NormalEncrypted(codec_);
+  struct {
+    std::vector<MediaCodecDecoderInfo> infos;
+    bool require_secure;
+    bool use_overlay;
+    std::string expected_name;
+    bool expected_low_latency;
+  } kCases[] = {
+      {{MakeDecoderInfo(config.profile(), false, LowLatencyCapability::kNone,
+                        SecureCodecCapability::kAny, "c2.test.hw.decoder")},
+       false,
+       false,
+       "c2.test.hw.decoder",
+       false},
+      {{MakeDecoderInfo(config.profile(), true, LowLatencyCapability::kNone,
+                        SecureCodecCapability::kAny, "c2.test.sw.decoder")},
+       false,
+       false,
+       "c2.test.sw.decoder",
+       false},
+      {{MakeDecoderInfo(config.profile(), false, LowLatencyCapability::kNone,
+                        SecureCodecCapability::kAny, "c2.test.hw.decoder"),
+        MakeDecoderInfo(
+            config.profile(), false, LowLatencyCapability::kRequired,
+            SecureCodecCapability::kAny, "c2.test.hw.decoder.low_latency")},
+       false,
+       false,
+       "c2.test.hw.decoder.low_latency",
+       true},
+      {{MakeDecoderInfo(config.profile(), false, LowLatencyCapability::kNone,
+                        SecureCodecCapability::kClear,
+                        "c2.test.clear.decoder")},
+       true,
+       true,
+       "",
+       false},
+  };
+
+  for (const auto& tc : kCases) {
+    SetDecoderInfoCacheForTesting(tc.infos);
+    CreateCdm(true, tc.require_secure);
+    if (tc.use_overlay) {
+      ASSERT_TRUE(
+          InitializeWithOverlay_OneDecodePending(config, /*low_delay=*/true));
+    } else {
+      ASSERT_TRUE(InitializeWithTextureOwner_OneDecodePending(
+          config, /*low_delay=*/true));
+    }
+    EXPECT_EQ(codec_allocator_->most_recent_config->name, tc.expected_name);
+    EXPECT_EQ(codec_allocator_->most_recent_config->use_low_latency_mode,
+              tc.expected_low_latency);
+    mcvd_.reset();
+    base::RunLoop().RunUntilIdle();
+  }
+}
+
+TEST_P(MediaCodecVideoDecoderTest, LowDelayElidesEOSForConfigChange) {
+  for (bool enable_low_delay_feature : {true, false}) {
+    base::test::ScopedFeatureList scoped_features;
+    scoped_features.InitWithFeatureState(kMediaCodecLowDelayMode,
+                                         enable_low_delay_feature);
+    const auto large_config = enable_low_delay_feature
+                                  ? TestVideoConfig::LargeEncrypted(codec_)
+                                  : TestVideoConfig::Large(codec_);
+    const auto normal_config = enable_low_delay_feature
+                                   ? TestVideoConfig::NormalEncrypted(codec_)
+                                   : TestVideoConfig::Normal(codec_);
+    const std::string codec_name =
+        "c2.google.mock.codec." + GetCodecName(codec_);
+    SetDecoderInfoCacheForTesting(
+        std::vector<MediaCodecDecoderInfo>{MakeDecoderInfo(
+            large_config.profile(), false, LowLatencyCapability::kNone,
+            enable_low_delay_feature ? SecureCodecCapability::kAny
+                                     : SecureCodecCapability::kClear,
+            codec_name)});
+    if (enable_low_delay_feature) {
+      CreateCdm(true, false);
+    } else {
+      cdm_.reset();
+    }
+
+    auto* codec =
+        InitializeFully_OneDecodePending(large_config, /*low_delay=*/true);
+    ASSERT_TRUE(codec);
+    EXPECT_EQ(codec_allocator_->most_recent_config->name, codec_name);
+    EXPECT_FALSE(codec_allocator_->most_recent_config->use_low_latency_mode);
+
+    codec->AcceptOneInput();
+    codec->ProduceOneOutput();
+    PumpCodec();
+
+    EXPECT_CALL(*codec, Flush()).Times(0);
+    EXPECT_CALL(decode_cb_,
+                Run(HasStatusCode(
+                    DecoderStatus::Codes::kElidedEndOfStreamForConfigChange)));
+    mcvd_->Decode(DecoderBuffer::CreateEOSBuffer(normal_config),
+                  decode_cb_.Get());
+    PumpCodec();
+    testing::Mock::VerifyAndClearExpectations(&decode_cb_);
+    if (codec_ == VideoCodec::kVP8) {
+      DoReset();
+    }
+    mcvd_.reset();
+    base::RunLoop().RunUntilIdle();
+  }
 }
 
 static std::vector<VideoCodec> GetTestList() {

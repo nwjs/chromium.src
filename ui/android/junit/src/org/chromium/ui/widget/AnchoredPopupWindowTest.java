@@ -154,8 +154,8 @@ public final class AnchoredPopupWindowTest {
     public void setAnimationStyleNotOverrideByAnimateFromAnchor() {
         AnchoredPopupWindow popupWindow =
                 createAnchorPopupWindow(/* allowNonTouchableSize= */ true);
-        popupWindow.setAnimationStyle(R.style.DropdownPopupWindow);
-        verify(mPopupWindow).setAnimationStyle(R.style.DropdownPopupWindow);
+        popupWindow.setAnimationStyle(R.style.PopupWindowAnimDropdown);
+        verify(mPopupWindow).setAnimationStyle(R.style.PopupWindowAnimDropdown);
 
         popupWindow.setAnimateFromAnchor(true);
         popupWindow.showPopupWindow();
@@ -240,7 +240,7 @@ public final class AnchoredPopupWindowTest {
                 .setUpdateOrientationOnChange(true)
                 .setSmartAnchorWithMaxWidth(true)
                 .setAllowNonTouchableSize(true)
-                .setAnimationStyle(R.style.DropdownPopupWindow)
+                .setAnimationStyle(R.style.PopupWindowAnimDropdown)
                 .setAnimateFromAnchor(true)
                 .setFocusable(true)
                 .setElevation(20f)
@@ -477,6 +477,23 @@ public final class AnchoredPopupWindowTest {
 
         popup.show();
         assertNotNull(popup.getContentView());
+    }
+
+    @Test
+    public void testDismissOnScreenSizeChange_detachesOnExternalDismiss() {
+        View rootView = mView.getRootView();
+        AnchoredPopupWindow popup = createAnchorPopupWindow(/* allowNonTouchableSize= */ true);
+        popup.setDismissOnScreenSizeChange(true);
+
+        popup.show();
+        rootView.layout(0, 0, rootView.getWidth() / 2, rootView.getHeight() / 2);
+        verify(mPopupWindow).dismiss();
+
+        clearInvocations(mPopupWindow);
+        popup.show();
+        popup.onDismissForTesting(/* byInsideTouch= */ false);
+        rootView.layout(0, 0, rootView.getWidth() / 2, rootView.getHeight() / 2);
+        verify(mPopupWindow, never()).dismiss();
     }
 
     private AnchoredPopupWindow createAnchorPopupWindow() {

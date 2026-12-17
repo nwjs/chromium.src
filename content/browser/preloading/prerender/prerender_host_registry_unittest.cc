@@ -5,31 +5,53 @@
 #include "content/browser/preloading/prerender/prerender_host_registry.h"
 
 #include <cstdint>
+#include <string>
+#include <utility>
 
+#include "base/functional/callback_helpers.h"
+#include "base/location.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/memory_coordinator/memory_coordinator_features.h"
 #include "base/memory_coordinator/memory_limit.h"
 #include "base/memory_coordinator/test_memory_consumer_registry.h"
+#include "base/process/kill.h"
 #include "base/run_loop.h"
+#include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/test_mock_time_task_runner.h"
 #include "build/build_config.h"
 #include "components/variations/scoped_variations_ids_provider.h"
 #include "content/browser/preloading/preload_pipeline_info_impl.h"
 #include "content/browser/preloading/preloading.h"
 #include "content/browser/preloading/preloading_confidence.h"
 #include "content/browser/preloading/preloading_config.h"
+#include "content/browser/preloading/preloading_decider.h"
 #include "content/browser/preloading/prerender/prerender_features.h"
 #include "content/browser/preloading/prerender/prerender_final_status.h"
 #include "content/browser/preloading/prerender/prerender_host.h"
 #include "content/browser/preloading/prerender/prerender_metrics.h"
+#include "content/browser/preloading/prerender/prerender_no_vary_search_hint_commit_deferring_condition.h"
 #include "content/browser/preloading/speculation_rules/speculation_host_impl.h"
+#include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/site_instance_impl.h"
+#include "content/common/content_navigation_policy.h"
+#include "content/public/browser/back_forward_cache.h"
+#include "content/public/browser/javascript_dialog_manager.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/preload_pipeline_info.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/storage_partition.h"
+#include "content/public/browser/web_contents_delegate.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "content/public/test/mock_render_process_host.h"
 #include "content/public/test/preloading_test_util.h"
 #include "content/public/test/prerender_test_util.h"
 #include "content/public/test/test_browser_context.h"
@@ -37,7 +59,11 @@
 #include "content/test/navigation_simulator_impl.h"
 #include "content/test/test_render_view_host.h"
 #include "content/test/test_web_contents.h"
+#include "net/http/http_response_headers.h"
+#include "services/network/public/mojom/no_vary_search.mojom.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/mojom/frame/sudden_termination_disabler_type.mojom-shared.h"
+#include "third_party/blink/public/mojom/frame/user_activation_notification_type.mojom.h"
 #include "third_party/blink/public/mojom/loader/mixed_content.mojom.h"
 #include "third_party/blink/public/mojom/navigation/navigation_params.mojom.h"
 #include "third_party/blink/public/mojom/speculation_rules/speculation_rules.mojom.h"
@@ -383,9 +409,10 @@ class PrerenderStarterObserver : public WebContentsObserver {
     created_host_id_ = registry_->CreateAndStartHost(attributes_);
 
     // 2. Cancel the starting prerender (host0) while
-    // `is_starting_prerendering_` is true. Because `is_starting_prerendering_`
-    // is true, CancelHosts's internal StartPrerendering is skipped, leaving
-    // host1 in `pending_prerenders_` with running_prerender_host_id_ null.
+    // `is_starting_prerendering_` is true. Because `CancelHosts()` starts the
+    // next pending prerender asynchronously in a posted task, host1 remains in
+    // `pending_prerenders_` with `running_prerender_host_id_` null until that
+    // task runs.
     PrerenderHostId host_id0 = registry_->GetPrerenderHostIdForNavigation(
         static_cast<NavigationRequest*>(navigation_handle));
     if (host_id0) {
@@ -529,10 +556,10 @@ TEST_F(PrerenderHostRegistryTest,
   EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 2u);
 
   // 2. Finish the prerender initial navigation of host0. This starts host1, but
-  // host1 fails to start. The request to start the next prerender issued during
-  // the cancellation of host1 is dropped because `StartPrerendering()` is
-  // reentered. This leaves host2 in `pending_prerenders_` while
-  // `running_prerender_host_id_` is null.
+  // host1 fails to start and is cancelled. Because `CancelHosts()` starts the
+  // next pending prerender asynchronously in a posted task, host2 remains in
+  // `pending_prerenders_` with `running_prerender_host_id_` null until that
+  // task runs.
   PrerenderCancelOnStartObserver observer(contents(), &registry(), kUrl1);
   CommitPrerenderNavigation(*registry().FindNonReservedHostById(host_id0));
   EXPECT_FALSE(registry().FindNonReservedHostById(host_id1));
@@ -549,12 +576,9 @@ TEST_F(PrerenderHostRegistryTest,
   EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), host_id3);
 }
 
-// Regression tests for crbug.com/590484053.
-//
-// Tests that a pending prerender is started in a separate task, not
-// synchronously in `OnVisibilityChanged()`, when the initiator becomes visible.
-class PrerenderHostRegistryStartOnVisibleTest
-    : public PrerenderHostRegistryTest {
+// Base fixture for tests verifying that pending prerenders are started in a
+// posted non-nestable task rather than synchronously.
+class PrerenderHostRegistryAsyncStartTest : public PrerenderHostRegistryTest {
  protected:
   PrerenderHostId CreateAndStartHostForUrl(const GURL& url) {
     return registry().CreateAndStartHost(GeneratePrerenderAttributes(
@@ -568,6 +592,197 @@ class PrerenderHostRegistryStartOnVisibleTest
     return host && host->GetInitialNavigationId().has_value();
   }
 
+  // Starts `running_host_id_` and queues `pending_host_id_` behind it in
+  // `pending_prerenders_` while the initiator is visible.
+  void QueuePendingPrerenderBehindRunningPrerender() {
+    running_host_id_ =
+        CreateAndStartHostForUrl(GURL("https://example.com/running"));
+    ASSERT_TRUE(running_host_id_);
+    ASSERT_TRUE(HasStarted(running_host_id_));
+    pending_host_id_ =
+        CreateAndStartHostForUrl(GURL("https://example.com/pending"));
+    ASSERT_TRUE(pending_host_id_);
+    ASSERT_FALSE(HasStarted(pending_host_id_));
+    ASSERT_EQ(registry().GetPendingPrerenderFrontForTesting(),
+              pending_host_id_);
+  }
+
+  // Runs `trigger` and expects `pending_host_id_` to start in a posted task:
+  // not synchronously in `trigger`, and not in a nested run loop that the
+  // caller of `trigger` may run.
+  //
+  // To check the latter, `trigger` is called from a posted task (the outer
+  // task), and the outer task then runs a nested run loop. This needs the outer
+  // task because a run loop started directly by the test body is not nested and
+  // would run the start task. The task posted to the nested loop makes sure
+  // that the loop actually runs tasks, while the pending prerender still
+  // doesn't start in it. The pending prerender should start after the outer
+  // task returns.
+  void ExpectPendingPrerenderStartsAsynchronously(base::OnceClosure trigger) {
+    // The outer task.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindLambdaForTesting([&]() {
+          // The pending prerender should not start synchronously.
+          std::move(trigger).Run();
+          EXPECT_FALSE(HasStarted(pending_host_id_));
+          EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 1u);
+          EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(),
+                    pending_host_id_);
+
+          // Nor in the nested run loop, even though it runs other tasks.
+          bool nested_task_ran = false;
+          base::RunLoop nested_loop(base::RunLoop::Type::kNestableTasksAllowed);
+          base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+              FROM_HERE, base::BindLambdaForTesting([&]() {
+                nested_task_ran = true;
+                nested_loop.Quit();
+              }));
+          nested_loop.Run();
+          EXPECT_TRUE(nested_task_ran);
+          EXPECT_FALSE(HasStarted(pending_host_id_));
+        }));
+
+    // The pending prerender should start in the posted task after the outer
+    // task returns.
+    base::RunLoop().RunUntilIdle();
+    EXPECT_TRUE(HasStarted(pending_host_id_));
+    EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 0u);
+  }
+
+  PrerenderHostId running_host_id_;
+  PrerenderHostId pending_host_id_;
+};
+
+// Cancelling the running prerender while another prerender is pending should
+// start the pending prerender in a posted task: not synchronously in
+// `CancelHost()`, and not in a nested run loop.
+TEST_F(PrerenderHostRegistryAsyncStartTest,
+       CancelRunningHostStartsPendingPrerenderAsynchronously) {
+  ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderBehindRunningPrerender());
+
+  ExpectPendingPrerenderStartsAsynchronously(base::BindLambdaForTesting([&]() {
+    registry().CancelHost(running_host_id_, PrerenderFinalStatus::kDestroyed);
+  }));
+  EXPECT_FALSE(registry().FindNonReservedHostById(running_host_id_));
+}
+
+// Cancelling the running host and then cancelling the first pending host before
+// the posted task runs should skip the cancelled host and start the remaining
+// pending host in the posted task.
+TEST_F(PrerenderHostRegistryAsyncStartTest, CancelPendingHostBeforeTaskRuns) {
+  running_host_id_ =
+      CreateAndStartHostForUrl(GURL("https://example.com/running"));
+  ASSERT_TRUE(running_host_id_);
+  ASSERT_TRUE(HasStarted(running_host_id_));
+  const PrerenderHostId cancelled_pending_id =
+      CreateAndStartHostForUrl(GURL("https://example.com/cancelled"));
+  ASSERT_TRUE(cancelled_pending_id);
+  pending_host_id_ =
+      CreateAndStartHostForUrl(GURL("https://example.com/pending"));
+  ASSERT_TRUE(pending_host_id_);
+  ASSERT_EQ(registry().GetPendingPrerendersCountForTesting(), 2u);
+
+  registry().CancelHost(running_host_id_, PrerenderFinalStatus::kDestroyed);
+  ASSERT_FALSE(HasStarted(cancelled_pending_id));
+  ASSERT_FALSE(HasStarted(pending_host_id_));
+
+  registry().CancelHost(cancelled_pending_id, PrerenderFinalStatus::kDestroyed);
+  EXPECT_FALSE(registry().FindNonReservedHostById(cancelled_pending_id));
+  EXPECT_FALSE(HasStarted(pending_host_id_));
+  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 1u);
+  EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), pending_host_id_);
+
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(HasStarted(pending_host_id_));
+  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 0u);
+}
+
+// Calling `CancelAllHosts()` while the task posted by `CancelHost()` is pending
+// should clear the queue and make the posted task a no-op.
+TEST_F(PrerenderHostRegistryAsyncStartTest, CancelAllHostsBeforeTaskRuns) {
+  ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderBehindRunningPrerender());
+
+  registry().CancelHost(running_host_id_, PrerenderFinalStatus::kDestroyed);
+  ASSERT_FALSE(HasStarted(pending_host_id_));
+  registry().CancelAllHosts(PrerenderFinalStatus::kStop);
+  EXPECT_FALSE(registry().FindNonReservedHostById(pending_host_id_));
+  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 0u);
+
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 0u);
+}
+
+// `CreateAndStartHost()` can be called while the task posted by `CancelHost()`
+// is pending. It should start the pending prerender at the head of the queue,
+// keep the new one pending, and return the id of the new one. The posted task
+// should then do nothing.
+TEST_F(PrerenderHostRegistryAsyncStartTest, CreateAndStartHostBeforeTaskRuns) {
+  ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderBehindRunningPrerender());
+
+  registry().CancelHost(running_host_id_, PrerenderFinalStatus::kDestroyed);
+  ASSERT_FALSE(HasStarted(pending_host_id_));
+  const PrerenderHostId new_host_id =
+      CreateAndStartHostForUrl(GURL("https://example.com/new"));
+  ASSERT_TRUE(new_host_id);
+  EXPECT_TRUE(HasStarted(pending_host_id_));
+  EXPECT_FALSE(HasStarted(new_host_id));
+  EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), new_host_id);
+
+  // The posted task should do nothing because a prerender is running.
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(HasStarted(pending_host_id_));
+  ASSERT_TRUE(registry().FindNonReservedHostById(new_host_id));
+  EXPECT_FALSE(HasStarted(new_host_id));
+  EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), new_host_id);
+}
+
+// Destroying `WebContents`, and thus the registry, while the task posted by
+// `CancelHost()` is pending should be safe.
+TEST_F(PrerenderHostRegistryAsyncStartTest, DestroyRegistryBeforeTaskRuns) {
+  ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderBehindRunningPrerender());
+
+  registry().CancelHost(running_host_id_, PrerenderFinalStatus::kDestroyed);
+  ASSERT_FALSE(HasStarted(pending_host_id_));
+  DeleteContents();
+  base::RunLoop().RunUntilIdle();
+}
+
+// When a pending prerender is cancelled while starting in
+// `StartPrerendering()`, `CancelHosts()` posts an asynchronous task so the next
+// pending prerender starts instead of stalling the queue.
+TEST_F(PrerenderHostRegistryAsyncStartTest,
+       StartNextPendingPrerenderAfterStartFailed) {
+  const GURL kUrl0("https://example.com/page0");
+  const GURL kUrl1("https://example.com/page1");
+  const GURL kUrl2("https://example.com/page2");
+
+  const PrerenderHostId host_id0 = CreateAndStartHostForUrl(kUrl0);
+  ASSERT_TRUE(host_id0);
+  const PrerenderHostId host_id1 = CreateAndStartHostForUrl(kUrl1);
+  ASSERT_TRUE(host_id1);
+  const PrerenderHostId host_id2 = CreateAndStartHostForUrl(kUrl2);
+  ASSERT_TRUE(host_id2);
+  ASSERT_EQ(registry().GetPendingPrerendersCountForTesting(), 2u);
+
+  PrerenderCancelOnStartObserver observer(contents(), &registry(), kUrl1);
+  CommitPrerenderNavigation(*registry().FindNonReservedHostById(host_id0));
+  EXPECT_FALSE(registry().FindNonReservedHostById(host_id1));
+  EXPECT_FALSE(HasStarted(host_id2));
+  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 1u);
+  EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), host_id2);
+
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(HasStarted(host_id2));
+  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 0u);
+}
+
+// Regression tests for crbug.com/590484053.
+//
+// Tests that a pending prerender is started in a separate task, not
+// synchronously in `OnVisibilityChanged()`, when the initiator becomes visible.
+class PrerenderHostRegistryStartOnVisibleTest
+    : public PrerenderHostRegistryAsyncStartTest {
+ protected:
   // Leaves `pending_host_id_` in `pending_prerenders_` while the initiator is
   // hidden. `ready_host_id_` finishes its prerender initial navigation in the
   // background, so `pending_host_id_` can't start until the initiator becomes
@@ -588,51 +803,32 @@ class PrerenderHostRegistryStartOnVisibleTest
               pending_host_id_);
   }
 
+  // Leaves `pending_host_id_` in `pending_prerenders_` while the initiator is
+  // hidden. `running_host_id_` hasn't finished its prerender initial
+  // navigation, so `pending_host_id_` can't start until it finishes or is
+  // cancelled.
+  void QueuePendingPrerenderBehindRunningPrerenderInBackground() {
+    ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderBehindRunningPrerender());
+    contents()->WasHidden();
+    ASSERT_FALSE(HasStarted(pending_host_id_));
+    ASSERT_EQ(registry().GetPendingPrerenderFrontForTesting(),
+              pending_host_id_);
+  }
+
+  void ExpectPendingPrerenderStartsAsynchronouslyOnVisible() {
+    ExpectPendingPrerenderStartsAsynchronously(
+        base::BindLambdaForTesting([&]() { contents()->WasShown(); }));
+  }
+
   PrerenderHostId ready_host_id_;
-  PrerenderHostId pending_host_id_;
 };
 
 // The pending prerender should start in a task posted when the initiator
-// becomes visible: not synchronously in `WasShown()`, and not in a nested run
-// loop that the caller of `WasShown()` may run.
-//
-// To check the latter, `WasShown()` is called from a posted task (the outer
-// task), and the outer task then runs a nested run loop. This needs the outer
-// task because a run loop started directly by the test body is not nested and
-// would run the start task. The task posted to the nested loop makes sure that
-// the loop actually runs tasks, while the pending prerender still doesn't
-// start in it. The pending prerender should start after the outer task
-// returns.
+// becomes visible, not synchronously in `WasShown()` or in a nested run loop.
 TEST_F(PrerenderHostRegistryStartOnVisibleTest,
        StartPendingPrerenderAsynchronously) {
   ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderInBackground());
-
-  // The outer task.
-  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindLambdaForTesting([&]() {
-        // The pending prerender should not start synchronously.
-        contents()->WasShown();
-        EXPECT_FALSE(HasStarted(pending_host_id_));
-        EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 1u);
-
-        // Nor in the nested run loop, even though it runs other tasks.
-        bool nested_task_ran = false;
-        base::RunLoop nested_loop(base::RunLoop::Type::kNestableTasksAllowed);
-        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-            FROM_HERE, base::BindLambdaForTesting([&]() {
-              nested_task_ran = true;
-              nested_loop.Quit();
-            }));
-        nested_loop.Run();
-        EXPECT_TRUE(nested_task_ran);
-        EXPECT_FALSE(HasStarted(pending_host_id_));
-      }));
-
-  // The pending prerender should start in the posted task after the outer task
-  // returns.
-  base::RunLoop().RunUntilIdle();
-  EXPECT_TRUE(HasStarted(pending_host_id_));
-  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 0u);
+  ExpectPendingPrerenderStartsAsynchronouslyOnVisible();
 }
 
 // The posted task should check the visibility of the initiator again when it
@@ -681,6 +877,64 @@ TEST_F(PrerenderHostRegistryStartOnVisibleTest,
   ASSERT_TRUE(registry().FindNonReservedHostById(new_host_id));
   EXPECT_FALSE(HasStarted(new_host_id));
   EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), new_host_id);
+}
+
+class CancelHostOnVisibleObserver : public WebContentsObserver {
+ public:
+  CancelHostOnVisibleObserver(WebContents* web_contents,
+                              PrerenderHostRegistry* registry,
+                              PrerenderHostId host_id)
+      : WebContentsObserver(web_contents),
+        registry_(registry),
+        host_id_(host_id) {}
+
+  void OnVisibilityChanged(Visibility visibility) override {
+    if (visibility == Visibility::VISIBLE) {
+      registry_->CancelHost(host_id_, PrerenderFinalStatus::kTriggerDestroyed);
+    }
+  }
+
+ private:
+  raw_ptr<PrerenderHostRegistry> registry_;
+  const PrerenderHostId host_id_;
+};
+
+TEST_F(PrerenderHostRegistryStartOnVisibleTest,
+       CancelHostInSameVisibilityNotification) {
+  ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderInBackground());
+
+  CancelHostOnVisibleObserver observer(contents(), &registry(), ready_host_id_);
+  ExpectPendingPrerenderStartsAsynchronouslyOnVisible();
+  EXPECT_FALSE(registry().FindNonReservedHostById(ready_host_id_));
+}
+
+TEST_F(PrerenderHostRegistryStartOnVisibleTest,
+       CancelRunningHostInSameVisibilityNotification) {
+  ASSERT_NO_FATAL_FAILURE(
+      QueuePendingPrerenderBehindRunningPrerenderInBackground());
+
+  CancelHostOnVisibleObserver observer(contents(), &registry(),
+                                       running_host_id_);
+  ExpectPendingPrerenderStartsAsynchronouslyOnVisible();
+  EXPECT_FALSE(registry().FindNonReservedHostById(running_host_id_));
+}
+
+TEST_F(PrerenderHostRegistryStartOnVisibleTest, CancelHostBeforeTaskRuns) {
+  ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderInBackground());
+
+  contents()->WasShown();
+  ASSERT_FALSE(HasStarted(pending_host_id_));
+  registry().CancelHost(ready_host_id_,
+                        PrerenderFinalStatus::kTriggerDestroyed);
+  EXPECT_FALSE(registry().FindNonReservedHostById(ready_host_id_));
+  EXPECT_FALSE(HasStarted(pending_host_id_));
+  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 1u);
+  EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), pending_host_id_);
+
+  // The pending prerender should start in the posted task.
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(HasStarted(pending_host_id_));
+  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 0u);
 }
 
 // Destroying `WebContents`, and thus the registry, while the posted task is
@@ -2340,6 +2594,629 @@ TEST_F(PrerenderHostRegistryTest, PotentialPrerenderProcessReuseUMA) {
             kNoSameOriginOrSiteHosts,
         1);
   }
+}
+
+class ScopedPendingDialogWebContentsDelegate final
+    : public WebContentsDelegate,
+      public JavaScriptDialogManager {
+ public:
+  explicit ScopedPendingDialogWebContentsDelegate(WebContents& web_contents)
+      : web_contents_(web_contents.GetWeakPtr()),
+        previous_delegate_(web_contents.GetDelegate()) {
+    web_contents_->SetDelegate(this);
+  }
+  ~ScopedPendingDialogWebContentsDelegate() override {
+    if (web_contents_) {
+      CancelDialogs(web_contents_.get(), /*reset_state=*/true);
+      web_contents_->SetDelegate(previous_delegate_);
+    }
+  }
+
+  // WebContentsDelegate:
+  PreloadingEligibility IsPrerender2Supported(
+      WebContents& web_contents,
+      PreloadingTriggerType trigger_type) override {
+    return PreloadingEligibility::kEligible;
+  }
+
+  JavaScriptDialogManager* GetJavaScriptDialogManager(
+      WebContents* source) override {
+    return this;
+  }
+
+  // JavaScriptDialogManager:
+  void RunJavaScriptDialog(WebContents* web_contents,
+                           RenderFrameHost* render_frame_host,
+                           JavaScriptDialogType dialog_type,
+                           const std::u16string& message_text,
+                           const std::u16string& default_prompt_text,
+                           DialogClosedCallback callback,
+                           bool* did_suppress_message) override {
+    *did_suppress_message = false;
+    pending_callback_ = std::move(callback);
+  }
+
+  void RunBeforeUnloadDialog(WebContents* web_contents,
+                             RenderFrameHost* render_frame_host,
+                             bool is_reload,
+                             DialogClosedCallback callback) override {
+    std::move(callback).Run(true, std::u16string());
+  }
+
+  bool HandleJavaScriptDialog(WebContents* web_contents,
+                              bool accept,
+                              const std::u16string* prompt_override) override {
+    if (!pending_callback_) {
+      return false;
+    }
+    std::move(pending_callback_)
+        .Run(accept, prompt_override ? *prompt_override : std::u16string());
+    return true;
+  }
+
+  void CancelDialogs(WebContents* web_contents, bool reset_state) override {
+    if (pending_callback_) {
+      std::move(pending_callback_).Run(false, std::u16string());
+    }
+  }
+
+ private:
+  base::WeakPtr<WebContents> web_contents_;
+  raw_ptr<WebContentsDelegate> previous_delegate_;
+  DialogClosedCallback pending_callback_;
+};
+
+class HostDestructionDeferralObserver final : public PrerenderHost::Observer {
+ public:
+  HostDestructionDeferralObserver(
+      PrerenderHost& host,
+      base::WeakPtr<NavigationRequest> navigation_request)
+      : navigation_request_(std::move(navigation_request)) {
+    observation_.Observe(&host);
+  }
+  ~HostDestructionDeferralObserver() override = default;
+
+  void OnHostDestroyed(PrerenderFinalStatus status) override {
+    was_destroyed_ = true;
+    was_deferred_in_on_host_destroyed_ =
+        navigation_request_ &&
+        navigation_request_->IsCommitDeferringConditionDeferredForTesting();
+    observation_.Reset();
+  }
+
+  bool was_destroyed() const { return was_destroyed_; }
+  bool was_deferred_in_on_host_destroyed() const {
+    return was_deferred_in_on_host_destroyed_;
+  }
+
+ private:
+  base::WeakPtr<NavigationRequest> navigation_request_;
+  bool was_destroyed_ = false;
+  bool was_deferred_in_on_host_destroyed_ = false;
+  base::ScopedObservation<PrerenderHost, PrerenderHost::Observer> observation_{
+      this};
+};
+
+// Injects an un-pumped mock timer task runner into
+// PrerenderNoVarySearchHintCommitDeferringCondition so its block-until-head
+// timer is isolated from BrowserTaskEnvironment's MOCK_TIME auto-fast-forward
+// during RunUntil() and so navigation resumption is verified to post to the
+// current default sequence rather than GetTimerTaskRunner().
+class ScopedNoVarySearchHintMockTimerTaskRunner final {
+ public:
+  ScopedNoVarySearchHintMockTimerTaskRunner()
+      : task_runner_(base::MakeRefCounted<base::TestMockTimeTaskRunner>()) {
+    PrerenderNoVarySearchHintCommitDeferringCondition::
+        SetTimerTaskRunnerForTesting(task_runner_);
+  }
+  ~ScopedNoVarySearchHintMockTimerTaskRunner() {
+    PrerenderNoVarySearchHintCommitDeferringCondition::
+        SetTimerTaskRunnerForTesting(nullptr);
+  }
+
+  base::TestMockTimeTaskRunner& task_runner() const { return *task_runner_; }
+
+ private:
+  scoped_refptr<base::TestMockTimeTaskRunner> task_runner_;
+};
+
+void StartNoVarySearchHintPrerender(PreloadingDecider& preloading_decider,
+                                    const GURL& prerendering_url) {
+  auto candidate = CreatePrerenderCandidate(prerendering_url);
+  candidate->no_vary_search_hint = network::mojom::NoVarySearch::New(
+      network::mojom::SearchParamsVariance::NewNoVaryParams({"a"}),
+      /*vary_on_key_order=*/true);
+  std::vector<blink::mojom::SpeculationCandidatePtr> candidates;
+  candidates.push_back(std::move(candidate));
+  preloading_decider.UpdateSpeculationCandidates(
+      candidates, /*enable_cross_origin_prerender_iframes=*/false);
+}
+
+void WaitForNoVarySearchHintDeferral(
+    base::WeakPtr<NavigationRequest> navigation_request) {
+  ASSERT_TRUE(navigation_request);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return navigation_request &&
+           navigation_request->IsCommitDeferringConditionDeferredForTesting();
+  }));
+  ASSERT_TRUE(navigation_request);
+  ASSERT_NE(navigation_request->GetCommitDeferringConditionForTesting(),
+            nullptr);
+  EXPECT_STREQ(navigation_request->GetCommitDeferringConditionForTesting()
+                   ->TraceEventName(),
+               "PrerenderNoVarySearchHintCommitDeferringCondition");
+}
+
+void ShowPendingAlertDialog(TestWebContents& web_contents,
+                            RenderFrameHostImpl* rfh) {
+  web_contents.RunJavaScriptDialog(rfh, u"sample_dialog", u"",
+                                   JAVASCRIPT_DIALOG_TYPE_ALERT,
+                                   /*disable_third_party_subframe_suppresion=*/
+                                   false, base::DoNothing());
+  ASSERT_TRUE(web_contents.IsJavaScriptDialogShowing());
+}
+
+void FlushCurrentSequence() {
+  base::RunLoop flush_loop;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, flush_loop.QuitClosure());
+  flush_loop.Run();
+}
+
+// Verifies that when updating speculation candidates synchronously destroys a
+// PrerenderHost (via ClosePage while a JavaScript dialog is showing) while
+// PrerenderNoVarySearchHintCommitDeferringCondition is deferring an activation
+// navigation, navigation resumption is posted asynchronously to the current
+// default task runner rather than running synchronously inside
+// ~PrerenderHost().
+TEST_F(PrerenderHostRegistryTest,
+       CancelNoVarySearchHintHostSynchronouslyWhileDeferred) {
+  ScopedNoVarySearchHintMockTimerTaskRunner mock_timer_task_runner;
+  ScopedPendingDialogWebContentsDelegate dialog_delegate(*contents());
+  const GURL original_url = contents()->GetLastCommittedURL();
+  const GURL kPrerenderingUrl("https://example.com/next?a=1");
+  const GURL kActivationUrl("https://example.com/next?a=2");
+  const GURL kReplacementPrerenderingUrl("https://example.com/other");
+
+  RenderFrameHostImpl* primary_rfh = contents()->GetPrimaryMainFrame();
+  ASSERT_NE(primary_rfh, nullptr);
+  auto* preloading_decider =
+      PreloadingDecider::GetOrCreateForCurrentDocument(primary_rfh);
+  ASSERT_NE(preloading_decider, nullptr);
+
+  // Start a prerender with a No-Vary-Search hint whose response headers have
+  // not yet arrived.
+  StartNoVarySearchHintPrerender(*preloading_decider, kPrerenderingUrl);
+
+  PrerenderHost* prerender_host =
+      registry().FindHostByUrlForTesting(kPrerenderingUrl);
+  ASSERT_NE(prerender_host, nullptr);
+  ASSERT_TRUE(prerender_host->no_vary_search_hint().has_value());
+  ASSERT_FALSE(prerender_host->were_headers_received());
+
+  test::PrerenderHostObserver prerender_host_observer(*contents(),
+                                                      kPrerenderingUrl);
+
+  // Start a renderer-initiated navigation matching the No-Vary-Search hint so
+  // PrerenderNoVarySearchHintCommitDeferringCondition defers waiting for
+  // headers.
+  std::unique_ptr<NavigationSimulatorImpl> navigation =
+      CreateActivation(kActivationUrl, *contents());
+  navigation->Start();
+
+  ASSERT_NE(navigation->GetNavigationHandle(), nullptr);
+  base::WeakPtr<NavigationRequest> navigation_request =
+      navigation->GetNavigationHandle()->GetWeakPtr();
+  ASSERT_NO_FATAL_FAILURE(WaitForNoVarySearchHintDeferral(navigation_request));
+  EXPECT_EQ(contents()->GetLastCommittedURL(), original_url);
+
+  // Register after navigation->Start() so this observer runs after
+  // PrerenderNoVarySearchHintCommitDeferringCondition::OnHostDestroyed.
+  HostDestructionDeferralObserver deferral_observer(*prerender_host,
+                                                    navigation_request);
+
+  // Show a JavaScript dialog so RenderFrameHostImpl::ClosePage completes
+  // synchronously when the speculation candidate is removed.
+  ASSERT_NO_FATAL_FAILURE(ShowPendingAlertDialog(*contents(), primary_rfh));
+  ASSERT_TRUE(
+      prerender_host->GetPrerenderedMainFrameHost()->IsPageReadyToBeClosed());
+
+  // Replace the candidate synchronously on the current stack.
+  std::vector<blink::mojom::SpeculationCandidatePtr> updated_candidates;
+  updated_candidates.push_back(
+      CreatePrerenderCandidate(kReplacementPrerenderingUrl));
+  preloading_decider->UpdateSpeculationCandidates(
+      updated_candidates,
+      /*enable_cross_origin_prerender_iframes=*/false);
+
+  // ~PrerenderHost() and OnHostDestroyed() ran synchronously via ClosePage,
+  // recording kHostDestroyed, while navigation resumption remains pending on
+  // the task queue rather than running synchronously inside ~PrerenderHost().
+  EXPECT_EQ(registry().FindHostByUrlForTesting(kPrerenderingUrl), nullptr);
+  EXPECT_NE(registry().FindHostByUrlForTesting(kReplacementPrerenderingUrl),
+            nullptr);
+  EXPECT_TRUE(deferral_observer.was_destroyed());
+  EXPECT_TRUE(deferral_observer.was_deferred_in_on_host_destroyed());
+  histogram_tester().ExpectUniqueSample(
+      "Prerender.Experimental.WaitingForHeadersFinishedReason.SpeculationRule",
+      PrerenderHost::WaitingForHeadersFinishedReason::kHostDestroyed, 1);
+  EXPECT_TRUE(
+      navigation_request->IsCommitDeferringConditionDeferredForTesting());
+
+  // Running the posted resumption task falls back to regular navigation and
+  // commits cleanly without pumping `mock_timer_task_runner`.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return navigation_request &&
+           !navigation_request->IsCommitDeferringConditionDeferredForTesting();
+  }));
+  EXPECT_FALSE(prerender_host_observer.was_activated());
+
+  ASSERT_TRUE(dialog_delegate.HandleJavaScriptDialog(contents(),
+                                                     /*accept=*/true, nullptr));
+  navigation->Commit();
+  EXPECT_EQ(contents()->GetPrimaryMainFrame()->GetLastCommittedURL(),
+            kActivationUrl);
+}
+
+// Verifies that when fallback navigation triggers an early RenderFrameHost swap
+// on a non-live initiator, asynchronous resumption in OnHostDestroyed defers
+// the swap until after UpdateSpeculationCandidates returns.
+TEST_F(PrerenderHostRegistryTest,
+       CancelNoVarySearchHintHostSynchronouslyAndDestroyInitiatorOnFallback) {
+  if (ShouldSkipEarlyCommitPendingForCrashedFrame()) {
+    GTEST_SKIP();
+  }
+  ScopedNoVarySearchHintMockTimerTaskRunner mock_timer_task_runner;
+  ScopedPendingDialogWebContentsDelegate dialog_delegate(*contents());
+  contents()->GetController().GetBackForwardCache().DisableForTesting(
+      BackForwardCache::TEST_REQUIRES_NO_CACHING);
+
+  // Commit an Origin-Agent-Cluster isolated initiator with a
+  // Connection-Allowlist that allows the prerendered URL but blocks the
+  // fallback activation URL, so fallback navigation fails synchronously and
+  // triggers an early RenderFrameHost swap that destroys the non-live
+  // initiator RenderFrameHostImpl.
+  const GURL kInitiatorUrl("https://a.example.com/");
+  const GURL kPrerenderingUrl("https://b.example.com/next?a=1");
+  const GURL kActivationUrl("https://b.example.com/next?a=2");
+  {
+    auto initiator_nav = NavigationSimulatorImpl::CreateBrowserInitiated(
+        kInitiatorUrl, contents());
+    initiator_nav->Start();
+    initiator_nav->SetResponseHeaders(
+        net::HttpResponseHeaders::Builder({1, 1}, "200 OK")
+            .AddHeader("Origin-Agent-Cluster", "?1")
+            .AddHeader("Connection-Allowlist",
+                       "(\"https://b.example.com/next?a=1\")")
+            .Build());
+    initiator_nav->Commit();
+  }
+
+  RenderFrameHostImpl* primary_rfh = contents()->GetPrimaryMainFrame();
+  ASSERT_NE(primary_rfh, nullptr);
+  ASSERT_EQ(primary_rfh->GetLastCommittedURL(), kInitiatorUrl);
+  base::WeakPtr<RenderFrameHostImpl> primary_rfh_weak =
+      primary_rfh->GetWeakPtr();
+
+  // Pause a renderer-initiated navigation on beforeunload so its
+  // NavigationRequest is created before the initiator's renderer process exits.
+  main_test_rfh()->SuddenTerminationDisablerChanged(
+      true, blink::mojom::SuddenTerminationDisablerType::kBeforeUnloadHandler);
+  main_test_rfh()->ActivateUserActivation(
+      blink::mojom::UserActivationNotificationType::kTest,
+      /*sticky_only=*/true);
+
+  NavigationController::LoadURLParams load_url_params(kActivationUrl);
+  load_url_params.is_renderer_initiated = true;
+  load_url_params.initiator_origin = primary_rfh->GetLastCommittedOrigin();
+  load_url_params.initiator_frame_token = primary_rfh->GetFrameToken();
+  load_url_params.initiator_process_id = primary_rfh->GetProcess()->GetID();
+  load_url_params.initiator_navigation_state =
+      primary_rfh->GetCurrentInitiatorNavigationState();
+  load_url_params.transition_type = ui::PAGE_TRANSITION_LINK;
+  load_url_params.referrer =
+      Referrer(kInitiatorUrl,
+               network::mojom::ReferrerPolicy::kStrictOriginWhenCrossOrigin);
+  auto navigation = NavigationSimulatorImpl::CreateBrowserInitiated(
+      kActivationUrl, contents());
+  navigation->SetLoadURLParams(&load_url_params);
+  navigation->BrowserInitiatedStartAndWaitBeforeUnload();
+
+  // Simulate normal termination of the initiator's renderer process while
+  // beforeunload is pending, leaving `primary_rfh` active but non-live.
+  static_cast<MockRenderProcessHost*>(primary_rfh->GetProcess())
+      ->SimulateRenderProcessExit(base::TERMINATION_STATUS_NORMAL_TERMINATION,
+                                  0);
+  ASSERT_FALSE(primary_rfh->IsRenderFrameLive());
+  ASSERT_TRUE(primary_rfh->IsActive());
+
+  auto* preloading_decider =
+      PreloadingDecider::GetOrCreateForCurrentDocument(primary_rfh);
+  ASSERT_NE(preloading_decider, nullptr);
+
+  StartNoVarySearchHintPrerender(*preloading_decider, kPrerenderingUrl);
+  ASSERT_NE(registry().FindHostByUrlForTesting(kPrerenderingUrl), nullptr);
+
+  // Let beforeunload finish so the pending navigation matches the
+  // No-Vary-Search hint and defers waiting for headers.
+  main_test_rfh()->SimulateBeforeUnloadCompleted(/*proceed=*/true);
+
+  NavigationRequest* raw_navigation_request =
+      contents()->GetPrimaryFrameTree().root()->navigation_request();
+  ASSERT_NE(raw_navigation_request, nullptr);
+  ASSERT_NO_FATAL_FAILURE(
+      WaitForNoVarySearchHintDeferral(raw_navigation_request->GetWeakPtr()));
+  navigation.reset();
+
+  ASSERT_NO_FATAL_FAILURE(ShowPendingAlertDialog(*contents(), primary_rfh));
+
+  // Removing the candidate triggers ClosePage synchronously; with asynchronous
+  // resumption in OnHostDestroyed, `primary_rfh` remains alive until the posted
+  // task runs.
+  std::vector<blink::mojom::SpeculationCandidatePtr> empty_candidates;
+  preloading_decider->UpdateSpeculationCandidates(
+      empty_candidates,
+      /*enable_cross_origin_prerender_iframes=*/false);
+  EXPECT_EQ(registry().FindHostByUrlForTesting(kPrerenderingUrl), nullptr);
+  histogram_tester().ExpectUniqueSample(
+      "Prerender.Experimental.WaitingForHeadersFinishedReason.SpeculationRule",
+      PrerenderHost::WaitingForHeadersFinishedReason::kHostDestroyed, 1);
+  EXPECT_TRUE(primary_rfh_weak);
+
+  // Running the posted resumption task proceeds with fallback navigation and
+  // swaps out the old initiator.
+  ASSERT_TRUE(base::test::RunUntil([&] { return !primary_rfh_weak; }));
+}
+
+// Verifies that cancelling the deferred navigation after OnHostDestroyed posts
+// the resumption task (before the posted task runs) is handled safely.
+TEST_F(PrerenderHostRegistryTest,
+       CancelDeferredNavigationBeforePostedHostDestroyedResumeRuns) {
+  ScopedNoVarySearchHintMockTimerTaskRunner mock_timer_task_runner;
+  ScopedPendingDialogWebContentsDelegate dialog_delegate(*contents());
+  RenderFrameHostImpl* primary_rfh = contents()->GetPrimaryMainFrame();
+  ASSERT_NE(primary_rfh, nullptr);
+  auto* preloading_decider =
+      PreloadingDecider::GetOrCreateForCurrentDocument(primary_rfh);
+  ASSERT_NE(preloading_decider, nullptr);
+
+  const GURL kPrerenderingUrl("https://example.com/next?a=1");
+  StartNoVarySearchHintPrerender(*preloading_decider, kPrerenderingUrl);
+  ASSERT_NE(registry().FindHostByUrlForTesting(kPrerenderingUrl), nullptr);
+
+  const GURL kActivationUrl("https://example.com/next?a=2");
+  std::unique_ptr<NavigationSimulatorImpl> navigation =
+      CreateActivation(kActivationUrl, *contents());
+  navigation->Start();
+
+  ASSERT_NE(navigation->GetNavigationHandle(), nullptr);
+  base::WeakPtr<NavigationRequest> navigation_request =
+      navigation->GetNavigationHandle()->GetWeakPtr();
+  ASSERT_NO_FATAL_FAILURE(WaitForNoVarySearchHintDeferral(navigation_request));
+
+  ASSERT_NO_FATAL_FAILURE(ShowPendingAlertDialog(*contents(), primary_rfh));
+
+  std::vector<blink::mojom::SpeculationCandidatePtr> empty_candidates;
+  preloading_decider->UpdateSpeculationCandidates(
+      empty_candidates,
+      /*enable_cross_origin_prerender_iframes=*/false);
+
+  EXPECT_TRUE(
+      navigation_request->IsCommitDeferringConditionDeferredForTesting());
+
+  // Abort the pending navigation before the posted resume closure executes.
+  navigation.reset();
+  navigation_request.reset();
+  contents()->Stop();
+  EXPECT_EQ(contents()->GetPrimaryFrameTree().root()->navigation_request(),
+            nullptr);
+
+  // Flush the current sequence so the posted resume closure executes as a
+  // safe no-op.
+  FlushCurrentSequence();
+  histogram_tester().ExpectUniqueSample(
+      "Prerender.Experimental.WaitingForHeadersFinishedReason.SpeculationRule",
+      PrerenderHost::WaitingForHeadersFinishedReason::kHostDestroyed, 1);
+}
+
+// Verifies that cancelling the deferred navigation during PrerenderHost
+// FrameTree shutdown after OnHostDestroyed has already reset observation is
+// handled cleanly.
+TEST_F(PrerenderHostRegistryTest,
+       CancelDeferredNavigationDuringPrerenderHostShutdown) {
+  ScopedNoVarySearchHintMockTimerTaskRunner mock_timer_task_runner;
+  ScopedPendingDialogWebContentsDelegate dialog_delegate(*contents());
+  RenderFrameHostImpl* primary_rfh = contents()->GetPrimaryMainFrame();
+  ASSERT_NE(primary_rfh, nullptr);
+  auto* preloading_decider =
+      PreloadingDecider::GetOrCreateForCurrentDocument(primary_rfh);
+  ASSERT_NE(preloading_decider, nullptr);
+
+  const GURL kPrerenderingUrl("https://example.com/next?a=1");
+  StartNoVarySearchHintPrerender(*preloading_decider, kPrerenderingUrl);
+
+  PrerenderHost* prerender_host =
+      registry().FindHostByUrlForTesting(kPrerenderingUrl);
+  ASSERT_NE(prerender_host, nullptr);
+  const FrameTreeNodeId prerender_ftn_id = prerender_host->frame_tree_node_id();
+
+  const GURL kActivationUrl("https://example.com/next?a=2");
+  std::unique_ptr<NavigationSimulatorImpl> navigation =
+      CreateActivation(kActivationUrl, *contents());
+  navigation->Start();
+
+  ASSERT_NE(navigation->GetNavigationHandle(), nullptr);
+  ASSERT_NO_FATAL_FAILURE(WaitForNoVarySearchHintDeferral(
+      navigation->GetNavigationHandle()->GetWeakPtr()));
+  // Release `navigation` before `Stop()` tears down the `NavigationRequest`
+  // during `FrameTree::Shutdown()` so `NavigationSimulatorImpl` does not hold
+  // a dangling `raw_ptr<NavigationRequest>`.
+  navigation.reset();
+
+  class StopPrimaryNavigationOnPrerenderFinishObserver final
+      : public WebContentsObserver {
+   public:
+    StopPrimaryNavigationOnPrerenderFinishObserver(
+        WebContents* web_contents,
+        const GURL& prerendering_url,
+        FrameTreeNodeId prerender_ftn_id)
+        : WebContentsObserver(web_contents),
+          prerendering_url_(prerendering_url),
+          prerender_ftn_id_(prerender_ftn_id) {}
+
+    void DidFinishNavigation(NavigationHandle* handle) override {
+      if (handle->GetURL() != prerendering_url_) {
+        return;
+      }
+      // During FrameTree::Shutdown(), the prerender root FrameTreeNode is still
+      // registered globally while PrerenderHost's destructor body has already
+      // exited.
+      EXPECT_NE(FrameTreeNode::GloballyFindByID(prerender_ftn_id_), nullptr);
+      stopped_during_shutdown_ = true;
+      web_contents()->Stop();
+    }
+
+    bool stopped_during_shutdown() const { return stopped_during_shutdown_; }
+
+   private:
+    const GURL prerendering_url_;
+    const FrameTreeNodeId prerender_ftn_id_;
+    bool stopped_during_shutdown_ = false;
+  };
+  StopPrimaryNavigationOnPrerenderFinishObserver stop_observer(
+      contents(), kPrerenderingUrl, prerender_ftn_id);
+
+  ASSERT_NO_FATAL_FAILURE(ShowPendingAlertDialog(*contents(), primary_rfh));
+
+  std::vector<blink::mojom::SpeculationCandidatePtr> empty_candidates;
+  preloading_decider->UpdateSpeculationCandidates(
+      empty_candidates,
+      /*enable_cross_origin_prerender_iframes=*/false);
+
+  EXPECT_TRUE(stop_observer.stopped_during_shutdown());
+  EXPECT_EQ(contents()->GetPrimaryFrameTree().root()->navigation_request(),
+            nullptr);
+
+  // Flush the current sequence so the posted resume task executes as a safe
+  // no-op.
+  FlushCurrentSequence();
+  histogram_tester().ExpectUniqueSample(
+      "Prerender.Experimental.WaitingForHeadersFinishedReason.SpeculationRule",
+      PrerenderHost::WaitingForHeadersFinishedReason::kHostDestroyed, 1);
+}
+
+// Verifies that when matching No-Vary-Search headers arrive,
+// PrerenderNoVarySearchHintCommitDeferringCondition records the match and posts
+// navigation resumption asynchronously before advancing through subsequent
+// commit deferring conditions.
+TEST_F(PrerenderHostRegistryTest,
+       ActivateNoVarySearchHintHostWhenHeadersMatch) {
+  ScopedNoVarySearchHintMockTimerTaskRunner mock_timer_task_runner;
+  RenderFrameHostImpl* primary_rfh = contents()->GetPrimaryMainFrame();
+  ASSERT_NE(primary_rfh, nullptr);
+  auto* preloading_decider =
+      PreloadingDecider::GetOrCreateForCurrentDocument(primary_rfh);
+  ASSERT_NE(preloading_decider, nullptr);
+
+  const GURL kPrerenderingUrl("https://example.com/next?a=1");
+  StartNoVarySearchHintPrerender(*preloading_decider, kPrerenderingUrl);
+
+  PrerenderHost* prerender_host =
+      registry().FindHostByUrlForTesting(kPrerenderingUrl);
+  ASSERT_NE(prerender_host, nullptr);
+  FrameTreeNode* prerender_ftn =
+      FrameTreeNode::From(prerender_host->GetPrerenderedMainFrameHost());
+  std::unique_ptr<NavigationSimulatorImpl> prerender_sim =
+      NavigationSimulatorImpl::CreateFromPendingInFrame(prerender_ftn);
+  prerender_sim->SetAutoAdvance(false);
+
+  const GURL kActivationUrl("https://example.com/next?a=2");
+  std::unique_ptr<NavigationSimulatorImpl> activation_nav =
+      CreateActivation(kActivationUrl, *contents());
+  activation_nav->Start();
+
+  ASSERT_NE(activation_nav->GetNavigationHandle(), nullptr);
+  base::WeakPtr<NavigationRequest> activation_request =
+      activation_nav->GetNavigationHandle()->GetWeakPtr();
+  ASSERT_NO_FATAL_FAILURE(WaitForNoVarySearchHintDeferral(activation_request));
+
+  // Deliver matching No-Vary-Search headers. The finished reason is recorded
+  // immediately while resumption is posted asynchronously.
+  auto headers = net::HttpResponseHeaders::Builder({1, 1}, "200 OK")
+                     .AddHeader("No-Vary-Search", "params=(\"a\")")
+                     .Build();
+  prerender_sim->SetResponseHeaders(headers);
+  prerender_sim->ReadyToCommit();
+  histogram_tester().ExpectUniqueSample(
+      "Prerender.Experimental.WaitingForHeadersFinishedReason.SpeculationRule",
+      PrerenderHost::WaitingForHeadersFinishedReason::
+          kNoVarySearchHeaderReceivedAndMatched,
+      1);
+  ASSERT_NE(activation_request->GetCommitDeferringConditionForTesting(),
+            nullptr);
+  EXPECT_STREQ(activation_request->GetCommitDeferringConditionForTesting()
+                   ->TraceEventName(),
+               "PrerenderNoVarySearchHintCommitDeferringCondition");
+
+  FlushCurrentSequence();
+  ASSERT_TRUE(activation_request);
+  ASSERT_NE(activation_request->GetCommitDeferringConditionForTesting(),
+            nullptr);
+  EXPECT_STREQ(activation_request->GetCommitDeferringConditionForTesting()
+                   ->TraceEventName(),
+               "PrerenderCommitDeferringCondition");
+  prerender_sim->Commit();
+  EXPECT_TRUE(prerender_host->is_ready_for_activation());
+  FlushCurrentSequence();
+  ASSERT_TRUE(activation_request);
+  ASSERT_NE(activation_request->GetCommitDeferringConditionForTesting(),
+            nullptr);
+  EXPECT_STREQ(activation_request->GetCommitDeferringConditionForTesting()
+                   ->TraceEventName(),
+               "PrerenderNoVarySearchCommitDeferringCondition");
+}
+
+// Verifies that when the block-until-head timer elapses,
+// PrerenderNoVarySearchHintCommitDeferringCondition records kTimeoutElapsed and
+// resumes navigation synchronously rather than posting a task.
+TEST_F(PrerenderHostRegistryTest, TimeoutNoVarySearchHintResumesSynchronously) {
+  ScopedNoVarySearchHintMockTimerTaskRunner mock_timer_task_runner;
+  RenderFrameHostImpl* primary_rfh = contents()->GetPrimaryMainFrame();
+  ASSERT_NE(primary_rfh, nullptr);
+  auto* preloading_decider =
+      PreloadingDecider::GetOrCreateForCurrentDocument(primary_rfh);
+  ASSERT_NE(preloading_decider, nullptr);
+
+  const GURL kPrerenderingUrl("https://example.com/next?a=1");
+  StartNoVarySearchHintPrerender(*preloading_decider, kPrerenderingUrl);
+
+  PrerenderHost* prerender_host =
+      registry().FindHostByUrlForTesting(kPrerenderingUrl);
+  ASSERT_NE(prerender_host, nullptr);
+  ASSERT_TRUE(prerender_host->WaitUntilHeadTimeout().is_positive());
+
+  const GURL kActivationUrl("https://example.com/next?a=2");
+  std::unique_ptr<NavigationSimulatorImpl> navigation =
+      CreateActivation(kActivationUrl, *contents());
+  navigation->Start();
+
+  ASSERT_NE(navigation->GetNavigationHandle(), nullptr);
+  base::WeakPtr<NavigationRequest> navigation_request =
+      navigation->GetNavigationHandle()->GetWeakPtr();
+  ASSERT_NO_FATAL_FAILURE(WaitForNoVarySearchHintDeferral(navigation_request));
+
+  // Running only the timer callback task should resume the deferred navigation
+  // synchronously without posting an extra resumption task.
+  mock_timer_task_runner.task_runner().ProcessNextNTasks(1);
+  histogram_tester().ExpectUniqueSample(
+      "Prerender.Experimental.WaitingForHeadersFinishedReason.SpeculationRule",
+      PrerenderHost::WaitingForHeadersFinishedReason::kTimeoutElapsed, 1);
+  ASSERT_TRUE(navigation_request);
+  EXPECT_FALSE(
+      navigation_request->IsCommitDeferringConditionDeferredForTesting());
+  navigation->Commit();
+  EXPECT_EQ(contents()->GetPrimaryMainFrame()->GetLastCommittedURL(),
+            kActivationUrl);
 }
 
 }  // namespace

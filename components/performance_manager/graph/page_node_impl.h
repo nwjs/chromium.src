@@ -86,14 +86,17 @@ class PageNodeImpl
   PageType GetType() const override;
   bool IsFocused() const override;
   bool IsVisible() const override;
-  base::TimeTicks GetLastVisibilityChangeTime() const override;
+  VisibilityState GetVisibilityState() const override;
   bool IsAudible() const override;
-  std::optional<base::TimeDelta> GetTimeSinceLastAudibleChange() const override;
+  AudibleState GetAudibleState() const override;
   bool HasPictureInPicture() const override;
   bool HasFreezingOriginTrialOptOut() const override;
   bool IsOffTheRecord() const override;
   LoadingState GetLoadingState() const override;
   bool IsUserOrBrowserInitiatedLoad() const override;
+#if BUILDFLAG(IS_ANDROID)
+  bool IsNativePageLoad() const override;
+#endif
   ukm::SourceId GetUkmSourceID() const override;
   LifecycleState GetLifecycleState() const override;
   bool IsHoldingWebLock() const override;
@@ -129,6 +132,11 @@ class PageNodeImpl
   void SetHasPictureInPicture(bool has_picture_in_picture);
   void SetLoadingState(LoadingState loading_state);
   void SetIsUserOrBrowserInitiatedLoad(bool is_user_or_browser_initiated_load);
+#if BUILDFLAG(IS_ANDROID)
+  // Called by PageLoadTrackerDecorator when a primary main frame cross-document
+  // navigation starts or finishes.
+  void SetIsNativePageLoad(bool is_native_page_load);
+#endif
   void SetUkmSourceId(ukm::SourceId ukm_source_id);
   void OnFaviconUpdated(blink::mojom::FaviconUpdateReason reason);
   void OnTitleUpdated();
@@ -381,15 +389,22 @@ class PageNodeImpl
       loading_state_ GUARDED_BY_CONTEXT(sequence_checker_);
   // Whether the current (or most recent) load was initiated by the browser or
   // by a renderer with transient user activation, or is a client redirect that
-  // continues such a load. Maintained by
-  // PerformanceManagerTabHelper from primary main frame navigations. Defaults
-  // to true so that a page whose load start wasn't observed keeps being treated
-  // as a user-intended load.
+  // continues such a load. Maintained by PageLoadTrackerDecorator from primary
+  // main frame navigations. Defaults to true so that a page whose load start
+  // wasn't observed keeps being treated as a user-intended load.
   ObservedProperty::NotifiesOnlyOnChanges<
       bool,
       &PageNodeObserver::OnIsUserOrBrowserInitiatedLoadChanged>
       is_user_or_browser_initiated_load_ GUARDED_BY_CONTEXT(sequence_checker_){
           true};
+#if BUILDFLAG(IS_ANDROID)
+  // Whether the current (or most recent) top-level navigation is to a
+  // chrome-native:// URL. Maintained by PageLoadTrackerDecorator from primary
+  // main frame navigations.
+  ObservedProperty::
+      NotifiesOnlyOnChanges<bool, &PageNodeObserver::OnIsNativePageLoadChanged>
+          is_native_page_load_ GUARDED_BY_CONTEXT(sequence_checker_){false};
+#endif
   // The UKM source ID associated with the URL of the main frame of this page.
   ObservedProperty::NotifiesOnlyOnChanges<
       ukm::SourceId,

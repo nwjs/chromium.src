@@ -8,12 +8,12 @@
 #include <optional>
 #include <vector>
 
+#include "base/feature_list.h"
 #include "base/no_destructor.h"
 #include "base/supports_user_data.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/language/core/common/locale_util.h"
-#include "components/optimization_guide/core/optimization_guide_features.h"
 #include "content/browser/ai/echo_ai_language_model.h"
 #include "content/browser/ai/echo_ai_proofreader.h"
 #include "content/browser/ai/echo_ai_rewriter.h"
@@ -24,6 +24,7 @@
 #include "content/public/browser/browser_thread.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+#include "services/on_device_model/public/cpp/features.h"
 #include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/mojom/ai/ai_common.mojom.h"
 #include "third_party/blink/public/mojom/ai/ai_language_model.mojom.h"
@@ -115,8 +116,12 @@ bool HasUnsupportedType(
                 blink::features::kAIPromptAPIToolUse)) {
           continue;
         }
-        // Allow other types (multimodal) when multimodal feature is enabled.
-        if (base::FeatureList::IsEnabled(
+        // Allow multimodal types when multimodal feature is enabled.
+        if ((expected_input->type ==
+                 blink::mojom::AILanguageModelPromptType::kImage ||
+             expected_input->type ==
+                 blink::mojom::AILanguageModelPromptType::kAudio) &&
+            base::FeatureList::IsEnabled(
                 blink::features::kAIPromptAPIMultimodalInput)) {
           continue;
         }
@@ -143,6 +148,13 @@ bool HasUnsupportedType(
         has_unsupported_type = true;
         break;
       }
+    }
+    if (options->thinking_effort.has_value() &&
+        *options->thinking_effort !=
+            blink::mojom::AILanguageModelThinkingEffort::kNone &&
+        !base::FeatureList::IsEnabled(
+            blink::features::kAIPromptAPIThinkingMode)) {
+      has_unsupported_type = true;
     }
   }
   return has_unsupported_type;
@@ -240,12 +252,15 @@ void EchoAIManagerImpl::CreateLanguageModel(
         return decltype(options->tools)(std::in_place);
       }));
 
+  const blink::mojom::AILanguageModelThinkingEffort thinking_effort =
+      options->thinking_effort.value_or(
+          blink::mojom::AILanguageModelThinkingEffort::kNone);
   auto return_language_model_callback =
       base::BindOnce(&EchoAIManagerImpl::ReturnAILanguageModelCreationResult,
                      weak_ptr_factory_.GetWeakPtr(), std::move(client_remote),
                      std::move(options->sampling_params), enabled_input_types,
                      enabled_output_types, std::move(options->initial_prompts),
-                     initial_size, std::move(tools));
+                     initial_size, std::move(tools), thinking_effort);
 
   if (!IsModelDownloadedForCurrentReciever()) {
     // Simulate downloading the model; cache state for the current receiver.
@@ -283,10 +298,10 @@ void EchoAIManagerImpl::GetLanguageModelParams(
     GetLanguageModelParamsCallback callback) {
   std::move(callback).Run(blink::mojom::AILanguageModelParams::New(
       blink::mojom::AILanguageModelSamplingParams::New(
-          optimization_guide::features::GetOnDeviceModelDefaultTopK(),
-          optimization_guide::features::GetOnDeviceModelDefaultTemperature()),
+          on_device_model::features::GetOnDeviceModelDefaultTopK(),
+          on_device_model::features::GetOnDeviceModelDefaultTemperature()),
       blink::mojom::AILanguageModelSamplingParams::New(
-          optimization_guide::features::GetOnDeviceModelMaxTopK(),
+          on_device_model::features::GetOnDeviceModelMaxTopK(),
           /*temperature=*/2.0f)));
 }
 
@@ -528,7 +543,9 @@ void EchoAIManagerImpl::ReturnAIClientCreationResult(
                               pending_remote.InitWithNewPipeAndPassReceiver());
   if constexpr (std::is_same_v<AIPendingRemote,
                                blink::mojom::AISemanticEmbedder>) {
-    client_remote->OnResult(std::move(pending_remote));
+    client_remote->OnResult(
+        std::move(pending_remote),
+        blink::mojom::AISemanticEmbedderInfo::New(kMaxContextSizeInTokens));
   } else {
     client_remote->OnResult(std::move(pending_remote), kMaxContextSizeInTokens);
   }
@@ -543,21 +560,22 @@ void EchoAIManagerImpl::ReturnAILanguageModelCreationResult(
         enabled_output_types,
     std::vector<blink::mojom::AILanguageModelPromptPtr> initial_prompts,
     uint32_t initial_context_usage,
-    std::vector<blink::mojom::AILanguageModelToolDeclarationPtr> tools) {
+    std::vector<blink::mojom::AILanguageModelToolDeclarationPtr> tools,
+    blink::mojom::AILanguageModelThinkingEffort thinking_effort) {
   mojo::PendingRemote<blink::mojom::AILanguageModel> language_model;
   auto model_sampling_params =
       sampling_params
           ? std::move(sampling_params)
           : blink::mojom::AILanguageModelSamplingParams::New(
-                optimization_guide::features::GetOnDeviceModelDefaultTopK(),
-                optimization_guide::features::
+                on_device_model::features::GetOnDeviceModelDefaultTopK(),
+                on_device_model::features::
                     GetOnDeviceModelDefaultTemperature());
 
   mojo::MakeSelfOwnedReceiver(
       std::make_unique<EchoAILanguageModel>(
           model_sampling_params->Clone(), enabled_input_types,
           enabled_output_types, std::move(initial_prompts),
-          initial_context_usage, std::move(tools)),
+          initial_context_usage, std::move(tools), thinking_effort),
       language_model.InitWithNewPipeAndPassReceiver());
   client_remote->OnResult(
       std::move(language_model),
@@ -570,7 +588,7 @@ void EchoAIManagerImpl::ReturnAILanguageModelCreationResult(
               enabled_output_types.begin(), enabled_output_types.end()),
           /*audio_sample_rate_hz=*/std::nullopt,
           /*audio_channel_count=*/std::nullopt,
-          /*sampling_mode=*/std::nullopt));
+          /*sampling_mode=*/std::nullopt, thinking_effort));
 }
 
 void EchoAIManagerImpl::DoMockDownloadingAndReturn(base::OnceClosure callback) {

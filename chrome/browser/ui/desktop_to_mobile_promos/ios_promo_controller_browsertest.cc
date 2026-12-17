@@ -35,8 +35,6 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/unowned_user_data/user_data_factory.h"
-#include "ui/views/test/widget_activation_waiter.h"
-#include "ui/views/test/widget_test.h"
 #include "ui/views/widget/widget.h"
 
 using desktop_to_mobile_promos::PromoType;
@@ -77,7 +75,9 @@ class IOSPromoControllerBrowserTest : public InProcessBrowserTest {
   IOSPromoControllerBrowserTest() {
     feature_list_.InitWithFeatures(
         {kMobilePromoOnDesktopWithReminder,
+         kMobilePromoOnDesktopWithReminderWave1,
          feature_engagement::kIPHiOSPasswordPromoDesktopFeature,
+         feature_engagement::kIPHiOSLensPromoDesktopFeature,
          sync_preferences::features::kEnableCrossDevicePrefTracker},
         {});
   }
@@ -140,10 +140,9 @@ IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
       CreateDeviceInfo(/*desktop_to_ios_promo_receiving_enabled=*/true,
                        {MobilePromoOnDesktopPromoType::kAllPromos}));
 
-  views::Widget* widget =
-      BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
-  views::test::WidgetTest::SimulateNativeActivate(widget);
-  views::test::WaitForWidgetActive(widget, true);
+  auto paint_as_active_lock = BrowserView::GetBrowserViewForBrowser(browser())
+                                  ->GetWidget()
+                                  ->LockPaintAsActive();
 
   EXPECT_CALL(*mock_user_education_interface(), MaybeShowFeaturePromo(_))
       .WillOnce(testing::Return(true));
@@ -160,10 +159,9 @@ IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
   device_info_tracker()->Add(
       CreateDeviceInfo(/*desktop_to_ios_promo_receiving_enabled=*/false));
 
-  views::Widget* widget =
-      BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
-  views::test::WidgetTest::SimulateNativeActivate(widget);
-  views::test::WaitForWidgetActive(widget, true);
+  auto paint_as_active_lock = BrowserView::GetBrowserViewForBrowser(browser())
+                                  ->GetWidget()
+                                  ->LockPaintAsActive();
 
   EXPECT_CALL(*mock_user_education_interface(), MaybeShowFeaturePromo(_))
       .Times(0);
@@ -186,10 +184,9 @@ IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
       promos_prefs::kDesktopToiOSPasswordPromoLastImpressionTimestamp,
       base::Time::Now());
 
-  views::Widget* widget =
-      BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
-  views::test::WidgetTest::SimulateNativeActivate(widget);
-  views::test::WaitForWidgetActive(widget, true);
+  auto paint_as_active_lock = BrowserView::GetBrowserViewForBrowser(browser())
+                                  ->GetWidget()
+                                  ->LockPaintAsActive();
 
   EXPECT_CALL(*mock_user_education_interface(), MaybeShowFeaturePromo(_))
       .Times(0);
@@ -211,10 +208,9 @@ IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
   browser()->GetProfile()->GetPrefs()->SetInteger(
       promos_prefs::kDesktopToiOSPasswordPromoImpressionsCounter, 10);
 
-  views::Widget* widget =
-      BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
-  views::test::WidgetTest::SimulateNativeActivate(widget);
-  views::test::WaitForWidgetActive(widget, true);
+  auto paint_as_active_lock = BrowserView::GetBrowserViewForBrowser(browser())
+                                  ->GetWidget()
+                                  ->LockPaintAsActive();
 
   EXPECT_CALL(*mock_user_education_interface(), MaybeShowFeaturePromo(_))
       .Times(0);
@@ -234,10 +230,9 @@ IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
       CreateDeviceInfo(/*desktop_to_ios_promo_receiving_enabled=*/false,
                        {MobilePromoOnDesktopPromoType::kLensPromo}));
 
-  views::Widget* widget =
-      BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
-  views::test::WidgetTest::SimulateNativeActivate(widget);
-  views::test::WaitForWidgetActive(widget, true);
+  auto paint_as_active_lock = BrowserView::GetBrowserViewForBrowser(browser())
+                                  ->GetWidget()
+                                  ->LockPaintAsActive();
 
   EXPECT_CALL(*mock_user_education_interface(), MaybeShowFeaturePromo(_))
       .Times(0);
@@ -257,10 +252,9 @@ IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
       CreateDeviceInfo(/*desktop_to_ios_promo_receiving_enabled=*/true,
                        {MobilePromoOnDesktopPromoType::kESBPromo}));
 
-  views::Widget* widget =
-      BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
-  views::test::WidgetTest::SimulateNativeActivate(widget);
-  views::test::WaitForWidgetActive(widget, true);
+  auto paint_as_active_lock = BrowserView::GetBrowserViewForBrowser(browser())
+                                  ->GetWidget()
+                                  ->LockPaintAsActive();
 
   EXPECT_CALL(*mock_user_education_interface(), MaybeShowFeaturePromo(_))
       .Times(0);
@@ -277,16 +271,36 @@ IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
   device_info_tracker()->Add(
       CreateDeviceInfo(/*desktop_to_ios_promo_receiving_enabled=*/true, {}));
 
-  views::Widget* widget =
-      BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
-  views::test::WidgetTest::SimulateNativeActivate(widget);
-  views::test::WaitForWidgetActive(widget, true);
+  auto paint_as_active_lock = BrowserView::GetBrowserViewForBrowser(browser())
+                                  ->GetWidget()
+                                  ->LockPaintAsActive();
 
   EXPECT_CALL(*mock_user_education_interface(), MaybeShowFeaturePromo(_))
       .Times(1);
 
   // Trigger the promo.
   promo_service()->NotifyPromoShouldBeShown(PromoType::kPassword);
+}
+
+// Verifies that a non-Wave 0 promo is not shown for a legacy iOS client that
+// only populates the legacy boolean and has an empty types list.
+IN_PROC_BROWSER_TEST_F(
+    IOSPromoControllerBrowserTest,
+    ShowPromo_ReceivingEnabled_LegacyClient_NonLegacyPromoNotShown) {
+  // Add a device with legacy receiving enabled and an empty types list.
+  device_info_tracker()->Add(
+      CreateDeviceInfo(/*desktop_to_ios_promo_receiving_enabled=*/true, {}));
+
+  auto paint_as_active_lock = BrowserView::GetBrowserViewForBrowser(browser())
+                                  ->GetWidget()
+                                  ->LockPaintAsActive();
+
+  EXPECT_CALL(*mock_user_education_interface(), MaybeShowFeaturePromo(_))
+      .Times(0);
+
+  // Trigger a Wave 1 promo (Lens), which is not supported by the legacy
+  // boolean fallback.
+  promo_service()->NotifyPromoShouldBeShown(PromoType::kLens);
 }
 
 // Verifies that the promo is shown when the specific promo type is enabled,
@@ -299,10 +313,9 @@ IN_PROC_BROWSER_TEST_F(IOSPromoControllerBrowserTest,
       CreateDeviceInfo(/*desktop_to_ios_promo_receiving_enabled=*/true,
                        {MobilePromoOnDesktopPromoType::kAutofillPromo}));
 
-  views::Widget* widget =
-      BrowserView::GetBrowserViewForBrowser(browser())->GetWidget();
-  views::test::WidgetTest::SimulateNativeActivate(widget);
-  views::test::WaitForWidgetActive(widget, true);
+  auto paint_as_active_lock = BrowserView::GetBrowserViewForBrowser(browser())
+                                  ->GetWidget()
+                                  ->LockPaintAsActive();
 
   EXPECT_CALL(*mock_user_education_interface(), MaybeShowFeaturePromo(_))
       .Times(1);

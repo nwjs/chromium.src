@@ -4,6 +4,8 @@
 
 #include "third_party/blink/renderer/core/loader/anchor_element_interaction_tracker.h"
 
+#include <array>
+
 #include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
@@ -416,9 +418,6 @@ void AnchorElementInteractionTracker::OnPointerEvent(
   const AtomicString& event_type = pointer_event.type();
 
   if (event_type == event_type_names::kPointerdown) {
-    last_pointer_down_locations_[1] = last_pointer_down_locations_[0];
-    last_pointer_down_locations_[0] = pointer_event.screenY();
-
     if (auto* viewport_position_tracker =
             AnchorElementViewportPositionTracker::MaybeGetOrCreateFor(
                 *GetDocument())) {
@@ -518,41 +517,6 @@ void AnchorElementInteractionTracker::OnClickEvent(
           AnchorElementMetricsSender::GetForFrame(GetDocument()->GetFrame())) {
     sender->MaybeReportClickedMetricsOnClick(anchor);
   }
-
-  LocalFrame* frame = anchor.GetDocument().GetFrame();
-  if (!frame->IsMainFrame() || !frame->View()) {
-    return;
-  }
-
-  Screen* screen = frame->DomWindow()->screen();
-  const int screen_height = screen->height();
-  if (screen_height == 0) {
-    return;
-  }
-
-  const char* orientation_pattern =
-      screen->width() <= screen_height ? ".Portrait" : ".Landscape";
-  double click_y = click_event.screenY();
-  int normalized_click_y = base::ClampRound(100.0f * (click_y / screen_height));
-  base::UmaHistogramPercentage(
-      base::StrCat({"Blink.AnchorElementInteractionTracker.ClickLocationY",
-                    orientation_pattern}),
-      normalized_click_y);
-
-  if (last_pointer_down_locations_[1]) {
-    double click_distance = click_y - last_pointer_down_locations_[1].value();
-    // Because a click could happen both above and below the previous pointer
-    // down, |click_distance| can be any value between -|screen_height| and
-    // |screen_height| inclusive. We shift and scale it to be values between 0
-    // and 100 before recording to UMA.
-    int shifted_normalized_click_distance =
-        base::ClampRound(50.0f * (1 + click_distance / screen_height));
-    base::UmaHistogramPercentage(
-        base::StrCat({"Blink.AnchorElementInteractionTracker"
-                      ".ClickDistanceFromPreviousPointerDown",
-                      orientation_pattern}),
-        shifted_normalized_click_distance);
-  }
 }
 
 void AnchorElementInteractionTracker::HoverTimerFired(TimerBase*) {
@@ -647,7 +611,7 @@ AnchorElementInteractionTracker::FirstAnchorElementIncludingSelf(Node* node) {
 KURL AnchorElementInteractionTracker::GetHrefEligibleForPreloading(
     const HTMLAnchorElementBase& anchor) {
   KURL url = anchor.Href();
-  if (!url.ProtocolIsInHttpFamily()) {
+  if (!url.ProtocolIsInHttpFamily() || url.PotentiallyDanglingMarkup()) {
     return KURL();
   }
   if (base::FeatureList::IsEnabled(
@@ -816,7 +780,10 @@ void AnchorElementInteractionTracker::ModerateViewportHeuristicTimerFired(
     return;
   }
 
-  const KURL& url = largest_anchor_element_in_viewport_->Url();
+  KURL url = GetHrefEligibleForPreloading(*largest_anchor_element_in_viewport_);
+  if (url.IsEmpty()) {
+    return;
+  }
   // The matching moderate candidate is enacted via DocumentSpeculationRules,
   // and only when configured to enact (mirrors
   // PreloadingDecider::OnModerateViewportHeuristicTriggered).

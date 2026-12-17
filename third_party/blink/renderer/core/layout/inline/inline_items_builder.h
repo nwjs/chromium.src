@@ -163,13 +163,13 @@ class InlineItemsBuilderTemplate {
     DISALLOW_NEW();
 
     Member<const ComputedStyle> style;
-    unsigned item_index;
+    wtf_size_t item_index;
     bool should_create_box_fragment;
     FontHeight text_metrics;
 
     void Trace(Visitor* visitor) const { visitor->Trace(style); }
 
-    BoxInfo(unsigned item_index, const InlineItem& item);
+    BoxInfo(wtf_size_t item_index, const InlineItem& item);
     bool ShouldCreateBoxFragmentForChild(const BoxInfo& child) const;
     void SetShouldCreateBoxFragment(InlineItems* items);
   };
@@ -200,6 +200,7 @@ class InlineItemsBuilderTemplate {
   bool has_ruby_ = false;
   bool has_text_emphasis_ = false;
   bool is_block_level_ = true;
+  bool has_text_ = false;
   bool has_unicode_bidi_plain_text_ = false;
   bool is_bisect_line_break_disabled_ = false;
   bool is_score_line_break_disabled_ = false;
@@ -258,12 +259,12 @@ class InlineItemsBuilderTemplate {
   bool ShouldInsertBreakOpportunityAfterLeadingPreservedSpaces(
       StringView,
       const ComputedStyle&,
-      unsigned index = 0) const;
+      wtf_size_t index = 0) const;
   void InsertBreakOpportunityAfterLeadingPreservedSpaces(
       const TransformedString&,
       const ComputedStyle&,
       LayoutText*,
-      unsigned* start);
+      wtf_size_t* start);
 
   friend class InlineItemsBuilderTest;
 };

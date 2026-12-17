@@ -334,6 +334,11 @@ void WebUIReadOnlyOmnibox::ApplyCaretVisibility() {
   RequestUpdateWebUI();
 }
 
+void WebUIReadOnlyOmnibox::OnFocusChanged() {
+  update_propagator_->OnOmniboxFocusChanged(
+      controller()->edit_model()->has_focus());
+}
+
 void WebUIReadOnlyOmnibox::SetAccessibilityLabel(
     const std::u16string& display_text,
     const AutocompleteMatch& match,
@@ -855,7 +860,9 @@ WebUIReadOnlyOmnibox::OnTextInput(
     // Let the edit model unelide as well to match what we did on the
     // WebUI side.
     bool unelide_ok = controller()->edit_model()->Unelide();
-    CHECK(unelide_ok, base::NotFatalUntil::M162);
+    // TODO(crbug.com/591365443): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
+    DCHECK(unelide_ok);
     // It should produce the same text (the 'formatted full URL').
     // TODO(crbug.com/574837774): CHECK-exclusion: Convert to a CHECK once we
     // are confident it won't be triggered.
@@ -1063,12 +1070,15 @@ WebUIReadOnlyOmnibox::OnPointer(
     if (start_zero_suggest) {
       controller()->edit_model()->StartZeroSuggestRequest();
     }
+    const bool popup_was_open =
+        controller()->popup_state_manager()->popup_state() ==
+        OmniboxPopupState::kFull;
     update_propagator_->OpenOmniboxIfFullPopup(start_zero_suggest);
-    if (base::FeatureList::IsEnabled(
-            omnibox::kWebUIOmniboxFullPopupDoubleClick) &&
-        location_bar_) {
-      location_bar_->GetOmniboxPopupView()->SyncNativeStateToWebUI(
-          start_zero_suggest, /*show_full_url=*/false);
+    if (popup_was_open && location_bar_ &&
+        base::FeatureList::IsEnabled(
+            omnibox::kWebUIOmniboxFullPopupDoubleClick)) {
+      location_bar_->GetOmniboxPopupView()
+          ->SyncNativeStateToWebUIPreservingMatches();
     }
   }
   return base::ok(std::monostate());

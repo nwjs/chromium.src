@@ -11,7 +11,6 @@
 #include "android_webview/browser/http_headers/aw_header_interceptor_store.h"
 #include "android_webview/browser/http_headers/aw_origin_matched_header.h"
 #include "android_webview/browser/network_service/aw_browser_context_io_thread_handle.h"
-#include "base/containers/flat_set.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
@@ -20,6 +19,7 @@
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "services/network/public/cpp/request_destination.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "services/network/public/mojom/fetch_api.mojom-shared.h"
 #include "services/network/public/mojom/url_loader.mojom.h"
@@ -97,7 +97,8 @@ class AwProxyingURLLoaderFactory : public network::mojom::URLLoaderFactory {
   // WebView. If |intercept_only| parameter is true the loader created by
   // this factory will only execute the intercept callback
   // (shouldInterceptRequest), it will not propagate the request to the
-  // target factory.
+  // target factory. If |block_content_urls| is true, content:// requests fail
+  // with net::ERR_ACCESS_DENIED.
   AwProxyingURLLoaderFactory(
       std::optional<mojo::PendingRemote<network::mojom::CookieManager>>
           cookie_manager,
@@ -109,7 +110,10 @@ class AwProxyingURLLoaderFactory : public network::mojom::URLLoaderFactory {
       mojo::PendingRemote<network::mojom::URLLoaderFactory>
           target_factory_remote,
       bool intercept_only,
+      bool is_for_profile_initiated_prefetch,
       std::optional<SecurityOptions> security_options,
+      bool is_for_network_service,
+      bool block_content_urls,
       std::vector<scoped_refptr<AwOriginMatchedHeader>> origin_matched_headers,
       std::vector<InterceptorEntryPtr> profile_header_interceptors,
       std::vector<InterceptorEntryPtr> web_contents_header_interceptors,
@@ -128,6 +132,16 @@ class AwProxyingURLLoaderFactory : public network::mojom::URLLoaderFactory {
       const network::ResourceRequest& request,
       net::HttpRequestHeaders& cors_exempt_headers);
 
+  // Returns true if shouldInterceptRequest should be skipped for `request`
+  // because it is a profile-initiated prefetch. The decision is based on the
+  // type of factory the request was issued through, since the absence of a
+  // WebContents association is not sufficient to identify such requests
+  // (factories for service worker and shared worker subresources also have
+  // none).
+  static bool ShouldSkipInterceptForPrefetch(
+      const network::ResourceRequest& request,
+      bool is_for_profile_initiated_prefetch);
+
   // static
   static void CreateProxy(
       mojo::PendingRemote<network::mojom::CookieManager> cookie_manager,
@@ -138,7 +152,10 @@ class AwProxyingURLLoaderFactory : public network::mojom::URLLoaderFactory {
       mojo::PendingReceiver<network::mojom::URLLoaderFactory> loader,
       mojo::PendingRemote<network::mojom::URLLoaderFactory>
           target_factory_remote,
+      bool is_for_profile_initiated_prefetch,
       std::optional<SecurityOptions> security_options,
+      bool is_for_network_service,
+      bool block_content_urls,
       std::vector<scoped_refptr<AwOriginMatchedHeader>> origin_matched_headers,
       std::vector<InterceptorEntryPtr> profile_header_interceptors,
       std::vector<InterceptorEntryPtr> web_contents_header_interceptors,
@@ -193,7 +210,22 @@ class AwProxyingURLLoaderFactory : public network::mojom::URLLoaderFactory {
   // a response, the loader will abort loading.
   bool intercept_only_;
 
+  // True only when this factory was created for a profile-initiated prefetch
+  // (i.e. a `URLLoaderFactoryType::kPrefetch` factory not bound to a frame).
+  const bool is_for_profile_initiated_prefetch_;
+
   std::optional<SecurityOptions> security_options_;
+
+  // Whether this factory was created for the network service. See
+  // ContentBrowserClient::WillCreateURLLoaderFactory(). Factories that are not,
+  // such as the file:// subresource factory, have no CORS layer around this
+  // proxy, so |security_options_| is also applied to file:// responses provided
+  // by shouldInterceptRequest.
+  const bool is_for_network_service_;
+
+  // True if the renderer may not load content:// URLs. Such requests fail with
+  // net::ERR_ACCESS_DENIED.
+  const bool block_content_urls_;
 
   scoped_refptr<AwBrowserContextIoThreadHandle> browser_context_handle_;
 
@@ -202,10 +234,8 @@ class AwProxyingURLLoaderFactory : public network::mojom::URLLoaderFactory {
   // We record UMA when a non-local (so not file:// or content://) URL loads a
   // local resource. We only want to record once per destination type for a
   // given load. These sets track which ones have already been recorded.
-  base::flat_set<network::mojom::RequestDestination>
-      recorded_file_access_destinations_;
-  base::flat_set<network::mojom::RequestDestination>
-      recorded_content_access_destinations_;
+  network::RequestDestinationSet recorded_file_access_destinations_;
+  network::RequestDestinationSet recorded_content_access_destinations_;
 
   base::WeakPtrFactory<AwProxyingURLLoaderFactory> weak_factory_{this};
 };

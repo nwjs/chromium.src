@@ -7,11 +7,9 @@
 #include <algorithm>
 #include <optional>
 
-#include "base/byte_size.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
-#include "base/numerics/safe_conversions.h"
 #include "base/rand_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -90,47 +88,15 @@ BASE_FEATURE(kOptimizationGuidePredictionModelKillswitch,
 BASE_FEATURE(kOptimizationGuideModelExecution,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Whether the on device service is launched after a delay on startup to log
-// metrics.
-BASE_FEATURE(kLogOnDeviceMetricsOnStartup, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Whether to scan the full text when running the language detection in the text
-// safety classifier.
-BASE_FEATURE(kTextSafetyScanLanguageDetection,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Whether performance class should be fetched each startup or just after a
-// version update.
-BASE_FEATURE(kOnDeviceModelFetchPerformanceClassEveryStartup,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
 // Force show the AI page and all AI feature sub-pages in settings, even if they
 // would be unavailable otherwise. This is meant for development and test
 // purposes only.
 BASE_FEATURE(kAiSettingsPageForceAvailable, base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kOnDeviceModelPerformanceParams, base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kAnnotatedPageContentWithActionableElements,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kAnnotatedPageContentWithMediaData,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-const base::FeatureParam<std::string> kPerformanceClassListForOnDeviceModel{
-    &kOnDeviceModelPerformanceParams,
-    "compatible_on_device_performance_classes", "3,4,5,6"};
-
-const base::FeatureParam<std::string>
-    kLowTierPerformanceClassListForOnDeviceModel{
-        &kOnDeviceModelPerformanceParams,
-        "compatible_low_tier_on_device_performance_classes", "3,4"};
-
-const base::FeatureParam<std::string> kPerformanceClassListForImageInput{
-    &kOnDeviceModelPerformanceParams,
-    "compatible_on_device_performance_classes_image_input", "3,4,5,6"};
-
-BASE_FEATURE(kOnDeviceModelBackgroundDownload,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kBrokerModelSessionsForUntrustedProcesses,
@@ -145,6 +111,9 @@ BASE_FEATURE(kOptimizationGuideBypassFormsClassificationAuth,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kOptimizationGuideBypassPasswordChangeAuth,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kOptimizationGuideBypassReadAloudAuth,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Controls whether to enforce a timeout for subframe page content extraction.
@@ -401,45 +370,9 @@ GetPredictionModelVersionsInKillSwitch() {
   return killswitch_model_versions;
 }
 
-base::TimeDelta GetOnDeviceStartupMetricDelay() {
-  static const base::FeatureParam<base::TimeDelta> kOnDeviceStartupMetricDelay{
-      &kLogOnDeviceMetricsOnStartup, "on_device_startup_metric_delay",
-      base::Minutes(3)};
-  return kOnDeviceStartupMetricDelay.Get();
-}
-
 bool IsOnDeviceExecutionEnabled() {
   return base::FeatureList::IsEnabled(
       features::kOptimizationGuideModelExecution);
-}
-
-BASE_FEATURE(kOnDeviceModelCachesDiskSpaceCheck,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-bool IsFreeDiskSpaceTooLowForOnDeviceModelCachesBuild(
-    base::ByteSize free_disk_space_bytes) {
-  if (!base::FeatureList::IsEnabled(kOnDeviceModelCachesDiskSpaceCheck)) {
-    return false;
-  }
-  return base::MiB(base::saturated_cast<uint64_t>(
-             base::GetFieldTrialParamByFeatureAsInt(
-                 kOnDeviceModelCachesDiskSpaceCheck,
-                 "free_space_mb_required_to_build_caches",
-                 base::GiB(10).InMiB()))) >= free_disk_space_bytes;
-}
-
-base::ByteSize GetDiskSpaceRequiredForBackgroundOnDeviceModelInstall() {
-  return base::MiB(
-      base::saturated_cast<uint64_t>(base::GetFieldTrialParamByFeatureAsInt(
-          features::kOnDeviceModelBackgroundDownload,
-          "on_device_model_free_space_mb_required_to_background_install",
-          base::GiB(50).InMiB())));
-}
-
-bool IsFreeDiskSpaceSufficientForBackgroundOnDeviceModelInstall(
-    base::ByteSize free_disk_space_bytes) {
-  return GetDiskSpaceRequiredForBackgroundOnDeviceModelInstall() <=
-         free_disk_space_bytes;
 }
 
 std::optional<base::TimeDelta> GetSubframeGetAIPageContentTimeout() {

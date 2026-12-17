@@ -104,7 +104,10 @@ class FrameNode : public TypedNode<FrameNode> {
   // <fencedframe>). Unlike GetParentOrOuterDocumentOrEmbedder(), this does
   // not traverse to embedders (e.g. GuestViews). This is a constant over the
   // lifetime of the frame, except that it will always be null during the
-  // OnBeforeFrameNodeAdded() and OnFrameNodeRemoved() notifications.
+  // OnBeforeFrameNodeAdded() and OnFrameNodeRemoved() notifications, and that
+  // the outer document of a <persistentwidget> root can change or become null
+  // (see FrameNodeObserver::OnParentOrOuterDocumentChanged()). The latter only
+  // happens if blink::features::kPersistentWidgetAPI is enabled.
   //
   // This method is equivalent to RenderFrameHost::GetParentOrOuterDocument().
   virtual const FrameNode* GetParentOrOuterDocument() const = 0;
@@ -113,7 +116,10 @@ class FrameNode : public TypedNode<FrameNode> {
   // which will either be a parent (for <iframe>s) or outer document (for
   // <fencedframe> or an embedder (e.g. GuestViews)). This is a constant over
   // the lifetime of the frame, except that it will always be null during the
-  // OnBeforeFrameNodeAdded() and OnFrameNodeRemoved() notifications.
+  // OnBeforeFrameNodeAdded() and OnFrameNodeRemoved() notifications, and that
+  // the outer document of a <persistentwidget> root can change or become null
+  // (see FrameNodeObserver::OnParentOrOuterDocumentChanged()). The latter only
+  // happens if blink::features::kPersistentWidgetAPI is enabled.
   //
   // This method is equivalent to
   // RenderFrameHost::GetParentOrOuterDocumentOrEmbedder().
@@ -249,8 +255,8 @@ class FrameNode : public TypedNode<FrameNode> {
   virtual bool HasFreezingOriginTrialOptOut() const = 0;
 
   // Returns the ViewportIntersection of this frame. For the outermost main
-  // frame, this always returns kIntersecting. For child frames, this is
-  // initially kUnknown, and is initialized during layout when the viewport
+  // frame, this always returns `kIntersecting`. For child frames, this is
+  // initially `kUnknown`, and is initialized during layout when the viewport
   // intersection is first calculated.
   virtual ViewportIntersection GetViewportIntersection() const = 0;
 
@@ -261,11 +267,12 @@ class FrameNode : public TypedNode<FrameNode> {
   // account, as opposed to `PageNode::IsVisible()`.
   virtual Visibility GetVisibility() const = 0;
 
-  // Returns true if this frame is intersecting with a large area of the
-  // viewport. Note that this can not return true if `GetViewportIntersection()`
-  // returns kNotIntersecting. Also, this property is assumed to be true if its
-  // value is unknown.
-  virtual bool IsIntersectingLargeArea() const = 0;
+  // Returns the `ViewportIntersectionArea` of this frame. For outermost main
+  // frames, this is always `kLarge`. Clamped to `kUnknown` when
+  // `GetViewportIntersection()` is `kUnknown`, and to `kSmallOrNone` when
+  // `GetViewportIntersection()` is `kNotRendered` or
+  // `kRenderedOutOfViewport`.
+  virtual ViewportIntersectionArea GetViewportIntersectionArea() const = 0;
 
   // Returns true if the frame is deemed important. This means that the frame
   // had been interacted with by the user, or is intersecting with a large area
@@ -273,11 +280,6 @@ class FrameNode : public TypedNode<FrameNode> {
   // containing page. If the page is not visible, the frame should not be
   // considered important, regardless of this value.
   virtual bool IsImportant() const = 0;
-
-  // Returns false if the frame is not rendered, e.g. because it has
-  // `display: none`. A non-rendered frame is not visible, but a visible frame
-  // is not necessarily rendered.
-  virtual bool IsRendered() const = 0;
 
   // Returns a proxy to the RenderFrameHost associated with this node. The
   // proxy may only be dereferenced on the UI thread.
@@ -373,6 +375,16 @@ class FrameNodeObserver : public base::CheckedObserver {
 
   // Notifications of property changes.
 
+  // Invoked when the outer document of an inner frame root changes while the
+  // frame node is in the graph. This only happens for the root of a
+  // <persistentwidget> inner frame tree, which can outlive or move between
+  // embedding documents. The new outer document, which can be null if the
+  // inner frame root is detached, is returned by GetParentOrOuterDocument().
+  // `previous_parent_or_outer_document` is the previously returned value.
+  virtual void OnParentOrOuterDocumentChanged(
+      const FrameNode* frame_node,
+      const FrameNode* previous_parent_or_outer_document) {}
+
   // Invoked when the IsActive property changes.
   virtual void OnIsActiveChanged(const FrameNode* frame_node) {}
 
@@ -441,8 +453,8 @@ class FrameNodeObserver : public base::CheckedObserver {
   virtual void OnFrameVisibilityChanged(const FrameNode* frame_node,
                                         FrameNode::Visibility previous_value) {}
 
-  // Invoked when the `IsIntersectingLargeArea()` property changes.
-  virtual void OnIsIntersectingLargeAreaChanged(const FrameNode* frame_node) {}
+  // Invoked when the `GetViewportIntersectionArea()` property changes.
+  virtual void OnViewportIntersectionAreaChanged(const FrameNode* frame_node) {}
 
   // Invoked when the `IsImportant` property changes.
   virtual void OnIsImportantChanged(const FrameNode* frame_node) {}

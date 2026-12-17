@@ -34,10 +34,12 @@ class OmniboxEverywherePageHandler
 
   // omnibox_everywhere::mojom::PageHandler:
   void ShowContextActionMenu(const gfx::Rect& anchor_rect) override;
+  void OpenFileUploadDialog(bool is_image) override;
   void ShowOverflowMenu(const gfx::Rect& anchor_rect,
                         ui::mojom::MenuSourceType source_type) override;
   void SetIsComposebox(bool is_composebox) override;
   void OnDismissMostVisited() override;
+  void OnLensSearchClicked() override;
 
   // Forwards context menu / composebox events to the WebUI page.
   void OnContextMenuClosed();

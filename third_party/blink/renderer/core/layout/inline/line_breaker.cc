@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <ranges>
 
+#include "base/check.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/layout/block_break_token.h"
 #include "third_party/blink/renderer/core/layout/constraint_space.h"
@@ -193,8 +194,8 @@ inline bool IsBreakableSpaceOrOtherSeparator(UChar c) {
 }
 
 inline bool IsAllBreakableSpaces(const String& string,
-                                 unsigned start,
-                                 unsigned end) {
+                                 wtf_size_t start,
+                                 wtf_size_t end) {
   DCHECK_GE(end, start);
   return StringView(string, start, end - start)
       .IsAllSpecialCharacters<IsBreakableSpace>();
@@ -312,14 +313,14 @@ LayoutUnit ComputeFloatAncestorInlineEndSize(const ConstraintSpace& space,
 
 // See LineBreaker::SplitTextIntoSegments().
 void CollectCharIndex(void* context,
-                      unsigned char_index,
+                      wtf_size_t char_index,
                       Glyph,
                       gfx::Vector2dF,
                       float,
                       bool,
                       CanvasRotationInVertical,
                       const SimpleFontData*) {
-  auto* index_list = static_cast<Vector<unsigned>*>(context);
+  auto* index_list = static_cast<Vector<wtf_size_t>*>(context);
   wtf_size_t size = index_list->size();
   if (size > 0 && index_list->at(size - 1) == char_index)
     return;
@@ -339,6 +340,13 @@ LayoutUnit MaxLineWidth(const LineInfo& base_line,
     max = std::max(max, line.Width());
   }
   return max;
+}
+
+bool HasBreakAnywhereIfOverflow(const LineInfo& line_info) {
+  return std::ranges::any_of(line_info.Results(),
+                             [](const InlineItemResult& item_result) {
+                               return item_result.break_anywhere_if_overflow;
+                             });
 }
 
 // Represents data associated with an `InlineItemResult`.
@@ -364,8 +372,8 @@ class FastMinTextContext {
 
   // Add the width between the `start_offset` and the `end_offset`.
   void Add(const ShapeResult& shape_result,
-           unsigned start_offset,
-           unsigned end_offset,
+           wtf_size_t start_offset,
+           wtf_size_t end_offset,
            bool has_hyphen,
            InlineItemResult& item_result) {
     LayoutUnit width = shape_result.CachedWidth(start_offset, end_offset);
@@ -378,8 +386,8 @@ class FastMinTextContext {
 
   // Hyphenate the `word` and add all parts.
   void AddHyphenated(const ShapeResult& shape_result,
-                     unsigned start_offset,
-                     unsigned end_offset,
+                     wtf_size_t start_offset,
+                     wtf_size_t end_offset,
                      bool has_hyphen,
                      InlineItemResult& item_result,
                      const Hyphenation& hyphenation,
@@ -397,7 +405,7 @@ class FastMinTextContext {
     const LayoutUnit hyphen_inline_size = HyphenInlineSize(item_result);
     LayoutUnit max_part_width;
     for (const wtf_size_t location : locations) {
-      const unsigned part_start_offset = start_offset + location;
+      const wtf_size_t part_start_offset = start_offset + location;
       LayoutUnit part_width =
           shape_result.CachedWidth(part_start_offset, end_offset);
       if (has_hyphen) {
@@ -425,7 +433,15 @@ inline bool LineBreaker::ShouldAutoWrap(const ComputedStyle& style) const {
   if (disallow_auto_wrap_) [[unlikely]] {
     return false;
   }
+  if (line_clamp_ellipsis_width_ && override_break_anywhere_) [[unlikely]] {
+    return true;
+  }
   return style.ShouldWrapLine();
+}
+
+inline bool LineBreaker::DefersBreakAnywhereToParent() const {
+  return parent_breaker_ &&
+         RuntimeEnabledFeatures::RubyOverflowWrapDeferToOuterLineEnabled();
 }
 
 void LineBreaker::UpdateAvailableWidth() {
@@ -580,7 +596,7 @@ void LineBreaker::SetBreakAt(const LineBreakPoint& offset) {
 }
 
 inline InlineItemResult* LineBreaker::AddItem(const InlineItem& item,
-                                              unsigned end_offset,
+                                              wtf_size_t end_offset,
                                               LineInfo* line_info) {
   if (item.Type() != InlineItem::kOpenRubyColumn) {
     DCHECK_EQ(&item, items_data_->items[current_.item_index]);
@@ -844,6 +860,11 @@ void LineBreaker::PrepareNextLine(LineInfo* line_info) {
   line_info->SetIsStartOfParagraph(current_.IsZero() ||
                                    previous_line_had_forced_break_);
   line_info->SetLineStyle(node_, *items_data_, use_first_line_style_);
+  if (sub_line_style_) [[unlikely]] {
+    // Use the style of the <ruby> or <rt> rather than the container, for the
+    // initial `current_style_` and for `ComputeCurrentStyle()`.
+    line_info->OverrideLineStyle(*sub_line_style_);
+  }
 
   DCHECK(!line_info->TextIndent());
   const ComputedStyle& style = line_info->LineStyle();
@@ -865,7 +886,10 @@ void LineBreaker::PrepareNextLine(LineInfo* line_info) {
   //   <p>...<span>....</span></p>
   // When the line wraps in <span>, the 2nd line needs to start with the style
   // of the <span>.
-  override_break_anywhere_ = false;
+  // A sub-LineBreaker for <ruby> doesn't retry with `override_break_anywhere_`
+  // by itself. It inherits the state from the parent, which retries if needed.
+  override_break_anywhere_ = DefersBreakAnywhereToParent() &&
+                             parent_breaker_->override_break_anywhere_;
   disable_phrase_ = false;
   disable_score_line_break_ = false;
   disable_bisect_line_break_ = false;
@@ -942,10 +966,6 @@ void LineBreaker::NextLine(LineInfo* line_info) {
   //    before a forced new-line.
   //  - During min/max content sizing (to correctly determine the line width).
   //
-  // With line-clamp, the entire contents of the line can be replaced by an
-  // ellipsis. This can only happen when the non-displaced line would create a
-  // line box, and the line box is still created after the replacement.
-  //
   // TODO(kojii): There are cases where we need to PlaceItems() without creating
   // line boxes. These cases need to be reviewed.
   const bool should_create_line_box =
@@ -958,26 +978,6 @@ void LineBreaker::NextLine(LineInfo* line_info) {
   if (line_clamp_ellipsis_width_ &&
       (!should_create_line_box || line_info->IsBlockInInline())) {
     line_clamp_ellipsis_width_ = LayoutUnit();
-  }
-
-  // If the line-clamp ellipsis would overflow, the entire line is replaced.
-  if (line_clamp_ellipsis_width_ && !CanFitOnLine()) {
-    Rewind(0, line_info);
-    line_info->SetIsLastLine(false);
-
-    // We only mark the line as overflowing (which matters for determining if
-    // it gets pushed down by floats) if the ellipsis itself wouldn't fit.
-    // We can't rely on AvailableWidth() here, since it gets clamped to be
-    // non-negative after the ellipsis width gets subtracted, so we need to
-    // check the line opportunity as well.
-    bool has_overflow = !AvailableWidth() &&
-                        line_opportunity_.AvailableInlineSize().AddEpsilon() <
-                            line_clamp_ellipsis_width_;
-    line_info->SetHasOverflow(has_overflow);
-
-    // Overflow disables score and bisect line breaking, but if we fixed the
-    // overflow by replacing the whole line, then we can reenable bisect.
-    disable_bisect_line_break_ = has_overflow;
   }
 
   if (!should_create_line_box) {
@@ -1007,6 +1007,15 @@ void LineBreaker::NextLine(LineInfo* line_info) {
   if (!results.empty() && results.back().IsRubyColumn()) {
     ruby_break_token_ = results.back().ruby_column->end_ruby_break_token;
   }
+#if DCHECK_IS_ON()
+  if (RuntimeEnabledFeatures::RubyHandleOverflowBreakTokenEnabled() &&
+      !results.empty()) {
+    for (wtf_size_t i = 0; i < results.size() - 1; ++i) {
+      DCHECK(!results[i].IsRubyColumn() ||
+             !results[i].ruby_column->end_ruby_break_token);
+    }
+  }
+#endif
   if (mode_ == LineBreakerMode::kContent) {
     line_info->SetBreakToken(CreateBreakToken(*line_info));
   }
@@ -1236,7 +1245,7 @@ bool LineBreaker::CanBreakAfter(const InlineItem& item) const {
     return can_break_after;
   }
   // Bidi controls produced by kOpenRubyColumn/kCloseRubyColumn are ignorable.
-  unsigned ignorable_bidi_length = IgnorableBidiControlLength(item);
+  wtf_size_t ignorable_bidi_length = IgnorableBidiControlLength(item);
   if (ignorable_bidi_length > 0u) {
     // When `item` is followed by a <ruby>, remove the bidi controls from the
     // text so that they don't affect the break opportunity; e.g., a preserved
@@ -1336,7 +1345,8 @@ const InlineItem* LineBreaker::TryGetAtomicInlineItemAfter(
   return nullptr;
 }
 
-unsigned LineBreaker::IgnorableBidiControlLength(const InlineItem& item) const {
+wtf_size_t LineBreaker::IgnorableBidiControlLength(
+    const InlineItem& item) const {
   size_t start_item_index = item.Index() + 1;
   for (const auto& item_i_ptr : base::span(Items()).subspan(
            start_item_index, end_item_index_ - start_item_index)) {
@@ -1483,8 +1493,8 @@ void LineBreaker::HandleText(const InlineItem& item,
       state_ = LineBreakState::kTrailing;
       if (item_result->item->Style()->ShouldPreserveWhiteSpaces() &&
           IsBreakableSpace(Text()[item_result->EndOffset() - 1])) {
-        unsigned end_index = base::checked_cast<unsigned>(
-            item_result - line_info->Results().data());
+        wtf_size_t end_index =
+            CheckedDistance(line_info->MutableResults()->data(), item_result);
         if (!parent_breaker_ || end_index > 0u) {
           Rewind(end_index, line_info);
         }
@@ -1537,6 +1547,12 @@ void LineBreaker::HandleText(const InlineItem& item,
   trailing_whitespace_ = WhitespaceState::kUnknown;
   position_ += item_result->inline_size;
   MoveToNextOf(item);
+
+  // When ellipsizing because of line-clamp, non-wrappable items that overflow
+  // can trigger break-anywhere behavior.
+  if (line_clamp_ellipsis_width_) {
+    HandleOverflowIfNeeded(line_info);
+  }
 }
 
 // In SVG <text>, we produce InlineItemResult split into segments partitioned
@@ -1551,7 +1567,7 @@ void LineBreaker::SplitTextIntoSegments(const InlineItem& item,
   DCHECK_EQ(current_.text_offset, item.StartOffset());
 
   const ShapeResult& shape = *item.TextShapeResult();
-  const unsigned num_glyphs = shape.NumGlyphs();
+  const wtf_size_t num_glyphs = shape.NumGlyphs();
   if (num_glyphs == 0 || !needs_svg_segmentation_) {
     InlineItemResult* result = AddItem(item, line_info);
     result->should_create_line_box = true;
@@ -1564,13 +1580,13 @@ void LineBreaker::SplitTextIntoSegments(const InlineItem& item,
     return;
   }
 
-  Vector<unsigned> index_list;
+  Vector<wtf_size_t> index_list;
   index_list.reserve(num_glyphs);
   shape.ForEachGlyph(0, CollectCharIndex, &index_list);
   if (shape.IsRtl())
     index_list.Reverse();
   wtf_size_t size = index_list.size();
-  unsigned glyph_start = current_.text_offset;
+  wtf_size_t glyph_start = current_.text_offset;
   for (wtf_size_t i = 0; i < size; ++i) {
 #if DCHECK_IS_ON()
     // The first glyph index can be greater than StartIndex() if the leading
@@ -1580,7 +1596,7 @@ void LineBreaker::SplitTextIntoSegments(const InlineItem& item,
     else
       DCHECK_EQ(glyph_start, index_list[i]);
 #endif
-    unsigned glyph_end = i + 1 < size ? index_list[i + 1] : shape.EndIndex();
+    wtf_size_t glyph_end = i + 1 < size ? index_list[i + 1] : shape.EndIndex();
     StringView text_view(Text());
     bool should_split = i == size - 1;
     for (; glyph_start < glyph_end;
@@ -1704,11 +1720,14 @@ LineBreaker::BreakResult LineBreaker::BreakText(
   // Use kNoResultIfOverflow if 'break-word' and we're trying to break normally
   // because if this item overflows, we will rewind and break line again. The
   // overflowing ShapeResult is not needed.
-  if (break_anywhere_if_overflow_ && !override_break_anywhere_)
+  // A sub-LineBreaker for <ruby> doesn't retry, and requires `shape_result`.
+  if (break_anywhere_if_overflow_ && !override_break_anywhere_ &&
+      !DefersBreakAnywhereToParent()) {
     breaker.SetNoResultIfOverflow();
+  }
 
 #if DCHECK_IS_ON()
-  unsigned try_count = 0;
+  wtf_size_t try_count = 0;
 #endif
   LayoutUnit inline_size;
   ShapingLineBreaker::Result result;
@@ -1847,7 +1866,7 @@ bool LineBreaker::BreakTextAtPreviousBreakOpportunity(
   DCHECK(!is_text_combine_);
 
   // TODO(jfernandez): Should we use the non-hangable-run-end instead ?
-  unsigned break_opportunity = break_iterator_.PreviousBreakOpportunity(
+  wtf_size_t break_opportunity = break_iterator_.PreviousBreakOpportunity(
       item_result->EndOffset() - 1, item_result->StartOffset());
   if (break_opportunity <= item_result->StartOffset())
     return false;
@@ -1893,12 +1912,12 @@ bool LineBreaker::HandleTextForFastMinContent(InlineItemResult* item_result,
   DCHECK(&shape_result);
 
   // Break the text at every break opportunity and measure each word.
-  unsigned start_offset = item_result->StartOffset();
+  wtf_size_t start_offset = item_result->StartOffset();
   DCHECK_LT(start_offset, item.EndOffset());
   DCHECK_EQ(shape_result.StartIndex(), item.StartOffset());
   DCHECK_GE(start_offset, shape_result.StartIndex());
-  const unsigned item_end_offset = item.EndOffset();
-  unsigned end_offset = item_end_offset;
+  const wtf_size_t item_end_offset = item.EndOffset();
+  wtf_size_t end_offset = item_end_offset;
 
   bool should_break_at_first_opportunity = false;
   const LayoutUnit indent = line_info->TextIndent();
@@ -1949,13 +1968,13 @@ bool LineBreaker::HandleTextForFastMinContent(InlineItemResult* item_result,
   }
 
   shape_result.EnsurePositionData();
-  const unsigned saved_start_offset = break_iterator_.StartOffset();
+  const wtf_size_t saved_start_offset = break_iterator_.StartOffset();
   FastMinTextContext context;
   const String& text = Text();
   const ComputedStyle& item_style = *item.Style();
   const bool should_break_spaces = item_style.ShouldBreakSpaces();
-  unsigned next_break = 0;
-  unsigned non_hangable_run_end = 0;
+  wtf_size_t next_break = 0;
+  wtf_size_t non_hangable_run_end = 0;
   bool can_break_after = false;
   while (start_offset < end_offset) {
     // TODO(crbug.com/332328872): `following()` scans back to the start of the
@@ -2084,8 +2103,8 @@ void LineBreaker::HandleEmptyText(const InlineItem& item, LineInfo* line_info) {
 
 // Re-shape the specified range of |InlineItem|.
 const ShapeResult* LineBreaker::ShapeText(const InlineItem& item,
-                                          unsigned start,
-                                          unsigned end,
+                                          wtf_size_t start,
+                                          wtf_size_t end,
                                           ShapeOptions options) {
   ShapeResult* shape_result = nullptr;
   if (!items_data_->segments) {
@@ -2140,7 +2159,7 @@ void LineBreaker::AppendCandidates(const InlineItemResult& item_result,
 
     // The returned position is in the external coordinate system set by
     // `SetBasePosition`, not the internal one of the `ShapeResult`.
-    float PositionForOffset(unsigned offset) const {
+    float PositionForOffset(wtf_size_t offset) const {
       DCHECK_GE(offset, shape_result_start_index);
       const float position = shape_result->CachedPositionForOffset(
           offset - shape_result_start_index);
@@ -2157,7 +2176,7 @@ void LineBreaker::AppendCandidates(const InlineItemResult& item_result,
       DCHECK_EQ(adjusted, PositionForOffset(offset));
     }
 
-    unsigned PreviousSafeToBreakOffset(unsigned offset) const {
+    wtf_size_t PreviousSafeToBreakOffset(wtf_size_t offset) const {
       // Unlike `PositionForOffset`, `PreviousSafeToBreakOffset` takes the
       // "external" offset that takes care of `StartIndex()`.
       return shape_result->CachedPreviousSafeToBreakOffset(offset);
@@ -2406,12 +2425,12 @@ bool LineBreaker::CanBreakInside(const InlineItemResult& item_result) {
 const ShapeResultView* LineBreaker::TruncateLineEndResult(
     const LineInfo& line_info,
     const InlineItemResult& item_result,
-    unsigned end_offset) {
+    wtf_size_t end_offset) {
   DCHECK(item_result.item);
   const InlineItem& item = *item_result.item;
 
   // Check given offsets require to truncate |item_result.shape_result|.
-  const unsigned start_offset = item_result.StartOffset();
+  const wtf_size_t start_offset = item_result.StartOffset();
   const ShapeResultView* source_result = item_result.shape_result.Get();
   DCHECK(source_result);
   DCHECK_GE(start_offset, source_result->StartIndex());
@@ -2423,7 +2442,7 @@ const ShapeResultView* LineBreaker::TruncateLineEndResult(
     return ShapeResultView::Create(source_result, start_offset, end_offset);
   }
 
-  unsigned last_safe = source_result->PreviousSafeToBreakOffset(end_offset);
+  wtf_size_t last_safe = source_result->PreviousSafeToBreakOffset(end_offset);
   DCHECK_LE(last_safe, end_offset);
   // TODO(abotella): Shouldn't last_safe <= start_offset trigger a reshaping?
   if (last_safe == end_offset || last_safe <= start_offset) {
@@ -2503,12 +2522,13 @@ void LineBreaker::HandleTrailingSpaces(const InlineItem& item,
     InlineItemResults* item_results = line_info->MutableResults();
     DCHECK(!item_results->empty());
     item_results->back().can_break_after = true;
-  } else if (!style.ShouldBreakSpaces()) {
+  } else if (!style.ShouldBreakSpaces() &&
+             !(line_clamp_ellipsis_width_ && override_break_anywhere_)) {
     // Find the end of the run of space characters in this item.
     // Other white space characters (e.g., tab) are not included in this item.
     DCHECK(style.ShouldBreakOnlyAfterWhiteSpace() ||
            unicode::IsOtherSpaceSeparator(text[current_.text_offset]));
-    unsigned end = current_.text_offset;
+    wtf_size_t end = current_.text_offset;
     while (end < item.EndOffset() &&
            IsBreakableSpaceOrOtherSeparator(text[end]))
       end++;
@@ -2580,8 +2600,8 @@ void LineBreaker::RewindTrailingOpenTags(LineInfo* line_info) {
        std::views::reverse(item_results)) {
     DCHECK(item_result.item);
     if (item_result.item->Type() != InlineItem::kOpenTag) {
-      unsigned end_index =
-          base::checked_cast<unsigned>(&item_result - item_results.data() + 1);
+      wtf_size_t end_index =
+          CheckedDistance(item_results.data(), &item_result) + 1;
       if (end_index < item_results.size()) {
         const InlineItemResult& end_item_result = item_results[end_index];
         const InlineItemTextIndex end = end_item_result.Start();
@@ -3089,7 +3109,7 @@ void LineBreaker::HandleAtomicInline(const InlineItem& item,
   bool ignore_overflow_if_negative_margin = false;
   if (state_ == LineBreakState::kContinue && remaining_width < 0 &&
       (!parent_breaker_ || auto_wrap_)) {
-    const unsigned item_index = current_.item_index;
+    const wtf_size_t item_index = current_.item_index;
     DCHECK_EQ(item_index, item.Index());
     HandleOverflow(line_info);
     if (!line_info->HasOverflow() || item_index != current_.item_index) {
@@ -3212,7 +3232,7 @@ void LineBreaker::ComputeMinMaxContentSizeForBlockChild(
   DCHECK(IsComputingContentSize() || mode == LineBreakerMode::kMaxContent ||
          mode == LineBreakerMode::kMinContent);
   if (mode == LineBreakerMode::kMaxContent && size_cache) {
-    const unsigned item_index = item.Index();
+    const wtf_size_t item_index = item.Index();
     item_result->inline_size = (*size_cache)[item_index];
     return;
   }
@@ -3248,7 +3268,7 @@ void LineBreaker::ComputeMinMaxContentSizeForBlockChild(
       if (size_cache->empty()) {
         size_cache->resize(Items().size());
       }
-      const unsigned item_index = item.Index();
+      const wtf_size_t item_index = item.Index();
       (*size_cache)[item_index] = result.sizes.max_size + inline_margins;
     }
     return;
@@ -3397,10 +3417,15 @@ bool LineBreaker::HandleRuby(LineInfo* line_info, LayoutUnit retry_size) {
     annotation_data = ruby_token->annotation_data;
   }
   const InlineItem& item = *Items()[open_column_item_index];
+  auto annotation_style =
+      [this](const AnnotationBreakTokenData& data) -> const ComputedStyle& {
+    return Items()[data.start_item_index]->GetLayoutObject()->Style();
+  };
 
   LineInfo base_line_info = CreateSubLineInfo(
-      base_start, base_end_index, LineBreakerMode::kMaxContent, kIndefiniteSize,
-      trailing_whitespace_, /* disable_trailing_whitespace_collapsing */ true);
+      base_start, base_end_index, *current_style_, LineBreakerMode::kMaxContent,
+      kIndefiniteSize, trailing_whitespace_,
+      /* disable_trailing_whitespace_collapsing */ true);
   base_line_info.OverrideLineStyle(*current_style_);
   base_line_info.SetIsRubyBase();
   base_line_info.UpdateTextAlign();
@@ -3409,11 +3434,11 @@ bool LineBreaker::HandleRuby(LineInfo* line_info, LayoutUnit retry_size) {
   HeapVector<LineInfo, 1> annotation_line_list;
   annotation_line_list.reserve(number_of_annotations);
   for (const auto& data : annotation_data) {
-    annotation_line_list.push_back(CreateSubLineInfo(
-        data.start, data.end_item_index, LineBreakerMode::kMaxContent,
-        kIndefiniteSize, WhitespaceState::kLeading));
-    annotation_line_list.back().OverrideLineStyle(
-        Items()[data.start_item_index]->GetLayoutObject()->Style());
+    annotation_line_list.push_back(
+        CreateSubLineInfo(data.start, data.end_item_index,
+                          annotation_style(data), LineBreakerMode::kMaxContent,
+                          kIndefiniteSize, WhitespaceState::kLeading));
+    annotation_line_list.back().OverrideLineStyle(annotation_style(data));
   }
 
   LayoutUnit ruby_size = MaxLineWidth(base_line_info, annotation_line_list);
@@ -3433,14 +3458,14 @@ bool LineBreaker::HandleRuby(LineInfo* line_info, LayoutUnit retry_size) {
       // Recreate lines because lines created with LineBreakerMode::kMaxContent
       // are not usable in InlineLayoutAlgorithm.
       base_line_info = CreateSubLineInfo(
-          base_start, base_end_index, LineBreakerMode::kContent,
-          kIndefiniteSize, trailing_whitespace_,
+          base_start, base_end_index, *current_style_,
+          LineBreakerMode::kContent, kIndefiniteSize, trailing_whitespace_,
           /* disable_trailing_whitespace_collapsing */ true);
       for (wtf_size_t i = 0; i < annotation_data.size(); ++i) {
         annotation_line_list[i] = CreateSubLineInfo(
             annotation_data[i].start, annotation_data[i].end_item_index,
-            LineBreakerMode::kContent, kIndefiniteSize,
-            WhitespaceState::kLeading);
+            annotation_style(annotation_data[i]), LineBreakerMode::kContent,
+            kIndefiniteSize, WhitespaceState::kLeading);
       }
     }
 
@@ -3461,8 +3486,9 @@ bool LineBreaker::HandleRuby(LineInfo* line_info, LayoutUnit retry_size) {
   LayoutUnit base_target = retry_size == kIndefiniteSize
                                ? (available * base_intrinsic_size / ruby_size)
                                : retry_size - 1;
-  base_line_info = CreateSubLineInfo(base_start, base_end_index, mode_,
-                                     base_target, trailing_whitespace_);
+  base_line_info =
+      CreateSubLineInfo(base_start, base_end_index, *current_style_, mode_,
+                        base_target, trailing_whitespace_);
   // We assume a base LineInfo contains at least one InlineItemResult.
   // If it's zero, we can't adjust LogicalRubyColumns on bidi reorder.
   CHECK_GT(base_line_info.Results().size(), 0u);
@@ -3490,7 +3516,8 @@ bool LineBreaker::HandleRuby(LineInfo* line_info, LayoutUnit retry_size) {
       }
     }
     line = CreateSubLineInfo(annotation_data[i].start,
-                             annotation_data[i].end_item_index, mode, limit,
+                             annotation_data[i].end_item_index,
+                             annotation_style(annotation_data[i]), mode, limit,
                              WhitespaceState::kLeading);
     annotation_is_broken = annotation_is_broken || line.GetBreakToken();
   }
@@ -3501,6 +3528,13 @@ bool LineBreaker::HandleRuby(LineInfo* line_info, LayoutUnit retry_size) {
                           annotation_data, ruby_size, ruby_token, *line_info);
   result->ruby_column->start_ruby_break_token = ruby_token;
   result->may_break_inside = true;
+  if (RuntimeEnabledFeatures::RubyOverflowWrapDeferToOuterLineEnabled()) {
+    // Sub-LineBreakers don't retry for `overflow-wrap`. Let this LineBreaker
+    // retry instead. See `DefersBreakAnywhereToParent()`.
+    result->break_anywhere_if_overflow |=
+        HasBreakAnywhereIfOverflow(base_line_info) ||
+        std::ranges::any_of(annotation_line_list, HasBreakAnywhereIfOverflow);
+  }
   position_ += ruby_size;
 
   // If the base line and annotation lines have no BreakToken, we should add
@@ -3583,6 +3617,7 @@ bool LineBreaker::IsMonolithicRuby(
 LineInfo LineBreaker::CreateSubLineInfo(
     InlineItemTextIndex start,
     wtf_size_t end_item_index,
+    const ComputedStyle& line_style,
     LineBreakerMode mode,
     LayoutUnit limit,
     WhitespaceState initial_whitespace_state,
@@ -3603,6 +3638,9 @@ LineInfo LineBreaker::CreateSubLineInfo(
   sub_line_breaker.disallow_auto_wrap_ = disallow_auto_wrap;
   sub_line_breaker.SetInputRange(start, end_item_index,
                                  initial_whitespace_state, this);
+  if (RuntimeEnabledFeatures::RubySubLineUsesRubyStyleEnabled()) {
+    sub_line_breaker.sub_line_style_ = &line_style;
+  }
   if (RuntimeEnabledFeatures::TabSizeInRubyBaseEnabled()) {
     // Tab stops occur at points that are multiples of the tab size from the
     // starting content edge of the preserved tab’s nearest block container
@@ -3663,6 +3701,13 @@ InlineItemResult* LineBreaker::AddRubyColumnResult(
 
   column_result->text_offset.end = annotation_line_list[0].EndTextOffset();
   column_result->should_create_line_box = true;
+  if (RuntimeEnabledFeatures::RubyDeferFloatsEnabled() &&
+      (HasUnpositionedFloats(base_line_info.Results()) ||
+       std::ranges::any_of(annotation_line_list, [](const LineInfo& line) {
+         return HasUnpositionedFloats(line.Results());
+       }))) {
+    column_result->has_unpositioned_floats = true;
+  }
   column_result->can_break_after = CanBreakAfterRubyColumn(
       *column_result, annotation_data_list[0].end_item_index);
 
@@ -3709,13 +3754,13 @@ bool LineBreaker::CanBreakAfterRubyColumn(
   // Populate `text_content` with column_result's base text and text content
   // after `column_result`.
   StringBuilder text_content;
-  unsigned base_text_length =
+  wtf_size_t base_text_length =
       base_line.EndTextOffset() - base_line.StartOffset();
   text_content.Append(
       StringView(Text(), base_line.StartOffset(), base_text_length));
   const InlineItem& next_item = *Items()[column_end_item_index];
   DCHECK_EQ(next_item.Type(), InlineItem::kCloseRubyColumn);
-  unsigned ignorable_bidi_length = 1 + IgnorableBidiControlLength(next_item);
+  wtf_size_t ignorable_bidi_length = 1 + IgnorableBidiControlLength(next_item);
   text_content.Append(
       StringView(Text(), next_item.StartOffset() + ignorable_bidi_length));
   LazyLineBreakIterator break_iterator(break_iterator_,
@@ -3736,6 +3781,8 @@ bool LineBreaker::ShouldPushFloatAfterLine(
 
   LayoutUnit inline_margin_size =
       ComputeMarginBoxInlineSizeForUnpositionedFloat(unpositioned_float);
+  // Ensure `NeedsCollectInlines` isn't set, or it may cause security risks.
+  CHECK(!node_.GetLayoutBox()->NeedsCollectInlines());
 
   LayoutUnit used_size = position_ + inline_margin_size +
                          ComputeFloatAncestorInlineEndSize(
@@ -3809,6 +3856,15 @@ void LineBreaker::HandleFloat(const InlineItem& item,
   // If we are currently computing our min/max-content size, simply append the
   // unpositioned floats to |LineInfo| and abort.
   if (IsComputingContentSize() || mode_ != LineBreakerMode::kContent) {
+    return;
+  }
+
+  // Defer floats inside ruby sub-lines to InlineLayoutAlgorithm::CreateLine()
+  // because sub-LineBreakers use a temporary ExclusionSpace and sub-LineInfo
+  // whose parallel-flow break tokens are not propagated to the outer line.
+  if (parent_breaker_ && RuntimeEnabledFeatures::RubyDeferFloatsEnabled()) {
+    DCHECK(!float_break_token);
+    item_result->has_unpositioned_floats = true;
     return;
   }
 
@@ -3923,13 +3979,13 @@ void LineBreaker::UpdateLineOpportunity() {
 
 // Restore the states changed by `HandleFloat` to before
 // `item_results[new_end]`.
-void LineBreaker::RewindFloats(unsigned new_end,
+void LineBreaker::RewindFloats(wtf_size_t new_end,
                                LineInfo& line_info,
                                InlineItemResults& item_results) {
   for (const InlineItemResult& item_result :
        base::span(item_results).subspan(new_end)) {
     if (item_result.positioned_float) {
-      const unsigned item_index = item_result.item_index;
+      const wtf_size_t item_index = item_result.item_index;
       line_info.RemoveParallelFlowBreakToken(item_index);
 
       // Adjust `leading_floats_index_` if this is a leading float. See
@@ -3937,7 +3993,7 @@ void LineBreaker::RewindFloats(unsigned new_end,
       if (item_index < leading_floats_.HandledIndex()) {
         const bool use_leading_float_item_index =
             RuntimeEnabledFeatures::RubySkipLeadingFloatsEnabled();
-        for (unsigned i = 0; i < leading_floats_.Count(); ++i) {
+        for (wtf_size_t i = 0; i < leading_floats_.Count(); ++i) {
           if (use_leading_float_item_index
                   ? leading_floats_.At(i).item_index == item_index
                   : leading_floats_.At(i).positioned_float.layout_result ==
@@ -3951,8 +4007,18 @@ void LineBreaker::RewindFloats(unsigned new_end,
         }
       }
 
-      *exclusion_space_ = item_result.exclusion_space_before_position_float;
-      UpdateLineOpportunity();
+      // Only restore `exclusion_space_` and recompute the line opportunity when
+      // a subsequent float actually modified it. `ScoreLineBreaker` uses a
+      // synthetic `LineLayoutOpportunity` at offset 0, where re-querying an
+      // unchanged exclusion space would overwrite its width or mismatch
+      // offsets.
+      if (*exclusion_space_ !=
+              item_result.exclusion_space_before_position_float ||
+          !RuntimeEnabledFeatures::
+              ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) {
+        *exclusion_space_ = item_result.exclusion_space_before_position_float;
+        UpdateLineOpportunity();
+      }
       break;
     }
   }
@@ -4151,13 +4217,13 @@ void LineBreaker::HandleOverflow(LineInfo* line_info) {
   LayoutUnit width_to_rewind = position_ - available_width;
 
   // Keep track of the shortest break opportunity.
-  unsigned break_before = 0;
+  wtf_size_t break_before = 0;
 
   // True if there is at least one item that has `break-word`.
   bool has_break_anywhere_if_overflow = break_anywhere_if_overflow_;
 
   // Search for a break opportunity that can fit.
-  for (unsigned i = item_results->size(); i;) {
+  for (wtf_size_t i = item_results->size(); i;) {
     InlineItemResult* item_result = &(*item_results)[--i];
     has_break_anywhere_if_overflow |= item_result->break_anywhere_if_overflow;
 
@@ -4226,7 +4292,7 @@ void LineBreaker::HandleOverflow(LineInfo* line_info) {
           DCHECK_LT(item_result->EndOffset(), item.EndOffset());
 
           // If this is the last item, adjust it to accommodate the change.
-          const unsigned new_end = i + 1;
+          const wtf_size_t new_end = i + 1;
           CHECK_LE(new_end, item_results->size());
           if (new_end == item_results->size()) {
             position_ =
@@ -4264,6 +4330,11 @@ void LineBreaker::HandleOverflow(LineInfo* line_info) {
         const auto& rewound_ruby_column = *item_result->ruby_column;
         const LineInfo& base_line = rewound_ruby_column.base_line;
         Rewind(i, line_info);
+        if (RuntimeEnabledFeatures::RubyHandleOverflowBreakTokenEnabled()) {
+          // `Rewind(i)` discards any items after `i`, so an earlier recorded
+          // `break_before` is now stale.
+          break_before = 0;
+        }
         HandleRuby(line_info, base_line.Width());
         const LineInfo& new_base_line =
             line_info->Results().back().ruby_column->base_line;
@@ -4315,7 +4386,8 @@ void LineBreaker::HandleOverflow(LineInfo* line_info) {
     return;
   }
 
-  if (!override_break_anywhere_ && has_break_anywhere_if_overflow) {
+  if (!override_break_anywhere_ && has_break_anywhere_if_overflow &&
+      !DefersBreakAnywhereToParent()) {
     // Overflow occurred but `overflow-wrap` is set. Change the break type and
     // retry the line breaking.
     override_break_anywhere_ = true;
@@ -4347,6 +4419,17 @@ void LineBreaker::HandleOverflow(LineInfo* line_info) {
   // If there was a break opportunity, the overflow should stop there.
   if (break_before) {
     RewindOverflow(break_before, line_info);
+    return;
+  }
+
+  // If the loop above broke a ruby column at `i > 0` without shortening it and
+  // found no earlier break opportunity, `current_` points into the middle of
+  // the ruby base. Finish the line here so BreakLine() does not continue from
+  // the middle of the base and drop `end_ruby_break_token` in NextLine().
+  if (RuntimeEnabledFeatures::RubyHandleOverflowBreakTokenEnabled() &&
+      !item_results->empty() && item_results->back().IsRubyColumn() &&
+      item_results->back().ruby_column->end_ruby_break_token) {
+    state_ = LineBreakState::kDone;
     return;
   }
 
@@ -4390,13 +4473,13 @@ void LineBreaker::RetryAfterOverflow(LineInfo* line_info,
 
 // Rewind to |new_end| on overflow. If trailable items follow at |new_end|, they
 // are included (not rewound).
-void LineBreaker::RewindOverflow(unsigned new_end, LineInfo* line_info) {
+void LineBreaker::RewindOverflow(wtf_size_t new_end, LineInfo* line_info) {
   const InlineItemResults& item_results = line_info->Results();
   DCHECK_LT(new_end, item_results.size());
 
-  unsigned open_tag_count = 0;
+  wtf_size_t open_tag_count = 0;
   const String& text = Text();
-  for (unsigned index = new_end; index < item_results.size(); index++) {
+  for (wtf_size_t index = new_end; index < item_results.size(); ++index) {
     const InlineItemResult& item_result = item_results[index];
     DCHECK(item_result.item);
     const InlineItem& item = *item_result.item;
@@ -4488,7 +4571,7 @@ void LineBreaker::RewindOverflow(unsigned new_end, LineInfo* line_info) {
   }
 }
 
-void LineBreaker::Rewind(unsigned new_end, LineInfo* line_info) {
+void LineBreaker::Rewind(wtf_size_t new_end, LineInfo* line_info) {
   InlineItemResults& item_results = *line_info->MutableResults();
   DCHECK_LT(new_end, item_results.size());
   if (last_rewind_) {
@@ -4559,7 +4642,7 @@ void LineBreaker::Rewind(unsigned new_end, LineInfo* line_info) {
 // items sequentially, the current style is updated on open/close tag. When
 // rewinding, this function computes the style for the specified item.
 const ComputedStyle& LineBreaker::ComputeCurrentStyle(
-    unsigned item_result_index,
+    wtf_size_t item_result_index,
     LineInfo* line_info) const {
   const InlineItemResults& item_results = line_info->Results();
 
@@ -4643,9 +4726,7 @@ void LineBreaker::SetCurrentStyleForce(const ComputedStyle& style) {
           break;
         case EWordBreak::kBreakWord:
           line_break_type = LineBreakType::kNormal;
-          // overflow-wrap doesn't take effect if the line has a line-clamp
-          // ellipsis, and neither does `word-break: break-word`.
-          break_anywhere_if_overflow_ = !line_clamp_ellipsis_width_;
+          break_anywhere_if_overflow_ = true;
           break;
         case EWordBreak::kKeepAll:
           line_break_type = LineBreakType::kKeepAll;
@@ -4662,16 +4743,16 @@ void LineBreaker::SetCurrentStyleForce(const ComputedStyle& style) {
           break_anywhere_if_overflow_ = false;
           break;
       }
-      if (!break_anywhere_if_overflow_ && !line_clamp_ellipsis_width_) {
+      if (!break_anywhere_if_overflow_) {
         // `overflow-wrap: anywhere` affects both layout and min-content, while
         // `break-word` affects layout but not min-content.
-        // This only takes effect if this line doesn't have a line-clamp
-        // ellipsis.
+        // We can also break anywhere if we're ellipsizing because of line-clamp
         const EOverflowWrap overflow_wrap = style.OverflowWrap();
         break_anywhere_if_overflow_ =
             overflow_wrap == EOverflowWrap::kAnywhere ||
             (overflow_wrap == EOverflowWrap::kBreakWord &&
-             mode_ == LineBreakerMode::kContent);
+             mode_ == LineBreakerMode::kContent) ||
+            line_clamp_ellipsis_width_;
       }
       if (break_anywhere_if_overflow_) [[unlikely]] {
         if (override_break_anywhere_) [[unlikely]] {
@@ -4697,6 +4778,18 @@ void LineBreaker::SetCurrentStyleForce(const ComputedStyle& style) {
       disable_score_line_break_ = true;
     } else {
       break_iterator_.SetBreakSpace(BreakSpaceType::kAfterSpaceRun);
+    }
+  } else if (line_clamp_ellipsis_width_) {
+    break_anywhere_if_overflow_ = true;
+    if (override_break_anywhere_) {
+      // Behaves like `white-space: break-spaces; line-break: anywhere; hyphens:
+      // none`. In this case, `ShouldAutoWrap` returns true.
+      break_iterator_.SetStrictness(LineBreakStrictness::kDefault);
+      break_iterator_.SetBreakType(LineBreakType::kBreakCharacter);
+      break_iterator_.EnableSoftHyphen(false);
+      break_iterator_.SetBreakSpace(BreakSpaceType::kAfterEverySpace);
+      hyphenation_ = nullptr;
+      disable_score_line_break_ = true;
     }
   }
 }
@@ -4788,7 +4881,7 @@ const InlineBreakToken* LineBreaker::CreateBreakToken(
       line_clamp_ellipsis_width_ && line_info.Results().empty();
 
   DCHECK_EQ(line_info.HasForcedBreak(), is_forced_break_);
-  unsigned flags =
+  uint32_t flags =
       (is_forced_break_ ? InlineBreakToken::kIsForcedBreak : 0) |
       (line_info.UseFirstLineStyle() ? InlineBreakToken::kUseFirstLineStyle
                                      : 0) |

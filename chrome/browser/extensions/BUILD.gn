@@ -576,6 +576,7 @@ source_set("extensions") {
     "//chrome/browser/ui/webui:favicon_source",
     "//chrome/browser/ui/webui:theme_source",
     "//chrome/browser/ui/webui:webui_util",
+    "//chrome/browser/ui/webui/sanitized_image:sanitized_image_source",
     "//chrome/browser/undo",
     "//chrome/browser/update_client",
     "//chrome/common",
@@ -596,6 +597,7 @@ source_set("extensions") {
     "//components/enterprise",
     "//components/enterprise/browser/identifiers",
     "//components/enterprise/browser/promotion",
+    "//components/enterprise/isolated_mode",
     "//components/favicon/content",
     "//components/guest_view/buildflags",
     "//components/guest_view/common",
@@ -710,6 +712,7 @@ source_set("extensions") {
       "//chrome/browser/ui/android/tab_model",
       "//components/content_settings/browser",
       "//components/optimization_guide/core:features",
+      "//ui/android",
     ]
 
     if (enable_desktop_android_extensions) {
@@ -873,6 +876,13 @@ source_set("extensions") {
       ]
     }
 
+    if (is_linux || is_mac || is_win || is_android) {
+      sources += [
+        "api/proxy_override_rules/proxy_override_rules_modifiability_observer.cc",
+        "api/proxy_override_rules/proxy_override_rules_modifiability_observer.h",
+      ]
+    }
+
     allow_circular_includes_from += [
       # autofill generated pref includes
       # extensions/api/settings_private/generated_pref.h.
@@ -933,7 +943,6 @@ source_set("extensions") {
       "//chrome/app/vector_icons",
       "//chrome/browser:font_pref",
       "//chrome/browser:primitives",
-      "//chrome/browser/accessibility/tree_fixing:prefs",
       "//chrome/browser/affiliations",
       "//chrome/browser/apps:user_type_filter",
       "//chrome/browser/chooser_controller",
@@ -1288,6 +1297,7 @@ source_set("extensions") {
       "//ash/constants",
       "//ash/keyboard/ui:resources_grit_grit",
       "//ash/public/cpp",
+      "//ash/strings",
       "//ash/webui/camera_app_ui",
       "//ash/webui/camera_app_ui:mojo_bindings",
       "//ash/webui/file_manager/untrusted_resources:file_manager_untrusted_resources",
@@ -1356,7 +1366,6 @@ source_set("extensions") {
       # TODO(crbug.com/40230380): Find an appropriate spot for vpn_provider.
       "//chrome/browser/chromeos/extensions/vpn_provider",
       "//chrome/browser/chromeos/extensions/wm",
-      "//chrome/browser/chromeos/platform_keys",
       "//chrome/browser/chromeos/policy/dlp",
       "//chrome/browser/devtools",
       "//chrome/browser/nearby_sharing/common",
@@ -1402,6 +1411,7 @@ source_set("extensions") {
       "//chromeos/ash/experiences/arc",
       "//chromeos/ash/experiences/arc:arc_app_constants",
       "//chromeos/ash/experiences/guest_os/virtual_machines",
+      "//chromeos/ash/experiences/settings_ui",
       "//chromeos/ash/services/assistant/public/cpp",
       "//chromeos/ash/services/ime/public/mojom",
       "//chromeos/components/disks:prefs",
@@ -1423,9 +1433,11 @@ source_set("extensions") {
       "//chromeos/ui/base",
       "//chromeos/ui/clipboard_history",
       "//chromeos/version",
+      "//components/account_id",
       "//components/constrained_window",
       "//components/crash/content/browser/error_reporting",
       "//components/drive",
+      "//components/session_manager/core",
       "//components/user_manager",
       "//extensions/browser/api/virtual_keyboard_private:virtual_keyboard_delegate",
       "//media/capture:capture_lib",
@@ -1684,7 +1696,10 @@ static_library("test_support") {
     "//url",
   ]
 
-  public_deps = [ "//chrome/browser/extensions:test_extension_system" ]
+  public_deps = [
+    "//chrome/browser/extensions:test_extension_system",
+    "//chrome/test/base:mixin_based_in_process_browser_test",
+  ]
 
   if (is_android) {
     sources += [
@@ -1793,7 +1808,10 @@ if (enable_extensions) {
       # dependencies that require us linking against the whole //c/b.
       "//chrome/browser",
 
-      # Pull test-specific stubs for symbols needed by //c/b.
+      # Pull test-specific stubs for symbols needed by //c/b (e.g. the
+      # chrome_elf-provided IsTemporaryUserDataDirectoryCreatedForHeadless() on
+      # Windows). Migrating this fuzzer off //chrome/test:test_support needs
+      # dedicated win-libfuzzer validation; left for a follow-up.
       "//chrome/test:test_support",
     ]
     if (toolkit_views) {
@@ -1814,6 +1832,7 @@ source_set("chrome_extensions_browser_client") {
     "//chrome/browser/app_mode",
     "//chrome/browser/content_settings:content_settings_factory",
     "//chrome/browser/download",
+    "//chrome/browser/enterprise/connectors/reporting",
     "//chrome/browser/enterprise/isolated_mode",
     "//chrome/browser/extensions",
     "//chrome/browser/extensions/api/runtime",
@@ -1834,6 +1853,8 @@ source_set("chrome_extensions_browser_client") {
     "//chrome/browser/usb",
     "//components/content_settings/core/browser",
     "//components/embedder_support:user_agent",
+    "//components/enterprise/buildflags",
+    "//components/policy/core/common:common_constants",
     "//components/privacy_sandbox:privacy_sandbox_prefs",
     "//components/proxy_config",
     "//components/safe_browsing/content/browser",
@@ -1865,6 +1886,7 @@ source_set("chrome_extensions_browser_client") {
     deps += [
       "//chrome/browser/custom_handlers",
       "//chrome/browser/web_applications",
+      "//chrome/browser/web_applications/isolated_web_apps",
       "//components/webapps/isolated_web_apps",
     ]
   }
@@ -2066,19 +2088,25 @@ source_set("unit_tests") {
     "//chrome/browser/gcm",
     "//chrome/browser/media/router:test_support",
     "//chrome/browser/net",
+    "//chrome/browser/notifications:test_support",
     "//chrome/browser/policy:test_support",
     "//chrome/browser/prefs",
     "//chrome/browser/preloading/prefetch/no_state_prefetch",
+    "//chrome/browser/profiles:profile_test_util",
     "//chrome/browser/resources:component_extension_resources_grit",
     "//chrome/browser/search_engines",
+    "//chrome/browser/signin:identity_test_support",
     "//chrome/browser/supervised_user:test_support",
     "//chrome/browser/sync",
     "//chrome/browser/tab_list:test_support",
     "//chrome/browser/themes",
+    "//chrome/browser/ui/browser_window/test:test_support",
     "//chrome/browser/ui/extensions",
+    "//chrome/browser/ui/navigator",
     "//chrome/browser/ui/supervised_user",
+    "//chrome/browser/ui/webui/top_chrome",
     "//chrome/browser/update_client",
-    "//chrome/test:test_support",
+    "//chrome/common:test_support",
     "//chrome/test/base:chrome_render_view_host_test_harness",
     "//chrome/test/base:chrome_test_scoped_utils",
     "//chrome/test/base:test_switches",
@@ -2121,6 +2149,7 @@ source_set("unit_tests") {
     "//services/data_decoder/public/cpp:test_support",
     "//services/network:test_support",
     "//services/service_manager/public/cpp/test:test_support",
+    "//sql:test_support",
     "//testing/gmock",
     "//testing/gtest",
     "//third_party/zlib/google:zip",
@@ -2258,6 +2287,7 @@ source_set("unit_tests") {
       "//chrome/browser/ash/extensions",
       "//chrome/browser/ash/login/quick_unlock",
       "//chrome/browser/ash/login/smart_lock",
+      "//chrome/browser/ash/login/test:user_session_test_environment_delegate",
       "//chrome/browser/ash/login/users",
       "//chrome/browser/ash/printing",
       "//chrome/browser/ash/scanning",
@@ -2268,6 +2298,7 @@ source_set("unit_tests") {
       "//chrome/browser/prefs:util",
       "//chrome/browser/printing",
       "//chrome/test:test_support_unit",
+      "//chromeos/ash/components/browser_context_helper",
       "//chromeos/ash/components/disks:test_support",
       "//chromeos/ash/components/file_manager:constants",
       "//chromeos/ash/components/network:test_support",
@@ -2406,6 +2437,7 @@ source_set("browser_tests") {
     "api/search/search_api_browsertest.cc",
     "api/sessions/sessions_apitest.cc",
     "api/settings_overrides/settings_overrides_browsertest.cc",
+    "api/sidebar/sidebar_apitest.cc",
     "api/storage/settings_apitest.cc",
     "api/system_display/system_display_extension_apitest.cc",
     "api/system_network/system_network_apitest.cc",
@@ -2470,6 +2502,7 @@ source_set("browser_tests") {
     "extension_install_prompt_browsertest.cc",
     "extension_keybinding_browsertest.cc",
     "extension_modules_apitest.cc",
+    "extension_mojo_js_browsertest.cc",
     "extension_override_apitest.cc",
     "extension_secure_context_browsertest.cc",
     "extension_tab_util_browsertest.cc",
@@ -2498,6 +2531,7 @@ source_set("browser_tests") {
     "permissions/site_permissions_helper_browsertest.cc",
     "process_map_browsertest.cc",
     "renderer_initialization_browsertest.cc",
+    "renderer_startup_helper_browsertest.cc",
     "sandboxed_pages_apitest.cc",
     "script_executor_browsertest.cc",
     "service_worker_apitest.cc",
@@ -2537,6 +2571,7 @@ source_set("browser_tests") {
     "//chrome/browser:chrome_browser_main",
     "//chrome/browser:chrome_content_browser_client",
     "//chrome/browser:platform_util_internal",
+    "//chrome/browser/actor:test_support",
     "//chrome/browser/autocomplete:aim_eligibility_service",
     "//chrome/browser/bookmarks",
     "//chrome/browser/content_settings",
@@ -2549,11 +2584,14 @@ source_set("browser_tests") {
     "//chrome/browser/feedback",
     "//chrome/browser/gcm",
     "//chrome/browser/glic",
+    "//chrome/browser/glic:glic_metrics",
     "//chrome/browser/glic/test_support",
     "//chrome/browser/infobars",
     "//chrome/browser/lifetime:termination_notification",
+    "//chrome/browser/media/webrtc:test_support",
     "//chrome/browser/net",
     "//chrome/browser/new_tab_page",
+    "//chrome/browser/notifications:test_support",
     "//chrome/browser/permissions",
     "//chrome/browser/picture_in_picture",
     "//chrome/browser/policy:test_support",
@@ -2561,21 +2599,29 @@ source_set("browser_tests") {
     "//chrome/browser/prefs",
     "//chrome/browser/prefs:util",
     "//chrome/browser/preloading:prefs",
+    "//chrome/browser/profiles:profile_test_util",
     "//chrome/browser/profiles/keep_alive",
     "//chrome/browser/push_messaging",
     "//chrome/browser/push_messaging:service_impl_public",
     "//chrome/browser/pwc",
     "//chrome/browser/reading_list",
+    "//chrome/browser/renderer_context_menu:test_support",
     "//chrome/browser/renderer_host",
+    "//chrome/browser/resource_coordinator",
     "//chrome/browser/resource_coordinator:utils",
     "//chrome/browser/resources:component_extension_resources_grit",
+    "//chrome/browser/safe_browsing:test_support",
+    "//chrome/browser/search_engine_choice",
     "//chrome/browser/search_engines",
     "//chrome/browser/sessions",
+    "//chrome/browser/signin:identity_test_support",
+    "//chrome/browser/signin:test_support",
     "//chrome/browser/speech",
     "//chrome/browser/sync",
     "//chrome/browser/tab_list",
     "//chrome/browser/task_manager:test_support",
     "//chrome/browser/ui:browser_live_tab_context",
+    "//chrome/browser/ui:recently_audible_helper",
     "//chrome/browser/ui:ui_features",
     "//chrome/browser/ui:view_ids",
     "//chrome/browser/ui/autofill",
@@ -2593,22 +2639,48 @@ source_set("browser_tests") {
     "//chrome/browser/ui/webui/extensions:browser_tests",
     "//chrome/browser/ui/zoom",
     "//chrome/browser/web_applications/proto",
+    "//chrome/common:test_support",
     "//chrome/test:platform_browser_tests",
     "//chrome/test/base:browser_test_waiters",
     "//chrome/test/base:profile_lifecycle_test_utils",
     "//chrome/test/base:test_launcher_utils",
     "//chrome/test/base:testing_browser_process",
+    "//chrome/test/base:testing_profile",
     "//chrome/test/base:tracing",
     "//chrome/test/base:web_ui_test_support",
+    "//components/bookmarks/test",
+    "//components/gcm_driver:test_support",
+    "//components/gcm_driver/instance_id:test_support",
+    "//components/guest_view/browser",
+    "//components/guest_view/browser:test_support",
+    "//components/policy/core/common:test_support",
+    "//components/search_engines:test_support",
+    "//components/signin/public/base:test_support",
+    "//components/signin/public/identity_manager:test_support",
+    "//components/sync:test_support",
+    "//components/update_client",
+    "//components/update_client:test_support",
+    "//services/device/public/cpp:test_support",
   ]
   if (is_android) {
     deps += [
       "//chrome/test:test_support_jni_headers",
       "//chrome/test/base:android_ui_test_utils",
+      "//components/input",
+      "//third_party/jni_zero",
+      "//ui/android",
+      "//ui/events",
+    ]
+  } else {
+    deps += [
+      "//chrome/browser/ui/web_applications/test:test_support_ui",
+      "//chrome/browser/web_applications:web_applications_test_support",
     ]
   }
   deps += [
+    "//chrome/test/base:test_switches",
     "//components/autofill/content/browser",
+    "//components/autofill/content/browser:test_support",
     "//components/back_forward_cache",
     "//components/bookmarks/managed",
     "//components/contextual_tasks/public:feature_list",
@@ -2616,14 +2688,12 @@ source_set("browser_tests") {
     "//components/enterprise:test_support",
     "//components/enterprise/browser/promotion",
     "//components/enterprise/device_trust/core:device_trust_service",
-    "//components/enterprise/isolated_mode",
+    "//components/enterprise/isolated_mode:test_support",
     "//components/infobars/content",
     "//components/infobars/core",
     "//components/javascript_dialogs",
     "//components/media_device_salt",
     "//components/privacy_sandbox:privacy_sandbox_settings_headers",
-    "//components/privacy_sandbox/privacy_sandbox_attestations",
-    "//components/privacy_sandbox/privacy_sandbox_attestations:test_support",
     "//components/proxy_config",
     "//components/reading_list/core:test_support",
     "//components/security_interstitials/content:security_interstitial_page",
@@ -2639,8 +2709,10 @@ source_set("browser_tests") {
     "//extensions/common:test_support",
     "//extensions/renderer",
     "//extensions/strings",
+    "//printing/buildflags",
     "//services/network/public/cpp:ip_address_space_overrides_test_utils",
     "//ui/base:ozone_buildflags",
+    "//ui/base:test_support",
     "//ui/base/idle",
     "//ui/base/idle:test_support",
     "//ui/menus",
@@ -2714,7 +2786,9 @@ source_set("browser_tests") {
     }
   } else {
     deps += [
+      "//chrome/browser:shell_integration",
       "//chrome/browser/extensions/api/contextual_tasks_private:browser_tests",
+      "//chrome/browser/external_protocol",
       "//chrome/browser/ui:browser_command_controller",
       "//chrome/browser/ui:browser_commands",
       "//chrome/browser/ui:browser_tabstrip",
@@ -2726,6 +2800,7 @@ source_set("browser_tests") {
       "//chrome/browser/ui/webui/interstitials:browser_tests",
       "//chrome/browser/ui/webui/location_internals:browser_tests",
       "//chrome/browser/ui/webui/policy:browser_tests",
+      "//chrome/browser/web_applications/isolated_web_apps",
       "//components/keep_alive_registry",
       "//components/webapps/isolated_web_apps/test_support",
     ]
@@ -2822,7 +2897,6 @@ source_set("browser_tests") {
       "//chrome/browser/chromeos/extensions/telemetry/api:browser_tests",
       "//chrome/browser/chromeos/extensions/vpn_provider",
       "//chrome/browser/chromeos/extensions/wm",
-      "//chrome/browser/chromeos/platform_keys",
       "//chrome/browser/chromeos/policy/dlp/test:test_support",
       "//chrome/browser/error_reporting:test_support",
       "//chrome/browser/extensions/api/enterprise_platform_keys_private:browser_tests",
@@ -2939,9 +3013,6 @@ source_set("browser_tests") {
       "api/system_storage/storage_api_test_util.h",
       "api/system_storage/system_storage_apitest.cc",
       "api/system_storage/system_storage_eject_apitest.cc",
-      "api/tab_capture/tab_capture_performance_test_base.cc",
-      "api/tab_capture/tab_capture_performance_test_base.h",
-      "api/tab_capture/tab_capture_performancetest.cc",
       "api/tabs/execute_script_apitest.cc",
       "api/user_scripts/user_scripts_uitest.cc",
       "api/webrtc_from_web_accessible_resource_browsertest.cc",
@@ -2991,7 +3062,6 @@ source_set("browser_tests") {
       "process_manager_browsertest.cc",
       "process_util_browsertest.cc",
       "protocol_handler_apitest.cc",
-      "renderer_startup_helper_browsertest.cc",
       "scoped_test_mv2_enabler_browsertest.cc",
       "script_injection_tracker_browsertest.cc",
       "shared_worker_apitest.cc",
@@ -3178,7 +3248,6 @@ source_set("browser_tests") {
       "//components/drive:test_support",
       "//components/embedder_support:user_agent",
       "//components/enterprise:test_support",
-      "//components/guest_view/browser:test_support",
       "//components/history_clusters/history_clusters_internals/webui",
       "//components/history_clusters/history_clusters_internals/webui:constants",
       "//components/keep_alive_registry",
@@ -3198,6 +3267,7 @@ source_set("browser_tests") {
       "//components/web_package",
       "//components/webauthn/core/browser:test_support",
       "//extensions/browser:crx_installer",
+      "//extensions/browser:cws_item_service_proto",
       "//extensions/browser:test_support",
       "//extensions/browser:webstore_installer",
       "//extensions/browser/api:extensions_api_client",
@@ -3212,7 +3282,6 @@ source_set("browser_tests") {
       "//extensions/renderer:unit_test_support",
       "//google_apis/common:test_support",
       "//google_apis/drive",
-      "//pdf:features",
       "//services/network/public/cpp:ip_address_space_overrides_test_utils",
       "//ui/accessibility:test_support",
       "//ui/actions:actions_headers",
@@ -3318,6 +3387,7 @@ source_set("interactive_ui_tests") {
     deps += [
       ":extensions",
       ":test_support",
+      "//apps:test_support",
       "//base",
       "//base/test:test_support",
       "//build:chromeos_buildflags",
@@ -3326,6 +3396,7 @@ source_set("interactive_ui_tests") {
       "//chrome/browser/apps/platform_apps:browser_test_support",
       "//chrome/browser/devtools:test_support",
       "//chrome/browser/infobars",
+      "//chrome/browser/notifications:test_support",
       "//chrome/browser/omnibox",
       "//chrome/browser/profiles:profile",
       "//chrome/browser/search_engines",
@@ -3337,9 +3408,15 @@ source_set("interactive_ui_tests") {
       "//chrome/browser/ui/views/extensions:extensions_toolbar_desktop",
       "//chrome/browser/ui/views/infobars",
       "//chrome/test/base:browser_test_waiters",
+      "//chrome/test/base:chrome_test_path_utils",
+      "//chrome/test/base:chrome_test_utils",
+      "//chrome/test/base:interactive_test_utils",
+      "//chrome/test/base:ui_test_utils",
+      "//chrome/test/interaction",
       "//components/feed:feature_list",
       "//components/infobars/content",
       "//components/infobars/core",
+      "//components/zoom:test_support",
       "//content/public/browser",
       "//content/test:test_support",
       "//extensions:test_support",
@@ -3347,7 +3424,11 @@ source_set("interactive_ui_tests") {
       "//extensions/browser:crx_installer",
       "//extensions/browser:test_support",
       "//extensions/common",
+      "//extensions/common:test_support",
+      "//net:test_support",
       "//ui/base:ozone_buildflags",
+      "//ui/base:test_support",
+      "//ui/views:test_support",
     ]
 
     if (!is_chromeos) {

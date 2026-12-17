@@ -5,6 +5,8 @@
 #include "ui/base/x/x11_display_util.h"
 
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/x/connection.h"
 
 namespace ui {
 
@@ -206,6 +208,70 @@ TEST(X11DisplayUtilTest, GetDisplayRefreshInterval) {
   EXPECT_EQ(
       GetDisplayRefreshInterval(displays, 0, gfx::Rect(2000, 100, 800, 600)),
       k60Hz);
+}
+
+// Mirrored outputs (e.g. `xrandr --same-as`) have identical bounds and should
+// be reported as a single display.
+TEST(X11DisplayUtilTest, RemoveMirroredDisplays) {
+  std::vector<display::Display> displays;
+  displays.emplace_back(10, gfx::Rect(0, 0, 1920, 1080));
+  displays.emplace_back(11, gfx::Rect(1920, 0, 2560, 1440));
+  displays.emplace_back(12, gfx::Rect(0, 0, 1920, 1080));
+  size_t primary_display_index = 1;
+  RemoveMirroredDisplays(displays, primary_display_index);
+  ASSERT_EQ(displays.size(), 2u);
+  EXPECT_EQ(displays[0].id(), 10);
+  EXPECT_EQ(displays[1].id(), 11);
+  EXPECT_EQ(primary_display_index, 1u);
+
+  // A primary display that mirrors an earlier display replaces it.
+  displays.emplace_back(12, gfx::Rect(0, 0, 1920, 1080));
+  primary_display_index = 2;
+  RemoveMirroredDisplays(displays, primary_display_index);
+  ASSERT_EQ(displays.size(), 2u);
+  EXPECT_EQ(displays[0].id(), 12);
+  EXPECT_EQ(displays[1].id(), 11);
+  EXPECT_EQ(primary_display_index, 0u);
+}
+
+// Panels on any monitor, including ones on an edge shared with another
+// monitor, reduce that monitor's work area (https://crbug.com/40217761).
+TEST(X11DisplayUtilTest, SetGtkWorkAreas) {
+  std::vector<display::Display> displays;
+  displays.emplace_back(0, gfx::Rect(0, 0, 1920, 1080));
+  displays.emplace_back(1, gfx::Rect(1920, 0, 3840, 2160));
+  // A 40px panel at the top of the first monitor and an 80px panel on the
+  // left edge of the second, as listed in _GTK_WORKAREAS_D0 by mutter.
+  SetGtkWorkAreas(
+      displays, {gfx::Rect(0, 40, 1920, 1040), gfx::Rect(2000, 0, 3760, 2160)});
+  EXPECT_EQ(displays[0].work_area(), gfx::Rect(0, 40, 1920, 1040));
+  EXPECT_EQ(displays[1].work_area(), gfx::Rect(2000, 0, 3760, 2160));
+
+  // Work area insets are scaled to DIPs along with the bounds.
+  displays[1].set_device_scale_factor(2.0f);
+  ConvertDisplayBoundsToDips(&displays, 0);
+  EXPECT_EQ(displays[0].work_area(), gfx::Rect(0, 40, 1920, 1040));
+  EXPECT_EQ(displays[1].bounds(), gfx::Rect(1920, 270, 1920, 1080));
+  EXPECT_EQ(displays[1].work_area(), gfx::Rect(1960, 270, 1880, 1080));
+}
+
+// GtkUi folds the font scale (Xft.dpi / 96) into the primary scale, so it can
+// legitimately be less than 1. The fallback must accept such scales like the
+// XRandR path does.
+TEST(X11DisplayUtilTest, GetFallbackDisplayListScaleBelowOne) {
+  constexpr float kScale = 0.921875f;
+  size_t primary_display_index = 1;
+  std::vector<display::Display> displays =
+      GetFallbackDisplayList(kScale, &primary_display_index);
+  ASSERT_EQ(displays.size(), 1u);
+  EXPECT_EQ(primary_display_index, 0u);
+
+  const auto& screen = x11::Connection::Get()->default_screen();
+  const gfx::Rect bounds_px(screen.width_in_pixels, screen.height_in_pixels);
+  EXPECT_EQ(displays[0].device_scale_factor(), kScale);
+  EXPECT_EQ(displays[0].GetSizeInPixel(), bounds_px.size());
+  EXPECT_EQ(displays[0].bounds(),
+            gfx::ScaleToEnclosingRect(bounds_px, 1.0f / kScale));
 }
 
 }  // namespace ui

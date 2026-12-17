@@ -27,7 +27,6 @@ import org.robolectric.Robolectric;
 
 import org.chromium.base.ActivityState;
 import org.chromium.base.ApplicationStatus;
-import org.chromium.base.Token;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableNullableObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
@@ -38,6 +37,7 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab_group_suggestion.SuggestionMetricsService.GroupCreationSource;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.components.tab_groups.TabGroupId;
 
 /** Unit tests for {@link SuggestionMetricsService}. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -55,7 +55,7 @@ public class SuggestionMetricsServiceUnitTest {
 
     private final SettableNullableObservableSupplier<Tab> mCurrentTabSupplier =
             ObservableSuppliers.createNullable();
-    private final Token mGtsGroupId = new Token(1, 1);
+    private final TabGroupId mGtsGroupId = TabGroupId.generateNew();
     private Activity mActivity;
     private SuggestionMetricsService mSuggestionMetricsService;
 

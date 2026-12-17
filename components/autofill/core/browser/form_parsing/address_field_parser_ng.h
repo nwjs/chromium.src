@@ -10,6 +10,7 @@
 
 #include "base/containers/flat_map.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_parsing/autofill_scanner.h"
@@ -17,6 +18,8 @@
 #include "components/autofill/core/browser/form_parsing/form_field_parser.h"
 
 namespace autofill {
+
+class AddressHierarchyConstraints;
 
 // A partial or final interpretation of fields.
 // A `ClassifiedFieldSequence` assigns field types to fields such that
@@ -51,11 +54,6 @@ struct ClassifiedFieldSequence {
 // types may occur, ...).
 class AddressFieldParserNG : public FormFieldParser {
  public:
-  // This class stores precalculated work for the address hierarchy of a
-  // specific country which should be precalculated to prevent repetitive work
-  // during form parsing.
-  class FieldTypeInformation;
-
   static std::unique_ptr<FormFieldParser> Parse(ParsingContext& context,
                                                 AutofillScanner& scanner);
 
@@ -68,24 +66,19 @@ class AddressFieldParserNG : public FormFieldParser {
   void AddClassifications(FieldCandidatesMap& field_candidates) const override;
 
  private:
+  friend class AddressFieldParserNGTestApi;
+
   explicit AddressFieldParserNG(AddressCountryCode country_code);
 
   // Returns the score of the best matching rule that assigns `field_type` to
-  // the field at the current cursor position. If no rule matches, std::nullopt
-  // is returned.
+  // the field at the current cursor position, assuming cross-field ordering
+  // prerequisites are satisfied. If no rule matches, std::nullopt is returned.
   //
   // The scores don't correspond to the scores in `autofill::MatchingPattern`
   // to enable a contextual scoring. E.g. the "ADDRESS_LINE_1" patterns are used
   // for ADDRESS_HOME_STREET_ADDRESS and ADDRESS_HOME_LINE1 but matches are
   // assigned different scores.
-  std::optional<double> FindScoreOfBestMatchingRule(FieldType field_type);
-
-  // Function to block certain combinations of field types that cannot be
-  // expressed by the type-incompatibility detection mechanism of
-  // `FieldTypeInformation`. E.g. we should not assign ADDRESS_HOME_HOUSE_NUMBER
-  // to a field unless we have more evidence that the field is part of a
-  // structured address form.
-  bool IsClassificationPlausible() const;
+  std::optional<double> FindScoreOfBestMatchingRule(FieldType field_type) const;
 
   // The core backtracking algorithm.
   //
@@ -95,16 +88,19 @@ class AddressFieldParserNG : public FormFieldParser {
   // current cursor position, the current classification is considered for being
   // a new best classification.
   //
+  // `prev_was_line2` indicates whether the immediately preceding field was
+  // classified as `ADDRESS_HOME_LINE2`.
+  //
   // The following invariant is maintained: After a call of `ParseRecursively`
   // returns, `partial_classification_` and `scanner_` must be in the same state
   // as before (`partial_classification_` must contain the same assignments and
   // `scanner_` put point to the same field). The `best_classification_` may be
   // updated.
-  void ParseRecursively();
+  void ParseRecursively(bool prev_was_line2 = false);
 
   // Prepared work for the address hierarchy corresponding to the country of the
   // client.
-  std::unique_ptr<FieldTypeInformation> field_types_;
+  const raw_ref<const AddressHierarchyConstraints> constraints_;
 
   // The best classification encountered so far.
   ClassifiedFieldSequence best_classification_;

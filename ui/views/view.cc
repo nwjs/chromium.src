@@ -510,7 +510,14 @@ void View::SetBoundsRect(const gfx::Rect& bounds) {
   // Notify interested Views that visible bounds within the root view may have
   // changed.
   if (descendants_to_notify_) {
-    for (views::View* i : *descendants_to_notify_) {
+    // This list may be modified or freed during callbacks, so make a copy.
+    // Use an inlined vector on the stack to avoid heap allocation where
+    // possible. Empirically, the maximum number of children notified is around
+    // 16 (FrameView, BrowserView, NonClientView), so give a nice cushion in
+    // case that increases slightly over time.
+    absl::InlinedVector<View*, 32> to_notify(descendants_to_notify_->begin(),
+                                             descendants_to_notify_->end());
+    for (views::View* i : to_notify) {
       i->OnVisibleBoundsChangedImpl();
     }
   }
@@ -863,8 +870,8 @@ void View::RemoveLayerFromRegions(ui::Layer* old_layer) {
 
 void View::RemoveLayerFromRegionsKeepInLayerTree(ui::Layer* old_layer) {
   auto remove_layer =
-      [old_layer, this](
-          std::vector<raw_ptr<ui::Layer, VectorExperimental>>& layer_vector) {
+      [old_layer,
+       this](std::vector<raw_ptr<ui::Layer, DanglingUntriaged>>& layer_vector) {
         auto layer_pos = std::ranges::find(layer_vector, old_layer);
         if (layer_pos == layer_vector.end()) {
           return false;
@@ -909,7 +916,7 @@ void View::LayerDestroyed(ui::Layer* layer) {
 
 void View::OnLayerRecreated(ui::Layer* old_layer, ui::Layer* new_layer) {
   auto swap_layer =
-      [&](std::vector<raw_ptr<ui::Layer, VectorExperimental>>& layers) {
+      [&](std::vector<raw_ptr<ui::Layer, DanglingUntriaged>>& layers) {
         auto it = std::ranges::find(layers, old_layer);
         if (it != layers.end()) {
           old_layer->RemoveObserver(this);
@@ -1232,6 +1239,15 @@ void View::ConvertPointToTarget(const View* source,
     return;
   }
 
+  if (target->parent_ == source && !target->layer()) {
+    point->Offset(-target->GetMirroredX(), -target->y());
+    return;
+  }
+  if (source->parent_ == target && !source->layer()) {
+    point->Offset(source->GetMirroredX(), source->y());
+    return;
+  }
+
   const View* root = GetHierarchyRoot(target);
 #if BUILDFLAG(IS_MAC)
   // If the root views don't match make sure we are in the same widget tree.
@@ -1274,6 +1290,17 @@ void View::ConvertRectToTarget(const View* source,
   CHECK(source, base::NotFatalUntil::M163);
   CHECK(target, base::NotFatalUntil::M163);
   if (source == target) {
+    return;
+  }
+
+  if (target->parent_ == source && !target->layer()) {
+    rect->Offset(-static_cast<float>(target->GetMirroredX()),
+                 -static_cast<float>(target->y()));
+    return;
+  }
+  if (source->parent_ == target && !source->layer()) {
+    rect->Offset(static_cast<float>(source->GetMirroredX()),
+                 static_cast<float>(source->y()));
     return;
   }
 
@@ -1909,7 +1936,7 @@ ui::EventTarget* View::GetParentTarget() {
 }
 
 std::unique_ptr<ui::EventTargetIterator> View::GetChildIterator() const {
-  return std::make_unique<ui::EventTargetIteratorPtrImpl<View>>(children_);
+  return ui::MakeEventTargetIterator(children_);
 }
 
 ui::EventTargeter* View::GetEventTargeter() {
@@ -2356,14 +2383,17 @@ bool View::HandleAccessibleAction(const ui::AXActionData& action_data) {
       break;
     case ax::mojom::Action::kDoDefault: {
       const gfx::Point center = GetLocalBounds().CenterPoint();
+      ViewTracker tracker(this);
       ui::MouseEvent press(ui::EventType::kMousePressed, center, center,
                            ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
                            ui::EF_LEFT_MOUSE_BUTTON);
       OnEvent(&press);
-      ui::MouseEvent release(ui::EventType::kMouseReleased, center, center,
-                             ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
-                             ui::EF_LEFT_MOUSE_BUTTON);
-      OnEvent(&release);
+      if (tracker.view()) {
+        ui::MouseEvent release(ui::EventType::kMouseReleased, center, center,
+                               ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                               ui::EF_LEFT_MOUSE_BUTTON);
+        OnEvent(&release);
+      }
       return true;
     }
     case ax::mojom::Action::kFocus:
@@ -2601,15 +2631,17 @@ void View::DestroyLayerImpl(LayerChangeNotifyBehavior notify_parents) {
   // It would leave this view in an inconsistent state if its layer were
   // destroyed while layers beneath were still present. So, assume this doesn't
   // happen.
-  CHECK(layers_below_.empty(), base::NotFatalUntil::M163);
-  CHECK(layers_above_.empty(), base::NotFatalUntil::M163);
+  // TODO(crbug.com/586498676): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(layers_below_.empty());
+  DCHECK(layers_above_.empty());
 
   if (!layer()) {
     return;
   }
 
   // Copy children(), since the loop below will mutate its result.
-  std::vector<raw_ptr<ui::Layer, VectorExperimental>> children =
+  std::vector<raw_ptr<ui::Layer, DanglingUntriaged>> children =
       layer()->children();
   ui::Layer* new_parent = layer()->parent();
   for (ui::Layer* child : children) {
@@ -2744,7 +2776,7 @@ void View::ReorderLayers() {
 
 void View::AddLayerToRegionImpl(
     ui::Layer* new_layer,
-    std::vector<raw_ptr<ui::Layer, VectorExperimental>>& layer_vector) {
+    std::vector<raw_ptr<ui::Layer, DanglingUntriaged>>& layer_vector) {
   CHECK(new_layer, base::NotFatalUntil::M163);
   DCHECK(!std::ranges::contains(layer_vector, new_layer))
       << "Layer already added.";
@@ -3287,7 +3319,9 @@ void View::PaintDebugRects(const PaintInfo& parent_paint_info) {
 
 void View::AddChildViewAtImpl(View* view, size_t index) {
   CHECK_NE(view, this) << "You cannot add a view as its own child";
-  CHECK_LE(index, children_.size(), base::NotFatalUntil::M163);
+  // TODO(crbug.com/590733326): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK_LE(index, children_.size());
 
   // TODO(crbug.com/41447071): Should just DCHECK(!view->parent_);.
   View* parent = view->parent_;
@@ -3449,6 +3483,14 @@ void View::DoRemoveChildView(View* view,
   // want to know the view's new preferred size, minimum size, etc.
   if (HasLayoutManager()) {
     GetLayoutManager()->ViewRemoved(this, view);
+  }
+
+  // Notify the FocusManager once for the detached subtree, before the
+  // per-descendant removal notifications below.
+  if (widget) {
+    if (FocusManager* focus_manager = widget->GetFocusManager()) {
+      focus_manager->ViewRemoved(view, new_parent);
+    }
   }
 
   view->PropagateRemoveNotifications(this, new_parent, is_removed_from_widget);

@@ -8,23 +8,26 @@
 #include <optional>
 #include <utility>
 
+#include "base/check.h"
 #include "base/feature_list.h"
 #include "base/functional/function_ref.h"
+#include "base/logging.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/safety_checks.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/stringprintf.h"
 #include "base/trace_event/memory_dump_manager.h"
 #include "base/trace_event/process_memory_dump.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
+#include "cc/base/math_util.h"
 #include "cc/paint/skia_paint_canvas.h"
 #include "components/viz/common/gpu/raster_context_provider.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
 #include "gpu/command_buffer/client/client_shared_image.h"
 #include "gpu/command_buffer/client/raster_interface.h"
+#include "gpu/command_buffer/client/shared_image_interface.h"
 #include "gpu/command_buffer/common/capabilities.h"
 #include "gpu/command_buffer/common/shared_image_capabilities.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
@@ -32,19 +35,94 @@
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/platform/web_graphics_shared_image_interface_provider.h"
 #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_2d_resource_provider.h"
 #include "third_party/blink/renderer/platform/graphics/canvas_image_provider.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/canvas_utils.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/image.h"
 #include "third_party/blink/renderer/platform/graphics/memory_managed_paint_recorder.h"
 #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
 #include "third_party/blink/renderer/platform/instrumentation/canvas_memory_dump_provider.h"
+#include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
 #include "third_party/skia/include/core/SkAlphaType.h"
+#include "third_party/skia/include/core/SkPixmap.h"
 #include "third_party/skia/include/core/SkSurface.h"
 
 namespace blink {
+namespace {
+BASE_FEATURE(kSkipSyncTokenVerificationForSoftwareCanvasNon2D,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+}
+
+// Private fork of `CanvasResource` for `CanvasNon2DResourceProvider` so that
+// `CanvasResource` can be eliminated incrementally for 2D canvas without
+// touching killswitch-guarded non-2D compositor/software paths. Once those
+// paths are removed and `CanvasNon2DResourceProvider` is reduced to an
+// accelerated snapshot provider, this class can be replaced directly with
+// `gpu::ClientImage`.
+class CanvasNon2DResourceProvider::Resource final : public gpu::ClientImage {
+ public:
+  explicit Resource(scoped_refptr<gpu::ClientSharedImage> shared_image)
+      : gpu::ClientImage(std::move(shared_image)) {
+    subclass_manages_destruction_sync_token_ = true;
+  }
+
+  ~Resource() override = default;
+
+  void InitializeSoftware(base::WeakPtr<WebGraphicsSharedImageInterfaceProvider>
+                              shared_image_interface_provider) {
+    DCHECK(GetSharedImage());
+    DCHECK(!is_initialized_);
+    DCHECK(shared_image_interface_provider);
+
+    // This class doesn't currently have a way of verifying the sync token for
+    // software SharedImages at the time of vending it in VerifySyncToken(),
+    // so we instead ensure that it is verified now.
+    if (!base::FeatureList::IsEnabled(
+            kSkipSyncTokenVerificationForSoftwareCanvasNon2D)) {
+      auto* shared_image_interface =
+          shared_image_interface_provider->SharedImageInterface();
+      DCHECK(shared_image_interface);
+      gpu::SyncToken sync_token = GetSharedImage()->creation_sync_token();
+      shared_image_interface->VerifySyncToken(sync_token);
+      SetReleaseSyncToken(sync_token);
+      GetSharedImage()->UpdateDestructionSyncToken(sync_token);
+    }
+
+    is_initialized_ = true;
+  }
+
+  void Initialize() {
+    DCHECK(GetSharedImage());
+    DCHECK(!is_initialized_);
+
+    // Wait for the mailbox to be ready to be used.
+    WaitSyncToken(GetSharedImage()->creation_sync_token());
+
+    is_initialized_ = true;
+  }
+
+  bool IsInitialized() const { return is_initialized_; }
+
+  void WaitSyncToken(const gpu::SyncToken& sync_token) {
+    if (sync_token.HasData()) {
+      acquire_sync_token_ = sync_token;
+      GetSharedImage()->UpdateDestructionSyncToken(acquire_sync_token_);
+    }
+  }
+
+  const gpu::SyncToken& acquire_sync_token() const {
+    return acquire_sync_token_;
+  }
+
+  void NotifyResourceLost() { resource_is_lost_ = true; }
+
+  bool IsLost() const { return resource_is_lost_; }
+
+ private:
+  bool resource_is_lost_ = false;
+  gpu::SyncToken acquire_sync_token_;
+  bool is_initialized_ = false;
+};
 
 base::WeakPtr<CanvasNon2DResourceProvider>
 CanvasNon2DResourceProvider::CreateWeakPtr() {
@@ -58,9 +136,11 @@ CanvasNon2DResourceProvider::Create(
     SkAlphaType alpha_type,
     const gfx::ColorSpace& color_space,
     const gfx::HDRMetadata& hdr_metadata,
-    base::WeakPtr<WebGraphicsContext3DProviderWrapper> context_provider_wrapper,
     gpu::SharedImageUsageSet shared_image_usage_flags,
     base::OnceClosure context_lost_callback) {
+  base::WeakPtr<WebGraphicsContext3DProviderWrapper> context_provider_wrapper =
+      SharedGpuContext::ContextProviderWrapper();
+
   // IsGpuCompositingEnabled can re-create the context if it has been lost, do
   // this up front so that we can fail early and not expose ourselves to
   // use after free bugs (crbug.com/1126424)
@@ -70,7 +150,6 @@ CanvasNon2DResourceProvider::Create(
   // If the context is lost we don't want to re-create it here, the resulting
   // resource provider would be invalid anyway
   if (!context_provider_wrapper ||
-      !context_provider_wrapper->ContextProvider().RasterInterface() ||
       context_provider_wrapper->ContextProvider().IsContextLost()) {
     return nullptr;
   }
@@ -143,17 +222,34 @@ CanvasNon2DResourceProvider::CreateForSoftwareCompositor(
     const gfx::HDRMetadata& hdr_metadata,
     WebGraphicsSharedImageInterfaceProvider* shared_image_interface_provider,
     base::OnceClosure context_lost_callback) {
-  if (SharedGpuContext::IsGpuCompositingEnabled()) {
+  if (SharedGpuContext::IsGpuCompositingEnabled() ||
+      !shared_image_interface_provider ||
+      !shared_image_interface_provider->SharedImageInterface()) {
     return nullptr;
   }
 
   CHECK(format == viz::SharedImageFormat::N32Format() ||
         format == viz::SinglePlaneFormat::kRGBA_F16);
 
-  auto provider = base::WrapUnique(new CanvasNon2DResourceProvider(
+  sk_sp<SkSurface> surface;
+  {
+    TRACE_EVENT0("blink", "CanvasNon2DResourceProvider::CreateSkSurface");
+    const bool can_use_lcd_text = alpha_type == kOpaque_SkAlphaType;
+    const auto props =
+        skia::LegacyDisplayGlobals::ComputeSurfaceProps(can_use_lcd_text);
+    const auto info = SkImageInfo::Make(
+        size.width(), size.height(), viz::ToClosestSkColorType(format),
+        alpha_type, color_space.ToSkColorSpace());
+    surface = SkSurfaces::Raster(info, &props);
+  }
+  if (!surface) {
+    return nullptr;
+  }
+
+  return base::WrapUnique(new CanvasNon2DResourceProvider(
       size, format, alpha_type, color_space, hdr_metadata,
-      shared_image_interface_provider, std::move(context_lost_callback)));
-  return provider->IsValid() ? std::move(provider) : nullptr;
+      shared_image_interface_provider, std::move(surface),
+      std::move(context_lost_callback)));
 }
 
 CanvasNon2DResourceProvider::CanvasNon2DResourceProvider(
@@ -173,55 +269,40 @@ CanvasNon2DResourceProvider::CanvasNon2DResourceProvider(
       context_lost_callback_(std::move(context_lost_callback)),
       is_software_(false),
       snapshot_paint_image_id_(cc::PaintImage::GetNextId()),
-      recorder_for_external_draws_(
-          std::make_unique<MemoryManagedPaintRecorder>(Size(),
-                                                       /*client=*/nullptr)),
       context_provider_wrapper_(std::move(context_provider_wrapper)) {
+  CHECK(context_provider_wrapper_);
   CanvasMemoryDumpProvider::Instance()->RegisterClient(this);
-  if (context_provider_wrapper_) {
-    context_provider_wrapper_->AddObserver(this);
-    raster_context_provider_ = base::WrapRefCounted(
-        context_provider_wrapper_->ContextProvider().RasterContextProvider());
-  }
+  context_provider_wrapper_->AddObserver(this);
+  raster_context_provider_ = base::WrapRefCounted(
+      context_provider_wrapper_->ContextProvider().RasterContextProvider());
 
   if (raster_context_provider_) {
     raster_context_provider_->AddObserver(this);
   }
 
-  if (context_provider_wrapper_) {
-    if (auto* sii = context_provider_wrapper_->ContextProvider()
-                        .SharedImageInterface()) {
-      // These SharedImages are both read and written by the raster interface
-      // (both occur, for example, when copying canvas resources between
-      // canvases). Additionally, these SharedImages can be put into
-      // AcceleratedStaticBitmapImages (via Bitmap()) that are then copied into
-      // GL textures by WebGL (via
-      // AcceleratedStaticBitmapImage::CopyToTexture()).
-      shared_image_usage_flags = shared_image_usage_flags |
-                                 gpu::SHARED_IMAGE_USAGE_RASTER_READ |
-                                 gpu::SHARED_IMAGE_USAGE_RASTER_WRITE |
-                                 gpu::SHARED_IMAGE_USAGE_GLES2_READ;
-      // Add WEBGPU_READ usage to allow importing into WebGPU without a copy.
-      if (base::FeatureList::IsEnabled(kCanvasResourceIsWebGPUCompatible)) {
-        shared_image_usage_flags |= gpu::SHARED_IMAGE_USAGE_WEBGPU_READ;
-      }
-
-      gpu::ImageInfo image_info(size, format, shared_image_usage_flags,
-                                color_space, kTopLeft_GrSurfaceOrigin,
-                                alpha_type, /*buffer_usage=*/std::nullopt,
-                                /*is_software=*/false);
-
-      std::optional<base::TimeDelta> expiration_time =
-          (base::FeatureList::IsEnabled(kCanvas2DReclaimUnusedResources))
-              ? std::make_optional(
-                    Canvas2DResourceProvider::kUnusedResourceExpirationTime)
-              : std::nullopt;
-
-      image_pool_ = gpu::SharedImagePool<CanvasResourceSharedImage>::Create(
-          image_info, sii, "CanvasResourceRaster", kMaxRecycledCanvasResources,
-          expiration_time);
-    }
+  // These SharedImages are both read and written by the raster interface
+  // (both occur, for example, when copying canvas resources between
+  // canvases). Additionally, these SharedImages can be put into
+  // AcceleratedStaticBitmapImages (via Bitmap()) that are then copied into
+  // GL textures by WebGL (via
+  // AcceleratedStaticBitmapImage::CopyToTexture()).
+  shared_image_usage_flags =
+      shared_image_usage_flags | gpu::SHARED_IMAGE_USAGE_RASTER_READ |
+      gpu::SHARED_IMAGE_USAGE_RASTER_WRITE | gpu::SHARED_IMAGE_USAGE_GLES2_READ;
+  // Add WEBGPU_READ usage to allow importing into WebGPU without a copy.
+  if (base::FeatureList::IsEnabled(kCanvasResourceIsWebGPUCompatible)) {
+    shared_image_usage_flags |= gpu::SHARED_IMAGE_USAGE_WEBGPU_READ;
   }
+
+  gpu::ImageInfo image_info(size, format, shared_image_usage_flags, color_space,
+                            kTopLeft_GrSurfaceOrigin, alpha_type,
+                            /*buffer_usage=*/std::nullopt,
+                            /*is_software=*/false);
+
+  image_pool_ = gpu::SharedImagePool<Resource>::Create(
+      image_info,
+      context_provider_wrapper_->ContextProvider().SharedImageInterface(),
+      "CanvasResourceRaster", kMaxRecycledCanvasResources);
 
   resource_ = NewOrRecycledResource();
   FlushForImageListener::Get()->AddObserver(this);
@@ -234,6 +315,7 @@ CanvasNon2DResourceProvider::CanvasNon2DResourceProvider(
     const gfx::ColorSpace& color_space,
     const gfx::HDRMetadata& hdr_metadata,
     WebGraphicsSharedImageInterfaceProvider* shared_image_interface_provider,
+    sk_sp<SkSurface> surface,
     base::OnceClosure context_lost_callback)
     : size_(size),
       format_(format),
@@ -242,27 +324,22 @@ CanvasNon2DResourceProvider::CanvasNon2DResourceProvider(
       hdr_metadata_(hdr_metadata),
       context_lost_callback_(std::move(context_lost_callback)),
       is_software_(true),
+      surface_(std::move(surface)),
       snapshot_paint_image_id_(cc::PaintImage::GetNextId()),
-      recorder_for_external_draws_(
-          std::make_unique<MemoryManagedPaintRecorder>(Size(),
-                                                       /*client=*/nullptr)),
       shared_image_interface_provider_(
-          shared_image_interface_provider
-              ? shared_image_interface_provider->GetWeakPtr()
-              : nullptr) {
+          shared_image_interface_provider->GetWeakPtr()) {
+  CHECK(surface_);
+  CHECK(shared_image_interface_provider_);
   CanvasMemoryDumpProvider::Instance()->RegisterClient(this);
-  if (shared_image_interface_provider_) {
-    shared_image_interface_provider_->AddGpuChannelLostObserver(this);
-    if (auto* sii = shared_image_interface_provider_->SharedImageInterface()) {
-      gpu::ImageInfo image_info(
-          size, format, gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY, color_space,
-          kTopLeft_GrSurfaceOrigin, alpha_type, /*buffer_usage=*/std::nullopt,
-          /*is_software=*/true);
-      image_pool_ = gpu::SharedImagePool<CanvasResourceSharedImage>::Create(
-          image_info, sii, "CanvasResourceSharedImage",
-          kMaxRecycledCanvasResources);
-    }
-  }
+  shared_image_interface_provider_->AddGpuChannelLostObserver(this);
+  gpu::ImageInfo image_info(size, format,
+                            gpu::SHARED_IMAGE_USAGE_CPU_WRITE_ONLY, color_space,
+                            kTopLeft_GrSurfaceOrigin, alpha_type,
+                            /*buffer_usage=*/std::nullopt,
+                            /*is_software=*/true);
+  image_pool_ = gpu::SharedImagePool<Resource>::Create(
+      image_info, shared_image_interface_provider_->SharedImageInterface(),
+      "CanvasResourceSharedImage", kMaxRecycledCanvasResources);
 }
 
 CanvasNon2DResourceProvider::~CanvasNon2DResourceProvider() {
@@ -280,33 +357,18 @@ CanvasNon2DResourceProvider::~CanvasNon2DResourceProvider() {
   if (!is_software_) {
     FlushForImageListener::Get()->RemoveObserver(this);
   }
-
-  UMA_HISTOGRAM_EXACT_LINEAR("Blink.Canvas.MaximumInflightResources",
-                             max_inflight_resources_, 20);
 }
 
-scoped_refptr<CanvasResourceSharedImage>
+scoped_refptr<CanvasNon2DResourceProvider::Resource>
 CanvasNon2DResourceProvider::NewOrRecycledResource() {
-  if (!image_pool_) {
-    return nullptr;
-  }
-
   auto resource = image_pool_->GetImage();
-  if (!resource) {
-    return nullptr;
-  }
+  CHECK(resource);
 
   if (!resource->IsInitialized()) {
     if (image_pool_->GetImageInfo().is_software) {
-      resource->InitializeSoftware(
-          CreateWeakPtr(), shared_image_interface_provider_, hdr_metadata_);
+      resource->InitializeSoftware(shared_image_interface_provider_);
     } else {
-      resource->Initialize(CreateWeakPtr(), context_provider_wrapper_,
-                           hdr_metadata_, !is_software_);
-    }
-    ++num_inflight_resources_;
-    if (num_inflight_resources_ > max_inflight_resources_) {
-      max_inflight_resources_ = num_inflight_resources_;
+      resource->Initialize();
     }
   }
   DCHECK(resource->HasOneRef());
@@ -316,8 +378,7 @@ CanvasNon2DResourceProvider::NewOrRecycledResource() {
 bool CanvasNon2DResourceProvider::IsValid() const {
   if (IsSoftware()) {
     return shared_image_interface_provider_ &&
-           shared_image_interface_provider_->SharedImageInterface() &&
-           GetSkSurface();
+           shared_image_interface_provider_->SharedImageInterface();
   }
 
   return !IsGpuContextLost();
@@ -332,7 +393,7 @@ void CanvasNon2DResourceProvider::OnContextLost() {
   if (notified_context_lost_) {
     return;
   }
-  ClearUnusedResources();
+  image_pool_->Clear();
   // Notify the owner of this resource provider that the GPU context was
   // lost. The call is done in a separate task, so that the owner can delete
   // this resource provider if needed.
@@ -352,9 +413,7 @@ void CanvasNon2DResourceProvider::OnContextDestroyed() {
     skia_canvas_->reset_image_provider();
   }
   canvas_image_provider_.reset();
-  if (image_pool_) {
-    image_pool_->Clear();
-  }
+  image_pool_->Clear();
 }
 
 void CanvasNon2DResourceProvider::NotifyGpuContextLostTask(
@@ -368,34 +427,19 @@ void CanvasNon2DResourceProvider::NotifyGpuContextLostTask(
 
 void CanvasNon2DResourceProvider::OnFlushForImage(
     cc::PaintImage::ContentId content_id) {
-  if (cached_snapshot_ &&
-      cached_snapshot_->PaintImageForCurrentFrame().GetContentIdForFrame(0) ==
-          content_id) {
+  if (cached_snapshot_ && cached_content_id_ == content_id) {
     // This handles the case where the cached snapshot is referenced by an
     // ImageBitmap that is being transferred to a worker.
     cached_snapshot_.reset();
   }
 }
 
-void CanvasNon2DResourceProvider::ClearUnusedResources() {
-  if (image_pool_) {
-    image_pool_->Clear();
-  }
-}
-
-void CanvasNon2DResourceProvider::OnResourceRefReturned(
-    scoped_refptr<CanvasResourceSharedImage>&& resource) {
-  if (!resource->IsLost() && resource->HasOneRef() && image_pool_) {
-    image_pool_->ReleaseImage(std::move(resource));
-  }
-}
-
 gpu::raster::RasterInterface* CanvasNon2DResourceProvider::RasterInterface()
     const {
-  if (!ContextProviderWrapper()) {
+  if (!context_provider_wrapper_) {
     return nullptr;
   }
-  return ContextProviderWrapper()->ContextProvider().RasterInterface();
+  return context_provider_wrapper_->ContextProvider().RasterInterface();
 }
 
 bool CanvasNon2DResourceProvider::IsGpuContextLost() const {
@@ -461,26 +505,20 @@ CanvasNon2DResourceProvider::DoExternalOverdrawAndProduceResource(
     return nullptr;
   }
 
-  scoped_refptr<CanvasResourceSharedImage> software_resource;
-  if (IsSoftware()) {
-    software_resource = NewOrRecycledResource();
-    if (!software_resource) {
-      return nullptr;
-    }
-  }
-
-  draw_callback(recorder_for_external_draws_->getRecordingCanvas());
-  if (recorder_for_external_draws_->HasReleasableDrawOps()) {
-    FlushRecording(recorder_for_external_draws_->ReleaseMainRecording());
+  MemoryManagedPaintRecorder recorder(Size(), /*client=*/nullptr);
+  draw_callback(recorder.getRecordingCanvas());
+  if (recorder.HasReleasableDrawOps()) {
+    FlushRecording(recorder.ReleaseMainRecording());
   }
 
   if (IsSoftware()) {
-    software_resource->UploadSoftwareRenderingResults(GetSkSurface());
+    scoped_refptr<Resource> software_resource = NewOrRecycledResource();
+    UploadSoftwareRenderingResults(*software_resource);
 
     return CreateExportedResource(std::move(software_resource));
   }
 
-  return resource_ ? CreateExportedResource(resource_) : nullptr;
+  return CreateExportedResource(resource_);
 }
 
 scoped_refptr<StaticBitmapImage>
@@ -492,9 +530,10 @@ CanvasNon2DResourceProvider::DoExternalOverdrawAndSnapshot(
     return nullptr;
   }
 
-  draw_callback(recorder_for_external_draws_->getRecordingCanvas());
-  if (recorder_for_external_draws_->HasReleasableDrawOps()) {
-    FlushRecording(recorder_for_external_draws_->ReleaseMainRecording());
+  MemoryManagedPaintRecorder recorder(Size(), /*client=*/nullptr);
+  draw_callback(recorder.getRecordingCanvas());
+  if (recorder.HasReleasableDrawOps()) {
+    FlushRecording(recorder.ReleaseMainRecording());
   }
   return Snapshot();
 }
@@ -522,25 +561,63 @@ void CanvasNon2DResourceProvider::EnsureResourceReadyForDraw() {
 
 scoped_refptr<ExportedCanvasResource>
 CanvasNon2DResourceProvider::CreateExportedResource(
-    scoped_refptr<CanvasResourceSharedImage> resource) {
+    scoped_refptr<Resource> resource) {
+  auto wait_sync_token = base::BindRepeating(
+      [](scoped_refptr<Resource> resource, gpu::SyncToken sync_token) {
+        resource->WaitSyncToken(sync_token);
+      },
+      resource);
+
+  auto release_callback = base::BindOnce(
+      [](base::WeakPtr<gpu::SharedImagePool<Resource>> pool,
+         scoped_refptr<Resource> resource, const gpu::SyncToken& sync_token,
+         bool is_lost) {
+        CHECK(resource);
+        if (is_lost) {
+          resource->NotifyResourceLost();
+        }
+        if (pool && !resource->IsLost() && resource->HasOneRef()) {
+          pool->ReleaseImage(std::move(resource));
+        }
+      },
+      image_pool_->GetWeakPtr(), resource);
+
   return base::MakeRefCounted<ExportedCanvasResource>(
-      resource, resource->GetSharedImage(), resource->sync_token(),
+      resource->GetSharedImage(), resource->GetSyncToken(),
       viz::TransferableResource::ResourceSource::kCanvas, hdr_metadata_,
-      context_provider_wrapper_, !IsSoftware());
+      context_provider_wrapper_, !IsSoftware(), std::move(wait_sync_token),
+      std::move(release_callback),
+      /*use_legacy_external_canvas_resource_bitmap_path=*/false);
+}
+
+void CanvasNon2DResourceProvider::UploadSoftwareRenderingResults(
+    gpu::ClientImage& resource) {
+  CHECK(IsSoftware());
+  const scoped_refptr<gpu::ClientSharedImage>& shared_image =
+      resource.GetSharedImage();
+  CHECK(shared_image->is_software());
+
+  // Copy the rendering results from `surface_` to the SharedImage backing
+  // this resource.
+  // NOTE: Calling `BackingWasExternallyUpdated()` is not necessary for the
+  // software compositor, as all accesses to the SI's backing happen via shared
+  // memory.
+  auto scoped_mapping = shared_image->Map();
+  if (!scoped_mapping) {
+    LOG(ERROR) << "MapSharedImage failed.";
+    return;
+  }
+
+  surface_->readPixels(scoped_mapping->GetSkPixmapForPlane(0), 0, 0);
 }
 
 scoped_refptr<ExportedCanvasResource>
 CanvasNon2DResourceProvider::ProduceCanvasResource() {
   TRACE_EVENT0("blink", "CanvasNon2DResourceProvider::ProduceCanvasResource");
   if (IsSoftware()) {
-    DCHECK(GetSkSurface());
-    scoped_refptr<CanvasResourceSharedImage> output_resource =
-        NewOrRecycledResource();
-    if (!output_resource) {
-      return nullptr;
-    }
+    scoped_refptr<Resource> output_resource = NewOrRecycledResource();
 
-    output_resource->UploadSoftwareRenderingResults(GetSkSurface());
+    UploadSoftwareRenderingResults(*output_resource);
 
     return CreateExportedResource(std::move(output_resource));
   }
@@ -549,7 +626,7 @@ CanvasNon2DResourceProvider::ProduceCanvasResource() {
     return nullptr;
   }
 
-  return resource_ ? CreateExportedResource(resource_) : nullptr;
+  return CreateExportedResource(resource_);
 }
 
 scoped_refptr<StaticBitmapImage> CanvasNon2DResourceProvider::Snapshot() {
@@ -561,7 +638,7 @@ scoped_refptr<StaticBitmapImage> CanvasNon2DResourceProvider::Snapshot() {
   if (is_software_) {
     cc::PaintImage paint_image;
 
-    auto sk_image = GetSkSurface()->makeImageSnapshot();
+    auto sk_image = surface_->makeImageSnapshot();
     if (sk_image) {
       auto last_snapshot_sk_image_id = snapshot_sk_image_id_;
       snapshot_sk_image_id_ = sk_image->uniqueID();
@@ -593,27 +670,26 @@ scoped_refptr<StaticBitmapImage> CanvasNon2DResourceProvider::Snapshot() {
     // the ref-count on the resource as a proxy for a read lock to allow
     // recycling the resource once all refs have been released.
     auto release_callback = base::BindOnce(
-        [](scoped_refptr<CanvasResourceSharedImage>&& resource,
-           const gpu::SyncToken& sync_token, bool lost_resource) {
+        [](base::WeakPtr<gpu::SharedImagePool<Resource>> pool,
+           scoped_refptr<Resource> resource, const gpu::SyncToken& sync_token,
+           bool lost_resource) {
           CHECK(resource);
+          CHECK(!lost_resource);
 
           resource->WaitSyncToken(sync_token);
-          if (lost_resource) {
-            resource->NotifyResourceLost();
+          if (pool && !resource->IsLost() && resource->HasOneRef()) {
+            pool->ReleaseImage(std::move(resource));
           }
-
-          CanvasResource::DropRefOnOwningThread(std::move(resource));
         },
-        resource_);
-
-    const auto& client_shared_image = resource_->GetSharedImage();
+        image_pool_->GetWeakPtr(), resource_);
 
     cached_snapshot_ =
         AcceleratedStaticBitmapImage::CreateFromCanvasSharedImage(
-            client_shared_image, resource_->sync_token(),
-            client_shared_image->alpha_type(), resource_->hdr_metadata_,
-            resource_->context_provider_wrapper_, resource_->owning_thread_ref_,
-            resource_->owning_thread_task_runner_, std::move(release_callback));
+            resource_->GetSharedImage(), resource_->GetSyncToken(), alpha_type_,
+            hdr_metadata_, context_provider_wrapper_,
+            base::PlatformThread::CurrentRef(),
+            ThreadScheduler::Current()->CleanupTaskRunner(),
+            std::move(release_callback));
 
     // We'll record its content_id to be used by the FlushForImageListener.
     // This will be needed in EnsureResourceReadyForDraw(), but we are doing it
@@ -637,22 +713,9 @@ CanvasImageProvider* CanvasNon2DResourceProvider::GetOrCreateImageProvider() {
   if (!canvas_image_provider_) {
     if (!is_software_) {
       if (!IsGpuContextLost()) {
-        // Create an ImageDecodeCache for half float images only if the canvas
-        // is using half float back storage.
-        cc::ImageDecodeCache* cache_f16 = nullptr;
-        if (format_ == viz::SinglePlaneFormat::kRGBA_F16) {
-          cache_f16 =
-              context_provider_wrapper_->ContextProvider().ImageDecodeCache(
-                  kRGBA_F16_SkColorType);
-        }
-
-        cc::ImageDecodeCache* cache_rgba8 =
-            context_provider_wrapper_->ContextProvider().ImageDecodeCache(
-                kN32_SkColorType);
-
         canvas_image_provider_ = std::make_unique<CanvasImageProvider>(
-            cache_rgba8, cache_f16, color_space_, format_,
-            cc::PlaybackImageProvider::RasterMode::kGpu,
+            context_provider_wrapper_->ContextProvider().ImageDecodeCache(),
+            color_space_, format_, cc::PlaybackImageProvider::RasterMode::kGpu,
             context_provider_wrapper_);
       }
     } else {
@@ -670,18 +733,8 @@ CanvasImageProvider* CanvasNon2DResourceProvider::GetOrCreateImageProvider() {
         }
       }
 
-      // Create an ImageDecodeCache for half float images only if the canvas
-      // is using half float back storage.
-      cc::ImageDecodeCache* cache_f16 = nullptr;
-      if (format_ == viz::SinglePlaneFormat::kRGBA_F16) {
-        cache_f16 = &Image::SharedCCDecodeCache(kRGBA_F16_SkColorType);
-      }
-
-      cc::ImageDecodeCache* cache_rgba8 =
-          &Image::SharedCCDecodeCache(kN32_SkColorType);
-
       canvas_image_provider_ = std::make_unique<CanvasImageProvider>(
-          cache_rgba8, cache_f16, color_space_, format_,
+          &Image::SharedCCDecodeCache(), color_space_, format_,
           cc::PlaybackImageProvider::RasterMode::kSoftware,
           context_provider_wrapper_);
     }
@@ -692,10 +745,12 @@ CanvasImageProvider* CanvasNon2DResourceProvider::GetOrCreateImageProvider() {
 void CanvasNon2DResourceProvider::FlushRecording(
     cc::PaintRecord last_recording) {
   if (is_software_) {
+    // Disable subnormal floats for performance and security reasons.
+    cc::ScopedSubnormalFloatDisabler disabler;
     if (!skia_canvas_) {
       auto* image_provider = GetOrCreateImageProvider();
       skia_canvas_ = std::make_unique<cc::SkiaPaintCanvas>(
-          GetSkSurface()->getCanvas(), image_provider);
+          surface_->getCanvas(), image_provider);
     }
     // Software PaintRecord playback allocates short-lived Skia rasterization
     // scratch buffers that churn PartitionAlloc's quarantine. Keep safety
@@ -705,6 +760,9 @@ void CanvasNon2DResourceProvider::FlushRecording(
     if (!last_recording.has_discardable_images()) {
       excluded.emplace();
     }
+    // Invalidate the remembered SkImage ID so a 32-bit SkNextID::ImageID()
+    // wraparound cannot match an old snapshot ID after modifying `surface_`.
+    snapshot_sk_image_id_ = 0u;
     skia_canvas_->drawPicture(std::move(last_recording));
   } else if (!IsGpuContextLost()) {
     EnsureResourceReadyForDraw();
@@ -728,10 +786,9 @@ void CanvasNon2DResourceProvider::FlushRecording(
 }
 
 base::ByteSize CanvasNon2DResourceProvider::EstimatedSizeInBytes() const {
-  base::ByteSize result;
-  if (resource_) {
-    result += resource_->GetSharedImage()->EstimatedSizeInBytes() *
-              num_inflight_resources_;
+  base::ByteSize result = image_pool_->EstimatedSizeInBytes();
+  if (!IsSoftware()) {
+    result += resource_->GetSharedImage()->EstimatedSizeInBytes();
   }
   return result;
 }
@@ -739,10 +796,6 @@ base::ByteSize CanvasNon2DResourceProvider::EstimatedSizeInBytes() const {
 void CanvasNon2DResourceProvider::OnMemoryDump(
     base::trace_event::ProcessMemoryDump* pmd) {
   if (IsSoftware()) {
-    if (!surface_) {
-      return;
-    }
-
     std::string dump_name =
         base::StringPrintf("canvas/ResourceProvider/SkSurface/0x%" PRIXPTR,
                            reinterpret_cast<uintptr_t>(surface_.get()));
@@ -772,36 +825,11 @@ void CanvasNon2DResourceProvider::OnMemoryDump(
 }
 
 size_t CanvasNon2DResourceProvider::GetSize() const {
-  if (!surface_) {
+  if (!IsSoftware()) {
     return 0;
   }
   SkImageInfo info = surface_->imageInfo();
   return info.computeByteSize(info.minRowBytes());
-}
-
-SkSurface* CanvasNon2DResourceProvider::GetSkSurface() const {
-  if (!surface_) {
-    surface_ = CreateSkSurface();
-  }
-  return surface_.get();
-}
-
-
-SkSurfaceProps CanvasNon2DResourceProvider::GetSkSurfaceProps() const {
-  const bool can_use_lcd_text = alpha_type_ == kOpaque_SkAlphaType;
-  return skia::LegacyDisplayGlobals::ComputeSurfaceProps(can_use_lcd_text);
-}
-
-sk_sp<SkSurface> CanvasNon2DResourceProvider::CreateSkSurface() const {
-  TRACE_EVENT0("blink", "CanvasNon2DResourceProvider::CreateSkSurface");
-
-  CHECK(is_software_);
-
-  const auto props = GetSkSurfaceProps();
-  const auto info = SkImageInfo::Make(
-      size_.width(), size_.height(), viz::ToClosestSkColorType(format_),
-      alpha_type_, color_space_.ToSkColorSpace());
-  return SkSurfaces::Raster(info, &props);
 }
 
 }  // namespace blink

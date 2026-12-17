@@ -20,12 +20,9 @@ static_library("camera_mic") {
     "//ash",
     "//ash/constants",
     "//ash/public/cpp",
-    "//ash/strings:strings_grit",
+    "//ash/strings",
     "//ash/webui/settings/public/constants:mojom",
-    "//chrome/app:generated_resources",
-    "//chrome/app:generated_resources_grit",
     "//chrome/browser/ash/borealis",
-    "//chrome/browser/ash/login/session",
     "//chrome/browser/ui:chrome_pages",
     "//chromeos/ash/experiences/settings_ui",
     "//components/session_manager/core",
@@ -37,13 +34,6 @@ static_library("camera_mic") {
     "//media/capture/video/chromeos/public",
     "//ui/base",
     "//ui/message_center",
-  ]
-
-  allow_circular_includes_from = [
-    # TODO: Currently UserSessionInitializer notifies VmCameraMicManager,
-    # so initroducing an Observer should resolve the dependency on
-    # c/b/ash/login/session.
-    "//chrome/browser/ash/login/session",
   ]
 }
 

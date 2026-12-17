@@ -62,7 +62,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.BootMode.FirmwareWriteProtect.{FirmwareType}"
-    enum="Platform.BootMode.FirmwareWriteProtect" expires_after="2026-11-29">
+    enum="Platform.BootMode.FirmwareWriteProtect" expires_after="2027-11-20">
   <owner>enlightened@chromium.org</owner>
   <owner>chromeos-hardening@google.com</owner>
   <summary>
@@ -102,7 +102,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.Chaps.Session.{Operation}" enum="ChapsSessionStatus"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>chenyian@google.com</owner>
   <owner>cros-hwsec-userland-eng+uma@google.com</owner>
   <summary>
@@ -617,16 +617,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Platform.DiskUsage.UsersOnDevice" units="units"
-    expires_after="M85">
-  <owner>achuith@chromium.org</owner>
-  <owner>omrilio@chromium.org</owner>
-  <summary>
-    Number of user home dirs on device. Logged once a day, if disk usage is
-    high.
-  </summary>
-</histogram>
-
 <histogram name="Platform.DiskUsageChronos" units="KB"
     expires_after="2027-04-11">
   <owner>sarthakkukreti@google.com</owner>
@@ -649,7 +639,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.DlcService.InstallResult"
-    enum="DlcService.InstallResult" expires_after="2026-12-31">
+    enum="DlcService.InstallResult" expires_after="2027-11-16">
   <owner>kimjae@chromium.org</owner>
   <owner>chromeos-core-services@google.com</owner>
   <summary>
@@ -659,7 +649,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.DlcService.TotalUsedMBytes" units="MiB"
-    expires_after="2026-12-31">
+    expires_after="2027-11-16">
   <owner>kimjae@chromium.org</owner>
   <owner>chromeos-core-services@google.com</owner>
   <summary>
@@ -670,7 +660,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.DlcService.UninstallResult"
-    enum="DlcService.UninstallResult" expires_after="2026-12-31">
+    enum="DlcService.UninstallResult" expires_after="2027-11-16">
   <owner>kimjae@chromium.org</owner>
   <owner>chromeos-core-services@google.com</owner>
   <summary>
@@ -711,7 +701,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.FbPreprocessor.Pseudonymization.DumpType"
-    enum="Platform.FbPreprocessor.FirmwareType" expires_after="2027-03-07">
+    enum="Platform.FbPreprocessor.FirmwareType" expires_after="2027-12-31">
   <owner>jintaolin@chromium.org</owner>
   <owner>yichenyu@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -724,7 +714,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="Platform.FbPreprocessor.{FirmwareType}.Collection.Allowed"
     enum="Platform.FbPreprocessor.CollectionAllowedStatus"
-    expires_after="2027-03-07">
+    expires_after="2027-12-31">
   <owner>jintaolin@chromium.org</owner>
   <owner>yichenyu@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -737,7 +727,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.FbPreprocessor.{FirmwareType}.Output.Number"
-    units="count" expires_after="2027-03-07">
+    units="count" expires_after="2027-12-31">
   <owner>jintaolin@chromium.org</owner>
   <owner>yichenyu@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -752,7 +742,7 @@ chromium-metrics-reviews@google.com.
 <histogram
     name="Platform.FbPreprocessor.{FirmwareType}.Pseudonymization.Result"
     enum="Platform.FbPreprocessor.PseudonymizationResult"
-    expires_after="2027-03-07">
+    expires_after="2027-12-31">
   <owner>jintaolin@chromium.org</owner>
   <owner>yichenyu@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -762,16 +752,6 @@ chromium-metrics-reviews@google.com.
     pseudonymization, succesfully or not. Design doc: go/cros-fbpreprocessord-dd
   </summary>
   <token key="FirmwareType" variants="FirmwareTypes"/>
-</histogram>
-
-<histogram name="Platform.Featured.BootAttemptsSinceLastSafeSeed"
-    units="number of boot attempts" expires_after="2025-10-06">
-  <owner>shraash@google.com</owner>
-  <owner>chromeos-data-eng@google.com</owner>
-  <summary>
-    Records number of boot attempts on a device since receiving a variations
-    safe seed from Chrome. This value is reported every time a device boots.
-  </summary>
 </histogram>
 
 <histogram name="Platform.FileDescriptors.Count" units="count"
@@ -821,7 +801,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.Firmware.Mismatch" enum="BooleanDetected"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>kimjae@chromium.org</owner>
   <owner>chromeos-core-services@google.com</owner>
   <summary>
@@ -968,8 +948,8 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.FlexPartitionSize.{Partition}" units="MiB"
-    expires_after="2026-11-29">
-  <owner>nicholasbishop@google.com</owner>
+    expires_after="2027-11-29">
+  <owner>tbrandston@google.com</owner>
   <owner>chromeos-flex-eng@google.com</owner>
   <summary>
     A sparse histogram of the size (in MiB) of the partition labeled
@@ -1008,7 +988,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.Fwupd.ActivateStatus" enum="FwupdReturnValue"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>rishbhagr@google.com</owner>
   <owner>chromeos-fwupd@google.com</owner>
   <summary>
@@ -1018,7 +998,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.Fwupd.UpdateDuration" units="seconds"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>rishabhagr@google.com</owner>
   <owner>chromeos-fwupd@google.com</owner>
   <summary>
@@ -1028,7 +1008,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.Fwupd.UpdateStatus" enum="FwupdReturnValue"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>rishabhagr@google.com</owner>
   <owner>chromeos-fwupd@google.com</owner>
   <summary>
@@ -2501,22 +2481,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Platform.Ti50.ARVCount{CountType}" units="GSC resets"
-    expires_after="2025-07-06">
-  <owner>jettrink@google.com</owner>
-  <owner>cros-hwsec+uma@google.com</owner>
-  <summary>
-    The count of potential GSC resets for AP RO Verification due to system
-    event.
-  </summary>
-  <token key="CountType">
-    <variant name="Combined"/>
-    <variant name="ExternalWp"/>
-    <variant name="InternalWp"/>
-    <variant name="SettingsChange"/>
-  </token>
-</histogram>
-
 <histogram name="Platform.TPM.ApRoVerificationTime" units="ms"
     expires_after="2028-01-31">
   <owner>granaghan@google.com</owner>
@@ -2716,7 +2680,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.TPM.VersionFingerprint" enum="TPMVersionFingerprint"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>apronin@chromium.org</owner>
   <owner>cros-hwsec+uma@google.com</owner>
   <summary>
@@ -2935,7 +2899,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.WiFiDeviceCount" units="wifi devices"
-    expires_after="2026-12-31">
+    expires_after="2027-12-31">
   <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2945,7 +2909,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.WiFiDisapppearedFromPCI" units="units"
-    expires_after="2026-12-31">
+    expires_after="2027-12-31">
   <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2958,7 +2922,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Platform.WiFiStatusAfterForcedPCIRescan" enum="WiFiPCIStatus"
-    expires_after="2026-12-31">
+    expires_after="2027-12-31">
   <owner>kglund@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>

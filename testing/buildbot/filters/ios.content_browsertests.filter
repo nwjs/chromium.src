@@ -11,6 +11,7 @@
 -All/CustomizableSelectEnabledDumpAccessibilityTreeTest.AccessibilitySelect/blink
 -All/DumpAccessibilityTreeTest.AccessibilityIframeTransformNested/blink
 -All/DumpAccessibilityTreeTest.AccessibilityIframeTransformNestedCrossProcess/blink
+-All/DumpAccessibilityTreeTest.AccessibilityInterestForExpanded/blink
 -All/DumpAccessibilityTreeTest.AccessibilityLabelWithSelectedOption/blink
 -All/DumpAccessibilityTreeTest.AccessibilityOptgroup/blink
 -All/DumpAccessibilityTreeTest.AccessibilityPopoverApi/blink
@@ -38,6 +39,7 @@
 -BackgroundTracingManagerBrowserTest.PerfettoSystemBackgroundScenarioRuleId
 -BrowserGpuChannelHostFactoryTest.GrContextKeepsGpuChannelAlive
 -CaptureScreenshotTest.CaptureScreenshotBeyondViewport_InnerScrollbarsAreShown
+-CaptureScreenshotTest.TracingVideoScreenshots
 -CaptureScreenshotTest.TransparentScreenshotsFull
 -ContentBrowserTest.RendererCrashCallStack
 -ContentSecurityPolicyIsolatedAppWebSocketBrowserTest.CheckCsp/Ws
@@ -137,8 +139,8 @@
 -AudioContextManagerTest.AudioContextPlaybackRecorded
 -AudioContextManagerTest.AudioContextPlaybackTimeUkm
 -BackForwardCacheBrowserTest.VideoSuspendAndResume
--MSE_ClearKey/EncryptedMediaTest.ConfigChangeVideo_ClearToClear/0
--MSE_ClearKey/EncryptedMediaTest.Playback_Encryption_CENC/0
+-MSE_ClearKey/MseEncryptedMediaTest.ConfigChangeVideo_ClearToClear/0
+-MSE_ClearKey/MseEncryptedMediaTest.Playback_Encryption_CENC/0
 -MediaRedirectTest.CanPlayHiddenWebm
 -MediaSuspendTest.ForcedSrcSuspend
 -OpenCodec/WebRtcMediaRecorderTest.PeerConnection/0
@@ -187,6 +189,7 @@
 -All/DumpAccessibilityTreeTestWithIgnoredNodes.AccessibilityInputRadioCheckboxLabel/blink
 
 # TODO(crbug.com/41483598): These emit an extra inlineTextBox
+-All/DumpAccessibilityTreeTest.AccessibilityNoSourceVideoAuthorName/blink
 -All/DumpAccessibilityTreeTest.ReusedMapChangeMapName/blink
 -All/DumpAccessibilityTreeTest.ReusedMapMoveImage/blink
 -All/YieldingParserDumpAccessibilityTreeTest.ReusedMapChangeMapName/blink

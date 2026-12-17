@@ -81,7 +81,7 @@ public class TabBrowserControlsConstraintsHelperTest {
         initHelper();
         Mockito.verify(mDelegateFactory, Mockito.never())
                 .createBrowserControlsVisibilityDelegate(mTab);
-        mRegisteredTabObserver.onInitialized(mTab, null);
+        mRegisteredTabObserver.onInitialized(mTab);
         Mockito.verify(mDelegateFactory, Mockito.times(1))
                 .createBrowserControlsVisibilityDelegate(mTab);
         verifyUpdateState(BrowserControlsState.BOTH);
@@ -132,7 +132,7 @@ public class TabBrowserControlsConstraintsHelperTest {
         initHelper();
         Mockito.verify(mDelegateFactory, Mockito.never())
                 .createBrowserControlsVisibilityDelegate(mTab);
-        mRegisteredTabObserver.onInitialized(mTab, null);
+        mRegisteredTabObserver.onInitialized(mTab);
         Mockito.verify(mDelegateFactory).createBrowserControlsVisibilityDelegate(mTab);
         Mockito.verifyNoMoreInteractions(mDelegateFactory);
         verifyUpdateState(BrowserControlsState.BOTH);
@@ -170,7 +170,7 @@ public class TabBrowserControlsConstraintsHelperTest {
                 ArgumentCaptor.forClass(BrowserControlsOffsetTagsInfo.class);
         ArgumentCaptor<BrowserControlsOffsetTagModifications> tagModificationsArg =
                 ArgumentCaptor.forClass(BrowserControlsOffsetTagModifications.class);
-        mRegisteredTabObserver.onInitialized(mTab, null);
+        mRegisteredTabObserver.onInitialized(mTab);
         RobolectricUtil.runAllBackgroundAndUi();
 
         // During init, delegate gets set with BOTH, check that we create and propagate offset tags.
@@ -209,7 +209,7 @@ public class TabBrowserControlsConstraintsHelperTest {
                 ArgumentCaptor.forClass(BrowserControlsOffsetTagsInfo.class);
         ArgumentCaptor<BrowserControlsOffsetTagModifications> tagModificationsArg =
                 ArgumentCaptor.forClass(BrowserControlsOffsetTagModifications.class);
-        mRegisteredTabObserver.onInitialized(mTab, null);
+        mRegisteredTabObserver.onInitialized(mTab);
         RobolectricUtil.runAllBackgroundAndUi();
         Mockito.verify(mTabObserver)
                 .onOffsetTagsInfoChanged(
@@ -235,9 +235,93 @@ public class TabBrowserControlsConstraintsHelperTest {
         assertOffsetTagsNotNull(tagsInfoArg.getValue().getTags());
     }
 
+    @Test
+    @EnableFeatures(ChromeFeatureList.CONTROLS_IN_BROWSER)
+    public void testUpdateOffsetTag_controlsInBrowser_visibilityConstraintsChanged() {
+        initHelper();
+        ArgumentCaptor<BrowserControlsOffsetTagsInfo> tagsInfoArg =
+                ArgumentCaptor.forClass(BrowserControlsOffsetTagsInfo.class);
+        ArgumentCaptor<BrowserControlsOffsetTagModifications> tagModificationsArg =
+                ArgumentCaptor.forClass(BrowserControlsOffsetTagModifications.class);
+        mRegisteredTabObserver.onInitialized(mTab);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        // During init, delegate gets set with BOTH, check that only a content tag is created and
+        // propagated, since the browser positions the controls.
+        Mockito.verify(mTabObserver)
+                .onOffsetTagsInfoChanged(
+                        Mockito.any(),
+                        Mockito.any(),
+                        tagsInfoArg.capture(),
+                        Mockito.eq(BrowserControlsState.BOTH));
+        assertOnlyContentOffsetTagNotNull(tagsInfoArg.getValue().getTags());
+        verifyUpdateState(BrowserControlsState.BOTH, tagModificationsArg);
+        assertOnlyContentOffsetTagNotNull(tagModificationsArg.getValue().getTags());
+
+        // When visibility is forced, we should have null tags.
+        mVisibilityDelegate.set(BrowserControlsState.SHOWN);
+        RobolectricUtil.runAllBackgroundAndUi();
+        Mockito.verify(mTabObserver)
+                .onOffsetTagsInfoChanged(
+                        Mockito.any(),
+                        Mockito.any(),
+                        tagsInfoArg.capture(),
+                        Mockito.eq(BrowserControlsState.SHOWN));
+        assertOffsetTagsNull(tagsInfoArg.getValue().getTags());
+        verifyUpdateState(BrowserControlsState.SHOWN, tagModificationsArg);
+        assertOffsetTagsNull(tagModificationsArg.getValue().getTags());
+
+        // Back to non forced state, check that we create and propagate a content tag again.
+        mVisibilityDelegate.set(BrowserControlsState.BOTH);
+        RobolectricUtil.runAllBackgroundAndUi();
+        Mockito.verify(mTabObserver, Mockito.times(2))
+                .onOffsetTagsInfoChanged(
+                        Mockito.any(),
+                        Mockito.any(),
+                        tagsInfoArg.capture(),
+                        Mockito.eq(BrowserControlsState.BOTH));
+        assertOnlyContentOffsetTagNotNull(tagsInfoArg.getValue().getTags());
+        verifyUpdateState(BrowserControlsState.BOTH, tagModificationsArg);
+        assertOnlyContentOffsetTagNotNull(tagModificationsArg.getValue().getTags());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.CONTROLS_IN_BROWSER)
+    public void testUpdateOffsetTag_controlsInBrowser_hiddenConstraintRemovesTags() {
+        initHelper();
+        ArgumentCaptor<BrowserControlsOffsetTagsInfo> tagsInfoArg =
+                ArgumentCaptor.forClass(BrowserControlsOffsetTagsInfo.class);
+        mRegisteredTabObserver.onInitialized(mTab);
+        RobolectricUtil.runAllBackgroundAndUi();
+        Mockito.verify(mTabObserver)
+                .onOffsetTagsInfoChanged(
+                        Mockito.any(),
+                        Mockito.any(),
+                        tagsInfoArg.capture(),
+                        Mockito.eq(BrowserControlsState.BOTH));
+        assertOnlyContentOffsetTagNotNull(tagsInfoArg.getValue().getTags());
+
+        // Forcing the controls hidden should remove the content tag.
+        mVisibilityDelegate.set(BrowserControlsState.HIDDEN);
+        RobolectricUtil.runAllBackgroundAndUi();
+        Mockito.verify(mTabObserver)
+                .onOffsetTagsInfoChanged(
+                        Mockito.any(),
+                        Mockito.any(),
+                        tagsInfoArg.capture(),
+                        Mockito.eq(BrowserControlsState.HIDDEN));
+        assertOffsetTagsNull(tagsInfoArg.getValue().getTags());
+    }
+
     private void assertOffsetTagsNull(BrowserControlsOffsetTags tags) {
         Assert.assertNull(tags.getTopControlsOffsetTag());
         Assert.assertNull(tags.getContentOffsetTag());
+        Assert.assertNull(tags.getBottomControlsOffsetTag());
+    }
+
+    private void assertOnlyContentOffsetTagNotNull(BrowserControlsOffsetTags tags) {
+        Assert.assertNull(tags.getTopControlsOffsetTag());
+        Assert.assertNotNull(tags.getContentOffsetTag());
         Assert.assertNull(tags.getBottomControlsOffsetTag());
     }
 
@@ -288,7 +372,7 @@ public class TabBrowserControlsConstraintsHelperTest {
     @EnableFeatures(ChromeFeatureList.BROWSER_CONTROLS_HIDING_TOKEN)
     public void testUpdateVisibilityDelegate_staticHelper() {
         initHelper();
-        mRegisteredTabObserver.onInitialized(mTab, null);
+        mRegisteredTabObserver.onInitialized(mTab);
         Mockito.verify(mDelegateFactory, Mockito.times(1))
                 .createBrowserControlsVisibilityDelegate(mTab);
 
@@ -323,7 +407,7 @@ public class TabBrowserControlsConstraintsHelperTest {
     @EnableFeatures(ChromeFeatureList.BROWSER_CONTROLS_HIDING_TOKEN)
     public void testWillShowBrowserControls_notCalledWhenDetached() {
         initHelper();
-        mRegisteredTabObserver.onInitialized(mTab, null);
+        mRegisteredTabObserver.onInitialized(mTab);
         Mockito.when(mTab.isDetachedFromActivity()).thenReturn(true);
         Mockito.when(mTab.isHidden()).thenReturn(false);
 
@@ -335,7 +419,7 @@ public class TabBrowserControlsConstraintsHelperTest {
     @DisableFeatures(ChromeFeatureList.BROWSER_CONTROLS_HIDING_TOKEN)
     public void testWillShowBrowserControls_calledWhenDetached_flagDisabled() {
         initHelper();
-        mRegisteredTabObserver.onInitialized(mTab, null);
+        mRegisteredTabObserver.onInitialized(mTab);
         Mockito.when(mTab.isDetachedFromActivity()).thenReturn(true);
         Mockito.when(mTab.isHidden()).thenReturn(false);
 
@@ -346,10 +430,56 @@ public class TabBrowserControlsConstraintsHelperTest {
     @Test
     public void testWillShowBrowserControls_calledWhenAttached() {
         initHelper();
-        mRegisteredTabObserver.onInitialized(mTab, null);
+        mRegisteredTabObserver.onInitialized(mTab);
         Mockito.when(mTab.isDetachedFromActivity()).thenReturn(false);
 
         mVisibilityDelegate.set(BrowserControlsState.SHOWN);
         Mockito.verify(mTab, Mockito.times(1)).willShowBrowserControls();
+    }
+
+    @Test
+    public void testStartBrowserControlsAnimation_forwardsParams() {
+        TabBrowserControlsConstraintsHelper.startBrowserControlsAnimation(
+                mTab,
+                /* targetTopVisibleHeight= */ 100f,
+                /* targetBottomVisibleHeight= */ 50f,
+                /* durationMs= */ 200L,
+                /* x1= */ 0.25f,
+                /* y1= */ -0.5f,
+                /* x2= */ 0.75f,
+                /* y2= */ 1.5f);
+        Mockito.verify(mJniMock)
+                .startBrowserControlsAnimation(
+                        mWebContents, 100f, 50f, 200L, 0.25f, -0.5f, 0.75f, 1.5f);
+    }
+
+    @Test
+    public void testStartBrowserControlsAnimation_noWebContents() {
+        Mockito.when(mTab.getWebContents()).thenReturn(null);
+        TabBrowserControlsConstraintsHelper.startBrowserControlsAnimation(
+                mTab,
+                /* targetTopVisibleHeight= */ 100f,
+                /* targetBottomVisibleHeight= */ 50f,
+                /* durationMs= */ 200L,
+                /* x1= */ 0.4f,
+                /* y1= */ 0f,
+                /* x2= */ 0.2f,
+                /* y2= */ 1f);
+        Mockito.verifyNoInteractions(mJniMock);
+    }
+
+    @Test
+    public void testStartBrowserControlsAnimation_destroyedTab() {
+        Mockito.when(mTab.isDestroyed()).thenReturn(true);
+        TabBrowserControlsConstraintsHelper.startBrowserControlsAnimation(
+                mTab,
+                /* targetTopVisibleHeight= */ 100f,
+                /* targetBottomVisibleHeight= */ 50f,
+                /* durationMs= */ 200L,
+                /* x1= */ 0.4f,
+                /* y1= */ 0f,
+                /* x2= */ 0.2f,
+                /* y2= */ 1f);
+        Mockito.verifyNoInteractions(mJniMock);
     }
 }

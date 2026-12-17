@@ -32,6 +32,7 @@
 
 #include "base/byte_size.h"
 #include "base/check_op.h"
+#include "base/compiler_specific.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/numerics/checked_math.h"
@@ -769,6 +770,10 @@ class MODULES_EXPORT WebGLRenderingContextBase
   void DrawWrapper(const char* func_name,
                    CanvasPerformanceMonitor::DrawType draw_type,
                    Func draw_func) {
+    if (!ValidateFramebufferStatus(func_name, framebuffer_binding_)) {
+      return;
+    }
+
     if (!bound_vertex_array_object_->IsAllEnabledAttribBufferBound()) {
       SynthesizeGLError(GL_INVALID_OPERATION, func_name,
                         "no buffer is bound to enabled attribute");
@@ -864,10 +869,9 @@ class MODULES_EXPORT WebGLRenderingContextBase
   // uninitialized context whose initial CreateDrawingBuffer() failed.
   bool was_activated_ = false;
   bool marked_canvas_dirty_;
-  // For performance reasons we must separately track whether we've
-  // copied WebGL's drawing buffer to the canvas's backing store, for
-  // example for printing.
-  bool must_paint_to_canvas_;
+  // Tracks whether `DrawingBuffer` has been modified since its contents were
+  // last copied into `resource_provider_` or `cached_snapshot_`.
+  bool copied_contents_are_stale_;
 
   // List of bound VBO's. Used to maintain info about sizes for ARRAY_BUFFER and
   // stored values for ELEMENT_ARRAY_BUFFER
@@ -1805,6 +1809,11 @@ class MODULES_EXPORT WebGLRenderingContextBase
                             GLenum type,
                             int64_t offset);
 
+  // Helper function to validate that the passed framebuffer, which may be null,
+  // is complete and, if it's an opaque framebuffer, that it's within a valid
+  // XRFrame. Produces a synthetic INVALID_FRAMEBUFFER_OPERATION on failure.
+  bool ValidateFramebufferStatus(const char* function_name, WebGLFramebuffer*);
+
   // Helper function to check if the byte length of {data} fits into an integer
   // of type {T.} If so, the byte length is stored in {data_length}.
   template <typename T>
@@ -1847,9 +1856,15 @@ class MODULES_EXPORT WebGLRenderingContextBase
 
   // Reports an error to glGetError, sends a message to the JavaScript
   // console.
+  // Keep a non-inlined const char* overload to avoid constructing temporary
+  // StringViews at hundreds of string-literal call sites.
+  NOINLINE void SynthesizeGLError(GLenum,
+                                  const char* function_name,
+                                  const char* description,
+                                  ConsoleDisplayPreference = kDisplayInConsole);
   void SynthesizeGLError(GLenum,
                          const char* function_name,
-                         const char* description,
+                         const StringView& description,
                          ConsoleDisplayPreference = kDisplayInConsole);
   void EmitGLWarning(const char* function, const char* reason);
 
@@ -2035,6 +2050,7 @@ class MODULES_EXPORT WebGLRenderingContextBase
   static unsigned max_active_webgl_contexts_on_worker_;
 
   void addProgramCompletionQuery(WebGLProgram* program, GLuint query);
+  void removeProgramCompletionQuery(WebGLProgram* program);
   void clearProgramCompletionQueries();
   bool checkProgramCompletionQueryAvailable(WebGLProgram* program,
                                             bool* completed);

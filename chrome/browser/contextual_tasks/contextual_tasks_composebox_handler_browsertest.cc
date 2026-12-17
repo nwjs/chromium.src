@@ -75,6 +75,7 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/file_system_chooser_test_helpers.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/test_web_ui.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
@@ -89,6 +90,7 @@
 #include "third_party/omnibox_proto/chrome_aim_entry_point.pb.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
+#include "ui/shell_dialogs/select_file_dialog.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
 
@@ -519,6 +521,15 @@ class ContextualTasksComposeboxHandlerTest
     service_.reset();
     mock_ui_.reset();
     LocalContextualSearchboxHandlerTestHarness::TearDownOnMainThread();
+  }
+
+  void SubmitQueryAndWait(const std::string& query) {
+    base::RunLoop run_loop;
+    EXPECT_CALL(*mock_ui_, PostAimMessage(testing::_))
+        .WillOnce(base::test::RunClosure(run_loop.QuitClosure()));
+    handler_->SubmitQuery(query, 0, false, false, false, false,
+                          /*is_voice_search=*/false);
+    run_loop.Run();
   }
 
  protected:
@@ -1673,8 +1684,10 @@ IN_PROC_BROWSER_TEST_F(ContextualTasksComposeboxHandlerTest,
   ASSERT_EQ(handler_->GetNumContextUploading(), 0);
   ASSERT_EQ(handler_->GetNumTabsDelayed(), 0);
 
-  // 1. Add delayed tab context.
-  int32_t tab_id = 100;
+  // 1. Add delayed tab context for the active tab.
+  tabs::TabInterface* active_tab =
+      TabListInterface::From(browser())->GetActiveTab();
+  int32_t tab_id = active_tab->GetHandle().raw_value();
   std::optional<base::UnguessableToken> token_opt;
   base::MockCallback<ContextualSearchboxHandler::AddTabContextCallback>
       callback;
@@ -1697,27 +1710,7 @@ IN_PROC_BROWSER_TEST_F(ContextualTasksComposeboxHandlerTest,
   ASSERT_EQ(handler_->GetNumContextUploading(), 0);
   ASSERT_EQ(handler_->GetNumTabsDelayed(), 1);
 
-  // 2. Verify tab is added to GetTabsToUpdate (via CreateAndSendQueryMessage).
-  // We need to mock the tab handle resolution. Since we can't easily mock
-  // TabHandle::Get() for arbitrary IDs in this test harness without more setup,
-  // we will use the active tab's ID which IS set up.
-  tabs::TabInterface* active_tab =
-      TabListInterface::From(browser())->GetActiveTab();
-  int32_t active_tab_id = active_tab->GetHandle().raw_value();
-
-  // Reset and try again with active tab ID.
-  std::optional<base::UnguessableToken> active_token_opt;
-  EXPECT_CALL(callback, Run(testing::_)).WillOnce([&](const auto& result) {
-    ASSERT_TRUE(result.has_value());
-    active_token_opt = result.value();
-  });
-  handler_->AddTabContext(active_tab_id, /*delay_upload=*/true,
-                          searchbox::mojom::TabAttachmentSource::kContextMenu,
-                          callback.Get());
-  ASSERT_TRUE(active_token_opt.has_value());
-  base::UnguessableToken active_token = active_token_opt.value();
-  ASSERT_FALSE(active_token.is_empty());
-
+  // 2. Verify the delayed tab is uploaded via `CreateAndSendQueryMessage()`.
   // Expect GetPageContext call for the active tab.
   EXPECT_CALL(*mock_tab_controller_, GetPageContext(testing::_))
       .WillOnce([](MockTabContextualizationController::GetPageContextCallback
@@ -1909,7 +1902,10 @@ IN_PROC_BROWSER_TEST_F(
 
 IN_PROC_BROWSER_TEST_F(ContextualTasksComposeboxHandlerTest,
                        GetSelectedTabIds) {
-  int32_t tab_id = 15;
+  int32_t tab_id = TabListInterface::From(browser())
+                       ->GetActiveTab()
+                       ->GetHandle()
+                       .raw_value();
   base::MockCallback<ContextualSearchboxHandler::AddTabContextCallback>
       callback;
   handler_->AddTabContext(tab_id, /*delay_upload=*/true,
@@ -1918,6 +1914,59 @@ IN_PROC_BROWSER_TEST_F(ContextualTasksComposeboxHandlerTest,
 
   std::vector<int32_t> selected_tab_ids = handler_->GetSelectedTabIds();
   EXPECT_THAT(selected_tab_ids, testing::Contains(tab_id));
+}
+
+IN_PROC_BROWSER_TEST_F(ContextualTasksComposeboxHandlerTest,
+                       AddTabContext_RejectsTabFromDifferentProfile) {
+  BrowserWindowInterface* incognito_browser = CreateIncognitoBrowser();
+  tabs::TabInterface* incognito_tab =
+      TabListInterface::From(incognito_browser)->GetActiveTab();
+  ASSERT_TRUE(incognito_tab);
+  ASSERT_NE(incognito_tab->GetProfile(), browser()->GetProfile());
+  const int32_t tab_id = incognito_tab->GetHandle().raw_value();
+
+  for (bool delay_upload : {true, false}) {
+    SCOPED_TRACE(delay_upload ? "delay_upload" : "immediate_upload");
+    base::test::TestFuture<base::expected<
+        base::UnguessableToken, contextual_search::ContextUploadErrorType>>
+        future;
+    handler_->AddTabContext(tab_id, delay_upload,
+                            searchbox::mojom::TabAttachmentSource::kContextMenu,
+                            future.GetCallback());
+    const base::expected<base::UnguessableToken,
+                         contextual_search::ContextUploadErrorType>& result =
+        future.Get();
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(
+        result.error(),
+        contextual_search::ContextUploadErrorType::kBrowserProcessingError);
+    EXPECT_EQ(handler_->GetNumTabsDelayed(), 0);
+    EXPECT_EQ(handler_->GetNumContextUploading(), 0);
+    EXPECT_THAT(handler_->GetSelectedTabIds(),
+                testing::Not(testing::Contains(tab_id)));
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(ContextualTasksComposeboxHandlerTest,
+                       AddTabContext_DelayedUploadRejectsUnknownTabId) {
+  constexpr int32_t kUnknownTabId = 99999;
+  ASSERT_FALSE(tabs::TabHandle(kUnknownTabId).Get());
+
+  base::test::TestFuture<base::expected<
+      base::UnguessableToken, contextual_search::ContextUploadErrorType>>
+      future;
+  handler_->AddTabContext(kUnknownTabId, /*delay_upload=*/true,
+                          searchbox::mojom::TabAttachmentSource::kContextMenu,
+                          future.GetCallback());
+  const base::expected<base::UnguessableToken,
+                       contextual_search::ContextUploadErrorType>& result =
+      future.Get();
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error(),
+            contextual_search::ContextUploadErrorType::kBrowserProcessingError);
+  EXPECT_EQ(handler_->GetNumTabsDelayed(), 0);
+  EXPECT_THAT(handler_->GetSelectedTabIds(),
+              testing::Not(testing::Contains(kUnknownTabId)));
 }
 
 IN_PROC_BROWSER_TEST_F(ContextualTasksComposeboxHandlerTest,
@@ -4047,6 +4096,22 @@ IN_PROC_BROWSER_TEST_F(ContextualTasksComposeboxHandlerTest,
 }
 
 IN_PROC_BROWSER_TEST_F(ContextualTasksComposeboxHandlerTest,
+                       HandleFileUpload_PassesUploadDestinationCaller) {
+  content::SelectFileDialogParams dialog_params;
+  ui::SelectFileDialog::SetFactory(
+      std::make_unique<content::CancellingSelectFileDialogFactory>(
+          &dialog_params));
+
+  handler_->HandleFileUpload(/*is_image=*/false);
+  ui::SelectFileDialog::SetFactory(nullptr);
+
+  EXPECT_EQ(dialog_params.type, ui::SelectFileDialog::SELECT_OPEN_MULTI_FILE);
+  ASSERT_TRUE(dialog_params.caller.has_value());
+  EXPECT_EQ(*dialog_params.caller,
+            GURL(lens::features::GetLensComposeboxEndpointUrl()));
+}
+
+IN_PROC_BROWSER_TEST_F(ContextualTasksComposeboxHandlerTest,
                        UpdateStateFromUrl_SoftNavigation) {
   // Arrange: Setup local config with Canvas tool and its url params.
   omnibox::SearchboxConfig config;
@@ -4622,7 +4687,37 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_CALL(*mock_controller_, CreateClientToAimRequest(testing::_))
       .WillOnce(testing::Return(lens::ClientToAimMessage()));
 
-  // Add the tab as a delayed tab context.
+  // Start a normal file upload so `CreateAndSendQueryMessage()` stashes
+  // `pending_query_request_info_` while `IsAnyContextUploading()` is true.
+  auto file_info = searchbox::mojom::SelectedFileInfo::New();
+  file_info->file_name = "test.pdf";
+  file_info->mime_type = "application/pdf";
+  std::vector<uint8_t> data = {0x1};
+  base::UnguessableToken file_token = base::UnguessableToken::Create();
+  EXPECT_CALL(*mock_session, CreateContextToken())
+      .WillOnce(testing::Return(file_token));
+  base::MockCallback<ContextualTasksComposeboxHandler::AddFileContextCallback>
+      file_callback;
+  base::RunLoop file_run_loop;
+  EXPECT_CALL(file_callback, Run(testing::_))
+      .WillOnce(
+          [&](const base::expected<base::UnguessableToken,
+                                   contextual_search::ContextUploadErrorType>&
+                  result) {
+            ASSERT_TRUE(result.has_value());
+            EXPECT_EQ(result.value(), file_token);
+            file_run_loop.Quit();
+          });
+  handler_->AddFileContext(std::move(file_info), mojo_base::BigBuffer(data),
+                           file_callback.Get());
+  file_run_loop.Run();
+
+  handler_->CreateAndSendQueryMessage("pending query",
+                                      /*is_voice_search=*/false);
+  EXPECT_TRUE(handler_->HasPendingQueryForTesting());
+
+  // Add the tab as a delayed tab context, then finish the file upload so only
+  // the delayed tab keeps `pending_query_request_info_` stashed.
   std::optional<base::UnguessableToken> delayed_token_opt;
   base::MockCallback<ContextualSearchboxHandler::AddTabContextCallback>
       add_callback;
@@ -4637,9 +4732,9 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_EQ(handler_->GetNumTabsDelayed(), 1);
   EXPECT_TRUE(handler_->IsAnyContextUploading());
 
-  // Submit a query while the delayed tab is pending so the query is stashed.
-  handler_->CreateAndSendQueryMessage("pending query",
-                                      /*is_voice_search=*/false);
+  SimulateUploadStatusChanged(
+      file_token, lens::MimeType::kUnknown,
+      contextual_search::ContextUploadStatus::kUploadSuccessful, std::nullopt);
   EXPECT_TRUE(handler_->HasPendingQueryForTesting());
 
   // Configure the session handle to report the same tab in its submitted
@@ -4783,8 +4878,7 @@ IN_PROC_BROWSER_TEST_F(
   handler_->SetSmartTabSharingActive(true);
   EXPECT_TRUE(handler_->IsSmartTabSharingActive());
 
-  handler_->SubmitQuery("test query", 0, false, false, false, false,
-                        /*is_voice_search=*/false);
+  SubmitQueryAndWait("test query");
   EXPECT_TRUE(handler_->IsSmartTabSharingActive());
   EXPECT_TRUE(session_handle_->smart_tab_sharing_active().value_or(false));
 }
@@ -4926,8 +5020,7 @@ IN_PROC_BROWSER_TEST_F(
   handler_->SetSmartTabSharingActive(true);
   EXPECT_TRUE(handler_->IsSmartTabSharingActive());
 
-  handler_->SubmitQuery("test query", 0, false, false, false, false,
-                        /*is_voice_search=*/false);
+  SubmitQueryAndWait("test query");
   EXPECT_FALSE(handler_->IsSmartTabSharingActive());
   EXPECT_FALSE(session_handle_->smart_tab_sharing_active().value_or(true));
 }
@@ -4941,14 +5034,12 @@ IN_PROC_BROWSER_TEST_F(
   base::HistogramTester histogram_tester;
 
   // Submit initial query.
-  handler_->SubmitQuery("query 1", 0, false, false, false, false,
-                        /*is_voice_search=*/false);
+  SubmitQueryAndWait("query 1");
   EXPECT_FALSE(handler_->IsSmartTabSharingActive());
   EXPECT_FALSE(session_handle_->smart_tab_sharing_active().value_or(true));
 
   // Submit follow-up query without re-enabling STS.
-  handler_->SubmitQuery("query 2", 0, false, false, false, false,
-                        /*is_voice_search=*/false);
+  SubmitQueryAndWait("query 2");
   EXPECT_FALSE(handler_->IsSmartTabSharingActive());
 
   // Automatic deactivation after submit should not record opt out mid-thread or
@@ -4976,8 +5067,7 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_TRUE(handler_->IsSmartTabSharingActive());
 
   // Submit initial query.
-  handler_->SubmitQuery("query 1", 0, false, false, false, false,
-                        /*is_voice_search=*/false);
+  SubmitQueryAndWait("query 1");
   EXPECT_FALSE(handler_->IsSmartTabSharingActive());
 
   base::HistogramTester histogram_tester;
@@ -4990,8 +5080,7 @@ IN_PROC_BROWSER_TEST_F(
       contextual_tasks::SmartTabSharingToggleState::kToggledOn, 1);
 
   // Submit follow-up query with STS re-enabled.
-  handler_->SubmitQuery("query 2", 0, false, false, false, false,
-                        /*is_voice_search=*/false);
+  SubmitQueryAndWait("query 2");
   EXPECT_FALSE(handler_->IsSmartTabSharingActive());
 
   // OptOutMidThread should not be recorded when ToggleOffAfterSubmit is
@@ -5011,8 +5100,7 @@ IN_PROC_BROWSER_TEST_F(
   handler_->SetSmartTabSharingActive(true);
 
   // Submit initial query.
-  handler_->SubmitQuery("query 1", 0, false, false, false, false,
-                        /*is_voice_search=*/false);
+  SubmitQueryAndWait("query 1");
   EXPECT_FALSE(handler_->IsSmartTabSharingActive());
 
   // Re-enable STS.
@@ -5245,4 +5333,72 @@ IN_PROC_BROWSER_TEST_F(
   submit_loop.Run();
 
   EXPECT_TRUE(saw_url_upload);
+}
+
+IN_PROC_BROWSER_TEST_F(ContextualTasksComposeboxHandlerTest,
+                       CreateAndSendQueryMessage_NoTaskId_UploadsDelayedTab) {
+  tabs::TabInterface* active_tab =
+      TabListInterface::From(browser())->GetActiveTab();
+  ASSERT_NE(active_tab, nullptr);
+  int32_t active_tab_id = active_tab->GetHandle().raw_value();
+  SessionID session_id =
+      sessions::SessionTabHelper::IdForTab(active_tab->GetContents());
+
+  EXPECT_CALL(*mock_ui_, GetTaskId())
+      .WillRepeatedly(testing::ReturnRefOfCopy(std::optional<base::Uuid>()));
+
+  base::MockCallback<ContextualSearchboxHandler::AddTabContextCallback>
+      callback;
+  std::optional<base::UnguessableToken> token_opt;
+  EXPECT_CALL(callback, Run(testing::_))
+      .WillOnce(
+          [&](const base::expected<base::UnguessableToken,
+                                   contextual_search::ContextUploadErrorType>&
+                  result) {
+            ASSERT_TRUE(result.has_value());
+            token_opt = result.value();
+          });
+  handler_->AddTabContext(active_tab_id, /*delay_upload=*/true,
+                          searchbox::mojom::TabAttachmentSource::kContextMenu,
+                          callback.Get());
+  ASSERT_TRUE(token_opt.has_value());
+  ASSERT_EQ(handler_->GetNumTabsDelayed(), 1);
+  ASSERT_TRUE(handler_->IsAnyContextUploading());
+
+  EXPECT_CALL(*mock_tab_controller_, GetPageContext(testing::_))
+      .WillOnce([session_id](
+                    MockTabContextualizationController::GetPageContextCallback
+                        page_context_callback) {
+        auto data = std::make_unique<lens::ContextualInputData>();
+        data->context_id = 123;
+        data->tab_session_id = session_id;
+        data->is_page_context_eligible = true;
+        data->page_url = GURL("https://example.com");
+        std::move(page_context_callback).Run(std::move(data));
+      });
+
+  EXPECT_CALL(*mock_controller_,
+              StartFileUploadFlow(testing::_, testing::_, testing::_))
+      .WillOnce(
+          [this](const base::UnguessableToken& file_token,
+                 std::unique_ptr<lens::ContextualInputData> data,
+                 std::optional<lens::ImageEncodingOptions> image_options) {
+            PostUploadStatusChanged(
+                file_token, lens::MimeType::kUnknown,
+                contextual_search::ContextUploadStatus::kUploadSuccessful);
+          });
+
+  EXPECT_CALL(*mock_controller_, CreateClientToAimRequest(testing::_))
+      .WillOnce(testing::Return(lens::ClientToAimMessage()));
+  base::RunLoop submit_loop;
+  EXPECT_CALL(*mock_ui_, PostAimMessage(testing::_))
+      .WillOnce(base::test::RunClosure(submit_loop.QuitClosure()));
+
+  handler_->CreateAndSendQueryMessage("delayed tab without task",
+                                      /*is_voice_search=*/false);
+  submit_loop.Run();
+
+  EXPECT_EQ(handler_->GetNumTabsDelayed(), 0);
+  EXPECT_FALSE(handler_->IsAnyContextUploading());
+  EXPECT_FALSE(handler_->HasPendingQueryForTesting());
 }

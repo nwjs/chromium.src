@@ -471,8 +471,7 @@ bool RenderFrameDevToolsAgentHost::AttachSession(DevToolsSession* session) {
       GetId(),
       frame_host_ ? frame_host_->devtools_frame_token()
                   : base::UnguessableToken(),
-      GetIOContext(), session, /*maybe_storage_partition=*/nullptr,
-      session->GetClient());
+      GetIOContext(), session, session->GetClient());
   session->CreateAndAddHandler<protocol::FetchHandler>(
       GetIOContext(), session->GetRootSession()->GetClient(),
       base::BindRepeating(
@@ -588,7 +587,25 @@ void RenderFrameDevToolsAgentHost::ReadyToCommitNavigation(
 
   // Child workers will eventually disconnect, but timing depends on the
   // renderer process. To ensure consistent view over protocol, disconnect them
-  // right now.
+  // right now. Also handle workers of descendant local roots (e.g. OOPIFs)
+  // before UpdateFrameHost() detaches their sessions.
+  if (frame_host_) {
+    std::vector<scoped_refptr<RenderFrameDevToolsAgentHost>> descendant_hosts;
+    frame_host_->ForEachRenderFrameHostImplWithAction(
+        [this, &descendant_hosts](RenderFrameHostImpl* rfh) {
+          if (rfh == frame_host_ || !rfh->is_local_root()) {
+            return RenderFrameHost::FrameIterationAction::kContinue;
+          }
+          if (RenderFrameDevToolsAgentHost* child_host =
+                  FindAgentHost(rfh->frame_tree_node())) {
+            descendant_hosts.push_back(child_host);
+          }
+          return RenderFrameHost::FrameIterationAction::kContinue;
+        });
+    for (const auto& child_host : descendant_hosts) {
+      child_host->GetRendererChannel()->ForceDetachWorkerSessions();
+    }
+  }
   GetRendererChannel()->ForceDetachWorkerSessions();
   UpdateFrameHost(request->GetRenderFrameHost());
   // UpdateFrameHost may destruct |this|.
@@ -712,6 +729,25 @@ void RenderFrameDevToolsAgentHost::RenderFrameHostChanged(
     return;
   UpdateFrameHost(new_host_impl);
   // UpdateFrameHost may destruct |this|.
+}
+
+void RenderFrameDevToolsAgentHost::RenderFrameHostStateChanged(
+    RenderFrameHost* render_frame_host,
+    RenderFrameHost::LifecycleState old_state,
+    RenderFrameHost::LifecycleState new_state) {
+  // ReadyToCommitNavigation() keeps the network conditions of the workers of
+  // the old document until the workers are destroyed. In the back/forward
+  // cache, the workers are frozen and not destroyed. Clear the conditions when
+  // the page is restored, as no session then owns them. Don't clear them when
+  // the page enters the cache: the workers continue to run until the renderer
+  // freezes the page.
+  if (old_state == RenderFrameHost::LifecycleState::kInBackForwardCache &&
+      new_state == RenderFrameHost::LifecycleState::kActive) {
+    GetRendererChannel()->ClearPreservedWorkerNetworkConditions(
+        static_cast<RenderFrameHostImpl*>(render_frame_host)
+            ->GetDevToolsFrameToken()
+            .ToString());
+  }
 }
 
 void RenderFrameDevToolsAgentHost::FrameDeleted(
@@ -1032,15 +1068,10 @@ GURL RenderFrameDevToolsAgentHost::GetFaviconURL() {
 }
 
 bool RenderFrameDevToolsAgentHost::Activate() {
-  scoped_refptr<RenderFrameDevToolsAgentHost> protect(this);
-  if (web_contents()) {
-    static_cast<WebContentsImpl*>(web_contents()->GetOutermostWebContents())
-        ->Activate();
-    // Re-check this since activation can synchronously destroy the WebContents.
-    if (web_contents()) {
-      web_contents()->GetOutermostWebContents()->Focus();
-      return true;
-    }
+  WebContentsImpl* wc = static_cast<WebContentsImpl*>(web_contents());
+  if (wc) {
+    wc->Activate();
+    return true;
   }
   return false;
 }
@@ -1266,7 +1297,7 @@ RenderFrameDevToolsAgentHost::content_security_policy(const std::string& id) {
 }
 
 bool RenderFrameDevToolsAgentHost::HasSessionsWithoutTabTargetSupport() const {
-  const std::vector<raw_ptr<DevToolsSession, VectorExperimental>>& sessions =
+  const std::vector<raw_ptr<DevToolsSession, DanglingUntriaged>>& sessions =
       DevToolsAgentHostImpl::sessions();
 
   return std::any_of(sessions.begin(), sessions.end(), [](DevToolsSession* s) {

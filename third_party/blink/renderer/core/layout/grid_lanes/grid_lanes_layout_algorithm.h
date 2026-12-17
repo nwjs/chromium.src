@@ -13,6 +13,7 @@
 #include "third_party/blink/renderer/core/layout/grid_lanes/grid_lanes_node.h"
 #include "third_party/blink/renderer/core/layout/grid_lanes/grid_lanes_running_positions.h"
 #include "third_party/blink/renderer/core/layout/layout_algorithm.h"
+#include "third_party/blink/renderer/core/layout/layout_result.h"
 
 namespace blink {
 
@@ -29,7 +30,10 @@ class GridSizingTree;
 class SubgriddedItemData;
 enum class GridItemContributionType;
 struct GridItemData;
+struct GridLanesFragmentationItem;
 struct GridLanesGapGeometryState;
+struct GridLanesItemData;
+struct GridLanesPlacedItem;
 struct GridPlacementData;
 
 class CORE_EXPORT GridLanesLayoutAlgorithm
@@ -46,7 +50,14 @@ class CORE_EXPORT GridLanesLayoutAlgorithm
   using LayoutAlgorithm::Style;
 
   MinMaxSizesResult ComputeMinMaxSizes(const MinMaxSizesInput&);
+  MinMaxSizesResult ComputeSubgridMinMaxSizes(
+      const GridSizingSubtree& sizing_subtree);
+  LayoutUnit ComputeSubgridIntrinsicBlockSize(
+      const GridSizingSubtree& sizing_subtree,
+      SizingConstraint sizing_constraint);
   const LayoutResult* Layout();
+  void SetupRelayoutData(const GridLanesLayoutAlgorithm& previous,
+                         RelayoutType relayout_type);
 
   GridLineResolver BuildGridLineResolver(
       const GridArea& subgrid_area,
@@ -115,9 +126,30 @@ class CORE_EXPORT GridLanesLayoutAlgorithm
   enum class PlacementPhase {
     kCalculateBaselines,
     kFinalPlacement,
+    kMeasureSubgridStacking,
   };
 
-  const LayoutResult* LayoutInternal();
+  struct RowExpansion {
+    wtf_size_t row_idx;
+    LayoutUnit amount;
+  };
+
+  struct FragmentationState;
+  const LayoutResult* LayoutFragmented(FragmentationState&);
+
+  // Returns the resolved border-box block size of the container across all
+  // fragments, not the block size of the current fragment.
+  LayoutUnit SetFinalFragmentGeometry(const GridLayoutData& layout_data,
+                                      LayoutUnit total_intrinsic_block_size);
+  const LayoutResult* BuildFragment(
+      GridLayoutData& layout_data,
+      GridSizingTree* sizing_tree,
+      const GridLayoutSubtree* grid_layout_subtree,
+      GridLanesDataVector& grid_lanes,
+      LayoutUnit total_intrinsic_block_size,
+      LayoutUnit block_size,
+      HeapVector<Member<LayoutBox>>& oof_children);
+  const LayoutResult* FinishLayout(const LayoutResult*);
 
   // Builds the grid-lanes sizing tree, runs track sizing (including any
   // intrinsic repeat passes), and baseline alignment. Grid items are moved out
@@ -183,11 +215,69 @@ class CORE_EXPORT GridLanesLayoutAlgorithm
       GridLanesGapGeometryState* out_gap_geometry_state = nullptr);
   // Lays out the items in `grid_lanes` for the current fragment.
   // `total_intrinsic_block_size` is the intrinsic block size of the complete,
-  // unfragmented container; it is updated if column items expand as a result of
-  // fragmentation.
-  BreakStatus PlaceGridLanesItemsForFragmentation(
+  // unfragmented container; it is updated if items or rows expand as a result
+  // of fragmentation.
+  LayoutResult::EStatus PlaceGridLanesItemsForFragmentation(
       GridLanesDataVector& grid_lanes,
       const GridLayoutSubtree& layout_subtree,
+      wtf_size_t* first_eligible_row_idx,
+      LayoutUnit* total_intrinsic_block_size);
+
+  // Returns one item's layout result and geometry, and records row break
+  // values.
+  GridLanesFragmentationItem LayoutItemForFragmentation(
+      const GridLanesItemData& grid_lanes_item,
+      const BlockBreakToken* item_break_token,
+      wtf_size_t grid_lane_idx,
+      LogicalOffset item_offset,
+      const EarlyBreak* item_early_break,
+      const GridLanesDataVector& grid_lanes,
+      const GridLayoutSubtree& layout_subtree,
+      Vector<EBreakBetween>& row_break_between);
+
+  LayoutUnit CalculateRowExpansion(
+      base::span<const GridLanesFragmentationItem> row_items,
+      LayoutUnit fragmentainer_space) const;
+
+  struct Breakpoint {
+    Breakpoint(wtf_size_t row,
+               LayoutUnit row_offset,
+               bool is_forced_break,
+               BreakAppeal appeal = kBreakAppealPerfect)
+        : row(row),
+          row_offset(row_offset),
+          is_forced_break(is_forced_break),
+          appeal(appeal) {}
+
+    wtf_size_t row;
+    LayoutUnit row_offset;
+    bool is_forced_break;
+    BreakAppeal appeal;
+  };
+
+  struct RowFragmentationDecision {
+    STACK_ALLOCATED();
+
+   public:
+    std::optional<Breakpoint> breakpoint;
+    const EarlyBreak* early_break = nullptr;
+    std::optional<RowExpansion> expansion;
+  };
+
+  // Selects the first break or eligible row growth in this pass.
+  RowFragmentationDecision EvaluateRowsForFragmentation(
+      const HeapVector<GridLanesFragmentationItem>& row_items,
+      const Vector<EBreakBetween>& row_break_between,
+      wtf_size_t first_eligible_row_idx);
+
+  // Commits items before the selected row break and updates the
+  // continuation state and intrinsic size of the current fragment.
+  LayoutResult::EStatus FinishRowFragmentation(
+      const HeapVector<GridLanesFragmentationItem>& row_items,
+      const Vector<EBreakBetween>& row_break_between,
+      GridLanesDataVector& grid_lanes,
+      wtf_size_t* first_eligible_row_idx,
+      LayoutUnit stitched_offset,
       LayoutUnit* total_intrinsic_block_size);
 
   void SetReadingFlowNodes(const GridItems& grid_items,
@@ -198,13 +288,15 @@ class CORE_EXPORT GridLanesLayoutAlgorithm
   // stores their baseline contributions to compute track baselines, but does
   // not add item layout results to the container. If `placement_phase` is
   // kFinalPlacement, this method performs final placement and alignment using
-  // the previously computed track baselines, and adds item layout results to
-  // the container. This ensures baseline information is available before items
-  // are positioned. The `running_positions` output parameter tracks the
+  // the previously computed track baselines, and collects finalized item layout
+  // results. This ensures baseline information is available before items are
+  // positioned or added to the builder. The `running_positions` output tracks
   // cumulative positions along the stacking axis for each track. The
   // `baseline_accumulator` output parameter accumulates container-level
   // baselines from the items. Exactly one of `sizing_subtree` or
-  // `layout_subtree` provides child subgrid geometry.
+  // `layout_subtree` provides child subgrid geometry. kMeasureSubgridStacking
+  // instead uses sizing-only subgrid contributions, sharing placement state
+  // updates without finalizing unresolved geometry or adding fragments.
   void RunGridLanesPlacementPhase(
       GridItems& grid_items,
       const GridSizingSubtree* sizing_subtree,
@@ -215,7 +307,8 @@ class CORE_EXPORT GridLanesLayoutAlgorithm
       PlacementPhase placement_phase,
       BaselineAccumulator* baseline_accumulator,
       GridLanesRunningPositions& running_positions,
-      GridLanesDataVector* out_grid_lanes = nullptr);
+      GridLanesDataVector* out_grid_lanes = nullptr,
+      HeapVector<GridLanesPlacedItem>* out_placed_items = nullptr);
 
   // Measures items nested in a subgrid and stores their per-track baselines.
   void StoreSubgriddedItemBaselines(GridItems& grid_items,
@@ -224,17 +317,15 @@ class CORE_EXPORT GridLanesLayoutAlgorithm
                                     SizingConstraint sizing_constraint);
 
   // Creates a constraint space for relaying out a stretch-aligned item with
-  // its stretched stacking-axis size. `builder_child_index` indexes the item's
-  // fragment in the container builder.
+  // its stretched stacking-axis size.
   ConstraintSpace CreateConstraintSpaceForStretch(
       const AlignmentCandidate& candidate,
-      wtf_size_t builder_child_index);
+      const GridLanesPlacedItem& placed_item);
 
   // Re-lays out a single item with stretch alignment in the stacking axis to
-  // fill the track opening after it. `builder_child_index` indexes the item's
-  // fragment in the container builder.
+  // fill the track opening after it.
   void RelayoutStackingAxisStretchItem(const AlignmentCandidate& candidate,
-                                       wtf_size_t builder_child_index,
+                                       GridLanesPlacedItem& placed_item,
                                        LogicalOffset item_offset);
 
   // Computes and applies stacking axis alignment offsets, and relayouts items
@@ -242,8 +333,10 @@ class CORE_EXPORT GridLanesLayoutAlgorithm
   // already be finalized. If provided, `grid_lanes` contains the persisted item
   // placement data to update during fragmentation collection. It is also used
   // for building gap decorations.
-  void ApplyStackingAxisAlignment(GridLanesRunningPositions& running_positions,
-                                  GridLanesDataVector* grid_lanes = nullptr);
+  void ApplyStackingAxisAlignment(
+      GridLanesRunningPositions& running_positions,
+      GridLanesDataVector* grid_lanes = nullptr,
+      HeapVector<GridLanesPlacedItem>* placed_items = nullptr);
 
   // Places all out-of-flow (OOF) grid-lanes items. For each item, this method
   // computes the size and location of the containing block rectangle within the
@@ -413,12 +506,15 @@ class CORE_EXPORT GridLanesLayoutAlgorithm
       SizingConstraint sizing_constraint,
       const GridLayoutSubtree* opt_layout_subtree);
 
+  // Stacking measurement preserves the inherited grid-axis constraint, even
+  // when that axis is inline in the item's writing mode.
   ConstraintSpace CreateConstraintSpaceForMeasure(
       const SubgriddedItemData& subgridded_item,
       std::optional<LayoutUnit> opt_fixed_inline_size = std::nullopt,
       bool make_grid_axis_definite = false,
       bool is_for_min_max_sizing = false,
-      const GridLayoutSubtree* opt_layout_subtree = nullptr) const;
+      const GridLayoutSubtree* opt_layout_subtree = nullptr,
+      bool is_for_subgrid_stacking = false) const;
 
   // Computes the shared baseline for items within a single virtual item group
   // (i.e., items that share the same span and baseline alignment). Returns the
@@ -456,6 +552,17 @@ class CORE_EXPORT GridLanesLayoutAlgorithm
 
   LayoutUnit ComputeIntrinsicBlockSizeIgnoringChildren();
 
+  LayoutUnit ComputeSubgridStackingSize(const GridSizingSubtree& sizing_subtree,
+                                        SizingConstraint sizing_constraint);
+
+  // Returns the item's stacking-axis size when measuring a grid-lanes subgrid
+  // with a regular grid parent.
+  LayoutUnit ComputeSubgridItemStackingSize(
+      const GridSizingSubtree& child_subtree,
+      const SubgriddedItemData& item,
+      const ConstraintSpace& space,
+      SizingConstraint sizing_constraint);
+
   // For a `track-reverse` scroll container whose track area overflows, bake the
   // reversed shift into the grid-axis track offsets, so the tracks land in
   // negative coordinates and scrollable overflow originates from the end edge.
@@ -472,6 +579,7 @@ class CORE_EXPORT GridLanesLayoutAlgorithm
   LayoutUnit intrinsic_block_size_;
   LayoutUnit stacking_axis_size_;
   HeapVector<Member<EarlyBreak>> column_early_breaks_;
+  FragmentationState* row_growth_relayout_state_ = nullptr;
 
   LogicalSize grid_lanes_available_size_;
   LogicalSize grid_lanes_min_available_size_;

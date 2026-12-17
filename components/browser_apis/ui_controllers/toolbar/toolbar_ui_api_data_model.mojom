@@ -61,6 +61,7 @@ enum ContextMenuType {
   kPinnedActionSidePanelShowComments,
   kPinnedActionShowAiOverlayDialog,
   kPinnedActionTtcToolbar,
+  kPinnedActionGlicSmartSelection,
   kPinnedActionSidePanelShowHistory,
   kPinnedActionShowChromeLabs,
   kPinnedActionSidePanelShowGlic,
@@ -543,6 +544,7 @@ enum PageActionId {
   kActionFakePageActionForDebug,
   kActionWalletReminderNotice,
   kActionGmailOtpOptIn,
+  kActionOnDeviceAi,
 };
 
 // LINT.ThenChange(//chrome/browser/ui/page_action/page_action_properties_provider.cc:kPageActionProperties,//chrome/browser/ui/page_action/action_ids.h:kActionIds)
@@ -630,6 +632,13 @@ struct PageActionState {
 
   // Whether the trailing icon should currently be shown.
   bool show_trailing_icon;
+
+  // Whether an anchored message bubble is currently visible for this page
+  // action. When true, the frontend renders the icon button with a tonal pill
+  // background and tonal foreground color (matching native
+  // `PageActionView::PaintedOnSolidBackground()`), without expanding the chip
+  // label.
+  bool is_anchored_message_visible;
 };
 
 // Colors used by the omnibox.
@@ -761,6 +770,7 @@ enum PinnedToolbarAction {
   kSidePanelShowComments,
   kShowAiOverlayDialog,
   kTtcToolbar,
+  kGlicSmartSelectionToolbar,
   kSidePanelShowHistory,
   kShowChromeLabs,
   kSidePanelShowGlic,
@@ -852,6 +862,10 @@ struct PinnedToolbarActionState {
   // `chrome::kActionItemIconSizeDeltaKey` and
   // PinnedActionToolbarButton::GetIconSize().
   int32 icon_size_delta = 0;
+
+  // Whether this action's context menu is currently visible. Used to suppress
+  // immediately reopening the context menu when a right-click dismisses it.
+  bool is_context_menu_visible;
 };
 
 struct LocationBarState {
@@ -914,6 +928,8 @@ enum PermissionAction {
 
 struct PermissionChipState {
   bool is_visible;
+  // The chip's icon as an iconset id (e.g.
+  // "webui-toolbar-shared:content_paste"), or empty for no icon.
   string icon_name;
   mojo_base.mojom.String16 message;
   mojo_base.mojom.String16 tooltip;
@@ -1031,10 +1047,24 @@ struct ToolbarState {
   // matching native toolbar buttons, which use kColorToolbarButtonIconInactive
   // in that case.
   bool controls_appear_inactive = false;
+
+  // Whether controls on the toolbar other than those inside the location bar
+  // should be navigable by keyboard. The expected value per platform:
+  // 1) On Mac, it should match the platform keyboard navigable setting.
+  //    (Keyboard shortcut that activates VoiceOver activates that setting as
+  //     well by default, but it is actually an independent toggle).
+  // 2) On other platforms, it should depend on pane_has_focus() of
+  //    ToolbarView's AccessiblePaneView base, which basically gets enabled
+  //    short-term if focus toolbar or focus menu shortcuts are used (but not
+  //    the focus location bar shortcuts).
+  bool keyboard_navigable = true;
 };
 
 enum FocusRequestTarget {
   kUnspecified,
+
+  // Focus the first focusable element
+  kFirstFocusable,
 
   // Focus the location bar.
   kLocationBar,

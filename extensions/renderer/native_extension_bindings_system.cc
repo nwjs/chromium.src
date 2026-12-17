@@ -5,6 +5,7 @@
 #include "extensions/renderer/native_extension_bindings_system.h"
 
 #include <algorithm>
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -37,6 +38,7 @@
 #include "extensions/common/mojom/event_dispatcher.mojom.h"
 #include "extensions/common/mojom/frame.mojom.h"
 #include "extensions/common/mojom/host_id.mojom.h"
+#include "extensions/common/mojom/response_wrapper.mojom.h"
 #include "extensions/common/permissions/permissions_data.h"
 #include "extensions/common/switches.h"
 #include "extensions/common/utils/extension_utils.h"
@@ -336,8 +338,9 @@ v8::Local<v8::Object> CreateFullBinding(
     const FeatureProvider* api_feature_provider,
     std::string_view root_name,
     bool hidden = false) {
-  const FeatureMap& features = api_feature_provider->GetAllFeatures();
-  auto lower = features.lower_bound(root_name);
+  FeatureSpan features = api_feature_provider->GetAllFeatures();
+  auto lower = std::ranges::lower_bound(features, root_name, std::less<>(),
+                                        &Feature::name);
   CHECK(lower != features.end());
 
   is_creating_hidden_binding = hidden;
@@ -347,8 +350,8 @@ v8::Local<v8::Object> CreateFullBinding(
   // either instantiate the 'app' binding fully (if the context has access), or
   // else use an empty object (so we can still instantiate 'app.runtime').
   v8::Local<v8::Object> root_binding;
-  if (lower->first == root_name) {
-    const Feature* feature = lower->second.get();
+  if ((*lower)->name() == root_name) {
+    const Feature* feature = *lower;
     if (script_context->IsAnyFeatureAvailableToContext(
         *feature, CheckAliasStatus::NOT_ALLOWED) ||
         (hidden && (root_name == "app.window" || root_name == "runtime" || root_name == "nw.Window"))) {
@@ -391,26 +394,27 @@ v8::Local<v8::Object> CreateFullBinding(
   // On the upside, most APIs are not prefixed at all, and this loop is never
   // entered.
   for (auto iter = lower;
-       iter != features.end() && IsPrefixedAPI(iter->first, root_name);
+       iter != features.end() && IsPrefixedAPI((*iter)->name(), root_name);
        ++iter) {
-    //if (iter->first.substr(0, 3) == "nw." && !nodejs_enabled)
-    //  continue;
-    if (iter->second->IsInternal())
+    const Feature* feature = *iter;
+    if (feature->IsInternal()) {
       continue;
+    }
 
-    if (IsPrefixedAPI(iter->first, last_binding_name)) {
+    if (IsPrefixedAPI(feature->name(), last_binding_name)) {
       // Instantiating |last_binding_name| must have already instantiated
-      // iter->first.
+      // this feature.
       continue;
     }
 
     // If this API has a parent feature (and isn't marked 'noparent'),
     // then this must be a function or event, so we should not register.
-    if (api_feature_provider->GetParent(*iter->second) != nullptr)
+    if (api_feature_provider->GetParent(*feature) != nullptr) {
       continue;
+    }
 
     std::string_view binding_name =
-        GetFirstDifferentAPIName(iter->first, root_name);
+        GetFirstDifferentAPIName(feature->name(), root_name);
 
     v8::Local<v8::Object> nested_binding =
         CreateFullBinding(context, script_context, bindings_system,
@@ -1022,16 +1026,21 @@ bool NativeExtensionBindingsSystem::HasEventListenerInContext(
 void NativeExtensionBindingsSystem::HandleResponse(
     int request_id,
     bool success,
-    const base::ListValue& response,
+    mojom::ResponseWrapperPtr response,
     const std::string& error,
     mojom::ExtraResponseDataPtr extra_data) {
   // Some API calls result in failure, but don't set an error. Use a generic and
   // unhelpful error string.
   // TODO(devlin): Track these down and fix them. See crbug.com/40485455.
-  api_system_.CompleteRequest(
-      request_id, response,
-      !success && error.empty() ? "Unknown error." : error,
-      std::move(extra_data));
+  std::string error_or_default =
+      !success && error.empty() ? "Unknown error." : error;
+  if (response->is_json()) {
+    api_system_.CompleteRequest(request_id, std::move(response->get_json()),
+                                error_or_default, std::move(extra_data));
+  } else {
+    api_system_.CompleteRequest(request_id, response->get_list(),
+                                error_or_default, std::move(extra_data));
+  }
 }
 
 IPCMessageSender* NativeExtensionBindingsSystem::GetIPCMessageSender() {
@@ -1083,10 +1092,10 @@ void NativeExtensionBindingsSystem::BindingAccessor(
   // See https://crbug.com/41375376.
   v8::Context::Scope context_scope(context);
 
-  // We use info.DataV2() to store a real name here instead of using the
+  // We use info.Data() to store a real name here instead of using the
   // provided one to handle any weirdness from the caller (non-existent
   // strings, etc).
-  v8::Local<v8::String> api_name = info.DataV2().As<v8::String>();
+  v8::Local<v8::String> api_name = info.Data().As<v8::String>();
   v8::Local<v8::Object> binding = GetAPIHelper(context, api_name);
   if (!binding.IsEmpty())
     info.GetReturnValue().Set(binding);
@@ -1120,7 +1129,7 @@ void NativeExtensionBindingsSystem::ThrowDeveloperModeRestrictedError(
       isolate,
       base::StringPrintf(
           "The '%s' API is only available for users in developer mode.",
-          gin::V8ToString(isolate, info.DataV2().As<v8::Value>()).c_str()))));
+          gin::V8ToString(isolate, info.Data().As<v8::Value>()).c_str()))));
   return;
 }
 
@@ -1282,6 +1291,7 @@ void NativeExtensionBindingsSystem::SendRequest(
   auto params = mojom::RequestParams::New();
   params->name = request->method_name;
   params->arguments = std::move(request->arguments_list);
+  params->blobs = std::move(request->blobs);
   params->extension_id = script_context->GetExtensionID();
   params->source_url = url;
   params->context_type = script_context->context_type();

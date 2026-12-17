@@ -10,6 +10,7 @@
 #import <vector>
 
 #import "base/functional/callback_forward.h"
+#import "components/trusted_vault/trusted_vault_key_and_version.h"
 
 // Type definitions generally useful for passkey requests.
 namespace webauthn {
@@ -71,18 +72,22 @@ enum class PasskeyUserVerificationStatus {
   kCompleted,
 };
 
-// Helper types representing a key and a list of key respectively.
-using SharedKey = std::vector<uint8_t>;
-using SharedKeyList = std::vector<SharedKey>;
+// Mediation mode of a WebAuthn passkey request.
+enum class PasskeyRequestMediation {
+  kModal,
+  kConditional,
+};
 
-// Callback to be called once trusted vault keys are fetched by
-// `PasskeyKeychainProvider`.
-using KeysFetchedCallback = base::OnceCallback<void(SharedKeyList, NSError*)>;
+// Callback to be called once trusted vault keys and their versions are fetched
+// by `PasskeyKeychainProvider`.
+using KeysWithVersionsFetchedCallback = base::OnceCallback<
+    void(std::vector<trusted_vault::TrustedVaultKeyAndVersion>, NSError*)>;
 
-// Callback to be called once trusted vault keys are fetched, including user
-// verification completion status.
-using FetchTrustedVaultKeysCallback =
-    base::OnceCallback<void(SharedKeyList, bool did_complete_uv)>;
+// Callback to be called once trusted vault keys and their versions are fetched,
+// including user verification completion status.
+using FetchTrustedVaultKeysCallback = base::OnceCallback<void(
+    std::vector<trusted_vault::TrustedVaultKeyAndVersion>,
+    bool did_complete_uv)>;
 
 }  // namespace webauthn
 

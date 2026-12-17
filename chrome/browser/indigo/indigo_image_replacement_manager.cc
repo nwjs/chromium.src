@@ -77,7 +77,8 @@ IndigoImageReplacementManager::IndigoImageReplacementManager(
 IndigoImageReplacementManager::~IndigoImageReplacementManager() = default;
 
 void IndigoImageReplacementManager::RegisterImageReplacement(
-    mojo::PendingRemote<blink::mojom::ImageReplacement> image_replacement,
+    mojo::PendingAssociatedRemote<blink::mojom::ImageReplacement>
+        image_replacement,
     bool is_primary) {
   if (is_primary) {
     if (primary_receiver_id_.has_value()) {
@@ -94,12 +95,14 @@ void IndigoImageReplacementManager::RegisterImageReplacement(
     return;
   }
 
-  mojo::Remote<blink::mojom::ImageReplacement> remote(
+  mojo::AssociatedRemote<blink::mojom::ImageReplacement> remote(
       std::move(image_replacement));
-  mojo::PendingRemote<blink::mojom::ImageReplacementHost> host_remote;
-  auto host_receiver = host_remote.InitWithNewPipeAndPassReceiver();
+  mojo::PendingAssociatedRemote<blink::mojom::ImageReplacementHost> host_remote;
+  auto host_receiver = host_remote.InitWithNewEndpointAndPassReceiver();
+  // With the flag on, mirrors are tracked too so the toolbar can follow them.
   std::optional<int32_t> feature_id;
-  if (is_primary) {
+  if (is_primary || base::FeatureList::IsEnabled(
+                        features::kIndigoToolbarFollowsReplacedImage)) {
     feature_id =
         static_cast<int32_t>(page_content_annotations::TrackedElementFeature::
                                  kIndigoImageReplacement);
@@ -175,6 +178,10 @@ void IndigoImageReplacementManager::OnPhotoChanged() {
 
 void IndigoImageReplacementManager::ResetAllReplacements(
     base::PassKey<IndigoPageActionController>) {
+  ResetState();
+}
+
+void IndigoImageReplacementManager::ResetState() {
   receivers_.Clear();
   primary_receiver_id_ = std::nullopt;
   primary_original_image_webp_bytes_.clear();
@@ -243,6 +250,18 @@ IndigoImageReplacementManager::GetPrimaryTrackedElementId() const {
   return image_replacement->tracked_element_id();
 }
 
+absl::flat_hash_set<base::Token>
+IndigoImageReplacementManager::GetTrackedReplacementIds() const {
+  absl::flat_hash_set<base::Token> ids;
+  for (const auto& [_, image_replacement] : receivers_.GetAllContexts()) {
+    if (const std::optional<base::Token>& id =
+            image_replacement->tracked_element_id()) {
+      ids.insert(*id);
+    }
+  }
+  return ids;
+}
+
 void IndigoImageReplacementManager::ReplacementFrameAttached(
     const blink::LocalFrameToken& replacement_frame_token,
     blink::mojom::ReplacementDataPtr replacement_data) {
@@ -252,8 +271,10 @@ void IndigoImageReplacementManager::ReplacementFrameAttached(
               page().GetMainDocument().GetProcess()->GetID().GetUnsafeValue(),
               replacement_frame_token));
   if (!image_replacement_subframe) {
-    // TODO(b/489445294): We should wait for this subframe to be attached,
-    // rather than returning early.
+    // `ImageReplacementHost` is channel-associated with `FrameHost`, so
+    // `CreateChildFrame` is processed before `ReplacementFrameAttached`. The
+    // subframe can still be absent if `CreateChildFrame` was dropped (e.g.,
+    // during teardown or deactivation) or the subframe was already detached.
     return;
   }
 
@@ -297,13 +318,20 @@ void IndigoImageReplacementManager::ReplacementFrameAttached(
   params.should_replace_current_entry = true;
   web_contents->GetController().LoadURLWithParams(std::move(params));
 
+  if (replacement_data->tracked_element_id && page().IsPrimary()) {
+    if (auto* controller = GetIndigoPageActionController()) {
+      controller->RefreshTrackedBounds();
+    }
+  }
+
   // We only use the primary image for generating the replacement image.
   // The generated image is then shared with the other replacements.
   if (!image_replacement.is_primary()) {
     return;
   }
 
-  if (auto* controller = GetIndigoPageActionController()) {
+  if (auto* controller = GetIndigoPageActionController();
+      controller && page().IsPrimary()) {
     if (auto* browser_view = BrowserView::GetBrowserViewForBrowser(
             controller->tab().GetBrowserWindowInterface())) {
       browser_view->GetViewAccessibility().AnnouncePolitely(
@@ -407,6 +435,11 @@ void IndigoImageReplacementManager::NotifyReplacementsReady(bool is_cache_hit) {
 
   RecordImageDisplayed();
 
+  // The toolbar and announcement would show over another page.
+  if (!page().IsPrimary()) {
+    return;
+  }
+
   if (auto* controller = GetIndigoPageActionController()) {
     controller->ShowToolbar();
 
@@ -440,6 +473,11 @@ void IndigoImageReplacementManager::OnReceiverDisconnected() {
 
 void IndigoImageReplacementManager::Reset(ResetType reset_type) {
   generate_start_time_ = base::TimeTicks();
+  // The controller only resets the primary page, so reset this one here.
+  if (!page().IsPrimary()) {
+    ResetState();
+    return;
+  }
   if (auto* controller = GetIndigoPageActionController()) {
     controller->Reset(reset_type);
   }
@@ -447,6 +485,11 @@ void IndigoImageReplacementManager::Reset(ResetType reset_type) {
 
 void IndigoImageReplacementManager::ShowErrorToast(
     IndigoTransformationResult result) {
+  // The toast would show over another page, so only record the result.
+  if (!page().IsPrimary()) {
+    RecordTransformationResult(result);
+    return;
+  }
   if (auto* controller = GetIndigoPageActionController()) {
     controller->ShowInvocationErrorToast(result);
   }

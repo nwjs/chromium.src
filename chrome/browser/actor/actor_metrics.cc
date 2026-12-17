@@ -4,6 +4,7 @@
 
 #include "chrome/browser/actor/actor_metrics.h"
 
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -91,15 +92,25 @@ void RecordActorTaskStateTransitionDuration(base::TimeDelta duration,
       duration);
 }
 
-void RecordToolTimings(std::string_view tool_name,
-                       base::TimeDelta execution_duration,
-                       base::TimeDelta page_stabilization_duration) {
+void RecordToolTimings(
+    std::string_view tool_name,
+    base::TimeDelta execution_duration,
+    std::optional<base::TimeDelta> page_stabilization_duration) {
   base::UmaHistogramMediumTimes(
       base::StrCat({"Actor.Tools.ExecutionDuration.", tool_name}),
       execution_duration);
-  base::UmaHistogramMediumTimes(
-      base::StrCat({"Actor.Tools.PageStabilization.", tool_name}),
-      page_stabilization_duration);
+  if (page_stabilization_duration) {
+    base::UmaHistogramMediumTimes(
+        base::StrCat({"Actor.Tools.PageStabilization.", tool_name}),
+        *page_stabilization_duration);
+  }
+}
+
+void RecordActionResultCodeAfterSkippedWait(
+    actor::mojom::ActionResultCode action_result_code) {
+  base::UmaHistogramSparse(
+      "Actor.ExecutionEngine.Action.ResultCode.AfterSkippedWait",
+      std::to_underlying(action_result_code));
 }
 
 void RecordActorTaskVisibilityDurationHistograms(

@@ -21,6 +21,7 @@
 
 #include "third_party/blink/renderer/core/svg/svg_animate_motion_element.h"
 
+#include "base/no_destructor.h"
 #include "base/numerics/angle_conversions.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element_traversal.h"
@@ -50,7 +51,6 @@
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/transforms/affine_transform.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_visitor.h"
 
 namespace blink {
@@ -113,6 +113,21 @@ base::expected<gfx::PointF, SVGParseStatus> ParsePoint(const String& string) {
     }
   }
   return base::unexpected(SVGParseStatus::kParsingFailed);
+}
+
+// Parses the <number> form of the 'rotate' attribute, in degrees. A missing
+// attribute or a value that is not a <number> gives the initial value, 0.
+// https://svgwg.org/specs/animations/#RotateAttribute
+float ParseRotateAngle(const AtomicString& rotate) {
+  // The value is null when the attribute is removed.
+  if (rotate.IsNull()) {
+    return 0;
+  }
+  return VisitCharacters(rotate, [](auto chars) {
+    float angle = 0;
+    // Anything left over after the number, as in "45deg", makes it invalid.
+    return ParseNumber(chars, angle) && chars.empty() ? angle : 0.0f;
+  });
 }
 
 // Used to collect the points of each path segment for discrete calcMode.
@@ -182,20 +197,27 @@ void SVGAnimateMotionElement::ParseAttribute(
     return;
   }
 
+  if (params.name == svg_names::kRotateAttr) {
+    rotate_angle_ = ParseRotateAngle(params.new_value);
+    return;
+  }
+
   SVGAnimationElement::ParseAttribute(params);
 }
 
 SVGAnimateMotionElement::RotateMode SVGAnimateMotionElement::GetRotateMode()
     const {
-  DEFINE_STATIC_LOCAL(const AtomicString, auto_val,
-                      (AtomicString::FromLiteral<"auto">()));
-  DEFINE_STATIC_LOCAL(const AtomicString, auto_reverse,
-                      (AtomicString::FromLiteral<"auto-reverse">()));
+  static const base::NoDestructor<AtomicString> auto_val(
+      AtomicString::FromLiteral<"auto">());
+  static const base::NoDestructor<AtomicString> auto_reverse(
+      AtomicString::FromLiteral<"auto-reverse">());
   const AtomicString& rotate = getAttribute(svg_names::kRotateAttr);
-  if (rotate == auto_val)
+  if (rotate == *auto_val) {
     return kRotateAuto;
-  if (rotate == auto_reverse)
+  }
+  if (rotate == *auto_reverse) {
     return kRotateAutoReverse;
+  }
   return kRotateAngle;
 }
 
@@ -390,8 +412,11 @@ void SVGAnimateMotionElement::CalculateAnimationValue(
       position.tangent_in_degrees += 180;
       break;
     case kRotateAngle:
-      // If rotate=<number> was supported, it would be applied here.
-      position.tangent_in_degrees = 0;
+      // A constant rotation, independent of the direction of motion.
+      position.tangent_in_degrees =
+          RuntimeEnabledFeatures::SvgAnimateMotionRotateAngleEnabled()
+              ? rotate_angle_
+              : 0;
       break;
   }
   transform.Rotate(position.tangent_in_degrees);

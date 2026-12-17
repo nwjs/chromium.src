@@ -8,6 +8,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -26,15 +27,22 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 
 import org.chromium.base.Token;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
+import org.chromium.base.supplier.SettableNullableObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tabmodel.TabGroupObserver;
+import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tasks.tab_management.data_provider.TabListDataObserver.PayloadType;
+import org.chromium.components.tab_groups.TabGroupId;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.function.Predicate;
 
@@ -42,10 +50,15 @@ import java.util.function.Predicate;
 @RunWith(BaseRobolectricTestRunner.class)
 public class FlatTabListDataProviderUnitTest extends TabListDataProviderTestBase {
     @Mock private TabListDataObserver mSecondObserver;
+    @Mock private Profile mProfile;
+    @Mock private Profile mOtherProfile;
+    @Mock private TabModel mThirdTabModel;
 
     private final Predicate<Tab> mInCurrentGroupFilter = this::isInCurrentGroup;
 
     private @Nullable Token mCurrentTabGroupId = TAB_GROUP_ID;
+    private @Nullable SettableNullableObservableSupplier<TabModel> mHighlightTabModelSupplier;
+    private SettableNonNullObservableSupplier<List<TabModel>> mTabModelListSupplier;
 
     // ============================================================================================
     // Value Semantics Tests
@@ -861,7 +874,8 @@ public class FlatTabListDataProviderUnitTest extends TabListDataProviderTestBase
     @Test
     public void testBaseProvider_InScopeTabNotProjected_NotifiesClosureEventsAndNoOpsMove() {
         TabListDataProvider testProvider =
-                new TabListDataProvider(mTabModelSupplier) {
+                new TabListDataProvider(
+                        createTabModelListSupplier(), /* highlightTabModelSupplier= */ null) {
                     @Override
                     protected void rebuildItems() {}
 
@@ -886,18 +900,540 @@ public class FlatTabListDataProviderUnitTest extends TabListDataProviderTestBase
     }
 
     // ============================================================================================
+    // Multiple Models: Setup & Lifecycle
+    // ============================================================================================
+
+    @Test
+    public void testMultipleModels_NotSupported_Asserts() {
+        assertThrows(
+                AssertionError.class,
+                () ->
+                        new FlatTabListDataProvider(
+                                ObservableSuppliers.createNonNull(
+                                        List.of(mTabModel, mOtherTabModel)),
+                                /* highlightTabModelSupplier= */ null,
+                                /* filter= */ null,
+                                /* comparator= */ null,
+                                /* supportsMultipleModels= */ false));
+    }
+
+    @Test
+    public void testSupportsMultipleModels_WithoutComparatorOrHighlightSupplier_Asserts() {
+        assertThrows(
+                AssertionError.class,
+                () ->
+                        new FlatTabListDataProvider(
+                                ObservableSuppliers.createNonNull(List.of(mTabModel)),
+                                ObservableSuppliers.createNullable(mTabModel),
+                                /* filter= */ null,
+                                /* comparator= */ null,
+                                /* supportsMultipleModels= */ true));
+        assertThrows(
+                AssertionError.class,
+                () ->
+                        new FlatTabListDataProvider(
+                                ObservableSuppliers.createNonNull(List.of(mTabModel)),
+                                /* highlightTabModelSupplier= */ null,
+                                /* filter= */ null,
+                                (a, b) -> Integer.compare(b.getId(), a.getId()),
+                                /* supportsMultipleModels= */ true));
+    }
+
+    @Test
+    public void testMultipleModels_DifferentProfiles_Asserts() {
+        when(mTabModel.getProfile()).thenReturn(mProfile);
+        when(mOtherTabModel.getProfile()).thenReturn(mOtherProfile);
+
+        assertThrows(AssertionError.class, () -> setUpSortedProvider(mTabModel, mOtherTabModel));
+    }
+
+    @Test
+    public void testMultipleModels_SameProfile_DoesNotAssert() {
+        when(mTabModel.getProfile()).thenReturn(mProfile);
+        when(mOtherTabModel.getProfile()).thenReturn(mProfile);
+
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+    }
+
+    @Test
+    public void testMultipleModels_OffTheRecordModelWithoutProfile_Asserts() {
+        // Like an incognito model before its first tab: off the record, but no Profile yet.
+        when(mTabModel.getProfile()).thenReturn(mProfile);
+        when(mOtherTabModel.isOffTheRecord()).thenReturn(true);
+
+        assertThrows(AssertionError.class, () -> setUpSortedProvider(mTabModel, mOtherTabModel));
+    }
+
+    @Test
+    public void testMultipleModels_DuplicateModels_Asserts() {
+        List<TabModel> duplicateModels = List.of(mTabModel, mTabModel);
+        mTabModelListSupplier = ObservableSuppliers.createNonNull(duplicateModels);
+        assertThrows(
+                AssertionError.class,
+                () ->
+                        new FlatTabListDataProvider(
+                                mTabModelListSupplier,
+                                ObservableSuppliers.createNullable(mTabModel),
+                                /* filter= */ null,
+                                (a, b) -> Integer.compare(b.getId(), a.getId()),
+                                /* supportsMultipleModels= */ true));
+
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+        assertThrows(AssertionError.class, () -> mTabModelListSupplier.set(duplicateModels));
+    }
+
+    @Test
+    public void testSingleModel_SwitchToModelWithOtherProfile_DoesNotAssert() {
+        when(mTabModel.getProfile()).thenReturn(mProfile);
+        when(mOtherTabModel.getProfile()).thenReturn(mOtherProfile);
+        mTabModelListSupplier = ObservableSuppliers.createNonNull(List.of(mTabModel));
+        initProvider(
+                new FlatTabListDataProvider(
+                        mTabModelListSupplier,
+                        /* highlightTabModelSupplier= */ null,
+                        /* filter= */ null,
+                        /* comparator= */ null,
+                        /* supportsMultipleModels= */ false));
+        mProvider.requestDataReset();
+        captureObserver(mTabModel);
+
+        // Like a regular to incognito switch: each list has one Profile.
+        mTabModelListSupplier.set(List.of(mOtherTabModel));
+        verifyDetached(/* times= */ 1, mTabModel);
+    }
+
+    @Test
+    public void testMultipleModels_StopAndDestroy_DetachFromEveryModel() {
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+
+        mProvider.stop();
+        verifyDetached(/* times= */ 1, mTabModel, mOtherTabModel);
+        assertTrue(mHighlightTabModelSupplier.hasObservers());
+        assertItems();
+
+        mProvider.requestDataReset();
+        mProvider.destroy();
+        verifyDetached(/* times= */ 2, mTabModel, mOtherTabModel);
+        assertFalse(mHighlightTabModelSupplier.hasObservers());
+        assertItems();
+    }
+
+    @Test
+    public void testMultipleModels_SupplierSwitch_DetachesEveryModel() {
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+
+        mTabModelListSupplier.set(List.of(mOtherTabModel, mTabModel));
+        verifyDetached(/* times= */ 0, mTabModel, mOtherTabModel);
+
+        mTabModelListSupplier.set(List.of());
+        verifyDetached(/* times= */ 1, mTabModel, mOtherTabModel);
+        assertItems();
+    }
+
+    // ============================================================================================
+    // Comparator Tests
+    // ============================================================================================
+
+    @Test
+    public void testComparator_SingleModel_SortsByComparator() {
+        mModelTabs.addAll(List.of(mTab1, mTab2, mTab3));
+        setUpSortedProvider(mTabModel);
+
+        assertItems(item(TAB3_ID), item(TAB2_ID), item(TAB1_ID));
+    }
+
+    @Test
+    public void testComparator_Rebuild_SortsLoadedModels() {
+        when(mOtherTabModel.isTabStateInitialized()).thenReturn(false);
+        mModelTabs.addAll(List.of(mTab1, mTab3));
+        mOtherModelTabs.addAll(List.of(mTab2, mTab4));
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+        assertItems(item(TAB3_ID), item(TAB1_ID));
+
+        when(mOtherTabModel.isTabStateInitialized()).thenReturn(true);
+        mProvider.requestDataReset();
+
+        assertItems(item(TAB4_ID), item(TAB3_ID), item(TAB2_ID), item(TAB1_ID));
+    }
+
+    @Test
+    public void testComparator_AddTabFromSecondModel_InsertsAtStartEndAndMiddle() {
+        mModelTabs.add(mTab2);
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+
+        // Sorts first, so it has no previous item.
+        addTabToOtherModel(mTab4);
+        verify(mObserver).onItemsInserted(List.of(item(TAB4_ID)), null);
+        assertItems(item(TAB4_ID), item(TAB2_ID));
+
+        // Sorts last.
+        addTabToOtherModel(mTab1);
+        verify(mObserver).onItemsInserted(List.of(item(TAB1_ID)), item(TAB2_ID));
+        assertItems(item(TAB4_ID), item(TAB2_ID), item(TAB1_ID));
+
+        // Sorts in the middle, though it's at the end of its own model.
+        addTabToOtherModel(mTab3);
+        verify(mObserver).onItemsInserted(List.of(item(TAB3_ID)), item(TAB4_ID));
+        assertItems(item(TAB4_ID), item(TAB3_ID), item(TAB2_ID), item(TAB1_ID));
+    }
+
+    @Test
+    public void testComparator_ModelMove_KeepsCardInPlace() {
+        // Every tab compares equal, so re-placing the moved card would put it after the others.
+        mModelTabs.addAll(List.of(mTab1, mTab2, mTab3));
+        setUpProviderWithComparator((a, b) -> 0, mTabModel);
+
+        moveTab(mTab1, /* newIndex= */ 2);
+
+        assertItems(item(TAB1_ID), item(TAB2_ID), item(TAB3_ID));
+        verify(mObserver, never()).onItemsMoved(any(), any());
+    }
+
+    @Test
+    public void testComparator_MoveWithinGroup_KeepsCardInPlace() {
+        mTab1.setTabGroupId(TabGroupId.fromRawToken(TAB_GROUP_ID));
+        mTab2.setTabGroupId(TabGroupId.fromRawToken(TAB_GROUP_ID));
+        mModelTabs.addAll(List.of(mTab1, mTab2, mTab3));
+        setUpProviderWithComparator((a, b) -> 0, mTabModel);
+
+        moveTabWithinGroup(mTab1, /* newIndex= */ 1);
+
+        assertItems(item(TAB1_ID), item(TAB2_ID), item(TAB3_ID));
+        verify(mObserver, never()).onItemsMoved(any(), any());
+    }
+
+    @Test
+    public void testComparator_GroupJoinAndLeave_KeepsTiedCardsInPlace() {
+        mModelTabs.addAll(List.of(mTab1, mTab2));
+        setUpProviderWithComparator((a, b) -> 0, mTabModel);
+
+        mergeTabToGroup(mTab1, TAB_GROUP_ID, /* newIndex= */ 0, /* isDestinationTab= */ true);
+        ungroupTab(mTab1, TAB_GROUP_ID, /* newIndex= */ 0);
+
+        assertItems(item(TAB1_ID), item(TAB2_ID));
+        verify(mObserver, never()).onItemsMoved(any(), any());
+    }
+
+    // ============================================================================================
+    // Multiple Models: Tab Events
+    // ============================================================================================
+
+    @Test
+    public void testMultipleModels_FirstModelLoading_SecondModelEventsUpdateItems() {
+        mModelTabs.add(mTab1);
+        mOtherModelTabs.add(mTab2);
+        when(mTabModel.isTabStateInitialized()).thenReturn(false);
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+        assertItems(item(TAB2_ID));
+
+        addTabToOtherModel(mTab3);
+        verify(mObserver).onItemsInserted(List.of(item(TAB3_ID)), /* after= */ null);
+
+        mTab2.setIsPinned(true);
+        mTabModelObserver.didChangePinState(mTab2);
+        verify(mObserver).onItemUpdated(pinned(TAB2_ID), PayloadType.PIN_STATE);
+
+        setMultiSelectedTabs(TAB2_ID);
+        TabItem pinnedAndMultiSelected =
+                pinned(TAB2_ID).withMultiSelected(/* isMultiSelected= */ true);
+        verify(mObserver).onItemUpdated(pinnedAndMultiSelected, PayloadType.MULTI_SELECTION);
+        assertItems(item(TAB3_ID), pinnedAndMultiSelected);
+    }
+
+    @Test
+    public void testMultipleModels_RebuildReadsMultiSelectFromTabsOwnModel() {
+        // Both models are loaded; only the second holds TAB2_ID, and it has it multi-selected.
+        mModelTabs.add(mTab1);
+        mOtherModelTabs.add(mTab2);
+        mMultiSelectedTabIds.add(TAB2_ID);
+
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+
+        assertItems(multiSelected(TAB2_ID), item(TAB1_ID));
+    }
+
+    @Test
+    public void testMultipleModels_RemoveModel_RemovesOnlyItsTabs() {
+        mModelTabs.add(mTab1);
+        mModelTabs.add(mTab2);
+        mOtherModelTabs.add(mTab3);
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+        assertItems(item(TAB3_ID), item(TAB2_ID), item(TAB1_ID));
+
+        // The second model leaves, so only its tab 3 goes.
+        mTabModelListSupplier.set(List.of(mTabModel));
+
+        verifyDetached(/* times= */ 1, mOtherTabModel);
+        verifyDetached(/* times= */ 0, mTabModel);
+        verify(mObserver).onItemsRemoved(List.of(item(TAB3_ID)));
+        verify(mObserver, times(1)).onItemsRemoved(any());
+        verify(mObserver, never()).onDataReset(any());
+        assertItems(item(TAB2_ID), item(TAB1_ID));
+    }
+
+    @Test
+    public void testMultipleModels_AddModel_InsertsItsNewTabsInOrder() {
+        mModelTabs.add(mTab1);
+        mOtherModelTabs.add(mTab3);
+        stubBackedTabModel(mThirdTabModel, List.of(mTab2));
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+        assertItems(item(TAB3_ID), item(TAB1_ID));
+
+        // The joining model's tab 2 is added in sorted order without a reset.
+        mTabModelListSupplier.set(List.of(mTabModel, mOtherTabModel, mThirdTabModel));
+
+        verifyAttached(mThirdTabModel);
+        verify(mObserver).onItemsInserted(List.of(item(TAB2_ID)), item(TAB3_ID));
+        verify(mObserver, times(1)).onItemsInserted(any(), any());
+        verify(mObserver, never()).onDataReset(any());
+        assertItems(item(TAB3_ID), item(TAB2_ID), item(TAB1_ID));
+    }
+
+    @Test
+    public void testMultipleModels_ReplaceOneModel_UpdatesInPlaceAndResetDoesNotReattach() {
+        mModelTabs.add(mTab2);
+        mOtherModelTabs.add(mTab3);
+        stubBackedTabModel(mThirdTabModel, List.of(mTab1));
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+        assertItems(item(TAB3_ID), item(TAB2_ID));
+
+        mTabModelListSupplier.set(List.of(mTabModel, mThirdTabModel));
+
+        verifyDetached(/* times= */ 1, mOtherTabModel);
+        verifyAttached(mThirdTabModel);
+        verifyDetached(/* times= */ 0, mTabModel);
+        assertItems(item(TAB2_ID), item(TAB1_ID));
+
+        // A reset after the update rebuilds without attaching the models again.
+        clearInvocations(mTabModel, mThirdTabModel, mObserver);
+        mProvider.requestDataReset();
+
+        verify(mTabModel, never()).addObserver(any());
+        verify(mThirdTabModel, never()).addObserver(any());
+        assertResetWithItems(item(TAB2_ID), item(TAB1_ID));
+    }
+
+    @Test
+    public void testMultipleModels_AddAndRemoveLoadingModel_NoCardChanges() {
+        mModelTabs.add(mTab1);
+        stubBackedTabModel(mThirdTabModel, List.of(mTab2));
+        when(mThirdTabModel.isTabStateInitialized()).thenReturn(false);
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+
+        // A model that hasn't loaded adds no cards when it joins and removes none when it leaves.
+        mTabModelListSupplier.set(List.of(mTabModel, mOtherTabModel, mThirdTabModel));
+        verifyAttached(mThirdTabModel);
+        mTabModelListSupplier.set(List.of(mTabModel, mOtherTabModel));
+        verifyDetached(/* times= */ 1, mThirdTabModel);
+
+        verifyNoInteractions(mObserver);
+        assertItems(item(TAB1_ID));
+    }
+
+    @Test
+    public void testMultipleModels_RestoreCompleted_AddsOnlyTheRestoredModelsTabs() {
+        // Both models start loading. The highlight supplier holds the first model, which finishes
+        // last.
+        mModelTabs.add(mTab2);
+        mOtherModelTabs.add(mTab1);
+        mSelectedTab = mTab2;
+        when(mTabModel.isTabStateInitialized()).thenReturn(false);
+        when(mOtherTabModel.isTabStateInitialized()).thenReturn(false);
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+        assertItems();
+
+        when(mOtherTabModel.isTabStateInitialized()).thenReturn(true);
+        mTabModelObserver.restoreCompleted();
+
+        verify(mObserver).onItemsInserted(List.of(item(TAB1_ID)), /* after= */ null);
+        assertItems(item(TAB1_ID));
+
+        clearInvocations(mObserver);
+        when(mTabModel.isTabStateInitialized()).thenReturn(true);
+        mTabModelObserver.restoreCompleted();
+
+        verify(mObserver).onItemsInserted(List.of(selected(TAB2_ID)), /* after= */ null);
+        verify(mObserver, never()).onDataReset(any());
+        assertItems(selected(TAB2_ID), item(TAB1_ID));
+
+        // Another restoreCompleted() once every model has loaded changes nothing.
+        clearInvocations(mObserver);
+        mTabModelObserver.restoreCompleted();
+        verifyNoInteractions(mObserver);
+    }
+
+    // ============================================================================================
+    // Multiple Models: Highlight
+    // ============================================================================================
+
+    @Test
+    public void testHighlightSupplier_HighlightsSuppliedModelsCurrentTab() {
+        // Each model has its own current tab: TAB1_ID in the first, TAB2_ID in the second.
+        mModelTabs.add(mTab1);
+        mOtherModelTabs.add(mTab2);
+        mSelectedTab = mTab1;
+        when(mOtherTabModel.index()).thenReturn(0);
+        SettableNullableObservableSupplier<TabModel> highlightSupplier =
+                ObservableSuppliers.createNullable(mOtherTabModel);
+        mHighlightTabModelSupplier = highlightSupplier;
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+
+        assertItems(selected(TAB2_ID), item(TAB1_ID));
+
+        // A supplier holding null highlights nothing.
+        highlightSupplier.set(null);
+
+        verify(mObserver).onItemUpdated(item(TAB2_ID), PayloadType.SELECTION);
+        assertItems(item(TAB2_ID), item(TAB1_ID));
+
+        // Switching the supplier to the first model highlights only its current tab.
+        highlightSupplier.set(mTabModel);
+
+        verify(mObserver).onItemUpdated(selected(TAB1_ID), PayloadType.SELECTION);
+        assertItems(item(TAB2_ID), selected(TAB1_ID));
+    }
+
+    @Test
+    public void testHighlightSupplier_SelectInOtherModel_KeepsHighlight() {
+        mModelTabs.add(mTab1);
+        mOtherModelTabs.addAll(List.of(mTab2, mTab3));
+        mSelectedTab = mTab2;
+        mHighlightTabModelSupplier = ObservableSuppliers.createNullable(mOtherTabModel);
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+        assertItems(item(TAB3_ID), selected(TAB2_ID), item(TAB1_ID));
+
+        // The supplier holds the second model, so a selection in the first model is ignored.
+        selectTab(mTab1, Tab.INVALID_TAB_ID);
+
+        verifyNoInteractions(mObserver);
+        assertItems(item(TAB3_ID), selected(TAB2_ID), item(TAB1_ID));
+
+        // A selection in the second model moves the highlight.
+        selectTab(mTab3, TAB2_ID);
+
+        verify(mObserver).onItemUpdated(item(TAB2_ID), PayloadType.SELECTION);
+        verify(mObserver).onItemUpdated(selected(TAB3_ID), PayloadType.SELECTION);
+        assertItems(selected(TAB3_ID), item(TAB2_ID), item(TAB1_ID));
+    }
+
+    @Test
+    public void testHighlightSupplier_BackgroundCurrentTabNotMultiSelected() {
+        // Each model has an active tab and reports it as multi-selected with count 1.
+        mModelTabs.add(mTab1);
+        mOtherModelTabs.addAll(List.of(mTab2, mTab3));
+        mSelectedTab = mTab1;
+        when(mOtherTabModel.index()).thenReturn(0);
+        mMultiSelectedTabIds.addAll(List.of(TAB1_ID, TAB2_ID));
+        when(mTabModel.getMultiSelectedTabsCount()).thenReturn(1);
+        when(mOtherTabModel.getMultiSelectedTabsCount()).thenReturn(1);
+        SettableNullableObservableSupplier<TabModel> highlightSupplier =
+                ObservableSuppliers.createNullable(mTabModel);
+        mHighlightTabModelSupplier = highlightSupplier;
+        setUpSortedProvider(mTabModel, mOtherTabModel);
+
+        // Only the highlight model's active tab is multi-selected.
+        assertItems(
+                item(TAB3_ID),
+                item(TAB2_ID),
+                selected(TAB1_ID).withMultiSelected(/* isMultiSelected= */ true));
+
+        // Switching the highlight model moves both highlight and multi-selection.
+        highlightSupplier.set(mOtherTabModel);
+        assertItems(
+                item(TAB3_ID),
+                selected(TAB2_ID).withMultiSelected(/* isMultiSelected= */ true),
+                item(TAB1_ID));
+
+        // A background model with an explicit multi-selection (count > 1) still reports it.
+        when(mTabModel.getMultiSelectedTabsCount()).thenReturn(2);
+        mTabModelObserver.onTabsSelectionChanged();
+        assertItems(
+                item(TAB3_ID),
+                selected(TAB2_ID).withMultiSelected(/* isMultiSelected= */ true),
+                multiSelected(TAB1_ID));
+    }
+
+    // ============================================================================================
     // Test Helpers
     // ============================================================================================
 
     private boolean isInCurrentGroup(Tab tab) {
-        return mCurrentTabGroupId != null && mCurrentTabGroupId.equals(tab.getTabGroupId());
+        return mCurrentTabGroupId != null
+                && mCurrentTabGroupId.equals(TabGroupId.toOptionalToken(tab.getTabGroupId()));
     }
 
     private void createProvider(@Nullable Predicate<Tab> filter) {
-        initProvider(new FlatTabListDataProvider(mTabModelSupplier, filter));
+        initProvider(
+                new FlatTabListDataProvider(
+                        createTabModelListSupplier(),
+                        /* highlightTabModelSupplier= */ null,
+                        filter,
+                        /* comparator= */ null,
+                        /* supportsMultipleModels= */ false));
     }
 
     private void setUpProviderWithTabs(@Nullable Predicate<Tab> filter, Tab... tabs) {
-        initProviderWithTabs(new FlatTabListDataProvider(mTabModelSupplier, filter), tabs);
+        initProviderWithTabs(
+                new FlatTabListDataProvider(
+                        createTabModelListSupplier(),
+                        /* highlightTabModelSupplier= */ null,
+                        filter,
+                        /* comparator= */ null,
+                        /* supportsMultipleModels= */ false),
+                tabs);
+    }
+
+    /** Sets up a provider over {@code models} that sorts tabs by descending ID. */
+    private void setUpSortedProvider(TabModel... models) {
+        setUpProviderWithComparator((a, b) -> Integer.compare(b.getId(), a.getId()), models);
+    }
+
+    /**
+     * Sets up a provider over {@code models} sorted by {@code comparator}, and checks that every
+     * model got the provider's observers. With several models and no {@link
+     * #mHighlightTabModelSupplier} set, the supplier defaults to the first model.
+     */
+    private void setUpProviderWithComparator(Comparator<Tab> comparator, TabModel... models) {
+        if (mHighlightTabModelSupplier == null && models.length > 1) {
+            mHighlightTabModelSupplier = ObservableSuppliers.createNullable(models[0]);
+        }
+        mTabModelListSupplier = ObservableSuppliers.createNonNull(List.of(models));
+        initProvider(
+                new FlatTabListDataProvider(
+                        mTabModelListSupplier,
+                        mHighlightTabModelSupplier,
+                        /* filter= */ null,
+                        comparator,
+                        /* supportsMultipleModels= */ models.length > 1));
+        mProvider.requestDataReset();
+        captureObserver(models[0]);
+        verifyAttached(models);
+        clearInvocations(mObserver);
+    }
+
+    /** Verifies the provider's observers were added to each of {@code models}. */
+    private void verifyAttached(TabModel... models) {
+        for (TabModel model : models) {
+            verify(model).addObserver(mTabModelObserver);
+            verify(model).addTabGroupObserver(mTabGroupObserver);
+        }
+    }
+
+    /** Verifies the provider's observers were removed from each of {@code models}. */
+    private void verifyDetached(int times, TabModel... models) {
+        for (TabModel model : models) {
+            verify(model, times(times)).removeObserver(mTabModelObserver);
+            verify(model, times(times)).removeTabGroupObserver(mTabGroupObserver);
+        }
+    }
+
+    /** Adds {@code tab} to the end of the second model and notifies the provider. */
+    private void addTabToOtherModel(Tab tab) {
+        mOtherModelTabs.add(tab);
+        mTabModelObserver.didAddTab(
+                tab,
+                TabLaunchType.FROM_CHROME_UI,
+                TabCreationState.LIVE_IN_FOREGROUND,
+                /* markedForSelection= */ false);
     }
 }

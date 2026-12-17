@@ -61,6 +61,7 @@ source_set("component_updater") {
 
   if (!is_android) {
     public += [
+      "autofill_custom_form_control_scripts_component_installer.h",
       "dictation_connector_component_installer.h",
       "iwa_key_distribution_component_installer.h",
       "soda_component_installer.h",
@@ -217,6 +218,7 @@ source_set("impl") {
 
   if (!is_android) {
     sources += [
+      "autofill_custom_form_control_scripts_component_installer.cc",
       "dictation_connector_component_installer.cc",
       "iwa_key_distribution_component_installer.cc",
       "soda_component_installer.cc",
@@ -228,6 +230,8 @@ source_set("impl") {
       "//chrome/browser/dictation",
       "//chrome/browser/new_tab_page",
       "//chrome/browser/ui/read_anything",
+      "//components/autofill/core/browser",
+      "//components/autofill/core/common",
       "//components/live_caption:constants",
       "//components/live_caption:utils",
       "//components/soda:constants",
@@ -338,6 +342,7 @@ source_set("unit_tests") {
     "crl_set_component_installer_unittest.cc",
     "indigo_component_installer_unittest.cc",
     "install_product_component_unittest.cc",
+    "mei_preload_component_installer_unittest.cc",
     "optimization_guide_on_device_model_installer_unittest.cc",
     "origin_trials_component_installer_unittest.cc",
     "pki_metadata_component_installer_unittest.cc",
@@ -352,6 +357,7 @@ source_set("unit_tests") {
     "//base",
     "//base/test:test_support",
     "//chrome/browser/ai",
+    "//chrome/browser/media",
     "//chrome/browser/optimization_guide:optimization_guide_on_device_model_installer",
     "//chrome/test:test_support",
     "//chrome/test/base:testing_browser_process",
@@ -360,10 +366,18 @@ source_set("unit_tests") {
     "//components/component_updater",
     "//components/component_updater:test_support",
     "//components/optimization_guide/core",
+    "//components/optimization_guide/core:manifest_provider",
+    "//components/update_client",
     "//content/test:test_support",
     "//services/cert_verifier:lib",
     "//testing/gmock",
     "//testing/gtest",
+    "//url",
+  ]
+
+  data_deps = [
+    "//chrome/test/data/media/engagement/preload:generate_preload_list",
+    "//chrome/test/data/media/engagement/preload:test_data",
   ]
 
   if (enable_extensions_core) {
@@ -383,6 +397,7 @@ source_set("unit_tests") {
 
   if (!is_android) {
     sources += [
+      "autofill_custom_form_control_scripts_component_installer_unittest.cc",
       "captcha_provider_component_installer_unittest.cc",
       "dictation_connector_component_installer_unittest.cc",
       "soda_component_installer_unittest.cc",
@@ -390,7 +405,10 @@ source_set("unit_tests") {
       "zxcvbn_data_component_installer_unittest.cc",
     ]
     deps += [
+      "//chrome/browser:global_features",
       "//chrome/browser/dictation",
+      "//components/autofill/core/browser",
+      "//components/autofill/core/common",
       "//components/live_caption:constants",
       "//third_party/zxcvbn-cpp",
     ]
@@ -446,7 +464,7 @@ source_set("unit_tests") {
       "//components/update_client",
       "//components/update_client:test_support",
     ]
-    data_deps =
+    data_deps +=
         [ "//components/update_client:recovery_component_tests_bundle_data" ]
   }
 }
@@ -466,6 +484,7 @@ if (!is_android) {
       "//chrome/browser/net",
       "//chrome/browser/ssl:test_support",
       "//chrome/test:test_support",
+      "//chrome/test/base:chrome_test_utils",
       "//components/certificate_transparency",
       "//components/certificate_transparency:proto_gen",
       "//components/metrics:content",

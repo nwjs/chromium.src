@@ -7,12 +7,12 @@ package org.chromium.chrome.browser.tabmodel;
 import android.text.TextUtils;
 
 import org.chromium.base.FileUtils;
-import org.chromium.base.Token;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.external_intents.ExternalNavigationHandler;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.AbstractMap;
 import java.util.ArrayList;
@@ -59,7 +59,7 @@ public class TabGroupMetadataExtractor {
 
         // 2. Read the tab group ID from a member tab.
         Tab firstTab = groupedTabs.get(0);
-        @Nullable Token tabGroupId = firstTab.getTabGroupId();
+        @Nullable TabGroupId tabGroupId = firstTab.getTabGroupId();
         if (tabGroupId == null) return null;
 
         // 3. Fetch group-level properties using the tab group ID.
@@ -74,7 +74,7 @@ public class TabGroupMetadataExtractor {
         return new TabGroupMetadata(
                 selectedTabId,
                 sourceWindowIndex,
-                tabGroupId,
+                tabGroupId.getToken(),
                 tabIdsToUrls,
                 tabGroupColor,
                 tabGroupTitle,

@@ -13,6 +13,7 @@ import android.text.TextUtils;
 import android.util.Pair;
 import android.util.SparseIntArray;
 
+import androidx.annotation.GuardedBy;
 import androidx.annotation.IntDef;
 import androidx.annotation.VisibleForTesting;
 
@@ -41,6 +42,7 @@ import org.chromium.chrome.browser.crypto.CipherFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabId;
@@ -195,6 +197,7 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
             mPrefetchTabListToMergeTasks;
     // A set of filenames which are tracked to merge.
     private final Set<String> mMergedFileNames;
+    private final List<Runnable> mPendingSaveTabListRunnables = new ArrayList<>();
 
     private SequencedTaskRunner mSequencedTaskRunner;
     private TabModelObserver mTabModelObserver;
@@ -265,7 +268,11 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
         mTabIdsToRestore = new HashSet<>();
         mObservers = new ObserverList<>();
         @TaskTraits int taskTraits = TaskTraits.USER_BLOCKING_MAY_BLOCK;
-        mSequencedTaskRunner = PostTask.createSequencedTaskRunner(taskTraits);
+        SequencedTaskRunner policyTaskRunner = mPersistencePolicy.getTaskRunner();
+        mSequencedTaskRunner =
+                policyTaskRunner != null
+                        ? policyTaskRunner
+                        : PostTask.createSequencedTaskRunner(taskTraits);
         mPrefetchTabListToMergeTasks = new ArrayList<>();
         mMergedFileNames = new HashSet<>();
 
@@ -338,11 +345,6 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
 
         mTabModelObserver =
                 new TabModelObserver() {
-                    @Override
-                    public void willCloseAllTabs(boolean incognito) {
-                        cancelLoadingTabs(incognito);
-                    }
-
                     @Override
                     public void willCloseTabs(
                             List<Tab> tabs, boolean isAllTabs, boolean allowUndo) {
@@ -428,7 +430,10 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
             // The list of tabs should be saved first in case our activity is terminated early.
             // Explicitly toss out any existing SaveListTask because they only save the TabModel as
             // it looked when the SaveListTask was first created.
-            if (mSaveListTask != null) mSaveListTask.cancel(true);
+            if (mSaveListTask != null) {
+                mSaveListTask.cancel(true);
+                mSaveListTask = null;
+            }
             try {
                 RecordHistogram.recordBooleanHistogram(
                         "Tabs.Metadata.SyncSave." + toClientTag(mOrchestratorType), true);
@@ -437,22 +442,35 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
                 Log.w(TAG, "Error while saving tabs state; will attempt to continue...", e);
             }
 
-            // Add current tabs to save because they did not get a save signal yet.
-            Tab currentStandardTab = TabModelUtils.getCurrentTab(mTabModelSelector.getModel(false));
-            addTabToSaveQueueIfApplicable(currentStandardTab);
+            if (mOrchestratorType == TabOrchestratorType.CUSTOM) {
+                // In Custom Tabs, ensure all dirty/untidy tabs in the activity (e.g., background
+                // opener tabs or newly created child tabs) are queued for saving.
+                for (TabModel model : mTabModelSelector.getModels()) {
+                    for (Tab tab : model) {
+                        addTabToSaveQueueIfApplicable(tab);
+                    }
+                }
+            } else {
+                // Add current tabs to save because they did not get a save signal yet.
+                Tab currentStandardTab =
+                        TabModelUtils.getCurrentTab(mTabModelSelector.getModel(false));
+                addTabToSaveQueueIfApplicable(currentStandardTab);
 
-            Tab currentIncognitoTab = TabModelUtils.getCurrentTab(mTabModelSelector.getModel(true));
-            addTabToSaveQueueIfApplicable(currentIncognitoTab);
+                Tab currentIncognitoTab =
+                        TabModelUtils.getCurrentTab(mTabModelSelector.getModel(true));
+                addTabToSaveQueueIfApplicable(currentIncognitoTab);
+            }
 
-            // Wait for the current tab to save.
+            // Wait for the current tab to save if it has already started writing, or cancel it
+            // before it starts and re-queue for synchronous save below.
             if (mSaveTabTask != null) {
-                // Cancel calls get() to wait for this to finish internally if it has to.
-                // The issue is it may assume it cancelled the task, but the task still actually
-                // wrote the state to disk. That's why we have to check mStateSaved here.
-                if (mSaveTabTask.cancel(false) && !mSaveTabTask.mStateSaved) {
-                    // The task was successfully cancelled. We should try to save this state again.
-                    Tab cancelledTab = mSaveTabTask.mTab;
-                    addTabToSaveQueueIfApplicable(cancelledTab);
+                if (!mSaveTabTask.cancelOrWait()) {
+                    // Re-queue directly: onPreExecute() already cleared dirtiness to CLEAN, so
+                    // addTabToSaveQueueIfApplicable() would drop the tab.
+                    Tab unsavedTab = mSaveTabTask.mTab;
+                    if (!unsavedTab.isDestroyed() && !mTabsToSave.contains(unsavedTab)) {
+                        mTabsToSave.addLast(unsavedTab);
+                    }
                 }
 
                 mSaveTabTask = null;
@@ -463,13 +481,16 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
                 int id = tab.getId();
                 boolean incognito = tab.isIncognito();
                 try {
+                    TabState state = TabStateExtractor.from(tab);
                     TabStateAttributes attributes =
                             TabStateAttributesRegistry.getAttributesFor(
                                     tab, TabPersistentStoreImpl.class);
                     if (attributes != null) {
                         attributes.clearTabStateDirtiness();
+                        if (state == null || state.contentsState == null) {
+                            attributes.updateIsDirty(DirtinessState.UNTIDY);
+                        }
                     }
-                    TabState state = TabStateExtractor.from(tab);
                     if (state != null) {
                         TabStateFileManager.saveState(
                                 getStateDirectory(), state, id, incognito, mCipherFactory);
@@ -485,6 +506,9 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
         } finally {
             StrictMode.setThreadPolicy(oldPolicy);
         }
+        // The cancelled SaveListTask will not report completion. Run after StrictMode is restored
+        // and queued tab state writes finish so callbacks do not race on tab state files.
+        runPendingSaveTabListRunnables();
     }
 
     /**
@@ -687,6 +711,12 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
                 }
             }
         }
+        if (mOrchestratorType == TabOrchestratorType.CUSTOM) {
+            while (!mTabsToRestore.isEmpty()) {
+                TabRestoreDetails tabToRestore = mTabsToRestore.removeFirst();
+                restoreTab(tabToRestore, false);
+            }
+        }
         loadNextTabs();
     }
 
@@ -786,7 +816,9 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
             tabState.legacyFileToDelete = null;
         }
         // This may not create a frozen tab for reparenting cases which is misleading.
-        Tab tab = tabCreator.createFrozenTab(tabState, tabToRestore.id, restoredIndex);
+        Tab tab =
+                tabCreator.createFrozenTab(
+                        tabState, tabToRestore.id, restoredIndex, TabLaunchType.FROM_RESTORE);
         if (tab != null && tabState.shouldMigrate) {
             mTabsToMigrate.add(tab);
         }
@@ -1022,9 +1054,7 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
         saveNextTab();
     }
 
-    /**
-     * @return Whether the specified tab is in any pending save operations.
-     */
+    /** Returns whether the specified tab is in any pending save operations. */
     @VisibleForTesting
     /* package */ boolean isTabPendingSave(Tab tab) {
         return (mSaveTabTask != null && mSaveTabTask.mTab.equals(tab)) || mTabsToSave.contains(tab);
@@ -1157,10 +1187,24 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
         }
         mTabsToSave.clear();
         mTabsToRestore.clear();
+        mTabsToMigrate.clear();
         mSeenTabUrlMap = null;
-        if (mSaveTabTask != null) mSaveTabTask.cancel(false);
+        if (mSaveTabTask != null) {
+            mSaveTabTask.cancel(/* mayInterruptIfRunning= */ false);
+            mSaveTabTask = null;
+        }
+        if (mMigrateTabTask != null) {
+            mMigrateTabTask.cancel(/* mayInterruptIfRunning= */ false);
+            mMigrateTabTask = null;
+        }
         // Same reason as mTabBatchLoader: SaveListTask writes via FileChannel.
-        if (mSaveListTask != null) mSaveListTask.cancel(false);
+        // If callbacks are waiting on the in-flight save, let it finish writing its already
+        // extracted metadata before SaveListTask#onPostExecute() runs them, so the source window's
+        // metadata drops moved tabs before callbacks attach them to another window.
+        if (mSaveListTask != null && mPendingSaveTabListRunnables.isEmpty()) {
+            mSaveListTask.cancel(/* mayInterruptIfRunning= */ false);
+            mSaveListTask = null;
+        }
     }
 
     private void cleanupPersistentData(int id, boolean incognito) {
@@ -1222,7 +1266,10 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
     }
 
     /**
-     * @param isIncognitoSelected Whether the tab model is incognito.
+     * @param isIncognitoSelected Whether the incognito tab model is currently selected. Decides
+     *     whether the incognito or the standard active tab is restored first.
+     * @param fromMerge Whether the tabs being read come from a merged metadata file. Merged tabs
+     *     are never restored first and are added at the end of the tab model.
      * @return A callback for reading data from tab models.
      */
     private OnTabStateReadCallback createOnTabStateReadCallback(
@@ -1393,6 +1440,7 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
     }
 
     private void saveTabListAsynchronously() {
+        if (mDestroyed) return;
         // For headless mode only save after initialization is complete to prevent tabs from
         // possibly ending up in a shuffled order. Keep regular mode behavior as is for now. We
         // should try to reduce saving during restoration, but that is a riskier change.
@@ -1419,20 +1467,32 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
         }
     }
 
+    private void runPendingSaveTabListRunnables() {
+        if (mPendingSaveTabListRunnables.isEmpty()) return;
+        List<Runnable> pendingRunnables = new ArrayList<>(mPendingSaveTabListRunnables);
+        mPendingSaveTabListRunnables.clear();
+        for (Runnable runnable : pendingRunnables) {
+            runnable.run();
+        }
+    }
+
     @Override
     public void resumeSaveTabList(Runnable onSaveTabListRunnable) {
+        if (mDestroyed) {
+            if (mSaveListTask != null) {
+                mPendingSaveTabListRunnables.add(onSaveTabListRunnable);
+            } else {
+                PostTask.postTask(TaskTraits.UI_DEFAULT, onSaveTabListRunnable);
+            }
+            return;
+        }
         boolean shouldTriggerSave = mMetadataSaveMode == MetadataSaveMode.PAUSED_AND_DIRTY;
         mMetadataSaveMode = MetadataSaveMode.SAVING_ALLOWED;
         if (shouldTriggerSave) {
-            addObserver(
-                    new TabPersistentStoreObserver() {
-                        @Override
-                        public void onMetadataSavedAsynchronously() {
-                            onSaveTabListRunnable.run();
-                            removeObserver(this);
-                        }
-                    });
             saveTabListAsynchronously();
+        }
+        if (mSaveListTask != null) {
+            mPendingSaveTabListRunnables.add(onSaveTabListRunnable);
         } else {
             onSaveTabListRunnable.run();
         }
@@ -1442,9 +1502,12 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
         final Tab mTab;
         final int mId;
         final boolean mEncrypted;
+        private final Object mSaveLock = new Object();
 
         @Nullable TabState mState;
-        boolean mStateSaved;
+
+        @GuardedBy("mSaveLock")
+        private boolean mStateSaved;
 
         SaveTabTask(Tab tab) {
             mTab = tab;
@@ -1455,23 +1518,40 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
         @Override
         protected void onPreExecute() {
             if (mDestroyed || mTab.isDestroyed() || isCancelled()) return;
+            mState = TabStateExtractor.from(mTab);
             TabStateAttributes attributes =
                     TabStateAttributesRegistry.getAttributesFor(mTab, TabPersistentStoreImpl.class);
             if (attributes != null) {
                 attributes.clearTabStateDirtiness();
+                if (mState == null || mState.contentsState == null) {
+                    attributes.updateIsDirty(DirtinessState.UNTIDY);
+                }
             }
-            mState = TabStateExtractor.from(mTab);
         }
 
         @Override
         protected Void doInBackground() {
-            mStateSaved = saveTabState(mId, mEncrypted, mState);
+            synchronized (mSaveLock) {
+                if (isCancelled()) return null;
+                mStateSaved = saveTabState(mId, mEncrypted, mState);
+            }
             return null;
+        }
+
+        /**
+         * Cancels the task if it has not started saving, or blocks until an in-progress save
+         * completes. Returns whether the tab's state was saved to disk.
+         */
+        boolean cancelOrWait() {
+            synchronized (mSaveLock) {
+                cancel(/* mayInterruptIfRunning= */ false);
+                return mStateSaved;
+            }
         }
 
         @Override
         protected void onPostExecute(Void v) {
-            if (mDestroyed || isCancelled()) return;
+            if (mDestroyed || isCancelled() || mSaveTabTask != this) return;
             mSaveTabTask = null;
             saveNextTab();
         }
@@ -1555,16 +1635,19 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
 
         @Override
         protected void onPostExecute(Void v) {
-            if (mDestroyed || isCancelled()) {
+            if (isCancelled()) {
                 mMetadata = null;
                 return;
             }
 
             if (mSaveListTask == this) {
                 mSaveListTask = null;
-                for (TabPersistentStoreObserver observer : mObservers) {
-                    observer.onMetadataSavedAsynchronously();
+                if (!mDestroyed) {
+                    for (TabPersistentStoreObserver observer : mObservers) {
+                        observer.onMetadataSavedAsynchronously();
+                    }
                 }
+                runPendingSaveTabListRunnables();
                 mMetadata = null;
             }
         }
@@ -1599,7 +1682,7 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
      * @param state TabState for the Tab.
      */
     private boolean saveTabState(int tabId, boolean encrypted, @Nullable TabState state) {
-        if (state == null) return false;
+        if (state == null || state.contentsState == null) return false;
 
         try {
             TabStateFileManager.saveState(
@@ -1860,11 +1943,14 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
         if (mPersistencePolicy instanceof TabbedModeTabPersistencePolicy) {
             mPersistencePolicy.getAllTabIds(
                     (res) -> {
+                        if (mDestroyed) return;
                         List<Integer> allTabIds = new ArrayList<>();
                         for (int i = 0; i < res.size(); i++) {
                             allTabIds.add(res.keyAt(i));
                         }
-                        PersistedTabData.performStorageMaintenance(allTabIds);
+                        Profile profile = mTabModelSelector.getModel(false).getProfile();
+                        assert profile != null;
+                        PersistedTabData.performStorageMaintenance(profile, allTabIds);
                         if (onCompleteForTesting != null) {
                             onCompleteForTesting.run();
                         }
@@ -2150,8 +2236,8 @@ public class TabPersistentStoreImpl implements TabPersistentStore {
     }
 
     /**
-     * @return The shared pref APP_LAUNCH_LAST_KNOWN_ACTIVE_TAB_STATE. This is used when we need to
-     *     know the last known tab state before the active tab from the tab state is read.
+     * Returns the shared pref APP_LAUNCH_LAST_KNOWN_ACTIVE_TAB_STATE. This is used when we need to
+     * know the last known tab state before the active tab from the tab state is read.
      */
     public static @ActiveTabState int readLastKnownActiveTabStatePref() {
         return ChromeSharedPreferences.getInstance()

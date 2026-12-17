@@ -7,9 +7,11 @@
 
 #include <memory>
 #include <optional>
+#include <utility>
 
 #include "base/memory/raw_ptr.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "base/unguessable_token.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "net/storage_access_api/status.h"
@@ -21,6 +23,7 @@
 #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
 #include "third_party/blink/public/mojom/blob/blob_url_store.mojom-blink-forward.h"
 #include "third_party/blink/public/mojom/browser_interface_broker.mojom-blink-forward.h"
+#include "third_party/blink/public/mojom/devtools/console_message.mojom-blink-forward.h"
 #include "third_party/blink/public/mojom/frame/reporting_observer.mojom-blink-forward.h"
 #include "third_party/blink/public/mojom/loader/code_cache.mojom-blink-forward.h"
 #include "third_party/blink/public/mojom/script/script_type.mojom-blink-forward.h"
@@ -86,6 +89,7 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
           std::nullopt,
       bool cross_origin_isolated_capability = false,
       bool parent_is_isolated_context = false,
+      base::TimeTicks time_origin = base::TimeTicks(),
       bool direct_sockets_force_enabled_in_parent = false,
       InterfaceRegistry* interface_registry = nullptr,
       scoped_refptr<base::SingleThreadTaskRunner>
@@ -226,6 +230,11 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
 
   std::unique_ptr<network::PermissionsPolicy> worker_permissions_policy;
 
+  // Console messages produced while parsing the worker's Permissions-Policy
+  // header on the parent thread, to be logged to the worker's GlobalScope.
+  Vector<std::pair<mojom::blink::ConsoleMessageLevel, String>>
+      permissions_policy_console_messages;
+
   // Set when the worker/worklet has the same AgentClusterID as the execution
   // context that created it (e.g. for a dedicated worker).
   // See https://tc39.github.io/ecma262/#sec-agent-clusters
@@ -247,6 +256,10 @@ struct CORE_EXPORT GlobalScopeCreationParams final {
   // false when no parent exists.
   // https://wicg.github.io/isolated-web-apps/isolated-contexts.html
   const bool parent_is_isolated_context;
+
+  // Parent document's time origin for WorkletGlobalScope (HTML spec "set up a
+  // worklet environment settings object").
+  const base::TimeTicks time_origin;
 
   // Direct Sockets might be enabled outside of Isolated Context in selected
   // scenarios.

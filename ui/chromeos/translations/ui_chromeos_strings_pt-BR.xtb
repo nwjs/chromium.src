@@ -78,6 +78,7 @@
 <translation id="1620510694547887537">Câmera</translation>
 <translation id="162175252992296058">Português com teclado internacional dos EUA</translation>
 <translation id="1629521517399325891">O certificado do usuário não está disponível para a autenticação da rede.</translation>
+<translation id="1639239467298939599">Carregando</translation>
 <translation id="1641780993263690097">Chinês (pinyin)</translation>
 <translation id="164969095109328410">Dispositivo Chrome</translation>
 <translation id="1661207570040737402">Você usou todo o armazenamento no drive compartilhado do Google Workspace.</translation>
@@ -240,6 +241,7 @@
 <translation id="2819519502129272135">Sincronização de arquivos desativada</translation>
 <translation id="2820957248982571256">Verificando...</translation>
 <translation id="2830077785865012357">Chinês (zhuyin)</translation>
+<translation id="2838379631617906747">Instalando</translation>
 <translation id="2843806747483486897">Alterar padrão...</translation>
 <translation id="2873951654529031587">Lixeira</translation>
 <translation id="2887314858867008269">Colemak EUA</translation>
@@ -558,7 +560,6 @@
 <translation id="5305688511332277257">Nenhum instalado</translation>
 <translation id="5317780077021120954">Salvar</translation>
 <translation id="5318819489018851358">Compartilhar com o Linux</translation>
-<translation id="5330145655348521461">Estes arquivos estão abertos em uma área de trabalho diferente. Mude para <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />) para vê-los.</translation>
 <translation id="5330512191124428349">Ver informações</translation>
 <translation id="535792325654997756">Pessoa com gatos</translation>
 <translation id="5358764674931277">Frame rate</translation>
@@ -699,7 +700,6 @@
 <translation id="636254897931573416">Valor inválido de correspondência do sufixo de domínio</translation>
 <translation id="6364301859968397756">Armazenamento da organização cheio</translation>
 <translation id="6367976544441405720">Van</translation>
-<translation id="637062427944097960">Este arquivo está aberto em uma área de trabalho diferente. Mude para <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />) para visualizá-lo.</translation>
 <translation id="6394388407447716302">Somente leitura</translation>
 <translation id="6395575651121294044"><ph name="NUMBER_OF_FILES" /> itens</translation>
 <translation id="6407769893376380348">Não foi possível mover o arquivo <ph name="FILE_NAME" /> porque ele está criptografado.</translation>
@@ -1021,6 +1021,7 @@
 <translation id="8639391553632924850"><ph name="INPUT_LABEL" /> - Porta</translation>
 <translation id="8656407365183407932">Seus arquivos off-line precisaram ser removidos</translation>
 <translation id="8656768832129462377">Não verificar</translation>
+<translation id="8662978096466608964">O Google Chrome não pode definir o plano de fundo.</translation>
 <translation id="8688591111840995413">Senha incorreta</translation>
 <translation id="8698464937041809063">Desenhos Google</translation>
 <translation id="8698877009525468705">Esse arquivo é confidencial e está sujeito a restrições pela política do administrador.</translation>

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "base/containers/flat_map.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/gtest_prod_util.h"
@@ -71,6 +72,12 @@ namespace base {
 class CommandLine;
 class ResponsivenessCalculatorDelegate;
 }  // namespace base
+
+#if BUILDFLAG(IS_WIN)
+namespace features {
+BASE_DECLARE_FEATURE(kSeparateRendererAlpfBucket);
+}  // namespace features
+#endif
 
 namespace blink {
 namespace mojom {
@@ -336,9 +343,7 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
   bool ShouldUrlUseApplicationIsolationLevel(
       content::BrowserContext* browser_context,
       const GURL& url) override;
-#if !BUILDFLAG(IS_ANDROID)
   bool IsInitialWebUIURL(const GURL& url) override;
-#endif  // !BUILDFLAG(IS_ANDROID)
   bool IsTopChromeWebUIURL(const GURL& url) override;
   bool IsMultiCaptureAllowed(
       content::RenderFrameHost* render_frame_host) override;
@@ -483,9 +488,6 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
       content::BrowserContext* context) override;
   std::string GetWebUIHostnameForCodeCacheMetrics(
       const GURL& webui_url) const override;
-  bool IsWebUIBundledCodeCachingEnabled(
-      const GURL& webui_lock_url) const override;
-  base::flat_map<GURL, int> GetWebUIResourceUrlToCodeCacheMap() const override;
   void AllowCertificateError(
       content::WebContents* web_contents,
       int cert_error,
@@ -609,6 +611,8 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
   std::optional<content::ContentBrowserClient::RendererSandboxPolicyExtension>
   GetRendererSandboxPolicyExtension(
       content::ChildProcessId render_process_id) override;
+  app_launch_prefetch::SubprocessType GetRendererSubprocessType(
+      const base::CommandLine& command_line) override;
   std::wstring GetAppContainerSidForSandboxType(
       sandbox::mojom::Sandbox sandbox_type,
       AppContainerFlags flags) override;
@@ -685,7 +689,6 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
       content::NavigationHandle* navigation_handle) override;
   std::unique_ptr<media::ScreenEnumerator> CreateScreenEnumerator()
       const override;
-  bool EnforceSystemAudioEchoCancellation() override;
 #if BUILDFLAG(ENABLE_MEDIA_REMOTING)
   void CreateMediaRemoter(
       content::RenderFrameHost* render_frame_host,
@@ -755,7 +758,9 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
       int64_t navigation_id,
       scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner)
       override;
-  bool WillInterceptWebSocket(content::RenderFrameHost* frame) override;
+  bool WillInterceptWebSocket(
+      content::RenderFrameHost* frame,
+      content::BrowserContext* browser_context) override;
   content::ContentBrowserClient::WebSocketOptions GetWebSocketOptions(
       content::RenderFrameHost* frame) override;
   void CreateWebSocket(
@@ -960,6 +965,10 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
       content::RenderFrameHost* render_frame_host) override;
 
   bool IsClipboardAllowedForServiceWorker(const url::Origin& origin) override;
+
+#if BUILDFLAG(IS_CHROMEOS)
+  bool CanUseFileSystemCustomData(const url::Origin& origin) const override;
+#endif
 
   std::optional<GURL> MaybeOverrideSourceURLForClipboardAccess(
       content::RenderFrameHost* render_frame_host,

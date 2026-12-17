@@ -32,6 +32,7 @@
 #include "chrome/browser/glic/selection/selection_overlay.mojom.h"
 #include "chrome/browser/glic/selection/selection_overlay_controller.h"
 #include "components/tabs/public/tab_interface.h"
+#include "ui/base/accelerators/global_accelerator_listener/global_accelerator_listener.h"
 #include "ui/gfx/geometry/rect.h"
 #endif
 
@@ -60,6 +61,11 @@ bool IsPanelToggleHotkeyGlobal(Profile* profile) {
   if (!SupportsOsEntryPoints(profile)) {
     return false;
   }
+  // When OS-global hotkeys can't be registered, handle the hotkey here, while a
+  // Chrome window is focused.
+  if (!InstanceIndependentHotkeyManager::IsGlobalHotkeySupported()) {
+    return false;
+  }
   if (!base::FeatureList::IsEnabled(features::kGlicHotkeyLocalScope)) {
     return true;
   }
@@ -78,6 +84,21 @@ BrowserWindowInterface* GetLastActiveBrowser(Profile* profile) {
   return collection ? collection->GetLastActiveBrowser() : nullptr;
 }
 #endif
+
+void MaybeMigrateLegacyLauncherPref([[maybe_unused]] PrefService& local_state) {
+#if BUILDFLAG(IS_ANDROID)
+  // TODO(b/531824318): Remove after 2027-11 once Android users have migrated
+  // from `kGlicLauncherEnabled` to `kGlicLauncherHotkey`. Note `HasPrefPath`
+  // checks whether a non-default store (e.g. `USER_STORE`) holds a value,
+  // regardless of whether that value matches the `false` default.
+  if (local_state.HasPrefPath(prefs::kGlicLauncherEnabled)) {
+    if (!local_state.GetBoolean(prefs::kGlicLauncherEnabled)) {
+      local_state.SetString(prefs::kGlicLauncherHotkey, "");
+    }
+    local_state.ClearPref(prefs::kGlicLauncherEnabled);
+  }
+#endif
+}
 }  // namespace
 
 InstanceIndependentHotkeyManager::InstanceIndependentHotkeyManager(
@@ -87,6 +108,7 @@ InstanceIndependentHotkeyManager::InstanceIndependentHotkeyManager(
     : coordinator_(coordinator), profile_(profile) {
   // g_browser_process->local_state() can be null in some test environments.
   if (PrefService* local_state = g_browser_process->local_state()) {
+    MaybeMigrateLegacyLauncherPref(*local_state);
     pref_registrar_.Init(local_state);
     pref_registrar_.Add(
         prefs::kGlicLauncherEnabled,
@@ -109,6 +131,16 @@ InstanceIndependentHotkeyManager::InstanceIndependentHotkeyManager(
 }
 
 InstanceIndependentHotkeyManager::~InstanceIndependentHotkeyManager() = default;
+
+// static
+bool InstanceIndependentHotkeyManager::IsGlobalHotkeySupported() {
+#if BUILDFLAG(IS_ANDROID)
+  return true;
+#else
+  auto* const listener = ui::GlobalAcceleratorListener::GetInstance();
+  return listener && !listener->IsRegistrationHandledExternally();
+#endif
+}
 
 void InstanceIndependentHotkeyManager::UpdateHotkeyRegistration() {
   const bool registration_allowed =
@@ -179,8 +211,7 @@ void InstanceIndependentHotkeyManager::RequestCaptureRegion() {
       controller->ShowWithSelection(
           selection_observer->GetSelectedFrame(), *bounds,
           selection::InteractionOptions::New(
-              /*hide_handles=*/true, /*disable_multi_select=*/true,
-              /*skip_intro_animation=*/true),
+              /*hide_handles=*/true, /*skip_intro_animation=*/true),
           ::selection::EntryPoint::kKeyboardShortcut);
       return;
     }

@@ -9,7 +9,6 @@
 #import <UIKit/UIKit.h>
 
 #import "base/ios/block_types.h"
-#import "ios/chrome/browser/fullscreen/public/fullscreen_metrics.h"
 
 enum class ComposeboxEntrypoint;
 namespace send_tab_to_self {
@@ -20,10 +19,6 @@ class ScopedClosureRunner;
 }
 @protocol BadgeItem;
 class GURL;
-enum class NotificationOptInAccessPoint;
-namespace signin_metrics {
-enum class AccessPoint;
-}  // namespace signin_metrics
 namespace trusted_vault {
 enum class TrustedVaultUserActionTriggerForUMA;
 }
@@ -49,9 +44,6 @@ enum class TrustedVaultUserActionTriggerForUMA;
 
 // Shows bookmarks manager.
 - (void)showBookmarksManager;
-
-// Shows the downloads folder.
-- (void)showDownloadsFolder;
 
 // Shows recent tabs.
 - (void)showRecentTabs;
@@ -83,18 +75,6 @@ enum class TrustedVaultUserActionTriggerForUMA;
 // interaction with the web page until the returned value is destructed.
 - (base::ScopedClosureRunner)showActivityOverlay;
 
-// Shows the AddCreditCard UI.
-- (void)showAddCreditCard;
-
-#if !defined(NDEBUG)
-// Inserts a new tab showing the HTML source of the current page.
-- (void)viewSource;
-#endif
-
-// Animates the NTP fakebox to the focused position and focuses the real
-// omnibox.
-- (void)focusFakebox;
-
 // Closes the current tab.
 // TODO(crbug.com/40806293): Refactor this command away; call sites should close
 // via the WebStateList.
@@ -102,25 +82,6 @@ enum class TrustedVaultUserActionTriggerForUMA;
 
 // Shows the spotlight debugger.
 - (void)showSpotlightDebugger;
-
-// Preloads voice search in the current BVC.
-- (void)preloadVoiceSearch;
-
-// Shows the voice search UI after stopping it on all other browsers in the
-// scene.
-- (void)startVoiceSearch;
-
-// Stops voice search on this browser. To stop voice search on all browsers in
-// a scene, `stopAllVoiceSearch` from `SceneCommands` can be used.
-- (void)stopVoiceSearch;
-
-// Dismiss the card unmask authentication prompt.
-// Deprecated: use AutofillCommands instead.
-- (void)legacyDismissCardUnmaskAuthentication;
-
-// Dismiss the virtual card enrollment bottom sheet.
-// Deprecated: use AutofillCommands instead.
-- (void)legacyDismissVirtualCardEnrollmentBottomSheet;
 
 // Shows the omnibox position choice screen.
 - (void)showOmniboxPositionChoice;
@@ -148,24 +109,8 @@ enum class TrustedVaultUserActionTriggerForUMA;
 - (void)showTabGroupsPromo;
 - (void)dismissTabGroupsPromo;
 
-// Shows the notifications opt-in view from `accessPoint`.
-- (void)showNotificationsOptInFromAccessPoint:
-            (NotificationOptInAccessPoint)accessPoint
-                           baseViewController:
-                               (UIViewController*)baseViewController;
-
-// Dismisses the notifications opt-in view.
-- (void)dismissNotificationsOptIn;
-
-// Show the add account view
-- (void)showAddAccountWithAccessPoint:(signin_metrics::AccessPoint)accessPoint
-                       prefilledEmail:(NSString*)email;
-
 // Dismisses the multimodal actions menu.
 - (void)dismissMultimodalActionsMenu;
-
-// Forces fullscreen mode which means that toolbars are collapsed.
-- (void)forceFullscreenMode:(FullscreenModeTransitionTrigger)trigger;
 
 // Clears any presented state on BVC.
 - (void)clearPresentedStateWithCompletion:(ProceduralBlock)completion

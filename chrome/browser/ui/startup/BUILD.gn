@@ -6,6 +6,7 @@ import("//build/buildflag_header.gni")
 import("//build/config/chrome_build.gni")
 import("//build/config/ozone.gni")
 import("//build/config/ui.gni")
+import("//components/bidi_mapper/buildflags.gni")
 import("//components/signin/features.gni")
 import("//extensions/buildflags/buildflags.gni")
 import("//rlz/buildflags/buildflags.gni")
@@ -162,6 +163,7 @@ source_set("impl") {
     "//chrome/common:constants",
     "//chrome/common:non_code_constants",
     "//components/autofill/core/common",
+    "//components/bidi_mapper:buildflags",
     "//components/history_clusters/core",
     "//components/infobars/content",
     "//components/infobars/core",
@@ -184,6 +186,7 @@ source_set("impl") {
     "//services/device/public/cpp/hid",
     "//services/network/public/cpp:flags_and_switches",
     "//services/webnn:webnn_switches",
+    "//services/webnn/public/cpp:features",
     "//services/webnn/public/mojom:features",
     "//third_party/abseil-cpp:absl",
     "//third_party/blink/public:runtime_features_for_public",
@@ -192,6 +195,10 @@ source_set("impl") {
     "//url",
   ]
   public_deps = [ "//ui/base/unowned_user_data" ]
+
+  if (enable_bidi_mapper) {
+    deps += [ "//components/bidi_mapper/host:features" ]
+  }
 
   if (!is_android) {
     sources += [
@@ -255,6 +262,7 @@ source_set("impl") {
       "//chrome/browser/ui/webui/settings",
       "//chrome/browser/ui/webui/whats_new",
       "//chrome/browser/web_applications",
+      "//chrome/browser/web_applications/isolated_web_apps",
       "//chrome/common",
       "//chrome/common:buildflags",
       "//chrome/common:version_header",
@@ -495,6 +503,7 @@ if (!is_android) {
       "//chrome/browser:buildflags",
       "//chrome/browser:chrome_browser_main",
       "//chrome/browser/extensions",
+      "//chrome/browser/first_run:test_support",
       "//chrome/browser/infobars",
       "//chrome/browser/lifetime",
       "//chrome/browser/prefs:util",
@@ -518,6 +527,7 @@ if (!is_android) {
       "//chrome/browser/ui/toasts",
       "//chrome/browser/ui/views/web_apps:launch_dialogs",
       "//chrome/browser/ui/web_applications",
+      "//chrome/browser/ui/web_applications/test:test_support_ui",
       "//chrome/browser/ui/window_metadata",
       "//chrome/browser/web_applications",
       "//chrome/browser/web_applications:web_applications_test_support",
@@ -526,6 +536,9 @@ if (!is_android) {
       "//chrome/common:non_code_constants",
       "//chrome/common:version_header",
       "//chrome/test:test_support",
+      "//chrome/test/base:chrome_test_path_utils",
+      "//chrome/test/base:scoped_browser_test_keep_alive",
+      "//components/bidi_mapper:buildflags",
       "//components/infobars/content",
       "//components/infobars/core",
       "//components/keep_alive_registry",
@@ -555,6 +568,9 @@ if (!is_android) {
       "//ui/views/controls/webview",
       "//url",
     ]
+    if (enable_bidi_mapper) {
+      deps += [ "//components/bidi_mapper/host:features" ]
+    }
     if (use_ozone) {
       deps += [ "//ui/ozone" ]
     }
@@ -576,7 +592,7 @@ if (!is_android) {
         "//chrome/browser/ui:chrome_pages",
         "//chrome/credential_provider/common:common_constants",
         "//chrome/test/base:testing_browser_process",
-        "//components/enterprise/isolated_mode",
+        "//components/enterprise/isolated_mode:test_support",
       ]
     }
     if (enable_dice_support) {
@@ -618,6 +634,7 @@ if (!is_android && !is_chromeos_device) {
       "//chrome/browser/ui/tabs:tab_strip",
       "//chrome/common:constants",
       "//chrome/test:test_support",
+      "//chrome/test/base:chrome_test_path_utils",
       "//content/test:test_support",
       "//testing/gtest",
       "//url",
@@ -631,6 +648,7 @@ if (!is_android && !is_chromeos_device) {
       deps += [
         "//chrome/browser/infobars",
         "//chrome/browser/ui/views/infobars",
+        "//components/enterprise/isolated_mode:test_support",
       ]
     }
 

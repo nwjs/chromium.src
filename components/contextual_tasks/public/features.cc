@@ -7,17 +7,24 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/check.h"
+#include "base/containers/flat_map.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/no_destructor.h"
 #include "base/rand_util.h"
+#include "base/strings/escape.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "build/build_config.h"
 #include "build/buildflag.h"
+#include "net/base/url_util.h"
 #include "ui/base/device_form_factor.h"
+#include "url/gurl.h"
 
 namespace {
 // Allow runtime override of the forced embedded page host.
@@ -26,6 +33,51 @@ GetForcedEmbeddedPageHostOverride() {
   static base::NoDestructor<std::optional<contextual_tasks::HostOverride>>
       override_host;
   return *override_host;
+}
+
+// Allow runtime override of the forced embedded page URL query parameters.
+std::optional<base::flat_map<std::string, std::string>>&
+GetForcedEmbeddedPageParamsOverride() {
+  static base::NoDestructor<
+      std::optional<base::flat_map<std::string, std::string>>>
+      override_params;
+  return *override_params;
+}
+
+struct CachedForcedEmbeddedPageParams {
+  std::string raw_params;
+  base::flat_map<std::string, std::string> parsed_params;
+};
+
+CachedForcedEmbeddedPageParams& GetCachedForcedEmbeddedPageParams() {
+  static base::NoDestructor<CachedForcedEmbeddedPageParams> cached_params;
+  return *cached_params;
+}
+
+base::flat_map<std::string, std::string> ParseForcedEmbeddedPageParams(
+    std::string_view raw_params) {
+  base::flat_map<std::string, std::string> params;
+  std::string_view trimmed =
+      base::TrimWhitespaceASCII(raw_params, base::TRIM_ALL);
+  if (trimmed.empty()) {
+    return params;
+  }
+  if (trimmed.starts_with("?")) {
+    trimmed.remove_prefix(1);
+  }
+  GURL synthetic_url(base::StrCat({"https://example.invalid/?", trimmed}));
+  for (net::QueryIterator it(synthetic_url); !it.IsAtEnd(); it.Advance()) {
+    std::string key = base::UnescapeURLComponent(
+        it.GetKey(),
+        base::UnescapeRule::SPACES | base::UnescapeRule::PATH_SEPARATORS |
+            base::UnescapeRule::URL_SPECIAL_CHARS_EXCEPT_PATH_SEPARATORS |
+            base::UnescapeRule::REPLACE_PLUS_WITH_SPACE);
+    if (key.empty()) {
+      continue;
+    }
+    params[std::move(key)] = it.GetUnescapedValue();
+  }
+  return params;
 }
 
 // Allows tests to override the conditions for having sticky conversation.
@@ -49,6 +101,11 @@ BASE_FEATURE(kContextualTasksSidePanel,
              base::FEATURE_ENABLED_BY_DEFAULT
 #endif
 );
+
+// Aligns the contextual tasks side panel height with the primary web contents
+// below the browser toolbar.
+BASE_FEATURE(kContextualTasksSidePanelContentHeight,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Aligns the contextual tasks side panel to the right hand side by default.
 BASE_FEATURE(kContextualTasksSidePanelDefaultRight,
@@ -452,6 +509,9 @@ BASE_FEATURE(kContextualTasksSidePanelRearchitecture,
 BASE_FEATURE(kContextualTasksSidePanelRearchitectureExpandToFullTab,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
+BASE_FEATURE(kContextualTasksSidePanelAllowWindowOpen,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 BASE_FEATURE(kContextualTasksEnableStickyConversation,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -551,7 +611,7 @@ const base::FeatureParam<bool>
     kContextualTasksEntryPointsOmniboxContextualSuggestions(
         &kContextualTasksEntryPoints,
         "omnibox_contextual_suggestions",
-        false);
+        true);
 
 bool IsContextualTasksEntryPointsEnabled() {
 #if BUILDFLAG(IS_ANDROID)
@@ -790,6 +850,13 @@ const base::FeatureParam<std::string> kContextualTasksGeminiBaseUrl{
 // The host that any URL loaded in the embedded WebUi page will be routed to.
 const base::FeatureParam<std::string> kContextualTasksForcedEmbeddedPageHost{
     &kContextualTasks, "contextual-tasks-forced-embedded-page-host", ""};
+
+// Query parameters forced onto embedded pages in the Contextual Tasks side
+// panel (e.g. "hl=ja&cs=1&deb=0").
+const base::FeatureParam<std::string> kContextualTasksForcedEmbeddedPageParams(
+    &kContextualTasks,
+    "contextual-tasks-forced-embedded-page-params",
+    "");
 
 // The base domains for the sign in page.
 const base::FeatureParam<std::string> kContextualTasksSignInDomains{
@@ -1139,6 +1206,27 @@ void SetForcedEmbeddedPageHostOverride(
   GetForcedEmbeddedPageHostOverride() = std::move(host_override);
 }
 
+const base::flat_map<std::string, std::string>& GetForcedEmbeddedPageParams() {
+  if (GetForcedEmbeddedPageParamsOverride().has_value()) {
+    return *GetForcedEmbeddedPageParamsOverride();
+  }
+  CachedForcedEmbeddedPageParams& cache = GetCachedForcedEmbeddedPageParams();
+  std::string raw_params = kContextualTasksForcedEmbeddedPageParams.Get();
+  if (raw_params != cache.raw_params) {
+    cache.parsed_params = ParseForcedEmbeddedPageParams(raw_params);
+    cache.raw_params = std::move(raw_params);
+  }
+  return cache.parsed_params;
+}
+
+void SetForcedEmbeddedPageParamsOverride(
+    std::optional<base::flat_map<std::string, std::string>> params) {
+  if (params.has_value()) {
+    params->erase("");
+  }
+  GetForcedEmbeddedPageParamsOverride() = std::move(params);
+}
+
 std::vector<std::string> GetContextualTasksSignInDomains() {
   return base::SplitString(kContextualTasksSignInDomains.Get(), ",",
                            base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
@@ -1289,6 +1377,11 @@ bool IsContextualTasksSidePanelRearchitectureExpandToFullTabEnabled() {
   return IsContextualTasksSidePanelRearchitectureEnabled() &&
          base::FeatureList::IsEnabled(
              kContextualTasksSidePanelRearchitectureExpandToFullTab);
+}
+
+bool IsContextualTasksSidePanelAllowWindowOpenEnabled() {
+  return IsContextualTasksSidePanelRearchitectureEnabled() &&
+         base::FeatureList::IsEnabled(kContextualTasksSidePanelAllowWindowOpen);
 }
 
 bool IsContextualTasksClobberActiveTabEnabled() {

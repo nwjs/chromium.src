@@ -148,8 +148,10 @@ class ASH_EXPORT AshMessagePopupCollection
     void OnTrayBubbleBoundsChanged(TrayBubbleView* tray_bubble) override;
 
    private:
-    // Handles bubble visibility or bounds changes.
-    void HandleBubbleVisibilityOrBoundsChanged();
+    // Handles bubble visibility or bounds changes. `bubble_opened` is true when
+    // a corner-anchored status area bubble on this display has just become
+    // visible.
+    void HandleBubbleVisibilityOrBoundsChanged(bool bubble_opened);
 
     // Calculates the baseline offset applied when the hotseat is extended in
     // tablet mode and a corner anchored shelf pod bubble is not open.
@@ -184,8 +186,10 @@ class ASH_EXPORT AshMessagePopupCollection
     NotifierCollisionSurfaceType surface_type_ =
         NotifierCollisionSurfaceType::kNone;
 
-    // True if bubble changes are being handled in
-    // `HandleBubbleVisibilityOrBoundsChanged()`.
+    // True while bubble or popup collection collision changes are being
+    // handled, preventing mutual re-entrancy between
+    // `HandleBubbleVisibilityOrBoundsChanged()` and
+    // `OnPopupCollectionHeightChanged()`.
     bool is_handling_bubble_change_ = false;
 
     display::ScopedDisplayObserver display_observer_{this};
@@ -211,7 +215,7 @@ class ASH_EXPORT AshMessagePopupCollection
                                uint32_t metrics) override;
 
   // views::WidgetObserver:
-  void OnWidgetClosing(views::Widget* widget) override;
+  void OnWidgetDestroyed(views::Widget* widget) override;
   void OnWidgetActivationChanged(views::Widget* widget, bool active) override;
 
   std::unique_ptr<NotifierCollisionHandler> notifier_collision_handler_;
@@ -224,7 +228,7 @@ class ASH_EXPORT AshMessagePopupCollection
   // Outlives this class.
   raw_ptr<Shelf> shelf_;
 
-  std::set<raw_ptr<views::Widget, SetExperimental>> tracked_widgets_;
+  std::set<raw_ptr<views::Widget>> tracked_widgets_;
 
   // Tracks the smoothness of popup animation.
   std::optional<ui::ThroughputTracker> animation_tracker_;

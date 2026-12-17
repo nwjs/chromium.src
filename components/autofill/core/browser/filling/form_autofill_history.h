@@ -13,8 +13,10 @@
 #include <string>
 #include <vector>
 
+#include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/containers/span.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/filling/filling_product.h"
 #include "components/autofill/core/common/form_field_data.h"
@@ -39,6 +41,11 @@ class FormAutofillHistory {
  public:
   // This holds the field attributes that should be reset during an undo.
   struct FieldFillingEntry {
+    // Captures the pre-fill state of `field` so that an Undo operation can
+    // restore it later. `ignore_is_autofilled` is initialized to false;
+    // `AddFormFillingEntry()` sets it.
+    explicit FieldFillingEntry(const AutofillField& field);
+
     FieldFillingEntry(
         std::u16string field_value,
         bool field_is_autofilled_according_to_renderer,
@@ -46,6 +53,8 @@ class FormAutofillHistory {
         std::optional<std::string> field_autofill_source_profile_guid,
         std::optional<FieldType> field_autofilled_type,
         FillingProduct filling_product,
+        std::optional<EntityInstance::RecordType>
+            field_filled_entity_record_type,
         bool ignore_is_autofilled);
 
     ~FieldFillingEntry();
@@ -84,6 +93,11 @@ class FormAutofillHistory {
     // especially since a single field can now be filled via different products.
     FillingProduct filling_product = FillingProduct::kNone;
 
+    // Record type of the Autofill AI entity last used to fill the field, if
+    // any. This is stored so that after undoing an autofill operation,
+    // AutofillField does not retain outdated Autofill AI metadata.
+    std::optional<EntityInstance::RecordType> filled_entity_record_type;
+
     // Undo normally acts only on autofilled fields. When true (because the
     // filling operation intentionally emptied the field, e.g. during payments
     // suggestion swapping, leaving it non-autofilled), Undo also reverts the
@@ -93,6 +107,9 @@ class FormAutofillHistory {
 
   using FormFillingEntry = std::map<FieldGlobalId, FieldFillingEntry>;
 
+  // Maps fields to their state captured before a filling operation.
+  using PreFillFieldStates = base::flat_map<FieldGlobalId, FieldFillingEntry>;
+
   FormAutofillHistory();
 
   FormAutofillHistory(FormAutofillHistory&) = delete;
@@ -101,13 +118,14 @@ class FormAutofillHistory {
 
   ~FormAutofillHistory();
 
-  // Adds a new history entry in the beginning of the list.
-  // `filled_fields` contains the state of the fields that were filled BEFORE
-  // the filling operation happened. `emptied_field_ids` contains the IDs of
-  // fields in `filled_fields` whose values were intentionally cleared by the
-  // filling operation (e.g. during payments suggestion swapping).
+  // Adds a new history entry in the beginning of the list (or, if
+  // `is_refill`, merges into the front entry). `filled_fields` maps the fields
+  // that the filling operation filled to their states BEFORE the operation.
+  // `emptied_field_ids` contains the IDs of fields in `filled_fields` whose
+  // values were intentionally cleared by the filling operation (e.g. during
+  // payments suggestion swapping).
   void AddFormFillingEntry(
-      base::span<const AutofillField* const> filled_fields,
+      PreFillFieldStates filled_fields,
       const base::flat_set<FieldGlobalId>& emptied_field_ids,
       FillingProduct filling_product,
       bool is_refill);

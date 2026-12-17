@@ -60,11 +60,9 @@ static_library("utils") {
     "//ash/constants",
     "//base",
     "//chrome/browser/profiles:profile",
-    "//chromeos/ash/components/browser_context_helper",
     "//chromeos/ash/components/network",
     "//components/policy/core/common:common_constants",
     "//components/prefs",
-    "//components/user_manager",
   ]
 }
 
@@ -86,7 +84,6 @@ source_set("unit_tests") {
     "//chrome/browser/prefs",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/ui/ash/desks",
-    "//chrome/browser/ui/ash/multi_user",
     "//chrome/browser/ui/ash/session",
     "//chrome/browser/ui/ash/session:test_support",
     "//chrome/browser/ui/webui/ash/floating_workspace",
@@ -101,6 +98,9 @@ source_set("unit_tests") {
     "//components/app_restore",
     "//components/desks_storage",
     "//components/desks_storage:test_support",
+    "//components/metrics",
+    "//components/metrics:test_support",
+    "//components/prefs",
     "//components/session_manager/core",
     "//components/sync",
     "//components/sync:test_support",
@@ -108,6 +108,7 @@ source_set("unit_tests") {
     "//components/sync_device_info/",
     "//components/sync_preferences:test_support",
     "//components/user_manager",
+    "//components/variations:test_support",
     "//content/test:test_support",
     "//testing/gmock",
     "//testing/gtest",

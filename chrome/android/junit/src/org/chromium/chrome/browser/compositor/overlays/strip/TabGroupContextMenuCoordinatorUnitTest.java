@@ -17,6 +17,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.robolectric.Shadows.shadowOf;
 
 import static org.chromium.chrome.browser.multiwindow.InstanceInfo.Type.CURRENT;
 import static org.chromium.chrome.browser.multiwindow.MultiInstanceManager.PersistedInstanceType.ACTIVE;
@@ -26,6 +27,7 @@ import static org.chromium.ui.listmenu.ListMenuItemProperties.TITLE;
 import static org.chromium.ui.listmenu.ListMenuSubmenuItemProperties.SUBMENU_PROVIDER;
 
 import android.app.Activity;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
@@ -99,6 +101,7 @@ import org.chromium.components.data_sharing.member_role.MemberRole;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.components.tab_groups.TabGroupsFeatureMap;
 import org.chromium.ui.KeyboardVisibilityDelegate;
 import org.chromium.ui.UiUtils;
@@ -490,7 +493,10 @@ public class TabGroupContextMenuCoordinatorUnitTest {
                 /* collaborationId= */ null,
                 /* listViewTouchTracker= */ null);
         verify(mTabUngrouper)
-                .ungroupTabGroup(TAB_GROUP_ID, /* trailing= */ false, /* allowDialog= */ true);
+                .ungroupTabGroup(
+                        TabGroupId.fromRawToken(TAB_GROUP_ID),
+                        /* trailing= */ false,
+                        /* allowDialog= */ true);
     }
 
     @Test
@@ -654,7 +660,7 @@ public class TabGroupContextMenuCoordinatorUnitTest {
         keyboardVisibilityListener.keyboardObscuringChanged(false);
 
         // Verify the group title is updated.
-        verify(mTabModel).setTabGroupTitle(eq(TAB_GROUP_ID), eq(newTitle));
+        verify(mTabModel).setTabGroupTitle(eq(TabGroupId.fromRawToken(TAB_GROUP_ID)), eq(newTitle));
 
         // Remove the custom title set by the user by clearing the edit box.
         newTitle = "";
@@ -662,7 +668,7 @@ public class TabGroupContextMenuCoordinatorUnitTest {
         keyboardVisibilityListener.keyboardObscuringChanged(false);
 
         // Verify the previous title is deleted and is default to "N tabs"
-        verify(mTabModel).deleteTabGroupTitle(TAB_GROUP_ID);
+        verify(mTabModel).deleteTabGroupTitle(TabGroupId.fromRawToken(TAB_GROUP_ID));
         assertEquals("1 tab", groupTitleEditText.getText().toString());
     }
 
@@ -681,12 +687,12 @@ public class TabGroupContextMenuCoordinatorUnitTest {
 
         // 2. Waiting for the 100ms debounce commits the final text.
         ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
-        verify(mTabModel).setTabGroupTitle(eq(TAB_GROUP_ID), eq("Test"));
+        verify(mTabModel).setTabGroupTitle(eq(TabGroupId.fromRawToken(TAB_GROUP_ID)), eq("Test"));
 
         // 3. Clearing the text deletes the title in TabModel without wiping the active EditText.
         groupTitleEditText.setText("");
         ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
-        verify(mTabModel).deleteTabGroupTitle(TAB_GROUP_ID);
+        verify(mTabModel).deleteTabGroupTitle(TabGroupId.fromRawToken(TAB_GROUP_ID));
         assertEquals("", groupTitleEditText.getText().toString());
     }
 
@@ -710,7 +716,8 @@ public class TabGroupContextMenuCoordinatorUnitTest {
         // Dismiss menu without further user edits; verify local edit does not overwrite remote
         // title.
         mTabGroupContextMenuCoordinator.updateTabGroupTitle();
-        verify(mTabModel, never()).setTabGroupTitle(eq(TAB_GROUP_ID), eq("local edit"));
+        verify(mTabModel, never())
+                .setTabGroupTitle(eq(TabGroupId.fromRawToken(TAB_GROUP_ID)), eq("local edit"));
     }
 
     @Test
@@ -740,10 +747,10 @@ public class TabGroupContextMenuCoordinatorUnitTest {
         assertNotNull("KeyboardVisibilityListener should not be null", listener);
 
         // Clear all initialization/inflation tasks so the looper queue is completely empty.
-        ShadowLooper.getShadowMainLooper().runToEndOfTasks();
+        shadowOf(Looper.getMainLooper()).runToEndOfTasks();
         assertTrue(
                 "Looper must be idle before simulating the keyboard event",
-                ShadowLooper.getShadowMainLooper().isIdle());
+                shadowOf(Looper.getMainLooper()).isIdle());
 
         // Simulate the keyboard surfacing (isShowing = true).
         listener.keyboardObscuringChanged(true);
@@ -752,10 +759,10 @@ public class TabGroupContextMenuCoordinatorUnitTest {
         assertFalse(
                 "The keyboard visibility change must schedule a layout task, making the looper"
                         + " non-idle",
-                ShadowLooper.getShadowMainLooper().isIdle());
+                shadowOf(Looper.getMainLooper()).isIdle());
 
         // Execute the posted layout task cleanly to finish the test cycle.
-        ShadowLooper.getShadowMainLooper().runToEndOfTasks();
+        shadowOf(Looper.getMainLooper()).runToEndOfTasks();
 
         assertTrue(
                 "Menu should remain displayable after layout update",
@@ -768,7 +775,7 @@ public class TabGroupContextMenuCoordinatorUnitTest {
         // avoid jarring flip-flop jumping.
         assertTrue(
                 "The keyboard dismissal on vertical strip must not schedule a layout task",
-                ShadowLooper.getShadowMainLooper().isIdle());
+                shadowOf(Looper.getMainLooper()).isIdle());
     }
 
     @Test
@@ -832,10 +839,10 @@ public class TabGroupContextMenuCoordinatorUnitTest {
         assertNotNull("KeyboardVisibilityListener should not be null", listener);
 
         // Clear all initialization/inflation tasks so the looper queue is completely empty.
-        ShadowLooper.getShadowMainLooper().runToEndOfTasks();
+        shadowOf(Looper.getMainLooper()).runToEndOfTasks();
         assertTrue(
                 "Looper must be idle before simulating the keyboard event",
-                ShadowLooper.getShadowMainLooper().isIdle());
+                shadowOf(Looper.getMainLooper()).isIdle());
 
         // Simulate the keyboard surfacing (isShowing = true).
         listener.keyboardObscuringChanged(true);
@@ -844,10 +851,10 @@ public class TabGroupContextMenuCoordinatorUnitTest {
         assertFalse(
                 "The keyboard visibility change must schedule a layout task, making the looper"
                         + " non-idle",
-                ShadowLooper.getShadowMainLooper().isIdle());
+                shadowOf(Looper.getMainLooper()).isIdle());
 
         // Execute the posted layout task cleanly to finish the test cycle.
-        ShadowLooper.getShadowMainLooper().runToEndOfTasks();
+        shadowOf(Looper.getMainLooper()).runToEndOfTasks();
 
         assertTrue(
                 "Menu should remain displayable after layout update",
@@ -860,9 +867,9 @@ public class TabGroupContextMenuCoordinatorUnitTest {
         // menu height.
         assertFalse(
                 "The keyboard dismissal on horizontal strip must schedule a layout task",
-                ShadowLooper.getShadowMainLooper().isIdle());
+                shadowOf(Looper.getMainLooper()).isIdle());
 
-        ShadowLooper.getShadowMainLooper().runToEndOfTasks();
+        shadowOf(Looper.getMainLooper()).runToEndOfTasks();
         assertTrue(mTabGroupContextMenuCoordinator.isMenuShowing());
     }
 
@@ -936,15 +943,19 @@ public class TabGroupContextMenuCoordinatorUnitTest {
 
     private List<Tab> setUpTabsInGroup() {
         MockTab tab = mTabModel.addTab(TAB_ID);
-        tab.setTabGroupId(TAB_GROUP_ID);
+        tab.setTabGroupId(TabGroupId.fromRawToken(TAB_GROUP_ID));
         tab.setUrl(EXAMPLE_URL);
         when(mTabModel.getTabUngrouper()).thenReturn(mTabUngrouper);
         when(mTabModel.isTabInTabGroup(tab)).thenReturn(true);
-        when(mTabModel.containsTabGroup(TAB_GROUP_ID)).thenReturn(true);
-        when(mTabModel.getTabGroupTitle(TAB_GROUP_ID)).thenReturn(UNSET_TAB_GROUP_TITLE);
-        when(mTabModel.getTabCountForGroup(eq(TAB_GROUP_ID))).thenReturn(1);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID)))
+                .thenReturn(true);
+        when(mTabModel.getTabGroupTitle(TabGroupId.fromRawToken(TAB_GROUP_ID)))
+                .thenReturn(UNSET_TAB_GROUP_TITLE);
+        when(mTabModel.getTabCountForGroup(eq(TabGroupId.fromOptionalToken(TAB_GROUP_ID))))
+                .thenReturn(1);
         List<Tab> tabsInGroup = Arrays.asList(tab);
-        when(mTabModel.getTabsInGroup(eq(TAB_GROUP_ID))).thenReturn(tabsInGroup);
+        when(mTabModel.getTabsInGroup(eq(TabGroupId.fromOptionalToken(TAB_GROUP_ID))))
+                .thenReturn(tabsInGroup);
         return tabsInGroup;
     }
 
@@ -1402,7 +1413,8 @@ public class TabGroupContextMenuCoordinatorUnitTest {
     public void testMoveGroupLeft_pinnedTabExistsFurtherLeft() {
         mTabGroupContextMenuCoordinator.setIsGesturesEnabledForTesting(true);
         List<Tab> tabsInGroup = setUpReorderingMocks();
-        when(mTabModel.getTabsInGroup(eq(TAB_GROUP_ID))).thenReturn(tabsInGroup);
+        when(mTabModel.getTabsInGroup(eq(TabGroupId.fromOptionalToken(TAB_GROUP_ID))))
+                .thenReturn(tabsInGroup);
 
         when(mTabModel.indexOf(tabsInGroup.get(0))).thenReturn(2);
         when(mTabModel.findFirstNonPinnedTabIndex()).thenReturn(1);

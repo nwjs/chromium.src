@@ -107,6 +107,7 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformNodeBase : public AXPlatformNode {
   bool IsDestroyed() const override;
   gfx::NativeViewAccessible GetNativeViewAccessible() override;
   void NotifyAccessibilityEvent(ax::mojom::Event event_type) override;
+  void ResetComputedHypertext() override;
 
   // For testing.
   AXPlatformNodeDelegate* SetDelegateForTesting(
@@ -118,6 +119,10 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXPlatformNodeBase : public AXPlatformNode {
 
   // Returns true if this node from web content.
   bool IsWebContent() const override;
+
+  // Returns true if this node belongs to a WebContents adapted for native
+  // browser UI (`AXMode::kNativeAdaptedWebContents`).
+  bool IsNativeAdaptedWebContents() const;
 
 #if BUILDFLAG(IS_APPLE)
   void AnnounceTextAs(const std::u16string& text,

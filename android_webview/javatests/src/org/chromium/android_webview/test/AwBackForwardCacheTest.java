@@ -6,6 +6,7 @@ package org.chromium.android_webview.test;
 
 import static org.chromium.android_webview.test.AwActivityTestRule.SCALED_WAIT_TIMEOUT_MS;
 
+import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 
@@ -180,7 +181,8 @@ public class AwBackForwardCacheTest extends AwParameterizedTest {
         return mActivityTestRule.executeJavaScriptAndWaitForResult(
                 mAwContents,
                 mContentsClient,
-                "JSON.stringify(performance.getEntriesByType('navigation')[0].notRestoredReasons);");
+                "JSON.stringify("
+                        + "performance.getEntriesByType('navigation')[0].notRestoredReasons);");
     }
 
     private String extractSimpleReasonString(String notRestoredReasons) throws Exception {
@@ -382,7 +384,7 @@ public class AwBackForwardCacheTest extends AwParameterizedTest {
         // Test adding javascript interface
         navigateForward();
         HistogramWatcher histogramWatcher =
-                getNotRestoredReasonsHistogramWatcher(/*kWebViewJavaScriptObjectChanged*/ 65);
+                getNotRestoredReasonsHistogramWatcher(/* kWebViewJavaScriptObjectChanged */ 65);
         Object testInjectedObject =
                 new Object() {
                     @JavascriptInterface
@@ -398,7 +400,7 @@ public class AwBackForwardCacheTest extends AwParameterizedTest {
 
         // Test removing javascript interface
         histogramWatcher =
-                getNotRestoredReasonsHistogramWatcher(/*kWebViewJavaScriptObjectChanged*/ 65);
+                getNotRestoredReasonsHistogramWatcher(/* kWebViewJavaScriptObjectChanged */ 65);
         navigateForward();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> mAwContents.removeJavascriptInterface("testInjectedObject"));
@@ -421,7 +423,7 @@ public class AwBackForwardCacheTest extends AwParameterizedTest {
         mActivityTestRule.loadUrlSync(
                 mAwContents, mContentsClient.getOnPageFinishedHelper(), mInitialUrl);
         HistogramWatcher histogramWatcher =
-                getNotRestoredReasonsHistogramWatcher(/*kWebViewMessageListenerInjected*/ 66);
+                getNotRestoredReasonsHistogramWatcher(/* kWebViewMessageListenerInjected */ 66);
         navigateForward();
         TestWebMessageListener listener = new TestWebMessageListener();
         TestWebMessageListener.addWebMessageListenerOnUiThread(
@@ -435,6 +437,52 @@ public class AwBackForwardCacheTest extends AwParameterizedTest {
         // Test BFCache can still work for future navigations
         navigateForwardAndBack();
         Assert.assertTrue(isPageShowPersisted());
+    }
+
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    public void testPageEvictedWhenRemovingWebMessageListener() throws Exception, Throwable {
+        mAwContents.getSettings().setBackForwardCacheEnabled(true);
+        TestWebMessageListener listener = new TestWebMessageListener();
+        TestWebMessageListener.addWebMessageListenerOnUiThread(
+                mAwContents, "awMessagePort", new String[] {"*"}, listener);
+        mActivityTestRule.loadUrlSync(
+                mAwContents, mContentsClient.getOnPageFinishedHelper(), mInitialUrl);
+        HistogramWatcher histogramWatcher =
+                getNotRestoredReasonsHistogramWatcher(/* kWebViewMessageListenerInjected */ 66);
+        navigateForward();
+        TestWebMessageListener.removeWebMessageListenerOnUiThread(mAwContents, "awMessagePort");
+        navigateBack();
+        String notRestoredReasons = getNotRestoredReasons();
+        Assert.assertTrue(notRestoredReasons.indexOf("reasons") >= 0);
+        Assert.assertFalse(isPageShowPersisted());
+        histogramWatcher.assertExpected();
+
+        // Test BFCache can still work for future navigations
+        navigateForwardAndBack();
+        Assert.assertTrue(isPageShowPersisted());
+    }
+
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    public void testRemoveWebMessageListenerWithBFCache_NoCrash() throws Exception, Throwable {
+        mAwContents.getSettings().setBackForwardCacheEnabled(true);
+        TestWebMessageListener listener = new TestWebMessageListener();
+        TestWebMessageListener.addWebMessageListenerOnUiThread(
+                mAwContents, "awMessagePort", new String[] {"*"}, listener);
+        mActivityTestRule.loadUrlSync(
+                mAwContents, mContentsClient.getOnPageFinishedHelper(), mInitialUrl);
+        navigateForward();
+        TestWebMessageListener.removeWebMessageListenerOnUiThread(mAwContents, "awMessagePort");
+        navigateBack();
+
+        // Posting a message after navigating back should not crash the browser.
+        mActivityTestRule.executeJavaScriptAndWaitForResult(
+                mAwContents,
+                mContentsClient,
+                "if (window.awMessagePort) { window.awMessagePort.postMessage('hello'); }");
     }
 
     // TODO(crbug.com/335767367): Consider calling onPageFinished for BFCache restores.
@@ -510,12 +558,64 @@ public class AwBackForwardCacheTest extends AwParameterizedTest {
     @Test
     @LargeTest
     @Feature({"AndroidWebView"})
+    public void testPageRestoredWhenHardwareAccelerationToggled() throws Throwable {
+        AwSettings settings = mAwContents.getSettings();
+        settings.setBackForwardCacheEnabled(true);
+        settings.setClearBfCacheOnHardwareAcceleration(false);
+        mActivityTestRule.loadUrlSync(
+                mAwContents, mContentsClient.getOnPageFinishedHelper(), mInitialUrl);
+        navigateForward();
+        settings.setEnableSupportedHardwareAcceleratedFeatures(false);
+        settings.setEnableSupportedHardwareAcceleratedFeatures(true);
+        navigateBack();
+        Assert.assertEquals("\"null\"", getNotRestoredReasons());
+        Assert.assertTrue(isPageShowPersisted());
+    }
+
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    public void testPageRestoredAfterDetachAndReattach() throws Throwable {
+        mAwContents.getSettings().setBackForwardCacheEnabled(true);
+        mActivityTestRule.loadUrlSync(
+                mAwContents, mContentsClient.getOnPageFinishedHelper(), mInitialUrl);
+        navigateForward();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    ViewGroup parent = (ViewGroup) mTestContainerView.getParent();
+                    parent.removeView(mTestContainerView);
+                    parent.addView(mTestContainerView);
+                });
+        navigateBack();
+        Assert.assertEquals("\"null\"", getNotRestoredReasons());
+        Assert.assertTrue(isPageShowPersisted());
+    }
+
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
+    public void testPageRestoredWhenForceFullscreenUnsupportedToggled() throws Throwable {
+        AwSettings settings = mAwContents.getSettings();
+        settings.setBackForwardCacheEnabled(true);
+        mActivityTestRule.loadUrlSync(
+                mAwContents, mContentsClient.getOnPageFinishedHelper(), mInitialUrl);
+        navigateForward();
+        settings.setForceFullscreenUnsupported(true);
+        settings.setForceFullscreenUnsupported(false);
+        navigateBack();
+        Assert.assertEquals("\"null\"", getNotRestoredReasons());
+        Assert.assertTrue(isPageShowPersisted());
+    }
+
+    @Test
+    @LargeTest
+    @Feature({"AndroidWebView"})
     public void testManualFlushCache() throws Exception, Throwable {
         mAwContents.getSettings().setBackForwardCacheEnabled(true);
         mActivityTestRule.loadUrlSync(
                 mAwContents, mContentsClient.getOnPageFinishedHelper(), mInitialUrl);
         HistogramWatcher histogramWatcher =
-                getNotRestoredReasonsHistogramWatcher(/*kCacheFlushed*/ 21);
+                getNotRestoredReasonsHistogramWatcher(/* kCacheFlushed */ 21);
         navigateForward();
         ThreadUtils.runOnUiThreadBlocking(() -> mAwContents.flushBackForwardCache());
         navigateBack();
@@ -531,7 +631,7 @@ public class AwBackForwardCacheTest extends AwParameterizedTest {
 
     private void verifyPageEvictedWithSettingsChange(Runnable r) throws Exception, Throwable {
         HistogramWatcher histogramWatcher =
-                getNotRestoredReasonsHistogramWatcher(/*kWebViewSettingsChanged*/ 64);
+                getNotRestoredReasonsHistogramWatcher(/* kWebViewSettingsChanged */ 64);
         navigateForward();
         r.run();
         // wait for the page finished callback to avoid interfering with the next forward
@@ -560,7 +660,6 @@ public class AwBackForwardCacheTest extends AwParameterizedTest {
         settings.setForceDarkBehavior(AwSettings.FORCE_DARK_ONLY);
         settings.setShouldFocusFirstNode(true);
         settings.setSpatialNavigationEnabled(false);
-        settings.setEnableSupportedHardwareAcceleratedFeatures(false);
         settings.setFullscreenSupported(false);
         settings.setGeolocationEnabled(false);
         settings.setBlockSpecialFileUrls(false);
@@ -585,8 +684,6 @@ public class AwBackForwardCacheTest extends AwParameterizedTest {
         verifyPageEvictedWithSettingsChange(() -> settings.setShouldFocusFirstNode(false));
         verifyPageEvictedWithSettingsChange(() -> settings.setInitialPageScale(50));
         verifyPageEvictedWithSettingsChange(() -> settings.setSpatialNavigationEnabled(true));
-        verifyPageEvictedWithSettingsChange(
-                () -> settings.setEnableSupportedHardwareAcceleratedFeatures(true));
         verifyPageEvictedWithSettingsChange(() -> settings.setFullscreenSupported(true));
         verifyPageEvictedWithSettingsChange(() -> settings.setGeolocationEnabled(true));
         verifyPageEvictedWithSettingsChange(() -> settings.setUserAgentString("testUserAgent"));
@@ -749,7 +846,8 @@ public class AwBackForwardCacheTest extends AwParameterizedTest {
         mActivityTestRule.loadUrlSync(
                 mAwContents, mContentsClient.getOnPageFinishedHelper(), mInitialUrl);
         HistogramWatcher histogramWatcher =
-                getNotRestoredReasonsHistogramWatcher(/*kWebViewSafeBrowsingAllowlistChanged*/ 67);
+                getNotRestoredReasonsHistogramWatcher(
+                        /* kWebViewSafeBrowsingAllowlistChanged */ 67);
         navigateForward();
         ArrayList<String> allowlist = new ArrayList<>();
         allowlist.add("google.com");
@@ -782,7 +880,7 @@ public class AwBackForwardCacheTest extends AwParameterizedTest {
                 mAwContents, mContentsClient.getOnPageFinishedHelper(), mInitialUrl);
         HistogramWatcher histogramWatcher =
                 getNotRestoredReasonsHistogramWatcher(
-                        /*kWebViewDocumentStartJavascriptChanged */ 68);
+                        /* kWebViewDocumentStartJavascriptChanged */ 68);
         navigateForward();
         ThreadUtils.runOnUiThreadBlocking(
                 () ->

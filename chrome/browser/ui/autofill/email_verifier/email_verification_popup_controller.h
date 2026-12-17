@@ -9,7 +9,6 @@
 #include <string>
 
 #include "base/functional/callback.h"
-#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/ui/autofill/autofill_popup_hide_helper.h"
@@ -28,6 +27,10 @@ namespace content {
 class WebContents;
 }  // namespace content
 
+namespace gfx {
+class Image;
+}  // namespace gfx
+
 namespace autofill {
 
 class EmailVerificationPopupView;
@@ -45,14 +48,18 @@ class EmailVerificationPopupController : public AutofillPopupViewDelegate,
   ~EmailVerificationPopupController() override;
 
   // Shows the email verification popup anchored to the element bounds.
+  // `issuer_logo` is shown in the popup header if the view can use it; see
+  // `EmailVerificationPopupView::Show()`.
   // `callback` is invoked with the permission UI decision or dismissal status
   // (`AutofillClient::EmailVerificationPermissionUiStatus`).
   void Show(const gfx::RectF& element_bounds,
             const url::Origin& issuer_origin,
+            const gfx::Image& issuer_logo,
             const std::u16string& email,
             base::OnceCallback<void(
                 AutofillClient::EmailVerificationPermissionUiStatus)> callback,
-            base::OnceClosure on_dismissed = base::DoNothing());
+            base::OnceClosure on_dismissed,
+            base::RepeatingClosure on_settings_link_clicked);
 
   // AutofillPopupViewDelegate:
   void Hide(SuggestionHidingReason reason) override;
@@ -74,6 +81,10 @@ class EmailVerificationPopupController : public AutofillPopupViewDelegate,
 
   bool is_loading() const { return is_loading_; }
 
+  // Returns whether the popup is showing and has focus, i.e. whether its
+  // widget is active.
+  bool HasFocus() const;
+
   base::WeakPtr<EmailVerificationPopupController> GetWeakPtr() {
     return weak_ptr_factory_.GetWeakPtr();
   }
@@ -83,8 +94,10 @@ class EmailVerificationPopupController : public AutofillPopupViewDelegate,
           base::WeakPtr<EmailVerificationPopupController> delegate,
           views::Widget* parent_widget,
           const url::Origin& issuer_origin,
+          const gfx::Image& issuer_logo,
           const std::u16string& email,
-          base::OnceCallback<void(bool)> callback)>;
+          base::OnceCallback<void(bool)> callback,
+          base::RepeatingClosure on_settings_link_clicked)>;
 
   void set_view_factory_for_testing(ViewFactoryForTesting factory) {
     view_factory_for_testing_ = std::move(factory);
@@ -93,6 +106,7 @@ class EmailVerificationPopupController : public AutofillPopupViewDelegate,
  private:
   void OnConfirm();
   void OnCancel();
+  void OnSettingsLinkClicked();
   void HideImpl(AutofillClient::EmailVerificationPermissionUiStatus status);
   bool OverlapsWithPictureInPictureWindow() const;
 
@@ -108,6 +122,9 @@ class EmailVerificationPopupController : public AutofillPopupViewDelegate,
 
   // Callback to notify the caller when the popup is dismissed or closed.
   base::OnceClosure on_dismissed_;
+
+  // Callback invoked when the user clicks the settings link.
+  base::RepeatingClosure on_settings_link_clicked_;
 
   // The view representing the popup.
   base::WeakPtr<EmailVerificationPopupView> view_;

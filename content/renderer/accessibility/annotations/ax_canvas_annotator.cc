@@ -9,12 +9,18 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
+#include "base/check_deref.h"
+#include "base/containers/map_util.h"
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
+#include "base/hash/hash.h"
 #include "base/logging.h"
 #include "content/public/renderer/render_frame.h"
 #include "content/renderer/accessibility/render_accessibility_impl.h"
 #include "skia/ext/image_operations.h"
 #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+#include "third_party/blink/public/web/web_ax_context.h"
 #include "third_party/blink/public/web/web_ax_object.h"
 #include "third_party/blink/public/web/web_document.h"
 #include "third_party/blink/public/web/web_element.h"
@@ -22,22 +28,56 @@
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/accessibility/ax_role_properties.h"
 #include "ui/accessibility/ax_tree_update.h"
+#include "ui/gfx/skia_span_util.h"
 
 namespace content {
 
 namespace {
 
-// Prune stale annotations after this many updates. This value was chosen
-// arbitrarily and can be adjusted or A/B tested.
-constexpr int kMaxUpdatesBeforePruning = 50;
-
 constexpr int kMaxCanvasDimension = 2048;
+
+std::optional<size_t> ComputeBitmapHash(const SkBitmap& bitmap) {
+  // Guard against unallocated pixel buffers before creating a span, since
+  // SkPixmap::computeByteSize() can be non-zero when getPixels() is null.
+  if (bitmap.drawsNothing() || !bitmap.getPixels()) {
+    return std::nullopt;
+  }
+  return base::FastHash(gfx::SkPixmapToSpan(bitmap.pixmap()));
+}
+
+// Extracts newline-separated non-empty text lines from `visual_annotation`.
+// TODO(crbug.com/498093320): Use OCR blocks and paragraphs to better
+// represent the structure of drawn text.
+std::string ExtractOcrText(
+    const screen_ai::mojom::VisualAnnotation& visual_annotation) {
+  size_t total_size = 0;
+  for (const auto& line : visual_annotation.lines) {
+    if (!line->text_line.empty()) {
+      total_size += line->text_line.size() + 1;
+    }
+  }
+  std::string text;
+  text.reserve(total_size);
+  for (const auto& line : visual_annotation.lines) {
+    if (line->text_line.empty()) {
+      continue;
+    }
+    if (!text.empty()) {
+      text += "\n";
+    }
+    text += line->text_line;
+  }
+  return text;
+}
 
 }  // namespace
 
+AXCanvasAnnotator::CanvasAnnotationInfo::CanvasAnnotationInfo() = default;
+AXCanvasAnnotator::CanvasAnnotationInfo::~CanvasAnnotationInfo() = default;
+
 AXCanvasAnnotator::AXCanvasAnnotator(
     RenderAccessibilityImpl* const render_accessibility)
-    : render_accessibility_(*render_accessibility) {}
+    : render_accessibility_(CHECK_DEREF(render_accessibility)) {}
 
 AXCanvasAnnotator::~AXCanvasAnnotator() = default;
 
@@ -48,17 +88,7 @@ void AXCanvasAnnotator::Annotate(const blink::WebDocument& document,
     return;
   }
 
-  if (current_document_ != document) {
-    current_document_ = document;
-    canvas_annotations_.clear();
-  }
-
-  // Prune stale annotations periodically to avoid memory bloat.
-  if (load_complete ||
-      ++updates_since_last_pruning_ >= kMaxUpdatesBeforePruning) {
-    updates_since_last_pruning_ = 0;
-    PruneStaleAnnotations(document);
-  }
+  PruneStaleAnnotations(document);
 
   for (auto& node_data : update->nodes) {
     if (node_data.role != ax::mojom::Role::kCanvas) {
@@ -69,6 +99,12 @@ void AXCanvasAnnotator::Annotate(const blink::WebDocument& document,
         blink::WebAXObject::FromWebDocumentByID(document, node_data.id);
     AddCanvasAnnotationForNode(src, node_data);
   }
+}
+
+void AXCanvasAnnotator::DidCreateNewDocument() {
+  annotations_enabled_ = false;
+  annotator_remote_.reset();
+  canvas_annotations_.clear();
 }
 
 void AXCanvasAnnotator::EnableAnnotations() {
@@ -105,12 +141,18 @@ bool AXCanvasAnnotator::ConnectOcrIfNeeded() {
 
 void AXCanvasAnnotator::OnOcrDisconnected() {
   annotator_remote_.reset();
-  std::erase_if(canvas_annotations_,
-                [](const auto& item) { return item.second.is_pending; });
+  for (auto& [ax_id, info] : canvas_annotations_) {
+    if (info.pending_request_weak_factory.has_value()) {
+      info.pending_request_weak_factory.reset();
+      // Reset the cached bitmap hash so that if the canvas still needs OCR,
+      // it can be re-evaluated when the service reconnects.
+      info.last_bitmap_hash.reset();
+    }
+  }
 }
 
 uint32_t AXCanvasAnnotator::GetAXModeToEnableAnnotations() {
-  return ui::AXMode::kScreenReader;
+  return kEnableAXMode;
 }
 
 bool AXCanvasAnnotator::HasAXActionToEnableAnnotations() {
@@ -127,63 +169,84 @@ void AXCanvasAnnotator::AddDebuggingAttributes(
               "Canvas annotations size: "
            << canvas_annotations_.size();
   for (const auto& [ax_id, info] : canvas_annotations_) {
-    DVLOG(1) << "  AXID: " << ax_id
-             << ", is_pending: " << (info.is_pending ? "true" : "false")
+    DVLOG(1) << "  AXID: " << ax_id << ", is_pending: "
+             << (info.pending_request_weak_factory.has_value() ? "true"
+                                                               : "false")
              << ", text: \"" << info.text << "\"";
   }
 }
 
-void AXCanvasAnnotator::AddCanvasAnnotationForNode(blink::WebAXObject& src,
-                                                   ui::AXNodeData& dst) {
-  if (src.IsIgnored() || src.IsDetached()) {
+void AXCanvasAnnotator::AddCanvasAnnotationForNode(
+    const blink::WebAXObject& src,
+    ui::AXNodeData& dst) {
+  if (src.IsDetached() || src.IsIgnored()) {
+    // Skip ignored canvases without evicting cached OCR text so hidden static
+    // canvases keep their annotation when shown again. As a result, if a
+    // hidden canvas is tainted and then resized back to origin-clean before
+    // being shown again, the stale pre-taint text can be attached until the
+    // next OCR pass runs. This only uses pre-taint text and never exposes
+    // tainted pixels.
     return;
   }
 
-  bool ocr_requested = src.HasRequestedOCR();
-  if (ocr_requested) {
-    // If a request is already in flight, starting a new one is safe; Mojo
-    // guarantees in-order response delivery, so the latest request's output
-    // will always overwrite any stale responses when it arrives. OCR service
-    // does not support canceling a request.
-    src.ClearHasRequestedOCR();
-  }
+  RefreshCanvasAnnotation(src, dst.id);
 
-  auto it = canvas_annotations_.find(src.AxID());
-  if (it != canvas_annotations_.end() && !it->second.text.empty()) {
-    // If an annotation text exists, attach it to the AX node data. If a new OCR
-    // request is initiated below, this preserves existing annotation text while
-    // the new request runs asynchronously.
+  if (const auto* info = base::FindOrNull(canvas_annotations_, dst.id);
+      info && !info->text.empty()) {
+    // Preserve existing OCR annotation text when no new OCR pass is needed
+    // or while a new OCR request runs asynchronously.
     dst.AddStringAttribute(ax::mojom::StringAttribute::kCanvasAnnotation,
-                           it->second.text);
+                           info->text);
+  }
+}
+
+void AXCanvasAnnotator::RefreshCanvasAnnotation(const blink::WebAXObject& src,
+                                                int ax_id) {
+  CHECK(!src.IsDetached());
+  CHECK(!src.IsIgnored());
+
+  // Discard cached or in-flight OCR state when the canvas is no longer
+  // origin-clean, while leaving Basic Mode 2D text annotations on `dst`
+  // intact.
+  if (!src.GetNode().DynamicTo<blink::WebElement>().IsCanvasOriginClean()) {
+    EvictCanvasAnnotation(src, ax_id);
+    return;
   }
 
   // Do not initiate image extraction if OCR was not requested for this canvas.
-  if (!ocr_requested) {
+  if (!src.HasRequestedOCR()) {
     return;
   }
 
-  blink::WebNode node = src.GetNode();
-  if (node.IsNull() || !node.IsElementNode()) {
+  // Wait for any in-flight OCR request to complete before taking a screenshot;
+  // OnCanvasAnnotated() triggers a follow-up serialization pass that will
+  // process the latest canvas state.
+  CanvasAnnotationInfo& info = canvas_annotations_[ax_id];
+  if (info.pending_request_weak_factory.has_value()) {
     return;
   }
 
-  blink::WebElement element = node.To<blink::WebElement>();
+  blink::WebElement element = src.GetNode().To<blink::WebElement>();
+  CHECK(!element.IsNull());
   SkBitmap bitmap = element.ImageContents();
-
-  if (bitmap.drawsNothing()) {
-    if (it != canvas_annotations_.end()) {
-      it->second.text.clear();
-      it->second.is_pending = false;
-    } else {
-      canvas_annotations_.emplace(src.AxID(), CanvasAnnotationInfo{});
-    }
+  std::optional<size_t> bitmap_hash = ComputeBitmapHash(bitmap);
+  if (!bitmap_hash.has_value()) {
+    // Clear cached OCR text when the screenshot is empty, while leaving `dst`
+    // untouched so any 2D text runs Blink serialized onto `dst` stay intact.
+    EvictCanvasAnnotation(src, ax_id);
     return;
   }
 
-  // Screen AI Mojo interface requires skia.mojom.BitmapN32, which enforces
-  // kN32_SkColorType and tightly packed rowBytes (rowBytes == minRowBytes).
-  // Convert non-N32 bitmaps (e.g. float16 wide-gamut canvases) and repack
-  // bitmaps with row padding into tightly packed N32 format.
+  // Skip OCR if the pixel contents match the last frame dispatched for OCR.
+  if (bitmap_hash == info.last_bitmap_hash) {
+    KeepCachedCanvasAnnotation(src);
+    return;
+  }
+
+  // The OCR service Mojo interface requires skia.mojom.BitmapN32, which
+  // enforces kN32_SkColorType and tightly packed rowBytes (rowBytes ==
+  // minRowBytes). Convert non-N32 bitmaps (e.g. float16 wide-gamut canvases)
+  // and repack bitmaps with row padding into tightly packed N32 format.
   if (bitmap.colorType() != kN32_SkColorType ||
       bitmap.rowBytes() != bitmap.info().minRowBytes()) {
     SkBitmap converted;
@@ -192,6 +255,9 @@ void AXCanvasAnnotator::AddCanvasAnnotationForNode(blink::WebAXObject& src,
         bitmap.readPixels(converted.pixmap())) {
       bitmap = std::move(converted);
     } else {
+      // Evict cached state and clear the request flag so failed pixel
+      // conversion does not leave stale text or trigger repeated readbacks.
+      EvictCanvasAnnotation(src, ax_id);
       return;
     }
   }
@@ -213,62 +279,145 @@ void AXCanvasAnnotator::AddCanvasAnnotationForNode(blink::WebAXObject& src,
     bitmap = skia::ImageOperations::Resize(
         bitmap, skia::ImageOperations::RESIZE_BETTER, new_width, new_height);
     if (bitmap.drawsNothing()) {
+      EvictCanvasAnnotation(src, ax_id);
       return;
     }
   }
 
   if (!ConnectOcrIfNeeded()) {
+    // Keep HasRequestedOCR() set so a later update retries once connected.
     return;
   }
 
-  if (it != canvas_annotations_.end()) {
-    it->second.is_pending = true;
-  } else {
-    canvas_annotations_.emplace(
-        src.AxID(), CanvasAnnotationInfo{.text = "", .is_pending = true});
-  }
+  // Only clear the OCR requested state on the source node once the bitmap and
+  // OCR service connection have succeeded and the request is being dispatched.
+  src.ClearHasRequestedOCR();
+
+  info.pending_request_weak_factory.emplace(this);
+  info.last_bitmap_hash = bitmap_hash;
 
   annotator_remote_->PerformOcrAndReturnAnnotation(
-      bitmap, base::BindOnce(&AXCanvasAnnotator::OnCanvasAnnotated,
-                             weak_factory_.GetWeakPtr(), src));
+      bitmap,
+      base::BindOnce(&AXCanvasAnnotator::OnCanvasAnnotated,
+                     info.pending_request_weak_factory->GetWeakPtr(), ax_id));
+}
+
+void AXCanvasAnnotator::EvictCanvasAnnotation(const blink::WebAXObject& src,
+                                              int ax_id) {
+  src.ClearHasRequestedOCR();
+  canvas_annotations_.erase(ax_id);
+}
+
+void AXCanvasAnnotator::KeepCachedCanvasAnnotation(
+    const blink::WebAXObject& src) {
+  // Keep `text` and `last_bitmap_hash` in `canvas_annotations_` and clear
+  // Blink's request flag since the pixel contents have not changed.
+  src.ClearHasRequestedOCR();
+}
+
+void AXCanvasAnnotator::SetCanvasAnnotation(CanvasAnnotationInfo& info,
+                                            std::string text) {
+  info.text = std::move(text);
+  info.pending_request_weak_factory.reset();
 }
 
 void AXCanvasAnnotator::OnCanvasAnnotated(
-    const blink::WebAXObject& canvas,
+    int ax_id,
     screen_ai::mojom::VisualAnnotationPtr visual_annotation) {
-  if (canvas.IsDetached()) {
-    canvas_annotations_.erase(canvas.AxID());
+  CanvasAnnotationInfo* info = FindPendingAnnotation(ax_id);
+  if (!info) {
     return;
   }
 
-  // TODO(crbug.com/498093320): Use OCR blocks and paragraphs to better
-  // represent the structure of drawn text.
-  std::string text;
-  if (visual_annotation) {
-    size_t total_size = 0;
-    for (const auto& line : visual_annotation->lines) {
-      total_size += line->text_line.size() + 1;
-    }
-    text.reserve(total_size);
-    for (const auto& line : visual_annotation->lines) {
-      if (!text.empty()) {
-        text += "\n";
-      }
-      text += line->text_line;
-    }
+  blink::WebAXContext* ax_context = render_accessibility_->GetAXContext();
+  CHECK(ax_context);
+  if (!ax_context->HasActiveDocument()) {
+    return;
   }
 
-  canvas_annotations_[canvas.AxID()] = {.text = std::move(text),
-                                        .is_pending = false};
+  // Updating layout and AX across all documents brings the lifecycle to
+  // kLayoutClean before MarkWebAXObjectDirty() checks IsIncludedInTree(). It
+  // can also synchronously serialize (re-entering Annotate() and
+  // PruneStaleAnnotations()) or run observers that destroy this annotator or
+  // replace `ax_context_`.
+  // Guard with the per-request WeakPtr so both annotator destruction and
+  // re-entrant eviction or replacement of this request are detected.
+  // TODO(crbug.com/498093320): Replace synchronous UpdateAXForAllDocuments()
+  // with an asynchronous post-layout callback (e.g. RunAfterAXLayoutClean())
+  // once available.
+  base::WeakPtr<AXCanvasAnnotator> request_weak_ptr =
+      info->pending_request_weak_factory->GetWeakPtr();
+  ax_context->UpdateAXForAllDocuments();
+  if (!request_weak_ptr) {
+    return;
+  }
+  ax_context = render_accessibility_->GetAXContext();
+  CHECK(ax_context);
+  if (!ax_context->HasActiveDocument()) {
+    return;
+  }
 
-  // Mark the canvas object dirty and fire kChildrenChanged with immediate
-  // serialization. Unlike static images, canvas OCR annotations update
-  // dynamically and require immediate IPC dispatch to update the browser-side
-  // tree snapshot, as well as kChildrenChanged notifications for screen
-  // readers.
-  render_accessibility_->MarkWebAXObjectDirty(canvas);
-  render_accessibility_->HandleAXEvent(
-      ui::AXEvent(canvas.AxID(), ax::mojom::Event::kChildrenChanged));
+  ApplyCanvasAnnotation(ax_id, *ax_context, *visual_annotation);
+}
+
+void AXCanvasAnnotator::ApplyCanvasAnnotation(
+    int ax_id,
+    blink::WebAXContext& ax_context,
+    const screen_ai::mojom::VisualAnnotation& visual_annotation) {
+  CanvasAnnotationInfo* info = FindPendingAnnotation(ax_id);
+  if (!info) {
+    return;
+  }
+
+  // Resolve the live WebAXObject by `ax_id` rather than binding a WebAXObject
+  // directly, since WebAXObject::AxID() returns -1 once detached and would fail
+  // to erase the pending entry if the AXObject was detached or recreated.
+  blink::WebAXObject canvas = blink::WebAXObject::FromWebDocumentByID(
+      render_accessibility_->GetMainDocument(), ax_id);
+  if (canvas.IsDetached()) {
+    EvictCanvasAnnotation(canvas, ax_id);
+    return;
+  }
+  if (!canvas.GetNode().DynamicTo<blink::WebElement>().IsCanvasOriginClean()) {
+    const bool had_cached_text = !info->text.empty();
+    EvictCanvasAnnotation(canvas, ax_id);
+    if (had_cached_text) {
+      MarkCanvasDirty(canvas, ax_context);
+    }
+    return;
+  }
+
+  std::string text = ExtractOcrText(visual_annotation);
+  const bool text_changed = info->text != text;
+  SetCanvasAnnotation(*info, std::move(text));
+
+  // Dirty the canvas and schedule immediate serialization when the annotation
+  // text changed or when another frame was queued while this request was in
+  // flight (`canvas.HasRequestedOCR()`).
+  if (text_changed || canvas.HasRequestedOCR()) {
+    MarkCanvasDirty(canvas, ax_context);
+  }
+}
+
+AXCanvasAnnotator::CanvasAnnotationInfo*
+AXCanvasAnnotator::FindPendingAnnotation(int ax_id) {
+  auto* info = base::FindOrNull(canvas_annotations_, ax_id);
+  if (!info || !info->pending_request_weak_factory.has_value()) {
+    return nullptr;
+  }
+  // Disabling or resetting annotations always clears
+  // `pending_request_weak_factory` across the cache, so a pending entry can
+  // only exist while annotations are enabled.
+  CHECK(annotations_enabled_);
+  return info;
+}
+
+void AXCanvasAnnotator::MarkCanvasDirty(const blink::WebAXObject& canvas,
+                                        blink::WebAXContext& ax_context) {
+  if (canvas.IsIncludedInTree()) {
+    render_accessibility_->MarkWebAXObjectDirty(canvas);
+    ax_context.ScheduleImmediateSerialization();
+  }
 }
 
 void AXCanvasAnnotator::PruneStaleAnnotations(
@@ -277,9 +426,8 @@ void AXCanvasAnnotator::PruneStaleAnnotations(
   // consider storing the annotations directly in Blink's HTMLCanvasElement to
   // avoid the need for a cache.
   std::erase_if(canvas_annotations_, [&document](const auto& item) {
-    blink::WebAXObject obj =
-        blink::WebAXObject::FromWebDocumentByID(document, item.first);
-    return obj.IsNull() || obj.IsDetached();
+    return blink::WebAXObject::FromWebDocumentByID(document, item.first)
+        .IsDetached();
   });
 }
 

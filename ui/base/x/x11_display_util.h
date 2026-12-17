@@ -39,6 +39,14 @@ base::TimeDelta GetDisplayRefreshInterval(
     size_t primary_display_index,
     const std::optional<gfx::Rect>& bounds_px);
 
+// Removes displays that mirror another display, i.e. have the same bounds in
+// pixels.  When the primary display mirrors another display, the primary is
+// kept in its place.  Updates `primary_display_index` to the primary display's
+// new index.  Exposed for unit testing.
+COMPONENT_EXPORT(UI_BASE_X)
+void RemoveMirroredDisplays(std::vector<display::Display>& displays,
+                            size_t& primary_display_index);
+
 // A distance metric for ranges [min1, max1), [min2, max2).  Exposed for unit
 // testing.
 // - Returns 0 if the ranges touch at an endpoint but don't overlap.
@@ -63,10 +71,20 @@ COMPONENT_EXPORT(UI_BASE_X)
 std::pair<int, int> RectDistance(const gfx::Rect& p, const gfx::Rect& q);
 
 // Given `displays` with bounds in pixel coordinates, uses each display scale
-// factor to update bounds to DIP coordinates.
+// factor to update bounds to DIP coordinates.  Work area insets are scaled
+// along with the bounds.
 COMPONENT_EXPORT(UI_BASE_X)
 void ConvertDisplayBoundsToDips(std::vector<display::Display>* displays,
                                 size_t primary_display_index);
+
+// Sets the work area of each display in `displays`, which must have bounds in
+// pixel coordinates, from `work_areas_px`, the per-monitor work areas in the
+// _GTK_WORKAREAS_D<desktop> root window property.  Like GTK, each display's
+// bounds are intersected in turn with every work area that overlaps them.
+// Exposed for unit testing.
+COMPONENT_EXPORT(UI_BASE_X)
+void SetGtkWorkAreas(std::vector<display::Display>& displays,
+                     const std::vector<gfx::Rect>& work_areas_px);
 
 }  // namespace ui
 

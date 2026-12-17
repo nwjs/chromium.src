@@ -35,6 +35,7 @@
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/load_credentials_state.h"
 #include "components/version_info/channel.h"
+#include "google_apis/gaia/core_account_id.h"
 #include "google_apis/gaia/gaia_id.h"
 #include "net/base/backoff_entry.h"
 
@@ -270,14 +271,14 @@ AboutSigninInternals::AboutSigninInternals(
       account_consistency_(account_consistency) {
   RefreshSigninPrefs();
 
-  identity_manager_observeration_.Observe(identity_manager_);
-  diganostics_observeration_.Observe(identity_manager_);
-  client_observeration_.Observe(client_);
+  identity_manager_observation_.Observe(identity_manager_);
+  diagnostics_observation_.Observe(identity_manager_);
+  client_observation_.Observe(client_);
   if (signin_error_controller_) {
-    signin_error_observeration_.Observe(signin_error_controller_);
+    signin_error_observation_.Observe(signin_error_controller_);
   }
   if (account_reconcilor_) {
-    account_reconcilor_observeration_.Observe(account_reconcilor_);
+    account_reconcilor_observation_.Observe(account_reconcilor_);
   }
 }
 
@@ -390,11 +391,11 @@ void AboutSigninInternals::RefreshSigninPrefs() {
 }
 
 void AboutSigninInternals::Shutdown() {
-  identity_manager_observeration_.Reset();
-  diganostics_observeration_.Reset();
-  client_observeration_.Reset();
-  signin_error_observeration_.Reset();
-  account_reconcilor_observeration_.Reset();
+  identity_manager_observation_.Reset();
+  diagnostics_observation_.Reset();
+  client_observation_.Reset();
+  signin_error_observation_.Reset();
+  account_reconcilor_observation_.Reset();
 }
 
 void AboutSigninInternals::OnContentSettingChanged(
@@ -456,6 +457,45 @@ bool AboutSigninInternals::CanOverrideAccountCapability(
       identity_manager_->FindExtendedAccountInfoByAccountId(account_id);
   return account_info.GetAccountCapabilities().can_override_account_info() ==
          signin::Tribool::kTrue;
+}
+
+void AboutSigninInternals::AddAccountCapabilitiesOverridesInfo(
+    base::DictValue& signin_status,
+    version_info::Channel channel) const {
+  base::ListValue* account_capabilities =
+      signin_status.FindList("accountCapabilities");
+  if (!account_capabilities) {
+    return;
+  }
+
+  for (base::Value& item : *account_capabilities) {
+    if (!item.is_dict()) {
+      continue;
+    }
+    base::DictValue& account_dict = item.GetDict();
+    const std::string* account_id_str = account_dict.FindString("accountId");
+    if (!account_id_str) {
+      continue;
+    }
+    CoreAccountId account_id = CoreAccountId::FromString(*account_id_str);
+    base::ListValue* capabilities_list = account_dict.FindList("capabilities");
+    if (!capabilities_list) {
+      continue;
+    }
+    for (base::Value& cap_item : *capabilities_list) {
+      if (!cap_item.is_dict()) {
+        continue;
+      }
+      base::DictValue& cap_dict = cap_item.GetDict();
+      const std::string* cap_name = cap_dict.FindString("name");
+      if (!cap_name) {
+        continue;
+      }
+      bool can_override =
+          CanOverrideAccountCapability(account_id, *cap_name, channel);
+      cap_dict.Set("can_override", can_override);
+    }
+  }
 }
 
 void AboutSigninInternals::OnAccessTokenRequested(

@@ -295,6 +295,9 @@ chromium-metrics-reviews@google.com.
 </variants>
 
 <variants name="Autofill.PaymentsRequestType">
+  <variant name="GetDetailsForUpdateCardRequest"
+      summary="credit card update preflight"/>
+  <variant name="UpdateCardRequest" summary="credit card update"/>
   <variant name="UpdateVirtualCardEnrollment_Enroll" summary="VCN enrollment"/>
   <variant name="UploadCardRequest" summary="credit card upload"/>
 </variants>
@@ -365,6 +368,8 @@ chromium-metrics-reviews@google.com.
 <variants name="Autofill.ServerCardUnmaskFlowType">
   <variant name="DeviceUnlock" summary="Device unlock authentication"/>
   <variant name="Fido" summary="FIDO authentication only"/>
+  <variant name="FidoEnrollment"
+      summary="FIDO enrollment with the request that unmasks the card"/>
   <variant name="Otp" summary="OTP auth only"/>
   <variant name="OtpFallbackFromFido"
       summary="OTP fallback from FIDO authentication"/>
@@ -421,7 +426,6 @@ chromium-metrics-reviews@google.com.
   <variant name="BatchSelectOptionChange"/>
   <variant name="DidChangeScrollOffsetImpl"/>
   <variant name="DidDispatchDomContentLoadedEvent"/>
-  <variant name="DidReceiveKeyDown"/>
   <variant name="EmitFormIssuesToDevtools"/>
   <variant name="ExtractForm"/>
   <variant name="ExtractForms"/>
@@ -531,6 +535,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
   <variant name="ADDRESS_HOME_COUNTRY"/>
   <variant name="ADDRESS_HOME_DEPENDENT_LOCALITY"/>
   <variant name="ADDRESS_HOME_DEPENDENT_LOCALITY_AND_LANDMARK"/>
+  <variant name="ADDRESS_HOME_DEPENDENT_SUB_LOCALITY"/>
   <variant name="ADDRESS_HOME_FLOOR"/>
   <variant name="ADDRESS_HOME_HOUSE_NUMBER"/>
   <variant name="ADDRESS_HOME_HOUSE_NUMBER_AND_APT"/>
@@ -760,6 +765,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
   <variant name="ADDRESS_HOME_CITY"/>
   <variant name="ADDRESS_HOME_COUNTRY"/>
   <variant name="ADDRESS_HOME_DEPENDENT_LOCALITY"/>
+  <variant name="ADDRESS_HOME_DEPENDENT_SUB_LOCALITY"/>
   <variant name="ADDRESS_HOME_FLOOR"/>
   <variant name="ADDRESS_HOME_HOUSE_NUMBER"/>
   <variant name="ADDRESS_HOME_LANDMARK"/>
@@ -1003,18 +1009,6 @@ Called by update_autofill_enums.py. This is a manual comment.-->
     histogram captures the number of days that have passed since the selected
     autocomplete entry was last submitted on a website. I.e., the distribution
     of time between uses of an &quot;active&quot; autocomplete entry.
-  </summary>
-</histogram>
-
-<histogram name="Autocomplete.Events2" enum="AutocompleteEvents"
-    expires_after="M144">
-  <owner>battre@chromium.org</owner>
-  <owner>chrome-autofill-alerts@google.com</owner>
-  <summary>
-    THIS METRIC IS DEPRECRATED BECAUSE THE SHOWN BUCKET IS INFLATED, USE
-    Autocomplete.Events3 INSTEAD. Autocomplete events which are recorded when
-    the user interacts with suggestions served from Autocomplete. The histogram
-    is recorded when an autocomplete suggestion is shown, selected or deleted.
   </summary>
 </histogram>
 
@@ -1556,6 +1550,31 @@ Called by update_autofill_enums.py. This is a manual comment.-->
   </summary>
 </histogram>
 
+<histogram
+    name="Autofill.AddressProfileImportCountryMatchesExplicitlyObserved.{CountryFallbackSource}"
+    enum="BooleanMatched" expires_after="2027-12-12">
+  <owner>taminob@chromium.org</owner>
+  <owner>jihadghanna@google.com</owner>
+  <owner>chrome-autofill-alerts@google.com</owner>
+  <summary>
+    Upon extraction of a valid address profile candidate where both a valid
+    country was explicitly observed in the form and a region code could be
+    inferred from a submitted international phone number, logs whether the
+    country from {CountryFallbackSource} matches the explicitly observed
+    country.
+
+    This metric is temporary and can be removed when the rollout of feature
+    `AutofillComplementCountryUsingPhoneNumber` is complete.
+  </summary>
+  <token key="CountryFallbackSource">
+    <variant name="PhoneNumberRegionCode"
+        summary="the submitted international phone number's region code"/>
+    <variant name="VariationsServiceCountry"
+        summary="the VariationsService latest country (only emitted when
+                 non-empty)"/>
+  </token>
+</histogram>
+
 <histogram name="Autofill.AddressProfileImportCountrySource"
     enum="AutofillAddressProfileImportCountrySource" expires_after="2027-12-12">
   <owner>taminob@chromium.org</owner>
@@ -1613,6 +1632,27 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram
+    name="Autofill.AddressSuggestionOnTypingAcceptance.Autocomplete.{AutocompleteState}"
+    enum="BooleanAutofillAddressSuggestionOnTypingAcceptance"
+    expires_after="2027-05-09">
+  <owner>brunobraga@google.com</owner>
+  <owner>chrome-autofill-alerts@google.com</owner>
+  <summary>
+    During navigation, for each field where an autofill address suggestion on
+    typing is displayed, logs whether the user has accepted it or not, split by
+    whether the triggering field had `autocomplete=&quot;off&quot;` or not.
+  </summary>
+  <token key="AutocompleteState">
+    <variant name="NotOff"
+        summary="the triggering field where the suggestion was shown did not
+                 have autocomplete=off"/>
+    <variant name="Off"
+        summary="the triggering field where the suggestion was shown had
+                 autocomplete=off"/>
+  </token>
+</histogram>
+
+<histogram
     name="Autofill.AddressSuggestionOnTypingAcceptance.FieldClassication"
     enum="BooleanFieldClassificationType" expires_after="2027-05-02">
   <owner>brunobraga@google.com</owner>
@@ -1636,6 +1676,19 @@ Called by update_autofill_enums.py. This is a manual comment.-->
   </summary>
 </histogram>
 
+<histogram
+    name="Autofill.AddressSuggestionOnTypingAcceptance.PerClassifiedFieldType"
+    enum="FillingAcceptanceByFieldType" expires_after="2027-12-12">
+  <owner>brunobraga@google.com</owner>
+  <owner>chrome-autofill-alerts@google.com</owner>
+  <summary>
+    During navigation, for each classified field where an autofill address
+    suggestion on typing is displayed, logs per classified field type of the
+    triggering field whether the user has accepted a suggestion or not. Not
+    emitted if the triggering field is unclassified.
+  </summary>
+</histogram>
+
 <histogram name="Autofill.AddressSuggestionOnTypingAcceptance.PerFieldType"
     enum="FillingAcceptanceByFieldType" expires_after="2027-12-12">
   <owner>brunobraga@google.com</owner>
@@ -1651,7 +1704,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 <histogram
     name="Autofill.AddressSuggestionOnTypingAcceptance.{ClassificationTypes}"
     enum="BooleanAutofillAddressSuggestionOnTypingAcceptance"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>brunobraga@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -1684,7 +1737,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 
 <histogram
     name="Autofill.AddressSuggestionOnTypingFieldTypeAddedToStrikeDatabase"
-    enum="AutofillFieldType" expires_after="2027-03-07">
+    enum="AutofillFieldType" expires_after="2027-05-09">
   <owner>brunobraga@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -1819,7 +1872,8 @@ Called by update_autofill_enums.py. This is a manual comment.-->
   </summary>
 </histogram>
 
-<histogram name="Autofill.Ai.EditedAutofilledFieldAtSubmission.ByFieldType"
+<histogram
+    name="Autofill.Ai.EditedAutofilledFieldAtSubmission.ByFieldType{RecordType}"
     enum="AutofilledFieldUserEditingStatusByFieldType"
     expires_after="2027-12-12">
   <owner>jihadghanna@google.com</owner>
@@ -1828,7 +1882,12 @@ Called by update_autofill_enums.py. This is a manual comment.-->
     On submission time, this metric emits for every field that was autofilled
     with Autofill AI, if the filling was accepted or subsequently corrected, and
     also split the buckets by the Autofill AI type of the field.
+
+    {RecordType}
   </summary>
+  <token key="RecordType" variants="Autofill.Ai.EntityRecordType">
+    <variant name="" summary="Emitted for all entity record types."/>
+  </token>
 </histogram>
 
 <histogram name="Autofill.Ai.EntityAddedFromSettings{EntityType}{RecordType}"
@@ -1862,16 +1921,6 @@ Called by update_autofill_enums.py. This is a manual comment.-->
   <token key="RecordType" variants="Autofill.Ai.EntityRecordType">
     <variant name="" summary="Emitted for all entity record types."/>
   </token>
-</histogram>
-
-<histogram name="Autofill.Ai.EntityEditor.OpenedFromSaveUpdatePrompt"
-    enum="Boolean" expires_after="2027-04-18">
-  <owner>tchudakov@google.com</owner>
-  <owner>chrome-autofill-alerts@google.com</owner>
-  <summary>
-    Emitted once per save/update prompt. It logs whether the user has clicked on
-    the edit button in the prompt to edit the entity or not.
-  </summary>
 </histogram>
 
 <histogram name="Autofill.Ai.EntityTable.DecryptStatus2"
@@ -2020,6 +2069,20 @@ Called by update_autofill_enums.py. This is a manual comment.-->
   <token key="EntityRecordType" variants="Autofill.Ai.EntityRecordType"/>
 </histogram>
 
+<histogram name="Autofill.Ai.Import.CapabilityUnknown.EquallyWeightedButtons"
+    enum="Boolean" expires_after="2027-08-08">
+  <owner>taminob@google.com</owner>
+  <owner>chrome-autofill-alerts@google.com</owner>
+  <summary>
+    Records whether the account capability
+    MustShowEquallyWeightedButtonsForPrivatePassesInAutofill is unknown (e.g.
+    not yet fetched) when checking import permissions for an observed private
+    pass on form submission. When true and
+    kAutofillRegionalizedPrivatePassesUxRefine is enabled, the import prompt is
+    suppressed. This histogram can only be triggered when the user is signed in.
+  </summary>
+</histogram>
+
 <histogram name="Autofill.Ai.ImportConstraintsMet.WalletSync{EntityType}"
     enum="Boolean" expires_after="2027-05-02">
   <owner>fleimgruber@google.com</owner>
@@ -2034,7 +2097,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 
 <histogram
     name="Autofill.Ai.KeyMetrics.FillingAcceptance{EntityGranularity}{EntityRecordType}{SuggestionMix}{Profile}"
-    enum="Boolean" expires_after="2027-02-14">
+    enum="Boolean" expires_after="2027-05-09">
   <owner>taminob@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -2261,7 +2324,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.Ai.OptIn.Change" enum="AutofillAiOptInStatus"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>jkeitel@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -2294,7 +2357,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 <histogram
     name="Autofill.Ai.PersonalContext.Cache.ReadinessOnFirstInteraction{EntityType}"
     enum="AutofillAiPersonalContextCacheReadinessOnFirstInteraction"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>vidhanj@google.com</owner>
   <owner>vizcay@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
@@ -2331,7 +2394,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.Ai.PersonalContext.NonEligibilityReason"
-    enum="PersonalContextNonEligibilityReason" expires_after="2027-03-09">
+    enum="PersonalContextNonEligibilityReason" expires_after="2027-05-09">
   <owner>picarella@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -2428,7 +2491,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.Ai.PersonalContext.RequestLatency.{RequestType}"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>vidhanj@google.com</owner>
   <owner>vizcay@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
@@ -2448,7 +2511,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.Ai.PrivateInferenceNoticeInteractions"
-    enum="PopupNoticeInteractions" expires_after="2027-03-09">
+    enum="PopupNoticeInteractions" expires_after="2027-05-09">
   <owner>brunobraga@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -2510,6 +2573,27 @@ Called by update_autofill_enums.py. This is a manual comment.-->
   <token key="EntityTypeName" variants="Autofill.Ai.EntityType"/>
 </histogram>
 
+<histogram name="Autofill.Ai.SpiiVerification.Decision"
+    enum="AutofillAiVerificationDecision" expires_after="2027-04-01">
+  <owner>friedrichh@chromium.org</owner>
+  <owner>chrome-autofill-alerts@google.com</owner>
+  <summary>
+    Recorded once per in-context SPII verification UI, with the decision the
+    user made. Recorded on all platforms.
+  </summary>
+</histogram>
+
+<histogram name="Autofill.Ai.SpiiVerification.Shown" enum="BooleanShown"
+    expires_after="2027-04-01">
+  <owner>friedrichh@chromium.org</owner>
+  <owner>chrome-autofill-alerts@google.com</owner>
+  <summary>
+    Counts requests handed to the embedding client to show verification UI (not
+    confirmed UI impressions). Recorded on all platforms, independent of the
+    actual review.
+  </summary>
+</histogram>
+
 <histogram name="Autofill.Ai.StoredEntitiesCount{EntityType}{RecordType}"
     units="units" expires_after="2027-12-12">
   <owner>jihadghanna@google.com</owner>
@@ -2555,7 +2639,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.Ai.Suppression.EntitiesFilteredPerPrefetch"
-    units="entities" expires_after="2027-01-01">
+    units="entities" expires_after="2027-11-25">
   <owner>tobson@google.com</owner>
   <owner>vizcay@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
@@ -2650,7 +2734,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 
 <histogram
     name="Autofill.Ai.TimingInterval.LoadedServerPredictionsToFirstInteraction"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>vizcay@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -2662,7 +2746,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 
 <histogram
     name="Autofill.Ai.TimingInterval.LoadedServerPredictionsToSuggestionsShown"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>vizcay@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -2687,21 +2771,6 @@ Called by update_autofill_enums.py. This is a manual comment.-->
   <token key="RecordType" variants="Autofill.Ai.EntityRecordType"/>
 </histogram>
 
-<histogram name="Autofill.Ai.ValuableSync.ManagementUrlStatus{EntityType}"
-    enum="AutofillAiWalletManagementUrlSyncStatus" expires_after="2027-05-02">
-  <owner>schickin@google.com</owner>
-  <owner>chrome-autofill-alerts@google.com</owner>
-  <summary>
-    Records the validation status of the management URL (`pass_view_url`) on an
-    Autofill AI Wallet entity when it is received via sync.
-
-    {EntityType}
-  </summary>
-  <token key="EntityType" variants="Autofill.Ai.EntityType">
-    <variant name="" summary="Emitted for all entity types (aggregate)."/>
-  </token>
-</histogram>
-
 <histogram name="Autofill.Ai.WalletContextualSurfacingEnabled" enum="Boolean"
     expires_after="2027-12-12">
   <owner>jihadghanna@google.com</owner>
@@ -2724,7 +2793,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.Ai.WalletNotice.{Context}.Funnel"
-    enum="AutofillAiWalletNoticeFunnelEvents" expires_after="2027-03-22">
+    enum="AutofillAiWalletNoticeFunnelEvents" expires_after="2027-05-23">
   <owner>brunobraga@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -2740,7 +2809,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.Ai.{PromptType}.AllEntities"
-    enum="AutofillAiBubbleResult" expires_after="2027-03-14">
+    enum="AutofillAiBubbleResult" expires_after="2027-05-16">
   <owner>brunobraga@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -2947,23 +3016,6 @@ Called by update_autofill_enums.py. This is a manual comment.-->
   </summary>
 </histogram>
 
-<histogram name="Autofill.AtMemory.IOS.FailedToOpenReason"
-    enum="AtMemoryFailedToOpenReason" expires_after="2027-04-01">
-  <owner>leozhao@google.com</owner>
-  <owner>novakovica@google.com</owner>
-  <owner>tmartino@chromium.org</owner>
-  <owner>bling-transactions@google.com</owner>
-  <owner>chrome-autofill-alerts@google.com</owner>
-  <summary>
-    Records why the AtMemory flow could not be opened when the user taps the
-    AtMemory button in the keyboard accessory bar. &quot;Opened&quot; means all
-    prerequisites (focused field, active WebState, AutofillClient,
-    AtMemoryManager and AutofillManager) were met and the coordinator was
-    started; any other value identifies the missing prerequisite. Recorded on
-    every attempt to open the AtMemory UI. iOS only.
-  </summary>
-</histogram>
-
 <histogram name="Autofill.AtMemory.Latency.DismissedBeforeResults" units="ms"
     expires_after="2027-09-01">
   <owner>ireneuszszulc@google.com</owner>
@@ -2974,8 +3026,6 @@ Called by update_autofill_enums.py. This is a manual comment.-->
     before receiving any query results.
   </summary>
 </histogram>
-
-<!-- LINT.IfChange(Autofill.AtMemory.Latency.FetchPii) -->
 
 <histogram name="Autofill.AtMemory.Latency.FetchPii.{source}" units="ms"
     expires_after="2027-03-09">
@@ -2994,8 +3044,6 @@ Called by update_autofill_enums.py. This is a manual comment.-->
     <variant name="PersonalContext" summary="Personal Context"/>
   </token>
 </histogram>
-
-<!-- LINT.ThenChange(//components/autofill/core/browser/at_memory/at_memory_metrics_recorder.h:FetchPiiSource) -->
 
 <histogram name="Autofill.AtMemory.Latency.Query" units="ms"
     expires_after="2027-03-09">
@@ -3041,17 +3089,6 @@ Called by update_autofill_enums.py. This is a manual comment.-->
     <variant name="Unknown" summary="with unknown data type"/>
     <variant name="Vehicle" summary="with vehicle type"/>
   </token>
-</histogram>
-
-<histogram name="Autofill.AtMemory.PersonalContext.NonEligibilityReason"
-    enum="PersonalContextNonEligibilityReason" expires_after="2027-03-09">
-  <owner>picarella@google.com</owner>
-  <owner>chrome-autofill-alerts@google.com</owner>
-  <summary>
-    Tracks the reason why a user is not eligible for Personal Context. Emitted
-    with a short delay on browser startup (profile initialization) and on any
-    relevant eligibility state change.
-  </summary>
 </histogram>
 
 <histogram name="Autofill.AtMemory.ProviderResultCount.AutofillDataProvider"
@@ -3112,7 +3149,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.AtMemory.SearchBarDisplayed"
-    enum="AutofillAtMemoryTriggerSource" expires_after="2027-03-09">
+    enum="AutofillAtMemoryTriggerSource" expires_after="2027-05-09">
   <owner>rahimis@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -3145,7 +3182,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.AtMemory.SuggestionAcceptedInSession" enum="Boolean"
-    expires_after="2027-03-09">
+    expires_after="2027-05-09">
   <owner>rahimis@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -3691,6 +3728,8 @@ Called by update_autofill_enums.py. This is a manual comment.-->
     <variant name="AuthenticationAfterCVC" summary="WebAuthn after CVC"/>
     <variant name="CheckoutOptIn"
         summary="Registering for WebAuthn on checkout"/>
+    <variant name="EnrollmentDuringUnmask"
+        summary="Registering for WebAuthn while unmasking a card"/>
     <variant name="ImmediateAuthentication"
         summary="WebAuthn for card downstream"/>
   </token>
@@ -4021,6 +4060,119 @@ Called by update_autofill_enums.py. This is a manual comment.-->
   </summary>
 </histogram>
 
+<histogram name="Autofill.CardholderNameUpdateFlow.CardholderNameWasEdited"
+    enum="Boolean" expires_after="2027-04-30">
+  <owner>siyua@chromium.org</owner>
+  <owner>payments-autofill-team@google.com</owner>
+  <summary>
+    Records whether the user edited the prefilled cardholder name in the
+    cardholder name update prompt. The prompt offers to save the cardholder name
+    entered in a checkout form to a server card that has no cardholder name.
+    Logged when the user accepts the prompt.
+  </summary>
+</histogram>
+
+<histogram name="Autofill.CardholderNameUpdateFlow.Eligibility"
+    enum="AutofillCardholderNameUpdateFlowEligibility"
+    expires_after="2027-04-30">
+  <owner>siyua@chromium.org</owner>
+  <owner>payments-autofill-team@google.com</owner>
+  <summary>
+    Records the eligibility of a form-extracted masked server card for the
+    cardholder name update flow, which offers to save the cardholder name
+    entered in a checkout form to a server card that has no cardholder name.
+    Logged when a submitted form is imported with a matched masked server card
+    and the card is excluded from the flow (e.g. the server card already has a
+    name, the extracted name or CVC is missing or invalid, virtual card
+    enrollment is offered for a card that would otherwise be eligible, or the
+    offer is blocked by the strike database), or when the
+    GetDetailsForUpdateCard preflight request completes. Not logged when credit
+    card upload is disabled or when the form is submitted on a Google domain.
+  </summary>
+</histogram>
+
+<histogram
+    name="Autofill.CardholderNameUpdateFlow.GetDetailsForUpdateCardRequest.Latency.{Result}"
+    units="ms" expires_after="2027-04-30">
+  <owner>siyua@chromium.org</owner>
+  <owner>payments-autofill-team@google.com</owner>
+  <summary>
+    Records the latency of the GetDetailsForUpdateCard request, which is sent
+    before offering to save a cardholder name to a server card that has no
+    cardholder name. The timer starts when the request is sent and stops when
+    the response is received. Broken down by the result of the request.
+  </summary>
+  <token key="Result" variants="Autofill.PaymentsRpcResult"/>
+</histogram>
+
+<histogram
+    name="Autofill.CardholderNameUpdateFlow.GetDetailsForUpdateCardRequest.Result"
+    enum="AutofillPaymentsRpcResultMetric" expires_after="2027-04-30">
+  <owner>siyua@chromium.org</owner>
+  <owner>payments-autofill-team@google.com</owner>
+  <summary>
+    Records whether the GetDetailsForUpdateCard request succeeded, failed or
+    timed out. The request is sent before offering to save a cardholder name to
+    a server card that has no cardholder name. Logged when the request
+    completes.
+  </summary>
+</histogram>
+
+<histogram name="Autofill.CardholderNameUpdateFlow.PromptOffer"
+    enum="AutofillSavePaymentMethodPromptOfferEnum" expires_after="2027-04-30">
+  <owner>siyua@chromium.org</owner>
+  <owner>payments-autofill-team@google.com</owner>
+  <summary>
+    Records whether the cardholder name update prompt was shown. The prompt
+    offers to save the cardholder name entered in a checkout form to a server
+    card that has no cardholder name. Logged when the prompt is shown, when it
+    is not offered because it is blocked by the strike database, or when it is
+    offered but not shown (another prompt was already showing or queued, the
+    bubble handler was unavailable, or the queued prompt was discarded before
+    showing). Only logged for the first show; not logged when the prompt is
+    reshown from the omnibox icon.
+  </summary>
+</histogram>
+
+<histogram name="Autofill.CardholderNameUpdateFlow.PromptResult"
+    enum="PaymentsUiClosedReason" expires_after="2027-04-30">
+  <owner>siyua@chromium.org</owner>
+  <owner>payments-autofill-team@google.com</owner>
+  <summary>
+    Records how the cardholder name update prompt was closed. The prompt offers
+    to save the cardholder name entered in a checkout form to a server card that
+    has no cardholder name. Logged when the user accepts the prompt or when the
+    prompt is closed. Only logged for the first show; not logged when the prompt
+    is reshown from the omnibox icon.
+  </summary>
+</histogram>
+
+<histogram
+    name="Autofill.CardholderNameUpdateFlow.UpdateCardRequest.Latency.{Result}"
+    units="ms" expires_after="2027-04-30">
+  <owner>siyua@chromium.org</owner>
+  <owner>payments-autofill-team@google.com</owner>
+  <summary>
+    Records the latency of the UpdateCard request, which is sent after the user
+    accepts the prompt to save a cardholder name to a server card that has no
+    cardholder name. The timer starts when the request is sent and stops when
+    the response is received. Broken down by the result of the request.
+  </summary>
+  <token key="Result" variants="Autofill.PaymentsRpcResult"/>
+</histogram>
+
+<histogram name="Autofill.CardholderNameUpdateFlow.UpdateCardRequest.Result"
+    enum="AutofillPaymentsRpcResultMetric" expires_after="2027-04-30">
+  <owner>siyua@chromium.org</owner>
+  <owner>payments-autofill-team@google.com</owner>
+  <summary>
+    Records whether the UpdateCard request succeeded, failed or timed out. The
+    request is sent after the user accepts the prompt to save a cardholder name
+    to a server card that has no cardholder name. Logged when the request
+    completes.
+  </summary>
+</histogram>
+
 <histogram name="Autofill.CardInfoRetrievalEnrolled.Result"
     enum="CardInfoRetrievalEnrolledUnmaskResult" expires_after="2027-04-30">
   <owner>jialihuang@google.com</owner>
@@ -4115,7 +4267,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.ConditionalPasskeysFlow.PasskeysState"
-    enum="WebAuthnCredManDelegateState" expires_after="2027-03-07">
+    enum="WebAuthnCredManDelegateState" expires_after="2027-05-09">
   <owner>friedrichh@chromium.org</owner>
   <owner>izuzic@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
@@ -4217,7 +4369,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 
 <histogram
     name="Autofill.CreditCard.Seamless{AutofillSeamlessnessFillability}.{AutofillSeamlessnessMeasurementTime}{AutofillSeamlessnessVisibility}.Bitmask"
-    enum="AutofillCreditCardSeamlessnessBitmask" expires_after="2027-03-07">
+    enum="AutofillCreditCardSeamlessnessBitmask" expires_after="2027-05-09">
   <owner>schwering@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -4542,7 +4694,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.CreditCardUpload.LoadingResult"
-    enum="AutofillSavePaymentMethodPromptResultEnum" expires_after="2027-03-21">
+    enum="AutofillSavePaymentMethodPromptResultEnum" expires_after="2027-05-23">
   <owner>darwinyang@google.com</owner>
   <owner>chrome-payments-eng@google.com</owner>
   <owner>payments-autofill-team@google.com</owner>
@@ -4553,7 +4705,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.CreditCardUpload.LoadingShown" enum="Boolean"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>darwinyang@google.com</owner>
   <owner>chrome-payments-eng@google.com</owner>
   <owner>payments-autofill-team@google.com</owner>
@@ -4565,7 +4717,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.CreditCardUpload.RanLocalSaveFallback" enum="Boolean"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>darwinyang@google.com</owner>
   <owner>chrome-payments-eng@google.com</owner>
   <owner>payments-autofill-team@google.com</owner>
@@ -4575,6 +4727,37 @@ Called by update_autofill_enums.py. This is a manual comment.-->
     addition to the local cards and false when the card is identified as an
     existing local card and so isn't added to the local cards. The value is
     recorded immediately after running the local card save fallback.
+  </summary>
+</histogram>
+
+<histogram name="Autofill.CustomFormControls.FillLatency" units="ms"
+    expires_after="2027-12-12">
+  <owner>luchenpeng@google.com</owner>
+  <owner>battre@chromium.org</owner>
+  <owner>fleimgruber@google.com</owner>
+  <owner>chrome-autofill-alerts@google.com</owner>
+  <summary>
+    Records the time it takes to fill the custom form controls (e.g. custom
+    selects) of the primary main frame's document when a form is filled: from
+    when the fill starts, until the renderer replies to the last operation on
+    the last custom form control. Recorded once per fill (not per control), only
+    if at least one custom form control is detected and the fill isn't ended
+    early (e.g. by a navigation).
+  </summary>
+</histogram>
+
+<histogram name="Autofill.CustomFormControls.ScriptLoadLatency" units="ms"
+    expires_after="2027-12-12">
+  <owner>luchenpeng@google.com</owner>
+  <owner>battre@chromium.org</owner>
+  <owner>fleimgruber@google.com</owner>
+  <owner>chrome-autofill-alerts@google.com</owner>
+  <summary>
+    Records the time between the browser asking the renderer to load the custom
+    form control script of the primary main frame's document and the renderer
+    replying that the script was loaded successfully. Recorded at most once per
+    document, only for sites that have a custom form control script, and only if
+    loading succeeded.
   </summary>
 </histogram>
 
@@ -5658,7 +5841,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.FormFillingComplexScore{AutofillFormType}"
-    units="complex filling score" expires_after="2027-03-07">
+    units="complex filling score" expires_after="2027-05-09">
   <owner>koerber@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -5759,7 +5942,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.FormSubmission.PerProfileType"
-    enum="BrowserProfileType" expires_after="2027-03-21">
+    enum="BrowserProfileType" expires_after="2027-05-23">
   <owner>arabm@google.com</owner>
   <owner>chrome-privacy-core@google.com</owner>
   <summary>
@@ -6304,7 +6487,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.iOS.FormRemoval.SubmissionDetected" enum="Boolean"
-    expires_after="2027-02-01">
+    expires_after="2027-05-23">
   <owner>vincb@google.com</owner>
   <owner>eic@google.com</owner>
   <owner>bling-transactions@google.com</owner>
@@ -6711,7 +6894,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.Leipzig.FillingReadinessCategory"
-    enum="AutofillCategoryResolvedFillingReadiness" expires_after="2027-03-07">
+    enum="AutofillCategoryResolvedFillingReadiness" expires_after="2027-05-09">
   <owner>koerber@chromium.org</owner>
   <owner>fleimgruber@chromium.org</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
@@ -6962,7 +7145,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.NumberOfFramesPerFormForest" units="count"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>schwering@google.com</owner>
   <owner>vincb@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
@@ -6975,7 +7158,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.NumberOfNamesMigratedToAlternativeNamesDuringCleanUp"
-    units="count" expires_after="2027-03-21">
+    units="count" expires_after="2027-05-23">
   <owner>sygiet@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -7100,7 +7283,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.OneTimeTokens.Backend.Sms.Success" enum="Boolean"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>luchenpeng@google.com</owner>
   <owner>koerber@google.com</owner>
   <owner>src/components/one_time_tokens/OWNERS</owner>
@@ -7133,7 +7316,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.OneTimeTokens.PhishGuard.Latency" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>luchenpeng@google.com</owner>
   <owner>koerber@google.com</owner>
   <owner>src/components/one_time_tokens/OWNERS</owner>
@@ -7552,7 +7735,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.PaymentsDataManager.LocalCardAdded" enum="Boolean"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>darwinyang@google.com</owner>
   <owner>smcgruer@google.com</owner>
   <owner>chrome-payments-eng@google.com</owner>
@@ -7625,7 +7808,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.PersonalContext.NonEligibilityReason"
-    enum="PersonalContextNonEligibilityReason" expires_after="2027-03-09">
+    enum="PersonalContextNonEligibilityReason" expires_after="2027-05-09">
   <owner>picarella@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -7783,7 +7966,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.ProfileImport.HomeOrWorkAndNameEmailMergeDecision"
-    enum="AutofillProfileImportDecision" expires_after="2027-03-07">
+    enum="AutofillProfileImportDecision" expires_after="2027-05-23">
   <owner>sygiet@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -7794,7 +7977,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.ProfileImport.MigrateProfileDecision"
-    enum="AutofillProfileImportDecision" expires_after="2027-03-21">
+    enum="AutofillProfileImportDecision" expires_after="2027-05-23">
   <owner>koerber@google.com</owner>
   <owner>fleimgruber@google.com</owner>
   <owner>src/components/autofill/OWNERS</owner>
@@ -7890,7 +8073,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.ProfileImport.ProfileImportType"
-    enum="AutofillProfileImportType" expires_after="2027-03-21">
+    enum="AutofillProfileImportType" expires_after="2027-05-23">
   <owner>koerber@google.com</owner>
   <owner>src/components/autofill/OWNERS</owner>
   <summary>
@@ -7913,7 +8096,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.ProfileImport.SilentUpdatesProfileImportType"
-    enum="AutofillProfileImportType" expires_after="2027-03-21">
+    enum="AutofillProfileImportType" expires_after="2027-05-23">
   <owner>koerber@google.com</owner>
   <owner>src/components/autofill/OWNERS</owner>
   <summary>
@@ -7936,7 +8119,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.ProfileImport.StorageNewAddressIsSavedTo"
-    enum="AutofillProfileRecordType" expires_after="2027-03-07">
+    enum="AutofillProfileRecordType" expires_after="2027-05-09">
   <owner>jkeitel@google.com</owner>
   <owner>src/components/autofill/OWNERS</owner>
   <summary>
@@ -7990,21 +8173,8 @@ Called by update_autofill_enums.py. This is a manual comment.-->
   </token>
 </histogram>
 
-<histogram name="Autofill.ProfileImport.UpdateProfileDecision"
-    enum="AutofillProfileImportDecision" expires_after="2026-12-27">
-  <owner>koerber@google.com</owner>
-  <owner>src/components/autofill/OWNERS</owner>
-  <summary>
-    Obsolete metric, replaced by Autofill.ProfileImport.UpdateProfileDecision2.
-    Logs the user's decision for editing an already existing address after a
-    similar profile was observed in a form submission. This metric is emitted at
-    the end of an import process once the user-provided import decision is
-    final.
-  </summary>
-</histogram>
-
 <histogram name="Autofill.ProfileImport.UpdateProfileDecision2.{UserGroup}"
-    enum="AutofillProfileImportDecision" expires_after="2027-03-07">
+    enum="AutofillProfileImportDecision" expires_after="2027-05-09">
   <owner>koerber@google.com</owner>
   <owner>src/components/autofill/OWNERS</owner>
   <summary>
@@ -8129,7 +8299,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.ProfileTokenQuality.PerProfile" units="Percents"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>fleimgruber@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -8140,7 +8310,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 
 <histogram
     name="Autofill.ProfileTokenQuality.StoredObservationsCount.PerProfile"
-    units="Observations" expires_after="2027-03-07">
+    units="Observations" expires_after="2027-05-09">
   <owner>fleimgruber@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -8226,7 +8396,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.PromptStatus" enum="AutofillPromptStatus"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>vincb@google.com</owner>
   <owner>bling-transactions@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
@@ -8306,6 +8476,29 @@ Called by update_autofill_enums.py. This is a manual comment.-->
     The number of query requests sent to the Autofill server in a sliding
     60-second window. This is recorded with every request that is not served
     from cache.
+  </summary>
+</histogram>
+
+<histogram name="Autofill.Query.UniqueFormSignaturesCount" units="signatures"
+    expires_after="2027-05-10">
+  <owner>pawelstus@google.com</owner>
+  <owner>chrome-autofill-alerts@google.com</owner>
+  <summary>
+    The number of unique form signatures included in an Autofill query request.
+    Recorded with every query request sent to the Autofill server that is not
+    served from the in-memory or HTTP cache.
+  </summary>
+</histogram>
+
+<histogram name="Autofill.Query.UniqueStructuralSignaturesCount"
+    units="signatures" expires_after="2027-05-10">
+  <owner>pawelstus@google.com</owner>
+  <owner>chrome-autofill-alerts@google.com</owner>
+  <summary>
+    The number of unique structural form signatures included in an Autofill
+    query request (forms without a structural signature set are ignored).
+    Recorded with every query request sent to the Autofill server that is not
+    served from the in-memory or HTTP cache.
   </summary>
 </histogram>
 
@@ -8620,7 +8813,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.SaveAndFill.{RequestType}.Result"
-    enum="SaveAndFillPaymentsRequestResult" expires_after="2027-04-30">
+    enum="AutofillPaymentsRpcResultMetric" expires_after="2027-04-30">
   <owner>siyua@chromium.org</owner>
   <owner>payments-autofill-team@google.com</owner>
   <summary>
@@ -9260,6 +9453,23 @@ Called by update_autofill_enums.py. This is a manual comment.-->
   </summary>
 </histogram>
 
+<histogram name="Autofill.ServerControlledReauth.UnrecoverableErrorRecovery"
+    enum="BooleanRequested" expires_after="2027-04-30">
+  <owner>junhuihe@google.com</owner>
+  <owner>payments-autofill-team@google.com</owner>
+  <summary>
+    Logged when a FIDO authentication that server-controlled mandatory
+    re-authentication mandates for unmasking a server card fails in a way that
+    the platform authenticator of the device may never get past, after which
+    Chrome falls back to CVC authentication. That is any WebAuthn error except
+    the ones that say the user or the browser ended the prompt
+    (NOT_ALLOWED_ERROR, ABORT_ERROR, PENDING_REQUEST, NOT_FOCUSED), which end
+    the unmasking like a cancellation. Records whether Chrome also requested the
+    Payments server to stop mandating FIDO authentication for the device, which
+    it does for an enrolled device, unless the session is off the record.
+  </summary>
+</histogram>
+
 <histogram name="Autofill.ServerIbanLinkClicked" enum="AutofillSyncState"
     expires_after="2027-04-30">
   <owner>qihuizhao@google.com</owner>
@@ -9292,7 +9502,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.Settings.EditAddress"
-    enum="BooleanAutofillEditAddress" expires_after="2027-03-21">
+    enum="BooleanAutofillEditAddress" expires_after="2027-05-23">
   <owner>brunobraga@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -9550,6 +9760,17 @@ Called by update_autofill_enums.py. This is a manual comment.-->
   <token key="IbanRecordType" variants="IbanRecordType"/>
 </histogram>
 
+<histogram name="Autofill.StoredProfile.CharacterScriptType"
+    enum="AutofillProfileCharacterScriptType" expires_after="2027-11-01">
+  <owner>perkowski@google.com</owner>
+  <owner>chrome-autofill-alerts@google.com</owner>
+  <summary>
+    Logged once per stored Autofill address profile at Chrome profile launch
+    time. Categorizes the character script(s) used in the profile's name and
+    address fields.
+  </summary>
+</histogram>
+
 <histogram name="Autofill.StoredProfileCount.{Suffix}" units="Profiles"
     expires_after="2027-12-12">
   <owner>piotrkotynia@google.com</owner>
@@ -9584,6 +9805,30 @@ Called by update_autofill_enums.py. This is a manual comment.-->
     The number of Autofill addresses a user has stored, measured when an
     autofillable form is submitted.
   </summary>
+</histogram>
+
+<histogram name="Autofill.StoredProfileCountByScriptType.{ScriptType}"
+    units="Profiles" expires_after="2027-11-01">
+  <owner>perkowski@google.com</owner>
+  <owner>chrome-autofill-alerts@google.com</owner>
+  <summary>
+    The number of Autofill addresses a user has stored with {ScriptType},
+    measured at Chrome profile launch time for users with at least one stored
+    profile. Only Latin script variants are tracked here because non-ASCII Latin
+    characters are the primary focus of this project.
+  </summary>
+  <token key="ScriptType">
+    <variant name="AsciiOnly"
+        summary="evaluated name and address fields using only ASCII Latin
+                 characters"/>
+    <variant name="Latin1Supplement"
+        summary="non-ASCII Latin characters entirely within the Latin-1
+                 Supplement block ([a-zA-ZÀ-ÿ])"/>
+    <variant name="LatinExtended"
+        summary="Latin script with at least one character outside the Basic
+                 Latin and Latin-1 Supplement blocks (including profiles that
+                 combine Latin-1 Supplement and Latin Extended characters)"/>
+  </token>
 </histogram>
 
 <histogram name="Autofill.StoredProfileDisusedCount.{Category}"
@@ -9950,6 +10195,19 @@ Called by update_autofill_enums.py. This is a manual comment.-->
   </summary>
 </histogram>
 
+<histogram name="Autofill.SuggestionAcceptedFailureReasonIOS"
+    enum="AutofillSuggestionAcceptedFailureReasonIos"
+    expires_after="2027-12-03">
+  <owner>yungyichen@google.com</owner>
+  <owner>bling-transactions@google.com</owner>
+  <owner>chrome-autofill-alerts@google.com</owner>
+  <summary>
+    Records the reason `AutofillAgent::didSelectSuggestion:` failed to forward
+    an accepted suggestion to `DidAcceptSuggestion` on iOS (dead delegate, dead
+    originating frame, caller frame ID mismatch, or missing fallback state).
+  </summary>
+</histogram>
+
 <histogram
     name="Autofill.SuggestionAcceptedIndex.DisplayedAtLeast{MinSuggestions}.{SuggestionType}"
     units="position" expires_after="2027-12-12">
@@ -10031,7 +10289,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.SuggestionShown.OffTheRecord" units="units"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>arabm@google.com</owner>
   <owner>chrome-privacy-core@google.com</owner>
   <summary>
@@ -10050,7 +10308,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.TestAddressesEvent"
-    enum="AutofillInDevtoolsTestAddressesEvents" expires_after="2027-03-07">
+    enum="AutofillInDevtoolsTestAddressesEvents" expires_after="2027-05-09">
   <owner>brunobraga@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -10206,6 +10464,19 @@ Called by update_autofill_enums.py. This is a manual comment.-->
     <variant name="AutofillAgentReset"/>
     <variant name="DOMContentLoaded"/>
   </token>
+</histogram>
+
+<histogram name="Autofill.TimingPrecise.InferButtonTitlesForForm"
+    units="microseconds" expires_after="2027-04-25">
+  <owner>kazinova@google.com</owner>
+  <owner>schwering@google.com</owner>
+  <owner>chrome-autofill-alerts@google.com</owner>
+  <summary>
+    Records the number of microseconds passed between the start and end of
+    InferButtonTitlesForForm during &lt;form&gt; extraction on ButtonTitlesCache
+    misses or without a cache. Recorded on all platforms except iOS and only for
+    clients with high-resolution clocks.
+  </summary>
 </histogram>
 
 <histogram name="Autofill.TimingPrecise.{Callee}" units="microseconds"
@@ -10486,7 +10757,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.Travel.DisabledReason.PageLoad"
-    enum="AutofillPreferenceSetter" expires_after="2027-03-21">
+    enum="AutofillPreferenceSetter" expires_after="2027-05-23">
   <owner>luchenpeng@google.com</owner>
   <owner>chrome-autofill-alerts@google.com</owner>
   <summary>
@@ -10803,6 +11074,23 @@ Called by update_autofill_enums.py. This is a manual comment.-->
     Records the number of orphan valuable metadata entries that were removed
     during cleanup. Recorded on startup.
   </summary>
+</histogram>
+
+<histogram name="Autofill.ValuableSync.ManagementUrlStatus{ValuableType}"
+    enum="AutofillAiWalletManagementUrlSyncStatus" expires_after="2027-05-02">
+  <owner>schickin@google.com</owner>
+  <owner>chrome-autofill-alerts@google.com</owner>
+  <summary>
+    Records the validation status of the management URL (`pass_view_url`) on a
+    Google Wallet valuable (an Autofill AI entity or a loyalty card) when it is
+    received via sync.
+
+    {ValuableType}
+  </summary>
+  <token key="ValuableType" variants="Autofill.Ai.EntityType">
+    <variant name="" summary="Emitted for all valuable types (aggregate)."/>
+    <variant name=".LoyaltyCard" summary="Emitted for loyalty cards only."/>
+  </token>
 </histogram>
 
 <histogram name="Autofill.Vcn3ds.FlowEvents" enum="Vcn3dsFlowEvents"
@@ -11206,7 +11494,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.WebOTP.OneTimeCode.FillDuration.FromLoad" units="ms"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>yigu@chromium.org</owner>
   <owner>battre@chromium.org</owner>
   <owner>web-identity-eng@google.com</owner>
@@ -11218,7 +11506,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.WebOTP.OneTimeCode.FromAutocomplete" enum="Boolean"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>yigu@chromium.org</owner>
   <owner>battre@chromium.org</owner>
   <owner>web-identity-eng@google.com</owner>
@@ -11661,7 +11949,7 @@ Called by update_autofill_enums.py. This is a manual comment.-->
 </histogram>
 
 <histogram name="Autofill.WebView.Provider.PackageName"
-    enum="AutofillProviderPackageName" expires_after="2027-03-07">
+    enum="AutofillProviderPackageName" expires_after="2027-05-09">
   <owner>alexmitra@chromium.org</owner>
   <owner>src/android_webview/OWNERS</owner>
   <summary>

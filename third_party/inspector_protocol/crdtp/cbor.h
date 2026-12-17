@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -257,10 +258,12 @@ class CRDTP_EXPORT CBORTokenizer {
   // To be called only if ::TokenTag() == CBORTokenTag::STRING8.
   span<uint8_t> GetString8() const;
 
-  // Wire representation for STRING16 is low byte first (little endian).
-  // To be called only if ::TokenTag() == CBORTokenTag::STRING16. The result is
-  // guaranteed to have even length.
-  span<uint8_t> GetString16WireRep() const;
+  // Returns the STRING16 token contents in host byte order, guaranteed to be
+  // aligned to a 2-byte boundary (alignof(uint16_t)).
+  // To be called only if ::TokenTag() == CBORTokenTag::STRING16.
+  // The returned span<> is only valid for the current token (i.e. until
+  // ::Next(), ::EnterEnvelope(), or the tokenizer is destroyed).
+  span<uint16_t> GetString16View() const;
 
   // To be called only if ::TokenTag() == CBORTokenTag::BINARY.
   span<uint8_t> GetBinary() const;
@@ -295,6 +298,9 @@ class CRDTP_EXPORT CBORTokenizer {
   MajorType token_start_type_;
   uint64_t token_start_internal_value_;
   EnvelopeHeader envelope_header_;
+  // Scratch buffer used by GetString16View() when the wire bytes are not
+  // aligned to alignof(uint16_t) or when byte-order conversion is needed.
+  mutable std::vector<uint16_t> string16_buffer_;
 };
 
 // =============================================================================
@@ -323,12 +329,37 @@ CRDTP_EXPORT Status AppendString8EntryToCBORMap(span<uint8_t> string8_key,
 // complex values. If the key is not found, or if it is found more than once,
 // or if it contains nested maps/arrays, returns an empty span.
 // Explicitly rejects duplicate keys and non-STRING8 values.
+// |string8_key| should be ASCII. Decoders do not agree on the keys and values
+// below, so each of them makes the result an empty span:
+// - a STRING16 key with the same characters as |string8_key|;
+// - a top-level STRING8 key that is not well-formed UTF8;
+// - a value for |string8_key| that is not well-formed UTF8.
+// The full parser (ParseCBOR) rejects the messages below, so each of them also
+// makes the result an empty span:
+// - a top-level key that is not a STRING8 or a STRING16;
+// - a map in which the last key has no value;
+// - a map that does not end at the end of its envelope;
+// - bytes after the envelope.
+// This function does not examine the contents of nested envelopes.
 CRDTP_EXPORT span<uint8_t> GetString8ValueFromMap(span<uint8_t> message,
                                                   span<uint8_t> string8_key);
+// Safely extracts the INT32 value for |string8_key| from a CBOR encoded map
+// wrapped in an envelope. This is a shallow parser that applies the same rules
+// as GetString8ValueFromMap to the message, to the map, and to its keys.
+// Returns std::nullopt if GetString8ValueFromMap rejects the message for one
+// of these rules, or if the key is not found, or if the value is not an INT32.
+// The result does not show which of these cases occurred.
+// An INT32 is a CBOR integer in the int32_t range, for all encoded widths. A
+// DOUBLE with an integral value is not an INT32.
+CRDTP_EXPORT std::optional<int32_t> GetInt32ValueFromMap(
+    span<uint8_t> message,
+    span<uint8_t> string8_key);
 // Safely checks if |key| exists in the top-level of a CBOR encoded map wrapped
 // in an envelope. Shallow parser that skips nested structures.
 // |key| should be ASCII. Supports STRING8 and STRING16 keys.
 // Returns true as soon as the key is found at the top level.
+// Also returns true for a top-level STRING8 key that is not well-formed UTF8,
+// because a decoder that drops the ill-formed bytes can read it as |key|.
 CRDTP_EXPORT bool HasKeyInMap(span<uint8_t> message, span<uint8_t> key);
 
 namespace internals {  // Exposed only for writing tests.

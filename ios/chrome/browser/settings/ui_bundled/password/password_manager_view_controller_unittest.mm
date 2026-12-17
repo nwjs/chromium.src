@@ -35,6 +35,7 @@
 #import "ios/chrome/browser/passwords/model/ios_chrome_password_check_manager_factory.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_profile_password_store_factory.h"
 #import "ios/chrome/browser/passwords/model/password_check_observer_bridge.h"
+#import "ios/chrome/browser/settings/password/public/passwords_table_view_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/cells/inline_promo_cell.h"
 #import "ios/chrome/browser/settings/ui_bundled/cells/inline_promo_item.h"
 #import "ios/chrome/browser/settings/ui_bundled/cells/settings_check_item.h"
@@ -43,7 +44,6 @@
 #import "ios/chrome/browser/settings/ui_bundled/password/passwords_consumer.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/passwords_mediator.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/passwords_settings_commands.h"
-#import "ios/chrome/browser/settings/ui_bundled/password/passwords_table_view_constants.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
@@ -53,7 +53,6 @@
 #import "ios/chrome/browser/shared/ui/table_view/cells/table_view_text_item.h"
 #import "ios/chrome/browser/shared/ui/table_view/legacy_chrome_table_view_controller_test.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
-#import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
 #import "ios/chrome/browser/sync/model/test_sync_service_utils.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
@@ -93,20 +92,16 @@ class PasswordManagerViewControllerTest
     builder.AddTestingFactory(
         IOSChromeProfilePasswordStoreFactory::GetInstance(),
         base::BindOnce(
-            &password_manager::BuildPasswordStore<ProfileIOS,
-                                                  TestPasswordStore>));
+            &password_manager::BuildPasswordStore<TestPasswordStore>));
     builder.AddTestingFactory(
         IOSChromeBulkLeakCheckServiceFactory::GetInstance(),
-        base::BindOnce([](ProfileIOS*) -> std::unique_ptr<KeyedService> {
-          return std::make_unique<MockBulkLeakCheckService>();
-        }));
+        base::BindOnce(&std::make_unique<MockBulkLeakCheckService>));
     builder.AddTestingFactory(
         IOSChromeAffiliationServiceFactory::GetInstance(),
-        base::BindOnce([](ProfileIOS*) -> std::unique_ptr<KeyedService> {
-          return std::make_unique<affiliations::FakeAffiliationService>();
-        }));
+        base::BindOnce(
+            &std::make_unique<affiliations::FakeAffiliationService>));
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestSyncService));
+                              base::BindOnce(&CreateTestSyncService));
 
     profile_ = std::move(builder).Build();
     browser_ = std::make_unique<TestBrowser>(profile_.get());
@@ -119,8 +114,12 @@ class PasswordManagerViewControllerTest
                                          GetForProfile(profile)
                        faviconLoader:IOSChromeFaviconLoaderFactory::
                                          GetForProfile(profile)
-                         syncService:SyncServiceFactory::GetForProfile(
-                                         profile)];
+                         syncService:SyncServiceFactory::GetForProfile(profile)
+                         prefService:profile->GetPrefs()
+                   applicationLocale:GetApplicationContext()
+                                         ->GetApplicationLocaleStorage()
+                                         ->GetTag()
+                                         .tag_string()];
 
     // Inject some fake passwords to pass the loading state.
     PasswordManagerViewController* passwords_controller =
@@ -170,12 +169,8 @@ class PasswordManagerViewControllerTest
   }
 
   LegacyChromeTableViewController* InstantiateController() override {
-    signin::IdentityManager* identity_manager =
-        IdentityManagerFactory::GetForProfile(profile_.get());
     return [[PasswordManagerViewController alloc]
-        initWithIdentityManager:identity_manager
-                    prefService:profile_.get()->GetPrefs()
-         shouldOpenInSearchMode:NO];
+        initWithShouldOpenInSearchMode:NO];
   }
 
   PasswordManagerViewController* GetPasswordManagerViewController() {
@@ -183,13 +178,9 @@ class PasswordManagerViewControllerTest
   }
 
   PasswordManagerViewController* CreateControllerForPasswordSearch() {
-    signin::IdentityManager* identity_manager =
-        IdentityManagerFactory::GetForProfile(profile_.get());
     PasswordManagerViewController* passwords_controller =
         [[PasswordManagerViewController alloc]
-            initWithIdentityManager:identity_manager
-                        prefService:profile_.get()->GetPrefs()
-             shouldOpenInSearchMode:YES];
+            initWithShouldOpenInSearchMode:YES];
     passwords_controller.delegate = mediator_;
     mediator_.consumer = passwords_controller;
     passwords_controller.handler = passwords_settings_commands_strict_mock_;
@@ -374,7 +365,6 @@ class PasswordManagerViewControllerTest
 TEST_F(PasswordManagerViewControllerTest, TestInitialization) {
   CheckController();
   EXPECT_EQ(0, NumberOfSections());  // Empty state.
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Tests adding one item in saved password section.
@@ -384,7 +374,6 @@ TEST_F(PasswordManagerViewControllerTest, AddSavedPasswords) {
   EXPECT_EQ(5, NumberOfSections());
   EXPECT_EQ(1, NumberOfItemsInSection(
                    GetSectionIndex(SectionIdentifierSavedPasswords)));
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Tests adding one item in blocked password section.
@@ -394,7 +383,6 @@ TEST_F(PasswordManagerViewControllerTest, AddBlockedPasswords) {
   EXPECT_EQ(5, NumberOfSections());
   EXPECT_EQ(1,
             NumberOfItemsInSection(GetSectionIndex(SectionIdentifierBlocked)));
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Tests adding one item in saved password section, and two items in blocked
@@ -413,7 +401,6 @@ TEST_F(PasswordManagerViewControllerTest, AddSavedAndBlocked) {
   // There should be 2 rows in blocked password section.
   EXPECT_EQ(2,
             NumberOfItemsInSection(GetSectionIndex(SectionIdentifierBlocked)));
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Tests the order in which the saved passwords are displayed.
@@ -430,7 +417,6 @@ TEST_F(PasswordManagerViewControllerTest, TestSavedPasswordsOrder) {
   CheckURLCellTitleAndDetailText(
       @"example2.com", @"", GetSectionIndex(SectionIdentifierSavedPasswords),
       1);
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Tests the order in which the blocked passwords are displayed.
@@ -444,7 +430,6 @@ TEST_F(PasswordManagerViewControllerTest, TestBlockedPasswordsOrder) {
                     /* item= */ 0);
   CheckURLCellTitle(@"secret2.com", GetSectionIndex(SectionIdentifierBlocked),
                     /* item= */ 1);
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Tests displaying passwords in the saved passwords section when there are
@@ -456,7 +441,6 @@ TEST_F(PasswordManagerViewControllerTest, AddSavedDuplicates) {
   EXPECT_EQ(5, NumberOfSections());
   EXPECT_EQ(1, NumberOfItemsInSection(
                    GetSectionIndex(SectionIdentifierSavedPasswords)));
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Tests displaying passwords in the blocked passwords section when there
@@ -468,7 +452,6 @@ TEST_F(PasswordManagerViewControllerTest, AddBlockedDuplicates) {
   EXPECT_EQ(5, NumberOfSections());
   EXPECT_EQ(1,
             NumberOfItemsInSection(GetSectionIndex(SectionIdentifierBlocked)));
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Tests deleting items from saved passwords (as affiliated groups) and blocked
@@ -520,7 +503,6 @@ TEST_F(PasswordManagerViewControllerTest,
                    GetSectionIndex(SectionIdentifierSavedPasswords)));
 
   // There should be no password sections remaining and no search bar.
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Tests that the password manager is updated when passwords change while in
@@ -585,7 +567,6 @@ TEST_F(PasswordManagerViewControllerTest, TestChangePasswordsWhileSearching) {
 
   // Dismiss the view controller and wait for the dismissal to finish.
   __block bool dismissal_finished = NO;
-  [passwords_controller settingsWillBeDismissed];
   [root_view_controller_ dismissViewControllerAnimated:NO
                                             completion:^{
                                               dismissal_finished = YES;
@@ -631,7 +612,6 @@ TEST_F(PasswordManagerViewControllerTest,
 
   // Dismiss the view controller and wait for the dismissal to finish.
   __block bool dismissal_finished = NO;
-  [passwords_controller settingsWillBeDismissed];
   [root_view_controller_ dismissViewControllerAnimated:NO
                                             completion:^{
                                               dismissal_finished = YES;
@@ -645,10 +625,6 @@ TEST_F(PasswordManagerViewControllerTest,
 // Tests that opening the PasswordManagerViewController in search mode shows the
 // expected content.
 TEST_F(PasswordManagerViewControllerTest, TestOpenInSearchMode) {
-  // Call `settingsWillBeDismissed` on the initial view controller so that its
-  // observers are reset.
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
-
   root_view_controller_ = [[UIViewController alloc] init];
   scoped_window_.Get().rootViewController = root_view_controller_;
 
@@ -693,8 +669,19 @@ TEST_F(PasswordManagerViewControllerTest, TestOpenInSearchMode) {
   EXPECT_EQ(5, [[passwords_controller tableViewModel] numberOfSections]);
   EXPECT_TRUE([passwords_controller.tableViewModel
       hasSectionForSectionIdentifier:SectionIdentifierAddPasswordButton]);
+  EXPECT_EQ(
+      1,
+      [passwords_controller.tableViewModel
+          numberOfItemsInSection:[passwords_controller.tableViewModel
+                                     sectionForSectionIdentifier:
+                                         SectionIdentifierAddPasswordButton]]);
   EXPECT_TRUE([passwords_controller.tableViewModel
       hasSectionForSectionIdentifier:SectionIdentifierPasswordCheck]);
+  EXPECT_EQ(
+      2, [passwords_controller.tableViewModel
+             numberOfItemsInSection:[passwords_controller.tableViewModel
+                                        sectionForSectionIdentifier:
+                                            SectionIdentifierPasswordCheck]]);
   EXPECT_TRUE([passwords_controller.tableViewModel
       hasSectionForSectionIdentifier:SectionIdentifierSavedPasswords]);
   EXPECT_TRUE([passwords_controller.tableViewModel
@@ -702,7 +689,6 @@ TEST_F(PasswordManagerViewControllerTest, TestOpenInSearchMode) {
 
   // Dismiss the view controller and wait for the dismissal to finish.
   __block bool dismissal_finished = NO;
-  [passwords_controller settingsWillBeDismissed];
   [root_view_controller_ dismissViewControllerAnimated:NO
                                             completion:^{
                                               dismissal_finished = YES;
@@ -739,7 +725,6 @@ TEST_F(PasswordManagerViewControllerTest,
   EXPECT_NSEQ([UIColor colorNamed:kBlueColor], checkPasswordButton.textColor);
   EXPECT_FALSE(checkPasswordButton.accessibilityTraits &
                UIAccessibilityTraitNotEnabled);
-  [passwords_controller settingsWillBeDismissed];
 }
 
 // Tests filtering of items.
@@ -787,7 +772,6 @@ TEST_F(PasswordManagerViewControllerTest, FilterItems) {
                    GetSectionIndex(SectionIdentifierSavedPasswords)));
   EXPECT_EQ(2,
             NumberOfItemsInSection(GetSectionIndex(SectionIdentifierBlocked)));
-  [passwords_controller settingsWillBeDismissed];
 }
 
 // Tests filtering of items when group with multiple password entries is
@@ -829,8 +813,6 @@ TEST_F(PasswordManagerViewControllerTest, FilterGroupsOfPasswords) {
   // Password entries are groups as one item.
   EXPECT_EQ(1, NumberOfItemsInSection(
                    GetSectionIndex(SectionIdentifierSavedPasswords)));
-
-  [passwords_controller settingsWillBeDismissed];
 }
 
 // Test verifies disabled state of password check cell.
@@ -867,7 +849,6 @@ TEST_F(PasswordManagerViewControllerTest, PasswordCheckStateDisabled) {
 
   SelectCell(/*item=*/0,
              /*sectionIndex=*/GetSectionIndex(SectionIdentifierPasswordCheck));
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Test verifies default state of password check cell.
@@ -904,7 +885,6 @@ TEST_F(PasswordManagerViewControllerTest, PasswordCheckStateDefault) {
 
   SelectCell(/*item=*/0,
              /*sectionIndex=*/GetSectionIndex(SectionIdentifierPasswordCheck));
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Test verifies safe state of password check cell.
@@ -942,7 +922,6 @@ TEST_F(PasswordManagerViewControllerTest, PasswordCheckStateSafe) {
   SelectCell(/*item=*/0,
              /*sectionIndex=*/GetSectionIndex(SectionIdentifierPasswordCheck));
   EXPECT_OCMOCK_VERIFY(passwords_settings_commands_strict_mock_);
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Test verifies compromised state of password check cell.
@@ -972,7 +951,6 @@ TEST_F(PasswordManagerViewControllerTest,
   EXPECT_TRUE(checkPassword.indicatorHidden);
   EXPECT_TRUE(checkPassword.trailingImage);
   EXPECT_TRUE(checkPassword.accessoryType);
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
   SetEditing(false);
 
   OCMExpect([passwords_settings_commands_strict_mock_ showPasswordCheckup]);
@@ -1010,7 +988,6 @@ TEST_F(PasswordManagerViewControllerTest, PasswordCheckStateReusedPasswords) {
   EXPECT_TRUE(checkPassword.indicatorHidden);
   EXPECT_TRUE(checkPassword.trailingImage);
   EXPECT_TRUE(checkPassword.accessoryType);
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
   SetEditing(false);
 
   OCMExpect([passwords_settings_commands_strict_mock_ showPasswordCheckup]);
@@ -1045,7 +1022,6 @@ TEST_F(PasswordManagerViewControllerTest, PasswordCheckStateWeakPasswords) {
   EXPECT_TRUE(checkPassword.indicatorHidden);
   EXPECT_TRUE(checkPassword.trailingImage);
   EXPECT_TRUE(checkPassword.accessoryType);
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
   SetEditing(false);
 
   OCMExpect([passwords_settings_commands_strict_mock_ showPasswordCheckup]);
@@ -1081,7 +1057,6 @@ TEST_F(PasswordManagerViewControllerTest,
   EXPECT_TRUE(checkPassword.indicatorHidden);
   EXPECT_TRUE(checkPassword.trailingImage);
   EXPECT_TRUE(checkPassword.accessoryType);
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
   SetEditing(false);
 
   OCMExpect([passwords_settings_commands_strict_mock_ showPasswordCheckup]);
@@ -1119,7 +1094,6 @@ TEST_F(PasswordManagerViewControllerTest, PasswordCheckStateRunning) {
 
   SelectCell(/*item=*/0,
              /*sectionIndex=*/GetSectionIndex(SectionIdentifierPasswordCheck));
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Test verifies error state of password check cell.
@@ -1158,7 +1132,6 @@ TEST_F(PasswordManagerViewControllerTest, PasswordCheckStateError) {
 
   SelectCell(/*item=*/0,
              /*sectionIndex=*/GetSectionIndex(SectionIdentifierPasswordCheck));
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Test verifies that the "Check Now" button is unavailable when the user is
@@ -1174,8 +1147,6 @@ TEST_F(PasswordManagerViewControllerTest, PasswordCheckStateSignedOutError) {
   TableViewTextItem* checkNowButton =
       GetTableViewItem(GetSectionIndex(SectionIdentifierPasswordCheck), 1);
   EXPECT_FALSE(checkNowButton.enabled);
-
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Test verifies tapping start triggers correct function in service.
@@ -1186,14 +1157,10 @@ TEST_F(PasswordManagerViewControllerTest, StartPasswordCheck) {
   // Switch to default state so that the button is present.
   ChangePasswordCheckState(PasswordCheckStateDefault);
 
-  PasswordManagerViewController* passwords_controller =
-      GetPasswordManagerViewController();
-
   EXPECT_CALL(GetMockPasswordCheckService(), CheckUsernamePasswordPairs);
 
   SelectCell(/*item=*/1,
              /*sectionIndex=*/GetSectionIndex(SectionIdentifierPasswordCheck));
-  [passwords_controller settingsWillBeDismissed];
 }
 
 // Test verifies changes to the password store are reflected on UI.
@@ -1213,7 +1180,6 @@ TEST_F(PasswordManagerViewControllerTest, PasswordStoreListener) {
   RunUntilIdle();
   EXPECT_EQ(1, NumberOfItemsInSection(
                    GetSectionIndex(SectionIdentifierSavedPasswords)));
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Test verifies the content of the widget promo cell.
@@ -1244,8 +1210,6 @@ TEST_F(PasswordManagerViewControllerTest, WidgetPromo) {
   EXPECT_NSEQ(item.promoImage,
               [UIImage imageNamed:WidgetPromoDisabledImageName()]);
   SetEditing(false);
-
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Test verifies the content of the Trusted Vault widget promo cell.
@@ -1291,8 +1255,6 @@ TEST_F(PasswordManagerViewControllerTest, TrustedVaultWidgetPromo) {
       [UIImage
           imageNamed:kPasswordManagerTrustedVaultWidgetPromoDisabledImage]);
   SetEditing(false);
-
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Test verifies that the Trusted Vault widget promo impression is being
@@ -1311,8 +1273,6 @@ TEST_F(PasswordManagerViewControllerTest,
   histogram_tester.ExpectBucketCount(
       kPasswordManagerPromoWithTrustedVaultKeyRetrievalActionHistogram,
       PasswordManagerPromoWithTrustedVaultKeyRetrievalAction::kDisplayed, 1);
-
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 // Tests that `showTrustedVaultReauthForFetchKeysFromViewController` is being
@@ -1347,8 +1307,6 @@ TEST_F(PasswordManagerViewControllerTest,
   histogram_tester.ExpectBucketCount(
       kPasswordManagerPromoWithTrustedVaultKeyRetrievalActionHistogram,
       PasswordManagerPromoWithTrustedVaultKeyRetrievalAction::kActedUpon, 1);
-
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 TEST_F(PasswordManagerViewControllerTest,
@@ -1395,7 +1353,6 @@ TEST_F(PasswordManagerViewControllerTest,
 
   // Dismiss the view controller and wait for the dismissal to finish.
   __block bool dismissal_finished = NO;
-  [passwords_controller settingsWillBeDismissed];
   [root_view_controller_ dismissViewControllerAnimated:NO
                                             completion:^{
                                               dismissal_finished = YES;
@@ -1425,6 +1382,9 @@ TEST_F(PasswordManagerViewControllerTest, ManageAccountHeaderIsBeingUpdated) {
 
   [GetPasswordManagerViewController() setSavingPasswordsToAccount:YES];
 
+  // The header should be updated without reloading the whole table, which
+  // would recreate the `TableViewModel`.
+  EXPECT_EQ(model, GetPasswordManagerViewController().tableViewModel);
   EXPECT_NSEQ(l10n_util::GetNSString(
                   IDS_IOS_SAVE_PASSWORDS_PASSKEYS_MANAGE_ACCOUNT_HEADER),
               header.text);
@@ -1437,8 +1397,6 @@ TEST_F(PasswordManagerViewControllerTest, ManageAccountHeaderIsBeingUpdated) {
                                        ->GetTag()
                                        .tag_string()))];
   EXPECT_NSEQ(header.urls[0].nsurl, expectedHeaderUrl.nsurl);
-
-  [GetPasswordManagerViewController() settingsWillBeDismissed];
 }
 
 }  // namespace

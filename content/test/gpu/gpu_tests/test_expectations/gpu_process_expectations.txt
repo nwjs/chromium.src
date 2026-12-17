@@ -99,8 +99,6 @@
 # tags: [ unsafe-webgpu-disabled unsafe-webgpu-enabled ]
 # Clang coverage
 # tags: [ clang-coverage no-clang-coverage ]
-# Skia Graphite
-# tags: [ graphite-enabled graphite-disabled ]
 # Memory capacity
 # tags: [ memory_lt_16gb memory_ge_16gb ]
 # results: [ Failure RetryOnFailure Skip Slow ]
@@ -170,8 +168,6 @@ crbug.com/558993697 [ android android-pixel-11-pro-xl ] GpuProcess_visibility [ 
 ###################
 # Non-"Skip" expectations go here to suppress regular flakes/failures.
 
-# Samsung flake that seems to signal visibility too many times
-crbug.com/380269801 [ android android-brya ] GpuProcess_visibility [ Failure ]
 
 
 #######################################################################

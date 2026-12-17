@@ -271,7 +271,9 @@ class CONTENT_EXPORT ChildProcessSecurityPolicyImpl
   // Centralized internal implementation of site isolation enforcements for
   // already-committed origins, including CanAccessDataForOrigin and
   // HostsOrigin. It supports the following types of access checks, in order of
-  // increasing strictness:
+  // increasing strictness. This should stay in sync with the corresponding
+  // Rust-side AccessType enum.
+  // LINT.IfChange(AccessType)
   enum class AccessType {
     // Whether the process has previously committed a document or instantiated a
     // worker with the particular origin. This can be used to verify whether a
@@ -297,6 +299,7 @@ class CONTENT_EXPORT ChildProcessSecurityPolicyImpl
     // This access type can be used on any thread.
     kCanAccessDataForCommittedOrigin,
   };
+  // LINT.ThenChange(process_state.rs:AccessType)
   bool CanAccessOrigin(ChildProcessId child_id,
                        const url::Origin& origin,
                        AccessType access_type);
@@ -510,6 +513,11 @@ class CONTENT_EXPORT ChildProcessSecurityPolicyImpl
       RenderProcessHost* process,
       const scoped_refptr<network::ResourceRequestBody>& body);
 
+  // Returns the nearest granted path (`file` or an ancestor) that lets
+  // `child_id` read `file`, or an empty path if `child_id` can't read `file`.
+  base::FilePath GetReadFileGrantPath(ChildProcessId child_id,
+                                      const base::FilePath& file);
+
   // Grants the network service the capability to upload a specific file on
   // the browser's behalf. The owner_token ties the lifetime of the grant to
   // an object (e.g. SimpleURLLoader) so it can be revoked when the object is
@@ -563,7 +571,9 @@ class CONTENT_EXPORT ChildProcessSecurityPolicyImpl
   // Whenever the browser processes commands the child process to commit a URL,
   // it should call this method to grant the child process the capability to
   // commit anything from the URL's origin, along with permission to request all
-  // URLs of the same scheme.
+  // URLs of the same scheme (unless the scheme enforces narrower per-URL
+  // grants). For `blob:` and `filesystem:` URLs, this delegates to the embedded
+  // inner origin URL.
   void GrantCommitURL(int child_id, const GURL& url);
 
   // Whenever the browser process drops a file icon on a tab, it should call
@@ -586,10 +596,6 @@ class CONTENT_EXPORT ChildProcessSecurityPolicyImpl
   void GrantCommitOfExternalFileUrl_Cpp(ChildProcessId child_id,
                                         const GURL& url);
 #endif
-
-  // Revokes all permissions granted to the given file.
-  void RevokeAllPermissionsForFile(ChildProcessId child_id,
-                                   const base::FilePath& file);
 
   // Grant the child process the ability to use WebUI Bindings. Individual types
   // of WebUI bindings are not tracked at this level. Callers are responsible
@@ -1239,6 +1245,16 @@ class CONTENT_EXPORT ChildProcessSecurityPolicyImpl
   static std::string GetCommittedOriginsForCrashKey(
       const ProcessState* process_state);
 
+  // Populates the crash keys recorded when `CanCommitMaybeOpaqueNewOrigin()` or
+  // `CanAccessMaybeOpaqueOrigin()` denies access.
+  static void LogOriginAccessFailureCrashKeys(
+      ChildProcessId child_id,
+      const ProcessState* process_state,
+      const GURL& url,
+      const std::string& expected_process_lock,
+      const std::string& failure_reason,
+      const std::string& access_type);
+
   // Helper for CanCommitMaybeOpaqueNewOrigin, to perform two security checks:
   //  - Jail check: a process locked to a particular site shouldn't access data
   //    belonging to other sites.
@@ -1273,17 +1289,23 @@ class CONTENT_EXPORT ChildProcessSecurityPolicyImpl
                                    std::string& out_failure_reason)
       EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
+  // Returns whether a ProcessState exists for `child_id`. Acquires `lock_`, so
+  // the caller must not already hold it.
+  bool HasProcessState(ChildProcessId child_id) LOCKS_EXCLUDED(lock_);
+
   // Helper for public CanAccessOrigin overloads.
   bool CanAccessMaybeOpaqueOrigin(ChildProcessId child_id,
                                   const GURL& url,
                                   bool url_is_precursor_of_opaque_origin,
                                   AccessType access_type);
+  bool CanAccessMaybeOpaqueOrigin_Cpp(ChildProcessId child_id,
+                                      const GURL& url,
+                                      bool url_is_precursor_of_opaque_origin,
+                                      AccessType access_type);
 
   // Helper used by CanAccessOrigin to impose additional restrictions on a
-  // sandboxed process locked to `process_lock`.
-  bool IsAccessAllowedForSandboxedProcess(const ProcessLock& process_lock,
-                                          const GURL& url,
-                                          bool url_is_for_opaque_origin,
+  // sandboxed process.
+  bool IsAccessAllowedForSandboxedProcess(bool url_is_for_opaque_origin,
                                           AccessType access_type);
 
   // Helper used by CanAccessOrigin to impose additional restrictions on a

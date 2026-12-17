@@ -19,6 +19,7 @@ import type {CdpClient} from '../cdp/CdpClient.js';
 import type {CdpConnection} from '../cdp/CdpConnection.js';
 import {
   Exception,
+  InvalidSessionIdException,
   UnknownCommandException,
   UnknownErrorException,
   type ChromiumBidi,
@@ -49,6 +50,7 @@ import {PermissionsProcessor} from './modules/permissions/PermissionsProcessor.j
 import type {PreloadScriptStorage} from './modules/script/PreloadScriptStorage.js';
 import type {RealmStorage} from './modules/script/RealmStorage.js';
 import {ScriptProcessor} from './modules/script/ScriptProcessor.js';
+import type {AclManager} from './modules/session/AclManager.js';
 import type {EventManager} from './modules/session/EventManager.js';
 import {SessionProcessor} from './modules/session/SessionProcessor.js';
 import {StorageProcessor} from './modules/storage/StorageProcessor.js';
@@ -60,6 +62,12 @@ export const enum CommandProcessorEvents {
   Response = 'response',
 }
 
+/** Commands that WebDriver BiDi accepts before the session is created. */
+const STATIC_COMMANDS: ReadonlySet<string> = new Set([
+  'session.new',
+  'session.status',
+] satisfies ChromiumBidi.Command['method'][]);
+
 interface CommandProcessorEventsMap extends Record<string | symbol, unknown> {
   [CommandProcessorEvents.Response]: {
     message: Promise<Result<OutgoingMessage>>;
@@ -69,6 +77,7 @@ interface CommandProcessorEventsMap extends Record<string | symbol, unknown> {
 
 export class CommandProcessor extends EventEmitter<CommandProcessorEventsMap> {
   // keep-sorted start
+  #aclManager: AclManager;
   #autofillProcessor: AutofillProcessor;
   #bluetoothProcessor: BluetoothProcessor;
   #browserCdpClient: CdpClient;
@@ -101,12 +110,15 @@ export class CommandProcessor extends EventEmitter<CommandProcessorEventsMap> {
     bluetoothProcessor: BluetoothProcessor,
     digitalCredentialsProcessor: DigitalCredentialsProcessor,
     userContextStorage: UserContextStorage,
+    aclManager: AclManager,
     parser: BidiCommandParameterParser = new BidiNoOpParser(),
     initConnection: (options: MapperOptions) => Promise<void>,
+    restrictedMode: boolean,
     logger?: LoggerFn,
   ) {
     super();
     this.#browserCdpClient = browserCdpClient;
+    this.#aclManager = aclManager;
     this.#parser = parser;
     this.#logger = logger;
 
@@ -154,6 +166,8 @@ export class CommandProcessor extends EventEmitter<CommandProcessorEventsMap> {
       eventManager,
       browserCdpClient,
       initConnection,
+      this.#aclManager,
+      restrictedMode,
     );
     this.#storageProcessor = new StorageProcessor(
       browserCdpClient,
@@ -167,6 +181,22 @@ export class CommandProcessor extends EventEmitter<CommandProcessorEventsMap> {
   async #processCommand(
     command: ChromiumBidi.Command,
   ): Promise<ChromiumBidi.ResultData> {
+    // WebDriver BiDi accepts only static commands before the session is
+    // created.
+    if (
+      !STATIC_COMMANDS.has(command.method) &&
+      !this.#sessionProcessor.isCreated()
+    ) {
+      throw new InvalidSessionIdException(
+        `Command '${command.method}' requires a session. Call 'session.new' first.`,
+      );
+    }
+
+    // Restricted sessions can run only the commands that their ACL grants.
+    // Check before parsing, so that a disallowed command fails with an ACL
+    // error rather than a parameter validation error.
+    this.#aclManager.assertCommandAllowed(command.method, command.params);
+
     switch (command.method) {
       // Autofill module
       // keep-sorted start block=yes
@@ -223,6 +253,10 @@ export class CommandProcessor extends EventEmitter<CommandProcessorEventsMap> {
       case 'bluetooth.simulateGattDisconnection':
         return await this.#bluetoothProcessor.simulateGattDisconnection(
           this.#parser.parseSimulateGattDisconnectionParameters(command.params),
+        );
+      case 'bluetooth.simulateGattMtuChange':
+        return await this.#bluetoothProcessor.simulateGattMtuChange(
+          this.#parser.parseSimulateGattMtuChangeParameters(command.params),
         );
       case 'bluetooth.simulatePreconnectedPeripheral':
         return await this.#bluetoothProcessor.simulatePreconnectedPeripheral(
@@ -341,6 +375,14 @@ export class CommandProcessor extends EventEmitter<CommandProcessorEventsMap> {
       case 'goog:cdp.sendCommand':
         return await this.#cdpProcessor.sendCommand(
           this.#parser.parseSendCommandParams(command.params),
+        );
+      // keep-sorted end
+
+      // Goog BrowsingContext module
+      // keep-sorted start block=yes
+      case 'goog:browsingContext.getAccessibilityTree':
+        return await this.#browsingContextProcessor.getAccessibilityTree(
+          this.#parser.parseGetAccessibilityTreeParams(command.params),
         );
       // keep-sorted end
 
@@ -534,6 +576,10 @@ export class CommandProcessor extends EventEmitter<CommandProcessorEventsMap> {
 
       // Session module
       // keep-sorted start block=yes
+      case 'goog:session.setAcl':
+        return await this.#sessionProcessor.setAcl(
+          this.#parser.parseSetAclParams(command.params),
+        );
       case 'session.end':
         throw new UnsupportedOperationException(
           `Method ${command.method} is not implemented.`,

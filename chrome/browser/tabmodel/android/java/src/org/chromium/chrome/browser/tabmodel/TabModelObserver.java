@@ -10,6 +10,8 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabSelectionType;
+import org.chromium.components.split_tabs.SplitTabId;
+import org.chromium.components.split_tabs.SplitTabVisualData;
 
 import java.util.List;
 
@@ -116,58 +118,8 @@ public interface TabModelObserver {
     // Tab Closure
 
     /**
-     * Called when a tab starts closing.
-     *
-     * @param tab The tab to close.
-     * @param didCloseAlone indicates whether tab will close by itself VS as part of multiple/all
-     *     tab closures.
-     * @deprecated Use {@link #willCloseTabs(List, boolean, boolean)} instead. During the migration
-     *     phase, continue implementing this method but also implement {@link #willCloseTabs(List,
-     *     boolean, boolean)}.
-     */
-    @Deprecated
-    default void willCloseTab(Tab tab, boolean didCloseAlone) {}
-
-    /**
-     * Called when multiple tabs closure will happen. If "all tabs" are closed at once, @{@link
-     * TabModelObserver#willCloseAllTabs(boolean)} is invoked.
-     *
-     * @param allowUndo If undo is allowed on the tab closure.
-     * @param tabs being closed.
-     * @deprecated Use {@link #willCloseTabs(List, boolean, boolean)} instead. During the migration
-     *     phase, continue implementing this method but also implement {@link #willCloseTabs(List,
-     *     boolean, boolean)}.
-     */
-    @Deprecated
-    default void willCloseMultipleTabs(boolean allowUndo, List<Tab> tabs) {}
-
-    /**
-     * Called when an "all tabs" closure will happen. If multiple tabs are closed, {@link
-     * #willCloseMultipleTabs(boolean, List)} is invoked.
-     *
-     * @deprecated Use {@link #willCloseTabs(List, boolean, boolean)} instead. During the migration
-     *     phase, continue implementing this method but also implement {@link #willCloseTabs(List,
-     *     boolean, boolean)}.
-     */
-    @Deprecated
-    default void willCloseAllTabs(boolean incognito) {}
-
-    /**
-     * Called when tabs are being closed, and none will be left in the {@link TabModel}.
-     *
-     * @deprecated Use {@link #willCloseTabs(List, boolean, boolean)} instead. During the migration
-     *     phase, continue implementing this method but also implement {@link #willCloseTabs(List,
-     *     boolean, boolean)}.
-     */
-    @Deprecated
-    default void allTabsAreClosing() {}
-
-    /**
-     * Called before one or more tabs are removed from the {@link TabModel} for closure.
-     *
-     * <p>TODO(crbug.com/381471263): Method in development. This replaces {@link #willCloseTab},
-     * {@link #willCloseMultipleTabs}, {@link #willCloseAllTabs}, and {@link #allTabsAreClosing}.
-     * It is called once per closure operation while the tabs are still present in the tab model.
+     * Called before one or more tabs are removed from the {@link TabModel} for closure. It is
+     * called once per closure operation while the tabs are still present in the tab model.
      *
      * @param tabs The list of {@link Tab}s about to be closed.
      * @param isAllTabs Whether this closure operation will leave 0 tabs in the model.
@@ -179,11 +131,6 @@ public interface TabModelObserver {
      * Called after the tab has been removed from the tab model for tab closure. This is called
      * regardless of whether the tab closure is undoable or not and will always be called before a
      * tab closure is finalized.
-     *
-     * <p>There is a subtle timing difference between the the tab collection and legacy
-     * implementation. In the legacy implementation {@link willCloseTab()} was call after a tab had
-     * been removed from its tab group, but before closing. With tab collections the tab is still in
-     * its group when {@link willCloseTab()} is invoked.
      *
      * <p>Note the tab will also be removed from its tab group at this point, but will still have
      * the correct tab group id.
@@ -323,6 +270,28 @@ public interface TabModelObserver {
             boolean isUndoable) {
         onFinishingMultipleTabClosure(tabs, canRestore);
     }
+
+    // Split View
+
+    /**
+     * Called when a Split View is added to the {@link TabModel}.
+     *
+     * @param splitId The {@link SplitTabId} identifying the newly-added Split View.
+     * @param tabs The {@link Tab}s in the Split View, ordered by pane position (matching their
+     *     contiguous index order in the {@link TabModel}).
+     * @param visualData The initial {@link SplitTabVisualData}.
+     */
+    default void onSplitTabAdded(
+            SplitTabId splitId, List<Tab> tabs, SplitTabVisualData visualData) {}
+
+    /**
+     * Called when a Split View is removed from the {@link TabModel}.
+     *
+     * @param splitId The {@link SplitTabId} of the removed Split View.
+     * @param tabs The {@link Tab}s that belonged to the Split View, ordered by their pane position
+     *     prior to removal (matching their contiguous index order in the {@link TabModel}).
+     */
+    default void onSplitTabRemoved(SplitTabId splitId, List<Tab> tabs) {}
 
     // Misc
 

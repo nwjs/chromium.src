@@ -38,9 +38,7 @@ public abstract class Station<HostActivityT extends Activity> extends Conditiona
     private static int sLastStationId;
 
     private final int mId;
-    // All facilities that have ever been entered. Exited ones remain so that the history is can
-    // be queried.
-    private final List<Facility<?>> mFacilities = new ArrayList<>();
+    private final List<Facility<?>> mDefaultFacilities = new ArrayList<>();
     private final String mName;
     private final @Nullable Class<HostActivityT> mActivityClass;
 
@@ -63,35 +61,39 @@ public abstract class Station<HostActivityT extends Activity> extends Conditiona
         }
     }
 
-    protected List<Facility<?>> getFacilitiesWithPhase(@Phase int phase) {
-        List<Facility<?>> facilities = new ArrayList<>();
-        for (Facility<?> facility : mFacilities) {
-            if (facility.getPhase() == phase) {
-                facilities.add(facility);
-            }
-        }
-        return facilities;
+    /**
+     * Declare a Facility that is entered together with this Station in every Trip to it.
+     *
+     * <p>Call before the Station is transitioned to, e.g. in its constructor. Passing the same
+     * Facility to {@link TripBuilder#arriveAt(Station, Facility[])} as well is fine; it is entered
+     * once.
+     */
+    protected <FacilityT extends Facility<?>> FacilityT declareDefaultFacility(FacilityT facility) {
+        assertInPhase(Phase.NEW);
+        mDefaultFacilities.add(facility);
+        return facility;
+    }
+
+    List<Facility<?>> getDefaultFacilities() {
+        return mDefaultFacilities;
     }
 
     /**
-     * Forcibly finish this Station and all its Facilities that are not FINISHED yet.
-     *
-     * <p>Used when Public Transit abandons a Station it does not trust anymore, e.g. {@link
-     * TrafficControl#hopOffPublicTransit()}. Finishing the Facilities too ensures their Elements
-     * fail loudly if read afterwards, instead of returning stale values.
+     * Returns the ACTIVE Facility of this Station that is an instance of |facilityClass|, or null
+     * if there is none. Asserts there is at most one.
      */
-    void finishForcibly() {
-        // Iterate over a copy: finishing a Facility runs its transition hooks, which must not be
-        // able to invalidate the iteration by registering or removing Facilities.
-        for (Facility<?> facility : new ArrayList<>(mFacilities)) {
-            facility.setStateFinishedForcibly();
+    public <FacilityT extends Facility<?>> @Nullable FacilityT getActiveFacility(
+            Class<FacilityT> facilityClass) {
+        FacilityT found = null;
+        for (ConditionalState child : getActiveChildren()) {
+            if (!facilityClass.isInstance(child)) continue;
+            assert found == null
+                    : String.format(
+                            "%s has more than one active %s: %s and %s",
+                            getName(), facilityClass.getSimpleName(), found, child);
+            found = facilityClass.cast(child);
         }
-        setStateFinishedForcibly();
-    }
-
-    void registerFacility(Facility<?> facility) {
-        facility.setHostStation(this);
-        mFacilities.add(facility);
+        return found;
     }
 
     @Override
@@ -191,7 +193,6 @@ public abstract class Station<HostActivityT extends Activity> extends Conditiona
     /** Finish the activity associated with this station. */
     public void finishActivity() {
         assert mActivityElement != null;
-        mActivityElement.expectActivityDestroyed();
         runTo(() -> getActivity().finish()).reachLastStop();
     }
 

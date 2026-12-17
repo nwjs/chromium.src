@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/i18n/language_tag.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
@@ -98,7 +99,8 @@ class WalletReminderNoticeManagerTest : public testing::Test {
          autofill::features::kAutofillEnableWalletReminderNoticePublicPass},
         /*disabled_features=*/{});
 
-    autofill_client_.set_app_locale(kAppLocale);
+    autofill_client_.set_app_locale(
+        base::i18n::GetKnownLanguageTag(kAppLocale));
     autofill_client_.GetPersonalDataManager()
         .payments_data_manager()
         .SetSyncingForTest(true);
@@ -236,7 +238,8 @@ TEST_F(WalletReminderNoticeManagerTest,
 TEST_F(WalletReminderNoticeManagerTest, ShowWalletReminderNotice_CreditCard) {
   EXPECT_CALL(*payments_network_interface_,
               GetWalletReminderNotice(
-                  FieldsAre(kAppLocale, kBillingCustomerNumber,
+                  FieldsAre(base::i18n::GetKnownLanguageTag(kAppLocale),
+                            kBillingCustomerNumber,
                             kUnmaskPaymentMethodBillableServiceNumber),
                   _));
 
@@ -248,9 +251,10 @@ TEST_F(WalletReminderNoticeManagerTest, ShowWalletReminderNotice_CreditCard) {
 TEST_F(WalletReminderNoticeManagerTest, ShowWalletReminderNotice_PublicPass) {
   EXPECT_CALL(
       *payments_network_interface_,
-      GetWalletReminderNotice(FieldsAre(kAppLocale, kBillingCustomerNumber,
-                                        kWalletPassBillableServiceNumber),
-                              _));
+      GetWalletReminderNotice(
+          FieldsAre(base::i18n::GetKnownLanguageTag(kAppLocale),
+                    kBillingCustomerNumber, kWalletPassBillableServiceNumber),
+          _));
 
   manager_->ShowWalletReminderNotice(
       RecordLegalReminderAcknowledgmentRequestDetails::FlowType::kWalletPass);
@@ -334,7 +338,8 @@ TEST_F(WalletReminderNoticeManagerTest,
                   &LegalMessageLine::text, Eq(u"Legal message line")))));
   EXPECT_CALL(*payments_network_interface_,
               RecordLegalReminderAcknowledgment(
-                  FieldsAre(kAppLocale, kBillingCustomerNumber,
+                  FieldsAre(base::i18n::GetKnownLanguageTag(kAppLocale),
+                            kBillingCustomerNumber,
                             kUnmaskPaymentMethodBillableServiceNumber,
                             kAcknowledgementToken,
                             RecordLegalReminderAcknowledgmentRequestDetails::
@@ -370,8 +375,9 @@ TEST_F(WalletReminderNoticeManagerTest,
   EXPECT_CALL(
       *payments_network_interface_,
       RecordLegalReminderAcknowledgment(
-          FieldsAre(kAppLocale, kBillingCustomerNumber,
-                    kWalletPassBillableServiceNumber, kAcknowledgementToken,
+          FieldsAre(base::i18n::GetKnownLanguageTag(kAppLocale),
+                    kBillingCustomerNumber, kWalletPassBillableServiceNumber,
+                    kAcknowledgementToken,
                     RecordLegalReminderAcknowledgmentRequestDetails::FlowType::
                         kWalletPass),
           _));

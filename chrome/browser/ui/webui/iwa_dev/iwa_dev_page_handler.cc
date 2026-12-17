@@ -21,6 +21,7 @@
 #include "chrome/browser/file_select_helper.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/web_applications/isolated_web_apps/install/isolated_web_app_dev_install_manager.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_url_info.h"
 #include "chrome/browser/web_applications/isolated_web_apps/update/isolated_web_app_update_check_and_prepare_task.h"
 #include "chrome/browser/web_applications/isolated_web_apps/update/isolated_web_app_update_manager.h"
@@ -51,6 +52,7 @@
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
+#include "content/public/common/drop_data.h"
 #include "mojo/public/mojom/base/empty.mojom.h"
 #include "mojo/public/mojom/base/error.mojom.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
@@ -218,7 +220,7 @@ class IwaDevPageHandler::LocalBundleSelectListener
   void FileSelectionCanceled() override {
     CHECK(callback_);
     std::move(callback_).Run(base::unexpected(mojo_base::mojom::Error::New(
-        mojo_base::mojom::Code::kInvalidArgument, "No file selected")));
+        mojo_base::mojom::Code::kCancelled, "No file selected")));
   }
 
  private:
@@ -238,7 +240,8 @@ IwaDevPageHandler::IwaDevPageHandler(
       receiver_(this, std::move(receiver)),
       page_(std::move(page)) {
   install_observation_.Observe(&provider_->install_manager());
-  update_observation_.Observe(&provider_->isolated_web_app_update_manager());
+  update_observation_.Observe(
+      &web_app::IsolatedWebAppUpdateManager::From(*provider_));
 }
 
 IwaDevPageHandler::~IwaDevPageHandler() = default;
@@ -272,7 +275,7 @@ void IwaDevPageHandler::UninstallApp(const std::string& app_id,
 void IwaDevPageHandler::InstallAppFromDevProxy(
     const GURL& url,
     InstallAppFromDevProxyCallback callback) {
-  provider_->isolated_web_app_dev_install_manager()
+  web_app::IsolatedWebAppDevInstallManager::From(*provider_)
       .InstallIsolatedWebAppFromDevModeProxy(
           url, web_app::IsolatedWebAppDevInstallManager::InstallSurface::kDevUi,
           base::BindOnce(&MapToMojomEmptyResult<
@@ -304,7 +307,7 @@ void IwaDevPageHandler::InstallAppFromUpdateManifest(
             "Invalid update channel provided.")));
       });
 
-  provider_->isolated_web_app_dev_install_manager()
+  web_app::IsolatedWebAppDevInstallManager::From(*provider_)
       .DownloadAndInstallIsolatedWebAppFromDevModeBundle(
           web_bundle_url,
           web_app::IsolatedWebAppDevInstallManager::InstallSurface::kDevUi,
@@ -384,7 +387,7 @@ void IwaDevPageHandler::RestartBrowser() {
 #endif
 }
 
-void IwaDevPageHandler::SelectLocalWebBundle(
+void IwaDevPageHandler::PromptUserForLocalWebBundle(
     base::OnceCallback<void(SelectLocalBundleResult)> callback) {
   content::RenderFrameHost* render_frame_host =
       web_contents_->GetPrimaryMainFrame();
@@ -393,34 +396,102 @@ void IwaDevPageHandler::SelectLocalWebBundle(
       ->Show(render_frame_host);
 }
 
-void IwaDevPageHandler::SelectAndInstallAppFromLocalWebBundle(
-    SelectAndInstallAppFromLocalWebBundleCallback callback) {
-  SelectLocalWebBundle(
-      base::BindOnce(&IwaDevPageHandler::OnLocalBundleSelectedForInstall,
+void IwaDevPageHandler::SelectLocalWebBundle(
+    SelectLocalWebBundleCallback callback) {
+  PromptUserForLocalWebBundle(
+      base::BindOnce(&IwaDevPageHandler::OnLocalBundleSelectedForStaging,
                      weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
 }
 
-void IwaDevPageHandler::OnLocalBundleSelectedForInstall(
-    SelectAndInstallAppFromLocalWebBundleCallback callback,
+void IwaDevPageHandler::OnLocalBundleSelectedForStaging(
+    SelectLocalWebBundleCallback callback,
     SelectLocalBundleResult path) {
-  if (!path.has_value()) {
-    std::move(callback).Run(base::unexpected(std::move(path.error())));
+  ASSIGN_OR_RETURN(
+      base::FilePath file_path, std::move(path),
+      [&](mojo_base::mojom::ErrorPtr error) {
+        if (error->code != mojo_base::mojom::Code::kCancelled) {
+          staged_bundle_path_.reset();
+        }
+        std::move(callback).Run(base::unexpected(std::move(error)));
+      });
+
+  staged_bundle_path_ = std::move(file_path);
+  std::move(callback).Run(staged_bundle_path_->BaseName().AsUTF8Unsafe());
+}
+
+void IwaDevPageHandler::StageDroppedLocalWebBundle(
+    StageDroppedLocalWebBundleCallback callback) {
+  if (!dragged_bundle_path_.has_value()) {
+    staged_bundle_path_.reset();
+    std::move(callback).Run(base::unexpected(mojo_base::mojom::Error::New(
+        mojo_base::mojom::Code::kInvalidArgument,
+        "Invalid file type. Please select a Signed Web Bundle (.swbn) file.")));
     return;
   }
 
-  provider_->isolated_web_app_dev_install_manager()
+  staged_bundle_path_ = *std::exchange(dragged_bundle_path_, std::nullopt);
+  std::move(callback).Run(staged_bundle_path_->BaseName().AsUTF8Unsafe());
+}
+
+void IwaDevPageHandler::InstallStagedLocalWebBundle(
+    InstallStagedLocalWebBundleCallback callback) {
+  if (!staged_bundle_path_.has_value()) {
+    std::move(callback).Run(base::unexpected(mojo_base::mojom::Error::New(
+        mojo_base::mojom::Code::kFailedPrecondition, "No bundle staged.")));
+    return;
+  }
+
+  web_app::IsolatedWebAppDevInstallManager::From(*provider_)
       .InstallIsolatedWebAppFromDevModeBundle(
-          *path,
+          *staged_bundle_path_,
           web_app::IsolatedWebAppDevInstallManager::InstallSurface::kDevUi,
-          base::BindOnce(&MapToMojomEmptyResult<
-                             web_app::InstallIsolatedWebAppCommandSuccess>)
-              .Then(std::move(callback)));
+          base::BindOnce(
+              &IwaDevPageHandler::OnInstallStagedLocalWebBundleCompleted,
+              weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
+}
+
+void IwaDevPageHandler::OnInstallStagedLocalWebBundleCompleted(
+    InstallStagedLocalWebBundleCallback callback,
+    base::expected<web_app::InstallIsolatedWebAppCommandSuccess, std::string>
+        result) {
+  // Retain staged_bundle_path_ on failure so retry or UI correction is
+  // possible.
+  RETURN_IF_ERROR(result, [&](std::string error) {
+    std::move(callback).Run(base::unexpected(mojo_base::mojom::Error::New(
+        mojo_base::mojom::Code::kInvalidArgument, std::move(error))));
+  });
+
+  staged_bundle_path_.reset();
+  std::move(callback).Run(std::monostate());
+}
+
+void IwaDevPageHandler::ClearStagedLocalWebBundle() {
+  staged_bundle_path_.reset();
+}
+
+void IwaDevPageHandler::NotifyDragBundleEnter() {
+  dragged_bundle_path_.reset();
+  content::DropData* drop_data = web_contents_->GetDropData();
+  if (!drop_data || drop_data->filenames.size() != 1) {
+    return;
+  }
+
+  const ui::FileInfo& file_info = drop_data->filenames.front();
+  if (!file_info.path.MatchesExtension(FILE_PATH_LITERAL(".swbn"))) {
+    return;
+  }
+
+  dragged_bundle_path_ = file_info.path;
+}
+
+void IwaDevPageHandler::NotifyDragBundleLeave() {
+  dragged_bundle_path_.reset();
 }
 
 void IwaDevPageHandler::SelectAndUpdateAppFromLocalWebBundle(
     const std::string& app_id,
     SelectAndUpdateAppFromLocalWebBundleCallback callback) {
-  SelectLocalWebBundle(base::BindOnce(
+  PromptUserForLocalWebBundle(base::BindOnce(
       &IwaDevPageHandler::OnLocalBundleSelectedForUpdate,
       weak_ptr_factory_.GetWeakPtr(), app_id, std::move(callback)));
 }
@@ -569,15 +640,16 @@ void IwaDevPageHandler::UpdateManifestInstalledApp(
 
   manifest_update_requests_.emplace(app_id, std::move(callback));
 
-  provider_->isolated_web_app_update_manager().DiscoverAndPrepareUpdate(
-      *web_app::IsolatedWebAppUrlInfo::Create(iwa->scope()),
-      *isolation_data.update_manifest_url(),
-      /*update_channel=*/
-      isolation_data.update_channel().value_or(
-          web_app::UpdateChannel::default_channel()),
-      /*allow_downgrades=*/options->allow_downgrades,
-      /*pinned_version=*/std::move(pinned_version),
-      /*dev_mode=*/true);
+  web_app::IsolatedWebAppUpdateManager::From(*provider_)
+      .DiscoverAndPrepareUpdate(
+          *web_app::IsolatedWebAppUrlInfo::Create(iwa->scope()),
+          *isolation_data.update_manifest_url(),
+          /*update_channel=*/
+          isolation_data.update_channel().value_or(
+              web_app::UpdateChannel::default_channel()),
+          /*allow_downgrades=*/options->allow_downgrades,
+          /*pinned_version=*/std::move(pinned_version),
+          /*dev_mode=*/true);
 }
 
 void IwaDevPageHandler::OnUpdateDiscoverAndPrepareTaskCompleted(
@@ -723,7 +795,7 @@ void IwaDevPageHandler::ApplyDevModeUpdate(
     return;
   }
 
-  provider_->isolated_web_app_update_manager()
+  web_app::IsolatedWebAppUpdateManager::From(*provider_)
       .DiscoverApplyAndPrioritizeLocalDevModeUpdate(
           location.has_value()
               ? *location

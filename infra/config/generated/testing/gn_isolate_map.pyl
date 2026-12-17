@@ -469,6 +469,10 @@
     "label": "//chrome/browser/media/router:unittests",
     "type": "additional_compile_target",
   },
+  "chrome/browser/media/webrtc": {
+    "label": "//chrome/browser/media/webrtc:webrtc",
+    "type": "additional_compile_target",
+  },
   "chrome/enterprise_companion:all": {
     "label": "//chrome/enterprise_companion:all",
     "type": "additional_compile_target",
@@ -1019,25 +1023,31 @@
     "module_scheme": "gtest",
   },
   "devtools_api_tests": {
-    "label": "//third_party/devtools-frontend/src/test/api:devtools_api_tests",
+    "label": "//:devtools_api_tests",
     "type": "generated_script",
     "module_scheme": "mocha",
     "skip_usage_check": True,
   },
   "devtools_e2e_tests": {
-    "label": "//third_party/devtools-frontend/src/test/e2e:devtools_e2e_tests",
+    "label": "//:devtools_e2e_tests",
     "type": "generated_script",
     "module_scheme": "mocha",
     "skip_usage_check": True,
   },
   "devtools_node_unit_tests": {
-    "label": "//third_party/devtools-frontend/src/test/unit:devtools_node_unit_tests",
+    "label": "//:devtools_node_unit_tests",
+    "type": "generated_script",
+    "module_scheme": "mocha",
+    "skip_usage_check": True,
+  },
+  "devtools_script_tests": {
+    "label": "//:devtools_script_tests",
     "type": "generated_script",
     "module_scheme": "mocha",
     "skip_usage_check": True,
   },
   "devtools_unit_tests": {
-    "label": "//third_party/devtools-frontend/src/test/unit:devtools_unit_tests",
+    "label": "//:devtools_unit_tests",
     "type": "generated_script",
     "module_scheme": "mocha",
     "skip_usage_check": True,
@@ -1493,6 +1503,11 @@
     "label": "//chrome:linux_symbols",
     "type": "additional_compile_target",
   },
+  "litert_conversation_e2e_tests": {
+    "label": "//components/optimization_guide/internal/testing:litert_conversation_e2e_tests",
+    "type": "generated_script",
+    "module_scheme": "flat",
+  },
   "litert_e2e_tests": {
     "label": "//components/optimization_guide/internal/testing:litert_e2e_tests",
     "type": "generated_script",
@@ -1701,6 +1716,7 @@
     "label": "//chrome/browser/media/router:openscreen_unittests",
     "type": "console_test_launcher",
     "module_scheme": "gtest",
+    "skip_usage_check": True,
   },
   "optimization_guide_gpu_unittests": {
     "label": "//components/optimization_guide/internal:optimization_guide_gpu_unittests",
@@ -1792,7 +1808,7 @@
       "--ui-test-action-timeout=60000",
       "--ui-test-action-max-timeout=60000",
       "--test-launcher-timeout=60000",
-      "--gtest_filter=*/TabCapturePerformanceTest.*:*/CastV2PerformanceTest.*",
+      "--gtest_filter=*TabCapturePerformanceTest.*",
     ],
   },
   "performance_test_suite": {
@@ -2584,6 +2600,12 @@
     "args": [
       "--test-launcher-timeout=400000",
     ],
+  },
+  "zucchini_dex_integration_test": {
+    "label": "//components/zucchini:zucchini_dex_integration_test",
+    "type": "generated_script",
+    "module_scheme": "gtest",
+    "skip_usage_check": True,
   },
   "zucchini_unittests": {
     "label": "//components/zucchini:zucchini_unittests",

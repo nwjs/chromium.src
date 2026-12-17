@@ -25,7 +25,6 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.content.WebContentsFactory;
@@ -33,8 +32,8 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
+import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.util.ActivityTestUtils;
-import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.test.util.JavaScriptUtils;
 import org.chromium.url.Origin;
@@ -43,7 +42,6 @@ import org.chromium.url.Origin;
 @RunWith(ChromeJUnit4ClassRunner.class)
 @Batch(Batch.PER_CLASS)
 @MinAndroidSdkLevel(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-@DisabledTest(message = "crbug.com/537505547")
 public class DocumentPictureInPictureActivityTest {
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -51,13 +49,14 @@ public class DocumentPictureInPictureActivityTest {
     public FreshCtaTransitTestRule mActivityTestRule =
             ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
+    private WebPageStation mPage;
     private Tab mTab;
     private WebContents mParentWebContents;
     private WebContents mWebContents;
 
     @Before
     public void setUp() {
-        mActivityTestRule.startOnTestServerUrl("/chrome/test/data/android/simple.html");
+        mPage = mActivityTestRule.startOnTestServerUrl("/chrome/test/data/android/simple.html");
         mTab = mActivityTestRule.getActivityTab();
         mParentWebContents = mTab.getWebContents();
 
@@ -95,8 +94,7 @@ public class DocumentPictureInPictureActivityTest {
         DocumentPictureInPictureActivity activity = launchActivity();
         CriteriaHelper.pollUiThread(() -> !activity.isFinishing());
 
-        ChromeTabUtils.closeCurrentTab(
-                InstrumentationRegistry.getInstrumentation(), mActivityTestRule.getActivity());
+        mPage.closeLastTabToTabSwitcherFast();
 
         CriteriaHelper.pollUiThread(() -> activity.isFinishing() || activity.isDestroyed());
     }
@@ -118,7 +116,7 @@ public class DocumentPictureInPictureActivityTest {
         DocumentPictureInPictureActivity activity = launchActivity();
         CriteriaHelper.pollUiThread(() -> !activity.isFinishing());
 
-        JavaScriptUtils.executeJavaScriptAndWaitForResult(
+        JavaScriptUtils.executeJavaScript(
                 mWebContents, "window.location.href='https://www.example.com/';");
 
         CriteriaHelper.pollUiThread(() -> activity.isFinishing() || activity.isDestroyed());
@@ -194,7 +192,11 @@ public class DocumentPictureInPictureActivityTest {
     }
 
     private DocumentPictureInPictureActivity launchActivity() throws Exception {
-        return launchActivity(Origin.create(mParentWebContents.getLastCommittedUrl()).toString());
+        DocumentPictureInPictureActivity activity =
+                launchActivity(Origin.create(mParentWebContents.getLastCommittedUrl()).toString());
+        CriteriaHelper.pollUiThread(
+                () -> activity.getLifecycleDispatcher().isNativeInitializationFinished());
+        return activity;
     }
 
     private DocumentPictureInPictureActivity launchActivity(String initialOpenerOrigin)
@@ -239,12 +241,7 @@ public class DocumentPictureInPictureActivityTest {
     public void testOpaqueOriginFinishesActivity() throws Exception {
         // Navigate the parent tab to a data URL (which results in an opaque origin).
         final String dataUrl = "data:text/html,<html><body>Hello</body></html>";
-        ChromeTabUtils.waitForTabPageLoaded(
-                mTab,
-                dataUrl,
-                () -> {
-                    ChromeTabUtils.loadUrlOnUiThread(mTab, dataUrl);
-                });
+        mPage = mPage.loadWebPageProgrammatically(dataUrl);
 
         // Re-establish the native PiP session with the parent WebContents at its new URL.
         ThreadUtils.runOnUiThreadBlocking(

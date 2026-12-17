@@ -33,7 +33,9 @@ void ChromeHistoryClient::OnHistoryServiceCreated(
     history::HistoryService* history_service) {
   if (base::FeatureList::IsEnabled(history::kDeferHistoryBackendInit)) {
     // If history backend initialization was deferred during startup, schedule
-    // it once browser startup tasks have completed.
+    // it once browser startup tasks have completed. This is the fallback for
+    // profiles with no browser window presenting during startup; see
+    // `HistoryServiceFactory::OnBrowserWindowPresented()`.
     AfterStartupTaskUtils::PostTask(
         FROM_HERE, base::SequencedTaskRunner::GetCurrentDefault(),
         base::BindOnce(&history::HistoryService::EnsureBackendInitScheduled,
@@ -48,6 +50,11 @@ void ChromeHistoryClient::OnHistoryServiceCreated(
             base::BindRepeating(&bookmarks::BookmarkModel::OnFaviconsChanged,
                                 base::Unretained(bookmark_model_)));
   }
+}
+
+bool ChromeHistoryClient::CanDeferBackendInit() const {
+  return !AfterStartupTaskUtils::IsBrowserStartupComplete() &&
+         base::FeatureList::IsEnabled(history::kDeferHistoryBackendInit);
 }
 
 void ChromeHistoryClient::Shutdown() {

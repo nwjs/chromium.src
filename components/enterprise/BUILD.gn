@@ -12,6 +12,9 @@ static_library("enterprise") {
   configs += [ "//components/enterprise:extra_warnings" ]
 
   sources = [
+    "browser/reporting/browser_histogram/browser_histogram_event_controller.cc",
+    "browser/reporting/browser_histogram/browser_histogram_event_controller.h",
+    "browser/reporting/browser_histogram/enterprise_reported_histograms_allowlist.h",
     "browser/reporting/browser_launch/browser_launch_event_controller.cc",
     "browser/reporting/browser_launch/browser_launch_event_controller.h",
     "browser/reporting/browser_launch/browser_launch_event_uploader.h",
@@ -216,6 +219,7 @@ source_set("unit_tests") {
     "browser/reporting/saas_usage/saas_usage_reporting_controller_unittest.cc",
     "browser/reporting/user_security_signals_service_unittest.cc",
     "common/proto/connectors_unittest.cc",
+    "device_attestation/device_attestation_utils_unittest.cc",
   ]
 
   if (!is_ios && !is_android) {
@@ -233,6 +237,7 @@ source_set("unit_tests") {
     "common/proto:connectors_proto",
     "//base/test:test_support",
     "//components/certificate_matching",
+    "//components/device_signals/core/browser",
     "//components/device_signals/core/browser:test_support",
     "//components/device_signals/core/common:features",
     "//components/enterprise/browser/identifiers",
@@ -264,6 +269,7 @@ source_set("unit_tests") {
       "//base",
       "//components/enterprise/browser/groups",
       "//components/enterprise/browser/groups:features",
+      "//components/policy/buildflags",
       "//components/policy/core/browser:test_support",
       "//components/policy/core/common:test_support",
     ]
@@ -292,9 +298,22 @@ source_set("unit_tests") {
     ]
   }
 
+  if (is_chromeos) {
+    sources +=
+        [ "device_attestation/ash/device_attestation_service_ash_unittest.cc" ]
+    deps += [
+      "//chromeos/ash/components/dbus/attestation",
+      "//chromeos/ash/components/dbus/attestation:attestation_proto",
+      "//chromeos/ash/components/dbus/constants",
+      "//chromeos/ash/components/install_attributes:test_support",
+      "//crypto",
+    ]
+  }
+
   if (is_ios) {
     sources +=
         [ "device_attestation/ios/device_attestation_service_ios_unittest.mm" ]
+    frameworks = [ "UIKit.framework" ]
   }
 
   if (is_win || is_linux || is_chromeos || is_mac || is_android) {

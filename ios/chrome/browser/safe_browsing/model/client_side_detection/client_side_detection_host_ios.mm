@@ -18,9 +18,9 @@
 #import "base/strings/strcat.h"
 #import "base/strings/utf_string_conversions.h"
 #import "components/prefs/pref_service.h"
+#import "components/safe_browsing/core/browser/client_side_detection/intelligent_scan_delegate/intelligent_scan_delegate.h"
 #import "components/safe_browsing/core/browser/db/allowlist_checker_client.h"
 #import "components/safe_browsing/core/browser/db/database_manager.h"
-#import "components/safe_browsing/core/browser/intelligent_scan_delegate.h"
 #import "components/safe_browsing/core/browser/sync/safe_browsing_primary_account_token_fetcher.h"
 #import "components/safe_browsing/core/browser/verdict_cache_manager.h"
 #import "components/safe_browsing/core/common/client_side_detection_enums.h"
@@ -31,7 +31,7 @@
 #import "components/safe_browsing/core/common/safebrowsing_switches.h"
 #import "components/safe_browsing/core/common/threat_enums.h"
 #import "components/safe_browsing/core/common/visual_utils.h"
-#import "components/safe_browsing/ios/browser/client_side_detection_feature_cache.h"
+#import "components/safe_browsing/ios/browser/client_side_detection/client_side_detection_feature_cache.h"
 #import "components/safe_browsing/ios/browser/safe_browsing_url_allow_list.h"
 #import "components/security_interstitials/core/unsafe_resource.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
@@ -996,14 +996,9 @@ void ClientSideDetectionHostIOS::ContinueClassificationAfterAllowlistChecks(
       base::FeatureList::IsEnabled(
           safe_browsing::
               kSkipImageClassificationScoringForNonPageLoadTriggers)) {
-    ClientPhishingRequest verdict;
-    verdict.set_url(url.spec());
-    verdict.set_client_score(0.0);
-    PhishingDetectionDone(
-        last_request_type(), send_sample_ping_,
-        did_match_high_confidence_allowlist_,
-        /*is_invalid_ip=*/false, tick_clock()->NowTicks(),
-        safe_browsing::PhishingDetectorResult::CLASSIFICATION_SKIPPED, verdict);
+    ReportSkippedClassification(last_request_type(), send_sample_ping_,
+                                did_match_high_confidence_allowlist_,
+                                /*is_invalid_ip=*/false);
     return;
   }
 
@@ -1060,7 +1055,7 @@ void ClientSideDetectionHostIOS::OnSnapshotReceived(const GURL& url,
   // before starting classification.
   StartVisualClassification(url, last_request_type(), send_sample_ping_,
                             did_match_high_confidence_allowlist_,
-                            gfx::Image(ui_image));
+                            /*is_invalid_ip=*/false, gfx::Image(ui_image));
 }
 
 void ClientSideDetectionHostIOS::OnClassificationDone(
@@ -1072,7 +1067,8 @@ void ClientSideDetectionHostIOS::OnClassificationDone(
     PhishingClassifier::Result result) {
   OnVisualClassificationDone(url, image, request_type, send_sample_ping_,
                              did_match_high_confidence_allowlist_,
-                             classification_start_time, verdict, result);
+                             /*is_invalid_ip=*/false, classification_start_time,
+                             verdict, result);
 }
 
 visual_utils::CanExtractVisualFeaturesResult

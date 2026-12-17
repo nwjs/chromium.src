@@ -8,12 +8,15 @@ import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.ResettersForTesting;
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 
 /** Gets and sets preferences related to the status of the first run experience. */
 @NullMarked
 public class FirstRunStatus {
+    static final int NO_RESUME_PAGE = -1;
+
     // Whether the first run flow is triggered in the current browser session.
     private static boolean sFirstRunTriggered;
 
@@ -22,7 +25,7 @@ public class FirstRunStatus {
         sFirstRunTriggered = triggered;
     }
 
-    /** @return whether first run flow is triggered in the current browser session. */
+    /** Returns whether first run flow is triggered in the current browser session. */
     public static boolean isFirstRunTriggered() {
         return sFirstRunTriggered;
     }
@@ -105,11 +108,49 @@ public class FirstRunStatus {
     }
 
     /**
-     * @return Whether the First Run Experience is skipped by policy.
+     * Returns whether the First Run Experience is skipped by policy.
+     *
      * @see #setFirstRunSkippedByPolicy
      */
     public static boolean isFirstRunSkippedByPolicy() {
         return ChromeSharedPreferences.getInstance()
                 .readBoolean(ChromePreferenceKeys.FIRST_RUN_SKIPPED_BY_POLICY, false);
+    }
+
+    /**
+     * Persists the FRE page the user last reached, to resume from it when the FRE is relaunched or
+     * recreated (e.g. theme changes).
+     */
+    static void setResumePage(@MobileFreProgress int page) {
+        ChromeSharedPreferences.getInstance()
+                .writeInt(ChromePreferenceKeys.FIRST_RUN_RESUME_PAGE, page);
+    }
+
+    /** Returns the FRE page the user last reached, or {@link #NO_RESUME_PAGE} if none. */
+    static int getResumePage() {
+        return ChromeSharedPreferences.getInstance()
+                .readInt(ChromePreferenceKeys.FIRST_RUN_RESUME_PAGE, NO_RESUME_PAGE);
+    }
+
+    /** Clears the persisted resume page and Safety promo carousel card key. */
+    static void clearResumeState() {
+        ChromeSharedPreferences.getInstance().removeKey(ChromePreferenceKeys.FIRST_RUN_RESUME_PAGE);
+        ChromeSharedPreferences.getInstance()
+                .removeKey(ChromePreferenceKeys.FIRST_RUN_RESUME_SAFETY_PROMO_ITEM_KEY);
+    }
+
+    /**
+     * Persists the key of the Safety promo carousel card the user is on, to resume the carousel on
+     * it. Cleared by {@link #clearResumeState()}.
+     */
+    static void setResumeSafetyPromoItemKey(String itemKey) {
+        ChromeSharedPreferences.getInstance()
+                .writeString(ChromePreferenceKeys.FIRST_RUN_RESUME_SAFETY_PROMO_ITEM_KEY, itemKey);
+    }
+
+    /** Returns the key of the Safety promo carousel card the user was on, or null if none. */
+    static @Nullable String getResumeSafetyPromoItemKey() {
+        return ChromeSharedPreferences.getInstance()
+                .readString(ChromePreferenceKeys.FIRST_RUN_RESUME_SAFETY_PROMO_ITEM_KEY, null);
     }
 }

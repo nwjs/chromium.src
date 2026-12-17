@@ -113,7 +113,6 @@
 #include "third_party/blink/renderer/core/resize_observer/resize_observer_utilities.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/fonts/plain_text_painter.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/canvas_resource_dispatcher.h"
 #include "third_party/blink/renderer/platform/graphics/compositing/paint_artifact_compositor.h"
 #include "third_party/blink/renderer/platform/graphics/exported_canvas_resource.h"
@@ -125,6 +124,7 @@
 #include "third_party/blink/renderer/platform/graphics/memory_managed_paint_recorder.h"
 #include "third_party/blink/renderer/platform/graphics/paint/float_clip_rect.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_canvas.h"
+#include "third_party/blink/renderer/platform/graphics/paint_invalidation_reason.h"
 #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
 #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
 #include "third_party/blink/renderer/platform/graphics/static_bitmap_image_to_video_frame_copier.h"
@@ -487,11 +487,10 @@ void HTMLCanvasElement::SetSize(gfx::Size new_size) {
 HTMLCanvasElement::ContextFactoryVector&
 HTMLCanvasElement::RenderingContextFactories() {
   DCHECK(IsMainThread());
-  DEFINE_STATIC_LOCAL(
-      ContextFactoryVector, context_factories,
-      (static_cast<int>(CanvasRenderingContext::CanvasRenderingAPI::kMaxValue) +
-       1));
-  return context_factories;
+  static base::NoDestructor<ContextFactoryVector> context_factories(
+      static_cast<int>(CanvasRenderingContext::CanvasRenderingAPI::kMaxValue) +
+      1);
+  return *context_factories;
 }
 
 CanvasRenderingContextFactory* HTMLCanvasElement::GetRenderingContextFactory(
@@ -626,12 +625,6 @@ CanvasRenderingContext* HTMLCanvasElement::GetCanvasRenderingContextInternal(
   if (!IsRenderingContext2D())
     SetNeedsCompositingUpdate();
 
-  is_opaque_ = IsOpaque();
-  if (cc_layer_) {
-    cc_layer_->SetContentsOpaque(is_opaque_);
-    cc_layer_->SetBlendBackgroundColor(!is_opaque_);
-  }
-
   return context_.Get();
 }
 
@@ -734,6 +727,19 @@ void HTMLCanvasElement::PostFinalizeFrame(FlushReason reason) {
     context_->ClearMarkedCanvasDirty();
   }
 
+  // If the canvas is visible and not low-latency, notifying listeners is taken
+  // care of in DoDeferredPaintInvalidation(), which allows the frame to be
+  // grabbed prior to compositing, which is critically important because
+  // compositing may clear the canvas's image (e.g. WebGL context with
+  // preserveDrawingBuffer=false). If the canvas is not visible or is
+  // low-latency, DoDeferredPaintInvalidation() will not notify listeners, so
+  // we need to take care of business here before dispatching a low-latency
+  // frame below.
+  if (!did_notify_listeners_for_current_frame_) {
+    NotifyListenersCanvasChanged();
+  }
+  did_notify_listeners_for_current_frame_ = false;
+
   // Note: LowLatencyEnabled() could be true for any context type as it just
   // checks whether the `desynchronized` attribute is set on the context, but
   // only WebGL and Canvas2D have specific flows for low latency (for other
@@ -750,16 +756,6 @@ void HTMLCanvasElement::PostFinalizeFrame(FlushReason reason) {
       dirty_rect_ = gfx::Rect();
     }
   }
-
-  // If the canvas is visible, notifying listeners is taken care of in
-  // DoDeferredPaintInvalidation(), which allows the frame to be grabbed prior
-  // to compositing, which is critically important because compositing may clear
-  // the canvas's image. (e.g. WebGL context with preserveDrawingBuffer=false).
-  // If the canvas is not visible, DoDeferredPaintInvalidation will not get
-  // called, so we need to take care of business here.
-  if (!did_notify_listeners_for_current_frame_)
-    NotifyListenersCanvasChanged();
-  did_notify_listeners_for_current_frame_ = false;
 
   if (accessibility_manager_ &&
       accessibility_manager_->ShouldCaptureRenderedText()) {
@@ -913,6 +909,7 @@ void HTMLCanvasElement::OnWidthOrHeightAssigned() {
     frame_dispatcher_->Reshape(new_size);
   }
 
+  const bool was_origin_clean = OriginClean();
   if (context_) {
     context_->Reshape(old_size, new_size);
   } else {
@@ -921,7 +918,9 @@ void HTMLCanvasElement::OnWidthOrHeightAssigned() {
 
   if (IsRenderingContext2D()) {
     origin_clean_ = true;
-    if (old_size == new_size) {
+    // When a tainted 2D canvas is reshaped to the same size, Reshape() drops
+    // the backing and CcLayer, so fall through to invalidate paint.
+    if (old_size == new_size && was_origin_clean) {
       return;
     }
   }
@@ -1569,7 +1568,6 @@ void HTMLCanvasElement::toBlob(V8BlobCallback* callback,
     return;
   }
 
-  base::TimeTicks start_time = base::TimeTicks::Now();
   double quality = kUndefinedQualityValue;
   if (!quality_argument.IsEmpty()) {
     v8::Local<v8::Value> v8_value = quality_argument.V8Value();
@@ -1587,7 +1585,7 @@ void HTMLCanvasElement::toBlob(V8BlobCallback* callback,
     options->setType(ImageEncoderUtils::MimeTypeName(encoding_mime_type));
     async_creator = MakeGarbageCollected<CanvasAsyncBlobCreator>(
         image_bitmap, options,
-        CanvasAsyncBlobCreator::kHTMLCanvasToBlobCallback, callback, start_time,
+        CanvasAsyncBlobCreator::kHTMLCanvasToBlobCallback, callback,
         GetExecutionContext());
   }
 
@@ -1646,6 +1644,17 @@ bool HTMLCanvasElement::OriginClean() const {
     return OffscreenCanvasFrame()->OriginClean();
   }
   return origin_clean_;
+}
+
+void HTMLCanvasElement::SetOriginTainted() {
+  const bool was_origin_clean = OriginClean();
+  origin_clean_ = false;
+  // Notify the accessibility manager only on the clean-to-tainted transition so
+  // repeated draws on an already-tainted canvas do not re-dirty the AX tree on
+  // every frame.
+  if (was_origin_clean && accessibility_manager_) {
+    accessibility_manager_->OnOriginTainted();
+  }
 }
 
 bool HTMLCanvasElement::ShouldAccelerate2dContext() const {
@@ -1748,8 +1757,6 @@ void HTMLCanvasElement::UpdatePreferred2DRasterMode() {
       context_ &&
       context_->CreationAttributes().will_read_frequently ==
           CanvasContextCreationAttributesCore::WillReadFrequently::kTrue;
-  UMA_HISTOGRAM_BOOLEAN("Blink.Canvas.2DLayerBridge.WillReadFrequently",
-                        will_read_frequently);
 
   RasterModeHint hint = ShouldAccelerate() && !will_read_frequently
                             ? RasterModeHint::kPreferGPU
@@ -1800,8 +1807,9 @@ cc::TextureLayer* HTMLCanvasElement::GetOrCreateCcLayerForCanvas2DIfNeeded() {
     InitializeLayerWithCSSProperties(cc_layer_.get());
     cc_layer_->SetIsDrawable(true);
     cc_layer_->SetHitTestable(true);
-    cc_layer_->SetContentsOpaque(is_opaque_);
-    cc_layer_->SetBlendBackgroundColor(!is_opaque_);
+    const bool is_opaque = context_->IsOpaque();
+    cc_layer_->SetContentsOpaque(is_opaque);
+    cc_layer_->SetBlendBackgroundColor(!is_opaque);
   }
   return cc_layer_.get();
 }
@@ -2095,19 +2103,43 @@ ScriptPromise<ImageBitmap> HTMLCanvasElement::CreateImageBitmap(
 }
 
 void HTMLCanvasElement::SetOffscreenCanvasResource(
-    scoped_refptr<ExportedCanvasResource>&& image) {
+    scoped_refptr<ExportedCanvasResource> image) {
+  const bool was_origin_clean = OriginClean();
   OffscreenCanvasPlaceholder::SetOffscreenCanvasResource(std::move(image));
   SetSize(OffscreenCanvasFrame()->Size());
   NotifyOutOfBandFrame();
   NotifyListenersCanvasChanged();
 
-  if (accessibility_manager_ &&
-      accessibility_manager_->ShouldCaptureRenderedText()) {
-    accessibility_manager_->UpdateAnnotation();
+  // A placeholder canvas normally displays its frames through a surface layer
+  // and needs no repaint. A placeholder in a canvas subtree is instead painted
+  // into its ancestor canvas's drawable paint record, so each new frame must
+  // invalidate paint, as DidDraw() does for other contexts, so that ancestor
+  // canvases fire paint events.
+  if (IsInCanvasSubtree()) {
+    if (LayoutObject* layout_object = GetLayoutObject()) {
+      layout_object->SetShouldDoFullPaintInvalidationWithoutLayoutChange(
+          PaintInvalidationReason::kImage);
+    }
+  }
+
+  if (accessibility_manager_) {
+    // OffscreenCanvas taint state is carried per-frame on the exported resource
+    // without calling HTMLCanvasElement::SetOriginTainted(), so notify the
+    // manager whenever an incoming frame transitions the placeholder to
+    // tainted.
+    if (was_origin_clean && !OriginClean()) {
+      accessibility_manager_->OnOriginTainted();
+    }
+    if (accessibility_manager_->ShouldCaptureRenderedText()) {
+      accessibility_manager_->UpdateAnnotation();
+    }
   }
 }
 
 bool HTMLCanvasElement::IsOpaque() const {
+  if (!IsPaintable() || ContextHasOpenLayers(context_)) {
+    return false;
+  }
   return RenderingContext() && RenderingContext()->IsOpaque();
 }
 

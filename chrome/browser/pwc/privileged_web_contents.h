@@ -128,6 +128,7 @@ class PrivilegedWebContents : public content::WebContentsDelegate,
         content::WebContents* source,
         const input::NativeWebKeyboardEvent& event);
     virtual void ContentsZoomChange(bool zoom_in);
+    virtual void DidChangeCloseSignalInterceptStatus();
     virtual void RequestMediaAccessPermission(
         content::WebContents* web_contents,
         const content::MediaStreamRequest& request,
@@ -170,13 +171,21 @@ class PrivilegedWebContents : public content::WebContentsDelegate,
                             const blink::mojom::WindowFeatures& features);
 
   // Optional permission delegate for handling and overriding component-specific
-  // permission requests (e.g. microphone, geolocation).
+  // permission requests (e.g. microphone, geolocation). See
+  // PwcPermissionDelegate for how permissions and site settings behave in a
+  // PrivilegedWebContents by default.
   void SetPermissionDelegate(std::unique_ptr<PwcPermissionDelegate> delegate) {
     permission_delegate_ = std::move(delegate);
   }
   PwcPermissionDelegate* permission_delegate() const {
     return permission_delegate_.get();
   }
+
+  // Sets or clears a zoom level override for this PrivilegedWebContents's
+  // primary main frame. Unlike HostZoomMap::SetTemporaryZoomLevel(), this
+  // override applies across navigations (including before the initial
+  // navigation commits) without modifying HostZoomMap host preferences.
+  void SetOverrideZoomLevel(std::optional<double> zoom_level);
 
   // Returns the permission status override for `type` if `render_frame_host`
   // belongs to a PrivilegedWebContents. Returns std::nullopt if
@@ -221,6 +230,9 @@ class PrivilegedWebContents : public content::WebContentsDelegate,
   bool HandleKeyboardEvent(content::WebContents* source,
                            const input::NativeWebKeyboardEvent& event) override;
   void ContentsZoomChange(bool zoom_in) override;
+  std::optional<double> GetOverrideZoomLevel(
+      content::WebContents* source) override;
+  void DidChangeCloseSignalInterceptStatus() override;
   void RequestMediaAccessPermission(
       content::WebContents* web_contents,
       const content::MediaStreamRequest& request,
@@ -260,6 +272,7 @@ class PrivilegedWebContents : public content::WebContentsDelegate,
   ui::UnownedUserDataHost unowned_user_data_host_;
   raw_ptr<EmbedderDelegate> embedder_delegate_ = nullptr;
   std::unique_ptr<PwcPermissionDelegate> permission_delegate_;
+  std::optional<double> override_zoom_level_;
 };
 
 }  // namespace pwc

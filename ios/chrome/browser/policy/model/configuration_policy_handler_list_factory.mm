@@ -12,6 +12,7 @@
 #import "components/autofill/core/common/autofill_prefs.h"
 #import "components/bookmarks/common/bookmark_pref_names.h"
 #import "components/bookmarks/managed/managed_bookmarks_policy_handler.h"
+#import "components/browsing_data/core/pref_names.h"
 #import "components/collaboration/public/pref_names.h"
 #import "components/commerce/core/pref_names.h"
 #import "components/component_updater/pref_names.h"
@@ -65,7 +66,9 @@
 #import "components/variations/pref_names.h"
 #import "components/variations/service/variations_service.h"
 #import "ios/chrome/browser/policy/model/browser_signin_policy_handler.h"
+#import "ios/chrome/browser/policy/model/developer_tools_policy_handler.h"
 #import "ios/chrome/browser/policy/model/gemini_spark_settings_policy_handler.h"
+#import "ios/chrome/browser/policy/model/network_prediction_policy_handler.h"
 #import "ios/chrome/browser/policy/model/new_tab_page_location_policy_handler.h"
 #import "ios/chrome/browser/policy/model/restrict_accounts_policy_handler.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
@@ -84,6 +87,12 @@ constexpr auto kSimplePolicyMap = std::to_array<PolicyToPreferenceMapEntry>({
   { policy::key::kAllowChromeDataInBackups,
     prefs::kAllowChromeDataInBackups,
     base::Value::Type::BOOLEAN },
+  { policy::key::kAllowDeletingBrowserHistory,
+    prefs::kAllowDeletingBrowserHistory,
+    base::Value::Type::BOOLEAN },
+  { policy::key::kAllowDinosaurEasterEgg,
+    prefs::kAllowDinosaurEasterEgg,
+    base::Value::Type::BOOLEAN },
   { policy::key::kAppStoreRatingEnabled,
     prefs::kAppStoreRatingPolicyEnabled,
     base::Value::Type::BOOLEAN },
@@ -101,6 +110,9 @@ constexpr auto kSimplePolicyMap = std::to_array<PolicyToPreferenceMapEntry>({
     base::Value::Type::BOOLEAN },
   { policy::key::kDisableSafeBrowsingProceedAnyway,
     prefs::kSafeBrowsingProceedAnywayDisabled,
+    base::Value::Type::BOOLEAN },
+  { policy::key::kDisableScreenshots,
+    policy::policy_prefs::kDisableScreenshots,
     base::Value::Type::BOOLEAN },
   { policy::key::kEditBookmarksEnabled,
     bookmarks::prefs::kEditBookmarksEnabled,
@@ -141,6 +153,9 @@ constexpr auto kSimplePolicyMap = std::to_array<PolicyToPreferenceMapEntry>({
   { policy::key::kPrintingEnabled,
     prefs::kPrintingEnabled,
     base::Value::Type::BOOLEAN },
+  { policy::key::kSafeBrowsingAllowlistDomains,
+    prefs::kSafeBrowsingAllowlistDomains,
+    base::Value::Type::LIST },
   { policy::key::kSafeBrowsingEnabled,
     prefs::kSafeBrowsingEnabled,
     base::Value::Type::BOOLEAN },
@@ -246,6 +261,9 @@ std::unique_ptr<policy::ConfigurationPolicyHandlerList> BuildPolicyHandlerList(
   }
 
   handlers->AddHandler(std::make_unique<policy::BooleanDisablingPolicyHandler>(
+      policy::key::kAllowDeletingBrowserHistory,
+      browsing_data::prefs::kDeleteBrowsingHistory));
+  handlers->AddHandler(std::make_unique<policy::BooleanDisablingPolicyHandler>(
       policy::key::kAutofillAddressEnabled,
       autofill::prefs::kAutofillProfileEnabled));
   handlers->AddHandler(std::make_unique<policy::BooleanDisablingPolicyHandler>(
@@ -253,6 +271,7 @@ std::unique_ptr<policy::ConfigurationPolicyHandlerList> BuildPolicyHandlerList(
       autofill::prefs::kAutofillCreditCardEnabled));
   handlers->AddHandler(
       std::make_unique<policy::BrowserSigninPolicyHandler>(chrome_schema));
+  handlers->AddHandler(std::make_unique<DeveloperToolsPolicyHandler>());
   handlers->AddHandler(
       std::make_unique<policy::RestrictAccountsPolicyHandler>(chrome_schema));
   handlers->AddHandler(std::make_unique<policy::DefaultSearchPolicyHandler>());
@@ -488,6 +507,8 @@ std::unique_ptr<policy::ConfigurationPolicyHandlerList> BuildPolicyHandlerList(
       prefs::kGeminiActOnWebBlockedForURLs));
 
   handlers->AddHandler(std::make_unique<GeminiSparkSettingsPolicyHandler>());
+
+  handlers->AddHandler(std::make_unique<NetworkPredictionPolicyHandler>());
 
   return handlers;
 }

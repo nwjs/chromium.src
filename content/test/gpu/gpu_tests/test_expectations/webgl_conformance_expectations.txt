@@ -99,8 +99,6 @@
 # tags: [ unsafe-webgpu-disabled unsafe-webgpu-enabled ]
 # Clang coverage
 # tags: [ clang-coverage no-clang-coverage ]
-# Skia Graphite
-# tags: [ graphite-enabled graphite-disabled ]
 # Memory capacity
 # tags: [ memory_lt_16gb memory_ge_16gb ]
 # results: [ Failure RetryOnFailure Skip Slow ]
@@ -375,6 +373,7 @@ crbug.com/1490427 [ fuchsia fuchsia-board-qemu-x64 ] conformance/textures/misc/t
 crbug.com/1490427 [ fuchsia fuchsia-board-qemu-x64 ] conformance/textures/video/tex-2d-alpha-alpha-unsigned_byte.html [ Skip ]
 crbug.com/1490427 [ fuchsia fuchsia-board-qemu-x64 passthrough ] WebglExtension_EXT_texture_mirror_clamp_to_edge [ Skip ]
 crbug.com/1490427 [ fuchsia fuchsia-board-qemu-x64 ] conformance/extensions/oes-texture-float-linear.html [ Skip ]
+crbug.com/352104898 [ fuchsia fuchsia-board-qemu-x64 ] conformance/extensions/webgl-compressed-texture-size-limit.html [ Slow ]
 
 # Linux Intel
 # Can occasionally kill machines. Appears to be tied to kernel version, so can
@@ -484,10 +483,6 @@ crbug.com/1361088 [ win amd-0x7340 angle-d3d9 passthrough ] conformance/textures
 ## Vulkan / Win / NVIDIA / Passthrough command decoder ##
 
 crbug.com/40786644 [ win11 nvidia angle-vulkan passthrough ] conformance/glsl/bugs/pow-with-constant-exponent-should-not-crash.html [ Failure ]
-crbug.com/572909266 [ win11 nvidia-0x2184 angle-vulkan passthrough ] conformance/ogles/GL/all/all_001_to_004.html [ RetryOnFailure ]
-crbug.com/572909266 [ win11 nvidia-0x2184 angle-vulkan passthrough ] conformance/ogles/GL/atan/atan_001_to_008.html [ RetryOnFailure ]
-crbug.com/572909266 [ win11 nvidia-0x2184 angle-vulkan passthrough ] conformance/ogles/GL/build/build_001_to_008.html [ RetryOnFailure ]
-crbug.com/572909266 [ win11 nvidia-0x2184 angle-vulkan passthrough ] conformance/ogles/GL/build/build_017_to_024.html [ RetryOnFailure ]
 crbug.com/572909266 [ win11 nvidia-0x2783 angle-vulkan passthrough ] conformance/ogles/GL/all/all_001_to_004.html [ RetryOnFailure ]
 crbug.com/572909266 [ win11 nvidia-0x2783 angle-vulkan passthrough ] conformance/ogles/GL/atan/atan_001_to_008.html [ RetryOnFailure ]
 crbug.com/572909266 [ win11 nvidia-0x2783 angle-vulkan passthrough ] conformance/ogles/GL/build/build_001_to_008.html [ RetryOnFailure ]
@@ -509,7 +504,6 @@ crbug.com/562980317 [ mac angle-metal debug ] conformance/extensions/webgl-compr
 
 ## Mac Intel failures ##
 
-crbug.com/527353878 [ amd-0x7340 angle-metal no-clang-coverage release sonoma ] conformance/extensions/khr-parallel-shader-compile.html [ RetryOnFailure ]
 crbug.com/527353878 [ angle-metal intel-0x3e9b sequoia ] conformance/extensions/khr-parallel-shader-compile.html [ RetryOnFailure ]
 
 ## Mac AMD failures ##
@@ -525,8 +519,6 @@ crbug.com/354627705 [ mac amd-0x7340 angle-metal ] conformance/extensions/webgl-
 ## Apple M2 ##
 
 crbug.com/537387984 [ mac apple-angle-metal-renderer:-apple-m2 asan ] conformance/glsl/misc/shader-with-for-loop.html [ Slow ]
-crbug.com/527353878 [ mac apple-angle-metal-renderer:-apple-m2 asan ] conformance/extensions/khr-parallel-shader-compile.html [ RetryOnFailure ]
-crbug.com/564887537 [ mac apple-angle-metal-renderer:-apple-m2 asan ] WebglExtension_ANGLE_instanced_arrays [ RetryOnFailure ]
 
 ####################
 # Linux failures   #
@@ -584,7 +576,6 @@ crbug.com/40236526 [ android android-pixel-6 no-passthrough ] conformance/render
 crbug.com/446122639 [ android android-pixel-10 ] WebglExtension_OES_texture_float_linear [ Failure ]
 crbug.com/446122639 [ android android-pixel-10 ] conformance/context/context-size-change.html [ Failure ]
 crbug.com/446122639 [ android android-pixel-10 ] conformance/glsl/functions/glsl-function-cross.html [ Failure ]
-crbug.com/551573368 [ android android-pixel-10 ] conformance/glsl/variables/glsl-built-ins.html [ Failure ]
 crbug.com/446122639 [ android android-pixel-10 ] conformance/ogles/GL/build/build_009_to_016.html [ Failure ]
 crbug.com/446122639 [ android android-pixel-10 ] conformance/rendering/gl-scissor-fbo-test.html [ Failure ]
 # New failures from OS upgrade.
@@ -594,9 +585,7 @@ crbug.com/513192891 [ android android-pixel-10 angle-opengles ] conformance/rend
 
 crbug.com/558993697 [ android android-pixel-11-pro-xl ] WebglExtension_OES_texture_float_linear [ Failure ]
 crbug.com/558993697 [ android android-pixel-11-pro-xl ] conformance/glsl/functions/glsl-function-cross.html [ Failure ]
-crbug.com/576731808 [ android android-pixel-11-pro-xl angle-opengles passthrough ] conformance/misc/uninitialized-test.html [ Failure ]
 crbug.com/558993697 [ android android-pixel-11-pro-xl ] conformance/offscreencanvas/offscreencanvas-transfer-image-bitmap.html [ Failure ]
-crbug.com/576731808 [ android android-pixel-11-pro-xl angle-opengles passthrough ] conformance/textures/misc/tex-input-validation.html [ Failure ]
 
 ## Misc failures ##
 
@@ -662,7 +651,6 @@ crbug.com/541251909 [ linux amd display-server-wayland ] conformance/extensions/
 crbug.com/577119296 [ linux intel-0x4680 display-server-wayland angle-opengles ] WebglExtension_EXT_shader_texture_lod [ Failure ]
 crbug.com/577119296 [ linux intel-0x4680 display-server-wayland ] conformance/extensions/ext-sRGB.html [ Failure ]
 crbug.com/563391402 [ linux nvidia-0x2783 display-server-wayland ] WebglExtension_WEBGL_draw_buffers [ Failure ]
-crbug.com/563391402 [ linux nvidia-0x2783 display-server-wayland ] conformance/extensions/ext-color-buffer-half-float.html [ Failure ]
 crbug.com/563391402 [ linux nvidia-0x2783 display-server-wayland ] conformance/glsl/bugs/vector-matrix-constructor-scalarization.html [ Failure ]
 crbug.com/563391402 [ linux nvidia-0x2783 display-server-wayland ] conformance/rendering/draw-arrays-out-of-bounds.html [ Failure ]
 

@@ -66,6 +66,7 @@
 #include "third_party/blink/public/platform/web_file_system_type.h"
 #include "third_party/blink/public/web/web_history_commit_type.h"
 #include "third_party/blink/public/web/web_local_frame.h"
+#include "third_party/blink/public/web/web_local_frame_metrics_observer.h"
 #include "third_party/blink/public/web/web_local_frame_observer.h"
 #include "third_party/blink/public/web/web_navigation_control.h"
 #include "third_party/blink/public/web/web_performance_metrics_for_nested_contexts.h"
@@ -78,6 +79,7 @@
 #include "third_party/blink/renderer/core/frame/web_remote_frame_impl.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
 
 namespace blink {
@@ -86,6 +88,8 @@ class ChromePrintContext;
 class FindInPage;
 class LocalFrameClientImpl;
 class ResourceError;
+class ResourceRequest;
+class ResourceResponse;
 class ScrollableArea;
 class StorageKey;
 class TextFinder;
@@ -108,7 +112,7 @@ struct ContextMenuData;
 struct WebAssociatedURLLoaderOptions;
 struct WebPrintParams;
 
-// Implementation of WebFrame, note that this is a reference counted object.
+// Implementation of WebFrame for local frames.
 class CORE_EXPORT WebLocalFrameImpl final
     : public GarbageCollected<WebLocalFrameImpl>,
       public WebNavigationControl {
@@ -309,10 +313,9 @@ class CORE_EXPORT WebLocalFrameImpl final
   void UsageCountChromeCSI(const WebString& metric) override;
   bool DispatchedPagehideAndStillHidden() const override;
 #if BUILDFLAG(IS_ANDROID)
-  void PostEmbedderMessageEvent(
-      const WebSecurityOrigin& target_origin,
-      std::vector<MessagePortDescriptor> ports,
-      base::UnsafeSharedMemoryRegion region) override;
+  void PostEmbedderMessageEvent(const WebSecurityOrigin& target_origin,
+                                std::vector<MessagePortDescriptor> ports,
+                                base::UnsafeSharedMemoryRegion region) override;
 #endif
   FrameScheduler* Scheduler() const override;
   scheduler::WebAgentGroupScheduler* GetAgentGroupScheduler() const override;
@@ -366,8 +369,6 @@ class CORE_EXPORT WebLocalFrameImpl final
       const std::vector<uint32_t>* pages = nullptr) override;
   gfx::Rect GetSelectionBoundsRectForTesting() const override;
   gfx::Point GetPositionInViewportForTesting() const override;
-  void WasHidden() override;
-  void WasShown() override;
   void SetAllowsCrossBrowsingInstanceFrameLookup() override;
   void NotifyUserActivation(
       mojom::blink::UserActivationNotificationType notification_type) override;
@@ -550,7 +551,6 @@ class CORE_EXPORT WebLocalFrameImpl final
   void DidCommitLoad();
   void DidFailLoad(const ResourceError&, WebHistoryCommitType);
   void DidFinish();
-  void DidFinishLoadForPrinting();
 
   void SetClient(WebLocalFrameClient* client) { client_ = client; }
 
@@ -606,8 +606,51 @@ class CORE_EXPORT WebLocalFrameImpl final
   // Functions to add and remove observers for this object.
   void AddObserver(WebLocalFrameObserver* observer);
   void RemoveObserver(WebLocalFrameObserver* observer);
+  void AddMetricsObserver(WebLocalFrameMetricsObserver* observer);
+  void RemoveMetricsObserver(WebLocalFrameMetricsObserver* observer);
 
   void WillSendSubmitEvent(const WebFormElement& form);
+  void WasHidden();
+  void WasShown();
+  void DidSetPageLifecycleState(BFCacheStateChange bfcache_change);
+  void OnMainFrameRectangleChanged(const gfx::Rect& main_frame_rect);
+  void OnMainFrameViewportRectangleChanged(
+      const gfx::Rect& main_frame_viewport_rect);
+  void OnMainFrameAdRectangleChanged(int element_id, const gfx::Rect& ad_rect);
+  void ResetMainFrameRects();
+  void DidChangePerformanceTiming();
+  void DidObserveUserInteraction(base::TimeTicks max_event_start,
+                                 base::TimeTicks max_event_queued_main_thread,
+                                 base::TimeTicks max_event_processing_start,
+                                 base::TimeTicks max_event_commit_finish,
+                                 base::TimeTicks max_event_end,
+                                 uint64_t interaction_offset,
+                                 uint64_t performance_timeline_navigation_id);
+  void DidChangeCpuTiming(base::TimeDelta time, base::TimeDelta ad_time);
+  void DidObserveLoadingBehavior(LoadingBehaviorFlag behavior);
+  void DidObserveJavaScriptFrameworks(
+      const JavaScriptFrameworkDetectionResult& result);
+  void DidObserveSubresourceLoad(
+      const SubresourceLoadMetrics& subresource_load_metrics);
+  void DidObserveNewFeatureUsage(const UseCounterFeature& feature);
+  void DidLoadResourceFromMemoryCache(const ResourceRequest& request,
+                                      const ResourceResponse& response);
+  void DidObserveSoftNavigation(SoftNavigationMetricsForReporting metrics);
+  void DidObserveSoftNavigationFirstContentfulPaint(
+      uint64_t performance_timeline_navigation_id,
+      base::TimeDelta first_contentful_paint);
+  void DidObserveSoftLargestContentfulPaint(
+      const LargestContentfulPaintDetailsForReporting& lcp);
+  void DidObserveLayoutShift(double score,
+                             bool after_input_or_scroll,
+                             uint64_t performance_timeline_navigation_id);
+  void DidAddMessageToConsole(const WebConsoleMessage& message,
+                              const WebString& source_name,
+                              unsigned source_line,
+                              const WebString& stack_trace);
+  void OnStop();
+  void ScriptedPrint();
+  void DidFinishLoadForPrinting();
 
  protected:
   // WebLocalFrame protected overrides:
@@ -762,8 +805,16 @@ class CORE_EXPORT WebLocalFrameImpl final
 
   Member<HistoryItem> current_history_item_;
 
-  // All the registered observers.
-  base::ObserverList<WebLocalFrameObserver, true> observers_;
+  // Used for tracking a frame's main frame document rectangle and viewport
+  // rectangle and notifying metrics observers when they change.
+  std::optional<gfx::Rect> main_frame_rect_;
+  std::optional<gfx::Rect> main_frame_viewport_rect_;
+
+  // All the registered observers. Reentrancy is allowed because an observer
+  // callback (e.g. WillSendSubmitEvent) can trigger Blink operations that log
+  // console messages or otherwise notify observers again.
+  base::ReentrantObserverList<WebLocalFrameObserver, true> observers_;
+  base::ObserverList<WebLocalFrameMetricsObserver, true> metrics_observers_;
 };
 
 template <>

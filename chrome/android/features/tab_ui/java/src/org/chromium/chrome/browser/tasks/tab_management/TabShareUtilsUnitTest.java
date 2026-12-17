@@ -31,6 +31,7 @@ import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.google_apis.gaia.GaiaId;
 
 /** Unit tests for {@link TabShareUtils}. */
@@ -52,7 +53,8 @@ public class TabShareUtilsUnitTest {
     @Mock TabGroupSyncService mTabGroupSyncService;
     @Mock IdentityManager mIdentityManager;
 
-    private final LocalTabGroupId mLocalTabGroupId = new LocalTabGroupId(TAB_GROUP_ID);
+    private final LocalTabGroupId mLocalTabGroupId =
+            new LocalTabGroupId(TabGroupId.fromRawToken(TAB_GROUP_ID));
     private SavedTabGroup mSavedTabGroup;
     private GroupDataOrFailureOutcome mGroupDataOutcome;
 
@@ -75,7 +77,7 @@ public class TabShareUtilsUnitTest {
         mSavedTabGroup.collaborationId = COLLABORATION_ID;
 
         when(mTabModel.getTabById(TAB_ID)).thenReturn(mTab);
-        when(mTab.getTabGroupId()).thenReturn(TAB_GROUP_ID);
+        when(mTab.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID));
 
         when(mTabGroupSyncService.getGroup(mLocalTabGroupId)).thenReturn(mSavedTabGroup);
 
@@ -97,7 +99,7 @@ public class TabShareUtilsUnitTest {
 
         when(mTab.getTabGroupId()).thenReturn(null);
         assertNull(TabShareUtils.getCollaborationIdOrNull(TAB_ID, mTabModel, mTabGroupSyncService));
-        when(mTab.getTabGroupId()).thenReturn(TAB_GROUP_ID);
+        when(mTab.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID));
 
         when(mTabGroupSyncService.getGroup(mLocalTabGroupId)).thenReturn(null);
         assertNull(TabShareUtils.getCollaborationIdOrNull(TAB_ID, mTabModel, mTabGroupSyncService));

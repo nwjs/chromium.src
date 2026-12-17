@@ -8,6 +8,8 @@ source_set("container_mediator") {
     "gemini_container_mediator.mm",
     "gemini_container_mediator_delegate.h",
     "gemini_container_mediator_event_handler.h",
+    "gemini_container_snackbar_manager.h",
+    "gemini_container_snackbar_manager.mm",
     "gemini_container_ui_state_manager.h",
     "gemini_container_ui_state_manager.mm",
   ]
@@ -21,7 +23,6 @@ source_set("container_mediator") {
   deps = [
     ":actor_task_store",
     "//base",
-    "//components/actor/core",
     "//components/feature_engagement/public",
     "//components/prefs",
     "//components/prefs/ios",
@@ -33,9 +34,6 @@ source_set("container_mediator") {
     "//ios/chrome/browser/feature_engagement/model",
     "//ios/chrome/browser/fullscreen/public:metrics",
     "//ios/chrome/browser/fullscreen/ui_bundled",
-    "//ios/chrome/browser/intelligence/actor/model",
-    "//ios/chrome/browser/intelligence/actor/public:actor_task_ui_protocols",
-    "//ios/chrome/browser/intelligence/actor/public:actor_types",
     "//ios/chrome/browser/intelligence/actor/ui",
     "//ios/chrome/browser/intelligence/bwg/metrics",
     "//ios/chrome/browser/intelligence/bwg/model:config",
@@ -61,6 +59,7 @@ source_set("container_mediator") {
     "//ios/chrome/browser/shared/public/commands",
     "//ios/chrome/browser/shared/public/features",
     "//ios/chrome/browser/shared/public/snackbar",
+    "//ios/chrome/browser/shared/ui/util/identity_snackbar:utils",
     "//ios/chrome/browser/signin/model",
     "//ios/chrome/browser/signin/model:authentication_service",
     "//ios/chrome/browser/signin/model:system_identity",
@@ -71,18 +70,70 @@ source_set("container_mediator") {
   ]
 }
 
+source_set("actuation_worklog_builders") {
+  sources = [
+    "gemini_actuation_worklog_builders.h",
+    "gemini_actuation_worklog_builders.mm",
+  ]
+  deps = [
+    "//ios/chrome/app/strings",
+    "//ios/chrome/browser/intelligence/actor/public:actor_types",
+    "//ios/chrome/browser/intelligence/actor/ui",
+    "//ios/chrome/browser/intelligence/bwg/model",
+    "//ios/chrome/browser/intelligence/bwg/model:custom_ui",
+    "//ios/chrome/browser/shared/ui/symbols",
+    "//ui/base",
+  ]
+}
+
+source_set("inline_worklog_view_provider") {
+  sources = [
+    "gemini_inline_worklog_view_provider.h",
+    "gemini_inline_worklog_view_provider.mm",
+  ]
+  public_deps = [ "//ios/chrome/browser/intelligence/bwg/model:custom_ui" ]
+  deps = [
+    ":actuation_worklog_builders",
+    "//base",
+    "//ios/chrome/browser/intelligence/actor/coordinator:actor_task_data_source",
+    "//ios/chrome/browser/intelligence/actor/coordinator:worklog_entries_diff",
+    "//ios/chrome/browser/intelligence/actor/ui",
+  ]
+  frameworks = [ "UIKit.framework" ]
+}
+
+source_set("confirmation_card_view_provider") {
+  sources = [
+    "gemini_confirmation_card_view_provider.h",
+    "gemini_confirmation_card_view_provider.mm",
+  ]
+  public_deps = [ "//ios/chrome/browser/intelligence/bwg/model:custom_ui" ]
+  deps = [
+    "//base",
+    "//ios/chrome/app/strings",
+    "//ios/chrome/browser/intelligence/actor/ui",
+    "//ios/chrome/browser/intelligence/bwg/utils:constants",
+    "//ios/public/provider/chrome/browser/bwg:gemini_api",
+    "//ui/base",
+  ]
+}
+
 source_set("actor_task_store") {
   sources = [
     "gemini_actor_task_store.h",
     "gemini_actor_task_store.mm",
+    "gemini_actor_task_store_manager.h",
+    "gemini_actor_task_store_manager.mm",
   ]
   public_deps = [
-    "//ios/chrome/browser/intelligence/actor/public:actor_task_data_source",
+    "//ios/chrome/browser/intelligence/actor/coordinator:actor_task_data_source",
     "//ios/chrome/browser/intelligence/actor/public:actor_task_ui_protocols",
     "//ios/chrome/browser/intelligence/actor/public:actor_types",
   ]
   deps = [
+    ":actuation_worklog_builders",
     "//base",
+    "//components/actor/core",
     "//components/autofill/core/browser",
     "//components/autofill/ios/browser",
     "//ios/chrome/app/strings",
@@ -104,7 +155,9 @@ source_set("coordinator") {
     "gemini_web_modal_coordinator.mm",
   ]
   deps = [
+    ":confirmation_card_view_provider",
     ":container_mediator",
+    ":inline_worklog_view_provider",
     "//base",
     "//components/feature_engagement/public",
     "//components/google/core/common",
@@ -129,6 +182,7 @@ source_set("coordinator") {
     "//ios/chrome/browser/intelligence/bwg/model",
     "//ios/chrome/browser/intelligence/bwg/model:browser_agent",
     "//ios/chrome/browser/intelligence/bwg/model:config",
+    "//ios/chrome/browser/intelligence/bwg/model:custom_ui",
     "//ios/chrome/browser/intelligence/bwg/model:gemini_service",
     "//ios/chrome/browser/intelligence/bwg/model:gemini_service_factory",
     "//ios/chrome/browser/intelligence/bwg/model:tab_helper",
@@ -168,18 +222,26 @@ source_set("coordinator") {
 source_set("unit_tests") {
   testonly = true
   sources = [
+    "gemini_actor_task_store_manager_unittest.mm",
     "gemini_actor_task_store_unittest.mm",
+    "gemini_actuation_worklog_builders_unittest.mm",
+    "gemini_confirmation_card_view_provider_unittest.mm",
     "gemini_container_coordinator_unittest.mm",
     "gemini_container_mediator_unittest.mm",
+    "gemini_container_snackbar_manager_unittest.mm",
     "gemini_container_ui_state_manager_unittest.mm",
     "gemini_entry_flow_coordinator_unittest.mm",
+    "gemini_inline_worklog_view_provider_unittest.mm",
     "gemini_web_modal_coordinator_unittest.mm",
   ]
 
   deps = [
     ":actor_task_store",
+    ":actuation_worklog_builders",
+    ":confirmation_card_view_provider",
     ":container_mediator",
     ":coordinator",
+    ":inline_worklog_view_provider",
     "//base",
     "//base/test:test_support",
     "//components/actor/core",
@@ -206,8 +268,10 @@ source_set("unit_tests") {
     "//ios/chrome/browser/assistant/ui",
     "//ios/chrome/browser/assistant/ui:detent",
     "//ios/chrome/browser/feature_engagement/model",
+    "//ios/chrome/browser/fullscreen/model",
     "//ios/chrome/browser/fullscreen/public:metrics",
     "//ios/chrome/browser/fullscreen/ui_bundled/test",
+    "//ios/chrome/browser/intelligence/actor/coordinator:actor_task_data_source",
     "//ios/chrome/browser/intelligence/actor/model",
     "//ios/chrome/browser/intelligence/actor/public:actor_task_ui_protocols",
     "//ios/chrome/browser/intelligence/actor/public:actor_types",
@@ -218,7 +282,9 @@ source_set("unit_tests") {
     "//ios/chrome/browser/intelligence/bwg/model",
     "//ios/chrome/browser/intelligence/bwg/model:browser_agent",
     "//ios/chrome/browser/intelligence/bwg/model:config",
+    "//ios/chrome/browser/intelligence/bwg/model:custom_ui",
     "//ios/chrome/browser/intelligence/bwg/model:gateway_manager",
+    "//ios/chrome/browser/intelligence/bwg/model:gemini_capabilities_manager_factory",
     "//ios/chrome/browser/intelligence/bwg/model:gemini_service_factory",
     "//ios/chrome/browser/intelligence/bwg/model:page_context",
     "//ios/chrome/browser/intelligence/bwg/model:tab_helper",
@@ -230,6 +296,7 @@ source_set("unit_tests") {
     "//ios/chrome/browser/intelligence/features",
     "//ios/chrome/browser/intelligence/proto_wrappers",
     "//ios/chrome/browser/intelligence/proto_wrappers:test_support",
+    "//ios/chrome/browser/intelligence/ui",
     "//ios/chrome/browser/intelligence/zero_state_suggestions",
     "//ios/chrome/browser/intelligence/zero_state_suggestions/ui",
     "//ios/chrome/browser/ntp/model",
@@ -247,6 +314,7 @@ source_set("unit_tests") {
     "//ios/chrome/browser/shared/public/commands",
     "//ios/chrome/browser/shared/public/features",
     "//ios/chrome/browser/shared/public/snackbar",
+    "//ios/chrome/browser/shared/ui/symbols",
     "//ios/chrome/browser/signin/model",
     "//ios/chrome/browser/signin/model:authentication_service",
     "//ios/chrome/browser/signin/model:authentication_service_factory",
@@ -259,6 +327,7 @@ source_set("unit_tests") {
     "//ios/chrome/browser/url_loading/model:test_support",
     "//ios/chrome/browser/web/model/web_view_proxy",
     "//ios/chrome/test:test_support",
+    "//ios/chrome/test/app:test_support",
     "//ios/public/provider/chrome/browser/bwg:gemini_api",
     "//ios/web/public",
     "//ios/web/public/test",

@@ -4,6 +4,7 @@
 
 #include "chrome/browser/background/glic/glic_background_mode_manager.h"
 
+#include "base/functional/callback_helpers.h"
 #include "base/test/run_until.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
@@ -11,10 +12,10 @@
 #include "chrome/browser/glic/glic_profile_manager.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/glic/public/glic_provider.h"
-#include "chrome/browser/glic/public/glic_provider_latch.h"
 #include "chrome/browser/glic/test_support/glic_browser_test.h"
 #include "chrome/browser/glic/test_support/scoped_glic_provider_override.h"
 #include "chrome/browser/global_features.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_test_util.h"
@@ -82,6 +83,49 @@ IN_PROC_BROWSER_TEST_F(GlicBackgroundModeManagerBrowserTest,
   }));
 }
 
+IN_PROC_BROWSER_TEST_F(GlicBackgroundModeManagerBrowserTest,
+                       DoesNotEnterBackgroundModeWhenTryingToQuit) {
+  auto* keep_alive_registry = KeepAliveRegistry::GetInstance();
+  auto* profile_manager = g_browser_process->profile_manager();
+  auto* background_manager =
+      g_browser_process->GetFeatures()->glic_background_mode_manager();
+  ASSERT_TRUE(background_manager);
+  Profile* profile = GetProfile();
+
+  g_browser_process->local_state()->SetBoolean(
+      prefs::kGlicHotkeyGlobalScopeEnabled, false);
+  g_browser_process->local_state()->SetBoolean(prefs::kGlicLauncherEnabled,
+                                               false);
+  ASSERT_FALSE(
+      keep_alive_registry->IsOriginRegistered(KeepAliveOrigin::GLIC_LAUNCHER));
+  ASSERT_FALSE(profile_manager->HasKeepAliveForTesting(
+      profile, ProfileKeepAliveOrigin::kGlicView));
+
+  // Simulate an asynchronous callback (such as OAuth authentication completing)
+  // arriving after browser shutdown has started.
+  browser_shutdown::SetTryingToQuit(true);
+  base::ScopedClosureRunner reset_trying_to_quit(
+      base::BindOnce([]() { browser_shutdown::SetTryingToQuit(false); }));
+
+  g_browser_process->local_state()->SetBoolean(
+      prefs::kGlicHotkeyGlobalScopeEnabled, true);
+  g_browser_process->local_state()->SetBoolean(prefs::kGlicLauncherEnabled,
+                                               true);
+  background_manager->EnterBackgroundMode(/*show_status_icon=*/true);
+
+  EXPECT_FALSE(
+      keep_alive_registry->IsOriginRegistered(KeepAliveOrigin::GLIC_LAUNCHER));
+  EXPECT_FALSE(profile_manager->HasKeepAliveForTesting(
+      profile, ProfileKeepAliveOrigin::kGlicView));
+  EXPECT_EQ(background_manager->GetStatusIconForTesting(), nullptr);
+  EXPECT_TRUE(background_manager->RegisteredHotkeyForTesting().empty());
+
+  g_browser_process->local_state()->SetBoolean(
+      prefs::kGlicHotkeyGlobalScopeEnabled, false);
+  g_browser_process->local_state()->SetBoolean(prefs::kGlicLauncherEnabled,
+                                               false);
+}
+
 // ChromeOS does not support creating multiple profiles without user session
 // setup.
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -139,8 +183,6 @@ IN_PROC_BROWSER_TEST_F(GlicBackgroundModeManagerGeminiEnterpriseBrowserTest,
   auto* keep_alive_registry = KeepAliveRegistry::GetInstance();
   auto* profile_manager = g_browser_process->profile_manager();
   Profile* profile = GetProfile();
-  ASSERT_EQ(GlicProviderLatch::GetProvider(*profile),
-            GlicProvider::kGeminiEnterprise);
   ASSERT_TRUE(GlicEnabling::IsEnabledAndConsentForProfile(profile));
 
   // Neither the launcher pref nor the global hotkey scope enables the OS

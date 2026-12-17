@@ -30,6 +30,7 @@
 
 #include "third_party/blink/renderer/core/html/forms/multiple_fields_temporal_input_type_view.h"
 
+#include "base/no_destructor.h"
 #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
 #include "third_party/blink/renderer/core/css/style_change_reason.h"
 #include "third_party/blink/renderer/core/css_value_keywords.h"
@@ -178,7 +179,8 @@ inline bool MultipleFieldsTemporalInputTypeView::ContainsFocusedShadowElement()
 }
 
 void MultipleFieldsTemporalInputTypeView::DidBlurFromControl(
-    mojom::blink::FocusType focus_type) {
+    mojom::blink::FocusType focus_type,
+    BlurEventBehavior blur_event_behavior) {
   // We don't need to call blur(). This function is called when control
   // lost focus.
 
@@ -186,7 +188,11 @@ void MultipleFieldsTemporalInputTypeView::DidBlurFromControl(
     return;
   EventQueueScope scope;
   // Remove focus ring by CSS "focus" pseudo-class.
-  GetElement().SetFocused(false, focus_type, BlurEventBehavior::kFire);
+  if (!RuntimeEnabledFeatures::
+          ForwardBlurEventBehaviorInTemporalInputsEnabled()) {
+    blur_event_behavior = BlurEventBehavior::kFire;
+  }
+  GetElement().SetFocused(false, focus_type, blur_event_behavior);
 }
 
 void MultipleFieldsTemporalInputTypeView::DidFocusOnControl(
@@ -567,9 +573,9 @@ void MultipleFieldsTemporalInputTypeView::UpdateView() {
 
   input_type_->SetupLayoutParameters(layout_parameters, date);
 
-  DEFINE_STATIC_LOCAL(AtomicString, datetimeformat_attr,
-                      (AtomicString::FromLiteral<"datetimeformat">()));
-  edit->setAttribute(datetimeformat_attr,
+  static base::NoDestructor<AtomicString> datetimeformat_attr(
+      AtomicString::FromLiteral<"datetimeformat">());
+  edit->setAttribute(*datetimeformat_attr,
                      AtomicString(layout_parameters.date_time_format),
                      ASSERT_NO_EXCEPTION);
   const AtomicString pattern = edit->FastGetAttribute(html_names::kPatternAttr);

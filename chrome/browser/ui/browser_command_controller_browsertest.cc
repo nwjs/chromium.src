@@ -15,15 +15,19 @@
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "base/test/test_future.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/glic/glic_pref_names.h"
+#include "chrome/browser/glic/public/glic_invoke_options.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
+#include "chrome/browser/glic/public/glic_side_panel_coordinator.h"
 #include "chrome/browser/glic/public/service/glic_instance_coordinator.h"
+#include "chrome/browser/glic/service/glic_instance_impl.h"
 #include "chrome/browser/glic/test_support/glic_test_environment.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
@@ -71,7 +75,7 @@
 #include "components/bookmarks/common/bookmark_bar_visibility_state.h"
 #include "components/bookmarks/common/bookmark_pref_names.h"
 #include "components/bookmarks/test/bookmark_test_helpers.h"
-#include "components/enterprise/isolated_mode/isolated_mode_features.h"
+#include "components/enterprise/isolated_mode/scoped_isolated_mode_override_for_testing.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/optimization_guide/core/feature_registry/feature_registration.h"
 #include "components/policy/core/common/policy_pref_names.h"
@@ -83,7 +87,6 @@
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
-#include "components/sync/base/features.h"
 #include "components/translate/core/browser/language_state.h"
 #include "components/translate/core/browser/translate_manager.h"
 #include "content/public/test/browser_test.h"
@@ -99,12 +102,11 @@
 #include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
-#include "chrome/test/base/scoped_channel_override.h"
-#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
-
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 #include "chrome/browser/signin/dice_tab_helper.h"
+#include "chrome/browser/ui/signin/signin_view_controller.h"
+#include "chrome/browser/ui/webui/signin/signin_url_utils.h"
+#include "components/signin/public/base/signin_switches.h"
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -115,8 +117,10 @@
 #include "ash/wm/window_pin_util.h"
 #include "base/check_deref.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "chrome/browser/ash/boca/on_task/on_task_locked_controller.h"
 #include "chrome/browser/ash/login/test/guest_session_mixin.h"
+#include "chrome/browser/glic/host/glic.mojom.h"
 #include "chrome/browser/ttc/app/public/audio_controller.h"
 #include "chrome/browser/ttc/core/features.h"
 #include "chrome/browser/ttc/core/test_utils.h"
@@ -804,7 +808,7 @@ class BrowserCommandControllerBrowserTestLockedFullscreen
     command_controller->ExtensionStateChanged();
     command_controller->FindBarVisibilityChanged();
     command_controller->ZoomStateChanged();
-    command_controller->UpdateReloadStopState(
+    command_controller->LoadingStateChanged(
         /*is_loading=*/true,
         /*force=*/false);
   }
@@ -843,11 +847,6 @@ class BrowserCommandControllerBrowserTestLockedFullscreen
     }
   }
 
-  CommandUpdater* GetCommandUpdater() {
-    return chrome::BrowserCommandController::From(browser())
-        ->command_updater_.get();
-  }
-
  private:
   void OpenUrlWithDisposition(GURL url,
                               ui::mojom::WindowOpenDisposition disposition) {
@@ -862,7 +861,6 @@ class BrowserCommandControllerBrowserTestLockedFullscreen
 IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
                        WhenNotLockedForOnTask) {
   SetLockedForOnTask(false);
-  CommandUpdater* const command_updater = GetCommandUpdater();
   auto* const command_controller =
       chrome::BrowserCommandController::From(browser());
 
@@ -877,7 +875,7 @@ IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
 
   // Go through all the command ids and ensure only allowlisted commands are
   // enabled.
-  for (int id : command_updater->GetAllIds()) {
+  for (int id : command_controller->GetAllIds()) {
     bool is_command_allowlisted = std::ranges::contains(kAllowlistedIds, id);
     EXPECT_EQ(command_controller->IsCommandEnabled(id), is_command_allowlisted)
         << "Command " << id << " failed to meet enabled state expectation";
@@ -893,7 +891,6 @@ IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
 IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
                        CommandsRemainDisabledWhenNotLockedForOnTask) {
   SetLockedForOnTask(false);
-  CommandUpdater* const command_updater = GetCommandUpdater();
   chrome::BrowserCommandController* const controller =
       chrome::BrowserCommandController::From(browser());
 
@@ -916,7 +913,7 @@ IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
 
   // Commands must be disabled initially upon entering locked fullscreen.
   for (int id : kRestrictedCommands) {
-    EXPECT_FALSE(command_updater->IsCommandEnabled(id))
+    EXPECT_FALSE(controller->IsCommandEnabled(id))
         << "Command " << id
         << " should be disabled initially in locked fullscreen";
   }
@@ -933,7 +930,7 @@ IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
 
   // Commands must remain disabled in locked fullscreen mode.
   for (int id : kRestrictedCommands) {
-    EXPECT_FALSE(command_updater->IsCommandEnabled(id))
+    EXPECT_FALSE(controller->IsCommandEnabled(id))
         << "Command " << id << " should remain disabled in locked fullscreen";
   }
 }
@@ -944,7 +941,6 @@ IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
 IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
                        CommandsRemainRestrictedWhenLockedForOnTask) {
   SetLockedForOnTask(true);
-  CommandUpdater* const command_updater = GetCommandUpdater();
   chrome::BrowserCommandController* const controller =
       chrome::BrowserCommandController::From(browser());
 
@@ -959,7 +955,7 @@ IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
       IDC_CLOSE_FIND_OR_STOP,
   };
   for (int id : kFindCommands) {
-    EXPECT_TRUE(command_updater->IsCommandEnabled(id))
+    EXPECT_TRUE(controller->IsCommandEnabled(id))
         << "Command " << id
         << " should be enabled initially when locked for OnTask";
   }
@@ -971,7 +967,7 @@ IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
       IDC_MUTE_TARGET_SITE, IDC_OPEN_GLIC,
   };
   for (int id : kRestrictedCommands) {
-    EXPECT_FALSE(command_updater->IsCommandEnabled(id))
+    EXPECT_FALSE(controller->IsCommandEnabled(id))
         << "Command " << id
         << " should be disabled initially when locked for OnTask";
   }
@@ -989,11 +985,11 @@ IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
   // Find commands must remain enabled when locked for OnTask, while restricted
   // commands remain disabled.
   for (int id : kFindCommands) {
-    EXPECT_TRUE(command_updater->IsCommandEnabled(id))
+    EXPECT_TRUE(controller->IsCommandEnabled(id))
         << "Command " << id << " should remain enabled when locked for OnTask";
   }
   for (int id : kRestrictedCommands) {
-    EXPECT_FALSE(command_updater->IsCommandEnabled(id))
+    EXPECT_FALSE(controller->IsCommandEnabled(id))
         << "Command " << id << " should remain disabled when locked for OnTask";
   }
 }
@@ -1001,7 +997,6 @@ IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
 IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
                        WhenLockedForOnTask) {
   SetLockedForOnTask(true);
-  CommandUpdater* const command_updater = GetCommandUpdater();
   auto* const command_controller =
       chrome::BrowserCommandController::From(browser());
 
@@ -1031,7 +1026,7 @@ IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
 
   // Go through all the command ids and ensure only allowlisted commands are
   // enabled.
-  for (int id : command_updater->GetAllIds()) {
+  for (int id : command_controller->GetAllIds()) {
     bool is_command_allowlisted = std::ranges::contains(kAllowlistedIds, id);
     EXPECT_EQ(command_controller->IsCommandEnabled(id), is_command_allowlisted)
         << "Command " << id << " failed to meet enabled state expectation";
@@ -1044,7 +1039,6 @@ IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
 
 IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
                        WhenLockedForOnTaskPaused) {
-  CommandUpdater* const command_updater = GetCommandUpdater();
   auto* const command_controller =
       chrome::BrowserCommandController::From(browser());
 
@@ -1068,7 +1062,7 @@ IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreen,
 
   // Go through all the command ids and ensure only allowlisted commands are
   // enabled.
-  for (int id : command_updater->GetAllIds()) {
+  for (int id : command_controller->GetAllIds()) {
     bool is_command_allowlisted = std::ranges::contains(kAllowlistedIds, id);
     EXPECT_EQ(command_controller->IsCommandEnabled(id), is_command_allowlisted)
         << "Command " << id << " failed to meet enabled state expectation";
@@ -1181,6 +1175,172 @@ IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreenTtc,
 INSTANTIATE_TEST_SUITE_P(All,
                          BrowserCommandControllerBrowserTestLockedFullscreenTtc,
                          testing::Bool());
+
+class BrowserCommandControllerBrowserTestLockedFullscreenGlic
+    : public BrowserCommandControllerBrowserTestLockedFullscreen {
+ public:
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    BrowserCommandControllerBrowserTestLockedFullscreen::SetUpCommandLine(
+        command_line);
+    command_line->AppendSwitch(::switches::kGlicDev);
+  }
+
+  void SetUpOnMainThread() override {
+    BrowserCommandControllerBrowserTestLockedFullscreen::SetUpOnMainThread();
+    PrefService* profile_prefs = browser()->GetProfile()->GetPrefs();
+    profile_prefs->SetInteger(
+        optimization_guide::prefs::kGeminiSettings,
+        std::to_underlying(
+            optimization_guide::prefs::GeminiSettingsPolicyState::kEnabled));
+    glic_service().enabling().SetCompletedFre(
+        glic::prefs::FreStatus::kCompleted);
+  }
+
+ protected:
+  glic::GlicKeyedService& glic_service() {
+    return CHECK_DEREF(glic::GlicKeyedService::Get(browser()->GetProfile()));
+  }
+
+  void MarkInstanceNonBlank(tabs::TabInterface* tab) {
+    auto* instance = static_cast<glic::GlicInstanceImpl*>(
+        glic_service().GetInstanceForTab(tab));
+    ASSERT_NE(instance, nullptr);
+    instance->OnUserInputSubmitted(glic::mojom::WebClientMode::kText,
+                                   glic::mojom::PromptType::kUnspecified);
+  }
+
+ private:
+  glic::GlicTestEnvironment glic_test_environment_;
+};
+
+IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreenGlic,
+                       ClosesGlicAcrossWindowsAndTabsOnLock) {
+  // Open Glic on a tab in the locking browser window, then switch to a new
+  // foreground tab so Glic is on a background tab (Path 2).
+  EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_OPEN_GLIC));
+  tabs::TabInterface* locked_bg_tab =
+      browser()->tab_strip_model()->GetActiveTab();
+  ASSERT_TRUE(locked_bg_tab);
+  MarkInstanceNonBlank(locked_bg_tab);
+
+  AddBlankTabAndShow(browser());
+  ASSERT_NE(browser()->tab_strip_model()->GetActiveTab(), locked_bg_tab);
+
+  // Open Glic in a second browser window of the same profile (Path 1) so Glic
+  // in `other_browser` has focus when `browser()` enters locked fullscreen.
+  BrowserWindowInterface* other_browser =
+      CreateBrowser(browser()->GetProfile());
+  ASSERT_TRUE(other_browser);
+  EXPECT_TRUE(chrome::ExecuteCommand(other_browser, IDC_OPEN_GLIC));
+  ASSERT_TRUE(glic_service().instance_coordinator().IsAnyPanelShowing());
+  tabs::TabInterface* other_tab =
+      other_browser->GetTabStripModel()->GetActiveTab();
+  ASSERT_TRUE(other_tab);
+  MarkInstanceNonBlank(other_tab);
+  glic_service().GetInstanceForTab(other_tab)->FocusIfActive();
+
+  // Entering locked fullscreen must close Glic embedders across all windows
+  // and tabs of the profile, hibernate the instances, and keep the locked
+  // browser window active.
+  EnterLockedFullscreen();
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return glic::GlicSidePanelCoordinator::GetForTab(locked_bg_tab)->state() ==
+           glic::GlicSidePanelCoordinator::State::kClosed;
+  }));
+
+  EXPECT_TRUE(browser()->GetWindow()->IsActive());
+  EXPECT_FALSE(glic_service().instance_coordinator().IsAnyPanelShowing());
+  ASSERT_NE(glic_service().GetInstanceForTab(other_tab), nullptr);
+  EXPECT_FALSE(glic_service().GetInstanceForTab(other_tab)->IsShowing());
+  EXPECT_TRUE(glic_service().GetInstanceForTab(other_tab)->IsHibernated());
+  ASSERT_NE(glic_service().GetInstanceForTab(locked_bg_tab), nullptr);
+  EXPECT_FALSE(glic_service().GetInstanceForTab(locked_bg_tab)->IsShowing());
+  EXPECT_TRUE(glic_service().GetInstanceForTab(locked_bg_tab)->IsHibernated());
+
+  // Closing the foreground tab inside the locked window activates
+  // `locked_bg_tab`; Glic must not re-show.
+  browser()->tab_strip_model()->CloseWebContentsAt(
+      browser()->tab_strip_model()->active_index(), TabCloseTypes::CLOSE_NONE);
+  EXPECT_EQ(browser()->tab_strip_model()->GetActiveTab(), locked_bg_tab);
+  EXPECT_FALSE(glic_service().instance_coordinator().IsAnyPanelShowing());
+  EXPECT_FALSE(glic_service().GetInstanceForTab(locked_bg_tab)->IsShowing());
+
+  ExitLockedFullscreen();
+}
+
+IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreenGlic,
+                       ShowRefusedWhenBrowserInLockedFullscreen) {
+  tabs::TabInterface* tab1 = browser()->tab_strip_model()->GetActiveTab();
+  ASSERT_TRUE(tab1);
+
+  EnterLockedFullscreen();
+
+  // Direct ToggleUI / Show calls while in locked fullscreen must be refused.
+  glic_service().ToggleUI(browser(), /*prevent_close=*/true,
+                          glic::mojom::InvocationSource::kOsHotkey);
+  EXPECT_FALSE(glic_service().instance_coordinator().IsAnyPanelShowing());
+  glic_service().ToggleUI(nullptr, /*prevent_close=*/true,
+                          glic::mojom::InvocationSource::kOsHotkey);
+  EXPECT_FALSE(glic_service().instance_coordinator().IsAnyPanelShowing());
+
+  // Direct Invoke calls while in locked fullscreen must fail with
+  // kLockedFullscreen.
+  base::test::TestFuture<glic::GlicInvokeError> error_future;
+  glic::GlicInvokeOptions options(glic::Target(*tab1),
+                                  glic::mojom::InvocationSource::kOsButton);
+  options.on_error = error_future.GetCallback();
+  EXPECT_FALSE(glic_service().Invoke(std::move(options)));
+  EXPECT_EQ(error_future.Get(), glic::GlicInvokeError::kLockedFullscreen);
+  EXPECT_FALSE(glic_service().instance_coordinator().IsAnyPanelShowing());
+
+  ExitLockedFullscreen();
+}
+
+IN_PROC_BROWSER_TEST_P(BrowserCommandControllerBrowserTestLockedFullscreenGlic,
+                       ActivateTabWithConversationRejectsLockedFullscreen) {
+  // Bind the conversation to a tab in a second, unlocked browser window while
+  // `browser()` enters locked fullscreen so the test verifies both tab and
+  // cross-window activation refusal.
+  BrowserWindowInterface* other_browser =
+      CreateBrowser(browser()->GetProfile());
+  ASSERT_TRUE(other_browser);
+  EXPECT_TRUE(chrome::ExecuteCommand(other_browser, IDC_OPEN_GLIC));
+  tabs::TabInterface* other_tab1 =
+      other_browser->GetTabStripModel()->GetActiveTab();
+  ASSERT_TRUE(other_tab1);
+  auto* instance = static_cast<glic::GlicInstanceImpl*>(
+      glic_service().GetInstanceForTab(other_tab1));
+  ASSERT_TRUE(instance);
+
+  auto info = glic::mojom::ConversationInfo::New();
+  info->conversation_id = "test_conversation_id";
+  instance->RegisterConversation(std::move(info), base::DoNothing());
+  MarkInstanceNonBlank(other_tab1);
+
+  AddBlankTabAndShow(other_browser);
+  tabs::TabInterface* other_tab2 =
+      other_browser->GetTabStripModel()->GetActiveTab();
+  ASSERT_NE(other_tab1, other_tab2);
+
+  EnterLockedFullscreen();
+  EXPECT_EQ(
+      glic_service().instance_coordinator().ActivateTabWithConversation(
+          "test_conversation_id"),
+      glic::GlicInstanceCoordinator::ActivateTabResult::kLockedFullscreen);
+  EXPECT_TRUE(browser()->GetWindow()->IsActive());
+  EXPECT_EQ(other_browser->GetTabStripModel()->GetActiveTab(), other_tab2);
+
+  ExitLockedFullscreen();
+  EXPECT_EQ(glic_service().instance_coordinator().ActivateTabWithConversation(
+                "test_conversation_id"),
+            glic::GlicInstanceCoordinator::ActivateTabResult::kSuccess);
+  EXPECT_EQ(other_browser->GetTabStripModel()->GetActiveTab(), other_tab1);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    BrowserCommandControllerBrowserTestLockedFullscreenGlic,
+    testing::Bool());
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 IN_PROC_BROWSER_TEST_F(BrowserCommandControllerBrowserTest,
@@ -1287,15 +1447,50 @@ IN_PROC_BROWSER_TEST_F(BrowserCommandControllerBrowserTest,
 }
 
 #if !BUILDFLAG(IS_CHROMEOS)
-IN_PROC_BROWSER_TEST_F(BrowserCommandControllerBrowserTestRefreshOnly,
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+// The param is whether kReplaceManageProfileWithDialog is enabled.
+class BrowserCommandControllerCustomizeChromeBrowserTest
+    : public BrowserCommandControllerBrowserTestRefreshOnly,
+      public testing::WithParamInterface<bool> {
+ public:
+  BrowserCommandControllerCustomizeChromeBrowserTest() {
+    feature_list_.InitWithFeatureState(
+        switches::kReplaceManageProfileWithDialog, GetParam());
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Opens the edit profile dialog if kReplaceManageProfileWithDialog is enabled,
+// and chrome://settings/manageProfile otherwise.
+IN_PROC_BROWSER_TEST_P(BrowserCommandControllerCustomizeChromeBrowserTest,
                        ExecuteProfileMenuCustomizeChrome) {
   EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_CUSTOMIZE_CHROME));
+  if (GetParam()) {
+    SigninViewController* controller = SigninViewController::From(browser());
+    ASSERT_TRUE(controller->ShowsModalDialog());
+    EXPECT_EQ(
+        GetProfileCustomizationStyle(
+            controller->GetModalDialogWebContentsForTesting()->GetVisibleURL()),
+        ProfileCustomizationStyle::kEditProfile);
+    controller->CloseModalSignin();
+    return;
+  }
   content::WebContents* web_contents =
       browser()->tab_strip_model()->GetActiveWebContents();
   content::WaitForLoadStop(web_contents);
-  EXPECT_EQ(web_contents->GetURL().possibly_invalid_spec(),
+  EXPECT_EQ(web_contents->GetVisibleURL().possibly_invalid_spec(),
             "chrome://settings/manageProfile");
 }
+
+INSTANTIATE_TEST_SUITE_P(,
+                         BrowserCommandControllerCustomizeChromeBrowserTest,
+                         testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "Dialog" : "SettingsPage";
+                         });
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 IN_PROC_BROWSER_TEST_F(BrowserCommandControllerBrowserTestRefreshOnly,
                        ExecuteProfileMenuManageGoogleAccount) {
@@ -1378,11 +1573,8 @@ IN_PROC_BROWSER_TEST_F(BrowserCommandControllerBrowserTestRefreshOnly,
                        ExecuteShowSigninWhenPaused) {
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(browser()->GetProfile());
-  signin::MakePrimaryAccountAvailable(
-      identity_manager, "user@example.com",
-      syncer::IsReplaceSyncPromosWithSignInPromosEnabled()
-          ? signin::ConsentLevel::kSignin
-          : signin::ConsentLevel::kSync);
+  signin::MakePrimaryAccountAvailable(identity_manager, "user@example.com",
+                                      signin::ConsentLevel::kSignin);
   signin::SetRefreshTokenForPrimaryAccount(identity_manager);
   signin::SetInvalidRefreshTokenForPrimaryAccount(identity_manager);
   EXPECT_TRUE(
@@ -1753,7 +1945,7 @@ IN_PROC_BROWSER_TEST_F(BrowserCommandControllerBrowserTest,
   tab_groups::TabGroupSyncServiceInitializedObserver observer(
       tab_groups::TabGroupSyncServiceFactory::GetForProfile(
           browser()->GetProfile()));
-  observer.Wait();
+  ASSERT_TRUE(observer.Wait());
 
   EXPECT_TRUE(command_controller->IsCommandEnabled(IDC_GROUP_UNGROUPED_TABS));
 
@@ -1976,26 +2168,14 @@ IN_PROC_BROWSER_TEST_F(BrowserCommandControllerBrowserTest,
   EXPECT_FALSE(
       chrome::IsCommandEnabled(incognito_browser, IDC_RECENT_TABS_MENU));
   EXPECT_FALSE(chrome::IsCommandEnabled(incognito_browser,
-                                        IDC_RECENT_TABS_LOGIN_FOR_DEVICE_TABS));
-  EXPECT_FALSE(chrome::IsCommandEnabled(incognito_browser,
                                         IDC_RECENT_TABS_SEE_DEVICE_TABS));
 }
 
 class BrowserCommandControllerBrowserTestIsolatedTest
     : public BrowserCommandControllerBrowserTest {
- public:
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    BrowserCommandControllerBrowserTest::SetUpCommandLine(command_line);
-    command_line->AppendSwitch(
-        enterprise_isolated_mode::switches::
-            kForceEnterpriseIsolatedModeReplacesIncognito);
-  }
-
  private:
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
-  chrome::ScopedChannelOverride channel_override_{
-      chrome::ScopedChannelOverride::Channel::kDev};
-#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
+  enterprise_isolated_mode::ScopedIsolatedModeOverrideForTesting
+      scoped_isolated_mode_;
 };
 
 IN_PROC_BROWSER_TEST_F(BrowserCommandControllerBrowserTestIsolatedTest,
@@ -2006,8 +2186,6 @@ IN_PROC_BROWSER_TEST_F(BrowserCommandControllerBrowserTestIsolatedTest,
 
   EXPECT_FALSE(
       chrome::IsCommandEnabled(isolated_browser, IDC_RECENT_TABS_MENU));
-  EXPECT_FALSE(chrome::IsCommandEnabled(isolated_browser,
-                                        IDC_RECENT_TABS_LOGIN_FOR_DEVICE_TABS));
   EXPECT_FALSE(chrome::IsCommandEnabled(isolated_browser,
                                         IDC_RECENT_TABS_SEE_DEVICE_TABS));
 }

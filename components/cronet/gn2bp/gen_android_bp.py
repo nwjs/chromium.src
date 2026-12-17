@@ -4,20 +4,15 @@
 # found in the LICENSE file.
 
 import argparse
-import enum  # noqa: F401
 import itertools
 import json
 import logging as log
-import operator  # noqa: F401
 import os
 import re
 import sys
 import copy
-from typing import List, Dict, Iterable, Set, Tuple, Union  # noqa: F401
+from typing import List, Dict, Iterable, Set, Union
 from pathlib import Path
-import hashlib  # noqa: F401
-import shlex  # noqa: F401
-import collections  # noqa: F401
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 import gn_utils  # noqa: E402
@@ -44,30 +39,35 @@ sys.path.insert(0, REPOSITORY_ROOT)
 import components.cronet.tools.utils as cronet_utils  # noqa: E402
 
 
-# Android equivalents for third-party libraries that the upstream project
-# depends on. This will be applied to normal and testing targets.
-def turn_off_allocator_shim_for_musl(module):
-    allocation_shim = (
-        "base/allocator/partition_allocator/shim/allocator_shim.cc"
+DEFAULT_CPP_STD_TARGET = "//components/cronet/android:cronet"
+
+
+def _derive_default_cpp_std(gn: gn_utils.GnParser) -> str:
+    """Derives Chromium's default C++ standard from GN.
+
+    GN's `//build/config/compiler` config sets the repository-wide `-std=c++*`
+    flag on standard C++ targets, but `gn desc //*` only emits targets, not
+    configs. We also cannot pick an arbitrary target from `gn.all_targets`
+    because some targets override `-std=` to a different version (e.g. `libc++`
+    and `libc++abi` build with a newer standard). Extract the default from
+    Cronet's primary C++ shared library (`//components/cronet/android:cronet`),
+    which is always in the graph and inherits `default_compiler_configs` without
+    overriding `-std=`.
+    """
+    if DEFAULT_CPP_STD_TARGET not in gn.all_targets:
+        raise ValueError(
+            f"Cannot derive default cpp_std: {DEFAULT_CPP_STD_TARGET} not "
+            "found in parsed GN targets."
+        )
+    cpp_std = translators.get_target_cpp_std(
+        gn.get_target(DEFAULT_CPP_STD_TARGET)
     )
-    allocator_shim_files = {
-        allocation_shim,
-        "base/allocator/partition_allocator/shim/allocator_shim_default_dispatch_to_glibc.cc",
-    }
-    module.srcs -= allocator_shim_files
-    for arch in module.target.values():
-        arch.srcs -= allocator_shim_files
-    module.target['android'].srcs.add(allocation_shim)
-    if gn_utils.TESTING_SUFFIX in module.name:
-        # allocator_shim_default_dispatch_to_glibc is only added to the __testing version of base
-        # since base_base__testing is compiled for host. When compiling for host. Soong compiles
-        # using glibc or musl(experimental). We currently only support compiling for glibc.
-        module.target['glibc'].srcs.update(allocator_shim_files)
-    else:
-        # allocator_shim_default_dispatch_to_glibc does not exist in the prod version of base
-        # `base_base` since this only compiles for android and bionic is used. Bionic is the equivalent
-        # of glibc but for android.
-        module.target['glibc'].srcs.add(allocation_shim)
+    if not cpp_std:
+        raise ValueError(
+            "Cannot derive default cpp_std: no C++ -std= flag found on "
+            f"{DEFAULT_CPP_STD_TARGET}."
+        )
+    return cpp_std
 
 
 def create_cc_defaults_module(context: translation_context.TranslationContext):
@@ -121,7 +121,16 @@ def create_cc_defaults_module(context: translation_context.TranslationContext):
     # partition_alloc failing on a static assertion that pointers are 64-bit.
     defaults.target['host'].compile_multilib = '64'
     defaults.stl = 'none'
-    defaults.cpp_std = common.CPP_VERSION
+    # Set Chromium's derived default C++ standard on cc_defaults so modules
+    # inheriting these defaults without their own cpp_std (e.g. synthetic or
+    # manually maintained modules, including in AOSP's top-level
+    # external/cronet/Android.bp) use Chromium's standard instead of silently
+    # falling back to Soong's default.
+    assert context.default_cpp_std, (
+        "context.default_cpp_std must be derived from GN before creating "
+        "cc_defaults."
+    )
+    defaults.cpp_std = context.default_cpp_std
     defaults.min_sdk_version = cronet_utils.MIN_SDK_VERSION_FOR_AOSP
     defaults.apex_available.add(common.tethering_apex)
     defaults.extra_include_dir_deps.add(
@@ -217,6 +226,12 @@ def make_cc_defaults_from_boringssl(
             )
         ]
 
+    # Propagate cpp_std explicitly because `_is_cflag_allowed()` strips `-std=`
+    # from `cflags` into `boringssl_module.cpp_std`. Without this, manually
+    # maintained BoringSSL modules would fall back to `cc_defaults.cpp_std`
+    # instead of honoring BoringSSL's own GN C++ standard.
+    cc_default_flags_module.cpp_std = boringssl_module.cpp_std
+    libcrypto_cc_defaults_flags_module.cpp_std = boringssl_module.cpp_std
     cc_default_flags_module.cflags = boringssl_module.cflags
     cc_default_flags_module.ldflags = boringssl_module.ldflags
     libcrypto_cc_defaults_flags_module.cflags = _get_libcrypto_cflags(
@@ -537,16 +552,23 @@ def create_extras_modules(
     # runtime/*.ipp outside include_dirs, so Soong's default include_dirs header
     # globs do not capture them for CC action sandboxing. Expose them via a
     # filegroup referenced by ${GN2BP_MODULE_PREFIX}cc_defaults.
+    # C++ standard library headers are extensionless; restrict the include/
+    # glob to top-level files and exclude files with extensions to optimize
+    # build.ninja's size (https://crrev.com/c/8663081).
     libcxx_headers = _new_extra_module("filegroup", "libcxx_headers")
     libcxx_target_name = "//buildtools/third_party/libc++:libc++"
     if libcxx_target_name in gn.all_targets:
         libcxx_target = gn.get_target(libcxx_target_name)
         for inp in libcxx_target.common.inputs:
             libcxx_headers.srcs.add(gn_utils.label_to_path(inp))
-        for cflag in libcxx_target.common.cflags:
+        for cflag in itertools.chain(
+            libcxx_target.common.cflags,
+            *(arch.cflags for arch in libcxx_target.get_archs().values()),
+        ):
             if cflag.startswith("-isystem../../third_party/libc++/"):
                 inc_path = cflag.removeprefix("-isystem../../").rstrip("/")
-                libcxx_headers.srcs.add(f"{inc_path}/**/*")
+                libcxx_headers.srcs.add(f"{inc_path}/*")
+                libcxx_headers.exclude_srcs.add(f"{inc_path}/*.*")
         for inc_dir in libcxx_target.common.include_dirs:
             if inc_dir.startswith("//third_party/libc++/"):
                 clean_dir = gn_utils.label_to_path(inc_dir).rstrip("/")
@@ -559,6 +581,10 @@ def create_extras_modules(
 def create_blueprint_for_targets(gn, targets, test_targets, context):
     """Generate a blueprint for a list of GN targets."""
     blueprint = soong_ast.Blueprint()
+
+    # Derive Chromium's default C++ standard from GN before creating defaults
+    # or translating targets (e.g. rust_bindgen fallback).
+    context.default_cpp_std = _derive_default_cpp_std(gn)
 
     # Default settings used by all modules.
     blueprint.add_module(create_cc_defaults_module(context))
@@ -928,6 +954,8 @@ def extract_copybara_paths(
             clean_path = f"{clean_path}/**"
         elif clean_path.endswith("/**/*"):
             clean_path = clean_path.removesuffix("/*")
+        elif clean_path.endswith("/*"):
+            clean_path = f"{clean_path}*"
         if clean_path in ("", ".") or clean_path.startswith(("/", "../")):
             return
         if clean_path.startswith(excluded_prefixes):
@@ -1136,9 +1164,9 @@ def extract_copybara_paths(
             and license_file_path
             and license_file_path.startswith("//")
         ):
-            rel_license_dir = license_file_path[
-                2 : license_file_path.rfind("/")
-            ]
+            rel_license_dir = license_utils.get_rust_crate_license_directory(
+                license_file_path
+            )
         else:
             rel_license_dir = readme_dir_rel
         _add_path(f"{rel_license_dir}/LICENSE")
@@ -1305,11 +1333,6 @@ def main():
         help='JSON-formatted file containing output of build scripts broken down'
         + 'by architecture.',
         required=True,
-    )
-    parser.add_argument(
-        '--output',
-        help='Blueprint file to create',
-        default=os.path.join(gn_utils.repo_root(), 'Android.bp'),
     )
     parser.add_argument(
         '-v',

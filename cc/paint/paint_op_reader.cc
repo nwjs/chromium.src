@@ -176,6 +176,13 @@ bool PaintOpReader::ReadAndValidateOpHeader(uint8_t* type,
   if (*type > static_cast<uint8_t>(PaintOpType::kLastPaintOpType)) {
     return false;
   }
+  // DrawTextBlobOp and DrawTextSlugsOp are never serialized: they are
+  // serialized as DrawSlugOp(s) instead, and their Deserialize() functions are
+  // NOTREACHED(). Reject them here so that untrusted input cannot reach them.
+  if (*type == static_cast<uint8_t>(PaintOpType::kDrawTextBlob) ||
+      *type == static_cast<uint8_t>(PaintOpType::kDrawTextSlugs)) {
+    return false;
+  }
   return true;
 }
 
@@ -386,7 +393,7 @@ void PaintOpReader::Read(SkPath* path) {
 }
 
 void PaintOpReader::Read(PaintFlags* flags) {
-  Read(&flags->color_);
+  Read(&flags->paint_color_.color);
   Read(&flags->width_);
   Read(&flags->miter_limit_);
 
@@ -412,9 +419,8 @@ void PaintOpReader::Read(PaintFlags* flags) {
 }
 
 void PaintOpReader::Read(CorePaintFlags* flags) {
-  Read(&flags->color_);
+  Read(&flags->paint_color_.color);
   Read(&flags->width_);
-  Read(&flags->miter_limit_);
   ReadSimple(&flags->bitfields_uint_);
 }
 

@@ -19,6 +19,7 @@
 #include "services/network/public/mojom/url_loader.mojom.h"
 #include "third_party/blink/public/common/service_worker/service_worker_router_rule.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_response.mojom-forward.h"
+#include "url/origin.h"
 
 namespace net {
 struct RedirectInfo;
@@ -104,6 +105,15 @@ class CONTENT_EXPORT ServiceWorkerResourceLoader {
       network::mojom::RedirectMode redirect_mode,
       const blink::mojom::FetchAPIResponsePtr& response);
 
+  // Evaluates the Timing-Allow-Origin check
+  // (https://fetch.spec.whatwg.org/#concept-tao-check) for |initiator| against
+  // |response|'s internal response headers (falling back to
+  // |response.parsed_headers->timing_allow_origin| when raw headers are not
+  // populated).
+  static bool PassesTimingAllowOriginCheck(
+      const blink::mojom::FetchAPIResponse& response,
+      const url::Origin& initiator);
+
   // Validates the response from the static router's cache source and records
   // the result to UMA. Returns true if the response is valid.
   bool IsValidStaticRouterResponse(
@@ -158,6 +168,13 @@ class CONTENT_EXPORT ServiceWorkerResourceLoader {
   virtual void HandleRedirect(
       const net::RedirectInfo& redirect_info,
       const network::mojom::URLResponseHeadPtr& response_head) = 0;
+
+  // Prepares a subresource loader to follow a network redirect directly on the
+  // in-flight raced URLLoader without re-dispatching to the service worker.
+  // Returns false (after handing the page's request to a fresh fallback
+  // network loader) if the raced URLLoader was already fused to the service
+  // worker's fetch() call.
+  virtual bool PrepareSubresourceRedirectWithoutServiceWorker();
 
   // Determine if the fetch start should be recorded, by checking the matched
   // source type of ServiceWorker static routing API. If no source is matched,

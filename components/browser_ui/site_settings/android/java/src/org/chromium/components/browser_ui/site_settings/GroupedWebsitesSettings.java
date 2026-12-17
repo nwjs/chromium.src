@@ -28,7 +28,6 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.components.browser_ui.settings.CustomDividerFragment;
 import org.chromium.components.browser_ui.settings.EmbeddableSettingsPage;
 import org.chromium.components.browser_ui.settings.SettingsUtils;
-import org.chromium.components.browser_ui.settings.TextMessagePreference;
 import org.chromium.components.browser_ui.settings.search.BaseSearchIndexProvider;
 import org.chromium.components.browsing_data.DeleteBrowsingDataAction;
 
@@ -44,7 +43,6 @@ public class GroupedWebsitesSettings extends BaseSiteSettingsFragment
     public static final String PREF_SITE_TITLE = "site_title";
     public static final String PREF_CLEAR_DATA = "clear_data";
     public static final String PREF_USAGE = "site_usage";
-    public static final String PREF_RELATED_SITES = "related_sites";
     public static final String PREF_SITES_IN_GROUP = "sites_in_group";
     public static final String PREF_RESET_GROUP = "reset_group_button";
 
@@ -97,30 +95,34 @@ public class GroupedWebsitesSettings extends BaseSiteSettingsFragment
         } else if (extraGroup instanceof String domainAndRegistry) {
             mPageTitle.set(
                     getActivity().getString(R.string.domain_settings_title, domainAndRegistry));
-            WebsitePermissionsFetcher fetcher =
-                    new WebsitePermissionsFetcher(getSiteSettingsDelegate());
-            fetcher.fetchPreferencesForCategoryAndPopulateRwsInfo(
-                    SiteSettingsCategory.createFromType(
-                            getSiteSettingsDelegate().getBrowserContextHandle(),
-                            SiteSettingsCategory.Type.ALL_SITES),
-                    sites -> {
-                        if (getActivity() == null) return;
-                        WebsiteGroup group = WebsiteGroup.createForDomain(domainAndRegistry, sites);
-
-                        // The Url named a group that no longer has any sites, e.g. because its
-                        // data was deleted after the entry was created. There is nothing to show,
-                        // so leave for the page that lists all groups.
-                        if (group.getWebsites().isEmpty()) {
-                            assumeNonNull(getSettingsNavigation())
-                                    .finishCurrentSettings(
-                                            this, AllSiteSettings.class, /* parentArgs= */ null);
-                            return;
-                        }
-
-                        mSiteGroup = group;
-                        displayGroupPreferences(mSiteGroup);
-                    });
+            fetchAndDisplayGroup(domainAndRegistry);
         }
+    }
+
+    private void fetchAndDisplayGroup(String domainAndRegistry) {
+        WebsitePermissionsFetcher fetcher =
+                new WebsitePermissionsFetcher(getSiteSettingsDelegate());
+        fetcher.fetchPreferencesForCategory(
+                SiteSettingsCategory.createFromType(
+                        getSiteSettingsDelegate().getBrowserContextHandle(),
+                        SiteSettingsCategory.Type.ALL_SITES),
+                sites -> {
+                    var activity = getActivity();
+                    if (activity == null || activity.isDestroyed()) return;
+                    WebsiteGroup group = WebsiteGroup.createForDomain(domainAndRegistry, sites);
+
+                    // The group no longer has any sites, e.g. because its data was deleted. There
+                    // is nothing to show, so leave for the page that lists all groups.
+                    if (group.getWebsites().isEmpty()) {
+                        assumeNonNull(getSettingsNavigation())
+                                .finishCurrentSettings(
+                                        this, AllSiteSettings.class, /* parentArgs= */ null);
+                        return;
+                    }
+
+                    mSiteGroup = group;
+                    displayGroupPreferences(mSiteGroup);
+                });
     }
 
     private void displayGroupPreferences(WebsiteGroup siteGroup) {
@@ -140,7 +142,6 @@ public class GroupedWebsitesSettings extends BaseSiteSettingsFragment
 
         setUpClearDataPreference(siteGroup);
         setUpResetGroupPreference(siteGroup);
-        setUpRelatedSitesPreferences(siteGroup);
         updateSitesInGroup(siteGroup);
     }
 
@@ -164,6 +165,15 @@ public class GroupedWebsitesSettings extends BaseSiteSettingsFragment
     public void onPause() {
         super.onPause();
         sPausedInstance = this;
+    }
+
+    @Override
+    public void onDestroyView() {
+        super.onDestroyView();
+        if (mConfirmationDialog != null) {
+            mConfirmationDialog.dismiss();
+            mConfirmationDialog = null;
+        }
     }
 
     @Override
@@ -210,6 +220,7 @@ public class GroupedWebsitesSettings extends BaseSiteSettingsFragment
                                 })
                         .setNegativeButton(
                                 R.string.cancel, (dialog, which) -> mConfirmationDialog = null)
+                        .setOnDismissListener(dialog -> mConfirmationDialog = null)
                         .show();
         return true;
     }
@@ -315,46 +326,6 @@ public class GroupedWebsitesSettings extends BaseSiteSettingsFragment
         preference.setOnPreferenceClickListener(this);
     }
 
-    private void setUpRelatedSitesPreferences(WebsiteGroup siteGroup) {
-        PreferenceCategory relatedSitesSection = findPreference(PREF_RELATED_SITES);
-        TextMessagePreference relatedSitesText = new TextMessagePreference(getContext(), null);
-        var rwsInfo = siteGroup.getRwsInfo();
-        boolean shouldRelatedSitesPrefBeVisible =
-                getSiteSettingsDelegate().isRelatedWebsiteSetsDataAccessEnabled()
-                        && rwsInfo != null;
-        relatedSitesText.setVisible(shouldRelatedSitesPrefBeVisible);
-        relatedSitesSection.setVisible(shouldRelatedSitesPrefBeVisible);
-
-        if (shouldRelatedSitesPrefBeVisible) {
-            assumeNonNull(rwsInfo);
-            relatedSitesText.setManagedPreferenceDelegate(
-                    new ForwardingManagedPreferenceDelegate(
-                            getSiteSettingsDelegate().getManagedPreferenceDelegate()) {
-                        @Override
-                        public boolean isPreferenceControlledByPolicy(Preference preference) {
-                            for (var site : siteGroup.getWebsites()) {
-                                if (getSiteSettingsDelegate()
-                                        .isPartOfManagedRelatedWebsiteSet(
-                                                site.getAddress().getOrigin())) {
-                                    return true;
-                                }
-                            }
-                            return false;
-                        }
-                    });
-
-            relatedSitesText.setTitle(
-                    getContext()
-                            .getResources()
-                            .getQuantityString(
-                                    R.plurals.allsites_rws_summary,
-                                    rwsInfo.getMembersCount(),
-                                    Integer.toString(rwsInfo.getMembersCount()),
-                                    rwsInfo.getOwner()));
-            relatedSitesSection.addPreference(relatedSitesText);
-        }
-    }
-
     private void updateSitesInGroup(WebsiteGroup siteGroup) {
         PreferenceCategory category = findPreference(PREF_SITES_IN_GROUP);
         category.removeAll();
@@ -368,7 +339,9 @@ public class GroupedWebsitesSettings extends BaseSiteSettingsFragment
                             /* isClickable= */ true);
             preference.setOnDeleteCallback(
                     () -> {
-                        category.removePreference(preference);
+                        var activity = getActivity();
+                        if (activity == null || activity.isDestroyed()) return;
+                        fetchAndDisplayGroup(siteGroup.getDomainAndRegistry());
                     });
             category.addPreference(preference);
         }

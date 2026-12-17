@@ -13,7 +13,9 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
@@ -36,6 +38,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import androidx.test.core.app.ActivityScenario.ActivityAction;
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
 
+import org.jni_zero.JniRawPtr;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -45,16 +48,17 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.Robolectric;
 import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.Callback;
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.bookmarks.BookmarkManagerOpener;
@@ -66,6 +70,7 @@ import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
 import org.chromium.chrome.browser.browser_controls.TopControlsStacker;
 import org.chromium.chrome.browser.browser_controls.TopControlsStacker.TopControlType;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.fullscreen.BrowserControlsManager;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.layouts.CompositorModelChangeProcessor;
@@ -343,7 +348,7 @@ public class BookmarkBarCoordinatorTest {
                 activity -> {
                     assertItemsRenderedCount(0);
                     final var itemId = addItemToDesktopFolder("Item 1");
-                    Robolectric.flushForegroundThreadScheduler();
+                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
                     assertItemsRenderedCount(1);
                     assertItemRenderedAtIndex(itemId, 0);
                 });
@@ -355,14 +360,14 @@ public class BookmarkBarCoordinatorTest {
                 activity -> {
                     // Set up.
                     final var itemIds = setItemsWithinDesktopFolder(List.of("Item 1", "Item 2"));
-                    Robolectric.flushForegroundThreadScheduler();
+                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
                     assertItemsRenderedCount(2);
                     assertItemRenderedAtIndex(itemIds.get(0), 0);
                     assertItemRenderedAtIndex(itemIds.get(1), 1);
 
                     // Test case.
                     moveItemToDesktopFolderAtIndex(itemIds.get(1), 0);
-                    Robolectric.flushForegroundThreadScheduler();
+                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
                     assertItemsRenderedCount(2);
                     assertItemRenderedAtIndex(itemIds.get(1), 0);
                     assertItemRenderedAtIndex(itemIds.get(0), 1);
@@ -375,14 +380,14 @@ public class BookmarkBarCoordinatorTest {
                 activity -> {
                     // Set up.
                     final var itemIds = setItemsWithinDesktopFolder(List.of("Item 1", "Item 2"));
-                    Robolectric.flushForegroundThreadScheduler();
+                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
                     assertItemsRenderedCount(2);
                     assertItemRenderedAtIndex(itemIds.get(0), 0);
                     assertItemRenderedAtIndex(itemIds.get(1), 1);
 
                     // Test case.
                     removeItem(itemIds.get(0));
-                    Robolectric.flushForegroundThreadScheduler();
+                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
                     assertItemsRenderedCount(1);
                     assertItemRenderedAtIndex(itemIds.get(1), 0);
                 });
@@ -395,13 +400,13 @@ public class BookmarkBarCoordinatorTest {
                     // Set up.
                     assertItemsRenderedCount(0);
                     final var itemId = addItemToDesktopFolder("Item 1");
-                    Robolectric.flushForegroundThreadScheduler();
+                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
                     assertItemsRenderedCount(1);
                     assertItemRenderedAtIndex(itemId, 0);
 
                     // Test case.
                     setItemTitle(itemId, "Item 1 (Updated)");
-                    Robolectric.flushForegroundThreadScheduler();
+                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
                     assertItemsRenderedCount(1);
                     assertItemRenderedAtIndex(itemId, 0);
                 });
@@ -413,14 +418,14 @@ public class BookmarkBarCoordinatorTest {
                 activity -> {
                     // Set up.
                     var itemIds = setItemsWithinDesktopFolder(List.of("Item 1", "Item 2"));
-                    Robolectric.flushForegroundThreadScheduler();
+                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
                     assertItemsRenderedCount(2);
                     assertItemRenderedAtIndex(itemIds.get(0), 0);
                     assertItemRenderedAtIndex(itemIds.get(1), 1);
 
                     // Test case.
                     itemIds = setItemsWithinDesktopFolder(List.of("Item 3", "Item 4"));
-                    Robolectric.flushForegroundThreadScheduler();
+                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
                     assertItemsRenderedCount(2);
                     assertItemRenderedAtIndex(itemIds.get(0), 0);
                     assertItemRenderedAtIndex(itemIds.get(1), 1);
@@ -438,7 +443,7 @@ public class BookmarkBarCoordinatorTest {
 
                     // Test case: minimally-populated state.
                     addItemToDesktopFolder("" + count.incrementAndGet());
-                    Robolectric.flushForegroundThreadScheduler();
+                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
                     assertItemsRenderedCount(count.get());
                     assertEquals(View.INVISIBLE, mOverflowButton.getVisibility());
 
@@ -447,14 +452,14 @@ public class BookmarkBarCoordinatorTest {
                     CriteriaHelper.pollUiThreadForJUnit(
                             () -> {
                                 id.set(addItemToDesktopFolder("" + count.incrementAndGet()));
-                                Robolectric.flushForegroundThreadScheduler();
+                                ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
                                 assertItemsRenderedCount(count.get() - 1);
                                 assertEquals(View.VISIBLE, mOverflowButton.getVisibility());
                             });
 
                     // Test case: maximally-populated state.
                     removeItem(id.get());
-                    Robolectric.flushForegroundThreadScheduler();
+                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
                     assertItemsRenderedCount(count.decrementAndGet());
                     assertEquals(View.INVISIBLE, mOverflowButton.getVisibility());
                 });
@@ -466,7 +471,7 @@ public class BookmarkBarCoordinatorTest {
                 activity -> {
                     // Set up.
                     var itemIds = setItemsWithinDesktopFolder(List.of("Item 1", "Item 2"));
-                    Robolectric.flushForegroundThreadScheduler();
+                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
                     assertItemsRenderedCount(2);
                     assertItemRenderedAtIndex(itemIds.get(0), 0);
                     assertItemRenderedAtIndex(itemIds.get(1), 1);
@@ -475,7 +480,7 @@ public class BookmarkBarCoordinatorTest {
                     itemIds = setItemsWithinDesktopFolder(List.of("Item 3", "Item 4"));
                     BookmarkModel.setInstanceForTesting(mModel);
                     mProfileSupplier.set(Mockito.mock(Profile.class));
-                    Robolectric.flushForegroundThreadScheduler();
+                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
                     assertItemsRenderedCount(2);
                     assertItemRenderedAtIndex(itemIds.get(0), 0);
                     assertItemRenderedAtIndex(itemIds.get(1), 1);
@@ -769,5 +774,45 @@ public class BookmarkBarCoordinatorTest {
                             R.color.default_icon_color_tint_list,
                             itemModel.get(ListMenuItemProperties.ICON_TINT_COLOR_STATE_LIST_ID));
                 });
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testCapturesDisabledOnDesktopWhenTopControlsLocked() {
+        DeviceInfo.setIsDesktopForTesting(true);
+        when(mTopControlsStacker.isScrollingDisabled()).thenReturn(true);
+        when(mBookmarkBarSceneLayerJniMock.init(any())).thenReturn(Mockito.mock(JniRawPtr.class));
+        clearInvocations(
+                mDynamicResourceLoader, mBookmarkBarSceneLayerJniMock, mLayoutManagerRequestUpdate);
+
+        onActivity(this::createCoordinator);
+
+        mCoordinator.setVisibility(true);
+        mCoordinator.updateBackgroundColor(mCurrentTab);
+        mCoordinator.handleBookmarkBarChange();
+
+        verify(mDynamicResourceLoader, never()).registerResource(anyInt(), any());
+        verify(mBookmarkBarSceneLayerJniMock, never()).showBookmarkBar(any());
+        verify(mLayoutManagerRequestUpdate, never()).run();
+        verify(mBookmarkBarSceneLayerJniMock, never())
+                .updateBookmarkBarLayer(
+                        any(), any(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(),
+                        anyInt(), anyInt(), anyInt(), any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @EnableFeatures(ChromeFeatureList.ANDROID_TOOLBAR_CAPTURE_ON_DESKTOP)
+    public void testCapturesEnabledOnDesktopWhenOverrideFlagEnabled() {
+        DeviceInfo.setIsDesktopForTesting(true);
+        when(mTopControlsStacker.isScrollingDisabled()).thenReturn(true);
+        when(mBookmarkBarSceneLayerJniMock.init(any())).thenReturn(Mockito.mock(JniRawPtr.class));
+        clearInvocations(
+                mDynamicResourceLoader, mBookmarkBarSceneLayerJniMock, mLayoutManagerRequestUpdate);
+
+        onActivity(this::createCoordinator);
+
+        verify(mDynamicResourceLoader).registerResource(anyInt(), any());
+        verify(mBookmarkBarSceneLayerJniMock).showBookmarkBar(any());
     }
 }

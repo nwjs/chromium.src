@@ -17,6 +17,7 @@
 #include "chrome/browser/actor/tools/autofill/attempt_form_filling/attempt_form_filling_tool_request.h"
 #include "chrome/browser/actor/tools/click_tool_request.h"
 #include "chrome/browser/actor/tools/page_target_util.h"
+#include "chrome/browser/actor/tools/sensitive_data_taint.h"
 #include "chrome/common/actor.mojom.h"
 #include "chrome/common/actor/action_result.h"
 #include "chrome/common/actor_webui.mojom.h"
@@ -69,6 +70,17 @@ mojom::ActionResultPtr FromServiceError(ActorFormFillingError error) {
   NOTREACHED();
 }
 
+// Taints all documents in the page of `actor_surface_handle` before filling
+// form data (payment details, addresses, or contact information). Autofill can
+// fill frames other than those of the trigger fields, so the whole page is
+// tainted.
+void TaintPageForFormFilling(ActorSurfaceHandle actor_surface_handle) {
+  if (ActorSurface* actor_surface = actor_surface_handle.Get()) {
+    TaintAllDocumentsInPage(
+        *actor_surface->GetWebContents()->GetPrimaryMainFrame());
+  }
+}
+
 }  // namespace
 
 AttemptFormFillingTool::AttemptFormFillingTool(
@@ -86,7 +98,7 @@ AttemptFormFillingTool::AttemptFormFillingTool(
 
 AttemptFormFillingTool::~AttemptFormFillingTool() = default;
 
-void AttemptFormFillingTool::Invoke(ToolCallback callback) {
+void AttemptFormFillingTool::Invoke(DeprecatedToolCallback callback) {
   // `service_fill_requests_` must have been set by TimeOfUseValidation() or
   // otherwise an error was returned by TimeOfUseValidation().
   CHECK(!service_fill_requests_.empty());
@@ -140,7 +152,7 @@ void AttemptFormFillingTool::Invoke(ToolCallback callback) {
   }
 }
 
-void AttemptFormFillingTool::Validate(ToolCallback callback) {
+void AttemptFormFillingTool::Validate(DeprecatedToolCallback callback) {
   if (!credit_card_opaque_token_.empty()) {
     const bool has_non_credit_card = std::ranges::any_of(
         tool_fill_requests_,
@@ -230,7 +242,7 @@ ActorSurfaceHandle AttemptFormFillingTool::GetTargetActorSurface() const {
 }
 
 void AttemptFormFillingTool::OnSuggestionsRetrieved(
-    ToolCallback invoke_callback,
+    DeprecatedToolCallback invoke_callback,
     base::expected<std::vector<ActorFormFillingRequest>, ActorFormFillingError>
         suggestions_result) {
   const int suggestions_count =
@@ -273,7 +285,7 @@ void AttemptFormFillingTool::OnSuggestionsRetrieved(
 }
 
 void AttemptFormFillingTool::OnCreditCardSuggestionRetrieved(
-    ToolCallback invoke_callback,
+    DeprecatedToolCallback invoke_callback,
     base::expected<ActorSuggestionId, ActorFormFillingError>
         suggestion_id_result) {
   form_fill_metrics::RecordOnSuggestionsRetrievedMetrics(
@@ -289,7 +301,7 @@ void AttemptFormFillingTool::OnCreditCardSuggestionRetrieved(
 }
 
 void AttemptFormFillingTool::DirectlyFillSuggestions(
-    ToolCallback invoke_callback,
+    DeprecatedToolCallback invoke_callback,
     base::span<const ActorSuggestionId> suggestion_ids) {
   if (!actor_surface_handle_.Get()) {
     std::move(invoke_callback)
@@ -307,6 +319,7 @@ void AttemptFormFillingTool::DirectlyFillSuggestions(
     return;
   }
 
+  TaintPageForFormFilling(actor_surface_handle_);
   // Follow the Chat UI behavior of filling each form section one at a time.
   for (size_t i = 0; i < suggestion_ids.size(); ++i) {
     tool_delegate().GetActorFormFillingService().FillForm(
@@ -329,7 +342,7 @@ void AttemptFormFillingTool::DirectlyFillSuggestions(
 }
 
 void AttemptFormFillingTool::OnSuggestionsSelected(
-    ToolCallback invoke_callback,
+    DeprecatedToolCallback invoke_callback,
     webui::mojom::SelectAutofillSuggestionsDialogResponsePtr dialog_response) {
   if (dialog_response->result->is_error_reason()) {
     std::move(invoke_callback)
@@ -367,6 +380,7 @@ void AttemptFormFillingTool::OnSuggestionsSelected(
         .Run(MakeResult(mojom::ActionResultCode::kTabWentAway));
     return;
   }
+  TaintPageForFormFilling(actor_surface_handle_);
   tool_delegate().GetActorFormFillingService().FillSuggestions(
       *client, std::move(selection_response),
       base::BindOnce([](base::expected<
@@ -442,6 +456,7 @@ bool AttemptFormFillingTool::OnFormConfirmed(
   form_fill_metrics::RecordOnSuggestionConfirmedMetrics(
       /*is_last=*/request_index == service_fill_requests_.size() - 1,
       service_fill_requests_[request_index].requested_data);
+  TaintPageForFormFilling(actor_surface_handle_);
   ActorFormFillingSelection selection;
   selection.selected_suggestion_id = ActorSuggestionId(id);
   tool_delegate().GetActorFormFillingService().FillForm(

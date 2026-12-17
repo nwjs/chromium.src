@@ -5,6 +5,7 @@
 import 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
 import 'chrome://resources/cr_elements/cr_button/cr_button.js';
 import './module_wrapper.js';
+import './widget_platform/widget_platform.js';
 
 import type {CrToastElement} from 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
 import {assert} from 'chrome://resources/js/assert.js';
@@ -12,7 +13,7 @@ import {EventTracker} from 'chrome://resources/js/event_tracker.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
-import {loadTimeData} from '../i18n_setup.js';
+import {I18nMixinLit, loadTimeData} from '../i18n_setup.js';
 import {recordBoolean, recordOccurrence, recordSmallCount, recordSparseValueWithPersistentHash} from '../metrics_utils.js';
 import type {ModuleIdName, PageCallbackRouter, PageHandlerInterface} from '../new_tab_page.mojom-webui.js';
 import {browserProxyFactory} from '../new_tab_page.mojom-webui.js';
@@ -23,6 +24,7 @@ import {ModuleRegistry} from './module_registry.js';
 import type {ModuleInstance, ModuleWrapperElement} from './module_wrapper.js';
 import {getCss} from './modules.css.js';
 import {getHtml} from './modules.html.js';
+import type {WidgetOrderChangedEvent} from './widget_platform/widget_platform.js';
 
 export interface NamedWidth {
   name: string;
@@ -62,7 +64,6 @@ declare global {
 
 export interface ModulesElement {
   $: {
-    container: HTMLElement,
     undoToast: CrToastElement,
     undoToastMessage: HTMLElement,
   };
@@ -79,8 +80,10 @@ function createModuleInstances(module: Module): ModuleInstance[] {
   });
 }
 
+const ModulesElementBase = I18nMixinLit(CrLitElement);
+
 /** Container for the NTP modules. */
-export class ModulesElement extends CrLitElement {
+export class ModulesElement extends ModulesElementBase {
   static get is() {
     return 'ntp-modules';
   }
@@ -114,6 +117,8 @@ export class ModulesElement extends CrLitElement {
 
   accessor modulesShownToUser: boolean = false;
   accessor containerWidth: number|null = null;
+  protected readonly widgetPlatformEnabled_: boolean =
+      loadTimeData.getBoolean('widgetPlatformEnabled');
   private waitToLoadModules_: boolean =
       loadTimeData.getBoolean('waitToLoadModules');
   accessor moduleInstances_: ModuleInstance[] = [];
@@ -143,7 +148,8 @@ export class ModulesElement extends CrLitElement {
   override connectedCallback() {
     super.connectedCallback();
 
-    if (!loadTimeData.getBoolean('enableThreadsRail')) {
+    if (!this.widgetPlatformEnabled_ &&
+        !loadTimeData.getBoolean('enableThreadsRail')) {
       const widths: Set<number> = new Set();
       for (let i = 0; i < SUPPORTED_MODULE_WIDTHS.length; i++) {
         const namedWidth = SUPPORTED_MODULE_WIDTHS[i]!;
@@ -253,6 +259,9 @@ export class ModulesElement extends CrLitElement {
 
   override updated(changedProperties: PropertyValues<this>) {
     super.updated(changedProperties);
+    if (this.widgetPlatformEnabled_) {
+      return;
+    }
     if (!loadTimeData.getBoolean('enableThreadsRail')) {
       this.availableWidth_ =
           this.computeAvailableWidth_(document.body.clientWidth);
@@ -482,7 +491,7 @@ export class ModulesElement extends CrLitElement {
                 !this.disabledModules_.ids.includes(instance.descriptor.id));
 
     this.modulesShownToUser = visibleModuleInstances.length !== 0;
-    if (visibleModuleInstances.length === 0) {
+    if (this.widgetPlatformEnabled_ || visibleModuleInstances.length === 0) {
       return;
     }
 
@@ -525,10 +534,18 @@ export class ModulesElement extends CrLitElement {
     }
   }
 
+  private getModuleWrapperFromEvent_(e: Event): ModuleWrapperElement {
+    const wrapper =
+        e.composedPath().find(
+            el => el instanceof HTMLElement &&
+                el.tagName === 'NTP-MODULE-WRAPPER') as ModuleWrapperElement |
+        undefined;
+    assert(wrapper);
+    return wrapper;
+  }
+
   protected onDisableModule_(e: DisableModuleEvent) {
-    const moduleWrapper =
-        (e.target! as HTMLElement).parentNode as ModuleWrapperElement;
-    assert(moduleWrapper);
+    const moduleWrapper = this.getModuleWrapperFromEvent_(e);
     const module = moduleWrapper.module;
     assert(module);
     const id = module.descriptor.id;
@@ -560,11 +577,11 @@ export class ModulesElement extends CrLitElement {
    *     message to show in the toast.
    */
   protected onDismissModuleInstance_(e: DismissModuleInstanceEvent) {
-    const wrapper =
-        ((e.target! as HTMLElement).parentNode as ModuleWrapperElement);
-    const index = Array.from(wrapper.parentNode!.children).indexOf(wrapper);
-    const module = this.moduleInstances_[index];
+    const wrapper = this.getModuleWrapperFromEvent_(e);
+    const module = wrapper.module;
     assert(module);
+    const index = this.moduleInstances_.indexOf(module);
+    assert(index !== -1);
     this.moduleInstances_ = this.moduleInstances_.toSpliced(index, 1);
 
     const restoreCallback = e.detail.restoreCallback;
@@ -587,6 +604,31 @@ export class ModulesElement extends CrLitElement {
     this.$.undoToast.show();
 
     this.pageHandler_.onDismissModule(module.descriptor.id);
+  }
+
+  protected onWidgetOrderChanged_(e: WidgetOrderChangedEvent) {
+    const orderIndex = new Map<string, number>();
+    e.detail.moduleIds.forEach((id, index) => {
+      if (!orderIndex.has(id)) {
+        orderIndex.set(id, index);
+      }
+    });
+    // Reorder only the listed modules, keeping every other (e.g. disabled)
+    // module in its slot. The sort is stable, so multiple instances of the
+    // same module keep their relative order.
+    const ordered =
+        this.moduleInstances_
+            .filter(instance => orderIndex.has(instance.descriptor.id))
+            .sort(
+                (a, b) => orderIndex.get(a.descriptor.id)! -
+                    orderIndex.get(b.descriptor.id)!);
+    let orderedIndex = 0;
+    this.moduleInstances_ = this.moduleInstances_.map(
+        instance => orderIndex.has(instance.descriptor.id) ?
+            ordered[orderedIndex++]! :
+            instance);
+    // TODO(crbug.com/584876177): Persist the updated order via the browser
+    // widget platform layout handler once available.
   }
 
   protected onDismissModuleElement_(e: DismissModuleElementEvent) {

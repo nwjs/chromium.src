@@ -168,6 +168,63 @@ describe('NetworkUtils', () => {
         },
       ]);
     });
+
+    it('splits newline-joined values into separate headers', () => {
+      const bidiNetworkHeaders =
+        networkUtils.bidiNetworkHeadersFromCdpNetworkHeaders({
+          'Set-Cookie': 'a=b\nc=d',
+          'Content-Type': 'text/html',
+        });
+
+      assert.deepEqual(bidiNetworkHeaders, [
+        {name: 'Set-Cookie', value: {type: 'string', value: 'a=b'}},
+        {name: 'Set-Cookie', value: {type: 'string', value: 'c=d'}},
+        {name: 'Content-Type', value: {type: 'string', value: 'text/html'}},
+      ]);
+    });
+  });
+
+  describe('mergeCdpNetworkHeaders', () => {
+    it('returns undefined without headers', () => {
+      assert.isUndefined(networkUtils.mergeCdpNetworkHeaders());
+    });
+
+    it('returns a copy of the only header map', () => {
+      const base = {'Content-Type': 'text/html'};
+      const extra = {'X-Extra': '1'};
+
+      assert.deepEqual(networkUtils.mergeCdpNetworkHeaders(base), base);
+      assert.notStrictEqual(networkUtils.mergeCdpNetworkHeaders(base), base);
+      assert.deepEqual(
+        networkUtils.mergeCdpNetworkHeaders(undefined, extra),
+        extra,
+      );
+    });
+
+    it('replaces base headers case-insensitively and keeps the inputs', () => {
+      const base = {
+        'content-type': 'text/html',
+        'X-Base': 'base',
+      };
+      const extra = {
+        'Content-Type': 'text/plain',
+        'WWW-Authenticate': 'Basic realm="Access"',
+      };
+
+      assert.deepEqual(networkUtils.mergeCdpNetworkHeaders(base, extra), {
+        'X-Base': 'base',
+        'Content-Type': 'text/plain',
+        'WWW-Authenticate': 'Basic realm="Access"',
+      });
+      assert.deepEqual(base, {
+        'content-type': 'text/html',
+        'X-Base': 'base',
+      });
+      assert.deepEqual(extra, {
+        'Content-Type': 'text/plain',
+        'WWW-Authenticate': 'Basic realm="Access"',
+      });
+    });
   });
 
   describe('should convert Bidi network headers to CDP network headers', () => {
@@ -524,6 +581,57 @@ describe('NetworkUtils', () => {
         {},
       );
       assert.deepEqual(cdpCookie.partitionKey, customPartitionKey);
+    });
+  });
+
+  describe('cookie header helpers', () => {
+    it('returns undefined for undefined and empty Cookie header for empty request CookieHeader list', () => {
+      assert.isUndefined(
+        networkUtils.networkHeaderFromCookieHeaders(undefined),
+      );
+      assert.deepEqual(networkUtils.networkHeaderFromCookieHeaders([]), {
+        name: 'Cookie',
+        value: {type: 'string', value: ''},
+      });
+    });
+
+    it('decodes base64 cookie values in networkHeaderFromCookieHeaders', () => {
+      assert.deepEqual(
+        networkUtils.networkHeaderFromCookieHeaders([
+          {
+            name: 'session',
+            value: {type: 'base64', value: btoa('abc')},
+          },
+        ]),
+        {
+          name: 'Cookie',
+          value: {type: 'string', value: 'session=abc'},
+        },
+      );
+    });
+
+    it('formats Set-Cookie response headers from BiDi SetCookieHeader', () => {
+      assert.deepEqual(
+        networkUtils.setCookieHeaderFromBidiSetCookieHeader({
+          name: 'token',
+          value: {type: 'string', value: 'xyz'},
+          domain: 'example.com',
+          path: '/app',
+          expiry: 'Wed, 21 Oct 2026 07:28:00 GMT',
+          maxAge: 3600,
+          secure: true,
+          httpOnly: true,
+          sameSite: Network.SameSite.Lax,
+        }),
+        {
+          name: 'Set-Cookie',
+          value: {
+            type: 'string',
+            value:
+              'token=xyz;Domain=example.com;Path=/app;Expires=Wed, 21 Oct 2026 07:28:00 GMT;Max-Age=3600;Secure;HttpOnly;SameSite=Lax',
+          },
+        },
+      );
     });
   });
 });

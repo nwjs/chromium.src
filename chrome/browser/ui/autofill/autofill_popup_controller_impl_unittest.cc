@@ -6,7 +6,6 @@
 
 #include <optional>
 
-#include "base/test/gmock_callback_support.h"
 #include "base/test/metrics/user_action_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
@@ -15,7 +14,6 @@
 #include "chrome/browser/ui/autofill/autofill_suggestion_controller_test_base.h"
 #include "chrome/browser/ui/autofill/test_autofill_popup_controller_autofill_client.h"
 #include "components/autofill/core/browser/country_type.h"
-#include "components/autofill/core/browser/integrators/at_memory/memory_search_result.h"
 #include "components/autofill/core/browser/payments/constants.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
 #include "components/autofill/core/browser/suggestions/suggestion_hiding_reason.h"
@@ -24,6 +22,8 @@
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_table_label_sensitive.h"
 #include "components/autofill/core/common/aliases.h"
 #include "components/autofill/core/common/autofill_features.h"
+#include "content/public/browser/weak_document_ptr.h"
+#include "content/public/test/mock_render_process_host.h"
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/test_utils.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -70,92 +70,8 @@ EqualsSuggestionMetadata(
             metadata.was_obscured));
 }
 
-class AutofillPopupControllerImplTest
-    : public AutofillSuggestionControllerTestBase<
-          TestAutofillPopupControllerAutofillClient<>> {
- public:
-  AutofillPopupControllerImplTest() {
-    feature_list_.InitWithFeatures(
-        {features::kAutofillAtMemory,
-         features::debug::kAtMemorySkipEnablementChecks},
-        {});
-  }
-
-  // Encapsulates the setup required to get the controller and its associated
-  // AtMemoryController into a search-ready state for AtMemory tests.
-  void ShowAtMemoryPopup() {
-    // 1. Set the trigger source inside the delegate.
-    manager().external_delegate().OnQuery(
-        FormData(), FormFieldData(), gfx::Rect(),
-        AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl);
-
-    // 2. Setup the bridge so the mock delegate executes real initialization
-    // logic.
-    EXPECT_CALL(manager().external_delegate(), OnSuggestionsShown)
-        .WillOnce([&](base::span<const Suggestion> suggestions,
-                      const AutofillSuggestionDelegate::SuggestionUiMetadata&
-                          metadata) {
-          manager()
-              .external_delegate()
-              .AutofillExternalDelegate::OnSuggestionsShown(suggestions,
-                                                            metadata);
-        });
-
-    // 3. Actually show the suggestions, which triggers the search session
-    // initialization in AtMemoryController.
-    ShowSuggestions(manager(), {SuggestionType::kAtMemorySearchResult},
-                    AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl);
-  }
-
-  // Simulates a user typing a query into the AtMemory search bar and explicitly
-  // submitting the search (by accepting the search affordance), mocking the
-  // backend response and updating the UI state.
-  void SimulateAtMemoryQuery(const std::u16string& query,
-                             const std::vector<std::u16string>& results) {
-    // 1. Prepare the backend mock results.
-    std::vector<MemorySearchResult> entries;
-    for (const auto& value : results) {
-      entries.emplace_back(MemoryDataType::kNameFull, u"Name", value);
-    }
-    MemorySearchResults search_results(
-        MemorySearchStatus::kFinalResponseSuccess, std::move(entries));
-
-    // 2. Setup the backend expectation if the query is non-empty.
-    if (!query.empty()) {
-      EXPECT_CALL(*client().at_memory_query_service(),
-                  Query(std::u16string_view(query), _, _, _))
-          .WillOnce(base::test::RunOnceCallback<3>(std::move(search_results)));
-    }
-
-    // 3. Trigger the search via the UI.
-    // First, simulate the user typing the query, which updates the input
-    // filter.
-    client().suggestion_controller(manager()).SetFilter(
-        AutofillPopupController::StringFilter(query),
-        AutofillPopupController::FilterSource::kInputChanged);
-    // Explicitly submit the search (simulating hitting the Enter key in the
-    // search bar).
-    if (!query.empty()) {
-      client().suggestion_controller(manager()).SetFilter(
-          AutofillPopupController::StringFilter(query),
-          AutofillPopupController::FilterSource::kSearchSubmitted);
-    }
-
-    // 4. Manually update the controller's suggestions to reflect the mock
-    // results. This bypasses the full async callback chain to keep the test
-    // focused.
-    std::vector<Suggestion> suggestions;
-    for (const auto& value : results) {
-      suggestions.emplace_back(value, SuggestionType::kAtMemorySearchResult);
-    }
-    test_api(static_cast<AutofillPopupControllerImpl&>(
-                 client().suggestion_controller(manager())))
-        .SetSuggestions(std::move(suggestions));
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
+using AutofillPopupControllerImplTest = AutofillSuggestionControllerTestBase<
+    TestAutofillPopupControllerAutofillClient<>>;
 
 TEST_F(AutofillPopupControllerImplTest, AcceptSuggestionRespectsTimeout) {
   // Calls before the threshold are ignored.
@@ -640,57 +556,17 @@ TEST_F(AutofillPopupControllerImplTest,
   client().suggestion_controller(manager()).SelectSuggestion(/*index=*/0);
 }
 
-// Parameterized tests for AutofillSuggestionTriggerSource values that are
-// exempt from standard safety checks.
-class AutofillPopupControllerImplTestWithTriggerSource
-    : public AutofillPopupControllerImplTest,
-      public ::testing::WithParamInterface<AutofillSuggestionTriggerSource> {};
-
-// Tests that the accidental click safety bounds checks are ignored.
-TEST_P(AutofillPopupControllerImplTestWithTriggerSource,
-       IgnoreClickOutsideCheck) {
-  const AutofillSuggestionTriggerSource trigger_source = GetParam();
-  ShowSuggestions(manager(), {SuggestionType::kAddressEntry}, trigger_source);
+// Tests that the accidental click safety bounds checks are ignored for
+// proactive Gmail OTP suggestions.
+TEST_F(AutofillPopupControllerImplTest, IgnoreClickOutsideCheckForGmailOtp) {
+  ShowSuggestions(
+      manager(), {SuggestionType::kAddressEntry},
+      AutofillSuggestionTriggerSource::kGmailOneTimePasswordAvailable);
   test::GenerateTestAutofillPopup(&manager().external_delegate());
   EXPECT_TRUE(client()
                   .suggestion_controller(manager())
                   .ShouldIgnoreMouseObservedOutsideItemBoundsCheck());
 }
-
-// Tests that updates to the popup suggestions do not reset the accidental click
-// lockout (idle barrier).
-TEST_P(AutofillPopupControllerImplTestWithTriggerSource,
-       UpdateDoesNotResetIdleBarrier) {
-  const AutofillSuggestionTriggerSource trigger_source = GetParam();
-  EXPECT_CALL(manager().external_delegate(), DidAcceptSuggestion);
-
-  ShowSuggestions(manager(), {SuggestionType::kAddressEntry}, trigger_source);
-  client().suggestion_controller(manager()).OnPopupPainted();
-
-  // Fast forward 400ms (barrier not expired yet).
-  task_environment()->FastForwardBy(base::Milliseconds(400));
-
-  // Reshow suggestions with the trigger source. This should NOT reset the
-  // 500ms barrier.
-  ShowSuggestions(manager(), {SuggestionType::kAddressEntry}, trigger_source);
-
-  // Fast forward another 150ms (total 550ms since initial open, 150ms since
-  // reshow). The barrier should have expired.
-  task_environment()->FastForwardBy(base::Milliseconds(150));
-
-  client().suggestion_controller(manager()).AcceptSuggestion(
-      /*index=*/0, AutofillMetrics::SuggestionAcceptedMethod::kMouse,
-      /*was_obscured=*/false);
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    AutofillPopupControllerImplTestWithTriggerSource,
-    ::testing::Values(
-        AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl,
-        AutofillSuggestionTriggerSource::kAtMemoryKeyboardShortcut,
-        AutofillSuggestionTriggerSource::kAtMemoryContextMenu,
-        AutofillSuggestionTriggerSource::kAtMemoryInactivityNudge));
 
 // Tests that Compose saved state notification popup gets hidden after 2
 // seconds, but not after 1 second.
@@ -821,8 +697,72 @@ TEST_F(AutofillPopupControllerImplTest,
       {Suggestion(u"Search Query", SuggestionType::kAddressEntry)},
       AutofillSuggestionTriggerSource::kFormControlElementClicked,
       AutoselectFirstSuggestion(false),
-      AutofillSuggestionsIgnoreFocusLoss(false),
-      /*search_bar_initial_value=*/{});
+      AutofillSuggestionsIgnoreFocusLoss(false));
+}
+
+// Verifies that Show() hides immediately when the anchor RenderFrameHost is
+// active in the frame tree but its renderer is no longer live.
+TEST_F(AutofillPopupControllerImplTest, HideWhenShowingInNonLiveFrame) {
+  content::RenderFrameHost* child_rfh = CreateAndNavigateChildFrame(
+      main_frame(), GURL("https://bar.com"), "child");
+  const LocalFrameToken child_token(child_rfh->GetFrameToken().value());
+
+  static_cast<content::MockRenderProcessHost*>(child_rfh->GetProcess())
+      ->SimulateCrash();
+  ASSERT_TRUE(child_rfh->IsActive());
+  ASSERT_FALSE(child_rfh->IsRenderFrameLive());
+
+  auto* controller = new AutofillSuggestionControllerForTest(
+      manager().external_delegate().GetWeakPtrForTest(), web_contents(),
+      child_token, gfx::RectF());
+  test_api(*controller).SetView(client().popup_view()->GetWeakPtr());
+  EXPECT_CALL(*controller, Hide(SuggestionHidingReason::kNoFrameHasFocus))
+      .WillOnce([controller](SuggestionHidingReason reason) {
+        controller->DoHide(reason);
+      });
+  EXPECT_CALL(*client().popup_view(), OnSuggestionsChanged).Times(0);
+
+  FocusWebContentsOnFrame(child_rfh);
+  controller->Show(
+      AutofillSuggestionController::GenerateSuggestionUiSessionId(),
+      {Suggestion(u"Address entry", SuggestionType::kAddressEntry)},
+      AutofillSuggestionTriggerSource::kFormControlElementClicked,
+      AutoselectFirstSuggestion(false),
+      AutofillSuggestionsIgnoreFocusLoss(false));
+}
+
+// Verifies that Show() does not crash when registering the key press handler
+// if the anchor RenderFrameHost is detached during view update.
+TEST_F(AutofillPopupControllerImplTest,
+       ShowHandlesAnchorFrameDestroyedDuringViewUpdate) {
+  content::RenderFrameHost* child_rfh = CreateAndNavigateChildFrame(
+      main_frame(), GURL("https://bar.com"), "child");
+  const LocalFrameToken child_token(child_rfh->GetFrameToken().value());
+  const content::WeakDocumentPtr weak_child = child_rfh->GetWeakDocumentPtr();
+  ASSERT_TRUE(child_rfh->IsActive());
+  ASSERT_TRUE(child_rfh->IsRenderFrameLive());
+
+  auto* controller = new AutofillSuggestionControllerForTest(
+      manager().external_delegate().GetWeakPtrForTest(), web_contents(),
+      child_token, gfx::RectF());
+  test_api(*controller).SetView(client().popup_view()->GetWeakPtr());
+  EXPECT_CALL(*controller, Hide(SuggestionHidingReason::kRendererEvent))
+      .WillOnce([controller](SuggestionHidingReason reason) {
+        controller->DoHide(reason);
+      });
+
+  EXPECT_CALL(*client().popup_view(), OnSuggestionsChanged).WillOnce([&](bool) {
+    content::RenderFrameHostTester::For(child_rfh)->Detach();
+    EXPECT_EQ(weak_child.AsRenderFrameHostIfValid(), nullptr);
+  });
+
+  FocusWebContentsOnFrame(child_rfh);
+  controller->Show(
+      AutofillSuggestionController::GenerateSuggestionUiSessionId(),
+      {Suggestion(u"Address entry", SuggestionType::kAddressEntry)},
+      AutofillSuggestionTriggerSource::kFormControlElementClicked,
+      AutoselectFirstSuggestion(false),
+      AutofillSuggestionsIgnoreFocusLoss(false));
 }
 
 TEST_F(AutofillPopupControllerImplTest,
@@ -1164,61 +1104,39 @@ TEST_F(AutofillPopupControllerImplTest,
 }
 
 TEST_F(AutofillPopupControllerImplTest,
-       AtMemory_NoFilter_NoSuggestionsMessageNotShown) {
-  ShowSuggestions(manager(), {SuggestionType::kAtMemorySearchResult},
-                  AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl);
-  EXPECT_FALSE(
-      client().suggestion_controller(manager()).ShouldShowNoSuggestionsMessage(
-          AutofillPopupView::SearchBarConfig{
-              .placeholders = {u"Recall from memory"},
-              .initial_value = {},
-              .no_results_message = u""}));
-}
+       SuggestionFiltering_ShouldShowNoSuggestionsMessage) {
+  using enum SuggestionType;
 
-// Tests that the "no suggestions" message is not shown when AtMemory is
-// triggered and the query returns results.
-TEST_F(AutofillPopupControllerImplTest,
-       AtMemory_FilterWithResults_NoSuggestionsMessageNotShown) {
-  ShowAtMemoryPopup();
-  SimulateAtMemoryQuery(/*query=*/u"res", /*results=*/{u"result"});
-  EXPECT_FALSE(
-      client().suggestion_controller(manager()).ShouldShowNoSuggestionsMessage(
-          AutofillPopupView::SearchBarConfig{
-              .placeholders = {u"Recall from memory"},
-              .initial_value = {},
-              .no_results_message = u""}));
-}
-// Tests that clearing the search query clears the suggestions in an AtMemory
-// session.
-TEST_F(AutofillPopupControllerImplTest, AtMemory_ClearingFilterClearsResults) {
-  ShowAtMemoryPopup();
+  Suggestion footer_suggestion(kAllSavedPasswordsEntry);
+  footer_suggestion.filtration_policy = Suggestion::FiltrationPolicy::kStatic;
+
   AutofillPopupController& controller =
       client().suggestion_controller(manager());
+  ShowSuggestions(manager(),
+                  {Suggestion(u"user@example.com", kPasswordEntry),
+                   std::move(footer_suggestion)},
+                  AutofillSuggestionTriggerSource::kManualFallbackPasswords);
 
-  // 1. Simulate a search with results.
-  SimulateAtMemoryQuery(/*query=*/u"res", /*results=*/{u"result"});
-  ASSERT_EQ(controller.GetSuggestions().size(), 1u);
+  const AutofillPopupView::SearchBarConfig config_with_message{
+      .placeholder = u"Search", .no_results_message = u"No results"};
+  const AutofillPopupView::SearchBarConfig config_without_message{
+      .placeholder = u"Search", .no_results_message = u""};
 
-  // 2. Clear the filter.
-  // The controller should notify the delegate even when the filter is nullopt.
-  SimulateAtMemoryQuery(/*query=*/u"", /*results=*/{});
+  // No filter applied yet.
+  EXPECT_FALSE(controller.ShouldShowNoSuggestionsMessage(config_with_message));
 
-  // 3. Verify suggestions are now empty.
-  EXPECT_EQ(controller.GetSuggestions().size(), 0u);
-}
+  // Filter matches the password entry.
+  controller.SetFilter(AutofillPopupController::StringFilter(u"user"),
+                       AutofillPopupController::FilterSource::kInputChanged);
+  EXPECT_FALSE(controller.ShouldShowNoSuggestionsMessage(config_with_message));
 
-// Tests that the "no suggestions" message is not shown when AtMemory is
-// triggered and the query returns no results.
-TEST_F(AutofillPopupControllerImplTest,
-       AtMemory_FilterWithNoResults_NoSuggestionsMessageNotShown) {
-  ShowAtMemoryPopup();
-  SimulateAtMemoryQuery(/*query=*/u"abc", /*results=*/{});
+  // Filter hides all non-static suggestions, leaving only the static footer.
+  controller.SetFilter(AutofillPopupController::StringFilter(u"nomatch"),
+                       AutofillPopupController::FilterSource::kInputChanged);
+  EXPECT_FALSE(controller.ShouldShowNoSuggestionsMessage(std::nullopt));
   EXPECT_FALSE(
-      client().suggestion_controller(manager()).ShouldShowNoSuggestionsMessage(
-          AutofillPopupView::SearchBarConfig{
-              .placeholders = {u"Recall from memory"},
-              .initial_value = {},
-              .no_results_message = u""}));
+      controller.ShouldShowNoSuggestionsMessage(config_without_message));
+  EXPECT_TRUE(controller.ShouldShowNoSuggestionsMessage(config_with_message));
 }
 
 TEST_F(
@@ -1289,49 +1207,6 @@ TEST_F(AutofillPopupControllerImplTest, RemoveSuggestion) {
   // no Autofill entries left.
   EXPECT_CALL(client().suggestion_controller(manager()),
               Hide(SuggestionHidingReason::kNoSuggestions));
-  EXPECT_TRUE(client().suggestion_controller(manager()).RemoveSuggestion(0));
-}
-
-// Tests that removing the last manual/actionable Autocomplete suggestion will
-// successfully hide the popup, even if the remaining items in the list include
-// structural elements (like separators) and a promo button (which is not
-// standalone). The promo button and its separator alone should not be enough to
-// keep the popup open.
-TEST_F(AutofillPopupControllerImplTest,
-       RemoveLastAutocompleteSuggestion_HidesPopupEvenWithMemoryPromo) {
-  ShowSuggestions(manager(), {SuggestionType::kAutocompleteEntry,
-                              SuggestionType::kSeparator,
-                              SuggestionType::kAutocompleteAtMemoryButton});
-
-  test::GenerateTestAutofillPopup(&manager().external_delegate());
-  EXPECT_CALL(manager().external_delegate(),
-              RemoveSuggestion(
-                  Field(&Suggestion::type, SuggestionType::kAutocompleteEntry)))
-      .WillOnce(Return(true));
-
-  EXPECT_CALL(client().suggestion_controller(manager()),
-              Hide(SuggestionHidingReason::kNoSuggestions));
-  EXPECT_TRUE(client().suggestion_controller(manager()).RemoveSuggestion(0));
-}
-
-TEST_F(AutofillPopupControllerImplTest,
-       RemoveLastSuggestion_DoesNotHidePopupForAtMemory) {
-  ShowSuggestions(manager(), {SuggestionType::kAtMemorySearchResult},
-                  AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl);
-
-  test::GenerateTestAutofillPopup(&manager().external_delegate());
-  EXPECT_CALL(manager().external_delegate(),
-              RemoveSuggestion(Field(&Suggestion::type,
-                                     SuggestionType::kAtMemorySearchResult)))
-      .WillOnce(Return(true));
-
-  EXPECT_CALL(client().suggestion_controller(manager()), Hide)
-      .WillRepeatedly(Return());
-  EXPECT_CALL(client().suggestion_controller(manager()),
-              Hide(SuggestionHidingReason::kNoSuggestions))
-      .Times(0);
-  EXPECT_CALL(*client().popup_view(),
-              OnSuggestionsChanged(/*prefer_prev_arrow_side=*/false));
   EXPECT_TRUE(client().suggestion_controller(manager()).RemoveSuggestion(0));
 }
 

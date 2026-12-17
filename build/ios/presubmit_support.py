@@ -10,8 +10,14 @@ for more details about the presubmit API built into depot_tools.
 from . import update_bundle_filelist
 
 
+# Maximum number of lines describing why a filelist is out of date that are
+# included in the presubmit error.
+_MAX_BUNDLE_DATA_ERROR_LINES = 20
+
+_DEFAULT_TEST_EXPECTATIONS_FILE_NAMES = ('test_expectations.txt',)
+
+
 def CheckBundleData(input_api, output_api, base, globroot='//'):
-    root = input_api.change.RepositoryRoot()  # noqa: F841
     filelist = input_api.os_path.join(
         input_api.PresubmitLocalPath(), base + '.filelist'
     )
@@ -26,29 +32,67 @@ def CheckBundleData(input_api, output_api, base, globroot='//'):
         globroot = input_api.os_path.join(
             input_api.PresubmitLocalPath(), globroot
         )
+    errors = []
     if (
         update_bundle_filelist.process_filelist(
-            filelist, globlist, globroot, check=True, verbose=input_api.verbose
+            filelist,
+            globlist,
+            globroot,
+            check=True,
+            verbose=input_api.verbose,
+            errors=errors,
         )
         == 0
     ):
         return []
-    else:
-        script = input_api.os_path.join(
-            input_api.change.RepositoryRoot(),
-            'build',
-            'ios',
-            'update_bundle_filelist.py',
-        )
 
+    def RepositoryRelative(path):
+        relative = input_api.os_path.relpath(
+            path, input_api.change.RepositoryRoot()
+        )
+        return relative.replace('\\', '/')
+
+    relative_filelist = RepositoryRelative(filelist)
+    relative_globlist = RepositoryRelative(globlist)
+
+    # Avoid showing the absolute paths of the machine running the presubmit.
+    details = '\n'.join(errors)
+    details = details.replace(filelist, relative_filelist)
+    details = details.replace(globlist, relative_globlist)
+    details = details.splitlines()
+    if len(details) > _MAX_BUNDLE_DATA_ERROR_LINES:
+        omitted = len(details) - _MAX_BUNDLE_DATA_ERROR_LINES
+        details = details[:_MAX_BUNDLE_DATA_ERROR_LINES]
+        details.append('... (%d more lines)' % omitted)
+    details = '\n'.join(details)
+
+    if errors and errors[0].startswith(
+        update_bundle_filelist.GLOBLIST_READ_ERROR
+    ):
+        # Re-generating the .filelist cannot fix this.
         return [
             output_api.PresubmitError(
-                'Filelist needs to be re-generated. '
-                'Please run \'python3 %s %s %s %s\' '
-                'and include the changes in this CL'
-                % (script, filelist, globlist, globroot)
+                '%s could not be read.\n%s\n\n'
+                '%s is generated from this .globlist. Fix the .globlist, '
+                'then re-run the presubmit.'
+                % (relative_globlist, details, relative_filelist)
             )
         ]
+
+    command = 'python3 build/ios/update_bundle_filelist.py %s %s %s' % (
+        relative_filelist,
+        relative_globlist,
+        RepositoryRelative(globroot),
+    )
+    return [
+        output_api.PresubmitError(
+            '%s is out of date.\n%s\n\n'
+            'This .filelist is generated from the .globlist next to it. To '
+            'fix, run this command from the src/ directory and include the '
+            'updated .filelist in this CL:\n  %s'
+            % (relative_filelist, details, command)
+        )
+    ]
 
 
 def CheckNotFatalUntilAdoption(input_api, output_api, path_filter=None):
@@ -168,3 +212,114 @@ def CheckDiscourageCheckDeref(input_api, output_api, path_filter=None):
             'Affected lines:\n' + '\n'.join(problems)
         )
     ]
+
+
+def CheckTestExpectations(
+    input_api, output_api, file_names=_DEFAULT_TEST_EXPECTATIONS_FILE_NAMES
+):
+    """Checks syntax and bug format for lines in `file_names`."""
+    results = []
+    target_names = set(file_names)
+    affected_files = [
+        f
+        for f in input_api.AffectedFiles(include_deletes=False)
+        if input_api.os_path.basename(f.LocalPath()) in target_names
+    ]
+    if not affected_files:
+        return results
+
+    # fmt: off
+    pattern = input_api.re.compile(
+        r'^(?:([^\s\[]\S*)\s+)?'  # Group 1 (optional in regex): Bug link
+        r'(?:\[([^\]]+)\]\s+)?'   # Group 2 (optional): [Tags] block
+        r'(\S+)\s+'               # Group 3 (required): TestClass[/Method]
+        r'\[([^\]]+)\]'           # Group 4 (required): [Expectations] block
+        r'(?:\s*#.*)?$'           # Optional trailing comment (# ...)
+    )
+    # fmt: on
+    bug_pattern = input_api.re.compile(
+        r'^(?:https?://)?crbug\.com/[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*$'
+    )
+    valid_expectations = {'failure', 'pass', 'skip', 'crash'}
+    # "Other" category tags use AND matching, so an expectation containing
+    # both tags of one of these pairs can never apply.
+    mutually_exclusive_tag_pairs = (
+        ('chrome', 'chromium'),
+        ('simulator', 'device'),
+        ('debug', 'release'),
+    )
+
+    for f in affected_files:
+        for line_num, line in f.ChangedContents():
+            trimmed = line.strip()
+            if not trimmed or trimmed.startswith('#'):
+                continue
+
+            match = pattern.match(trimmed)
+            if not match:
+                results.append(
+                    output_api.PresubmitError(
+                        f'{f.LocalPath()}:{line_num}: Line does not respect '
+                        f'prescribed syntax:\n  {trimmed}\n'
+                        'Expected format: crbug.com/BUG [ [Tags] ] '
+                        'TestClassName[/TestMethodName] [ [Expectations] ]'
+                    )
+                )
+                continue
+
+            bug_str = match.group(1)
+            if not bug_str or not bug_pattern.match(bug_str):
+                results.append(
+                    output_api.PresubmitError(
+                        f'{f.LocalPath()}:{line_num}: Missing or invalid bug '
+                        f'field:\n  {trimmed}\n'
+                        'The bug field must be of the form crbug.com/BUG.'
+                    )
+                )
+
+            tags = {tag.lower() for tag in (match.group(2) or '').split()}
+            for tag_a, tag_b in mutually_exclusive_tag_pairs:
+                if tag_a in tags and tag_b in tags:
+                    results.append(
+                        output_api.PresubmitError(
+                            f'{f.LocalPath()}:{line_num}: Mutually exclusive '
+                            f"tags '{tag_a}' and '{tag_b}' in line:\n"
+                            f'  {trimmed}\n'
+                            '"Other" category tags use AND matching, so this '
+                            'expectation can never match any configuration.'
+                        )
+                    )
+
+            test_id = match.group(3)
+            if '*' in test_id:
+                results.append(
+                    output_api.PresubmitError(
+                        f"{f.LocalPath()}:{line_num}: Wildcards ('*') are not "
+                        f'supported in test names:\n  {trimmed}\n'
+                        'For class-level expectations, specify just the class '
+                        'name without wildcards (e.g., TestClassName).'
+                    )
+                )
+
+            expectations_str = match.group(4)
+            exps = expectations_str.split() if expectations_str else []
+            if not exps:
+                results.append(
+                    output_api.PresubmitError(
+                        f'{f.LocalPath()}:{line_num}: Missing expectations in '
+                        f'line:\n  {trimmed}'
+                    )
+                )
+            else:
+                for exp in exps:
+                    if exp.lower() not in valid_expectations:
+                        results.append(
+                            output_api.PresubmitError(
+                                f'{f.LocalPath()}:{line_num}: Invalid '
+                                f"expectation '{exp}' in line:\n  {trimmed}\n"
+                                'Valid expectations are Failure, Pass, Skip, '
+                                'Crash.'
+                            )
+                        )
+
+    return results

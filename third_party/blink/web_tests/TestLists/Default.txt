@@ -492,8 +492,6 @@ fast/dom/Range/create-contextual-fragment-from-xhtml-document-range.xhtml
 fast/dom/shadow/remove-stylesheet-from-shadow-crash.html
 fast/dom/shadow/shadow-root-text-child.html
 fast/dom/StyleSheet/detached-style-pi.xhtml
-fast/dom/TreeWalker/previousNodeLastChildReject.html
-fast/domurl/url-pathname.html
 fast/dom/Window/alert-undefined.html
 fast/dom/Window/window-remove-event-listener.html
 fast/dom/viewport/viewport-scale-inert.html
@@ -535,8 +533,6 @@ fast/forms/label/label-click-by-script.html
 fast/forms/mailto/get-multiple-items.html
 fast/forms/number/number-change-event-by-readonly.html
 fast/forms/number/number-content-url-crash.html
-fast/forms/output/htmloutputelement-children-removed.html
-fast/forms/output/htmloutputelement-validity.html
 fast/forms/radio/input-radio-checked-tab.html
 fast/forms/radio/radio-cloneNode-checked.html
 fast/forms/range/range-input-dynamic-oninput.html
@@ -697,7 +693,6 @@ fast/scrolling/scrollable-area-overflow-auto-display-none.html
 fast/scrolling/scrollable-area-overflow-auto-display-none-in-parent.html
 fast/scrolling/scrollable-area-overflow-not-set.html
 fast/selectors/061.html
-fast/serviceworker/serviceworkercontainer-interface.html
 fast/shapes/crash-caused-by-dirtying-a-shape-while-computing-it-requires-a-long-filename-to-crash.html
 fast/shapes/parsing/parsing-shape-property-aliases.html
 fast/shapes/shape-outside-floats/shape-outside-floats-ellipse-margin-right.html

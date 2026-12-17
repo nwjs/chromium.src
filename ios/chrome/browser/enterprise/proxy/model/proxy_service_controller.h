@@ -5,11 +5,19 @@
 #ifndef IOS_CHROME_BROWSER_ENTERPRISE_PROXY_MODEL_PROXY_SERVICE_CONTROLLER_H_
 #define IOS_CHROME_BROWSER_ENTERPRISE_PROXY_MODEL_PROXY_SERVICE_CONTROLLER_H_
 
+#import <cstddef>
+#import <optional>
+#import <vector>
+
+#import "base/callback_list.h"
 #import "base/memory/raw_ptr.h"
 #import "base/scoped_observation.h"
 #import "base/sequence_checker.h"
+#import "base/time/time.h"
 #import "components/enterprise/net/core/enterprise_proxy_service.h"
 #import "components/keyed_service/core/keyed_service.h"
+#import "ios/web/public/proxy/proxy_config.h"
+#import "ios/web/public/proxy/proxy_configuration_provider.h"
 #import "ios/web/public/web_state_delegate.h"
 
 @class NSURLProtectionSpace;
@@ -24,9 +32,40 @@ namespace web {
 class WebState;
 }  // namespace web
 
-namespace web {
-class ProxyConfigurationProvider;
-}  // namespace web
+// Results of the proxy authentication challenges that WebKit gives to
+// `ProxyServiceController`, recorded in the
+// "Enterprise.SecureGateway.ProxyAuthChallengeResult" histogram.
+//
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// LINT.IfChange(SecureGatewayProxyAuthChallengeResult)
+enum class SecureGatewayProxyAuthChallengeResult {
+  // The challenge isn't for a Secure Gateway proxy, so it falls back to the
+  // default authentication handling.
+  kNotSecureGateway = 0,
+  // Credentials are given to WebKit, for a challenge without a proposed
+  // credential.
+  kCredentialsGiven = 1,
+  // Credentials are given to WebKit, for a challenge with a proposed
+  // credential, e.g. because the proxy rejected the previous credentials. Only
+  // this result is split by the proposed credential: the proxy also challenges
+  // again after accepting the credentials, to report a disguised error.
+  kCredentialsGivenAgain = 2,
+  // No credentials, and the navigation fails with the Secure Gateway error.
+  kSecureGatewayError = 3,
+  // No credentials, and the challenged navigation is no longer pending, so its
+  // error is dropped, and the challenge is cancelled.
+  kErrorDropped = 4,
+  // No credentials for the pending navigation, but enterprise proxy error
+  // handling is disabled, so the challenge is cancelled without failing the
+  // navigation.
+  kErrorHandlingDisabled = 5,
+  // No credentials, and the challenge isn't for the pending main-frame
+  // navigation, e.g. it's for a subresource, so the challenge is cancelled.
+  kNotAttributed = 6,
+  kMaxValue = kNotAttributed,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/enterprise/enums.xml:EnterpriseSecureGatewayProxyAuthChallengeResult)
 
 // Profile-scoped `KeyedService` responsible for managing web-layer proxy
 // configuration and observing enterprise proxy route updates.
@@ -66,9 +105,13 @@ class ProxyServiceController
   // when enterprise proxy error handling is enabled. Otherwise, the request
   // continues without authenticating, as the protection space is rejected.
   //
-  // `proposed_credential` is ignored: a credential is only proposed after a
-  // previous attempt failed, and repeated failures are already bounded by the
-  // retry limit that `CRWWKNavigationHandler` enforces before delegating.
+  // `proposed_credential` doesn't change how the challenge is handled, as
+  // repeated failures are already bounded by the retry limit that
+  // `CRWWKNavigationHandler` enforces before delegating.
+  //
+  // Records the result of the challenge in
+  // "Enterprise.SecureGateway.ProxyAuthChallengeResult". Challenges received
+  // after `Shutdown()` aren't recorded.
   virtual bool MaybeHandleProxyAuthChallenge(
       web::WebState* source,
       NSURLProtectionSpace* protection_space,
@@ -84,10 +127,19 @@ class ProxyServiceController
   // Translates dynamic routing configs from `enterprise_proxy_service_` and
   // forwards them to `proxy_configuration_provider_`. No-op prior to iOS 18.1
   // because a WebKit bug prevents proxy authentication challenges from being
-  // delivered on older OS versions.
+  // delivered on older OS versions. Records the routing metrics when the rules
+  // given to `proxy_configuration_provider_` or the rules left out change.
   void OnDynamicProxyConfigsStatusChanged() override;
 
  private:
+  // Called once the `config_count` native configurations of the
+  // `UpdateProxyConfiguration()` call `request_id` are set on the data store.
+  // For the latest call by `this`, records the time until changed rules are
+  // set, and `config_count`.
+  void OnProxyConfigurationsApplied(
+      web::ProxyConfigurationProvider::RequestId request_id,
+      size_t config_count);
+
   SEQUENCE_CHECKER(sequence_checker_);
 
   // Observed and cleared on destruction or `Shutdown()`.
@@ -100,9 +152,24 @@ class ProxyServiceController
   raw_ptr<web::ProxyConfigurationProvider> proxy_configuration_provider_ =
       nullptr;
 
+  // Rules last given to `proxy_configuration_provider_`, and number of rules
+  // left out of them because WebKit supports none of their proxies. The service
+  // notifies when a route refresh starts and completes, usually with unchanged
+  // rules, so the routing metrics are only recorded when these change.
+  std::vector<web::ProxyRule> rules_;
+  size_t unsupported_rule_count_ = 0;
+  // When `rules_` last changed, until the resulting configurations are set on
+  // the data store.
+  std::optional<base::TimeTicks> rules_change_time_;
+  // ID of the latest `UpdateProxyConfiguration()` call by `this`, null before
+  // the first one.
+  web::ProxyConfigurationProvider::RequestId last_request_id_;
+
   base::ScopedObservation<enterprise_net::EnterpriseProxyService,
                           enterprise_net::EnterpriseProxyService::Observer>
       scoped_observation_{this};
+  // Runs `OnProxyConfigurationsApplied()` until destruction or `Shutdown()`.
+  base::CallbackListSubscription proxy_configurations_applied_subscription_;
 };
 
 #endif  // IOS_CHROME_BROWSER_ENTERPRISE_PROXY_MODEL_PROXY_SERVICE_CONTROLLER_H_

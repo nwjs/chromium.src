@@ -83,6 +83,7 @@
 #include "chrome/browser/safe_browsing/safe_browsing_service.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/task_manager/web_contents_tags.h"
+#include "components/policy/core/common/policy_pref_names.h"
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/event_args.h"
 #include "ui/base/page_transition_types.h"
@@ -108,9 +109,11 @@
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/pref_names.h"
 #include "components/embedder_support/user_agent_utils.h"
+#include "components/enterprise/buildflags/buildflags.h"
 #include "components/prefs/pref_service.h"
 #include "components/privacy_sandbox/privacy_sandbox_prefs.h"
 #include "components/proxy_config/proxy_config_pref_names.h"
+#include "components/safe_browsing/core/browser/db/sb_protocol_config.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/tabs/public/tab_interface.h"
@@ -171,6 +174,11 @@
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 #include "chrome/common/extensions/manifest_handlers/settings_overrides_handler.h"
 #endif
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+#include "chrome/browser/enterprise/connectors/reporting/extension_actor_tracker.h"
+#include "extensions/browser/api/scripting/scripting_api.h"
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
 #include "content/nw/src/api/generated_api_registration.h"
 
@@ -240,6 +248,10 @@ void AddActionToExtensionActivityLog(content::BrowserContext* browser_context,
   if (action->page_url().is_valid() || !action->page_title().empty()) {
     action->set_page_incognito(browser_context->IsOffTheRecord());
   }
+  // Unlike page_incognito, mark the actions of an Enterprise Isolated Mode
+  // profile even if they have no URL or title.
+  action->set_isolated_mode(Profile::FromBrowserContext(browser_context)
+                                ->IsEnterpriseIsolatedModeProfile());
   ActivityLog::GetInstance(browser_context)->LogAction(action);
 }
 
@@ -734,7 +746,8 @@ bool ChromeExtensionsBrowserClient::IsActivityLoggingEnabled(
 bool ChromeExtensionsBrowserClient::IsTelemetryLoggingEnabled(
     content::BrowserContext* context) {
   ActivityLog* activity_log = ActivityLog::GetInstance(context);
-  return activity_log && activity_log->IsTelemetryLoggingActive();
+  return activity_log &&
+         activity_log->IsTelemetryLoggingActiveForContext(context);
 }
 
 void ChromeExtensionsBrowserClient::GetTabAndWindowIdForWebContents(
@@ -859,7 +872,8 @@ ChromeExtensionsBrowserClient::IsScreenshotRestricted(
     content::WebContents* web_contents) const {
   Profile* profile =
       Profile::FromBrowserContext(web_contents->GetBrowserContext());
-  if (profile->GetPrefs()->GetBoolean(prefs::kDisableScreenshots)) {
+  if (profile->GetPrefs()->GetBoolean(
+          policy::policy_prefs::kDisableScreenshots)) {
     return base::unexpected(
         extensions::ScreenshotAccessError::kDisabledByPreferences);
   }
@@ -885,6 +899,18 @@ ScriptExecutor* ChromeExtensionsBrowserClient::GetScriptExecutorForTab(
     content::WebContents& web_contents) {
   TabHelper* tab_helper = TabHelper::FromWebContents(&web_contents);
   return tab_helper ? tab_helper->script_executor() : nullptr;
+}
+
+void ChromeExtensionsBrowserClient::OnWillExecuteScript(
+    content::WebContents* web_contents,
+    const ExtensionId& extension_id) {
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+  // The injected script can navigate the tab. No-op unless enterprise
+  // extension actor attribution is enabled.
+  enterprise_connectors::ExtensionActorTracker::SetActiveActor(
+      web_contents, extension_id,
+      ScriptingExecuteScriptFunction::static_function_name());
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 }
 
 bool ChromeExtensionsBrowserClient::IsUsbDeviceAllowedByPolicy(

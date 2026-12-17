@@ -26,7 +26,6 @@ import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tasks.tab_management.vertical_tabs.VerticalTabListCoordinator.ExternalDragObserver;
 import org.chromium.chrome.browser.tasks.tab_management.vertical_tabs.VerticalTabListProperties.RailCollapseState;
@@ -48,11 +47,14 @@ import org.chromium.ui.base.WindowAndroid;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Coordinator that acts as a container for the Vertical Tab List within the Side UI framework. This
  * wraps {@link VerticalTabListCoordinator} to adapt it to the {@link SideUiContainer} interface,
  * separating container-level layout and sizing concerns from the tab list itself.
+ *
+ * <p>The tab list is built the first time the rail is shown and is kept while the rail is hidden.
  *
  * <p>The user-resized rail width belongs to this window. It is loaded from shared prefs once, at
  * construction, and is written back when the user resizes the rail and whenever this window becomes
@@ -68,7 +70,6 @@ public class VerticalTabsSideUiCoordinator
     private final WindowAndroid mWindowAndroid;
     private final FrameLayout mRootView;
     private final @AnchorSide int mAnchorSide;
-    private final VerticalTabListCoordinator mTabListCoordinator;
     private final VerticalTabRailCollapseController mCollapseController;
     private final @Px int mExpandedViewWidth;
     private final @Px int mCollapsedViewWidth;
@@ -77,6 +78,10 @@ public class VerticalTabsSideUiCoordinator
     private final SettableNonNullObservableSupplier<Boolean> mIsVerticalTabsActiveSupplier;
     private final SettableNonNullObservableSupplier<Boolean> mIsAutoHiddenSupplier =
             ObservableSuppliers.createNonNull(false);
+
+    private @Nullable Function<VerticalTabRailCollapseController, VerticalTabListCoordinator>
+            mTabListCoordinatorFactory;
+    private @Nullable VerticalTabListCoordinator mTabListCoordinator;
 
     // Whether the vertical tab is set to visible via UI. Remains true even if it is temporarily
     // hidden by other conditions such as narrow window i.e. |mIsAutoHiddenSupplier.get()| is true.
@@ -108,26 +113,27 @@ public class VerticalTabsSideUiCoordinator
             Activity activity,
             WindowAndroid windowAndroid,
             SideUiCoordinator sideUiCoordinator,
-            VerticalTabListCoordinator tabListCoordinator,
+            Function<VerticalTabRailCollapseController, VerticalTabListCoordinator>
+                    tabListCoordinatorFactory,
             SettableNonNullObservableSupplier<Boolean> isVerticalTabsActiveSupplier) {
         mAnchorSide = AnchorSide.LEFT;
 
         mSideUiCoordinator = sideUiCoordinator;
         mWindowAndroid = windowAndroid;
-        mTabListCoordinator = tabListCoordinator;
-        mCollapseController = mTabListCoordinator.getCollapseController();
+        mCollapseController =
+                new VerticalTabRailCollapseController(
+                        this::applyRailCollapseState,
+                        this::applyCollapseButtonEnabled,
+                        windowAndroid);
+        mTabListCoordinatorFactory = tabListCoordinatorFactory;
         mIsVerticalTabsActiveSupplier = isVerticalTabsActiveSupplier;
         mCommittedResizeWidthDp = VerticalTabUtils.getUserResizedWidthDpFromSharedPref();
-        mSideUiCoordinator.addObserver(this);
-        mSideUiCoordinator.registerSideUiContainer(this);
-        mWindowAndroid.addActivityStateObserver(this);
 
         mRootView = new FrameLayout(activity);
         mRootView.setLayoutParams(
                 new FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
                         FrameLayout.LayoutParams.MATCH_PARENT));
-        mRootView.addView(mTabListCoordinator.getView());
         mExpandedViewWidth = ViewUtils.dpToPx(activity, VIEW_WIDTH_DP);
         mCollapsedViewWidth = ViewUtils.dpToPx(activity, COLLAPSED_WIDTH_DP);
         mMinManualWidth = ViewUtils.dpToPx(activity, VerticalTabUtils.MIN_EXPANDED_WIDTH_DP);
@@ -137,7 +143,9 @@ public class VerticalTabsSideUiCoordinator
                         mSideUiCoordinator.updateUi(
                                 new UiUpdateRequest(
                                         getSideUiId(), /* suppressAnimations= */ false)));
-        mTabListCoordinator.setExternalDragObserver(mExternalDragObserver);
+        mSideUiCoordinator.addObserver(this);
+        mSideUiCoordinator.registerSideUiContainer(this);
+        mWindowAndroid.addActivityStateObserver(this);
     }
 
     public NonNullObservableSupplier<Boolean> getIsAutoHiddenSupplier() {
@@ -146,7 +154,9 @@ public class VerticalTabsSideUiCoordinator
 
     public void setVisible(boolean show, boolean suppressAnimations) {
         mManualVisible = show;
-        if (!show) {
+        if (show) {
+            maybeBuildTabList();
+        } else {
             updateAutoHiddenState(false);
         }
         mSideUiCoordinator.updateUi(new UiUpdateRequest(getSideUiId(), suppressAnimations));
@@ -167,21 +177,28 @@ public class VerticalTabsSideUiCoordinator
         mSideUiCoordinator.unregisterSideUiContainer(this);
         mWindowAndroid.removeActivityStateObserver(this);
         mCollapseController.setRailStateChangeDelegate(null);
-        // Cleared before destroying the list on purpose: the list reports an in-progress drag as
-        // ended when destroyed, and collapse state deferral should stay on so that nothing is
-        // applied to a half-destroyed list.
-        mTabListCoordinator.setExternalDragObserver(null);
-        mTabListCoordinator.destroy();
+        mTabListCoordinatorFactory = null;
+        if (mTabListCoordinator != null) {
+            // Cleared before destroying the list on purpose: the list reports an in-progress drag
+            // as ended when destroyed, and collapse state deferral should stay on so that nothing
+            // is applied to a half-destroyed list.
+            mTabListCoordinator.setExternalDragObserver(null);
+            mTabListCoordinator.destroy();
+            mTabListCoordinator = null;
+        }
+        mCollapseController.destroy();
         mIsVerticalTabsActiveSupplier.set(false);
     }
 
     /** Requests keyboard focus on the Vertical Tabs rail. */
     public void requestKeyboardFocus() {
+        if (mTabListCoordinator == null) return;
         mTabListCoordinator.requestKeyboardFocus();
     }
 
     /** Returns whether the Vertical Tabs rail contains keyboard focus. */
     public boolean containsKeyboardFocus() {
+        if (mTabListCoordinator == null) return false;
         View view = mTabListCoordinator.getView();
         return view != null && view.hasFocus();
     }
@@ -198,7 +215,7 @@ public class VerticalTabsSideUiCoordinator
      * @return Whether the context menu was successfully opened.
      */
     public boolean openKeyboardFocusedContextMenu() {
-        if (!containsKeyboardFocus()) {
+        if (mTabListCoordinator == null || !containsKeyboardFocus()) {
             return false;
         }
         return mTabListCoordinator.openKeyboardFocusedContextMenu();
@@ -210,6 +227,27 @@ public class VerticalTabsSideUiCoordinator
      */
     public boolean canActivateTabLayoutToggleMenu() {
         return mSideUiCoordinator.canShowSideUi(SideUiId.VERTICAL_TABS);
+    }
+
+    private void maybeBuildTabList() {
+        Function<VerticalTabRailCollapseController, VerticalTabListCoordinator> factory =
+                mTabListCoordinatorFactory;
+        if (factory == null) return;
+        mTabListCoordinatorFactory = null;
+        VerticalTabListCoordinator tabListCoordinator = factory.apply(mCollapseController);
+        mRootView.addView(tabListCoordinator.getView());
+        tabListCoordinator.setExternalDragObserver(mExternalDragObserver);
+        mTabListCoordinator = tabListCoordinator;
+    }
+
+    private void applyRailCollapseState(@RailCollapseState int railCollapseState) {
+        if (mTabListCoordinator == null) return;
+        mTabListCoordinator.setRailCollapseState(railCollapseState);
+    }
+
+    private void applyCollapseButtonEnabled(boolean enabled) {
+        if (mTabListCoordinator == null) return;
+        mTabListCoordinator.setCollapseButtonEnabled(enabled);
     }
 
     /**
@@ -225,7 +263,6 @@ public class VerticalTabsSideUiCoordinator
      * pause. Only the originating window is frozen: it is the one holding the drag state.
      */
     private void onExternalDragStarted() {
-        if (!ChromeFeatureList.sSideUiAllowPause.isEnabled()) return;
         // Pause first so any in-flight transition settles at its end state before the rail's
         // contents are frozen.
         mSideUiCoordinator.pauseSideUiUpdates(getSideUiId());
@@ -243,14 +280,17 @@ public class VerticalTabsSideUiCoordinator
      * update is deferred until that dispatch has unwound.
      */
     private void onExternalDragEnded() {
-        if (!ChromeFeatureList.sSideUiAllowPause.isEnabled()) return;
         PostTask.postTask(TaskTraits.UI_DEFAULT, this::unfreezeIfNoExternalDrag);
     }
 
     private void unfreezeIfNoExternalDrag() {
         // A new drag may have started, or this coordinator been destroyed, before this ran. In the
         // latter case, unregistering already resumed the Side UI updates.
-        if (mIsDestroyed || mTabListCoordinator.isExternalDragInProgress()) return;
+        if (mIsDestroyed
+                || mTabListCoordinator == null
+                || mTabListCoordinator.isExternalDragInProgress()) {
+            return;
+        }
         // Resume first so the rail gets its new width, then apply the latest collapse state once;
         // no frame is drawn in between.
         mSideUiCoordinator.resumeSideUiUpdates(getSideUiId());
@@ -274,8 +314,18 @@ public class VerticalTabsSideUiCoordinator
     }
 
     @Override
+    public @Px @Nullable Integer determineMinWidth(boolean isFullscreen) {
+        return isFullscreen ? null : mCollapsedViewWidth;
+    }
+
+    @Override
     public SideUiSize determineShowableSize(
             @Px int availableWidth, @Px int windowWidth, boolean isFullscreen) {
+        // Return before updating collapse or auto-hidden state so hiding for fullscreen (where
+        // availableWidth may be 0) is not treated as a narrow-window collapse or auto-hide.
+        if (isFullscreen) {
+            return new SideUiSize(0, HeightType.NOT_APPLICABLE);
+        }
         Context context = mRootView.getContext();
         int availableWidthDp = ViewUtils.pxToDp(context, availableWidth);
         int windowWidthDp = ViewUtils.pxToDp(context, windowWidth);
@@ -306,7 +356,7 @@ public class VerticalTabsSideUiCoordinator
         boolean shouldHide = boundary == WindowWidthBoundary.NOT_SHOWABLE;
 
         updateAutoHiddenState(mManualVisible && shouldHide);
-        if (isFullscreen || shouldHide) {
+        if (shouldHide) {
             return new SideUiSize(0, HeightType.NOT_APPLICABLE);
         }
         return new SideUiSize(reservedWidth, renderedWidth, HeightType.TOOLBAR);
@@ -417,7 +467,7 @@ public class VerticalTabsSideUiCoordinator
     public @Nullable Transition onPreSideUiSpecsChange(
             SideUiSpecs sideUiSpecs, UiUpdateRequest request) {
         // A frozen rail keeps its rendered width, so there is nothing to animate.
-        if (isFrozen()) return null;
+        if (mTabListCoordinator == null || isFrozen()) return null;
 
         int side = getAnchorSide();
         // The rail's contents follow the width the rail is rendered at, which is wider than the
@@ -451,11 +501,13 @@ public class VerticalTabsSideUiCoordinator
     @Override
     public void onSideUiSpecsChangeStarted(SideUiSpecs sideUiSpecs, UiUpdateRequest request) {
         mCollapseController.applyEffectiveState();
+        if (mTabListCoordinator == null) return;
         mTabListCoordinator.setVerticalTabsReservedWidth(sideUiSpecs.getReservedWidth(mAnchorSide));
     }
 
     @Override
     public void onSideUiSpecsChangeCompleted(SideUiSpecs sideUiSpecs, UiUpdateRequest request) {
+        if (mTabListCoordinator == null) return;
         mTabListCoordinator.setInTransition(false);
     }
 
@@ -495,5 +547,9 @@ public class VerticalTabsSideUiCoordinator
     @RailCollapseState
     int getRailCollapseStateForTesting() {
         return mCollapseController.getEffectiveRailCollapseState();
+    }
+
+    VerticalTabRailCollapseController getCollapseControllerForTesting() {
+        return mCollapseController;
     }
 }

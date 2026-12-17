@@ -9,46 +9,6 @@ import("//build/rust/rust_static_library.gni")
 import("//build/toolchain/kythe.gni")
 import("//build_overrides/crubit.gni")
 
-# Crubit features enabled for all `rust_api_from_cpp` targets.
-# See also: https://github.com/google/crubit/blob/main/features/README.md
-_globally_enabled_crubit_features = [
-  "supported",
-
-  # `assume_lifetimes` makes Crubit apply Rust's lifetime elision rules to C++
-  # references (e.g. `this` becomes `&self`).  This will become the default
-  # Crubit behavior "soon", but for now this is an opt-in (to enable
-  # incremental migration of other Crubit clients).  For more details see the
-  # "References and lifetimes" section in
-  # `docs/rust/crubit/rust_api_from_cpp.md`.
-  "assume_lifetimes",
-
-  # `layout_compat_optional` makes Crubit represent `std::optional<T>` as
-  # layout-compatible `cc_std::std::optional<T>` (rather than bridging it to
-  # Rust's `Option<T>`) in by-value positions (e.g. in function parameters).
-  # This will become the default Crubit behavior "soon", but for now this is an
-  # opt-in (to enable incremental migration of other Crubit clients).
-  "layout_compat_optional",
-
-  # `template_instantiation` makes Crubit generate bindings for class template
-  # specializations (e.g. `base::IdType64<FooTag>`) used by the C++ headers.
-  "template_instantiation",
-
-  # `strong_ordering_traits` makes Crubit implement `Eq` and `Ord` (in addition
-  # to `PartialEq` and `PartialOrd`) for C++ types whose `operator<=>` returns
-  # `std::strong_ordering` (e.g. `GURL` and `url::Origin`).
-  "strong_ordering_traits",
-
-  # `forward_declare` makes Crubit generate bindings for APIs that use
-  # forward-declared (incomplete) C++ types (e.g. `const Foo&` parameter
-  # after `class Foo;`).  Rust code can use `forward_declare::CppCoerce` to
-  # convert between the incomplete and complete types.
-  "forward_declare",
-
-  # Other features to consider enabling by default:
-  # TODO(crbug.com/40226863): Consider enabling `layout_compat_string`.
-  # TODO(crbug.com/40226863): Consider enabling `layout_compat_tuple`.
-]
-
 # Template to generate and build Rust bindings for a set of C++ headers using
 # Crubit's `rust_api_from_cpp` (aka `rs_bindings_from_cc`) tool.  For
 # additional instructions and examples for using this template please see
@@ -151,6 +111,10 @@ _globally_enabled_crubit_features = [
 #     generated bindings crate.  Crubit-generated code doesn't check any
 #     features, so this is only useful for hand-written Rust sources (e.g.
 #     `len_capacity_encoding` for `vector.rs`).
+#
+#   unstable_rust_features: (optional)
+#     Internal parameter, used only by `//build/rust/crubit:cc_std`.
+#     TODO(b/588457635): Remove once Crubit fix gets rolled into Chromium.
 template("rust_api_from_cpp") {
   assert(enable_rust_api_from_cpp)
   assert(enable_rust)
@@ -354,7 +318,7 @@ template("rust_api_from_cpp") {
         {
           t = _current_lib_target_full_label
           h = _rebased_target_headers
-          f = _globally_enabled_crubit_features
+          f = crubit_globally_enabled_features
           c = _lib_target_crate_name
         },
       ]
@@ -433,6 +397,15 @@ template("rust_api_from_cpp") {
     sources = [ crate_root ] + _extra_rust_sources
     deps += _extra_rs_srcs_copy_targets
     rustflags = _extra_rs_srcs_remap_flags
+    if (defined(invoker.unstable_rust_features) &&
+        invoker.unstable_rust_features != []) {
+      # `rs_bindings_from_cc` appends `--unstable_rust_features` to
+      # `#![feature(...)]` without deduplicating against features it already
+      # emitted for generated bindings.  Suppress `duplicate_features` (denied
+      # by default) in case a feature is emitted by both.
+      # TODO(b/588457635): Remove once Crubit fix gets rolled into Chromium.
+      rustflags += [ "-Aduplicate_features" ]
+    }
 
     if (defined(invoker.crate_features)) {
       features = invoker.crate_features
@@ -529,6 +502,12 @@ template("rust_api_from_cpp") {
     if (_extra_rs_srcs_flag_values != []) {
       args +=
           [ "--extra_rs_srcs=" + string_join(",", _extra_rs_srcs_flag_values) ]
+    }
+
+    if (defined(invoker.unstable_rust_features) &&
+        invoker.unstable_rust_features != []) {
+      args += [ "--unstable_rust_features=" +
+                string_join(",", invoker.unstable_rust_features) ]
     }
 
     # TODO(https://crbug.com/40226863): Use

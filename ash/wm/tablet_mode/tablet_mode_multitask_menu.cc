@@ -121,11 +121,11 @@ class TabletModeMultitaskMenuView : public views::View {
     layout->set_cross_axis_alignment(
         views::BoxLayout::CrossAxisAlignment::kCenter);
 
-    decoration_ = SystemDecoration::Create(
-        SystemDecoration::ShadowType::kElevation12,
-        SystemDecoration::HighlightBorderMode::kHighlightBorder);
+    decoration_ = SystemDecoration::CreateForView(
+        this, SystemDecoration::ShadowType::kElevation12,
+        SystemDecoration::HighlightBorderMode::kHighlightBorder,
+        SystemDecoration::LayerParent::kViewLayer);
     decoration_->SetRoundedCorners(gfx::RoundedCornersF(kCornerRadius));
-    layer()->Add(decoration_->GetLayer());
   }
 
   TabletModeMultitaskMenuView(const TabletModeMultitaskMenuView&) = delete;
@@ -134,8 +134,6 @@ class TabletModeMultitaskMenuView : public views::View {
   ~TabletModeMultitaskMenuView() override = default;
 
   chromeos::MultitaskMenuView* menu_view_base() { return menu_view_base_; }
-
-  SystemDecoration* decoration() { return decoration_.get(); }
 
  private:
   raw_ptr<chromeos::MultitaskMenuView> menu_view_base_ = nullptr;
@@ -153,7 +151,7 @@ TabletModeMultitaskMenu::TabletModeMultitaskMenu(
   CHECK(window);
 
   views::Widget::InitParams params(
-      views::Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET,
+      views::Widget::InitParams::CLIENT_OWNS_WIDGET,
       views::Widget::InitParams::TYPE_POPUP);
   params.opacity = views::Widget::InitParams::WindowOpacity::kTranslucent;
   params.activatable = views::Widget::InitParams::Activatable::kYes;
@@ -214,8 +212,6 @@ TabletModeMultitaskMenu::TabletModeMultitaskMenu(
   const gfx::Transform initial_transform = gfx::Transform::MakeTranslation(
       0, -menu_size.height() - kVerticalPosition);
   menu_view_->layer()->SetTransform(initial_transform);
-  menu_view_->decoration()->SetContentBounds(gfx::Rect(menu_size));
-  menu_view_->decoration()->ObserveColorProviderSource(widget_.get());
 
   // Showing the widget can change native focus (which would result in an
   // immediate closing of the menu). Only start observing after shown.
@@ -224,6 +220,9 @@ TabletModeMultitaskMenu::TabletModeMultitaskMenu(
 
 TabletModeMultitaskMenu::~TabletModeMultitaskMenu() {
   views::NativeViewFocusManager::GetInstance()->RemoveFocusChangeListener(this);
+  // `this` may be destroyed from inside the widget's own event handling, so the
+  // controller closes the widget and deletes it in a later task.
+  controller_->CloseMultitaskMenuWidget(std::move(widget_));
 }
 
 void TabletModeMultitaskMenu::Animate(bool show) {

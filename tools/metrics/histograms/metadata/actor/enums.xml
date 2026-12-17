@@ -71,6 +71,8 @@ chromium-metrics-reviews@google.com.
   <int value="50" label="UserNavigatedAway"/>
   <int value="51" label="ActionBlockedByEnterpriseContentScan"/>
   <int value="52" label="ActionTargetCrossProfile"/>
+  <int value="55" label="TabOwnedByAnotherTask"/>
+  <int value="56" label="FilePickerBlocked"/>
   <int value="100" label="NavigateInvalidUrl"/>
   <int value="101" label="NavigateFailedToStart"/>
   <int value="102" label="NavigateCommittedErrorPage"/>
@@ -191,6 +193,7 @@ chromium-metrics-reviews@google.com.
   <int value="2301" label="ExecuteJsTimeout"/>
   <int value="2302" label="ExecuteJsNavigated"/>
   <int value="2303" label="ExecuteJsTargetNotMainFrame"/>
+  <int value="2304" label="ExecuteJsDocumentTainted"/>
 </enum>
 
 <!-- LINT.ThenChange(//components/actor/public/mojom/actor_types.mojom:ActionResultCode) -->
@@ -445,6 +448,10 @@ chromium-metrics-reviews@google.com.
     An enterprise account is logged in but there is no management to deliver the
     policy.
   </int>
+  <int value="5" label="ProviderUnsupported">
+    The profile's Glic provider (e.g. Gemini Enterprise) doesn't support
+    actuation.
+  </int>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/glic/glic_enums.h:CannotActReason) -->
@@ -508,7 +515,7 @@ chromium-metrics-reviews@google.com.
   <int value="8" label="kSafeBrowsing"/>
   <int value="9" label="kSafetyChecksDisabled"/>
   <int value="10" label="kTabErrorDocument"/>
-  <int value="11" label="kTabSafeBrowsingObserver"/>
+  <int value="11" label="(Obsolete) kTabSafeBrowsingObserver"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/actor/execution_engine.h:GatingDecision) -->

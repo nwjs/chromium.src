@@ -227,6 +227,7 @@ source_set("impl") {
       "sampling/arc_shared_sampler.cc",
     ]
     deps += [
+      "//ash/strings",
       "//chrome/app/theme:chrome_unscaled_resources_grit",
       "//chrome/browser/ash/crostini",
       "//chromeos/ash/components/dbus/concierge",
@@ -368,6 +369,7 @@ source_set("browser_tests") {
     ":test_support",
     "//base",
     "//chrome/browser/ui/dialogs:browser_dialogs",
+    "//chrome/test/base:chrome_test_path_utils",
     "//chrome/test/base:testing_browser_process",
     "//content/public/browser",
     "//content/test:test_support",
@@ -393,6 +395,8 @@ source_set("browser_tests") {
       "//chrome/browser/ui:browser_window_header",
       "//chrome/browser/ui/browser_window",
       "//chrome/browser/ui/task_manager",
+      "//chrome/browser/ui/web_applications:test_support",
+      "//chrome/browser/ui/web_applications/test:test_support_ui",
       "//chrome/browser/web_applications:web_applications_test_support",
       "//chrome/browser/web_applications/extensions",
       "//chrome/common",
@@ -402,7 +406,6 @@ source_set("browser_tests") {
       "//components/infobars/content",
       "//components/sessions",
       "//content/test:browsertest_support",
-      "//pdf:features",
       "//services/strings",
       "//testing/gmock",
       "//testing/gtest",

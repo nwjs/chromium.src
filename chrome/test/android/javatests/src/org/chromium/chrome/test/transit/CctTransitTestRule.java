@@ -15,6 +15,7 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.chrome.browser.customtabs.CustomTabActivity;
 import org.chromium.chrome.browser.customtabs.CustomTabActivityTestRule;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuCoordinator;
+import org.chromium.chrome.test.transit.page.BasePageStation;
 import org.chromium.chrome.test.transit.page.CctPageStation;
 import org.chromium.content_public.browser.WebContents;
 
@@ -42,12 +43,33 @@ public class CctTransitTestRule implements TestRule {
      * @return the active entry {@link CctPageStation}
      */
     public CctPageStation startCustomTabActivityWithIntent(Intent intent) {
+        return startCustomTabActivityWithIntent(intent, CctPageStation.newBuilder());
+    }
+
+    /**
+     * Start the test in a CCT page showing |expectedUrl|, which can differ from the Intent's URL.
+     *
+     * @return the active entry {@link CctPageStation}
+     */
+    public CctPageStation startCustomTabActivityWithIntent(Intent intent, String expectedUrl) {
+        return startCustomTabActivityWithIntent(
+                intent, CctPageStation.newBuilder().initForEntryPointUrl(expectedUrl));
+    }
+
+    /**
+     * Start the test in a CCT page configured by {@code builder}, e.g. to enter Facilities or set
+     * incognito. The builder is always treated as an entry point: {@code withEntryPoint()} is
+     * applied, replacing any tab opening/selecting expectations set on it.
+     *
+     * @return the active entry {@link CctPageStation}
+     */
+    public CctPageStation startCustomTabActivityWithIntent(
+            Intent intent, BasePageStation.Builder<CctPageStation> builder) {
         EntryPointSentinelStation sentinel = new EntryPointSentinelStation();
         sentinel.setAsEntryPoint();
 
-        CctPageStation page = CctPageStation.newBuilder().withEntryPoint().build();
         return sentinel.runTo(() -> mActivityTestRule.startCustomTabActivityWithIntent(intent))
-                .arriveAt(page);
+                .arriveAt(builder.withEntryPoint().build());
     }
 
     public CustomTabActivity getActivity() {

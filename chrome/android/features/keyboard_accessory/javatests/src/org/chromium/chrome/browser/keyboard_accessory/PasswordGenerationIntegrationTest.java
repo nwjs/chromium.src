@@ -24,6 +24,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.transit.Triggers;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
@@ -43,7 +44,7 @@ import org.chromium.chrome.browser.sync.SyncTestRule;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
-import org.chromium.chrome.test.util.ChromeTabUtils;
+import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
@@ -77,11 +78,12 @@ public class PasswordGenerationIntegrationTest {
      */
     public static final int KEYBOARD_ACCESSORY_BAR_ITEM_COUNT = 3;
 
-    private final SyncTestRule mSyncTestRule = new SyncTestRule();
+    @Rule(order = 0)
+    public final SyncTestRule mSyncTestRule = new SyncTestRule();
 
-    @Rule
-    public FreshCtaTransitTestRule mActivityTestRule =
-            ChromeTransitTestRules.wrapTestRule(mSyncTestRule);
+    @Rule(order = 1)
+    public final FreshCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
     private static final String PASSWORD_NODE_ID = "password_field";
     private static final String PASSWORD_NODE_ID_MANUAL = "password_field_manual";
@@ -104,6 +106,7 @@ public class PasswordGenerationIntegrationTest {
     @Before
     public void setUp() throws InterruptedException {
         ChromeWindow.setKeyboardVisibilityDelegateFactory(FakeKeyboard::new);
+        mActivityTestRule.startOnBlankPage();
         CoreAccountInfo account = mSyncTestRule.setUpAccountAndSignInForTesting();
         PasswordManagerTestHelper.setAccountForPasswordStore(account.getEmail());
         ManualFillingTestHelper.disableServerPredictions();
@@ -210,9 +213,7 @@ public class PasswordGenerationIntegrationTest {
         CriteriaHelper.pollInstrumentationThread(
                 () -> !mHelper.getFieldText(PASSWORD_NODE_ID).isEmpty());
         assertPasswordText(PASSWORD_NODE_ID, generatedPassword);
-        clickNode(SUBMIT_NODE_ID);
-        ChromeTabUtils.waitForTabPageLoaded(
-                mActivityTestRule.getActivityTab(), mTestServer.getURL(DONE_URL));
+        submitForm(SUBMIT_NODE_ID);
         waitForMessageShown();
         CriteriaHelper.pollUiThread(
                 () -> {
@@ -243,9 +244,7 @@ public class PasswordGenerationIntegrationTest {
         CriteriaHelper.pollInstrumentationThread(
                 () -> !mHelper.getFieldText(PASSWORD_NODE_ID_MANUAL).isEmpty());
         assertPasswordText(PASSWORD_NODE_ID_MANUAL, generatedPassword);
-        clickNode(SUBMIT_NODE_ID_MANUAL);
-        ChromeTabUtils.waitForTabPageLoaded(
-                mActivityTestRule.getActivityTab(), mTestServer.getURL(DONE_URL));
+        submitForm(SUBMIT_NODE_ID_MANUAL);
         waitForMessageShown();
         CriteriaHelper.pollUiThread(
                 () -> {
@@ -314,8 +313,13 @@ public class PasswordGenerationIntegrationTest {
         DOMUtils.clickNode(mHelper.getWebContents(), node);
     }
 
-    private void clickNode(String node) throws InterruptedException, TimeoutException {
-        DOMUtils.clickNodeWithJavaScript(mHelper.getWebContents(), node);
+    /** Submits the form by clicking |node| and waits for the done page to load. */
+    private WebPageStation submitForm(String node) {
+        return Triggers.runTo(
+                        () -> DOMUtils.clickNodeWithJavaScript(mHelper.getWebContents(), node))
+                .reach(
+                        WebPageStation.at(mTestServer.getURL(DONE_URL))
+                                .loadedIn(mActivityTestRule.getActivityTab()));
     }
 
     private void assertPasswordTextEmpty(String passwordNode)

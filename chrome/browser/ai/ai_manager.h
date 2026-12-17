@@ -8,7 +8,6 @@
 #include <optional>
 #include <string>
 
-#include "base/feature_list.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -22,6 +21,7 @@
 #include "chrome/browser/ai/ai_proofreader.h"
 #include "chrome/browser/ai/ai_summarizer.h"
 #include "components/on_device_ai/ai_utils.h"
+#include "components/optimization_guide/core/model_execution/on_device_model_names.h"
 #include "components/optimization_guide/public/mojom/model_broker.mojom-forward.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_widget_host.h"
@@ -49,11 +49,6 @@ class SupportsUserData;
 namespace content {
 class RenderFrameHost;
 }  // namespace content
-
-// Feature flag for enabling foundational models in the AI API, requires the
-// field param kModelVersionParam to specify the model version. Example:
-// --enable-features=AIApiFoundationalModel:model_version/v4
-BASE_DECLARE_FEATURE(kAIApiFoundationalModel);
 
 // Owned by the host of the document / service worker via `SupportUserData`.
 // The browser-side implementation of `blink::mojom::AIManager`.
@@ -251,14 +246,14 @@ class AIManager : public base::SupportsUserData::Data,
       DecisionModelBackend backend,
       mojo::PendingRemote<blink::mojom::AIManagerCreateDecisionModelClient>
           client,
-      blink::mojom::AIDecisionModelCreateOptionsPtr options,
+      DecisionModelSchemaCompiler::CompiledSchema schema,
       mojo::PendingRemote<on_device_model::mojom::DownloadObserver> monitor);
   // Creates the Laya model on `model_client`, or replies with an error if the
   // model isn't available.
   void OnDecisionModelLayaReady(
       mojo::PendingRemote<blink::mojom::AIManagerCreateDecisionModelClient>
           client,
-      blink::mojom::AIDecisionModelCreateOptionsPtr options,
+      DecisionModelSchemaCompiler::CompiledSchema schema,
       base::WeakPtr<optimization_guide::ModelClient> model_client);
 #endif
 
@@ -326,8 +321,8 @@ class AIManager : public base::SupportsUserData::Data,
       std::unique_ptr<optimization_guide::OnDeviceSession> session,
       base::expected<size_t, optimization_guide::OnDeviceError> result);
 
-  // Eagerly initializes a broad set of features.
-  void MaybeTryEagerInit();
+  // May show user education UI when an on-device model session is created.
+  void OnModelSessionCreated(optimization_guide::OnDeviceBaseModel base_model);
 
   void MaybeLogMissingOutputLanguageWarning(
       const std::string_view api_name,
@@ -370,9 +365,6 @@ class AIManager : public base::SupportsUserData::Data,
   // and lock-screen profiles) could use the API to download the model and
   // start the embeddings process.
   bool profile_has_optimization_guide_keyed_service_ = false;
-
-  // Features that have attempted initialization in this session.
-  base::flat_set<optimization_guide::mojom::OnDeviceFeature> tried_init_;
 
   base::WeakPtrFactory<AIManager> weak_factory_{this};
 };

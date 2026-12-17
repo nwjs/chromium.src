@@ -16,7 +16,7 @@
 
 #include "base/byte_size.h"
 #include "base/callback_list.h"
-#include "base/command_line.h"
+#include "base/containers/flat_map.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/files/file_enumerator.h"
@@ -24,6 +24,7 @@
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
@@ -32,9 +33,11 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/system/sys_info.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
+#include "base/task/updateable_sequenced_task_runner.h"
 #include "base/values.h"
 #include "base/version.h"
 #include "build/branding_buildflags.h"
@@ -49,8 +52,10 @@
 #include "components/update_client/crx_update_item.h"
 #include "components/update_client/update_client.h"
 #include "components/update_client/update_client_errors.h"
+#include "components/update_client/utils.h"
 #include "content/public/browser/browser_thread.h"
 #include "crypto/hash.h"
+#include "net/base/network_change_notifier.h"
 
 namespace component_updater {
 
@@ -59,15 +64,10 @@ namespace component_updater {
 class OnDeviceModelUpdater {
  public:
   static void OnDemandInstall(const std::string& id,
-                              OnDemandUpdater::Priority priority) {
+                              OnDemandUpdater::Priority priority,
+                              Callback callback = base::DoNothing()) {
     g_browser_process->component_updater()->GetOnDemandUpdater().OnDemandUpdate(
-        id, priority, base::BindOnce([](update_client::Error error) {
-          if (error != update_client::Error::NONE &&
-              error != update_client::Error::UPDATE_IN_PROGRESS) {
-            VLOG(1) << "Failed to update on-device model component with error "
-                    << std::to_underlying(error);
-          }
-        }));
+        id, priority, std::move(callback));
   }
 };
 
@@ -210,36 +210,16 @@ FindInstalledAssetsOnDisk(const base::FilePath& component_install_dir) {
   return installed_assets;
 }
 
-void GetComponentFreeDiskSpace(
-    const base::FilePath& path,
-    base::OnceCallback<void(std::optional<base::ByteSize>)> callback) {
-#if BUILDFLAG(CHROME_FOR_TESTING)
-  // In Chrome for Testing, the components we will use are explicitly specified
-  // in configuration and are already on disk. Reporting max free space here
-  // will suppress attempts to save space by uninstalling or preventing
-  // installation of model components.
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(std::move(callback), base::ByteSize::Max()));
-#else
-  base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE,
-      {base::MayBlock(),
-       base::CommandLine::ForCurrentProcess()->HasSwitch(
-           optimization_guide::kGetFreeDiskSpaceWithUserVisiblePriorityTaskSwitch)
-           ? base::TaskPriority::USER_VISIBLE
-           : base::TaskPriority::BEST_EFFORT},
-      base::BindOnce(
-          [](const base::FilePath& path) -> std::optional<base::ByteSize> {
-            std::optional<base::SysInfo::DiskSpaceInfo> disk_space =
-                base::SysInfo::AmountOfDiskSpace(path);
-            if (!disk_space) {
-              return std::nullopt;
-            }
-            return disk_space->available;
-          },
-          path),
-      std::move(callback));
-#endif
+std::optional<base::ByteSize> GetFreeDiskSpaceFromSystem(
+    const base::FilePath& path) {
+  std::optional<base::SysInfo::DiskSpaceInfo> disk_space =
+      base::SysInfo::AmountOfDiskSpace(path);
+  return disk_space ? std::make_optional(disk_space->available) : std::nullopt;
+}
+
+std::optional<base::ByteSize> GetStagingFreeDiskSpaceFromSystem() {
+  std::optional<base::FilePath> staging_dir = update_client::GetTempDirectory();
+  return staging_dir ? GetFreeDiskSpaceFromSystem(*staging_dir) : std::nullopt;
 }
 
 // A generic installer policy for components listed as Assets in the On-Device
@@ -278,9 +258,9 @@ class ManifestAssetInstallerPolicy final : public ComponentInstallerPolicy {
   }
 
   bool RequiresNetworkEncryption() const override {
-    // TODO(crbug.com/562129749): Check whether RequiresNetworkEncryption is
-    // actually required for these components.
-    return true;
+    // Model assets are shared across eligible devices and do not require
+    // confidentiality, allowing HTTP caching for enterprises and testing.
+    return false;
   }
 
   update_client::CrxInstaller::Result OnCustomInstall(
@@ -360,10 +340,13 @@ class ManifestConfigInstallerPolicy final : public ComponentInstallerPolicy {
   using ReadyCallback = optimization_guide::ManifestProvider::ReadyCallback;
 
  public:
-  explicit ManifestConfigInstallerPolicy(ReadyCallback on_ready_callback,
-                                         base::FilePath required_file_name)
+  ManifestConfigInstallerPolicy(ReadyCallback on_ready_callback,
+                                base::FilePath required_file_name,
+                                bool allow_updates_on_metered_connections)
       : on_ready_callback_(std::move(on_ready_callback)),
-        required_file_name_(std::move(required_file_name)) {}
+        required_file_name_(std::move(required_file_name)),
+        allow_updates_on_metered_connections_(
+            allow_updates_on_metered_connections) {}
 
   ManifestConfigInstallerPolicy(const ManifestConfigInstallerPolicy&) = delete;
   ManifestConfigInstallerPolicy& operator=(
@@ -393,9 +376,7 @@ class ManifestConfigInstallerPolicy final : public ComponentInstallerPolicy {
   }
 
   bool AllowUpdatesOnMeteredConnections() const override {
-    // Disables updates on metered connections because we can't actually
-    // download the new models that a new manifest might specify.
-    return false;
+    return allow_updates_on_metered_connections_;
   }
 
   bool VerifyInstallation(const base::DictValue& manifest,
@@ -433,15 +414,19 @@ class ManifestConfigInstallerPolicy final : public ComponentInstallerPolicy {
   // The file expected in the component installation directory. Verification
   // policy rejects the installation if this path does not exist.
   const base::FilePath required_file_name_;
+  const bool allow_updates_on_metered_connections_;
 };
 
 class ManifestProviderImpl final : public optimization_guide::ManifestProvider {
  public:
   ManifestProviderImpl(
       base::FilePath required_file_name,
+      bool allow_updates_on_metered_connections,
       base::TaskPriority task_priority,
       std::optional<OnDemandUpdater::Priority> on_demand_priority)
       : required_file_name_(std::move(required_file_name)),
+        allow_updates_on_metered_connections_(
+            allow_updates_on_metered_connections),
         task_priority_(task_priority),
         on_demand_priority_(on_demand_priority) {}
 
@@ -472,12 +457,13 @@ class ManifestProviderImpl final : public optimization_guide::ManifestProvider {
         std::make_unique<ManifestConfigInstallerPolicy>(
             base::BindRepeating(&ManifestProviderImpl::OnManifestReady,
                                 weak_ptr_factory_.GetWeakPtr()),
-            required_file_name_),
+            required_file_name_, allow_updates_on_metered_connections_),
         /*action_handler=*/nullptr, task_priority_);
     installer->Register(
         cus, base::BindOnce(
                  [](std::optional<OnDemandUpdater::Priority> priority) {
-                   if (priority) {
+                   if (priority && g_browser_process &&
+                       g_browser_process->component_updater()) {
                      OnDeviceModelUpdater::OnDemandInstall(
                          crx_file::id_util::GenerateIdFromHash(
                              kManifestPublicKeySHA256),
@@ -493,6 +479,7 @@ class ManifestProviderImpl final : public optimization_guide::ManifestProvider {
   }
 
   const base::FilePath required_file_name_;
+  const bool allow_updates_on_metered_connections_;
   const base::TaskPriority task_priority_;
   const std::optional<OnDemandUpdater::Priority> on_demand_priority_;
   bool manifest_registered_ = false;
@@ -501,14 +488,216 @@ class ManifestProviderImpl final : public optimization_guide::ManifestProvider {
   base::WeakPtrFactory<ManifestProviderImpl> weak_ptr_factory_{this};
 };
 
+// Tracks whether the active network connection is metered and notifies
+// `AssetManager::OnMeteredConnectionChanged()` when the metered state flips or
+// when reconnecting to an unmetered network after being offline.
+//
+// Observes both `ConnectionCostObserver` (native OS cost signals) and
+// `NetworkChangeObserver` (platforms deriving cost from connection type),
+// deduplicating redundant notifications across the two. While offline,
+// `NetworkChangeNotifier::GetConnectionCost()` reports
+// `CONNECTION_COST_UNMETERED` for `CONNECTION_NONE`; `last_is_metered_`
+// preserves the last online metered state until connectivity returns.
+class MeteredConnectionMonitor final
+    : public net::NetworkChangeNotifier::ConnectionCostObserver,
+      public net::NetworkChangeNotifier::NetworkChangeObserver {
+ public:
+  using AssetManager =
+      optimization_guide::ManifestAssetManagerDelegate::AssetManager;
+
+  MeteredConnectionMonitor() {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    net::NetworkChangeNotifier::AddConnectionCostObserver(this);
+    net::NetworkChangeNotifier::AddNetworkChangeObserver(this);
+  }
+
+  ~MeteredConnectionMonitor() override {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    net::NetworkChangeNotifier::RemoveNetworkChangeObserver(this);
+    net::NetworkChangeNotifier::RemoveConnectionCostObserver(this);
+  }
+
+  MeteredConnectionMonitor(const MeteredConnectionMonitor&) = delete;
+  MeteredConnectionMonitor& operator=(const MeteredConnectionMonitor&) = delete;
+
+  void SetAssetManager(base::WeakPtr<AssetManager> asset_manager) {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    asset_manager_ = std::move(asset_manager);
+  }
+
+  bool IsConnectionMetered() const {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    return net::NetworkChangeNotifier::IsOffline()
+               ? last_is_metered_
+               : IsCurrentConnectionMetered();
+  }
+
+  // net::NetworkChangeNotifier::ConnectionCostObserver:
+  void OnConnectionCostChanged(
+      net::NetworkChangeNotifier::ConnectionCost /*cost*/) override {
+    MaybeNotifyChanged();
+  }
+
+  // net::NetworkChangeNotifier::NetworkChangeObserver:
+  void OnNetworkChanged(
+      net::NetworkChangeNotifier::ConnectionType /*type*/) override {
+    MaybeNotifyChanged();
+  }
+
+ private:
+  static bool IsCurrentConnectionMetered() {
+    return net::NetworkChangeNotifier::GetConnectionCost() ==
+           net::NetworkChangeNotifier::CONNECTION_COST_METERED;
+  }
+
+  void MaybeNotifyChanged() {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    if (net::NetworkChangeNotifier::IsOffline()) {
+      was_offline_ = true;
+      return;
+    }
+    const bool reconnected = std::exchange(was_offline_, false);
+    const bool is_metered = IsCurrentConnectionMetered();
+    if (is_metered == last_is_metered_ && (!reconnected || is_metered)) {
+      return;
+    }
+    last_is_metered_ = is_metered;
+    if (asset_manager_) {
+      asset_manager_->OnMeteredConnectionChanged();
+    }
+  }
+
+  base::WeakPtr<AssetManager> asset_manager_;
+  bool last_is_metered_ = IsCurrentConnectionMetered();
+  bool was_offline_ = net::NetworkChangeNotifier::IsOffline();
+};
+
+// Dispatches on-demand component updates via `OnDemandUpdater` and notifies
+// `AssetManager::OnUpdateRequestComplete()` when the latest in-flight request
+// for a component finishes.
+//
+// `OnDemandUpdater::OnDemandUpdate()` does not support cancelling an
+// already-bound completion callback. To ignore stale callbacks when a
+// component's update is superseded by a new `RequestUpdate()`,
+// `RegisterOnDemandComponent()`, or `Uninstall()`, each request is tagged with
+// a monotonically increasing `request_id` in `in_flight_requests_`; only a
+// callback matching the current `request_id` for that key is forwarded.
+class OnDemandUpdateTracker {
+ public:
+  using AssetManager =
+      optimization_guide::ManifestAssetManagerDelegate::AssetManager;
+
+  OnDemandUpdateTracker() = default;
+  ~OnDemandUpdateTracker() = default;
+
+  OnDemandUpdateTracker(const OnDemandUpdateTracker&) = delete;
+  OnDemandUpdateTracker& operator=(const OnDemandUpdateTracker&) = delete;
+
+  void SetAssetManager(base::WeakPtr<AssetManager> asset_manager) {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    asset_manager_ = std::move(asset_manager);
+  }
+
+  void RequestUpdate(const std::string& public_key_hex, bool is_background) {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    const uint64_t request_id = ++next_request_id_;
+    in_flight_requests_[public_key_hex] = request_id;
+    auto callback = base::BindOnce(&OnDemandUpdateTracker::OnUpdateComplete,
+                                   weak_ptr_factory_.GetWeakPtr(),
+                                   public_key_hex, request_id);
+
+    std::string crx_id = GenerateIdFromPublicKeyHex(public_key_hex);
+    if (crx_id.empty()) {
+      LOG(ERROR) << "Invalid public key hex in RequestUpdate: ["
+                 << public_key_hex << "]";
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(std::move(callback),
+                                    update_client::Error::INVALID_ARGUMENT));
+      return;
+    }
+    if (!g_browser_process || !g_browser_process->component_updater()) {
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(std::move(callback),
+                                    update_client::Error::SERVICE_ERROR));
+      return;
+    }
+
+    OnDeviceModelUpdater::OnDemandInstall(
+        crx_id,
+        is_background ? OnDemandUpdater::Priority::BACKGROUND
+                      : OnDemandUpdater::Priority::FOREGROUND,
+        std::move(callback));
+  }
+
+  // Drops tracking for any in-flight `RequestUpdate()` on `public_key_hex` so
+  // its eventual completion callback is ignored.
+  void InvalidatePendingUpdate(const std::string& public_key_hex) {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    in_flight_requests_.erase(public_key_hex);
+  }
+
+ private:
+  void OnUpdateComplete(const std::string& public_key_hex,
+                        uint64_t request_id,
+                        update_client::Error error) {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    if (error != update_client::Error::NONE &&
+        error != update_client::Error::UPDATE_IN_PROGRESS) {
+      VLOG(1) << "On-device model component update failed: "
+              << std::to_underlying(error);
+    }
+    auto it = in_flight_requests_.find(public_key_hex);
+    if (it == in_flight_requests_.end() || it->second != request_id) {
+      return;
+    }
+    in_flight_requests_.erase(it);
+    if (!asset_manager_) {
+      return;
+    }
+    // `ComponentInstaller::Install()` posts `ComponentReady()` (`OnAssetReady`)
+    // to the UI thread before running its install completion callback.
+    asset_manager_->OnUpdateRequestComplete(public_key_hex, error);
+  }
+
+  base::WeakPtr<AssetManager> asset_manager_;
+  uint64_t next_request_id_ = 0;
+  base::flat_map<std::string, uint64_t> in_flight_requests_;
+  base::WeakPtrFactory<OnDemandUpdateTracker> weak_ptr_factory_{this};
+};
+
 class ManifestAssetManagerDelegateImpl final
-    : public optimization_guide::ManifestAssetManagerDelegate {
+    : public optimization_guide::ManifestAssetManagerDelegate,
+      public ServiceObserver {
  public:
   ManifestAssetManagerDelegateImpl()
       : manifest_provider_(
             base::FilePath(optimization_guide::kManifestFileName),
+            // Desktop cannot download the manifest's models over metered
+            // connections.
+            /*allow_updates_on_metered_connections=*/false,
             base::TaskPriority::USER_VISIBLE,
-            OnDemandUpdater::Priority::FOREGROUND) {}
+            OnDemandUpdater::Priority::FOREGROUND) {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  }
+
+  ~ManifestAssetManagerDelegateImpl() override {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    if (!registered_components_.empty() && g_browser_process &&
+        g_browser_process->component_updater()) {
+      g_browser_process->component_updater()->RemoveObserver(this);
+    }
+  }
+
+  void SetAssetManager(base::WeakPtr<AssetManager> manager) override {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    asset_manager_ = manager;
+    metered_connection_monitor_.SetAssetManager(manager);
+    update_tracker_.SetAssetManager(std::move(manager));
+  }
+
+  bool IsConnectionMetered() const override {
+    return metered_connection_monitor_.IsConnectionMetered();
+  }
 
   base::CallbackListSubscription ListenForManifestReady(
       ReadyCallback on_ready) override {
@@ -517,13 +706,39 @@ class ManifestAssetManagerDelegateImpl final
 
   void GetFreeDiskSpace(base::OnceCallback<void(std::optional<base::ByteSize>)>
                             callback) const override {
-    GetComponentFreeDiskSpace(GetComponentInstallDirectory(),
-                              std::move(callback));
+#if BUILDFLAG(CHROME_FOR_TESTING)
+    // In Chrome for Testing, the components we will use are explicitly
+    // specified in configuration and are already on disk. Reporting max free
+    // space here will suppress attempts to save space by uninstalling or
+    // preventing installation of model components.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(callback), base::ByteSize::Max()));
+#else
+    disk_task_runner_->PostTaskAndReplyWithResult(
+        FROM_HERE,
+        base::BindOnce(&GetFreeDiskSpaceFromSystem,
+                       GetComponentInstallDirectory()),
+        std::move(callback));
+#endif
   }
 
-  void GetInstalledAssets(
-      base::OnceCallback<void(std::vector<InstalledAsset>)> callback)
+  void UpdateDiskSpaceCheckPriority(bool user_visible) override {
+    disk_task_runner_->UpdatePriority(user_visible
+                                          ? base::TaskPriority::USER_VISIBLE
+                                          : base::TaskPriority::BEST_EFFORT);
+  }
+
+  void GetStagingFreeDiskSpace(
+      base::OnceCallback<void(std::optional<base::ByteSize>)> callback)
       const override {
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+        base::BindOnce(&GetStagingFreeDiskSpaceFromSystem),
+        std::move(callback));
+  }
+
+  void GetInstalledAssets(base::OnceCallback<void(std::vector<InstalledAsset>)>
+                              callback) const override {
     CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
@@ -534,18 +749,29 @@ class ManifestAssetManagerDelegateImpl final
 
   void RegisterOnDemandComponent(const std::string& public_key_hex,
                                  const std::string& target_version,
-                                 const std::string& component_name,
-                                 base::WeakPtr<AssetManager> manager) override {
+                                 const std::string& component_name) override {
     CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+    update_tracker_.InvalidatePendingUpdate(public_key_hex);
     if (!g_browser_process) {
       return;
     }
 
     ComponentUpdateService* cus = g_browser_process->component_updater();
+    if (!cus) {
+      return;
+    }
+
+    std::string crx_id = GenerateIdFromPublicKeyHex(public_key_hex);
+    if (!crx_id.empty()) {
+      if (registered_components_.empty()) {
+        cus->AddObserver(this);
+      }
+      registered_components_[crx_id] = public_key_hex;
+    }
 
     auto installer = base::MakeRefCounted<ComponentInstaller>(
         std::make_unique<ManifestAssetInstallerPolicy>(
-            public_key_hex, target_version, component_name, manager));
+            public_key_hex, target_version, component_name, asset_manager_));
 
     auto register_callback = base::BindOnce(
         [](base::WeakPtr<AssetManager> manager, ComponentUpdateService* cus,
@@ -559,49 +785,80 @@ class ManifestAssetManagerDelegateImpl final
                     target_version));
           }
         },
-        manager, cus, public_key_hex, target_version);
+        asset_manager_, cus, public_key_hex, target_version);
 
     installer->Register(cus, std::move(register_callback));
   }
 
-  void Uninstall(const std::string& public_key_hex,
-                 base::WeakPtr<AssetManager> manager) override {
+  void Uninstall(const std::string& public_key_hex) override {
     CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
-
+    update_tracker_.InvalidatePendingUpdate(public_key_hex);
     std::string crx_id = GenerateIdFromPublicKeyHex(public_key_hex);
-    if (!crx_id.empty() && g_browser_process &&
-        g_browser_process->component_updater() &&
-        g_browser_process->component_updater()->UnregisterComponent(crx_id)) {
-      return;
+    if (!crx_id.empty()) {
+      ComponentUpdateService* cus =
+          g_browser_process ? g_browser_process->component_updater() : nullptr;
+      if (registered_components_.erase(crx_id) > 0 &&
+          registered_components_.empty() && cus) {
+        cus->RemoveObserver(this);
+      }
+      if (cus && cus->UnregisterComponent(crx_id)) {
+        return;
+      }
     }
 
     base::MakeRefCounted<ComponentInstaller>(
         std::make_unique<ManifestAssetInstallerPolicy>(
             public_key_hex, /*target_version=*/std::string(),
-            /*component_name=*/std::string(), std::move(manager)))
+            /*component_name=*/std::string(), asset_manager_))
         ->Uninstall();
   }
 
   void RequestUpdate(const std::string& public_key_hex,
                      bool is_background) override {
-    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
-    if (!g_browser_process) {
-      return;
+    update_tracker_.RequestUpdate(public_key_hex, is_background);
+  }
+
+  // ServiceObserver:
+  void OnEvent(const CrxUpdateItem& item) override {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    switch (item.state) {
+      case update_client::ComponentState::kUpdated:
+      case update_client::ComponentState::kUpToDate:
+      case update_client::ComponentState::kUpdateError:
+        break;
+      case update_client::ComponentState::kNew:
+      case update_client::ComponentState::kChecking:
+      case update_client::ComponentState::kCanUpdate:
+      case update_client::ComponentState::kDownloading:
+      case update_client::ComponentState::kDecompressing:
+      case update_client::ComponentState::kPatching:
+      case update_client::ComponentState::kUpdating:
+      case update_client::ComponentState::kRun:
+        return;
     }
-    std::string crx_id = GenerateIdFromPublicKeyHex(public_key_hex);
-    if (crx_id.empty()) {
-      LOG(ERROR) << "Invalid public key hex in RequestUpdate: ["
-                 << public_key_hex << "]";
+
+    auto it = registered_components_.find(item.id);
+    if (it == registered_components_.end() || !asset_manager_) {
       return;
     }
 
-    OnDeviceModelUpdater::OnDemandInstall(
-        crx_id, is_background ? OnDemandUpdater::Priority::BACKGROUND
-                              : OnDemandUpdater::Priority::FOREGROUND);
+    asset_manager_->OnAssetUpdateEvent(it->second, item.state,
+                                       item.error_category, item.error_code);
   }
 
  private:
   ManifestProviderImpl manifest_provider_;
+  base::WeakPtr<AssetManager> asset_manager_;
+  MeteredConnectionMonitor metered_connection_monitor_;
+  OnDemandUpdateTracker update_tracker_;
+
+  // Maps component IDs to public key hex strings. When non-empty, `this`
+  // monitors updates for the mapped components for logging.
+  base::flat_map<std::string, std::string> registered_components_;
+  const scoped_refptr<base::UpdateableSequencedTaskRunner> disk_task_runner_ =
+      base::ThreadPool::CreateUpdateableSequencedTaskRunner(
+          {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+           base::ThreadPolicy::PREFER_BACKGROUND});
 };
 
 }  // namespace
@@ -609,6 +866,18 @@ class ManifestAssetManagerDelegateImpl final
 std::unique_ptr<optimization_guide::ManifestAssetManagerDelegate>
 CreateManifestAssetManagerDelegate() {
   return std::make_unique<ManifestAssetManagerDelegateImpl>();
+}
+
+std::unique_ptr<optimization_guide::ManifestProvider> CreateManifestProvider(
+    base::FilePath required_file_name,
+    bool allow_updates_on_metered_connections) {
+  // Android uses this provider when USE_ON_DEVICE_MODEL_SERVICE is disabled,
+  // so the desktop asset manager does not register the same component ID.
+  // Registering both would replace the first policy.
+  return std::make_unique<ManifestProviderImpl>(
+      std::move(required_file_name), allow_updates_on_metered_connections,
+      base::TaskPriority::BEST_EFFORT,
+      /*on_demand_priority=*/std::nullopt);
 }
 
 }  // namespace component_updater

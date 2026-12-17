@@ -49,6 +49,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/task/execution_fence.h"
+#include "base/task/responsiveness/watcher.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool/environment_config.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
@@ -123,7 +124,6 @@
 #include "services/tracing/public/cpp/perfetto/perfetto_traced_process.h"
 #include "services/tracing/public/cpp/trace_startup.h"
 #include "services/tracing/public/cpp/tracing_features.h"
-#include "services/webnn/public/cpp/webnn_sandbox_init.h"
 #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 #include "third_party/blink/public/common/origin_trials/trial_token_validator.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
@@ -136,8 +136,10 @@
 
 #if BUILDFLAG(IS_WIN)
 #include <malloc.h>
+
 #include <cstring>
 
+#include "base/message_loop/message_pump_win.h"
 #include "ui/base/l10n/l10n_util_win.h"
 #include "ui/display/win/dpi.h"
 #elif BUILDFLAG(IS_MAC)
@@ -442,7 +444,6 @@ void PreSandboxInit() {
   PreloadLibraryCdms();
 #endif
   InitializeWebRtcModuleBeforeSandbox();
-  webnn::PreSandboxWebNNInitialization(/*is_gpu_process=*/false);
 
 #if BUILDFLAG(BUILD_TFLITE_WITH_XNNPACK)
   // cpuinfo needs to parse /proc/cpuinfo, or its equivalent.
@@ -780,11 +781,6 @@ NO_STACK_PROTECTOR int RunOtherNamedProcessTypeMain(
   });
 
   base::MemoryPressureSource memory_pressure_source;
-  // TODO(406578344): Remove `memory_pressure_listener_registry` when the
-  // base::MemoryPressureListener API is deleted in favor of
-  // base::MemoryConsumer. Must be created immediately after
-  // `memory_pressure_source`.
-  base::MemoryPressureListenerRegistry memory_pressure_listener_registry;
   // Create the memory coordinator as early as possible to support
   // MemoryConsumers that register very early in the process lifetime.
   ChildMemoryCoordinator child_memory_coordinator;
@@ -930,6 +926,9 @@ int ContentMainRunnerImpl::Initialize(ContentMainParams params) {
   g_fds->Set(kPseudonymizationSaltDescriptor,
              kPseudonymizationSaltDescriptor +
                  base::GlobalDescriptors::kBaseDescriptor);
+  g_fds->Set(kRendererProcessSecurityStateDescriptor,
+             kRendererProcessSecurityStateDescriptor +
+                 base::GlobalDescriptors::kBaseDescriptor);
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OPENBSD)
@@ -974,7 +973,7 @@ int ContentMainRunnerImpl::Initialize(ContentMainParams params) {
   if (basic_startup_exit_code.has_value())
     return basic_startup_exit_code.value();
 
-  if (!delegate_->IsInitFeatureListEarly()) {
+  if (!delegate_->DidPerformEarlyInitialization()) {
     base::allocator::PartitionAllocSupport::Get()->ReconfigureEarlyish(
         process_type);
   }
@@ -1013,6 +1012,13 @@ int ContentMainRunnerImpl::Initialize(ContentMainParams params) {
     // TODO(evanm): move this to some shared subprocess-init function.
     if (!base::debug::BeingDebugged())
       signal(SIGINT, SIG_IGN);
+
+    // SIGHUP is also often delivered to every process of the browser, e.g.
+    // when the session ends or with `killall -HUP`. The browser handles it by
+    // shutting down gracefully. Child processes ignore it; otherwise the
+    // browser would have to relaunch them (e.g. the GPU process) while
+    // shutting down, which can fail and crash the browser.
+    signal(SIGHUP, SIG_IGN);
   }
 #endif
 
@@ -1060,9 +1066,14 @@ int ContentMainRunnerImpl::Initialize(ContentMainParams params) {
   // happen before crash reporting is initialized (which for chrome happens in
   // the call to PreSandboxStartup() on the delegate below), because otherwise
   // this would interfere with signal handlers used by crash reporting.
-  if (should_enable_stack_dump &&
-      !command_line.HasSwitch(switches::kDisableInProcessStackTraces)) {
-    base::debug::EnableInProcessStackDumping();
+  if (should_enable_stack_dump) {
+    if (!command_line.HasSwitch(switches::kDisableInProcessStackTraces)) {
+      base::debug::EnableInProcessStackDumping();
+    } else {
+#if BUILDFLAG(IS_WIN)
+      base::debug::DisableInProcessStackDumpingForTesting();  // IN-TEST
+#endif
+    }
   }
 
   base::debug::VerifyDebugger();
@@ -1190,6 +1201,13 @@ NO_STACK_PROTECTOR int ContentMainRunnerImpl::Run() {
               ContentMainDelegate::InvokedInChildProcess())) {
         InitializeFieldTrialAndFeatureList();
       }
+#if BUILDFLAG(IS_WIN)
+      if (process_type == switches::kRendererProcess &&
+          base::FeatureList::IsEnabled(
+              features::kUseEventBasedMessagePumpForIOInRenderer)) {
+        base::MessagePumpForIO::EnableEventBasedPump();
+      }
+#endif
       if (delegate_->ShouldInitializePerfetto(
               ContentMainDelegate::InvokedInChildProcess())) {
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
@@ -1297,7 +1315,6 @@ int ContentMainRunnerImpl::RunBrowser(MainFunctionParams main_params,
     }
 
     memory_pressure_source_.emplace();
-    memory_pressure_listener_registry_.emplace();
     browser_memory_coordinator_ =
         std::make_unique<BrowserMemoryCoordinatorImpl>();
 
@@ -1315,7 +1332,7 @@ int ContentMainRunnerImpl::RunBrowser(MainFunctionParams main_params,
 #endif
 
     // When this is enabled, these things will have already been initialized.
-    if (!delegate_->IsInitFeatureListEarly()) {
+    if (!delegate_->DidPerformEarlyInitialization()) {
       // Register the TaskExecutor for posting task to the BrowserThreads. It is
       // incorrect to post to a BrowserThread before this point. This
       // instantiates and binds the MessageLoopForUI on the main thread (but
@@ -1344,7 +1361,7 @@ int ContentMainRunnerImpl::RunBrowser(MainFunctionParams main_params,
       best_effort_fence_.emplace();
     }
 
-    if (!delegate_->IsInitFeatureListEarly()) {
+    if (!delegate_->DidPerformEarlyInitialization()) {
       // Re-evaluate feature state now that FeatureList has been initialized, as
       // the task executor was created before FeatureList and could not access
       // Finch configurations.
@@ -1381,6 +1398,7 @@ int ContentMainRunnerImpl::RunBrowser(MainFunctionParams main_params,
 
       base::HangWatcher::GetInstance()->Start();
     }
+    base::responsiveness::Watcher::EnableForProcess();
 
     // WebView may have already initialized perfetto, so check if we should do
     // it here.
@@ -1392,7 +1410,7 @@ int ContentMainRunnerImpl::RunBrowser(MainFunctionParams main_params,
     background_tracing_manager_ =
         CreateBackgroundTracingManagerAndInitializeScenarios();
 
-    if (!delegate_->IsInitFeatureListEarly()) {
+    if (!delegate_->DidPerformEarlyInitialization()) {
       // The FeatureList needs to be created before starting the ThreadPool.
       StartBrowserThreadPool();
 
@@ -1440,7 +1458,7 @@ int ContentMainRunnerImpl::RunBrowser(MainFunctionParams main_params,
 #endif
   }
 
-  if (!delegate_->IsInitFeatureListEarly()) {
+  if (!delegate_->DidPerformEarlyInitialization()) {
     // No specified process type means this is the Browser process.
     base::allocator::PartitionAllocSupport::Get()
         ->ReconfigureAfterFeatureListInit("");

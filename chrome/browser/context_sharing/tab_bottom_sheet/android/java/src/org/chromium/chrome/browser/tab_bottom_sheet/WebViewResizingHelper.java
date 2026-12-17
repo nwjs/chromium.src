@@ -6,6 +6,7 @@ package org.chromium.chrome.browser.tab_bottom_sheet;
 
 import static org.chromium.chrome.browser.tab_bottom_sheet.TabBottomSheetUtils.isActivityInactive;
 import static org.chromium.chrome.browser.tab_bottom_sheet.TabBottomSheetUtils.isEdgeToEdgeEnabled;
+import static org.chromium.chrome.browser.tab_bottom_sheet.TabBottomSheetUtils.isSmoothKeyboardResizeEnabled;
 import static org.chromium.ui.animation.AnimationListeners.onAnimationEnd;
 
 import android.animation.ValueAnimator;
@@ -46,7 +47,7 @@ import java.util.List;
 
 /** Helper class for showing placeholders while resizing the Web View in the Tab Bottom Sheet. */
 @NullMarked
-public class WebViewResizingHelper {
+public class WebViewResizingHelper implements ImeResizePredictor.Delegate {
     /** Token to unlock/release a requested resize. */
     @FunctionalInterface
     public interface ResizeLock {
@@ -59,67 +60,18 @@ public class WebViewResizingHelper {
     // Epsilon tolerance in pixels to prevent false size-changed detections caused by DP-to-PX
     // integer rounding.
     private static final int EPSILON_PX = 2;
+    public static final int NO_HEIGHT_OVERRIDE = -1;
+    public static final int NO_SAFE_AREA_OVERRIDE = -1;
 
     private final AnimationHandler mAnimationHandler = new AnimationHandler();
-
-    private final WindowInsetsAnimationListener mInsetAnimationListener =
-            new WindowInsetsAnimationListener() {
-                @Override
-                public void onPrepare(WindowInsetsAnimationCompat animation) {
-                    mPauseInsetUpdates = true;
-                }
-
-                @Override
-                public void onStart(
-                        WindowInsetsAnimationCompat animation,
-                        WindowInsetsAnimationCompat.BoundsCompat bounds) {}
-
-                @Override
-                public void onProgress(
-                        WindowInsetsCompat insets, List<WindowInsetsAnimationCompat> list) {}
-
-                @Override
-                public void onEnd(WindowInsetsAnimationCompat animation) {
-                    mPauseInsetUpdates = false;
-                    updateBounds();
-                }
-            };
-
-    private final ActivityStateObserver mActivityStateObserver =
-            new ActivityStateObserver() {
-                @Override
-                public void onActivityResumed() {
-                    updateBounds(/* ignoreCache= */ true);
-                }
-            };
-
-    private final WindowInsetObserver mWindowInsetObserver =
-            new WindowInsetObserver() {
-                @Override
-                public void onInsetChanged() {
-                    updateBounds();
-                }
-
-                @Override
-                public void onKeyboardInsetChanged(int inset) {
-                    updateBounds();
-                }
-            };
-
-    private final BottomSheetObserver mBottomSheetObserver =
-            new BottomSheetObserver() {
-                @Override
-                public void onSheetContentChanged(@Nullable BottomSheetContent newContent) {
-                    updateBounds();
-                }
-
-                @Override
-                public void onContainerBottomMarginChanged(@Px int bottomMargin) {
-                    updateBounds();
-                }
-            };
+    private final WindowInsetsAnimationListener mInsetAnimationListener;
+    private final ActivityStateObserver mActivityStateObserver;
+    private final WindowInsetObserver mWindowInsetObserver;
+    private final BottomSheetObserver mBottomSheetObserver;
+    private final @Nullable ImeResizePredictor mImePredictor;
 
     private final Context mContext;
+    private final View mContainerView;
     private final FrameLayout mResizingContainer;
     private final View mExpandedContentGroup;
     private final WindowAndroid mWindowAndroid;
@@ -142,9 +94,12 @@ public class WebViewResizingHelper {
     private @Px int mLastObservedBottomInsetPx = -1;
     private @Nullable ThinWebView mThinWebView;
     private @Nullable WebContents mWebContents;
+    // Set when attaching a ThinWebView so its first non-zero layout always resizes WebContents.
+    private boolean mNeedsThinWebViewResize;
     private boolean mIsViewportSizeFixed;
     private boolean mPauseInsetUpdates;
     private @Nullable TimeoutRunnable mPendingTimeoutRunnable;
+    private boolean mAwaitingDeferredFadeIn;
 
     /**
      * Constructs a {@link WebViewResizingHelper} with a nullable {@link BottomSheetController} and
@@ -167,6 +122,7 @@ public class WebViewResizingHelper {
             boolean isSidePanel,
             @Nullable CoBrowseComponentProvider componentProvider) {
         mContext = containerView.getContext();
+        mContainerView = containerView;
         mWindowAndroid = windowAndroid;
         mBottomSheetController = bottomSheetController;
         mIsSidePanel = isSidePanel;
@@ -182,6 +138,19 @@ public class WebViewResizingHelper {
 
         mResizingContainer = new FrameLayout(mContext);
         mResizingContainer.setClipChildren(true);
+
+        mImePredictor =
+                !mIsSidePanel && isSmoothKeyboardResizeEnabled()
+                        ? new ImeResizePredictor(
+                                mContainerView,
+                                mResizingContainer,
+                                mWindowAndroid,
+                                mInsetObserver,
+                                mBottomSheetController,
+                                mIsSidePanel,
+                                mWebUiTopMarginPx,
+                                this)
+                        : null;
         mOnLayoutChangeListener =
                 CommonOnLayoutChangeListeners.createSizeChangedListener(
                         () -> {
@@ -191,10 +160,15 @@ public class WebViewResizingHelper {
                         });
         mResizingContainer.addOnLayoutChangeListener(mOnLayoutChangeListener);
 
+        mInsetAnimationListener = createInsetAnimationListener();
+        mActivityStateObserver = createActivityStateObserver();
+        mWindowInsetObserver = createWindowInsetObserver();
+        mBottomSheetObserver = createBottomSheetObserver();
+
         if (mInsetObserver != null) {
             mInsetObserver.addWindowInsetsAnimationListener(mInsetAnimationListener);
         }
-        if (isEdgeToEdgeEnabled() && !mIsSidePanel) {
+        if (!mIsSidePanel && (isEdgeToEdgeEnabled() || isSmoothKeyboardResizeEnabled())) {
             if (mInsetObserver != null) {
                 mInsetObserver.addObserver(mWindowInsetObserver);
             }
@@ -260,19 +234,23 @@ public class WebViewResizingHelper {
         mLastSafeAreaInsets.set(0, 0, 0, -1);
         mBottomSafeAreaInsetObserver = null;
         resetInternal(/* reattachPlaceholder= */ false);
-        mWebContents = null;
         if (mInsetObserver != null) {
             mInsetObserver.removeWindowInsetsAnimationListener(mInsetAnimationListener);
             mInsetObserver.removeObserver(mWindowInsetObserver);
         }
-        if (mBottomSheetController != null) {
+        if (!mIsSidePanel && mBottomSheetController != null) {
             mBottomSheetController.removeObserver(mBottomSheetObserver);
+        }
+        if (mImePredictor != null) {
+            mImePredictor.destroy();
         }
         mWindowAndroid.removeActivityStateObserver(mActivityStateObserver);
         mResizingContainer.removeOnLayoutChangeListener(mOnLayoutChangeListener);
     }
 
-    /** Resets the helper to its initial state without resetting the WebContents. */
+    /**
+     * Resets the helper to its initial state and clears its ThinWebView and WebContents references.
+     */
     public void reset() {
         resetInternal(/* reattachPlaceholder= */ true);
         updateSafeAreaInsets(/* ignoreCache= */ false);
@@ -295,7 +273,13 @@ public class WebViewResizingHelper {
                 mResizingContainer.addView(mResizingPlaceholder, /* index= */ 0);
             }
         }
+        if (mImePredictor != null) {
+            mImePredictor.reset();
+        }
+        mAwaitingDeferredFadeIn = false;
         mThinWebView = null;
+        mWebContents = null;
+        mNeedsThinWebViewResize = false;
         mIsViewportSizeFixed = false;
         mPauseInsetUpdates = false;
     }
@@ -319,6 +303,7 @@ public class WebViewResizingHelper {
         mLastSafeAreaInsets.set(0, 0, 0, -1);
         mWebContents = webContents;
         mThinWebView = thinWebView;
+        mNeedsThinWebViewResize = thinWebView != null;
 
         updateBounds();
     }
@@ -336,11 +321,33 @@ public class WebViewResizingHelper {
     }
 
     private void updateSafeAreaInsets(boolean ignoreCache) {
-        if (!isEdgeToEdgeEnabled() || mIsSidePanel) {
+        @Px
+        int bottomSafeAreaOverridePx =
+                mImePredictor != null
+                        ? mImePredictor.resolveTargetBottomSafeInsetPx()
+                        : NO_SAFE_AREA_OVERRIDE;
+        updateSafeAreaInsets(ignoreCache, bottomSafeAreaOverridePx);
+    }
+
+    /**
+     * Updates safe area insets on WebContents and placeholder views, optionally overriding the
+     * bottom safe area inset.
+     *
+     * @param ignoreCache Whether to bypass the cached inset check.
+     * @param bottomSafeAreaOverridePx Explicit bottom safe area inset override in pixels, or {@link
+     *     #NO_SAFE_AREA_OVERRIDE} to use the default inset from window insets.
+     */
+    @Override
+    public void updateSafeAreaInsets(boolean ignoreCache, @Px int bottomSafeAreaOverridePx) {
+        if (!isEdgeToEdgeEnabled() || mIsSidePanel || isActivityInactive(mWindowAndroid)) {
             return;
         }
 
-        @Px int bottomInsetPx = getBottomSafeAreaInsetPx();
+        @Px
+        int bottomInsetPx =
+                bottomSafeAreaOverridePx >= 0
+                        ? bottomSafeAreaOverridePx
+                        : getBottomSafeAreaInsetPx();
         if (mPlaceholderCoordinator != null
                 && (ignoreCache || mLastPlaceholderBottomInsetPx != bottomInsetPx)) {
             mLastPlaceholderBottomInsetPx = bottomInsetPx;
@@ -423,6 +430,35 @@ public class WebViewResizingHelper {
         }
     }
 
+    @Override
+    public boolean isViewportSizeFixed() {
+        return mIsViewportSizeFixed;
+    }
+
+    @Override
+    public void onPostResizeReconciled(boolean sizeChanged) {
+        if (mAwaitingDeferredFadeIn) {
+            mAwaitingDeferredFadeIn = false;
+            armPostResizeFadeIn(sizeChanged);
+        }
+    }
+
+    @Override
+    public void restoreVisibilityIfAwaitingFadeIn() {
+        if (mAwaitingDeferredFadeIn) {
+            mAwaitingDeferredFadeIn = false;
+            if (mThinWebView != null) {
+                View webView = mThinWebView.getView();
+                webView.setAlpha(1f);
+                webView.setVisibility(View.VISIBLE);
+            }
+            if (mResizingPlaceholder != null) {
+                mResizingPlaceholder.setVisibility(View.INVISIBLE);
+                mResizingPlaceholder.setAlpha(1f);
+            }
+        }
+    }
+
     private void enableResizingMode() {
         if (mThinWebView == null) return;
 
@@ -451,6 +487,10 @@ public class WebViewResizingHelper {
         mAnimationHandler.startAnimation(valueAnimator);
 
         mIsViewportSizeFixed = true;
+        if (mImePredictor != null) {
+            mImePredictor.removePendingImeEndLayoutListener();
+        }
+        mAwaitingDeferredFadeIn = false;
         if (mPlaceholderCoordinator != null) {
             mPlaceholderCoordinator.setIsResizing(true);
         }
@@ -469,7 +509,19 @@ public class WebViewResizingHelper {
             mPlaceholderCoordinator.setIsResizing(false);
         }
         mAnimationHandler.forceFinishAnimation();
+
+        if (mImePredictor != null) {
+            mAwaitingDeferredFadeIn = true;
+            mImePredictor.onDisableResizingMode();
+            return;
+        }
+
         boolean sizeChanged = updateBounds(/* ignoreCache= */ true);
+        armPostResizeFadeIn(sizeChanged);
+    }
+
+    private void armPostResizeFadeIn(boolean sizeChanged) {
+        if (mThinWebView == null) return;
 
         View webView = mThinWebView.getView();
         webView.setAlpha(0f);
@@ -478,26 +530,28 @@ public class WebViewResizingHelper {
         if (sizeChanged) {
             mPendingTimeoutRunnable =
                     new TimeoutRunnable(
-                            this::onNextFrameAfterResize,
-                            this::onNextFrameAfterResize,
+                            () -> onNextFrameAfterResize(/* delayFadeIn= */ true),
+                            () -> onNextFrameAfterResize(/* delayFadeIn= */ true),
                             TIMEOUT_RUNNABLE_TIMEOUT_MS);
             mPendingTimeoutRunnable.startTimeout();
             mThinWebView.runOnNextFrame(mPendingTimeoutRunnable);
         } else {
-            onNextFrameAfterResize();
+            onNextFrameAfterResize(/* delayFadeIn= */ false);
         }
     }
 
-    private void onNextFrameAfterResize() {
+    private void onNextFrameAfterResize(boolean delayFadeIn) {
         if (mThinWebView == null || mIsViewportSizeFixed) return;
 
         View webView = mThinWebView.getView();
 
         ValueAnimator valueAnimator = ValueAnimator.ofFloat(0.f, 1.f);
-        // TODO(crbug.com/540352621): Fix this via a synchronization mechanism between the WebUI and
-        // the Android UI.
-        // Delay to allow CSS/JS layout pass and reflow to settle.
-        valueAnimator.setStartDelay(FADE_ANIMATION_DELAY_MS);
+        if (delayFadeIn) {
+            // TODO(crbug.com/540352621): Fix this via a synchronization mechanism between the WebUI
+            // and the Android UI.
+            // Delay to allow CSS/JS layout pass and reflow to settle.
+            valueAnimator.setStartDelay(FADE_ANIMATION_DELAY_MS);
+        }
         valueAnimator.setDuration(RESIZING_ANIMATION_DURATION_MS);
         valueAnimator.addUpdateListener(
                 animator -> {
@@ -535,12 +589,51 @@ public class WebViewResizingHelper {
     }
 
     private boolean updateBounds(boolean ignoreCache) {
+        if (mImePredictor != null) {
+            if (mImePredictor.isPaused()
+                    || mImePredictor.isAnimationRunning()
+                    || mImePredictor.isPendingLayoutListenerAttached()) {
+                return false;
+            }
+        }
+        @Px
+        int bottomSafeAreaOverridePx =
+                mImePredictor != null
+                        ? mImePredictor.resolveTargetBottomSafeInsetPx()
+                        : NO_SAFE_AREA_OVERRIDE;
+        if (mImePredictor != null && mIsViewportSizeFixed) {
+            if (!mPauseInsetUpdates && !isActivityInactive(mWindowAndroid)) {
+                updateSafeAreaInsets(ignoreCache, bottomSafeAreaOverridePx);
+            }
+            return false;
+        }
+        return updateBounds(ignoreCache, NO_HEIGHT_OVERRIDE, bottomSafeAreaOverridePx);
+    }
+
+    /**
+     * Updates container bounds, optionally applying height and bottom safe-area overrides.
+     *
+     * @param ignoreCache Whether to ignore the previous dimension cache.
+     * @param heightOverridePx Explicit height override in pixels, or {@link #NO_HEIGHT_OVERRIDE} to
+     *     use measured container height.
+     * @param bottomSafeAreaOverridePx Explicit bottom safe area inset override in pixels, or {@link
+     *     #NO_SAFE_AREA_OVERRIDE} to use the default inset from window insets.
+     * @return True if container dimensions changed or an initial ThinWebView resize was forced,
+     *     false otherwise.
+     */
+    @Override
+    public boolean updateBounds(
+            boolean ignoreCache, @Px int heightOverridePx, @Px int bottomSafeAreaOverridePx) {
         if (mPauseInsetUpdates || isActivityInactive(mWindowAndroid)) {
             return false;
         }
 
         @Px int resizingContainerWidth = mResizingContainer.getMeasuredWidth();
-        @Px int resizingContainerHeight = mResizingContainer.getMeasuredHeight();
+        @Px
+        int resizingContainerHeight =
+                heightOverridePx != NO_HEIGHT_OVERRIDE
+                        ? heightOverridePx
+                        : mResizingContainer.getMeasuredHeight();
 
         // TODO(crbug.com/524719583): Make this feature-agnostic.
         if (mIsSidePanel) {
@@ -549,13 +642,15 @@ public class WebViewResizingHelper {
                         ViewUtils.dpToPx(
                                 mContext, SidePanelContainerCoordinator.WIDE_SIDE_PANEL_WIDTH_DP);
             }
-            if (resizingContainerHeight == 0) {
-                resizingContainerHeight = getDecorViewHeight();
-            } else if (!hasWebContentsFocus()) {
-                // The keyboard was opened by something else (the page or another app in split
-                // screen). Keep the WebContents at its no-keyboard height and let the container
-                // clip it, rather than pushing the Glic UI up.
-                resizingContainerHeight += getKeyboardInsetPx();
+            if (heightOverridePx == NO_HEIGHT_OVERRIDE) {
+                if (resizingContainerHeight == 0) {
+                    resizingContainerHeight = getDecorViewHeight();
+                } else if (!hasWebContentsFocus()) {
+                    // The keyboard was opened by something else (the page or another app in split
+                    // screen). Keep the WebContents at its no-keyboard height and let the container
+                    // clip it, rather than pushing the Glic UI up.
+                    resizingContainerHeight += getKeyboardInsetPx();
+                }
             }
         }
 
@@ -571,13 +666,13 @@ public class WebViewResizingHelper {
             }
         }
 
-        updateSafeAreaInsets(ignoreCache);
+        updateSafeAreaInsets(ignoreCache, bottomSafeAreaOverridePx);
 
         if (mWebContents == null || mWebContents.isDestroyed()) {
             return false;
         }
 
-        if (!mIsSidePanel && (resizingContainerWidth == 0 || resizingContainerHeight == 0)) {
+        if (resizingContainerWidth <= 0 || resizingContainerHeight <= 0) {
             return false;
         }
 
@@ -587,18 +682,20 @@ public class WebViewResizingHelper {
         boolean sizeChanged =
                 !isApproxEqual(resizingContainerWidth, currentWidth, EPSILON_PX)
                         || !isApproxEqual(resizingContainerHeight, currentHeight, EPSILON_PX);
+        boolean forceThinWebViewResize = mThinWebView != null && mNeedsThinWebViewResize;
 
-        if (!ignoreCache && !sizeChanged) {
+        if (!ignoreCache && !sizeChanged && !forceThinWebViewResize) {
             return false;
         }
 
         if (mThinWebView != null) {
             mThinWebView.resizeWebContents(resizingContainerWidth, resizingContainerHeight);
+            mNeedsThinWebViewResize = false;
         } else {
             mWebContents.setSize(resizingContainerWidth, resizingContainerHeight);
         }
 
-        return sizeChanged;
+        return sizeChanged || forceThinWebViewResize;
     }
 
     private boolean hasWebContentsFocus() {
@@ -623,6 +720,178 @@ public class WebViewResizingHelper {
         return mInsetObserver.getSupplierForKeyboardInset().get();
     }
 
+    private WindowInsetsAnimationListener createInsetAnimationListener() {
+        if (mImePredictor != null) {
+            return createSmoothResizeInsetAnimationListener();
+        }
+        return new WindowInsetsAnimationListener() {
+            @Override
+            public void onPrepare(WindowInsetsAnimationCompat animation) {
+                mPauseInsetUpdates = true;
+            }
+
+            @Override
+            public void onStart(
+                    WindowInsetsAnimationCompat animation,
+                    WindowInsetsAnimationCompat.BoundsCompat bounds) {}
+
+            @Override
+            public void onProgress(
+                    WindowInsetsCompat insets, List<WindowInsetsAnimationCompat> list) {}
+
+            @Override
+            public void onEnd(WindowInsetsAnimationCompat animation) {
+                mPauseInsetUpdates = false;
+                updateBounds();
+            }
+        };
+    }
+
+    private ActivityStateObserver createActivityStateObserver() {
+        if (mImePredictor != null) {
+            return createSmoothResizeActivityStateObserver();
+        }
+        return new ActivityStateObserver() {
+            @Override
+            public void onActivityResumed() {
+                updateBounds(/* ignoreCache= */ true);
+            }
+        };
+    }
+
+    private WindowInsetObserver createWindowInsetObserver() {
+        if (mImePredictor != null) {
+            return createSmoothResizeWindowInsetObserver();
+        }
+        return new WindowInsetObserver() {
+            @Override
+            public void onInsetChanged() {
+                updateBounds();
+            }
+
+            @Override
+            public void onKeyboardInsetChanged(int inset) {
+                updateBounds();
+            }
+        };
+    }
+
+    private BottomSheetObserver createBottomSheetObserver() {
+        if (mImePredictor != null) {
+            return createSmoothResizeBottomSheetObserver();
+        }
+        return new BottomSheetObserver() {
+            @Override
+            public void onSheetContentChanged(@Nullable BottomSheetContent newContent) {
+                updateBounds();
+            }
+
+            @Override
+            public void onContainerBottomMarginChanged(@Px int bottomMargin) {
+                updateBounds();
+            }
+        };
+    }
+
+    private WindowInsetsAnimationListener createSmoothResizeInsetAnimationListener() {
+        return new WindowInsetsAnimationListener() {
+            @Override
+            public void onPrepare(WindowInsetsAnimationCompat animation) {
+                if (mImePredictor != null) {
+                    mImePredictor.onPrepareAnimation(animation);
+                }
+            }
+
+            @Override
+            public void onStart(
+                    WindowInsetsAnimationCompat animation,
+                    WindowInsetsAnimationCompat.BoundsCompat bounds) {
+                if (mImePredictor != null) {
+                    mImePredictor.onStartAnimation(animation, bounds);
+                }
+            }
+
+            @Override
+            public void onProgress(
+                    WindowInsetsCompat insets, List<WindowInsetsAnimationCompat> list) {
+                if (mImePredictor != null) {
+                    mImePredictor.onProgressAnimation(list);
+                }
+            }
+
+            @Override
+            public void onEnd(WindowInsetsAnimationCompat animation) {
+                if (mImePredictor != null) {
+                    mImePredictor.onEndAnimation(animation);
+                }
+            }
+        };
+    }
+
+    private ActivityStateObserver createSmoothResizeActivityStateObserver() {
+        return new ActivityStateObserver() {
+            @Override
+            public void onActivityResumed() {
+                if (mImePredictor != null) {
+                    mImePredictor.onActivityResumed();
+                }
+            }
+        };
+    }
+
+    private WindowInsetObserver createSmoothResizeWindowInsetObserver() {
+        return new WindowInsetObserver() {
+            @Override
+            public void onInsetChanged() {
+                if (mImePredictor != null && mImePredictor.isOtherSheetContentShowing()) {
+                    return;
+                }
+                updateBounds();
+            }
+
+            @Override
+            public void onKeyboardInsetChanged(int inset) {
+                if (mImePredictor != null) {
+                    mImePredictor.onKeyboardInsetChanged();
+                }
+                if (!isEdgeToEdgeEnabled()) {
+                    if (mImePredictor != null && mImePredictor.isOtherSheetContentShowing()) {
+                        return;
+                    }
+                    updateBounds();
+                }
+            }
+        };
+    }
+
+    private BottomSheetObserver createSmoothResizeBottomSheetObserver() {
+        return new BottomSheetObserver() {
+            @Override
+            public void onSheetContentChanged(@Nullable BottomSheetContent newContent) {
+                if (mImePredictor != null) {
+                    mImePredictor.onSheetContentChanged();
+                }
+            }
+
+            @Override
+            public void onSheetStateChanged(int newState, int reason) {
+                if (mImePredictor != null) {
+                    mImePredictor.onSheetStateChanged(newState);
+                }
+            }
+
+            @Override
+            public void onContainerBottomMarginChanged(@Px int bottomMargin) {
+                if (mImePredictor != null
+                        && (mImePredictor.shouldSuppressBottomMarginUpdate()
+                                || mImePredictor.isOtherSheetContentShowing())) {
+                    return;
+                }
+                updateBounds();
+            }
+        };
+    }
+
     private static boolean isApproxEqual(int a, int b, int epsilon) {
         return Math.abs(a - b) <= epsilon;
     }
@@ -639,5 +908,9 @@ public class WebViewResizingHelper {
 
     @Nullable TimeoutRunnable getPendingTimeoutRunnableForTesting() {
         return mPendingTimeoutRunnable;
+    }
+
+    WindowInsetObserver getWindowInsetObserverForTesting() {
+        return mWindowInsetObserver;
     }
 }

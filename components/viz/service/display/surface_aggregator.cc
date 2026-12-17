@@ -15,9 +15,9 @@
 #include "base/check_op.h"
 #include "base/containers/adapters.h"
 #include "base/containers/map_util.h"
+#include "base/feature.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/numerics/ranges.h"
 #include "base/strings/to_string.h"
 #include "base/task/common/task_annotator.h"
@@ -49,6 +49,7 @@
 #include "components/viz/service/surfaces/surface_client.h"
 #include "components/viz/service/surfaces/surface_manager.h"
 #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/rect_f.h"
@@ -57,6 +58,9 @@
 #include "ui/gfx/overlay_transform_utils.h"
 
 namespace viz {
+
+// Kill switch for removing duplicate render passes.
+BASE_FEATURE(kRemoveDuplicateRenderPasses, base::FEATURE_ENABLED_BY_DEFAULT);
 
 struct MaskFilterInfoExt {
   MaskFilterInfoExt() = default;
@@ -148,19 +152,6 @@ struct MaskFilterInfoExt {
 };
 
 namespace {
-
-// Enum used for UMA histogram. These enum values must not be changed or
-// reused.
-enum class RenderPassDamage {
-  // Clipping at the root does not make the damage smaller than the output rect.
-  kOutputRect = 0,
-  // Clipping at the root will clip the render pass and make it smaller than
-  // output rect.
-  kRootClipped = 1,
-  //  Full output rect damage was forced for this render pass.
-  kForceFullOutputRect = 2,
-  kMaxValue = kForceFullOutputRect,
-};
 
 // Used for determine when to treat opacity close to 1.f as opaque. The value is
 // chosen to be smaller than 1/255.
@@ -983,7 +974,7 @@ void SurfaceAggregator::EmitSurfaceContent(
         resolved_pass.remapped_id(), output_rect, output_rect,
         source.transform_to_root_target, root_content_color_usage_,
         source.has_transparent_background, source.cache_render_pass,
-        resolved_pass.aggregation().has_damage, source.generate_mipmap);
+        resolved_pass.aggregation().has_damage);
 
     copy_pass->is_from_surface_root_pass = resolved_pass.is_root();
 
@@ -1108,11 +1099,8 @@ void SurfaceAggregator::EmitSurfaceContent(
     quad_visible_rect.Intersect(quad_rect);
     auto remapped_pass_id = resolved_root_pass.remapped_id();
     if (quad_visible_rect.IsEmpty()) {
-      std::erase_if(*dest_pass_list_,
-                    [&remapped_pass_id](
-                        const std::unique_ptr<AggregatedRenderPass>& pass) {
-                      return pass->id == remapped_pass_id;
-                    });
+      CHECK_EQ(dest_pass_list_->back()->id, remapped_pass_id);
+      dest_pass_list_->pop_back();
     } else {
       auto* quad =
           dest_pass->CreateAndAppendDrawQuad<AggregatedRenderPassDrawQuad>();
@@ -1298,8 +1286,7 @@ void SurfaceAggregator::AddRenderPassHelper(
                       render_pass_damage_rect, gfx::Transform(),
                       pass_color_usage, pass_has_transparent_background,
                       /*cache_render_pass=*/false,
-                      /*has_damage_from_contributing_content=*/false,
-                      /*generate_mipmap=*/false);
+                      /*has_damage_from_contributing_content=*/false);
 
   auto* shared_quad_state = render_pass->CreateAndAppendSharedQuadState();
   shared_quad_state->SetAll(
@@ -1571,11 +1558,11 @@ void SurfaceAggregator::CopyPasses(ResolvedFrameData& resolved_frame) {
           surface_transform * source.transform_to_root_target;
     }
 
-    copy_pass->SetAll(
-        resolved_pass.remapped_id(), output_rect, output_rect,
-        transform_to_root_target, root_content_color_usage_,
-        source.has_transparent_background, source.cache_render_pass,
-        resolved_pass.aggregation().has_damage, source.generate_mipmap);
+    copy_pass->SetAll(resolved_pass.remapped_id(), output_rect, output_rect,
+                      transform_to_root_target, root_content_color_usage_,
+                      source.has_transparent_background,
+                      source.cache_render_pass,
+                      resolved_pass.aggregation().has_damage);
 
     UpdatePersistentPassDataMergeState(resolved_pass, copy_pass.get(),
                                        /*is_merged_pass=*/false);
@@ -1624,33 +1611,6 @@ void SurfaceAggregator::SetRenderPassDamageRect(
           cc::MathUtil::ProjectEnclosingClippedRect(inverse_transform,
                                                     root_damage_rect_);
       copy_pass->damage_rect.Intersect(damage_rect_in_render_pass_space);
-
-      if (base::ShouldRecordSubsampledMetric(0.001)) {
-        gfx::Rect root_clip_in_render_pass_space =
-            cc::MathUtil::ProjectEnclosingClippedRect(
-                inverse_transform,
-                resolved_pass.previous_persistent_data().parent_clip_rect);
-
-        // The 'root_clip_in_render_pass_space' will now be a subrect of the
-        // 'output rect'.
-        root_clip_in_render_pass_space.Intersect(copy_pass->output_rect);
-
-        bool is_output_rect =
-            root_clip_in_render_pass_space == copy_pass->output_rect;
-
-        UMA_HISTOGRAM_ENUMERATION(
-            "Compositing.SurfaceAggregator.RenderPassDamageType",
-            is_output_rect ? RenderPassDamage::kOutputRect
-                           : RenderPassDamage::kRootClipped);
-
-        const auto render_pass_overdamage =
-            copy_pass->output_rect.size().Area64() -
-            root_clip_in_render_pass_space.size().Area64();
-
-        UMA_HISTOGRAM_COUNTS_10M(
-            "Compositing.SurfaceAggregator.ExcessPixelsClipped",
-            render_pass_overdamage);
-      }
     }
 
     // For unembeded render passes, their damages were not added to the
@@ -1661,11 +1621,45 @@ void SurfaceAggregator::SetRenderPassDamageRect(
     if (resolved_pass.IsUnembedded() && can_skip_render_pass) {
       copy_pass->damage_rect.Union(resolved_pass.aggregation().added_damage);
     }
-  } else if (base::ShouldRecordSubsampledMetric(0.001)) {
-    UMA_HISTOGRAM_ENUMERATION(
-        "Compositing.SurfaceAggregator.RenderPassDamageType",
-        RenderPassDamage::kForceFullOutputRect);
   }
+}
+
+void SurfaceAggregator::RemoveDuplicateRenderPasses() {
+  if (!base::FeatureList::IsEnabled(kRemoveDuplicateRenderPasses)) {
+    return;
+  }
+
+  // Ideally SurfaceAggregator wouldn't produce the duplicate render pass,
+  // but a number of computations are done at the same time which are still
+  // required. A potential follow up here would be to separate the logic so
+  // those computations are done without producing the duplicate pass. This
+  // situation should be rare though.
+  absl::flat_hash_map<AggregatedRenderPassId, AggregatedRenderPass*>
+      first_render_passes;
+  std::erase_if(*dest_pass_list_,
+                [&](const std::unique_ptr<AggregatedRenderPass>& render_pass) {
+                  auto [it, inserted] = first_render_passes.try_emplace(
+                      render_pass->id, render_pass.get());
+                  if (inserted) {
+                    return false;
+                  }
+
+                  AggregatedRenderPass* first_pass = it->second;
+
+                  // Sanity check that the duplicate came from the same source.
+                  CHECK_EQ(first_pass->output_rect, render_pass->output_rect);
+
+                  // Sanity check the duplicate has no copy requests.
+                  CHECK(render_pass->copy_requests.empty());
+
+                  // The duplicate pass is drawn in a second location so it may
+                  // have different damage. Keep the union of damage.
+                  first_pass->damage_rect.Union(render_pass->damage_rect);
+                  first_pass->has_damage_from_contributing_content |=
+                      render_pass->has_damage_from_contributing_content;
+
+                  return true;
+                });
 }
 
 void SurfaceAggregator::ProcessAddedAndRemovedSurfaces() {
@@ -1817,7 +1811,8 @@ gfx::Rect SurfaceAggregator::PrewalkRenderPass(
       // root surface to be embedded instead of merged. This supports the
       // feature |kDelegatedCompositingLimitToUi|.
       if (prevent_merging_surfaces_to_root_pass_ && child_resolved_frame &&
-          resolved_pass.is_root() && IsRootSurface(resolved_frame.surface())) {
+          child_resolved_frame->is_valid() && resolved_pass.is_root() &&
+          IsRootSurface(resolved_frame.surface())) {
         child_resolved_frame->GetRootRenderPassData()
             .aggregation()
             .prevent_merge = true;
@@ -2279,6 +2274,8 @@ AggregatedFrame SurfaceAggregator::Aggregate(
     return {};
   }
 
+  RemoveDuplicateRenderPasses();
+
   // The root render pass damage might have been expanded by target_damage (the
   // area that might need to be recomposited on the target surface). We restrict
   // the damage_rect of the root render pass to the one caused by the source
@@ -2459,8 +2456,12 @@ void SurfaceAggregator::TransformAndStoreDelegatedInkMetadata(
     // specifies using last write wins to decide.
     base::TimeTicks stored_time = delegated_ink_metadata_->timestamp();
     base::TimeTicks new_time = metadata->timestamp();
-    if (new_time < stored_time)
+
+    // If a render pass is embedded multiple times the times will be equal and
+    // delegated ink metadata is added for the first embedding.
+    if (new_time <= stored_time) {
       return;
+    }
   }
 
   gfx::PointF point =

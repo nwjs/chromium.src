@@ -4,16 +4,21 @@
 
 #include "chrome/browser/glic/actor/glic_actor_task_manager.h"
 
+#include <string>
+#include <utility>
+
 #include "base/base64.h"
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/location.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/to_string.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/task_runner.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
@@ -34,9 +39,8 @@
 #include "chrome/browser/glic/actor/glic_actor_policy_checker.h"
 #include "chrome/browser/glic/host/context/glic_tab_data.h"
 #include "chrome/browser/glic/host/glic_mojom_traits.h"
+#include "chrome/browser/glic/public/context/glic_sharing_manager.h"
 #include "chrome/browser/glic/public/glic_api_metrics.h"
-#include "chrome/browser/glic/public/glic_keyed_service.h"
-#include "chrome/browser/glic/public/glic_keyed_service_factory.h"
 #include "chrome/browser/glic/service/metrics/glic_instance_metrics.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
@@ -50,6 +54,7 @@
 #include "components/actor/core/journal_details_builder.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/critical_actions/core/browser/critical_action_service.h"
+#include "components/critical_actions/core/browser/features.h"
 #include "components/optimization_guide/proto/features/actions_data.pb.h"
 #include "components/page_content_annotations/content/page_context_fetcher.h"
 #include "components/sessions/core/session_id.h"
@@ -261,12 +266,16 @@ void GlicActorClientSession::CreateTask(
     options->duration = actor::webui::mojom::TaskDuration::kDefault;
   }
 
+  actor::ActorTaskOptions task_options;
+  task_options.webui_task_options = std::move(options);
+  task_options.delegate = GetWeakPtr();
+  task_options.glic_initial_invocation_source =
+      instance_metrics().initial_invocation_source();
   current_task_id_ = actor_keyed_service().CreateTaskWithOptions(
       actor::TaskSourceInfo(actor::TaskSourceInfo::Client::kGlic,
                             conversation_id),
-      &actor_policy_checker(), std::move(options), GetWeakPtr(),
-      actor::ui::ActorUiStateManager::Get(&profile()),
-      instance_metrics().initial_invocation_source());
+      &actor_policy_checker(), actor::ui::ActorUiStateManager::Get(&profile()),
+      std::move(task_options));
   CHECK(!current_task_id_.is_null());
 
   // TODO(b/561944228): CriticalActionService needs conversation_id, this is a
@@ -325,9 +334,18 @@ void GlicActorTaskManager::OnConversationRegistered(
 
 void GlicActorClientSession::PerformActions(
     const std::vector<uint8_t>& actions_proto,
+    mojom::PerformActionsOptionsPtr options,
     PerformActionsCallback callback) {
   LogApiRequestCount(GlicHostApiRequestId::kPerformActions);
   instance_metrics().OnPerformActions();
+  // Report the act request to ActorUiStateManager before any check below can
+  // return early. ActorUiStateManager applies each step progress text to at
+  // most one act request, so a request that fails before ActorTask::Act()
+  // still uses up its text.
+  if (actor::ActorTask* task =
+          actor_keyed_service().GetTask(current_task_id_)) {
+    task->OnActRequested();
+  }
   optimization_guide::proto::Actions actions;
   if (!actions.ParseFromArray(actions_proto.data(), actions_proto.size())) {
     // TODO(bokan): include the base64 proto in the error
@@ -369,17 +387,54 @@ void GlicActorClientSession::PerformActions(
     return;
   }
 
+  // Apply the turn ID only once the actor accepts these actions, right before
+  // the first of them starts. That way the anchor is in place before any
+  // critical action caused by these actions is logged, and calls that the
+  // actor rejects or supersedes never change it. An omitted, empty or
+  // oversized turn ID still replaces the anchor of the previous turn, so these
+  // actions are never attributed to an earlier turn. The web client passes the
+  // same turn ID for every call of one response turn (e.g. all actuation rounds
+  // of one prompt), so the anchor normally only changes when a new turn starts.
+  // The CriticalActionService only stores anchors while action-level chat
+  // linkouts are enabled.
+  base::OnceClosure on_actions_accepted;
+  if (critical_actions::features::IsActionLevelChatLinkoutsEnabled()) {
+    std::string turn_id;
+    if (options) {
+      turn_id = std::move(options->turn_id);
+    }
+    on_actions_accepted = base::BindOnce(
+        &GlicActorClientSession::SetConversationAnchorForAcceptedActions,
+        GetWeakPtr(), task_id, std::move(turn_id));
+  }
+
   auto wrapped_callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
       std::move(callback),
       base::unexpected(mojom::PerformActionsErrorReason::kUnknown));
 
   actor_keyed_service_proto_wrapper_.PerformActions(
-      actions, base::BindOnce(
-                   [](PerformActionsCallback callback,
-                      optimization_guide::proto::ActionsResult response) {
-                     std::move(callback).Run(mojo_base::ProtoWrapper(response));
-                   },
-                   std::move(wrapped_callback)));
+      actions, std::move(on_actions_accepted),
+      base::BindOnce(
+          [](PerformActionsCallback callback,
+             optimization_guide::proto::ActionsResult response) {
+            std::move(callback).Run(mojo_base::ProtoWrapper(response));
+          },
+          std::move(wrapped_callback)));
+}
+
+void GlicActorClientSession::SetConversationAnchorForAcceptedActions(
+    actor::TaskId task_id,
+    std::string turn_id) {
+  auto* critical_action_service =
+      critical_actions::CriticalActionFactory::GetForProfile(&profile());
+  if (!critical_action_service) {
+    return;
+  }
+  // For Glic, the conversation anchor is the turn ID. An empty `turn_id`
+  // clears the anchor of the previous turn. The CriticalActionService drops
+  // turn IDs that are too long to store.
+  critical_action_service->SetActorTaskConversationAnchorId(
+      base::NumberToString(task_id.value()), turn_id);
 }
 
 void GlicActorClientSession::CancelActions(int32_t task_id,
@@ -713,7 +768,7 @@ void GlicActorClientSession::UninterruptActorTask(int32_t task_id) {
     return;
   }
   actor::ActorTask::State next_state = actor::ActorTask::State::kReflecting;
-  if (task->GetExecutionEngine().HasActionSequence()) {
+  if (task->GetExecutionEngine().IsExecutingActCall()) {
     next_state = actor::ActorTask::State::kActing;
   }
   task->Uninterrupt(next_state);
@@ -1017,9 +1072,10 @@ void GlicActorClientSession::RequestToShowGmailOtpOptInDialog(
 void GlicActorClientSession::RequestToShowGmailOtpConfirmationDialog(
     actor::TaskId task_id,
     const std::string& verification_code,
+    const std::string& sender_address,
     actor::ActorTaskDelegate::GmailOtpConfirmationCallback callback) {
   auto dialog_request = actor::webui::mojom::GmailOtpConfirmationRequest::New(
-      task_id.value(), verification_code);
+      task_id.value(), verification_code, sender_address);
   actor_client_->RequestToShowGmailOtpConfirmationDialog(
       std::move(dialog_request), std::move(callback));
 }
@@ -1060,8 +1116,8 @@ void GlicActorClientSession::RequestToShowAutofillSuggestionsDialog(
   for (const autofill::ActorFormFillingRequest& request : requests) {
     auto mojo_request = actor::webui::mojom::FormFillingRequest::New();
     mojo_request->requested_data = static_cast<int64_t>(request.requested_data);
-    mojo_request->formatted_request_origin =
-        base::UTF16ToUTF8(url_formatter::FormatOriginForSecurityDisplay(
+    mojo_request->formatted_request_origin = base::UTF16ToUTF8(
+        url_formatter::FormatOriginForSecurityDisplayOmitTrivialSubdomains(
             request.request_origin,
             url_formatter::SchemeDisplay::OMIT_HTTP_AND_HTTPS));
     mojo_request->section_label = request.section_label;
@@ -1084,6 +1140,14 @@ void GlicActorClientSession::RequestToShowAutofillSuggestionsDialog(
 
   actor_client_->RequestToShowAutofillSuggestionsDialog(
       std::move(dialog_request), std::move(on_autofill_suggestions_selected));
+}
+
+void GlicActorClientSession::DidToolValidation(
+    actor::TaskId task_id,
+    const actor::ToolRequest& request,
+    actor::ActorTaskDelegate::ToolValidationCallback callback) {
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(std::move(callback), actor::MakeOkResult()));
 }
 
 void GlicActorClientSession::AutofillSuggestionDialogOnFormPresented(
@@ -1151,8 +1215,6 @@ void GlicActorClientSession::GetContextForActorFromTab(
     GetContextForActorFromTabCallback callback) {
   callback = WrapCallbackToLogApiRequestWithLatency(
       GlicHostApiRequestId::kGetContextForActorFromTab, std::move(callback));
-  GlicKeyedService* glic_service =
-      GlicKeyedServiceFactory::GetGlicKeyedService(manager_->profile());
   manager_->sharing_manager_->GetContextForActorFromTab(
       tabs::TabHandle(tab_id), *options,
       base::BindOnce(
@@ -1167,8 +1229,9 @@ void GlicActorClientSession::GetContextForActorFromTab(
               std::move(callback).Run(std::move(result.value()));
             }
           },
-          base::BindOnce(&GlicMetrics::LogGetContextForActorFromTabError,
-                         base::Unretained(glic_service->metrics())),
+          base::BindOnce(
+              &GlicInstanceMetrics::LogGetContextForActorFromTabError,
+              instance_metrics().GetWeakPtr()),
           std::move(callback)));
 }
 

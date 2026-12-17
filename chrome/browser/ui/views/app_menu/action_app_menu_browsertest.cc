@@ -23,6 +23,7 @@
 #include "build/build_config.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/session_sync_service_factory.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
@@ -49,18 +50,36 @@
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/bookmarks/test/bookmark_test_helpers.h"
+#include "components/enterprise/isolated_mode/scoped_isolated_mode_override_for_testing.h"
+#include "components/history/core/common/pref_names.h"
+#include "components/prefs/pref_service.h"
+#include "components/signin/public/base/consent_level.h"
+#include "components/signin/public/identity_manager/identity_manager.h"
+#include "components/signin/public/identity_manager/identity_test_utils.h"
+#include "components/sync/base/client_tag_hash.h"
+#include "components/sync/base/data_type.h"
 #include "components/sync/base/features.h"
+#include "components/sync/base/pref_names.h"
+#include "components/sync/engine/commit_and_get_updates_types.h"
 #include "components/sync/engine/data_type_activation_response.h"
 #include "components/sync/model/data_type_activation_request.h"
 #include "components/sync/model/data_type_controller_delegate.h"
+#include "components/sync/protocol/data_type_state.pb.h"
+#include "components/sync/protocol/entity_data.h"
+#include "components/sync/protocol/session_specifics.pb.h"
+#include "components/sync/protocol/sync_enums.pb.h"
 #include "components/sync/test/mock_commit_queue.h"
 #include "components/sync_device_info/device_info.h"
+#include "components/sync_sessions/open_tabs_ui_delegate.h"
+#include "components/sync_sessions/session_store.h"
 #include "components/sync_sessions/session_sync_service.h"
 #include "components/zoom/zoom_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "ui/actions/actions.h"
+#include "ui/base/accelerators/menu_label_accelerator_util.h"
 #include "ui/base/dragdrop/drag_drop_types.h"
 #include "ui/base/dragdrop/drop_target_event.h"
 #include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
@@ -68,7 +87,9 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/compositor/layer_tree_owner.h"
 #include "ui/events/event.h"
+#include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/events/types/event_type.h"
 #include "ui/gfx/color_palette.h"
 #include "ui/views/controls/menu/menu_controller.h"
 #include "ui/views/controls/menu/menu_item_view.h"
@@ -78,6 +99,8 @@
 #include "ui/views/test/widget_test_api.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_utils.h"
+
+using ::testing::ElementsAre;
 
 namespace {
 
@@ -142,6 +165,85 @@ std::vector<std::u16string> GetItemsDepthFirst(actions::BaseAction* item) {
   return items;
 }
 
+std::vector<std::u16string> GetSubmenuItemTitles(views::MenuItemView* parent) {
+  std::vector<std::u16string> titles;
+  for (views::MenuItemView* item : parent->GetSubmenu()->GetMenuItems()) {
+    titles.push_back(item->title());
+  }
+  return titles;
+}
+
+void SendSessionSpecifics(
+    syncer::DataTypeProcessor* sync_processor,
+    const std::vector<sync_pb::SessionSpecifics>& specifics_list,
+    base::Time timestamp,
+    int& next_response_version) {
+  syncer::UpdateResponseDataList updates;
+  for (const auto& specifics : specifics_list) {
+    syncer::EntityData entity;
+    *entity.specifics.mutable_session() = specifics;
+    entity.creation_time = timestamp;
+    entity.modification_time = timestamp;
+    entity.client_tag_hash = syncer::ClientTagHash::FromUnhashed(
+        syncer::SESSIONS, sync_sessions::SessionStore::GetClientTag(specifics));
+    entity.id = entity.client_tag_hash.value();
+
+    syncer::UpdateResponseData update;
+    update.entity = std::move(entity);
+    update.response_version = next_response_version++;
+    updates.push_back(std::move(update));
+  }
+
+  sync_pb::DataTypeState data_type_state;
+  data_type_state.set_initial_sync_state(
+      sync_pb::DataTypeState_InitialSyncState_INITIAL_SYNC_DONE);
+  sync_processor->OnUpdateReceived(data_type_state, std::move(updates),
+                                   /*gc_directive=*/std::nullopt);
+  base::RunLoop().RunUntilIdle();
+}
+
+void SendEmptyOrSingleTabSession(syncer::DataTypeProcessor* sync_processor,
+                                 const std::string& session_tag,
+                                 const std::string& session_name,
+                                 std::optional<std::string> tab_title,
+                                 base::Time timestamp,
+                                 int& next_response_version) {
+  sync_pb::SessionSpecifics header_specifics;
+  header_specifics.set_session_tag(session_tag);
+  sync_pb::SessionHeader* header = header_specifics.mutable_header();
+  header->set_device_type(sync_pb::SyncEnums_DeviceType_TYPE_CROS);
+  header->set_device_form_factor(
+      sync_pb::SyncEnums_DeviceFormFactor_DEVICE_FORM_FACTOR_DESKTOP);
+  header->set_client_name(session_name);
+
+  if (!tab_title.has_value()) {
+    SendSessionSpecifics(sync_processor, {header_specifics}, timestamp,
+                         next_response_version);
+    return;
+  }
+
+  sync_pb::SessionWindow* window = header->add_window();
+  window->set_window_id(1);
+  window->set_selected_tab_index(0);
+  window->set_browser_type(sync_pb::SyncEnums_BrowserType_TYPE_TABBED);
+  window->add_tab(2);
+
+  sync_pb::SessionSpecifics tab_specifics;
+  tab_specifics.set_session_tag(session_tag);
+  tab_specifics.set_tab_node_id(1);
+  sync_pb::SessionTab* tab = tab_specifics.mutable_tab();
+  tab->set_window_id(1);
+  tab->set_tab_id(2);
+  tab->set_current_navigation_index(0);
+  sync_pb::TabNavigation* navigation = tab->add_navigation();
+  navigation->set_virtual_url("https://example.com");
+  navigation->set_title(*tab_title);
+  navigation->set_page_transition(sync_pb::SyncEnums_PageTransition_TYPED);
+
+  SendSessionSpecifics(sync_processor, {tab_specifics, header_specifics},
+                       timestamp, next_response_version);
+}
+
 class MockAppMenuHost : public AppMenuDragAndDropDelegate::Host {
  public:
   MOCK_METHOD(void,
@@ -169,6 +271,15 @@ class ActionAppMenuBrowserTest : public InProcessBrowserTest {
                                                                 : browser())
         ->toolbar_button_provider()
         ->GetAppMenuControl();
+  }
+
+  void SignIn() {
+    signin::IdentityManager* identity_manager =
+        IdentityManagerFactory::GetForProfile(browser()->GetProfile());
+    if (!identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin)) {
+      signin::MakePrimaryAccountAvailable(identity_manager, "test@gmail.com",
+                                          signin::ConsentLevel::kSignin);
+    }
   }
 
  private:
@@ -436,14 +547,22 @@ IN_PROC_BROWSER_TEST_P(ActionAppMenuSynonymSearchBrowserTest,
 INSTANTIATE_TEST_SUITE_P(
     All,
     ActionAppMenuSynonymSearchBrowserTest,
-    testing::Values(SynonymSearchCase{u"vault", kActionShowPasswordManager},
-                    SynonymSearchCase{u"wallet", kActionShowPaymentMethods},
-                    SynonymSearchCase{u"zip", kActionShowContactInfo},
-                    SynonymSearchCase{u"yesterday", kActionShowHistory},
-                    SynonymSearchCase{u"star", kActionBookmarkThisTab},
-                    SynonymSearchCase{u"locate", kActionFind},
-                    SynonymSearchCase{
-                        u"adblock", kActionExtensionsSubmenuManageExtensions}));
+    testing::Values(
+        SynonymSearchCase{u"vault", kActionShowPasswordManager},
+        SynonymSearchCase{u"wallet", kActionShowPaymentMethods},
+        SynonymSearchCase{u"zip", kActionShowContactInfo},
+        SynonymSearchCase{u"yesterday", kActionShowHistory},
+        SynonymSearchCase{u"star", kActionBookmarkThisTab},
+        SynonymSearchCase{u"locate", kActionFind},
+        SynonymSearchCase{u"adblock", kActionExtensionsSubmenuManageExtensions},
+        SynonymSearchCase{u"toolbar", kActionBookmarkBarSubmenuAlwaysShow},
+        SynonymSearchCase{u"open incognito window", kActionNewIncognitoWindow},
+        SynonymSearchCase{u"magnify", kActionZoomPlus},
+        SynonymSearchCase{u"zoom in", kActionZoomPlus},
+        SynonymSearchCase{u"shrink", kActionZoomMinus},
+        SynonymSearchCase{u"zoom out", kActionZoomMinus},
+        SynonymSearchCase{u"maximize", kActionFullscreen},
+        SynonymSearchCase{u"update", kActionAbout}));
 
 #if !BUILDFLAG(IS_CHROMEOS)
 // Profile-management and import actions are not shown in the app menu on
@@ -454,6 +573,27 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values(SynonymSearchCase{u"friend", kActionOpenGuestProfile},
                     SynonymSearchCase{u"firefox", kActionImportSettings}));
 #endif
+
+class ActionAppMenuIsolatedModeSynonymSearchBrowserTest
+    : public ActionAppMenuWithSearchBrowserTest {
+ private:
+  enterprise_isolated_mode::ScopedIsolatedModeOverrideForTesting
+      scoped_isolated_mode_;
+};
+
+IN_PROC_BROWSER_TEST_F(ActionAppMenuIsolatedModeSynonymSearchBrowserTest,
+                       SearchMatchesIsolatedWindowSynonym) {
+  auto* root_action_item = BrowserActions::From(browser())->root_action_item();
+  actions::ActionItem* isolated_action =
+      actions::ActionManager::Get().FindAction(kActionNewIsolatedWindow,
+                                               root_action_item);
+  ASSERT_NE(isolated_action, nullptr) << "Isolated window action not found!";
+  EXPECT_TRUE(isolated_action->GetEnabled());
+
+  const auto& synonyms = isolated_action->GetSynonyms();
+  EXPECT_TRUE(std::find(synonyms.begin(), synonyms.end(),
+                        u"open incognito window") != synonyms.end());
+}
 
 // Activating a zoom in/out search result zooms the active tab, keeps the menu
 // open, and updates that row's secondary title with the new zoom level.
@@ -506,20 +646,7 @@ IN_PROC_BROWSER_TEST_F(ActionAppMenuWithSearchBrowserTest,
   menu_control->CloseMenu();
 }
 
-class ActionAppMenuWithSearchQueryBrowserTest
-    : public ActionAppMenuBrowserTest {
- public:
-  ActionAppMenuWithSearchQueryBrowserTest() {
-    search_feature_list_.InitAndEnableFeatureWithParameters(
-        features::kChroMenuSearch, {{"query", "extensions"}});
-  }
-  ~ActionAppMenuWithSearchQueryBrowserTest() override = default;
-
- private:
-  base::test::ScopedFeatureList search_feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(ActionAppMenuWithSearchQueryBrowserTest,
+IN_PROC_BROWSER_TEST_F(ActionAppMenuWithSearchBrowserTest,
                        ShowActionAppMenuWithExtensionsSearchTwice) {
   AppMenuControl* menu_control = GetMenuControl();
   ASSERT_TRUE(menu_control);
@@ -527,29 +654,68 @@ IN_PROC_BROWSER_TEST_F(ActionAppMenuWithSearchQueryBrowserTest,
   EXPECT_FALSE(menu_control->IsMenuShowing());
   EXPECT_FALSE(menu_control->GetActionAppMenuForTesting());
 
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    menu_control->ShowMenuWithFlags(views::MenuRunner::NO_FLAGS);
+    ASSERT_TRUE(menu_control->IsMenuShowing());
+    ActionAppMenu* action_menu = menu_control->GetActionAppMenuForTesting();
+    ASSERT_TRUE(action_menu);
+
+    AppMenuSearchBarView* search_bar = action_menu->search_bar_for_testing();
+    ASSERT_TRUE(search_bar);
+    EXPECT_TRUE(search_bar->GetText().empty());
+    views::MenuItemView* root = action_menu->root_menu_item_for_testing();
+    ASSERT_TRUE(root);
+    ASSERT_NE(root->GetMenuItemByID(kActionPrint), nullptr);
+
+    search_bar->SetText(u"extensions");
+
+    EXPECT_NE(root->GetMenuItemByID(kActionExtensionsSubmenuManageExtensions),
+              nullptr);
+    EXPECT_EQ(root->GetMenuItemByID(kActionPrint), nullptr);
+
+    menu_control->CloseMenu();
+    EXPECT_FALSE(menu_control->IsMenuShowing());
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(ActionAppMenuWithSearchBrowserTest,
+                       SettingsSearchRowOpensSettingsSearch) {
+  AppMenuControl* menu_control = GetMenuControl();
+  ASSERT_TRUE(menu_control);
   menu_control->ShowMenuWithFlags(views::MenuRunner::NO_FLAGS);
-  EXPECT_TRUE(menu_control->IsMenuShowing());
   ActionAppMenu* action_menu = menu_control->GetActionAppMenuForTesting();
   ASSERT_TRUE(action_menu);
+  views::MenuItemView* root = action_menu->root_menu_item_for_testing();
+  ASSERT_TRUE(root);
 
-  AppMenuSearchBarView* search_bar = action_menu->search_bar_for_testing();
-  ASSERT_TRUE(search_bar);
-  EXPECT_EQ(search_bar->GetText(), u"extensions");
+  // The query needs escaping both as a menu label and as a URL parameter.
+  action_menu->search_bar_for_testing()->SetText(u"  site & data  ");
+  views::MenuItemView* settings_search_item = FindMenuItemByTitle(
+      root, ui::EscapeMenuLabelAmpersands(l10n_util::GetStringFUTF16(
+                IDS_APP_MENU_SEARCH_IN_SETTINGS, u"site & data")));
+  ASSERT_TRUE(settings_search_item);
+  EXPECT_EQ(root->GetSubmenu()->GetMenuItems().back(), settings_search_item);
 
+  const GURL expected_url("chrome://settings/?search=site+%26+data");
+  content::TestNavigationObserver navigation_observer(expected_url);
+  navigation_observer.StartWatchingNewWebContents();
+  navigation_observer.WatchExistingWebContents();
+  base::HistogramTester histogram_tester;
+  action_menu->ExecuteCommand(settings_search_item->GetCommand(),
+                              /*mouse_event_flags=*/0);
   menu_control->CloseMenu();
-  EXPECT_FALSE(menu_control->IsMenuShowing());
+  navigation_observer.Wait();
 
-  menu_control->ShowMenuWithFlags(views::MenuRunner::NO_FLAGS);
-  EXPECT_TRUE(menu_control->IsMenuShowing());
-  action_menu = menu_control->GetActionAppMenuForTesting();
-  ASSERT_TRUE(action_menu);
-
-  search_bar = action_menu->search_bar_for_testing();
-  ASSERT_TRUE(search_bar);
-  EXPECT_EQ(search_bar->GetText(), u"extensions");
-
-  menu_control->CloseMenu();
-  EXPECT_FALSE(menu_control->IsMenuShowing());
+  EXPECT_EQ(browser()
+                ->GetTabStripModel()
+                ->GetActiveWebContents()
+                ->GetLastCommittedURL(),
+            expected_url);
+  histogram_tester.ExpectUniqueSample("WrenchMenu.MenuAction",
+                                      MENU_ACTION_SEARCH_IN_SETTINGS, 1);
+  histogram_tester.ExpectTotalCount("WrenchMenu.TimeToAction.SearchInSettings",
+                                    1);
 }
 
 class ActionAppMenuWithOtherDeviceTabsBrowserTest
@@ -560,6 +726,7 @@ class ActionAppMenuWithOtherDeviceTabsBrowserTest
   }
 
   std::unique_ptr<syncer::DataTypeProcessor> StartSessionSync() {
+    SignIn();
     sync_sessions::SessionSyncService* session_sync_service =
         SessionSyncServiceFactory::GetForProfile(browser()->GetProfile());
     syncer::DataTypeActivationRequest activation_request;
@@ -622,10 +789,9 @@ IN_PROC_BROWSER_TEST_F(ActionAppMenuWithOtherDeviceTabsBrowserTest,
       actions::ActionItem::Builder().Build();
   dynamic_menu.BuildOtherDeviceTabsActions(root.get());
 
-  EXPECT_THAT(
-      GetItemsDepthFirst(root.get()),
-      testing::ElementsAre(GetSessionName(helper, 0), u"Newest", u"Older", u"",
-                           GetSessionName(helper, 1), u"Oldest"));
+  EXPECT_THAT(GetItemsDepthFirst(root.get()),
+              ElementsAre(GetSessionName(helper, 0), u"Newest", u"Older", u"",
+                          GetSessionName(helper, 1), u"Oldest"));
 
   const std::vector<RecentTabItem> items =
       RecentTabsBuilder::BuildOtherDeviceTabs(browser()->GetProfile());
@@ -830,13 +996,42 @@ IN_PROC_BROWSER_TEST_F(ActionAppMenuWithOtherDeviceTabsBrowserTest,
   helper.AddTabWithInfo(0, 0, now - base::Minutes(5), u"New");
   helper.ExportToSessionSync(sync_processor.get());
 
-  std::vector<std::u16string> titles;
-  for (views::MenuItemView* item :
-       other_device_tabs_item->GetSubmenu()->GetMenuItems()) {
-    titles.push_back(item->title());
-  }
-  EXPECT_THAT(titles,
-              testing::ElementsAre(GetSessionName(helper, 0), u"New", u"Old"));
+  EXPECT_THAT(GetSubmenuItemTitles(other_device_tabs_item),
+              ElementsAre(GetSessionName(helper, 0), u"New", u"Old"));
+
+  // Add a 0-tab device, open a tab on it, close its last tab, then delete it
+  // while the submenu remains open.
+  int next_response_version = 1;
+  const std::u16string empty_state_label = l10n_util::GetStringFUTF16(
+      IDS_OTHER_DEVICE_TABS_NO_OPEN_TABS, u"Empty Device");
+  SendEmptyOrSingleTabSession(sync_processor.get(), "empty_tag", "Empty Device",
+                              std::nullopt, now, next_response_version);
+  EXPECT_THAT(GetSubmenuItemTitles(other_device_tabs_item),
+              ElementsAre(empty_state_label, GetSessionName(helper, 0), u"New",
+                          u"Old"));
+
+  SendEmptyOrSingleTabSession(sync_processor.get(), "empty_tag", "Empty Device",
+                              "Empty Device Tab", now, next_response_version);
+  EXPECT_THAT(GetSubmenuItemTitles(other_device_tabs_item),
+              ElementsAre(u"Empty Device", u"Empty Device Tab",
+                          GetSessionName(helper, 0), u"New", u"Old"));
+
+  SendEmptyOrSingleTabSession(sync_processor.get(), "empty_tag", "Empty Device",
+                              std::nullopt, now, next_response_version);
+  EXPECT_THAT(GetSubmenuItemTitles(other_device_tabs_item),
+              ElementsAre(empty_state_label, GetSessionName(helper, 0), u"New",
+                          u"Old"));
+  views::MenuItemView* empty_item =
+      FindMenuItemByTitle(other_device_tabs_item, empty_state_label);
+  ASSERT_TRUE(empty_item);
+  EXPECT_EQ(views::MenuItemView::Type::kTitle, empty_item->GetType());
+  EXPECT_FALSE(empty_item->GetEnabled());
+
+  SessionSyncServiceFactory::GetForProfile(browser()->GetProfile())
+      ->GetOpenTabsUIDelegate()
+      ->DeleteForeignSession("empty_tag");
+  EXPECT_THAT(GetSubmenuItemTitles(other_device_tabs_item),
+              ElementsAre(GetSessionName(helper, 0), u"New", u"Old"));
 
   views::MenuItemView* tab_item =
       FindMenuItemByTitle(other_device_tabs_item, u"New");
@@ -857,7 +1052,62 @@ IN_PROC_BROWSER_TEST_F(ActionAppMenuWithOtherDeviceTabsBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(ActionAppMenuWithOtherDeviceTabsBrowserTest,
+                       OtherDeviceTabsSubmenuDeviceWithoutTabs) {
+  std::unique_ptr<syncer::DataTypeProcessor> sync_processor =
+      StartSessionSync();
+
+  const base::Time now = base::Time::Now();
+  RecentTabsBuilderTestHelper helper;
+  helper.AddSession();
+  helper.AddWindow(0);
+  helper.AddSession();
+  helper.AddWindow(1);
+  helper.AddTabWithInfo(1, 0, now - base::Minutes(5), u"Remote Tab");
+  helper.ExportToSessionSync(sync_processor.get());
+
+  const std::u16string empty_state_label = l10n_util::GetStringFUTF16(
+      IDS_OTHER_DEVICE_TABS_NO_OPEN_TABS, GetSessionName(helper, 0));
+
+  testing::NiceMock<MockAppMenuHost> host;
+  RecentTabsDynamicMenu dynamic_menu(browser(), &host);
+  std::unique_ptr<actions::ActionItem> action_root =
+      actions::ActionItem::Builder().Build();
+  dynamic_menu.BuildOtherDeviceTabsActions(action_root.get());
+  EXPECT_THAT(GetItemsDepthFirst(action_root.get()),
+              ElementsAre(empty_state_label, u"", GetSessionName(helper, 1),
+                          u"Remote Tab"));
+
+  AppMenuControl* menu_control = GetMenuControl();
+  ASSERT_TRUE(menu_control);
+  menu_control->ShowMenuWithFlags(views::MenuRunner::NO_FLAGS);
+  ActionAppMenu* action_menu = menu_control->GetActionAppMenuForTesting();
+  ASSERT_TRUE(action_menu);
+  views::MenuItemView* other_device_tabs_item =
+      action_menu->root_menu_item_for_testing()->GetMenuItemByID(
+          kActionOtherDeviceTabsSubmenu);
+  ASSERT_TRUE(other_device_tabs_item);
+  action_menu->WillShowMenu(other_device_tabs_item);
+
+  std::vector<std::u16string> titles;
+  for (views::MenuItemView* item :
+       other_device_tabs_item->GetSubmenu()->GetMenuItems()) {
+    titles.push_back(item->title());
+  }
+  EXPECT_THAT(titles, ElementsAre(empty_state_label, GetSessionName(helper, 1),
+                                  u"Remote Tab"));
+
+  views::MenuItemView* empty_state_item =
+      FindMenuItemByTitle(other_device_tabs_item, empty_state_label);
+  ASSERT_TRUE(empty_state_item);
+  EXPECT_EQ(views::MenuItemView::Type::kTitle, empty_state_item->GetType());
+  EXPECT_FALSE(empty_state_item->GetEnabled());
+
+  menu_control->CloseMenu();
+}
+
+IN_PROC_BROWSER_TEST_F(ActionAppMenuWithOtherDeviceTabsBrowserTest,
                        OtherDeviceTabsSubmenuIncognito) {
+  SignIn();
   AppMenuControl* menu_control = GetMenuControl(CreateIncognitoBrowser());
   ASSERT_TRUE(menu_control);
 
@@ -872,8 +1122,59 @@ IN_PROC_BROWSER_TEST_F(ActionAppMenuWithOtherDeviceTabsBrowserTest,
   menu_control->CloseMenu();
 }
 
+IN_PROC_BROWSER_TEST_F(ActionAppMenuWithOtherDeviceTabsBrowserTest,
+                       OtherDeviceTabsSubmenuHiddenWhenSignedOut) {
+  AppMenuControl* menu_control = GetMenuControl();
+  ASSERT_TRUE(menu_control);
+
+  menu_control->ShowMenuWithFlags(views::MenuRunner::NO_FLAGS);
+  ActionAppMenu* action_menu = menu_control->GetActionAppMenuForTesting();
+  ASSERT_TRUE(action_menu);
+  EXPECT_EQ(nullptr, action_menu->root_menu_item_for_testing()->GetMenuItemByID(
+                         kActionOtherDeviceTabsSubmenu));
+  menu_control->CloseMenu();
+
+  SignIn();
+  menu_control->ShowMenuWithFlags(views::MenuRunner::NO_FLAGS);
+  action_menu = menu_control->GetActionAppMenuForTesting();
+  ASSERT_TRUE(action_menu);
+  EXPECT_NE(nullptr, action_menu->root_menu_item_for_testing()->GetMenuItemByID(
+                         kActionOtherDeviceTabsSubmenu));
+  menu_control->CloseMenu();
+}
+
+IN_PROC_BROWSER_TEST_F(ActionAppMenuWithOtherDeviceTabsBrowserTest,
+                       OtherDeviceTabsSubmenuHiddenWhenNotEligible) {
+  SignIn();
+  AppMenuControl* menu_control = GetMenuControl();
+  ASSERT_TRUE(menu_control);
+
+  menu_control->ShowMenuWithFlags(views::MenuRunner::NO_FLAGS);
+  EXPECT_NE(nullptr, menu_control->GetActionAppMenuForTesting()
+                         ->root_menu_item_for_testing()
+                         ->GetMenuItemByID(kActionOtherDeviceTabsSubmenu));
+  menu_control->CloseMenu();
+
+  PrefService* pref_service = browser()->GetProfile()->GetPrefs();
+  pref_service->SetBoolean(prefs::kSavingBrowserHistoryDisabled, true);
+  menu_control->ShowMenuWithFlags(views::MenuRunner::NO_FLAGS);
+  EXPECT_EQ(nullptr, menu_control->GetActionAppMenuForTesting()
+                         ->root_menu_item_for_testing()
+                         ->GetMenuItemByID(kActionOtherDeviceTabsSubmenu));
+  menu_control->CloseMenu();
+
+  pref_service->SetBoolean(prefs::kSavingBrowserHistoryDisabled, false);
+  pref_service->SetBoolean(syncer::prefs::internal::kSyncManaged, true);
+  menu_control->ShowMenuWithFlags(views::MenuRunner::NO_FLAGS);
+  EXPECT_EQ(nullptr, menu_control->GetActionAppMenuForTesting()
+                         ->root_menu_item_for_testing()
+                         ->GetMenuItemByID(kActionOtherDeviceTabsSubmenu));
+  menu_control->CloseMenu();
+}
+
 IN_PROC_BROWSER_TEST_F(ActionAppMenuWithoutOtherDeviceTabsBrowserTest,
                        OtherDeviceTabsSubmenuFlagOff) {
+  SignIn();
   AppMenuControl* menu_control = GetMenuControl();
   ASSERT_TRUE(menu_control);
 

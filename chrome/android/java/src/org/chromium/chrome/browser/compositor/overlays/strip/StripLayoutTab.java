@@ -238,7 +238,7 @@ public class StripLayoutTab extends StripLayoutView {
     // Preallocated
     private final RectF mClosePlacement = new RectF();
 
-    private final ObserverList<Observer> mObservers = new ObserverList<>();
+    private @Nullable ObserverList<Observer> mObservers;
 
     private @VisualState int mVisualState = VisualState.NORMAL;
 
@@ -316,6 +316,13 @@ public class StripLayoutTab extends StripLayoutView {
 
         mCloseButtonSize = getCloseButtonSize();
         resetCloseRect();
+        if (LocalizationUtils.isLayoutRtl()) {
+            super.setTouchTargetInsets(
+                    (float) getTabTouchTargetEndOffsetX(), null, FOLIO_FOOT_LENGTH_DP, null);
+        } else {
+            super.setTouchTargetInsets(
+                    FOLIO_FOOT_LENGTH_DP, null, (float) getTabTouchTargetEndOffsetX(), null);
+        }
     }
 
     /**
@@ -538,6 +545,9 @@ public class StripLayoutTab extends StripLayoutView {
      */
     @VisibleForTesting
     public void addObserver(Observer observer) {
+        if (mObservers == null) {
+            mObservers = new ObserverList<>();
+        }
         mObservers.addObserver(observer);
     }
 
@@ -545,7 +555,9 @@ public class StripLayoutTab extends StripLayoutView {
      * @param observer The observer to remove.
      */
     public void removeObserver(Observer observer) {
-        mObservers.removeObserver(observer);
+        if (mObservers != null) {
+            mObservers.removeObserver(observer);
+        }
     }
 
     @Override
@@ -746,8 +758,10 @@ public class StripLayoutTab extends StripLayoutView {
             mUpdateHost.releaseResourcesForTab(mTabId);
         }
 
-        for (Observer observer : mObservers) {
-            observer.onVisibilityChanged(isVisible());
+        if (mObservers != null) {
+            for (Observer observer : mObservers) {
+                observer.onVisibilityChanged(isVisible());
+            }
         }
     }
 
@@ -858,8 +872,6 @@ public class StripLayoutTab extends StripLayoutView {
     public void setDrawX(float x) {
         mCloseButton.setDrawX(mCloseButton.getDrawX() + (x - getDrawX()));
         super.setDrawX(x);
-        float[] insetsX = getTouchTargetInsetsX();
-        super.setTouchTargetInsets(insetsX[0], null, insetsX[1], null);
     }
 
     @Override
@@ -872,8 +884,6 @@ public class StripLayoutTab extends StripLayoutView {
     public void setWidth(float width) {
         super.setWidth(width);
         resetCloseRect();
-        float[] insetsX = getTouchTargetInsetsX();
-        super.setTouchTargetInsets(null, null, insetsX[1], null);
     }
 
     @Override
@@ -1126,18 +1136,5 @@ public class StripLayoutTab extends StripLayoutView {
             mShowingCloseButton = shouldShow;
             if (!mShowingCloseButton) mCloseButton.setPressed(false);
         }
-    }
-
-    private float[] getTouchTargetInsetsX() {
-        float leftInset;
-        float rightInset;
-        if (LocalizationUtils.isLayoutRtl()) {
-            leftInset = getTabTouchTargetEndOffsetX();
-            rightInset = FOLIO_FOOT_LENGTH_DP;
-        } else {
-            leftInset = FOLIO_FOOT_LENGTH_DP;
-            rightInset = getTabTouchTargetEndOffsetX();
-        }
-        return new float[] {leftInset, rightInset};
     }
 }

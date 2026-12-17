@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -91,6 +92,8 @@
 
 // Headers for the AmountOfPhysicalMemory() function.
 #if PA_BUILDFLAG(IS_FUCHSIA)
+#include <lib/zx/vmar.h>
+#include <lib/zx/vmo.h>
 #include <zircon/syscalls.h>
 #elif PA_BUILDFLAG(IS_WIN)
 #include <windows.h>
@@ -541,9 +544,6 @@ class PartitionAllocTest
   }
 
   void SetUp() override {
-    PartitionRoot::SetStraightenLargerSlotSpanFreeListsMode(
-        StraightenLargerSlotSpanFreeListsMode::kOnlyWhenUnprovisioning);
-    PartitionRoot::SetSortSmallerSlotSpanFreeListsEnabled(true);
     PartitionRoot::SetSortActiveSlotSpansEnabled(true);
     PartitionAllocGlobalInit(HandleOOM);
     InitializeMainTestAllocators();
@@ -4122,9 +4122,8 @@ TEST_P(PartitionAllocTest, PurgeDiscardableWithFreeListStraightening) {
   allocator.root()->Free(ptr3);
   allocator.root()->Free(ptr2);
   allocator.root()->PurgeMemory(PurgeFlags::kDiscardUnusedSystemPages);
-  // The test by default runs in
-  // StraightenLargerSlotSpanFreeListsMode::kOnlyWhenUnprovisioning mode, so the
-  // freelist wasn't modified, and the allocations will happen in LIFO order.
+  // Since no slots were unprovisioned, the freelist wasn't modified, and the
+  // allocations will happen in LIFO order.
   ptr2b = allocator.root()->Alloc(SystemPageSize() - ExtraAllocSize(allocator),
                                   type_name);
   PA_EXPECT_PTR_EQ(ptr2, ptr2b);
@@ -4134,52 +4133,6 @@ TEST_P(PartitionAllocTest, PurgeDiscardableWithFreeListStraightening) {
   ptr1b = allocator.root()->Alloc(SystemPageSize() - ExtraAllocSize(allocator),
                                   type_name);
   PA_EXPECT_PTR_EQ(ptr1, ptr1b);
-  EXPECT_FALSE(slot_span->get_freelist_head());
-
-  // Free objects such that they're in this order on the list:
-  //   head -> ptr2 -> ptr3 -> ptr1
-  // However, ptr4 is still unfreed preventing any unprovisioning.
-  allocator.root()->Free(ptr1);
-  allocator.root()->Free(ptr3);
-  allocator.root()->Free(ptr2);
-  PartitionRoot::SetStraightenLargerSlotSpanFreeListsMode(
-      StraightenLargerSlotSpanFreeListsMode::kAlways);
-  allocator.root()->PurgeMemory(PurgeFlags::kDiscardUnusedSystemPages);
-  // In StraightenLargerSlotSpanFreeListsMode::kAlways mode, the freelist is
-  // ordered from left to right.
-  ptr1b = allocator.root()->Alloc(SystemPageSize() - ExtraAllocSize(allocator),
-                                  type_name);
-  PA_EXPECT_PTR_EQ(ptr1, ptr1b);
-  ptr2b = allocator.root()->Alloc(SystemPageSize() - ExtraAllocSize(allocator),
-                                  type_name);
-  PA_EXPECT_PTR_EQ(ptr2, ptr2b);
-  ptr3b = allocator.root()->Alloc(SystemPageSize() - ExtraAllocSize(allocator),
-                                  type_name);
-  PA_EXPECT_PTR_EQ(ptr3, ptr3b);
-  EXPECT_FALSE(slot_span->get_freelist_head());
-
-  // Free objects such that they're in this order on the list:
-  //   head -> ptr2 -> ptr4 -> ptr1
-  // ptr3 is still unfreed preventing unprovisioning of ptr1 and ptr2, but not
-  // ptr4.
-  allocator.root()->Free(ptr1);
-  allocator.root()->Free(ptr4);
-  allocator.root()->Free(ptr2);
-  PartitionRoot::SetStraightenLargerSlotSpanFreeListsMode(
-      StraightenLargerSlotSpanFreeListsMode::kNever);
-  allocator.root()->PurgeMemory(PurgeFlags::kDiscardUnusedSystemPages);
-  // In StraightenLargerSlotSpanFreeListsMode::kNever mode, unprovisioned
-  // entries willbe removed form the freelist but the list won't be reordered.
-  ptr2b = allocator.root()->Alloc(SystemPageSize() - ExtraAllocSize(allocator),
-                                  type_name);
-  PA_EXPECT_PTR_EQ(ptr2, ptr2b);
-  ptr1b = allocator.root()->Alloc(SystemPageSize() - ExtraAllocSize(allocator),
-                                  type_name);
-  PA_EXPECT_PTR_EQ(ptr1, ptr1b);
-  EXPECT_FALSE(slot_span->get_freelist_head());
-  ptr4b = allocator.root()->Alloc(SystemPageSize() - ExtraAllocSize(allocator),
-                                  type_name);
-  PA_EXPECT_PTR_EQ(ptr4, ptr4b);
   EXPECT_FALSE(slot_span->get_freelist_head());
 
   // Clean up.
@@ -4324,7 +4277,10 @@ TEST_P(PartitionAllocTest, ActiveListMaintenance) {
 
   // The active list now is:
   // Partial -> Empty -> Full -> Full -> ... -> Full
-  bucket->MaintainActiveList();
+  {
+    ScopedGuard locker{PartitionRootLock(allocator.root())};
+    bucket->MaintainActiveList(allocator.root());
+  }
 
   // Only one entry in the active list.
   ASSERT_NE(bucket->active_slot_spans_head, SlotSpan::get_sentinel_slot_span());
@@ -4372,6 +4328,516 @@ TEST_P(PartitionAllocTest, SmallReallocDoesNotMoveTrailingCookie) {
   EXPECT_TRUE(ptr);
 
   allocator.root()->Free(ptr);
+}
+
+namespace {
+
+struct SingleSlotNormalBucketRange {
+  size_t slot_size = 0;
+  size_t min_pages = 0;
+  size_t max_pages = 0;
+};
+
+class ScopedReallocatableBuffer {
+ public:
+  ScopedReallocatableBuffer(PartitionRoot* root, size_t initial_size)
+      : root_(root),
+        ptr_(
+            static_cast<unsigned char*>(root_->Alloc(initial_size, type_name))),
+        size_(ptr_ ? initial_size : 0) {}
+
+  ~ScopedReallocatableBuffer() {
+    if (ptr_) {
+      root_->Free(ptr_);
+    }
+  }
+
+  ScopedReallocatableBuffer(const ScopedReallocatableBuffer&) = delete;
+  ScopedReallocatableBuffer& operator=(const ScopedReallocatableBuffer&) =
+      delete;
+
+  unsigned char* get() const { return ptr_; }
+
+  base::span<unsigned char> AsSpan() const {
+    // SAFETY: `PartitionRoot::Alloc()` and `PartitionRoot::Realloc()` return
+    // raw pointers rather than spans; `ptr_` points to a live allocation from
+    // `root_` with at least `size_` usable bytes (or is null when `size_ ==
+    // 0`).
+    return PA_UNSAFE_BUFFERS(base::span(ptr_, size_));
+  }
+
+  unsigned char* Realloc(size_t new_size) {
+    auto* resized =
+        static_cast<unsigned char*>(root_->Realloc(ptr_, new_size, type_name));
+    if (resized || new_size == 0) {
+      ptr_ = resized;
+      size_ = resized ? new_size : 0;
+    }
+    return resized;
+  }
+
+  void* PageAtIndex(size_t page) const {
+    return reinterpret_cast<void*>(UntagPtr(ptr_) - kPointerOffset +
+                                   (page * SystemPageSize()));
+  }
+
+ private:
+  PartitionRoot* const root_;
+  unsigned char* ptr_;
+  size_t size_;
+};
+
+class ConcurrentInPlaceReallocDelegate
+    : public base::PlatformThreadForTesting::Delegate {
+ public:
+  ConcurrentInPlaceReallocDelegate(PartitionRoot* root,
+                                   SingleSlotNormalBucketRange range,
+                                   std::atomic<int>& started_threads,
+                                   std::atomic<bool>& stop,
+                                   std::atomic<size_t>& completed_cycles,
+                                   std::atomic<bool>& mismatch_detected)
+      : root_(root),
+        range_(range),
+        started_threads_(started_threads),
+        stop_(stop),
+        completed_cycles_(completed_cycles),
+        mismatch_detected_(mismatch_detected) {}
+
+  void ThreadMain() override {
+    constexpr unsigned char kPattern = 0xA5;
+    const size_t min_size =
+        root_->AdjustSizeForExtrasSubtract(range_.min_pages * SystemPageSize());
+    started_threads_.fetch_add(1, std::memory_order_release);
+
+    while (!stop_.load(std::memory_order_relaxed) &&
+           !mismatch_detected_.load(std::memory_order_relaxed)) {
+      ScopedReallocatableBuffer alloc(root_, min_size);
+      unsigned char* bytes = alloc.get();
+      if (!bytes) {
+        mismatch_detected_.store(true, std::memory_order_relaxed);
+        break;
+      }
+      size_t current_size = min_size;
+      std::ranges::fill(alloc.AsSpan(), kPattern);
+
+      bool failed = false;
+      for (size_t pages = range_.min_pages + 1; pages <= range_.max_pages;
+           ++pages) {
+        const size_t next_size =
+            root_->AdjustSizeForExtrasSubtract(pages * SystemPageSize());
+        unsigned char* resized = alloc.Realloc(next_size);
+        if (UntagPtr(resized) != UntagPtr(bytes)) {
+          mismatch_detected_.store(true, std::memory_order_relaxed);
+          failed = true;
+          break;
+        }
+        bytes = resized;
+        std::ranges::fill(alloc.AsSpan().subspan(current_size), kPattern);
+        current_size = next_size;
+      }
+
+      if (!failed) {
+        for (unsigned char byte : alloc.AsSpan()) {
+          if (byte != kPattern) {
+            mismatch_detected_.store(true, std::memory_order_relaxed);
+            failed = true;
+            break;
+          }
+        }
+      }
+
+      if (!failed) {
+        unsigned char* shrunk = alloc.Realloc(min_size);
+        if (UntagPtr(shrunk) != UntagPtr(bytes)) {
+          mismatch_detected_.store(true, std::memory_order_relaxed);
+          failed = true;
+        } else {
+          for (unsigned char byte : alloc.AsSpan()) {
+            if (byte != kPattern) {
+              mismatch_detected_.store(true, std::memory_order_relaxed);
+              break;
+            }
+          }
+        }
+      }
+
+      completed_cycles_.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
+ private:
+  PartitionRoot* const root_;
+  const SingleSlotNormalBucketRange range_;
+  std::atomic<int>& started_threads_;
+  std::atomic<bool>& stop_;
+  std::atomic<size_t>& completed_cycles_;
+  std::atomic<bool>& mismatch_detected_;
+};
+
+}  // namespace
+
+TEST_P(PartitionAllocTest, InPlaceReallocAndPurgeForSingleSlotNormalBuckets) {
+  std::vector<SingleSlotNormalBucketRange> ranges;
+  size_t prev_slot_size = 0;
+  for (size_t i = 0; i < BucketIndexLookup::kNumBuckets; ++i) {
+    const auto& bucket = allocator.root()->buckets_[i];
+    if (!bucket.is_valid() || bucket.is_direct_mapped() ||
+        SizeToIndex(bucket.slot_size) != i) {
+      continue;
+    }
+    if (bucket.CanStoreRawSize() && prev_slot_size > 0 &&
+        bucket.slot_size - prev_slot_size >= 2 * SystemPageSize()) {
+      const size_t min_pages = (prev_slot_size / SystemPageSize()) + 1;
+      const size_t max_pages = bucket.slot_size / SystemPageSize();
+      if (min_pages < max_pages &&
+          SizeToIndex(min_pages * SystemPageSize()) == i &&
+          SizeToIndex(max_pages * SystemPageSize()) == i) {
+        ranges.push_back({
+            .slot_size = bucket.slot_size,
+            .min_pages = min_pages,
+            .max_pages = max_pages,
+        });
+      }
+    }
+    prev_slot_size = bucket.slot_size;
+  }
+  if (ranges.empty() && SystemPageSize() >= 65536 &&
+      GetBucketDistribution() == BucketDistribution::kDenser) {
+    // With 64 KiB system pages under the denser bucket distribution, the
+    // maximum normal-bucket step up to `kMaxBucketSize` is 64 KiB (1 system
+    // page), so no normal bucket spans multiple page counts.
+    GTEST_SKIP();
+  }
+  ASSERT_FALSE(ranges.empty());
+
+  const SingleSlotNormalBucketRange target = ranges.front();
+  const size_t min_size = allocator.root()->AdjustSizeForExtrasSubtract(
+      target.min_pages * SystemPageSize());
+  const size_t max_size = allocator.root()->AdjustSizeForExtrasSubtract(
+      target.max_pages * SystemPageSize());
+
+  const auto expect_bucket_stats = [&](size_t expected_discardable_bytes,
+                                       size_t expected_active_bytes) {
+    MockPartitionStatsDumper dumper;
+    allocator.root()->DumpStats("mock_allocator", /*is_light_dump=*/false,
+                                /*populate_discardable_bytes=*/true, &dumper);
+    const PartitionBucketMemoryStats* stats =
+        dumper.GetBucketStats(target.slot_size);
+    ASSERT_TRUE(stats);
+    EXPECT_EQ(expected_discardable_bytes, stats->discardable_bytes);
+    EXPECT_EQ(expected_active_bytes, stats->active_bytes);
+  };
+
+  // 1. Verify in-place growth updates raw size so subsequent purging preserves
+  // all grown pages.
+  {
+    allocator.root()->PurgeMemory(PurgeFlags::kDecommitEmptySlotSpans);
+    ScopedReallocatableBuffer alloc(allocator.root(), min_size);
+    unsigned char* const ptr = alloc.get();
+    ASSERT_TRUE(ptr);
+    const SlotSpan* slot_span = SlotSpan::FromSlotStart(
+        SlotStart::Unchecked(ptr).Untag(), allocator.root());
+    ASSERT_TRUE(slot_span->CanStoreRawSize());
+    ASSERT_FALSE(slot_span->bucket->is_direct_mapped());
+    ASSERT_EQ(slot_span, slot_span->bucket->active_slot_spans_head);
+    ASSERT_FALSE(slot_span->marked_full);
+    std::ranges::fill(alloc.AsSpan(), 0x5Au);
+
+    ASSERT_NO_FATAL_FAILURE(expect_bucket_stats(
+        (target.max_pages - target.min_pages) * SystemPageSize(),
+        target.min_pages * SystemPageSize()));
+
+    unsigned char* grown = alloc.Realloc(max_size);
+    ASSERT_EQ(UntagPtr(ptr), UntagPtr(grown));
+    std::ranges::fill(alloc.AsSpan().subspan(min_size), 0xA5u);
+    ASSERT_EQ(slot_span, slot_span->bucket->active_slot_spans_head);
+    ASSERT_FALSE(slot_span->marked_full);
+
+    ASSERT_NO_FATAL_FAILURE(expect_bucket_stats(0u, target.slot_size));
+
+    allocator.root()->PurgeMemory(PurgeFlags::kDiscardUnusedSystemPages);
+    for (size_t page = 0; page < target.max_pages; ++page) {
+      CHECK_PAGE_IN_CORE(alloc.PageAtIndex(page), true);
+    }
+    const base::span<const unsigned char> grown_bytes = alloc.AsSpan();
+    for (size_t i = 0; i < min_size; ++i) {
+      if (grown_bytes[i] != 0x5Au) {
+        ADD_FAILURE() << "Unexpected initial byte at offset " << i;
+        break;
+      }
+    }
+    for (size_t i = min_size; i < max_size; ++i) {
+      if (grown_bytes[i] != 0xA5u) {
+        ADD_FAILURE() << "Unexpected grown byte at offset " << i;
+        break;
+      }
+    }
+  }
+
+  // 2. Verify in-place shrink updates raw size so subsequent purging discards
+  // trailing unused pages while preserving live bytes.
+  {
+    allocator.root()->PurgeMemory(PurgeFlags::kDecommitEmptySlotSpans);
+    ScopedReallocatableBuffer alloc(allocator.root(), max_size);
+    unsigned char* const ptr = alloc.get();
+    ASSERT_TRUE(ptr);
+    const SlotSpan* slot_span = SlotSpan::FromSlotStart(
+        SlotStart::Unchecked(ptr).Untag(), allocator.root());
+    ASSERT_TRUE(slot_span->CanStoreRawSize());
+    ASSERT_FALSE(slot_span->bucket->is_direct_mapped());
+    ASSERT_EQ(slot_span, slot_span->bucket->active_slot_spans_head);
+    ASSERT_FALSE(slot_span->marked_full);
+    std::ranges::fill(alloc.AsSpan(), 0x5Au);
+    for (size_t page = 0; page < target.max_pages; ++page) {
+      CHECK_PAGE_IN_CORE(alloc.PageAtIndex(page), true);
+    }
+
+    unsigned char* shrunk = alloc.Realloc(min_size);
+    ASSERT_EQ(UntagPtr(ptr), UntagPtr(shrunk));
+    ASSERT_EQ(slot_span, slot_span->bucket->active_slot_spans_head);
+    ASSERT_FALSE(slot_span->marked_full);
+
+    ASSERT_NO_FATAL_FAILURE(expect_bucket_stats(
+        (target.max_pages - target.min_pages) * SystemPageSize(),
+        target.min_pages * SystemPageSize()));
+
+    allocator.root()->PurgeMemory(PurgeFlags::kDiscardUnusedSystemPages);
+    for (size_t page = 0; page < target.min_pages; ++page) {
+      CHECK_PAGE_IN_CORE(alloc.PageAtIndex(page), true);
+    }
+    for (size_t page = target.min_pages; page < target.max_pages; ++page) {
+      CHECK_PAGE_IN_CORE(alloc.PageAtIndex(page), false);
+    }
+    const base::span<const unsigned char> shrunk_bytes = alloc.AsSpan();
+    for (size_t i = 0; i < min_size; ++i) {
+      if (shrunk_bytes[i] != 0x5Au) {
+        ADD_FAILURE() << "Unexpected retained byte at offset " << i;
+        break;
+      }
+    }
+  }
+
+  // Newly spawned worker threads do not inherit per-thread PKRU permissions for
+  // pkey-isolated pools.
+  if (UseThreadIsolatedPool()) {
+    return;
+  }
+
+  // 3. Verify concurrent in-place growth/shrink and background purging never
+  // discard live pages or overwrite trailing cookies. Assign distinct buckets
+  // across workers when available so allocations do not immediately evict each
+  // other from `active_slot_spans_head` before `PurgeMemory()` visits them.
+  std::atomic<int> started_threads{0};
+  std::atomic<bool> stop{false};
+  std::atomic<size_t> completed_cycles{0};
+  std::atomic<bool> mismatch_detected{false};
+
+  constexpr size_t kNumThreads = 4;
+  std::vector<std::unique_ptr<ConcurrentInPlaceReallocDelegate>> delegates;
+  delegates.reserve(kNumThreads);
+  for (size_t i = 0; i < kNumThreads; ++i) {
+    delegates.push_back(std::make_unique<ConcurrentInPlaceReallocDelegate>(
+        allocator.root(), ranges[i % ranges.size()], started_threads, stop,
+        completed_cycles, mismatch_detected));
+  }
+
+  std::array<base::PlatformThreadHandle, kNumThreads> handles{};
+  size_t created_threads = 0;
+  for (size_t i = 0; i < kNumThreads; ++i) {
+    if (!base::PlatformThreadForTesting::Create(0, delegates[i].get(),
+                                                &handles[i])) {
+      break;
+    }
+    ++created_threads;
+  }
+  if (created_threads < kNumThreads) {
+    stop.store(true, std::memory_order_relaxed);
+    for (size_t i = 0; i < created_threads; ++i) {
+      base::PlatformThreadForTesting::Join(handles[i]);
+    }
+    FAIL() << "Failed to create worker threads";
+  }
+  while (started_threads.load(std::memory_order_acquire) <
+         static_cast<int>(kNumThreads)) {
+    base::PlatformThreadForTesting::YieldCurrentThread();
+  }
+
+  constexpr size_t kMinPurgeLoops = 400;
+  constexpr size_t kMinWorkerCycles = 200;
+  for (size_t i = 0;
+       (i < kMinPurgeLoops ||
+        completed_cycles.load(std::memory_order_relaxed) < kMinWorkerCycles) &&
+       !mismatch_detected.load(std::memory_order_relaxed);
+       ++i) {
+    allocator.root()->PurgeMemory(PurgeFlags::kDiscardUnusedSystemPages);
+  }
+
+  stop.store(true, std::memory_order_relaxed);
+  for (auto& handle : handles) {
+    base::PlatformThreadForTesting::Join(handle);
+  }
+
+  EXPECT_FALSE(mismatch_detected.load(std::memory_order_relaxed));
+}
+
+namespace {
+
+class ConcurrentExternalUsableSizeReaderDelegate
+    : public base::PlatformThreadForTesting::Delegate {
+ public:
+  ConcurrentExternalUsableSizeReaderDelegate(const void* ptr,
+                                             const SlotSpan* slot_span,
+                                             size_t min_size,
+                                             size_t max_size,
+                                             std::atomic<int>& started_threads,
+                                             std::atomic<bool>& stop,
+                                             std::atomic<bool>& invalid_read)
+      : ptr_(ptr),
+        slot_span_(slot_span),
+        min_size_(min_size),
+        max_size_(max_size),
+        started_threads_(started_threads),
+        stop_(stop),
+        invalid_read_(invalid_read) {}
+
+  void ThreadMain() override {
+    started_threads_.fetch_add(1, std::memory_order_release);
+    while (!stop_.load(std::memory_order_relaxed) &&
+           !invalid_read_.load(std::memory_order_relaxed)) {
+      if (!slot_span_->CanStoreRawSize()) {
+        invalid_read_.store(true, std::memory_order_relaxed);
+        break;
+      }
+      const size_t usable_size = PartitionRoot::GetExternalUsableSize(ptr_);
+      if (usable_size != min_size_ && usable_size != max_size_) {
+        invalid_read_.store(true, std::memory_order_relaxed);
+        break;
+      }
+    }
+  }
+
+ private:
+  const void* const ptr_;
+  const SlotSpan* const slot_span_;
+  const size_t min_size_;
+  const size_t max_size_;
+  std::atomic<int>& started_threads_;
+  std::atomic<bool>& stop_;
+  std::atomic<bool>& invalid_read_;
+};
+
+}  // namespace
+
+TEST_P(PartitionAllocTest, SlotSpanRawSizeThreadSafety) {
+  size_t target_slot_size = 0;
+  size_t min_pages = 0;
+  size_t max_pages = 0;
+  size_t prev_slot_size = 0;
+  for (size_t i = 0; i < BucketIndexLookup::kNumBuckets; ++i) {
+    const auto& bucket = allocator.root()->buckets_[i];
+    if (!bucket.is_valid() || bucket.is_direct_mapped() ||
+        SizeToIndex(bucket.slot_size) != i) {
+      continue;
+    }
+    if (bucket.CanStoreRawSize() && prev_slot_size > 0 &&
+        bucket.slot_size - prev_slot_size >= 2 * SystemPageSize()) {
+      const size_t candidate_min = (prev_slot_size / SystemPageSize()) + 1;
+      const size_t candidate_max = bucket.slot_size / SystemPageSize();
+      if (candidate_min < candidate_max &&
+          SizeToIndex(candidate_min * SystemPageSize()) == i &&
+          SizeToIndex(candidate_max * SystemPageSize()) == i) {
+        target_slot_size = bucket.slot_size;
+        min_pages = candidate_min;
+        max_pages = candidate_max;
+        break;
+      }
+    }
+    prev_slot_size = bucket.slot_size;
+  }
+  if (!target_slot_size && SystemPageSize() >= 65536 &&
+      GetBucketDistribution() == BucketDistribution::kDenser) {
+    GTEST_SKIP();
+  }
+  ASSERT_GT(target_slot_size, 0u);
+
+  const size_t min_size = allocator.root()->AdjustSizeForExtrasSubtract(
+      min_pages * SystemPageSize());
+  const size_t max_size = allocator.root()->AdjustSizeForExtrasSubtract(
+      max_pages * SystemPageSize());
+
+  ScopedReallocatableBuffer alloc(allocator.root(), min_size);
+  ASSERT_TRUE(alloc.get());
+  const SlotSpan* slot_span = SlotSpan::FromSlotStart(
+      SlotStart::Unchecked(alloc.get()).Untag(), allocator.root());
+  ASSERT_TRUE(slot_span->CanStoreRawSize());
+
+  {
+    ScopedGuard locker{PartitionRootLock(allocator.root())};
+    EXPECT_EQ(allocator.root()->AdjustSizeForExtrasAdd(min_size),
+              slot_span->GetRawSize(allocator.root()));
+    EXPECT_EQ(slot_span->GetRawSize(allocator.root()),
+              slot_span->GetRawSizeUnsynchronized());
+  }
+
+  if (UseThreadIsolatedPool()) {
+    return;
+  }
+
+  // Concurrent unlocked readers query `CanStoreRawSize()` and
+  // `GetExternalUsableSize()` while the owning thread toggles in-place
+  // `Realloc()` (`SetRawSize()`) and `PurgeMemory()` (`MaintainActiveList()`,
+  // which flips `marked_full` on single-slot spans).
+  std::atomic<int> started_threads{0};
+  std::atomic<bool> stop{false};
+  std::atomic<bool> invalid_read{false};
+
+  constexpr size_t kNumReaders = 2;
+  std::vector<std::unique_ptr<ConcurrentExternalUsableSizeReaderDelegate>>
+      delegates;
+  delegates.reserve(kNumReaders);
+  for (size_t i = 0; i < kNumReaders; ++i) {
+    delegates.push_back(
+        std::make_unique<ConcurrentExternalUsableSizeReaderDelegate>(
+            alloc.get(), slot_span, min_size, max_size, started_threads, stop,
+            invalid_read));
+  }
+
+  std::array<base::PlatformThreadHandle, kNumReaders> handles{};
+  size_t created_threads = 0;
+  for (size_t i = 0; i < kNumReaders; ++i) {
+    if (!base::PlatformThreadForTesting::Create(0, delegates[i].get(),
+                                                &handles[i])) {
+      break;
+    }
+    ++created_threads;
+  }
+  if (created_threads < kNumReaders) {
+    stop.store(true, std::memory_order_relaxed);
+    for (size_t i = 0; i < created_threads; ++i) {
+      base::PlatformThreadForTesting::Join(handles[i]);
+    }
+    FAIL() << "Failed to create reader threads";
+  }
+  while (started_threads.load(std::memory_order_acquire) <
+         static_cast<int>(kNumReaders)) {
+    base::PlatformThreadForTesting::YieldCurrentThread();
+  }
+
+  unsigned char* const initial_ptr = alloc.get();
+  for (size_t i = 0; i < 500 && !invalid_read.load(std::memory_order_relaxed);
+       ++i) {
+    const size_t target_size = (i % 2 == 0) ? max_size : min_size;
+    ASSERT_EQ(UntagPtr(initial_ptr), UntagPtr(alloc.Realloc(target_size)));
+    if (i % 16 == 0) {
+      allocator.root()->PurgeMemory(PurgeFlags::kDiscardUnusedSystemPages);
+    }
+  }
+
+  stop.store(true, std::memory_order_relaxed);
+  for (auto& handle : handles) {
+    base::PlatformThreadForTesting::Join(handle);
+  }
+  EXPECT_FALSE(invalid_read.load(std::memory_order_relaxed));
 }
 
 TEST_P(PartitionAllocTest, ZeroFill) {
@@ -4580,6 +5046,98 @@ TEST_P(PartitionAllocTest, IntendedLeakFromOwningRoot) {
 
   leak_root->Free(leak_ptr_to_keep);
   normal_root->Free(recycled_ptr);
+}
+
+TEST_P(PartitionAllocTest, ReallocFromIntendedLeakRoot) {
+  PartitionOptions leak_opts = GetCommonPartitionOptions();
+  leak_opts.thread_cache = PartitionOptions::kDisabled;
+  leak_opts.backup_ref_ptr = PartitionOptions::kDisabled;
+  leak_opts.intended_leak = PartitionOptions::kEnabled;
+  std::unique_ptr<PartitionRoot> leak_root =
+      CreateCustomTestRoot(leak_opts, {});
+
+  PartitionOptions normal_opts = GetCommonPartitionOptions();
+  normal_opts.thread_cache = PartitionOptions::kDisabled;
+  normal_opts.backup_ref_ptr = PartitionOptions::kDisabled;
+  normal_opts.intended_leak = PartitionOptions::kDisabled;
+  std::unique_ptr<PartitionRoot> normal_root =
+      CreateCustomTestRoot(normal_opts, {});
+
+  void* normal_ptr = normal_root->Alloc(kTestAllocSize, type_name);
+  EXPECT_EQ(PartitionRoot::GetRootFromAddress(normal_ptr), normal_root.get());
+
+  void* leak_ptr = leak_root->Alloc(kTestAllocSize, type_name);
+  EXPECT_EQ(PartitionRoot::GetRootFromAddress(leak_ptr), leak_root.get());
+
+  // Realloc of an intended-leak pointer on an ordinary root keeps it in the
+  // intended-leak root.
+  void* realloc_hardened =
+      normal_root->Realloc(leak_ptr, kTestAllocSize * 2, type_name);
+  EXPECT_NE(realloc_hardened, nullptr);
+  EXPECT_NE(realloc_hardened, leak_ptr);
+  EXPECT_EQ(PartitionRoot::GetRootFromAddress(realloc_hardened),
+            leak_root.get());
+  // The moved-from slot is intended-leaked too.
+  EXPECT_EQ(*reinterpret_cast<uint64_t*>(TagPtr(leak_ptr)) &
+                internal::kIntendedLeakQuarantineMask,
+            internal::kIntendedLeakQuarantineMarker);
+
+  // Freeing the reallocated slot intended-leaks it.
+  PartitionRoot::FreeInUnknownRoot(realloc_hardened);
+  // Accessing memory after free requires a retag.
+  realloc_hardened = TagPtr(realloc_hardened);
+  uint64_t value_after_leak = *reinterpret_cast<uint64_t*>(realloc_hardened);
+  EXPECT_EQ(value_after_leak & internal::kIntendedLeakQuarantineMask,
+            internal::kIntendedLeakQuarantineMarker);
+  EXPECT_EQ((value_after_leak & ~internal::kIntendedLeakQuarantineMask) >> 8u,
+            internal::kIntendedLeakUnknownTypeId);
+
+  // Realloc of a normal pointer on an ordinary root stays recyclable.
+  void* realloc_normal =
+      normal_root->Realloc(normal_ptr, kTestAllocSize * 2, type_name);
+  EXPECT_NE(realloc_normal, nullptr);
+  EXPECT_EQ(PartitionRoot::GetRootFromAddress(realloc_normal),
+            normal_root.get());
+  PartitionRoot::FreeInUnknownRoot(realloc_normal);
+
+  void* recycled_normal = normal_root->Alloc(kTestAllocSize * 2, type_name);
+  EXPECT_EQ(UntagPtr(recycled_normal), UntagPtr(realloc_normal));
+  normal_root->Free(recycled_normal);
+}
+
+TEST_P(PartitionAllocTest, ReallocDirectMapFromIntendedLeakRoot) {
+  PartitionOptions leak_opts = GetCommonPartitionOptions();
+  leak_opts.thread_cache = PartitionOptions::kDisabled;
+  leak_opts.backup_ref_ptr = PartitionOptions::kDisabled;
+  leak_opts.intended_leak = PartitionOptions::kEnabled;
+  std::unique_ptr<PartitionRoot> leak_root =
+      CreateCustomTestRoot(leak_opts, {});
+
+  PartitionOptions normal_opts = GetCommonPartitionOptions();
+  normal_opts.thread_cache = PartitionOptions::kDisabled;
+  normal_opts.backup_ref_ptr = PartitionOptions::kDisabled;
+  normal_opts.intended_leak = PartitionOptions::kDisabled;
+  std::unique_ptr<PartitionRoot> normal_root =
+      CreateCustomTestRoot(normal_opts, {});
+
+  const size_t kDirectMapSize = BucketIndexLookup::kMaxBucketSize + 1;
+
+  // Shrinking a direct-mapped allocation to a bucketed size moves it.
+  void* shrink_ptr = leak_root->Alloc(kDirectMapSize, type_name);
+  void* shrunk_ptr =
+      normal_root->Realloc(shrink_ptr, kTestAllocSize, type_name);
+  EXPECT_NE(shrunk_ptr, nullptr);
+  EXPECT_EQ(PartitionRoot::GetRootFromAddress(shrunk_ptr), leak_root.get());
+  PartitionRoot::FreeInUnknownRoot(shrunk_ptr);
+
+  // Growing a direct-mapped allocation stays in the root whether or not it
+  // moves.
+  void* grow_ptr = leak_root->Alloc(kDirectMapSize, type_name);
+  void* grown_ptr =
+      normal_root->Realloc(grow_ptr, kDirectMapSize * 4, type_name);
+  EXPECT_NE(grown_ptr, nullptr);
+  EXPECT_EQ(PartitionRoot::GetRootFromAddress(grown_ptr), leak_root.get());
+  PartitionRoot::FreeInUnknownRoot(grown_ptr);
 }
 
 TEST_P(PartitionAllocTest, ZapOnFree) {
@@ -4968,34 +5526,7 @@ TEST_P(PartitionAllocWithFreeWithSizeAndAlignmentTest, AlignedAlloc) {
 }
 
 TEST_P(PartitionAllocWithFreeWithSizeAndAlignmentTest,
-       AlignedAllocWastedBytesTracking) {
-  SimplePartitionStatsDumper dumper_before;
-  allocator.root()->DumpStats("test", true, false, &dumper_before);
-  uint64_t wasted_before =
-      dumper_before.stats().total_aligned_alloc_wasted_bytes;
-
-  // Use a non-power-of-two requested size (60,000) below the alignment boundary
-  // so that wasted_bytes > 0 is guaranteed regardless of extras_size (0, 8, 16,
-  // etc).
-  constexpr size_t kSize = 60000;
-  constexpr size_t kReqAlignment = 16384;
-  ASSERT_NE(allocator.root()->AdjustSizeForExtrasAdd(kSize) % kReqAlignment,
-            0u);
-  void* ptr = allocator.root()->AlignedAlloc(kReqAlignment, kSize);
-  ASSERT_TRUE(ptr);
-
-  SimplePartitionStatsDumper dumper_after;
-  allocator.root()->DumpStats("test", true, false, &dumper_after);
-  uint64_t wasted_after = dumper_after.stats().total_aligned_alloc_wasted_bytes;
-
-  EXPECT_GT(wasted_after, wasted_before);
-
-  GetParam().free_func(allocator.root(), ptr, kSize, kReqAlignment);
-}
-
-TEST_P(PartitionAllocWithFreeWithSizeAndAlignmentTest,
        AlignedAllocPowerOfTwoDoesNotAllocate2PageSize) {
-  allocator.root()->SetUseTighterAlignedAllocBoundForTesting(true);
   // Test power-of-two requested sizes with alignments <= PartitionPageSize().
   const struct {
     size_t requested_size;
@@ -5045,37 +5576,6 @@ TEST_P(PartitionAllocWithFreeWithSizeAndAlignmentTest,
                            test_case.alignment);
     }
   }
-}
-
-TEST_P(PartitionAllocWithFreeWithSizeAndAlignmentTest,
-       AlignedAllocTighterBound) {
-  // requested_size = 70,000, alignment = 16,384.
-  // Legacy power-of-two mode rounds 70,000 + extras to 131,072 (128 KiB).
-  // Tighter bound mode rounds 70,000 + extras to AlignUp(70,000 + extras,
-  // 16,384) = 81,920 (80 KiB). This holds true for all possible extras_size
-  // values (0, 8, 16, 32).
-  constexpr size_t kSize = 70000;
-  constexpr size_t kReqAlignment = 16384;
-
-  // 1. Legacy behavior (Power-of-two rounding)
-  allocator.root()->SetUseTighterAlignedAllocBoundForTesting(false);
-  void* ptr_legacy = allocator.root()->AlignedAlloc(kReqAlignment, kSize);
-  ASSERT_TRUE(ptr_legacy);
-  size_t slot_size_legacy = PartitionRoot::GetExternalUsableSize(ptr_legacy);
-  GetParam().free_func(allocator.root(), ptr_legacy, kSize, kReqAlignment);
-
-  // 2. Tighter bound behavior (AlignUp)
-  allocator.root()->SetUseTighterAlignedAllocBoundForTesting(true);
-  void* ptr_tighter = allocator.root()->AlignedAlloc(kReqAlignment, kSize);
-  ASSERT_TRUE(ptr_tighter);
-  size_t slot_size_tighter = PartitionRoot::GetExternalUsableSize(ptr_tighter);
-  GetParam().free_func(allocator.root(), ptr_tighter, kSize, kReqAlignment);
-
-  // Tighter bound allocation capacity must be strictly smaller than legacy
-  // power-of-two rounding.
-  EXPECT_LT(slot_size_tighter, slot_size_legacy);
-  EXPECT_EQ(slot_size_tighter,
-            allocator.root()->AdjustSizeForExtrasSubtract(81920u));
 }
 
 // Test that the optimized `GetSlotNumber` implementation produces valid
@@ -6630,10 +7130,8 @@ TEST_P(PartitionAllocDeathTest, CheckTriggered) {
 #endif  // !PA_BUILDFLAG(OFFICIAL) && PA_BUILDFLAG(IS_DEBUG)
 #endif  // PA_USE_DEATH_TESTS()
 
-// Not on chromecast, since gtest considers extra output from itself as a test
-// failure:
-// https://ci.chromium.org/ui/p/chromium/builders/ci/Cast%20Audio%20Linux/98492/overview
-#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC) && PA_USE_DEATH_TESTS()
+#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC) && PA_USE_DEATH_TESTS() && \
+    PA_CONFIG(HAS_ATFORK_HANDLER)
 
 namespace {
 
@@ -6672,10 +7170,15 @@ class ThreadDelegateForPreforkHandler
 
 }  // namespace
 
-// Disabled because executing it causes Gtest to show a warning in the output,
-// which confuses the runner on some platforms, making the test report an
-// "UNKNOWN" status even though it succeeded.
-TEST_P(PartitionAllocTest, DISABLED_PreforkHandler) {
+// Verifies that PartitionAlloc's prefork and postfork handlers prevent
+// deadlocks when `fork()` is called while other threads are concurrently
+// calling `malloc()` and `free()`.
+TEST(PartitionAllocPreforkTest, PreforkHandler) {
+  // Force `"fast"` death test style (`fork()` without `exec()`) so
+  // `EXPECT_EXIT()` exercises the `pthread_atfork()` handlers in the forked
+  // child instead of re-executing the test binary under `"threadsafe"` mode.
+  GTEST_FLAG_SET(death_test_style, "fast");
+
   std::atomic<bool> please_stop;
   std::atomic<int> started_threads{0};
 
@@ -6695,11 +7198,16 @@ TEST_P(PartitionAllocTest, DISABLED_PreforkHandler) {
   while (started_threads != kThreads) {
   }
 
+  // Call `std::_Exit(1)` instead of `std::exit(1)` to avoid running
+  // `atexit()` handlers and C++ static destructors (such as
+  // `XmlUnitTestResultPrinter`) in the forked child process, which would
+  // prematurely close the test runner's XML output stream and cause
+  // `"UNKNOWN"` test status.
   EXPECT_EXIT(
       {
         void* ptr = malloc(kAllocSize);
         FreeForTest(ptr);
-        exit(1);
+        std::_Exit(1);
       },
       ::testing::ExitedWithCode(1), "");
 
@@ -6710,7 +7218,7 @@ TEST_P(PartitionAllocTest, DISABLED_PreforkHandler) {
 }
 
 #endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC) &&
-        // PA_USE_DEATH_TESTS()
+        // PA_USE_DEATH_TESTS() && PA_CONFIG(HAS_ATFORK_HANDLER)
 
 // Checks the bucket index logic.
 TEST_P(PartitionAllocTest, GetIndex) {
@@ -6868,7 +7376,11 @@ TEST_P(PartitionAllocTest, ConfigurablePoolPkey) {
   ASSERT_NE(0u, pool_base);
   PA_PCHECK(PkeyMprotect(reinterpret_cast<void*>(pool_base), pool_size,
                          PROT_NONE, pkey) == 0);
-  PartitionAddressSpace::InitConfigurablePool(pool_base, pool_size, pkey);
+  PartitionAddressSpace::InitConfigurablePool({
+      .pool_base = pool_base,
+      .size = pool_size,
+      .pkey = pkey,
+  });
   EXPECT_TRUE(IsConfigurablePoolAvailable());
 
   PartitionOptions opts = GetCommonPartitionOptions();
@@ -6904,6 +7416,74 @@ TEST_P(PartitionAllocTest, ConfigurablePoolPkey) {
 }
 
 #endif  // PA_BUILDFLAG(PA_ARCH_CPU_64_BITS) && PA_BUILDFLAG(ENABLE_PKEYS)
+
+#if PA_BUILDFLAG(IS_FUCHSIA) && PA_BUILDFLAG(PA_ARCH_CPU_64_BITS)
+// Test that the ConfigurablePool works when backed by a child VMAR.
+TEST_P(PartitionAllocTest, ConfigurablePoolChildVmar) {
+  EXPECT_FALSE(IsConfigurablePoolAvailable());
+
+  const size_t pool_size = PartitionAddressSpace::ConfigurablePoolMinSize();
+  PA_DCHECK(std::has_single_bit(pool_size));
+  const zx_vm_option_t align_flag =
+      static_cast<zx_vm_option_t>(std::countr_zero(pool_size))
+      << ZX_VM_ALIGN_BASE;
+
+  zx::vmar child_vmar;
+  zx_vaddr_t pool_base = 0;
+  zx_status_t status = zx::vmar::root_self()->allocate(
+      ZX_VM_CAN_MAP_READ | ZX_VM_CAN_MAP_WRITE | ZX_VM_CAN_MAP_SPECIFIC |
+          align_flag,
+      /*vmar_offset=*/0, pool_size, &child_vmar, &pool_base);
+  ASSERT_EQ(ZX_OK, status);
+  ASSERT_NE(0u, pool_base);
+
+  zx::vmo vmo;
+  ASSERT_EQ(ZX_OK, zx::vmo::create(pool_size, /*options=*/0, &vmo));
+  zx_vaddr_t mapped_base = 0;
+  ASSERT_EQ(ZX_OK, child_vmar.map(ZX_VM_SPECIFIC, /*vmar_offset=*/0, vmo,
+                                  /*vmo_offset=*/0, pool_size, &mapped_base));
+  ASSERT_EQ(pool_base, mapped_base);
+
+  PartitionAddressSpace::InitConfigurablePool({
+      .pool_base = pool_base,
+      .size = pool_size,
+      .vmar = child_vmar.borrow(),
+  });
+  EXPECT_TRUE(IsConfigurablePoolAvailable());
+  EXPECT_EQ(child_vmar.borrow(),
+            PartitionAddressSpace::GetConfigurablePoolVmar());
+
+  PartitionOptions opts = GetCommonPartitionOptions();
+  opts.use_configurable_pool = PartitionOptions::kAllowed;
+  std::unique_ptr<PartitionRoot> root = CreateCustomTestRoot(
+      opts, PartitionTestOptions{.uncap_empty_slot_span_memory = true,
+                                 .set_bucket_distribution = true});
+
+  const size_t count = 250;
+  std::vector<void*> allocations(count, nullptr);
+  for (size_t i = 0; i < count; ++i) {
+    const size_t size =
+        PA_UNSAFE_TODO(kTestSizes[base::RandGenerator(kTestSizesCount)]);
+    allocations[i] = root->Alloc(size);
+    ASSERT_NE(nullptr, allocations[i]);
+    *static_cast<uint8_t*>(allocations[i]) = 0x5a;
+    EXPECT_EQ(0x5a, *static_cast<uint8_t*>(allocations[i]));
+    uintptr_t allocation_base = reinterpret_cast<uintptr_t>(allocations[i]);
+    EXPECT_TRUE(allocation_base >= pool_base &&
+                allocation_base < pool_base + pool_size);
+  }
+
+  for (void* ptr : allocations) {
+    root->Free(ptr);
+  }
+  root->PurgeMemory(PurgeFlags::kDecommitEmptySlotSpans |
+                    PurgeFlags::kDiscardUnusedSystemPages);
+
+  PartitionRoot::DeleteForTesting(root.release());
+  PartitionAddressSpace::UninitConfigurablePoolForTesting();
+  ASSERT_EQ(ZX_OK, child_vmar.destroy());
+}
+#endif  // PA_BUILDFLAG(IS_FUCHSIA) && PA_BUILDFLAG(PA_ARCH_CPU_64_BITS)
 
 TEST_P(PartitionAllocTest, EmptySlotSpanSizeIsCapped) {
   // Use another root, since the ones from the test harness disable the empty
@@ -7236,7 +7816,7 @@ TEST_P(PartitionAllocTest, SmallSlotSpanWaste) {
 }
 
 TEST_P(PartitionAllocTest, SortActiveSlotSpans) {
-  auto run_test = [](size_t count) {
+  auto run_test = [this](size_t count) {
     PartitionBucket bucket;
     bucket.Init(16);
     bucket.active_slot_spans_head = nullptr;
@@ -7258,7 +7838,10 @@ TEST_P(PartitionAllocTest, SortActiveSlotSpans) {
       bucket.active_slot_spans_head = &slot_span;
     }
 
-    bucket.SortActiveSlotSpans();
+    {
+      ScopedGuard locker{PartitionRootLock(allocator.root())};
+      bucket.SortActiveSlotSpans(allocator.root());
+    }
 
     std::set<const SlotSpan*> seen_slot_spans;
     std::vector<const SlotSpan*> sorted_slot_spans;
@@ -7626,6 +8209,18 @@ TEST_P(PartitionAllocTest, SlotHasOrHasntSmuggledSize) {
 }
 
 #endif  // PA_BUILDFLAG(CHECKED_SPAN_HAS_METADATA_SUPPORT)
+
+TEST_P(PartitionAllocTest, GetRootFromAddressDirectMap) {
+  void* normal = allocator.root()->Alloc(64, type_name);
+  EXPECT_EQ(PartitionRoot::GetRootFromAddress(normal), allocator.root());
+
+  constexpr size_t kDirectSize = BucketIndexLookup::kMaxBucketSize + 1;
+  void* direct = allocator.root()->Alloc(kDirectSize, type_name);
+  EXPECT_EQ(PartitionRoot::GetRootFromAddress(direct), allocator.root());
+
+  allocator.root()->Free(direct);
+  allocator.root()->Free(normal);
+}
 
 }  // namespace partition_alloc::internal
 

@@ -132,6 +132,7 @@
 #include "content/browser/site_instance_impl.h"
 #include "content/browser/surface_embed/surface_embed_connector_impl.h"
 #include "content/browser/wake_lock/wake_lock_context_host.h"
+#include "content/browser/web_contents/background_execution_booster.h"
 #include "content/browser/web_contents/file_chooser_impl.h"
 #include "content/browser/web_contents/java_script_dialog_commit_deferring_condition.h"
 #include "content/browser/web_contents/slow_web_preference_cache.h"
@@ -162,6 +163,7 @@
 #include "content/public/browser/keyboard_event_processing_result.h"
 #include "content/public/browser/navigation_details.h"
 #include "content/public/browser/navigation_throttle_registry.h"
+#include "content/public/browser/navigation_ui_data.h"
 #include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/picture_in_picture_window_controller.h"
 #include "content/public/browser/preload_pipeline_info.h"
@@ -179,7 +181,6 @@
 #include "content/public/browser/web_ui_controller.h"
 #include "content/public/browser/webid/federated_embedder_login_request.h"
 #include "content/public/browser/webid/identity_credential_source.h"
-#include "content/public/browser/webui_config.h"
 #include "content/public/browser/webui_config_map.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
@@ -266,8 +267,6 @@
 #include "ui/android/event_forwarder.h"
 #include "ui/android/view_android.h"
 #include "ui/base/device_form_factor.h"
-#else  // !BUILDFLAG(IS_ANDROID)
-#include "ui/accessibility/accessibility_features.h"
 #endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
@@ -290,6 +289,11 @@
 namespace content {
 
 namespace {
+
+// Killswitch for forbidding synchronous WebContents destruction while canceling
+// dialogs.
+BASE_FEATURE(kPreventWebContentsDestructionDuringDialogCancel,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // These values are persisted to logs. Entries should not be renumbered and
 // numeric values should never be reused.
@@ -489,14 +493,12 @@ class FullscreenUserData : public base::SupportsUserData::Data {
   FullscreenUserData(const FullscreenUserData&) = delete;
   FullscreenUserData& operator=(const FullscreenUserData&) = delete;
 
-  base::flat_set<raw_ptr<WebContentsImpl, CtnExperimental>>* set() {
-    return &set_;
-  }
+  base::flat_set<raw_ptr<WebContentsImpl>>* set() { return &set_; }
 
   std::map<url::Origin, base::TimeTicks>* last_exits() { return &last_exits_; }
 
  private:
-  base::flat_set<raw_ptr<WebContentsImpl, CtnExperimental>> set_;
+  base::flat_set<raw_ptr<WebContentsImpl>> set_;
   // Track latest exits by origin to briefly block re-entry without a gesture.
   std::map<url::Origin, base::TimeTicks> last_exits_;
 };
@@ -514,8 +516,8 @@ FullscreenUserData* GetFullscreenUserData(BrowserContext* browser_context) {
   return set_holder;
 }
 
-base::flat_set<raw_ptr<WebContentsImpl, CtnExperimental>>*
-FullscreenContentsSet(BrowserContext* browser_context) {
+base::flat_set<raw_ptr<WebContentsImpl>>* FullscreenContentsSet(
+    BrowserContext* browser_context) {
   return GetFullscreenUserData(browser_context)->set();
 }
 
@@ -1226,6 +1228,22 @@ void WebContentsImpl::WebContentsObserverList::
   }
 }
 
+void WebContentsImpl::WebContentsObserverList::NotifyDidUpdateWebManifestURL(
+    PageImpl& page,
+    GURL manifest_url) {
+  TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("content.verbose"),
+               "WebContentsObserverList::NotifyDidUpdateWebManifestURL");
+  base::AutoReset<bool> scope(&is_notifying_observers_, true);
+  base::WeakPtr<PageImpl> weak_page = page.GetWeakPtrImpl();
+  for (WebContentsObserver& observer : observers_) {
+    if (!weak_page || !weak_page->IsPrimary()) {
+      return;
+    }
+    observer.DidUpdateWebManifestURL(&weak_page->GetMainDocument(),
+                                     manifest_url);
+  }
+}
+
 // WebContentsImpl -------------------------------------------------------------
 
 namespace {
@@ -1410,6 +1428,16 @@ PopupExclusionAreaIntersection CheckPopupPermissionExclusionAreaIntersection(
   return PopupExclusionAreaIntersection::kIntersectsNone;
 }
 
+// Returns the focused frame in `rfh`'s frame tree. If no frame in the tree is
+// focused yet, returns the tree's main frame, matching the rule that
+// TextInputManager::IsViewFocused() uses for popup widgets.
+RenderFrameHostImpl* GetFocusedFrameInFrameTree(RenderFrameHostImpl* rfh) {
+  FrameTreeNode* focused_node =
+      rfh->frame_tree_node()->frame_tree().GetFocusedFrame();
+  return focused_node ? focused_node->current_frame_host()
+                      : rfh->GetMainFrame();
+}
+
 }  // namespace
 
 WebContentsImpl::WebContentsImpl(BrowserContext* browser_context)
@@ -1582,8 +1610,11 @@ WebContentsImpl::~WebContentsImpl() {
 #endif
   find_request_manager_.reset();
 
-  // crbug.com/373898450: The `FrameTree` should outlive the animation manager.
   if (view_) {
+    view_->CancelDrag();
+
+    // https://crbug.com/373898450: The `FrameTree` should outlive the animation
+    // manager.
     view_->DestroyBackForwardTransitionAnimationManager();
   }
 
@@ -2179,6 +2210,13 @@ RenderViewHostImpl* WebContentsImpl::GetRenderViewHost() {
 void WebContentsImpl::CancelActiveAndPendingDialogs() {
   OPTIONAL_TRACE_EVENT0("content",
                         "WebContentsImpl::CancelActiveAndPendingDialogs");
+  // Callers keep using `this` after canceling dialogs (including guest
+  // dialogs), so `this` must not be destroyed synchronously here.
+  std::optional<base::AutoReset<bool>> scope;
+  if (base::FeatureList::IsEnabled(
+          kPreventWebContentsDestructionDuringDialogCancel)) {
+    scope.emplace(&prevent_destruction_, true);
+  }
   CancelDialogManagerDialogs(/*reset_state=*/false);
   if (browser_plugin_embedder_) {
     browser_plugin_embedder_->CancelGuestDialogs();
@@ -2404,8 +2442,9 @@ void WebContentsImpl::ResetAccessibility() {
 // single combined accessibility tree.
 class AXTreeSnapshotCombiner : public base::RefCounted<AXTreeSnapshotCombiner> {
  public:
-  AXTreeSnapshotCombiner(WebContents::AXTreeSnapshotCallback callback,
-                         mojom::SnapshotAccessibilityTreeParamsPtr params)
+  AXTreeSnapshotCombiner(
+      WebContents::AXTreeSnapshotCallback callback,
+      blink::mojom::SnapshotAccessibilityTreeParamsPtr params)
       : callback_(std::move(callback)), params_(std::move(params)) {}
 
   WebContents::AXTreeSnapshotCallback AddFrame(bool is_root) {
@@ -2439,7 +2478,7 @@ class AXTreeSnapshotCombiner : public base::RefCounted<AXTreeSnapshotCombiner> {
 
   ui::AXTreeCombiner combiner_;
   WebContents::AXTreeSnapshotCallback callback_;
-  mojom::SnapshotAccessibilityTreeParamsPtr params_;
+  blink::mojom::SnapshotAccessibilityTreeParamsPtr params_;
 };
 
 void WebContentsImpl::RequestAXTreeSnapshot(AXTreeSnapshotCallback callback,
@@ -2458,7 +2497,7 @@ void WebContentsImpl::RequestAXTreeSnapshot(AXTreeSnapshotCallback callback,
   // an accessibility tree snapshot, and AXTreeSnapshotCombiner will combine
   // them into a single tree and call |callback| with that result, then
   // delete |combiner|.
-  auto params = mojom::SnapshotAccessibilityTreeParams::New();
+  auto params = blink::mojom::SnapshotAccessibilityTreeParams::New();
   params->ax_mode = ax_mode.flags();
   params->max_nodes = max_nodes;
   params->timeout = timeout;
@@ -2564,8 +2603,7 @@ void WebContentsImpl::OnManifestUrlChanged(PageImpl& page) {
   OPTIONAL_TRACE_EVENT2("content", "WebContentsImpl::NotifyManifestUrlChanged",
                         "render_frame_host", &page.GetMainDocument(),
                         "manifest_url", manifest_url);
-  observers_.NotifyObservers(&WebContentsObserver::DidUpdateWebManifestURL,
-                             &page.GetMainDocument(), *manifest_url);
+  observers_.NotifyDidUpdateWebManifestURL(page, std::move(*manifest_url));
 }
 
 WebUI* WebContentsImpl::GetWebUI() {
@@ -2895,6 +2933,17 @@ bool WebContentsImpl::IsBeingCaptured() {
 
 bool WebContentsImpl::IsBeingVisiblyCaptured() {
   return visible_capturer_count_ > 0;
+}
+
+base::ScopedClosureRunner WebContentsImpl::KeepPageVisible() {
+  OPTIONAL_TRACE_EVENT0("content", "WebContentsImpl::KeepPageVisible");
+  DCHECK(!IsBeingDestroyed());
+  ++keep_page_visible_count_;
+  if (visibility_ != Visibility::VISIBLE) {
+    UpdateVisibilityAndNotifyPageAndView(visibility_, /*is_activity=*/false);
+  }
+  return base::ScopedClosureRunner(base::BindOnce(
+      &WebContentsImpl::ReleaseKeepPageVisible, weak_factory_.GetWeakPtr()));
 }
 
 void WebContentsImpl::OnCapturerCountChanged() {
@@ -4519,6 +4568,8 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
 
   privileged_params_ = params.privileged_params;
 
+  is_for_initial_webui_ = params.is_for_initial_webui;
+
   creator_location_ = params.creator_location;
 #if BUILDFLAG(IS_ANDROID)
   java_creator_location_ = params.java_creator_location;
@@ -4557,7 +4608,13 @@ void WebContentsImpl::Init(const WebContents::CreateParams& params,
   if (!site_instance) {
     site_instance = SiteInstanceImpl::Create(params.browser_context);
   }
-  if (params.desired_renderer_state == CreateParams::kNoRendererProcess) {
+  // When `params.site_instance` is null, `SiteInstanceImpl::Create` creates an
+  // unassigned `Mode::kNone` `SiteInstance` that will always be replaced on the
+  // first navigation of a privileged `WebContents`. Preventing spare
+  // association stops `InitRoot` from claiming and immediately discarding a
+  // warm generic spare renderer as unprivileged.
+  if (params.desired_renderer_state == CreateParams::kNoRendererProcess ||
+      (privileged_params_.has_value() && !site_instance->IsPrivileged())) {
     site_instance->PreventAssociationWithSpareProcess();
   }
 
@@ -5079,12 +5136,23 @@ void WebContentsImpl::EnterFullscreenMode(
       ContainsOrIsFocusedWebContents() ||
       GetContentClient()->browser()->IsFullscreenAllowedForUnfocusedWebContents(
           this));
+
+  // Activating the window and entering fullscreen mode below run embedder code
+  // that can destroy this object. For example, activating the window
+  // synchronously notifies window activation observers, which can end up
+  // closing this WebContents (see crbug.com/591405838). See also
+  // crbug.com/1506535 and crbug.com/498752242.
+  base::WeakPtr<WebContents> weak_ptr = GetWeakPtr();
+
   // Ensure the window is made active to take input focus. The window may be
   // inactive when sites request fullscreen via capability delegation, consume
   // transient activation from a gesture made before another window was focused,
   // or if the site has been granted the Automatic Fullscreen content setting.
   // Note: requests by inactive tabs of multi-tab windows are rejected earlier.
   Activate();
+  if (!weak_ptr) {
+    return;
+  }
 
   // When WebView is the `delegate_` we can end up with VisualProperties changes
   // synchronously. Notify the view ahead so it can handle the transition.
@@ -5093,9 +5161,6 @@ void WebContentsImpl::EnterFullscreenMode(
   }
 
   if (delegate_) {
-    // This may spin the message loop and destroy this object.
-    // See crbug.com/1506535, crbug.com/498752242.
-    base::WeakPtr<WebContents> weak_ptr = GetWeakPtr();
     delegate_->EnterFullscreenModeForTab(requesting_frame, options);
     if (!weak_ptr) {
       return;
@@ -5127,8 +5192,8 @@ void WebContentsImpl::ExitFullscreenMode(bool will_cause_resize) {
                          base::TimeTicks::Now());
 
   if (delegate_) {
-    // This may spin the message loop and destroy this object.
-    // See crbug.com/1506535, crbug.com/498752242.
+    // ExitFullscreenModeForTab() runs embedder code that can destroy this
+    // object. See crbug.com/1506535.
     base::WeakPtr<WebContents> weak_ptr = GetWeakPtr();
     delegate_->ExitFullscreenModeForTab(this);
     if (!weak_ptr) {
@@ -5316,7 +5381,7 @@ PageVisibilityState WebContentsImpl::CalculatePageVisibilityState(
   // and possibly other elements on the page like canvas, to keep the picture in
   // picture window up to date.
   if (visibility == Visibility::VISIBLE || visible_capturer_count_ > 0 ||
-      web_contents_visible_in_vr) {
+      keep_page_visible_count_ > 0 || web_contents_visible_in_vr) {
     return PageVisibilityState::kVisible;
   } else if ((!did_first_set_visible_ && initially_hidden_but_painting_) ||
              hidden_capturer_count_ > 0 || has_picture_in_picture_video_ ||
@@ -5921,10 +5986,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
         new_contents_impl->GetPrimaryMainFrame()->browsing_context_state());
   }
 
-  // Creating and showing the new window's view, and AddNewContents(), can run
-  // a nested message loop (e.g. UpdateLegacyWin() on Windows) in which the
-  // opener's tab or frame is closed. If so, stop creating the window; the
-  // caller already handles the opener frame being gone. See
+  // Creating and showing the new window's view, and AddNewContents(), may
+  // synchronously destroy `this` or `opener` via delegate or native window/IME
+  // callbacks (see content/browser/SECURITY.md). If so, stop creating the
+  // window; the caller already handles the opener frame being gone. See
   // crbug.com/574739217.
   base::WeakPtr<WebContentsImpl> weak_this = weak_factory_.GetWeakPtr();
   base::WeakPtr<RenderFrameHostImpl> weak_opener = opener->GetWeakPtr();
@@ -6014,8 +6079,8 @@ FrameTree* WebContentsImpl::CreateNewWindow(
     delegate_->set_tmp_manifest(std::string());
 
     if (!weak_this || !weak_opener) {
-      // `this` may be deleted after AddNewContents() due to a nested message
-      // loop (e.g. the window hosting the opener is closed). See
+      // The delegate may synchronously destroy `this` or `opener` during
+      // AddNewContents() (e.g. if the window hosting the opener is closed). See
       // crbug.com/527676561.
       return nullptr;
     }
@@ -6301,6 +6366,21 @@ void WebContentsImpl::ShowCreatedWidget(ChildProcessId process_id,
     return;
   }
 
+  // Do not show a popup widget unless its creator is the focused frame. On
+  // Aura, a popup widget receives the tab's keyboard input while it's open, so
+  // a popup opened by a frame that doesn't have focus could take keystrokes
+  // meant for the focused (possibly cross-site) frame. A frame tree keeps its
+  // focused frame when focus moves to another frame tree (e.g. from a
+  // <webview> guest to its embedder), so also check that the creator's frame
+  // tree is the focused one. See https://crbug.com/573982579.
+  if (base::FeatureList::IsEnabled(
+          features::kPopupWidgetRequiresFocusedCreator) &&
+      (GetFocusedFrameTree() != creator_rfh->frame_tree() ||
+       creator_rfh != GetFocusedFrameInFrameTree(creator_rfh))) {
+    render_widget_host_impl->ShutdownAndDestroyWidget(true);
+    return;
+  }
+
   RenderWidgetHostImpl* rwh = GetPrimaryMainFrame()->GetRenderWidgetHost();
   if (base::FeatureList::IsEnabled(
           blink::features::kBlockSelectPopupUnfocusedWindow) &&
@@ -6376,9 +6456,9 @@ void WebContentsImpl::ShowCreatedWidget(ChildProcessId process_id,
     }
   }
 
-  // InitAsPopup() can run a nested message loop (UpdateLegacyWin() on Windows)
-  // in which the popup is closed, e.g. because its parent loses focus, which
-  // deletes `render_widget_host_impl`.
+  // InitAsPopup() may synchronously close the popup via native window or focus
+  // notifications (e.g. because its parent loses focus), which deletes
+  // `render_widget_host_impl`.
   base::WeakPtr<RenderWidgetHostImpl> weak_widget =
       render_widget_host_impl->GetWeakPtr();
   widget_host_view->InitAsPopup(view, transformed_rect,
@@ -6468,6 +6548,24 @@ void WebContentsImpl::ClosePopupWidgetsForFrame(
   }
 }
 
+void WebContentsImpl::ClosePopupWidgetsNotCreatedByFrame(
+    const RenderFrameHostImpl& focused_frame) {
+  GlobalRenderFrameHostId focused_frame_id = focused_frame.GetGlobalId();
+  std::vector<base::WeakPtr<RenderWidgetHostImpl>> widgets_to_destroy;
+  for (const auto& [_, host] : created_widgets_) {
+    std::optional<GlobalRenderFrameHostId> creator_frame_id =
+        host->GetPopupCreatorFrameId();
+    if (creator_frame_id && *creator_frame_id != focused_frame_id) {
+      widgets_to_destroy.push_back(host->GetWeakPtr());
+    }
+  }
+  for (base::WeakPtr<RenderWidgetHostImpl>& widget : widgets_to_destroy) {
+    if (widget) {
+      widget->ShutdownAndDestroyWidget(true);
+    }
+  }
+}
+
 void WebContentsImpl::CreateMediaPlayerHostForRenderFrameHost(
     RenderFrameHostImpl* frame_host,
     mojo::PendingAssociatedReceiver<media::mojom::MediaPlayerHost> receiver) {
@@ -6484,10 +6582,16 @@ void WebContentsImpl::RequestMediaAccessPermission(
                         "render_process_id", request.render_process_id,
                         "render_frame_id", request.render_frame_id);
 
+  if (!render_frame_host || !render_frame_host->IsActive()) {
+    std::move(callback).Run(blink::mojom::StreamDevicesSet(),
+                            blink::mojom::MediaStreamRequestResult::
+                                FAILED_DUE_TO_SHUTDOWN_NO_RFH_IN_HANDLER,
+                            std::unique_ptr<MediaStreamUI>());
+    return;
+  }
+
   if (GuestPageHolderImpl* guest =
-          render_frame_host
-              ? GuestPageHolderImpl::FromRenderFrameHost(*render_frame_host)
-              : nullptr) {
+          GuestPageHolderImpl::FromRenderFrameHost(*render_frame_host)) {
     if (auto* delegate = guest->delegate()) {
       delegate->GuestRequestMediaAccessPermission(request, std::move(callback));
       return;
@@ -6515,12 +6619,21 @@ void WebContentsImpl::ProcessSelectAudioOutput(
     SelectAudioOutputCallback callback) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
 
-  if (delegate_) {
-    delegate_->ProcessSelectAudioOutput(request, std::move(callback));
-  } else {
+  if (!delegate_) {
     std::move(callback).Run(
         base::unexpected(content::SelectAudioOutputError::kNotSupported));
+    return;
   }
+
+  RenderFrameHostImpl* render_frame_host =
+      RenderFrameHostImpl::FromID(request.render_frame_host_id());
+  if (!render_frame_host || !render_frame_host->IsActive()) {
+    std::move(callback).Run(
+        base::unexpected(content::SelectAudioOutputError::kOtherError));
+    return;
+  }
+
+  delegate_->ProcessSelectAudioOutput(request, std::move(callback));
 }
 
 bool WebContentsImpl::CheckMediaAccessPermission(
@@ -7641,17 +7754,16 @@ blink::RendererPreferences* WebContentsImpl::GetMutableRendererPrefs() {
   return &renderer_preferences_;
 }
 
-void WebContentsImpl::DragSourceEndedAt(float client_x,
-                                        float client_y,
-                                        float screen_x,
-                                        float screen_y,
-                                        ui::mojom::DragOperation operation,
-                                        RenderWidgetHost* source_rwh) {
+void WebContentsImpl::DragSourceEndedAt(
+    const std::optional<gfx::PointF>& client_point,
+    const std::optional<gfx::PointF>& screen_point,
+    ui::mojom::DragOperation operation,
+    RenderWidgetHost* source_rwh) {
   OPTIONAL_TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("content.verbose"),
                         "WebContentsImpl::DragSourceEndedAt");
+  CHECK_EQ(client_point.has_value(), screen_point.has_value());
   if (source_rwh) {
-    source_rwh->DragSourceEndedAt(gfx::PointF(client_x, client_y),
-                                  gfx::PointF(screen_x, screen_y), operation,
+    source_rwh->DragSourceEndedAt(client_point, screen_point, operation,
                                   base::DoNothing());
   }
 }
@@ -8254,6 +8366,8 @@ void WebContentsImpl::ReadyToCommitNavigation(
   CHECK(!navigation_handle->IsSameDocument());
 
   const bool is_in_main_frame = navigation_handle->IsInMainFrame();
+  const bool is_in_primary_main_frame =
+      navigation_handle->IsInPrimaryMainFrame();
   const bool is_renderer_initiated = navigation_handle->IsRendererInitiated();
   const GURL url = navigation_handle->GetURL();
   const net::Error net_error_code = navigation_handle->GetNetErrorCode();
@@ -8316,6 +8430,12 @@ void WebContentsImpl::ReadyToCommitNavigation(
         url::SchemeHostPort(url),
         ssl_info.has_value() ? net::IsCertStatusError(ssl_info->cert_status)
                              : false);
+  }
+
+  // At this point, the commit will happen, so if the navigation is happening in
+  // the primary page, cancel any ongoing drags from the previous page.
+  if (is_in_primary_main_frame) {
+    view_->CancelDrag();
   }
 }
 
@@ -9158,6 +9278,12 @@ void WebContentsImpl::ScriptToolsReadyStateChanged(
                              render_frame_host);
 }
 
+void WebContentsImpl::OnDocumentUsedWebOtp(
+    RenderFrameHostImpl* render_frame_host) {
+  observers_.NotifyObservers(&WebContentsObserver::OnDocumentUsedWebOtp,
+                             render_frame_host);
+}
+
 void WebContentsImpl::OnDidFinishLoad(RenderFrameHostImpl* render_frame_host,
                                       const GURL& url) {
   OPTIONAL_TRACE_EVENT2("content", "WebContentsImpl::OnDidFinishLoad",
@@ -9463,13 +9589,11 @@ void WebContentsImpl::NotifyBeforeFormRepostWarningShow() {
   observers_.NotifyObservers(&WebContentsObserver::BeforeFormRepostWarningShow);
 }
 
-void WebContentsImpl::ActivateAndShowRepostFormWarningDialog() {
+bool WebContentsImpl::ActivateAndShowRepostFormWarningDialog() {
   OPTIONAL_TRACE_EVENT0(
       "content", "WebContentsImpl::ActivateAndShowRepostFormWarningDialog");
   Activate();
-  if (delegate_) {
-    delegate_->ShowRepostFormWarningDialog(this);
-  }
+  return delegate_ && delegate_->ShowRepostFormWarningDialog(this);
 }
 
 bool WebContentsImpl::HasAccessedInitialDocument() {
@@ -10105,6 +10229,13 @@ double WebContentsImpl::GetPendingZoomLevel(RenderWidgetHostImpl* rwh) {
     return HostZoomMap::GetZoomLevel(this);
   }
 
+  if (!rfh->GetParentOrOuterDocument() && delegate_) {
+    if (std::optional<double> override_zoom =
+            delegate_->GetOverrideZoomLevel(this)) {
+      return *override_zoom;
+    }
+  }
+
   GURL url;
   if (rfh->IsInBackForwardCache()) {
     // If the `rfh`s page is in the bf cache, then the use of the pending (or
@@ -10456,6 +10587,10 @@ void WebContentsImpl::RenderViewTerminated(RenderViewHost* rvh,
   // Cancel any visible dialogs so they are not left dangling over the sad tab.
   CancelActiveAndPendingDialogs();
 
+  if (view_) {
+    view_->CancelDrag();
+  }
+
   audio_stream_monitor_.RenderProcessGone(rvh_impl->GetProcess()->GetID());
 
   // Reset the loading progress. TODO(avi): What does it mean to have a
@@ -10699,95 +10834,6 @@ void WebContentsImpl::DidStopLoading() {
 #endif
 }
 
-ui::AXTreeUpdate WebContentsImpl::RequestAXTreeSnapshotWithinBrowserProcess() {
-  ui::BrowserAccessibilityManager* root_manager =
-      GetRootBrowserAccessibilityManager();
-  // A page can be fully loaded before a user turns on accessibility services,
-  // and we can be in a transient state waiting for managers.
-  if (!root_manager || !root_manager->ax_tree()) {
-    return ui::AXTreeUpdate();
-  }
-
-  ui::AXTreeUpdate combined_update;
-  ui::AXTreeCombiner combiner;
-
-  GetPrimaryMainFrame()->ForEachRenderFrameHostImplWithAction(
-      [this, &combiner](RenderFrameHostImpl* rfhi) {
-        ui::BrowserAccessibilityManager* manager =
-            rfhi->browser_accessibility_manager();
-        if (!manager) {
-          return RenderFrameHost::FrameIterationAction::kContinue;
-        }
-
-        ui::AXTree* tree = manager->ax_tree();
-        if (!tree || !tree->root()) {
-          return RenderFrameHost::FrameIterationAction::kContinue;
-        }
-
-        ui::AXTreeUpdate update_for_frame;
-        update_for_frame.root_id = tree->root()->id();
-        update_for_frame.tree_data = tree->data();
-
-        std::vector<ui::AXNodeData> nodes;
-        RecursivelyConstructAXTree(tree->root(), nodes);
-        update_for_frame.nodes = nodes;
-
-        combiner.AddTree(update_for_frame, rfhi->AccessibilityIsRootFrame());
-
-        return RenderFrameHost::FrameIterationAction::kContinue;
-      });
-
-  // Combine all the individual frame tree updates into one.
-  combiner.Combine();
-  CHECK(combiner.combined());
-  combined_update = std::move(combiner.combined().value());
-  return combined_update;
-}
-
-void WebContentsImpl::RecursivelyConstructAXTree(
-    ui::AXNode* node,
-    std::vector<ui::AXNodeData>& nodes) {
-  nodes.push_back(node->data());
-
-  for (ui::AXNode* child : node->GetAllChildren()) {
-    RecursivelyConstructAXTree(child, nodes);
-  }
-}
-
-void WebContentsImpl::ApplyAXTreeFixingResult(ui::AXTreeID tree_id,
-                                              ui::AXNodeID node_id,
-                                              ax::mojom::Role role) {
-// The AXTreeFixing feature is not currently available on Android.
-#if !BUILDFLAG(IS_ANDROID)
-  CHECK(features::IsAXTreeFixingEnabled());
-
-  GetPrimaryMainFrame()->ForEachRenderFrameHostImplWithAction(
-      [tree_id, node_id, role](RenderFrameHostImpl* rfhi) {
-        ui::BrowserAccessibilityManager* manager =
-            rfhi->browser_accessibility_manager();
-        if (!manager) {
-          return RenderFrameHost::FrameIterationAction::kContinue;
-        }
-
-        ui::AXTree* tree = manager->ax_tree();
-        if (!tree || !tree->root()) {
-          return RenderFrameHost::FrameIterationAction::kContinue;
-        }
-
-        ui::AXNode* node = manager->ax_tree()->GetFromId(node_id);
-        if (!node) {
-          return RenderFrameHost::FrameIterationAction::kContinue;
-        }
-
-        // Update the node's role and stop iterating.
-        ui::AXNodeData new_data = node->data();
-        new_data.role = role;
-        node->SetData(new_data);
-        return RenderFrameHost::FrameIterationAction::kStop;
-      });
-#endif
-}
-
 void WebContentsImpl::DidChangeLoadProgressForMainFrame(
     RenderFrameHostImpl* render_frame_host) {
   OPTIONAL_TRACE_EVENT0("content",
@@ -10959,6 +11005,10 @@ void WebContentsImpl::SetSupportsForwardTransitionAnimation(bool supports) {
   supports_forward_transition_animation_ = supports;
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
+
+bool WebContentsImpl::IsForInitialWebUI() const {
+  return is_for_initial_webui_;
+}
 
 void WebContentsImpl::DidChangeName(RenderFrameHostImpl* render_frame_host,
                                     const std::string& name) {
@@ -11191,6 +11241,8 @@ void WebContentsImpl::SetFocusedFrameTree(FrameTree* frame_tree_to_focus) {
       ->current_frame_host()
       ->GetRenderWidgetHost()
       ->SetPageFocus(true);
+
+  UpdateFocusedViewForTextInputManager();
 }
 
 void WebContentsImpl::SetFocusedFrame(FrameTreeNode* node,
@@ -11282,7 +11334,74 @@ void WebContentsImpl::SetFocusedFrame(FrameTreeNode* node,
     SetFocusedFrameTree(&node->frame_tree());
   }
 
+  // Close any popup widgets that weren't created by the newly focused frame.
+  // The renderer doesn't always close its popup when its frame loses focus
+  // (and a compromised renderer may never do so), and a popup that stays open
+  // keeps receiving keyboard input on Aura. See https://crbug.com/573982579.
+  if (base::FeatureList::IsEnabled(
+          features::kPopupWidgetRequiresFocusedCreator)) {
+    ClosePopupWidgetsNotCreatedByFrame(*node->current_frame_host());
+  }
+
   CloseListenerManager::DidChangeFocusedFrame(this);
+}
+
+void WebContentsImpl::DidChangeFocusedFrame() {
+  UpdateFocusedViewForTextInputManager();
+}
+
+void WebContentsImpl::UpdateFocusedViewForTextInputManager() {
+  if (GetOuterWebContents()) {
+    GetOuterWebContents()->UpdateFocusedViewForTextInputManager();
+    return;
+  }
+  if (surface_embed_connector_) {
+    if (WebContentsImpl* parent =
+            surface_embed_connector_->parent_web_contents()) {
+      parent->UpdateFocusedViewForTextInputManager();
+    }
+    return;
+  }
+  // Avoid lazily creating TextInputManager in GetTextInputManager() if none
+  // exists yet.
+  if (!text_input_manager_ || IsBeingDestroyed() ||
+      focused_view_update_scheduled_) {
+    return;
+  }
+  focused_view_update_scheduled_ = true;
+  GetUIThreadTaskRunner({})->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          &WebContentsImpl::HandleFocusedViewUpdateForTextInputManager,
+          weak_factory_.GetWeakPtr()));
+}
+
+void WebContentsImpl::HandleFocusedViewUpdateForTextInputManager() {
+  focused_view_update_scheduled_ = false;
+  if (GetOuterWebContents() || surface_embed_connector_) {
+    UpdateFocusedViewForTextInputManager();
+    return;
+  }
+  if (!text_input_manager_ || IsBeingDestroyed()) {
+    return;
+  }
+  TextInputManager* manager = GetTextInputManager();
+  if (!manager) {
+    return;
+  }
+  FrameTree* focused_frame_tree = GetFocusedFrameTree();
+  RenderWidgetHostViewBase* focused_view = nullptr;
+  if (focused_frame_tree) {
+    FrameTreeNode* focused_node = focused_frame_tree->GetFocusedFrame();
+    RenderFrameHostImpl* focused_rfh =
+        focused_node ? focused_node->current_frame_host()
+                     : focused_frame_tree->root()->current_frame_host();
+    if (focused_rfh) {
+      focused_view =
+          static_cast<RenderWidgetHostViewBase*>(focused_rfh->GetView());
+    }
+  }
+  manager->SyncActiveViewWithFocus(focused_view);
 }
 
 FrameTree* WebContentsImpl::GetOwnedDocumentPictureInPictureFrameTree() {
@@ -11318,6 +11437,10 @@ std::optional<int64_t> WebContentsImpl::GetPrivilegedContentsFeatureId() {
 
 bool WebContentsImpl::IsPrivileged() {
   return privileged_params_.has_value();
+}
+
+void WebContentsImpl::BoostBackgroundExecution() {
+  BackgroundExecutionBooster::CreateForWebContents(this);
 }
 
 bool WebContentsImpl::DoesWebContentsDisallowServiceWorkerControl() {
@@ -11557,8 +11680,14 @@ void WebContentsImpl::RendererUnresponsive(
     }
   }
 
+  base::WeakPtr<WebContentsImpl> weak_this = weak_factory_.GetWeakPtr();
+  base::WeakPtr<RenderWidgetHostImpl> weak_rwh =
+      render_widget_host->GetWeakPtr();
   observers_.NotifyObservers(&WebContentsObserver::OnRendererUnresponsive,
                              render_widget_host->GetProcess());
+  if (!weak_this || !weak_rwh) {
+    return;
+  }
   if (delegate_) {
     delegate_->RendererUnresponsive(this, render_widget_host,
                                     std::move(hang_monitor_restarter));
@@ -11569,8 +11698,14 @@ void WebContentsImpl::RendererResponsive(
     RenderWidgetHostImpl* render_widget_host) {
   OPTIONAL_TRACE_EVENT1("content", "WebContentsImpl::RenderResponsive",
                         "render_widget_host", render_widget_host);
+  base::WeakPtr<WebContentsImpl> weak_this = weak_factory_.GetWeakPtr();
+  base::WeakPtr<RenderWidgetHostImpl> weak_rwh =
+      render_widget_host->GetWeakPtr();
   observers_.NotifyObservers(&WebContentsObserver::OnRendererResponsive,
                              render_widget_host->GetProcess());
+  if (!weak_this || !weak_rwh) {
+    return;
+  }
 
   if (delegate_) {
     delegate_->RendererResponsive(this, render_widget_host);
@@ -11600,6 +11735,15 @@ void WebContentsImpl::CancelDialogManagerDialogs(bool reset_state) {
   }
   if (!delegate_) {
     return;
+  }
+  // Callers (e.g. RenderFrameHostManager::CommitPending(),
+  // DidNavigateAnyFramePostCommit(), RenderViewTerminated()) keep using `this`
+  // and its FrameTree after canceling dialogs, so `this` must not be destroyed
+  // synchronously while calling out to the dialog manager.
+  std::optional<base::AutoReset<bool>> scope;
+  if (base::FeatureList::IsEnabled(
+          kPreventWebContentsDestructionDuringDialogCancel)) {
+    scope.emplace(&prevent_destruction_, true);
   }
   JavaScriptDialogManager* dialog_manager =
       delegate_->GetJavaScriptDialogManager(this);
@@ -11718,8 +11862,8 @@ void WebContentsImpl::CreateRenderWidgetHostViewForRenderManager(
       "content", "WebContentsImpl::CreateRenderWidgetHostViewForRenderManager",
       "render_view_host", render_view_host);
 
-  // Creating the view can run a nested message loop, and callers keep using
-  // `this` and the new view afterwards, so `this` must not be destroyed here.
+  // Callers keep using `this` and the new view after this returns, so `this`
+  // must not be destroyed synchronously while creating the view.
   base::AutoReset<bool> scope(&prevent_destruction_, true);
 
   bool is_inner_frame_tree = [&]() {
@@ -11742,7 +11886,8 @@ void WebContentsImpl::CreateRenderWidgetHostViewForRenderManager(
     RenderWidgetHostViewBase* rwh_view =
         view_->CreateViewForWidget(render_view_host->GetWidget());
     view_->SetOverscrollControllerEnabled(CanOverscrollContent());
-    // The view is destroyed if the renderer goes away while it is created.
+    // `rwh_view` may be null if it was synchronously destroyed while being
+    // created.
     if (rwh_view) {
       rwh_view->SetSize(GetSizeForMainFrame());
     }
@@ -11920,8 +12065,9 @@ void WebContentsImpl::OnDialogClosed(int render_process_id,
                                      bool dialog_was_suppressed,
                                      bool success,
                                      const std::u16string& user_input) {
-  RenderFrameHostImpl* rfh =
-      RenderFrameHostImpl::FromID(render_process_id, render_frame_id);
+  // TODO(crbug.com/379869738): Remove FromUnsafeValue().
+  RenderFrameHostImpl* rfh = RenderFrameHostImpl::FromID(
+      ChildProcessId::FromUnsafeValue(render_process_id), render_frame_id);
   // The user confirms and closes a dialog even after the page has navigated
   // away and got into BackForwardCache.
   DCHECK(!rfh || rfh->IsActive() || rfh->IsInBackForwardCache());
@@ -12820,18 +12966,6 @@ void WebContentsImpl::UpdateWebContentsVisibility(Visibility visibility) {
                         "WebContentsImpl::UpdateWebContentsVisibility",
                         "visibility", visibility);
 
-  // For opt-in WebUIs, the WebContents's visibility will be kept VISIBLE until
-  // the first visually non-empty paint has occurred.
-  // This is an optimization to prevent the occlusion calculation from blocking
-  // the first visually non-empty paint.
-  WebUI* web_ui = GetWebUI();
-  WebUIConfig* webui_config = web_ui ? web_ui->GetWebUIConfig() : nullptr;
-  if (webui_config &&
-      webui_config->ShouldKeepVisibleUntilFirstVisuallyNonEmptyPaint() &&
-      !CompletedFirstVisuallyNonEmptyPaint()) {
-    visibility = Visibility::VISIBLE;
-  }
-
   // Occlusion is disabled when
   // |switches::kDisableBackgroundingOccludedWindowsForTesting| is specified on
   // the command line (to avoid flakiness in browser tests).
@@ -12976,6 +13110,7 @@ void WebContentsImpl::ScheduleColorRelatedStateChanges() {
 }
 
 void WebContentsImpl::HandleColorRelatedStateChanges() {
+  TRACE_EVENT("content", "WebContentsImpl::HandleColorRelatedStateChanges");
   scheduled_color_related_state_change_.Cancel();
 
   // This can be reached re-entrantly during ~WebContentsImpl, after the
@@ -13257,6 +13392,17 @@ void WebContentsImpl::DecrementCapturerCount(bool stay_hidden,
   UpdateVisibilityAndNotifyPageAndView(GetVisibility(), is_activity);
 }
 
+void WebContentsImpl::ReleaseKeepPageVisible() {
+  OPTIONAL_TRACE_EVENT0("content", "WebContentsImpl::ReleaseKeepPageVisible");
+  CHECK_GT(keep_page_visible_count_, 0);
+  --keep_page_visible_count_;
+  if (IsBeingDestroyed() || keep_page_visible_count_ > 0 ||
+      visibility_ == Visibility::VISIBLE) {
+    return;
+  }
+  UpdateVisibilityAndNotifyPageAndView(visibility_, /*is_activity=*/false);
+}
+
 void WebContentsImpl::NotifyPrimaryMainFrameProcessIsAlive() {
   // The WebContents tracks the process state for the primary main frame's
   // renderer.
@@ -13283,6 +13429,11 @@ void WebContentsImpl::UpdateBrowserControlsState(
   // they are controlled from the renderer by the main RenderFrame(Host).
   GetPrimaryPage().UpdateBrowserControlsState(constraints, current, animate,
                                               offset_tag_modifications);
+}
+
+void WebContentsImpl::StartBrowserControlsAnimation(
+    const cc::BrowserControlsAnimationParams& params) {
+  GetPrimaryPage().StartBrowserControlsAnimation(params);
 }
 
 void WebContentsImpl::SetSupportsDraggableRegions(
@@ -13392,7 +13543,8 @@ std::unique_ptr<PrerenderHandle> WebContentsImpl::StartPrerendering(
         url_match_predicate,
     base::RepeatingCallback<void(NavigationHandle&)>
         prerender_navigation_handle_callback,
-    bool allow_reuse) {
+    bool allow_reuse,
+    std::unique_ptr<NavigationUIData> navigation_ui_data) {
   PrerenderAttributes attributes(
       prerendering_url, trigger_type, embedder_histogram_suffix,
       /*speculation_rules_params=*/std::nullopt, content::Referrer(),
@@ -13413,6 +13565,7 @@ std::unique_ptr<PrerenderHandle> WebContentsImpl::StartPrerendering(
       << "additional_headers is supported only on Android WebView.";
 #endif  // BUILDFLAG(IS_ANDROID)
   attributes.holdback_status_override = holdback_status_override;
+  attributes.navigation_ui_data = std::move(navigation_ui_data);
 
   PrerenderHostId prerender_host_id =
       GetPrerenderHostRegistry()->CreateAndStartHost(attributes,

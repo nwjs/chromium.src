@@ -4,6 +4,8 @@
 
 #import "ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h"
 
+#import <UIKit/UIKit.h>
+
 #import <memory>
 #import <optional>
 #import <sstream>
@@ -79,22 +81,8 @@ void FakeActorTabHelperObserver::OnControlStateChanged(
   last_new_control_state_value_ = new_control_state;
 }
 
-class FakeLegacyActorTabHelperObserver : public ActorTabHelperObserver {
- public:
-  // ActorTabHelperObserver:
-  void OnActuationStateChanged(ActorTabHelper* tab_helper,
-                               web::WebState* web_state,
-                               bool actuating) override {
-    on_actuation_state_changed_called_ = true;
-    last_actuating_value_ = actuating;
-  }
-
-  bool on_actuation_state_changed_called_ = false;
-  bool last_actuating_value_ = false;
-};
-
-// A FakeWebState subclass that records the last value passed to
-// `SetKeepRenderProcessAlive`, which the base fake ignores.
+// A `FakeWebState` subclass that records `SetKeepRenderProcessAlive` and
+// `IsBeingDestroyed` state for `ActorTabHelperTest`.
 class KeepAliveFakeWebState : public web::FakeWebState {
  public:
   void SetKeepRenderProcessAlive(bool keep_alive) override {
@@ -102,8 +90,14 @@ class KeepAliveFakeWebState : public web::FakeWebState {
   }
   bool keep_render_process_alive() const { return keep_render_process_alive_; }
 
+  bool IsBeingDestroyed() const override { return is_being_destroyed_; }
+  void SetIsBeingDestroyed(bool is_being_destroyed) {
+    is_being_destroyed_ = is_being_destroyed;
+  }
+
  private:
   bool keep_render_process_alive_ = false;
+  bool is_being_destroyed_ = false;
 };
 
 class ActorTabHelperTest : public PlatformTest {
@@ -141,6 +135,7 @@ void ActorTabHelperTest::SetUp() {
 void ActorTabHelperTest::TearDown() {
   tab_helper_ = nullptr;
   if (web_state_) {
+    web_state_->SetView(nil);
     web_state_->SetWebViewProxy(nil);
   }
   PlatformTest::TearDown();
@@ -155,9 +150,15 @@ TEST_F(ActorTabHelperTest, DefaultControlState) {
 
 // Test setting and getting the control state.
 TEST_F(ActorTabHelperTest, SetAndGetControlState) {
+  tab_helper_->SetControlState(ActorControlState::kUserControlled);
+  EXPECT_EQ(tab_helper_->GetControlState(), ActorControlState::kUserControlled);
+
   tab_helper_->SetControlState(ActorControlState::kActorControlled);
   EXPECT_EQ(tab_helper_->GetControlState(),
             ActorControlState::kActorControlled);
+
+  tab_helper_->SetControlState(ActorControlState::kUserControlled);
+  EXPECT_EQ(tab_helper_->GetControlState(), ActorControlState::kUserControlled);
 
   tab_helper_->SetControlState(ActorControlState::kInactive);
   EXPECT_EQ(tab_helper_->GetControlState(), ActorControlState::kInactive);
@@ -185,11 +186,24 @@ TEST_F(ActorTabHelperTest, ObserverNotification) {
       ActorControlState::kActorControlled);  // No change.
   EXPECT_FALSE(observer.on_control_state_changed_called_);
 
-  tab_helper_->SetControlState(ActorControlState::kInactive);
+  tab_helper_->SetControlState(ActorControlState::kUserControlled);
   EXPECT_TRUE(observer.on_control_state_changed_called_);
   EXPECT_EQ(observer.last_web_state_value_, web_state_.get());
   EXPECT_EQ(observer.last_previous_control_state_value_,
             ActorControlState::kActorControlled);
+  EXPECT_EQ(observer.last_new_control_state_value_,
+            ActorControlState::kUserControlled);
+
+  observer.on_control_state_changed_called_ = false;
+  tab_helper_->SetControlState(
+      ActorControlState::kUserControlled);  // No change.
+  EXPECT_FALSE(observer.on_control_state_changed_called_);
+
+  tab_helper_->SetControlState(ActorControlState::kInactive);
+  EXPECT_TRUE(observer.on_control_state_changed_called_);
+  EXPECT_EQ(observer.last_web_state_value_, web_state_.get());
+  EXPECT_EQ(observer.last_previous_control_state_value_,
+            ActorControlState::kUserControlled);
   EXPECT_EQ(observer.last_new_control_state_value_,
             ActorControlState::kInactive);
 }
@@ -288,60 +302,6 @@ TEST_F(ActorTabHelperTest, ControlStateChanges_NotifiesSubscriptions) {
                                             ActorControlState::kInactive));
 }
 
-// Test deprecated `IsActuating`, `AddActuationStateChangedCallback`, and
-// `OnActuationStateChanged` compatibility with `SetControlState`.
-TEST_F(ActorTabHelperTest, DeprecatedActuatingCompatibility) {
-  EXPECT_FALSE(tab_helper_->IsActuating());
-
-  FakeLegacyActorTabHelperObserver observer;
-  base::ScopedObservation<ActorTabHelper, ActorTabHelperObserver>
-      scoped_observation(&observer);
-  scoped_observation.Observe(tab_helper_);
-
-  base::test::TestFuture<bool> future;
-  base::CallbackListSubscription subscription =
-      tab_helper_->AddActuationStateChangedCallback(
-          future.GetRepeatingCallback());
-
-  tab_helper_->SetControlState(ActorControlState::kActorControlled);
-  EXPECT_TRUE(tab_helper_->IsActuating());
-  EXPECT_EQ(tab_helper_->GetControlState(),
-            ActorControlState::kActorControlled);
-  EXPECT_TRUE(observer.on_actuation_state_changed_called_);
-  EXPECT_TRUE(observer.last_actuating_value_);
-  ASSERT_TRUE(future.IsReady());
-  EXPECT_TRUE(future.Take());
-
-  observer.on_actuation_state_changed_called_ = false;
-  tab_helper_->SetControlState(ActorControlState::kInactive);
-  EXPECT_FALSE(tab_helper_->IsActuating());
-  EXPECT_EQ(tab_helper_->GetControlState(), ActorControlState::kInactive);
-  EXPECT_TRUE(observer.on_actuation_state_changed_called_);
-  EXPECT_FALSE(observer.last_actuating_value_);
-  ASSERT_TRUE(future.IsReady());
-  EXPECT_FALSE(future.Take());
-
-  // Test deprecated `SetActuating` method.
-  observer.on_actuation_state_changed_called_ = false;
-  tab_helper_->SetActuating(true);
-  EXPECT_TRUE(tab_helper_->IsActuating());
-  EXPECT_EQ(tab_helper_->GetControlState(),
-            ActorControlState::kActorControlled);
-  EXPECT_TRUE(observer.on_actuation_state_changed_called_);
-  EXPECT_TRUE(observer.last_actuating_value_);
-  ASSERT_TRUE(future.IsReady());
-  EXPECT_TRUE(future.Take());
-
-  observer.on_actuation_state_changed_called_ = false;
-  tab_helper_->SetActuating(false);
-  EXPECT_FALSE(tab_helper_->IsActuating());
-  EXPECT_EQ(tab_helper_->GetControlState(), ActorControlState::kInactive);
-  EXPECT_TRUE(observer.on_actuation_state_changed_called_);
-  EXPECT_FALSE(observer.last_actuating_value_);
-  ASSERT_TRUE(future.IsReady());
-  EXPECT_FALSE(future.Take());
-}
-
 // Test streaming operator and string conversion for ActorControlState.
 TEST_F(ActorTabHelperTest, ActorControlStateToStringAndStream) {
   EXPECT_EQ(actor::ActorControlStateToString(ActorControlState::kInactive),
@@ -350,24 +310,53 @@ TEST_F(ActorTabHelperTest, ActorControlStateToStringAndStream) {
       actor::ActorControlStateToString(ActorControlState::kActorControlled),
       "kActorControlled");
   EXPECT_EQ(
+      actor::ActorControlStateToString(ActorControlState::kUserControlled),
+      "kUserControlled");
+  EXPECT_EQ(
       actor::ActorControlStateToString(static_cast<ActorControlState>(999)),
       "kUnknown");
 
   std::ostringstream oss;
   oss << ActorControlState::kActorControlled;
   EXPECT_EQ(oss.str(), "kActorControlled");
+
+  std::ostringstream user_oss;
+  user_oss << ActorControlState::kUserControlled;
+  EXPECT_EQ(user_oss.str(), "kUserControlled");
 }
 
-// Test that keep-alive is derived from the control state: enabled when the tab
-// becomes actor-controlled and disabled when it goes back to inactive.
+// Tests that keep-alive is derived from the control state: enabled while the
+// tab is active in a task (`kActorControlled` or `kUserControlled`) and
+// disabled when it goes back to `kInactive`.
 TEST_F(ActorTabHelperTest, KeepRenderProcessAliveFollowsControlState) {
   EXPECT_FALSE(web_state_->keep_render_process_alive());
+
+  tab_helper_->SetControlState(ActorControlState::kUserControlled);
+  EXPECT_TRUE(web_state_->keep_render_process_alive());
 
   tab_helper_->SetControlState(ActorControlState::kActorControlled);
   EXPECT_TRUE(web_state_->keep_render_process_alive());
 
+  tab_helper_->SetControlState(ActorControlState::kUserControlled);
+  EXPECT_TRUE(web_state_->keep_render_process_alive());
+
   tab_helper_->SetControlState(ActorControlState::kInactive);
   EXPECT_FALSE(web_state_->keep_render_process_alive());
+}
+
+// Tests that keep-alive is re-applied asynchronously after the `WebState` is
+// hidden while in `kUserControlled`.
+TEST_F(ActorTabHelperTest,
+       KeepRenderProcessAliveReappliedAfterWasHiddenWhenUserControlled) {
+  tab_helper_->SetControlState(ActorControlState::kUserControlled);
+  ASSERT_TRUE(web_state_->keep_render_process_alive());
+
+  web_state_->WasHidden();
+  web_state_->SetKeepRenderProcessAlive(false);
+  EXPECT_FALSE(web_state_->keep_render_process_alive());
+
+  EXPECT_TRUE(base::test::RunUntil(
+      [this]() { return web_state_->keep_render_process_alive(); }));
 }
 
 // Test that keep-alive is re-applied asynchronously after the WebState is
@@ -422,30 +411,84 @@ TEST_F(ActorTabHelperTest, WebStateDestroyedBeforeReapplyTaskRuns) {
 }
 
 // Tests that setting control state updates `shouldSuppressInputViews` on the
-// web view proxy when `ActorDisablesInputDuringActuation()` is enabled.
+// web view proxy, and calls `endEditing:YES` on the web state's view before
+// lifting suppression when actuation ends.
 TEST_F(ActorTabHelperTest,
        SetControlStateSuppressesInputViewsWhenFeatureEnabled) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitAndEnableFeature(kActorTools);
 
-  id mock_web_view_proxy = OCMStrictProtocolMock(@protocol(CRWWebViewProxy));
+  UIView* mock_view = OCMStrictClassMock([UIView class]);
+  web_state_->SetView(mock_view);
+
+  id<CRWWebViewProxy> mock_web_view_proxy =
+      OCMStrictProtocolMock(@protocol(CRWWebViewProxy));
   web_state_->SetWebViewProxy(mock_web_view_proxy);
 
   OCMExpect([mock_web_view_proxy setShouldSuppressInputViews:YES]);
   tab_helper_->SetControlState(ActorControlState::kActorControlled);
-  EXPECT_OCMOCK_VERIFY(mock_web_view_proxy);
+  EXPECT_OCMOCK_VERIFY((id)mock_web_view_proxy);
+  EXPECT_OCMOCK_VERIFY((id)mock_view);
 
   // Duplicate call should be a no-op and not re-trigger the proxy setter.
   tab_helper_->SetControlState(ActorControlState::kActorControlled);
-  EXPECT_OCMOCK_VERIFY(mock_web_view_proxy);
+  EXPECT_OCMOCK_VERIFY((id)mock_web_view_proxy);
+  EXPECT_OCMOCK_VERIFY((id)mock_view);
 
+  __block bool end_editing_called = false;
+  __block bool end_editing_called_before_unsuppressing = false;
+  OCMExpect([mock_view endEditing:YES]).andDo(^(NSInvocation* /*invocation*/) {
+    end_editing_called = true;
+  });
+  OCMExpect([mock_web_view_proxy setShouldSuppressInputViews:NO])
+      .andDo(^(NSInvocation* /*invocation*/) {
+        end_editing_called_before_unsuppressing = end_editing_called;
+      });
+  tab_helper_->SetControlState(ActorControlState::kInactive);
+  EXPECT_OCMOCK_VERIFY((id)mock_view);
+  EXPECT_OCMOCK_VERIFY((id)mock_web_view_proxy);
+  EXPECT_TRUE(end_editing_called_before_unsuppressing);
+}
+
+// Tests that leaving `kActorControlled` skips `endEditing:` when the `WebState`
+// is unrealized or already being destroyed, while still resetting
+// `shouldSuppressInputViews` on the proxy.
+TEST_F(ActorTabHelperTest,
+       SetControlStateSkipsEndEditingWhenUnrealizedOrBeingDestroyed) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kActorTools);
+
+  UIView* mock_view = OCMStrictClassMock([UIView class]);
+  web_state_->SetView(mock_view);
+
+  id<CRWWebViewProxy> mock_web_view_proxy =
+      OCMStrictProtocolMock(@protocol(CRWWebViewProxy));
+  web_state_->SetWebViewProxy(mock_web_view_proxy);
+
+  // Unrealized `WebState`: should not call `endEditing:` on the view.
+  web_state_->SetIsRealized(false);
+  OCMExpect([mock_web_view_proxy setShouldSuppressInputViews:YES]);
+  tab_helper_->SetControlState(ActorControlState::kActorControlled);
   OCMExpect([mock_web_view_proxy setShouldSuppressInputViews:NO]);
   tab_helper_->SetControlState(ActorControlState::kInactive);
-  EXPECT_OCMOCK_VERIFY(mock_web_view_proxy);
+  EXPECT_OCMOCK_VERIFY((id)mock_web_view_proxy);
+  EXPECT_OCMOCK_VERIFY((id)mock_view);
+
+  // Realized `WebState` mid-destruction (e.g., `ActorTask::WebStateDestroyed`
+  // running before `ActorTabHelper::WebStateDestroyed`): should not call
+  // `endEditing:` on the view.
+  web_state_->SetIsRealized(true);
+  OCMExpect([mock_web_view_proxy setShouldSuppressInputViews:YES]);
+  tab_helper_->SetControlState(ActorControlState::kActorControlled);
+  web_state_->SetIsBeingDestroyed(true);
+  OCMExpect([mock_web_view_proxy setShouldSuppressInputViews:NO]);
+  tab_helper_->SetControlState(ActorControlState::kInactive);
+  EXPECT_OCMOCK_VERIFY((id)mock_web_view_proxy);
+  EXPECT_OCMOCK_VERIFY((id)mock_view);
 }
 
 // Tests that setting control state does not update `shouldSuppressInputViews`
-// on the web view proxy when `kActorToolsDisableInputDuringActuationParam` is
+// or call `endEditing:` when `kActorToolsDisableInputDuringActuationParam` is
 // disabled.
 TEST_F(ActorTabHelperTest,
        SetControlStateDoesNotSuppressInputViewsWhenFeatureDisabled) {
@@ -453,14 +496,20 @@ TEST_F(ActorTabHelperTest,
   scoped_feature_list.InitAndEnableFeatureWithParameters(
       kActorTools, {{kActorToolsDisableInputDuringActuationParam, "false"}});
 
-  id mock_web_view_proxy = OCMStrictProtocolMock(@protocol(CRWWebViewProxy));
+  UIView* mock_view = OCMStrictClassMock([UIView class]);
+  web_state_->SetView(mock_view);
+
+  id<CRWWebViewProxy> mock_web_view_proxy =
+      OCMStrictProtocolMock(@protocol(CRWWebViewProxy));
   web_state_->SetWebViewProxy(mock_web_view_proxy);
 
   tab_helper_->SetControlState(ActorControlState::kActorControlled);
-  EXPECT_OCMOCK_VERIFY(mock_web_view_proxy);
+  EXPECT_OCMOCK_VERIFY((id)mock_web_view_proxy);
+  EXPECT_OCMOCK_VERIFY((id)mock_view);
 
   tab_helper_->SetControlState(ActorControlState::kInactive);
-  EXPECT_OCMOCK_VERIFY(mock_web_view_proxy);
+  EXPECT_OCMOCK_VERIFY((id)mock_web_view_proxy);
+  EXPECT_OCMOCK_VERIFY((id)mock_view);
 }
 
 // Tests that destroying `ActorTabHelper` while in `kActorControlled` resets
@@ -504,6 +553,63 @@ TEST_F(ActorTabHelperTest,
   EXPECT_OCMOCK_VERIFY(mock_web_view_proxy);
 }
 
+// Tests that `kUserControlled` does not suppress input views, transitioning
+// from `kActorControlled` to `kUserControlled` calls `endEditing:YES` before
+// unsuppressing input views, and tearing down while `kUserControlled` does not
+// touch input view suppression.
+TEST_F(ActorTabHelperTest,
+       UserControlledDoesNotSuppressInputViewsAndUnsuppressesOnTransition) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kActorTools);
+
+  UIView* mock_view = OCMStrictClassMock([UIView class]);
+  web_state_->SetView(mock_view);
+
+  id<CRWWebViewProxy> mock_web_view_proxy =
+      OCMStrictProtocolMock(@protocol(CRWWebViewProxy));
+  web_state_->SetWebViewProxy(mock_web_view_proxy);
+
+  // `kInactive` -> `kUserControlled` does not suppress input views.
+  tab_helper_->SetControlState(ActorControlState::kUserControlled);
+  EXPECT_OCMOCK_VERIFY((id)mock_web_view_proxy);
+  EXPECT_OCMOCK_VERIFY((id)mock_view);
+
+  // `kUserControlled` -> `kActorControlled` enables input view suppression.
+  OCMExpect([mock_web_view_proxy setShouldSuppressInputViews:YES]);
+  tab_helper_->SetControlState(ActorControlState::kActorControlled);
+  EXPECT_OCMOCK_VERIFY((id)mock_web_view_proxy);
+  EXPECT_OCMOCK_VERIFY((id)mock_view);
+
+  // `kActorControlled` -> `kUserControlled` ends editing before lifting
+  // suppression so a previously actor-focused field does not pop the keyboard.
+  __block bool end_editing_called = false;
+  __block bool end_editing_called_before_unsuppressing = false;
+  OCMExpect([mock_view endEditing:YES]).andDo(^(NSInvocation* /*invocation*/) {
+    end_editing_called = true;
+  });
+  OCMExpect([mock_web_view_proxy setShouldSuppressInputViews:NO])
+      .andDo(^(NSInvocation* /*invocation*/) {
+        end_editing_called_before_unsuppressing = end_editing_called;
+      });
+  tab_helper_->SetControlState(ActorControlState::kUserControlled);
+  EXPECT_OCMOCK_VERIFY((id)mock_view);
+  EXPECT_OCMOCK_VERIFY((id)mock_web_view_proxy);
+  EXPECT_TRUE(end_editing_called_before_unsuppressing);
+
+  // `kUserControlled` -> `kInactive` does not touch the proxy or view.
+  tab_helper_->SetControlState(ActorControlState::kInactive);
+  EXPECT_OCMOCK_VERIFY((id)mock_view);
+  EXPECT_OCMOCK_VERIFY((id)mock_web_view_proxy);
+
+  // Destroying the `WebState` while `kUserControlled` does not touch the proxy
+  // or view.
+  tab_helper_->SetControlState(ActorControlState::kUserControlled);
+  tab_helper_ = nullptr;
+  web_state_.reset();
+  EXPECT_OCMOCK_VERIFY((id)mock_view);
+  EXPECT_OCMOCK_VERIFY((id)mock_web_view_proxy);
+}
+
 // Tests that `SetControlState` keeps the tab in `kInactive`, does not suppress
 // input views, and does not notify observers when `task_source_info` is `kTtc`.
 TEST_F(ActorTabHelperTest, SetControlStateIgnoresActorControlForTtcTaskSource) {
@@ -518,25 +624,41 @@ TEST_F(ActorTabHelperTest, SetControlStateIgnoresActorControlForTtcTaskSource) {
       &observer);
   observation.Observe(tab_helper_);
 
-  tab_helper_->SetControlState(
-      ActorControlState::kActorControlled,
-      actor::TaskSourceInfo(actor::TaskSourceInfo::Client::kTtc,
-                            /*id=*/std::nullopt));
+  const actor::TaskSourceInfo ttc_source(actor::TaskSourceInfo::Client::kTtc,
+                                         /*id=*/std::nullopt);
+  tab_helper_->SetControlState(ActorControlState::kActorControlled, ttc_source);
   EXPECT_EQ(ActorControlState::kInactive, tab_helper_->GetControlState());
+  EXPECT_FALSE(web_state_->keep_render_process_alive());
+  EXPECT_FALSE(observer.on_control_state_changed_called_);
+
+  tab_helper_->SetControlState(ActorControlState::kUserControlled, ttc_source);
+  EXPECT_EQ(ActorControlState::kInactive, tab_helper_->GetControlState());
+  EXPECT_FALSE(web_state_->keep_render_process_alive());
   EXPECT_FALSE(observer.on_control_state_changed_called_);
   EXPECT_OCMOCK_VERIFY(mock_web_view_proxy);
 }
 
-// Tests that `MaybeHandleNewTabRequest` ignores requests while `kInactive`,
-// intercepts and redirects valid HTTP(S) URLs while `kActorControlled`, and
-// stops intercepting once the tab returns to `kInactive`.
+// Tests that `MaybeHandleNewTabRequest` ignores requests while `kInactive` or
+// `kUserControlled`, intercepts and redirects valid HTTP(S) URLs while
+// `kActorControlled`, and stops intercepting once the tab leaves
+// `kActorControlled`.
 TEST_F(ActorTabHelperTest, MaybeHandleNewTabRequestFollowsControlState) {
+  EXPECT_FALSE(tab_helper_->MaybeHandleNewTabRequest(GURL(kHttpsPopupUrl)));
+  EXPECT_FALSE(navigation_manager()->LoadURLWithParamsWasCalled());
+
+  tab_helper_->SetControlState(ActorControlState::kUserControlled);
   EXPECT_FALSE(tab_helper_->MaybeHandleNewTabRequest(GURL(kHttpsPopupUrl)));
   EXPECT_FALSE(navigation_manager()->LoadURLWithParamsWasCalled());
 
   tab_helper_->SetControlState(ActorControlState::kActorControlled);
   EXPECT_TRUE(tab_helper_->MaybeHandleNewTabRequest(GURL(kHttpsPopupUrl)));
   ASSERT_TRUE(navigation_manager()->LoadURLWithParamsWasCalled());
+  EXPECT_EQ(GURL(kHttpsPopupUrl),
+            navigation_manager()->GetLastLoadURLWithParams()->url);
+
+  tab_helper_->SetControlState(ActorControlState::kUserControlled);
+  EXPECT_FALSE(
+      tab_helper_->MaybeHandleNewTabRequest(GURL(kSecondHttpsPopupUrl)));
   EXPECT_EQ(GURL(kHttpsPopupUrl),
             navigation_manager()->GetLastLoadURLWithParams()->url);
 
@@ -599,5 +721,44 @@ INSTANTIATE_TEST_SUITE_P(
     [](const testing::TestParamInfo<NewTabUrlTestCase>& info) {
       return std::string(info.param.test_name);
     });
+
+// Tests that `IsActorControlled` and `ObserveControlState` handle null,
+// unrealized, helper-less, and realized web states.
+TEST_F(ActorTabHelperTest, IsActorControlledAndObserveControlStateHelpers) {
+  EXPECT_FALSE(ActorTabHelper::IsActorControlled(nullptr));
+
+  web::FakeWebState web_state_without_helper;
+  EXPECT_FALSE(ActorTabHelper::IsActorControlled(&web_state_without_helper));
+
+  int callback_count = 0;
+  auto increment =
+      base::BindRepeating([](int* count) { ++(*count); }, &callback_count);
+  EXPECT_FALSE(ActorTabHelper::ObserveControlState(nullptr, increment));
+  EXPECT_FALSE(ActorTabHelper::ObserveControlState(&web_state_without_helper,
+                                                   increment));
+
+  web_state_->SetIsRealized(false);
+  EXPECT_FALSE(ActorTabHelper::IsActorControlled(web_state_.get()));
+  EXPECT_FALSE(
+      ActorTabHelper::ObserveControlState(web_state_.get(), increment));
+  web_state_->SetIsRealized(true);
+
+  base::CallbackListSubscription subscription =
+      ActorTabHelper::ObserveControlState(web_state_.get(), increment);
+  EXPECT_TRUE(subscription);
+  EXPECT_FALSE(ActorTabHelper::IsActorControlled(web_state_.get()));
+
+  tab_helper_->SetControlState(ActorControlState::kActorControlled);
+  EXPECT_TRUE(ActorTabHelper::IsActorControlled(web_state_.get()));
+  EXPECT_EQ(1, callback_count);
+
+  tab_helper_->SetControlState(ActorControlState::kUserControlled);
+  EXPECT_FALSE(ActorTabHelper::IsActorControlled(web_state_.get()));
+  EXPECT_EQ(2, callback_count);
+
+  tab_helper_->SetControlState(ActorControlState::kInactive);
+  EXPECT_FALSE(ActorTabHelper::IsActorControlled(web_state_.get()));
+  EXPECT_EQ(3, callback_count);
+}
 
 }  // namespace

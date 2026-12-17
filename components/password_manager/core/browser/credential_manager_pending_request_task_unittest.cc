@@ -12,6 +12,7 @@
 #include "components/affiliations/core/browser/match_type.h"
 #include "components/device_reauth/device_auth_availability_checker.h"
 #include "components/device_reauth/device_authenticator.h"
+#include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_test_utils.h"
 #include "components/password_manager/core/browser/password_store/password_form_converters.h"
@@ -25,6 +26,8 @@
 #include "components/prefs/testing_pref_service.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "url/gurl.h"
+#include "url/origin.h"
 
 namespace password_manager {
 
@@ -266,7 +269,56 @@ TEST_F(CredentialManagerPendingRequestTaskTest,
   CredentialManagerPendingRequestTask task(
       &delegate_mock_, /*callback=*/base::DoNothing(),
       CredentialMediationRequirement::kOptional,
-      /*include_passwords=*/false, {federation_url}, GetFormDigest());
+      /*include_passwords=*/false, {url::Origin::Create(federation_url)},
+      GetFormDigest());
+  RunAllPendingTasks();
+}
+
+TEST_F(CredentialManagerPendingRequestTaskTest,
+       FilterFederatedCredentialsExcludesNonMatchingOrigins) {
+  GURL federation_url("https://google.com/");
+  form_.federation_origin = url::SchemeHostPort(federation_url);
+  form_.password_value = PasswordString(std::u16string());
+  form_.signon_realm = "federation://www.example.com/google.com";
+  form_.in_store = PasswordForm::Store::kProfileStore;
+  profile_store_->AddLogin(password_manager::FromPasswordForm(form_));
+  RunAllPendingTasks();
+
+  EXPECT_CALL(*client(), PromptUserToChooseCredentials).Times(0);
+  EXPECT_CALL(
+      delegate_mock_,
+      SendCredential(_, testing::Field(&CredentialInfo::type,
+                                       CredentialType::CREDENTIAL_TYPE_EMPTY)));
+  CredentialManagerPendingRequestTask task(
+      &delegate_mock_, /*callback=*/base::DoNothing(),
+      CredentialMediationRequirement::kOptional,
+      /*include_passwords=*/false,
+      {url::Origin::Create(GURL("https://other.example/")),
+       url::Origin::Create(GURL("http://google.com/")),
+       url::Origin::Create(GURL("https://google.com:8443/")), url::Origin()},
+      GetFormDigest());
+  RunAllPendingTasks();
+}
+
+TEST_F(CredentialManagerPendingRequestTaskTest,
+       FilterFederatedCredentialsKeepsMatchingOrigin) {
+  form_.federation_origin = url::SchemeHostPort(GURL("https://google.com/"));
+  form_.password_value = PasswordString(std::u16string());
+  form_.signon_realm = "federation://www.example.com/google.com";
+  form_.in_store = PasswordForm::Store::kProfileStore;
+  profile_store_->AddLogin(password_manager::FromPasswordForm(form_));
+  RunAllPendingTasks();
+
+  std::vector<std::unique_ptr<PasswordForm>> expected_forms;
+  expected_forms.push_back(std::make_unique<PasswordForm>(form_));
+  EXPECT_CALL(*client(),
+              PromptUserToChooseCredentials(
+                  UnorderedPasswordFormElementsAre(&expected_forms), _, _));
+  CredentialManagerPendingRequestTask task(
+      &delegate_mock_, /*callback=*/base::DoNothing(),
+      CredentialMediationRequirement::kOptional,
+      /*include_passwords=*/false,
+      {url::Origin::Create(GURL("https://google.com/auth"))}, GetFormDigest());
   RunAllPendingTasks();
 }
 
@@ -290,6 +342,36 @@ TEST_F(CredentialManagerPendingRequestTaskTest,
       CredentialMediationRequirement::kOptional, /*include_passwords=*/true,
       /*request_federations=*/{}, GetFormDigest());
   RunAllPendingTasks();
+}
+
+// Regression test for crbug.com/594092740: Showing the auto sign-in
+// notification can synchronously destroy the tab and everything it owns,
+// including the task. The notification must therefore be the last step, after
+// the credential was sent and the task was destroyed.
+TEST_F(CredentialManagerPendingRequestTaskTest,
+       AutosigninNotifiesAfterSendingCredential) {
+  profile_store_->AddLogin(password_manager::FromPasswordForm(form_));
+  RunAllPendingTasks();
+
+  EXPECT_CALL(delegate_mock_, IsZeroClickAllowed).WillOnce(Return(true));
+
+  std::unique_ptr<CredentialManagerPendingRequestTask> task;
+  {
+    testing::InSequence in_sequence;
+    // Like `CredentialManagerImpl`, destroy the task once the credential is
+    // sent.
+    EXPECT_CALL(delegate_mock_, SendCredential).WillOnce([&task] {
+      task.reset();
+    });
+    EXPECT_CALL(*client(), NotifyUserAutoSignin);
+  }
+
+  task = std::make_unique<CredentialManagerPendingRequestTask>(
+      &delegate_mock_, /*callback=*/base::DoNothing(),
+      CredentialMediationRequirement::kOptional, /*include_passwords=*/true,
+      /*request_federations=*/std::vector<url::Origin>(), GetFormDigest());
+  RunAllPendingTasks();
+  EXPECT_FALSE(task);
 }
 
 TEST_F(CredentialManagerPendingRequestTaskTest, NoAutosigninForPSLMatches) {

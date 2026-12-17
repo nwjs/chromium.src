@@ -26,6 +26,51 @@ chromium-metrics-reviews@google.com.
 
 <enums>
 
+<!-- LINT.IfChange(BrotliFilterDecodingStatus) -->
+
+<enum name="BrotliFilterDecodingStatus">
+  <int value="0" label="In progress"/>
+  <int value="1" label="Done"/>
+  <int value="2" label="Error"/>
+</enum>
+
+<!-- LINT.ThenChange(//net/filter/brotli_source_stream.cc:DecodingStatus) -->
+
+<enum name="BrotliFilterErrorCode">
+  <summary>
+    The negated values of the errors of BrotliDecoderErrorCode in
+    //third_party/brotli/include/brotli/decode.h. The Rust brotli-decompressor
+    crate uses the same values.
+  </summary>
+  <int value="1" label="FORMAT_EXUBERANT_NIBBLE"/>
+  <int value="2" label="FORMAT_RESERVED"/>
+  <int value="3" label="FORMAT_EXUBERANT_META_NIBBLE"/>
+  <int value="4" label="FORMAT_SIMPLE_HUFFMAN_ALPHABET"/>
+  <int value="5" label="FORMAT_SIMPLE_HUFFMAN_SAME"/>
+  <int value="6" label="FORMAT_CL_SPACE"/>
+  <int value="7" label="FORMAT_HUFFMAN_SPACE"/>
+  <int value="8" label="FORMAT_CONTEXT_MAP_REPEAT"/>
+  <int value="9" label="FORMAT_BLOCK_LENGTH_1"/>
+  <int value="10" label="FORMAT_BLOCK_LENGTH_2"/>
+  <int value="11" label="FORMAT_TRANSFORM"/>
+  <int value="12" label="FORMAT_DICTIONARY"/>
+  <int value="13" label="FORMAT_WINDOW_BITS"/>
+  <int value="14" label="FORMAT_PADDING_1"/>
+  <int value="15" label="FORMAT_PADDING_2"/>
+  <int value="16" label="FORMAT_DISTANCE"/>
+  <int value="17" label="FORMAT_BLOCK_SWITCH"/>
+  <int value="18" label="COMPOUND_DICTIONARY"/>
+  <int value="19" label="DICTIONARY_NOT_SET"/>
+  <int value="20" label="INVALID_ARGUMENTS"/>
+  <int value="21" label="ALLOC_CONTEXT_MODES"/>
+  <int value="22" label="ALLOC_TREE_GROUPS"/>
+  <int value="25" label="ALLOC_CONTEXT_MAP"/>
+  <int value="26" label="ALLOC_RING_BUFFER_1"/>
+  <int value="27" label="ALLOC_RING_BUFFER_2"/>
+  <int value="30" label="ALLOC_BLOCK_TYPE_TREES"/>
+  <int value="31" label="UNREACHABLE"/>
+</enum>
+
 <!-- LINT.IfChange(CrxDownloaderType) -->
 
 <enum name="CrxDownloaderType">
@@ -113,23 +158,6 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/finds/core/finds_service.h:Status) -->
-
-<enum name="FreedesktopSecretKeyProviderInitStatus">
-  <summary>
-    High-level error categories for FreedesktopSecretKeyProvider.
-  </summary>
-  <int value="0" label="Success"/>
-  <int value="1" label="CreateCollectionFailed"/>
-  <int value="2" label="CreateItemFailed"/>
-  <int value="3" label="EmptySecret"/>
-  <int value="4" label="GetSecretFailed"/>
-  <int value="5" label="GnomeKeyringDeadlock"/>
-  <int value="6" label="NoService"/>
-  <int value="7" label="ReadAliasFailed"/>
-  <int value="8" label="SearchItemsFailed"/>
-  <int value="9" label="SessionFailure"/>
-  <int value="10" label="UnlockFailed"/>
-</enum>
 
 <!-- LINT.IfChange(GameControllerMacOutcome) -->
 
@@ -272,17 +300,6 @@ chromium-metrics-reviews@google.com.
   <int value="2" label="Failed after retry limit"/>
 </enum>
 
-<!-- LINT.IfChange(InitialDateLastActiveState) -->
-
-<enum name="InitialDateLastActiveState">
-  <int value="0" label="Unknown (-2)"/>
-  <int value="1" label="First time, unpersisted (-1)"/>
-  <int value="2" label="Persisted (&gt;= 0)"/>
-  <int value="3" label="Invalid (&lt; -2)"/>
-</enum>
-
-<!-- LINT.ThenChange(//components/activity_reporter/activity_reporter.h:InitialDateLastActiveState) -->
-
 <!-- LINT.IfChange(IpczBlockAllocationSize) -->
 
 <enum name="IpczBlockAllocationSize">
@@ -334,31 +351,23 @@ chromium-metrics-reviews@google.com.
 <!-- LINT.ThenChange(//mojo/public/cpp/bindings/direct_receiver.cc:MojoMergePortalsResult)
 -->
 
-<!-- LINT.IfChange(ProductComponentInstallResult) -->
+<!-- LINT.IfChange(ProductComponentInstallStep) -->
 
-<enum name="ProductComponentInstallResult">
+<enum name="ProductComponentInstallStep">
   <summary>
-    The result of installing a product component (e.g., a dynamic patch) into
-    the Chrome installation directory.
+    The step at which installation of a product component (e.g., a dynamic
+    patch) into the Chrome installation directory ended.
   </summary>
-  <int value="0" label="Success"/>
-  <int value="1" label="Same or newer version already installed"/>
-  <int value="2" label="Launch or execution failed"/>
-  <int value="3" label="Signature verification failed"/>
-  <int value="4" label="Invalid input (e.g., manifest or arguments)"/>
-  <int value="5" label="Incompatible base version"/>
-  <int value="6" label="Other error"/>
-  <int value="7" label="App Command or setup.exe not found"/>
-  <int value="8" label="Chrome is not installed"/>
-  <int value="9" label="Internal installer error (I/O or filesystem)"/>
-  <int value="10" label="COM access denied (E_ACCESSDENIED)"/>
-  <int value="11" label="COM/RPC server died or disconnected"/>
-  <int value="12" label="COM invalid argument (E_INVALIDARG)"/>
-  <int value="13" label="COM unexpected error (E_UNEXPECTED)"/>
-  <int value="14" label="Other COM/RPC error"/>
+  <int value="1" label="Invalid input (missing CRX or User Data directory)"/>
+  <int value="2" label="Chrome is not properly installed"/>
+  <int value="3" label="Getting the App Command failed"/>
+  <int value="4" label="COM/RPC error"/>
+  <int value="5" label="Launching setup.exe failed"/>
+  <int value="6" label="setup.exe exited"/>
+  <int value="7" label="Waiting for setup.exe failed"/>
 </enum>
 
-<!-- LINT.ThenChange(/chrome/browser/component_updater/install_product_component.h:ProductComponentInstallResult) -->
+<!-- LINT.ThenChange(//chrome/browser/component_updater/install_product_component.h:ProductComponentInstallStep) -->
 
 <enum name="RedactionToolCaller">
   <summary>The caller of the redaction tool.</summary>

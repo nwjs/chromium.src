@@ -13,7 +13,6 @@
 #include "chrome/browser/ash/floating_sso/floating_sso_service.h"
 #include "chrome/browser/ash/floating_sso/floating_sso_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/network/network_handler.h"
 #include "chromeos/ash/components/network/network_state.h"
 #include "chromeos/ash/components/network/network_state_handler.h"
@@ -21,7 +20,6 @@
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
-#include "components/user_manager/user_manager.h"
 
 namespace ash::floating_workspace_util {
 
@@ -30,27 +28,7 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
                                 false);
 }
 
-bool IsFloatingWorkspaceV2Enabled() {
-  auto* active_user = user_manager::UserManager::Get()->GetActiveUser();
-  if (!active_user) {
-    return false;
-  }
-  auto* browser_context =
-      ash::BrowserContextHelper::Get()->GetBrowserContextByUser(active_user);
-  if (!browser_context) {
-    return false;
-  }
-
-  return IsFloatingWorkspaceEnabled(
-      Profile::FromBrowserContext(browser_context));
-}
-
-bool IsFloatingWorkspaceEnabled(const Profile* profile) {
-  const PrefService* pref_service = profile->GetPrefs();
-  if (!pref_service) {
-    return false;
-  }
-
+bool IsFloatingWorkspaceEnabled(const PrefService& prefs) {
   // TODO(crbug.com/297795546): Temporary check both FloatingWorkspaceEnabled
   // and FloatingWorkspaceV2Enabled policies. The former was originally used to
   // control V2 behavior and there are testers who might still rely on it. The
@@ -59,12 +37,11 @@ bool IsFloatingWorkspaceEnabled(const Profile* profile) {
   for (const auto& pref_name : {policy::policy_prefs::kFloatingWorkspaceEnabled,
                                 chromeos::prefs::kFloatingWorkspaceV2Enabled}) {
     const PrefService::Preference* floating_workspace_pref =
-        pref_service->FindPreference(pref_name);
+        prefs.FindPreference(pref_name);
 
     CHECK(floating_workspace_pref, base::NotFatalUntil::M161);
 
-    if (floating_workspace_pref->IsManaged() &&
-        pref_service->GetBoolean(pref_name)) {
+    if (floating_workspace_pref->IsManaged() && prefs.GetBoolean(pref_name)) {
       return true;
     }
   }
@@ -100,8 +77,8 @@ bool IsSafeMode() {
       ash::switches::kSafeMode);
 }
 
-bool ShouldHandleRestartRestore() {
-  return IsFloatingWorkspaceV2Enabled() && !IsSafeMode();
+bool ShouldHandleRestartRestore(const PrefService& prefs) {
+  return IsFloatingWorkspaceEnabled(prefs) && !IsSafeMode();
 }
 
 }  // namespace ash::floating_workspace_util

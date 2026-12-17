@@ -23,6 +23,7 @@
 #import "components/actor/core/aggregated_journal.h"
 #import "components/actor/public/mojom/actor_types.mojom.h"
 #import "components/sessions/core/session_id.h"
+#import "components/url_formatter/elide_url.h"
 #import "ios/chrome/browser/intelligence/actor/model/actor_browser_agent.h"
 #import "ios/chrome/browser/intelligence/actor/model/actor_engine.h"
 #import "ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h"
@@ -37,6 +38,7 @@
 #import "ios/chrome/browser/intelligence/actor/tools/model/actor_tool_factory.h"
 #import "ios/chrome/browser/intelligence/actor/tools/model/actor_tool_request.h"
 #import "ios/chrome/browser/intelligence/actor/tools/utils/logging_util.h"
+#import "ios/chrome/browser/intelligence/actor/tools/utils/profile_context_resolver.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/browser/browser_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
@@ -77,16 +79,20 @@ std::string ActorTaskStateToString(ActorTaskState state) {
 // Returns the control state corresponding to `task_state`.
 ActorControlState ControlStateForTaskState(ActorTaskState task_state) {
   switch (task_state) {
+    case ActorTaskState::kInit:
     case ActorTaskState::kActing:
     case ActorTaskState::kReflecting:
     case ActorTaskState::kWaitingOnUser:
       return ActorControlState::kActorControlled;
-    case ActorTaskState::kInit:
-      return ActorControlState::kInactive;
-    // TODO(crbug.com/580899072): Add all states and remove the default case.
-    default:
+    case ActorTaskState::kPausedByUser:
+      return ActorControlState::kUserControlled;
+    case ActorTaskState::kPausedByActor:
+    case ActorTaskState::kCancelled:
+    case ActorTaskState::kFinished:
+    case ActorTaskState::kFailed:
       return ActorControlState::kInactive;
   }
+  NOTREACHED();
 }
 
 // Posts `callback` with a single `code` result. Posted so that callers are
@@ -96,9 +102,18 @@ void PostActReply(ActCallback callback, mojom::ActionResultCode code) {
       FROM_HERE, base::BindOnce(std::move(callback), MakeActionResults(code)));
 }
 
+// Maps an `InterventionDelegateError` to the corresponding `InterventionError`.
+InterventionError ToInterventionError(InterventionDelegateError error) {
+  switch (error) {
+    case InterventionDelegateError::kUnsupported:
+      return InterventionError::kDelegateUnsupported;
+  }
+  NOTREACHED();
+}
+
 // Posts `callback` with `result`, so that callers are never re-entered.
-void PostInterruptReply(ActorTaskResultCallback<InterruptResponse> callback,
-                        ActorTaskResult<InterruptResponse> result) {
+void PostInterruptReply(InterventionResultCallback<InterruptReply> callback,
+                        InterventionResult<InterruptReply> result) {
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(std::move(callback), std::move(result)));
 }
@@ -142,6 +157,7 @@ ActorTask::ActorTask(ActorTaskId task_id,
                      bool allow_incognito_web_states,
                      AggregatedJournal* journal,
                      ActorToolFactory* tool_factory,
+                     const ProfileContextResolver* profile_context_resolver,
                      BrowserList* browser_list,
                      const ActorEnterprisePolicyCheckerIOS* policy_checker,
                      base::OnceClosure on_stopped)
@@ -152,10 +168,12 @@ ActorTask::ActorTask(ActorTaskId task_id,
       allow_incognito_web_states_(allow_incognito_web_states),
       journal_(journal),
       tool_factory_(tool_factory),
+      profile_context_resolver_(profile_context_resolver),
       policy_checker_(policy_checker),
       on_stopped_(std::move(on_stopped)) {
   CHECK(journal);
   CHECK(tool_factory);
+  CHECK(profile_context_resolver);
   CHECK(browser_list);
   CHECK(on_stopped_);
   // TODO(crbug.com/504704411): Allow incognito WebStates.
@@ -226,12 +244,24 @@ void ActorTask::Act(std::vector<std::unique_ptr<ActorToolRequest>> actions,
     return;
   }
   // TODO(crbug.com/503054406): Reject `Act()` in other invalid states (e.g.
-  // paused with `kTaskPaused`, `kWaitingOnUser`).
+  // `kWaitingOnUser`).
   if (HasPendingOperation()) {
     constexpr mojom::ActionResultCode kRejectionCode =
         mojom::ActionResultCode::kExecutionEngineExistingAction;
     LogActRejection(*journal_, task_id_, "ActorTask::Act", kRejectionCode);
     PostActReply(std::move(callback), kRejectionCode);
+    return;
+  }
+
+  // Held without executing the actions: the reply tells the caller the task
+  // was paused once the user resumes it.
+  if (state_ == ActorTaskState::kPausedByUser) {
+    pending_act_.emplace(std::move(callback));
+    return;
+  }
+  if (owes_pause_notice_) {
+    owes_pause_notice_ = false;
+    PostActReply(std::move(callback), mojom::ActionResultCode::kTaskPaused);
     return;
   }
 
@@ -243,7 +273,7 @@ void ActorTask::Act(std::vector<std::unique_ptr<ActorToolRequest>> actions,
 
   engine_->Act(std::move(actions),
                base::BindOnce(&ActorTask::OnActCompleted,
-                              weak_ptr_factory_.GetWeakPtr()));
+                              operation_weak_ptr_factory_.GetWeakPtr()));
 }
 
 bool ActorTask::HasPendingOperation() const {
@@ -268,9 +298,7 @@ void ActorTask::AddControlledWebState(web::WebState* web_state) {
     if (engine_) {
       policy_deciders_[web_state->GetUniqueIdentifier()] =
           std::make_unique<ActorWebStatePolicyDecider>(
-              web_state,
-              tool_factory_->profile_context_resolver()
-                  .GetOriginGatingService(),
+              web_state, profile_context_resolver_->GetOriginGatingService(),
               engine_->GetOriginGatingCheckerId(), task_id_,
               base::BindRepeating(&ActorTask::OnNavigationBlocked,
                                   weak_ptr_factory_.GetWeakPtr()));
@@ -295,10 +323,13 @@ void ActorTask::Stop(ActorTaskStoppedReason stop_reason) {
   if (IsCompleted()) {
     return;
   }
-  // Cancel first so any `Act()` reply is posted before the state transition.
-  CancelOngoingActions(mojom::ActionResultCode::kTaskWentAway);
+  // The task stops, so its task-wide callbacks are cancelled too.
+  weak_ptr_factory_.InvalidateWeakPtrs();
+  // Replied first so that any reply is posted before the state transition.
+  CancelOngoingOperationAndReply();
   policy_deciders_.clear();
   SetInterventionDelegate(nil);
+  navigation_confirmation_callback_.Reset();
   // TODO(crbug.com/576290373): Map `stop_reason` to the corresponding terminal
   // `ActorTaskState` (`kFinished`, `kFailed`, `kCancelled`) instead of
   // hardcoding `kCancelled`.
@@ -309,24 +340,35 @@ void ActorTask::Stop(ActorTaskStoppedReason stop_reason) {
                        stop_reason == ActorTaskStoppedReason::kStoppedByUser;
   background_worker_->OnStopped(success);
 
-  // TODO(crbug.com/565875367): Remove once observers migrate to
-  // `ActorTaskLifecycleObserver`.
-  const ActorTaskId task_id = task_id_;
-  const ActorTaskState final_state = state_;
-  [observers_ postNotification:^(id<ActorTaskUpdatesObserver> observers) {
-    [observers actorTaskDidStopWithID:task_id finalState:final_state];
-  }];
-
   std::move(on_stopped_).Run();
 }
 
-void ActorTask::Pause(bool from_actor) {
-  // TODO(crbug.com/567039302): Implement and test user-triggered pause.
-  // TODO(crbug.com/567040651): Implement and test actor-triggered pause.
+void ActorTask::Pause() {
+  if (!CanBePaused()) {
+    return;
+  }
+  owes_pause_notice_ = true;
+  CancelOngoingOperation();
+  SetState(ActorTaskState::kPausedByUser);
 }
 
 void ActorTask::Resume() {
-  // TODO(crbug.com/567039302): Implement and test.
+  if (state_ != ActorTaskState::kPausedByUser) {
+    return;
+  }
+  // Replies are posted before the state notification so that the caller sees
+  // the result before observers see the transition.
+  if (std::optional<PendingAct> held_act =
+          std::exchange(pending_act_, std::nullopt)) {
+    owes_pause_notice_ = false;
+    PostActReply(std::move(held_act->callback),
+                 mojom::ActionResultCode::kTaskPaused);
+  } else if (pending_interrupt_) {
+    owes_pause_notice_ = false;
+    PostInterruptReply(std::move(pending_interrupt_),
+                       InterruptReply::PausedAndResumed());
+  }
+  SetState(ActorTaskState::kReflecting);
 }
 
 void ActorTask::SetInterventionDelegate(
@@ -340,10 +382,27 @@ void ActorTask::SetInterventionDelegate(
 
 void ActorTask::Interrupt(
     const InterruptRequest& request,
-    ActorTaskResultCallback<InterruptResponse> on_response) {
-  if (!CanBeInterrupted() || HasPendingOperation()) {
+    InterventionResultCallback<InterruptReply> on_response) {
+  if (IsCompleted() || HasPendingOperation()) {
     PostInterruptReply(std::move(on_response),
-                       base::unexpected(ActorTaskError::kRejected));
+                       base::unexpected(InterventionError::kTaskRejected));
+    return;
+  }
+  // Held without prompting: the reply tells the caller the task was paused
+  // once the user resumes it.
+  if (state_ == ActorTaskState::kPausedByUser) {
+    pending_interrupt_ = std::move(on_response);
+    return;
+  }
+  if (!CanBeInterrupted()) {
+    PostInterruptReply(std::move(on_response),
+                       base::unexpected(InterventionError::kTaskRejected));
+    return;
+  }
+  if (owes_pause_notice_) {
+    owes_pause_notice_ = false;
+    PostInterruptReply(std::move(on_response),
+                       InterruptReply::PausedAndResumed());
     return;
   }
   std::visit(
@@ -385,6 +444,7 @@ bool ActorTask::CanBeInterrupted() const {
 
 void ActorTask::EnterWaitingOnUser() {
   engine_->PauseOngoingActions();
+  load_timeout_timer_.Stop();
   SetState(ActorTaskState::kWaitingOnUser);
 }
 
@@ -394,15 +454,23 @@ void ActorTask::ExitWaitingOnUser(ActorTaskState resumed_state) {
   }
   SetState(resumed_state);
   engine_->DidUninterruptTask();
+  if (resumed_state == ActorTaskState::kActing && pending_act_ &&
+      pending_act_->deferred_results) {
+    if (scoped_web_state_observations_.IsObservingAnySource()) {
+      StartPageLoadTimeout();
+    } else {
+      FinishDeferredAct();
+    }
+  }
 }
 
 void ActorTask::InterruptFor(
     const ConfirmationInterrupt& confirmation,
-    ActorTaskResultCallback<InterruptResponse> on_response) {
+    InterventionResultCallback<InterruptReply> on_response) {
   if (confirmation.title.empty() || confirmation.button_text.empty() ||
       !intervention_delegate_) {
     PostInterruptReply(std::move(on_response),
-                       base::unexpected(ActorTaskError::kRejected));
+                       base::unexpected(InterventionError::kTaskRejected));
     return;
   }
   EnterWaitingOnUser();
@@ -414,10 +482,10 @@ void ActorTask::ShowInterruptConfirmation(
     const ConfirmationInterrupt& confirmation) {
   // Posted so that a delegate completing synchronously never re-enters the
   // task.
-  void (^completion)(void) =
+  ActorConfirmationCallback callback =
       base::CallbackToBlock(base::BindPostTaskToCurrentDefault(
           base::BindOnce(&ActorTask::OnInterruptConfirmationResolved,
-                         weak_ptr_factory_.GetWeakPtr())));
+                         operation_weak_ptr_factory_.GetWeakPtr())));
 
   NSString* subtitle = confirmation.subtitle.empty()
                            ? nil
@@ -428,17 +496,79 @@ void ActorTask::ShowInterruptConfirmation(
                               subtitle:subtitle
                             buttonText:base::SysUTF8ToNSString(
                                            confirmation.button_text)
-                     completionHandler:completion];
+                              callback:callback];
 }
 
-void ActorTask::OnInterruptConfirmationResolved() {
-  // Only `Stop()` can move the task out of `kWaitingOnUser` before the user
-  // confirms, and `Stop()` invalidates the weak pointer, cancelling this call.
+void ActorTask::OnInterruptConfirmationResolved(
+    InterventionDelegateResult<void> result) {
+  if (!result.has_value()) {
+    ResolveInterrupt(base::unexpected(ToInterventionError(result.error())));
+    return;
+  }
+  ResolveInterrupt(InterruptReply::Confirmed());
+}
+
+void ActorTask::InterruptFor(
+    const ClarificationInterrupt& clarification,
+    InterventionResultCallback<InterruptReply> on_response) {
+  if (clarification.message.empty() || !intervention_delegate_) {
+    PostInterruptReply(std::move(on_response),
+                       base::unexpected(InterventionError::kTaskRejected));
+    return;
+  }
+  EnterWaitingOnUser();
+  pending_interrupt_ = std::move(on_response);
+  ShowInterruptClarification(clarification);
+}
+
+void ActorTask::ShowInterruptClarification(
+    const ClarificationInterrupt& clarification) {
+  // Posted so that a delegate answering synchronously never re-enters the task.
+  ActorClarificationCallback callback =
+      base::CallbackToBlock(base::BindPostTaskToCurrentDefault(
+          base::BindOnce(&ActorTask::OnInterruptClarificationResolved,
+                         operation_weak_ptr_factory_.GetWeakPtr())));
+  [intervention_delegate_ actorTask:task_id_
+      requestClarificationWithMessage:base::SysUTF8ToNSString(
+                                          clarification.message)
+                             callback:callback];
+}
+
+void ActorTask::OnInterruptClarificationResolved(
+    InterventionDelegateResult<NSString*> result) {
+  if (!result.has_value()) {
+    ResolveInterrupt(base::unexpected(ToInterventionError(result.error())));
+    return;
+  }
+  ResolveInterrupt(
+      InterruptReply::Answered(base::SysNSStringToUTF8(result.value())));
+}
+
+void ActorTask::ResolveInterrupt(InterventionResult<InterruptReply> result) {
+  // Only `Stop()` and `Pause()` can move the task out of `kWaitingOnUser`
+  // before the delegate replies, and both invalidate the weak pointer,
+  // cancelling the delegate's callback.
   CHECK_EQ(state_, ActorTaskState::kWaitingOnUser);
   CHECK(pending_interrupt_);
-  PostInterruptReply(std::move(pending_interrupt_),
-                     InterruptResponse::kConfirmed);
+  PostInterruptReply(std::move(pending_interrupt_), std::move(result));
   ExitWaitingOnUser(ActorTaskState::kReflecting);
+}
+
+bool ActorTask::CanBePaused() const {
+  switch (state_) {
+    case ActorTaskState::kInit:
+    case ActorTaskState::kActing:
+    case ActorTaskState::kReflecting:
+    case ActorTaskState::kWaitingOnUser:
+      return true;
+    case ActorTaskState::kPausedByActor:
+    case ActorTaskState::kPausedByUser:
+    case ActorTaskState::kCancelled:
+    case ActorTaskState::kFinished:
+    case ActorTaskState::kFailed:
+      return false;
+  }
+  NOTREACHED();
 }
 
 bool ActorTask::IsControllingWebState(web::WebState* web_state) const {
@@ -464,6 +594,11 @@ AggregatedJournal& ActorTask::GetJournal() const {
 ActorToolFactory& ActorTask::GetToolFactory() const {
   CHECK(tool_factory_);
   return *tool_factory_;
+}
+
+const ProfileContextResolver& ActorTask::profile_context_resolver() const {
+  CHECK(profile_context_resolver_);
+  return *profile_context_resolver_;
 }
 
 bool ActorTask::IsWindowIdValid(int32_t window_id) {
@@ -582,20 +717,31 @@ void ActorTask::SetState(ActorTaskState new_state) {
   }];
 }
 
-void ActorTask::CancelOngoingActions(mojom::ActionResultCode reason) {
+void ActorTask::CancelOngoingOperationAndReply() {
+  CancelOngoingOperation();
+  if (std::optional<PendingAct> pending_act =
+          std::exchange(pending_act_, std::nullopt)) {
+    PostActReply(std::move(pending_act->callback),
+                 mojom::ActionResultCode::kTaskWentAway);
+  }
+  if (pending_interrupt_) {
+    PostInterruptReply(std::move(pending_interrupt_),
+                       base::unexpected(InterventionError::kTaskWentAway));
+  }
+}
+
+void ActorTask::CancelOngoingOperation() {
   // Invalidate first so `CancelOngoingAndPendingActions` does not call back.
-  weak_ptr_factory_.InvalidateWeakPtrs();
+  operation_weak_ptr_factory_.InvalidateWeakPtrs();
   engine_->CancelOngoingAndPendingActions(
       ActorEngine::EngineResult::kCancelled);
   scoped_web_state_observations_.RemoveAllObservations();
   load_timeout_timer_.Stop();
-  if (std::optional<PendingAct> pending_act =
-          std::exchange(pending_act_, std::nullopt)) {
-    PostActReply(std::move(pending_act->callback), reason);
+  if (pending_act_) {
+    pending_act_->deferred_results.reset();
   }
-  if (pending_interrupt_) {
-    PostInterruptReply(std::move(pending_interrupt_),
-                       base::unexpected(ActorTaskError::kTaskWentAway));
+  if (pending_navigation_confirmation_callback_) {
+    std::move(pending_navigation_confirmation_callback_).Run(false);
   }
 }
 
@@ -623,10 +769,14 @@ bool ActorTask::ObserveLoadingWebStates() {
 
 void ActorTask::DeferActCompletion(std::vector<ActionResult> results) {
   pending_act_->deferred_results = std::move(results);
+  StartPageLoadTimeout();
+}
 
-  load_timeout_timer_.Start(FROM_HERE, kPageLoadTimeout,
-                            base::BindOnce(&ActorTask::OnPageLoadedTimeout,
-                                           weak_ptr_factory_.GetWeakPtr()));
+void ActorTask::StartPageLoadTimeout() {
+  load_timeout_timer_.Start(
+      FROM_HERE, kPageLoadTimeout,
+      base::BindOnce(&ActorTask::OnPageLoadedTimeout,
+                     operation_weak_ptr_factory_.GetWeakPtr()));
 }
 
 void ActorTask::FinishAct(std::vector<ActionResult> results) {
@@ -657,7 +807,8 @@ void ActorTask::OnWebStateFinishedLoading(web::WebState* web_state) {
   }
   scoped_web_state_observations_.RemoveObservation(web_state);
 
-  if (scoped_web_state_observations_.IsObservingAnySource()) {
+  if (scoped_web_state_observations_.IsObservingAnySource() ||
+      state_ == ActorTaskState::kWaitingOnUser) {
     return;
   }
 
@@ -719,6 +870,85 @@ void ActorTask::OnNavigationBlocked(mojom::ActionResultCode code) {
     pending_act_->deferred_results->back() =
         ActionResult(ToolExecutionResult(code));
   }
+}
+
+void ActorTask::SetNavigationConfirmationCallback(
+    NavigationConfirmationCallback callback) {
+  navigation_confirmation_callback_ = std::move(callback);
+}
+
+void ActorTask::ConfirmNavigationToOrigin(
+    const url::Origin& navigation_origin,
+    NavigationConfirmationDecisionCallback callback) {
+  if (!navigation_confirmation_callback_ || IsCompleted()) {
+    std::move(callback).Run(false);
+    return;
+  }
+  NavigationConfirmationDecisionCallback guarded_callback = base::BindOnce(
+      [](base::WeakPtr<ActorTask> weak_self,
+         NavigationConfirmationDecisionCallback inner_callback,
+         bool permission_granted) {
+        std::move(inner_callback)
+            .Run(weak_self && weak_self->navigation_confirmation_callback_ &&
+                 !weak_self->IsCompleted() && permission_granted);
+      },
+      weak_ptr_factory_.GetWeakPtr(), std::move(callback));
+  // Posted so that a callback completing synchronously never re-enters the
+  // task.
+  navigation_confirmation_callback_.Run(
+      navigation_origin,
+      base::BindPostTaskToCurrentDefault(std::move(guarded_callback)));
+}
+
+void ActorTask::RequestUserConfirmationForNavigation(
+    const url::Origin& navigation_origin,
+    UserConfirmationDialogDecisionCallback callback) {
+  if (state_ != ActorTaskState::kActing || !intervention_delegate_) {
+    std::move(callback).Run(false);
+    return;
+  }
+  CHECK(!pending_navigation_confirmation_callback_);
+
+  pending_navigation_confirmation_callback_ = std::move(callback);
+  EnterWaitingOnUser();
+
+  std::u16string formatted_origin =
+      url_formatter::FormatOriginForSecurityDisplay(
+          navigation_origin, url_formatter::SchemeDisplay::OMIT_HTTP_AND_HTTPS);
+
+  // Posted so that a delegate completing synchronously never re-enters the
+  // task.
+  ActorNavigationConfirmationCallback delegate_callback =
+      base::CallbackToBlock(base::BindPostTaskToCurrentDefault(
+          base::BindOnce(&ActorTask::OnNavigationUserConfirmationResolved,
+                         operation_weak_ptr_factory_.GetWeakPtr())));
+
+  [intervention_delegate_ actorTask:task_id_
+      requestNavigationConfirmationForDomain:base::SysUTF16ToNSString(
+                                                 formatted_origin)
+                                    callback:delegate_callback];
+}
+
+void ActorTask::OnNavigationUserConfirmationResolved(
+    InterventionDelegateResult<bool> result) {
+  CHECK_EQ(state_, ActorTaskState::kWaitingOnUser);
+  CHECK(pending_navigation_confirmation_callback_);
+
+  UserConfirmationDialogDecisionCallback callback =
+      std::move(pending_navigation_confirmation_callback_);
+  const bool permission_granted = result.value_or(false);
+
+  if (!permission_granted) {
+    OnNavigationBlocked(mojom::ActionResultCode::kTriggeredNavigationBlocked);
+  }
+
+  // Queue the policy decision before `ExitWaitingOnUser()` posts any deferred
+  // tool completion so FIFO sequence order delivers the decision to WebKit
+  // first. `ExitWaitingOnUser()` transitions synchronously to `kActing` before
+  // the posted decision runs.
+  std::move(callback).Run(permission_granted);
+
+  ExitWaitingOnUser(ActorTaskState::kActing);
 }
 
 #pragma mark - ActorTaskBackgroundWorker::TaskStateDelegate

@@ -5,6 +5,7 @@
 #include "components/contextual_search/internal/composebox_query_controller.h"
 
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -12,6 +13,7 @@
 #include "base/base64url.h"
 #include "base/memory/raw_ref.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/scoped_observation.h"
 #include "base/test/bind.h"
 #include "base/test/icu_test_util.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -617,6 +619,24 @@ class ComposeboxQueryControllerTest
     return proto;
   }
 
+  // Creates the search URL for the query "hello" with `type`.
+  GURL CreateSearchUrlForType(
+      ComposeboxQueryController::SearchUrlType type,
+      std::vector<base::UnguessableToken> file_tokens = {},
+      std::map<std::string, std::string> additional_params = {}) {
+    auto search_url_request_info =
+        std::make_unique<CreateSearchUrlRequestInfo>();
+    search_url_request_info->query_text = "hello";
+    search_url_request_info->query_start_time = kTestQueryStartTime;
+    search_url_request_info->search_url_type = type;
+    search_url_request_info->file_tokens = std::move(file_tokens);
+    search_url_request_info->additional_params = std::move(additional_params);
+    base::test::TestFuture<GURL> url_future;
+    controller().CreateSearchUrl(std::move(search_url_request_info),
+                                 url_future.GetCallback());
+    return url_future.Take();
+  }
+
  protected:
   signin::IdentityTestEnvironment* identity_test_env() {
     return &identity_test_env_;
@@ -1196,7 +1216,6 @@ TEST_F(ComposeboxQueryControllerTest,
   EXPECT_EQ(controller().get_num_context_uploading(), 0);
   EXPECT_FALSE(controller().is_any_context_uploading());
 
-  EXPECT_TRUE(url_future.IsReady());
   ASSERT_TRUE(url_future.Wait());
   GURL aim_url = url_future.Take();
   EXPECT_FALSE(aim_url.is_empty());
@@ -1243,7 +1262,6 @@ TEST_F(ComposeboxQueryControllerTest,
   EXPECT_EQ(controller().get_num_context_uploading(), 0);
   EXPECT_FALSE(controller().is_any_context_uploading());
 
-  EXPECT_TRUE(url_future.IsReady());
   ASSERT_TRUE(url_future.Wait());
   GURL aim_url = url_future.Take();
   EXPECT_FALSE(aim_url.is_empty());
@@ -1294,7 +1312,6 @@ TEST_F(ComposeboxQueryControllerTest, CreateSearchUrl_ClearFilesResetsFiles) {
 
   controller().ClearFiles();
 
-  EXPECT_TRUE(url_future.IsReady());
   EXPECT_FALSE(controller().has_stashed_search_url_request());
   EXPECT_EQ(controller().get_num_context_uploading(), 0);
   EXPECT_FALSE(controller().is_any_context_uploading());
@@ -1350,6 +1367,43 @@ TEST_F(ComposeboxQueryControllerTest,
 }
 
 TEST_F(ComposeboxQueryControllerTest,
+       CreateSearchUrl_SrpWaitsForUploadsWithNonBlockingUrlNavigation) {
+  CreateController(
+      /*send_lns_surface=*/false,
+      /*suppress_lns_surface_param_if_no_image=*/true,
+      /*enable_viewport_images=*/true,
+      /*use_separate_request_ids_for_viewport_images=*/false,
+      /*enable_cluster_info_ttl=*/false,
+      /*prioritize_suggestions_for_the_first_attached_document=*/false,
+      /*attach_page_title_and_url_to_suggest_requests=*/false,
+      /*enable_send_vit_for_single_context_next_queries=*/true,
+      /*enable_send_raw_file_media_types=*/false,
+      /*enable_only_send_aai_for_modality_chips=*/true,
+      /*exclude_raw_and_drive_files=*/true,
+      /*enable_contextual_tasks_upload_chunking=*/false,
+      /*enable_non_blocking_url_navigation=*/true);
+  controller().InitializeIfNeeded();
+
+  const base::UnguessableToken file_token = base::UnguessableToken::Create();
+  StartPdfFileUploadFlow(file_token,
+                         /*file_data=*/std::vector<uint8_t>());
+  EXPECT_TRUE(controller().is_any_context_uploading());
+
+  std::unique_ptr<CreateSearchUrlRequestInfo> search_url_request_info =
+      std::make_unique<CreateSearchUrlRequestInfo>();
+  search_url_request_info->query_text = "test";
+  search_url_request_info->query_start_time = kTestQueryStartTime;
+  search_url_request_info->search_url_type =
+      ComposeboxQueryController::SearchUrlType::kSrp;
+  base::test::TestFuture<GURL> url_future;
+  controller().CreateSearchUrl(std::move(search_url_request_info),
+                               url_future.GetCallback());
+
+  EXPECT_FALSE(url_future.IsReady());
+  EXPECT_TRUE(controller().has_stashed_search_url_request());
+}
+
+TEST_F(ComposeboxQueryControllerTest,
        CreateSearchUrl_ReplaceStashedQueryUrlRequestByStartFileUpload) {
   // Act: Start the session.
   controller().InitializeIfNeeded();
@@ -1389,7 +1443,6 @@ TEST_F(ComposeboxQueryControllerTest,
   EXPECT_FALSE(controller().has_stashed_search_url_request());
   EXPECT_EQ(controller().get_num_context_uploading(), 1);
   EXPECT_TRUE(controller().is_any_context_uploading());
-  EXPECT_TRUE(url_future.IsReady());
   GURL aim_url = url_future.Take();
   EXPECT_TRUE(aim_url.is_empty());
 
@@ -1423,7 +1476,6 @@ TEST_F(ComposeboxQueryControllerTest,
   EXPECT_EQ(controller().get_num_context_uploading(), 0);
   EXPECT_FALSE(controller().is_any_context_uploading());
 
-  EXPECT_TRUE(url_future_2.IsReady());
   GURL aim_url_2 = url_future_2.Take();
   EXPECT_FALSE(aim_url_2.is_empty());
 }
@@ -1543,15 +1595,108 @@ TEST_F(ComposeboxQueryControllerTest,
   // Act: Start a second file upload, which supersedes the stashed request.
   StartImageFileUploadFlow(file_token_2, image_bytes, image_options);
 
-  // Assert: The stale request completes immediately with an empty URL, and
+  // Assert: The stale request completes with an empty URL asynchronously, and
   // only the new upload is pending.
-  ASSERT_TRUE(url_future.IsReady());
-  EXPECT_TRUE(url_future.Take().is_empty());
   EXPECT_FALSE(controller().has_stashed_search_url_request());
+  EXPECT_TRUE(url_future.Take().is_empty());
   EXPECT_THAT(controller().get_pending_context_uploads_for_testing(),
               testing::Contains(file_token_2));
   EXPECT_THAT(controller().get_pending_context_uploads_for_testing(),
               testing::Not(testing::Contains(file_token)));
+}
+
+TEST_F(ComposeboxQueryControllerTest,
+       StartFileUploadFlow_ControllerDestroyedDuringStashedSearchUrlCallback) {
+  const base::UnguessableToken file_token = base::UnguessableToken::Create();
+  const base::UnguessableToken file_token_2 = base::UnguessableToken::Create();
+
+  controller().InitializeIfNeeded();
+  lens::ImageEncodingOptions image_options{.max_size = 1000000,
+                                           .max_height = 1000,
+                                           .max_width = 1000,
+                                           .compression_quality = 30};
+  std::vector<uint8_t> image_bytes;
+  StartImageFileUploadFlow(file_token, image_bytes, image_options);
+  WaitForClusterInfo();
+  ASSERT_TRUE(controller().is_any_context_uploading());
+
+  base::WeakPtr<ContextualSearchContextController> weak_controller =
+      controller().AsWeakPtr();
+  auto search_url_request_info = std::make_unique<CreateSearchUrlRequestInfo>();
+  search_url_request_info->query_text = "test";
+  search_url_request_info->query_start_time = kTestQueryStartTime;
+
+  base::RunLoop run_loop;
+  bool callback_called = false;
+  GURL received_url;
+  controller().CreateSearchUrl(std::move(search_url_request_info),
+                               base::BindLambdaForTesting([&](GURL url) {
+                                 callback_called = true;
+                                 received_url = std::move(url);
+                                 ResetController();
+                                 run_loop.Quit();
+                               }));
+  ASSERT_TRUE(controller().has_stashed_search_url_request());
+
+  // Starting a second upload supersedes the stashed search URL request. The
+  // failure callback is posted asynchronously so it cannot destroy the
+  // controller mid-`StartFileUploadFlow()`.
+  StartImageFileUploadFlow(file_token_2, image_bytes, image_options);
+  EXPECT_FALSE(callback_called);
+  EXPECT_TRUE(weak_controller);
+
+  run_loop.Run();
+  EXPECT_TRUE(callback_called);
+  EXPECT_TRUE(received_url.is_empty());
+  EXPECT_FALSE(weak_controller);
+}
+
+TEST_F(ComposeboxQueryControllerTest,
+       DeleteFile_ControllerDestroyedDuringStashedSearchUrlCallback) {
+  const base::UnguessableToken file_token = base::UnguessableToken::Create();
+
+  controller().InitializeIfNeeded();
+  lens::ImageEncodingOptions image_options{.max_size = 1000000,
+                                           .max_height = 1000,
+                                           .max_width = 1000,
+                                           .compression_quality = 30};
+  std::vector<uint8_t> image_bytes;
+  StartImageFileUploadFlow(file_token, image_bytes, image_options);
+  WaitForClusterInfo();
+  ASSERT_TRUE(controller().is_any_context_uploading());
+
+  base::WeakPtr<ContextualSearchContextController> weak_controller =
+      controller().AsWeakPtr();
+  auto search_url_request_info = std::make_unique<CreateSearchUrlRequestInfo>();
+  search_url_request_info->query_text = "test";
+  search_url_request_info->query_start_time = kTestQueryStartTime;
+  search_url_request_info->file_tokens = {file_token};
+
+  base::RunLoop run_loop;
+  bool callback_called = false;
+  bool deleted_file_absent_in_callback = false;
+  GURL received_url;
+  controller().CreateSearchUrl(std::move(search_url_request_info),
+                               base::BindLambdaForTesting([&](GURL url) {
+                                 callback_called = true;
+                                 deleted_file_absent_in_callback =
+                                     controller().GetFileInfo(file_token) ==
+                                     nullptr;
+                                 received_url = std::move(url);
+                                 ResetController();
+                                 run_loop.Quit();
+                               }));
+  ASSERT_TRUE(controller().has_stashed_search_url_request());
+
+  EXPECT_TRUE(controller().DeleteFile(file_token));
+  EXPECT_FALSE(callback_called);
+  EXPECT_TRUE(weak_controller);
+
+  run_loop.Run();
+  EXPECT_TRUE(callback_called);
+  EXPECT_TRUE(deleted_file_absent_in_callback);
+  EXPECT_FALSE(received_url.is_empty());
+  EXPECT_FALSE(weak_controller);
 }
 
 TEST_F(ComposeboxQueryControllerTest,
@@ -1656,6 +1801,10 @@ TEST_F(ComposeboxQueryControllerTest, UploadImageFileRequestSuccess) {
                 .request_id()
                 .media_type(),
             lens::LensOverlayRequestId::MEDIA_TYPE_DEFAULT_IMAGE);
+  EXPECT_FALSE(controller()
+                   .last_sent_file_upload_request()
+                   ->objects_request()
+                   .process_image_async());
   // Check that the vsrid matches that for an image upload.
   EXPECT_EQ(controller()
                 .GetFileInfoForTesting(file_token)
@@ -1689,6 +1838,34 @@ TEST_F(ComposeboxQueryControllerTest, UploadImageFileRequestSuccess) {
   auto suggest_inputs = controller().CreateSuggestInputs({file_token});
   EXPECT_EQ(suggest_inputs->search_session_id(), kTestSearchSessionId);
   EXPECT_TRUE(suggest_inputs->send_gsession_vsrid_for_contextual_suggest());
+}
+
+TEST_F(ComposeboxQueryControllerTest,
+       UploadImageFileRequestWithProcessImageAsyncEnabled) {
+  controller().InitializeIfNeeded();
+
+  const base::UnguessableToken file_token = base::UnguessableToken::Create();
+  auto input_data = std::make_unique<lens::ContextualInputData>();
+  input_data->primary_content_type = lens::MimeType::kImage;
+  input_data->context_input = std::vector<lens::ContextualInput>();
+  input_data->context_input->push_back(
+      lens::ContextualInput(CreateJPGBytes(100, 100), lens::MimeType::kImage));
+  input_data->process_image_async = true;
+
+  lens::ImageEncodingOptions image_options{.max_size = 1000000,
+                                           .max_height = 1000,
+                                           .max_width = 1000,
+                                           .compression_quality = 30};
+  controller().StartFileUploadFlow(file_token, std::move(input_data),
+                                   image_options);
+
+  WaitForClusterInfo();
+  WaitForFileUpload(file_token, lens::MimeType::kImage);
+
+  std::optional<lens::LensOverlayServerRequest> last_request =
+      controller().last_sent_file_upload_request();
+  ASSERT_TRUE(last_request.has_value());
+  EXPECT_TRUE(last_request->objects_request().process_image_async());
 }
 
 TEST_F(ComposeboxQueryControllerTest,
@@ -3339,6 +3516,53 @@ TEST_F(ComposeboxQueryControllerTest,
                 .media_type(),
             lens::LensOverlayRequestId::MEDIA_TYPE_PDF_AND_IMAGE);
   EXPECT_TRUE(viewport_upload_request->process_image_for_aim());
+  EXPECT_FALSE(
+      viewport_upload_request->objects_request().process_image_async());
+}
+
+TEST_F(ComposeboxQueryControllerTest,
+       UploadPageContextWithViewportProcessImageAsyncEnabled) {
+  controller().InitializeIfNeeded();
+
+  const base::UnguessableToken file_token = base::UnguessableToken::Create();
+  auto input_data = std::make_unique<lens::ContextualInputData>();
+  input_data->primary_content_type = lens::MimeType::kAnnotatedPageContent;
+  input_data->context_input = std::vector<lens::ContextualInput>();
+  input_data->context_input->push_back(lens::ContextualInput(
+      std::vector<uint8_t>(), lens::MimeType::kAnnotatedPageContent));
+  SkBitmap bitmap;
+  bitmap.allocN32Pixels(100, 100);
+  bitmap.eraseColor(SK_ColorRED);
+  input_data->viewport_screenshot = bitmap;
+  input_data->process_image_async = true;
+
+  lens::ImageEncodingOptions image_options{.max_size = 1000000,
+                                           .max_height = 1000,
+                                           .max_width = 1000,
+                                           .compression_quality = 30};
+  controller().StartFileUploadFlow(file_token, std::move(input_data),
+                                   image_options);
+
+  WaitForClusterInfo();
+  WaitForFileUpload(file_token, lens::MimeType::kAnnotatedPageContent);
+
+  std::optional<lens::LensOverlayServerRequest> first_request =
+      controller().recent_sent_upload_request(0);
+  std::optional<lens::LensOverlayServerRequest> second_request =
+      controller().recent_sent_upload_request(1);
+  ASSERT_TRUE(first_request.has_value());
+  ASSERT_TRUE(second_request.has_value());
+  std::optional<lens::LensOverlayServerRequest> viewport_request =
+      first_request->objects_request().has_image_data() ? first_request
+                                                        : second_request;
+  std::optional<lens::LensOverlayServerRequest> page_content_request =
+      first_request->objects_request().has_image_data() ? second_request
+                                                        : first_request;
+
+  EXPECT_TRUE(viewport_request->objects_request().has_image_data());
+  EXPECT_TRUE(viewport_request->objects_request().process_image_async());
+  EXPECT_FALSE(page_content_request->objects_request().has_image_data());
+  EXPECT_FALSE(page_content_request->objects_request().process_image_async());
 }
 
 TEST_F(ComposeboxQueryControllerTest,
@@ -5400,6 +5624,74 @@ TEST_F(ComposeboxQueryControllerTest,
   ASSERT_EQ(contextual_inputs.inputs_size(), 1);
   EXPECT_EQ(lens::LensOverlayRequestId::MEDIA_TYPE_DEFAULT_IMAGE,
             contextual_inputs.inputs(0).request_id().media_type());
+}
+
+TEST_F(ComposeboxQueryControllerTest, SrpSearch_SendsImageAsCinptsWithoutUdm) {
+  controller().InitializeIfNeeded();
+  const base::UnguessableToken file_token = base::UnguessableToken::Create();
+  lens::ImageEncodingOptions image_options{.max_size = 1000000,
+                                           .max_height = 1000,
+                                           .max_width = 1000,
+                                           .compression_quality = 30};
+  StartImageFileUploadFlow(file_token, CreateJPGBytes(100, 100), image_options);
+  WaitForClusterInfo();
+  WaitForFileUpload(file_token, lens::MimeType::kImage);
+
+  GURL url = CreateSearchUrlForType(
+      ComposeboxQueryController::SearchUrlType::kSrp, {file_token});
+  std::string value;
+  EXPECT_FALSE(
+      net::GetValueForKeyInQuery(url, kSearchModeQueryParameterKey, &value));
+  EXPECT_FALSE(
+      net::GetValueForKeyInQuery(url, kLnsModeQueryParameterKey, &value));
+  EXPECT_FALSE(net::GetValueForKeyInQuery(url, kRequestIdParameterKey, &value));
+  EXPECT_TRUE(
+      net::GetValueForKeyInQuery(url, kSessionIdQueryParameterKey, &value));
+  EXPECT_TRUE(
+      net::GetValueForKeyInQuery(url, kAimMultiContextQueryParameter, &value));
+  lens::LensOverlayContextualInputs contextual_inputs =
+      GetContextualInputsFromUrl(url.spec());
+  ASSERT_EQ(contextual_inputs.inputs_size(), 1);
+  EXPECT_EQ(contextual_inputs.inputs(0).upload_type(),
+            lens::LensOverlayContextualInputUploadType::
+                CONTEXTUAL_INPUT_UPLOAD_TYPE_EXPLICIT);
+}
+
+TEST_F(ComposeboxQueryControllerTest, SrpSearch_TextOnlyWithoutUdm) {
+  controller().InitializeIfNeeded();
+
+  GURL url = CreateSearchUrlForType(
+      ComposeboxQueryController::SearchUrlType::kSrp, {}, {{"imgn", "1"}});
+  std::string value;
+  EXPECT_FALSE(
+      net::GetValueForKeyInQuery(url, kSearchModeQueryParameterKey, &value));
+  EXPECT_FALSE(
+      net::GetValueForKeyInQuery(url, kContextualInputsParameterKey, &value));
+  EXPECT_TRUE(net::GetValueForKeyInQuery(url, "imgn", &value));
+  EXPECT_EQ(value, "1");
+  EXPECT_TRUE(
+      net::GetValueForKeyInQuery(url, kAimMultiContextQueryParameter, &value));
+}
+
+TEST_F(ComposeboxQueryControllerTest,
+       SrpSearch_ExpiredClusterInfoSendsNoContext) {
+  controller().set_enable_cluster_info_ttl(true);
+  controller().InitializeIfNeeded();
+  const base::UnguessableToken file_token = base::UnguessableToken::Create();
+  StartPdfFileUploadFlow(file_token, /*file_data=*/std::vector<uint8_t>());
+  WaitForClusterInfo();
+  WaitForFileUpload(file_token, lens::MimeType::kPdf);
+  task_environment().FastForwardBy(base::Hours(1));
+
+  GURL url = CreateSearchUrlForType(
+      ComposeboxQueryController::SearchUrlType::kSrp, {file_token});
+  std::string value;
+  EXPECT_FALSE(
+      net::GetValueForKeyInQuery(url, kSearchModeQueryParameterKey, &value));
+  EXPECT_FALSE(
+      net::GetValueForKeyInQuery(url, kContextualInputsParameterKey, &value));
+  EXPECT_FALSE(
+      net::GetValueForKeyInQuery(url, kSessionIdQueryParameterKey, &value));
 }
 
 TEST_F(ComposeboxQueryControllerTest,

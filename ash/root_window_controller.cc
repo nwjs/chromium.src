@@ -79,7 +79,6 @@
 #include "ash/wm/workspace/workspace_layout_manager.h"
 #include "ash/wm/workspace_controller.h"
 #include "base/command_line.h"
-#include "base/debug/dump_without_crashing.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_macros.h"
@@ -268,7 +267,7 @@ void ReparentAllWindows(aura::Window* src, aura::Window* dst) {
     }
   }
 
-  const std::vector<raw_ptr<aura::Window, VectorExperimental>> mru_list =
+  const std::vector<raw_ptr<aura::Window, DanglingUntriaged>> mru_list =
       Shell::Get()->mru_window_tracker()->BuildWindowForCycleList(kAllDesks);
   for (int id : container_ids) {
     aura::Window* src_container = src->GetChildById(id);
@@ -371,18 +370,9 @@ class RootWindowTargeter : public aura::WindowTargeter {
       // adjust the location.
       bool bounded_click = ShouldConstrainMouseClick(event, has_capture_target);
       if (!has_capture_target || bounded_click) {
-        // TODO(crbug.com/462446075) : Remove this once the empty target window
-        // is identified.
-        if (window->bounds().IsEmpty()) {
-          LOG(ERROR) << " Window with empty bounds is target:"
-                     << window->GetName();
-          base::debug::DumpWithoutCrashing();
-        }
-        const gfx::Rect& window_bounds = window->bounds();
+        CHECK(!window->bounds().IsEmpty()) << window->GetName();
         gfx::Point new_location =
-            window_bounds.IsEmpty()
-                ? event->location()
-                : FitPointToBounds(event->location(), window->bounds());
+            FitPointToBounds(event->location(), window->bounds());
         // Do not change |location_f|. It's used to compute pixel position and
         // such client should know what they're doing.
         event->set_location(new_location);
@@ -1226,6 +1216,7 @@ void RootWindowController::CreateContainers() {
       kShellWindowId_PipContainer, "PipContainer", non_lock_screen_containers);
   ::wm::SetChildWindowVisibilityChangesAnimated(pip_container);
   pip_container->SetProperty(::wm::kUsesScreenCoordinatesKey, true);
+  window_util::SetChildrenUseExtendedHitRegionForWindow(pip_container);
 
   aura::Window* arc_ime_parent_container = CreateContainer(
       kShellWindowId_ArcImeWindowParentContainer, "ArcImeWindowParentContainer",

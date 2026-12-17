@@ -7,18 +7,23 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 
+#include "base/check.h"
 #include "base/command_line.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/safety_checks.h"
+#include "base/strings/strcat.h"
 #include "build/build_config.h"
 #include "content/browser/blob_storage/chrome_blob_storage_context.h"
 #include "content/browser/broadcast_channel/broadcast_channel_provider.h"
 #include "content/browser/broadcast_channel/broadcast_channel_service.h"
 #include "content/browser/code_cache/generated_code_cache_context.h"
+#include "content/browser/cross_origin_storage/cross_origin_storage_types.h"
 #include "content/browser/devtools/dedicated_worker_devtools_agent_host.h"
 #include "content/browser/devtools/devtools_instrumentation.h"
 #include "content/browser/devtools/worker_devtools_manager.h"
@@ -46,6 +51,7 @@
 #include "content/common/features.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/disallow_activation_reason.h"
 #include "content/public/browser/network_service_util.h"
 #include "content/public/browser/permission_controller.h"
 #include "content/public/browser/permission_descriptor_util.h"
@@ -54,10 +60,12 @@
 #include "content/public/common/child_process_id_util.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_switches.h"
+#include "mojo/public/cpp/bindings/message.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "mojo/public/cpp/system/message_pipe.h"
 #include "net/base/isolation_info.h"
 #include "net/cookies/cookie_setting_override.h"
+#include "net/http/http_response_headers.h"
 #include "net/storage_access_api/status.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
 #include "services/network/public/cpp/cross_origin_embedder_policy.h"
@@ -65,6 +73,7 @@
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "services/network/public/mojom/blocked_by_response_reason.mojom.h"
 #include "services/network/public/mojom/fetch_api.mojom.h"
+#include "services/network/public/mojom/url_response_head.mojom.h"
 #include "storage/browser/blob/blob_url_store_impl.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/blink/public/common/features.h"
@@ -76,6 +85,7 @@
 #include "third_party/blink/public/mojom/devtools/console_message.mojom.h"
 #include "third_party/blink/public/mojom/loader/fetch_client_settings_object.mojom.h"
 #include "third_party/blink/public/mojom/script_source_location.mojom.h"
+#include "third_party/blink/public/mojom/worker/dedicated_worker_host_factory.mojom.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -83,6 +93,40 @@
 #endif
 
 namespace content {
+
+namespace {
+
+base::flat_set<url::Origin> ComputeCreatorCosScopeCeiling(
+    DedicatedWorkerServiceImpl* service,
+    const DedicatedWorkerCreator& creator,
+    RenderFrameHostImpl* ancestor_render_frame_host) {
+  if (!base::FeatureList::IsEnabled(blink::features::kCrossOriginStorage)) {
+    return {};
+  }
+  if (std::holds_alternative<GlobalRenderFrameHostId>(creator)) {
+    if (ancestor_render_frame_host &&
+        ancestor_render_frame_host->lifecycle_state() !=
+            RenderFrameHostImpl::LifecycleStateImpl::kSpeculative &&
+        ancestor_render_frame_host->lifecycle_state() !=
+            RenderFrameHostImpl::LifecycleStateImpl::kPendingCommit &&
+        ancestor_render_frame_host->GetLastCommittedURL()
+            .SchemeIsHTTPOrHTTPS() &&
+        ancestor_render_frame_host->GetLastResponseHead()) {
+      return ParseCrossOriginStorageAllowOrigin(
+          ancestor_render_frame_host->GetLastResponseHead()->headers.get());
+    }
+    return {};
+  }
+  if (std::holds_alternative<blink::DedicatedWorkerToken>(creator)) {
+    if (DedicatedWorkerHost* parent = service->GetDedicatedWorkerHostFromToken(
+            std::get<blink::DedicatedWorkerToken>(creator))) {
+      return parent->creator_cos_scope_ceiling();
+    }
+  }
+  return {};
+}
+
+}  // namespace
 
 DedicatedWorkerHost::DedicatedWorkerHost(
     DedicatedWorkerServiceImpl* service,
@@ -119,7 +163,12 @@ DedicatedWorkerHost::DedicatedWorkerHost(
       storage_access_api_status_(storage_access_api_status),
       network_restrictions_id_(base::UnguessableToken::Create()),
       creator_network_restrictions_id_(creator_network_restrictions_id),
-      creator_policies_(creator_policies.Clone()) {
+      creator_policies_(creator_policies.Clone()),
+      creator_cos_scope_ceiling_(ComputeCreatorCosScopeCeiling(
+          service,
+          creator_,
+          RenderFrameHostImpl::From(
+              ancestor_document_.AsRenderFrameHostIfValid()))) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
   CHECK(worker_process_host_, base::NotFatalUntil::M160);
   CHECK(worker_process_host_->IsInitializedAndNotDead(),
@@ -453,6 +502,44 @@ void DedicatedWorkerHost::ReportNoBinderForInterface(const std::string& error) {
   broker_receiver_.ReportBadMessage(error + " for the dedicated worker scope");
 }
 
+DedicatedWorkerHost::DedicatedWorkerInterfaceBroker::
+    DedicatedWorkerInterfaceBroker(DedicatedWorkerHost& host)
+    : host_(host), impl_(&host) {}
+
+DedicatedWorkerHost::DedicatedWorkerInterfaceBroker::
+    ~DedicatedWorkerInterfaceBroker() = default;
+
+void DedicatedWorkerHost::DedicatedWorkerInterfaceBroker::GetInterface(
+    mojo::GenericPendingReceiver receiver) {
+  CHECK(receiver.interface_name().has_value());
+  const std::string& interface_name = *receiver.interface_name();
+  const bool bypass_killswitch =
+      interface_name == blink::mojom::DedicatedWorkerHostFactory::Name_;
+  if (!host_->VerifyScriptLoadStarted(interface_name, bypass_killswitch)) {
+    return;
+  }
+  impl_.GetInterface(std::move(receiver));
+}
+
+bool DedicatedWorkerHost::VerifyScriptLoadStarted(
+    std::string_view interface_name,
+    bool bypass_killswitch) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI);
+  if (script_load_started_) {
+    return true;
+  }
+  if (!bypass_killswitch &&
+      !base::FeatureList::IsEnabled(
+          features::kVerifyScriptLoadStartedForDedicatedWorkerBinders)) {
+    return true;
+  }
+  if (broker_receiver_.is_bound() && mojo::IsInMessageDispatch()) {
+    broker_receiver_.ReportBadMessage(
+        base::StrCat({interface_name, " called before script load started"}));
+  }
+  return false;
+}
+
 void DedicatedWorkerHost::DidStartScriptLoad(
     std::optional<WorkerScriptFetcherResult> result) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
@@ -485,8 +572,7 @@ void DedicatedWorkerHost::DidStartScriptLoad(
         worker_process_host_->GetDeprecatedID(), result->final_response_url);
   }
   if (!ChildProcessSecurityPolicyImpl::GetInstance()->CanCommitURL(
-          worker_process_host_->GetDeprecatedID(),
-          result->final_response_url)) {
+          worker_process_host_->GetID(), result->final_response_url)) {
     ScriptLoadStartFailed(network::URLLoaderCompletionStatus(net::ERR_ABORTED));
     return;
   }
@@ -694,6 +780,7 @@ void DedicatedWorkerHost::DidStartScriptLoad(
                 ukm::kInvalidSourceId);
   }
 
+  script_load_started_ = true;
   client_->OnScriptLoadStarted(
       std::move(container_info), std::move(result->main_script_load_params),
       std::move(result->subresource_loader_factories),
@@ -799,6 +886,9 @@ DedicatedWorkerHost::CreateNetworkFactoryForSubresources(
   // Worker subresources are not outermost-main-frame requests even when their
   // creator frame is outermost.
   factory_params->is_outermost_main_frame = false;
+  // The DevTools target of this worker owns the network conditions that
+  // DevTools emulates for the worker's requests.
+  factory_params->devtools_throttling_profile_id = GetToken().value();
   if (is_opaque_worker) {
     factory_params->require_cross_site_request_for_cookies = true;
     if (policy_container_host_ &&
@@ -988,13 +1078,17 @@ void DedicatedWorkerHost::CreateWebTransportConnector(
     receiver.ResetWithReason(0, "The worker script has not loaded yet.");
     return;
   }
+  // The DevTools target of this worker owns the network conditions of
+  // its requests, as for the subresource factory of the worker.
+  const base::UnguessableToken devtools_token = GetToken().value();
   mojo::MakeSelfOwnedReceiver(
       std::make_unique<WebTransportConnectorImpl>(
           worker_process_host_->GetDeprecatedID(),
           ancestor_render_frame_host->GetWeakPtr(), ancestor_document_,
           GetWorkerStorageKey().origin(),
           isolation_info_.network_anonymization_key(),
-          worker_client_security_state_->Clone(), network_restrictions_id_),
+          worker_client_security_state_->Clone(), network_restrictions_id_,
+          devtools_token),
       std::move(receiver));
 }
 
@@ -1019,21 +1113,19 @@ void DedicatedWorkerHost::BindCacheStorage(
 void DedicatedWorkerHost::CreateNestedDedicatedWorker(
     mojo::PendingReceiver<blink::mojom::DedicatedWorkerHostFactory> receiver) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
-  if (!policy_container_host_) {
-    // A non-compromised worker will always set its `policy_container_host_` in
-    // DidStartScriptLoad before it starts executing its script, and therefore
-    // will never create a nested worker without first setting
-    // `policy_container_host_`.
-    broker_receiver_.ReportBadMessage(
-        "CreateNestedDedicatedWorker called before policy_container_host_ was "
-        "set");
-    return;
-  }
   RenderFrameHost* ancestor_render_frame_host =
       ancestor_document_.AsRenderFrameHostIfValid();
   if (!ancestor_render_frame_host) {
     // The ancestor frame may have already been closed. In that case, the worker
     // will soon be terminated too, so abort the connection.
+    return;
+  }
+
+  // Disallow creating a nested worker if the ancestor document has become
+  // inactive (e.g. entered the back/forward cache), as a newly created worker
+  // would not be paused.
+  if (ancestor_render_frame_host->IsInactiveAndDisallowActivation(
+          DisallowActivationReasonId::kCreateDedicatedWorker)) {
     return;
   }
 

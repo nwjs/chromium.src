@@ -15,6 +15,7 @@
 #include "gpu/command_buffer/common/raster_cmd_enums.h"
 #include "gpu/command_buffer/common/sync_token.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
 #include "third_party/skia/include/core/SkPixmap.h"
 #include "third_party/skia/include/core/SkYUVAInfo.h"
@@ -108,7 +109,6 @@ class RasterInterface : public InterfaceBase {
   virtual void WritePixels(const gpu::Mailbox& dest_mailbox,
                            int dst_x_offset,
                            int dst_y_offset,
-                           GLenum texture_target,
                            const SkPixmap& src_sk_pixmap) = 0;
 
   // Asynchronously writes YUV pixels from caller-owned memory inside
@@ -157,67 +157,58 @@ class RasterInterface : public InterfaceBase {
           custom_raster_callback) = 0;
 
   // Starts an asynchronous readback of `source_mailbox` into caller-owned
-  // memory represented by `out`.
-  // `dst_row_bytes` is a per row stride expected in the `out` buffer.
+  // memory referenced by `dst_pixmap`.
   // |source_origin| specifies texture coordinate directions, but
-  // pixels in `out` are laid out with top-left origin.
-  // Currently supports the kRGBA_8888_SkColorType and
-  // kBGRA_8888_SkColorType color types.
-  // The memory backing `out` must remain valid until `readback_done` is called
-  // with a bool indicating if the readback was successful.
+  // pixels in `dst_pixmap` are laid out with top-left origin.
+  // Currently supports the kRGBA_8888_SkColorType, kBGRA_8888_SkColorType,
+  // kRGB_888x_SkColorType, and kBGR_888x_SkColorType color types.
+  // The memory backing `dst_pixmap` must remain valid until `readback_done` is
+  // called with a bool indicating if the readback was successful.
   // `source_size` describes dimensions of the `source_mailbox` texture.
-  // `dst_info` and `source_starting_point` describe the subregion that needs
-  // to be read.
-  // On success, `out` will contain the pixel data copied back from the GPU
-  // process.
+  // `dst_pixmap`'s dimensions and `source_starting_point` describe the
+  // subregion that needs to be read. The pixels are converted to
+  // `dst_pixmap`'s color space.
+  // On success, `dst_pixmap` will contain the pixel data copied back from the
+  // GPU process.
   virtual void ReadbackARGBPixelsAsync(
       const gpu::Mailbox& source_mailbox,
-      GLenum source_target,
       GrSurfaceOrigin source_origin,
       const gfx::Size& source_size,
       const gfx::Point& source_starting_point,
-      const SkImageInfo& dst_info,
-      GLuint dst_row_bytes,
-      base::span<uint8_t> out,
+      const SkPixmap& dst_pixmap,
       base::OnceCallback<void(bool)> readback_done) = 0;
 
   // Starts an asynchronous readback and translation of RGBA `source_mailbox`
-  // into caller-owned memory represented by `[yuv]_plane_data`. The memory
-  // backing these spans must remain valid until `readback_done` is called with
-  // a bool indicating if readback was successful. On success, the provided
-  // spans will contain pixel data in I420 format copied from `source_mailbox`
-  // in the GPU process. `release_mailbox` is called when all operations
+  // into caller-owned memory referenced by `dst_pixmaps`. The memory must
+  // remain valid until `readback_done` is called with a bool indicating if
+  // readback was successful. `release_mailbox` is called when all operations
   // requiring a valid mailbox have completed, indicating that the caller can
-  // perform any necessary cleanup.
+  // perform any necessary cleanup. The callbacks are never run before this
+  // returns. Fails unless `dst_pixmaps` is 8-bit I420 with even dimensions.
+  // The color spaces are currently ignored.
   virtual void ReadbackYUVPixelsAsync(
       const gpu::Mailbox& source_mailbox,
-      GLenum source_target,
       const gfx::Rect& source_rect,
-      const gfx::Rect& output_rect,
       bool vertically_flip_texture,
-      int y_plane_row_stride_bytes,
-      base::span<uint8_t> y_plane_data,
-      int u_plane_row_stride_bytes,
-      base::span<uint8_t> u_plane_data,
-      int v_plane_row_stride_bytes,
-      base::span<uint8_t> v_plane_data,
+      const SkYUVAPixmaps& dst_pixmaps,
+      sk_sp<SkColorSpace> dst_color_space,
       base::OnceCallback<void()> release_mailbox,
       base::OnceCallback<void(bool)> readback_done) = 0;
 
   // Synchronously does a readback of SkImage pixels for given |plane_index|
-  // from |source_mailbox| into caller-owned memory |dst_pixels|. |plane_index|
-  // applies to multiplanar textures in mailboxes, for example YUV images
-  // produced by the VideoDecoder. |plane_index| as 0 should be passed for known
-  // single-plane textures. |source_size| specifies the dimensions of the plane
-  // identified by |plane_index|.
+  // from |source_mailbox| into caller-owned memory referenced by
+  // |dst_pixmap|. |plane_index| applies to multiplanar textures in mailboxes,
+  // for example YUV images produced by the VideoDecoder. |plane_index| as 0
+  // should be passed for known single-plane textures. |source_size| specifies
+  // the dimensions of the plane identified by |plane_index|. |src_x| and
+  // |src_y| specify the top-left corner of the region to be read, whose size
+  // is the size of |dst_pixmap|.
   virtual bool ReadbackImagePixels(const gpu::Mailbox& source_mailbox,
                                    const gfx::Size& source_size,
-                                   const SkImageInfo& dst_info,
-                                   GLuint dst_row_bytes,
                                    int src_x,
                                    int src_y,
                                    int plane_index,
-                                   void* dst_pixels) = 0;
+                                   const SkPixmap& dst_pixmap) = 0;
 
 // Include the auto-generated part of this class. We split this because
 // it means we can easily edit the non-auto generated parts right here in

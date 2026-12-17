@@ -5,13 +5,12 @@
 import("//build/config/chrome_build.gni")
 
 config("zstd_internal_config") {
-  if (!is_debug) {
-    # Build code using -O3.
-    configs = [
-      "//build/config/compiler:no_chromium_code",
-      "//build/config/compiler:optimize_speed",
-    ]
-  }
+  # Since we never debug zstd, always build code using -O3 (even in debug
+  # builds).
+  configs = [
+    "//build/config/compiler:no_chromium_code",
+    "//build/config/compiler:optimize_speed",
+  ]
 }
 
 config("zstd_hide_symbols") {
@@ -67,6 +66,15 @@ source_set("headers") {
     "src/lib/zstd_errors.h",
   ]
   configs += [ ":zstd_hide_symbols" ]
+
+  # Simply depend on :compress and/or :decompress.
+  #
+  # //build/linux/unbundle breaks otherwise.
+  # TODO(crbug.com/590883542): remove //net:net_deps
+  visibility = [
+    ":*",
+    "//net:net_deps",
+  ]
 }
 
 source_set("common") {
@@ -74,6 +82,7 @@ source_set("common") {
     "src/lib/common/allocations.h",
     "src/lib/common/bits.h",
     "src/lib/common/bitstream.h",
+    "src/lib/common/bmi2.h",
     "src/lib/common/compiler.h",
     "src/lib/common/cpu.h",
     "src/lib/common/debug.c",
@@ -104,6 +113,11 @@ source_set("common") {
   configs += [ ":zstd_hide_symbols" ]
   configs += [ ":zstd_internal_config" ]
   public_deps = [ ":headers" ]
+
+  # Simply depend on :compress and/or :decompress.
+  #
+  # //build/linux/unbundle breaks otherwise.
+  visibility = [ ":*" ]
 }
 
 source_set("decompress") {
@@ -180,4 +194,44 @@ source_set("compress") {
     ":common",
     ":headers",
   ]
+}
+
+if (current_toolchain == host_toolchain) {
+  # The zstd command-line tool, used by build scripts (e.g. grit). Benchmark,
+  # dictionary-training, and tracing support is omitted.
+  executable("zstd") {
+    sources = [
+      "src/programs/fileio.c",
+      "src/programs/fileio_asyncio.c",
+      "src/programs/timefn.c",
+      "src/programs/util.c",
+      "src/programs/zstdcli.c",
+    ]
+    defines = [
+      "ZSTD_NOBENCH",
+      "ZSTD_NODICT",
+      "ZSTD_NOTRACE",
+    ]
+    configs -= [
+      "//build/config/compiler:chromium_code",
+      "//build/config/compiler:default_optimization",
+    ]
+    configs += [ ":zstd_internal_config" ]
+    if (is_win && is_clang) {
+      # programs/platform.h defines _CRT_NONSTDC_NO_WARNINGS, which Chromium's
+      # build also defines.
+      cflags = [ "-Wno-macro-redefined" ]
+    }
+
+    # Always build release since this is a build tool.
+    if (is_debug) {
+      configs -= [ "//build/config:debug" ]
+      configs += [ "//build/config:release" ]
+    }
+    deps = [
+      ":compress",
+      ":decompress",
+      "//build/win:default_exe_manifest",
+    ]
+  }
 }

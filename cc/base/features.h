@@ -28,21 +28,12 @@ CC_BASE_EXPORT BASE_DECLARE_FEATURE(kOptimizeRemoveRenderPasses);
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(kDeferImplInvalidation);
 CC_BASE_EXPORT BASE_DECLARE_FEATURE_PARAM(int, kDeferImplInvalidationFrames);
 
-// When no frames are produced in a certain time interval, reclaim prepaint
-// tiles.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kReclaimPrepaintTilesWhenIdle);
-
 // Feature to reduce the area in which invisible tiles are kept around.
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(kSmallerInterestArea);
 
 constexpr static int kDefaultInterestAreaSizeInPixels = 3000;
 constexpr static int kDefaultInterestAreaSizeInPixelsWhenEnabled = 500;
 CC_BASE_EXPORT BASE_DECLARE_FEATURE_PARAM(int, kInterestAreaSizeInPixels);
-
-// When enabled, old prepaint tiles in the "eventually" region get reclaimed
-// after some time.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kReclaimOldPrepaintTiles);
-CC_BASE_EXPORT BASE_DECLARE_FEATURE_PARAM(int, kReclaimDelayInSeconds);
 
 // When enabled, TileManager running into OOM will forcibly mark tiles as OOM so
 // that it doesn't wait for resource releases that will never come.
@@ -270,11 +261,10 @@ CC_BASE_EXPORT BASE_DECLARE_FEATURE_PARAM(
     double,
     kScrollJankV4MetricFlingContinuityThreshold);
 
-// When enabled, the fast scroll continuity rule of the V4 scroll jank metric
-// only applies if the previous and current frames' total raw scroll deltas have
-// the same sign.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(
-    kScrollJankV4MetricFastScrollContinuityRequiresSameDirection);
+// When enabled, the `Event.ScrollJank.DelayedFramesPercentage4.*` UMA
+// histograms are rounded up (ceiling) instead of down (floor) to the nearest
+// integer percentage.
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(kScrollJankV4MetricRoundPercentageUp);
 
 #if BUILDFLAG(IS_ANDROID)
 // When enabled, the V4 scroll jank metric will report statistics via
@@ -298,9 +288,6 @@ CC_BASE_EXPORT BASE_DECLARE_FEATURE(kUnlockDuringGpuImageOperations);
 // will cancel the ongoing animation.
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(
     kBrowserControlsHeightChangeCancelAnimations);
-
-// When enabled uses derived state machine for Webview.
-CC_BASE_EXPORT BASE_DECLARE_FEATURE(kWebviewSchedulerStateMachine);
 
 // When enabled, the browser controls will snap to their fully shown or hidden
 // positions on scroll instead of moving exactly by the scroll delta.
@@ -366,6 +353,12 @@ CC_BASE_EXPORT BASE_DECLARE_FEATURE(
 // `ViewTransitionSnapshotState` to finish producing the `kSave` CompositorFrame
 // in parallel with the incoming navigation commit.
 CC_BASE_EXPORT BASE_DECLARE_FEATURE(kViewTransitionEarlySnapshotRelease);
+
+// When enabled, excludes `SingleThreadProxy`'s cc-internal commit, post-commit,
+// and draw work from PartitionAlloc safety checks for UI compositors
+// (`LayerTreeSettings::is_layer_tree_for_ui`).
+CC_BASE_EXPORT BASE_DECLARE_FEATURE(
+    kExcludeUiCompositorCommitAndDrawFromSafetyChecks);
 
 }  // namespace features
 

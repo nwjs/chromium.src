@@ -171,7 +171,7 @@ class PreFreezeSelfCompactionTest : public testing::Test {
     return SelfCompactionManager::CompactionIsSupported();
   }
 
-  std::optional<int64_t> CompactRegion(debug::MappedMemoryRegion region) {
+  std::optional<ByteSize> CompactRegion(debug::MappedMemoryRegion region) {
     return SelfCompactionManager::CompactRegion(region);
   }
 
@@ -820,7 +820,7 @@ TEST_F(PreFreezeSelfCompactionTest, Simple) {
   ASSERT_TRUE(region);
 
   const auto result = CompactRegion(std::move(*region));
-  ASSERT_EQ(result, size);
+  ASSERT_EQ(result, ByteSize(size));
 
   EXPECT_EQ(CountResidentPagesInRange(addr, size), 0u);
 
@@ -861,7 +861,7 @@ TEST_F(PreFreezeSelfCompactionTest, File) {
   ASSERT_TRUE(region);
 
   const auto result = CompactRegion(std::move(*region));
-  ASSERT_EQ(result, 0);
+  ASSERT_EQ(result, ByteSize(0));
 
   EXPECT_EQ(CountResidentPagesInRange(addr, size), kNumPages);
 
@@ -889,7 +889,7 @@ TEST_F(PreFreezeSelfCompactionTest, Inaccessible) {
 
   // We expect to not count this region.
   const auto result = CompactRegion(std::move(*region));
-  ASSERT_EQ(result, 0);
+  ASSERT_EQ(result, ByteSize(0));
 
   munmap(addr, size);
 }
@@ -924,7 +924,7 @@ TEST_F(PreFreezeSelfCompactionTest, Locked) {
   ASSERT_TRUE(region);
 
   const auto result = CompactRegion(std::move(*region));
-  ASSERT_EQ(result, 0);
+  ASSERT_EQ(result, ByteSize(0));
 
   EXPECT_EQ(CountResidentPagesInRange(addr, size), kNumPages);
 
@@ -1161,10 +1161,14 @@ TEST_F(PreFreezeSelfCompactionTest, NotCanceled) {
   // were recorded.
   EXPECT_EQ(histograms.GetTotalCountsForPrefix(GetMetricName("")).size(), 47);
 
+  // Do not assert CountResidentPagesInRange() == 0 here: madvise(MADV_PAGEOUT)
+  // only drains the current CPU's per-CPU LRU folio_batch (lru_add_drain()), so
+  // CPU migration between Map() and CompactionTask can leave freshly faulted
+  // pages non-LRU and silently skipped. The loop above already verifies that
+  // CompactRegion() processed each of the 4 regions (one per task), and
+  // MADV_PAGEOUT itself is tested in Simple, File, and Locked.
   for (size_t i = 1; i < 5; i++) {
-    size_t len = i * base::GetPageSize();
-    EXPECT_EQ(CountResidentPagesInRange(addrs[i], len), 0);
-    Unmap(addrs[i], len);
+    Unmap(addrs[i], i * base::GetPageSize());
   }
 }
 

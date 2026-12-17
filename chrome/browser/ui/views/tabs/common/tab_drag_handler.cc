@@ -18,6 +18,7 @@
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
+#include "chrome/browser/ui/views/tabs/common/root_tab_collection_node.h"
 #include "chrome/browser/ui/views/tabs/common/split_tab_view.h"
 #include "chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.h"
 #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
@@ -32,6 +33,7 @@
 #include "chrome/browser/ui/views/tabs/dragging/drag_session_data.h"
 #include "chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h"
 #include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
+#include "chrome/browser/ui/web_applications/web_app_tabbed_utils.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tabs/public/split_tab_collection.h"
 #include "components/tabs/public/split_tab_data.h"
@@ -137,7 +139,7 @@ int GetInsertionIndexForNode(const TabCollectionNode& node,
 
 TabDragHandler::TabDragHandler(
     TabStripModel& tab_strip_model,
-    TabCollectionNode& root_node,
+    RootTabCollectionNode& root_node,
     TabStripRegionView& tab_strip_region_view,
     base::RepeatingCallback<gfx::Rect()> get_draggable_bounds_callback)
     : tab_strip_model_(tab_strip_model),
@@ -319,7 +321,7 @@ bool TabDragHandler::ContinueDrag(views::View& event_source_view,
 
   // Dragging may start a blocking loop, which may allow this to be destroyed.
   auto ref = weak_factory_.GetWeakPtr();
-  auto liveness = drag_controller_->Drag(screen_location);
+  auto liveness = drag_controller_->Drag(screen_location, event.time_stamp());
   if (!ref) {
     return false;
   }
@@ -730,6 +732,10 @@ content::WebContents* TabDragHandler::GetContentsForTab(views::View* view) {
 }
 
 bool TabDragHandler::IsTabDetachable(const views::View* view) const {
+  if (const auto* tab_view = views::AsViewClass<TabView>(view)) {
+    return !web_app::IsPinnedHomeTab(base::to_address(tab_strip_model_),
+                                     tab_view->GetTabInterface());
+  }
   return true;
 }
 
@@ -904,20 +910,26 @@ void TabDragHandler::StoppedDragging() {
     }
   }
 
-  // Offset by 1 to account for the group header.
-  const int drag_data_index =
-      1 + drag_data.group_header_drag_data_->active_tab_index_within_group;
-  const int index = tab_strip_model_->GetIndexOfWebContents(
-      drag_data.tab_drag_data_[drag_data_index].contents);
+  // Do not select tabs in the group if the group is collapsed, so that the
+  // active tab remains unchanged and hidden tabs in collapsed groups are not
+  // activated.
+  if (!tab_strip_model_->IsGroupCollapsed(
+          drag_data.group_header_drag_data_->group)) {
+    // Offset by 1 to account for the group header.
+    const int drag_data_index =
+        1 + drag_data.group_header_drag_data_->active_tab_index_within_group;
+    const int index = tab_strip_model_->GetIndexOfWebContents(
+        drag_data.tab_drag_data_[drag_data_index].contents);
 
-  // The tabs in the group may have been closed during the drag.
-  if (index != TabStripModel::kNoTab) {
-    ui::ListSelectionModel selection;
-    CHECK_GE(index, 0);
-    selection.AddIndexToSelection(static_cast<size_t>(index));
-    selection.set_active(static_cast<size_t>(index));
-    selection.set_anchor(static_cast<size_t>(index));
-    tab_strip_model_->SetSelectionFromModel(selection);
+    // The tabs in the group may have been closed during the drag.
+    if (index != TabStripModel::kNoTab) {
+      ui::ListSelectionModel selection;
+      CHECK_GE(index, 0);
+      selection.AddIndexToSelection(static_cast<size_t>(index));
+      selection.set_active(static_cast<size_t>(index));
+      selection.set_anchor(static_cast<size_t>(index));
+      tab_strip_model_->SetSelectionFromModel(selection);
+    }
   }
 }
 

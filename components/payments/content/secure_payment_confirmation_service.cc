@@ -10,7 +10,6 @@
 #include "base/compiler_specific.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
-#include "base/logging.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/task/thread_pool.h"
@@ -36,11 +35,9 @@ namespace payments {
 
 namespace {
 
-#if !BUILDFLAG(IS_IOS)
 constexpr char kIsBbkHardwareSupportedHistogramName[] =
     "PaymentRequest.GetSecurePaymentConfirmationCapabilities."
     "BrowserBoundKeyHardware";
-#endif
 
 void OnIsUserVerifyingPlatformAuthenticatorAvailable(
     SecurePaymentConfirmationService::
@@ -145,26 +142,10 @@ void SecurePaymentConfirmationService::StorePaymentCredential(
     const std::string& rp_id,
     const std::vector<uint8_t>& user_id,
     StorePaymentCredentialCallback callback) {
-  VLOG(1) << "SecurePaymentConfirmationService::StorePaymentCredential"
-          << " credential_id="
-          << std::string(credential_id.begin(), credential_id.end())
-          << ", rp_id=" << rp_id
-          << ", user_id=" << std::string(user_id.begin(), user_id.end());
   if (remote_validation_ || !web_data_service_ ||
       !content::IsFrameAllowedToUseSecurePaymentConfirmation(
           &render_frame_host()) ||
       credential_id.empty() || rp_id.empty() || user_id.empty()) {
-    VLOG(1) << "SecurePaymentConfirmationService::StorePaymentCredential "
-               "failed to store credential: [remote_validation="
-            << remote_validation_
-            << ", !web_data_service=" << !web_data_service_
-            << ", !IsFrameAllowedToUseSecurePaymentConfirmation="
-            << !content::IsFrameAllowedToUseSecurePaymentConfirmation(
-                   &render_frame_host())
-            << ", credential_id.empty()=" << credential_id.empty()
-            << ", rp_id.empty()=" << rp_id.empty()
-            << ", user_id.empty()=" << user_id.empty() << " ]";
-
     std::move(callback).Run(
         mojom::PaymentCredentialStorageStatus::FAILED_TO_STORE_CREDENTIAL);
     return;
@@ -204,19 +185,9 @@ void SecurePaymentConfirmationService::
         std::vector<uint8_t> user_id,
         StorePaymentCredentialCallback callback,
         blink::mojom::AuthenticatorStatus rp_id_validation_result) {
-  VLOG(1) << "SecurePaymentConfirmationService::"
-             "ContinueStorePaymentCredentialAfterRpIdCheck"
-          << " credential_id="
-          << std::string(credential_id.begin(), credential_id.end())
-          << ", rp_id=" << rp_id
-          << ", user_id=" << std::string(user_id.begin(), user_id.end())
-          << ", rp_id_validation_result=" << rp_id_validation_result;
   remote_validation_.reset();
   // If the RP ID check failed, we cannot store the credential.
   if (rp_id_validation_result != blink::mojom::AuthenticatorStatus::SUCCESS) {
-    VLOG(1) << "SecurePaymentConfirmationService::"
-               "ContinueStorePaymentCredentialAfterRpIdCheck"
-            << " Invalid RP ID in StorePaymentCredential";
     std::move(bad_message_callback)
         .Run("Invalid RP ID in StorePaymentCredential");
     ResetAndDeleteThis();
@@ -230,30 +201,15 @@ void SecurePaymentConfirmationService::
   // will already have been stored during creation.
   if (base::FeatureList::IsEnabled(
           features::kSecurePaymentConfirmationStoreCredentialsInOS)) {
-    VLOG(1) << "SecurePaymentConfirmationService::"
-               "ContinueStorePaymentCredentialAfterRpIdCheck: Using"
-               " Credential Store APIs";
     std::move(callback).Run(mojom::PaymentCredentialStorageStatus::SUCCESS);
     return;
   }
 
-  VLOG(1) << "SecurePaymentConfirmationService::"
-             "ContinueStorePaymentCredentialAfterRpIdCheck: Using web data"
-             " service";
   web_data_service_->AddSecurePaymentConfirmationCredential(
       std::make_unique<SecurePaymentConfirmationCredential>(
           std::move(credential_id), std::move(rp_id), std::move(user_id)),
       base::BindOnce([](WebDataServiceBase::Handle h,
                         std::unique_ptr<WDTypedResult> result) {
-        VLOG(1)
-            << "SecurePaymentConfirmationService::"
-               "ContinueStorePaymentCredentialAfterRpIdCheck"
-            << "after web_data_service::AddSecurePaymentConfirmationCredential "
-            << "callback result="
-            << (result ? (static_cast<WDResult<bool>*>(result.get())->GetValue()
-                              ? "success"
-                              : "failed")
-                       : "null");
         return result && static_cast<WDResult<bool>*>(result.get())->GetValue()
                    ? mojom::PaymentCredentialStorageStatus::SUCCESS
                    : mojom::PaymentCredentialStorageStatus::
@@ -378,16 +334,23 @@ void SecurePaymentConfirmationService::OnCreateUnboundKey(
 
 void SecurePaymentConfirmationService::IsBrowserBoundKeyHardwareSupported(
     base::OnceCallback<void(bool)> callback) {
+  scoped_refptr<BrowserBoundKeyStore> bbk_store = test_browser_bound_key_store_;
 #if !BUILDFLAG(IS_IOS)
-  scoped_refptr<BrowserBoundKeyStore> bbk_store =
-      test_browser_bound_key_store_
-          ? test_browser_bound_key_store_
-          : GetBrowserBoundKeyStoreInstance(BrowserBoundKeyStore::Config{
+  if (!bbk_store) {
+    bbk_store = GetBrowserBoundKeyStoreInstance(BrowserBoundKeyStore::Config{
 #if BUILDFLAG(IS_MAC)
-                .keychain_access_group =
-                    browser_bound_key_store_keychain_access_group_
+        .keychain_access_group = browser_bound_key_store_keychain_access_group_
 #endif  // BUILDFLAG(IS_MAC)
-            });
+    });
+  }
+#endif  // !BUILDFLAG(IS_IOS)
+
+  // Report the capability as unsupported rather than dropping the
+  // callback, which would leave the caller waiting forever.
+  if (!bbk_store) {
+    std::move(callback).Run(/*supported=*/false);
+    return;
+  }
 
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::TaskPriority::BEST_EFFORT, base::MayBlock()},
@@ -400,7 +363,6 @@ void SecurePaymentConfirmationService::IsBrowserBoundKeyHardwareSupported(
             std::move(callback).Run(supported);
           },
           std::move(callback)));
-#endif  // !BUILDFLAG(IS_IOS)
 }
 
 void SecurePaymentConfirmationService::RecordFirstSystemPromptResult(

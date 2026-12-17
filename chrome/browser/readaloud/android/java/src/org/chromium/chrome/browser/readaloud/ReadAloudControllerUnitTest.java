@@ -19,6 +19,7 @@ import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.never;
@@ -127,6 +128,7 @@ import org.chromium.content_public.browser.SelectionPopupController;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.net.ConnectionType;
 import org.chromium.ui.base.ActivityWindowAndroid;
+import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
 
@@ -284,6 +286,8 @@ public class ReadAloudControllerUnitTest {
         when(mPrefService.hasPrefPath("readaloud.playback_mode")).thenReturn(true);
         when(mPrefService.getInteger("readaloud.playback_mode"))
                 .thenReturn(PlaybackMode.UNSPECIFIED.getValue());
+        when(mPrefService.hasPrefPath("readaloud.opted_in")).thenReturn(true);
+        when(mPrefService.getBoolean("readaloud.opted_in")).thenReturn(true);
         when(mPrefService.getBoolean(Pref.LISTEN_TO_THIS_PAGE_ENABLED)).thenReturn(true);
         mTabModelSelector =
                 new MockTabModelSelector(
@@ -327,6 +331,7 @@ public class ReadAloudControllerUnitTest {
         TapToSeekSelectionManager.setSelectionPopupController(mSelectionPopupController);
 
         GlicEnabling.setEnabledForTesting(false);
+        ActorUiTabController.setActorUiSupportedForTesting(false);
         mController = createController();
         verify(mLayoutStateProvider).addObserver(mLayoutStateObserver.capture());
         verify(mFullscreenManager).addObserver(mFullscreenObserver.capture());
@@ -847,35 +852,25 @@ public class ReadAloudControllerUnitTest {
     }
 
     @Test
-    @DisableFeatures(ChromeFeatureList.TAB_CLOSURE_METHOD_REFACTOR)
-    public void testClosingTab() {
-        // Close a tab before any playback starts - tests null checks
-        mController.getTabModelTabObserverforTests().willCloseTab(mTab);
-
-        verify(mPlayerCoordinator, never()).dismissPlayers();
-        verify(mPlayback, never()).release();
-
-        // now start playing a tab
+    public void testIsRestoringPlayer_tabNavigatedBeforeRestore_resetsFlag() {
+        // Start playing wiki/Google, then detach the tab so its RestoreState is saved.
         requestAndStartPlayback();
+        mController
+                .getTabModelTabObserverforTests()
+                .onActivityAttachmentChanged(mTab, /* window= */ null);
 
-        // close some other tab, playback should keep going
-        MockTab newTab = mTabModelSelector.addMockTab();
-        newTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Alphabet_Inc."));
-        mController.getTabModelTabObserverforTests().willCloseTab(newTab);
+        // The tab navigates to a different page before it is reselected.
+        mTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Alphabet_Inc."));
+        TabModelUtils.selectTabById(mTabModelSelector, mTab.getId(), TabSelectionType.FROM_NEW);
+        resolvePromises();
 
-        verify(mPlayerCoordinator, never()).dismissPlayers();
-        verify(mPlayback, never()).release();
-
-        // now close the playing tab
-        mController.getTabModelTabObserverforTests().willCloseTab(mTab);
-
-        verify(mPlayerCoordinator).dismissPlayers();
-        verify(mPlayback).release();
+        // Restore was rejected without creating a playback, so the flag must not stay set.
+        verify(mPlaybackHooks, times(1)).createPlayback(any(), any());
+        assertFalse(mController.isRestoringPlayer());
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.TAB_CLOSURE_METHOD_REFACTOR)
-    public void testClosingTab_WillCloseTabs() {
+    public void testClosingTab() {
         // Close a tab before any playback starts - tests null checks
         mController.getTabModelTabObserverforTests()
                 .willCloseTabs(List.of(mTab), /* isAllTabs= */ false, /* allowUndo= */ false);
@@ -904,26 +899,7 @@ public class ReadAloudControllerUnitTest {
     }
 
     @Test
-    @DisableFeatures(ChromeFeatureList.TAB_CLOSURE_METHOD_REFACTOR)
     public void testClosingTab_errorUiDismissed() {
-        // start a playback with an error
-        mController.playTab(mTab, ReadAloudController.Entrypoint.MAGIC_TOOLBAR);
-        resolvePromises();
-        verify(mPlaybackHooks, times(1))
-                .createPlayback(Mockito.any(), mPlaybackCallbackCaptor.capture());
-        mPlaybackCallbackCaptor.getValue().onFailure(new Exception("Very bad error"));
-        resolvePromises();
-
-        // Close this tab
-        mController.getTabModelTabObserverforTests().willCloseTab(mTab);
-
-        // No playback but error UI should get dismissed
-        verify(mPlayerCoordinator).dismissPlayers();
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.TAB_CLOSURE_METHOD_REFACTOR)
-    public void testClosingTab_errorUiDismissed_WillCloseTabs() {
         // start a playback with an error
         mController.playTab(mTab, ReadAloudController.Entrypoint.MAGIC_TOOLBAR);
         resolvePromises();
@@ -1069,6 +1045,116 @@ public class ReadAloudControllerUnitTest {
 
         assertTrue(mController.isReadable(mTab));
         assertEquals(PlaybackMode.CLASSIC, mController.getModeToPlay(mTab));
+    }
+
+    @Test
+    public void testReadabilityInfo_withOverviewUnsupported_keepsClassicResult() {
+        ReadAloudController.ReadabilityInfo info =
+                new ReadAloudController.ReadabilityInfo(
+                        ImmutableMap.of(
+                                PlaybackMode.CLASSIC,
+                                new ReadAloudReadabilityHooks.ReadabilityResult(
+                                        /* readable= */ true, /* supportsHighlighting= */ false),
+                                PlaybackMode.OVERVIEW,
+                                new ReadAloudReadabilityHooks.ReadabilityResult(
+                                        /* readable= */ true, /* supportsHighlighting= */ true)),
+                        /* responseTimestamp= */ 1234L);
+
+        ReadAloudController.ReadabilityInfo result = info.withOverviewUnsupported();
+
+        assertTrue(result.isReadable(PlaybackMode.CLASSIC));
+        assertFalse(result.getTimepointsSupported(PlaybackMode.CLASSIC));
+        assertFalse(result.isReadable(PlaybackMode.OVERVIEW));
+        assertEquals(1234L, result.getResponseTime());
+    }
+
+    @Test
+    @EnableFeatures({
+        ReadAloudFeatures.READ_ALOUD_NATIVE,
+        ChromeFeatureList.READALOUD_AUDIO_OVERVIEWS
+    })
+    public void testOnPlaybackError_nativeOverview_fallsBackToClassic() {
+        when(mNativeBridgeNatives.init(any(), any()))
+                .thenAnswer(invocation -> JniRawPtr.createForTesting(12345L));
+        mController.onProfileAvailable(mMockProfile);
+        mFakeTranslateBridge.setIsPageTranslated(false);
+        mFakeTranslateBridge.setCurrentLanguage("en");
+        when(mPrefService.getInteger("readaloud.playback_mode"))
+                .thenReturn(PlaybackMode.OVERVIEW.getValue());
+        mController.onReadabilityResult(sTestGURL, true);
+
+        mController.playTab(mTab, ReadAloudController.Entrypoint.MAGIC_TOOLBAR);
+        resolvePromises();
+        verify(mNativeBridgeNatives).setPlaybackMode(any(), eq(PlaybackMode.OVERVIEW.getValue()));
+        Runnable readabilityListener = Mockito.mock(Runnable.class);
+        mController.addReadabilityUpdateListener(readabilityListener);
+
+        // AI Playback fails on this page (e.g. overview generation failed). Native reports STOPPED
+        // before the error (ReadAloudService::HandlePlaybackError).
+        mController.onPlaybackStateChanged(PlaybackListener.State.STOPPED);
+        mController.onPlaybackError("Overview generation failed");
+        resolvePromises();
+
+        // Overview is marked unsupported for this page in the readability cache, Classic is not,
+        // and readability listeners are notified.
+        ReadAloudController.ReadabilityInfo cachedInfo = mController.getReadabilityInfoForTab(mTab);
+        assertNotNull(cachedInfo);
+        assertFalse(cachedInfo.isReadable(PlaybackMode.OVERVIEW));
+        assertTrue(cachedInfo.isReadable(PlaybackMode.CLASSIC));
+        verify(readabilityListener, atLeastOnce()).run();
+
+        // Falls back to Standard Playback and starts playing instead of showing an error.
+        verify(mNativeBridgeNatives).setPlaybackMode(any(), eq(PlaybackMode.CLASSIC.getValue()));
+        verify(mPlayerCoordinator, times(2))
+                .playbackReady(
+                        any(NativePlayback.class), eq(PlaybackListener.State.PLAYBACK_CREATION));
+        verify(mPlayerCoordinator, never()).playbackFailed();
+        // The user's preferred playback mode is left unchanged.
+        verify(mPrefService, never()).setInteger(eq("readaloud.playback_mode"), anyInt());
+    }
+
+    @Test
+    @EnableFeatures({
+        ReadAloudFeatures.READ_ALOUD_NATIVE,
+        ChromeFeatureList.READALOUD_AUDIO_OVERVIEWS
+    })
+    public void testOnPlaybackError_classicFallbackFails_showsError() {
+        when(mNativeBridgeNatives.init(any(), any()))
+                .thenAnswer(invocation -> JniRawPtr.createForTesting(12345L));
+        mController.onProfileAvailable(mMockProfile);
+        mFakeTranslateBridge.setIsPageTranslated(false);
+        mFakeTranslateBridge.setCurrentLanguage("en");
+        when(mPrefService.getInteger("readaloud.playback_mode"))
+                .thenReturn(PlaybackMode.OVERVIEW.getValue());
+        mController.onReadabilityResult(sTestGURL, true);
+
+        mController.playTab(mTab, ReadAloudController.Entrypoint.MAGIC_TOOLBAR);
+        resolvePromises();
+        mController.onPlaybackError("Overview generation failed");
+        resolvePromises();
+
+        // The Classic fallback also fails: show the error, no further retries.
+        mController.onPlaybackError("Distillation failed");
+        resolvePromises();
+
+        verify(mPlayerCoordinator, times(1)).playbackFailed();
+    }
+
+    @Test
+    @EnableFeatures(ReadAloudFeatures.READ_ALOUD_NATIVE)
+    public void testOnPlaybackError_nativeClassic_doesNotFallBack_showsError() {
+        when(mNativeBridgeNatives.init(any(), any()))
+                .thenAnswer(invocation -> JniRawPtr.createForTesting(12345L));
+        mController.onProfileAvailable(mMockProfile);
+        mController.onReadabilityResult(sTestGURL, true);
+
+        mController.playTab(mTab, ReadAloudController.Entrypoint.MAGIC_TOOLBAR);
+        resolvePromises();
+
+        mController.onPlaybackError("Distillation failed");
+        resolvePromises();
+
+        verify(mPlayerCoordinator).playbackFailed();
     }
 
     @Test
@@ -1694,6 +1780,97 @@ public class ReadAloudControllerUnitTest {
     }
 
     @Test
+    public void testPlayTab_tabNavigatesBeforePlaybackCreated() {
+        // Hold extractDateModified() pending so the tab can navigate during async startup.
+        Promise<Long> dateModifiedPromise = new Promise<>();
+        when(mExtractor.getDateModified(any())).thenReturn(dateModifiedPromise);
+        mFakeTranslateBridge.setCurrentLanguage("en");
+        mTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Google"));
+        mController.playTab(mTab, ReadAloudController.Entrypoint.MAGIC_TOOLBAR);
+        resolvePromises();
+
+        // Tab navigates to a different page before playback is created.
+        mTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Alphabet_Inc."));
+        dateModifiedPromise.fulfill(1234567123456L);
+        resolvePromises();
+
+        // Nothing else is playing, so the player is dismissed rather than shown in an error state.
+        verify(mPlaybackHooks, never()).createPlayback(any(), any());
+        verify(mPlayerCoordinator).dismissPlayers();
+        verify(mPlayerCoordinator, never()).playbackFailed();
+    }
+
+    @Test
+    public void testPlayTab_fragmentChangeBeforePlaybackCreated() {
+        Promise<Long> dateModifiedPromise = new Promise<>();
+        when(mExtractor.getDateModified(any())).thenReturn(dateModifiedPromise);
+        mFakeTranslateBridge.setCurrentLanguage("en");
+        mTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Google"));
+        mController.playTab(mTab, ReadAloudController.Entrypoint.MAGIC_TOOLBAR);
+        resolvePromises();
+
+        // A same-page fragment change is not a different page; playback should still start.
+        mTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Google#History"));
+        dateModifiedPromise.fulfill(1234567123456L);
+        resolvePromises();
+
+        verify(mPlaybackHooks, times(1)).createPlayback(any(), any());
+        verify(mPlayerCoordinator, never()).playbackFailed();
+    }
+
+    @Test
+    public void testPlayTab_otherTabNavigatesBeforePlaybackCreated_keepsActivePlayback() {
+        // Tab A is playing.
+        requestAndStartPlayback();
+        resetPlaybackMocks();
+
+        // Request playback for tab B and hold extractDateModified() pending.
+        Promise<Long> dateModifiedPromise = new Promise<>();
+        when(mExtractor.getDateModified(any())).thenReturn(dateModifiedPromise);
+        MockTab newTab = mTabModelSelector.addMockTab();
+        newTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Alphabet_Inc."));
+        newTab.setWebContentsOverrideForTesting(mWebContents);
+        mController.playTab(newTab, ReadAloudController.Entrypoint.MAGIC_TOOLBAR);
+        resolvePromises();
+
+        // Tab B navigates before its playback is created.
+        newTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Waymo"));
+        dateModifiedPromise.fulfill(1234567123456L);
+        resolvePromises();
+
+        // Tab A's playback and the player it owns must be left untouched.
+        verify(mPlayback, never()).release();
+        verify(mPlaybackHooks, never()).createPlayback(any(), any());
+        verify(mPlayerCoordinator, never()).dismissPlayers();
+        verify(mPlayerCoordinator, never()).playbackFailed();
+    }
+
+    @Test
+    public void testPlayTab_foregroundStateForPreviousPage_startsNewPlayback() {
+        mFakeTranslateBridge.setCurrentLanguage("en");
+        mTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Google"));
+        var data = Mockito.mock(PlaybackData.class);
+        doReturn(5).when(data).paragraphIndex();
+        mController.setStateToRestoreOnBringingToForegroundForTests(
+                new ReadAloudController.RestoreState(mController, mTab, data, false, 0L));
+
+        // The tab navigates while the saved state is pending (e.g. Chrome was in the background).
+        mTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Alphabet_Inc."));
+
+        // An explicit request for the current page starts a new playback instead of failing to
+        // restore the old one.
+        mController.playTab(mTab, ReadAloudController.Entrypoint.MAGIC_TOOLBAR);
+        resolvePromises();
+
+        verify(mPlaybackHooks, times(1)).createPlayback(mPlaybackArgsCaptor.capture(), any());
+        assertEquals(
+                "https://en.wikipedia.org/wiki/Alphabet_Inc.",
+                mPlaybackArgsCaptor.getValue().getSource());
+        verify(mPlayerCoordinator, never()).dismissPlayers();
+        verify(mPlayerCoordinator, never()).playbackFailed();
+    }
+
+    @Test
     public void testPlayTranslatedTab_tabLanguageEmpty() {
         Locale.setDefault(FR_FR);
 
@@ -1738,6 +1915,80 @@ public class ReadAloudControllerUnitTest {
         // language.
         verify(mPlaybackHooks).createPlayback(mPlaybackArgsCaptor.capture(), any());
         assertEquals("fr", mPlaybackArgsCaptor.getValue().getLanguage());
+    }
+
+    @Test
+    public void testPlayTranslatedTab_legacy_tabLanguageUnd_doesNotFallBackToHtmlLanguage() {
+        Locale.setDefault(Locale.US);
+
+        mFakeTranslateBridge.setIsPageTranslated(true);
+        mFakeTranslateBridge.setCurrentLanguage("und");
+        mFakeTranslateBridge.setHtmlLanguage("es");
+        mTab.setGurlOverrideForTesting(new GURL("https://es.wikipedia.org/wiki/Google"));
+
+        mController.playTab(mTab, ReadAloudController.Entrypoint.MAGIC_TOOLBAR);
+        resolvePromises();
+
+        // On legacy Read Aloud, HTML language fallback is disabled to avoid entry point
+        // regressions, so "und" falls back to the device locale.
+        verify(mPlaybackHooks).createPlayback(mPlaybackArgsCaptor.capture(), any());
+        assertEquals("en", mPlaybackArgsCaptor.getValue().getLanguage());
+    }
+
+    @Test
+    public void testGetLanguageForNewPlayback_legacyUndDoesNotFallBackToHtmlLanguage() {
+        Locale.setDefault(Locale.forLanguageTag("fr-FR"));
+
+        mFakeTranslateBridge.setCurrentLanguage("und");
+        mFakeTranslateBridge.setHtmlLanguage("es");
+
+        assertEquals("fr", mController.getLanguageForNewPlayback(mTab));
+    }
+
+    @Test
+    @EnableFeatures(ReadAloudFeatures.READ_ALOUD_NATIVE)
+    public void testGetLanguageForNewPlayback_undFallsBackToHtmlLanguage() {
+        Locale.setDefault(Locale.US);
+
+        mFakeTranslateBridge.setCurrentLanguage("und");
+        mFakeTranslateBridge.setHtmlLanguage("es");
+
+        assertEquals("es", mController.getLanguageForNewPlayback(mTab));
+    }
+
+    @Test
+    @EnableFeatures(ReadAloudFeatures.READ_ALOUD_NATIVE)
+    public void testGetLanguageForNewPlayback_undWithEnglishHtmlLanguageFallsBackToDeviceLocale() {
+        Locale.setDefault(Locale.forLanguageTag("pl-PL"));
+
+        mFakeTranslateBridge.setCurrentLanguage("und");
+        mFakeTranslateBridge.setHtmlLanguage("en-US");
+
+        assertEquals("pl", mController.getLanguageForNewPlayback(mTab));
+    }
+
+    @Test
+    @EnableFeatures(ReadAloudFeatures.READ_ALOUD_NATIVE)
+    public void testGetLanguageForNewPlayback_undNormalizesHtmlLanguage() {
+        Locale.setDefault(Locale.US);
+
+        mFakeTranslateBridge.setCurrentLanguage("und");
+        mFakeTranslateBridge.setHtmlLanguage(" ES_mx ");
+
+        assertEquals("es", mController.getLanguageForNewPlayback(mTab));
+    }
+
+    @Test
+    @EnableFeatures(ReadAloudFeatures.READ_ALOUD_NATIVE)
+    public void
+            testGetLanguageForNewPlayback_undWithMalformedHtmlLanguageFallsBackToDeviceLocale() {
+        Locale.setDefault(Locale.forLanguageTag("fr-FR"));
+        mFakeTranslateBridge.setCurrentLanguage("und");
+
+        for (String malformed : new String[] {"-", "_", "-es"}) {
+            mFakeTranslateBridge.setHtmlLanguage(malformed);
+            assertEquals("fr", mController.getLanguageForNewPlayback(mTab));
+        }
     }
 
     @Test
@@ -2835,6 +3086,53 @@ public class ReadAloudControllerUnitTest {
     }
 
     @Test
+    public void testPreviewVoice_closeVoiceMenu_tabNavigated() {
+        requestAndStartPlayback();
+        resetPlaybackMocks();
+
+        // Preview a voice, which pauses tab playback and saves state to restore.
+        var voice = new PlaybackVoice("en", "asdf", "");
+        doReturn(List.of(voice)).when(mPlaybackHooks).getPlaybackVoiceList(any());
+        mController.previewVoice(voice);
+        verify(mPlaybackHooks).createPlayback(any(), mPlaybackCallbackCaptor.capture());
+        Playback previewPlayback = Mockito.mock(Playback.class);
+        onPlaybackSuccess(previewPlayback);
+        resetPlaybackMocks();
+
+        // Tab navigates to a different page while the voice menu is open.
+        mTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Alphabet_Inc."));
+
+        // Closing the voice menu must not restore playback on the new page.
+        mController.onVoiceMenuClosed();
+        verify(previewPlayback).release();
+        verify(mPlaybackHooks, never()).createPlayback(any(), any());
+        verify(mPlayerCoordinator).dismissPlayers();
+        verify(mPlayerCoordinator, never()).playbackFailed();
+    }
+
+    @Test
+    public void testPreviewVoice_closeVoiceMenu_fragmentChange() {
+        requestAndStartPlayback();
+        resetPlaybackMocks();
+
+        var voice = new PlaybackVoice("en", "asdf", "");
+        doReturn(List.of(voice)).when(mPlaybackHooks).getPlaybackVoiceList(any());
+        mController.previewVoice(voice);
+        verify(mPlaybackHooks).createPlayback(any(), mPlaybackCallbackCaptor.capture());
+        Playback previewPlayback = Mockito.mock(Playback.class);
+        onPlaybackSuccess(previewPlayback);
+        resetPlaybackMocks();
+
+        // A same-page fragment change should still restore playback.
+        mTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Google#History"));
+
+        mController.onVoiceMenuClosed();
+        verify(previewPlayback).release();
+        verify(mPlaybackHooks, times(1)).createPlayback(any(), any());
+        verify(mPlayerCoordinator, never()).playbackFailed();
+    }
+
+    @Test
     @EnableFeatures(ReadAloudFeatures.READ_ALOUD_NATIVE)
     public void testPreviewVoice_nativeEnabled() {
         when(mNativeBridgeNatives.init(any(), any()))
@@ -3083,6 +3381,30 @@ public class ReadAloudControllerUnitTest {
         // Closing the menu restores the tab playback from the same word.
         mController.onVoiceMenuClosed();
         resolvePromises();
+        verify(mNativeBridgeNatives, times(2)).play(any(), eq(mWebContents));
+        verify(mNativeBridgeNatives).seekToWord(any(), eq(1), eq(4));
+    }
+
+    @Test
+    @EnableFeatures(ReadAloudFeatures.READ_ALOUD_NATIVE)
+    public void testOnActivityAttachmentChanged_nativeEnabled_resumesFromCurrentWord() {
+        startNativePlaybackReadingWord();
+        // Detaching stops the playback. The saved state must not pick up the stopped state.
+        Mockito.doAnswer(
+                        invocation -> {
+                            mController.onPlaybackStateChanged(PlaybackListener.State.STOPPED);
+                            return null;
+                        })
+                .when(mNativeBridgeNatives)
+                .stop(any());
+
+        mController
+                .getTabModelTabObserverforTests()
+                .onActivityAttachmentChanged(mTab, /* window= */ null);
+        TabModelUtils.selectTabById(mTabModelSelector, mTab.getId(), TabSelectionType.FROM_NEW);
+        resolvePromises();
+
+        // The playback restored after reparenting keeps playing from the same word.
         verify(mNativeBridgeNatives, times(2)).play(any(), eq(mWebContents));
         verify(mNativeBridgeNatives).seekToWord(any(), eq(1), eq(4));
     }
@@ -4486,13 +4808,13 @@ public class ReadAloudControllerUnitTest {
         mTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Google"));
         var data = Mockito.mock(PlaybackData.class);
         ReadAloudController.RestoreState restoreState =
-                mController.new RestoreState(mTab, data, true, false, 0L);
+                new ReadAloudController.RestoreState(mController, mTab, data, false, 0L);
         mController.setStateToRestoreOnBringingToForegroundForTests(restoreState);
         // for some reason the tab url goes null
         mTab.setGurlOverrideForTesting(new GURL(""));
         boolean failed = false;
         try {
-            restoreState.restore();
+            restoreState.restore(mController);
         } catch (AssertionError e) {
             failed = true;
         }
@@ -4580,6 +4902,126 @@ public class ReadAloudControllerUnitTest {
         assertEquals(
                 ImmutableList.of(PlaybackMode.OVERVIEW),
                 mController.getPlaybackModesForNewPlayback(OVERVIEW_ONLY_SUPPORTED, "en"));
+    }
+
+    @Test
+    @EnableFeatures({ReadAloudFeatures.READ_ALOUD_NATIVE})
+    public void testPlayTab_nativeEnabled_showsOptInWhenNotOptedIn_accept() {
+        ModalDialogManager modalDialogManager = Mockito.mock(ModalDialogManager.class);
+        when(mActivityWindowAndroid.getModalDialogManager()).thenReturn(modalDialogManager);
+        when(mPrefService.hasPrefPath("readaloud.opted_in")).thenReturn(false);
+
+        mController.destroy();
+        mController = createController();
+        mFakeTranslateBridge.setCurrentLanguage("en");
+        mTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Google"));
+
+        mController.playTab(mTab, ReadAloudController.Entrypoint.MAGIC_TOOLBAR);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Callback<Boolean>> optInCallbackCaptor =
+                ArgumentCaptor.forClass(Callback.class);
+        verify(mPlayerCoordinator)
+                .showOptInDialog(eq(modalDialogManager), optInCallbackCaptor.capture());
+        verify(mPlayerCoordinator, never()).playTabRequested(any());
+
+        // Accept the Opt-in dialog.
+        optInCallbackCaptor.getValue().onResult(true);
+        resolvePromises();
+
+        verify(mPrefService).setBoolean(eq("readaloud.opted_in"), eq(true));
+        verify(mPlayerCoordinator).playTabRequested(any());
+    }
+
+    @Test
+    @EnableFeatures({ReadAloudFeatures.READ_ALOUD_NATIVE})
+    public void testPlayTab_nativeEnabled_tabNavigatesWhileOptInShowing() {
+        ModalDialogManager modalDialogManager = Mockito.mock(ModalDialogManager.class);
+        when(mActivityWindowAndroid.getModalDialogManager()).thenReturn(modalDialogManager);
+        when(mPrefService.hasPrefPath("readaloud.opted_in")).thenReturn(false);
+
+        mController.destroy();
+        mController = createController();
+        mFakeTranslateBridge.setCurrentLanguage("en");
+        mTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Google"));
+
+        mController.playTab(mTab, ReadAloudController.Entrypoint.MAGIC_TOOLBAR);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Callback<Boolean>> optInCallbackCaptor =
+                ArgumentCaptor.forClass(Callback.class);
+        verify(mPlayerCoordinator)
+                .showOptInDialog(eq(modalDialogManager), optInCallbackCaptor.capture());
+
+        // The tab navigates while the opt-in dialog is showing.
+        mTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Alphabet_Inc."));
+
+        // Accepting opts in, but must not start playback on the new page.
+        optInCallbackCaptor.getValue().onResult(true);
+        resolvePromises();
+
+        verify(mPrefService).setBoolean(eq("readaloud.opted_in"), eq(true));
+        verify(mPlayerCoordinator, never()).playTabRequested(any());
+        verify(mPlayerCoordinator).dismissPlayers();
+    }
+
+    @Test
+    @EnableFeatures({ReadAloudFeatures.READ_ALOUD_NATIVE})
+    public void testPlayTab_nativeEnabled_showsOptInWhenNotOptedIn_decline() {
+        ModalDialogManager modalDialogManager = Mockito.mock(ModalDialogManager.class);
+        when(mActivityWindowAndroid.getModalDialogManager()).thenReturn(modalDialogManager);
+        when(mPrefService.hasPrefPath("readaloud.opted_in")).thenReturn(false);
+
+        mController.destroy();
+        mController = createController();
+        mFakeTranslateBridge.setCurrentLanguage("en");
+        mTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Google"));
+
+        mController.playTab(mTab, ReadAloudController.Entrypoint.MAGIC_TOOLBAR);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Callback<Boolean>> optInCallbackCaptor =
+                ArgumentCaptor.forClass(Callback.class);
+        verify(mPlayerCoordinator)
+                .showOptInDialog(eq(modalDialogManager), optInCallbackCaptor.capture());
+
+        // Decline the Opt-in dialog.
+        optInCallbackCaptor.getValue().onResult(false);
+
+        verify(mPrefService, never()).setBoolean(eq("readaloud.opted_in"), eq(true));
+        verify(mPlayerCoordinator, never()).playTabRequested(any());
+    }
+
+    @Test
+    @EnableFeatures({ReadAloudFeatures.READ_ALOUD_NATIVE})
+    public void testPlayTab_nativeEnabled_optInAcceptedAfterTabClosed_dismissesPlayers() {
+        ModalDialogManager modalDialogManager = Mockito.mock(ModalDialogManager.class);
+        when(mActivityWindowAndroid.getModalDialogManager()).thenReturn(modalDialogManager);
+        when(mPrefService.hasPrefPath("readaloud.opted_in")).thenReturn(false);
+
+        mController.destroy();
+        mController = createController();
+        mFakeTranslateBridge.setCurrentLanguage("en");
+        mTab.setGurlOverrideForTesting(new GURL("https://en.wikipedia.org/wiki/Google"));
+
+        mController.playTab(mTab, ReadAloudController.Entrypoint.MAGIC_TOOLBAR);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Callback<Boolean>> optInCallbackCaptor =
+                ArgumentCaptor.forClass(Callback.class);
+        verify(mPlayerCoordinator)
+                .showOptInDialog(eq(modalDialogManager), optInCallbackCaptor.capture());
+
+        // Simulate the tab closing/destroying while the modal dialog is showing.
+        reset(mPlayerCoordinator);
+        mTab.destroy();
+
+        // Accept the Opt-in dialog after the tab was destroyed.
+        optInCallbackCaptor.getValue().onResult(true);
+
+        verify(mPrefService).setBoolean(eq("readaloud.opted_in"), eq(true));
+        verify(mPlayerCoordinator).dismissPlayers();
+        verify(mPlayerCoordinator, never()).playTabRequested(any());
     }
 
     private void requestAndStartPlayback() {

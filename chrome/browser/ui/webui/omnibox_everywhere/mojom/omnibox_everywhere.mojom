@@ -51,6 +51,9 @@ interface PageHandler {
   // Shows the native contextual '+' dropdown menu anchored at `anchor_rect`.
   ShowContextActionMenu(gfx.mojom.Rect anchor_rect);
 
+  // Opens the native file/image picker dialog.
+  OpenFileUploadDialog(bool is_image);
+
   // Shows the native overflow (three-dot) menu containing Omnibox Everywhere
   // settings, anchored below `anchor_rect` (WebUI viewport coordinates, CSS
   // DIPs). `source_type` is how the button was activated (e.g. keyboard), so
@@ -65,6 +68,10 @@ interface PageHandler {
   // Notifies the browser that the user dismissed the Most Visited tiles row in
   // Omnibox Everywhere.
   OnDismissMostVisited();
+
+  // Notifies the browser that the user clicked the Lens button to open the
+  // unbounded WebUI screenshot menu so the Lens IPH records engagement.
+  OnLensSearchClicked();
 };
 
 // The WebUI page for Omnibox Everywhere lifecycle events.

@@ -63,7 +63,8 @@ TopChromeWebUIProfileImpl::TopChromeWebUIProfileImpl()
 
 TopChromeWebUIProfileImpl::TopChromeWebUIProfileImpl(
     const OTRProfileID& otr_profile_id)
-    : Profile(&otr_profile_id), start_time_(base::Time::Now()) {
+    : Profile(/*path=*/base::FilePath(), &otr_profile_id),
+      start_time_(base::Time::Now()) {
   TRACE_EVENT0("browser,startup", "TopChromeWebUIProfileImpl::ctor");
 
   // No keyed service is created for this profile unless its factory explicitly
@@ -222,11 +223,6 @@ void TopChromeWebUIProfileImpl::SetCreationTimeForTesting(
   start_time_ = creation_time;
 }
 
-base::FilePath TopChromeWebUIProfileImpl::GetPath() const {
-  // This profile keeps no data on disk.
-  return base::FilePath();
-}
-
 base::Time TopChromeWebUIProfileImpl::GetCreationTime() const {
   return start_time_;
 }
@@ -299,11 +295,6 @@ TopChromeWebUIProfileImpl::GetBackgroundSyncController() {
 
 content::BrowsingDataRemoverDelegate*
 TopChromeWebUIProfileImpl::GetBrowsingDataRemoverDelegate() {
-  return nullptr;
-}
-
-content::ReduceAcceptLanguageControllerDelegate*
-TopChromeWebUIProfileImpl::GetReduceAcceptLanguageControllerDelegate() {
   return nullptr;
 }
 

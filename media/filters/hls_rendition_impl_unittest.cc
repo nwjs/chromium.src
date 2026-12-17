@@ -6,9 +6,11 @@
 
 #include <string_view>
 
+#include "base/run_loop.h"
 #include "base/strings/string_view_util.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/task_environment.h"
+#include "base/test/test_future.h"
 #include "crypto/random.h"
 #include "media/base/mock_media_log.h"
 #include "media/base/test_helpers.h"
@@ -302,6 +304,7 @@ const std::string kGapPlaylist =
 
 using testing::_;
 using testing::ElementsAreArray;
+using testing::InSequence;
 using testing::NiceMock;
 using testing::Return;
 
@@ -795,14 +798,20 @@ TEST_F(HlsRenditionImplUnittest, TestPauseAndUnpause) {
   task_environment_.RunUntilIdle();
 
   // Now the user waits for 190 seconds. Media time hasn't moved, so a seek
-  // will be required. The segment queue will be reset, and old data will be
-  // cleared (190 + mediatime (10) + segment_duration (10)). Then a new manifest
-  // will be fetched, and the first segment will be loaded. The segment data
+  // will be required. The segment queue will be reset, the parser state will
+  // be reset and old data cleared entirely. Then a new manifest will be
+  // fetched, and the first segment will be loaded. The segment data
   // handler will check ranges to see if the time is found, and then the seek
   // handler will check ranges to get the new seek point. Then a seek will be
   // requested to the start of the range.
   std::string newcontent = "newcontent";
-  EXPECT_CALL(*mock_mdeh_, Remove(_, base::Seconds(0), base::Seconds(210)));
+  {
+    // ResetParserState() flushes the parser, which may emit frames into the
+    // buffer, so Remove() has to come after it.
+    InSequence seq;
+    EXPECT_CALL(*mock_mdeh_, ResetParserState("test", kInfiniteDuration, _));
+    EXPECT_CALL(*mock_mdeh_, Remove(_, base::Seconds(0), kInfiniteDuration));
+  }
   EXPECT_CALL(*mock_hrh_, UpdateRenditionManifestUri("test", _, _))
       .WillOnce([&rendition, &manifest_uri](std::string role, GURL uri,
                                             HlsDemuxerStatusCallback cb) {
@@ -1228,7 +1237,13 @@ TEST_F(HlsRenditionImplUnittest, SeekWithBadContentCausesError) {
   rendition->CheckState(base::Seconds(10), 0.0, BindCheckState(kNoTimestamp));
   task_environment_.RunUntilIdle();
 
-  EXPECT_CALL(*mock_mdeh_, Remove(_, base::Seconds(0), base::Seconds(210)));
+  {
+    // ResetParserState() flushes the parser, which may emit frames into the
+    // buffer, so Remove() has to come after it.
+    InSequence seq;
+    EXPECT_CALL(*mock_mdeh_, ResetParserState("test", kInfiniteDuration, _));
+    EXPECT_CALL(*mock_mdeh_, Remove(_, base::Seconds(0), kInfiniteDuration));
+  }
   EXPECT_CALL(*mock_hrh_, UpdateRenditionManifestUri("test", _, _))
       .WillOnce([&rendition, &manifest_uri](std::string role, GURL uri,
                                             HlsDemuxerStatusCallback cb) {
@@ -1239,6 +1254,13 @@ TEST_F(HlsRenditionImplUnittest, SeekWithBadContentCausesError) {
         rendition->UpdatePlaylist(std::move(parsed).value());
         std::move(cb).Run(OkStatus());
       });
+  // The re-fetched playlist is accepted after a reset, so its segment is
+  // fetched and appended. The content is bad though: no buffered range comes
+  // out of it, and the rendition gives up.
+  std::string bad_content = "bad content";
+  RespondToUrl("http://example.com/playlist_4500Kb_14551245.ts", bad_content);
+  RequireAppend(base::as_byte_span(bad_content));
+  RespondWithRange(base::Seconds(0), base::Seconds(0));
   EXPECT_CALL(*mock_hrh_, Quit(_));
   task_environment_.FastForwardBy(base::Seconds(190));
   rendition->CheckState(base::Seconds(10), 1.0, BindCheckState(kNoTimestamp));
@@ -1517,6 +1539,172 @@ TEST_F(HlsRenditionImplUnittest, TestLiveToVodAdaptationWithExhaustedQueue) {
     rendition->CheckState(clock, 1.0, BindCheckState(kNoTimestamp));
     ASSERT_EQ(clock, base::Seconds(25.2));
   }
+}
+
+TEST_F(HlsRenditionImplUnittest, FailedManifestUpdateQuitsRendition) {
+  auto rendition =
+      MakeLiveRendition(GURL("http://example.com"), kInitialFetchPlaylist);
+  ASSERT_NE(rendition, nullptr);
+
+  Ranges<base::TimeDelta> loaded_ranges;
+  loaded_ranges.Add(base::Seconds(0), base::Seconds(12));
+  EXPECT_CALL(*mock_mdeh_, GetBufferedRanges(_))
+      .WillRepeatedly(Return(loaded_ranges));
+
+  task_environment_.FastForwardBy(base::Seconds(33));
+  EXPECT_CALL(*mock_hrh_,
+              UpdateRenditionManifestUri("test", GURL("http://example.com"), _))
+      .WillOnce([](std::string, GURL, HlsDemuxerStatusCallback cb) {
+        std::move(cb).Run({HlsDemuxerStatus::Codes::kNetworkReadStopped,
+                           "manifest reload failed"});
+      });
+
+  base::RunLoop quit_loop;
+  EXPECT_CALL(*mock_hrh_, Quit(_))
+      .WillOnce([&quit_loop](HlsDemuxerStatus status) {
+        EXPECT_EQ(status.code(), HlsDemuxerStatus::Codes::kNetworkReadStopped);
+        quit_loop.Quit();
+      });
+
+  rendition->CheckState(base::Seconds(0), 0.0, BindCheckStateNoExpect());
+  quit_loop.Run();
+}
+
+TEST_F(HlsRenditionImplUnittest,
+       PlaylistSwitchResetsParserAndRequiresInitSegment) {
+  constexpr char kLowVariantPlaylist[] =
+      "#EXTM3U\n"
+      "#EXT-X-VERSION:3\n"
+      "#EXT-X-TARGETDURATION:2\n"
+      "#EXT-X-MEDIA-SEQUENCE:0\n"
+      "#EXT-X-MAP:URI=\"shared_init.mp4\"\n"
+      "#EXTINF:2.00000,\n"
+      "low_0.m4s\n"
+      "#EXTINF:2.00000,\n"
+      "low_1.m4s\n"
+      "#EXT-X-ENDLIST\n";
+
+  constexpr char kHighVariantPlaylist[] =
+      "#EXTM3U\n"
+      "#EXT-X-VERSION:3\n"
+      "#EXT-X-TARGETDURATION:2\n"
+      "#EXT-X-MEDIA-SEQUENCE:0\n"
+      "#EXT-X-MAP:URI=\"/shared_init.mp4\"\n"
+      "#EXTINF:2.00000,\n"
+      "hi_0.m4s\n"
+      "#EXTINF:2.00000,\n"
+      "hi_1.m4s\n"
+      "#EXT-X-ENDLIST\n";
+
+  auto rendition = MakeVodRendition(kLowVariantPlaylist);
+  ASSERT_NE(rendition, nullptr);
+
+  // Append segment 0 from the initial playlist; `include_init` is true on the
+  // first segment, then cleared once parsed.
+  const std::string seg0 = "low_seg0_bytes";
+  EXPECT_CALL(*mock_hrh_, UpdateNetworkSpeed(_));
+  EXPECT_CALL(
+      *mock_hrh_,
+      ReadMediaSegment(MediaSegmentHasUrl("https://example.com/low_0.m4s"),
+                       /*read_chunked=*/false,
+                       /*include_init_segment=*/true, _))
+      .WillOnce([&seg0](const hls::MediaSegment&, bool, bool,
+                        HlsDataSourceProvider::ReadCb cb) {
+        std::move(cb).Run(StringHlsDataSourceStreamFactory::CreateStream(
+            seg0,
+            hls::SecurityMetadata::CreateForTesting("https://example.com")));
+      });
+  RequireAppend(base::as_byte_span(seg0));
+  RespondWithRangeTwice(base::Seconds(0), base::Seconds(0), base::Seconds(0),
+                        base::Seconds(2));
+
+  base::test::TestFuture<base::TimeDelta> first_check;
+  rendition->CheckState(base::Seconds(0), 1.0, first_check.GetCallback());
+  EXPECT_EQ(first_check.Get(), base::Seconds(0));
+
+  // Switch to a different variant playlist URI whose init segment resolves to
+  // the exact same URL (`https://example.com/shared_init.mp4`). Even though the
+  // discontinuity sequence did not change and the init URL is identical, the
+  // next segment append must re-request the init segment and reset parser state
+  // so no partial box state carries across playlists.
+  GURL hi_uri("https://example.com/hi/manifest.m3u8");
+  auto parsed_hi = hls::MediaPlaylist::Parse(
+      kHighVariantPlaylist, hi_uri, url::Origin::Create(hi_uri), 3, nullptr);
+  ASSERT_TRUE(parsed_hi.has_value());
+  rendition->UpdatePlaylistURI(hi_uri);
+  rendition->UpdatePlaylist(std::move(parsed_hi).value());
+
+  const std::string seg1 = "hi_seg1_bytes";
+  EXPECT_CALL(*mock_hrh_, UpdateNetworkSpeed(_));
+  EXPECT_CALL(*mock_hrh_,
+              ReadMediaSegment(
+                  MediaSegmentHasUrl("https://example.com/hi/hi_1.m4s"),
+                  /*read_chunked=*/false, /*include_init_segment=*/true, _))
+      .WillOnce([&seg1](const hls::MediaSegment&, bool, bool,
+                        HlsDataSourceProvider::ReadCb cb) {
+        std::move(cb).Run(StringHlsDataSourceStreamFactory::CreateStream(
+            seg1,
+            hls::SecurityMetadata::CreateForTesting("https://example.com")));
+      });
+  {
+    testing::InSequence seq;
+    EXPECT_CALL(*mock_mdeh_, ResetParserState("test", kInfiniteDuration, _));
+    EXPECT_CALL(*mock_mdeh_,
+                AppendAndParseData("test", _, _, base::as_byte_span(seg1)))
+        .WillOnce(Return(true));
+  }
+  RespondWithRangeTwice(base::Seconds(0), base::Seconds(2), base::Seconds(0),
+                        base::Seconds(4));
+
+  base::test::TestFuture<base::TimeDelta> second_check;
+  rendition->CheckState(base::Seconds(1), 1.0, second_check.GetCallback());
+  EXPECT_EQ(second_check.Get(), base::Seconds(0));
+}
+
+TEST_F(HlsRenditionImplUnittest,
+       LivePlaylistSwitchAroundSeekStillResetsParser) {
+  auto low_uri = GURL("http://example.com/low/live.m3u8");
+  auto rendition = MakeLiveRendition(low_uri, kInitialFetchPlaylist);
+  ASSERT_NE(rendition, nullptr);
+
+  const std::string seg0 = "live_low_seg";
+  RespondWithRangeTwice(base::Seconds(0), base::Seconds(0), base::Seconds(0),
+                        base::Seconds(2));
+  RespondToUrl("http://example.com/low/playlist_4500Kb_14551255.ts", seg0);
+  RequireAppend(base::as_byte_span(seg0));
+
+  base::test::TestFuture<base::TimeDelta> first_check;
+  rendition->CheckState(base::Seconds(0), 1.0, first_check.GetCallback());
+  EXPECT_EQ(first_check.Get(), base::Seconds(0));
+
+  // A live seek outside the buffered range clears
+  // `last_discontinuity_sequence_num_` without calling `RemoveAndReset()`.
+  RespondWithRange(base::Seconds(0), base::Seconds(2));
+  EXPECT_EQ(rendition->Seek(base::Seconds(5)),
+            ManifestDemuxer::SeekState::kNeedsData);
+
+  auto hi_uri = GURL("http://example.com/hi/live.m3u8");
+  auto parsed_hi = hls::MediaPlaylist::Parse(
+      kInitialFetchPlaylist, hi_uri, url::Origin::Create(hi_uri), 3, nullptr);
+  ASSERT_TRUE(parsed_hi.has_value());
+  rendition->UpdatePlaylistURI(hi_uri);
+  rendition->UpdatePlaylist(std::move(parsed_hi).value());
+
+  const std::string seg1 = "live_hi_seg";
+  RespondWithRangeTwice(base::Seconds(0), base::Seconds(2), base::Seconds(0),
+                        base::Seconds(6));
+  RespondToUrl("http://example.com/hi/playlist_4500Kb_14551256.ts", seg1);
+  {
+    testing::InSequence seq;
+    EXPECT_CALL(*mock_mdeh_, ResetParserState("test", kInfiniteDuration, _));
+    EXPECT_CALL(*mock_mdeh_,
+                AppendAndParseData("test", _, _, base::as_byte_span(seg1)))
+        .WillOnce(Return(true));
+  }
+
+  base::test::TestFuture<base::TimeDelta> second_check;
+  rendition->CheckState(base::Seconds(5), 1.0, second_check.GetCallback());
+  EXPECT_EQ(second_check.Get(), base::Seconds(0));
 }
 
 }  // namespace media

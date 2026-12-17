@@ -6,9 +6,14 @@
 
 #include <stddef.h>
 
+#include <string>
+#include <vector>
+
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
 #include "base/strings/stringprintf.h"
+#include "build/build_config.h"
 #include "content/browser/renderer_host/navigator.h"
 #include "content/browser/renderer_host/render_frame_host_factory.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
@@ -22,6 +27,7 @@
 #include "content/test/test_render_view_host.h"
 #include "content/test/test_web_contents.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/frame/frame_owner_element_type.h"
 #include "third_party/blink/public/common/frame/frame_policy.h"
@@ -467,7 +473,7 @@ TEST_F(FrameTreeTest, Shape) {
       GetTreeState(frame_tree));
 }
 
-// Ensure frames can be found by frame_tree_node_id, routing ID, or name.
+// Ensure frames can be found by frame_tree_node_id or name.
 TEST_F(FrameTreeTest, FindFrames) {
   main_test_rfh()->InitializeRenderFrameIfNeeded();
 
@@ -526,16 +532,6 @@ TEST_F(FrameTreeTest, FindFrames) {
   EXPECT_EQ(child2, frame_tree.FindByID(child2->frame_tree_node_id()));
   EXPECT_EQ(grandchild, frame_tree.FindByID(grandchild->frame_tree_node_id()));
   EXPECT_EQ(nullptr, frame_tree.FindByID(FrameTreeNodeId()));
-
-  // Ensure they can be found by routing id.
-  int process_id = main_test_rfh()->GetProcess()->GetDeprecatedID();
-  EXPECT_EQ(root, frame_tree.FindByRoutingID(process_id,
-                                             main_test_rfh()->GetRoutingID()));
-  EXPECT_EQ(child0, frame_tree.FindByRoutingID(process_id, 22));
-  EXPECT_EQ(child1, frame_tree.FindByRoutingID(process_id, 23));
-  EXPECT_EQ(child2, frame_tree.FindByRoutingID(process_id, 24));
-  EXPECT_EQ(grandchild, frame_tree.FindByRoutingID(process_id, 33));
-  EXPECT_EQ(nullptr, frame_tree.FindByRoutingID(process_id, 37));
 
   // Ensure they can be found by name, if they have one.
   EXPECT_EQ(root, frame_tree.FindByName(std::string()));
@@ -683,19 +679,31 @@ TEST_F(FrameTreeTest, ObserverWalksTreeAfterCrash) {
       "RenderFrameHostChanged(new)(23) -> 1: [22: [], 23: []]",
       activity.GetLog());
 
-  // Crash the renderer
+  // Crash the renderer. Sibling deletion order in ResetChildren() depends on
+  // std::vector's unspecified element destruction order, while both child
+  // frames must be deleted before the main frame and RenderProcessGone.
   main_test_rfh()->GetProcess()->SimulateCrash();
-  EXPECT_EQ(
-      "RenderFrameDeleted(23) -> 1*: []\n"
-      "RenderFrameDeleted(22) -> 1*: []\n"
-      "RenderFrameDeleted(1) -> 1*: []\n"
-      "RenderProcessGone -> 1*: []",
-      activity.GetLog());
+  std::vector<std::string> lines = base::SplitString(
+      activity.GetLog(), "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
+  ASSERT_EQ(4u, lines.size());
+  EXPECT_THAT(
+      std::vector(lines.begin(), lines.begin() + 2),
+      testing::UnorderedElementsAre("RenderFrameDeleted(22) -> 1*: []",
+                                    "RenderFrameDeleted(23) -> 1*: []"));
+  EXPECT_EQ("RenderFrameDeleted(1) -> 1*: []", lines[2]);
+  EXPECT_EQ("RenderProcessGone -> 1*: []", lines[3]);
 }
 
 // Ensure that frames are not added to the tree, if the process passed in
 // is different than the process of the parent node.
-TEST_F(FrameTreeTest, FailAddFrameWithWrongProcessId) {
+// TODO(crbug.com/593128967): Flaky death test on Android.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_FailAddFrameWithWrongProcessId \
+  DISABLED_FailAddFrameWithWrongProcessId
+#else
+#define MAYBE_FailAddFrameWithWrongProcessId FailAddFrameWithWrongProcessId
+#endif
+TEST_F(FrameTreeTest, MAYBE_FailAddFrameWithWrongProcessId) {
   contents()->NavigateAndCommit(GURL("http://www.google.com"));
   FrameTree& frame_tree = contents()->GetPrimaryFrameTree();
   FrameTreeNode* root = frame_tree.root();

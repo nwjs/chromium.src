@@ -4,10 +4,12 @@
 
 #include "components/sync/service/sync_service_impl.h"
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "base/command_line.h"
 #include "base/feature_list.h"
@@ -30,6 +32,7 @@
 #include "components/prefs/testing_pref_service.h"
 #include "components/signin/public/base/gaia_id_hash.h"
 #include "components/signin/public/base/signin_pref_names.h"
+#include "components/signin/public/identity_manager/account_capabilities_test_mutator.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
@@ -38,6 +41,7 @@
 #include "components/sync/base/custom_passphrase_bootstrap_token.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync/base/features.h"
+#include "components/sync/base/passphrase_enums.h"
 #include "components/sync/base/pref_names.h"
 #include "components/sync/base/sync_util.h"
 #include "components/sync/base/user_selectable_type.h"
@@ -230,7 +234,7 @@ class SyncServiceImplTest : public ::testing::Test {
     SyncServiceImpl::InitParams init_params =
         sync_service_impl_bundle_.CreateBasicInitParams(std::move(sync_client));
 
-    prefs()->SetBoolean(prefs::kEnableLocalSyncBackend, true);
+    prefs()->SetManagedPref(prefs::kEnableLocalSyncBackend, base::Value(true));
 
     service_ = std::make_unique<SyncServiceImpl>(std::move(init_params));
     service_->Initialize(CreateAndRegisterFakeControllers(
@@ -341,7 +345,7 @@ class SyncServiceImplTest : public ::testing::Test {
   raw_ptr<SyncClientMock, DanglingUntriaged> sync_client_ =
       nullptr;  // Owned by `service_`.
   // The controllers are owned by `service_`.
-  std::map<DataType, raw_ptr<FakeDataTypeController, CtnExperimental>>
+  std::map<DataType, raw_ptr<FakeDataTypeController, DanglingUntriaged>>
       controller_map_;
 };
 
@@ -2309,6 +2313,27 @@ TEST_F(SyncServiceImplTest, ShouldWaitForInitializedInvalidations) {
             SyncService::DataTypeDownloadStatus::kUpToDate);
 }
 
+TEST_F(SyncServiceImplTest, ShouldWaitForInitialInvalidationConnection) {
+  PopulatePrefsForInitialSyncFeatureSetupComplete();
+  SignInWithSyncConsent();
+  InitializeService();
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return service()->GetActiveDataTypes().Has(syncer::BOOKMARKS);
+  }));
+
+  engine()->SetInitialInvalidationConnectionReady(false);
+  SetInvalidationsEnabled();
+
+  EXPECT_EQ(service()->GetDownloadStatusFor(syncer::BOOKMARKS),
+            SyncService::DataTypeDownloadStatus::kWaitingForUpdates);
+
+  engine()->SetInitialInvalidationConnectionReady(true);
+  service()->OnInvalidationStatusChanged();
+
+  EXPECT_EQ(service()->GetDownloadStatusFor(syncer::BOOKMARKS),
+            SyncService::DataTypeDownloadStatus::kUpToDate);
+}
+
 TEST_F(SyncServiceImplTest, ShouldWaitForPollRequest) {
   PopulatePrefsForInitialSyncFeatureSetupComplete();
   SignInWithSyncConsent();
@@ -3268,6 +3293,369 @@ TEST_F(SyncServiceImplTest, PasskeysLockedErrorPriority) {
             service()->GetUserActionableError());
 }
 #endif  // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
+
+class SyncServiceImplTrustedVaultEnrollmentTest : public SyncServiceImplTest {
+ protected:
+  void InitializeEligibleService() {
+    SignInWithoutSyncConsent();
+    InitializeService();
+    RunUntilSyncTransportState(SyncService::TransportState::ACTIVE);
+    service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+        PassphraseType::kKeystorePassphrase, base::Time());
+    SetTrustedVaultPassphraseEligibilityCapability(true);
+    trusted_vault_client()->SetCanEnroll(true);
+    trusted_vault_client()->SetEnrollSuccess(true);
+  }
+
+  void SetTrustedVaultPassphraseEligibilityCapability(bool eligible) {
+    AccountInfo account_info = identity_manager()->FindExtendedAccountInfo(
+        service()->GetAccountInfo());
+    ASSERT_FALSE(account_info.IsEmpty());
+    AccountCapabilitiesTestMutator(&account_info)
+        .set_is_trusted_vault_passphrase_eligible(eligible);
+    signin::UpdateAccountInfoForAccount(identity_manager(), account_info);
+  }
+};
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       IsTrustedVaultPassphraseAllowedTrueWhenCapabilityTrue) {
+  SignInWithoutSyncConsent();
+  InitializeService();
+  service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+      PassphraseType::kKeystorePassphrase, base::Time());
+  SetTrustedVaultPassphraseEligibilityCapability(true);
+
+  EXPECT_TRUE(service()->GetUserSettings()->IsTrustedVaultPassphraseAllowed());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       IsTrustedVaultPassphraseAllowedFalseWhenCapabilityUnknown) {
+  SignInWithoutSyncConsent();
+  InitializeService();
+  service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+      PassphraseType::kKeystorePassphrase, base::Time());
+
+  EXPECT_FALSE(service()->GetUserSettings()->IsTrustedVaultPassphraseAllowed());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       IsTrustedVaultPassphraseAllowedFalseWhenCapabilityFalse) {
+  SignInWithoutSyncConsent();
+  InitializeService();
+  service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+      PassphraseType::kKeystorePassphrase, base::Time());
+  SetTrustedVaultPassphraseEligibilityCapability(false);
+
+  EXPECT_FALSE(service()->GetUserSettings()->IsTrustedVaultPassphraseAllowed());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       IsTrustedVaultPassphraseAllowedFalseWhenPassphraseTypeUnknown) {
+  SignInWithoutSyncConsent();
+  InitializeService();
+  SetTrustedVaultPassphraseEligibilityCapability(true);
+
+  EXPECT_FALSE(service()->GetUserSettings()->IsTrustedVaultPassphraseAllowed());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       IsTrustedVaultPassphraseAllowedFalseWhenSignedOut) {
+  InitializeService();
+  service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+      PassphraseType::kKeystorePassphrase, base::Time());
+
+  EXPECT_FALSE(service()->GetUserSettings()->IsTrustedVaultPassphraseAllowed());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       IsTrustedVaultPassphraseAllowedFalseForLocalSync) {
+  InitializeServiceWithLocalSyncBackend();
+  service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+      PassphraseType::kKeystorePassphrase, base::Time());
+
+  EXPECT_FALSE(service()->GetUserSettings()->IsTrustedVaultPassphraseAllowed());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       IsTrustedVaultEnrollmentPossibleWhenEligible) {
+  InitializeEligibleService();
+  // Eligibility is scoped to passphrase and account state rather than whether
+  // encrypted user data types are currently selected.
+  service()->GetUserSettings()->SetSelectedTypes(/*sync_everything=*/false,
+                                                 UserSelectableTypeSet());
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->IsTrustedVaultEnrollmentPossible(
+      future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  ASSERT_TRUE(trusted_vault_client()->CompleteAllPendingRequests());
+  EXPECT_TRUE(future.Get());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       IsTrustedVaultEnrollmentPossibleFalseWhenClientCannotEnroll) {
+  InitializeEligibleService();
+  trusted_vault_client()->SetCanEnroll(false);
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->IsTrustedVaultEnrollmentPossible(
+      future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  ASSERT_TRUE(trusted_vault_client()->CompleteAllPendingRequests());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       IsTrustedVaultEnrollmentPossibleFalseWhenCapabilityUnknown) {
+  SignInWithoutSyncConsent();
+  InitializeService();
+  RunUntilSyncTransportState(SyncService::TransportState::ACTIVE);
+  service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+      PassphraseType::kKeystorePassphrase, base::Time());
+  trusted_vault_client()->SetCanEnroll(true);
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->IsTrustedVaultEnrollmentPossible(
+      future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       IsTrustedVaultEnrollmentPossibleFalseWhenCapabilityFalse) {
+  InitializeEligibleService();
+  SetTrustedVaultPassphraseEligibilityCapability(false);
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->IsTrustedVaultEnrollmentPossible(
+      future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       IsTrustedVaultEnrollmentPossibleFalseWhenCryptoErrorPresent) {
+  InitializeEligibleService();
+  service()->GetEncryptionObserverForTest()->OnKeystoreKeysRequired();
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->IsTrustedVaultEnrollmentPossible(
+      future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       IsTrustedVaultEnrollmentPossibleFalseWhenSignedOut) {
+  InitializeService();
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->IsTrustedVaultEnrollmentPossible(
+      future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       IsTrustedVaultEnrollmentPossibleFalseWhenTransportNotActive) {
+  SignInWithoutSyncConsent();
+  InitializeService();
+  std::unique_ptr<SyncSetupInProgressHandle> setup_in_progress_handle =
+      service()->GetSetupInProgressHandle();
+  RunUntilSyncTransportState(
+      SyncService::TransportState::PENDING_DESIRED_CONFIGURATION);
+  ASSERT_TRUE(engine()->IsInitialized());
+  service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+      PassphraseType::kKeystorePassphrase, base::Time());
+  SetTrustedVaultPassphraseEligibilityCapability(true);
+  trusted_vault_client()->SetCanEnroll(true);
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->IsTrustedVaultEnrollmentPossible(
+      future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       IsTrustedVaultEnrollmentPossibleFalseForLocalSync) {
+  InitializeServiceWithLocalSyncBackend();
+  RunUntilSyncTransportState(SyncService::TransportState::ACTIVE);
+  service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+      PassphraseType::kKeystorePassphrase, base::Time());
+  trusted_vault_client()->SetCanEnroll(true);
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->IsTrustedVaultEnrollmentPossible(
+      future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       EnrollInTrustedVaultSucceedsWhenEligible) {
+  InitializeEligibleService();
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->EnrollInTrustedVault(future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  ASSERT_TRUE(trusted_vault_client()->CompleteAllPendingRequests());
+  EXPECT_TRUE(future.Get());
+
+  const std::vector<std::vector<uint8_t>> stored_keys =
+      trusted_vault_client()->GetStoredKeys(service()->GetAccountInfo().gaia);
+  ASSERT_FALSE(stored_keys.empty());
+  EXPECT_EQ(engine()->last_trusted_vault_passphrase_key(), stored_keys.back());
+  EXPECT_EQ(engine()->last_trusted_vault_passphrase_key_version(), 1);
+  EXPECT_EQ(service()->GetUserSettings()->GetPassphraseType(),
+            PassphraseType::kTrustedVaultPassphrase);
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       EnrollInTrustedVaultFailsWhenClientEnrollmentFails) {
+  InitializeEligibleService();
+  trusted_vault_client()->SetEnrollSuccess(false);
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->EnrollInTrustedVault(future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  ASSERT_TRUE(trusted_vault_client()->CompleteAllPendingRequests());
+  EXPECT_FALSE(future.Get());
+  EXPECT_TRUE(engine()->last_trusted_vault_passphrase_key().empty());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       EnrollInTrustedVaultFailsWhenCapabilityUnknown) {
+  SignInWithoutSyncConsent();
+  InitializeService();
+  RunUntilSyncTransportState(SyncService::TransportState::ACTIVE);
+  service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+      PassphraseType::kKeystorePassphrase, base::Time());
+  trusted_vault_client()->SetEnrollSuccess(true);
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->EnrollInTrustedVault(future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+  EXPECT_TRUE(engine()->last_trusted_vault_passphrase_key().empty());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       EnrollInTrustedVaultFailsWhenCapabilityFalse) {
+  InitializeEligibleService();
+  SetTrustedVaultPassphraseEligibilityCapability(false);
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->EnrollInTrustedVault(future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+  EXPECT_TRUE(engine()->last_trusted_vault_passphrase_key().empty());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       EnrollInTrustedVaultFailsWhenCryptoErrorPresent) {
+  InitializeEligibleService();
+  service()->GetEncryptionObserverForTest()->OnKeystoreKeysRequired();
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->EnrollInTrustedVault(future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+  EXPECT_TRUE(engine()->last_trusted_vault_passphrase_key().empty());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       EnrollInTrustedVaultFailsWhenSignedOut) {
+  InitializeService();
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->EnrollInTrustedVault(future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       EnrollInTrustedVaultFailsWhenTransportNotActive) {
+  SignInWithoutSyncConsent();
+  InitializeService();
+  std::unique_ptr<SyncSetupInProgressHandle> setup_in_progress_handle =
+      service()->GetSetupInProgressHandle();
+  RunUntilSyncTransportState(
+      SyncService::TransportState::PENDING_DESIRED_CONFIGURATION);
+  ASSERT_TRUE(engine()->IsInitialized());
+  service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+      PassphraseType::kKeystorePassphrase, base::Time());
+  SetTrustedVaultPassphraseEligibilityCapability(true);
+  trusted_vault_client()->SetEnrollSuccess(true);
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->EnrollInTrustedVault(future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+  EXPECT_TRUE(engine()->last_trusted_vault_passphrase_key().empty());
+}
+
+TEST_F(SyncServiceImplTrustedVaultEnrollmentTest,
+       EnrollInTrustedVaultFailsForLocalSync) {
+  InitializeServiceWithLocalSyncBackend();
+  RunUntilSyncTransportState(SyncService::TransportState::ACTIVE);
+  service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+      PassphraseType::kKeystorePassphrase, base::Time());
+  trusted_vault_client()->SetEnrollSuccess(true);
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->EnrollInTrustedVault(future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+  EXPECT_TRUE(engine()->last_trusted_vault_passphrase_key().empty());
+}
+
+class SyncServiceImplTrustedVaultIneligiblePassphraseTest
+    : public SyncServiceImplTrustedVaultEnrollmentTest,
+      public testing::WithParamInterface<PassphraseType> {};
+
+TEST_P(SyncServiceImplTrustedVaultIneligiblePassphraseTest,
+       IsTrustedVaultPassphraseAllowedFalseForNonKeystorePassphrase) {
+  InitializeEligibleService();
+  service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+      GetParam(), base::Time());
+
+  EXPECT_FALSE(service()->GetUserSettings()->IsTrustedVaultPassphraseAllowed());
+}
+
+TEST_P(SyncServiceImplTrustedVaultIneligiblePassphraseTest,
+       IsTrustedVaultEnrollmentPossibleFalseForNonKeystorePassphrase) {
+  InitializeEligibleService();
+  service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+      GetParam(), base::Time());
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->IsTrustedVaultEnrollmentPossible(
+      future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_P(SyncServiceImplTrustedVaultIneligiblePassphraseTest,
+       EnrollInTrustedVaultFailsForNonKeystorePassphrase) {
+  InitializeEligibleService();
+  service()->GetEncryptionObserverForTest()->OnPassphraseTypeChanged(
+      GetParam(), base::Time());
+
+  base::test::TestFuture<bool> future;
+  service()->GetUserSettings()->EnrollInTrustedVault(future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+  EXPECT_TRUE(engine()->last_trusted_vault_passphrase_key().empty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    SyncServiceImplTrustedVaultIneligiblePassphraseTest,
+    testing::Values(PassphraseType::kImplicitPassphrase,
+                    PassphraseType::kCustomPassphrase,
+                    PassphraseType::kFrozenImplicitPassphrase,
+                    PassphraseType::kTrustedVaultPassphrase));
 
 }  // namespace
 }  // namespace syncer

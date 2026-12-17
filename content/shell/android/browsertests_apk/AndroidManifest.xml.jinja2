@@ -25,6 +25,8 @@ found in the LICENSE file.
 
     <application android:name="ContentBrowserTestsApplication"
             android:label="ContentBrowserTests"
+            android:zygotePreloadName="org.chromium.content_public.app.ZygotePreload"
+            android:zygotePreloadNativeLib="lib{{ library_name }}.so"
             android:requestLegacyExternalStorage="true"
             android:memtagMode="sync">
         <activity android:name="ContentBrowserTestsActivity"
@@ -48,19 +50,25 @@ found in the LICENSE file.
         <service android:name="org.chromium.content.app.SandboxedProcessService{{ i }}"
                  android:process=":sandboxed_process{{ i }}"
                  android:isolatedProcess="true"
+                 {% if (i == 0) %}
+                 android:useAppZygote="true"
+                 {% endif %}
                  android:exported="false" />
-        {% endfor %}
 
-        <service android:name="org.chromium.content.app.NativeOnlySandboxedProcessService0"
-                 android:process=":sandboxed_process0"
+        <service android:name="org.chromium.content.app.NativeOnlySandboxedProcessService{{ i }}"
+                 android:process=":sandboxed_process{{ i }}"
                  android:isolatedProcess="true"
                  android:nativeService="true"
+                 {% if (i == 0) %}
+                 android:useAppZygote="true"
+                 {% endif %}
                  android:exported="false" >
              <property android:name="android.app.PROPERTY_NATIVE_SERVICE_LIBRARY_NAME"
                        android:value="lib{{ library_name }}.so" />
              <property android:name="android.app.PROPERTY_NATIVE_SERVICE_FUNCTION_NAME"
                        android:value="NativeChildProcessService_onCreate" />
         </service>
+        {% endfor %}
 
         {% set num_privileged_services = 5 %}
         <meta-data android:name="org.chromium.content.browser.NUM_PRIVILEGED_SERVICES"
@@ -68,7 +76,15 @@ found in the LICENSE file.
         {% for i in range(num_privileged_services) %}
         <service android:name="org.chromium.content.app.PrivilegedProcessService{{ i }}"
                  android:process=":privileged_process{{ i }}"
-                 android:isolatedProcess="false"
+                 android:exported="false" />
+        {% endfor %}
+
+        {% for i in range(2) %}
+        <service android:name="org.chromium.content.app.SandboxedGpuProcessService{{ i }}"
+                 android:process=":sandboxed_gpu_process{{ i }}"
+                 {% if sandboxed_gpu_service_extra_attr != '' %}
+                 {{ sandboxed_gpu_service_extra_attr|safe }}
+                 {% endif %}
                  android:exported="false" />
         {% endfor %}
 

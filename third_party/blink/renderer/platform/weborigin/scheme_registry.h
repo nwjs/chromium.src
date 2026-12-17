@@ -46,9 +46,8 @@ using URLSchemesSet = HashSet<String>;
 template <typename Mapped, typename MappedTraits>
 using URLSchemesMap = HashMap<String, Mapped, HashTraits<String>, MappedTraits>;
 
-// Scheme registration should happen as early as possible to ensure consistency,
-// though it is technically possible to mutate the scheme registry up until
-// worker threads start.
+// Scheme registration should happen during renderer initialization before the
+// scheme registries are locked via LockSchemeRegistries().
 //
 // In this spirit:
 // - registration functions are callable by anything, including non-test code
@@ -61,6 +60,9 @@ class PLATFORM_EXPORT SchemeRegistry {
   STATIC_ONLY(SchemeRegistry);
 
  public:
+  // Sets a flag to prevent future calls to Register* methods from succeeding.
+  static void LockSchemeRegistries();
+
   static bool ShouldTreatURLSchemeAsRestrictingMixedContent(const String&);
 
   // Display-isolated schemes can only be displayed (in the sense of
@@ -158,6 +160,9 @@ class PLATFORM_EXPORT SchemeRegistry {
   static void RegisterURLSchemeAsBypassingContentSecurityPolicy(
       const String& scheme,
       PolicyAreas = kPolicyAreaAll);
+  static void RegisterURLSchemeAsBypassingContentSecurityPolicyForTest(
+      const String& scheme,
+      PolicyAreas = kPolicyAreaAll);
   static void RemoveURLSchemeRegisteredAsBypassingContentSecurityPolicyForTest(
       const String& scheme);
   static bool SchemeShouldBypassContentSecurityPolicy(
@@ -184,6 +189,12 @@ class PLATFORM_EXPORT SchemeRegistry {
   // Like the above, but without threading safety checks.
   static void RegisterURLSchemeAsWebUIForTest(const String& scheme);
   static void RemoveURLSchemeAsWebUIForTest(const String& scheme);
+
+  // Schemes that represent untrusted browser UI.
+  static void RegisterURLSchemeAsWebUIUntrusted(const String& scheme);
+  static bool IsWebUIUntrustedScheme(const String& scheme);
+  static void RegisterURLSchemeAsWebUIUntrustedForTest(const String& scheme);
+  static void RemoveURLSchemeAsWebUIUntrustedForTest(const String& scheme);
 
   // Schemes which can use code caching but must check in the renderer whether
   // the script content has changed rather than relying on a response time match

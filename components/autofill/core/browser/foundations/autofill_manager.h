@@ -40,6 +40,7 @@
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/filling/field_filling_skip_reason.h"
 #include "components/autofill/core/browser/filling/form_filler.h"
+#include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
 #include "components/autofill/core/browser/foundations/autofill_driver.h"
 #include "components/autofill/core/browser/heuristic_source.h"
@@ -58,6 +59,7 @@
 namespace autofill {
 
 struct AutofillServerPrediction;
+class AutofillAiModelCache;
 class AutofillField;
 class CreditCardAccessManager;
 class FormData;
@@ -222,13 +224,7 @@ class AutofillManager
         base::span<const FormGlobalId> forms) {}
 
     // Fired when the field types predictions of a form *may* have changed.
-    // At the moment, we cannot distinguish whether autocomplete attributes or
-    // local heuristics changed.
-    enum class FieldTypeSource {
-      kHeuristicsOrAutocomplete,
-      kAutofillServer,
-      kAutofillAiModel
-    };
+    using FieldTypeSource = autofill::FieldTypeSource;
     virtual void OnFieldTypesDetermined(AutofillManager& manager,
                                         FormGlobalId form,
                                         FieldTypeSource source,
@@ -240,16 +236,25 @@ class AutofillManager
     virtual void OnSuggestionsHidden(AutofillManager& manager,
                                      SuggestionHidingReason reason) {}
 
-    // Fired when an autofill of `filling_payload` is previewed or filled.
-    // This is not fired for single-field operations (see
+    // Fired when an autofill of `filling_payload` was previewed or filled from
+    // the browser's perspective: the values were sent to the renderer (see
+    // OnFillOrPreviewFormSentToRenderer()) and, for fills
+    // (`mojom::ActionPersistence::kFill`), the browser updated its cache and
+    // undo history. When OnFillOrPreviewForm() is fired, the renderer may not
+    // have previewed or filled the fields yet. In particular, for previews,
+    // OnFillOrPreviewForm() is fired synchronously right after the values were
+    // sent to the renderer; for fills, OnFillOrPreviewForm() may be fired in a
+    // later task.
+    // OnFillOrPreviewForm() is not fired for single-field operations (see
     // OnFillOrPreviewField()). `filled_field_ids` represents the IDs of the
-    // fields that were sent to the renderer to be filled: each corresponding
-    // `AutofillField` contains the field type information. `trigger_field_id`
-    // is the ID of the field that initiated/triggered the autofill action.
+    // fields that were sent to the renderer to be filled and are still cached:
+    // each corresponding `AutofillField` contains the field type information.
+    // `trigger_field_id` is the ID of the field that initiated/triggered the
+    // autofill action. For fills, OnFillOrPreviewForm() is not fired if the
+    // form or `trigger_field_id` is no longer cached when the post-fill
+    // bookkeeping runs.
     // TODO(crbug.com/40280003): Consider removing the event in favor of
     // OnAfterDidAutofillForm(), which is fired by the renderer.
-    // TODO(crbug.com/40227071): Consider removing `action_persistence` as the
-    // preview signal is only used for testing.
     virtual void OnFillOrPreviewForm(
         AutofillManager& manager,
         FormGlobalId form_id,
@@ -259,6 +264,29 @@ class AutofillManager
         const base::flat_map<FieldGlobalId, DenseSet<FieldFillingSkipReason>>&
             skip_reasons,
         const FillingPayload& filling_payload) {}
+
+    // Fired when the values of a form fill or preview have been sent to the
+    // renderer. `sent_field_ids` are the IDs of the fields whose values were
+    // sent. When OnFillOrPreviewFormSentToRenderer() is fired, the renderer may
+    // not have filled or previewed the fields yet, and may not fill or preview
+    // some of them at all (e.g., if a field was removed or changed in the
+    // meantime).
+    // OnFillOrPreviewFormSentToRenderer() is fired synchronously when the fill
+    // or preview is initiated: for fills, before the post-fill bookkeeping
+    // (cache update, undo history, OnFillOrPreviewForm()), which may run in a
+    // later task; for previews, right before OnFillOrPreviewForm(). Unlike
+    // OnAfterDidAutofillForm(), which the renderer fires after filling,
+    // OnFillOrPreviewFormSentToRenderer() is therefore ordered consistently
+    // with other browser-side events such as OnSuggestionsHidden(). Observers
+    // must not synchronously modify the form cache.
+    // TODO(crbug.com/40227071): Consider removing `action_persistence` as the
+    // preview signal is only used for testing.
+    virtual void OnFillOrPreviewFormSentToRenderer(
+        AutofillManager& manager,
+        FormGlobalId form_id,
+        FieldGlobalId trigger_field_id,
+        mojom::ActionPersistence action_persistence,
+        const base::flat_set<FieldGlobalId>& sent_field_ids) {}
 
     // Fired when a single field is previewed or filled.
     // This is not fired for multi-field form fills (which trigger
@@ -407,7 +435,12 @@ class AutofillManager
   // Invoked when the suggestions are actually hidden.
   virtual void OnSuggestionsHidden(SuggestionHidingReason reason);
 
-  virtual void ReportAutofillWebOTPMetrics(bool used_web_otp) = 0;
+  // Invoked when the document associated with this manager uses the WebOTP API.
+  void OnDocumentUsedWebOtp();
+
+  // Returns true if the document associated with this manager has used the
+  // WebOTP API since the last `Reset()`.
+  bool DocumentUsedWebOtp() const;
 
   // translate::TranslateDriver::LanguageDetectionObserver:
   void OnTranslateDriverDestroyed(
@@ -509,10 +542,10 @@ class AutofillManager
   // Invoked before parsing the forms.
   // TODO(crbug.com/40219607): Rename to some consistent scheme, e.g.,
   // OnBeforeParsedForm().
-  virtual void OnBeforeProcessParsedForms() = 0;
+  virtual void OnBeforeProcessParsedForms() {}
 
   // Invoked when `form` has been processed into a `FormStructure`.
-  virtual void OnFormProcessed(const FormStructure& form) = 0;
+  virtual void OnFormProcessed(const FormStructure& form) {}
 
   // Returns true only if the previewed form should be cleared.
   virtual bool ShouldClearPreviewedForm() = 0;
@@ -523,10 +556,15 @@ class AutofillManager
   void LogCurrentFieldTypes(
       std::variant<const FormData*, const FormStructure*> form);
 
+  // Retrieves the Autofill AI predictions for `form` in `cache` and routes
+  // them through `OnFieldTypesDetermined()`.
+  void AddCachedAutofillAiPredictions(const AutofillAiModelCache& cache,
+                                      const FormStructure& form);
+
  private:
   friend class AutofillManagerTestApi;
 
-  struct AsyncContext;
+  struct PredictionContext;
 
   // OnFooImpl() is called, potentially asynchronously after parsing the form,
   // by the renderer event OnFoo(). There should be no other callers.
@@ -573,8 +611,15 @@ class AutofillManager
       const FieldGlobalId& trigger_field_id,
       const std::vector<JavaScriptFieldModification>& field_modifications,
       base::TimeTicks detection_start_timestamp) = 0;
-  virtual void OnLoadedServerPredictionsImpl(
-      base::span<const raw_ref<FormStructure>> forms) = 0;
+  // Invoked by `OnFieldTypesDetermined()` after updating `form_structures_`,
+  // before logging field types and notifying `Observer`s.
+  virtual void OnFieldTypesDeterminedImpl(base::span<const FormGlobalId> forms,
+                                          FieldTypeSource source) {}
+
+  // Updates Autofill AI's model cache after server predictions were loaded.
+  // Empty by default so WebView does not link Autofill AI dependencies.
+  virtual void HandleLoadedServerPredictionsForAutofillAi(
+      base::span<const raw_ref<FormStructure>> forms) {}
 
   // Parses multiple forms in one go. The function proceeds in five stages:
   //
@@ -616,22 +661,17 @@ class AutofillManager
           callback);
 
   // Step 2 described above ParseFormsAsync().
-  void RunMlModels(AsyncContext context,
-                   base::OnceCallback<void(AsyncContext)> done_callback);
+  void RunMlModels(PredictionContext context,
+                   base::OnceCallback<void(PredictionContext)> done_callback);
 
   // Triggers the server predictions query for all `forms` that have
   // `FormParsingPermission::kServerQuery`.
   void QueryServerPredictions(base::span<const FormData> forms,
                               base::TimeTicks form_seen_timestamp);
 
-  // Populates the form cache with the queried form signatures from `response`.
-  void PopulateCacheForQueryResponse(
-      base::span<const FormData> forms,
-      const AutofillCrowdsourcingManager::QueryResponse& response);
-
   // Invoked by `AutofillCrowdsourcingManager`.
   void OnLoadedServerPredictions(
-      base::span<const FormData> forms,
+      std::vector<FormData> forms,
       base::TimeTicks form_seen_timestamp,
       std::optional<AutofillCrowdsourcingManager::QueryResponse> response);
 
@@ -644,20 +684,32 @@ class AutofillManager
   // `form_structures_`.
   void OnFormsParsed(const std::vector<FormData>& forms);
 
-  // Updates `form_structures_` with the information in `forms` and `context`,
-  // if available. `context` is available when this function is called as a
-  // result of a parsing operation, `reason` is an indicator of that.
-  // If `preserve_signatures` is true, credit card forms have their
-  // `FormSignature`s preserved. `forms` might contain forms that are not in the
-  // cache (on pageload for example). In that case, the function creates and
-  // adds a `FormStructure` to the cache (`context` should not be `std::nullopt`
-  // in that case).
+  // Updates `form_structures_` with the predictions in `context`, flushes
+  // `context.log_manager`, invokes `OnFieldTypesDeterminedImpl()`, logs field
+  // types, and notifies `Observer::OnFieldTypesDetermined` with `source`.
+  void OnFieldTypesDetermined(PredictionContext& context,
+                              Observer::FieldTypeSource source,
+                              bool preserve_signatures,
+                              bool small_forms_were_parsed);
+
+  // Updates `form_structures_` with the information in `forms` and `context`
+  // (for `source`), if available. `forms` might contain forms that are not in
+  // the cache (on pageload for example). In that case, the function creates and
+  // adds a `FormStructure` to the cache (`context` and `source` must be set in
+  // that case). If `preserve_signatures` is true, all forms keep their existing
+  // `FormSignature`s; otherwise, only credit card forms do.
   void UpdateFormCache(base::span<const FormData> forms,
-                       base::optional_ref<const AsyncContext> context,
+                       base::optional_ref<const PredictionContext> context,
+                       std::optional<Observer::FieldTypeSource> source,
                        bool preserve_signatures);
 
   std::unique_ptr<autofill_metrics::FormInteractionsUkmLogger>
   CreateFormInteractionsUkmLogger();
+
+  // Loads the custom form control script for the current document if this is
+  // the primary main frame and a script has not yet been attempted to be loaded
+  // since the last `Reset()`.
+  void MaybeLoadCustomFormControlScript();
 
   // Provides driver-level context to the shared code of the component.
   // `*driver_` owns this object.
@@ -670,6 +722,14 @@ class AutofillManager
 
   // Our copy of the form data.
   std::map<FormGlobalId, std::unique_ptr<FormStructure>> form_structures_;
+
+  // Whether `OnFormsSeen()` has already attempted to load a custom form control
+  // script since the last `Reset()`.
+  bool attempted_loading_custom_form_control_script_ = false;
+
+  // Whether the current document has used the WebOTP API since the last
+  // `Reset()`.
+  bool document_used_web_otp_ = false;
 
   // Observers that listen to updates of this instance.
   base::ObserverList<Observer> observers_;

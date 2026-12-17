@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "base/cancelable_callback.h"
-#include "base/functional/callback_forward.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
@@ -22,6 +22,8 @@ inline constexpr char kDiceLinkedAccountsLatencyNewProfileOAuthMultiLogin[] =
     "Signin.Dice.LinkedAccounts.Latency.NewProfileOAuthMultiLogin";
 inline constexpr char kDiceLinkedAccountsNewProfileOAuthMultiLoginResult[] =
     "Signin.Dice.LinkedAccounts.NewProfileOAuthMultiLoginResult";
+inline constexpr char kSigninInterceptDestinationUrlResolution[] =
+    "Signin.Intercept.DestinationUrlResolution";
 
 class GURL;
 
@@ -35,6 +37,7 @@ class IdentityManager;
 enum class SetAccountsInCookieResult;
 }
 
+class BrowserWindowInterface;
 class GoogleServiceAuthError;
 class Profile;
 
@@ -64,6 +67,25 @@ class DiceInterceptedSessionStartupHelper
   };
   // LINT.ThenChange(//tools/metrics/histograms/metadata/signin/enums.xml:DiceLinkedAccountsNewProfileOAuthMultiLoginResult)
 
+  // Outcome of resolving the destination URL when moving an intercepted tab to
+  // the destination profile.
+  //
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  // LINT.IfChange(SigninInterceptDestinationUrlResolution)
+  enum class DestinationUrlResolution {
+    kInvalidUrlFallbackToNtp = 0,
+    kSanitizationDisabledKeepUrl = 1,
+    kNonGaiaHttpOrHttpsKeepUrl = 2,
+    kNonGaiaNonHttpOrHttpsFallbackToNtp = 3,
+    kGaiaWithoutContinueFallbackToNtp = 4,
+    kGaiaAllowedContinueUrl = 5,
+    kGaiaSameOriginContinueFallbackToNtp = 6,
+    kGaiaDisallowedContinueFallbackToNtp = 7,
+    kMaxValue = kGaiaDisallowedContinueFallbackToNtp,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/signin/enums.xml:SigninInterceptDestinationUrlResolution)
+
   // |profile| is the new profile that was created after signin interception.
   // |account_id| is the main account for the profile, it's already in the
   // profile.
@@ -81,11 +103,14 @@ class DiceInterceptedSessionStartupHelper
   DiceInterceptedSessionStartupHelper& operator=(
       const DiceInterceptedSessionStartupHelper&) = delete;
 
-  // Start up the session. Can only be called once.
-  void Startup(base::OnceClosure callback);
+  // Start up the session. Can only be called once. `callback` is invoked once
+  // the tab movement has completed with the browser window that was created or
+  // reused, or nullptr if browser creation failed.
+  void Startup(base::OnceCallback<void(BrowserWindowInterface*)> callback);
 
   // Resolves the destination URL to open in the destination browser (new or
-  // existing profile) when moving the intercepted tab.
+  // existing profile) when moving the intercepted tab, and records the outcome
+  // to `Signin.Intercept.DestinationUrlResolution` on each call.
   // - Empty or invalid URLs return the New Tab Page (even if the killswitch
   //   `kDiceInterceptSanitizeGaiaUrl` is disabled).
   // - When `kDiceInterceptSanitizeGaiaUrl` is disabled, returns valid URLs
@@ -94,7 +119,7 @@ class DiceInterceptedSessionStartupHelper
   //   - Non-Gaia HTTP(S) URLs are returned unchanged.
   //   - Non-Gaia non-HTTP(S) URLs return the New Tab Page.
   //   - Gaia URLs return the `continue` query parameter if it is a valid HTTPS
-  //     google.<TLD> or youtube.<TLD> URL on a standard port without
+  //     `google.<TLD>` or `youtube.<TLD>` URL on a standard port without
   //     credentials and not on the Gaia origin, or the New Tab Page otherwise.
   static GURL GetDestinationURLForInterceptedTab(const GURL& intercepted_url);
 
@@ -142,7 +167,7 @@ class DiceInterceptedSessionStartupHelper
   base::WeakPtr<content::WebContents> web_contents_;
   bool use_multilogin_;
   CoreAccountId account_id_;
-  base::OnceClosure callback_;
+  base::OnceCallback<void(BrowserWindowInterface*)> callback_;
   bool reconcile_error_encountered_ = false;
   base::ScopedObservation<signin::IdentityManager,
                           signin::IdentityManager::Observer>

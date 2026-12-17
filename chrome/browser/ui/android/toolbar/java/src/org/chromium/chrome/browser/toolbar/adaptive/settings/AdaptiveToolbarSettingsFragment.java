@@ -94,6 +94,11 @@ public class AdaptiveToolbarSettingsFragment extends ChromeBaseSettingsFragment 
                     AdaptiveToolbarFeatures.isTranslateEnabled(profile));
             mRadioButtonGroup.setCanUseGlic(
                     AdaptiveToolbarFeatures.isGlicEnabledForAdaptiveToolbar(context, profile));
+            mRadioButtonGroup.setCanUseTtc(
+                    AdaptiveToolbarFeatures.isTtcEnabledForAdaptiveToolbar());
+            mRadioButtonGroup.setCanUseAskGoogle(
+                    AdaptiveToolbarFeatures.isAskGoogleEnabledForAdaptiveToolbar()
+                            && !AdaptiveToolbarFeatures.isAskGoogleForcedForAdaptiveToolbar());
             maybeSetUiStateFromBundleArgs();
             mRadioButtonGroup.setStatePredictor(
                     new AdaptiveToolbarStatePredictor(

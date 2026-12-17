@@ -213,7 +213,15 @@
         {% for i in range(num_privileged_services) %}
         <service android:name="org.chromium.content.app.PrivilegedProcessService{{ i }}"
                  android:process=":privileged_process{{ i }}"
-                 android:isolatedProcess="false"
+                 android:exported="false" />
+        {% endfor %}
+
+        {% for i in range(2) %}
+        <service android:name="org.chromium.content.app.SandboxedGpuProcessService{{ i }}"
+                 android:process=":sandboxed_gpu_process{{ i }}"
+                 {% if sandboxed_gpu_service_extra_attr != '' %}
+                 {{ sandboxed_gpu_service_extra_attr|safe }}
+                 {% endif %}
                  android:exported="false" />
         {% endfor %}
 
@@ -223,6 +231,12 @@
             android:name="androidx.startup.InitializationProvider"
             android:exported="false"
             tools:node="remove" />
+
+        <!-- Mirrors the production provider for image data from Drag and Drop. -->
+        <provider android:name="org.chromium.ui.dragdrop.DropDataContentProvider"
+            android:authorities="{{ manifest_package|default(default_manifest_package) }}.DropDataProvider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <!-- Restricting to just 2 native-only services, one for zygote and one for non-zygote. -->
         {% for i in range(2) %}

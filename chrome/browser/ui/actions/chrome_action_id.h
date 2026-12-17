@@ -121,6 +121,7 @@
   E(kActionManageGoogleAccount, IDC_MANAGE_GOOGLE_ACCOUNT) \
   E(kActionShowSyncSettings, IDC_SHOW_SYNC_SETTINGS) \
   E(kActionShowSyncPassphraseDialog, IDC_SHOW_SYNC_PASSPHRASE_DIALOG) \
+  E(kActionShowPasskeyUnlock, IDC_SHOW_PASSKEY_UNLOCK) \
   E(kActionTurnOnSync, IDC_TURN_ON_SYNC) \
   E(kActionShowSigninWhenPaused, IDC_SHOW_SIGNIN_WHEN_PAUSED) \
   E(kActionOpenGuestProfile, IDC_OPEN_GUEST_PROFILE) \
@@ -205,6 +206,7 @@
   E(kActionShowContactInfo, IDC_SHOW_CONTACT_INFO) \
   E(kActionShowIdentityDocs, IDC_SHOW_IDENTITY_DOCS) \
   E(kActionShowTravel, IDC_SHOW_TRAVEL) \
+  E(kActionShowOffersAndLoyaltyCards, IDC_SHOW_OFFERS_AND_LOYALTY_CARDS) \
   E(kActionCaretBrowsingToggle, IDC_CARET_BROWSING_TOGGLE) \
   E(kActionChromeTips, IDC_CHROME_TIPS) \
   E(kActionChromeWhatsNew, IDC_CHROME_WHATS_NEW) \
@@ -216,8 +218,6 @@
   E(kActionManageSkills, IDC_MANAGE_SKILLS) \
   E(kActionBrowseSkills, IDC_BROWSE_SKILLS) \
   E(kActionReadingListMenuAddTab, IDC_READING_LIST_MENU_ADD_TAB) \
-  E(kActionRecentTabsLoginForDeviceTabs, \
-    IDC_RECENT_TABS_LOGIN_FOR_DEVICE_TABS) \
   E(kActionRecentTabsSeeDeviceTabs, \
     IDC_RECENT_TABS_SEE_DEVICE_TABS) \
   E(kActionOpenRecentTab, IDC_OPEN_RECENT_TAB) \
@@ -388,11 +388,12 @@
   E(kActionShowPasswordsBubbleOrPage) \
   E(kActionManagePasswordsForPage, IDC_MANAGE_PASSWORDS_FOR_PAGE) \
   E(kActionCopyUrl, IDC_COPY_URL) \
-  E(kActionTabGroupsMenu, IDC_SAVED_TAB_GROUPS_MENU) \
+  E(kActionTabGroupsMenu) \
   E(kActionTabSearch, IDC_TAB_SEARCH) \
   E(kActionSplitTab, IDC_NEW_SPLIT_TAB) \
   E(kActionFederation) \
   E(kActionGlicContextualCueing) \
+  E(kActionGlicSmartSelectionToolbar) \
   E(kActionGlicTogglePin, IDC_GLIC_TOGGLE_PIN) \
   E(kActionOpenGlic, IDC_OPEN_GLIC) \
   E(kActionShowAiOverlayDialog) \
@@ -400,6 +401,7 @@
   E(kActionWalletReminderNotice) \
   E(kActionGmailOtpOptIn) \
   E(kActionTtcToolbar) \
+  E(kActionOnDeviceAi) \
 
 #define SUBMENU_ACTION_IDS                                                     \
   E(kActionAppMenuRoot)                                                        \

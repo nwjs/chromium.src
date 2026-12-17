@@ -14,13 +14,16 @@ namespace metrics::features {
 // Controls whether Webium (Initial WebUI) telemetry is separated from
 // general web browsing metrics. When disabled, all metrics are reported as-is.
 // When enabled, metrics are filtered or renamed according to the provided
-// configuration rules.
+// configuration rules. Histograms created with
+// `base::HistogramBase::kExemptFromNameMappingFlag` keep their names when no
+// rule matches them.
 COMPONENT_EXPORT(METRICS_MAPPING) BASE_DECLARE_FEATURE(kWebiumMetricsMapping);
 
 // The base64-encoded binary proto configuration for the Webium metrics mapping
 // feature.
-// If this string is empty, all metrics from the Webium renderer process will be
-// dropped. Otherwise, the string will be used to map the metric names.
+// When empty or invalid, only the defaults registered via
+// `MetricsNameMapper::SetDefaults()` apply, and the mapper drops every other
+// metric it evaluates.
 COMPONENT_EXPORT(METRICS_MAPPING)
 BASE_DECLARE_FEATURE_PARAM(std::string, kWebiumMetricsMappingConfig);
 

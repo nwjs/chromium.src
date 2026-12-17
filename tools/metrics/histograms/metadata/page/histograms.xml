@@ -430,44 +430,53 @@ chromium-metrics-reviews@google.com.
   <variant name=".GoogleSearch" summary="SRP navigations"/>
 </variants>
 
+<!-- LINT.IfChange(PageActionType) -->
+
 <variants name="PageActionType">
-  <variant name="AiMode"/>
-  <variant name="BookmarksStar"/>
-  <variant name="ClickToCall"/>
-  <variant name="CookieControls"/>
-  <variant name="Discounts"/>
-  <variant name="FileSystemAccess"/>
-  <variant name="Find"/>
-  <variant name="GmailOtpOptIn"/>
-  <variant name="Indigo"/>
-  <variant name="IntentPicker"/>
-  <variant name="JsOptimizations"/>
-  <variant name="LensOverlay"/>
-  <variant name="LensOverlayHomework"/>
-  <variant name="LocalCardMigration"/>
-  <variant name="ManagePasswords"/>
-  <variant name="MandatoryReauth"/>
-  <variant name="MemorySaver"/>
-  <variant name="OptimizationGuide"/>
-  <variant name="PaymentsOfferNotification"/>
-  <variant name="PriceInsights"/>
-  <variant name="PriceTracking"/>
-  <variant name="PWAInstall"/>
-  <variant name="QRCodeGenerator"/>
-  <variant name="ReaderMode"/>
-  <variant name="ReadingMode"/>
-  <variant name="SaveAutofillAddress"/>
-  <variant name="SaveCard"/>
-  <variant name="SaveIban"/>
-  <variant name="SendTabToSelf"/>
-  <variant name="SharingHub"/>
-  <variant name="SideSearch"/>
-  <variant name="SMSRemoteFetcher"/>
-  <variant name="Translate"/>
-  <variant name="VirtualCardEnroll"/>
-  <variant name="VirtualCardManualFeedback"/>
-  <variant name="Zoom"/>
+  <variant name="AddressAutofill" summary="Save or update address (Autofill)"/>
+  <variant name="AiMode" summary="AI Mode"/>
+  <variant name="AutofillPayment" summary="Autofill payment"/>
+  <variant name="BookmarksStar" summary="Bookmark star"/>
+  <variant name="ContextualCueing" summary="Anchored contextual cue"/>
+  <variant name="ContextualSidePanel" summary="Contextual tasks side panel"/>
+  <variant name="CookieControls" summary="Cookie controls"/>
+  <variant name="Discounts" summary="Commerce discounts"/>
+  <variant name="FakePageActionForDebug"
+      summary="Fake page action used for debugging"/>
+  <variant name="Federation" summary="Federation"/>
+  <variant name="FilledCardInformation" summary="Filled card information"/>
+  <variant name="Find" summary="Find in page"/>
+  <variant name="Glic" summary="Glic contextual cueing"/>
+  <variant name="GmailOtpOptIn" summary="Gmail OTP opt-in"/>
+  <variant name="Indigo" summary="Indigo"/>
+  <variant name="IntentPicker" summary="Intent picker"/>
+  <variant name="JsOptimizations" summary="JavaScript optimizations"/>
+  <variant name="LensOverlay" summary="Lens Overlay"/>
+  <variant name="LensOverlayHomework" summary="Lens Overlay homework"/>
+  <variant name="ManagePasswords" summary="Manage passwords"/>
+  <variant name="MandatoryReauth"
+      summary="Autofill mandatory re-authentication"/>
+  <variant name="MemorySaver" summary="Memory Saver chip"/>
+  <variant name="MultistepFilter" summary="Multistep filter"/>
+  <variant name="OnDeviceAi" summary="On-device AI"/>
+  <variant name="PaymentsChurnedUsers" summary="Payments churned users"/>
+  <variant name="PaymentsOfferNotification"
+      summary="Payments offers and rewards"/>
+  <variant name="PriceInsights" summary="Commerce price insights"/>
+  <variant name="PwaInstall" summary="PWA install"/>
+  <variant name="ReadingMode" summary="Reading mode"/>
+  <variant name="RecordReplay" summary="Record and replay"/>
+  <variant name="SavePayments" summary="Save payments (card or IBAN)"/>
+  <variant name="ShowCollaborationRecentActivity"
+      summary="Collaboration recent activity"/>
+  <variant name="ShowFileSystemAccess" summary="File System Access"/>
+  <variant name="Translate" summary="Translate"/>
+  <variant name="VirtualCardEnroll" summary="Virtual card enroll"/>
+  <variant name="WalletReminderNotice" summary="Wallet reminder notice"/>
+  <variant name="Zoom" summary="Zoom"/>
 </variants>
+
+<!-- LINT.ThenChange(//chrome/browser/ui/page_action/page_action_properties_provider.cc:kPageActionProperties) -->
 
 <variants name="PageActionVisualState">
   <variant name="Chip"/>
@@ -861,6 +870,7 @@ chromium-metrics-reviews@google.com.
   <variant name=".audio"/>
   <variant name=".autofill-internals"/>
   <variant name=".batch-upload"/>
+  <variant name=".bidi-mapper"/>
   <variant name=".bluetooth-internals"/>
   <variant name=".bluetooth-pairing"/>
   <variant name=".boca-app"/>
@@ -1314,7 +1324,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="PageLoad.BackForwardCache.Event"
-    enum="PageLoadBackForwardCacheEvent" expires_after="2027-03-21">
+    enum="PageLoadBackForwardCacheEvent" expires_after="2027-05-23">
   <owner>bmcquade@chromium.org</owner>
   <owner>hajimehoshi@chromium.org</owner>
   <summary>
@@ -1633,6 +1643,28 @@ chromium-metrics-reviews@google.com.
   <token key="Visibility" variants="AdsPageLoadVisibility"/>
 </histogram>
 
+<histogram name="PageLoad.Clients.AgentContextAtCommit"
+    enum="PageLoadAgentContext" expires_after="2027-11-13">
+  <owner>fredmello@chromium.org</owner>
+  <owner>ckitagawa@chromium.org</owner>
+  <summary>
+    Whether, when a page load committed, an actor task was acting on the tab
+    (used by the Glic agent), a DevTools client was attached to the tab's page
+    or tab target, or both. A DevTools client is anything attached over the
+    DevTools protocol, including an open DevTools window. Recorded once per page
+    load, when the main frame navigation commits. A prerendered page is recorded
+    when it is activated instead.
+
+    Covers HTML and XHTML pages loaded over HTTP(S) or, on desktop, from an
+    Isolated Web App. Unlike the core PageLoad.* histograms, this includes
+    prerendered pages once they are activated. It is not recorded for the New
+    Tab Page and other built-in pages, error pages, back/forward cache restores,
+    same-document navigations, fenced frames, NoStatePrefetch loads, or
+    prerendered pages that are never activated. A DevTools client that attaches
+    after the commit, or only to the browser target, is not counted.
+  </summary>
+</histogram>
+
 <histogram
     name="PageLoad.Clients.AMP.Experimental.PageTiming.InputToNavigation.Subframe"
     units="ms" expires_after="2027-07-03">
@@ -1893,6 +1925,47 @@ chromium-metrics-reviews@google.com.
 
     This histogram is split by whether an AI agent was active on the tab at the
     time of the frame load. AI agent activity is determined by
+    ActorKeyedService::IsActiveOnTab(), which is used by the Glic Agent.
+  </summary>
+  <token key="CaptchaProvider" variants="CaptchaProvider"/>
+</histogram>
+
+<histogram name="PageLoad.Clients.CaptchaFrameLoadVisible"
+    enum="CaptchaFrameAgentContext" expires_after="2027-10-20">
+  <owner>ryankalla@google.com</owner>
+  <owner>potassium-anti-fraud-team@google.com</owner>
+  <summary>
+    Records when a sub-frame is loaded from a known CAPTCHA provider and is
+    shown to the user (rendered in the viewport, not display:none, and with a
+    frame area of at least 25 pixels). Recorded at most once per CAPTCHA
+    sub-frame navigation.
+
+    CAPTCHA frames are determined by matching the frame's src url against a list
+    of known CAPTCHA frame url patterns. The list of known CAPTCHA url patterns
+    is served via the component updater.
+
+    This histogram is split by whether an AI agent was active on the tab at the
+    time the frame became visible. AI agent activity is determined by
+    ActorKeyedService::IsActiveOnTab(), which is used by the Glic Agent.
+  </summary>
+</histogram>
+
+<histogram name="PageLoad.Clients.CaptchaFrameLoadVisible.{CaptchaProvider}"
+    enum="CaptchaFrameAgentContext" expires_after="2027-10-20">
+  <owner>ryankalla@google.com</owner>
+  <owner>potassium-anti-fraud-team@google.com</owner>
+  <summary>
+    Records when a sub-frame is loaded from {CaptchaProvider} and is shown to
+    the user (rendered in the viewport, not display:none, and with a frame area
+    of at least 25 pixels). Recorded at most once per CAPTCHA sub-frame
+    navigation.
+
+    CAPTCHA frames are determined by matching the frame's src url against a list
+    of known CAPTCHA frame url patterns. The list of known CAPTCHA url patterns
+    is served via the component updater.
+
+    This histogram is split by whether an AI agent was active on the tab at the
+    time the frame became visible. AI agent activity is determined by
     ActorKeyedService::IsActiveOnTab(), which is used by the Glic Agent.
   </summary>
   <token key="CaptchaProvider" variants="CaptchaProvider"/>
@@ -2330,7 +2403,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.ConnectionReuseStatus{ConnectionProtocolType}{Profile}"
-    enum="ConnectionReuseStatus" expires_after="2027-03-07">
+    enum="ConnectionReuseStatus" expires_after="2027-05-09">
   <owner>suzukikeita@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <summary>
@@ -2396,7 +2469,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.ConnectTiming.FirstRequestConnectDelay{ConnectionProtocolType}"
-    units="ms" expires_after="2027-03-14">
+    units="ms" expires_after="2027-05-16">
   <owner>horo@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -2438,7 +2511,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.ConnectTiming.FirstRequestDomainLookupDelay.InsecureDns"
-    units="ms" expires_after="2027-03-14">
+    units="ms" expires_after="2027-05-23">
   <owner>bashi@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -2453,7 +2526,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.ConnectTiming.FirstRequestDomainLookupDelay.SecureDns"
-    units="ms" expires_after="2027-03-14">
+    units="ms" expires_after="2027-05-23">
   <owner>bashi@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -2468,7 +2541,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.ConnectTiming.FirstRequestDomainLookupDelay{ConnectionProtocolType}"
-    units="ms" expires_after="2027-03-14">
+    units="ms" expires_after="2027-05-16">
   <owner>horo@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -2805,7 +2878,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.Navigation.BeforeUnloadExecutionMode{SameOrCrossOrigin}"
-    enum="BeforeUnloadExecutionMode" expires_after="2027-03-14">
+    enum="BeforeUnloadExecutionMode" expires_after="2027-05-23">
   <owner>chikamune@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <summary>
@@ -2837,7 +2910,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.NavigationSourceType{ConnectionReuseStatus}"
-    enum="NavigationSourceTypeEnum" expires_after="2027-03-07">
+    enum="NavigationSourceTypeEnum" expires_after="2027-05-09">
   <owner>suzukikeita@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <summary>
@@ -3012,7 +3085,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.NavigationTiming.NavigationStartToFinalLoaderCallback"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>nidhijaju@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -3027,7 +3100,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.NavigationTiming.NavigationStartToFinalRequestStart"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>nidhijaju@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -3042,7 +3115,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.NavigationTiming.NavigationStartToFinalResponseStart"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>nidhijaju@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -3086,7 +3159,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.NavigationTiming.NavigationStartToFirstRequestStart"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>kouhei@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -3101,7 +3174,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.NavigationTiming.NavigationStartToFirstResponseStart"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>kouhei@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -3116,7 +3189,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.NavigationTiming.NavigationStartToOnComplete"
-    units="ms" expires_after="2027-03-21">
+    units="ms" expires_after="2027-05-23">
   <owner>suzukikeita@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -3203,7 +3276,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.PaintTiming.NavigationToFirstContentfulPaint{SyntheticResponseSuffix}"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>spelchat@chromium.org</owner>
   <owner>chrome-brapp-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -3219,7 +3292,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.PaintTiming.NavigationToLargestContentfulPaint"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>spelchat@chromium.org</owner>
   <owner>chrome-brapp-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -3237,7 +3310,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.PaintTiming.NavigationToLargestContentfulPaint.ContextMenu"
-    units="ms" expires_after="2027-03-14">
+    units="ms" expires_after="2027-05-23">
   <owner>lingqi@chromium.org</owner>
   <owner>chrome-prerendering@google.com</owner>
   <summary>
@@ -3265,7 +3338,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.PaintTiming.{MileStone}{PageLoadType}{IncognitoSuffix}{SyntheticResponseSuffix}"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>sisidovski@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -3364,7 +3437,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.Prerender.ActivationToFirstContentfulPaint{IncognitoSuffix}"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>suzukikeita@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -3378,7 +3451,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.Prerender.ActivationToLargestContentfulPaint{IncognitoSuffix}"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>suzukikeita@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -3405,7 +3478,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.GoogleSearch.Prerender.NavigationToActivation{IncognitoSuffix}"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>suzukikeita@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <summary>
@@ -3740,7 +3813,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.LCPP.ImageLoadingPriority.TotalFrequencyOfActual{PositiveOrNegative}.WithConfidence{Range}.2"
-    units="Count" expires_after="2027-03-14">
+    units="Count" expires_after="2027-05-23">
   <owner>chikamune@chromium.org</owner>
   <owner>
     src/third_party/blink/renderer/core/lcp_critical_path_predictor/OWNERS
@@ -4093,7 +4166,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.MultiTabLoading{OtherLoadingCount}.{Timing}{Background}"
-    units="ms" expires_after="2027-03-14">
+    units="ms" expires_after="2027-05-23">
   <owner>chikamune@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <summary>{Timing} {OtherLoadingCount} {Background}</summary>
@@ -4171,7 +4244,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="PageLoad.Clients.NavigationToFirstContentfulPaint.Timeout3"
-    enum="Boolean" expires_after="2027-03-07">
+    enum="Boolean" expires_after="2027-05-09">
   <owner>awillia@chromium.org</owner>
   <owner>sergiog@microsoft.com</owner>
   <owner>src/components/page_load_metrics/OWNERS</owner>
@@ -4465,7 +4538,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.ServiceWorker2.PaintTiming.ParseStartToFirstContentfulPaint{PageLoadClientsServiceWorkerSpecialApps}"
-    units="ms" expires_after="2027-02-14">
+    units="ms" expires_after="2027-05-09">
   <owner>sullivan@chromium.org</owner>
   <owner>speed-metrics-dev@chromium.org</owner>
   <summary>
@@ -4496,14 +4569,13 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients.ServiceWorker2.PaintTiming.{Timing}.SyntheticResponse"
-    units="ms" expires_after="2026-12-16">
+    units="ms" expires_after="2027-11-18">
   <owner>sisidovski@chromium.org</owner>
   <owner>chrome-worker@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
   <summary>
-    The {Timing} time of pages with the Service Worker fetch handlers. Metrics
-    won't be recorded if pages are not controlled by service workers. This is
-    recorded only when the response is created with the synthetic response.
+    The {Timing} time of foreground page loads whose main resource response is
+    created with the Service Worker synthetic response.
   </summary>
   <token key="Timing">
     <variant name="NavigationToFirstContentfulPaint"/>
@@ -4705,7 +4777,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="PageLoad.Clients.{Origin}.{MetricName}" units="ms"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>chikamune@chromium.org</owner>
   <owner>loading-dev@chromium.org</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -4785,7 +4857,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients{ObservedNavigation}.Leakage2.LastMilestoneBeforeAbandon{NavigationAbandonReason}{BackgroundSuffix}{HiddenSuffix}{IncognitoSuffix}{ResponseFromCache}"
-    enum="NavigationMilestoneEnum2" expires_after="2027-03-14">
+    enum="NavigationMilestoneEnum2" expires_after="2027-05-16">
   <owner>sisidovski@chromium.org</owner>
   <owner>rakina@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
@@ -4828,7 +4900,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients{ObservedNavigation}.Leakage2.NavigationStartTo{NavigationMilestone}{BackgroundSuffix}{HiddenSuffix}{IncognitoSuffix}{ResponseFromCache}"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>rakina@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -4855,7 +4927,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients{ObservedNavigation}.Leakage2.NavigationStart{BackgroundSuffix}{HiddenSuffix}{IncognitoSuffix}{ResponseFromCache}"
-    units="ms" expires_after="2027-03-21">
+    units="ms" expires_after="2027-05-23">
   <owner>rakina@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -4919,7 +4991,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Clients{ObservedNavigation}.Leakage2.TimeToAbandonFromNavigationStart.{NavigationMilestone}{BackgroundSuffix}{HiddenSuffix}{IncognitoSuffix}{ResponseFromCache}"
-    units="ms" expires_after="2026-11-29">
+    units="ms" expires_after="2027-11-18">
   <owner>sisidovski@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <summary>
@@ -4929,7 +5001,7 @@ chromium-metrics-reviews@google.com.
     abandonments due to backgrounding and hiding are non-terminal, and other
     abandonments are terminal. This means this metric might be recorded multiple
     times if the navigation is only abandoned non-terminally before, but only
-    once for each abandonment reason. &quot;This is logged after non-terminal
+    once for each abandonment reason. This is logged after non-terminal
     abandonment of pages which were {BackgroundSuffix}, {HiddenSuffix} and
     {IncognitoSuffix}. The milestone recorded will be the latest milestone (if
     there are multiple milestones reached before the abandonment). The metric is
@@ -4977,7 +5049,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="PageLoad.ConnectTiming.FirstRequestConnectDelay" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>suzukikeita@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -4991,7 +5063,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="PageLoad.ConnectTiming.FirstRequestDomainLookupDelay"
-    units="ms" expires_after="2027-03-21">
+    units="ms" expires_after="2027-05-23">
   <owner>suzukikeita@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -5058,7 +5130,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.DocumentTiming.NavigationToDOMContentLoadedEventFired{PageLoadBackgrounded}"
-    units="ms" expires_after="2027-03-21">
+    units="ms" expires_after="2027-05-23">
   <owner>bmcquade@chromium.org</owner>
   <owner>csharrison@chromium.org</owner>
   <summary>
@@ -5120,7 +5192,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Experimental.InputTiming.InputToNavigationStart.Coverage.{WithOrWithoutUserGesture}.{InitiatorOfNavigation}"
-    enum="Boolean" expires_after="2027-03-14">
+    enum="Boolean" expires_after="2027-05-23">
   <owner>chikamune@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <summary>
@@ -5211,7 +5283,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Experimental.NavigationTiming.NavigationStartToFirstRequestStart"
-    units="ms" expires_after="2027-03-21">
+    units="ms" expires_after="2027-05-23">
   <owner>nhiroki@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <summary>
@@ -5222,7 +5294,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.Experimental.NavigationTiming.NavigationStartToFirstResponseStart"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>nhiroki@chromium.org</owner>
   <owner>chrome-loading@google.com</owner>
   <summary>
@@ -5256,20 +5328,6 @@ chromium-metrics-reviews@google.com.
     and also after 2024-02-09 until M142.
   </summary>
   <token key="RequestDestination" variants="RequestDestination"/>
-</histogram>
-
-<histogram
-    name="PageLoad.Experimental.PageTiming.CommitSentToFirstSubresourceLoadStart"
-    units="ms" expires_after="2025-05-04">
-  <owner>cduvall@chromium.org</owner>
-  <owner>jam@chromium.org</owner>
-  <summary>
-    Measures the time from when the navigation commit was sent to the renderer
-    to the first subresource load start. Logged for every page load which has
-    subresources.
-
-    This metric has incomplete data. It was expired between 2023-02-12 and M121.
-  </summary>
 </histogram>
 
 <histogram
@@ -5764,16 +5822,18 @@ chromium-metrics-reviews@google.com.
     changed through the history API. This is recorded at most once for each URL
     change. If the URL change was not attributable to a user interaction, that
     is recorded immediately. If a soft navigation is detected, then it is
-    recorded as soon as we detect it (when all conditions are satisfied).
-    Otherwise, to be sure that all tasks associated with the user interaction
-    have completed, we wait until all TaskAttributionInfo objects created within
-    the SoftNavigationHeuristics::EventScope are garbage-collected, and then
-    record which of the conditions was not satisfied.
+    recorded as soon as we detect it (when all conditions are satisfied), unless
+    its TimeOrigin() is less than or equal to ReferenceMonotonicTime(), in which
+    case the invalid time origin outcome is recorded instead. Otherwise, to be
+    sure that all tasks associated with the user interaction have completed, we
+    wait until all TaskAttributionInfo objects created within the
+    SoftNavigationHeuristics::EventScope are garbage-collected, and then record
+    which of the conditions was not satisfied.
   </summary>
 </histogram>
 
 <histogram name="PageLoad.LayoutInstability.CumulativeShiftScore"
-    units="scorex10" expires_after="2027-03-07">
+    units="scorex10" expires_after="2027-05-09">
   <owner>bmcquade@chromium.org</owner>
   <owner>skobes@chromium.org</owner>
   <summary>
@@ -5979,7 +6039,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.PageTiming.ForegroundDuration{PageLoadForegroundDurationSuffix}"
-    units="ms" expires_after="2027-03-21">
+    units="ms" expires_after="2027-05-23">
   <owner>bmcquade@chromium.org</owner>
   <owner>iclelland@chromium.org</owner>
   <owner>speed-metrics-dev@chromium.org</owner>
@@ -6078,7 +6138,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.PaintTiming.NavigationToFirstContentfulPaint.ExcludeReloadAfterDiscard"
-    units="ms" expires_after="2027-03-21">
+    units="ms" expires_after="2027-05-23">
   <owner>fdoray@chromium.org</owner>
   <owner>catan-team@chromium.org</owner>
   <summary>
@@ -6090,7 +6150,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.PaintTiming.NavigationToFirstContentfulPaint.NonTabWebUI{WebUIName}"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>anthonyvd@chromium.org</owner>
   <owner>catan-team@chromium.org</owner>
   <summary>
@@ -6206,7 +6266,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="PageLoad.PaintTiming.NavigationToFirstPaint.AfterBackForwardCacheRestore"
-    units="ms" expires_after="2027-03-21">
+    units="ms" expires_after="2027-05-23">
   <owner>djw@chromium.org</owner>
   <owner>bfcache-dev@chromium.org</owner>
   <owner>speed-metrics-dev@chromium.org</owner>

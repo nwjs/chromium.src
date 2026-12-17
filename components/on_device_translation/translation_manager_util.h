@@ -6,10 +6,13 @@
 #define COMPONENTS_ON_DEVICE_TRANSLATION_TRANSLATION_MANAGER_UTIL_H_
 
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
+#include "components/on_device_translation/installer.h"
 #include "components/on_device_translation/public/language_pack.h"
+#include "components/on_device_translation/service_controller.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/browser_context.h"
 
@@ -48,6 +51,27 @@ std::optional<std::string> LookupMatchingLocaleByBestFit(
   }
   return std::nullopt;
 }
+
+// Returns the supported language code that best fits language_code, or nullopt
+// if none fits. Maps he to iw, and maps Chinese region codes to the script of
+// that region, such as zh-TW to zh-Hant.
+std::optional<std::string> GetBestFitLanguageCode(
+    std::string_view language_code);
+
+// Computes the required, missing, and unregistered language packs for
+// translating between `source_lang` and `target_lang`.
+LanguagePackRequirements GetLanguagePackRequirements(
+    const OnDeviceTranslationInstaller& installer,
+    const std::string& source_lang,
+    const std::string& target_lang);
+
+// Checks whether `installer` can translate from `source_lang` to `target_lang`
+// without requiring an `OnDeviceTranslationServiceController`.
+void CanTranslateWithInstaller(
+    OnDeviceTranslationInstaller& installer,
+    const std::string& source_lang,
+    const std::string& target_lang,
+    OnDeviceTranslationController::CanTranslateCallback callback);
 
 }  // namespace on_device_translation
 

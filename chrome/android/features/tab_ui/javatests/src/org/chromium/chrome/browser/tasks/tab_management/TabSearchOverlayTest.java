@@ -10,6 +10,7 @@ import static org.junit.Assert.assertTrue;
 
 import androidx.test.filters.MediumTest;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -18,10 +19,11 @@ import org.junit.runner.RunWith;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.DisabledTest;
+import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.history.BrowsingHistoryBridge;
@@ -72,6 +74,20 @@ public class TabSearchOverlayTest {
         // Clear recently closed entries left by earlier tests in the batch, including tabs closed
         // by the auto-reset that runs before each test.
         TabRestoreServiceUtils.clearEntries(mCtaTestRule.getActivity().getTabModelSelector());
+    }
+
+    @After
+    public void tearDown() {
+        // The overlay lives in its own PopupWindow, which the auto-reset does not know about. If a
+        // test fails while the overlay is open, hide it so the rest of the batch is not failed by
+        // a second url_bar being on screen.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    TabSearchOverlayCoordinator coordinator = getTabSearchOverlayCoordinator();
+                    if (coordinator != null && coordinator.isVisible()) {
+                        coordinator.hide(TabSearchDismissalReason.CLOSE_BUTTON);
+                    }
+                });
     }
 
     // --- Entry Point Tests ---
@@ -226,7 +242,7 @@ public class TabSearchOverlayTest {
 
         TabSuggestionFacility suggestion =
                 tabSearchOverlay.findTabSuggestion(
-                        /* index= */ 0, /* title= */ "One", /* urlSubstring= */ null);
+                        /* index= */ null, /* title= */ "One", /* urlSubstring= */ null);
         mPage = suggestion.pressEnterToSelectTab();
 
         ThreadUtils.runOnUiThreadBlocking(
@@ -286,6 +302,8 @@ public class TabSearchOverlayTest {
 
     @Test
     @MediumTest
+    // History suggestions are replaced by recent tabs when AndroidTabSearchRecentTabs is enabled.
+    @DisableFeatures(OmniboxFeatureList.ANDROID_TAB_SEARCH_RECENT_TABS)
     public void testSelectHistorySuggestion_OpensInNewTab() throws TimeoutException {
         String urlHistory = mTestServer.getURL("/chrome/test/data/android/navigate/one.html");
         String urlCurrent = mTestServer.getURL("/chrome/test/data/android/test.html");
@@ -455,8 +473,6 @@ public class TabSearchOverlayTest {
                         "Android.TabSearch.DismissalReason", TabSearchDismissalReason.TAB_RESTORED);
 
         TabSearchOverlayFacility<CtaPageStation> tabSearchOverlay = mPage.openTabSearchOverlay();
-        // Search by title: a URL-prefix query would let the history match for the same URL win
-        // deduplication (crbug.com/575623966).
         tabSearchOverlay.typeInSearchBox("Two");
 
         TabSuggestionFacility suggestion =
@@ -472,8 +488,7 @@ public class TabSearchOverlayTest {
     @Test
     @MediumTest
     @EnableFeatures(OmniboxFeatureList.ANDROID_TAB_SEARCH_RECENT_TABS)
-    @DisabledTest(message = "crbug.com/575623966")
-    public void testRecentlyClosedTab_UrlPrefixQuery_RestoresTab() {
+    public void testRecentlyClosedTab_UrlQueryMatchingHistory_RestoresTab() {
         closeTabWithHistory();
 
         HistogramWatcher watcher =
@@ -481,7 +496,9 @@ public class TabSearchOverlayTest {
                         "Android.TabSearch.DismissalReason", TabSearchDismissalReason.TAB_RESTORED);
 
         TabSearchOverlayFacility<CtaPageStation> tabSearchOverlay = mPage.openTabSearchOverlay();
-        // A URL-prefix query lets the history match for the same URL compete in deduplication.
+        // A URL-prefix query also matches the history entry for the closed tab's URL. History
+        // suggestions are replaced by recent tabs, so the suggestion must restore the closed tab
+        // rather than open its URL as a new tab from history.
         tabSearchOverlay.typeInSearchBox("127.0");
 
         TabSuggestionFacility suggestion =
@@ -542,13 +559,15 @@ public class TabSearchOverlayTest {
     private void assertOverlayNotVisible() {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    TabbedRootUiCoordinator rootUiCoordinator =
-                            (TabbedRootUiCoordinator)
-                                    mCtaTestRule.getActivity().getRootUiCoordinatorForTesting();
-                    assertFalse(
-                            rootUiCoordinator
-                                    .getTabSearchOverlayCoordinatorForTesting()
-                                    .isVisible());
+                    TabSearchOverlayCoordinator coordinator = getTabSearchOverlayCoordinator();
+                    assertFalse(coordinator != null && coordinator.isVisible());
                 });
+    }
+
+    private @Nullable TabSearchOverlayCoordinator getTabSearchOverlayCoordinator() {
+        TabbedRootUiCoordinator rootUiCoordinator =
+                (TabbedRootUiCoordinator)
+                        mCtaTestRule.getActivity().getRootUiCoordinatorForTesting();
+        return rootUiCoordinator.getTabSearchOverlayCoordinatorForTesting();
     }
 }

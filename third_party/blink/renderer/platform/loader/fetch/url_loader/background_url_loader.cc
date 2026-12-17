@@ -5,14 +5,14 @@
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/background_url_loader.h"
 
 #include <atomic>
-#include <cstdint>
 #include <memory>
+#include <utility>
 #include <variant>
 
 #include "base/byte_size.h"
+#include "base/check_op.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
-#include "base/metrics/histogram_functions.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
@@ -21,7 +21,6 @@
 #include "services/network/public/cpp/url_loader_completion_status.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "third_party/blink/public/common/features.h"
-#include "third_party/blink/public/common/loader/background_resource_fetch_histograms.h"
 #include "third_party/blink/public/common/loader/mime_sniffing_throttle.h"
 #include "third_party/blink/public/common/loader/referrer_utils.h"
 #include "third_party/blink/public/mojom/navigation/renderer_eviction_reason.mojom-blink.h"
@@ -62,16 +61,15 @@ namespace blink {
 
 namespace {
 
-BackgroundResourceFetchSupportStatus CanHandleRequestInternal(
-    const network::ResourceRequest& request,
-    const ResourceLoaderOptions& options,
-    bool is_prefech_only_document) {
+bool CanHandleRequestInternal(const network::ResourceRequest& request,
+                              const ResourceLoaderOptions& options,
+                              bool is_prefech_only_document) {
   if (options.synchronous_policy == kRequestSynchronously) {
-    return BackgroundResourceFetchSupportStatus::kUnsupportedSyncRequest;
+    return false;
   }
   // Currently, BackgroundURLLoader only supports GET requests.
   if (request.method != net::HttpRequestHeaders::kGetMethod) {
-    return BackgroundResourceFetchSupportStatus::kUnsupportedNonGetRequest;
+    return false;
   }
 
   // Currently, only supports HTTP family and blob URLs, plus WebUI URLs
@@ -99,7 +97,7 @@ BackgroundResourceFetchSupportStatus CanHandleRequestInternal(
   }
 
   if (!is_http_or_blob && !is_webui) {
-    return BackgroundResourceFetchSupportStatus::kUnsupportedNonHttpUrlRequest;
+    return false;
   }
 
   // 2. WebUI specific checks.
@@ -108,24 +106,23 @@ BackgroundResourceFetchSupportStatus CanHandleRequestInternal(
   // WebUIBundledCachedMetadataHandler, which the background loader path
   // bypasses.
   if (is_webui && CodeCacheFetcher::ShouldFetchWebUIBundledCodeCache(request)) {
-    return BackgroundResourceFetchSupportStatus::kUnsupportedNonHttpUrlRequest;
+    return false;
   }
 
   // Don't support keepalive request which must be handled aligning with the
   // page lifecycle states. It is difficult to handle in the background thread.
   if (request.keepalive) {
-    return BackgroundResourceFetchSupportStatus::kUnsupportedKeepAliveRequest;
+    return false;
   }
 
   // Currently prerender::NoStatePrefetchHelper doesn't work on the background
   // thread.
   if (is_prefech_only_document) {
-    return BackgroundResourceFetchSupportStatus::
-        kUnsupportedPrefetchOnlyDocument;
+    return false;
   }
 
   // TODO(crbug.com/1379780): Determine the range of supported requests.
-  return BackgroundResourceFetchSupportStatus::kSupported;
+  return true;
 }
 
 }  // namespace
@@ -166,6 +163,7 @@ class BackgroundURLLoader::Context
     DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
     canceled_ = true;
     client_ = nullptr;
+    bfcache_buffered_bytes_.Reset();
     PostCrossThreadTask(
         *background_task_runner_, FROM_HERE,
         CrossThreadBindOnce(&Context::CancelOnBackground, scoped_refptr(this)));
@@ -181,9 +179,14 @@ class BackgroundURLLoader::Context
       return;
     }
     freeze_mode_ = mode;
+    ++freeze_epoch_;
+    if (freeze_mode_ != LoaderFreezeMode::kBufferIncoming) {
+      bfcache_buffered_bytes_.Reset();
+    }
     PostCrossThreadTask(*background_task_runner_, FROM_HERE,
                         CrossThreadBindOnce(&Context::FreezeOnBackground,
-                                            scoped_refptr(this), mode));
+                                            scoped_refptr(this), mode,
+                                            freeze_epoch_));
 
     if (freeze_mode_ == LoaderFreezeMode::kNone) {
       PostCrossThreadTask(*unfreezable_task_runner_, FROM_HERE,
@@ -216,6 +219,7 @@ class BackgroundURLLoader::Context
              std::unique_ptr<ResourceLoadInfoNotifierWrapper>
                  resource_load_info_notifier_wrapper,
              bool should_use_code_cache_host,
+             bool should_fetch_code_cache,
              URLLoaderClient* client) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
     url_ = KURL(request->url);
@@ -230,7 +234,7 @@ class BackgroundURLLoader::Context
             top_frame_origin ? top_frame_origin->ToUrlOrigin() : url::Origin(),
             no_mime_sniffing, cors_exempt_header_list_,
             std::move(resource_load_info_notifier_wrapper),
-            should_use_code_cache_host,
+            should_use_code_cache_host, should_fetch_code_cache,
             std::move(background_response_processor_factory_)));
   }
 
@@ -351,6 +355,7 @@ class BackgroundURLLoader::Context
                          std::unique_ptr<ResourceLoadInfoNotifierWrapper>
                              resource_load_info_notifier_wrapper,
                          bool should_use_code_cache_host,
+                         bool should_fetch_code_cache,
                          std::unique_ptr<BackgroundResponseProcessorFactory>
                              background_response_processor_factory) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(background_sequence_checker_);
@@ -405,9 +410,9 @@ class BackgroundURLLoader::Context
             ? &background_code_cache_host_->GetCodeCacheHost(
                   background_task_runner_)
             : nullptr,
-        base::BindOnce(&Context::EvictFromBackForwardCacheOnBackground, this),
-        base::BindRepeating(
-            &Context::DidBufferLoadWhileInBackForwardCacheOnBackground, this));
+        should_fetch_code_cache,
+        base::BindRepeating(&Context::EvictFromBackForwardCacheOnBackground,
+                            this));
   }
 
   void CancelOnBackground() {
@@ -420,8 +425,9 @@ class BackgroundURLLoader::Context
     }
   }
 
-  void FreezeOnBackground(LoaderFreezeMode mode) {
+  void FreezeOnBackground(LoaderFreezeMode mode, uint64_t freeze_epoch) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(background_sequence_checker_);
+    background_freeze_epoch_ = freeze_epoch;
     if (request_id_ != -1) {
       resource_request_sender_->Freeze(mode);
     }
@@ -527,6 +533,8 @@ class BackgroundURLLoader::Context
       std::optional<network::URLLoaderCompletionStatus> deferred_status,
       int request_id) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
+    did_finish_background_response_processor_ = true;
+    bfcache_buffered_bytes_.Reset();
 
     OnReceivedResponse(std::move(head), std::move(body),
                        std::move(cached_metadata), request_id);
@@ -560,53 +568,30 @@ class BackgroundURLLoader::Context
   void EvictFromBackForwardCacheOnBackground(
       mojom::blink::RendererEvictionReason reason) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(background_sequence_checker_);
-    PostCrossThreadTask(*unfreezable_task_runner_, FROM_HERE,
-                        CrossThreadBindOnce(&Context::EvictFromBackForwardCache,
-                                            scoped_refptr(this), reason));
+    PostCrossThreadTask(
+        *unfreezable_task_runner_, FROM_HERE,
+        CrossThreadBindOnce(&Context::EvictFromBackForwardCache,
+                            scoped_refptr(this), reason,
+                            background_freeze_epoch_));
   }
-  void EvictFromBackForwardCache(mojom::blink::RendererEvictionReason reason) {
+  void EvictFromBackForwardCache(mojom::blink::RendererEvictionReason reason,
+                                 uint64_t freeze_epoch) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
+    if (canceled_ || freeze_mode_ != LoaderFreezeMode::kBufferIncoming ||
+        freeze_epoch != freeze_epoch_) {
+      return;
+    }
     if (back_forward_cache_loader_helper_ &&
         *back_forward_cache_loader_helper_) {
       (*back_forward_cache_loader_helper_)->EvictFromBackForwardCache(reason);
     }
   }
-  void DidBufferLoadWhileInBackForwardCacheOnBackground(size_t num_bytes) {
-    DCHECK_CALLED_ON_VALID_SEQUENCE(background_sequence_checker_);
-    // Need to update the process wide count in the background thread.
-    BackForwardCacheBufferLimitTracker::Get().DidBufferBytes(num_bytes);
-    PostCrossThreadTask(
-        *unfreezable_task_runner_, FROM_HERE,
-        CrossThreadBindOnce(&Context::DidBufferLoadWhileInBackForwardCache,
-                            scoped_refptr(this), num_bytes));
-  }
-  void DidBufferLoadWhileInBackForwardCache(size_t num_bytes) {
-    DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
-    if (freeze_mode_ != LoaderFreezeMode::kBufferIncoming) {
-      // This happens when the page was restored from BFCache, and
-      // Context::Freeze(LoaderFreezeMode::kNone) was called in the main thread,
-      // but Context::FreezeOnBackground(LoaderFreezeMode::kNone) was not called
-      // in the background thread when MojoURLLoaderClient::BodyBuffer received
-      // the data. In that case, we need to decrease the process-wide total
-      // byte count tracked by BackForwardCacheBufferLimitTracker because we
-      // have updated it in DidBufferLoadWhileInBackForwardCacheOnBackground().
-      BackForwardCacheBufferLimitTracker::Get()
-          .DidRemoveFrameOrWorkerFromBackForwardCache(num_bytes);
-      return;
-    }
-    if (back_forward_cache_loader_helper_ &&
-        *back_forward_cache_loader_helper_) {
-      // We updated the process wide count in the background thread, so setting
-      // `update_process_wide_count` to false.
-      (*back_forward_cache_loader_helper_)
-          ->DidBufferLoadWhileInBackForwardCache(
-              /*update_process_wide_count=*/false, num_bytes);
-    }
-  }
-
   void DidReadDataByBackgroundResponseProcessorOnBackground(
       size_t total_read_size) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(background_sequence_checker_);
+    if (canceled_.load(std::memory_order_relaxed)) {
+      return;
+    }
     PostCrossThreadTask(
         *unfreezable_task_runner_, FROM_HERE,
         CrossThreadBindOnce(&Context::DidReadDataByBackgroundResponseProcessor,
@@ -615,16 +600,15 @@ class BackgroundURLLoader::Context
 
   void DidReadDataByBackgroundResponseProcessor(size_t total_read_size) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(main_thread_sequence_checker_);
-    if (freeze_mode_ != LoaderFreezeMode::kBufferIncoming ||
-        !back_forward_cache_loader_helper_ ||
-        !*back_forward_cache_loader_helper_) {
+    if (canceled_ || did_finish_background_response_processor_ ||
+        freeze_mode_ != LoaderFreezeMode::kBufferIncoming) {
       return;
     }
-    (*back_forward_cache_loader_helper_)
-        ->DidBufferLoadWhileInBackForwardCache(
-            /*update_process_wide_count=*/true, total_read_size);
+    bfcache_buffered_bytes_.Add(total_read_size);
     if (!BackForwardCacheBufferLimitTracker::Get()
-             .IsUnderPerProcessBufferLimit()) {
+             .IsUnderPerProcessBufferLimit() &&
+        back_forward_cache_loader_helper_ &&
+        *back_forward_cache_loader_helper_) {
       (*back_forward_cache_loader_helper_)
           ->EvictFromBackForwardCache(
               mojom::blink::RendererEvictionReason::kNetworkExceedsBufferLimit);
@@ -670,6 +654,13 @@ class BackgroundURLLoader::Context
   std::unique_ptr<ResourceRequestSender> resource_request_sender_
       GUARDED_BY_CONTEXT(background_sequence_checker_);
   int request_id_ GUARDED_BY_CONTEXT(background_sequence_checker_) = -1;
+  bool did_finish_background_response_processor_
+      GUARDED_BY_CONTEXT(main_thread_sequence_checker_) = false;
+  uint64_t freeze_epoch_ GUARDED_BY_CONTEXT(main_thread_sequence_checker_) = 0;
+  BackForwardCacheBufferLimitTracker::ScopedBufferedBytes
+      bfcache_buffered_bytes_ GUARDED_BY_CONTEXT(main_thread_sequence_checker_);
+  uint64_t background_freeze_epoch_
+      GUARDED_BY_CONTEXT(background_sequence_checker_) = 0;
 
   std::atomic<bool> canceled_ = false;
   SEQUENCE_CHECKER(main_thread_sequence_checker_);
@@ -682,11 +673,7 @@ bool BackgroundURLLoader::CanHandleRequest(
     const ResourceLoaderOptions& options,
     bool is_prefech_only_document) {
   CHECK(IsMainThread());
-  auto result =
-      CanHandleRequestInternal(request, options, is_prefech_only_document);
-  base::UmaHistogramEnumeration(
-      kBackgroundResourceFetchSupportStatusHistogramName, result);
-  return result == BackgroundResourceFetchSupportStatus::kSupported;
+  return CanHandleRequestInternal(request, options, is_prefech_only_document);
 }
 
 BackgroundURLLoader::BackgroundURLLoader(
@@ -736,12 +723,16 @@ void BackgroundURLLoader::LoadAsynchronously(
     std::unique_ptr<ResourceLoadInfoNotifierWrapper>
         resource_load_info_notifier_wrapper,
     CodeCacheHost* code_cache_host,
+    bool should_fetch_code_cache,
     URLLoaderClient* client) {
+  if (!should_fetch_code_cache) {
+    CHECK_EQ(code_cache_host, nullptr);
+  }
   bool should_use_code_cache_host = !!code_cache_host;
   context_->Start(std::move(request), std::move(top_frame_origin),
                   no_mime_sniffing,
                   std::move(resource_load_info_notifier_wrapper),
-                  should_use_code_cache_host, client);
+                  should_use_code_cache_host, should_fetch_code_cache, client);
 }
 
 void BackgroundURLLoader::Freeze(LoaderFreezeMode mode) {

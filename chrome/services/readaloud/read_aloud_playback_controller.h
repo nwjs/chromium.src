@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/files/file.h"
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
 #include "base/time/time.h"
@@ -64,6 +65,13 @@ class ReadAloudPlaybackController
 
   float playback_rate() const { return playback_rate_; }
 
+  // Simulates decoder pump state changes (e.g. kStarved -> kBuffering,
+  // kFlowing -> kPlaying) for testing stall and recovery telemetry.
+  void OnPumpStatusChangedForTesting(
+      ReadAloudDecoderSequencer::PumpStatus status) {
+    OnPumpStatusChanged(status);
+  }
+
  private:
   // read_aloud::mojom::ReadAloudPlaybackControllerFactory:
   void CreateController(
@@ -90,6 +98,7 @@ class ReadAloudPlaybackController
   void SetVoice(const std::string& voice_id) override;
   void SetPlaybackRate(float rate) override;
   void FlushBuffers() override;
+  void SetLanguageDetectionModel(base::File model_file) override;
 
  private:
   // Mojo disconnect handlers:
@@ -101,8 +110,9 @@ class ReadAloudPlaybackController
   void ResetSession();
 
   // Cancels in-flight network requests, flushes decoded PCM buffers and
-  // AudioRenderer, and repositions the decoder sequencer to `target` while
-  // preserving cached Opus segments in PrefetchManager.
+  // `ReadAloudAudioRenderer`, and repositions the decoder sequencer to `target`
+  // while preserving cached Opus segments in `PrefetchManager`. Seeking
+  // restarts play if playback had reached the end of the audio.
   void ExecuteSeek(const TimelinePosition& target);
 
   // Applies `pending_word_seek_` against the freshly set timeline, if any. The
@@ -147,8 +157,9 @@ class ReadAloudPlaybackController
   bool IsTextSet() const;
   bool IsAudioInitialized() const;
 
-  // Evaluates playback readiness. If all requirements are met, starts playback
-  // pipeline, clears play_on_ready_, and returns true.
+  // Evaluates playback readiness. If all requirements are met, seeks back to
+  // the beginning of the timeline if restarting from `kEndOfStream`, starts the
+  // playback pipeline, clears `play_on_ready_`, and returns true.
   bool PlayIfReady();
 
   // If a Play request is pending (play_on_ready_) and all prerequisites are
@@ -178,6 +189,16 @@ class ReadAloudPlaybackController
   // Halts playback: cancels any pending play-on-ready, pauses the audio output
   // stream, stops the decoder pump and reports `state`.
   void HaltPlayback(read_aloud::mojom::PlaybackState state);
+
+  // Records stall start/end transitions and duration telemetry when playback
+  // state changes (e.g. entering kBuffering or recovering to kPlaying).
+  void MaybeRecordStallTelemetry(
+      std::optional<read_aloud::mojom::PlaybackState> previous_state,
+      read_aloud::mojom::PlaybackState new_state);
+
+  // Records the total session stall count to UMA if playback ever occurred,
+  // and resets stall tracking state.
+  void RecordSessionStallCountAndReset();
 
   // Starts or stops progress reporting when entering or exiting active playback
   // states (kPlaying or kBuffering), and reports final progress upon exit.
@@ -259,6 +280,12 @@ class ReadAloudPlaybackController
   // audio_segment_queue.
   ReadAloudDecoderSequencer decoder_sequencer_{&prefetch_manager_,
                                                &decoder_helper_};
+
+  // Telemetry: tracks mid-stream rebuffering stalls during an active session.
+  bool has_ever_played_ = false;
+  bool is_seeking_ = false;
+  int playback_stall_count_ = 0;
+  base::TimeTicks stall_start_time_;
 
   struct AudioResources {
     AudioResources();

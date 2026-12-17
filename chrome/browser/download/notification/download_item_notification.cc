@@ -11,6 +11,7 @@
 
 #include "ash/constants/web_app_id_constants.h"
 #include "ash/public/cpp/notification_utils.h"
+#include "ash/strings/grit/ash_strings.h"
 #include "base/byte_size.h"
 #include "base/feature_list.h"
 #include "base/files/file_util.h"
@@ -1200,8 +1201,9 @@ bool DownloadItemNotification::AllowedToOpenWhileScanning() const {
 
 BrowserWindowInterface* DownloadItemNotification::GetBrowser() const {
   chrome::ScopedTabbedBrowserDisplayer browser_displayer(profile());
-  CHECK(browser_displayer.browser_window_interface(),
-        base::NotFatalUntil::M161);
+  // TODO(crbug.com/589891258): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(browser_displayer.browser_window_interface());
   return browser_displayer.browser_window_interface();
 }
 

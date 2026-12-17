@@ -5,11 +5,11 @@
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_ui.h"
 
 #include <atomic>
-#include <optional>
 #include <string_view>
 
-#include "base/json/json_writer.h"
 #include "base/strings/strcat.h"
+#include "build/branding_buildflags.h"
+#include "build/buildflag.h"
 #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
 #include "chrome/browser/contextual_search/contextual_search_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -28,19 +28,21 @@
 #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_handler.h"
 #include "chrome/browser/ui/webui/cr_components/searchbox/plural_string_provider.h"
+#include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.h"
+#include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_utils.h"
 #include "chrome/browser/ui/webui/favicon_source.h"
 #include "chrome/browser/ui/webui/metrics_reporter/metrics_reporter_service.h"
 #include "chrome/browser/ui/webui/omnibox_popup/full_webui_omnibox_layout_helper.h"
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_aim_handler.h"
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_handler.h"
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_web_contents_helper.h"
+#include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_window_context.h"
 #include "chrome/browser/ui/webui/sanitized_image/sanitized_image_source.h"
 #include "chrome/browser/ui/webui/searchbox/omnibox_composebox_handler.h"
 #include "chrome/browser/ui/webui/searchbox/webui_omnibox_full_handler.h"
 #include "chrome/browser/ui/webui/searchbox/webui_omnibox_handler.h"
 #include "chrome/browser/ui/webui/theme_colors_source_manager.h"
 #include "chrome/browser/ui/webui/theme_colors_source_manager_factory.h"
-#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_profile.h"
 #include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
 #include "chrome/browser/ui/webui/webui_toolbar/webui_toolbar_layout_css_helper.h"
@@ -60,6 +62,8 @@
 #include "components/search_engines/ai_mode_button_service.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/user_education/webui/help_bubble_handler.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "net/base/url_util.h"
 #include "services/network/public/mojom/content_security_policy.mojom.h"
@@ -118,6 +122,14 @@ void PopulateAiModeButtonUiConfig(base::DictValue& dict, Profile* profile) {
   dict.Set("searchboxComposeButtonIcon", compose_icon.spec());
 }
 
+// Returns the popup's WebUI controller, or null before the page has committed.
+OmniboxPopupUI* GetPopupUI(content::WebContents* web_contents) {
+  content::WebUI* web_ui = web_contents->GetWebUI();
+  return web_ui && web_ui->GetController()
+             ? web_ui->GetController()->GetAs<OmniboxPopupUI>()
+             : nullptr;
+}
+
 }  // namespace
 
 bool OmniboxPopupUIConfig::IsWebUIEnabled(
@@ -146,12 +158,7 @@ OmniboxPopupUI::OmniboxPopupUI(content::WebUI* web_ui)
   source->AddLocalizedStrings(
       SearchboxHandler::GetProfileIndependentWebUIDataSourceDict(
           {.enable_voice_search = false, .enable_lens_search = false}));
-  // The values that depend on the profile. If the data source is shared by the
-  // windows of all profiles, WebUIRenderFrameCreated() passes them to each
-  // frame instead.
-  if (!webui::IsWebUIDataSourceShared(web_ui)) {
-    source->AddLocalizedStrings(GetProfileLoadTimeData(profile_));
-  }
+  AddProfileLoadTimeData(source, GetProfileLoadTimeData(profile_));
 
   // Default search engine placeholders, see
   // `omnibox_popup::mojom::PlaceholderType`. `$1` is the search engine name.
@@ -165,6 +172,8 @@ OmniboxPopupUI::OmniboxPopupUI(content::WebUI* web_ui)
                              IDS_ACC_OMNIBOX_AUTOCOMPLETE_PLACEHOLDER);
 
   source->AddBoolean("isTopChromeSearchbox", true);
+  source->AddBoolean("isGoogleChromeBranded",
+                     BUILDFLAG(GOOGLE_CHROME_BRANDING));
   FullWebUIOmniboxLayoutHelper::PopulateLoadTimeData(source);
   source->AddBoolean("omniboxAimPopupEnabled",
                      omnibox::IsAimPopupFeatureEnabled());
@@ -219,8 +228,6 @@ OmniboxPopupUI::OmniboxPopupUI(content::WebUI* web_ui)
   source->AddBoolean(
       "caretAnimationEnabled",
       base::FeatureList::IsEnabled(omnibox::kOmniboxAnimatedCaret));
-  source->AddBoolean("composeboxContextMenuEnableMultiTabSelection",
-                     omnibox::kContextMenuEnableMultiTabSelection.Get());
   source->AddBoolean("composeboxShowContextMenu",
                      omnibox::kShowContextMenu.Get());
   // TODO (crbug.com/509939902) - Clean up composeboxShowContextMenuDescription
@@ -340,6 +347,14 @@ OmniboxPopupUI::OmniboxPopupUI(content::WebUI* web_ui)
                 base::BindRepeating(&OmniboxPopupUI::OnLensIconShown,
                                     base::Unretained(this)));
   }
+
+  // A popup page hosted in a tab follows the tab across windows.
+  // `base::Unretained(this)` is safe because `this` owns the subscription.
+  tab_window_changed_subscription_ =
+      OmniboxPopupWebContentsHelper::GetOrCreateForWebContents(
+          web_ui->GetWebContents())
+          ->RegisterTabWindowChanged(base::BindRepeating(
+              &OmniboxPopupUI::OnTabWindowChanged, base::Unretained(this)));
 }
 
 OmniboxPopupUI::~OmniboxPopupUI() = default;
@@ -378,18 +393,6 @@ base::DictValue OmniboxPopupUI::GetProfileLoadTimeData(Profile* profile) {
            omnibox::kAskGCurrentTabChip.Get() &&
                omnibox::AreContextualTasksEligible(profile));
   return dict;
-}
-
-void OmniboxPopupUI::WebUIRenderFrameCreated(
-    content::RenderFrameHost* render_frame_host) {
-  // If the data source isn't shared, the constructor added these values to it.
-  if (!webui::IsWebUIDataSourceShared(web_ui())) {
-    return;
-  }
-  if (std::optional<std::string> json =
-          base::WriteJson(GetProfileLoadTimeData(profile_))) {
-    render_frame_host->SetWebUIProperty("profileLoadTimeData", *json);
-  }
 }
 
 // The popup's chrome://theme/colors.css and layout_constants_v0.css are
@@ -536,17 +539,15 @@ void OmniboxPopupUI::CreatePageHandler(
       base::BindRepeating(&OmniboxPopupUI::ClearContextualSessionHandle,
                           base::Unretained(this)));
   if (omnibox::IsDynamicAimFulfillmentEnabledForOmnibox()) {
-    composebox_handler_->OptInToDynamicAimFulfillment();
+    composebox_handler_->EnableDynamicAimFulfillment();
   }
 
-  // If the searchbox handler delegate is connected, set the delegate in the
-  // handler so the handler can notify the delegate when there are embedded
-  // permissions prompt changes. Otherwise, once the delegate connects itself,
-  // connect the two there instead. `composebox_handler_` is used since
-  // composebox page handler is where PEPC mojo call lives.
-  if (searchbox_handler_delegate_) {
-    composebox_handler_->set_delegate(searchbox_handler_delegate_);
-  }
+  // The composebox page handler receives the embedded permission prompt
+  // calls, so it is the one that tells the window's delegate about them.
+  composebox_handler_->set_delegate(
+      OmniboxPopupWebContentsHelper::GetOrCreateForWebContents(
+          web_ui()->GetWebContents())
+          ->searchbox_delegate());
 }
 
 void OmniboxPopupUI::BindInterface(
@@ -593,11 +594,18 @@ OmniboxPopupUI::GetComposeboxInputStateModel() {
     return composebox_handler_->input_state_model();
   }
   auto* session_handle = GetOrCreateContextualSessionHandle();
-  return session_handle
-             ? ContextualSearchboxHandler::GetOrCreateInputStateModelForSession(
-                   web_ui()->GetWebContents(), *session_handle)
-                   .get()
-             : nullptr;
+  if (!session_handle) {
+    return nullptr;
+  }
+  auto* input_state_model =
+      ContextualSearchboxHandler::GetOrCreateInputStateModelForSession(
+          web_ui()->GetWebContents(), *session_handle)
+          .get();
+  if (input_state_model &&
+      omnibox::IsDynamicAimFulfillmentEnabledForOmnibox()) {
+    input_state_model->EnableDynamicAimFulfillment();
+  }
+  return input_state_model;
 }
 
 ContextualSearchboxHandler* OmniboxPopupUI::GetContextualSearchboxHandler() {
@@ -628,21 +636,48 @@ void OmniboxPopupUI::ClearContextualSessionHandle() {
   shared_session_handle_.reset();
 }
 
-void OmniboxPopupUI::SetSearchboxHandlerDelegate(
-    SearchboxHandler::Delegate* delegate) {
-  searchbox_handler_delegate_ = delegate;
-
-  // If the handler is initialized already, set the delegate in the handler so
-  // the handler can notify the delegate when there are embedded permissions
-  // prompt changes. Otherwise, once the handler is initialized, connect the two
-  // there instead. `composebox_handler_` is used since composebox page handler
-  // is where PEPC mojo call lives.
-  if (composebox_handler_) {
-    composebox_handler_->set_delegate(searchbox_handler_delegate_);
+// static
+void OmniboxPopupUI::AttachToWindow(content::WebContents* web_contents,
+                                    const OmniboxPopupWindowContext& context) {
+  // The composebox handler and client read the controller from the helper.
+  OmniboxPopupWebContentsHelper::GetOrCreateForWebContents(web_contents)
+      ->AttachToWindow(context);
+  if (OmniboxPopupUI* popup_ui = GetPopupUI(web_contents)) {
+    popup_ui->OnAttachedToWindow(context);
   }
 }
 
-void OmniboxPopupUI::DetachFromWindow() {
+// static
+void OmniboxPopupUI::DetachFromWindow(content::WebContents* web_contents) {
+  if (OmniboxPopupUI* popup_ui = GetPopupUI(web_contents)) {
+    popup_ui->OnDetachedFromWindow();
+  }
+  // Leaves no pointer into the old window, which may close before the popup
+  // is attached to another one.
+  OmniboxPopupWebContentsHelper::GetOrCreateForWebContents(web_contents)
+      ->DetachFromWindow();
+}
+
+void OmniboxPopupUI::OnAttachedToWindow(
+    const OmniboxPopupWindowContext& context) {
+  OmniboxController* omnibox_controller = context.omnibox_controller;
+  if (omnibox_handler_) {
+    // The full WebUI popup's handler is bound to one window.
+    CHECK(!omnibox::ShouldUseWebUIOmniboxFullHandler());
+    static_cast<WebuiOmniboxHandler*>(omnibox_handler_.get())
+        ->AttachToOmniboxController(omnibox_controller);
+  }
+  if (popup_handler_) {
+    popup_handler_->AttachToOmniboxController(omnibox_controller);
+  }
+  if (composebox_handler_) {
+    static_cast<OmniboxComposeboxHandler*>(composebox_handler_.get())
+        ->AttachToOmniboxController(omnibox_controller);
+    composebox_handler_->set_delegate(context.searchbox_delegate);
+  }
+}
+
+void OmniboxPopupUI::OnDetachedFromWindow() {
   if (omnibox_handler_) {
     // The full WebUI popup's handler is bound to one window.
     CHECK(!omnibox::ShouldUseWebUIOmniboxFullHandler());
@@ -655,36 +690,31 @@ void OmniboxPopupUI::DetachFromWindow() {
   if (composebox_handler_) {
     static_cast<OmniboxComposeboxHandler*>(composebox_handler_.get())
         ->DetachFromOmniboxController();
+    composebox_handler_->set_delegate(nullptr);
   }
   if (popup_aim_handler_) {
     popup_aim_handler_->clear_cached_draft_text();
   }
   // Attachments and tab context in the session come from the old window.
   ClearContextualSessionHandle();
-  // Leaves no pointer into the old window, which may close before the popup
-  // is attached to another one.
-  OmniboxPopupWebContentsHelper::GetOrCreateForWebContents(
-      web_ui()->GetWebContents())
-      ->set_omnibox_controller(nullptr);
 }
 
-void OmniboxPopupUI::AttachToWindow(OmniboxController* omnibox_controller) {
-  CHECK(omnibox_controller);
-  // The composebox handler and client read the controller from the helper.
-  OmniboxPopupWebContentsHelper::GetOrCreateForWebContents(
-      web_ui()->GetWebContents())
-      ->set_omnibox_controller(omnibox_controller);
-  if (omnibox_handler_) {
-    static_cast<WebuiOmniboxHandler*>(omnibox_handler_.get())
-        ->AttachToOmniboxController(omnibox_controller);
+void OmniboxPopupUI::OnTabWindowChanged(OmniboxController* omnibox_controller) {
+  if (omnibox::ShouldUseWebUIOmniboxFullHandler()) {
+    // The full WebUI popup's handler is bound to one window and can't be
+    // rebound, so drop it rather than leave it pointing into the old window.
+    omnibox_handler_.reset();
   }
-  if (popup_handler_) {
-    popup_handler_->AttachToOmniboxController(omnibox_controller);
+  if (!omnibox_controller) {
+    OnDetachedFromWindow();
+    return;
   }
-  if (composebox_handler_) {
-    static_cast<OmniboxComposeboxHandler*>(composebox_handler_.get())
-        ->AttachToOmniboxController(omnibox_controller);
-  }
+  OnAttachedToWindow(
+      {.omnibox_controller = omnibox_controller,
+       .searchbox_delegate =
+           OmniboxPopupWebContentsHelper::GetOrCreateForWebContents(
+               web_ui()->GetWebContents())
+               ->searchbox_delegate()});
 }
 
 bool OmniboxPopupUI::CanMoveToAnotherWindow() const {

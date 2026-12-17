@@ -4,6 +4,10 @@
 
 static_library("sync_sessions") {
   sources = [
+    "cross_device_tabs_service.cc",
+    "cross_device_tabs_service.h",
+    "cross_device_tabs_service_impl.cc",
+    "cross_device_tabs_service_impl.h",
     "features.cc",
     "features.h",
     "local_session_event_handler_impl.cc",
@@ -45,6 +49,7 @@ static_library("sync_sessions") {
 
   public_deps = [
     "//components/sessions",
+    "//components/signin/public/identity_manager",
     "//components/sync",
 
     # TODO(crbug.com/525218330): Remove this dependency by moving DeviceType and
@@ -75,6 +80,8 @@ static_library("test_support") {
   sources = [
     "fake_open_tabs_ui_delegate.cc",
     "fake_open_tabs_ui_delegate.h",
+    "fake_session_sync_service.cc",
+    "fake_session_sync_service.h",
     "mock_open_tabs_ui_delegate.cc",
     "mock_open_tabs_ui_delegate.h",
     "mock_session_sync_service.cc",
@@ -109,6 +116,7 @@ source_set("unit_tests") {
     "open_tabs_ui_delegate_impl_unittest.cc",
     "session_store_unittest.cc",
     "session_sync_bridge_unittest.cc",
+    "session_sync_prefs_unittest.cc",
     "sessions_global_id_mapper_unittest.cc",
     "synced_session_tracker_unittest.cc",
     "synced_session_unittest.cc",

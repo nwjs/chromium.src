@@ -289,7 +289,6 @@ class GestureProvider::GestureListenerImpl : public ScaleGestureListener,
 
     if (should_update) {
       UpdateStateForEventPost(gesture);
-      GestureTouchUMAHistogram::RecordGestureEvent(gesture);
     }
 
     client_->OnGestureEvent(gesture);
@@ -511,8 +510,9 @@ class GestureProvider::GestureListenerImpl : public ScaleGestureListener,
     if (!velocity_x && !velocity_y)
       return true;
 
-    // TODO(crbug.com/582397276): CHECK-exclusion: Convert to a CHECK once we
-    // are confident it won't be triggered.
+    // TODO(crbug.com/582031140, crbug.com/582397276):
+    // CHECK-exclusion: Convert to a CHECK once we are confident it
+    // won't be triggered.
     DCHECK(scroll_event_sent_);
     if (!scroll_event_sent_) {
       // The native side needs a EventType::kGestureScrollBegin before
@@ -647,7 +647,9 @@ class GestureProvider::GestureListenerImpl : public ScaleGestureListener,
   }
 
   void OnLongPress(const MotionEvent& e) override {
-    CHECK(!IsDoubleTapInProgress(), base::NotFatalUntil::M163);
+    // TODO(crbug.com/586871828): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
+    DCHECK(!IsDoubleTapInProgress());
     SetIgnoreSingleTap(true);
     GestureEventDetails long_press_details =
         CreateTouchGestureDetails(EventType::kGestureLongPress);
@@ -730,7 +732,9 @@ class GestureProvider::GestureListenerImpl : public ScaleGestureListener,
       if (type == EventType::kGestureShowPress ||
           type == EventType::kGestureTap ||
           type == EventType::kGestureTapUnconfirmed) {
-        CHECK_EQ(0U, i, base::NotFatalUntil::M163);
+        // TODO(crbug.com/588452626): CHECK-exclusion: Convert to a CHECK once
+        // we are confident it won't be triggered.
+        DCHECK_EQ(0U, i);
         diameter = max_diameter_before_show_press_;
         x = tap_down_point_.x();
         y = tap_down_point_.y();

@@ -14,7 +14,7 @@ use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Duration, Time, TimeBase};
 use symphonia_demuxer_bridge::{
-    convert_track_info, ffi, map_codec_params, to_demuxer_init_status, SourceHandle,
+    convert_track_info, ffi, map_codec_params, to_demuxer_init_status, to_seek_status, SourceHandle,
 };
 
 fn create_test_wav(
@@ -303,6 +303,28 @@ fn test_error_mapping() {
     expect_eq!(status, ffi::SymphoniaDemuxerInitStatus::GenericError);
 }
 
+#[gtest(SymphoniaDemuxerBridgeTest, SeekErrorMapping)]
+fn test_seek_error_mapping() {
+    use symphonia::core::errors::{Error, SeekErrorKind};
+
+    // Only a target past the end is out of range.
+    let (status, _) = to_seek_status(&Error::SeekError(SeekErrorKind::OutOfRange));
+    expect_eq!(status, ffi::SymphoniaSeekStatus::OutOfRange);
+
+    // A source that can't seek, or can only seek forward, is an error, so the
+    // demuxer does not treat it as end of stream.
+    for kind in [SeekErrorKind::Unseekable, SeekErrorKind::ForwardOnly, SeekErrorKind::InvalidTrack]
+    {
+        let kind_name = format!("{kind:?}");
+        let (status, msg) = to_seek_status(&Error::SeekError(kind));
+        expect_eq!(status, ffi::SymphoniaSeekStatus::Error);
+        expect_true!(msg.contains(&kind_name));
+    }
+
+    let (status, _) = to_seek_status(&Error::DecodeError("corrupt"));
+    expect_eq!(status, ffi::SymphoniaSeekStatus::Error);
+}
+
 #[gtest(SymphoniaDemuxerBridgeTest, ProbeWavMultiPacketAndSeek)]
 fn test_probe_wav_multi_packet_and_seek() {
     // 2 seconds of 44.1kHz 16-bit stereo PCM audio (88,200 samples)
@@ -356,4 +378,41 @@ fn test_source_handle_unconnected_and_reset() {
     let res2 = handle.with_bridge(|_| Ok(()));
     expect_true!(res2.is_err());
     expect_eq!(res2.unwrap_err().kind(), std::io::ErrorKind::NotConnected);
+}
+
+#[gtest(SymphoniaDemuxerBridgeTest, TrimmedPacketDurWorksAroundMp3Bug)]
+fn test_trimmed_packet_dur_works_around_mp3_bug() {
+    use symphonia::core::packet::PacketBuilder;
+    use symphonia::core::units::{Duration, Timestamp};
+    use symphonia_demuxer_bridge::trimmed_packet_dur;
+
+    let partial = PacketBuilder::new()
+        .track_id(0)
+        .pts(Timestamp::new(-576))
+        .trimmed_dur(Duration::new(1152), Some(Timestamp::new(1000)))
+        .data(vec![0u8; 4])
+        .build();
+    // MP1/MP2/MP3 subtract `trim_start` (576) from the untrimmed `dur` (1152).
+    expect_eq!(trimmed_packet_dur("mp1", &partial), 576);
+    expect_eq!(trimmed_packet_dur("mp2", &partial), 576);
+    expect_eq!(trimmed_packet_dur("mp3", &partial), 576);
+
+    // Trailing MP3 padding packet past `end_pts` clamps to 0.
+    let all_padding = PacketBuilder::new()
+        .track_id(0)
+        .pts(Timestamp::new(1500))
+        .trimmed_dur(Duration::new(1152), Some(Timestamp::new(1000)))
+        .data(vec![0u8; 4])
+        .build();
+    expect_eq!(trimmed_packet_dur("mp3", &all_padding), 0);
+
+    // Other containers already exclude trim from `packet.dur`, so leave as-is.
+    let ogg_packet = PacketBuilder::new()
+        .track_id(0)
+        .pts(Timestamp::new(0))
+        .dur(Duration::new(384))
+        .trim_end(Duration::new(576))
+        .data(vec![0u8; 4])
+        .build();
+    expect_eq!(trimmed_packet_dur("ogg", &ogg_packet), 384);
 }

@@ -13,6 +13,7 @@
 #include <variant>
 #include <vector>
 
+#include "base/time/time.h"
 #include "components/ttc/app/public/server_journal_event.h"
 
 namespace ttc {
@@ -47,9 +48,14 @@ class DebugSink {
   struct ToolCallResponse {
     std::string call_id;
     std::string response_json;
+    // The MIME type and size of the response's image, if it has one.
+    std::string image_mime_type;
+    size_t image_bytes = 0;
   };
   struct PlaybackStatus {
-    int64_t last_played_sequence_number = 0;
+    base::TimeDelta playback_progress;
+    bool playback_complete = false;
+    int64_t generation_id = 0;
   };
   struct CloseRequest {
     std::string reason;
@@ -150,6 +156,10 @@ class DebugSink {
   virtual void OnCaptureMuted(bool muted) {}
   // The level (RMS, from 0 to 1) of a chunk of captured audio.
   virtual void OnMicLevel(float rms) {}
+  // The system's default audio output, which plays the model's replies, was
+  // muted or changed volume. `level` is from 0 to 1, or null if the device
+  // has no volume control.
+  virtual void OnOutputVolume(bool muted, std::optional<float> level) {}
 
   // From the client to the server, and the connection between them.
   virtual void OnClientFrame(const ClientFrame& frame) {}

@@ -323,6 +323,22 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//media/audio/audio_output_resampler.cc:OpenStreamResult) -->
 
+<!-- LINT.IfChange(AudioOutputSessionVolumeState) -->
+
+<enum name="AudioOutputSessionVolumeState">
+  <int value="0" label="Default (not muted, all volumes 1.0)"/>
+  <int value="1" label="Session volume reduced (not muted)"/>
+  <int value="2" label="Channel volume reduced (not muted)"/>
+  <int value="3" label="Session and channel volume reduced (not muted)"/>
+  <int value="4" label="Muted, all volumes 1.0"/>
+  <int value="5" label="Muted, session volume reduced"/>
+  <int value="6" label="Muted, channel volume reduced"/>
+  <int value="7" label="Muted, session and channel volume reduced"/>
+  <int value="8" label="Query failed, or invalid channel count or volume"/>
+</enum>
+
+<!-- LINT.ThenChange(//media/audio/win/audio_low_latency_output_win.cc:AudioOutputSessionVolumeState) -->
+
 <!-- LINT.IfChange(AudioOutputStreamCreationResult) -->
 
 <enum name="AudioOutputStreamCreationResult">
@@ -530,6 +546,8 @@ chromium-metrics-reviews@google.com.
   <int value="6" label="Hardware VP9 encoder"/>
   <int value="7" label="Software AV1 encoder"/>
   <int value="8" label="Hardware AV1 encoder"/>
+  <int value="9" label="Software HEVC encoder"/>
+  <int value="10" label="Hardware HEVC encoder"/>
 </enum>
 
 <!-- LINT.ThenChange(//media/cast/encoding/video_encoder.cc:CastStreamingVideoEncoderType) -->
@@ -894,16 +912,24 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//ui/views/widget/desktop_aura/desktop_window_tree_host_win.h:DisplayAffinityResult) -->
 
-<enum name="DisplayCapturePolicyResult">
-  <int value="0" label="kDisallowed"/>
-  <int value="1" label="kAllowed"/>
-</enum>
-
 <enum name="DocumentPictureInPictureCloseReason">
   <int value="0" label="Other"/>
   <int value="1" label="Back to Tab"/>
   <int value="2" label="Close"/>
 </enum>
+
+<!-- LINT.IfChange(DocumentPipCreateResult) -->
+
+<enum name="DocumentPipCreateResult">
+  <int value="0" label="Attempt"/>
+  <int value="1" label="Success"/>
+  <int value="2" label="Unsupported opener URL"/>
+  <int value="3" label="Invalid opener"/>
+  <int value="4" label="Missing picture-in-picture options"/>
+  <int value="5" label="Enter rejected"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/picture_in_picture/picture_in_picture_window_manager_uma_helper.h:DocumentPipCreateResult) -->
 
 <enum name="EchoCancellationMode">
   <int value="0" label="Disabled"/>
@@ -1377,6 +1403,7 @@ chromium-metrics-reviews@google.com.
   <int value="1823608208" label="pcm_mulaw"/>
   <int value="1827051583" label="adpcm_thp"/>
   <int value="1834381325" label="adpcm_dtk"/>
+  <int value="1853863193" label="av2"/>
   <int value="1854844146" label="tscc"/>
   <int value="1890319788" label="mp4als"/>
   <int value="1896040704" label="cllc"/>
@@ -1442,13 +1469,6 @@ chromium-metrics-reviews@google.com.
   <int value="0" label="Not specified"/>
   <int value="1" label="True"/>
   <int value="2" label="False"/>
-</enum>
-
-<enum name="GetDisplayMediaConstraintsDisplaySurface">
-  <int value="0" label="Not specified"/>
-  <int value="1" label="Tab"/>
-  <int value="2" label="Window"/>
-  <int value="3" label="Monitor"/>
 </enum>
 
 <enum name="GetDisplayMediaIncludeExcludeConstraint">
@@ -1538,11 +1558,16 @@ chromium-metrics-reviews@google.com.
   <int value="32902" label="Intel"/>
 </enum>
 
-<enum name="HighlightedTabDiscardStatus">
-  <int value="0" label="NoTabsHighlighted"/>
-  <int value="1" label="AllHighlightedTabsNonDiscarded"/>
-  <int value="2" label="DiscardedTabHighlightedAtLeastOnce"/>
+<!-- LINT.IfChange(H264Interlacing) -->
+
+<enum name="H264Interlacing">
+  <int value="0" label="Progressive"/>
+  <int value="1" label="PAFF"/>
+  <int value="2" label="MBAFF"/>
+  <int value="3" label="Both (PAFF and MBAFF)"/>
 </enum>
+
+<!-- LINT.ThenChange(//media/filters/h264_feature_tracker.h:H264Interlacing) -->
 
 <!-- LINT.IfChange(ImplementationClassification) -->
 
@@ -1676,6 +1701,46 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(//media/base/android/media_codec_bridge.h:MediaCodecStatus) -->
+
+<!-- LINT.IfChange(MediaCodecOutputFrameEligibility) -->
+
+<enum name="MediaCodecOutputFrameEligibility">
+  <summary>
+    Whether a MediaCodec video decoder can use OutputFrames, or the first reason
+    it can't.
+  </summary>
+  <int value="0" label="Eligible"/>
+  <int value="1" label="FeatureDisabled"/>
+  <int value="2" label="NoSurfaceControl"/>
+  <int value="3" label="SecureCodec"/>
+  <int value="4" label="ThreadedTextureMailboxes"/>
+  <int value="5" label="NotTextureOwner"/>
+  <int value="6" label="SoftwareCodec"/>
+  <int value="7" label="NoBlockModel"/>
+</enum>
+
+<!-- LINT.ThenChange(//media/gpu/android/output_frame_metrics.h:OutputFrameEligibility) -->
+
+<!-- LINT.IfChange(MediaCodecOutputFrameStatus) -->
+
+<enum name="MediaCodecOutputFrameStatus">
+  <summary>
+    Result of MediaCodecBridge::GetOutputFrame() for one decoded video buffer of
+    a block model MediaCodec. See media::OutputFrameStatus.
+  </summary>
+  <int value="0" label="OK"/>
+  <int value="1" label="Not supported (IllegalStateException or other error)"/>
+  <int value="2" label="Invalid index"/>
+  <int value="3" label="No HardwareBuffer"/>
+  <int value="4" label="Stale frame (HardwareBuffer already closed)"/>
+  <int value="5" label="JNI failure"/>
+  <int value="6" label="Invalid size"/>
+  <int value="7" label="Protected buffer"/>
+  <int value="8" label="Not GPU sampleable"/>
+  <int value="9" label="Unsupported format"/>
+</enum>
+
+<!-- LINT.ThenChange(//media/base/android/media_codec_bridge.h:OutputFrameStatus) -->
 
 <!-- LINT.IfChange(MediaContainers) -->
 
@@ -2374,15 +2439,6 @@ chromium-metrics-reviews@google.com.
   <int value="10" label="Hide"/>
 </enum>
 
-<!-- LINT.IfChange(PictureInPictureDisallowedTypeEnum) -->
-
-<enum name="PictureInPictureDisallowedType">
-  <int value="0" label="Existing picture-in-picture window was closed"/>
-  <int value="1" label="New picture-in-picture window was closed"/>
-</enum>
-
-<!-- LINT.ThenChange(//chrome/browser/picture_in_picture/picture_in_picture_window_manager.h:PictureInPictureDisallowedType) -->
-
 <!-- LINT.IfChange(PictureInPictureSizeConstraintResult) -->
 
 <enum name="PictureInPictureSizeConstraintResult">
@@ -2586,6 +2642,29 @@ chromium-metrics-reviews@google.com.
   <int value="7" label="TooManyInstancesAndSmallResolution"/>
 </enum>
 
+<!-- LINT.IfChange(SCContentSharingPickerRequestOutcome) -->
+
+<enum name="SCContentSharingPickerRequestOutcome">
+  <int value="0" label="Selected"/>
+  <int value="1" label="CancelledByUser"/>
+  <int value="2" label="FailedWithError"/>
+  <int value="3" label="ClosedBeforeResponse"/>
+  <int value="4" label="ScreenLockedBeforeResponse"/>
+  <int value="5" label="DestroyedBeforeResponse"/>
+  <int value="6" label="RejectedAlreadyPending"/>
+</enum>
+
+<!-- LINT.ThenChange(//content/browser/media/capture/native_screen_capture_picker_mac.h:SCContentSharingPickerRequestOutcome) -->
+
+<!-- LINT.IfChange(SCContentSharingPickerRequestTracking) -->
+
+<enum name="SCContentSharingPickerRequestTracking">
+  <int value="0" label="Opened"/>
+  <int value="1" label="OutcomeRecorded"/>
+</enum>
+
+<!-- LINT.ThenChange(//content/browser/media/capture/native_screen_capture_picker_mac.h:SCContentSharingPickerRequestTracking) -->
+
 <enum name="SCContentSharingPickerStopAudioEvent">
   <int value="0" label="Stop Audio Callback Called"/>
   <int value="1" label="Application Audio Stopped"/>
@@ -2615,11 +2694,6 @@ chromium-metrics-reviews@google.com.
   <int value="1" label="Window List Updated"/>
   <int value="2" label="Primary App Removed"/>
   <int value="3" label="Application Audio Requested"/>
-</enum>
-
-<enum name="SelectedTabDiscardStatus">
-  <int value="0" label="NonDiscarded"/>
-  <int value="1" label="Discarded"/>
 </enum>
 
 <!-- LINT.IfChange(SmoothVolatility) -->
@@ -2652,6 +2726,18 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(//media/filters/symphonia_decoder_bridge.rs:SymphoniaDecodeStatus) -->
+
+<!-- LINT.IfChange(SymphoniaDemuxerInitResult) -->
+
+<enum name="SymphoniaDemuxerInitResult">
+  <int value="0" label="Success"/>
+  <int value="1" label="FallbackSniffedContainerDisabled"/>
+  <int value="2" label="FallbackProbedContainerDisabled"/>
+  <int value="3" label="FallbackVideoTrack"/>
+  <int value="4" label="Error"/>
+</enum>
+
+<!-- LINT.ThenChange(//media/filters/symphonia_demuxer.h:SymphoniaDemuxerInitResult) -->
 
 <!-- LINT.IfChange(SymphoniaInitStatus) -->
 
@@ -3028,6 +3114,18 @@ chromium-metrics-reviews@google.com.
   <int value="2" label="kFailed"/>
 </enum>
 
+<!-- LINT.IfChange(VideoChromaSampling) -->
+
+<enum name="VideoChromaSampling">
+  <int value="0" label="Unknown"/>
+  <int value="1" label="4:2:0"/>
+  <int value="2" label="4:2:2"/>
+  <int value="3" label="4:4:4"/>
+  <int value="4" label="4:0:0 (Monochrome)"/>
+</enum>
+
+<!-- LINT.ThenChange(//media/base/video_types.h:VideoChromaSampling) -->
+
 <!-- LINT.IfChange(VideoFrameStorageType) -->
 
 <enum name="VideoFrameStorageType">
@@ -3090,6 +3188,7 @@ chromium-metrics-reviews@google.com.
   <int value="42" label="P210LE"/>
   <int value="43" label="P410LE"/>
   <int value="44" label="Y410"/>
+  <int value="45" label="Y210"/>
 </enum>
 
 <!-- LINT.ThenChange(//media/base/video_types.h:VideoPixelFormat) -->

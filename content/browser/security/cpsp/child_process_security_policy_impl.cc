@@ -282,6 +282,20 @@ std::string AccessTypeToString(AccessType access_type) {
   }
 }
 
+// Returns `origin`'s URL, or its precursor tuple's URL if `origin` is opaque
+// (or `std::nullopt` if `origin` is an opaque origin without a valid precursor
+// tuple).
+std::optional<GURL> GetUrlOrPrecursorUrlIfOpaque(const url::Origin& origin) {
+  if (!origin.opaque()) {
+    return origin.GetURL();
+  }
+  auto precursor_tuple = origin.GetTupleOrPrecursorTupleIfOpaque();
+  if (!precursor_tuple.IsValid()) {
+    return std::nullopt;
+  }
+  return precursor_tuple.GetURL();
+}
+
 base::debug::CrashKeyString* GetRequestedOriginCrashKey() {
   static auto* requested_origin_key = base::debug::AllocateCrashKeyString(
       "requested_origin", base::debug::CrashKeySize::Size256);
@@ -730,13 +744,6 @@ class ChildProcessSecurityPolicyImpl::ProcessState {
   }
 #endif
 
-  // Revokes all permissions granted to a file.
-  void RevokeAllPermissionsForFile(const base::FilePath& file) {
-    base::FilePath stripped = file.StripTrailingSeparators();
-    file_permissions_.erase(stripped);
-    request_file_set_.erase(stripped);
-  }
-
   // Grant certain permissions to a file.
   void GrantPermissionsForFileSystem(const std::string& filesystem_id,
                                      int permissions) {
@@ -865,15 +872,27 @@ class ChildProcessSecurityPolicyImpl::ProcessState {
   // Determine if the certain permissions have been granted to a file.
   bool HasPermissionsForFile(const base::FilePath& file,
                              int permissions) const {
+    return !GetGrantPathForFile(file, permissions).empty();
+  }
+
+  // Returns the nearest granted path (`file` or an ancestor) that gives
+  // `permissions` on `file`, or an empty path if there is none.
+  base::FilePath GetGrantPathForFile(const base::FilePath& file,
+                                     int permissions) const {
 #if BUILDFLAG(IS_ANDROID)
     if (file.IsContentUri()) {
-      return HasPermissionsForContentUri(file, permissions);
+      return HasPermissionsForContentUri(file, permissions) ? file
+                                                            : base::FilePath();
     }
 #endif
-    if (grant_all_)
-      return true;
+    // With all permissions granted, the requested path is itself the nearest
+    // granted path. Keep returning a path so that callers can still tell the
+    // permission was granted (and use the path as the grant's boundary).
+    if (grant_all_) {
+      return file;
+    }
     if (!permissions || file.empty() || !file.IsAbsolute()) {
-      return false;
+      return base::FilePath();
     }
     base::FilePath current_path = file.StripTrailingSeparators();
     base::FilePath last_path;
@@ -889,14 +908,15 @@ class ChildProcessSecurityPolicyImpl::ProcessState {
       } else {
         FileMap::const_iterator it = file_permissions_.find(current_path);
         if (it != file_permissions_.end()) {
-          return (it->second & permissions) == permissions;
+          return (it->second & permissions) == permissions ? current_path
+                                                           : base::FilePath();
         }
       }
       last_path = current_path;
       current_path = current_path.DirName();
     }
 
-    return false;
+    return base::FilePath();
   }
 
   void SetProcessLock(const ProcessLock& lock_to_set) {
@@ -1475,7 +1495,10 @@ void ChildProcessSecurityPolicyImpl::GrantCommitURL(int child_id,
       return;
     }
 
-    GrantCommitURL(child_id, GURL(origin.Serialize()));
+    if (!origin.opaque()) {
+      GrantCommitURL(child_id, GURL(origin.Serialize()));
+    }
+    return;
   }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -1650,16 +1673,6 @@ void ChildProcessSecurityPolicyImpl::GrantPermissionsForFile(
 
   if (auto* state = process_states_.GetProcessStateForMutation(child_id)) {
     state->GrantPermissionsForFile(file, permissions);
-  }
-}
-
-void ChildProcessSecurityPolicyImpl::RevokeAllPermissionsForFile(
-    ChildProcessId child_id,
-    const base::FilePath& file) {
-  base::AutoLock lock(lock_);
-
-  if (auto* state = process_states_.GetProcessStateForMutation(child_id)) {
-    state->RevokeAllPermissionsForFile(file);
   }
 }
 
@@ -2199,6 +2212,15 @@ bool ChildProcessSecurityPolicyImpl::CanReadFile(ChildProcessId child_id,
   return HasPermissionsForFile(child_id, file, READ_FILE_GRANT);
 }
 
+base::FilePath ChildProcessSecurityPolicyImpl::GetReadFileGrantPath(
+    ChildProcessId child_id,
+    const base::FilePath& file) {
+  base::AutoLock lock(lock_);
+  auto* state = process_states_.GetProcessStateForQuery(child_id);
+  return state ? state->GetGrantPathForFile(file, READ_FILE_GRANT)
+               : base::FilePath();
+}
+
 void ChildProcessSecurityPolicyImpl::GrantFileForBrowserUpload(
     const base::UnguessableToken& owner_token,
     const base::FilePath& file) {
@@ -2679,29 +2701,24 @@ bool ChildProcessSecurityPolicyImpl::CanAccessOrigin(int child_id,
                          access_type);
 }
 
+bool ChildProcessSecurityPolicyImpl::HasProcessState(ChildProcessId child_id) {
+  base::AutoLock lock(lock_);
+  return !!process_states_.GetProcessStateForQuery(child_id);
+}
+
 bool ChildProcessSecurityPolicyImpl::CanAccessOrigin(ChildProcessId child_id,
                                                      const url::Origin& origin,
                                                      AccessType access_type) {
-  GURL url_to_check;
-  if (origin.opaque()) {
-    auto precursor_tuple = origin.GetTupleOrPrecursorTupleIfOpaque();
-    if (!precursor_tuple.IsValid()) {
-      // Allow opaque origins w/o precursors (if the process state exists).
-      // TODO(acolwell): Investigate all cases that trigger this path (e.g.,
-      // browser-initiated navigations to data: URLs) and fix them so we have
-      // precursor information (or the process lock is compatible with a missing
-      // precursor). Remove this logic once that has been completed.
-      base::AutoLock lock(lock_);
-      const ProcessState* process_state =
-          process_states_.GetProcessStateForQuery(child_id);
-      return !!process_state;
-    } else {
-      url_to_check = precursor_tuple.GetURL();
-    }
-  } else {
-    url_to_check = origin.GetURL();
+  std::optional<GURL> url_to_check = GetUrlOrPrecursorUrlIfOpaque(origin);
+  if (!url_to_check.has_value()) {
+    // Allow opaque origins w/o precursors (if the process state exists).
+    // TODO(acolwell): Investigate all cases that trigger this path (e.g.,
+    // browser-initiated navigations to data: URLs) and fix them so we have
+    // precursor information (or the process lock is compatible with a missing
+    // precursor). Remove this logic once that has been completed.
+    return HasProcessState(child_id);
   }
-  bool success = CanAccessMaybeOpaqueOrigin(child_id, url_to_check,
+  bool success = CanAccessMaybeOpaqueOrigin(child_id, *url_to_check,
                                             origin.opaque(), access_type);
   if (success) {
     return true;
@@ -2719,29 +2736,17 @@ bool ChildProcessSecurityPolicyImpl::CanAccessOrigin(ChildProcessId child_id,
 bool ChildProcessSecurityPolicyImpl::CanCommitNewOrigin(
     ChildProcessId child_id,
     const url::Origin& origin) {
-  // TODO(crbug.com/522872468): Move the blocks duplicated between
-  // CanAccessOrigin() and CanCommitNewOrigin() into helper functions.
-  GURL url_to_check;
-  if (origin.opaque()) {
-    auto precursor_tuple = origin.GetTupleOrPrecursorTupleIfOpaque();
-    if (!precursor_tuple.IsValid()) {
-      // Allow opaque origins w/o precursors (if the process state exists).
-      // TODO(acolwell): Investigate all cases that trigger this path (e.g.,
-      // browser-initiated navigations to data: URLs) and fix them so we have
-      // precursor information (or the process lock is compatible with a missing
-      // precursor). Remove this logic once that has been completed.
-      base::AutoLock lock(lock_);
-      const ProcessState* process_state =
-          process_states_.GetProcessStateForQuery(child_id);
-      return !!process_state;
-    } else {
-      url_to_check = precursor_tuple.GetURL();
-    }
-  } else {
-    url_to_check = origin.GetURL();
+  std::optional<GURL> url_to_check = GetUrlOrPrecursorUrlIfOpaque(origin);
+  if (!url_to_check.has_value()) {
+    // Allow opaque origins w/o precursors (if the process state exists).
+    // TODO(acolwell): Investigate all cases that trigger this path (e.g.,
+    // browser-initiated navigations to data: URLs) and fix them so we have
+    // precursor information (or the process lock is compatible with a missing
+    // precursor). Remove this logic once that has been completed.
+    return HasProcessState(child_id);
   }
   bool success =
-      CanCommitMaybeOpaqueNewOrigin(child_id, url_to_check, origin.opaque());
+      CanCommitMaybeOpaqueNewOrigin(child_id, *url_to_check, origin.opaque());
   if (success) {
     return true;
   }
@@ -2757,8 +2762,6 @@ bool ChildProcessSecurityPolicyImpl::CanCommitNewOrigin(
 }
 
 bool ChildProcessSecurityPolicyImpl::IsAccessAllowedForSandboxedProcess(
-    const ProcessLock& process_lock,
-    const GURL& url,
     bool url_is_for_opaque_origin,
     AccessType access_type) {
   switch (access_type) {
@@ -3058,6 +3061,9 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
         if (SiteIsolationPolicy::UseDedicatedProcessesForAllSites()) {
           out_failure_reason += "spp ";
         }
+        if (SiteIsolationPolicy::UseDedicatedProcessesForAllSitesExceptAds()) {
+          out_failure_reason += "spp-ads ";
+        }
         if (site_info.does_site_request_dedicated_process_for_coop()) {
           out_failure_reason += "coop ";
         }
@@ -3067,7 +3073,7 @@ bool ChildProcessSecurityPolicyImpl::PerformJailAndCitadelChecks(
         if (site_info.IsSandboxed()) {
           out_failure_reason += "sandbox ";
         }
-        if (site_info.is_error_page()) {
+        if (site_info.IsErrorPage()) {
           out_failure_reason += "error ";
         }
         if (site_info.is_pdf()) {
@@ -3117,9 +3123,11 @@ bool ChildProcessSecurityPolicyImpl::CanCommitMaybeOpaqueNewOrigin(
     ProcessLock actual_process_lock = process_state->process_lock();
 
     if (actual_process_lock.is_invalid()) {
-      // Deny access if the process is unlocked. An unlocked process means
+      // Deny access if the process lock is invalid. An invalid lock means
       // that the process has not been associated with a SiteInstance yet
-      // and therefore this request is likely invalid.
+      // and therefore this request is likely invalid. Note that this is
+      // different from an unlocked process (i.e., one whose lock allows any
+      // site), which is still subject to the checks below.
       failure_reason = "process_lock_is_invalid";
     } else {
       // TODO(crbug.com/325410297): Sandboxed frames (`actual_process_lock` with
@@ -3163,28 +3171,11 @@ bool ChildProcessSecurityPolicyImpl::CanCommitMaybeOpaqueNewOrigin(
     }
   }
 
-  // Record the duration of KeepAlive requests to include in the crash keys.
-  std::string keep_alive_durations;
-  std::string shutdown_delay_ref_count;
-  std::string process_rfh_count;
-  if (auto* process = RenderProcessHostImpl::FromID(child_id)) {
-    keep_alive_durations = process->GetKeepAliveDurations();
-    shutdown_delay_ref_count =
-        base::NumberToString(process->GetShutdownDelayRefCount());
-    process_rfh_count =
-        base::NumberToString(process->GetRenderFrameHostCount());
-  }
-
   // Returning false here will often result in a renderer kill.  Set some crash
   // keys that will help understand the circumstances of that kill.
-  // TODO(crbug.com/476412562): Find a way to scope these keys so that they do
-  // not appear in later unrelated crash reports.
-  LogCanAccessDataForOriginCrashKeys(
-      expected_process_lock.ToString(),
-      GetKilledProcessOriginLock(process_state),
-      url.DeprecatedGetOriginAsURL().spec(), failure_reason,
-      keep_alive_durations, shutdown_delay_ref_count, process_rfh_count,
-      GetCommittedOriginsForCrashKey(process_state), "can_commit_new_origin");
+  LogOriginAccessFailureCrashKeys(child_id, process_state, url,
+                                  expected_process_lock.ToString(),
+                                  failure_reason, "can_commit_new_origin");
   if (failure_reason == "no_security_state") {
     // For the time being, log a crash report in this case with the crash keys
     // above, to help diagnose any unknown causes.
@@ -3202,9 +3193,35 @@ bool ChildProcessSecurityPolicyImpl::CanAccessMaybeOpaqueOrigin(
     const GURL& url,
     bool url_is_precursor_of_opaque_origin,
     AccessType access_type) {
-  // TODO(crbug.com/522872468): Move the blocks duplicated between
-  // CanAccessMaybeOpaqueOrigin() and CanCommitMaybeOpaqueNewOrigin() into
-  // helper functions.
+  // Note: When running in kRustAndCpp mode, the macro below will evaluate the
+  // Rust implementation, drop the internal lock, and then re-acquire it on the
+  // C++ side when evaluating the C++ implementation, before comparing the
+  // results with a CHECK. It is theoretically possible, though very unlikely,
+  // for the process state to change between these two evaluations. If you are
+  // triaging a crash where the Rust and C++ results differed here, a race
+  // condition during this gap is a possible cause. This only matters during
+  // the transition where both Rust and C++ implementations run.
+  //
+  // TODO(crbug.com/575911997): When access is denied, the Rust implementation
+  // does not yet set crash keys or call
+  // NoChildProcessSecurityPolicySecurityStateFound() (which may call
+  // DumpWithoutCrashing()), so these only happen when the C++ implementation
+  // runs.
+  RUST_CPP_PROCESS_STATE_RETURN_FUNCTION(
+      rust::child_process_security_policy::can_access_maybe_opaque_origin(
+          child_id,
+          // Make a copy for Rust to own.
+          std::make_unique<GURL>(url), url_is_precursor_of_opaque_origin,
+          access_type),
+      CanAccessMaybeOpaqueOrigin_Cpp(
+          child_id, url, url_is_precursor_of_opaque_origin, access_type));
+}
+
+bool ChildProcessSecurityPolicyImpl::CanAccessMaybeOpaqueOrigin_Cpp(
+    ChildProcessId child_id,
+    const GURL& url,
+    bool url_is_precursor_of_opaque_origin,
+    AccessType access_type) {
   base::AutoLock lock(lock_);
 
   const ProcessState* process_state =
@@ -3217,14 +3234,15 @@ bool ChildProcessSecurityPolicyImpl::CanAccessMaybeOpaqueOrigin(
     ProcessLock actual_process_lock = process_state->process_lock();
 
     if (actual_process_lock.is_invalid()) {
-      // Deny access if the process is unlocked. An unlocked process means
+      // Deny access if the process lock is invalid. An invalid lock means
       // that the process has not been associated with a SiteInstance yet
-      // and therefore this request is likely invalid.
+      // and therefore this request is likely invalid. Note that this is
+      // different from an unlocked process (i.e., one whose lock allows any
+      // site), which is still subject to the checks below.
       failure_reason = "process_lock_is_invalid";
     } else if (actual_process_lock.is_sandboxed() &&
                !IsAccessAllowedForSandboxedProcess(
-                   actual_process_lock, url, url_is_precursor_of_opaque_origin,
-                   access_type)) {
+                   url_is_precursor_of_opaque_origin, access_type)) {
       failure_reason = "sandboxing_restrictions";
     } else if (actual_process_lock.is_pdf() &&
                !IsAccessAllowedForPdfProcess(access_type)) {
@@ -3245,37 +3263,16 @@ bool ChildProcessSecurityPolicyImpl::CanAccessMaybeOpaqueOrigin(
     }
   }
 
-  // Record the duration of KeepAlive requests to include in the crash keys.
-  std::string keep_alive_durations;
-  std::string shutdown_delay_ref_count;
-  std::string process_rfh_count;
-  if (BrowserThread::CurrentlyOn(BrowserThread::UI)) {
-    if (auto* process = RenderProcessHostImpl::FromID(child_id)) {
-      keep_alive_durations = process->GetKeepAliveDurations();
-      shutdown_delay_ref_count =
-          base::NumberToString(process->GetShutdownDelayRefCount());
-      process_rfh_count =
-          base::NumberToString(process->GetRenderFrameHostCount());
-    }
-  } else {
-    keep_alive_durations = "no durations available: on IO thread.";
-  }
-
   // Returning false here will often result in a renderer kill.  Set some crash
   // keys that will help understand the circumstances of that kill.
   // Note: Unlike CanCommitMaybeOpaqueNewOrigin(), this function does not
   // compute an expected ProcessLock; pass "{  no-site-info }" (matching
   // ProcessLock().ToString()) to preserve continuity with existing crash
   // queries.
-  // TODO(crbug.com/476412562): Find a way to scope these keys so that they do
-  // not appear in later unrelated crash reports.
-  LogCanAccessDataForOriginCrashKeys(
-      /*expected_process_lock=*/"{  no-site-info }",
-      GetKilledProcessOriginLock(process_state),
-      url.DeprecatedGetOriginAsURL().spec(), failure_reason,
-      keep_alive_durations, shutdown_delay_ref_count, process_rfh_count,
-      GetCommittedOriginsForCrashKey(process_state),
-      AccessTypeToString(access_type));
+  LogOriginAccessFailureCrashKeys(child_id, process_state, url,
+                                  /*expected_process_lock=*/"{  no-site-info }",
+                                  failure_reason,
+                                  AccessTypeToString(access_type));
   if (failure_reason == "no_security_state") {
     // For the time being, log a crash report in this case with the crash keys
     // above, to help diagnose any unknown causes.
@@ -4627,6 +4624,39 @@ std::string ChildProcessSecurityPolicyImpl::GetCommittedOriginsForCrashKey(
   return process_state->GetCommittedOriginsAsStringForDebugging();
 }
 
+// static
+void ChildProcessSecurityPolicyImpl::LogOriginAccessFailureCrashKeys(
+    ChildProcessId child_id,
+    const ProcessState* process_state,
+    const GURL& url,
+    const std::string& expected_process_lock,
+    const std::string& failure_reason,
+    const std::string& access_type) {
+  // Record the duration of KeepAlive requests to include in the crash keys.
+  std::string keep_alive_durations;
+  std::string shutdown_delay_ref_count;
+  std::string process_rfh_count;
+  if (BrowserThread::CurrentlyOn(BrowserThread::UI)) {
+    if (auto* process = RenderProcessHostImpl::FromID(child_id)) {
+      keep_alive_durations = process->GetKeepAliveDurations();
+      shutdown_delay_ref_count =
+          base::NumberToString(process->GetShutdownDelayRefCount());
+      process_rfh_count =
+          base::NumberToString(process->GetRenderFrameHostCount());
+    }
+  } else {
+    keep_alive_durations = "no durations available: on IO thread.";
+  }
+
+  // TODO(crbug.com/476412562): Find a way to scope these keys so that they do
+  // not appear in later unrelated crash reports.
+  LogCanAccessDataForOriginCrashKeys(
+      expected_process_lock, GetKilledProcessOriginLock(process_state),
+      url.DeprecatedGetOriginAsURL().spec(), failure_reason,
+      keep_alive_durations, shutdown_delay_ref_count, process_rfh_count,
+      GetCommittedOriginsForCrashKey(process_state), access_type);
+}
+
 void ChildProcessSecurityPolicyImpl::LogKilledProcessOriginLock(int child_id) {
   base::AutoLock lock(lock_);
   // TODO(crbug.com/379869738) Remove FromUnsafeValue.
@@ -4749,9 +4779,12 @@ void ChildProcessSecurityPolicyImpl::AddCommittedOrigin(
   }
 
   // Note: We explicitly continue with C++ state update as well even when in
-  // Rust-only mode, since CanAccessMaybeOpaqueOrigin() has not yet been
-  // implemented in Rust. Once it is supported in Rust, this should be combined
-  // into a RUST_CPP_PROCESS_STATE_VOID_FUNCTION call.
+  // Rust-only mode, since the crash keys logged when
+  // CanCommitMaybeOpaqueNewOrigin() or CanAccessMaybeOpaqueOrigin() fail still
+  // read the list of committed origins from the C++ ProcessState (see
+  // GetCommittedOriginsForCrashKey()). Once those crash keys are supported in
+  // Rust, this should be combined into a RUST_CPP_PROCESS_STATE_VOID_FUNCTION
+  // call.
   AddCommittedOrigin_Cpp(child_id, origin);
 }
 

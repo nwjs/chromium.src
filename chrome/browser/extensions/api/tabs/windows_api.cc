@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
@@ -32,7 +33,6 @@
 #include "chrome/browser/extensions/open_tab_helper.h"
 #include "chrome/browser/extensions/window_controller.h"
 #include "chrome/browser/extensions/window_controller_list.h"
-#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -49,6 +49,7 @@
 #include "extensions/browser/extension_registry.h"
 #include "components/sessions/core/session_id.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/web_contents.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/mojom/api_permission_id.mojom-shared.h"
 #include "extensions/common/permissions/permissions_data.h"
@@ -75,6 +76,7 @@
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
+#include "base/check_op.h"
 #include "chrome/browser/ui/chromeos/locked_state/locked_state_controller.h"
 #include "chrome/common/chrome_features.h"
 #include "chromeos/ash/components/browser_delegate/browser_controller.h"
@@ -399,30 +401,36 @@ bool UpdateWindowBoundsFromParams(const api::windows::Update::Params& params,
                                   BrowserWindowInterface* b,
                                   bool& set_pos_only) {
   bool set_window_bounds = false;
-  bool set_min_size = false;
-  bool set_max_size = false;
-  gfx::Size min_size = BrowserView::GetBrowserViewForBrowser(b)->GetMinimumSize();
-  gfx::Size max_size = BrowserView::GetBrowserViewForBrowser(b)->GetMaximumSize();
-  if (params.update_info.min_width) {
-    min_size.set_width(*params.update_info.min_width);
-    set_min_size = true;
+  BrowserView* browser_view =
+      b ? BrowserView::GetBrowserViewForBrowser(b) : nullptr;
+  if (browser_view) {
+    bool set_min_size = false;
+    bool set_max_size = false;
+    gfx::Size min_size = browser_view->GetMinimumSize();
+    gfx::Size max_size = browser_view->GetMaximumSize();
+    if (params.update_info.min_width) {
+      min_size.set_width(*params.update_info.min_width);
+      set_min_size = true;
+    }
+    if (params.update_info.min_height) {
+      min_size.set_height(*params.update_info.min_height);
+      set_min_size = true;
+    }
+    if (params.update_info.max_width) {
+      max_size.set_width(*params.update_info.max_width);
+      set_max_size = true;
+    }
+    if (params.update_info.max_height) {
+      max_size.set_height(*params.update_info.max_height);
+      set_max_size = true;
+    }
+    if (set_min_size) {
+      browser_view->SetMinimumSize(min_size);
+    }
+    if (set_max_size) {
+      browser_view->SetMaximumSize(max_size);
+    }
   }
-  if (params.update_info.min_height) {
-    min_size.set_height(*params.update_info.min_height);
-    set_min_size = true;
-  }
-  if (params.update_info.max_width) {
-    max_size.set_width(*params.update_info.max_width);
-    set_max_size = true;
-  }
-  if (params.update_info.max_height) {
-    max_size.set_height(*params.update_info.max_height);
-    set_max_size = true;
-  }
-  if (set_min_size)
-    BrowserView::GetBrowserViewForBrowser(b)->SetMinimumSize(min_size);
-  if (set_max_size)
-    BrowserView::GetBrowserViewForBrowser(b)->SetMaximumSize(max_size);
   if (params.update_info.left) {
     window_bounds.set_x(*params.update_info.left);
     set_window_bounds = true;
@@ -534,14 +542,12 @@ ExtensionFunction::ResponseAction WindowsGetAllFunction::Run() {
       extractor.populate_tabs() ? WindowController::kPopulateTabs
                                 : WindowController::kDontPopulateTabs;
   for (WindowController* controller : *WindowControllerList::GetInstance()) {
-    if (!controller->GetBrowserWindowInterface() ||
-        !windows_util::CanOperateOnWindow(this, controller,
+    if (!windows_util::CanOperateOnWindow(this, controller,
                                           extractor.type_filters())) {
       continue;
     }
-    window_list.Append(ExtensionTabUtil::CreateWindowValueForExtension(
-        *controller->GetBrowserWindowInterface(), extension(),
-        populate_tab_behavior, source_context_type()));
+    window_list.Append(controller->CreateWindowValueForExtension(
+        extension(), populate_tab_behavior, source_context_type()));
   }
 
   return RespondNow(WithArguments(std::move(window_list)));
@@ -971,6 +977,8 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::OnBrowserWindowCreated(
       navigate_params.opener = render_frame_host();
       navigate_params.source_site_instance =
           render_frame_host()->GetSiteInstance();
+    } else {
+      OpenTabHelper::MaybeSetInitiatorOrigin(*this, navigate_params);
     }
 
     navigate_params.inject_js_start = inject_js_start;
@@ -1306,47 +1314,53 @@ ExtensionFunction::ResponseAction WindowsUpdateFunction::Run() {
     return RespondNow(Error(std::move(error)));
   }
 
+  ui::BaseWindow* window = window_controller->window();
+  if (!window) {
+    return RespondNow(Error(ExtensionTabUtil::kNoCurrentWindowError));
+  }
+
+  // `browser` is null for standalone window controllers (e.g. Document
+  // Picture-in-Picture windows). The browser-window-only properties below are
+  // skipped in that case.
   BrowserWindowInterface* browser =
       window_controller->GetBrowserWindowInterface();
-  if (!browser) {
-    return RespondNow(Error(ExtensionTabUtil::kNoCrashBrowserError));
-  }
-  ui::BaseWindow* browser_window = browser->GetWindow();
+  BrowserView* browser_view =
+      browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
 
   // Before changing any of a window's state, validate the update parameters.
   // This prevents Chrome from performing "half" an update.
 
   // Update the window bounds if the bounds from the update parameters intersect
   // the displays.
-  gfx::Rect window_bounds = browser_window->IsMinimized()
-                                ? browser_window->GetRestoredBounds()
-                                : browser_window->GetBounds();
+  gfx::Rect window_bounds =
+      window->IsMinimized() ? window->GetRestoredBounds() : window->GetBounds();
   bool set_pos_only = false;
   const bool set_window_bounds =
       UpdateWindowBoundsFromParams(*params, window_bounds, browser,
                                    set_pos_only);
 
-  bool set_client_bounds = false;
-  BrowserWidget* frame =
-      BrowserView::GetBrowserViewForBrowser(browser)->browser_widget();
-  gfx::Rect client_bounds =
-      frame->non_client_view()->frame_view()->GetBoundsForClientView();
-  client_bounds.Offset(window_bounds.OffsetFromOrigin());
+  if (browser_view) {
+    BrowserWidget* frame = browser_view->browser_widget();
+    gfx::Rect client_bounds =
+        frame->non_client_view()->frame_view()->GetBoundsForClientView();
+    client_bounds.Offset(window_bounds.OffsetFromOrigin());
 
-  if (params->update_info.inner_width) {
-    client_bounds.set_width(*params->update_info.inner_width);
-    set_client_bounds = true;
-  }
+    bool set_client_bounds = false;
+    if (params->update_info.inner_width) {
+      client_bounds.set_width(*params->update_info.inner_width);
+      set_client_bounds = true;
+    }
 
-  if (params->update_info.inner_height) {
-    client_bounds.set_height(*params->update_info.inner_height);
-    set_client_bounds = true;
-  }
+    if (params->update_info.inner_height) {
+      client_bounds.set_height(*params->update_info.inner_height);
+      set_client_bounds = true;
+    }
 
-  if (set_client_bounds) {
-    gfx::Rect win_bounds =
-        frame->non_client_view()->GetWindowBoundsForClientBounds(client_bounds);
-    BrowserView::GetBrowserViewForBrowser(browser)->SetBounds(win_bounds);
+    if (set_client_bounds) {
+      gfx::Rect win_bounds = frame->non_client_view()
+                                 ->GetWindowBoundsForClientBounds(client_bounds);
+      browser_view->SetBounds(win_bounds);
+    }
   }
 
   if (set_window_bounds && !WindowBoundsIntersectDisplays(window_bounds)) {
@@ -1364,9 +1378,8 @@ ExtensionFunction::ResponseAction WindowsUpdateFunction::Run() {
 
   // Prevent Picture-in-Picture windows from being updated to fullscreen,
   // maximized, or minimized states (https://crbug.com/514080341).
-  content::WebContents* active_contents = window_controller->GetActiveTab();
-  if (active_contents &&
-      PictureInPictureWindowManager::IsChildWebContents(active_contents)) {
+  if (tabs_util::IsPictureInPictureContents(
+          window_controller->GetActiveTab())) {
     if (show_state == ui::mojom::WindowShowState::kFullscreen ||
         show_state == ui::mojom::WindowShowState::kMaximized ||
         show_state == ui::mojom::WindowShowState::kMinimized) {
@@ -1393,7 +1406,7 @@ ExtensionFunction::ResponseAction WindowsUpdateFunction::Run() {
       show_state == ui::mojom::WindowShowState::kMaximized ||
       show_state == ui::mojom::WindowShowState::kNormal) {
     ui::WindowResizePrecheckResult resize_precheck_result;
-    if (!browser_window->CanResize(resize_precheck_result)) {
+    if (!window->CanResize(resize_precheck_result)) {
       return RespondNow(Error(
           WindowResizePrecheckResultToErrorMessage(resize_precheck_result)));
     }
@@ -1407,22 +1420,28 @@ ExtensionFunction::ResponseAction WindowsUpdateFunction::Run() {
   // Parameters are valid. Now to perform the actual updates. Platform window
   // operations (such as entering or exiting fullscreen) may spin a nested event
   // loop on some platforms (e.g. macOS) and synchronously close the window,
-  // destroying `browser` and `window_controller`.
+  // destroying `window_controller`.
 #if BUILDFLAG(IS_CHROMEOS)
-  base::WeakPtr<BrowserWindowInterface> weak_browser = browser->GetWeakPtr();
-  base::WeakPtr<WindowController> weak_window_controller =
-      window_controller->GetWeakPtr();
-  if (base::expected<void, std::string> result =
-          MaybeSetLockedFullscreenState(*params, extension(), browser);
-      !result.has_value()) {
-    return RespondNow(Error(std::move(result.error())));
-  }
-  if (!weak_browser || !weak_window_controller) {
-    return RespondNow(Error(ExtensionTabUtil::kNoCurrentWindowError));
+  if (BrowserWindowInterface* browser =
+          window_controller->GetBrowserWindowInterface()) {
+    base::WeakPtr<BrowserWindowInterface> weak_browser = browser->GetWeakPtr();
+    base::WeakPtr<WindowController> weak_window_controller =
+        window_controller->GetWeakPtr();
+    if (base::expected<void, std::string> result =
+            MaybeSetLockedFullscreenState(*params, extension(), browser);
+        !result.has_value()) {
+      return RespondNow(Error(std::move(result.error())));
+    }
+    if (!weak_browser || !weak_window_controller) {
+      return RespondNow(Error(ExtensionTabUtil::kNoCurrentWindowError));
+    }
+  } else {
+    CHECK_NE(params->update_info.state,
+             windows::WindowState::kLockedFullscreen);
   }
 #endif
 
-  if (!UpdateWindowState(*params, browser, window_controller, show_state,
+  if (!UpdateWindowState(*params, window_controller, show_state,
                          set_window_bounds, window_bounds, set_pos_only)) {
     return RespondNow(Error(ExtensionTabUtil::kNoCurrentWindowError));
   }
@@ -1435,126 +1454,129 @@ ExtensionFunction::ResponseAction WindowsUpdateFunction::Run() {
 
 bool WindowsUpdateFunction::UpdateWindowState(
     const api::windows::Update::Params& params,
-    BrowserWindowInterface* browser,
     WindowController* window_controller,
     ui::mojom::WindowShowState show_state,
     bool set_window_bounds,
     const gfx::Rect& window_bounds,
     bool set_pos_only) {
-  base::WeakPtr<BrowserWindowInterface> weak_browser = browser->GetWeakPtr();
   base::WeakPtr<WindowController> weak_window_controller =
       window_controller->GetWeakPtr();
-  ui::BaseWindow* browser_window = browser->GetWindow();
+  ui::BaseWindow* window = window_controller->window();
+  CHECK(window);
+
+  BrowserWindowInterface* browser =
+      window_controller->GetBrowserWindowInterface();
+  BrowserView* browser_view =
+      browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
 
   if (show_state != ui::mojom::WindowShowState::kFullscreen &&
       show_state != ui::mojom::WindowShowState::kDefault) {
     window_controller->SetFullscreenMode(false, extension()->url());
-    if (!weak_browser || !weak_window_controller) {
+    if (!weak_window_controller) {
       return false;
     }
   }
 
   switch (show_state) {
     case ui::mojom::WindowShowState::kMinimized:
-      browser_window->Minimize();
+      window->Minimize();
       break;
     case ui::mojom::WindowShowState::kMaximized:
-      browser_window->Maximize();
+      window->Maximize();
       break;
     case ui::mojom::WindowShowState::kFullscreen:
-      if (browser_window->IsMinimized() || browser_window->IsMaximized()) {
-        browser_window->Restore();
-        if (!weak_browser || !weak_window_controller) {
+      if (window->IsMinimized() || window->IsMaximized()) {
+        window->Restore();
+        if (!weak_window_controller) {
           return false;
         }
       }
       window_controller->SetFullscreenMode(true, extension()->url());
       break;
     case ui::mojom::WindowShowState::kNormal:
-      browser_window->Show();
-      browser_window->Restore();
+      window->Show();
+      window->Restore();
       break;
     case ui::mojom::WindowShowState::kHidden:
-      browser_window->Hide();
+      window->Hide();
       break;
     default:
       break;
   }
-  if (!weak_browser || !weak_window_controller) {
+  if (!weak_window_controller) {
     return false;
   }
 
   if (set_window_bounds) {
     // TODO(varkha): Updating bounds during a drag can cause problems and a more
     // general solution is needed. See http://crbug.com/40322435 .
-#if defined(OS_WIN)
-    if (set_pos_only) {
-      BrowserView::GetBrowserViewForBrowser(browser)
-          ->SetPosition(window_bounds.origin());
+#if BUILDFLAG(IS_WIN)
+    if (set_pos_only && browser_view) {
+      browser_view->SetPosition(window_bounds.origin());
     } else {
-      browser_window->SetBounds(window_bounds);
+      window->SetBounds(window_bounds);
     }
 #else
-    browser_window->SetBounds(window_bounds);
+    window->SetBounds(window_bounds);
 #endif
-    if (!weak_browser || !weak_window_controller) {
+    if (!weak_window_controller) {
       return false;
     }
   }
 
-  if (params.update_info.position &&
-      *params.update_info.position == "center")
-    BrowserView::GetBrowserViewForBrowser(browser)
-        ->browser_widget()->CenterWindow(window_bounds.size());
-  if (params.update_info.position &&
+  if (browser_view && params.update_info.position &&
+      *params.update_info.position == "center") {
+    browser_view->browser_widget()->CenterWindow(window_bounds.size());
+  }
+  if (browser_view && params.update_info.position &&
       *params.update_info.position == "mouse") {
-    BrowserWidget* browser_frame =
-      BrowserView::GetBrowserViewForBrowser(browser)->browser_widget();
-      gfx::Point cursor_pos(display::Screen::Get()->GetCursorScreenPoint());
-      gfx::Rect bounds = browser_frame->GetWindowBoundsInScreen();
-      bounds.set_origin(cursor_pos);
-      browser_frame->SetBounds(bounds);
+    BrowserWidget* browser_frame = browser_view->browser_widget();
+    gfx::Point cursor_pos(display::Screen::Get()->GetCursorScreenPoint());
+    gfx::Rect bounds = browser_frame->GetWindowBoundsInScreen();
+    bounds.set_origin(cursor_pos);
+    browser_frame->SetBounds(bounds);
   }
 
   if (params.update_info.focused) {
     if (*params.update_info.focused) {
-      browser_window->Activate();
+      window->Activate();
     } else {
-      browser_window->Deactivate();
+      window->Deactivate();
     }
-    if (!weak_browser || !weak_window_controller) {
+    if (!weak_window_controller) {
       return false;
     }
   }
 
   if (params.update_info.show && *params.update_info.show) {
-    browser_window->Show();
-    if (!weak_browser || !weak_window_controller) {
+    window->Show();
+    if (!weak_window_controller) {
       return false;
     }
   }
-  if (params.update_info.resizable) {
-    BrowserView::GetBrowserViewForBrowser(browser)->SetResizable(
-        *params.update_info.resizable);
-  }
-  if (params.update_info.all_visible) {
-    BrowserView::GetBrowserViewForBrowser(browser)->SetAllVisible(
-        *params.update_info.all_visible);
-  }
-  if (params.update_info.always_on_top) {
-    BrowserView::GetBrowserViewForBrowser(browser)->SetZOrderLevel(
-        *params.update_info.always_on_top ? ui::ZOrderLevel::kFloatingWindow
-                                         : ui::ZOrderLevel::kNormal);
-  }
-  if (params.update_info.show_in_taskbar) {
-    BrowserView::GetBrowserViewForBrowser(browser)->SetShowInTaskbar(*params.update_info.show_in_taskbar);
+
+  if (browser_view) {
+    if (params.update_info.resizable) {
+      browser_view->SetResizable(*params.update_info.resizable);
+    }
+    if (params.update_info.all_visible) {
+      browser_view->SetAllVisible(*params.update_info.all_visible);
+    }
+    if (params.update_info.always_on_top) {
+      browser_view->SetZOrderLevel(*params.update_info.always_on_top
+                                       ? ui::ZOrderLevel::kFloatingWindow
+                                       : ui::ZOrderLevel::kNormal);
+    }
+    if (params.update_info.show_in_taskbar) {
+      browser_view->SetShowInTaskbar(*params.update_info.show_in_taskbar);
+    }
   }
 
   if (params.update_info.draw_attention) {
-    browser_window->FlashFrame(*params.update_info.draw_attention);
+    window->FlashFrame(*params.update_info.draw_attention);
   }
 
-  return weak_browser && weak_window_controller;
+  return static_cast<bool>(weak_window_controller);
 }
 
 ExtensionFunction::ResponseAction WindowsRemoveFunction::Run() {

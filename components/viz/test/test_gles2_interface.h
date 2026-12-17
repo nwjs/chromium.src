@@ -121,6 +121,10 @@ class TestGLES2Interface : public gpu::gles2::GLES2InterfaceStub {
   const gpu::SyncToken& last_waited_sync_token() const {
     return last_waited_sync_token_;
   }
+  const std::vector<gpu::SyncToken>& waited_sync_tokens() const {
+    return waited_sync_tokens_;
+  }
+  void ClearWaitedSyncTokens() { waited_sync_tokens_.clear(); }
   void set_context_lost(bool context_lost) { context_lost_ = context_lost; }
 
   void set_support_texture_half_float_linear(bool support);
@@ -186,13 +190,14 @@ class TestGLES2Interface : public gpu::gles2::GLES2InterfaceStub {
   unsigned next_framebuffer_id_ = 1;
   std::unordered_set<unsigned> framebuffer_set_;
   unsigned current_framebuffer_ = 0;
-  std::vector<raw_ptr<TestGLES2Interface, VectorExperimental>> shared_contexts_;
+  std::vector<raw_ptr<TestGLES2Interface>> shared_contexts_;
   raw_ptr<TestContextSupport> test_support_ = nullptr;
   const uint64_t test_command_buffer_id_ = 1u;
   gfx::Rect update_rect_;
   UpdateType last_update_type_ = NO_UPDATE;
   GLuint64 next_insert_fence_sync_ = 1;
   gpu::SyncToken last_waited_sync_token_;
+  std::vector<gpu::SyncToken> waited_sync_tokens_;
   int unpack_alignment_ = 4;
 
   base::flat_map<unsigned, unsigned> bound_buffer_;

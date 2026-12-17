@@ -9,23 +9,26 @@
 #include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
-#include "base/metrics/histogram_functions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/trace_event/trace_event.h"
-#include "chrome/browser/page_load_metrics/page_load_metrics_initialize.h"
+#include "chrome/browser/android/chrome_window_color_provider_delegate.h"
+#include "chrome/browser/android/compositor/tab_strip_window_tracker.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/android/tab_model/tab_model.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
 #include "chrome/browser/ui/tabs/tab_strip_api/android_tab_model_impl/android_tab_strip_api_injector.h"
+#include "chrome/browser/ui/waap/waap_utils.h"
 #include "chrome/browser/ui/webui/tabstrip_ntb/tabstrip_ntb_ui.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/common/webui_url_constants.h"
+#include "chrome/grit/generated_resources.h"
 #include "components/browser_apis/tab_strip/tab_strip_service.h"
 #include "components/browser_apis/tab_strip/tab_strip_service_impl.h"
 #include "components/sessions/core/session_id.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
-#include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
@@ -51,17 +54,6 @@ constexpr uint32_t kMaxCrashRecoveryTimes = 3;
 constexpr base::TimeDelta kCrashRecoverResetInterval = base::Seconds(10);
 // Delay before retrying recovery once `kMaxCrashRecoveryTimes` is exceeded.
 constexpr base::TimeDelta kCrashRecoverRetryInterval = base::Minutes(1);
-
-std::unique_ptr<content::WebContents> CreateWebContents(Profile* profile,
-                                                        const GURL& url) {
-  // Creating the WebContents with a SiteInstance for the WebUI URL (rather than
-  // an unassigned one) lets top-chrome WebUIs share a renderer process across
-  // windows.
-  content::WebContents::CreateParams params(
-      profile, content::SiteInstance::CreateForURL(profile, url));
-  params.initially_hidden = false;
-  return content::WebContents::Create(params);
-}
 
 bool IsActivatingInputEvent(const blink::WebInputEvent& event) {
   switch (event.GetType()) {
@@ -91,21 +83,21 @@ TabStripNtbWebUiHost::TabStripNtbWebUiHost(
       java_coordinator_(java_coordinator) {
   TRACE_EVENT("ui", "TabStripNtbWebUiHost::TabStripNtbWebUiHost");
   CHECK(profile);
+  window_tracker_ = std::make_unique<TabStripWindowTracker>(profile);
   profile_observation_.Observe(profile);
-  const GURL url(chrome::kChromeUITabStripNtbURL);
-  web_contents_ = CreateWebContents(profile, url);
+  // With `pre_navigate=false`, this starts the renderer process but not the
+  // load: StartLoad() runs once the WebContents is attached to its
+  // WindowAndroid, so that the first load uses the window's ColorProvider.
+  web_contents_ = waap::PrewarmHelper::PrewarmWebUiContents(
+      profile, GURL(chrome::kChromeUITabStripNtbURL), IDS_ACCNAME_NEWTAB,
+      /*pre_navigate=*/false);
   web_contents_->SetOwnerLocationForDebug(FROM_HERE);
   web_contents_->SetDelegate(this);
-  // The page only paints the button; the tab strip behind must show through.
-  web_contents_->SetPageBaseBackgroundColor(SK_ColorTRANSPARENT);
-  InitializePageLoadMetricsForWebContents(web_contents_.get());
   Observe(web_contents_.get());
   if (content::RenderFrameHost* main_frame =
           web_contents_->GetPrimaryMainFrame()) {
     input_event_observation_.Observe(main_frame->GetRenderWidgetHost());
   }
-
-  LoadWebUi();
 }
 
 TabStripNtbWebUiHost::~TabStripNtbWebUiHost() {
@@ -113,12 +105,13 @@ TabStripNtbWebUiHost::~TabStripNtbWebUiHost() {
 }
 
 void TabStripNtbWebUiHost::SetTabModel(TabModel* tab_model) {
+  TRACE_EVENT("ui", "TabStripNtbWebUiHost::SetTabModel");
   CHECK(tab_model);
   CHECK(!tab_model_);
   if (!web_contents_) {
     return;
   }
-  CHECK_EQ(web_contents_->GetBrowserContext(), tab_model->GetProfile());
+  CHECK_EQ(webui::GetUserProfile(web_contents_.get()), tab_model->GetProfile());
   tab_model_ = tab_model;
   TabModelList::AddObserver(this, profile_observation_.GetSource());
   service_ = std::make_unique<tabs_api::TabStripServiceImpl>(
@@ -131,9 +124,12 @@ void TabStripNtbWebUiHost::SetTabModel(TabModel* tab_model) {
 void TabStripNtbWebUiHost::OnProfileWillBeDestroyed(Profile* profile) {
   // IncognitoTabModelImpl notifies IncognitoProfileDestroyer::didBecomeEmpty()
   // before destroying the delegate TabModel (and firing OnTabModelRemoved).
-  // Tear down the WebContents here during MaybeSendDestroyedNotification() so
-  // its RenderProcessHost is unregistered before ProfileDestroyer checks for
-  // live hosts.
+  // Tear down the WebContents and service here during
+  // MaybeSendDestroyedNotification() so that nothing outlives the profile: the
+  // TabModelList observer and PrefsTabHelper are bound to it, and the service
+  // references its TabModel. Unless the WebContents is in
+  // TopChromeWebUIProfile, this also unregisters its RenderProcessHost before
+  // ProfileDestroyer checks for live hosts.
   Reset();
 }
 
@@ -148,10 +144,13 @@ void TabStripNtbWebUiHost::OnTabModelRemoved(TabModel* tab_model) {
   Reset();
 }
 
-void TabStripNtbWebUiHost::LoadWebUi() {
+void TabStripNtbWebUiHost::StartLoad() {
+  TRACE_EVENT("ui", "TabStripNtbWebUiHost::StartLoad");
   if (!web_contents_) {
     return;
   }
+  ChromeWindowColorProviderDelegate::InitWebContentsColorProviderSource(
+      web_contents_.get());
   content::NavigationController::LoadURLParams load_params(
       (GURL(chrome::kChromeUITabStripNtbURL)));
   load_params.transition_type = ui::PAGE_TRANSITION_AUTO_TOPLEVEL;
@@ -168,13 +167,14 @@ void TabStripNtbWebUiHost::Reset() {
     TabModelList::RemoveObserver(this, profile_observation_.GetSource());
   }
   profile_observation_.Reset();
+  window_tracker_.reset();
   input_event_observation_.Reset();
   java_coordinator_.Reset();
   Observe(nullptr);
   web_contents_->SetDelegate(nullptr);
   // Destroy before |service_| so TabStripServiceUserData is torn down first.
   // Also detaches the scene layer, clears the Java WebContents/EventForwarder
-  // pointers, and releases the Profile's RenderProcessHost.
+  // pointers, and releases its RenderProcessHost.
   web_contents_.reset();
   // Destroy before |tab_model_| finishes destruction so the adapters'
   // TabModel* never dangles.
@@ -224,6 +224,13 @@ void TabStripNtbWebUiHost::RenderFrameHostChanged(
 
 void TabStripNtbWebUiHost::PrimaryMainFrameRenderProcessGone(
     base::TerminationStatus status) {
+  // Measure the reload instead, so that the startup phases describe the load
+  // that produces the first paint.
+  if (!recorded_first_paint_) {
+    navigation_start_time_ = base::TimeTicks();
+    commit_time_ = base::TimeTicks();
+    dom_content_loaded_time_ = base::TimeTicks();
+  }
   // Reload on all termination statuses, including
   // TERMINATION_STATUS_NORMAL_TERMINATION, which Android reports when the OS
   // kills a renderer while Chrome is in the background or holds a waived
@@ -233,9 +240,13 @@ void TabStripNtbWebUiHost::PrimaryMainFrameRenderProcessGone(
     crash_count_ = 0;
   }
   last_crash_time_ = now;
-  base::OnceCallback callback = base::BindOnce(&TabStripNtbWebUiHost::LoadWebUi,
+  base::OnceCallback callback = base::BindOnce(&TabStripNtbWebUiHost::StartLoad,
                                                weak_ptr_factory_.GetWeakPtr());
-  if (++crash_count_ <= kMaxCrashRecoveryTimes) {
+  const bool delay_reload = ++crash_count_ > kMaxCrashRecoveryTimes;
+  TRACE_EVENT_INSTANT("ui", "TabStripNtbWebUi.RenderProcessGone", "status",
+                      static_cast<int>(status), "crash_count", crash_count_,
+                      "delay_reload", delay_reload);
+  if (!delay_reload) {
     // PostTask avoids re-entering RenderProcessHostImpl::ProcessDied().
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, std::move(callback));
@@ -243,6 +254,28 @@ void TabStripNtbWebUiHost::PrimaryMainFrameRenderProcessGone(
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE, std::move(callback), kCrashRecoverRetryInterval);
   }
+}
+
+void TabStripNtbWebUiHost::DidFinishNavigation(
+    content::NavigationHandle* navigation_handle) {
+  if (!commit_time_.is_null() || !navigation_handle->IsInPrimaryMainFrame() ||
+      !navigation_handle->HasCommitted()) {
+    return;
+  }
+  navigation_start_time_ = navigation_handle->NavigationStart();
+  commit_time_ = base::TimeTicks::Now();
+  TRACE_EVENT_INSTANT("ui", "TabStripNtbWebUi.Commit", commit_time_);
+}
+
+void TabStripNtbWebUiHost::DOMContentLoaded(
+    content::RenderFrameHost* render_frame_host) {
+  if (commit_time_.is_null() || !dom_content_loaded_time_.is_null() ||
+      !render_frame_host->IsInPrimaryMainFrame()) {
+    return;
+  }
+  dom_content_loaded_time_ = base::TimeTicks::Now();
+  TRACE_EVENT_INSTANT("ui", "TabStripNtbWebUi.DOMContentLoaded",
+                      dom_content_loaded_time_);
 }
 
 void TabStripNtbWebUiHost::OnFirstContentfulPaintInPrimaryMainFrame(
@@ -254,9 +287,23 @@ void TabStripNtbWebUiHost::OnFirstContentfulPaintInPrimaryMainFrame(
   if (presentation_time >= activity_creation_time_) {
     TRACE_EVENT_INSTANT("ui", "TabStripNewTabButtonFirstPaint",
                         presentation_time);
-    base::UmaHistogramMediumTimes(
-        "Android.TabStrip.NewTabButton.ActivityCreationToFirstPaint",
-        presentation_time - activity_creation_time_);
+    // Created in the constructor and only reset together with the WebContents.
+    CHECK(window_tracker_);
+    RecordNewTabButtonActivityCreationToFirstPaint(
+        presentation_time - activity_creation_time_,
+        window_tracker_->had_existing_window());
+  }
+  if (!navigation_start_time_.is_null() &&
+      !dom_content_loaded_time_.is_null() &&
+      navigation_start_time_ <= commit_time_ &&
+      commit_time_ <= dom_content_loaded_time_ &&
+      dom_content_loaded_time_ <= presentation_time) {
+    CHECK(window_tracker_);
+    RecordNewTabButtonWebUiStartupPhases(
+        commit_time_ - navigation_start_time_,
+        dom_content_loaded_time_ - commit_time_,
+        presentation_time - dom_content_loaded_time_,
+        window_tracker_->had_existing_window());
   }
 }
 

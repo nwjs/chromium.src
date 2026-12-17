@@ -59,15 +59,83 @@ constexpr PrefDescriptor kRegisteredSigninPrefs[] = {
      .parent_keys_storage =
          ToParentStorage(signin::internal::kCrossDeviceHistoryPromoParents),
      .type = base::Value::Type::INTEGER},
+    {.key = signin::internal::kCrossDevicePromoDismissedCountKey,
+     .parent_keys_storage =
+         ToParentStorage(signin::internal::kCrossDeviceHistoryPromoParents),
+     .type = base::Value::Type::INTEGER},
     {.key = signin::internal::kCrossDevicePromoLastDismissedTimeKey,
      .parent_keys_storage =
          ToParentStorage(signin::internal::kCrossDeviceHistoryPromoParents),
      .type = base::Value::Type::STRING,
      .is_timestamp = true},
-    {.key = signin::internal::kCrossDevicePromoShownAfterDismissalKey,
+    {.key = signin::internal::kCrossDevicePromoBookmarkSaveDictKey,
      .parent_keys_storage =
-         ToParentStorage(signin::internal::kCrossDeviceHistoryPromoParents),
-     .type = base::Value::Type::BOOLEAN},
+         ToParentStorage(signin::internal::kCrossDevicePromoRootParents),
+     .type = base::Value::Type::DICT},
+    {.key = signin::internal::kCrossDevicePromoShownCountKey,
+     .parent_keys_storage = ToParentStorage(
+         signin::internal::kCrossDeviceBookmarkSavePromoParents),
+     .type = base::Value::Type::INTEGER},
+    {.key = signin::internal::kCrossDevicePromoDismissedCountKey,
+     .parent_keys_storage = ToParentStorage(
+         signin::internal::kCrossDeviceBookmarkSavePromoParents),
+     .type = base::Value::Type::INTEGER},
+    {.key = signin::internal::kCrossDevicePromoLastDismissedTimeKey,
+     .parent_keys_storage = ToParentStorage(
+         signin::internal::kCrossDeviceBookmarkSavePromoParents),
+     .type = base::Value::Type::STRING,
+     .is_timestamp = true},
+    {.key = signin::internal::kCrossDevicePromoPasswordSaveDictKey,
+     .parent_keys_storage =
+         ToParentStorage(signin::internal::kCrossDevicePromoRootParents),
+     .type = base::Value::Type::DICT},
+    {.key = signin::internal::kCrossDevicePromoShownCountKey,
+     .parent_keys_storage = ToParentStorage(
+         signin::internal::kCrossDevicePasswordSavePromoParents),
+     .type = base::Value::Type::INTEGER},
+    {.key = signin::internal::kCrossDevicePromoDismissedCountKey,
+     .parent_keys_storage = ToParentStorage(
+         signin::internal::kCrossDevicePasswordSavePromoParents),
+     .type = base::Value::Type::INTEGER},
+    {.key = signin::internal::kCrossDevicePromoLastDismissedTimeKey,
+     .parent_keys_storage = ToParentStorage(
+         signin::internal::kCrossDevicePasswordSavePromoParents),
+     .type = base::Value::Type::STRING,
+     .is_timestamp = true},
+    {.key = signin::internal::kCrossDevicePromoAddressSaveDictKey,
+     .parent_keys_storage =
+         ToParentStorage(signin::internal::kCrossDevicePromoRootParents),
+     .type = base::Value::Type::DICT},
+    {.key = signin::internal::kCrossDevicePromoShownCountKey,
+     .parent_keys_storage =
+         ToParentStorage(signin::internal::kCrossDeviceAddressSavePromoParents),
+     .type = base::Value::Type::INTEGER},
+    {.key = signin::internal::kCrossDevicePromoDismissedCountKey,
+     .parent_keys_storage =
+         ToParentStorage(signin::internal::kCrossDeviceAddressSavePromoParents),
+     .type = base::Value::Type::INTEGER},
+    {.key = signin::internal::kCrossDevicePromoLastDismissedTimeKey,
+     .parent_keys_storage =
+         ToParentStorage(signin::internal::kCrossDeviceAddressSavePromoParents),
+     .type = base::Value::Type::STRING,
+     .is_timestamp = true},
+    {.key = signin::internal::kCrossDevicePromoPaymentSaveDictKey,
+     .parent_keys_storage =
+         ToParentStorage(signin::internal::kCrossDevicePromoRootParents),
+     .type = base::Value::Type::DICT},
+    {.key = signin::internal::kCrossDevicePromoShownCountKey,
+     .parent_keys_storage =
+         ToParentStorage(signin::internal::kCrossDevicePaymentSavePromoParents),
+     .type = base::Value::Type::INTEGER},
+    {.key = signin::internal::kCrossDevicePromoDismissedCountKey,
+     .parent_keys_storage =
+         ToParentStorage(signin::internal::kCrossDevicePaymentSavePromoParents),
+     .type = base::Value::Type::INTEGER},
+    {.key = signin::internal::kCrossDevicePromoLastDismissedTimeKey,
+     .parent_keys_storage =
+         ToParentStorage(signin::internal::kCrossDevicePaymentSavePromoParents),
+     .type = base::Value::Type::STRING,
+     .is_timestamp = true},
     {.key = signin::internal::kPasswordSignInPromoShownCount,
      .type = base::Value::Type::INTEGER},
     {.key = signin::internal::kAddressSignInPromoShownCount,
@@ -169,19 +237,26 @@ constexpr PrefDescriptor kRegisteredSigninPrefs[] = {
 };
 // LINT.ThenChange(//components/signin/public/base/signin_prefs_keys.h:SigninPrefsKeys)
 
-constexpr bool SamePath(base::span<const std::string_view> parents_a,
-                        std::string_view key_a,
-                        base::span<const std::string_view> parents_b,
-                        std::string_view key_b) {
-  return key_a == key_b && std::ranges::equal(parents_a, parents_b);
-}
+// Registry of all active multi-account preferences stored in
+// `signin.multiple_accounts_metadata_list`.
+// LINT.IfChange(MultipleAccountsSigninPrefsKeys)
+constexpr PrefDescriptor kRegisteredMultipleAccountsSigninPrefs[] = {
+    {.key = signin::internal::kAccountSwitchingPromoExplicitDismissalCount,
+     .type = base::Value::Type::INTEGER},
+    {.key = signin::internal::kAccountSwitchingPromoSuppressedBySwitch,
+     .type = base::Value::Type::BOOLEAN},
+};
+// LINT.ThenChange(//components/signin/public/base/signin_prefs_keys.h:MultipleAccountsSigninPrefsKeys)
 
+// Note: keys are compared before parents everywhere below, as building the
+// parent spans is comparatively expensive and these checks run at compile time
+// within Clang's `-fconstexpr-steps` limit.
 constexpr const PrefDescriptor* FindPrefDescriptor(
     base::span<const PrefDescriptor> prefs,
     base::span<const std::string_view> parents,
     std::string_view key) {
   for (const auto& pref : prefs) {
-    if (SamePath(pref.parent_keys(), pref.key, parents, key)) {
+    if (pref.key == key && std::ranges::equal(pref.parent_keys(), parents)) {
       return &pref;
     }
   }
@@ -194,8 +269,8 @@ constexpr bool HasNonEmptyUniqueKeys(base::span<const PrefDescriptor> prefs) {
       return false;
     }
     for (size_t j = i + 1; j < prefs.size(); ++j) {
-      if (SamePath(prefs[i].parent_keys(), prefs[i].key, prefs[j].parent_keys(),
-                   prefs[j].key)) {
+      if (prefs[i].key == prefs[j].key &&
+          std::ranges::equal(prefs[i].parent_keys(), prefs[j].parent_keys())) {
         return false;
       }
     }
@@ -242,21 +317,20 @@ constexpr bool DeprecatedPrefsAreUnregistered(
 
 // Ensures that no registered key contains a dot prefix matching a registered
 // dictionary key at the same level (e.g. a key "foo.bar" alongside a dict
-// "foo"). This prevents ambiguous path resolutions for
-// chrome://signin-prefs-internals.
+// "foo"). This prevents ambiguous path resolutions for the Sign-in prefs tab of
+// chrome://signin-internals.
 constexpr bool NoDottedKeyShadowsDict(base::span<const PrefDescriptor> prefs) {
   for (const auto& dict : prefs) {
     if (dict.type != base::Value::Type::DICT) {
       continue;
     }
     for (const auto& other : prefs) {
-      if (&dict == &other ||
-          !std::ranges::equal(dict.parent_keys(), other.parent_keys())) {
+      if (&dict == &other || other.key.size() <= dict.key.size() ||
+          !other.key.starts_with(dict.key) ||
+          other.key[dict.key.size()] != '.') {
         continue;
       }
-      if (other.key.size() > dict.key.size() &&
-          other.key.starts_with(dict.key) &&
-          other.key[dict.key.size()] == '.') {
+      if (std::ranges::equal(dict.parent_keys(), other.parent_keys())) {
         return false;
       }
     }
@@ -291,15 +365,38 @@ constexpr bool ParentKeysStorageHasNoGaps(
   return true;
 }
 
-static_assert(HasNonEmptyUniqueKeys(kRegisteredSigninPrefs));
-static_assert(TypesAreSet(kRegisteredSigninPrefs));
-static_assert(ParentKeysStorageHasNoGaps(kRegisteredSigninPrefs));
-static_assert(TimestampsAreStrings(kRegisteredSigninPrefs));
-static_assert(ParentsAreRegisteredDicts(kRegisteredSigninPrefs));
-static_assert(
-    DeprecatedPrefsAreUnregistered(kRegisteredSigninPrefs,
-                                   signin::internal::kDeprecatedSigninPrefs));
-static_assert(NoDottedKeyShadowsDict(kRegisteredSigninPrefs));
+#define VALIDATE_SIGNIN_PREFS_REGISTRY(registry)            \
+  static_assert(HasNonEmptyUniqueKeys(registry));           \
+  static_assert(TypesAreSet(registry));                     \
+  static_assert(ParentKeysStorageHasNoGaps(registry));      \
+  static_assert(TimestampsAreStrings(registry));            \
+  static_assert(ParentsAreRegisteredDicts(registry));       \
+  static_assert(DeprecatedPrefsAreUnregistered(             \
+      registry, signin::internal::kDeprecatedSigninPrefs)); \
+  static_assert(NoDottedKeyShadowsDict(registry))
+
+VALIDATE_SIGNIN_PREFS_REGISTRY(kRegisteredSigninPrefs);
+VALIDATE_SIGNIN_PREFS_REGISTRY(kRegisteredMultipleAccountsSigninPrefs);
+
+#undef VALIDATE_SIGNIN_PREFS_REGISTRY
+
+bool IsValidValueForRegistry(base::span<const PrefDescriptor> prefs,
+                             base::span<const std::string_view> parents,
+                             std::string_view key,
+                             const base::Value& value) {
+  // Intermediate container dictionaries cannot be set as leaf values.
+  if (value.is_dict()) {
+    return false;
+  }
+  const PrefDescriptor* pref_def = FindPrefDescriptor(prefs, parents, key);
+  if (!pref_def || pref_def->type != value.type()) {
+    return false;
+  }
+  if (pref_def->is_timestamp && !base::ValueToTime(&value).has_value()) {
+    return false;
+  }
+  return true;
+}
 
 }  // namespace
 
@@ -322,17 +419,30 @@ bool SigninPrefsRegistry::IsValidValue(
     base::span<const std::string_view> parents,
     std::string_view key,
     const base::Value& value) {
-  // Intermediate container dictionaries cannot be set as leaf values.
-  if (value.is_dict()) {
-    return false;
-  }
-  const PrefDescriptor* pref_def =
-      FindPrefDescriptor(kRegisteredSigninPrefs, parents, key);
-  if (!pref_def || pref_def->type != value.type()) {
-    return false;
-  }
-  if (pref_def->is_timestamp && !base::ValueToTime(&value).has_value()) {
-    return false;
-  }
-  return true;
+  return IsValidValueForRegistry(kRegisteredSigninPrefs, parents, key, value);
+}
+
+// static
+base::span<const PrefDescriptor> SigninPrefsRegistry::GetAllMultipleAccounts(
+    PassKey) {
+  return kRegisteredMultipleAccountsSigninPrefs;
+}
+
+// static
+const PrefDescriptor* SigninPrefsRegistry::FindMultipleAccounts(
+    PassKey,
+    base::span<const std::string_view> parents,
+    std::string_view key) {
+  return FindPrefDescriptor(kRegisteredMultipleAccountsSigninPrefs, parents,
+                            key);
+}
+
+// static
+bool SigninPrefsRegistry::IsValidMultipleAccountsValue(
+    PassKey,
+    base::span<const std::string_view> parents,
+    std::string_view key,
+    const base::Value& value) {
+  return IsValidValueForRegistry(kRegisteredMultipleAccountsSigninPrefs,
+                                 parents, key, value);
 }

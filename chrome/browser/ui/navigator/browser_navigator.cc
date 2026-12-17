@@ -25,6 +25,7 @@
 #include "chrome/browser/apps/link_capturing/link_capturing_tab_data.h"
 #include "chrome/browser/browser_about_handler.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager_uma_helper.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "chrome/browser/profiles/profile.h"
@@ -125,6 +126,9 @@ using content::WebContents;
 using WebExposedIsolationLevel = content::WebExposedIsolationLevel;
 
 namespace {
+
+using DocumentPipCreateResult =
+    PictureInPictureWindowManagerUmaHelper::DocumentPipCreateResult;
 
 struct AdditionalParams {
   bool tab_modal_popup = false;
@@ -400,6 +404,10 @@ std::tuple<BrowserWindowInterface*, int> GetBrowserAndTabForDisposition(
       // re-run with NEW_WINDOW.
       return {GetOrCreateBrowser(profile, params), -1};
     case ui::mojom::WindowOpenDisposition::kNewPictureInPicture: {
+      if (GetBrowserWindowCreationStatusForProfile(*profile) !=
+          BrowserWindowInterface::CreationStatus::kOk) {
+        return {nullptr, -1};
+      }
       // The picture in picture window should be part of the opener's web app,
       // if any.
       std::string app_name;
@@ -868,11 +876,20 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
   // details on what's allowed.
   if (params->disposition ==
       ui::mojom::WindowOpenDisposition::kNewPictureInPicture) {
+    // Common navigation checks above are outside the measured population.
+    // An outcome is recorded on rejection or first successful presentation.
+    PictureInPictureWindowManagerUmaHelper::RecordDocumentPipCreateResult(
+        DocumentPipCreateResult::kAttempt);
+
     const GURL& url = params->source_contents
                           ? params->source_contents->GetLastCommittedURL()
                           : GURL();
     if (!PictureInPictureWindowManager::IsSupportedForDocumentPictureInPicture(
             url)) {
+      PictureInPictureWindowManagerUmaHelper::RecordDocumentPipCreateResult(
+          params->source_contents
+              ? DocumentPipCreateResult::kUnsupportedOpenerUrl
+              : DocumentPipCreateResult::kInvalidOpener);
       return nullptr;
     }
   }
@@ -910,7 +927,22 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
             BrowserWindowInterface::Type::TYPE_FLOATING ||
         !params->source_contents ||
         PictureInPictureWindowManager::IsChildWebContents(
-            params->source_contents)) {
+            params->source_contents) ||
+        GetBrowserWindowCreationStatusForProfile(*params->initiating_profile) !=
+            BrowserWindowInterface::CreationStatus::kOk) {
+      PictureInPictureWindowManagerUmaHelper::RecordDocumentPipCreateResult(
+          DocumentPipCreateResult::kInvalidOpener);
+      params->browser = nullptr;
+      return nullptr;
+    }
+
+    // Both backends require PiP options. Check them before entering PiP so a
+    // rejected request leaves the window manager untouched.
+    std::optional<blink::mojom::PictureInPictureWindowOptions> pip_options =
+        contents_to_navigate_or_insert->GetPictureInPictureOptions();
+    if (!pip_options.has_value()) {
+      PictureInPictureWindowManagerUmaHelper::RecordDocumentPipCreateResult(
+          DocumentPipCreateResult::kMissingPipOptions);
       params->browser = nullptr;
       return nullptr;
     }
@@ -920,24 +952,21 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
     // takes ownership of the child WebContents and shows the window itself, so
     // Navigate() returns early without a Browser.
     if (base::FeatureList::IsEnabled(features::kDocumentPipStandaloneWindow)) {
-      std::optional<blink::mojom::PictureInPictureWindowOptions> pip_options =
-          contents_to_navigate_or_insert->GetPictureInPictureOptions();
-      if (pip_options.has_value()) {
-        // Showing the window can synchronously destroy the child.
-        base::WeakPtr<WebContents> weak_contents =
-            contents_to_navigate_or_insert->GetWeakPtr();
-        const bool focus_contents =
-            params->window_action ==
-                NavigateParams::WindowAction::kShowWindow &&
-            params->user_gesture;
-        PictureInPictureWindowManager::GetInstance()
-            ->EnterStandaloneDocumentPictureInPicture(
-                params->source_contents, std::move(params->contents_to_insert),
-                std::move(*pip_options), focus_contents);
-        params->navigated_or_inserted_contents = weak_contents.get();
+      // Showing the window can synchronously destroy the child.
+      base::WeakPtr<WebContents> weak_contents =
+          contents_to_navigate_or_insert->GetWeakPtr();
+      const bool accepted =
+          PictureInPictureWindowManager::GetInstance()
+              ->EnterStandaloneDocumentPictureInPicture(
+                  params->source_contents,
+                  std::move(params->contents_to_insert),
+                  std::move(*pip_options), params->user_gesture);
+      if (!accepted) {
+        PictureInPictureWindowManagerUmaHelper::RecordDocumentPipCreateResult(
+            DocumentPipCreateResult::kEnterRejected);
       }
-      // If the WebContents doesn't have valid PiP options, don't enter PiP
-      // mode and don't create a browser window.
+      params->navigated_or_inserted_contents = weak_contents.get();
+      // Don't create a browser window.
       params->browser = nullptr;
       return nullptr;
     }
@@ -946,6 +975,8 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
     pip_manager->EnterDocumentPictureInPicture(params->source_contents,
                                                contents_to_navigate_or_insert);
     if (pip_manager->GetChildWebContents() != contents_to_navigate_or_insert) {
+      PictureInPictureWindowManagerUmaHelper::RecordDocumentPipCreateResult(
+          DocumentPipCreateResult::kEnterRejected);
       params->browser = nullptr;
       return nullptr;
     }
@@ -971,6 +1002,11 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
   }
 
   if (!params->browser) {
+    if (params->disposition ==
+        ui::mojom::WindowOpenDisposition::kNewPictureInPicture) {
+      PictureInPictureWindowManagerUmaHelper::RecordDocumentPipCreateResult(
+          DocumentPipCreateResult::kEnterRejected);
+    }
     return nullptr;
   }
 

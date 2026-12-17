@@ -31,16 +31,6 @@ chromium-metrics-reviews@google.com.
   <int value="1" label="Long article"/>
 </enum>
 
-<enum name="ContentClassificationOpenGraph">
-  <int value="0" label="Unknown"/>
-  <int value="1" label="Website"/>
-  <int value="2" label="Music"/>
-  <int value="3" label="Video"/>
-  <int value="4" label="Article"/>
-  <int value="5" label="Book"/>
-  <int value="6" label="Profile"/>
-</enum>
-
 <enum name="ContentNotificationActionType">
   <int value="0" label="Notification Received and Displayed by the OS."/>
   <int value="1" label="Notification opened."/>
@@ -421,40 +411,6 @@ chromium-metrics-reviews@google.com.
              off"/>
   <int value="8" label="Feed enabled, user signed in, no recent Feed data"/>
   <int value="9" label="The Feed is disabled by flag"/>
-</enum>
-
-<enum name="FeedVideoInitializationError">
-  <int value="0" label="Client library update required."/>
-  <int value="1" label="Developer key invalid."/>
-  <int value="2" label="Error connecting to service."/>
-  <int value="3" label="Internal error."/>
-  <int value="4" label="Invalid application signature."/>
-  <int value="5" label="Network error."/>
-  <int value="6" label="Service disabled."/>
-  <int value="7" label="Service invalid."/>
-  <int value="8" label="Service missing."/>
-  <int value="9" label="Service version update required."/>
-  <int value="10" label="Unknown error."/>
-</enum>
-
-<enum name="FeedVideoPlayError">
-  <int value="0" label="Not playable."/>
-  <int value="1" label="Unauthorized overlay."/>
-  <int value="2" label="Internal error."/>
-  <int value="3" label="Unknown error."/>
-  <int value="4" label="Autoplay disabled."/>
-  <int value="5" label="Unexpected service disconnection."/>
-  <int value="6" label="Not playable muted."/>
-  <int value="7" label="Network error."/>
-</enum>
-
-<enum name="FeedVideoPlayEvent">
-  <int value="0" label="Auto-play stops before reaching the end."/>
-  <int value="1" label="Auto-play reaches the end."/>
-  <int value="2" label="User clicks on the auto-play video."/>
-  <int value="3" label="Video playing is triggered, but not started yet."/>
-  <int value="4" label="The player starts to play the video."/>
-  <int value="5" label="An error occurs during the video playing."/>
 </enum>
 
 <enum name="NTPBrokenViewHierarchyRelationship">

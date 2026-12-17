@@ -48,6 +48,7 @@ import org.chromium.components.sync.DataType;
 import org.chromium.components.sync.SyncService;
 import org.chromium.components.tab_groups.TabGroupColorId;
 import org.chromium.components.tab_groups.TabGroupColorPickerUtils;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.KeyboardVisibilityDelegate;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modaldialog.ModalDialogManager.ModalDialogManagerObserver;
@@ -138,7 +139,7 @@ public class TabGroupVisualDataDialogManager {
         }
 
         assert tabGroupId != null;
-        assert tabModel.containsTabGroup(tabGroupId);
+        assert tabModel.containsTabGroup(TabGroupId.fromOptionalToken(tabGroupId));
 
         mCustomView =
                 LayoutInflater.from(mContext).inflate(R.layout.tab_group_visual_data_dialog, null);
@@ -150,7 +151,9 @@ public class TabGroupVisualDataDialogManager {
         setDescriptionText(tabModel);
 
         // Set the default or current title to be displayed in the edit text box.
-        mInitialGroupTitle = TabGroupTitleUtils.getDisplayableTitle(mContext, tabModel, tabGroupId);
+        mInitialGroupTitle =
+                TabGroupTitleUtils.getDisplayableTitle(
+                        mContext, tabModel, TabGroupId.fromOptionalToken(tabGroupId));
         AppCompatEditText editTextView = mCustomView.findViewById(R.id.title_input_text);
         editTextView.setText(mInitialGroupTitle);
         editTextView.setAccessibilityDelegate(
@@ -205,7 +208,8 @@ public class TabGroupVisualDataDialogManager {
                         /* isIncognito= */ false,
                         TabGroupColorPickerLayoutType.DYNAMIC,
                         null);
-        mDefaultColorId = tabModel.getTabGroupColorWithFallback(tabGroupId);
+        mDefaultColorId =
+                tabModel.getTabGroupColorWithFallback(TabGroupId.fromRawToken(tabGroupId));
         mTabGroupColorPickerCoordinator.setSelectedColorItem(mDefaultColorId);
 
         linearLayout.addView(root);

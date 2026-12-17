@@ -5,6 +5,7 @@
 package org.chromium.chrome.browser.app.tabmodel;
 
 import static org.chromium.base.ThreadUtils.assertOnUiThread;
+import static org.chromium.chrome.browser.app.tabmodel.CustomTabsTabModelOrchestrator.getCustomTabsWindowTag;
 import static org.chromium.chrome.browser.tabwindow.TabWindowManager.ARCHIVED_WINDOW_TAG;
 
 import org.chromium.base.lifetime.Destroyable;
@@ -43,13 +44,32 @@ import java.util.Set;
 
 /** Cleaner that allows a window to clean up persisted state for another window. */
 @NullMarked
-public class PersistentStoreCleaner {
+public class PersistentStoreCleaner implements Destroyable {
     /** Dependencies for cleaning unused data for a specific profile. */
     private static class UnusedDataDeps implements Destroyable {
         final Set<TabContentManager> mTabContentManagers = new HashSet<>();
         @Nullable Runnable mCleanupRunnable;
         TabWindowManager.@Nullable Observer mTabWindowManagerObserver;
+        @Nullable TabModelSelector mObservedSelector;
+        @Nullable TabModelSelectorObserver mTabModelSelectorObserver;
         @Nullable Destroyable mArchivedTabsLease;
+
+        void pruneDestroyedManagers() {
+            mTabContentManagers.removeIf(TabContentManager::isDestroyed);
+        }
+
+        @Nullable TabContentManager getValidManager() {
+            pruneDestroyedManagers();
+            return mTabContentManagers.isEmpty() ? null : mTabContentManagers.iterator().next();
+        }
+
+        void clearSelectorObserver() {
+            if (mObservedSelector != null && mTabModelSelectorObserver != null) {
+                mObservedSelector.removeObserver(mTabModelSelectorObserver);
+                mObservedSelector = null;
+                mTabModelSelectorObserver = null;
+            }
+        }
 
         void maybeAcquireArchivedTabsLease(Profile profile) {
             if (mArchivedTabsLease == null
@@ -62,6 +82,7 @@ public class PersistentStoreCleaner {
 
         @Override
         public void destroy() {
+            clearSelectorObserver();
             if (mTabWindowManagerObserver != null) {
                 TabWindowManagerSingleton.getInstance().removeObserver(mTabWindowManagerObserver);
                 mTabWindowManagerObserver = null;
@@ -83,16 +104,13 @@ public class PersistentStoreCleaner {
     private final TabPersistentStoreImplCleaner mLegacyCleaner;
 
     private @Nullable UnusedDataDeps mUnusedDataDeps;
+    private boolean mIsDestroyed;
 
-    /**
-     * @param profile The original profile used for dependencies.
-     * @param tabStateStoreCleaner The cleaner for {@link TabStateStore}.
-     * @param legacyCleaner The cleaner for {@link TabPersistentStoreImpl}.
-     */
-    public PersistentStoreCleaner(
+    private PersistentStoreCleaner(
             Profile profile,
             TabStateStoreCleaner tabStateStoreCleaner,
-            TabPersistentStoreImplCleaner legacyCleaner) {
+            TabPersistentStoreImplCleaner legacyCleaner,
+            TabbedModeTabPersistencePolicy persistencePolicy) {
         assert !profile.isOffTheRecord();
 
         mProfile = profile;
@@ -103,14 +121,42 @@ public class PersistentStoreCleaner {
         @TaskTraits int taskTraits = TaskTraits.USER_BLOCKING_MAY_BLOCK;
         mSequencedTaskRunner = PostTask.createSequencedTaskRunner(taskTraits);
 
+        mPersistencePolicy = persistencePolicy;
+    }
+
+    /**
+     * Creates a {@link PersistentStoreCleaner} for {@code profile} and initializes its persistence
+     * policy.
+     *
+     * @param profile The original profile used for dependencies.
+     * @param tabStateStoreCleaner The cleaner for {@link TabStateStore}.
+     * @param legacyCleaner The cleaner for {@link TabPersistentStoreImpl}.
+     */
+    public static PersistentStoreCleaner create(
+            Profile profile,
+            TabStateStoreCleaner tabStateStoreCleaner,
+            TabPersistentStoreImplCleaner legacyCleaner) {
         // Do not need to provide a valid window ID, since it is not used for any operation.
-        mPersistencePolicy =
+        TabbedModeTabPersistencePolicy persistencePolicy =
                 new TabbedModeTabPersistencePolicy(
                         /* selectorIndex= */ TabWindowManager.INVALID_WINDOW_ID,
                         /* mergeTabsOnStartup= */ false,
                         /* tabMergingEnabled= */ false,
                         ObservableSuppliers.createNonNull(false));
-        mPersistencePolicy.performInitialization(mSequencedTaskRunner);
+        PersistentStoreCleaner cleaner =
+                new PersistentStoreCleaner(
+                        profile, tabStateStoreCleaner, legacyCleaner, persistencePolicy);
+        cleaner.mPersistencePolicy.performInitialization(cleaner.mSequencedTaskRunner);
+        return cleaner;
+    }
+
+    static PersistentStoreCleaner createForTesting(
+            Profile profile,
+            TabStateStoreCleaner tabStateStoreCleaner,
+            TabPersistentStoreImplCleaner legacyCleaner,
+            TabbedModeTabPersistencePolicy persistencePolicy) {
+        return new PersistentStoreCleaner(
+                profile, tabStateStoreCleaner, legacyCleaner, persistencePolicy);
     }
 
     /**
@@ -193,27 +239,60 @@ public class PersistentStoreCleaner {
      */
     public void scheduleCleanUnusedData(TabContentManager manager) {
         assertOnUiThread();
-        if (!ChromeFeatureList.sScheduleWindowCleaning.isEnabled()) return;
+        if (mIsDestroyed || !ChromeFeatureList.sScheduleWindowCleaning.isEnabled()) return;
         UnusedDataDeps unusedDataDeps = mUnusedDataDeps;
         if (unusedDataDeps == null) {
             unusedDataDeps = new UnusedDataDeps();
             mUnusedDataDeps = unusedDataDeps;
         }
+        unusedDataDeps.pruneDestroyedManagers();
         unusedDataDeps.mTabContentManagers.add(manager);
 
         TabWindowManager tabWindowManager = TabWindowManagerSingleton.getInstance();
         if (tabWindowManager.isAllTabStateInitialized()) {
             maybeCleanUnusedWindows();
-        } else if (unusedDataDeps.mTabWindowManagerObserver == null) {
-            unusedDataDeps.mTabWindowManagerObserver =
-                    new TabWindowManager.Observer() {
-                        @Override
-                        public void onAllTabModelStateInitialized() {
-                            maybeCleanUnusedWindows();
-                        }
-                    };
-            tabWindowManager.addObserver(unusedDataDeps.mTabWindowManagerObserver);
+        } else {
+            observeAllTabStateInitialized(unusedDataDeps, tabWindowManager);
         }
+    }
+
+    private void observeAllTabStateInitialized(
+            UnusedDataDeps deps, TabWindowManager tabWindowManager) {
+        if (deps.mTabWindowManagerObserver != null) return;
+        deps.mTabWindowManagerObserver =
+                new TabWindowManager.Observer() {
+                    @Override
+                    public void onAllTabModelStateInitialized() {
+                        maybeCleanUnusedWindows();
+                    }
+                };
+        tabWindowManager.addObserver(deps.mTabWindowManagerObserver);
+    }
+
+    /**
+     * Removes a {@link TabContentManager} when its host activity / orchestrator is destroyed. If no
+     * active managers remain, cleans unused dependencies and unregisters observers to avoid memory
+     * leaks.
+     *
+     * @param manager The {@link TabContentManager} to remove.
+     */
+    public void removeTabContentManager(TabContentManager manager) {
+        assertOnUiThread();
+        if (mUnusedDataDeps == null) return;
+
+        mUnusedDataDeps.mTabContentManagers.remove(manager);
+        mUnusedDataDeps.pruneDestroyedManagers();
+        if (mUnusedDataDeps.mTabContentManagers.isEmpty()) {
+            cleanUnusedDeps();
+        }
+    }
+
+    @Override
+    public void destroy() {
+        assertOnUiThread();
+        mIsDestroyed = true;
+        cleanUnusedDeps();
+        mPersistencePolicy.destroy();
     }
 
     /** Schedules the cleaning of unused windows if a cleanup task is not already scheduled. */
@@ -233,13 +312,10 @@ public class PersistentStoreCleaner {
 
     private void cleanUnusedWindows(UnusedDataDeps deps) {
         assertOnUiThread();
-        TabContentManager validManager = null;
-        for (TabContentManager manager : deps.mTabContentManagers) {
-            if (!manager.isDestroyed()) {
-                validManager = manager;
-                break;
-            }
+        if (deps != mUnusedDataDeps) {
+            return;
         }
+        TabContentManager validManager = deps.getValidManager();
 
         if (validManager == null) {
             cleanUnusedDeps();
@@ -250,6 +326,11 @@ public class PersistentStoreCleaner {
         if (tabWindowManager.getAllTabModelSelectors().isEmpty()
                 && tabWindowManager.getCustomTabsTabModelSelectors().isEmpty()) {
             cleanUnusedDeps();
+            return;
+        }
+        if (!tabWindowManager.isAllTabStateInitialized()) {
+            deps.mCleanupRunnable = null;
+            observeAllTabStateInitialized(deps, tabWindowManager);
             return;
         }
 
@@ -276,7 +357,7 @@ public class PersistentStoreCleaner {
 
             selectors.add(selector);
             int taskId = tabWindowManager.getTaskIdForCustomTab(selector);
-            windowTags.add(String.valueOf(taskId));
+            windowTags.add(getCustomTabsWindowTag(taskId));
         }
 
         // If there are no selectors available (e.g. during activity teardown or window detachment),
@@ -289,28 +370,7 @@ public class PersistentStoreCleaner {
         for (TabModelSelector selector : selectors) {
             assert selector != null;
             if (!selector.isTabStateInitialized()) {
-                // Wait for the selector to initialize tab state. If the selector is destroyed
-                // before initializing (e.g. window closed during startup), re-evaluate cleanup:
-                // if other selectors remain, continue waiting or proceed; if all selectors are
-                // gone, maybeCleanUnusedWindows() will safely abort.
-                selector.addObserver(
-                        new TabModelSelectorObserver() {
-                            @Override
-                            public void onTabStateInitialized() {
-                                onFinished();
-                            }
-
-                            @Override
-                            public void onDestroyed() {
-                                onFinished();
-                            }
-
-                            private void onFinished() {
-                                selector.removeObserver(this);
-                                deps.mCleanupRunnable = null;
-                                maybeCleanUnusedWindows();
-                            }
-                        });
+                waitForSelectorInitialization(deps, selector);
                 return;
             }
         }
@@ -341,6 +401,35 @@ public class PersistentStoreCleaner {
         deleteAllWindowsExceptFor(windowTags);
 
         cleanUnusedDeps();
+    }
+
+    private void waitForSelectorInitialization(UnusedDataDeps deps, TabModelSelector selector) {
+        // Wait for the selector to initialize tab state. If the selector is destroyed before
+        // initializing (e.g. window closed during startup), re-evaluate cleanup: if other selectors
+        // remain, continue waiting or proceed; if all selectors are gone, maybeCleanUnusedWindows()
+        // will safely abort.
+        deps.clearSelectorObserver();
+        deps.mObservedSelector = selector;
+        deps.mTabModelSelectorObserver =
+                new TabModelSelectorObserver() {
+                    @Override
+                    public void onTabStateInitialized() {
+                        onFinished();
+                    }
+
+                    @Override
+                    public void onDestroyed() {
+                        onFinished();
+                    }
+
+                    private void onFinished() {
+                        deps.clearSelectorObserver();
+                        deps.mCleanupRunnable = null;
+                        if (deps != mUnusedDataDeps) return;
+                        maybeCleanUnusedWindows();
+                    }
+                };
+        selector.addObserver(deps.mTabModelSelectorObserver);
     }
 
     private void cleanUnusedDeps() {

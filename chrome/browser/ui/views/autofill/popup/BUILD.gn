@@ -21,6 +21,18 @@ source_set("custom_cursor_suppressor") {
   deps = [ "//chrome/browser/profiles:profile" ]
 }
 
+if (use_aura) {
+  source_set("html_form_popup_observer") {
+    public = [ "html_form_popup_observer.h" ]
+    sources = [ "html_form_popup_observer.cc" ]
+    public_deps = [
+      "//base",
+      "//ui/aura",
+    ]
+    deps = [ "//content/public/browser" ]
+  }
+}
+
 source_set("popup_interactive_row_view") {
   public = [ "popup_interactive_row_view.h" ]
   sources = [ "popup_interactive_row_view.cc" ]
@@ -60,7 +72,6 @@ source_set("popup_impl") {
     ":popup_bnpl_footnote_view",
     ":popup_cell_utils",
     ":popup_centered_text_view",
-    ":popup_footer_with_link_view",
     ":popup_interactive_row_view",
     ":popup_loading_view",
     ":popup_notice_view",
@@ -103,6 +114,13 @@ source_set("popup_impl") {
     "//ui/views",
   ]
 
+  if (use_aura) {
+    deps += [
+      ":html_form_popup_observer",
+      "//ui/aura",
+    ]
+  }
+
   if (use_ozone) {
     deps += [ "//ui/ozone" ]
   }
@@ -138,7 +156,6 @@ source_set("popup_view_views_impl") {
     ":popup_bnpl_footnote_view",
     ":popup_cell_utils",
     ":popup_centered_text_view",
-    ":popup_footer_with_link_view",
     ":popup_interactive_row_view",
     ":popup_loading_view",
     ":popup_notice_view",
@@ -382,7 +399,6 @@ source_set("popup_search_bar_view") {
   ]
   deps = [
     "//chrome/browser/ui/views:layout_provider",
-    "//components/omnibox/browser:vector_icons",
     "//components/strings:components_strings",
     "//components/user_education/views",
     "//components/vector_icons",
@@ -450,31 +466,6 @@ source_set("popup_row_with_button_view") {
   ]
 }
 
-source_set("popup_footer_with_link_view") {
-  public = [ "popup_footer_with_link_view.h" ]
-  sources = [ "popup_footer_with_link_view.cc" ]
-  public_deps = [
-    ":popup",
-    ":popup_interactive_row_view",
-    "//base",
-    "//ui/base/metadata",
-  ]
-  deps = [
-    "//chrome/browser/profiles:profile",
-    "//chrome/browser/ui:chrome_pages",
-    "//chrome/browser/ui/autofill",
-    "//chrome/common",
-    "//components/strings:components_strings",
-    "//components/user_education/views",
-    "//components/vector_icons",
-    "//content/public/browser",
-    "//ui/accessibility:ax_enums_mojo",
-    "//ui/base",
-    "//ui/color",
-    "//ui/views",
-  ]
-}
-
 source_set("popup_view_views_test_api") {
   testonly = true
   public = [ "popup_view_views_test_api.h" ]
@@ -530,6 +521,7 @@ source_set("browser_tests") {
     ":popup_bnpl_footnote_view",
     ":popup_row_factory_utils",
     ":popup_view_views",
+    ":popup_view_views_test_api",
     ":test_support",
     "//chrome/browser/ui:browser_window_header",
     "//chrome/test:test_support",
@@ -537,6 +529,10 @@ source_set("browser_tests") {
     "//testing/gmock",
     "//testing/gtest",
   ]
+
+  if (use_aura) {
+    deps += [ "//ui/aura" ]
+  }
 
   if (enable_extensions) {
     sources += [ "custom_cursor_suppressor_browsertest.cc" ]
@@ -556,6 +552,41 @@ source_set("browser_tests") {
       "//url",
     ]
   }
+}
+
+source_set("interactive_ui_tests") {
+  testonly = true
+
+  defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+
+  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
+
+  sources = [ "popup_base_view_interactive_uitest.cc" ]
+  deps = [
+    ":popup",
+    "//base",
+    "//base/test:test_support",
+    "//chrome/browser/ui:browser_window_header",
+    "//chrome/browser/ui/autofill",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/test/base:in_process_browser_test",
+    "//chrome/test/base:interactive_test_utils",
+    "//chrome/test/base:ui_test_utils",
+    "//components/autofill/core/browser:test_support",
+    "//components/autofill/core/common",
+    "//components/input",
+    "//content/public/browser",
+    "//content/test:test_support",
+    "//net:test_support",
+    "//testing/gmock",
+    "//testing/gtest",
+    "//third_party/blink/public/common:headers",
+    "//ui/gfx/geometry",
+    "//ui/views",
+    "//ui/views:test_support",
+    "//url",
+  ]
 }
 
 source_set("unit_tests") {
@@ -586,7 +617,6 @@ source_set("unit_tests") {
     ":popup_bnpl_footnote_view",
     ":popup_cell_utils",
     ":popup_centered_text_view",
-    ":popup_footer_with_link_view",
     ":popup_interactive_row_view",
     ":popup_loading_view",
     ":popup_notice_view",
@@ -597,11 +627,14 @@ source_set("unit_tests") {
     ":popup_separator_view",
     ":popup_title_view",
     ":popup_view_views",
+    ":popup_view_views_test_api",
     ":popup_warning_view",
     ":test_support",
     "//chrome/browser/ui/views/autofill/payments:bnpl_issuer_linked_pill",
+    "//chrome/browser/ui/views/extensions:extension_popup",
     "//chrome/test:test_support",
     "//chrome/test/base:testing_browser_process",
+    "//components/autofill/content/browser:test_support",
     "//components/favicon/core/test:test_support",
     "//components/image_fetcher/core:test_support",
     "//testing/gmock",
@@ -609,6 +642,16 @@ source_set("unit_tests") {
     "//ui/display:test_support",
     "//ui/events:test_support",
   ]
+
+  if (use_aura) {
+    sources += [ "html_form_popup_observer_unittest.cc" ]
+    deps += [
+      ":html_form_popup_observer",
+      "//content/public/browser",
+      "//ui/aura",
+      "//ui/compositor",
+    ]
+  }
 }
 
 source_set("popup_badge_constants") {

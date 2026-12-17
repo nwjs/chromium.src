@@ -205,6 +205,7 @@
 #include "chrome/renderer/indigo/indigo_agent.h"
 #include "chrome/renderer/indigo/onboarding_agent.h"
 #include "chrome/renderer/password_manager/remote_actor_credential_sharing_extension.h"
+#include "chrome/renderer/webui/webui_bundled_code_cache_map.h"
 #include "components/record_replay/content/renderer/record_replay_agent.h"
 #include "components/record_replay/core/common/record_replay_features.h"
 #endif
@@ -223,6 +224,7 @@
 #include "chrome/renderer/extensions/chrome_extensions_renderer_client.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/context_data.h"
+#include "extensions/common/extension.h"
 #include "extensions/common/extension_urls.h"
 #include "extensions/common/manifest_handlers/back_forward_cache_info.h"
 #include "extensions/common/manifest_handlers/csp_info.h"
@@ -361,6 +363,29 @@ bool IsStandaloneContentExtensionProcess() {
       extensions::switches::kExtensionProcess);
 #endif
 }
+
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+// Kill switch for enforcing the WebRTC routing preferences in renderers that
+// host extensions. See https://crbug.com/544139421.
+BASE_FEATURE(kEnforceWebRtcRoutingPreferencesInExtensions,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Returns true if this renderer hosts a platform app.
+bool IsPlatformAppProcess() {
+  const extensions::Dispatcher* dispatcher =
+      extensions::ExtensionsRendererClient::Get()->dispatcher();
+  const extensions::RendererExtensionRegistry* registry =
+      extensions::RendererExtensionRegistry::Get();
+  for (const auto& id : registry->GetIDs()) {
+    const extensions::Extension* extension = registry->GetByID(id);
+    if (extension && extension->is_platform_app() &&
+        dispatcher->IsExtensionActive(id)) {
+      return true;
+    }
+  }
+  return false;
+}
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 
 bool IsTopChromeWebUiProcess() {
   return base::CommandLine::ForCurrentProcess()->HasSwitch(
@@ -783,9 +808,7 @@ void ChromeContentRendererClient::RenderFrameCreated(
         std::move(password_generation_agent), associated_interfaces);
     if (base::FeatureList::IsEnabled(
             autofill::features::kAutofillCustomFormControlScripts)) {
-      autofill_agent->EnableCustomFormControlScripts(
-          ISOLATED_WORLD_ID_AUTOFILL_CUSTOM_FORM_CONTROLS,
-          *associated_interfaces);
+      autofill_agent->EnableCustomFormControlScripts(*associated_interfaces);
     }
   }
 
@@ -1489,6 +1512,16 @@ bool ChromeContentRendererClient::ShouldUseCodeCacheWithHashing(
   return true;
 }
 
+std::optional<int>
+ChromeContentRendererClient::GetWebUIBundledCodeCacheResourceId(
+    [[maybe_unused]] const GURL& webui_resource_url) const {
+#if !BUILDFLAG(IS_ANDROID)
+  return webui::GetWebUIBundledCodeCacheResourceId(webui_resource_url);
+#else
+  return std::nullopt;
+#endif  // !BUILDFLAG(IS_ANDROID)
+}
+
 std::unique_ptr<media::KeySystemSupportRegistration>
 ChromeContentRendererClient::GetSupportedKeySystems(
     content::RenderFrame* render_frame,
@@ -1683,12 +1716,18 @@ void ChromeContentRendererClient::WillDestroyServiceWorkerContextOnWorkerThread(
 #endif
 }
 
-// If we're in an extension, there is no need disabling multiple routes as
-// chrome.system.network.getNetworkInterfaces provides the same
-// information. Also, the enforcement of sending and binding UDP is already done
-// by chrome extension permission model.
 bool ChromeContentRendererClient::ShouldEnforceWebRTCRoutingPreferences() {
-  return !IsStandaloneContentExtensionProcess();
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  if (IsStandaloneContentExtensionProcess()) {
+    // Platform apps stay exempt. They only run where Chrome Apps are still
+    // allowed, e.g. in kiosk sessions or on managed devices, and can enumerate
+    // network interfaces with chrome.system.network.
+    return base::FeatureList::IsEnabled(
+               kEnforceWebRtcRoutingPreferencesInExtensions) &&
+           !IsPlatformAppProcess();
+  }
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  return true;
 }
 
 GURL ChromeContentRendererClient::OverrideFlashEmbedWithHTML(const GURL& url) {

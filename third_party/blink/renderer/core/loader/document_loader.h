@@ -253,6 +253,7 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
       FirePopstate,
       bool should_skip_screenshot,
       UserNavigationInvolvement involvement,
+      bool has_transient_user_activation,
       PerformanceTimelineEntryIdInfo interaction_id =
           PerformanceTimelineEntryIdInfo::kNone,
       bool is_browser_initiated = false,
@@ -301,11 +302,16 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
 
   void InheritXsltUseCountersFrom(DocumentLoader* other);
 
-  // CommitNavigation() does the work of creating a Document and
-  // DocumentParser, as well as creating a new LocalDOMWindow if needed. It also
-  // initializes a bunch of state on the Document (e.g., the state based on
-  // response headers).
+  // CommitNavigation() does the work of creating a Document, as well as
+  // creating a new LocalDOMWindow if needed. It initializes state on the
+  // Document (e.g., the state based on response headers) and notifies the
+  // client/browser of the commit.
   void CommitNavigation();
+
+  // Creates the DocumentParser and starts loading the committed response body.
+  // Called by FrameLoader after CommitDocumentLoader() finishes and frame
+  // navigations are re-enabled.
+  void StartLoadingResponse();
 
   // Called when the browser process has asked this renderer process to commit a
   // same document navigation in that frame. Returns false if the navigation
@@ -573,16 +579,6 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
   void DidCommitNavigation();
   void RecordUseCountersForCommit();
   void RecordConsoleMessagesForCommit();
-
-  // Use to record UMA metrics on the matches between the Content-Language
-  // response header value and the Accept-Language request header values.
-  void RecordAcceptLanguageAndContentLanguageMetric();
-
-  // Use to record UMA metrics on the matches between the parent frame's
-  // Content-Language request header value and child frame's Content-Language
-  // request header values.
-  void RecordParentAndChildContentLanguageMetric();
-
   void CreateParserPostCommit();
 
   void CommitSameDocumentNavigationInternal(
@@ -616,7 +612,6 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
   DocumentPolicy::ParsedDocumentPolicy CreateDocumentPolicy();
 
   void StartLoadingInternal();
-  void StartLoadingResponse();
   void FinishedLoading(base::TimeTicks finish_time);
 
   // Process a redirect to update the redirect chain, current URL, referrer,
@@ -913,7 +908,7 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
       fenced_frame_properties_;
 
   // The StorageAccessApiStatus that the document should be loaded with.
-  const net::StorageAccessApiStatus storage_access_api_status_;
+  net::StorageAccessApiStatus storage_access_api_status_;
 
   // Only container-initiated navigations (e.g. iframe change src) report
   // their resource timing to the parent.

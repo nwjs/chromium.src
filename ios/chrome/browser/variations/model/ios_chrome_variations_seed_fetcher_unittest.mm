@@ -8,9 +8,10 @@
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
 #import "base/test/metrics/histogram_tester.h"
-#import "base/test/scoped_feature_list.h"
 #import "base/time/time.h"
 #import "build/branding_buildflags.h"
+#import "components/policy/core/common/policy_loader_ios_constants.h"
+#import "components/policy/policy_constants.h"
 #import "components/variations/seed_response.h"
 #import "components/variations/variations_switches.h"
 #import "components/variations/variations_url_constants.h"
@@ -23,6 +24,7 @@
 #import "testing/platform_test.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
 #import "third_party/ocmock/gtest_support.h"
+#import "url/url_util.h"
 
 // The following headers should be imported after their non-testing
 // counterparts.
@@ -34,19 +36,22 @@ namespace {
 using variations::kDefaultServerUrl;
 using variations::switches::kFakeVariationsChannel;
 using variations::switches::kFakeVariationsPlatform;
-using variations::switches::kVariationsSeedCorpus;
 using variations::switches::kVariationsServerURL;
 
 // Histogram names for seed fetch time and result.
-const char kSeedFetchResultHistogram[] =
+constexpr char kSeedFetchResultHistogram[] =
     "IOS.Variations.FirstRun.SeedFetchResult";
-const char kSeedFetchTimeHistogram[] = "IOS.Variations.FirstRun.SeedFetchTime";
+constexpr char kSeedFetchTimeHistogram[] =
+    "IOS.Variations.FirstRun.SeedFetchTime";
 
 // Fake server url.
-NSString* const test_server = @"https://test.finch.server";
+NSString* const kTestServerUrl = @"https://test.finch.server/";
+
+// Fake channel value for testing.
+NSString* const kTestChannel = @"fake_channel";
 
 // Fake value for "Date" header for testing.
-NSString* const test_date_header_value = @"Tue, 15 Nov 1994 12:45:26 GMT";
+NSString* const kTestDateHeaderValue = @"Tue, 15 Nov 1994 12:45:26 GMT";
 
 // Type definition of a block that retrieves the value of an HTTP header from a
 // custom NSDictionary instead of actual NSURLHTTPRequest header.
@@ -72,10 +77,41 @@ MockValueForHTTPHeaderField GetMockMethodWithHeader(
 // Tests the IOSChromeVariationsSeedFetcher.
 class IOSChromeVariationsSeedFetcherTest : public PlatformTest {
  protected:
+  void SetUp() override {
+    PlatformTest::SetUp();
+    [[NSUserDefaults standardUserDefaults]
+        removeObjectForKey:kPolicyLoaderIOSConfigurationKey];
+  }
+
   void TearDown() override {
+    [[NSUserDefaults standardUserDefaults]
+        removeObjectForKey:kPolicyLoaderIOSConfigurationKey];
     [IOSChromeVariationsSeedStore resetForTesting];
     [IOSChromeVariationsSeedFetcher resetFetchingStatusForTesting];
     PlatformTest::TearDown();
+  }
+
+  // Runs a synchronous fetch on `fetcher` using a mocked `NSURLSession` and
+  // returns the request URL passed to `dataTaskWithRequest:completionHandler:`.
+  NSURL* FetchVariationsURL(IOSChromeVariationsSeedFetcher* fetcher) {
+    __block NSURL* captured_url = nil;
+    id mock_url_session = OCMClassMock([NSURLSession class]);
+    OCMStub([mock_url_session sharedSession]).andReturn(mock_url_session);
+    OCMExpect([mock_url_session
+        dataTaskWithRequest:[OCMArg checkWithBlock:^BOOL(
+                                        NSMutableURLRequest* request) {
+          captured_url = request.URL;
+          return
+              [request.allHTTPHeaderFields[@"A-IM"] isEqualToString:@"gzip"] &&
+              [[request valueForHTTPHeaderField:@"X-Seed-Key-Ids"]
+                  isEqualToString:@"1,2,3,0"];
+        }]
+          completionHandler:[OCMArg any]]);
+    [fetcher doActualFetch];
+    EXPECT_OCMOCK_VERIFY(mock_url_session);
+    [mock_url_session stopMocking];
+    [IOSChromeVariationsSeedFetcher resetFetchingStatusForTesting];
+    return captured_url;
   }
 };
 
@@ -112,7 +148,7 @@ TEST_F(IOSChromeVariationsSeedFetcherTest,
   // Instantiate mocks.
   BOOL (^request_matcher)(NSMutableURLRequest* request) =
       ^BOOL(NSMutableURLRequest* request) {
-        return [request.URL.absoluteString hasPrefix:test_server] &&
+        return [request.URL.absoluteString hasPrefix:kTestServerUrl] &&
                [request.allHTTPHeaderFields[@"A-IM"] isEqualToString:@"gzip"] &&
                [[request valueForHTTPHeaderField:@"X-Seed-Key-Ids"]
                    isEqualToString:@"1,2,3,0"];
@@ -127,7 +163,7 @@ TEST_F(IOSChromeVariationsSeedFetcherTest,
   NSString* argument =
       [NSString stringWithFormat:@"--%@=%@",
                                  base::SysUTF8ToNSString(kVariationsServerURL),
-                                 test_server];
+                                 kTestServerUrl];
   IOSChromeVariationsSeedFetcher* fetcher =
       [[IOSChromeVariationsSeedFetcher alloc] initWithArguments:@[ argument ]];
   [fetcher startSeedFetch];
@@ -153,82 +189,6 @@ TEST_F(IOSChromeVariationsSeedFetcherTest, TestDefaultVariationsURL) {
   // Fetch and check.
   IOSChromeVariationsSeedFetcher* fetcher =
       [[IOSChromeVariationsSeedFetcher alloc] initWithArguments:@[]];
-  [fetcher doActualFetch];
-  base::test::ios::SpinRunLoopWithMinDelay(base::Seconds(0.05));
-  EXPECT_OCMOCK_VERIFY(mock_url_session);
-}
-
-// Tests that the experimental variations url is correct.
-TEST_F(IOSChromeVariationsSeedFetcherTest, TestVariationsURLWithCorpus) {
-  NSString* test_channel = @"test_channel";
-
-  // Instantiate mocks and expectations.
-  BOOL (^request_matcher)(NSMutableURLRequest* request) =
-      ^BOOL(NSMutableURLRequest* request) {
-        NSString* expected_url_prefix = [NSString
-            stringWithFormat:@"%@?osname=ios&milestone=%@&channel=%@"
-                             @"&corpus=experimental",
-                             base::SysUTF8ToNSString(kDefaultServerUrl),
-                             base::SysUTF8ToNSString(
-                                 version_info::GetMajorVersionNumber()),
-                             test_channel];
-        return [request.URL.absoluteString hasPrefix:expected_url_prefix];
-      };
-  id mock_url_session = OCMClassMock([NSURLSession class]);
-  OCMStub([mock_url_session sharedSession]).andReturn(mock_url_session);
-  OCMExpect([mock_url_session
-      dataTaskWithRequest:[OCMArg checkWithBlock:request_matcher]
-        completionHandler:[OCMArg any]]);
-
-  // Pass both channel and corpus values to the fetcher. The matcher will make
-  // sure they are both represented in the URL.
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(kVariationsExperimentalCorpus);
-  NSString* channel_argument = [NSString
-      stringWithFormat:@"--%@=%@",
-                       base::SysUTF8ToNSString(kFakeVariationsChannel),
-                       test_channel];
-  IOSChromeVariationsSeedFetcher* fetcher =
-      [[IOSChromeVariationsSeedFetcher alloc]
-          initWithArguments:@[ channel_argument ]];
-  [fetcher doActualFetch];
-  base::test::ios::SpinRunLoopWithMinDelay(base::Seconds(0.05));
-  EXPECT_OCMOCK_VERIFY(mock_url_session);
-}
-
-// Tests that the dogfood variations url is correct.
-TEST_F(IOSChromeVariationsSeedFetcherTest, TestVariationsURLWithDogfood) {
-  NSString* test_channel = @"test_channel";
-
-  // Instantiate mocks and expectations.
-  BOOL (^request_matcher)(NSMutableURLRequest* request) =
-      ^BOOL(NSMutableURLRequest* request) {
-        NSString* expected_url_prefix = [NSString
-            stringWithFormat:@"%@?osname=ios&milestone=%@&channel=%@"
-                             @"&restrict=dogfood",
-                             base::SysUTF8ToNSString(kDefaultServerUrl),
-                             base::SysUTF8ToNSString(
-                                 version_info::GetMajorVersionNumber()),
-                             test_channel];
-        return [request.URL.absoluteString hasPrefix:expected_url_prefix];
-      };
-  id mock_url_session = OCMClassMock([NSURLSession class]);
-  OCMStub([mock_url_session sharedSession]).andReturn(mock_url_session);
-  OCMExpect([mock_url_session
-      dataTaskWithRequest:[OCMArg checkWithBlock:request_matcher]
-        completionHandler:[OCMArg any]]);
-
-  // Pass both channel and corpus values to the fetcher. The matcher will make
-  // sure they are both represented in the URL.
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(kVariationsRestrictDogfood);
-  NSString* channel_argument = [NSString
-      stringWithFormat:@"--%@=%@",
-                       base::SysUTF8ToNSString(kFakeVariationsChannel),
-                       test_channel];
-  IOSChromeVariationsSeedFetcher* fetcher =
-      [[IOSChromeVariationsSeedFetcher alloc]
-          initWithArguments:@[ channel_argument ]];
   [fetcher doActualFetch];
   base::test::ios::SpinRunLoopWithMinDelay(base::Seconds(0.05));
   EXPECT_OCMOCK_VERIFY(mock_url_session);
@@ -280,15 +240,16 @@ TEST_F(IOSChromeVariationsSeedFetcherTest,
        TestVariationsURLWithFakeChannelAndFakeServer) {
   NSString* test_channel = @"fake_channel";
   // Instantiate mocks.
-  BOOL (^request_matcher)(NSMutableURLRequest* request) = ^BOOL(
-      NSMutableURLRequest* request) {
-    NSString* expected_url = [NSString
-        stringWithFormat:@"%@?osname=ios&milestone=%@&channel=%@", test_server,
-                         base::SysUTF8ToNSString(
-                             version_info::GetMajorVersionNumber()),
-                         test_channel];
-    return [request.URL.absoluteString isEqualToString:expected_url];
-  };
+  BOOL (^request_matcher)(NSMutableURLRequest* request) =
+      ^BOOL(NSMutableURLRequest* request) {
+        NSString* expected_url = [NSString
+            stringWithFormat:@"%@?osname=ios&milestone=%@&channel=%@",
+                             kTestServerUrl,
+                             base::SysUTF8ToNSString(
+                                 version_info::GetMajorVersionNumber()),
+                             test_channel];
+        return [request.URL.absoluteString isEqualToString:expected_url];
+      };
   id mock_url_session = OCMClassMock([NSURLSession class]);
   OCMStub([mock_url_session sharedSession]).andReturn(mock_url_session);
   OCMExpect([mock_url_session
@@ -305,7 +266,7 @@ TEST_F(IOSChromeVariationsSeedFetcherTest,
   NSString* test_server_argument =
       [NSString stringWithFormat:@"--%@=%@",
                                  base::SysUTF8ToNSString(kVariationsServerURL),
-                                 test_server];
+                                 kTestServerUrl];
 
   IOSChromeVariationsSeedFetcher* fetcher =
       [[IOSChromeVariationsSeedFetcher alloc]
@@ -313,6 +274,199 @@ TEST_F(IOSChromeVariationsSeedFetcherTest,
   [fetcher doActualFetch];
   base::test::ios::SpinRunLoopWithMinDelay(base::Seconds(0.05));
   EXPECT_OCMOCK_VERIFY(mock_url_session);
+}
+
+// Tests that the managed `VariationsRestrictParameter` policy value is appended
+// as the `restrict` query parameter to the variations seed request URL.
+TEST_F(IOSChromeVariationsSeedFetcherTest,
+       TestVariationsURLWithRestrictParameter) {
+  NSString* policy_key =
+      base::SysUTF8ToNSString(policy::key::kVariationsRestrictParameter);
+  [[NSUserDefaults standardUserDefaults]
+      setObject:@{policy_key : @"restricted_corp"}
+         forKey:kPolicyLoaderIOSConfigurationKey];
+
+  NSString* test_channel_arg = [NSString
+      stringWithFormat:@"--%@=%@",
+                       base::SysUTF8ToNSString(kFakeVariationsChannel),
+                       kTestChannel];
+  IOSChromeVariationsSeedFetcher* fetcher_with_channel =
+      [[IOSChromeVariationsSeedFetcher alloc]
+          initWithArguments:@[ test_channel_arg ]];
+  NSURL* url_with_channel = FetchVariationsURL(fetcher_with_channel);
+  ASSERT_NSNE(nil, url_with_channel);
+  NSString* default_server_url = base::SysUTF8ToNSString(kDefaultServerUrl);
+  NSString* expected_url = [NSString
+      stringWithFormat:
+          @"%@?osname=ios&milestone=%@&channel=%@&restrict=restricted_corp",
+          default_server_url,
+          base::SysUTF8ToNSString(version_info::GetMajorVersionNumber()),
+          kTestChannel];
+  EXPECT_NSEQ(expected_url, url_with_channel.absoluteString);
+
+  IOSChromeVariationsSeedFetcher* default_fetcher =
+      [[IOSChromeVariationsSeedFetcher alloc] init];
+  NSURL* default_url = FetchVariationsURL(default_fetcher);
+  ASSERT_NSNE(nil, default_url);
+  NSString* default_url_string = default_url.absoluteString;
+  NSString* expected_prefix = [NSString
+      stringWithFormat:@"%@?osname=ios&milestone=", default_server_url];
+  EXPECT_TRUE([default_url_string hasPrefix:expected_prefix]);
+  EXPECT_TRUE([default_url_string hasSuffix:@"&restrict=restricted_corp"]);
+}
+
+// Tests that surrounding ASCII whitespace is trimmed and special or non-ASCII
+// characters in `VariationsRestrictParameter` and `kFakeVariationsChannel` are
+// URL-escaped when constructing the seed request URL.
+TEST_F(IOSChromeVariationsSeedFetcherTest,
+       TestVariationsURLWithEscapedRestrictParameter) {
+  NSString* policy_key =
+      base::SysUTF8ToNSString(policy::key::kVariationsRestrictParameter);
+  [[NSUserDefaults standardUserDefaults]
+      setObject:@{policy_key : @"  corp&foo=bar baz+100%/é  "}
+         forKey:kPolicyLoaderIOSConfigurationKey];
+
+  NSString* fake_channel_switch =
+      base::SysUTF8ToNSString(kFakeVariationsChannel);
+  NSString* test_channel_arg =
+      [NSString stringWithFormat:@"--%@=%@", fake_channel_switch, kTestChannel];
+  IOSChromeVariationsSeedFetcher* fetcher =
+      [[IOSChromeVariationsSeedFetcher alloc]
+          initWithArguments:@[ test_channel_arg ]];
+  NSURL* url = FetchVariationsURL(fetcher);
+  ASSERT_NSNE(nil, url);
+  NSString* milestone =
+      base::SysUTF8ToNSString(version_info::GetMajorVersionNumber());
+  NSString* expected_restrict = @"corp%26foo%3Dbar+baz%2B100%25%2F%C3%A9";
+  NSString* expected_url = [NSString
+      stringWithFormat:@"%@?osname=ios&milestone=%@&channel=%@&restrict=%@",
+                       base::SysUTF8ToNSString(kDefaultServerUrl), milestone,
+                       kTestChannel, expected_restrict];
+  EXPECT_NSEQ(expected_url, url.absoluteString);
+
+  // Verify escaping at URL construction time when `--variations-server-url`
+  // already carries a query parameter and `--fake-variations-channel` contains
+  // URL-escapable characters.
+  NSString* server_arg =
+      [NSString stringWithFormat:@"--%@=https://test.finch.server?existing=1",
+                                 base::SysUTF8ToNSString(kVariationsServerURL)];
+  NSString* escaped_channel_arg =
+      [NSString stringWithFormat:@"--%@=  dev&canary  ", fake_channel_switch];
+  IOSChromeVariationsSeedFetcher* custom_fetcher =
+      [[IOSChromeVariationsSeedFetcher alloc]
+          initWithArguments:@[ server_arg, escaped_channel_arg ]];
+  NSURL* custom_url = FetchVariationsURL(custom_fetcher);
+  ASSERT_NSNE(nil, custom_url);
+  NSString* expected_custom_url =
+      [NSString stringWithFormat:@"https://test.finch.server/"
+                                 @"?existing=1&osname=ios&milestone=%@&channel="
+                                 @"dev%%26canary&restrict=%@",
+                                 milestone, expected_restrict];
+  EXPECT_NSEQ(expected_custom_url, custom_url.absoluteString);
+}
+
+// Tests that the `restrict` query parameter is omitted when
+// `VariationsRestrictParameter` is unset, empty, whitespace-only, or not an
+// `NSString`.
+TEST_F(IOSChromeVariationsSeedFetcherTest,
+       TestVariationsURLWithoutRestrictParameterWhenEmptyOrInvalid) {
+  NSString* test_channel_arg = [NSString
+      stringWithFormat:@"--%@=%@",
+                       base::SysUTF8ToNSString(kFakeVariationsChannel),
+                       kTestChannel];
+  NSString* expected_unrestricted_url =
+      [NSString stringWithFormat:@"%@?osname=ios&milestone=%@&channel=%@",
+                                 base::SysUTF8ToNSString(kDefaultServerUrl),
+                                 base::SysUTF8ToNSString(
+                                     version_info::GetMajorVersionNumber()),
+                                 kTestChannel];
+
+  // Unset baseline (`kPolicyLoaderIOSConfigurationKey` removed in `SetUp()`).
+  IOSChromeVariationsSeedFetcher* baseline_fetcher =
+      [[IOSChromeVariationsSeedFetcher alloc]
+          initWithArguments:@[ test_channel_arg ]];
+  NSURL* baseline_url = FetchVariationsURL(baseline_fetcher);
+  ASSERT_NSNE(nil, baseline_url);
+  NSString* baseline_url_string = baseline_url.absoluteString;
+  EXPECT_NSEQ(expected_unrestricted_url, baseline_url_string);
+  EXPECT_FALSE([baseline_url_string containsString:@"restrict"]);
+
+  NSUserDefaults* user_defaults = [NSUserDefaults standardUserDefaults];
+
+  // Empty or non-dictionary top-level managed configuration entries.
+  for (id config in @[ @{}, @"not_a_dict" ]) {
+    [user_defaults setObject:config forKey:kPolicyLoaderIOSConfigurationKey];
+    IOSChromeVariationsSeedFetcher* fetcher =
+        [[IOSChromeVariationsSeedFetcher alloc]
+            initWithArguments:@[ test_channel_arg ]];
+    NSURL* url = FetchVariationsURL(fetcher);
+    ASSERT_NSNE(nil, url);
+    EXPECT_NSEQ(baseline_url_string, url.absoluteString);
+  }
+
+  // Empty, whitespace-only, or non-`NSString` policy values.
+  NSString* policy_key =
+      base::SysUTF8ToNSString(policy::key::kVariationsRestrictParameter);
+  NSArray* invalid_values =
+      @[ @"", @"   ", @42, @YES, @[ @"restricted" ], @{@"k" : @"restricted"} ];
+  for (id invalid_value in invalid_values) {
+    [user_defaults setObject:@{policy_key : invalid_value}
+                      forKey:kPolicyLoaderIOSConfigurationKey];
+    IOSChromeVariationsSeedFetcher* fetcher =
+        [[IOSChromeVariationsSeedFetcher alloc]
+            initWithArguments:@[ test_channel_arg ]];
+    NSURL* url = FetchVariationsURL(fetcher);
+    ASSERT_NSNE(nil, url);
+    EXPECT_NSEQ(baseline_url_string, url.absoluteString);
+  }
+}
+
+// Tests that building the seed request URL does not use the URL scheme
+// registry, since first-run fetches start before web schemes are registered.
+// Only DCHECK-enabled builds can detect registry use.
+TEST_F(IOSChromeVariationsSeedFetcherTest,
+       TestVariationsURLDoesNotUseSchemeRegistry) {
+  NSString* test_channel_arg = [NSString
+      stringWithFormat:@"--%@=%@",
+                       base::SysUTF8ToNSString(kFakeVariationsChannel),
+                       kTestChannel];
+  IOSChromeVariationsSeedFetcher* fetcher =
+      [[IOSChromeVariationsSeedFetcher alloc]
+          initWithArguments:@[ test_channel_arg ]];
+
+  // Marks the scheme registry as unused, as it is during early startup.
+  url::ScopedSchemeRegistryForTests scoped_registry;
+  NSURL* url = FetchVariationsURL(fetcher);
+  ASSERT_NSNE(nil, url);
+
+  // Adding a scheme hits a DCHECK if the registry was read while building the
+  // request URL, mirroring the crash in `web::RegisterWebSchemes()`.
+  url::AddStandardScheme("variations-seed-fetcher-test", url::SCHEME_WITH_HOST);
+}
+
+// Tests that query parameters already in `--variations-server-url` are kept,
+// including ones containing `=`, and that a matching parameter is replaced.
+TEST_F(IOSChromeVariationsSeedFetcherTest,
+       TestVariationsURLWithExistingServerQueryParameters) {
+  NSString* server_arg = [NSString
+      stringWithFormat:@"--%@=https://test.finch.server/seed?a=b=c&osname=old",
+                       base::SysUTF8ToNSString(kVariationsServerURL)];
+  NSString* test_channel_arg = [NSString
+      stringWithFormat:@"--%@=%@",
+                       base::SysUTF8ToNSString(kFakeVariationsChannel),
+                       kTestChannel];
+  IOSChromeVariationsSeedFetcher* fetcher =
+      [[IOSChromeVariationsSeedFetcher alloc]
+          initWithArguments:@[ server_arg, test_channel_arg ]];
+  NSURL* url = FetchVariationsURL(fetcher);
+  ASSERT_NSNE(nil, url);
+  NSString* expected_url = [NSString
+      stringWithFormat:
+          @"https://test.finch.server/seed?a=b=c&osname=ios&milestone=%@"
+          @"&channel=%@",
+          base::SysUTF8ToNSString(version_info::GetMajorVersionNumber()),
+          kTestChannel];
+  EXPECT_NSEQ(expected_url, url.absoluteString);
 }
 
 // Tests that the see won't be created when an HTTP timeout error occurs, and
@@ -419,7 +573,7 @@ TEST_F(IOSChromeVariationsSeedFetcherTest,
 TEST_F(IOSChromeVariationsSeedFetcherTest, testNoIMHeader) {
   // Set up.
   NSDictionary<NSString*, NSString*>* header = @{
-    @"Date" : test_date_header_value,
+    @"Date" : kTestDateHeaderValue,
     @"X-Seed-Signature" : [NSDate now].description,
     @"X-Country" : @"US",
   };
@@ -440,7 +594,7 @@ TEST_F(IOSChromeVariationsSeedFetcherTest, testNoIMHeader) {
 TEST_F(IOSChromeVariationsSeedFetcherTest, testBadIMHeader) {
   // Set up.
   NSDictionary<NSString*, NSString*>* header = @{
-    @"Date" : test_date_header_value,
+    @"Date" : kTestDateHeaderValue,
     @"X-Seed-Signature" : [NSDate now].description,
     @"X-Country" : @"US",
     @"IM" : @"not_gzip"
@@ -462,7 +616,7 @@ TEST_F(IOSChromeVariationsSeedFetcherTest, testBadIMHeader) {
 TEST_F(IOSChromeVariationsSeedFetcherTest, tesMoreThanOneIMHeaders) {
   // Set up.
   NSDictionary<NSString*, NSString*>* header = @{
-    @"Date" : test_date_header_value,
+    @"Date" : kTestDateHeaderValue,
     @"X-Seed-Signature" : [NSDate now].description,
     @"X-Country" : @"US",
     @"IM" : @"gzip,somethingelse"
@@ -489,7 +643,7 @@ TEST_F(IOSChromeVariationsSeedFetcherTest,
   NSString* country = @"US";
   NSString* geo_level1 = @"us-ca";
   NSDictionary<NSString*, NSString*>* headers = @{
-    @"Date" : test_date_header_value,
+    @"Date" : kTestDateHeaderValue,
     @"X-Seed-Signature" : signature,
     @"X-Country" : country,
     @"X-Geo-Level-1" : geo_level1,
@@ -541,7 +695,7 @@ TEST_F(IOSChromeVariationsSeedFetcherTest,
 TEST_F(IOSChromeVariationsSeedFetcherTest,
        testValidHTTPResponseWithoutGeoLevel1Header) {
   NSDictionary<NSString*, NSString*>* headers = @{
-    @"Date" : test_date_header_value,
+    @"Date" : kTestDateHeaderValue,
     @"X-Seed-Signature" : @"signature",
     @"X-Country" : @"US",
     @"IM" : @"gzip"

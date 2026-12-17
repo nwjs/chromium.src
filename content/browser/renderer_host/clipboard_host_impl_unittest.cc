@@ -36,6 +36,7 @@
 #include "content/public/browser/clipboard_types.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/url_constants.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/test_browser_context.h"
@@ -56,7 +57,9 @@
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/clipboard_buffer.h"
 #include "ui/base/clipboard/clipboard_format_type.h"
+#include "ui/base/clipboard/clipboard_metadata.h"
 #include "ui/base/clipboard/clipboard_monitor.h"
+#include "ui/base/clipboard/clipboard_url_info.h"
 #include "ui/base/clipboard/custom_data_helper.h"
 #include "ui/base/clipboard/file_info.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
@@ -267,6 +270,168 @@ TEST_F(ClipboardHostImplTest, ReadAvailableTypes_TextUriList) {
   EXPECT_TRUE(std::ranges::contains(types, u"text/plain"));
   EXPECT_TRUE(std::ranges::contains(types, u"text/uri-list"));
 }
+
+#if BUILDFLAG(IS_CHROMEOS)
+// Allows only the Files app to use `fs/*` custom types, like Chrome does.
+class FilesAppBrowserClient : public TestContentBrowserClient {
+ public:
+  bool CanUseFileSystemCustomData(const url::Origin& origin) const override {
+    return origin == url::Origin::Create(GURL("chrome://file-manager/"));
+  }
+};
+
+TEST_F(ClipboardHostImplTest,
+       WriteDataTransferCustomData_StripsFsTypesByOrigin) {
+  FilesAppBrowserClient browser_client;
+  ScopedContentBrowserClientSetting browser_client_setting(&browser_client);
+
+  auto make_fs_custom_data = []() {
+    base::flat_map<std::u16string, std::u16string> custom_data;
+    custom_data[u"fs/tag"] = u"filemanager-data";
+    custom_data[u"fs/sources"] =
+        u"filesystem:chrome://file-manager/external/Downloads-hash/a.txt";
+    custom_data[u"FS/Upper"] = u"upper";
+    custom_data[u"text/custom"] = u"other";
+    return custom_data;
+  };
+
+  auto read_custom_data = [&](const std::u16string& type) {
+    base::test::TestFuture<std::u16string> future;
+    system_clipboard()->ReadDataTransferCustomData(
+        ui::ClipboardBuffer::kCopyPaste, type, /*data_dst=*/std::nullopt,
+        future.GetCallback());
+    return future.Take();
+  };
+
+  // A chrome:// main frame may write fs/* custom types.
+  NavigateAndCreateClipboardHostImpl(GURL("chrome://file-manager/main.html"));
+  mojo_clipboard()->WriteDataTransferCustomData(make_fs_custom_data());
+  mojo_clipboard()->CommitWrite();
+  mojo_clipboard().FlushForTesting();
+  EXPECT_EQ(u"filemanager-data", read_custom_data(u"fs/tag"));
+  EXPECT_EQ(u"filesystem:chrome://file-manager/external/Downloads-hash/a.txt",
+            read_custom_data(u"fs/sources"));
+  EXPECT_EQ(u"other", read_custom_data(u"text/custom"));
+
+  // A same-origin about:blank child frame (e.g. Files app #command-dispatcher)
+  // inherits the chrome://file-manager origin and may still write fs/* keys.
+  RenderFrameHost* blank_child =
+      RenderFrameHostTester::For(web_contents()->GetPrimaryMainFrame())
+          ->AppendChild("command-dispatcher");
+  mojo::Remote<blink::mojom::ClipboardHost> blank_remote;
+  ClipboardHostImpl::Create(blank_child,
+                            blank_remote.BindNewPipeAndPassReceiver());
+  blank_remote->WriteDataTransferCustomData({{u"fs/clear", u"cleared"}});
+  blank_remote->CommitWrite();
+  blank_remote.FlushForTesting();
+  EXPECT_EQ(u"cleared", read_custom_data(u"fs/clear"));
+
+  // A cross-origin subframe embedded inside a chrome:// main frame has all
+  // fs/* keys (case-insensitively) stripped while keeping other custom types.
+  // Like FileManagerUI, let the parent navigate to chrome-untrusted:// URLs.
+  ChildProcessSecurityPolicyImpl::GetInstance()->GrantRequestScheme(
+      web_contents()->GetPrimaryMainFrame()->GetProcess()->GetDeprecatedID(),
+      kChromeUIUntrustedScheme);
+  RenderFrameHost* child_subframe =
+      NavigationSimulator::NavigateAndCommitFromDocument(
+          GURL("chrome-untrusted://test/"),
+          RenderFrameHostTester::For(web_contents()->GetPrimaryMainFrame())
+              ->AppendChild("child"));
+  ASSERT_EQ(url::Origin::Create(GURL("chrome-untrusted://test/")),
+            child_subframe->GetLastCommittedOrigin());
+  EXPECT_TRUE(child_subframe->IsCrossProcessSubframe());
+  mojo::Remote<blink::mojom::ClipboardHost> subframe_remote;
+  ClipboardHostImpl::Create(child_subframe,
+                            subframe_remote.BindNewPipeAndPassReceiver());
+  subframe_remote->WriteDataTransferCustomData(make_fs_custom_data());
+  subframe_remote->CommitWrite();
+  subframe_remote.FlushForTesting();
+  EXPECT_TRUE(read_custom_data(u"fs/tag").empty());
+  EXPECT_TRUE(read_custom_data(u"fs/sources").empty());
+  EXPECT_TRUE(read_custom_data(u"FS/Upper").empty());
+  EXPECT_EQ(u"other", read_custom_data(u"text/custom"));
+
+  // If a subframe from another origin writes only fs/* keys, the clipboard is
+  // not overwritten with custom data.
+  {
+    ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+    writer.WriteText(u"sentinel");
+  }
+  subframe_remote->WriteDataTransferCustomData(
+      {{u"fs/sources",
+        u"filesystem:chrome://file-manager/external/Downloads-hash/a.txt"}});
+  subframe_remote->CommitWrite();
+  subframe_remote.FlushForTesting();
+  EXPECT_FALSE(
+      IsFormatAvailable(ui::ClipboardFormatType::DataTransferCustomType()));
+  base::test::TestFuture<std::u16string> text_future;
+  system_clipboard()->ReadText(ui::ClipboardBuffer::kCopyPaste,
+                               /*data_dst=*/std::nullopt,
+                               text_future.GetCallback());
+  EXPECT_EQ(u"sentinel", text_future.Take());
+
+  // Regular web origins also have fs/* keys stripped.
+  NavigateAndCreateClipboardHostImpl(GURL("https://example.com/"));
+  mojo_clipboard()->WriteDataTransferCustomData(make_fs_custom_data());
+  mojo_clipboard()->CommitWrite();
+  mojo_clipboard().FlushForTesting();
+  EXPECT_TRUE(read_custom_data(u"fs/tag").empty());
+  EXPECT_TRUE(read_custom_data(u"fs/sources").empty());
+  EXPECT_EQ(u"other", read_custom_data(u"text/custom"));
+}
+
+TEST_F(ClipboardHostImplTest,
+       ReadAvailableTypes_IncludeAllTypesOnlyForAllowedOrigin) {
+  FilesAppBrowserClient browser_client;
+  ScopedContentBrowserClientSetting browser_client_setting(&browser_client);
+
+  {
+    ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+    writer.WriteFilenames("file:///test/file");
+    writer.WriteText(u"text");
+  }
+
+  // Main frame chrome://file-manager receives all types alongside files.
+  NavigateAndCreateClipboardHostImpl(GURL("chrome://file-manager/main.html"));
+  std::vector<std::u16string> types;
+  mojo_clipboard()->ReadAvailableTypes(ui::ClipboardBuffer::kCopyPaste, &types);
+  EXPECT_TRUE(std::ranges::contains(types, u"text/plain"));
+  EXPECT_TRUE(std::ranges::contains(types, u"text/uri-list"));
+
+  // Same-origin about:blank child frame inherits chrome://file-manager origin.
+  RenderFrameHost* blank_child =
+      RenderFrameHostTester::For(web_contents()->GetPrimaryMainFrame())
+          ->AppendChild("command-dispatcher");
+  mojo::Remote<blink::mojom::ClipboardHost> blank_remote;
+  ClipboardHostImpl::Create(blank_child,
+                            blank_remote.BindNewPipeAndPassReceiver());
+  types.clear();
+  blank_remote->ReadAvailableTypes(ui::ClipboardBuffer::kCopyPaste, &types);
+  EXPECT_TRUE(std::ranges::contains(types, u"text/plain"));
+  EXPECT_TRUE(std::ranges::contains(types, u"text/uri-list"));
+
+  // A cross-origin subframe inside a chrome:// main frame only sees
+  // text/uri-list.
+  // Like FileManagerUI, let the parent navigate to chrome-untrusted:// URLs.
+  ChildProcessSecurityPolicyImpl::GetInstance()->GrantRequestScheme(
+      web_contents()->GetPrimaryMainFrame()->GetProcess()->GetDeprecatedID(),
+      kChromeUIUntrustedScheme);
+  RenderFrameHost* child_subframe =
+      NavigationSimulator::NavigateAndCommitFromDocument(
+          GURL("chrome-untrusted://test/"),
+          RenderFrameHostTester::For(web_contents()->GetPrimaryMainFrame())
+              ->AppendChild("child"));
+  ASSERT_EQ(url::Origin::Create(GURL("chrome-untrusted://test/")),
+            child_subframe->GetLastCommittedOrigin());
+  EXPECT_TRUE(child_subframe->IsCrossProcessSubframe());
+  mojo::Remote<blink::mojom::ClipboardHost> subframe_remote;
+  ClipboardHostImpl::Create(child_subframe,
+                            subframe_remote.BindNewPipeAndPassReceiver());
+  types.clear();
+  subframe_remote->ReadAvailableTypes(ui::ClipboardBuffer::kCopyPaste, &types);
+  EXPECT_EQ(std::vector<std::u16string>({u"text/uri-list"}), types);
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 TEST_F(ClipboardHostImplTest, GetSequenceNumber) {
   NavigateAndCreateClipboardHostImpl(GURL("https://google.com/"));
@@ -608,9 +773,81 @@ TEST_F(ClipboardHostImplWriteTest, WriteBookmark_ValidUrl) {
   // ClipboardWin::ReadURL does not round-trip the title.
   EXPECT_TRUE(title.empty()) << "Got title='" << title << "'";
 #endif
-  // ValidateClipboardSource() is intentionally not called: WriteBookmark does
-  // not go through IsClipboardCopyAllowedByPolicy, so no SourceRFHToken is
-  // pickled into the clipboard.
+  ValidateClipboardSource();
+}
+
+// Records what the copy policy check is asked, and allows the copy.
+class CopyPolicyRecordingBrowserClient : public TestContentBrowserClient {
+ public:
+  CopyPolicyRecordingBrowserClient() = default;
+  ~CopyPolicyRecordingBrowserClient() override = default;
+
+  void IsClipboardCopyAllowedByPolicy(
+      const ClipboardEndpoint& source,
+      const ui::ClipboardMetadata& metadata,
+      const ClipboardPasteData& data,
+      IsClipboardCopyAllowedCallback callback) override {
+    ++call_count_;
+    metadata_ = metadata;
+    data_ = data;
+    std::move(callback).Run(metadata.format_type, data, std::nullopt);
+  }
+
+  int call_count() const { return call_count_; }
+  const ui::ClipboardMetadata& metadata() const { return metadata_; }
+  const ClipboardPasteData& data() const { return data_; }
+
+ private:
+  int call_count_ = 0;
+  ui::ClipboardMetadata metadata_;
+  ClipboardPasteData data_;
+};
+
+// Regression test for crbug.com/497734581: a bookmark goes through the same
+// copy policy check as every other write, which is shown its URL and title as
+// plain text.
+TEST_F(ClipboardHostImplWriteTest, WriteBookmark_AskedOfPolicy) {
+  CopyPolicyRecordingBrowserClient browser_client;
+  ScopedContentBrowserClientSetting browser_client_setting(&browser_client);
+
+  const std::string kUrl = "https://example.com/page";
+  const std::u16string kTitle = u"Example Page";
+  clipboard_host_impl()->WriteBookmark(kUrl, kTitle);
+  clipboard_host_impl()->CommitWrite();
+
+  ASSERT_EQ(1, browser_client.call_count());
+  EXPECT_EQ(ui::ClipboardFormatType::PlainTextType(),
+            browser_client.metadata().format_type);
+  const std::u16string kExpectedText =
+      u"https://example.com/page\nExample Page";
+  EXPECT_EQ(kExpectedText, browser_client.data().text);
+  EXPECT_EQ(kExpectedText.size() * sizeof(char16_t),
+            browser_client.metadata().size);
+
+  std::u16string title;
+  std::string url;
+  ui::clipboard_test_util::ReadBookmark(system_clipboard(),
+                                        /*data_dst=*/nullptr, &title, &url);
+  EXPECT_EQ(kUrl, url);
+  ValidateClipboardSource();
+}
+
+// A URL that WriteBookmark() drops is not put to the policy, which could
+// otherwise report or warn about a copy that never happens.
+TEST_F(ClipboardHostImplWriteTest, WriteBookmark_DroppedUrlNotAskedOfPolicy) {
+  CopyPolicyRecordingBrowserClient browser_client;
+  ScopedContentBrowserClientSetting browser_client_setting(&browser_client);
+
+  clipboard_host_impl()->WriteBookmark("http://[", u"some title");
+  clipboard_host_impl()->WriteBookmark("file:///etc/passwd", u"some title");
+  clipboard_host_impl()->CommitWrite();
+
+  EXPECT_EQ(0, browser_client.call_count());
+  std::u16string title;
+  std::string url;
+  ui::clipboard_test_util::ReadBookmark(system_clipboard(),
+                                        /*data_dst=*/nullptr, &title, &url);
+  EXPECT_TRUE(url.empty()) << "Got url='" << url << "'";
 }
 
 // Regression test for crbug.com/495504337: "http://[" canonicalizes to
@@ -772,6 +1009,22 @@ class ClipboardHostImplAsyncWriteTest : public RenderViewHostTestHarness {
       } else {
         ClipboardHostImpl::OnCopyHtmlAllowedResult(source_url, data_type, data,
                                                    std::move(replacement_data));
+      }
+    }
+
+    void OnCopyBookmarkAllowedResult(
+        const ui::ClipboardUrlInfo& url_info,
+        const ui::ClipboardFormatType& data_type,
+        const ClipboardPasteData& data,
+        std::optional<std::u16string> replacement_data) override {
+      if (delay_) {
+        delayed_on_copy_allowed_results_.push(
+            base::BindOnce(&ClipboardHostImpl::OnCopyBookmarkAllowedResult,
+                           base::Unretained(this), url_info, data_type, data,
+                           std::move(replacement_data)));
+      } else {
+        ClipboardHostImpl::OnCopyBookmarkAllowedResult(
+            url_info, data_type, data, std::move(replacement_data));
       }
     }
 
@@ -1207,6 +1460,110 @@ TEST_F(ClipboardHostImplAsyncWriteTest,
   remote()->ReadUnsanitizedCustomFormat(format, future.GetCallback());
 
   EXPECT_EQ(0u, future.Get().size());
+}
+
+// Regression test for crbug.com/497734581: a bookmark reaches the clipboard
+// only once the copy policy check has allowed it, like every other write.
+TEST_F(ClipboardHostImplAsyncWriteTest, WriteBookmark) {
+  ui::Clipboard::GetForCurrentThread()->Clear(ui::ClipboardBuffer::kCopyPaste);
+
+  const std::string kUrl = "https://example.com/page";
+  const std::u16string kTitle = u"Example Page";
+  async_write_clipboard_host_impl()->WriteBookmark(kUrl, kTitle);
+  async_write_clipboard_host_impl()->CommitWrite();
+
+  // Even after calling `CommitWrite()`, the bookmark shouldn't be on the
+  // clipboard as we don't know yet if it's allowed or not.
+  std::u16string title;
+  std::string url;
+  ui::clipboard_test_util::ReadBookmark(ui::Clipboard::GetForCurrentThread(),
+                                        /*data_dst=*/nullptr, &title, &url);
+  EXPECT_TRUE(url.empty()) << "Got url='" << url << "'";
+  EXPECT_TRUE(title.empty()) << "Got title='" << title << "'";
+
+  async_write_clipboard_host_impl()->CallOneDelayedResult();
+
+  ui::clipboard_test_util::ReadBookmark(ui::Clipboard::GetForCurrentThread(),
+                                        /*data_dst=*/nullptr, &title, &url);
+  EXPECT_EQ(kUrl, url);
+#if !BUILDFLAG(IS_WIN)
+  EXPECT_EQ(kTitle, title);
+#else
+  // ClipboardWin::ReadURL does not round-trip the title.
+  EXPECT_TRUE(title.empty()) << "Got title='" << title << "'";
+#endif
+}
+
+// When the policy replaces a bookmark, only the replacement text reaches the
+// clipboard.
+TEST_F(ClipboardHostImplAsyncWriteTest, WriteBookmark_PolicyReplaced) {
+  PolicyBlockBrowserClient browser_client;
+  ScopedContentBrowserClientSetting browser_client_setting(&browser_client);
+
+  ui::Clipboard::GetForCurrentThread()->Clear(ui::ClipboardBuffer::kCopyPaste);
+
+  async_write_clipboard_host_impl()->WriteBookmark("https://example.com/page",
+                                                   u"Example Page");
+  async_write_clipboard_host_impl()->CommitWrite();
+  async_write_clipboard_host_impl()->CallOneDelayedResult();
+
+  std::u16string title;
+  std::string url;
+  ui::clipboard_test_util::ReadBookmark(ui::Clipboard::GetForCurrentThread(),
+                                        /*data_dst=*/nullptr, &title, &url);
+  EXPECT_TRUE(url.empty()) << "Got url='" << url << "'";
+  EXPECT_TRUE(title.empty()) << "Got title='" << title << "'";
+
+  base::test::TestFuture<std::u16string> clipboard_text_future;
+  ui::Clipboard::GetForCurrentThread()->ReadText(
+      ui::ClipboardBuffer::kCopyPaste, /*data_dst=*/std::nullopt,
+      clipboard_text_future.GetCallback());
+  EXPECT_EQ(u"Policy Blocked", clipboard_text_future.Get());
+}
+
+// ContentBrowserClient that blocks a copy outright, with nothing to put on the
+// clipboard in its place.
+class PolicyBlockWithoutReplacementBrowserClient
+    : public TestContentBrowserClient {
+ public:
+  PolicyBlockWithoutReplacementBrowserClient() = default;
+  ~PolicyBlockWithoutReplacementBrowserClient() override = default;
+
+  void IsClipboardCopyAllowedByPolicy(
+      const ClipboardEndpoint& source,
+      const ui::ClipboardMetadata& metadata,
+      const ClipboardPasteData& data,
+      IsClipboardCopyAllowedCallback callback) override {
+    std::move(callback).Run(metadata.format_type, ClipboardPasteData(),
+                            /*replacement_data=*/std::nullopt);
+  }
+};
+
+// When the policy blocks a bookmark without a replacement, nothing reaches the
+// clipboard.
+TEST_F(ClipboardHostImplAsyncWriteTest, WriteBookmark_PolicyBlocked) {
+  PolicyBlockWithoutReplacementBrowserClient browser_client;
+  ScopedContentBrowserClientSetting browser_client_setting(&browser_client);
+
+  ui::Clipboard::GetForCurrentThread()->Clear(ui::ClipboardBuffer::kCopyPaste);
+
+  async_write_clipboard_host_impl()->WriteBookmark("https://example.com/page",
+                                                   u"Example Page");
+  async_write_clipboard_host_impl()->CommitWrite();
+  async_write_clipboard_host_impl()->CallOneDelayedResult();
+
+  std::u16string title;
+  std::string url;
+  ui::clipboard_test_util::ReadBookmark(ui::Clipboard::GetForCurrentThread(),
+                                        /*data_dst=*/nullptr, &title, &url);
+  EXPECT_TRUE(url.empty()) << "Got url='" << url << "'";
+  EXPECT_TRUE(title.empty()) << "Got title='" << title << "'";
+
+  base::test::TestFuture<std::u16string> clipboard_text_future;
+  ui::Clipboard::GetForCurrentThread()->ReadText(
+      ui::ClipboardBuffer::kCopyPaste, /*data_dst=*/std::nullopt,
+      clipboard_text_future.GetCallback());
+  EXPECT_TRUE(clipboard_text_future.Get().empty());
 }
 
 class ClipboardHostImplChangeTest : public RenderViewHostTestHarness {
@@ -1766,6 +2123,83 @@ TEST_F(ClipboardHostImplTest, ReadFiles_PolicyAllowSubset_GrantsOnlyAllowed) {
   EXPECT_FALSE(policy->CanReadFile(child_id, blocked_file));
 }
 
+// Regression test for crbug.com/553272482: ReadFiles() only reads from the
+// standard copy/paste clipboard. Even if file paths are present in the
+// selection buffer (e.g. X11 PRIMARY on Linux) and paste is allowed, ReadFiles
+// must not return files or grant ChildProcessSecurityPolicy read permissions
+// for any buffer other than kCopyPaste, while preserving selection text reads
+// and copy/paste file reads.
+TEST_F(ClipboardHostImplTest, ReadFiles_SelectionBuffer_GrantsNoFileAccess) {
+  ClipboardPasteAllowedBrowserClient browser_client;
+  browser_client.set_is_clipboard_paste_allowed(true);
+  ScopedContentBrowserClientSetting browser_client_setting(&browser_client);
+
+  if (!ui::Clipboard::IsSupportedClipboardBuffer(
+          ui::ClipboardBuffer::kSelection)) {
+    GTEST_SKIP() << "kSelection buffer is not supported on this platform.";
+  }
+
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath selection_file =
+      temp_dir.GetPath().AppendASCII("selection_secret.txt");
+  const base::FilePath copy_paste_file =
+      temp_dir.GetPath().AppendASCII("copied_allowed.txt");
+  {
+    ui::ScopedClipboardWriter selection_writer(ui::ClipboardBuffer::kSelection);
+    selection_writer.WriteFilenames(ui::FileInfosToURIList(
+        {ui::FileInfo(selection_file, base::FilePath())}));
+    selection_writer.WriteText(u"selection-text");
+  }
+  {
+    ui::ScopedClipboardWriter copy_writer(ui::ClipboardBuffer::kCopyPaste);
+    copy_writer.WriteFilenames(ui::FileInfosToURIList(
+        {ui::FileInfo(copy_paste_file, base::FilePath())}));
+  }
+
+  RenderFrameHost* rfh = web_contents()->GetPrimaryMainFrame();
+  RenderProcessHost* process = rfh->GetProcess();
+  const ChildProcessId child_id = process->GetID();
+  auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
+  ASSERT_FALSE(policy->CanReadFile(child_id, selection_file));
+  ASSERT_FALSE(policy->CanReadFile(child_id, copy_paste_file));
+
+  // Invoke ClipboardHostImpl directly with kSelection because the non-Blink C++
+  // EnumTraits<blink::mojom::ClipboardBuffer, ui::ClipboardBuffer>::ToMojom()
+  // only serializes kCopyPaste on the client side, whereas FromMojom() maps
+  // blink::mojom::ClipboardBuffer::kSelection to
+  // ui::ClipboardBuffer::kSelection when dispatching renderer IPCs to
+  // ClipboardHostImpl.
+  ClipboardHostImpl clipboard_host(*rfh);
+
+  base::test::TestFuture<blink::mojom::ClipboardFilesPtr> selection_future;
+  clipboard_host.ReadFiles(ui::ClipboardBuffer::kSelection,
+                           selection_future.GetCallback());
+  blink::mojom::ClipboardFilesPtr selection_result = selection_future.Take();
+
+  EXPECT_TRUE(selection_result->files.empty());
+  EXPECT_FALSE(selection_result->file_system_id);
+  EXPECT_FALSE(policy->CanReadFile(child_id, selection_file));
+
+  // Middle-click selection text paste continues to work normally.
+  base::test::TestFuture<const std::u16string&> selection_text_future;
+  clipboard_host.ReadText(ui::ClipboardBuffer::kSelection,
+                          selection_text_future.GetCallback());
+  EXPECT_EQ(u"selection-text", selection_text_future.Take());
+
+  // Reading files from kCopyPaste continues to work normally when paste is
+  // allowed.
+  base::test::TestFuture<blink::mojom::ClipboardFilesPtr> copy_future;
+  clipboard_host.ReadFiles(ui::ClipboardBuffer::kCopyPaste,
+                           copy_future.GetCallback());
+  blink::mojom::ClipboardFilesPtr copy_result = copy_future.Take();
+
+  EXPECT_EQ(1u, copy_result->files.size());
+  EXPECT_TRUE(copy_result->file_system_id);
+  EXPECT_TRUE(policy->CanReadFile(child_id, copy_paste_file));
+  EXPECT_FALSE(policy->CanReadFile(child_id, selection_file));
+}
+
 TEST_F(ClipboardHostImplTest,
        ReadAvailableCustomAndStandardFormats_TextWithoutUserActivation) {
   // Setup: Custom browser client that denies clipboard paste
@@ -2302,7 +2736,7 @@ class FakeClipboardContext : public ClipboardHostImpl::Context {
   void OnTextCopiedToClipboard(const std::u16string&) override {}
 
 #if BUILDFLAG(IS_CHROMEOS)
-  bool IncludeAllTypesWhenFilesPresent() override { return false; }
+  bool CanUseFileSystemCustomData() const override { return false; }
 #endif
 
  private:

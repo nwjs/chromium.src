@@ -67,7 +67,8 @@ class BrowserHandler : public DevToolsDomainHandler,
   Response GetBrowserCommandLine(
       std::unique_ptr<protocol::Array<std::string>>* arguments) override;
 
-  Response AddMockCamera(const std::string& device_id) override;
+  void AddMockCamera(const std::string& device_id,
+                     std::unique_ptr<AddMockCameraCallback> callback) override;
 
   void SetPermission(
       std::unique_ptr<protocol::Browser::PermissionDescriptor> permission,
@@ -138,8 +139,7 @@ class BrowserHandler : public DevToolsDomainHandler,
       download_behavior_overrides_;
   bool download_events_enabled_;
   const bool allow_set_download_behavior_;
-  base::flat_set<raw_ptr<download::DownloadItem, CtnExperimental>>
-      pending_downloads_;
+  base::flat_set<raw_ptr<download::DownloadItem>> pending_downloads_;
   // Stores past histogram snapshots for producing histogram deltas.
   std::map<std::string, std::unique_ptr<base::HistogramSamples>, std::less<>>
       histograms_snapshots_;

@@ -31,6 +31,8 @@ chromium-metrics-reviews@google.com.
   <variant name="IPH_AccountSettingsHistorySync"
       summary="educate users about the history opt-in toggle in account
                settings on Android"/>
+  <variant name="IPH_AccountSwitchingPromo"
+      summary="showing the Smart Account Switching Promo"/>
   <variant name="IPH_AdaptiveButtonInTopToolbarCustomization_AddToBookmarks"
       summary="the add to bookmarks adaptive button in the top toolbar"/>
   <variant name="IPH_AdaptiveButtonInTopToolbarCustomization_Glic"
@@ -101,10 +103,6 @@ chromium-metrics-reviews@google.com.
   <variant name="IPH_AutofillAmbientAutofillSpiiDisclaimer"
       summary="educating users about verifying sensitive personal context
                suggestions filled via Ambient Autofill"/>
-  <variant name="IPH_AutofillAtMemory"
-      summary="message shown when users copy/paste a value from another tab
-               educating them that they can use the Autofill AtMemory feature
-               instead"/>
   <variant name="IPH_AutofillBnplAffirmOrZipSuggestion"
       summary="message shown when users see the Autofill BNPL chip to educate
                users that they can now pay over time using Affirm or Zip."/>
@@ -234,6 +232,9 @@ chromium-metrics-reviews@google.com.
   <variant name="IPH_DefaultBrowserPromoSettingCard"
       summary="Default browser promo in Chrome settings"/>
   <variant name="IPH_DefaultSiteView" summary="default site view info on iOS"/>
+  <variant name="IPH_DelightDinoBookmark"
+      summary="prompting users to bookmark chrome://dino after offline game
+               over"/>
   <variant name="IPH_DesktopCustomizeChromeAutoOpen"
       summary="Customize Chrome Auto Open"/>
   <variant name="IPH_DesktopCustomizeChromeExperiment"
@@ -279,6 +280,9 @@ chromium-metrics-reviews@google.com.
   <variant name="IPH_ExtensionsManageAppMenuFeature"
       summary="message shown informing users they can manage their extensions
                in the app menu."/>
+  <variant name="IPH_ExtensionsManageSiteAccessTutorial"
+      summary="educating users on how to manage site access for a newly
+               installed extension with withheld host permissions"/>
   <variant name="IPH_ExtensionsManageToolbar"
       summary="informing users they can manage their extensions in the
                toolbar"/>
@@ -362,7 +366,6 @@ chromium-metrics-reviews@google.com.
       summary="encourages users to turn on high efficiency mode"/>
   <variant name="IPH_HomeCustomizationMenu"
       summary="Home customization menu entrypoint on the NTP"/>
-  <variant name="IPH_IdentityDisc" summary="Identity Disc"/>
   <variant name="IPH_IncognitoIndicatorCloseAllWindows"
       summary="educate users that they can close all Incognito windows by
                tapping the Incognito indicator"/>
@@ -447,8 +450,6 @@ chromium-metrics-reviews@google.com.
   <variant name="IPH_iOSNewIAPromoFeature"
       summary="showing the IPH when the user is starting the app with the new
                IA for the first time"/>
-  <variant name="IPH_iOSOneTimeDefaultBrowserNotification"
-      summary="scheduling the One Time Default Browser notification on iOS"/>
   <variant name="IPH_iOSOverflowMenuCustomization"
       summary="overflow menu customization"/>
   <variant name="IPH_iOSPageActionMenu"
@@ -469,8 +470,6 @@ chromium-metrics-reviews@google.com.
       summary="showing the iOS post-default browser abandonment promo on iOS"/>
   <variant name="IPH_iOSPriceTrackingDesktop"
       summary="showing the price tracking desktop to mobile promo on desktop"/>
-  <variant name="IPH_iOSPromoAccountSwitching"
-      summary="showing the Smart Account Switching Promo on iOS"/>
   <variant name="IPH_iOSPromoAllTabs"
       summary="showing All Tabs default browser promo"/>
   <variant name="IPH_iOSPromoAppStore"
@@ -540,6 +539,8 @@ chromium-metrics-reviews@google.com.
       summary="account row in settings page"/>
   <variant name="IPH_iOSSafariImportFeature"
       summary="Showing the Safari Import entry point on iOS"/>
+  <variant name="IPH_iOSSafetyPromoDesktop"
+      summary="showing the safety desktop to mobile promo on desktop"/>
   <variant name="IPH_iOSSavedTabGroupClosed"
       summary="showing the IPH when closing a saved tab group for the first
                time"/>
@@ -590,10 +591,14 @@ chromium-metrics-reviews@google.com.
   <variant name="IPH_NewTabTip" summary="new tab tip"/>
   <variant name="IPH_NotificationPermissionPromo"
       summary="OS notification permission prompt on Android"/>
+  <variant name="IPH_NtpFuseboxAnimation"
+      summary="the NTP Fusebox (+) button and cycling hint text animation"/>
   <variant name="IPH_OmniboxAskGLensIcon"
       summary="the Lens icon in the omnibox popup"/>
   <variant name="IPH_OmniboxEverywhereLensPromo"
       summary="the Lens search feature in Omnibox Everywhere"/>
+  <variant name="IPH_OnStartupSettingsNewLabel"
+      summary="the 'New' label on the On startup settings row"/>
   <variant name="IPH_PageInfo" summary="opening PageInfo"/>
   <variant name="IPH_PageInfoStoreInfo" summary="PageInfoStoreInfo feature"/>
   <variant name="IPH_PageSummaryPdfMenu" summary="the analyze pdf menu item"/>
@@ -886,16 +891,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="InProductHelp.Db.Init.{IPHDatabase}" enum="BooleanSuccess"
-    expires_after="2025-01-05">
-  <owner>nyquist@chromium.org</owner>
-  <summary>
-    Records if {IPHDatabase} database initialization succeeds for in-product
-    help.
-  </summary>
-  <token key="IPHDatabase" variants="IPHDatabase"/>
-</histogram>
-
 <histogram name="InProductHelp.Db.Load.{IPHDatabase}" enum="BooleanSuccess"
     expires_after="2024-12-22">
   <owner>nyquist@chromium.org</owner>
@@ -913,15 +908,6 @@ chromium-metrics-reviews@google.com.
     Records the total number of event records in the database for in-product
     help after the event model is loaded.
   </summary>
-</histogram>
-
-<histogram name="InProductHelp.Db.Update.{IPHDatabase}" enum="BooleanSuccess"
-    expires_after="2025-01-05">
-  <owner>nyquist@chromium.org</owner>
-  <summary>
-    Records if {IPHDatabase} database update succeeds for in-product help.
-  </summary>
-  <token key="IPHDatabase" variants="IPHDatabase"/>
 </histogram>
 
 <histogram name="InProductHelp.DismissalReason.iOS"
@@ -1034,15 +1020,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="InProductHelp.TextBubble.ShowSnooze" enum="BooleanShown"
-    expires_after="2023-02-12">
-  <owner>haileywang@chromium.org</owner>
-  <owner>shaktisahu@chromium.org</owner>
-  <summary>
-    Records if the snooze button was shown on an in-product help bubble.
-  </summary>
-</histogram>
-
 <!--
 
 IMPORTANT NOTE:
@@ -1069,7 +1046,7 @@ In the future, Desktop IPH may be completely moved to the user_education folder.
 </histogram>
 
 <histogram name="UserEducation.MessageNotShown.TimeInQueue.{IPHFeature}"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>dfried@chromium.org</owner>
   <owner>frizzle-team@google.com</owner>
   <summary>

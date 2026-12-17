@@ -51,6 +51,11 @@ class MockTabValidator : public ContextualSearchSessionHandle::TabValidator {
 
 class ContextualSearchSessionHandleTest : public testing::Test {
  protected:
+  explicit ContextualSearchSessionHandleTest(
+      base::test::TaskEnvironment::TimeSource time_source =
+          base::test::TaskEnvironment::TimeSource::DEFAULT)
+      : task_environment_(time_source) {}
+
   void SetUp() override {
     auto mock_controller =
         std::make_unique<MockContextualSearchContextController>();
@@ -4834,6 +4839,210 @@ TEST_F(ContextualSearchSessionHandleTest,
   ASSERT_EQ(submitted.size(), 1u);
   ASSERT_TRUE(submitted[0].viewport_request_id.has_value());
   EXPECT_EQ(submitted[0].viewport_request_id->uuid(), 222u);
+}
+
+TEST_F(ContextualSearchSessionHandleTest,
+       AreUrlsEquivalent_RejectsInvalidAndEmptyUrls) {
+  auto mock_validator = std::make_unique<MockTabValidator>();
+  ON_CALL(*mock_validator, AreUrlsEquivalent(_, _, _, _))
+      .WillByDefault(testing::Return(true));
+  auto local_service = std::make_unique<ContextualSearchService>(
+      nullptr, nullptr, nullptr, nullptr, version_info::Channel::UNKNOWN, "",
+      std::move(mock_validator), base::DoNothing());
+  auto local_handle = local_service->CreateSessionForTesting(
+      std::make_unique<MockContextualSearchContextController>(), nullptr);
+
+  EXPECT_FALSE(local_handle->AreUrlsEquivalent(GURL(), "T", GURL(), "T"));
+  EXPECT_FALSE(handle_->AreUrlsEquivalent(GURL(), "", GURL(), ""));
+}
+
+TEST_F(ContextualSearchSessionHandleTest,
+       OnTabClosedOrNavigated_SameUrlWithDifferentTitleKeepsRestoredContext) {
+  base::test::ScopedFeatureList local_feature_list;
+  local_feature_list.InitAndEnableFeature(
+      lens::features::kLensDeleteContextOnPageNavigation);
+
+  auto mock_validator = std::make_unique<MockTabValidator>();
+  ON_CALL(*mock_validator, AreUrlsEquivalent(_, _, _, _))
+      .WillByDefault([](const GURL& url1, const std::string& title1,
+                        const GURL& url2, const std::string& title2) {
+        return url1.GetWithoutRef() == url2.GetWithoutRef() && title1 == title2;
+      });
+  auto local_service = std::make_unique<ContextualSearchService>(
+      nullptr, nullptr, nullptr, nullptr, version_info::Channel::UNKNOWN, "",
+      std::move(mock_validator), base::DoNothing());
+  auto local_handle = local_service->CreateSessionForTesting(
+      std::make_unique<MockContextualSearchContextController>(), nullptr);
+  local_handle->CheckSearchContentSharingSettings(&prefs_);
+
+  const SessionID wiki_id = SessionID::FromSerializedValue(31);
+  const GURL wiki_url("https://en.wikipedia.org/wiki/Red_panda");
+  local_handle->SetRestoredTabs(
+      {MakeRestoredTab(wiki_url.spec(), "Red panda", wiki_id.id())});
+
+  EXPECT_TRUE(
+      local_handle
+          ->OnTabClosedOrNavigated(wiki_id, wiki_url, "Red panda - Wikipedia")
+          .empty());
+  EXPECT_EQ(1u, local_handle->GetTabContextState().restored.size());
+}
+
+TEST_F(ContextualSearchSessionHandleTest,
+       OnTabClosedOrNavigated_SameUrlWithDifferentTitleKeepsDeselectedTab) {
+  base::test::ScopedFeatureList local_feature_list;
+  local_feature_list.InitAndEnableFeature(
+      lens::features::kLensDeleteContextOnPageNavigation);
+
+  auto mock_validator = std::make_unique<MockTabValidator>();
+  ON_CALL(*mock_validator, AreUrlsEquivalent(_, _, _, _))
+      .WillByDefault([](const GURL& url1, const std::string& title1,
+                        const GURL& url2, const std::string& title2) {
+        return url1.GetWithoutRef() == url2.GetWithoutRef() && title1 == title2;
+      });
+  auto local_service = std::make_unique<ContextualSearchService>(
+      nullptr, nullptr, nullptr, nullptr, version_info::Channel::UNKNOWN, "",
+      std::move(mock_validator), base::DoNothing());
+  auto local_handle = local_service->CreateSessionForTesting(
+      std::make_unique<MockContextualSearchContextController>(), nullptr);
+  local_handle->CheckSearchContentSharingSettings(&prefs_);
+
+  const SessionID deselected_id = SessionID::FromSerializedValue(32);
+  const GURL wiki_url("https://en.wikipedia.org/wiki/Red_panda");
+  local_handle->AddDeselectedTab(deselected_id, wiki_url, "Red panda");
+
+  EXPECT_TRUE(local_handle
+                  ->OnTabClosedOrNavigated(deselected_id, wiki_url,
+                                           "Red panda - Wikipedia")
+                  .empty());
+  EXPECT_TRUE(local_handle->IsTabDeselected(deselected_id, wiki_url,
+                                            "Red panda - Wikipedia"));
+}
+
+TEST_F(ContextualSearchSessionHandleTest,
+       OnTabClosedOrNavigated_PreCommitEmptyUrlKeptUntilNavigatedOrClosed) {
+  base::test::ScopedFeatureList local_feature_list;
+  local_feature_list.InitAndEnableFeature(
+      lens::features::kLensDeleteContextOnPageNavigation);
+
+  // Pre-commit open tab (`current_url = GURL()`) with empty stored URL is kept
+  // until it commits a real URL or closes (`std::nullopt`).
+  const SessionID loading_id = SessionID::FromSerializedValue(33);
+  handle_->AddPendingDelayedTab(loading_id.id(), GURL(), "");
+  EXPECT_TRUE(handle_->OnTabClosedOrNavigated(loading_id, GURL(), "").empty());
+  EXPECT_EQ(1u, handle_->GetTabContextState().attached.size());
+  EXPECT_EQ(1u, handle_
+                    ->OnTabClosedOrNavigated(
+                        loading_id, GURL("https://example.com"), "Example")
+                    .size());
+  EXPECT_TRUE(handle_->GetTabContextState().attached.empty());
+
+  const SessionID closing_id = SessionID::FromSerializedValue(34);
+  handle_->AddPendingDelayedTab(closing_id.id(), GURL(), "");
+  EXPECT_EQ(
+      1u,
+      handle_->OnTabClosedOrNavigated(closing_id, std::nullopt, std::nullopt)
+          .size());
+  EXPECT_TRUE(handle_->GetTabContextState().attached.empty());
+}
+
+TEST_F(ContextualSearchSessionHandleTest,
+       RemovePendingDelayedTab_PreservesRestoredAndPromotedTabs) {
+  EXPECT_CALL(*mock_controller_ptr_, StartFileUploadFlow(_, _, _))
+      .Times(testing::AnyNumber());
+  handle_->SetRestoredTabs({MakeRestoredTab("https://example.com/1", "T", 1)});
+  const base::UnguessableToken delayed1 =
+      handle_->AddPendingDelayedTab(1, GURL("https://example.com/1"), "T");
+  EXPECT_EQ(1, handle_->RemovePendingDelayedTab(delayed1));
+  EXPECT_TRUE(handle_->GetTabContextState().attached.empty());
+  EXPECT_EQ(1u, handle_->GetTabContextState().restored.size());
+
+  // Once promoted in place by `StartTabContextUploadFlow()`, the stale delayed
+  // token returns `std::nullopt`, leaves the promoted tab attached, and retains
+  // its mapping so `DeleteTabContext()` can still remove the promoted tab.
+  const base::UnguessableToken delayed2 =
+      handle_->AddPendingDelayedTab(2, GURL("https://example.com/2"), "T2");
+  const base::UnguessableToken upload2 = handle_->CreateContextToken();
+  handle_->StartTabContextUploadFlow(upload2, MakeTabInputData(2),
+                                     std::nullopt);
+  EXPECT_EQ(std::nullopt, handle_->RemovePendingDelayedTab(delayed2));
+  EXPECT_EQ(1u, handle_->GetTabContextState().attached.size());
+  EXPECT_EQ(2, handle_->DeleteTabContext(delayed2));
+  EXPECT_TRUE(handle_->GetTabContextState().attached.empty());
+}
+
+class ContextualSearchSessionHandleMockTimeTest
+    : public ContextualSearchSessionHandleTest {
+ protected:
+  ContextualSearchSessionHandleMockTimeTest()
+      : ContextualSearchSessionHandleTest(
+            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
+};
+
+TEST_F(ContextualSearchSessionHandleMockTimeTest,
+       PendingTabContextCapture_TimeoutCancelsAndRemovesToken) {
+  const base::UnguessableToken token = handle_->CreateContextToken();
+  handle_->AttachTabPendingUpload(token, /*tab_id=*/42,
+                                  GURL("https://example.com/hung"), "Hung");
+
+  bool cancelled = false;
+  bool timed_out = false;
+  handle_->RegisterPendingTabContextCapture(
+      token, base::BindLambdaForTesting([&]() { cancelled = true; }),
+      base::BindLambdaForTesting([&]() { timed_out = true; }));
+
+  task_environment_.FastForwardBy(
+      ContextualSearchSessionHandle::kDefaultTabContextCaptureTimeout -
+      base::Seconds(1));
+  EXPECT_FALSE(cancelled);
+  EXPECT_FALSE(timed_out);
+  EXPECT_TRUE(handle_->GetTabContextState().ContainsTab(
+      SessionID::FromSerializedValue(42)));
+
+  task_environment_.FastForwardBy(base::Seconds(1));
+  EXPECT_TRUE(cancelled);
+  EXPECT_TRUE(timed_out);
+  EXPECT_TRUE(handle_->GetUploadedContextTokens().empty());
+  EXPECT_FALSE(handle_->GetTabContextState().ContainsTab(
+      SessionID::FromSerializedValue(42)));
+}
+
+TEST_F(ContextualSearchSessionHandleMockTimeTest,
+       PendingTabContextCapture_CompleteAndLifecycleCancellation) {
+  // 1. Completing a capture stops its timer without invoking cancel/timeout.
+  const base::UnguessableToken completed_token = handle_->CreateContextToken();
+  bool completed_cancelled = false;
+  bool completed_timed_out = false;
+  handle_->RegisterPendingTabContextCapture(
+      completed_token,
+      base::BindLambdaForTesting([&]() { completed_cancelled = true; }),
+      base::BindLambdaForTesting([&]() { completed_timed_out = true; }));
+  EXPECT_TRUE(handle_->CompletePendingTabContextCapture(completed_token));
+  task_environment_.FastForwardBy(
+      ContextualSearchSessionHandle::kDefaultTabContextCaptureTimeout);
+  EXPECT_FALSE(completed_cancelled);
+  EXPECT_FALSE(completed_timed_out);
+
+  // 2. `ClearFiles()` cancels in-flight captures without invoking timeout.
+  const base::UnguessableToken cleared_token = handle_->CreateContextToken();
+  bool cleared_cancelled = false;
+  bool cleared_timed_out = false;
+  handle_->RegisterPendingTabContextCapture(
+      cleared_token,
+      base::BindLambdaForTesting([&]() { cleared_cancelled = true; }),
+      base::BindLambdaForTesting([&]() { cleared_timed_out = true; }));
+  handle_->ClearFiles();
+  EXPECT_TRUE(cleared_cancelled);
+  EXPECT_FALSE(cleared_timed_out);
+
+  // 3. Destroying the session handle cancels remaining in-flight captures.
+  const base::UnguessableToken teardown_token = handle_->CreateContextToken();
+  bool teardown_cancelled = false;
+  handle_->RegisterPendingTabContextCapture(
+      teardown_token,
+      base::BindLambdaForTesting([&]() { teardown_cancelled = true; }),
+      base::DoNothing());
+  handle_.reset();
+  EXPECT_TRUE(teardown_cancelled);
 }
 
 }  // namespace contextual_search

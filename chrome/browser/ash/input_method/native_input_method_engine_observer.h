@@ -40,7 +40,12 @@ namespace input_method {
 
 class EditorMediator;
 
-bool CanRouteToNativeMojoEngine(std::string_view engine_id);
+// Returns whether `engine_id` should be handled without activating the CrOS 1P
+// VK+IME extension, i.e. handling should be via the CrOS 1P IME Service (which
+// may or may not fall back to system XKB) or directly by system XKB (skipping
+// both the VK+IME extension and the IME Service).
+bool ShouldHandleWithoutExtension(bool use_ime_service,
+                                  std::string_view engine_id);
 
 class NativeInputMethodEngineObserver : public InputMethodEngineObserver,
                                         public ime::mojom::InputMethodHost {
@@ -167,12 +172,11 @@ class NativeInputMethodEngineObserver : public InputMethodEngineObserver,
   void SendSurroundingTextToNativeMojoEngine(
       const SurroundingText& surrounding_text);
 
-  bool ShouldRouteToRuleBasedEngine(std::string_view engine_id) const;
-  bool ShouldRouteToNativeMojoEngine(std::string_view engine_id) const;
-
   void OnConnectionFactoryBound(bool bound);
 
   void ConnectToImeService(const std::string& engine_id);
+  void ResetEngineConnection();
+  void OnInputEngineManagerDisconnected();
 
   void HandleOnFocusAsyncForNativeMojoEngine(
       const std::string& engine_id,

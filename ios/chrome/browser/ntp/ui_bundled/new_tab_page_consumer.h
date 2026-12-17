@@ -53,6 +53,10 @@
                   icon:(UIImage*)icon
     accessibilityLabel:(NSString*)accessibilityLabel;
 
+// Sets whether incognito mode is allowed (e.g. not disabled by enterprise
+// policy or parental controls).
+- (void)setIncognitoAllowed:(BOOL)allowed;
+
 // Sets whether the omnibox is in the bottom position.
 - (void)setOmniboxInBottomPosition:(BOOL)isBottomOmnibox;
 

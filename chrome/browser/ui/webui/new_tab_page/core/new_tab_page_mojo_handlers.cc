@@ -19,6 +19,8 @@
 #include "chrome/browser/new_tab_page/modules/file_suggestion/drive_suggestion_handler.h"
 #include "chrome/browser/new_tab_page/modules/v2/calendar/google_calendar_page_handler.h"
 #include "chrome/browser/new_tab_page/modules/v2/most_relevant_tab_resumption/most_relevant_tab_resumption_page_handler.h"
+#include "chrome/browser/new_tab_page/modules/widget_platform/widget_platform_page_handler.h"
+#include "chrome/browser/new_tab_page/new_tab_page_util.h"
 #include "chrome/browser/page_image_service/image_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search/background/ntp_custom_background_service_factory.h"
@@ -57,6 +59,7 @@
 #include "chrome/browser/new_tab_page/modules/file_suggestion/microsoft_files_page_handler.h"
 #include "chrome/browser/new_tab_page/modules/v2/calendar/outlook_calendar_page_handler.h"
 #include "chrome/browser/new_tab_page/modules/v2/tab_groups/tab_groups_page_handler.h"
+#include "chrome/browser/ui/webui/launchpad/launchpad_page_handler.h"
 #include "chrome/browser/ui/webui/new_tab_page/ntp_promo/ntp_promo_handler.h"
 #include "components/user_education/webui/help_bubble_handler.h"  // nogncheck
 #endif  // !BUILDFLAG(IS_ANDROID)
@@ -76,9 +79,8 @@ NewTabPageMojoHandlers::NewTabPageMojoHandlers(
       web_contents_(web_contents),
       tracked_element_handler_getter_(
           std::move(tracked_element_handler_getter)),
-      module_id_details_(ntp::MakeModuleIdDetails(
-          NewTabPageHandler::IsManagedProfile(profile_),
-          profile_)) {
+      module_id_details_(
+          ntp::MakeModuleIdDetails(ntp::IsManagedProfile(profile_), profile_)) {
   instance_count_++;
   base::UmaHistogramCounts100("NewTabPage.Count", instance_count_);
   if (auto* session_handle = GetOrCreateContextualSessionHandle()) {
@@ -178,6 +180,15 @@ void NewTabPageMojoHandlers::Bind(
 }
 
 void NewTabPageMojoHandlers::Bind(
+    mojo::PendingReceiver<ntp::widget_platform::mojom::PageHandlerFactory>
+        pending_receiver) {
+  if (widget_platform_page_factory_receiver_.is_bound()) {
+    widget_platform_page_factory_receiver_.reset();
+  }
+  widget_platform_page_factory_receiver_.Bind(std::move(pending_receiver));
+}
+
+void NewTabPageMojoHandlers::Bind(
     mojo::PendingReceiver<file_suggestion::mojom::DriveSuggestionHandler>
         pending_receiver) {
   drive_handler_ = std::make_unique<DriveSuggestionHandler>(
@@ -232,6 +243,15 @@ void NewTabPageMojoHandlers::Bind(
     ntp_promo_handler_factory_receiver_.reset();
   }
   ntp_promo_handler_factory_receiver_.Bind(std::move(pending_receiver));
+}
+
+void NewTabPageMojoHandlers::Bind(
+    mojo::PendingReceiver<launchpad::mojom::PageHandlerFactory>
+        pending_receiver) {
+  if (launchpad_page_factory_receiver_.is_bound()) {
+    launchpad_page_factory_receiver_.reset();
+  }
+  launchpad_page_factory_receiver_.Bind(std::move(pending_receiver));
 }
 
 void NewTabPageMojoHandlers::Bind(
@@ -334,7 +354,7 @@ void NewTabPageMojoHandlers::CreatePageHandler(
       base::BindRepeating(&NewTabPageMojoHandlers::ClearContextualSessionHandle,
                           base::Unretained(this)));
   if (omnibox::IsDynamicAimFulfillmentEnabledForRealbox()) {
-    composebox_handler_->OptInToDynamicAimFulfillment();
+    composebox_handler_->EnableDynamicAimFulfillment();
   }
 }
 
@@ -390,6 +410,13 @@ void NewTabPageMojoHandlers::CreateHelpBubbleHandler(
 }
 
 #if !BUILDFLAG(IS_ANDROID)
+void NewTabPageMojoHandlers::CreatePageHandler(
+    mojo::PendingRemote<launchpad::mojom::Page> pending_page,
+    mojo::PendingReceiver<launchpad::mojom::PageHandler> pending_page_handler) {
+  launchpad_handler_ = std::make_unique<LaunchpadPageHandler>(
+      std::move(pending_page_handler), std::move(pending_page), web_contents_);
+}
+
 void NewTabPageMojoHandlers::CreateNtpPromoHandler(
     mojo::PendingRemote<ntp_promo::mojom::NtpPromoClient> client,
     mojo::PendingReceiver<ntp_promo::mojom::NtpPromoHandler> handler) {
@@ -412,4 +439,13 @@ void NewTabPageMojoHandlers::CreateBrowserCommandHandler(
   promo_browser_command_handler_ = std::make_unique<BrowserCommandHandler>(
       std::move(pending_handler), profile_, supported_commands, web_contents_);
 #endif
+}
+
+void NewTabPageMojoHandlers::CreatePageHandler(
+    mojo::PendingRemote<ntp::widget_platform::mojom::Page> pending_page,
+    mojo::PendingReceiver<ntp::widget_platform::mojom::PageHandler>
+        pending_page_handler) {
+  widget_platform_page_handler_ = std::make_unique<WidgetPlatformPageHandler>(
+      std::move(pending_page_handler), std::move(pending_page),
+      profile_->GetPrefs(), module_id_details_);
 }

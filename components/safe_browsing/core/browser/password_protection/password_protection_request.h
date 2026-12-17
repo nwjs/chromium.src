@@ -11,7 +11,6 @@
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
-#include "base/memory/raw_ref.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/ref_counted_delete_on_sequence.h"
 #include "base/memory/weak_ptr.h"
@@ -37,6 +36,9 @@ class PasswordProtectionServiceBase;
 
 using password_manager::metrics_util::PasswordType;
 
+// kCheckFailed: the request ended without a verdict.
+enum class OtpPhishingVerdict { kNotPhishing, kPhishing, kCheckFailed };
+
 // A request for checking if an unfamiliar login form or a password reuse event
 // is safe. PasswordProtectionRequest objects are owned by
 // PasswordProtectionServiceBase indicated by |password_protection_service_|.
@@ -60,7 +62,8 @@ class PasswordProtectionRequest
     : public CancelableRequest,
       public base::RefCountedDeleteOnSequence<PasswordProtectionRequest> {
  public:
-  using OtpPhishingVerdictCallback = base::OnceCallback<void(bool)>;
+  using OtpPhishingVerdictCallback =
+      base::OnceCallback<void(OtpPhishingVerdict)>;
 
   // Not copyable or movable
   PasswordProtectionRequest(const PasswordProtectionRequest&) = delete;
@@ -238,7 +241,7 @@ class PasswordProtectionRequest
   const GURL password_form_frame_url_;
 
   // The contents MIME type.
-  const raw_ref<const std::string, DanglingUntriaged> mime_type_;
+  const std::string mime_type_;
 
   // The username of the reused password hash. The username can be an email or
   // a username for a non-GAIA or saved-password reuse. No validation has been

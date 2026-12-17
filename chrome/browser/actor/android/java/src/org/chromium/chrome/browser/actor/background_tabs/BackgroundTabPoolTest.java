@@ -15,7 +15,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -33,7 +32,6 @@ import org.robolectric.shadows.ShadowLooper;
 import org.chromium.base.UserDataHost;
 import org.chromium.base.task.PostTask;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.chrome.browser.actor.ActorTaskId;
 import org.chromium.chrome.browser.actor.BackgroundPoolTab;
 import org.chromium.chrome.browser.actor.BackgroundTabPool;
 import org.chromium.chrome.browser.actor.ColdBackgroundTab;
@@ -42,6 +40,7 @@ import org.chromium.chrome.browser.app.tabmodel.TabCacheManager;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabId;
+import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabState;
 import org.chromium.chrome.browser.tab.TabStateAttributes;
 import org.chromium.chrome.browser.tab.TabStateAttributes.DirtinessState;
@@ -53,7 +52,6 @@ import org.chromium.chrome.browser.tabmodel.TabModel;
 
 import java.nio.ByteBuffer;
 import java.util.Collections;
-import java.util.List;
 import java.util.Set;
 
 /** Unit tests for {@link BackgroundTabPool}. */
@@ -64,7 +62,6 @@ public class BackgroundTabPoolTest {
     private static final @TabId int TAB_ID_2 = 102;
     private static final @TabId int PLACEHOLDER_ID = 999;
     private static final @TabId int PLACEHOLDER_ID_2 = 998;
-    private static final @ActorTaskId int TASK_ID = 555;
 
     public final @Rule MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -97,18 +94,6 @@ public class BackgroundTabPoolTest {
         assertEquals(PROFILE_TOKEN, mPool.getProfileToken());
     }
 
-    @Test(expected = AssertionError.class)
-    public void testAddDestroyedTabThrowsAssertion() {
-        Tab tab = createMockTab(TAB_ID_1);
-        when(tab.isDestroyed()).thenReturn(true);
-        new LiveBackgroundTab(
-                mPool,
-                tab,
-                PLACEHOLDER_ID,
-                /* taskId= */ null,
-                /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX);
-    }
-
     @Test
     public void testAddAndGetLiveTab() {
         Tab tab = createMockTab(TAB_ID_1);
@@ -120,14 +105,12 @@ public class BackgroundTabPoolTest {
                         mPool,
                         tab,
                         PLACEHOLDER_ID,
-                        /* taskId= */ 42,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX);
         mPool.addLiveTab(liveTab);
 
         assertFalse(mPool.isEmpty());
-        assertEquals(1, mPool.getLiveTabCount());
         assertSame(liveTab, mPool.getLiveTab(TAB_ID_1));
-        assertTrue(mPool.hasPlaceholder(PLACEHOLDER_ID));
+        assertTrue(mPool.getAllPlaceholderTabIds().contains(PLACEHOLDER_ID));
 
         Set<@TabId Integer> allIds = mPool.getAllTabIds();
         assertEquals(1, allIds.size());
@@ -152,7 +135,6 @@ public class BackgroundTabPoolTest {
                         mPool,
                         tab1,
                         PLACEHOLDER_ID,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX);
         mPool.addLiveTab(liveTab1);
 
@@ -161,7 +143,6 @@ public class BackgroundTabPoolTest {
                         mPool,
                         tab2,
                         PLACEHOLDER_ID,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX);
         AssertionError error = assertThrows(AssertionError.class, () -> mPool.addLiveTab(liveTab2));
         assertTrue(
@@ -179,7 +160,6 @@ public class BackgroundTabPoolTest {
                         mPool,
                         tab,
                         PLACEHOLDER_ID,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX);
         mPool.addLiveTab(liveTab);
 
@@ -208,7 +188,6 @@ public class BackgroundTabPoolTest {
                         mPool,
                         tab,
                         Tab.INVALID_TAB_ID,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX);
         mPool.addLiveTab(liveTab);
 
@@ -238,7 +217,6 @@ public class BackgroundTabPoolTest {
                         firstPool,
                         tab,
                         PLACEHOLDER_ID,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
         firstPool.onTabStateDirtinessChanged(tab, DirtinessState.DIRTY);
         mExecutor.runAll();
@@ -246,14 +224,17 @@ public class BackgroundTabPoolTest {
 
         BackgroundTabPool secondPool = new BackgroundTabPool(PROFILE_TOKEN, mOnEmptyCallback);
         Tab createdTab = createMockTab(TAB_ID_1);
-        when(mTabCreator.createFrozenTab(any(), eq(TAB_ID_1), eq(0))).thenReturn(createdTab);
+        when(mTabCreator.createFrozenTab(
+                        any(), eq(TAB_ID_1), eq(0), eq(TabLaunchType.FROM_RESTORE)))
+                .thenReturn(createdTab);
 
         BackgroundPoolTab coldLoaded = secondPool.loadTabByPlaceholderId(PLACEHOLDER_ID);
         assertNotNull(coldLoaded);
         assertTrue(coldLoaded instanceof ColdBackgroundTab);
 
         coldLoaded.attachTab(mTabModel, 0);
-        verify(mTabCreator).createFrozenTab(any(), eq(TAB_ID_1), eq(0));
+        verify(mTabCreator)
+                .createFrozenTab(any(), eq(TAB_ID_1), eq(0), eq(TabLaunchType.FROM_RESTORE));
     }
 
     @Test
@@ -268,7 +249,6 @@ public class BackgroundTabPoolTest {
                         firstPool,
                         tab,
                         PLACEHOLDER_ID,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
         firstPool.onTabStateDirtinessChanged(tab, DirtinessState.DIRTY);
         mExecutor.runAll();
@@ -276,7 +256,9 @@ public class BackgroundTabPoolTest {
 
         BackgroundTabPool secondPool = new BackgroundTabPool(PROFILE_TOKEN, mOnEmptyCallback);
         Tab createdTab = createMockTab(TAB_ID_1);
-        when(mTabCreator.createFrozenTab(any(), eq(TAB_ID_1), eq(0))).thenReturn(createdTab);
+        when(mTabCreator.createFrozenTab(
+                        any(), eq(TAB_ID_1), eq(0), eq(TabLaunchType.FROM_RESTORE)))
+                .thenReturn(createdTab);
 
         BackgroundPoolTab coldLoaded = secondPool.loadTabByOriginalId(TAB_ID_1);
         assertNotNull(coldLoaded);
@@ -284,7 +266,8 @@ public class BackgroundTabPoolTest {
         assertEquals(PLACEHOLDER_ID, coldLoaded.getPlaceholderTabId());
 
         coldLoaded.attachTab(mTabModel, 0);
-        verify(mTabCreator).createFrozenTab(any(), eq(TAB_ID_1), eq(0));
+        verify(mTabCreator)
+                .createFrozenTab(any(), eq(TAB_ID_1), eq(0), eq(TabLaunchType.FROM_RESTORE));
     }
 
     @Test
@@ -299,7 +282,6 @@ public class BackgroundTabPoolTest {
                         firstPool,
                         tab,
                         PLACEHOLDER_ID,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
         firstPool.onTabStateDirtinessChanged(tab, DirtinessState.DIRTY);
         mExecutor.runAll();
@@ -307,31 +289,12 @@ public class BackgroundTabPoolTest {
 
         BackgroundTabPool secondPool = new BackgroundTabPool(PROFILE_TOKEN, mOnEmptyCallback);
         assertFalse(secondPool.isEmpty());
-        assertEquals(0, secondPool.getLiveTabCount());
+        assertNull(secondPool.getLiveTab(TAB_ID_1));
         assertEquals(1, secondPool.getAllPlaceholderTabIds().size());
 
         secondPool.removeTabById(TAB_ID_1);
         assertTrue(secondPool.isEmpty());
         assertTrue(secondPool.getAllPlaceholderTabIds().isEmpty());
-    }
-
-    @Test
-    public void testAttachLiveBackgroundTabTwice_throwsAssertionError() {
-        Tab tab = createMockTab(TAB_ID_1);
-        TabState tabState = createMockTabState();
-        TabStateExtractor.setTabStateForTesting(TAB_ID_1, tabState);
-
-        LiveBackgroundTab liveTab =
-                new LiveBackgroundTab(
-                        mPool,
-                        tab,
-                        PLACEHOLDER_ID,
-                        /* taskId= */ null,
-                        /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX);
-        mPool.addLiveTab(liveTab);
-
-        liveTab.attachTab(mTabModel, 0);
-        assertThrows(AssertionError.class, () -> liveTab.attachTab(mTabModel, 0));
     }
 
     @Test
@@ -345,7 +308,6 @@ public class BackgroundTabPoolTest {
                         mPool,
                         tab,
                         PLACEHOLDER_ID,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
         mPool.onTabStateDirtinessChanged(tab, DirtinessState.DIRTY);
         mExecutor.runAll();
@@ -360,45 +322,11 @@ public class BackgroundTabPoolTest {
 
         assertNull(mPool.getLiveTab(TAB_ID_1));
         assertTrue(mPool.getAllTabIds().isEmpty());
-        assertFalse(mPool.hasPlaceholder(PLACEHOLDER_ID));
+        assertFalse(mPool.getAllPlaceholderTabIds().contains(PLACEHOLDER_ID));
         assertNull(mPool.loadTabByPlaceholderId(PLACEHOLDER_ID));
         assertEquals(
                 Tab.INVALID_TAB_ID,
                 mPool.getAssociationStoreForTesting().getPlaceholderTabId(TAB_ID_1));
-    }
-
-    @Test
-    public void testLiveBackgroundTab_staticMarkDirtyTriggersSave() {
-        Tab tab = createMockTab(TAB_ID_1);
-        TabState tabState = createMockTabState();
-        TabStateExtractor.setTabStateForTesting(TAB_ID_1, tabState);
-        TabStateAttributesRegistry.createAttributesForTab(
-                tab, BackgroundTabPool.class, TabCreationState.FROZEN_ON_RESTORE);
-
-        LiveBackgroundTab liveTab =
-                new LiveBackgroundTab(
-                        mPool,
-                        tab,
-                        PLACEHOLDER_ID,
-                        TASK_ID,
-                        /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX);
-        mPool.addLiveTab(liveTab);
-        mExecutor.runAll();
-
-        // Calling static LiveBackgroundTab.markDirty(tab) triggers save via TabStateAttributes
-        // observer
-        LiveBackgroundTab.markDirty(tab);
-        mExecutor.runAll();
-
-        // Verify state is persisted by loading cold from a new pool
-        mPool.destroy();
-        BackgroundTabPool coldPool = new BackgroundTabPool(PROFILE_TOKEN, mOnEmptyCallback);
-        Tab createdTab = createMockTab(TAB_ID_1);
-        when(mTabCreator.createFrozenTab(any(), eq(TAB_ID_1), eq(0))).thenReturn(createdTab);
-
-        BackgroundPoolTab coldLoaded = coldPool.loadTabByPlaceholderId(PLACEHOLDER_ID);
-        assertNotNull(coldLoaded);
-        assertTrue(coldLoaded instanceof ColdBackgroundTab);
     }
 
     @Test
@@ -414,16 +342,14 @@ public class BackgroundTabPoolTest {
                         mPool,
                         tab,
                         PLACEHOLDER_ID,
-                        TASK_ID,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX);
         mPool.addLiveTab(liveTab);
         mExecutor.runAll();
 
-        // Calling markDirty() directly triggers save via TabStateAttributes observer
-        liveTab.markDirty();
+        // Marking the tab dirty triggers a save via the TabStateAttributes observer.
+        LiveBackgroundTab.markDirty(tab);
         mExecutor.runAll();
 
-        // Verify that saveTabToCache cleared the dirtiness state on TabStateAttributes
         TabStateAttributes attributes =
                 TabStateAttributesRegistry.getAttributesFor(tab, BackgroundTabPool.class);
         assertNotNull(attributes);
@@ -433,7 +359,9 @@ public class BackgroundTabPoolTest {
         mPool.destroy();
         BackgroundTabPool coldPool = new BackgroundTabPool(PROFILE_TOKEN, mOnEmptyCallback);
         Tab createdTab = createMockTab(TAB_ID_1);
-        when(mTabCreator.createFrozenTab(any(), eq(TAB_ID_1), eq(0))).thenReturn(createdTab);
+        when(mTabCreator.createFrozenTab(
+                        any(), eq(TAB_ID_1), eq(0), eq(TabLaunchType.FROM_RESTORE)))
+                .thenReturn(createdTab);
 
         BackgroundPoolTab coldLoaded = coldPool.loadTabByPlaceholderId(PLACEHOLDER_ID);
         assertNotNull(coldLoaded);
@@ -451,39 +379,15 @@ public class BackgroundTabPoolTest {
                         mPool,
                         tab,
                         PLACEHOLDER_ID,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
         assertFalse(mPool.isEmpty());
 
         mPool.removeTabById(TAB_ID_1);
         assertTrue(mPool.isEmpty());
-        assertEquals(0, mPool.getLiveTabCount());
-        assertFalse(mPool.hasPlaceholder(PLACEHOLDER_ID));
+        assertFalse(mPool.getAllPlaceholderTabIds().contains(PLACEHOLDER_ID));
 
         ShadowLooper.idleMainLooper();
         verify(mOnEmptyCallback).run();
-    }
-
-    @Test
-    public void testRemoveTabById() {
-        Tab tab = createMockTab(TAB_ID_1);
-        TabState tabState = createMockTabState();
-        TabStateExtractor.setTabStateForTesting(TAB_ID_1, tabState);
-
-        mPool.addLiveTab(
-                new LiveBackgroundTab(
-                        mPool,
-                        tab,
-                        PLACEHOLDER_ID,
-                        /* taskId= */ null,
-                        /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
-        assertEquals(1, mPool.getLiveTabCount());
-        assertTrue(mPool.hasPlaceholder(PLACEHOLDER_ID));
-
-        mPool.removeTabById(TAB_ID_1);
-        assertEquals(0, mPool.getLiveTabCount());
-        assertFalse(mPool.hasPlaceholder(PLACEHOLDER_ID));
-        assertTrue(mPool.isEmpty());
     }
 
     @Test
@@ -493,17 +397,11 @@ public class BackgroundTabPoolTest {
         TabStateExtractor.setTabStateForTesting(TAB_ID_1, tabState);
 
         LiveBackgroundTab liveTab =
-                new LiveBackgroundTab(
-                        mPool,
-                        tab,
-                        Tab.INVALID_TAB_ID,
-                        /* taskId= */ null,
-                        /* originalTabIndex= */ 0);
+                new LiveBackgroundTab(mPool, tab, Tab.INVALID_TAB_ID, /* originalTabIndex= */ 0);
         mPool.addLiveTab(liveTab);
 
-        assertEquals(1, mPool.getLiveTabCount());
         assertSame(liveTab, mPool.getLiveTab(TAB_ID_1));
-        assertFalse(mPool.hasPlaceholder(Tab.INVALID_TAB_ID));
+        assertTrue(mPool.getAllPlaceholderTabIds().isEmpty());
 
         mPool.removeTabById(TAB_ID_1);
         assertTrue(mPool.isEmpty());
@@ -540,45 +438,6 @@ public class BackgroundTabPoolTest {
     }
 
     @Test
-    public void testClearAll() {
-        Tab tab1 = createMockTab(TAB_ID_1);
-        Tab tab2 = createMockTab(TAB_ID_2);
-        TabState tabState1 = createMockTabState();
-        TabState tabState2 = createMockTabState();
-        TabStateExtractor.setTabStateForTesting(TAB_ID_1, tabState1);
-        TabStateExtractor.setTabStateForTesting(TAB_ID_2, tabState2);
-
-        mPool.addLiveTab(
-                new LiveBackgroundTab(
-                        mPool,
-                        tab1,
-                        PLACEHOLDER_ID,
-                        /* taskId= */ null,
-                        /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
-        mPool.addLiveTab(
-                new LiveBackgroundTab(
-                        mPool,
-                        tab2,
-                        PLACEHOLDER_ID_2,
-                        /* taskId= */ null,
-                        /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
-        mExecutor.runAll();
-
-        mPool.clearAll();
-        mExecutor.runAll();
-
-        assertNull(mPool.getLiveTab(TAB_ID_1));
-        assertNull(mPool.getLiveTab(TAB_ID_2));
-        assertTrue(mPool.getAllTabIds().isEmpty());
-        assertTrue(mPool.getAllPlaceholderTabIds().isEmpty());
-        assertNull(mPool.loadTabByPlaceholderId(PLACEHOLDER_ID));
-        assertNull(mPool.loadTabByPlaceholderId(PLACEHOLDER_ID_2));
-        assertEquals(
-                Tab.INVALID_TAB_ID,
-                mPool.getAssociationStoreForTesting().getPlaceholderTabId(TAB_ID_1));
-    }
-
-    @Test
     public void testDestroyDoesNotTriggerOnEmptyCallback() {
         Tab tab = createMockTab(TAB_ID_1);
         TabState tabState = createMockTabState();
@@ -589,7 +448,6 @@ public class BackgroundTabPoolTest {
                         mPool,
                         tab,
                         PLACEHOLDER_ID,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
         mExecutor.runAll();
 
@@ -601,10 +459,9 @@ public class BackgroundTabPoolTest {
 
         BackgroundTabPool secondPool = new BackgroundTabPool(PROFILE_TOKEN, mOnEmptyCallback);
         Tab createdTab = createMockTab(TAB_ID_1);
-        when(mTabCreator.createFrozenTab(any(), eq(TAB_ID_1), eq(0))).thenReturn(createdTab);
-
-        secondPool.prefetchTabs(List.of(TAB_ID_1));
-        mExecutor.runAll();
+        when(mTabCreator.createFrozenTab(
+                        any(), eq(TAB_ID_1), eq(0), eq(TabLaunchType.FROM_RESTORE)))
+                .thenReturn(createdTab);
 
         BackgroundPoolTab coldLoaded = secondPool.loadTabByPlaceholderId(PLACEHOLDER_ID);
         assertNotNull(coldLoaded);
@@ -622,7 +479,6 @@ public class BackgroundTabPoolTest {
                         mPool,
                         tab,
                         PLACEHOLDER_ID,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
         mPool.destroy();
 
@@ -631,62 +487,24 @@ public class BackgroundTabPoolTest {
                         mPool,
                         tab,
                         PLACEHOLDER_ID,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX);
-        List<@TabId Integer> tabIds = List.of(TAB_ID_1);
 
         assertThrows(AssertionError.class, () -> mPool.destroy());
         assertThrows(AssertionError.class, () -> mPool.getProfileToken());
         assertThrows(AssertionError.class, () -> mPool.addLiveTab(newLiveTab));
         assertThrows(AssertionError.class, () -> mPool.loadTabByPlaceholderId(PLACEHOLDER_ID));
         assertThrows(AssertionError.class, () -> mPool.loadTabByOriginalId(TAB_ID_1));
-        assertThrows(AssertionError.class, () -> mPool.prefetchTabs(tabIds));
         assertThrows(AssertionError.class, () -> mPool.isEmpty());
-        assertThrows(AssertionError.class, () -> mPool.getLiveTabCount());
         assertThrows(AssertionError.class, () -> mPool.getLiveTab(TAB_ID_1));
         assertThrows(AssertionError.class, () -> mPool.getAllTabIds());
         assertThrows(AssertionError.class, () -> mPool.getAllPlaceholderTabIds());
         assertThrows(AssertionError.class, () -> mPool.claimTabIdsWithoutPlaceholders());
-        assertThrows(AssertionError.class, () -> mPool.hasPlaceholder(PLACEHOLDER_ID));
         assertThrows(AssertionError.class, () -> mPool.removeTabById(TAB_ID_1));
-        assertThrows(AssertionError.class, () -> mPool.clearAll());
         assertThrows(AssertionError.class, () -> mPool.cleanupPostRestore());
         assertThrows(AssertionError.class, () -> mPool.getAssociationStoreForTesting());
         assertThrows(
                 AssertionError.class,
                 () -> mPool.onTabStateDirtinessChanged(tab, DirtinessState.DIRTY));
-    }
-
-    @Test
-    public void testPrefetchTabs() {
-        Tab tab1 = createMockTab(TAB_ID_1);
-        Tab tab2 = createMockTab(TAB_ID_2);
-        TabState tabState1 = createMockTabState();
-        TabState tabState2 = createMockTabState();
-        TabStateExtractor.setTabStateForTesting(TAB_ID_1, tabState1);
-        TabStateExtractor.setTabStateForTesting(TAB_ID_2, tabState2);
-
-        BackgroundTabPool firstPool = new BackgroundTabPool(PROFILE_TOKEN, mOnEmptyCallback);
-        firstPool.addLiveTab(
-                new LiveBackgroundTab(
-                        firstPool,
-                        tab1,
-                        PLACEHOLDER_ID,
-                        /* taskId= */ null,
-                        /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
-        firstPool.addLiveTab(
-                new LiveBackgroundTab(
-                        firstPool,
-                        tab2,
-                        PLACEHOLDER_ID_2,
-                        /* taskId= */ null,
-                        /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
-        mExecutor.runAll();
-        firstPool.destroy();
-
-        BackgroundTabPool secondPool = new BackgroundTabPool(PROFILE_TOKEN, mOnEmptyCallback);
-        secondPool.prefetchTabs(List.of(TAB_ID_1, TAB_ID_2));
-        mExecutor.runAll();
     }
 
     @Test
@@ -705,7 +523,6 @@ public class BackgroundTabPoolTest {
                         prePool,
                         tab2,
                         PLACEHOLDER_ID_2,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
         prePool.onTabStateDirtinessChanged(tab2, DirtinessState.DIRTY);
         mExecutor.runAll();
@@ -717,7 +534,6 @@ public class BackgroundTabPoolTest {
                         mPool,
                         tab1,
                         PLACEHOLDER_ID,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
         mExecutor.runAll();
 
@@ -725,88 +541,6 @@ public class BackgroundTabPoolTest {
         assertEquals(2, allIds.size());
         assertTrue(allIds.contains(TAB_ID_1));
         assertTrue(allIds.contains(TAB_ID_2));
-    }
-
-    @Test
-    public void testRemoveLiveTabByOriginalId_evictsFromLiveEntriesRetainsCacheAndMapping() {
-        Tab tab = createMockTab(TAB_ID_1);
-        TabState tabState = createMockTabState();
-        TabStateExtractor.setTabStateForTesting(TAB_ID_1, tabState);
-
-        mPool.addLiveTab(
-                new LiveBackgroundTab(
-                        mPool,
-                        tab,
-                        PLACEHOLDER_ID,
-                        TASK_ID,
-                        /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
-        mPool.onTabStateDirtinessChanged(tab, DirtinessState.DIRTY);
-        mExecutor.runAll();
-
-        assertTrue(mPool.getAllTabIds().contains(TAB_ID_1));
-        assertEquals(1, mPool.getLiveTabCount());
-        assertNotNull(mPool.getLiveTab(TAB_ID_1));
-        assertTrue(mPool.hasPlaceholder(PLACEHOLDER_ID));
-
-        mPool.removeLiveTabByOriginalId(TAB_ID_1);
-
-        // In-memory tab is evicted
-        assertNull(mPool.getLiveTab(TAB_ID_1));
-        assertEquals(0, mPool.getLiveTabCount());
-
-        // Cache and placeholder mapping are retained
-        assertTrue(mPool.hasPlaceholder(PLACEHOLDER_ID));
-        assertTrue(mPool.getAllTabIds().contains(TAB_ID_1));
-        assertEquals(
-                PLACEHOLDER_ID,
-                mPool.getAssociationStoreForTesting().getPlaceholderTabId(TAB_ID_1));
-
-        // Loading the tab degrades transparently to cold restore
-        Tab createdTab = createMockTab(TAB_ID_1);
-        when(mTabCreator.createFrozenTab(any(), eq(TAB_ID_1), eq(0))).thenReturn(createdTab);
-        BackgroundPoolTab coldLoaded = mPool.loadTabByPlaceholderId(PLACEHOLDER_ID);
-        assertNotNull(coldLoaded);
-        assertTrue(coldLoaded instanceof ColdBackgroundTab);
-
-        coldLoaded.attachTab(mTabModel, 0);
-        verify(mTabCreator).createFrozenTab(any(), eq(TAB_ID_1), eq(0));
-    }
-
-    @Test
-    public void testRemoveLiveTabByOriginalId_callsNotifyIfEmptiedWhenLiveEntriesEmptied() {
-        Tab tab = createMockTab(TAB_ID_1);
-        TabState tabState = createMockTabState();
-        TabStateExtractor.setTabStateForTesting(TAB_ID_1, tabState);
-
-        BackgroundTabPool spyPool = spy(mPool);
-        spyPool.addLiveTab(
-                new LiveBackgroundTab(
-                        spyPool,
-                        tab,
-                        PLACEHOLDER_ID,
-                        TASK_ID,
-                        /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
-        assertEquals(1, spyPool.getLiveTabCount());
-
-        spyPool.removeLiveTabByOriginalId(TAB_ID_1);
-        assertEquals(0, spyPool.getLiveTabCount());
-
-        verify(spyPool).notifyIfEmptied();
-    }
-
-    @Test
-    public void testRemoveLiveTabByOriginalId_whenDestroyed_throwsAssertion() {
-        Tab tab = createMockTab(TAB_ID_1);
-        mPool.addLiveTab(
-                new LiveBackgroundTab(
-                        mPool,
-                        tab,
-                        PLACEHOLDER_ID,
-                        TASK_ID,
-                        /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
-        mPool.destroy();
-
-        assertThrows(AssertionError.class, () -> mPool.removeLiveTabByOriginalId(TAB_ID_1));
     }
 
     @Test
@@ -824,7 +558,6 @@ public class BackgroundTabPoolTest {
                         mPool,
                         tab1,
                         PLACEHOLDER_ID,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
         // tab2 does not have a placeholder
         mPool.addLiveTab(
@@ -832,7 +565,6 @@ public class BackgroundTabPoolTest {
                         mPool,
                         tab2,
                         Tab.INVALID_TAB_ID,
-                        /* taskId= */ null,
                         /* originalTabIndex= */ TabModel.INVALID_TAB_INDEX));
 
         // Live entries without placeholders are returned by claimTabIdsWithoutPlaceholders.

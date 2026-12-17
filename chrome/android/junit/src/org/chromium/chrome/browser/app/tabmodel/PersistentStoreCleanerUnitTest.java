@@ -5,9 +5,11 @@
 package org.chromium.chrome.browser.app.tabmodel;
 
 import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
@@ -37,6 +39,7 @@ import org.chromium.chrome.browser.app.tabmodel.TabStateStore.TabStateStoreClean
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabArchiveSettings;
 import org.chromium.chrome.browser.tab.TabStateStorageService;
@@ -48,6 +51,7 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorBase;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorObserver;
 import org.chromium.chrome.browser.tabmodel.TabPersistentStoreImpl.TabPersistentStoreImplCleaner;
+import org.chromium.chrome.browser.tabmodel.TabbedModeTabPersistencePolicy;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
 
 import java.util.Collections;
@@ -76,6 +80,8 @@ public class PersistentStoreCleanerUnitTest {
     @Mock private Destroyable mLease;
 
     @Mock private TabContentManager mTabContentManager;
+    @Mock private TabContentManager mSecondTabContentManager;
+    @Mock private TabContentManager mDestroyedTabContentManager;
     @Mock private TabWindowManager mTabWindowManager;
     @Mock private TabModelSelector mArchivedTabModelSelector;
     @Mock private TabModelSelector mTabModelSelector;
@@ -86,6 +92,7 @@ public class PersistentStoreCleanerUnitTest {
     @Mock private TabModel mCustomTabModel;
     @Mock private Tab mCustomTab;
     @Mock private TabStateStorageService mTabStateStorageService;
+    @Mock private TabbedModeTabPersistencePolicy mPersistencePolicy;
 
     @Captor private ArgumentCaptor<TabWindowManager.Observer> mObserverCaptor;
     @Captor private ArgumentCaptor<TabModelSelectorObserver> mSelectorObserverCaptor;
@@ -105,7 +112,9 @@ public class PersistentStoreCleanerUnitTest {
         when(mArchivedTabModelOrchestrator.acquireLease(anyInt())).thenReturn(mLease);
         when(mArchivedTabModelOrchestrator.isTabModelInitialized()).thenReturn(true);
 
-        mCleaner = new PersistentStoreCleaner(mProfile, mTabStateStoreCleaner, mLegacyStoreCleaner);
+        mCleaner =
+                PersistentStoreCleaner.createForTesting(
+                        mProfile, mTabStateStoreCleaner, mLegacyStoreCleaner, mPersistencePolicy);
 
         TabWindowManagerSingleton.setTabWindowManagerForTesting(mTabWindowManager);
 
@@ -163,7 +172,7 @@ public class PersistentStoreCleanerUnitTest {
         verify(mTabStateStorageService).clearAllWindowsExcept(mWindowTagsCaptor.capture());
         List<String> windowTags = mWindowTagsCaptor.getValue();
         assertArrayEquals(
-                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "1", "2"},
+                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "1", "Custom_2"},
                 windowTags.toArray());
     }
 
@@ -182,6 +191,7 @@ public class PersistentStoreCleanerUnitTest {
 
         verify(mTabWindowManager).addObserver(mObserverCaptor.capture());
         TabWindowManager.Observer observer = mObserverCaptor.getValue();
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(true);
         observer.onAllTabModelStateInitialized();
 
         assertNotNull(mCleaner.getArchivedTabsLeaseForTesting());
@@ -197,7 +207,7 @@ public class PersistentStoreCleanerUnitTest {
         verify(mTabStateStorageService).clearAllWindowsExcept(mWindowTagsCaptor.capture());
         List<String> windowTags = mWindowTagsCaptor.getValue();
         assertArrayEquals(
-                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "1", "2"},
+                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "1", "Custom_2"},
                 windowTags.toArray());
 
         verify(mLease).destroy();
@@ -270,7 +280,7 @@ public class PersistentStoreCleanerUnitTest {
         verify(mTabStateStorageService).clearAllWindowsExcept(mWindowTagsCaptor.capture());
         List<String> windowTags = mWindowTagsCaptor.getValue();
         assertArrayEquals(
-                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "1", "2"},
+                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "1", "Custom_2"},
                 windowTags.toArray());
         verify(mLease).destroy();
         assertNull(mCleaner.getArchivedTabsLeaseForTesting());
@@ -356,7 +366,8 @@ public class PersistentStoreCleanerUnitTest {
         verify(mTabStateStorageService).clearAllWindowsExcept(mWindowTagsCaptor.capture());
         List<String> windowTags = mWindowTagsCaptor.getValue();
         assertArrayEquals(
-                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "2"}, windowTags.toArray());
+                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "Custom_2"},
+                windowTags.toArray());
 
         assertNull(mCleaner.getArchivedTabsLeaseForTesting());
         assertFalse(mCleaner.hasUnusedDataDepsForTesting());
@@ -381,7 +392,7 @@ public class PersistentStoreCleanerUnitTest {
         verify(mTabStateStorageService).clearAllWindowsExcept(mWindowTagsCaptor.capture());
         List<String> windowTags = mWindowTagsCaptor.getValue();
         assertArrayEquals(
-                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "1", "2"},
+                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "1", "Custom_2"},
                 windowTags.toArray());
         assertNull(mCleaner.getArchivedTabsLeaseForTesting());
     }
@@ -403,7 +414,7 @@ public class PersistentStoreCleanerUnitTest {
         verify(mTabStateStorageService).clearAllWindowsExcept(mWindowTagsCaptor.capture());
         List<String> windowTags = mWindowTagsCaptor.getValue();
         assertArrayEquals(
-                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "1", "2"},
+                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "1", "Custom_2"},
                 windowTags.toArray());
     }
 
@@ -436,6 +447,7 @@ public class PersistentStoreCleanerUnitTest {
         ArchivedTabModelOrchestrator.setInstanceForTesting(mArchivedTabModelOrchestrator);
         verify(mTabWindowManager).addObserver(mObserverCaptor.capture());
         TabWindowManager.Observer observer = mObserverCaptor.getValue();
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(true);
         observer.onAllTabModelStateInitialized();
 
         assertNotNull(mCleaner.getArchivedTabsLeaseForTesting());
@@ -467,7 +479,7 @@ public class PersistentStoreCleanerUnitTest {
         verify(mTabStateStorageService).clearAllWindowsExcept(mWindowTagsCaptor.capture());
         List<String> windowTags = mWindowTagsCaptor.getValue();
         assertArrayEquals(
-                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "1", "2"},
+                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "1", "Custom_2"},
                 windowTags.toArray());
         verify(mLease).destroy();
         assertNull(mCleaner.getArchivedTabsLeaseForTesting());
@@ -595,5 +607,210 @@ public class PersistentStoreCleanerUnitTest {
 
         verify(mLegacyStoreCleaner).clearState(any(), any());
         verify(mTabStateStoreCleaner, never()).clearState(any());
+    }
+
+    @Test
+    public void testRemoveTabContentManager_RemovesOnlyManager_CleansUnusedDeps() {
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(false);
+
+        mCleaner.scheduleCleanUnusedData(mTabContentManager);
+        assertTrue(mCleaner.hasUnusedDataDepsForTesting());
+
+        verify(mTabWindowManager).addObserver(mObserverCaptor.capture());
+        TabWindowManager.Observer observer = mObserverCaptor.getValue();
+
+        mCleaner.removeTabContentManager(mTabContentManager);
+        assertFalse(mCleaner.hasUnusedDataDepsForTesting());
+        verify(mTabWindowManager).removeObserver(observer);
+    }
+
+    @Test
+    public void testRemoveTabContentManager_MultipleManagers() {
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(false);
+
+        mCleaner.scheduleCleanUnusedData(mTabContentManager);
+        mCleaner.scheduleCleanUnusedData(mSecondTabContentManager);
+        assertTrue(mCleaner.hasUnusedDataDepsForTesting());
+
+        mCleaner.removeTabContentManager(mTabContentManager);
+        assertTrue(mCleaner.hasUnusedDataDepsForTesting());
+
+        mCleaner.removeTabContentManager(mSecondTabContentManager);
+        assertFalse(mCleaner.hasUnusedDataDepsForTesting());
+    }
+
+    @Test
+    public void testScheduleCleanUnusedData_PrunesDestroyedManagers() {
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(false);
+        when(mDestroyedTabContentManager.isDestroyed()).thenReturn(true);
+
+        mCleaner.scheduleCleanUnusedData(mDestroyedTabContentManager);
+        mCleaner.scheduleCleanUnusedData(mTabContentManager);
+        assertTrue(mCleaner.hasUnusedDataDepsForTesting());
+
+        mCleaner.removeTabContentManager(mTabContentManager);
+        assertFalse(mCleaner.hasUnusedDataDepsForTesting());
+    }
+
+    @Test
+    public void testCleanUnusedWindows_IgnoresStaleDepsAfterRemove() {
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(true);
+
+        mCleaner.scheduleCleanUnusedData(mTabContentManager);
+        assertTrue(mCleaner.hasUnusedDataDepsForTesting());
+
+        mCleaner.removeTabContentManager(mTabContentManager);
+        assertFalse(mCleaner.hasUnusedDataDepsForTesting());
+
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(false);
+        mCleaner.scheduleCleanUnusedData(mSecondTabContentManager);
+        assertTrue(mCleaner.hasUnusedDataDepsForTesting());
+
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        assertTrue(mCleaner.hasUnusedDataDepsForTesting());
+    }
+
+    @Test
+    public void testRemoveTabContentManager_RemovesSelectorObserverAndIgnoresStaleCallback() {
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(true);
+        when(mTabModelSelector.isTabStateInitialized()).thenReturn(false);
+
+        mCleaner.scheduleCleanUnusedData(mTabContentManager);
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+
+        verify(mTabModelSelector).addObserver(mSelectorObserverCaptor.capture());
+        TabModelSelectorObserver staleObserver = mSelectorObserverCaptor.getValue();
+
+        mCleaner.removeTabContentManager(mTabContentManager);
+        assertFalse(mCleaner.hasUnusedDataDepsForTesting());
+        verify(mTabModelSelector).removeObserver(staleObserver);
+
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(false);
+        mCleaner.scheduleCleanUnusedData(mSecondTabContentManager);
+        assertTrue(mCleaner.hasUnusedDataDepsForTesting());
+        assertNull(mCleaner.getArchivedTabsLeaseForTesting());
+
+        staleObserver.onTabStateInitialized();
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        assertNull(mCleaner.getArchivedTabsLeaseForTesting());
+        assertTrue(mCleaner.hasUnusedDataDepsForTesting());
+    }
+
+    @Test
+    public void testPersistentStoreCleanerFactory_getIfInstantiatedForProfile() {
+        PersistentStoreCleanerFactory.setForTesting(null);
+        when(mProfile.getOriginalProfile()).thenReturn(mProfile);
+        assertNull(PersistentStoreCleanerFactory.getIfInstantiatedForProfile(mProfile));
+
+        PersistentStoreCleaner cleaner = PersistentStoreCleanerFactory.getForProfile(mProfile);
+        assertEquals(cleaner, PersistentStoreCleanerFactory.getIfInstantiatedForProfile(mProfile));
+
+        when(mProfile.shutdownStarted()).thenReturn(true);
+        assertNull(PersistentStoreCleanerFactory.getIfInstantiatedForProfile(mProfile));
+        assertNull(PersistentStoreCleanerFactory.getIfInstantiatedForProfile(null));
+        ProfileManager.onProfileDestroyed(mProfile);
+    }
+
+    @Test
+    public void testDestroy_CleansUnusedDepsAndIgnoresSubsequentSchedule() {
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(false);
+        when(mTabModelSelector.isTabStateInitialized()).thenReturn(false);
+
+        mCleaner.scheduleCleanUnusedData(mTabContentManager);
+        verify(mTabWindowManager).addObserver(mObserverCaptor.capture());
+        TabWindowManager.Observer windowObserver = mObserverCaptor.getValue();
+
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(true);
+        windowObserver.onAllTabModelStateInitialized();
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        assertNotNull(mCleaner.getArchivedTabsLeaseForTesting());
+        verify(mTabModelSelector).addObserver(mSelectorObserverCaptor.capture());
+        TabModelSelectorObserver selectorObserver = mSelectorObserverCaptor.getValue();
+
+        mCleaner.destroy();
+        assertFalse(mCleaner.hasUnusedDataDepsForTesting());
+        verify(mTabWindowManager).removeObserver(windowObserver);
+        verify(mTabModelSelector).removeObserver(selectorObserver);
+        verify(mLease).destroy();
+
+        mCleaner.scheduleCleanUnusedData(mSecondTabContentManager);
+        assertFalse(mCleaner.hasUnusedDataDepsForTesting());
+    }
+
+    @Test
+    public void testProfileDestroyed_DestroysCleanerAndReleasesDeps() {
+        PersistentStoreCleanerFactory.setForTesting(null);
+        when(mProfile.getOriginalProfile()).thenReturn(mProfile);
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(true);
+        when(mTabModelSelector.isTabStateInitialized()).thenReturn(false);
+
+        PersistentStoreCleaner cleaner = PersistentStoreCleanerFactory.getForProfile(mProfile);
+        cleaner.scheduleCleanUnusedData(mTabContentManager);
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        assertTrue(cleaner.hasUnusedDataDepsForTesting());
+        assertNotNull(cleaner.getArchivedTabsLeaseForTesting());
+        verify(mTabModelSelector).addObserver(mSelectorObserverCaptor.capture());
+
+        ProfileManager.onProfileDestroyed(mProfile);
+
+        assertFalse(cleaner.hasUnusedDataDepsForTesting());
+        verify(mTabModelSelector).removeObserver(mSelectorObserverCaptor.getValue());
+        verify(mLease).destroy();
+        assertNull(PersistentStoreCleanerFactory.getIfInstantiatedForProfile(mProfile));
+    }
+
+    @Test
+    public void
+            testCleanUnusedWindows_AllTabStateBecomesUninitializedBeforeRun_DefersUntilReinitialized() {
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(true);
+
+        mCleaner.scheduleCleanUnusedData(mTabContentManager);
+        assertNotNull(mCleaner.getArchivedTabsLeaseForTesting());
+
+        // Simulate a sibling window entering Activity.recreate() before the posted cleanup runs.
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(false);
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+
+        verify(mTabContentManager, never()).removeAllTabThumbnailsExceptForIds(any());
+        verify(mTabStateStorageService, never()).clearAllWindowsExcept(any());
+        verify(mLease, never()).destroy();
+        assertNotNull(mCleaner.getArchivedTabsLeaseForTesting());
+        verify(mTabWindowManager).addObserver(mObserverCaptor.capture());
+        TabWindowManager.Observer observer = mObserverCaptor.getValue();
+
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(true);
+        observer.onAllTabModelStateInitialized();
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+
+        verify(mTabContentManager).removeAllTabThumbnailsExceptForIds(mTabIdsCaptor.capture());
+        assertArrayEquals(
+                new int[] {ARCHIVED_TAB_ID, TAB_ID, CUSTOM_TAB_ID}, mTabIdsCaptor.getValue());
+        verify(mTabStateStorageService).clearAllWindowsExcept(mWindowTagsCaptor.capture());
+        assertArrayEquals(
+                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "1", "Custom_2"},
+                mWindowTagsCaptor.getValue().toArray());
+        verify(mLease).destroy();
+        verify(mTabWindowManager).removeObserver(observer);
+        assertNull(mCleaner.getArchivedTabsLeaseForTesting());
+        assertFalse(mCleaner.hasUnusedDataDepsForTesting());
+    }
+
+    @Test
+    public void testCleanUnusedWindows_CustomTabUsesFormattedWindowTag() {
+        when(mTabWindowManager.isAllTabStateInitialized()).thenReturn(true);
+        when(mTabWindowManager.getTaskIdForCustomTab(mCustomTabModelSelector)).thenReturn(7);
+
+        mCleaner.scheduleCleanUnusedData(mTabContentManager);
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+
+        verify(mTabStateStorageService).clearAllWindowsExcept(mWindowTagsCaptor.capture());
+        assertArrayEquals(
+                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "1", "Custom_7"},
+                mWindowTagsCaptor.getValue().toArray());
+
+        verify(mPersistencePolicy).clearAllWindowsExceptFor(mWindowTagsCaptor.capture());
+        assertArrayEquals(
+                new String[] {TabWindowManager.ARCHIVED_WINDOW_TAG, "1", "Custom_7"},
+                mWindowTagsCaptor.getValue().toArray());
     }
 }

@@ -11,6 +11,7 @@
 #include <string>
 #include <utility>
 
+#include "base/check_op.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
 #include "base/files/file.h"
@@ -96,6 +97,12 @@ zucchini::status::Code MainVerify(MainParams params) {
   return zucchini::VerifyPatch((*params.file_paths)[0]);
 }
 
+zucchini::status::Code MainInfo(MainParams params) {
+  CHECK_EQ(0U, params.file_paths->size());
+  zucchini::PrintInfo(*params.out);
+  return kStatusSuccess;
+}
+
 zucchini::status::Code MainRead(MainParams params) {
   CHECK_EQ(1U, params.file_paths->size());
   WrappedMappedFileReader input((*params.file_paths)[0]);
@@ -161,8 +168,6 @@ zucchini::status::Code MainSuffixArray(MainParams params) {
 
   zucchini::ImageIndex image_index(input.region());
   zucchini::EncodedView view_raw(image_index);
-  std::vector<zucchini::offset_t> sa_raw =
-      zucchini::MakeSuffixArray<zucchini::InducedSuffixSort>(view_raw,
-                                                             size_t(256));
+  zucchini::MakeSuffixArray<zucchini::InducedSuffixSort>(view_raw, size_t(256));
   return kStatusSuccess;
 }

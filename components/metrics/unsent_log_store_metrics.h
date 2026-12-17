@@ -5,7 +5,12 @@
 #ifndef COMPONENTS_METRICS_UNSENT_LOG_STORE_METRICS_H_
 #define COMPONENTS_METRICS_UNSENT_LOG_STORE_METRICS_H_
 
+#include <cstddef>
+#include <optional>
+
+#include "base/containers/span.h"
 #include "base/feature_list.h"
+#include "components/metrics/log_store.h"
 #include "components/metrics/unsent_log_store.h"
 
 namespace metrics {
@@ -46,6 +51,28 @@ class UnsentLogStoreMetrics {
 
   virtual void RecordCompressionRatio(size_t compressed_size,
                                       size_t original_size);
+
+  // Records `count` logs that the store removed before a successful upload
+  // because of `drop_reason`. Does nothing if `count` is 0.
+  virtual void RecordDroppedLogs(UnsentLogDropReason drop_reason, size_t count);
+  void RecordDroppedLog(UnsentLogDropReason drop_reason) {
+    RecordDroppedLogs(drop_reason, 1);
+  }
+
+  // Records a corrupt persisted log list of `dropped_logs_count` entries.
+  void RecordCorruptLogRead(size_t dropped_logs_count);
+
+  // Records the outcome of a trim pass. Each set entry in `drop_reasons` gives
+  // the reason why that log was trimmed, while empty entries were kept. When
+  // `removed_from_memory` is false, the trimmed logs stay in memory and can
+  // still upload in this session.
+  void RecordTrimmedLogs(
+      base::span<const std::optional<UnsentLogDropReason>> drop_reasons,
+      bool removed_from_memory);
+
+  // Records the number of logs that a trim removed from persistent storage
+  // but kept in memory, so that they can still upload in this session.
+  virtual void RecordLogsTrimmedOnDiskOnly(int trimmed_logs_count);
 
   virtual void RecordDroppedLogSize(size_t size);
 

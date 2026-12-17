@@ -94,7 +94,7 @@ webview {
 #loadingPanel #floatingLoading .p1 {
   flex: 1;
   height: 17px;
-  margin-right: 60px;
+  margin-inline-end: 60px;
   margin-top: 4px;
   border-radius: 5px;
 }
@@ -152,11 +152,13 @@ webview {
 }
 
 .panel .header {
-  padding: 12px 20px 12px 12px;
   height: 24px;
   display: flex;
   justify-content: space-between;
   -webkit-app-region: drag;
+  padding-block: 12px;
+  padding-inline-end: 20px;
+  padding-inline-start: 12px;
 }
 
 #loadingPanel .header {
@@ -172,7 +174,7 @@ webview {
 }
 
 .panel .logo {
-  padding: 0 0 0 2px;
+  padding-inline-start: 2px;
 }
 
 /* Adjust brightness of SVG logo */
@@ -234,8 +236,8 @@ webview {
   display: none;
 }
 
-/* GEiC relaunch prompt. */
-#relaunchRequiredPanel {
+/* GEiC Luminous card panels (provider-change notice and GEiC sign-in). */
+.dialog.luminous-panel {
   /* Google Sans Flex only applies where the OS has it installed; Glic doesn't
    * load web fonts. */
   --relaunch-font: 'Google Sans Flex', Roboto, sans-serif;
@@ -251,7 +253,7 @@ webview {
 }
 
 @media (prefers-color-scheme: dark) {
-  #relaunchRequiredPanel {
+  .dialog.luminous-panel {
     --relaunch-accent: #1f3b9b;
     --relaunch-glow-inner: color-mix(in srgb, var(--relaunch-accent) 75%,
         transparent);
@@ -263,13 +265,19 @@ webview {
   }
 }
 
-#relaunchRequiredPanel .container {
+/* Suppress the browser focus ring on the full-panel dialog container itself;
+ * interactive controls inside keep their focus rings. */
+.dialog.luminous-panel:focus-visible {
+  outline: none;
+}
+
+.dialog.luminous-panel .container {
   isolation: isolate;
   position: relative;
 }
 
 /* Soft blue glow along the bottom of the panel, behind the card. */
-#relaunchRequiredPanel .container::before {
+.dialog.luminous-panel .container::before {
   background: radial-gradient(ellipse 110% 45% at 50% 100%,
       var(--relaunch-glow-inner), var(--relaunch-glow-outer) 50%,
       transparent 100%);
@@ -282,12 +290,12 @@ webview {
 
 /* The 16px side padding plus the 352px max card width make up the mock's
  * 384px side panel. */
-#relaunchRequiredPanel .notice {
+.dialog.luminous-panel .notice {
   background-color: transparent;
   padding: 0 16px;
 }
 
-#relaunchRequiredPanel .relaunch-card {
+.dialog.luminous-panel .relaunch-card {
   align-items: center;
   background-color: var(--relaunch-card-background);
   border: 1px solid var(--relaunch-card-border);
@@ -301,13 +309,13 @@ webview {
   width: 100%;
 }
 
-#relaunchRequiredPanel .spark-icon {
+.dialog.luminous-panel .spark-icon {
   height: 32px;
   margin-bottom: 16px;
   width: 32px;
 }
 
-#relaunchRequiredPanel .headline {
+.dialog.luminous-panel .headline {
   font-family: var(--relaunch-font);
   font-size: 20px;
   font-weight: 420;
@@ -315,20 +323,24 @@ webview {
   margin: 0 0 12px;
 }
 
-#relaunchRequiredPanel .relaunch-body {
+#geicSignInPanel .headline {
+  margin-bottom: 16px;
+}
+
+.dialog.luminous-panel .relaunch-body {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin-bottom: 16px;
 }
 
-#relaunchRequiredPanel .notice-message {
+.dialog.luminous-panel .notice-message {
   font-family: var(--relaunch-font);
   line-height: 17px;
   margin: 0;
 }
 
-#relaunchRequiredPanel #relaunchButton {
+.dialog.luminous-panel .tonal-button {
   background-color: var(--relaunch-accent);
   border: none;
   color: var(--relaunch-button-text);

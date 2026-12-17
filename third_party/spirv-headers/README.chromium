@@ -2,7 +2,7 @@ Name: SPIR-V Headers
 Short Name: spirv-headers
 URL: https://github.com/KhronosGroup/SPIRV-Headers.git
 Version: N/A
-Revision: 6efe5ae6b7c6ad29da3f2cc3f164b9c3d72b78b1
+Revision: f6f78c717057ac7f5f3ea021f3f962aaf9d4da7e
 Update Mechanism: Autoroll
 Security Critical: yes
 Shipped: yes

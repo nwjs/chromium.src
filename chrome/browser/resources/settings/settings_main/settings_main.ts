@@ -13,6 +13,7 @@ import '../about_page/about_page.js';
 import '../ai_page/ai_page_index.js';
 import '../appearance_page/appearance_page_index.js';
 import '../autofill_page/autofill_page_index.js';
+import '../home_page/home_page_index.js';
 import '../on_startup_page/on_startup_page.js';
 import '../people_page/people_page_index.js';
 import '../performance_page/performance_page_index.js';
@@ -309,8 +310,9 @@ export class SettingsMainElement extends SettingsMainElementBase {
   }
 
   protected showManagedHeader_(): boolean {
-    return !this.inSearchMode_ && !!this.lastRoute_ &&
-        this.lastRoute_ !== routes.ABOUT && !this.lastRoute_.isSubpage();
+    return !this.settingsRefresh2026Enabled_ && !this.inSearchMode_ &&
+        !!this.lastRoute_ && this.lastRoute_ !== routes.ABOUT &&
+        !this.lastRoute_.isSubpage();
   }
 
   protected shouldShowAll_(): boolean {

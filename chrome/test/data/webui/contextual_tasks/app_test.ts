@@ -4,6 +4,7 @@
 
 import 'chrome://contextual-tasks/app.js';
 
+import {ToolbarBrowserProxyImpl} from 'chrome://contextual-tasks/contextual_tasks_toolbar_browser_proxy.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {assertDeepEquals, assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import type {MetricsTracker} from 'chrome://webui-test/metrics_test_support.js';
@@ -12,6 +13,7 @@ import {TestMock} from 'chrome://webui-test/test_mock.js';
 import {isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
 import {assertStyle, createContextualTasksAppElement, fixtureUrl, setupTestHandler, simulateLoadCommit} from './contextual_tasks_test_utils.js';
+import {TestToolbarBrowserProxy} from './test_contextual_tasks_browser_proxy.js';
 
 // clang-format off
 // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
@@ -22,10 +24,11 @@ import {PageCallbackRouter as SearchboxPageCallbackRouter, PageHandlerRemote as 
 // clang-format on
 
 // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
-// Remove the element to prevent background loadabort events from triggering
-// a race condition with our manual event simulation.
+// Detach the threadFrame load listeners and remove the element so real
+// <webview> events cannot race manual event simulation or Mojo updates.
 async function removeThreadFrameToPreventRaceConditions() {
   const appElement = document.querySelector('contextual-tasks-app');
+  appElement?.removeThreadFrameListenersForTesting();
   const threadFrame = appElement?.$.threadFrame;
 
   if (threadFrame && isVisible(threadFrame)) {
@@ -35,14 +38,17 @@ async function removeThreadFrameToPreventRaceConditions() {
 }
 // </if> not is_android or enable_webui_contextual_tasks_composebox
 
-suite('ContextualTasksAppTest', function() {
-  let initialUrl: string;
-  let metrics: MetricsTracker;
+// Captured before any test calls window.history.replaceState().
+const initialUrl = window.location.href;
+// Captured before any test overrides chrome_host.
+const initialChromeHost = loadTimeData.valueExists('chrome_host') ?
+    loadTimeData.getString('chrome_host') :
+    '';
+let metrics: MetricsTracker;
 
-  suiteSetup(() => {
-    initialUrl = window.location.href;
-  });
-
+// The tests are split into small suites so that each browser test stays within
+// the test launcher timeout. Every suite calls this to share the setup.
+function addCommonSetup() {
   setup(() => {
     Object.defineProperty(window.navigator, 'onLine', {
       get: () => true,
@@ -54,6 +60,7 @@ suite('ContextualTasksAppTest', function() {
       window.history.replaceState({}, '', initialUrl);
     }
     loadTimeData.overrideValues({
+      chrome_host: initialChromeHost,
       enableBasicModeZOrder: true,
       enableComposeboxJumpFix: false,
       isGhostLoaderVisible: false,
@@ -72,6 +79,7 @@ suite('ContextualTasksAppTest', function() {
     });
     metrics = fakeMetricsPrivate();
     setupTestHandler('http://example.com');
+    ToolbarBrowserProxyImpl.setInstance(new TestToolbarBrowserProxy());
 
     // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
     const mockComposeboxPageHandler =
@@ -91,6 +99,14 @@ suite('ContextualTasksAppTest', function() {
         searchboxCallbackRouter));
     // </if>
   });
+
+  teardown(() => {
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+  });
+}
+
+suite('ContextualTasksAppTest', function() {
+  addCommonSetup();
 
   test('gets thread url', async () => {
     const {handler} =
@@ -199,6 +215,10 @@ suite('ContextualTasksAppTest', function() {
     assertEquals(turnId, threadUrl.searchParams.get('mstk'));
     assertEquals(title, threadUrl.searchParams.get('q'));
   });
+});
+
+suite('ContextualTasksAppHistoryTest', function() {
+  addCommonSetup();
 
   test('history entry added if task changes', async () => {
     window.history.replaceState(
@@ -296,6 +316,10 @@ suite('ContextualTasksAppTest', function() {
 
     await microtasksFinished();
   });
+});
+
+suite('ContextualTasksAppPageStateTest', function() {
+  addCommonSetup();
 
   test('error page shown if pending error page is true for task', async () => {
     const taskId = '123';
@@ -321,6 +345,27 @@ suite('ContextualTasksAppTest', function() {
         assertFalse(appElement.hasAttribute('is-error-page-visible_'));
       });
 
+  // Regression test for crbug.com/481763884. The error dialog is only added to
+  // the DOM once it is needed, so showing it must not rely on the dialog
+  // already being present.
+  test('oauth error dialog is shown when requested', async () => {
+    const {appElement, callbackRouterRemote} =
+        await createContextualTasksAppElement(/*url=*/ fixtureUrl);
+
+    assertFalse(!!appElement.shadowRoot.querySelector(
+        'contextual-tasks-error-dialog'));
+
+    callbackRouterRemote.showOauthErrorDialog();
+    await callbackRouterRemote.$.flushForTesting();
+    await microtasksFinished();
+
+    const errorDialog =
+        appElement.shadowRoot.querySelector('contextual-tasks-error-dialog');
+    assertTrue(!!errorDialog);
+    await microtasksFinished();
+    assertTrue(errorDialog.$.dialog.open);
+  });
+
   test('toolbar visibility changes for tab and side panel', async () => {
     const {appElement, handler, callbackRouterRemote} =
         await createContextualTasksAppElement(
@@ -335,7 +380,7 @@ suite('ContextualTasksAppTest', function() {
     handler.setIsShownInTab(false);
 
     callbackRouterRemote.onSidePanelStateChanged();
-    callbackRouterRemote.$.flushForTesting();
+    await callbackRouterRemote.$.flushForTesting();
     await microtasksFinished();
 
     assertTrue(!!appElement.shadowRoot.querySelector('top-toolbar'));
@@ -459,12 +504,17 @@ suite('ContextualTasksAppTest', function() {
     await microtasksFinished();
     assertTrue(appElement.getDarkModeForTesting());
   });
+});
+
+suite('ContextualTasksAppToolbarTest', function() {
+  addCommonSetup();
+
   // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
   test('isAiPage reflected in dom', async () => {
-    const {appElement, toolbarProxy} = await createContextualTasksAppElement(
-        /*url=*/ fixtureUrl,
-        /*setupHandler=*/ undefined,
-        /*waitForInitialLoadStart=*/ false);
+    // Wait for the initial load start so its isAiPage_ update can't overwrite
+    // the status sent below.
+    const {appElement, toolbarProxy} =
+        await createContextualTasksAppElement(/*url=*/ fixtureUrl);
 
     assertFalse(appElement.hasAttribute('is-ai-page_'));
 
@@ -625,8 +675,12 @@ suite('ContextualTasksAppTest', function() {
             'ContextualTasks.HistoryNavigation.UserAction.NavigatedInFullTab',
             true));
   });
+});
 
-  // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
+// <if expr="not is_android or enable_webui_contextual_tasks_composebox">
+suite('ContextualTasksAppComposeboxBoundsTest', function() {
+  addCommonSetup();
+
   test('sends composebox height update', async () => {
     const {appElement} =
         await createContextualTasksAppElement(/*url=*/ fixtureUrl);
@@ -779,6 +833,10 @@ suite('ContextualTasksAppTest', function() {
     assertEquals(`${rect.width}px`, composebox.style.width);
     assertEquals('', composebox.style.height);
   });
+});
+
+suite('ContextualTasksAppComposeboxHiddenTest', function() {
+  addCommonSetup();
 
   test('zero state nullifies and ignores forcedComposeboxBounds', async () => {
     loadTimeData.overrideValues({contextManagementInComposeboxEnabled: false});
@@ -1034,7 +1092,11 @@ suite('ContextualTasksAppTest', function() {
     assertTrue(
         clipPath.includes('path'), 'clip-path should contain path');
   });
-  // </if> not is_android or enable_webui_contextual_tasks_composebox
+});
+// </if> not is_android or enable_webui_contextual_tasks_composebox
+
+suite('ContextualTasksAppNavigationTest', function() {
+  addCommonSetup();
 
   test('sets isFrameLoading to false when content load finishes', async () => {
     const {appElement} = await createContextualTasksAppElement(
@@ -1042,7 +1104,9 @@ suite('ContextualTasksAppTest', function() {
         /*setupHandler=*/ undefined,
         /*waitForInitialLoadStart=*/ false);
 
-    // Remove the thread frame to prevent unwanted loadstart events.
+    // Remove the thread frame and detach listeners to prevent unwanted
+    // loadstart/loadcommit events.
+    appElement.removeThreadFrameListenersForTesting();
     const threadFrame = appElement.$.threadFrame;
     appElement.shadowRoot.removeChild(threadFrame);
     await microtasksFinished();
@@ -1116,12 +1180,17 @@ suite('ContextualTasksAppTest', function() {
         assertTrue(appElement.getHasFinishedTopLevelNavigationForTesting());
         assertFalse((appElement as any).isInitialFrameLoad_);
       });
+});
+
+suite('ContextualTasksAppLoadAbortTest', function() {
+  addCommonSetup();
 
   test('sets isFrameLoading to false when load aborts', async () => {
     const {appElement} =
         await createContextualTasksAppElement(/*url=*/ fixtureUrl);
 
     // Remove the thread frame to prevent unwanted loadstart events.
+    appElement.removeThreadFrameListenersForTesting();
     const threadFrame = appElement.$.threadFrame;
     appElement.shadowRoot.removeChild(threadFrame);
     await microtasksFinished();
@@ -1157,6 +1226,7 @@ suite('ContextualTasksAppTest', function() {
             });
 
         // Remove the thread frame to prevent unwanted loadstart events.
+        appElement.removeThreadFrameListenersForTesting();
         const threadFrame = appElement.$.threadFrame;
         appElement.shadowRoot.removeChild(threadFrame);
         await microtasksFinished();
@@ -1241,6 +1311,7 @@ suite('ContextualTasksAppTest', function() {
         await microtasksFinished();
 
         // Remove the thread frame to prevent unwanted loadstart events.
+        appElement.removeThreadFrameListenersForTesting();
         const threadFrame = appElement.$.threadFrame;
         appElement.shadowRoot.removeChild(threadFrame);
         await microtasksFinished();
@@ -1293,8 +1364,12 @@ suite('ContextualTasksAppTest', function() {
     assertEquals('1', url.searchParams.get('cs'));
     assertEquals('another', url.searchParams.get('hl'));
   });
+});
 
-  // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
+// <if expr="not is_android or enable_webui_contextual_tasks_composebox">
+suite('ContextualTasksAppComposeboxHeaderTest', function() {
+  addCommonSetup();
+
   test('composebox hidden when isAimEligible is false', async () => {
     loadTimeData.overrideValues({
       isAimEligible: false,
@@ -1352,9 +1427,13 @@ suite('ContextualTasksAppTest', function() {
 
         assertTrue(wrapper.hasAttribute('hidden'));
       });
-  // </if> not is_android or enable_webui_contextual_tasks_composebox
+});
+// </if> not is_android or enable_webui_contextual_tasks_composebox
 
-  // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
+// <if expr="not is_android or enable_webui_contextual_tasks_composebox">
+suite('ContextualTasksAppZeroStateTest', function() {
+  addCommonSetup();
+
   test('side panel zero state plays animations immediately', async () => {
     loadTimeData.overrideValues({isZeroState: true});
     const {appElement} = await createContextualTasksAppElement(
@@ -1364,6 +1443,7 @@ suite('ContextualTasksAppTest', function() {
           h.setIsZeroState(true);
         },
         /*waitForInitialLoadStart=*/ false);
+    appElement.removeThreadFrameListenersForTesting();
 
     await appElement.updateComplete;
     await microtasksFinished();
@@ -1381,6 +1461,7 @@ suite('ContextualTasksAppTest', function() {
                   h.isShownInTab = () => Promise.resolve({isInTab: false});
                 },
                 /*waitForInitialLoadStart=*/ false);
+        appElement.removeThreadFrameListenersForTesting();
 
         callbackRouterRemote.onZeroStateChange(true);
         await callbackRouterRemote.$.flushForTesting();
@@ -1407,6 +1488,7 @@ suite('ContextualTasksAppTest', function() {
           h.isZeroState = () => isZeroStatePromise;
         },
         /*waitForInitialLoadStart=*/ false);
+    appElement.removeThreadFrameListenersForTesting();
 
     await appElement.updateComplete;
     await microtasksFinished();
@@ -1438,6 +1520,7 @@ suite('ContextualTasksAppTest', function() {
           h.isZeroState = () => new Promise(() => {});
         },
         /*waitForInitialLoadStart=*/ false);
+    appElement.removeThreadFrameListenersForTesting();
 
     await appElement.updateComplete;
     await microtasksFinished();
@@ -1488,9 +1571,13 @@ suite('ContextualTasksAppTest', function() {
     assertTrue(appElement.classList.contains('play-zero-state'));
     assertTrue(appElement.$.composebox.classList.contains('play-zero-state'));
   });
-  // </if> not is_android or enable_webui_contextual_tasks_composebox
+});
+// </if> not is_android or enable_webui_contextual_tasks_composebox
 
-  // <if expr="not is_android">
+// <if expr="not is_android">
+suite('ContextualTasksAppTooltipTest', function() {
+  addCommonSetup();
+
   test('askGTooltipDismissed calls browser proxy', async () => {
     const {appElement, handler} =
         await createContextualTasksAppElement(/*url=*/ fixtureUrl);
@@ -1525,11 +1612,18 @@ suite('ContextualTasksAppTest', function() {
           /*url=*/ fixtureUrl, /*setupHandler=*/ undefined,
           /*waitForInitialLoadStart=*/ false);
       appElement = result.appElement;
+      appElement.removeThreadFrameListenersForTesting();
 
+      // Return the same anchor elements on every call, like the real
+      // composebox. `updated()` recomputes `askGTooltipTarget_` on every
+      // render, so a new element per call re-renders the app forever.
+      const contextEntrypointElement = document.createElement('div');
+      const automaticActiveTabChipElement = document.createElement('div');
+      const lensButtonElement = document.createElement('div');
       mockCrComposebox = {
-        getContextEntrypointElement: () => document.createElement('div'),
-        getAutomaticActiveTabChipElement: () => document.createElement('div'),
-        getLensButtonElement: () => document.createElement('div'),
+        getContextEntrypointElement: () => contextEntrypointElement,
+        getAutomaticActiveTabChipElement: () => automaticActiveTabChipElement,
+        getLensButtonElement: () => lensButtonElement,
         getHasAutomaticActiveTabChipToken: () => true,
       };
       appElement.$.composebox.getComposebox = () => mockCrComposebox;
@@ -1599,6 +1693,7 @@ suite('ContextualTasksAppTest', function() {
       loadTimeData.overrideValues({
         webUIOmniboxAskGAboutThisPageEnabled: false,
       });
+      document.body.innerHTML = window.trustedTypes!.emptyHTML;
       const result = await createContextualTasksAppElement(/*url=*/ fixtureUrl);
       appElement = result.appElement;
       appElement.$.composebox.getComposebox = () => mockCrComposebox;
@@ -1635,5 +1730,5 @@ suite('ContextualTasksAppTest', function() {
       assertTrue(onboardingTooltip.shouldShow);
     });
   });
-  // </if>
 });
+// </if>

@@ -8,6 +8,8 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 
+#import "ios/chrome/browser/intelligence/ui/intelligence_ui_constants.h"
+
 // Accessibility identifier for the actuation header view.
 inline constexpr NSString* const kActuationHeaderAccessibilityIdentifier =
     @"ActuationHeaderAccessibilityIdentifier";
@@ -17,13 +19,22 @@ inline constexpr NSString* const
     kActuationHeaderCloseButtonAccessibilityIdentifier =
         @"ActuationHeaderCloseButtonAccessibilityIdentifier";
 
+// Accessibility identifier for the actuation header pause button.
+inline constexpr NSString* const
+    kActuationHeaderPauseButtonAccessibilityIdentifier =
+        @"ActuationHeaderPauseButtonAccessibilityIdentifier";
+
+// Identifier of the actuation header item stopping the task.
+inline constexpr NSString* const kActuationHeaderCloseItemIdentifier =
+    @"ActuationHeaderCloseItemIdentifier";
+
+// Identifier of the actuation header item pausing the task.
+inline constexpr NSString* const kActuationHeaderPauseItemIdentifier =
+    @"ActuationHeaderPauseItemIdentifier";
+
 // Accessibility identifier for the compact worklog view.
 inline constexpr NSString* const kCompactWorklogAccessibilityIdentifier =
     @"CompactWorklogAccessibilityIdentifier";
-
-// Accessibility identifier for the full worklog scroll view.
-inline constexpr NSString* const kFullWorklogScrollViewAccessibilityIdentifier =
-    @"FullWorklogScrollViewAccessibilityIdentifier";
 
 // Accessibility identifier for the actuation intervention card view.
 inline constexpr NSString* const
@@ -54,13 +65,14 @@ NSString* ActuationInterventionActionButtonAccessibilityIdentifier(
 namespace intelligence::actor {
 
 // Standard spacing constants for worklog UI elements.
-inline constexpr CGFloat kSpacingTiny = 4.0;
-inline constexpr CGFloat kSpacingSmall = 8.0;
-inline constexpr CGFloat kSpacingMedium = 12.0;
-inline constexpr CGFloat kSpacingLarge = 16.0;
+inline constexpr CGFloat kSpacingTiny = kIntelligenceSpacingTiny;
+inline constexpr CGFloat kSpacingSmall = kIntelligenceSpacingSmall;
+inline constexpr CGFloat kSpacingMedium = kIntelligenceSpacingMedium;
+inline constexpr CGFloat kSpacingLarge = kIntelligenceSpacingLarge;
 
 // Layout dimension for the timeline gutter/connector lines.
-inline constexpr CGFloat kTimelineGutterWidth = 50.0;
+inline constexpr CGFloat kTimelineGutterWidth =
+    kIntelligenceHeaderLeadingIconContainerWidth;
 
 // The fixed layout height of the actor tool chip view.
 inline constexpr CGFloat kToolChipHeight = 32.0;

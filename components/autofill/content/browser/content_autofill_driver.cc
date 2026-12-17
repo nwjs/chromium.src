@@ -12,10 +12,12 @@
 #include <vector>
 
 #include "base/barrier_callback.h"
+#include "base/check_deref.h"
 #include "base/feature_list.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
+#include "base/types/pass_key.h"
 #include "components/autofill/content/browser/bad_message.h"
 #include "components/autofill/content/browser/content_autofill_driver_factory.h"
 #include "components/autofill/content/browser/renderer_data_validation.h"
@@ -29,6 +31,7 @@
 #include "components/autofill/core/common/form_data_predictions.h"
 #include "components/autofill/core/common/signatures.h"
 #include "components/autofill/core/common/unique_ids.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
 #include "mojo/public/cpp/bindings/message.h"
@@ -280,6 +283,18 @@ R RouteToAgent(AutofillDriverRouter& router,
       std::forward<ActualArgs>(args)...);
 }
 
+bool IsErrorDocument(content::RenderFrameHost* rfh) {
+  using enum content::RenderFrameHost::LifecycleState;
+  // RenderFrameHost::IsErrorDocument() CHECKs that `rfh` is not speculative and
+  // DCHECKs that it is not `kPendingCommit`. Note that IsInLifecycleState()
+  // returns false for all states when `rfh` is speculative.
+  const bool has_committed = rfh->IsInLifecycleState(kActive) ||
+                             rfh->IsInLifecycleState(kPrerendering) ||
+                             rfh->IsInLifecycleState(kInBackForwardCache) ||
+                             rfh->IsInLifecycleState(kPendingDeletion);
+  return has_committed && rfh->IsErrorDocument();
+}
+
 // Routes an event from the renderer to one or multiple AutofillManagers.
 //
 // Routing converts values and types: for example, renderer forms become browser
@@ -301,7 +316,8 @@ void RouteToManager(
                                          AutofillManager::RendererEventPassKey),
     ActualArgs&&... args) {
   if (!bad_message::CheckArgs(args...) ||
-      !bad_message::CheckFrameNotPrerendering(source.render_frame_host())) {
+      !bad_message::CheckFrameNotPrerendering(source.render_frame_host()) ||
+      IsErrorDocument(source.render_frame_host())) {
     return;
   }
   return (router.*router_fun)(
@@ -320,14 +336,18 @@ ContentAutofillDriver::ContentAutofillDriver(
     content::RenderFrameHost* render_frame_host,
     ContentAutofillDriverFactory* owner)
     : render_frame_host_(*render_frame_host), owner_(*owner) {
-  autofill_manager_ = GetAutofillClient().CreateManager(/*pass_key=*/{}, *this);
+  autofill_manager_ = owner_->client().CreateManager(/*pass_key=*/{}, *this);
 }
 
 ContentAutofillDriver::~ContentAutofillDriver() {
+  // Destroy the AutofillManager first because its destructor calls into `this`.
+  // That is known and accepted. See crbug.com/587056767 for pros and cons.
+  autofill_manager_.reset();
   owner_->router().UnregisterDriver(*this, /*driver_is_dying=*/true);
 }
 
-void ContentAutofillDriver::Reset(ContentAutofillDriverFactoryPassKey) {
+void ContentAutofillDriver::Reset(
+    base::PassKey<ContentAutofillDriverFactory> pass_key) {
   owner_->router().UnregisterDriver(*this, /*driver_is_dying=*/false);
 }
 
@@ -415,6 +435,17 @@ void ContentAutofillDriver::ExtractLabeledTextNodeValue(
   }
 }
 
+void ContentAutofillDriver::LoadCustomFormControlScript(
+    const std::string& script,
+    base::OnceCallback<void(bool success)> callback) {
+  if (!IsActive()) {
+    std::move(callback).Run(false);
+    return;
+  }
+  GetCustomFormControlAgent()->LoadUnsafeScript(
+      render_frame_host_->GetDocumentToken(), script, std::move(callback));
+}
+
 // static
 ContentAutofillDriver* ContentAutofillDriver::GetForRenderFrameHost(
     content::RenderFrameHost* render_frame_host) {
@@ -430,6 +461,10 @@ ContentAutofillDriver* ContentAutofillDriver::GetForRenderFrameHost(
 void ContentAutofillDriver::BindPendingReceiver(
     mojo::PendingAssociatedReceiver<mojom::AutofillDriver> pending_receiver,
     base::PassKey<ContentAutofillDriverFactory> pass_key) {
+  if (receiver_.is_bound()) {
+    mojo::ReportBadMessage("AutofillDriver is already bound.");
+    return;
+  }
   receiver_.Bind(std::move(pending_receiver));
 }
 
@@ -459,7 +494,7 @@ ContentAutofillClient& ContentAutofillDriver::GetAutofillClient() {
 }
 
 AutofillManager& ContentAutofillDriver::GetAutofillManager() {
-  return *autofill_manager_;
+  return CHECK_DEREF(autofill_manager_);
 }
 
 std::optional<LocalFrameToken> ContentAutofillDriver::Resolve(

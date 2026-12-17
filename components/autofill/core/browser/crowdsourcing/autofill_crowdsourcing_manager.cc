@@ -23,6 +23,7 @@
 #include "base/check.h"
 #include "base/check_op.h"
 #include "base/command_line.h"
+#include "base/containers/flat_set.h"
 #include "base/containers/to_vector.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
@@ -278,18 +279,21 @@ net::NetworkTrafficAnnotationTag GetNetworkTrafficAnnotation(
       semantics {
         sender: "Autofill"
         description:
-          "Chromium relies on crowd-sourced field type classifications to "
-          "help it automatically fill in web forms. If the feature is "
-          "enabled, Chromium will send a non-identifying description of the "
-          "form to Google's servers along with the type of data Chromium "
-          "observed being given to the form. I.e., if you entered your first "
-          "name into a form field, Chromium will 'vote' for that form field "
-          "being a first name field."
+          "Chromium relies on crowd-sourced field classifications and "
+          "interaction signals to help it automatically fill in web forms. If "
+          "the feature is enabled, Chromium will send a non-identifying "
+          "description of the form to Google's servers along with the type of "
+          "data Chromium observed being given to the form (e.g., if you "
+          "entered your first name into a form field, Chromium will 'vote' for "
+          "that form field being a first name field) and whether fields "
+          "triggered custom JavaScript autofill dropdowns."
         trigger: "User submits a web form."
         data:
           "Hashed descriptions of the form and its fields along with type of "
           "data given to each field, if recognized from the user's "
-          "profile(s). User data is not sent."
+          "profile(s), and field-level metadata (such as whether a field "
+          "triggered a custom JavaScript autofill dropdown). User data is not "
+          "sent."
         destination: GOOGLE_OWNED_SERVICE
         api_service_name: "autofill.googleapis.com"
         internal {
@@ -300,7 +304,7 @@ net::NetworkTrafficAnnotationTag GetNetworkTrafficAnnotation(
         user_data {
           type: NONE
         }
-        last_reviewed: "2023-07-31"
+        last_reviewed: "2026-11-23"
       }
       policy {
         cookies_allowed: NO
@@ -380,6 +384,9 @@ LogBuffer& operator<<(LogBuffer& out, const AutofillUploadContents& upload) {
     out << Tr{} << "passwords_revealed:" << upload.passwords_revealed();
   if (upload.has_has_form_tag())
     out << Tr{} << "has_form_tag:" << upload.has_form_tag();
+  if (upload.has_is_subform()) {
+    out << Tr{} << "is_subform:" << upload.is_subform();
+  }
 
   out << Tr{} << "form_signature:" << upload.form_signature();
   if (upload.has_second_last_address_form_submitted()) {
@@ -416,6 +423,11 @@ LogBuffer& operator<<(LogBuffer& out, const AutofillUploadContents& upload) {
     if (field.has_initial_value_changed()) {
       out << Tr{} << "initial_value_changed:"
           << static_cast<int>(field.initial_value_changed());
+    }
+    if (field.has_traits() &&
+        field.traits().has_triggers_javascript_autofill()) {
+      out << Tr{} << "triggers_javascript_autofill:"
+          << field.traits().triggers_javascript_autofill();
     }
   }
   out << CTag{"table"};
@@ -570,10 +582,8 @@ std::optional<std::string> GetAPIQueryPayload(
   if (!query.SerializeToString(&serialized_query))
     return std::nullopt;
 
-  std::string payload;
-  base::Base64UrlEncode(serialized_query,
-                        base::Base64UrlEncodePolicy::INCLUDE_PADDING, &payload);
-  return std::move(payload);
+  return base::Base64UrlEncode(serialized_query,
+                               base::Base64UrlEncodePolicy::INCLUDE_PADDING);
 }
 
 std::string GetAPIKeyForUrl(version_info::Channel channel) {
@@ -618,6 +628,27 @@ void InitActiveExperiments() {
   }
 
   GetActiveExperiments() = std::move(active_experiments);
+}
+
+// Returns the counts of unique form and structural signatures in `query`.
+std::pair<size_t, size_t> ComputeQuerySignatureCounts(
+    const AutofillPageQueryRequest& query) {
+  std::vector<uint64_t> form_signatures;
+  form_signatures.reserve(query.forms_size());
+  std::vector<uint64_t> structural_signatures;
+  structural_signatures.reserve(query.forms_size());
+  for (const AutofillPageQueryRequest::Form& form : query.forms()) {
+    if (form.has_signature()) {
+      form_signatures.push_back(form.signature());
+    }
+    if (form.has_structural_signature()) {
+      structural_signatures.push_back(form.structural_signature());
+    }
+  }
+  return {
+      base::flat_set<uint64_t>(std::move(form_signatures)).size(),
+      base::flat_set<uint64_t>(std::move(structural_signatures)).size(),
+  };
 }
 
 }  // namespace
@@ -677,6 +708,8 @@ struct AutofillCrowdsourcingManager::FormRequestData {
   std::optional<net::IsolationInfo> isolation_info;
   std::string payload;
   int num_attempts = 0;
+  size_t unique_form_signatures_count = 0;
+  size_t unique_structural_signatures_count = 0;
 };
 
 ScopedActiveAutofillExperiments::ScopedActiveAutofillExperiments() {
@@ -779,6 +812,10 @@ bool AutofillCrowdsourcingManager::StartQueryRequest(
     return true;
   }
 
+  const auto [unique_form_signatures_count,
+              unique_structural_signatures_count] =
+      ComputeQuerySignatureCounts(query);
+
   LOG_AF(client_->GetCurrentLogManager())
       << LoggingScope::kAutofillServer << LogMessage::kSendAutofillQuery << Br{}
       << "Signatures: " << query;
@@ -788,6 +825,8 @@ bool AutofillCrowdsourcingManager::StartQueryRequest(
       .request_type = CrowdsourcingRequestType::kRequestQuery,
       .isolation_info = std::move(isolation_info),
       .payload = std::move(payload).value(),
+      .unique_form_signatures_count = unique_form_signatures_count,
+      .unique_structural_signatures_count = unique_structural_signatures_count,
   });
 }
 
@@ -1101,6 +1140,13 @@ void AutofillCrowdsourcingManager::OnSimpleLoaderComplete(
   if (!simple_loader->LoadedFromCache()) {
     AutofillCrowdsourcingManager::RecordRequestsInLastMinute(
         request_data.request_type);
+    if (request_data.request_type == CrowdsourcingRequestType::kRequestQuery) {
+      base::UmaHistogramCounts100(kUmaUniqueFormSignaturesCount,
+                                  request_data.unique_form_signatures_count);
+      base::UmaHistogramCounts100(
+          kUmaUniqueStructuralSignaturesCount,
+          request_data.unique_structural_signatures_count);
+    }
   }
 
   if (!success) {

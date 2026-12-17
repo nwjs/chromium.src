@@ -37,6 +37,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/omnibox_proto/chrome_aim_entry_point.pb.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/models/list_selection_model.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 #include "ui/base/unowned_user_data/unowned_user_data_host.h"
 
@@ -71,8 +72,9 @@ class FakeActiveTaskContextProvider
   void RefreshContext() override {}
   void SetContextualTasksPanelController(
       contextual_tasks::ContextualTasksPanelController*) override {}
-  void AddLocalTabUnderline(tabs::TabHandle) override {}
-  void RemoveLocalTabUnderline(tabs::TabHandle) override {}
+  void AddLocalTabUnderline(tabs::TabHandle, content::WebContents*) override {}
+  void RemoveLocalTabUnderline(tabs::TabHandle,
+                               content::WebContents*) override {}
   void ClearAllLocalTabUnderlines() override {}
 
   void NotifyContextTabsChanged(const std::set<tabs::TabHandle>& context_tabs) {
@@ -713,13 +715,11 @@ TEST_F(TabMenuModelTest, AiModeShareSubMenuRecentThreads) {
 
 TEST_F(TabMenuModelTest, AiModeUnshareShownWhenTabInContext) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeaturesAndParameters(
-      {{contextual_tasks::kContextualTasks, {}},
-       {contextual_tasks::kContextualTasksForceEntryPointEligibility, {}},
-       {contextual_tasks::kContextualTasksSidePanelRearchitecture, {}},
-       {omnibox::kContextManagementInComposebox,
-        {{"enable_tab_deselection", "true"}}}},
-      {});
+  feature_list.InitWithFeatures(
+      {contextual_tasks::kContextualTasks,
+       contextual_tasks::kContextualTasksForceEntryPointEligibility,
+       contextual_tasks::kContextualTasksSidePanelRearchitecture},
+      {omnibox::kContextManagementInComposebox});
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
   extensions::MenuManagerFactory::GetInstance()->SetTestingFactoryAndUse(
@@ -788,14 +788,16 @@ TEST_F(TabMenuModelTest, AiModeUnshareShownWhenTabInContext) {
   {
     TabMenuModel shared_model(&delegate_, &menu_model_delegate(),
                               &tab_strip_model, 0);
-    EXPECT_TRUE(
-        shared_model.GetIndexOfCommandId(TabStripModel::CommandAiModeShare)
-            .has_value());
+    std::optional<size_t> share_index =
+        shared_model.GetIndexOfCommandId(TabStripModel::CommandAiModeShare);
+    ASSERT_TRUE(share_index.has_value());
+    EXPECT_FALSE(shared_model.GetIconAt(*share_index).IsEmpty());
     std::optional<size_t> unshare_index =
         shared_model.GetIndexOfCommandId(TabStripModel::CommandAiModeUnshare);
     ASSERT_TRUE(unshare_index.has_value());
     EXPECT_EQ(shared_model.GetLabelAt(*unshare_index),
               l10n_util::GetStringUTF16(IDS_TAB_CXMENU_AI_MODE_UNSHARE));
+    EXPECT_TRUE(shared_model.GetIconAt(*unshare_index).IsEmpty());
   }
 
   base::HistogramTester histogram_tester;
@@ -807,12 +809,12 @@ TEST_F(TabMenuModelTest, AiModeUnshareShownWhenTabInContext) {
   histogram_tester.ExpectUniqueSample(
       "Tab.ContextMenu.AiModeUnshare.SelectedTabsCount", 2, 1);
 
-  // Disabling content sharing policy or tab deselection disables
+  // Disabling side panel rearchitecture or content sharing policy disables
   // `CommandAiModeUnshare`.
   {
-    base::test::ScopedFeatureList deselection_disabled;
-    deselection_disabled.InitAndDisableFeature(
-        omnibox::kContextManagementInComposebox);
+    base::test::ScopedFeatureList rearchitecture_disabled;
+    rearchitecture_disabled.InitAndDisableFeature(
+        contextual_tasks::kContextualTasksSidePanelRearchitecture);
     EXPECT_FALSE(tab_strip_model.IsContextMenuCommandEnabled(
         0, TabStripModel::CommandAiModeUnshare));
   }
@@ -887,4 +889,82 @@ TEST_F(TabMenuModelTest, AiModeUnshareShownWhenTabInContext) {
   alert_controller1.reset();
   tab_strip_model.CloseAllTabs();
   delegate.SetBrowserWindowInterface(nullptr);
+}
+
+TEST_F(TabMenuModelTest, CopyLinks_FeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(features::kTabCopyLinks);
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+  extensions::MenuManagerFactory::GetInstance()->SetTestingFactoryAndUse(
+      profile(), base::BindOnce([](content::BrowserContext* context)
+                                    -> std::unique_ptr<KeyedService> {
+        return std::make_unique<extensions::MenuManager>(context, nullptr);
+      }));
+#endif
+
+  TestTabStripModelDelegate delegate;
+  TabStripModel tab_strip_model(&delegate, profile());
+  tab_strip_model.AppendWebContents(
+      content::WebContents::Create(
+          content::WebContents::CreateParams(profile())),
+      true);
+
+  TabMenuModel model(&delegate_, &menu_model_delegate(), &tab_strip_model, 0);
+  EXPECT_FALSE(
+      model.GetIndexOfCommandId(TabStripModel::CommandCopyLinks).has_value());
+}
+
+TEST_F(TabMenuModelTest, CopyLinks_FeatureEnabled_SingleAndMultipleTabs) {
+  base::test::ScopedFeatureList feature_list(features::kTabCopyLinks);
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+  extensions::MenuManagerFactory::GetInstance()->SetTestingFactoryAndUse(
+      profile(), base::BindOnce([](content::BrowserContext* context)
+                                    -> std::unique_ptr<KeyedService> {
+        return std::make_unique<extensions::MenuManager>(context, nullptr);
+      }));
+#endif
+
+  TestTabStripModelDelegate delegate;
+  TabStripModel tab_strip_model(&delegate, profile());
+  tab_strip_model.AppendWebContents(
+      content::WebContents::Create(
+          content::WebContents::CreateParams(profile())),
+      true);
+  tab_strip_model.AppendWebContents(
+      content::WebContents::Create(
+          content::WebContents::CreateParams(profile())),
+      true);
+
+  // Single tab selected.
+  {
+    TabMenuModel model(&delegate_, &menu_model_delegate(), &tab_strip_model, 0);
+    std::optional<size_t> copy_index =
+        model.GetIndexOfCommandId(TabStripModel::CommandCopyLinks);
+    std::optional<size_t> read_later_index =
+        model.GetIndexOfCommandId(TabStripModel::CommandAddToReadLater);
+    ASSERT_TRUE(copy_index.has_value());
+    ASSERT_TRUE(read_later_index.has_value());
+    EXPECT_EQ(model.GetLabelAt(copy_index.value()),
+              l10n_util::GetPluralStringFUTF16(IDS_TAB_CXMENU_COPY_LINKS, 1));
+    EXPECT_EQ(copy_index.value(), read_later_index.value() + 1);
+  }
+
+  // Multiple tabs selected.
+  {
+    ui::ListSelectionModel selection_model;
+    selection_model.SetSelectedIndex(0);
+    selection_model.AddIndexToSelection(1);
+    tab_strip_model.SetSelectionFromModel(selection_model);
+
+    TabMenuModel model(&delegate_, &menu_model_delegate(), &tab_strip_model, 0);
+    std::optional<size_t> copy_index =
+        model.GetIndexOfCommandId(TabStripModel::CommandCopyLinks);
+    std::optional<size_t> read_later_index =
+        model.GetIndexOfCommandId(TabStripModel::CommandAddToReadLater);
+    ASSERT_TRUE(copy_index.has_value());
+    ASSERT_TRUE(read_later_index.has_value());
+    EXPECT_EQ(model.GetLabelAt(copy_index.value()),
+              l10n_util::GetPluralStringFUTF16(IDS_TAB_CXMENU_COPY_LINKS, 2));
+    EXPECT_EQ(copy_index.value(), read_later_index.value() + 1);
+  }
 }

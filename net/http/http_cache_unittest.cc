@@ -1677,6 +1677,33 @@ TEST_F(HttpCacheSimpleGetTest, LoadSkipCacheValidationVaryStar) {
   EXPECT_EQ(1, cache.disk_cache()->create_count());
 }
 
+// Vary: Authorization forces revalidation since it's not actually evaluable
+// at the cache layer.
+// See crbug.com/578657348.
+TEST_F(HttpCacheSimpleGetTest, LoadSkipCacheValidationVaryAuth) {
+  MockHttpCache cache;
+
+  // Write to the cache.
+  ScopedMockTransaction transaction(kSimpleGET_Transaction);
+  transaction.response_headers =
+      "Cache-Control: max-age=10000\n"
+      "Vary: Authorization\n";
+  RunTransactionTest(cache.http_cache(), transaction);
+
+  // Attempt to read from the cache... we will still load it from network,
+  // since we can't check vary; and even if LOAD_SKIP_CACHE_VALIDATION is
+  // set.
+  transaction.load_flags |= LOAD_SKIP_CACHE_VALIDATION;
+  LoadTimingInfo load_timing_info;
+  RunTransactionTestAndGetTiming(cache.http_cache(), transaction,
+                                 NetLogWithSource::Make(NetLogSourceType::NONE),
+                                 &load_timing_info);
+
+  EXPECT_EQ(2, cache.network_layer()->transaction_count());
+  EXPECT_EQ(1, cache.disk_cache()->open_count());
+  EXPECT_EQ(1, cache.disk_cache()->create_count());
+}
+
 // Tests that was_cached was set properly on a failure, even if the cached
 // response wasn't returned.
 TEST_F(HttpCacheSimpleGetTest, CacheSignalFailure) {
@@ -3106,15 +3133,9 @@ TEST_F(HttpCacheRangeGetTest, ParallelValidationNoMatch) {
   // to restarting of the queued transactions.
   EXPECT_TRUE(cache.IsWriterPresent(request.CacheKey()));
 
-  // TODO(shivanisha): The restarted transactions race for creating the entry
-  // and thus instead of all 4 succeeding, 2 of them succeed. This is very
-  // implementation specific and happens because the queued transactions get
-  // restarted synchronously and get to the queue of creating the entry before
-  // the transaction that is restarting them. Fix the test to make it less
-  // vulnerable to any scheduling changes in the code.
   EXPECT_EQ(5, cache.network_layer()->transaction_count());
   EXPECT_EQ(0, cache.disk_cache()->open_count());
-  EXPECT_EQ(3, cache.disk_cache()->create_count());
+  EXPECT_EQ(5, cache.disk_cache()->create_count());
 
   for (auto& context : context_list) {
     EXPECT_EQ(LOAD_STATE_IDLE, context->trans->GetLoadState());
@@ -3131,7 +3152,68 @@ TEST_F(HttpCacheRangeGetTest, ParallelValidationNoMatch) {
 
   EXPECT_EQ(5, cache.network_layer()->transaction_count());
   EXPECT_EQ(0, cache.disk_cache()->open_count());
+  EXPECT_EQ(5, cache.disk_cache()->create_count());
+}
+
+// Situation where by the time a partial request has to restart it's no longer
+// the active request for the entry.
+// https://crbug.com/591976574
+TEST_F(HttpCacheRangeGetTest, InterveningDoom) {
+  MockHttpCache cache;
+
+  ScopedMockTransaction transaction(kSimpleGET_Transaction);
+  transaction.response_headers =
+      "Cache-Control: max-age=0;\nETag: 'a'\nVary: range";
+
+  // Request 1: regular request, stuck waiting for headers.
+  base::RunLoop run_loop;
+  CompletionOnceCallback concurrent1_callback;
+  transaction.start_handler =
+      base::BindLambdaForTesting([&](const HttpRequestInfo* request,
+                                     CompletionOnceCallback callback) -> Error {
+        concurrent1_callback = std::move(callback);
+        run_loop.Quit();
+        return ERR_IO_PENDING;
+      });
+
+  MockHttpRequest request1(transaction);
+  std::unique_ptr<HttpTransaction> trans_concurrent_1;
+
+  TestCompletionCallback callback1;
+  trans_concurrent_1 = cache.CreateTransaction();
+
+  int rv = trans_concurrent_1->Start(&request1, callback1.callback(),
+                                     NetLogWithSource());
+  ASSERT_EQ(rv, ERR_IO_PENDING);
+  run_loop.Run();
+
+  // Request 2: range request, which gets stuck until first one gets headers.
+  transaction.request_headers = "Range: bytes=4-4";
+  transaction.start_handler = MockTransactionStartHandler();
+  MockHttpRequest request2(transaction);
+  std::unique_ptr<HttpTransaction> trans_concurrent_2;
+
+  TestCompletionCallback callback2;
+  trans_concurrent_2 = cache.CreateTransaction();
+  rv = trans_concurrent_2->Start(&request2, callback2.callback(),
+                                 NetLogWithSource());
+  ASSERT_EQ(rv, ERR_IO_PENDING);
+
+  // Request 3: LOAD_BYPASS_CACHE, which creates a new cache entry.
+  transaction.load_flags |= LOAD_BYPASS_CACHE;
+  transaction.request_headers = kSimpleGET_Transaction.request_headers;
+  RunTransactionTest(cache.http_cache(), transaction);
+
+  // Resume request 1, and therefore 2. If our state management isn't right,
+  // MockDiskCache will CHECK-failed about the failing double-create.
+  std::move(concurrent1_callback).Run(OK);
+  EXPECT_EQ(net::OK, callback1.WaitForResult());
+  EXPECT_EQ(net::OK, callback2.WaitForResult());
+
+  // Make sure the transactions actually work.
   EXPECT_EQ(3, cache.disk_cache()->create_count());
+  ReadAndVerifyTransaction(trans_concurrent_1.get(), transaction);
+  ReadAndVerifyTransaction(trans_concurrent_2.get(), transaction);
 }
 
 // Tests that if a transaction is dooming the entry and the entry was doomed by
@@ -3289,14 +3371,9 @@ TEST_F(HttpCacheRangeGetTest, ParallelValidationNoMatchDoomEntry1) {
   cache.disk_cache()->ResumeCacheOperation();
   base::RunLoop().RunUntilIdle();
 
-  // Note that since 3rd transaction's entry is already created but its
-  // callback is deferred, MockDiskCache's implementation returns
-  // ERR_CACHE_CREATE_FAILURE when 2nd transaction tries to create an entry
-  // during that time, leading to it switching over to pass-through mode.
-  // Thus the number of entries is 2 below.
   EXPECT_EQ(3, cache.network_layer()->transaction_count());
   EXPECT_EQ(0, cache.disk_cache()->open_count());
-  EXPECT_EQ(2, cache.disk_cache()->create_count());
+  EXPECT_EQ(3, cache.disk_cache()->create_count());
 
   for (auto& context : context_list) {
     EXPECT_EQ(LOAD_STATE_IDLE, context->trans->GetLoadState());
@@ -3308,7 +3385,7 @@ TEST_F(HttpCacheRangeGetTest, ParallelValidationNoMatchDoomEntry1) {
 
   EXPECT_EQ(3, cache.network_layer()->transaction_count());
   EXPECT_EQ(0, cache.disk_cache()->open_count());
-  EXPECT_EQ(2, cache.disk_cache()->create_count());
+  EXPECT_EQ(3, cache.disk_cache()->create_count());
 }
 
 // Tests parallel validation on range requests with non-overlapping ranges.
@@ -8765,6 +8842,276 @@ TEST_F(HttpCacheRangeGetTest, CacheReadErrorThen416) {
   EXPECT_EQ(2, cache.network_layer()->transaction_count());
 }
 
+// Verifies that when ConditionalizeRequest() fails during Read() for a partial
+// request after response headers have already been returned, the transaction
+// fails with ERR_CACHE_READ_FAILURE instead of restarting and opening a
+// different active cache entry without Vary validation.
+TEST_F(HttpCacheRangeGetTest, PartialValidationDoesNotRestartAfterRead) {
+  MockHttpCache cache;
+  ScopedMockTransaction mock_trans(kSimpleGET_Transaction);
+
+  // 1. Populate sparse Entry A with bytes 0-9 (Last-Modified only, no ETag).
+  mock_trans.request_headers = "Range: bytes=0-9\r\n";
+  mock_trans.status = "HTTP/1.1 206 Partial Content";
+  mock_trans.response_headers =
+      "Date: Wed, 28 Nov 2007 09:40:09 GMT\n"
+      "Last-Modified: Sat, 18 Apr 2007 01:10:43 GMT\n"
+      "Accept-Ranges: bytes\n"
+      "Content-Range: bytes 0-9/20\n"
+      "Content-Length: 10\n"
+      "Access-Control-Allow-Origin: *\n";
+  mock_trans.data = "0123456789";
+  RunTransactionTest(cache.http_cache(), mock_trans);
+
+  // 2. Start a range request for bytes 0-19. Start() validates bytes 0-9 via
+  // If-Modified-Since and receives 304 with Vary: *, returning Entry A's
+  // headers while keeping Entry A open for reading.
+  mock_trans.request_headers = "Range: bytes=0-19\r\n";
+  mock_trans.status = "HTTP/1.1 304 Not Modified";
+  mock_trans.response_headers =
+      "Date: Wed, 28 Nov 2007 09:40:09 GMT\n"
+      "Last-Modified: Sat, 18 Apr 2007 01:10:43 GMT\n"
+      "Vary: *\n";
+  mock_trans.data = "";
+  MockHttpRequest range_req(mock_trans);
+  Context range_ctx;
+  range_ctx.trans = cache.CreateTransaction();
+  ASSERT_THAT(
+      range_ctx.callback.GetResult(range_ctx.trans->Start(
+          &range_req, range_ctx.callback.callback(), NetLogWithSource())),
+      IsOk());
+  ASSERT_EQ(1, cache.disk_cache()->open_count());
+  EXPECT_EQ(206, range_ctx.trans->GetResponseInfo()->headers->response_code());
+  EXPECT_EQ("*",
+            range_ctx.trans->GetResponseInfo()->headers->GetNormalizedHeader(
+                "Access-Control-Allow-Origin"));
+
+  // 3. Populate active Entry B (Vary: Cookie), dooming Entry A, and hold Entry
+  // B open with an active reader so CreateEntry() would hit ERR_CACHE_RACE.
+  mock_trans.request_headers = "Cookie: sid=1\r\n";
+  mock_trans.load_flags = LOAD_BYPASS_CACHE;
+  mock_trans.status = "HTTP/1.1 200 OK";
+  mock_trans.response_headers =
+      "Vary: Cookie\nCache-Control: max-age=3600\nContent-Length: 20\n";
+  mock_trans.data = "different_entry_body";
+  RunTransactionTest(cache.http_cache(), mock_trans);
+
+  mock_trans.load_flags = LOAD_NORMAL;
+  MockHttpRequest reader_b_req(mock_trans);
+  Context reader_b;
+  reader_b.trans = cache.CreateTransaction();
+  ASSERT_THAT(
+      reader_b.callback.GetResult(reader_b.trans->Start(
+          &reader_b_req, reader_b.callback.callback(), NetLogWithSource())),
+      IsOk());
+  ASSERT_TRUE(reader_b.trans->GetResponseInfo()->was_cached);
+  const int net_count_before_read = cache.network_layer()->transaction_count();
+
+  // 4. Read bytes 0-9 from Entry A; validating bytes 10-19 fails
+  // ConditionalizeRequest() (Vary: * without ETag) and must fail closed.
+  auto buf = base::MakeRefCounted<IOBufferWithSize>(256);
+  int rv = range_ctx.callback.GetResult(range_ctx.trans->Read(
+      buf.get(), buf->size(), range_ctx.callback.callback()));
+  ASSERT_EQ(10, rv);
+  EXPECT_EQ("0123456789", std::string_view(buf->data(), rv));
+
+  EXPECT_THAT(range_ctx.callback.GetResult(range_ctx.trans->Read(
+                  buf.get(), buf->size(), range_ctx.callback.callback())),
+              IsError(ERR_CACHE_READ_FAILURE));
+  EXPECT_EQ(net_count_before_read, cache.network_layer()->transaction_count());
+
+  // 5. Entry B remains readable by its active reader.
+  ReadAndVerifyTransaction(reader_b.trans.get(), mock_trans);
+}
+
+// Verifies that restarting via DoHeadersPhaseCannotProceed() does not leak
+// stale vary_mismatch_ state into a subsequent Last-Modified-only sparse entry,
+// so fetching the remaining range succeeds without restarting.
+TEST_F(HttpCacheRangeGetTest, HeadersPhaseCannotProceedResetsVaryMismatch) {
+  MockHttpCache cache;
+  RangeTransactionServer server;
+  CompletionOnceCallback paused_validation_cb;
+  base::RunLoop pause_loop;
+  bool pause_next_conditional = false;
+
+  ScopedMockTransaction mock_trans(kRangeGET_TransactionOK);
+  mock_trans.handler = MockTransactionHandler();
+  mock_trans.start_handler = base::BindLambdaForTesting(
+      [&](const HttpRequestInfo* request, CompletionOnceCallback cb) -> Error {
+        if (pause_next_conditional && request->extra_headers.HasHeader(
+                                          HttpRequestHeaders::kIfNoneMatch)) {
+          pause_next_conditional = false;
+          paused_validation_cb = std::move(cb);
+          pause_loop.Quit();
+          return ERR_IO_PENDING;
+        }
+        return OK;
+      });
+
+  // 1. Start writing Entry 1 (Vary: Cookie, ETag) and leave the writer open.
+  mock_trans.request_headers = "Cookie: sid=1\r\n";
+  mock_trans.load_flags = LOAD_BYPASS_CACHE;
+  mock_trans.status = "HTTP/1.1 200 OK";
+  mock_trans.response_headers =
+      "Date: Wed, 28 Nov 2007 09:40:09 GMT\n"
+      "Vary: Cookie\n"
+      "ETag: \"entry1\"\n"
+      "Last-Modified: Sat, 18 Apr 2007 01:10:43 GMT\n"
+      "Content-Length: 20\n";
+  mock_trans.data = "cookie_response_body";
+  MockHttpRequest entry1_req(mock_trans);
+  Context entry1;
+  entry1.trans = cache.CreateTransaction();
+  ASSERT_THAT(entry1.callback.GetResult(entry1.trans->Start(
+                  &entry1_req, entry1.callback.callback(), NetLogWithSource())),
+              IsOk());
+
+  // 2. Start a range request without cookies while Entry 1 is being written.
+  // It validates Entry 1 (setting vary_mismatch_ = true) and pauses in-flight.
+  pause_next_conditional = true;
+  RecordingNetLogObserver net_log_observer;
+  mock_trans.request_headers = "Range: bytes=0-19\r\n" EXTRA_HEADER;
+  mock_trans.load_flags = LOAD_SKIP_CACHE_VALIDATION;
+  MockHttpRequest range_req(mock_trans);
+  Context range_ctx;
+  range_ctx.trans = cache.CreateTransaction();
+  ASSERT_EQ(
+      ERR_IO_PENDING,
+      range_ctx.trans->Start(&range_req, range_ctx.callback.callback(),
+                             NetLogWithSource::Make(NetLogSourceType::NONE)));
+  pause_loop.Run();
+  ASSERT_TRUE(paused_validation_cb);
+
+  // 3. Abort Entry 1 so range_ctx restarts via DoHeadersPhaseCannotProceed(),
+  // then populate Entry 2 (sparse 206, Last-Modified only, bytes 0-9).
+  entry1.trans.reset();
+  mock_trans.handler =
+      base::BindRepeating(&RangeTransactionServer::RangeHandler);
+  mock_trans.request_headers = "Range: bytes=0-9\r\n" EXTRA_HEADER;
+  mock_trans.load_flags = LOAD_NORMAL;
+  mock_trans.status = "HTTP/1.1 206 Partial Content";
+  mock_trans.response_headers =
+      "Date: Wed, 28 Nov 2007 09:40:09 GMT\n"
+      "Last-Modified: Sat, 18 Apr 2007 01:10:43 GMT\n"
+      "Accept-Ranges: bytes\n"
+      "Content-Length: 10\n";
+  mock_trans.data = "rg: 00-09 ";
+  RunTransactionTest(cache.http_cache(), mock_trans);
+  const int create_count_after_entry2 = cache.disk_cache()->create_count();
+
+  // 4. Resume range_ctx. After restarting, vary_mismatch_ must be cleared so
+  // it reuses bytes 0-9 (304) and finishes fetching bytes 10-19 without
+  // restarting the partial request.
+  std::move(paused_validation_cb).Run(OK);
+  ASSERT_THAT(range_ctx.callback.WaitForResult(), IsOk());
+
+  std::string range_body;
+  ASSERT_THAT(ReadTransaction(range_ctx.trans.get(), &range_body), IsOk());
+  EXPECT_EQ("rg: 00-09 rg: 10-19 ", range_body);
+  EXPECT_EQ(create_count_after_entry2, cache.disk_cache()->create_count());
+  EXPECT_FALSE(LogContainsEventType(
+      net_log_observer, NetLogEventType::HTTP_CACHE_RESTART_PARTIAL_REQUEST));
+}
+
+// Verifies that when ConditionalizeRequest() fails during Read() on a resumed
+// truncated 200 entry whose 206 probe introduced Vary: * and Accept-Ranges:
+// none, the transaction fails with ERR_CACHE_READ_FAILURE without restarting.
+TEST_F(HttpCacheRangeGetTest,
+       TruncatedEntryPartialValidationDoesNotRestartAfterRead) {
+  MockHttpCache cache;
+  ScopedMockTransaction mock_trans(kRangeGET_TransactionOK);
+  mock_trans.handler = MockTransactionHandler();
+
+  // 1. Seed a truncated 200 entry with bytes 0-19 of 40.
+  CreateTruncatedEntry(
+      "HTTP/1.1 200 OK\n"
+      "Date: Wed, 28 Nov 2007 09:40:09 GMT\n"
+      "Last-Modified: Sat, 18 Apr 2007 01:10:43 GMT\n"
+      "Accept-Ranges: bytes\n"
+      "Content-Length: 40\n",
+      &cache);
+
+  // 2. Start a non-range GET resuming the truncated entry. Its 1-byte probe
+  // receives 206 with Vary: * (causing subsequent ConditionalizeRequest() to
+  // fail during Read()) and Accept-Ranges: none (triggering
+  // ProcessEntryFailure()).
+  mock_trans.request_headers = "";
+  mock_trans.status = "HTTP/1.1 206 Partial Content";
+  mock_trans.response_headers =
+      "Date: Wed, 28 Nov 2007 09:40:09 GMT\n"
+      "Last-Modified: Sat, 18 Apr 2007 01:10:43 GMT\n"
+      "Accept-Ranges: none\n"
+      "Vary: *\n"
+      "Content-Range: bytes 20-20/40\n"
+      "Content-Length: 1\n";
+  mock_trans.data = "r";
+  MockHttpRequest resume_req(mock_trans);
+  Context resume_ctx;
+  resume_ctx.trans = cache.CreateTransaction();
+  ASSERT_THAT(
+      resume_ctx.callback.GetResult(resume_ctx.trans->Start(
+          &resume_req, resume_ctx.callback.callback(), NetLogWithSource())),
+      IsOk());
+  EXPECT_EQ(200, resume_ctx.trans->GetResponseInfo()->headers->response_code());
+
+  // 3. Replace the active entry with Entry B (Vary: Cookie), dooming Entry A,
+  // and keep Entry B active via a concurrent reader.
+  mock_trans.request_headers = "Cookie: sid=1\r\n";
+  mock_trans.load_flags = LOAD_BYPASS_CACHE;
+  mock_trans.status = "HTTP/1.1 200 OK";
+  mock_trans.response_headers =
+      "Vary: Cookie\nCache-Control: max-age=3600\nContent-Length: 20\n";
+  mock_trans.data = "different_entry_body";
+  RunTransactionTest(cache.http_cache(), mock_trans);
+
+  mock_trans.load_flags = LOAD_NORMAL;
+  MockHttpRequest reader_b_req(mock_trans);
+  Context reader_b;
+  reader_b.trans = cache.CreateTransaction();
+  ASSERT_THAT(
+      reader_b.callback.GetResult(reader_b.trans->Start(
+          &reader_b_req, reader_b.callback.callback(), NetLogWithSource())),
+      IsOk());
+  ASSERT_TRUE(reader_b.trans->GetResponseInfo()->was_cached);
+  const int net_count_before_read = cache.network_layer()->transaction_count();
+
+  // 4. Read bytes 0-19 from Entry A, then fail closed on bytes 20-39.
+  auto buf = base::MakeRefCounted<IOBufferWithSize>(256);
+  int rv = resume_ctx.callback.GetResult(resume_ctx.trans->Read(
+      buf.get(), buf->size(), resume_ctx.callback.callback()));
+  ASSERT_EQ(20, rv);
+  EXPECT_EQ("rg: 00-09 rg: 10-19 ", std::string_view(buf->data(), rv));
+
+  EXPECT_THAT(resume_ctx.callback.GetResult(resume_ctx.trans->Read(
+                  buf.get(), buf->size(), resume_ctx.callback.callback())),
+              IsError(ERR_CACHE_READ_FAILURE));
+  EXPECT_EQ(net_count_before_read, cache.network_layer()->transaction_count());
+
+  // 5. Entry B remains readable by its active reader.
+  ReadAndVerifyTransaction(reader_b.trans.get(), mock_trans);
+}
+
+// Positive regression test: a sparse entry with Vary: * and a strong ETag can
+// still conditionalize subsequent uncached subranges during Read().
+TEST_F(HttpCacheRangeGetTest, VaryStarWithETagMultiChunkReadSucceeds) {
+  MockHttpCache cache;
+  RangeTransactionServer server;
+  ScopedMockTransaction mock_tx(kRangeGET_TransactionOK);
+  mock_tx.request_headers = "Range: bytes=0-9\r\n" EXTRA_HEADER;
+  mock_tx.response_headers =
+      "ETag: \"foo\"\nAccept-Ranges: bytes\nVary: *\nContent-Length: 10\n";
+  mock_tx.data = "rg: 00-09 ";
+  RunTransactionTest(cache.http_cache(), mock_tx);
+
+  mock_tx.request_headers = "Range: bytes=0-19\r\n" EXTRA_HEADER;
+  mock_tx.data = "rg: 00-09 rg: 10-19 ";
+  std::string headers;
+  RunTransactionTestWithResponse(cache.http_cache(), mock_tx, &headers);
+  Verify206Response(headers, 0, 19);
+  EXPECT_EQ(1, cache.disk_cache()->create_count());
+  EXPECT_EQ(3, cache.network_layer()->transaction_count());
+}
+
 // Tests that range requests with no-store get correct content-length
 // (https://crbug.com/700197).
 TEST_F(HttpCacheRangeGetTest, NoStore) {
@@ -10339,6 +10686,160 @@ TEST_F(HttpCacheRangeGetTest, InvalidResponse2) {
   EXPECT_EQ(1, cache.disk_cache()->create_count());
 
   // Verify that we don't have a cached entry.
+  disk_cache::Entry* entry;
+  MockHttpRequest request(transaction);
+  EXPECT_FALSE(cache.OpenBackendEntry(request.CacheKey(), &entry));
+}
+
+// Tests that we reject a 206 response with Content-Length: 0 because a
+// valid Content-Range always spans at least one byte.
+TEST_F(HttpCacheRangeGetTest, InvalidResponseZeroContentLength) {
+  MockHttpCache cache;
+  std::string headers;
+
+  ScopedMockTransaction transaction(kRangeGET_TransactionOK);
+  transaction.handler = MockTransactionHandler();
+  transaction.response_headers =
+      "Last-Modified: Sat, 18 Apr 2007 01:10:43 GMT\n"
+      "ETag: \"foo\"\n"
+      "Accept-Ranges: bytes\n"
+      "Content-Range: bytes 40-49/80\n"
+      "Content-Length: 0\n";
+  transaction.data = "";
+  RunTransactionTestWithResponse(cache.http_cache(), transaction, &headers);
+
+  std::string expected(transaction.status);
+  expected.append("\n");
+  expected.append(transaction.response_headers);
+  EXPECT_EQ(expected, headers);
+
+  EXPECT_EQ(1, cache.network_layer()->transaction_count());
+  EXPECT_EQ(0, cache.disk_cache()->open_count());
+  EXPECT_EQ(1, cache.disk_cache()->create_count());
+
+  // Verify that we don't have a cached entry.
+  disk_cache::Entry* entry;
+  MockHttpRequest request(transaction);
+  EXPECT_FALSE(cache.OpenBackendEntry(request.CacheKey(), &entry));
+}
+
+// Tests that a 206 response with Content-Length: 0 for an uncached leading
+// range of a sparse entry is rejected and causes an unconditional retry.
+TEST_F(HttpCacheRangeGetTest, InvalidResponseZeroContentLengthCachedContent) {
+  MockHttpCache cache;
+  std::string headers;
+
+  // Write to the cache (70-79).
+  ScopedMockTransaction transaction(kRangeGET_TransactionOK);
+  transaction.request_headers = "Range: bytes = 70-79\r\n" EXTRA_HEADER;
+  transaction.data = "rg: 70-79 ";
+  RunTransactionTestWithResponse(cache.http_cache(), transaction, &headers);
+  Verify206Response(headers, 70, 79);
+
+  // Issue a full request. The cache asks for bytes=0-69 with If-Range; return
+  // a 206 with Content-Length: 0. The cache should reject it, doom the sparse
+  // entry, and retry without Range.
+  transaction.request_headers = EXTRA_HEADER;
+  transaction.data = "Not a range";
+  int request_count = 0;
+  transaction.handler = base::BindLambdaForTesting(
+      [&](const HttpRequestInfo* request, std::string* response_status,
+          std::string* response_headers, std::string* response_data) {
+        if (++request_count == 1) {
+          EXPECT_EQ("bytes=0-69", request->extra_headers.GetHeaderView(
+                                      HttpRequestHeaders::kRange));
+          EXPECT_EQ("\"foo\"", request->extra_headers.GetHeaderView(
+                                   HttpRequestHeaders::kIfRange));
+          *response_status = "HTTP/1.1 206 Partial Content";
+          *response_headers =
+              "Last-Modified: Sat, 18 Apr 2007 01:10:43 GMT\n"
+              "ETag: \"foo\"\n"
+              "Accept-Ranges: bytes\n"
+              "Content-Range: bytes 0-69/80\n"
+              "Content-Length: 0\n";
+          *response_data = "";
+        } else {
+          EXPECT_FALSE(
+              request->extra_headers.HasHeader(HttpRequestHeaders::kRange));
+          EXPECT_FALSE(
+              request->extra_headers.HasHeader(HttpRequestHeaders::kIfRange));
+          *response_status = "HTTP/1.1 200 OK";
+          *response_headers = "Date: Wed, 28 Nov 2007 09:40:09 GMT\n";
+          *response_data = "Not a range";
+        }
+      });
+  RunTransactionTestWithResponse(cache.http_cache(), transaction, &headers);
+
+  EXPECT_EQ(0U, headers.find("HTTP/1.1 200 OK\n"));
+  EXPECT_EQ(2, request_count);
+  EXPECT_EQ(3, cache.network_layer()->transaction_count());
+  EXPECT_EQ(1, cache.disk_cache()->open_count());
+  EXPECT_EQ(1, cache.disk_cache()->create_count());
+
+  // The entry should have been doomed. The retry is issued with `mode_ == NONE`
+  // so doesn't get written to the cache.
+  disk_cache::Entry* entry;
+  MockHttpRequest request(transaction);
+  EXPECT_FALSE(cache.OpenBackendEntry(request.CacheKey(), &entry));
+}
+
+// Tests that a 206 response with Content-Length: 0 to the 1-byte probe for a
+// truncated 200 OK entry is rejected and causes an unconditional retry.
+TEST_F(HttpCacheRangeGetTest, InvalidResponseZeroContentLengthTruncatedEntry) {
+  MockHttpCache cache;
+  ScopedMockTransaction transaction(kRangeGET_TransactionOK);
+
+  std::string raw_headers(
+      "HTTP/1.1 200 OK\n"
+      "Last-Modified: Sat, 18 Apr 2007 01:10:43 GMT\n"
+      "ETag: \"foo\"\n"
+      "Accept-Ranges: bytes\n"
+      "Content-Length: 80\n");
+  CreateTruncatedEntry(raw_headers, &cache);
+
+  // Issue a full request. The cache sends a 1-byte probe (bytes=20-20) with
+  // If-Range; return a 206 with Content-Length: 0. The cache should reject it,
+  // doom the truncated entry, and retry without Range.
+  std::string headers;
+  transaction.request_headers = EXTRA_HEADER;
+  transaction.data = "Not a range";
+  int request_count = 0;
+  transaction.handler = base::BindLambdaForTesting(
+      [&](const HttpRequestInfo* request, std::string* response_status,
+          std::string* response_headers, std::string* response_data) {
+        if (++request_count == 1) {
+          EXPECT_EQ("bytes=20-20", request->extra_headers.GetHeaderView(
+                                       HttpRequestHeaders::kRange));
+          EXPECT_EQ("\"foo\"", request->extra_headers.GetHeaderView(
+                                   HttpRequestHeaders::kIfRange));
+          *response_status = "HTTP/1.1 206 Partial Content";
+          *response_headers =
+              "Last-Modified: Sat, 18 Apr 2007 01:10:43 GMT\n"
+              "ETag: \"foo\"\n"
+              "Accept-Ranges: bytes\n"
+              "Content-Range: bytes 20-20/80\n"
+              "Content-Length: 0\n";
+          *response_data = "";
+        } else {
+          EXPECT_FALSE(
+              request->extra_headers.HasHeader(HttpRequestHeaders::kRange));
+          EXPECT_FALSE(
+              request->extra_headers.HasHeader(HttpRequestHeaders::kIfRange));
+          *response_status = "HTTP/1.1 200 OK";
+          *response_headers = "Date: Wed, 28 Nov 2007 09:40:09 GMT\n";
+          *response_data = "Not a range";
+        }
+      });
+  RunTransactionTestWithResponse(cache.http_cache(), transaction, &headers);
+
+  EXPECT_EQ(0U, headers.find("HTTP/1.1 200 OK\n"));
+  EXPECT_EQ(2, request_count);
+  EXPECT_EQ(2, cache.network_layer()->transaction_count());
+  EXPECT_EQ(1, cache.disk_cache()->open_count());
+  EXPECT_EQ(1, cache.disk_cache()->create_count());
+
+  // The entry should have been doomed. The retry is issued with `mode_ == NONE`
+  // so doesn't get written to the cache.
   disk_cache::Entry* entry;
   MockHttpRequest request(transaction);
   EXPECT_FALSE(cache.OpenBackendEntry(request.CacheKey(), &entry));
@@ -18504,6 +19005,219 @@ TEST_F(HttpCacheTest, SetMaxBytesZeroAfterInit) {
   // Internally converts to 1 to avoid confusion with the special 0 value that
   // means "pick a default".
   EXPECT_EQ(base::ByteSize(1), backend->GetMaxBytesForTesting());
+}
+
+TEST_F(HttpCacheTest, ReadReleasesBufferOnSyncCompletion) {
+  MockHttpCache cache;
+  MockHttpCache::SetTestMode(TEST_MODE_SYNC_ALL);
+  base::ScopedClosureRunner reset_mode(
+      base::BindOnce(&MockHttpCache::SetTestMode, 0));
+
+  ScopedMockTransaction transaction(kSimpleGET_Transaction);
+  transaction.test_mode = TEST_MODE_SYNC_ALL;
+
+  // Verify both an uncached network read and a subsequent cache hit release
+  // `read_buf_` when `Read()` completes synchronously.
+  for (int i = 0; i < 2; ++i) {
+    MockHttpRequest request(transaction);
+    std::unique_ptr<HttpTransaction> trans = cache.CreateTransaction();
+    ASSERT_TRUE(trans);
+
+    TestCompletionCallback callback;
+    int rv = trans->Start(&request, callback.callback(), NetLogWithSource());
+    rv = callback.GetResult(rv);
+    ASSERT_THAT(rv, IsOk());
+
+    auto buf = base::MakeRefCounted<IOBufferWithSize>(256);
+    rv = trans->Read(buf.get(), buf->size(), callback.callback());
+    ASSERT_GT(rv, 0);
+    EXPECT_TRUE(buf->HasOneRef());
+
+    // Drain to EOF so the first pass commits the entry to the cache.
+    while (rv > 0) {
+      rv = trans->Read(buf.get(), buf->size(), callback.callback());
+      ASSERT_NE(rv, ERR_IO_PENDING);
+      EXPECT_TRUE(buf->HasOneRef());
+    }
+    EXPECT_EQ(0, rv);
+  }
+  EXPECT_EQ(1, cache.network_layer()->transaction_count());
+}
+
+// Tests `HttpResponseInfo::was_fetched_with_credentials` tracking when
+// credentialed and anonymous requests share HTTP cache entries (i.e. while
+// `kSplitCacheByIncludeCredentials` is disabled, crbug.com/40186884).
+class HttpCacheCredentialsTest : public HttpCacheTest {
+ protected:
+  HttpResponseInfo Run(const MockTransaction& trans,
+                       bool may_include_credentials,
+                       int extra_load_flags = 0) {
+    MockHttpRequest request(trans);
+    request.may_include_credentials = may_include_credentials;
+    request.load_flags |= extra_load_flags;
+    if (!may_include_credentials) {
+      request.load_flags |= LOAD_DO_NOT_SAVE_COOKIES;
+    }
+    HttpResponseInfo response_info;
+    RunTransactionTestWithRequest(cache_.http_cache(), trans, request,
+                                  &response_info);
+    return response_info;
+  }
+
+  base::test::ScopedFeatureList features_{
+      {},
+      {features::kSplitCacheByIncludeCredentials},
+  };
+  MockHttpCache cache_;
+};
+
+// An anonymous cache hit on a credentialed entry must still report
+// `was_fetched_with_credentials == true`.
+TEST_F(HttpCacheCredentialsTest, PreservedAcrossCacheHit) {
+  HttpResponseInfo response =
+      Run(kSimpleGET_Transaction, /*may_include_credentials=*/true);
+  EXPECT_FALSE(response.was_cached);
+  EXPECT_TRUE(response.was_fetched_with_credentials);
+
+  response = Run(kSimpleGET_Transaction, /*may_include_credentials=*/false);
+  EXPECT_TRUE(response.was_cached);
+  EXPECT_TRUE(response.was_fetched_with_credentials);
+}
+
+// An anonymous cache hit on an anonymous entry must keep
+// `was_fetched_with_credentials == false` so legitimate anonymous loads work.
+TEST_F(HttpCacheCredentialsTest, AnonymousPreservedAcrossCacheHit) {
+  HttpResponseInfo response =
+      Run(kSimpleGET_Transaction, /*may_include_credentials=*/false);
+  EXPECT_FALSE(response.was_cached);
+  EXPECT_FALSE(response.was_fetched_with_credentials);
+
+  response = Run(kSimpleGET_Transaction, /*may_include_credentials=*/false);
+  EXPECT_TRUE(response.was_cached);
+  EXPECT_FALSE(response.was_fetched_with_credentials);
+}
+
+// An anonymous 304 revalidation must not clear `was_fetched_with_credentials`,
+// because the cached response body still came from the credentialed fetch.
+TEST_F(HttpCacheCredentialsTest, PreservedOnAnonymousRevalidation) {
+  ScopedMockTransaction trans(kETagGET_Transaction);
+  HttpResponseInfo response = Run(trans, /*may_include_credentials=*/true);
+  EXPECT_FALSE(response.was_cached);
+  EXPECT_TRUE(response.was_fetched_with_credentials);
+
+  trans.status = "HTTP/1.1 304 Not Modified";
+  trans.response_headers = "Etag: \"foopy\"\nCache-Control: max-age=3600\n";
+  response = Run(trans, /*may_include_credentials=*/false, LOAD_VALIDATE_CACHE);
+  EXPECT_TRUE(response.was_cached);
+  EXPECT_EQ(HttpResponseInfo::ENTRY_VALIDATED, response.cache_entry_status);
+  EXPECT_TRUE(response.was_fetched_with_credentials);
+}
+
+// A credentialed 304 revalidation must taint an anonymous entry since it can
+// update cached headers and freshness.
+TEST_F(HttpCacheCredentialsTest, SetOnCredentialedRevalidation) {
+  ScopedMockTransaction trans(kETagGET_Transaction);
+  HttpResponseInfo response = Run(trans, /*may_include_credentials=*/false);
+  EXPECT_FALSE(response.was_cached);
+  EXPECT_FALSE(response.was_fetched_with_credentials);
+
+  trans.status = "HTTP/1.1 304 Not Modified";
+  trans.response_headers = "Etag: \"foopy\"\nCache-Control: max-age=3600\n";
+  response = Run(trans, /*may_include_credentials=*/true, LOAD_VALIDATE_CACHE);
+  EXPECT_TRUE(response.was_cached);
+  EXPECT_EQ(HttpResponseInfo::ENTRY_VALIDATED, response.cache_entry_status);
+  EXPECT_TRUE(response.was_fetched_with_credentials);
+
+  response = Run(trans, /*may_include_credentials=*/false);
+  EXPECT_TRUE(response.was_cached);
+  EXPECT_TRUE(response.was_fetched_with_credentials);
+}
+
+// Replacing a credentialed entry with a fresh anonymous 200 OK must reset
+// `was_fetched_with_credentials` to false.
+TEST_F(HttpCacheCredentialsTest, ClearedOnAnonymousOverwrite) {
+  ScopedMockTransaction trans(kETagGET_Transaction);
+  HttpResponseInfo response = Run(trans, /*may_include_credentials=*/true);
+  EXPECT_FALSE(response.was_cached);
+  EXPECT_TRUE(response.was_fetched_with_credentials);
+
+  trans.response_headers = "Etag: \"foopy2\"\nCache-Control: max-age=3600\n";
+  response = Run(trans, /*may_include_credentials=*/false, LOAD_VALIDATE_CACHE);
+  EXPECT_FALSE(response.was_cached);
+  EXPECT_FALSE(response.was_fetched_with_credentials);
+
+  response = Run(trans, /*may_include_credentials=*/false);
+  EXPECT_TRUE(response.was_cached);
+  EXPECT_FALSE(response.was_fetched_with_credentials);
+}
+
+// Extending an anonymous sparse entry with a credentialed range request must
+// persist `was_fetched_with_credentials = true` for later anonymous range hits.
+TEST_F(HttpCacheCredentialsTest, SparseExtensionTaintsEntry) {
+  auto run_range = [&](const char* headers, const char* data,
+                       bool may_include_credentials) {
+    ScopedMockTransaction trans(kRangeGET_TransactionOK);
+    trans.request_headers = headers;
+    trans.data = data;
+    return Run(trans, may_include_credentials);
+  };
+
+  HttpResponseInfo response =
+      run_range("Range: bytes = 0-9\r\n" EXTRA_HEADER, "rg: 00-09 ",
+                /*may_include_credentials=*/false);
+  EXPECT_FALSE(response.was_cached);
+  EXPECT_FALSE(response.was_fetched_with_credentials);
+
+  response =
+      run_range("Range: bytes = 0-19\r\n" EXTRA_HEADER, "rg: 00-09 rg: 10-19 ",
+                /*may_include_credentials=*/true);
+  EXPECT_TRUE(response.was_fetched_with_credentials);
+  EXPECT_EQ(3, cache_.network_layer()->transaction_count());
+
+  response = run_range("Range: bytes = 10-19\r\n" EXTRA_HEADER, "rg: 10-19 ",
+                       /*may_include_credentials=*/false);
+  EXPECT_TRUE(response.was_cached);
+  EXPECT_TRUE(response.was_fetched_with_credentials);
+}
+
+// An anonymous request joining an in-flight credentialed request for the same
+// cache entry must observe `was_fetched_with_credentials == true`.
+TEST_F(HttpCacheCredentialsTest, ConcurrentCredentialedThenAnonymous) {
+  MockHttpRequest credentialed_request(kSimpleGET_Transaction);
+  credentialed_request.may_include_credentials = true;
+  TestCompletionCallback callback1;
+
+  MockHttpRequest anonymous_request(kSimpleGET_Transaction);
+  anonymous_request.may_include_credentials = false;
+  anonymous_request.load_flags |= LOAD_DO_NOT_SAVE_COOKIES;
+  TestCompletionCallback callback2;
+
+  auto transact1 = cache_.http_cache()->CreateTransaction(DEFAULT_PRIORITY);
+  ASSERT_TRUE(transact1);
+  ASSERT_EQ(ERR_IO_PENDING,
+            transact1->Start(&credentialed_request, callback1.callback(),
+                             NetLogWithSource()));
+
+  auto transact2 = cache_.http_cache()->CreateTransaction(DEFAULT_PRIORITY);
+  ASSERT_TRUE(transact2);
+  ASSERT_EQ(ERR_IO_PENDING,
+            transact2->Start(&anonymous_request, callback2.callback(),
+                             NetLogWithSource()));
+
+  EXPECT_EQ(OK, callback1.WaitForResult());
+  EXPECT_EQ(OK, callback2.WaitForResult());
+
+  ReadAndVerifyTransaction(transact1.get(), kSimpleGET_Transaction);
+  ReadAndVerifyTransaction(transact2.get(), kSimpleGET_Transaction);
+
+  EXPECT_EQ(1, cache_.network_layer()->transaction_count());
+  ASSERT_TRUE(transact1->GetResponseInfo());
+  EXPECT_FALSE(transact1->GetResponseInfo()->was_cached);
+  EXPECT_TRUE(transact1->GetResponseInfo()->was_fetched_with_credentials);
+
+  ASSERT_TRUE(transact2->GetResponseInfo());
+  EXPECT_TRUE(transact2->GetResponseInfo()->was_cached);
+  EXPECT_TRUE(transact2->GetResponseInfo()->was_fetched_with_credentials);
 }
 
 }  // namespace net

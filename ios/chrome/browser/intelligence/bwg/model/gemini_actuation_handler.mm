@@ -7,12 +7,15 @@
 #import <map>
 #import <optional>
 #import <string>
+#import <tuple>
 #import <utility>
 #import <vector>
 
 #import "base/base64.h"
 #import "base/check.h"
 #import "base/functional/bind.h"
+#import "base/functional/callback.h"
+#import "base/functional/callback_helpers.h"
 #import "base/memory/raw_ptr.h"
 #import "base/notreached.h"
 #import "base/strings/sys_string_conversions.h"
@@ -21,11 +24,12 @@
 #import "components/optimization_guide/proto/features/actions_data.pb.h"
 #import "components/sessions/core/session_id.h"
 #import "ios/chrome/browser/intelligence/actor/model/actor_service.h"
-#import "ios/chrome/browser/intelligence/actor/public/actor_task_updates_observer.h"
+#import "ios/chrome/browser/intelligence/actor/public/actor_task_lifecycle_observer.h"
 #import "ios/chrome/browser/intelligence/actor/public/actor_types.h"
 #import "ios/chrome/browser/intelligence/actor/tools/public/actor_tool_types.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_actuation_data_types.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_chat_message_data_types.h"
+#import "ios/chrome/browser/shared/model/web_state_list/tab_utils.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/web/public/web_state.h"
 #import "ios/web/public/web_state_id.h"
@@ -33,7 +37,7 @@
 #import "url/gurl.h"
 #import "url/origin.h"
 
-@interface GeminiActuationHandler () <ActorTaskUpdatesObserver>
+@interface GeminiActuationHandler () <ActorTaskLifecycleObserver>
 
 // Forgets `taskID` if `response` says it went away, so that follow-up requests
 // are rejected.
@@ -111,17 +115,21 @@ GeminiActuationResponse* MakeTaskWentAwayResponse() {
 }
 
 // Returns the response for a request that failed with `error`.
-GeminiActuationResponse* MakeErrorResponse(actor::ActorTaskError error) {
+GeminiActuationResponse* MakeErrorResponse(actor::InterventionError error) {
   switch (error) {
-    case actor::ActorTaskError::kRejected:
+    case actor::InterventionError::kTaskRejected:
       // TODO(crbug.com/578539528): Map rejection causes to dedicated result
       // codes and error messages.
       return [[GeminiActuationResponse alloc]
           initWithResultCode:actor::mojom::ActionResultCode::
                                  kInvalidTaskStateForAct
                 errorMessage:"Task rejected the request."];
-    case actor::ActorTaskError::kTaskWentAway:
+    case actor::InterventionError::kTaskWentAway:
       return MakeTaskWentAwayResponse();
+    case actor::InterventionError::kDelegateUnsupported:
+      return [[GeminiActuationResponse alloc]
+          initWithResultCode:actor::mojom::ActionResultCode::kNotImplemented
+                errorMessage:"The request is not supported yet."];
   }
   NOTREACHED();
 }
@@ -169,9 +177,10 @@ void PopulateTabObservationFromResponse(
   }
 }
 
-// Returns the response for an accepted confirmation, carrying `observation` of
-// the actuated tab.
-GeminiActuationResponse* MakeConfirmedResponse(
+// Returns a `kOk` response (or `kTabWentAway` if `observation` is null) for
+// an interrupt with `userResponse`, carrying `observation` of the actuated tab.
+GeminiActuationResponse* MakeObservedInterruptResponse(
+    NSString* userResponse,
     const actor::TabObservationResponse* observation) {
   if (!observation) {
     // TODO(crbug.com/510404682): Handle tab closure during task execution
@@ -184,42 +193,72 @@ GeminiActuationResponse* MakeConfirmedResponse(
   PopulateTabObservationFromResponse(actions_result.add_tabs(), *observation);
   return [[GeminiActuationResponse alloc]
            initWithResultCode:actor::mojom::ActionResultCode::kOk
-                 userResponse:kConfirmationUserResponse
+                 userResponse:userResponse
       serializedActionsResult:SerializeProtoToNSData(actions_result)];
 }
 
-// Returns the response for a successful confirmation interrupt.
+// Returns the response for an answered confirmation interrupt.
 GeminiActuationResponse* MakeConfirmationResponse(
     const actor::InterruptTaskResult& result) {
-  switch (result.response) {
+  switch (result.reply.response()) {
     case actor::InterruptResponse::kConfirmed:
-      return MakeConfirmedResponse(result.observation.get());
+      return MakeObservedInterruptResponse(kConfirmationUserResponse,
+                                           result.observation.get());
+    case actor::InterruptResponse::kAnswered:
+      // Only a `ClarificationInterrupt` is answered, and none is sent yet.
+      // TODO(crbug.com/567036896): Return the answer as the user response.
+      NOTREACHED();
+    case actor::InterruptResponse::kPausedAndResumed:
+      return MakeObservedInterruptResponse(/*userResponse=*/nil,
+                                           result.observation.get());
   }
   NOTREACHED();
 }
 
-// Populates an `ActionsResult` proto from `result` and sets `outResultCode`.
-optimization_guide::proto::ActionsResult ActionsResultFromPerformActionsResult(
-    const actor::PerformActionsResult& result,
-    actor::mojom::ActionResultCode& outResultCode) {
+// Returns whether `code` answers a `PerformActions` request as a whole, rather
+// than reporting the failure of one of its actions.
+bool IsWholeRequestResultCode(actor::mojom::ActionResultCode code) {
+  switch (code) {
+    case actor::mojom::ActionResultCode::kTaskWentAway:
+    case actor::mojom::ActionResultCode::kExecutionEngineExistingAction:
+    case actor::mojom::ActionResultCode::kActionsBlockedByEnterprisePolicy:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Returns the response for the `result` of an act.
+GeminiActuationResponse* MakePerformActionsResponse(
+    const actor::PerformActionsResult& result) {
   optimization_guide::proto::ActionsResult actionsResult;
 
   // Record the first failing action index and error message.
   std::optional<size_t> failedActionIndex;
-  outResultCode = actor::mojom::ActionResultCode::kOk;
+  bool was_paused = false;
+  actor::mojom::ActionResultCode result_code =
+      actor::mojom::ActionResultCode::kOk;
   for (size_t i = 0; i < result.action_results.size(); ++i) {
     const auto& actionResult = result.action_results[i];
     if (!actionResult.tool_result.IsOk()) {
+      // `kTaskPaused` is delivered once the user resumes. Report `kOk` with
+      // the fresh observation so the planner continues instead of treating the
+      // task as still paused.
+      if (actionResult.tool_result.code() ==
+          actor::mojom::ActionResultCode::kTaskPaused) {
+        was_paused = true;
+        break;
+      }
       failedActionIndex = i;
-      outResultCode = actionResult.tool_result.code();
+      result_code = actionResult.tool_result.code();
       actionsResult.set_error_message(
           actor::GetToolExecutionResultMessage(actionResult.tool_result));
       break;
     }
   }
 
-  actionsResult.set_action_result(static_cast<int32_t>(outResultCode));
-  if (failedActionIndex.has_value()) {
+  actionsResult.set_action_result(static_cast<int32_t>(result_code));
+  if (failedActionIndex.has_value() && !IsWholeRequestResultCode(result_code)) {
     actionsResult.set_index_of_failed_action(
         static_cast<int32_t>(*failedActionIndex));
   }
@@ -234,25 +273,22 @@ optimization_guide::proto::ActionsResult ActionsResultFromPerformActionsResult(
                                        *observationResponse);
   }
 
-  // TODO(crbug.com/504704411): Populate WindowObservation here.
-  return actionsResult;
-}
+  if (was_paused && actionsResult.tabs_size() == 0) {
+    // TODO(crbug.com/510404682): Handle tab closure during task execution
+    // gracefully rather than failing the request.
+    return MakeTabWentAwayResponse();
+  }
 
-// Returns the response for the `result` of an act.
-GeminiActuationResponse* MakePerformActionsResponse(
-    const actor::PerformActionsResult& result) {
-  actor::mojom::ActionResultCode result_code;
-  optimization_guide::proto::ActionsResult actions_result =
-      ActionsResultFromPerformActionsResult(result, result_code);
+  // TODO(crbug.com/504704411): Populate WindowObservation here.
   return [[GeminiActuationResponse alloc]
            initWithResultCode:result_code
                  userResponse:nil
-      serializedActionsResult:SerializeProtoToNSData(actions_result)];
+      serializedActionsResult:SerializeProtoToNSData(actionsResult)];
 }
 
 // Returns the response for the `result` of a confirmation interrupt.
 GeminiActuationResponse* MakeConfirmationResultResponse(
-    const actor::ActorTaskResult<actor::InterruptTaskResult>& result) {
+    const actor::InterventionResult<actor::InterruptTaskResult>& result) {
   if (!result.has_value()) {
     return MakeErrorResponse(result.error());
   }
@@ -373,6 +409,31 @@ absl::flat_hash_set<url::Origin> ParseWritableMainframeOrigins(
   return origins;
 }
 
+// Forwards a navigation confirmation request for `navigation_origin` to
+// `confirmation_block` and resolves `callback` with the decision.
+void ForwardNavigationConfirmation(
+    GeminiNavigationConfirmationBlock confirmation_block,
+    const url::Origin& navigation_origin,
+    actor::NavigationConfirmationDecisionCallback callback) {
+  if (navigation_origin.opaque()) {
+    std::move(callback).Run(false);
+    return;
+  }
+  NSString* origin_string =
+      base::SysUTF8ToNSString(navigation_origin.Serialize());
+  auto [on_invoke, on_drop] = base::SplitOnceCallback(std::move(callback));
+  __block actor::NavigationConfirmationDecisionCallback block_callback =
+      std::move(on_invoke);
+  __block base::ScopedClosureRunner fail_closed_runner(
+      base::BindOnce(std::move(on_drop), false));
+  confirmation_block(origin_string, ^(BOOL allowed) {
+    if (block_callback) {
+      std::ignore = fail_closed_runner.Release();
+      std::move(block_callback).Run(allowed);
+    }
+  });
+}
+
 }  // namespace
 
 @implementation GeminiActuationHandler {
@@ -389,6 +450,9 @@ absl::flat_hash_set<url::Origin> ParseWritableMainframeOrigins(
 
   // Map from task IDs to WebState IDs.
   std::map<actor::ActorTaskId, web::WebStateID> _taskToWebStateIDMap;
+
+  // Identifier of the active `WebState` when the user last sent a chat message.
+  web::WebStateID _lastPromptedWebStateID;
 }
 
 #pragma mark - Public
@@ -402,7 +466,7 @@ absl::flat_hash_set<url::Origin> ParseWritableMainframeOrigins(
     _webStateList = webStateList;
     _browserId = browserId;
     if (_actorService) {
-      _actorService->AddTaskUpdatesObserver(self);
+      _actorService->AddTaskLifecycleObserver(self);
     }
   }
   return self;
@@ -410,19 +474,21 @@ absl::flat_hash_set<url::Origin> ParseWritableMainframeOrigins(
 
 - (void)disconnect {
   if (_actorService) {
-    _actorService->RemoveTaskUpdatesObserver(self);
+    _actorService->RemoveTaskLifecycleObserver(self);
     for (const auto& [taskID, _] : _taskToWebStateIDMap) {
+      _actorService->SetNavigationConfirmationCallback(taskID, {});
       _actorService->StopTask(taskID, actor::ActorTaskStoppedReason::kShutdown);
     }
     _actorService = nullptr;
   }
   _webStateList = nullptr;
   _taskToWebStateIDMap.clear();
+  _lastPromptedWebStateID = web::WebStateID();
 }
 
 - (void)dealloc {
   if (_actorService) {
-    _actorService->RemoveTaskUpdatesObserver(self);
+    _actorService->RemoveTaskLifecycleObserver(self);
   }
 }
 
@@ -431,6 +497,13 @@ absl::flat_hash_set<url::Origin> ParseWritableMainframeOrigins(
 - (void)handleChatMessageRequest:(GeminiChatMessageRequest*)request
                       completion:(void (^)(GeminiChatMessageResponse* response))
                                      completion {
+  web::WebState* activeWebState =
+      _webStateList ? _webStateList->GetActiveWebState() : nullptr;
+  // TODO(crbug.com/579485200): Reset `_lastPromptedWebStateID` on new chat or
+  // conversation switch.
+  _lastPromptedWebStateID = activeWebState
+                                ? activeWebState->GetUniqueIdentifier()
+                                : web::WebStateID();
   // TODO(crbug.com/567037227): Answer pending clarification requests.
   // TODO(crbug.com/567036739): Stop paused tasks before sending.
   completion([[GeminiChatMessageResponse alloc] initWithShouldConsume:NO]);
@@ -444,21 +517,29 @@ absl::flat_hash_set<url::Origin> ParseWritableMainframeOrigins(
     return taskID;
   }
 
-  // TODO(crbug.com/510404682): Don't use the active WebState, instead get the
-  // tab ID from the Gemini SDK.
-  web::WebState* activeWebState = _webStateList->GetActiveWebState();
-  if (!activeWebState) {
+  // TODO(crbug.com/579485200): Resolve the tab across all Browser windows on
+  // iPad in case the user drags the tab to another window before the task
+  // starts.
+  web::WebState* targetWebState = GetWebState(
+      _webStateList,
+      WebStateSearchCriteria{.identifier = _lastPromptedWebStateID});
+  if (!targetWebState) {
+    // TODO(crbug.com/579485200): Update fallback behavior based on product
+    // decision.
+    targetWebState = _webStateList->GetActiveWebState();
+  }
+  if (!targetWebState) {
     return taskID;
   }
 
-  // TODO(crbug.com/565875367): Set the conversation ID as the source ID.
+  // TODO(crbug.com/567036810): Set the conversation ID as the source ID.
   taskID = _actorService->CreateTask(
       base::SysNSStringToUTF8(title),
       actor::TaskSourceInfo(actor::TaskSourceInfo::Client::kGlic,
                             /*id=*/std::nullopt),
       /*allow_incognito_web_states=*/false);
-  _actorService->AddControlledWebState(taskID, activeWebState);
-  _taskToWebStateIDMap[taskID] = activeWebState->GetUniqueIdentifier();
+  _actorService->AddControlledWebState(taskID, targetWebState);
+  _taskToWebStateIDMap[taskID] = targetWebState->GetUniqueIdentifier();
   return taskID;
 }
 
@@ -506,8 +587,8 @@ absl::flat_hash_set<url::Origin> ParseWritableMainframeOrigins(
         // clarification once `ActorTask` supports it.
         // TODO(crbug.com/567096140): Interrupt and hand control to the user
         // once `ActorTask` supports takeover.
-        // TODO(crbug.com/567040651): Pause the task until the user resumes it
-        // once `ActorTask` supports pausing.
+        // TODO(crbug.com/567040651): Interrupt the task until the user resumes
+        // it.
         completionBlock(MakeUnsupportedYieldResponse());
         break;
       case GeminiYieldReason::kTaskComplete:
@@ -541,11 +622,30 @@ absl::flat_hash_set<url::Origin> ParseWritableMainframeOrigins(
   // TODO(crbug.com/496163970): Implement and test.
 }
 
-#pragma mark - ActorTaskUpdatesObserver
+- (void)setNavigationConfirmationHandler:
+            (GeminiNavigationConfirmationBlock)handler
+                               forTaskID:(actor::ActorTaskId)taskID {
+  if (!_actorService || !_taskToWebStateIDMap.contains(taskID)) {
+    return;
+  }
+  actor::NavigationConfirmationCallback callback =
+      handler ? base::BindRepeating(&ForwardNavigationConfirmation, handler)
+              : actor::NavigationConfirmationCallback();
+  _actorService->SetNavigationConfirmationCallback(taskID, std::move(callback));
+}
+
+#pragma mark - ActorTaskLifecycleObserver
+
+- (void)actorServiceDidStartTaskWithID:(actor::ActorTaskId)taskID
+                            sourceInfo:
+                                (const actor::TaskSourceInfo&)sourceInfo {
+  // No-op: `GeminiActuationHandler` only reacts to task stops.
+}
 
 // Forgets tasks stopped elsewhere, so that follow-up requests are rejected.
-- (void)actorTaskDidStopWithID:(actor::ActorTaskId)taskID
-                    finalState:(actor::ActorTaskState)finalState {
+- (void)actorServiceDidStopTaskWithID:(actor::ActorTaskId)taskID
+                           sourceInfo:(const actor::TaskSourceInfo&)sourceInfo
+                           finalState:(actor::ActorTaskState)finalState {
   _taskToWebStateIDMap.erase(taskID);
 }
 
@@ -627,7 +727,7 @@ absl::flat_hash_set<url::Origin> ParseWritableMainframeOrigins(
   _actorService->InterruptTask(
       taskID, std::move(confirmation),
       base::BindOnce(
-          ^(actor::ActorTaskResult<actor::InterruptTaskResult> result) {
+          ^(actor::InterventionResult<actor::InterruptTaskResult> result) {
             AnswerRequest(weakSelf, taskID, completionBlock,
                           MakeConfirmationResultResponse(result));
           }));
@@ -641,13 +741,14 @@ absl::flat_hash_set<url::Origin> ParseWritableMainframeOrigins(
 }
 
 // Stops the task and invokes `completionBlock`.
-// `actorTaskDidStopWithID:` is posted, so the task is forgotten here directly
-// to reject follow-up requests with `kTaskWentAway`. Any in-flight request is
-// still answered with `kTaskWentAway`.
+// `actorServiceDidStopTaskWithID:` is posted, so the task is forgotten here
+// directly to reject follow-up requests with `kTaskWentAway`. Any in-flight
+// request is still answered with `kTaskWentAway`.
 - (void)handleStopTaskWithID:(actor::ActorTaskId)taskID
                       reason:(actor::ActorTaskStoppedReason)reason
              completionBlock:
                  (void (^)(GeminiActuationResponse*))completionBlock {
+  _actorService->SetNavigationConfirmationCallback(taskID, {});
   _actorService->StopTask(taskID, reason);
   _taskToWebStateIDMap.erase(taskID);
   if (completionBlock) {
@@ -668,5 +769,4 @@ absl::flat_hash_set<url::Origin> ParseWritableMainframeOrigins(
   }
   return it->second;
 }
-
 @end

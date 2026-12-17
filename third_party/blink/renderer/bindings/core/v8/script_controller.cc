@@ -38,6 +38,8 @@
 
 #include "base/compiler_specific.h"
 #include "base/functional/callback_helpers.h"
+#include "base/no_destructor.h"
+#include "third_party/blink/renderer/bindings/core/v8/local_window_proxy.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_evaluation_result.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_gc_controller.h"
@@ -66,7 +68,7 @@
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/loader/fetch/memory_cache.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
+#include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_utf8_adaptor.h"
 
@@ -78,31 +80,31 @@ bool IsTrivialScript(const String& script) {
     return false;
   }
 
-  DEFINE_STATIC_LOCAL(Vector<String>, trivial_scripts,
-                      ({"void(0)",
-                        "void0",
-                        "void(false)",
-                        "void(null)",
-                        "void(-1)",
-                        "false",
-                        "true",
-                        "",
-                        "''",
-                        "\"\"",
-                        "undefined",
-                        "0",
-                        "1",
-                        "'1'",
-                        "print()",
-                        "window.print()",
-                        "close()",
-                        "window.close()",
-                        "history.back()",
-                        "window.history.back()",
-                        "history.go(-1)",
-                        "window.history.go(-1)"}));
+  static base::NoDestructor<Vector<String>> trivial_scripts(
+      {"void(0)",
+       "void0",
+       "void(false)",
+       "void(null)",
+       "void(-1)",
+       "false",
+       "true",
+       "",
+       "''",
+       "\"\"",
+       "undefined",
+       "0",
+       "1",
+       "'1'",
+       "print()",
+       "window.print()",
+       "close()",
+       "window.close()",
+       "history.back()",
+       "window.history.back()",
+       "history.go(-1)",
+       "window.history.go(-1)"});
   String processed_script = script.StripWhiteSpace().Replace(";", "");
-  return trivial_scripts.Contains(processed_script);
+  return trivial_scripts->Contains(processed_script);
 }
 
 }  // namespace
@@ -161,12 +163,13 @@ void ScriptController::SetEvalForWorld(DOMWrapperWorld& world,
                                        bool allow_eval,
                                        const String& error_message) {
   v8::HandleScope handle_scope(GetIsolate());
-  LocalWindowProxy* proxy =
-      world.IsMainWorld()
-          ? window_proxy_manager_->MainWorldProxyMaybeUninitialized()
-          : WindowProxy(world);
+  LocalWindowProxy* proxy = To<LocalWindowProxy>(
+      window_proxy_manager_->GetWindowProxyMaybeUninitialized(world));
 
   v8::Local<v8::Context> v8_context = proxy->ContextIfInitialized();
+  // If the window proxy is not yet initialized,
+  // `LocalWindowProxy::Initialize()` will apply the CSP's eval state when it
+  // creates the V8 context.
   if (v8_context.IsEmpty())
     return;
 
@@ -187,12 +190,13 @@ void ScriptController::SetWasmEvalErrorMessageForWorld(
     return;
 
   v8::HandleScope handle_scope(GetIsolate());
-  LocalWindowProxy* proxy =
-      world.IsMainWorld()
-          ? window_proxy_manager_->MainWorldProxyMaybeUninitialized()
-          : WindowProxy(world);
+  LocalWindowProxy* proxy = To<LocalWindowProxy>(
+      window_proxy_manager_->GetWindowProxyMaybeUninitialized(world));
 
   v8::Local<v8::Context> v8_context = proxy->ContextIfInitialized();
+  // If the window proxy is not yet initialized,
+  // `LocalWindowProxy::Initialize()` will apply the CSP's wasm-eval state
+  // when it creates the V8 context.
   if (v8_context.IsEmpty())
     return;
 
@@ -222,7 +226,8 @@ void ScriptController::DiscardFrame() {
 void ScriptController::ExecuteJavaScriptURL(
     const KURL& url,
     network::mojom::CSPDisposition csp_disposition,
-    const DOMWrapperWorld* world_for_csp) {
+    const DOMWrapperWorld* world_for_csp,
+    ExecutionContext* initiator_context) {
   DCHECK(url.ProtocolIsJavaScript());
 
   if (!window_->GetFrame())
@@ -237,7 +242,8 @@ void ScriptController::ExecuteJavaScriptURL(
   const KURL base_url = window_->BaseURL();
 
   String script_source = window_->CheckAndGetJavascriptUrl(
-      world_for_csp, url, nullptr /* element */, csp_disposition);
+      world_for_csp, url, nullptr /* element */, initiator_context,
+      csp_disposition);
 
   // Executing a Trusted Types default policy in CheckAndGetJavascriptUrl() may
   // have detached this frame or committed a new document (even if the initial

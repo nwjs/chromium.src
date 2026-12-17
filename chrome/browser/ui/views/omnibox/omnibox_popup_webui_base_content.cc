@@ -33,11 +33,11 @@
 #include "chrome/browser/ui/views/omnibox/omnibox_popup_content_delegate.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_popup_presenter_base.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_popup_tab_selection_listener.h"
+#include "chrome/browser/ui/views/omnibox/omnibox_popup_view_full_webui.h"
 #include "chrome/browser/ui/views/omnibox/rounded_omnibox_results_frame.h"
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_ui.h"
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_web_contents_helper.h"
-#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_profile.h"
-#include "chrome/browser/ui/webui/webui_embedding_context.h"
+#include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_window_context.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/omnibox/common/omnibox_features.h"
@@ -47,6 +47,7 @@
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
+#include "extensions/common/mojom/view_type.mojom-shared.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -181,12 +182,9 @@ OmniboxPopupWebUIBaseContent::ReleaseContentsWrapper() {
   TRACE_EVENT1("omnibox",
                "OmniboxPopupWebUIBaseContent::ReleaseContentsWrapper", "prefix",
                GetMetricPrefix());
-  if (auto* webui_controller = contents_wrapper_->GetWebUIController()) {
-    // Runs while this window still embeds the popup, so that the handlers can
-    // clean up state they added to this window.
-    webui_controller->DetachFromWindow();
-    webui_controller->SetSearchboxHandlerDelegate(nullptr);
-  }
+  // Runs while this window still embeds the popup, so that the handlers can
+  // clean up state they added to this window.
+  OmniboxPopupUI::DetachFromWindow(contents_wrapper_->web_contents());
   contents_wrapper_->SetHost(nullptr);
   SetWebContents(nullptr);
   tab_selection_listener_.reset();
@@ -518,6 +516,9 @@ void OmniboxPopupWebUIBaseContent::AdvanceFocus(bool reverse) {
                         reverse);
   }
 
+  // Tabbing out keeps the user's draft, like `BlurOmnibox()`, e.g. an inline
+  // autocompletion that's still shown after the dropdown closed.
+  OmniboxPopupViewFullWebUI::AcceptDraftForBlur(*controller_->edit_model());
   const bool user_input_in_progress =
       controller_->edit_model()->user_input_in_progress();
   const std::u16string& user_text = controller_->edit_model()->user_text();
@@ -557,14 +558,9 @@ void OmniboxPopupWebUIBaseContent::LoadContent() {
                     GetMetricPrefix()})),
                "url", content_url_.spec());
   CHECK(!content_url_.is_empty(), base::NotFatalUntil::M162);
-  // With kTopChromeWebUISharedRenderer, the popup of a browser window is
-  // created in TopChromeWebUIProfile, which is shared by the windows of all
-  // profiles.
   contents_wrapper_ = std::make_unique<WebUIContentsWrapperT<OmniboxPopupUI>>(
-      content_url_,
-      &webui::GetProfileForTopChromeWebUIContents(location_bar_->GetProfile()),
-      IDS_TASK_MANAGER_OMNIBOX, EscClosesUI(),
-      /*supports_draggable_regions=*/false, location_bar_->GetProfile());
+      content_url_, location_bar_->GetProfile(), IDS_TASK_MANAGER_OMNIBOX,
+      EscClosesUI());
   BindContentsToWindow();
 }
 
@@ -578,10 +574,6 @@ void OmniboxPopupWebUIBaseContent::AdoptContents() {
   if (views::Widget* location_bar_widget =
           presenter_delegate_->GetLocationBarWidget()) {
     GetWebContents()->SetColorProviderSource(location_bar_widget);
-  }
-  if (auto* webui_controller = contents_wrapper_->GetWebUIController()) {
-    webui_controller->SetSearchboxHandlerDelegate(content_delegate_);
-    webui_controller->AttachToWindow(controller_);
   }
 }
 
@@ -597,23 +589,22 @@ void OmniboxPopupWebUIBaseContent::BindContentsToWindow() {
   // LocationBarView can be instantiated in windows that do not have a
   // Browser object (i.e Captive Portal). In that case, features depending on
   // the browser are not supported and should be skipped.
-  if (BrowserWindowInterface* browser = location_bar_->GetBrowser()) {
-    webui::SetBrowserWindowInterface(contents_wrapper_->web_contents(),
-                                     browser);
+  BrowserWindowInterface* browser = location_bar_->GetBrowser();
+  if (browser) {
     tab_selection_listener_ =
         std::make_unique<OmniboxPopupTabSelectionListener>(
             weak_factory_.GetWeakPtr(), browser->GetTabStripModel());
   }
-  // Make the OmniboxController and AdvanceFocus available to the
-  // OmniboxPopupUI.
-  OmniboxPopupWebContentsHelper::CreateForWebContents(GetWebContents());
-  if (auto* helper =
-          OmniboxPopupWebContentsHelper::FromWebContents(GetWebContents())) {
-    helper->set_omnibox_controller(controller_);
-    helper->set_advance_focus_callback(
-        base::BindRepeating(&OmniboxPopupWebUIBaseContent::AdvanceFocus,
-                            weak_factory_.GetWeakPtr()));
-  }
+  // The one attach path for a new page and for an adopted one, whose handlers
+  // it rebinds to this window.
+  OmniboxPopupUI::AttachToWindow(GetWebContents(),
+                                 {.omnibox_controller = controller_,
+                                  .browser_window = browser,
+                                  .searchbox_delegate = content_delegate_});
+  OmniboxPopupWebContentsHelper::FromWebContents(GetWebContents())
+      ->set_advance_focus_callback(
+          base::BindRepeating(&OmniboxPopupWebUIBaseContent::AdvanceFocus,
+                              weak_factory_.GetWeakPtr()));
 
   // Set ViewType::kComponent so `ChromeSpeechRecognitionManagerDelegate`
   // allows speech recognition in `CheckRenderFrameType()`.
@@ -625,9 +616,7 @@ void OmniboxPopupWebUIBaseContent::BindContentsToWindow() {
   permissions::PermissionRequestManager::CreateForWebContents(GetWebContents());
 
   OnLocationBarBoundsChanged();
-  if (base::FeatureList::IsEnabled(omnibox::kOmniboxWebUIPopupMarkAsHidden)) {
-    GetWebContents()->WasHidden();
-  }
+  GetWebContents()->WasHidden();
 }
 
 #if BUILDFLAG(IS_MAC)
@@ -696,10 +685,8 @@ content::WebContents* OmniboxPopupWebUIBaseContent::GetWrappedWebContents() {
 }
 
 void OmniboxPopupWebUIBaseContent::HideUI() {
-  if (base::FeatureList::IsEnabled(omnibox::kOmniboxWebUIPopupMarkAsHidden)) {
-    if (content::WebContents* web_contents = GetWrappedWebContents()) {
-      web_contents->WasHidden();
-    }
+  if (content::WebContents* web_contents = GetWrappedWebContents()) {
+    web_contents->WasHidden();
   }
   Clear();
 }

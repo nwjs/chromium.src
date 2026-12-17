@@ -11,9 +11,13 @@
 #include "base/check.h"
 #include "base/feature_list.h"
 #include "base/memory/raw_ptr.h"
+#include "base/trace_event/trace_event.h"
 #include "chrome/browser/flags/android/chrome_feature_list.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/webui/theme_colors_source_manager.h"
+#include "chrome/browser/ui/webui/theme_colors_source_manager_factory.h"
 #include "chrome/browser/ui/webui/theme_source.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/common/buildflags.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
@@ -111,6 +115,7 @@ TabStripNtbUI::TabStripNtbUI(content::WebUI* web_ui)
     : TopChromeWebUIController(web_ui,
                                /*enable_chrome_send=*/false,
                                /*enable_chrome_histograms=*/true) {
+  TRACE_EVENT("ui", "TabStripNtbUI::TabStripNtbUI");
   Profile* profile = Profile::FromWebUI(web_ui);
   content::URLDataSource::Add(profile, std::make_unique<ThemeSource>(profile));
 
@@ -167,6 +172,20 @@ void TabStripNtbUI::BindPage(
     mojo::PendingRemote<tabstrip_ntb::mojom::Page> page) {
   TabStripServiceUserData::GetOrCreateForWebContents(web_ui()->GetWebContents())
       ->BindPage(std::move(page));
+}
+
+void TabStripNtbUI::PopulateLocalResourceLoaderConfig(
+    blink::mojom::LocalResourceLoaderConfig* config,
+    const url::Origin& requesting_origin) {
+  TRACE_EVENT("ui", "TabStripNtbUI::PopulateLocalResourceLoaderConfig");
+  auto* theme_colors_manager = ThemeColorsSourceManagerFactory::GetForProfile(
+      webui::GetUserProfile(web_ui()->GetWebContents()));
+  // Without a manager the stylesheet is still fetched over the network.
+  if (!theme_colors_manager) {
+    return;
+  }
+  theme_colors_manager->PopulateLocalResourceLoaderConfig(
+      config, requesting_origin, web_ui()->GetWebContents());
 }
 
 WEB_UI_CONTROLLER_TYPE_IMPL(TabStripNtbUI)

@@ -30,7 +30,6 @@
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/webui/resources/cr_components/history/foreign_sessions.mojom.h"
 #include "ui/webui/resources/cr_components/history/history.mojom.h"
-#include "ui/webui/resources/cr_components/history/history_cross_device_signin_promo.mojom.h"
 
 namespace {
 
@@ -116,18 +115,6 @@ TEST_F(HistoryUITest, ForeignSessionHandlerLifecycleAndOperations) {
   EXPECT_TRUE(handler_remote.is_connected());
 }
 
-TEST_F(HistoryUITest, AndroidSigninPromoCardReturnsFalse) {
-  auto history_ui = std::make_unique<HistoryUI>(web_ui());
-  mojo::Remote<history_cross_device_signin_promo::mojom::
-                   HistoryCrossDeviceSigninPromoHandler>
-      promo_remote;
-  history_ui->BindInterface(promo_remote.BindNewPipeAndPassReceiver());
-
-  base::test::TestFuture<bool> future;
-  promo_remote->ShouldShowPromoCard(future.GetCallback());
-  EXPECT_FALSE(future.Get());
-}
-
 TEST_F(HistoryUITest, AndroidUserEducationMixedTrustHandler) {
   auto history_ui = std::make_unique<HistoryUI>(web_ui());
   mojo::Remote<user_education::mojom::UserEducationMixedTrustHandlerFactory>
@@ -169,6 +156,8 @@ TEST_F(HistoryUITest, WebUIConfigEnabledOnlyWhenFeatureEnabled) {
 
     base::android::device_info::set_is_desktop_for_testing(true);
     EXPECT_TRUE(config.IsWebUIEnabled(profile()));
+    EXPECT_FALSE(config.IsWebUIEnabled(
+        profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true)));
   }
   {
     base::test::ScopedFeatureList feature_list;

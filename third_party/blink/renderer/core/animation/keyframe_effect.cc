@@ -99,13 +99,24 @@ bool ValidatePseudoElement(String& pseudo, ExceptionState& exception_state) {
       // platforms, though handled inconsistently. Failure to animate
       // ::placeholder seems like a bug rather than a technical limitation.
 
-    default:
+    default: {
       // Convert to canonical form.
       if (!pseudo.starts_with("::")) {
         pseudo = StrCat({":", pseudo});
       }
-      pseudo = pseudo.ToAsciiLower();
+      // Pseudo-element names are ASCII case-insensitive, but functional
+      // pseudo-element arguments (such as <custom-ident> view-transition-name
+      // or highlight-name) are case-sensitive. Only lowercase the
+      // pseudo-element name prior to any '(' token.
+      wtf_size_t paren_index = pseudo.find('(');
+      if (paren_index == kNotFound) {
+        pseudo = pseudo.ToAsciiLower();
+      } else {
+        pseudo = StrCat({pseudo.substr(0, paren_index).ToAsciiLower(),
+                         pseudo.subview(paren_index)});
+      }
       return true;
+    }
   }
 }
 
@@ -393,14 +404,21 @@ HeapVector<ScriptObject> KeyframeEffect::getKeyframes(
   if (!model_->HasFrames() || !script_state->ContextIsValid())
     return computed_keyframes;
 
-  KeyframeVector keyframes = ignore_css_keyframes_
-                                 ? model_->GetFrames()
-                                 : model_->GetComputedKeyframes(EffectTarget());
+  // Per CSS Animations 2, getKeyframes() returns computed keyframes only when
+  // the effect is associated with a CSSAnimation and its keyframes have not
+  // been replaced by a successful call to setKeyframes().
+  // https://drafts.csswg.org/css-animations-2/#keyframes
+  const bool use_css_computed_keyframes =
+      !ignore_css_keyframes_ && model_->IsCssKeyframeEffectModel() &&
+      GetAnimation() && GetAnimation()->IsCSSAnimation();
+
+  KeyframeVector keyframes = use_css_computed_keyframes
+                                 ? model_->GetComputedKeyframes(EffectTarget())
+                                 : model_->GetFrames();
 
   KeyframeOrderStrategy strategy =
-      ignore_css_keyframes_ || !model_->IsCssKeyframeEffectModel()
-          ? KeyframeOrderStrategy::kSpecifiedOrdering
-          : KeyframeOrderStrategy::kCssKeyframeOrdering;
+      use_css_computed_keyframes ? KeyframeOrderStrategy::kCssKeyframeOrdering
+                                 : KeyframeOrderStrategy::kSpecifiedOrdering;
   Vector<int> indices = CalculateKeyframeOrdering(keyframes, strategy);
 
   Vector<double> computed_offsets =
@@ -647,34 +665,21 @@ bool KeyframeEffect::UpdateBoxSizeAndCheckTransformAxisAlignment(
   if (!has_transform)
     return true;
 
-  if (HasAnimation()) {
-    if (effect_target_size_) {
-      if ((size_dependencies & TransformOperation::kDependsWidth) &&
-          (effect_target_size_->width() != box_size.width()))
-        RestartRunningAnimationOnCompositor();
-      else if ((size_dependencies & TransformOperation::kDependsHeight) &&
-               (effect_target_size_->height() != box_size.height()))
-        RestartRunningAnimationOnCompositor();
+  if (Animation* animation = GetAnimation(); animation && effect_target_size_) {
+    bool restart_required =
+        ((size_dependencies & TransformOperation::kDependsWidth) &&
+         (effect_target_size_->width() != box_size.width())) ||
+        ((size_dependencies & TransformOperation::kDependsHeight) &&
+         (effect_target_size_->height() != box_size.height()));
+    if (restart_required) {
+      animation->RestartAnimationOnCompositor(
+          Animation::CompositorPendingReason::kPendingSafeRestart);
     }
   }
 
   effect_target_size_ = box_size;
 
   return preserves_axis_alignment;
-}
-
-void KeyframeEffect::RestartRunningAnimationOnCompositor() {
-  Animation* animation = GetAnimation();
-  if (!animation)
-    return;
-
-  // No need to to restart an animation that is in the process of starting up,
-  // paused or idle.
-  if (!animation->StartTimeInternal())
-    return;
-
-  animation->RestartAnimationOnCompositor(
-      Animation::CompositorPendingReason::kPendingSafeRestart);
 }
 
 bool KeyframeEffect::IsIdentityOrTranslation() const {

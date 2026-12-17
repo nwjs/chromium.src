@@ -123,6 +123,39 @@ const DawnProcTable* GetDawnProcs() {
 
 #define EGLFN(driver, func) (driver.driver_egl.fn.func##Fn)
 
+// ANGLE validates whether a capability is valid for the current WebGL version
+// and enabled extensions. We still use an allowlist here because Blink enables
+// additional extensions internally and we don't want their capabilities (or
+// non-WebGL state such as DEBUG_OUTPUT) to be accessible from JS.
+bool IsWebGLCapability(GLenum cap) {
+  switch (cap) {
+    case GL_BLEND:
+    case GL_CULL_FACE:
+    case GL_DEPTH_TEST:
+    case GL_DITHER:
+    case GL_POLYGON_OFFSET_FILL:
+    case GL_SAMPLE_ALPHA_TO_COVERAGE:
+    case GL_SAMPLE_COVERAGE:
+    case GL_SCISSOR_TEST:
+    case GL_STENCIL_TEST:
+    case GL_RASTERIZER_DISCARD:
+    case GL_DEPTH_CLAMP_EXT:            // EXT_depth_clamp
+    case GL_POLYGON_OFFSET_LINE_ANGLE:  // WEBGL_polygon_mode
+    case GL_CLIP_DISTANCE0_ANGLE:       // WEBGL_clip_cull_distance
+    case GL_CLIP_DISTANCE1_ANGLE:
+    case GL_CLIP_DISTANCE2_ANGLE:
+    case GL_CLIP_DISTANCE3_ANGLE:
+    case GL_CLIP_DISTANCE4_ANGLE:
+    case GL_CLIP_DISTANCE5_ANGLE:
+    case GL_CLIP_DISTANCE6_ANGLE:
+    case GL_CLIP_DISTANCE7_ANGLE:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
 const WebGLWebGPUDriver& GetDriverHelper(const WebGLWebGPUDriver& driver) {
   return driver;
 }
@@ -612,7 +645,9 @@ bool WebGLRenderingContextWebGPUBase::Initialize(
   proxy_instance_ = std::make_unique<ProxyDawnInstanceForANGLE>(
       instance_, dawn_control_client_);
 
-  InitializeContext();
+  if (!InitializeContext(error_msg)) {
+    return false;
+  }
 
   // We are required to present to the compositor on context creation.
   EnsureDefaultFramebuffer();
@@ -1144,6 +1179,10 @@ void WebGLRenderingContextWebGPUBase::detachShader(WebGLProgram* program,
 }
 
 void WebGLRenderingContextWebGPUBase::disable(GLenum cap) {
+  if (!IsWebGLCapability(cap)) {
+    InsertGLError(GL_INVALID_ENUM, "disable", "invalid capability");
+    return;
+  }
   GLFN(driver_, glDisable)(cap);
 }
 
@@ -1173,6 +1212,10 @@ void WebGLRenderingContextWebGPUBase::drawElements(GLenum mode,
 }
 
 void WebGLRenderingContextWebGPUBase::enable(GLenum cap) {
+  if (!IsWebGLCapability(cap)) {
+    InsertGLError(GL_INVALID_ENUM, "enable", "invalid capability");
+    return;
+  }
   GLFN(driver_, glEnable)(cap);
 }
 
@@ -1917,11 +1960,61 @@ WebGLRenderingContextWebGPUBase::getSupportedExtensions() {
   return {};
 }
 
-ScriptValue WebGLRenderingContextWebGPUBase::getTexParameter(ScriptState*,
-                                                             GLenum target,
-                                                             GLenum pname) {
-  NOTIMPLEMENTED();
-  return {};
+ScriptValue WebGLRenderingContextWebGPUBase::getTexParameter(
+    ScriptState* script_state,
+    GLenum target,
+    GLenum pname) {
+  if (IsLost()) {
+    return ScriptValue::CreateNull(script_state->GetIsolate());
+  }
+
+  // ANGLE validates target, texture binding, and pname for the current WebGL
+  // version and enabled extensions.
+  switch (pname) {
+    case GL_TEXTURE_MAG_FILTER:
+    case GL_TEXTURE_MIN_FILTER:
+    case GL_TEXTURE_WRAP_S:
+    case GL_TEXTURE_WRAP_T:
+    case GL_TEXTURE_WRAP_R:
+    case GL_TEXTURE_COMPARE_FUNC:
+    case GL_TEXTURE_COMPARE_MODE:
+    case GL_TEXTURE_IMMUTABLE_LEVELS:
+    case GL_DEPTH_STENCIL_TEXTURE_MODE: {
+      GLint value = 0;
+      RETURN_IF_GL_ERROR(GLFN(driver_, glGetTexParameterivRobustANGLE)(
+                             target, pname, 1, nullptr, &value),
+                         ScriptValue::CreateNull(script_state->GetIsolate()));
+      return WebGLAny(script_state, static_cast<GLenum>(value));
+    }
+    case GL_TEXTURE_BASE_LEVEL:
+    case GL_TEXTURE_MAX_LEVEL: {
+      GLint value = 0;
+      RETURN_IF_GL_ERROR(GLFN(driver_, glGetTexParameterivRobustANGLE)(
+                             target, pname, 1, nullptr, &value),
+                         ScriptValue::CreateNull(script_state->GetIsolate()));
+      return WebGLAny(script_state, value);
+    }
+    case GL_TEXTURE_IMMUTABLE_FORMAT: {
+      GLint value = 0;
+      RETURN_IF_GL_ERROR(GLFN(driver_, glGetTexParameterivRobustANGLE)(
+                             target, pname, 1, nullptr, &value),
+                         ScriptValue::CreateNull(script_state->GetIsolate()));
+      return WebGLAny(script_state, static_cast<bool>(value));
+    }
+    case GL_TEXTURE_MIN_LOD:
+    case GL_TEXTURE_MAX_LOD:
+    case GL_TEXTURE_MAX_ANISOTROPY_EXT: {
+      GLfloat value = 0.f;
+      RETURN_IF_GL_ERROR(GLFN(driver_, glGetTexParameterfvRobustANGLE)(
+                             target, pname, 1, nullptr, &value),
+                         ScriptValue::CreateNull(script_state->GetIsolate()));
+      return WebGLAny(script_state, value);
+    }
+    default:
+      InsertGLError(GL_INVALID_ENUM, "getTexParameter",
+                    "invalid parameter name");
+      return ScriptValue::CreateNull(script_state->GetIsolate());
+  }
 }
 
 ScriptValue WebGLRenderingContextWebGPUBase::getUniform(
@@ -1972,8 +2065,11 @@ bool WebGLRenderingContextWebGPUBase::isBuffer(WebGLBuffer* buffer) {
 }
 
 bool WebGLRenderingContextWebGPUBase::isEnabled(GLenum cap) {
-  NOTIMPLEMENTED();
-  return false;
+  if (!IsWebGLCapability(cap)) {
+    InsertGLError(GL_INVALID_ENUM, "isEnabled", "invalid capability");
+    return false;
+  }
+  return GLFN(driver_, glIsEnabled)(cap) == GL_TRUE;
 }
 
 bool WebGLRenderingContextWebGPUBase::isFramebuffer(
@@ -4423,7 +4519,12 @@ void WebGLRenderingContextWebGPUBase::Reshape(gfx::Size old_size,
 }
 
 void WebGLRenderingContextWebGPUBase::Stop() {
-  NOTIMPLEMENTED();
+  Destroy();
+}
+
+void WebGLRenderingContextWebGPUBase::Dispose() {
+  Destroy();
+  CanvasRenderingContext::Dispose();
 }
 
 void WebGLRenderingContextWebGPUBase::FinalizeFrame(FlushReason) {
@@ -4616,7 +4717,7 @@ void WebGLRenderingContextWebGPUBase::EnsureDefaultFramebuffer() {
 
 // Do the full initialization of EGL Display and EGL context from the WebGPU
 // device.
-void WebGLRenderingContextWebGPUBase::InitializeContext() {
+bool WebGLRenderingContextWebGPUBase::InitializeContext(String* error_msg) {
   // Use the static ANGLE bindings. Loading the GL driver dynamically is not
   // supported in the renderer process.
   GLGetProcAddressProc get_proc_address =
@@ -4652,8 +4753,11 @@ void WebGLRenderingContextWebGPUBase::InitializeContext() {
   CHECK(driver_.display != EGL_NO_DISPLAY);
 
   EGLint egl_version_major, egl_version_minor;
-  EGLFN(driver_, eglInitialize)(driver_.display, &egl_version_major,
-                                &egl_version_minor);
+  if (!EGLFN(driver_, eglInitialize)(driver_.display, &egl_version_major,
+                                     &egl_version_minor)) {
+    *error_msg = "Failed to initialize EGL display";
+    return false;
+  }
 
   // Setup the ANGLE platform for internal logging and trace events
   angle::InitializePlatform(driver_.display, get_proc_address);
@@ -4672,8 +4776,6 @@ void WebGLRenderingContextWebGPUBase::InitializeContext() {
   device_ = wgpu::Device::Acquire(reinterpret_cast<WGPUDevice>(wgpuDevice));
 
   // Create a GL Context.
-  // TODO(413078308): Request a WebGL compatibility context when requesting
-  // extensions is supported both for basic functionality and WebGL extensions.
   const auto context_attribs = std::to_array<EGLint>({
       // WebGL 1.0 is based on OpenGL ES 2.0, WebGL 2.0 on OpenGL ES 3.0.
       // ANGLE then rejects the ES3-only enums on WebGL 1.0 contexts.
@@ -4682,7 +4784,7 @@ void WebGLRenderingContextWebGPUBase::InitializeContext() {
       EGL_CONTEXT_MINOR_VERSION,
       0,
       EGL_CONTEXT_WEBGL_COMPATIBILITY_ANGLE,
-      EGL_FALSE,
+      EGL_TRUE,
       EGL_CONTEXT_OPENGL_BACKWARDS_COMPATIBLE_ANGLE,
       EGL_FALSE,
       EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE,
@@ -4697,32 +4799,21 @@ void WebGLRenderingContextWebGPUBase::InitializeContext() {
       driver_.display, EGL_NO_CONFIG_KHR, nullptr, context_attribs.data());
   CHECK(driver_.context != EGL_NO_CONTEXT);
 
-  EGLFN(driver_, eglMakeCurrent)(driver_.display, EGL_NO_SURFACE,
-                                 EGL_NO_SURFACE, driver_.context);
+  CHECK(EGLFN(driver_, eglMakeCurrent)(driver_.display, EGL_NO_SURFACE,
+                                       EGL_NO_SURFACE, driver_.context));
 
   // With the context created, we can load the GL entry points
   driver_.driver_gl.InitializeStaticBindings(get_proc_address);
+  UpdateDynamicBindings();
 
-  // Explicitly call GL functions instead of using GLFN. GLFN calls the ANGLE
-  // explicit context entry points which will not be loaded until
-  // InitializeDynamicBindings below.
-  const char* extensions_string = reinterpret_cast<const char*>(
-      driver_.driver_gl.fn.glGetStringFn(GL_EXTENSIONS));
-  gfx::ExtensionSet extensions = gfx::MakeExtensionSet(extensions_string);
-
-  gl::GLVersionInfo version(
-      reinterpret_cast<const char*>(
-          driver_.driver_gl.fn.glGetStringFn(GL_VERSION)),
-      reinterpret_cast<const char*>(
-          driver_.driver_gl.fn.glGetStringFn(GL_RENDERER)),
-      extensions);
-
-  // Load the extension entry points based on the version and extension string.
-  // TODO(413078308): Store the enabled extensions, update them after requesting
-  // new extensions.
-  driver_.driver_gl.InitializeDynamicBindings(get_proc_address, &version,
-                                              extensions);
-  LOG(ERROR) << "GL context extensions: " << extensions_string;
+  // In WebGL compatibility mode, requestable extensions start disabled.
+  // Request the ones Blink uses internally (EnsureDefaultFramebuffer imports
+  // the WebGPU swap buffer via GL_OES_EGL_image), then reload the dynamic
+  // bindings.
+  // TODO(413078308): Also call UpdateDynamicBindings() when getExtension()
+  // requests a WebGL extension.
+  GLFN(driver_, glRequestExtensionANGLE)("GL_OES_EGL_image");
+  UpdateDynamicBindings();
 
   // Just log all GL debug messages.
   // TODO(413078308): Forward debug messages to the JS console and use the
@@ -4744,8 +4835,7 @@ void WebGLRenderingContextWebGPUBase::InitializeContext() {
   // The separate read and draw framebuffer bindings require ES3 or framebuffer
   // blit extensions
   supports_separate_framebuffer_targets_ =
-      driver_.driver_gl.ext.b_GL_ANGLE_framebuffer_blit ||
-      version.IsAtLeastGLES(3, 0);
+      driver_.driver_gl.ext.b_GL_ANGLE_framebuffer_blit || IsWebGL2();
 
   // Create the underlying WebGPUSwapBufferProvider. Usages are based on what
   // ANGLE needs to be able to use this for texturing and rendering.
@@ -4779,12 +4869,34 @@ void WebGLRenderingContextWebGPUBase::InitializeContext() {
                             Host()->Size().height());
   GLFN(driver_, glScissor)(0, 0, Host()->Size().width(),
                            Host()->Size().height());
+  return true;
+}
+
+void WebGLRenderingContextWebGPUBase::UpdateDynamicBindings() {
+  // Explicitly call glGetStringFn on the first load: GLFN calls the ANGLE
+  // explicit context entry points, which are loaded by
+  // InitializeDynamicBindings below. Later calls use GLFN as another context
+  // may be current on the thread.
+  auto get_string = [&](GLenum name) {
+    const GLubyte* str = driver_.driver_gl.fn.glGetStringContextANGLEFn
+                             ? GLFN(driver_, glGetString)(name)
+                             : driver_.driver_gl.fn.glGetStringFn(name);
+    return reinterpret_cast<const char*>(str);
+  };
+  gfx::ExtensionSet extensions =
+      gfx::MakeExtensionSet(get_string(GL_EXTENSIONS));
+  gl::GLVersionInfo version(get_string(GL_VERSION), get_string(GL_RENDERER),
+                            extensions);
+  driver_.driver_gl.InitializeDynamicBindings(
+      driver_.driver_egl.fn.eglGetProcAddressFn, &version, extensions);
 }
 
 void WebGLRenderingContextWebGPUBase::Destroy() {
   if (swap_buffers_) {
     swap_buffers_->Neuter();
+    swap_buffers_ = nullptr;
   }
+  current_swap_buffer_ = nullptr;
 
   if (driver_.context) {
     DCHECK(driver_.display != EGL_NO_DISPLAY);
@@ -4808,7 +4920,17 @@ void WebGLRenderingContextWebGPUBase::Destroy() {
     driver_.display = EGL_NO_DISPLAY;
   }
   driver_.driver_egl.ClearBindings();
+
+  if (device_) {
+    device_.Destroy();
+    device_ = nullptr;
+  }
   proxy_instance_ = nullptr;
+  instance_ = nullptr;
+  if (dawn_control_client_) {
+    dawn_control_client_->Destroy();
+    dawn_control_client_ = nullptr;
+  }
 }
 
 bool WebGLRenderingContextWebGPUBase::ValidateFitsNonNegInt32(

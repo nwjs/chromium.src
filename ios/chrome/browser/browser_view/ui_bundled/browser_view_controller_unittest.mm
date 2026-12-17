@@ -64,6 +64,7 @@
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_opener.h"
 #import "ios/chrome/browser/shared/public/commands/activity_service_commands.h"
+#import "ios/chrome/browser/shared/public/commands/actor_overlay_commands.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/contextual_panel_entrypoint_iph_commands.h"
@@ -116,14 +117,26 @@
 // testing.
 @interface TestSafeAreaProvider : SafeAreaProvider
 @property(nonatomic, assign) UIEdgeInsets fakeSafeArea;
+@property(nonatomic, assign) NSDirectionalEdgeInsets fakeDirectionalEdgeInsets;
 @end
 
 @implementation TestSafeAreaProvider
 - (UIEdgeInsets)safeArea {
-  if (!UIEdgeInsetsEqualToEdgeInsets(_fakeSafeArea, UIEdgeInsetsZero)) {
-    return _fakeSafeArea;
+  UIEdgeInsets fakeSafeArea = self.fakeSafeArea;
+  if (!UIEdgeInsetsEqualToEdgeInsets(fakeSafeArea, UIEdgeInsetsZero)) {
+    return fakeSafeArea;
   }
   return [super safeArea];
+}
+
+- (NSDirectionalEdgeInsets)directionalEdgeInsetsForLayoutRegion:
+    (UIViewLayoutRegion*)layoutRegion API_AVAILABLE(ios(26.0)) {
+  NSDirectionalEdgeInsets fakeInsets = self.fakeDirectionalEdgeInsets;
+  if (!NSDirectionalEdgeInsetsEqualToDirectionalEdgeInsets(
+          fakeInsets, NSDirectionalEdgeInsetsZero)) {
+    return fakeInsets;
+  }
+  return [super directionalEdgeInsetsForLayoutRegion:layoutRegion];
 }
 @end
 
@@ -157,10 +170,7 @@ class BrowserViewControllerTest : public BlockCleanupTest {
     TestProfileIOS::Builder test_profile_builder;
     test_profile_builder.AddTestingFactory(
         commerce::ShoppingServiceFactory::GetInstance(),
-        base::BindRepeating(
-            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
-              return commerce::MockShoppingService::Build();
-            }));
+        base::BindOnce(&commerce::MockShoppingService::Build));
     test_profile_builder.AddTestingFactory(
         IOSChromeTabRestoreServiceFactory::GetInstance(),
         IOSChromeTabRestoreServiceFactory::GetDefaultFactory());
@@ -187,7 +197,7 @@ class BrowserViewControllerTest : public BlockCleanupTest {
         AuthenticationServiceFactory::GetDefaultFactory());
     test_profile_builder.AddTestingFactory(
         SyncServiceFactory::GetInstance(),
-        base::BindRepeating(&CreateTestSyncService));
+        base::BindOnce(&CreateTestSyncService));
     test_profile_builder.AddTestingFactory(
         segmentation_platform::SegmentationPlatformServiceFactory::
             GetInstance(),
@@ -307,6 +317,11 @@ class BrowserViewControllerTest : public BlockCleanupTest {
     id mock_level_up_handler = OCMProtocolMock(@protocol(LevelUpCommands));
     [dispatcher startDispatchingToTarget:mock_level_up_handler
                              forProtocol:@protocol(LevelUpCommands)];
+
+    id mock_actor_overlay_handler =
+        OCMProtocolMock(@protocol(ActorOverlayCommands));
+    [dispatcher startDispatchingToTarget:mock_actor_overlay_handler
+                             forProtocol:@protocol(ActorOverlayCommands)];
 
     // Create three web states.
     for (int i = 0; i < 3; i++) {
@@ -700,6 +715,70 @@ TEST_F(BrowserViewControllerTest, ActivityReporting) {
 
   [bvc_ setActive:NO];
   [mockInstance stopMocking];
+}
+
+// Sets `kChromeNextIa` and `kUseSceneViewController` disabled before
+// `BrowserViewControllerTest::SetUp()` initializes the toolbar and BVC.
+class DisabledSceneViewControllerFeatureState {
+ protected:
+  DisabledSceneViewControllerFeatureState() {
+    feature_list_.InitWithFeatures({},
+                                   {kChromeNextIa, kUseSceneViewController});
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+class BrowserViewControllerWithoutSceneViewControllerTest
+    : private DisabledSceneViewControllerFeatureState,
+      public BrowserViewControllerTest {};
+
+// Tests that `BrowserViewController` updates the NTP's additional top safe area
+// inset for corner adaptation (e.g. iPad window controls) when the window is in
+// windowed mode, even when `SceneLayoutState.windowedMode` is false.
+TEST_F(BrowserViewControllerWithoutSceneViewControllerTest,
+       UpdateNTPSafeAreaInsetsInWindowedMode) {
+  if (!@available(iOS 26, *)) {
+    GTEST_SKIP() << "Requires iOS 26.";
+  }
+
+  static constexpr CGFloat kCornerAdaptedTopInset = 120.0;
+  safe_area_provider_.fakeDirectionalEdgeInsets =
+      NSDirectionalEdgeInsetsMake(kCornerAdaptedTopInset, 0.0, 0.0, 0.0);
+
+  bvc_.traitOverrides.horizontalSizeClass = UIUserInterfaceSizeClassCompact;
+  bvc_.traitOverrides.verticalSizeClass = UIUserInterfaceSizeClassRegular;
+  [bvc_.view layoutIfNeeded];
+
+  // Ensure the window starts in full-screen mode (`IsWindowedMode` is false).
+  window_.frame = window_.windowScene.screen.bounds;
+  ASSERT_FALSE(scene_state_.layoutState.windowedMode);
+
+  auto ntp_web_state = CreateWebState();
+  NewTabPageTabHelper::FromWebState(ntp_web_state.get())
+      ->SetDelegate(tab_events_mediator_);
+  LoadNTP(ntp_web_state.get());
+  InsertWebState(std::move(ntp_web_state));
+  [bvc_.view setNeedsLayout];
+  [bvc_.view layoutIfNeeded];
+
+  UIViewController* ntp_view_controller = NTPCoordinator_.viewController;
+  ASSERT_TRUE(ntp_view_controller.viewLoaded);
+  ASSERT_EQ(ntp_view_controller.additionalSafeAreaInsets.top, 0.0);
+
+  // Resize the window so `IsWindowedMode(window_)` is true while
+  // `scene_state_.layoutState.windowedMode` remains false.
+  static constexpr CGRect kCompactWindowFrame = {{0.0, 0.0}, {320.0, 600.0}};
+  window_.frame = kCompactWindowFrame;
+  [bvc_.view setNeedsLayout];
+  [bvc_.view layoutIfNeeded];
+
+  CGFloat expected_additional_top_inset =
+      kCornerAdaptedTopInset - bvc_.view.safeAreaInsets.top;
+  ASSERT_GT(expected_additional_top_inset, 0.0);
+  EXPECT_EQ(ntp_view_controller.additionalSafeAreaInsets.top,
+            expected_additional_top_inset);
 }
 
 // Test fixture for `BrowserViewController` with `kChromeNextIa` enabled during

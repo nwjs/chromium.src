@@ -35,13 +35,13 @@
 #include "chrome/browser/ui/webui/top_chrome/top_chrome_web_ui_controller.h"  // nogncheck
 #endif
 
+class GURL;
+
 namespace content {
 class WebContents;
 }  // namespace content
 
-namespace critical_actions {
-struct CriticalActionEntry;
-}  // namespace critical_actions
+class HistoryIdentityStateWatcher;
 
 // The handler for Javascript messages related to the "history" view.
 class BrowsingHistoryHandler : public history::mojom::PageHandler,
@@ -74,10 +74,13 @@ class BrowsingHistoryHandler : public history::mojom::PageHandler,
                     bool include_user_visits,
                     bool include_actor_visits,
                     const std::vector<std::string>& client_ids,
+                    const std::string& domain,
                     QueryHistoryCallback callback) override;
 
   void QueryHistoryContinuation(
       QueryHistoryContinuationCallback callback) override;
+
+  void RetryPendingWebHistoryNow() override;
 
   void RemoveVisits(const std::vector<history::mojom::RemovalItemPtr> items,
                     RemoveVisitsCallback callback) override;
@@ -106,8 +109,16 @@ class BrowsingHistoryHandler : public history::mojom::PageHandler,
   // history::mojom::PageHandler:
   void RequestAccountInfo(RequestAccountInfoCallback callback) override;
   void TurnOnHistorySync(history::mojom::AccessPoint access_point) override;
+  void RecordSigninPendingOffered(
+      history::mojom::AccessPoint access_point) override;
+  void GetInitialIdentityState(
+      GetInitialIdentityStateCallback callback) override;
+  void NavigateToUrl(const GURL& url,
+                     bool open_in_new_tab,
+                     ui::mojom::ClickModifiersPtr modifiers) override;
   void OpenCriticalActionConversation(
       const std::string& critical_action_id,
+      history::mojom::OpenConversationSource source,
       OpenCriticalActionConversationCallback callback) override;
   void GetSyncedDevicesForFiltering(
       GetSyncedDevicesForFilteringCallback callback) override;
@@ -145,7 +156,8 @@ class BrowsingHistoryHandler : public history::mojom::PageHandler,
                                 std::optional<base::Time> end_time,
                                 bool include_user_visits,
                                 bool include_actor_visits,
-                                const std::vector<std::string>& client_ids);
+                                const std::vector<std::string>& client_ids,
+                                const std::string& domain);
 
  private:
   FRIEND_TEST_ALL_PREFIXES(BrowsingHistoryHandlerTest,
@@ -171,9 +183,8 @@ class BrowsingHistoryHandler : public history::mojom::PageHandler,
   // signin::IdentityManager::Observer:
   void OnExtendedAccountInfoUpdated(const AccountInfo& info) override;
 
-  void OnCriticalActionRetrievedForLinkout(
-      OpenCriticalActionConversationCallback callback,
-      std::optional<critical_actions::CriticalActionEntry> entry);
+  history::mojom::HistoryIdentityStatePtr GetHistoryIdentityStateMojo() const;
+  void IdentityStateChanged();
 
   raw_ptr<Profile> profile_;
   raw_ptr<content::WebContents> web_contents_;
@@ -191,6 +202,8 @@ class BrowsingHistoryHandler : public history::mojom::PageHandler,
 
   std::unique_ptr<history::BrowsingHistoryService> browsing_history_service_;
 
+  std::unique_ptr<HistoryIdentityStateWatcher> history_identity_state_watcher_;
+
   std::vector<base::OnceClosure> deferred_callbacks_;
 
   QueryHistoryCallback query_history_callback_;
@@ -201,9 +214,12 @@ class BrowsingHistoryHandler : public history::mojom::PageHandler,
   // results are processed.
   std::optional<base::ElapsedTimer> query_timer_;
 
-  // The hostname suffix from the current query. Used as `results_info->term`
+  // The hostname suffix parsed from a legacy "host:" query. Only populated when
+  // `kBrowsingHistoryFilterByDomain` is disabled; used as `results_info->term`
   // for host-only queries where `search_text` is empty, as the frontend
   // requires a non-empty term to detect search mode.
+  // TODO(crbug.com/584210521): Remove once `kBrowsingHistoryFilterByDomain` is
+  // launched.
   std::string query_hostname_suffix_;
 
   std::queue<RemoveVisitsCallback> remove_visits_callbacks_;

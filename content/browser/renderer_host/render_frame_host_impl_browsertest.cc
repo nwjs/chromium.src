@@ -47,7 +47,6 @@
 #include "content/browser/renderer_host/origin_trial_state_host_impl.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
 #include "content/browser/renderer_host/text_input_manager.h"
-#include "content/browser/sms/test/mock_sms_provider.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/common/content_navigation_policy.h"
 #include "content/common/features.h"
@@ -70,6 +69,7 @@
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "content/public/common/child_process_id.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
@@ -127,6 +127,7 @@
 #include "services/network/test/test_url_loader_client.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "services/service_manager/public/cpp/interface_provider.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
@@ -165,6 +166,26 @@ namespace {
 const char kTrustMeUrl[] = "trustme://host/path/";
 const char kTrustMeIfEmbeddingSecureUrl[] =
     "trustmeifembeddingsecure://host/path/";
+
+void ExpectDefaultInsecureRequestState(RenderFrameHostImpl* rfh) {
+  const blink::mojom::FrameReplicationState& replication_state =
+      rfh->frame_tree_node()->current_replication_state();
+  EXPECT_EQ(blink::mojom::InsecureRequestPolicy::kLeaveInsecureRequestsAlone,
+            replication_state.insecure_request_policy);
+  EXPECT_THAT(replication_state.insecure_navigations_set, testing::IsEmpty());
+}
+
+void ExpectSameInsecureRequestState(RenderFrameHostImpl* expected_rfh,
+                                    RenderFrameHostImpl* actual_rfh) {
+  const blink::mojom::FrameReplicationState& expected_state =
+      expected_rfh->frame_tree_node()->current_replication_state();
+  const blink::mojom::FrameReplicationState& actual_state =
+      actual_rfh->frame_tree_node()->current_replication_state();
+  EXPECT_EQ(expected_state.insecure_request_policy,
+            actual_state.insecure_request_policy);
+  EXPECT_EQ(expected_state.insecure_navigations_set,
+            actual_state.insecure_navigations_set);
+}
 
 // Configure trustme: as a scheme that should cause cookies to be treated as
 // first-party when top-level, and also installs a URLLoaderFactory that
@@ -293,8 +314,6 @@ class RenderFrameHostImplBrowserTest : public ContentBrowserTest {
     // is integrated into WebView.
     command_line->AppendSwitchASCII(blink::switches::kJavaScriptFlags,
                                     "--expose_gc");
-
-    command_line->AppendSwitchASCII(switches::kEnableBlinkFeatures, "WebOTP");
 
     // URLLoaderFactoryNotTrusted test could trigger ReportBadMessage and crash
     // network service process. Use kIgnoreBadMessageForTesting switch to
@@ -4038,40 +4057,20 @@ std::optional<GURL> GetCanonicalUrlFromFrame(RenderFrameHostImpl* frame) {
 IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest, GetCanonicalUrl_None) {
   EXPECT_TRUE(NavigateToURL(shell(), GURL(url::kAboutBlankURL)));
 
-  base::HistogramTester histogram_tester;
   std::optional<GURL> canon_url =
       GetCanonicalUrlFromFrame(web_contents()->GetPrimaryMainFrame());
   // No canonical link should be returned if the page has none.
   ASSERT_FALSE(canon_url.has_value());
-  content::FetchHistogramsFromChildProcesses();
-
-#if BUILDFLAG(IS_ANDROID)
-  ASSERT_TRUE(base::TimeTicks::IsHighResolution())
-      << "The Blink.Frame.GetCanonicalUrlRendererTime histogram has "
-         "microseconds precision and requires a high-resolution clock";
-  histogram_tester.ExpectTotalCount("Blink.Frame.GetCanonicalUrlRendererTime",
-                                    1);
-#endif
 }
 
 IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest, GetCanonicalUrl_InBody) {
   EXPECT_TRUE(NavigateToURL(
       shell(), GetTestUrl("render_frame_host", "canonical_link_in_body.html")));
 
-  base::HistogramTester histogram_tester;
   std::optional<GURL> canon_url =
       GetCanonicalUrlFromFrame(web_contents()->GetPrimaryMainFrame());
   // A canonical link in the body should be ignored.
   ASSERT_FALSE(canon_url.has_value());
-  content::FetchHistogramsFromChildProcesses();
-
-#if BUILDFLAG(IS_ANDROID)
-  ASSERT_TRUE(base::TimeTicks::IsHighResolution())
-      << "The Blink.Frame.GetCanonicalUrlRendererTime histogram has "
-         "microseconds precision and requires a high-resolution clock";
-  histogram_tester.ExpectTotalCount("Blink.Frame.GetCanonicalUrlRendererTime",
-                                    1);
-#endif
 }
 
 IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
@@ -4083,7 +4082,6 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
           .ReplaceComponents(replace_fragment);
   EXPECT_TRUE(NavigateToURL(shell(), url_with_fragment));
 
-  base::HistogramTester histogram_tester;
   std::optional<GURL> canon_url =
       GetCanonicalUrlFromFrame(web_contents()->GetPrimaryMainFrame());
   ASSERT_TRUE(canon_url.has_value());
@@ -4091,15 +4089,6 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
   // loaded document/URL.
   EXPECT_EQ(GURL("https://example.com/canonical.html#fragment"),
             canon_url.value());
-  content::FetchHistogramsFromChildProcesses();
-
-#if BUILDFLAG(IS_ANDROID)
-  ASSERT_TRUE(base::TimeTicks::IsHighResolution())
-      << "The Blink.Frame.GetCanonicalUrlRendererTime histogram has "
-         "microseconds precision and requires a high-resolution clock";
-  histogram_tester.ExpectTotalCount("Blink.Frame.GetCanonicalUrlRendererTime",
-                                    1);
-#endif
 }
 
 IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
@@ -4111,22 +4100,12 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
           .ReplaceComponents(replace_fragment);
   EXPECT_TRUE(NavigateToURL(shell(), url_with_fragment));
 
-  base::HistogramTester histogram_tester;
   std::optional<GURL> canon_url =
       GetCanonicalUrlFromFrame(web_contents()->GetPrimaryMainFrame());
   ASSERT_TRUE(canon_url.has_value());
   // The first canonical link should be returned, and its fragment should
   // take precedence over the one from the loaded document/URL.
   EXPECT_EQ(GURL("https://example.com/canonical1.html#a1"), canon_url.value());
-  content::FetchHistogramsFromChildProcesses();
-
-#if BUILDFLAG(IS_ANDROID)
-  ASSERT_TRUE(base::TimeTicks::IsHighResolution())
-      << "The Blink.Frame.GetCanonicalUrlRendererTime histogram has "
-         "microseconds precision and requires a high-resolution clock";
-  histogram_tester.ExpectTotalCount("Blink.Frame.GetCanonicalUrlRendererTime",
-                                    1);
-#endif
 }
 
 // Regression test for https://crbug.com/852350
@@ -4663,7 +4642,7 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
   crash_observer.Wait();
 
   // Call RequestAXSnapshotTree method. The browser process should not crash.
-  auto params = mojom::SnapshotAccessibilityTreeParams::New();
+  auto params = blink::mojom::SnapshotAccessibilityTreeParams::New();
   rfh->RequestAXTreeSnapshot(
       base::BindOnce([](ui::AXTreeUpdate& snapshot) { NOTREACHED(); }),
       std::move(params));
@@ -5928,43 +5907,6 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
   EXPECT_EQ(LifecycleStateImpl::kActive, current_rfh->lifecycle_state());
 }
 
-// Check that same site navigation correctly resets document_used_web_otp_.
-IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
-                       SameSiteNavigationResetsDocumentUsedWebOTP) {
-  const GURL first_url(embedded_test_server()->GetURL("/title1.html"));
-  ASSERT_TRUE(NavigateToURL(shell(), first_url));
-
-  auto provider = std::make_unique<MockSmsProvider>();
-  MockSmsProvider* mock_provider_ptr = provider.get();
-  BrowserMainLoop::GetInstance()->SetSmsProviderForTesting(std::move(provider));
-
-  std::string script = R"(
-    (async () => {
-      let cred = await navigator.credentials.get({otp: {transport: ["sms"]}});
-      return cred.code;
-    }) ();
-  )";
-
-  EXPECT_CALL(*mock_provider_ptr, Retrieve(testing::_, testing::_))
-      .WillOnce([&]() {
-        mock_provider_ptr->NotifyReceive(
-            std::vector<url::Origin>{url::Origin::Create(first_url)}, "hello",
-            SmsFetcher::UserConsent::kObtained);
-      });
-
-  // EvalJs waits for the promise being resolved. This ensures that the browser
-  // has time to see the otp usage, and records it, before we test for it below.
-  EXPECT_EQ("hello", EvalJs(shell(), script));
-
-  EXPECT_TRUE(web_contents()->GetPrimaryMainFrame()->DocumentUsedWebOTP());
-
-  // Loads a URL that maps to the same SiteInstance as the first URL, to make
-  // sure the navigation will not be cross-process.
-  const GURL second_url(embedded_test_server()->GetURL("/title2.html"));
-  ASSERT_TRUE(NavigateToURL(shell(), second_url));
-  EXPECT_FALSE(web_contents()->GetPrimaryMainFrame()->DocumentUsedWebOTP());
-}
-
 namespace {
 
 // Calls |callback| whenever a DocumentOnLoad is reached in
@@ -6863,7 +6805,7 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplSubframeReuseBrowserTest,
   EXPECT_TRUE(NavigateToURL(shell(), url_1));
   RenderFrameHostImpl* rfh_b =
       root_frame_host()->child_at(0)->current_frame_host();
-  int subframe_process_id = rfh_b->GetProcess()->GetDeprecatedID();
+  ChildProcessId subframe_process_id = rfh_b->GetProcess()->GetID();
   RenderFrameDeletedObserver delete_rfh_b(rfh_b);
   TestFrameNavigationObserver commit_observer(
       web_contents()->GetPrimaryFrameTree().root());
@@ -6898,7 +6840,7 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplSubframeReuseBrowserTest,
   RenderFrameHostImpl* new_rfh_b =
       root_frame_host()->child_at(0)->current_frame_host();
   ASSERT_EQ(RenderProcessHostImpl::ShouldDelayProcessShutdown(),
-            subframe_process_id == new_rfh_b->GetProcess()->GetDeprecatedID());
+            subframe_process_id == new_rfh_b->GetProcess()->GetID());
 
   // The process should no longer be in the pending-delete tracker, as it has
   // been reused.
@@ -10877,26 +10819,6 @@ class InitialEmptyDocumentInsecureRequestStateBrowserTest
     ASSERT_FALSE(opener_replication_state.insecure_navigations_set.empty());
   }
 
-  void ExpectDefaultInsecureRequestState(RenderFrameHostImpl* rfh) {
-    const blink::mojom::FrameReplicationState& replication_state =
-        rfh->frame_tree_node()->current_replication_state();
-    EXPECT_EQ(blink::mojom::InsecureRequestPolicy::kLeaveInsecureRequestsAlone,
-              replication_state.insecure_request_policy);
-    EXPECT_TRUE(replication_state.insecure_navigations_set.empty());
-  }
-
-  void ExpectSameInsecureRequestState(RenderFrameHostImpl* expected_rfh,
-                                      RenderFrameHostImpl* actual_rfh) {
-    const blink::mojom::FrameReplicationState& expected_state =
-        expected_rfh->frame_tree_node()->current_replication_state();
-    const blink::mojom::FrameReplicationState& actual_state =
-        actual_rfh->frame_tree_node()->current_replication_state();
-    EXPECT_EQ(expected_state.insecure_request_policy,
-              actual_state.insecure_request_policy);
-    EXPECT_EQ(expected_state.insecure_navigations_set,
-              actual_state.insecure_navigations_set);
-  }
-
  private:
   base::test::ScopedFeatureList feature_list_;
 };
@@ -10978,6 +10900,123 @@ IN_PROC_BROWSER_TEST_F(InitialEmptyDocumentInsecureRequestStateBrowserTest,
   EXPECT_EQ(subframe_rfh->frame_tree_node(),
             popup_rfh->frame_tree_node()->opener());
   ExpectSameInsecureRequestState(subframe_rfh, popup_rfh);
+}
+
+// Tests that a javascript: URL document replacement in a subframe preserves the
+// subframe's existing insecure request state rather than inheriting an updated
+// policy from its parent frame. Regression test for https://crbug.com/574394862
+// and https://crbug.com/574439684.
+IN_PROC_BROWSER_TEST_F(
+    RenderFrameHostImplBrowserTest,
+    JavaScriptUrlReplacementInSubframePreservesInsecureRequestState) {
+  GURL main_url(embedded_test_server()->GetURL(
+      "a.test", "/frame_tree/page_with_one_frame.html"));
+  ASSERT_TRUE(NavigateToURL(shell(), main_url));
+
+  GURL subframe_url(embedded_test_server()->GetURL("b.test", "/title1.html"));
+  ASSERT_TRUE(NavigateIframeToURL(web_contents(), "child0", subframe_url));
+  RenderFrameHostImpl* subframe_rfh =
+      static_cast<RenderFrameHostImpl*>(ChildFrameAt(root_frame_host(), 0));
+  ASSERT_TRUE(subframe_rfh);
+  ExpectDefaultInsecureRequestState(subframe_rfh);
+
+  ASSERT_TRUE(ExecJs(root_frame_host(), R"(
+    const meta = document.createElement('meta');
+    meta.httpEquiv = 'Content-Security-Policy';
+    meta.content = 'upgrade-insecure-requests; block-all-mixed-content';
+    document.head.appendChild(meta);
+  )"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const blink::mojom::FrameReplicationState& parent_state =
+        root_frame_host()->frame_tree_node()->current_replication_state();
+    return parent_state.insecure_request_policy ==
+               blink::mojom::InsecureRequestPolicy::kMaxInsecureRequestPolicy &&
+           !parent_state.insecure_navigations_set.empty();
+  }));
+
+  ASSERT_TRUE(ExecJs(subframe_rfh, R"(
+    location.href = "javascript:'<script>" +
+        "history.pushState({}, \"\", \"#same-doc\");" +
+        "</script>replaced'";
+  )"));
+
+  const GURL same_doc_url = subframe_url.Resolve("#same-doc");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return subframe_rfh->GetLastCommittedURL() == same_doc_url ||
+           !subframe_rfh->IsRenderFrameLive();
+  }));
+  EXPECT_EQ(same_doc_url, subframe_rfh->GetLastCommittedURL());
+  ASSERT_TRUE(subframe_rfh->IsRenderFrameLive());
+  ExpectDefaultInsecureRequestState(subframe_rfh);
+}
+
+// Tests that CSP rebinding preserves an empty insecure navigations set after
+// document.open() changes a popup's URL from about:blank to a hostful URL.
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
+                       JavaScriptUrlReplacementAfterDocumentOpen) {
+  const GURL opener_url(
+      embedded_test_server()->GetURL("a.test", "/title1.html"));
+  ASSERT_TRUE(NavigateToURL(shell(), opener_url));
+
+  ShellAddedObserver new_shell_observer;
+  ASSERT_TRUE(ExecJs(shell(), "window.popup = window.open('about:blank');"));
+  WebContentsImpl* popup_contents = static_cast<WebContentsImpl*>(
+      new_shell_observer.GetShell()->web_contents());
+  ASSERT_TRUE(WaitForLoadStop(popup_contents));
+  RenderFrameHostImpl* popup_rfh = popup_contents->GetPrimaryMainFrame();
+  ASSERT_EQ("about:blank", EvalJs(popup_rfh, "document.URL"));
+  ASSERT_TRUE(ExecJs(popup_rfh, R"(
+    const meta = document.createElement('meta');
+    meta.httpEquiv = 'Content-Security-Policy';
+    meta.content = 'upgrade-insecure-requests';
+    document.head.appendChild(meta);
+  )"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return popup_rfh->frame_tree_node()
+               ->current_replication_state()
+               .insecure_request_policy ==
+           blink::mojom::InsecureRequestPolicy::kUpgradeInsecureRequests;
+  }));
+  ASSERT_THAT(popup_rfh->frame_tree_node()
+                  ->current_replication_state()
+                  .insecure_navigations_set,
+              testing::IsEmpty());
+
+  ASSERT_TRUE(ExecJs(shell(), R"(
+    popup.document.open();
+    popup.document.write('<title>opened</title>');
+    popup.document.close();
+  )"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return popup_rfh->last_document_url_in_renderer() == opener_url;
+  }));
+  ASSERT_EQ(opener_url.spec(), EvalJs(popup_rfh, "document.URL"));
+  ASSERT_EQ(blink::mojom::InsecureRequestPolicy::kUpgradeInsecureRequests,
+            popup_rfh->frame_tree_node()
+                ->current_replication_state()
+                .insecure_request_policy);
+  ASSERT_THAT(popup_rfh->frame_tree_node()
+                  ->current_replication_state()
+                  .insecure_navigations_set,
+              testing::IsEmpty());
+
+  ASSERT_TRUE(ExecJs(popup_rfh, R"(
+    location.href = "javascript:'<script>" +
+        "history.pushState({}, \"\", \"#same-doc\");" +
+        "</script>replaced'";
+  )"));
+  const GURL same_doc_url = opener_url.Resolve("#same-doc");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return popup_rfh->GetLastCommittedURL() == same_doc_url ||
+           !popup_rfh->IsRenderFrameLive();
+  }));
+  EXPECT_EQ(same_doc_url, popup_rfh->GetLastCommittedURL());
+  ASSERT_TRUE(popup_rfh->IsRenderFrameLive());
+  const blink::mojom::FrameReplicationState& state =
+      popup_rfh->frame_tree_node()->current_replication_state();
+  EXPECT_EQ(blink::mojom::InsecureRequestPolicy::kUpgradeInsecureRequests,
+            state.insecure_request_policy);
+  EXPECT_THAT(state.insecure_navigations_set, testing::IsEmpty());
 }
 
 // Regression test for https://crbug.com/574394862.
@@ -11077,10 +11116,7 @@ IN_PROC_BROWSER_TEST_F(
       [&] { return popup_rfh->GetLastCommittedURL() == same_doc_url; }));
   EXPECT_TRUE(popup_rfh->IsRenderFrameLive());
 
-  // TODO(crbug.com/574439684): The renderer lost the insecure request policy
-  // and the browser picked it up from the same-document commit. Once fixed,
-  // this should remain kBlockAllMixedContent.
-  EXPECT_EQ(blink::mojom::InsecureRequestPolicy::kLeaveInsecureRequestsAlone,
+  EXPECT_EQ(blink::mojom::InsecureRequestPolicy::kBlockAllMixedContent,
             insecure_request_policy());
 }
 
@@ -12844,6 +12880,29 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
 
   EXPECT_EQ(
       "Received bad user message: WebSockets are not allowed in PDF "
+      "documents.",
+      kill_waiter.Wait());
+}
+
+// Verifies that a frame committed in a PDF-isolated process cannot bind
+// blink.mojom.WebTransportConnector.
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
+                       WebTransportBlockedForPdfProcess) {
+  // WebTransport requires a secure context (e.g., localhost).
+  const GURL url = embedded_test_server()->GetURL("localhost", "/title1.html");
+  ASSERT_TRUE(NavigateToURLWithPdf(web_contents(), url));
+
+  RenderFrameHostImpl* const main_document = root_frame_host();
+  RenderProcessHostBadMojoMessageWaiter kill_waiter(
+      main_document->GetProcess());
+
+  // Attempting to open a WebTransport from a PDF frame triggers the renderer to
+  // request blink.mojom.WebTransportConnector from RenderFrameHost. The browser
+  // must reject this and terminate the process.
+  ExecuteScriptAsync(main_document, "new WebTransport('https://127.0.0.1');");
+
+  EXPECT_EQ(
+      "Received bad user message: WebTransport is not allowed in PDF "
       "documents.",
       kill_waiter.Wait());
 }

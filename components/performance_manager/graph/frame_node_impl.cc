@@ -8,8 +8,10 @@
 
 #include "base/check.h"
 #include "base/dcheck_is_on.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
+#include "base/notreached.h"
 #include "base/trace_event/typed_macros.h"
 #include "components/performance_manager/graph/graph_impl.h"
 #include "components/performance_manager/graph/page_node_impl.h"
@@ -19,6 +21,7 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/render_frame_host.h"
 #include "mojo/public/cpp/bindings/message.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/tracing_support.h"
 #include "third_party/blink/public/mojom/frame/lifecycle.mojom.h"
 #include "third_party/perfetto/include/perfetto/tracing/tracing.h"
@@ -67,6 +70,7 @@ FrameNodeImpl::FrameNodeImpl(
     bool is_active)
     : parent_frame_node_(parent_frame_node),
       outer_document_for_inner_frame_root_(outer_document_for_inner_frame_root),
+      is_inner_frame_root_(outer_document_for_inner_frame_root != nullptr),
       page_node_(page_node),
       process_node_(process_node),
       render_frame_id_(render_frame_id),
@@ -102,6 +106,53 @@ FrameNodeImpl::~FrameNodeImpl() {
   DCHECK(child_worker_nodes_.empty());
   DCHECK(opened_page_nodes_.empty());
   DCHECK(embedded_page_nodes_.empty());
+}
+
+void FrameNodeImpl::SetOuterDocumentForInnerFrameRoot(
+    FrameNodeImpl* outer_document) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // The outer document of an inner frame root is constant unless
+  // <persistentwidget> is enabled.
+  CHECK(base::FeatureList::IsEnabled(blink::features::kPersistentWidgetAPI));
+  CHECK(is_inner_frame_root_);
+  CHECK(!parent_frame_node_);
+  CHECK_NE(outer_document, this);
+  if (outer_document_for_inner_frame_root_ == outer_document) {
+    return;
+  }
+  // Inner frame roots share the page node of their outer document. This is
+  // relied upon in OnBeforeLeavingGraph() to find the inner frame roots of a
+  // frame node that is leaving the graph.
+  DCHECK(!outer_document || outer_document->page_node() == page_node_);
+
+  FrameNodeImpl* previous_outer_document =
+      outer_document_for_inner_frame_root_.get();
+  outer_document_for_inner_frame_root_ = outer_document;
+
+  if (CanSetAndNotifyProperty()) {
+    DCHECK(!outer_document || graph()->NodeInGraph(outer_document));
+    for (auto& observer : GetObservers()) {
+      observer.OnParentOrOuterDocumentChanged(this, previous_outer_document);
+    }
+
+    // `viewport_intersection_area_` was either inherited from or reported
+    // relative to the previous outer document. Adopt the state of the new
+    // outer document until the next update is received for this frame.
+    //
+    // Note: This is intentionally not reset when `outer_document` is null. A
+    // detached inner frame root keeps its last known state, like in
+    // GetViewportIntersection().
+    if (outer_document) {
+      SetViewportIntersectionAndArea(
+          viewport_intersection_,
+          outer_document->GetViewportIntersectionArea());
+    }
+  }
+}
+
+bool FrameNodeImpl::is_inner_frame_root() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return is_inner_frame_root_;
 }
 
 void FrameNodeImpl::Bind(
@@ -319,12 +370,11 @@ bool FrameNodeImpl::HasFreezingOriginTrialOptOut() const {
 }
 
 ViewportIntersection FrameNodeImpl::GetViewportIntersection() const {
-  if (!parent_or_outer_document_or_embedder()) {
-    // The outermost main frame or embedder is always intersecting with the
-    // viewport.
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (IsAlwaysIntersectingViewport()) {
     return ViewportIntersection::kIntersecting;
   }
-  return viewport_intersection_.value();
+  return viewport_intersection_;
 }
 
 FrameNode::Visibility FrameNodeImpl::GetVisibility() const {
@@ -332,18 +382,22 @@ FrameNode::Visibility FrameNodeImpl::GetVisibility() const {
   return visibility_.value();
 }
 
-bool FrameNodeImpl::IsIntersectingLargeArea() const {
-  // For consistency's sake, return false if this frame doesn't intersect with
-  // the viewport.
-  if (GetViewportIntersection() == ViewportIntersection::kNotIntersecting) {
-    return false;
-  }
-  return is_intersecting_large_area_;
-}
-
-bool FrameNodeImpl::IsRendered() const {
+ViewportIntersectionArea FrameNodeImpl::GetViewportIntersectionArea() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return is_rendered_;
+  if (IsAlwaysIntersectingViewport()) {
+    return ViewportIntersectionArea::kLarge;
+  }
+  switch (viewport_intersection_) {
+    case ViewportIntersection::kUnknown:
+      return ViewportIntersectionArea::kUnknown;
+    case ViewportIntersection::kNotRendered:
+    case ViewportIntersection::kRenderedOutOfViewport:
+      // No intersection.
+      return ViewportIntersectionArea::kSmallOrNone;
+    case ViewportIntersection::kIntersecting:
+      return viewport_intersection_area_;
+  }
+  NOTREACHED();
 }
 
 bool FrameNodeImpl::IsImportant() const {
@@ -487,33 +541,24 @@ void FrameNodeImpl::SetIsCapturingMediaStream(bool is_capturing_media_stream) {
 void FrameNodeImpl::SetViewportIntersection(
     ViewportIntersection viewport_intersection) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  DCHECK(CanSetAndNotifyProperty());
   CHECK_NE(viewport_intersection, ViewportIntersection::kUnknown);
 
-  // The outermost main frame or embedder is always fully intersecting with the
-  // viewport, so it is not tracked.
-  if (!parent_or_outer_document_or_embedder()) {
-    mojo::ReportBadMessage(
-        "The viewport intersection is never sent for the outermost main "
-        "frame.");
+  if (!CanSetViewportIntersection()) {
     return;
   }
 
-  const bool was_intersecting_large_area = IsIntersectingLargeArea();
-
-  viewport_intersection_.SetAndMaybeNotify(this, viewport_intersection);
-
-  // Inherit the state from the parent or outer document or embedder if
-  // SetIsIntersectingLargeArea() was not called for this frame.
-  if (!has_is_intersecting_large_area_updates_) {
-    is_intersecting_large_area_ =
-        parent_or_outer_document_or_embedder()->IsIntersectingLargeArea();
+  // Inherit the `ViewportIntersectionArea` state from a same-process parent
+  // frame if `SetViewportIntersectionArea()` was not called for this frame.
+  // Cross-process local roots receive their own viewport intersection updates
+  // and remain `kUnknown` until `SetViewportIntersectionArea()` is triggered
+  // by a mojo message.
+  ViewportIntersectionArea area = viewport_intersection_area_;
+  if (!has_viewport_intersection_area_updates_ && parent_frame_node_ &&
+      parent_frame_node_->process_node() == process_node()) {
+    area = parent_frame_node_->GetViewportIntersectionArea();
   }
-
-  if (was_intersecting_large_area != IsIntersectingLargeArea()) {
-    for (auto& observer : GetObservers()) {
-      observer.OnIsIntersectingLargeAreaChanged(this);
-    }
-  }
+  SetViewportIntersectionAndArea(viewport_intersection, area);
 }
 
 void FrameNodeImpl::SetInitialVisibility(Visibility visibility) {
@@ -526,17 +571,17 @@ void FrameNodeImpl::SetVisibility(Visibility visibility) {
   visibility_.SetAndMaybeNotify(this, visibility);
 }
 
-void FrameNodeImpl::SetIsRendered(bool is_rendered) {
+void FrameNodeImpl::SetViewportIntersectionArea(ViewportIntersectionArea area) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  is_rendered_ = is_rendered;
-}
+  DCHECK(CanSetAndNotifyProperty());
+  CHECK_NE(area, ViewportIntersectionArea::kUnknown);
 
-void FrameNodeImpl::SetIsIntersectingLargeArea(
-    bool is_intersecting_large_area) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!CanSetViewportIntersection()) {
+    return;
+  }
 
-  has_is_intersecting_large_area_updates_ = true;
-  SetIsIntersectingLargeAreaImpl(is_intersecting_large_area);
+  has_viewport_intersection_area_updates_ = true;
+  SetViewportIntersectionAndArea(viewport_intersection_, area);
 }
 
 void FrameNodeImpl::SetIsImportant(bool is_important) {
@@ -807,8 +852,9 @@ void FrameNodeImpl::OnInitializingEdges() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   // Wire this up to the other nodes in the graph.
-  if (parent_frame_node_)
+  if (parent_frame_node_) {
     parent_frame_node_->AddChildFrame(this);
+  }
   page_node_->AddFrame(base::PassKey<FrameNodeImpl>(), this);
   process_node_->AddFrame(this);
   if (auto* observer_list = TracingObserverList::GetFromGraph()) {
@@ -821,6 +867,25 @@ void FrameNodeImpl::OnBeforeLeavingGraph() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   DCHECK(child_frame_nodes_.empty());
+
+  // The inner frame tree of an MPArch <webview> never outlives its outer
+  // document, but the inner frame tree of a <persistentwidget> can. Detach any
+  // inner frame roots whose outer document is this frame node so that they
+  // don't keep a dangling pointer to it. Inner frame roots are always main
+  // frames of the same page as their outer document, so only that page's main
+  // frames need to be checked.
+  if (base::FeatureList::IsEnabled(blink::features::kPersistentWidgetAPI)) {
+    // TODO(crbug.com/537818859): Always detach inner frame roots here (possibly
+    // by tracking them in a NodeSet that mirrors
+    // `outer_document_for_inner_frame_root_`, like `child_frame_nodes_` mirrors
+    // `parent_frame_node_`), and remove DanglingUntriaged from
+    // `outer_document_for_inner_frame_root_`.
+    for (FrameNodeImpl* main_frame_node : page_node_->main_frame_nodes()) {
+      if (main_frame_node->outer_document_for_inner_frame_root_ == this) {
+        main_frame_node->SetOuterDocumentForInnerFrameRoot(nullptr);
+      }
+    }
+  }
 
   SeverPageRelationshipsAndMaybeReparent();
 }
@@ -897,8 +962,9 @@ void FrameNodeImpl::SeverPageRelationshipsAndMaybeReparent() {
 
 FrameNodeImpl* FrameNodeImpl::GetFrameTreeRoot() const {
   FrameNodeImpl* root = const_cast<FrameNodeImpl*>(this);
-  while (root->parent_frame_node())
+  while (root->parent_frame_node()) {
     root = parent_frame_node();
+  }
   DCHECK_NE(nullptr, root);
   return root;
 }
@@ -928,48 +994,101 @@ bool FrameNodeImpl::HasFrameNodeInTree(FrameNodeImpl* frame_node) const {
   return GetFrameTreeRoot() == frame_node->GetFrameTreeRoot();
 }
 
-
-void FrameNodeImpl::SetInheritedIsIntersectingLargeArea(
-    bool is_intersecting_large_area) {
+void FrameNodeImpl::SetInheritedViewportIntersectionArea(
+    ViewportIntersectionArea area) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  // Since this frame's `IsIntersectingLargeArea()` property is directly set by
-  // a call to SetIsIntersectingLargeArea(), it doesn't have to inherit the
-  // value from its parent.
-  if (has_is_intersecting_large_area_updates_) {
+  // Since this frame's `GetViewportIntersectionArea()` property is directly set
+  // by a call to `SetViewportIntersectionArea()`, it doesn't have to inherit
+  // the value from its parent.
+  if (has_viewport_intersection_area_updates_) {
     return;
   }
 
-  SetIsIntersectingLargeAreaImpl(is_intersecting_large_area);
+  SetViewportIntersectionAndArea(viewport_intersection_, area);
 }
 
-void FrameNodeImpl::SetIsIntersectingLargeAreaImpl(
-    bool is_intersecting_large_area) {
+void FrameNodeImpl::SetViewportIntersectionAndArea(
+    ViewportIntersection viewport_intersection,
+    ViewportIntersectionArea viewport_intersection_area) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  if (is_intersecting_large_area_ == is_intersecting_large_area) {
+  if (viewport_intersection_ == viewport_intersection &&
+      viewport_intersection_area_ == viewport_intersection_area) {
     return;
   }
 
-  is_intersecting_large_area_ = is_intersecting_large_area;
+  const ViewportIntersection previous_intersection = GetViewportIntersection();
+  const ViewportIntersectionArea previous_area = GetViewportIntersectionArea();
 
-  // Don't notify observers if this frame's viewport intersection is
-  // kNotIntersecting, as `IsIntersectingLargeArea()` always returns false in
-  // that case.
-  if (GetViewportIntersection() != ViewportIntersection::kNotIntersecting) {
+  viewport_intersection_ = viewport_intersection;
+  viewport_intersection_area_ = viewport_intersection_area;
+
+  if (GetViewportIntersection() != previous_intersection) {
     for (auto& observer : GetObservers()) {
-      observer.OnIsIntersectingLargeAreaChanged(this);
+      observer.OnViewportIntersectionChanged(this);
     }
   }
 
-  // Ensure local child frames inherit the `IsIntersectingLargeArea()` property
-  // for their parent.
-  for (FrameNodeImpl* child_frame_node : child_frame_nodes()) {
-    if (child_frame_node->process_node() == process_node()) {
-      child_frame_node->SetInheritedIsIntersectingLargeArea(
-          is_intersecting_large_area);
+  // Don't notify observers if the value returned by
+  // `GetViewportIntersectionArea()`, which can be clamped when
+  // `viewport_intersection_` is not `kIntersecting`, hasn't changed.
+  const ViewportIntersectionArea new_area = GetViewportIntersectionArea();
+  if (new_area != previous_area) {
+    for (auto& observer : GetObservers()) {
+      observer.OnViewportIntersectionAreaChanged(this);
+    }
+
+    // Ensure local child frames inherit the `GetViewportIntersectionArea()`
+    // property for their parent. (This stores the clamped value instead of the
+    // true `viewport_intersection_area_`, but this function will be called
+    // again and update children if the clamping changes.)
+    for (FrameNodeImpl* child_frame_node : child_frame_nodes()) {
+      if (child_frame_node->process_node() == process_node()) {
+        child_frame_node->SetInheritedViewportIntersectionArea(new_area);
+      }
     }
   }
+}
+
+bool FrameNodeImpl::IsAlwaysIntersectingViewport() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!parent_or_outer_document_or_embedder()) {
+    if (is_inner_frame_root_) {
+      // Note: An inner frame root that is detached from its outer document (see
+      // SetOuterDocumentForInnerFrameRoot()) is not an outermost main frame, so
+      // it keeps its last known viewport intersection.
+      CHECK(
+          base::FeatureList::IsEnabled(blink::features::kPersistentWidgetAPI));
+      return false;
+    }
+    // The outermost main frame or embedder is always intersecting with the
+    // viewport.
+    return true;
+  }
+  return false;
+}
+
+bool FrameNodeImpl::CanSetViewportIntersection() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // The outermost main frame or embedder is always fully intersecting with the
+  // viewport, so it is not tracked.
+  if (!parent_or_outer_document_or_embedder()) {
+    if (is_inner_frame_root_) {
+      // An inner frame root that is detached from its outer document (see
+      // SetOuterDocumentForInnerFrameRoot()) is not rendered in any outer
+      // document. Ignore viewport intersection updates until it is attached
+      // again.
+      CHECK(
+          base::FeatureList::IsEnabled(blink::features::kPersistentWidgetAPI));
+      return false;
+    }
+    mojo::ReportBadMessage(
+        "Viewport intersection state is never sent for the outermost main "
+        "frame.");
+    return false;
+  }
+  return true;
 }
 
 FrameNodeImpl::DocumentProperties::DocumentProperties() = default;

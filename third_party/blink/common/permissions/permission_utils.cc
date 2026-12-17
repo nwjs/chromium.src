@@ -108,6 +108,8 @@ std::string GetPermissionString(PermissionType permission) {
       return "LocalNetwork";
     case PermissionType::LOOPBACK_NETWORK:
       return "LoopbackNetwork";
+    case PermissionType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON:
+      return "PublicKeyCredentialsRemoteClientDataJson";
     case PermissionType::NUM:
       NOTREACHED();
   }
@@ -129,6 +131,7 @@ PermissionTypeToPermissionsPolicyFeature(PermissionType permission) {
     case PermissionType::AUDIO_CAPTURE:
       return network::mojom::PermissionsPolicyFeature::kMicrophone;
     case PermissionType::VIDEO_CAPTURE:
+    case PermissionType::CAMERA_PAN_TILT_ZOOM:
       return network::mojom::PermissionsPolicyFeature::kCamera;
     case PermissionType::MIDI:
       return network::mojom::PermissionsPolicyFeature::kMidiFeature;
@@ -172,6 +175,9 @@ PermissionTypeToPermissionsPolicyFeature(PermissionType permission) {
       return network::mojom::PermissionsPolicyFeature::kLocalNetwork;
     case PermissionType::LOOPBACK_NETWORK:
       return network::mojom::PermissionsPolicyFeature::kLoopbackNetwork;
+    case PermissionType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON:
+      return network::mojom::PermissionsPolicyFeature::
+          kPublicKeyCredentialsRemoteClientDataJson;
 
     case PermissionType::PERIODIC_BACKGROUND_SYNC:
     case PermissionType::PERSISTENT_STORAGE:
@@ -183,7 +189,6 @@ PermissionTypeToPermissionsPolicyFeature(PermissionType permission) {
     case PermissionType::BACKGROUND_FETCH:
     case PermissionType::WAKE_LOCK_SYSTEM:
     case PermissionType::NFC:
-    case PermissionType::CAMERA_PAN_TILT_ZOOM:
     case PermissionType::NOTIFICATIONS:
     case PermissionType::KEYBOARD_LOCK:
     case PermissionType::POINTER_LOCK:
@@ -362,6 +367,8 @@ std::optional<PermissionType> PermissionDescriptorInfoToPermissionType(
       return PermissionType::WEB_PRINTING;
     case PermissionName::SMART_CARD:
       return PermissionType::SMART_CARD;
+    case PermissionName::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON:
+      return PermissionType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON;
   }
 }
 

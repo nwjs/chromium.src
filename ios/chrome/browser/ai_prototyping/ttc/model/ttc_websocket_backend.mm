@@ -281,18 +281,16 @@ void TtcWebSocketBackend::SendTextInput(const std::string& text) {
   [task_ sendMessage:message completionHandler:completion];
 }
 
-void TtcWebSocketBackend::SendContextUpdate(
-    const GURL& url,
-    const std::string& title,
-    const optimization_guide::proto::AnnotatedPageContent& apc) {
+void TtcWebSocketBackend::SendContextUpdate(ttc::PageContextUpdate update) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   // Context update streaming will be implemented in a subsequent change.
 }
 
 void TtcWebSocketBackend::ReportPlaybackStatus(
-    int64_t last_played_sequence_number) {
+    base::TimeDelta playback_progress,
+    bool playback_complete,
+    int64_t generation_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  // Playback sequence status reported for server-side jitter buffer alignment.
 }
 
 #pragma mark - Session Delegate Notifications (Called on Sequence)

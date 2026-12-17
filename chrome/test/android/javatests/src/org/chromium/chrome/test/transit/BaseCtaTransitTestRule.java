@@ -52,10 +52,6 @@ public abstract class BaseCtaTransitTestRule implements TestRule {
         mActivityTestRule = new ChromeTabbedActivityTestRule();
     }
 
-    BaseCtaTransitTestRule(ChromeTabbedActivityTestRule activityTestRule) {
-        mActivityTestRule = activityTestRule;
-    }
-
     /** Start the test in a blank page. */
     public abstract WebPageStation startOnBlankPage();
 
@@ -175,12 +171,6 @@ public abstract class BaseCtaTransitTestRule implements TestRule {
     public Tab loadUrlInNewTab(
             final String url, final boolean incognito, final @TabLaunchType int launchType) {
         return mActivityTestRule.loadUrlInNewTab(url, incognito, launchType);
-    }
-
-    // TODO(crbug.com/406324209): Use CtaPageStation#openNewIncognitoTabFast() to replace these
-    // calls.
-    public Tab newIncognitoTabFromMenu() {
-        return mActivityTestRule.newIncognitoTabFromMenu();
     }
 
     public KeyboardVisibilityDelegate getKeyboardDelegate() {

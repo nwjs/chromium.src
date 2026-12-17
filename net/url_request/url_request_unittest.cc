@@ -14,7 +14,6 @@
 #include <string_view>
 #include <utility>
 
-#include "base/android/android_info.h"
 #include "base/base64.h"
 #include "base/base64url.h"
 #include "base/byte_size.h"
@@ -102,6 +101,7 @@
 #include "net/dns/mock_host_resolver.h"
 #include "net/dns/public/host_resolver_results.h"
 #include "net/dns/public/secure_dns_policy.h"
+#include "net/filter/source_stream_type.h"
 #include "net/http/http_byte_range.h"
 #include "net/http/http_cache.h"
 #include "net/http/http_connection_info.h"
@@ -134,6 +134,7 @@
 #include "net/ssl/ssl_private_key.h"
 #include "net/ssl/ssl_server_config.h"
 #include "net/ssl/test_ssl_config_service.h"
+#include "net/ssl/test_ssl_private_key.h"
 #include "net/storage_access_api/status.h"
 #include "net/test/cert_test_util.h"
 #include "net/test/embedded_test_server/http_request.h"
@@ -7439,28 +7440,42 @@ TEST_F(URLRequestTestHTTP, IsolationInfoUpdatedOnRedirect) {
 
   const struct {
     IsolationInfo info_before_redirect;
+    RedirectInfo::FirstPartyURLPolicy first_party_url_policy;
     IsolationInfo expected_info_after_redirect;
   } kTestCases[] = {
-      {IsolationInfo(), IsolationInfo()},
+      {IsolationInfo(), RedirectInfo::FirstPartyURLPolicy::NEVER_CHANGE_URL,
+       IsolationInfo()},
       {IsolationInfo::Create(IsolationInfo::RequestType::kMainFrame,
                              original_origin, original_origin,
                              SiteForCookies()),
+       RedirectInfo::FirstPartyURLPolicy::UPDATE_URL_ON_REDIRECT,
        IsolationInfo::Create(IsolationInfo::RequestType::kMainFrame,
                              redirect_origin, redirect_origin,
                              SiteForCookies::FromOrigin(redirect_origin))},
+      {IsolationInfo::Create(IsolationInfo::RequestType::kMainFrame,
+                             original_origin, original_origin,
+                             SiteForCookies()),
+       RedirectInfo::FirstPartyURLPolicy::NEVER_CHANGE_URL,
+       IsolationInfo::Create(IsolationInfo::RequestType::kMainFrame,
+                             redirect_origin, redirect_origin,
+                             SiteForCookies())},
       {IsolationInfo::Create(IsolationInfo::RequestType::kSubFrame,
                              original_origin, original_origin,
                              SiteForCookies::FromOrigin(original_origin)),
+       RedirectInfo::FirstPartyURLPolicy::NEVER_CHANGE_URL,
        IsolationInfo::Create(IsolationInfo::RequestType::kSubFrame,
                              original_origin, redirect_origin,
                              SiteForCookies::FromOrigin(original_origin))},
       {IsolationInfo::Create(IsolationInfo::RequestType::kOther,
                              original_origin, original_origin,
                              SiteForCookies()),
+       RedirectInfo::FirstPartyURLPolicy::NEVER_CHANGE_URL,
        IsolationInfo::Create(IsolationInfo::RequestType::kOther,
                              original_origin, original_origin,
                              SiteForCookies())},
-      {transient_isolation_info, transient_isolation_info},
+      {transient_isolation_info,
+       RedirectInfo::FirstPartyURLPolicy::NEVER_CHANGE_URL,
+       transient_isolation_info},
   };
 
   for (const auto& test_case : kTestCases) {
@@ -7487,6 +7502,7 @@ TEST_F(URLRequestTestHTTP, IsolationInfoUpdatedOnRedirect) {
           original_url, DEFAULT_PRIORITY, &d, TRAFFIC_ANNOTATION_FOR_TESTS,
           net::handles::kInvalidNetworkHandle));
       r->set_isolation_info(test_case.info_before_redirect);
+      r->set_first_party_url_policy(test_case.first_party_url_policy);
       r->Start();
       d.RunUntilComplete();
       EXPECT_THAT(d.request_status(), IsOk());
@@ -8796,7 +8812,7 @@ TEST_F(URLRequestTestHTTP, DefaultAcceptEncodingOverridden) {
   ASSERT_TRUE(http_test_server()->Start());
 
   struct {
-    base::flat_set<SourceStreamType> accepted_types;
+    SourceStreamTypeSet accepted_types;
     const char* expected_accept_encoding;
   } tests[] = {
       {{SourceStreamType::kDeflate}, "deflate"},
@@ -9810,10 +9826,19 @@ class SSLClientAuthTestDelegate : public TestDelegate {
 
 class TestSSLPrivateKey : public SSLPrivateKey {
  public:
+  enum class SignMode {
+    kNormal,
+    kFailSigning,
+    kEmptySignature,
+  };
+
   explicit TestSSLPrivateKey(scoped_refptr<SSLPrivateKey> key)
       : key_(std::move(key)) {}
 
-  void set_fail_signing(bool fail_signing) { fail_signing_ = fail_signing; }
+  void set_fail_signing(bool fail_signing) {
+    sign_mode_ = fail_signing ? SignMode::kFailSigning : SignMode::kNormal;
+  }
+  void set_sign_mode(SignMode sign_mode) { sign_mode_ = sign_mode; }
   int sign_count() const { return sign_count_; }
 
   std::string GetProviderName() override { return key_->GetProviderName(); }
@@ -9824,13 +9849,21 @@ class TestSSLPrivateKey : public SSLPrivateKey {
             base::span<const uint8_t> input,
             SignCallback callback) override {
     sign_count_++;
-    if (fail_signing_) {
-      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(callback),
-                                    ERR_SSL_CLIENT_AUTH_SIGNATURE_FAILED,
-                                    std::vector<uint8_t>()));
-    } else {
-      key_->Sign(algorithm, input, std::move(callback));
+    switch (sign_mode_) {
+      case SignMode::kNormal:
+        key_->Sign(algorithm, input, std::move(callback));
+        return;
+      case SignMode::kFailSigning:
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(std::move(callback),
+                                      ERR_SSL_CLIENT_AUTH_SIGNATURE_FAILED,
+                                      std::vector<uint8_t>()));
+        return;
+      case SignMode::kEmptySignature:
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE,
+            base::BindOnce(std::move(callback), OK, std::vector<uint8_t>()));
+        return;
     }
   }
 
@@ -9838,7 +9871,7 @@ class TestSSLPrivateKey : public SSLPrivateKey {
   ~TestSSLPrivateKey() override = default;
 
   scoped_refptr<SSLPrivateKey> key_;
-  bool fail_signing_ = false;
+  SignMode sign_mode_ = SignMode::kNormal;
   int sign_count_ = 0;
 };
 
@@ -10132,6 +10165,168 @@ TEST_F(HTTPSRequestTest, ClientAuthFailSigningRetry) {
     EXPECT_EQ(1, d.on_certificate_requested_count());
     EXPECT_FALSE(d.received_data_before_response());
     EXPECT_EQ(0, d.bytes_received());
+  }
+}
+
+// Test that cached private keys backed by buggy middleware that returns OK with
+// a 0-byte signature are treated as signature failures, evicted from the client
+// auth cache, and retried cleanly rather than transmitting an empty
+// CertificateVerify and failing with a server TLS alert.
+TEST_F(HTTPSRequestTest, ClientAuthEmptySignatureRetry) {
+  std::unique_ptr<FakeClientCertIdentity> identity =
+      FakeClientCertIdentity::CreateFromCertAndKeyFiles(
+          GetTestCertsDirectory(), "client_1.pem", "client_1.pk8");
+  ASSERT_TRUE(identity);
+  scoped_refptr<TestSSLPrivateKey> private_key =
+      base::MakeRefCounted<TestSSLPrivateKey>(identity->ssl_private_key());
+
+  EmbeddedTestServer test_server(net::EmbeddedTestServer::TYPE_HTTPS);
+  net::SSLServerConfig ssl_config;
+  ssl_config.client_cert_type =
+      SSLServerConfig::ClientCertType::REQUIRE_CLIENT_CERT;
+  test_server.SetSSLConfig(EmbeddedTestServer::CERT_OK, ssl_config);
+  RegisterDefaultHandlers(&test_server);
+  ASSERT_TRUE(test_server.Start());
+
+  // Connect with a client certificate to put it in the client auth cache.
+  {
+    SSLClientAuthTestDelegate d;
+    std::unique_ptr<URLRequest> r(default_context().CreateRequest(
+        test_server.GetURL("/defaultresponse"), DEFAULT_PRIORITY, &d,
+        TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+
+    r->Start();
+    EXPECT_TRUE(r->is_pending());
+
+    d.RunUntilCertificateRequested();
+    EXPECT_TRUE(r->is_pending());
+    EXPECT_EQ(1, d.on_certificate_requested_count());
+
+    r->ContinueWithCertificate(identity->certificate(), private_key);
+    d.RunUntilComplete();
+
+    EXPECT_EQ(OK, d.request_status());
+    EXPECT_EQ(1, d.response_started_count());
+    EXPECT_NE(0, d.bytes_received());
+    EXPECT_EQ(1, private_key->sign_count());
+  }
+
+  // Close all connections and clear the session cache to force a new handshake.
+  default_context()
+      .http_transaction_factory()
+      ->GetSession()
+      ->CloseAllConnections(ERR_FAILED, "Very good reason");
+  default_context()
+      .http_transaction_factory()
+      ->GetSession()
+      ->ClearSSLSessionCache();
+
+  // Cause the cached private key to return OK with an empty signature.
+  // Connecting again should reject the empty signature locally with
+  // ERR_SSL_CLIENT_AUTH_SIGNATURE_FAILED, evict the cached entry, and retry via
+  // OnCertificateRequested.
+  private_key->set_sign_mode(TestSSLPrivateKey::SignMode::kEmptySignature);
+
+  {
+    SSLClientAuthTestDelegate d;
+    std::unique_ptr<URLRequest> r(default_context().CreateRequest(
+        test_server.GetURL("/defaultresponse"), DEFAULT_PRIORITY, &d,
+        TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+
+    r->Start();
+    EXPECT_TRUE(r->is_pending());
+
+    d.RunUntilCertificateRequested();
+    EXPECT_TRUE(r->is_pending());
+    EXPECT_EQ(2, private_key->sign_count());
+    EXPECT_EQ(1, d.on_certificate_requested_count());
+
+    // Once the middleware recovers, supplying a working key completes the
+    // request.
+    private_key->set_sign_mode(TestSSLPrivateKey::SignMode::kNormal);
+    r->ContinueWithCertificate(identity->certificate(), private_key);
+    d.RunUntilComplete();
+
+    EXPECT_EQ(OK, d.request_status());
+    EXPECT_NE(0, d.bytes_received());
+    EXPECT_EQ(3, private_key->sign_count());
+  }
+}
+
+// Test that a private key reporting no supported signature algorithms fails
+// with ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS without invoking Sign(), and is
+// evicted from the client auth cache so subsequent requests can recover.
+TEST_F(HTTPSRequestTest, ClientAuthEmptyAlgorithmPreferences) {
+  std::unique_ptr<FakeClientCertIdentity> identity =
+      FakeClientCertIdentity::CreateFromCertAndKeyFiles(
+          GetTestCertsDirectory(), "client_1.pem", "client_1.pk8");
+  ASSERT_TRUE(identity);
+  scoped_refptr<TestSSLPrivateKey> private_key =
+      base::MakeRefCounted<TestSSLPrivateKey>(identity->ssl_private_key());
+
+  EmbeddedTestServer test_server(net::EmbeddedTestServer::TYPE_HTTPS);
+  net::SSLServerConfig ssl_config;
+  ssl_config.client_cert_type =
+      SSLServerConfig::ClientCertType::REQUIRE_CLIENT_CERT;
+  test_server.SetSSLConfig(EmbeddedTestServer::CERT_OK, ssl_config);
+  RegisterDefaultHandlers(&test_server);
+  ASSERT_TRUE(test_server.Start());
+
+  {
+    SSLClientAuthTestDelegate d;
+    std::unique_ptr<URLRequest> r(default_context().CreateRequest(
+        test_server.GetURL("/defaultresponse"), DEFAULT_PRIORITY, &d,
+        TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+
+    r->Start();
+    EXPECT_TRUE(r->is_pending());
+
+    d.RunUntilCertificateRequested();
+    EXPECT_TRUE(r->is_pending());
+    EXPECT_EQ(1, d.on_certificate_requested_count());
+
+    r->ContinueWithCertificate(
+        identity->certificate(),
+        WrapSSLPrivateKeyWithPreferences(private_key, {}));
+    d.RunUntilComplete();
+
+    EXPECT_EQ(ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS, d.request_status());
+    EXPECT_EQ(0, d.bytes_received());
+    EXPECT_EQ(0, private_key->sign_count());
+  }
+
+  // Close all connections and clear the session cache to force a new handshake.
+  default_context()
+      .http_transaction_factory()
+      ->GetSession()
+      ->CloseAllConnections(ERR_FAILED, "Very good reason");
+  default_context()
+      .http_transaction_factory()
+      ->GetSession()
+      ->ClearSSLSessionCache();
+
+  // The broken key must have been evicted from SSLClientAuthCache so the next
+  // request prompts OnCertificateRequested again and succeeds once a working
+  // key handle is supplied.
+  {
+    SSLClientAuthTestDelegate d;
+    std::unique_ptr<URLRequest> r(default_context().CreateRequest(
+        test_server.GetURL("/defaultresponse"), DEFAULT_PRIORITY, &d,
+        TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
+
+    r->Start();
+    EXPECT_TRUE(r->is_pending());
+
+    d.RunUntilCertificateRequested();
+    EXPECT_TRUE(r->is_pending());
+    EXPECT_EQ(1, d.on_certificate_requested_count());
+
+    r->ContinueWithCertificate(identity->certificate(), private_key);
+    d.RunUntilComplete();
+
+    EXPECT_EQ(OK, d.request_status());
+    EXPECT_NE(0, d.bytes_received());
+    EXPECT_EQ(1, private_key->sign_count());
   }
 }
 

@@ -13,7 +13,6 @@ import org.junit.runner.RunWith;
 
 import org.chromium.base.Log;
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.Token;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Manual;
@@ -25,6 +24,7 @@ import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -211,7 +211,7 @@ public class TabsDeterministicSimulationTest {
 
                     int newIndex = count > 0 ? mGlobalRandom.nextInt(count) : 0;
                     if (tab != null) {
-                        Token tabGroupId = tab.getTabGroupId();
+                        TabGroupId tabGroupId = tab.getTabGroupId();
                         if (tabGroupId != null) {
                             Log.i(
                                     TAG,
@@ -294,7 +294,7 @@ public class TabsDeterministicSimulationTest {
                     Tab resolvedSourceTab = mCollectionModel.getTabById(sourceTabId);
                     Tab resolvedDestinationTab = mCollectionModel.getTabById(destinationTabId);
                     if (resolvedSourceTab == null || resolvedDestinationTab == null) return;
-                    Token sourceTabGroupId = resolvedSourceTab.getTabGroupId();
+                    TabGroupId sourceTabGroupId = resolvedSourceTab.getTabGroupId();
                     List<Tab> tabsToMerge =
                             sourceTabGroupId == null
                                     ? Collections.singletonList(resolvedSourceTab)
@@ -317,14 +317,15 @@ public class TabsDeterministicSimulationTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     TabUngrouper ungrouper = mCollectionModel.getTabUngrouper();
-                    List<Token> groupIds = new ArrayList<>(mCollectionModel.getAllTabGroupIds());
+                    List<TabGroupId> groupIds =
+                            new ArrayList<>(mCollectionModel.getAllTabGroupIds());
                     if (groupIds.isEmpty() && !mGlobalRandom.nextBoolean()) return;
 
-                    Token groupId;
+                    TabGroupId groupId;
                     if (!groupIds.isEmpty() && mGlobalRandom.nextBoolean()) {
                         groupId = groupIds.get(mGlobalRandom.nextInt(groupIds.size()));
                     } else {
-                        groupId = Token.createRandom(); // Invalid group ID
+                        groupId = TabGroupId.generateNew(); // Invalid group ID
                     }
                     List<Tab> tabsInGroup = mCollectionModel.getTabsInGroup(groupId);
 
@@ -355,12 +356,13 @@ public class TabsDeterministicSimulationTest {
     private void updateGroupVisualData() {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    List<Token> groupIds = new ArrayList<>(mCollectionModel.getAllTabGroupIds());
+                    List<TabGroupId> groupIds =
+                            new ArrayList<>(mCollectionModel.getAllTabGroupIds());
                     // TabCollectionTabModelImpl asserts or crashes if one of these operations
                     // happens on an invalid group ID.
                     if (groupIds.isEmpty()) return;
 
-                    Token groupId = groupIds.get(mGlobalRandom.nextInt(groupIds.size()));
+                    TabGroupId groupId = groupIds.get(mGlobalRandom.nextInt(groupIds.size()));
 
                     int choice = mGlobalRandom.nextInt(3);
                     if (choice == 0) {
@@ -421,9 +423,9 @@ public class TabsDeterministicSimulationTest {
                         remover.closeTabs(TabClosureParams.closeTabs(tabsToClose).build(), false);
                     } else if (choice == 2 && mCollectionModel.getTabGroupCount() > 0) {
                         // Close a group
-                        List<Token> groupIds =
+                        List<TabGroupId> groupIds =
                                 new ArrayList<>(mCollectionModel.getAllTabGroupIds());
-                        Token groupId = groupIds.get(mGlobalRandom.nextInt(groupIds.size()));
+                        TabGroupId groupId = groupIds.get(mGlobalRandom.nextInt(groupIds.size()));
                         Log.i(TAG, "closeTabs: closeTabGroup(" + groupId + ")");
                         var params = TabClosureParams.forCloseTabGroup(mCollectionModel, groupId);
                         if (params != null) {

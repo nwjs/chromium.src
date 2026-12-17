@@ -96,6 +96,7 @@
 #include "ash/wm/workspace/backdrop_controller.h"
 #include "ash/wm/workspace/workspace_layout_manager.h"
 #include "ash/wm/workspace_controller.h"
+#include "base/command_line.h"
 #include "base/i18n/rtl.h"
 #include "base/i18n/test/scoped_rtl_for_testing.h"
 #include "base/memory/raw_ptr.h"
@@ -112,7 +113,6 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/simple_test_clock.h"
 #include "base/time/time.h"
-#include "chromeos/components/kiosk/kiosk_test_utils.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "chromeos/ui/frame/caption_buttons/snap_controller.h"
 #include "chromeos/ui/frame/desks/move_to_desks_menu_delegate.h"
@@ -124,6 +124,7 @@
 #include "components/session_manager/session_manager_types.h"
 #include "components/user_manager/fake_user_manager.h"
 #include "components/user_manager/scoped_user_manager.h"
+#include "components/user_manager/user.h"
 #include "ui/accessibility/ax_action_data.h"
 #include "ui/aura/client/aura_constants.h"
 #include "ui/aura/client/window_parenting_client.h"
@@ -336,7 +337,7 @@ class TestObserver : public DesksController::Observer {
 
   ~TestObserver() override = default;
 
-  const std::vector<raw_ptr<const Desk, VectorExperimental>>& desks() const {
+  const std::vector<raw_ptr<const Desk, DanglingUntriaged>>& desks() const {
     return desks_;
   }
   int desk_name_changed_notify_counts() const {
@@ -370,7 +371,7 @@ class TestObserver : public DesksController::Observer {
   }
 
  private:
-  std::vector<raw_ptr<const Desk, VectorExperimental>> desks_;
+  std::vector<raw_ptr<const Desk, DanglingUntriaged>> desks_;
 
   int desk_name_changed_notify_counts_ = 0;
 };
@@ -4116,7 +4117,7 @@ class DesksPerDeskZOrderTest : public AshTestBase {
             const ui::LayerTreeOwner* layer_tree_owner =
                 DesksTestApi::GetMirroredContentsLayerTreeForRootAndDesk(root,
                                                                          desk);
-            const std::vector<raw_ptr<ui::Layer, VectorExperimental>>
+            const std::vector<raw_ptr<ui::Layer, DanglingUntriaged>>
                 mirrored_layers =
                     layer_tree_owner->root()->children().front()->children();
 
@@ -6918,7 +6919,7 @@ TEST_P(DesksTest, ReorderDesksByMouse) {
   NewDesk();
 
   // Cache the mini view and corresponding desks.
-  std::vector<raw_ptr<DeskMiniView, VectorExperimental>> mini_views =
+  std::vector<raw_ptr<DeskMiniView, DanglingUntriaged>> mini_views =
       desks_bar_view->mini_views();
   DeskMiniView* mini_view_0 = mini_views[0];
   Desk* desk_0 = mini_view_0->desk();
@@ -6994,7 +6995,7 @@ TEST_P(DesksTest, ReorderDesksByGesture) {
   RunScheduledLayoutForAllOverviewDeskBars();
 
   // Cache the mini view and corresponding desks.
-  std::vector<raw_ptr<DeskMiniView, VectorExperimental>> mini_views =
+  std::vector<raw_ptr<DeskMiniView, DanglingUntriaged>> mini_views =
       desks_bar_view->mini_views();
   DeskMiniView* mini_view_0 = mini_views[0];
   Desk* desk_0 = mini_view_0->desk();
@@ -7081,7 +7082,7 @@ TEST_P(DesksTest, ReorderDesksByKeyboard) {
   overview_grid->CommitNameChanges();
 
   // Cache the mini view and corresponding desks.
-  std::vector<raw_ptr<DeskMiniView, VectorExperimental>> mini_views =
+  std::vector<raw_ptr<DeskMiniView, DanglingUntriaged>> mini_views =
       desks_bar_view->mini_views();
   DeskMiniView* mini_view_0 = mini_views[0];
   Desk* desk_0 = mini_view_0->desk();
@@ -7164,7 +7165,7 @@ TEST_P(DesksTest, ReorderDesksInRTLMode) {
   NewDesk();
 
   // Cache the mini view and corresponding desks.
-  std::vector<raw_ptr<DeskMiniView, VectorExperimental>> mini_views =
+  std::vector<raw_ptr<DeskMiniView, DanglingUntriaged>> mini_views =
       desks_bar_view->mini_views();
   DeskMiniView* mini_view_0 = mini_views[0];
   Desk* desk_0 = mini_view_0->desk();
@@ -7469,7 +7470,7 @@ TEST_P(DesksTest, RemoveDeskWhileDragging) {
   NewDesk();
 
   // Cache the mini views.
-  const std::vector<raw_ptr<DeskMiniView, VectorExperimental>>& mini_views =
+  const std::vector<raw_ptr<DeskMiniView, DanglingUntriaged>>& mini_views =
       desks_bar_view->mini_views();
   DeskMiniView* mini_view_0 = mini_views[0];
   DeskMiniView* mini_view_1 = mini_views[1];
@@ -8839,7 +8840,7 @@ TEST_P(DesksTest, DeskGuidsReorder) {
   EnterOverview();
   const auto* desks_bar_view =
       GetOverviewGridForRoot(Shell::GetPrimaryRootWindow())->desks_bar_view();
-  std::vector<raw_ptr<DeskMiniView, VectorExperimental>> mini_views =
+  std::vector<raw_ptr<DeskMiniView, DanglingUntriaged>> mini_views =
       desks_bar_view->mini_views();
   auto* event_generator = GetEventGenerator();
 
@@ -11427,7 +11428,11 @@ TEST_P(DesksAcceleratorsTest, DeskSwitchScreenshotMetricsRecording) {
 
 TEST_P(DesksTest, DeskCreationBlockedDuringKioskSession) {
   // Enter Kiosk session.
-  chromeos::SetUpFakeChromeAppKioskSession();
+  auto& user_session = ash_test_helper()->user_session_test_environment();
+  const user_manager::User* kiosk_user = user_session.AddKioskChromeAppUser(
+      "example@kiosk-apps.device-local.localhost");
+  ASSERT_TRUE(kiosk_user);
+  user_session.LogIn(kiosk_user->GetAccountId());
 
   DesksController* desks_controller = DesksController::Get();
   ASSERT_FALSE(desks_controller->CanCreateDesks());

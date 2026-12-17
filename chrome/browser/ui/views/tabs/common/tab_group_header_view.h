@@ -135,11 +135,16 @@ class TabGroupHeaderView : public views::FlexLayoutView,
 
   tab_groups::TabGroupId group() const;
 
+  bool is_collapsed_for_testing() const {
+    return tab_group_visual_data_.is_collapsed();
+  }
+
   views::LabelButton* editor_bubble_button() { return editor_bubble_button_; }
   views::ImageView* collapse_icon_for_testing() { return collapse_icon_; }
   views::ImageView* attention_indicator_for_testing() {
     return attention_indicator_;
   }
+  views::ImageView* sync_icon_for_testing() { return sync_icon_; }
   views::Label* title_label_for_testing() { return group_header_label_; }
   TabGroupEditorBubbleTracker* editor_bubble_tracker_for_testing() {
     return &editor_bubble_tracker_;
@@ -155,8 +160,6 @@ class TabGroupHeaderView : public views::FlexLayoutView,
   void UpdateIsCollapsed();
   void UpdateAttentionState(bool needs_attention);
 
-  int GetCornerRadius() const;
-  int GetHorizontalInset() const;
   gfx::Insets ApplyTitleVisualCenteringOffset(gfx::Insets insets) const;
   gfx::Insets GetTargetHeaderInsets() const;
   gfx::Insets GetHeaderInsets() const;

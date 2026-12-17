@@ -70,6 +70,12 @@ class GlicWebContentsManager {
   // can synchronize `active_web_contents()` and guest mount state.
   virtual void OnHostNativeLoadingChanged(bool is_showing);
 
+  // Returns the WebUI WebContents owned by this manager (e.g. `chrome://glic`
+  // in `<webview>` mode, or `chrome://glic/overlay` while allocated in
+  // NoWebview mode), or nullptr if no WebUI WebContents currently exists.
+  // Unlike `active_web_contents()`, never returns the guest WebContents.
+  virtual content::WebContents* webui_contents() const = 0;
+
   // Returns the WebClient (guest) WebContents, or nullptr if none exists (e.g.
   // before the guest is attached in WebUI mode).
   virtual content::WebContents* guest_contents() const = 0;
@@ -117,6 +123,10 @@ class GlicWebContentsManager {
   // If ShouldReloadOnShow() is already true when this method is called, the
   // callback is scheduled asynchronously via PostTask to avoid reentrancy.
   virtual void SetErrorCallback(base::RepeatingClosure callback) {}
+
+  // Called when the host's provider switch notice is cleared without the user
+  // continuing from it here, e.g. because they did in another instance.
+  virtual void OnProviderSwitchNoticeCleared();
 };
 
 }  // namespace glic

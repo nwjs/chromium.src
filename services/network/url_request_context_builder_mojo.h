@@ -32,16 +32,10 @@ class URLRequestContext;
 }  // namespace net
 
 namespace network {
-// Specialization of `URLRequestContextBuilder` that can create one or more
-// `ProxyResolutionService`s that use Mojo. This can be a
-// `ConfiguredProxyResolutionService` that uses a Mojo `ProxyResolver` or a
-// system proxy resolution service (Windows, macOS, or Linux) that may mojo all
-// proxy resolutions to another process if enabled. The consumer is responsible
-// for providing either the `proxy_resolver::mojom::ProxyResolverFactory` or
-// `proxy_resolver::mojom::SystemProxyResolver`, respectively. If a
-// `ProxyResolutionService` is set directly via the `URLRequestContextBuilder`
-// API, it will be used instead of either of the `ProxyResolutionService`
-// implementations mentioned here.
+// Builds a configured proxy service using a Mojo ProxyResolverFactory and/or
+// SystemProxyResolver. On Windows, macOS, and Linux, the system resolver is an
+// optional native backend of the configured service. A proxy service set
+// directly through URLRequestContextBuilder takes precedence.
 class COMPONENT_EXPORT(NETWORK_SERVICE) URLRequestContextBuilderMojo
     : public net::URLRequestContextBuilder {
  public:
@@ -83,14 +77,13 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) URLRequestContextBuilderMojo
   std::unique_ptr<net::DhcpPacFileFetcher> CreateDhcpPacFileFetcher(
       net::URLRequestContext* context);
 
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-  // Creates a platform-specific system proxy resolution service (Windows or
-  // macOS) using `mojo_system_proxy_resolver_`. Returns nullptr if the resolver
-  // is unset or unsupported on the current platform version. Linux creates its
-  // portal resolver inline in `CreateProxyResolutionService()`.
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+  // Creates a platform-specific system proxy resolution service (Windows,
+  // macOS, or Linux) using `mojo_system_proxy_resolver_`. Returns nullptr if
+  // the resolver is unset or unsupported on the current platform version.
   std::unique_ptr<net::ProxyResolutionService>
   CreateSystemProxyResolutionService(net::NetLog* net_log);
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 #if BUILDFLAG(IS_CHROMEOS)
   // If set, handles calls to get the PAC script URL from the browser process.

@@ -7,7 +7,6 @@ package org.chromium.chrome.browser.tabwindow;
 import android.app.Activity;
 import android.util.Pair;
 
-import org.chromium.base.Token;
 import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
@@ -22,6 +21,7 @@ import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 
@@ -195,7 +195,7 @@ public interface TabWindowManager {
      *     found.
      */
     @Nullable List<Tab> getGroupedTabsByWindow(
-            @WindowId int windowId, Token tabGroupId, boolean isIncognito);
+            @WindowId int windowId, TabGroupId tabGroupId, boolean isIncognito);
 
     /**
      * Finds the {@link TabModelSelector} bound to an Activity instance of a given id.
@@ -220,6 +220,13 @@ public interface TabWindowManager {
      */
     Collection<TabModelSelector> getAllTabModelSelectors();
 
+    /**
+     * Returns a read-only {@link ProfileTabWindowLookup} scoped to {@code profile}.
+     *
+     * @param profile The {@link Profile} to scope queries to.
+     */
+    ProfileTabWindowLookup forProfile(Profile profile);
+
     /** Returns whether the tab with the given id can safely be deleted. */
     boolean canTabStateBeDeleted(@TabId int tabId);
 
@@ -234,10 +241,17 @@ public interface TabWindowManager {
      *
      * @param windowIds Set of persisted, usable window ids.
      * @param profile Used to scope access.
-     * @param selector The current selector for the caller, used as a fallback when window
-     *     information is not available.
      */
-    void keepAllTabModelsLoaded(Set<Integer> windowIds, Profile profile, TabModelSelector selector);
+    void keepAllTabModelsLoaded(Set<Integer> windowIds, Profile profile);
+
+    /**
+     * Notifies this manager that a registered {@link Activity} is being destroyed for {@link
+     * Activity#recreate()}, so loaded-model teardown can be deferred across the transient
+     * destruction gap.
+     *
+     * @param activity The {@link Activity} being recreated.
+     */
+    default void notifyActivityRecreating(Activity activity) {}
 
     /**
      * Tries to discern the correct window id that contains a tab group. This may be a like activity
@@ -247,7 +261,7 @@ public interface TabWindowManager {
      * @param tabGroupId The group to look for.
      * @return The window id that holds the given tab group.
      */
-    default @WindowId int findWindowIdForTabGroup(Token tabGroupId) {
+    default @WindowId int findWindowIdForTabGroup(TabGroupId tabGroupId) {
         return findWindowIdForTabGroup(tabGroupId, /* includeClosingGroups= */ false);
     }
 
@@ -262,7 +276,7 @@ public interface TabWindowManager {
      *     found.
      */
     @WindowId
-    int findWindowIdForTabGroup(Token tabGroupId, boolean includeClosingGroups);
+    int findWindowIdForTabGroup(TabGroupId tabGroupId, boolean includeClosingGroups);
 
     /**
      * Registers a {@link TabModelSelector} for a Custom Tab.

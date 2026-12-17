@@ -25,6 +25,7 @@
 #include "ui/compositor/compositor_switches.h"
 
 #if BUILDFLAG(IS_LINUX)
+#include "ui/base/ui_base_switches.h"
 #include "ui/linux/display_server_utils.h"
 #endif
 
@@ -44,12 +45,9 @@
 
 #include <vector>
 
-#include "base/functional/bind.h"
 #include "base/win/scoped_com_initializer.h"
 #include "base/win/win_util.h"
 #include "chrome/test/base/always_on_top_window_killer_win.h"
-#include "ui/base/test/ui_controls_internal_win.h"
-#include "ui/views/widget/desktop_aura/desktop_drag_drop_client_win.h"
 
 namespace {
 
@@ -94,8 +92,6 @@ class InteractiveUITestSuite : public ChromeTestSuite {
     ReleasePressedMouseButtons();
     com_initializer_ = std::make_unique<base::win::ScopedCOMInitializer>();
     aura::test::EnableUIControlsAuraWin();
-    views::DesktopDragDropClientWin::SetOnDragStartedCallbackForTesting(
-        base::BindRepeating(&ui_controls::internal::QueueDragUnblockNudge));
 #elif BUILDFLAG(IS_OZONE)
     // Notifies the platform that test config is needed. For Wayland, for
     // example, makes it possible to use emulated input.
@@ -137,8 +133,6 @@ class InteractiveUITestSuite : public ChromeTestSuite {
   void Shutdown() override {
 #if BUILDFLAG(IS_WIN)
     ReleasePressedMouseButtons();
-    views::DesktopDragDropClientWin::SetOnDragStartedCallbackForTesting(
-        base::NullCallback());
     com_initializer_.reset();
 #endif
   }
@@ -223,6 +217,13 @@ class InteractiveUITestSuiteRunner : public ChromeTestSuiteRunner {
 int main(int argc, char** argv) {
   base::CommandLine::Init(argc, argv);
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+
+#if BUILDFLAG(IS_LINUX)
+  // Disable GTK's async IM module so synthetic X11 key events dispatch
+  // synchronously through InputMethodAuraLinux instead of racing with
+  // XEventWaiter's marker event or targeting GTK4's dummy surface.
+  command_line->AppendSwitch(switches::kDisableGtkIme);
+#endif
 
 #if BUILDFLAG(IS_CHROMEOS) && defined(MEMORY_SANITIZER)
   // Force software-gl. This is necessary for mus tests to avoid an msan warning

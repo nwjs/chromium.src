@@ -24,12 +24,14 @@
 #import "ios/chrome/browser/first_run/tos/coordinator/tos_coordinator.h"
 #import "ios/chrome/browser/first_run/uma/coordinator/uma_coordinator.h"
 #import "ios/chrome/browser/instructions_bottom_sheet/ui/instructions_bottom_sheet_coordinator.h"
+#import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
 #import "ios/chrome/browser/segmentation_platform/model/segmentation_platform_service_factory.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service_factory.h"
+#import "ios/chrome/browser/sync/model/sync_service_factory.h"
 #import "ios/chrome/grit/ios_branded_strings.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ui/base/l10n/l10n_util.h"
@@ -49,17 +51,21 @@
   UMACoordinator* _UMACoordinator;
   raw_ptr<ProfileIOS> _profile;
   UIView* _transparentView;
+  // `YES` if presented during the First Run Experience.
+  BOOL _firstRun;
 }
 @synthesize baseNavigationController = _baseNavigationController;
 
 - (instancetype)initWithBaseNavigationController:
                     (UINavigationController*)navigationController
                                          browser:(Browser*)browser
+                                        firstRun:(BOOL)firstRun
                                         delegate:(id<FirstRunScreenDelegate>)
                                                      delegate {
   if ((self = [super initWithBaseViewController:navigationController
                                         browser:browser])) {
     _baseNavigationController = navigationController;
+    _firstRun = firstRun;
     _delegate = delegate;
   }
   return self;
@@ -83,9 +89,13 @@
                                          GetForProfile(_profile)
                accountManagerService:ChromeAccountManagerServiceFactory::
                                          GetForProfile(_profile)
+                         syncService:SyncServiceFactory::GetForProfile(_profile)
       deviceSwitcherResultDispatcher:segmentation_platform::
                                          SegmentationPlatformServiceFactory::
-                                             GetDispatcherForProfile(_profile)];
+                                             GetDispatcherForProfile(_profile)
+                  templateURLService:ios::TemplateURLServiceFactory::
+                                         GetForProfile(_profile)
+                            firstRun:_firstRun];
   _mediator.delegate = self;
   [_mediator startPromoEvaluation];
   if (!_viewController) {
@@ -100,6 +110,7 @@
   _viewController = nil;
   _delegate = nil;
   _mediator.consumer = nil;
+  _mediator.androidSwitcherConsumer = nil;
   _mediator.delegate = nil;
   [_mediator disconnect];
   _mediator = nil;
@@ -123,10 +134,13 @@
 - (void)didTapPrimaryActionButton {
   RecordDefaultBrowserPromoLastAction(
       IOSDefaultBrowserPromoAction::kActionButton,
-      IOSDefaultBrowserPromoSurface::kFirstRun);
-  base::UmaHistogramEnumeration(
-      first_run::kFirstRunStageHistogram,
-      first_run::kDefaultBrowserScreenCompletionWithSettings);
+      _firstRun ? IOSDefaultBrowserPromoSurface::kFirstRun
+                : IOSDefaultBrowserPromoSurface::kFullscreenGeneric);
+  if (_firstRun) {
+    base::UmaHistogramEnumeration(
+        first_run::kFirstRunStageHistogram,
+        first_run::kDefaultBrowserScreenCompletionWithSettings);
+  }
 
   OpenIOSDefaultBrowserSettingsPage();
 
@@ -138,9 +152,11 @@
   // for the user to dismiss this view as part of the FRE. `kDismiss` will not
   // cause the SetUpList Default Browser item to be marked complete.
   RecordDefaultBrowserPromoLastAction(IOSDefaultBrowserPromoAction::kDismiss);
-  base::UmaHistogramEnumeration(
-      first_run::kFirstRunStageHistogram,
-      first_run::kDefaultBrowserScreenCompletionWithoutSettings);
+  if (_firstRun) {
+    base::UmaHistogramEnumeration(
+        first_run::kFirstRunStageHistogram,
+        first_run::kDefaultBrowserScreenCompletionWithoutSettings);
+  }
   [self finishPresenting];
 }
 
@@ -218,15 +234,28 @@
   [_transparentView removeFromSuperview];
   _transparentView = nil;
 
-  base::UmaHistogramEnumeration(first_run::kFirstRunStageHistogram,
-                                first_run::kDefaultBrowserScreenStart);
+  if (_firstRun) {
+    base::UmaHistogramEnumeration(first_run::kFirstRunStageHistogram,
+                                  first_run::kDefaultBrowserScreenStart);
+  }
   default_browser::NotifyDefaultBrowserFREPromoShown(
       feature_engagement::TrackerFactory::GetForProfile(_profile));
 
-  _viewController = [self
-      createViewControllerWithAndroidSwitcherPromo:showAndroidSwitcherPromo];
+  if (first_run::IsAnimatedDefaultBrowserPromoInFREEnabled()) {
+    DefaultBrowserAnimatedScreenViewController* viewController =
+        [[DefaultBrowserAnimatedScreenViewController alloc] init];
+    viewController.shouldHideBanner = YES;
+    _viewController = viewController;
+  } else if (showAndroidSwitcherPromo) {
+    DefaultBrowserAndroidSwitcherScreenViewController* viewController =
+        [[DefaultBrowserAndroidSwitcherScreenViewController alloc] init];
+    _mediator.androidSwitcherConsumer = viewController;
+    _viewController = viewController;
+  } else {
+    _viewController = [[DefaultBrowserScreenViewController alloc] init];
+  }
   _viewController.delegate = self;
-  _viewController.modalInPresentation = YES;
+  _viewController.modalInPresentation = _firstRun;
   _mediator.consumer = _viewController;
 
   BOOL animated = self.baseNavigationController.topViewController != nil;
@@ -260,22 +289,6 @@
       UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
   _transparentView.backgroundColor = [UIColor clearColor];
   [self.baseViewController.view addSubview:_transparentView];
-}
-
-// Creates and configures the promo view controller to present.
-- (PromoStyleViewController<DefaultBrowserScreenConsumer>*)
-    createViewControllerWithAndroidSwitcherPromo:
-        (BOOL)showAndroidSwitcherPromo {
-  if (first_run::IsAnimatedDefaultBrowserPromoInFREEnabled()) {
-    DefaultBrowserAnimatedScreenViewController* viewController =
-        [[DefaultBrowserAnimatedScreenViewController alloc] init];
-    viewController.shouldHideBanner = YES;
-    return viewController;
-  }
-  if (showAndroidSwitcherPromo) {
-    return [[DefaultBrowserAndroidSwitcherScreenViewController alloc] init];
-  }
-  return [[DefaultBrowserScreenViewController alloc] init];
 }
 
 - (void)finishPresenting {

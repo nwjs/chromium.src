@@ -10,6 +10,7 @@ import("//build/config/ui.gni")
 import("//printing/buildflags/buildflags.gni")
 import("//testing/test.gni")
 import("//tools/generate_stubs/rules.gni")
+import("//ui/base/ui_features.gni")
 
 assert(is_linux || is_chromeos,
        "This file should only be referenced on Linux or Chrome OS")
@@ -82,6 +83,7 @@ component("gtk") {
     "gtk_ui_factory.h",
     "gtk_ui_platform_stub.h",
     "gtk_util.h",
+    "input_method_context_impl_gtk.h",
     "native_theme_gtk.h",
     "nav_button_provider_gtk.h",
     "os_settings_provider_gtk.h",
@@ -94,8 +96,6 @@ component("gtk") {
     "gtk_color_mixers.h",
     "gtk_compat.cc",
     "gtk_compat.h",
-    "gtk_key_bindings_handler.cc",
-    "gtk_key_bindings_handler.h",
     "gtk_ui.cc",
     "gtk_ui.h",
     "gtk_ui_factory.cc",
@@ -156,11 +156,10 @@ component("gtk") {
     "//ui/color:mixers",
     "//ui/display",
     "//ui/events",
-    "//ui/events:dom_keyboard_layout",
-    "//ui/events:dom_keycode_converter",
     "//ui/gfx",
     "//ui/gfx:native_ui_types",
     "//ui/gfx/geometry",
+    "//ui/linux:linux_key_bindings_handler",
     "//ui/linux:linux_ui",
     "//ui/native_theme",
     "//ui/shell_dialogs",
@@ -178,17 +177,21 @@ component("gtk") {
   }
 
   if (ozone_platform_x11) {
+    public += [ "x/gtk_ui_platform_x11.h" ]
     sources += [
       "x/gtk_event_loop_x11.cc",
       "x/gtk_event_loop_x11.h",
       "x/gtk_ui_platform_x11.cc",
-      "x/gtk_ui_platform_x11.h",
     ]
     deps += [
       "//ui/base/x",
       "//ui/events/platform/x11",
       "//ui/gfx/x",
     ]
+  }
+
+  if (use_xkbcommon) {
+    deps += [ "//ui/events/ozone/layout" ]
   }
 
   if (ozone_platform_wayland) {
@@ -208,6 +211,7 @@ if (use_gtk) {
 
     sources = [
       "gtk_color_mixers_unittest.cc",
+      "gtk_ui_unittest.cc",
       "gtk_util_unittest.cc",
       "native_theme_gtk_unittest.cc",
       "nav_button_provider_gtk_unittest.cc",
@@ -234,6 +238,22 @@ if (use_gtk) {
       "//ui/native_theme",
       "//ui/shell_dialogs",
     ]
+
+    if (ozone_platform_x11) {
+      sources += [
+        "input_method_context_impl_gtk_unittest.cc",
+        "x/gtk_ui_platform_x11_unittest.cc",
+      ]
+      deps += [
+        "//ui/base/ime",
+        "//ui/base/ime/linux",
+        "//ui/events:dom_keycode_converter",
+        "//ui/gfx/x",
+      ]
+      if (use_xkbcommon) {
+        deps += [ "//ui/events/ozone/layout" ]
+      }
+    }
 
     if (ozone_platform_wayland) {
       sources += [ "wayland/gtk_ui_platform_wayland_unittest.cc" ]

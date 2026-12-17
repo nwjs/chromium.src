@@ -6,6 +6,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
@@ -21,6 +22,7 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
 #include "ui/color/color_id.h"
+#include "ui/gfx/range/range.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_tracker.h"
@@ -79,6 +81,9 @@ class AppMenuItemActionViewInterface
 
     if (menu_item->text_override().has_value()) {
       menu_item->SetTitle(*menu_item->text_override());
+    }
+    if (!menu_item->highlight_ranges_override().empty()) {
+      menu_item->SetHighlightRanges(menu_item->highlight_ranges_override());
     }
 
     const int default_icon_size = menu_item->default_icon_size();
@@ -156,6 +161,13 @@ AppMenuItemView::AppMenuItemView(views::MenuItemView* parent,
     // The secondary title is not part of the accessible name, so expose it as
     // the description for screen readers.
     GetViewAccessibility().SetDescription(default_secondary_text_);
+  }
+
+  if (std::vector<gfx::Range>* highlight_ranges =
+          base_action->GetProperty(AppMenuActionItem::kHighlightRangesKey);
+      highlight_ranges && !highlight_ranges->empty()) {
+    highlight_ranges_ = *highlight_ranges;
+    set_may_have_mnemonics(false);
   }
 
   if (const ui::ElementIdentifier element_id =

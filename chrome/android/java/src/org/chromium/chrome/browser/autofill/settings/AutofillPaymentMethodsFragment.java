@@ -218,12 +218,8 @@ public class AutofillPaymentMethodsFragment extends ChromeBaseSettingsFragment
                 });
         getPreferenceScreen().addPreference(autofillSwitch);
 
-        boolean hasPixAccounts = hasPixAccounts(personalDataManager);
         boolean hasEwallets = hasEwallets(personalDataManager);
-        boolean showA2aToggle =
-                personalDataManager.getFacilitatedPaymentsA2ATriggeredOncePref()
-                        && ChromeFeatureList.isEnabled(
-                                ChromeFeatureList.FACILITATED_PAYMENTS_ENABLE_A2A_PAYMENT);
+        boolean showA2aToggle = personalDataManager.getFacilitatedPaymentsA2ATriggeredOncePref();
 
         if (shouldShowManagePix(personalDataManager, getProfile())) {
             Preference pixFinancialAccountsPref = new ChromeBasePreference(getStyledContext());
@@ -249,17 +245,6 @@ public class AutofillPaymentMethodsFragment extends ChromeBaseSettingsFragment
             nonCardPaymentMethodsPref.setOnPreferenceClickListener(
                     this::showNonCardPaymentMethodsManagementFragment);
             getPreferenceScreen().addPreference(nonCardPaymentMethodsPref);
-        }
-        if (shouldShowOtherFinanceAccounts(getProfile(), hasEwallets, hasPixAccounts)) {
-            Preference otherFinancialAccountsPref = new ChromeBasePreference(getStyledContext());
-            otherFinancialAccountsPref.setKey(PREF_FINANCIAL_ACCOUNTS_MANAGEMENT);
-            otherFinancialAccountsPref.setTitle(
-                    getFacilitatedPaymentsTitleString(getContext(), hasEwallets, hasPixAccounts));
-            otherFinancialAccountsPref.setSummary(
-                    getFacilitatedPaymentsSummaryString(getContext(), hasEwallets, hasPixAccounts));
-            otherFinancialAccountsPref.setOnPreferenceClickListener(
-                    this::showOtherFinancialAccountsFragment);
-            getPreferenceScreen().addPreference(otherFinancialAccountsPref);
         }
 
         // The ReauthenticatorBridge is always needed for reauthentication to view/edit
@@ -323,7 +308,10 @@ public class AutofillPaymentMethodsFragment extends ChromeBaseSettingsFragment
         for (CreditCard card : personalDataManager.getCreditCardsForSettings()) {
             // Add a preference for the credit card. It's multi-line to support cards with long
             // nicknames.
-            Preference cardPref = new ChromeBasePreference(getStyledContext());
+            Preference cardPref =
+                    card.getIsLocal()
+                            ? new ChromeBasePreference(getStyledContext())
+                            : new AutofillServerDataPreference(getStyledContext());
             cardPref.setTitle(card.getCardLabel());
 
             // Show virtual card enabled status for enrolled cards, expiration date otherwise.
@@ -353,7 +341,6 @@ public class AutofillPaymentMethodsFragment extends ChromeBaseSettingsFragment
                         this::showLocalCardEditPageAfterAuthenticationIfRequired);
             } else {
                 cardPref.setFragment(AutofillServerCardEditor.class.getName());
-                cardPref.setWidgetLayoutResource(R.layout.autofill_server_data_label);
             }
 
             Bundle args = cardPref.getExtras();
@@ -364,7 +351,10 @@ public class AutofillPaymentMethodsFragment extends ChromeBaseSettingsFragment
 
         // Display all IBANs.
         for (Iban iban : personalDataManager.getIbansForSettings()) {
-            Preference ibanPref = new ChromeBasePreference(getStyledContext());
+            Preference ibanPref =
+                    iban.getRecordType() == IbanRecordType.SERVER_IBAN
+                            ? new AutofillServerDataPreference(getStyledContext())
+                            : new ChromeBasePreference(getStyledContext());
             ibanPref.setIcon(R.drawable.iban_icon);
             ibanPref.setTitle(iban.getLabel());
             ibanPref.setSummary(iban.getNickname());
@@ -373,7 +363,6 @@ public class AutofillPaymentMethodsFragment extends ChromeBaseSettingsFragment
                 Bundle args = ibanPref.getExtras();
                 args.putString(AutofillEditorBase.AUTOFILL_GUID, iban.getGuid());
             } else if (iban.getRecordType() == IbanRecordType.SERVER_IBAN) {
-                ibanPref.setWidgetLayoutResource(R.layout.autofill_server_data_label);
                 ibanPref.setOnPreferenceClickListener(
                         preference -> {
                             mServerIbanManageLinkOpenerCallback.onResult(
@@ -714,28 +703,6 @@ public class AutofillPaymentMethodsFragment extends ChromeBaseSettingsFragment
         dialog.show();
     }
 
-    static String getFacilitatedPaymentsTitleString(
-            Context context, boolean hasEwallets, boolean hasPixAccounts) {
-        if (hasEwallets && hasPixAccounts) {
-            return context.getString(R.string.settings_manage_ewallet_and_pix_title);
-        }
-        if (hasEwallets) {
-            return context.getString(R.string.settings_manage_ewallet_title);
-        }
-        return context.getString(R.string.settings_manage_pix_title);
-    }
-
-    private static String getFacilitatedPaymentsSummaryString(
-            Context context, boolean hasEwallets, boolean hasPixAccounts) {
-        if (hasEwallets && hasPixAccounts) {
-            return context.getString(R.string.settings_manage_ewallet_and_pix_description);
-        }
-        if (hasEwallets) {
-            return context.getString(R.string.settings_manage_ewallet_description);
-        }
-        return context.getString(R.string.settings_manage_pix_description);
-    }
-
     /** Show the page for managing other financial accounts. */
     private boolean showOtherFinancialAccountsFragment(Preference preference) {
         Bundle args = preference.getExtras();
@@ -804,29 +771,15 @@ public class AutofillPaymentMethodsFragment extends ChromeBaseSettingsFragment
     }
 
     static boolean shouldShowManagePix(PersonalDataManager manager, Profile profile) {
-        // Feature flag + hasPixAccounts + !disabledSettings
-        return ChromeFeatureList.isEnabled(
-                        ChromeFeatureList.AUTOFILL_ENABLE_SEPARATE_PIX_PREFERENCE_ITEM)
-                && manager.getMaskedBankAccounts().length != 0
+        // hasPixAccounts + !disabledSettings
+        return manager.getMaskedBankAccounts().length != 0
                 && !isPlatformAutofillEnabledForProfile(profile);
     }
 
     private static boolean shouldShowManageNonCardPayment(
             Profile profile, boolean hasEwallets, boolean showA2aToggle) {
-        // Feature flag + (hasEwallets | a2aToggle) + !disabledSettings
-        return ChromeFeatureList.isEnabled(
-                        ChromeFeatureList.AUTOFILL_ENABLE_SEPARATE_PIX_PREFERENCE_ITEM)
-                && (hasEwallets || showA2aToggle)
-                && !isPlatformAutofillEnabledForProfile(profile);
-    }
-
-    static boolean shouldShowOtherFinanceAccounts(
-            Profile profile, boolean hasEwallets, boolean hasPixAccounts) {
-        // !Feature flag + (hasEwallets | hasPixAccount) + !disabledSettings
-        return !ChromeFeatureList.isEnabled(
-                        ChromeFeatureList.AUTOFILL_ENABLE_SEPARATE_PIX_PREFERENCE_ITEM)
-                && (hasEwallets || hasPixAccounts)
-                && !isPlatformAutofillEnabledForProfile(profile);
+        // (hasEwallets | a2aToggle) + !disabledSettings
+        return (hasEwallets || showA2aToggle) && !isPlatformAutofillEnabledForProfile(profile);
     }
 
     private static boolean shouldShowMandatoryReauthSwitch() {
@@ -888,13 +841,9 @@ public class AutofillPaymentMethodsFragment extends ChromeBaseSettingsFragment
                     String frag = AutofillPaymentMethodsFragment.class.getName();
                     PersonalDataManager personalDataManager =
                             PersonalDataManagerFactory.getForProfile(profile);
-                    boolean hasPixAccounts = hasPixAccounts(personalDataManager);
                     boolean hasEwallets = hasEwallets(personalDataManager);
                     boolean showA2aToggle =
-                            personalDataManager.getFacilitatedPaymentsA2ATriggeredOncePref()
-                                    && ChromeFeatureList.isEnabled(
-                                            ChromeFeatureList
-                                                    .FACILITATED_PAYMENTS_ENABLE_A2A_PAYMENT);
+                            personalDataManager.getFacilitatedPaymentsA2ATriggeredOncePref();
                     if (isPlatformAutofillEnabledForProfile(profile)) {
                         indexData.addEntryForKey(
                                 frag,
@@ -927,21 +876,6 @@ public class AutofillPaymentMethodsFragment extends ChromeBaseSettingsFragment
                                 R.string.settings_manage_non_card_payment_methods_title,
                                 R.string.settings_manage_non_card_payment_methods_description,
                                 NonCardPaymentMethodsManagementFragment.class.getName());
-                    }
-                    if (shouldShowOtherFinanceAccounts(profile, hasEwallets, hasPixAccounts)) {
-                        Bundle extras = new Bundle();
-                        String title =
-                                getFacilitatedPaymentsTitleString(
-                                        context, hasEwallets, hasPixAccounts);
-                        extras.putString(FinancialAccountsManagementFragment.TITLE_KEY, title);
-                        indexData.addEntryForKey(
-                                frag,
-                                PREF_FINANCIAL_ACCOUNTS_MANAGEMENT,
-                                title,
-                                getFacilitatedPaymentsSummaryString(
-                                        context, hasEwallets, hasPixAccounts),
-                                extras,
-                                FinancialAccountsManagementFragment.class.getName());
                     }
                     if (shouldShowMandatoryReauthSwitch()) {
                         indexData.addEntryForKey(

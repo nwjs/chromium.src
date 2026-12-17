@@ -12,6 +12,7 @@
 #define IN_LIBXSLT
 #include "libxslt.h"
 
+#include <limits.h>
 #include <string.h>
 
 #include <libxml/xmlmemory.h>
@@ -46,7 +47,43 @@
 static void xsltFixImportedCompSteps(xsltStylesheetPtr master,
 			xsltStylesheetPtr style) {
     xsltStylesheetPtr res;
+    xsltElemPreCompPtr comp;
+
+    if ((master == NULL) || (style == NULL))
+	return;
+    if ((style->extrasNr < 0) || (master->extrasNr < 0) ||
+	(style->extrasNr > (int)(INT_MAX / sizeof(xsltRuntimeExtra)) - 100) ||
+	(master->extrasNr >
+	 (int)(INT_MAX / sizeof(xsltRuntimeExtra)) - 100 - style->extrasNr)) {
+	xsltTransformError(NULL, master, NULL,
+		"xsltFixImportedCompSteps: maximum number of extras exceeded\n");
+	master->errors++;
+	return;
+    }
+
     xmlHashScan(style->templatesHash, xsltNormalizeCompSteps, master);
+
+    xsltNormalizeCompSteps(style->rootMatch, master, NULL);
+    xsltNormalizeCompSteps(style->keyMatch, master, NULL);
+    xsltNormalizeCompSteps(style->elemMatch, master, NULL);
+    xsltNormalizeCompSteps(style->attrMatch, master, NULL);
+    xsltNormalizeCompSteps(style->parentMatch, master, NULL);
+    xsltNormalizeCompSteps(style->textMatch, master, NULL);
+    xsltNormalizeCompSteps(style->piMatch, master, NULL);
+    xsltNormalizeCompSteps(style->commentMatch, master, NULL);
+
+    for (comp = style->preComps; comp != NULL; comp = comp->next) {
+        if (comp->type == XSLT_FUNC_NUMBER) {
+#ifdef XSLT_REFACTORED
+            xsltStyleItemNumberPtr item = (xsltStyleItemNumberPtr) comp;
+#else
+            xsltStylePreCompPtr item = (xsltStylePreCompPtr) comp;
+#endif
+            xsltNormalizeCompSteps(item->numdata.countPat, master, NULL);
+            xsltNormalizeCompSteps(item->numdata.fromPat, master, NULL);
+        }
+    }
+
     master->extrasNr += style->extrasNr;
     for (res = style->imports; res != NULL; res = res->next) {
         xsltFixImportedCompSteps(master, res);

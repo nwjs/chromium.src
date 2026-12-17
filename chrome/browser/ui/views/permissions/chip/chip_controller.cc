@@ -13,6 +13,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/time/time.h"
 #include "chrome/browser/ui/content_settings/content_setting_image_view_delegate.h"
@@ -413,6 +414,13 @@ void ChipController::RemoveBubbleObserverAndResetTimersAndChipCallbacks() {
   views::Widget* const bubble_widget = GetBubbleWidget();
   if (bubble_widget) {
     bubble_widget->RemoveObserver(this);
+    // `Close()` is asynchronous. Forget the bubble and any decision made on it
+    // before closing it, so that neither synchronous close callbacks nor a
+    // prompt shown in the same task (e.g. for the tab switched to) see it as
+    // showing, and its destruction can't dismiss or decide that prompt's
+    // requests.
+    bubble_tracker_.SetView(nullptr);
+    prompt_decision_.reset();
     bubble_widget->Close();
     permission_prompt_observers_.Notify(&Observer::OnPermissionPromptHidden);
   }
@@ -426,12 +434,15 @@ void ChipController::RemoveBubbleObserverAndResetTimersAndChipCallbacks() {
 void ChipController::ResetPermissionPromptChip() {
   RemoveBubbleObserverAndResetTimersAndChipCallbacks();
   observation_.Reset();
+  base::WeakPtr<permissions::PermissionPrompt::Delegate> delegate_to_ignore;
   if (permission_prompt_model_) {
     // permission_request_manager_ is empty if the PermissionRequestManager
     // instance has destructed, which triggers the observer method
     // OnPermissionRequestManagerDestructed() implemented by this controller.
     if (active_chip_permission_request_manager_.has_value()) {
-      active_chip_permission_request_manager_.value()->RemoveObserver(this);
+      permissions::PermissionRequestManager* manager =
+          active_chip_permission_request_manager_.value();
+      manager->RemoveObserver(this);
 
       // When the user starts typing into the location bar we need to inform the
       // PermissionRequestManager to update the PermissionPrompt reference it
@@ -442,13 +453,8 @@ void ChipController::ResetPermissionPromptChip() {
       // Keep the permission request active for WebUI pages (NTP, Omnibox Popup,
       // Contextual Tasks) that should bypass the omnibox empty or editing state
       // check.
-      const GURL visible_url = active_chip_permission_request_manager_.value()
-                                   ->web_contents()
-                                   ->GetVisibleURL();
-      const GURL committed_url =
-          active_chip_permission_request_manager_.value()
-              ->web_contents()
-              ->GetLastCommittedURL();
+      const GURL visible_url = manager->web_contents()->GetVisibleURL();
+      const GURL committed_url = manager->web_contents()->GetLastCommittedURL();
       bool should_ignore_omnibox_state_check =
           visible_url == chrome::ChromeUINewTabURLAsGURL() ||
           visible_url == chrome::ChromeUINewTabPageURLAsGURL() ||
@@ -461,20 +467,28 @@ void ChipController::ResetPermissionPromptChip() {
               ->GetOmniboxController()
               ->edit_model()
               ->user_input_in_progress();
-      if (is_user_input_in_progress &&
-          active_chip_permission_request_manager_.value()
-              ->IsRequestInProgress() &&
+      if (is_user_input_in_progress && manager->IsRequestInProgress() &&
           !should_ignore_omnibox_state_check) {
-        active_chip_permission_request_manager_.value()->Ignore(
-            /*prompt_options=*/std::monostate());
+        delegate_to_ignore = manager->GetWeakPtr();
       }
       active_chip_permission_request_manager_.reset();
     }
     permission_prompt_model_.reset();
   }
 
-  HideChip();
   is_confirmation_showing_ = false;
+  HideChip();
+
+  // `Ignore()` synchronously runs the requests' callbacks, which can refresh
+  // the location bar and so call this method again (e.g. from
+  // `WebUILocationBar::UpdateLhsChipsState()`). Clear this controller's state
+  // first, so that a nested call sees no active prompt and doesn't call
+  // `Ignore()` again. That second call would free the requests this one is
+  // still cancelling. `HideChip()` above can notify observers and refresh the
+  // location bar synchronously, so re-check that the requests still exist.
+  if (delegate_to_ignore && !delegate_to_ignore->Requests().empty()) {
+    delegate_to_ignore->Ignore(/*prompt_options=*/std::monostate());
+  }
 }
 
 void ChipController::ResetPermissionRequestChip() {
@@ -620,7 +634,7 @@ void ChipController::OnExpandAnimationEnded() {
 
   if (permission_prompt_model_->ShouldBubbleStartOpen() &&
       !is_bubble_suppressed_) {
-    OpenPermissionPromptBubble();
+    OpenPermissionPromptBubble(/*user_initiated=*/false);
   } else {
     StartCollapseTimer();
   }
@@ -651,7 +665,7 @@ void ChipController::HideChip() {
   GetLocationBar()->InvalidateLayout();
 }
 
-void ChipController::OpenPermissionPromptBubble() {
+void ChipController::OpenPermissionPromptBubble(bool user_initiated) {
   CHECK(!IsBubbleShowing(), base::NotFatalUntil::M162);
   if (!permission_prompt_model_ || !permission_prompt_model_->GetDelegate() ||
       permission_prompt_model_->GetDelegate()->Requests().empty() ||
@@ -679,10 +693,10 @@ void ChipController::OpenPermissionPromptBubble() {
   is_waiting_for_anchor_ = true;
   chip_->WaitForAnchor(
       base::BindOnce(&ChipController::OnPromptBubbleAnchorReady,
-                     anchor_weak_factory_.GetWeakPtr()));
+                     anchor_weak_factory_.GetWeakPtr(), user_initiated));
 }
 
-void ChipController::OnPromptBubbleAnchorReady() {
+void ChipController::OnPromptBubbleAnchorReady(bool user_initiated) {
   is_waiting_for_anchor_ = false;
 
   if (IsBubbleShowing() || !permission_prompt_model_ ||
@@ -710,6 +724,7 @@ void ChipController::OnPromptBubbleAnchorReady() {
             permission_prompt_model_->GetDelegate(),
             PermissionPromptStyle::kChip);
     bubble_tracker_.SetView(prompt_bubble);
+    prompt_bubble->set_opened_by_user(user_initiated);
     prompt_bubble->Show();
   } else if (permission_prompt_model_->GetPromptStyle() ==
              PermissionPromptStyle::kQuietChip) {
@@ -814,7 +829,7 @@ void ChipController::OnRequestChipButtonPressed() {
     ClosePermissionPromptBubbleWithReason(
         views::Widget::ClosedReason::kCloseButtonClicked);
   } else {
-    OpenPermissionPromptBubble();
+    OpenPermissionPromptBubble(/*user_initiated=*/true);
   }
 }
 

@@ -4,6 +4,8 @@
 
 #import "ios/components/security_interstitials/safe_browsing/url_checker_delegate_impl.h"
 
+#import <algorithm>
+
 #import "base/feature_list.h"
 #import "base/functional/bind.h"
 #import "components/prefs/pref_service.h"
@@ -71,13 +73,13 @@ void UrlCheckerDelegateImpl::StartDisplayingBlockingPageHelper(
 
   // Check if navigations to `resource`'s URL have already been allowed for the
   // given threat type.
-  std::set<safe_browsing::SBThreatType> allowed_threats;
+  safe_browsing::SBThreatTypeSet allowed_threats;
   const GURL url = resource.url;
   safe_browsing::SBThreatType threat_type = resource.threat_type;
   SafeBrowsingUrlAllowList* allow_list =
       SafeBrowsingUrlAllowList::FromWebState(web_state);
   if (allow_list->AreUnsafeNavigationsAllowed(url, &allowed_threats)) {
-    if (allowed_threats.contains(threat_type)) {
+    if (allowed_threats.Has(threat_type)) {
       resource.DispatchCallback(FROM_HERE, /*proceed=*/true,
                                 /*showed_interstitial=*/false,
                                 /*has_post_commit_interstitial_skipped=*/false);
@@ -97,17 +99,16 @@ void UrlCheckerDelegateImpl::StartDisplayingBlockingPageHelper(
                             /*has_post_commit_interstitial_skipped=*/false);
 }
 
-void UrlCheckerDelegateImpl::
-    StartObservingInteractionsForDelayedBlockingPageHelper(
-        const security_interstitials::UnsafeResource& resource) {}
-
 bool UrlCheckerDelegateImpl::IsUrlAllowlisted(const GURL& url) {
-  return false;
+  return std::ranges::any_of(allowlist_domains_,
+                             [&url](const std::string& domain) {
+                               return !domain.empty() && url.DomainIs(domain);
+                             });
 }
 
 void UrlCheckerDelegateImpl::SetPolicyAllowlistDomains(
     const std::vector<std::string>& allowlist_domains) {
-  // The SafeBrowsingAllowlistDomains policy is not supported on iOS.
+  allowlist_domains_ = allowlist_domains;
 }
 
 bool UrlCheckerDelegateImpl::ShouldSkipRequestCheck(
@@ -116,7 +117,7 @@ bool UrlCheckerDelegateImpl::ShouldSkipRequestCheck(
     int render_process_id,
     base::optional_ref<const base::UnguessableToken> render_frame_token,
     bool originated_from_service_worker) {
-  return false;
+  return IsUrlAllowlisted(original_url);
 }
 
 void UrlCheckerDelegateImpl::NotifySuspiciousSiteDetected(

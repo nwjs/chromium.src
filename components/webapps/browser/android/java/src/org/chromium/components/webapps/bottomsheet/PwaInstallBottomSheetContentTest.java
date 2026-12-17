@@ -19,9 +19,13 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 
+import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
 import org.chromium.components.webapps.R;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /** Unit tests for {@link PwaInstallBottomSheetContent}. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -39,7 +43,8 @@ public final class PwaInstallBottomSheetContentTest {
         PwaInstallBottomSheetView mockedView = Mockito.mock(PwaInstallBottomSheetView.class);
         Mockito.when(mockedView.getVerticalScrollOffset()).thenReturn(42);
 
-        PwaInstallBottomSheetContent content = new PwaInstallBottomSheetContent(mockedView);
+        PwaInstallBottomSheetContent content =
+                new PwaInstallBottomSheetContent(mockedView, /* onDestroy= */ null);
 
         Assert.assertEquals(42, content.getVerticalScrollOffset());
         Assert.assertEquals(BottomSheetContent.ContentPriority.LOW, content.getPriority());
@@ -48,6 +53,7 @@ public final class PwaInstallBottomSheetContentTest {
         Assert.assertEquals(
                 BottomSheetContent.HeightMode.WRAP_CONTENT, content.getFullHeightRatio(), 0.0001);
         Assert.assertTrue(content.swipeToDismissEnabled());
+        Assert.assertTrue(content.showHandlebar());
 
         int accessibilityId = R.string.pwa_install_bottom_sheet_accessibility;
         Assert.assertEquals(accessibilityId, content.getSheetHalfHeightAccessibilityStringId());
@@ -56,12 +62,37 @@ public final class PwaInstallBottomSheetContentTest {
     }
 
     @Test
+    public void testDestroyInvokesOnDestroyCallbackOnce() {
+        PwaInstallBottomSheetView mockedView = Mockito.mock(PwaInstallBottomSheetView.class);
+        List<PwaInstallBottomSheetContent> destroyed = new ArrayList<>();
+        Callback<PwaInstallBottomSheetContent> onDestroy = destroyed::add;
+
+        PwaInstallBottomSheetContent content =
+                new PwaInstallBottomSheetContent(mockedView, onDestroy);
+        content.destroy();
+        content.destroy();
+
+        Assert.assertEquals(1, destroyed.size());
+        Assert.assertSame(content, destroyed.get(0));
+    }
+
+    @Test
+    public void testDestroyWithoutCallbackIsNoOp() {
+        PwaInstallBottomSheetView mockedView = Mockito.mock(PwaInstallBottomSheetView.class);
+
+        PwaInstallBottomSheetContent content =
+                new PwaInstallBottomSheetContent(mockedView, /* onDestroy= */ null);
+        content.destroy();
+    }
+
+    @Test
     public void testVerticalScrollOffsetWithRealView() {
         PwaBottomSheetController.ScreenshotsAdapter adapter =
                 new PwaBottomSheetController.ScreenshotsAdapter(
                         mActivity, /* shouldPadForDialogContent= */ false);
         PwaInstallBottomSheetView view = new PwaInstallBottomSheetView(mActivity, adapter);
-        PwaInstallBottomSheetContent content = new PwaInstallBottomSheetContent(view);
+        PwaInstallBottomSheetContent content =
+                new PwaInstallBottomSheetContent(view, /* onDestroy= */ null);
 
         Assert.assertNotNull(content.getContentView());
         Assert.assertNull(content.getToolbarView());
@@ -92,5 +123,22 @@ public final class PwaInstallBottomSheetContentTest {
         scrollView.scrollTo(0, 0);
         Assert.assertEquals(0, view.getVerticalScrollOffset());
         Assert.assertEquals(0, content.getVerticalScrollOffset());
+    }
+
+    @Test
+    public void testSetOnClickListenerTriggersInstallButton() {
+        PwaBottomSheetController.ScreenshotsAdapter adapter =
+                new PwaBottomSheetController.ScreenshotsAdapter(
+                        mActivity, /* shouldPadForDialogContent= */ false);
+        PwaInstallBottomSheetView view = new PwaInstallBottomSheetView(mActivity, adapter);
+        View.OnClickListener listener = Mockito.mock(View.OnClickListener.class);
+        view.setOnClickListener(listener);
+        view.setCanSubmit(true);
+
+        View installButton = view.getContentView().findViewById(R.id.button_install);
+        Assert.assertNotNull(installButton);
+        installButton.performClick();
+
+        Mockito.verify(listener).onClick(installButton);
     }
 }

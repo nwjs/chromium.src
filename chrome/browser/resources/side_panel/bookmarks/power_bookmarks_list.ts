@@ -279,7 +279,7 @@ export class PowerBookmarksListElement extends CrLitElement implements
   private accessor activeList_: string = 'a';
   private accessor transitioningList_: string = '';
   protected accessor imageUrls_: {[key: string]: string} = {};
-  private accessor selectedBookmarks: {[key: string]: boolean} = {};
+  accessor selectedBookmarks: {[key: string]: boolean} = {};
   private accessor hasLoadedData_: boolean = false;
   protected accessor canDrag_: boolean = true;
   protected accessor hasActiveDrag_: boolean = false;
@@ -402,8 +402,21 @@ export class PowerBookmarksListElement extends CrLitElement implements
 
   onBookmarkChanged(id: string) {
     const bookmark = this.bookmarksService_.findBookmarkWithId(id)!;
-     this.updatedElementIds_ = [bookmark.id];
-    if (this.bookmarkShouldShow_(bookmark) ||
+    this.updatedElementIds_ = [bookmark.id];
+    let activeFolderChanged = false;
+    const nextActiveFolderPath = this.activeFolderPath.map(folder => {
+      const updated = this.bookmarksService_.findBookmarkWithId(folder.id);
+      if (updated && updated !== folder) {
+        activeFolderChanged = true;
+        return updated;
+      }
+      return folder;
+    });
+    if (activeFolderChanged) {
+      this.activeFolderPath = nextActiveFolderPath;
+      this.dispatchActiveFolderPathChanged_();
+    }
+    if (activeFolderChanged || this.bookmarkShouldShow_(bookmark) ||
         this.bookmarkIsShowing_(bookmark)) {
       this.updateDisplayList_();
     }
@@ -596,8 +609,8 @@ export class PowerBookmarksListElement extends CrLitElement implements
       return this.bookmarksService_.bookmarkMatchesSearchQueryAndLabels(
           bookmark, this.labels, this.searchQuery);
     }
-    return this.visibleParent_(
-        this.bookmarksService_.findBookmarkWithId(bookmark.parentId)!);
+    const parent = this.bookmarksService_.findBookmarkWithId(bookmark.parentId);
+    return !!parent && this.visibleParent_(parent);
   }
 
   getActiveFolder(): BookmarksTreeNode|undefined {
@@ -623,7 +636,7 @@ export class PowerBookmarksListElement extends CrLitElement implements
         });
   }
 
-  protected getActiveFolderLabel_(listId: string): string {
+  private getActiveFolderLabel_(listId: string): string {
     const folder = listId === 'a' ? this.activeFolderA_ : this.activeFolderB_;
     return getFolderLabel(folder);
   }
@@ -954,7 +967,7 @@ export class PowerBookmarksListElement extends CrLitElement implements
     }
   }
 
-  protected onAnimationEnd_(e: AnimationEvent) {
+  private onAnimationEnd_(e: AnimationEvent) {
     const targetListId = this.transitioningList_;
     if (!targetListId) {
       return;
@@ -1161,7 +1174,7 @@ export class PowerBookmarksListElement extends CrLitElement implements
     return '';
   }
 
-  protected notifyBookmarksListResize_() {
+  private notifyBookmarksListResize_() {
     this.getActiveList_().fillCurrentViewport();
   }
 

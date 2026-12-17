@@ -7,11 +7,13 @@
 #include "build/build_config.h"
 #include "third_party/blink/renderer/bindings/core/v8/sanitize_script_errors.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_controller.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_gc_controller.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_intersection_observer_init.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_document_element.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_double_doublesequence.h"
 #include "third_party/blink/renderer/core/dom/element.h"
+#include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/exported/web_view_impl.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
@@ -21,13 +23,18 @@
 #include "third_party/blink/renderer/core/intersection_observer/intersection_observer_controller.h"
 #include "third_party/blink/renderer/core/intersection_observer/intersection_observer_delegate.h"
 #include "third_party/blink/renderer/core/intersection_observer/intersection_observer_entry.h"
+#include "third_party/blink/renderer/core/layout/hit_test_result.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
+#include "third_party/blink/renderer/core/resize_observer/resize_observer.h"
+#include "third_party/blink/renderer/core/resize_observer/resize_observer_entry.h"
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
 #include "third_party/blink/renderer/core/testing/intersection_observer_test_helper.h"
 #include "third_party/blink/renderer/core/testing/sim/sim_compositor.h"
 #include "third_party/blink/renderer/core/testing/sim/sim_request.h"
 #include "third_party/blink/renderer/core/testing/sim/sim_test.h"
+#include "third_party/blink/renderer/core/view_transition/scoped_view_transition.h"
+#include "third_party/blink/renderer/core/view_transition/view_transition_test_utils.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
@@ -2158,6 +2165,125 @@ TEST_F(IntersectionObserverV2Test, BasicTransform) {
   EXPECT_FALSE(observer_delegate->LastEntry()->isVisible());
 }
 
+TEST_F(IntersectionObserverV2Test,
+       ScopedViewTransitionOnZeroOpacityScopeOcclusion) {
+  WebView().MainFrameViewWidget()->Resize(gfx::Size(800, 600));
+  SimRequest main_resource("https://example.com/", "text/html");
+  LoadURL("https://example.com/");
+  main_resource.Complete(R"HTML(
+    <style>
+      body {
+        margin: 0;
+      }
+      #target {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100px;
+        height: 100px;
+        background: green;
+        z-index: 1;
+      }
+      #scope {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100px;
+        height: 100px;
+        z-index: 2;
+        opacity: 0;
+        will-change: opacity;
+        pointer-events: none;
+        contain: layout;
+      }
+      #box {
+        width: 100px;
+        height: 100px;
+        background: black;
+        view-transition-name: box;
+      }
+      #scope::view-transition-group(*),
+      #scope::view-transition-old(*),
+      #scope::view-transition-new(*) {
+        animation-play-state: paused;
+      }
+    </style>
+    <style id='vt_style'></style>
+    <div id='target'></div>
+    <div id='scope'>
+      <div id='box'></div>
+    </div>
+  )HTML");
+  Compositor().BeginFrame();
+
+  IntersectionObserverInit* observer_init = IntersectionObserverInit::Create();
+  observer_init->setTrackVisibility(true);
+  observer_init->setDelay(100);
+  DummyExceptionStateForTesting exception_state;
+  TestIntersectionObserverDelegate* observer_delegate =
+      MakeGarbageCollected<TestIntersectionObserverDelegate>(GetDocument());
+  IntersectionObserver* observer = IntersectionObserver::Create(
+      observer_init, *observer_delegate,
+      LocalFrameMetricsAggregator::kJavascriptIntersectionObserver,
+      exception_state);
+  ASSERT_FALSE(exception_state.HadException());
+  Element* target = GetElementById("target");
+  Element* scope = GetElementById("scope");
+  Element* vt_style = GetElementById("vt_style");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(scope);
+  ASSERT_TRUE(vt_style);
+  observer->observe(target);
+
+  // Before starting the transition, #scope has opacity: 0, so #target is not
+  // occluded.
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+  EXPECT_EQ(observer_delegate->CallCount(), 1);
+  EXPECT_EQ(observer_delegate->EntryCount(), 1);
+  EXPECT_TRUE(observer_delegate->LastEntry()->isIntersecting());
+  EXPECT_TRUE(observer_delegate->LastEntry()->isVisible());
+
+  // Start a scoped view transition on the zero-opacity #scope.
+  ScriptState* script_state = ToScriptStateForMainWorld(MainFrame().GetFrame());
+  ScriptState::Scope script_state_scope(script_state);
+  ScopedViewTransition::startViewTransition(script_state, *scope,
+                                            ASSERT_NO_EXCEPTION);
+
+  // Advance through capture to the animating phase.
+  Compositor().BeginFrame();
+  ViewTransitionTestUtils::ProcessPendingDirectives(
+      GetDocument(), Compositor().LayerTreeHost());
+  test::RunPendingTasks();
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+
+  PseudoElement* vt_pseudo = scope->GetPseudoElement(kPseudoIdViewTransition);
+  ASSERT_TRUE(vt_pseudo);
+
+  // #scope::view-transition is painted under ViewTransitionScopeRootEffect
+  // above #scope's own zero-opacity Effect node, so it visually occludes
+  // #target.
+  HitTestResult occlusion_result =
+      target->GetLayoutObject()->HitTestForOcclusion(
+          PhysicalRect(0, 0, 100, 100));
+  EXPECT_EQ(occlusion_result.InnerNode(), scope);
+  EXPECT_EQ(observer_delegate->CallCount(), 2);
+  EXPECT_EQ(observer_delegate->EntryCount(), 2);
+  EXPECT_TRUE(observer_delegate->LastEntry()->isIntersecting());
+  EXPECT_FALSE(observer_delegate->LastEntry()->isVisible());
+
+  // When #scope::view-transition itself has opacity: 0, the transition pseudo
+  // tree is also transparent and does not occlude #target.
+  vt_style->setTextContent("#scope::view-transition { opacity: 0; }");
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+  EXPECT_EQ(observer_delegate->CallCount(), 3);
+  EXPECT_EQ(observer_delegate->EntryCount(), 3);
+  EXPECT_TRUE(observer_delegate->LastEntry()->isIntersecting());
+  EXPECT_TRUE(observer_delegate->LastEntry()->isVisible());
+}
+
 TEST_F(IntersectionObserverTest, ApplyMarginToTarget) {
   WebView().MainFrameViewWidget()->Resize(gfx::Size(200, 200));
   SimRequest main_resource("https://example.com/", "text/html");
@@ -3273,7 +3399,7 @@ TEST_F(IntersectionObserverTest,
       ->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
   Compositor().BeginFrame();
   test::RunPendingTasks();
-  EXPECT_TRUE(middle_view->IsDisplayLocked());
+  EXPECT_TRUE(middle_view->IsDisplayLockThrottled());
   EXPECT_TRUE(inner_view->CanThrottleRendering());
 
   Element* host = inner_document->getElementById(AtomicString("host"));
@@ -3298,7 +3424,7 @@ TEST_F(IntersectionObserverTest,
 
   Compositor().BeginFrame();
   test::RunPendingTasks();
-  EXPECT_TRUE(middle_view->IsDisplayLocked());
+  EXPECT_TRUE(middle_view->IsDisplayLockThrottled());
   EXPECT_TRUE(shadow_root->NeedsSlotAssignmentRecalc());
   EXPECT_EQ(observer_delegate->CallCount(), 1);
   EXPECT_EQ(observer_delegate->EntryCount(), 1);
@@ -3321,6 +3447,383 @@ TEST_F(IntersectionObserverTest, RootMarginPercentOverflow) {
   ASSERT_FALSE(exception_state.HadException());
   EXPECT_EQ(observer->rootMargin(),
             "3.00000e+9% 3.00000e+9% 3.00000e+9% 3.00000e+9%");
+}
+
+// Regression test for https://crbug.com/583238769 (vulnerability 1):
+// A newly-created iframe inside an already display-locked ancestor frame must
+// initialize its FrameView with IsDisplayLockThrottled() == true so that
+// ComputeIntersections short-circuits before doing a flat-tree walk in a
+// document with pending slot assignment recalc.
+TEST_F(IntersectionObserverTest,
+       DirtySlotAssignmentInNewlyCreatedFrameUnderDisplayLock) {
+  WebView().MainFrameViewWidget()->Resize(gfx::Size(800, 600));
+  SimRequest main_resource("https://example.com/", "text/html");
+  SimRequest outer_resource("https://example.com/outer.html", "text/html");
+  LoadURL("https://example.com/");
+  main_resource.Complete(R"HTML(
+    <div id="lock">
+      <iframe id="outer" src="outer.html"></iframe>
+    </div>
+  )HTML");
+  outer_resource.Complete("<!doctype html><body></body>");
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+
+  // Lock `#lock` so that `outer` becomes display-locked.
+  GetDocument()
+      .getElementById(AtomicString("lock"))
+      ->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+
+  auto* outer_frame = To<WebLocalFrameImpl>(MainFrame().FirstChild());
+  ASSERT_TRUE(outer_frame);
+  Document* outer_document = outer_frame->GetFrame()->GetDocument();
+  EXPECT_TRUE(outer_document->View()->IsDisplayLockThrottled());
+
+  // Append a new iframe inside the already display-locked `outer` frame.
+  Element* inner_iframe =
+      outer_document->CreateRawElement(html_names::kIFrameTag);
+  outer_document->body()->AppendChild(inner_iframe);
+  test::RunPendingTasks();
+  auto* inner_frame = To<WebLocalFrameImpl>(outer_frame->FirstChild());
+  ASSERT_TRUE(inner_frame);
+  Document* inner_document = inner_frame->GetFrame()->GetDocument();
+  EXPECT_TRUE(inner_document->View()->IsDisplayLockThrottled());
+
+  inner_document->body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <div id="host">
+      <div id="target">Hello, world!</div>
+      <div id="wrap"></div>
+    </div>
+  )HTML");
+  Element* host = inner_document->getElementById(AtomicString("host"));
+  ASSERT_TRUE(host);
+  ShadowRoot& shadow_root =
+      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
+  shadow_root.SetInnerHTMLWithoutTrustedTypes("<slot></slot>");
+
+  // Force layout via script in the inner frame so `target` gets a LayoutObject.
+  inner_document->UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  Element* target = inner_document->getElementById(AtomicString("target"));
+  ASSERT_TRUE(target);
+  EXPECT_TRUE(target->GetLayoutObject());
+
+  // Dirty slot assignment in the inner frame and require an intersection
+  // observation on the next frame.
+  Element* wrap = inner_document->getElementById(AtomicString("wrap"));
+  ASSERT_TRUE(wrap);
+  wrap->setAttribute(html_names::kSlotAttr, AtomicString("x"));
+  EXPECT_TRUE(shadow_root.NeedsSlotAssignmentRecalc());
+
+  TestIntersectionObserverDelegate* observer_delegate =
+      MakeGarbageCollected<TestIntersectionObserverDelegate>(*inner_document);
+  IntersectionObserver* observer = MakeGarbageCollected<IntersectionObserver>(
+      *observer_delegate, std::nullopt,
+      IntersectionObserver::Params{.root = inner_document, .thresholds = {0}});
+  observer->observe(target);
+
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+  EXPECT_TRUE(inner_document->View()->IsDisplayLockThrottled());
+  EXPECT_TRUE(shadow_root.NeedsSlotAssignmentRecalc());
+  EXPECT_EQ(observer_delegate->CallCount(), 1);
+  EXPECT_EQ(observer_delegate->EntryCount(), 1);
+  EXPECT_FALSE(observer_delegate->LastEntry()->isIntersecting());
+}
+
+namespace {
+
+class ObserveAndDirtySlotResizeObserverDelegate final
+    : public ResizeObserver::Delegate {
+ public:
+  ObserveAndDirtySlotResizeObserverDelegate(IntersectionObserver& observer,
+                                            Element& target,
+                                            Element& slot_child)
+      : observer_(observer), target_(target), slot_child_(slot_child) {}
+
+  void OnResize(
+      const HeapVector<Member<ResizeObserverEntry>>& entries) override {
+    if (did_run_) {
+      return;
+    }
+    did_run_ = true;
+    observer_->observe(target_.Get());
+    slot_child_->setAttribute(html_names::kSlotAttr, AtomicString("x"));
+  }
+
+  void Trace(Visitor* visitor) const override {
+    ResizeObserver::Delegate::Trace(visitor);
+    visitor->Trace(observer_);
+    visitor->Trace(target_);
+    visitor->Trace(slot_child_);
+  }
+
+ private:
+  Member<IntersectionObserver> observer_;
+  Member<Element> target_;
+  Member<Element> slot_child_;
+  bool did_run_ = false;
+};
+
+}  // namespace
+
+// Regression test for https://crbug.com/583238769 (vulnerability 2):
+// When a ResizeObserver callback calls IntersectionObserver::observe() on a
+// target in a nested throttled frame that is already at kPrePaintClean, the
+// repeated lifecycle pass must rewind the throttled frame and its ancestors to
+// kVisualUpdatePending so that pending slot assignments are recalculated before
+// ComputeIntersections runs.
+TEST_F(IntersectionObserverTest,
+       DirtySlotAssignmentInThrottledFrameObservedFromResizeObserver) {
+  WebView().MainFrameViewWidget()->Resize(gfx::Size(800, 600));
+  SimRequest main_resource("https://example.com/", "text/html");
+  SimRequest middle_resource("https://example.com/middle.html", "text/html");
+  SimRequest inner_resource("https://example.com/inner.html", "text/html");
+  LoadURL("https://example.com/");
+  main_resource.Complete(R"HTML(
+    <iframe id="middle" src="middle.html" sandbox
+            style="position: absolute; top: 1000px"></iframe>
+  )HTML");
+  middle_resource.Complete(R"HTML(
+    <iframe id="inner" src="inner.html"></iframe>
+  )HTML");
+  inner_resource.Complete(R"HTML(
+    <div id="host">
+      <template shadowrootmode="open">
+        <slot></slot>
+      </template>
+      <div id="t1">1</div>
+      <div id="t2">2</div>
+      <div id="wrap"></div>
+    </div>
+  )HTML");
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+
+  auto* middle_frame = To<WebLocalFrameImpl>(MainFrame().FirstChild());
+  ASSERT_TRUE(middle_frame);
+  auto* inner_frame = To<WebLocalFrameImpl>(middle_frame->FirstChild());
+  ASSERT_TRUE(inner_frame);
+  LocalFrameView* middle_view = middle_frame->GetFrame()->View();
+  Document* inner_document = inner_frame->GetFrame()->GetDocument();
+  LocalFrameView* inner_view = inner_document->View();
+  EXPECT_TRUE(middle_view->CanThrottleRendering());
+  EXPECT_TRUE(inner_view->CanThrottleRendering());
+
+  Element* t1 = inner_document->getElementById(AtomicString("t1"));
+  Element* t2 = inner_document->getElementById(AtomicString("t2"));
+  Element* wrap = inner_document->getElementById(AtomicString("wrap"));
+  Element* host = inner_document->getElementById(AtomicString("host"));
+  ASSERT_TRUE(t1);
+  ASSERT_TRUE(t2);
+  ASSERT_TRUE(wrap);
+  ASSERT_TRUE(host);
+  ShadowRoot* shadow_root = host->OpenShadowRoot();
+  ASSERT_TRUE(shadow_root);
+
+  TestIntersectionObserverDelegate* observer_delegate =
+      MakeGarbageCollected<TestIntersectionObserverDelegate>(*inner_document);
+  IntersectionObserver* observer = MakeGarbageCollected<IntersectionObserver>(
+      *observer_delegate, std::nullopt,
+      IntersectionObserver::Params{.root = inner_document, .thresholds = {0}});
+
+  // Observe `t1` from a normal task so that the next BeginFrame advances
+  // `middle` and `inner` to kPrePaintClean while keeping them throttled.
+  observer->observe(t1);
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+  EXPECT_EQ(DocumentLifecycle::kPrePaintClean,
+            middle_frame->GetFrame()->GetDocument()->Lifecycle().GetState());
+  EXPECT_EQ(DocumentLifecycle::kPrePaintClean,
+            inner_document->Lifecycle().GetState());
+  EXPECT_EQ(observer_delegate->EntryCount(), 1);
+
+  // Now register a ResizeObserver on the main document that will fire during
+  // the lifecycle update, call `observer->observe(t2)`, and dirty slot
+  // assignment in `inner`.
+  auto* resize_delegate =
+      MakeGarbageCollected<ObserveAndDirtySlotResizeObserverDelegate>(
+          *observer, *t2, *wrap);
+  ResizeObserver* resize_observer =
+      ResizeObserver::Create(GetDocument().domWindow(), resize_delegate);
+  resize_observer->observe(GetDocument().body());
+
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+  EXPECT_FALSE(shadow_root->NeedsSlotAssignmentRecalc());
+  EXPECT_EQ(observer_delegate->EntryCount(), 2);
+}
+
+// Regression test for https://crbug.com/583238769 (vulnerability 3):
+// An explicit-root IntersectionObserver whose root is in an unthrottled
+// document and whose target is in a throttled frame must reject the cross-frame
+// root/target relationship before inspecting the target's layout or flat tree.
+TEST_F(IntersectionObserverTest,
+       DirtySlotAssignmentWithCrossDocumentExplicitRoot) {
+  WebView().MainFrameViewWidget()->Resize(gfx::Size(800, 600));
+  SimRequest main_resource("https://example.com/", "text/html");
+  SimRequest iframe_resource("https://example.com/iframe.html", "text/html");
+  LoadURL("https://example.com/");
+  main_resource.Complete(R"HTML(
+    <iframe id="iframe" src="iframe.html" sandbox
+            style="position: absolute; top: 1000px"></iframe>
+  )HTML");
+  iframe_resource.Complete(R"HTML(
+    <div id="host">
+      <template shadowrootmode="open">
+        <slot></slot>
+      </template>
+      <div id="target">Hello, world!</div>
+      <div id="wrap"></div>
+    </div>
+  )HTML");
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+
+  auto* iframe = To<WebLocalFrameImpl>(MainFrame().FirstChild());
+  ASSERT_TRUE(iframe);
+  Document* iframe_document = iframe->GetFrame()->GetDocument();
+  EXPECT_TRUE(iframe_document->View()->CanThrottleRendering());
+
+  Element* target = iframe_document->getElementById(AtomicString("target"));
+  Element* wrap = iframe_document->getElementById(AtomicString("wrap"));
+  Element* host = iframe_document->getElementById(AtomicString("host"));
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(wrap);
+  ASSERT_TRUE(host);
+  ShadowRoot* shadow_root = host->OpenShadowRoot();
+  ASSERT_TRUE(shadow_root);
+
+  // Create an observer whose explicit root is the main document, observing a
+  // target in the throttled subframe.
+  TestIntersectionObserverDelegate* observer_delegate =
+      MakeGarbageCollected<TestIntersectionObserverDelegate>(GetDocument());
+  IntersectionObserver* observer = MakeGarbageCollected<IntersectionObserver>(
+      *observer_delegate, std::nullopt,
+      IntersectionObserver::Params{.root = &GetDocument(), .thresholds = {0}});
+  observer->observe(target);
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+  EXPECT_EQ(observer_delegate->EntryCount(), 1);
+  EXPECT_FALSE(observer_delegate->LastEntry()->isIntersecting());
+
+  // Now dirty slot assignment in the throttled subframe and trigger a main
+  // frame intersection update while the subframe remains throttled.
+  wrap->setAttribute(html_names::kSlotAttr, AtomicString("x"));
+  EXPECT_TRUE(shadow_root->NeedsSlotAssignmentRecalc());
+  GetDocument().View()->SetIntersectionObservationState(
+      LocalFrameView::kRequired);
+  GetDocument().View()->ScheduleAnimation();
+
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+  EXPECT_TRUE(shadow_root->NeedsSlotAssignmentRecalc());
+}
+
+namespace {
+
+class PostLayoutTestIntersectionObserverDelegate final
+    : public TestIntersectionObserverDelegate {
+ public:
+  explicit PostLayoutTestIntersectionObserverDelegate(Document& document)
+      : TestIntersectionObserverDelegate(document) {}
+
+  IntersectionObserver::DeliveryBehavior GetDeliveryBehavior() const override {
+    return IntersectionObserver::kDeliverDuringPostLayoutSteps;
+  }
+};
+
+}  // namespace
+
+// Regression test for https://crbug.com/589824264:
+// Even when ComputeIntersections() runs without kUpdateTracking (e.g. during
+// post-layout intersection updates), it must prune tracked explicit-root
+// observers and implicit-root observations whose root or target has moved to
+// another frame, rather than inspecting another frame's dirty flat tree.
+TEST_F(IntersectionObserverTest,
+       PostLayoutComputePrunesMovedCrossFrameObservers) {
+  WebView().MainFrameViewWidget()->Resize(gfx::Size(800, 600));
+  SimRequest main_resource("https://example.com/", "text/html");
+  LoadURL("https://example.com/");
+  main_resource.Complete(R"HTML(
+    <div id="root"><div id="target">Hello</div></div>
+    <div id="implicit-target">Implicit</div>
+  )HTML");
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+
+  // Create a second page, like a popup, whose lifecycle does not run with the
+  // main frame's BeginFrame.
+  auto other_page = std::make_unique<DummyPageHolder>(gfx::Size(800, 600));
+  Document& other_document = other_page->GetDocument();
+  other_document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <div id="host"><div id="wrap"></div></div>
+  )HTML");
+  Element* host = other_document.getElementById(AtomicString("host"));
+  Element* wrap = other_document.getElementById(AtomicString("wrap"));
+  ASSERT_TRUE(host);
+  ASSERT_TRUE(wrap);
+  ShadowRoot& shadow_root =
+      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
+  shadow_root.SetInnerHTMLWithoutTrustedTypes("<slot></slot>");
+  other_page->GetFrameView().UpdateAllLifecyclePhasesForTest();
+
+  Element* root = GetDocument().getElementById(AtomicString("root"));
+  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* implicit_target =
+      GetDocument().getElementById(AtomicString("implicit-target"));
+  ASSERT_TRUE(root);
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(implicit_target);
+
+  // Track both an explicit-root observer and an implicit-root observation with
+  // post-layout delivery on the main document.
+  auto* explicit_delegate =
+      MakeGarbageCollected<PostLayoutTestIntersectionObserverDelegate>(
+          GetDocument());
+  IntersectionObserver* explicit_observer =
+      MakeGarbageCollected<IntersectionObserver>(
+          *explicit_delegate, std::nullopt,
+          IntersectionObserver::Params{.root = root, .thresholds = {0}});
+  explicit_observer->observe(target);
+
+  auto* implicit_delegate =
+      MakeGarbageCollected<PostLayoutTestIntersectionObserverDelegate>(
+          GetDocument());
+  IntersectionObserver* implicit_observer =
+      MakeGarbageCollected<IntersectionObserver>(
+          *implicit_delegate, std::nullopt,
+          IntersectionObserver::Params{.thresholds = {0}});
+  implicit_observer->observe(implicit_target);
+
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+  EXPECT_EQ(explicit_delegate->CallCount(), 1);
+  EXPECT_EQ(implicit_delegate->CallCount(), 1);
+
+  // Move the explicit root (with its target) and the implicit target into the
+  // other document, force layout there so they have LayoutObjects, and then
+  // dirty slot assignment in the other document.
+  other_document.body()->AppendChild(root);
+  other_document.body()->AppendChild(implicit_target);
+  other_document.UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  EXPECT_TRUE(target->GetLayoutObject());
+  EXPECT_TRUE(implicit_target->GetLayoutObject());
+
+  wrap->setAttribute(html_names::kSlotAttr, AtomicString("x"));
+  EXPECT_TRUE(shadow_root.NeedsSlotAssignmentRecalc());
+
+  // Trigger a main-frame lifecycle update so post-layout intersection updates
+  // run ComputeIntersections() without kUpdateTracking while the other
+  // document still has dirty slot assignment.
+  GetDocument().body()->SetInlineStyleProperty(CSSPropertyID::kWidth, "100px");
+  Compositor().BeginFrame();
+  test::RunPendingTasks();
+
+  EXPECT_TRUE(shadow_root.NeedsSlotAssignmentRecalc());
+  EXPECT_EQ(explicit_delegate->CallCount(), 1);
+  EXPECT_EQ(implicit_delegate->CallCount(), 1);
 }
 
 }  // namespace blink

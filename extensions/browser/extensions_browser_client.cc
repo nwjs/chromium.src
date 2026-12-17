@@ -14,6 +14,8 @@
 #include "base/memory/ref_counted_memory.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/path_service.h"
+#include "base/values.h"
+#include "components/safe_browsing/core/browser/db/sb_protocol_config.h"
 #include "components/update_client/configurator.h"
 #include "components/update_client/update_client.h"
 #include "content/public/browser/browser_context.h"
@@ -23,8 +25,10 @@
 #include "extensions/browser/extension_api_frame_id_map.h"
 #include "extensions/browser/extension_assets_manager.h"
 #include "extensions/browser/extension_error.h"
+#include "extensions/browser/extensions_browser_api_provider.h"
 #include "extensions/browser/install_prompt_data.h"
 #include "extensions/browser/scoped_extension_keep_alive.h"
+#include "extensions/browser/screenshot_access.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension_id.h"
 #include "extensions/common/permissions/permission_set.h"
@@ -185,6 +189,10 @@ ScriptExecutor* ExtensionsBrowserClient::GetScriptExecutorForTab(
     content::WebContents& web_contents) {
   return nullptr;
 }
+
+void ExtensionsBrowserClient::OnWillExecuteScript(
+    content::WebContents* web_contents,
+    const ExtensionId& extension_id) {}
 
 bool ExtensionsBrowserClient::IsUsbDeviceAllowedByPolicy(
     content::BrowserContext* context,

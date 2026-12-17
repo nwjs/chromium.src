@@ -53,17 +53,19 @@ class PasskeyKeychainProvider {
               UIView* navigation_item_title_view,
               EnrollCallback callback);
 
-  // Asynchronously fetches the shared keys for the identity identified by
-  // `gaia` and invokes `callback` with the fetched keys.
-  // - "gaia" is used to identify the account.
-  // - "purpose" is used to specify if the keys will be used to encrypt or
+  // Asynchronously fetches the shared keys and their versions for the identity
+  // identified by `gaia` and invokes `callback` with the fetched keys.
+  // - `gaia` is used to identify the account.
+  // - `purpose` is used to specify if the keys will be used to encrypt or
   //   decrypt. This is mostly for logging purposes and has no effect on the
   //   fetched keys.
-  // - "callback" is called once the keys are fetched and receives the fetched
-  //   keys as input (the array will be empty on failure).
+  // - `callback` is called once the keys are fetched and receives the fetched
+  //   keys and their versions (ordered by ascending version from oldest to
+  //   newest, where the last element is the most recent), or an empty vector on
+  //   failure.
   virtual void FetchKeys(NSString* gaia,
                          webauthn::ReauthenticatePurpose purpose,
-                         webauthn::KeysFetchedCallback callback);
+                         webauthn::KeysWithVersionsFetchedCallback callback);
 
   // Asynchronously marks the keys as stale for the identity identified by
   // `gaia` and invokes `callback` after completion. This should be invoked
@@ -74,22 +76,26 @@ class PasskeyKeychainProvider {
   void MarkKeysAsStale(NSString* gaia, KeysMarkedAsAsStaleCallback callback);
 
   // Asynchronously reauthenticates the identity identified by `gaia` after the
-  // keys were fetched and invokes `callback` with the fetched keys.
-  // - "gaia" is used to identify the account.
-  // - "navigation_controller" is used to display UI for the user to enter
+  // keys were fetched and invokes `callback` with the fetched keys and their
+  // versions.
+  // - `gaia` is used to identify the account.
+  // - `navigation_controller` is used to display UI for the user to enter
   //   credentials.
-  // - "navigation_item_title_view" is a branded title view of the
+  // - `navigation_item_title_view` is a branded title view of the
   //   password manager.
-  // - "purpose" is used to specify if the keys will be used to encrypt or
+  // - `purpose` is used to specify if the keys will be used to encrypt or
   //   decrypt. This is mostly for logging purposes and has no effect on the
   //   fetched keys.
-  // - "callback" is called once the keys are fetched and receives the fetched
-  //   keys as input (the array will be empty on failure).
-  void Reauthenticate(NSString* gaia,
-                      UINavigationController* navigation_controller,
-                      UIView* navigation_item_title_view,
-                      webauthn::ReauthenticatePurpose purpose,
-                      webauthn::KeysFetchedCallback callback);
+  // - `callback` is called once the keys are fetched and receives the fetched
+  //   keys and their versions (ordered by ascending version from oldest to
+  //   newest, where the last element is the most recent), or an empty vector on
+  //   failure.
+  virtual void Reauthenticate(
+      NSString* gaia,
+      UINavigationController* navigation_controller,
+      UIView* navigation_item_title_view,
+      webauthn::ReauthenticatePurpose purpose,
+      webauthn::KeysWithVersionsFetchedCallback callback);
 
   // Checks if the identity identified by `gaia` is in the degraded
   // recoverability state.

@@ -843,6 +843,15 @@ ABSL_ATTRIBUTE_ALWAYS_INLINE inline void InitializeThreeElementsControlBytes(
   // new_ctrl after 2nd store  =      EHNSEHNEEEE
 }
 
+size_t AllocatedCapacityForInfoz(const CommonFields& c) {
+  return c.capacity() - c.blocked_element_count();
+}
+
+ABSL_ATTRIBUTE_COLD ABSL_ATTRIBUTE_NOINLINE void ReportClearToInfoz(
+    CommonFields& c) {
+  c.infoz().RecordStorageChanged(0, AllocatedCapacityForInfoz(c));
+}
+
 // Clears the backing array and sets the common fields to the default values for
 // empty non-allocated tables. REQUIRES: c.capacity > policy.soo_capacity.
 void ClearBackingArrayNoReuse(CommonFields& c,
@@ -952,7 +961,9 @@ void ClearBackingArray(CommonFields& c,
     ResetCtrl(cap, ctrl, slot_array, policy.slot_size, blocked_element_count);
     ResetGrowthLeft(cap, blocked_element_count, c);
     ABSL_SWISSTABLE_ASSERT(c.blocked_element_count() == blocked_element_count);
-    c.infoz().RecordStorageChanged(0, c.capacity());
+    if (c.has_infoz()) {
+      ReportClearToInfoz(c);
+    }
   } else {
     ClearBackingArrayNoReuse(c, policy);
   }
@@ -995,6 +1006,11 @@ void Clear(CommonFields& c, const AllocPolicy& __restrict policy,
         destroy_slot(&c, SingleSlotAddress<kSooEnabled>(c));
       }
       DecrementSmallSize<kSooEnabled>(c);
+      if constexpr (!kSooEnabled) {
+        c.increment_generation();
+        SanitizerPoisonMemoryRegion(
+            SingleSlotAddress</*kSooEnabled=*/false>(c), policy.slot_size);
+      }
       c.infoz().RecordStorageChanged(0, cap);
     }
   } else {
@@ -1129,7 +1145,8 @@ size_t FindNewPositionsAndTransferSlots(
 ABSL_ATTRIBUTE_COLD ABSL_ATTRIBUTE_NOINLINE void ReportGrowthToInfozImpl(
     CommonFields& common, HashtablezInfoHandle infoz, size_t hash,
     size_t total_probe_length, size_t distance_from_desired) {
-  infoz.RecordStorageChanged(common.size() - 1, common.capacity());
+  infoz.RecordStorageChanged(common.size() - 1,
+                             AllocatedCapacityForInfoz(common));
   infoz.RecordRehash(total_probe_length);
   infoz.RecordInsertMiss(hash, distance_from_desired);
   common.set_has_infoz();
@@ -1149,7 +1166,7 @@ ReportSingleGroupTableGrowthToInfoz(CommonFields& common, ctrl_t* old_ctrl,
 ABSL_ATTRIBUTE_COLD ABSL_ATTRIBUTE_NOINLINE void
 ReportSingleElementTableGrowthToInfozAndForceSample(
     CommonFields& common, const AllocPolicy& __restrict policy,
-    void* hasher, HashForKeyFn get_hash) {
+    EncodedHashKey hasher, HashForKeyFn get_hash) {
   HashtablezInfoHandle infoz = ForcedTrySample(policy);
   common.generate_new_seed(/*has_infoz=*/true);
   ReportGrowthToInfozImpl(common, infoz, get_hash(hasher, common.seed().seed()),
@@ -1170,7 +1187,8 @@ ABSL_ATTRIBUTE_COLD ABSL_ATTRIBUTE_NOINLINE void ReportInsertMissToInfoz(
 // `common` is first and `get_hash` is third to match argument order in callers.
 ABSL_ATTRIBUTE_COLD ABSL_ATTRIBUTE_NOINLINE void
 ReportInsertMissToInfozAndComputeHash(CommonFields& common, size_t probe_length,
-                                      void* hasher, HashForKeyFn get_hash) {
+                                      EncodedHashKey hasher,
+                                      HashForKeyFn get_hash) {
   common.infoz().RecordInsertMiss(get_hash(hasher, common.seed().seed()),
                                   probe_length);
 }
@@ -1200,30 +1218,25 @@ ABSL_ATTRIBUTE_COLD ABSL_ATTRIBUTE_NOINLINE void ReportGrowthToInfoz(
                           total_probe_length, distance_from_desired);
 }
 
-// Passed as `total_probe_length` to `ReportResizeToInfoz` when the resize must
-// not be reported as a rehash.
-constexpr size_t kNoRehash = ~size_t{};
-
 ABSL_ATTRIBUTE_COLD ABSL_ATTRIBUTE_NOINLINE void ReportResizeToInfoz(
     CommonFields& common, HashtablezInfoHandle infoz,
     size_t total_probe_length) {
-  infoz.RecordStorageChanged(common.size(), common.capacity());
-  if (total_probe_length != kNoRehash) {
-    infoz.RecordRehash(total_probe_length);
-  }
+  infoz.RecordStorageChanged(common.size(), AllocatedCapacityForInfoz(common));
+  infoz.RecordRehash(total_probe_length);
   common.set_has_infoz();
   common.set_infoz(infoz);
 }
 
 ABSL_ATTRIBUTE_COLD ABSL_ATTRIBUTE_NOINLINE void
-ReportResizeToInfozAndForceSample(
-    CommonFields& common, const AllocPolicy& __restrict policy,
-    size_t total_probe_length) {
-  HashtablezInfoHandle infoz = ForcedTrySample(policy);
-  infoz.RecordStorageChanged(common.size(), common.capacity());
-  infoz.RecordRehash(total_probe_length);
-  common.set_has_infoz();
-  common.set_infoz(infoz);
+ReportResizeToInfozAndForceSample(CommonFields& common,
+                                  const AllocPolicy& __restrict policy) {
+  ReportResizeToInfoz(common, ForcedTrySample(policy),
+                      /*total_probe_length=*/0);
+}
+
+ABSL_ATTRIBUTE_COLD ABSL_ATTRIBUTE_NOINLINE void ReportReserveToInfoz(
+    CommonFields& common, size_t new_size) {
+  common.infoz().RecordReservation(new_size);
 }
 
 struct BackingArrayPtrs {
@@ -1289,7 +1302,7 @@ void ResizeEmptyNonAllocatedTableImpl(
   ResetGrowthLeft(new_capacity, blocked_element_count, common);
 
   if (ABSL_PREDICT_FALSE(has_infoz)) {
-    ReportResizeToInfozAndForceSample(common, policy, 0);
+    ReportResizeToInfozAndForceSample(common, policy);
   }
 }
 
@@ -1390,9 +1403,7 @@ ABSL_ATTRIBUTE_NOINLINE void ResizeTableWithSeedChangeImpl(
   }
   ResetGrowthLeft(new_capacity, common.size(), common);
   if (ABSL_PREDICT_FALSE(has_infoz)) {
-    // Forced sampling of a full SOO table is not reported as a rehash.
-    ReportResizeToInfoz(common, infoz,
-                        force_sample_soo ? kNoRehash : total_probe_length);
+    ReportResizeToInfoz(common, infoz, total_probe_length);
   }
 }
 
@@ -1904,7 +1915,7 @@ void IncrementSmallSizeNonSoo(CommonFields& common,
 
 void* Grow1To3AndPrepareInsert(CommonFields& common,
                                const PolicyFunctions& __restrict policy,
-                               void* hasher, HashForKeyFn get_hash,
+                               EncodedHashKey hasher, HashForKeyFn get_hash,
                                bool has_infoz, void* new_slots) {
   // TODO(b/413062340): Refactor to reuse more code with
   // GrowSooTableToNextCapacityAndPrepareInsert.
@@ -2077,11 +2088,12 @@ RawHashSetLayout RawHashSetLayout::CreateForSmallNonSooGrowth(
 
 void* PrepareInsertSmallNonSoo(CommonFields& common,
                                const PolicyFunctions& __restrict policy,
-                               void* hasher, HashForKeyFn get_hash) {
+                               EncodedHashKey hasher, HashForKeyFn get_hash) {
   ABSL_SWISSTABLE_ASSERT(common.is_small());
   ABSL_SWISSTABLE_ASSERT(!policy.alloc_policy->soo_enabled);
   const bool is_empty = common.empty_when_small();
   if (common.capacity() == 1 && is_empty) {
+    common.maybe_increment_generation_on_insert();
     IncrementSmallSizeNonSoo(common, *policy.alloc_policy);
     // Compute before `RecordInsertMissCold` to avoid reloading `control_`.
     void* res = common.single_non_soo_slot();
@@ -2238,7 +2250,7 @@ void* PrepareInsertLargeSlow(CommonFields& common,
 ABSL_ATTRIBUTE_NOINLINE void*
 GrowEmptySooTableToNextCapacityForceSamplingAndPrepareInsert(
     CommonFields& common, const AllocPolicy& __restrict policy,
-    void* hasher, HashForKeyFn get_hash) {
+    EncodedHashKey hasher, HashForKeyFn get_hash) {
   const size_t kNewCapacity = NextCapacity(SooCapacity());
   ResizeEmptyNonAllocatedTableImpl(common, policy, kNewCapacity,
                                    /*blocked_element_count=*/0,
@@ -2291,7 +2303,9 @@ void ReserveEmptyNonAllocatedTableToFitNewSize(
       /*force_infoz=*/false);
   // This is after resize, to ensure that we have completed the allocation
   // and have potentially sampled the hashtable.
-  common.infoz().RecordReservation(new_size);
+  if (common.has_infoz()) {
+    ReportReserveToInfoz(common, new_size);
+  }
 }
 
 // Type erased version of raw_hash_set::reserve for tables that have an
@@ -2312,7 +2326,9 @@ ABSL_ATTRIBUTE_NOINLINE void ReserveAllocatedTable(
   // TODO(b/382423690): consider using GrowToNextCapacity, when applicable.
   ResizeTableWithSeedChangeImpl(common, policy, new_capacity,
                                 /*force_sample_soo=*/false);
-  common.infoz().RecordReservation(new_size);
+  if (common.has_infoz()) {
+    ReportReserveToInfoz(common, new_size);
+  }
 }
 
 // Grows a full SOO table to the next capacity and forces it to be sampled. SOO
@@ -2340,7 +2356,7 @@ void ResizeAllocatedTableWithSeedChange(
 template <size_t SooSlotMemcpySize, bool TransferUsesMemcpy>
 void* GrowSooTableToNextCapacityAndPrepareInsert(
     CommonFields& common, const PolicyFunctions& __restrict policy,
-    void* hasher, HashForKeyFn get_hash, bool force_sampling) {
+    EncodedHashKey hasher, HashForKeyFn get_hash, bool force_sampling) {
   AssertSoo(common, *policy.alloc_policy);
   if (ABSL_PREDICT_FALSE(force_sampling)) {
     // The table is empty, it is only used for forced sampling of SOO tables.
@@ -2475,9 +2491,12 @@ void Rehash(CommonFields& common, const PolicyFunctions& __restrict policy,
       ResizeTableWithSeedChangeImpl(common, policy, new_capacity,
                                     /*force_sample_soo=*/false);
     }
-    // This is after resize, to ensure that we have completed the allocation
-    // and have potentially sampled the hashtable.
-    common.infoz().RecordReservation(n);
+  }
+  // This is after resize, to ensure that we have completed the allocation and
+  // have potentially sampled the hashtable. Also record when `new_capacity <=
+  // cap` so sampled SOO tables report leaving SOO capacity.
+  if (common.has_infoz()) {
+    ReportReserveToInfoz(common, n);
   }
 }
 
@@ -2574,6 +2593,9 @@ void ReserveTableToFitNewSize(CommonFields& common,
           ? cap
           : common.size() + common.GetGrowthLeftTotalSlow(cap);
   if (new_size <= max_size_before_growth) {
+    if (common.has_infoz()) {
+      ReportReserveToInfoz(common, new_size);
+    }
     return;
   }
   ReserveAllocatedTable(common, policy, new_size);
@@ -2627,7 +2649,7 @@ void* PrepareInsertLarge(CommonFields& common,
 void* PrepareInsertLargeGenerationsEnabled(
     CommonFields& common, const PolicyFunctions& __restrict policy, size_t hash,
     Group::NonIterableBitMaskType mask_empty, size_t target_group_offset,
-    absl::FunctionRef<size_t(size_t)> recompute_hash) {
+    EncodedHashKey hasher, HashForKeyFn recompute_hash) {
   // NOLINTNEXTLINE(misc-static-assert)
   ABSL_SWISSTABLE_ASSERT(SwisstableGenerationsEnabled());
   const size_t cap = common.capacity();
@@ -2637,7 +2659,7 @@ void* PrepareInsertLargeGenerationsEnabled(
   if (growth_left > 0 && common.should_rehash_for_bug_detection_on_insert()) {
     // Move to a different heap allocation in order to detect bugs.
     ResizeAllocatedTableWithSeedChange(common, policy, cap);
-    hash = recompute_hash(common.seed().seed());
+    hash = recompute_hash(hasher, common.seed().seed());
     FindInfo target_group;
     std::tie(target_group, mask_empty) =
         find_first_non_full_group(common, hash);
@@ -2675,17 +2697,19 @@ constexpr bool VerifyOptimalMemcpySizeForSooSlotTransferRange(size_t left,
 // We need to instantiate ALL possible template combinations because we define
 // the function in the cc file.
 template void* GrowSooTableToNextCapacityAndPrepareInsert<0, false>(
-    CommonFields&, const PolicyFunctions&, void*, HashForKeyFn, bool);
+    CommonFields&, const PolicyFunctions&, EncodedHashKey, HashForKeyFn, bool);
 template void* GrowSooTableToNextCapacityAndPrepareInsert<
     OptimalMemcpySizeForSooSlotTransfer(1), true>(CommonFields&,
-                                                  const PolicyFunctions&, void*,
-                                                  HashForKeyFn, bool);
+                                                  const PolicyFunctions&,
+                                                  EncodedHashKey, HashForKeyFn,
+                                                  bool);
 
 static_assert(VerifyOptimalMemcpySizeForSooSlotTransferRange(2, 3));
 template void* GrowSooTableToNextCapacityAndPrepareInsert<
     OptimalMemcpySizeForSooSlotTransfer(3), true>(CommonFields&,
-                                                  const PolicyFunctions&, void*,
-                                                  HashForKeyFn, bool);
+                                                  const PolicyFunctions&,
+                                                  EncodedHashKey, HashForKeyFn,
+                                                  bool);
 
 #if UINTPTR_MAX == UINT32_MAX
 static_assert(MaxSooSlotSize() == 4);
@@ -2694,8 +2718,9 @@ static_assert(VerifyOptimalMemcpySizeForSooSlotTransferRange(2, 4));
 static_assert(VerifyOptimalMemcpySizeForSooSlotTransferRange(4, 8));
 template void* GrowSooTableToNextCapacityAndPrepareInsert<
     OptimalMemcpySizeForSooSlotTransfer(8), true>(CommonFields&,
-                                                  const PolicyFunctions&, void*,
-                                                  HashForKeyFn, bool);
+                                                  const PolicyFunctions&,
+                                                  EncodedHashKey, HashForKeyFn,
+                                                  bool);
 static_assert(MaxSooSlotSize() == 8);
 #endif
 

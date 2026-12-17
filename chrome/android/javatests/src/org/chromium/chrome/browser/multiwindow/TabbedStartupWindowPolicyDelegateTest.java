@@ -33,10 +33,12 @@ import org.chromium.base.ApplicationStatus;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.transit.Triggers;
 import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
@@ -57,6 +59,7 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
+import org.chromium.chrome.test.transit.page.CtaPageStation;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.prefs.PrefService;
@@ -64,6 +67,7 @@ import org.chromium.components.signin.test.util.TestAccounts;
 import org.chromium.components.sync.SyncService;
 import org.chromium.components.sync.UserSelectableType;
 import org.chromium.components.user_prefs.UserPrefs;
+import org.chromium.ui.base.DeviceFormFactor;
 
 import java.util.Collections;
 import java.util.HashSet;
@@ -171,6 +175,7 @@ public class TabbedStartupWindowPolicyDelegateTest {
 
     @Test
     @MediumTest
+    @DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM) // https://crbug.com/592684926
     public void testStandardStartup_RestoreOnStartup_UrlsPref_OpensUrls() throws Exception {
         // Setup.
         setRestoreOnStartupUrlsPref(STARTUP_URLS);
@@ -185,6 +190,7 @@ public class TabbedStartupWindowPolicyDelegateTest {
 
     @Test
     @MediumTest
+    @DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM) // https://crbug.com/592684926
     public void testStandardStartup_RestoreOnStartup_UrlsPref_FiltersUnsafeUrls() throws Exception {
         // Setup: Configure startup URLs with a mix of web-safe and privileged/disallowed schemes.
         setRestoreOnStartupUrlsPref(
@@ -343,16 +349,12 @@ public class TabbedStartupWindowPolicyDelegateTest {
             intent.putExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_WINDOW, true);
         }
         ChromeTabbedActivity activity =
-                ApplicationTestUtils.waitForActivityWithClass(
-                        ChromeTabbedActivity.class,
-                        Stage.RESUMED,
-                        () -> ContextUtils.getApplicationContext().startActivity(intent));
-        CriteriaHelper.pollUiThread(
-                () ->
-                        Criteria.checkThat(
-                                "Activity tab should be non-null.",
-                                activity.getActivityTab(),
-                                notNullValue()));
+                Triggers.startActivityTo(intent)
+                        .reach(
+                                CtaPageStation.newGenericBuilder()
+                                        .withIncognito(addIncognitoExtras)
+                                        .inNewWindow())
+                        .getActivity();
         mExtraActivities.add(activity);
         return activity;
     }

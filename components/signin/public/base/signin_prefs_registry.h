@@ -15,18 +15,28 @@
 #include "base/values.h"
 
 class SigninPrefsAccessor;
+// Backs the Sign-in prefs tab of chrome://signin-internals. Forward declared
+// because //components cannot depend on //chrome; `base::PassKey` only needs
+// the declaration.
+class SigninPrefsInternalsHandler;
 
 // Schema of the per-account preferences stored by `SigninPrefs`: which keys
 // exist, how they are nested, and what type each one holds.
 //
-// Access is restricted via the `PassKey` below and by `visibility` on the GN
-// target. Other code must use the typed `SigninPrefs` accessors.
+// Access is restricted to `SigninPrefsAccessor`, which enforces the schema on
+// every read and write, to the Sign-in prefs tab of chrome://signin-internals,
+// which enumerates and validates arbitrary prefs, and to unit tests (via
+// `CreatePassKeyForTesting()`). Other code must use the typed `SigninPrefs`
+// accessors. The restriction is enforced by the `PassKey` below and by
+// `visibility` on the GN target.
 class SigninPrefsRegistry {
  public:
   // Listing `SigninPrefsRegistry` itself is what lets
   // `CreatePassKeyForTesting()` mint a key: `base::PassKey<T>` befriends `T`,
-  // and a single-holder key converts to a multi-holder one.
-  using PassKey = base::PassKey<SigninPrefsAccessor, SigninPrefsRegistry>;
+  // and a single-holder key converts to the multi-holder one.
+  using PassKey = base::PassKey<SigninPrefsAccessor,
+                                SigninPrefsInternalsHandler,
+                                SigninPrefsRegistry>;
 
   static PassKey CreatePassKeyForTesting() {
     return base::PassKey<SigninPrefsRegistry>();
@@ -62,22 +72,38 @@ class SigninPrefsRegistry {
     }
   };
 
-  // Returns all registered per-account preferences.
+  // Returns all registered single-account preferences
+  // (`signin.accounts_metadata_dict`).
   static base::span<const PrefDescriptor> GetAll(PassKey);
 
-  // Returns the descriptor for `(parents, key)`, or null if it is not
-  // registered. The returned pointer points into static storage.
+  // Returns the single-account descriptor for `(parents, key)`, or null if it
+  // is not registered. The returned pointer points into static storage.
   static const PrefDescriptor* Find(PassKey,
                                     base::span<const std::string_view> parents,
                                     std::string_view key);
 
-  // Returns true if `(parents, key)` is a registered leaf preference (not a
-  // `DICT` container), `value` matches its `base::Value::Type`, and `value`
-  // parses as a `base::Time` when `is_timestamp` is true.
+  // Returns true if `(parents, key)` is a registered single-account leaf
+  // preference (not a `DICT` container), `value` matches its
+  // `base::Value::Type`, and `value` parses as a `base::Time` when
+  // `is_timestamp` is true.
   static bool IsValidValue(PassKey,
                            base::span<const std::string_view> parents,
                            std::string_view key,
                            const base::Value& value);
+
+  // Separate queries for multi-account preferences stored in
+  // `signin.multiple_accounts_metadata_list`, keeping them isolated from
+  // single-account registry consumers (`GetAll()`, `Find()`, `IsValidValue()`).
+  static base::span<const PrefDescriptor> GetAllMultipleAccounts(PassKey);
+  static const PrefDescriptor* FindMultipleAccounts(
+      PassKey,
+      base::span<const std::string_view> parents,
+      std::string_view key);
+  static bool IsValidMultipleAccountsValue(
+      PassKey,
+      base::span<const std::string_view> parents,
+      std::string_view key,
+      const base::Value& value);
 };
 
 #endif  // COMPONENTS_SIGNIN_PUBLIC_BASE_SIGNIN_PREFS_REGISTRY_H_

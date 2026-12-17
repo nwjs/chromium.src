@@ -5,24 +5,41 @@
 #include "net/http/http_auth_handler_negotiate.h"
 
 #include <memory>
+#include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "base/base64.h"
+#include "base/check.h"
 #include "base/compiler_specific.h"
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
+#include "net/base/auth.h"
 #include "net/base/features.h"
 #include "net/base/net_errors.h"
 #include "net/base/test_completion_callback.h"
 #include "net/dns/mock_host_resolver.h"
+#include "net/http/http_auth.h"
+#include "net/http/http_auth_challenge_tokenizer.h"
 #include "net/http/http_auth_mechanism.h"
+#include "net/http/http_auth_preferences.h"
 #include "net/http/http_request_info.h"
 #include "net/http/mock_allow_http_auth_preferences.h"
+#include "net/log/net_log_entry.h"
+#include "net/log/net_log_event_type.h"
+#include "net/log/net_log_source_type.h"
 #include "net/log/net_log_with_source.h"
+#include "net/log/test_net_log.h"
+#include "net/log/test_net_log_util.h"
 #include "net/net_buildflags.h"
 #include "net/ssl/ssl_info.h"
 #include "net/test/gtest_util.h"
@@ -42,6 +59,7 @@
 #elif BUILDFLAG(IS_WIN)
 #include "net/http/mock_sspi_library_win.h"
 #elif BUILDFLAG(USE_EXTERNAL_GSSAPI)
+#include "net/http/http_auth_gssapi_posix.h"
 #include "net/http/mock_gssapi_library_posix.h"
 #else
 #error "use_kerberos is true, but no Kerberos implementation available."
@@ -53,6 +71,46 @@ using net::test::IsOk;
 namespace net {
 
 constexpr char kFakeToken[] = "FakeToken";
+
+namespace {
+
+// Records the delegation type that is configured when generating a token.
+class DelegationRecordingAuthSystem : public HttpAuthMechanism {
+ public:
+  // `observed_delegation` is retained and must be non-null and outlive `this`.
+  explicit DelegationRecordingAuthSystem(
+      HttpAuth::DelegationType* observed_delegation)
+      : observed_delegation_(
+            raw_ref<HttpAuth::DelegationType>::from_ptr(observed_delegation)) {}
+
+  // HttpAuthMechanism:
+  bool Init(const NetLogWithSource& /*net_log*/) override { return true; }
+  bool NeedsIdentity() const override { return true; }
+  bool AllowsExplicitCredentials() const override { return true; }
+  HttpAuth::AuthorizationResult ParseChallenge(
+      HttpAuthChallengeTokenizer* /*tok*/) override {
+    return HttpAuth::AUTHORIZATION_RESULT_ACCEPT;
+  }
+  int GenerateAuthToken(const AuthCredentials* /*credentials*/,
+                        const std::string& /*spn*/,
+                        const std::string& /*channel_bindings*/,
+                        std::string* auth_token,
+                        const NetLogWithSource& /*net_log*/,
+                        CompletionOnceCallback /*callback*/) override {
+    *observed_delegation_ = delegation_type_;
+    *auth_token = kFakeToken;
+    return OK;
+  }
+  void SetDelegation(HttpAuth::DelegationType delegation_type) override {
+    delegation_type_ = delegation_type;
+  }
+
+ private:
+  HttpAuth::DelegationType delegation_type_ = HttpAuth::DelegationType::kNone;
+  const raw_ref<HttpAuth::DelegationType> observed_delegation_;
+};
+
+}  // namespace
 
 class HttpAuthHandlerNegotiateTest : public PlatformTest,
                                      public WithTaskEnvironment {
@@ -97,7 +155,18 @@ class HttpAuthHandlerNegotiateTest : public PlatformTest,
   void TearDown() override { MockAuthLibrary::RemoveTestAccounts(); }
 #endif
 
-  void SetupMocks(MockAuthLibrary* mock_library) {
+  std::unique_ptr<HttpAuthPreferences> CreateHttpAuthPreferences() {
+    auto prefs = std::make_unique<HttpAuthPreferences>();
+#if BUILDFLAG(IS_ANDROID)
+    prefs->set_auth_android_negotiate_account_type(
+        "org.chromium.test.DummySpnegoAuthenticator");
+#endif
+    return prefs;
+  }
+
+  void SetupMocks(
+      MockAuthLibrary* mock_library,
+      const std::string& target_name = "HTTP/canonical.example.com@REALM") {
 #if BUILDFLAG(IS_WIN)
     security_package_ = std::make_unique<SecPkgInfoW>();
     UNSAFE_TODO(memset(security_package_.get(), 0x0, sizeof(SecPkgInfoW)));
@@ -153,21 +222,21 @@ class HttpAuthHandlerNegotiateTest : public PlatformTest,
         "\x69\xE3\x55\xF9\x30\xD3\xD4\x08\xC8\xCA\x62\xF8\x64\xEC\x9B\x92"
         "\x1A\xF1\x03\x2E\xCC\xDC\xEB\x17\xDE\x09\xAC\xA9\x58\x86";
     test::GssContextMockImpl context1(
-        "localhost",                         // Source name
-        "example.com",                       // Target name
-        23,                                  // Lifetime
-        *CHROME_GSS_SPNEGO_MECH_OID_DESC,    // Mechanism
-        0,                                   // Context flags
-        1,                                   // Locally initiated
-        0);                                  // Open
+        "localhost",                       // Source name
+        target_name.c_str(),               // Target name
+        23,                                // Lifetime
+        *CHROME_GSS_SPNEGO_MECH_OID_DESC,  // Mechanism
+        0,                                 // Context flags
+        1,                                 // Locally initiated
+        0);                                // Open
     test::GssContextMockImpl context2(
-        "localhost",                         // Source name
-        "example.com",                       // Target name
-        23,                                  // Lifetime
-        *CHROME_GSS_SPNEGO_MECH_OID_DESC,    // Mechanism
-        0,                                   // Context flags
-        1,                                   // Locally initiated
-        1);                                  // Open
+        "localhost",                       // Source name
+        target_name.c_str(),               // Target name
+        23,                                // Lifetime
+        *CHROME_GSS_SPNEGO_MECH_OID_DESC,  // Mechanism
+        0,                                 // Context flags
+        1,                                 // Locally initiated
+        1);                                // Open
     MockAuthLibrary::SecurityContextQuery queries[] = {
         MockAuthLibrary::SecurityContextQuery(
             "Negotiate",            // Package name
@@ -228,7 +297,8 @@ class HttpAuthHandlerNegotiateTest : public PlatformTest,
                     bool use_port,
                     bool synchronous_resolve_mode,
                     const std::string& url_string,
-                    std::unique_ptr<HttpAuthHandlerNegotiate>* handler) {
+                    std::unique_ptr<HttpAuthHandlerNegotiate>* handler,
+                    HttpAuth::Target target = HttpAuth::AUTH_SERVER) {
     http_auth_preferences_->set_negotiate_disable_cname_lookup(
         disable_cname_lookup);
     http_auth_preferences_->set_negotiate_enable_port(use_port);
@@ -243,8 +313,8 @@ class HttpAuthHandlerNegotiateTest : public PlatformTest,
     std::unique_ptr<HttpAuthHandler> generic_handler;
     SSLInfo null_ssl_info;
     int rv = factory_->CreateAuthHandlerFromString(
-        "Negotiate", HttpAuth::AUTH_SERVER, null_ssl_info,
-        network_anonymization_key(), scheme_host_port, NetLogWithSource(),
+        "Negotiate", target, null_ssl_info, network_anonymization_key(),
+        scheme_host_port, NetLogWithSource::Make(NetLogSourceType::NONE),
         resolver_.get(), &generic_handler);
     if (rv != OK)
       return rv;
@@ -254,14 +324,67 @@ class HttpAuthHandlerNegotiateTest : public PlatformTest,
     return rv;
   }
 
+  int CreateProxyHandler(bool disable_cname_lookup,
+                         bool use_port,
+                         bool synchronous_resolve_mode,
+                         const std::string& url_string,
+                         std::unique_ptr<HttpAuthHandlerNegotiate>* handler) {
+    return CreateHandler(disable_cname_lookup, use_port,
+                         synchronous_resolve_mode, url_string, handler,
+                         HttpAuth::AUTH_PROXY);
+  }
+
   MockAuthLibrary* AuthLibrary() { return auth_library_; }
   MockCachingHostResolver* resolver() { return resolver_.get(); }
-  MockAllowHttpAuthPreferences* http_auth_preferences() {
+  HttpAuthPreferences* http_auth_preferences() {
     return http_auth_preferences_.get();
+  }
+  void SetHttpAuthPreferences(
+      std::unique_ptr<HttpAuthPreferences> http_auth_preferences) {
+    factory_->set_http_auth_preferences(nullptr);
+    http_auth_preferences_ = std::move(http_auth_preferences);
+    factory_->set_http_auth_preferences(http_auth_preferences_.get());
   }
 
   const NetworkAnonymizationKey& network_anonymization_key() const {
     return network_anoymization_key_;
+  }
+
+  // Creates a server handler for `url_string` whose auth system stores the
+  // delegation type configured when generating a token in
+  // `observed_delegation`, which must be non-null and outlive `this` and the
+  // returned handler.
+  std::unique_ptr<HttpAuthHandlerNegotiate> CreateDelegationRecordingHandler(
+      const std::string& url_string,
+      HttpAuth::DelegationType* observed_delegation) {
+    CHECK(observed_delegation);
+    delegation_recording_factory_ =
+        std::make_unique<HttpAuthHandlerNegotiate::Factory>(base::BindRepeating(
+            [](HttpAuth::DelegationType* out,
+               const HttpAuthPreferences* /*prefs*/)
+                -> std::unique_ptr<HttpAuthMechanism> {
+              return std::make_unique<DelegationRecordingAuthSystem>(out);
+            },
+            base::Unretained(observed_delegation)));
+    delegation_recording_factory_->set_http_auth_preferences(
+        http_auth_preferences_.get());
+#if BUILDFLAG(IS_WIN)
+    delegation_recording_factory_->set_library(
+        base::MakeRefCounted<MockAuthLibrary>(NEGOSSP_NAME));
+#elif !BUILDFLAG(IS_ANDROID)
+    delegation_recording_factory_->set_library(
+        base::MakeRefCounted<MockAuthLibrary>());
+#endif
+    std::unique_ptr<HttpAuthHandler> generic_handler;
+    if (delegation_recording_factory_->CreateAuthHandlerFromString(
+            "Negotiate", HttpAuth::AUTH_SERVER, SSLInfo(),
+            network_anonymization_key(), url::SchemeHostPort(GURL(url_string)),
+            NetLogWithSource::Make(NetLogSourceType::NONE), resolver_.get(),
+            &generic_handler) != OK) {
+      return nullptr;
+    }
+    return base::WrapUnique(
+        static_cast<HttpAuthHandlerNegotiate*>(generic_handler.release()));
   }
 
  private:
@@ -273,8 +396,10 @@ class HttpAuthHandlerNegotiateTest : public PlatformTest,
   std::unique_ptr<MockAuthLibrary> auth_library_for_android_;
 #endif
   std::unique_ptr<MockCachingHostResolver> resolver_;
-  std::unique_ptr<MockAllowHttpAuthPreferences> http_auth_preferences_;
+  std::unique_ptr<HttpAuthPreferences> http_auth_preferences_;
   std::unique_ptr<HttpAuthHandlerNegotiate::Factory> factory_;
+  std::unique_ptr<HttpAuthHandlerNegotiate::Factory>
+      delegation_recording_factory_;
 
   // |auth_library_| is passed to |factory_|, which assumes ownership of it, but
   // can't be a scoped pointer to it since the tests need access when they set
@@ -304,7 +429,7 @@ TEST_F(HttpAuthHandlerNegotiateTest, GenerateAuthTokenIsAsync) {
 #endif  // BUILDFLAG(IS_WIN)
 
 TEST_F(HttpAuthHandlerNegotiateTest, DisableCname) {
-  SetupMocks(AuthLibrary());
+  SetupMocks(AuthLibrary(), "HTTP/alias@REALM");
   std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
   EXPECT_EQ(OK, CreateHandler(
       true, false, true, "http://alias:500", &auth_handler));
@@ -323,7 +448,7 @@ TEST_F(HttpAuthHandlerNegotiateTest, DisableCname) {
 }
 
 TEST_F(HttpAuthHandlerNegotiateTest, DisableCnameStandardPort) {
-  SetupMocks(AuthLibrary());
+  SetupMocks(AuthLibrary(), "HTTP/alias@REALM");
   std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
   EXPECT_EQ(OK, CreateHandler(
       true, true, true, "http://alias:80", &auth_handler));
@@ -341,7 +466,7 @@ TEST_F(HttpAuthHandlerNegotiateTest, DisableCnameStandardPort) {
 }
 
 TEST_F(HttpAuthHandlerNegotiateTest, DisableCnameNonstandardPort) {
-  SetupMocks(AuthLibrary());
+  SetupMocks(AuthLibrary(), "HTTP/alias@REALM");
   std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
   EXPECT_EQ(OK, CreateHandler(
       true, true, true, "http://alias:500", &auth_handler));
@@ -444,6 +569,841 @@ TEST_F(HttpAuthHandlerNegotiateTest, CnameAsync) {
   EXPECT_EQ(OK, callback3.GetResult(result));
 }
 
+TEST_F(HttpAuthHandlerNegotiateTest, CnameOutsideAllowlistNotUsedForSpn) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  SetupMocks(AuthLibrary(), "HTTP/app.dev.corp.com@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*.dev.corp.com");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "10.0.0.3",
+                                        "vault.prod.corp.com");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  const std::string url_string = "http://app.dev.corp.com";
+  EXPECT_EQ(OK, CreateHandler(false, false, true, url_string, &auth_handler));
+  ASSERT_TRUE(auth_handler.get() != nullptr);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(
+      BUILDFLAG(IS_WIN) ? "HTTP/app.dev.corp.com" : "HTTP@app.dev.corp.com",
+      auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::
+          kDisallowedByServerAllowlist,
+      1);
+  std::vector<NetLogEntry> entries =
+      net_log_observer.GetEntriesWithType(NetLogEventType::AUTH_CNAME_REJECTED);
+  ASSERT_EQ(1u, entries.size());
+  EXPECT_EQ("app.dev.corp.com",
+            GetStringValueFromParams(entries[0], "requested_host"));
+  EXPECT_EQ("vault.prod.corp.com",
+            GetStringValueFromParams(entries[0], "canonical_host"));
+  EXPECT_EQ("disallowed_by_server_allowlist",
+            GetStringValueFromParams(entries[0], "reason"));
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest, CnameInsideAllowlistUsedForSpn) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  SetupMocks(AuthLibrary(), "HTTP/service.dev.corp.com@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*.dev.corp.com");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "10.0.0.3",
+                                        "service.dev.corp.com");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  const std::string url_string = "http://app.dev.corp.com";
+  EXPECT_EQ(OK, CreateHandler(false, false, true, url_string, &auth_handler));
+  ASSERT_TRUE(auth_handler.get() != nullptr);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(BUILDFLAG(IS_WIN) ? "HTTP/service.dev.corp.com"
+                              : "HTTP@service.dev.corp.com",
+            auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::kAllowedDifferentHost,
+      1);
+  EXPECT_TRUE(
+      net_log_observer.GetEntriesWithType(NetLogEventType::AUTH_CNAME_REJECTED)
+          .empty());
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest,
+       CnameMatchesBothServerAndDelegateAllowlistsPreservesDelegation) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  SetupMocks(AuthLibrary(), "HTTP/service.prod.corp.com@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*.corp.com");
+  prefs->SetDelegateAllowlist("*.corp.com");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "10.0.0.3",
+                                        "service.prod.corp.com");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  const std::string url_string = "http://app.dev.corp.com";
+  EXPECT_EQ(OK, CreateHandler(false, false, true, url_string, &auth_handler));
+  ASSERT_TRUE(auth_handler.get() != nullptr);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(BUILDFLAG(IS_WIN) ? "HTTP/service.prod.corp.com"
+                              : "HTTP@service.prod.corp.com",
+            auth_handler->spn_for_testing());
+  EXPECT_EQ(HttpAuth::DelegationType::kUnconstrained,
+            auth_handler->delegation_type_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::kAllowedDifferentHost,
+      1);
+  EXPECT_TRUE(
+      net_log_observer
+          .GetEntriesWithType(NetLogEventType::AUTH_CNAME_DELEGATION_CLAMPED)
+          .empty());
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest,
+       CnameInServerAllowlistOutsideDelegateAllowlistClampsDelegation) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*.corp.com");
+  prefs->SetDelegateAllowlist("*.dev.corp.com");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "10.0.0.3",
+                                        "vault.prod.corp.com");
+
+  HttpAuth::DelegationType observed_delegation =
+      HttpAuth::DelegationType::kUnconstrained;
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler =
+      CreateDelegationRecordingHandler("http://app.dev.corp.com",
+                                       &observed_delegation);
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(BUILDFLAG(IS_WIN) ? "HTTP/vault.prod.corp.com"
+                              : "HTTP@vault.prod.corp.com",
+            auth_handler->spn_for_testing());
+  EXPECT_EQ(HttpAuth::DelegationType::kNone,
+            auth_handler->delegation_type_for_testing());
+  EXPECT_EQ(HttpAuth::DelegationType::kNone, observed_delegation);
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::
+          kAllowedWithClampedDelegation,
+      1);
+  std::vector<NetLogEntry> entries = net_log_observer.GetEntriesWithType(
+      NetLogEventType::AUTH_CNAME_DELEGATION_CLAMPED);
+  ASSERT_EQ(1u, entries.size());
+  EXPECT_EQ("app.dev.corp.com",
+            GetStringValueFromParams(entries[0], "requested_host"));
+  EXPECT_EQ("vault.prod.corp.com",
+            GetStringValueFromParams(entries[0], "canonical_host"));
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest,
+       ExplicitCredentials_CnameOutsideDelegateAllowlistClampsDelegation) {
+  base::HistogramTester histogram_tester;
+
+  SetupMocks(AuthLibrary(), "HTTP/vault.prod.corp.com@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*.corp.com");
+  prefs->SetDelegateAllowlist("*.dev.corp.com");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "10.0.0.3",
+                                        "vault.prod.corp.com");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  const std::string url_string = "http://app.dev.corp.com";
+  EXPECT_EQ(OK, CreateHandler(false, false, true, url_string, &auth_handler));
+  ASSERT_TRUE(auth_handler.get() != nullptr);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  AuthCredentials credentials(u"user", u"password");
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    &credentials, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(BUILDFLAG(IS_WIN) ? "HTTP/vault.prod.corp.com"
+                              : "HTTP@vault.prod.corp.com",
+            auth_handler->spn_for_testing());
+  EXPECT_EQ(HttpAuth::DelegationType::kNone,
+            auth_handler->delegation_type_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::
+          kAllowedWithClampedDelegation,
+      1);
+}
+
+#if BUILDFLAG(IS_POSIX)
+TEST_F(HttpAuthHandlerNegotiateTest,
+       PosixExplicitCredentials_CnameOutsideServerAllowlistNotUsedForSpn) {
+  base::HistogramTester histogram_tester;
+
+  SetupMocks(AuthLibrary(), "HTTP/app.dev.corp.com@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*.dev.corp.com");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "10.0.0.3",
+                                        "vault.prod.corp.com");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  const std::string url_string = "http://app.dev.corp.com";
+  EXPECT_EQ(OK, CreateHandler(false, false, true, url_string, &auth_handler));
+  ASSERT_TRUE(auth_handler.get() != nullptr);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  AuthCredentials credentials(u"user", u"password");
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    &credentials, &request_info, callback.callback(), &token)));
+  EXPECT_EQ("HTTP@app.dev.corp.com", auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::
+          kDisallowedByServerAllowlist,
+      1);
+}
+#endif  // BUILDFLAG(IS_POSIX)
+
+TEST_F(HttpAuthHandlerNegotiateTest, MixedCaseAndTrailingDotCnameNormalized) {
+  base::HistogramTester histogram_tester;
+
+  SetupMocks(AuthLibrary(), "HTTP/Service.Dev.Corp.Com.@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*.dev.corp.com");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "10.0.0.3",
+                                        "Service.Dev.Corp.Com.");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  const std::string url_string = "http://app.dev.corp.com";
+  EXPECT_EQ(OK, CreateHandler(false, false, true, url_string, &auth_handler));
+  ASSERT_TRUE(auth_handler.get() != nullptr);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(BUILDFLAG(IS_WIN) ? "HTTP/Service.Dev.Corp.Com."
+                              : "HTTP@Service.Dev.Corp.Com.",
+            auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::kAllowedDifferentHost,
+      1);
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest, BareIpv6CnameMatchesSameHost) {
+  base::HistogramTester histogram_tester;
+
+  SetupMocks(AuthLibrary(), "HTTP/2001:db8::1@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("[2001:db8::1]");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  const std::string url_string = "http://[2001:db8::1]";
+  EXPECT_EQ(OK, CreateHandler(false, false, true, url_string, &auth_handler));
+  ASSERT_TRUE(auth_handler.get() != nullptr);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(BUILDFLAG(IS_WIN) ? "HTTP/2001:db8::1" : "HTTP@2001:db8::1",
+            auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::kSameHost, 1);
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest, BareIpv6CnameAllowedByAllowlist) {
+  base::HistogramTester histogram_tester;
+
+  SetupMocks(AuthLibrary(), "HTTP/2001:DB8::1@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("app.dev.corp.com,[2001:db8::1]");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "2001:db8::1",
+                                        "2001:DB8::1");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  const std::string url_string = "http://app.dev.corp.com";
+  EXPECT_EQ(OK, CreateHandler(false, false, true, url_string, &auth_handler));
+  ASSERT_TRUE(auth_handler.get() != nullptr);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(BUILDFLAG(IS_WIN) ? "HTTP/2001:DB8::1" : "HTTP@2001:DB8::1",
+            auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::kAllowedDifferentHost,
+      1);
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest, NonRfc5952Ipv6CnameRejected) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  SetupMocks(AuthLibrary(), "HTTP/app.dev.corp.com@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "2001:db8::1",
+                                        "2001:0db8:0:0:0:0:0:1");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  const std::string url_string = "http://app.dev.corp.com";
+  EXPECT_EQ(OK, CreateHandler(false, false, true, url_string, &auth_handler));
+  ASSERT_TRUE(auth_handler);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(
+      BUILDFLAG(IS_WIN) ? "HTTP/app.dev.corp.com" : "HTTP@app.dev.corp.com",
+      auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::kInvalidCanonicalHost,
+      1);
+  std::vector<NetLogEntry> entries =
+      net_log_observer.GetEntriesWithType(NetLogEventType::AUTH_CNAME_REJECTED);
+  ASSERT_EQ(1u, entries.size());
+  EXPECT_EQ("unparsable_host", GetStringValueFromParams(entries[0], "reason"));
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest, NonRfc5952LeadingZeroIpv6CnameRejected) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  SetupMocks(AuthLibrary(), "HTTP/app.dev.corp.com@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "2001:db8::1",
+                                        "2001:0DB8::1");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  const std::string url_string = "http://app.dev.corp.com";
+  EXPECT_EQ(OK, CreateHandler(false, false, true, url_string, &auth_handler));
+  ASSERT_TRUE(auth_handler);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(
+      BUILDFLAG(IS_WIN) ? "HTTP/app.dev.corp.com" : "HTTP@app.dev.corp.com",
+      auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::kInvalidCanonicalHost,
+      1);
+  std::vector<NetLogEntry> entries =
+      net_log_observer.GetEntriesWithType(NetLogEventType::AUTH_CNAME_REJECTED);
+  ASSERT_EQ(1u, entries.size());
+  EXPECT_EQ("unparsable_host", GetStringValueFromParams(entries[0], "reason"));
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest, BracketedIpv6CnameRejected) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  SetupMocks(AuthLibrary(), "HTTP/app.dev.corp.com@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "2001:db8::1",
+                                        "[2001:db8::1]");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  const std::string url_string = "http://app.dev.corp.com";
+  EXPECT_EQ(OK, CreateHandler(false, false, true, url_string, &auth_handler));
+  ASSERT_TRUE(auth_handler);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(
+      BUILDFLAG(IS_WIN) ? "HTTP/app.dev.corp.com" : "HTTP@app.dev.corp.com",
+      auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::kInvalidCanonicalHost,
+      1);
+  std::vector<NetLogEntry> entries =
+      net_log_observer.GetEntriesWithType(NetLogEventType::AUTH_CNAME_REJECTED);
+  ASSERT_EQ(1u, entries.size());
+  EXPECT_EQ("unparsable_host", GetStringValueFromParams(entries[0], "reason"));
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest, PercentEncodedCnameRejected) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  SetupMocks(AuthLibrary(), "HTTP/app.dev.corp.com@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "10.0.0.3",
+                                        "app%2edev.corp.com");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  const std::string url_string = "http://app.dev.corp.com";
+  EXPECT_EQ(OK, CreateHandler(false, false, true, url_string, &auth_handler));
+  ASSERT_TRUE(auth_handler.get() != nullptr);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(
+      BUILDFLAG(IS_WIN) ? "HTTP/app.dev.corp.com" : "HTTP@app.dev.corp.com",
+      auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::kInvalidCanonicalHost,
+      1);
+  std::vector<NetLogEntry> entries =
+      net_log_observer.GetEntriesWithType(NetLogEventType::AUTH_CNAME_REJECTED);
+  ASSERT_EQ(1u, entries.size());
+  EXPECT_EQ("unparsable_host", GetStringValueFromParams(entries[0], "reason"));
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest, CnameAllowlistValidationKillswitch) {
+  AddScopedFeatureList().InitAndDisableFeature(
+      features::kValidateNegotiateCnameAllowlist);
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*.dev.corp.com");
+  prefs->SetDelegateAllowlist("*.dev.corp.com");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "10.0.0.3",
+                                        "vault.prod.corp.com");
+
+  HttpAuth::DelegationType observed_delegation =
+      HttpAuth::DelegationType::kNone;
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler =
+      CreateDelegationRecordingHandler("http://app.dev.corp.com",
+                                       &observed_delegation);
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(BUILDFLAG(IS_WIN) ? "HTTP/vault.prod.corp.com"
+                              : "HTTP@vault.prod.corp.com",
+            auth_handler->spn_for_testing());
+  EXPECT_EQ(HttpAuth::DelegationType::kUnconstrained,
+            auth_handler->delegation_type_for_testing());
+  EXPECT_EQ(HttpAuth::DelegationType::kUnconstrained, observed_delegation);
+  histogram_tester.ExpectTotalCount(
+      "Net.HttpAuth.NegotiateCnameValidationResult", 0);
+  EXPECT_TRUE(
+      net_log_observer.GetEntriesWithType(NetLogEventType::AUTH_CNAME_REJECTED)
+          .empty());
+  EXPECT_TRUE(
+      net_log_observer
+          .GetEntriesWithType(NetLogEventType::AUTH_CNAME_DELEGATION_CLAMPED)
+          .empty());
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest,
+       CnameOutsideServerAllowlistClampsDelegation) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*.dev.corp.com");
+  prefs->SetDelegateAllowlist("*.dev.corp.com");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "10.0.0.3",
+                                        "vault.prod.corp.com");
+
+  HttpAuth::DelegationType observed_delegation =
+      HttpAuth::DelegationType::kUnconstrained;
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler =
+      CreateDelegationRecordingHandler("http://app.dev.corp.com",
+                                       &observed_delegation);
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(
+      BUILDFLAG(IS_WIN) ? "HTTP/app.dev.corp.com" : "HTTP@app.dev.corp.com",
+      auth_handler->spn_for_testing());
+  EXPECT_EQ(HttpAuth::DelegationType::kNone,
+            auth_handler->delegation_type_for_testing());
+  EXPECT_EQ(HttpAuth::DelegationType::kNone, observed_delegation);
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::
+          kDisallowedByServerAllowlist,
+      1);
+  EXPECT_EQ(1u, net_log_observer
+                    .GetEntriesWithType(NetLogEventType::AUTH_CNAME_REJECTED)
+                    .size());
+  std::vector<NetLogEntry> entries = net_log_observer.GetEntriesWithType(
+      NetLogEventType::AUTH_CNAME_DELEGATION_CLAMPED);
+  ASSERT_EQ(1u, entries.size());
+  EXPECT_EQ("app.dev.corp.com",
+            GetStringValueFromParams(entries[0], "requested_host"));
+  EXPECT_EQ("vault.prod.corp.com",
+            GetStringValueFromParams(entries[0], "canonical_host"));
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest, NonCanonicalIpv4CnameRejected) {
+  base::HistogramTester histogram_tester;
+
+  SetupMocks(AuthLibrary(), "HTTP/app.dev.corp.com@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("app.dev.corp.com,10.0.0.2");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  // `"167772162"` canonicalizes to `"10.0.0.2"`, but would name a different
+  // principal in the SPN.
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "10.0.0.2",
+                                        "167772162");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  EXPECT_EQ(OK, CreateHandler(false, false, true, "http://app.dev.corp.com",
+                              &auth_handler));
+  ASSERT_TRUE(auth_handler);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(
+      BUILDFLAG(IS_WIN) ? "HTTP/app.dev.corp.com" : "HTTP@app.dev.corp.com",
+      auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::kInvalidCanonicalHost,
+      1);
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest, FullwidthCnameRejected) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  SetupMocks(AuthLibrary(), "HTTP/app.dev.corp.com@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*.dev.corp.com");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  // Fullwidth `'s'` (U+FF53) and ideographic full stop (U+3002) IDNA-map to
+  // `"service.dev.corp.com"`, which matches `"*.dev.corp.com"`, but the raw
+  // string would name a different principal in the SPN.
+  constexpr char kFullwidthCname[] =
+      "\xef\xbd\x93"
+      "ervice\xe3\x80\x82"
+      "dev.corp.com";
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "10.0.0.3",
+                                        kFullwidthCname);
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  EXPECT_EQ(OK, CreateHandler(false, false, true, "http://app.dev.corp.com",
+                              &auth_handler));
+  ASSERT_TRUE(auth_handler);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(
+      BUILDFLAG(IS_WIN) ? "HTTP/app.dev.corp.com" : "HTTP@app.dev.corp.com",
+      auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::kInvalidCanonicalHost,
+      1);
+  std::vector<NetLogEntry> entries =
+      net_log_observer.GetEntriesWithType(NetLogEventType::AUTH_CNAME_REJECTED);
+  ASSERT_EQ(1u, entries.size());
+  EXPECT_EQ("unparsable_host", GetStringValueFromParams(entries[0], "reason"));
+  EXPECT_EQ("%ESCAPED:\xe2\x80\x8b %EF%BD%93ervice%E3%80%82dev.corp.com",
+            GetStringValueFromParams(entries[0], "canonical_host"));
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest, ProxyAuthUsesCnameWithoutValidation) {
+  AddScopedFeatureList().InitAndEnableFeature(
+      features::kValidateNegotiateCnameAllowlist);
+  base::HistogramTester histogram_tester;
+
+  SetupMocks(AuthLibrary(), "HTTP/vault.prod.corp.com@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*.dev.corp.com");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "10.0.0.3",
+                                        "vault.prod.corp.com");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  EXPECT_EQ(OK, CreateProxyHandler(/*disable_cname_lookup=*/false,
+                                   /*use_port=*/false,
+                                   /*synchronous_resolve_mode=*/true,
+                                   "http://app.dev.corp.com", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ(BUILDFLAG(IS_WIN) ? "HTTP/vault.prod.corp.com"
+                              : "HTTP@vault.prod.corp.com",
+            auth_handler->spn_for_testing());
+  histogram_tester.ExpectTotalCount(
+      "Net.HttpAuth.NegotiateCnameValidationResult", 0);
+}
+
+#if BUILDFLAG(IS_WIN)
+TEST_F(HttpAuthHandlerNegotiateTest,
+       WinExplicitCredentials_CnameOutsideServerAllowlistUsedForSpn) {
+  base::HistogramTester histogram_tester;
+
+  SetupMocks(AuthLibrary());
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*.dev.corp.com");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "10.0.0.3",
+                                        "vault.prod.corp.com");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  EXPECT_EQ(OK, CreateHandler(false, false, true, "http://app.dev.corp.com",
+                              &auth_handler));
+  ASSERT_TRUE(auth_handler);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  AuthCredentials credentials(u"user", u"password");
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    &credentials, &request_info, callback.callback(), &token)));
+  // The server allowlist only governs ambient credentials.
+  EXPECT_EQ("HTTP/vault.prod.corp.com", auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::kAllowedDifferentHost,
+      1);
+}
+
+namespace {
+
+// Emulates `URLSecurityManagerWin` zone mapping: allows ambient credentials and
+// unconstrained delegation only for `allowed_hosts`.
+class FakeZoneHttpAuthPreferences : public HttpAuthPreferences {
+ public:
+  FakeZoneHttpAuthPreferences(std::set<std::string> allowed_hosts,
+                              bool has_default_allowlist)
+      : allowed_hosts_(std::move(allowed_hosts)),
+        has_default_allowlist_(has_default_allowlist) {}
+
+  // HttpAuthPreferences:
+  bool CanUseDefaultCredentials(
+      const url::SchemeHostPort& auth_scheme_host_port) const override {
+    return allowed_hosts_.contains(auth_scheme_host_port.host());
+  }
+  bool HasDefaultAllowlist() const override { return has_default_allowlist_; }
+  HttpAuth::DelegationType GetDelegationType(
+      const url::SchemeHostPort& auth_scheme_host_port) const override {
+    return allowed_hosts_.contains(auth_scheme_host_port.host())
+               ? HttpAuth::DelegationType::kUnconstrained
+               : HttpAuth::DelegationType::kNone;
+  }
+
+ private:
+  const std::set<std::string> allowed_hosts_;
+  const bool has_default_allowlist_;
+};
+
+}  // namespace
+
+TEST_F(HttpAuthHandlerNegotiateTest,
+       WinDotlessIntranetCnameUsedWithoutAllowlist) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  SetupMocks(AuthLibrary());
+  SetHttpAuthPreferences(std::make_unique<FakeZoneHttpAuthPreferences>(
+      std::set<std::string>{"intranet"}, /*has_default_allowlist=*/false));
+
+  resolver()->rules()->AddIPLiteralRule("intranet", "10.0.0.3",
+                                        "intranet.corp.com");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  EXPECT_EQ(
+      OK, CreateHandler(false, false, true, "http://intranet", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ("HTTP/intranet.corp.com", auth_handler->spn_for_testing());
+  EXPECT_EQ(HttpAuth::DelegationType::kNone,
+            auth_handler->delegation_type_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::
+          kAllowedWindowsDotlessIntranet,
+      1);
+  EXPECT_EQ(1u, net_log_observer
+                    .GetEntriesWithType(
+                        NetLogEventType::AUTH_CNAME_DELEGATION_CLAMPED)
+                    .size());
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest,
+       WinDotlessIntranetCnameRejectedWithAllowlist) {
+  base::HistogramTester histogram_tester;
+
+  SetupMocks(AuthLibrary());
+  SetHttpAuthPreferences(std::make_unique<FakeZoneHttpAuthPreferences>(
+      std::set<std::string>{"intranet"}, /*has_default_allowlist=*/true));
+
+  resolver()->rules()->AddIPLiteralRule("intranet", "10.0.0.3",
+                                        "intranet.corp.com");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  EXPECT_EQ(
+      OK, CreateHandler(false, false, true, "http://intranet", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ("HTTP/intranet", auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::
+          kDisallowedByServerAllowlist,
+      1);
+}
+
+TEST_F(HttpAuthHandlerNegotiateTest,
+       WinDottedHostCnameRejectedWithoutAllowlist) {
+  base::HistogramTester histogram_tester;
+
+  SetupMocks(AuthLibrary());
+  SetHttpAuthPreferences(std::make_unique<FakeZoneHttpAuthPreferences>(
+      std::set<std::string>{"app.corp.com"}, /*has_default_allowlist=*/false));
+
+  resolver()->rules()->AddIPLiteralRule("app.corp.com", "10.0.0.3",
+                                        "vault.corp.com");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  EXPECT_EQ(OK, CreateHandler(false, false, true, "http://app.corp.com",
+                              &auth_handler));
+  ASSERT_TRUE(auth_handler);
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  EXPECT_EQ(OK, callback.GetResult(auth_handler->GenerateAuthToken(
+                    nullptr, &request_info, callback.callback(), &token)));
+  EXPECT_EQ("HTTP/app.corp.com", auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::
+          kDisallowedByServerAllowlist,
+      1);
+}
+#endif  // BUILDFLAG(IS_WIN)
+
+#if BUILDFLAG(USE_EXTERNAL_GSSAPI)
+TEST_F(HttpAuthHandlerNegotiateTest,
+       CnameClampedDelegationPassesTargetPrincipalValidation) {
+  AddScopedFeatureList().InitWithFeatures(
+      {features::kValidateNegotiateTargetPrincipalHost,
+       features::kValidateNegotiateCnameAllowlist},
+      {});
+  base::HistogramTester histogram_tester;
+
+  SetupMocks(AuthLibrary(), "HTTP/vault.prod.corp.com@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*.corp.com");
+  prefs->SetDelegateAllowlist("*.dev.corp.com");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  resolver()->rules()->AddIPLiteralRule("app.dev.corp.com", "10.0.0.3",
+                                        "vault.prod.corp.com");
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK, CreateHandler(false, false, true, "http://app.dev.corp.com",
+                              &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_FALSE(token.empty());
+  EXPECT_EQ(HttpAuth::DelegationType::kNone,
+            auth_handler->delegation_type_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateCnameValidationResult",
+      HttpAuthHandlerNegotiate::CnameValidationResult::
+          kAllowedWithClampedDelegation,
+      1);
+  histogram_tester.ExpectUniqueSample(
+      "Net.HttpAuth.NegotiateTargetPrincipalValidationResult",
+      HttpAuthHandlerNegotiate::TargetHostValidationResult::
+          kAllowedDifferentHost,
+      1);
+}
+#endif  // BUILDFLAG(USE_EXTERNAL_GSSAPI)
+
 #if BUILDFLAG(IS_POSIX)
 
 // This test is only for GSSAPI, as we can't use explicit credentials with
@@ -451,8 +1411,8 @@ TEST_F(HttpAuthHandlerNegotiateTest, CnameAsync) {
 TEST_F(HttpAuthHandlerNegotiateTest, ServerNotInKerberosDatabase) {
   SetupErrorMocks(AuthLibrary(), GSS_S_FAILURE, 0x96C73A07);  // No server
   std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
-  EXPECT_EQ(OK, CreateHandler(
-      false, false, false, "http://alias:500", &auth_handler));
+  EXPECT_EQ(OK, CreateHandler(false, false, false, "http://alias:500",
+                              &auth_handler));
   ASSERT_TRUE(auth_handler.get() != nullptr);
   TestCompletionCallback callback;
   HttpRequestInfo request_info;
@@ -468,8 +1428,8 @@ TEST_F(HttpAuthHandlerNegotiateTest, ServerNotInKerberosDatabase) {
 TEST_F(HttpAuthHandlerNegotiateTest, NoKerberosCredentials) {
   SetupErrorMocks(AuthLibrary(), GSS_S_FAILURE, 0x96C73AC3);  // No credentials
   std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
-  EXPECT_EQ(OK, CreateHandler(
-      false, false, false, "http://alias:500", &auth_handler));
+  EXPECT_EQ(OK, CreateHandler(false, false, false, "http://alias:500",
+                              &auth_handler));
   ASSERT_TRUE(auth_handler.get() != nullptr);
   TestCompletionCallback callback;
   HttpRequestInfo request_info;
@@ -518,7 +1478,832 @@ TEST_F(HttpAuthHandlerNegotiateTest, AllowGssapiLibraryLoad) {
 }
 #endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
 
+#if BUILDFLAG(USE_EXTERNAL_GSSAPI)
+
+namespace {
+
+constexpr char kTargetPrincipalValidationHistogram[] =
+    "Net.HttpAuth.NegotiateTargetPrincipalValidationResult";
+
+// Expects an `init_sec_context()` call establishing `context`. The tokens must
+// outlive the mock's expectation.
+void ExpectInitSecContext(MockAuthLibrary* library,
+                          const test::GssContextMockImpl& context,
+                          OM_uint32 major_status,
+                          const char* expected_input_token,
+                          const char* output_token) {
+  MockAuthLibrary::SecurityContextQuery query("Negotiate", major_status, 0,
+                                              context, expected_input_token,
+                                              output_token);
+  library->ExpectSecurityContext(
+      query.expected_package, query.response_code, query.minor_response_code,
+      query.context_info, query.expected_input_token, query.output_token);
+}
+
+}  // namespace
+
+class HttpAuthHandlerNegotiateTargetValidationTest
+    : public HttpAuthHandlerNegotiateTest {
+ public:
+  void SetUp() override {
+    HttpAuthHandlerNegotiateTest::SetUp();
+    AddScopedFeatureList().InitAndEnableFeature(
+        features::kValidateNegotiateTargetPrincipalHost);
+  }
+};
+
+TEST_F(HttpAuthHandlerNegotiateTest,
+       TargetValidationFeatureDisabledSkipsPrincipalQuery) {
+  // Disabling `kValidateNegotiateTargetPrincipalHost` is the kill switch for
+  // the `gss_inquire_context()` and `gss_display_name()` calls themselves.
+  AddScopedFeatureList().InitAndDisableFeature(
+      features::kValidateNegotiateTargetPrincipalHost);
+  base::HistogramTester histogram_tester;
+
+  SetupMocks(AuthLibrary(), "HTTP/canonical.test@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK, CreateHandler(/*disable_cname_lookup=*/true, /*use_port=*/false,
+                              /*synchronous_resolve_mode=*/true,
+                              "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_FALSE(token.empty());
+  EXPECT_EQ(0, AuthLibrary()->inquire_context_call_count());
+  histogram_tester.ExpectTotalCount(kTargetPrincipalValidationHistogram, 0);
+}
+
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       DisableCnamePolicyAllowsAllowlistedLibraryCanonicalization) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  SetupMocks(AuthLibrary(), "HTTP/canonical.test@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test,canonical.test");
+  prefs->SetDelegateAllowlist("alias.test,canonical.test");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK, CreateHandler(/*disable_cname_lookup=*/true, /*use_port=*/false,
+                              /*synchronous_resolve_mode=*/true,
+                              "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_FALSE(token.empty());
+  EXPECT_EQ("HTTP@alias.test", auth_handler->spn_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      kTargetPrincipalValidationHistogram,
+      HttpAuthHandlerNegotiate::TargetHostValidationResult::
+          kAllowedDifferentHost,
+      1);
+  EXPECT_TRUE(
+      net_log_observer
+          .GetEntriesWithType(NetLogEventType::AUTH_TARGET_PRINCIPAL_REJECTED)
+          .empty());
+}
+
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       CanonicalTargetNotInServerAllowlist) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  SetupMocks(AuthLibrary(), "HTTP/canonical.test@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  EXPECT_EQ(OK,
+            CreateHandler(/*disable_cname_lookup=*/false, /*use_port=*/false,
+                          /*synchronous_resolve_mode=*/true,
+                          "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv),
+              IsError(ERR_MISCONFIGURED_AUTH_ENVIRONMENT));
+  EXPECT_TRUE(token.empty());
+
+  histogram_tester.ExpectUniqueSample(
+      kTargetPrincipalValidationHistogram,
+      HttpAuthHandlerNegotiate::TargetHostValidationResult::
+          kDisallowedByServerAllowlist,
+      1);
+  std::vector<NetLogEntry> entries = net_log_observer.GetEntriesWithType(
+      NetLogEventType::AUTH_TARGET_PRINCIPAL_REJECTED);
+  ASSERT_EQ(1u, entries.size());
+  EXPECT_EQ("alias.test",
+            GetStringValueFromParams(entries[0], "requested_host"));
+  EXPECT_EQ("canonical.test",
+            GetStringValueFromParams(entries[0], "principal_host"));
+  EXPECT_EQ("disallowed_by_server_allowlist",
+            GetStringValueFromParams(entries[0], "reason"));
+}
+
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       CanonicalTargetNotInServerAllowlistWithCredentials) {
+  base::HistogramTester histogram_tester;
+  SetupMocks(AuthLibrary(), "HTTP/canonical.test@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK,
+            CreateHandler(/*disable_cname_lookup=*/false, /*use_port=*/false,
+                          /*synchronous_resolve_mode=*/true,
+                          "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  AuthCredentials credentials(u"user", u"pass");
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(&credentials, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv),
+              IsError(ERR_MISCONFIGURED_AUTH_ENVIRONMENT));
+  EXPECT_TRUE(token.empty());
+  histogram_tester.ExpectUniqueSample(
+      kTargetPrincipalValidationHistogram,
+      HttpAuthHandlerNegotiate::TargetHostValidationResult::
+          kDisallowedByServerAllowlist,
+      1);
+}
+
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       UserPrincipalNameTargetRejected) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  SetupMocks(AuthLibrary(), "user@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK,
+            CreateHandler(/*disable_cname_lookup=*/false, /*use_port=*/false,
+                          /*synchronous_resolve_mode=*/true,
+                          "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv),
+              IsError(ERR_MISCONFIGURED_AUTH_ENVIRONMENT));
+  EXPECT_TRUE(token.empty());
+
+  histogram_tester.ExpectUniqueSample(
+      kTargetPrincipalValidationHistogram,
+      HttpAuthHandlerNegotiate::TargetHostValidationResult::
+          kNonHttpServicePrincipal,
+      1);
+  std::vector<NetLogEntry> entries = net_log_observer.GetEntriesWithType(
+      NetLogEventType::AUTH_TARGET_PRINCIPAL_REJECTED);
+  ASSERT_EQ(1u, entries.size());
+  EXPECT_EQ("alias.test",
+            GetStringValueFromParams(entries[0], "requested_host"));
+  EXPECT_FALSE(GetOptionalStringValueFromParams(entries[0], "principal_host"));
+  EXPECT_EQ("non_http_service_principal",
+            GetStringValueFromParams(entries[0], "reason"));
+}
+
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       PercentEncodedTargetPrincipalRejected) {
+  base::HistogramTester histogram_tester;
+  SetupMocks(AuthLibrary(), "HTTP/app%2edev.test@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test,*.dev.test");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK,
+            CreateHandler(/*disable_cname_lookup=*/false, /*use_port=*/false,
+                          /*synchronous_resolve_mode=*/true,
+                          "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv),
+              IsError(ERR_MISCONFIGURED_AUTH_ENVIRONMENT));
+  EXPECT_TRUE(token.empty());
+  histogram_tester.ExpectUniqueSample(
+      kTargetPrincipalValidationHistogram,
+      HttpAuthHandlerNegotiate::TargetHostValidationResult::kUnparsableHost, 1);
+}
+
+// `AuthServerAllowlist` permits the canonical host but
+// `AuthNegotiateDelegateAllowlist` doesn't, so the unsent first-round token is
+// regenerated without delegation instead of failing authentication.
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       CanonicalTargetNotInDelegateAllowlistClampsDelegation) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  test::GssContextMockImpl context("localhost", "HTTP/canonical.test@REALM", 23,
+                                   *CHROME_GSS_SPNEGO_MECH_OID_DESC, 0, 1, 0);
+  ExpectInitSecContext(AuthLibrary(), context, GSS_S_CONTINUE_NEEDED,
+                       /*expected_input_token=*/nullptr, "DelegatingToken");
+  ExpectInitSecContext(AuthLibrary(), context, GSS_S_CONTINUE_NEEDED,
+                       /*expected_input_token=*/nullptr, "NonDelegatingToken");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test,canonical.test");
+  prefs->SetDelegateAllowlist("alias.test");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK,
+            CreateHandler(/*disable_cname_lookup=*/false, /*use_port=*/false,
+                          /*synchronous_resolve_mode=*/true,
+                          "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_EQ("Negotiate " + base::Base64Encode("NonDelegatingToken"), token);
+  EXPECT_EQ(AuthLibrary()->init_sec_context_req_flags(),
+            (std::vector<OM_uint32>{GSS_C_DELEG_FLAG, 0}));
+
+  histogram_tester.ExpectBucketCount(
+      kTargetPrincipalValidationHistogram,
+      HttpAuthHandlerNegotiate::TargetHostValidationResult::
+          kAllowedWithClampedDelegation,
+      1);
+  histogram_tester.ExpectBucketCount(
+      kTargetPrincipalValidationHistogram,
+      HttpAuthHandlerNegotiate::TargetHostValidationResult::
+          kAllowedDifferentHost,
+      1);
+  histogram_tester.ExpectTotalCount(kTargetPrincipalValidationHistogram, 2);
+  std::vector<NetLogEntry> entries = net_log_observer.GetEntriesWithType(
+      NetLogEventType::AUTH_TARGET_PRINCIPAL_DELEGATION_CLAMPED);
+  ASSERT_EQ(1u, entries.size());
+  EXPECT_EQ("alias.test",
+            GetStringValueFromParams(entries[0], "requested_host"));
+  EXPECT_EQ("canonical.test",
+            GetStringValueFromParams(entries[0], "principal_host"));
+  EXPECT_TRUE(
+      net_log_observer
+          .GetEntriesWithType(NetLogEventType::AUTH_TARGET_PRINCIPAL_REJECTED)
+          .empty());
+}
+
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       CanonicalTargetDowngradesDelegationFromUnconstrainedToKdcPolicy) {
+  test::GssContextMockImpl context("localhost", "HTTP/canonical.test@REALM", 23,
+                                   *CHROME_GSS_SPNEGO_MECH_OID_DESC, 0, 1, 0);
+  ExpectInitSecContext(AuthLibrary(), context, GSS_S_CONTINUE_NEEDED,
+                       /*expected_input_token=*/nullptr, "UnconstrainedToken");
+  ExpectInitSecContext(AuthLibrary(), context, GSS_S_CONTINUE_NEEDED,
+                       /*expected_input_token=*/nullptr, "KdcPolicyToken");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test,canonical.test");
+  prefs->SetDelegateAllowlist("alias.test,canonical.test");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  // `Init()` snapshots `DelegationType::kUnconstrained` on `auth_system_`.
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK,
+            CreateHandler(/*disable_cname_lookup=*/false, /*use_port=*/false,
+                          /*synchronous_resolve_mode=*/true,
+                          "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  // Tightening policy before token completion leaves `canonical.test` with
+  // `kByKdcPolicy`, which is weaker than the `kUnconstrained` flag already set
+  // on `auth_system_`, so the first-round token is regenerated with it.
+  http_auth_preferences()->set_delegate_by_kdc_policy(true);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_EQ("Negotiate " + base::Base64Encode("KdcPolicyToken"), token);
+  EXPECT_EQ(
+      AuthLibrary()->init_sec_context_req_flags(),
+      (std::vector<OM_uint32>{GSS_C_DELEG_FLAG, GSS_C_DELEG_POLICY_FLAG}));
+}
+
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       DisableCnameDisabledAllowsAllowlistedCanonicalization) {
+  SetupMocks(AuthLibrary(), "HTTP/canonical.test@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test,canonical.test");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  EXPECT_EQ(OK,
+            CreateHandler(/*disable_cname_lookup=*/false, /*use_port=*/false,
+                          /*synchronous_resolve_mode=*/true,
+                          "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_FALSE(token.empty());
+}
+
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       AllowlistedCanonicalizationWithKdcPolicyDelegation) {
+  SetupMocks(AuthLibrary(), "HTTP/canonical.test@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test,canonical.test");
+  prefs->SetDelegateAllowlist("alias.test,canonical.test");
+  prefs->set_delegate_by_kdc_policy(true);
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK,
+            CreateHandler(/*disable_cname_lookup=*/false, /*use_port=*/false,
+                          /*synchronous_resolve_mode=*/true,
+                          "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_FALSE(token.empty());
+}
+
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       AllowlistedCanonicalizationWithUnconstrainedDelegation) {
+  SetupMocks(AuthLibrary(), "HTTP/canonical.test@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test,canonical.test");
+  prefs->SetDelegateAllowlist("alias.test,canonical.test");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK,
+            CreateHandler(/*disable_cname_lookup=*/false, /*use_port=*/false,
+                          /*synchronous_resolve_mode=*/true,
+                          "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_FALSE(token.empty());
+}
+
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       HostServicePrefixAndTrailingDotUrlMatchSameHost) {
+  base::HistogramTester histogram_tester;
+  SetupMocks(AuthLibrary(), "host/service.test@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK, CreateHandler(/*disable_cname_lookup=*/true, /*use_port=*/false,
+                              /*synchronous_resolve_mode=*/true,
+                              "http://service.test.:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_FALSE(token.empty());
+  histogram_tester.ExpectUniqueSample(
+      kTargetPrincipalValidationHistogram,
+      HttpAuthHandlerNegotiate::TargetHostValidationResult::kSameHost, 1);
+}
+
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       NtlmsspFallbackUnderSpnegoSkipsTargetValidation) {
+  base::HistogramTester histogram_tester;
+  RecordingNetLogObserver net_log_observer;
+
+  PaddedOidDesc ntlmssp_mech_oid = {
+      .desc = {10,
+               const_cast<char*>("\x2b\x06\x01\x04\x01\x82\x37\x02\x02\x0a")}};
+  PaddedOidDesc user_name_oid = {
+      .desc = {10,
+               const_cast<char*>("\x2a\x86\x48\x86\xf7\x12\x01\x02\x01\x01")}};
+  test::GssContextMockImpl context("localhost", "HTTP@alias.test", 23,
+                                   ntlmssp_mech_oid.desc, 0, 1, 1);
+  context.targ_name_type = user_name_oid.desc;
+  static constexpr char kNtlmToken[] = "NTLMSSP";
+  MockAuthLibrary::SecurityContextQuery query("Negotiate", GSS_S_COMPLETE, 0,
+                                              context, nullptr, kNtlmToken);
+  AuthLibrary()->ExpectSecurityContext(
+      query.expected_package, query.response_code, query.minor_response_code,
+      query.context_info, query.expected_input_token, query.output_token);
+
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK, CreateHandler(/*disable_cname_lookup=*/true, /*use_port=*/false,
+                              /*synchronous_resolve_mode=*/true,
+                              "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_FALSE(token.empty());
+  histogram_tester.ExpectTotalCount(kTargetPrincipalValidationHistogram, 0);
+  EXPECT_TRUE(
+      net_log_observer
+          .GetEntriesWithType(NetLogEventType::AUTH_TARGET_PRINCIPAL_REJECTED)
+          .empty());
+}
+
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       IncompleteSpnegoContextWithNoTargetNameSkipsValidation) {
+  base::HistogramTester histogram_tester;
+
+  test::GssContextMockImpl context("localhost", "", 23,
+                                   *CHROME_GSS_SPNEGO_MECH_OID_DESC, 0, 1, 0);
+  context.has_targ_name = false;
+  static constexpr char kSpnegoToken[] = "SPNEGO";
+  MockAuthLibrary::SecurityContextQuery query(
+      "Negotiate", GSS_S_CONTINUE_NEEDED, 0, context, nullptr, kSpnegoToken);
+  AuthLibrary()->ExpectSecurityContext(
+      query.expected_package, query.response_code, query.minor_response_code,
+      query.context_info, query.expected_input_token, query.output_token);
+
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK, CreateHandler(/*disable_cname_lookup=*/true, /*use_port=*/false,
+                              /*synchronous_resolve_mode=*/true,
+                              "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_FALSE(token.empty());
+  histogram_tester.ExpectTotalCount(kTargetPrincipalValidationHistogram, 0);
+}
+
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       BareIpv6TargetPrincipalMatchesUrl) {
+  base::HistogramTester histogram_tester;
+  SetupMocks(AuthLibrary(), "HTTP/2001:DB8::1@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("*");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK, CreateHandler(/*disable_cname_lookup=*/true, /*use_port=*/false,
+                              /*synchronous_resolve_mode=*/true,
+                              "http://[2001:db8::1]:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_FALSE(token.empty());
+  histogram_tester.ExpectUniqueSample(
+      kTargetPrincipalValidationHistogram,
+      HttpAuthHandlerNegotiate::TargetHostValidationResult::kSameHost, 1);
+}
+
+// Principal hosts that only match the requested host after many-to-one host
+// canonicalization are distinct principals and must not take the `kSameHost`
+// path, which skips the allowlist checks.
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       NonCanonicalTargetPrincipalHostsRejected) {
+  static constexpr struct {
+    const char* target_name;
+    const char* url;
+  } kTestCases[] = {
+      {"HTTP/0x0a.0.0.2@REALM", "http://10.0.0.2:80"},
+      {"HTTP/167772162@REALM", "http://10.0.0.2:80"},
+      {"HTTP/2001:0DB8:0:0:0:0:0:1@REALM", "http://[2001:db8::1]:80"},
+      {"HTTP/b\xc3\xbc"
+       "cher.test@REALM",
+       "http://xn--bcher-kva.test:80"},
+      {"HTTP/\xef\xbd\x81"
+       "lias.test@REALM",
+       "http://alias.test:80"},
+      {"HTTP/ali\xc2\xad"
+       "as.test@REALM",
+       "http://alias.test:80"},
+  };
+  for (const auto& test_case : kTestCases) {
+    SCOPED_TRACE(test_case.target_name);
+    base::HistogramTester histogram_tester;
+    test::GssContextMockImpl context("localhost", test_case.target_name, 23,
+                                     *CHROME_GSS_SPNEGO_MECH_OID_DESC, 0, 1, 0);
+    static constexpr char kSpnegoToken[] = "SPNEGO";
+    MockAuthLibrary::SecurityContextQuery query(
+        "Negotiate", GSS_S_CONTINUE_NEEDED, 0, context, nullptr, kSpnegoToken);
+    AuthLibrary()->ExpectSecurityContext(
+        query.expected_package, query.response_code, query.minor_response_code,
+        query.context_info, query.expected_input_token, query.output_token);
+    std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+    prefs->SetServerAllowlist("*");
+    SetHttpAuthPreferences(std::move(prefs));
+
+    std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+    ASSERT_EQ(OK,
+              CreateHandler(/*disable_cname_lookup=*/true, /*use_port=*/false,
+                            /*synchronous_resolve_mode=*/true, test_case.url,
+                            &auth_handler));
+    ASSERT_TRUE(auth_handler);
+
+    TestCompletionCallback callback;
+    HttpRequestInfo request_info;
+    std::string token;
+    int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                             callback.callback(), &token);
+    EXPECT_THAT(callback.GetResult(rv),
+                IsError(ERR_MISCONFIGURED_AUTH_ENVIRONMENT));
+    EXPECT_TRUE(token.empty());
+    histogram_tester.ExpectUniqueSample(
+        kTargetPrincipalValidationHistogram,
+        HttpAuthHandlerNegotiate::TargetHostValidationResult::kUnparsableHost,
+        1);
+  }
+}
+
+// MIT krb5 reports the SPNEGO `mech_type` on partially established contexts,
+// where an underlying `gss-ntlmssp` mechanism displays its target as
+// `HTTP/<host>` under `GSS_C_NT_HOSTBASED_SERVICE`. That host is validated, so
+// the NTLM fallback still succeeds when it matches the URL host.
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       PartiallyEstablishedSpnegoNtlmTargetMatchesUrl) {
+  base::HistogramTester histogram_tester;
+
+  PaddedOidDesc hostbased_service_oid = {
+      .desc = {10,
+               const_cast<char*>("\x2a\x86\x48\x86\xf7\x12\x01\x02\x01\x04")}};
+  test::GssContextMockImpl context("localhost", "HTTP/alias.test", 23,
+                                   *CHROME_GSS_SPNEGO_MECH_OID_DESC, 0, 1, 0);
+  context.targ_name_type = hostbased_service_oid.desc;
+  static constexpr char kNtlmToken[] = "NTLMSSP";
+  MockAuthLibrary::SecurityContextQuery query(
+      "Negotiate", GSS_S_CONTINUE_NEEDED, 0, context, nullptr, kNtlmToken);
+  AuthLibrary()->ExpectSecurityContext(
+      query.expected_package, query.response_code, query.minor_response_code,
+      query.context_info, query.expected_input_token, query.output_token);
+
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK, CreateHandler(/*disable_cname_lookup=*/true, /*use_port=*/false,
+                              /*synchronous_resolve_mode=*/true,
+                              "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_FALSE(token.empty());
+  histogram_tester.ExpectUniqueSample(
+      kTargetPrincipalValidationHistogram,
+      HttpAuthHandlerNegotiate::TargetHostValidationResult::kSameHost, 1);
+}
+
+// On partially established SPNEGO contexts, 1-component `GSS_C_NT_USER_NAME`
+// and `GSS_KRB5_NT_PRINCIPAL_NAME` principals (`HTTP@<name>`) are still
+// rejected as `kNonHttpServicePrincipal`.
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       PartiallyEstablishedSpnegoKerberosUserPrincipalRejected) {
+  const struct {
+    const char* label;
+    PaddedOidDesc oid;
+  } kNameTypes[] = {
+      {"GSS_C_NT_USER_NAME",
+       {.desc = {10, const_cast<char*>(
+                         "\x2a\x86\x48\x86\xf7\x12\x01\x02\x01\x01")}}},
+      {"GSS_KRB5_NT_PRINCIPAL_NAME",
+       {.desc = {10, const_cast<char*>(
+                         "\x2a\x86\x48\x86\xf7\x12\x01\x02\x02\x01")}}},
+  };
+  for (const auto& name_type : kNameTypes) {
+    SCOPED_TRACE(name_type.label);
+    base::HistogramTester histogram_tester;
+    test::GssContextMockImpl context("localhost", "HTTP@alias.test", 23,
+                                     *CHROME_GSS_SPNEGO_MECH_OID_DESC, 0, 1,
+                                     /*open=*/0);
+    context.targ_name_type = name_type.oid.desc;
+    static constexpr char kSpnegoToken[] = "SPNEGO";
+    MockAuthLibrary::SecurityContextQuery query(
+        "Negotiate", GSS_S_CONTINUE_NEEDED, 0, context, nullptr, kSpnegoToken);
+    AuthLibrary()->ExpectSecurityContext(
+        query.expected_package, query.response_code, query.minor_response_code,
+        query.context_info, query.expected_input_token, query.output_token);
+
+    std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+    prefs->SetServerAllowlist("alias.test");
+    SetHttpAuthPreferences(std::move(prefs));
+
+    std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+    ASSERT_EQ(OK, CreateHandler(/*disable_cname_lookup=*/true,
+                                /*use_port=*/false,
+                                /*synchronous_resolve_mode=*/true,
+                                "http://alias.test:80", &auth_handler));
+    ASSERT_TRUE(auth_handler);
+
+    TestCompletionCallback callback;
+    HttpRequestInfo request_info;
+    std::string token;
+    int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                             callback.callback(), &token);
+    EXPECT_THAT(callback.GetResult(rv),
+                IsError(ERR_MISCONFIGURED_AUTH_ENVIRONMENT));
+    EXPECT_TRUE(token.empty());
+    histogram_tester.ExpectUniqueSample(
+        kTargetPrincipalValidationHistogram,
+        HttpAuthHandlerNegotiate::TargetHostValidationResult::
+            kNonHttpServicePrincipal,
+        1);
+  }
+}
+
+// Once a token has been returned (for example, when policy tightens
+// mid-handshake), a disallowed delegation can't be withdrawn by regenerating
+// the token, so authentication fails closed.
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       DelegationDisallowedAfterFirstRoundFailsClosed) {
+  base::HistogramTester histogram_tester;
+
+  test::GssContextMockImpl round1_context(
+      "localhost", "HTTP/canonical.test@REALM", 23,
+      *CHROME_GSS_SPNEGO_MECH_OID_DESC, 0, 1, /*open=*/0);
+  test::GssContextMockImpl round2_context(
+      "localhost", "HTTP/canonical.test@REALM", 23,
+      *CHROME_GSS_SPNEGO_MECH_OID_DESC, 0, 1, /*open=*/1);
+  ExpectInitSecContext(AuthLibrary(), round1_context, GSS_S_CONTINUE_NEEDED,
+                       /*expected_input_token=*/nullptr, "Round1Token");
+  ExpectInitSecContext(AuthLibrary(), round2_context, GSS_S_COMPLETE,
+                       "ServerToken", "Round2Token");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test,canonical.test");
+  prefs->SetDelegateAllowlist("alias.test,canonical.test");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK, CreateHandler(/*disable_cname_lookup=*/true, /*use_port=*/false,
+                              /*synchronous_resolve_mode=*/true,
+                              "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_EQ("Negotiate " + base::Base64Encode("Round1Token"), token);
+
+  http_auth_preferences()->SetDelegateAllowlist("alias.test");
+  const std::string challenge_text =
+      "Negotiate " + base::Base64Encode("ServerToken");
+  HttpAuthChallengeTokenizer challenge(challenge_text);
+  EXPECT_EQ(HttpAuth::AUTHORIZATION_RESULT_ACCEPT,
+            auth_handler->HandleAnotherChallenge(&challenge));
+
+  std::string round2_token;
+  rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                       callback.callback(), &round2_token);
+  EXPECT_THAT(callback.GetResult(rv),
+              IsError(ERR_MISCONFIGURED_AUTH_ENVIRONMENT));
+  EXPECT_TRUE(round2_token.empty());
+  EXPECT_EQ(AuthLibrary()->init_sec_context_req_flags(),
+            (std::vector<OM_uint32>{GSS_C_DELEG_FLAG, GSS_C_DELEG_FLAG}));
+  histogram_tester.ExpectBucketCount(
+      kTargetPrincipalValidationHistogram,
+      HttpAuthHandlerNegotiate::TargetHostValidationResult::
+          kAllowedDifferentHost,
+      1);
+  histogram_tester.ExpectBucketCount(
+      kTargetPrincipalValidationHistogram,
+      HttpAuthHandlerNegotiate::TargetHostValidationResult::
+          kDisallowedByDelegateAllowlist,
+      1);
+  histogram_tester.ExpectTotalCount(kTargetPrincipalValidationHistogram, 2);
+}
+
+// Heimdal SPNEGO returns `GSS_S_NO_CONTEXT` from `gss_inquire_context()` when
+// the first-round `NegTokenInit` only proposes a mechanism list (for example,
+// without a Kerberos TGT when falling back to NTLMSSP). No ticket exists yet,
+// so validation is skipped instead of failing closed.
+TEST_F(HttpAuthHandlerNegotiateTargetValidationTest,
+       MechListOnlySpnegoContextSkipsValidation) {
+  base::HistogramTester histogram_tester;
+
+  test::GssContextMockImpl context("localhost", "HTTP/canonical.test@REALM", 23,
+                                   *CHROME_GSS_SPNEGO_MECH_OID_DESC, 0, 1,
+                                   /*open=*/0);
+  context.inquire_context_status = GSS_S_NO_CONTEXT;
+  ExpectInitSecContext(AuthLibrary(), context, GSS_S_CONTINUE_NEEDED,
+                       /*expected_input_token=*/nullptr, "MechListToken");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  ASSERT_EQ(OK, CreateHandler(/*disable_cname_lookup=*/true, /*use_port=*/false,
+                              /*synchronous_resolve_mode=*/true,
+                              "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_EQ("Negotiate " + base::Base64Encode("MechListToken"), token);
+  histogram_tester.ExpectTotalCount(kTargetPrincipalValidationHistogram, 0);
+}
+
+#endif  // BUILDFLAG(USE_EXTERNAL_GSSAPI)
 #endif  // BUILDFLAG(IS_POSIX)
+
+TEST_F(HttpAuthHandlerNegotiateTest, ProxyAuthBypassesTargetValidation) {
+  AddScopedFeatureList().InitAndEnableFeature(
+      features::kValidateNegotiateTargetPrincipalHost);
+  SetupMocks(AuthLibrary(), "HTTP/canonical.test@REALM");
+  std::unique_ptr<HttpAuthPreferences> prefs = CreateHttpAuthPreferences();
+  prefs->SetServerAllowlist("alias.test");
+  SetHttpAuthPreferences(std::move(prefs));
+
+  std::unique_ptr<HttpAuthHandlerNegotiate> auth_handler;
+  EXPECT_EQ(
+      OK, CreateProxyHandler(/*disable_cname_lookup=*/true, /*use_port=*/false,
+                             /*synchronous_resolve_mode=*/true,
+                             "http://alias.test:80", &auth_handler));
+  ASSERT_TRUE(auth_handler);
+
+  TestCompletionCallback callback;
+  HttpRequestInfo request_info;
+  std::string token;
+  int rv = auth_handler->GenerateAuthToken(nullptr, &request_info,
+                                           callback.callback(), &token);
+  EXPECT_THAT(callback.GetResult(rv), IsOk());
+  EXPECT_FALSE(token.empty());
+}
 
 class TestAuthSystem : public HttpAuthMechanism {
  public:

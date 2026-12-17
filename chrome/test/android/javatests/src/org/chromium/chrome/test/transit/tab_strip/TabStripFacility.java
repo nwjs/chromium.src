@@ -10,12 +10,14 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.transit.Element;
 import org.chromium.base.test.transit.Facility;
+import org.chromium.base.test.transit.Outcome;
 import org.chromium.base.test.transit.SimpleConditions;
 import org.chromium.base.test.transit.TripBuilder;
 import org.chromium.build.annotations.Initializer;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.compositor.layouts.components.CompositorButton;
+import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutHelper;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutHelperManager;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
@@ -26,6 +28,9 @@ import org.chromium.chrome.test.transit.ntp.RegularNewTabPageStation;
 import org.chromium.chrome.test.transit.page.BasePageStation;
 import org.chromium.chrome.test.transit.page.CtaPageStation;
 import org.chromium.chrome.test.transit.tab_search.TabSearchOverlayFacility;
+import org.chromium.chrome.test.transit.tabmodel.TabModelSelectedCondition;
+import org.chromium.components.tab_groups.TabGroupId;
+import org.chromium.ui.base.LocalizationUtils;
 
 /**
  * The horizontal tab strip of tablets and desktop, entered with {@link
@@ -41,8 +46,11 @@ import org.chromium.chrome.test.transit.tab_search.TabSearchOverlayFacility;
  */
 @NullMarked
 public class TabStripFacility<HostStationT extends CtaPageStation> extends Facility<HostStationT> {
-    // Same timeout as TabStripUtils.clickNewTabButton().
+    // Creating and loading a new tab can exceed Transit's default timeout.
     private static final long NEW_TAB_TIMEOUT_MS = 10000L;
+
+    // How far after the new tab button openContextMenu() long-presses.
+    private static final float EMPTY_SPACE_OFFSET_DP = 50f;
 
     public Element<StripLayoutHelperManager> stripLayoutHelperManagerElement;
     public StripViewElement<CompositorButton> newTabButtonElement;
@@ -108,6 +116,42 @@ public class TabStripFacility<HostStationT extends CtaPageStation> extends Facil
         return noopTo().enterFacility(new StripTabFacility<>(this, tabId));
     }
 
+    /** Expects the host Station's tab to be clickable on the strip, see {@link #expectTab(int)}. */
+    public StripTabFacility<HostStationT> expectCurrentTab() {
+        return expectTab(mHostStation.getTab().getId());
+    }
+
+    /** Expects the title of the tab group {@code tabGroupId} to be clickable on the strip. */
+    public StripGroupTitleFacility<HostStationT> expectGroupTitle(TabGroupId tabGroupId) {
+        return noopTo().enterFacility(new StripGroupTitleFacility<>(this, tabGroupId));
+    }
+
+    public StripLayoutHelperManager getStripLayoutHelperManager() {
+        return stripLayoutHelperManagerElement.value();
+    }
+
+    /** Returns the {@link StripLayoutHelper} of the host Station's model (regular or incognito). */
+    public StripLayoutHelper getStripLayoutHelper() {
+        return getStripLayoutHelperManager().getStripLayoutHelper(mHostStation.isIncognito());
+    }
+
+    /**
+     * Outcome: the strip is fully shown and settled, see {@link StripViewCondition}. It's already
+     * reached if the strip is settled before the Trigger.
+     */
+    public Outcome<@Nullable Void> settled() {
+        boolean incognito = mHostStation.isIncognito();
+        return Outcome.waitFor(
+                SimpleConditions.<StripLayoutHelperManager>uiThreadCondition(
+                        "Tab strip settled",
+                        stripLayoutHelperManagerElement,
+                        manager -> {
+                            @Nullable String notSettled =
+                                    StripViewCondition.whyNotSettled(manager, incognito);
+                            return whether(notSettled == null, notSettled);
+                        }));
+    }
+
     /** Clicks the new tab button of the regular strip and arrives at the new tab's NTP. */
     public RegularNewTabPageStation openNewTab() {
         assert !mHostStation.isIncognito() : "Use openNewIncognitoTab() on the incognito strip";
@@ -136,6 +180,23 @@ public class TabStripFacility<HostStationT extends CtaPageStation> extends Facil
      */
     public <PageStationT extends CtaPageStation> PageStationT switchModel(
             BasePageStation.Builder<PageStationT> destinationBuilder) {
+        return switchModelTo().reach(otherModelSelected(destinationBuilder));
+    }
+
+    /** Starts a Trip clicking the model selector button. Reach {@link #otherModelSelected}. */
+    public TripBuilder switchModelTo() {
+        assert modelSelectorButtonElement != null : "No incognito tabs in this window";
+        return modelSelectorButtonElement.clickTo();
+    }
+
+    /**
+     * Outcome: the other model (regular or incognito) is selected and shows its selected tab.
+     *
+     * @param destinationBuilder Builder of the expected {@link CtaPageStation}, e.g. {@code
+     *     WebPageStation.newBuilder()}.
+     */
+    public <PageStationT extends CtaPageStation> Outcome<PageStationT> otherModelSelected(
+            BasePageStation.Builder<PageStationT> destinationBuilder) {
         boolean expectIncognito = !mHostStation.isIncognito();
         @Nullable Tab otherModelTab =
                 ThreadUtils.runOnUiThreadBlocking(
@@ -145,35 +206,40 @@ public class TabStripFacility<HostStationT extends CtaPageStation> extends Facil
                                                 .getTabModelSelector()
                                                 .getModel(expectIncognito)));
         assert otherModelTab != null : "No selected tab in the other model";
-        return switchModelTo()
-                .arriveAt(
+        return Outcome.enter(
                         destinationBuilder
                                 .withIncognito(expectIncognito)
                                 .withTabAlreadySelected(otherModelTab)
-                                .build());
+                                .build())
+                .andWaitFor(
+                        new TabModelSelectedCondition(
+                                mHostStation.tabModelSelectorElement, expectIncognito));
     }
 
     /**
-     * Starts a Trip clicking the model selector button, which waits for the other model (regular or
-     * incognito) to be selected.
-     *
-     * <p>Prefer {@link #switchModel}. Completing this Trip without arriving at a Station of the
-     * other model leaves the host Station on the wrong model; only legacy tests should do that.
+     * Long-presses the empty space after the new tab button and opens the tab strip context menu.
      */
-    public TripBuilder switchModelTo() {
-        assert modelSelectorButtonElement != null : "No incognito tabs in this window";
-        boolean expectIncognito = !mHostStation.isIncognito();
-        return modelSelectorButtonElement
-                .clickTo()
-                .waitForAnd(
-                        SimpleConditions.uiThreadCondition(
-                                (expectIncognito ? "Incognito" : "Regular") + " model selected",
-                                mHostStation.tabModelSelectorElement,
-                                selector ->
-                                        whether(
-                                                selector.isIncognitoSelected() == expectIncognito,
-                                                "isIncognitoSelected=%b",
-                                                selector.isIncognitoSelected())));
+    public TabStripContextMenuFacility<HostStationT> openContextMenu() {
+        return runOnUiThreadTo(
+                        () -> {
+                            StripLayoutHelperManager manager =
+                                    stripLayoutHelperManagerElement.value();
+                            CompositorButton newTabButton = newTabButtonElement.value();
+                            // See StripLayoutHelper#getViewAtPositionX().
+                            float x =
+                                    LocalizationUtils.isLayoutRtl()
+                                            ? newTabButton.getDrawX() - EMPTY_SPACE_OFFSET_DP
+                                            : newTabButton.getDrawX()
+                                                    + newTabButton.getWidth()
+                                                    + EMPTY_SPACE_OFFSET_DP;
+                            float y = manager.getHeight() / 2;
+                            assert x >= 0
+                                            && x <= manager.getWidth()
+                                            && manager.getClickedViewForTesting(x, y) == null
+                                    : "No empty space at x=" + x;
+                            manager.simulateLongPress(x, y);
+                        })
+                .enterFacility(new TabStripContextMenuFacility<>());
     }
 
     /** Clicks the tab search button and opens the Tab Search overlay. */

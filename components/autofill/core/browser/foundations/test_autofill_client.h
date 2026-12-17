@@ -18,6 +18,7 @@
 #include "base/feature_list.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_forward.h"
+#include "base/i18n/language_tag.h"
 #include "base/i18n/rtl.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
@@ -25,7 +26,6 @@
 #if !BUILDFLAG(IS_FUCHSIA)
 #include "components/variations/service/google_groups_manager.h"  // nogncheck
 #endif  // !BUILDFLAG(IS_FUCHSIA)
-#include "components/autofill/core/browser/at_memory/at_memory_manager.h"
 #include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.h"
 #include "components/autofill/core/browser/crowdsourcing/mock_autofill_crowdsourcing_manager.h"
@@ -40,9 +40,9 @@
 #include "components/autofill/core/browser/foundations/autofill_client.h"
 #include "components/autofill/core/browser/foundations/autofill_driver_factory.h"
 #include "components/autofill/core/browser/foundations/test_autofill_driver_factory.h"
-#include "components/autofill/core/browser/integrators/at_memory/at_memory_query_service.h"
 #include "components/autofill/core/browser/integrators/autofill_ai/mock_autofill_ai_manager.h"
 #include "components/autofill/core/browser/integrators/compose/autofill_compose_delegate.h"
+#include "components/autofill/core/browser/integrators/custom_form_controls/custom_form_control_script_index.h"
 #include "components/autofill/core/browser/integrators/identity_credential/identity_credential_delegate.h"
 #include "components/autofill/core/browser/integrators/one_time_tokens/otp_coordinator.h"
 #include "components/autofill/core/browser/integrators/one_time_tokens/otp_field_detector.h"
@@ -56,7 +56,6 @@
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
 #include "components/autofill/core/browser/metrics/form_interactions_ukm_logger.h"
 #include "components/autofill/core/browser/ml_model/field_classification_model_handler.h"
-#include "components/autofill/core/browser/network/autofill_ai/mock_wallet_pass_access_manager.h"
 #include "components/autofill/core/browser/payments/test_payments_autofill_client.h"
 #include "components/autofill/core/browser/permissions/autofill_ai/autofill_ai_permission_util.h"
 #include "components/autofill/core/browser/single_field_fillers/autocomplete/mock_autocomplete_history_manager.h"
@@ -133,7 +132,9 @@ class TestAutofillClientTemplate : public T {
     return weak_ptr_factory_.GetWeakPtr();
   }
 
-  const std::string& GetAppLocale() const override { return app_locale_; }
+  const base::i18n::LanguageTag& GetAppLocale() const override {
+    return app_locale_;
+  }
 
   bool IsOffTheRecord() const override { return is_off_the_record_; }
 
@@ -177,10 +178,6 @@ class TestAutofillClientTemplate : public T {
 
   EntityDataManager* GetEntityDataManager() override {
     return entity_data_manager_.get();
-  }
-
-  WalletPassAccessManager* GetWalletPassAccessManager() override {
-    return wallet_pass_access_manager_.get();
   }
 
   MockAutofillOptimizationGuideDecider* GetAutofillOptimizationGuideDecider()
@@ -231,19 +228,6 @@ class TestAutofillClientTemplate : public T {
 
   AutocompleteHistoryManager* GetAutocompleteHistoryManager() override {
     return &mock_autocomplete_history_manager_;
-  }
-
-  AtMemoryQueryService* GetAtMemoryQueryService() override {
-    return at_memory_query_service_.get();
-  }
-
-  AtMemoryManager* GetAtMemoryManager() override {
-    if (!at_memory_manager_ &&
-        base::FeatureList::IsEnabled(features::kAutofillAtMemory)) {
-      at_memory_manager_ =
-          std::make_unique<AtMemoryManager>(this, /*history_service=*/nullptr);
-    }
-    return at_memory_manager_.get();
   }
 
   personal_context::PersonalContextEligibilityState
@@ -455,9 +439,6 @@ class TestAutofillClientTemplate : public T {
     is_tab_in_actor_mode_ = is_in_actor_mode;
   }
 
-  bool IsGlicEnabled() const override { return is_glic_enabled_; }
-  void set_is_glic_enabled(bool enabled) { is_glic_enabled_ = enabled; }
-
   bool IsAutofillEnabled() const override {
     if (IsAutofillProfileEnabled() ||
         AutofillClient::GetPaymentsAutofillClient()
@@ -650,6 +631,7 @@ class TestAutofillClientTemplate : public T {
         "foo@gmail.com", signin::ConsentLevel::kSignin);
     SetCanUseModelExecutionFeatures(true);
     SetSupportsWalletPrivatePassesInAutofill(true);
+    SetMustShowEquallyWeightedButtonsForPrivatePassesInAutofill(false);
     SetVariationConfigCountryCode(GeoIpCountryCode("US"));
     return SetAutofillAiOptInStatus(*this, AutofillAiOptInStatus::kOptedIn);
   }
@@ -678,14 +660,34 @@ class TestAutofillClientTemplate : public T {
     signin::UpdateAccountInfoForAccount(GetIdentityManager(), account_info);
   }
 
+  // Updates whether the currently signed in primary account must show equally
+  // weighted buttons for private passes in Autofill.
+  void SetMustShowEquallyWeightedButtonsForPrivatePassesInAutofill(
+      bool must_show) {
+    AccountInfo account_info = GetIdentityManager()->FindExtendedAccountInfo(
+        GetIdentityManager()->GetPrimaryAccountInfo(
+            signin::ConsentLevel::kSignin));
+    CHECK(!account_info.GetAccountId().empty());
+    AccountCapabilitiesTestMutator(&account_info)
+        .set_must_show_equally_weighted_buttons_for_private_passes_in_autofill(
+            must_show);
+    signin::UpdateAccountInfoForAccount(GetIdentityManager(), account_info);
+  }
+
+  // Reseeds the primary account's extended info so all account capabilities
+  // are reset to `signin::Tribool::kUnknown`.
+  void ResetAccountCapabilities() {
+    CoreAccountInfo account_info = GetIdentityManager()->GetPrimaryAccountInfo(
+        signin::ConsentLevel::kSignin);
+    CHECK(!account_info.IsEmpty());
+    identity_test_environment().EnableRemovalOfExtendedAccountInfo();
+    identity_test_environment().RemoveRefreshTokenForPrimaryAccount();
+    identity_test_environment().MakeAccountAvailable(account_info.email);
+  }
+
   void set_entity_data_manager(
       std::unique_ptr<EntityDataManager> entity_data_manager) {
     entity_data_manager_ = std::move(entity_data_manager);
-  }
-
-  void set_wallet_pass_access_manager(
-      std::unique_ptr<WalletPassAccessManager> wallet_pass_access_manager) {
-    wallet_pass_access_manager_ = std::move(wallet_pass_access_manager);
   }
 
   void set_payments_autofill_client(
@@ -730,7 +732,7 @@ class TestAutofillClientTemplate : public T {
     format_for_large_keyboard_accessory_ = format_for_large_keyboard_accessory;
   }
 
-  void set_app_locale(std::string app_locale) {
+  void set_app_locale(base::i18n::LanguageTag app_locale) {
     app_locale_ = std::move(app_locale);
   }
 
@@ -754,11 +756,6 @@ class TestAutofillClientTemplate : public T {
   void set_shared_url_loader_factory(
       scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory) {
     test_shared_loader_factory_ = url_loader_factory;
-  }
-
-  void set_at_memory_query_service(
-      std::unique_ptr<AtMemoryQueryService> at_memory_query_service) {
-    at_memory_query_service_ = std::move(at_memory_query_service);
   }
 
   void set_identity_credential_delegate(
@@ -851,6 +848,15 @@ class TestAutofillClientTemplate : public T {
     return otp_coordinator_.get();
   }
 
+  CustomFormControlScriptIndex* GetCustomFormControlScriptIndex() {
+    return &custom_form_control_script_index_;
+  }
+
+  const CustomFormControlScriptIndex* GetCustomFormControlScriptIndex()
+      const override {
+    return &custom_form_control_script_index_;
+  }
+
  private:
   ukm::TestAutoSetUkmRecorder test_ukm_recorder_;
   // Lazily initialized: `IdentityTestEnvironment` has platform-specific test
@@ -873,7 +879,6 @@ class TestAutofillClientTemplate : public T {
   std::unique_ptr<OtpPhishGuardDelegate> otp_phish_guard_delegate_;
   std::unique_ptr<OtpMetricsTracker> otp_metrics_tracker_;
   std::unique_ptr<OtpFieldDetector> otp_field_detector_;
-  std::unique_ptr<AtMemoryQueryService> at_memory_query_service_;
   personal_context::PersonalContextEligibilityState
       personal_context_eligibility_state_ =
           personal_context::PersonalContextEligibilityState::kEligible;
@@ -919,17 +924,14 @@ class TestAutofillClientTemplate : public T {
           std::make_unique<payments::TestPaymentsAutofillClient>(this);
   std::unique_ptr<SingleFieldFillRouter> single_field_fill_router_;
   std::unique_ptr<FormDataImporter> form_data_importer_;
-  std::unique_ptr<WalletPassAccessManager> wallet_pass_access_manager_;
-  // Must be destroyed before `prefs_` because `AtMemoryPersistedStateManager`
-  // observes and references `prefs_`.
-  std::unique_ptr<AtMemoryManager> at_memory_manager_;
   std::unique_ptr<consent_auditor::FakeConsentAuditor> consent_auditor_;
 
   GeoIpCountryCode variation_config_country_code_;
 
   bool format_for_large_keyboard_accessory_ = false;
 
-  std::string app_locale_ = "en-US";
+  base::i18n::LanguageTag app_locale_ =
+      base::i18n::GetKnownLanguageTag("en-US");
 
   bool is_off_the_record_ = false;
 
@@ -943,8 +945,6 @@ class TestAutofillClientTemplate : public T {
 
   personal_context::TestPersonalContextFirstRunService
       personal_context_first_run_service_;
-
-  bool is_glic_enabled_ = false;
 
   SuggestionHidingReason popup_hidden_reason_ =
       SuggestionHidingReason::kNoSuggestions;
@@ -999,17 +999,16 @@ class TestAutofillClientTemplate : public T {
 
   raw_ptr<affiliations::AffiliationService> affiliation_service_ = nullptr;
   std::unique_ptr<OtpCoordinator> otp_coordinator_;
+  CustomFormControlScriptIndex custom_form_control_script_index_;
 
   base::WeakPtrFactory<TestAutofillClientTemplate> weak_ptr_factory_{this};
 };
 
-// Base class of TestAutofillClient. Its sole purpose is to initialize the
-// TestAutofillDriverFactory before the other members of a TestAutofillClient.
+// Base class of TestAutofillClient. It implements those parts of AutofillClient
+// that we do *not* want in TestContentAutofillClient and TestAutofillClientIOS
+// (because they inherit them from ContentAutofillClient and AutofillClientIOS).
 //
-// We want that because that's how it works for ContentAutofillClient and
-// AutofillClientIOS.
-//
-// We achieve this by subclassing as follows:
+// The (not very intuitive) hierarchy is:
 // 1. TestAutofillClient         derives from
 // 2. TestAutofillClientTemplate derives from
 // 3. TestAutofillClientBase     derives from
@@ -1017,6 +1016,10 @@ class TestAutofillClientTemplate : public T {
 class TestAutofillClientBase : public AutofillClient {
  public:
   TestAutofillDriverFactory& GetAutofillDriverFactory() override;
+
+  // Returns an AutofillManager whose AutofillDriver has no parent, is not
+  // embedded, and is active.
+  AutofillManager* GetAutofillManagerForPrimaryMainFrame() override;
 
  protected:
   explicit TestAutofillClientBase(base::PassKey<TestAutofillClient>);

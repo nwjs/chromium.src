@@ -9,6 +9,7 @@
 #include <string>
 
 #include "base/containers/to_vector.h"
+#include "base/i18n/language_tag.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
 #include "components/autofill/core/browser/country_type.h"
@@ -43,14 +44,21 @@ TEST_F(AddressTest, GetCountry) {
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_COUNTRY), u"");
 
   // Make sure that nothing breaks when the country code is missing.
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY, "en-US"), u"");
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY,
+                            base::i18n::GetKnownLanguageTag("en-US")),
+            u"");
 
-  address.SetInfo(ADDRESS_HOME_COUNTRY, u"US", "en-US");
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY, "en-US"), u"United States");
+  address.SetInfo(ADDRESS_HOME_COUNTRY, u"US",
+                  base::i18n::GetKnownLanguageTag("en-US"));
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY,
+                            base::i18n::GetKnownLanguageTag("en-US")),
+            u"United States");
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_COUNTRY), u"US");
 
   address.SetRawInfo(ADDRESS_HOME_COUNTRY, u"CA");
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY, "en-US"), u"Canada");
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY,
+                            base::i18n::GetKnownLanguageTag("en-US")),
+            u"Canada");
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_COUNTRY), u"CA");
 }
 
@@ -60,46 +68,73 @@ TEST_F(AddressTest, SetCountry) {
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_COUNTRY), u"");
 
   // Test basic conversion.
-  address.SetInfo(ADDRESS_HOME_COUNTRY, u"United States", "en-US");
+  address.SetInfo(ADDRESS_HOME_COUNTRY, u"United States",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_COUNTRY), u"US");
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY, "en-US"), u"United States");
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY,
+                            base::i18n::GetKnownLanguageTag("en-US")),
+            u"United States");
 
   // Test basic synonym detection.
-  address.SetInfo(ADDRESS_HOME_COUNTRY, u"USA", "en-US");
+  address.SetInfo(ADDRESS_HOME_COUNTRY, u"USA",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_COUNTRY), u"US");
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY, "en-US"), u"United States");
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY,
+                            base::i18n::GetKnownLanguageTag("en-US")),
+            u"United States");
 
   // Test case-insensitivity.
-  address.SetInfo(ADDRESS_HOME_COUNTRY, u"canADA", "en-US");
+  address.SetInfo(ADDRESS_HOME_COUNTRY, u"canADA",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_COUNTRY), u"CA");
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY, "en-US"), u"Canada");
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY,
+                            base::i18n::GetKnownLanguageTag("en-US")),
+            u"Canada");
 
   // Test country code detection.
-  address.SetInfo(ADDRESS_HOME_COUNTRY, u"JP", "en-US");
+  address.SetInfo(ADDRESS_HOME_COUNTRY, u"JP",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_COUNTRY), u"JP");
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY, "en-US"), u"Japan");
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY,
+                            base::i18n::GetKnownLanguageTag("en-US")),
+            u"Japan");
 
   // Test that we ignore unknown countries.
-  address.SetInfo(ADDRESS_HOME_COUNTRY, u"Unknown", "en-US");
+  address.SetInfo(ADDRESS_HOME_COUNTRY, u"Unknown",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_COUNTRY), u"");
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY, "en-US"), u"");
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY,
+                            base::i18n::GetKnownLanguageTag("en-US")),
+            u"");
 
-  address.SetInfo(ADDRESS_HOME_COUNTRY, u"US", "en-US");
+  address.SetInfo(ADDRESS_HOME_COUNTRY, u"US",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_COUNTRY), u"US");
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY, "en-US"), u"United States");
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY,
+                            base::i18n::GetKnownLanguageTag("en-US")),
+            u"United States");
 
   // Test case-insensitivity when setting a country code.
-  address.SetInfo(ADDRESS_HOME_COUNTRY, u"cA", "en-US");
+  address.SetInfo(ADDRESS_HOME_COUNTRY, u"cA",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_COUNTRY), u"CA");
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY, "en-US"), u"Canada");
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY,
+                            base::i18n::GetKnownLanguageTag("en-US")),
+            u"Canada");
 
   // Test non-standard / localized country names.
-  address.SetInfo(ADDRESS_HOME_COUNTRY, u"deutschland", "de");
+  address.SetInfo(ADDRESS_HOME_COUNTRY, u"deutschland",
+                  base::i18n::GetKnownLanguageTag("de"));
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_COUNTRY), u"DE");
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY, "de"), u"Deutschland");
-  address.SetInfo(ADDRESS_HOME_COUNTRY, u"日本", "ja-JP");
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY,
+                            base::i18n::GetKnownLanguageTag("de")),
+            u"Deutschland");
+  address.SetInfo(ADDRESS_HOME_COUNTRY, u"日本",
+                  base::i18n::GetKnownLanguageTag("ja-JP"));
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_COUNTRY), u"JP");
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY, "en-US"), u"Japan");
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_COUNTRY,
+                            base::i18n::GetKnownLanguageTag("en-US")),
+            u"Japan");
 }
 
 // Test setting and getting the new structured address tokens
@@ -127,7 +162,9 @@ TEST_F(AddressTest, IsCountry) {
   for (const char* valid_match : kValidMatches) {
     SCOPED_TRACE(valid_match);
     FieldTypeSet matching_types;
-    address.GetMatchingTypes(ASCIIToUTF16(valid_match), "US", &matching_types);
+    address.GetMatchingTypes(ASCIIToUTF16(valid_match),
+                             base::i18n::GetKnownLanguageTag("en-US"),
+                             &matching_types);
     ASSERT_EQ(matching_types.size(), 1U);
     EXPECT_EQ(*matching_types.begin(), ADDRESS_HOME_COUNTRY);
   }
@@ -135,7 +172,8 @@ TEST_F(AddressTest, IsCountry) {
   const char* const kInvalidMatches[] = {"United", "Garbage"};
   for (const char* invalid_match : kInvalidMatches) {
     FieldTypeSet matching_types;
-    address.GetMatchingTypes(ASCIIToUTF16(invalid_match), "US",
+    address.GetMatchingTypes(ASCIIToUTF16(invalid_match),
+                             base::i18n::GetKnownLanguageTag("en-US"),
                              &matching_types);
     EXPECT_EQ(matching_types.size(), 0U);
   }
@@ -144,7 +182,8 @@ TEST_F(AddressTest, IsCountry) {
   address.SetRawInfo(ADDRESS_HOME_COUNTRY, std::u16string());
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_COUNTRY), u"");
   FieldTypeSet matching_types;
-  address.GetMatchingTypes(u"Garbage", "US", &matching_types);
+  address.GetMatchingTypes(u"Garbage", base::i18n::GetKnownLanguageTag("en-US"),
+                           &matching_types);
   EXPECT_EQ(matching_types.size(), 0U);
 }
 
@@ -155,14 +194,17 @@ TEST_F(AddressTest, GetStreetAddress) {
   EXPECT_TRUE(address.GetRawInfo(ADDRESS_HOME_LINE1).empty());
   EXPECT_TRUE(address.GetRawInfo(ADDRESS_HOME_LINE2).empty());
   EXPECT_TRUE(address.GetRawInfo(ADDRESS_HOME_LINE3).empty());
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_STREET_ADDRESS, "en-US"), u"");
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_STREET_ADDRESS,
+                            base::i18n::GetKnownLanguageTag("en-US")),
+            u"");
 
   // Address has only line 1.
   address.SetRawInfo(ADDRESS_HOME_LINE1, u"123 Example Ave.");
   EXPECT_FALSE(address.GetRawInfo(ADDRESS_HOME_LINE1).empty());
   EXPECT_TRUE(address.GetRawInfo(ADDRESS_HOME_LINE2).empty());
   EXPECT_TRUE(address.GetRawInfo(ADDRESS_HOME_LINE3).empty());
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_STREET_ADDRESS, "en-US"),
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_STREET_ADDRESS,
+                            base::i18n::GetKnownLanguageTag("en-US")),
             u"123 Example Ave.");
 
   // Address has only line 2.
@@ -171,7 +213,8 @@ TEST_F(AddressTest, GetStreetAddress) {
   EXPECT_TRUE(address.GetRawInfo(ADDRESS_HOME_LINE1).empty());
   EXPECT_FALSE(address.GetRawInfo(ADDRESS_HOME_LINE2).empty());
   EXPECT_TRUE(address.GetRawInfo(ADDRESS_HOME_LINE3).empty());
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_STREET_ADDRESS, "en-US"),
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_STREET_ADDRESS,
+                            base::i18n::GetKnownLanguageTag("en-US")),
             u"\nApt 42.");
 
   // Address has lines 1 and 2.
@@ -183,7 +226,8 @@ TEST_F(AddressTest, GetStreetAddress) {
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_STREET_ADDRESS),
             u"123 Example Ave.\n"
             u"Apt. 42");
-  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_STREET_ADDRESS, "en-US"),
+  EXPECT_EQ(address.GetInfo(ADDRESS_HOME_STREET_ADDRESS,
+                            base::i18n::GetKnownLanguageTag("en-US")),
             u"123 Example Ave.\n"
             u"Apt. 42");
 
@@ -275,14 +319,16 @@ TEST_F(AddressTest, SetStreetAddress) {
 
   // Attempting to set a multi-line address should succeed.
   EXPECT_TRUE(address.SetInfo(ADDRESS_HOME_STREET_ADDRESS,
-                              multi_line_street_address, "en-US"));
+                              multi_line_street_address,
+                              base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_LINE1), u"789 Fancy Pkwy.");
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_LINE2), u"Unit 3.14");
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_LINE3), u"Box 9");
 
   // Setting a single line street address should clear out subsequent lines.
   EXPECT_TRUE(address.SetInfo(ADDRESS_HOME_STREET_ADDRESS,
-                              single_line_street_address, "en-US"));
+                              single_line_street_address,
+                              base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(single_line_street_address, address.GetRawInfo(ADDRESS_HOME_LINE1));
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_LINE2), u"");
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_LINE3), u"");
@@ -290,12 +336,13 @@ TEST_F(AddressTest, SetStreetAddress) {
   // Attempting to set an empty address should also succeed, and clear out the
   // previously stored data.
   EXPECT_TRUE(address.SetInfo(ADDRESS_HOME_STREET_ADDRESS,
-                              multi_line_street_address, "en-US"));
+                              multi_line_street_address,
+                              base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_FALSE(address.GetRawInfo(ADDRESS_HOME_LINE1).empty());
   EXPECT_FALSE(address.GetRawInfo(ADDRESS_HOME_LINE2).empty());
   EXPECT_FALSE(address.GetRawInfo(ADDRESS_HOME_LINE3).empty());
   EXPECT_TRUE(address.SetInfo(ADDRESS_HOME_STREET_ADDRESS, empty_street_address,
-                              "en-US"));
+                              base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_LINE1), u"");
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_LINE2), u"");
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_LINE3), u"");
@@ -318,7 +365,7 @@ TEST_F(AddressTest, SetStreetAddressRejectsAddressesWithInteriorBlankLines) {
                                u"Address line 1\n"
                                u"\n"
                                u"Address line 3",
-                               "en-US"));
+                               base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_LINE1), u"");
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_LINE2), u"");
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_STREET_ADDRESS), u"");
@@ -341,7 +388,7 @@ TEST_F(AddressTest, SetStreetAddressRejectsAddressesWithLeadingBlankLines) {
                                u"\n"
                                u"Address line 2"
                                u"Address line 3",
-                               "en-US"));
+                               base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_LINE1), u"");
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_LINE2), u"");
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_STREET_ADDRESS), u"");
@@ -364,7 +411,7 @@ TEST_F(AddressTest, SetStreetAddressRejectsAddressesWithTrailingBlankLines) {
                                u"Address line 1"
                                u"Address line 2"
                                u"\n",
-                               "en-US"));
+                               base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_LINE1), u"");
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_LINE2), u"");
   EXPECT_EQ(address.GetRawInfo(ADDRESS_HOME_STREET_ADDRESS), u"");
@@ -400,14 +447,16 @@ TEST_F(AddressTest, TestMergeStructuredAddresses) {
   // The merging should maintain the value because profile2 is not more
   // recently used.
   EXPECT_EQ(
-      profile1.MergeDataFrom(profile2, "en-US"),
+      profile1.MergeDataFrom(profile2,
+                             base::i18n::GetKnownLanguageTag("en-US")),
       AutofillProfile::ProfileMergeResult::kMergeSucceededWithoutModification);
   EXPECT_EQ(profile1.GetRawInfo(ADDRESS_HOME_ZIP), u"12345");
   // Once it is more recently used, the value from profile2 should be copied
   // into profile1.
   profile2.usage_history().set_use_date(new_time);
   EXPECT_EQ(
-      profile1.MergeDataFrom(profile2, "en-US"),
+      profile1.MergeDataFrom(profile2,
+                             base::i18n::GetKnownLanguageTag("en-US")),
       AutofillProfile::ProfileMergeResult::kMergeSucceededWithModification);
   EXPECT_EQ(profile1.GetRawInfo(ADDRESS_HOME_ZIP), u"1234");
 
@@ -419,7 +468,8 @@ TEST_F(AddressTest, TestMergeStructuredAddresses) {
   test::SetProfileInfo(
       &profile3,
       test::SetProfileInfoOptionsBuilder().with_zipcode("67890").Build());
-  EXPECT_EQ(profile1.MergeDataFrom(profile3, "en-US"),
+  EXPECT_EQ(profile1.MergeDataFrom(profile3,
+                                   base::i18n::GetKnownLanguageTag("en-US")),
             AutofillProfile::ProfileMergeResult::kMergeFailed);
 }
 

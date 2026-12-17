@@ -6,7 +6,6 @@
 
 #include "third_party/blink/renderer/core/event_type_names.h"
 #include "third_party/blink/renderer/modules/eventsource/event_source.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/ascii_ctype.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_to_number.h"
 #include "third_party/blink/renderer/platform/wtf/text/text_encoding.h"
@@ -50,11 +49,15 @@ void EventSourceParser::AddBytes(base::span<const char> bytes) {
     is_recognizing_crlf_ = false;
     if (bytes[i] == '\r' || bytes[i] == '\n') {
       line_.append_range(bytes.subspan(start, i - start));
-      ParseLine();
-      line_.clear();
-      start = i + 1;
       is_recognizing_crlf_ = bytes[i] == '\r';
       is_recognizing_bom_ = false;
+      start = i + 1;
+      ParseLine();
+      line_.clear();
+      // ParseLine() may synchronously stop the parser.
+      if (is_stopped_) {
+        return;
+      }
     }
   }
   if (is_stopped_)

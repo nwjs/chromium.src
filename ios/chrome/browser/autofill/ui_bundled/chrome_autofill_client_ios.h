@@ -13,6 +13,7 @@
 #import "base/callback_list.h"
 #import "base/memory/raw_ptr.h"
 #import "base/memory/weak_ptr.h"
+#import "base/scoped_observation.h"
 #import "components/autofill/core/browser/country_type.h"
 #import "components/autofill/core/browser/crowdsourcing/autofill_crowdsourcing_manager.h"
 #import "components/autofill/core/browser/crowdsourcing/votes_uploader.h"
@@ -30,6 +31,7 @@
 #import "components/autofill/ios/browser/autofill_agent.h"
 #import "components/autofill/ios/browser/autofill_client_ios.h"
 #import "components/autofill/ios/browser/autofill_client_ios_bridge.h"
+#import "components/autofill/ios/browser/autofill_suggestion_controller_ios.h"
 #import "components/infobars/core/infobar_manager.h"
 #import "components/prefs/pref_service.h"
 #import "components/strike_database/strike_database.h"
@@ -45,6 +47,10 @@
 
 class IOSDeviceAuthAvailabilityChecker;
 class IOSDeviceAuthenticator;
+
+namespace actor {
+enum class ActorControlState;
+}  // namespace actor
 
 namespace affiliations {
 class AffiliationService;
@@ -66,8 +72,6 @@ class WebState;
 
 namespace autofill {
 
-class AtMemoryManager;
-class AtMemoryQueryService;
 class AutofillAiSaveEntityInfoBarDelegateIOS;
 class AutofillSuggestionDelegate;
 class LogRouter;
@@ -85,7 +89,8 @@ enum class SuggestionType;
 // - then ~WebStateImpl() invalidates weak_ptr(), and
 // - then ~SupportsUserData() destroys WebStateUserData and thus
 //   ChromeAutofillClientIOS.
-class ChromeAutofillClientIOS : public AutofillClientIOS {
+class ChromeAutofillClientIOS : public AutofillClientIOS,
+                                public infobars::InfoBarManager::Observer {
  public:
   ChromeAutofillClientIOS(
       ProfileIOS* profile,
@@ -116,9 +121,18 @@ class ChromeAutofillClientIOS : public AutofillClientIOS {
     return form_input_accessory_commands_handler_;
   }
 
+  // Returns the suggestion controller managing the Autofill suggestions UI
+  // lifecycle.
+  AutofillSuggestionControllerIOS& suggestion_controller() {
+    return suggestion_controller_;
+  }
+  const AutofillSuggestionControllerIOS& suggestion_controller() const {
+    return suggestion_controller_;
+  }
+
   // AutofillClient:
   base::WeakPtr<AutofillClient> GetWeakPtr() override;
-  const std::string& GetAppLocale() const override;
+  const base::i18n::LanguageTag& GetAppLocale() const override;
   version_info::Channel GetChannel() const override;
   bool IsOffTheRecord() const override;
   scoped_refptr<network::SharedURLLoaderFactory> GetURLLoaderFactory() override;
@@ -130,8 +144,8 @@ class ChromeAutofillClientIOS : public AutofillClientIOS {
   PersonalContextEntityMetadataManager*
   GetPersonalContextEntityMetadataManager() override;
   WalletPassAccessManager* GetWalletPassAccessManager() override;
-  FieldClassificationModelHandler*
-  GetAutofillFieldClassificationModelHandler() override;
+  FieldClassificationModelHandler* GetAutofillFieldClassificationModelHandler()
+      override;
   FieldClassificationModelHandler*
   GetPasswordManagerFieldClassificationModelHandler() override;
   SingleFieldFillRouter& GetSingleFieldFillRouter() override;
@@ -146,8 +160,6 @@ class ChromeAutofillClientIOS : public AutofillClientIOS {
   AutofillAiModelExecutor* GetAutofillAiModelExecutor() override;
   consent_auditor::ConsentAuditor* GetConsentAuditor() final;
   optimization_guide::RemoteModelExecutor* GetRemoteModelExecutor() override;
-  AtMemoryQueryService* GetAtMemoryQueryService() override;
-  AtMemoryManager* GetAtMemoryManager() override;
   personal_context::PersonalContextEligibilityState
   GetPersonalContextEligibilityState() const override;
   personal_context::PersonalContextEligibilityService*
@@ -250,6 +262,9 @@ class ChromeAutofillClientIOS : public AutofillClientIOS {
   void ConsiderAsSecureForTesting() { consider_as_secure_for_testing_ = true; }
 
  private:
+  // infobars::InfoBarManager::Observer:
+  void OnManagerWillBeDestroyed(infobars::InfoBarManager* manager) override;
+
   // Returns the account email of the signed-in user, or nullopt if there is no
   // signed-in user.
   std::optional<std::u16string> GetUserEmail();
@@ -269,22 +284,28 @@ class ChromeAutofillClientIOS : public AutofillClientIOS {
   // Shows the detailed save/update UI for Autofill AI entities.
   void ShowAutofillAiSaveUpdateUI();
 
-  // Invoked when the actuation state for the associated WebState changes.
-  void OnActorTaskStateChange(bool is_actuating);
+  // Invoked when the actor control state for the associated WebState changes.
+  void OnActorTaskStateChange(actor::ActorControlState previous_state,
+                              actor::ActorControlState new_state);
 
-  raw_ptr<PrefService, DanglingUntriaged> pref_service_;
-  raw_ptr<syncer::SyncService, DanglingUntriaged> sync_service_;
+  raw_ptr<PrefService> pref_service_;
+  raw_ptr<syncer::SyncService> sync_service_;
   std::unique_ptr<AutofillCrowdsourcingManager> crowdsourcing_manager_;
   VotesUploader votes_uploader_{this};
-  raw_ptr<PersonalDataManager, DanglingUntriaged> personal_data_manager_;
-  raw_ptr<AutocompleteHistoryManager, DanglingUntriaged>
-      autocomplete_history_manager_;
+  raw_ptr<PersonalDataManager> personal_data_manager_;
+  raw_ptr<AutocompleteHistoryManager> autocomplete_history_manager_;
   raw_ptr<ProfileIOS> profile_;
   __weak id<AutofillClientIOSBridge> bridge_;
-  raw_ptr<signin::IdentityManager, DanglingUntriaged> identity_manager_;
+  raw_ptr<signin::IdentityManager> identity_manager_;
   std::unique_ptr<FormDataImporter> form_data_importer_;
   scoped_refptr<AutofillWebDataService> autofill_web_data_service_;
-  raw_ptr<infobars::InfoBarManager, DanglingUntriaged> infobar_manager_;
+  // Manager for infobars in the associated `WebState`; cleared in
+  // `OnManagerWillBeDestroyed()` when `InfoBarManagerImpl` self-deletes.
+  raw_ptr<infobars::InfoBarManager> infobar_manager_;
+  // Observation used to clear `infobar_manager_` on destruction.
+  base::ScopedObservation<infobars::InfoBarManager,
+                          infobars::InfoBarManager::Observer>
+      infobar_manager_observation_{this};
   const raw_ptr<LogRouter> log_router_;
   std::unique_ptr<LogManager> log_manager_;
   autofill_metrics::FormInteractionsUkmLogger form_interactions_ukm_logger_{
@@ -293,7 +314,6 @@ class ChromeAutofillClientIOS : public AutofillClientIOS {
   std::unique_ptr<AutofillAiManager> autofill_ai_manager_;
   std::unique_ptr<FormPredictionsTracker> form_predictions_tracker_;
   PageContextWrapper* page_context_wrapper_;
-  std::unique_ptr<AtMemoryManager> at_memory_manager_;
 
   // Order matters for this initialization. This initialization must happen
   // after all of the members passed into the constructor of
@@ -310,6 +330,10 @@ class ChromeAutofillClientIOS : public AutofillClientIOS {
   __weak id<AutofillCommands> commands_handler_;
 
   __weak id<FormInputAccessoryCommands> form_input_accessory_commands_handler_;
+
+  // Controller managing the Autofill suggestions UI lifecycle and tapjacking
+  // protection when the BAM suggestion flow is enabled.
+  AutofillSuggestionControllerIOS suggestion_controller_;
 
   // Holds a weak reference to the delegate driving the active suggestions
   // popup.
@@ -334,8 +358,8 @@ class ChromeAutofillClientIOS : public AutofillClientIOS {
   // Only use this for testing purposes!
   bool consider_as_secure_for_testing_ = false;
 
-  // Subscription that tracks changes in tab actuation state.
-  base::CallbackListSubscription actor_actuation_state_subscription_;
+  // Subscription that tracks changes in the tab's actor control state.
+  base::CallbackListSubscription actor_control_state_subscription_;
 
   base::WeakPtrFactory<ChromeAutofillClientIOS> weak_ptr_factory_{this};
 };

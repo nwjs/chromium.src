@@ -15,7 +15,9 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/scoped_path_override.h"
 #include "base/test/test_future.h"
+#include "base/values.h"
 #include "build/build_config.h"
+#include "chrome/browser/background/omnibox_everywhere/omnibox_everywhere_background_mode_manager.h"
 #include "chrome/browser/global_features.h"
 #include "chrome/browser/profiles/profile_attributes_init_params.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
@@ -24,6 +26,8 @@
 #include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/search_engines/template_url_service_factory_test_util.h"
+#include "chrome/browser/status_icons/status_icon.h"
+#include "chrome/browser/status_icons/status_tray.h"
 #include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_ui_manager.h"
@@ -231,12 +235,44 @@ TEST_F(OmniboxEverywhereControllerTest, OnInvokeEphemeralModeToggling) {
   controller.OnInvoke(omnibox_everywhere::InvocationSource::kGlobalHotkey,
                       profile_.get(), GetContext());
   EXPECT_TRUE(controller.IsVisible());
+  EXPECT_TRUE(profile_->GetPrefs()->GetBoolean(
+      omnibox_everywhere::prefs::kNtpPromoCompleted));
 
   controller.OnInvoke(omnibox_everywhere::InvocationSource::kGlobalHotkey,
                       profile_.get(), GetContext());
   EXPECT_FALSE(controller.IsVisible());
 
   controller.OnInvoke(omnibox_everywhere::InvocationSource::kGlobalHotkey,
+                      profile_.get(), GetContext());
+  EXPECT_TRUE(controller.IsVisible());
+}
+
+TEST_F(OmniboxEverywhereControllerTest,
+       OnInvokeNtpPromoShowsWidgetWithoutMarkingUsed) {
+  TestingBrowserProcess::GetGlobal()->GetTestingLocalState()->SetBoolean(
+      omnibox_everywhere::prefs::kOmniboxEverywhereEphemeralModel, true);
+
+  FakeGlobalAcceleratorListener fake_listener;
+  omnibox_everywhere::OmniboxEverywhereController controller(
+      base::BindRepeating(
+          [](Profile* profile) -> std::unique_ptr<WebUIContentsWrapper> {
+            return std::make_unique<TestWebUIContentsWrapper>(profile);
+          }),
+      &fake_listener);
+
+  EXPECT_FALSE(controller.IsVisible());
+  EXPECT_FALSE(profile_->GetPrefs()->GetBoolean(
+      omnibox_everywhere::prefs::kNtpPromoCompleted));
+
+  controller.OnInvoke(omnibox_everywhere::InvocationSource::kNtpPromo,
+                      profile_.get(), GetContext());
+  EXPECT_TRUE(controller.IsVisible());
+  EXPECT_FALSE(profile_->GetPrefs()->GetBoolean(
+      omnibox_everywhere::prefs::kNtpPromoCompleted));
+
+  // Invoking again from the NTP promo keeps the widget visible instead of
+  // toggling it closed.
+  controller.OnInvoke(omnibox_everywhere::InvocationSource::kNtpPromo,
                       profile_.get(), GetContext());
   EXPECT_TRUE(controller.IsVisible());
 }
@@ -883,10 +919,15 @@ TEST_F(OmniboxEverywhereControllerTest, MAYBE_OnInvokeCommandLineShowsUI) {
             return std::make_unique<TestWebUIContentsWrapper>(profile);
           }));
 
+  EXPECT_FALSE(profile_->GetPrefs()->GetBoolean(
+      omnibox_everywhere::prefs::kNtpPromoCompleted));
+
   controller.OnInvoke(omnibox_everywhere::InvocationSource::kCommandLine,
                       profile_.get(), GetContext());
   EXPECT_EQ(profile_.get(), controller.target_profile());
   EXPECT_TRUE(controller.IsVisible());
+  EXPECT_TRUE(profile_->GetPrefs()->GetBoolean(
+      omnibox_everywhere::prefs::kNtpPromoCompleted));
 
   // Repeated kCommandLine invocation should keep the widget open (not
   // toggle-closed).
@@ -1365,6 +1406,47 @@ TEST_F(OmniboxEverywhereControllerTest,
 }
 
 TEST_F(OmniboxEverywhereControllerTest,
+       BackgroundModePolicyDisabledDoesNotLoadProfileOnBackgroundStartup) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  TestingProfileManager testing_profile_manager(
+      TestingBrowserProcess::GetGlobal());
+  ASSERT_TRUE(testing_profile_manager.SetUp(temp_dir.GetPath()));
+
+  base::FilePath test_profile_path =
+      temp_dir.GetPath().AppendASCII("AsyncTestProfile");
+  ASSERT_TRUE(base::CreateDirectory(test_profile_path));
+
+  ProfileAttributesInitParams init_params;
+  init_params.profile_path = test_profile_path;
+  init_params.profile_name = u"AsyncTestProfile";
+  testing_profile_manager.profile_attributes_storage()->AddProfile(
+      std::move(init_params));
+
+  TestingPrefServiceSimple* local_state =
+      TestingBrowserProcess::GetGlobal()->GetTestingLocalState();
+  local_state->SetFilePath(omnibox_everywhere::prefs::kLastTargetProfileDir,
+                           test_profile_path);
+  local_state->SetBoolean(
+      omnibox_everywhere::prefs::kOmniboxEverywhereBackgroundMode, true);
+  local_state->SetManagedPref(::prefs::kBackgroundModeEnabled,
+                              base::Value(false));
+
+  base::CommandLine::ForCurrentProcess()->AppendSwitch(
+      switches::kNoStartupWindow);
+
+  omnibox_everywhere::OmniboxEverywhereController controller(
+      base::BindRepeating(
+          [](Profile* profile) -> std::unique_ptr<WebUIContentsWrapper> {
+            return std::make_unique<TestWebUIContentsWrapper>(profile);
+          }));
+
+  task_environment()->RunUntilIdle();
+  EXPECT_EQ(nullptr, controller.target_profile());
+}
+
+TEST_F(OmniboxEverywhereControllerTest,
        FallsBackToLastUsedProfileOnBackgroundStartup) {
   base::ScopedTempDir temp_dir;
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
@@ -1557,4 +1639,54 @@ TEST_F(OmniboxEverywhereControllerTest,
       omnibox_everywhere::prefs::kOmniboxEverywhereBackgroundMode));
   EXPECT_FALSE(local_state->GetBoolean(
       omnibox_everywhere::prefs::kOmniboxEverywhereLaunchOnStartup));
+}
+
+TEST_F(OmniboxEverywhereControllerTest,
+       StatusIconUpdatesOnDefaultSearchEngineChange) {
+  class FakeStatusIcon : public StatusIcon {
+   public:
+    void SetImage(const gfx::ImageSkia& image) override { ++set_image_count_; }
+    void SetToolTip(const std::u16string& tool_tip) override {}
+    void DisplayBalloon(
+        const gfx::ImageSkia& icon,
+        const std::u16string& title,
+        const std::u16string& contents,
+        const message_center::NotifierId& notifier_id) override {}
+    void UpdatePlatformContextMenu(StatusIconMenuModel* menu) override {}
+
+    int set_image_count() const { return set_image_count_; }
+
+   private:
+    int set_image_count_ = 0;
+  };
+
+  class FakeStatusTray : public StatusTray {
+   public:
+    std::unique_ptr<StatusIcon> CreatePlatformStatusIcon(
+        StatusIconType type,
+        const gfx::ImageSkia& image,
+        const std::u16string& tool_tip) override {
+      return std::make_unique<FakeStatusIcon>();
+    }
+  };
+
+  TestingBrowserProcess::GetGlobal()->SetStatusTray(
+      std::make_unique<FakeStatusTray>());
+  {
+    omnibox_everywhere::OmniboxEverywhereController controller;
+    controller.SetTargetProfile(profile_.get());
+
+    auto* status_icon = static_cast<FakeStatusIcon*>(
+        controller.background_mode_manager()->status_icon_for_testing());
+    ASSERT_NE(status_icon, nullptr);
+
+    const int count_before = status_icon->set_image_count();
+    SetDefaultSearchProvider(false);
+    const int count_after_other = status_icon->set_image_count();
+    EXPECT_GT(count_after_other, count_before);
+
+    SetDefaultSearchProvider(true);
+    EXPECT_GT(status_icon->set_image_count(), count_after_other);
+  }
+  TestingBrowserProcess::GetGlobal()->SetStatusTray(nullptr);
 }

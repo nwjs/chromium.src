@@ -232,7 +232,7 @@ TEST(WorldSafeV8ReferenceTest, CrossWorldBoundNativeGetterUsesSourceIncumbent) {
             isolate,
             [](const v8::FunctionCallbackInfo<v8::Value>& info) {
               auto* s =
-                  static_cast<State*>(info.DataV2().As<v8::External>()->Value(
+                  static_cast<State*>(info.Data().As<v8::External>()->Value(
                       v8::kExternalPointerTypeTagDefault));
               s->getter_called = true;
               s->incumbent_matched = info.GetIsolate()->GetIncumbentContext() ==
@@ -256,7 +256,7 @@ TEST(WorldSafeV8ReferenceTest, CrossWorldBoundNativeGetterUsesSourceIncumbent) {
             isolate,
             [](const v8::FunctionCallbackInfo<v8::Value>& info) {
               auto* s =
-                  static_cast<State*>(info.DataV2().As<v8::External>()->Value(
+                  static_cast<State*>(info.Data().As<v8::External>()->Value(
                       v8::kExternalPointerTypeTagDefault));
               s->ref.GetAcrossWorld(s->target_state);
             },

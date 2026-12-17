@@ -14,8 +14,6 @@ source_set("media_gallery_util") {
     "local_media_data_source_factory.h",
     "media_parser_provider.cc",
     "media_parser_provider.h",
-    "safe_audio_video_checker.cc",
-    "safe_audio_video_checker.h",
     "safe_media_metadata_parser.cc",
     "safe_media_metadata_parser.h",
   ]
@@ -39,4 +37,18 @@ source_set("media_gallery_util") {
       "//third_party/ffmpeg:ffmpeg_features",
     ]
   }
+}
+
+source_set("unit_tests") {
+  testonly = true
+  sources = [
+    "local_media_data_source_factory_unittest.cc",
+    "safe_media_metadata_parser_unittest.cc",
+  ]
+  deps = [
+    ":media_gallery_util",
+    "//base/test:test_support",
+    "//media:media_buildflags",
+    "//testing/gtest",
+  ]
 }

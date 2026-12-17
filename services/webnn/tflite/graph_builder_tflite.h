@@ -33,7 +33,7 @@
 #include "services/webnn/webnn_utils.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #include "third_party/flatbuffers/src/include/flatbuffers/flatbuffers.h"
-#include "third_party/tflite/src/tensorflow/compiler/mlir/lite/schema/schema_generated.h"
+#include "third_party/tflite/src/tensorflow/lite/schema/schema_generated.h"
 
 #if BUILDFLAG(WEBNN_USE_LITERT)
 #include "third_party/litert/src/litert/cc/litert_options.h"
@@ -832,25 +832,35 @@ class GraphBuilderTflite final {
 
   base::expected<OperatorOffset, std::string> SerializeInstanceNormalization(
       const mojom::InstanceNormalization& instance_normalization);
+  bool CanSerializeInstanceNormalizationAsComposite(
+      const mojom::InstanceNormalization& instance_normalization);
+  // Emits an `odml.group_norm` composite with `num_groups == channels`, which
+  // ML Drift lowers to a dedicated group-size-1 kernel for instance norm.
+  base::expected<OperatorOffset, std::string>
+  SerializeInstanceNormalizationAsComposite(
+      const mojom::InstanceNormalization& instance_normalization);
   base::expected<OperatorOffset, std::string> SerializeLayerNormalization(
+      const mojom::LayerNormalization& layer_normalization);
+  bool CanSerializeLayerNormalizationAsComposite(
       const mojom::LayerNormalization& layer_normalization);
   // Emits a `BuiltinOperator_STABLEHLO_COMPOSITE` operator named
   // `odml.group_norm` with `sub_type = 1` (LayerNorm), which LiteRT lowers to
-  // the fused ML Drift `layer_norm` kernel. Returns `std::nullopt` if the
-  // operation doesn't meet the kernel's preconditions, in which case the
-  // caller should fall back to emulating layer normalization with primitives.
-  std::optional<OperatorOffset> SerializeLayerNormalizationAsComposite(
+  // the fused ML Drift `layer_norm` kernel.
+  base::expected<OperatorOffset, std::string>
+  SerializeLayerNormalizationAsComposite(
       const mojom::LayerNormalization& layer_normalization);
-  // Appends a decomposition subgraph for layer normalization (innermost axis,
-  // primitive operators) and returns its subgraph index, which composite
-  // operators reference as a fallback when no delegate claims them.
+  // Appends a primitive-op decomposition subgraph over `reduction_axes` and
+  // returns its index, used as the composite's fallback when undelegated. The
+  // subgraph signature is `[input, scale?, bias?] -> [output]`.
   base::expected<int32_t, std::string>
-  SerializeLayerNormalizationDecompositionSubgraph(
+  SerializeNormalizationDecompositionSubgraph(
       base::span<const int32_t> input_dimensions,
+      base::span<const int32_t> reduction_axes,
       ::tflite::TensorType tensor_type,
       float epsilon,
       bool has_scale,
-      bool has_bias);
+      bool has_bias,
+      std::string_view subgraph_name);
   base::expected<OperatorOffset, std::string> SerializeLeakyRelu(
       const mojom::LeakyRelu& leaky_relu);
   base::expected<OperatorOffset, std::string> SerializeLinear(
@@ -865,7 +875,7 @@ class GraphBuilderTflite final {
       const mojom::LstmCell& lstm_cell);
   base::expected<OperatorOffset, std::string> SerializeMatmul(
       const mojom::Matmul& matmul);
-  base::expected<OperatorOffset, std::string> SerializePad(
+  base::expected<std::optional<OperatorOffset>, std::string> SerializePad(
       const mojom::Pad& pad);
   base::expected<OperatorOffset, std::string> SerializePool2d(
       const mojom::Pool2d& pool2d);

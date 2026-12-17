@@ -16,7 +16,6 @@
 #import "base/test/task_environment.h"
 #import "base/threading/thread_restrictions.h"
 #import "components/password_manager/core/browser/remote_actor/remote_actor_credential_sharing_result.h"
-#import "components/password_manager/core/common/remote_actor/remote_actor_features.h"
 #import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/identity_manager/identity_test_utils.h"
 #import "components/supervised_user/test_support/kids_chrome_management_test_utils.h"
@@ -149,8 +148,8 @@ class SceneControllerTest : public PlatformTest {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         IdentityManagerFactory::GetInstance(),
-        base::BindRepeating(IdentityTestEnvironmentBrowserStateAdaptor::
-                                BuildIdentityManagerForTests));
+        base::BindOnce(&IdentityTestEnvironmentBrowserStateAdaptor::
+                           BuildIdentityManagerForTests));
     builder.AddTestingFactory(
         SendTabToSelfSyncServiceFactory::GetInstance(),
         SendTabToSelfSyncServiceFactory::GetDefaultFactory());
@@ -179,7 +178,7 @@ class SceneControllerTest : public PlatformTest {
         tab_groups::TabGroupSyncServiceFactory::GetInstance(),
         tab_groups::TabGroupSyncServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestSyncService));
+                              base::BindOnce(&CreateTestSyncService));
     builder.SetSharedURLLoaderFactory(
         test_loader_factory_.GetSafeWeakWrapper());
     profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
@@ -192,15 +191,7 @@ class SceneControllerTest : public PlatformTest {
     mock_gemini_handler_ = OCMProtocolMock(@protocol(GeminiCommands));
     mock_scene_sign_in_handler_ =
         OCMProtocolMock(@protocol(SceneSignInCommands));
-    CommandDispatcher* dispatcher = browser_->GetCommandDispatcher();
-    [dispatcher startDispatchingToTarget:mock_scene_handler_
-                             forProtocol:@protocol(SceneCommands)];
-    [dispatcher startDispatchingToTarget:mock_settings_handler_
-                             forProtocol:@protocol(SettingsCommands)];
-    [dispatcher startDispatchingToTarget:mock_gemini_handler_
-                             forProtocol:@protocol(GeminiCommands)];
-    [dispatcher startDispatchingToTarget:mock_scene_sign_in_handler_
-                             forProtocol:@protocol(SceneSignInCommands)];
+    RegisterMockSceneHandlers(browser_.get());
 
     LayoutGuideSceneAgent* layout_guide_scene_agent =
         [[LayoutGuideSceneAgent alloc] init];
@@ -210,18 +201,17 @@ class SceneControllerTest : public PlatformTest {
         [[IncognitoReauthSceneAgent alloc] init];
     [scene_state_ addAgent:reauth_agent];
 
-    BrowserCommandEndpoints command_endpoints = {
-        .sceneEndpoint = mock_scene_handler_,
-        .settingsEndpoint = mock_settings_handler_,
-        .geminiEndpoint = mock_gemini_handler_,
-        .sceneSignInEndpoint = mock_scene_sign_in_handler_,
-    };
-    scene_controller_.browserLifecycleManager =
+    BrowserLifecycleManager* browser_lifecycle_manager =
         [[BrowserLifecycleManager alloc] initWithProfile:profile_.get()
-                                              sceneState:scene_state_
-                                        commandEndpoints:command_endpoints];
-    [scene_controller_
-            .browserLifecycleManager createMainCoordinatorAndInterface];
+                                              sceneState:scene_state_];
+    scene_controller_.browserLifecycleManager = browser_lifecycle_manager;
+    // The scene handlers must be registered before the BrowserCoordinators
+    // start, as they resolve them on start.
+    Browser* main_browser = browser_lifecycle_manager.mainBrowser;
+    RegisterMockSceneHandlers(main_browser);
+    RegisterMockSceneHandlers(main_browser->GetInactiveBrowser());
+    RegisterMockSceneHandlers(browser_lifecycle_manager.incognitoBrowser);
+    [browser_lifecycle_manager createMainCoordinatorAndInterface];
 
     scene_controller_.browser = browser_.get();
     scene_controller_.profile = profile_.get();
@@ -240,6 +230,19 @@ class SceneControllerTest : public PlatformTest {
     SetProfileStateInitStage(profile_state, init_stage);
     profile_state.profile = profile_.get();
     return profile_state;
+  }
+
+  // Registers the mock scene-level command handlers on `browser`'s dispatcher.
+  void RegisterMockSceneHandlers(Browser* browser) {
+    CommandDispatcher* dispatcher = browser->GetCommandDispatcher();
+    [dispatcher startDispatchingToTarget:mock_scene_handler_
+                             forProtocol:@protocol(SceneCommands)];
+    [dispatcher startDispatchingToTarget:mock_settings_handler_
+                             forProtocol:@protocol(SettingsCommands)];
+    [dispatcher startDispatchingToTarget:mock_gemini_handler_
+                             forProtocol:@protocol(GeminiCommands)];
+    [dispatcher startDispatchingToTarget:mock_scene_sign_in_handler_
+                             forProtocol:@protocol(SceneSignInCommands)];
   }
 
   // Mock & stub a WrangledBrowser object.
@@ -820,6 +823,26 @@ TEST_F(SceneControllerTest,
   FirstRun::ClearStateForTesting();
 }
 
+// Tests that no NTP is opened on activation when the scene was opened with an
+// external intent in the new startup flow.
+TEST_F(SceneControllerTest, NoNTPOnActivationWithExternalIntentInNewFlow) {
+  scoped_feature_list_.Reset();
+  scoped_feature_list_.InitAndEnableFeature(kEnableNewStartupFlow);
+  SaveEnableNewStartupFlowForNextStart();
+  ResetEnableNewStartupFlowEnabledForTesting();
+
+  EXPECT_TRUE(
+      [scene_controller_ shouldOpenNTPTabOnActivationOfBrowser:browser_.get()]);
+  scene_state_.startupHadExternalIntent = YES;
+  EXPECT_FALSE(
+      [scene_controller_ shouldOpenNTPTabOnActivationOfBrowser:browser_.get()]);
+
+  // Restores the legacy startup flow for the next tests.
+  scoped_feature_list_.Reset();
+  scoped_feature_list_.InitAndDisableFeature(kEnableNewStartupFlow);
+  SaveEnableNewStartupFlowForNextStart();
+}
+
 // Tests that `dismissModalsAndMaybeOpenSelectedTabInMode:` uses
 // `GeminiDismissalBehavior::kDefault` by default.
 TEST_F(SceneControllerTest, TestDismissModalsForTabOpeningUsesDefaultGemini) {
@@ -1007,170 +1030,5 @@ TEST_F(
   [mock_application stopMocking];
   DeleteRemoteActorSharedSymmetricKeyForTesting(
       nil, kRemoteActorKeychainAccount, kRemoteActorKeychainService);
-}
-
-// Tests that when `kRemoteActorCredentialSharingSaveNewCredential` is disabled,
-// incoming requests with `new_credential_options` are ignored without calling
-// `SceneCommands` or opening a Gemini callback URL.
-TEST_F(SceneControllerTest,
-       RemoteActorCredentialSharingIgnoresNewCredentialWhenSaveFlagDisabled) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(
-      password_manager::features::
-          kRemoteActorCredentialSharingSaveNewCredential);
-
-  base::File::Error file_error;
-  FirstRun::RemoveSentinel();
-  FirstRun::CreateSentinel(&file_error);
-  FirstRun::LoadSentinelInfo();
-  FirstRun::ClearStateForTesting();
-
-  MakePrimaryAccountAvailable("user@example.com");
-  CoreAccountInfo primary_account = GetIdentityManager()->GetPrimaryAccountInfo(
-      signin::ConsentLevel::kSignin);
-
-  AppStartupParameters* startup_params = [[AppStartupParameters alloc]
-       initWithExternalURL:GURL()
-               completeURL:GURL()
-           applicationMode:ApplicationModeForTabOpening::UNDETERMINED
-      forceApplicationMode:NO];
-  RemoteActorRequest actor_request;
-  actor_request.request.emplace();
-  actor_request.request->set_task_id("task-123");
-  actor_request.request->set_gaia_id(primary_account.gaia.ToString());
-  actor_request.request->set_domain("https://example.com");
-  actor_request.request->mutable_new_credential_options()->set_username(
-      "new_user@example.com");
-  actor_request.request->mutable_new_credential_options()->set_password(
-      "new_secret");
-  startup_params.remoteActorRequest = actor_request;
-  [connection_information_ setStartupParameters:startup_params];
-
-  id mock_application = OCMClassMock([UIApplication class]);
-  OCMStub([mock_application sharedApplication]).andReturn(mock_application);
-  OCMReject([mock_application openURL:[OCMArg any]
-                              options:[OCMArg any]
-                    completionHandler:[OCMArg any]]);
-  [[[mock_scene_handler_ reject] ignoringNonObjectArgs]
-      showRemoteActorCredentialBottomSheetWithRequest:*actor_request.request];
-
-  ProceduralBlock action = [scene_controller_
-      completionBlockForTriggeringAction:REMOTE_ACTOR_CREDENTIAL_SHARING];
-  ASSERT_NE(action, nil);
-  action();
-
-  EXPECT_OCMOCK_VERIFY(mock_scene_handler_);
-  EXPECT_OCMOCK_VERIFY(mock_application);
-  [mock_application stopMocking];
-  FirstRun::RemoveSentinel();
-  FirstRun::ClearStateForTesting();
-}
-
-// Tests that when `kRemoteActorCredentialSharingSaveNewCredential` is enabled,
-// requests with `new_credential_options` dispatch `SceneCommands`.
-TEST_F(SceneControllerTest,
-       RemoteActorCredentialSharingDispatchesNewCredentialWhenSaveFlagEnabled) {
-  base::test::ScopedFeatureList scoped_feature_list(
-      password_manager::features::
-          kRemoteActorCredentialSharingSaveNewCredential);
-
-  base::File::Error file_error;
-  FirstRun::RemoveSentinel();
-  FirstRun::CreateSentinel(&file_error);
-  FirstRun::LoadSentinelInfo();
-  FirstRun::ClearStateForTesting();
-
-  MakePrimaryAccountAvailable("user@example.com");
-  CoreAccountInfo primary_account = GetIdentityManager()->GetPrimaryAccountInfo(
-      signin::ConsentLevel::kSignin);
-
-  AppStartupParameters* startup_params = [[AppStartupParameters alloc]
-       initWithExternalURL:GURL()
-               completeURL:GURL()
-           applicationMode:ApplicationModeForTabOpening::UNDETERMINED
-      forceApplicationMode:NO];
-  RemoteActorRequest actor_request;
-  actor_request.request.emplace();
-  actor_request.request->set_task_id("task-123");
-  actor_request.request->set_gaia_id(primary_account.gaia.ToString());
-  actor_request.request->set_domain("https://example.com");
-  actor_request.request->mutable_new_credential_options()->set_username(
-      "new_user@example.com");
-  actor_request.request->mutable_new_credential_options()->set_password(
-      "new_secret");
-  startup_params.remoteActorRequest = actor_request;
-  [connection_information_ setStartupParameters:startup_params];
-
-  id mock_application = OCMClassMock([UIApplication class]);
-  OCMStub([mock_application sharedApplication]).andReturn(mock_application);
-  OCMReject([mock_application openURL:[OCMArg any]
-                              options:[OCMArg any]
-                    completionHandler:[OCMArg any]]);
-  [[[mock_scene_handler_ expect] ignoringNonObjectArgs]
-      showRemoteActorCredentialBottomSheetWithRequest:*actor_request.request];
-
-  ProceduralBlock action = [scene_controller_
-      completionBlockForTriggeringAction:REMOTE_ACTOR_CREDENTIAL_SHARING];
-  ASSERT_NE(action, nil);
-  action();
-
-  EXPECT_OCMOCK_VERIFY(mock_scene_handler_);
-  EXPECT_OCMOCK_VERIFY(mock_application);
-  [mock_application stopMocking];
-  FirstRun::RemoveSentinel();
-  FirstRun::ClearStateForTesting();
-}
-
-// Tests that disabling `kRemoteActorCredentialSharingSaveNewCredential` does
-// not block existing-credential requests without `new_credential_options`.
-TEST_F(
-    SceneControllerTest,
-    RemoteActorCredentialSharingDispatchesExistingCredentialWhenSaveFlagDisabled) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(
-      password_manager::features::
-          kRemoteActorCredentialSharingSaveNewCredential);
-
-  base::File::Error file_error;
-  FirstRun::RemoveSentinel();
-  FirstRun::CreateSentinel(&file_error);
-  FirstRun::LoadSentinelInfo();
-  FirstRun::ClearStateForTesting();
-
-  MakePrimaryAccountAvailable("user@example.com");
-  CoreAccountInfo primary_account = GetIdentityManager()->GetPrimaryAccountInfo(
-      signin::ConsentLevel::kSignin);
-
-  AppStartupParameters* startup_params = [[AppStartupParameters alloc]
-       initWithExternalURL:GURL()
-               completeURL:GURL()
-           applicationMode:ApplicationModeForTabOpening::UNDETERMINED
-      forceApplicationMode:NO];
-  RemoteActorRequest actor_request;
-  actor_request.request.emplace();
-  actor_request.request->set_task_id("task-123");
-  actor_request.request->set_gaia_id(primary_account.gaia.ToString());
-  actor_request.request->set_domain("https://example.com");
-  startup_params.remoteActorRequest = actor_request;
-  [connection_information_ setStartupParameters:startup_params];
-
-  id mock_application = OCMClassMock([UIApplication class]);
-  OCMStub([mock_application sharedApplication]).andReturn(mock_application);
-  OCMReject([mock_application openURL:[OCMArg any]
-                              options:[OCMArg any]
-                    completionHandler:[OCMArg any]]);
-  [[[mock_scene_handler_ expect] ignoringNonObjectArgs]
-      showRemoteActorCredentialBottomSheetWithRequest:*actor_request.request];
-
-  ProceduralBlock action = [scene_controller_
-      completionBlockForTriggeringAction:REMOTE_ACTOR_CREDENTIAL_SHARING];
-  ASSERT_NE(action, nil);
-  action();
-
-  EXPECT_OCMOCK_VERIFY(mock_scene_handler_);
-  EXPECT_OCMOCK_VERIFY(mock_application);
-  [mock_application stopMocking];
-  FirstRun::RemoveSentinel();
-  FirstRun::ClearStateForTesting();
 }
 }  // namespace

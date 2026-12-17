@@ -17,7 +17,7 @@ import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.hamcrest.CoreMatchers.allOf;
 import static org.hamcrest.CoreMatchers.is;
 
-import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
 
 import android.view.View;
 
@@ -54,6 +54,8 @@ import org.chromium.chrome.browser.sync.FakeSyncServiceImpl;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.chrome.browser.sync.SyncTestRule;
 import org.chromium.chrome.test.ChromeJUnit4RunnerDelegate;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.util.ChromeRenderTestRule;
 import org.chromium.chrome.test.util.browser.signin.SigninTestRule;
 import org.chromium.components.signin.SigninFeatures;
@@ -81,6 +83,9 @@ public class AccountManagementFragmentTest {
                     new ParameterSet().value(false).name("withAccountManagerFacadeSource"),
                     new ParameterSet().value(true).name("withIdentityManagerSource"));
 
+    private final FreshCtaTransitTestRule mCtaTestRule =
+            ChromeTransitTestRules.freshChromeTabbedActivityRule();
+
     private final SyncTestRule mSyncTestRule = new SyncTestRule();
     private static final int RENDER_TEST_REVISION = 4;
 
@@ -94,7 +99,7 @@ public class AccountManagementFragmentTest {
             new SettingsTestRule<>(AccountManagementFragment.class);
 
     // SettingsActivity has to be finished before the outer CTA can be finished or trying to finish
-    // CTA won't work (SyncTestRule extends CTARule).
+    // CTA won't work.
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     public final TestRule mFeatureOverridesRule =
@@ -113,6 +118,7 @@ public class AccountManagementFragmentTest {
     public final RuleChain mRuleChain =
             RuleChain.outerRule(mFeatureOverridesRule)
                     .around(mSyncTestRule)
+                    .around(mCtaTestRule)
                     .around(mSettingsTestRule);
 
     @Rule
@@ -126,6 +132,7 @@ public class AccountManagementFragmentTest {
 
     @Before
     public void setUp() {
+        mCtaTestRule.startOnBlankPage();
         mFakeSyncService = overrideSyncService();
     }
 
@@ -136,7 +143,7 @@ public class AccountManagementFragmentTest {
         mSyncTestRule.setUpAccountAndSignInForTesting();
         mSettingsTestRule.startSettingsActivity();
         View view = mSettingsTestRule.getFragment().getView();
-        onViewWaiting(allOf(is(view), isDisplayed()));
+        waitForView(is(view));
         mRenderTestRule.render(view, "account_management_fragment_view");
     }
 
@@ -148,7 +155,7 @@ public class AccountManagementFragmentTest {
         mSyncTestRule.getSigninTestRule().addAccountThenSignin(TestAccounts.ACCOUNT2);
         mSettingsTestRule.startSettingsActivity();
         View view = mSettingsTestRule.getFragment().getView();
-        onViewWaiting(allOf(is(view), isDisplayed()));
+        waitForView(is(view));
         mRenderTestRule.render(view, "account_management_fragment_signed_in_account_on_top");
     }
 
@@ -175,7 +182,7 @@ public class AccountManagementFragmentTest {
                 });
         ThreadUtils.runOnUiThreadBlocking(mSettingsTestRule.getFragment()::update);
         View view = mSettingsTestRule.getFragment().getView();
-        onViewWaiting(allOf(is(view), isDisplayed()));
+        waitForView(is(view));
         onView(
                         allOf(
                                 isDescendantOfA(withId(R.id.preferences_detail)),
@@ -206,7 +213,7 @@ public class AccountManagementFragmentTest {
                 });
         ThreadUtils.runOnUiThreadBlocking(mSettingsTestRule.getFragment()::update);
         View view = mSettingsTestRule.getFragment().getView();
-        onViewWaiting(allOf(is(view), isDisplayed()));
+        waitForView(is(view));
         onView(withText(accountInfo.getEmail())).check(doesNotExist());
         onView(
                         allOf(
@@ -233,7 +240,7 @@ public class AccountManagementFragmentTest {
                             .hasProfileDataForTesting(primarySupervisedAccount.getId());
                 });
         View view = mSettingsTestRule.getFragment().getView();
-        onViewWaiting(allOf(is(view), isDisplayed()));
+        waitForView(is(view));
         mRenderTestRule.render(
                 view,
                 "account_management_fragment_for_child_account_with_add_account_for_supervised_"
@@ -260,7 +267,7 @@ public class AccountManagementFragmentTest {
                             .hasProfileDataForTesting(primarySupervisedAccount.getId());
                 });
         View view = mSettingsTestRule.getFragment().getView();
-        onViewWaiting(allOf(is(view), isDisplayed()));
+        waitForView(is(view));
         mRenderTestRule.render(
                 view,
                 "account_management_fragment_for_child_and_edu_accounts_with_add_account_for_"
@@ -310,7 +317,7 @@ public class AccountManagementFragmentTest {
         mSyncTestRule.setUpAccountAndSignInForTesting();
         mSettingsTestRule.startSettingsActivity();
 
-        onViewWaiting(allOf(is(mSettingsTestRule.getFragment().getView()), isDisplayed()));
+        waitForView(is(mSettingsTestRule.getFragment().getView()));
         onView(withId(R.id.signin_settings_card)).check(doesNotExist());
         watchIdentityErrorCardShownHistogram.assertExpected();
     }

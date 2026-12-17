@@ -57,6 +57,9 @@ const AccessPoint kAccessPointsThatSupportUserAction[] = {
     AccessPoint::kIndigo,
     AccessPoint::kSkills,
     AccessPoint::kPasswordManagerCard,
+    AccessPoint::kOtherDeviceTabsMenu,
+    AccessPoint::kAccountSwitchingPromo,
+    AccessPoint::kProfileMenuSwitchAccount,
 };
 
 const AccessPoint kAccessPointsThatSupportImpression[] = {
@@ -279,6 +282,12 @@ class SigninMetricsTest : public ::testing::Test {
         return "PasswordManagerCard";
       case AccessPoint::kEnterpriseProxy:
         return "EnterpriseProxy";
+      case AccessPoint::kOtherDeviceTabsMenu:
+        return "OtherDeviceTabsMenu";
+      case AccessPoint::kAccountSwitchingPromo:
+        return "AccountSwitchingPromo";
+      case AccessPoint::kProfileMenuSwitchAccount:
+        return "ProfileMenuSwitchAccount";
     }
   }
 };
@@ -375,6 +384,16 @@ TEST(LogSigninFunnelEventTest, RecordsHistogramForSupportedAccessPoint) {
                        SigninFunnelEvent::kPromoShownWithAccount);
   LogSigninFunnelEvent(AccessPoint::kFullscreenSigninPromo,
                        SigninFunnelEvent::kPromoShownNoAccount);
+  LogSigninFunnelEvent(AccessPoint::kBookmarkManager,
+                       SigninFunnelEvent::kSigninButtonClicked);
+  LogSigninFunnelEvent(AccessPoint::kNtpFeedTopPromo,
+                       SigninFunnelEvent::kChooseOtherAccountClicked);
+  LogSigninFunnelEvent(AccessPoint::kRecentTabs,
+                       SigninFunnelEvent::kSigninDeclinedButtonClicked);
+  LogSigninFunnelEvent(AccessPoint::kSettingsAutofillAndPasswords,
+                       SigninFunnelEvent::kPromoShownWithAccount);
+  LogSigninFunnelEvent(AccessPoint::kWebSignin,
+                       SigninFunnelEvent::kPromoShownNoAccount);
 
   histogram_tester.ExpectUniqueSample("Signin.SigninFunnel.StartPage",
                                       SigninFunnelEvent::kPromoShownWithAccount,
@@ -383,12 +402,30 @@ TEST(LogSigninFunnelEventTest, RecordsHistogramForSupportedAccessPoint) {
       "Signin.SigninFunnel.FullscreenSigninPromo",
       SigninFunnelEvent::kPromoShownNoAccount,
       /*expected_bucket_count=*/1);
-  EXPECT_EQ(2, histogram_tester.GetTotalCountForPrefix("Signin.SigninFunnel."));
+  histogram_tester.ExpectUniqueSample("Signin.SigninFunnel.BookmarkManager",
+                                      SigninFunnelEvent::kSigninButtonClicked,
+                                      /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninFunnel.NtpFeedTopPromo",
+      SigninFunnelEvent::kChooseOtherAccountClicked,
+      /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninFunnel.RecentTabs",
+      SigninFunnelEvent::kSigninDeclinedButtonClicked,
+      /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninFunnel.SettingsAutofillAndPasswords",
+      SigninFunnelEvent::kPromoShownWithAccount,
+      /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample("Signin.SigninFunnel.WebSignin",
+                                      SigninFunnelEvent::kPromoShownNoAccount,
+                                      /*expected_bucket_count=*/1);
+  EXPECT_EQ(7, histogram_tester.GetTotalCountForPrefix("Signin.SigninFunnel."));
 }
 
 TEST(LogSigninFunnelEventTest, ChecksForUnsupportedAccessPoint) {
   EXPECT_CHECK_DEATH(LogSigninFunnelEvent(
-      AccessPoint::kSettings, SigninFunnelEvent::kPromoShownWithAccount));
+      AccessPoint::kPasswordBubble, SigninFunnelEvent::kPromoShownWithAccount));
 }
 
 }  // namespace

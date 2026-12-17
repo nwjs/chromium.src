@@ -9,6 +9,7 @@
 #include <string_view>
 #include <utility>
 
+#include "base/containers/to_vector.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -19,6 +20,7 @@
 #include "build/build_config.h"
 #include "components/viz/common/gpu/context_provider.h"
 #include "device/vr/openxr/exit_xr_present_reason.h"
+#include "device/vr/openxr/fb/openxr_frame_rate_handler_fb.h"
 #include "device/vr/openxr/openxr_api_wrapper.h"
 #include "device/vr/openxr/openxr_input_helper.h"
 #include "device/vr/openxr/openxr_util.h"
@@ -97,6 +99,7 @@ void OpenXrRenderLoop::ExitPresent(ExitXrPresentReason reason) {
   presentation_receiver_.reset();
   frame_data_receiver_.reset();
   layer_manager_receiver_.reset();
+  frame_rate_controller_receiver_.reset();
   submit_client_.reset();
 
   pending_frame_.reset();
@@ -294,6 +297,7 @@ void OpenXrRenderLoop::CleanUp() {
   presentation_receiver_.reset();
   frame_data_receiver_.reset();
   layer_manager_receiver_.reset();
+  frame_rate_controller_receiver_.reset();
   overlay_receiver_.reset();
   overlay_submit_callback_.Reset();
   pending_overlay_pose_callback_.Reset();
@@ -420,10 +424,7 @@ void OpenXrRenderLoop::StartRuntimeFinish(
   }
   session->submit_frame_sink = std::move(submit_frame_sink);
 
-  const auto& enabled_features = openxr_->GetEnabledFeatures();
-  session->enabled_features.insert(session->enabled_features.end(),
-                                   enabled_features.begin(),
-                                   enabled_features.end());
+  session->enabled_features = base::ToVector(openxr_->GetEnabledFeatures());
 
   session->device_config = device::mojom::XRSessionDeviceConfig::New();
   session->device_config->enable_anti_aliasing =
@@ -433,6 +434,15 @@ void OpenXrRenderLoop::StartRuntimeFinish(
   session->device_config->views = openxr_->GetDefaultViews();
   if (auto* depth = openxr_->GetDepthSensor(); depth) {
     session->device_config->depth_configuration = depth->GetDepthConfig();
+  }
+  if (auto* frame_rate_handler = openxr_->GetFrameRateHandler()) {
+    session->device_config->frame_rate = frame_rate_handler->frame_rate();
+    if (!frame_rate_handler->supported_frame_rates().empty()) {
+      session->device_config->supported_frame_rates =
+          frame_rate_handler->supported_frame_rates();
+      session->frame_rate_controller =
+          frame_rate_controller_receiver_.BindNewPipeAndPassRemote();
+    }
   }
   if (graphics_binding_->SupportsLayers()) {
     session->device_config->max_render_layers =
@@ -801,6 +811,8 @@ mojom::XRFrameDataPtr OpenXrRenderLoop::GetNextFrameData() {
   const XrTime frame_time = openxr_->GetPredictedDisplayTime();
 
   frame_data->time_delta = base::Nanoseconds(frame_time);
+  frame_data->predicted_display_time = OpenXrApiWrapper::XrTimeToTimeTicks(
+      instance_, *extension_helper_, frame_time);
   frame_data->render_info->views = openxr_->GetViews();
 
   // Unless we are fully synchronized/visible we shouldn't report input state.
@@ -809,6 +821,10 @@ mojom::XRFrameDataPtr OpenXrRenderLoop::GetNextFrameData() {
   }
 
   frame_data->render_info->mojo_from_viewer = openxr_->GetViewerPose();
+
+  if (auto* frame_rate_handler = openxr_->GetFrameRateHandler()) {
+    frame_data->frame_rate = frame_rate_handler->frame_rate();
+  }
 
   UpdateStageParameters();
 
@@ -1003,6 +1019,7 @@ void OpenXrRenderLoop::StopRuntime() {
   // Need to destroy the graphics binding after the OpenXrApiWrapper, which
   // depends on it.
   graphics_binding_.reset();
+  fence_helper_.reset();
   context_provider_.reset();
 }
 
@@ -1067,8 +1084,8 @@ void OpenXrRenderLoop::SubmitFrameDrawnIntoTexture(
   // supports_gpu_fence_ was established once in OnContextProviderCreated().
   if (supports_gpu_fence_) {
     gpu::ClientSharedImage::CreateGpuFenceForSyncTokens(
-        std::move(shared_images), std::move(combined_sync_tokens), gl,
-        context_provider_->ContextSupport(),
+        std::move(shared_images), std::move(combined_sync_tokens),
+        fence_helper_.get(), context_provider_->ContextSupport(),
         base::BindOnce(&OpenXrRenderLoop::OnWebXrTokenSignaled,
                        weak_ptr_factory_.GetWeakPtr(), frame_index, layer_ids));
     return;
@@ -1311,6 +1328,27 @@ void OpenXrRenderLoop::SetEnabledCompositionLayers(
       context_provider_->SharedImageInterface());
 }
 
+void OpenXrRenderLoop::UpdateTargetFrameRate(
+    float rate,
+    UpdateTargetFrameRateCallback callback) {
+  // The handler is gone if the runtime has already ended the session.
+  OpenXrFrameRateHandlerFb* frame_rate_handler = openxr_->GetFrameRateHandler();
+  if (!frame_rate_handler) {
+    std::move(callback).Run();
+    return;
+  }
+  if (!std::ranges::contains(frame_rate_handler->supported_frame_rates(),
+                             rate)) {
+    frame_rate_controller_receiver_.ReportBadMessage(
+        "Frame rate is not supported.");
+    return;
+  }
+  // Don't wait for a switch, which may never come. GetNextFrameData()
+  // reports it if it does.
+  frame_rate_handler->RequestFrameRate(rate);
+  std::move(callback).Run();
+}
+
 void OpenXrRenderLoop::CreateAnchor(
     mojom::XRNativeOriginInformationPtr native_origin_information,
     const device::Pose& native_origin_from_anchor,
@@ -1386,8 +1424,9 @@ void OpenXrRenderLoop::OnContextLostCallback(
   DCHECK(task_runner()->BelongsToCurrentThread());
   DCHECK_EQ(context_provider_, nullptr);
 
-  // Context providers are required to be released on the context thread they
-  // were bound to.
+  // The textures belong to the lost context. Context providers are required to
+  // be released on the context thread they were bound to.
+  fence_helper_.reset();
   lost_context_provider.reset();
 
   if (graphics_binding_ && graphics_binding_->RequiresSharedImages()) {
@@ -1457,6 +1496,8 @@ void OpenXrRenderLoop::OnContextProviderCreated(
 
   context_provider->AddObserver(this);
   context_provider_ = std::move(context_provider);
+  fence_helper_ = std::make_unique<gpu::SharedImageFenceHelper>(
+      context_provider_->ContextGL());
 
   // GL_CHROMIUM_gpu_fence (EGL_ANDROID_native_fence_sync) is a fixed property
   // of this context, so query it once here. Requesting a fence without it

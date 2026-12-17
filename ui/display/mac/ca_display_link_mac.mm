@@ -21,6 +21,7 @@
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
+#include "base/memory/safety_checks.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
@@ -45,6 +46,50 @@ CGEventRef CGEventCreateNextEvent(CGSConnectionID connection_id);
 // `framework_dirs = [ "$mac_sdk_path/System/Library/PrivateFrameworks" ]` is
 // added to //ui/display/BUILD.gn to link SkyLight.framework. Remove this
 // private framework dependency after Apple provides a public API for this.
+/*!
+    @function   SLSGetDisplayLink
+    @abstract   Vends a CADisplayLink synchronized to a specific display's
+   refresh timing.
+    @discussion
+        Resolves the given CGSDisplayID to its underlying Display timing
+        source and returns a CADisplayLink bound to that display, rather than
+        the default main-display link. This allows a client to receive frame
+        callbacks paced to the vsync of a specific screen, which matters on
+        multi-display or single setups where screens may run at different
+        refresh rates. (VFR/VRR)
+
+        The underlying Display for a given displayID is created lazily
+        and cached per-client; repeated calls for the same displayID reuse the
+        same timing source. The display map is invalidated/refreshed on
+        display reconfiguration and on wake (kCGSDisplayDidWake).
+
+        This call is a factory only, it does not schedule the returned link on
+        a run loop. Callers are responsible for calling -addToRunLoop:forMode:
+        (or equivalent) themselves, and for invalidating the link when it's no
+        longer needed or when the target display changes.
+
+    @param  display_id
+        The CGSDisplayID of the display to synchronize with. Pass
+        CGSMainDisplayID() for the main display. If the display is not
+        currently online (see CGDisplayIsOnline), this call fails.
+
+    @param  target
+        The object that will receive the per-frame callback. Not retained
+        beyond what CADisplayLink itself retains.
+
+    @param  action
+        The selector invoked on target for each display refresh. Expected
+        signature: - (void)selectorName:(CADisplayLink *)displayLink.
+
+    @result
+        A new CADisplayLink instance bound to the requested display's timing,
+        or NULL if displayID is invalid/offline, or if display-link support is
+        unavailable on this platform configuration. Callers must check for
+        NULL before use.
+
+    @availability
+         Private, Unsupported
+*/
 CADisplayLink* SLSGetDisplayLink(CGDirectDisplayID display_id,
                                  id target,
                                  SEL action) API_AVAILABLE(macos(14.0));
@@ -225,8 +270,7 @@ void CADisplayLinkMac::RecordDisplayLinkCreationMetrics(
 
 // static
 scoped_refptr<DisplayLinkMac> CADisplayLinkMac::GetForDisplay(
-    CGDirectDisplayID display_id,
-    bool in_gpu_process) {
+    CGDirectDisplayID display_id) {
   if (@available(macos 14.0, *)) {
     TRACE_EVENT("gpu", "CADisplayLinkMac::GetForDisplay", "display_id",
                 display_id);
@@ -404,6 +448,11 @@ void WindowServerEventPumpThread::PumpWindowServerEvents() {
     TRACE_EVENT0("gpu",
                  "Start WindowServerEventPumpThread::PumpWindowServerEvents()");
   }
+
+  // TODO(crbug.com/587962535): Optimize and remove the exclusion by (1)
+  // splitting the function into multiple repeating tasks, or (2) calling the
+  // MiracleObject API to trigger a purge manually.
+  base::ScopedSafetyChecksExclusion excluded;
 
   CGSConnectionID connection_id = CGSMainConnectionID();
   // We haven't seen this happen in practice, but WebKit's implementation

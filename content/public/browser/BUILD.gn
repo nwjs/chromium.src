@@ -156,7 +156,6 @@ source_set("browser_sources") {
     "devtools_network_transaction_factory.h",
     "devtools_socket_factory.h",
     "digital_credentials_cross_device.h",
-    "digital_identity_interstitial_type.h",
     "digital_identity_provider.cc",
     "digital_identity_provider.h",
     "disallow_activation_reason.h",
@@ -280,6 +279,7 @@ source_set("browser_sources") {
     "navigation_throttle.cc",
     "navigation_throttle.h",
     "navigation_throttle_registry.h",
+    "navigation_ui_data.cc",
     "navigation_ui_data.h",
     "network_context_client_base.h",
     "network_quality_observer_factory.h",
@@ -359,7 +359,6 @@ source_set("browser_sources") {
     "process_visibility_util.h",
     "push_messaging_service.cc",
     "push_messaging_service.h",
-    "reduce_accept_language_controller_delegate.h",
     "reload_type.h",
     "render_frame_host.h",
     "render_frame_host_receiver_set.h",
@@ -389,6 +388,7 @@ source_set("browser_sources") {
     "scoped_authenticator_environment_for_testing.h",
     "screen_orientation_delegate.h",
     "screenlock_observer.h",
+    "script_tool_continuation.h",
     "secure_payment_confirmation_utils.cc",
     "secure_payment_confirmation_utils.h",
     "security_principal.h",
@@ -501,6 +501,8 @@ source_set("browser_sources") {
     "web_contents_capability_type.h",
     "web_contents_delegate.cc",
     "web_contents_delegate.h",
+    "web_contents_guard.cc",
+    "web_contents_guard.h",
     "web_contents_media_capture_id.cc",
     "web_contents_media_capture_id.h",
     "web_contents_observer.cc",
@@ -724,6 +726,7 @@ source_set("browser_sources") {
 
   if (is_win) {
     sources += [ "ax_inspect_factory_win.cc" ]
+    deps += [ "//components/app_launch_prefetch" ]
   }
 
   if (use_atk) {
@@ -794,10 +797,7 @@ if (is_android) {
   }
 
   java_cpp_enum("digital_identity_enum") {
-    sources = [
-      "digital_identity_interstitial_type.h",
-      "digital_identity_provider.h",
-    ]
+    sources = [ "digital_identity_provider.h" ]
   }
 
   java_cpp_enum("transfer_input_to_viz_result_enum") {

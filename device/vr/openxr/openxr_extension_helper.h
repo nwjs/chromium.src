@@ -84,9 +84,17 @@ struct OpenXrExtensionMethods {
   // Visibility Mask
   OPENXR_DECLARE_FN(xrGetVisibilityMaskKHR);
 
+  // Display refresh rate
+  OPENXR_DECLARE_FN(xrEnumerateDisplayRefreshRatesFB);
+  OPENXR_DECLARE_FN(xrGetDisplayRefreshRateFB);
+  OPENXR_DECLARE_FN(xrRequestDisplayRefreshRateFB);
+
 #if BUILDFLAG(IS_WIN)
   // Time
   OPENXR_DECLARE_FN(xrConvertWin32PerformanceCounterToTimeKHR);
+  OPENXR_DECLARE_FN(xrConvertTimeToWin32PerformanceCounterKHR);
+#else
+  OPENXR_DECLARE_FN(xrConvertTimeToTimespecTimeKHR);
 #endif
 
   // While these extensions don't need to be gated to a particular platform,

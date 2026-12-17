@@ -8,7 +8,7 @@ import copy
 import shlex
 import hashlib
 from pathlib import Path
-from typing import List, Dict, Set, Union, Iterable  # noqa: F401
+from typing import List, Dict, Set, Union
 
 import gn_utils
 import build.gn_helpers
@@ -793,34 +793,66 @@ def get_bindgen_flags(args: List[str]) -> List[str]:
     return bindgen_flags
 
 
-def _create_extract_rust_files_target(bindgen_module, blueprint, context):
-    module = soong_ast.create_module(
-        "cc_genrule",
-        bindgen_module.name + "__extract_rust_files",
-        f"Extract rust files from {bindgen_module.name}",
-        context,
-        is_test=bindgen_module._is_test,
-    )
-    module.srcs = [f":{bindgen_module.name}"]
-    module.cmd = [
-        f'for f in $(locations :{bindgen_module.name}); do',
-        'if [[ "$$f" == *.rs ]]; then',
-        'cp "$$f" $(out);',
-        'fi;',
-        'done',
+def _get_bindgen_cpp_std(
+    gn: gn_utils.GnParser,
+    target: gn_utils.GnParser.Target,
+    context: translation_context.TranslationContext,
+) -> str:
+    """Derives the C++ standard for a C++-mode `rust_bindgen` target from GN.
+
+    GN's `gn desc` only emits `cflags` and `cflags_cc` for binary targets, not
+    `action` targets (so `rust_bindgen_generator` actions keep unexpanded
+    `{{cflags_cc}}` placeholders in `args`). Inspect the target's direct C++
+    dependencies (unwrapping `group`s without pulling in transitive deps like
+    `libc++` which may build with a newer standard), and fall back to GN's
+    default C++ standard (`context.default_cpp_std`) if none specifies one.
+    """
+    direct_deps = set()
+    stack = [
+        dep for arch in target.get_archs().values() for dep in arch.direct_deps
     ]
-    module.out = [f"{bindgen_module.source_stem}.rs"]
-    module.device_supported = bindgen_module.device_supported
-    module.host_supported = bindgen_module.host_supported
-    module.host_cross_supported = bindgen_module.host_cross_supported
-    module.target['host'].compile_multilib = '64'
-    module.apex_available.add(common.tethering_apex)
-    blueprint.add_module(module)
-    return module
+    visited = set()
+    while stack:
+        dep_name = stack.pop()
+        if dep_name in visited or dep_name not in gn.all_targets:
+            continue
+        visited.add(dep_name)
+        dep = gn.get_target(dep_name)
+        if dep.type == 'group':
+            for arch in dep.get_archs().values():
+                stack.extend(arch.direct_deps)
+        else:
+            direct_deps.add(dep_name)
+
+    cpp_std = None
+    cpp_std_source = None
+    for dep_name in sorted(direct_deps):
+        dep = gn.get_target(dep_name)
+        if not dep.is_linker_unit_type():
+            continue
+        dep_cpp_std = get_target_cpp_std(dep)
+        if dep_cpp_std:
+            assert cpp_std is None or cpp_std == dep_cpp_std, (
+                "Found conflicting C++ standards across direct dependencies "
+                f"of rust_bindgen target {target.name}: "
+                f"{cpp_std_source} ({cpp_std}) vs {dep_name} ({dep_cpp_std})"
+            )
+            cpp_std = dep_cpp_std
+            cpp_std_source = dep_name
+
+    if cpp_std is None:
+        cpp_std = context.default_cpp_std
+    if cpp_std is None:
+        raise ValueError(
+            "Unable to determine C++ standard for rust_bindgen target "
+            f"{target.name} from GN."
+        )
+    return cpp_std
 
 
 def create_bindgen_module(
     blueprint: soong_ast.Blueprint,
+    gn: gn_utils.GnParser,
     target,
     module_name: str,
     is_test_target: bool,
@@ -852,10 +884,10 @@ def create_bindgen_module(
     module.crate_name = module_name
 
     if "c++" in target.common.args:
-        # This is defined in the rust_bindgen templates where "C++" will
-        # be added to the args if `cpp` field is defined. Soong depends
-        # on `cpp_std` field to identify that this is a C++ header.
-        module.cpp_std = common.CPP_VERSION
+        # Defined in the rust_bindgen templates where "-x c++" is added to args
+        # when `cpp = true`. Soong's `rust_bindgen` does not inherit
+        # `cc_defaults` and relies on `cpp_std` to switch `.h` parsing to C++.
+        module.cpp_std = _get_bindgen_cpp_std(gn, target, context)
 
     module.source_stem = get_bindgen_source_stem(target.common.outputs)
 
@@ -1058,6 +1090,11 @@ def _is_cflag_allowed(cflag):
             #   clang++-real: error: unknown argument: '-fno-lifetime-dse'
             # See https://crbug.com/484919839
             '-fno-lifetime-dse',
+            # Added in Chromium's Clang roll (https://crrev.com/c/8856010) and
+            # not yet recognized by Android's prebuilt Clang, causing:
+            #   clang++-real: error: unknown argument: '-fno-module-local-hints'
+            # See https://crbug.com/587906184
+            '-fno-module-local-hints',
             # C++ version is picked via a Soong attribute.
             '-std=',
             # Added automatically by specifying `afdo: true`
@@ -1111,11 +1148,12 @@ def _get_cpp_std(cflags: List[str]) -> Union[str, None]:
     cpp_stds = [
         cflag.removeprefix('-std=')
         for cflag in cflags
-        if cflag.startswith('-std=')
+        if cflag.startswith(('-std=c++', '-std=gnu++'))
     ]
     if cpp_stds:
-        # There can be multiple cpp std in cflags list. Return the last one as this will
-        # override any previous version.
+        # There can be multiple C++ standards in cflags (e.g. a per-target
+        # override appended after the compiler default). Return the last one as
+        # it overrides any previous version.
         return cpp_stds[-1]
     return None
 
@@ -1127,7 +1165,7 @@ def _extract_version_script(ldflags):
         if flag.startswith("-Wl,--version-script="):
             # Everything after the = is the path and delete all leading ../
             new_version_script = re.sub(
-                '^(\.\./)+', '', flag.split("=", maxsplit=2)[1]
+                r'^(\.\./)+', '', flag.split("=", maxsplit=2)[1]
             )
             assert version_script is None, (
                 f"Found two different version scripts for a single target! First script: {version_script}, Second script: {new_version_script}"
@@ -1376,10 +1414,6 @@ def create_aidl_module(
 # The benefit of using |translation_config.replace_deps| over |translation_config.builtin_deps| is that some of the module's
 # attributes can be reused / copied as the module is created in memory. unlike |translation_config.builtin_deps|
 # which never visits the target itself.
-
-
-def get_target_name(label):
-    return label[label.find(":") + 1 :]
 
 
 def normalize_rust_flags(
@@ -1655,7 +1689,7 @@ def _create_initial_modules(
     elif target.type == "rust_bindgen":
         modules = (
             create_bindgen_module(
-                blueprint, target, bp_module_name, is_test_target, context
+                blueprint, gn, target, bp_module_name, is_test_target, context
             ),
         )
     elif target.type == 'action':
@@ -1743,29 +1777,34 @@ def _create_initial_modules(
     return modules
 
 
-def _extract_cc_global_properties(target):
+def get_target_cpp_std(target) -> Union[str, None]:
     cpp_std = None
-    version_script = None
-
-    # Check common
     if target.common.cflags:
         cpp_std = _get_cpp_std(target.common.cflags)
-    if target.common.ldflags:
-        _, version_script = _extract_version_script(target.common.ldflags)
-
-    # Check archs
     for arch in target.get_archs().values():
         arch_cpp_std = _get_cpp_std(arch.cflags)
         if arch_cpp_std:
-            # The -std= compiler option has a dedicated property in Android.bp, called cpp_std. That property
-            # can only be set at module top level; it cannot be set per-target. However in GN
-            # cflags are arch-specific, so we will find -std= when running on the
-            # arch-specific module. Hence we need to go back to the main module and set it there.
+            # The -std= compiler option has a dedicated property in Android.bp,
+            # called cpp_std. That property can only be set at module top level;
+            # it cannot be set per-target. However in GN cflags are
+            # arch-specific, so we will find -std= when running on the
+            # arch-specific module. Hence we need to go back to the main module
+            # and set it there.
             assert cpp_std is None or cpp_std == arch_cpp_std, (
                 f"Found different CPP version across different architectures!, target name: {target.name}, first cpp version: {cpp_std}, current cpp version: {arch_cpp_std}"
             )
             cpp_std = arch_cpp_std
+    return cpp_std
 
+
+def _extract_cc_global_properties(target):
+    cpp_std = get_target_cpp_std(target)
+    version_script = None
+
+    if target.common.ldflags:
+        _, version_script = _extract_version_script(target.common.ldflags)
+
+    for arch in target.get_archs().values():
         if arch.ldflags:
             _, arch_version_script = _extract_version_script(arch.ldflags)
             if arch_version_script:
@@ -2081,22 +2120,16 @@ def _resolve_dependencies(
                     )
             elif dep_module.type == "rust_bindgen":
                 if module.type.startswith("rust"):
-                    # Soong does not support using `rust_bindgen` modules directly as an input because
-                    # it produces more than a single output (b/467420029). Create an intermediate
-                    # genrule that copies that rust file and use it instead.
-                    intermediate_target = _create_extract_rust_files_target(
-                        dep_module, blueprint, context
-                    ).name
-                    module.srcs.add(":" + intermediate_target)
+                    module.srcs.add(f":{dep_module.name}")
                     if module.crate_root and module.crate_root.startswith(
                         "out/"
                     ):
                         # Sometimes the crate_root is an output of another module which is indicated
                         # by a path starting with "out/". The only case where this happens at the moment
                         # is when a rust_library is created for the rust_bindgen output.
-                        module.crate_root = f":{intermediate_target}"
+                        module.crate_root = f":{dep_module.name}"
                 else:
-                    module.srcs.add(":" + dep_module.name)
+                    module.srcs.add(f":{dep_module.name}{{.c}}")
                 if module_target.type == "cc_library_static":
                     # This is a bindgen _static_fns GN target. We need to translate that
                     # to the Soong rust_bindgen "static inline library" concept.
@@ -2187,8 +2220,6 @@ def _resolve_dependencies(
                             dep_module.genrule_headers
                         )
                 module_target.srcs.update(dep_module.genrule_srcs)
-                module_target.shared_libs.update(dep_module.genrule_shared_libs)
-                module_target.header_libs.update(dep_module.genrule_header_libs)
             elif dep_module.is_java_top_level_module():
                 # A module depending on a module with system_current sdk version should also compile against
                 # the system sdk. This is because a module's SDK API surface should be >= its deps SDK API surface.

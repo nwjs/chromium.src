@@ -40,12 +40,12 @@ class LoadAndExtractContentTool : public Tool {
   ~LoadAndExtractContentTool() override;
 
   // actor::Tool:
-  void Validate(ToolCallback callback) override;
-  void Invoke(ToolCallback callback) override;
+  void Validate(DeprecatedToolCallback callback) override;
+  void Invoke(DeprecatedToolCallback callback) override;
   void Cancel() override;
   void UpdateTaskAfterInvoke(ActorTask& task,
-                             mojom::ActionResultPtr result,
-                             ToolCallback callback) const override;
+                             ToolResult result,
+                             ToolResultCallback callback) const override;
   std::string DebugString() const override;
   std::string JournalEvent() const override;
   ActorSurfaceHandle GetTargetActorSurface() const override;
@@ -80,7 +80,7 @@ class LoadAndExtractContentTool : public Tool {
   mojom::ActionResultCode ToActionResultCode(
       LoadAndExtractContentTool::PerTabResultCode result_code);
 
-  ToolCallback invoke_callback_;
+  DeprecatedToolCallback invoke_callback_;
 
   SessionID window_id_;
 

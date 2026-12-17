@@ -19,9 +19,12 @@ source_set("searchbox") {
   ]
   public_deps = [
     "//chrome/browser/contextual_tasks",
+    "//chrome/browser/speech",
     "//components/contextual_search:public",
     "//components/contextual_search/footprints/public",
     "//components/lens",
+    "//components/page_load_metrics/browser",
+    "//components/prefs",
     "//components/tabs:public",
     "//third_party/omnibox_proto",
   ]
@@ -45,6 +48,7 @@ source_set("searchbox") {
     "//ui/webui/resources/cr_components/composebox:mojo_bindings",
   ]
   if (!is_android) {
+    sources += [ "cached_screen_session_store.h" ]
     deps += [
       "//chrome/browser/ui/views/drive_picker_host:mojo_bindings",
       "//chrome/browser/ui/webui/drive_picker_host",
@@ -63,6 +67,7 @@ source_set("searchbox_impl") {
   ]
   deps = [
     ":searchbox",
+    "//build:branding_buildflags",
     "//chrome/browser:browser_process",
     "//chrome/browser/autocomplete",
     "//chrome/browser/autocomplete:aim_eligibility_service",
@@ -81,12 +86,12 @@ source_set("searchbox_impl") {
     "//chrome/browser/profiles:profile",
     "//chrome/browser/safe_browsing",
     "//chrome/browser/search_engines",
+    "//chrome/browser/speech",
     "//chrome/browser/tab_list",
     "//chrome/browser/ui:ui_features",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/contextual_search",
     "//chrome/browser/ui/omnibox",
-    "//chrome/browser/ui/tabs:page_context_eligibility_helper",
     "//chrome/browser/ui/views/permissions:permission_prompt_observer",
     "//chrome/browser/ui/webui",
     "//chrome/browser/ui/webui:webui_util",
@@ -102,18 +107,19 @@ source_set("searchbox_impl") {
     "//components/omnibox/browser:suggest_template_info_mojo_utils",
     "//components/omnibox/browser:vector_icons",
     "//components/omnibox/common:features",
-    "//components/optimization_guide/content/browser:page_context_eligibility",
     "//components/search",
     "//components/search_engines",
     "//components/security_state/core",
     "//components/sessions",
     "//components/vector_icons",
     "//net",
+    "//ui/base",
   ]
   if (enable_lens_overlay_backend) {
     deps += [ "//chrome/browser/ui/lens:backend_logic_public" ]
   }
   if (!is_android) {
+    sources += [ "cached_screen_session_store.cc" ]
     deps += [
       "//chrome/browser/new_tab_page",
       "//chrome/browser/ui:browser_window_header",
@@ -126,6 +132,7 @@ source_set("searchbox_impl") {
       "//chrome/browser/ui/webui/drive_picker_host:drive_picker_host_request",
       "//chrome/browser/ui/webui/omnibox_popup",
       "//components/contextual_search/footprints/internal",
+      "//ui/display",
     ]
   }
   if (enable_dice_support) {
@@ -151,15 +158,35 @@ source_set("plural_string_provider") {
 
 source_set("unit_tests") {
   testonly = true
-  sources = [ "plural_string_provider_unittest.cc" ]
+  sources = [
+    "plural_string_provider_unittest.cc",
+    "searchbox_utils_unittest.cc",
+  ]
   deps = [
     ":plural_string_provider",
+    ":searchbox",
     "//base",
     "//base/test:test_support",
+    "//build:branding_buildflags",
     "//chrome/app:generated_resources",
+    "//chrome/test/base:chrome_render_view_host_test_harness",
+    "//components/search_engines",
+    "//components/search_engines:test_support",
+    "//content/public/browser",
     "//mojo/public/cpp/bindings",
     "//mojo/public/cpp/test_support:test_utils",
+    "//testing/gmock",
     "//testing/gtest",
     "//ui/base",
+    "//url",
   ]
+  if (!is_android) {
+    sources += [ "cached_screen_session_store_unittest.cc" ]
+    deps += [
+      "//chrome/browser/ui/omnibox",
+      "//components/contextual_search:prefs",
+      "//components/prefs",
+      "//content/test:test_support",
+    ]
+  }
 }

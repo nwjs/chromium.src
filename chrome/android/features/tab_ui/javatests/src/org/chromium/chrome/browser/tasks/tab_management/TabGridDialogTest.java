@@ -112,8 +112,8 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.Callback;
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.Token;
 import org.chromium.base.test.params.ParameterAnnotations;
 import org.chromium.base.test.params.ParameterizedRunner;
 import org.chromium.base.test.transit.TrafficControl;
@@ -123,7 +123,6 @@ import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
@@ -168,6 +167,7 @@ import org.chromium.chrome.test.util.ChromeRenderTestRule;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.prefs.PrefService;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.components.tab_groups.TabGroupsFeatureMap;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.content_public.browser.LoadUrlParams;
@@ -452,7 +452,6 @@ public class TabGridDialogTest {
     @Test
     @MediumTest
     @RequiresRestart("Group creation modal dialog is sometimes persistent after dismissing")
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // crbug.com/394671175
     public void testTabGroupDialogUi() {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         createTabs(cta, false, 2);
@@ -730,7 +729,6 @@ public class TabGridDialogTest {
     @Test
     @MediumTest
     @Restriction({DeviceRestriction.RESTRICTION_TYPE_NON_AUTO}) // crbug.com/391655333
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // crbug.com/578245446
     public void testDialogSelectionEditor_BookmarkSingleTabView() {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         SnackbarManager snackbarManager = cta.getSnackbarManager();
@@ -770,7 +768,6 @@ public class TabGridDialogTest {
     @Test
     @MediumTest
     @Restriction({DeviceRestriction.RESTRICTION_TYPE_NON_AUTO}) // crbug.com/391655333
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // crbug.com/578245446
     public void testDialogSelectionEditor_BookmarkTabsView() {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         SnackbarManager snackbarManager = cta.getSnackbarManager();
@@ -1190,7 +1187,6 @@ public class TabGridDialogTest {
 
     @Test
     @LargeTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // crbug.com/394671175
     public void testTabGroupNaming() throws ExecutionException {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         createTabs(cta, false, 2);
@@ -1232,7 +1228,8 @@ public class TabGridDialogTest {
     @Test
     @LargeTest
     @RequiresRestart("Group creation modal dialog is sometimes persistent when dismissing")
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // crbug.com/394671175
+    // Desktop assumes a hardware keyboard, so the soft keyboard is never shown.
+    @Restriction(DeviceFormFactor.PHONE_OR_TABLET)
     public void testTabGroupNaming_KeyboardVisibility() throws ExecutionException {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         createTabs(cta, false, 2);
@@ -1264,7 +1261,6 @@ public class TabGridDialogTest {
     // Regression test for https://crbug.com/40895368
     @Test
     @MediumTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // crbug.com/394671175
     public void testTabGroupNaming_afterFocusNoTitleSaved() throws ExecutionException {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         createTabs(cta, false, 3);
@@ -1283,9 +1279,12 @@ public class TabGridDialogTest {
         // Click on the title this should not save the title.
         clickTitleTextToFocus(cta);
         verifyTitleTextFocus(cta, true);
-        Espresso.pressBack();
-        verifyTitleTextFocus(cta, false);
-        verifyShowingDialog(cta, 3, null);
+        // On desktop, back closes the dialog instead of hiding a soft keyboard.
+        if (!DeviceInfo.isDesktop()) {
+            Espresso.pressBack();
+            verifyTitleTextFocus(cta, false);
+            verifyShowingDialog(cta, 3, null);
+        }
 
         // Close a tab and exit dialog.
         closeFirstTabInDialog();
@@ -1300,12 +1299,14 @@ public class TabGridDialogTest {
         verifyFirstCardTitle(twoTabsString);
         openDialogFromTabSwitcherAndVerify(cta, 2, twoTabsString);
 
-        // Click on the title.
-        clickTitleTextToFocus(cta);
-        verifyTitleTextFocus(cta, true);
-        Espresso.pressBack();
-        verifyTitleTextFocus(cta, false);
-        verifyShowingDialog(cta, 2, null);
+        // Click on the title. On desktop, back closes the dialog.
+        if (!DeviceInfo.isDesktop()) {
+            clickTitleTextToFocus(cta);
+            verifyTitleTextFocus(cta, true);
+            Espresso.pressBack();
+            verifyTitleTextFocus(cta, false);
+            verifyShowingDialog(cta, 2, null);
+        }
 
         // Confirm actually changing the title works.
         editDialogTitle(cta, CUSTOMIZED_TITLE1);
@@ -1543,6 +1544,12 @@ public class TabGridDialogTest {
         verifyTabSwitcherCardCount(cta, 1);
 
         // Verify the initial group card content description.
+        // Grouping replaces the first card, so lay it out before reading its view.
+        onView(
+                        allOf(
+                                isDescendantOfA(withId(getTabSwitcherAncestorId(cta))),
+                                withId(R.id.tab_list_recycler_view)))
+                .perform(RecyclerViewActions.scrollToPosition(0));
         RecyclerView recyclerView = getRecyclerView(cta);
         assertNotNull(recyclerView);
         View firstItem = recyclerView.findViewHolderForAdapterPosition(0).itemView;
@@ -1560,7 +1567,7 @@ public class TabGridDialogTest {
         TabModel tabModel = selector.getModel(false);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    Token tabGroupId = tabModel.getTabAt(0).getTabGroupId();
+                    TabGroupId tabGroupId = tabModel.getTabAt(0).getTabGroupId();
                     tabModel.setTabGroupTitle(tabGroupId, CUSTOMIZED_TITLE1);
                 });
         collapseTargetString = "Collapse " + CUSTOMIZED_TITLE1 + " tab group with 3 tabs.";
@@ -1599,7 +1606,7 @@ public class TabGridDialogTest {
         openDialogFromTabSwitcherAndVerify(cta, 2, CUSTOMIZED_TITLE1);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    Token tabGroupId = tabModel.getTabAt(0).getTabGroupId();
+                    TabGroupId tabGroupId = tabModel.getTabAt(0).getTabGroupId();
                     tabModel.deleteTabGroupTitle(tabGroupId);
                 });
         verifyShowingDialog(cta, 2, null);
@@ -1925,7 +1932,6 @@ public class TabGridDialogTest {
         if (incognitoInNewWindow) {
             // Closing the last tab of the incognito window closes the window, which destroys the
             // dialog with it. The regular window and its page are left as they were.
-            tabSwitcher.getActivityElement().expectActivityDestroyed();
             tabSwitcher.runTo(TabUiTestHelper::closeFirstTabInDialog).reachLastStop();
             return regularPage;
         } else {
@@ -2265,7 +2271,11 @@ public class TabGridDialogTest {
                                     titleView.getText().length(),
                                     titleView.getSelectionEnd() - titleView.getSelectionStart());
                         })
-                .perform(replaceText(title))
+                .perform(replaceText(title));
+        // On desktop, Done does nothing without a soft keyboard; the title is saved when the
+        // dialog closes.
+        if (DeviceInfo.isDesktop()) return;
+        onView(allOf(isDescendantOfA(withId(R.id.main_content)), withId(R.id.title)))
                 .perform(pressImeActionButton());
         verifyTitleTextFocus(cta, false);
     }
@@ -2443,10 +2453,11 @@ public class TabGridDialogTest {
                     boolean isFocused = titleTextView != null && titleTextView.isFocused();
                     Criteria.checkThat(
                             "Title text focus mismatch", isFocused, Matchers.is(shouldFocus));
+                    // Desktop assumes a hardware keyboard, so the soft keyboard is never shown.
                     Criteria.checkThat(
                             "Keyboard visibility mismatch",
                             keyboardVisible,
-                            Matchers.is(shouldFocus));
+                            Matchers.is(shouldFocus && !DeviceInfo.isDesktop()));
                 },
                 CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL_LONG,
                 CriteriaHelper.DEFAULT_POLLING_INTERVAL);

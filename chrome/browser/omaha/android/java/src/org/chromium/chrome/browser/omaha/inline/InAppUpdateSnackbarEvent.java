@@ -12,7 +12,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 
 /**
- * Events for the in-app update discovery and restart snackbars.
+ * Events for the in-app update restart snackbar (and the retired discovery snackbar).
  *
  * <p>These values are persisted to logs. Entries should not be renumbered and numeric values should
  * never be reused.
@@ -31,6 +31,8 @@ public @interface InAppUpdateSnackbarEvent {
     int ACTION_TAPPED = 1;
     int DISMISSED_NO_ACTION = 2;
     int DISMISSED_BY_LIFECYCLE = 3;
-    int COUNT = 4;
+    // Values 4-6 (SKIPPED_STARTUP_PROMO, SKIPPED_MODAL_DIALOG, SKIPPED_BOTTOM_SHEET) are obsolete
+    // and must not be reused.
+    int COUNT = 7;
 }
 // LINT.ThenChange(//tools/metrics/histograms/metadata/android/enums.xml:InAppUpdateSnackbarEvent)

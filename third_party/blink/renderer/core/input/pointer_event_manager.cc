@@ -203,7 +203,12 @@ WebInputEventResult PointerEventManager::DispatchPointerEvent(
         target_element && !pointer_event->FromTouch() &&
         (event_type == event_type_names::kPointerover ||
          event_type == event_type_names::kPointerout)) {
-      target_element->HandlePointerEventsForInterestFor(event_type);
+      Node* newly_hovered_node = event_type == event_type_names::kPointerout &&
+                                         pointer_event->relatedTarget()
+                                     ? pointer_event->relatedTarget()->ToNode()
+                                     : nullptr;
+      target_element->HandlePointerEventsForInterestFor(event_type,
+                                                        newly_hovered_node);
     }
   }
 
@@ -267,9 +272,9 @@ void PointerEventManager::SendMouseAndPointerBoundaryEvents(
 }
 
 void PointerEventManager::SendBoundaryEvents(
-    EventTarget* exited_target,
+    Element* exited_target,
     bool original_exited_target_removed,
-    EventTarget* entered_target,
+    Element* entered_target,
     PointerEvent* pointer_event) {
   PointerEventBoundaryEventDispatcher boundary_event_dispatcher(this,
                                                                 pointer_event);
@@ -1516,8 +1521,8 @@ bool PointerEventManager::IsAnyTouchActive() const {
 bool PointerEventManager::PrimaryPointerdownCanceled(
     uint32_t unique_touch_event_id) {
   // It's safe to assume that uniqueTouchEventIds won't wrap back to 0 from
-  // 2^32-1 (>4.2 billion): even with a generous 100 unique ids per touch
-  // sequence & one sequence per 10 second, it takes 13+ years to wrap back.
+  // 2^32-1 (>4.2 billion): the ids are shared with all input events, and
+  // even continuous 60Hz input events take more than 2 years to wrap back.
   while (!touch_ids_for_canceled_pointerdowns_.empty()) {
     uint32_t first_id = touch_ids_for_canceled_pointerdowns_.front();
     if (first_id > unique_touch_event_id)

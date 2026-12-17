@@ -321,9 +321,6 @@ BASE_FEATURE(kBorealisScaleClientByDPI, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kBorealisZinkGlDriver, base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Allows UserDataAuth client to use fingerprint auth factor.
-BASE_FEATURE(kFingerprintAuthFactor, base::FEATURE_DISABLED_BY_DEFAULT);
-
 const base::FeatureParam<BorealisZinkGlDriverParam>::Option
     borealis_zink_gl_driver_options[] = {
         {BorealisZinkGlDriverParam::kZinkEnableRecommended,
@@ -525,9 +522,6 @@ BASE_FEATURE(kEnableOAuthIpp, base::FEATURE_DISABLED_BY_DEFAULT);
 // Enables RFC8925 (prefer IPv6-only on an IPv6-only-capable network).
 BASE_FEATURE(kEnableRFC8925, base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Enable the DNS proxy service running in root network namespace for ChromeOS.
-BASE_FEATURE(kEnableRootNsDnsProxy, base::FEATURE_ENABLED_BY_DEFAULT);
-
 // If enabled, touchscreen mapping experience is visible in settings.
 BASE_FEATURE(kEnableTouchscreenMappingExperience,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -664,10 +658,6 @@ BASE_FEATURE(kFilesMaterializedViews, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enable background cleanup for old files in Trash.
 BASE_FEATURE(kFilesTrashAutoCleanup, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Fix manual ip address persistence on managed device with 2 ethernet ports.
-BASE_FEATURE(kFixStaticIpForTwoManagedEthPorts,
-             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Controls if the Fjord variant of OOBE is shown for cuttlefish devices.
 BASE_FEATURE(kFjordOobe, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -970,6 +960,10 @@ BASE_FEATURE(kIppFirstSetupForUsbPrinters, base::FEATURE_DISABLED_BY_DEFAULT);
 // Enables Romaji/Kana mode switch for Japanese VK.
 BASE_FEATURE(kJapaneseInputModeSwitchInVK, base::FEATURE_ENABLED_BY_DEFAULT);
 
+// Kill switch for keeping user-set secure DNS settings out of Local State.
+BASE_FEATURE(kKeepUserSecureDnsOutOfLocalState,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Reboots the device when a Kiosk app does not create its window within a
 // specified timeout. The app is assumed to be hung in this scenario.
 // Intended only for legacy Rooms Devices (CfMs).
@@ -999,9 +993,6 @@ BASE_FEATURE(kLauncherNudgeShortInterval, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kFeatureManagementLocalImageSearch,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Enables lobster feature.
-BASE_FEATURE(kLobster, base::FEATURE_ENABLED_BY_DEFAULT);
-
 // Enabling this testing flag will force the Lobster disclaimer screen to be
 // shown every time Lobster is triggered, even if users have previously approved
 // the Lobster consent. If users have declined the Lobster consent, the feature
@@ -1013,33 +1004,8 @@ BASE_FEATURE(kLobsterAlwaysShowDisclaimerForTesting,
 // Enables lobster dogfood.
 BASE_FEATURE(kLobsterDogfood, base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Enables lobster dragging support.
-BASE_FEATURE(kLobsterDraggingSupport, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables lobster feedback form.
-BASE_FEATURE(kLobsterFeedback, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables lobster feedback form.
-BASE_FEATURE(kLobsterFileNamingImprovement, base::FEATURE_ENABLED_BY_DEFAULT);
-
 // Enables lobster restriction based on the current active IME.
 BASE_FEATURE(kLobsterDisabledByInvalidIME, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Controls lobster availability on managed accounts.
-BASE_FEATURE(kLobsterForManagedUsers, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables lobster i18n response.
-BASE_FEATURE(kLobsterI18n, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables lobster entry point in quick insert zero state.
-BASE_FEATURE(kLobsterQuickInsertZeroState, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables lobster right click menu entry point.
-BASE_FEATURE(kLobsterRightClickMenu, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enabling this flag allows Lobster to receive and use the rewritten queries
-// returned from the server.
-BASE_FEATURE(kLobsterUseRewrittenQuery, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enables / Disables the lobster feature from the feature management module.
 BASE_FEATURE(kFeatureManagementLobster, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -1053,8 +1019,7 @@ BASE_FEATURE(kLocalAuthenticationWithPin, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enables client certificate authentication for browser-process network
 // requests on the login screen (e.g. behind an mTLS proxy).
-BASE_FEATURE(kLoginScreenProxyClientCertAuth,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kLoginScreenProxyClientCertAuth, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Feature to allow MAC address randomization to be enabled for WiFi networks.
 BASE_FEATURE(kMacAddressRandomization, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -1114,10 +1079,6 @@ const base::FeatureParam<base::TimeDelta> kEcheScanningCycleOffTime{
 
 // Enables a limit on the number of notifications that can show.
 BASE_FEATURE(kNotificationLimit, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enabled notification expansion animation.
-BASE_FEATURE(kNotificationExpansionAnimation,
-             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enables notifications to be shown within context menus.
 BASE_FEATURE(kNotificationsInContextMenu, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -1202,113 +1163,19 @@ BASE_FEATURE(kOobeQuickStartOnLoginScreen, base::FEATURE_DISABLED_BY_DEFAULT);
 // Enables the enforcement of AutoEnrollment check in OOBE.
 BASE_FEATURE(kOobeAutoEnrollmentCheckForced, base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Enables or disables Orca for ARC apps.
-BASE_FEATURE(kOrcaArc, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables elaborate for Orca.
-BASE_FEATURE(kOrcaElaborate, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables emojify for Orca.
-BASE_FEATURE(kOrcaEmojify, base::FEATURE_ENABLED_BY_DEFAULT);
-
 // Enables or disables Orca for managed users.
 BASE_FEATURE(kOrcaForManagedUsers,
              "kOrcaForManagedUsers",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Enables or disables formalize for Orca.
-BASE_FEATURE(kOrcaFormalize, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables proofread for Orca.
-BASE_FEATURE(kOrcaProofread, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables rephrase for Orca.
-BASE_FEATURE(kOrcaRephrase, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables shorten for Orca.
-BASE_FEATURE(kOrcaShorten, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables elaborate for internationalized Orca.
-BASE_FEATURE(kOrcaInternationalizeElaborate, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables emojify for internationalized Orca.
-BASE_FEATURE(kOrcaInternationalizeEmojify, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables formalize for internationalized Orca.
-BASE_FEATURE(kOrcaInternationalizeFormalize, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables proofread for internationalized Orca.
-BASE_FEATURE(kOrcaInternationalizeProofread, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables rephrase for internationalized Orca.
-BASE_FEATURE(kOrcaInternationalizeRephrase, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables shorten for internationalized Orca.
-BASE_FEATURE(kOrcaInternationalizeShorten, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables Africaans support for Orca.
-BASE_FEATURE(kOrcaAfrikaans, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables Danish support for Orca.
-BASE_FEATURE(kOrcaDanish, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables Dutch support for Orca.
-BASE_FEATURE(kOrcaDutch, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables Finnish support for Orca.
-BASE_FEATURE(kOrcaFinnish, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables French support for Orca.
-BASE_FEATURE(kOrcaFrench, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables German support for Orca.
-BASE_FEATURE(kOrcaGerman, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables Italian support for Orca.
-BASE_FEATURE(kOrcaItalian, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables Japanese support for Orca.
-BASE_FEATURE(kOrcaJapanese, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables Norwegian support for Orca.
-BASE_FEATURE(kOrcaNorwegian, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables Polish support for Orca.
-BASE_FEATURE(kOrcaPolish, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables Portugese support for Orca.
-BASE_FEATURE(kOrcaPortugese, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables Spanish support for Orca.
-BASE_FEATURE(kOrcaSpanish, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables Swedish support for Orca.
-BASE_FEATURE(kOrcaSwedish, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables Orca dragging support.
-BASE_FEATURE(kOrcaDraggingSupport, base::FEATURE_ENABLED_BY_DEFAULT);
-
 // Enables or disables Orca capability check.
 BASE_FEATURE(kOrcaUseAccountCapabilities, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables Orca on Workspace.
-BASE_FEATURE(kOrcaForceFetchContextOnGetEditorPanelContext,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// If enabled, we force fetching input context
-BASE_FEATURE(kOrcaOnWorkspace, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables new Orca service connection logic.
-BASE_FEATURE(kOrcaServiceConnection, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enables or disables proto-based Orca service communication logic.
 BASE_FEATURE(kOrcaServiceProto, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enables or disables Orca resizing support.
 BASE_FEATURE(kOrcaResizingSupport, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Enables or disables Orca on Demo mode.
-BASE_FEATURE(kOrcaSupportDemoMode, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enables Jelly colors and components to appear in the Parent Access Widget
 // if jelly-colors is also enabled.
@@ -1318,8 +1185,7 @@ BASE_FEATURE(kParentAccessJelly, base::FEATURE_DISABLED_BY_DEFAULT);
 // password auth factor is locked out (too many wrong attempts) to cryptohome
 // recovery if they have a recovery factor, instead of failing with a generic
 // error until the lockout expires. See b/578979328.
-BASE_FEATURE(kPasswordLockoutRecoveryRouting,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kPasswordLockoutRecoveryRouting, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Limits the items on the shelf to the ones associated with windows the
 // currently active desk.
@@ -1337,6 +1203,10 @@ BASE_FEATURE(kPhoneHubMonochromeNotificationIcons,
 
 BASE_FEATURE(kPhoneHubShortQuickActionPodsTitles,
              base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Enables toggling the PiP "auto layout" mode (e.g. snap to the display edge)
+// via a pin button on PiP windows.
+BASE_FEATURE(kPipAutoLayoutToggle, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enables or disables the preference of using constant frame rate for camera
 // when streaming.
@@ -1498,10 +1368,6 @@ BASE_FEATURE(kShowLiveCaptionInVideoConferenceTray,
 BASE_FEATURE(kShowSharingUserInLauncherContinueSection,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Use a single CA cert for the EAP network if CA cert was selected, no
-// fallback.
-BASE_FEATURE(kSingleCaCertVerificationPhase2, base::FEATURE_ENABLED_BY_DEFAULT);
-
 // Controls enabling/disabling the Sunfish feature.
 BASE_FEATURE(kSunfishFeature, base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -1573,10 +1439,13 @@ BASE_FEATURE(kTilingWindowResize, base::FEATURE_DISABLED_BY_DEFAULT);
 // Use the Android staging SM-DS server when fetching pending eSIM profiles.
 BASE_FEATURE(kUseAndroidStagingSmds, base::FEATURE_DISABLED_BY_DEFAULT);
 
-// This feature toggles which dhcpcd version is used for IPv4 provisioning.
-// If it is enabled, dhcpcd10 will be used, otherwise the legacy dhcpcd7 will be
-// used. Note that IPv6 (DHCPv6-PD) always uses dhcpcd10.
-BASE_FEATURE(kUseDHCPCD10, base::FEATURE_ENABLED_BY_DEFAULT);
+// Use direct XKB layout for Thai Kedmanee input method.
+BASE_FEATURE(kUseDirectXkbLayoutForThaiKedmaneeInputMethod,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Use direct XKB layout for Thai TIS 820-2531 input method.
+BASE_FEATURE(kUseDirectXkbLayoutForThaiTisInputMethod,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Use the AnnotatedAccountId for mapping between User and BrowserContext
 // (a.k.a. browser's Profile).
@@ -1629,18 +1498,9 @@ BASE_FEATURE(kVcResizeThumbnail, base::FEATURE_ENABLED_BY_DEFAULT);
 // This is only used as a way to disable portrait relighting.
 BASE_FEATURE(kVcPortraitRelight, base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Enables or disables alternative inference backends for running ChromeOS video
-// conferencing portrait relighing models.
-BASE_FEATURE(kVcRelightingInferenceBackend, base::FEATURE_DISABLED_BY_DEFAULT);
-
 // Enable or disable the fake effects for ChromeOS video conferencing controls
 // UI. Only meaningful in the emulator.
 BASE_FEATURE(kVcControlsUiFakeEffects, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Enables or disables alternative inference backends for running ChromeOS video
-// conferencing segmentation models.
-BASE_FEATURE(kVcSegmentationInferenceBackend,
-             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enables or disables alternative segmentation models for ChromeOS video
 // conferencing blur or relighting.
@@ -1728,6 +1588,9 @@ BASE_FEATURE(kDeviceActiveClientChurnObservationNewDeviceMetadata,
 // Enables or disables certain OOBE config options, set before a powerwash that
 // happens as part of a device move to a new domain.
 BASE_FEATURE(kDeviceMoveConfigSave, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Enables the OS migration wizard.
+BASE_FEATURE(kDeviceOsMigration, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enables the DeviceWeeklyScheduledSuspend policy for Managed Guest Sessions.
 BASE_FEATURE(kDeviceWeeklyScheduledSuspendMgs,
@@ -2083,6 +1946,10 @@ bool IsDeviceMoveConfigSaveEnabled() {
   return base::FeatureList::IsEnabled(kDeviceMoveConfigSave);
 }
 
+bool IsDeviceOsMigrationEnabled() {
+  return base::FeatureList::IsEnabled(kDeviceOsMigration);
+}
+
 bool IsDoNotDisturbShortcutEnabled() {
   return base::FeatureList::IsEnabled(kDoNotDisturbShortcut);
 }
@@ -2159,14 +2026,6 @@ bool IsFastPairSavedDevicesEnabled() {
 
 bool IsFilesLocalImageSearchEnabled() {
   return base::FeatureList::IsEnabled(kFilesLocalImageSearch);
-}
-
-bool IsFingerprintAuthFactorEnabled() {
-  return base::FeatureList::IsEnabled(kFingerprintAuthFactor);
-}
-
-bool IsFixStaticIpForTwoManagedEthPortsEnabled() {
-  return base::FeatureList::IsEnabled(kFixStaticIpForTwoManagedEthPorts);
 }
 
 bool IsFjordOobeEnabled() {
@@ -2356,28 +2215,15 @@ bool IsKioskAppLaunchWatchdogEnabled() {
 
 bool IsLobsterEnabled() {
   return base::FeatureList::IsEnabled(kLobsterDogfood) ||
-         (base::FeatureList::IsEnabled(kLobster) &&
-          base::FeatureList::IsEnabled(kFeatureManagementLobster));
+         base::FeatureList::IsEnabled(kFeatureManagementLobster);
 }
 
 bool IsLobsterDisabledByInvalidIME() {
   return base::FeatureList::IsEnabled(kLobsterDisabledByInvalidIME);
 }
 
-bool IsLobsterUseRewrittenQuery() {
-  return base::FeatureList::IsEnabled(kLobsterUseRewrittenQuery);
-}
-
-bool IsLobsterI18nEnabled() {
-  return base::FeatureList::IsEnabled(kLobsterI18n);
-}
-
 bool IsLobsterAlwaysShowDisclaimerForTesting() {
   return base::FeatureList::IsEnabled(kLobsterAlwaysShowDisclaimerForTesting);
-}
-
-bool IsLobsterEnabledForManagedUsers() {
-  return base::FeatureList::IsEnabled(kLobsterForManagedUsers);
 }
 
 bool IsLoginScreenProxyClientCertAuthEnabled() {
@@ -2406,10 +2252,6 @@ bool IsNotificationLimitEnabled() {
 
 bool IsOAuthIppEnabled() {
   return base::FeatureList::IsEnabled(kEnableOAuthIpp);
-}
-
-bool IsNotificationExpansionAnimationEnabled() {
-  return base::FeatureList::IsEnabled(kNotificationExpansionAnimation);
 }
 
 bool IsNotificationsInContextMenuEnabled() {
@@ -2507,6 +2349,10 @@ bool IsPasswordLockoutRecoveryRoutingEnabled() {
 
 bool IsPerDeskShelfEnabled() {
   return base::FeatureList::IsEnabled(kPerDeskShelf);
+}
+
+bool IsPipAutoLayoutToggleEnabled() {
+  return base::FeatureList::IsEnabled(kPipAutoLayoutToggle);
 }
 
 bool IsPhoneHubMonochromeNotificationIconsEnabled() {

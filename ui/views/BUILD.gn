@@ -1475,6 +1475,8 @@ test("views_unittests") {
     "//url",
   ]
 
+  data = [ "//tools/metrics/histograms/metadata/security/histograms.xml" ]
+
   data_deps = [
     "//testing/buildbot/filters:views_unittests_filters",
     "//ui/resources:ui_test_pak_data",
@@ -1517,6 +1519,7 @@ test("views_unittests") {
     deps += [
       "//ui/base/ime/linux",
       "//ui/linux:display_server_utils_unittests",
+      "//ui/linux:linux_key_bindings_handler_unittests",
       "//ui/linux:test_support",
     ]
     if (use_dbus) {
@@ -1568,6 +1571,8 @@ test("views_unittests") {
       "//components/remote_cocoa/app_shim:features",
       "//ui/accelerated_widget_mac",
     ]
+
+    deps += [ "//components/remote_cocoa/browser" ]
   }
 
   if (is_mac || enable_desktop_aura) {

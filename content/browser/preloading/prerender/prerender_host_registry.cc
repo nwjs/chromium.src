@@ -5,6 +5,7 @@
 #include "content/browser/preloading/prerender/prerender_host_registry.h"
 
 #include <algorithm>
+#include <string_view>
 
 #include "base/auto_reset.h"
 #include "base/byte_size.h"
@@ -333,6 +334,8 @@ PreloadingEligibility ToEligibility(PrerenderFinalStatus status) {
     case PrerenderFinalStatus::kPrerenderHostReused:
     case PrerenderFinalStatus::kFormSubmitWhenPrerendering:
     case PrerenderFinalStatus::kPrefetchFailedCrossOriginSubframe:
+    case PrerenderFinalStatus::kUnexpectedMainFrameNavigation:
+    case PrerenderFinalStatus::kAudioOutput:
       NOTREACHED();
   }
 
@@ -506,6 +509,8 @@ const base::FeatureParam<bool> kPrerenderScaleNonImmediate{
 const base::FeatureParam<bool> kPrerenderScaleEmbedder{
     &base::kStatefulMemoryPressure, "PrerenderScaleEmbedder", false};
 
+constexpr std::string_view kMemoryConsumerName = "PrerenderHostRegistry";
+
 }  // namespace
 
 PrerenderHostRegistry::PrerenderHostRegistry(WebContents& web_contents) {
@@ -513,7 +518,7 @@ PrerenderHostRegistry::PrerenderHostRegistry(WebContents& web_contents) {
           blink::features::kPrerender2MemoryControls) &&
       kRegisterMemoryConsumer) {
     memory_consumer_registration_.emplace(
-        "PrerenderHostRegistry", kPrerenderHostRegistryTraits, this,
+        kMemoryConsumerName, kPrerenderHostRegistryTraits, this,
         base::MemoryConsumerRegistration::CheckUnregister::kDisabled);
   }
   Observe(&web_contents);
@@ -1018,6 +1023,13 @@ PrerenderHostId PrerenderHostRegistry::StartPrerendering(
 }
 
 void PrerenderHostRegistry::StartPendingPrerenderingAsync() {
+  // Drop cancelled requests at the head of the queue so that no task is posted
+  // when there is nothing to start.
+  while (!pending_prerenders_.empty() &&
+         !prerender_host_by_id_.contains(pending_prerenders_.front())) {
+    pending_prerenders_.pop_front();
+  }
+
   // Do nothing if a task has already been scheduled or there is nothing to
   // start.
   if (is_start_pending_prerendering_scheduled_ || pending_prerenders_.empty()) {
@@ -1064,7 +1076,7 @@ std::set<PrerenderHostId> PrerenderHostRegistry::CancelHosts(
 
   // Start another prerender if the running prerender is cancelled.
   if (running_prerender_host_id_.is_null()) {
-    StartPrerendering(PrerenderHostId());
+    StartPendingPrerenderingAsync();
   }
 
   return cancelled_ids;
@@ -2082,7 +2094,7 @@ void PrerenderHostRegistry::OnReleaseMemory() {
     return;
   }
 
-  if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+  if (base::ShouldUseStatefulMemoryPressure(kMemoryConsumerName)) {
     for (auto limit_group : {PrerenderLimitGroup::kSpeculationRulesImmediate,
                              PrerenderLimitGroup::kSpeculationRulesNonImmediate,
                              PrerenderLimitGroup::kEmbedder}) {
@@ -2135,7 +2147,7 @@ int PrerenderHostRegistry::GetScaledLimit(
     PrerenderLimitGroup limit_group) const {
   const int max_limit = GetMaxLimit(limit_group);
 
-  if (!base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
+  if (!base::ShouldUseStatefulMemoryPressure(kMemoryConsumerName)) {
     return max_limit;
   }
 

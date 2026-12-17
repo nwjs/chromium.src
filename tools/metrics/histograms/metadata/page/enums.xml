@@ -266,7 +266,7 @@ chromium-metrics-reviews@google.com.
   <int value="21" label="Virtual Card Enroll"/>
   <int value="22" label="Filled card information"/>
   <int value="23" label="Zoom"/>
-  <int value="24" label="Save IBAN"/>
+  <int value="24" label="(Deprecated) Save IBAN"/>
   <int value="25" label="Mandatory Reauth"/>
   <int value="26" label="Price Insights"/>
   <int value="27" label="(Deprecated) Read Anything"/>
@@ -293,6 +293,7 @@ chromium-metrics-reviews@google.com.
   <int value="48" label="Fake Page Action For Debug"/>
   <int value="49" label="Wallet Reminder Notice"/>
   <int value="50" label="Gmail OTP Opt-In"/>
+  <int value="51" label="On-Device AI"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/ui/page_action/page_action_icon_type.h:PageActionIconType) -->
@@ -302,6 +303,17 @@ chromium-metrics-reviews@google.com.
   <int value="1" label="Action Shown"/>
   <int value="2" label="Multiple Actions Shown"/>
 </enum>
+
+<!-- LINT.IfChange(PageLoadAgentContext) -->
+
+<enum name="PageLoadAgentContext">
+  <int value="0" label="No known agent"/>
+  <int value="1" label="Actor task acting on the tab"/>
+  <int value="2" label="DevTools client attached"/>
+  <int value="3" label="Actor task and DevTools client"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/page_load_metrics/observers/agent_context_page_load_metrics_observer.h:AgentContext) -->
 
 <enum name="PageLoadBackForwardCacheEvent">
   <int value="0" label="Enter back-forward cache"/>

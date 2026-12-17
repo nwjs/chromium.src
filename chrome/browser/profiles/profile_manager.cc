@@ -28,6 +28,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/json/values_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/observer_list.h"
@@ -36,6 +37,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/scoped_blocking_call.h"
 #include "base/trace_event/trace_event.h"
@@ -114,13 +116,6 @@
 #include "extensions/browser/extension_system.h"
 #endif
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-#include "chrome/browser/extensions/chrome_content_browser_client_extensions_part.h"  // nogncheck
-#include "extensions/browser/extension_registry.h"
-#include "extensions/common/extension_set.h"
-#include "extensions/common/manifest.h"
-#endif
-
 #if BUILDFLAG(ENABLE_SESSION_SERVICE)
 #include "chrome/browser/sessions/app_session_service_factory.h"
 #include "chrome/browser/sessions/session_service_factory.h"
@@ -135,6 +130,7 @@
 #include "components/live_caption/live_caption_controller.h"
 #include "components/optimization_guide/core/model_execution/model_execution_features.h"
 #else
+#include "chrome/browser/profiles/android/profile_attributes_storage_android.h"
 #include "chrome/browser/profiles/profile_manager_android.h"
 #include "chrome/browser/signin/signin_manager_android_factory.h"
 #include "chrome/browser/startup_data.h"
@@ -181,18 +177,48 @@ namespace {
 const void* const kProfileDestructionObserverKey =
     &kProfileDestructionObserverKey;
 
+// Runs `callback` on the current sequence once the tasks already posted to
+// `task_runner` have completed.
+void RunAfterPendingTasks(scoped_refptr<base::SequencedTaskRunner> task_runner,
+                          base::OnceClosure callback) {
+  task_runner->PostTaskAndReply(FROM_HERE, base::DoNothing(),
+                                std::move(callback));
+}
+
+// Runs `on_destroyed` once the profile is destroyed and the file operations it
+// posted to its IO task runner are complete.
 class ProfileDestructionObserver : public base::SupportsUserData::Data {
  public:
-  explicit ProfileDestructionObserver(base::OnceClosure on_destroyed)
-      : on_destroyed_(std::move(on_destroyed)) {}
+  ProfileDestructionObserver(
+      scoped_refptr<base::SequencedTaskRunner> io_task_runner,
+      base::OnceClosure on_destroyed)
+      : ui_task_runner_(base::SequencedTaskRunner::GetCurrentDefault()),
+        io_task_runner_(std::move(io_task_runner)),
+        on_destroyed_(std::move(on_destroyed)) {}
 
   ~ProfileDestructionObserver() override {
-    if (on_destroyed_) {
-      std::move(on_destroyed_).Run();
+    if (!on_destroyed_) {
+      return;
     }
+    // A profile created again for the same path uses a new IO task runner, so
+    // its file operations are not sequenced after the ones of this profile. It
+    // could then read files, such as Preferences, while they are still being
+    // written. Wait until the file operations of this profile are complete:
+    // 1. The profile may clear its user data early in its destructor, before
+    //    members such as the `PrefService` post their final writes to the IO
+    //    task runner (see `ProfileImpl::~ProfileImpl()`). Post a task to the UI
+    //    thread, which runs once the destructor has returned.
+    // 2. From the UI thread, post a task to the IO task runner, which runs
+    //    after these writes, and reply to the UI thread once it has run.
+    ui_task_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(&RunAfterPendingTasks, std::move(io_task_runner_),
+                       std::move(on_destroyed_)));
   }
 
  private:
+  scoped_refptr<base::SequencedTaskRunner> ui_task_runner_;
+  scoped_refptr<base::SequencedTaskRunner> io_task_runner_;
   base::OnceClosure on_destroyed_;
 };
 
@@ -245,7 +271,7 @@ int64_t ComputeFilesSize(const base::FilePath& directory,
 }
 
 // Simple task to log the size of the current profile.
-void ProfileSizeTask(const base::FilePath& path, int enabled_app_count) {
+void ProfileSizeTask(const base::FilePath& path) {
   base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
                                                 base::BlockingType::MAY_BLOCK);
   const int64_t kBytesInOneMB = 1024 * 1024;
@@ -293,40 +319,7 @@ void ProfileSizeTask(const base::FilePath& path, int enabled_app_count) {
   size = ComputeFilesSize(path, FILE_PATH_LITERAL("Extension*"));
   size_MB = static_cast<int>(size / kBytesInOneMB);
   UMA_HISTOGRAM_COUNTS_10000("Profile.ExtensionSize", size_MB);
-
-  // Count number of enabled apps in this profile, if we know.
-  if (enabled_app_count != -1)
-    UMA_HISTOGRAM_COUNTS_10000("Profile.AppCount", enabled_app_count);
 }
-
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-
-// Returns the number of installed (and enabled) apps, excluding any component
-// apps.
-size_t GetEnabledAppCount(Profile* profile) {
-  if (extensions::ChromeContentBrowserClientExtensionsPart::
-          AreExtensionsDisabledForProfile(profile)) {
-    return 0u;
-  }
-
-  extensions::ExtensionRegistry* registry =
-      extensions::ExtensionRegistry::Get(profile);
-  CHECK(registry, base::NotFatalUntil::M162);
-
-  size_t installed_apps = 0u;
-  const extensions::ExtensionSet& extensions = registry->enabled_extensions();
-  for (extensions::ExtensionSet::const_iterator iter = extensions.begin();
-       iter != extensions.end(); ++iter) {
-    if ((*iter)->is_app() &&
-        (*iter)->location() !=
-            extensions::mojom::ManifestLocation::kComponent) {
-      ++installed_apps;
-    }
-  }
-  return installed_apps;
-}
-
-#endif  // ENABLE_EXTENSIONS
 
 // Once a profile is initialized through LoadProfile this method is executed.
 // It will then run |client_callback| with the right profile.
@@ -449,12 +442,8 @@ bool ShouldGoOffTheRecord(Profile* profile) {
 }  // namespace
 
 ProfileManager::ProfileManager(const base::FilePath& user_data_dir)
-    : user_data_dir_(user_data_dir)
-#if !BUILDFLAG(IS_ANDROID)
-      ,
-      delete_profile_helper_(std::make_unique<DeleteProfileHelper>(*this))
-#endif
-{
+    : user_data_dir_(user_data_dir),
+      delete_profile_helper_(std::make_unique<DeleteProfileHelper>(*this)) {
 #if !BUILDFLAG(IS_ANDROID)
   closing_all_browsers_subscription_ = chrome::AddClosingAllBrowsersCallback(
       base::BindRepeating(&ProfileManager::OnClosingAllBrowsersChanged,
@@ -938,7 +927,7 @@ base::FilePath ProfileManager::GetInitialProfileDir() {
   // that its ProfileImpl takes over the pre-created objects.
   StartupData* startup_data =
       g_browser_process ? g_browser_process->startup_data() : nullptr;
-  if (profiles::IsAndroidMultiprofileStartupDataEnabled() && startup_data &&
+  if (profiles::IsMultipleProfilesEnabled() && startup_data &&
       !startup_data->GetProfilePath().empty()) {
     return startup_data->GetProfilePath().BaseName();
   }
@@ -987,7 +976,8 @@ Profile* ProfileManager::GetProfileByPathInternal(
 }
 
 bool ProfileManager::IsAllowedProfilePath(const base::FilePath& path) const {
-  return path.DirName() == user_data_dir();
+  return path.DirName() == user_data_dir() && !path.EndsWithSeparator() &&
+         profiles::IsValidProfileDirectoryName(path.BaseName());
 }
 
 bool ProfileManager::CanCreateProfileAtPath(const base::FilePath& path) const {
@@ -996,10 +986,9 @@ bool ProfileManager::CanCreateProfileAtPath(const base::FilePath& path) const {
     return false;
   }
 
-#if !BUILDFLAG(IS_ANDROID)
-  if (IsProfileDirectoryMarkedForDeletion(path))
+  if (IsProfileDirectoryMarkedForDeletion(path)) {
     return false;
-#endif
+  }
 
   return true;
 }
@@ -1052,21 +1041,23 @@ void ProfileManager::CreateMultiProfileAsync(
   ProfileAttributesStorage& storage =
       profile_manager->GetProfileAttributesStorage();
   base::FilePath new_path;
-  ProfileAttributesEntry* entry = nullptr;
-  // In some crashes, it can happen that next profile dir (backed up by local
-  // pref) is out-of-sync with profiles dir. Keep generating next profile path
-  // until that path is _not_ present in `storage`.
+  // In some crashes (or when a profile directory was opened via
+  // --profile-directory without incrementing `prefs::kProfilesNumCreated`), the
+  // next profile dir pref can be out-of-sync with existing profiles. Keep
+  // generating next profile paths until one is unused.
+  auto is_path_unavailable = [&](const base::FilePath& path) {
+    return storage.GetProfileAttributesWithPath(path) != nullptr ||
+           profile_manager->GetProfileInfoByPath(path) != nullptr ||
+           profile_manager->profiles_pending_destruction_.contains(path) ||
+           IsProfileDirectoryMarkedForDeletion(path);
+  };
   do {
     new_path = profile_manager->GenerateNextProfileDirectoryPath();
-    // The generated path should be unused and free to use.
-    // TODO(crbug.com/577271507): CHECK-exclusion: Convert to a CHECK once we
-    // are confident it won't be triggered.
-    DCHECK_EQ(profile_manager->GetProfileByPath(new_path), nullptr);
-    CHECK(profile_manager->CanCreateProfileAtPath(new_path),
-          base::NotFatalUntil::M162);
+  } while (is_path_unavailable(new_path));
 
-    entry = storage.GetProfileAttributesWithPath(new_path);
-  } while (entry != nullptr);
+  // The generated path should be unused and free to use.
+  CHECK(profile_manager->CanCreateProfileAtPath(new_path),
+        base::NotFatalUntil::M162);
 
   // Add a storage entry early here to set up a new profile with user selected
   // name and avatar.
@@ -1160,6 +1151,11 @@ ProfileAttributesStorage& ProfileManager::GetProfileAttributesStorage() {
   if (!profile_attributes_storage_) {
     profile_attributes_storage_ = std::make_unique<ProfileAttributesStorage>(
         g_browser_process->local_state(), user_data_dir_);
+#if BUILDFLAG(IS_ANDROID)
+    profile_attributes_storage_android_ =
+        std::make_unique<ProfileAttributesStorageAndroid>(
+            *profile_attributes_storage_);
+#endif
   }
   return *profile_attributes_storage_.get();
 }
@@ -1271,7 +1267,7 @@ void ProfileManager::InitProfileUserPrefs(Profile* profile) {
   std::string supervised_user_id;
   if (profile->IsGuestSession()) {
     profile_name = l10n_util::GetStringUTF8(IDS_PROFILES_GUEST_PROFILE_NAME);
-    avatar_index = 0;
+    avatar_index = profiles::GetPlaceholderAvatarIndex();
   } else {
     ProfileAttributesEntry* entry =
         storage.GetProfileAttributesWithPath(profile->GetPath());
@@ -1283,7 +1279,7 @@ void ProfileManager::InitProfileUserPrefs(Profile* profile) {
       supervised_user_id = entry->GetSupervisedUserId();
     } else {
       avatar_index = profiles::GetPlaceholderAvatarIndex();
-#if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
+#if !BUILDFLAG(IS_CHROMEOS)
       profile_name = base::UTF16ToUTF8(storage.ChooseNameForNewProfile());
 #else
       profile_name =
@@ -1661,25 +1657,17 @@ void ProfileManager::DoFinalInitLogging(Profile* profile) {
     }
   }
 
-  // Skip the rest of this function in tests as the extension service might be
-  // uninitialized.
+  // Skip the rest of this function in tests.
   if (!do_final_services_init_) {
     return;
   }
-
-  // Count number of extensions in this profile.
-  int enabled_app_count = -1;
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-  enabled_app_count = GetEnabledAppCount(profile);
-#endif
 
   // Log the profile size after a reasonable startup delay.
   base::ThreadPool::PostDelayedTask(
       FROM_HERE,
       {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
        base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
-      base::BindOnce(&ProfileSizeTask, profile->GetPath(), enabled_app_count),
-      base::Seconds(112));
+      base::BindOnce(&ProfileSizeTask, profile->GetPath()), base::Seconds(112));
 }
 
 ProfileManager::ProfileInfo::ProfileInfo() {
@@ -1944,8 +1932,6 @@ void ProfileManager::OnProfileCreationStarted(Profile* profile,
   RegisterUnownedProfile(profile);
 }
 
-#if !BUILDFLAG(IS_ANDROID)
-
 std::optional<base::FilePath> ProfileManager::FindLastActiveProfile(
     base::RepeatingCallback<bool(ProfileAttributesEntry*)> predicate) {
   bool found_entry_loaded = false;
@@ -1987,8 +1973,6 @@ std::optional<base::FilePath> ProfileManager::FindLastActiveProfile(
 DeleteProfileHelper& ProfileManager::GetDeleteProfileHelper() {
   return *delete_profile_helper_;
 }
-
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 ProfileManager::ProfileInfo* ProfileManager::RegisterOwnedProfile(
     std::unique_ptr<Profile> profile) {
@@ -2141,7 +2125,7 @@ void ProfileManager::SaveActiveProfiles() {
   // same GetBaseName(). In that case, we cannot restore both profiles. Include
   // each base name only once in the last active profile list.
   std::set<base::FilePath> profile_paths;
-  std::vector<raw_ptr<Profile, VectorExperimental>>::const_iterator it;
+  std::vector<raw_ptr<Profile>>::const_iterator it;
   for (it = active_profiles_.begin(); it != active_profiles_.end(); ++it) {
     // crbug.com/41377418 -> CHECK that the profiles aren't guest or incognito,
     // causing a crash during session restore.
@@ -2184,6 +2168,7 @@ void ProfileManager::StartProfileDestruction(std::unique_ptr<Profile> profile) {
   profile->SetUserData(
       kProfileDestructionObserverKey,
       std::make_unique<ProfileDestructionObserver>(
+          profile->GetIOTaskRunner(),
           base::BindOnce(&ProfileManager::OnProfileDestructionComplete,
                          weak_factory_.GetWeakPtr(), profile->GetPath())));
 
@@ -2208,13 +2193,11 @@ void ProfileManager::OnProfileDestructionComplete(
 }
 
 void ProfileManager::SetProfileAsLastUsed(Profile* last_active) {
-#if !BUILDFLAG(IS_ANDROID)
   // The profile may incorrectly become "active" during its destruction, caused
   // by the UI teardown. See https://crbug.com/40686320
   if (IsProfileDirectoryMarkedForDeletion(last_active->GetPath())) {
     return;
   }
-#endif
 
   // If there is a primary account, mark it as used "just now".
   signin::IdentityManager* identity_manager =

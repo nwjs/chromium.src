@@ -116,6 +116,8 @@ class CONTENT_EXPORT BrowserAccessibilityManagerAndroid
   void FireFocusEvent(ui::AXNode* node) override;
 
   // BrowserAccessibilityManager overrides.
+  void BeforeAccessibilityEvents() override;
+  void FinalizeAccessibilityEvents() override;
   ui::BrowserAccessibility* GetFocus() const override;
   ui::BrowserAccessibility* GetAccessibilityFocus() const override;
   void SendLocationChangeEvents(
@@ -125,6 +127,8 @@ class CONTENT_EXPORT BrowserAccessibilityManagerAndroid
   void FireSourceEvent(ax::mojom::Event event_type,
                        ui::BrowserAccessibility* node,
                        int action_request_id) override;
+  bool ShouldFireGeneratedEvent(
+      ui::AXEventGenerator::Event event_type) const override;
   void FireGeneratedEvent(ui::AXEventGenerator::Event event_type,
                           const ui::AXNode* node) override;
 
@@ -214,21 +218,30 @@ class CONTENT_EXPORT BrowserAccessibilityManagerAndroid
   // Handle a hover event from the renderer process.
   void HandleHoverEvent(ui::BrowserAccessibility* node);
 
+  // Returns true if `node` is an editable combobox whose
+  // `aria-activedescendant` changed to a valid node in the current event batch.
+  // Used to suppress redundant text/selection events that would interrupt
+  // active-descendant announcements on Android.
+  bool IsComboBoxWithActiveDescendantChange(
+      const BrowserAccessibilityAndroid* node) const;
+
   void FireDocumentSelectionChangedEvent(WebContentsAccessibilityBase* wcax);
 
   // Fires a text selection changed event on the root of the main frame, which
   // is the node that exposes the selection of the page on Android.
   void FireSelectionChangedOnMainFrameRoot(WebContentsAccessibilityBase* wcax);
 
-  // Given `node_id`, `offset`, and `affinity` which represent a selection
-  // position in Chrome accessibility tree, creates an appropriate selection
-  // position in Android accessibility tree. This is done by ensuring that the
-  // anchor node exists on Android (if not, moves to the highest leaf node which
-  // is ancestor of the node). Returns empty if conversion is not possible.
+  // Given `node_id`, `offset`, `affinity`, and `offset_type` which represent a
+  // selection position in the Chrome accessibility tree, creates an appropriate
+  // selection position in the Android accessibility tree. This is done by
+  // ensuring that the anchor node exists on Android (if not, moves to the
+  // highest leaf node which is an ancestor of the node). Returns empty if
+  // conversion is not possible.
   std::optional<AndroidPosition> ConvertChromeSelectionPositionToAndroid(
       ui::AXNodeID node_id,
       int offset,
       ax::mojom::TextAffinity affinity,
+      std::optional<ax::mojom::OffsetType> offset_type,
       bool is_backward) const;
 
   // A weak reference to WebContentsAccessibility for reaching Java layer.
@@ -244,6 +257,23 @@ class CONTENT_EXPORT BrowserAccessibilityManagerAndroid
   // A set of |unique_id| values for nodes cleared from the cache
   // with each atomic update to prevent superfluous cache clear calls.
   absl::flat_hash_set<int32_t> nodes_already_cleared_;
+
+  // Set when `DOCUMENT_SELECTION_CHANGED` is deferred from Pass 1 of
+  // `OnAccessibilityEvents()` until `FinalizeAccessibilityEvents()` so
+  // `TYPE_VIEW_TEXT_CHANGED` is emitted first.
+  bool pending_document_selection_changed_ = false;
+
+  // Set when `ax::mojom::Event::kEndOfTest` arrives during `FireSourceEvent()`
+  // so `HandleEndOfTestSignal()` is dispatched in
+  // `FinalizeAccessibilityEvents()` after all deferred events have flushed.
+  bool pending_end_of_test_ = false;
+
+  // Nodes for which `ACTIVE_DESCENDANT_CHANGED` fired in the current event
+  // batch, retained until `FinalizeAccessibilityEvents()` (and cleared in
+  // `BeforeAccessibilityEvents()`) so deferred selection handling can still
+  // detect combobox active-descendant updates after
+  // `event_generator().ClearEvents()`.
+  absl::flat_hash_set<ui::AXNodeID> active_descendant_changed_node_ids_;
 };
 
 }  // namespace content

@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/core/css/parser/css_parser_context.h"
 
+#include "base/no_destructor.h"
 #include "third_party/blink/renderer/core/css/css_custom_ident_value.h"
 #include "third_party/blink/renderer/core/css/css_style_sheet.h"
 #include "third_party/blink/renderer/core/css/css_value_list.h"
@@ -19,6 +20,7 @@
 #include "third_party/blink/renderer/core/loader/document_loader.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/wtf/leak_annotations.h"
 #include "third_party/blink/renderer/platform/wtf/thread_specific.h"
 
 namespace blink {
@@ -48,6 +50,7 @@ CSSParserContext::CSSParserContext(const CSSParserContext* other,
                        use_counter_document,
                        other->resource_fetch_restriction_) {
   is_ad_related_ = other->is_ad_related_;
+  check_ad_script_on_url_parse_ = other->check_ad_script_on_url_parse_;
 }
 
 CSSParserContext::CSSParserContext(const CSSParserContext* other,
@@ -67,6 +70,8 @@ CSSParserContext::CSSParserContext(const CSSParserContext* other,
                        use_counter_document,
                        other->resource_fetch_restriction_) {
   is_ad_related_ = other->is_ad_related_;
+  // Only used by `Document::ElementSheet()`, which has no `@import` rules.
+  check_ad_script_on_url_parse_ = false;
 }
 
 CSSParserContext::CSSParserContext(CSSParserMode mode,
@@ -165,6 +170,7 @@ bool CSSParserContext::operator==(const CSSParserContext& other) const {
   return base_url_ == other.base_url_ && origin_clean_ == other.origin_clean_ &&
          charset_ == other.charset_ && mode_ == other.mode_ &&
          is_ad_related_ == other.is_ad_related_ &&
+         check_ad_script_on_url_parse_ == other.check_ad_script_on_url_parse_ &&
          is_html_document_ == other.is_html_document_ &&
          secure_context_mode_ == other.secure_context_mode_ &&
          world_ == other.world_ && referrer_ == other.referrer_ &&
@@ -175,15 +181,15 @@ bool CSSParserContext::operator==(const CSSParserContext& other) const {
 // const reference to avoid confusion.
 const CSSParserContext* StrictCSSParserContext(
     SecureContextMode secure_context_mode) {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(ThreadSpecific<Persistent<CSSParserContext>>,
-                                  strict_context_pool, ());
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(ThreadSpecific<Persistent<CSSParserContext>>,
-                                  secure_strict_context_pool, ());
+  static base::NoDestructor<ThreadSpecific<Persistent<CSSParserContext>>>
+      strict_context_pool;
+  static base::NoDestructor<ThreadSpecific<Persistent<CSSParserContext>>>
+      secure_strict_context_pool;
 
   Persistent<CSSParserContext>& context =
       secure_context_mode == SecureContextMode::kSecureContext
-          ? *secure_strict_context_pool
-          : *strict_context_pool;
+          ? **secure_strict_context_pool
+          : **strict_context_pool;
   if (!context) {
     context = MakeGarbageCollected<CSSParserContext>(kHTMLStandardMode,
                                                      secure_context_mode);

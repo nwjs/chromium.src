@@ -10,12 +10,15 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeFalse;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -36,6 +39,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
@@ -51,13 +55,17 @@ import org.chromium.base.Promise;
 import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.test.BaseRobolectricTestRule;
 import org.chromium.base.test.RobolectricUtil;
+import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.prefs.LocalStatePrefs;
-import org.chromium.chrome.browser.prefs.LocalStatePrefsJni;
 import org.chromium.chrome.browser.privacy.settings.PrivacyPreferencesManager;
+import org.chromium.chrome.browser.profiles.FakeProfileAttributesStorage;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.profiles.ProfileAttributesStorage;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
 import org.chromium.chrome.browser.signin.services.AccountPreviewDataService;
+import org.chromium.chrome.browser.signin.services.AccountPreviewPreference;
 import org.chromium.chrome.browser.signin.services.BadgeConfig;
 import org.chromium.chrome.browser.signin.services.DisplayableProfileData;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
@@ -85,7 +93,9 @@ import org.chromium.components.signin.test.util.FakeAccountManagerFacade;
 import org.chromium.components.signin.test.util.TestAccounts;
 import org.chromium.components.sync.SyncService;
 import org.chromium.components.sync.UserSelectableType;
+import org.chromium.components.sync.protocol.SyncEnums.DeviceFormFactor;
 import org.chromium.components.user_prefs.UserPrefs;
+import org.chromium.google_apis.gaia.CoreAccountId;
 import org.chromium.ui.modaldialog.DialogDismissalCause;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modaldialog.ModalDialogProperties;
@@ -93,21 +103,24 @@ import org.chromium.ui.modelutil.PropertyModel;
 
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 
 /**
- * Unit tests for {@link FullscreenSigninMediator}.
+ * Unit tests for {@link FullscreenSigninMediator} and {@link FullscreenSigninMediatorLegacy}.
  *
- * <p>TODO(crbug.com/493130564): Revert to regular runner after
- * MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS launch.
+ * <p>TODO(crbug.com/493130564, crbug.com/491392611): Revert to regular runner after
+ * MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS and FULLSCREEN_SIGNIN_MEDIATOR_STATE_MACHINE launch.
  */
 @RunWith(ParameterizedRobolectricTestRunner.class)
 public class FullscreenSigninMediatorTest {
     @Rule(order = Rule.DEFAULT_ORDER - 1)
     public final BaseRobolectricTestRule mBaseRule = new BaseRobolectricTestRule();
 
-    @Parameters(name = "{index}_isIdentityMgr={0}")
-    public static Collection parameters() {
-        return Arrays.asList(false, true);
+    @Parameters(name = "{index}_isIdentityMgr={0}_isStateMachine={1}")
+    public static Collection<Object[]> parameters() {
+        // The state machine mediator reads accounts only from IdentityManager and assumes
+        // MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS is enabled, so {false, true} is not tested.
+        return Arrays.asList(new Object[][] {{false, false}, {true, false}, {true, true}});
     }
 
     @Rule
@@ -132,8 +145,6 @@ public class FullscreenSigninMediatorTest {
     @Mock private ExternalAuthUtils mExternalAuthUtilsMock;
     @Mock private PrefService mPrefServiceMock;
     @Mock private SyncService mSyncServiceMock;
-    @Mock private LocalStatePrefs.Natives mLocalStatePrefsNativeMock;
-    @Mock private PrefService mLocalPrefsServiceMock;
     @Captor private ArgumentCaptor<SignInCallback> mSignInCallbackCaptor;
     @Captor private ArgumentCaptor<Runnable> mSignOutCallbackCaptor;
 
@@ -142,7 +153,10 @@ public class FullscreenSigninMediatorTest {
     private OneshotSupplierImpl<Boolean> mPolicyLoadListener = new OneshotSupplierImpl<>();
     private OneshotSupplierImpl<Boolean> mChildAccountStatusSupplier = new OneshotSupplierImpl<>();
     private final Promise<Void> mNativeInitializationPromise = new Promise<>();
+    private final FakeProfileAttributesStorage mProfileAttributesStorage =
+            new FakeProfileAttributesStorage();
     private final boolean mIsIdentityManagerSourceOfAccounts;
+    private final boolean mIsStateMachineEnabled;
 
     private FullscreenSigninCoordinator.Mediator mMediator;
     private PropertyModel mModel;
@@ -151,8 +165,10 @@ public class FullscreenSigninMediatorTest {
     private int mLogoId;
     private String mSelectedAccountEmail;
 
-    public FullscreenSigninMediatorTest(boolean isIdentityManagerSourceOfAccounts) {
+    public FullscreenSigninMediatorTest(
+            boolean isIdentityManagerSourceOfAccounts, boolean isStateMachineEnabled) {
         mIsIdentityManagerSourceOfAccounts = isIdentityManagerSourceOfAccounts;
+        mIsStateMachineEnabled = isStateMachineEnabled;
     }
 
     @Before
@@ -164,6 +180,9 @@ public class FullscreenSigninMediatorTest {
         FeatureOverrides.overrideFlag(
                 SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS,
                 mIsIdentityManagerSourceOfAccounts);
+        FeatureOverrides.overrideFlag(
+                SigninFeatures.FULLSCREEN_SIGNIN_MEDIATOR_STATE_MACHINE, mIsStateMachineEnabled);
+        ProfileAttributesStorage.setInstanceForTesting(mProfileAttributesStorage);
 
         IdentityServicesProvider.setSigninManagerForTesting(mSigninManagerMock);
         IdentityServicesProvider.setAccountPreviewDataServiceForTesting(
@@ -202,8 +221,26 @@ public class FullscreenSigninMediatorTest {
         assertLoadingSpinnerVisibility(false);
         assertSelectedAccountIsDisplayed(TestAccounts.ACCOUNT1);
         verify(mDelegateMock, times(1)).onInitialLoadCompleted();
+        verify(mSigninMetricsUtilsJniMock)
+                .logSigninFunnelEvent(
+                        SigninAccessPoint.START_PAGE, SigninFunnelEvent.PROMO_SHOWN_WITH_ACCOUNT);
         verify(mDelegateMock, never()).recordNativeInitializedHistogram();
         verify(mDelegateMock, never()).recordLoadCompletedHistograms(anyInt());
+    }
+
+    @Test
+    public void testInitialLoadWhenOnlyPoliciesMissingAtConstruction_recordsLoadHistograms() {
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
+        mPolicyLoadListener = new OneshotSupplierImpl<>();
+        when(mDelegateMock.getPolicyLoadListener()).thenReturn(mPolicyLoadListener);
+        mNativeInitializationPromise.fulfill(null);
+
+        createMediator();
+        mPolicyLoadListener.set(false);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        verify(mDelegateMock, times(1)).recordNativeInitializedHistogram();
+        verify(mDelegateMock).recordLoadCompletedHistograms(FullscreenSigninLoadPoint.POLICY_LOAD);
     }
 
     @Test
@@ -213,12 +250,16 @@ public class FullscreenSigninMediatorTest {
         createMediator();
         assertLoadingSpinnerVisibility(true);
         assertNoAccountIsDisplayed();
+        verify(mDelegateMock, never()).onInitialLoadCompleted();
         verify(mDelegateMock, never()).recordLoadCompletedHistograms(anyInt());
 
         initializeNative();
         assertLoadingSpinnerVisibility(false);
         assertSelectedAccountIsDisplayed(TestAccounts.ACCOUNT1);
-        verify(mDelegateMock)
+        InOrder inOrder = inOrder(mDelegateMock);
+        inOrder.verify(mDelegateMock).recordNativeInitializedHistogram();
+        inOrder.verify(mDelegateMock).onInitialLoadCompleted();
+        inOrder.verify(mDelegateMock)
                 .recordLoadCompletedHistograms(FullscreenSigninLoadPoint.NATIVE_INITIALIZATION);
     }
 
@@ -307,6 +348,8 @@ public class FullscreenSigninMediatorTest {
         RobolectricUtil.runAllBackgroundAndUi();
 
         assertSelectedAccountIsDisplayed(updatedAccount);
+        // The initial load completes only once, even though the accounts changed afterwards.
+        verify(mDelegateMock).onInitialLoadCompleted();
     }
 
     @Test
@@ -325,6 +368,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testChildBadgeIsSetForChildAccount() {
+        assumeFalse(mIsStateMachineEnabled);
         mAccountManagerTestRule.addAccount(TestAccounts.CHILD_ACCOUNT);
         createMediator();
         initializeNative();
@@ -346,6 +390,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSignInWithChildAccount_usesForcedSigninAccessPoint() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         // Skip the account management check, so that sign-in is requested directly.
         when(mSigninManagerMock.getUserAcceptedAccountManagement()).thenReturn(true);
@@ -364,6 +409,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testChildBadgeIsRemovedWhenAccountStopsBeingSupervised() {
+        assumeFalse(mIsStateMachineEnabled);
         mAccountManagerTestRule.addAccount(TestAccounts.CHILD_ACCOUNT);
         createMediator();
         initializeNative();
@@ -407,6 +453,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testChildAccountStatusReadyAfterDestroy() {
+        assumeFalse(mIsStateMachineEnabled);
         mAccountManagerTestRule.addAccount(TestAccounts.CHILD_ACCOUNT);
         createMediator();
         initializeNative();
@@ -421,6 +468,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSignInWithDefaultLogoWaitsForAnimation() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         // Skip the account management check, so that sign-in is requested directly.
         when(mSigninManagerMock.getUserAcceptedAccountManagement()).thenReturn(true);
@@ -445,6 +493,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSignInWithCustomLogoCompletesWithoutAnimation() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         // Skip the account management check, so that sign-in is requested directly.
         when(mSigninManagerMock.getUserAcceptedAccountManagement()).thenReturn(true);
@@ -475,9 +524,12 @@ public class FullscreenSigninMediatorTest {
 
         initializeNative();
 
-        verify(mSigninMetricsUtilsJniMock)
+        InOrder inOrder = inOrder(mSigninMetricsUtilsJniMock, mDelegateMock);
+        inOrder.verify(mSigninMetricsUtilsJniMock)
                 .logSigninFunnelEvent(
                         SigninAccessPoint.START_PAGE, SigninFunnelEvent.PROMO_SHOWN_WITH_ACCOUNT);
+        inOrder.verify(mDelegateMock).onInitialLoadCompleted();
+        inOrder.verify(mDelegateMock).recordLoadCompletedHistograms(anyInt());
     }
 
     @Test
@@ -506,6 +558,24 @@ public class FullscreenSigninMediatorTest {
     }
 
     @Test
+    public void testSigninFunnel_notLoggedWhenPoliciesDisallowSignin() {
+        setUpSigninSupported(true);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
+        mPolicyLoadListener = new OneshotSupplierImpl<>();
+        when(mDelegateMock.getPolicyLoadListener()).thenReturn(mPolicyLoadListener);
+        createMediator();
+        initializeNative();
+
+        // Policies apply their prefs before they're reported as loaded.
+        when(mPrefServiceMock.getBoolean(Pref.SIGNIN_ALLOWED)).thenReturn(false);
+        mPolicyLoadListener.set(true);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        verify(mDelegateMock).onInitialLoadCompleted();
+        verify(mSigninMetricsUtilsJniMock, never()).logSigninFunnelEvent(anyInt(), anyInt());
+    }
+
+    @Test
     public void testSigninFunnel_notLoggedAfterDestroy() {
         setUpSigninSupported(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
@@ -519,6 +589,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSigninFunnel_promoShownLoggedAgainOnReset_coordinatorReused() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         // Simulates a flow that reuses the coordinator on back press, like the FRE.
         doAnswer(
@@ -542,6 +613,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSigninFunnel_promoShownNotLoggedAgainOnReset_coordinatorRecreated() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         // Simulates a flow that recreates the coordinator on back press, like the fullscreen
         // sign-in promo, where the delegate doesn't log the event again.
@@ -558,6 +630,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSigninFunnel_resetWithNoAccount_notifiesDelegate() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         createMediator();
         initializeNative();
@@ -571,6 +644,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testPendingChildAccountShowsSupervisedUi() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         // The selected account isn't on the device yet, so it becomes a pending selection.
         mSelectedAccountEmail = TestAccounts.CHILD_ACCOUNT.getEmail();
@@ -595,6 +669,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSigninFunnel_signinButtonClicked_ignoredIfAlreadyClicked() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         createMediator();
@@ -615,6 +690,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSigninFunnel_signinDeclinedButtonClicked_ignoredIfAlreadyClicked() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         createMediator();
@@ -635,6 +711,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSigninFunnel_accountPickerShown() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         createMediator();
@@ -653,6 +730,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSigninFunnel_defaultAccountSelected() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT2);
@@ -669,6 +747,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSigninFunnel_nonDefaultAccountSelected() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT2);
@@ -686,6 +765,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSigninFunnel_pendingSelectedAccount_noAccountSelectedEventLogged() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT2);
@@ -701,7 +781,151 @@ public class FullscreenSigninMediatorTest {
     }
 
     @Test
+    public void testPreselectedAccountNotOnDevice_addsAccount() {
+        assumeFalse(mIsStateMachineEnabled);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
+
+        showSigninScreen(TestAccounts.ACCOUNT2);
+
+        verify(mDelegateMock).addAccount(TestAccounts.ACCOUNT2.getEmail());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testPreselectedAccountSignedInToOtherProfile_isIgnored() {
+        assumeLegacyMediatorWithIdentityManager();
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT2);
+        setPrimaryAccountsOfOtherProfiles(TestAccounts.ACCOUNT2.getId());
+
+        showSigninScreen(TestAccounts.ACCOUNT2);
+
+        // The default account is selected and the account isn't added again.
+        verify(mDelegateMock, never()).addAccount(any());
+        assertSelectedAccountIsDisplayed(TestAccounts.ACCOUNT1);
+        // "Add account" in the account picker isn't prefilled with the account.
+        ((FullscreenSigninMediatorLegacy) mMediator).addAccount();
+        mMediator.onAddAccountCanceled();
+        verify(mDelegateMock).addAccount(null);
+        verify(mDelegateMock, never()).abortFlow();
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testPreselectedAccountSignedInToOtherProfile_selectsPreferredAccount() {
+        assumeLegacyMediatorWithIdentityManager();
+        FeatureOverrides.enable(SigninFeatures.ENABLE_ACCOUNT_PREVIEW_PREFERRED_ACCOUNT);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT2);
+        mAccountManagerTestRule.addAccount(TestAccounts.TEST_ACCOUNT_NO_NAME);
+        setPrimaryAccountsOfOtherProfiles(TestAccounts.TEST_ACCOUNT_NO_NAME.getId());
+        when(mDelegateMock.canUsePreferredAccount()).thenReturn(true);
+        when(mAccountPreviewDataServiceMock.getPreferredAccountForSignin())
+                .thenReturn(
+                        new AccountPreviewPreference(
+                                TestAccounts.ACCOUNT2.getGaiaId(),
+                                new int[] {},
+                                DeviceFormFactor.DEVICE_FORM_FACTOR_UNSPECIFIED));
+
+        showSigninScreen(TestAccounts.TEST_ACCOUNT_NO_NAME);
+
+        assertSelectedAccountIsDisplayed(TestAccounts.ACCOUNT2);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testAccountOfOtherProfileIsNotSelectedByDefault() {
+        assumeTrue(mIsIdentityManagerSourceOfAccounts);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT2);
+        setPrimaryAccountsOfOtherProfiles(TestAccounts.ACCOUNT1.getId());
+
+        showSigninScreen(/* preselectedAccount= */ null);
+
+        assertSelectedAccountIsDisplayed(TestAccounts.ACCOUNT2);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testAccountsSignedInToOtherProfilesAreHiddenLive() {
+        assumeTrue(mIsIdentityManagerSourceOfAccounts);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT2);
+        showSigninScreen(/* preselectedAccount= */ null);
+        assertSelectedAccountIsDisplayed(TestAccounts.ACCOUNT1);
+
+        // The selected account is hidden: the default account is selected instead.
+        setPrimaryAccountsOfOtherProfiles(TestAccounts.ACCOUNT1.getId());
+        RobolectricUtil.runAllBackgroundAndUi();
+        assertSelectedAccountIsDisplayed(TestAccounts.ACCOUNT2);
+
+        // All accounts are hidden.
+        setPrimaryAccountsOfOtherProfiles(
+                TestAccounts.ACCOUNT1.getId(), TestAccounts.ACCOUNT2.getId());
+        RobolectricUtil.runAllBackgroundAndUi();
+        assertNoAccountIsDisplayed();
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testSelectedAccountSignedInToOtherProfileDuringSignin_refreshesOnAbort() {
+        assumeLegacyMediatorWithIdentityManager();
+        // Skip the account management check, so that sign-in is requested directly.
+        when(mSigninManagerMock.getUserAcceptedAccountManagement()).thenReturn(true);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT2);
+        // With a custom logo, sign-in starts after a delay instead of an animation.
+        mLogoId = R.drawable.ic_domain;
+        showSigninScreen(/* preselectedAccount= */ null);
+        mModel.get(FullscreenSigninProperties.ON_CONTINUE_AS_CLICKED).onClick(null);
+
+        setPrimaryAccountsOfOtherProfiles(TestAccounts.ACCOUNT1.getId());
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+
+        // The mediator doesn't switch accounts mid-sign-in; SigninManager aborts it instead, and
+        // the screen refreshes to the remaining account once aborted.
+        verify(mSigninManagerMock)
+                .signin(eq(TestAccounts.ACCOUNT1), anyInt(), mSignInCallbackCaptor.capture());
+        mSignInCallbackCaptor.getValue().onSignInAborted();
+        assertSelectedAccountIsDisplayed(TestAccounts.ACCOUNT2);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testSelectedAccountSignedInToOtherProfileDuringSignin_refreshesOnReset() {
+        assumeLegacyMediatorWithIdentityManager();
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT2);
+        showSigninScreen(/* preselectedAccount= */ null);
+        mModel.get(FullscreenSigninProperties.ON_CONTINUE_AS_CLICKED).onClick(null);
+
+        setPrimaryAccountsOfOtherProfiles(TestAccounts.ACCOUNT1.getId());
+        RobolectricUtil.runAllBackgroundAndUi();
+        assertSelectedAccountIsDisplayed(TestAccounts.ACCOUNT1);
+
+        mMediator.reset();
+        assertSelectedAccountIsDisplayed(TestAccounts.ACCOUNT2);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testOnlyAccountPreselectedAndSignedInToOtherProfile_addsAccountWithoutEmail() {
+        assumeLegacyMediatorWithIdentityManager();
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
+        setPrimaryAccountsOfOtherProfiles(TestAccounts.ACCOUNT1.getId());
+        showSigninScreen(TestAccounts.ACCOUNT1);
+        assertNoAccountIsDisplayed();
+
+        mModel.get(FullscreenSigninProperties.ON_CONTINUE_AS_CLICKED).onClick(null);
+        mMediator.onAddAccountCanceled();
+
+        verify(mDelegateMock).addAccount(null);
+        verify(mDelegateMock, never()).abortFlow();
+    }
+
+    @Test
     public void testSigninFunnel_accountPickerDismissed() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         createMediator();
@@ -716,6 +940,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSigninFunnel_accountPickerDismissed_notLoggedAfterDestroy() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         createMediator();
@@ -731,6 +956,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSigninFunnel_accountAdded() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         createMediator();
         initializeNative();
@@ -744,6 +970,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSigninFunnel_accountAdded_notLoggedAfterDestroy() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         createMediator();
         initializeNative();
@@ -758,6 +985,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSignInAbortedKeepsForcedSigninTitle() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         enableForcedSigninPolicy();
@@ -784,6 +1012,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSyncDataManagedByPolicy_showsSubtitleWithoutSync() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         when(mSyncServiceMock.isTypeManagedByPolicy(anyInt())).thenReturn(false);
@@ -800,6 +1029,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testReset_afterSignInComplete_resetsStateAndAllowsContinueAgain() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         when(mSigninManagerMock.getUserAcceptedAccountManagement()).thenReturn(true);
@@ -832,6 +1062,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testDismissWhenSignedIn_signsOutThenAdvances() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         mAccountManagerTestRule.getIdentityManager().setPrimaryAccount(TestAccounts.ACCOUNT1);
@@ -855,6 +1086,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testDismissWhenSignedIn_ignoresClicksUntilReset() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
         mAccountManagerTestRule.getIdentityManager().setPrimaryAccount(TestAccounts.ACCOUNT1);
@@ -884,6 +1116,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testContinueOnAutomotive_displaysDeviceLockBeforeSignin() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         DeviceInfo.setIsAutomotiveForTesting(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
@@ -909,6 +1142,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testContinueOnAutomotive_deviceLockCanceled_allowsRetry() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         DeviceInfo.setIsAutomotiveForTesting(true);
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
@@ -927,6 +1161,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSetConfig_updatesTitleAndSubtitleAfterInitialLoad() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         createMediator();
         initializeNative();
@@ -941,6 +1176,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSetConfig_preservesForcedByPolicyTitleAndSubtitle() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(true);
         enableForcedSigninPolicy();
         createMediator();
@@ -965,6 +1201,7 @@ public class FullscreenSigninMediatorTest {
 
     @Test
     public void testSetConfig_preservesUnsupportedSigninTitleAndSubtitle() {
+        assumeFalse(mIsStateMachineEnabled);
         setUpSigninSupported(false);
         createMediator();
         initializeNative();
@@ -982,6 +1219,31 @@ public class FullscreenSigninMediatorTest {
         assertNull(mModel.get(FullscreenSigninProperties.SUBTITLE_STRING));
     }
 
+    /**
+     * Skips tests of account-selection behaviors not yet implemented in the state-machine mediator,
+     * and the legacy AccountManagerFacade path where filtering doesn't apply.
+     */
+    private void assumeLegacyMediatorWithIdentityManager() {
+        assumeFalse(mIsStateMachineEnabled);
+        assumeTrue(mIsIdentityManagerSourceOfAccounts);
+    }
+
+    /**
+     * Shows the sign-in screen with sign-in supported.
+     *
+     * @param preselectedAccount the account requested by the config, or null for none.
+     */
+    private void showSigninScreen(AccountInfo preselectedAccount) {
+        setUpSigninSupported(true);
+        mSelectedAccountEmail = preselectedAccount == null ? null : preselectedAccount.getEmail();
+        createMediator();
+        initializeNative();
+    }
+
+    private void setPrimaryAccountsOfOtherProfiles(CoreAccountId... accountIds) {
+        mProfileAttributesStorage.setPrimaryAccountIds(List.of(accountIds));
+    }
+
     private void setUpSigninSupported(boolean isSigninSupported) {
         when(mExternalAuthUtilsMock.canUseGooglePlayServices()).thenReturn(isSigninSupported);
         ExternalAuthUtils.setInstanceForTesting(mExternalAuthUtilsMock);
@@ -997,24 +1259,30 @@ public class FullscreenSigninMediatorTest {
      * before {@link #createMediator()}, because it replaces the policy load listener.
      */
     private void enableForcedSigninPolicy() {
-        LocalStatePrefsJni.setInstanceForTesting(mLocalStatePrefsNativeMock);
-        LocalStatePrefs.setNativePrefsLoadedForTesting(true);
-        when(mLocalStatePrefsNativeMock.getPrefService()).thenReturn(mLocalPrefsServiceMock);
-        when(mLocalPrefsServiceMock.getBoolean(Pref.FORCE_BROWSER_SIGNIN)).thenReturn(true);
+        LocalStatePrefs.get().setBoolean(Pref.FORCE_BROWSER_SIGNIN, true);
         mPolicyLoadListener = new OneshotSupplierImpl<>();
         mPolicyLoadListener.set(true);
         when(mDelegateMock.getPolicyLoadListener()).thenReturn(mPolicyLoadListener);
     }
 
     private void createMediator() {
+        FullscreenSigninConfig config = createConfig("title", "subtitle");
         mMediator =
-                new FullscreenSigninMediator(
-                        RuntimeEnvironment.getApplication(),
-                        mModalDialogManagerMock,
-                        mDelegateMock,
-                        mPrivacyPreferencesManagerMock,
-                        createConfig("title", "subtitle"),
-                        SigninAccessPoint.START_PAGE);
+                mIsStateMachineEnabled
+                        ? new FullscreenSigninMediator(
+                                RuntimeEnvironment.getApplication(),
+                                mModalDialogManagerMock,
+                                mDelegateMock,
+                                mPrivacyPreferencesManagerMock,
+                                config,
+                                SigninAccessPoint.START_PAGE)
+                        : new FullscreenSigninMediatorLegacy(
+                                RuntimeEnvironment.getApplication(),
+                                mModalDialogManagerMock,
+                                mDelegateMock,
+                                mPrivacyPreferencesManagerMock,
+                                config,
+                                SigninAccessPoint.START_PAGE);
         mModel = mMediator.getModel();
         RobolectricUtil.runAllBackgroundAndUi();
     }

@@ -91,13 +91,17 @@ policy blob. This command typically requires root permissions.
 ```
 
 The server will output its address, for example:
-`{"host": "127.0.0.1", "port": 6112}`.
+`{"host": "127.0.0.1", "port": 6112, "fcm_port": 0, ...}`.
 
 Optional arguments:
 - `--port=...` to set the server port. Defaults to 6112.
 - `--client-state-path=...` to tell fake_dmserver where to load/save its
   internal state. Defaults to `state.json` in the same directory as your
   `policy-blob-path`.
+- `--grpc-unix-socket-uri=...` to start the gRPC `RemoteCommandsService` on a
+  Unix domain socket. A client can then send remote commands. This argument
+  and the gRPC service exist only on ChromeOS. On desktop, use the
+  [REST admin API](rest_api.md#remote-commands) to send remote commands.
 
 ### Step 4: Configure Chrome
 Write a configuration file to tell Chrome to use your local server.

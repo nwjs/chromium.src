@@ -76,6 +76,48 @@ std::string_view GetSigninFunnelAccessPointName(AccessPoint access_point) {
       return "DeepLinkDefault";
     case AccessPoint::kCollaborationJoinTabGroup:
       return "CollaborationJoinTabGroup";
+    case AccessPoint::kBookmarkManager:
+      return "BookmarkManager";
+    case AccessPoint::kNtpFeedTopPromo:
+      return "NtpFeedTopPromo";
+    case AccessPoint::kRecentTabs:
+      return "RecentTabs";
+    case AccessPoint::kSettingsAutofillAndPasswords:
+      return "SettingsAutofillAndPasswords";
+    case AccessPoint::kSettings:
+      return "Settings";
+    case AccessPoint::kExtensions:
+      return "Extensions";
+    case AccessPoint::kWebSignin:
+      return "WebSignin";
+    case AccessPoint::kSafetyCheck:
+      return "SafetyCheck";
+    case AccessPoint::kSendTabToSelfPromo:
+      return "SendTabToSelfPromo";
+    case AccessPoint::kNtpSignedOutIcon:
+      return "NtpSignedOutIcon";
+    case AccessPoint::kNtpFeedCardMenuPromo:
+      return "NtpFeedCardMenuPromo";
+    case AccessPoint::kNtpFeedBottomPromo:
+      return "NtpFeedBottomPromo";
+    case AccessPoint::kSetUpList:
+      return "SetUpList";
+    case AccessPoint::kCctAccountMismatchNotification:
+      return "CctAccountMismatchNotification";
+    case AccessPoint::kCollaborationShareTabGroup:
+      return "CollaborationShareTabGroup";
+    case AccessPoint::kGlicLaunchButton:
+      return "GlicLaunchButton";
+    case AccessPoint::kCollaborationLeaveOrDeleteTabGroup:
+      return "CollaborationLeaveOrDeleteTabGroup";
+    case AccessPoint::kHistorySyncEducationalTip:
+      return "HistorySyncEducationalTip";
+    case AccessPoint::kAccountMenuSignedOutState:
+      return "AccountMenuSignedOutState";
+    case AccessPoint::kHistoryPage:
+      return "HistoryPage";
+    case AccessPoint::kTipsNotification:
+      return "TipsNotification";
     default:
       return std::string_view();
   }
@@ -180,6 +222,9 @@ std::optional<AccessPoint> AccessPointFromInt(int value) {
     case AccessPoint::kGeminiExternalAppStoreEvent:
     case AccessPoint::kPasswordManagerCard:
     case AccessPoint::kEnterpriseProxy:
+    case AccessPoint::kOtherDeviceTabsMenu:
+    case AccessPoint::kAccountSwitchingPromo:
+    case AccessPoint::kProfileMenuSwitchAccount:
       return access_point;
   }
 
@@ -803,6 +848,18 @@ void RecordSigninUserActionForAccessPoint(AccessPoint access_point) {
       base::RecordAction(
           base::UserMetricsAction("Signin_Signin_FromPasswordManagerCard"));
       break;
+    case AccessPoint::kOtherDeviceTabsMenu:
+      base::RecordAction(
+          base::UserMetricsAction("Signin_Signin_FromOtherDeviceTabsMenu"));
+      break;
+    case AccessPoint::kAccountSwitchingPromo:
+      base::RecordAction(
+          base::UserMetricsAction("Signin_Signin_FromAccountSwitchingPromo"));
+      break;
+    case AccessPoint::kProfileMenuSwitchAccount:
+      base::RecordAction(base::UserMetricsAction(
+          "Signin_Signin_FromProfileMenuSwitchAccount"));
+      break;
   }
 }
 
@@ -1008,6 +1065,9 @@ void RecordSigninImpressionUserActionForAccessPoint(AccessPoint access_point) {
     case AccessPoint::kAppSwitcherAISummarization:
     case AccessPoint::kGeminiExternalAppStoreEvent:
     case AccessPoint::kEnterpriseProxy:
+    case AccessPoint::kOtherDeviceTabsMenu:
+    case AccessPoint::kAccountSwitchingPromo:
+    case AccessPoint::kProfileMenuSwitchAccount:
       NOTREACHED() << "Signin_Impression_From* user actions are not recorded "
                       "for access point "
                    << static_cast<int>(access_point);
@@ -1132,9 +1192,9 @@ void RecordConsistencyPromoUserAction(AccountConsistencyPromoAction action,
 void LogSigninFunnelEvent(AccessPoint access_point, SigninFunnelEvent event) {
   std::string_view access_point_name =
       GetSigninFunnelAccessPointName(access_point);
-  // The funnel is only supported for the access points that can show the
-  // fullscreen sign-in. New callers must add their access point to
-  // `GetSigninFunnelAccessPointName()` and to the histogram variants.
+  // The funnel is only supported for access points listed in
+  // `GetSigninFunnelAccessPointName()`. New callers must add their access
+  // point there and to the histogram variants.
   // TODO(crbug.com/512772292): In the long run, log these events for all access
   // points.
   CHECK(!access_point_name.empty())

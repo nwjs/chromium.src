@@ -14,7 +14,6 @@
 #include "chrome/browser/sync/test/integration/sync_integration_test_util.h"
 #include "chrome/browser/sync/test/integration/sync_service_impl_harness.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
-#include "chrome/browser/sync/test/integration/updated_progress_marker_checker.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
@@ -122,8 +121,9 @@ class FakeServerSpecificsChecker
  public:
   using Matcher = testing::Matcher<std::vector<std::string>>;
 
-  explicit FakeServerSpecificsChecker(const Matcher& matcher)
-      : matcher_(matcher) {}
+  FakeServerSpecificsChecker(fake_server::FakeServer* fake_server,
+                             const Matcher& matcher)
+      : FakeServerMatchStatusChecker(fake_server), matcher_(matcher) {}
 
   // StatusChangeChecker implementation.
   bool IsExitConditionSatisfied(std::ostream* os) override {
@@ -221,6 +221,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientContactInfoSyncTest, UploadProfile) {
   ASSERT_TRUE(SetupSyncAndHideAccountNameEmailProfile());
   GetPersonalDataManager()->address_data_manager().AddProfile(kProfile);
   EXPECT_TRUE(FakeServerSpecificsChecker(
+                  GetFakeServer(),
                   UnorderedElementsAre(
                       AsContactInfoSpecifics(kProfile).SerializeAsString()))
                   .Wait());
@@ -259,6 +260,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientContactInfoSyncTest, FinalizeAfterImport) {
   GetPersonalDataManager()->address_data_manager().AddProfile(kDummyProfile);
   EXPECT_TRUE(
       FakeServerSpecificsChecker(
+          GetFakeServer(),
           UnorderedElementsAre(
               AsContactInfoSpecifics(unfinalized_profile).SerializeAsString(),
               AsContactInfoSpecifics(kDummyProfile).SerializeAsString()))

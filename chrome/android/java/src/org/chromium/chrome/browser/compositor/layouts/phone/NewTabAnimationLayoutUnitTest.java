@@ -15,6 +15,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -194,7 +195,7 @@ public class NewTabAnimationLayoutUnitTest {
                             return FAKE_NATIVE_ADDRESS_1;
                         })
                 .when(mStaticTabSceneLayerJni)
-                .init(any());
+                .init(any(), eq(true));
         doCallback(/* index= */ 0, (Long nativePointer) -> mSceneLayer.setNativePtr(0L))
                 .when(mSceneLayerJni)
                 .destroy(anyLong());
@@ -231,10 +232,10 @@ public class NewTabAnimationLayoutUnitTest {
         doAnswer(
                         invocation -> {
                             var args = invocation.getArguments();
-                            return new LayoutTab((Integer) args[0], (Boolean) args[1], -1, -1);
+                            return new LayoutTab((Integer) args[0], -1, -1);
                         })
                 .when(mUpdateHost)
-                .createLayoutTab(anyInt(), anyBoolean());
+                .createLayoutTab(anyInt());
         // Mock TopInsetProvider to trigger observer callback when addObserver is called
         doAnswer(
                         invocation -> {
@@ -304,10 +305,10 @@ public class NewTabAnimationLayoutUnitTest {
                 ViewportMode.USE_PREVIOUS_BROWSER_CONTROLS_STATE,
                 mNewTabAnimationLayout.getViewportMode());
         assertTrue(mNewTabAnimationLayout.handlesTabCreating());
-        assertFalse(mNewTabAnimationLayout.handlesTabClosing());
         assertThat(mNewTabAnimationLayout.getEventFilter())
                 .isInstanceOf(BlackHoleEventFilter.class);
         assertThat(mNewTabAnimationLayout.getSceneLayer()).isInstanceOf(StaticTabSceneLayer.class);
+        verify(mStaticTabSceneLayerJni).init(any(), eq(true));
         assertEquals(LayoutType.SIMPLE_ANIMATION, mNewTabAnimationLayout.getLayoutType());
     }
 
@@ -317,7 +318,7 @@ public class NewTabAnimationLayoutUnitTest {
         when(mCurrentTab.isNativePage()).thenReturn(true);
 
         mNewTabAnimationLayout.show(FAKE_TIME, /* animate= */ true);
-        verify(mTabContentManager).cacheTabThumbnail(mCurrentTab);
+        verify(mTabContentManager).cacheTabThumbnail(mCurrentTab, /* deferUntilNextFrame= */ false);
     }
 
     @Test
@@ -329,7 +330,7 @@ public class NewTabAnimationLayoutUnitTest {
         when(mTabModelSelector.getCurrentTab()).thenReturn(mCurrentTab);
         mNewTabAnimationLayout.show(FAKE_TIME, /* animate= */ true);
 
-        verify(mTabContentManager, never()).cacheTabThumbnail(mCurrentTab);
+        verify(mTabContentManager, never()).cacheTabThumbnail(any(), anyBoolean());
     }
 
     @Test
@@ -419,6 +420,36 @@ public class NewTabAnimationLayoutUnitTest {
         assertNull(findChildView(NewForegroundTabAnimationHostView.class));
         verify(mTabModelSelector).selectModel(false);
         assertTrue(mNewTabAnimationLayout.isStartingToHide());
+    }
+
+    @Test
+    public void testOnTabCreated_tabCreatedInForeground_tabRemovedBeforeAnimationFinished() {
+        mNewTabAnimationLayout.setNextTabIdForTesting(CURRENT_TAB_ID);
+        mNewTabAnimationLayout.onTabCreated(
+                FAKE_TIME,
+                NEW_TAB_ID,
+                /* index= */ 1,
+                CURRENT_TAB_ID,
+                /* newIsIncognito= */ true,
+                /* background= */ false,
+                /* originX= */ 0f,
+                /* originY= */ 0f);
+
+        assertTrue(mNewTabAnimationLayout.isRunningAnimations());
+        assertNotNull(findChildView(NewForegroundTabAnimationHostView.class));
+
+        // Simulate the new tab being closed/removed while the expand animation is in flight.
+        when(mTabModel.getTabById(NEW_TAB_ID)).thenReturn(null);
+
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        assertFalse(mNewTabAnimationLayout.isRunningAnimations());
+        assertNull(findChildView(NewForegroundTabAnimationHostView.class));
+        verify(mTabModelSelector, never()).selectModel(anyBoolean());
+        assertTrue(mNewTabAnimationLayout.isStartingToHide());
+
+        mNewTabAnimationLayout.doneHiding();
+        verify(mTabModel, never()).setIndex(anyInt(), anyInt());
     }
 
     @Test

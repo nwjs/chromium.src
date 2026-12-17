@@ -45,6 +45,7 @@
 #include "chrome/common/url_constants.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/lookalikes/core/lookalike_test_psl-reversed-inc.cc"
 #include "components/lookalikes/core/lookalike_url_util.h"
 #include "components/lookalikes/core/safety_tip_test_utils.h"
 #include "components/lookalikes/core/safety_tips.pb.h"
@@ -57,8 +58,10 @@
 #include "components/ukm/test_ukm_recorder.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
 #include "content/public/test/prerender_test_util.h"
 #include "content/public/test/test_navigation_observer.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/dns/mock_host_resolver.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "ui/accessibility/ax_action_data.h"
@@ -410,7 +413,7 @@ class SafetyTipPageInfoBubbleViewBrowserTest : public InProcessBrowserTest {
   // at the index in the UKM data specified by |expected_idx|.
   void CheckHeuristicsUkmRecord(const HeuristicsTestCase& test_case,
                                 size_t expected_idx) {
-    std::vector<raw_ptr<const ukm::mojom::UkmEntry, VectorExperimental>>
+    std::vector<raw_ptr<const ukm::mojom::UkmEntry, DanglingUntriaged>>
         entries = test_ukm_recorder_->GetEntriesByName(
             ukm::builders::Security_SafetyTip::kEntryName);
 
@@ -431,6 +434,11 @@ class SafetyTipPageInfoBubbleViewBrowserTest : public InProcessBrowserTest {
   LookalikeTestHelper* test_helper() { return test_helper_.get(); }
 
  private:
+  // Frozen Public Suffix List; see
+  // components/lookalikes/core/lookalike_test_psl.gperf. Installed before
+  // browser threads start to avoid racing with background PSL lookups.
+  net::registry_controlled_domains::ScopedFindDomainGraphForTesting scoped_psl_{
+      lookalikes::test_psl::kDafsa};
   // TODO(https://crbug.com/423465927): Explore a better approach to make the
   // existing tests run with the prewarm feature enabled.
   test::ScopedPrewarmFeatureList prewarm_feature_list_{
@@ -455,7 +463,7 @@ IN_PROC_BROWSER_TEST_F(SafetyTipPageInfoBubbleViewBrowserTest,
 // Ensure normal sites with low engagement are not blocked in incognito.
 IN_PROC_BROWSER_TEST_F(SafetyTipPageInfoBubbleViewBrowserTest,
                        NoShowOnLowEngagementIncognito) {
-  BrowserWindowInterface* incognito_browser = CreateBrowserWindow(
+  BrowserWindowInterface* incognito_browser = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(browser()->GetProfile()->GetPrimaryOTRProfile(
                                     /*create_if_needed=*/true),
                                 /*from_user_gesture=*/true));
@@ -488,7 +496,7 @@ IN_PROC_BROWSER_TEST_F(SafetyTipPageInfoBubbleViewBrowserTest,
 // Ensure blocked sites with high engagement are not blocked in incognito.
 IN_PROC_BROWSER_TEST_F(SafetyTipPageInfoBubbleViewBrowserTest,
                        NoShowOnHighEngagementIncognito) {
-  BrowserWindowInterface* incognito_browser = CreateBrowserWindow(
+  BrowserWindowInterface* incognito_browser = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(browser()->GetProfile()->GetPrimaryOTRProfile(
                                     /*create_if_needed=*/true),
                                 /*from_user_gesture=*/true));
@@ -524,6 +532,91 @@ IN_PROC_BROWSER_TEST_F(SafetyTipPageInfoBubbleViewBrowserTest, ShowOnBlock) {
   test_helper()->CheckInterstitialUkmCount(0);
 }
 
+// Ensure top-level `blob:` navigations with a lookalike inner origin trigger
+// the Safety Tip bubble, Page Info warning, console warning, and dismissal
+// allowlisting (b/579583149).
+IN_PROC_BROWSER_TEST_F(SafetyTipPageInfoBubbleViewBrowserTest, ShowOnBlobUrl) {
+  const GURL kAttackerUrl = GetURL("site1.com");
+  const GURL kLookalikeUrl = GetURL("accounts-google.com");
+  SetEngagementScore(browser(), kAttackerUrl, kLowEngagement);
+  SetEngagementScore(browser(), kLookalikeUrl, kLowEngagement);
+
+  NavigateToURL(browser(), kAttackerUrl,
+                ui::mojom::WindowOpenDisposition::kCurrentTab);
+  EXPECT_FALSE(IsUIShowing());
+
+  // Load the Safety-Tip-eligible lookalike host in a sandboxed subframe (which
+  // does not trigger Safety Tips).
+  content::TestNavigationObserver subframe_observer(web_contents(), 1);
+  ASSERT_TRUE(content::ExecJs(
+      web_contents(),
+      content::JsReplace(
+          "const f = document.createElement('iframe');"
+          "f.sandbox = 'allow-scripts allow-same-origin allow-top-navigation';"
+          "f.src = $1;"
+          "document.body.appendChild(f);",
+          kLookalikeUrl)));
+  subframe_observer.Wait();
+  EXPECT_FALSE(IsUIShowing());
+
+  content::RenderFrameHost* subframe =
+      content::ChildFrameAt(web_contents()->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(subframe);
+  const GURL blob_url(
+      content::EvalJs(
+          subframe,
+          "window.blobUrl = URL.createObjectURL(new Blob("
+          "['<!doctype html><title>Phish</title>'], {type: 'text/html'}));"
+          "window.blobUrl;",
+          content::EXECUTE_SCRIPT_NO_USER_GESTURE)
+          .ExtractString());
+  ASSERT_TRUE(blob_url.SchemeIsBlob());
+
+  // Reset the Safety Tip observer latch and navigate `top` to the blob URL
+  // without a user gesture.
+  SafetyTipWebContentsObserver* safety_tip_observer =
+      SafetyTipWebContentsObserver::FromWebContents(web_contents());
+  safety_tip_observer->reset_safety_tip_check_pending_for_testing();
+  content::WebContentsConsoleObserver console_observer(web_contents());
+  console_observer.SetPattern(
+      "*Chrome has determined that accounts-google.com could be fake or "
+      "fraudulent*");
+
+  content::TestNavigationObserver top_nav_observer(web_contents(), 1);
+  content::ExecuteScriptAsyncWithoutUserGesture(
+      subframe, "top.location.href = window.blobUrl;");
+  top_nav_observer.Wait();
+  if (safety_tip_observer->safety_tip_check_pending_for_testing()) {
+    base::RunLoop loop;
+    safety_tip_observer->RegisterSafetyTipCheckCallbackForTesting(
+        loop.QuitClosure());
+    loop.Run();
+  }
+
+  EXPECT_EQ(blob_url, web_contents()->GetLastCommittedURL());
+  EXPECT_TRUE(IsUIShowing());
+  ASSERT_TRUE(console_observer.Wait());
+
+  // Dismissing the Safety Tip on the blob: page ignores the inner lookalike
+  // domain for subsequent navigations, while Page Info still reflects the
+  // Safety Tip info on the current page.
+  CloseWarningIgnore(views::Widget::ClosedReason::kCloseButtonClicked);
+  ASSERT_NO_FATAL_FAILURE(CheckPageInfoShowsSafetyTipInfo(
+      browser(), security_state::SafetyTipStatus::kLookalike,
+      GURL("https://google.com")));
+
+  // Switch back to the original tab (CheckPageInfoShowsSafetyTipInfo opens a
+  // help center tab) using SwitchToTabAndWait so any visibility-triggered
+  // Safety Tip check completes cleanly, and verify that `accounts-google.com`
+  // remains ignored both on tab re-activation and on a fresh navigation.
+  safety_tip_observer->reset_safety_tip_check_pending_for_testing();
+  SwitchToTabAndWait(browser(), 0);
+  EXPECT_FALSE(IsUIShowing());
+  NavigateToURL(browser(), kLookalikeUrl,
+                ui::mojom::WindowOpenDisposition::kCurrentTab);
+  EXPECT_FALSE(IsUIShowing());
+}
+
 // Ensure blocked sites that don't load don't get blocked.
 IN_PROC_BROWSER_TEST_F(SafetyTipPageInfoBubbleViewBrowserTest, NoShowOnError) {
   auto kNavigatedUrl =
@@ -543,7 +636,7 @@ IN_PROC_BROWSER_TEST_F(SafetyTipPageInfoBubbleViewBrowserTest,
                        DISABLED_ShowOnBlockIncognito) {
   auto kNavigatedUrl = GetURL("accounts-google.com");
   SetEngagementScore(browser(), kNavigatedUrl, kLowEngagement);
-  BrowserWindowInterface* incognito_browser = CreateBrowserWindow(
+  BrowserWindowInterface* incognito_browser = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(browser()->GetProfile()->GetPrimaryOTRProfile(
                                     /*create_if_needed=*/true),
                                 /*from_user_gesture=*/true));
@@ -1280,6 +1373,37 @@ IN_PROC_BROWSER_TEST_F(SafetyTipPageInfoBubbleViewBrowserTest,
   test_helper()->CheckInterstitialUkmCount(0);
 }
 
+// Tests that crashing the primary main frame closes the Safety Tip without
+// recording kCloseTab, and switching back to the crashed tab does not re-show
+// the bubble while the frame is not live.
+IN_PROC_BROWSER_TEST_F(SafetyTipPageInfoBubbleViewBrowserTest,
+                       CloseOnPrimaryMainFrameCrash) {
+  base::HistogramTester histogram_tester;
+
+  const GURL kNavigatedUrl = GetURL("accounts-google.com");
+  SetEngagementScore(browser(), kNavigatedUrl, kLowEngagement);
+  NavigateToURL(browser(), kNavigatedUrl,
+                ui::mojom::WindowOpenDisposition::kCurrentTab);
+  ASSERT_TRUE(IsUIShowing());
+
+  views::test::WidgetDestroyedWaiter waiter(
+      PageInfoBubbleViewBase::GetPageInfoBubbleForTesting(web_contents())
+          ->GetWidget());
+  content::CrashTab(web_contents());
+  waiter.Wait();
+
+  EXPECT_FALSE(IsUIShowing());
+  histogram_tester.ExpectUniqueSample(
+      GetInteractionHistogram("SafetyTip_Lookalike"),
+      SafetyTipInteraction::kNoAction, 1);
+
+  NavigateToURL(browser(), GURL("about:blank"),
+                ui::mojom::WindowOpenDisposition::kNewForegroundTab);
+  browser()->GetTabStripModel()->ActivateTabAt(0);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(IsUIShowing());
+}
+
 // Ensure that a metrics-only heuristic doesn't show up in PageInfo. Also
 // a regression test for crbug.com/40122365.
 IN_PROC_BROWSER_TEST_F(SafetyTipPageInfoBubbleViewBrowserTest,
@@ -1732,6 +1856,11 @@ class SafetyTipPageInfoBubbleViewPrerenderBrowserTest
   }
 
  private:
+  // Frozen Public Suffix List; see
+  // components/lookalikes/core/lookalike_test_psl.gperf. Installed before
+  // browser threads start to avoid racing with background PSL lookups.
+  net::registry_controlled_domains::ScopedFindDomainGraphForTesting scoped_psl_{
+      lookalikes::test_psl::kDafsa};
   content::test::PrerenderTestHelper prerender_helper_;
 };
 

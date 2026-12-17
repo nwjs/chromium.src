@@ -286,12 +286,8 @@ std::string GetBase64UrlVariations(Profile* profile) {
   std::string variations_decoded;
   base::Base64Decode(variations_base64, &variations_decoded);
 
-  std::string variations_base64url;
-  base::Base64UrlEncode(variations_decoded,
-                        base::Base64UrlEncodePolicy::OMIT_PADDING,
-                        &variations_base64url);
-
-  return variations_base64url;
+  return base::Base64UrlEncode(variations_decoded,
+                               base::Base64UrlEncodePolicy::OMIT_PADDING);
 }
 
 BASE_FEATURE(kDropMismatchedSelections, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -434,13 +430,15 @@ base::DictValue SearchboxHandler::GetProfileIndependentWebUIDataSourceDict(
       {"addTab", IDS_NTP_COMPOSEBOX_TAB_PICKER_ADD_TABS_TITLE},
       {"tabsHeader", IDS_OMNIBOX_NAVATTACH_TABS},
       {"shareTabs", IDS_COMPOSE_ADD_TABS},
-      {"recentTabsSuffix", IDS_NTP_COMPOSEBOX_RECENT_TAB_SUFFIX},
       {"sharingTabsWithGoogle", IDS_COMPOSE_SHARING_TABS_WITH_GOOGLE},
       {"addOpenTabsToAskAnything", IDS_COMPOSE_ADD_OPEN_TABS_TO_ASK_ANYTHING},
       {"stsMegaplusAutomaticallyAddTabsHeader",
        IDS_STS_MEGAPLUS_AUTOMATICALLY_ADD_TABS_HEADER},
       {"stsMegaplusManuallyAddTabsHeader",
        IDS_STS_MEGAPLUS_MANUALLY_ADD_TABS_HEADER},
+      {"stsMegaplusCheckedA11yLabel", IDS_STS_MEGAPLUS_CHECKED_A11Y_LABEL},
+      {"stsMegaplusTurnOffSharingHint", IDS_STS_MEGAPLUS_TURN_OFF_SHARING_HINT},
+      {"stsMegaplusTurnOnSharingHint", IDS_STS_MEGAPLUS_TURN_ON_SHARING_HINT},
       {"dismissButton", IDS_NTP_DISMISS},
       {"searchboxComposeButtonText", IDS_NTP_COMPOSE_ENTRYPOINT},
       {"searchboxComposeButtonTitle", IDS_NTP_COMPOSE_ENTRYPOINT_A11Y_LABEL},
@@ -565,8 +563,6 @@ base::DictValue SearchboxHandler::GetProfileIndependentWebUIDataSourceDict(
            base::FeatureList::IsEnabled(
                features::kWebuiBrowserVirtualFocusNavigation));
 
-  dict.Set("contextualMenuUsePecApi",
-           base::FeatureList::IsEnabled(omnibox::kAimUsePecApi));
   dict.Set(
       "useSearchboxConfigIconIds",
       base::FeatureList::IsEnabled(omnibox::kAimUseSearchboxConfigIconIds));
@@ -751,10 +747,6 @@ std::string SearchboxHandler::VectorIconToResourceName(
   } else if (icon.name == (features::IsRoundedIconsEnabled()
                                ? omnibox::kConversionPathIcon.name
                                : omnibox::kJourneysChromeRefreshOldIcon.name)) {
-    resource_name = kJourneysIconResourceName;
-  } else if (icon.name == (features::IsRoundedIconsEnabled()
-                               ? omnibox::kConversionPathIcon.name
-                               : omnibox::kJourneysOldIcon.name)) {
     resource_name = kJourneysIconResourceName;
   } else if (icon.name == (features::IsRoundedIconsEnabled()
                                ? omnibox::kNotesSparkIcon.name
@@ -962,7 +954,7 @@ SearchboxHandler::CreateAutocompleteMatches(
     auto mojom_match = CreateAutocompleteMatch(
         match, bookmark_model, suggestion_groups_map, turl_service);
     if (mojom_match) {
-      if (!flagged_contextual && ShouldShowFirstContextualDescription() &&
+      if (!flagged_contextual && ShouldShowFirstContextualSecondaryText() &&
           match.suggestion_group_id ==
               omnibox::GroupId::GROUP_CONTEXTUAL_SEARCH) {
         mojom_match.value()->show_secondary_text_only_on_selection = false;
@@ -1032,8 +1024,8 @@ void SearchboxHandler::PopulateAccessibilityLabels(
 }
 
 // TODO(b/546186345): Consider extending this behavior to other searchboxes if
-// they also need to show the contextual description.
-bool SearchboxHandler::ShouldShowFirstContextualDescription() const {
+// they also need to show the contextual secondary text.
+bool SearchboxHandler::ShouldShowFirstContextualSecondaryText() const {
   return false;
 }
 
@@ -1334,6 +1326,9 @@ SearchboxHandler::SearchboxHandler(
   if (web_contents_) {
     PermissionPromptObserver::CreateForWebContents(web_contents_);
     PermissionPromptObserver::FromWebContents(web_contents_)->AddObserver(this);
+    speech::SpeechAudioLevelObserver::CreateForWebContents(web_contents_);
+    speech::SpeechAudioLevelObserver::FromWebContents(web_contents_)
+        ->AddObserver(this);
   }
 
   if (profile_ && profile_->GetPrefs()) {
@@ -1358,6 +1353,10 @@ SearchboxHandler::~SearchboxHandler() {
     if (auto* observer =
             PermissionPromptObserver::FromWebContents(web_contents_)) {
       observer->RemoveObserver(this);
+    }
+    if (auto* speech_observer =
+            speech::SpeechAudioLevelObserver::FromWebContents(web_contents_)) {
+      speech_observer->RemoveObserver(this);
     }
   }
   template_url_service_observation_.Reset();
@@ -1805,6 +1804,16 @@ void SearchboxHandler::SetPopupSelection(
     if (popup_selection.IsNonMatchSelection() ||
         popup_selection.IsControlPresentOnMatch(result)) {
       edit_model()->SetPopupSelection(popup_selection, false, false, false);
+    } else if (!result.empty() &&
+               popup_selection.line == OmniboxPopupSelection::kNoMatch &&
+               popup_selection.state ==
+                   OmniboxPopupSelection::LineState::kNormal) {
+      // The WebUI moved its selection off the matches (e.g. to the "+" button)
+      // and shows only the typed text, so drop the temporary text and inline
+      // autocompletion too, or blurring would keep them as the draft. Empty
+      // results also reset the WebUI's selection but keep the inline
+      // autocompletion, hence `!result.empty()`.
+      edit_model()->ClearPopupSelection();
     }
   }
 }
@@ -2153,6 +2162,12 @@ void SearchboxHandler::OnPermissionPromptChanged(bool is_showing,
   if (omnibox_delegate_) {
     omnibox_delegate_->OnEmbeddedPermissionDialogChanged(is_showing,
                                                          size_with_buffer);
+  }
+}
+
+void SearchboxHandler::OnSpeechAudioLevelChanged(float level) {
+  if (page_) {
+    page_->OnSpeechAudioLevelChanged(level);
   }
 }
 

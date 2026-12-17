@@ -26,6 +26,7 @@
 
 #include "third_party/blink/renderer/core/editing/commands/replace_selection_command.h"
 
+#include "base/no_destructor.h"
 #include "third_party/blink/renderer/core/css/css_property_names.h"
 #include "third_party/blink/renderer/core/css/css_property_value_set.h"
 #include "third_party/blink/renderer/core/css/css_style_declaration.h"
@@ -78,7 +79,6 @@
 #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
 namespace blink {
@@ -181,6 +181,10 @@ ReplacementFragment::ReplacementFragment(Document* document,
     : document_(document), fragment_(fragment) {
   if (!document_)
     return;
+  if (RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled() &&
+      fragment_) {
+    CHECK_EQ(&fragment_->GetDocument(), document_);
+  }
   if (!fragment_ || !fragment_->HasChildren())
     return;
 
@@ -537,7 +541,12 @@ ReplaceSelectionCommand::ReplaceSelectionCommand(
       moving_paragraph_(options & kMovingParagraph),
       password_echo_behavior_(password_echo_behavior),
       input_type_(input_type),
-      sanitize_fragment_(options & kSanitizeFragment) {}
+      sanitize_fragment_(options & kSanitizeFragment) {
+  if (RuntimeEnabledFeatures::EditingCommandAbortOnDocumentChangeEnabled() &&
+      fragment) {
+    CHECK_EQ(&fragment->GetDocument(), &document);
+  }
+}
 
 String ReplaceSelectionCommand::TextDataForInputEvent() const {
   // As per spec https://www.w3.org/TR/input-events-1/#overview
@@ -766,8 +775,20 @@ HTMLSpanElement* ReplaceSelectionCommand::PreserveWhiteSpaceForNode(
   if (editing_state->IsAborted()) {
     return nullptr;
   }
+  if (!GetDocument().IsActive() || !span->isConnected() ||
+      span->GetDocument() != GetDocument() || node->parentNode() ||
+      node->GetDocument() != GetDocument()) {
+    editing_state->Abort();
+    return nullptr;
+  }
   AppendNode(node, span, editing_state);
   if (editing_state->IsAborted()) {
+    return nullptr;
+  }
+  if (!GetDocument().IsActive() || !span->isConnected() ||
+      span->GetDocument() != GetDocument() || node->parentNode() != span ||
+      node->GetDocument() != GetDocument()) {
+    editing_state->Abort();
     return nullptr;
   }
   return span;
@@ -786,7 +807,14 @@ void ReplaceSelectionCommand::RemoveRedundantStylesAndKeepStyleSpanInline(
     // FIXME: <rdar://problem/5371536> Style rules that match pasted content can
     // change it's appearance
 
+    ABORT_EDITING_COMMAND_IF(
+        !GetDocument().IsActive() || node->GetDocument() != GetDocument() ||
+        (past_end_node && (!past_end_node->isConnected() ||
+                           past_end_node->GetDocument() != GetDocument())));
     next = NodeTraversal::Next(*node);
+    if (!node->isConnected()) {
+      continue;
+    }
 
     if (!node->IsStyledElement()) {
       if (auto* span = PreserveWhiteSpaceForNode(node, editing_state)) {
@@ -795,6 +823,8 @@ void ReplaceSelectionCommand::RemoveRedundantStylesAndKeepStyleSpanInline(
       if (editing_state->IsAborted()) {
         return;
       }
+      ABORT_EDITING_COMMAND_IF(next && (!next->isConnected() ||
+                                        next->GetDocument() != GetDocument()));
       continue;
     }
 
@@ -816,7 +846,16 @@ void ReplaceSelectionCommand::RemoveRedundantStylesAndKeepStyleSpanInline(
           // e.g. <b style="font-weight: normal;"> is converted to <span
           // style="font-weight: normal;">
           element = ReplaceElementWithSpanPreservingChildrenAndAttributes(
-              html_element);
+              html_element, editing_state);
+          if (editing_state->IsAborted()) {
+            return;
+          }
+          ABORT_EDITING_COMMAND_IF(
+              !element || !GetDocument().IsActive() ||
+              !element->isConnected() ||
+              element->GetDocument() != GetDocument() ||
+              (next &&
+               (!next->isConnected() || next->GetDocument() != GetDocument())));
           inline_style = element->InlineStyle();
           inserted_nodes.DidReplaceNode(*html_element, *element);
         } else if (new_inline_style
@@ -893,6 +932,9 @@ void ReplaceSelectionCommand::RemoveRedundantStylesAndKeepStyleSpanInline(
         RemoveNodePreservingChildren(element, editing_state);
         if (editing_state->IsAborted())
           return;
+        ABORT_EDITING_COMMAND_IF(
+            next &&
+            (!next->isConnected() || next->GetDocument() != GetDocument()));
         continue;
       }
       RemoveElementAttribute(element, html_names::kStyleAttr);
@@ -917,6 +959,8 @@ void ReplaceSelectionCommand::RemoveRedundantStylesAndKeepStyleSpanInline(
       RemoveNodePreservingChildren(element, editing_state);
       if (editing_state->IsAborted())
         return;
+      ABORT_EDITING_COMMAND_IF(next && (!next->isConnected() ||
+                                        next->GetDocument() != GetDocument()));
       continue;
     }
 
@@ -931,64 +975,64 @@ void ReplaceSelectionCommand::RemoveRedundantStylesAndKeepStyleSpanInline(
     if (editing_state->IsAborted()) {
       return;
     }
+    ABORT_EDITING_COMMAND_IF(
+        next && (!next->isConnected() || next->GetDocument() != GetDocument()));
   }
 }
 
 static bool IsProhibitedParagraphChild(const AtomicString& name) {
   // https://dvcs.w3.org/hg/editing/raw-file/57abe6d3cb60/editing.html#prohibited-paragraph-child
-  DEFINE_STATIC_LOCAL(
-      HashSet<AtomicString>, elements,
-      ({
-          html_names::kAddressTag.LocalName(),
-          html_names::kArticleTag.LocalName(),
-          html_names::kAsideTag.LocalName(),
-          html_names::kBlockquoteTag.LocalName(),
-          html_names::kCaptionTag.LocalName(),
-          html_names::kCenterTag.LocalName(),
-          html_names::kColTag.LocalName(),
-          html_names::kColgroupTag.LocalName(),
-          html_names::kDdTag.LocalName(),
-          html_names::kDetailsTag.LocalName(),
-          html_names::kDirTag.LocalName(),
-          html_names::kDivTag.LocalName(),
-          html_names::kDlTag.LocalName(),
-          html_names::kDtTag.LocalName(),
-          html_names::kFieldsetTag.LocalName(),
-          html_names::kFigcaptionTag.LocalName(),
-          html_names::kFigureTag.LocalName(),
-          html_names::kFooterTag.LocalName(),
-          html_names::kFormTag.LocalName(),
-          html_names::kH1Tag.LocalName(),
-          html_names::kH2Tag.LocalName(),
-          html_names::kH3Tag.LocalName(),
-          html_names::kH4Tag.LocalName(),
-          html_names::kH5Tag.LocalName(),
-          html_names::kH6Tag.LocalName(),
-          html_names::kHeaderTag.LocalName(),
-          html_names::kHgroupTag.LocalName(),
-          html_names::kHrTag.LocalName(),
-          html_names::kLiTag.LocalName(),
-          html_names::kListingTag.LocalName(),
-          html_names::kMainTag.LocalName(),  // Missing in the specification.
-          html_names::kMenuTag.LocalName(),
-          html_names::kNavTag.LocalName(),
-          html_names::kOlTag.LocalName(),
-          html_names::kPTag.LocalName(),
-          html_names::kPlaintextTag.LocalName(),
-          html_names::kPreTag.LocalName(),
-          html_names::kSectionTag.LocalName(),
-          html_names::kSummaryTag.LocalName(),
-          html_names::kTableTag.LocalName(),
-          html_names::kTbodyTag.LocalName(),
-          html_names::kTdTag.LocalName(),
-          html_names::kTfootTag.LocalName(),
-          html_names::kThTag.LocalName(),
-          html_names::kTheadTag.LocalName(),
-          html_names::kTrTag.LocalName(),
-          html_names::kUlTag.LocalName(),
-          html_names::kXmpTag.LocalName(),
-      }));
-  return elements.Contains(name);
+  static base::NoDestructor<HashSet<AtomicString>> elements({
+      html_names::kAddressTag.LocalName(),
+      html_names::kArticleTag.LocalName(),
+      html_names::kAsideTag.LocalName(),
+      html_names::kBlockquoteTag.LocalName(),
+      html_names::kCaptionTag.LocalName(),
+      html_names::kCenterTag.LocalName(),
+      html_names::kColTag.LocalName(),
+      html_names::kColgroupTag.LocalName(),
+      html_names::kDdTag.LocalName(),
+      html_names::kDetailsTag.LocalName(),
+      html_names::kDirTag.LocalName(),
+      html_names::kDivTag.LocalName(),
+      html_names::kDlTag.LocalName(),
+      html_names::kDtTag.LocalName(),
+      html_names::kFieldsetTag.LocalName(),
+      html_names::kFigcaptionTag.LocalName(),
+      html_names::kFigureTag.LocalName(),
+      html_names::kFooterTag.LocalName(),
+      html_names::kFormTag.LocalName(),
+      html_names::kH1Tag.LocalName(),
+      html_names::kH2Tag.LocalName(),
+      html_names::kH3Tag.LocalName(),
+      html_names::kH4Tag.LocalName(),
+      html_names::kH5Tag.LocalName(),
+      html_names::kH6Tag.LocalName(),
+      html_names::kHeaderTag.LocalName(),
+      html_names::kHgroupTag.LocalName(),
+      html_names::kHrTag.LocalName(),
+      html_names::kLiTag.LocalName(),
+      html_names::kListingTag.LocalName(),
+      html_names::kMainTag.LocalName(),  // Missing in the specification.
+      html_names::kMenuTag.LocalName(),
+      html_names::kNavTag.LocalName(),
+      html_names::kOlTag.LocalName(),
+      html_names::kPTag.LocalName(),
+      html_names::kPlaintextTag.LocalName(),
+      html_names::kPreTag.LocalName(),
+      html_names::kSectionTag.LocalName(),
+      html_names::kSummaryTag.LocalName(),
+      html_names::kTableTag.LocalName(),
+      html_names::kTbodyTag.LocalName(),
+      html_names::kTdTag.LocalName(),
+      html_names::kTfootTag.LocalName(),
+      html_names::kThTag.LocalName(),
+      html_names::kTheadTag.LocalName(),
+      html_names::kTrTag.LocalName(),
+      html_names::kUlTag.LocalName(),
+      html_names::kXmpTag.LocalName(),
+  });
+  return elements->Contains(name);
 }
 
 bool ReplacementFragment::HasBlockLevelContent() const {
@@ -1014,6 +1058,10 @@ void ReplaceSelectionCommand::
   Node* next = nullptr;
   for (Node* node = inserted_nodes.FirstNodeInserted();
        node && node != past_end_node; node = next) {
+    ABORT_EDITING_COMMAND_IF(
+        !GetDocument().IsActive() || node->GetDocument() != GetDocument() ||
+        (past_end_node && (!past_end_node->isConnected() ||
+                           past_end_node->GetDocument() != GetDocument())));
     next = NodeTraversal::Next(*node);
 
     auto* element = DynamicTo<HTMLElement>(node);
@@ -1031,6 +1079,9 @@ void ReplaceSelectionCommand::
         MoveElementOutOfAncestor(element, paragraph_element, editing_state);
         if (editing_state->IsAborted())
           return;
+        ABORT_EDITING_COMMAND_IF(
+            next &&
+            (!next->isConnected() || next->GetDocument() != GetDocument()));
       }
     }
 
@@ -1040,6 +1091,9 @@ void ReplaceSelectionCommand::
         MoveElementOutOfAncestor(element, header_element, editing_state);
         if (editing_state->IsAborted())
           return;
+        ABORT_EDITING_COMMAND_IF(
+            next &&
+            (!next->isConnected() || next->GetDocument() != GetDocument()));
       }
     }
   }
@@ -1063,23 +1117,55 @@ void ReplaceSelectionCommand::MoveElementOutOfAncestor(
     RemoveNode(element, editing_state);
     if (editing_state->IsAborted())
       return;
+    ABORT_EDITING_COMMAND_IF(
+        !GetDocument().IsActive() || !ancestor->isConnected() ||
+        ancestor->GetDocument() != GetDocument() || element->parentNode() ||
+        element->GetDocument() != GetDocument());
     if (ancestor->nextSibling())
       InsertNodeBefore(element, ancestor->nextSibling(), editing_state);
     else
       AppendNode(element, ancestor->parentNode(), editing_state);
     if (editing_state->IsAborted())
       return;
+    ABORT_EDITING_COMMAND_IF(
+        !GetDocument().IsActive() || !element->isConnected() ||
+        element->GetDocument() != GetDocument() || !ancestor->isConnected() ||
+        ancestor->GetDocument() != GetDocument());
   } else {
     Node* node_to_split_to = SplitTreeToNode(element, ancestor, true);
+    ABORT_EDITING_COMMAND_IF(
+        !GetDocument().IsActive() || !element->isConnected() ||
+        element->GetDocument() != GetDocument() || !ancestor->isConnected() ||
+        ancestor->GetDocument() != GetDocument() || !node_to_split_to ||
+        !node_to_split_to->isConnected() ||
+        node_to_split_to->GetDocument() != GetDocument());
     RemoveNode(element, editing_state);
     if (editing_state->IsAborted())
       return;
+    ABORT_EDITING_COMMAND_IF(
+        !GetDocument().IsActive() || !ancestor->isConnected() ||
+        ancestor->GetDocument() != GetDocument() ||
+        !node_to_split_to->isConnected() ||
+        node_to_split_to->GetDocument() != GetDocument() ||
+        element->parentNode() || element->GetDocument() != GetDocument());
     InsertNodeBefore(element, node_to_split_to, editing_state);
     if (editing_state->IsAborted())
       return;
+    ABORT_EDITING_COMMAND_IF(
+        !GetDocument().IsActive() || !element->isConnected() ||
+        element->GetDocument() != GetDocument() || !ancestor->isConnected() ||
+        ancestor->GetDocument() != GetDocument());
   }
-  if (!ancestor->HasChildren())
+  if (!ancestor->HasChildren()) {
     RemoveNode(ancestor, editing_state);
+    if (editing_state->IsAborted()) {
+      return;
+    }
+    ABORT_EDITING_COMMAND_IF(!GetDocument().IsActive() ||
+                             !element->isConnected() ||
+                             element->GetDocument() != GetDocument() ||
+                             ancestor->GetDocument() != GetDocument());
+  }
 }
 
 static inline bool NodeHasVisibleLayoutText(Text& text) {
@@ -1354,6 +1440,38 @@ ElementToSplitToAvoidPastingIntoInlineElementsWithStyle(
   return To<HTMLElement>(HighestEnclosingNodeOfType(
       insertion_pos, IsInlineHTMLElementWithStyle, kCannotCrossEditingBoundary,
       containing_block));
+}
+
+// Returns the sole list item within |node|, which is either a list item or a
+// chain of single-child lists ending in exactly one list item. Returns null
+// if |node| contains no list item or more than one.
+static HTMLElement* SoleListItemOf(Node* node) {
+  while (IsHtmlListElement(node)) {
+    auto* list = DynamicTo<ContainerNode>(node);
+    node = (list && list->HasOneChild()) ? node->firstChild() : nullptr;
+  }
+  return IsListItemTag(node) ? To<HTMLElement>(node) : nullptr;
+}
+
+// A list item that is itself the editable root cannot gain sibling items in
+// its parent list, so a pasted single-item list must merge into such an empty
+// item instead of nesting inside it. crbug.com/41103797.
+static HTMLElement* SoleListItemToMergeIntoRootListItem(Node* inserted,
+                                                        Element* block_start) {
+  if (!RuntimeEnabledFeatures::EditingPasteListIntoRootListItemEnabled()) {
+    return nullptr;
+  }
+  if (!IsListItemTag(block_start) || !block_start->parentNode() ||
+      IsEditable(*block_start->parentNode())) {
+    return nullptr;
+  }
+  if (block_start->firstChild() &&
+      !(block_start->firstChild() == block_start->lastChild() &&
+        IsA<HTMLBRElement>(block_start->firstChild()))) {
+    return nullptr;
+  }
+  HTMLElement* item = SoleListItemOf(inserted);
+  return item && item->firstChild() ? item : nullptr;
 }
 
 void ReplaceSelectionCommand::SetUpStyle(const VisibleSelection& selection) {
@@ -1732,6 +1850,17 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
   // 5) Add spaces for smart replace.
   // 6) Select the replacement if requested, and match style if requested.
 
+  Element* block_start = EnclosingBlock(insertion_pos.AnchorNode());
+
+  if (HTMLElement* sole_item = SoleListItemToMergeIntoRootListItem(
+          fragment.FirstChild(), block_start)) {
+    while (fragment.FirstChild() != sole_item) {
+      fragment.RemoveNodePreservingChildren(
+          To<ContainerNode>(fragment.FirstChild()));
+    }
+    fragment.RemoveNodePreservingChildren(sole_item);
+  }
+
   InsertedNodes inserted_nodes;
   inserted_nodes.SetRefNode(fragment.FirstChild());
   DCHECK(inserted_nodes.RefNode());
@@ -1739,7 +1868,6 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
 
   fragment.RemoveNode(inserted_nodes.RefNode());
 
-  Element* block_start = EnclosingBlock(insertion_pos.AnchorNode());
   if ((IsHtmlListElement(inserted_nodes.RefNode()) ||
        IsListItemTag(inserted_nodes.RefNode()) ||
        (IsHtmlListElement(inserted_nodes.RefNode()->firstChild()))) &&
@@ -1841,12 +1969,38 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
     RemoveNode(end_br, editing_state);
     if (editing_state->IsAborted())
       return;
-    if (Node* node_to_remove = HighestNodeToRemoveInPruning(parent)) {
+    ABORT_EDITING_COMMAND_IF(
+        !GetDocument().IsActive() ||
+        (parent && parent->GetDocument() != GetDocument()) ||
+        !inserted_nodes.RefNode()->isConnected() ||
+        inserted_nodes.RefNode()->GetDocument() != GetDocument() ||
+        (inserted_nodes.FirstNodeInserted() &&
+         (!inserted_nodes.FirstNodeInserted()->isConnected() ||
+          inserted_nodes.FirstNodeInserted()->GetDocument() !=
+              GetDocument())) ||
+        (inserted_nodes.LastLeafInserted() &&
+         (!inserted_nodes.LastLeafInserted()->isConnected() ||
+          inserted_nodes.LastLeafInserted()->GetDocument() != GetDocument())));
+    if (Node* node_to_remove = (parent && parent->isConnected())
+                                   ? HighestNodeToRemoveInPruning(parent)
+                                   : nullptr) {
       inserted_nodes.WillRemoveNode(*node_to_remove);
       ABORT_EDITING_COMMAND_IF(!inserted_nodes.RefNode());
       RemoveNode(node_to_remove, editing_state);
       if (editing_state->IsAborted())
         return;
+      ABORT_EDITING_COMMAND_IF(
+          !GetDocument().IsActive() ||
+          !inserted_nodes.RefNode()->isConnected() ||
+          inserted_nodes.RefNode()->GetDocument() != GetDocument() ||
+          (inserted_nodes.FirstNodeInserted() &&
+           (!inserted_nodes.FirstNodeInserted()->isConnected() ||
+            inserted_nodes.FirstNodeInserted()->GetDocument() !=
+                GetDocument())) ||
+          (inserted_nodes.LastLeafInserted() &&
+           (!inserted_nodes.LastLeafInserted()->isConnected() ||
+            inserted_nodes.LastLeafInserted()->GetDocument() !=
+                GetDocument())));
     }
   }
 
@@ -1861,11 +2015,30 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
     // Refactor this so there's a relationship between the conditions
     // where refNode is dereferenced and refNode is connected.
     bool ref_node_was_connected = inserted_nodes.RefNode()->isConnected();
+    bool first_node_was_connected =
+        inserted_nodes.FirstNodeInserted() &&
+        inserted_nodes.FirstNodeInserted()->isConnected();
+    bool last_leaf_was_connected =
+        inserted_nodes.LastLeafInserted() &&
+        inserted_nodes.LastLeafInserted()->isConnected();
+    Node* past_last_leaf = inserted_nodes.PastLastLeaf();
     RemoveRedundantStylesAndKeepStyleSpanInline(inserted_nodes, editing_state);
     if (editing_state->IsAborted())
       return;
-    DCHECK_EQ(inserted_nodes.RefNode()->isConnected(), ref_node_was_connected)
-        << inserted_nodes.RefNode();
+    ABORT_EDITING_COMMAND_IF(
+        !GetDocument().IsActive() || !inserted_nodes.RefNode() ||
+        inserted_nodes.RefNode()->GetDocument() != GetDocument() ||
+        inserted_nodes.RefNode()->isConnected() != ref_node_was_connected ||
+        (inserted_nodes.FirstNodeInserted() &&
+         (inserted_nodes.FirstNodeInserted()->GetDocument() != GetDocument() ||
+          inserted_nodes.FirstNodeInserted()->isConnected() !=
+              first_node_was_connected)) ||
+        (inserted_nodes.LastLeafInserted() &&
+         (inserted_nodes.LastLeafInserted()->GetDocument() != GetDocument() ||
+          inserted_nodes.LastLeafInserted()->isConnected() !=
+              last_leaf_was_connected)) ||
+        (past_last_leaf && (!past_last_leaf->isConnected() ||
+                            past_last_leaf->GetDocument() != GetDocument())));
   }
 
   if (sanitize_fragment_ && inserted_nodes.FirstNodeInserted()) {
@@ -1876,6 +2049,13 @@ void ReplaceSelectionCommand::DoApply(EditingState* editing_state) {
         editing_state);
     if (editing_state->IsAborted())
       return;
+    ABORT_EDITING_COMMAND_IF(
+        !GetDocument().IsActive() || !inserted_nodes.RefNode() ||
+        inserted_nodes.RefNode()->GetDocument() != GetDocument() ||
+        (inserted_nodes.FirstNodeInserted() &&
+         inserted_nodes.FirstNodeInserted()->GetDocument() != GetDocument()) ||
+        (inserted_nodes.LastLeafInserted() &&
+         inserted_nodes.LastLeafInserted()->GetDocument() != GetDocument()));
   }
 
   // Setup |start_of_inserted_content_| and |end_of_inserted_content_|.

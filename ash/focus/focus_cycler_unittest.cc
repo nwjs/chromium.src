@@ -16,6 +16,7 @@
 #include "ash/system/status_area_widget_delegate.h"
 #include "ash/test/ash_test_base.h"
 #include "ash/wm/window_util.h"
+#include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "ui/aura/test/test_windows.h"
 #include "ui/aura/window.h"
@@ -38,8 +39,7 @@ class PanedWidgetDelegate : public views::WidgetDelegate {
   PanedWidgetDelegate(const PanedWidgetDelegate&) = delete;
   PanedWidgetDelegate& operator=(const PanedWidgetDelegate&) = delete;
 
-  void SetAccessiblePanes(
-      const std::vector<raw_ptr<views::View, VectorExperimental>>& panes) {
+  void SetAccessiblePanes(const views::View::Views& panes) {
     accessible_panes_ = panes;
   }
 
@@ -49,7 +49,7 @@ class PanedWidgetDelegate : public views::WidgetDelegate {
   }
 
  private:
-  std::vector<raw_ptr<views::View, VectorExperimental>> accessible_panes_;
+  views::View::Views accessible_panes_;
 };
 
 }  // namespace
@@ -283,7 +283,7 @@ TEST_F(FocusCyclerTest, CycleFocusThroughWindowWithPanes) {
   view4->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
   pane2->AddChildViewRaw(view4);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> panes;
+  views::View::Views panes;
   panes.push_back(pane1);
   panes.push_back(pane2);
 
@@ -439,6 +439,26 @@ TEST_F(FocusCyclerTest, RemoveWidgetOnDisplayRemoved) {
   // Cycle focus should go back to the browser.
   focus_cycler()->RotateFocus(FocusCycler::FORWARD);
   EXPECT_TRUE(wm::IsActiveWindow(window.get()));
+}
+
+TEST_F(FocusCyclerTest, RemoveClientOwnsWidgetOnDestroy) {
+  focus_cycler()->ResetForTesting();
+
+  auto widget = std::make_unique<views::Widget>();
+  views::Widget::InitParams params(
+      views::Widget::InitParams::CLIENT_OWNS_WIDGET,
+      views::Widget::InitParams::TYPE_WINDOW);
+  params.bounds = {100, 100};
+  widget->Init(std::move(params));
+  widget->Show();
+
+  focus_cycler()->AddWidget(widget.get());
+  EXPECT_EQ(widget.get(), focus_cycler()->FindWidget(base::BindRepeating(
+                              [](views::Widget* w) { return true; })));
+
+  widget.reset();
+  EXPECT_EQ(nullptr, focus_cycler()->FindWidget(base::BindRepeating(
+                         [](views::Widget* w) { return true; })));
 }
 
 }  // namespace ash

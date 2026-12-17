@@ -5,12 +5,15 @@
 #include "components/sync/service/sync_user_settings_impl.h"
 
 #include <memory>
+#include <utility>
 
 #include "base/feature_list.h"
+#include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "base/test/test_future.h"
 #include "components/os_crypt/async/browser/test_utils.h"
 #include "components/os_crypt/async/common/encryptor.h"
 #include "components/prefs/pref_registry_simple.h"
@@ -94,6 +97,15 @@ class MockDelegate : public SyncUserSettingsImpl::Delegate {
   ~MockDelegate() override = default;
 
   MOCK_METHOD(bool, IsCustomPassphraseAllowed, (), (const override));
+  MOCK_METHOD(bool, IsTrustedVaultPassphraseAllowed, (), (const override));
+  MOCK_METHOD(void,
+              IsTrustedVaultEnrollmentPossible,
+              (base::OnceCallback<void(bool)>),
+              (override));
+  MOCK_METHOD(void,
+              EnrollInTrustedVault,
+              (base::OnceCallback<void(bool)>),
+              (override));
   MOCK_METHOD(SyncPrefs::SyncAccountState,
               GetSyncAccountStateForPrefs,
               (),
@@ -129,6 +141,8 @@ class SyncUserSettingsImplTest : public testing::Test {
     sync_service_crypto_->SetEncryptor(GetEncryptorForTest());
 
     ON_CALL(delegate_, IsCustomPassphraseAllowed).WillByDefault(Return(true));
+    ON_CALL(delegate_, IsTrustedVaultPassphraseAllowed)
+        .WillByDefault(Return(true));
     ON_CALL(delegate_, GetSyncAccountStateForPrefs)
         .WillByDefault(Return(SyncPrefs::SyncAccountState::kSyncing));
     ON_CALL(delegate_, GetSyncAccountInfoForPrefs).WillByDefault([]() {
@@ -209,8 +223,7 @@ TEST_F(SyncUserSettingsImplTest, GetSelectedTypesWhileSignedOut) {
 TEST_F(SyncUserSettingsImplTest, DefaultSelectedTypesWhileSignedIn) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitWithFeatures(
-      /*enabled_features=*/{switches::kSyncEnableBookmarksInTransportMode,
-                            switches::kEnablePreferencesAccountStorage},
+      /*enabled_features=*/{switches::kSyncEnableBookmarksInTransportMode},
       /*disabled_features=*/{});
 
   std::unique_ptr<SyncUserSettingsImpl> sync_user_settings =
@@ -222,9 +235,14 @@ TEST_F(SyncUserSettingsImplTest, DefaultSelectedTypesWhileSignedIn) {
 
   UserSelectableTypeSet expected_disabled_types = {};
 
-#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
-  // Themes is not supported on mobile.
+#if BUILDFLAG(IS_ANDROID)
+  // Themes is not supported on Android.
   expected_disabled_types.Put(UserSelectableType::kThemes);
+#elif BUILDFLAG(IS_IOS)
+  // Themes is only supported on iOS when kSyncThemesIos is enabled.
+  if (!base::FeatureList::IsEnabled(syncer::kSyncThemesIos)) {
+    expected_disabled_types.Put(UserSelectableType::kThemes);
+  }
 #endif
 #if !BUILDFLAG(IS_CHROMEOS)
   // History, Tabs and Saved Tab Groups are enabled by default on ChromeOS,
@@ -802,6 +820,77 @@ TEST_F(SyncUserSettingsImplTest, SetInitialSyncFeatureSetupComplete) {
   EXPECT_TRUE(sync_user_settings->IsInitialSyncFeatureSetupComplete());
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
+
+TEST_F(SyncUserSettingsImplTest,
+       IsTrustedVaultPassphraseAllowedReturnsFalseFromDelegate) {
+  std::unique_ptr<SyncUserSettingsImpl> sync_user_settings =
+      MakeSyncUserSettings(GetUserTypes());
+
+  EXPECT_CALL(delegate_, IsTrustedVaultPassphraseAllowed)
+      .WillOnce(Return(false));
+  EXPECT_FALSE(sync_user_settings->IsTrustedVaultPassphraseAllowed());
+}
+
+TEST_F(SyncUserSettingsImplTest,
+       IsTrustedVaultPassphraseAllowedReturnsTrueFromDelegate) {
+  std::unique_ptr<SyncUserSettingsImpl> sync_user_settings =
+      MakeSyncUserSettings(GetUserTypes());
+
+  EXPECT_CALL(delegate_, IsTrustedVaultPassphraseAllowed)
+      .WillOnce(Return(true));
+  EXPECT_TRUE(sync_user_settings->IsTrustedVaultPassphraseAllowed());
+}
+
+TEST_F(SyncUserSettingsImplTest,
+       IsTrustedVaultEnrollmentPossibleForwardsToDelegate) {
+  std::unique_ptr<SyncUserSettingsImpl> sync_user_settings =
+      MakeSyncUserSettings(GetUserTypes());
+
+  EXPECT_CALL(delegate_, IsTrustedVaultEnrollmentPossible)
+      .WillOnce([](base::OnceCallback<void(bool)> callback) {
+        std::move(callback).Run(false);
+      });
+  {
+    base::test::TestFuture<bool> future;
+    sync_user_settings->IsTrustedVaultEnrollmentPossible(future.GetCallback());
+    EXPECT_FALSE(future.Get());
+  }
+
+  EXPECT_CALL(delegate_, IsTrustedVaultEnrollmentPossible)
+      .WillOnce([](base::OnceCallback<void(bool)> callback) {
+        std::move(callback).Run(true);
+      });
+  {
+    base::test::TestFuture<bool> future;
+    sync_user_settings->IsTrustedVaultEnrollmentPossible(future.GetCallback());
+    EXPECT_TRUE(future.Get());
+  }
+}
+
+TEST_F(SyncUserSettingsImplTest, EnrollInTrustedVaultForwardsToDelegate) {
+  std::unique_ptr<SyncUserSettingsImpl> sync_user_settings =
+      MakeSyncUserSettings(GetUserTypes());
+
+  EXPECT_CALL(delegate_, EnrollInTrustedVault)
+      .WillOnce([](base::OnceCallback<void(bool)> callback) {
+        std::move(callback).Run(false);
+      });
+  {
+    base::test::TestFuture<bool> future;
+    sync_user_settings->EnrollInTrustedVault(future.GetCallback());
+    EXPECT_FALSE(future.Get());
+  }
+
+  EXPECT_CALL(delegate_, EnrollInTrustedVault)
+      .WillOnce([](base::OnceCallback<void(bool)> callback) {
+        std::move(callback).Run(true);
+      });
+  {
+    base::test::TestFuture<bool> future;
+    sync_user_settings->EnrollInTrustedVault(future.GetCallback());
+    EXPECT_TRUE(future.Get());
+  }
+}
 
 }  // namespace
 

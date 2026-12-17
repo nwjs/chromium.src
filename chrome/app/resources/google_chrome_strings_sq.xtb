@@ -2,15 +2,14 @@
 <!DOCTYPE translationbundle>
 <translationbundle lang="sq">
 <translation id="1001534784610492198">Arkivi i instaluesit është i dëmtuar ose i pavlefshëm. Shkarko përsëri Google Chrome.</translation>
+<translation id="1003032879891166432">Për të përdorur fjalëkalimet e ruajtura nëpër pajisje, skano kodin QR me kamerën e telefonit për t'u identifikuar në Chrome.</translation>
 <translation id="1006034097353797313">Vazhdo aty ku e ke lënë: Chrome i restauron skedat e tua sa herë që e rinis. Për ta çaktivizuar këtë, shko te</translation>
 <translation id="1018937009655463387">Për të ndarë dritaren tënde, lejo regjistrimin e ekranit për Chrome te "Cilësimet e sistemit".</translation>
 <translation id="1026101648481255140">Rifillo instalimin</translation>
 <translation id="102763973188675173">Personalizo dhe kontrollo Google Chrome. Ofrohet përditësim.</translation>
 <translation id="1028061813283459617">Për t'i fshirë të dhënat e shfletimit vetëm nga kjo pajisje, ndërkohë që i mban ato në "Llogarinë tënde të Google", <ph name="BEGIN_LINK" />dil nga llogaria në Chrome<ph name="END_LINK" />.</translation>
-<translation id="1028770388543831319">Merr veçoritë më të mira të sigurisë të Google kur je në lëvizje me aplikacionin e Chrome në telefonin tënd</translation>
 <translation id="1036348656032585052">Çaktivizo</translation>
 <translation id="1042270987544905725">Kliko për të mbyllur dialogun e identifikimit në Chrome</translation>
-<translation id="1051793555070215510">Na ndihmo të përmirësojmë modalitetin "I fshehtë" duke plotësuar këtë anketë 1-minutëshe.</translation>
 <translation id="1055295352198814912">Shfaq Gemini në Chrome në shiritin e menysë së Mac dhe aktivizo shkurtoren e tastierës</translation>
 <translation id="1059838145689930908">Për ta përdorur këtë shtesë si <ph name="USER_EMAIL_ADDRESS" />, identifikohu në Chrome.</translation>
 <translation id="1065672644894730302">Preferencat e tua nuk mund të lexohen.
@@ -18,12 +17,10 @@
 Disa funksione mund të mos ofrohen dhe ndryshimet në preferenca nuk do të ruhen.</translation>
 <translation id="1086486568852410168">Kërko me "Lenten e Google"</translation>
 <translation id="1088300314857992706"><ph name="USER_EMAIL_ADDRESS" /> ka përdorur më parë Chrome</translation>
-<translation id="110877069173485804">Ky është Chrome për ty</translation>
 <translation id="1125124144982679672">Kush po e përdor Chrome?</translation>
 <translation id="1142745911746664600">Chrome nuk mund të përditësohet</translation>
 <translation id="1148360048981192980">Herën tjetër që të hapësh Chrome në <ph name="DEVICE_TYPE" />, do të shikosh një kërkesë për të përdorur "Menaxherin e fjalëkalimeve të Google".</translation>
 <translation id="1150418667633096194">Butoni "Paneli anësor i 'Kërko në Google'" në shiritin e veglave ka një ikonë të re. Kliko tek ai për të bërë pyetje ndërkohë që shfleton me panelin anësor të "Kërko në Google".</translation>
-<translation id="1152920704813762236">Rreth ChromeOS</translation>
 <translation id="1154147086299354128">&amp;Hape në Chrome</translation>
 <translation id="1157952955648710254">Mbyll panelin anësor të "Kërko në Google"</translation>
 <translation id="1157985233335035034">Gjuhët e fundit</translation>
@@ -36,13 +33,11 @@ Disa funksione mund të mos ofrohen dhe ndryshimet në preferenca nuk do të ruh
 <translation id="1278833599417554002">Nise përsëri për të përditësuar &amp;Chrome</translation>
 <translation id="1289911795790071537">Hap kërkimin me Chrome</translation>
 <translation id="1290883685122687410">Gabim në konfigurim: <ph name="METAINSTALLER_EXIT_CODE" />. <ph name="WINDOWS_ERROR" /></translation>
-<translation id="1302523850133262269">Prit ndërsa Chrome instalon përditësimet më të fundit të sistemit.</translation>
 <translation id="1330562121671411446">Zbulo gjuhën</translation>
 <translation id="1333654552732143316">Nis Chrome</translation>
 <translation id="1341711321000856656">Mund ta ndërrosh për të parë fjalëkalimet nga një profil tjetër i Chrome</translation>
 <translation id="1343830902827845050">Identifikohu në Chrome</translation>
 <translation id="1361351916482714918">Shfleto në mënyrë më inteligjente me "Lenten e Google"</translation>
-<translation id="1363996462118479832">ChromeOS nuk mund t'i sinkronizonte të dhënat e tua për shkak të një gabimi gjatë identifikimit.</translation>
 <translation id="137466361146087520">Google Chrome Beta</translation>
 <translation id="1383876407941801731">Kërko</translation>
 <translation id="1399397803214730675">Ky kompjuter e ka tashmë një version më të ri të Google Chrome. Nëse softueri nuk punon, çinstaloje Google Chrome dhe provo sërish.</translation>
@@ -60,7 +55,6 @@ Disa funksione mund të mos ofrohen dhe ndryshimet në preferenca nuk do të ruh
 <translation id="1507198376417198979">Personalizo profilin tënd të ri të Chrome</translation>
 <translation id="1518627427551567882">Kjo faqe është e mbrojtur</translation>
 <translation id="15408169957028265">Rihap "Kërko në Google" në Chrome</translation>
-<translation id="1547295885616600893">ChromeOS mundësohet nga<ph name="BEGIN_LINK_CROS_OSS" />softuerë shtesë me burim të hapur<ph name="END_LINK_CROS_OSS" />.</translation>
 <translation id="1547469039832541117">Përfundon detyrën e theksuar.</translation>
 <translation id="1553358976309200471">Përditëso Chrome</translation>
 <translation id="1587223624401073077">Google Chrome po përdor kamerën tënde.</translation>
@@ -77,33 +71,32 @@ Disa funksione mund të mos ofrohen dhe ndryshimet në preferenca nuk do të ruh
             • Do të rivendosë shkurtoret e Chrome
             <ph name="LINE_BREAKS" />
             Faqeshënuesit, historiku dhe fjalëkalimet e ruajtura nuk do të preken.</translation>
-<translation id="1619887657840448962">Për ta bërë më të sigurt Chrome, çaktivizuam shtesën e mëposhtme që nuk është e listuar në <ph name="IDS_EXTENSION_WEB_STORE_TITLE" /> dhe që mund të jetë shtuar pa dijeninë tënde.</translation>
 <translation id="1628000112320670027">Merr ndihmë për Chrome</translation>
 <translation id="1632241302126471515">Kërko me Chrome Canary</translation>
 <translation id="1640672724030957280">Po shkarkohet...</translation>
 <translation id="1651617469580841801">Kur përdor "Lenten e Google", titulli i faqes, URL-ja dhe përmbajtja, duke përfshirë skedarët PDF, dërgohen te Google. <ph name="LEARN_MORE" /></translation>
-<translation id="1662146548738125461">Rreth Chrome OS Flex</translation>
 <translation id="1674870198290878346">Hape lidhjen në një drit&amp;are të fshehtë të Chrome</translation>
+<translation id="167594665289110631"><ph name="WINDOW_TITLE" /> - Po e ndan këtë skedë me "Kërko në Google"</translation>
 <translation id="1682634494516646069">Google Chrome nuk mund të lexojë dhe shkruajë në direktorinë e tij të të dhënave:
 
 <ph name="USER_DATA_DIRECTORY" /></translation>
 <translation id="1688214853608504530">Kur shkruan në shiritin e adresave ose kutinë e kërkimit, Chrome i dërgon ato që ti shkruan te veglat e kërkimit, IA-së dhe agjentit të organizatës sate për të marrë sugjerime.</translation>
 <translation id="1698376642261615901">Google Chrome është një shfletues uebi që ekzekuton faqe uebi dhe aplikacione me një shpejtësi jashtëzakonisht të lartë. Është i shpejtë, i qëndrueshëm dhe i lehtë në përdorim. Shfleto në ueb në mënyrë më të sigurt, me mbrojtje të integruar në Google Chrome kundër mashtrimeve dhe softuerëve keqdashës.</translation>
 <translation id="1713301662689114961">{0,plural, =1{Chrome do të hapet përsëri për një orë}other{Chrome do të hapet përsëri për # orë}}</translation>
+<translation id="1713866023633141719">IA-ja në pajisje është gati</translation>
 <translation id="1722488837206509557">Kjo do të të lejojë që të zgjedhësh nga pajisjet e disponueshme dhe të shfaqësh përmbajtjet në to.</translation>
 <translation id="1724094881572874997">Për të siguruar punën tënde në Chrome, organizata jote do të mund të shikojë ose të menaxhojë informacione të caktuara kur je identifikuar në Chrome.</translation>
 <translation id="1769661297620183092">Mund të rihapësh panelin e "Kërko në Google" për të bërë pyetje ndërkohë që shfleton</translation>
 <translation id="177180974022074201">Provo me Gemini në Chrome</translation>
 <translation id="1786003790898721085">Sigurohu që të jesh i identifikuar në Chrome në pajisjen tënde <ph name="TARGET_DEVICE_NAME" /> dhe më pas provo ta dërgosh përsëri.</translation>
 <translation id="1786044937610313874">Shkurtoret hapen në Chrome</translation>
-<translation id="1812689907177901597">Duke çaktivizuar këtë, mund të identifikohesh në sajtet e Google si Gmail pa u identifikuar në Chrome</translation>
 <translation id="1821644463306970002">{NUM_TABS,plural, =1{Chrome rekomandon vendosjen në pauzë të skedës që ngadalëson shfletuesin}other{Chrome rekomandon vendosjen në pauzë të skedave që ngadalësojnë shfletuesin}}</translation>
 <translation id="1832046143430087831">Shpejton sajtet me motorin V8 të Chrome, por e bën Chrome disi më pak rezistent ndaj sulmeve. Ky cilësim është joaktiv.</translation>
 <translation id="1838374766361614909">Fshi kërkimin</translation>
 <translation id="1843347690926158494">Kërko në këtë skedë me "Lenten e Google"</translation>
 <translation id="1849248141818021764">Vetëm dikush me frazën tënde të kalimit mund të lexojë të dhënat e tua të enkriptuara. Fraza e kalimit nuk dërgohet apo ruhet nga Google. Nëse e harron frazën tënde të kalimit apo dëshiron ta ndryshosh këtë cilësim, do të të duhet të <ph name="BEGIN_LINK" />fshish të dhënat e Chrome në llogarinë tënde<ph name="END_LINK" />.</translation>
-<translation id="1856809424654973980">Përdor aplikacionin e Chrome për të vazhduar të shfletosh kur je në lëvizje</translation>
 <translation id="1867503717113754604">Identifikohu në Chrome me "Llogarinë tënde të Google" për të përdorur <ph name="START_GLIC_STYLING" />Gemini<ph name="END_GLIC_STYLING" /></translation>
+<translation id="1871615898038944731">Pajisja jote <ph name="DEVICE_TYPE" /> është e përditësuar</translation>
 <translation id="1873233029667955273">Google Chrome nuk është shfletuesi i parazgjedhur</translation>
 <translation id="1874309113135274312">Google Chrome Beta (mDNS-In)</translation>
 <translation id="1877026089748256423">Chrome nuk është i përditësuar</translation>
@@ -112,12 +105,10 @@ Disa funksione mund të mos ofrohen dhe ndryshimet në preferenca nuk do të ruh
 <translation id="1896602904211344018">Merr aplikacionin e Chrome</translation>
 <translation id="1919130412786645364">Lejo identifikimin në Chrome</translation>
 <translation id="1925069572871307609">Për të marrë përditësimet e ardhshme të Google Chrome, do të të duhet Windows 10, versioni 1809 ose një version i mëvonshëm. Ky kompjuter përdor një version më të vjetër të Windows 10.</translation>
-<translation id="1953553007165777902">Po shkarkohet... Kanë mbetur edhe <ph name="MINUTE" /> minuta</translation>
+<translation id="1975069140856174874">Herën tjetër që do të hapësh Chrome në <ph name="DEVICE_TYPE" />, do të shikosh një kërkesë për të marrë veçoritë më të mira të sigurisë të Google.</translation>
 <translation id="1975400514743766362">Merr sigurinë e Google kur je në lëvizje me aplikacionin e Chrome në <ph name="DEVICE_TYPE" /></translation>
 <translation id="1979600810166324878">Qëndro më i sigurt në lëvizje me "Shfletimin e sigurt të përmirësuar" në Chrome për iOS</translation>
 <translation id="2001586581944147178">Bëj që personat që kanë qasje në trafikun tënd të internetit ta kenë më të vështirë të shikojnë sajtet që viziton ti. Chrome përdor një lidhje të sigurt për të kërkuar për adresën IP të një sajt në sistemin e emrave të domeneve (DNS).</translation>
-<translation id="2005658457661191636">Përdor aplikacionin e Chrome për të marrë veglat më të mira të blerjeve kur je në lëvizje</translation>
-<translation id="2018528049276128029">Secili profil duhet të zotërojë informacionin e vet të Chrome, si: faqeshënuesit, historikun, fjalëkalimet etj.</translation>
 <translation id="2018879682492276940">Instalimi nuk u krye. Provo përsëri.</translation>
 <translation id="2024959665595762054">Për të përdorur dhe për të ruajtur të dhënat e Chrome në "Llogarinë tënde të Google", verifiko që je ti</translation>
 <translation id="2034233344106846793">Chrome i përmirëson lidhjet e pasigurta automatikisht në HTTPS kur është e mundur</translation>
@@ -127,16 +118,13 @@ Disa funksione mund të mos ofrohen dhe ndryshimet në preferenca nuk do të ruh
 <translation id="2050189601866423230">Mund ta gozhdosh "Modalitetin e IA-së" të "Kërko në Google" për të bërë pyetje ndërkohë që shfleton</translation>
 <translation id="2060311596979880693">Me sukses! Tani mund të bësh me lehtësi pyetje ndërkohë që shfleton me "Kërko në Google" në Chrome</translation>
 <translation id="2091012649849228750">Për të marrë përditësimet e ardhshme të Google Chrome, do të të duhet Windows 10 ose një version i mëvonshëm. Ky kompjuter përdor Windows 8.</translation>
-<translation id="2094648590148273905">Kushtet e Chrome OS Flex</translation>
 <translation id="2094919256425865063">Dëshiron ta mbyllësh Chrome gjithsesi?</translation>
 <translation id="2096213354152647998">Nuk ke vizituar së fundi. Chrome ka hequr lejen "<ph name="PERMISSION" />".</translation>
-<translation id="2106831557840787829">ChromeOS Flex mundësohet nga <ph name="BEGIN_LINK_CROS_OSS" />softuerë shtesë me burim të hapur<ph name="END_LINK_CROS_OSS" />, si p.sh. <ph name="BEGIN_LINK_LINUX_OSS" />mjedisi i zhvillimit të Linux<ph name="END_LINK_LINUX_OSS" />.</translation>
 <translation id="2108778574543343055">Çaktivizo ekzekutimin e Chrome në sfond për aplikacionet</translation>
 <translation id="2111985952714409792">Për të marrë shtesat e tua etj në të gjitha pajisjet e tua, identifikohu në Chrome</translation>
 <translation id="2120620239521071941">Kjo do të fshijë <ph name="ITEMS_COUNT" /> artikuj nga kjo pajisje. Për t'i marrë më vonë të dhënat, identifikohu te Chrome si <ph name="USER_EMAIL" />.</translation>
 <translation id="2121284319307530122">Nise përsëri për të përditësuar &amp;Chrome</translation>
 <translation id="2123055963409958220">Ndihmo në përmirësimin e Chrome duke raportuar <ph name="BEGIN_LINK" />cilësimet aktuale<ph name="END_LINK" /></translation>
-<translation id="2125838419757773031">Zgjidh rajonin e ekranit për të kërkuar</translation>
 <translation id="2126108037660393668">Skedari i shkarkuar nuk u verifikua.</translation>
 <translation id="2128411189117340671">Menaxho profilet e Chrome</translation>
 <translation id="2137162749895930932">Mbyll ekranin e përkthimit</translation>
@@ -148,7 +136,6 @@ Disa funksione mund të mos ofrohen dhe ndryshimet në preferenca nuk do të ruh
 <translation id="2174917724755363426">Instalimi nuk përfundoi. E konfirmon që dëshiron ta anulosh?</translation>
 <translation id="2186206192313702726">Lentja e Google</translation>
 <translation id="2190166659037789668">Gabim në kontrollin e përditësimeve: <ph name="UPDATE_CHECK_ERROR" />.</translation>
-<translation id="2216543877350048334">Për ta hequr "Llogarinë tënde të Google" nga Chrome, dil nga llogaria</translation>
 <translation id="2236949375853147973">Aktiviteti im</translation>
 <translation id="22791603784558743">Mbyll Gemini në Chrome Dev</translation>
 <translation id="2283228908180457226">Ikonë e re, e njëjta shkurtore: Kliko për të bërë pyetje ndërkohë që shfleton me panelin anësor të "Kërko në Google".</translation>
@@ -157,10 +144,9 @@ Disa funksione mund të mos ofrohen dhe ndryshimet në preferenca nuk do të ruh
 <translation id="2295218613066132598">Shfaq shkurtoret e sajteve të Chrome</translation>
 <translation id="2301513536169703857">Për të marrë fjalëkalimet, faqeshënuesit etj. në të gjitha pajisjet e tua, identifikohu në Chrome</translation>
 <translation id="2307973900865360088">Mbaje në "Stacion"</translation>
+<translation id="2308558013860776484">Ndaj një pamje ekrani të përmbajtjeve jashtë Chrome, si p.sh. aplikacione ose skedarë të tjerë</translation>
 <translation id="2309047409763057870">Ky është instalim dytësor i Google Chrome dhe nuk mund të bëhet shfletuesi yt i parazgjedhur.</translation>
-<translation id="2330059234841117265">Hap "Kërko në Google" në Chrome</translation>
 <translation id="2345992953227471816">Chrome vuri re se këto shtesa përmbajnë softuer keqdashës:</translation>
-<translation id="2350411688004301551">Kalo te Gemini Enterprise</translation>
 <translation id="2358140144860869442">Për të marrë listën tënde të leximit etj. në të gjitha pajisjet e tua, identifikohu në Chrome</translation>
 <translation id="2359808026110333948">Vazhdo</translation>
 <translation id="2403703063067034158">Gabim në nisje: aktualisht po ekzekutohet një shembull tjetër i konfigurimit; provo përsëri më vonë.</translation>
@@ -173,20 +159,19 @@ Disa funksione mund të mos ofrohen dhe ndryshimet në preferenca nuk do të ruh
 <translation id="2513154137948333830">Nevojitet rindezja: <ph name="INSTALL_SUCCESS" /></translation>
 <translation id="251329670120169391">organizata jote</translation>
 <translation id="2521391734665471391">Mbyll "Modalitetin e IA-së" të "Kërko në Google"</translation>
+<translation id="2523048609826818526">Shkrimi për qëllime të përgjithshme</translation>
 <translation id="2523492931736391680">Puna jote e sigurt në Chrome</translation>
 <translation id="2534365042754120737">Për të mbrojtur të dhënat e tua, lejo që Chrome të heqë lejet nga sajtet që nuk i ke vizituar së fundi. Kjo nuk i ndalon njoftimet.</translation>
 <translation id="2556847002339236023">Organizata jote e mbyll Chrome kur ai nuk përdoret për <ph name="TIMEOUT_DURATION" />. Të dhënat e shfletimit u fshinë. Kjo mund të përfshijë historikun, plotësimin automatik dhe shkarkimet.</translation>
 <translation id="2563121210305478421">Të niset sërish Chrome?</translation>
 <translation id="2569974318947988067">Chrome do të përpiqet t'i përmirësojë navigimet në HTTPS</translation>
 <translation id="2571392474191184472">Organizata jote menaxhon Chrome</translation>
-<translation id="2574930892358684005"><ph name="EXISTING_USER" /> është i identifikuar tashmë në këtë profil të Chrome. Për ta mbajtur shfletimin tënd të ndarë, Chrome mund të krijojë profilin tënd personal për ty.</translation>
 <translation id="2575799939951057838">Për arsye sigurie, Chrome e çaktivizon optimizimin e JavaScript kur ti viziton një sajt për herë të parë.
 
 Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</translation>
 <translation id="2580411288591421699">Nuk mund të instalohet i njëjti version i Google Chrome që po ekzekutohet aktualisht. Mbylle Google Chrome dhe provo përsëri.</translation>
 <translation id="2586406160782125153">Kjo do të fshijë të dhënat e shfletimit nga kjo pajisje. Për t'i marrë më vonë të dhënat, identifikohu te Chrome si <ph name="USER_EMAIL" />.</translation>
 <translation id="259935314519650377">Instaluesi i shkarkuar nuk u ruajt te memoria specifike. Gabim: <ph name="UNPACK_CACHING_ERROR_CODE" />.</translation>
-<translation id="2608461706055011366">Merr një përmbledhje të shpejtë të këtij dokumenti dhe bëj pyetje me Gemini në Chrome</translation>
 <translation id="2620436844016719705">Sistemi</translation>
 <translation id="263447411082773721">Mbaji fjalëkalimet, faqeshënuesit dhe historikun të sinkronizuar në mënyrë të përsosur në pajisje. Qasu me lehtësi te veçoritë që njeh dhe që të pëlqejnë duke e përditësuar shfletuesin tënd të parazgjedhur në Chrome. Chrome do të gozhdohet te shiriti i detyrave për qasje të shpejtë.</translation>
 <translation id="2645435784669275700">ChromeOS</translation>
@@ -195,10 +180,8 @@ Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</transl
 <translation id="2661616016316841783">Për të marrë shtesat e tua etj. nga <ph name="DEVICE" />, identifikohu në Chrome</translation>
 <translation id="2665296953892887393">Ndihmo në përmirësimin e Google Chrome duke dërguar te Google raportet e ndërprerjeve aksidentale dhe <ph name="UMA_LINK" /></translation>
 <translation id="2668094785979141847">Kliko për të dalë nga "Lentja e Google"</translation>
-<translation id="2674238339205910678">ChromeOS Flex nuk mund t'i ruante të dhënat e Chrome në "Llogarinë tënde të Google" sepse detajet e identifikimit të llogarisë janë të papërditësuara</translation>
 <translation id="2681444469812712297">Hap <ph name="URL" /> në një skedë të re në Google Chrome.</translation>
 <translation id="2699790011615497488">Hap Gemini në Chrome Beta</translation>
-<translation id="2712141162840347885">Zgjidh çdo gjë për të kërkuar me "Lenten e Google" ose shtyp butonin "Escape" për të dalë nga "Lentja e Google"</translation>
 <translation id="2738871930057338499">Lidhja me internetin nuk mund të kryhej. HTTP 403 (E ndaluar). Kontrollo konfigurimin e proxy-t.</translation>
 <translation id="2742320827292110288">Paralajmërim: Google Chrome nuk mund të parandalojë regjistrimin e historikut të shfletimit nga shtesat. Për ta çaktivizuar këtë shtesë në modalitetin "e fshehtë", anulo zgjedhjen e këtij opsioni.</translation>
 <translation id="2747021967398957654">{count,plural, =1{Disa nga të dhënat e tua të Chrome nuk janë ruajtur ende në "Llogarinë tënde të Google". Provo të presësh për disa minuta para se të dalësh nga ajo. Nëse del tani, këto të dhëna (1 artikull) do të fshihen.}other{Disa nga të dhënat e tua të Chrome nuk janë ruajtur ende në "Llogarinë tënde të Google". Provo të presësh për disa minuta para se të dalësh nga ajo. Nëse del tani, këto të dhëna ({count} artikuj) do të fshihen.}}</translation>
@@ -221,20 +204,16 @@ Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</transl
 <translation id="2876628302275096482">Mëso më shumë se <ph name="BEGIN_LINK" />si Chrome i mban private të dhënat e tua<ph name="END_LINK" /></translation>
 <translation id="2885378588091291677">Menaxheri i detyrave</translation>
 <translation id="2888126860611144412">Rreth Chrome</translation>
-<translation id="2898830646167954300">Kalo përsëri tek asistenti yt i pamenaxhuar i Gemini</translation>
 <translation id="2915996080311180594">Rinise më vonë</translation>
 <translation id="2926952073016206995">Chrome ka nevojë për lejen e kamerës për këtë sajt</translation>
 <translation id="2945997411976714835">Gabim gjatë instalimit: Nisja e procesit të instaluesit dështoi.</translation>
 <translation id="2959224682348913614"><ph name="EXISTING_USER" /> është identifikuar tashmë. Për ta mbajtur shfletimin tënd të ndarë, identifikohu në Chrome në profilin tënd si <ph name="USER_EMAIL_ADDRESS" />. Do të marrësh gjithashtu fjalëkalimet e tua etj. nga <ph name="DEVICE" />.</translation>
 <translation id="2969728957078202736"><ph name="PAGE_TITLE" /> - identifikimi në rrjet - Chrome</translation>
-<translation id="2970681950995291301">Për ta hequr "Llogarinë tënde të Google" nga Chrome, dil nga llogaria në Chrome te faqja e "Cilësimeve"</translation>
 <translation id="2976869732253036751">Merr sinjalizime për monitorimin e çmimeve me Chrome në telefonin tënd</translation>
 <translation id="2991167882679440829">Fjalëkalimet e tua dhe të dhënat e tjera të Chrome që ke ruajtur në "Llogarinë tënde të Google" do të hiqen nga kjo pajisje. Për t'i përdorur përsëri në Chrome, identifikohu përsëri.</translation>
 <translation id="2994465299455873643">Ofron shërbime enkriptimi dhe një mënyrë të sigurt për të rikuperuar <ph name="BROWSER_NAME" /> nëse vjetrohet. Nëse ky shërbim është i çaktivizuar, <ph name="BROWSER_NAME" /> mund të humbasë qasjen në të dhënat e enkriptuara dhe <ph name="BROWSER_NAME" /> mund të mos jetë në gjendje të vetërikuperohet.</translation>
 <translation id="3003694935412297923">Të gjitha detyrat</translation>
-<translation id="3018957014024118866">Fshi po ashtu të dhënat nga Chrome (<ph name="URL" />)</translation>
 <translation id="3019382870990049182">Nis sërish për të përditësuar Chrome OS Flex</translation>
-<translation id="3034219227076811559">"Kërko në Google" në Chrome</translation>
 <translation id="3037190258341683404">Mund ta gozhdosh "Kërko në Google" në Chrome për të bërë pyetje ndërkohë që shfleton</translation>
 <translation id="3037517125981011456">Shfaq kërkesa për t'u identifikuar në Chrome</translation>
 <translation id="3037838751736561277">Google Chrome është në modalitetin e sfondit.</translation>
@@ -244,18 +223,15 @@ Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</transl
 <translation id="3047590466164881923">Mbyll dialogun e komenteve</translation>
 <translation id="306179102415443347">Përdor shkurtoren tënde për të shkuar me shpejtësi te "Menaxheri i fjalëkalimeve i Google". Mund ta zhvendosësh shkurtoren tënde tek ekrani bazë i kompjuterit ose te nisësi i aplikacionit.</translation>
 <translation id="3065168410429928842">Skeda Chrome</translation>
-<translation id="3073571714401714450">Aktivizo/çaktivizo Gemini në Chrome Dev</translation>
 <translation id="3080151273017101988">Vazhdo ekzekutimin e aplikacioneve në sfond kur Google Chrome është i mbyllur</translation>
 <translation id="308397506772922478">Nëse ke harruar frazën tënde të kalimit apo dëshiron ta ndryshosh këtë cilësim, <ph name="BEGIN_LINK" />fshi të dhënat e Chrome në llogarinë tënde<ph name="END_LINK" /></translation>
 <translation id="3089427491314610412"><ph name="EXISTING_USER" /> është identifikuar tashmë. Për ta mbajtur shfletimin tënd të ndarë, identifikohu në Chrome në profilin tënd si <ph name="USER_EMAIL_ADDRESS" />. Do të marrësh gjithashtu informacionet e tua të ruajtura etj. nga <ph name="DEVICE" />.</translation>
 <translation id="3100998948628680988">Emërto profilin tënd të Chrome</translation>
 <translation id="310459126943037700">Përfundimi i detyrave dështoi.</translation>
-<translation id="3104828284009500087">Kërko për çdo gjë në faqe</translation>
 <translation id="3112458742631356345">Chrome e bllokoi këtë shkarkim sepse skedari nuk është shkarkuar zakonisht dhe mund të jetë i rrezikshëm</translation>
 <translation id="3119573284443908657">Chrome e bllokoi këtë shkarkim sepse skedari i arkivit përfshin skedarë të tjerë që mund të fshehin softuer keqdashës</translation>
 <translation id="3124332159330678621">Personalizo Chrome për t'i dhënë një pamje të re shfletuesit tënd</translation>
 <translation id="3125851611828811913">Kërko dhe bëj pyetje nga kudo, edhe nëse Chrome është minimizuar. Lejon që Chrome të ekzekutohet në sfond.</translation>
-<translation id="3130333203120345554">Kërkim i ri</translation>
 <translation id="3135560418014806498">Shto profilin e Chrome</translation>
 <translation id="3137969841538672700">Zvarrit për të kërkuar</translation>
 <translation id="3140883423282498090">Ndryshimet e tua do të hyjnë në fuqi herën tjetër kur të rinisësh Google Chrome.</translation>
@@ -268,7 +244,6 @@ Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</transl
 <translation id="3222857603094643834">Kërko çdo gjë në këtë faqe me "Lenten e Google"</translation>
 <translation id="3226612997184048185">Nëse i ruan faqeshënuesit e tu vetëm në "Llogarinë tënde të Google", mund t'i monitorosh çmimet e produkteve në Chrome dhe të marrësh njoftime kur të ulet çmimi</translation>
 <translation id="3242123554343253302">Shto profilin e Chrome</translation>
-<translation id="3242486428260808857">Përfito më shumë nga blerjet online kur përdor aplikacionin e Chrome në <ph name="DEVICE_TYPE" /></translation>
 <translation id="3245429137663807393">Nëse ndan edhe raportet e përdorimit të Chrome, ato raporte përfshijnë URL-të që viziton</translation>
 <translation id="3249558306861350254">Kliko te <ph name="BEGIN_BOLD" />Cakto si të parazgjedhur<ph name="END_BOLD" /> te cilësimet e Windows.</translation>
 <translation id="3258706751219502154">Për të marrë faqeshënuesit etj. nga <ph name="DEVICE" />, identifikohu në Chrome</translation>
@@ -279,21 +254,19 @@ Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</transl
 <translation id="3294686910656423119">Raportet e statistikave të përdorimit dhe të ndërprerjeve aksidentale</translation>
 <translation id="3327226547491422998">Më vonë, Chrome mund të të pyesë nëse dëshiron të përdorësh informacionet e ruajtura për të plotësuar automatikisht formularët për ty</translation>
 <translation id="3352986031709923790">këndi lart djathtas i zonës së kërkimit: djathtas <ph name="RIGHT" />%, lart<ph name="TOP" />%</translation>
-<translation id="3360895254066713204">Ndihmësi i Chrome</translation>
+<translation id="3370239327277137701">Sajtet dhe Chrome mund të përdorin IA-në që ekzekutohet drejtpërdrejt në pajisjen tënde për veçori të tilla si përmbledhjet, korrigjimi, titrat etj. Kjo është e veçantë nga Gemini në Chrome. <ph name="BEGIN_LINK" />Mëso më shumë rreth IA-së në pajisje<ph name="END_LINK" /></translation>
 <translation id="3373752068427117404">Disa veçori dhe shtesa të Chrome vijnë me shkurtore. Mund të zgjedhësh që t'i aktivizosh përsëri.</translation>
 <translation id="3379938682270551431">{0,plural, =0{Chrome do të hapet përsëri tani}=1{Chrome do të hapet përsëri për 1 sekondë}other{Chrome do të hapet përsëri për # sekonda}}</translation>
 <translation id="3380249972812870825">Për të hapur Gemini në Chrome, shtyp <ph name="GLOBAL_HOTKEY" /></translation>
+<translation id="3392127217442962664">Chrome shtoi IA-në që ekzekutohet në pajisjen tënde. Sajtet dhe Chrome mund ta përdorin atë për veçori të tilla si:</translation>
 <translation id="3396977131400919238">Ndodhi një gabim në sistemin operativ gjatë instalimit. Shkarko përsëri Google Chrome.</translation>
+<translation id="3404531968986217414">Fillo një bashkëbisedim të ri me "Kërko në Google"</translation>
 <translation id="3428747202529429621">Të mban të sigurt në Chrome dhe mund të përdoret për të përmirësuar sigurinë tënde në aplikacionet e tjera të Google kur je i identifikuar</translation>
 <translation id="3438681572027105609">Për të marrë fjalëkalimet etj. në të gjitha pajisjet e tua, identifikohu në Chrome</translation>
 <translation id="3450887623636316740">Ky skedar mund të jetë i rrezikshëm<ph name="LINE_BREAK" />Chrome mund ta kontrollojë këtë shkarkim për ty nëse ti jep fjalëkalimin. Informacionet për skedarin dërgohen te "Shfletimi i sigurt i Google", por përmbajtjet dhe fjalëkalimi i skedarit qëndrojnë në pajisjen tënde.</translation>
 <translation id="3451115285585441894">Po shton te Chrome...</translation>
-<translation id="345171907106878721">Shtoje veten te Chrome</translation>
-<translation id="3453763134178591239">Kushtet e ChromeOS</translation>
-<translation id="3475778264501649775">Merr fjalëkalimet, skedat etj. kur je në lëvizje me aplikacionin e Chrome në telefonin tënd</translation>
 <translation id="353676578689292511">{COUNT,plural, =1{Administratori yt kërkon që të nisësh sërish Chrome për të zbatuar këtë përditësim. "Dritarja jote e izoluar" nuk do të rihapet.}other{Administratori yt kërkon që të nisësh sërish Chrome për të zbatuar këtë përditësim. # "Dritaret e tua të izoluara" nuk do të rihapen.}}</translation>
 <translation id="3539955434060988644">Hape lidhjen në një drit&amp;are të fshehtë të Chrome</translation>
-<translation id="354621070532799440">Rikujtesë: Veçoritë më të mira të sigurisë të Google në xhepin tënd</translation>
 <translation id="3547866758548131919">Kliko te butoni "Përmblidh" për ta ndarë këtë dokument me Gemini në Chrome për të marrë një përmbledhje të shpejtë dhe për të bërë pyetje vijuese</translation>
 <translation id="3576528680708590453">Administratori i sistemit ka konfiguruar Google Chrome që të hapë një shfletues alternativ për t'u qasur te <ph name="TARGET_URL_HOSTNAME" />.</translation>
 <translation id="3582972582564653026">Sinkronizo dhe personalizo Chrome nëpër pajisjet e tua</translation>
@@ -302,9 +275,7 @@ Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</transl
 <translation id="3596080736082218006">{COUNT,plural, =0{Administratori yt kërkon që të hapësh përsëri Chrome për të zbatuar këtë përditësim}=1{Administratori yt kërkon që të hapësh përsëri Chrome për të zbatuar këtë përditësim Dritarja jote "e fshehtë" nuk do të rihapet.}other{Administratori yt kërkon që të hapësh përsëri Chrome për të zbatuar këtë përditësim # dritaret e tua "të fshehta" nuk do të rihapen.}}</translation>
 <translation id="3597003331831379823">Ekzekutimi i konfigurimit me privilegje të larta dështoi. <ph name="METAINSTALLER_ERROR" /></translation>
 <translation id="3598673391539778844">Shfaq Gemini në Chrome në tabakanë e sistemit</translation>
-<translation id="3616622400661108683">Pyet për përmbajtjet jashtë Chrome, si p.sh. aplikacione ose skedarë të tjerë</translation>
 <translation id="3622716124581627104">Identifiko gjërat ose vendet dhe kopjo ose përkthe tekstin. Kur përdor "Lenten e Google", Google i dërgohet një pamje ekrani e faqes. <ph name="LEARN_MORE" /></translation>
-<translation id="3622797965165704966">Tani është më e lehtë të përdorësh Chrome me llogarinë tënde të Google dhe në kompjuterët e ndarë.</translation>
 <translation id="3628103251823745322"><ph name="EXISTING_USER" /> është identifikuar tashmë. Për ta mbajtur shfletimin tënd të ndarë, identifikohu në Chrome në profilin tënd si <ph name="USER_EMAIL_ADDRESS" />. Do të marrësh gjithashtu informacionet e ruajtura etj. në të gjitha pajisjet e tua.</translation>
 <translation id="3635073343384702370">Chrome mund t'i kontrollojë fjalëkalimet e tua kur ti i ruan ato</translation>
 <translation id="3635447126111966800">{COUNT,plural, =1{Përditësimi i Chrome përfundoi. Mund të përdorësh versionin më të fundit sapo ta nisësh sërish. Më pas, skedat e tua aktuale do të rihapen. "Dritarja jote e izoluar" nuk do të rihapet.}other{Përditësimi i Chrome përfundoi. Mund të përdorësh versionin më të fundit sapo ta nisësh sërish. Më pas, skedat e tua aktuale do të rihapen. # "Dritaret e tua të izoluara" nuk do të rihapen.}}</translation>
@@ -313,8 +284,6 @@ Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</transl
 <translation id="3667616615096815454">Instalimi nuk mund të kryhej. Aplikacioni është i panjohur për serverin.</translation>
 <translation id="3673813398384385993">Chrome vuri re se "<ph name="EXTENSION_NAME" />" përmban softuer keqdashës</translation>
 <translation id="3697952514309507634">Profilet e tjera të Chrome</translation>
-<translation id="3703994572283698466">ChromeOS mundësohet nga <ph name="BEGIN_LINK_CROS_OSS" />softuerë shtesë me burim të hapur<ph name="END_LINK_CROS_OSS" />, si p.sh. <ph name="BEGIN_LINK_LINUX_OSS" />mjedisi i zhvillimit të Linux<ph name="END_LINK_LINUX_OSS" />.</translation>
-<translation id="3716540481907974026">Versioni i Chrome OS Flex</translation>
 <translation id="371672359236374684">{COUNT,plural, =1{Ofrohet një përditësim i ri për Chrome dhe do të zbatohet sapo ta nisësh sërish. Është hapur një "Dritare e izoluar" ose "E fshehtë". Ajo nuk do të rihapet pasi ta nisësh sërish.}other{Ofrohet një përditësim i ri për Chrome dhe do të zbatohet sapo ta nisësh sërish. Janë hapur # "Dritare të izoluara" dhe "Të fshehta" nëpër profile. Ato nuk do të rihapen pasi ta nisësh sërish.}}</translation>
 <translation id="3718181793972440140">Kjo do të fshijë 1 artikull nga kjo pajisje. Për t'i marrë më vonë të dhënat, identifikohu te Chrome si <ph name="USER_EMAIL" />.</translation>
 <translation id="3723744677043446310">{NUM_EXTENSIONS,plural, =1{Chrome rekomandon që ta heqësh atë. <ph name="BEGIN_LINK" />Mëso më shumë rreth shtesave të mbështetura<ph name="END_LINK" />}other{Chrome rekomandon që t'i heqësh ato. <ph name="BEGIN_LINK" />Mëso më shumë rreth shtesave të mbështetura<ph name="END_LINK" />}}</translation>
@@ -322,21 +291,15 @@ Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</transl
 <translation id="3756724684201900923">Mëso më shumë për instalimin e Chrome</translation>
 <translation id="3772152698251011058">Raportoje këtë sajt te Google</translation>
 <translation id="3780814664026482060">Chrome - <ph name="PAGE_TITLE" /></translation>
-<translation id="3785324443014631273">Chrome OS Flex nuk mund t'i sinkronizonte të dhënat e tua për shkak të një gabimi në identifikim.</translation>
-<translation id="3795971588916395511">Google ChromeOS</translation>
 <translation id="3810973564298564668">Menaxho</translation>
 <translation id="383455301564000773">Do të kalosh në Windows 11? Shkarko Chrome në OneDrive që të jesh gati që ditën e parë.</translation>
 <translation id="383928141529488001">Google Chrome ka nevojë për qasje te Bluetooth-i për të eksploruar pajisjet me Bluetooth. <ph name="IDS_SERIAL_DEVICE_CHOOSER_AUTHORIZE_BLUETOOTH_LINK" /></translation>
-<translation id="3846683726093018685">**Përmblidh:** Në një fjali të vetme deri në 30 fjalë, përshkruaj subjektin kryesor dhe qëllimin e përmbajtjes në pamjen e ekranit.
-
-          **Sugjero pyetje:** Gjenero një listë me pika prej 3 deri në 5 pyetje që nxisin të menduarit dhe që mund të bëhen nga një përdorues për të kuptuar më mirë pamjen e ekranit. Këto pyetje duhet të përfshijnë të paktën një pyetje që ka të bëjë në mënyrë specifike me një objekt vizual, dizajnin ose vendosjen e tij.</translation>
 <translation id="386202838227397562">Mbyll të gjitha dritaret e Google Chrome dhe provo përsëri.</translation>
 <translation id="3869083394918739976">Mund të vazhdosh të bisedosh me "Modalitetin e IA-së" pa ndërruar skedat. Për të filluar, identifikohu në Chrome. Do të marrësh gjithashtu fjalëkalimet dhe më shumë në të gjitha pajisjet e tua.</translation>
 <translation id="3873044882194371212">Hape lidhjen në një dritare të fshehtë të Chrome</translation>
 <translation id="3885770153807205175">Zgjedhësi i gjuhës</translation>
 <translation id="3889417619312448367">Çinstalo Google Chrome</translation>
 <translation id="3892148308691398805">Kopjo tekstin</translation>
-<translation id="3893650521827656233">Merr veçoritë më të mira të sigurisë të Google kur je në lëvizje me Chrome.</translation>
 <translation id="3941890832296813527">Gabim gjatë instalimit: Emri i skedarit të instaluesit është i pavlefshëm ose nuk mbështetet.</translation>
 <translation id="395904275706073188">Faqet e mbrojtura nuk mund të lexohen. Provo një faqe tjetër.</translation>
 <translation id="3965532487635448963">Shfaq Gemini në Chrome në tabakanë e sistemit dhe aktivizo shkurtoren e tastierës</translation>
@@ -345,6 +308,7 @@ Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</transl
 <translation id="3973161977468201858">Google Chrome dëshiron të fshijë të dhënat e tua të "Menaxherit të fjalëkalimeve të Google". Shkruaj fjalëkalimin tënd të Windows për ta lejuar këtë.</translation>
 <translation id="3984557288004650913">Nga butoni "'Kërko në Google' në Chrome" në shiritin e veglave, mund të rihapësh "Kërko në Google" në Chrome për të bërë pyetje ndërkohë që shfleton</translation>
 <translation id="399788104667917863">Gozhdo te shiriti i veglave</translation>
+<translation id="4000385468528550798">IA-ja në pajisje u përditësua</translation>
 <translation id="400161754580828648">Për të ndarë ekranin, lejo regjistrimin e ekranit për Chrome te "Cilësimet e sistemit".</translation>
 <translation id="4012899077942246412">Kur je i identifikuar, mund të përdorësh fjalëkalimet dhe më shumë nga "Llogaria jote e Google" në Chrome. Për ta ndryshuar këtë, shko te "Llogaria jote në Chrome".</translation>
 <translation id="4022972681110646219">Përkthe ekranin</translation>
@@ -352,14 +316,12 @@ Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</transl
 <translation id="4034249157893816477">I integruar në Chrome për të të ndihmuar të krijosh, ruash dhe plotësosh automatikisht fjalëkalime të forta. Shto shkurtoren për qasje të lehtë.</translation>
 <translation id="4034420818911109432"><ph name="USER_NAME" />, <ph name="EMAIL" />. Anëtarësim në Google.</translation>
 <translation id="4035053306113201399">ChromeOS ka nevojë të riniset për të zbatuar përditësimin.</translation>
-<translation id="4050175100176540509">Përmirësime të rëndësishme sigurie dhe funksione të reja ofrohen në versionin e fundit.</translation>
 <translation id="4053720452172726777">Personalizo dhe kontrollo Google Chrome</translation>
 <translation id="408393047846373801">Për të marrë fjalëkalimet etj. në të gjitha pajisjet e tua, identifikohu në Chrome. Ky fjalëkalim do të ruhet në "Llogarinë tënde të Google" pasi të identifikohesh.</translation>
 <translation id="4102173024714616627">Shtesat janë veçori shtesë që të lejojnë të personalizosh Chrome. Nga ruajtja e organizimit e deri te thjeshtimi i detyrave të përditshme, shtesat të ndihmojnë të personalizosh Chrome.</translation>
 <translation id="4103543596018881622">"Kërko në Google" në Chrome u gozhdua te shiriti i veglave!</translation>
 <translation id="4110895483821904099">Konfiguro profilin tënd të ri të Chrome</translation>
 <translation id="4111566860456076004">Chrome nuk mund të verifikojë se nga vjen kjo shtesë dhe ajo mund të jetë e pasigurt. Hiqe atë nga Chrome që të mos arrijë të shikojë dhe të ndryshojë më të dhënat e tua në sajtin që viziton ti, duke përfshirë informacionet personale.</translation>
-<translation id="4147555960264124640">Po identifikohesh me një llogari të menaxhuar dhe po i jep administratorit të saj kontroll mbi profilin tënd të Google Chrome. Të dhënat e tua të Chrome, siç janë aplikacionet, faqeshënuesit, fjalëkalimet dhe cilësime të tjera do të lidhen në mënyrë të përhershme me <ph name="USER_NAME" />. Ti do të jesh në gjendje t'i fshish këto të dhëna përmes Panelit të llogarive të Google, por nuk do të jesh në gjendje t'i shoqërosh këto të dhëna me një llogari tjetër. <ph name="LEARN_MORE" /></translation>
 <translation id="4148957013307229264">Po instalohet...</translation>
 <translation id="4149882025268051530">Instaluesi nuk arriti ta nxjerrë arkivin. Shkarko përsëri Google Chrome.</translation>
 <translation id="415112847282352845">Për të marrë adresat etj. në të gjitha pajisjet e tua, identifikohu në Chrome. Kjo adresë do të ruhet në "Llogarinë tënde të Google" pasi të identifikohesh.</translation>
@@ -371,9 +333,6 @@ Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</transl
 <translation id="4224210481850767180">Instalimi është anuluar.</translation>
 <translation id="4242034826641750751">Chrome ka nevojë për lejet e kamerës dhe të mikrofonit për këtë sajt</translation>
 <translation id="424864128008805179">Do të dalësh nga Chrome?</translation>
-<translation id="4251615635259297716">Të lidhen të dhënat e tua të Chrome me këtë llogari?</translation>
-<translation id="4252262470181310206">Puno pa ndërprerje me aplikacionet e tua të preferuara si "Disku i Google" dhe YouTube kur je në lëvizje me Chrome.</translation>
-<translation id="4266456958461406346">Hap menynë "Më shumë" <ph name="THREE_DOTS_ICON" /></translation>
 <translation id="4275788652681621337">Mbyll panelin anësor</translation>
 <translation id="4280647692742956593">Shkarko Chrome në telefon për të hapur ose krijuar grupe të reja skedash kur je në lëvizje.</translation>
 <translation id="4281844954008187215">Kushtet e shërbimit</translation>
@@ -395,6 +354,7 @@ Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</transl
 <translation id="4427306783828095590">Mbrojtja e përmirësuar bën edhe më shumë për bllokimin e mashtrimeve dhe softuerëve keqdashës</translation>
 <translation id="4434353761996769206">Gabim i instaluesit: <ph name="INSTALLER_ERROR" /></translation>
 <translation id="4437295824090654417">Ndaje këtë dokument me Gemini në Chrome për të marrë një përmbledhje të shpejtë dhe për të bërë pyetje vijuese</translation>
+<translation id="4440999670272408191">Mund t'i heqësh në çdo kohë. Chrome mund t'i shkarkojë përsëri automatikisht kur një sajt ose një veçori ka nevojë për to.</translation>
 <translation id="4450664632294415862">Chrome - identifikimi në rrjet - <ph name="PAGE_TITLE" /></translation>
 <translation id="4458462641685292929">Një veprim tjetër në Google Chrome është në vazhdim. Provo përsëri më vonë.</translation>
 <translation id="4493028449971051158">Gabim në nisje: ekzekuto instaluesin si administrator.</translation>
@@ -402,13 +362,12 @@ Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</transl
 <translation id="4501839397124711198">Mund ta gozhdosh "Kërko në Google" në panelin anësor për të bërë pyetje ndërkohë që shfleton</translation>
 <translation id="4571503333518166079">Shko te "Cilësimet e njoftimeve" të Chrome</translation>
 <translation id="4580939929828762295">Qëndro i sigurt me "Menaxherin e fjalëkalimeve të Google"</translation>
+<translation id="4589544932092381064">Shfaq kërkimin me Chrome në shiritin e detyrave të Windows dhe aktivizo shkurtoren e tastierës</translation>
 <translation id="459622048091363950">Pasi Chrome të ketë qasje, uebsajtet do të jenë në gjendje të kërkojnë prej teje qasje.</translation>
 <translation id="4598116752460667024">Kërko për çdo proces nga lista.</translation>
 <translation id="4600710005438004015">Chrome nuk mund të përditësohej me versionin më të fundit, kështu që të mungojnë rregullimet e sigurisë dhe funksionet e reja.</translation>
 <translation id="4608435347866444037">Kërkoje këtë imazh me "Lenten e Google"</translation>
 <translation id="4624065194742029982">Modaliteti "i fshehtë" i Chrome</translation>
-<translation id="4627412468266359539">Opsionale: Ndihmo në përmirësimin e veçorive dhe të cilësisë së funksionimit të Chrome OS Flex duke dërguar automatikisht te Google të dhëna përdorimi dhe diagnostikuese.</translation>
-<translation id="4633000520311261472">Për ta bërë më të sigurt Chrome, çaktivizuam disa shtesa që nuk janë të listuara në <ph name="IDS_EXTENSION_WEB_STORE_TITLE" /> dhe që mund të jenë shtuar pa dijeninë tënde.</translation>
 <translation id="4680828127924988555">Anulo instalimin</translation>
 <translation id="4720851490453439956">Google Updater Internal Service</translation>
 <translation id="4724676981607797757">Instalimi dështoi për shkak të një gabimi të protokollit të pambështetur.</translation>
@@ -419,13 +378,12 @@ Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</transl
 <translation id="4754614261631455953">Google Chrome Canary (mDNS-In)</translation>
 <translation id="4756182432527369254">Shpejton sajtet me motorin V8 të Chrome, por e bën Chrome disi më pak rezistent ndaj sulmeve</translation>
 <translation id="4768676935374695498">Kërkoje këtë video me "Lenten e Google"</translation>
+<translation id="4783580253728290203">Kur është joaktiv, Chrome i heq modelet e IA-së në pajisje dhe nuk do t'i shkarkojë më. Disa sajte dhe veçori të Chrome mund të mos funksionojnë.</translation>
 <translation id="479167709087336770">Kjo përdor të njëjtin kontrollues drejtshkrimor që përdoret në kërkimin e Google. Teksti që shkruan në shfletues dërgohet te Google. Mund ta ndryshosh këtë sjellje gjithmonë te cilësimet.</translation>
 <translation id="4793679854893018356">Mëso se si të mban të sigurt Chrome</translation>
 <translation id="4803313124144656665">Mbyll "Kërko në Google" në Chrome</translation>
 <translation id="4828579605166583682">Google Chrome po përpiqet të zëvendësojë fjalëkalimet ekzistuese. Shkruaj fjalëkalimin tënd të Windows për ta lejuar këtë.</translation>
 <translation id="4836321460899997044">Profili i Chrome</translation>
-<translation id="4839733921943823254">Gozhdo shkurtoren</translation>
-<translation id="4842397268809523050">Chrome OS Flex nuk mund t'i sinkronizonte të dhënat e tua sepse "Sinkronizimi" nuk ofrohet për domenin tënd.</translation>
 <translation id="4851866215237571846"><ph name="EXISTING_USER" /> është i identifikuar tashmë. Për ta mbajtur shfletimin tënd të ndarë, identifikohu në Chrome në profilin tënd si <ph name="USER_EMAIL_ADDRESS" />.</translation>
 <translation id="4855026984605187434">Për të ndarë ekranin, lejo regjistrimin e ekranit për Chrome te "Cilësimet e sistemit"</translation>
 <translation id="4873783916118289636">Shqyrto kontrollet kryesore të sigurisë dhe privatësisë në Chrome</translation>
@@ -439,19 +397,16 @@ Nëse kjo faqe nuk funksionon siç pritet, provo të lejosh optimizimin.</transl
 <translation id="492720062778050435">Chrome rekomandon që ta rinovosh këtë shtesë</translation>
 <translation id="4953650215774548573">Caktoje Google Chrome si shfletuesin tënd të parazgjedhur</translation>
 <translation id="495931528404527476">Në Chrome</translation>
-<translation id="4969674060580488087">Chrome OS Flex nuk mund t'i sinkronizonte të dhënat e tua sepse detajet e identifikimit të llogarisë tënde janë të papërditësuara.</translation>
 <translation id="4970761609246024540">Mirë se vjen në profilet e Chrome</translation>
-<translation id="4970880042055371251">Versioni i ChromeOS</translation>
 <translation id="4990567037958725628">Google Chrome Canary</translation>
-<translation id="5000497292978544380">"Modaliteti i IA-së" i "Kërko në Google"</translation>
 <translation id="5003967926796347400">Kliko te “Menaxheri i fjalëkalimeve i Google”</translation>
 <translation id="5043786843026425788">Mëso më shumë rreth kërkimit me "Lenten e Google" në Chrome</translation>
 <translation id="504867494566807945">Hap lidhjet në Chrome nga çdo aplikacion. Dhe për qasje të lehtë, ai gozhdohet te shiriti yt i veglave.</translation>
+<translation id="507983337152787026">Fillo një bashkëbisedim të ri me "Kërko në Google"</translation>
 <translation id="5098698934038952252">{COUNT,plural, =1{"Mbrojtja e përparuar" kërkon që të nisësh sërish Chrome për të zbatuar një përditësim. Është hapur një "Dritare e izoluar" ose "E fshehtë". Ajo nuk do të rihapet pasi ta nisësh sërish.}other{"Mbrojtja e përparuar" kërkon që të nisësh sërish Chrome për të zbatuar një përditësim. Janë hapur # "Dritare të izoluara" dhe "Të fshehta" nëpër profile. Ato nuk do të rihapen pasi ta nisësh sërish.}}</translation>
 <translation id="5105120510934353742">Për të marrë përditësimet e ardhshme të Google Chrome, do të të duhet macOS 13 ose një version i mëvonshëm. Ky kompjuter përdor macOS 12.</translation>
 <translation id="5114340746415930644">Fut frazën e kalimit për të përdorur dhe ruajtur të dhënat e Chrome në llogarinë tënde <ph name="USER_EMAIL" /></translation>
 <translation id="5120334927898581447">Identifikohu në Chrome kur identifikohesh në shërbimet e tjera të Google</translation>
-<translation id="5121592697493894155">"Kërko në Google" në panelin anësor</translation>
 <translation id="5126049312684316860">Chrome ngarkon paraprakisht edhe faqe të tjera që mund t'i vizitosh që ato të ngarkohen më shpejt kur t'i vizitosh</translation>
 <translation id="5127558335897923940">Mbaje Chrome në "Stacion" për ta hapur atë me shpejtësi në çdo kohë</translation>
 <translation id="5132929315877954718">Zbulo aplikacione, lojëra, shtesa dhe tema të mrekullueshme për Google Chrome.</translation>
@@ -466,30 +421,23 @@ Disa funksione mund të mos ofrohen. Specifiko një direktori tjetër të profil
 <translation id="5174969993834422967">Ti i bllokon zakonisht njoftimet. Për ta lejuar këtë sajt që të të njoftojë, kliko tek ikona e njoftimit në këndin e djathtë të shiritit të vendndodhjes.</translation>
 <translation id="5174983315706567306">Nuk ka hapësirë të mjaftueshme në disk.</translation>
 <translation id="5179933070463113976">Për të përdorur Gemini në Chrome, duhet të jesh i identifikuar në Chrome me "Llogarinë tënde të Google"</translation>
+<translation id="5184662919967270437">Po përditëson pajisjen</translation>
 <translation id="5190467473654176081">Personalizo Chrome për t'i dhënë një pamje të re</translation>
 <translation id="5201744974236816379">Përditësimi i Chrome</translation>
-<translation id="521447420733633466">Nëse e ndan një pajisje, miqtë dhe familja mund të shfletojnë veçmas dhe ta konfigurojnë Chrome pikërisht ashtu si dëshirojnë.</translation>
 <translation id="5234764350956374838">Hiq</translation>
 <translation id="5239627039202700673">Përdor Chrome sa herë që klikon te lidhjet në mesazhe, dokumente dhe aplikacione të tjera</translation>
 <translation id="524751727772074981">Pyet për çdo gjë, pikërisht aty ku je, me Gemini në Chrome</translation>
 <translation id="5247617065091903691">Mund ta gozhdosh panelin anësor të "Kërko në Google" për të bërë pyetje ndërkohë që shfleton</translation>
-<translation id="5251420635869119124">Vizitorët mund të përdorin Chrome pa lënë asgjë prapa.</translation>
 <translation id="5271833978500241046">Përdori ato bashkë me veçoritë e tjera të Gemini në Chrome</translation>
-<translation id="5286907366254680517">Zbuluar</translation>
+<translation id="528611299569739095">Ky shfletues i menaxhuar mund të përdorë Gemini të konfiguruar për punë nga <ph name="DOMAIN" />. Ai mund të gjejë informacione dhe të japë përgjigje të bazuara në skedarët dhe shërbimet e organizatës. Ndërrimi kërkon nisjen sërish të Chrome.</translation>
 <translation id="5320351714793324716">Nëse lejon kukit, Chrome mund t'i përdorë ato gjatë ngarkimit paraprak</translation>
 <translation id="5321325624576443340">"Lentja e Google" nuk ofrohet. Provo përsëri më vonë.</translation>
-<translation id="5334309298019785904">ChromeOS nuk mund t'i sinkronizonte të dhënat e tua sepse "Sinkronizimi" nuk ofrohet për domenin tënd.</translation>
-<translation id="5334487786912937552">Chrome ka nevojë për leje qasjeje te hapësira ruajtëse për të shkarkuar skedarë</translation>
-<translation id="5336664042114176802">Mund të kalosh tek asistenti i Gemini i lidhur fillimisht me "Llogarinë tënde të Google" dhe që nuk menaxhohet nga <ph name="DOMAIN" />. Përgjigjet nuk do të bazohen më në skedarët ose shërbimet e menaxhuara nga <ph name="DOMAIN" /> dhe historiku i bisedave nuk do të transferohet. Mund të mos jetë i përshtatshëm për t'u përdorur për punë. Ndërrimi kërkon nisjen sërish të Chrome.</translation>
-<translation id="5337648990166757586">Opsionale: Ndihmo në përmirësimin e veçorive dhe performancës së ChromeOS duke dërguar automatikisht te Google të dhëna diagnostikuese dhe përdorimi.</translation>
 <translation id="5346389065299425353">Thelloje kërkimin duke shtuar disa skeda, skedarë dhe vegla</translation>
 <translation id="5353252989841766347">Eksporto fjalëkalimet nga Chrome</translation>
 <translation id="5368118228313795342">Kodi shtesë: <ph name="EXTRA_CODE" />.</translation>
 <translation id="5386244825306882791">Kontrollon po ashtu se cila faqe shfaqet kur nis Chrome ose kur kërkon nga Omnibox.</translation>
 <translation id="5394833366792865639">Ndaj një skedë të Chrome</translation>
-<translation id="5402307365844630024">Aktivizo/çaktivizo Gemini në Chrome Beta</translation>
 <translation id="5414664742659847155">Izolo Chrome nga aplikacionet e tjera</translation>
-<translation id="541844421954567481">Merr fjalëkalimet, skedat etj. kur je në lëvizje me aplikacionin e Chrome në <ph name="DEVICE_TYPE" /></translation>
 <translation id="5430073640787465221">Skedari i preferencave është i dëmtuar ose i pavlefshëm.
 
 Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</translation>
@@ -506,48 +454,47 @@ Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</transla
 <translation id="5596627076506792578">Më shumë opsione</translation>
 <translation id="5600352656975192682">Gozhdo Chrome te shiriti i veglave për të shkuar tek ai me shpejtësi në çdo kohë</translation>
 <translation id="5602351063754773347">Chrome rekomandon që ta heqësh atë. <ph name="BEGIN_LINK" />Mëso më shumë rreth shtesave të mbështetura<ph name="END_LINK" /></translation>
+<translation id="5608863008645990586">Kalo te Gemini Enterprise që menaxhohet nga <ph name="DOMAIN" /></translation>
 <translation id="5610759359710387751">Personalizoje Chrome</translation>
+<translation id="564257059644081091">{NUM_TABS,plural, =1{Anulo ndarjen e skedës me "Kërko në Google"}other{Anulo ndarjen e # skedave me "Kërko në Google"}}</translation>
 <translation id="5649156266046089790">Me profilet e Chrome, mund t'i ndash të gjitha gjërat e tua të Chrome. Krijo profile për miqtë dhe familjen ose ndaje punën nga argëtimi.</translation>
-<translation id="5655063652337498476">Zbulo produkte me kamerën tënde, monitoro uljet e çmimeve etj. kur je në lëvizje me Chrome në iOS.</translation>
 <translation id="565744775970812598"><ph name="FILE_NAME" /> mund të jetë i rrezikshëm, prandaj Chrome e ka bllokuar.</translation>
 <translation id="566568153320186256">Chrome kursen energjinë e baterisë duke kufizuar aktivitetin në sfond dhe efektet vizuale, si p.sh. lëvizjen e butë dhe shpejtësitë e kuadrove të videove. <ph name="BEGIN_LINK" />Mëso më shumë për "Kursyesin e energjisë"<ph name="END_LINK" /></translation>
+<translation id="5669863904928111203">ChromeOS është i papërditësuar</translation>
 <translation id="567202749201779594">Pastro të dhënat e Chrome në llogarinë tënde</translation>
 <translation id="5678190148303298925">{COUNT,plural, =0{Administratori yt kërkon që të hapësh përsëri Chrome për të zbatuar këtë përditësim}=1{Administratori yt kërkon që të hapësh përsëri Chrome për të zbatuar këtë përditësim. Dritarja jote "e fshehtë" nuk do të rihapet.}other{Administratori yt kërkon që të hapësh përsëri Chrome për të zbatuar këtë përditësim. # dritaret e tua "të fshehta" nuk do të rihapen.}}</translation>
 <translation id="568656514202614970">Me sukses! Tani mund të bësh me lehtësi pyetje ndërkohë që shfleton me panelin anësor të "Kërko në Google"</translation>
 <translation id="5686916850681061684">Personalizo dhe kontrollo Google Chrome. Diçka ka nevojë për vëmendjen tënde - kliko për detaje.</translation>
 <translation id="5690427481109656848">Google LLC</translation>
+<translation id="5690600720065756725">Merr veçoritë më të mira të sigurisë të Google kur je në lëvizje me Chrome</translation>
 <translation id="569897634095159764">Lidhja me internetin nuk mund të kryhej. Serveri proxy kërkon vërtetim.</translation>
 <translation id="5709557627224531708">Caktoje Chrome si shfletuesin tënd të parazgjedhur</translation>
+<translation id="5715427327524421317">Chrome i shkarkon dhe i përditëson automatikisht këto modele të IA-së</translation>
 <translation id="5717779012650642443">{COUNT,plural, =1{"Mbrojtja e përparuar" kërkon që të nisësh sërish Chrome për të zbatuar një përditësim. "Dritarja jote e izoluar" nuk do të rihapet.}other{"Mbrojtja e përparuar" kërkon që të nisësh sërish Chrome për të zbatuar një përditësim. # "Dritaret e tua të izoluara" nuk do të rihapen.}}</translation>
 <translation id="5719246646468301581">"Kushtet shtesë të shërbimit" të Google Chrome dhe ChromeOS</translation>
 <translation id="5736850870166430177">Nëse një sajt përpiqet të vjedhë fjalëkalimin tënd ose kur shkarkon një skedar të dëmshëm, Chrome mund t'i dërgojë gjithashtu URL-të, duke përfshirë pjesë të përmbajtjes së faqeve, te "Shfletimi i sigurt".</translation>
-<translation id="5742003800414899269">Përdor aplikacionin e Chrome për të marrë veglat më të mira me IA kur je në lëvizje</translation>
 <translation id="5756509061973259733">Një profil i Chrome me këtë llogari ekziston tashmë në këtë pajisje</translation>
-<translation id="5759947850379142561">Zgjidh një tekst ose imazh çfarëdo për të kërkuar me "Lenten e Google" ose shtyp butonin "Escape" për të dalë nga "Lentja e Google"</translation>
 <translation id="5779427581965287859">Cakto Chrome si parazgjedhje dhe gozhdoje te shiriti i detyrave</translation>
 <translation id="5795887333006832406"><ph name="PAGE_TITLE" /> - Google Chrome Canary</translation>
 <translation id="5804318322022881572">Chrome nuk mund të hapej. Provo përsëri.</translation>
 <translation id="5809516625706423866">Lidhja me internetin nuk mund të kryhej. HTTP 401 (E paautorizuar). Kontrollo konfigurimin e proxy-t.</translation>
 <translation id="5824893331272123205">Ky panel nuk mund të ngarkohej. Provo përsëri</translation>
 <translation id="5825922397106002626">Hiq <ph name="EXTENSION_NAME" /> nga Chrome</translation>
-<translation id="5858486459377137936">Do të dalësh nga shumica e sajteve kur të mbyllësh të gjitha dritaret e Chrome, përveçse nga "Llogaria jote e Google" nëse je i identifikuar në Chrome. Për t'i lejuar sajtet që të të kujtojnë, <ph name="SETTINGS_LINK" />.</translation>
 <translation id="5860491529813859533">Aktivizo</translation>
 <translation id="586971344380992563"><ph name="BEGIN_LINK" />Chrome të paralajmëron<ph name="END_LINK" /> për sajtet dhe shkarkimet e pasigurta</translation>
 <translation id="5894164573378901688">Për të përdorur Gemini në Chrome, identifikohu me një "Llogari tjetër të Google"</translation>
 <translation id="5895138241574237353">Rinis</translation>
-<translation id="5899008323405946573">Përdor veglat më të mira të IA-së të Google me aplikacionin e Chrome në telefonin tënd</translation>
 <translation id="5903106910045431592"><ph name="PAGE_TITLE" /> - identifikimi në rrjet</translation>
+<translation id="5906655207909574370">Pothuajse i përditësuar! Rinise pajisjen për të përfunduar përditësimin.</translation>
 <translation id="5924017743176219022">Po lidhet me internetin...</translation>
-<translation id="5940385492829620908">Këtu janë materialet e tua të uebit, të faqeshënuesve dhe të tjera nga Chrome.</translation>
 <translation id="5941711191222866238">Minimizo</translation>
 <translation id="5941830788786076944">Bëje Google Chrome shfletuesin e parazgjedhur</translation>
 <translation id="5944731887996253728">Chrome do të përditësohet kur ekrani yt të mos përdoret</translation>
 <translation id="5947104538377036631">Shkurtorja e Chrome</translation>
 <translation id="5960071705175224773">Cilësimet e tua u ndryshuan nga një aplikacion i panjohur</translation>
 <translation id="5980111191913430208">Shtesat, aplikacionet dhe temat nga burime të panjohura mund ta dëmtojnë pajisjen tënde. Chrome rekomandon që t'i instalosh ato vetëm nga "<ph name="IDS_EXTENSION_WEB_STORE_TITLE" />"</translation>
-<translation id="6003112304606738118">Po shkarkohet... Kanë mbetur edhe <ph name="HOURS" /> orë</translation>
+<translation id="5985355560468572884">Për t'u kthyer gjithmonë te sajtet që ke shënuar si faqeshënues, skano kodin QR me kamerën e telefonit për t'u identifikuar në Chrome.</translation>
 <translation id="6004427865367382148">{COUNT,plural, =1{Administratori yt kërkon që të nisësh sërish Chrome për të zbatuar këtë përditësim. Është hapur një "Dritare e izoluar" ose "E fshehtë". Ajo nuk do të rihapet pasi ta nisësh sërish.}other{Administratori yt kërkon që të nisësh sërish Chrome për të zbatuar këtë përditësim. Janë hapur # "Dritare të izoluara" dhe "Të fshehta" nëpër profile. Ato nuk do të rihapen pasi ta nisësh sërish.}}</translation>
-<translation id="6008161919456049856">Fjalëkalimet e tua, mënyrat e pagesës dhe adresat që ke ruajtur në "Llogarinë tënde të Google" do të hiqen nga kjo pajisje. Për t'i përdorur përsëri në Chrome, identifikohu përsëri.</translation>
 <translation id="6009821354356307391">Kërko një përgjigje vijuese</translation>
 <translation id="6014316319780893079">Me <ph name="BEGIN_LINK" />veglat nga Chrome<ph name="END_LINK" />, mund të shfletosh në mënyrë të sigurt dhe të qëndrosh në kontroll</translation>
 <translation id="6018578474045062808">Provo "Lenten e Google" me Chrome në telefonin tënd</translation>
@@ -562,10 +509,8 @@ Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</transla
 <translation id="6071642418303142778">Për të marrë fjalëkalimet e tua etj. nga <ph name="DEVICE" />, identifikohu në Chrome</translation>
 <translation id="6075300983329039771">Organizata jote, <ph name="MANAGER" />, kërkon që të identifikohesh në Chrome</translation>
 <translation id="6077365059401096066">Për të marrë listën tënde të leximit etj. nga <ph name="DEVICE" />, identifikohu në Chrome</translation>
-<translation id="6113794647360055231">Chrome sapo është përmirësuar</translation>
 <translation id="6116004140911290070">Aktivizo "Aftësitë" në Chrome</translation>
 <translation id="6116252277240876590">Kjo gjuhë përdoret për të shfaqur menytë, cilësimet, sinjalizimet dhe tekste të tjera në Chrome</translation>
-<translation id="6117557075995890082">Përdor aplikacionin e Chrome për të marrë sigurinë e Google në lëvizje</translation>
 <translation id="6127237283587442951">Përdor Chrome si parazgjedhje dhe gozhdoje</translation>
 <translation id="6134085236017727171">Për të përdorur mikrofonin, jepi Chrome qasje te <ph name="BEGIN_LINK" />cilësimet e sistemit<ph name="END_LINK" /></translation>
 <translation id="6135456723633883042">Këto skeda po përdorin burime shtesë. Për të përmirësuar performancën tënde, lejo që Chrome t'i bëjë ato joaktive.</translation>
@@ -586,7 +531,6 @@ Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</transla
 <translation id="6248988683584659830">Cilësimet e kërkimit</translation>
 <translation id="6251759518630934363">Të paralajmëron për sajtet e rrezikshme, edhe ato që Google nuk i ka njohur më parë, duke analizuar më shumë të dhëna nga sajtet sesa nga mbrojtja standarde. Mund të zgjedhësh që t'i kapërcesh paralajmërimet e Chrome.</translation>
 <translation id="6277547788421725101">Prindi yt ka çaktivizuar "Lejet për sajtet, aplikacionet dhe shtesat" për Chrome</translation>
-<translation id="627882678981830918">Personalizo dhe kontrollo Chrome. Cakto Chrome si parazgjedhje.</translation>
 <translation id="6288580400488258237">Cakto Google Chrome si shfletuesin tënd të parazgjedhur dhe gozhdoje te shiriti i detyrave</translation>
 <translation id="6291089322031436445">Aplikacionet e Chrome Dev</translation>
 <translation id="6291549208091401781">Google Chrome është i instaluar tashmë për të gjithë përdoruesit në kompjuterin tënd.</translation>
@@ -596,35 +540,32 @@ Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</transla
 <translation id="6319856120645568262">Chrome ka nevojë për leje për të krijuar një hartë të ambientit rrethues dhe për të ndjekur duart e tua</translation>
 <translation id="6321592572353357376">Shtesa "<ph name="EXTENSION_NAME" />" kërkon që të identifikohesh në Chrome</translation>
 <translation id="6326175484149238433">Hiqe nga Chrome</translation>
-<translation id="6334815226785304306">Bëje Google Chrome shfletuesin e parazgjedhur dhe gozhdoje te shiriti i veglave</translation>
 <translation id="6339888439788291743">Ikonë e re, e njëjta shkurtore: Kliko për të bërë pyetje ndërkohë që shfleton me "Modalitetin e IA-së" të "Kërko në Google".</translation>
 <translation id="6349304688246983183">Bëj me lehtësi pyetje ndërkohë që shfleton me "Kërko në Google"</translation>
 <translation id="63540178978900677">Chrome nuk është më shfletuesi yt i parazgjedhur. Të bëhet Chrome shfletuesi i parazgjedhur?</translation>
 <translation id="6357670763064300993">Gemini Enterprise në Chrome</translation>
 <translation id="6360449101159168105">Kur kjo skedë ishte joaktive, memoria u lirua që Chrome të vazhdojë të jetë i shpejtë. Mund të zgjedhësh që ta përjashtosh gjithmonë këtë sajt nga caktimi si joaktiv.</translation>
 <translation id="6362984640667950211"><ph name="EXISTING_USER" /> është identifikuar tashmë. Për ta mbajtur shfletimin tënd të ndarë, identifikohu në Chrome në profilin tënd si <ph name="USER_EMAIL_ADDRESS" />. Do të marrësh gjithashtu listën tënde të leximit etj. në të gjitha pajisjet e tua.</translation>
-<translation id="6388799252195623474">më ndihmo me këtë</translation>
 <translation id="6401458660421980302">Për ta dërguar këtë skedë te një pajisje tjetër, identifikohu në Chrome në të</translation>
 <translation id="6412673304250309937">Kontrollon URL-të kundrejt një liste sajtesh të pasigurta të ruajtur në Chrome. Nëse një sajt përpiqet të vjedhë fjalëkalimin tënd, ose kur shkarkon një skedar të dëmshëm, Chrome mund t'i dërgojë po ashtu "Shfletimit të sigurt" URL-të, duke përfshirë pjesë të përmbajtjes së faqes.</translation>
 <translation id="6417690341895039567">{COUNT,plural, =1{Organizata jote e mbyll automatikisht Chrome kur ai nuk përdoret për 1 minutë. Të dhënat e shfletimit do të fshihen. Kjo mund të përfshijë historikun, plotësimin automatik dhe shkarkimet.}other{Organizata jote e mbyll automatikisht Chrome kur ai nuk përdoret për # minuta. Të dhënat e shfletimit do të fshihen. Kjo mund të përfshijë historikun, plotësimin automatik dhe shkarkimet.}}</translation>
 <translation id="6418662306461808273">Të kalohet te profili ekzistues i Chrome?</translation>
 <translation id="6426623519983252346">Do të shikosh një kërkesë për të provuar <ph name="FEATURE_NAME" /> herën tjetër kur të hapësh Chrome për iOS.</translation>
+<translation id="6431496891888891615">Mund të kalosh te Gemini i lidhur fillimisht me "Llogarinë tënde të Google" dhe që nuk menaxhohet nga <ph name="DOMAIN" />. Ndërrimi kërkon nisjen sërish të Chrome.</translation>
 <translation id="6434035853014503219">Faleminderit që zgjodhe Chrome si shfletuesin tënd të parazgjedhur!</translation>
 <translation id="6438015621983209660">Zgjero "Shfletimin e sigurt të përmirësuar" me Chrome në telefonin tënd</translation>
 <translation id="6442774133615368941">Bli, përkthe dhe identifiko ato që shikon me kamerën tënde në aplikacionin e Chrome për iOS</translation>
 <translation id="6446105560007692480">për të kërkuar me Chrome ose për të personalizuar te <ph name="BEGIN_LINK" />Cilësimet<ph name="END_LINK" /></translation>
-<translation id="6447943657065463998">Ky shfletues i menaxhuar mund të përdorë një asistent të Gemini të konfiguruar për punë nga <ph name="DOMAIN" />. Ai mund të gjejë informacione dhe të japë përgjigje të bazuara në skedarët e organizatës dhe shërbimet e miratuara. Përdorimi i tij me një profil personal mund të mos rekomandohet. Historiku i bisedës nuk do të transferohet. Ndërrimi kërkon nisjen sërish të Chrome.</translation>
 <translation id="6448835208126432197">Për të zgjedhur një pjesë të ekranit në Gemini në Chrome, përdor shkurtoren e tastierës.</translation>
 <translation id="6473905796280459355">Shko te faqja "Rreth Chrome"</translation>
 <translation id="6481963882741794338">Lidh Chrome dhe shërbimet e tjera të Google për personalizimin dhe qëllime të tjera</translation>
-<translation id="648319183876919572">"Shfletimi i sigurt i përmirësuar" bën më shumë për të të mbrojtur nga uebsajtet dhe shkarkimet e rrezikshme</translation>
 <translation id="6489302989675808168">Aktive • Chrome nuk mund të verifikojë se nga vjen kjo shtesë</translation>
 <translation id="6491330562720922580">Kodi QR për të shkarkuar shfletuesin Chrome në pajisjet celulare</translation>
 <translation id="6493527311031785448">Google Chrome po përpiqet <ph name="AUTHENTICATION_PURPOSE" /></translation>
 <translation id="6497147134301593682">Chrome u mbyll automatikisht</translation>
+<translation id="650039555447046671">Chrome do të heqë modelet e IA-së nga kjo pajisje. Disa sajte dhe veçori të Chrome mund të mos funksionojnë.</translation>
 <translation id="6506909944137591434">Chrome ka nevojë për lejen e kamerës për të krijuar një hartë 3D të ambientit tënd rrethues</translation>
 <translation id="6515495397637126556"><ph name="PAGE_TITLE" /> - Google Chrome Dev</translation>
-<translation id="6520608191273161151">ChromeOS Flex nuk mund t'i ruante të dhënat e Chrome në "Llogarinë tënde të Google" për shkak të një gabimi gjatë identifikimit</translation>
 <translation id="6520670145826811516">Për të përdorur vendndodhjen tënde, jepi Chrome qasje te <ph name="BEGIN_LINK" />cilësimet e sistemit<ph name="END_LINK" /></translation>
 <translation id="652948702951888897">Historiku i Chrome</translation>
 <translation id="6532945796722480006">Hap Gemini në Chrome Canary</translation>
@@ -634,10 +575,10 @@ Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</transla
 <translation id="659498884637196217">Në "Menaxherin e fjalëkalimeve të Google" në këtë pajisje</translation>
 <translation id="6612152958212564387">Nuk po dërgon statistika të përdorimit dhe raporte të ndërprerjeve aksidentale te Google. <ph name="BEGIN_LINK" />Menaxho<ph name="END_LINK" /></translation>
 <translation id="6613949864921837107">Mbaji fjalëkalimet, faqeshënuesit dhe historikun të sinkronizuar në mënyrë të përsosur në pajisje duke caktuar Chrome si shfletuesin tënd të parazgjedhur.</translation>
-<translation id="6631524303639368205">Vazhdo aty ku e ke lënë: Chrome i restauroi skedat e tua nga sesioni yt i fundit. Mund ta çaktivizosh këtë te</translation>
 <translation id="6632012506031284914">për të kërkuar me Chrome.</translation>
-<translation id="6632473616050862500">Chrome OS Flex mundësohet nga<ph name="BEGIN_LINK_CROS_OSS" />softuerë shtesë me burim të hapur<ph name="END_LINK_CROS_OSS" />.</translation>
 <translation id="6634299872736643004">Ndryshimet në këtë cilësim do të zbatohen pasi Chrome të riniset.</translation>
+<translation id="6644846457769259194">Po përditëson pajisjen (<ph name="PROGRESS_PERCENT" />)</translation>
+<translation id="6659177157954429254">IA-ja në pajisje është e përditësuar</translation>
 <translation id="6660596345553328257">Do të identifikohesh në Chrome?</translation>
 <translation id="6664219008737641504">Nëse ke harruar frazën tënde të kalimit apo dëshiron ta ndryshosh këtë cilësim, <ph name="SETTINGS_LINK" /> të dhënat e Chrome në llogarinë tënde</translation>
 <translation id="6676384891291319759">Qasu në internet</translation>
@@ -646,9 +587,8 @@ Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</transla
 <translation id="6706525880530967390">{count,plural, =1{Chrome duhet të verifikojë që je ti përpara se të mund të ruhen disa të dhëna në "Llogarinë tënde të Google" dhe të përdoren në të gjitha pajisjet e tua. Nëse del tani, këto të dhëna (1 artikull) do të fshihen.}other{Chrome duhet të verifikojë që je ti përpara se të mund të ruhen disa të dhëna në "Llogarinë tënde të Google" dhe të përdoren në të gjitha pajisjet e tua. Nëse del tani, këto të dhëna ({count} artikuj) do të fshihen.}}</translation>
 <translation id="6712881677154121168">Gabim shkarkimi: <ph name="DOWNLOAD_ERROR" />.</translation>
 <translation id="6718739135284199302">Bëje Chrome më të shpejtë</translation>
-<translation id="6723445727540769832">Merr më të mirën e Google me aplikacionin e Chrome në telefonin tënd</translation>
 <translation id="6734827584173583205">Nuk ke vizituar së fundi. Chrome ka hequr lejen "<ph name="PERMISSION_1" />", "<ph name="PERMISSION_2" />" dhe <ph name="COUNT" /> më shumë.</translation>
-<translation id="6735387454586646204">Sistemi Chrome OS Flex</translation>
+<translation id="6737759643107005803">Kalo përsëri te Gemini që nuk menaxhohet nga <ph name="DOMAIN" /></translation>
 <translation id="674891594898436429">Hiq kërkimin aktiv në këtë skedë</translation>
 <translation id="6750954913813541382">Për të rregulluar gabimet drejtshkrimore, Chrome e dërgon tekstin që shkruan në shfletues te Google</translation>
 <translation id="6760235774835597023">Shpejton sajtet me motorin V8 të Chrome, por e bën Chrome disi më pak rezistent ndaj sulmeve. Ky cilësim është aktiv.</translation>
@@ -663,16 +603,14 @@ Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</transla
 <translation id="6877155553248388166">këndi poshtë djathtas i zonës së kërkimit: djathtas <ph name="RIGHT" />%, poshtë <ph name="BOTTOM" />%</translation>
 <translation id="6879791154455204815">Hap kërkimin me Chrome</translation>
 <translation id="6881299373831449287">Po përditëson Chrome</translation>
+<translation id="6881997500528805781">Përdor hapësirën ruajtëse të pajisjes. Chrome i heq modelet e papërdorura të IA-së pas 45 ditësh ose kur hapësira ruajtëse është në nivel të ulët</translation>
 <translation id="6885412569789873916">Aplikacionet e Chrome Beta</translation>
 <translation id="6893363893008038481">Hiqe llogarinë nga Chrome</translation>
-<translation id="689368324615299626">Merr më të mirën e Google me aplikacionin e Chrome në <ph name="DEVICE_TYPE" /></translation>
 <translation id="6896758677409633944">Kopjo</translation>
 <translation id="6908182077349113099">Mbaji fjalëkalimet, faqeshënuesit dhe historikun të sinkronizuar në mënyrë të përsosur në pajisje. Qasu me lehtësi te veçoritë që njeh dhe që të pëlqejnë duke e përditësuar shfletuesin tënd të parazgjedhur në Chrome.</translation>
 <translation id="6926772305569367352">Butoni "'Kërko në Google' në Chrome" në shiritin e veglave ka një ikonë të re. Kliko tek ai për të bërë pyetje ndërkohë që shfleton me "Kërko në Google" në Chrome.</translation>
 <translation id="6930294499209825">E mban të përditësuar softuerin e Google. Nëse ky shërbim çaktivizohet ose ndalohet, softueri yt i Google nuk do të mbahet i përditësuar, që do të thotë se dobësitë e sigurisë që mund të lindin nuk mund të rregullohen dhe veçoritë mund të mos funksionojnë. Ky shërbim çinstalohet vetë kur nuk ka një softuer të Google që e përdor atë.</translation>
-<translation id="6933858244219479645">Sistemi i ChromeOS</translation>
 <translation id="6938166777909186039">Për të marrë përditësimet e ardhshme të Google Chrome, do të të duhet Windows 10 ose një version i mëvonshëm. Ky kompjuter përdor Windows 8.1.</translation>
-<translation id="6943584222992551122">Të dhënat e shfletimit të këtij personi do të fshihen nga kjo pajisje. Për të rikuperuar të dhënat, identifikohu në Chrome si <ph name="USER_EMAIL" />.</translation>
 <translation id="6962628299694876291"><ph name="EXISTING_USER" /> është identifikuar tashmë. Për ta mbajtur shfletimin tënd të ndarë, identifikohu në Chrome në profilin tënd si <ph name="USER_EMAIL_ADDRESS" />. Do të marrësh gjithashtu fjalëkalimet etj. në të gjitha pajisjet e tua.</translation>
 <translation id="6965382102122355670">Në rregull</translation>
 <translation id="6967962315388095737">Rregulli hyrës për Google Chrome Beta për të lejuar trafikun mDNS.</translation>
@@ -684,6 +622,7 @@ Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</transla
 <translation id="7024536598735240744">Gabim shpaketimi: <ph name="UNPACK_ERROR" />.</translation>
 <translation id="7025800014283535195">Këtu mund të kalosh nga një profil i Chrome te një tjetër</translation>
 <translation id="7026856149118332950">Kliko te <ph name="BEGIN_BOLD" />Po<ph name="END_BOLD" /> në njoftimin e Windows për të gozhduar Chrome te shiriti i detyrave për qasje të shpejtë.</translation>
+<translation id="7033785662379319359">Një version i ri më kompakt i IA-së në pajisje është gati për t'u përdorur për detyra si përmbledhjet, korrigjimi e të tjera</translation>
 <translation id="7047386856539490735">A janë të dobishme këto rezultate?</translation>
 <translation id="7051685429025310665">Nuk ke vizituar së fundi. Chrome ka hequr lejen "<ph name="PERMISSION_1" />", "<ph name="PERMISSION_2" />", "<ph name="PERMISSION_3" />".</translation>
 <translation id="7059914902409643750">Bëje Chrome tëndin</translation>
@@ -691,26 +630,24 @@ Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</transla
 <translation id="7071827361006050863">Chrome do t'i fshijë së shpejti të dhënat e shfletimit</translation>
 <translation id="7085332316435785646">Zgjidh nëse do të përfshish historikun e Chrome për përvoja më të personalizuara në shërbimet e Google</translation>
 <translation id="7088681679121566888">Chrome është i përditësuar</translation>
-<translation id="708972073591616506">Merr veglat e tua të preferuara të IA-së së Google kur je në lëvizje me Chrome në iOS.</translation>
 <translation id="7096221564931416126">Zgjidh një tekst ose imazh çfarëdo për të kërkuar me "Lenten e Google"</translation>
 <translation id="7098166902387133879">Google Chrome po përdor mikrofonin tënd.</translation>
 <translation id="7099479769133613710">Nise përsëri për të përditësuar ChromeOS</translation>
 <translation id="7106741999175697885">Menaxheri i detyrave - Google Chrome</translation>
 <translation id="7121179479711575744">Identifikohu në Chrome</translation>
+<translation id="7137056136322108339">Merr veçoritë më të mira të sigurisë të Google kur je në lëvizje me aplikacionin e Chrome në telefonin tënd</translation>
 <translation id="7140653346177713799">{COUNT,plural, =0{Ka një përditësim të ri për Chrome dhe do të zbatohet sapo ta rinisësh.}=1{Ka një përditësim të ri për Chrome dhe do të zbatohet sapo ta rinisësh. Dritarja jote "e fshehtë" nuk do të rihapet.}other{Ka një përditësim të ri për Chrome dhe do të zbatohet sapo ta rinisësh. # dritaret e tua "të fshehta" nuk do të rihapen.}}</translation>
 <translation id="7161904924553537242">Mirë se vjen në Google Chrome</translation>
 <translation id="7193885263065350793">Organizata jote e mbyll Chrome kur ai nuk përdoret për <ph name="TIMEOUT_DURATION" />.</translation>
-<translation id="7242029209006116544">Po identifikohesh me një llogari të menaxhuar dhe po i jep administratorit të saj kontroll mbi profilin tënd të Google Chrome. Të dhënat e tua të Chrome, siç janë aplikacionet, faqeshënuesit, fjalëkalimet dhe cilësime të tjera do të lidhen në mënyrë të përhershme me <ph name="USER_NAME" />. Ti do të jesh në gjendje t'i fshish këto të dhëna përmes Panelit të llogarive të Google, por nuk do të jesh në gjendje t'i shoqërosh këto të dhëna me një llogari tjetër. <ph name="LEARN_MORE" /></translation>
+<translation id="7194833607346290233">Merr më shumë nga informacionet e tua të ruajtura në Chrome</translation>
 <translation id="7274402351400635015">Mund të përdorësh Chrome sa herë që klikon te lidhjet në mesazhe, dokumente dhe aplikacione të tjera. Ai do të gozhdohet gjithashtu te shiriti i detyrave.</translation>
 <translation id="7285616922384953075"><ph name="MANAGER" /> menaxhon Chrome</translation>
 <translation id="7285990705317078173">Shkarko Chrome në telefon për të monitoruar çmimet dhe për të marrë sinjalizime kur ka rënie çmimi në ndonjë sajt</translation>
 <translation id="7288567540154601580">Skedat dhe shtesat</translation>
 <translation id="7290997427370476749">Nga butoni "Paneli i 'Kërko në Google'" në shiritin e veglave, mund të rihapësh panelin e "Kërko në Google" për të bërë pyetje ndërkohë që shfleton</translation>
-<translation id="7296210096911315575">Informacione të rëndësishme për përdorimin dhe sigurinë</translation>
 <translation id="7299899569525778554">Kërko nga desktopi</translation>
 <translation id="7302361266603927550">Disa nga të dhënat e tua të Chrome nuk janë ruajtur ende në "Llogarinë tënde të Google". Provo të presësh për disa minuta para se të dalësh nga ajo. Nëse del tani, këto të dhëna do të fshihen.</translation>
 <translation id="7306401458628386911">Fillo të shfletosh menjëherë: Chrome tani mund të niset kur të niset Windows.</translation>
-<translation id="7308322188646931570">Chrome ka nevojë për qasje te hapësira ruajtëse për të shkarkuar skedarë</translation>
 <translation id="7352651011704765696">Diçka shkoi keq</translation>
 <translation id="7371412052245999753">Mbron memorien e Chrome nga aplikacionet e tjera në kompjuterin tënd.</translation>
 <translation id="7374061268215476070">Mund ta rihapësh panelin anësor të "Kërko në Google" për të bërë pyetje ndërkohë që shfleton</translation>
@@ -731,20 +668,16 @@ Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</transla
 <translation id="7481213027396403996">Merr sigurinë më të fortë të Chrome</translation>
 <translation id="749228101751499733">Kur je i identifikuar, mund të përdorësh fjalëkalimet dhe më shumë nga "Llogaria jote e Google" në Chrome. <ph name="SHORTCUT" /> mund të ndryshojë cilësimet e shërbimeve të tua të Google.</translation>
 <translation id="7496017508659652909">Chrome i ngarkon paraprakisht faqet, gjë që e bën më të shpejtë shfletimin dhe kërkimin. <ph name="BEGIN_LINK" />Mëso më shumë për ngarkimin paraprak të faqeve<ph name="END_LINK" /></translation>
-<translation id="7510190804000607802">Rikujtesë: Më të mirën e Google në xhepin tënd</translation>
+<translation id="7512102939658787283">Po e ndan këtë skedë me "Kërko në Google"</translation>
 <translation id="7514258452813684157">Google Updater Service</translation>
 <translation id="7515191208480168435">Mund të gozhdosh "Lenten e Google" për qasje të lehtë</translation>
 <translation id="7535429826459677826">Google Chrome Dev</translation>
-<translation id="7543146567111253230">Për të marrë këtë faqeshënues dhe më shumë në të gjitha pajisjet e tua, identifikohu në Chrome</translation>
 <translation id="756134248912568991">Herën tjetër që të hapësh Chrome në <ph name="DEVICE_TYPE" />, do të shikosh një kërkesë për të përdorur grupet e skedave.</translation>
 <translation id="756809126120519699">Të dhënat e Chrome u pastruan</translation>
 <translation id="7572537927358445944">Joaktive • Chrome nuk mund të verifikojë se nga vjen kjo shtesë</translation>
 <translation id="7583399374488819119">Instaluesi i <ph name="COMPANY_NAME" /></translation>
 <translation id="7596160425942761210">Mund të përdorësh Chrome sa herë që klikon te lidhjet në mesazhe, dokumente dhe aplikacione të tjera</translation>
-<translation id="7606334485649076285">Google Chrome OS Flex</translation>
 <translation id="7627609214560473136">Për të mbrojtur të dhënat e tua, lejo që Chrome të heqë lejet nga sajtet që nuk i ke vizituar së fundi.</translation>
-<translation id="7629695634924605473">Chrome të informon nëse fjalëkalimet e tua komprometohen ndonjëherë</translation>
-<translation id="7629898584100520089">Novacionet e IA-së, si p.sh. aftësitë, ruhen në "Llogarinë tënde të Google" dhe menaxhohen veçmas nga "Sinkronizimi i Chrome"</translation>
 <translation id="7641148173327520642">Administratori i sistemit ka konfiguruar Google Chrome që të hapë <ph name="ALTERNATIVE_BROWSER_NAME" /> për t'u qasur te <ph name="TARGET_URL_HOSTNAME" />.</translation>
 <translation id="7649070708921625228">Ndihma</translation>
 <translation id="7651907282515937834">Logoja e Chrome Enterprise</translation>
@@ -762,7 +695,6 @@ Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</transla
 <translation id="7747138024166251722">Instaluesi nuk mund të krijonte një direktori të përkohshme. Kontrollo për hapësirë të lirë në disk dhe për lejen për të instaluar softuerin.</translation>
 <translation id="7748969056734910029">Nuk ke vizituar së fundi. Chrome ka hequr lejen "<ph name="PERMISSION_1" />", "<ph name="PERMISSION_2" />".</translation>
 <translation id="7759944311003584891">Kërko me Chrome</translation>
-<translation id="7761834446675418963">Kliko tek emri yt për të hapur Chrome dhe fillo shfletimin.</translation>
 <translation id="7777080907402804672">Nëse një imazh nuk ka një përshkrim të dobishëm, Chrome do të përpiqet të të japë një përshkrim. Për të krijuar përshkrime, imazhet dërgohen te Google. Këtë mund ta çaktivizosh te cilësimet në çdo moment.</translation>
 <translation id="778331955594035129">Chrome ka nevojë për lejen e vendndodhjes për të këtë sajt</translation>
 <translation id="7787950393032327779">Me sa duket profili është në përdorim nga një proces tjetër i Google Chrome (<ph name="PROCESS_ID" />) në një kompjuter tjetër (<ph name="HOST_NAME" />). Chrome e ka kyçur profilin që të mos dëmtohet. Nëse je i sigurt se asnjë proces tjetër nuk po e përdor këtë profil, mund ta shkyçësh profilin dhe ta nisësh sërish Chrome.</translation>
@@ -771,7 +703,6 @@ Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</transla
 <translation id="7801699035218095297">Google Chrome po përpiqet të kopjojë fjalëkalimet. Shkruaj fjalëkalimin tënd të Windows për ta lejuar këtë.</translation>
 <translation id="7804364787702057554">Llogaria jote në Chrome</translation>
 <translation id="7804947029129221742">Motori i kërkimit u ndryshua nga jashtë Chrome. Për të të mbrojtur, Chrome e rivendosi atë në parazgjedhjen e tij origjinale. <ph name="LEARN_MORE_LINK" /></translation>
-<translation id="7808348361785373670">Hiqe nga Chrome...</translation>
 <translation id="7827099906024714326">Chrome duhet të verifikojë që je ti përpara se të mund të ruhen disa të dhëna në "Llogarinë tënde të Google" dhe të përdoren në të gjitha pajisjet e tua. Nëse del tani, këto të dhëna do të fshihen.</translation>
 <translation id="7829850924999627855">Për të marrë informacionet e tua të ruajtura etj. nga <ph name="DEVICE" />, identifikohu në Chrome</translation>
 <translation id="7832314606810669113">Për të marrë faqeshënuesit etj. në të gjitha pajisjet e tua, identifikohu në Chrome. Ky faqeshënues do të ruhet në "Llogarinë tënde të Google" pasi të identifikohesh.</translation>
@@ -780,37 +711,28 @@ Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</transla
 <translation id="7849037457735762883">Vazhdo aty ku e ke lënë: Chrome mund t'i restaurojë skedat e tua sa herë që e rinis. Për ta aktivizuar këtë, shko te</translation>
 <translation id="7868731902994556427"><ph name="EXISTING_USER" /> është identifikuar tashmë. Për ta mbajtur shfletimin tënd të ndarë, identifikohu në Chrome në profilin tënd si <ph name="USER_EMAIL_ADDRESS" />. Do të marrësh gjithashtu shtesat e tua etj. nga <ph name="DEVICE" />.</translation>
 <translation id="7869620795354551924">Për të përdorur fjalëkalimet e ruajtura, ndiq kodin QR, shkarko Chrome për iOS dhe identifikohu në "Llogarinë tënde të Google"</translation>
-<translation id="7872446069773932638">Po shkarkohet... Kanë mbetur edhe <ph name="SECONDS" /> sekonda</translation>
 <translation id="7886087451482920026">Zgjidh tekstin me "Lenten e Google"</translation>
-<translation id="7890208801193284374">Nëse e ndan një kompjuter, miqtë dhe familja mund të shfletojnë veçmas dhe ta konfigurojnë Chrome pikërisht ashtu si dëshirojnë.</translation>
 <translation id="7896673875602241923">Dikush është identifikuar më parë në Chrome në këtë kompjuter si <ph name="ACCOUNT_EMAIL_LAST" />. Krijo një përdorues të ri të Chrome për t'i mbajtur të ndara informacionet e tua.</translation>
 <translation id="7904213866086517086">Rihap "Kërko në Google" në panelin anësor</translation>
 <translation id="7904985524660297937">Provo Gemini në Google Chrome</translation>
-<translation id="7905880575591690197">ChromeOS nuk mund t'i ruante të dhënat e Chrome në "Llogarinë tënde të Google" për shkak të një gabimi gjatë identifikimit</translation>
-<translation id="7917876797003313048">Mund t'i menaxhosh "Llogaritë e Google" ku je identifikuar. "Llogaritë e tua të Google" përdoren për shfletuesin Chrome, Play Store, Gmail etj. Nëse do të shtosh një llogari për dikë tjetër, si p.sh. anëtar të familjes, shto më mirë një person të ri te <ph name="DEVICE_TYPE" /> yt. <ph name="LINK_BEGIN" />Mëso më shumë<ph name="LINK_END" /></translation>
 <translation id="7936702483636872823">Chrome e bllokoi këtë shkarkim sepse skedari është mashtrues dhe mund të bëjë ndryshime të papritura në pajisjen tënde</translation>
 <translation id="7951272445806340501">Chrome OS Flex ka nevojë të riniset për të zbatuar përditësimin.</translation>
 <translation id="7959172989483770734">Menaxho profilet e Chrome</translation>
 <translation id="7962410387636238736">Ky kompjuter nuk do të marrë më përditësime të Google Chrome sepse Windows XP dhe Windows Vista nuk mbështeten më</translation>
-<translation id="7988335136512059384">Merr sinjalizime për rëniet e çmimeve për artikujt që të interesojnë me aplikacionin e Chrome në telefonin tënd</translation>
 <translation id="8004582292198964060">Shfletuesi</translation>
 <translation id="8005666035647241369">Te "Menaxheri i fjalëkalimeve të Google" në këtë pajisje</translation>
 <translation id="8008534537613507642">Instalo përsëri Chrome</translation>
 <translation id="8009904340233602924">Përdor Chrome pa pasur llogari</translation>
-<translation id="8010081455002666927">Zbulo automatikisht</translation>
 <translation id="8013993649590906847">Nëse një imazh nuk ka një përshkrim të dobishëm, Chrome do të përpiqet të të japë një përshkrim. Për të krijuar përshkrime, imazhet dërgohen te Google.</translation>
 <translation id="8019103195866286235">Publikimi i kësaj shtese është anuluar nga zhvilluesi i saj dhe ajo mund të mos jetë e sigurt. Hiqe atë nga Chrome që të mos arrijë të shikojë dhe të ndryshojë më të dhënat e tua në sajtin që viziton ti, duke përfshirë informacionet e tua personale.</translation>
-<translation id="8038678618803403071">Qasu te të gjitha të preferuarat e tua të Google me Chrome në <ph name="DEVICE_TYPE" /></translation>
 <translation id="8040768861829554732">Një shtesë kërkon që të identifikohesh në Chrome</translation>
-<translation id="8041795619940733262">Pyet Google<ph name="LINE_BREAK" />rreth kësaj skede</translation>
 <translation id="80471789339884597">Faleminderit që e instalove. Duhet të rinisësh të gjithë shfletuesit e tu përpara se të përdorësh <ph name="BUNDLE_NAME" />.</translation>
 <translation id="8064015586118426197">Chrome OS Flex</translation>
 <translation id="8064965390968184078">1. Kliko <ph name="BUTTON_LABEL" /> më poshtë Kliko <ph name="BUTTON_2" /> te cilësimet e Windows Kliko <ph name="BUTTON_3" /> në njoftimin e Windows për të gozhduar Chrome te shiriti i detyrave për qasje të shpejtë</translation>
-<translation id="8066474819446975249">Nis sërish Chrome për ta ndërruar</translation>
-<translation id="8069447462453318634">Zgjidh "Gozhdo te shiriti i veglave"</translation>
 <translation id="8074398340364918139">Për të kërkuar një veçori ose shtesë specifike të Chrome, shkruaj shkurtoren e saj në shiritin e adresave, të ndjekur nga tasti i zgjedhur i tastierës</translation>
 <translation id="8077579734294125741">Profilet e tjera të Chrome</translation>
 <translation id="8086881907087796310">Instalimi dështoi sepse kompjuteri yt nuk i përmbush kërkesat minimale për harduerin.</translation>
+<translation id="8095439028686936591">ChromeOS është i përditësuar</translation>
 <translation id="8110438089258398864">Mund ta rihapësh "Modalitetin e IA-së të 'Kërko në Google'" për të bërë pyetje ndërkohë që shfleton</translation>
 <translation id="8113883687556086139">Verifiko që je ti për të përdorur dhe ruajtur të dhënat e Chrome në llogarinë tënde <ph name="ACCOUNT_EMAIL" /></translation>
 <translation id="8115695070094288807">Chrome po personalizohet...</translation>
@@ -819,14 +741,13 @@ Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</transla
 <translation id="8129812357326543296">Informacion rreth &amp;Google Chrome</translation>
 <translation id="813913629614996137">Po fillon...</translation>
 <translation id="8162006532256575008">Përdor Chrome pa pasur llogari</translation>
-<translation id="8172231188687329735">Merr aplikacionin e Chrome për t'i ruajtur fjalëkalimet kur je në lëvizje</translation>
 <translation id="8177472873527554730">Nuk mund të gjenden përmbajtjet në faqe</translation>
 <translation id="818985547157682832">Butoni "'Modaliteti i IA-së' i 'Kërko në Google'" në shiritin e veglave ka një ikonë të re. Kliko tek ai për të bërë pyetje ndërkohë që shfleton me "'Modalitetin e IA-së' të 'Kërko në Google'".</translation>
 <translation id="8196526165798579689">Kërko me Chrome Dev</translation>
-<translation id="8203105157044679380">Paneli i "Kërko në Google"</translation>
 <translation id="8221491193165283816">Ti i bllokon zakonisht njoftimet. Për ta lejuar këtë sajt që të të njoftojë, kliko këtu.</translation>
 <translation id="8227493674161801700">Kërko me Chrome Beta</translation>
 <translation id="8233224921566021881">Chrome ka nevojë për qasje te rrjeti yt lokal për të zbuluar dhe përdorur pajisjet në afërsi</translation>
+<translation id="8244830263498179936">Po i humb veçoritë e reja dhe rregullimet e sigurisë. Për të përditësuar Chrome, përdor menaxherin e paketave.</translation>
 <translation id="8253851811470049684">Hap lidhjet në Chrome nga çdo aplikacion dhe mbaje shfletuesin të qasshëm në shiritin e detyrave</translation>
 <translation id="8255190535488645436">Google Chrome po përdor kamerën dhe mikrofonin tënd.</translation>
 <translation id="8260086374035800939">Nëse Gemini në Chrome është i hapur, paneli anësor qëndron i hapur kur krijohen skeda të reja</translation>
@@ -834,34 +755,29 @@ Google Chrome nuk është në gjendje të rikuperojë cilësimet e tua.</transla
 <translation id="8286862437124483331">Google Chrome po përpiqet të shfaqë fjalëkalimet. Shkruaj fjalëkalimin tënd të Windows për ta lejuar këtë.</translation>
 <translation id="8291415872436043161">Shkarko Chrome</translation>
 <translation id="829923460755755423">Shto një shkurtore për te "Menaxheri i fjalëkalimeve i Google"</translation>
+<translation id="8302613214059692501">{NUM_TABS,plural, =1{Ndaj skedën me "Kërko në Google"}other{Ndaj # skeda me "Kërko në Google"}}</translation>
 <translation id="8313851650939857356">Gabim në nisje: <ph name="STARTUP_ERROR" />.</translation>
 <translation id="8321058241987390452">Me sukses! Tani mund të bësh me lehtësi pyetje ndërkohë që shfleton me panelin e "Kërko në Google"</translation>
-<translation id="8321888067342493336">Ruaje si imazh</translation>
 <translation id="8336463659890584292">Kur një sajt kërkon të ngarkojë paraprakisht lidhje në mënyrë private në faqen e tij, Chrome përdor serverët e Google. Kjo e fsheh identitetin tënd nga sajti i ngarkuar paraprakisht, por Google mëson se çfarë sajtesh ngarkohen paraprakisht.</translation>
 <translation id="8342675569599923794">Ky skedar është i rrezikshëm, prandaj Chrome e ka bllokuar atë.</translation>
 <translation id="835927394551949760">Pyet Google</translation>
 <translation id="8362914115861174987">Përkthe në</translation>
 <translation id="8366770919198174997">Zvogëlon performancën, por e bën Chrome më rezistent ndaj sulmeve</translation>
-<translation id="8367705492654390392">Pyet për çdo gjë</translation>
 <translation id="8367950957770994118">Hap me shpejtësi Gemini në Chrome sa herë që të nevojitet</translation>
 <translation id="8370517070665726704">Të drejtat e autorit <ph name="YEAR" /> Google LLC. Të gjitha të drejtat e rezervuara.</translation>
 <translation id="8370748943308169953">Kodi QR për t'u identifikuar në Chrome si <ph name="USER_NAME" /></translation>
 <translation id="8374507495134902558">Një <ph name="IMPORTANT_UPDATE" /> është gati. Mund ta nisësh sërish tani ose caktoje Chrome që të përditësohet herën tjetër kur ekrani të mbetet i ndezur dhe i papërdorur për <ph name="IDLE_DURATION" />.</translation>
-<translation id="8376752431516546391">Paneli anësor i "Kërko në Google"</translation>
-<translation id="8377158135256176353">Aktivizo/çaktivizo Gemini në Chrome Canary</translation>
 <translation id="8380754585531979907">Përdor tastierën për të naviguar midis Gemini në Chrome dhe skedës sate të hapur.</translation>
 <translation id="8387459386171870978">Vazhdo të përdorësh Chrome</translation>
 <translation id="8394720698884623075">Kontrollon URL-të kundrejt një liste sajtesh të pasigurta të ruajtur në Chrome</translation>
 <translation id="8402881611069691789">{COUNT,plural, =1{Përditësimi i Chrome përfundoi. Mund të përdorësh versionin më të fundit sapo ta nisësh sërish. Më pas, skedat e tua aktuale do të rihapen. Është hapur një "Dritare e izoluar" ose "E fshehtë". Ajo nuk do të rihapet pasi ta nisësh sërish.}other{Përditësimi i Chrome përfundoi. Mund të përdorësh versionin më të fundit sapo ta nisësh sërish. Më pas, skedat e tua aktuale do të rihapen. Janë hapur # "Dritare të izoluara" dhe "Të fshehta" nëpër profile. Ato nuk do të rihapen pasi ta nisësh sërish.}}</translation>
 <translation id="8403038600646341038">Logoja e Chrome brenda një ekrani kompjuteri.</translation>
 <translation id="8406687098231754303">Nga butoni "'Kërko në Google' në panelin anësor" në shiritin e veglave, mund të rihapësh "Kërko në Google" në panelin anësor për të bërë pyetje ndërkohë që shfleton</translation>
-<translation id="8418845734693287262">ChromeOS nuk mund t'i sinkronizonte të dhënat e tua sepse detajet e identifikimit të llogarisë nuk janë të përditësuara.</translation>
 <translation id="842386925677997438">Veglat e sigurisë të Chrome</translation>
 <translation id="8425765582779547329">Për të qëndruar më i sigurt online me zgjedhjet e prindit tënd, identifikohu në Chrome</translation>
 <translation id="842852285618875960">Ke arritur kufirin e Google Chrome prej <ph name="BOOKMARK_LIMIT" /> faqeshënuesish, prandaj disa nga faqeshënuesit e tu nuk janë ruajtur ende në "Llogarinë tënde të Google".
 
 Faqeshënuesit e rinj nuk mund të ruhen në llogarinë tënde derisa të fshish disa. Nëse del tani, faqeshënuesit e paruajtur do të fshihen.</translation>
-<translation id="8458117863387545390">Merr Chrome në telefonin tënd</translation>
 <translation id="8467931559764188481">Hiq "Kërko në Google" aktiv</translation>
 <translation id="848851325211467878">Identifikuar si <ph name="USER_NAME" />, <ph name="USER_EMAIL" />, anëtarësim në Google. Hap menynë e llogarisë</translation>
 <translation id="8496177819998570653">Men&amp;axheri i fjalëkalimeve i Google</translation>
@@ -874,6 +790,7 @@ Faqeshënuesit e rinj nuk mund të ruhen në llogarinë tënde derisa të fshish
 <translation id="8533056045953418157">Cakto Google Chrome si shikuesin e parazgjedhur të skedarëve PDF</translation>
 <translation id="854593887324189900">Kërkoje këtë imazh me "Lenten e Google"</translation>
 <translation id="8555465886620020932">Gabim shërbimi: <ph name="SERVICE_ERROR" />.</translation>
+<translation id="8563392812123748563">Kur përdor të njëjtën llogari në Chrome në të gjitha pajisjet e tua, mund të marrësh më shumë nga të dhënat e tua dhe të vazhdosh aty ku e ke lënë.</translation>
 <translation id="8564408666201523086">Me sukses! Tani mund të bësh me lehtësi pyetje ndërkohë që shfleton me "Kërko në Google" në panelin anësor</translation>
 <translation id="856656450041460113">Kërko në listën e gjuhëve</translation>
 <translation id="8568499811906962479">Mund ta gozhdosh panelin e "Kërko në Google" për të bërë pyetje ndërkohë që shfleton</translation>
@@ -885,7 +802,6 @@ Faqeshënuesit e rinj nuk mund të ruhen në llogarinë tënde derisa të fshish
 <translation id="8624541899164515475">Cilësimet, hapet në një skedë të re.</translation>
 <translation id="8625237574518804553">{0,plural, =1{Chrome do të hapet përsëri për 1 minutë}other{Chrome do të hapet përsëri për # minuta}}</translation>
 <translation id="8637932705841171563">Për të ndarë dritaren tënde, lejo regjistrimin e ekranit për Chrome te "Cilësimet e sistemit"</translation>
-<translation id="8642497536370021917">Për t'u siguruar që mund t'i përdorësh dhe t'i ruash gjithmonë të dhënat e Chrome në "Llogarinë tënde të Google", verifiko që je ti</translation>
 <translation id="8656634243791296665">Hap Gemini në Chrome Dev</translation>
 <translation id="8669527147644353129">Ndihmësi i Google Chrome</translation>
 <translation id="8679801911857917785">Kontrollon gjithashtu se cila faqe shfaqet kur fillon Chrome.</translation>
@@ -895,6 +811,7 @@ Faqeshënuesit e rinj nuk mund të ruhen në llogarinë tënde derisa të fshish
 <translation id="8712767363896337380">Pothuajse u përditësua! Nis Chrome sërish për të përfunduar përditësimin.</translation>
 <translation id="8717554232729236539"><ph name="EXISTING_USER" /> është identifikuar tashmë. Për ta mbajtur shfletimin tënd të ndarë, identifikohu në Chrome në profilin tënd si <ph name="USER_EMAIL_ADDRESS" />. Do të marrësh gjithashtu listën tënde të leximit etj. nga <ph name="DEVICE" />.</translation>
 <translation id="8718062187489036808">Dil nga Chrome</translation>
+<translation id="872566061310308038">{NUM_TABS,plural, =1{Ndaj skedën me "Kërko në Google"}other{Ndaj # skeda me "Kërko në Google"}}</translation>
 <translation id="873133009373065397">Google Chrome nuk mund të përcaktojë ose të vendosë shfletuesin e parazgjedhur</translation>
 <translation id="8747073452963259673">këndi poshtë majtas i zonës së kërkimit: majtas <ph name="LEFT" />%, poshtë <ph name="BOTTOM" />%</translation>
 <translation id="8748735421235723888">Chrome liron memorien nga skedat joaktive. Kjo u jep më shumë burime kompjuterike skedave aktive dhe aplikacioneve të tjera dhe bën që Chrome të jetë i shpejtë. Skedat e tua joaktive bëhen përsëri aktive në mënyrë automatike kur kthehesh tek ato. <ph name="BEGIN_LINK" />Mëso më shumë për "Kursyesin e memories"<ph name="END_LINK" /></translation>
@@ -915,10 +832,8 @@ Faqeshënuesit e rinj nuk mund të ruhen në llogarinë tënde derisa të fshish
 <translation id="8865415417596392024">Të dhënat e Chrome në llogarinë tënde</translation>
 <translation id="8897637834206928776">Ikonë e re, e njëjta shkurtore: Kliko për të bërë pyetje ndërkohë që shfleton me "Kërko në Google" në panelin anësor.</translation>
 <translation id="8914504000324227558">Rinis Chrome</translation>
-<translation id="8920304659326707347">Vazhdo pikërisht aty ku e ke lënë me Chrome në iOS.</translation>
 <translation id="8922998289262614701">Hiq të dhënat e këtij aplikacioni nga Chrome</translation>
 <translation id="8925636929359899517">Ne i përdorim informacionet për ta përmirësuar këtë shërbim. Shiko <ph name="BEGIN_LINK1" />Politikën e privatësisë<ph name="END_LINK1" /> dhe <ph name="BEGIN_LINK2" />Kushtet e shërbimit<ph name="END_LINK2" />.</translation>
-<translation id="8936233353620149764">Aktivizo/çaktivizo Gemini në Chrome</translation>
 <translation id="8944232836376404813">Ky veprim:
           <ph name="LINE_BREAKS" />
             • Do të rivendosë faqen e parë, faqen e skedës së re, motorin e kërkimit dhe skedat e gozhduara
@@ -943,18 +858,14 @@ Faqeshënuesit e rinj nuk mund të ruhen në llogarinë tënde derisa të fshish
 <translation id="9090566250983691233">Mëso se pse Chrome i bllokon disa skedarë</translation>
 <translation id="9106236359747881194">Zgjidh tekstin për të kërkuar</translation>
 <translation id="911206726377975832">Të fshihen po ashtu të dhënat e shfletimit?</translation>
-<translation id="9134482777260927479">Ndihma për detyrat e shtëpisë</translation>
 <translation id="9138603949443464873">Për të zbatuar ndryshimet, rinis Chrome</translation>
 <translation id="9148058034647219655">Dil</translation>
-<translation id="9150331942025550505">Merr fuqinë e IA-së kur përdor aplikacionin e Chrome në <ph name="DEVICE_TYPE" /></translation>
-<translation id="919706545465235479">Përditëso Chrome për të nisur sinkronizimin</translation>
+<translation id="9199638038421375114">Mund ta menaxhosh gjithmonë llogarinë tënde në Chrome nga kjo meny.</translation>
 <translation id="9210313013767007472"><ph name="USER_NAME_OR_EMAIL" />. Anëtarësim në Google.</translation>
 <translation id="922152298093051471">Personalizo Chrome</translation>
 <translation id="93760716455950538">Rinis Chrome OS Flex</translation>
-<translation id="943390475793766444">Chrome rekomandon ta skanosh këtë skedar, sepse ai mund të jetë i rrezikshëm.</translation>
+<translation id="942523836246905265">{NUM_TABS,plural, =1{Anulo ndarjen e skedës me "Kërko në Google"}other{Anulo ndarjen e # skedave me "Kërko në Google"}}</translation>
 <translation id="945522503751344254">Dërgo komente</translation>
-<translation id="973195869036269770">ChromeOS nuk mund t'i ruante të dhënat e Chrome në "Llogarinë tënde të Google" sepse detajet e identifikimit të llogarisë janë të papërditësuara</translation>
 <translation id="983803489796659991">Instalimi dështoi sepse serveri i përditësimit nuk ka të dhëna të hash-it për aplikacionin.</translation>
-<translation id="989369509083708165">Google Chrome është shfletuesi yt i parazgjedhur</translation>
 <translation id="989816563149873169"><ph name="SHORTCUT" /> mund të kalojë nga një profil i Chrome te një tjetër</translation>
 </translationbundle>

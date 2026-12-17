@@ -9,6 +9,7 @@
 #include "base/metrics/user_metrics.h"
 #include "base/metrics/user_metrics_action.h"
 #include "base/strings/strcat.h"
+#include "base/time/time.h"
 #include "chrome/browser/indigo/indigo_service.h"
 #include "chrome/browser/ui/page_action/page_action_controller.h"
 
@@ -114,6 +115,16 @@ void RecordContextMenuTargetType(IndigoContextMenuTargetType target_type) {
   base::UmaHistogramEnumeration(kContextMenuTargetTypeHistogram, target_type);
 }
 
+void RecordSnoozeIphStateOnFirstUse(IndigoSnoozeIphStateOnFirstUse state) {
+  base::UmaHistogramEnumeration(kSnoozeIphStateOnFirstUseHistogram, state);
+}
+
+void RecordTimeSinceSnoozeIphLastShown(base::TimeDelta time_since_last_show) {
+  base::UmaHistogramCustomTimes(kTimeSinceSnoozeIphLastShownHistogram,
+                                time_since_last_show, base::Seconds(1),
+                                base::Days(7), 50);
+}
+
 void RecordApiHttpResponse(IndigoApiEndpoint endpoint,
                            google_apis::ApiErrorCode code) {
   if (!IsHttpCode(code)) {
@@ -138,6 +149,24 @@ void RecordApiStatusAndLatency(IndigoApiEndpoint endpoint,
                     is_success ? "Success" : "Failure"}),
       latency);
 }
+
+namespace {
+bool g_region_filter_result_recorded = false;
+}  // namespace
+
+void RecordRegionFilterResultOncePerSession(IndigoRegionFilterResult result) {
+  if (g_region_filter_result_recorded) {
+    return;
+  }
+  g_region_filter_result_recorded = true;
+  base::UmaHistogramEnumeration("Indigo.RegionFilterResult", result);
+}
+
+ScopedRegionFilterResultForTesting::ScopedRegionFilterResultForTesting()
+    : auto_reset_(&g_region_filter_result_recorded, false) {}
+
+ScopedRegionFilterResultForTesting::~ScopedRegionFilterResultForTesting() =
+    default;
 
 void RecordTransformationTrigger(IndigoTransformationTriggerSource source) {
   base::RecordAction(base::UserMetricsAction(kTransformationTriggerAction));
@@ -182,6 +211,12 @@ void RecordTransformationResultCannotGenerateImage(
       break;
     case LocalEligibility::kEnterpriseDisallowed:
       result = IndigoTransformationResult::kEnterpriseDisallowed;
+      break;
+    case LocalEligibility::kCountryNotAllowed:
+      result = IndigoTransformationResult::kCountryNotAllowed;
+      break;
+    case LocalEligibility::kLocaleNotAllowed:
+      result = IndigoTransformationResult::kLocaleNotAllowed;
       break;
     case LocalEligibility::kEligible:
       if (!eligibility.remote_eligibility.has_value()) {

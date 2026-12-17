@@ -60,6 +60,13 @@ bool IsConsumerScanRequest(const BinaryUploadRequest& request);
 // protocol for sending scans to the server.
 bool IsResumableUpload(const BinaryUploadRequest& request);
 
+// Returns true if the resumable uploader must wait for the content of
+// `request` to be fully uploaded before using a verdict, i.e. it must ignore a
+// verdict the server sends ahead of the content upload. `is_obfuscated`
+// indicates whether the file to upload is obfuscated on disk.
+bool ShouldForceSyncUpload(const BinaryUploadRequest& request,
+                           bool is_obfuscated);
+
 // Returns true if `result` as returned by BinaryUploadService is considered a
 // a failed result when attempting a cloud-based multipart content analysis.
 bool CloudMultipartResultIsFailure(ScanRequestUploadResult result);
@@ -141,11 +148,9 @@ enum class ScanningCrashKey {
 void IncrementCrashKey(ScanningCrashKey key, int delta = 1);
 void DecrementCrashKey(ScanningCrashKey key, int delta = 1);
 
-// Maps the request's connector and reason to the corresponding
-// DeepScanAccessPoint.
+// Maps `request` to the corresponding DeepScanAccessPoint.
 DeepScanAccessPoint AccessPointFromRequest(
-    AnalysisConnector connector,
-    ContentAnalysisRequest::Reason reason);
+    const ContentAnalysisRequest& request);
 
 }  // namespace enterprise_connectors
 

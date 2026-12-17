@@ -27,7 +27,7 @@
 #include "chrome/browser/ash/arc/input_overlay/ui/name_tag.h"
 #include "chrome/browser/ash/arc/input_overlay/ui/ui_utils.h"
 #include "chrome/browser/ash/arc/input_overlay/util.h"
-#include "chromeos/strings/grit/chromeos_strings.h"
+#include "chromeos/resources/grit/chromeos_strings.h"
 #include "third_party/skia/include/core/SkPath.h"
 #include "third_party/skia/include/core/SkPathBuilder.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -206,6 +206,7 @@ class ButtonOptionsMenu::ShadowLayer : public ui::LayerTextured,
   explicit ShadowLayer(ButtonOptionsMenu* owner) : owner_(owner) {
     // TODO(b/331837116): Check the shadow distance and blur again after the
     // system shadow is adjusted to keep them consistent.
+    SetName("ButtonOptionsMenu:ShadowLayer");
     SetFillsBoundsOpaquely(false);
     set_delegate(this);
   }

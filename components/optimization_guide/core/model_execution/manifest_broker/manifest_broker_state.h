@@ -6,13 +6,15 @@
 #define COMPONENTS_OPTIMIZATION_GUIDE_CORE_MODEL_EXECUTION_MANIFEST_BROKER_MANIFEST_BROKER_STATE_H_
 
 #include <memory>
+#include <string>
 
 #include "base/memory/weak_ptr.h"
+#include "base/observer_list.h"
+#include "base/timer/elapsed_timer.h"
 #include "components/component_updater/component_updater_service.h"
 #include "components/optimization_guide/core/model_execution/broker_init.h"
 #include "components/optimization_guide/core/model_execution/manifest_broker/manifest_asset_manager.h"
 #include "components/optimization_guide/core/model_execution/manifest_broker/manifest_monitor.h"
-#include "components/optimization_guide/core/model_execution/manifest_broker/manifest_solution_factory.h"
 #include "components/optimization_guide/core/model_execution/manifest_broker/manifest_validation.h"
 #include "components/optimization_guide/core/model_execution/on_device_capability.h"
 #include "components/optimization_guide/core/model_execution/on_device_model_access_controller.h"
@@ -64,8 +66,13 @@ class ManifestBrokerState final : public OnDeviceCapability,
       override;
 
   // OnDeviceModelControl
-  void UninstallCapability(const std::string& model_asset_id) override;
-  void GetInstalledModels(InstalledModelsCallback callback) override;
+  void InstallCapability(OnDeviceBaseModel base_model) override;
+  void UninstallCapability(OnDeviceBaseModel base_model) override;
+  void GetModels(ModelsCallback callback) override;
+  ModelInstallState GetModelInstallState(
+      OnDeviceBaseModel base_model) const override;
+  void AddObserver(OnDeviceModelControl::Observer* observer) override;
+  void RemoveObserver(OnDeviceModelControl::Observer* observer) override;
 
   // mojom::ModelBrokerDebug, OnDeviceModelControl
   void UninstallModels() override;
@@ -94,7 +101,7 @@ class ManifestBrokerState final : public OnDeviceCapability,
   void OnManifestUpdated();
   // Called whenever a ManifestSolutionFactory finishes loading its initial
   // asset states and solution configs.
-  void OnSolutionFactoryInit();
+  void OnSolutionFactoryInit(bool has_assets);
 
   on_device_model::Capabilities GetPossibleOnDeviceCapabilities() const;
 
@@ -115,6 +122,7 @@ class ManifestBrokerState final : public OnDeviceCapability,
   // Notify `debug_observers_` of changes to the broker's internal state.
   void NotifyObserversOfBrokerStateChange();
 
+  const base::ElapsedTimer construction_timer_;
   raw_ref<PrefService> local_state_;
   std::unique_ptr<ManifestAssetManagerDelegate> delegate_;
   on_device_model::ServiceClient service_client_;
@@ -125,8 +133,11 @@ class ManifestBrokerState final : public OnDeviceCapability,
   ModelBrokerImpl model_broker_impl_;
   PerformanceClassifier performance_classifier_;
   BrokerInit broker_init_;
+  // Unlike `broker_init_`, this resets for each replacement manifest.
+  bool manifest_initialization_complete_ = false;
   ManifestMonitor manifest_monitor_;
   ManifestValidator manifest_validator_;
+  base::ObserverList<OnDeviceModelControl::Observer> model_observers_;
   std::unique_ptr<ManifestAssetManager> asset_manager_;
   mojo::ReceiverSet<ModelBrokerDebug> receivers_;
   mojo::RemoteSet<mojom::ModelBrokerDebugObserver> debug_observers_;

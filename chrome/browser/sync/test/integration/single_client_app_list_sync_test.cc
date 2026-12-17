@@ -17,12 +17,12 @@
 #include "chrome/browser/ash/app_list/chrome_app_list_item.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/sync/test/integration/apps_helper.h"
+#include "chrome/browser/sync/test/integration/committed_all_nudged_changes_checker.h"
 #include "chrome/browser/sync/test/integration/fake_server_match_status_checker.h"
 #include "chrome/browser/sync/test/integration/status_change_checker.h"
 #include "chrome/browser/sync/test/integration/sync_app_list_helper.h"
 #include "chrome/browser/sync/test/integration/sync_service_impl_harness.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
-#include "chrome/browser/sync/test/integration/updated_progress_marker_checker.h"
 #include "components/app_constants/constants.h"
 #include "components/sync/base/user_selectable_type.h"
 #include "components/sync/protocol/app_list_specifics.pb.h"
@@ -65,7 +65,9 @@ base::flat_set<std::string> GetServerAppListItemIds(
 class FakeServerAppListChecker
     : public fake_server::FakeServerMatchStatusChecker {
  public:
-  explicit FakeServerAppListChecker(std::vector<std::string> expected_app_ids) {
+  FakeServerAppListChecker(fake_server::FakeServer* fake_server,
+                           std::vector<std::string> expected_app_ids)
+      : FakeServerMatchStatusChecker(fake_server) {
     expected_app_ids.push_back(app_constants::kChromeAppId);
     expected_app_ids.push_back(extensions::kWebStoreAppId);
     expected_app_ids_ = base::MakeFlatSet<std::string>(expected_app_ids);
@@ -207,7 +209,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientAppListSyncTest, AppListSomeApps) {
   // Default apps: chrome + web store.
   ASSERT_EQ(kNumApps + 2u, service->sync_items().size());
 
-  EXPECT_TRUE(FakeServerAppListChecker(app_ids).Wait());
+  EXPECT_TRUE(FakeServerAppListChecker(GetFakeServer(), app_ids).Wait());
 }
 
 IN_PROC_BROWSER_TEST_F(SingleClientAppListSyncTest, LocalStorage) {
@@ -268,7 +270,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientAppListSyncTest, LocalStorage) {
   // content is filled from local prefs and it matches latest state.
   EXPECT_TRUE(SyncItemsMatch(service, &compare_service));
 
-  ASSERT_TRUE(UpdatedProgressMarkerChecker(GetSyncService(0)).Wait());
+  ASSERT_TRUE(CommittedAllNudgedChangesChecker(GetSyncService(0)).Wait());
 
   // Disable app sync by disabling all user-selectable types.
   sync_service->GetUserSettings()->SetSelectedOsTypes(

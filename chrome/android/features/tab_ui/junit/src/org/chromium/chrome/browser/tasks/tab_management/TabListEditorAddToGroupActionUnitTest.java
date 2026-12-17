@@ -53,6 +53,7 @@ import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_group_sync.TabGroupUiActionHandler;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.TestActivity;
 
 import java.util.ArrayList;
@@ -105,13 +106,14 @@ public class TabListEditorAddToGroupActionUnitTest {
         when(mTabGroupSyncFeaturesJniMock.isTabGroupSyncEnabled(mProfile)).thenReturn(true);
         SavedTabGroup savedGroup = new SavedTabGroup();
         savedGroup.syncId = "sync_group_id";
-        savedGroup.localId = new LocalTabGroupId(mTabGroupId);
+        savedGroup.localId = new LocalTabGroupId(TabGroupId.fromRawToken(mTabGroupId));
         SavedTabGroupTab savedTab = new SavedTabGroupTab();
         savedGroup.savedTabs.add(savedTab);
         when(mTabGroupSyncService.getAllGroupIds()).thenReturn(new String[] {"sync_group_id"});
         when(mTabGroupSyncService.getGroup("sync_group_id")).thenReturn(savedGroup);
         when(mTabModel.getTabGroupCount()).thenReturn(1);
-        when(mTabModel.containsTabGroup(mTabGroupId)).thenReturn(true);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(mTabGroupId)))
+                .thenReturn(true);
 
         mAction =
                 new TabListEditorAddToGroupAction(
@@ -238,12 +240,13 @@ public class TabListEditorAddToGroupActionUnitTest {
                         Arrays.asList(
                                 TabListEditorItemSelectionId.createTabId(1),
                                 TabListEditorItemSelectionId.createTabId(2)));
-        when(mTab1.getTabGroupId()).thenReturn(mTabGroupId);
+        when(mTab1.getTabGroupId()).thenReturn(TabGroupId.fromOptionalToken(mTabGroupId));
 
         SavedTabGroup savedTabGroup = new SavedTabGroup();
         savedTabGroup.collaborationId = "collaborationId";
 
-        when(mTabGroupSyncService.getGroup(new LocalTabGroupId(mTabGroupId)))
+        when(mTabGroupSyncService.getGroup(
+                        new LocalTabGroupId(TabGroupId.fromRawToken(mTabGroupId))))
                 .thenReturn(savedTabGroup);
         when(mSelectionDelegate.getSelectedItemsAsList()).thenReturn(itemIds);
         mAction.configure(
@@ -280,7 +283,8 @@ public class TabListEditorAddToGroupActionUnitTest {
 
         assertTrue(mAction.performAction(tabs, Collections.emptyList()));
         verify(mTabModel).mergeListOfTabsToGroup(eq(tabs), eq(mTab1), anyInt());
-        verify(mTabGroupCreationDialogManager).showDialog(eq(mTab1.getTabGroupId()), eq(mTabModel));
+        verify(mTabGroupCreationDialogManager)
+                .showDialog(eq(TabGroupId.toOptionalToken(mTab1.getTabGroupId())), eq(mTabModel));
         verify(mCoordinator, never()).showBottomSheet(tabs);
     }
 

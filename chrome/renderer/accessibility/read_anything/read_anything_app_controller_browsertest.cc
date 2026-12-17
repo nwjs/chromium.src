@@ -152,6 +152,10 @@ class MockReadAnythingUntrustedPageHandler
               (override));
   MOCK_METHOD(void, OnReadAloudAudioStateChange, (bool playing), (override));
   MOCK_METHOD(void, OnAiPlaybackStateChanged, (bool enabled), (override));
+  MOCK_METHOD(void,
+              OnAiPlaybackFeedback,
+              (read_anything::mojom::AiPlaybackFeedbackPtr feedback),
+              (override));
   MOCK_METHOD(void, LogExtensionState, (), (override));
   MOCK_METHOD(void,
               OnDistillationStatus,
@@ -298,20 +302,11 @@ class ReadAnythingAppControllerTest : public ChromeRenderViewTest {
   void Distill() { controller_->Distill(); }
   void LogSpeechStop(int source) { controller_->LogSpeechStop(source); }
   void ProcessModelUpdates() { controller_->ProcessModelUpdates(); }
-  bool IsControllerHidden() const { return controller_->IsHidden(); }
   bool IsPdfDrawDebouncerRunning() const {
     return controller_->pdf_draw_debouncer_->IsRunning();
   }
   bool IsNodePendingDeletion(ui::AXNodeID node_id) {
     return model().displayed_nodes_pending_deletion().contains(node_id);
-  }
-  void RecordSessionMetricsIfShownOrRecentlyHidden(bool recently_hidden) {
-    controller_->RecordSessionMetricsIfShownOrRecentlyHidden(recently_hidden);
-    page_handler_.FlushForTesting();
-  }
-  void RecordScreen2xDistillationStatus(bool just_hidden = false) {
-    controller_->RecordScreen2xDistillationStatus(just_hidden);
-    page_handler_.FlushForTesting();
   }
   void VerifyAndClearPageHandlerExpectations() {
     page_handler_.FlushForTesting();
@@ -610,6 +605,49 @@ TEST_F(ReadAnythingAppControllerReadabilityTest,
   EXPECT_EQ(axNodeOffset, 0);
 }
 
+// Like speech_controller.ts, stops speech when Reading Mode closes, which
+// synchronously reports that speech stopped.
+constexpr char kReadingModeWillCloseStopsSpeech[] =
+    "chrome.readingMode.readingModeWillClose = () => {"
+    "  chrome.readingMode.onIsSpeechActiveChanged(false);"
+    "};";
+
+TEST_F(ReadAnythingAppControllerTest,
+       OnReadingModeHidden_WhileSpeaking_DoesNotDistill) {
+  ExecuteJavaScriptForTests(kReadingModeWillCloseStopsSpeech);
+  // Screen2x distills the page, so an update can require a distillation.
+  model().set_next_distillation_method(
+      ReadAnythingAppModel::DistillationMethod::kScreen2x);
+
+  // An update that needs a distillation arrives while speech plays.
+  controller().OnIsSpeechActiveChanged(true);
+  model().set_requires_distillation(true);
+
+  // Closing Reading Mode stops speech after it's hidden, so it doesn't
+  // distill.
+  EXPECT_CALL(*distiller_, Distill).Times(0);
+  EXPECT_CALL(page_handler_, AckReadingModeHidden());
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
+      read_anything::mojom::ReadAnythingPresentationState::kInactive);
+  EXPECT_FALSE(read_aloud_model().speech_playing());
+}
+
+TEST_F(ReadAnythingAppControllerTest,
+       OnPresentationTransitioned_WhileSpeaking_KeepsSpeaking) {
+  ExecuteJavaScriptForTests(kReadingModeWillCloseStopsSpeech);
+  controller().OnIsSpeechActiveChanged(true);
+
+  // Moving Reading Mode to the other presentation doesn't close it, so speech
+  // keeps playing.
+  controller().OnPresentationTransitioned(
+      read_anything::mojom::ReadAnythingOpenTrigger::
+          kReadAnythingTogglePresentationButton,
+      read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
+  EXPECT_TRUE(read_aloud_model().speech_playing());
+  EXPECT_TRUE(model().is_shown());
+}
+
 TEST_F(ReadAnythingAppControllerTest,
        OnReadingModeShown_ListenTrigger_ExecutesSetPlayOnOpen) {
   ExecuteJavaScriptForTests(
@@ -621,6 +659,26 @@ TEST_F(ReadAnythingAppControllerTest,
       read_anything::mojom::ReadAnythingOpenTrigger::
           kListenToThisPageContextMenu,
       read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+
+  int set_play_on_open_called_count = 0;
+  EXPECT_TRUE(ExecuteJavaScriptAndReturnIntValue(
+      u"setPlayOnOpenCalledCount", &set_play_on_open_called_count));
+  EXPECT_EQ(1, set_play_on_open_called_count);
+}
+
+TEST_F(ReadAnythingAppControllerTest,
+       OnPresentationTransitioned_ListenTrigger_ExecutesSetPlayOnOpen) {
+  ExecuteJavaScriptForTests(
+      "var setPlayOnOpenCalledCount = 0;"
+      "chrome.readingMode.setPlayOnOpen = () => { setPlayOnOpenCalledCount++; "
+      "};");
+
+  // A switch applies its open trigger like opening does, so a "Listen to
+  // this page" trigger plays on open.
+  controller().OnPresentationTransitioned(
+      read_anything::mojom::ReadAnythingOpenTrigger::
+          kListenToThisPageContextMenu,
+      read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
 
   int set_play_on_open_called_count = 0;
   EXPECT_TRUE(ExecuteJavaScriptAndReturnIntValue(
@@ -665,14 +723,14 @@ TEST_F(
       read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   EXPECT_TRUE(read_aloud_model().speech_playing());
   EXPECT_TRUE(read_aloud_model().audio_currently_playing());
-  EXPECT_FALSE(model().will_hide());
+  EXPECT_TRUE(model().is_shown());
 
   controller().OnReadingModeShown(
       read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
       read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   EXPECT_TRUE(read_aloud_model().speech_playing());
   EXPECT_TRUE(read_aloud_model().audio_currently_playing());
-  EXPECT_FALSE(model().will_hide());
+  EXPECT_TRUE(model().is_shown());
 
   int set_play_on_open_called_count = 0;
   EXPECT_TRUE(ExecuteJavaScriptAndReturnIntValue(
@@ -687,7 +745,7 @@ TEST_F(
       read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   EXPECT_TRUE(read_aloud_model().speech_playing());
   EXPECT_TRUE(read_aloud_model().audio_currently_playing());
-  EXPECT_FALSE(model().will_hide());
+  EXPECT_TRUE(model().is_shown());
   EXPECT_TRUE(ExecuteJavaScriptAndReturnIntValue(
       u"setPlayOnOpenCalledCount", &set_play_on_open_called_count));
   EXPECT_EQ(1, set_play_on_open_called_count);
@@ -698,7 +756,7 @@ TEST_F(
       read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   EXPECT_TRUE(read_aloud_model().speech_playing());
   EXPECT_TRUE(read_aloud_model().audio_currently_playing());
-  EXPECT_FALSE(model().will_hide());
+  EXPECT_TRUE(model().is_shown());
   EXPECT_TRUE(ExecuteJavaScriptAndReturnIntValue(
       u"setPlayOnOpenCalledCount", &set_play_on_open_called_count));
   EXPECT_EQ(2, set_play_on_open_called_count);
@@ -729,14 +787,14 @@ TEST_F(
       read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   EXPECT_FALSE(read_aloud_model().speech_playing());
   EXPECT_FALSE(read_aloud_model().audio_currently_playing());
-  EXPECT_FALSE(model().will_hide());
+  EXPECT_TRUE(model().is_shown());
 
   controller().OnReadingModeShown(
       read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
       read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   EXPECT_FALSE(read_aloud_model().speech_playing());
   EXPECT_FALSE(read_aloud_model().audio_currently_playing());
-  EXPECT_FALSE(model().will_hide());
+  EXPECT_TRUE(model().is_shown());
 
   int set_play_on_open_called_count = 0;
   EXPECT_TRUE(ExecuteJavaScriptAndReturnIntValue(
@@ -751,7 +809,7 @@ TEST_F(
       read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   EXPECT_FALSE(read_aloud_model().speech_playing());
   EXPECT_FALSE(read_aloud_model().audio_currently_playing());
-  EXPECT_FALSE(model().will_hide());
+  EXPECT_TRUE(model().is_shown());
   EXPECT_TRUE(ExecuteJavaScriptAndReturnIntValue(
       u"setPlayOnOpenCalledCount", &set_play_on_open_called_count));
   EXPECT_EQ(1, set_play_on_open_called_count);
@@ -762,7 +820,7 @@ TEST_F(
       read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   EXPECT_FALSE(read_aloud_model().speech_playing());
   EXPECT_FALSE(read_aloud_model().audio_currently_playing());
-  EXPECT_FALSE(model().will_hide());
+  EXPECT_TRUE(model().is_shown());
   EXPECT_TRUE(ExecuteJavaScriptAndReturnIntValue(
       u"setPlayOnOpenCalledCount", &set_play_on_open_called_count));
   EXPECT_EQ(2, set_play_on_open_called_count);
@@ -1003,5 +1061,80 @@ TEST_F(ReadAnythingAppControllerTest, OnSendFeedback_ExposedToJavaScript) {
       features::kReadAnythingSendFeedback);
   EXPECT_CALL(page_handler_, OnSendFeedback()).Times(1);
   ExecuteJavaScriptForTests("chrome.readingMode.onSendFeedback();");
+  page_handler_.FlushForTesting();
+}
+
+class ReadAnythingAppControllerAiPlaybackFeedbackEnabledTest
+    : public ReadAnythingAppControllerTest {
+ public:
+  ReadAnythingAppControllerAiPlaybackFeedbackEnabledTest() {
+    scoped_feature_list_.InitAndEnableFeature(
+        features::kReadAnythingReadAloudExperimentalPlaybackUi);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_F(ReadAnythingAppControllerAiPlaybackFeedbackEnabledTest,
+       SendAiPlaybackFeedback_ForwardsMappedNegativeReasons) {
+  auto expected = read_anything::mojom::AiPlaybackFeedback::NewNegative(
+      read_anything::mojom::AiPlaybackNegativeFeedbackReasons::New(
+          /*not_factually_correct=*/true, /*bad_voice=*/true,
+          /*not_engaging=*/true, /*offensive_content=*/true,
+          /*technical_issue=*/true));
+  EXPECT_CALL(page_handler_,
+              OnAiPlaybackFeedback(testing::Eq(std::ref(expected))))
+      .Times(1);
+
+  ExecuteJavaScriptForTests(
+      "chrome.readingMode.sendAiPlaybackFeedback("
+      "  false,"
+      "  ['not-factually-correct', 'bad-voice', 'bad-voice', 'not-engaging',"
+      "   'offensive-content', 'technical-issue', 'unknown-key']);");
+  page_handler_.FlushForTesting();
+}
+
+TEST_F(ReadAnythingAppControllerAiPlaybackFeedbackEnabledTest,
+       SendAiPlaybackFeedback_IgnoresEmptyOrUnknownNegativeReasons) {
+  EXPECT_CALL(page_handler_, OnAiPlaybackFeedback).Times(0);
+  ExecuteJavaScriptForTests(
+      "chrome.readingMode.sendAiPlaybackFeedback(false, []);");
+  ExecuteJavaScriptForTests(
+      "chrome.readingMode.sendAiPlaybackFeedback(false, ['unknown-key']);");
+  page_handler_.FlushForTesting();
+}
+
+TEST_F(ReadAnythingAppControllerAiPlaybackFeedbackEnabledTest,
+       SendAiPlaybackFeedback_ForwardsPositiveFeedback) {
+  auto expected = read_anything::mojom::AiPlaybackFeedback::NewPositive({});
+  EXPECT_CALL(page_handler_,
+              OnAiPlaybackFeedback(testing::Eq(std::ref(expected))))
+      .Times(1);
+  ExecuteJavaScriptForTests(
+      "chrome.readingMode.sendAiPlaybackFeedback(true, ['bad-voice']);");
+  page_handler_.FlushForTesting();
+}
+
+class ReadAnythingAppControllerAiPlaybackFeedbackDisabledTest
+    : public ReadAnythingAppControllerTest {
+ public:
+  ReadAnythingAppControllerAiPlaybackFeedbackDisabledTest() {
+    scoped_feature_list_.InitAndDisableFeature(
+        features::kReadAnythingReadAloudExperimentalPlaybackUi);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_F(ReadAnythingAppControllerAiPlaybackFeedbackDisabledTest,
+       SendAiPlaybackFeedback_DoesNotForwardWhenFlagDisabled) {
+  EXPECT_CALL(page_handler_, OnAiPlaybackFeedback).Times(0);
+
+  ExecuteJavaScriptForTests(
+      "chrome.readingMode.sendAiPlaybackFeedback(true, []);");
+  ExecuteJavaScriptForTests(
+      "chrome.readingMode.sendAiPlaybackFeedback(false, ['bad-voice']);");
   page_handler_.FlushForTesting();
 }

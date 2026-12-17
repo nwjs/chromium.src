@@ -10,6 +10,7 @@
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/contextual_cueing/features.h"
+#include "chrome/browser/country_locale_filter/country_locale_filter.h"
 #include "chrome/browser/indigo/fake_api.h"
 #include "chrome/browser/indigo/indigo_prefs.h"
 #include "chrome/browser/indigo/indigo_service.h"
@@ -93,10 +94,8 @@ class IndigoInteractiveUiTest : public InteractiveBrowserTest,
       // cue on every page, and show the cues without backing off.
       enabled_features.push_back(
           {contextual_cueing::kContextualCueingV2,
-           {{contextual_cueing::kDisableCueBackoff.name, "true"}}});
-      enabled_features.push_back(
-          {contextual_cueing::kContextualCueingV2MultiSource,
-           {{contextual_cueing::kAnnotationTimeout.name, "3s"}}});
+           {{contextual_cueing::kDisableCueBackoff.name, "true"},
+            {contextual_cueing::kAnnotationTimeout.name, "3s"}}});
       enabled_features.push_back({features::kIndigoContextualCueingV2, {}});
       // Lets Contextual Cueing show cues without checking whether the account
       // is subject to age restrictions.
@@ -232,6 +231,9 @@ class IndigoInteractiveUiTest : public InteractiveBrowserTest,
 
  private:
   base::test::ScopedFeatureList scoped_feature_list_;
+  // Make the region deterministic, regardless of where the test runs.
+  ScopedRegionSignalsOverrideForTesting region_override_{
+      TestRegion::kUSEnglish};
   FakeApi fake_api_;
   std::unique_ptr<IdentityTestEnvironmentProfileAdaptor>
       identity_test_env_adaptor_;

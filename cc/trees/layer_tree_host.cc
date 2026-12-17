@@ -936,6 +936,12 @@ void LayerTreeHost::SetNeedsCommitWithForcedRedraw() {
   proxy_->SetNeedsCommit();
 }
 
+void LayerTreeHost::SetNeedsCommitWithMinimalDamage() {
+  DCHECK(IsMainThread());
+  pending_commit_state()->next_commit_forces_minimal_damage = true;
+  proxy_->SetNeedsCommit();
+}
+
 void LayerTreeHost::RequestMainFrameOnCompositorAnimation(
     PropertyChangeForcesCommitCriteria criteria,
     bool force_propagation) {
@@ -2137,6 +2143,10 @@ void LayerTreeHost::MaximumScaleChanged(ElementId element_id,
 
 bool LayerTreeHost::RunsOnCurrentThread() const {
   return !task_runner_provider_ || task_runner_provider_->IsMainThread();
+}
+
+bool LayerTreeHost::InWillCommit() const {
+  return in_will_commit();
 }
 
 void LayerTreeHost::QueueImageDecode(const DrawImage& image,

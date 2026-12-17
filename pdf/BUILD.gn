@@ -176,6 +176,8 @@ if (enable_pdf) {
       "pdfium/pdfium_rotation.h",
       "pdfium/pdfium_text_fragment_finder.cc",
       "pdfium/pdfium_text_fragment_finder.h",
+      "pdfium/pdfium_transform.cc",
+      "pdfium/pdfium_transform.h",
       "pdfium/pdfium_unsupported_features.cc",
       "pdfium/pdfium_unsupported_features.h",
       "pdfium/pdfium_watermark_overlayer.cc",
@@ -230,6 +232,7 @@ if (enable_pdf) {
       "//ui/events:events_base",
       "//ui/events/blink",
       "//ui/gfx/codec",
+      "//ui/gfx/geometry",
       "//ui/gfx/range",
     ]
 
@@ -273,6 +276,8 @@ if (enable_pdf) {
         "pdf_ink_conversions.h",
         "pdf_ink_cursor.cc",
         "pdf_ink_cursor.h",
+        "pdf_ink_dict_conversions.cc",
+        "pdf_ink_dict_conversions.h",
         "pdf_ink_ids.cc",
         "pdf_ink_ids.h",
         "pdf_ink_metrics_handler.cc",
@@ -280,6 +285,8 @@ if (enable_pdf) {
         "pdf_ink_module.cc",
         "pdf_ink_module.h",
         "pdf_ink_module_client.h",
+        "pdf_ink_signature_creation_handler.cc",
+        "pdf_ink_signature_creation_handler.h",
         "pdf_ink_text.cc",
         "pdf_ink_text.h",
         "pdf_ink_transform.cc",
@@ -380,6 +387,7 @@ if (enable_pdf) {
       "accessibility_structs.h",
       "pdf_accessibility_action_handler.h",
       "pdf_accessibility_data_handler.h",
+      "pdf_accessibility_image_fetcher.h",
     ]
 
     configs += [ ":strict" ]
@@ -391,9 +399,7 @@ if (enable_pdf) {
     ]
 
     deps = [
-      ":pdf_accessibility_constants_helper",
       "//services/screen_ai/buildflags",
-      "//skia",
       "//ui/gfx/geometry",
     ]
   }
@@ -535,6 +541,7 @@ if (enable_pdf) {
       "pdfium/pdfium_test_helpers.cc",
       "pdfium/pdfium_test_helpers.h",
       "pdfium/pdfium_text_fragment_finder_unittest.cc",
+      "pdfium/pdfium_transform_unittest.cc",
       "test/run_all_unittests.cc",
       "ui/document_properties_unittest.cc",
       "ui/file_name_unittest.cc",
@@ -601,13 +608,17 @@ if (enable_pdf) {
         "pdf_ink_brush_unittest.cc",
         "pdf_ink_conversions_unittest.cc",
         "pdf_ink_cursor_unittest.cc",
+        "pdf_ink_dict_conversions_unittest.cc",
         "pdf_ink_module_unittest.cc",
+        "pdf_ink_signature_creation_handler_unittest.cc",
         "pdf_ink_text_unittest.cc",
         "pdf_ink_transform_unittest.cc",
         "pdf_ink_undo_redo_model_unittest.cc",
         "pdfium/pdfium_ink_reader_unittest.cc",
         "pdfium/pdfium_ink_transform_unittest.cc",
         "pdfium/pdfium_ink_writer_unittest.cc",
+        "test/fake_pdf_ink_module_client.cc",
+        "test/fake_pdf_ink_module_client.h",
         "test/pdf_ink_test_helpers.cc",
         "test/pdf_ink_test_helpers.h",
       ]

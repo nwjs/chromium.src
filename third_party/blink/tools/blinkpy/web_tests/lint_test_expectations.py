@@ -356,8 +356,16 @@ def check_virtual_test_suites(port):
     fs = host.filesystem
     web_tests_dir = port.web_tests_dir()
     virtual_suites = port.virtual_test_suites()
-    virtual_suites.sort(key=lambda s: s.full_prefix)
     max_suite_length = 48
+
+    failures = []
+    for prev_suite, next_suite in zip(virtual_suites[:-1], virtual_suites[1:]):
+        if prev_suite.prefix > next_suite.prefix:
+            failures.append(
+                f'VirtualTestSuites is not sorted by prefix: '
+                f'"{prev_suite.prefix}" should not precede '
+                f'"{next_suite.prefix}".'
+            )
 
     wpt_tests = set()
     for wpt_dir in port.wpt_dirs():
@@ -366,7 +374,6 @@ def check_virtual_test_suites(port):
             for url in port.wpt_manifest(wpt_dir).all_urls()
         )
 
-    failures = []
     for suite in virtual_suites:
         suite_comps = suite.full_prefix.split(port.TEST_PATH_SEPARATOR)
         prefix = suite_comps[1]
@@ -450,6 +457,18 @@ def check_virtual_test_suites(port):
         if not owners:
             failure = 'Virtual suite name "{}" has no owner.'.format(prefix)
             failures.append(failure)
+
+        # An invalid date is silently treated as "not expired" by
+        # `VTSNotifier`, so the suite would never get an expiration bug.
+        if (
+            suite.expires is not None
+            and suite.expires != 'never'
+            and suite.parse_expiration_date() is None
+        ):
+            failures.append(
+                f'Virtual suite "{prefix}" has an invalid "expires" value '
+                f'"{suite.expires}". Use "never" or a date like "Jan 1, 2000".'
+            )
 
         if len(prefix) > max_suite_length:
             failure = 'Virtual suite name "{}" is over the "{}" filename length limit'.format(

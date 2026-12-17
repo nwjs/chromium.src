@@ -165,9 +165,11 @@ enum Commands {
         #[arg(long, default_value = "third_party/icu/filters")]
         icu_filters_dir: PathBuf,
 
-        /// Path to the TOML configuration file for marker filter overrides and
-        /// default patches (`patches` are still applied when `--unfiltered` is
-        /// set, while filter rules and `resource_filters` are ignored).
+        /// Path to the TOML configuration file for marker filter overrides,
+        /// custom UTS #35 transliterators, and default patches (`patches` and
+        /// `transliterators.custom` are still applied when `--unfiltered` is
+        /// set, while filter rules, `resource_filters`, and
+        /// `transliterators.include` are ignored).
         #[arg(long, default_value = "tools/crates/icu4x_datagen/config.toml")]
         config: PathBuf,
 
@@ -183,12 +185,13 @@ enum Commands {
         #[arg(long, num_args = 1.., default_value = "chromium")]
         markers: Vec<String>,
 
-        /// Ignore ICU4C filter files and `config.toml` filter rules, exporting
-        /// upstream CLDR recommended locales (`Modern`, `Moderate`, and `Basic`
-        /// coverage levels) for all selected markers while still applying
-        /// patches. Useful for measuring the size reduction of Chromium's
-        /// locale filters or testing upstream data before updating filter
-        /// rules.
+        /// Ignore ICU4C filter files, `config.toml` filter rules, and
+        /// `transliterators.include`, exporting upstream CLDR recommended
+        /// locales (`Modern`, `Moderate`, and `Basic` coverage levels) for all
+        /// selected markers while still applying `patches` and compiling
+        /// `transliterators.custom`. Useful for measuring the size reduction of
+        /// Chromium's locale filters or testing upstream data before updating
+        /// filter rules.
         #[arg(long)]
         unfiltered: bool,
 
@@ -368,16 +371,22 @@ fn main() -> Result<()> {
             // Keep the temporary overlay directory alive for the duration of
             // the export across all target platforms.
             let patched_overlay = if !all_patches.is_empty() {
-                let work_overlay =
-                    prepare_patched_overlay(&provider, fallbacker.clone(), &all_patches)?;
-                log::info!(
-                    "Using patched ICU4X-json overlay from {}",
-                    work_overlay.path().display()
-                );
-                Some(work_overlay)
+                Some(prepare_patched_overlay(&provider, fallbacker.clone(), &all_patches)?)
+            } else if !toml_cfg.transliterators.custom.is_empty() {
+                Some(overlay::TempDir::new("icu4x_datagen_custom_overlay")?)
             } else {
                 None
             };
+            overlay::validate_and_compile_transliterators(
+                &provider,
+                &toml_cfg.transliterators,
+                &src_root,
+                !unfiltered && toml_cfg.resource_filters.filter_transliterators,
+                patched_overlay.as_ref().map(|d| d.path()),
+            )?;
+            if let Some(ref work_overlay) = patched_overlay {
+                log::info!("Using ICU4X-json overlay from {}", work_overlay.path().display());
+            }
 
             let src_dir = icu4x_data_dir.join("src");
             let data_root = src_dir.join("data");
@@ -741,15 +750,48 @@ mod tests {
         .unwrap();
         assert!(date_range.contains(r"\0\xC7|\0\0 \0\0~\0\0 \x80@\x01\0\xC7|"));
 
-        // 4. Verify `TransliteratorRulesV1` attribute filtering (only the
-        //    Chrome transliterators)
+        // 4. Verify `TransliteratorRulesV1` attribute filtering (3 upstream
+        //    CLDR transliterators + 6 pre-compiled Chromium custom rule sets,
+        //    deduplicated across all 6 browser/Cast platforms and excluded on
+        //    `flutter` / `flutter_desktop`)
         let translit =
             std::fs::read_to_string(data_dir.join("common/transliterator_rules_v1.rs.data"))
                 .unwrap();
-        assert!(translit.contains("TRANSLITERATOR_RULES_V1_UND_DE_T_DE_D0_ASCII"));
-        assert!(translit.contains("TRANSLITERATOR_RULES_V1_UND_UND_HIRA_T_UND_KANA"));
-        assert!(translit.contains("TRANSLITERATOR_RULES_V1_UND_UND_KANA_T_UND_HIRA"));
+        for expected in [
+            "TRANSLITERATOR_RULES_V1_UND_UND_T_UND_LATN_D0_ASCII",
+            "TRANSLITERATOR_RULES_V1_UND_UND_HIRA_T_UND_KANA",
+            "TRANSLITERATOR_RULES_V1_UND_UND_KANA_T_UND_HIRA",
+            "TRANSLITERATOR_RULES_V1_UND_UND_T_UND_X0_AFILL",
+            "TRANSLITERATOR_RULES_V1_UND_UND_T_UND_X0_AFILLDE",
+            "TRANSLITERATOR_RULES_V1_UND_UND_T_UND_X0_DROPACC",
+            "TRANSLITERATOR_RULES_V1_UND_UND_T_UND_X0_XCONF",
+            "TRANSLITERATOR_RULES_V1_UND_UND_T_UND_X0_RMHYPH",
+            "TRANSLITERATOR_RULES_V1_UND_UND_T_UND_X0_DIACSTR",
+        ] {
+            assert!(
+                translit.contains(expected),
+                "Expected `{expected}` in common/transliterator_rules_v1.rs.data"
+            );
+        }
+        assert!(!translit.contains("TRANSLITERATOR_RULES_V1_UND_DE_T_DE_D0_ASCII"));
         assert!(!translit.contains("TRANSLITERATOR_RULES_V1_UND_UND_ARAB_T_UND_LATN"));
+
+        for plat in ["chromeos", "android", "ios", "cast", "chromecast_video"] {
+            let plat_mod =
+                std::fs::read_to_string(data_dir.join(format!("{plat}/mod.rs"))).unwrap();
+            assert!(
+                plat_mod.contains("include!(\"../common/transliterator_rules_v1.rs.data\")"),
+                "Expected {plat}/mod.rs to deduplicate transliterator_rules_v1.rs.data against common/"
+            );
+            assert!(!data_dir.join(format!("{plat}/transliterator_rules_v1.rs.data")).exists());
+        }
+        for plat in ["flutter", "flutter_desktop"] {
+            let flutter_translit = std::fs::read_to_string(
+                data_dir.join(format!("{plat}/transliterator_rules_v1.rs.data")),
+            )
+            .unwrap();
+            assert!(!flutter_translit.contains("TRANSLITERATOR_RULES_V1_UND_"));
+        }
 
         // 5. Verify cross-platform deduplication across all platforms and
         //    `sources.gni`

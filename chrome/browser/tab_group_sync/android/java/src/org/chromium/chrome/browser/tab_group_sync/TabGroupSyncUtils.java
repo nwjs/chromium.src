@@ -11,7 +11,6 @@ import android.util.Pair;
 import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
-import org.chromium.base.Token;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -22,6 +21,7 @@ import org.chromium.components.tab_group_sync.ClosingSource;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.content_public.browser.NavigationHandle;
 import org.chromium.url.GURL;
 
@@ -59,7 +59,7 @@ public final class TabGroupSyncUtils {
 
     /** Util method to get a {@link LocalTabGroupId} from a tab. */
     public static @Nullable LocalTabGroupId getLocalTabGroupId(Tab tab) {
-        Token tabGroupId = tab.getTabGroupId();
+        TabGroupId tabGroupId = tab.getTabGroupId();
         return tabGroupId == null ? null : new LocalTabGroupId(tabGroupId);
     }
 

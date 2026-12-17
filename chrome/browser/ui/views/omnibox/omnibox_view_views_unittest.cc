@@ -31,6 +31,7 @@
 #include "chrome/browser/search_engines/template_url_service_factory_test_util.h"
 #include "chrome/browser/signin/chrome_signin_client_factory.h"
 #include "chrome/browser/signin/chrome_signin_client_test_util.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/location_bar/location_bar.h"
 #include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
@@ -55,6 +56,7 @@
 #include "ui/base/dragdrop/drag_drop_types.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_edit_commands.h"
+#include "ui/base/interaction/element_tracker.h"
 #include "ui/events/event_utils.h"
 #include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/gfx/geometry/rect.h"
@@ -126,13 +128,20 @@ class TestingOmniboxView : public OmniboxViewViews {
     return is_full_webui_omnibox_ && is_full_webui_omnibox_ready_;
   }
 
+  const std::u16string& additional_text() const { return additional_text_; }
+
   // OmniboxViewViews:
   void OnThemeChanged() override;
+  void SetAdditionalText(const std::u16string& additional_text) override {
+    additional_text_ = additional_text;
+    OmniboxViewViews::SetAdditionalText(additional_text);
+  }
 
   using OmniboxView::OnInlineAutocompleteTextMaybeChanged;
 
   using OmniboxViewViews::SetTextAndSelectedRange;
   using OmniboxViewViews::SkipDefaultKeyEventProcessing;
+  using OmniboxViewViews::UpdateSelectionClipboard;
 
  protected:
   // OmniboxViewViews:
@@ -173,6 +182,9 @@ class TestingOmniboxView : public OmniboxViewViews {
 
   bool is_full_webui_omnibox_ = false;
   bool is_full_webui_omnibox_ready_ = false;
+
+  // The latest text passed to `SetAdditionalText()`.
+  std::u16string additional_text_;
 };
 
 TestingOmniboxView::TestingOmniboxView(bool popup_window_mode,
@@ -349,6 +361,28 @@ class OmniboxViewViewsTest : public OmniboxViewViewsTestBase {
                                   int event_flags = ui::EF_LEFT_MOUSE_BUTTON) {
     return ui::MouseEvent(type, point, point, ui::EventTimeForNow(),
                           event_flags, event_flags);
+  }
+
+  // Simulates typing `user_text` and getting a default match that shows
+  // `additional_text`, e.g. '123 - abc.com/123' for a rich autocompletion
+  // match, or '123[ 456] - abc.com/123' with `inline_autocompletion`.
+  void ShowAdditionalText(const std::u16string& user_text,
+                          const std::u16string& additional_text,
+                          const std::u16string& inline_autocompletion = u"") {
+    omnibox_view()->SetUserText(user_text);
+    AutocompleteMatch match;
+    match.fill_into_edit = u"abc.com/123";
+    match.additional_text = additional_text;
+    match.inline_autocompletion = inline_autocompletion;
+    omnibox_view()->model()->OnPopupDataChanged(
+        std::u16string(), /*is_temporary_text=*/false, inline_autocompletion,
+        std::u16string(), std::u16string(), KeywordState::kNone,
+        additional_text, match);
+  }
+
+  void PressKey(ui::KeyboardCode key_code, int flags = ui::EF_NONE) {
+    ui::KeyEvent event(ui::EventType::kKeyPressed, key_code, flags);
+    omnibox_textfield()->OnKeyEvent(&event);
   }
 
  protected:
@@ -1017,6 +1051,118 @@ TEST_F(OmniboxViewViewsTest, OnInlineAutocompleteTextMaybeChanged) {
             (std::vector<Range>{{9, 4}}));
 }
 
+TEST_F(OmniboxViewViewsTest, RightAcceptsAdditionalText) {
+  // In LTR text, Left moves the caret, so it shouldn't accept the additional
+  // text.
+  ShowAdditionalText(u"123", u"abc.com/123");
+  ASSERT_EQ(base::i18n::LEFT_TO_RIGHT, omnibox_view()->GetTextDirection());
+  PressKey(ui::VKEY_LEFT);
+  EXPECT_EQ(u"123", omnibox_view()->GetText());
+  EXPECT_EQ(Range(2), omnibox_view()->GetSelectedRange());
+
+  ShowAdditionalText(u"123", u"abc.com/123");
+  ASSERT_EQ(u"123", omnibox_view()->GetText());
+  ASSERT_EQ(u"abc.com/123", omnibox_view()->additional_text());
+
+  PressKey(ui::VKEY_RIGHT);
+  EXPECT_EQ(u"abc.com/123", omnibox_view()->GetText());
+  EXPECT_EQ(Range(11), omnibox_view()->GetSelectedRange());
+  EXPECT_EQ(u"", omnibox_view()->additional_text());
+  EXPECT_EQ(u"abc.com/123", omnibox_view()->model()->user_text());
+  EXPECT_FALSE(omnibox_view()->model()->has_temporary_text());
+}
+
+TEST_F(OmniboxViewViewsTest, EndAcceptsAdditionalText) {
+  ShowAdditionalText(u"123", u"abc.com/123");
+  ASSERT_EQ(u"123", omnibox_view()->GetText());
+  omnibox_view()->CheckUpdatePopupCallInfo(1, u"123", Range(3));
+
+  PressKey(ui::VKEY_END);
+  EXPECT_EQ(u"abc.com/123", omnibox_view()->GetText());
+  EXPECT_EQ(Range(11), omnibox_view()->GetSelectedRange());
+  EXPECT_EQ(u"", omnibox_view()->additional_text());
+  EXPECT_EQ(u"abc.com/123", omnibox_view()->model()->user_text());
+  // Accepting the additional text doesn't update the popup.
+  omnibox_view()->CheckUpdatePopupCallInfo(1, u"123", Range(3));
+}
+
+TEST_F(OmniboxViewViewsTest, RightAndEndIgnoreAdditionalTextUnlessCaretAtEnd) {
+  // Caret isn't at the end: Right and End move it.
+  ShowAdditionalText(u"123", u"abc.com/123");
+  omnibox_textfield()->SetSelectedRange(Range(1));
+  PressKey(ui::VKEY_RIGHT);
+  EXPECT_EQ(u"123", omnibox_view()->GetText());
+  EXPECT_EQ(Range(2), omnibox_view()->GetSelectedRange());
+  PressKey(ui::VKEY_END);
+  EXPECT_EQ(u"123", omnibox_view()->GetText());
+  EXPECT_EQ(Range(3), omnibox_view()->GetSelectedRange());
+
+  // Text is selected: Right and End collapse the selection.
+  ShowAdditionalText(u"123", u"abc.com/123");
+  omnibox_view()->SelectAll(false);
+  PressKey(ui::VKEY_RIGHT);
+  EXPECT_EQ(u"123", omnibox_view()->GetText());
+  EXPECT_EQ(Range(3), omnibox_view()->GetSelectedRange());
+
+  ShowAdditionalText(u"123", u"abc.com/123");
+  omnibox_view()->SelectAll(false);
+  PressKey(ui::VKEY_END);
+  EXPECT_EQ(u"123", omnibox_view()->GetText());
+  EXPECT_EQ(Range(3), omnibox_view()->GetSelectedRange());
+}
+
+TEST_F(OmniboxViewViewsTest, RightAndEndWithModifiersIgnoreAdditionalText) {
+  for (ui::KeyboardCode key_code : {ui::VKEY_RIGHT, ui::VKEY_END}) {
+    for (int flags : {ui::EF_SHIFT_DOWN, ui::EF_CONTROL_DOWN, ui::EF_ALT_DOWN,
+                      ui::EF_COMMAND_DOWN}) {
+      SCOPED_TRACE(testing::Message()
+                   << "key_code: " << key_code << ", flags: " << flags);
+      ShowAdditionalText(u"123", u"abc.com/123");
+      PressKey(key_code, flags);
+      EXPECT_EQ(u"123", omnibox_view()->GetText());
+      EXPECT_EQ(u"123", omnibox_view()->model()->user_text());
+    }
+  }
+}
+
+TEST_F(OmniboxViewViewsTest,
+       RightAcceptsInlineAutocompletionNotAdditionalText) {
+  // '123[ 456] - abc.com/123'
+  ShowAdditionalText(u"123", u"abc.com/123", u" 456");
+  ASSERT_EQ(u"123 456", omnibox_view()->GetText());
+
+  PressKey(ui::VKEY_RIGHT);
+  EXPECT_EQ(u"123 456", omnibox_view()->GetText());
+  EXPECT_EQ(Range(7), omnibox_view()->GetSelectedRange());
+  EXPECT_EQ(u"123 456", omnibox_view()->model()->user_text());
+}
+
+TEST_F(OmniboxViewViewsTest, RightAndEndWithoutAdditionalText) {
+  ShowAdditionalText(u"123", u"");
+  PressKey(ui::VKEY_RIGHT);
+  EXPECT_EQ(u"123", omnibox_view()->GetText());
+  PressKey(ui::VKEY_END);
+  EXPECT_EQ(u"123", omnibox_view()->GetText());
+  EXPECT_EQ(u"123", omnibox_view()->model()->user_text());
+}
+
+// In RTL text, End and Left (which would do nothing at the end) should accept
+// the additional text, but Right (which moves the caret) shouldn't.
+TEST_F(OmniboxViewViewsTest, EndAndLeftAcceptAdditionalTextInRtlText) {
+  ShowAdditionalText(u"\u05e9\u05dc\u05d5\u05dd", u"abc.com/123");
+  ASSERT_EQ(base::i18n::RIGHT_TO_LEFT, omnibox_view()->GetTextDirection());
+  PressKey(ui::VKEY_RIGHT);
+  EXPECT_EQ(u"\u05e9\u05dc\u05d5\u05dd", omnibox_view()->GetText());
+
+  ShowAdditionalText(u"\u05e9\u05dc\u05d5\u05dd", u"abc.com/123");
+  PressKey(ui::VKEY_LEFT);
+  EXPECT_EQ(u"abc.com/123", omnibox_view()->GetText());
+
+  ShowAdditionalText(u"\u05e9\u05dc\u05d5\u05dd", u"abc.com/123");
+  PressKey(ui::VKEY_END);
+  EXPECT_EQ(u"abc.com/123", omnibox_view()->GetText());
+}
+
 TEST_F(OmniboxViewViewsTest, OverflowingAutocompleteText) {
   // Make the Omnibox narrow so it can't fit the entire string (~650px), but
   // wide enough to fit the user text (~65px).
@@ -1257,6 +1403,83 @@ TEST_P(OmniboxViewViewsClipboardTest, ClipboardCopyOrCutUserText) {
   std::string read_from_clipboard = ui::clipboard_test_util::ReadAsciiText(
       clipboard, clipboard_buffer, /* data_dst = */ nullptr);
   EXPECT_EQ("user text", read_from_clipboard);
+}
+
+TEST_P(OmniboxViewViewsClipboardTest,
+       EmitsOmniboxUrlCopiedEventOnFullUrlCopyOrCut) {
+  int event_count = 0;
+  auto subscription =
+      ui::ElementTracker::GetElementTracker()
+          ->AddCustomEventInAnyContextCallback(
+              kOmniboxUrlCopiedEventId,
+              base::BindRepeating(
+                  [](int* count, ui::TrackedElement*) { ++(*count); },
+                  &event_count));
+
+  omnibox_view()->SelectAll(false);
+  ASSERT_TRUE(omnibox_view()->IsSelectAll());
+
+  GetTextfieldTestApi().ExecuteTextEditCommand(GetParam());
+  EXPECT_EQ(event_count, 1);
+}
+
+TEST_P(OmniboxViewViewsClipboardTest,
+       DoesNotEmitOmniboxUrlCopiedEventOnSearchQuery) {
+  int event_count = 0;
+  auto subscription =
+      ui::ElementTracker::GetElementTracker()
+          ->AddCustomEventInAnyContextCallback(
+              kOmniboxUrlCopiedEventId,
+              base::BindRepeating(
+                  [](int* count, ui::TrackedElement*) { ++(*count); },
+                  &event_count));
+
+  omnibox_view()->SetUserText(u"chrome search query");
+  omnibox_view()->SelectAll(false);
+  ASSERT_TRUE(omnibox_view()->IsSelectAll());
+
+  GetTextfieldTestApi().ExecuteTextEditCommand(GetParam());
+  EXPECT_EQ(event_count, 0);
+}
+
+TEST_P(OmniboxViewViewsClipboardTest,
+       DoesNotEmitOmniboxUrlCopiedEventOnPartialSelection) {
+  int event_count = 0;
+  auto subscription =
+      ui::ElementTracker::GetElementTracker()
+          ->AddCustomEventInAnyContextCallback(
+              kOmniboxUrlCopiedEventId,
+              base::BindRepeating(
+                  [](int* count, ui::TrackedElement*) { ++(*count); },
+                  &event_count));
+
+  omnibox_view()->SetSelectedRange(gfx::Range(0, 5));
+  ASSERT_FALSE(omnibox_view()->IsSelectAll());
+
+  GetTextfieldTestApi().ExecuteTextEditCommand(GetParam());
+  EXPECT_EQ(event_count, 0);
+}
+
+TEST_F(OmniboxViewViewsTest,
+       DoesNotEmitOmniboxUrlCopiedEventOnSelectionClipboard) {
+  location_bar_model()->set_url(GURL("https://test.com/"));
+  omnibox_controller()->edit_model()->ResetDisplayTexts();
+  omnibox_view()->RevertAll();
+
+  int event_count = 0;
+  auto subscription =
+      ui::ElementTracker::GetElementTracker()
+          ->AddCustomEventInAnyContextCallback(
+              kOmniboxUrlCopiedEventId,
+              base::BindRepeating(
+                  [](int* count, ui::TrackedElement*) { ++(*count); },
+                  &event_count));
+
+  omnibox_view()->SelectAll(false);
+  ASSERT_TRUE(omnibox_view()->IsSelectAll());
+  omnibox_view()->UpdateSelectionClipboard();
+
+  EXPECT_EQ(event_count, 0);
 }
 
 INSTANTIATE_TEST_SUITE_P(OmniboxViewViewsClipboardTest,
@@ -2132,4 +2355,61 @@ TEST_F(OmniboxViewViewsTest,
   // The omnibox is blurred, so that's the default search engine placeholder.
   EXPECT_EQ(u"Search Google or type a URL",
             omnibox_view()->GetPlaceholderText());
+}
+
+TEST_F(OmniboxViewViewsTest, OnBlurToAnotherViewClearsFocusDuringAimPopup) {
+  omnibox_view()->RequestFocus();
+  ASSERT_TRUE(omnibox_view()->HasFocus());
+  ASSERT_TRUE(omnibox_controller()->edit_model()->has_focus());
+
+  omnibox_controller()->popup_state_manager()->SetPopupState(
+      OmniboxPopupState::kAim);
+
+  // Moving focus to another view in the same widget while the AIM popup is
+  // open should kill focus on the edit model so a restored draft does not
+  // appear focused or block subsequent URL updates.
+  views::View* other_view =
+      omnibox_view()->parent()->AddChildView(std::make_unique<views::View>());
+  other_view->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
+  other_view->RequestFocus();
+
+  EXPECT_FALSE(omnibox_view()->HasFocus());
+  EXPECT_FALSE(omnibox_controller()->edit_model()->has_focus());
+}
+
+TEST_F(OmniboxViewViewsTest,
+       OnBlurWithoutTargetViewPreservesFocusDuringAimPopup) {
+  omnibox_view()->RequestFocus();
+  ASSERT_TRUE(omnibox_view()->HasFocus());
+  ASSERT_TRUE(omnibox_controller()->edit_model()->has_focus());
+
+  omnibox_controller()->popup_state_manager()->SetPopupState(
+      OmniboxPopupState::kAim);
+
+  // Clearing focus (e.g. widget deactivation when the AIM popup widget takes
+  // activation) should keep the edit model focused.
+  omnibox_view()->GetFocusManager()->ClearFocus();
+
+  EXPECT_FALSE(omnibox_view()->HasFocus());
+  EXPECT_TRUE(omnibox_controller()->edit_model()->has_focus());
+}
+
+TEST_F(OmniboxViewViewsTest,
+       OnBlurToAnotherViewClearsFocusDuringNonFullWebUiPopup) {
+  omnibox_view()->RequestFocus();
+  ASSERT_TRUE(omnibox_view()->HasFocus());
+  ASSERT_TRUE(omnibox_controller()->edit_model()->has_focus());
+
+  omnibox_controller()->popup_state_manager()->SetPopupState(
+      OmniboxPopupState::kFull);
+
+  // When not in Full WebUI Omnibox mode, moving focus to another view while
+  // popup state is `kFull` should also clear edit model focus.
+  views::View* other_view =
+      omnibox_view()->parent()->AddChildView(std::make_unique<views::View>());
+  other_view->SetFocusBehavior(views::View::FocusBehavior::ALWAYS);
+  other_view->RequestFocus();
+
+  EXPECT_FALSE(omnibox_view()->HasFocus());
+  EXPECT_FALSE(omnibox_controller()->edit_model()->has_focus());
 }

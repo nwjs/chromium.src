@@ -329,6 +329,18 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="Account is uknown with an invalid token"/>
 </enum>
 
+<!-- LINT.IfChange(AccountSwitchingPromoEvent) -->
+
+<enum name="AccountSwitchingPromoEvent">
+  <int value="0" label="Eligible on startup"/>
+  <int value="1" label="Promo triggered"/>
+  <int value="2" label="Accepted"/>
+  <int value="3" label="Explicitly dismissed"/>
+  <int value="4" label="Ignored"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/signin/public/browser/account_switching_promo_metrics.h:AccountSwitchingPromoEvent) -->
+
 <!-- LINT.IfChange(AccountSwitchingSelectionOutcome) -->
 
 <enum name="AccountSwitchingSelectionOutcome">
@@ -558,6 +570,8 @@ chromium-metrics-reviews@google.com.
   <int value="2" label="SendTabToSelf"/>
   <int value="3" label="WhatsNewPage"/>
   <int value="4" label="ForeignTabs"/>
+  <int value="5" label="BookmarkSave"/>
+  <int value="6" label="PasswordSave"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/signin/cross_device_signin_promo_manager.h:CrossDeviceSigninPromoEntryPoint) -->
@@ -571,8 +585,11 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="DataTypeNotEnabled"/>
   <int value="4" label="ShownLimitReached"/>
   <int value="5" label="CooldownActive"/>
-  <int value="6" label="AlreadyShownAfterDismissalLimitReached"/>
+  <int value="6" label="(Obsolete) AlreadyShownAfterDismissalLimitReached"/>
   <int value="7" label="ProfileTypeNotEligible"/>
+  <int value="8" label="GlobalDismissalLimitReached"/>
+  <int value="9" label="DismissalLimitReached"/>
+  <int value="10" label="GlobalShownLimitReached"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/signin/cross_device_signin_promo_manager.h:CrossDeviceSigninPromoShouldShowResult) -->
@@ -612,6 +629,18 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/signin/dice_intercepted_session_startup_helper.h:DiceLinkedAccountsNewProfileOAuthMultiLoginResult) -->
+
+<!-- LINT.IfChange(DiceLinkedAccountsSessionResult) -->
+
+<enum name="DiceLinkedAccountsSessionResult">
+  <int value="0" label="InitiatorFailed"/>
+  <int value="1" label="InitiatorSucceededSecondariesPartial"/>
+  <int value="2" label="Cancelled"/>
+  <int value="3" label="Aborted"/>
+  <int value="4" label="AllSucceeded"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/signin/dice_response_handler.h:DiceLinkedAccountsSessionResult) -->
 
 <!-- LINT.IfChange(DiceTokenBindingOutcome) -->
 
@@ -1396,6 +1425,9 @@ chromium-metrics-reviews@google.com.
   <int value="113" label="Gemini External App Store Event (iOS only)"/>
   <int value="114" label="Password Manager card (Desktop only)"/>
   <int value="115" label="Enterprise proxy (iOS only)"/>
+  <int value="116" label="Other device tabs menu (Desktop only)"/>
+  <int value="117" label="Account switching promo"/>
+  <int value="118" label="Profile menu switch account (Desktop only)"/>
 </enum>
 
 <enum name="SigninAccountReconcilorState">
@@ -1431,6 +1463,20 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(//ios/chrome/browser/authentication/add_account_signin/add_account_signin_manager.h:SigninAddAccountToDeviceResult) -->
+
+<!-- LINT.IfChange(SigninAllowedOnStartupState) -->
+
+<enum name="SigninAllowedOnStartupState">
+  <int value="0" label="Allowed by preference"/>
+  <int value="1" label="Allowed by policy"/>
+  <int value="2" label="Allowed by cache (preference was false)"/>
+  <int value="3" label="Disallowed by preference"/>
+  <int value="4" label="Disallowed by policy"/>
+  <int value="5" label="Disallowed by cache (preference was true)"/>
+  <int value="6" label="Disallowed by command line, build, or profile type"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/signin/account_consistency_mode_manager.h:SigninAllowedOnStartupState) -->
 
 <!-- LINT.IfChange(SigninAndroidAddAccountRestrictionState) -->
 
@@ -1514,22 +1560,35 @@ chromium-metrics-reviews@google.com.
   <int value="9" label="DefaultAccountSelected"/>
   <int value="10" label="AccountPickerDismissed"/>
   <int value="11" label="AccountAdded"/>
+  <int value="12" label="ManagementNoticeShown"/>
+  <int value="13" label="ManagementNoticeAccepted"/>
+  <int value="14" label="ManagementNoticeDeclined"/>
+  <int value="15" label="BottomSheetShownWithAccount"/>
+  <int value="16" label="BottomSheetShownNoAccount"/>
 </enum>
 
 <!-- LINT.ThenChange(//components/signin/public/base/signin_metrics.h:SigninFunnelEvent) -->
-
-<enum name="SigninGaiaAuthFetcherIOSCookiesState">
-  <int value="0" label="No Cookies"/>
-  <int value="1" label="All Cookies Insecure"/>
-  <int value="2" label="All Cookies Secure"/>
-  <int value="3" label="Secure and Insecure Cookies"/>
-</enum>
 
 <enum name="SigninGaiaCookieManagerLogout">
   <int value="0" label="Request started"/>
   <int value="1" label="Success"/>
   <int value="2" label="Failure"/>
 </enum>
+
+<!-- LINT.IfChange(SigninInterceptDestinationUrlResolution) -->
+
+<enum name="SigninInterceptDestinationUrlResolution">
+  <int value="0" label="Invalid URL, fallback to NTP"/>
+  <int value="1" label="Sanitization disabled, keep URL"/>
+  <int value="2" label="Non-Gaia HTTP(S) URL, keep URL"/>
+  <int value="3" label="Non-Gaia non-HTTP(S) URL, fallback to NTP"/>
+  <int value="4" label="Gaia URL without continue, fallback to NTP"/>
+  <int value="5" label="Gaia URL with allowed continue URL"/>
+  <int value="6" label="Gaia URL with same-origin continue, fallback to NTP"/>
+  <int value="7" label="Gaia URL with disallowed continue, fallback to NTP"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/signin/dice_intercepted_session_startup_helper.h:SigninInterceptDestinationUrlResolution) -->
 
 <!-- LINT.IfChange(SigninInterceptEnterprisePolicyDecisionSource) -->
 
@@ -2014,6 +2073,8 @@ chromium-metrics-reviews@google.com.
   <int value="7" label="Signin is not allowed"/>
   <int value="8" label="The account mismatch type is not the right one"/>
   <int value="9" label="The notification is not suppressed"/>
+  <int value="10"
+      label="The requested account is signed in to another profile"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/android/java/src/org/chromium/chrome/browser/customtabs/MismatchNotificationController.java:SuppressedReason) -->

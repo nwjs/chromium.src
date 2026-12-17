@@ -49,13 +49,14 @@
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
+#import "ios/chrome/browser/shared/model/utils/web_state_keyboard_util.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/public/commands/activity_service_commands.h"
 #import "ios/chrome/browser/shared/public/commands/bookmarks_commands.h"
-#import "ios/chrome/browser/shared/public/commands/browser_commands.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/cobalt_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/download_list_commands.h"
 #import "ios/chrome/browser/shared/public/commands/find_in_page_commands.h"
 #import "ios/chrome/browser/shared/public/commands/fullscreen_commands.h"
 #import "ios/chrome/browser/shared/public/commands/gemini_commands.h"
@@ -229,9 +230,8 @@ NSString* const kPreferredContentSizeKey = @"preferredContentSize";
                                     curve:UIViewAnimationCurveEaseInOut];
   }
 
-  id<BrowserCommands> callableDispatcher =
-      HandlerForProtocol(self.browser->GetCommandDispatcher(), BrowserCommands);
-  [callableDispatcher dismissSoftKeyboard];
+  DismissKeyboardForWebState(
+      self.browser->GetWebStateList()->GetActiveWebState());
 
   // Dismiss all snackbars.
   id<SnackbarCommands> snackbarHandler = HandlerForProtocol(
@@ -291,6 +291,8 @@ NSString* const kPreferredContentSizeKey = @"preferredContentSize";
   mediator.settingsHandler = HandlerForProtocol(dispatcher, SettingsCommands);
   mediator.bookmarksHandler = HandlerForProtocol(dispatcher, BookmarksCommands);
   mediator.cobaltHandler = HandlerForProtocol(dispatcher, CobaltCommands);
+  mediator.downloadListHandler =
+      HandlerForProtocol(dispatcher, DownloadListCommands);
   if (IsLensOverlayAllowedByPolicy(profile->GetPrefs())) {
     mediator.lensOverlayHandler =
         HandlerForProtocol(dispatcher, LensOverlayCommands);
@@ -408,17 +410,13 @@ NSString* const kPreferredContentSizeKey = @"preferredContentSize";
 
   LayoutGuideCenter* layoutGuideCenter = LayoutGuideCenterForBrowser(browser);
   mediator.layoutGuideCenter = layoutGuideCenter;
-  UILayoutGuide* layoutGuide =
-      [layoutGuideCenter makeLayoutGuideNamed:kToolsMenuGuide];
-  [self.baseViewController.view addLayoutGuide:layoutGuide];
   menu.modalPresentationStyle = UIModalPresentationPopover;
 
   UIPopoverPresentationController* popoverPresentationController =
       menu.popoverPresentationController;
   popoverPresentationController.popoverBackgroundViewClass =
       [InvisibleArrowPopoverBackgroundView class];
-  popoverPresentationController.sourceView = self.baseViewController.view;
-  popoverPresentationController.sourceRect = layoutGuide.layoutFrame;
+  [self anchorPopoverToToolsMenuButton:popoverPresentationController];
   popoverPresentationController.permittedArrowDirections =
       UIPopoverArrowDirectionUp;
   popoverPresentationController.delegate = self;
@@ -561,14 +559,8 @@ NSString* const kPreferredContentSizeKey = @"preferredContentSize";
     UIPopoverPresentationController* popoverPresentationController =
         menu.popoverPresentationController;
 
-    LayoutGuideCenter* layoutGuideCenter =
-        LayoutGuideCenterForBrowser(self.browser);
-    UILayoutGuide* layoutGuide =
-        [layoutGuideCenter makeLayoutGuideNamed:kToolsMenuGuide];
-    [self.baseViewController.view addLayoutGuide:layoutGuide];
-
     // Re-anchor the popover if necessary, when the parent view's size changes.
-    popoverPresentationController.sourceRect = layoutGuide.layoutFrame;
+    [self anchorPopoverToToolsMenuButton:popoverPresentationController];
   }
 }
 
@@ -723,6 +715,26 @@ NSString* const kPreferredContentSizeKey = @"preferredContentSize";
 }
 
 #pragma mark - Private
+
+// Anchors `popover` to the tools menu button so UIKit tracks the button as it
+// moves (e.g. during rotation), falling back to the top-leading corner of the
+// base view when no button is referenced in the base view's window (e.g. while
+// the toolbar is hidden).
+- (void)anchorPopoverToToolsMenuButton:
+    (UIPopoverPresentationController*)popover {
+  UIView* toolsMenuButton = [LayoutGuideCenterForBrowser(self.browser)
+      referencedViewUnderName:kToolsMenuGuide];
+  if (toolsMenuButton.window &&
+      toolsMenuButton.window == self.baseViewController.view.window) {
+    if (popover.sourceItem != toolsMenuButton) {
+      popover.sourceItem = toolsMenuButton;
+    }
+    return;
+  }
+  popover.sourceItem = nil;
+  popover.sourceView = self.baseViewController.view;
+  popover.sourceRect = CGRectZero;
+}
 
 - (void)trackToolsMenuNoHorizontalScrollOrAction {
   if (!self.profile) {

@@ -4,16 +4,31 @@
 
 #include "components/trusted_vault/standalone_trusted_vault_client.h"
 
+#include <algorithm>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include "base/check.h"
+#include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/trusted_vault/standalone_trusted_vault_frontend.h"
+#include "components/trusted_vault/trusted_vault_key_and_version.h"
 #include "components/trusted_vault/trusted_vault_server_constants.h"
 
 namespace trusted_vault {
+
+namespace {
+
+void VerifyKeysSortedAndRun(
+    base::OnceCallback<void(const std::vector<TrustedVaultKeyAndVersion>&)> cb,
+    const std::vector<TrustedVaultKeyAndVersion>& keys) {
+  CHECK(std::ranges::is_sorted(keys, {}, &TrustedVaultKeyAndVersion::version));
+  std::move(cb).Run(keys);
+}
+
+}  // namespace
 
 StandaloneTrustedVaultClient::StandaloneTrustedVaultClient(
     SecurityDomainId security_domain,
@@ -37,8 +52,10 @@ void StandaloneTrustedVaultClient::RemoveObserver(Observer* observer) {
 
 void StandaloneTrustedVaultClient::FetchKeys(
     const CoreAccountInfo& account_info,
-    base::OnceCallback<void(const std::vector<std::vector<uint8_t>>&)> cb) {
-  frontend_->FetchKeys(account_info, security_domain_, std::move(cb));
+    base::OnceCallback<void(const std::vector<TrustedVaultKeyAndVersion>&)>
+        cb) {
+  frontend_->FetchKeys(account_info, security_domain_,
+                       base::BindOnce(&VerifyKeysSortedAndRun, std::move(cb)));
 }
 
 void StandaloneTrustedVaultClient::StoreKeys(
@@ -87,7 +104,7 @@ void StandaloneTrustedVaultClient::Enroll(
 
 void StandaloneTrustedVaultClient::ClearLocalDataForAccount(
     const CoreAccountInfo& account_info) {
-  frontend_->ClearLocalDataForAccount(account_info);
+  frontend_->ClearLocalDataForAccount(account_info, security_domain_);
 }
 
 void StandaloneTrustedVaultClient::WaitForIdleForTesting(
@@ -99,13 +116,6 @@ void StandaloneTrustedVaultClient::
     GetLastAddedRecoveryMethodPublicKeyForTesting(
         base::OnceCallback<void(const std::vector<uint8_t>&)> callback) {
   frontend_->GetLastAddedRecoveryMethodPublicKeyForTesting(std::move(callback));
-}
-
-void StandaloneTrustedVaultClient::GetLastKeyVersionForTesting(
-    const GaiaId& gaia_id,
-    base::OnceCallback<void(int last_key_version)> callback) {
-  frontend_->GetLastKeyVersionForTesting(gaia_id, security_domain_,
-                                         std::move(callback));
 }
 
 void StandaloneTrustedVaultClient::NotifyTrustedVaultKeysChanged(

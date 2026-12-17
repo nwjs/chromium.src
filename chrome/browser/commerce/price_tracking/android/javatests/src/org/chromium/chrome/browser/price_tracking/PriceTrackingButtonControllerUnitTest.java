@@ -5,6 +5,8 @@
 package org.chromium.chrome.browser.price_tracking;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -41,6 +43,7 @@ import org.chromium.chrome.browser.bookmarks.BookmarkModel;
 import org.chromium.chrome.browser.bookmarks.TabBookmarker;
 import org.chromium.chrome.browser.commerce.PriceTrackingUtils;
 import org.chromium.chrome.browser.commerce.PriceTrackingUtilsJni;
+import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.toolbar.optional_button.ButtonData;
@@ -54,6 +57,8 @@ import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
+import org.chromium.components.feature_engagement.EventConstants;
+import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.test.util.MockitoHelper;
 
@@ -78,6 +83,7 @@ public class PriceTrackingButtonControllerUnitTest {
     @Mock private Profile mMockProfile;
     @Mock private BookmarkModel mMockBookmarkModel;
     @Mock PriceTrackingUtils.Natives mMockPriceTrackingUtilsJni;
+    @Mock private Tracker mMockTracker;
     @Captor private ArgumentCaptor<BottomSheetObserver> mBottomSheetObserverCaptor;
 
     @Before
@@ -86,12 +92,14 @@ public class PriceTrackingButtonControllerUnitTest {
         mActivity.setTheme(R.style.Theme_BrowserUI_DayNight);
 
         PriceTrackingUtilsJni.setInstanceForTesting(mMockPriceTrackingUtilsJni);
+        TrackerFactory.setTrackerForTests(mMockTracker);
         mPriceTrackingStateSupplier = ObservableSuppliers.createNonNull(false);
         mProfileSupplier = ObservableSuppliers.createNonNull(mMockProfile);
         mBookmarkModelSupplier = ObservableSuppliers.createNonNull(mMockBookmarkModel);
         mTabSupplier = ObservableSuppliers.createNullable(mMockTab);
         when(mMockTab.getContext()).thenReturn(mActivity);
         when(mMockTabBookmarkerSupplier.get()).thenReturn(mMockTabBookmarker);
+        when(mMockBookmarkModel.isEditBookmarksEnabled()).thenReturn(true);
     }
 
     private PriceTrackingButtonController createButtonController() {
@@ -129,12 +137,14 @@ public class PriceTrackingButtonControllerUnitTest {
 
     @Test
     public void testPriceTrackingButtonClick() {
+        View view = new View(mActivity);
         PriceTrackingButtonController priceTrackingButtonController = createButtonController();
         ButtonData buttonData = priceTrackingButtonController.get(mMockTab);
 
-        buttonData.getButtonSpec().getOnClickListener().onClick(null);
+        buttonData.getButtonSpec().getOnClickListener().onClick(view);
 
-        verify(mMockTabBookmarker).startOrModifyPriceTracking(mMockTab);
+        verify(mMockTabBookmarker).startOrModifyPriceTracking(mMockTab, view);
+        verify(mMockTracker).notifyEvent(EventConstants.SHOPPING_LIST_PRICE_TRACK_FROM_TOOLBAR);
     }
 
     @Test
@@ -150,21 +160,83 @@ public class PriceTrackingButtonControllerUnitTest {
         mPriceTrackingStateSupplier.set(true);
 
         ButtonData buttonData = priceTrackingButtonController.get(mMockTab);
+        Assert.assertEquals(
+                mActivity.getString(R.string.disable_price_tracking_menu_item),
+                buttonData.getButtonSpec().getContentDescription());
 
         buttonData.getButtonSpec().getOnClickListener().onClick(view);
 
-        verify(mMockTabBookmarker, never()).startOrModifyPriceTracking(mMockTab);
+        verify(mMockTabBookmarker, never()).startOrModifyPriceTracking(any(), any());
+        verify(mMockTracker, never())
+                .notifyEvent(EventConstants.SHOPPING_LIST_PRICE_TRACK_FROM_TOOLBAR);
         verify(mMockPriceTrackingUtilsJni)
                 .setPriceTrackingStateForBookmark(
                         eq(mMockProfile),
                         eq(bookmarkId.getId()),
-                        eq(false),
+                        /* enabled= */ eq(false),
                         jniCallbackArgumentCaptor.capture(),
-                        eq(false));
+                        /* bookmarkCreatedForPriceTracking= */ eq(false));
 
-        jniCallbackArgumentCaptor.getValue().onResult(true);
+        jniCallbackArgumentCaptor.getValue().onResult(/* result= */ true);
 
         verify(mMockSnackbarManager).showSnackbar(any());
+    }
+
+    @Test
+    public void testPriceTrackingButtonClick_editSpecShown_opensPopupEvenIfPopupGatingChanged() {
+        View view = new View(mActivity);
+        when(mMockTabBookmarker.shouldUseBookmarkPopup()).thenReturn(true);
+
+        PriceTrackingButtonController priceTrackingButtonController = createButtonController();
+        mPriceTrackingStateSupplier.set(true);
+        ButtonData buttonData = priceTrackingButtonController.get(mMockTab);
+        Assert.assertEquals(
+                mActivity.getString(R.string.edit_price_tracking_button_description),
+                buttonData.getButtonSpec().getContentDescription());
+
+        // The click must follow the shown "Edit" label, not re-evaluated popup gating.
+        when(mMockTabBookmarker.shouldUseBookmarkPopup()).thenReturn(false);
+        buttonData.getButtonSpec().getOnClickListener().onClick(view);
+
+        verify(mMockTabBookmarker).showPriceTrackingManagePopup(mMockTab, view);
+        verify(mMockTabBookmarker, never()).startOrModifyPriceTracking(any(), any());
+        verify(mMockTracker, never()).notifyEvent(any());
+        verify(mMockPriceTrackingUtilsJni, never())
+                .setPriceTrackingStateForBookmark(
+                        /* profile= */ any(),
+                        /* bookmarkId= */ anyLong(),
+                        /* enabled= */ anyBoolean(),
+                        /* callback= */ any(),
+                        /* bookmarkCreatedForPriceTracking= */ anyBoolean());
+    }
+
+    @Test
+    public void testPriceTrackingButtonClick_desktopEditBookmarksDisabled_untracksWithoutPopup() {
+        View view = new View(mActivity);
+        BookmarkId bookmarkId = new BookmarkId(1234, BookmarkType.NORMAL);
+        when(mMockBookmarkModel.getUserBookmarkIdForTab(mMockTab)).thenReturn(bookmarkId);
+        when(mMockBookmarkModel.isEditBookmarksEnabled()).thenReturn(false);
+        when(mMockTabBookmarker.shouldUseBookmarkPopup()).thenReturn(true);
+
+        PriceTrackingButtonController priceTrackingButtonController = createButtonController();
+        mPriceTrackingStateSupplier.set(true);
+        ButtonData buttonData = priceTrackingButtonController.get(mMockTab);
+        Assert.assertEquals(
+                mActivity.getString(R.string.disable_price_tracking_menu_item),
+                buttonData.getButtonSpec().getContentDescription());
+
+        buttonData.getButtonSpec().getOnClickListener().onClick(view);
+
+        // The popup would let the user edit or remove the bookmark, which the policy forbids.
+        verify(mMockTabBookmarker, never()).showPriceTrackingManagePopup(any(), any());
+        verify(mMockTabBookmarker, never()).startOrModifyPriceTracking(any(), any());
+        verify(mMockPriceTrackingUtilsJni)
+                .setPriceTrackingStateForBookmark(
+                        eq(mMockProfile),
+                        eq(bookmarkId.getId()),
+                        /* enabled= */ eq(false),
+                        /* callback= */ any(),
+                        /* bookmarkCreatedForPriceTracking= */ eq(false));
     }
 
     @Test

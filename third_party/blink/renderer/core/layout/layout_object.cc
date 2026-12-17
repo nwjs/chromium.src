@@ -34,8 +34,10 @@
 #include <utility>
 
 #include "base/auto_reset.h"
+#include "base/check.h"
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
+#include "base/no_destructor.h"
 #include "partition_alloc/partition_alloc.h"
 #include "services/network/public/cpp/permissions_policy/permissions_policy.h"
 #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
@@ -134,6 +136,7 @@
 #include "third_party/blink/renderer/core/layout/table/layout_table_section.h"
 #include "third_party/blink/renderer/core/layout/unpositioned_float.h"
 #include "third_party/blink/renderer/core/overscroll/overscroll_area_tracker.h"
+#include "third_party/blink/renderer/core/overscroll/overscroll_utils.h"
 #include "third_party/blink/renderer/core/page/autoscroll_controller.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/paint/clip_path_clipper.h"
@@ -158,13 +161,16 @@
 #include "third_party/blink/renderer/platform/instrumentation/tracing/traced_value.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/widget/frame_widget.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/partitions.h"
 #include "third_party/blink/renderer/platform/wtf/size_assertions.h"
 #include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+#include "third_party/blink/renderer/platform/wtf/wtf.h"
 #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
 #include "third_party/skia/include/docs/SkPDFDocument.h"
+#include "ui/display/screen_info.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 
 namespace blink {
@@ -409,7 +415,12 @@ struct SameSizeAsLayoutObject : public GarbageCollected<SameSizeAsLayoutObject>,
   Member<void*> members[6];
 };
 
+// TODO(layout-dev): Re-enable when we find a way of matching the structure size
+// across all platforms. This got disabled in crrev.com/c/8887050 (check
+// individual patch sets to see what *didn't* work).
+#if 0
 ASSERT_SIZE(LayoutObject, SameSizeAsLayoutObject);
+#endif
 
 LayoutObject* LayoutObject::CreateObject(Element* element,
                                          const ComputedStyle& style) {
@@ -2275,13 +2286,40 @@ gfx::Rect LayoutObject::AbsoluteBoundingBoxRectForUnboundedElement() const {
     result = AbsoluteBoundingBoxRect();
   }
 
+  std::optional<gfx::Rect> constraining_bounds =
+      UnboundedFrameConstrainingBounds();
+  if (constraining_bounds.has_value()) {
+    gfx::Rect unconstrained = result;
+    result.Intersect(*constraining_bounds);
+    if (result.IsEmpty()) {
+      // Intersect() resets to (0, 0, 0, 0) when completely out of bounds. Pin a
+      // 1x1 rect to the nearest allowed edge instead so the surface stays
+      // non-empty.
+      int max_x =
+          std::max(constraining_bounds->x(), constraining_bounds->right() - 1);
+      int max_y =
+          std::max(constraining_bounds->y(), constraining_bounds->bottom() - 1);
+      int clamped_x =
+          std::clamp(unconstrained.x(), constraining_bounds->x(), max_x);
+      int clamped_y =
+          std::clamp(unconstrained.y(), constraining_bounds->y(), max_y);
+      result = gfx::Rect(clamped_x, clamped_y, 1, 1);
+    }
+  }
+  return result;
+}
+
+std::optional<gfx::Rect> LayoutObject::UnboundedFrameConstrainingBounds()
+    const {
+  NOT_DESTROYED();
+  DCHECK(RuntimeEnabledFeatures::UnboundedElementEnabled());
   LocalFrame* target_frame = GetFrame();
   if (!target_frame) {
-    return result;
+    return std::nullopt;
   }
   LocalFrameView* target_view = target_frame->View();
   if (!target_view) {
-    return result;
+    return std::nullopt;
   }
 
   // An unbounded element inside an iframe is only permitted to escape
@@ -2349,22 +2387,46 @@ gfx::Rect LayoutObject::AbsoluteBoundingBoxRectForUnboundedElement() const {
       }
     }
   }
-  if (constraining_bounds.has_value()) {
-    gfx::Rect unconstrained = result;
-    result.Intersect(*constraining_bounds);
-    if (result.IsEmpty()) {
-      int max_x =
-          std::max(constraining_bounds->x(), constraining_bounds->right() - 1);
-      int max_y =
-          std::max(constraining_bounds->y(), constraining_bounds->bottom() - 1);
-      int clamped_x =
-          std::clamp(unconstrained.x(), constraining_bounds->x(), max_x);
-      int clamped_y =
-          std::clamp(unconstrained.y(), constraining_bounds->y(), max_y);
-      result = gfx::Rect(clamped_x, clamped_y, 1, 1);
+  return constraining_bounds;
+}
+
+std::optional<gfx::Rect> LayoutObject::UnboundedAnchorConstrainingBounds()
+    const {
+  NOT_DESTROYED();
+  DCHECK(RuntimeEnabledFeatures::UnboundedElementEnabled());
+  LocalFrame* target_frame = GetFrame();
+  if (!target_frame || !target_frame->GetPage()) {
+    return std::nullopt;
+  }
+  LocalFrameView* target_view = target_frame->View();
+  if (!target_view) {
+    return std::nullopt;
+  }
+
+  // Re-layout is triggered when these screen or ancestor-frame inputs change
+  // (via `WebFrameWidgetImpl` and `UnboundedConstrainingBoundsSnapshot`).
+  std::optional<gfx::Rect> constraining_bounds =
+      UnboundedFrameConstrainingBounds();
+  if (FrameWidget* local_root_widget = target_frame->GetWidgetForLocalRoot()) {
+    gfx::Rect available_rect_dips =
+        local_root_widget->GetScreenInfo().available_rect;
+    if (!available_rect_dips.IsEmpty()) {
+      gfx::Rect view_rect_dips = local_root_widget->ViewRect();
+      gfx::Rect available_in_widget_dips = available_rect_dips;
+      available_in_widget_dips.Offset(-view_rect_dips.OffsetFromOrigin());
+      gfx::Rect screen_bounds_in_viewport =
+          gfx::ToRoundedRect(local_root_widget->DIPsToBlinkSpace(
+              gfx::RectF(available_in_widget_dips)));
+      gfx::Rect screen_bounds_in_frame =
+          target_view->ViewportToFrame(screen_bounds_in_viewport);
+      if (constraining_bounds.has_value()) {
+        constraining_bounds->Intersect(screen_bounds_in_frame);
+      } else {
+        constraining_bounds = screen_bounds_in_frame;
+      }
     }
   }
-  return result;
+  return constraining_bounds;
 }
 
 PhysicalRect LayoutObject::AbsoluteBoundingBoxRectHandlingEmptyInline(
@@ -2960,7 +3022,7 @@ HitTestResult LayoutObject::HitTestForOcclusion(
   LocalFrame* frame = GetDocument().GetFrame();
   DCHECK(!frame->View()->NeedsLayout());
   HitTestRequest::HitTestRequestType hit_type =
-      HitTestRequest::kIgnorePointerEventsNone | HitTestRequest::kReadOnly |
+      HitTestRequest::kIgnorePointerEvents | HitTestRequest::kReadOnly |
       HitTestRequest::kIgnoreClipping |
       HitTestRequest::kIgnoreZeroOpacityObjects |
       HitTestRequest::kHitTestVisualOverflow;
@@ -2974,15 +3036,14 @@ HitTestResult LayoutObject::HitTestForOcclusion(
 }
 
 std::ostream& operator<<(std::ostream& out, const LayoutObject& object) {
-  String info;
+  out << static_cast<const void*>(&object) << ":";
 #if DCHECK_IS_ON()
   StringBuilder string_builder;
   object.DumpLayoutObject(string_builder, false, 0);
-  info = string_builder.ToString();
+  return out << string_builder.Utf8();
 #else
-  info = object.DebugName();
+  return out << object.DebugName().Utf8();
 #endif
-  return out << static_cast<const void*>(&object) << ":" << info.Utf8();
 }
 
 std::ostream& operator<<(std::ostream& out, const LayoutObject* object) {
@@ -3119,10 +3180,8 @@ const ComputedStyle& LayoutObject::SlowEffectiveStyle(
       // LayoutObject is the containing LayoutBlockFlow, because there is no
       // inline layout object that it belongs to. In that case, we must also use
       // the line style, which is this LayoutObject's style.
-      DCHECK(
-          IsInline() ||
-          (RuntimeEnabledFeatures::CSSLineClampLineBreakingEllipsisEnabled() &&
-           IsLayoutBlockFlow() && ChildrenInline()));
+      DCHECK(IsInline() || (RuntimeEnabledFeatures::CSSLineClampEnabled() &&
+                            IsLayoutBlockFlow() && ChildrenInline()));
       if (!IsLayoutBlockFlow()) {
         if (const LayoutObject* container = ContainingBox()) {
           return container->Style();
@@ -3263,7 +3322,11 @@ static bool InvisibleBeforeAndAfterStyleChange(const LayoutObject& object,
              SkipPaintInvalidationWhileStayingInvisibleEnabled() &&
          old_style && object.VisualRectRespectsVisibility() &&
          old_style->Visibility() != EVisibility::kVisible &&
-         new_style.Visibility() != EVisibility::kVisible;
+         new_style.Visibility() != EVisibility::kVisible &&
+         // Even if `object` is invisible, it may paint a mask or mask-based
+         // clip-path that affects its visible descendants.
+         !old_style->HasMask() && !new_style.HasMask() &&
+         !old_style->HasClipPath() && !new_style.HasClipPath();
 }
 
 DISABLE_CFI_PERF
@@ -3331,15 +3394,12 @@ void LayoutObject::SetStyle(const ComputedStyle& new_style,
     // We don't do anything regarding ::selection, as ::selection
     // uses its own mechanism for this (see
     // LayoutObject::InvalidateSelectionOnStyleChange()).
-    if (RuntimeEnabledFeatures::SearchTextHighlightPseudoEnabled()) {
-      HighlightPseudoUpdateDiff(kPseudoIdSearchText,
-                                old_style->HighlightData().SearchTextCurrent(),
-                                new_style.HighlightData().SearchTextCurrent());
-      HighlightPseudoUpdateDiff(
-          kPseudoIdSearchText,
-          old_style->HighlightData().SearchTextNotCurrent(),
-          new_style.HighlightData().SearchTextNotCurrent());
-    }
+    HighlightPseudoUpdateDiff(kPseudoIdSearchText,
+                              old_style->HighlightData().SearchTextCurrent(),
+                              new_style.HighlightData().SearchTextCurrent());
+    HighlightPseudoUpdateDiff(kPseudoIdSearchText,
+                              old_style->HighlightData().SearchTextNotCurrent(),
+                              new_style.HighlightData().SearchTextNotCurrent());
     HighlightPseudoUpdateDiff(kPseudoIdTargetText,
                               old_style->HighlightData().TargetText(),
                               new_style.HighlightData().TargetText());
@@ -3483,13 +3543,14 @@ void LayoutObject::UpdateFirstLineImageObservers(
     return;
   }
 
+  DCHECK(IsMainThread());
   using FirstLineStyleMap =
       HeapHashMap<WeakMember<const LayoutObject>, Member<const ComputedStyle>>;
   using FirstLineStyleMapHolder = DisallowNewWrapper<FirstLineStyleMap>;
-  DEFINE_STATIC_LOCAL(Persistent<FirstLineStyleMapHolder>,
-                      first_line_style_map_holder,
-                      (MakeGarbageCollected<FirstLineStyleMapHolder>()));
-  auto& first_line_style_map = first_line_style_map_holder->Value();
+  static base::NoDestructor<Persistent<FirstLineStyleMapHolder>>
+      first_line_style_map_holder(
+          MakeGarbageCollected<FirstLineStyleMapHolder>());
+  auto& first_line_style_map = (*first_line_style_map_holder)->Value();
   DCHECK_EQ(registered_as_first_line_image_observer_,
             first_line_style_map.Contains(this));
   const auto* old_first_line_style = registered_as_first_line_image_observer_
@@ -3808,6 +3869,24 @@ void LayoutObject::ApplyFirstLineChanges(const ComputedStyle* old_style) {
       old_style && old_style->HasPseudoElementStyle(kPseudoIdFirstLine);
   bool has_new_first_line_style =
       Style().HasPseudoElementStyle(kPseudoIdFirstLine);
+  const LayoutBlock* ancestor_first_line_block = nullptr;
+  if (!has_old_first_line_style && !has_new_first_line_style && old_style &&
+      Parent() && ChildrenInline() && CanHaveFirstLineOrLetter() &&
+      GetDocument().GetStyleEngine().UsesFirstLineRules() &&
+      RuntimeEnabledFeatures::FirstLineBoxDecorationInkOverflowEnabled()) {
+    for (const LayoutBlock* block =
+             To<LayoutBlock>(this)->FirstLineStyleParentBlock();
+         block; block = block->FirstLineStyleParentBlock()) {
+      if (block->Style().HasPseudoElementStyle(kPseudoIdFirstLine)) {
+        ancestor_first_line_block = block;
+        break;
+      }
+    }
+    if (ancestor_first_line_block) {
+      has_old_first_line_style = true;
+      has_new_first_line_style = true;
+    }
+  }
   if (!has_old_first_line_style && !has_new_first_line_style)
     return;
 
@@ -3815,13 +3894,26 @@ void LayoutObject::ApplyFirstLineChanges(const ComputedStyle* old_style) {
   bool has_diff = false;
   bool first_line_highlight_changed = false;
   if (Parent() && has_old_first_line_style && has_new_first_line_style) {
-    if (const auto* old_first_line_style =
-            old_style->GetCachedPseudoElementStyle(kPseudoIdFirstLine)) {
+    const ComputedStyle* old_first_line_style =
+        old_style->GetCachedPseudoElementStyle(kPseudoIdFirstLine);
+    if (ancestor_first_line_block &&
+        (!old_first_line_style ||
+         old_first_line_style->IsEnsuredInDisplayNone())) {
+      old_first_line_style =
+          ancestor_first_line_block->GetUncachedPseudoElementStyle(
+              StyleRequest(kPseudoIdFirstLine, old_style));
+    }
+    if (old_first_line_style) {
       if (const auto* new_first_line_style = FirstLineStyleWithoutFallback()) {
         diff = old_first_line_style->VisualInvalidationDiff(
             GetDocument(), *new_first_line_style);
         diff = AdjustForCompositableAnimationPaint(
             old_first_line_style, new_first_line_style, GetNode(), diff);
+        if (diff.background_color_changed &&
+            RuntimeEnabledFeatures::
+                FirstLineBoxDecorationInkOverflowEnabled()) {
+          diff.SetNeedsNormalPaintInvalidation();
+        }
         // Highlight pseudo styles are stored  in StyleHighlightData and are
         // intentionally ignored by VisualInvalidationDiff, because highlight
         // repaints are normally driven by HighlightRegistry.
@@ -4329,6 +4421,28 @@ gfx::Transform LayoutObject::LocalToAncestorTransform(
   return transform_state.AccumulatedTransform();
 }
 
+// Returns the LayoutObject of |area_parent|'s overscroll container element.
+// Note that this is not necessarily the same as either ContainingBox() or
+// Parent():
+// - ContainingBox() resolves the out-of-flow containing block. For a
+//   root-scrolled <body>, ::-internal-overscroll-area-parent is position: fixed
+//   (overscroll.css) and <body> does not force layout containment, so
+//   ContainingBox() walks past <body> to LayoutView (or an <html> ancestor with
+//   a transform/containment).
+// - Parent() can be an intermediate anonymous wrapper box inside the container
+//   (e.g. an anonymous LayoutBlockFlow when inline and block children are
+//   mixed, or an anonymous multicol flow thread) rather than the container's
+//   own LayoutObject.
+static LayoutObject* OverscrollContainerForAreaParent(
+    const LayoutObject& area_parent) {
+  DCHECK(area_parent.IsOverscrollAreaParent());
+  Element* overscroll_container = To<PseudoElement>(area_parent.GetNode())
+                                      ->UltimateOriginatingElement()
+                                      .GetOverscrollContainer();
+  return overscroll_container ? overscroll_container->GetLayoutObject()
+                              : nullptr;
+}
+
 PhysicalOffset LayoutObject::OffsetFromContainerInternal(
     const LayoutObject* o,
     MapCoordinatesFlags mode) const {
@@ -4339,7 +4453,26 @@ PhysicalOffset LayoutObject::OffsetFromContainerInternal(
   if (o->IsScrollContainer()) {
     offset += OffsetFromScrollableContainer(o, mode);
   }
-  offset += OffsetFromOverscrollContainer(o, mode);
+  if (o->IsContentMovingOverscrollContainer()) {
+    offset += OffsetFromOverscrollContainer(o, mode);
+  } else if (IsOverscrollAreaParent()) {
+    // For a non-root-scrolled overscroll container, forced layout containment
+    // makes the container itself the containing block (`o`) of its
+    // ::-internal-overscroll-area-parent children, which is handled above (and
+    // is not applied again when stepping from the container to its own
+    // `Container()`). For a root-scrolled <body>, however, layout containment
+    // is not forced and ::-internal-overscroll-area-parent is position: fixed
+    // (see overscroll.css), so `o` (`Container()`) walks past <body> to an
+    // ancestor (such as LayoutView) and the `Container()` walk never visits
+    // <body>.
+    const LayoutObject* overscroll_container =
+        OverscrollContainerForAreaParent(*this);
+    if (overscroll_container &&
+        overscroll_container->IsContentMovingOverscrollContainer()) {
+      DCHECK_NE(overscroll_container, o);
+      offset += OffsetFromOverscrollContainer(overscroll_container, mode);
+    }
+  }
   return offset;
 }
 
@@ -4371,38 +4504,28 @@ PhysicalOffset LayoutObject::OffsetFromScrollableContainer(
 PhysicalOffset LayoutObject::OffsetFromOverscrollContainer(
     const LayoutObject* container,
     MapCoordinatesFlags mode) const {
-  // If either container is not a shifting overscroll area container or we need
-  // to ignore scroll offsets, then we can early out.
-  if (!container->IsContentMovingOverscrollContainer() ||
-      mode.Has(MapCoordinatesMode::kIgnoreScrollOffset)) {
+  NOT_DESTROYED();
+  CHECK(container);
+  DCHECK(container->IsContentMovingOverscrollContainer());
+  if (mode.Has(MapCoordinatesMode::kIgnoreScrollOffset)) {
     return PhysicalOffset();
   }
 
-  OverscrollAreaTracker* tracker =
-      To<Element>(container->GetNode())->GetOverscrollAreaTracker();
-  if (!tracker) {
-    return PhysicalOffset();
-  }
-  const VectorOf<Element>& overscroll_areas = tracker->DOMSortedElements();
   // If we have a non-overlay overscroll area, the content is shifted by the
   // scroll of all overscroll areas, and each individual overscroll area is
   // shifted by each one before it.
-  wtf_size_t affecting_overscroll_areas =
+  const Element* stop_before =
       IsOverscrollAreaParent()
-          ? overscroll_areas.Find(
-                &To<PseudoElement>(GetNode())->UltimateOriginatingElement())
-          : overscroll_areas.size();
-  CHECK_LE(affecting_overscroll_areas, overscroll_areas.size());
+          ? &To<PseudoElement>(GetNode())->UltimateOriginatingElement()
+          : nullptr;
 
   PhysicalOffset offset;
-  for (wtf_size_t i = 0; i < affecting_overscroll_areas; ++i) {
-    auto* area_parent =
-        overscroll_areas[i]->GetPseudoElement(kPseudoIdOverscrollAreaParent);
-    if (auto* area_parent_object =
-            area_parent ? area_parent->GetLayoutObject() : nullptr) {
-      offset += OffsetFromScrollableContainer(area_parent_object, mode);
-    }
-  }
+  OverscrollUtils::ForEachPushAreaParent(
+      *To<Element>(container->GetNode()),
+      [&](const LayoutBox& area_parent_box) {
+        offset += OffsetFromScrollableContainer(&area_parent_box, mode);
+      },
+      stop_before);
   return offset;
 }
 
@@ -4618,7 +4741,9 @@ void LayoutObject::SetNeedsPaintPropertyUpdate() {
   // reparenting in PaintPropertyTreeBuilder. Without this, we can end up with
   // cycles if only *some* of the related objects are dirtied.
   if (IsOverscrollContainer() || IsOverscrollAreaParent()) {
-    LayoutObject* container = IsOverscrollAreaParent() ? ContainingBox() : this;
+    LayoutObject* container = IsOverscrollAreaParent()
+                                  ? OverscrollContainerForAreaParent(*this)
+                                  : this;
     if (container) {
       Element* container_element = DynamicTo<Element>(container->GetNode());
       CHECK(container_element);
@@ -4644,10 +4769,10 @@ void LayoutObject::SetNeedsPaintPropertyUpdate() {
         // (::-internal-overscroll-area-parent).
         container->SetDescendantNeedsPaintPropertyUpdate();
 
-        // The ::-internal-overscroll-area-parent objects of the body element
-        // may reparent the LayoutView's scroll node instead, which then needs
-        // an update as well.
-        if (container_element == GetDocument().body()) {
+        // The ::-internal-overscroll-area-parent objects of the primary <body>
+        // element may reparent the LayoutView's nodes instead (or may have just
+        // transitioned out of doing so), so LayoutView needs an update too.
+        if (container_element == GetDocument().FirstBodyElement()) {
           if (LayoutView* view = View()) {
             view->SetNeedsPaintPropertyUpdate();
           }
@@ -4662,7 +4787,7 @@ void LayoutObject::SetNeedsPaintPropertyUpdate() {
     Parent()->SetDescendantNeedsPaintPropertyUpdate();
 
   if (IsLayoutView()) {
-    if (Element* body = GetDocument().body()) {
+    if (Element* body = GetDocument().FirstBodyElement()) {
       if (LayoutObject* body_object = body->GetLayoutObject();
           body_object && body_object->IsOverscrollContainer()) {
         body_object->SetNeedsPaintPropertyUpdate();
@@ -5552,7 +5677,9 @@ void LayoutObject::ClearPaintInvalidationFlags() {
   subtree_should_do_full_paint_invalidation_ = false;
   may_need_paint_invalidation_animated_background_image_ = false;
   should_check_layout_for_paint_invalidation_ = false;
-  descendant_should_check_layout_for_paint_invalidation_ = false;
+  if (!ChildPrePaintBlockedByDisplayLock()) {
+    descendant_should_check_layout_for_paint_invalidation_ = false;
+  }
   should_invalidate_selection_ = false;
 }
 
@@ -5741,6 +5868,12 @@ void LayoutObject::MarkContainerTimingChanged() {
       GetDocument().GetExecutionContext()));
   SetNeedsPrePaintSubtreeWalk(
       {PrePaintSubtreeWalkReason::kContainerTimingContext});
+}
+
+void LayoutObject::MarkIsHiddenDueToLayoutChanged() {
+  NOT_DESTROYED();
+  SetNeedsPrePaintSubtreeWalk(
+      {PrePaintSubtreeWalkReason::kIsHiddenDueToLayout});
 }
 
 // Note about ::first-letter pseudo-element:
@@ -5946,7 +6079,15 @@ void LayoutObject::InvalidateSubtreePositionTry(bool mark_style_dirty) {
 bool LayoutObject::IsBackdropForOverscrollAreaParent() const {
   NOT_DESTROYED();
   const auto* pseudo = DynamicTo<PseudoElement>(GetNode());
-  return pseudo && pseudo->GetPseudoId() == kPseudoIdOverscrollBackdrop;
+  if (!pseudo || pseudo->GetPseudoId() != kPseudoIdBackdrop) {
+    return false;
+  }
+  const LayoutObject* parent = Parent();
+  const PseudoElement* overscroll_parent =
+      pseudo->UltimateOriginatingElement().GetPseudoElement(
+          kPseudoIdOverscrollAreaParent);
+  return parent && overscroll_parent &&
+         overscroll_parent->GetLayoutObject() == parent;
 }
 
 bool LayoutObject::IsCanvasOrInCanvasSubtree() const {

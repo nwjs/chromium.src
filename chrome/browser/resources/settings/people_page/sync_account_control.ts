@@ -38,13 +38,6 @@ export interface SettingsSyncAccountControlElement {
 }
 // </if>
 
-// Helper enum to determine which promo type the app should display. Used in the
-// CSS styling, where the string literals are used for attributes matching.
-enum PromoType {
-  SIGNIN = 'signin',
-  SYNC = 'sync',
-}
-
 const SettingsSyncAccountControlElementBase = WebUiListenerMixinLit(
     PrefServiceObserverMixinLit(RouteObserverMixinLit(CrLitElement)));
 
@@ -109,13 +102,6 @@ export class SettingsSyncAccountControlElement extends
       shouldShowAvatarRow_: {type: Boolean},
       showSetupButtons_: {type: Boolean},
 
-      // Reflected as `promo-type_` to be used in the CSS styling with
-      // attributes matching.
-      promoType_: {
-        type: String,
-        reflect: true,
-      },
-
       signinAllowedOnNextStartupPref_: {type: Object},
 
       // <if expr="not is_chromeos">
@@ -172,7 +158,6 @@ export class SettingsSyncAccountControlElement extends
   // </if>
   private syncBrowserProxy_: SyncBrowserProxy =
       SyncBrowserProxyImpl.getInstance();
-  protected accessor promoType_: PromoType = PromoType.SIGNIN;
 
   override connectedCallback() {
     super.connectedCallback();
@@ -190,13 +175,6 @@ export class SettingsSyncAccountControlElement extends
         'stored-accounts-updated', this.handleStoredAccounts_.bind(this));
     this.addWebUiListener(
         'profile-avatar-changed', this.handleUpdateAvatar_.bind(this));
-
-    // <if expr="is_chromeos">
-    this.promoType_ =
-        loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos') ?
-        PromoType.SIGNIN :
-        PromoType.SYNC;
-    // </if>
   }
 
   override willUpdate(changedProperties: PropertyValues<this>) {
@@ -324,11 +302,7 @@ export class SettingsSyncAccountControlElement extends
           loadTimeData.getString('syncingTo'), email);
     }
 
-    return (this.shownAccount_.isPrimaryAccount &&
-            this.promoType_ === PromoType.SYNC) ?
-        loadTimeData.substituteString(
-            loadTimeData.getString('signedInTo'), email) :
-        email;
+    return email;
   }
 
   // Determines whether the subtitle should show account specific information or
@@ -378,11 +352,13 @@ export class SettingsSyncAccountControlElement extends
     return '';
   }
 
+  // <if expr="not is_chromeos">
   protected getAccountAwareSigninButtonLabel_(): string {
     return loadTimeData.substituteString(
         loadTimeData.getString('accountAwareSigninButtonLabel'),
         this.shownAccount_?.givenName || '');
   }
+  // </if>
 
   protected getProfileImageSrc_(image: string|null, profileAvatarURL: string):
       string {
@@ -394,12 +370,12 @@ export class SettingsSyncAccountControlElement extends
     return image || 'chrome://theme/IDR_PROFILE_AVATAR_PLACEHOLDER_LARGE';
   }
 
+  // <if expr="not is_chromeos">
   protected getAccountImageSrc_(image: string|null): string {
     // image can be undefined if the account has not set an avatar photo.
     return image || 'chrome://theme/IDR_PROFILE_AVATAR_PLACEHOLDER_LARGE';
   }
 
-  // <if expr="not is_chromeos">
   /**
    * @return The CSS class of the sync icon.
    */
@@ -440,8 +416,7 @@ export class SettingsSyncAccountControlElement extends
       return loadTimeData.getString('accountAwareRowTitle');
     }
 
-    if (this.promoType_ === PromoType.SIGNIN &&
-        this.syncStatus.signedInState === SignedInState.SIGNED_IN) {
+    if (this.syncStatus.signedInState === SignedInState.SIGNED_IN) {
       return this.shownAccount_?.fullName || '';
     }
 
@@ -636,6 +611,21 @@ export class SettingsSyncAccountControlElement extends
     const routes = router.getRoutes();
     // </if>
     switch (this.syncStatus.statusAction) {
+      case StatusAction.ENTER_PASSPHRASE:
+        this.syncBrowserProxy_.showSyncPassphraseDialog();
+        break;
+      case StatusAction.SHOW_BOOKMARKS_LIMIT_HELP_ARTICLE:
+        this.syncBrowserProxy_.showBookmarkLimitExceededHelp();
+        break;
+      // <if expr="is_chromeos">
+      case StatusAction.REAUTHENTICATE:
+      case StatusAction.UPGRADE_CLIENT:
+      case StatusAction.RETRIEVE_TRUSTED_VAULT_KEYS:
+      case StatusAction.CONFIRM_SYNC_SETTINGS:
+      case StatusAction.NO_ACTION:
+      case undefined:
+        assertNotReached();
+      // </if>
       // <if expr="not is_chromeos">
       case StatusAction.REAUTHENTICATE:
         this.syncBrowserProxy_.startSignIn(this.accessPoint);
@@ -646,23 +636,14 @@ export class SettingsSyncAccountControlElement extends
       case StatusAction.RETRIEVE_TRUSTED_VAULT_KEYS:
         this.syncBrowserProxy_.startKeyRetrieval();
         break;
-      // </if>
-      case StatusAction.ENTER_PASSPHRASE:
-        this.syncBrowserProxy_.showSyncPassphraseDialog();
-        break;
-      case StatusAction.SHOW_BOOKMARKS_LIMIT_HELP_ARTICLE:
-        this.syncBrowserProxy_.showBookmarkLimitExceededHelp();
-        break;
-      // <if expr="not is_chromeos">
       case StatusAction.CONFIRM_SYNC_SETTINGS:
+      case StatusAction.NO_ACTION:
+      case undefined:
+        router.navigateTo(routes.SYNC);
+        break;
       // </if>
       default:
-        // <if expr="is_chromeos">
-        assertNotReached();
-        // </if>
-        // <if expr="not is_chromeos">
-        router.navigateTo(routes.SYNC);
-        // </if>
+        assertNotReachedCase(this.syncStatus.statusAction);
     }
   }
 
@@ -858,11 +839,15 @@ export class SettingsSyncAccountControlElement extends
     this.syncBrowserProxy_.recordSigninPendingOffered();
     this.signinPausedImpressionRecorded_ = true;
   }
-  // </if>
-
   protected isSyncing_(): boolean {
     return this.syncStatus.signedInState === SignedInState.SYNCING;
   }
+  // </if>
+  // <if expr="is_chromeos">
+  private isSyncing_(): boolean {
+    return this.syncStatus.signedInState === SignedInState.SYNCING;
+  }
+  // </if>
 }
 
 declare global {

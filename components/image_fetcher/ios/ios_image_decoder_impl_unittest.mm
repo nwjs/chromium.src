@@ -6,10 +6,14 @@
 
 #import <UIKit/UIKit.h>
 
+#include <string>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
+#include "base/memory/ref_counted_memory.h"
 #include "base/test/task_environment.h"
+#include "base/test/test_future.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "testing/platform_test.h"
 #include "ui/gfx/geometry/size.h"
@@ -64,7 +68,7 @@ class IOSImageDecoderImplTest : public PlatformTest {
 
   ~IOSImageDecoderImplTest() override = default;
 
-  base::test::TaskEnvironment scoped_task_evironment_;
+  base::test::TaskEnvironment scoped_task_environment_;
   std::unique_ptr<ImageDecoder> ios_image_decoder_impl_;
 
   gfx::Image decoded_image_;
@@ -75,12 +79,12 @@ TEST_F(IOSImageDecoderImplTest, JPGImage) {
 
   std::string image_data =
       std::string(reinterpret_cast<char*>(kJPGImage), sizeof(kJPGImage));
-  ios_image_decoder_impl_->DecodeImage(
+  ios_image_decoder_impl_->DecodeImageFromString(
       image_data, gfx::Size(), /*data_decoder=*/nullptr,
       base::BindOnce(&IOSImageDecoderImplTest::OnImageDecoded,
                      base::Unretained(this)));
 
-  scoped_task_evironment_.RunUntilIdle();
+  scoped_task_environment_.RunUntilIdle();
 
   EXPECT_FALSE(decoded_image_.IsEmpty());
 }
@@ -90,14 +94,39 @@ TEST_F(IOSImageDecoderImplTest, WebpImage) {
 
   std::string image_data =
       std::string(reinterpret_cast<char*>(kWEBPImage), sizeof(kWEBPImage));
-  ios_image_decoder_impl_->DecodeImage(
+  ios_image_decoder_impl_->DecodeImageFromString(
       image_data, gfx::Size(), /*data_decoder=*/nullptr,
       base::BindOnce(&IOSImageDecoderImplTest::OnImageDecoded,
                      base::Unretained(this)));
 
-  scoped_task_evironment_.RunUntilIdle();
+  scoped_task_environment_.RunUntilIdle();
 
   EXPECT_FALSE(decoded_image_.IsEmpty());
+}
+
+TEST_F(IOSImageDecoderImplTest, SharedBuffer) {
+  ImageData data =
+      base::MakeRefCounted<base::RefCountedBytes>(base::span(kJPGImage));
+  base::test::TestFuture<gfx::Image> result;
+  ios_image_decoder_impl_->DecodeImage(data, gfx::Size(), nullptr,
+                                       result.GetCallback<const gfx::Image&>());
+  data.reset();
+  ASSERT_TRUE(result.Wait());
+  EXPECT_FALSE(result.Get().IsEmpty());
+  EXPECT_EQ(result.Get().Width(), 1);
+  EXPECT_EQ(result.Get().Height(), 1);
+}
+
+TEST_F(IOSImageDecoderImplTest, EmptyAndInvalidSharedBuffers) {
+  for (const std::string& bytes :
+       {std::string(), std::string("invalid image")}) {
+    base::test::TestFuture<gfx::Image> result;
+    ios_image_decoder_impl_->DecodeImage(
+        base::MakeRefCounted<base::RefCountedString>(bytes), gfx::Size(),
+        nullptr, result.GetCallback<const gfx::Image&>());
+    ASSERT_TRUE(result.Wait());
+    EXPECT_TRUE(result.Get().IsEmpty());
+  }
 }
 
 // Verifies that the decoded image retains a 1.0x scale factor.
@@ -107,12 +136,12 @@ TEST_F(IOSImageDecoderImplTest, DecodedImageScale) {
   std::string image_data =
       std::string(reinterpret_cast<char*>(kJPGImage), sizeof(kJPGImage));
 
-  ios_image_decoder_impl_->DecodeImage(
+  ios_image_decoder_impl_->DecodeImageFromString(
       image_data, gfx::Size(), /*data_decoder=*/nullptr,
       base::BindOnce(&IOSImageDecoderImplTest::OnImageDecoded,
                      base::Unretained(this)));
 
-  scoped_task_evironment_.RunUntilIdle();
+  scoped_task_environment_.RunUntilIdle();
 
   EXPECT_FALSE(decoded_image_.IsEmpty());
 

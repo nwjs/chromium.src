@@ -467,12 +467,20 @@ MockRenderProcessHost::TakeMetricsAllocator() {
 }
 
 const base::TimeTicks& MockRenderProcessHost::GetLastInitTime() {
+  if (!last_init_time_.is_null()) {
+    return last_init_time_;
+  }
   static base::TimeTicks dummy_time = base::TimeTicks::Now();
   return dummy_time;
 }
 
 base::TimeTicks MockRenderProcessHost::GetProcessLaunchedTime() const {
   return process_launched_time_;
+}
+
+const RenderProcessHost::StartupTimings&
+MockRenderProcessHost::GetStartupTimings() const {
+  return startup_timings_;
 }
 
 base::Process::Priority MockRenderProcessHost::GetPriority() const {
@@ -501,6 +509,11 @@ void MockRenderProcessHost::UnregisterRenderFrameHost(
     const GlobalRenderFrameHostId& render_frame_host_id,
     bool is_outermost_main_frame) {
   render_frame_host_id_set_.erase(render_frame_host_id);
+}
+
+void MockRenderProcessHost::GrantRendererProcessCapability(
+    blink::RendererProcessCapability) {
+  // MockRenderProcessHost does not launch a renderer or own security state.
 }
 
 void MockRenderProcessHost::ForEachRenderFrameHost(

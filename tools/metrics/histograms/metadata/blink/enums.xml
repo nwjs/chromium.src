@@ -26,25 +26,6 @@ chromium-metrics-reviews@google.com.
 
 <enums>
 
-<enum name="BackgroundResourceFetchSupportStatus">
-  <int value="0" label="Supported"/>
-  <int value="1" label="Unsupported sync request"/>
-  <int value="2" label="Unsupported because HTTP method is not GET"/>
-  <int value="3" label="Unsupported non-HTTP scheme URL request"/>
-  <int value="4" label="Unsupported keepalive request"/>
-  <int value="5" label="Unsupported request from prefetch only document"/>
-</enum>
-
-<enum name="BooleanContentChangeMode">
-  <int value="0" label="Discard Content"/>
-  <int value="1" label="Retain Content"/>
-</enum>
-
-<enum name="BooleanHardwareAccelerated">
-  <int value="0" label="Not hardware accelerated"/>
-  <int value="1" label="Hardware accelerated"/>
-</enum>
-
 <enum name="BooleanWillReadFrequently">
   <int value="0" label="Not initialized to be read frequently"/>
   <int value="1" label="Initialized to be read frequently"/>
@@ -62,18 +43,6 @@ chromium-metrics-reviews@google.com.
              a LCP, and the image was not small."/>
   <int value="3"
       label="kBoth: Because the image was boosted by kFirstN and kLcpp."/>
-</enum>
-
-<enum name="CanvasCreateImageBitmapSource">
-  <int value="0" label="Blob"/>
-  <int value="1" label="ImageBitmap"/>
-  <int value="2" label="ImageData"/>
-  <int value="3" label="HTML Canvas Element"/>
-  <int value="4" label="HTML Image Element"/>
-  <int value="5" label="HTML Video Element"/>
-  <int value="6" label="OffscreenCanvas"/>
-  <int value="7" label="SVG Image Element"/>
-  <int value="8" label="VideoFrame"/>
 </enum>
 
 <enum name="CanvasGPUFallbackToCPUScenario">
@@ -104,30 +73,6 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(//third_party/blink/renderer/platform/graphics/canvas_hibernation_handler.h:CanvasHibernationEvent) -->
-
-<enum name="CanvasResourceProviderType">
-  <int value="0" label="Texture"/>
-  <int value="1" label="Bitmap"/>
-  <int value="2" label="Shared Bitmap"/>
-  <int value="3" label="Texture Gpu Memory Buffer"/>
-  <int value="4" label="Bitmap Gpu Memory Buffer"/>
-  <int value="5" label="Shared Image"/>
-  <int value="6" label="Direct Gpu Memory Buffer"/>
-  <int value="7" label="Passthrough"/>
-  <int value="8" label="Swap Chain"/>
-  <int value="9" label="Deprecated"/>
-  <int value="10" label="External Bitmap"/>
-</enum>
-
-<enum name="CanvasResourceProviderUsage">
-  <int value="0" label="Software"/>
-  <int value="1" label="Software Composited"/>
-  <int value="2" label="Accelerated"/>
-  <int value="3" label="Accelerated Composited"/>
-  <int value="4" label="Accelerated Direct 2D"/>
-  <int value="5" label="Accelerated Direct 3D"/>
-  <int value="6" label="Software Composited Direct 2D (deprecated)"/>
-</enum>
 
 <!-- LINT.IfChange(CapabilityElementGeolocationAccuracyMode) -->
 
@@ -241,12 +186,6 @@ chromium-metrics-reviews@google.com.
              value"/>
 </enum>
 
-<enum name="CompressionStreamsFormat">
-  <int value="0" label="gzip"/>
-  <int value="1" label="deflate"/>
-  <int value="2" label="deflate-raw"/>
-</enum>
-
 <enum name="CookieCacheLookupResult">
   <int value="0" label="kCacheMissFirstAccess"/>
   <int value="1" label="kCacheHitAfterGet"/>
@@ -273,13 +212,6 @@ chromium-metrics-reviews@google.com.
   <int value="7" label="kImageAVIF"/>
   <int value="8" label="kImageJXLDeprecated"/>
   <int value="9" label="kImageJXL"/>
-</enum>
-
-<enum name="DigitalIdentityInterstitialClosedReason">
-  <int value="0" label="kOther"/>
-  <int value="1" label="kOkButton"/>
-  <int value="2" label="kCancelButton"/>
-  <int value="3" label="kPageNavigated"/>
 </enum>
 
 <enum name="DigitalIdentityRequestStatus">
@@ -4559,8 +4491,9 @@ Called by update_use_counter_feature_enum.py.-->
   <int value="3951" label="TextShadowInHighlightPseudo"/>
   <int value="3952" label="TextShadowNotNoneInHighlightPseudo"/>
   <int value="3953" label="SameSiteNoneRequired"/>
-  <int value="3954" label="SameSiteNoneIncludedBySamePartyTopResource"/>
-  <int value="3955" label="SameSiteNoneIncludedBySamePartyAncestors"/>
+  <int value="3954"
+      label="OBSOLETE_SameSiteNoneIncludedBySamePartyTopResource"/>
+  <int value="3955" label="OBSOLETE_SameSiteNoneIncludedBySamePartyAncestors"/>
   <int value="3956" label="SameSiteNoneIncludedBySameSiteLax"/>
   <int value="3957" label="SameSiteNoneIncludedBySameSiteStrict"/>
   <int value="3958"
@@ -4923,8 +4856,8 @@ Called by update_use_counter_feature_enum.py.-->
   <int value="4295"
       label="OBSOLETE_kV8PendingBeacon_IsPending_AttributeGetter"/>
   <int value="4296" label="ParentOfDisabledFormControlRespondsToMouseEvents"/>
-  <int value="4297" label="UnhandledExceptionCountInMainThread"/>
-  <int value="4298" label="UnhandledExceptionCountInWorker"/>
+  <int value="4297" label="OBSOLETE_UnhandledExceptionCountInMainThread"/>
+  <int value="4298" label="OBSOLETE_UnhandledExceptionCountInWorker"/>
   <int value="4299"
       label="OBSOLETE_WebCodecsImageDecoderPremultiplyAlphaDeprecation"/>
   <int value="4300" label="CookieDomainNonASCII"/>
@@ -5010,7 +4943,7 @@ Called by update_use_counter_feature_enum.py.-->
   <int value="4373" label="SandboxIneffectiveAllowOriginAllowScript"/>
   <int value="4374" label="DocumentOpenDifferentWindow"/>
   <int value="4375" label="DocumentOpenMutateSandbox"/>
-  <int value="4376" label="EligibleForImageLoadingPrioritizationFix"/>
+  <int value="4376" label="OBSOLETE_EligibleForImageLoadingPrioritizationFix"/>
   <int value="4377" label="ExecutedNonTrivialJavaScriptURL"/>
   <int value="4378" label="StorageBucketsOpen"/>
   <int value="4379" label="OBSOLETE_PerformanceEntryBufferSwaps"/>
@@ -5038,7 +4971,7 @@ Called by update_use_counter_feature_enum.py.-->
   <int value="4399"
       label="V8DocumentPictureInPictureEvent_Window_AttributeGetter"/>
   <int value="4400" label="DocumentPictureInPictureEnterEvent"/>
-  <int value="4401" label="SoftNavigationHeuristics"/>
+  <int value="4401" label="OBSOLETE_SoftNavigationHeuristics"/>
   <int value="4402" label="MathMLMathElement"/>
   <int value="4403" label="MathMLMathElementInDocument"/>
   <int value="4404" label="CSSAtRuleStylistic"/>
@@ -5233,8 +5166,8 @@ Called by update_use_counter_feature_enum.py.-->
   <int value="4574" label="CriticalCHRestartNavigationTiming"/>
   <int value="4575" label="TopLevelDocumentWithEmbeddedCredentials"/>
   <int value="4576" label="V8Navigator_GetInterestGroupAdAuctionData_Method"/>
-  <int value="4577" label="LongAnimationFrameObserver"/>
-  <int value="4578" label="LongAnimationFrameRequested"/>
+  <int value="4577" label="LongAnimationFrameExplicitlyRequested"/>
+  <int value="4578" label="OBSOLETE_LongAnimationFrameRequested"/>
   <int value="4579" label="FedCmLoginHint"/>
   <int value="4580" label="FedCmRpContext"/>
   <int value="4581" label="EventTimingArtificialPointerupOrClick"/>
@@ -6123,7 +6056,7 @@ Called by update_use_counter_feature_enum.py.-->
   <int value="5339" label="WebAppManifestIcons"/>
   <int value="5340" label="WebAppManifestScreenshots"/>
   <int value="5341" label="WebAppManifestScope"/>
-  <int value="5342" label="WebAppManifestLockScreen"/>
+  <int value="5342" label="OBSOLETE_WebAppManifestLockScreen"/>
   <int value="5343" label="WebAppManifestNoteTaking"/>
   <int value="5344" label="WebAppManifestPermissionsPolicy"/>
   <int value="5345" label="WebAppManifestPrefer_Related_Applications"/>
@@ -6546,10 +6479,12 @@ Called by update_use_counter_feature_enum.py.-->
       label="V8PerformanceContainerTiming_LastPaintedElement_AttributeGetter"/>
   <int value="5739"
       label="V8PerformanceContainerTiming_FirstRenderTime_AttributeGetter"/>
-  <int value="5740" label="V8Element_ContainerTiming_AttributeGetter"/>
-  <int value="5741" label="V8Element_ContainerTiming_AttributeSetter"/>
-  <int value="5742" label="V8Element_ContainerTimingIgnore_AttributeGetter"/>
-  <int value="5743" label="V8Element_ContainerTimingIgnore_AttributeSetter"/>
+  <int value="5740" label="V8HTMLElement_ContainerTiming_AttributeGetter"/>
+  <int value="5741" label="V8HTMLElement_ContainerTiming_AttributeSetter"/>
+  <int value="5742"
+      label="V8HTMLElement_ContainerTimingIgnore_AttributeGetter"/>
+  <int value="5743"
+      label="V8HTMLElement_ContainerTimingIgnore_AttributeSetter"/>
   <int value="5744" label="ContainerTimingExplicitlyRequested"/>
   <int value="5745" label="ContainerTimingObserved"/>
   <int value="5746" label="CookieStoreMaxAge"/>
@@ -6592,8 +6527,8 @@ Called by update_use_counter_feature_enum.py.-->
   <int value="5782" label="GetComputedStylePseudoElementWithoutColon"/>
   <int value="5783"
       label="GeolocationRequestPositionWithPotentiallyUpToDateWatchedCachedPosition"/>
-  <int value="5784" label="AnchorCaseSensitiveMatch"/>
-  <int value="5785" label="AnchorCaseInsensitiveMatch"/>
+  <int value="5784" label="OBSOLETE_AnchorCaseSensitiveMatch"/>
+  <int value="5785" label="OBSOLETE_AnchorCaseInsensitiveMatch"/>
   <int value="5786" label="PrerenderActivationByFormSubmission"/>
   <int value="5787" label="LinkRelModulePreloadStyle"/>
   <int value="5788" label="AudioContextPlaybackStats"/>
@@ -6932,6 +6867,78 @@ Called by update_use_counter_feature_enum.py.-->
   <int value="6093"
       label="BeforeUnloadDialogBlockedUnloadWithoutUserOrFormEdit"/>
   <int value="6094" label="WebAuthnAmbientUiGet"/>
+  <int value="6095" label="V8MLGraph_Devices_AttributeGetter"/>
+  <int value="6096" label="SemanticEmbedder_MaxInputTokens"/>
+  <int value="6097" label="ViewportFitCoverAndSafeAreaInsetTop"/>
+  <int value="6098" label="HTMLInputElementResetIndeterminateCheckbox"/>
+  <int value="6099" label="ImportScriptsMimeTypeCheckFailedForExemptScheme"/>
+  <int value="6100" label="BackForwardCacheRestorationEntryEmitted"/>
+  <int value="6101" label="BackForwardCacheRestorationExplicitlyRequested"/>
+  <int value="6102" label="BackForwardCacheRestorationPotentiallyObserved"/>
+  <int value="6103" label="BackForwardCacheRestorationObserved"/>
+  <int value="6104" label="EventTimingEntryEmitted"/>
+  <int value="6105" label="EventTimingPotentiallyObserved"/>
+  <int value="6106" label="EventTimingObserved"/>
+  <int value="6107" label="LongAnimationFrameEntryEmitted"/>
+  <int value="6108" label="LongAnimationFramePotentiallyObserved"/>
+  <int value="6109" label="LongAnimationFrameObserved"/>
+  <int value="6110" label="ElementTimingPotentiallyObserved"/>
+  <int value="6111" label="ElementTimingObserved"/>
+  <int value="6112" label="ContainerTimingPotentiallyObserved"/>
+  <int value="6113" label="PaintTimingEntryEmitted"/>
+  <int value="6114" label="PaintTimingPotentiallyObserved"/>
+  <int value="6115" label="LayoutShiftEntryEmitted"/>
+  <int value="6116" label="LayoutShiftPotentiallyObserved"/>
+  <int value="6117" label="LayoutShiftObserved"/>
+  <int value="6118" label="LargestContentfulPaintEntryEmitted"/>
+  <int value="6119" label="LargestContentfulPaintPotentiallyObserved"/>
+  <int value="6120" label="LargestContentfulPaintObserved"/>
+  <int value="6121" label="InteractionContentfulPaintPotentiallyObserved"/>
+  <int value="6122" label="SoftNavigationPotentiallyObserved"/>
+  <int value="6123" label="ResourceTimingEntryEmitted"/>
+  <int value="6124" label="ResourceTimingPotentiallyObserved"/>
+  <int value="6125" label="ResourceTimingObserved"/>
+  <int value="6126" label="LongTaskEntryEmitted"/>
+  <int value="6127" label="LongTaskPotentiallyObserved"/>
+  <int value="6128" label="LongTaskObserved"/>
+  <int value="6129" label="VisibilityStateEntryEmitted"/>
+  <int value="6130" label="VisibilityStatePotentiallyObserved"/>
+  <int value="6131" label="VisibilityStateObserved"/>
+  <int value="6132" label="EventTimingFirstInputEntryEmitted"/>
+  <int value="6133" label="EventTimingFirstInputPotentiallyObserved"/>
+  <int value="6134" label="EventTimingFirstInputObserved"/>
+  <int value="6135" label="NavigationTimingEntryEmitted"/>
+  <int value="6136" label="NavigationTimingPotentiallyObserved"/>
+  <int value="6137" label="NavigationTimingObserved"/>
+  <int value="6138" label="UserTimingMarkEntryEmitted"/>
+  <int value="6139" label="UserTimingMarkExplicitlyRequested"/>
+  <int value="6140" label="UserTimingMarkPotentiallyObserved"/>
+  <int value="6141" label="UserTimingMarkObserved"/>
+  <int value="6142" label="UserTimingMeasureEntryEmitted"/>
+  <int value="6143" label="UserTimingMeasureExplicitlyRequested"/>
+  <int value="6144" label="UserTimingMeasurePotentiallyObserved"/>
+  <int value="6145" label="UserTimingMeasureObserved"/>
+  <int value="6146" label="ScrollTimingEntryEmitted"/>
+  <int value="6147" label="ScrollTimingExplicitlyRequested"/>
+  <int value="6148" label="ScrollTimingPotentiallyObserved"/>
+  <int value="6149" label="ScrollTimingObserved"/>
+  <int value="6150" label="PerformanceGetEntriesWithoutType"/>
+  <int value="6151" label="PerformanceGetEntriesWithType"/>
+  <int value="6152" label="AudioWorkletGlobalScopePerformance"/>
+  <int value="6153" label="MenuBadContentModel"/>
+  <int value="6154" label="AnchorMenuDescendant"/>
+  <int value="6155" label="InteractiveContentMenuDescendant"/>
+  <int value="6156" label="TextMenuDescendant"/>
+  <int value="6157" label="MixedContentInSharedWorker"/>
+  <int value="6158" label="SplitTabRequested"/>
+  <int value="6159" label="WindowFeaturesAttribute"/>
+  <int value="6160" label="LanguageModel_Create_ThinkingEffort"/>
+  <int value="6161" label="LanguageModel_Prompt_ThinkingEffort"/>
+  <int value="6162" label="DeclarativeShadowDomRejectedByDocumentOpen"/>
+  <int value="6163" label="MediaElementPlayingWhileContentVisibilityHidden"/>
+  <int value="6164" label="JSSelfProfilingInDedicatedWorker"/>
+  <int value="6165" label="HTMLAlignAttributeNonSpecListedElement"/>
+  <int value="6166" label="AudioVideoTracks"/>
 </enum>
 
 <!-- LINT.ThenChange(//third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom:WebFeature) -->
@@ -7728,36 +7735,6 @@ Called by update_permissions_policy_enum.py.-->
 </enum>
 
 <!-- LINT.ThenChange(//third_party/blink/renderer/core/loader/cookie_jar.h:FirstCookieRequest) -->
-
-<enum name="IdleTaskStatus">
-  <int value="0" label="IdleTaskNotStarted"/>
-  <int value="1" label="IdleTaskStarted"/>
-  <int value="2" label="IdleTaskCompleted"/>
-  <int value="3" label="IdleTaskFailed"/>
-  <int value="4" label="IdleTaskSwitchedToMainThreadTask"/>
-  <int value="5" label="IdleTaskNotSupported"/>
-</enum>
-
-<enum name="ImageHasMultipleGeneratorClientIds">
-  <int value="0" label="Image decode is requested by at least one client"/>
-  <int value="1" label="Image decode is requested by more than one client"/>
-</enum>
-
-<enum name="ImageSelectionOutcome">
-  <int value="0" label="Image node was the topmost node."/>
-  <int value="1" label="Image node was below topmost node"/>
-  <int value="2" label="Blocking opaque node was found"/>
-  <int value="3" label="Context menu listener was found"/>
-  <int value="4" label="Blocking cross frame node was found"/>
-</enum>
-
-<enum name="ImageSelectionRetrievalOutcome">
-  <int value="0" label="Cached image node was successfully retrieved."/>
-  <int value="1" label="Cached image node was not found."/>
-  <int value="2"
-      label="Specified frame was different from the cached node so the image
-             was not retrieved."/>
-</enum>
 
 <!-- LINT.IfChange(InlineScriptCacheFetchResult) -->
 
@@ -9475,6 +9452,8 @@ Called by update_use_counter_feature_enum.py.-->
   <int value="455"
       label="SameSiteCookieInclusionChangedByCrossSiteRedirectNoInitiator"/>
   <int value="456" label="DRAFT_GeolocationAccuracyModeApproximate"/>
+  <int value="457" label="DRAFT_InputCheckboxDefaultIndeterminate"/>
+  <int value="458" label="AudioVideoTracks"/>
 </enum>
 
 <!-- LINT.ThenChange(//third_party/blink/public/mojom/use_counter/metrics/webdx_feature.mojom:WebDXFeature) -->

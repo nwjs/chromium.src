@@ -44,15 +44,8 @@ def __filegroups(ctx):
 def __step_config(ctx, step_config):
     remote_all = config.get(ctx, "googlechrome")  # Turn this to False when you do file access trace.
 
-    # Run static analysis steps locally when build server is enabled.
-    # android_static_analysis = "build_server" by default.
-    # https://chromium.googlesource.com/chromium/src/+/main/docs/android_build_instructions.md#asynchronous-static-analysis
-    remote_run_static_analysis = False
     if "args.gn" in ctx.metadata:
         gn_args = gn.args(ctx)
-
-        if gn_args.get("android_static_analysis") in ('"on"', '"off"'):
-            remote_run_static_analysis = True
         if gn_args.get("enable_kythe_annotations") == "true":
             # Remote Kythe annotations isn't supported.
             remote_all = False
@@ -65,7 +58,7 @@ def __step_config(ctx, step_config):
         # See also https://chromium.googlesource.com/chromium/src/build/+/HEAD/android/docs/java_toolchain.md
         {
             "name": "android/write_build_config",
-            "command_prefix": platform.python_bin + " ../../build/android/gyp/write_build_config.py",
+            "command_prefix": platform.python_bin + " obj/build/android/write_build_config.pyz",
             "handler": "android_write_build_config" if remote_run else None,
             "remote": remote_run,
             "restat_content": True,
@@ -74,7 +67,7 @@ def __step_config(ctx, step_config):
         },
         {
             "name": "android/ijar",
-            "command_prefix": platform.python_bin + " ../../build/android/gyp/ijar.py",
+            "command_prefix": platform.python_bin + " obj/build/android/ijar.pyz",
             "remote": remote_run,
             "restat_content": True,
             "timeout": "2m",
@@ -82,7 +75,7 @@ def __step_config(ctx, step_config):
         },
         {
             "name": "android/turbine",
-            "command_prefix": platform.python_bin + " ../../build/android/gyp/turbine.py",
+            "command_prefix": platform.python_bin + " obj/build/android/turbine.pyz",
             "handler": "android_turbine",
             # TODO: crbug.com/396220357 - fix gn to remove unnecessary deps
             "exclude_input_patterns": [
@@ -111,7 +104,7 @@ def __step_config(ctx, step_config):
         },
         {
             "name": "android/compile_resources",
-            "command_prefix": platform.python_bin + " ../../build/android/gyp/compile_resources.py",
+            "command_prefix": platform.python_bin + " obj/build/android/compile_resources.pyz",
             "handler": "android_compile_resources",
             "exclude_input_patterns": [
                 "*.a",
@@ -130,7 +123,7 @@ def __step_config(ctx, step_config):
         },
         {
             "name": "android/compile_java",
-            "command_prefix": platform.python_bin + " ../../build/android/gyp/compile_java.py",
+            "command_prefix": platform.python_bin + " obj/build/android/compile_java.pyz",
             "handler": "android_compile_java",
             "exclude_input_patterns": [
                 "*.a",
@@ -155,7 +148,7 @@ def __step_config(ctx, step_config):
         },
         {
             "name": "android/errorprone",
-            "command_prefix": platform.python_bin + " ../../build/android/gyp/errorprone.py",
+            "command_prefix": platform.python_bin + " obj/build/android/errorprone.pyz",
             "handler": "android_compile_java",
             "exclude_input_patterns": [
                 "*.a",
@@ -167,7 +160,7 @@ def __step_config(ctx, step_config):
                 "*.pak",
                 "*.sql",
             ],
-            "remote": remote_run_static_analysis and not config.get(ctx, "no-remote-javac"),
+            "remote": not config.get(ctx, "no-remote-javac"),
             "platform_ref": "large",
             # obj/chrome/android/chrome_java__errorprone.stamp step takes too
             # long.
@@ -176,7 +169,7 @@ def __step_config(ctx, step_config):
         },
         {
             "name": "android/compile_kt",
-            "command_prefix": platform.python_bin + " ../../build/android/gyp/compile_kt.py",
+            "command_prefix": platform.python_bin + " obj/build/android/compile_kt.pyz",
             "handler": "android_compile_java",
             "exclude_input_patterns": [
                 "*.a",
@@ -201,7 +194,7 @@ def __step_config(ctx, step_config):
         },
         {
             "name": "android/dex",
-            "command_prefix": platform.python_bin + " ../../build/android/gyp/dex.py",
+            "command_prefix": platform.python_bin + " obj/build/android/dex.pyz",
             "handler": "android_dex",
             "exclude_input_patterns": [
                 "*.a",
@@ -221,7 +214,7 @@ def __step_config(ctx, step_config):
         },
         {
             "name": "android/filter_zip",
-            "command_prefix": platform.python_bin + " ../../build/android/gyp/filter_zip.py",
+            "command_prefix": platform.python_bin + " obj/build/android/filter_zip.pyz",
             "remote": remote_run,
             "restat_content": True,
             "timeout": "2m",
@@ -229,7 +222,7 @@ def __step_config(ctx, step_config):
         },
         {
             "name": "android/generate_resource_allowlist",
-            "command_prefix": platform.python_bin + " ../../tools/resources/generate_resource_allowlist.py",
+            "command_prefix": platform.python_bin + " obj/tools/resources/generate_resource_allowlist.pyz",
             "indirect_inputs": {
                 "includes": ["*.o", "*.a"],
             },
@@ -240,7 +233,7 @@ def __step_config(ctx, step_config):
         },
         {
             "name": "android/trace_event_bytecode_rewriter",
-            "command_prefix": platform.python_bin + " ../../build/android/gyp/trace_event_bytecode_rewriter.py",
+            "command_prefix": platform.python_bin + " obj/build/android/trace_event_bytecode_rewriter.pyz",
             "handler": "android_trace_event_bytecode_rewriter",
             "remote": remote_all,
             # The GN action declares only an empty .stamp output that
@@ -252,7 +245,7 @@ def __step_config(ctx, step_config):
         },
         {
             "name": "android/proguard/local",
-            "command_prefix": platform.python_bin + " ../../build/android/gyp/proguard.py",
+            "command_prefix": platform.python_bin + " obj/build/android/proguard.pyz",
             "action_outs": [
                 # http://crbug.com/396004680#comment15: It slows down CQ build.
                 # It's better to run it locally.
@@ -263,7 +256,7 @@ def __step_config(ctx, step_config):
         },
         {
             "name": "android/proguard",
-            "command_prefix": platform.python_bin + " ../../build/android/gyp/proguard.py",
+            "command_prefix": platform.python_bin + " obj/build/android/proguard.pyz",
             "handler": "android_proguard",
             "exclude_input_patterns": [
                 "*.a",
@@ -283,7 +276,7 @@ def __step_config(ctx, step_config):
         },
         {
             "name": "android/trace_references",
-            "command_prefix": platform.python_bin + " ../../build/android/gyp/tracereferences.py",
+            "command_prefix": platform.python_bin + " obj/build/android/tracereferences.pyz",
             "handler": "android_trace_references",
             "exclude_input_patterns": [
                 "*.a",
@@ -295,14 +288,14 @@ def __step_config(ctx, step_config):
                 "*.pak",
                 "*.sql",
             ],
-            "remote": remote_run_static_analysis,
+            "remote": True,
             "platform_ref": "large",
             "timeout": "10m",
             "remote_command": platform.remote_python_bin,
         },
         {
             "name": "android/apkbuilder",
-            "command_prefix": platform.python_bin + " ../../build/android/gyp/apkbuilder.py",
+            "command_prefix": platform.python_bin + " obj/build/android/apkbuilder.pyz",
             "handler": "android_apkbuilder",
             "remote": config.get(ctx, "remote-link") or config.get(ctx, "default-remote") or config.get(ctx, "builder"),
             "restat_content": True,
@@ -316,8 +309,16 @@ def __step_config(ctx, step_config):
             "remote_command": platform.remote_python_bin,
         },
         {
+            # Runs locally to avoid transferring large .aab outputs. The
+            # handler ensures the .zipspec inputs are materialized locally.
+            "name": "android/create_app_bundle",
+            "command_prefix": platform.python_bin + " obj/build/android/create_app_bundle.pyz",
+            "handler": "android_create_app_bundle",
+            "remote": False,
+        },
+        {
             "name": "android/create_size_info_files",
-            "command_prefix": platform.python_bin + " ../../build/android/gyp/create_size_info_files.py",
+            "command_prefix": platform.python_bin + " obj/build/android/create_size_info_files.pyz",
             "handler": "android_create_size_info_files",
             "remote": remote_run,
             "restat_content": True,
@@ -370,7 +371,6 @@ def __android_compile_resources_handler(ctx, cmd):
     #   --include-resources(=)../../third_party/android_sdk/public/platforms/android-34/android.jar
     #   --info-path obj/chrome/android/webapk/shell_apk/maps_go_webapk.ap_.info
     #   --min-sdk-version=24
-    #   --proguard-file obj/chrome/android/webapk/shell_apk/maps_go_webapk/maps_go_webapk.resources.proguard.txt
     #   --r-text-out gen/chrome/android/webapk/shell_apk/maps_go_webapk__compile_resources_R.txt
     #   --rename-manifest-package=org.chromium.trichromelibrary
     #   --srcjar-out gen/chrome/android/webapk/shell_apk/maps_go_webapk__compile_resources.srcjar
@@ -453,13 +453,11 @@ def __android_trace_event_bytecode_rewriter(ctx, cmd):
     # python3 ../../build/android/gyp/trace_event_bytecode_rewriter.py \
     #   --stamp obj/chrome/android/trichrome_chrome_bundle.trace_event_rewrite.stamp \
     #   --depfile gen/chrome/android/trichrome_chrome_bundle__trace_event_rewritten.d \
-    #   --script bin/helper/trace_event_adder \
     #   --classpath @FileArg\(gen/chrome/android/trichrome_chrome_bundle.build_config.json:android:sdk_jars\) \
     #   --input-jars @FileArg\(gen/chrome/android/trichrome_chrome_bundle.build_config.json:deps_info:device_classpath\) \
     #   --output-jars @FileArg\(gen/chrome/android/trichrome_chrome_bundle.build_config.json:deps_info:trace_event_rewritten_device_classpath\)
     inputs = []
     outputs = []
-    script = ""
     for i, arg in enumerate(cmd.args):
         if arg in ["--input-jars", "--classpath"]:
             fn, v = __filearg(ctx, cmd.args[i + 1])
@@ -477,17 +475,6 @@ def __android_trace_event_bytecode_rewriter(ctx, cmd):
                 f, _, _ = f.partition(":")
                 outputs.append(ctx.fs.canonpath(f))
             continue
-        if arg == "--script":
-            script = cmd.args[i + 1]
-            continue
-
-    # Find runtime jars for trace_event_adder
-    if script == "bin/helper/trace_event_adder":
-        trace_event_adder_json = json.decode(
-            str(ctx.fs.read(ctx.fs.canonpath("gen/build/android/bytecode/trace_event_adder.build_config.json"))),
-        )
-        for path in trace_event_adder_json.get("processed_classpath", []):
-            inputs.append(ctx.fs.canonpath(path))
 
     ctx.actions.fix(
         inputs = cmd.inputs + inputs,
@@ -621,12 +608,6 @@ def __android_write_build_config_handler(ctx, cmd):
         if arg == "--output":
             params_path = ctx.fs.canonpath(cmd.args[i + 1].replace(".build_config.json", ".params.json"))
             v = json.decode(str(ctx.fs.read(params_path)))
-            path = v.get("shared_libraries_runtime_deps_file")
-            if path:
-                inputs.append(ctx.fs.canonpath(path))
-            path = v.get("secondary_abi_shared_libraries_runtime_deps_file")
-            if path:
-                inputs.append(ctx.fs.canonpath(path))
             for k in ["deps_configs", "public_deps_configs", "processor_configs"]:
                 for path in v.get(k, []):
                     path = ctx.fs.canonpath(path)
@@ -639,9 +620,14 @@ def __android_write_build_config_handler(ctx, cmd):
     ctx.actions.fix(inputs = cmd.inputs + inputs)
 
 def __android_apkbuilder_handler(ctx, cmd):
+    flags = ["--assets=", "--uncompressed-assets=", "--java-resources=", "--dex-file="]
+    if "--output-spec" not in cmd.args:
+        # With --output-spec, apkbuilder.py only records .so paths in the
+        # zipspec without reading them; create_app_bundle.py reads them instead.
+        flags += ["--native-libs=", "--secondary-native-libs="]
     inputs = []
     for i, arg in enumerate(cmd.args):
-        for k in ["--assets=", "--uncompressed-assets=", "--java-resources=", "--native-libs=", "--secondary-native-libs=", "--dex-file="]:
+        for k in flags:
             if arg.startswith(k):
                 arg = arg.removeprefix(k)
                 fn, v = __filearg(ctx, arg)
@@ -653,6 +639,28 @@ def __android_apkbuilder_handler(ctx, cmd):
                 break
 
     ctx.actions.fix(inputs = cmd.inputs + inputs)
+
+def __android_create_app_bundle_handler(ctx, cmd):
+    inputs = {}
+    for arg in cmd.args:
+        if arg.startswith("--module-specs="):
+            _, specs = __filearg(ctx, arg.removeprefix("--module-specs="))
+            for spec in specs:
+                for line in str(ctx.fs.read(ctx.fs.canonpath(spec))).splitlines():
+                    if line:
+                        # Columns: dest_name, compress_level, alignment,
+                        # src_path[, src_entry_name]
+                        inputs[ctx.fs.canonpath(line.split("\t")[3])] = True
+        elif arg.startswith(("--rtxt-in-paths=", "--pathmap-in-paths=")):
+            _, v = __filearg(ctx, arg.partition("=")[2])
+            for f in v:
+                if not f:
+                    continue
+                p = ctx.fs.canonpath(f)
+                if ctx.fs.exists(p):
+                    inputs[p] = True
+
+    ctx.actions.fix(inputs = cmd.inputs + inputs.keys())
 
 def __android_create_size_info_files_handler(ctx, cmd):
     inputs = []
@@ -707,6 +715,7 @@ def __android_create_size_info_files_handler(ctx, cmd):
 
 __handlers = {
     "android_apkbuilder": __android_apkbuilder_handler,
+    "android_create_app_bundle": __android_create_app_bundle_handler,
     "android_compile_java": __android_compile_java_handler,
     "android_compile_resources": __android_compile_resources_handler,
     "android_dex": __android_dex_handler,

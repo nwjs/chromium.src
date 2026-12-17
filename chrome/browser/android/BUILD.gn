@@ -184,7 +184,6 @@ source_set("tabs_impl") {
     "//chrome/browser/history",
     "//chrome/browser/history_clusters",
     "//chrome/browser/loader",
-    "//chrome/browser/login_detection",
     "//chrome/browser/lookalikes",
     "//chrome/browser/media",
     "//chrome/browser/navigation_predictor",
@@ -197,13 +196,13 @@ source_set("tabs_impl") {
     "//chrome/browser/page_info",
     "//chrome/browser/page_load_metrics",
     "//chrome/browser/password_manager",
-    "//chrome/browser/payments",
     "//chrome/browser/permissions",
     "//chrome/browser/picture_in_picture",
     "//chrome/browser/plugins",
     "//chrome/browser/predictors",
     "//chrome/browser/preloading/new_tab_page_preload",
     "//chrome/browser/preloading/prefetch/no_state_prefetch",
+    "//chrome/browser/preloading/prerender",
     "//chrome/browser/profiles",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/resource_coordinator",
@@ -260,11 +259,13 @@ source_set("tabs_impl") {
     "//components/infobars/content",
     "//components/javascript_dialogs",
     "//components/lens",
+    "//components/login_detection",
     "//components/metrics:content",
     "//components/metrics_services_manager",
     "//components/optimization_guide/core:features",
     "//components/page_content_annotations/content",
     "//components/page_content_annotations/core",
+    "//components/payments/content",
     "//components/payments/core",
     "//components/performance_manager",
     "//components/permissions",
@@ -381,6 +382,29 @@ if (is_android) {
     ]
   }
 
+  # A leaf target so that it can be used directly without pulling in all of
+  # ":android" (e.g. //chrome/browser/android/thin_webview:initializer and
+  # //chrome/browser/themes:unit_tests).
+  source_set("window_color_provider_delegate") {
+    sources = [ "chrome_window_color_provider_delegate.cc" ]
+    public = [ "chrome_window_color_provider_delegate.h" ]
+    public_deps = [
+      "//base",
+      "//chrome/browser/profiles:profile",
+      "//chrome/browser/themes",
+      "//ui/android",
+      "//ui/color:color_provider_key",
+    ]
+    deps = [
+      "//chrome/android:chrome_jni_headers",
+      "//chrome/browser/ui/webui/top_chrome",
+      "//content/public/browser",
+      "//ui/color",
+      "//ui/color:mixers",
+      "//ui/native_theme",
+    ]
+  }
+
   source_set("settings_navigation_helper") {
     sources = [ "preferences/autofill/settings_navigation_helper.cc" ]
     public = [ "preferences/autofill/settings_navigation_helper.h" ]
@@ -477,6 +501,10 @@ if (is_android) {
       "compositor/scene_layer/top_toolbar_scene_layer.h",
       "compositor/tab_content_manager.cc",
       "compositor/tab_content_manager.h",
+      "compositor/tab_strip_ntb_webui_host.cc",
+      "compositor/tab_strip_ntb_webui_host.h",
+      "compositor/tab_strip_window_tracker.cc",
+      "compositor/tab_strip_window_tracker.h",
       "compositor/tab_underline_manager.cc",
       "compositor/tab_underline_manager.h",
       "content/content_utils.cc",
@@ -542,6 +570,7 @@ if (is_android) {
       "initialize_feature_list_android.h",
       "intent_handler.cc",
       "media/media_capture_devices_dispatcher_android.cc",
+      "media/media_capture_devices_dispatcher_android.h",
       "messages_resource_mapper_initializer.cc",
       "metrics/android_atoms_logger.cc",
       "metrics/android_atoms_logger.h",
@@ -697,9 +726,11 @@ if (is_android) {
       ":tabs_public",
       ":usage_stats_proto",
       ":web_contents_theme_client",
+      ":window_color_provider_delegate",
       "//cc/slim",
       "//chrome/android:jni_headers",
       "//chrome/app:command_ids",
+      "//chrome/app:generated_resources",
       "//chrome/browser:global_features",
       "//chrome/browser/accessibility/settings",
       "//chrome/browser/actor",
@@ -728,6 +759,7 @@ if (is_android) {
       "//chrome/browser/companion/text_finder",
       "//chrome/browser/composeplate/android:jni_headers",
       "//chrome/browser/contextual_search",
+      "//chrome/browser/critical_actions",
       "//chrome/browser/devtools/android",
       "//chrome/browser/download/internal/android",
       "//chrome/browser/facilitated_payments",
@@ -743,6 +775,7 @@ if (is_android) {
       "//chrome/browser/glic/android",
       "//chrome/browser/glic/android:jni_headers",
       "//chrome/browser/glic/browser_ui:impl",
+      "//chrome/browser/history:jni_headers",
       "//chrome/browser/keyboard_accessory/android",
       "//chrome/browser/keyboard_accessory/android:impl",
       "//chrome/browser/language/android:jni_headers",
@@ -752,6 +785,7 @@ if (is_android) {
       "//chrome/browser/long_screenshots",
       "//chrome/browser/mandatory_reauth/android:mandatory_reauth",
       "//chrome/browser/media",
+      "//chrome/browser/media/webrtc",
       "//chrome/browser/notifications:jni_headers",
       "//chrome/browser/notifications/chime/android",
       "//chrome/browser/ntp_customization",
@@ -775,7 +809,6 @@ if (is_android) {
       "//chrome/browser/preloading/android:jni_headers",
       "//chrome/browser/privacy:jni_headers",
       "//chrome/browser/privacy:secure_dns_bridge",
-      "//chrome/browser/privacy_sandbox/android:jni_headers",
       "//chrome/browser/quick_delete:jni_headers",
       "//chrome/browser/readaloud/android:features",
       "//chrome/browser/readaloud/android:jni_headers",
@@ -827,13 +860,17 @@ if (is_android) {
       "//chrome/browser/ui/android/omnibox:jni_headers",
       "//chrome/browser/ui/android/pdf:pdf_jni_headers",
       "//chrome/browser/ui/android/webid",
+      "//chrome/browser/ui/browser_window",
       "//chrome/browser/ui/browser_window:create_browser_window",
-      "//chrome/browser/ui/digital_credentials",
       "//chrome/browser/ui/tabs:page_context_eligibility_helper",
       "//chrome/browser/ui/tabs/alert:impl",
       "//chrome/browser/ui/tabs/alert:tab_alert",
+      "//chrome/browser/ui/tabs/tab_strip_api/android_tab_model_impl",
+      "//chrome/browser/ui/waap:waap_utils",
       "//chrome/browser/ui/webui/notifications_internals",
       "//chrome/browser/ui/webui/notifications_internals:impl",
+      "//chrome/browser/ui/webui/tabstrip_ntb",
+      "//chrome/browser/ui/webui/top_chrome",
       "//chrome/browser/universal_optout",
       "//chrome/browser/wallet/android:wallet_android",
       "//chrome/browser/webapps:android",
@@ -850,6 +887,7 @@ if (is_android) {
       "//components/autofill/android:keyboard_suppressor",
       "//components/background_sync",
       "//components/bookmarks/common/android",
+      "//components/browser_apis/tab_strip:service",
       "//components/browser_ui/accessibility/android",
       "//components/browser_ui/contacts_picker/android",
       "//components/browser_ui/device_lock/android",
@@ -870,13 +908,13 @@ if (is_android) {
       "//components/commerce/core:heuristics_provider",
       "//components/commerce/core:merchant_signal_db_proto",
       "//components/commerce/core:proto",
-      "//components/component_updater/android:native_background_task_update_scheduler",
       "//components/content_capture/android",
       "//components/content_settings/android",
       "//components/content_settings/browser",
       "//components/contextual_search:jni_headers",
       "//components/crash/android:crash_android",
       "//components/credential_management/android:features",
+      "//components/critical_actions/core/browser",
       "//components/device_reauth",
       "//components/embedder_support/android:context_menu",
       "//components/embedder_support/android:simple_factory_key",
@@ -903,9 +941,11 @@ if (is_android) {
       "//components/media_gallery_util",
       "//components/messages/android",
       "//components/messages/android:feature_flags",
+      "//components/metrics/structured",
       "//components/module_installer/android:native",
       "//components/offline_pages/task",
       "//components/omnibox/browser",
+      "//components/omnibox/common:features",
       "//components/optimization_guide/core:features",
       "//components/page_info/android",
       "//components/page_info/core:proto",
@@ -1203,20 +1243,6 @@ if (is_android) {
         ]
       }
     }
-
-    if (enable_webui_tabstrip_ntb) {
-      sources += [
-        "compositor/tab_strip_ntb_webui_host.cc",
-        "compositor/tab_strip_ntb_webui_host.h",
-      ]
-      deps += [
-        "//chrome/browser/ui/tabs/tab_strip_api/android_tab_model_impl",
-        "//chrome/browser/ui/webui/tabstrip_ntb",
-        "//components/browser_apis/tab_strip:service",
-      ]
-    } else {
-      sources += [ "compositor/tab_strip_ntb_webui_host_stub.cc" ]
-    }
   }
 }
 
@@ -1233,8 +1259,12 @@ source_set("unit_tests") {
   sources = [
     "backup/dict_pref_backup_serializer_unittest.cc",
     "compositor/compositor_view_unittest.cc",
+    "compositor/decoration_tab_title_unittest.cc",
+    "compositor/layer/content_layer_unittest.cc",
     "compositor/retry_strategy_unittest.cc",
     "compositor/tab_content_manager_unittest.cc",
+    "compositor/tab_strip_ntb_webui_host_unittest.cc",
+    "compositor/tab_strip_window_tracker_unittest.cc",
     "customtabs/detached_resource_request_unittest.cc",
     "customtabs/tab_interaction_recorder_android_unittest.cc",
     "foreign_session_helper_unittest.cc",
@@ -1252,6 +1282,7 @@ source_set("unit_tests") {
     "oom_intervention/oom_intervention_decider_unittest.cc",
     "persisted_tab_data/leveldb_persisted_tab_data_storage_android_factory_unittest.cc",
     "recently_closed_tabs_bridge_unittest.cc",
+    "rlz/rlz_ping_handler_unittest.cc",
     "search_permissions/search_permissions_service_unittest.cc",
     "selection/chrome_selection_dropdown_menu_delegate_unittest.cc",
     "tab_android_unittest.cc",
@@ -1270,6 +1301,7 @@ source_set("unit_tests") {
     ":oom_intervention",
     ":tabs_public",
     ":usage_stats_proto",
+    ":window_color_provider_delegate",
     "//base/test:test_support",
     "//cc/slim",
     "//chrome/android:chrome_jni_headers",
@@ -1283,18 +1315,25 @@ source_set("unit_tests") {
     "//chrome/browser/flags:flags_android",
     "//chrome/browser/history",
     "//chrome/browser/keyboard_accessory/android:impl",
+    "//chrome/browser/media/webrtc",
     "//chrome/browser/password_manager/factories",
     "//chrome/browser/permissions",
     "//chrome/browser/persisted_state_db",
     "//chrome/browser/prefs:util",
+    "//chrome/browser/profiles:profile_manager",
     "//chrome/browser/renderer_host",
     "//chrome/browser/search_engines",
     "//chrome/browser/sessions",
+    "//chrome/browser/sync",
     "//chrome/browser/ui/android/tab_model",
+    "//chrome/browser/ui/android/tab_model:test_support",
     "//chrome/browser/ui/contextual_search",
     "//chrome/browser/ui/javascript_dialogs",
     "//chrome/browser/ui/tabs:page_context_eligibility_helper_unit_tests",
     "//chrome/browser/ui/webui:webui_util",
+    "//chrome/browser/ui/webui/tabstrip_ntb",
+    "//chrome/browser/ui/webui/top_chrome",
+    "//chrome/common:chrome_features",
     "//chrome/test:test_support",
     "//chrome/test/base:chrome_render_view_host_test_harness",
     "//chrome/test/base:testing_browser_process",
@@ -1308,6 +1347,7 @@ source_set("unit_tests") {
     "//components/content_settings/browser:test_support",
     "//components/history/core/browser",
     "//components/javascript_dialogs",
+    "//components/keyed_service/core",
     "//components/lens",
     "//components/leveldb_proto:test_support",
     "//components/messages/android:test_support",
@@ -1324,6 +1364,7 @@ source_set("unit_tests") {
     "//components/sessions",
     "//components/sessions:session_id",
     "//components/sync_sessions",
+    "//components/sync_sessions:test_support",
     "//components/tab_groups",
     "//components/tabs:public",
     "//components/tabs:test_support",
@@ -1331,6 +1372,8 @@ source_set("unit_tests") {
     "//content/test:test_support",
     "//net",
     "//net:test_support",
+    "//rlz:rlz_utils",
+    "//services/network:test_support",
     "//services/network/public/mojom",
     "//testing/gmock",
     "//testing/gtest",
@@ -1341,18 +1384,9 @@ source_set("unit_tests") {
     "//ui/base",
     "//ui/base:features",
     "//ui/menus",
+    "//ui/webui:buildflags",
     "//url",
   ]
-
-  if (enable_webui_tabstrip_ntb) {
-    sources += [ "compositor/tab_strip_ntb_webui_host_unittest.cc" ]
-    deps += [
-      "//chrome/browser/flags:flags_android",
-      "//chrome/browser/profiles:profile_manager",
-      "//chrome/browser/ui/android/tab_model:test_support",
-      "//chrome/browser/ui/webui/tabstrip_ntb",
-    ]
-  }
 }
 
 source_set("android_browsertests") {

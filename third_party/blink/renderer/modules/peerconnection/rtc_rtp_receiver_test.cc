@@ -4,7 +4,6 @@
 
 #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_receiver.h"
 
-#include <cstdint>
 #include <memory>
 
 #include "base/check.h"
@@ -238,6 +237,106 @@ TEST_P(RTCRtpReceiverTransformTest,
                                               scope.GetExceptionState()));
   EXPECT_EQ(scope.GetExceptionState().CodeAs<DOMExceptionCode>(),
             DOMExceptionCode::kInvalidStateError);
+}
+
+namespace {
+
+class ExternalTransformerFakeRTCRtpReceiverPlatform
+    : public RTCRtpReceiverPlatform {
+ public:
+  ExternalTransformerFakeRTCRtpReceiverPlatform(
+      RTCEncodedAudioStreamTransformer* audio_transformer,
+      RTCEncodedVideoStreamTransformer* video_transformer)
+      : audio_transformer_(audio_transformer),
+        video_transformer_(video_transformer) {}
+  ~ExternalTransformerFakeRTCRtpReceiverPlatform() override = default;
+
+  std::unique_ptr<RTCRtpReceiverPlatform> ShallowCopy() const override {
+    return nullptr;
+  }
+  uintptr_t Id() const override { return 1; }
+  webrtc::scoped_refptr<webrtc::DtlsTransportInterface> DtlsTransport()
+      override {
+    return nullptr;
+  }
+  webrtc::DtlsTransportInformation DtlsTransportInformation() override {
+    return webrtc::DtlsTransportInformation(webrtc::DtlsTransportState::kNew);
+  }
+  MediaStreamComponent* Track() const override { return nullptr; }
+  Vector<String> StreamIds() const override { return {}; }
+  Vector<std::unique_ptr<RTCRtpSource>> GetSources() override { return {}; }
+  void GetStats(RTCStatsReportCallback) override {}
+  std::unique_ptr<webrtc::RtpParameters> GetParameters() const override {
+    return nullptr;
+  }
+  void SetJitterBufferMinimumDelay(std::optional<double>) override {}
+  RTCEncodedAudioStreamTransformer* GetEncodedAudioStreamTransformer()
+      const override {
+    return audio_transformer_.get();
+  }
+  RTCEncodedVideoStreamTransformer* GetEncodedVideoStreamTransformer()
+      const override {
+    return video_transformer_.get();
+  }
+
+ private:
+  raw_ptr<RTCEncodedAudioStreamTransformer> audio_transformer_;
+  raw_ptr<RTCEncodedVideoStreamTransformer> video_transformer_;
+};
+
+}  // namespace
+
+// Regression test for crbug.com/589815784: destroying the transform's execution
+// context must reset the transformer callback even if the Blink RTCRtpReceiver
+// wrapper has already been garbage collected while the underlying stream
+// transformer is still alive.
+TEST_P(RTCRtpReceiverTransformTest,
+       DisconnectCallbackResetsTransformerAfterReceiverGC) {
+  V8TestingScope scope;
+  RTCPeerConnection* pc = CreatePC(scope);
+  ASSERT_TRUE(pc);
+  RTCRtpTransceiver* transceiver = pc->addTransceiver(
+      MakeGarbageCollected<V8UnionMediaStreamTrackOrString>(String(GetParam())),
+      RTCRtpTransceiverInit::Create(), scope.GetExceptionState());
+  ASSERT_TRUE(transceiver);
+  MediaStreamTrack* track = transceiver->receiver()->track();
+
+  auto task_runner = blink::scheduler::GetSingleThreadTaskRunnerForTesting();
+  RTCEncodedAudioStreamTransformer audio_transformer(task_runner);
+  RTCEncodedVideoStreamTransformer video_transformer(task_runner,
+                                                     /*metronome=*/nullptr);
+  auto platform =
+      std::make_unique<ExternalTransformerFakeRTCRtpReceiverPlatform>(
+          &audio_transformer, &video_transformer);
+  WeakPersistent<RTCRtpReceiver> weak_receiver;
+  Persistent<RTCRtpScriptTransform> transform =
+      MakeGarbageCollected<RTCRtpScriptTransform>();
+  Persistent<RTCRtpScriptTransformer> script_transformer =
+      MakeGarbageCollected<RTCRtpScriptTransformer>(
+          scope.GetScriptState(), CustomEventMessage(), task_runner,
+          MakeCrossThreadWeakHandle(transform.Get()));
+  transform->SetRtpTransformer(
+      MakeCrossThreadWeakHandle(script_transformer.Get()), task_runner);
+
+  {
+    auto* receiver = MakeGarbageCollected<RTCRtpReceiver>(
+        pc, std::move(platform), track, MediaStreamVector(),
+        /*require_encoded_insertable_streams=*/true, task_runner);
+    weak_receiver = receiver;
+    receiver->setTransform(transform.Get(), scope.GetExceptionState());
+    ASSERT_FALSE(scope.GetExceptionState().HadException());
+  }
+
+  test::RunPendingTasks();
+  EXPECT_TRUE(IsAudio() ? audio_transformer.HasTransformerCallback()
+                        : video_transformer.HasTransformerCallback());
+
+  ThreadState::Current()->CollectAllGarbageForTesting();
+  ASSERT_FALSE(weak_receiver);
+
+  scope.GetExecutionContext()->NotifyContextDestroyed();
+  EXPECT_FALSE(IsAudio() ? audio_transformer.HasTransformerCallback()
+                         : video_transformer.HasTransformerCallback());
 }
 
 }  // namespace blink

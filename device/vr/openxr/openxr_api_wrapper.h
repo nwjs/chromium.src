@@ -13,7 +13,9 @@
 
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
+#include "base/time/time.h"
 #include "device/vr/openxr/exit_xr_present_reason.h"
+#include "device/vr/openxr/fb/openxr_frame_rate_handler_fb.h"
 #include "device/vr/openxr/openxr_anchor_manager.h"
 #include "device/vr/openxr/openxr_depth_sensor.h"
 #include "device/vr/openxr/openxr_graphics_binding.h"
@@ -25,6 +27,7 @@
 #include "device/vr/openxr/openxr_unbounded_space_provider.h"
 #include "device/vr/openxr/openxr_view_configuration.h"
 #include "device/vr/openxr/openxr_visibility_mask_handler.h"
+#include "device/vr/public/cpp/xr_session_feature_set.h"
 #include "device/vr/public/mojom/vr_service.mojom.h"
 #include "device/vr/public/mojom/xr_session.mojom.h"
 #include "device/vr/vr_export.h"
@@ -83,6 +86,13 @@ class OpenXrApiWrapper {
       XrInstance instance,
       XrSystemId system);
 
+  // Converts |time| to base::TimeTicks. Returns nullopt if the runtime cannot
+  // convert its time to the clock that base::TimeTicks uses.
+  DEVICE_VR_EXPORT static std::optional<base::TimeTicks> XrTimeToTimeTicks(
+      XrInstance instance,
+      const OpenXrExtensionHelper& extension_helper,
+      XrTime time);
+
   bool UpdateAndGetSessionEnded();
 
   // The supplied graphics_binding is guaranteed by the caller to exist until
@@ -115,7 +125,7 @@ class OpenXrApiWrapper {
   }
   bool IsFeatureEnabled(device::mojom::XRSessionFeature feature) const;
 
-  const std::unordered_set<mojom::XRSessionFeature>& GetEnabledFeatures() const;
+  XRSessionFeatureSet GetEnabledFeatures() const;
   std::vector<mojom::XRViewPtr> GetViews() const;
   mojom::VRPosePtr GetViewerPose() const;
   std::vector<mojom::XRInputSourceStatePtr> GetInputState();
@@ -138,6 +148,7 @@ class OpenXrApiWrapper {
   OpenXrHitTestManager* GetHitTestManager();
   OpenXrLightEstimator* GetLightEstimator();
   OpenXrDepthSensor* GetDepthSensor();
+  OpenXrFrameRateHandlerFb* GetFrameRateHandler();
 
   void OnContextProviderCreated(
       scoped_refptr<viz::ContextProvider> context_provider);
@@ -256,7 +267,7 @@ class OpenXrApiWrapper {
   XrSpace unbounded_space_ = XR_NULL_HANDLE;
   bool emulated_local_floor_ = false;
   bool try_recreate_local_floor_ = false;
-  std::unordered_set<mojom::XRSessionFeature> enabled_features_;
+  XRSessionFeatureSet enabled_features_;
   raw_ptr<OpenXrGraphicsBinding> graphics_binding_ = nullptr;
 
   bool received_initial_valid_primary_views_ = false;
@@ -283,6 +294,7 @@ class OpenXrApiWrapper {
   std::unique_ptr<OpenXrMeshManager> mesh_manager_;
   std::unique_ptr<OpenXrUnboundedSpaceProvider> unbounded_space_provider_;
   std::unique_ptr<OpenXrVisibilityMaskHandler> visibility_mask_handler_;
+  std::unique_ptr<OpenXrFrameRateHandlerFb> frame_rate_handler_;
 
   // The context provider is owned by the OpenXrRenderLoop, and may change when
   // there is a context lost.

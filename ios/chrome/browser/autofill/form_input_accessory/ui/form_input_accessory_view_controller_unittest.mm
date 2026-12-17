@@ -7,6 +7,7 @@
 #import <UIKit/UIKit.h>
 
 #import "base/apple/foundation_util.h"
+#import "base/location.h"
 #import "base/strings/string_number_conversions.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/metrics/histogram_tester.h"
@@ -24,9 +25,14 @@
 #import "ios/chrome/browser/autofill/form_input_accessory/ui/form_suggestion_label.h"
 #import "ios/chrome/browser/autofill/form_input_accessory/ui/form_suggestion_view.h"
 #import "ios/chrome/browser/autofill/model/features.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/toolbar/legacy/ui_bundled/public/toolbar_utils.h"
+#import "ios/chrome/browser/toolbar/ui/toolbar_constants.h"
 #import "ios/chrome/common/ui/elements/form_input_accessory_view.h"
 #import "ios/chrome/common/ui/elements/form_input_accessory_view_text_data.h"
 #import "ios/chrome/grit/ios_strings.h"
+#import "ios/chrome/test/app/uikit_test_util.h"
+#import "testing/gtest/include/gtest/gtest.h"
 #import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
@@ -128,20 +134,67 @@ FormSuggestion* PasskeyFormSuggestion(NSString* username,
        acceptanceA11yAnnouncement:nil];
 }
 
-// Finds the first `FormSuggestionLabel` inside `suggestion_view`.
-FormSuggestionLabel* FindFirstFormSuggestionLabel(
-    FormSuggestionView* suggestion_view) {
-  for (UIView* subview in suggestion_view.subviews) {
-    if (UIStackView* stack_view = base::apple::ObjCCast<UIStackView>(subview)) {
-      for (UIView* arranged_subview in stack_view.arrangedSubviews) {
-        if (FormSuggestionLabel* label =
-                base::apple::ObjCCast<FormSuggestionLabel>(arranged_subview)) {
-          return label;
-        }
-      }
+// Returns the height constraint constant of `_omniboxTypingShield` inside
+// `accessory_view`.
+CGFloat OmniboxTypingShieldHeightConstant(UIView* accessory_view) {
+  UIView* shield = chrome_test_util::FindViewById(
+      accessory_view,
+      kFormInputAccessoryViewOmniboxTypingShieldAccessibilityID);
+  if (!shield) {
+    ADD_FAILURE() << "Missing omnibox typing shield subview.";
+    return -1.0;
+  }
+  for (NSLayoutConstraint* constraint in shield.constraints) {
+    if (constraint.firstItem == shield &&
+        constraint.firstAttribute == NSLayoutAttributeHeight &&
+        constraint.secondItem == nil) {
+      return constraint.constant;
     }
   }
-  return nil;
+  ADD_FAILURE() << "Missing height constraint on omnibox typing shield.";
+  return -1.0;
+}
+
+// Updates `controller`'s size-class traits and omnibox position, then returns
+// the resulting omnibox typing shield height constraint constant.
+CGFloat TypingShieldHeightForTraits(
+    FormInputAccessoryViewController* controller,
+    UIUserInterfaceSizeClass horizontal,
+    UIUserInterfaceSizeClass vertical,
+    BOOL is_bottom_omnibox,
+    UIContentSizeCategory content_size_category = UIContentSizeCategoryLarge) {
+  controller.traitOverrides.preferredContentSizeCategory =
+      content_size_category;
+  controller.traitOverrides.horizontalSizeClass = horizontal;
+  controller.traitOverrides.verticalSizeClass = vertical;
+  [controller newOmniboxPositionIsBottom:is_bottom_omnibox];
+  return OmniboxTypingShieldHeightConstant(controller.view);
+}
+
+// Creates a `FormInputAccessoryViewController` attached to
+// `navigation_delegate` so `FormInputAccessoryView` initializes its full view
+// hierarchy (including the omnibox typing shield).
+FormInputAccessoryViewController* CreateControllerWithNavigationDelegate(
+    id<FormInputAccessoryViewDelegate> navigation_delegate) {
+  FormInputAccessoryViewController* controller =
+      [[FormInputAccessoryViewController alloc]
+          initWithFormInputAccessoryViewControllerDelegate:nil];
+  controller.brandingViewController = [[BrandingViewController alloc] init];
+  controller.navigationDelegate = navigation_delegate;
+  [controller loadView];
+  return controller;
+}
+
+// Creates a mock `FormInputAccessoryViewDelegate` that returns stubbed text
+// data.
+id<FormInputAccessoryViewDelegate> CreateNavigationDelegateMock() {
+  id<FormInputAccessoryViewDelegate> delegate_mock =
+      OCMProtocolMock(@protocol(FormInputAccessoryViewDelegate));
+  FormInputAccessoryViewTextData* text_data_mock =
+      OCMClassMock([FormInputAccessoryViewTextData class]);
+  OCMStub([delegate_mock textDataforFormInputAccessoryView:[OCMArg any]])
+      .andReturn(text_data_mock);
+  return delegate_mock;
 }
 
 }  // namespace
@@ -157,6 +210,18 @@ class FormInputAccessoryViewControllerTest : public PlatformTest {
   }
 
  protected:
+  // Returns the unique `FormSuggestionView` subview inside
+  // `view_controller_.view` and expects it to be non-nil (reporting failures
+  // at `location`).
+  FormSuggestionView* GetFormSuggestionView(
+      const base::Location& location = FROM_HERE) {
+    FormSuggestionView* suggestion_view =
+        chrome_test_util::FindViewByClass<FormSuggestionView>(
+            view_controller_.view, /*expect_uniqueness=*/true, location);
+    EXPECT_NE(suggestion_view, nil) << location.ToString();
+    return suggestion_view;
+  }
+
   FormInputAccessoryViewController* view_controller_;
 };
 
@@ -384,8 +449,7 @@ TEST_F(FormInputAccessoryViewControllerTest,
   NSArray<FormSuggestion*>* suggestions = @[ suggestion1, suggestion2 ];
   [view_controller_ showAccessorySuggestions:suggestions];
 
-  FormSuggestionView* suggestion_view = view_controller_.formSuggestionView;
-  EXPECT_NE(suggestion_view, nil);
+  FormSuggestionView* suggestion_view = GetFormSuggestionView();
 
   NSString* desc1 = [(id<FormSuggestionLabelDelegate>)suggestion_view
       displayDescriptionForSuggestion:suggestion1];
@@ -422,8 +486,7 @@ TEST_F(FormInputAccessoryViewControllerTest,
   NSArray<FormSuggestion*>* suggestions = @[ suggestion1, suggestion2 ];
   [view_controller_ showAccessorySuggestions:suggestions];
 
-  FormSuggestionView* suggestion_view = view_controller_.formSuggestionView;
-  EXPECT_NE(suggestion_view, nil);
+  FormSuggestionView* suggestion_view = GetFormSuggestionView();
 
   NSString* desc1 = [(id<FormSuggestionLabelDelegate>)suggestion_view
       displayDescriptionForSuggestion:suggestion1];
@@ -457,8 +520,7 @@ TEST_F(FormInputAccessoryViewControllerTest,
   NSArray<FormSuggestion*>* suggestions = @[ suggestion1, suggestion2 ];
   [view_controller_ showAccessorySuggestions:suggestions];
 
-  FormSuggestionView* suggestion_view = view_controller_.formSuggestionView;
-  EXPECT_NE(suggestion_view, nil);
+  FormSuggestionView* suggestion_view = GetFormSuggestionView();
 
   NSString* desc1 = [(id<FormSuggestionLabelDelegate>)suggestion_view
       displayDescriptionForSuggestion:suggestion1];
@@ -493,8 +555,7 @@ TEST_F(FormInputAccessoryViewControllerTest,
   NSArray<FormSuggestion*>* suggestions = @[ suggestion1, suggestion2 ];
   [view_controller_ showAccessorySuggestions:suggestions];
 
-  FormSuggestionView* suggestion_view = view_controller_.formSuggestionView;
-  EXPECT_NE(suggestion_view, nil);
+  FormSuggestionView* suggestion_view = GetFormSuggestionView();
 
   NSString* desc1 = [(id<FormSuggestionLabelDelegate>)suggestion_view
       displayDescriptionForSuggestion:suggestion1];
@@ -638,7 +699,8 @@ TEST_F(FormInputAccessoryViewControllerTest,
   [view_controller_ showAccessorySuggestions:@[ suggestion ]];
 
   FormSuggestionLabel* label =
-      FindFirstFormSuggestionLabel(view_controller_.formSuggestionView);
+      chrome_test_util::FindViewByClass<FormSuggestionLabel>(
+          view_controller_.view);
   ASSERT_NE(label, nil);
 
   std::u16string base_label = l10n_util::GetStringFUTF16(
@@ -657,7 +719,9 @@ TEST_F(FormInputAccessoryViewControllerTest,
       u"value", autofill::SuggestionType::kAutocompleteEntry) ];
   [view_controller_ showAccessorySuggestions:suggestions];
 
-  UIStackView* container_view = view_controller_.formSuggestionContainerView;
+  FormSuggestionView* suggestion_view = GetFormSuggestionView();
+  UIStackView* container_view =
+      base::apple::ObjCCastStrict<UIStackView>(suggestion_view.superview);
   ASSERT_NE(container_view, nil);
   ASSERT_NE(container_view.layer.mask, nil);
 
@@ -728,4 +792,102 @@ TEST_F(FormInputAccessoryViewControllerTest,
       kFetchingAmbientDataStepDuration, 1);
   histogram_tester.ExpectTotalCount(kFetchingAmbientDataShownToRemovedHistogram,
                                     2);
+}
+
+// Tests that the omnibox typing shield height matches `ToolbarCollapsedHeight`
+// in split toolbar mode and is zero otherwise when `kChromeNextIa` is disabled.
+TEST_F(FormInputAccessoryViewControllerTest, OmniboxTypingShieldHeight_Legacy) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(kChromeNextIa);
+
+  id<FormInputAccessoryViewDelegate> delegate_mock =
+      CreateNavigationDelegateMock();
+  FormInputAccessoryViewController* controller =
+      CreateControllerWithNavigationDelegate(delegate_mock);
+
+  // Portrait (Compact x Regular) with bottom omnibox.
+  EXPECT_EQ(
+      TypingShieldHeightForTraits(controller, UIUserInterfaceSizeClassCompact,
+                                  UIUserInterfaceSizeClassRegular,
+                                  /*is_bottom_omnibox=*/YES),
+      ToolbarCollapsedHeight(UIContentSizeCategoryLarge));
+
+  // Portrait with top omnibox has no typing shield.
+  EXPECT_EQ(
+      TypingShieldHeightForTraits(controller, UIUserInterfaceSizeClassCompact,
+                                  UIUserInterfaceSizeClassRegular,
+                                  /*is_bottom_omnibox=*/NO),
+      0.0);
+
+  // Landscape has no typing shield when `kChromeNextIa` is disabled.
+  EXPECT_EQ(
+      TypingShieldHeightForTraits(controller, UIUserInterfaceSizeClassCompact,
+                                  UIUserInterfaceSizeClassCompact,
+                                  /*is_bottom_omnibox=*/YES),
+      0.0);
+}
+
+// Tests that the omnibox typing shield includes the Next IA keyboard-attached
+// padding in portrait and landscape when `kChromeNextIa` is enabled.
+TEST_F(FormInputAccessoryViewControllerTest,
+       OmniboxTypingShieldHeight_ChromeNextIa) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kChromeNextIa);
+
+  id<FormInputAccessoryViewDelegate> delegate_mock =
+      CreateNavigationDelegateMock();
+  FormInputAccessoryViewController* controller =
+      CreateControllerWithNavigationDelegate(delegate_mock);
+
+  // Unspecified size classes should not produce a non-zero typing shield.
+  EXPECT_EQ(TypingShieldHeightForTraits(controller,
+                                        UIUserInterfaceSizeClassUnspecified,
+                                        UIUserInterfaceSizeClassUnspecified,
+                                        /*is_bottom_omnibox=*/YES),
+            0.0);
+
+  // Portrait (Compact x Regular): collapsed height + portrait padding.
+  EXPECT_EQ(
+      TypingShieldHeightForTraits(controller, UIUserInterfaceSizeClassCompact,
+                                  UIUserInterfaceSizeClassRegular,
+                                  /*is_bottom_omnibox=*/YES),
+      ToolbarCollapsedHeight(UIContentSizeCategoryLarge) +
+          kKeyboardAttachedOmniboxBottomPadding);
+
+  // Portrait with larger Dynamic Type scales with `ToolbarCollapsedHeight`.
+  EXPECT_EQ(
+      TypingShieldHeightForTraits(controller, UIUserInterfaceSizeClassCompact,
+                                  UIUserInterfaceSizeClassRegular,
+                                  /*is_bottom_omnibox=*/YES,
+                                  UIContentSizeCategoryAccessibilityExtraLarge),
+      ToolbarCollapsedHeight(UIContentSizeCategoryAccessibilityExtraLarge) +
+          kKeyboardAttachedOmniboxBottomPadding);
+
+  // Landscape (Compact x Compact): full landscape height.
+  EXPECT_EQ(
+      TypingShieldHeightForTraits(controller, UIUserInterfaceSizeClassCompact,
+                                  UIUserInterfaceSizeClassCompact,
+                                  /*is_bottom_omnibox=*/YES),
+      kKeyboardAttachedOmniboxBottomPaddingLandscape);
+
+  // Landscape on larger phones (Regular x Compact): full landscape height.
+  EXPECT_EQ(
+      TypingShieldHeightForTraits(controller, UIUserInterfaceSizeClassRegular,
+                                  UIUserInterfaceSizeClassCompact,
+                                  /*is_bottom_omnibox=*/YES),
+      kKeyboardAttachedOmniboxBottomPaddingLandscape);
+
+  // Regular x Regular (tablet): no typing shield.
+  EXPECT_EQ(
+      TypingShieldHeightForTraits(controller, UIUserInterfaceSizeClassRegular,
+                                  UIUserInterfaceSizeClassRegular,
+                                  /*is_bottom_omnibox=*/YES),
+      0.0);
+
+  // Top omnibox in portrait: no typing shield.
+  EXPECT_EQ(
+      TypingShieldHeightForTraits(controller, UIUserInterfaceSizeClassCompact,
+                                  UIUserInterfaceSizeClassRegular,
+                                  /*is_bottom_omnibox=*/NO),
+      0.0);
 }

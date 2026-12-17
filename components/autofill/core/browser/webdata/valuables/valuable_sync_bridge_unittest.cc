@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "base/files/scoped_temp_dir.h"
+#include "base/i18n/language_tag.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/protobuf_matchers.h"
 #include "base/test/scoped_feature_list.h"
@@ -139,7 +140,8 @@ class ValuableSyncBridgeTest : public testing::Test {
   }
 
   // (Re)creates the `bridge()` with the given `app_locale`.
-  void ResetBridge(const std::string& app_locale = "en-US") {
+  void ResetBridge(const base::i18n::LanguageTag& app_locale =
+                       base::i18n::GetKnownLanguageTag("en-US")) {
     bridge_ = std::make_unique<ValuableSyncBridge>(
         mock_processor_.CreateForwardingProcessor(), app_locale, &backend_);
   }
@@ -190,8 +192,8 @@ class ValuableSyncBridgeTest : public testing::Test {
   }
 
   void AddEntities(const std::vector<EntityInstance>& entities) {
-    for (const EntityInstance& entitity : entities) {
-      entity_table_.AddOrUpdateEntityInstance(entitity);
+    for (const EntityInstance& entity : entities) {
+      entity_table_.AddOrUpdateEntityInstance(entity);
     }
   }
 
@@ -266,8 +268,8 @@ TEST_F(ValuableSyncBridgeTest, InitializationFailure) {
   ON_CALL(backend(), GetDatabase()).WillByDefault(Return(nullptr));
   EXPECT_CALL(mock_processor(), ReportError);
   // The `bridge()` was already initialized during `SetUp()`. Recreate it.
-  ValuableSyncBridge(mock_processor().CreateForwardingProcessor(), "en-US",
-                     &backend());
+  ValuableSyncBridge(mock_processor().CreateForwardingProcessor(),
+                     base::i18n::GetKnownLanguageTag("en-US"), &backend());
 }
 
 // Tests that for specifics that represent AutofillAi entities, import
@@ -314,12 +316,12 @@ TEST_F(ValuableSyncBridgeTest, IsEntityDataValid_MissingManagementUrl) {
   EXPECT_TRUE(
       bridge().IsEntityDataValid(*CreateEntityDataFromSpecifics(specifics)));
   histogram_tester.ExpectUniqueSample(
-      "Autofill.Ai.ValuableSync.ManagementUrlStatus",
+      "Autofill.ValuableSync.ManagementUrlStatus",
       ValuableSyncBridge::AutofillAiWalletManagementUrlSyncStatus::
           kMissingOrEmpty,
       1);
   histogram_tester.ExpectUniqueSample(
-      "Autofill.Ai.ValuableSync.ManagementUrlStatus.Vehicle",
+      "Autofill.ValuableSync.ManagementUrlStatus.Vehicle",
       ValuableSyncBridge::AutofillAiWalletManagementUrlSyncStatus::
           kMissingOrEmpty,
       1);
@@ -338,10 +340,10 @@ TEST_F(ValuableSyncBridgeTest, IsEntityDataValid_ValidManagementUrl) {
   EXPECT_TRUE(
       bridge().IsEntityDataValid(*CreateEntityDataFromSpecifics(specifics)));
   histogram_tester.ExpectUniqueSample(
-      "Autofill.Ai.ValuableSync.ManagementUrlStatus",
+      "Autofill.ValuableSync.ManagementUrlStatus",
       ValuableSyncBridge::AutofillAiWalletManagementUrlSyncStatus::kValid, 1);
   histogram_tester.ExpectUniqueSample(
-      "Autofill.Ai.ValuableSync.ManagementUrlStatus.Vehicle",
+      "Autofill.ValuableSync.ManagementUrlStatus.Vehicle",
       ValuableSyncBridge::AutofillAiWalletManagementUrlSyncStatus::kValid, 1);
 }
 
@@ -359,10 +361,10 @@ TEST_F(ValuableSyncBridgeTest, IsEntityDataValid_InvalidManagementUrl) {
   EXPECT_FALSE(
       bridge().IsEntityDataValid(*CreateEntityDataFromSpecifics(specifics)));
   histogram_tester.ExpectUniqueSample(
-      "Autofill.Ai.ValuableSync.ManagementUrlStatus",
+      "Autofill.ValuableSync.ManagementUrlStatus",
       ValuableSyncBridge::AutofillAiWalletManagementUrlSyncStatus::kInvalid, 1);
   histogram_tester.ExpectUniqueSample(
-      "Autofill.Ai.ValuableSync.ManagementUrlStatus.Vehicle",
+      "Autofill.ValuableSync.ManagementUrlStatus.Vehicle",
       ValuableSyncBridge::AutofillAiWalletManagementUrlSyncStatus::kInvalid, 1);
 }
 
@@ -381,10 +383,10 @@ TEST_F(ValuableSyncBridgeTest,
       bridge().IsEntityDataValid(*CreateEntityDataFromSpecifics(specifics)));
   // The illegal URL is still counted, though.
   histogram_tester.ExpectUniqueSample(
-      "Autofill.Ai.ValuableSync.ManagementUrlStatus",
+      "Autofill.ValuableSync.ManagementUrlStatus",
       ValuableSyncBridge::AutofillAiWalletManagementUrlSyncStatus::kInvalid, 1);
   histogram_tester.ExpectUniqueSample(
-      "Autofill.Ai.ValuableSync.ManagementUrlStatus.Vehicle",
+      "Autofill.ValuableSync.ManagementUrlStatus.Vehicle",
       ValuableSyncBridge::AutofillAiWalletManagementUrlSyncStatus::kInvalid, 1);
 }
 
@@ -398,6 +400,79 @@ TEST_F(ValuableSyncBridgeTest, IsEntityDataValid_NonEmptyId) {
   // Invalid case.
   entity->specifics.mutable_autofill_valuable()->set_id(kInvalidId);
   EXPECT_FALSE(bridge().IsEntityDataValid(*entity));
+}
+
+// Tests that loyalty cards without a pass view URL are counted but considered
+// valid.
+TEST_F(ValuableSyncBridgeTest,
+       IsLoyaltyCardEntityDataValid_MissingPassViewUrl) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillAiWalletServerProvidedDeepLink};
+  sync_pb::AutofillValuableSpecifics specifics = TestLoyaltyCardSpecifics(kId1);
+  specifics.clear_pass_view_url();
+
+  base::HistogramTester histogram_tester;
+  EXPECT_TRUE(
+      bridge().IsEntityDataValid(*CreateEntityDataFromSpecifics(specifics)));
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.ValuableSync.ManagementUrlStatus.LoyaltyCard",
+      ValuableSyncBridge::AutofillAiWalletManagementUrlSyncStatus::
+          kMissingOrEmpty,
+      1);
+}
+
+// Tests a successful check of loyalty cards with a pass view URL.
+TEST_F(ValuableSyncBridgeTest, IsLoyaltyCardEntityDataValid_ValidPassViewUrl) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillAiWalletServerProvidedDeepLink};
+  sync_pb::AutofillValuableSpecifics specifics = TestLoyaltyCardSpecifics(kId1);
+  specifics.set_pass_view_url("https://pay.google.com/gp/v/valuable/123");
+
+  base::HistogramTester histogram_tester;
+  EXPECT_TRUE(
+      bridge().IsEntityDataValid(*CreateEntityDataFromSpecifics(specifics)));
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.ValuableSync.ManagementUrlStatus.LoyaltyCard",
+      ValuableSyncBridge::AutofillAiWalletManagementUrlSyncStatus::kValid, 1);
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.ValuableSync.ManagementUrlStatus",
+      ValuableSyncBridge::AutofillAiWalletManagementUrlSyncStatus::kValid, 1);
+}
+
+// Tests that loyalty cards with an invalid pass view URL are counted and
+// flagged as illegal.
+TEST_F(ValuableSyncBridgeTest,
+       IsLoyaltyCardEntityDataValid_InvalidPassViewUrl) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillAiWalletServerProvidedDeepLink};
+  sync_pb::AutofillValuableSpecifics specifics = TestLoyaltyCardSpecifics(kId1);
+  specifics.set_pass_view_url("https://illegal.site.com/");
+
+  base::HistogramTester histogram_tester;
+  EXPECT_FALSE(
+      bridge().IsEntityDataValid(*CreateEntityDataFromSpecifics(specifics)));
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.ValuableSync.ManagementUrlStatus.LoyaltyCard",
+      ValuableSyncBridge::AutofillAiWalletManagementUrlSyncStatus::kInvalid, 1);
+}
+
+// Tests that loyalty cards with an invalid pass view URL are counted but not
+// flagged as illegal if the Wallet server-provided deep link feature is not
+// enabled.
+TEST_F(ValuableSyncBridgeTest,
+       IsLoyaltyCardEntityDataValid_InvalidPassViewUrl_FeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kAutofillAiWalletServerProvidedDeepLink);
+  sync_pb::AutofillValuableSpecifics specifics = TestLoyaltyCardSpecifics(kId1);
+  specifics.set_pass_view_url("https://illegal.site.com/");
+
+  base::HistogramTester histogram_tester;
+  EXPECT_TRUE(
+      bridge().IsEntityDataValid(*CreateEntityDataFromSpecifics(specifics)));
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.ValuableSync.ManagementUrlStatus.LoyaltyCard",
+      ValuableSyncBridge::AutofillAiWalletManagementUrlSyncStatus::kInvalid, 1);
 }
 
 TEST_F(ValuableSyncBridgeTest, IsLoyaltyCardEntityDataValid) {
@@ -585,7 +660,19 @@ TEST_F(ValuableSyncBridgeTest, IsOfferEntityDataValid_OptionalIssueTime) {
       *CreateEntityDataFromSpecifics(negative_issue_time_specifics)));
 }
 
+TEST_F(ValuableSyncBridgeTest, IsOfferEntityDataInvalid_MissingIssuerName) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillEnableWalletDirectOffers};
+  sync_pb::AutofillValuableSpecifics specifics = TestOfferSpecifics(kId1);
+  specifics.mutable_offer()->clear_issuer_name();
+  EXPECT_FALSE(
+      bridge().IsEntityDataValid(*CreateEntityDataFromSpecifics(specifics)));
+}
+
 TEST_F(ValuableSyncBridgeTest, IsOfferEntityDataInvalid_FeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kAutofillEnableWalletDirectOffers);
   EXPECT_FALSE(bridge().IsEntityDataValid(
       *CreateEntityDataFromSpecifics(TestOfferSpecifics(kId1))));
 }
@@ -593,7 +680,7 @@ TEST_F(ValuableSyncBridgeTest, IsOfferEntityDataInvalid_FeatureDisabled) {
 TEST_F(ValuableSyncBridgeTest, IsOfferEntityDataInvalid_LocaleNotSupported) {
   base::test::ScopedFeatureList feature_list{
       features::kAutofillEnableWalletDirectOffers};
-  ResetBridge("fr-FR");
+  ResetBridge(base::i18n::GetKnownLanguageTag("fr-FR"));
   EXPECT_FALSE(bridge().IsEntityDataValid(
       *CreateEntityDataFromSpecifics(TestOfferSpecifics(kId1))));
 }
@@ -1358,7 +1445,7 @@ class ValuableSyncBridgeWithIncrementalUpdates : public ValuableSyncBridge {
  public:
   ValuableSyncBridgeWithIncrementalUpdates(
       std::unique_ptr<syncer::DataTypeLocalChangeProcessor> change_processor,
-      const std::string& app_locale,
+      const base::i18n::LanguageTag& app_locale,
       AutofillWebDataBackend* web_data_backend)
       : ValuableSyncBridge(std::move(change_processor),
                            app_locale,
@@ -1373,7 +1460,8 @@ class ValuableSyncBridgeIncrementalUpdatesTest : public ValuableSyncBridgeTest {
   void SetUp() override {
     ValuableSyncBridgeTest::SetUp();
     bridge_ = std::make_unique<ValuableSyncBridgeWithIncrementalUpdates>(
-        mock_processor().CreateForwardingProcessor(), "en-US", &backend());
+        mock_processor().CreateForwardingProcessor(),
+        base::i18n::GetKnownLanguageTag("en-US"), &backend());
   }
 };
 

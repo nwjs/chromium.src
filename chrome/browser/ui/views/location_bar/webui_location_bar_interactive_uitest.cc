@@ -70,6 +70,7 @@
 #include "ui/views/interaction/mouse/interaction_test_util_mouse.h"
 #include "ui/views/mouse_constants.h"
 #include "ui/views/test/widget_test.h"
+#include "ui/views/widget/widget_observer.h"
 #include "ui/webui/tracked_element/interaction_test_util_web_ui.h"
 
 #if BUILDFLAG(IS_MAC)
@@ -166,6 +167,36 @@ class ViewWidthObserver
 };
 
 DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(ViewWidthObserver, kViewWidth);
+
+// Counts how many times a widget has become active.
+class WidgetActivationCountObserver
+    : public ui::test::
+          ObservationStateObserver<int, views::Widget, views::WidgetObserver> {
+ public:
+  explicit WidgetActivationCountObserver(views::Widget* widget)
+      : ObservationStateObserver<int, views::Widget, views::WidgetObserver>(
+            widget) {}
+  ~WidgetActivationCountObserver() override = default;
+
+  // ObservationStateObserver:
+  int GetStateObserverInitialState() const override { return 0; }
+
+  // views::WidgetObserver:
+  void OnWidgetActivationChanged(views::Widget* widget, bool active) override {
+    if (active) {
+      OnStateObserverStateChanged(++activation_count_);
+    }
+  }
+  void OnWidgetDestroying(views::Widget* widget) override {
+    OnObservationStateObserverSourceDestroyed();
+  }
+
+ private:
+  int activation_count_ = 0;
+};
+
+DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(WidgetActivationCountObserver,
+                                    kPopupWidgetActivationCount);
 
 class ClipboardTextObserver
     : public ui::test::ObservationStateObserver<std::u16string,
@@ -1010,6 +1041,17 @@ class WebUILocationBarEagerPopupInteractiveUiTest
       omnibox::SetCreatePopupWebUIOnDemandForTesting(false);
 };
 
+// Keeps every popup state change in its transition period for the whole test,
+// so that focus requests made during that period can be tested
+// deterministically.
+class WebUILocationBarPopupTransitionInteractiveUiTest
+    : public WebUILocationBarInteractiveUiTest {
+ private:
+  base::AutoReset<base::TimeDelta> popup_state_transition_duration_ =
+      WebUILocationBar::SetPopupStateTransitionDurationForTesting(
+          base::Hours(1));
+};
+
 class WebUILocationBarIMEInteractiveUiTest
     : public WebUILocationBarInteractiveUiTest {
  public:
@@ -1039,6 +1081,24 @@ class WebUILocationBarIMEInteractiveUiTest
 
  private:
   base::WeakPtr<PretendComposeInputMethod> ime_;
+};
+
+// Also replaces the app menu button with WebUI.
+class WebUILocationBarAppMenuInteractiveUiTest
+    : public WebUILocationBarInteractiveUiTest {
+ public:
+  WebUILocationBarAppMenuInteractiveUiTest() {
+    app_menu_feature_list_.InitWithFeatures(
+        /*enabled_features=*/{features::kWebUIAppMenuButton},
+        // The field trial testing config enables Omnibox Everywhere on macOS
+        // and Windows, which creates a status tray icon after startup that
+        // intermittently hangs in AppKit on macOS 26 during test setup
+        // (crbug.com/585197086).
+        /*disabled_features=*/{omnibox::kOmniboxEverywhere});
+  }
+
+ private:
+  base::test::ScopedFeatureList app_menu_feature_list_;
 };
 
 // Show and hide the omnibox popup.
@@ -1690,6 +1750,39 @@ IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest, SearchKeyword) {
       InAnyContext(SendKeyPress(InputWebContents(), ui::VKEY_BACK)),
       WaitTillOmniboxViewText("google.com "),
       EnsureNotPresent(InputWebContents(), SearchKeyword()));
+}
+
+// Tests that focus goes back to the open full popup when the browser window
+// takes activation right after the popup opened, e.g. when a click lands on the
+// browser window while the popup is still being shown.
+IN_PROC_BROWSER_TEST_P(WebUILocationBarPopupTransitionInteractiveUiTest,
+                       BrowserActivationRefocusesOpenPopup) {
+  if (mode() != Mode::kFull) {
+    GTEST_SKIP() << "Only the full popup takes activation from the browser.";
+  }
+  RunTestSequence(
+      InstrumentTab(kTabId), WaitForWebContentsReady(kTabId),
+      InstrumentNonTabWebView(kWebUIToolbarId, GetToolbarWebView()),
+      // The browser focuses the omnibox on about:blank, which opens the popup
+      // and focuses it. The browser window activating at startup restores
+      // focus to the toolbar during the transition period too, so this already
+      // needs focus to be handed back to the popup.
+      WaitForClassicPopupReady(), WaitTillOmniboxViewFocus(),
+      ObserveState(kPopupWidgetActivationCount,
+                   [this]() {
+                     return GetActiveClassicPopupWebView().Run()->GetWidget();
+                   }),
+      // Activating the browser window restores focus to the toolbar, while the
+      // popup is still in its transition period. The popup should take
+      // activation back.
+      Do([this]() {
+        BrowserView::GetBrowserViewForBrowser(browser())
+            ->GetWidget()
+            ->Activate();
+      }),
+      WaitForState(kPopupWidgetActivationCount, 1),
+      StopObservingState(kPopupWidgetActivationCount),
+      WaitTillOmniboxViewFocus());
 }
 
 // Tests that click-focusing the omnibox selects all (and accidentally
@@ -2394,6 +2487,44 @@ IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest,
 }
 #endif  // BUILDFLAG(IS_MAC)
 
+// Focusing the app menu (e.g. with F10 or Alt) while the omnibox popup is open
+// moves focus to the app menu button rather than back to the popup.
+IN_PROC_BROWSER_TEST_P(WebUILocationBarAppMenuInteractiveUiTest,
+                       FocusAppMenuWithPopupOpen) {
+  DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(ui::test::PollingStateObserver<bool>,
+                                      kAppMenuFocused);
+  history::HistoryService* const history_service =
+      HistoryServiceFactory::GetForProfile(browser()->GetProfile(),
+                                           ServiceAccessType::EXPLICIT_ACCESS);
+  ASSERT_TRUE(history_service);
+  ui_test_utils::WaitForHistoryToLoad(history_service);
+
+  BrowserView* const browser_view =
+      BrowserView::GetBrowserViewForBrowser(browser());
+  auto app_menu_focused = [browser_view]() {
+    return browser_view->GetWidget()->IsActive() &&
+           browser_view->toolbar()->GetAppMenuFocused();
+  };
+  RunTestSequence(InstrumentTab(kTabId), WaitForWebContentsReady(kTabId),
+                  InstrumentNonTabWebView(kWebUIToolbarId, GetToolbarWebView()),
+                  FocusOmnibox(), EnterText(u"input"), WaitForPopupShow(),
+                  PollState(kAppMenuFocused, app_menu_focused),
+                  Do([browser_view]() { browser_view->FocusAppMenu(); }),
+                  WaitForState(kAppMenuFocused, true),
+                  StopObservingState(kAppMenuFocused),
+                  CheckResult(app_menu_focused, true));
+
+  // Stop any in-progress autocomplete query, close the popup, and drain
+  // `HistoryURLProvider` DB tasks and their UI-thread `QueryComplete` replies
+  // before shutdown so unexecuted replies do not leak
+  // `HistoryURLProviderParams` with a dangling provider `raw_ptr`
+  // (crbug.com/463764823).
+  browser_view->GetLocationBar()->Revert();
+  base::test::TestFuture<void> history_flushed;
+  history_service->FlushForTest(history_flushed.GetCallback());
+  ASSERT_TRUE(history_flushed.Wait());
+}
+
 #if BUILDFLAG(IS_WIN)
 // The test fixture sets up ui_test_utils::BringBrowserWindowToFront to run
 // early on, and that hangs the tests with Full Popup on Windows. Unfortunately
@@ -2415,6 +2546,22 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     /* no prefix */,
     WebUILocationBarEagerPopupInteractiveUiTest,
+    ::testing::Values(MODES_TO_TEST),
+    [](const testing::TestParamInfo<Mode>& info) {
+      return ModeToString(info.param);
+    });
+
+INSTANTIATE_TEST_SUITE_P(
+    /* no prefix */,
+    WebUILocationBarPopupTransitionInteractiveUiTest,
+    ::testing::Values(MODES_TO_TEST),
+    [](const testing::TestParamInfo<Mode>& info) {
+      return ModeToString(info.param);
+    });
+
+INSTANTIATE_TEST_SUITE_P(
+    /* no prefix */,
+    WebUILocationBarAppMenuInteractiveUiTest,
     ::testing::Values(MODES_TO_TEST),
     [](const testing::TestParamInfo<Mode>& info) {
       return ModeToString(info.param);

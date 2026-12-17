@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
@@ -19,6 +20,8 @@
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
+#include "components/autofill/core/browser/foundations/autofill_driver.h"
+#include "components/autofill/core/browser/foundations/autofill_manager.h"
 #include "components/autofill/core/browser/foundations/browser_autofill_manager.h"
 #include "components/autofill/core/browser/integrators/one_time_tokens/otp_field_detector.h"
 #include "components/autofill/core/browser/integrators/one_time_tokens/otp_metrics_tracker.h"
@@ -253,17 +256,17 @@ void OtpManagerLegacyImpl::OnOneTimeTokenReceived(
             [](base::WeakPtr<OtpManagerLegacyImpl> self,
                base::OnceCallback<void(OneTimeTokensPhishGuardVerdict)>
                    show_suggestions,
-               base::TimeTicks start_time, bool is_phishing_site) {
+               base::TimeTicks start_time,
+               OneTimeTokensPhishGuardVerdict verdict) {
+              CHECK(verdict != OneTimeTokensPhishGuardVerdict::kUnknown &&
+                    verdict != OneTimeTokensPhishGuardVerdict::kTimedOut);
               if (!self) {
                 return;
               }
               base::UmaHistogramTimes(
                   "Autofill.OneTimeTokens.PhishGuard.Latency",
                   base::TimeTicks::Now() - start_time);
-              std::move(show_suggestions)
-                  .Run(is_phishing_site
-                           ? OneTimeTokensPhishGuardVerdict::kPhishing
-                           : OneTimeTokensPhishGuardVerdict::kNotPhishing);
+              std::move(show_suggestions).Run(verdict);
             },
             weak_ptr_factory_.GetWeakPtr(), std::move(show_suggestions),
             start_time));
@@ -316,6 +319,11 @@ void OtpManagerLegacyImpl::MaybeShowOtpSuggestionsForSms(
         << LoggingScope::kOneTimeTokens << LogMessage::kSuggestionSuppressed
         << "Reason: PhishGuard verdict is phishing.";
     suggestions.clear();
+  } else if (verdict == OneTimeTokensPhishGuardVerdict::kCheckFailed) {
+    LOG_AF(owner_->client().GetCurrentLogManager())
+        << LoggingScope::kOneTimeTokens << LogMessage::kSuggestionSuppressed
+        << "Reason: PhishGuard check failed.";
+    suggestions.clear();
   } else if (!suggestions.empty()) {
     LOG_AF(owner_->client().GetCurrentLogManager())
         << LoggingScope::kOneTimeTokens
@@ -327,7 +335,7 @@ void OtpManagerLegacyImpl::MaybeShowOtpSuggestionsForSms(
 }
 
 bool OtpManagerLegacyImpl::IsOtpDeliveryBlocked() {
-  return owner_->client().DocumentUsedWebOTP();
+  return owner_->DocumentUsedWebOtp();
 }
 
 }  // namespace autofill

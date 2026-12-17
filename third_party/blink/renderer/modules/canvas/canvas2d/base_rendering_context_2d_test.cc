@@ -11,20 +11,26 @@
 
 #include "base/byte_size.h"
 #include "base/feature_list.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
+#include "cc/base/math_util.h"
 #include "cc/paint/paint_canvas.h"
 #include "cc/paint/paint_flags.h"
 #include "cc/paint/paint_image.h"
 #include "cc/paint/paint_op.h"
 #include "cc/paint/paint_record.h"
+#include "cc/test/fake_paint_image_generator.h"
 #include "cc/test/paint_op_matchers.h"
 #include "components/viz/common/resources/shared_image_format.h"
 #include "components/viz/test/test_context_provider.h"
 #include "components/viz/test/test_raster_interface.h"
+#include "gpu/GLES2/gl2extchromium.h"
 #include "gpu/command_buffer/client/client_shared_image.h"
 #include "gpu/command_buffer/common/shared_image_capabilities.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
@@ -58,23 +64,25 @@
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/fonts/font_description.h"
 #include "third_party/blink/renderer/platform/geometry/length.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_2d_resource_provider.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/draw_looper_builder.h"
+#include "third_party/blink/renderer/platform/graphics/exported_canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/flush_reason.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
-#include "third_party/blink/renderer/platform/graphics/image_orientation.h"
 #include "third_party/blink/renderer/platform/graphics/memory_managed_paint_recorder.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_filter.h"
+#include "third_party/blink/renderer/platform/graphics/paint/paint_image.h"
 #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
 #include "third_party/blink/renderer/platform/graphics/test/gpu_compositing_test_platform.h"
 #include "third_party/blink/renderer/platform/graphics/test/gpu_test_utils.h"
+#include "third_party/blink/renderer/platform/graphics/test/test_webgraphics_shared_image_interface_provider.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/member.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/skia/include/core/SkAlphaType.h"
+#include "third_party/skia/include/core/SkImage.h"
+#include "third_party/skia/include/core/SkImageInfo.h"
 #include "third_party/skia/include/core/SkRect.h"
 #include "third_party/skia/include/core/SkRefCnt.h"
 #include "third_party/skia/include/core/SkTileMode.h"
@@ -121,25 +129,18 @@ class TestRenderingContext2D final
   // Returns the content of the paint recorder, leaving it empty.
   cc::PaintRecord FlushRecorder() { return Recorder()->ReleaseMainRecording(); }
 
-  int Width() const override { return Host()->width(); }
-  int Height() const override { return Host()->height(); }
-
   bool CanCreateBacking() override { return false; }
-
-  RespectImageOrientationEnum RespectImageOrientation() const override {
-    return kRespectImageOrientation;
-  }
-
-  Color GetCurrentColor() const override { return Color::kBlack; }
 
   MemoryManagedPaintCanvas* GetOrCreatePaintCanvas() override {
     return GetPaintCanvas();
   }
   using BaseRenderingContext2D::ConfigureRecorder;
-  using BaseRenderingContext2D::CreateSharedImageProvider;
+  using BaseRenderingContext2D::CreateSharedImagePool;
+  using BaseRenderingContext2D::CreateSharedImagePoolForSoftwareCompositor;
   using BaseRenderingContext2D::CreateSoftwareSurface;
   using BaseRenderingContext2D::FlushIfRecordingLimitExceeded;
   using BaseRenderingContext2D::Snapshot;
+  using BaseRenderingContext2D::WritePixelsToBacking;
   void WillDraw(const gfx::Rect& dirty_rect,
                 CanvasPerformanceMonitor::DrawType) override {}
 
@@ -147,11 +148,9 @@ class TestRenderingContext2D final
     return GetState().GetFilterForOffscreenCanvas({}, this);
   }
 
-  ExecutionContext* GetTopExecutionContext() const override {
-    return execution_context_.Get();
+  CanvasRenderingContextHost* GetCanvasRenderingContextHost() const override {
+    return nullptr;
   }
-
-  bool HasAlpha() const override { return true; }
 
   void SetContextLost(LostContextMode context_lost_mode) {
     context_lost_mode_ = context_lost_mode;
@@ -168,6 +167,11 @@ class TestRenderingContext2D final
     return static_cast<HTMLCanvasElement*>(Host());
   }
 
+  std::optional<cc::PaintRecord> FlushCanvasForTesting(
+      FlushReason reason = FlushReason::kOther) {
+    return FlushCanvas(reason);
+  }
+
  private:
   void InitializeForRecording(cc::PaintCanvas* canvas) const override {
     if (restore_matrix_enabled_) {
@@ -177,7 +181,7 @@ class TestRenderingContext2D final
 
   std::optional<cc::PaintRecord> FlushCanvas(FlushReason reason) override {
     if (HasBacking()) {
-      return FlushCanvasInternal(reason);
+      return BaseRenderingContext2D::FlushCanvas(reason);
     }
     return Recorder()->ReleaseMainRecording();
   }
@@ -201,6 +205,7 @@ class TestRenderingContext2D final
   }
 
   bool InitializeBacking() override { return false; }
+  void ScheduleContextLostEvent() override {}
 
   // Implementing pure virtual functions from CanvasRenderingContext.
   scoped_refptr<StaticBitmapImage> GetImage() override { return nullptr; }
@@ -299,22 +304,21 @@ TEST(BaseRenderingContext2DTest, RecordingLimits) {
   const MemoryManagedPaintRecorder* initial_recorder = context->Recorder();
   EXPECT_NE(initial_recorder, nullptr);
   EXPECT_EQ(context->max_recorded_op_bytes(),
-            static_cast<size_t>(features::kMaxRecordedOpKB.Get()) * 1024);
+            BaseRenderingContext2D::kMaxRecordedOpBytes);
   EXPECT_EQ(context->max_pinned_image_bytes(),
-            static_cast<size_t>(features::kMaxPinnedImageKB.Get()) * 1024);
+            BaseRenderingContext2D::kMaxPinnedImageBytes);
 
   context->ConfigureRecorder(gfx::Size(300, 300), /*is_graphite=*/true);
   EXPECT_EQ(context->Recorder(), initial_recorder);
-  EXPECT_EQ(
-      context->max_recorded_op_bytes(),
-      static_cast<size_t>(features::kMaxRecordedOpGraphiteKB.Get()) * 1024);
+  EXPECT_EQ(context->max_recorded_op_bytes(),
+            BaseRenderingContext2D::kMaxRecordedOpGraphiteBytes);
   EXPECT_EQ(context->max_pinned_image_bytes(),
-            static_cast<size_t>(features::kMaxPinnedImageKB.Get()) * 1024);
+            BaseRenderingContext2D::kMaxPinnedImageBytes);
 
   context->ConfigureRecorder(gfx::Size(300, 300), /*is_graphite=*/false);
   EXPECT_EQ(context->Recorder(), initial_recorder);
   EXPECT_EQ(context->max_recorded_op_bytes(),
-            static_cast<size_t>(features::kMaxRecordedOpKB.Get()) * 1024);
+            BaseRenderingContext2D::kMaxRecordedOpBytes);
 }
 
 TEST(BaseRenderingContext2DTest, FlushIfRecordingLimitExceeded) {
@@ -426,17 +430,19 @@ class BaseRenderingContext2DSharedImageTest : public testing::Test {
           gpu::SHARED_IMAGE_USAGE_SCANOUT) {
     auto* context = MakeGarbageCollected<TestRenderingContext2D>(
         scope, CanvasContextCreationAttributesCore(), kSize);
-    context->CreateSharedImageProvider(raster_mode, shared_image_usage_flags);
+    context->CreateSharedImagePool(raster_mode, shared_image_usage_flags);
     return context;
+  }
+
+  TestRenderingContext2D* CreateSingleBufferedContext(V8TestingScope& scope) {
+    return CreateBackedContext(
+        scope, RasterMode::kGPU,
+        gpu::SHARED_IMAGE_USAGE_DISPLAY_READ | gpu::SHARED_IMAGE_USAGE_SCANOUT |
+            gpu::SHARED_IMAGE_USAGE_CONCURRENT_READ_WRITE);
   }
 
   gpu::SyncToken GetSyncToken(const ExportedCanvasResource* resource) {
     return resource->GetSyncTokenForTesting();
-  }
-
-  void EnsureResourceRecycled(
-      scoped_refptr<ExportedCanvasResource>&& resource) {
-    resource.reset();
   }
 
   test::TaskEnvironment task_environment_{
@@ -463,6 +469,41 @@ TEST_F(BaseRenderingContext2DSharedImageTest, UnacceleratedOverlay) {
   // We do not support single buffering for unaccelerated low latency canvas.
   EXPECT_FALSE(
       shared_image->usage().Has(gpu::SHARED_IMAGE_USAGE_CONCURRENT_READ_WRITE));
+}
+
+TEST_F(BaseRenderingContext2DSharedImageTest,
+       UnacceleratedSharedImageRemainsInvalidAfterSharedGpuContextRecreation) {
+  V8TestingScope scope;
+  auto* context = CreateBackedContext(scope, RasterMode::kCPU);
+  ASSERT_TRUE(context->IsBackingValid());
+
+  // Hold onto an exported resource ref so that a subsequent
+  // PaintRenderingResultsToResource() would have to allocate a new resource if
+  // the backing were treated as valid.
+  auto held_resource = context->PaintRenderingResultsToResource(
+      kBackBuffer, FlushReason::kOther);
+  ASSERT_TRUE(held_resource);
+
+  context->fillRect(0, 0, 1, 1);
+  context->FlushCanvasForTesting();
+
+  // Recreate SharedGpuContext's context provider while the existing backing has
+  // not yet been reset.
+  SharedGpuContext::Reset();
+  auto new_context_provider = viz::TestContextProvider::CreateRaster();
+  InitializeSharedGpuContext(new_context_provider.get());
+
+  EXPECT_FALSE(context->IsBackingValid());
+
+  // Flushing software raster must not cause the backing to appear valid again.
+  context->fillRect(1, 1, 1, 1);
+  context->FlushCanvasForTesting();
+
+  EXPECT_FALSE(context->IsBackingValid());
+  EXPECT_FALSE(context->PaintRenderingResultsToResource(kBackBuffer,
+                                                        FlushReason::kOther));
+
+  SharedGpuContext::Reset();
 }
 
 TEST_F(BaseRenderingContext2DSharedImageTest, ResourceRecyclingViaSnapshot) {
@@ -506,13 +547,13 @@ TEST_F(BaseRenderingContext2DSharedImageTest, AllocatedBufferSizeAccelerated) {
 #if BUILDFLAG(IS_MAC)
 // RGBA_8888 IOSurfaces cannot be imported by ANGLE's Vulkan backend or
 // consumed by the VideoToolbox encoder, so the canvas must be BGRA_8888 when
-// MACOS_VIDEO_TOOLBOX is set. A standalone OffscreenCanvas sets
-// MACOS_VIDEO_TOOLBOX without SCANOUT.
+// VIDEO_ENCODE_ACCELERATOR is set. A standalone OffscreenCanvas sets
+// VIDEO_ENCODE_ACCELERATOR without SCANOUT.
 TEST_F(BaseRenderingContext2DSharedImageTest,
-       AcceleratedMacOSVideoToolboxUsesBGRA) {
+       AcceleratedVideoEncodeAcceleratorUsesBGRA) {
   V8TestingScope scope;
 
-  // Baseline: with neither SCANOUT nor MACOS_VIDEO_TOOLBOX the accelerated
+  // Baseline: with neither SCANOUT nor VIDEO_ENCODE_ACCELERATOR the accelerated
   // canvas stays RGBA_8888.
   {
     auto* context = CreateBackedContext(scope, RasterMode::kGPU,
@@ -527,19 +568,19 @@ TEST_F(BaseRenderingContext2DSharedImageTest,
     ASSERT_TRUE(shared_image);
     EXPECT_FALSE(shared_image->usage().HasAny(
         gpu::SHARED_IMAGE_USAGE_SCANOUT |
-        gpu::SHARED_IMAGE_USAGE_MACOS_VIDEO_TOOLBOX));
+        gpu::SHARED_IMAGE_USAGE_VIDEO_ENCODE_ACCELERATOR));
     EXPECT_EQ(shared_image->format(), viz::SinglePlaneFormat::kRGBA_8888);
   }
 
-  // Under kWebRtcMacSharedImageEncode, MACOS_VIDEO_TOOLBOX alone flips the
-  // format to BGRA_8888.
+  // Under kWebRtcMacSharedImageEncode, VIDEO_ENCODE_ACCELERATOR alone flips
+  // the format to BGRA_8888.
   {
     base::test::ScopedFeatureList feature_list(
         features::kWebRtcMacSharedImageEncode);
-    auto* context =
-        CreateBackedContext(scope, RasterMode::kGPU,
-                            gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
-                                gpu::SHARED_IMAGE_USAGE_MACOS_VIDEO_TOOLBOX);
+    auto* context = CreateBackedContext(
+        scope, RasterMode::kGPU,
+        gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
+            gpu::SHARED_IMAGE_USAGE_VIDEO_ENCODE_ACCELERATOR);
     ASSERT_TRUE(context->IsBackingValid());
     EXPECT_TRUE(context->Is2DCanvasAccelerated());
 
@@ -549,19 +590,19 @@ TEST_F(BaseRenderingContext2DSharedImageTest,
     auto shared_image = resource->GetSharedImageForTesting();
     ASSERT_TRUE(shared_image);
     EXPECT_FALSE(shared_image->usage().Has(gpu::SHARED_IMAGE_USAGE_SCANOUT));
-    EXPECT_TRUE(
-        shared_image->usage().Has(gpu::SHARED_IMAGE_USAGE_MACOS_VIDEO_TOOLBOX));
+    EXPECT_TRUE(shared_image->usage().Has(
+        gpu::SHARED_IMAGE_USAGE_VIDEO_ENCODE_ACCELERATOR));
     EXPECT_EQ(shared_image->format(), viz::SinglePlaneFormat::kBGRA_8888);
   }
 
-  // Without the feature, MACOS_VIDEO_TOOLBOX does not change the format.
+  // Without the feature, VIDEO_ENCODE_ACCELERATOR does not change the format.
   {
     base::test::ScopedFeatureList feature_list;
     feature_list.InitAndDisableFeature(features::kWebRtcMacSharedImageEncode);
-    auto* context =
-        CreateBackedContext(scope, RasterMode::kGPU,
-                            gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
-                                gpu::SHARED_IMAGE_USAGE_MACOS_VIDEO_TOOLBOX);
+    auto* context = CreateBackedContext(
+        scope, RasterMode::kGPU,
+        gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
+            gpu::SHARED_IMAGE_USAGE_VIDEO_ENCODE_ACCELERATOR);
     ASSERT_TRUE(context->IsBackingValid());
     EXPECT_TRUE(context->Is2DCanvasAccelerated());
 
@@ -646,7 +687,8 @@ TEST_P(BaseRenderingContext2DSharedImageSyncTokenTest,
   }
   auto old_shared_image = resource->GetSharedImageForTesting();
 
-  EnsureResourceRecycled(std::move(resource));
+  // Trigger resource recycling.
+  resource.reset();
 
   context->fillRect(0, 0, 1, 1);
   auto resource_again = context->PaintRenderingResultsToResource(
@@ -660,130 +702,398 @@ TEST_P(BaseRenderingContext2DSharedImageSyncTokenTest,
   }
 }
 
-TEST_P(BaseRenderingContext2DSharedImageSyncTokenTest, UnusedResources) {
-  base::test::ScopedFeatureList feature_list{kCanvas2DReclaimUnusedResources};
+TEST_F(BaseRenderingContext2DSharedImageTest,
+       SingleBufferedSnapshotDoesNotSupportConcurrentReadWrite) {
   V8TestingScope scope;
-  auto* context = CreateBackedContext(scope, RasterMode::kGPU);
+  TestRenderingContext2D* context = CreateSingleBufferedContext(scope);
+  ASSERT_TRUE(context->IsSingleBuffered());
 
-  auto resource = context->PaintRenderingResultsToResource(kBackBuffer,
-                                                           FlushReason::kOther);
-  context->fillRect(0, 0, 1, 1);
-  auto new_resource = context->PaintRenderingResultsToResource(
-      kBackBuffer, FlushReason::kOther);
-  ASSERT_NE(resource, new_resource);
+  // Single buffered canvas supports concurrent read/write, allowing scanout
+  // while the canvas is drawn to.
+  scoped_refptr<ExportedCanvasResource> resource =
+      context->PaintRenderingResultsToResource(kBackBuffer,
+                                               FlushReason::kOther);
+  ASSERT_TRUE(resource);
+  scoped_refptr<gpu::ClientSharedImage> resource_si =
+      resource->GetSharedImageForTesting();
+  ASSERT_TRUE(resource_si);
+  EXPECT_TRUE(resource_si->usage().HasAll(
+      gpu::SHARED_IMAGE_USAGE_CONCURRENT_READ_WRITE |
+      gpu::SHARED_IMAGE_USAGE_SCANOUT));
 
-  if (base::FeatureList::IsEnabled(
-          ::features::kUseAutomaticSyncTokenManagement)) {
-    EXPECT_FALSE(GetSyncToken(resource.get()).HasData());
-    EXPECT_FALSE(GetSyncToken(new_resource.get()).HasData());
-  } else {
-    ASSERT_NE(GetSyncToken(resource.get()), GetSyncToken(new_resource.get()));
-  }
-
-  EXPECT_FALSE(context->UnusedResourcesReclaimTimerIsRunningForTesting());
-  EnsureResourceRecycled(std::move(resource));
-  // The reclaim task has been posted.
-  EXPECT_TRUE(context->UnusedResourcesReclaimTimerIsRunningForTesting());
-
-  // There is a ready-to-reuse resource.
-  EXPECT_TRUE(context->HasUnusedResourcesForTesting());
-  task_environment_.FastForwardBy(
-      Canvas2DResourceProvider::kUnusedResourceExpirationTime);
-  // The resource is freed, don't repost the task.
-  EXPECT_FALSE(context->HasUnusedResourcesForTesting());
-  EXPECT_FALSE(context->UnusedResourcesReclaimTimerIsRunningForTesting());
+  // Single buffered snapshots do not support concurrent read/write because they
+  // are never re-written to.
+  scoped_refptr<StaticBitmapImage> snapshot =
+      context->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_TRUE(snapshot);
+  scoped_refptr<gpu::ClientSharedImage> snapshot_si =
+      snapshot->GetSharedImage();
+  ASSERT_TRUE(snapshot_si);
+  EXPECT_TRUE(snapshot_si->usage().Has(gpu::SHARED_IMAGE_USAGE_SCANOUT));
+  EXPECT_FALSE(
+      snapshot_si->usage().Has(gpu::SHARED_IMAGE_USAGE_CONCURRENT_READ_WRITE));
 }
 
-TEST_P(BaseRenderingContext2DSharedImageSyncTokenTest,
-       DontReclaimUnusedResourcesWhenFeatureIsDisabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(kCanvas2DReclaimUnusedResources);
+TEST_F(BaseRenderingContext2DSharedImageTest,
+       SingleBufferedSnapshotsAreCloned) {
   V8TestingScope scope;
-  auto* context = CreateBackedContext(scope, RasterMode::kGPU);
+  TestRenderingContext2D* context = CreateSingleBufferedContext(scope);
+  ASSERT_TRUE(context->IsSingleBuffered());
 
-  auto resource = context->PaintRenderingResultsToResource(kBackBuffer,
-                                                           FlushReason::kOther);
+  // Generate a first single-buffered frame.
+  scoped_refptr<ExportedCanvasResource> resource1 =
+      context->PaintRenderingResultsToResource(kBackBuffer,
+                                               FlushReason::kOther);
+  ASSERT_TRUE(resource1);
+  scoped_refptr<gpu::ClientSharedImage> resource1_si =
+      resource1->GetSharedImageForTesting();
+  ASSERT_TRUE(resource1_si);
+
+  // Taking a snapshot clones the frame.
+  scoped_refptr<StaticBitmapImage> snapshot1 =
+      context->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_TRUE(snapshot1);
+  scoped_refptr<gpu::ClientSharedImage> snapshot1_si =
+      snapshot1->GetSharedImage();
+  ASSERT_TRUE(snapshot1_si);
+  EXPECT_NE(snapshot1_si, resource1_si);
+
+  // The second frame reuses the same single buffered image.
   context->fillRect(0, 0, 1, 1);
-  auto new_resource = context->PaintRenderingResultsToResource(
-      kBackBuffer, FlushReason::kOther);
-  ASSERT_NE(resource, new_resource);
-  if (base::FeatureList::IsEnabled(
-          ::features::kUseAutomaticSyncTokenManagement)) {
-    EXPECT_FALSE(GetSyncToken(resource.get()).HasData());
-    EXPECT_FALSE(GetSyncToken(new_resource.get()).HasData());
-  } else {
-    ASSERT_NE(GetSyncToken(resource.get()), GetSyncToken(new_resource.get()));
-  }
-  EXPECT_FALSE(context->UnusedResourcesReclaimTimerIsRunningForTesting());
-  EnsureResourceRecycled(std::move(resource));
-  // There is a ready-to-reuse resource.
-  EXPECT_TRUE(context->HasUnusedResourcesForTesting());
-  // No task posted.
-  EXPECT_FALSE(context->UnusedResourcesReclaimTimerIsRunningForTesting());
+  scoped_refptr<ExportedCanvasResource> resource2 =
+      context->PaintRenderingResultsToResource(kBackBuffer,
+                                               FlushReason::kOther);
+  ASSERT_TRUE(resource2);
+  EXPECT_EQ(resource2->GetSharedImageForTesting(), resource1_si);
+
+  // A second snapshot produces another distinct clone.
+  scoped_refptr<StaticBitmapImage> snapshot2 =
+      context->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_TRUE(snapshot2);
+  EXPECT_NE(snapshot2->GetSharedImage(), resource1_si);
+  EXPECT_NE(snapshot2->GetSharedImage(), snapshot1_si);
 }
 
-TEST_P(BaseRenderingContext2DSharedImageSyncTokenTest,
-       UnusedResourcesAreNotCollectedWhenYoung) {
-  base::test::ScopedFeatureList feature_list{kCanvas2DReclaimUnusedResources};
+TEST_F(BaseRenderingContext2DSharedImageTest,
+       SingleBufferedSnapshotsAreCached) {
+  V8TestingScope scope;
+  TestRenderingContext2D* context = CreateSingleBufferedContext(scope);
+  ASSERT_TRUE(context->IsSingleBuffered());
+
+  // Take a first snapshot.
+  scoped_refptr<StaticBitmapImage> snapshot1 =
+      context->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_TRUE(snapshot1);
+  scoped_refptr<gpu::ClientSharedImage> snapshot1_si =
+      snapshot1->GetSharedImage();
+  ASSERT_TRUE(snapshot1_si);
+
+  // Taking another snapshot without drawing returns the same cached image.
+  scoped_refptr<StaticBitmapImage> snapshot1_repeat =
+      context->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_TRUE(snapshot1_repeat);
+  EXPECT_EQ(snapshot1_repeat->GetSharedImage(), snapshot1_si);
+
+  // Taking a snapshot after drawing produces another distinct image.
+  context->fillRect(0, 0, 1, 1);
+  scoped_refptr<StaticBitmapImage> snapshot2 =
+      context->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_TRUE(snapshot2);
+  EXPECT_NE(snapshot2->GetSharedImage(), snapshot1_si);
+}
+
+TEST_F(BaseRenderingContext2DSharedImageTest,
+       SingleBufferedSnapshotReturnsNullOnContextLoss) {
+  V8TestingScope scope;
+  TestRenderingContext2D* context = CreateSingleBufferedContext(scope);
+
+  test_context_provider_->GetTestRasterInterface()->LoseContextCHROMIUM(
+      GL_GUILTY_CONTEXT_RESET_ARB, GL_INNOCENT_CONTEXT_RESET_ARB);
+  EXPECT_EQ(context->Snapshot(), nullptr);
+}
+
+TEST_F(BaseRenderingContext2DSharedImageTest,
+       LostExportedResourceIsReplacedOnDraw) {
   V8TestingScope scope;
   auto* context = CreateBackedContext(scope, RasterMode::kGPU);
+  ASSERT_TRUE(context->IsBackingValid());
 
+  auto resource1 = context->PaintRenderingResultsToResource(
+      kBackBuffer, FlushReason::kOther);
+  ASSERT_TRUE(resource1);
+  auto shared_image1 = resource1->GetSharedImageForTesting();
+
+  // Report `resource1` as lost and drop the sole external ref so the context
+  // holds the only remaining ref to the resource.
+  resource1->EndDisplayCompositorAccess(gpu::SyncToken(), /*is_lost=*/true);
+  resource1.reset();
+  EXPECT_FALSE(context->HasUnusedResourcesForTesting());
+
+  // The next draw must still replace the lost target buffer rather than
+  // reusing it in place, and must not recycle the lost resource into the pool.
+  context->fillRect(0, 0, 1, 1);
+  auto resource2 = context->PaintRenderingResultsToResource(
+      kBackBuffer, FlushReason::kOther);
+  ASSERT_TRUE(resource2);
+  EXPECT_NE(resource2->GetSharedImageForTesting(), shared_image1);
+  EXPECT_FALSE(context->HasUnusedResourcesForTesting());
+}
+
+TEST_F(BaseRenderingContext2DSharedImageTest,
+       LostExportedResourcePreventsSecondExportFromRecycling) {
+  V8TestingScope scope;
+  auto* context = CreateBackedContext(scope, RasterMode::kGPU);
+  ASSERT_TRUE(context->IsBackingValid());
+
+  // Export the same frame twice without drawing in between so both exports
+  // share the underlying resource.
+  auto resource1a = context->PaintRenderingResultsToResource(
+      kBackBuffer, FlushReason::kOther);
+  auto resource1b = context->PaintRenderingResultsToResource(
+      kBackBuffer, FlushReason::kOther);
+  ASSERT_TRUE(resource1a);
+  ASSERT_TRUE(resource1b);
+  ASSERT_EQ(resource1a->GetSharedImageForTesting(),
+            resource1b->GetSharedImageForTesting());
+
+  // Draw to trigger copy-on-write so `resource1a` and `resource1b` are the
+  // only remaining refs to the original resource.
+  context->fillRect(0, 0, 1, 1);
+  context->FlushCanvasForTesting();
+
+  // Lose `resource1a`, then release `resource1b` cleanly as the final ref.
+  // The original resource must not be recycled.
+  resource1a->EndDisplayCompositorAccess(gpu::SyncToken(), /*is_lost=*/true);
+  resource1a.reset();
+  EXPECT_FALSE(context->HasUnusedResourcesForTesting());
+
+  resource1b->EndDisplayCompositorAccess(gpu::SyncToken(), /*is_lost=*/false);
+  resource1b.reset();
+  EXPECT_FALSE(context->HasUnusedResourcesForTesting());
+}
+
+TEST_F(BaseRenderingContext2DSharedImageTest,
+       LostExportedResourcePreventsSnapshotFromRecycling) {
+  V8TestingScope scope;
+  auto* context = CreateBackedContext(scope, RasterMode::kGPU);
+  ASSERT_TRUE(context->IsBackingValid());
+
+  // Create a snapshot and an exported resource sharing the same underlying
+  // resource.
+  auto snapshot = context->PaintRenderingResultsToSnapshot(kBackBuffer);
   auto resource = context->PaintRenderingResultsToResource(kBackBuffer,
                                                            FlushReason::kOther);
+  ASSERT_TRUE(snapshot);
+  ASSERT_TRUE(resource);
+  ASSERT_EQ(snapshot->GetSharedImage(), resource->GetSharedImageForTesting());
+
+  // Draw to trigger copy-on-write so `snapshot` and `resource` are the only
+  // remaining refs to the original resource.
   context->fillRect(0, 0, 1, 1);
-  auto new_resource = context->PaintRenderingResultsToResource(
+  context->FlushCanvasForTesting();
+
+  // Lose `resource` while `snapshot` still holds a ref, then drop `snapshot`
+  // as the final ref (whose MailboxRef release callback runs with
+  // `is_lost=false`). The resource must not be recycled.
+  resource->EndDisplayCompositorAccess(gpu::SyncToken(), /*is_lost=*/true);
+  resource.reset();
+  EXPECT_FALSE(context->HasUnusedResourcesForTesting());
+
+  snapshot.reset();
+  EXPECT_FALSE(context->HasUnusedResourcesForTesting());
+}
+
+TEST_F(BaseRenderingContext2DSharedImageTest,
+       LostExportedResourceIsReplacedOnUnacceleratedOverlayDraw) {
+  V8TestingScope scope;
+  auto* context = CreateBackedContext(scope, RasterMode::kCPU);
+  ASSERT_TRUE(context->IsBackingValid());
+  EXPECT_FALSE(context->Is2DCanvasAccelerated());
+
+  auto resource1 = context->PaintRenderingResultsToResource(
       kBackBuffer, FlushReason::kOther);
-  ASSERT_NE(resource, new_resource);
-  if (base::FeatureList::IsEnabled(
-          ::features::kUseAutomaticSyncTokenManagement)) {
-    EXPECT_FALSE(GetSyncToken(resource.get()).HasData());
-    EXPECT_FALSE(GetSyncToken(new_resource.get()).HasData());
-  } else {
-    ASSERT_NE(GetSyncToken(resource.get()), GetSyncToken(new_resource.get()));
-  }
-  EXPECT_FALSE(context->UnusedResourcesReclaimTimerIsRunningForTesting());
-  EnsureResourceRecycled(std::move(resource));
-  EXPECT_TRUE(context->UnusedResourcesReclaimTimerIsRunningForTesting());
+  ASSERT_TRUE(resource1);
+  auto shared_image1 = resource1->GetSharedImageForTesting();
 
-  // There is a ready-to-reuse resource.
+  // Report `resource1` as lost and drop the sole external ref so the context
+  // holds the only remaining ref to the resource.
+  resource1->EndDisplayCompositorAccess(gpu::SyncToken(), /*is_lost=*/true);
+  resource1.reset();
+  EXPECT_FALSE(context->HasUnusedResourcesForTesting());
+
+  // The next draw and export must replace the lost resource in
+  // `EndWriteAccess()` even though the context holds the only ref.
+  context->fillRect(0, 0, 1, 1);
+  auto resource2 = context->PaintRenderingResultsToResource(
+      kBackBuffer, FlushReason::kOther);
+  ASSERT_TRUE(resource2);
+  EXPECT_NE(resource2->GetSharedImageForTesting(), shared_image1);
+  EXPECT_FALSE(context->HasUnusedResourcesForTesting());
+}
+
+TEST(BaseRenderingContext2DTest,
+     SoftwareCompositorLostExportedResourceIsNotRecycled) {
+  test::TaskEnvironment task_environment;
+  ScopedTestingPlatformSupport<GpuCompositingTestPlatform> platform;
+  platform->SetGpuCompositingDisabled(true);
+  SharedGpuContext::SetSharedImageInterfaceProviderForTesting(
+      TestWebGraphicsSharedImageInterfaceProvider::Create());
+  base::ScopedClosureRunner reset_shared_gpu_context(
+      base::BindOnce(&SharedGpuContext::Reset));
+
+  V8TestingScope scope;
+  constexpr gfx::Size kSize(10, 10);
+  auto* context = MakeGarbageCollected<TestRenderingContext2D>(
+      scope, CanvasContextCreationAttributesCore(), kSize);
+  context->CreateSharedImagePoolForSoftwareCompositor();
+  ASSERT_TRUE(context->IsBackingValid());
+  EXPECT_FALSE(context->Is2DCanvasAccelerated());
+
+  // A cleanly released software-compositor export is recycled into the pool.
+  auto resource1 = context->PaintRenderingResultsToResource(
+      kBackBuffer, FlushReason::kOther);
+  ASSERT_TRUE(resource1);
+  auto shared_image1 = resource1->GetSharedImageForTesting();
+  resource1->EndDisplayCompositorAccess(gpu::SyncToken(), /*is_lost=*/false);
+  resource1.reset();
   EXPECT_TRUE(context->HasUnusedResourcesForTesting());
-  task_environment_.FastForwardBy(
-      Canvas2DResourceProvider::kUnusedResourceExpirationTime -
-      base::Seconds(1));
-  // The reclaim task hasn't run yet.
-  EXPECT_TRUE(context->UnusedResourcesReclaimTimerIsRunningForTesting());
+
+  // Next export reuses the recycled resource.
+  auto resource2 = context->PaintRenderingResultsToResource(
+      kBackBuffer, FlushReason::kOther);
+  ASSERT_TRUE(resource2);
+  EXPECT_EQ(resource2->GetSharedImageForTesting(), shared_image1);
+  EXPECT_FALSE(context->HasUnusedResourcesForTesting());
+
+  // Reporting the export as lost prevents recycling and forces a fresh
+  // resource on the next export.
+  resource2->EndDisplayCompositorAccess(gpu::SyncToken(), /*is_lost=*/true);
+  resource2.reset();
+  EXPECT_FALSE(context->HasUnusedResourcesForTesting());
+
+  auto resource3 = context->PaintRenderingResultsToResource(
+      kBackBuffer, FlushReason::kOther);
+  ASSERT_TRUE(resource3);
+  EXPECT_NE(resource3->GetSharedImageForTesting(), shared_image1);
+}
+
+// Tests that consecutive software snapshots reuse `PaintImage::ContentId` and
+// retain the non-zero `SkImage::uniqueID()` when unmodified.
+TEST(BaseRenderingContext2DTest,
+     SoftwareSnapshotReusesContentIdWhenUnmodified) {
+  test::TaskEnvironment task_environment;
+  V8TestingScope scope;
+  constexpr gfx::Size kSize(10, 10);
+
+  auto* context = MakeGarbageCollected<TestRenderingContext2D>(
+      scope, CanvasContextCreationAttributesCore(), kSize);
+  context->CreateSoftwareSurface();
+  EXPECT_EQ(context->GetSwSnapshotSkImageIdForTesting(), 0u);
+
+  scoped_refptr<StaticBitmapImage> snapshot1 = context->Snapshot();
+  ASSERT_TRUE(snapshot1);
+  sk_sp<SkImage> sk_image1 =
+      snapshot1->PaintImageForCurrentFrame().GetSwSkImage();
+  ASSERT_TRUE(sk_image1);
+  EXPECT_NE(sk_image1->uniqueID(), 0u);
+  EXPECT_EQ(context->GetSwSnapshotSkImageIdForTesting(), sk_image1->uniqueID());
+
+  scoped_refptr<StaticBitmapImage> snapshot2 = context->Snapshot();
+  ASSERT_TRUE(snapshot2);
+  EXPECT_EQ(context->GetSwSnapshotSkImageIdForTesting(), sk_image1->uniqueID());
+  EXPECT_EQ(snapshot2->PaintImageForCurrentFrame().GetContentIdForFrame(0u),
+            snapshot1->PaintImageForCurrentFrame().GetContentIdForFrame(0u));
+}
+
+// Tests that rasterizing a PaintRecord to the software surface resets the
+// remembered `SkImage::uniqueID()` to `0u` and mints a new
+// `PaintImage::ContentId` on the next snapshot.
+TEST(BaseRenderingContext2DTest, SoftwareSnapshotResetsSkImageIdOnRaster) {
+  test::TaskEnvironment task_environment;
+  V8TestingScope scope;
+  constexpr gfx::Size kSize(10, 10);
+
+  auto* context = MakeGarbageCollected<TestRenderingContext2D>(
+      scope, CanvasContextCreationAttributesCore(), kSize);
+  context->CreateSoftwareSurface();
+
+  scoped_refptr<StaticBitmapImage> snapshot1 = context->Snapshot();
+  ASSERT_TRUE(snapshot1);
+  ASSERT_NE(context->GetSwSnapshotSkImageIdForTesting(), 0u);
 
   context->fillRect(0, 0, 1, 1);
-  resource = context->PaintRenderingResultsToResource(kBackBuffer,
-                                                      FlushReason::kOther);
-  EXPECT_FALSE(context->HasUnusedResourcesForTesting());
-  context->fillRect(0, 0, 1, 1);
-  new_resource = context->PaintRenderingResultsToResource(kBackBuffer,
-                                                          FlushReason::kOther);
-  ASSERT_NE(resource, new_resource);
-  if (base::FeatureList::IsEnabled(
-          ::features::kUseAutomaticSyncTokenManagement)) {
-    EXPECT_FALSE(GetSyncToken(resource.get()).HasData());
-    EXPECT_FALSE(GetSyncToken(new_resource.get()).HasData());
-  } else {
-    ASSERT_NE(GetSyncToken(resource.get()), GetSyncToken(new_resource.get()));
-  }
+  context->FlushCanvasForTesting();
+  EXPECT_EQ(context->GetSwSnapshotSkImageIdForTesting(), 0u);
 
-  EnsureResourceRecycled(std::move(resource));
-  EXPECT_TRUE(context->HasUnusedResourcesForTesting());
-  task_environment_.FastForwardBy(base::Seconds(1));
+  scoped_refptr<StaticBitmapImage> snapshot2 = context->Snapshot();
+  ASSERT_TRUE(snapshot2);
+  sk_sp<SkImage> sk_image2 =
+      snapshot2->PaintImageForCurrentFrame().GetSwSkImage();
+  ASSERT_TRUE(sk_image2);
+  EXPECT_NE(sk_image2->uniqueID(), 0u);
+  EXPECT_EQ(context->GetSwSnapshotSkImageIdForTesting(), sk_image2->uniqueID());
+  EXPECT_NE(snapshot2->PaintImageForCurrentFrame().GetContentIdForFrame(0u),
+            snapshot1->PaintImageForCurrentFrame().GetContentIdForFrame(0u));
+}
 
-  // Too young, no release yet.
-  EXPECT_TRUE(context->HasUnusedResourcesForTesting());
-  // But re-post the task to free it.
-  EXPECT_TRUE(context->UnusedResourcesReclaimTimerIsRunningForTesting());
+// Tests that writing pixels directly to the software surface resets the
+// remembered `SkImage::uniqueID()` to `0u` and mints a new
+// `PaintImage::ContentId` on the next snapshot.
+TEST(BaseRenderingContext2DTest, SoftwareSnapshotResetsSkImageIdOnWritePixels) {
+  test::TaskEnvironment task_environment;
+  V8TestingScope scope;
+  constexpr gfx::Size kSize(10, 10);
 
-  task_environment_.FastForwardBy(
-      Canvas2DResourceProvider::kUnusedResourceExpirationTime);
-  // Now it's collected.
-  EXPECT_FALSE(context->HasUnusedResourcesForTesting());
-  // And no new task is posted.
-  EXPECT_FALSE(context->UnusedResourcesReclaimTimerIsRunningForTesting());
+  auto* context = MakeGarbageCollected<TestRenderingContext2D>(
+      scope, CanvasContextCreationAttributesCore(), kSize);
+  context->CreateSoftwareSurface();
+
+  scoped_refptr<StaticBitmapImage> snapshot1 = context->Snapshot();
+  ASSERT_TRUE(snapshot1);
+  ASSERT_NE(context->GetSwSnapshotSkImageIdForTesting(), 0u);
+
+  constexpr uint32_t kPixel = 0xFF00FF00u;
+  ASSERT_TRUE(context->WritePixelsToBacking(SkImageInfo::MakeN32Premul(1, 1),
+                                            &kPixel, sizeof(kPixel), 0, 0));
+  EXPECT_EQ(context->GetSwSnapshotSkImageIdForTesting(), 0u);
+
+  scoped_refptr<StaticBitmapImage> snapshot2 = context->Snapshot();
+  ASSERT_TRUE(snapshot2);
+  sk_sp<SkImage> sk_image2 =
+      snapshot2->PaintImageForCurrentFrame().GetSwSkImage();
+  ASSERT_TRUE(sk_image2);
+  EXPECT_NE(sk_image2->uniqueID(), 0u);
+  EXPECT_EQ(context->GetSwSnapshotSkImageIdForTesting(), sk_image2->uniqueID());
+  EXPECT_NE(snapshot2->PaintImageForCurrentFrame().GetContentIdForFrame(0u),
+            snapshot1->PaintImageForCurrentFrame().GetContentIdForFrame(0u));
+}
+
+TEST(BaseRenderingContext2DTest, SubnormalFloatsDisabledDuringSoftwareRaster) {
+  test::TaskEnvironment task_environment;
+  V8TestingScope scope;
+  const gfx::Size kSize(10, 10);
+  auto* context = MakeGarbageCollected<TestRenderingContext2D>(
+      scope, CanvasContextCreationAttributesCore(), kSize);
+  context->CreateSoftwareSurface();
+  ASSERT_TRUE(context->HasBacking());
+
+  auto generator = sk_make_sp<cc::FakePaintImageGenerator>(
+      SkImageInfo::MakeN32Premul(10, 10), base::BindLambdaForTesting([]() {
+        EXPECT_TRUE(cc::ScopedSubnormalFloatDisabler::
+                        IsUnsupportedOrActiveForTesting());
+      }));
+  PaintImage paint_image = PaintImageBuilder::WithDefault()
+                               .set_id(PaintImage::GetNextId())
+                               .set_paint_image_generator(generator)
+                               .TakePaintImage();
+  context->GetOrCreatePaintCanvas()->drawImage(paint_image, 0, 0,
+                                               SkSamplingOptions(), nullptr);
+  ASSERT_TRUE(
+      cc::ScopedSubnormalFloatDisabler::IsUnsupportedOrInactiveForTesting());
+  context->FlushCanvasForTesting(FlushReason::kOther);
+  EXPECT_EQ(generator->frames_decoded().size(), 1u);
+  EXPECT_TRUE(
+      cc::ScopedSubnormalFloatDisabler::IsUnsupportedOrInactiveForTesting());
 }
 
 }  // namespace

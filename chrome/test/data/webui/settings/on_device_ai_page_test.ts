@@ -6,15 +6,18 @@ import 'chrome://settings/lazy_load.js';
 import 'chrome://settings/settings.js';
 
 import {webUIListenerCallback} from 'chrome://resources/js/cr.js';
-import type {SettingsOnDeviceAiPageElement} from 'chrome://settings/lazy_load.js';
-import {OnDeviceAiBrowserProxyImpl} from 'chrome://settings/lazy_load.js';
+import type {SettingsOnDeviceAiPageElement, SettingsOnDeviceAiPageEntryElement} from 'chrome://settings/lazy_load.js';
+import {OnDeviceAiBrowserProxyImpl, OnDeviceModelCategory, OnDeviceModelStatus} from 'chrome://settings/lazy_load.js';
 import {loadTimeData, OpenWindowProxyImpl, PrefsBrowserProxy, PrefService, resetRouterForTesting} from 'chrome://settings/settings.js';
-import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {assertDeepEquals, assertEquals, assertFalse, assertNull, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {TestOpenWindowProxy} from 'chrome://webui-test/test_open_window_proxy.js';
-import {isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
+import {eventToPromise, isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
+import {createAsrCapability, createGemmaCapability} from './on_device_ai_page_test_util.js';
 import {TestOnDeviceAiBrowserProxy} from './test_on_device_ai_browser_proxy.js';
 import {TestPrefsBrowserProxy} from './test_prefs_browser_proxy.js';
+
+const ON_DEVICE_AI_PREF_KEY = 'synthetic.settings.on_device_ai_enabled';
 
 suite('OnDeviceAiPage', function() {
   let testBrowserProxy: TestOnDeviceAiBrowserProxy;
@@ -25,7 +28,35 @@ suite('OnDeviceAiPage', function() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     page = document.createElement('settings-on-device-ai-page');
     document.body.appendChild(page);
-    await testBrowserProxy.whenCalled('getOnDeviceAiEnabled');
+    await Promise.all([
+      testBrowserProxy.whenCalled('getOnDeviceAiEnabled'),
+      testBrowserProxy.whenCalled('getOnDeviceAiCapabilities'),
+    ]);
+    await microtasksFinished();
+  }
+
+  function getModelEntries(): NodeListOf<SettingsOnDeviceAiPageEntryElement> {
+    return page.shadowRoot.querySelectorAll('settings-on-device-ai-page-entry');
+  }
+
+  function getDeleteButton(index: number): HTMLElement {
+    const deleteButton =
+        getModelEntries()[index]!.shadowRoot.querySelector<HTMLElement>(
+            '#delete');
+    assertTrue(!!deleteButton);
+    return deleteButton;
+  }
+
+  function clickDeleteButton(index: number) {
+    getDeleteButton(index).click();
+  }
+
+  async function search(searchTerm: string) {
+    const subpage = page.shadowRoot.querySelector('settings-subpage');
+    assertTrue(!!subpage);
+    const searchField = subpage.shadowRoot.querySelector('cr-search-field');
+    assertTrue(!!searchField);
+    searchField.setValue(searchTerm);
     await microtasksFinished();
   }
 
@@ -56,16 +87,124 @@ suite('OnDeviceAiPage', function() {
     assertTrue(isVisible(page.$.onDeviceAiToggle));
     assertTrue(page.$.onDeviceAiToggle.checked);
 
-    page.$.onDeviceAiToggle.click();
+    // Turning off requires confirmation: the toggle flips visually, but
+    // nothing is committed until the dialog is confirmed.
+    page.$.onDeviceAiToggle.$.control.click();
     await microtasksFinished();
     assertFalse(page.$.onDeviceAiToggle.checked);
-    assertFalse(await testBrowserProxy.whenCalled('setOnDeviceAiEnabled'));
+    assertEquals(0, testBrowserProxy.getCallCount('setOnDeviceAiEnabled'));
+    assertTrue(PrefService.getInstance()
+                   .getPref<boolean>(ON_DEVICE_AI_PREF_KEY)
+                   .value);
 
+    const dialog =
+        page.shadowRoot.querySelector('settings-simple-confirmation-dialog');
+    assertTrue(!!dialog);
+    assertTrue(dialog.$.dialog.open);
+
+    const whenClosed = eventToPromise('close', dialog);
+    dialog.$.confirm.click();
+    await whenClosed;
+    assertFalse(await testBrowserProxy.whenCalled('setOnDeviceAiEnabled'));
+    await microtasksFinished();
+    assertFalse(page.$.onDeviceAiToggle.checked);
+    assertFalse(PrefService.getInstance()
+                    .getPref<boolean>(ON_DEVICE_AI_PREF_KEY)
+                    .value);
+    assertNull(
+        page.shadowRoot.querySelector('settings-simple-confirmation-dialog'));
+
+    // Turning back on does not need confirmation.
     testBrowserProxy.resetResolver('setOnDeviceAiEnabled');
-    page.$.onDeviceAiToggle.click();
+    page.$.onDeviceAiToggle.$.control.click();
     await microtasksFinished();
     assertTrue(page.$.onDeviceAiToggle.checked);
+    assertNull(
+        page.shadowRoot.querySelector('settings-simple-confirmation-dialog'));
     assertTrue(await testBrowserProxy.whenCalled('setOnDeviceAiEnabled'));
+    assertTrue(PrefService.getInstance()
+                   .getPref<boolean>(ON_DEVICE_AI_PREF_KEY)
+                   .value);
+  });
+
+  test('infoSectionAccordion', async function() {
+    assertTrue(page.$.infoCollapse.opened);
+    assertTrue(page.$.infoExpand.expanded);
+
+    // Clicking the expand button collapses and expands without toggling.
+    page.$.infoExpand.click();
+    await microtasksFinished();
+    assertFalse(page.$.infoCollapse.opened);
+    assertFalse(page.$.infoExpand.expanded);
+    assertTrue(page.$.onDeviceAiToggle.checked);
+    assertEquals(0, testBrowserProxy.getCallCount('setOnDeviceAiEnabled'));
+
+    page.$.infoExpand.click();
+    await microtasksFinished();
+    assertTrue(page.$.infoCollapse.opened);
+    assertTrue(page.$.infoExpand.expanded);
+
+    // Clicking the toggle row outside the switch collapses and expands without
+    // toggling.
+    page.$.onDeviceAiToggle.click();
+    await microtasksFinished();
+    assertFalse(page.$.infoCollapse.opened);
+    assertFalse(page.$.infoExpand.expanded);
+    assertTrue(page.$.onDeviceAiToggle.checked);
+    assertEquals(0, testBrowserProxy.getCallCount('setOnDeviceAiEnabled'));
+
+    page.$.onDeviceAiToggle.click();
+    await microtasksFinished();
+    assertTrue(page.$.infoCollapse.opened);
+    assertTrue(page.$.infoExpand.expanded);
+    assertTrue(page.$.onDeviceAiToggle.checked);
+
+    // Clicking the switch itself does not collapse the info section.
+    page.$.onDeviceAiToggle.$.control.click();
+    await microtasksFinished();
+    assertTrue(page.$.infoCollapse.opened);
+    assertTrue(page.$.infoExpand.expanded);
+    assertFalse(page.$.onDeviceAiToggle.checked);
+  });
+
+  test('turnOffDialogCancelKeepsOnDeviceAiOn', async function() {
+    page.$.onDeviceAiToggle.$.control.click();
+    await microtasksFinished();
+    assertFalse(page.$.onDeviceAiToggle.checked);
+    const dialog =
+        page.shadowRoot.querySelector('settings-simple-confirmation-dialog');
+    assertTrue(!!dialog);
+
+    const whenClosed = eventToPromise('close', dialog);
+    dialog.$.cancel.click();
+    await whenClosed;
+    await microtasksFinished();
+    assertTrue(page.$.onDeviceAiToggle.checked);
+    assertEquals(0, testBrowserProxy.getCallCount('setOnDeviceAiEnabled'));
+    assertTrue(PrefService.getInstance()
+                   .getPref<boolean>(ON_DEVICE_AI_PREF_KEY)
+                   .value);
+    assertNull(
+        page.shadowRoot.querySelector('settings-simple-confirmation-dialog'));
+  });
+
+  test('turnOffDialogEscapeKeepsOnDeviceAiOn', async function() {
+    page.$.onDeviceAiToggle.$.control.click();
+    await microtasksFinished();
+    const dialog =
+        page.shadowRoot.querySelector('settings-simple-confirmation-dialog');
+    assertTrue(!!dialog);
+
+    // Dismissing the dialog (e.g. with the Escape key) cancels the inner
+    // cr-dialog and closes it without confirming.
+    const whenClosed = eventToPromise('close', dialog);
+    dialog.$.dialog.cancel();
+    await whenClosed;
+    await microtasksFinished();
+    assertTrue(page.$.onDeviceAiToggle.checked);
+    assertEquals(0, testBrowserProxy.getCallCount('setOnDeviceAiEnabled'));
+    assertNull(
+        page.shadowRoot.querySelector('settings-simple-confirmation-dialog'));
   });
 
   test('disallowed by policy disables toggle', async function() {
@@ -98,5 +237,363 @@ suite('OnDeviceAiPage', function() {
     });
     await microtasksFinished();
     assertFalse(page.$.onDeviceAiToggle.checked);
+  });
+
+  test('models section shows empty state when no models', function() {
+    assertTrue(isVisible(page.shadowRoot.querySelector('#noModels')));
+    assertFalse(!!page.shadowRoot.querySelector('#modelsList'));
+    assertEquals(0, getModelEntries().length);
+  });
+
+  test('models section lists installed models', async function() {
+    testBrowserProxy.reset();
+    testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse(
+        [createGemmaCapability(), createAsrCapability()]);
+    await createPage();
+
+    assertFalse(!!page.shadowRoot.querySelector('#noModels'));
+    const entries = getModelEntries();
+    assertEquals(2, entries.length);
+    assertDeepEquals(createGemmaCapability(), entries[0]!.capability);
+    assertDeepEquals(createAsrCapability(), entries[1]!.capability);
+  });
+
+  test('models section hides downloadable models', async function() {
+    testBrowserProxy.reset();
+    testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse([
+      createGemmaCapability(),
+      {...createAsrCapability(), status: OnDeviceModelStatus.DOWNLOADABLE},
+    ]);
+    await createPage();
+
+    assertFalse(!!page.shadowRoot.querySelector('#noModels'));
+    const entries = getModelEntries();
+    assertEquals(1, entries.length);
+    assertDeepEquals(createGemmaCapability(), entries[0]!.capability);
+  });
+
+  test(
+      'models section lists downloading and updating models', async function() {
+        const downloadingCapability =
+            createGemmaCapability({status: OnDeviceModelStatus.DOWNLOADING});
+        const updatingCapability =
+            createAsrCapability({status: OnDeviceModelStatus.UPDATING});
+        testBrowserProxy.reset();
+        testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse([
+          downloadingCapability,
+          updatingCapability,
+          createGemmaCapability(
+              {id: 3, status: OnDeviceModelStatus.DOWNLOADABLE}),
+        ]);
+        await createPage();
+
+        assertFalse(!!page.shadowRoot.querySelector('#noModels'));
+        const entries = getModelEntries();
+        assertEquals(2, entries.length);
+        assertDeepEquals(downloadingCapability, entries[0]!.capability);
+        assertDeepEquals(updatingCapability, entries[1]!.capability);
+      });
+
+  test('delete button removes model', async function() {
+    testBrowserProxy.reset();
+    testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse(
+        [createGemmaCapability(), createAsrCapability()]);
+    await createPage();
+    assertEquals(2, getModelEntries().length);
+
+    // Expand the second entry to ensure deleting the first preserves its state.
+    getModelEntries()[1]!.$.expand.click();
+    await microtasksFinished();
+    assertTrue(getModelEntries()[1]!.$.collapse.opened);
+
+    // The browser still lists a deleted model, but no longer as ready.
+    testBrowserProxy.setDeleteOnDeviceAiCapabilityResponse([
+      {...createGemmaCapability(), status: OnDeviceModelStatus.DOWNLOADABLE},
+      createAsrCapability(),
+    ]);
+    clickDeleteButton(0);
+    assertEquals(
+        createGemmaCapability().id,
+        await testBrowserProxy.whenCalled('deleteOnDeviceAiCapability'));
+    await microtasksFinished();
+
+    const entries = getModelEntries();
+    assertEquals(1, entries.length);
+    assertDeepEquals(createAsrCapability(), entries[0]!.capability);
+    assertTrue(entries[0]!.$.collapse.opened);
+  });
+
+  test('deleting last model shows empty state', async function() {
+    testBrowserProxy.reset();
+    testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse(
+        [createGemmaCapability()]);
+    await createPage();
+    assertEquals(1, getModelEntries().length);
+
+    testBrowserProxy.setDeleteOnDeviceAiCapabilityResponse([
+      {...createGemmaCapability(), status: OnDeviceModelStatus.DOWNLOADABLE},
+    ]);
+    clickDeleteButton(0);
+    await testBrowserProxy.whenCalled('deleteOnDeviceAiCapability');
+    await microtasksFinished();
+
+    assertEquals(0, getModelEntries().length);
+    assertTrue(isVisible(page.shadowRoot.querySelector('#noModels')));
+  });
+
+  test('deleting focused model moves focus to next model', async function() {
+    const createThirdModel = () => createGemmaCapability({
+      id: 3,
+      category: OnDeviceModelCategory.PROOFREADING,
+      categoryTitle: 'Proofreading',
+    });
+    testBrowserProxy.reset();
+    testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse([
+      createGemmaCapability({id: 1}),
+      createAsrCapability({id: 2}),
+      createThirdModel(),
+    ]);
+    await createPage();
+
+    testBrowserProxy.setDeleteOnDeviceAiCapabilityResponse([
+      createGemmaCapability({id: 1, status: OnDeviceModelStatus.DOWNLOADABLE}),
+      createAsrCapability({id: 2}),
+      createThirdModel(),
+    ]);
+    const deleteButton = getDeleteButton(0);
+    deleteButton.focus();
+    deleteButton.click();
+    await testBrowserProxy.whenCalled('deleteOnDeviceAiCapability');
+    await microtasksFinished();
+
+    assertEquals(getModelEntries()[0], page.shadowRoot.activeElement);
+  });
+
+  test(
+      'deleting focused last model moves focus to previous model',
+      async function() {
+        testBrowserProxy.reset();
+        testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse(
+            [createGemmaCapability(), createAsrCapability()]);
+        await createPage();
+
+        testBrowserProxy.setDeleteOnDeviceAiCapabilityResponse([
+          createGemmaCapability(),
+          {...createAsrCapability(), status: OnDeviceModelStatus.DOWNLOADABLE},
+        ]);
+        const deleteButton = getDeleteButton(1);
+        deleteButton.focus();
+        deleteButton.click();
+        await testBrowserProxy.whenCalled('deleteOnDeviceAiCapability');
+        await microtasksFinished();
+
+        assertEquals(getModelEntries()[0], page.shadowRoot.activeElement);
+      });
+
+  test('deleting focused only model moves focus to toggle', async function() {
+    testBrowserProxy.reset();
+    testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse(
+        [createGemmaCapability()]);
+    await createPage();
+
+    testBrowserProxy.setDeleteOnDeviceAiCapabilityResponse([
+      {...createGemmaCapability(), status: OnDeviceModelStatus.DOWNLOADABLE},
+    ]);
+    const deleteButton = getDeleteButton(0);
+    deleteButton.focus();
+    deleteButton.click();
+    await testBrowserProxy.whenCalled('deleteOnDeviceAiCapability');
+    await microtasksFinished();
+
+    assertEquals(page.$.onDeviceAiToggle, page.shadowRoot.activeElement);
+  });
+
+  test('deleting unfocused model does not steal focus', async function() {
+    testBrowserProxy.reset();
+    testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse(
+        [createGemmaCapability(), createAsrCapability()]);
+    await createPage();
+
+    testBrowserProxy.setDeleteOnDeviceAiCapabilityResponse([
+      {...createGemmaCapability(), status: OnDeviceModelStatus.DOWNLOADABLE},
+      createAsrCapability(),
+    ]);
+    page.$.onDeviceAiToggle.focus();
+    clickDeleteButton(0);
+    await testBrowserProxy.whenCalled('deleteOnDeviceAiCapability');
+    await microtasksFinished();
+
+    assertEquals(page.$.onDeviceAiToggle, page.shadowRoot.activeElement);
+  });
+
+  test(
+      'deleting focused model keeps focus when row remains in list',
+      async function() {
+        testBrowserProxy.reset();
+        testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse(
+            [createGemmaCapability(), createAsrCapability()]);
+        await createPage();
+
+        testBrowserProxy.setDeleteOnDeviceAiCapabilityResponse(
+            [createGemmaCapability(), createAsrCapability()]);
+        const deleteButton = getDeleteButton(0);
+        deleteButton.focus();
+        deleteButton.click();
+        await testBrowserProxy.whenCalled('deleteOnDeviceAiCapability');
+        await microtasksFinished();
+
+        assertEquals(
+            deleteButton, getModelEntries()[0]!.shadowRoot.activeElement);
+      });
+
+  test('deleting model shows removed toast', async function() {
+    testBrowserProxy.reset();
+    testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse(
+        [createGemmaCapability(), createAsrCapability()]);
+    await createPage();
+    assertFalse(page.$.toast.open);
+
+    testBrowserProxy.setDeleteOnDeviceAiCapabilityResponse([
+      createGemmaCapability(),
+      {...createAsrCapability(), status: OnDeviceModelStatus.DOWNLOADABLE},
+    ]);
+    clickDeleteButton(1);
+    await testBrowserProxy.whenCalled('deleteOnDeviceAiCapability');
+    await microtasksFinished();
+
+    assertTrue(page.$.toast.open);
+    assertEquals(
+        loadTimeData.getStringF(
+            'onDeviceAiModelRemovedToastLabel',
+            createAsrCapability().categoryTitle),
+        page.$.toast.textContent.trim());
+  });
+
+  test('search filters models by category title', async function() {
+    testBrowserProxy.reset();
+    testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse(
+        [createGemmaCapability(), createAsrCapability()]);
+    await createPage();
+
+    await search('general-purpose');
+
+    const entries = getModelEntries();
+    assertEquals(1, entries.length);
+    assertDeepEquals(createGemmaCapability(), entries[0]!.capability);
+  });
+
+  test('search filters models by description', async function() {
+    testBrowserProxy.reset();
+    testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse(
+        [createGemmaCapability(), createAsrCapability()]);
+    await createPage();
+
+    await search('AUDIO');
+
+    const entries = getModelEntries();
+    assertEquals(1, entries.length);
+    assertDeepEquals(createAsrCapability(), entries[0]!.capability);
+  });
+
+  test('search filters models by model name', async function() {
+    testBrowserProxy.reset();
+    testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse(
+        [createGemmaCapability(), createAsrCapability()]);
+    await createPage();
+
+    await search('gemma');
+
+    const entries = getModelEntries();
+    assertEquals(1, entries.length);
+    assertDeepEquals(createGemmaCapability(), entries[0]!.capability);
+  });
+
+  test('search without matches shows no results message', async function() {
+    testBrowserProxy.reset();
+    testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse(
+        [createGemmaCapability(), createAsrCapability()]);
+    await createPage();
+    assertFalse(!!page.shadowRoot.querySelector('#noSearchResults'));
+
+    await search('does not exist');
+
+    assertEquals(0, getModelEntries().length);
+    assertTrue(isVisible(page.shadowRoot.querySelector('#noSearchResults')));
+    assertFalse(!!page.shadowRoot.querySelector('#noModels'));
+  });
+
+  test('search with no models keeps empty state', async function() {
+    await search('gemma');
+
+    assertTrue(isVisible(page.shadowRoot.querySelector('#noModels')));
+    assertFalse(!!page.shadowRoot.querySelector('#noSearchResults'));
+  });
+
+  test('clearing search shows all models', async function() {
+    testBrowserProxy.reset();
+    testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse(
+        [createGemmaCapability(), createAsrCapability()]);
+    await createPage();
+    await search('gemma');
+    assertEquals(1, getModelEntries().length);
+
+    await search('');
+
+    assertEquals(2, getModelEntries().length);
+  });
+
+  test(
+      'deleting one of multiple matching models keeps search filter',
+      async function() {
+        const createSecondMatch = () => createGemmaCapability({
+          id: 3,
+          category: OnDeviceModelCategory.PROOFREADING,
+          categoryTitle: 'Proofreading',
+        });
+        testBrowserProxy.reset();
+        testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse([
+          createGemmaCapability({id: 1}),
+          createAsrCapability({id: 2}),
+          createSecondMatch(),
+        ]);
+        await createPage();
+        await search('gemma');
+        assertEquals(2, getModelEntries().length);
+
+        testBrowserProxy.setDeleteOnDeviceAiCapabilityResponse([
+          createGemmaCapability(
+              {id: 1, status: OnDeviceModelStatus.DOWNLOADABLE}),
+          createAsrCapability({id: 2}),
+          createSecondMatch(),
+        ]);
+        clickDeleteButton(0);
+        await testBrowserProxy.whenCalled('deleteOnDeviceAiCapability');
+        await microtasksFinished();
+
+        const entries = getModelEntries();
+        assertEquals(1, entries.length);
+        assertDeepEquals(createSecondMatch(), entries[0]!.capability);
+        assertFalse(!!page.shadowRoot.querySelector('#noSearchResults'));
+      });
+
+  test('deleting only matching model keeps search filter', async function() {
+    testBrowserProxy.reset();
+    testBrowserProxy.setGetOnDeviceAiCapabilitiesResponse(
+        [createGemmaCapability(), createAsrCapability()]);
+    await createPage();
+    await search('gemma');
+    assertEquals(1, getModelEntries().length);
+
+    testBrowserProxy.setDeleteOnDeviceAiCapabilityResponse([
+      createGemmaCapability({status: OnDeviceModelStatus.DOWNLOADABLE}),
+      createAsrCapability(),
+    ]);
+    clickDeleteButton(0);
+    await testBrowserProxy.whenCalled('deleteOnDeviceAiCapability');
+    await microtasksFinished();
+
+    // The remaining model does not match the search term.
+    assertEquals(0, getModelEntries().length);
+    assertTrue(isVisible(page.shadowRoot.querySelector('#noSearchResults')));
   });
 });

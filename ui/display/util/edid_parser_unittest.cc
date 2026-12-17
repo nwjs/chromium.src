@@ -6,14 +6,20 @@
 
 #include <stdint.h>
 
+#include <array>
 #include <memory>
+#include <string>
+#include <string_view>
 
 #include "base/compiler_specific.h"
 #include "base/containers/flat_set.h"
+#include "base/containers/span.h"
 #include "base/numerics/ranges.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
-#include "crypto/obsolete/md5.h"
+#include "base/strings/string_view_util.h"
+#include "base/test/metrics/histogram_tester.h"
+#include "crypto/hash.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "ui/display/types/display_constants.h"
@@ -28,9 +34,8 @@ namespace display {
 
 namespace {
 
-std::string Md5AsHex(std::string_view data) {
-  return base::HexEncodeLower(
-      crypto::obsolete::Md5::HashForTesting(base::as_byte_span(data)));
+std::string Sha256AsHex(std::string_view data) {
+  return base::HexEncodeLower(crypto::hash::Sha256(data));
 }
 
 // EDID with non-ascii char in display name.
@@ -295,9 +300,9 @@ const gfx::Size kNoMaxImageSize = gfx::Size(0, 0);
 constexpr uint8_t kNoWeekOfManufactureTag = 0x00;
 constexpr uint8_t kModelYearTag = 0xff;
 // 16843009 == 0x01010101
-const std::string kGenericBlockZeroHashedSerialNumber = Md5AsHex("16843009");
+const std::string kGenericBlockZeroHashedSerialNumber = Sha256AsHex("16843009");
 const std::string kNormalDisplayHashedDescriptorBlockSerialNumber =
-    Md5AsHex("CN4202137Q");
+    Sha256AsHex("CN4202137Q");
 
 // Primaries coordinates ({RX, RY, GX, GY, BX, BY, WX, WY}) calculated by hand
 // and rounded to 4 decimal places.
@@ -403,7 +408,7 @@ struct TestParams {
      .primaries = kNormalDisplayPrimaries,
      .product_code = 586181672,
      .index_based_display_id_zero = 9834990092472576,
-     .edid_based_display_id = 1713305697,
+     .edid_based_display_id = 4633467098881935981,
      .manufacturer_id_string = "HWP",
      .product_id_string = "286C",
      .supported_color_primary_matrix_ids = {},
@@ -430,7 +435,7 @@ struct TestParams {
      .primaries = kNormalDisplayPrimaries,
      .product_code = 586181672,
      .index_based_display_id_zero = 9834734971736576,
-     .edid_based_display_id = 51468448,
+     .edid_based_display_id = 4684161589437573303,
      .manufacturer_id_string = "HWP",
      .product_id_string = "286C",
      .supported_color_primary_matrix_ids = {},
@@ -457,7 +462,7 @@ struct TestParams {
      .primaries = kNormalDisplayPrimaries,
      .product_code = 586181672,
      .index_based_display_id_zero = 9834734971736576,
-     .edid_based_display_id = 403808854,
+     .edid_based_display_id = 4684161589437573303,
      .manufacturer_id_string = "HWP",
      .product_id_string = "286C",
      .supported_color_primary_matrix_ids = {},
@@ -483,7 +488,7 @@ struct TestParams {
      .primaries = kNormalDisplayPrimaries,
      .product_code = 586181672,
      .index_based_display_id_zero = 9834734971736576,
-     .edid_based_display_id = 3094128629,
+     .edid_based_display_id = kInvalidDisplayId,
      .manufacturer_id_string = "HWP",
      .product_id_string = "286C",
      .supported_color_primary_matrix_ids = {},
@@ -509,7 +514,7 @@ struct TestParams {
      .primaries = kNormalDisplayPrimaries,
      .product_code = 586181672,
      .index_based_display_id_zero = 9834734971736576,
-     .edid_based_display_id = 2769865770,
+     .edid_based_display_id = kInvalidDisplayId,
      .manufacturer_id_string = "HWP",
      .product_id_string = "286C",
      .supported_color_primary_matrix_ids = {},
@@ -536,7 +541,7 @@ struct TestParams {
      .primaries = kNormalDisplayPrimaries,
      .product_code = 586181672,
      .index_based_display_id_zero = 9834734971736576,
-     .edid_based_display_id = 4082014303,
+     .edid_based_display_id = 4684161589437573303,
      .manufacturer_id_string = "HWP",
      .product_id_string = "286C",
      .supported_color_primary_matrix_ids = {},
@@ -563,7 +568,7 @@ struct TestParams {
      .primaries = kNormalDisplayPrimaries,
      .product_code = 586181672,
      .index_based_display_id_zero = 9834734971736576,
-     .edid_based_display_id = 1070357245,
+     .edid_based_display_id = 4684161589437573303,
      .manufacturer_id_string = "HWP",
      .product_id_string = "286C",
      .supported_color_primary_matrix_ids = {},
@@ -589,7 +594,7 @@ struct TestParams {
      .primaries = kInternalDisplayPrimaries,
      .product_code = 1285767729,
      .index_based_display_id_zero = 21571318625337344,
-     .edid_based_display_id = 1646280528,
+     .edid_based_display_id = kInvalidDisplayId,
      .manufacturer_id_string = "SEC",
      .product_id_string = "3142",
      .supported_color_primary_matrix_ids = {},
@@ -615,7 +620,7 @@ struct TestParams {
      .primaries = kOverscanDisplayPrimaries,
      .product_code = 1278082568,
      .index_based_display_id_zero = 21442559853606400,
-     .edid_based_display_id = 3766836601,
+     .edid_based_display_id = kInvalidDisplayId,
      .manufacturer_id_string = "SAM",
      .product_id_string = "08FE",
      .supported_color_primary_matrix_ids = {},
@@ -629,8 +634,8 @@ struct TestParams {
      .manufacturer_id = 0x10ACu,
      .product_id = 0x6440u,
      .block_zero_serial_number_hash =
-         Md5AsHex("842018892"),  // == LSB of 0x4c, 0x30, 0x30, 0x32
-     .descriptor_block_serial_number_hash = Md5AsHex("PH5NY13N200L"),
+         Sha256AsHex("842018892"),  // == LSB of 0x4c, 0x30, 0x30, 0x32
+     .descriptor_block_serial_number_hash = Sha256AsHex("PH5NY13N200L"),
      .max_image_size = gfx::Size(64, 40),
      .display_name = "DELL U3011",
      .active_pixel_size = gfx::Size(1920, 1200),
@@ -642,7 +647,7 @@ struct TestParams {
      .primaries = kMisdetectedDisplayPrimaries,
      .product_code = 279733312,
      .index_based_display_id_zero = 4692848143772416,
-     .edid_based_display_id = 1487444765,
+     .edid_based_display_id = 9204857703469754762,
      .manufacturer_id_string = "DEL",
      .product_id_string = "4064",
      .supported_color_primary_matrix_ids =
@@ -659,7 +664,7 @@ struct TestParams {
      .manufacturer_id = 0x22f0u,
      .product_id = 0x7626u,
      .block_zero_serial_number_hash = kGenericBlockZeroHashedSerialNumber,
-     .descriptor_block_serial_number_hash = Md5AsHex("CNK80204HM"),
+     .descriptor_block_serial_number_hash = Sha256AsHex("CNK80204HM"),
      .max_image_size = gfx::Size(52, 33),
      .display_name = "HP LP2465",
      .active_pixel_size = gfx::Size(1920, 1200),
@@ -671,7 +676,7 @@ struct TestParams {
      .primaries = kLP2565APrimaries,
      .product_code = 586184230,
      .index_based_display_id_zero = 9834630174887424,
-     .edid_based_display_id = 1695949480,
+     .edid_based_display_id = 5862530086737758582,
      .manufacturer_id_string = "HWP",
      .product_id_string = "2676",
      .supported_color_primary_matrix_ids = {},
@@ -685,7 +690,7 @@ struct TestParams {
      .manufacturer_id = 0x22f0u,
      .product_id = 0x7526u,
      .block_zero_serial_number_hash = kGenericBlockZeroHashedSerialNumber,
-     .descriptor_block_serial_number_hash = Md5AsHex("CNK80204HM"),
+     .descriptor_block_serial_number_hash = Sha256AsHex("CNK80204HM"),
      .max_image_size = gfx::Size(52, 33),
      .display_name = "HP LP2465",
      .active_pixel_size = gfx::Size(1920, 1200),
@@ -697,7 +702,7 @@ struct TestParams {
      .primaries = kLP2565BPrimaries,
      .product_code = 586183974,
      .index_based_display_id_zero = 9834630174887424,
-     .edid_based_display_id = 3357789438,
+     .edid_based_display_id = 7854293631297740158,
      .manufacturer_id_string = "HWP",
      .product_id_string = "2675",
      .supported_color_primary_matrix_ids = {},
@@ -711,7 +716,7 @@ struct TestParams {
      .manufacturer_id = 0x22f0u,
      .product_id = 0x7532u,
      .block_zero_serial_number_hash = kGenericBlockZeroHashedSerialNumber,
-     .descriptor_block_serial_number_hash = Md5AsHex("CNC7270MW0"),
+     .descriptor_block_serial_number_hash = Sha256AsHex("CNC7270MW0"),
      .max_image_size = gfx::Size(70, 39),
      .display_name = "HP Z32x",
      .active_pixel_size = gfx::Size(3840, 2160),
@@ -723,7 +728,7 @@ struct TestParams {
      .primaries = kHPz32xPrimaries,
      .product_code = 586183986,
      .index_based_display_id_zero = 9834799315992832,
-     .edid_based_display_id = 129207725,
+     .edid_based_display_id = 7731784588933812399,
      .manufacturer_id_string = "HWP",
      .product_id_string = "3275",
      .supported_color_primary_matrix_ids = {},
@@ -749,7 +754,7 @@ struct TestParams {
      .primaries = kSamusPrimaries,
      .product_code = 820260356,
      .index_based_display_id_zero = 13761487533244416,
-     .edid_based_display_id = 2825178591,
+     .edid_based_display_id = kInvalidDisplayId,
      .manufacturer_id_string = "LGD",
      .product_id_string = "042E",
      .supported_color_primary_matrix_ids = {},
@@ -775,7 +780,7 @@ struct TestParams {
      .primaries = kEvePrimaries,
      .product_code = 1292929556,
      .index_based_display_id_zero = 21692109949126656,
-     .edid_based_display_id = 2755351929,
+     .edid_based_display_id = kInvalidDisplayId,
      .manufacturer_id_string = "SHP",
      .product_id_string = "148A",
      .supported_color_primary_matrix_ids = {},
@@ -789,7 +794,7 @@ struct TestParams {
      .manufacturer_id = 19501u,
      .product_id = 62989u,
      .block_zero_serial_number_hash =
-         Md5AsHex("16780800"),  // == LSB of 0x00, 0x0e, 0x00 0x01
+         Sha256AsHex("16780800"),  // == LSB of 0x00, 0x0e, 0x00 0x01
      .descriptor_block_serial_number_hash = kNoSerialNumber,
      .max_image_size = gfx::Size(95, 54),
      .display_name = "SAMSUNG",
@@ -802,7 +807,7 @@ struct TestParams {
      .primaries = kHDRPrimaries,
      .product_code = 1278080525,
      .index_based_display_id_zero = 21442559853606400,
-     .edid_based_display_id = 755395064,
+     .edid_based_display_id = 8266619211540184085,
      .manufacturer_id_string = "SAM",
      .product_id_string = "0DF6",
      .supported_color_primary_matrix_ids =
@@ -828,8 +833,9 @@ struct TestParams {
     {.test_name = "TiledDisplay",
      .manufacturer_id = 0x10ac,
      .product_id = 0x4741,
-     .block_zero_serial_number_hash = "d79ced90548d0c97fee4406b172c6fb9",
-     .descriptor_block_serial_number_hash = "684333ab7cf4f22ae964878f967d7a13",
+     .block_zero_serial_number_hash =
+         Sha256AsHex("1094136908"),  // == LSB of 0x4c, 0x34, 0x37, 0x41
+     .descriptor_block_serial_number_hash = Sha256AsHex("JHN4J33GA74L"),
      .max_image_size = gfx::Size(70, 39),
      .display_name = "DELL UP3218K",
      .active_pixel_size = gfx::Size(3840, 2160),
@@ -841,7 +847,7 @@ struct TestParams {
      .primaries = kDellTiledPrimaries,
      .product_code = 279725889,
      .index_based_display_id_zero = 4693236086999552,
-     .edid_based_display_id = 4170208605,
+     .edid_based_display_id = 8432046166901496291,
      .manufacturer_id_string = "DEL",
      .product_id_string = "4147",
      .supported_color_primary_matrix_ids = {},
@@ -868,8 +874,7 @@ struct TestParams {
      .primaries = SkColorSpacePrimaries(),
      .product_code = 0,
      .index_based_display_id_zero = 0,
-     // Not zero because we're still hashing some string of zero/empty values.
-     .edid_based_display_id = 710538554,
+     .edid_based_display_id = kInvalidDisplayId,
      .manufacturer_id_string = "@@@",
      .product_id_string = "0000",
      .supported_color_primary_matrix_ids = {},
@@ -922,7 +927,11 @@ TEST_P(EDIDParserTest, ParseEdids) {
   EXPECT_EQ(parser_.GetProductCode(), GetParam().product_code);
   EXPECT_EQ(parser_.GetIndexBasedDisplayId(0 /* product_index */),
             GetParam().index_based_display_id_zero);
-  EXPECT_EQ(parser_.GetEdidBasedDisplayId(), GetParam().edid_based_display_id);
+  // EDID-based display IDs are only generated for external displays.
+  EXPECT_EQ(parser_.GetEdidBasedDisplayId(), kInvalidDisplayId);
+  EXPECT_EQ(EdidParser(parser_.edid_blob(), /*is_external=*/true)
+                .GetEdidBasedDisplayId(),
+            GetParam().edid_based_display_id);
 
   EXPECT_EQ(EdidParser::ManufacturerIdToString(parser_.manufacturer_id()),
             GetParam().manufacturer_id_string);
@@ -965,5 +974,333 @@ INSTANTIATE_TEST_SUITE_P(
     [](const testing::TestParamInfo<EDIDParserTest::ParamType>& info) {
       return info.param.test_name;
     });
+
+namespace {
+
+constexpr char kBlockZeroSerialNumberTypeMetric2[] =
+    "Display.External.BlockZeroSerialNumberType2";
+constexpr char kDescriptorBlockSerialNumberTypeMetric[] =
+    "Display.External.DescriptorBlockSerialNumberType";
+
+// Values of the EdidSerialNumberType histogram enum.
+constexpr int kNormalSerialNumber = 0;
+constexpr int kRepeatingPatternSerialNumber = 1;
+constexpr int kMissingSerialNumber = 2;
+constexpr int kSequentialPatternSerialNumber = 3;
+constexpr int kTooShortSerialNumber = 4;
+
+// Returns a copy of `kNormalDisplay` with the block zero serial number and the
+// text of the serial number descriptor replaced. `descriptor_text` is copied
+// as-is and the rest of the 13 byte text field is padded with spaces.
+std::vector<uint8_t> CreateEdidWithSerialNumbers(
+    base::span<const uint8_t, 4u> block_zero_serial_number,
+    std::string_view descriptor_text) {
+  constexpr size_t kBlockZeroSerialNumberOffset = 12u;
+  // The serial number descriptor is the 4th descriptor (offset 108) and its
+  // text starts at byte 5.
+  constexpr size_t kDescriptorSerialNumberOffset = 113u;
+  constexpr size_t kDescriptorTextLength = 13u;
+
+  std::vector<uint8_t> edid(std::begin(kNormalDisplay),
+                            std::end(kNormalDisplay));
+  base::span(edid).subspan<kBlockZeroSerialNumberOffset, 4u>().copy_from(
+      block_zero_serial_number);
+  auto text =
+      base::span(edid)
+          .subspan<kDescriptorSerialNumberOffset, kDescriptorTextLength>();
+  std::ranges::fill(text, ' ');
+  text.copy_prefix_from(base::as_byte_span(descriptor_text));
+  return edid;
+}
+
+// Returns the descriptor text for `serial_number` as specified by EDID: the
+// text is terminated with a line feed if it's shorter than 13 bytes, and then
+// padded with spaces.
+std::string ToDescriptorText(std::string_view serial_number) {
+  constexpr size_t kDescriptorTextLength = 13u;
+  std::string text(serial_number);
+  if (text.size() < kDescriptorTextLength) {
+    text += '\n';
+  }
+  return text;
+}
+
+}  // namespace
+
+TEST(EdidParserSerialNumberTypeTest, BlockZero) {
+  struct {
+    std::array<uint8_t, 4u> serial_number;
+    int expected_type;
+  } kSerialNumberTestCases[] = {
+      {{0x00, 0x00, 0x00, 0x00}, kMissingSerialNumber},
+      {{0x01, 0x01, 0x01, 0x01}, kRepeatingPatternSerialNumber},
+      {{0x0f, 0x0f, 0x0f, 0x0f}, kRepeatingPatternSerialNumber},
+      {{0x12, 0x34, 0x12, 0x34}, kRepeatingPatternSerialNumber},
+      {{0x00, 0x01, 0x00, 0x01}, kRepeatingPatternSerialNumber},
+      {{0x12, 0x34, 0x56, 0x78}, kNormalSerialNumber},
+      {{0x12, 0x12, 0x34, 0x34}, kNormalSerialNumber},
+      {{0x12, 0x34, 0x12, 0x35}, kNormalSerialNumber},
+      {{0x00, 0x00, 0x00, 0x01}, kNormalSerialNumber},
+      // Sequential patterns are only checked in the ASCII descriptor serial
+      // number. ASCII "1234" in block zero is reported as normal.
+      {{0x31, 0x32, 0x33, 0x34}, kNormalSerialNumber},
+  };
+
+  for (const auto& test_case : kSerialNumberTestCases) {
+    SCOPED_TRACE(base::HexEncode(test_case.serial_number));
+    base::HistogramTester histogram_tester;
+    EdidParser parser(
+        CreateEdidWithSerialNumbers(test_case.serial_number, "CN4202137Q\n"),
+        /*is_external=*/true);
+    histogram_tester.ExpectUniqueSample(kBlockZeroSerialNumberTypeMetric2,
+                                        test_case.expected_type, 1);
+  }
+}
+
+TEST(EdidParserSerialNumberTypeTest, DescriptorBlock) {
+  constexpr std::array<uint8_t, 4u> kBlockZeroSerialNumber = {0x12, 0x34, 0x56,
+                                                              0x78};
+  struct {
+    std::string_view serial_number;
+    int expected_type;
+  } kSerialNumberTestCases[] = {
+      {"", kMissingSerialNumber},
+      {"CN4202137Q", kNormalSerialNumber},
+      {"12345A", kNormalSerialNumber},
+      {"123123", kNormalSerialNumber},
+      // 4 or fewer characters.
+      {"0", kTooShortSerialNumber},
+      {"AB", kTooShortSerialNumber},
+      {"00", kTooShortSerialNumber},
+      {"1212", kTooShortSerialNumber},
+      {"1234", kTooShortSerialNumber},
+      {"abcd", kTooShortSerialNumber},
+      {"V123", kTooShortSerialNumber},
+      // Repeating patterns.
+      {"00000", kRepeatingPatternSerialNumber},
+      {"0000000000", kRepeatingPatternSerialNumber},
+      {"12121", kRepeatingPatternSerialNumber},
+      {"ABABABABABABA", kRepeatingPatternSerialNumber},
+      {"12312", kNormalSerialNumber},
+      // Sequential digits.
+      {"01234", kSequentialPatternSerialNumber},
+      {"12345", kSequentialPatternSerialNumber},
+      {"0123456789", kSequentialPatternSerialNumber},
+      {"1234567890", kSequentialPatternSerialNumber},
+      {"9876543210", kSequentialPatternSerialNumber},
+      {"0987654321", kSequentialPatternSerialNumber},
+      {"54321", kSequentialPatternSerialNumber},
+      {"34567", kNormalSerialNumber},
+      {"1234567891", kNormalSerialNumber},
+      // Sequential letters.
+      {"abcde", kSequentialPatternSerialNumber},
+      {"abcdefghijklm", kSequentialPatternSerialNumber},
+      {"ABCDEF", kSequentialPatternSerialNumber},
+      {"fedcba", kSequentialPatternSerialNumber},
+      {"EDCBA", kSequentialPatternSerialNumber},
+      {"ZYXWVUTSRQPON", kNormalSerialNumber},
+      {"bcdef", kNormalSerialNumber},
+      {"abcdE", kNormalSerialNumber},
+      {"ABCDF", kNormalSerialNumber},
+  };
+
+  for (const auto& test_case : kSerialNumberTestCases) {
+    SCOPED_TRACE(test_case.serial_number);
+    base::HistogramTester histogram_tester;
+    EdidParser parser(
+        CreateEdidWithSerialNumbers(kBlockZeroSerialNumber,
+                                    ToDescriptorText(test_case.serial_number)),
+        /*is_external=*/true);
+    histogram_tester.ExpectUniqueSample(kDescriptorBlockSerialNumberTypeMetric,
+                                        test_case.expected_type, 1);
+  }
+}
+
+// Trailing padding (line feed, carriage return, spaces and NUL bytes) is not
+// part of the serial number.
+TEST(EdidParserSerialNumberTypeTest, DescriptorBlockPadding) {
+  constexpr std::array<uint8_t, 4u> kBlockZeroSerialNumber = {0x12, 0x34, 0x56,
+                                                              0x78};
+  struct {
+    std::string_view descriptor_text;
+    int expected_type;
+  } kSerialNumberTestCases[] = {
+      // Spaces only, without a line feed.
+      {"12345", kSequentialPatternSerialNumber},
+      {"00000", kRepeatingPatternSerialNumber},
+      {"1234", kTooShortSerialNumber},
+      {"CN4202137Q", kNormalSerialNumber},
+      // Line feed followed by spaces.
+      {"12345\n", kSequentialPatternSerialNumber},
+      {"00000\n", kRepeatingPatternSerialNumber},
+      {"abcdef\n", kSequentialPatternSerialNumber},
+      {"1234\n", kTooShortSerialNumber},
+      {"CN4202137Q\n", kNormalSerialNumber},
+      // Carriage return and line feed followed by spaces.
+      {"12345\r\n", kSequentialPatternSerialNumber},
+      {"00000\r\n", kRepeatingPatternSerialNumber},
+      {"1234\r\n", kTooShortSerialNumber},
+      // Non-conforming NUL padding.
+      {base::MakeStringViewWithNulChars("1234\0\0\0\0\0\0\0\0\0"),
+       kTooShortSerialNumber},
+      {base::MakeStringViewWithNulChars("1234\0"), kTooShortSerialNumber},
+      {base::MakeStringViewWithNulChars("00000\0"),
+       kRepeatingPatternSerialNumber},
+      {base::MakeStringViewWithNulChars("12345\0"),
+       kSequentialPatternSerialNumber},
+      {base::MakeStringViewWithNulChars("CN4202137Q\0"), kNormalSerialNumber},
+      {base::MakeStringViewWithNulChars("1234 \0"), kTooShortSerialNumber},
+      // Padding only.
+      {"\n", kMissingSerialNumber},
+      {"\r\n", kMissingSerialNumber},
+      {base::MakeStringViewWithNulChars("\0\0\0"), kMissingSerialNumber},
+  };
+
+  for (const auto& test_case : kSerialNumberTestCases) {
+    SCOPED_TRACE(
+        base::HexEncode(base::as_byte_span(test_case.descriptor_text)));
+    base::HistogramTester histogram_tester;
+    EdidParser parser(CreateEdidWithSerialNumbers(kBlockZeroSerialNumber,
+                                                  test_case.descriptor_text),
+                      /*is_external=*/true);
+    histogram_tester.ExpectUniqueSample(kDescriptorBlockSerialNumberTypeMetric,
+                                        test_case.expected_type, 1);
+  }
+
+  // Trailing NUL bytes are also stripped before hashing the serial number.
+  constexpr std::array<uint8_t, 4u> kMissingBlockZero = {0x00, 0x00, 0x00,
+                                                         0x00};
+  EdidParser nul_padded(
+      CreateEdidWithSerialNumbers(kMissingBlockZero,
+                                  base::MakeStringViewWithNulChars("1234\0")),
+      /*is_external=*/true);
+  EXPECT_EQ(nul_padded.descriptor_block_serial_number_hash(),
+            Sha256AsHex("1234"));
+  EXPECT_FALSE(nul_padded.GetSerialNumberBasedIdentifier());
+
+  EdidParser nul_only(
+      CreateEdidWithSerialNumbers(kMissingBlockZero,
+                                  base::MakeStringViewWithNulChars("\0\0\0")),
+      /*is_external=*/true);
+  EXPECT_TRUE(nul_only.descriptor_block_serial_number_hash().empty());
+}
+
+TEST(EdidParserSerialNumberTypeTest, NoSerialNumberDescriptor) {
+  base::HistogramTester histogram_tester;
+  EdidParser parser(
+      std::vector<uint8_t>(std::begin(kBlockZeroSerialNumberOnlyDisplay),
+                           std::end(kBlockZeroSerialNumberOnlyDisplay)),
+      /*is_external=*/true);
+  histogram_tester.ExpectUniqueSample(kDescriptorBlockSerialNumberTypeMetric,
+                                      kMissingSerialNumber, 1);
+}
+
+TEST(EdidParserSerialNumberTypeTest, SerialNumberBasedIdentifier) {
+  constexpr std::array<uint8_t, 4u> kValidBlockZero = {0x12, 0x34, 0x56, 0x78};
+  constexpr std::array<uint8_t, 4u> kOtherValidBlockZero = {0x12, 0x34, 0x56,
+                                                            0x79};
+  constexpr std::array<uint8_t, 4u> kRepeatingBlockZero = {0x01, 0x01, 0x01,
+                                                           0x01};
+  constexpr std::array<uint8_t, 4u> kMissingBlockZero = {0x00, 0x00, 0x00,
+                                                         0x00};
+  auto get_identifier = [](base::span<const uint8_t, 4u> block_zero,
+                           std::string_view descriptor_serial_number,
+                           bool is_external = true) {
+    return EdidParser(
+               CreateEdidWithSerialNumbers(
+                   block_zero, ToDescriptorText(descriptor_serial_number)),
+               is_external)
+        .GetSerialNumberBasedIdentifier();
+  };
+
+  // Placeholders only.
+  EXPECT_FALSE(get_identifier(kMissingBlockZero, ""));
+  EXPECT_FALSE(get_identifier(kRepeatingBlockZero, ""));
+  EXPECT_FALSE(get_identifier(kRepeatingBlockZero, "0000000000"));
+  EXPECT_FALSE(get_identifier(kRepeatingBlockZero, "0123456789"));
+  EXPECT_FALSE(get_identifier(kRepeatingBlockZero, "1234"));
+
+  // Internal displays have no identifier.
+  EXPECT_FALSE(get_identifier(kValidBlockZero, "CN4202137Q",
+                              /*is_external=*/false));
+
+  // Either valid serial number produces an identifier.
+  const auto block_zero_only = get_identifier(kValidBlockZero, "");
+  const auto descriptor_only =
+      get_identifier(kRepeatingBlockZero, "CN4202137Q");
+  const auto both = get_identifier(kValidBlockZero, "CN4202137Q");
+  ASSERT_TRUE(block_zero_only);
+  ASSERT_TRUE(descriptor_only);
+  ASSERT_TRUE(both);
+  EXPECT_NE(*block_zero_only, *descriptor_only);
+  EXPECT_NE(*block_zero_only, *both);
+  EXPECT_NE(*descriptor_only, *both);
+
+  // Placeholder serial numbers don't affect the identifier.
+  EXPECT_EQ(descriptor_only, get_identifier(kMissingBlockZero, "CN4202137Q"));
+  EXPECT_EQ(block_zero_only, get_identifier(kValidBlockZero, "0000000000"));
+
+  // The same serial numbers produce the same identifier, and different ones
+  // produce different identifiers.
+  EXPECT_EQ(both, get_identifier(kValidBlockZero, "CN4202137Q"));
+  EXPECT_NE(both, get_identifier(kOtherValidBlockZero, "CN4202137Q"));
+  EXPECT_NE(both, get_identifier(kValidBlockZero, "CN4202137R"));
+}
+
+TEST(EdidParserTest, EdidBasedDisplayId) {
+  constexpr std::array<uint8_t, 4u> kValidBlockZero = {0x12, 0x34, 0x56, 0x78};
+  constexpr std::array<uint8_t, 4u> kOtherValidBlockZero = {0x12, 0x34, 0x56,
+                                                            0x79};
+  constexpr std::array<uint8_t, 4u> kRepeatingBlockZero = {0x01, 0x01, 0x01,
+                                                           0x01};
+  constexpr std::array<uint8_t, 4u> kMissingBlockZero = {0x00, 0x00, 0x00,
+                                                         0x00};
+  auto get_id = [](base::span<const uint8_t, 4u> block_zero,
+                   std::string_view descriptor_serial_number) {
+    return EdidParser(
+               CreateEdidWithSerialNumbers(
+                   block_zero, ToDescriptorText(descriptor_serial_number)),
+               /*is_external=*/true)
+        .GetEdidBasedDisplayId();
+  };
+
+  // No ID without a valid serial number.
+  EXPECT_EQ(get_id(kRepeatingBlockZero, ""), kInvalidDisplayId);
+  EXPECT_EQ(get_id(kRepeatingBlockZero, "0123456789"), kInvalidDisplayId);
+
+  // Either valid serial number produces an ID with the flag set.
+  for (int64_t id :
+       {get_id(kValidBlockZero, ""), get_id(kRepeatingBlockZero, "CN4202137Q"),
+        get_id(kValidBlockZero, "CN4202137Q")}) {
+    EXPECT_GT(id, 0);
+    EXPECT_TRUE(id & kEdidBasedDisplayIdFlag);
+  }
+
+  // Placeholder serial numbers don't affect the ID, but valid ones do.
+  EXPECT_EQ(get_id(kRepeatingBlockZero, "CN4202137Q"),
+            get_id(kMissingBlockZero, "CN4202137Q"));
+  EXPECT_NE(get_id(kValidBlockZero, "CN4202137Q"),
+            get_id(kValidBlockZero, "CN4202137R"));
+  EXPECT_NE(get_id(kValidBlockZero, "CN4202137Q"),
+            get_id(kOtherValidBlockZero, "CN4202137Q"));
+
+  // Trailing NUL padding in the descriptor produces the same ID as standard
+  // line feed padding.
+  EXPECT_EQ(EdidParser(CreateEdidWithSerialNumbers(
+                           kMissingBlockZero,
+                           base::MakeStringViewWithNulChars("CN4202137Q\0")),
+                       /*is_external=*/true)
+                .GetEdidBasedDisplayId(),
+            get_id(kMissingBlockZero, "CN4202137Q"));
+}
+
+TEST(EdidParserSerialNumberTypeTest, NotRecordedForInternalDisplay) {
+  base::HistogramTester histogram_tester;
+  EdidParser parser(std::vector<uint8_t>(std::begin(kNormalDisplay),
+                                         std::end(kNormalDisplay)),
+                    /*is_external=*/false);
+  histogram_tester.ExpectTotalCount(kBlockZeroSerialNumberTypeMetric2, 0);
+  histogram_tester.ExpectTotalCount(kDescriptorBlockSerialNumberTypeMetric, 0);
+}
 
 }  // namespace display

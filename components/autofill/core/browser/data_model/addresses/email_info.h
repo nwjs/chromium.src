@@ -11,6 +11,10 @@
 #include "components/autofill/core/browser/data_model/form_group.h"
 #include "components/autofill/core/browser/field_types.h"
 
+namespace base::i18n {
+class LanguageTag;
+}  // namespace base::i18n
+
 namespace autofill {
 
 enum class VerificationStatus;
@@ -30,15 +34,16 @@ class EmailInfo : public FormGroup {
   bool operator==(const EmailInfo& other) const;
 
   // FormGroup:
-  std::u16string GetInfo(FieldType type,
-                         std::string_view app_locale) const override;
+  std::u16string GetInfo(
+      FieldType type,
+      const base::i18n::LanguageTag& app_locale) const override;
   std::u16string GetRawInfo(FieldType type) const override;
   void SetRawInfoWithVerificationStatus(FieldType type,
                                         std::u16string_view value,
                                         VerificationStatus status) override;
   bool SetInfoWithVerificationStatus(FieldType type,
                                      std::u16string_view value,
-                                     std::string_view app_locale,
+                                     const base::i18n::LanguageTag& app_locale,
                                      const VerificationStatus status) override;
   VerificationStatus GetVerificationStatus(FieldType type) const override;
 

@@ -15,6 +15,7 @@
 #include "components/subresource_filter/core/mojom/subresource_filter.mojom.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/web/web_local_frame_metrics_observer.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
 #include "third_party/blink/renderer/core/dom/element_traversal.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
@@ -173,9 +174,10 @@ class TestAdTracker : public AdTracker {
 
   // Test-only override for IsAdScriptInStack. Calls the base implementation
   // and caches its results for later verification in tests.
-  bool IsAdScriptInStack(MonkeyPatchableApi ignore_monkey_patch,
+  bool IsAdScriptInStack(MonkeyPatchableApiSet ignore_monkey_patches,
                          AdScriptAncestry* out_ad_script_ancestry) override {
-    bool result = AdTracker::IsAdScriptInStack(ignore_monkey_patch,
+    ++is_ad_script_in_stack_call_count_;
+    bool result = AdTracker::IsAdScriptInStack(ignore_monkey_patches,
                                                out_ad_script_ancestry);
 
     if (sim_test_) {
@@ -211,6 +213,14 @@ class TestAdTracker : public AdTracker {
     return last_is_ad_script_in_stack_result_;
   }
 
+  int is_ad_script_in_stack_call_count() const {
+    return is_ad_script_in_stack_call_count_;
+  }
+
+  void ResetIsAdScriptInStackCallCount() {
+    is_ad_script_in_stack_call_count_ = 0;
+  }
+
  protected:
   std::optional<AdProvenance> CalculateIfAdSubresource(
       ExecutionContext* execution_context,
@@ -225,7 +235,12 @@ class TestAdTracker : public AdTracker {
             std::move(known_ad_provenance), scan_javascript_stack);
 
     String resource_url = request_url.GetString();
-    is_ad_.insert(resource_url, observed_ad_provenance.has_value());
+    auto result =
+        is_ad_.insert(resource_url, observed_ad_provenance.has_value());
+    // `HashMap::insert` does not overwrite existing entries, so OR the value to
+    // record `true` if a subsequent response-time CNAME alias check (or earlier
+    // load) tags this URL as an ad.
+    result.stored_value->value |= observed_ad_provenance.has_value();
 
     if (quit_closure_ && url_to_wait_for_ == resource_url) {
       std::move(quit_closure_).Run();
@@ -239,6 +254,7 @@ class TestAdTracker : public AdTracker {
   bool sim_test_ = false;
 
   bool last_is_ad_script_in_stack_result_ = false;
+  int is_ad_script_in_stack_call_count_ = 0;
   AdScriptAncestry last_ad_script_ancestry_;
 
   base::OnceClosure quit_closure_;
@@ -267,12 +283,14 @@ void SetIsAdFrame(LocalFrame* frame, bool created_by_ad_script = true) {
 class AdTrackerSimTest : public SimTest {
  protected:
   AdTrackerSimTest() {
-    // Build a subresource filter ruleset that will consider *ad_script.js and
-    // *ad=true urls as ads.
+    // Build a subresource filter ruleset that will consider *ad_script.js,
+    // *ad=true, and ||ad.com/* urls as ads.
     std::vector<url_pattern_index::proto::UrlRule> rules;
     rules.push_back(
         subresource_filter::testing::CreateSuffixRule("ad_script.js"));
     rules.push_back(subresource_filter::testing::CreateSuffixRule("ad=true"));
+    rules.push_back(
+        subresource_filter::testing::CreateSubdomainRule("ad.com/"));
 
     subresource_filter::testing::TestRulesetPair test_ruleset_pair;
     subresource_filter::testing::TestRulesetCreator ruleset_creator;
@@ -306,7 +324,7 @@ class AdTrackerSimTest : public SimTest {
   }
 
   bool IsKnownAdScript(ExecutionContext* execution_context, const String& url) {
-    return ad_tracker_->IsKnownAdScript(execution_context, url);
+    return ad_tracker_->IsKnownAdScriptForTesting(execution_context, url);
   }
 
   std::unique_ptr<SimRequest> main_resource_;
@@ -1075,6 +1093,153 @@ TEST_P(AdTrackerVanillaOrAdSimTest, InlineCSSSetByScript) {
   EXPECT_EQ(ad_tracker_->RequestWithUrlTaggedAsAd(script_url), IsAdRun());
   EXPECT_EQ(ad_tracker_->RequestWithUrlTaggedAsAd(vanilla_image_url),
             IsAdRun());
+}
+
+// Regression test: inline style ad tagging is evaluated per `url()` parse
+// rather than latched document-wide on `Document::ElementSheet()` or leaked
+// through `ElementDataCache`.
+TEST_F(AdTrackerSimTest, InlineCSS_EvaluatedPerUrlParse) {
+  String parser_bg_url = "https://example.com/parser_bg.png";
+  String vanilla_bg_url = "https://example.com/vanilla_bg.png";
+  String ad_bg_url = "https://example.com/ad_bg.png";
+  String shared_ad_url = "https://example.com/shared_ad.png";
+  String shared_vanilla_url = "https://example.com/shared_vanilla.png";
+  String shared_imageset_url = "https://example.com/shared_imageset.png";
+
+  SimSubresourceRequest ad_head("https://example.com/ad_head.js?ad=true",
+                                "text/javascript");
+  SimSubresourceRequest ad_body("https://example.com/ad_body.js?ad=true",
+                                "text/javascript");
+  SimSubresourceRequest vanilla("https://example.com/vanilla.js",
+                                "text/javascript");
+  SimSubresourceRequest parser_bg(parser_bg_url, "image/png");
+  SimSubresourceRequest vanilla_bg(vanilla_bg_url, "image/png");
+  SimSubresourceRequest ad_bg(ad_bg_url, "image/png");
+  SimSubresourceRequest shared_ad(shared_ad_url, "image/png");
+  SimSubresourceRequest shared_vanilla(shared_vanilla_url, "image/png");
+  SimSubresourceRequest shared_imageset(shared_imageset_url, "image/png");
+
+  main_resource_->Write(R"HTML(
+    <head>
+      <script src="ad_head.js?ad=true"></script>
+      <script defer src="ad_body.js?ad=true"></script>
+      <script defer src="vanilla.js"></script>
+    </head>
+  )HTML");
+  // 1. Ad script touches `.style` in `<head>` before any body inline style.
+  ad_head.Complete("document.createElement('img').style = 'display: none;';");
+
+  // 2. Parser parses a visible `url()` and a hidden `url()` (populating
+  //    `ElementDataCache` without fetching).
+  main_resource_->Complete(R"HTML(
+    <body>
+      <div style="background-image: url('parser_bg.png')"></div>
+      <div style="display: none">
+        <p style="background-image: url('shared_vanilla.png')"></p>
+      </div>
+      <div id="vanilla_el"></div>
+      <div id="ad_el"></div>
+      <div id="ad_host"></div>
+      <div id="vanilla_host"></div>
+    </body>
+  )HTML");
+
+  // 3. Ad script sets `.style.backgroundImage`, parses `url()` / `image-set()`
+  //    in `display: none` (trying to populate `ElementDataCache` without
+  //    fetching), then visibly re-injects the cached `shared_vanilla.png`.
+  ad_body.Complete(R"SCRIPT(
+    document.getElementById("ad_el").style.backgroundImage = "url('ad_bg.png')";
+    const adHost = document.getElementById("ad_host");
+    adHost.style.display = "none";
+    adHost.innerHTML =
+        "<span style=\"background-image: url('shared_ad.png')\"></span>" +
+        "<span style=\"background-image: image-set(url('shared_imageset.png') 1x)\"></span>";
+    adHost.innerHTML = "";
+    adHost.style.display = "block";
+    adHost.innerHTML =
+        "<p style=\"background-image: url('shared_vanilla.png')\"></p>";
+  )SCRIPT");
+
+  // 4. Vanilla script sets `.style.backgroundImage` and visibly injects the
+  //    same `shared_ad.png` / `shared_imageset.png` markup.
+  vanilla.Complete(R"SCRIPT(
+    document.getElementById("vanilla_el").style.backgroundImage =
+        "url('vanilla_bg.png')";
+    document.getElementById("vanilla_host").innerHTML =
+        "<span style=\"background-image: url('shared_ad.png')\"></span>" +
+        "<span style=\"background-image: image-set(url('shared_imageset.png') 1x)\"></span>";
+  )SCRIPT");
+
+  for (const auto& url :
+       {parser_bg_url, vanilla_bg_url, ad_bg_url, shared_vanilla_url,
+        shared_ad_url, shared_imageset_url}) {
+    ad_tracker_->WaitForSubresource(url);
+  }
+  parser_bg.Complete();
+  vanilla_bg.Complete();
+  ad_bg.Complete();
+  shared_vanilla.Complete();
+  shared_ad.Complete();
+  shared_imageset.Complete();
+
+  EXPECT_FALSE(ad_tracker_->RequestWithUrlTaggedAsAd(parser_bg_url));
+  EXPECT_FALSE(ad_tracker_->RequestWithUrlTaggedAsAd(vanilla_bg_url));
+  EXPECT_FALSE(ad_tracker_->RequestWithUrlTaggedAsAd(shared_ad_url));
+  EXPECT_FALSE(ad_tracker_->RequestWithUrlTaggedAsAd(shared_imageset_url));
+  EXPECT_TRUE(ad_tracker_->RequestWithUrlTaggedAsAd(ad_bg_url));
+  EXPECT_TRUE(ad_tracker_->RequestWithUrlTaggedAsAd(shared_vanilla_url));
+}
+
+// Verifies that inline styles without `url()` never invoke `IsAdScriptInStack`,
+// while inline styles with `url()` still query `AdTracker`.
+TEST_F(AdTrackerSimTest, InlineCSS_NonUrlStylesSkipStackScan) {
+  SimSubresourceRequest ad_head("https://example.com/ad_head.js?ad=true",
+                                "text/javascript");
+  SimSubresourceRequest ad_non_url("https://example.com/ad_non_url.js?ad=true",
+                                   "text/javascript");
+  SimSubresourceRequest ad_url("https://example.com/ad_url.js?ad=true",
+                               "text/javascript");
+
+  main_resource_->Write(R"HTML(
+    <head><script src="ad_head.js?ad=true"></script></head>
+  )HTML");
+  // Register an ad script so `IsAdScriptInStack` is armed, and init
+  // `ElementSheet()`.
+  ad_head.Complete("document.createElement('div').style = 'display: none';");
+  ad_tracker_->ResetIsAdScriptInStackCallCount();
+
+  // Parser and ad script setting non-URL inline styles (cache miss + hit):
+  // 0 stack scans.
+  main_resource_->Complete(R"HTML(
+    <body>
+      <div style="color: red">One</div>
+      <div style="color: red">Two</div>
+      <div id="host" style="display: none"></div>
+      <script defer src="ad_non_url.js?ad=true"></script>
+      <script defer src="ad_url.js?ad=true"></script>
+    </body>
+  )HTML");
+  ad_non_url.Complete(R"SCRIPT(
+    const host = document.getElementById("host");
+    host.innerHTML =
+        "<p style='font-weight: bold'>A</p><p style='font-weight: bold'>B</p>";
+    const clone = host.firstElementChild.cloneNode(true);
+    clone.setAttribute("style", "opacity: 0.5");
+    host.appendChild(clone);
+  )SCRIPT");
+  test::RunPendingTasks();
+  EXPECT_EQ(ad_tracker_->is_ad_script_in_stack_call_count(), 0);
+
+  // Ad script setting an inline style with `url()`: queries `AdTracker`.
+  ad_url.Complete(R"SCRIPT(
+    const div = document.createElement("div");
+    div.id = "url_div";
+    div.setAttribute("style", "background-image: url('https://example.com/1.png')");
+    document.getElementById("host").appendChild(div);
+  )SCRIPT");
+  test::RunPendingTasks();
+  ASSERT_NE(GetDocument().getElementById(AtomicString("url_div")), nullptr);
+  EXPECT_GT(ad_tracker_->is_ad_script_in_stack_call_count(), 0);
 }
 
 TEST_F(AdTrackerSimTest, StyleTagInMainframe) {
@@ -5193,10 +5358,33 @@ TEST_F(AdTrackerSimTest, FormSubmissionTriggeredByVanillaScript_IsNotAd) {
   dest_resource.Complete("<body></body>");
 }
 
+class TestCpuTimingObserver : public WebLocalFrameMetricsObserver {
+ public:
+  explicit TestCpuTimingObserver(WebLocalFrame* frame)
+      : WebLocalFrameMetricsObserver(frame) {}
+
+  void DidChangeCpuTiming(base::TimeDelta time,
+                          base::TimeDelta ad_time) override {
+    total_cpu_time_ += time;
+    total_ad_cpu_time_ += ad_time;
+  }
+
+  base::TimeDelta total_cpu_time() const { return total_cpu_time_; }
+  base::TimeDelta total_ad_cpu_time() const { return total_ad_cpu_time_; }
+  void reset_cpu_timing() {
+    total_cpu_time_ = base::TimeDelta();
+    total_ad_cpu_time_ = base::TimeDelta();
+  }
+
+ private:
+  base::TimeDelta total_cpu_time_;
+  base::TimeDelta total_ad_cpu_time_;
+};
+
 TEST_F(AdTrackerSimTest, AdScriptExecutionAccumulatesAdTaskTime) {
   LocalFrame* frame = GetDocument().GetFrame();
-  WebFrameClient().reset_cpu_timing();
-  EXPECT_EQ(WebFrameClient().total_ad_cpu_time(), base::TimeDelta());
+  TestCpuTimingObserver cpu_observer(WebLocalFrameImpl::FromFrame(frame));
+  EXPECT_EQ(cpu_observer.total_ad_cpu_time(), base::TimeDelta());
 
   const char kAdUrl[] = "https://example.com/ad_script.js";
   SimSubresourceRequest ad_script(kAdUrl, "text/javascript");
@@ -5211,19 +5399,19 @@ TEST_F(AdTrackerSimTest, AdScriptExecutionAccumulatesAdTaskTime) {
 
   // Trigger UpdateTaskTime by adding task time to the frame scheduler.
   frame->GetFrameScheduler()->AddTaskTime(base::Milliseconds(100));
-  base::TimeDelta ad_time = WebFrameClient().total_ad_cpu_time();
+  base::TimeDelta ad_time = cpu_observer.total_ad_cpu_time();
   EXPECT_GT(ad_time, base::TimeDelta());
 
   // Verify that UpdateTaskTime cleared `unreported_ad_task_time_` so a
   // subsequent flush with no new ad script execution reports zero ad time.
-  WebFrameClient().reset_cpu_timing();
+  cpu_observer.reset_cpu_timing();
   frame->GetFrameScheduler()->AddTaskTime(base::Milliseconds(100));
-  EXPECT_EQ(WebFrameClient().total_ad_cpu_time(), base::TimeDelta());
+  EXPECT_EQ(cpu_observer.total_ad_cpu_time(), base::TimeDelta());
 }
 
 TEST_F(AdTrackerSimTest, VanillaScriptDoesNotAccumulateAdTaskTime) {
   LocalFrame* frame = GetDocument().GetFrame();
-  WebFrameClient().reset_cpu_timing();
+  TestCpuTimingObserver cpu_observer(WebLocalFrameImpl::FromFrame(frame));
 
   const char kVanillaUrl[] = "https://example.com/vanilla_script.js";
   SimSubresourceRequest vanilla_script(kVanillaUrl, "text/javascript");
@@ -5238,7 +5426,7 @@ TEST_F(AdTrackerSimTest, VanillaScriptDoesNotAccumulateAdTaskTime) {
       IsKnownAdScript(GetDocument().GetExecutionContext(), kVanillaUrl));
 
   frame->GetFrameScheduler()->AddTaskTime(base::Milliseconds(100));
-  EXPECT_EQ(WebFrameClient().total_ad_cpu_time(), base::TimeDelta());
+  EXPECT_EQ(cpu_observer.total_ad_cpu_time(), base::TimeDelta());
 }
 
 TEST_F(AdTrackerSimTest, AdFrameReportsFullTaskTimeAsAdTaskTime) {
@@ -5252,14 +5440,176 @@ TEST_F(AdTrackerSimTest, AdFrameReportsFullTaskTimeAsAdTaskTime) {
   SetIsAdFrame(child_frame);
   ASSERT_TRUE(child_frame->IsAdFrame());
 
-  frame_test_helpers::TestWebFrameClient* child_client =
-      static_cast<frame_test_helpers::TestWebFrameClient*>(
-          WebLocalFrameImpl::FromFrame(child_frame)->Client());
-  child_client->reset_cpu_timing();
+  TestCpuTimingObserver child_observer(
+      WebLocalFrameImpl::FromFrame(child_frame));
 
   child_frame->GetFrameScheduler()->AddTaskTime(base::Milliseconds(100));
-  EXPECT_EQ(child_client->total_ad_cpu_time(), child_client->total_cpu_time());
-  EXPECT_GE(child_client->total_ad_cpu_time(), base::Milliseconds(100));
+  EXPECT_EQ(child_observer.total_ad_cpu_time(),
+            child_observer.total_cpu_time());
+  EXPECT_GE(child_observer.total_ad_cpu_time(), base::Milliseconds(100));
+}
+
+TEST_F(AdTrackerSimTest, GetAncestryEmptyScriptId) {
+  main_resource_->Complete("<body></body>");
+  EXPECT_TRUE(ad_tracker_->GetAncestry(V8ScriptId()).ancestry_chain.empty());
+  EXPECT_TRUE(ad_tracker_->GetAncestry(V8ScriptId(-1)).ancestry_chain.empty());
+}
+
+TEST_F(AdTrackerSimTest, ShutdownClearsAdScripts) {
+  const char kAdUrl[] = "https://example.com/ad_script.js";
+  SimSubresourceRequest ad_script(kAdUrl, "text/javascript");
+  main_resource_->Complete(
+      "<body><script src=\"ad_script.js\"></script></body>");
+  test::RunPendingTasks();
+
+  ad_script.Complete("console.log('ad');");
+  test::RunPendingTasks();
+
+  EXPECT_TRUE(IsKnownAdScript(GetDocument().GetExecutionContext(), kAdUrl));
+  EXPECT_FALSE(ad_tracker_->GetAdScripts().empty());
+
+  ad_tracker_->Shutdown();
+
+  EXPECT_FALSE(IsKnownAdScript(GetDocument().GetExecutionContext(), kAdUrl));
+  EXPECT_TRUE(ad_tracker_->GetAdScripts().empty());
+}
+
+TEST_F(AdTrackerSimTest,
+       CnameAliasedClassicScript_TracksAncestryAndSubresource) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kSendCnameAliasesToSubresourceFilterFromRenderer);
+
+  const String kCnameScriptUrl = "https://foo.example.com/cname_script.js";
+  const String kAliasScriptUrl = "https://ad.com/cname_script.js";
+  const String kImageUrl = "https://example.com/pixel.gif";
+
+  SimRequest::Params cname_params;
+  cname_params.dns_aliases = {"ad.com", "foo.example.com"};
+
+  SimSubresourceRequest cname_script(kCnameScriptUrl, "text/javascript",
+                                     cname_params);
+  SimSubresourceRequest image(kImageUrl, "image/gif");
+
+  main_resource_->Complete(
+      "<body><script "
+      "src=\"https://foo.example.com/cname_script.js\"></script></body>");
+
+  cname_script.Complete("(new Image()).src = 'pixel.gif';");
+  ad_tracker_->WaitForSubresource(kImageUrl);
+
+  EXPECT_TRUE(
+      IsKnownAdScript(GetDocument().GetExecutionContext(), kCnameScriptUrl));
+  EXPECT_FALSE(
+      IsKnownAdScript(GetDocument().GetExecutionContext(), kAliasScriptUrl));
+  EXPECT_TRUE(ad_tracker_->RequestWithUrlTaggedAsAd(kCnameScriptUrl));
+  EXPECT_TRUE(ad_tracker_->RequestWithUrlTaggedAsAd(kImageUrl));
+
+  ASSERT_EQ(ad_tracker_->GetAdScripts().size(), 1u);
+  V8ScriptId script_id = ad_tracker_->GetAdScripts().begin()->key;
+  EXPECT_EQ(String(ad_tracker_->GetAncestry(script_id)
+                       .root_script_filterlist_rule.ToString()),
+            "||ad.com/");
+
+  image.Complete();
+}
+
+TEST_F(AdTrackerSimTest,
+       CnameAliasedModuleScript_TracksAncestryAndSubresource) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kSendCnameAliasesToSubresourceFilterFromRenderer);
+
+  const String kCnameModuleUrl = "https://foo.example.com/cname_module.js";
+  const String kAliasModuleUrl = "https://sub.ad.com/cname_module.js";
+  const String kImageUrl = "https://example.com/pixel.gif";
+
+  SimRequest::Params cname_params;
+  cname_params.dns_aliases = {"sub.ad.com", "foo.example.com"};
+  cname_params.response_http_headers.insert("Access-Control-Allow-Origin", "*");
+
+  SimSubresourceRequest cname_module(kCnameModuleUrl, "text/javascript",
+                                     cname_params);
+  SimSubresourceRequest image(kImageUrl, "image/gif");
+
+  main_resource_->Complete(
+      "<head><script type=\"module\" "
+      "src=\"https://foo.example.com/cname_module.js\"></script></head>");
+
+  cname_module.Complete("(new Image()).src = 'pixel.gif';");
+  ad_tracker_->WaitForSubresource(kImageUrl);
+
+  EXPECT_TRUE(
+      IsKnownAdScript(GetDocument().GetExecutionContext(), kCnameModuleUrl));
+  EXPECT_FALSE(
+      IsKnownAdScript(GetDocument().GetExecutionContext(), kAliasModuleUrl));
+  EXPECT_TRUE(ad_tracker_->RequestWithUrlTaggedAsAd(kCnameModuleUrl));
+  EXPECT_TRUE(ad_tracker_->RequestWithUrlTaggedAsAd(kImageUrl));
+
+  ASSERT_EQ(ad_tracker_->GetAdScripts().size(), 1u);
+  V8ScriptId script_id = ad_tracker_->GetAdScripts().begin()->key;
+  EXPECT_EQ(String(ad_tracker_->GetAncestry(script_id)
+                       .root_script_filterlist_rule.ToString()),
+            "||ad.com/");
+
+  image.Complete();
+}
+
+TEST_F(AdTrackerSimTest, CnameAliasedScript_FeatureDisabled_NotTracked) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kSendCnameAliasesToSubresourceFilterFromRenderer);
+
+  const String kCnameScriptUrl = "https://foo.example.com/cname_script.js";
+  const String kImageUrl = "https://example.com/pixel.gif";
+
+  SimRequest::Params cname_params;
+  cname_params.dns_aliases = {"ad.com", "foo.example.com"};
+
+  SimSubresourceRequest cname_script(kCnameScriptUrl, "text/javascript",
+                                     cname_params);
+  SimSubresourceRequest image(kImageUrl, "image/gif");
+
+  main_resource_->Complete(
+      "<body><script "
+      "src=\"https://foo.example.com/cname_script.js\"></script></body>");
+
+  cname_script.Complete("(new Image()).src = 'pixel.gif';");
+  ad_tracker_->WaitForSubresource(kImageUrl);
+
+  EXPECT_FALSE(
+      IsKnownAdScript(GetDocument().GetExecutionContext(), kCnameScriptUrl));
+  EXPECT_FALSE(ad_tracker_->RequestWithUrlTaggedAsAd(kCnameScriptUrl));
+  EXPECT_FALSE(ad_tracker_->RequestWithUrlTaggedAsAd(kImageUrl));
+
+  image.Complete();
+}
+
+TEST_F(AdTrackerSimTest, CnameAliasedScript_NonMatchingAlias_NotTracked) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kSendCnameAliasesToSubresourceFilterFromRenderer);
+
+  const String kCnameScriptUrl = "https://foo.example.com/cname_script.js";
+  const String kImageUrl = "https://example.com/pixel.gif";
+
+  SimRequest::Params cname_params;
+  cname_params.dns_aliases = {"benign-cdn.com", "foo.example.com"};
+
+  SimSubresourceRequest cname_script(kCnameScriptUrl, "text/javascript",
+                                     cname_params);
+  SimSubresourceRequest image(kImageUrl, "image/gif");
+
+  main_resource_->Complete(
+      "<body><script "
+      "src=\"https://foo.example.com/cname_script.js\"></script></body>");
+
+  cname_script.Complete("(new Image()).src = 'pixel.gif';");
+  ad_tracker_->WaitForSubresource(kImageUrl);
+
+  EXPECT_FALSE(
+      IsKnownAdScript(GetDocument().GetExecutionContext(), kCnameScriptUrl));
+  EXPECT_FALSE(ad_tracker_->RequestWithUrlTaggedAsAd(kCnameScriptUrl));
+  EXPECT_FALSE(ad_tracker_->RequestWithUrlTaggedAsAd(kImageUrl));
+
+  image.Complete();
 }
 
 }  // namespace blink

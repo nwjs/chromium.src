@@ -79,8 +79,6 @@ export class SettingsLiveCaptionElement extends SettingsLiveCaptionElementBase {
        * being downloading, this displays the download progress.
        */
       enableLiveCaptionSubtitle_: {type: String},
-      enableLiveCaptionMultiLanguage_: {type: Boolean},
-      enableLiveCaptionSpeechRecognitionSmallExpertModel_: {type: Boolean},
       speechRecognitionSmallExpertModelState_: {type: String},
       speechRecognitionSmallExpertModelProgress_: {type: Number},
       speechRecognitionSmallExpertModelSpeed_: {type: String},
@@ -89,7 +87,6 @@ export class SettingsLiveCaptionElement extends SettingsLiveCaptionElementBase {
 
       // <if expr="not is_chromeos">
       liveCaptionLanguagePref_: {type: Object},
-      enableLiveTranslate_: {type: Boolean},
       installedLanguagePacks_: {type: Array},
       availableLanguagePacks_: {type: Array},
       detailLanguage_: {type: Object},
@@ -101,9 +98,9 @@ export class SettingsLiveCaptionElement extends SettingsLiveCaptionElementBase {
   protected accessor isLiveCaptionEnabled_: boolean = false;
   protected accessor enableLiveCaptionSubtitle_: string =
       loadTimeData.getString('captionsEnableLiveCaptionSubtitle');
-  protected accessor enableLiveCaptionMultiLanguage_: boolean =
+  protected readonly enableLiveCaptionMultiLanguage_: boolean =
       loadTimeData.getBoolean('enableLiveCaptionMultiLanguage');
-  protected accessor enableLiveCaptionSpeechRecognitionSmallExpertModel_:
+  protected readonly enableLiveCaptionSpeechRecognitionSmallExpertModel_:
       boolean = loadTimeData.valueExists(
                     'enableLiveCaptionSpeechRecognitionSmallExpertModel') ?
       loadTimeData.getBoolean(
@@ -118,7 +115,7 @@ export class SettingsLiveCaptionElement extends SettingsLiveCaptionElementBase {
   // <if expr="not is_chromeos">
   private accessor liveCaptionLanguagePref_:
       chrome.settingsPrivate.PrefObject<string>|undefined;
-  protected accessor enableLiveTranslate_: boolean =
+  protected readonly enableLiveTranslate_: boolean =
       loadTimeData.getBoolean('enableLiveTranslate');
   protected accessor installedLanguagePacks_: LiveCaptionLanguageList = [];
   private accessor availableLanguagePacks_: LiveCaptionLanguageList = [];
@@ -178,7 +175,7 @@ export class SettingsLiveCaptionElement extends SettingsLiveCaptionElementBase {
     this.browserProxy_.liveCaptionSectionReady();
   }
 
-  protected onSpeechRecognitionSmallExpertModelStateChanged_(
+  private onSpeechRecognitionSmallExpertModelStateChanged_(
       state: string, progress: number, speed?: string, eta?: string,
       size?: string) {
     this.speechRecognitionSmallExpertModelState_ = state;
@@ -217,8 +214,7 @@ export class SettingsLiveCaptionElement extends SettingsLiveCaptionElementBase {
     return '';
   }
 
-  protected computeSpeechRecognitionSmallExpertModelDownloadProgress_():
-      string {
+  private computeSpeechRecognitionSmallExpertModelDownloadProgress_(): string {
     let progressText = this.i18n(
         'speechRecognitionSmallExpertModelDownloadProgress',
         this.speechRecognitionSmallExpertModelProgress_);
@@ -247,6 +243,7 @@ export class SettingsLiveCaptionElement extends SettingsLiveCaptionElementBase {
         '#liveCaptionToggleButton')!;
   }
 
+  // <if expr="not is_chromeos">
   protected computeMoreButtonAriaLabel_(name: string, code: string): string {
     let label = this.i18n('moreActionsFor', name);
     if (this.isDefaultLanguage_(code)) {
@@ -254,6 +251,7 @@ export class SettingsLiveCaptionElement extends SettingsLiveCaptionElementBase {
     }
     return label;
   }
+  // </if>
 
   protected onLiveCaptionEnabledChange_(event: Event) {
     const liveCaptionEnabled =

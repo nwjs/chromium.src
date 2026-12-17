@@ -28,6 +28,7 @@ import android.text.style.StyleSpan;
 import android.view.ViewConfiguration;
 import android.webkit.MimeTypeMap;
 
+import androidx.annotation.ChecksSdkIntAtLeast;
 import androidx.annotation.MainThread;
 import androidx.annotation.VisibleForTesting;
 
@@ -79,6 +80,7 @@ import org.chromium.components.download.ResumeMode;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.Tracker;
+import org.chromium.components.offline_items_collection.ContentId;
 import org.chromium.components.offline_items_collection.FailState;
 import org.chromium.components.offline_items_collection.LaunchLocation;
 import org.chromium.components.offline_items_collection.LegacyHelpers;
@@ -175,7 +177,7 @@ public class DownloadUtils {
             LoadUrlParams params = new LoadUrlParams(UrlConstants.DOWNLOADS_URL);
             ChromeAsyncTabLauncher delegate =
                     new ChromeAsyncTabLauncher(
-                            /* incognito= */ OtrProfileId.isOffTheRecord(otrProfileId));
+                            /* incognito= */ OtrProfileId.isOffTheRecord(otrProfileId), activity);
             delegate.launchNewTab(params, TabLaunchType.FROM_CHROME_UI, /* parent= */ tab);
         } else {
             DownloadActivityLauncher.getInstance()
@@ -203,7 +205,11 @@ public class DownloadUtils {
      */
     public static @Nullable OtrProfileId getOtrProfileIdFromIntent(Intent intent) {
         String serializedId = IntentUtils.safeGetStringExtra(intent, EXTRA_OTR_PROFILE_ID);
-        return OtrProfileId.deserialize(serializedId);
+        if (TextUtils.isEmpty(serializedId)) return null;
+        // TODO(crbug.com/40254448): Pass the owning profile instead of using the last used regular
+        // profile.
+        return OtrProfileId.deserializeAndVerify(
+                serializedId, ProfileManager.getLastUsedRegularProfile());
     }
 
     /**
@@ -228,6 +234,7 @@ public class DownloadUtils {
      *
      * @return True for using Jobs. False for using Foreground service.
      */
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     public static boolean shouldUseUserInitiatedJobs() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
     }
@@ -433,6 +440,45 @@ public class DownloadUtils {
     }
 
     /**
+     * Opens a completed download in a new Chrome tab if Chrome can display its format (e.g. PDFs,
+     * images or web pages), even when another app is the default for it. Unlike {@link #openItem},
+     * which prefers the default app on desktop, opens nothing otherwise. Incognito downloads open
+     * in an incognito tab.
+     *
+     * @param offlineItem The completed download to open.
+     * @param context The context used to open the download.
+     * @param otrProfileId The {@link OtrProfileId} of the download. Null if in regular mode.
+     * @param source The location from which the download was opened.
+     * @return Whether the download was opened in Chrome.
+     */
+    public static boolean openItemInChrome(
+            OfflineItem offlineItem,
+            Context context,
+            @Nullable OtrProfileId otrProfileId,
+            @DownloadOpenSource int source) {
+        // Only regular downloads have a file Chrome can load; e.g. offline pages open differently.
+        ContentId id = offlineItem.id;
+        String filePath = offlineItem.filePath;
+        if (id == null || filePath == null || !LegacyHelpers.isLegacyDownload(id)) return false;
+        DownloadManagerService service = DownloadManagerService.getDownloadManagerService();
+        if (!service.isDownloadOpenableInBrowser(
+                offlineItem.mimeType, OtrProfileId.isOffTheRecord(otrProfileId))) {
+            return false;
+        }
+        DownloadOpenRequest req =
+                DownloadOpenRequest.builder(context, filePath)
+                        .mimeType(offlineItem.mimeType)
+                        .downloadGuid(id.id)
+                        .otrProfileId(otrProfileId)
+                        .source(source)
+                        .build();
+        if (!openInChromeInternal(req)) return false;
+        DownloadMetrics.recordDownloadOpen(source, offlineItem.mimeType);
+        service.updateLastAccessTime(id.id, otrProfileId);
+        return true;
+    }
+
+    /**
      * Opens a file using a {@link DownloadOpenRequest}. Attempts the provided MIME type, then falls
      * back to one inferred from the file extension.
      *
@@ -632,7 +678,9 @@ public class DownloadUtils {
             if (encodedPdfUrl != null) {
                 LoadUrlParams params = new LoadUrlParams(encodedPdfUrl);
                 ChromeAsyncTabLauncher delegate =
-                        new ChromeAsyncTabLauncher(OtrProfileId.isOffTheRecord(req.mOtrProfileId));
+                        new ChromeAsyncTabLauncher(
+                                OtrProfileId.isOffTheRecord(req.mOtrProfileId),
+                                ContextUtils.activityFromContext(req.mContext));
                 delegate.launchNewTab(params, TabLaunchType.FROM_CHROME_UI, /* parent= */ null);
                 return true;
             }
@@ -658,7 +706,8 @@ public class DownloadUtils {
                         /* contentUri= */ contentUri,
                         normalizedMimeType,
                         /* allowExternalAppHandlers= */ !isAutomotive && !isAutomotiveProjected,
-                        !isAutomotive,
+                        /* allowShareAction= */ !isAutomotive,
+                        OtrProfileId.isOffTheRecord(req.mOtrProfileId),
                         req.mContext);
         if (intent != null) {
             try {
@@ -751,7 +800,7 @@ public class DownloadUtils {
             String encodedPdfUrl = PdfUtils.encodePdfPageUrl(fileUri);
             assertNonNull(encodedPdfUrl);
             LoadUrlParams params = new LoadUrlParams(encodedPdfUrl);
-            ChromeAsyncTabLauncher delegate = new ChromeAsyncTabLauncher(isIncognito);
+            ChromeAsyncTabLauncher delegate = new ChromeAsyncTabLauncher(isIncognito, activity);
             delegate.launchNewTab(params, TabLaunchType.FROM_CHROME_UI, /* parent= */ null);
             return;
         }

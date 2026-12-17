@@ -145,6 +145,14 @@ class RuntimeAPI : public BrowserContextKeyedAPI,
   // already dispatched it.
   void MaybeDispatchInstallOrUpdateLoadedEvent(const ExtensionId& extension_id);
 
+  // Dispatches `runtime.onExtensionLoaded` with `reason` (`kStartup` or
+  // `kBrowserUpdate`) for the extension with `extension_id`. Does nothing if
+  // the extension is no longer in `pending_startup_load_extensions_`, because
+  // `OnExtensionEnabled()`, `OnExtensionInstalledAndLoaded()`, or
+  // `OnExtensionUnloaded()` removed it.
+  void MaybeDispatchStartupLoadedEvent(const ExtensionId& extension_id,
+                                       api::runtime::OnLoadedReason reason);
+
   // Cancels any previously scheduled restart request.
   void MaybeCancelRunningDelayedRestartTimer();
 
@@ -216,9 +224,25 @@ class RuntimeAPI : public BrowserContextKeyedAPI,
   // Maps the ID of each extension whose `kInstall` or `kUpdate`
   // `runtime.onExtensionLoaded` event is queued but not yet dispatched to its
   // version from before the install or update (invalid for a fresh install).
-  // `OnExtensionEnabled()` checks it so that it doesn't dispatch `kEnable` when
-  // an extension that was installed or updated while disabled is enabled.
+  // `kInstall` and `kUpdate` take precedence over other reasons, so these
+  // methods check it to skip a reason with lower precedence:
+  // - `OnExtensionEnabled()` doesn't dispatch `kEnable` when an extension that
+  //   was installed or updated while disabled is enabled.
+  // - `OnExtensionReloaded()` doesn't dispatch `kReload` when an extension is
+  //   reloaded through the install path, as an unpacked extension is.
+  // - `OnExtensionLoaded()` doesn't dispatch `kStartup` or `kBrowserUpdate`
+  //   for an extension that loads with a pending install or update during
+  //   browser startup.
   std::map<ExtensionId, base::Version> pending_install_load_versions_;
+
+  // IDs of extensions whose `kStartup` or `kBrowserUpdate`
+  // `runtime.onExtensionLoaded` event is posted but not yet dispatched.
+  // `OnExtensionEnabled()` removes an extension that is enabled during startup,
+  // so that only `kEnable` is dispatched for it.
+  // `OnExtensionInstalledAndLoaded()` removes an extension that loads with a
+  // pending install or update, so that only `kInstall` or `kUpdate` is
+  // dispatched for it.
+  ExtensionIdSet pending_startup_load_extensions_;
 
   bool did_read_delayed_restart_preferences_;
   bool was_last_restart_due_to_delayed_restart_api_;
@@ -250,11 +274,10 @@ class RuntimeEventRouter {
   // Dispatches the `runtime.onEnabled` event to the extension with
   // `extension_id` when it transitions from a disabled state to an enabled
   // state. If `wait_for_lazy_context` is true and the extension's background
-  // context isn't ready, the dispatch waits until it is, so listeners that the
-  // background context registers while starting up receive the event.
-  // `RuntimeAPI::OnExtensionEnabled()` sets `wait_for_lazy_context` only when
-  // the extension was installed or updated while disabled, because that clears
-  // its persisted event listeners.
+  // context isn't ready, the event is queued on the `LazyContextTaskQueue`,
+  // which starts an unstarted background context. So listeners that the
+  // background context registers while starting up receive the event. See
+  // `RuntimeAPI::OnExtensionEnabled()` for when callers set it.
   static void DispatchOnEnabledEvent(MayBeDangling<void> context_id,
                                      const ExtensionId& extension_id,
                                      bool wait_for_lazy_context);
@@ -270,11 +293,19 @@ class RuntimeEventRouter {
   // - `previous_version` is included in the event details only when `reason` is
   //   `kUpdate` (the version before the update) or `kEnable` (the extension's
   //   current version).
+  // - If `wait_for_lazy_context` is true and the extension's background
+  //   context isn't ready, the event is queued on the `LazyContextTaskQueue`,
+  //   which starts an unstarted background context. So listeners that the
+  //   background context registers while starting up receive the event.
+  //   `RuntimeAPI` always sets it for `kInstall` and `kUpdate`. For the other
+  //   reasons, it sets it when the extension's service worker hasn't run since
+  //   the last install or update.
   static void DispatchOnExtensionLoadedEvent(
       MayBeDangling<void> context_id,
       const ExtensionId& extension_id,
       api::runtime::OnLoadedReason reason,
-      const std::optional<std::string>& previous_version);
+      const std::optional<std::string>& previous_version,
+      bool wait_for_lazy_context);
 
   // Dispatches the onUpdateAvailable event to the given extension.
   static void DispatchOnUpdateAvailableEvent(content::BrowserContext* context,

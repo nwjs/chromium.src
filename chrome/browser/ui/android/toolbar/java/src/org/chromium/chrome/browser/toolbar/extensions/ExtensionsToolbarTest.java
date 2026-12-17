@@ -10,6 +10,7 @@ import static androidx.test.espresso.assertion.PositionAssertions.isLeftOf;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.RootMatchers.isPlatformPopup;
 import static androidx.test.espresso.matcher.ViewMatchers.hasDescendant;
+import static androidx.test.espresso.matcher.ViewMatchers.hasFocus;
 import static androidx.test.espresso.matcher.ViewMatchers.hasSibling;
 import static androidx.test.espresso.matcher.ViewMatchers.isActivated;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
@@ -34,8 +35,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import static org.chromium.base.test.transit.ViewFinder.waitForNoView;
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
 
 import android.app.Instrumentation;
+import android.content.res.ColorStateList;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.View;
@@ -44,6 +47,7 @@ import android.view.ViewGroup;
 import android.widget.TextView;
 
 import androidx.test.espresso.Espresso;
+import androidx.test.espresso.Root;
 import androidx.test.espresso.ViewInteraction;
 import androidx.test.espresso.matcher.RootMatchers;
 import androidx.test.filters.LargeTest;
@@ -59,6 +63,8 @@ import org.junit.runner.RunWith;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.transit.RootSpec;
+import org.chromium.base.test.transit.ViewElement;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
@@ -67,10 +73,12 @@ import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.ImportantFormFactors;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
+import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.tabbed_mode.TabbedAppMenuPropertiesDelegate;
+import org.chromium.chrome.browser.ui.desktop_windowing.AppHeaderUtils;
 import org.chromium.chrome.browser.ui.extensions.ExtensionTestMessageListener;
 import org.chromium.chrome.browser.ui.extensions.ExtensionTestUtils;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
@@ -86,7 +94,9 @@ import org.chromium.content_public.browser.test.NativeLibraryTestUtils;
 import org.chromium.content_public.browser.test.util.TestTouchUtils;
 import org.chromium.net.test.EmbeddedTestServer;
 import org.chromium.ui.base.DeviceFormFactor;
-import org.chromium.ui.test.util.ViewUtils;
+import org.chromium.ui.base.UiAndroidFeatures;
+import org.chromium.ui.listmenu.ListMenuButton;
+import org.chromium.ui.util.ValueUtils;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -132,11 +142,17 @@ public class ExtensionsToolbarTest {
                 () -> UserPrefs.get(mProfile).setBoolean(Pref.PIN_EXTENSIONS_MENU_BUTTON, true));
 
         // Wait until the extensions toolbar is loaded.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_button)).check(matches(isDisplayed()));
+        waitForView(withId(R.id.extensions_menu_button));
     }
 
     @After
     public void tearDown() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    if (mActivityTestRule.getActivity() != null) {
+                        mActivityTestRule.getActivity().onTopResumedActivityChanged(true);
+                    }
+                });
         for (String id : new ArrayList<>(mInstalledTestExtensions)) {
             uninstallTestExtension(id);
         }
@@ -148,12 +164,10 @@ public class ExtensionsToolbarTest {
         loadBasicExtension("extension1", "Test Extension", "Test Action");
 
         // Open the extensions menu.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_button))
-                .check(matches(isDisplayed()))
-                .perform(click());
+        waitForView(withId(R.id.extensions_menu_button)).click();
 
         // Verify that the test extension is in the menu.
-        ViewUtils.onViewWaiting(withText("Test Extension")).check(matches(isDisplayed()));
+        waitForView(withText("Test Extension"));
     }
 
     @Test
@@ -167,10 +181,8 @@ public class ExtensionsToolbarTest {
         ExtensionTestUtils.setExtensionActionVisible(mProfile, extension2Id, true);
 
         // Ensure visibility of the toolbar actions.
-        ViewUtils.onViewWaiting(withContentDescription("Test Action 1"))
-                .check(matches(isDisplayed()));
-        ViewUtils.onViewWaiting(withContentDescription("Test Action 2"))
-                .check(matches(isDisplayed()));
+        waitForView(withContentDescription("Test Action 1"));
+        waitForView(withContentDescription("Test Action 2"));
 
         // Disable the extension 2.
         ExtensionTestUtils.disableExtension(mProfile, extension2Id);
@@ -198,10 +210,8 @@ public class ExtensionsToolbarTest {
         // Pin both extensions.
         ExtensionTestUtils.setExtensionActionVisible(mProfile, alphaId, true);
         ExtensionTestUtils.setExtensionActionVisible(mProfile, betaId, true);
-        ViewUtils.onViewWaiting(withContentDescription("Alpha Action"))
-                .check(matches(isDisplayed()));
-        ViewUtils.onViewWaiting(withContentDescription("Beta Action"))
-                .check(matches(isDisplayed()));
+        waitForView(withContentDescription("Alpha Action"));
+        waitForView(withContentDescription("Beta Action"));
 
         // To start, neither extensions should have any render frames (which here equates to no open
         // popups).
@@ -243,34 +253,26 @@ public class ExtensionsToolbarTest {
         loadBasicExtension("extension1", "Test Extension", "Test Action");
 
         // Check the default state of the button.
-        ViewUtils.onViewWaiting(
-                        allOf(
-                                withId(R.id.extensions_menu_button),
-                                withContentDescription(R.string.acc_name_extensions_button)))
-                .check(matches(isDisplayed()));
+        waitForView(
+                withId(R.id.extensions_menu_button),
+                withContentDescription(R.string.acc_name_extensions_button));
 
         // Open the extensions menu.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_button))
-                .check(matches(isDisplayed()))
-                .perform(click());
+        waitForView(withId(R.id.extensions_menu_button)).click();
 
         // Verify that the test extension is in the menu.
-        ViewUtils.onViewWaiting(withText("Test Extension")).check(matches(isDisplayed()));
+        waitForView(withText("Test Extension"));
 
         // Block all extensions.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_site_settings_toggle)).perform(click());
+        waitForView(withId(R.id.extensions_menu_site_settings_toggle)).click();
 
         // Close the menu so Espresso can find views in the activity window again.
         Espresso.pressBack();
 
         // Check the button state after blocking all extensions.
-        ViewUtils.onViewWaiting(
-                        allOf(
-                                withId(R.id.extensions_menu_button),
-                                withContentDescription(
-                                        R.string
-                                                .acc_name_extensions_button_all_extensions_blocked)))
-                .check(matches(isDisplayed()));
+        waitForView(
+                withId(R.id.extensions_menu_button),
+                withContentDescription(R.string.acc_name_extensions_button_all_extensions_blocked));
     }
 
     /**
@@ -288,8 +290,7 @@ public class ExtensionsToolbarTest {
 
         // Pin the extension.
         ExtensionTestUtils.setExtensionActionVisible(mProfile, id, true);
-        ViewUtils.onViewWaiting(withContentDescription("Test Action"))
-                .check(matches(isDisplayed()));
+        waitForView(withContentDescription("Test Action"));
 
         // Click on the extension and wait for it to open the popup.
         try (ExtensionTestMessageListener listener =
@@ -321,14 +322,12 @@ public class ExtensionsToolbarTest {
         String extensionId = loadPopupExtension("extension", "Extension", "Action", "popup opened");
 
         // Open the extensions menu.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_button))
-                .check(matches(isDisplayed()))
-                .perform(click());
+        waitForView(withId(R.id.extensions_menu_button)).click();
 
         try (ExtensionTestMessageListener listener =
                 new ExtensionTestMessageListener("popup opened")) {
             // Click on the extension item.
-            ViewUtils.onViewWaiting(withText("Extension")).perform(click());
+            waitForView(withText("Extension")).click();
             assertTrue(listener.waitUntilSatisfied());
         }
 
@@ -357,7 +356,7 @@ public class ExtensionsToolbarTest {
         ExtensionTestUtils.setExtensionActionVisible(mProfile, extensionId, false);
 
         // Open the extensions menu.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_button)).perform(click());
+        waitForView(withId(R.id.extensions_menu_button)).click();
 
         // Find the context menu button for the pinned extension.
         ViewInteraction contextMenuButton =
@@ -612,52 +611,39 @@ public class ExtensionsToolbarTest {
 
         // Check the default state of the button (should be allowed since extension requested access
         // on url1).
-        ViewUtils.onViewWaiting(
-                        allOf(
-                                withId(R.id.extensions_menu_button),
-                                withContentDescription(
-                                        R.string
-                                                .acc_name_extensions_button_any_extension_has_access)))
-                .check(matches(isDisplayed()));
+        waitForView(
+                withId(R.id.extensions_menu_button),
+                withContentDescription(
+                        R.string.acc_name_extensions_button_any_extension_has_access));
 
         // Open the extensions menu and block all extensions on site 1.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_button)).perform(click());
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_site_settings_toggle)).perform(click());
+        waitForView(withId(R.id.extensions_menu_button)).click();
+        waitForView(withId(R.id.extensions_menu_site_settings_toggle)).click();
 
         // Close the menu so Espresso can find views in the activity window again.
         Espresso.pressBack();
 
         // Check the button state after blocking all extensions.
-        ViewUtils.onViewWaiting(
-                        allOf(
-                                withId(R.id.extensions_menu_button),
-                                withContentDescription(
-                                        R.string
-                                                .acc_name_extensions_button_all_extensions_blocked)))
-                .check(matches(isDisplayed()));
+        waitForView(
+                withId(R.id.extensions_menu_button),
+                withContentDescription(R.string.acc_name_extensions_button_all_extensions_blocked));
 
         // Navigate to site 2 (where extensions are not blocked).
         mPage = mPage.loadWebPageProgrammatically(url2);
 
         // Check that button state returns to default for the new site since extension doesn't
         // request access on url2.
-        ViewUtils.onViewWaiting(
-                        allOf(
-                                withId(R.id.extensions_menu_button),
-                                withContentDescription(R.string.acc_name_extensions_button)))
-                .check(matches(isDisplayed()));
+        waitForView(
+                withId(R.id.extensions_menu_button),
+                withContentDescription(R.string.acc_name_extensions_button));
 
         // Navigate back to site 1 (where extensions are blocked).
         mPage = mPage.loadWebPageProgrammatically(url1);
 
         // Check the button state is blocked again.
-        ViewUtils.onViewWaiting(
-                        allOf(
-                                withId(R.id.extensions_menu_button),
-                                withContentDescription(
-                                        R.string
-                                                .acc_name_extensions_button_all_extensions_blocked)))
-                .check(matches(isDisplayed()));
+        waitForView(
+                withId(R.id.extensions_menu_button),
+                withContentDescription(R.string.acc_name_extensions_button_all_extensions_blocked));
     }
 
     @Test
@@ -670,7 +656,7 @@ public class ExtensionsToolbarTest {
                 () -> UserPrefs.get(mProfile).setBoolean(Pref.PIN_EXTENSIONS_MENU_BUTTON, true));
 
         // Ensure the menu button is visible.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_button)).check(matches(isDisplayed()));
+        waitForView(withId(R.id.extensions_menu_button));
 
         // Update the prefs to unpinned.
         ThreadUtils.runOnUiThreadBlocking(
@@ -690,40 +676,38 @@ public class ExtensionsToolbarTest {
                 () -> UserPrefs.get(mProfile).setBoolean(Pref.PIN_EXTENSIONS_MENU_BUTTON, true));
 
         // Ensure the menu button is visible.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_button)).check(matches(isDisplayed()));
+        waitForView(withId(R.id.extensions_menu_button));
 
         // Open the extensions menu.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_button)).perform(click());
+        waitForView(withId(R.id.extensions_menu_button)).click();
 
         // Unpin the menu icon using the toggle.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_button_pinning_toggle))
-                .perform(click());
+        waitForView(withId(R.id.extensions_menu_button_pinning_toggle)).click();
 
         // TODO(crbug.com/481457578): Check that the menu button is visible even when unpinned if
         // the menu is open.
 
         // Close the menu.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_close_button)).perform(click());
+        waitForView(withId(R.id.extensions_menu_close_button)).click();
 
         // Verify that the extensions menu button is no longer visible on the toolbar.
         waitForNoView(withId(R.id.extensions_menu_button));
 
         // Open the extensions menu via the app menu.
-        ViewUtils.onViewWaiting(withId(R.id.menu_button_wrapper)).perform(click());
+        waitForView(withId(R.id.menu_button_wrapper)).click();
         if (TabbedAppMenuPropertiesDelegate.isSubmenusEnabled(mActivityTestRule.getActivity())) {
-            ViewUtils.onViewWaiting(withId(R.id.extensions_parent_menu_id)).perform(click());
+            waitForView(withId(R.id.extensions_parent_menu_id)).click();
         }
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_menu_id)).perform(click());
+        waitForView(withId(R.id.extensions_menu_menu_id)).click();
 
         // Pin the menu icon using the toggle.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_button_pinning_toggle))
-                .perform(click());
+        waitForView(withId(R.id.extensions_menu_button_pinning_toggle)).click();
 
         // Close the menu.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_close_button)).perform(click());
+        waitForView(withId(R.id.extensions_menu_close_button)).click();
 
         // Verify the icon is still visible after the menu is closed.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_button)).check(matches(isDisplayed()));
+        waitForView(withId(R.id.extensions_menu_button));
     }
 
     @Test
@@ -748,12 +732,11 @@ public class ExtensionsToolbarTest {
         ExtensionTestUtils.addHostAccessRequest(mProfile, webContents, extensionId);
 
         // Verify the request access button is visible and shows the count.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_request_access_button))
-                .check(matches(isDisplayed()))
+        waitForView(withId(R.id.extensions_request_access_button))
                 .check(matches(withText("Allow 1?")));
 
         // Click the request access button.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_request_access_button)).perform(click());
+        waitForView(withId(R.id.extensions_request_access_button)).click();
 
         // Verify the button text changes to "Allowed" and it becomes disabled.
         CriteriaHelper.pollUiThread(
@@ -789,8 +772,7 @@ public class ExtensionsToolbarTest {
         ExtensionTestUtils.setExtensionActionVisible(mProfile, extensionId, true);
 
         // Verify the action appears on the toolbar.
-        ViewUtils.onViewWaiting(withContentDescription("Test Action"))
-                .check(matches(isDisplayed()));
+        waitForView(withContentDescription("Test Action"));
 
         // Unpin the extension programmatically.
         ExtensionTestUtils.setExtensionActionVisible(mProfile, extensionId, false);
@@ -808,8 +790,7 @@ public class ExtensionsToolbarTest {
         ExtensionTestUtils.setExtensionActionVisible(mProfile, extensionId, true);
 
         // Verify the action appears on the toolbar.
-        ViewUtils.onViewWaiting(withContentDescription("Test Action"))
-                .check(matches(isDisplayed()));
+        waitForView(withContentDescription("Test Action"));
 
         // Disable the extension.
         ExtensionTestUtils.disableExtension(mProfile, extensionId);
@@ -821,8 +802,7 @@ public class ExtensionsToolbarTest {
         ExtensionTestUtils.enableExtension(mProfile, extensionId);
 
         // Verify the action automatically reappears on the toolbar without needing to be re-pinned.
-        ViewUtils.onViewWaiting(withContentDescription("Test Action"))
-                .check(matches(isDisplayed()));
+        waitForView(withContentDescription("Test Action"));
     }
 
     /**
@@ -879,12 +859,9 @@ public class ExtensionsToolbarTest {
         ExtensionTestUtils.setExtensionActionVisible(mProfile, alphaId, true);
         ExtensionTestUtils.setExtensionActionVisible(mProfile, betaId, true);
         ExtensionTestUtils.setExtensionActionVisible(mProfile, gammaId, true);
-        ViewUtils.onViewWaiting(withContentDescription("Alpha Action"))
-                .check(matches(isDisplayed()));
-        ViewUtils.onViewWaiting(withContentDescription("Beta Action"))
-                .check(matches(isDisplayed()));
-        ViewUtils.onViewWaiting(withContentDescription("Gamma Action"))
-                .check(matches(isDisplayed()));
+        waitForView(withContentDescription("Alpha Action"));
+        waitForView(withContentDescription("Beta Action"));
+        waitForView(withContentDescription("Gamma Action"));
 
         View root =
                 mActivityTestRule
@@ -942,6 +919,86 @@ public class ExtensionsToolbarTest {
 
     @Test
     @LargeTest
+    public void testKeyReorderExtensions() throws IOException {
+        String alphaId = loadBasicExtension("alpha", "Alpha Extension", "Alpha Action");
+        String betaId = loadBasicExtension("beta", "Beta Extension", "Beta Action");
+        String gammaId = loadBasicExtension("gamma", "Gamma Extension", "Gamma Action");
+
+        // Pin all extensions.
+        ExtensionTestUtils.setExtensionActionVisible(mProfile, alphaId, true);
+        ExtensionTestUtils.setExtensionActionVisible(mProfile, betaId, true);
+        ExtensionTestUtils.setExtensionActionVisible(mProfile, gammaId, true);
+        waitForView(withContentDescription("Alpha Action"));
+        waitForView(withContentDescription("Beta Action"));
+        waitForView(withContentDescription("Gamma Action"));
+
+        View root =
+                mActivityTestRule
+                        .getActivity()
+                        .getWindow()
+                        .getDecorView()
+                        .findViewById(android.R.id.content);
+        ExtensionActionListRecyclerView actionListView =
+                root.findViewById(R.id.extension_action_list);
+
+        View alphaIcon =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> findViewWithContentDescription(root, "Alpha Action"));
+
+        // The order should be [A] [B] [G].
+        onView(withContentDescription("Alpha Action"))
+                .check(isLeftOf(withContentDescription("Beta Action")));
+        onView(withContentDescription("Beta Action"))
+                .check(isLeftOf(withContentDescription("Gamma Action")));
+        assertArrayEquals(
+                "The data order should match Views.",
+                new String[] {alphaId, betaId, gammaId},
+                ExtensionTestUtils.getPinnedActionIds(mProfile));
+
+        // Focus [A]. Explicitly set focusableInTouchMode to true because the test runner starts in
+        // touch mode and setInTouchMode(false) is asynchronous and flaky.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    alphaIcon.setFocusableInTouchMode(true);
+                    alphaIcon.requestFocus();
+                });
+        assertTrue(ThreadUtils.runOnUiThreadBlocking(alphaIcon::hasFocus));
+
+        // Move [A] right using Ctrl+DPAD_RIGHT.
+        sendKeyEvent(KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.META_CTRL_ON);
+        CriteriaHelper.pollUiThread(
+                () -> !actionListView.isLayoutRequested() && !actionListView.isAnimating());
+
+        // The order now should be [B] [A] [G].
+        onView(withContentDescription("Beta Action"))
+                .check(isLeftOf(withContentDescription("Alpha Action")));
+        onView(withContentDescription("Alpha Action"))
+                .check(isLeftOf(withContentDescription("Gamma Action")));
+        assertArrayEquals(
+                "The data order should match Views.",
+                new String[] {betaId, alphaId, gammaId},
+                ExtensionTestUtils.getPinnedActionIds(mProfile));
+        assertTrue(ThreadUtils.runOnUiThreadBlocking(alphaIcon::hasFocus));
+
+        // Move [A] left using Ctrl+DPAD_LEFT.
+        sendKeyEvent(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.META_CTRL_ON);
+        CriteriaHelper.pollUiThread(
+                () -> !actionListView.isLayoutRequested() && !actionListView.isAnimating());
+
+        // The order should return to [A] [B] [G].
+        onView(withContentDescription("Alpha Action"))
+                .check(isLeftOf(withContentDescription("Beta Action")));
+        onView(withContentDescription("Beta Action"))
+                .check(isLeftOf(withContentDescription("Gamma Action")));
+        assertArrayEquals(
+                "The data order should match Views.",
+                new String[] {alphaId, betaId, gammaId},
+                ExtensionTestUtils.getPinnedActionIds(mProfile));
+        assertTrue(ThreadUtils.runOnUiThreadBlocking(alphaIcon::hasFocus));
+    }
+
+    @Test
+    @LargeTest
     public void testInstantDragWithTouchDoesNotReorder() throws IOException {
         String alphaId = loadBasicExtension("alpha", "Alpha Extension", "Alpha Action");
         String betaId = loadBasicExtension("beta", "Beta Extension", "Beta Action");
@@ -949,10 +1006,8 @@ public class ExtensionsToolbarTest {
         // Pin both extensions.
         ExtensionTestUtils.setExtensionActionVisible(mProfile, alphaId, true);
         ExtensionTestUtils.setExtensionActionVisible(mProfile, betaId, true);
-        ViewUtils.onViewWaiting(withContentDescription("Alpha Action"))
-                .check(matches(isDisplayed()));
-        ViewUtils.onViewWaiting(withContentDescription("Beta Action"))
-                .check(matches(isDisplayed()));
+        waitForView(withContentDescription("Alpha Action"));
+        waitForView(withContentDescription("Beta Action"));
 
         View root =
                 mActivityTestRule
@@ -1012,12 +1067,13 @@ public class ExtensionsToolbarTest {
 
     @Test
     @LargeTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/562625134
+    @EnableFeatures(UiAndroidFeatures.ANDROID_UNIFIED_KEYBOARD_SHORTCUTS)
     public void testExtensionCommandClosesPopupIfOpen() throws IOException {
         String extensionId =
                 loadCommandExtension(
                         "extension", "Extension", "Action", "Ctrl+Shift+1", "popup opened");
         ExtensionTestUtils.setExtensionActionVisible(mProfile, extensionId, true);
+        waitForView(withContentDescription("Action"));
 
         // Listen for the background script to echo the command back.
         try (ExtensionTestMessageListener listener =
@@ -1027,10 +1083,11 @@ public class ExtensionsToolbarTest {
             assertTrue(listener.waitUntilSatisfied());
         }
 
-        // Ensure the popup is open.
+        // Ensure the popup is open and has window focus before sending the key event.
         CriteriaHelper.pollInstrumentationThread(
                 () -> ExtensionTestUtils.getRenderFrameHostCount(mProfile, extensionId) == 1,
                 "Popup did not open");
+        waitForPopupWindowFocus();
 
         // Send the same keypresses again.
         sendKeyEvent(KeyEvent.KEYCODE_1, KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON);
@@ -1043,11 +1100,11 @@ public class ExtensionsToolbarTest {
 
     @Test
     @LargeTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/562625134
+    @EnableFeatures(UiAndroidFeatures.ANDROID_UNIFIED_KEYBOARD_SHORTCUTS)
     public void testNonExtensionCommandIsSentToApplicationWindow() throws IOException {
         String extensionId = loadPopupExtension("extension", "Extension", "Action", "popup opened");
         ExtensionTestUtils.setExtensionActionVisible(mProfile, extensionId, true);
-        ViewUtils.onViewWaiting(withContentDescription("Action")).check(matches(isDisplayed()));
+        waitForView(withContentDescription("Action"));
 
         // Listen for the background script to echo the command back.
         try (ExtensionTestMessageListener listener =
@@ -1057,10 +1114,11 @@ public class ExtensionsToolbarTest {
             assertTrue(listener.waitUntilSatisfied());
         }
 
-        // Ensure the popup is open before sending the key event.
+        // Ensure the popup is open and has window focus before sending the key event.
         CriteriaHelper.pollInstrumentationThread(
                 () -> ExtensionTestUtils.getRenderFrameHostCount(mProfile, extensionId) == 1,
                 "Popup did not open");
+        waitForPopupWindowFocus();
 
         // Send Ctrl+T.
         sendKeyEvent(KeyEvent.KEYCODE_T, KeyEvent.META_CTRL_ON);
@@ -1078,14 +1136,12 @@ public class ExtensionsToolbarTest {
         String extensionId = loadPopupExtension("extension", "Extension", "Action", "popup opened");
 
         // Open the extensions menu.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_button))
-                .check(matches(isDisplayed()))
-                .perform(click());
+        waitForView(withId(R.id.extensions_menu_button)).click();
 
         try (ExtensionTestMessageListener listener =
                 new ExtensionTestMessageListener("popup opened")) {
             // Click on the extension item.
-            ViewUtils.onViewWaiting(withText("Extension")).perform(click());
+            waitForView(withText("Extension")).click();
             assertTrue(listener.waitUntilSatisfied());
         }
 
@@ -1100,17 +1156,15 @@ public class ExtensionsToolbarTest {
     public void testTriggerPinnedActionFromExtensionsMenu() throws IOException {
         String extensionId = loadPopupExtension("extension", "Extension", "Action", "popup opened");
         ExtensionTestUtils.setExtensionActionVisible(mProfile, extensionId, true);
-        ViewUtils.onViewWaiting(withContentDescription("Action")).check(matches(isDisplayed()));
+        waitForView(withContentDescription("Action"));
 
         // Open the extensions menu.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_button))
-                .check(matches(isDisplayed()))
-                .perform(click());
+        waitForView(withId(R.id.extensions_menu_button)).click();
 
         try (ExtensionTestMessageListener listener =
                 new ExtensionTestMessageListener("popup opened")) {
             // Click on the extension item.
-            ViewUtils.onViewWaiting(withText("Extension")).perform(click());
+            waitForView(withText("Extension")).click();
             assertTrue(listener.waitUntilSatisfied());
         }
 
@@ -1128,13 +1182,11 @@ public class ExtensionsToolbarTest {
         loadBasicExtension("extension1", "Test Extension", "Test Action");
 
         // Open the extensions menu.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_button))
-                .check(matches(isDisplayed()))
-                .perform(click());
+        waitForView(withId(R.id.extensions_menu_button)).click();
 
         // Show "Remove extension" dialog.
-        ViewUtils.onViewWaiting(withId(R.id.extensions_menu_item_context_menu)).perform(click());
-        ViewUtils.onViewWaiting(withText("Remove from Chromium")).perform(click());
+        waitForView(withId(R.id.extensions_menu_item_context_menu)).click();
+        waitForView(withText("Remove from Chromium")).click();
 
         // The dialog should trigger dismiss on the extensions menu.
         waitForNoView(withId(R.id.extensions_menu_close_button));
@@ -1147,8 +1199,7 @@ public class ExtensionsToolbarTest {
                 loadPopupExtension(
                         "alpha", "Alpha Extension", "Alpha Action", "alpha popup opened");
         ExtensionTestUtils.setExtensionActionVisible(mProfile, alphaId, true);
-        ViewUtils.onViewWaiting(withContentDescription("Alpha Action"))
-                .check(matches(isDisplayed()));
+        waitForView(withContentDescription("Alpha Action"));
 
         // Click on Alpha and wait for it to open the popup.
         try (ExtensionTestMessageListener listener =
@@ -1170,7 +1221,7 @@ public class ExtensionsToolbarTest {
                 });
 
         // Wait for the dialog to appear and click OK.
-        ViewUtils.onViewWaiting(withText("OK")).perform(click());
+        waitForView(withText("OK")).click();
 
         // Verify the extension popup was dismissed by the alert dialog.
         CriteriaHelper.pollInstrumentationThread(
@@ -1211,14 +1262,13 @@ public class ExtensionsToolbarTest {
 
         // Ensure the extension's icon is fully laid out by the RecyclerView so the IPH has an
         // anchor.
-        ViewUtils.onViewWaiting(withContentDescription("Test Action"))
-                .check(matches(isDisplayed()));
+        waitForView(withContentDescription("Test Action"));
 
         // Trigger the install success UI which should trigger the IPH.
         ExtensionTestUtils.triggerInstallSuccessForTesting(mProfile, extensionId);
 
         // The post-install dialog blocks the IPH. Wait for it and click "Got it".
-        ViewUtils.onViewWaiting(withText("Got it")).perform(click());
+        waitForView(withText("Got it")).click();
 
         // Verify that the IPH bubble is displayed with the correct text in the popup window.
         CriteriaHelper.pollInstrumentationThread(
@@ -1247,7 +1297,7 @@ public class ExtensionsToolbarTest {
     public void testClickingInsidePopupDoesNotDismiss() throws IOException {
         String extensionId = loadPopupExtension("extension", "Extension", "Action", "popup opened");
         ExtensionTestUtils.setExtensionActionVisible(mProfile, extensionId, true);
-        ViewUtils.onViewWaiting(withContentDescription("Action")).check(matches(isDisplayed()));
+        waitForView(withContentDescription("Action"));
 
         // Click on the action button to open the popup.
         try (ExtensionTestMessageListener listener =
@@ -1278,17 +1328,130 @@ public class ExtensionsToolbarTest {
         mActivityTestRule.loadUrlInNewTab(UrlConstants.NTP_NON_NATIVE_URL);
 
         // Verify the NTP confirmation dialog appears with the extension message and buttons.
-        ViewUtils.onViewWaiting(withText(containsString("NTP Override Extension")))
-                .check(matches(isDisplayed()));
-        ViewUtils.onViewWaiting(withText("Keep it")).check(matches(isDisplayed()));
-        ViewUtils.onViewWaiting(withText("Change it back")).check(matches(isDisplayed()));
+        waitForView(withText(containsString("NTP Override Extension")));
+        waitForView(withText("Keep it"));
+        waitForView(withText("Change it back"));
 
         // Click "Change it back" to revert settings and disable the extension.
-        ViewUtils.onViewWaiting(withText("Change it back")).perform(click());
+        waitForView(withText("Change it back")).click();
 
         // Verify that the extension is disabled.
         CriteriaHelper.pollInstrumentationThread(
                 () -> !ExtensionTestUtils.isExtensionEnabled(mProfile, extensionId),
                 "Extension should have been disabled after clicking 'Change it back'");
+    }
+
+    @Test
+    @LargeTest
+    public void testExtensionsToolbarDimsOnInactiveWindow() throws IOException {
+        AppHeaderUtils.setAppInDesktopWindowForTesting(true);
+        MultiWindowUtils.getInstance().setIsInMultiWindowModeForTesting(true);
+
+        String pinnedId = loadBasicExtension("pinned_ext", "Pinned Extension", "Pinned Action");
+        ExtensionTestUtils.setExtensionActionVisible(mProfile, pinnedId, true);
+        waitForView(withContentDescription("Pinned Action"));
+
+        String url = mTestServer.getURL("/chrome/test/data/android/simple.html");
+        String requestId =
+                loadContentScriptExtension(
+                        "request_ext", "Request Extension", "Request Action", url);
+        ExtensionTestUtils.setWithholdHostPermissions(mProfile, requestId, true);
+        mPage = mPage.loadWebPageProgrammatically(url);
+
+        WebContents webContents =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> mActivityTestRule.getActivity().getActivityTab().getWebContents());
+        ExtensionTestUtils.addHostAccessRequest(mProfile, webContents, requestId);
+        waitForView(withId(R.id.extensions_request_access_button));
+
+        float expectedDisabledAlpha =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () ->
+                                ValueUtils.getFloat(
+                                        mActivityTestRule.getActivity().getResources(),
+                                        org.chromium.ui.R.dimen.default_disabled_alpha));
+
+        ColorStateList focusedMenuTint =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            ListMenuButton menuButton =
+                                    mActivityTestRule
+                                            .getActivity()
+                                            .findViewById(R.id.extensions_menu_button);
+                            return menuButton.getImageTintList();
+                        });
+
+        CriteriaHelper.pollUiThread(
+                () ->
+                        areToolbarButtonsInExpectedFocusState(
+                                "Pinned Action", 1.0f, focusedMenuTint, /* expectFocused= */ true));
+
+        // Unfocus the window and verify action button, request access button, and menu button dim.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> mActivityTestRule.getActivity().onTopResumedActivityChanged(false));
+
+        CriteriaHelper.pollUiThread(
+                () ->
+                        areToolbarButtonsInExpectedFocusState(
+                                "Pinned Action",
+                                expectedDisabledAlpha,
+                                focusedMenuTint,
+                                /* expectFocused= */ false));
+
+        // Refocus the window and verify dimming clears.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> mActivityTestRule.getActivity().onTopResumedActivityChanged(true));
+
+        CriteriaHelper.pollUiThread(
+                () ->
+                        areToolbarButtonsInExpectedFocusState(
+                                "Pinned Action", 1.0f, focusedMenuTint, /* expectFocused= */ true));
+    }
+
+    private boolean areToolbarButtonsInExpectedFocusState(
+            String actionDescription,
+            float expectedActionAlpha,
+            ColorStateList focusedMenuTint,
+            boolean expectFocused) {
+        View actionButton =
+                findViewWithContentDescription(
+                        mActivityTestRule
+                                .getActivity()
+                                .getWindow()
+                                .getDecorView()
+                                .findViewById(android.R.id.content),
+                        actionDescription);
+        TextView requestButton =
+                mActivityTestRule.getActivity().findViewById(R.id.extensions_request_access_button);
+        ListMenuButton menuButton =
+                mActivityTestRule.getActivity().findViewById(R.id.extensions_menu_button);
+        if (actionButton == null || requestButton == null || menuButton == null) {
+            return false;
+        }
+        boolean actionAlphaMatches =
+                Math.abs(actionButton.getAlpha() - expectedActionAlpha) < 0.01f;
+        boolean menuTintMatchesFocus =
+                java.util.Objects.equals(focusedMenuTint, menuButton.getImageTintList())
+                        == expectFocused;
+        boolean requestTintMatchesMenu =
+                java.util.Objects.equals(
+                        requestButton.getTextColors(), menuButton.getImageTintList());
+        return actionAlphaMatches && menuTintMatchesFocus && requestTintMatchesMenu;
+    }
+
+    private void waitForPopupWindowFocus() {
+        waitForView(
+                ContentView.class,
+                allOf(instanceOf(ContentView.class), hasFocus()),
+                ViewElement.newOptions()
+                        .rootSpec(
+                                new RootSpec() {
+                                    @Override
+                                    public boolean matches(Root root) {
+                                        return root.getDecorView().hasWindowFocus()
+                                                && isPlatformPopup().matches(root);
+                                    }
+                                })
+                        .build());
     }
 }

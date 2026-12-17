@@ -34,20 +34,16 @@ const base::FeatureParam<int> kQrCodeDetectionMinImageSize{
 const base::FeatureParam<double> kQrCodeDetectionMaxAspectRatio{
     &kEnableDesktopQrCodeDetection, "max_aspect_ratio", 1.2};
 
-// Turned off only by an exploration arm, so that pages the default rule skips
-// are also decoded, and `FacilitatedPayments.QrCode.HeuristicSignals` shows how
-// many QR codes the keyword requirement misses.
+// Off by default, so that any square candidate on a page without a facilitated
+// payment link is decoded. A Finch arm can turn it on to compare the stricter
+// rule, using `FacilitatedPayments.QrCode.HeuristicSignals`.
 const base::FeatureParam<bool> kQrCodeDetectionRequireKeywordMatch{
-    &kEnableDesktopQrCodeDetection, "require_keyword_match", true};
+    &kEnableDesktopQrCodeDetection, "require_keyword_match", false};
 
 // When enabled, Chrome will receive and cache eWallet creation options from
 // Chrome Sync.
 BASE_FEATURE(kEnableEwalletNewAccountLinking,
              base::FEATURE_DISABLED_BY_DEFAULT);
-
-// When enabled, pix pay flow will be triggered when users click the copy button
-// within iframe.
-BASE_FEATURE(kEnableIframeForPix, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // When enabled, Chrome will offer a native Pix account linking flow for
 // users on Chrome, removing the Wallet app dependency.
@@ -74,19 +70,10 @@ BASE_FEATURE(kEnablePixInCct, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kEnablePixPaymentsInLandscapeMode,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// When enabled, static qr code will be supported for pix pay flow.
-BASE_FEATURE(kEnableStaticQrCodeForPix, base::FEATURE_DISABLED_BY_DEFAULT);
-
 #if BUILDFLAG(IS_ANDROID)
 // When enabled, Chrome will offer to pay with eWallet accounts if a payment
 // link is detected.
 BASE_FEATURE(kEwalletPayments, base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_ANDROID)
-
-// When enabled, Chrome will offer an app list when a supported payment link is
-// detected. Users can choose the payment app they want to
-// use and be redirected to the chosen app to complete the payment flow.
-BASE_FEATURE(kFacilitatedPaymentsEnableA2APayment,
-             base::FEATURE_ENABLED_BY_DEFAULT);
 
 }  // namespace payments::facilitated

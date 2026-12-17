@@ -8,11 +8,13 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "base/check.h"
+#include "base/check_op.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
@@ -49,6 +51,7 @@
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/manage_passwords_referrer.h"
 #include "components/password_manager/core/browser/password_feature_manager.h"
+#include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_client.h"
 #include "components/password_manager/core/browser/password_manager_driver.h"
 #include "components/password_manager/core/browser/password_manager_interface.h"
@@ -65,6 +68,7 @@
 #include "components/password_manager/core/common/password_manager_features.h"
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/trusted_vault/trusted_vault_client.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/gfx/image/image.h"
 #include "url/gurl.h"
@@ -275,8 +279,25 @@ void PasswordAutofillManager::OnWebauthnInlineQrCodeSuggestionShown() {
 }
 
 std::optional<autofill::Suggestion>
-PasswordAutofillManager::GetTrustedVaultUnlockSuggestion() const {
-  return std::nullopt;
+PasswordAutofillManager::GetTrustedVaultUnlockSuggestion(
+    const autofill::FieldGlobalId& field_id) const {
+  if (const autofill::AutofillDriver* autofill_driver =
+          password_manager_driver_->GetAutofillDriver()) {
+    CHECK_EQ(autofill_driver->GetFrameToken(), field_id.frame_token);
+  }
+  const PasswordManagerInterface* password_manager =
+      password_client_->GetPasswordManager();
+  if (!password_manager) {
+    return std::nullopt;
+  }
+  const PasswordForm* form = password_manager->GetParsedObservedForm(
+      password_manager_driver_, field_id.renderer_id);
+  if (!form || form->only_for_fallback ||
+      (!form->HasPasswordElement() && !form->IsSingleUsername()) ||
+      form->username_element_renderer_id != field_id.renderer_id) {
+    return std::nullopt;
+  }
+  return suggestion_generator_.GetTrustedVaultUnlockSuggestion();
 }
 
 void PasswordAutofillManager::OnSuggestionsShown(
@@ -315,6 +336,9 @@ void PasswordAutofillManager::DidSelectSuggestion(
 
 void PasswordAutofillManager::DidSelectSuggestion(
     const Suggestion& suggestion) {
+  if (!password_manager_driver_->CanShowAutofillUi()) {
+    return;
+  }
   ClearPreviewedForm();
   if (suggestion.type == autofill::SuggestionType::kAllSavedPasswordsEntry ||
       suggestion.type == autofill::SuggestionType::kGeneratePasswordEntry ||
@@ -360,6 +384,9 @@ void PasswordAutofillManager::DidAcceptSuggestion(
 void PasswordAutofillManager::DidAcceptSuggestion(
     const Suggestion& suggestion,
     const SuggestionMetadata& metadata) {
+  if (!password_manager_driver_->CanShowAutofillUi()) {
+    return;
+  }
   using metrics_util::PasswordDropdownSelectedOption;
   switch (suggestion.type) {
     case autofill::SuggestionType::kGeneratePasswordEntry:
@@ -419,8 +446,10 @@ void PasswordAutofillManager::DidAcceptSuggestion(
           signin_metrics::AccessPoint::kAutofillDropdown);
       break;
     case autofill::SuggestionType::kPendingStateTrustedVaultError:
-      // Interaction logic is implemented in a follow-up CL once
-      // PasswordManagerClient::StartTrustedVaultKeyRetrieval is introduced.
+      // TODO(crbug.com/570520925): Use kPasswordAutofillDropdown once added.
+      password_client_->StartTrustedVaultKeyRetrieval(
+          trusted_vault::TrustedVaultUserActionTriggerForUMA::
+              kPasswordManagerSettings);
       break;
     case autofill::SuggestionType::kIdentityCredential: {
       if (const autofill::IdentityCredentialDelegate*
@@ -564,10 +593,6 @@ void PasswordAutofillManager::OnTabSelected(
     autofill::TabbedPaneTabType tab_type) {
   // Tabbed panes do not currently exist for passwords.
   NOTREACHED();
-}
-
-bool PasswordAutofillManager::IsSearching() const {
-  return false;
 }
 
 autofill::FieldGlobalId PasswordAutofillManager::GetQueriedFieldId() const {
@@ -974,7 +999,10 @@ void PasswordAutofillManager::OnBiometricReauthCompleted(
   authenticator_.reset();
   base::UmaHistogramBoolean(
       "PasswordManager.PasswordFilling.AuthenticationResult", auth_succeeded);
-  if (!auth_succeeded) {
+  // OS biometric/device reauth is asynchronous, and BFCache navigations keep
+  // `ContentPasswordManagerDriver` (and this manager) alive without calling
+  // `DidNavigateFrame()`. Verify the frame is still active before filling.
+  if (!auth_succeeded || !password_manager_driver_->CanShowAutofillUi()) {
     return;
   }
   std::move(fill_suggestion_callback).Run();
@@ -983,6 +1011,12 @@ void PasswordAutofillManager::OnBiometricReauthCompleted(
 void PasswordAutofillManager::OnPasswordCredentialSuggestionAccepted(
     base::OnceClosure fill_suggestion_callback) {
   CancelBiometricReauthIfOngoing();
+  // This method can run asynchronously after the user accepts the cross-domain
+  // confirmation popup. Verify the frame is still active before prompting for
+  // OS reauth or filling credentials.
+  if (!password_manager_driver_->CanShowAutofillUi()) {
+    return;
+  }
   bool should_reauth = false;
   std::unique_ptr<device_reauth::DeviceAuthenticator> authenticator;
   if (!base::FeatureList::IsEnabled(features::kDeviceReauthRefactor)) {
@@ -1080,6 +1114,12 @@ bool PasswordAutofillManager::MaybeTriggerPasswordManualFallback(
     const autofill::TriggeringField& field) {
   if (!IsPasswordsAutofillManuallyTriggered(field.trigger_source)) {
     return false;
+  }
+  // Return `true` to indicate the manual fallback trigger was consumed, while
+  // suppressing `manual_fallback_flow_` (and preventing `ShowSuggestions()`
+  // from falling through to regular suggestions) when the frame is inactive.
+  if (!password_manager_driver_->CanShowAutofillUi()) {
+    return true;
   }
 
   if (base::FeatureList::IsEnabled(

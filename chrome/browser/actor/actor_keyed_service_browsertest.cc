@@ -18,6 +18,7 @@
 #include "chrome/browser/actor/actor_task_metadata.h"
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/tools/navigate_tool_request.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/optimization_guide/browser_test_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search/search.h"
@@ -25,6 +26,7 @@
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "chrome/common/actor.mojom.h"
 #include "chrome/common/actor/action_result.h"
+#include "chrome/common/actor_webui.mojom.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/test/base/chrome_test_utils.h"
@@ -49,6 +51,7 @@
 #include "testing/gmock/include/gmock/gmock-matchers.h"
 #include "third_party/blink/public/common/features.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 #include "url/url_constants.h"
 
 #if BUILDFLAG(IS_ANDROID)
@@ -142,6 +145,25 @@ ActorKeyedService* ActorKeyedServiceBrowserTest::actor_keyed_service() {
   return ActorKeyedService::Get(GetProfile());
 }
 
+MockActorTaskDelegate& ActorKeyedServiceBrowserTest::mock_task_delegate() {
+  return mock_task_delegate_;
+}
+
+void ActorKeyedServiceBrowserTest::StubNavigationConfirmationRequestHandler(
+    TaskId task_id) {
+  actor_keyed_service()->GetTask(task_id)->SetDelegateForTesting(
+      mock_task_delegate().GetWeakPtr());
+  ON_CALL(mock_task_delegate(), RequestToConfirmNavigation)
+      .WillByDefault([](TaskId, const url::Origin&,
+                        ActorTaskDelegate::NavigationConfirmationCallback
+                            callback) {
+        std::move(callback).Run(
+            webui::mojom::NavigationConfirmationResponse::New(
+                webui::mojom::ConfirmationRequestResult::NewPermissionGranted(
+                    true)));
+      });
+}
+
 namespace {
 
 IN_PROC_BROWSER_TEST_F(ActorKeyedServiceBrowserTest, StartStopTask) {
@@ -168,6 +190,7 @@ IN_PROC_BROWSER_TEST_F(ActorKeyedServiceBrowserTest,
                        MAYBE_StartNavigateStopTask) {
   TaskId first_task_id = actor_keyed_service()->CreateTask(
       TestTaskSourceInfo(), NoEnterprisePolicyChecker());
+  StubNavigationConfirmationRequestHandler(first_task_id);
   EXPECT_FALSE(first_task_id.is_null());
 
   PerformActionsFuture result_future;
@@ -347,6 +370,8 @@ IN_PROC_BROWSER_TEST_F(ActorKeyedServiceBrowserTest,
                        CreateActorTabInBackground) {
   TaskId task_id = actor_keyed_service()->CreateTask(
       TestTaskSourceInfo(), NoEnterprisePolicyChecker());
+  StubNavigationConfirmationRequestHandler(task_id);
+
   ASSERT_TRUE(chrome_test_utils::NavigateToURL(
       web_contents(),
       embedded_https_test_server().GetURL("example.com", "/actor/blank.html")));
@@ -396,7 +421,7 @@ IN_PROC_BROWSER_TEST_F(ActorKeyedServiceBrowserTest,
   actor::AddTabToTask(*active_tab(), *task);
 
   TestFuture<base::TimeTicks /*start_time*/,
-             std::vector<actor::ActionResultWithLatencyInfo>, actor::TaskId,
+             std::vector<actor::ToolResultWithLatencyInfo>, actor::TaskId,
              bool /*skip_async_observation_information*/,
              std::optional<page_content_annotations::ScreenshotOptions::
                                ScreenshotCollectionOptions>,
@@ -405,7 +430,7 @@ IN_PROC_BROWSER_TEST_F(ActorKeyedServiceBrowserTest,
       future;
   actor::BuildActionsResultWithObservations(
       *GetProfile(), base::TimeTicks::Now(),
-      std::vector<actor::ActionResultWithLatencyInfo>(), *task, true,
+      std::vector<actor::ToolResultWithLatencyInfo>(), *task, true,
       std::nullopt, future.GetCallback());
   const std::unique_ptr<optimization_guide::proto::ActionsResult>&
       actions_result = future.Get<5>();
@@ -425,7 +450,7 @@ IN_PROC_BROWSER_TEST_F(ActorKeyedServiceBrowserTest,
       TestTaskSourceInfo(), NoEnterprisePolicyChecker());
   actor::ActorTask* task = actor_keyed_service()->GetTask(task_id);
 
-  std::vector<actor::ActionResultWithLatencyInfo> action_results;
+  std::vector<actor::ToolResultWithLatencyInfo> action_results;
 
   // Add a successful result with an extra_information message
   // "Some extra info".
@@ -445,7 +470,7 @@ IN_PROC_BROWSER_TEST_F(ActorKeyedServiceBrowserTest,
       /*attempt_login_status=*/std::nullopt);
   action_results.emplace_back(now, now, std::move(fail_result));
 
-  TestFuture<base::TimeTicks, std::vector<actor::ActionResultWithLatencyInfo>,
+  TestFuture<base::TimeTicks, std::vector<actor::ToolResultWithLatencyInfo>,
              actor::TaskId, bool,
              std::optional<page_content_annotations::ScreenshotOptions::
                                ScreenshotCollectionOptions>,
@@ -603,7 +628,7 @@ IN_PROC_BROWSER_TEST_F(ActorKeyedServiceBrowserTest,
   Profile& profile2 =
       profiles::testing::CreateProfileSync(profile_manager, profile_path);
 
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(&profile2, /*from_user_gesture=*/true));
   chrome::NewTab(browser2, NewTabTypes::kNoUserAction);
   tabs::TabInterface* tab2 = browser2->GetActiveTabInterface();
@@ -632,7 +657,7 @@ IN_PROC_BROWSER_TEST_F(ActorKeyedServiceBrowserTest,
   Profile& profile2 =
       profiles::testing::CreateProfileSync(profile_manager, profile_path);
 
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(&profile2, /*from_user_gesture=*/true));
   chrome::NewTab(browser2, NewTabTypes::kNoUserAction);
   tabs::TabInterface* tab2 = browser2->GetActiveTabInterface();
@@ -677,7 +702,7 @@ IN_PROC_BROWSER_TEST_F(ActorKeyedServiceBrowserTest,
   Profile& profile2 =
       profiles::testing::CreateProfileSync(profile_manager, profile_path);
 
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(&profile2, /*from_user_gesture=*/true));
   chrome::NewTab(browser2, NewTabTypes::kNoUserAction);
   const int profile2_tab_count_before = browser2->GetTabStripModel()->count();
@@ -707,7 +732,7 @@ IN_PROC_BROWSER_TEST_F(ActorKeyedServiceBrowserTest,
   Profile& profile2 =
       profiles::testing::CreateProfileSync(profile_manager, profile_path);
 
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(&profile2, /*from_user_gesture=*/true));
   chrome::NewTab(browser2, NewTabTypes::kNoUserAction);
   tabs::TabInterface* tab2 = browser2->GetActiveTabInterface();
@@ -741,7 +766,7 @@ IN_PROC_BROWSER_TEST_F(ActorKeyedServiceBrowserTest,
   Profile& profile2 =
       profiles::testing::CreateProfileSync(profile_manager, profile_path);
 
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(&profile2, /*from_user_gesture=*/true));
   chrome::NewTab(browser2, NewTabTypes::kNoUserAction);
   tabs::TabInterface* tab2 = browser2->GetActiveTabInterface();

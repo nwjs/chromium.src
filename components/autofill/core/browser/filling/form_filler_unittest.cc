@@ -15,30 +15,43 @@
 #include "base/containers/span.h"
 #include "base/containers/to_vector.h"
 #include "base/feature_list.h"
+#include "base/i18n/language_tag.h"
+#include "base/json/json_writer.h"
+#include "base/run_loop.h"
+#include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/test/gmock_callback_support.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "base/test/with_feature_override.h"
 #include "base/time/time.h"
+#include "base/values.h"
 #include "build/build_config.h"
 #include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/autofill_format_string.h"
 #include "components/autofill/core/browser/autofill_trigger_source.h"
 #include "components/autofill/core/browser/country_type.h"
+#include "components/autofill/core/browser/data_manager/autofill_ai/entity_data_manager.h"
 #include "components/autofill/core/browser/data_manager/payments/test_payments_data_manager.h"
 #include "components/autofill/core/browser/data_manager/test_personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "components/autofill/core/browser/field_types.h"
+#include "components/autofill/core/browser/filling/autofill_ai/field_filling_entity_util.h"
 #include "components/autofill/core/browser/filling/field_filling_skip_reason.h"
 #include "components/autofill/core/browser/filling/filling_product.h"
+#include "components/autofill/core/browser/filling/form_filler_test_api.h"
 #include "components/autofill/core/browser/filling/test_form_filler.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/form_structure_test_api.h"
 #include "components/autofill/core/browser/foundations/autofill_manager_test_api.h"
 #include "components/autofill/core/browser/foundations/browser_autofill_manager.h"
 #include "components/autofill/core/browser/foundations/browser_autofill_manager_test_api.h"
+#include "components/autofill/core/browser/foundations/mock_autofill_manager_observer.h"
 #include "components/autofill/core/browser/foundations/test_autofill_client.h"
 #include "components/autofill/core/browser/foundations/test_autofill_driver.h"
 #include "components/autofill/core/browser/foundations/test_browser_autofill_manager.h"
@@ -46,12 +59,17 @@
 #include "components/autofill/core/browser/geo/alternative_state_name_map_test_util.h"
 #include "components/autofill/core/browser/heuristic_source.h"
 #include "components/autofill/core/browser/integrators/one_time_tokens/otp_suggestion.h"
+#include "components/autofill/core/browser/logging/log_receiver.h"
+#include "components/autofill/core/browser/logging/log_router.h"
+#include "components/autofill/core/browser/metrics/form_events/form_events.h"
 #include "components/autofill/core/browser/payments/credit_card_cvc_authenticator.h"
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "components/autofill/core/browser/proto/server.pb.h"
 #include "components/autofill/core/browser/test_utils/autofill_form_test_util.h"
 #include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/browser/test_utils/entity_data_test_util.h"
+#include "components/autofill/core/browser/webdata/autofill_ai/entity_table.h"
+#include "components/autofill/core/browser/webdata/autofill_webdata_service_test_helper.h"
 #include "components/autofill/core/common/autofill_clock.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_payments_features.h"
@@ -71,23 +89,32 @@ namespace autofill {
 namespace {
 
 using ::testing::_;
+using ::testing::AnyNumber;
 using ::testing::AtLeast;
+using ::testing::Bool;
 using ::testing::Contains;
 using ::testing::DoAll;
 using ::testing::Each;
 using ::testing::ElementsAre;
 using ::testing::Eq;
+using ::testing::HasSubstr;
 using ::testing::InSequence;
 using ::testing::Matcher;
 using ::testing::MockFunction;
 using ::testing::NiceMock;
 using ::testing::Not;
 using ::testing::Optional;
+using ::testing::Pointee;
 using ::testing::Property;
 using ::testing::Return;
 using ::testing::SaveArg;
+using ::testing::UnorderedElementsAre;
+using ::testing::Values;
+using ::testing::ValuesIn;
+using ::testing::VariantWith;
 
-constexpr char kAppLocale[] = "en-US";
+constexpr base::i18n::LanguageTag kAppLocale =
+    base::i18n::GetKnownLanguageTag("en-US");
 
 // Action `SaveArgElementsTo<k>(pointer)` saves the value pointed to by the
 // `k`th (0-based) argument of the mock function by moving it to `*pointer`.
@@ -167,6 +194,51 @@ Matcher<FormFieldData> HasFieldId(const FieldGlobalId& id) {
   return Property("FormFieldData::global_id", &FormFieldData::global_id, id);
 }
 
+// Simulates the renderer filling `form`: Copies the fields in `filled_fields`
+// (as passed to `AutofillDriver::ApplyFormAction()`) into the fields of `form`
+// with the same IDs.
+void CopyFilledFieldsInto(base::span<const FormFieldData> filled_fields,
+                          FormData& form) {
+  for (FormFieldData& field : test_api(form).fields()) {
+    if (auto it = std::ranges::find(filled_fields, field.global_id(),
+                                    &FormFieldData::global_id);
+        it != filled_fields.end()) {
+      field = *it;
+    }
+  }
+}
+
+// Returns an action for `MockAutofillDriver::ApplyFormAction()` that
+// simulates the renderer filling `form` (see `CopyFilledFieldsInto()`), then
+// runs `after_fill()` and reports all fields as filled. `after_fill()` must not
+// modify the form cache because `ApplyFormAction()` never does so
+// synchronously. `form` must outlive the action.
+template <typename AfterFill = void (*)()>
+auto FillInto(FormData& form, AfterFill after_fill = [] {}) {
+  return [&form, after_fill = std::move(after_fill)](
+             mojom::FormActionType, mojom::ActionPersistence,
+             base::span<const FormFieldData> data, const FillId&, bool,
+             const url::Origin&,
+             const absl::flat_hash_map<FieldGlobalId, FieldType>&) mutable {
+    CopyFilledFieldsInto(data, form);
+    after_fill();
+    return base::ToVector(data, &FormFieldData::global_id);
+  };
+}
+
+// Collects the chrome://autofill-internals log entries as JSON strings.
+class CollectingLogReceiver : public LogReceiver {
+ public:
+  void LogEntry(const base::DictValue& entry) override {
+    entries_.push_back(base::WriteJson(entry).value_or(""));
+  }
+
+  const std::vector<std::string>& entries() const { return entries_; }
+
+ private:
+  std::vector<std::string> entries_;
+};
+
 }  // namespace
 // The anonymous namespace needs to end here because of `friend`ships between
 // the tests and the production code.
@@ -189,7 +261,7 @@ class FormFillerTest
             autofill_client().GetURLLoaderFactory(),
             autofill_client().GetIdentityManager(),
             &autofill_client().GetPersonalDataManager()));
-    CreateAutofillDriver();
+    CreateAndActivateAutofillDriver();
 
     // Mandatory re-auth is required for credit card autofill on automotive, so
     // the authenticator response needs to be properly mocked.
@@ -241,7 +313,8 @@ class FormFillerTest
 
   // Lets `BrowserAutofillManager` fill `form` using `trigger`` and
   // returns `form` as it would be extracted from the renderer afterwards, i.e.,
-  // with the autofilled `FormFieldData::value`s.
+  // with the autofilled `FormFieldData::value`s. Runs the post-fill bookkeeping
+  // before the renderer reports the filled values.
   FormData ApplyFormAction(
       FormData form,
       base::FunctionRef<void(const FormData& form)> trigger) {
@@ -261,6 +334,7 @@ class FormFillerTest
             })
         .WillRepeatedly({});
     trigger(form);
+    test_api(autofill_manager()).RunPendingPostFillTasks();
     // Copy the filled data into the form.
     for (FormFieldData& field : test_api(form).fields()) {
       if (auto it = std::ranges::find(filled_fields, field.global_id(),
@@ -482,22 +556,68 @@ TEST_F(FormFillerTest, UndoSavesFormFillingDataForAutofillAi) {
            {.server_type = IBAN_VALUE, .heuristic_type = IBAN_VALUE},
            {.server_type = UNKNOWN_TYPE, .heuristic_type = UNKNOWN_TYPE}}});
 
-  base::flat_set<FieldGlobalId> safe_filled_fields{
-      form.fields()[0].global_id(), form.fields()[1].global_id(),
-      form.fields()[2].global_id()};
-  EXPECT_CALL(autofill_driver(), ApplyFormAction)
-      .Times(2)
-      .WillRepeatedly(Return(safe_filled_fields));
+  const FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+  auto field_record_types = [&] {
+    return base::ToVector(form_structure->fields(),
+                          &AutofillField::filled_entity_record_type);
+  };
+  ASSERT_THAT(field_record_types(), Each(std::nullopt));
 
-  EntityInstance passport = test::GetPassportEntityInstance();
-  autofill_manager().FillOrPreviewForm(
-      mojom::ActionPersistence::kFill, form.global_id(),
-      form.fields().front().global_id(), FillingProduct::kAutofillAi, &passport,
-      AutofillTriggerSource::kPopup, /*require_user_confirmation=*/false,
-      /*blocked_fields=*/{});
-  autofill_manager().UndoAutofill(mojom::ActionPersistence::kFill,
-                                  form.global_id(),
-                                  form.fields().front().global_id());
+  EntityInstance passport = test::GetPassportEntityInstance(
+      {.record_type = EntityInstance::RecordType::kServerWallet});
+  form = AutofillForm(form, form.fields().front(), &passport);
+
+  EXPECT_THAT(field_record_types(),
+              ElementsAre(EntityInstance::RecordType::kServerWallet,
+                          EntityInstance::RecordType::kServerWallet,
+                          EntityInstance::RecordType::kServerWallet,
+                          std::nullopt, std::nullopt));
+
+  form = UndoAutofill(form, form.fields().front());
+  EXPECT_THAT(field_record_types(), Each(std::nullopt));
+}
+
+TEST_F(FormFillerTest,
+       FilledEntityRecordTypeUpdatedOnOverwriteAndRestoredOnUndo) {
+  FormData form = FormSeen(
+      {.fields = {{.server_type = PASSPORT_NUMBER},
+                  {.server_type = NO_SERVER_DATA, .heuristic_type = NAME_FULL},
+                  {.server_type = PASSPORT_ISSUING_COUNTRY,
+                   .heuristic_type = ADDRESS_HOME_COUNTRY}}});
+
+  const FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  EntityInstance local_passport = test::GetPassportEntityInstance(
+      {.record_type = EntityInstance::RecordType::kLocal});
+  form = AutofillForm(form, form.fields().front(), &local_passport);
+  ASSERT_EQ(form_structure->field(0)->filled_entity_record_type(),
+            EntityInstance::RecordType::kLocal);
+
+  // Overwriting the trigger field with an entity of a different record type
+  // updates `filled_entity_record_type()`, and Undo restores the prior one.
+  EntityInstance personal_context_passport = test::GetPassportEntityInstance(
+      {.number = u"999999",
+       .record_type = EntityInstance::RecordType::kPersonalContext});
+  form = AutofillForm(form, form.fields().front(), &personal_context_passport);
+  EXPECT_EQ(form_structure->field(0)->filled_entity_record_type(),
+            EntityInstance::RecordType::kPersonalContext);
+
+  form = UndoAutofill(form, form.fields().front());
+  EXPECT_EQ(form_structure->field(0)->filled_entity_record_type(),
+            EntityInstance::RecordType::kLocal);
+
+  // Overwriting the field with a non-Autofill-AI single-field fill clears
+  // `filled_entity_record_type()`, and Undo restores it.
+  form = FillField(form, form.fields().front(), FillingProduct::kAddress,
+                   u"Some Address");
+  EXPECT_EQ(form_structure->field(0)->filled_entity_record_type(),
+            std::nullopt);
+
+  form = UndoAutofill(form, form.fields().front());
+  EXPECT_EQ(form_structure->field(0)->filled_entity_record_type(),
+            EntityInstance::RecordType::kLocal);
 }
 
 TEST_F(FormFillerTest, UndoPreviewDoesNotChangeTheCache) {
@@ -511,7 +631,7 @@ TEST_F(FormFillerTest, UndoPreviewDoesNotChangeTheCache) {
   ASSERT_EQ(autofill_field->last_modifier(), FieldModifier::kAutofill);
 
   EXPECT_CALL(autofill_driver(), ApplyFormAction)
-      .Times(testing::AnyNumber())
+      .Times(AnyNumber())
       .WillRepeatedly([](mojom::FormActionType, mojom::ActionPersistence,
                          base::span<const FormFieldData> fields, const FillId&,
                          bool, const url::Origin&,
@@ -637,6 +757,7 @@ TEST_F(FormFillerTest, FillOrPreviewForm_BlocksCreditCardOnInsecureContext) {
       AutofillTriggerSource::kDevtools,
       /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
       FormFiller::RefillOptions::NotRefill());
+  test_api(autofill_manager()).RunPendingPostFillTasks();
   form_filler().FillOrPreviewForm(
       mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile,
       *form_structure, *trigger_field, AutofillTriggerSource::kPopup,
@@ -668,6 +789,7 @@ TEST_F(FormFillerTest, Refill_BlocksCreditCardOnInsecureContext) {
       *GetAutofillField(form.global_id(), form.fields().front().global_id()),
       AutofillTriggerSource::kPopup, /*blocked_fields=*/{}, FillId::Create(),
       /*forced_fill_values=*/{}, FormFiller::RefillOptions::NotRefill());
+  test_api(autofill_manager()).RunPendingPostFillTasks();
 
   // Simulate the context becoming insecure before the dynamic form refill.
   autofill_client().set_last_committed_primary_main_frame_url(
@@ -958,15 +1080,15 @@ class PartialCreditCardDateTest
 INSTANTIATE_TEST_SUITE_P(
     CreditCardFormFillerTest,
     PartialCreditCardDateTest,
-    testing::ValuesIn({PartialCreditCardDateParams{.expected_filled_date = u""},
-                       PartialCreditCardDateParams{.cc_month = "04",
-                                                   .expected_filled_date = u""},
-                       PartialCreditCardDateParams{.cc_year = "2999",
-                                                   .expected_filled_date = u""},
-                       PartialCreditCardDateParams{
-                           .cc_month = "04",
-                           .cc_year = "2999",
-                           .expected_filled_date = u"2999-04"}}));
+    ValuesIn({PartialCreditCardDateParams{.expected_filled_date = u""},
+              PartialCreditCardDateParams{.cc_month = "04",
+                                          .expected_filled_date = u""},
+              PartialCreditCardDateParams{.cc_year = "2999",
+                                          .expected_filled_date = u""},
+              PartialCreditCardDateParams{
+                  .cc_month = "04",
+                  .cc_year = "2999",
+                  .expected_filled_date = u"2999-04"}}));
 
 // Test that we correctly fill a credit card form with month input type.
 TEST_P(PartialCreditCardDateTest, FillWithPartialDate) {
@@ -1671,7 +1793,7 @@ TEST_F(FormFillerTest, FillFirstPhoneNumber_FillPartsOnceOnly) {
 
 // Verify when extension is misclassified, and there is a complete
 // phone field, we do not fill anything to extension field.
-TEST_F(FormFillerTest, FillFirstPhoneNumber_NotFillMisclassifiedExtention) {
+TEST_F(FormFillerTest, FillFirstPhoneNumber_NotFillMisclassifiedExtension) {
   // Create a field with a misclassified phone extension field.
   FormData form = test::GetFormData(
       {.fields = {
@@ -2160,6 +2282,7 @@ TEST_F(FormFillerTest, FillOrPreviewForm_WithBlockedFields) {
       *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
       blocked_fields, FillId::Create(), /*forced_fill_values=*/{},
       FormFiller::RefillOptions::NotRefill());
+  test_api(autofill_manager()).RunPendingPostFillTasks();
 
   // Verify that the skip reasons explicitly included being blocked.
   base::flat_map<FieldGlobalId, DenseSet<FieldFillingSkipReason>> skip_reasons =
@@ -2174,6 +2297,70 @@ TEST_F(FormFillerTest, FillOrPreviewForm_WithBlockedFields) {
       skip_reasons[form.fields()[2].global_id()],
       Contains(
           FieldFillingSkipReason::kBlockedByOtherFillingOperationOrProduct));
+}
+
+// Tests that triggering an address fill on a field that is also fillable by
+// Autofill AI does not block the trigger field itself, while still blocking
+// other Autofill AI fields and respecting caller-supplied `blocked_fields`.
+TEST_F(FormFillerTest,
+       FillOrPreviewForm_AddressTriggerFieldNotBlockedByAutofillAi) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillAiWithDataSchema};
+  AutofillWebDataServiceTestHelper webdata_helper{
+      std::make_unique<EntityTable>()};
+  autofill_client().set_entity_data_manager(std::make_unique<EntityDataManager>(
+      autofill_client().GetPrefs(), autofill_client().GetIdentityManager(),
+      autofill_client().GetSyncService(),
+      webdata_helper.autofill_webdata_service(),
+      /*history_service=*/nullptr,
+      /*pcontext_manager=*/nullptr,
+      /*strike_database=*/nullptr,
+      /*variation_country_code=*/GeoIpCountryCode("US")));
+  autofill_client().GetEntityDataManager()->AddOrUpdateEntityInstance(
+      test::GetPassportEntityInstance());
+  webdata_helper.WaitUntilIdle();
+  autofill_client().SetUpPrefsAndIdentityForAutofillAi();
+
+  FormData form = FormSeen(
+      {.fields = {{.server_type = NO_SERVER_DATA, .heuristic_type = NAME_FULL},
+                  {.server_type = PASSPORT_NUMBER},
+                  {.server_type = PASSPORT_ISSUING_COUNTRY,
+                   .heuristic_type = ADDRESS_HOME_COUNTRY},
+                  {.server_type = NO_SERVER_DATA,
+                   .heuristic_type = ADDRESS_HOME_LINE1}}});
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+  ASSERT_THAT(GetFieldsFillableByAutofillAi(*form_structure, autofill_client()),
+              UnorderedElementsAre(form.fields()[0].global_id(),
+                                   form.fields()[1].global_id(),
+                                   form.fields()[2].global_id()));
+
+  // Caller-supplied `blocked_fields` must still block the trigger field if
+  // explicitly requested.
+  base::flat_map<FieldGlobalId, DenseSet<FieldFillingSkipReason>>
+      caller_blocked_skip_reasons = FormFiller::GetFieldFillingSkipReasons(
+          *form_structure, *form_structure->field(0),
+          FormFiller::RefillOptions::NotRefill(), FillingProduct::kAddress,
+          AutofillTriggerSource::kPopup, autofill_client(),
+          /*blocked_fields=*/{form.fields()[0].global_id()});
+  EXPECT_THAT(
+      caller_blocked_skip_reasons[form.fields()[0].global_id()],
+      Contains(
+          FieldFillingSkipReason::kBlockedByOtherFillingOperationOrProduct));
+
+  // Without caller-supplied `blocked_fields`, the trigger field (`NAME_FULL`)
+  // and non-AI address field (`ADDRESS_HOME_LINE1`) are filled, while other AI
+  // fields (`PASSPORT_NUMBER`, `PASSPORT_ISSUING_COUNTRY`) remain blocked.
+  AutofillProfile profile = test::GetFullProfile();
+  std::vector<FormFieldData> filled_fields =
+      AutofillForm(form, form.fields()[0], &profile).fields();
+
+  EXPECT_THAT(filled_fields[0],
+              AutofilledWith(profile.GetInfo(NAME_FULL, kAppLocale)));
+  EXPECT_FALSE(filled_fields[1].is_autofilled_according_to_renderer());
+  EXPECT_FALSE(filled_fields[2].is_autofilled_according_to_renderer());
+  EXPECT_THAT(filled_fields[3],
+              AutofilledWith(profile.GetInfo(ADDRESS_HOME_LINE1, kAppLocale)));
 }
 
 // Tests that refills respect the blocked field set from the initial fill.
@@ -2197,6 +2384,7 @@ TEST_F(FormFillerTest, Refill_UsesBlockedFields) {
       *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
       blocked_fields, FillId::Create(), /*forced_fill_values=*/{},
       FormFiller::RefillOptions::NotRefill());
+  test_api(autofill_manager()).RunPendingPostFillTasks();
 
   // Append a new field to the form, which will trigger a refill when the form
   // is re-parsed.
@@ -2220,7 +2408,7 @@ TEST_F(FormFillerTest, Refill_UsesBlockedFields) {
           form.fields()[0].global_id(), form.fields()[2].global_id()}));
 
   // Trigger the refill. This happens synchronously due to the use of
-  // TestFromFiller.
+  // TestFormFiller.
   FormsSeen({form});
 }
 
@@ -2279,6 +2467,7 @@ TEST_F(FormFillerTest, InitialFillsHaveDistinctIds) {
       *GetAutofillField(form1.global_id(), form1.fields().front().global_id()),
       AutofillTriggerSource::kPopup, /*blocked_fields=*/{}, FillId::Create(),
       /*forced_fill_values=*/{}, FormFiller::RefillOptions::NotRefill());
+  test_api(autofill_manager()).RunPendingPostFillTasks();
   form_filler().FillOrPreviewForm(
       mojom::ActionPersistence::kFill, FillingProduct::kCreditCard,
       &credit_card, *GetFormStructure(form2),
@@ -2328,6 +2517,7 @@ TEST_F(FormFillerTest, FillAndRefillHaveSameFillId) {
       *GetAutofillField(form.global_id(), form.fields().front().global_id()),
       AutofillTriggerSource::kPopup, /*blocked_fields=*/{}, FillId::Create(),
       /*forced_fill_values=*/{}, FormFiller::RefillOptions::NotRefill());
+  test_api(autofill_manager()).RunPendingPostFillTasks();
   check.Call("initial fill complete");
 
   test_api(form).fields().push_back(std::move(cvc_field));
@@ -2381,7 +2571,6 @@ TEST_F(FormFillerTest, ProgrammaticRefillBeforeTimeout) {
   FillId fill_id;
   FillId refill_id;
   base::RunLoop run_loop;
-  base::RunLoop run_loop2;
   MockFunction<void(std::string_view)> check;
   {
     InSequence s;
@@ -2392,7 +2581,6 @@ TEST_F(FormFillerTest, ProgrammaticRefillBeforeTimeout) {
     EXPECT_CALL(check, Call("initial fill complete"));
     EXPECT_CALL(autofill_driver(), ApplyFormAction)
         .WillOnce(DoAll(SaveArg<3>(&refill_id),
-                        base::test::RunOnceClosure(run_loop2.QuitClosure()),
                         Return(std::vector<FieldGlobalId>{})));
     EXPECT_CALL(check, Call("refill complete"));
     EXPECT_CALL(autofill_driver(), ApplyFormAction).Times(0);
@@ -2416,14 +2604,16 @@ TEST_F(FormFillerTest, ProgrammaticRefillBeforeTimeout) {
       *GetAutofillField(form.global_id(), form.fields().front().global_id()),
       AutofillTriggerSource::kPopup, /*blocked_fields=*/{}, FillId::Create(),
       /*forced_fill_values=*/{}, FormFiller::RefillOptions::NotRefill());
+  test_api(autofill_manager()).RunPendingPostFillTasks();
   std::move(run_loop).Run();
   check.Call("initial fill complete");
 
   task_environment_.FastForwardBy(kLimitBeforeProgrammaticRefill / 2);
 
-  // The first refill.
+  // The first refill. `TestFormFiller::StartRefillTimer()` triggers the refill
+  // synchronously instead of after `kWaitTimeForDynamicForms`.
   form_filler().MaybeScheduleProgrammaticRefill(fill_id);
-  std::move(run_loop2).Run();
+  test_api(autofill_manager()).RunPendingPostFillTasks();
   check.Call("refill complete");
 
   // The second refill.
@@ -2467,6 +2657,7 @@ TEST_F(FormFillerTest, NoProgrammaticRefillAfterTimeout) {
       *GetAutofillField(form.global_id(), form.fields().front().global_id()),
       AutofillTriggerSource::kPopup, /*blocked_fields=*/{}, FillId::Create(),
       /*forced_fill_values=*/{}, FormFiller::RefillOptions::NotRefill());
+  test_api(autofill_manager()).RunPendingPostFillTasks();
   std::move(run_loop).Run();
   check.Call("initial fill complete");
 
@@ -2483,7 +2674,7 @@ class MockFormFiller : public TestFormFiller {
   explicit MockFormFiller(BrowserAutofillManager& manager)
       : TestFormFiller(manager) {}
   MOCK_METHOD(void,
-              ScheduleRefill,
+              StartRefillTimer,
               (const FormGlobalId& form_id,
                RefillContext& refill_context,
                AutofillTriggerSource trigger_source,
@@ -2518,7 +2709,7 @@ TEST_F(RefillTest, FormChanged_IrrelevantFieldChanges) {
       {.fields = {{.role = NAME_FULL, .autocomplete_attribute = "name"}}});
   FormsSeen({form});
   AutofillForm(form, form.fields().front(), &profile);
-  EXPECT_CALL(mock_form_filler(), ScheduleRefill).Times(0);
+  EXPECT_CALL(mock_form_filler(), StartRefillTimer).Times(0);
   change_field_css_classes(form);
   FormsSeen({form});
 }
@@ -2531,7 +2722,7 @@ TEST_F(RefillTest, SelectOptionsChanged_IrrelevantSelectField) {
                   {.form_control_type = mojom::FormControlType::kSelectOne}}});
   FormsSeen({form});
   AutofillForm(form, form.fields().front(), &profile);
-  EXPECT_CALL(mock_form_filler(), ScheduleRefill).Times(0);
+  EXPECT_CALL(mock_form_filler(), StartRefillTimer).Times(0);
   autofill_manager().OnSelectFieldOptionsDidChange(
       form, form.fields().back().global_id(),
       AutofillManagerTestApi::pass_key());
@@ -2545,9 +2736,7 @@ class RefillTest_SuppressAutomaticRefills
   bool should_suppress_automatic_refills() const { return GetParam(); }
 };
 
-INSTANTIATE_TEST_SUITE_P(,
-                         RefillTest_SuppressAutomaticRefills,
-                         testing::Bool());
+INSTANTIATE_TEST_SUITE_P(, RefillTest_SuppressAutomaticRefills, Bool());
 
 // Tests that SuppressAutomaticRefills() prevents automatic refills for the
 // given FillId.
@@ -2572,7 +2761,7 @@ TEST_P(RefillTest_SuppressAutomaticRefills, SuppressAutomaticRefills) {
           return std::vector<FieldGlobalId>{};
         });
     EXPECT_CALL(check, Call("initial fill complete"));
-    EXPECT_CALL(mock_form_filler(), ScheduleRefill)
+    EXPECT_CALL(mock_form_filler(), StartRefillTimer)
         .Times(should_suppress_automatic_refills() ? 0 : 1);
   }
 
@@ -2594,6 +2783,7 @@ TEST_P(RefillTest_SuppressAutomaticRefills, SuppressAutomaticRefills) {
       *GetAutofillField(form.global_id(), form.fields().front().global_id()),
       AutofillTriggerSource::kPopup, /*blocked_fields=*/{}, FillId::Create(),
       /*forced_fill_values=*/{}, FormFiller::RefillOptions::NotRefill());
+  test_api(autofill_manager()).RunPendingPostFillTasks();
   check.Call("initial fill complete");
 
   test_api(form).fields().push_back(std::move(cvc_field));
@@ -2662,6 +2852,7 @@ TEST_P(ExpirationDateRefillTest, RefillJavascriptModifiedExpirationDates) {
       form_after_js_modification,
       form_after_js_modification.fields()[2].global_id(), u"04/2999",
       AutofillManagerTestApi::pass_key());
+  test_api(autofill_manager()).RunPendingPostFillTasks();
 
   testing::Mock::VerifyAndClearExpectations(&autofill_driver());
 
@@ -2680,7 +2871,7 @@ TEST_P(ExpirationDateRefillTest, RefillJavascriptModifiedExpirationDates) {
 INSTANTIATE_TEST_SUITE_P(
     CreditCardFormFillerTest,
     ExpirationDateRefillTest,
-    testing::Values(
+    Values(
         // This is the classic case: Autofill filled 04/2999, website overrode
         // 04 / 29, we need to fix this to 04 / 99.
         RefillTestCase{.exp_date_from_js = u"04 / 29",
@@ -3737,6 +3928,843 @@ TEST_F(FormFillerTest, PaymentsSwappingFromEmptyFieldClearsMissingCardValues) {
   EXPECT_FALSE(form.fields()[2].is_autofilled_according_to_renderer());
   EXPECT_EQ(form.fields()[3].value(), u"");
   EXPECT_FALSE(form.fields()[3].is_autofilled_according_to_renderer());
+}
+
+// Tests that the chrome://autofill-internals log of `FillOrPreviewForm` reports
+// the state of the fields before filling, i.e., before the post-fill
+// bookkeeping updates the cache.
+TEST_F(FormFillerTest, FillOrPreviewForm_LogsPreFillState) {
+  CollectingLogReceiver log_receiver;
+  autofill_client().log_router().RegisterReceiver(&log_receiver);
+
+  FormData form =
+      FormSeen({.fields = {{.role = NAME_FIRST, .value = u"OldFirst"},
+                           {.role = NAME_LAST, .value = u""}}});
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  AutofillProfile profile = test::GetFullProfile();
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+  test_api(autofill_manager()).RunPendingPostFillTasks();
+  autofill_client().log_router().UnregisterReceiver(&log_receiver);
+
+  // Neither field was autofilled before filling and `field(1)` was empty.
+  EXPECT_THAT(log_receiver.entries(),
+              Contains(HasSubstr("Field 0 Fillable - has value: 1->1; "
+                                 "autofilled: 0->1.")));
+  EXPECT_THAT(log_receiver.entries(),
+              Contains(HasSubstr("Field 1 Fillable - has value: 0->1; "
+                                 "autofilled: 0->1.")));
+}
+
+// Runs the post-fill bookkeeping of fills synchronously or, if the parameter
+// is true, in a separate task.
+// TODO(crbug.com/582269824) Merge with FormFillerTest.
+class FormFillerPostFillTest : public base::test::WithFeatureOverride,
+                               public FormFillerTest {
+ public:
+  FormFillerPostFillTest()
+      : base::test::WithFeatureOverride(
+            features::kAutofillPostTaskAfterFillOrPreviewForm) {}
+
+  // Returns true if the post-fill bookkeeping of fills runs in a separate task.
+  bool IsPostFillAsync() const { return IsParamFeatureEnabled(); }
+};
+
+INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(FormFillerPostFillTest);
+
+// Tests that previews neither record undo history nor update the cache, but
+// notify observers synchronously.
+TEST_P(FormFillerPostFillTest, FillOrPreviewForm_PreviewNotifiesObserversOnly) {
+  FormData form =
+      FormSeen({.fields = {{.role = NAME_FIRST}, {.role = NAME_LAST}}});
+  const FieldGlobalId first_name_id = form.fields()[0].global_id();
+  const FieldGlobalId last_name_id = form.fields()[1].global_id();
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  AutofillProfile profile = test::GetFullProfile();
+
+  NiceMock<MockAutofillManagerObserver> observer;
+  base::ScopedObservation<AutofillManager, AutofillManager::Observer>
+      observation(&observer);
+  observation.Observe(&autofill_manager());
+  MockFunction<void()> check;
+  {
+    InSequence s;
+    EXPECT_CALL(observer,
+                OnFillOrPreviewForm(
+                    _, form.global_id(), first_name_id,
+                    mojom::ActionPersistence::kPreview,
+                    ElementsAre(first_name_id, last_name_id), _,
+                    VariantWith<const AutofillProfile*>(Pointee(
+                        Property(&AutofillProfile::guid, profile.guid())))));
+    EXPECT_CALL(check, Call);
+  }
+
+  EXPECT_CALL(autofill_driver(), ApplyFormAction)
+      .WillOnce([](mojom::FormActionType, mojom::ActionPersistence,
+                   base::span<const FormFieldData> data, const FillId&, bool,
+                   const url::Origin&,
+                   const absl::flat_hash_map<FieldGlobalId, FieldType>&) {
+        return base::ToVector(data, &FormFieldData::global_id);
+      });
+
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kPreview, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+  check.Call();
+  EXPECT_FALSE(test_api(form_filler()).has_pending_post_fill_tasks());
+
+  EXPECT_EQ(form_structure->field(0)->last_modifier(), std::nullopt);
+  EXPECT_EQ(form_structure->field(1)->last_modifier(), std::nullopt);
+  EXPECT_FALSE(form_structure->last_filling_timestamp().has_value());
+
+  // There is no undo history.
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).Times(0);
+  autofill_manager().UndoAutofill(mojom::ActionPersistence::kFill,
+                                  form.global_id(), first_name_id);
+}
+
+// Tests that the post-fill bookkeeping of a fill runs synchronously if
+// `features::kAutofillPostTaskAfterFillOrPreviewForm` is disabled and in a
+// separate task otherwise, and that it has the same result in both cases.
+// In the async case, cache updates, undo history, and
+// `Observer::OnFillOrPreviewForm` are deferred until the bookkeeping task runs,
+// while `ApplyFormAction` and setting `last_filling_timestamp` happen
+// immediately.
+// TODO(crbug.com/582269824) Update test description when launching
+// `features::kAutofillPostTaskAfterFillOrPreviewForm`.
+TEST_P(FormFillerPostFillTest, FillOrPreviewForm_PostFillBookkeeping) {
+  FormData form =
+      FormSeen({.fields = {{.role = NAME_FIRST, .value = u"OldFirst"},
+                           {.role = NAME_LAST, .value = u""}}});
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  NiceMock<MockAutofillManagerObserver> observer;
+  base::ScopedObservation<AutofillManager, AutofillManager::Observer>
+      observation(&observer);
+  observation.Observe(&autofill_manager());
+  MockFunction<void()> check;
+  {
+    InSequence s;
+    if (IsPostFillAsync()) {
+      EXPECT_CALL(check, Call);
+      EXPECT_CALL(observer, OnFillOrPreviewForm);
+    } else {
+      EXPECT_CALL(observer, OnFillOrPreviewForm);
+      EXPECT_CALL(check, Call);
+    }
+  }
+
+  AutofillProfile profile = test::GetFullProfile();
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+
+  // `ApplyFormAction` has executed, so `form` received the filled values.
+  ASSERT_THAT(form.fields()[0],
+              AutofilledWith(profile.GetInfo(NAME_FIRST, kAppLocale)));
+  ASSERT_THAT(form.fields()[1],
+              AutofilledWith(profile.GetInfo(NAME_LAST, kAppLocale)));
+
+  EXPECT_EQ(test_api(form_filler()).has_pending_post_fill_tasks(),
+            IsPostFillAsync());
+  if (IsPostFillAsync()) {
+    // Before the posted task runs, the cache, undo history and observers have
+    // not been updated yet, but `last_filling_timestamp` has been set.
+    EXPECT_EQ(form_structure->field(0)->last_modifier(), std::nullopt);
+    EXPECT_EQ(form_structure->field(1)->last_modifier(), std::nullopt);
+    EXPECT_TRUE(form_structure->last_filling_timestamp().has_value());
+
+    EXPECT_CALL(autofill_driver(), ApplyFormAction).Times(0);
+    form_filler().UndoAutofill(mojom::ActionPersistence::kFill, *form_structure,
+                               form.fields()[0].global_id(),
+                               FillingProduct::kAddress);
+    testing::Mock::VerifyAndClearExpectations(&autofill_driver());
+  }
+
+  // Simulate the renderer reporting the filled values and run the pending
+  // task, if any.
+  test_api(*form_structure).UpdateFormData(form);
+  check.Call();
+  test_api(form_filler()).RunPendingPostFillTasks();
+  EXPECT_FALSE(test_api(form_filler()).has_pending_post_fill_tasks());
+  EXPECT_THAT(form_structure->field(0), AutofilledWithProfile(profile));
+  EXPECT_THAT(form_structure->field(1), AutofilledWithProfile(profile));
+
+  form = UndoAutofill(form, form.fields()[0]);
+  EXPECT_EQ(form.fields()[0].value(), u"OldFirst");
+  EXPECT_EQ(form.fields()[1].value(), u"");
+}
+
+// The following tests run the post-fill bookkeeping in a separate task and
+// simulate events that happen after `FillOrPreviewForm` has returned but before
+// the bookkeeping task runs.
+// TODO(crbug.com/582269824) Merge with FormFillerTest when
+// kAutofillPostTaskAfterFillOrPreviewForm is enabled by default.
+class FormFillerAsyncTest : public FormFillerTest {
+ protected:
+  // Runs the tasks posted to the current default `SequencedTaskRunner` so far,
+  // including cancelled ones (which are dropped): The runner is FIFO, so they
+  // are dispatched before the quit task posted here.
+  void FlushPostedTasks() {
+    base::RunLoop run_loop;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_{
+      features::kAutofillPostTaskAfterFillOrPreviewForm};
+};
+
+// Tests that `FormFiller::Reset()` cancels a pending `OnAfterFillForm()` task.
+// In production, `FormFiller::Reset()` is called by
+// `BrowserAutofillManager::Reset()` (e.g., on navigation), which also clears
+// the form cache. This test calls only `FormFiller::Reset()` and keeps the
+// form cached so that the task, if it wrongly ran, would observably update the
+// cache and notify the observer. Later fills still run their bookkeeping.
+TEST_F(FormFillerAsyncTest, FillOrPreviewForm_AsyncCancelledOnReset) {
+  FormData form =
+      FormSeen({.fields = {{.role = NAME_FIRST, .value = u"OldFirst"},
+                           {.role = NAME_LAST, .value = u""}}});
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  NiceMock<MockAutofillManagerObserver> observer;
+  base::ScopedObservation<AutofillManager, AutofillManager::Observer>
+      observation(&observer);
+  observation.Observe(&autofill_manager());
+  EXPECT_CALL(observer, OnFillOrPreviewForm).Times(0);
+
+  AutofillProfile profile = test::GetFullProfile();
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+
+  ASSERT_TRUE(test_api(form_filler()).has_pending_post_fill_tasks());
+  form_filler().Reset();
+  EXPECT_FALSE(test_api(form_filler()).has_pending_post_fill_tasks());
+  FlushPostedTasks();
+
+  EXPECT_EQ(form_structure->field(0)->last_modifier(), std::nullopt);
+  EXPECT_EQ(form_structure->field(1)->last_modifier(), std::nullopt);
+
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).Times(0);
+  form_filler().UndoAutofill(mojom::ActionPersistence::kFill, *form_structure,
+                             form.fields()[0].global_id(),
+                             FillingProduct::kAddress);
+  testing::Mock::VerifyAndClearExpectations(&autofill_driver());
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  // `Reset()` does not prevent the bookkeeping of later fills.
+  EXPECT_CALL(observer, OnFillOrPreviewForm);
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+  test_api(form_filler()).RunPendingPostFillTasks();
+  EXPECT_THAT(form_structure->field(0), AutofilledWithProfile(profile));
+}
+
+// Tests that destroying the caller-owned payload and mutating the cached form
+// (updating post-fill values, removing a filled field, and adding a new field)
+// after `FillOrPreviewForm` has returned but before the `OnAfterFillForm` task
+// runs completes cleanly and preserves the pre-fill undo history.
+TEST_F(FormFillerAsyncTest,
+       FillOrPreviewForm_AsyncPayloadDestroyedAndFormMutatedWhilePending) {
+  FormData form =
+      FormSeen({.fields = {{.role = NAME_FIRST, .value = u"OldFirst"},
+                           {.role = NAME_LAST, .value = u""},
+                           {.role = EMAIL_ADDRESS, .value = u""}}});
+  const FieldGlobalId first_name_id = form.fields()[0].global_id();
+  const FieldGlobalId last_name_id = form.fields()[1].global_id();
+
+  NiceMock<MockAutofillManagerObserver> observer;
+  base::ScopedObservation<AutofillManager, AutofillManager::Observer>
+      observation(&observer);
+  observation.Observe(&autofill_manager());
+  EXPECT_CALL(observer, OnFillOrPreviewForm(
+                            _, form.global_id(), first_name_id,
+                            mojom::ActionPersistence::kFill,
+                            ElementsAre(first_name_id, last_name_id), _, _));
+
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+
+  const AutofillProfile expected_profile = test::GetFullProfile();
+  {
+    AutofillProfile stack_local_profile = expected_profile;
+    FormStructure* form_structure = GetFormStructure(form);
+    ASSERT_TRUE(form_structure);
+    form_filler().FillOrPreviewForm(
+        mojom::ActionPersistence::kFill, FillingProduct::kAddress,
+        &stack_local_profile, *form_structure, *form_structure->field(0),
+        AutofillTriggerSource::kPopup, /*blocked_fields=*/{}, FillId::Create(),
+        /*forced_fill_values=*/{}, FormFiller::RefillOptions::NotRefill());
+  }
+
+  // While the task is still pending (and `stack_local_profile` is out of
+  // scope), update the cached `FormStructure` with post-fill values, a removed
+  // filled field, and a newly added field.
+  test_api(form).Remove(2);
+  test_api(form).Append(test::CreateTestFormField("Added", "added", "",
+                                                  FormControlType::kInputText));
+  test_api(*GetFormStructure(form)).UpdateFormData(form);
+
+  test_api(form_filler()).RunPendingPostFillTasks();
+
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+  ASSERT_EQ(form_structure->field_count(), 3u);
+  EXPECT_THAT(form_structure->field(0),
+              AutofilledWithProfile(expected_profile));
+  EXPECT_THAT(form_structure->field(1),
+              AutofilledWithProfile(expected_profile));
+  EXPECT_TRUE(form_structure->field(2)->field_log_events().empty());
+
+  form = UndoAutofill(form, form.fields()[0]);
+  EXPECT_EQ(form.fields()[0].value(), u"OldFirst");
+  EXPECT_EQ(form.fields()[1].value(), u"");
+}
+
+// Tests that the bookkeeping returns early without notifying observers if the
+// form is removed from the cache before the bookkeeping task runs.
+TEST_F(FormFillerAsyncTest, FillOrPreviewForm_AsyncFormRemovedWhilePending) {
+  FormData form =
+      FormSeen({.fields = {{.role = NAME_FIRST}, {.role = NAME_LAST}}});
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  NiceMock<MockAutofillManagerObserver> observer;
+  base::ScopedObservation<AutofillManager, AutofillManager::Observer>
+      observation(&observer);
+  observation.Observe(&autofill_manager());
+  EXPECT_CALL(observer, OnFillOrPreviewForm).Times(0);
+
+  AutofillProfile profile = test::GetFullProfile();
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+
+  FormsRemoved({form.global_id()});
+  test_api(form_filler()).RunPendingPostFillTasks();
+}
+
+// Tests that if the trigger field is removed from the cached `FormStructure`
+// before the bookkeeping task runs, the bookkeeping still logs fill events,
+// records undo history and updates the cache for the remaining filled fields,
+// but skips the notifications that require the trigger field.
+TEST_F(FormFillerAsyncTest,
+       FillOrPreviewForm_AsyncTriggerFieldRemovedWhilePending) {
+  FormData form =
+      FormSeen({.fields = {{.role = NAME_FIRST}, {.role = NAME_LAST}}});
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  NiceMock<MockAutofillManagerObserver> observer;
+  base::ScopedObservation<AutofillManager, AutofillManager::Observer>
+      observation(&observer);
+  observation.Observe(&autofill_manager());
+  EXPECT_CALL(observer, OnFillOrPreviewForm).Times(0);
+
+  AutofillProfile profile = test::GetFullProfile();
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+
+  test_api(form).Remove(0);
+  test_api(*form_structure).UpdateFormData(form);
+  test_api(form_filler()).RunPendingPostFillTasks();
+
+  ASSERT_EQ(form_structure->field_count(), 1u);
+  EXPECT_THAT(form_structure->field(0), AutofilledWithProfile(profile));
+  EXPECT_TRUE(std::ranges::any_of(
+      form_structure->field(0)->field_log_events(), [](const auto& event) {
+        return std::holds_alternative<FillFieldLogEvent>(event);
+      }));
+  EXPECT_TRUE(form_structure->last_filling_timestamp().has_value());
+
+  form = UndoAutofill(form, form.fields()[0]);
+  EXPECT_EQ(form.fields()[0].value(), u"");
+}
+
+// Tests that if the user edits a field before the bookkeeping task runs, the
+// bookkeeping neither overwrites that field's `kUser` modifier and filling
+// metadata nor records it in the undo history or logs a fill event for it, so
+// a subsequent Undo leaves the user's edit intact.
+TEST_F(FormFillerAsyncTest,
+       FillOrPreviewForm_AsyncUserEditWhilePendingPreserved) {
+  FormData form =
+      FormSeen({.fields = {{.role = NAME_FIRST, .value = u"OldFirst"},
+                           {.role = NAME_LAST, .value = u""}}});
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  AutofillProfile profile = test::GetFullProfile();
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+
+  test_api(form).field(0).set_value(u"UserEditedFirst");
+  test_api(form).field(0).set_is_autofilled_according_to_renderer(false);
+  autofill_manager().OnTextFieldValueChanged(
+      form, form.fields()[0].global_id(), base::TimeTicks::Now(),
+      AutofillManagerTestApi::pass_key());
+  test_api(form_filler()).RunPendingPostFillTasks();
+
+  EXPECT_EQ(form_structure->field(0)->last_modifier(), FieldModifier::kUser);
+  EXPECT_EQ(form_structure->field(0)->filling_product(), FillingProduct::kNone);
+  EXPECT_EQ(form_structure->field(0)->autofill_source_profile_guid(),
+            std::nullopt);
+  EXPECT_FALSE(std::ranges::any_of(
+      form_structure->field(0)->field_log_events(), [](const auto& event) {
+        return std::holds_alternative<FillFieldLogEvent>(event);
+      }));
+  EXPECT_THAT(form_structure->field(1), AutofilledWithProfile(profile));
+
+  // Undoing Autofill on `field(1)` reverts `field(1)` while leaving the user's
+  // edit on `field(0)` untouched.
+  form = UndoAutofill(form, form.fields()[1]);
+  EXPECT_EQ(form.fields()[0].value(), u"UserEditedFirst");
+  EXPECT_EQ(form.fields()[1].value(), u"");
+  EXPECT_EQ(form_structure->field(0)->last_modifier(), FieldModifier::kUser);
+}
+
+// Like `FillOrPreviewForm_AsyncUserEditWhilePendingPreserved`, but the user had
+// already edited the field before filling, so the edit before the bookkeeping
+// does not change the field's sequence of modifiers.
+TEST_F(FormFillerAsyncTest,
+       FillOrPreviewForm_AsyncRepeatedUserEditWhilePendingPreserved) {
+  FormData form = FormSeen({.fields = {{.role = NAME_FIRST, .value = u""},
+                                       {.role = NAME_LAST, .value = u""}}});
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  // The user types into `field(0)` and then fills the form from it.
+  test_api(form).field(0).set_value(u"Typed");
+  autofill_manager().OnTextFieldValueChanged(
+      form, form.fields()[0].global_id(), base::TimeTicks::Now(),
+      AutofillManagerTestApi::pass_key());
+  ASSERT_EQ(form_structure->field(0)->last_modifier(), FieldModifier::kUser);
+
+  AutofillProfile profile = test::GetFullProfile();
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+
+  test_api(form).field(0).set_value(u"TypedAgain");
+  test_api(form).field(0).set_is_autofilled_according_to_renderer(false);
+  autofill_manager().OnTextFieldValueChanged(
+      form, form.fields()[0].global_id(), base::TimeTicks::Now(),
+      AutofillManagerTestApi::pass_key());
+  test_api(form_filler()).RunPendingPostFillTasks();
+
+  EXPECT_EQ(form_structure->field(0)->last_modifier(), FieldModifier::kUser);
+  EXPECT_EQ(form_structure->field(0)->filling_product(), FillingProduct::kNone);
+  EXPECT_THAT(form_structure->field(1), AutofilledWithProfile(profile));
+
+  form = UndoAutofill(form, form.fields()[1]);
+  EXPECT_EQ(form.fields()[0].value(), u"TypedAgain");
+  EXPECT_EQ(form.fields()[1].value(), u"");
+}
+
+// Tests that a refill that is triggered before the initial fill's bookkeeping
+// task has run is deferred until the bookkeeping is complete. (Once the
+// bookkeeping is complete, `TestFormFiller::StartRefillTimer()` triggers the
+// refill synchronously instead of after `kWaitTimeForDynamicForms`.)
+TEST_F(FormFillerAsyncTest,
+       FillOrPreviewForm_AsyncRefillDeferredUntilInitialFillDone) {
+  FormData form = test::GetFormData(
+      {.fields = {{.role = NAME_FIRST, .autocomplete_attribute = "given-name"},
+                  {.role = ADDRESS_HOME_LINE1,
+                   .autocomplete_attribute = "address-line1"},
+                  {.role = ADDRESS_HOME_LINE2,
+                   .autocomplete_attribute = "address-line2"}}});
+  FormFieldData line2_field = form.fields()[2];
+  test_api(form).Resize(2);
+  FormsSeen({form});
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  AutofillProfile profile = test::GetFullProfile();
+  EXPECT_CALL(autofill_driver(), ApplyFormAction)
+      .WillOnce(FillInto(form))
+      .WillOnce(FillInto(form, [&] {
+        // The refill only runs after the initial fill's bookkeeping.
+        EXPECT_THAT(form_structure->field(0), AutofilledWithProfile(profile));
+      }));
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+
+  // An address field is added dynamically, which triggers a refill.
+  test_api(form).Append(line2_field);
+  test_api(*form_structure).UpdateFormData(form);
+  test_api(*form_structure).AssignSections();
+  form_structure->field(2)->SetTypeTo(AutofillType(ADDRESS_HOME_LINE2),
+                                      AutofillPredictionSource::kHeuristics);
+  form_filler().MaybeScheduleAutomaticRefill(*form_structure,
+                                             RefillTriggerReason::kFormChanged,
+                                             AutofillTriggerSource::kFormsSeen);
+  // The refill is deferred.
+  EXPECT_FALSE(form.fields()[2].is_autofilled_according_to_renderer());
+
+  test_api(form_filler()).RunPendingPostFillTasks();
+
+  EXPECT_THAT(form.fields()[2],
+              AutofilledWith(profile.GetInfo(ADDRESS_HOME_LINE2, kAppLocale)));
+  EXPECT_THAT(form_structure->field(2), AutofilledWithProfile(profile));
+}
+
+// Tests that if several refills are triggered before the initial fill's
+// bookkeeping task has run, only the latest trigger is deferred and replayed
+// once the bookkeeping is complete: the latest trigger wins. The latest trigger
+// is a programmatic refill, which is deferred like automatic refills.
+TEST_F(FormFillerAsyncTest,
+       FillOrPreviewForm_AsyncLatestDeferredRefillTriggerWins) {
+  FormData form = test::GetFormData(
+      {.fields = {{.role = NAME_FIRST, .autocomplete_attribute = "given-name"},
+                  {.role = ADDRESS_HOME_LINE1,
+                   .autocomplete_attribute = "address-line1"},
+                  {.role = ADDRESS_HOME_LINE2,
+                   .autocomplete_attribute = "address-line2"}}});
+  FormFieldData line2_field = form.fields()[2];
+  test_api(form).Resize(2);
+  FormsSeen({form});
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  AutofillProfile profile = test::GetFullProfile();
+  const FillId fill_id = FillId::Create();
+  MockFunction<void()> check;
+  {
+    InSequence s;
+    EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+    EXPECT_CALL(check, Call);
+    EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+  }
+  base::HistogramTester histogram_tester;
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, fill_id, /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+
+  // An address field is added dynamically, which triggers a refill. The
+  // refill is deferred because the initial fill's bookkeeping is pending.
+  test_api(form).Append(line2_field);
+  test_api(*form_structure).UpdateFormData(form);
+  test_api(*form_structure).AssignSections();
+  form_structure->field(2)->SetTypeTo(AutofillType(ADDRESS_HOME_LINE2),
+                                      AutofillPredictionSource::kHeuristics);
+  form_filler().MaybeScheduleAutomaticRefill(*form_structure,
+                                             RefillTriggerReason::kFormChanged,
+                                             AutofillTriggerSource::kFormsSeen);
+
+  // A newer programmatic trigger replaces the deferred trigger.
+  form_filler().MaybeScheduleProgrammaticRefill(fill_id);
+  check.Call();
+
+  // Completing the bookkeeping replays only the newer trigger.
+  // (`TestFormFiller::StartRefillTimer()` triggers the refill synchronously.)
+  test_api(form_filler()).RunPendingPostFillTasks();
+  histogram_tester.ExpectUniqueSample("Autofill.RefillTriggerReason",
+                                      RefillTriggerReason::kProgrammaticRefill,
+                                      1);
+  EXPECT_THAT(form_structure->field(2), AutofilledWithProfile(profile));
+}
+
+// Tests that refills are not blocked forever if the form is removed from the
+// cache before the initial fill's bookkeeping task has run.
+// (`TestFormFiller::StartRefillTimer()` triggers the refill synchronously.)
+TEST_F(FormFillerAsyncTest,
+       FillOrPreviewForm_AsyncRefillNotBlockedAfterFormRemovedWhilePending) {
+  FormData form = test::GetFormData(
+      {.fields = {{.role = NAME_FIRST, .autocomplete_attribute = "given-name"},
+                  {.role = ADDRESS_HOME_LINE1,
+                   .autocomplete_attribute = "address-line1"},
+                  {.role = ADDRESS_HOME_LINE2,
+                   .autocomplete_attribute = "address-line2"}}});
+  FormFieldData line2_field = form.fields()[2];
+  test_api(form).Resize(2);
+  FormsSeen({form});
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  AutofillProfile profile = test::GetFullProfile();
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+  FormsRemoved({form.global_id()});
+  test_api(form_filler()).RunPendingPostFillTasks();
+  testing::Mock::VerifyAndClearExpectations(&autofill_driver());
+  ASSERT_FALSE(GetFormStructure(form));
+
+  // The form reappears with an additional field, which triggers a refill.
+  test_api(form).Append(line2_field);
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+  FormsSeen({form});
+  test_api(form_filler()).RunPendingPostFillTasks();
+
+  EXPECT_THAT(form.fields()[2],
+              AutofilledWith(profile.GetInfo(ADDRESS_HOME_LINE2, kAppLocale)));
+}
+
+// Tests that if `SuppressAutomaticRefills` is called before the initial fill's
+// bookkeeping task has run, `SuppressAutomaticRefills` drops a deferred refill
+// and remains respected afterwards. (`TestFormFiller::StartRefillTimer()`
+// triggers the refill synchronously.)
+TEST_F(FormFillerAsyncTest,
+       FillOrPreviewForm_AsyncSuppressAutomaticRefillsWhilePending) {
+  FormData form = test::GetFormData(
+      {.fields = {{.role = NAME_FIRST, .autocomplete_attribute = "given-name"},
+                  {.role = ADDRESS_HOME_LINE1,
+                   .autocomplete_attribute = "address-line1"},
+                  {.role = ADDRESS_HOME_LINE2,
+                   .autocomplete_attribute = "address-line2"},
+                  {.role = ADDRESS_HOME_CITY,
+                   .autocomplete_attribute = "address-level2"}}});
+  FormFieldData city_field = form.fields()[3];
+  FormFieldData line2_field = form.fields()[2];
+  test_api(form).Resize(2);
+  FormsSeen({form});
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  // `WillOnce()` makes sure that there is no refill.
+  AutofillProfile profile = test::GetFullProfile();
+  const FillId fill_id = FillId::Create();
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, fill_id, /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+
+  // An address field is added dynamically, which triggers a refill, but then
+  // automatic refills are suppressed.
+  test_api(form).Append(line2_field);
+  test_api(*form_structure).UpdateFormData(form);
+  test_api(*form_structure).AssignSections();
+  form_structure->field(2)->SetTypeTo(AutofillType(ADDRESS_HOME_LINE2),
+                                      AutofillPredictionSource::kHeuristics);
+  form_filler().MaybeScheduleAutomaticRefill(*form_structure,
+                                             RefillTriggerReason::kFormChanged,
+                                             AutofillTriggerSource::kFormsSeen);
+  form_filler().SuppressAutomaticRefills(fill_id);
+  test_api(form_filler()).RunPendingPostFillTasks();
+  testing::Mock::VerifyAndClearExpectations(&autofill_driver());
+
+  test_api(form).Append(city_field);
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).Times(0);
+  FormsSeen({form});
+  FlushPostedTasks();
+}
+
+// Tests that the bookkeeping of an asynchronous refill uses its own copy of the
+// payload, which is owned by the `RefillContext` that `TriggerRefill()`
+// destroys right after starting the refill.
+// (`TestFormFiller::StartRefillTimer()` triggers the refill synchronously.)
+TEST_F(FormFillerAsyncTest,
+       FillOrPreviewForm_AsyncRefillOutlivesRefillContext) {
+  FormData form = test::GetFormData(
+      {.fields = {{.role = NAME_FIRST, .autocomplete_attribute = "given-name"},
+                  {.role = ADDRESS_HOME_LINE1,
+                   .autocomplete_attribute = "address-line1"},
+                  {.role = ADDRESS_HOME_LINE2,
+                   .autocomplete_attribute = "address-line2"}}});
+  FormFieldData line2_field = form.fields()[2];
+  test_api(form).Resize(2);
+  FormsSeen({form});
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  AutofillProfile profile = test::GetFullProfile();
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+  test_api(form_filler()).RunPendingPostFillTasks();
+  testing::Mock::VerifyAndClearExpectations(&autofill_driver());
+
+  // A dynamic form change triggers a refill.
+  test_api(form).Append(line2_field);
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+  FormsSeen({form});
+  test_api(form_filler()).RunPendingPostFillTasks();
+
+  form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+  ASSERT_EQ(form_structure->field_count(), 3u);
+  EXPECT_THAT(form_structure->field(2), AutofilledWithProfile(profile));
+}
+
+// Documents a known limitation (see the TODO in
+// `FormFiller::FillOrPreviewForm()`): If the form is filled again before the
+// post-fill bookkeeping of the first fill has run, the second fill does not
+// skip the fields filled by the first fill as `kAlreadyAutofilled`, and its
+// bookkeeping skips the fields that the first fill's bookkeeping updated. As a
+// result, the cache attributes the fields to the first profile, although the
+// renderer shows the second profile's values.
+TEST_F(FormFillerAsyncTest, FillOrPreviewForm_AsyncSecondFillWhilePending) {
+  FormData form =
+      FormSeen({.fields = {{.role = NAME_FIRST}, {.role = NAME_LAST}}});
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  AutofillProfile profile1 = test::GetFullProfile();
+  AutofillProfile profile2 = test::GetFullProfile2();
+  ASSERT_NE(profile1.GetInfo(NAME_FIRST, kAppLocale),
+            profile2.GetInfo(NAME_FIRST, kAppLocale));
+  EXPECT_CALL(autofill_driver(), ApplyFormAction)
+      .WillOnce(FillInto(form))
+      .WillOnce(FillInto(form));
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile1,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile2,
+      *form_structure, *form_structure->field(1), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+
+  // The second fill overwrote `field(0)` (instead of skipping it as
+  // `kAlreadyAutofilled`).
+  EXPECT_THAT(form.fields()[0],
+              AutofilledWith(profile2.GetInfo(NAME_FIRST, kAppLocale)));
+  EXPECT_THAT(form.fields()[1],
+              AutofilledWith(profile2.GetInfo(NAME_LAST, kAppLocale)));
+
+  test_api(*form_structure).UpdateFormData(form);
+  test_api(form_filler()).RunPendingPostFillTasks();
+
+  EXPECT_THAT(form_structure->field(0), AutofilledWithProfile(profile1));
+  EXPECT_THAT(form_structure->field(1), AutofilledWithProfile(profile1));
+}
+
+// Tests that `Observer::OnFillOrPreviewFormSentToRenderer()` is notified
+// synchronously when the values of a fill are sent to the renderer, before the
+// post-fill bookkeeping, including `Observer::OnFillOrPreviewForm()`, which
+// may run in a separate task.
+TEST_P(FormFillerPostFillTest,
+       FillOrPreviewForm_SentToRendererNotifiedBeforeFillBookkeeping) {
+  FormData form =
+      FormSeen({.fields = {{.role = NAME_FIRST}, {.role = NAME_LAST}}});
+  const FieldGlobalId first_name_id = form.fields()[0].global_id();
+  const FieldGlobalId last_name_id = form.fields()[1].global_id();
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  NiceMock<MockAutofillManagerObserver> observer;
+  base::ScopedObservation<AutofillManager, AutofillManager::Observer>
+      observation(&observer);
+  observation.Observe(&autofill_manager());
+  MockFunction<void()> check;
+  {
+    InSequence s;
+    EXPECT_CALL(
+        observer,
+        OnFillOrPreviewFormSentToRenderer(
+            _, form.global_id(), first_name_id, mojom::ActionPersistence::kFill,
+            UnorderedElementsAre(first_name_id, last_name_id)));
+    if (!IsPostFillAsync()) {
+      EXPECT_CALL(observer, OnFillOrPreviewForm);
+    }
+    EXPECT_CALL(check, Call);
+    if (IsPostFillAsync()) {
+      EXPECT_CALL(observer, OnFillOrPreviewForm);
+    }
+  }
+
+  AutofillProfile profile = test::GetFullProfile();
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kFill, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+  check.Call();
+  test_api(form_filler()).RunPendingPostFillTasks();
+}
+
+// Tests that for previews, `Observer::OnFillOrPreviewFormSentToRenderer()` is
+// notified synchronously, right before `Observer::OnFillOrPreviewForm()`.
+TEST_P(FormFillerPostFillTest,
+       FillOrPreviewForm_SentToRendererNotifiedBeforePreviewNotification) {
+  FormData form =
+      FormSeen({.fields = {{.role = NAME_FIRST}, {.role = NAME_LAST}}});
+  const FieldGlobalId first_name_id = form.fields()[0].global_id();
+  const FieldGlobalId last_name_id = form.fields()[1].global_id();
+  FormStructure* form_structure = GetFormStructure(form);
+  ASSERT_TRUE(form_structure);
+
+  NiceMock<MockAutofillManagerObserver> observer;
+  base::ScopedObservation<AutofillManager, AutofillManager::Observer>
+      observation(&observer);
+  observation.Observe(&autofill_manager());
+  MockFunction<void()> check;
+  {
+    InSequence s;
+    EXPECT_CALL(observer,
+                OnFillOrPreviewFormSentToRenderer(
+                    _, form.global_id(), first_name_id,
+                    mojom::ActionPersistence::kPreview,
+                    UnorderedElementsAre(first_name_id, last_name_id)));
+    EXPECT_CALL(observer, OnFillOrPreviewForm(
+                              _, form.global_id(), first_name_id,
+                              mojom::ActionPersistence::kPreview, _, _, _));
+    EXPECT_CALL(check, Call);
+  }
+
+  AutofillProfile profile = test::GetFullProfile();
+  EXPECT_CALL(autofill_driver(), ApplyFormAction).WillOnce(FillInto(form));
+  form_filler().FillOrPreviewForm(
+      mojom::ActionPersistence::kPreview, FillingProduct::kAddress, &profile,
+      *form_structure, *form_structure->field(0), AutofillTriggerSource::kPopup,
+      /*blocked_fields=*/{}, FillId::Create(), /*forced_fill_values=*/{},
+      FormFiller::RefillOptions::NotRefill());
+  check.Call();
 }
 
 }  // namespace autofill

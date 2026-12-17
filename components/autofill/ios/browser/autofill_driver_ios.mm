@@ -33,6 +33,7 @@
 #import "components/autofill/core/common/autofill_debug_features.h"
 #import "components/autofill/core/common/field_data_manager.h"
 #import "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
+#import "components/autofill/core/common/password_form_fill_data.h"
 #import "components/autofill/core/common/unique_ids.h"
 #import "components/autofill/ios/browser/autofill_client_ios.h"
 #import "components/autofill/ios/browser/autofill_driver_ios_bridge.h"
@@ -62,7 +63,6 @@ namespace {
 // called for every browser form before it enters AutofillManager so that
 // AutofillManager can distinguish newer and older forms.
 //
-// TODO(crbug.com/40144964): Use this in all renderer -> browser communications.
 // TODO(crbug.com/40144964): Remove once FormData objects aren't stored
 // globally anymore.
 
@@ -88,6 +88,21 @@ auto& WithNewVersion(const std::optional<FormData>& browser_form) {
     WithNewVersion(*browser_form);
   }
   return browser_form;
+}
+
+std::vector<FormData> WithNewVersion(std::vector<FormData> browser_forms) {
+  for (FormData& form : browser_forms) {
+    WithNewVersion(form);
+  }
+  return browser_forms;
+}
+
+std::optional<PasswordSuggestionRequest> WithNewVersion(
+    std::optional<PasswordSuggestionRequest> password_request) {
+  if (password_request) {
+    WithNewVersion(password_request->form_data);
+  }
+  return password_request;
 }
 
 template <typename... Args>
@@ -170,6 +185,10 @@ AutofillDriverIOS::AutofillDriverIOS(
 }
 
 AutofillDriverIOS::~AutofillDriverIOS() {
+  // Destroy the AutofillManager first because its destructor calls into `this`.
+  // That is known and accepted. See crbug.com/587056767 for pros and cons.
+  manager_observation_.Reset();
+  manager_.reset();
   Unregister();
   RecordTriggeredFormExtractionMetrics();
 }
@@ -207,7 +226,7 @@ AutofillClient& AutofillDriverIOS::GetAutofillClient() {
 }
 
 BrowserAutofillManager& AutofillDriverIOS::GetAutofillManager() {
-  return *manager_;
+  return CHECK_DEREF(manager_);
 }
 
 ukm::SourceId AutofillDriverIOS::GetPageUkmSourceId() const {
@@ -495,6 +514,12 @@ void AutofillDriverIOS::ExtractLabeledTextNodeValue(
   NOTIMPLEMENTED();
 }
 
+void AutofillDriverIOS::LoadCustomFormControlScript(
+    const std::string& script,
+    base::OnceCallback<void(bool success)> callback) {
+  NOTIMPLEMENTED();
+}
+
 void AutofillDriverIOS::RendererShouldClearPreviewedForm() {}
 
 void AutofillDriverIOS::RendererShouldTriggerSuggestions(
@@ -522,24 +547,24 @@ web::WebFrame* AutofillDriverIOS::web_frame() const {
   return frames_manager->GetFrameWithId(web_frame_id_);
 }
 
-void AutofillDriverIOS::AskForValuesToFill(const FormData& form,
-                                           const FieldGlobalId& field_id) {
+void AutofillDriverIOS::AskForValuesToFill(
+    const FormData& form,
+    const FieldGlobalId& field_id,
+    AutofillSuggestionTriggerSource trigger_source) {
   auto callback =
       [](AutofillDriver& driver, const FormData& form,
          const FieldGlobalId& field_id, const gfx::Rect& bounding_box,
          AutofillSuggestionTriggerSource trigger_source,
          std::optional<PasswordSuggestionRequest> password_request) {
         driver.GetAutofillManager().OnAskForValuesToFill(
-            form, field_id, bounding_box, trigger_source,
-            std::move(password_request),
+            WithNewVersion(form), field_id, bounding_box, trigger_source,
+            WithNewVersion(std::move(password_request)),
             /*pass_key=*/{});
       };
   // The caret position is currently not extracted on iOS.
   gfx::Rect caret_bounds;
-  // TODO(crbug.com/40269303): Distinguish between different trigger sources.
   router_->AskForValuesToFill(callback, *this, form, field_id, caret_bounds,
-                              AutofillSuggestionTriggerSource::kiOS,
-                              std::nullopt);
+                              trigger_source, std::nullopt);
 }
 
 void AutofillDriverIOS::DidAutofillForm(const FormData& form) {
@@ -552,7 +577,8 @@ void AutofillDriverIOS::DidAutofillForm(const FormData& form) {
     if (!UseXhrFix()) {
       cast(&driver)->UpdateLastInteractedForm(/*form_data=*/form);
     }
-    driver.GetAutofillManager().OnDidAutofillForm(form, /*pass_key=*/{});
+    driver.GetAutofillManager().OnDidAutofillForm(WithNewVersion(form),
+                                                  /*pass_key=*/{});
   };
   router_->DidAutofillForm(callback, *this, form);
 }
@@ -563,9 +589,9 @@ void AutofillDriverIOS::FormsSeen(
   auto callback = [](AutofillDriver& driver,
                      std::vector<FormData> updated_forms,
                      std::vector<FormGlobalId> removed_forms) {
-    driver.GetAutofillManager().OnFormsSeen(std::move(updated_forms),
-                                            std::move(removed_forms),
-                                            /*pass_key=*/{});
+    driver.GetAutofillManager().OnFormsSeen(
+        WithNewVersion(std::move(updated_forms)), std::move(removed_forms),
+        /*pass_key=*/{});
   };
 
   // Any RemoteFrameTokens encountered for the first time should be posted to
@@ -597,8 +623,8 @@ void AutofillDriverIOS::FormSubmitted(
     CHECK(webstate_ptr);
     base::UmaHistogramEnumeration(kAutofillSubmissionDetectionSourceHistogram,
                                   submission_source);
-    driver.GetAutofillManager().OnFormSubmitted(form, submission_source,
-                                                /*pass_key=*/{});
+    driver.GetAutofillManager().OnFormSubmitted(
+        WithNewVersion(form), submission_source, /*pass_key=*/{});
     if (UseXhrFix()) {
       // Clear the last interacted form on the child frames to not trigger
       // XHR again in case there were some interactions with forms in these
@@ -624,8 +650,13 @@ void AutofillDriverIOS::FormSubmitted(
 void AutofillDriverIOS::CaretMovedInFormField(const FormData& form,
                                               const FieldGlobalId& field_id,
                                               const gfx::Rect& caret_bounds) {
-  GetAutofillManager().OnCaretMovedInFormField(form, field_id, caret_bounds,
-                                               /*pass_key=*/{});
+  auto callback = [](AutofillDriver& driver, const FormData& form,
+                     const FieldGlobalId& field_id,
+                     const gfx::Rect& caret_bounds) {
+    driver.GetAutofillManager().OnCaretMovedInFormField(
+        WithNewVersion(form), field_id, caret_bounds, /*pass_key=*/{});
+  };
+  router_->CaretMovedInFormField(callback, *this, form, field_id, caret_bounds);
 }
 
 void AutofillDriverIOS::TextFieldValueChanged(const FormData& form,
@@ -639,9 +670,9 @@ void AutofillDriverIOS::TextFieldValueChanged(const FormData& form,
         /*formless_field=*/form.renderer_id() ? FieldRendererId()
                                               : field_id.renderer_id);
   }
-  auto callback = [&](AutofillDriver& driver, const FormData& form,
-                      const FieldGlobalId& field_global_id,
-                      base::TimeTicks timestamp) {
+  auto callback = [](AutofillDriver& driver, const FormData& form,
+                     const FieldGlobalId& field_global_id,
+                     base::TimeTicks timestamp) {
     if (!UseXhrFix()) {
       cast(&driver)->UpdateLastInteractedForm(
           /*form_data=*/form,
@@ -649,7 +680,7 @@ void AutofillDriverIOS::TextFieldValueChanged(const FormData& form,
                                                 : field_global_id.renderer_id);
     }
     driver.GetAutofillManager().OnTextFieldValueChanged(
-        form, field_id, timestamp, /*pass_key=*/{});
+        WithNewVersion(form), field_global_id, timestamp, /*pass_key=*/{});
   };
 
   router_->TextFieldValueChanged(callback, *this, form, field_id, timestamp);
@@ -683,9 +714,13 @@ void AutofillDriverIOS::SetSelfAsParent(const FormData& form,
   auto callback = [](AutofillDriver& driver,
                      std::vector<FormData> updated_forms,
                      std::vector<FormGlobalId> removed_forms) {
-    driver.GetAutofillManager().OnFormsSeen(std::move(updated_forms),
-                                            std::move(removed_forms),
-                                            /*pass_key=*/{});
+    // This WithNewVersion() is not reliable because SetSelfAsParent() is called
+    // asynchronously and therefore a newer FormData with `form.global_id()` may
+    // have been seen in the meantime.
+    // TODO(crbug.com/590526484): Reextract the form.
+    driver.GetAutofillManager().OnFormsSeen(
+        WithNewVersion(std::move(updated_forms)), std::move(removed_forms),
+        /*pass_key=*/{});
   };
   router_->FormsSeen(callback, *this, {form}, {});
 }

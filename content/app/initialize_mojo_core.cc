@@ -6,8 +6,8 @@
 
 #include "base/check_op.h"
 #include "base/command_line.h"
+#include "base/feature.h"
 #include "base/feature_list.h"
-#include "base/logging.h"
 #include "build/build_config.h"
 #include "content/public/common/content_switches.h"
 #include "mojo/core/embedder/configuration.h"
@@ -15,17 +15,23 @@
 #include "mojo/public/c/system/functions.h"
 #include "mojo/public/c/system/types.h"
 #include "mojo/public/cpp/platform/platform_channel.h"
-#include "sandbox/policy/mojom/sandbox.mojom.h"
 #include "sandbox/policy/sandbox_type.h"
 
 namespace content {
 
+namespace {
+
+#if BUILDFLAG(IS_MAC)
+// Disables receiving Mach vouchers in the browser process, avoiding per-message
+// voucher deallocation overhead while standalone Mojo brokers (such as PWA app
+// shims and updater daemons) keep voucher support.
+BASE_FEATURE(kSkipMachVouchersInBrowser, base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_MAC)
+
+}  // namespace
+
 void InitializeMojoCore() {
-  if (base::FeatureList::GetInstance()) {
-    mojo::core::InitFeatures();
-  } else {
-    DLOG(FATAL) << "Initializing Mojo without a FeatureList";
-  }
+  mojo::core::InitFeatures();
 
   mojo::core::Configuration config;
 
@@ -38,8 +44,9 @@ void InitializeMojoCore() {
     config.is_broker_process =
         !command_line.HasSwitch(switches::kDisableMojoBroker) &&
         !mojo::PlatformChannel::CommandLineHasPassedEndpoint(command_line);
-    if (!config.is_broker_process)
+    if (!config.is_broker_process) {
       config.force_direct_shared_memory_allocation = true;
+    }
   } else {
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_APPLE)
     // On Windows, Android and Apple platforms it is not necessary to broker
@@ -47,21 +54,14 @@ void InitializeMojoCore() {
     // shared memory directly.
     config.force_direct_shared_memory_allocation = true;
 #endif
-
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-    // Renderer and GPU processes create a lot of unsafe regions (data pipes,
-    // large IPC payloads) and their seccomp policies allow the memfd
-    // creation, sizing and sealing that base needs for one, so let them skip
-    // the broker round trip for those. Other sandbox types keep delegating
-    // everything; some of them (e.g. the hardware video decoder) deliberately
-    // forbid ftruncate().
-    const sandbox::mojom::Sandbox sandbox_type =
-        sandbox::policy::SandboxTypeFromCommandLine(command_line);
-    config.direct_unsafe_shared_memory_allocation =
-        sandbox_type == sandbox::mojom::Sandbox::kRenderer ||
-        sandbox_type == sandbox::mojom::Sandbox::kGpu;
-#endif
   }
+
+#if BUILDFLAG(IS_MAC)
+  if (config.is_broker_process &&
+      base::FeatureList::IsEnabled(kSkipMachVouchersInBrowser)) {
+    config.enable_mach_vouchers = false;
+  }
+#endif  // BUILDFLAG(IS_MAC)
 
   mojo::core::Init(config);
 

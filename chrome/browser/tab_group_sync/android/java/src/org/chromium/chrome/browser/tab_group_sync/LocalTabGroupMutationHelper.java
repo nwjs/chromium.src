@@ -10,7 +10,6 @@ import static org.chromium.chrome.browser.tabmodel.TabGroupTitleUtils.UNSET_TAB_
 import android.text.TextUtils;
 import android.util.Pair;
 
-import org.chromium.base.Token;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
@@ -29,6 +28,7 @@ import org.chromium.components.tab_group_sync.OpeningSource;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.url.GURL;
 
 import java.util.ArrayList;
@@ -109,7 +109,7 @@ public class LocalTabGroupMutationHelper {
             mTabModel.mergeListOfTabsToGroup(
                     tabs, rootTab, /* notify= */ TabGroupMergeNotificationType.DONT_NOTIFY);
         }
-        Token tabGroupId = rootTab.getTabGroupId();
+        TabGroupId tabGroupId = rootTab.getTabGroupId();
         assert tabGroupId != null;
         updateTabGroupVisuals(tabGroup, tabGroupId);
         // Remote group should start collapsed. Do this after the merge to avoid auto expand.
@@ -163,7 +163,7 @@ public class LocalTabGroupMutationHelper {
         LogUtils.log(TAG, "reconcileGroup " + tabGroup);
         assert tabGroup.localId != null;
 
-        Token tabGroupId = tabGroup.localId.tabGroupId;
+        TabGroupId tabGroupId = tabGroup.localId.tabGroupId;
         List<Tab> tabs = mTabModel.getTabsInGroup(tabGroupId);
         assert !tabs.isEmpty();
         if (tabs.isEmpty()) {
@@ -177,7 +177,7 @@ public class LocalTabGroupMutationHelper {
     }
 
     private void reconcileGroupInternal(
-            SavedTabGroup tabGroup, List<Tab> tabs, boolean isOnStartup, Token tabGroupId) {
+            SavedTabGroup tabGroup, List<Tab> tabs, boolean isOnStartup, TabGroupId tabGroupId) {
         assert tabGroup.localId != null;
         reconcileReplacedTabIds(tabs, tabGroup);
 
@@ -276,7 +276,7 @@ public class LocalTabGroupMutationHelper {
      */
     public void closeTabGroup(LocalTabGroupId localGroupId, @ClosingSource int closingSource) {
         LogUtils.log(TAG, "closeTabGroup " + localGroupId);
-        Token tabGroupId = localGroupId.tabGroupId;
+        TabGroupId tabGroupId = localGroupId.tabGroupId;
         assert mTabModel.containsTabGroup(tabGroupId);
 
         SavedTabGroup group = mTabGroupSyncService.getGroup(localGroupId);
@@ -395,14 +395,14 @@ public class LocalTabGroupMutationHelper {
         mTabCreationDelegate.navigateToUrl(tab, syncUrl, title, isCurrentTab);
     }
 
-    private @Nullable Tab getLocalTabInGroup(@Nullable Integer tabId, Token tabGroupId) {
+    private @Nullable Tab getLocalTabInGroup(@Nullable Integer tabId, TabGroupId tabGroupId) {
         Tab tab = tabId == null ? null : mTabModel.getTabById(tabId);
         // Check if the tab is still attached to the same group. If not, it belongs to another
         // group. Don't touch it and rather create a new one in subsequent step.
         return tab != null && tabGroupId.equals(tab.getTabGroupId()) ? tab : null;
     }
 
-    private void updateTabGroupVisuals(SavedTabGroup tabGroup, Token tabGroupId) {
+    private void updateTabGroupVisuals(SavedTabGroup tabGroup, TabGroupId tabGroupId) {
         mTabModel.setTabGroupTitle(
                 tabGroupId, tabGroup.title == null ? UNSET_TAB_GROUP_TITLE : tabGroup.title);
         mTabModel.setTabGroupColor(tabGroupId, tabGroup.color);

@@ -21,6 +21,7 @@
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/functional/function_ref.h"
 #include "base/location.h"
 #include "base/memory/ptr_util.h"
@@ -42,6 +43,7 @@
 #include "base/test/test_future.h"
 #include "base/test/test_timeouts.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/time/time.h"
 #include "base/unguessable_token.h"
 #include "base/values.h"
 #include "build/branding_buildflags.h"
@@ -73,10 +75,11 @@
 #include "chrome/browser/sync/test/integration/sync_test.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/autofill/autofill_suggestion_controller.h"
-#include "chrome/browser/ui/autofill/chrome_autofill_client.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_profile.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/chrome_paths_internal.h"
@@ -163,20 +166,24 @@
 #include "ui/base/ui_base_switches.h"
 #include "ui/compositor/compositor_switches.h"
 #include "ui/gl/gl_switches.h"
+#include "ui/native_theme/mock_os_settings_provider.h"
+#include "ui/native_theme/native_theme.h"
+#include "ui/native_theme/os_settings_provider.h"
 #include "url/gurl.h"
 
 #if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/devtools/devtools_targets_ui.h"
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/ui/autofill/autofill_popup_controller_impl.h"
 #include "chrome/browser/ui/autofill/autofill_popup_controller_impl_test_api.h"
+#include "chrome/browser/ui/autofill/chrome_autofill_client.h"
+#include "chrome/browser/ui/autofill/chrome_autofill_client_test_api.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/side_panel/side_panel_ui.h"  // nogncheck
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
-#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_profile.h"
-#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/widget/any_widget_observer.h"
@@ -504,17 +511,21 @@ class DevToolsTest : public PlatformBrowserTest {
     ASSERT_TRUE(content::NavigateToURL(GetInspectedTab(), url));
   }
 
-  void OpenDevToolsWindow(content::WebContents* web_contents, bool is_docked) {
-    window_ =
-        DevToolsWindowTesting::OpenDevToolsWindowSync(web_contents, is_docked);
+  void OpenDevToolsWindow(content::WebContents* web_contents,
+                          bool is_docked,
+                          bool is_under_test = true) {
+    window_ = DevToolsWindowTesting::OpenDevToolsWindowSync(
+        web_contents, is_docked, is_under_test);
     DevToolsWindowTesting::Get(window_.get())
         ->SetCloseCallback(
             base::BindLambdaForTesting([this]() { window_ = nullptr; }));
   }
 
-  void OpenDevToolsWindow(const std::string& test_page, bool is_docked) {
+  void OpenDevToolsWindow(const std::string& test_page,
+                          bool is_docked,
+                          bool is_under_test = true) {
     LoadTestPage(test_page);
-    OpenDevToolsWindow(GetInspectedTab(), is_docked);
+    OpenDevToolsWindow(GetInspectedTab(), is_docked, is_under_test);
   }
 
   WebContents* GetInspectedTab() { return GetWebContentsAt(0); }
@@ -1126,7 +1137,14 @@ IN_PROC_BROWSER_TEST_F(DevToolsBeforeUnloadTest,
 
 // Tests that BeforeUnload event gets called on undocked devtools if
 // we try to close them.
-IN_PROC_BROWSER_TEST_F(DevToolsBeforeUnloadTest, TestUndockedDevToolsClose) {
+// TODO(crbug.com/589945986): Flaky on Linux and Windows.
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+#define MAYBE_TestUndockedDevToolsClose DISABLED_TestUndockedDevToolsClose
+#else
+#define MAYBE_TestUndockedDevToolsClose TestUndockedDevToolsClose
+#endif
+IN_PROC_BROWSER_TEST_F(DevToolsBeforeUnloadTest,
+                       MAYBE_TestUndockedDevToolsClose) {
   RunBeforeUnloadTest(
       false,
       base::BindRepeating(&DevToolsBeforeUnloadTest::CloseDevToolsWindowAsync,
@@ -2755,9 +2773,9 @@ class BrowserAutofillManagerTestDelegateDevtoolsImpl
     // Set an override for the minimum 500 ms threshold before enter key strokes
     // are accepted.
     if (base::WeakPtr<autofill::AutofillSuggestionController> controller =
-            autofill::ChromeAutofillClient::FromWebContentsForTesting(
-                inspected_contents_.get())
-                ->suggestion_controller_for_testing()) {
+            test_api(*autofill::ChromeAutofillClientTestApi::FromWebContents(
+                         inspected_contents_.get()))
+                .suggestion_controller()) {
       test_api(static_cast<autofill::AutofillPopupControllerImpl&>(*controller))
           .DisableThreshold(true);
     }
@@ -2838,7 +2856,10 @@ IN_PROC_BROWSER_TEST_F(DevToolsTest, MAYBE_testShowCertificate) {
 
 // Tests that settings are stored in profile correctly.
 IN_PROC_BROWSER_TEST_F(DevToolsTest, TestSettings) {
-  OpenDevToolsWindow("about:blank", true);
+  // When isUnderTest=="true", localSettings are fully reset every time,
+  // making it impossible to check that storage persists.
+  OpenDevToolsWindow("about:blank", /*is_docked*/ true,
+                     /*is_under_test*/ false);
   RunTestFunction(window_, "testSettings");
   CloseDevToolsWindow();
 }
@@ -5508,6 +5529,32 @@ class DevToolsFetchTest : public DevToolsTest {
     WebContents* wc = DevToolsWindowTesting::Get(window_)->main_web_contents();
     return Fetch(wc, url);
   }
+
+  void ExpectThemeColorsCssAccess(WebContents* wc) {
+    // Theme colors should be accessible by devtools.
+    EXPECT_EQ(true, content::EvalJs(wc, R"(
+      new Promise((resolve) => {
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = 'devtools://theme/colors.css?sets=ui,chrome';
+        link.onload = () => resolve(true);
+        link.onerror = () => resolve(false);
+        document.body.appendChild(link);
+      });
+    )"));
+
+    // By contrast, other resources should not be.
+    EXPECT_EQ(false, content::EvalJs(wc, R"(
+      new Promise((resolve) => {
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = 'devtools://theme/IDR_SETTINGS_FAVICON';
+        link.onload = () => resolve(true);
+        link.onerror = () => resolve(false);
+        document.body.appendChild(link);
+      });
+    )"));
+  }
 };
 
 }  // namespace
@@ -5575,40 +5622,36 @@ IN_PROC_BROWSER_TEST_F(DevToolsFetchTest,
   CloseDevToolsWindow();
 }
 
-// These tests exercise that the devtools windows can access theme colors, but
-// the ThemeSource is not yet included on android builds. As such, exclude
-// these tests on android builds.
-#if !BUILDFLAG(IS_ANDROID)
 // Tests that devtools *is* allowed to fetch theme colors.
 IN_PROC_BROWSER_TEST_F(DevToolsFetchTest, DevToolsThemeColorsCssAllowed) {
   OpenDevToolsWindow("about:blank", true);
-  WebContents* wc = DevToolsWindowTesting::Get(window_)->main_web_contents();
-
-  // Theme colors should be accessible by devtools.
-  EXPECT_EQ(true, content::EvalJs(wc, R"(
-    new Promise((resolve) => {
-      const link = document.createElement('link');
-      link.rel = 'stylesheet';
-      link.href = 'devtools://theme/colors.css?sets=ui,chrome';
-      link.onload = () => resolve(true);
-      link.onerror = () => resolve(false);
-      document.body.appendChild(link);
-    });
-  )"));
-
-  // By contrast, other resources should not be.
-  EXPECT_EQ(false, content::EvalJs(wc, R"(
-    new Promise((resolve) => {
-      const link = document.createElement('link');
-      link.rel = 'stylesheet';
-      link.href = 'devtools://theme/IDR_SETTINGS_FAVICON';
-      link.onload = () => resolve(true);
-      link.onerror = () => resolve(false);
-      document.body.appendChild(link);
-    });
-  )"));
-
+  ExpectThemeColorsCssAccess(
+      DevToolsWindowTesting::Get(window_)->main_web_contents());
   CloseDevToolsWindow();
+}
+
+// Tests that devtools can fetch theme colors on a fresh primary OTR profile.
+IN_PROC_BROWSER_TEST_F(DevToolsFetchTest,
+                       DevToolsThemeColorsCssAllowedOffTheRecord) {
+  Profile* otr_profile =
+      chrome_test_utils::GetProfile(this)->GetPrimaryOTRProfile(
+          /*create_if_needed=*/true);
+  std::unique_ptr<content::WebContents> otr_contents =
+      content::WebContents::Create(
+          content::WebContents::CreateParams(otr_profile));
+  ASSERT_TRUE(content::NavigateToURL(otr_contents.get(), GURL("about:blank")));
+
+  DevToolsWindow::OpenDevToolsWindow(otr_contents.get(),
+                                     DevToolsOpenedByAction::kUnknown);
+  DevToolsWindow* window =
+      DevToolsWindow::GetInstanceForInspectedWebContents(otr_contents.get());
+  ASSERT_TRUE(window);
+  WebContents* frontend =
+      DevToolsWindowTesting::Get(window)->main_web_contents();
+  EXPECT_EQ(otr_profile, frontend->GetBrowserContext());
+  ASSERT_TRUE(content::WaitForLoadStop(frontend));
+  ExpectThemeColorsCssAccess(frontend);
+  DevToolsWindowTesting::CloseDevToolsWindowSync(window);
 }
 
 namespace {
@@ -5657,7 +5700,6 @@ IN_PROC_BROWSER_TEST_F(DevToolsTest, NoFailedResourceLoadsOnStartup) {
 
   CloseDevToolsWindow();
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 IN_PROC_BROWSER_TEST_F(DevToolsTest, HostBindingsSyncIntegration) {
   // Smoke test to make sure that `registerPreference` works from JavaScript.
@@ -6840,8 +6882,140 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_FALSE(popup_bindings->IsTrustedLocalFrontend());
 }
 
-#if !BUILDFLAG(IS_ANDROID)
-class DevToolsTopChromeWebUITest : public InProcessBrowserTest {
+IN_PROC_BROWSER_TEST_F(DevToolsTest,
+                       CaretBlinkIntervalHostConfigAndLiveUpdate) {
+  ui::MockOsSettingsProvider os_settings_provider;
+  base::ScopedClosureRunner reset_caret_blink(base::BindLambdaForTesting([&]() {
+    os_settings_provider.SetCaretBlinkInterval(
+        ui::OsSettingsProvider::kDefaultCaretBlinkInterval);
+  }));
+  os_settings_provider.SetCaretBlinkInterval(base::Milliseconds(750));
+
+  OpenDevToolsWindow(kDebuggerTestPage, false);
+  LoadLegacyFilesInFrontend(window_);
+  WebContents* wc = main_web_contents();
+
+  const auto initial_config = content::EvalJs(wc, R"(
+    new Promise(resolve => {
+      Host.InspectorFrontendHost.getHostConfig(resolve);
+    });
+  )")
+                                  .TakeValue()
+                                  .TakeDict();
+  EXPECT_THAT(initial_config.FindInt("caretBlinkInterval"),
+              testing::Optional(750));
+
+  ASSERT_TRUE(content::ExecJs(wc, R"(
+    window.__receivedCaretBlinkIntervals = [];
+    const originalHandler = window.DevToolsAPI.caretBlinkIntervalChanged;
+    window.DevToolsAPI.caretBlinkIntervalChanged = value => {
+      window.__receivedCaretBlinkIntervals.push(value);
+      if (typeof originalHandler === 'function') {
+        originalHandler.call(window.DevToolsAPI, value);
+      }
+    };
+  )"));
+
+  os_settings_provider.SetCaretBlinkInterval(base::TimeDelta());
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return content::EvalJs(wc, "window.__receivedCaretBlinkIntervals.length")
+               .ExtractInt() >= 1;
+  }));
+  EXPECT_EQ(content::EvalJs(wc, "window.__receivedCaretBlinkIntervals[0]")
+                .ExtractInt(),
+            0);
+
+  os_settings_provider.SetCaretBlinkInterval(base::Milliseconds(600));
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return content::EvalJs(wc, "window.__receivedCaretBlinkIntervals.length")
+               .ExtractInt() >= 2;
+  }));
+  EXPECT_EQ(content::EvalJs(wc, "window.__receivedCaretBlinkIntervals[1]")
+                .ExtractInt(),
+            600);
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsTest,
+                       CaretBlinkIntervalMissingFrontendApiDoesNotThrow) {
+  ui::MockOsSettingsProvider os_settings_provider;
+  base::ScopedClosureRunner reset_caret_blink(base::BindLambdaForTesting([&]() {
+    os_settings_provider.SetCaretBlinkInterval(
+        ui::OsSettingsProvider::kDefaultCaretBlinkInterval);
+  }));
+
+  OpenDevToolsWindow(kDebuggerTestPage, false);
+  LoadLegacyFilesInFrontend(window_);
+  WebContents* wc = main_web_contents();
+
+  ASSERT_TRUE(content::ExecJs(wc, R"(
+    window.__unhandledCaretErrors = [];
+    window.addEventListener('error', e => {
+      window.__unhandledCaretErrors.push(String(e.message || e.error));
+    });
+  )"));
+
+  // Live updates before DevToolsAPI.caretBlinkIntervalChanged is supported by
+  // the frontend must not throw or crash the renderer.
+  ASSERT_TRUE(content::ExecJs(wc, R"(
+    window.__savedDevToolsApiCaretBlink = null;
+    if (window.DevToolsAPI) {
+      const proto = Object.getPrototypeOf(window.DevToolsAPI);
+      const target =
+          Object.hasOwn(window.DevToolsAPI, 'caretBlinkIntervalChanged')
+              ? window.DevToolsAPI
+              : (proto && Object.hasOwn(proto, 'caretBlinkIntervalChanged')
+                     ? proto
+                     : null);
+      if (target) {
+        window.__savedDevToolsApiCaretBlink = {
+          target,
+          descriptor: Object.getOwnPropertyDescriptor(
+              target, 'caretBlinkIntervalChanged'),
+        };
+        delete target.caretBlinkIntervalChanged;
+      }
+    }
+  )"));
+  os_settings_provider.SetCaretBlinkInterval(base::TimeDelta());
+  // Fence on the same main frame so any queued ExecuteJavaScriptMethod IPC
+  // settles before verifying unhandled errors and restoring the handler.
+  EXPECT_EQ(true, content::EvalJs(wc, "true"));
+  EXPECT_EQ(0, content::EvalJs(wc, "window.__unhandledCaretErrors.length"));
+  ASSERT_TRUE(content::ExecJs(wc, R"(
+    if (window.__savedDevToolsApiCaretBlink) {
+      Object.defineProperty(
+          window.__savedDevToolsApiCaretBlink.target,
+          'caretBlinkIntervalChanged',
+          window.__savedDevToolsApiCaretBlink.descriptor);
+    }
+    delete window.__savedDevToolsApiCaretBlink;
+  )"));
+
+  // Older remote frontends may lack
+  // InspectorFrontendAPI.caretBlinkIntervalChanged; invoking
+  // DevToolsAPI.caretBlinkIntervalChanged(0) must not throw.
+  EXPECT_EQ(true, content::EvalJs(wc, R"(
+    (() => {
+      if (typeof window.DevToolsAPI?.caretBlinkIntervalChanged !== 'function') {
+        return true;
+      }
+      const api = window.InspectorFrontendAPI;
+      if (!api || typeof api.caretBlinkIntervalChanged !== 'function') {
+        return false;
+      }
+      const saved = api.caretBlinkIntervalChanged;
+      delete api.caretBlinkIntervalChanged;
+      try {
+        window.DevToolsAPI.caretBlinkIntervalChanged(0);
+        return window.__unhandledCaretErrors.length === 0;
+      } finally {
+        api.caretBlinkIntervalChanged = saved;
+      }
+    })();
+  )"));
+}
+
+class DevToolsTopChromeWebUITest : public PlatformBrowserTest {
  public:
   DevToolsTopChromeWebUITest() {
     feature_list_.InitWithFeatures({features::kTopChromeWebUISharedRenderer,
@@ -6859,7 +7033,8 @@ class DevToolsTopChromeWebUITest : public InProcessBrowserTest {
 IN_PROC_BROWSER_TEST_F(DevToolsTopChromeWebUITest, OpensDevToolsInUserProfile) {
   std::unique_ptr<content::WebContents> contents = content::WebContents::Create(
       content::WebContents::CreateParams(webui::GetTopChromeWebUIProfile()));
-  webui::SetUserProfile(contents.get(), browser()->GetProfile());
+  Profile* user_profile = chrome_test_utils::GetProfile(this);
+  webui::SetUserProfile(contents.get(), user_profile);
   DevToolsWindow::OpenDevToolsWindow(contents.get(),
                                      DevToolsOpenedByAction::kUnknown);
   DevToolsWindow* window =
@@ -6867,8 +7042,40 @@ IN_PROC_BROWSER_TEST_F(DevToolsTopChromeWebUITest, OpensDevToolsInUserProfile) {
   ASSERT_TRUE(window);
   content::WebContents* frontend =
       DevToolsWindowTesting::Get(window)->main_web_contents();
-  EXPECT_EQ(browser()->GetProfile(), frontend->GetBrowserContext());
+  EXPECT_EQ(user_profile, frontend->GetBrowserContext());
   EXPECT_TRUE(content::WaitForLoadStop(frontend));
   DevToolsWindowTesting::CloseDevToolsWindowSync(window);
+}
+
+#if !BUILDFLAG(IS_ANDROID)
+// When debugging Top Chrome WebUIs, chrome://inspect lists a WebContents in
+// TopChromeWebUIProfile only in the user profile of the WebContents.
+IN_PROC_BROWSER_TEST_F(DevToolsTopChromeWebUITest, ListsTargetInUserProfile) {
+  std::unique_ptr<content::WebContents> contents = content::WebContents::Create(
+      content::WebContents::CreateParams(webui::GetTopChromeWebUIProfile()));
+  webui::SetUserProfile(contents.get(), browser()->GetProfile());
+  const std::string target_id =
+      content::DevToolsAgentHost::GetOrCreateFor(contents.get())->GetId();
+
+  auto is_listed = [&target_id](Profile* profile) {
+    std::optional<base::Value> targets;
+    std::unique_ptr<DevToolsTargetsUIHandler> handler =
+        DevToolsTargetsUIHandler::CreateForLocal(
+            base::BindLambdaForTesting(
+                [&](const std::string&, const base::Value& list) {
+                  targets = list.Clone();
+                }),
+            profile);
+    CHECK(targets);
+    for (const base::Value& target : targets->GetList()) {
+      const std::string* id = target.GetDict().FindString("id");
+      if (id && *id == target_id) {
+        return true;
+      }
+    }
+    return false;
+  };
+  EXPECT_TRUE(is_listed(browser()->GetProfile()));
+  EXPECT_FALSE(is_listed(CreateIncognitoBrowser()->GetProfile()));
 }
 #endif  // !BUILDFLAG(IS_ANDROID)

@@ -7,11 +7,13 @@
 #include <absl/container/flat_hash_set.h>
 
 #include <algorithm>
+#include <string>
 #include <utility>
 
 #include "base/barrier_closure.h"
 #include "base/check_deref.h"
 #include "base/containers/unique_ptr_adapters.h"
+#include "base/dcheck_is_on.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/json/values_util.h"
@@ -33,6 +35,7 @@
 #include "components/signin/public/identity_manager/accounts_in_cookie_jar_info.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_utils.h"
+#include "components/signin/public/identity_manager/tribool.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync/service/sync_service.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -59,6 +62,11 @@ constexpr char kPreferredAccountDictOtherDeviceEnabledDataTypesKey[] =
 #if BUILDFLAG(IS_ANDROID)
 constexpr char kExternalAppAccountDictGaiaIdKey[] = "gaia_id";
 constexpr char kExternalAppAccountDictTimestampKey[] = "timestamp";
+#endif
+#if BUILDFLAG(IS_IOS)
+// TODO(crbug.com/424385780): Share `BrowserSigninMode` from
+// //components/signin/public/base/ instead of duplicating the disabled value.
+constexpr int kBrowserSigninModeDisabled = 0;
 #endif
 
 constexpr base::TimeDelta kMinPeriodicRefreshInterval = base::Hours(12);
@@ -273,6 +281,7 @@ AccountPreviewDataServiceImpl::AccountPreviewDataServiceImpl(
                         *identity_manager,
                         *profile_metrics_service) {
   CHECK(signin_client_);
+  CHECK(local_state_);
   CHECK(network_delay_helper_);
   pref_change_registrar_.Init(profile_prefs_);
   pref_change_registrar_.Add(
@@ -280,6 +289,14 @@ AccountPreviewDataServiceImpl::AccountPreviewDataServiceImpl(
       base::BindRepeating(
           &AccountPreviewDataServiceImpl::OnSigninAllowedPrefChanged,
           base::Unretained(this)));
+#if BUILDFLAG(IS_IOS)
+  local_state_pref_change_registrar_.Init(local_state_);
+  local_state_pref_change_registrar_.Add(
+      prefs::kBrowserSigninPolicy,
+      base::BindRepeating(
+          &AccountPreviewDataServiceImpl::OnSigninAllowedPrefChanged,
+          base::Unretained(this)));
+#endif
 
   OnSigninAllowedPrefChanged();
 }
@@ -321,23 +338,112 @@ void AccountPreviewDataServiceImpl::GetPreviewPreferenceForAccount(
     const GaiaId& gaia_id,
     base::OnceCallback<void(std::optional<AccountPreviewPreference>)>
         callback) {
-  if (!IsPreferredAccountSelectionEnabled()) {
+  if (!IsPreferredAccountSelectionEnabled() || !IsSigninAllowed()) {
     std::move(callback).Run(std::nullopt);
     return;
   }
 
-  auto it = cached_data_.find(gaia_id);
-  if (it != cached_data_.end()) {
+  if (auto it = cached_data_.find(gaia_id); it != cached_data_.end()) {
     std::move(callback).Run(
         ComputeAccountPreviewPreference(gaia_id, it->second));
     return;
   }
 
-  if (!identity_manager_ || !identity_manager_->AreRefreshTokensLoaded()) {
+  std::optional<CoreAccountId> account_id =
+      GetValidAccountIdForSingleRequest(gaia_id);
+  if (!account_id.has_value()) {
     std::move(callback).Run(std::nullopt);
     return;
   }
 
+  if (std::optional<AccountPreviewPreference> preference =
+          FindMatchingStoredPreviewPreferenceForAccount(gaia_id)) {
+    std::move(callback).Run(std::move(preference));
+    return;
+  }
+
+  EnqueueSinglePreviewDataRequest(
+      *account_id, gaia_id,
+      base::BindOnce(
+          [](const GaiaId& gaia_id, std::optional<AccountPreviewData> data)
+              -> std::optional<AccountPreviewPreference> {
+            if (!data.has_value()) {
+              return std::nullopt;
+            }
+            return ComputeAccountPreviewPreference(gaia_id, *data);
+          },
+          gaia_id)
+          .Then(std::move(callback)));
+}
+
+void AccountPreviewDataServiceImpl::GetPreviewDataForAccount(
+    const GaiaId& gaia_id,
+    base::OnceCallback<void(std::optional<AccountPreviewData>)> callback) {
+  if (!IsSigninAllowed()) {
+    std::move(callback).Run(std::nullopt);
+    return;
+  }
+
+  if (auto it = cached_data_.find(gaia_id); it != cached_data_.end()) {
+    std::move(callback).Run(it->second);
+    return;
+  }
+
+  std::optional<CoreAccountId> account_id =
+      GetValidAccountIdForSingleRequest(gaia_id);
+  if (!account_id.has_value()) {
+    std::move(callback).Run(std::nullopt);
+    return;
+  }
+
+  EnqueueSinglePreviewDataRequest(*account_id, gaia_id, std::move(callback));
+}
+
+std::optional<CoreAccountId>
+AccountPreviewDataServiceImpl::GetValidAccountIdForSingleRequest(
+    const GaiaId& gaia_id) const {
+  if (!identity_manager_ || !identity_manager_->AreRefreshTokensLoaded()) {
+    return std::nullopt;
+  }
+
+  AccountInfo account_info =
+      identity_manager_->FindExtendedAccountInfoByGaiaId(gaia_id);
+  if (account_info.IsEmpty() ||
+      !identity_manager_->HasAccountWithRefreshToken(
+          account_info.GetAccountId()) ||
+      identity_manager_->HasAccountWithRefreshTokenInPersistentErrorState(
+          account_info.GetAccountId())) {
+    return std::nullopt;
+  }
+
+  return account_info.GetAccountId();
+}
+
+std::optional<AccountPreviewDataService::AccountPreviewPreference>
+AccountPreviewDataServiceImpl::FindMatchingStoredPreviewPreferenceForAccount(
+    const GaiaId& gaia_id) const {
+  if (std::optional<AccountPreviewPreference> preferred =
+          ReadPreferredAccountFromPrefs();
+      preferred.has_value() && preferred->gaia_id == gaia_id) {
+    return preferred;
+  }
+
+  if (base::FeatureList::IsEnabled(
+          switches::kEnableAccountPreviewSwitchingAccount)) {
+    if (std::optional<AccountPreviewPreference> switching =
+            ReadSwitchingAccountFromPrefs();
+        switching.has_value() && switching->gaia_id == gaia_id) {
+      return switching;
+    }
+  }
+
+  return std::nullopt;
+}
+
+void AccountPreviewDataServiceImpl::EnqueueSinglePreviewDataRequest(
+    const CoreAccountId& account_id,
+    const GaiaId& gaia_id,
+    base::OnceCallback<void(std::optional<AccountPreviewData>)> callback) {
   if (IsRateLimited()) {
     base::UmaHistogramBoolean("Signin.AccountPreview.SingleRequestRateLimited",
                               true);
@@ -345,6 +451,7 @@ void AccountPreviewDataServiceImpl::GetPreviewPreferenceForAccount(
     return;
   }
 
+  account_id_to_gaia_id_[account_id] = gaia_id;
   single_pending_requests_[gaia_id].push_back(std::move(callback));
 
   if (!active_fetchers_.contains(gaia_id)) {
@@ -358,8 +465,7 @@ void AccountPreviewDataServiceImpl::GetPreferredAccountForSigninAsync(
     base::TimeDelta timeout) {
   if (!base::FeatureList::IsEnabled(
           switches::kEnableAccountPreviewPreferredAccountFRE) ||
-      !identity_manager_ ||
-      !profile_prefs_->GetBoolean(prefs::kSigninAllowed)) {
+      !identity_manager_ || !IsSigninAllowed()) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(std::move(callback), std::nullopt));
     return;
@@ -428,7 +534,7 @@ void AccountPreviewDataServiceImpl::UpdateExternalAppAccount(
     return;
   }
 
-  if (!profile_prefs_->GetBoolean(prefs::kSigninAllowed)) {
+  if (!IsSigninAllowed()) {
     ClearExternalAppAccount();
     return;
   }
@@ -638,6 +744,10 @@ void AccountPreviewDataServiceImpl::OnIdentityManagerShutdown(
   CHECK_EQ(identity_manager_, identity_manager);
   identity_manager_observation_.Reset();
   identity_manager_ = nullptr;
+  pref_change_registrar_.RemoveAll();
+#if BUILDFLAG(IS_IOS)
+  local_state_pref_change_registrar_.RemoveAll();
+#endif
   repeating_timer_.reset();
   ClearMemoryData();
 }
@@ -896,10 +1006,16 @@ AccountPreviewDataServiceImpl::GetHeuristicContexts() const {
 
     contexts.push_back(AccountPreviewHeuristicContext{
         .gaia_id = account.GetGaiaId(),
+#if DCHECK_IS_ON()
+        .email = std::string(account.GetEmail()),
+#endif
         .preview_data = preview_data,
         .is_primary = is_primary,
-        .is_managed = account.IsManaged() == signin::Tribool::kTrue,
-        .is_child = account.IsChildAccount() == signin::Tribool::kTrue,
+        // Treat unknown management or child status as managed/child until
+        // confirmed otherwise so non-regular accounts are never offered before
+        // their status is known.
+        .is_managed = account.IsManaged() != signin::Tribool::kFalse,
+        .is_child = account.IsChildAccount() != signin::Tribool::kFalse,
 #if BUILDFLAG(IS_ANDROID)
         .is_external_app_primary = external_app_account.has_value() &&
                                    *external_app_account == account.GetGaiaId(),
@@ -1062,8 +1178,21 @@ void AccountPreviewDataServiceImpl::ResetTimer() {
   CreateAndStartRepeatingTimer();
 }
 
+bool AccountPreviewDataServiceImpl::IsSigninAllowed() const {
+  if (!profile_prefs_->GetBoolean(prefs::kSigninAllowed)) {
+    return false;
+  }
+#if BUILDFLAG(IS_IOS)
+  if (local_state_->GetInteger(prefs::kBrowserSigninPolicy) ==
+      kBrowserSigninModeDisabled) {
+    return false;
+  }
+#endif
+  return true;
+}
+
 void AccountPreviewDataServiceImpl::OnSigninAllowedPrefChanged() {
-  if (profile_prefs_->GetBoolean(prefs::kSigninAllowed)) {
+  if (IsSigninAllowed()) {
     if (!identity_manager_observation_.IsObserving()) {
       identity_manager_observation_.Observe(identity_manager_);
       CreateAndStartRepeatingTimer();
@@ -1114,26 +1243,26 @@ void AccountPreviewDataServiceImpl::MaybeNotifySinglePendingRequests(
     return;
   }
 
-  std::optional<AccountPreviewPreference> preference;
+  std::optional<AccountPreviewData> data;
   auto cache_it = cached_data_.find(gaia_id);
   if (cache_it != cached_data_.end()) {
-    preference = ComputeAccountPreviewPreference(gaia_id, cache_it->second);
+    data = cache_it->second;
   }
 
   auto callbacks = std::move(it->second);
   single_pending_requests_.erase(it);
   for (auto& cb : callbacks) {
-    std::move(cb).Run(preference);
+    std::move(cb).Run(data);
   }
 }
 
 void AccountPreviewDataServiceImpl::ClearAllSinglePendingRequests() {
-  for (auto& [gaia_id, callbacks] : single_pending_requests_) {
+  auto pending_requests = std::exchange(single_pending_requests_, {});
+  for (auto& [gaia_id, callbacks] : pending_requests) {
     for (auto& cb : callbacks) {
       std::move(cb).Run(std::nullopt);
     }
   }
-  single_pending_requests_.clear();
 }
 
 void AccountPreviewDataServiceImpl::ProcessAccountRemoval(

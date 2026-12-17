@@ -78,6 +78,8 @@ struct ChromeMLModelData {
   PlatformFile encoder_cache_file = kInvalidPlatformFile;
   PlatformFile adapter_cache_file = kInvalidPlatformFile;
   PlatformFile program_cache_file = kInvalidPlatformFile;
+  PlatformFile mtp_drafter_cache_file = kInvalidPlatformFile;
+  PlatformFile mtp_drafter_program_cache_file = kInvalidPlatformFile;
 
   // Null-terminated model path pointing to the model to use. Only kApuBackend
   // provides this field. Other backends provide model through the
@@ -122,6 +124,10 @@ struct ChromeMLModelDescriptor {
 
   // The estimated device VRAM capacity in MB (0 if unknown/unqueried).
   uint64_t vram_mb = 0;
+
+  // The number of XNNPACK threads to use when the audio encoder runs on CPU.
+  // 0 keeps the backend default.
+  uint32_t audio_cpu_num_threads = 0;
 };
 
 // Describes an adaptation for a model.
@@ -159,6 +165,11 @@ enum class ChromeMLGenerateStatus {
 
   // Generation failed because there was an error creating the constraint.
   kInvalidConstraint,
+
+  // Generation failed because the session's context window (KV cache) was
+  // exceeded, so the input could not be processed or no output could be
+  // generated. This is the last output.
+  kContextWindowExceeded,
 };
 using ChromeMLExecutionStatus = ChromeMLGenerateStatus;
 
@@ -484,8 +495,11 @@ struct ChromeMLASRAPI {
   // Add an audio chunk to the ASR session.
   void (*AddAudioChunk)(ChromeMLASRStream stream,
                         ml::AudioBuffer* audio_buffer);
-  // Note: This does not destroy the parent ChromeMLSession.
+  // Destroys the stream, discarding pending audio unless `EndStream()` was
+  // called first. Note: This does not destroy the parent `ChromeMLSession`.
   void (*DestroyStream)(ChromeMLASRStream stream);
+  // Flushes pending audio and emits final results before returning.
+  void (*EndStream)(ChromeMLASRStream stream);
 };
 
 // IMPORTANT: All functions that call ChromeMLAPI should be annotated with

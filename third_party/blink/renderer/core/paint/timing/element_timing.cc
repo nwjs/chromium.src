@@ -5,19 +5,17 @@
 #include "third_party/blink/renderer/core/paint/timing/element_timing.h"
 
 #include "base/check_deref.h"
+#include "base/no_destructor.h"
 #include "base/time/time.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
-#include "third_party/blink/renderer/core/frame/local_frame_client_impl.h"
-#include "third_party/blink/renderer/core/frame/web_frame_widget_impl.h"
-#include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/html/html_image_element.h"
 #include "third_party/blink/renderer/core/html/media/html_video_element.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
-#include "third_party/blink/renderer/core/layout/layout_view.h"
 #include "third_party/blink/renderer/core/loader/resource/image_resource_content.h"
+#include "third_party/blink/renderer/core/paint/timing/element_timing_utils.h"
 #include "third_party/blink/renderer/core/paint/timing/image_paint_timing_detector.h"
 #include "third_party/blink/renderer/core/paint/timing/paint_timing.h"
 #include "third_party/blink/renderer/core/paint/timing/paint_timing_record.h"
@@ -26,10 +24,7 @@
 #include "third_party/blink/renderer/core/timing/dom_window_performance.h"
 #include "third_party/blink/renderer/core/timing/performance_element_timing.h"
 #include "third_party/blink/renderer/core/timing/window_performance.h"
-#include "third_party/blink/renderer/platform/graphics/paint/float_clip_rect.h"
-#include "third_party/blink/renderer/platform/graphics/paint/geometry_mapper.h"
 #include "third_party/blink/renderer/platform/graphics/paint/ignore_paint_timing_scope.h"
-#include "third_party/blink/renderer/platform/graphics/paint/property_tree_state.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/loader/fetch/media_timing.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
@@ -72,28 +67,6 @@ bool ElementTiming::IsNeededForElementOrContainerTiming(Node* node) {
   }
   return IsRegisteredForElementTiming(element) ||
          ContainerTiming::ContributesToContainerTiming(element);
-}
-
-// static
-gfx::RectF ElementTiming::ComputeIntersectionRect(
-    LocalFrame* frame,
-    const gfx::Rect& int_visual_rect,
-    const PropertyTreeStateOrAlias& current_paint_chunk_properties) {
-  // Compute the visible part of the image/text rect.
-  FloatClipRect visual_rect((gfx::RectF(int_visual_rect)));
-  GeometryMapper::LocalToAncestorVisualRect(current_paint_chunk_properties,
-                                            frame->View()
-                                                ->GetLayoutView()
-                                                ->FirstFragment()
-                                                .LocalBorderBoxProperties(),
-                                            visual_rect);
-  if (!frame->Client()->IsLocalFrameClientImpl()) {
-    return gfx::RectF();
-  }
-  WebFrameWidgetImpl* widget =
-      WebLocalFrameImpl::FromFrame(frame)->LocalRootFrameWidget();
-  CHECK(widget);
-  return widget->BlinkSpaceToDIPs(visual_rect.Rect());
 }
 
 // static
@@ -237,7 +210,7 @@ void ElementTiming::QueuePerformanceEntriesForReportingIfNeeded(
   auto* element = To<Element>(&generating_node);
   CHECK(!generating_node.IsInShadowTree());
 
-  gfx::RectF intersection_rect = ComputeIntersectionRect(
+  gfx::RectF intersection_rect = element_timing_utils::ComputeIntersectionRect(
       frame, image_border, current_paint_chunk_properties);
 
   if (IsRegisteredForElementTiming(element)) {
@@ -254,10 +227,10 @@ void ElementTiming::QueuePerformanceEntriesForReportingIfNeeded(
     const String& image_url = url.ProtocolIsData()
                                   ? image_string.substr(0, kInlineImageMaxChars)
                                   : image_string;
-    DEFINE_STATIC_LOCAL(const AtomicString, kImagePaint,
-                        (AtomicString::FromLiteral<"image-paint">()));
+    static const base::NoDestructor<AtomicString> kImagePaint(
+        AtomicString::FromLiteral<"image-paint">());
     element_timings_.push_back(PerformanceElementTiming::Create(
-        kImagePaint, image_url, intersection_rect,
+        *kImagePaint, image_url, intersection_rect,
         performance_->MonotonicTimeToDOMHighResTimeStamp(load_time),
         element->FastGetAttribute(html_names::kElementtimingAttr),
         intrinsic_size.width(), intrinsic_size.height(),
@@ -265,7 +238,7 @@ void ElementTiming::QueuePerformanceEntriesForReportingIfNeeded(
   }
 
   if (EnsureContainerTiming()) {
-    container_timing_->MaybeQueuePaint(*element, intersection_rect);
+    container_timing_->OnElementPainted(*element, intersection_rect);
   }
 }
 
@@ -281,10 +254,10 @@ void ElementTiming::QueuePerformanceEntriesForReportingIfNeeded(
   CHECK(!element->IsInShadowTree());
 
   if (IsRegisteredForElementTiming(element)) {
-    DEFINE_STATIC_LOCAL(const AtomicString, kTextPaint,
-                        (AtomicString::FromLiteral<"text-paint">()));
+    static const base::NoDestructor<AtomicString> kTextPaint(
+        AtomicString::FromLiteral<"text-paint">());
     element_timings_.push_back(PerformanceElementTiming::Create(
-        kTextPaint,
+        *kTextPaint,
         /*url=*/g_empty_string, record.ElementTimingRect(),
         /*load_time=*/0.0,
         element->FastGetAttribute(html_names::kElementtimingAttr),
@@ -293,7 +266,7 @@ void ElementTiming::QueuePerformanceEntriesForReportingIfNeeded(
   }
 
   if (EnsureContainerTiming()) {
-    container_timing_->MaybeQueuePaint(*element, record.ElementTimingRect());
+    container_timing_->OnElementPainted(*element, record.ElementTimingRect());
   }
 }
 
@@ -351,6 +324,13 @@ void ElementTiming::OnImageRemoved(const LayoutObject& layout_object,
                                    const MediaTiming* media_timing) {
   recorded_images_.erase(
       MediaRecordId::GenerateHash(&layout_object, media_timing));
+}
+
+void ElementTiming::OnInputOrScroll() {
+  // TODO(crbug.com/559075199): Make ContainerTiming a PaintTimingClient.
+  if (EnsureContainerTiming()) {
+    container_timing_->OnInputOrScroll();
+  }
 }
 
 bool ElementTiming::EnsureContainerTiming() {

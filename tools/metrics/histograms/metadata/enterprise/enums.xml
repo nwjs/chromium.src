@@ -417,6 +417,20 @@ chromium-metrics-reviews@google.com.
   <int value="11" label="Success, but Without a Key Signature"/>
 </enum>
 
+<enum name="DTAttestationTokenResult">
+<!-- Must be kept in sync with AttestationTokenStatus in internal Chrome for Android code. -->
+
+  <summary>
+    Outcome of a call to the attestation token provider on Android, such as a
+    token request.
+  </summary>
+  <int value="0" label="Other failure"/>
+  <int value="1" label="Success"/>
+  <int value="2" label="Timeout"/>
+  <int value="3" label="API unavailable"/>
+  <int value="4" label="Token provider failure"/>
+</enum>
+
 <enum name="DTEnrollmentStatus">
   <int value="0" label="Managed"/>
   <int value="1" label="Unmanaged"/>
@@ -678,6 +692,17 @@ chromium-metrics-reviews@google.com.
   <int value="4" label="Request too large error"/>
   <int value="5" label="Other error"/>
 </enum>
+
+<!-- LINT.IfChange(EnterpriseCloudReportingUploadResult) -->
+
+<enum name="EnterpriseCloudReportingUploadResult">
+  <summary>Final outcome of an enterprise cloud report upload cycle.</summary>
+  <int value="0" label="Success"/>
+  <int value="1" label="Dropped after retries"/>
+  <int value="2" label="Stopped by permanent error"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/enterprise/browser/reporting/report_uploader.h:ReportStatus) -->
 
 <enum name="EnterpriseCrdSessionResultCode">
   <summary>Types of CRD sessions connection request result code.</summary>
@@ -2293,7 +2318,6 @@ chromium-metrics-reviews@google.com.
   <int value="1078" label="WebRtcTextLogCollectionAllowed"/>
   <int value="1079" label="EnforceLocalAnchorConstraintsEnabled"/>
   <int value="1080" label="ShowTouchpadScrollScreenEnabled"/>
-  <int value="1081" label="DeviceSystemAecEnabled"/>
   <int value="1082" label="HttpAllowlist"/>
   <int value="1083" label="HttpsUpgradesEnabled"/>
   <int value="1085" label="MandatoryExtensionsForIncognitoNavigation"/>
@@ -2686,7 +2710,12 @@ chromium-metrics-reviews@google.com.
   <int value="1494" label="ManagedClientCertificateForBrowserConfig"/>
   <int value="1495" label="ManagedClientCertificateForUserConfig"/>
   <int value="1496" label="GeminiEnterpriseUrl"/>
+  <int value="1497" label="IsolatedModeUserInstalledExtensionsSettings"/>
+  <int value="1498" label="SystemTitleBarEnabled"/>
   <int value="1499" label="SearchFromDesktopEnabled"/>
+  <int value="1500" label="IsolatedModeForceInstalledExtensionsSettings"/>
+  <int value="1501"
+      label="DeviceSystemNetworkRequestsAutoSelectCertificateForUrls"/>
 </enum>
 
 <enum name="EnterprisePoliciesSources">
@@ -2791,6 +2820,19 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="User and device managed by cloud and unaffiliated"/>
 </enum>
 
+<!-- LINT.IfChange(EnterpriseProvisioningDomainRefreshTrigger) -->
+
+<enum name="EnterpriseProvisioningDomainRefreshTrigger">
+  <int value="0" label="Initial startup or policy update"/>
+  <int value="1" label="Proactive TTL expiry"/>
+  <int value="2" label="Transient error retry"/>
+  <int value="3" label="Network connection change"/>
+  <int value="4" label="Account state change"/>
+  <int value="5" label="Manual refresh"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/enterprise/net/core/proxy_provisioning_domain_manager.h:EnterpriseProvisioningDomainRefreshTrigger) -->
+
 <!-- LINT.IfChange(EnterprisePublishedSkillsError) -->
 
 <enum name="EnterprisePublishedSkillsError">
@@ -2838,7 +2880,34 @@ chromium-metrics-reviews@google.com.
   <int value="4" label="Not displayed"/>
 </enum>
 
-<!-- LINT.ThenChange(//ios/chrome/browser/enterprise/proxy/model/enterprise_proxy_blocking_page.h:SecureGatewayErrorPageEvent) -->
+<!-- LINT.ThenChange(//components/enterprise/net/core/enterprise_proxy_error_data.h:SecureGatewayErrorPageEvent) -->
+
+<!-- LINT.IfChange(EnterpriseSecureGatewayProxyAuthChallengeResult) -->
+
+<enum name="EnterpriseSecureGatewayProxyAuthChallengeResult">
+  <int value="0" label="Not Secure Gateway"/>
+  <int value="1" label="Credentials given"/>
+  <int value="2" label="Credentials given again (proposed credential)"/>
+  <int value="3" label="Secure Gateway error"/>
+  <int value="4" label="Error dropped"/>
+  <int value="5" label="Error handling disabled"/>
+  <int value="6" label="Not attributed"/>
+</enum>
+
+<!-- LINT.ThenChange(//ios/chrome/browser/enterprise/proxy/model/proxy_service_controller.h:SecureGatewayProxyAuthChallengeResult) -->
+
+<!-- LINT.IfChange(EnterpriseSecureGatewayStaticErrorPageRedirectOutcome) -->
+
+<enum name="EnterpriseSecureGatewayStaticErrorPageRedirectOutcome">
+  <int value="0" label="Redirected"/>
+  <int value="1" label="Rejected: malformed or ambiguous auth challenge"/>
+  <int value="2" label="Rejected: invalid or unsafe URL"/>
+  <int value="3" label="Rejected: redirect loop or self-redirect"/>
+  <int value="4" label="Rejected: destination URL mismatch"/>
+  <int value="5" label="Canceled before redirect navigation started"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/enterprise/net/core/enterprise_proxy_error_data.h:SecureGatewayStaticErrorPageRedirectOutcome) -->
 
 <!-- LINT.IfChange(EnterpriseSignalsDisclaimerDismissalCause) -->
 
@@ -2983,6 +3052,16 @@ chromium-metrics-reviews@google.com.
   <int value="2" label="Re-registration unsuccessful"/>
 </enum>
 
+<!-- LINT.IfChange(ExtensibleEnterpriseSSOFailureReason) -->
+
+<enum name="ExtensibleEnterpriseSSOFailureReason">
+  <int value="0" label="OS cannot perform authorization for the URL"/>
+  <int value="1" label="Capability check timed out"/>
+  <int value="2" label="URL does not match any URL in the MDM config"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/enterprise/platform_auth/extensible_enterprise_sso_provider_mac.h:FailureReason) -->
+
 <!-- LINT.IfChange(ExtensionActorAttributionResult) -->
 
 <enum name="ExtensionActorAttributionResult">
@@ -3008,8 +3087,14 @@ chromium-metrics-reviews@google.com.
 <enum name="ExtensionDownloadAttributionSignal">
   <int value="0" label="No extension signal"/>
   <int value="1" label="Started via chrome.downloads API"/>
-  <int value="2" label="Request initiator is a chrome-extension:// origin"/>
-  <int value="3" label="Originating tab has an active extension actor"/>
+  <int value="2"
+      label="(Obsolete) Request initiator is a chrome-extension:// origin"/>
+  <int value="3"
+      label="(Obsolete) Originating tab has an active extension actor"/>
+  <int value="4"
+      label="Navigation/renderer download from a chrome-extension:// origin"/>
+  <int value="5"
+      label="Extension was acting on the tab when the download was checked"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/enterprise/connectors/reporting/extension_actor_attribution_metrics.h:ExtensionDownloadAttributionSignal) -->
@@ -3262,6 +3347,17 @@ chromium-metrics-reviews@google.com.
     The promotion banner was redirected to a different page.
   </int>
 </enum>
+
+<!-- LINT.IfChange(ProxyPlatformAffiliationImpact) -->
+
+<enum name="ProxyPlatformAffiliationImpact">
+  <int value="0" label="Unaffected"/>
+  <int value="1"
+      label="Platform-managed device, allowed by ForAllUsers policy"/>
+  <int value="2" label="Platform-managed device, would be blocked on rollout"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/proxy_config/pref_proxy_config_tracker_impl.h:ProxyPlatformAffiliationImpact) -->
 
 <enum name="PsmResult">
   <int value="0" label="Successful Determination"/>

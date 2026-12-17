@@ -314,8 +314,10 @@ suite('RecordingWaveElementTest', () => {
       'AudioProcessor simulation mode returns simulated volume from transcript',
       async () => {
         const origPerformanceNow = performance.now.bind(performance);
+        const originalRandom = Math.random;
         let mockNowMs = 1000;
         performance.now = () => mockNowMs;
+        Math.random = () => 0;
         AudioProcessor.setSimulate(true);
         try {
           assertEquals(
@@ -382,6 +384,7 @@ suite('RecordingWaveElementTest', () => {
               'Volume must reset to exactly 0 after stopListening()');
         } finally {
           performance.now = origPerformanceNow;
+          Math.random = originalRandom;
           AudioProcessor.setSimulate(false);
         }
       });
@@ -415,6 +418,49 @@ suite('RecordingWaveElementTest', () => {
               barsData[6]!.targetHeightPx >= 20,
               `Expected active bar height >= 20px, got ` +
                   `${barsData[6]!.targetHeightPx}px`);
+        } finally {
+          performance.now = origPerformanceNow;
+          await AudioProcessor.stopListening();
+          AudioProcessor.setSimulate(false);
+        }
+      });
+
+  test(
+      'live external audio levels drive bars immediately and suppress ' +
+          'delayed simulated bumps',
+      async () => {
+        const origPerformanceNow = performance.now.bind(performance);
+        let mockNowMs = 1000;
+        performance.now = () => mockNowMs;
+        AudioProcessor.setSimulate(true);
+        try {
+          recordingWaveElement.isListening = true;
+          await recordingWaveElement.updateComplete;
+          if (recordingWaveElement.animationFrameId_ !== null) {
+            cancelAnimationFrame(recordingWaveElement.animationFrameId_);
+            recordingWaveElement.animationFrameId_ = null;
+          }
+          await microtasksFinished();
+
+          // Live external level drives the bar height immediately before any
+          // speechstart or transcript events arrive.
+          AudioProcessor.updateExternalLevel(0.75);
+          const barsData = recordingWaveElement.barsData_;
+          barsData[6]!.isUnspawned = true;
+          recordingWaveElement.animationLoop_(mockNowMs);
+          assertTrue(Math.abs(barsData[6]!.targetHeightPx - 21.65) < 0.01);
+
+          // Returning to silence allows amplitude to decay back down, and late
+          // speechstart / transcript callbacks do not inject delayed spikes.
+          AudioProcessor.updateExternalLevel(0);
+          mockNowMs += 2000;
+          AudioProcessor.getVolume();
+          AudioProcessor.updateReceivedSpeech(true);
+          AudioProcessor.updateTranscript('delayed transcript words');
+          const volAfterSilence = AudioProcessor.getVolume();
+          assertEquals(
+              0, volAfterSilence,
+              `Expected silence to decay to 0 without simulated ambient motion`);
         } finally {
           performance.now = origPerformanceNow;
           await AudioProcessor.stopListening();

@@ -76,14 +76,14 @@ public class ModalDialogProperties {
         int POSITIVE_EPHEMERAL = 2;
     }
 
-    /**
-     * Styles of the primary and negative button. Only one of them can be filled at the same time.
-     */
+    // LINT.IfChange(ButtonStyles)
+    /** Styles of the primary and negative button. */
     @IntDef({
         ModalDialogProperties.ButtonStyles.PRIMARY_OUTLINE_NEGATIVE_OUTLINE,
         ModalDialogProperties.ButtonStyles.PRIMARY_FILLED_NEGATIVE_OUTLINE,
         ModalDialogProperties.ButtonStyles.PRIMARY_OUTLINE_NEGATIVE_FILLED,
         ModalDialogProperties.ButtonStyles.PRIMARY_FILLED_NO_NEGATIVE,
+        ModalDialogProperties.ButtonStyles.PRIMARY_FILLED_NEGATIVE_FILLED,
     })
     @Retention(RetentionPolicy.SOURCE)
     public @interface ButtonStyles {
@@ -91,7 +91,10 @@ public class ModalDialogProperties {
         int PRIMARY_FILLED_NEGATIVE_OUTLINE = 1;
         int PRIMARY_OUTLINE_NEGATIVE_FILLED = 2;
         int PRIMARY_FILLED_NO_NEGATIVE = 3;
+        int PRIMARY_FILLED_NEGATIVE_FILLED = 4;
     }
+
+    // LINT.ThenChange(//ui/android/modal_dialog_wrapper.h:ModalDialogButtonStyles)
 
     /**
      * Specifies a button as part of a button group. To employ this UI component, set an array of
@@ -337,7 +340,7 @@ public class ModalDialogProperties {
     public static final WritableBooleanPropertyKey WRAP_CUSTOM_VIEW_IN_SCROLLABLE =
             new WritableBooleanPropertyKey();
 
-    /** Whether the primary (positive) or negative button should be a filled button */
+    /** Whether the primary (positive) and/or negative button should be a filled button. */
     public static final ReadableIntDefPropertyKey<ButtonStyles> BUTTON_STYLES =
             new ReadableIntDefPropertyKey<>(ButtonStyles.PRIMARY_OUTLINE_NEGATIVE_OUTLINE);
 
@@ -346,11 +349,23 @@ public class ModalDialogProperties {
             new ReadableIntDefPropertyKey<>(DialogStyles.NORMAL);
 
     /**
-     * The handler for back presses done on a {@link ModalDialogType.APP}. By default, a back press
-     * dismisses the dialog.
+     * The handler for back presses done on a modal dialog (both {@link ModalDialogType.APP} and
+     * {@link ModalDialogType.TAB}). While it is set and enabled, a back press runs it instead of
+     * dismissing the dialog. By default, a back press dismisses the dialog. For tab modal dialogs,
+     * the escape key is not affected; see {@link #TAB_MODAL_DIALOG_CANCEL_ON_ESCAPE}.
      */
+    public static final WritableObjectPropertyKey<OnBackPressedCallback> BACK_PRESS_HANDLER =
+            new WritableObjectPropertyKey<>();
+
+    /**
+     * Alias for {@link #BACK_PRESS_HANDLER}.
+     *
+     * @deprecated Use {@link #BACK_PRESS_HANDLER} instead.
+     */
+    // TODO(crbug.com/589840486): Remove after migrating existing callers to BACK_PRESS_HANDLER.
+    @Deprecated
     public static final WritableObjectPropertyKey<OnBackPressedCallback>
-            APP_MODAL_DIALOG_BACK_PRESS_HANDLER = new WritableObjectPropertyKey<>();
+            APP_MODAL_DIALOG_BACK_PRESS_HANDLER = BACK_PRESS_HANDLER;
 
     /**
      * Duration of initial tap protection period after dialog is displayed to user. During this
@@ -433,7 +448,7 @@ public class ModalDialogProperties {
                 TITLE_CLOSE_BUTTON_VISIBLE,
                 BUTTON_STYLES,
                 DIALOG_STYLES,
-                APP_MODAL_DIALOG_BACK_PRESS_HANDLER,
+                BACK_PRESS_HANDLER,
                 BUTTON_TAP_PROTECTION_PERIOD_MS,
                 TAB_MODAL_DIALOG_CANCEL_ON_ESCAPE,
                 HORIZONTAL_MARGIN,

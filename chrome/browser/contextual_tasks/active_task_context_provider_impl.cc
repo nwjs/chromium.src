@@ -8,7 +8,9 @@
 #include <map>
 #include <set>
 
+#include "base/callback_list.h"
 #include "base/feature_list.h"
+#include "base/functional/bind.h"
 #include "base/memory/raw_ref.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/contextual_search/contextual_search_web_contents_helper.h"
@@ -21,6 +23,7 @@
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/tab_list/tab_list_interface_observer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/page_context_eligibility_helper.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/contextual_search/contextual_search_session_handle.h"
 #include "components/contextual_search/contextual_search_types.h"
@@ -29,6 +32,7 @@
 #include "components/contextual_tasks/public/contextual_task_context.h"
 #include "components/contextual_tasks/public/features.h"
 #include "components/omnibox/common/composebox_features.h"
+#include "components/optimization_guide/content/browser/page_context_eligibility_observer.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/sessions/core/session_id.h"
 #include "components/tabs/public/tab_interface.h"
@@ -219,7 +223,22 @@ class ActiveTaskContextProviderImpl::TabNavigationObserver
         owner_(owner),
         tab_(tab),
         last_committed_url_(
-            web_contents() ? web_contents()->GetLastCommittedURL() : GURL()) {}
+            web_contents() ? web_contents()->GetLastCommittedURL() : GURL()) {
+    // Subscribe to this tab's page context eligibility, which often resolves
+    // after navigation or flips with a `<meta>` tag update. The helper is
+    // per-tab, so the subscription survives `WebContents` replacement.
+    if (auto* eligibility_helper =
+            tabs::PageContextEligibilityHelper::From(tab_)) {
+      is_eligible_ = IsLastKnownEligible(*eligibility_helper);
+      // Safe to use `base::Unretained(this)` because
+      // `eligibility_subscription_` is owned by `this` and unsubscribes on
+      // destruction.
+      eligibility_subscription_ =
+          eligibility_helper->RegisterEligibilityChangeCallback(
+              base::BindRepeating(&TabNavigationObserver::OnEligibilityChanged,
+                                  base::Unretained(this)));
+    }
+  }
   ~TabNavigationObserver() override = default;
 
   void Reobserve(content::WebContents* contents) {
@@ -248,9 +267,50 @@ class ActiveTaskContextProviderImpl::TabNavigationObserver
   }
 
  private:
+  static bool IsLastKnownEligible(
+      const tabs::PageContextEligibilityHelper& eligibility_helper) {
+    return eligibility_helper.GetLastKnownPageContextEligibility() ==
+           optimization_guide::PageContextEligibilityStatus::kEligible;
+  }
+
+  // Refreshes the picker and open tab pickers only when this tab's last known
+  // eligibility enters or leaves `kEligible`, which is what decides whether the
+  // picker lists it. `kUnknown` never changes the last known result, so page
+  // changes and tab teardown don't trigger refreshes here.
+  void OnEligibilityChanged(
+      optimization_guide::PageContextEligibilityStatus /*status*/) {
+    auto* eligibility_helper = tabs::PageContextEligibilityHelper::From(tab_);
+    const bool is_eligible =
+        eligibility_helper && IsLastKnownEligible(*eligibility_helper);
+    if (is_eligible == is_eligible_) {
+      return;
+    }
+    is_eligible_ = is_eligible;
+    owner_->UpdateTabPickerVisibility(/*notify_extension_frames=*/true);
+  }
+
   const raw_ref<ActiveTaskContextProviderImpl> owner_;
   raw_ptr<tabs::TabInterface> tab_;
   GURL last_committed_url_;
+  bool is_eligible_ = false;
+  base::CallbackListSubscription eligibility_subscription_;
+};
+
+class ActiveTaskContextProviderImpl::PanelWebContentsObserver
+    : public content::WebContentsObserver {
+ public:
+  PanelWebContentsObserver(ActiveTaskContextProviderImpl& owner,
+                           content::WebContents* panel_contents)
+      : content::WebContentsObserver(panel_contents), owner_(owner) {}
+  ~PanelWebContentsObserver() override = default;
+
+  // content::WebContentsObserver:
+  void WebContentsDestroyed() override {
+    owner_->OnPanelWebContentsDestroyed(web_contents());
+  }
+
+ private:
+  const raw_ref<ActiveTaskContextProviderImpl> owner_;
 };
 
 ActiveTaskContextProviderImpl::ActiveTaskContextProviderImpl(
@@ -284,11 +344,14 @@ void ActiveTaskContextProviderImpl::SetContextualTasksPanelController(
 }
 
 // Local tab underlines are manual tab strip underlines that are explicitly
-// requested by clients (e.g., NTP realbox or omnibox popup searchbox handlers)
-// before a backend task has been created or is active.
+// requested by clients (e.g., NTP realbox, omnibox popup, or Contextual Tasks
+// side panel) before a backend task has been created or is active.
 void ActiveTaskContextProviderImpl::AddLocalTabUnderline(
-    tabs::TabHandle tab_handle) {
-  auto* tab_list = TabListInterface::From(browser_window_);
+    tabs::TabHandle tab_handle,
+    content::WebContents* source_web_contents) {
+  if (!source_web_contents) {
+    return;
+  }
   if (tabs::TabInterface* tab = tab_handle.Get()) {
     ObserveTab(tab);
     if (auto it = tab_navigation_observers_.find(tab);
@@ -296,28 +359,55 @@ void ActiveTaskContextProviderImpl::AddLocalTabUnderline(
       it->second->UpdateLastCommittedUrl();
     }
   }
-  auto* active_tab = tab_list ? tab_list->GetActiveTab() : nullptr;
-  tabs::TabHandle owner_handle =
-      active_tab ? active_tab->GetHandle() : tabs::TabHandle::Null();
-  local_tab_underlines_[owner_handle].insert(tab_handle);
+  if (IsPanelWebContents(source_web_contents)) {
+    if (!panel_web_contents_observers_.contains(source_web_contents)) {
+      panel_web_contents_observers_.emplace(
+          source_web_contents, std::make_unique<PanelWebContentsObserver>(
+                                   *this, source_web_contents));
+    }
+    panel_local_tab_underlines_[source_web_contents].insert(tab_handle);
+  } else {
+    auto* tab_list = TabListInterface::From(browser_window_);
+    auto* active_tab = tab_list ? tab_list->GetActiveTab() : nullptr;
+    tabs::TabHandle owner_handle =
+        active_tab ? active_tab->GetHandle() : tabs::TabHandle::Null();
+    local_tab_underlines_[owner_handle].insert(tab_handle);
+  }
   NotifyObservers();
 }
 
 void ActiveTaskContextProviderImpl::RemoveLocalTabUnderline(
-    tabs::TabHandle tab_handle) {
-  for (auto& [owner_handle, underlines] : local_tab_underlines_) {
-    underlines.erase(tab_handle);
+    tabs::TabHandle tab_handle,
+    content::WebContents* source_web_contents) {
+  if (IsPanelWebContents(source_web_contents)) {
+    if (auto it = panel_local_tab_underlines_.find(source_web_contents);
+        it != panel_local_tab_underlines_.end()) {
+      it->second.erase(tab_handle);
+      if (it->second.empty()) {
+        panel_local_tab_underlines_.erase(it);
+        panel_web_contents_observers_.erase(source_web_contents);
+      }
+    }
+  } else {
+    // Only clear tab-owned local underlines so removing a tab chip from the
+    // NTP realbox or omnibox composebox does not drop side-panel underlines.
+    for (auto& [owner_handle, underlines] : local_tab_underlines_) {
+      underlines.erase(tab_handle);
+    }
   }
   NotifyObservers();
 }
 
 void ActiveTaskContextProviderImpl::ClearAllLocalTabUnderlines() {
   local_tab_underlines_.clear();
+  panel_local_tab_underlines_.clear();
+  panel_web_contents_observers_.clear();
   NotifyObservers();
 }
 
 ActiveTaskContextProviderImpl::~ActiveTaskContextProviderImpl() {
   tab_navigation_observers_.clear();
+  panel_web_contents_observers_.clear();
   for (auto& observer : observers_) {
     observer.OnActiveTaskContextProviderDestroyed();
   }
@@ -367,6 +457,7 @@ void ActiveTaskContextProviderImpl::OnTabRemoved(
   for (auto& [owner_handle, underlines] : local_tab_underlines_) {
     underlines.erase(handle);
   }
+  EraseTabFromPanelLocalUnderlines(handle);
 
   if (content::WebContents* contents = tab->GetContents()) {
     SessionID tab_session_id = sessions::SessionTabHelper::IdForTab(contents);
@@ -412,6 +503,48 @@ void ActiveTaskContextProviderImpl::ObserveTab(tabs::TabInterface* tab) {
   }
 }
 
+bool ActiveTaskContextProviderImpl::IsPanelWebContents(
+    content::WebContents* web_contents) const {
+  if (!web_contents || !contextual_tasks_panel_controller_) {
+    return false;
+  }
+  if (contextual_tasks_panel_controller_->GetActiveWebContents() ==
+      web_contents) {
+    return true;
+  }
+  return std::ranges::contains(
+      contextual_tasks_panel_controller_->GetPanelWebContentsList(),
+      web_contents);
+}
+
+void ActiveTaskContextProviderImpl::EraseTabFromPanelLocalUnderlines(
+    tabs::TabHandle tab_handle) {
+  for (auto it = panel_local_tab_underlines_.begin();
+       it != panel_local_tab_underlines_.end();) {
+    it->second.erase(tab_handle);
+    if (it->second.empty()) {
+      content::WebContents* panel_contents = it->first.get();
+      it = panel_local_tab_underlines_.erase(it);
+      panel_web_contents_observers_.erase(panel_contents);
+    } else {
+      ++it;
+    }
+  }
+}
+
+void ActiveTaskContextProviderImpl::OnPanelWebContentsDestroyed(
+    content::WebContents* panel_contents) {
+  if (!panel_contents) {
+    return;
+  }
+  const bool had_underlines =
+      panel_local_tab_underlines_.erase(panel_contents) > 0;
+  panel_web_contents_observers_.erase(panel_contents);
+  if (had_underlines) {
+    NotifyObservers();
+  }
+}
+
 void ActiveTaskContextProviderImpl::OnTabNavigated(tabs::TabInterface* tab,
                                                    const GURL& previous_url) {
   if (!tab || !tab->GetContents()) {
@@ -440,6 +573,7 @@ void ActiveTaskContextProviderImpl::OnTabNavigated(tabs::TabInterface* tab,
     for (auto& [owner_handle, underlines] : local_tab_underlines_) {
       underlines.erase(tab->GetHandle());
     }
+    EraseTabFromPanelLocalUnderlines(tab->GetHandle());
   }
 
   RefreshContext();
@@ -519,7 +653,8 @@ bool ActiveTaskContextProviderImpl::NotifyTabClosedOrNavigated(
   return any_removed;
 }
 
-void ActiveTaskContextProviderImpl::UpdateTabPickerVisibility() {
+void ActiveTaskContextProviderImpl::UpdateTabPickerVisibility(
+    bool notify_extension_frames) {
   std::set<content::WebContents*> notified_web_contents;
   auto update_web_contents = [&](content::WebContents* wc) {
     if (!wc || !notified_web_contents.insert(wc).second) {
@@ -528,6 +663,11 @@ void ActiveTaskContextProviderImpl::UpdateTabPickerVisibility() {
     if (auto* user_data =
             ContextualTasksWebContentsUserData::FromWebContents(wc)) {
       user_data->UpdateTabPickerVisibility();
+      if (notify_extension_frames) {
+        // Notify bound extension frames so an open tab picker refreshes its
+        // recent-tabs list after an asynchronous eligibility change.
+        user_data->NotifyExtensionFramesTabContextUpdated();
+      }
     }
   };
 
@@ -718,9 +858,19 @@ void ActiveTaskContextProviderImpl::NotifyObservers() {
     }
   }
 
-  // Add auto-suggested tab if chip is showing.
+  // Add side-panel local underlines and auto-suggested tab only while the
+  // Contextual Tasks side panel is open.
   if (contextual_tasks_panel_controller_ &&
       contextual_tasks_panel_controller_->IsPanelOpenForContextualTask()) {
+    if (content::WebContents* active_panel_contents =
+            contextual_tasks_panel_controller_->GetActiveWebContents()) {
+      if (auto panel_it =
+              panel_local_tab_underlines_.find(active_panel_contents);
+          panel_it != panel_local_tab_underlines_.end()) {
+        tabs_to_underline.insert(panel_it->second.begin(),
+                                 panel_it->second.end());
+      }
+    }
     auto maybe_handle =
         contextual_tasks_panel_controller_->GetAutoSuggestedTabHandle();
     if (maybe_handle) {

@@ -22,11 +22,13 @@ import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.os.Looper;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -54,18 +56,21 @@ import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.MockTab;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.chrome.browser.theme.ThemeColorProvider;
 import org.chromium.chrome.browser.toolbar.extensions.ExtensionActionButtonProperties.ListItemType;
 import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask;
-import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask.NativeBrowserWindowInterface;
+import org.chromium.chrome.browser.ui.browser_window.NativeBrowserWindowInterface;
 import org.chromium.chrome.browser.ui.extensions.ExtensionAction;
 import org.chromium.chrome.browser.ui.extensions.ExtensionAction.HoverCardState;
 import org.chromium.chrome.browser.ui.extensions.ExtensionActionContextMenuBridge;
 import org.chromium.chrome.browser.ui.extensions.ExtensionActionContextMenuBridgeJni;
 import org.chromium.chrome.browser.ui.extensions.ExtensionActionPopupContents;
 import org.chromium.chrome.browser.ui.extensions.ExtensionsToolbarBridge;
+import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.chrome.browser.ui.toolbar.AdminPolicy;
 import org.chromium.chrome.browser.ui.toolbar.SiteAccess;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.ui.base.LocalizationUtils;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.listmenu.ListMenuButton;
 import org.chromium.ui.listmenu.ListMenuHost.PopupMenuShownListener;
@@ -142,6 +147,7 @@ public class ExtensionActionListMediatorTest {
     @Mock private WebContents mWebContents;
 
     @Mock private ExtensionsToolbarBridge mExtensionsToolbarBridge;
+    @Mock private ThemeColorProvider mThemeColorProvider;
 
     @Mock private ExtensionActionPopupContents mPopupContentsMock;
 
@@ -156,6 +162,7 @@ public class ExtensionActionListMediatorTest {
     @Mock private Runnable mClearOmniboxFocus;
 
     @Captor private ArgumentCaptor<PopupMenuShownListener> mPopupListenerCaptor;
+    @Captor private ArgumentCaptor<ThemeColorProvider.TintObserver> mTintObserverCaptor;
 
     @Captor
     private ArgumentCaptor<ExtensionsToolbarBridge.ActionListDelegate> mBridgeDelegateCaptor;
@@ -214,6 +221,7 @@ public class ExtensionActionListMediatorTest {
                 .thenReturn(new String[] {ACTION1_ID, ACTION2_ID});
 
         // Initialize common objects.
+        when(mThemeColorProvider.getUnfocusedAlpha()).thenReturn(1.0f);
         mTab = new MockTab(TAB_ID, mProfile);
         mTab.setWebContentsOverrideForTesting(mWebContents);
         mCurrentTabSupplier = ObservableSuppliers.createNullable(mTab);
@@ -230,6 +238,7 @@ public class ExtensionActionListMediatorTest {
                         mCurrentTabSupplier,
                         mRecyclerViewDelegate,
                         mExtensionsToolbarBridge,
+                        mThemeColorProvider,
                         /* contextMenuPopulatorFactory= */ null,
                         /* selectionDropdownMenuDelegate= */ null,
                         mTabModelSelector,
@@ -246,6 +255,7 @@ public class ExtensionActionListMediatorTest {
 
         mMediator.fitActionsWithinWidth(1000);
         verify(mExtensionsToolbarBridge).setActionListDelegate(mBridgeDelegateCaptor.capture());
+        verify(mThemeColorProvider).addTintObserver(mTintObserverCaptor.capture());
 
         shadowOf(Looper.getMainLooper()).idle();
     }
@@ -268,6 +278,9 @@ public class ExtensionActionListMediatorTest {
         assertNotNull(
                 "Click listener should be set",
                 item.model.get(ExtensionActionButtonProperties.ON_CLICK_LISTENER));
+        assertNotNull(
+                "Key listener should be set",
+                item.model.get(ExtensionActionButtonProperties.ON_KEY_LISTENER));
         assertNotNull(
                 "Long click listener should be set",
                 item.model.get(ExtensionActionButtonProperties.ON_LONG_CLICK_LISTENER));
@@ -825,6 +838,279 @@ public class ExtensionActionListMediatorTest {
         assertEquals(2, mModels.size());
         assertEquals(ACTION1_ID, mModels.get(0).model.get(ExtensionActionButtonProperties.ID));
         assertEquals(ACTION2_ID, mModels.get(1).model.get(ExtensionActionButtonProperties.ID));
+    }
+
+    @Test
+    public void testKeyReorder_Ltr() {
+        when(mExtensionsToolbarBridge.isActionDraggable(ACTION1_ID)).thenReturn(true);
+        mMediator.reconcileActionItems();
+
+        View.OnKeyListener keyListener =
+                mModels.get(0).model.get(ExtensionActionButtonProperties.ON_KEY_LISTENER);
+
+        // Plain DPAD_RIGHT / DPAD_LEFT without Ctrl should not reorder.
+        assertFalse(
+                sendKeyEvent(
+                        keyListener,
+                        KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_DPAD_RIGHT,
+                        /* metaState= */ 0));
+        assertFalse(
+                sendKeyEvent(
+                        keyListener,
+                        KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_DPAD_LEFT,
+                        /* metaState= */ 0));
+        verify(mExtensionsToolbarBridge, never()).movePinnedActionBy(anyString(), anyInt());
+
+        // Additional modifiers (e.g. Ctrl+Shift or Ctrl+Alt) should not reorder.
+        assertFalse(
+                sendKeyEvent(
+                        keyListener,
+                        KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON));
+        assertFalse(
+                sendKeyEvent(
+                        keyListener,
+                        KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON));
+        verify(mExtensionsToolbarBridge, never()).movePinnedActionBy(anyString(), anyInt());
+
+        // ACTION_UP with Ctrl should not reorder.
+        assertFalse(
+                sendKeyEvent(
+                        keyListener,
+                        KeyEvent.ACTION_UP,
+                        KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.META_CTRL_ON));
+        verify(mExtensionsToolbarBridge, never()).movePinnedActionBy(anyString(), anyInt());
+
+        // Ctrl + DPAD_RIGHT on ACTION_DOWN moves toward end (+1) in LTR.
+        assertTrue(
+                sendKeyEvent(
+                        keyListener,
+                        KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.META_CTRL_ON));
+        verify(mExtensionsToolbarBridge).movePinnedActionBy(ACTION1_ID, 1);
+
+        // Ctrl + DPAD_LEFT on ACTION_DOWN moves toward start (-1) in LTR.
+        assertTrue(
+                sendKeyEvent(
+                        keyListener,
+                        KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_DPAD_LEFT,
+                        KeyEvent.META_CTRL_ON));
+        verify(mExtensionsToolbarBridge).movePinnedActionBy(ACTION1_ID, -1);
+    }
+
+    @Test
+    public void testKeyReorder_Rtl() {
+        LocalizationUtils.setRtlForTesting(true);
+        when(mExtensionsToolbarBridge.isActionDraggable(ACTION1_ID)).thenReturn(true);
+        mMediator.reconcileActionItems();
+
+        View.OnKeyListener keyListener =
+                mModels.get(0).model.get(ExtensionActionButtonProperties.ON_KEY_LISTENER);
+
+        // Ctrl + DPAD_RIGHT on ACTION_DOWN moves toward start (-1) in RTL.
+        assertTrue(
+                sendKeyEvent(
+                        keyListener,
+                        KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.META_CTRL_ON));
+        verify(mExtensionsToolbarBridge).movePinnedActionBy(ACTION1_ID, -1);
+
+        // Ctrl + DPAD_LEFT on ACTION_DOWN moves toward end (+1) in RTL.
+        assertTrue(
+                sendKeyEvent(
+                        keyListener,
+                        KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_DPAD_LEFT,
+                        KeyEvent.META_CTRL_ON));
+        verify(mExtensionsToolbarBridge).movePinnedActionBy(ACTION1_ID, 1);
+    }
+
+    @Test
+    public void testKeyReorder_NonDraggableOrPoppedOutIgnored() {
+        when(mExtensionsToolbarBridge.isActionDraggable(ACTION1_ID)).thenReturn(false);
+        when(mExtensionsToolbarBridge.isActionDraggable(ACTION3_ID)).thenReturn(true);
+
+        // Pop out ACTION3_ID, simulating a pinned action that overflowed and popped out.
+        mBridgeDelegateCaptor
+                .getValue()
+                .triggerPopup(ACTION3_ID, mPopupContentsMock, /* inspectWithDevTools= */ false);
+        mMediator.reconcileActionItems();
+
+        // ACTION1_ID is not draggable (e.g. force-pinned or incognito).
+        View.OnKeyListener action1KeyListener =
+                mModels.get(0).model.get(ExtensionActionButtonProperties.ON_KEY_LISTENER);
+        assertFalse(
+                sendKeyEvent(
+                        action1KeyListener,
+                        KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.META_CTRL_ON));
+
+        // ACTION3_ID is popped out at index 2.
+        View.OnKeyListener action3KeyListener =
+                mModels.get(2).model.get(ExtensionActionButtonProperties.ON_KEY_LISTENER);
+        assertFalse(
+                sendKeyEvent(
+                        action3KeyListener,
+                        KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_DPAD_LEFT,
+                        KeyEvent.META_CTRL_ON));
+
+        verify(mExtensionsToolbarBridge, never()).movePinnedActionBy(anyString(), anyInt());
+    }
+
+    @Test
+    public void testHoverCard_CancelsPendingRunnableOnKeyReorder() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        when(mWindowAndroid.getActivity()).thenReturn(new WeakReference<>(activity));
+        when(mExtensionsToolbarBridge.isActionDraggable(ACTION1_ID)).thenReturn(true);
+
+        mMediator.reconcileActionItems();
+        ListItem item = mModels.get(0);
+        View.OnHoverListener hoverListener =
+                item.model.get(ExtensionActionButtonProperties.ON_HOVER_LISTENER);
+        View.OnKeyListener keyListener =
+                item.model.get(ExtensionActionButtonProperties.ON_KEY_LISTENER);
+
+        ExtensionAction action = mock(ExtensionAction.class);
+        HoverCardState state = mock(HoverCardState.class);
+        when(action.getHoverCardState()).thenReturn(state);
+        doReturn(action).when(mExtensionsToolbarBridge).getAction(eq(ACTION1_ID), any());
+
+        View anchorView = new View(activity);
+        when(mRecyclerViewDelegate.getButtonViewForId(ACTION1_ID)).thenReturn(anchorView);
+
+        // Trigger hover enter to start hover card delay timer.
+        MotionEvent enterEvent = mock(MotionEvent.class);
+        when(enterEvent.getAction()).thenReturn(MotionEvent.ACTION_HOVER_ENTER);
+        hoverListener.onHover(anchorView, enterEvent);
+
+        // Reorder via keyboard while hover card timer is pending.
+        assertTrue(
+                sendKeyEvent(
+                        keyListener,
+                        KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.META_CTRL_ON));
+        verify(mExtensionsToolbarBridge).movePinnedActionBy(ACTION1_ID, 1);
+
+        // Fast forward looper past the long press timeout.
+        shadowOf(Looper.getMainLooper())
+                .idleFor(ViewConfiguration.getLongPressTimeout(), TimeUnit.MILLISECONDS);
+
+        // Verify the pending hover card runnable was cancelled and never constructed the hover
+        // card.
+        verify(action, never()).getHoverCardState();
+    }
+
+    private static boolean sendKeyEvent(
+            View.OnKeyListener listener, int action, int keyCode, int metaState) {
+        return listener.onKey(
+                null,
+                keyCode,
+                new KeyEvent(
+                        /* downTime= */ 0,
+                        /* eventTime= */ 0,
+                        action,
+                        keyCode,
+                        /* repeat= */ 0,
+                        metaState));
+    }
+
+    @Test
+    public void testTintChangeDimsActionButtons() {
+        mMediator.reconcileActionItems();
+        assertEquals(2, mModels.size());
+        assertEquals(1.0f, mModels.get(0).model.get(ExtensionActionButtonProperties.ALPHA), 1e-4f);
+        assertEquals(1.0f, mModels.get(1).model.get(ExtensionActionButtonProperties.ALPHA), 1e-4f);
+
+        ColorStateList focusedTint = ColorStateList.valueOf(Color.BLACK);
+        ColorStateList unfocusedTint = ColorStateList.valueOf(Color.GRAY);
+        float unfocusedAlpha = 0.38f;
+
+        ThemeColorProvider.TintObserver tintObserver = mTintObserverCaptor.getValue();
+        tintObserver.onTintChanged(
+                focusedTint, unfocusedTint, unfocusedAlpha, BrandedColorScheme.APP_DEFAULT);
+
+        assertEquals(
+                unfocusedAlpha,
+                mModels.get(0).model.get(ExtensionActionButtonProperties.ALPHA),
+                1e-4f);
+        assertEquals(
+                unfocusedAlpha,
+                mModels.get(1).model.get(ExtensionActionButtonProperties.ALPHA),
+                1e-4f);
+
+        // Newly added action while unfocused should inherit mUnfocusedAlpha.
+        when(mExtensionsToolbarBridge.getPinnedActionIds())
+                .thenReturn(new String[] {ACTION1_ID, ACTION2_ID, ACTION3_ID});
+        mMediator.reconcileActionItems();
+        assertEquals(3, mModels.size());
+        assertEquals(
+                unfocusedAlpha,
+                mModels.get(2).model.get(ExtensionActionButtonProperties.ALPHA),
+                1e-4f);
+
+        // Restoring focus un-dims all buttons.
+        tintObserver.onTintChanged(focusedTint, focusedTint, 1.0f, BrandedColorScheme.APP_DEFAULT);
+        for (int i = 0; i < mModels.size(); i++) {
+            assertEquals(
+                    1.0f, mModels.get(i).model.get(ExtensionActionButtonProperties.ALPHA), 1e-4f);
+        }
+    }
+
+    @Test
+    public void testInitialDimmedState_UnfocusedWindow() {
+        float unfocusedAlpha = 0.38f;
+        ThemeColorProvider unfocusedThemeColorProvider = mock(ThemeColorProvider.class);
+        when(unfocusedThemeColorProvider.getUnfocusedAlpha()).thenReturn(unfocusedAlpha);
+
+        ModelList models = new ModelList();
+        ExtensionActionListMediator mediator =
+                new ExtensionActionListMediator(
+                        ApplicationProvider.getApplicationContext(),
+                        mWindowAndroid,
+                        models,
+                        mTask,
+                        mProfile,
+                        mCurrentTabSupplier,
+                        mRecyclerViewDelegate,
+                        mExtensionsToolbarBridge,
+                        unfocusedThemeColorProvider,
+                        /* contextMenuPopulatorFactory= */ null,
+                        /* selectionDropdownMenuDelegate= */ null,
+                        mTabModelSelector,
+                        mModalDialogManager,
+                        mClearOmniboxFocus) {
+                    @Override
+                    Bitmap getIconForAction(String actionId, WebContents webContents) {
+                        return mActions.get(actionId).getIcon();
+                    }
+                };
+        mediator.fitActionsWithinWidth(1000);
+        mediator.reconcileActionItems();
+
+        assertEquals(2, models.size());
+        assertEquals(
+                unfocusedAlpha,
+                models.get(0).model.get(ExtensionActionButtonProperties.ALPHA),
+                1e-4f);
+        assertEquals(
+                unfocusedAlpha,
+                models.get(1).model.get(ExtensionActionButtonProperties.ALPHA),
+                1e-4f);
+
+        mediator.destroy();
+        verify(unfocusedThemeColorProvider).removeTintObserver(any());
     }
 
     private static Bitmap createSimpleIcon(int color) {

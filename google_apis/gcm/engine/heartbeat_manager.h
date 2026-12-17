@@ -53,6 +53,10 @@ class GCM_EXPORT HeartbeatManager : public base::PowerSuspendObserver {
   void Start(const base::RepeatingClosure& send_heartbeat_callback,
              const ReconnectCallback& trigger_reconnect_callback);
 
+  // Immediately sends a heartbeat and starts the ack timeout timer if no
+  // heartbeat ack is already pending. Must only be called after `Start()`.
+  void SendImmediateHeartbeat();
+
   // Stop the timer. Start(..) must be called again to begin sending heartbeats
   // afterwards.
   void Stop();
@@ -69,7 +73,7 @@ class GCM_EXPORT HeartbeatManager : public base::PowerSuspendObserver {
   // no heartbeat is pending. If non-null and less than the
   // current time (in ticks), the heartbeat has been triggered and an ack is
   // pending.
-  base::TimeTicks GetNextHeartbeatTime() const;
+  base::TimeTicks GetNextHeartbeatTimeForTesting() const;
 
   // base::PowerSuspendObserver override.
   void OnSuspend() override;

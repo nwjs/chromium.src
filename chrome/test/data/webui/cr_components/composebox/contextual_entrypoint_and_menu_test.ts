@@ -14,6 +14,7 @@ import type {TabInfo} from 'chrome://resources/mojo/components/omnibox/browser/s
 import {ToolMode} from 'chrome://resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
 import type {InputState} from 'chrome://resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {MockTimer} from 'chrome://webui-test/mock_timer.js';
 import {TestPluralStringProxy} from 'chrome://webui-test/test_plural_string_proxy.js';
 import {$$, eventToPromise, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
@@ -29,7 +30,6 @@ suite('ContextualEntrypointAndMenu', () => {
         document.createElement('cr-composebox-contextual-entrypoint-and-menu');
     Object.assign(entrypointAndMenu, {
       inputState,
-      usePecApi: loadTimeData.getBoolean('contextualMenuUsePecApi'),
       tabSuggestionsState: TabSuggestionsState.LOADED,
     });
     document.body.appendChild(entrypointAndMenu);
@@ -39,8 +39,6 @@ suite('ContextualEntrypointAndMenu', () => {
   setup(async () => {
     MojoPluralStringProxy.setInstance(new TestPluralStringProxy());
     loadTimeData.overrideValues({
-      composeboxContextMenuEnableMultiTabSelection: true,
-      contextualMenuUsePecApi: true,
       composeboxShowContextMenuDescription: true,
     });
     await createComponent();
@@ -92,17 +90,6 @@ suite('ContextualEntrypointAndMenu', () => {
     assertTrue(entrypointAndMenu.$.menu.open);
   });
 
-  test('entrypoint button is displayed when not using pec api', async () => {
-    loadTimeData.overrideValues({
-      contextualMenuUsePecApi: false,
-    });
-    await createComponent(/* inputState= */ null);
-
-    const entrypointButton = $$(entrypointAndMenu, '#entrypointButton');
-
-    assertTrue(!!entrypointButton);
-  });
-
   test('entrypoint button is displayed with valid input state', () => {
     const entrypoint = $$(entrypointAndMenu, '#entrypointButton');
 
@@ -116,6 +103,15 @@ suite('ContextualEntrypointAndMenu', () => {
     const entrypoint = $$(entrypointAndMenu, '#entrypointButton');
 
     assertFalse(!!entrypoint);
+  });
+
+  test('getEntrypoint returns the "+" only while it renders', async () => {
+    const entrypoint = await entrypointAndMenu.getEntrypoint();
+    assertTrue(!!entrypoint);
+    assertEquals('entrypoint', entrypoint.id);
+
+    entrypointAndMenu.inputState = null;
+    assertEquals(null, await entrypointAndMenu.getEntrypoint());
   });
 
   test('menu does not open if entrypoint button is hidden', async () => {
@@ -210,20 +206,6 @@ suite('ContextualEntrypointAndMenu', () => {
     assertTrue(!!(await closeEventPromise));
     assertFalse(entrypointButton.classList.contains('menu-open'));
   });
-
-  test(
-      'context menu does not open if multi-tab selection is disabled',
-      async () => {
-        loadTimeData.overrideValues({
-          composeboxContextMenuEnableMultiTabSelection: false,
-        });
-        await createComponent();
-
-        entrypointAndMenu.openMenuForMultiSelection();
-        await microtasksFinished();
-
-        assertFalse(entrypointAndMenu.$.menu.open);
-      });
 
   test('DisableAutoRepositionForwardsToInnerMenu', async () => {
     entrypointAndMenu.disableAutoReposition = true;
@@ -408,5 +390,81 @@ suite('ContextualEntrypointAndMenu', () => {
           await microtasksFinished();
           assertFalse(entrypointAndMenu.$.menu.contextMenuTooltipsEnabled);
         });
+
+    test(
+        'closeMenu cancels pending open timeout while tab suggestions load',
+        async () => {
+          entrypointAndMenu.tabSuggestionsState = TabSuggestionsState.LOADING;
+          await microtasksFinished();
+
+          const mockTimer = new MockTimer();
+          mockTimer.install();
+          try {
+            entrypointAndMenu.openMenu();
+            entrypointAndMenu.closeMenu();
+            mockTimer.tick(entrypointAndMenu.menuOpenDelayMs);
+          } finally {
+            mockTimer.uninstall();
+          }
+          await microtasksFinished();
+
+          assertFalse(entrypointAndMenu.$.menu.$.menu.open);
+        });
+  });
+});
+
+suite('ContextualEntrypointAndMenuHostApi', () => {
+  let entrypointAndMenu: ContextualEntrypointAndMenuElement;
+
+  function getEntrypointButton(): ContextualEntrypointButtonElement {
+    const button = $$<ContextualEntrypointButtonElement>(
+        entrypointAndMenu, '#entrypointButton');
+    assertTrue(!!button);
+    return button;
+  }
+
+  setup(async () => {
+    MojoPluralStringProxy.setInstance(new TestPluralStringProxy());
+    loadTimeData.overrideValues({
+      composeboxShowContextMenuDescription: false,
+    });
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    entrypointAndMenu =
+        document.createElement('cr-composebox-contextual-entrypoint-and-menu');
+    Object.assign(entrypointAndMenu, {
+      inputState: createValidInputState(),
+      tabSuggestionsState: TabSuggestionsState.LOADED,
+    });
+    document.body.appendChild(entrypointAndMenu);
+    await microtasksFinished();
+  });
+
+  test('ForwardsAndReflectsButtonProperties', async () => {
+    const button = getEntrypointButton();
+    function assertForwarded(value: boolean) {
+      assertEquals(
+          value,
+          entrypointAndMenu.hasAttribute('apply-context-button-background'));
+      assertEquals(value, entrypointAndMenu.hasAttribute('is-oblong-shape'));
+      assertEquals(value, entrypointAndMenu.hasAttribute('has-virtual-focus'));
+      assertEquals(value, button.applyContextButtonBackground);
+      assertEquals(value, button.isOblongShape);
+      assertEquals(value, button.hasVirtualFocus);
+    }
+
+    // The defaults leave the button and the host unchanged.
+    assertForwarded(false);
+
+    entrypointAndMenu.applyContextButtonBackground = true;
+    entrypointAndMenu.isOblongShape = true;
+    entrypointAndMenu.hasVirtualFocus = true;
+    await microtasksFinished();
+    assertForwarded(true);
+
+    entrypointAndMenu.applyContextButtonBackground = false;
+    entrypointAndMenu.isOblongShape = false;
+    entrypointAndMenu.hasVirtualFocus = false;
+    await microtasksFinished();
+    assertForwarded(false);
   });
 });

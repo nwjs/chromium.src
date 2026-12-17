@@ -5,6 +5,7 @@
 import '//resources/cr_elements/cr_icon/cr_icon.js';
 import './icons.js';
 
+import {assertNotReachedCase} from '//resources/js/assert.js';
 import {TrackedElementManager} from '//resources/js/tracked_element/tracked_element_manager.js';
 import {ensureTransitionEndEvent} from '//resources/js/util.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
@@ -12,18 +13,19 @@ import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 import {HelpBubbleMixinLit} from 'chrome://resources/cr_components/help_bubble/help_bubble_mixin_lit.js';
 
 import {AnimationTracker} from './animation_tracker.js';
+import {HelpBubbleRegistrationTracker} from './help_bubble_registration_tracker.js';
 import {getCss} from './permission_chip.css.js';
 import {getHtml} from './permission_chip.html.js';
 import type {PermissionChipDelegate} from './permission_chip_delegate.js';
+import {isPrimaryClick} from './toolbar_button.js';
 import {LhsChipIdentifier, PermissionAction, PermissionChipTheme, PermissionPromptStyle} from './toolbar_ui_api_data_model.mojom-webui.js';
 import type {PermissionChipState} from './toolbar_ui_api_data_model.mojom-webui.js';
-
-const BUTTON_LEFT = 0;
 
 const PermissionChipElementBase = HelpBubbleMixinLit(CrLitElement);
 
 export interface PermissionChipElement {
   $: {
+    chip: HTMLButtonElement,
     message: HTMLSpanElement,
   };
 }
@@ -47,23 +49,39 @@ export class PermissionChipElement extends PermissionChipElementBase {
       chipState: {type: Object},
       hasDivider: {type: Boolean, attribute: 'has-divider', reflect: true},
       isFullyCollapsed_: {type: Boolean},
+      permissionBubblesKeyboardNavigable: {type: Boolean},
     };
   }
 
   accessor delegate: PermissionChipDelegate|null = null;
   accessor chipState: PermissionChipState|null = null;
   accessor hasDivider: boolean = false;
+  accessor permissionBubblesKeyboardNavigable: boolean = false;
   protected accessor isFullyCollapsed_: boolean = true;
 
-  private isTracking_: boolean = false;
+  private registrationTracker_ = new HelpBubbleRegistrationTracker(this, {
+    getOptions: () => ({
+      onHighlightChanged: (highlighted: boolean) => {
+        this.setAnchorHighlighted_(highlighted);
+      },
+    }),
+    onReset:
+        () => {
+          this.setAnchorHighlighted_(false);
+        },
+  });
+
+  override connectedCallback() {
+    super.connectedCallback();
+    // Re-sync tracking when re-attached after a disconnect or connected after
+    // rendering while detached (no-op on initial connect if updated() already
+    // registered).
+    this.updateTracking_();
+  }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
-    if (this.isTracking_) {
-      this.isTracking_ = false;
-      // The HelpBubbleMixin's disconnected callback will unregister the
-      // bubbles.
-    }
+    this.registrationTracker_.onDisconnected();
   }
 
   override updated(changedProperties: PropertyValues<this>) {
@@ -72,6 +90,9 @@ export class PermissionChipElement extends PermissionChipElementBase {
       this.updateColors_();
       this.onChipStateChanged_();
       this.updateTracking_();
+    }
+    if (changedProperties.has('permissionBubblesKeyboardNavigable')) {
+      this.updateTabIndex_();
     }
   }
 
@@ -122,31 +143,34 @@ export class PermissionChipElement extends PermissionChipElementBase {
   }
 
   // Dynamically start/stop tracking based on visibility. Since the chips are
-  // permanently in the DOM to support exit animations, tracking them in
-  // connectedCallback would register them immediately upon connection. This
-  // occurs before the WebUI receives its initial sync state from C++, sending
-  // Mojo messages prematurely and breaking unit tests (like Sync Enabled)
-  // that assert 0 tracked elements before sync.
+  // permanently in the DOM to support exit animations, unconditionally tracking
+  // them in connectedCallback would register them immediately upon initial
+  // connection. This occurs before the WebUI receives its initial sync state
+  // from C++, sending Mojo messages prematurely and breaking unit tests (like
+  // Sync Enabled) that assert 0 tracked elements before sync.
   private updateTracking_() {
-    const id = this.id === 'request-chip' ?
-        'PermissionChipView::kPermissionRequestChipElementId' :
-        'PermissionChipView::kIndicatorChipElementId';
-    const shouldTrack = !!(this.chipState && this.chipState.isVisible);
-    if (shouldTrack && !this.isTracking_) {
-      this.registerHelpBubble(id, this, {
-        onHighlightChanged: (highlighted: boolean) => {
-          // Manually toggle the DOM attribute to bypass Lit's asynchronous
-          // update batching, ensuring the style updates synchronously.
-          // TODO(crbug.com/502598627): Re-evaluate how big the visual flash
-          // problem is, and whether we really need to manually toggle it or
-          // if we can use a reflected Lit property.
-          this.toggleAttribute('anchor-highlighted', highlighted);
-        },
-      });
-      this.isTracking_ = true;
-    } else if (!shouldTrack && this.isTracking_) {
-      this.unregisterHelpBubble(id);
-      this.isTracking_ = false;
+    if (!this.chipState?.isVisible) {
+      this.registrationTracker_.sync(null);
+      return;
+    }
+    this.registrationTracker_.sync(
+        this.id === 'request-chip' ?
+            'PermissionChipView::kPermissionRequestChipElementId' :
+            'PermissionChipView::kIndicatorChipElementId');
+  }
+
+  private setAnchorHighlighted_(highlighted: boolean) {
+    if (this.hasAttribute('anchor-highlighted') === highlighted) {
+      return;
+    }
+    // Manually toggle the DOM attribute to bypass Lit's asynchronous update
+    // batching, ensuring the style updates synchronously.
+    // TODO(crbug.com/502598627): Re-evaluate how big the visual flash problem
+    // is, and whether we really need to manually toggle it or if we can use a
+    // reflected Lit property.
+    this.toggleAttribute('anchor-highlighted', highlighted);
+    if (this.hasUpdated) {
+      this.updateTabIndex_();
     }
   }
 
@@ -168,7 +192,7 @@ export class PermissionChipElement extends PermissionChipElementBase {
   }
 
   protected onPointerdown_(e: PointerEvent) {
-    if (e.button !== BUTTON_LEFT) {
+    if (!isPrimaryClick(e)) {
       return;
     }
     this.delegate?.onChipMousePressed(this.getIdentifier_());
@@ -228,8 +252,10 @@ export class PermissionChipElement extends PermissionChipElementBase {
         fgColor = 'var(--color-omnibox-chip-foreground-low-visibility)';
         break;
       case PermissionChipTheme.kNormalVisibility:
-      default:
+      case PermissionChipTheme.kUnspecified:
         break;
+      default:
+        assertNotReachedCase(this.chipState.theme);
     }
 
     // Apply native fallback color logic for foreground text and icon.
@@ -252,8 +278,10 @@ export class PermissionChipElement extends PermissionChipElementBase {
         case PermissionAction.kRevoked:
           fgColor = 'var(--color-omnibox-chip-foreground-low-visibility)';
           break;
-        default:
+        case PermissionAction.kUnspecified:
           break;
+        default:
+          assertNotReachedCase(this.chipState.userDecision);
       }
 
       if (this.chipState.shouldShowBlockedIcon) {
@@ -265,49 +293,26 @@ export class PermissionChipElement extends PermissionChipElementBase {
     this.style.setProperty('--chip-fg-color', fgColor);
   }
 
+  // The browser resolves the chip's vector icon to an id in the
+  // `webui-toolbar-shared` iconset (see `WebUIPermissionChip::SetChipIcon()`),
+  // or sends an empty string when the chip has no icon.
   protected getIconName_(): string {
-    if (!this.chipState || !this.chipState.iconName) {
-      return '';
+    return this.chipState?.iconName || '';
+  }
+
+  private updateTabIndex_() {
+    this.$.chip.tabIndex = this.effectiveTabIndex_();
+  }
+
+  private effectiveTabIndex_(): number {
+    // If bubbles aren't tab accessible, make sure at least chips are.
+    if (!this.permissionBubblesKeyboardNavigable) {
+      return 0;
     }
 
-    let iconName = '';
-    switch (this.chipState.iconName) {
-      case 'kLocationOnIcon':
-      case 'kLocationOnChromeRefreshOldIcon':
-        iconName = 'location_on';
-        break;
-      case 'kLocationOffIcon':
-      case 'kLocationOffChromeRefreshOldIcon':
-        iconName = 'location_off';
-        break;
-      case 'kVideocamIcon':
-      case 'kVideocamChromeRefreshOldIcon':
-        iconName = 'videocam';
-        break;
-      case 'kVideocamOffIcon':
-      case 'kVideocamOffChromeRefreshOldIcon':
-        iconName = 'videocam_off';
-        break;
-      case 'kMicIcon':
-      case 'kMicChromeRefreshOldIcon':
-        iconName = 'mic';
-        break;
-      case 'kMicOffIcon':
-      case 'kMicOffChromeRefreshOldIcon':
-        iconName = 'mic_off';
-        break;
-      case 'kNotificationsIcon':
-      case 'kNotificationsChromeRefreshOldIcon':
-        iconName = 'notifications';
-        break;
-      case 'kNotificationsOffIcon':
-      case 'kNotificationsOffChromeRefreshOldIcon':
-        iconName = 'notifications_off';
-        break;
-      default:
-        break;
-    }
-    return iconName ? `webui-toolbar-shared:${iconName}` : '';
+    // If we have a bubble, don't be tab focusable, since we want focus to
+    // go directly there.
+    return this.hasAttribute('anchor-highlighted') ? -1 : 0;
   }
 }
 

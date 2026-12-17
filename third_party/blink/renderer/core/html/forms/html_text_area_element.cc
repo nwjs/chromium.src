@@ -28,8 +28,7 @@
 
 #include <utility>
 
-#include "base/feature_list.h"
-#include "third_party/blink/public/common/features.h"
+#include "base/no_destructor.h"
 #include "third_party/blink/public/strings/grit/blink_strings.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_focus_options.h"
 #include "third_party/blink/renderer/core/css/style_change_reason.h"
@@ -45,7 +44,6 @@
 #include "third_party/blink/renderer/core/event_interface_names.h"
 #include "third_party/blink/renderer/core/events/before_text_inserted_event.h"
 #include "third_party/blink/renderer/core/events/drag_event.h"
-#include "third_party/blink/renderer/core/events/keyboard_event.h"
 #include "third_party/blink/renderer/core/events/mouse_event.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
@@ -77,7 +75,6 @@
 #include "third_party/blink/renderer/platform/json/json_values.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/text/platform_locale.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_visitor.h"
 #include "third_party/blink/renderer/platform/wtf/text/line_ending.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
@@ -178,9 +175,9 @@ FormControlType HTMLTextAreaElement::FormControlType() const {
 }
 
 const AtomicString& HTMLTextAreaElement::FormControlTypeAsString() const {
-  DEFINE_STATIC_LOCAL(const AtomicString, textarea,
-                      (AtomicString::FromLiteral<"textarea">()));
-  return textarea;
+  static const base::NoDestructor<AtomicString> textarea(
+      AtomicString::FromLiteral<"textarea">());
+  return *textarea;
 }
 
 FormControlState HTMLTextAreaElement::SaveFormControlState() const {
@@ -417,19 +414,6 @@ void HTMLTextAreaElement::UpdateSelectionOnFocus(
 }
 
 void HTMLTextAreaElement::DefaultEventHandler(Event& event) {
-  if (auto* keyboard_event = DynamicTo<KeyboardEvent>(event);
-      base::FeatureList::IsEnabled(
-          blink::features::kAutofillKeydownEditableElement) &&
-      keyboard_event && event.type() == event_type_names::kKeydown &&
-      IsFocused() && !IsDisabledOrReadOnly() && GetDocument().GetPage() &&
-      GetDocument()
-          .GetPage()
-          ->GetChromeClient()
-          .HandleKeyboardEventOnEditableElement(*this, *keyboard_event)) {
-    event.SetDefaultHandled();
-    return;
-  }
-
   if (GetLayoutObject() &&
       (IsA<MouseEvent>(event) || IsA<DragEvent>(event) ||
        event.HasInterface(event_interface_names::kWheelEvent) ||
@@ -751,9 +735,22 @@ void HTMLTextAreaElement::DidChangeIsInCanvasSubtree(
   TextControlElement::DidChangeIsInCanvasSubtree(propagation_behavior);
   if (IsInCanvasSubtree()) {
     // Hide suggested values when under canvas, to prevent leaking this
-    // information to javascript.
-    SetSuggestedValue(String());
+    // information to javascript. Clearing the value mutates the user-agent
+    // shadow tree, which is not allowed during slot assignment recalc, so it
+    // is cleared later in the document lifecycle, before paint.
+    ScheduleClearSuggestedValueForCanvas();
   }
+}
+
+bool HTMLTextAreaElement::ClearSuggestedValueForCanvas() {
+  // SetSuggestedValue(String()) also resets the autofill state, so it is
+  // needed even without a suggested value.
+  if (SuggestedValue().IsNull() &&
+      GetAutofillState() == WebAutofillState::kNotFilled) {
+    return false;
+  }
+  SetSuggestedValue(String());
+  return true;
 }
 
 String HTMLTextAreaElement::validationMessage() const {

@@ -12,6 +12,7 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/gmock_callback_support.h"
+#include "base/test/gmock_move_support.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/task_environment.h"
@@ -19,6 +20,8 @@
 #include "base/values.h"
 #include "build/build_config.h"
 #include "components/autofill/core/browser/foundations/test_autofill_client.h"
+#include "components/autofill/core/browser/foundations/test_autofill_driver.h"
+#include "components/autofill/core/browser/foundations/with_test_autofill_client_driver_manager.h"
 #include "components/autofill/core/browser/integrators/one_time_tokens/otp_phish_guard_delegate.h"
 #include "components/autofill/core/browser/integrators/one_time_tokens/otp_phish_guard_gateway.h"
 #include "components/autofill/core/browser/logging/log_receiver.h"
@@ -59,40 +62,41 @@ class MockOtpPhishGuardDelegate : public OtpPhishGuardDelegate {
  public:
   MOCK_METHOD(void,
               StartOtpPhishGuardCheck,
-              (LocalFrameToken, base::OnceCallback<void(bool is_phishing)>),
+              (LocalFrameToken, VerdictCallback),
               (override));
 };
 
 class SecurityGatewayTestAutofillClient : public TestAutofillClient {
  public:
-  bool DocumentUsedWebOTP() override { return document_used_web_otp_; }
-
   test::AutofillTestingPrefService* GetPrefs() override {
     return return_null_prefs_ ? nullptr : TestAutofillClient::GetPrefs();
   }
 
-  void set_document_used_web_otp(bool used) { document_used_web_otp_ = used; }
   void set_return_null_prefs(bool return_null_prefs) {
     return_null_prefs_ = return_null_prefs;
   }
 
  private:
-  bool document_used_web_otp_ = false;
   bool return_null_prefs_ = false;
 };
 
-class OtpSecurityGatewayTest : public Test {
+class OtpSecurityGatewayTest : public Test,
+                               public WithTestAutofillClientDriverManager<
+                                   SecurityGatewayTestAutofillClient> {
  public:
   void SetUp() override {
-    client_.log_router().RegisterReceiver(&log_receiver_);
+    InitAutofillClient();
+    CreateAndActivateAutofillDriver();
+    autofill_client().log_router().RegisterReceiver(&log_receiver_);
     auto delegate = std::make_unique<MockOtpPhishGuardDelegate>();
     phish_guard_delegate_ = delegate.get();
-    client_.set_otp_phish_guard_delegate(std::move(delegate));
+    autofill_client().set_otp_phish_guard_delegate(std::move(delegate));
   }
 
   void TearDown() override {
     phish_guard_delegate_ = nullptr;
-    client_.log_router().UnregisterReceiver(&log_receiver_);
+    autofill_client().log_router().UnregisterReceiver(&log_receiver_);
+    DestroyAutofillClient();
   }
 
  protected:
@@ -119,7 +123,6 @@ class OtpSecurityGatewayTest : public Test {
   base::test::TaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   test::AutofillUnitTestEnvironment autofill_test_environment_;
-  SecurityGatewayTestAutofillClient client_;
   RecordingLogReceiver log_receiver_;
   raw_ptr<MockOtpPhishGuardDelegate> phish_guard_delegate_ = nullptr;
 };
@@ -128,7 +131,7 @@ class OtpSecurityGatewayTest : public Test {
 // `verified_origin` and `verified_frame`, and records PhishGuard histograms.
 TEST_F(OtpSecurityGatewayTest, ValidateDelivery_AllowsSafeSmsAndRecordsMetric) {
   base::HistogramTester histogram_tester;
-  OtpSecurityGateway gateway(client_);
+  OtpSecurityGateway gateway(autofill_client());
 
   const LocalFrameToken frame = test::MakeLocalFrameToken();
   const url::Origin origin = url::Origin::Create(GURL("https://example.test"));
@@ -136,7 +139,8 @@ TEST_F(OtpSecurityGatewayTest, ValidateDelivery_AllowsSafeSmsAndRecordsMetric) {
   OtpCandidate candidate = MakeSmsCandidate(LocalFrameToken());
 
   EXPECT_CALL(*phish_guard_delegate_, StartOtpPhishGuardCheck(frame, _))
-      .WillOnce(RunOnceCallback<1>(/*is_phishing=*/false));
+      .WillOnce(
+          RunOnceCallback<1>(OneTimeTokensPhishGuardVerdict::kNotPhishing));
 
   base::test::TestFuture<OtpTarget, OtpCandidate, OtpDeliveryPolicy::Decision>
       future;
@@ -162,7 +166,7 @@ TEST_F(OtpSecurityGatewayTest, ValidateDelivery_AllowsSafeSmsAndRecordsMetric) {
 // PhishGuard on repeat validations for the same frame.
 TEST_F(OtpSecurityGatewayTest,
        ValidateDelivery_RequeriesPhishGuardPerCandidateAndBlocksPhishing) {
-  OtpSecurityGateway gateway(client_);
+  OtpSecurityGateway gateway(autofill_client());
 
   const LocalFrameToken frame = test::MakeLocalFrameToken();
   const url::Origin origin = url::Origin::Create(GURL("https://example.test"));
@@ -171,8 +175,9 @@ TEST_F(OtpSecurityGatewayTest,
   OtpCandidate candidate_2 = MakeSmsCandidate(frame, "654321");
 
   EXPECT_CALL(*phish_guard_delegate_, StartOtpPhishGuardCheck(frame, _))
-      .WillOnce(RunOnceCallback<1>(/*is_phishing=*/false))
-      .WillOnce(RunOnceCallback<1>(/*is_phishing=*/true));
+      .WillOnce(
+          RunOnceCallback<1>(OneTimeTokensPhishGuardVerdict::kNotPhishing))
+      .WillOnce(RunOnceCallback<1>(OneTimeTokensPhishGuardVerdict::kPhishing));
 
   base::test::TestFuture<OtpTarget, OtpCandidate, OtpDeliveryPolicy::Decision>
       first;
@@ -199,8 +204,8 @@ TEST_F(OtpSecurityGatewayTest,
 TEST_F(OtpSecurityGatewayTest,
        ValidateDelivery_AllowsWhenPhishGuardDelegateMissing) {
   phish_guard_delegate_ = nullptr;
-  client_.set_otp_phish_guard_delegate(nullptr);
-  OtpSecurityGateway gateway(client_);
+  autofill_client().set_otp_phish_guard_delegate(nullptr);
+  OtpSecurityGateway gateway(autofill_client());
 
   const LocalFrameToken frame = test::MakeLocalFrameToken();
   const url::Origin origin = url::Origin::Create(GURL("https://example.test"));
@@ -218,13 +223,13 @@ TEST_F(OtpSecurityGatewayTest,
 // suppresses delivery if WebOTP becomes used while PhishGuard is in flight.
 TEST_F(OtpSecurityGatewayTest,
        ValidateDelivery_SmsEnforcesWebOtpBeforeAndAfterPhishGuard) {
-  OtpSecurityGateway gateway(client_);
+  OtpSecurityGateway gateway(autofill_client());
   const LocalFrameToken frame = test::MakeLocalFrameToken();
   const url::Origin origin = url::Origin::Create(GURL("https://example.test"));
   OtpTarget target = MakeTarget(origin, frame);
 
   // Case 1: WebOTP already used before `ValidateDelivery` -> skips PhishGuard.
-  client_.set_document_used_web_otp(true);
+  autofill_manager().OnDocumentUsedWebOtp();
   EXPECT_CALL(*phish_guard_delegate_, StartOtpPhishGuardCheck).Times(0);
 
   base::test::TestFuture<OtpTarget, OtpCandidate, OtpDeliveryPolicy::Decision>
@@ -237,12 +242,10 @@ TEST_F(OtpSecurityGatewayTest,
             OtpDeliveryPolicy::SkipReason::kWebOtpBlocked);
 
   // Case 2: WebOTP becomes used while PhishGuard check is in flight.
-  client_.set_document_used_web_otp(false);
-  base::OnceCallback<void(bool)> phish_guard_cb;
+  autofill_client().GetAutofillDriverFactory().Reset(autofill_driver());
+  OtpPhishGuardDelegate::VerdictCallback phish_guard_cb;
   EXPECT_CALL(*phish_guard_delegate_, StartOtpPhishGuardCheck(frame, _))
-      .WillOnce([&](LocalFrameToken, base::OnceCallback<void(bool)> cb) {
-        phish_guard_cb = std::move(cb);
-      });
+      .WillOnce(MoveArg<1>(&phish_guard_cb));
 
   base::test::TestFuture<OtpTarget, OtpCandidate, OtpDeliveryPolicy::Decision>
       inflight_blocked;
@@ -250,8 +253,8 @@ TEST_F(OtpSecurityGatewayTest,
                            inflight_blocked.GetCallback());
   ASSERT_TRUE(phish_guard_cb);
 
-  client_.set_document_used_web_otp(true);
-  std::move(phish_guard_cb).Run(/*is_phishing=*/false);
+  autofill_manager().OnDocumentUsedWebOtp();
+  std::move(phish_guard_cb).Run(OneTimeTokensPhishGuardVerdict::kNotPhishing);
 
   ASSERT_TRUE(inflight_blocked.Wait());
   EXPECT_FALSE(inflight_blocked.Get<2>().allowed);
@@ -264,8 +267,8 @@ TEST_F(OtpSecurityGatewayTest,
 TEST_F(
     OtpSecurityGatewayTest,
     ValidateDelivery_GmailAllowsSafeBlocksPhishingAndFailsClosedOnNullPrefs) {
-  prefs::SetAutofillGmailOtpFillingEnabled(client_.GetPrefs(), true);
-  OtpSecurityGateway gateway(client_);
+  prefs::SetAutofillGmailOtpFillingEnabled(autofill_client().GetPrefs(), true);
+  OtpSecurityGateway gateway(autofill_client());
 
   const LocalFrameToken frame = test::MakeLocalFrameToken();
   const url::Origin origin = url::Origin::Create(GURL("https://example.test"));
@@ -273,8 +276,9 @@ TEST_F(
   OtpCandidate candidate = MakeGmailCandidate(origin, LocalFrameToken());
 
   EXPECT_CALL(*phish_guard_delegate_, StartOtpPhishGuardCheck(frame, _))
-      .WillOnce(RunOnceCallback<1>(/*is_phishing=*/false))
-      .WillOnce(RunOnceCallback<1>(/*is_phishing=*/true));
+      .WillOnce(
+          RunOnceCallback<1>(OneTimeTokensPhishGuardVerdict::kNotPhishing))
+      .WillOnce(RunOnceCallback<1>(OneTimeTokensPhishGuardVerdict::kPhishing));
 
   base::test::TestFuture<OtpTarget, OtpCandidate, OtpDeliveryPolicy::Decision>
       allowed_future;
@@ -300,7 +304,7 @@ TEST_F(
                 .reason = OtpDeliveryPolicy::SkipReason::kPhishingVerdict,
             }));
 
-  client_.set_return_null_prefs(true);
+  autofill_client().set_return_null_prefs(true);
   EXPECT_CALL(*phish_guard_delegate_, StartOtpPhishGuardCheck).Times(0);
   base::test::TestFuture<OtpTarget, OtpCandidate, OtpDeliveryPolicy::Decision>
       null_prefs_future;
@@ -317,14 +321,14 @@ TEST_F(
 // delivery if the user opts out while PhishGuard is in flight.
 TEST_F(OtpSecurityGatewayTest,
        ValidateDelivery_GmailEnforcesConsentBeforeAndAfterPhishGuard) {
-  OtpSecurityGateway gateway(client_);
+  OtpSecurityGateway gateway(autofill_client());
   const LocalFrameToken frame = test::MakeLocalFrameToken();
   const url::Origin origin = url::Origin::Create(GURL("https://example.test"));
   OtpTarget target = MakeTarget(origin, frame);
   OtpCandidate candidate = MakeGmailCandidate(origin, frame);
 
   // Case 1: User has not opted in -> skips PhishGuard.
-  prefs::SetAutofillGmailOtpFillingEnabled(client_.GetPrefs(), false);
+  prefs::SetAutofillGmailOtpFillingEnabled(autofill_client().GetPrefs(), false);
   EXPECT_CALL(*phish_guard_delegate_, StartOtpPhishGuardCheck).Times(0);
 
   base::test::TestFuture<OtpTarget, OtpCandidate, OtpDeliveryPolicy::Decision>
@@ -336,20 +340,18 @@ TEST_F(OtpSecurityGatewayTest,
             OtpDeliveryPolicy::SkipReason::kUserNotOptedIn);
 
   // Case 2: User opts out while PhishGuard is in flight.
-  prefs::SetAutofillGmailOtpFillingEnabled(client_.GetPrefs(), true);
-  base::OnceCallback<void(bool)> phish_guard_cb;
+  prefs::SetAutofillGmailOtpFillingEnabled(autofill_client().GetPrefs(), true);
+  OtpPhishGuardDelegate::VerdictCallback phish_guard_cb;
   EXPECT_CALL(*phish_guard_delegate_, StartOtpPhishGuardCheck(frame, _))
-      .WillOnce([&](LocalFrameToken, base::OnceCallback<void(bool)> cb) {
-        phish_guard_cb = std::move(cb);
-      });
+      .WillOnce(MoveArg<1>(&phish_guard_cb));
 
   base::test::TestFuture<OtpTarget, OtpCandidate, OtpDeliveryPolicy::Decision>
       opted_out_inflight;
   gateway.ValidateDelivery(target, candidate, opted_out_inflight.GetCallback());
   ASSERT_TRUE(phish_guard_cb);
 
-  prefs::SetAutofillGmailOtpFillingEnabled(client_.GetPrefs(), false);
-  std::move(phish_guard_cb).Run(/*is_phishing=*/false);
+  prefs::SetAutofillGmailOtpFillingEnabled(autofill_client().GetPrefs(), false);
+  std::move(phish_guard_cb).Run(OneTimeTokensPhishGuardVerdict::kNotPhishing);
 
   ASSERT_TRUE(opted_out_inflight.Wait());
   EXPECT_FALSE(opted_out_inflight.Get<2>().allowed);
@@ -364,8 +366,8 @@ TEST_F(OtpSecurityGatewayTest,
 TEST_F(
     OtpSecurityGatewayTest,
     ValidateDelivery_GmailRejectsMismatchedOrOpaqueOriginsWithoutPhishGuard) {
-  prefs::SetAutofillGmailOtpFillingEnabled(client_.GetPrefs(), true);
-  OtpSecurityGateway gateway(client_);
+  prefs::SetAutofillGmailOtpFillingEnabled(autofill_client().GetPrefs(), true);
+  OtpSecurityGateway gateway(autofill_client());
 
   const LocalFrameToken frame = test::MakeLocalFrameToken();
   const url::Origin origin = url::Origin::Create(GURL("https://example.test"));
@@ -426,15 +428,13 @@ TEST_F(
 // safely cancels completion without invoking `ValidationCallback`.
 TEST_F(OtpSecurityGatewayTest,
        ValidateDelivery_GatewayDestroyedWhilePhishGuardInFlightCancelsCleanly) {
-  auto gateway = std::make_unique<OtpSecurityGateway>(client_);
+  auto gateway = std::make_unique<OtpSecurityGateway>(autofill_client());
   const LocalFrameToken frame = test::MakeLocalFrameToken();
   const url::Origin origin = url::Origin::Create(GURL("https://example.test"));
 
-  base::OnceCallback<void(bool)> phish_guard_cb;
+  OtpPhishGuardDelegate::VerdictCallback phish_guard_cb;
   EXPECT_CALL(*phish_guard_delegate_, StartOtpPhishGuardCheck(frame, _))
-      .WillOnce([&](LocalFrameToken, base::OnceCallback<void(bool)> cb) {
-        phish_guard_cb = std::move(cb);
-      });
+      .WillOnce(MoveArg<1>(&phish_guard_cb));
 
   base::MockCallback<OtpSecurityGateway::ValidationCallback> callback;
   EXPECT_CALL(callback, Run).Times(0);
@@ -444,7 +444,7 @@ TEST_F(OtpSecurityGatewayTest,
   ASSERT_TRUE(phish_guard_cb);
 
   gateway.reset();
-  std::move(phish_guard_cb).Run(/*is_phishing=*/false);
+  std::move(phish_guard_cb).Run(OneTimeTokensPhishGuardVerdict::kNotPhishing);
 }
 
 // Verifies that `ProactiveTriggerContext` defaults to fail-closed values and
@@ -452,8 +452,8 @@ TEST_F(OtpSecurityGatewayTest,
 // are met without invoking PhishGuard.
 TEST_F(OtpSecurityGatewayTest,
        EvaluateProactiveTrigger_DefaultContextFailsClosedAndValidAllows) {
-  prefs::SetAutofillGmailOtpFillingEnabled(client_.GetPrefs(), true);
-  OtpSecurityGateway gateway(client_);
+  prefs::SetAutofillGmailOtpFillingEnabled(autofill_client().GetPrefs(), true);
+  OtpSecurityGateway gateway(autofill_client());
 
   const LocalFrameToken frame = test::MakeLocalFrameToken();
   const url::Origin origin = url::Origin::Create(GURL("https://example.test"));
@@ -478,7 +478,7 @@ TEST_F(OtpSecurityGatewayTest,
   EXPECT_TRUE(gateway.EvaluateProactiveTrigger(target, candidate, valid_context)
                   .allowed);
 
-  prefs::SetAutofillGmailOtpFillingEnabled(client_.GetPrefs(), false);
+  prefs::SetAutofillGmailOtpFillingEnabled(autofill_client().GetPrefs(), false);
   const OtpDeliveryPolicy::Decision opted_out_decision =
       gateway.EvaluateProactiveTrigger(target, candidate, valid_context);
   EXPECT_FALSE(opted_out_decision.allowed);
@@ -490,8 +490,8 @@ TEST_F(OtpSecurityGatewayTest,
 // in `EvaluateProactiveTrigger`.
 TEST_F(OtpSecurityGatewayTest,
        EvaluateProactiveTrigger_EnforcesPlatformFocusAndKeyboardRules) {
-  prefs::SetAutofillGmailOtpFillingEnabled(client_.GetPrefs(), true);
-  OtpSecurityGateway gateway(client_);
+  prefs::SetAutofillGmailOtpFillingEnabled(autofill_client().GetPrefs(), true);
+  OtpSecurityGateway gateway(autofill_client());
 
   const LocalFrameToken frame = test::MakeLocalFrameToken();
   const url::Origin origin = url::Origin::Create(GURL("https://example.test"));
@@ -548,8 +548,8 @@ TEST_F(OtpSecurityGatewayTest,
 // blocking without invoking PhishGuard.
 TEST_F(OtpSecurityGatewayTest,
        EvaluateReactiveAndProactive_EnforcesLiveConsentOriginFrameAndWebOtp) {
-  prefs::SetAutofillGmailOtpFillingEnabled(client_.GetPrefs(), true);
-  OtpSecurityGateway gateway(client_);
+  prefs::SetAutofillGmailOtpFillingEnabled(autofill_client().GetPrefs(), true);
+  OtpSecurityGateway gateway(autofill_client());
 
   const LocalFrameToken frame_a = test::MakeLocalFrameToken();
   const LocalFrameToken frame_b = test::MakeLocalFrameToken();
@@ -630,7 +630,7 @@ TEST_F(OtpSecurityGatewayTest,
       }));
 
   // Opt-out blocks reactive serving of a previously verified Gmail candidate.
-  prefs::SetAutofillGmailOtpFillingEnabled(client_.GetPrefs(), false);
+  prefs::SetAutofillGmailOtpFillingEnabled(autofill_client().GetPrefs(), false);
   EXPECT_EQ(gateway.EvaluateReactiveServing(target_a, gmail_candidate),
             (OtpDeliveryPolicy::Decision{
                 .allowed = false,
@@ -639,7 +639,7 @@ TEST_F(OtpSecurityGatewayTest,
 
   // WebOTP usage blocks reactive serving of a previously verified SMS
   // candidate (and takes precedence over SMS origin mismatch).
-  client_.set_document_used_web_otp(true);
+  autofill_manager().OnDocumentUsedWebOtp();
   EXPECT_EQ(gateway.EvaluateReactiveServing(MakeTarget(other_origin, frame_a),
                                             bound_sms_candidate),
             (OtpDeliveryPolicy::Decision{

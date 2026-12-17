@@ -32,6 +32,10 @@ namespace ash {
 class ArcNotificationSurface;
 }
 
+namespace content {
+class BrowserContext;
+}  // namespace content
+
 namespace arc {
 
 using SetNativeChromeVoxCallback = base::OnceCallback<void(
@@ -53,7 +57,7 @@ class ArcAccessibilityTreeTracker : public aura::EnvObserver {
 
   ArcAccessibilityTreeTracker(
       ax::android::AXTreeSourceAndroid::Delegate* tree_source_delegate_,
-      Profile* const profile,
+      content::BrowserContext* const browser_context,
       const AccessibilityHelperInstanceRemoteProxy&
           accessibility_helper_instance,
       ArcBridgeService* const arc_bridge_service);
@@ -166,7 +170,7 @@ class ArcAccessibilityTreeTracker : public aura::EnvObserver {
   virtual void DispatchCustomSpokenFeedbackToggled(bool enabled);
   virtual aura::Window* GetFocusedArcWindow() const;
 
-  const raw_ptr<Profile> profile_;
+  const raw_ptr<content::BrowserContext> browser_context_;
   raw_ptr<ax::android::AXTreeSourceAndroid::Delegate> tree_source_delegate_;
   const raw_ref<const AccessibilityHelperInstanceRemoteProxy>
       accessibility_helper_instance_;
@@ -188,7 +192,7 @@ class ArcAccessibilityTreeTracker : public aura::EnvObserver {
   // a11y window id (obtained from exo, put for each window) to task id.
   std::map<int32_t, int32_t> window_id_to_task_id_;
   // task id to top aura::window.
-  std::map<int32_t, raw_ptr<aura::Window, CtnExperimental>> task_id_to_window_;
+  std::map<int32_t, raw_ptr<aura::Window>> task_id_to_window_;
 
   ax::android::mojom::AccessibilityFilterType filter_type_ =
       ax::android::mojom::AccessibilityFilterType::OFF;

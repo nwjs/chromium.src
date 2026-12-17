@@ -5,7 +5,6 @@
 #include "components/lookalikes/core/lookalike_url_util.h"
 
 #include <algorithm>
-#include <array>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -33,6 +32,7 @@
 #include "net/base/url_util.h"
 #include "third_party/icu/source/common/unicode/uchar.h"
 #include "third_party/icu/source/common/unicode/utypes.h"
+#include "url/origin.h"
 
 using lookalikes::ComboSquattingParams;
 using lookalikes::DomainInfo;
@@ -109,7 +109,7 @@ const int kDefaultLaunchPercentageOnBeta = 50;
 // (components/url_formatter/tools/format_url.cc)
 // TODO(crbug.com/40855941): Generate skeletons of hard coded brand names in
 // Chrome initialization and remove manual adding of skeletons to this list.
-constexpr std::array<std::string_view, 2> kBrandNamesForCSQ[] = {
+constexpr ComboSquattingParams::BrandAndSkeleton kBrandNamesForCSQ[] = {
     {"adobe", "adobe"},
     {"airbnb", "airbnb"},
     {"alibaba", "alibaba"},
@@ -167,10 +167,12 @@ constexpr std::array<std::string_view, 2> kBrandNamesForCSQ[] = {
 // used to generate the matched domain, and original keywords are not needed for
 // that process. If you are adding a keyword here, you can generate its skeleton
 // using the format_url binary (components/url_formatter/tools/format_url.cc)
-constexpr std::string_view kSkeletonsOfPopularKeywordsForCSQ[] = {
-    // Security
-    "account",  "activate", "adrnin",   "coin",   "crypto",  "login", "logout",
-    "password", "secure",   "security", "signin", "signout", "wallet"};
+constexpr ComboSquattingParams::PopularKeyword
+    kSkeletonsOfPopularKeywordsForCSQ[] = {
+        // Security
+        "account", "activate", "adrnin",   "coin",   "crypto",
+        "login",   "logout",   "password", "secure", "security",
+        "signin",  "signout",  "wallet"};
 
 // Minimum length of brand to be checked for Combo Squatting.
 const size_t kMinBrandNameLengthForComboSquatting = 4;
@@ -707,7 +709,8 @@ bool IsComboSquatting(
         continue;
       }
 
-      for (auto keyword : combo_squatting_params.popular_keywords) {
+      for (const auto& entry : combo_squatting_params.popular_keywords) {
+        std::string_view keyword(entry);
         size_t keyword_pos = skeleton.find(keyword);
         if (keyword_pos == std::string::npos) {
           // Keyword not found, ignore.
@@ -777,11 +780,22 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   registry->RegisterListPref(prefs::kLookalikeWarningAllowlistDomains);
 }
 
+GURL GetUrlForLookalikeChecks(const GURL& url) {
+  if (url.SchemeIsBlob() || url.SchemeIsFileSystem()) {
+    const url::Origin origin = url::Origin::Create(url);
+    if (!origin.opaque()) {
+      return origin.GetURL();
+    }
+  }
+  return url;
+}
+
 std::string GetConsoleMessage(const GURL& lookalike_url,
                               bool is_new_heuristic) {
   const char* const kNewHeuristicMessage =
       "Future Chrome versions will show a warning on this domain name.\n";
-  return base::StrCat({"Chrome has determined that ", lookalike_url.host(),
+  return base::StrCat({"Chrome has determined that ",
+                       GetUrlForLookalikeChecks(lookalike_url).GetHost(),
                        " could be fake or fraudulent.\n\n",
                        is_new_heuristic ? kNewHeuristicMessage : "",
                        "If you believe this is shown in error please visit "
@@ -846,7 +860,7 @@ DomainInfo GetDomainInfo(const std::string& hostname) {
 }
 
 DomainInfo GetDomainInfo(const GURL& url) {
-  return GetDomainInfo(url.GetHost());
+  return GetDomainInfo(GetUrlForLookalikeChecks(url).GetHost());
 }
 
 std::string GetETLDPlusOne(const std::string& hostname) {
@@ -1000,6 +1014,31 @@ bool GetMatchingDomain(
   DCHECK(matched_domain);
   DCHECK(match_type);
 
+  // Track the highest-severity match found so far so that a weaker match (such
+  // as a Safety Tip or metrics-only match on the eTLD+1) cannot shadow a
+  // stronger match (such as a target-embedding interstitial on the full
+  // hostname). Ties keep the first match in heuristic order.
+  LookalikeActionType best_action = LookalikeActionType::kNone;
+  std::string best_matched_domain;
+  LookalikeUrlMatchType best_match_type = LookalikeUrlMatchType::kNone;
+
+  auto record_candidate = [&](std::string candidate_domain,
+                              LookalikeUrlMatchType candidate_type) {
+    // None of the heuristics prior to Combo Squatting depend on channel or
+    // config rollout, so their action type is fixed.
+    DCHECK_NE(candidate_type, LookalikeUrlMatchType::kComboSquatting);
+    DCHECK_NE(candidate_type,
+              LookalikeUrlMatchType::kComboSquattingSiteEngagement);
+    LookalikeActionType action = GetActionForMatchType(
+        /*config=*/nullptr, version_info::Channel::UNKNOWN,
+        /*etld_plus_one=*/std::string(), candidate_type);
+    if (action > best_action) {
+      best_action = action;
+      best_matched_domain = std::move(candidate_domain);
+      best_match_type = candidate_type;
+    }
+  };
+
   if (navigated_domain.idn_result.has_idn_component) {
     // If the navigated domain is IDN, check its skeleton against engaged sites
     // and top domains.
@@ -1020,44 +1059,59 @@ bool GetMatchingDomain(
       // At this point, navigated domain should not be a top domain.
       DCHECK_NE(navigated_domain.domain_and_registry,
                 navigated_domain.idn_result.matching_top_domain.domain);
-      *matched_domain = navigated_domain.idn_result.matching_top_domain.domain;
-      *match_type =
-          navigated_domain.idn_result.matching_top_domain.is_top_bucket
-              ? LookalikeUrlMatchType::kSkeletonMatchTop500
-              : LookalikeUrlMatchType::kSkeletonMatchTop5k;
-      return true;
+      if (navigated_domain.idn_result.matching_top_domain.is_top_bucket) {
+        *matched_domain =
+            navigated_domain.idn_result.matching_top_domain.domain;
+        *match_type = LookalikeUrlMatchType::kSkeletonMatchTop500;
+        return true;
+      }
+      record_candidate(navigated_domain.idn_result.matching_top_domain.domain,
+                       LookalikeUrlMatchType::kSkeletonMatchTop5k);
     }
   }
 
-  if (url_formatter::top_domains::IsEditDistanceCandidate(
+  if (best_action < LookalikeActionType::kShowSafetyTip &&
+      url_formatter::top_domains::IsEditDistanceCandidate(
           navigated_domain.domain_and_registry)) {
     // If we can't find an exact top domain or an engaged site, try to find an
     // engaged domain within an edit distance of one or a single character swap.
+    std::string similar_domain;
+    LookalikeUrlMatchType similar_match_type = LookalikeUrlMatchType::kNone;
     if (GetSimilarDomainFromEngagedSites(navigated_domain, engaged_sites,
-                                         in_target_allowlist, matched_domain,
-                                         match_type)) {
-      DCHECK_NE(navigated_domain.domain_and_registry, *matched_domain);
-      return true;
-    }
-
-    // Finally, try to find a top domain within an edit distance or character
-    // swap of one.
-    if (GetSimilarDomainFromTopBucket(navigated_domain, in_target_allowlist,
-                                      matched_domain, match_type)) {
-      DCHECK_NE(navigated_domain.domain_and_registry, *matched_domain);
-      DCHECK(!matched_domain->empty());
-      return true;
+                                         in_target_allowlist, &similar_domain,
+                                         &similar_match_type)) {
+      DCHECK_NE(navigated_domain.domain_and_registry, similar_domain);
+      record_candidate(std::move(similar_domain), similar_match_type);
+    } else if (GetSimilarDomainFromTopBucket(
+                   navigated_domain, in_target_allowlist, &similar_domain,
+                   &similar_match_type)) {
+      // Finally, try to find a top domain within an edit distance or character
+      // swap of one.
+      DCHECK_NE(navigated_domain.domain_and_registry, similar_domain);
+      DCHECK(!similar_domain.empty());
+      record_candidate(std::move(similar_domain), similar_match_type);
     }
   }
 
-  TargetEmbeddingType embedding_type =
-      GetTargetEmbeddingType(navigated_domain.hostname, engaged_sites,
-                             in_target_allowlist, config_proto, matched_domain);
+  std::string target_embedding_domain;
+  TargetEmbeddingType embedding_type = GetTargetEmbeddingType(
+      navigated_domain.hostname, engaged_sites, in_target_allowlist,
+      config_proto, &target_embedding_domain);
   if (embedding_type == TargetEmbeddingType::kSafetyTip) {
-    *match_type = LookalikeUrlMatchType::kTargetEmbeddingForSafetyTips;
-    return true;
+    record_candidate(std::move(target_embedding_domain),
+                     LookalikeUrlMatchType::kTargetEmbeddingForSafetyTips);
   } else if (embedding_type == TargetEmbeddingType::kInterstitial) {
-    *match_type = LookalikeUrlMatchType::kTargetEmbedding;
+    record_candidate(std::move(target_embedding_domain),
+                     LookalikeUrlMatchType::kTargetEmbedding);
+  }
+
+  // Combo Squatting's action depends on channel rollout (not available here)
+  // and can at most show a Safety Tip. Only check it if none of the previous
+  // heuristics matched, preserving precedence for earlier matches (including
+  // metrics-only ones).
+  if (best_action != LookalikeActionType::kNone) {
+    *matched_domain = std::move(best_matched_domain);
+    *match_type = best_match_type;
     return true;
   }
 
@@ -1318,12 +1372,13 @@ bool ShouldBlockBySpoofCheckResult(const DomainInfo& navigated_domain) {
 
 bool IsAllowedByEnterprisePolicy(const PrefService* pref_service,
                                  const GURL& url) {
+  const GURL check_url = GetUrlForLookalikeChecks(url);
   const base::ListValue& list =
       pref_service->GetList(prefs::kLookalikeWarningAllowlistDomains);
 
   for (const auto& domain_val : list) {
     const std::string& domain = domain_val.GetString();
-    if (url.DomainIs(domain)) {
+    if (check_url.DomainIs(domain)) {
       return true;
     }
   }
@@ -1471,6 +1526,10 @@ LookalikeActionType GetActionForMatchType(
     version_info::Channel channel,
     const std::string& etld_plus_one,
     LookalikeUrlMatchType match_type) {
+  // Note: `GetMatchingDomain()` calls this with `config=nullptr`,
+  // `channel=UNKNOWN`, and an empty `etld_plus_one` to rank pre-Combo-Squatting
+  // matches by severity. Any heuristic gated on `IsHeuristicEnabledForHostname`
+  // must be accounted for in `GetMatchingDomain()`.
   switch (match_type) {
     case LookalikeUrlMatchType::kEditDistance:
       // Edit distance is too noisy, just record metrics.
@@ -1556,8 +1615,9 @@ GURL GetSuggestedURL(LookalikeUrlMatchType match_type,
   // Drop everything but the parts of the origin.
   GURL::Replacements replace_host;
   replace_host.SetHostStr(suggested_domain);
-  GURL suggested_url =
-      navigated_url.ReplaceComponents(replace_host).GetWithEmptyPath();
+  GURL suggested_url = GetUrlForLookalikeChecks(navigated_url)
+                           .ReplaceComponents(replace_host)
+                           .GetWithEmptyPath();
 
   // Use https for top domain matches.
   // TODO(crbug.com/40755923): If the match is against an engaged site, use the

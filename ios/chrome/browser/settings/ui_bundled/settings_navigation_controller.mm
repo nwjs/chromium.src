@@ -48,7 +48,6 @@
 #import "ios/chrome/browser/settings/ui_bundled/notifications/notifications_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_details/password_details_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_details/password_details_coordinator_delegate.h"
-#import "ios/chrome/browser/settings/ui_bundled/password/password_details/password_details_table_view_controller.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_settings/password_settings_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_settings/password_settings_coordinator_delegate.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/passwords_coordinator.h"
@@ -66,7 +65,6 @@
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
-#import "ios/chrome/browser/shared/public/commands/browser_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/picture_in_picture_commands.h"
 #import "ios/chrome/browser/shared/public/commands/quick_delete_commands.h"
@@ -90,7 +88,6 @@ namespace {
 void ConfigureHandlers(id<SettingsRootViewControlling> controller,
                        CommandDispatcher* dispatcher) {
   controller.sceneHandler = HandlerForProtocol(dispatcher, SceneCommands);
-  controller.browserHandler = HandlerForProtocol(dispatcher, BrowserCommands);
   controller.settingsHandler = HandlerForProtocol(dispatcher, SettingsCommands);
   controller.snackbarHandler = HandlerForProtocol(dispatcher, SnackbarCommands);
 }
@@ -260,16 +257,12 @@ NSString* const kSettingsDoneButtonId = @"kSettingsDoneButtonId";
 }
 
 + (instancetype)
-           accountsControllerForBrowser:(Browser*)browser
-                     baseViewController:(UIViewController*)baseViewController
-                               delegate:
-                                   (id<SettingsNavigationControllerDelegate>)
-                                       delegate
-              closeSettingsOnAddAccount:(BOOL)closeSettingsOnAddAccount
-                      showSignoutButton:(BOOL)showSignoutButton
-                         showDoneButton:(BOOL)showDoneButton
-    signoutDismissalByParentCoordinator:
-        (BOOL)signoutDismissalByParentCoordinator {
+    accountsControllerForBrowser:(Browser*)browser
+                        delegate:
+                            (id<SettingsNavigationControllerDelegate>)delegate
+       closeSettingsOnAddAccount:(BOOL)closeSettingsOnAddAccount
+               showSignoutButton:(BOOL)showSignoutButton
+                  showDoneButton:(BOOL)showDoneButton {
   SettingsNavigationController* navigationController =
       [[SettingsNavigationController alloc]
           initWithRootViewController:nil
@@ -286,9 +279,6 @@ NSString* const kSettingsDoneButtonId = @"kSettingsDoneButtonId";
   navigationController.manageAccountsCoordinator.showSignoutButton =
       showSignoutButton;
   [navigationController.manageAccountsCoordinator start];
-  [baseViewController presentViewController:navigationController
-                                   animated:YES
-                                 completion:nil];
   return navigationController;
 }
 
@@ -1790,16 +1780,12 @@ NSString* const kSettingsDoneButtonId = @"kSettingsDoneButtonId";
   [self.notificationsCoordinator showTrackingPrice];
 }
 
-- (void)showAutofillSettings {
+- (void)showAutofillSettingsFromNotice {
   _autofillSettingsCoordinator = [[AutofillSettingsCoordinator alloc]
       initWithBaseNavigationController:self
                                browser:self.browser];
   _autofillSettingsCoordinator.delegate = self;
   [_autofillSettingsCoordinator start];
-}
-
-- (void)showAutofillSettingsFromNotice {
-  [self showAutofillSettings];
 }
 
 - (void)showSuggestionsFromGemini {

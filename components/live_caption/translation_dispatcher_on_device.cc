@@ -68,6 +68,27 @@ OnDeviceTranslationErrorReason ToOnDeviceTranslationErrorReason(
     case Error::kExceedsPendingTaskCountLimitation:
       return OnDeviceTranslationErrorReason::
           kCreateTranslatorExceedsPendingTaskCountLimitation;
+    case Error::kLibraryInstallFailed:
+      return OnDeviceTranslationErrorReason::
+          kCreateTranslatorLibraryInstallFailed;
+    case Error::kLanguagePackDownloadFailed:
+      return OnDeviceTranslationErrorReason::
+          kCreateTranslatorLanguagePackDownloadFailed;
+    case Error::kExceedsLanguagePackCountLimitation:
+      return OnDeviceTranslationErrorReason::
+          kCreateTranslatorExceedsLanguagePackCountLimitation;
+    case Error::kNotEnoughDiskSpace:
+      return OnDeviceTranslationErrorReason::
+          kCreateTranslatorNotEnoughDiskSpace;
+    case Error::kOffline:
+      return OnDeviceTranslationErrorReason::kCreateTranslatorOffline;
+    case Error::kDataSaverEnabled:
+      return OnDeviceTranslationErrorReason::kCreateTranslatorDataSaverEnabled;
+    case Error::kMeteredConnectionBlocked:
+      return OnDeviceTranslationErrorReason::
+          kCreateTranslatorMeteredConnectionBlocked;
+    case Error::kUnsupportedDevice:
+      return OnDeviceTranslationErrorReason::kCreateTranslatorUnsupportedDevice;
   }
   return OnDeviceTranslationErrorReason::kCreateTranslatorUnknownError;
 }
@@ -150,6 +171,29 @@ void TranslationDispatcherOnDevice::OnCanTranslate(
       ResetCreationAndNotifyFailure(
           std::move(callback), OnDeviceTranslationErrorReason::
                                    kCanTranslateExceedsServiceCountLimitation);
+      return;
+    case OnDeviceTranslationController::CanTranslateResult::
+        kNoUnsupportedDevice:
+      ResetCreationAndNotifyFailure(
+          std::move(callback),
+          OnDeviceTranslationErrorReason::kCanTranslateUnsupportedDevice);
+      return;
+    case OnDeviceTranslationController::CanTranslateResult::
+        kNoNotEnoughDiskSpace:
+      ResetCreationAndNotifyFailure(
+          std::move(callback),
+          OnDeviceTranslationErrorReason::kCanTranslateNotEnoughDiskSpace);
+      return;
+    case OnDeviceTranslationController::CanTranslateResult::kNoDataSaverEnabled:
+      ResetCreationAndNotifyFailure(
+          std::move(callback),
+          OnDeviceTranslationErrorReason::kCanTranslateDataSaverEnabled);
+      return;
+    case OnDeviceTranslationController::CanTranslateResult::
+        kNoMeteredConnectionBlocked:
+      ResetCreationAndNotifyFailure(std::move(callback),
+                                    OnDeviceTranslationErrorReason::
+                                        kCanTranslateMeteredConnectionBlocked);
       return;
   }
 }

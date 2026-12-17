@@ -15,7 +15,6 @@
 #include "chrome/browser/extensions/chrome_extension_web_contents_observer.h"
 #include "chrome/browser/extensions/tab_helper.h"
 #include "chrome/browser/glic/experimental_opt_in/glic_experimental_opt_in_controller.h"
-#include "chrome/browser/glic/experimental_opt_in/glic_experimental_opt_in_dialog_view.h"
 #include "chrome/browser/glic/experimental_opt_in/glic_experimental_opt_in_page_handler.h"
 #include "chrome/browser/glic/experimental_opt_in/glic_experimental_opt_in_util.h"
 #include "chrome/browser/glic/glic_pref_names.h"
@@ -227,9 +226,7 @@ class GlicExperimentalOptInTest
   }
 
   views::WebView* GetDialogWebView() {
-    GlicExperimentalOptInDialogView* dialog_view =
-        service()->opt_in_controller().GetDialogViewForTesting();
-    return dialog_view ? dialog_view->GetWebViewForTesting() : nullptr;
+    return service()->opt_in_controller().GetDialogWebViewForTesting();
   }
 
   content::WebContents* GetDialogWebContents() {
@@ -1052,6 +1049,71 @@ IN_PROC_BROWSER_TEST_F(GlicExperimentalOptInTest,
   service()->opt_in_controller().CloseDialog(false);
 }
 
+IN_PROC_BROWSER_TEST_F(GlicExperimentalOptInTest,
+                       AllowsNavigationToAccountsOrigin) {
+  service()->enabling().SetCompletedFre(glic::prefs::FreStatus::kIncomplete);
+  base::test::TestFuture<bool> opt_in_result;
+  views::Widget* widget =
+      ShowDialogAndWait(nullptr, opt_in_result.GetCallback());
+  ASSERT_TRUE(widget);
+
+  content::WebContents* dialog_contents = GetDialogWebContents();
+  ASSERT_TRUE(dialog_contents);
+  content::WebContents* guest_contents = WaitForGuestContents();
+  ASSERT_TRUE(guest_contents);
+
+  GURL initial_url = guest_contents->GetLastCommittedURL();
+  GURL accounts_url("https://accounts.google.com/FakeSAMLContinue");
+  {
+    content::TestNavigationObserver nav_observer(guest_contents);
+    ASSERT_TRUE(ExecJs(
+        guest_contents,
+        content::JsReplace("window.location.href = $1;", accounts_url.spec())));
+    nav_observer.Wait();
+    EXPECT_TRUE(nav_observer.last_navigation_succeeded());
+  }
+  EXPECT_EQ(guest_contents->GetLastCommittedURL(), accounts_url);
+
+  // Hash navigations on accounts.google.com must not accept or reject opt-in.
+  for (const char* hash : {"#continue", "#noThanks"}) {
+    ASSERT_TRUE(ExecJs(dialog_contents, content::JsReplace(
+                                            R"js(
+              window.__testHashCommit = new Promise(resolve => {
+                const wv = getWebview();
+                const onCommit = (e) => {
+                  if (e.isTopLevel && e.url.endsWith($1)) {
+                    wv.removeEventListener('loadcommit', onCommit);
+                    resolve(true);
+                  }
+                };
+                wv.addEventListener('loadcommit', onCommit);
+              });
+              true;
+            )js",
+                                            hash)));
+    ASSERT_TRUE(ExecJs(guest_contents,
+                       content::JsReplace("window.location.hash = $1;", hash)));
+    ASSERT_EQ(true, EvalJs(dialog_contents, "window.__testHashCommit"));
+  }
+
+  // Navigating back to the opt-in origin leaves the dialog open and `#continue`
+  // still accepts opt-in.
+  {
+    content::TestNavigationObserver nav_observer(guest_contents);
+    ASSERT_TRUE(ExecJs(
+        guest_contents,
+        content::JsReplace("window.location.href = $1;", initial_url.spec())));
+    nav_observer.Wait();
+    EXPECT_TRUE(nav_observer.last_navigation_succeeded());
+  }
+  EXPECT_FALSE(opt_in_result.IsReady());
+
+  views::test::WidgetDestroyedWaiter waiter(widget);
+  ASSERT_TRUE(ExecJs(guest_contents, "window.location.hash = '#continue';"));
+  waiter.Wait();
+  EXPECT_TRUE(opt_in_result.Get());
+}
+
 IN_PROC_BROWSER_TEST_F(GlicExperimentalOptInOfflineTest,
                        OfflinePageLoadFailureAndDismissal) {
   base::test::TestFuture<bool> opt_in_result;
@@ -1259,19 +1321,15 @@ IN_PROC_BROWSER_TEST_F(GlicExperimentalOptInTest,
   views::Widget* widget = ShowDialogAndWait();
   ASSERT_TRUE(widget);
 
-  GlicExperimentalOptInDialogView* dialog_view =
-      service()->opt_in_controller().GetDialogViewForTesting();
-  ASSERT_TRUE(dialog_view);
+  views::WebView* web_view = GetDialogWebView();
+  ASSERT_TRUE(web_view);
 
   EXPECT_EQ(widget->widget_delegate()->GetAccessibleWindowTitle(),
             l10n_util::GetStringUTF16(IDS_GLIC_EXPERIMENTAL_OPT_IN_TITLE));
-  EXPECT_EQ(widget->widget_delegate()->GetInitiallyFocusedView(),
-            dialog_view->GetWebViewForTesting());
+  EXPECT_EQ(widget->widget_delegate()->GetInitiallyFocusedView(), web_view);
 
-  ASSERT_TRUE(content::WaitForLoadStop(
-      dialog_view->GetWebViewForTesting()->GetWebContents()));
-  EXPECT_EQ(widget->GetFocusManager()->GetFocusedView(),
-            dialog_view->GetWebViewForTesting());
+  ASSERT_TRUE(content::WaitForLoadStop(web_view->GetWebContents()));
+  EXPECT_EQ(widget->GetFocusManager()->GetFocusedView(), web_view);
 
   service()->opt_in_controller().CloseDialog(false);
 }
@@ -1289,13 +1347,11 @@ IN_PROC_BROWSER_TEST_F(GlicExperimentalOptInA11yFixDisabledTest,
   views::Widget* widget = ShowDialogAndWait();
   ASSERT_TRUE(widget);
 
-  GlicExperimentalOptInDialogView* dialog_view =
-      service()->opt_in_controller().GetDialogViewForTesting();
-  ASSERT_TRUE(dialog_view);
+  views::WebView* web_view = GetDialogWebView();
+  ASSERT_TRUE(web_view);
 
   EXPECT_EQ(widget->widget_delegate()->GetInitiallyFocusedView(), nullptr);
-  EXPECT_NE(widget->GetFocusManager()->GetFocusedView(),
-            dialog_view->GetWebViewForTesting());
+  EXPECT_NE(widget->GetFocusManager()->GetFocusedView(), web_view);
 
   service()->opt_in_controller().CloseDialog(false);
 }

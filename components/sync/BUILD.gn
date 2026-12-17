@@ -62,8 +62,6 @@ static_library("test_support") {
     "test/fake_server_network_resources.h",
     "test/fake_server_nigori_helper.cc",
     "test/fake_server_nigori_helper.h",
-    "test/fake_server_sync_invalidation_sender.cc",
-    "test/fake_server_sync_invalidation_sender.h",
     "test/fake_server_verifier.cc",
     "test/fake_server_verifier.h",
     "test/fake_sync_change_processor.cc",
@@ -74,6 +72,8 @@ static_library("test_support") {
     "test/fake_sync_engine.h",
     "test/fake_sync_engine_factory.cc",
     "test/fake_sync_engine_factory.h",
+    "test/fake_sync_invalidation_sender.cc",
+    "test/fake_sync_invalidation_sender.h",
     "test/fake_sync_manager.cc",
     "test/fake_sync_manager.h",
     "test/fake_sync_scheduler.cc",
@@ -147,6 +147,8 @@ static_library("test_support") {
     ":sync",
     "//base",
     "//components/gcm_driver",
+    "//components/gcm_driver:test_support",
+    "//components/gcm_driver/instance_id:test_support",
     "//components/sync/invalidations",
     "//components/sync_preferences:test_support",
     "//components/trusted_vault:test_support",
@@ -161,8 +163,6 @@ static_library("test_support") {
     "//base",
     "//base/test:test_support",
     "//components/bookmarks/browser",
-    "//components/gcm_driver:test_support",
-    "//components/gcm_driver/instance_id:test_support",
     "//components/os_crypt/browser:test_support",
     "//components/pref_registry",
     "//components/prefs:test_support",
@@ -181,6 +181,25 @@ static_library("test_support") {
     "//ui/gfx",
     "//url",
   ]
+
+  if (is_android) {
+    sources += [
+      "test/fake_sync_invalidation_sender_android.cc",
+      "test/fake_sync_invalidation_sender_android.h",
+    ]
+  } else {
+    sources += [
+      "test/fake_gcm_server_sync_invalidation_sender.cc",
+      "test/fake_gcm_server_sync_invalidation_sender.h",
+    ]
+  }
+
+  if (is_ios) {
+    sources += [
+      "test/fake_gcm_driver_sync_invalidation_sender.cc",
+      "test/fake_gcm_driver_sync_invalidation_sender.h",
+    ]
+  }
 }
 
 source_set("unit_tests") {
@@ -254,6 +273,7 @@ source_set("unit_tests") {
     "nigori/nigori_storage_impl_unittest.cc",
     "nigori/nigori_sync_bridge_impl_unittest.cc",
     "nigori/sync_encryption_handler_observer_list_unittest.cc",
+    "protocol/attachment_metadata_unittest.cc",
     "protocol/collaboration_metadata_unittest.cc",
     "protocol/entity_data_unittest.cc",
     "protocol/proto_enum_conversions_unittest.cc",

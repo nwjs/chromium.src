@@ -16,7 +16,6 @@
 #include "base/memory/raw_ptr.h"
 #include "base/observer_list.h"
 #include "base/path_service.h"
-#include "base/rand_util.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/task_traits.h"
@@ -114,6 +113,13 @@ constexpr char kTestOTRProfileIDPrefix[] = "Test::OTR";
 
 #if BUILDFLAG(IS_CHROMEOS)
 constexpr char kCaptivePortalOTRProfileIDPrefix[] = "CaptivePortal::Signin";
+#elif BUILDFLAG(IS_ANDROID)
+constexpr char kIncognitoCctOTRProfileIDPrefix[] = "CCT:Incognito";
+
+bool IsIncognitoCctProfileId(const std::string& profile_id) {
+  return base::StartsWith(profile_id, kIncognitoCctOTRProfileIDPrefix,
+                          base::CompareCase::SENSITIVE);
+}
 #endif
 
 using perfetto::protos::pbzero::ChromeTrackEvent;
@@ -201,6 +207,15 @@ std::ostream& operator<<(std::ostream& out,
 }
 
 #if BUILDFLAG(IS_ANDROID)
+bool Profile::OTRProfileID::IsIncognitoCct() const {
+  return IsIncognitoCctProfileId(profile_id_);
+}
+
+// static
+Profile::OTRProfileID Profile::OTRProfileID::CreateUniqueForIncognitoCct() {
+  return CreateUnique(kIncognitoCctOTRProfileIDPrefix);
+}
+
 base::android::ScopedJavaLocalRef<jobject>
 Profile::OTRProfileID::ConvertToJavaOTRProfileID(JNIEnv* env) const {
   return Java_OtrProfileId_Constructor(env, profile_id_);
@@ -229,6 +244,16 @@ static base::android::ScopedJavaLocalRef<jobject> JNI_OtrProfileId_GetPrimaryId(
   return Profile::OTRProfileID::PrimaryID().ConvertToJavaOTRProfileID(env);
 }
 
+static jni_zero::ScopedJavaLocalRef<jobject>
+JNI_OtrProfileId_CreateUniqueIncognitoCctId(JNIEnv* env) {
+  return Profile::OTRProfileID::CreateUniqueForIncognitoCct()
+      .ConvertToJavaOTRProfileID(env);
+}
+
+static bool JNI_OtrProfileId_IsIncognitoCctId(const std::string& profile_id) {
+  return IsIncognitoCctProfileId(profile_id);
+}
+
 // static
 Profile::OTRProfileID Profile::OTRProfileID::Deserialize(
     const std::string& value) {
@@ -244,19 +269,16 @@ std::string Profile::OTRProfileID::Serialize() const {
 }
 #endif  // BUILDFLAG(IS_ANDROID)
 
-Profile::Profile(const OTRProfileID* otr_profile_id)
+Profile::Profile(const base::FilePath& path, const OTRProfileID* otr_profile_id)
     : otr_profile_id_(otr_profile_id ? std::make_optional(*otr_profile_id)
-                                     : std::nullopt) {
+                                     : std::nullopt),
+      path_(path) {
 #if DCHECK_IS_ON()
   base::AutoLock lock(GetProfileInstancesLock());
   GetProfileInstances().insert(this);
 #endif  // DCHECK_IS_ON()
 
   BrowserContextDependencyManager::GetInstance()->MarkBrowserContextLive(this);
-
-#if BUILDFLAG(IS_ANDROID)
-  InitJavaObject();
-#endif
 }
 
 Profile::~Profile() {
@@ -304,6 +326,10 @@ void Profile::AddObserver(ProfileObserver* observer) {
 
 void Profile::RemoveObserver(ProfileObserver* observer) {
   observers_.RemoveObserver(observer);
+}
+
+base::FilePath Profile::GetPath() const {
+  return path_;
 }
 
 base::FilePath Profile::GetBaseName() const {
@@ -425,6 +451,15 @@ bool Profile::IsRegularProfile() const {
 bool Profile::IsIncognitoProfile() const {
   return profile_metrics::GetBrowserProfileType(this) ==
          profile_metrics::BrowserProfileType::kIncognito;
+}
+
+bool Profile::IsIncognitoBranded() const {
+#if BUILDFLAG(IS_ANDROID)
+  if (otr_profile_id_ && otr_profile_id_->IsIncognitoCct()) {
+    return true;
+  }
+#endif
+  return IsIncognitoProfile();
 }
 
 bool Profile::IsEnterpriseIsolatedModeProfile() const {
@@ -639,19 +674,6 @@ variations::VariationsClient* Profile::GetVariationsClient() {
 
 base::WeakPtr<Profile> Profile::GetWeakPtr() {
   return weak_factory_.GetWeakPtr();
-}
-
-uint64_t Profile::GetLomProfileId() {
-  PrefService* prefs = GetPrefs();
-  CHECK(prefs);
-  uint64_t id = prefs->GetUint64(prefs::kLomProfileId);
-  if (id == 0u) {
-    while (id == 0u) {
-      id = base::RandUint64();
-    }
-    prefs->SetUint64(prefs::kLomProfileId, id);
-  }
-  return id;
 }
 
 std::string Profile::ToDebugString() const {

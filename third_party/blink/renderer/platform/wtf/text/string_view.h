@@ -125,14 +125,12 @@ class WTF_EXPORT StringView {
   // From a non-null StringImpl.
   StringView(const StringImpl& impl)
       : impl_(const_cast<StringImpl*>(&impl)),
-        bytes_(impl.RawByteSpan().data()),
+        bytes_(impl.Bytes()),
         length_(impl.length()) {}
 
   // From a non-null StringImpl, avoids the null check.
   StringView(StringImpl& impl)
-      : impl_(&impl),
-        bytes_(impl.RawByteSpan().data()),
-        length_(impl.length()) {}
+      : impl_(&impl), bytes_(impl.Bytes()), length_(impl.length()) {}
   StringView(StringImpl&, size_type offset);
   StringView(StringImpl&, size_type offset, size_type length);
 
@@ -153,20 +151,38 @@ class WTF_EXPORT StringView {
   // NOLINTNEXTLINE(google-explicit-constructor)
   inline StringView(const AtomicString& string LIFETIME_BOUND);
 
-  // From a literal string or LChar buffer:
+  // Creates a StringView from an LChar buffer.
   explicit StringView(base::span<const LChar> chars)
-      : impl_(StringImpl::empty_),
+      : impl_(const_cast<StringImpl*>(&StringImpl::g_global_empty)),
         bytes_(chars.data()),
         length_(base::checked_cast<size_type>(chars.size())) {}
+
+  // Creates a StringView from a string literal.
+  template <typename CharType,
+            size_t kLength,
+            typename = std::enable_if_t<std::is_same_v<CharType, const char>>>
   // NOLINTNEXTLINE(google-explicit-constructor)
-  StringView(const char* chars)
-      : impl_(StringImpl::empty_),
+  StringView(CharType (&chars)[kLength])
+      : impl_(const_cast<StringImpl*>(&StringImpl::g_global_empty)),
         bytes_(chars),
-        length_(chars ? base::checked_cast<size_type>(strlen(chars)) : 0) {}
+        length_(static_cast<size_type>(strlen(chars))) {
+    static_assert(kLength == 0 ||
+                  base::IsValueInRangeForNumericType<size_type>(kLength - 1));
+  }
+
+  // Creates a StringView from a c-style string.
+  template <typename T,
+            typename = std::enable_if_t<
+                std::is_convertible_v<const T&, const char*> &&
+                !(std::is_bounded_array_v<T> &&
+                  std::is_same_v<std::remove_extent_t<T>, const char>)>>
+  // NOLINTNEXTLINE(google-explicit-constructor)
+  ALWAYS_INLINE StringView(const T& chars)
+      : StringView(static_cast<const char*>(chars), FromCStringTag{}) {}
 
   // From a wide literal string or UChar buffer.
   explicit StringView(base::span<const UChar> chars)
-      : impl_(StringImpl::empty16_bit_),
+      : impl_(const_cast<StringImpl*>(&StringImpl::g_global_empty16_bit)),
         bytes_(chars.data()),
         length_(base::checked_cast<size_type>(chars.size())) {}
   template <size_t kLength>
@@ -308,7 +324,7 @@ class WTF_EXPORT StringView {
     // If this StringView is backed by a StringImpl, and was constructed
     // with a zero offset and the same length we can just access the impl
     // directly since this == StringView(m_impl).
-    if (impl_->RawByteSpan().data() == Bytes() && length_ == impl_->length()) {
+    if (impl_->Bytes() == Bytes() && length_ == impl_->length()) {
       return GetPtr(impl_);
     }
     return nullptr;
@@ -318,7 +334,7 @@ class WTF_EXPORT StringView {
   // backing StringImpl (starts at the beginning of the impl's buffer but may be
   // shorter than the whole impl). Returns that StringImpl on success.
   StringImpl* SharedSubImpl() const {
-    if (impl_->RawByteSpan().data() == Bytes()) {
+    if (impl_->Bytes() == Bytes()) {
       return GetPtr(impl_);
     }
     return nullptr;
@@ -441,6 +457,9 @@ class WTF_EXPORT StringView {
   [[nodiscard]] String EncodeForDebugging() const;
 
  private:
+  struct FromCStringTag {};
+  NOINLINE StringView(const char* chars, FromCStringTag);
+
   void Set(const StringImpl&, size_type offset);
   void Set(const StringImpl&, size_type offset, size_type length);
 
@@ -492,7 +511,7 @@ inline StringView::StringView(const StringImpl* impl) {
   }
   impl_ = const_cast<StringImpl*>(impl);
   length_ = impl->length();
-  bytes_ = impl->RawByteSpan().data();
+  bytes_ = impl->Bytes();
 }
 
 inline StringView::StringView(const StringImpl* impl, size_type offset) {
@@ -518,7 +537,8 @@ inline StringView::StringView(StringImpl& impl,
 inline void StringView::Clear() {
   length_ = 0;
   bytes_ = nullptr;
-  impl_ = StringImpl::empty_;  // mark as 8 bit.
+  // Mark as 8 bit.
+  impl_ = const_cast<StringImpl*>(&StringImpl::g_global_empty);
 }
 
 inline void StringView::Set(const StringImpl& impl, size_type offset) {

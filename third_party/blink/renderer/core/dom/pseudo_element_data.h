@@ -5,6 +5,8 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_DOM_PSEUDO_ELEMENT_DATA_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_DOM_PSEUDO_ELEMENT_DATA_H_
 
+#include <utility>
+
 #include "base/notreached.h"
 #include "build/build_config.h"
 #include "third_party/blink/renderer/core/dom/column_pseudo_element.h"
@@ -12,7 +14,9 @@
 #include "third_party/blink/renderer/core/dom/node_rare_data_field.h"
 #include "third_party/blink/renderer/core/dom/transition_pseudo_element_data.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/wtf/text/atomic_string_hash.h"
 
 namespace blink {
 
@@ -31,10 +35,10 @@ class PseudoElementData final : public GarbageCollected<PseudoElementData>,
       const AtomicString& pseudo_argument = g_null_atom) const;
 
   bool HasScrollButtonOrMarkerGroupPseudos() const;
+  bool HasAXIncludedPseudos() const;
 
   using PseudoElementVector = HeapVector<Member<PseudoElement>, 2>;
   PseudoElementVector GetPseudoElements() const;
-
   const ColumnPseudoElementsVector* GetColumnPseudoElements() const {
     return column_pseudo_elements_;
   }
@@ -99,10 +103,10 @@ class PseudoElementData final : public GarbageCollected<PseudoElementData>,
     visitor->Trace(generated_scroll_button_inline_end_);
     visitor->Trace(generated_scroll_button_block_end_);
     visitor->Trace(backdrop_);
-    visitor->Trace(overscroll_backdrop_);
     visitor->Trace(skeleton_);
     visitor->Trace(transition_data_);
     visitor->Trace(column_pseudo_elements_);
+    visitor->Trace(highlight_pseudo_elements_);
     NodeRareDataField::Trace(visitor);
   }
 
@@ -124,7 +128,6 @@ class PseudoElementData final : public GarbageCollected<PseudoElementData>,
   Member<PseudoElement> generated_scroll_button_inline_end_;
   Member<PseudoElement> generated_scroll_button_block_end_;
   Member<PseudoElement> backdrop_;
-  Member<PseudoElement> overscroll_backdrop_;
   Member<PseudoElement> skeleton_;
 
   Member<TransitionPseudoElementData> transition_data_;
@@ -134,21 +137,27 @@ class PseudoElementData final : public GarbageCollected<PseudoElementData>,
   // no Element for column (fragmentainer), and they should appear somewhere for
   // focus and a11y.
   Member<ColumnPseudoElementsVector> column_pseudo_elements_;
+
+  using HighlightPseudoElementMap =
+      GCedHeapHashMap<std::pair<PseudoId, AtomicString>, Member<PseudoElement>>;
+  // Shared ownership does not make highlights pseudo-tree children.
+  Member<HighlightPseudoElementMap> highlight_pseudo_elements_;
 };
 
 inline bool PseudoElementData::HasPseudoElements() const {
   return generated_check_ || generated_before_ || generated_after_ ||
          generated_expand_icon_ || generated_picker_icon_ ||
          generated_interest_button_ || generated_marker_ || backdrop_ ||
-         overscroll_backdrop_ || skeleton_ || generated_first_letter_ ||
-         transition_data_ || generated_overscroll_area_parent_ ||
+         skeleton_ || generated_first_letter_ || transition_data_ ||
+         generated_overscroll_area_parent_ ||
          generated_scroll_marker_group_before_ ||
          generated_scroll_marker_group_after_ || generated_scroll_marker_ ||
          generated_scroll_button_block_start_ ||
          generated_scroll_button_inline_start_ ||
          generated_scroll_button_inline_end_ ||
          generated_scroll_button_block_end_ ||
-         (column_pseudo_elements_ && !column_pseudo_elements_->empty());
+         (column_pseudo_elements_ && !column_pseudo_elements_->empty()) ||
+         (highlight_pseudo_elements_ && !highlight_pseudo_elements_->empty());
 }
 
 inline void PseudoElementData::ClearPseudoElements() {
@@ -160,7 +169,6 @@ inline void PseudoElementData::ClearPseudoElements() {
   SetPseudoElement(kPseudoIdInterestButton, nullptr);
   SetPseudoElement(kPseudoIdMarker, nullptr);
   SetPseudoElement(kPseudoIdBackdrop, nullptr);
-  SetPseudoElement(kPseudoIdOverscrollBackdrop, nullptr);
   SetPseudoElement(kPseudoIdFirstLetter, nullptr);
   SetPseudoElement(kPseudoIdScrollMarkerGroupBefore, nullptr);
   SetPseudoElement(kPseudoIdScrollMarkerGroupAfter, nullptr);
@@ -179,6 +187,13 @@ inline void PseudoElementData::ClearPseudoElements() {
   if (TransitionPseudoElementData* transition_data =
           transition_data_.Release()) {
     transition_data->ClearPseudoElements();
+  }
+  if (HighlightPseudoElementMap* highlights =
+          highlight_pseudo_elements_.Release()) {
+    for (auto& entry : *highlights) {
+      entry.value->Dispose();
+    }
+    highlights->clear();
   }
 }
 
@@ -252,10 +267,6 @@ inline void PseudoElementData::SetPseudoElement(
       previous_element = backdrop_;
       backdrop_ = element;
       break;
-    case kPseudoIdOverscrollBackdrop:
-      previous_element = overscroll_backdrop_;
-      overscroll_backdrop_ = element;
-      break;
     case kPseudoIdSkeleton:
       previous_element = skeleton_;
       skeleton_ = element;
@@ -264,6 +275,27 @@ inline void PseudoElementData::SetPseudoElement(
       previous_element = generated_first_letter_;
       generated_first_letter_ = element;
       break;
+    case kPseudoIdSelection:
+    case kPseudoIdSearchText:
+    case kPseudoIdTargetText:
+    case kPseudoIdHighlight:
+    case kPseudoIdSpellingError:
+    case kPseudoIdGrammarError: {
+      previous_element = GetPseudoElement(pseudo_id, pseudo_argument);
+      // Built-in highlights have a null argument, which cannot be hashed.
+      auto key = std::pair(
+          pseudo_id, pseudo_argument.IsNull() ? g_empty_atom : pseudo_argument);
+      if (element) {
+        if (!highlight_pseudo_elements_) {
+          highlight_pseudo_elements_ =
+              MakeGarbageCollected<HighlightPseudoElementMap>();
+        }
+        highlight_pseudo_elements_->Set(key, element);
+      } else if (highlight_pseudo_elements_) {
+        highlight_pseudo_elements_->erase(key);
+      }
+      break;
+    }
     case kPseudoIdViewTransition:
     case kPseudoIdViewTransitionGroup:
     case kPseudoIdViewTransitionGroupChildren:
@@ -343,9 +375,6 @@ inline PseudoElement* PseudoElementData::GetPseudoElement(
   if (kPseudoIdBackdrop == pseudo_id) {
     return backdrop_.Get();
   }
-  if (kPseudoIdOverscrollBackdrop == pseudo_id) {
-    return overscroll_backdrop_.Get();
-  }
   if (kPseudoIdSkeleton == pseudo_id) {
     return backdrop_.Get();
   }
@@ -356,6 +385,11 @@ inline PseudoElement* PseudoElementData::GetPseudoElement(
     return transition_data_
                ? transition_data_->GetPseudoElement(pseudo_id, pseudo_argument)
                : nullptr;
+  }
+  if (IsHighlightPseudoElement(pseudo_id) && highlight_pseudo_elements_) {
+    auto it = highlight_pseudo_elements_->find(std::pair(
+        pseudo_id, pseudo_argument.IsNull() ? g_empty_atom : pseudo_argument));
+    return it == highlight_pseudo_elements_->end() ? nullptr : it->value.Get();
   }
   return nullptr;
 }
@@ -369,6 +403,11 @@ inline bool PseudoElementData::HasScrollButtonOrMarkerGroupPseudos() const {
          generated_scroll_button_inline_start_ ||
          generated_scroll_button_inline_end_ ||
          generated_scroll_button_block_end_;
+}
+
+inline bool PseudoElementData::HasAXIncludedPseudos() const {
+  return generated_before_ || generated_after_ || generated_marker_ ||
+         generated_scroll_marker_ || HasScrollButtonOrMarkerGroupPseudos();
 }
 
 inline PseudoElementData::PseudoElementVector
@@ -393,9 +432,6 @@ PseudoElementData::GetPseudoElements() const {
     result.push_back(generated_first_letter_);
   if (backdrop_)
     result.push_back(backdrop_);
-  if (overscroll_backdrop_) {
-    result.push_back(overscroll_backdrop_);
-  }
   if (skeleton_) {
     result.push_back(skeleton_);
   }
@@ -424,6 +460,9 @@ PseudoElementData::GetPseudoElements() const {
   }
   if (column_pseudo_elements_) {
     result.append_range(*column_pseudo_elements_);
+  }
+  if (highlight_pseudo_elements_) {
+    result.append_range(highlight_pseudo_elements_->Values());
   }
   DCHECK(result.empty() || HasPseudoElements());
   return result;

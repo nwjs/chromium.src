@@ -31,6 +31,15 @@ inline constexpr char kKeyLoginEvent[] = "loginEvent";
 inline constexpr char kKeyPasswordBreachEvent[] = "passwordBreachEvent";
 inline constexpr char kKeySaasUsageEvent[] = "saasUsageEvent";
 inline constexpr char kKeyBrowserLaunchEvent[] = "browserLaunchEvent";
+inline constexpr char kKeyPolicyValidationReportEvent[] =
+    "policyValidationReportEvent";
+inline constexpr char kKeyExtensionAppInstallEvent[] =
+    "extensionAppInstallEvent";
+inline constexpr char kKeyReportingRecordEvent[] = "reportingRecordEvent";
+inline constexpr char kKeyContentTransferEvent[] = "contentTransferEvent";
+inline constexpr char kKeyUrlNavigationEvent[] = "urlNavigationEvent";
+inline constexpr char kKeySuspiciousUrlEvent[] = "suspiciousUrlEvent";
+inline constexpr char kKeyBrowserHistogramEvent[] = "browserHistogramEvent";
 
 inline constexpr char kEnterpriseWarnedSeenThreatType[] =
     "ENTERPRISE_WARNED_SEEN";
@@ -134,6 +143,14 @@ inline constexpr char kBrowserLaunchUmaMetricName[] =
     "Enterprise.ReportingEvent.BrowserLaunch.";
 inline constexpr char kUnknownUmaMetricName[] =
     "Enterprise.ReportingEvent.Unknown.";
+
+// Pref that maps to the "EnterpriseRealTimeUrlCheckMode" policy.
+// The "safebrowsing" prefix is kept for backward compatibility as this constant
+// used to be in a SB file.
+inline constexpr char kEnterpriseRealTimeUrlCheckMode[] =
+    "safebrowsing.enterprise_real_time_url_check_mode";
+inline constexpr char kEnterpriseRealTimeUrlCheckScope[] =
+    "safebrowsing.enterprise_real_time_url_check_scope";
 
 enum EnterpriseRealTimeUrlCheckMode : int {
   REAL_TIME_CHECK_DISABLED = 0,

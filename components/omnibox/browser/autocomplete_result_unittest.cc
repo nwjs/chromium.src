@@ -1226,6 +1226,77 @@ TEST_F(AutocompleteResultTest, SortAndCullDedupesOnlyMatchesThatActTheSame) {
   }
 }
 
+TEST_F(AutocompleteResultTest, SortAndCullDedupeComposeboxAimIgnoresAimUdm) {
+  auto create_matches = [&]() {
+    TestData data[] = {
+        {0, 1, 1300, true},
+        {1, 1, 1200, true},
+        {2, 1, 1100, true},
+        {3, 1, 1000, true},
+    };
+    ACMatches matches;
+    PopulateAutocompleteMatches(data, &matches);
+    for (AutocompleteMatch& match : matches) {
+      match.destination_url = GURL("http://www.foo.com/s?q=foo");
+    }
+    // `matches[0]` is a local verbatim match with no `udm`.
+    matches[0].type = AutocompleteMatchType::kSearchWhatYouTyped;
+    // `matches[1]` is a remote AIM echo with `udm=50`.
+    matches[1].type = AutocompleteMatchType::kSearchSuggest;
+    (*matches[1]
+          .suggest_template.emplace()
+          .mutable_default_search_parameters())["udm"] = "50";
+    // `matches[2]` has a different `udm` (not 50).
+    (*matches[2]
+          .suggest_template.emplace()
+          .mutable_default_search_parameters())["udm"] = "28";
+    // `matches[3]` has a fusebox action.
+    matches[3]
+        .suggest_template.emplace()
+        .mutable_fusebox_action()
+        ->set_preselected_tool(omnibox::TOOL_MODE_IMAGE_GEN);
+    return matches;
+  };
+
+  auto sort_and_cull = [&](bool will_fulfill_in_aim) {
+    AutocompleteInput input(u"foo", metrics::OmniboxEventProto::NTP_COMPOSEBOX,
+                            TestSchemeClassifier());
+    omnibox::InputState input_state;
+    input_state.will_fulfill_in_aim = will_fulfill_in_aim;
+    input.set_input_state(input_state);
+    AutocompleteResult result;
+    result.AppendMatches(create_matches());
+    result.SortAndCull(input, &template_url_service(),
+                       triggered_feature_service(), /*is_lens_active=*/false,
+                       /*can_show_contextual_suggestions=*/false,
+                       /*mia_enabled=*/false, /*is_incognito=*/false);
+    return result;
+  };
+
+  // In Composebox AI Mode, `udm=50` dedupes with the local verbatim match,
+  // while other `udm` values and fusebox actions stay distinct.
+  {
+    AutocompleteResult result = sort_and_cull(/*will_fulfill_in_aim=*/true);
+    ASSERT_EQ(3U, result.size());
+    EXPECT_EQ(1300, result.match_at(0)->relevance);
+    EXPECT_EQ(AutocompleteMatchType::kSearchWhatYouTyped,
+              result.match_at(0)->type);
+    EXPECT_EQ(1100, result.match_at(1)->relevance);
+    EXPECT_EQ(1000, result.match_at(2)->relevance);
+  }
+
+  // In Composebox SRP Mode (`will_fulfill_in_aim = false`), `udm=50` stays
+  // distinct from the plain verbatim match.
+  {
+    AutocompleteResult result = sort_and_cull(/*will_fulfill_in_aim=*/false);
+    ASSERT_EQ(4U, result.size());
+    EXPECT_EQ(1300, result.match_at(0)->relevance);
+    EXPECT_EQ(1200, result.match_at(1)->relevance);
+    EXPECT_EQ(1100, result.match_at(2)->relevance);
+    EXPECT_EQ(1000, result.match_at(3)->relevance);
+  }
+}
+
 TEST_F(AutocompleteResultTest, SortAndCullSearchTermsInFragment) {
   TemplateURLData url_data;
   url_data.SetShortName(u"unittest");
@@ -3024,17 +3095,14 @@ TEST_F(AutocompleteResultTest, Desktop_MostVisitedSitesGrouping) {
 
 void VerifyTriggeredFeatures(
     OmniboxTriggeredFeatureService* triggered_feature_service,
-    std::vector<OmniboxTriggeredFeatureService::Feature>
-        expected_triggered_features) {
+    OmniboxTriggeredFeatureService::Features expected_triggered_features) {
   OmniboxTriggeredFeatureService::Features features_triggered;
   OmniboxTriggeredFeatureService::Features features_triggered_in_session;
   triggered_feature_service->RecordToLogs(&features_triggered,
                                           &features_triggered_in_session);
   triggered_feature_service->ResetSession();
-  EXPECT_THAT(features_triggered,
-              testing::UnorderedElementsAreArray(expected_triggered_features));
-  EXPECT_THAT(features_triggered_in_session,
-              testing::UnorderedElementsAreArray(expected_triggered_features));
+  EXPECT_EQ(features_triggered, expected_triggered_features);
+  EXPECT_EQ(features_triggered_in_session, expected_triggered_features);
 }
 
 // NOTE: The tests below verify the behavior with the Grouping Framework for ZPS
@@ -3389,6 +3457,40 @@ TEST_F(AutocompleteResultTest, SplitActionsToSuggestions) {
 }
 
 #endif  // !(BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS))
+
+#if (!BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)) || \
+    BUILDFLAG(IS_DESKTOP_ANDROID)
+// The NTP composebox is the same WebUI on all desktop platforms, desktop
+// Android included, so its zero-prefix suggestions are grouped the same way,
+// e.g. rich image actions are kept.
+TEST_F(AutocompleteResultTest, Desktop_NtpComposeboxZpsKeepsRichImageActions) {
+  const auto group = omnibox::GROUP_RICH_IMAGE_ACTION;
+  omnibox::GroupConfigMap suggestion_groups_map;
+  suggestion_groups_map[group];
+
+  AutocompleteInput zps_input(u"", metrics::OmniboxEventProto::NTP_COMPOSEBOX,
+                              TestSchemeClassifier());
+  zps_input.set_focus_type(metrics::OmniboxFocusType::INTERACTION_FOCUS);
+
+  const TestData data[] = {
+      {0, 1, 500, false, {}, AutocompleteMatchType::kSearchSuggest, group},
+      {1, 1, 490, false, {}, AutocompleteMatchType::kSearchSuggest, group},
+      {2, 1, 480, false, {}, AutocompleteMatchType::kSearchSuggest, group},
+  };
+  ACMatches matches;
+  PopulateAutocompleteMatches(data, &matches);
+
+  AutocompleteResult result;
+  result.MergeSuggestionGroupsMap(suggestion_groups_map);
+  result.AppendMatches(matches);
+  result.SortAndCull(zps_input, &template_url_service(),
+                     triggered_feature_service(), /*is_lens_active=*/false,
+                     /*can_show_contextual_suggestions=*/false,
+                     /*mia_enabled=*/false, /*is_incognito=*/false);
+
+  AssertResultMatches(result, data);
+}
+#endif
 
 TEST_F(AutocompleteResultTest, BadDestinationUrls) {
   AutocompleteMatch empty_url_match;

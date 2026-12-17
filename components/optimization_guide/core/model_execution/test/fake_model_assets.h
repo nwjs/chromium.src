@@ -28,9 +28,15 @@ class FakeBaseModelAsset {
     uint32_t cache_weight = 0;
     uint32_t encoder_cache_weight = 0;
     uint32_t adapter_cache_weight = 0;
+    uint32_t mtp_drafter_cache_weight = 0;
     // Using C string to avoid manual ctor of non-trivial types for test-only
     // purposes, otherwise non-aggregate initializer for struct is disallowed.
     const char* shader_cache_data = "";
+    const char* mtp_drafter_shader_cache_data = "";
+    // Fingerprint written alongside the weight caches above. Must match the
+    // fingerprint of the model recipe for the caches to be used, see
+    // `GetWeightCacheFingerprint()`.
+    const char* weight_cache_fingerprint = nullptr;
   };
   FakeBaseModelAsset();
   explicit FakeBaseModelAsset(Content content);

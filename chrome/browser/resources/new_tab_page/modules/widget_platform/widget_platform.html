@@ -1,0 +1,26 @@
+<!-- #html_wrapper_imports_start
+import {repeat} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+#html_wrapper_imports_end -->
+<div id="frame">
+  <div id="grid">
+    ${repeat(this.getRenderEntries_(), item => item.key, item => html`
+      <ntp-module-wrapper class="grid-item"
+          data-module-id="${item.key}"
+          widget-platform-enabled
+          .module="${item.instance}"
+          .colSpan="${item.instance.colSpan ?? 1}"
+          .rowSpan="${item.instance.rowSpan ?? 1}"
+          .maxColSpan="${this.getMaxColSpan_()}"
+          ?drag-floating="${this.draggedKey_ === item.key}"
+          ?lifted="${this.isCardLifted_(item.key)}"
+          ?dropping="${this.isCardDropping_(item.key)}"
+          @pointerdown="${this.onCardPointerdown_}"
+          @dragstart="${this.onCardDragstart_}">
+      </ntp-module-wrapper>
+    `)}
+    ${this.draggedKey_ !== null ? html`
+      <div class="drag-placeholder"
+          style="${this.getPlaceholderStyle_()}"></div>
+    ` : ''}
+  </div>
+</div>

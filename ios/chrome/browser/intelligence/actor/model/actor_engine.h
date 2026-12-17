@@ -148,6 +148,7 @@ class ActorEngine : public ToolDelegate {
       int32_t window_id,
       const web::NavigationManager::WebLoadParams& load_params,
       bool in_background) override;
+  void EnqueueFollowupAction(std::unique_ptr<ActorToolRequest> action) override;
 
   // Returns the origin gating checker ID used for evaluating navigation
   // and actuation policies.
@@ -207,6 +208,10 @@ class ActorEngine : public ToolDelegate {
   // Returns the index of the action currently in progress.
   size_t InProgressActionIndex() const;
 
+  // Returns the index into `action_results_` corresponding to `action_index`
+  // in `action_sequence_`, excluding any preceding follow-up actions.
+  size_t GetResultIndexForAction(size_t action_index) const;
+
   // Callback invoked when the pre-execution origin gating check completes.
   void OnPreExecutionGatingDecision(
       base::WeakPtr<web::WebState> web_state,
@@ -216,6 +221,18 @@ class ActorEngine : public ToolDelegate {
   // Proceeds to tool verification and UI pre-invoke after pre-execution checks
   // pass.
   void OnPreExecutionChecksComplete();
+
+  // Interrupts the owner task on behalf of a tool. Posted by
+  // `InterruptFromTool()`.
+  void DoInterruptFromTool();
+
+  // Uninterrupts the owner task on behalf of a tool. Posted by
+  // `UninterruptFromTool()`.
+  void DoUninterruptFromTool();
+
+  // Runs `deferred_finish_tool_invoke_` if it is still pending and
+  // `owner_task_` is in `kActing`.
+  void FlushDeferredFinishToolInvoke();
 
   // The current state of the execution engine.
   State state_;
@@ -265,6 +282,10 @@ class ActorEngine : public ToolDelegate {
   // the members its tools reach through `ToolDelegate` so that it is destroyed
   // first.
   const std::unique_ptr<ToolController> tool_controller_;
+
+  // Holds a deferred `FinishedToolInvoke` call if a tool finishes while
+  // `owner_task_` is in `kWaitingOnUser`.
+  base::OnceClosure deferred_finish_tool_invoke_;
 
   // Weak pointer factory.
   base::WeakPtrFactory<ActorEngine> weak_ptr_factory_{this};

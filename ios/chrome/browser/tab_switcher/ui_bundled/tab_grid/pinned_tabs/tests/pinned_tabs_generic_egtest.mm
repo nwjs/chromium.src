@@ -8,7 +8,6 @@
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
 #import "ios/chrome/browser/popup_menu/public/popup_menu_constants.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/pinned_tabs/pinned_tabs_constants.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_grid_constants.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/test/tabs_egtest_util.h"
@@ -84,15 +83,8 @@ GURL GetURLForTitle(net::EmbeddedTestServer* test_server, NSString* title) {
 
 @implementation PinnedTabsGenericConsistencyTestCase
 
-- (AppLaunchConfiguration)appConfigurationForTestCase {
-  AppLaunchConfiguration config = [super appConfigurationForTestCase];
-  // TODO(crbug.com/514608938): Fix test for Chrome Next.
-  config.features_enabled.push_back(kChromeNextIa);
-  return config;
-}
-
 // Waits for the animation (context modal disappearance) to complete.
-- (void)waitForAnimationCompletionWithMacther:(id<GREYMatcher>)elementMatcher {
+- (void)waitForAnimationCompletionWithMatcher:(id<GREYMatcher>)elementMatcher {
   // Wait until it's gone.
   ConditionBlock condition = ^{
     NSError* error = nil;
@@ -343,11 +335,11 @@ GURL GetURLForTitle(net::EmbeddedTestServer* test_server, NSString* title) {
       assertWithMatcher:grey_enabled()];
 
   // Verify Overflow Menu button is enabled.
-  [self waitForAnimationCompletionWithMacther:
+  [self waitForAnimationCompletionWithMatcher:
             grey_allOf(chrome_test_util::TabGridOverflowMenuButton(),
                        grey_enabled(), nil)];
 
-  [self waitForAnimationCompletionWithMacther:GetMatcherForPinnedCellWithTitle(
+  [self waitForAnimationCompletionWithMatcher:GetMatcherForPinnedCellWithTitle(
                                                   @"PinnedTab0")];
 
   // Long tap on the first pinned tab.
@@ -361,7 +353,7 @@ GURL GetURLForTitle(net::EmbeddedTestServer* test_server, NSString* title) {
                                    IDS_IOS_CONTENT_CONTEXT_CLOSEPINNEDTAB)]
       performAction:grey_tap()];
 
-  [self waitForAnimationCompletionWithMacther:GetMatcherForPinnedCellWithTitle(
+  [self waitForAnimationCompletionWithMatcher:GetMatcherForPinnedCellWithTitle(
                                                   @"PinnedTab1")];
 
   // Long tap on the other pinned tab.
@@ -381,7 +373,7 @@ GURL GetURLForTitle(net::EmbeddedTestServer* test_server, NSString* title) {
         assertWithMatcher:grey_enabled()];
   } else {
     // Verify "Done" button is disabled.
-    [self waitForAnimationCompletionWithMacther:grey_allOf(
+    [self waitForAnimationCompletionWithMatcher:grey_allOf(
                                                     GetMatcherForDoneButton(),
                                                     grey_not(grey_enabled()),
                                                     nil)];
@@ -433,7 +425,7 @@ GURL GetURLForTitle(net::EmbeddedTestServer* test_server, NSString* title) {
                                    IDS_IOS_CONTENT_CONTEXT_CLOSEPINNEDTAB)]
       performAction:grey_tap()];
 
-  [self waitForAnimationCompletionWithMacther:GetMatcherForPinnedCellWithTitle(
+  [self waitForAnimationCompletionWithMatcher:GetMatcherForPinnedCellWithTitle(
                                                   @"PinnedTab1")];
 
   // Long tap on the other pinned tab.
@@ -456,7 +448,7 @@ GURL GetURLForTitle(net::EmbeddedTestServer* test_server, NSString* title) {
       selectElementWithMatcher:chrome_test_util::TabGridOverflowMenuButton()]
       assertWithMatcher:grey_enabled()];
 
-  [self waitForAnimationCompletionWithMacther:GetMatcherForRegularCellWithTitle(
+  [self waitForAnimationCompletionWithMatcher:GetMatcherForRegularCellWithTitle(
                                                   @"RegularTab0")];
 
   // Long tap on the first regular tab.
@@ -474,7 +466,7 @@ GURL GetURLForTitle(net::EmbeddedTestServer* test_server, NSString* title) {
     [[EarlGrey selectElementWithMatcher:GetMatcherForDoneButton()]
         assertWithMatcher:grey_enabled()];
   } else {
-    [self waitForAnimationCompletionWithMacther:grey_allOf(
+    [self waitForAnimationCompletionWithMatcher:grey_allOf(
                                                     GetMatcherForDoneButton(),
                                                     grey_not(grey_enabled()),
                                                     nil)];

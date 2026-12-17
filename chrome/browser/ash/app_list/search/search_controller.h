@@ -163,6 +163,8 @@ class SearchController {
   const CategoriesList& categories_for_test() { return categories_; }
 
  private:
+  void EnsureProvidersInitialized();
+
   // Rank the results of |provider_type|.
   void Rank(ResultType provider_type);
 
@@ -173,8 +175,6 @@ class SearchController {
   void OnZeroStateTimedOut();
 
   void OnBurnInPeriodElapsed();
-
-  void OnResultsChangedWithType(ResultType result_type);
 
   // The query associated with the most recent search.
   std::u16string last_query_;

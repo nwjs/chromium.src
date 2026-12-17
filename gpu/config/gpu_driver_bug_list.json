@@ -12,18 +12,6 @@
       ]
     },
     {
-      "id": 21,
-      "description": "Vivante GPUs are buggy with context switching",
-      "cr_bugs": [179250, 235935],
-      "os": {
-        "type": "android"
-      },
-      "gl_extensions": ".*GL_VIV_shader_binary.*",
-      "features": [
-        "unbind_fbo_on_context_switch"
-      ]
-    },
-    {
       "id": 22,
       "description": "Imagination drivers are buggy with context switching",
       "cr_bugs": [230896],
@@ -36,19 +24,6 @@
       ]
     },
     {
-      "id": 23,
-      "cr_bugs": [243038],
-      "description": "Disable OES_standard_derivative on Intel Pineview M Gallium drivers",
-      "os": {
-        "type": "chromeos"
-      },
-      "vendor_id": "0x8086",
-      "device_id": ["0xa011", "0xa012"],
-      "disabled_extensions": [
-        "GL_OES_standard_derivatives"
-      ]
-    },
-    {
       "id": 31,
       "cr_bugs": [154715, 10068, 269829, 294779, 285292, 1018528, 179815, 179250, 229643, 230896, 163464, 233612, 289461, 369316, 678508],
       "description": "Always use virtualized contexts on Android",
@@ -57,18 +32,6 @@
       },
       "features": [
         "use_virtualized_gl_contexts"
-      ]
-    },
-    {
-      "id": 43,
-      "cr_bugs": [299494],
-      "description": "Framebuffer discarding doesn't accept trivial attachments on Vivante",
-      "os": {
-        "type": "android"
-      },
-      "gl_extensions": ".*GL_VIV_shader_binary.*",
-      "features": [
-        "disable_discard_framebuffer"
       ]
     },
     {
@@ -127,18 +90,6 @@
       },
       "features": [
         "disable_d3d11"
-      ]
-    },
-    {
-      "id": 71,
-      "description": "Vivante's support of OES_standard_derivatives is buggy",
-      "cr_bugs": [368005],
-      "os": {
-        "type": "android"
-      },
-      "gl_extensions": ".*GL_VIV_shader_binary.*",
-      "disabled_extensions": [
-        "GL_OES_standard_derivatives"
       ]
     },
     {
@@ -223,7 +174,7 @@
         "type": "android"
       },
       "gl_version": {
-        "op": "<=",
+        "op": "=",
         "value": "3.0"
       },
       "gl_vendor": "Imagination.*",
@@ -253,23 +204,6 @@
       "gl_renderer": "Adreno \\(TM\\) 4.*",
       "features": [
         "disable_discard_framebuffer"
-      ]
-    },
-    {
-      "id": 110,
-      "description": "EGL Sync server causes crashes on Adreno 2xx and 3xx drivers",
-      "cr_bugs": [482298],
-      "os": {
-        "type": "android"
-      },
-      "gl_vendor": "Qualcomm.*",
-      "gl_renderer": "Adreno \\(TM\\) [23].*",
-      "driver_version": {
-        "op": "<",
-        "value": "95"
-      },
-      "disabled_extensions": [
-        "EGL_KHR_wait_sync"
       ]
     },
     {
@@ -368,22 +302,6 @@
       ]
     },
     {
-      "id": 131,
-      "description": "Linux Mesa drivers crash on glTexSubImage2D() to texture storage bound to FBO",
-      "cr_bugs": [521904],
-      "os": {
-        "type": "linux"
-      },
-      "driver_vendor": "Mesa",
-      "driver_version": {
-        "op": "<",
-        "value": "10.6"
-      },
-      "features": [
-        "disable_texture_storage"
-      ]
-    },
-    {
       "id": 132,
       "description": "On Intel GPUs MSAA performance is not acceptable for GPU rasterization",
       "cr_bugs": [527565, 1298585],
@@ -401,19 +319,6 @@
       ]
     },
     {
-      "id": 135,
-      "description": "Screen flickers on 2009 iMacs",
-      "cr_bugs": [543324],
-      "os": {
-        "type": "macosx"
-      },
-      "vendor_id": "0x1002",
-      "device_id": ["0x9440", "0x944a", "0x9488", "0x9490"],
-      "features": [
-        "disable_post_sub_buffers_for_onscreen_surfaces"
-      ]
-    },
-    {
       "id": 137,
       "description": "NVIDIA fails glReadPixels from incomplete cube map texture",
       "cr_bugs": [518889],
@@ -424,20 +329,6 @@
       "features": [
         "force_cube_complete"
       ]
-    },
-    {
-      "id": 138,
-      "description": "NVIDIA drivers before 346 lack features in NV_path_rendering and related extensions to implement driver level path rendering.",
-      "cr_bugs": [344330],
-      "os": {
-        "type": "android"
-      },
-      "gl_vendor": "NVIDIA.*",
-      "driver_version": {
-        "op": "<",
-        "value": "346"
-      },
-      "disabled_extensions": ["GL_NV_path_rendering"]
     },
     {
       "id": 140,
@@ -464,37 +355,6 @@
       },
       "features": [
         "webgl_or_caps_max_texture_size_limit_4096"
-      ]
-    },
-    {
-      "id": 153,
-      "cr_bugs": [594016],
-      "description": "Vivante GC1000 with EXT_multisampled_render_to_texture fails glReadPixels",
-      "os": {
-        "type": "linux"
-      },
-      "gl_vendor": "Vivante Corporation",
-      "gl_renderer": "Vivante GC1000",
-      "disabled_extensions": [
-        "GL_EXT_multisampled_render_to_texture"
-      ]
-    },
-    {
-      "id": 157,
-      "description": "Testing fences was broken on Mali ES2 drivers for specific phone models",
-      "cr_bugs": [589814],
-      "os": {
-        "type": "android"
-      },
-      "machine_model_name": ["SM-G361H", "SM-G531H"],
-      "gl_vendor": "ARM.*",
-      "gl_renderer": "Mali.*",
-      "gl_version": {
-        "op": "<",
-        "value": "3.0"
-      },
-      "disabled_extensions": [
-        "EGL_KHR_fence_sync"
       ]
     },
     {
@@ -576,19 +436,6 @@
       ]
     },
     {
-      "id": 164,
-      "cr_bugs": [595948],
-      "description": "glColorMask does not work for multisample renderbuffers on old AMD GPUs.",
-      "os": {
-        "type": "macosx"
-      },
-      "vendor_id": "0x1002",
-      "device_id": ["0x6720", "0x6740", "0x6741", "0x68b8"],
-      "features": [
-        "disable_multisampling_color_mask_usage"
-      ]
-    },
-    {
       "id": 165,
       "cr_bugs": [596774],
       "description": "Unpacking overlapping rows from unpack buffers is unstable on NVIDIA GL driver",
@@ -610,19 +457,6 @@
       "vendor_id": "0x80ee",
       "features": [
         "disable_post_sub_buffers_for_onscreen_surfaces"
-      ]
-    },
-    {
-      "id": 176,
-      "description": "glClear does not work on Acer Predator GT-810",
-      "cr_bugs": [633634],
-      "os": {
-        "type": "android"
-      },
-      "gl_vendor": "Intel.*",
-      "gl_renderer": ".*Atom.*x5/x7.*",
-      "features": [
-        "gl_clear_broken"
       ]
     },
     {
@@ -789,7 +623,6 @@
         }
       },
       "features": [
-        "disable_accelerated_vp8_decode",
         "disable_accelerated_vp9_decode"
       ]
     },
@@ -917,18 +750,6 @@
       ]
     },
     {
-      "id": 251,
-      "description": "Vivante GPUs shader cache breaks rendering",
-      "cr_bugs": [780498],
-      "os": {
-        "type": "android"
-      },
-      "gl_extensions": ".*GL_VIV_shader_binary.*",
-      "features": [
-        "disable_program_cache"
-      ]
-    },
-    {
       "id": 254,
       "description": "Limit MSAA quality samples to 4 and storage samples 2 on AMD Stoney",
       "cr_bugs": [875471],
@@ -1013,9 +834,6 @@
         "type": "linux"
       },
       "gl_vendor": "VMware.*",
-      "features": [
-        "disable_timestamp_queries"
-      ],
       "disabled_extensions": [
         "GL_ARB_timer_query",
         "GL_EXT_timer_query",
@@ -1190,7 +1008,6 @@
       },
       "vendor_id": "0x8086",
       "features": [
-        "max_3d_array_texture_size_1024",
         "webgl_or_caps_max_texture_size_limit_4096"
       ]
     },
@@ -1277,19 +1094,6 @@
       "gl_renderer": ".*Mali-T8.*",
       "features": [
         "prefer_draw_to_copy"
-      ]
-    },
-    {
-      "id": 313,
-      "description": "Context lost recovery often fails on PowerVR on CrOS.",
-      "cr_bugs": [1010121],
-      "os": {
-        "type": "chromeos"
-      },
-      "gl_vendor": "Imagination.*",
-      "gl_renderer": "PowerVR.*",
-      "features": [
-        "exit_on_context_lost"
       ]
     },
     {
@@ -1564,21 +1368,6 @@
       },
       "features": [
         "disable_dxgi_zero_copy_video"
-      ]
-    },
-    {
-      "id": 344,
-      "description": "VP8 decoding crashes before Windows 10 Fall Creators Update.",
-      "cr_bugs": [1094840],
-      "os": {
-        "type": "win",
-        "version": {
-          "op": "<",
-          "value": "10.0.16299"
-        }
-      },
-      "features": [
-        "disable_accelerated_vp8_decode"
       ]
     },
     {
@@ -2051,7 +1840,6 @@
       ],
       "features": [
         "disable_accelerated_av1_decode",
-        "disable_accelerated_vp8_decode",
         "disable_accelerated_vp9_decode"
       ]
     },
@@ -2069,7 +1857,6 @@
       ],
       "features": [
         "disable_accelerated_av1_decode",
-        "disable_accelerated_vp8_decode",
         "disable_accelerated_vp9_decode"
       ]
     },
@@ -3527,13 +3314,13 @@
     {
       "id": 506,
       "cr_bugs": [568041933],
-      "description": "Delaying D3D11 flush to GPU causes flickering with Skia Graphite on NVIDIA GPUs.",
+      "description": "D3D11 depth clear causes flickering with Skia Graphite on NVIDIA GPUs.",
       "os": {
         "type": "win"
       },
       "vendor_id": "0x10de",
       "features": [
-        "disable_graphite_d3d11_delay_flush"
+        "graphite_d3d11_depth_clear_is_buggy"
       ]
     },
     {
@@ -3584,6 +3371,89 @@
       "multi_gpu_category": "active",
       "features": [
         "d3d12_persistent_upload_buffer_map"
+      ]
+    },
+    {
+      "id": 511,
+      "cr_bugs": [479892740],
+      "description": "Disable zero-copy video capture on Android 16 and older",
+      "os": {
+        "type": "android",
+        "version": {
+          "op": "<=",
+          "value": "16"
+        }
+      },
+      "features": [
+        "disable_android_zero_copy_video_capture"
+      ]
+    },
+    {
+      "id": 512,
+      "cr_bugs": [586579418],
+      "description": "Disable zero-copy video capture on Samsung Exynos Mali-G68 devices",
+      "os": {
+        "type": "android"
+      },
+      "machine_model_name": ["SM-.*", "SC-.*", "SCG.*"],
+      "gl_renderer": "(Mali-G68|.*\\(Mali-G68 \\(0x.*)",
+      "features": [
+        "disable_android_zero_copy_video_capture"
+      ]
+    },
+    {
+      "id": 513,
+      "cr_bugs": [574473630],
+      "description": "Disable accelerated video decoding and encoding on certain AMD GPUs using radeon",
+      "os": {
+        "type": "chromeos"
+      },
+      "vendor_id": "0x1002",
+      "device_id": [
+        "0x130c", "0x1318", "0x131c", "0x6600", "0x6821", "0x6822",
+        "0x9831", "0x9832", "0x9833", "0x9834", "0x9837", "0x9850",
+        "0x9851", "0x9852", "0x9856", "0x9900", "0x990e", "0x9992",
+        "0x9993", "0x9996", "0x9997"
+      ],
+      "features": [
+        "disable_accelerated_h264_decode",
+        "disable_accelerated_h264_encode"
+      ]
+    },
+    {
+      "id": 514,
+      "cr_bugs": [475935650, 589761278],
+      "description": "Mesa < 22.0 crashes in Dawn's VulkanFunctions::LoadInstanceProcs during Vulkan adapter enumeration",
+      "comment": [
+        "On Mesa < 22.0, Mesa's implicit device-select layer dispatches through",
+        "the system libvulkan.so.1, colliding with Chrome's bundled libvulkan.so.1."
+      ],
+      "os": {
+        "type": "linux"
+      },
+      "driver_vendor": "Mesa",
+      "driver_version": {
+        "op": "<",
+        "value": "22.0"
+      },
+      "features": [
+        "disable_dawn_vulkan_adapter_enumeration"
+      ]
+    },
+    {
+      "id": 515,
+      "cr_bugs": [591583380],
+      "description": "Creating a texture with initial data is unreliable on Intel D3D11 drivers",
+      "os": {
+        "type": "win"
+      },
+      "vendor_id": "0x8086",
+      "intel_gpu_generation": {
+        "op": "<=",
+        "value": "12"
+      },
+      "features": [
+        "dont_use_d3d11_initial_data"
       ]
     }
   ]

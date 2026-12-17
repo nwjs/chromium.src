@@ -408,7 +408,7 @@ export class MemoryBankChatElement extends CrLitElement {
     this.attachedChips_ = updated;
   }
 
-  protected selectMentionSuggestion_(item: MentionSuggestionItem) {
+  private selectMentionSuggestion_(item: MentionSuggestionItem) {
     this.replaceActiveMention_(item.mentionText);
 
     // A bare qualifier completes the prefix only and keeps the menu open so a
@@ -564,6 +564,10 @@ export class MemoryBankChatElement extends CrLitElement {
     this.chatHistory_ = [];
     this.attachedChips_ = new Map();
     this.inputValue_ = '';
+  }
+
+  protected onBackClick_() {
+    this.fire('back-click');
   }
 
   private async scrollToBottom_() {

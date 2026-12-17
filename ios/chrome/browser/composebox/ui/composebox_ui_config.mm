@@ -6,6 +6,7 @@
 
 #import "base/check.h"
 #import "base/strings/sys_string_conversions.h"
+#import "components/strings/grit/components_strings.h"
 #import "ios/chrome/browser/composebox/ui/composebox_ui_util.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
@@ -27,12 +28,25 @@
                         chipLabel:(NSString*)chipLabel
                          hintText:(NSString*)hintText
                              icon:(UIImage*)icon {
+  return [self initWithMenuLabel:menuLabel
+                       chipLabel:chipLabel
+                        hintText:hintText
+                            icon:icon
+                        chipIcon:nil];
+}
+
+- (instancetype)initWithMenuLabel:(NSString*)menuLabel
+                        chipLabel:(NSString*)chipLabel
+                         hintText:(NSString*)hintText
+                             icon:(UIImage*)icon
+                         chipIcon:(UIImage*)chipIcon {
   self = [super init];
   if (self) {
     _menuLabel = [menuLabel copy];
     _chipLabel = [chipLabel copy];
     _hintText = [hintText copy];
     _icon = icon;
+    _chipIcon = chipIcon;
   }
 
   return self;
@@ -117,6 +131,11 @@
 }
 
 - (NSString*)hintTextForTool:(ComposeboxMode)tool {
+  if ([self usesSearchHintForTool:tool]) {
+    return l10n_util::GetNSStringF(
+        IDS_OMNIBOX_EMPTY_ASK_HINT_SHORT_WITH_DSE_NAME,
+        base::SysNSStringToUTF16(self.defaultSearchEngineName));
+  }
   ComposeboxItemUIConfig* config = [self uiConfigForTool:tool];
   if (config.hintText.length > 0) {
     return config.hintText;
@@ -129,7 +148,19 @@
   if (config.icon) {
     return config.icon;
   }
-  return [self localFallbackIconForTool:tool];
+  return [self localFallbackIconForTool:tool pointSize:kSymbolActionPointSize];
+}
+
+- (UIImage*)chipIconForTool:(ComposeboxMode)tool {
+  ComposeboxItemUIConfig* config = [self uiConfigForTool:tool];
+  if (config.chipIcon) {
+    return config.chipIcon;
+  }
+  if (config.icon) {
+    return config.icon;
+  }
+  return [self localFallbackIconForTool:tool
+                              pointSize:kComposeboxToolChipIconPointSize];
 }
 
 - (NSString*)stringForAttachmentOption:(ComposeboxAttachmentOption)option {
@@ -174,6 +205,17 @@
 }
 
 #pragma mark - Private
+
+// Returns whether `tool` uses the default search engine hint.
+- (BOOL)usesSearchHintForTool:(ComposeboxMode)tool {
+  if (self.defaultSearchEngineName.length == 0) {
+    return NO;
+  }
+  if (tool == ComposeboxMode::kRegularSearch) {
+    return self.hasAttachments;
+  }
+  return !self.willFulfillInAIM;
+}
 
 // Returns the server config for the given tool, if available.
 - (ComposeboxItemUIConfig*)uiConfigForTool:(ComposeboxMode)tool {
@@ -221,28 +263,26 @@
   }
 }
 
-// Returns the local fallback icon for the given tool.
-- (UIImage*)localFallbackIconForTool:(ComposeboxMode)tool {
+// Returns the local fallback icon for the given tool at `pointSize`.
+- (UIImage*)localFallbackIconForTool:(ComposeboxMode)tool
+                           pointSize:(CGFloat)pointSize {
   using enum ComposeboxMode;
   switch (tool) {
     case kAIM:
-      return SymbolWithPointSize(SymbolMagnifyingglassSpark,
-                                 kSymbolActionPointSize);
+      return SymbolWithPointSize(SymbolMagnifyingglassSpark, pointSize);
     case kImageGeneration:
-      return SymbolWithPointSize(SymbolImageCreate, kSymbolActionPointSize);
+      return SymbolWithPointSize(SymbolImageCreate, pointSize);
     case kDeepSearch:
-      return SymbolWithPointSize(SymbolDeepSearch, kSymbolActionPointSize);
+      return SymbolWithPointSize(SymbolDeepSearch, pointSize);
     case kCanvas:
-      return SymbolWithPointSize(SymbolDocumentBadgeSpark,
-                                 kSymbolActionPointSize);
+      return SymbolWithPointSize(SymbolDocumentBadgeSpark, pointSize);
     case kPTM:
       return ImageForIconResourceId(omnibox::IconResourceIds::PTM_TOOL,
-                                    kSymbolActionPointSize);
+                                    pointSize);
     case kRegularSearch:
       return nil;
     default:
-      return SymbolWithPointSize(SymbolMagnifyingglassSpark,
-                                 kSymbolActionPointSize);
+      return SymbolWithPointSize(SymbolMagnifyingglassSpark, pointSize);
   }
 }
 

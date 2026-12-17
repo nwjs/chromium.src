@@ -7,20 +7,17 @@
 #include <optional>
 #include <vector>
 
+#include "base/i18n/language_tag.h"
 #include "base/test/mock_callback.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/values_test_util.h"
 #include "base/values.h"
 #include "build/branding_buildflags.h"
 #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
+#include "chrome/browser/ui/autofill/chrome_autofill_client_test_api.h"
 #include "chrome/browser/ui/autofill/payments/virtual_card_enroll_bubble_controller_impl.h"
 #include "chrome/browser/ui/autofill/payments/virtual_card_enroll_bubble_controller_impl_test_api.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
-#include "chrome/test/base/scoped_browser_locale.h"
-#include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
-#include "components/autofill/core/browser/data_manager/payments/payments_data_manager_test_api.h"
-#include "components/autofill/core/browser/data_manager/personal_data_manager.h"
-#include "components/autofill/core/browser/data_model/payments/autofill_offer_data.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "components/autofill/core/browser/payments/autofill_error_dialog_context.h"
 #include "components/autofill/core/browser/payments/card_unmask_challenge_option.h"
@@ -66,7 +63,6 @@
 #include "ui/android/window_android.h"
 #else  // !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/ui/actions/chrome_action_id.h"
-#include "chrome/browser/ui/autofill/payments/offer_notification_bubble_controller_impl.h"
 #include "chrome/browser/ui/autofill/payments/omnibox_autofill_page_action_controller.h"
 #include "chrome/browser/ui/autofill/payments/save_card_bubble_controller_impl.h"
 #include "chrome/browser/ui/page_action/test_support/mock_page_action_controller.h"
@@ -220,7 +216,7 @@ class ChromePaymentsAutofillClientTest
   }
 
   ChromeAutofillClient* client() {
-    return ChromeAutofillClient::FromWebContentsForTesting(web_contents());
+    return ChromeAutofillClientTestApi::FromWebContents(web_contents());
   }
 
   payments::ChromePaymentsAutofillClient* chrome_payments_client() {
@@ -260,7 +256,7 @@ class ChromePaymentsAutofillClientTest
     std::unique_ptr<MockAutofillSnackbarControllerImpl> mock =
         std::make_unique<MockAutofillSnackbarControllerImpl>(web_contents());
     MockAutofillSnackbarControllerImpl* pointer = mock.get();
-    client()->SetAutofillSnackbarControllerImplForTesting(std::move(mock));
+    test_api(*client()).set_autofill_snackbar_controller(std::move(mock));
     return pointer;
   }
 
@@ -756,10 +752,11 @@ TEST_F(ChromePaymentsAutofillClientTest, ShowTouchToFillBnplIssuers) {
               ShowBnplIssuers(ElementsAre(EqualsBnplIssuerContext(
                                   issuer_context[0].issuer.issuer_id(),
                                   issuer_context[0].eligibility)),
-                              /*app_locale=*/"en-US", _, _));
+                              /*app_locale=*/
+                              base::i18n::GetKnownLanguageTag("en-US"), _, _));
 
   chrome_payments_client()->ShowTouchToFillBnplIssuers(
-      issuer_context, /*app_locale=*/"en-US",
+      issuer_context, /*app_locale=*/base::i18n::GetKnownLanguageTag("en-US"),
       /*selected_issuer_callback=*/base::DoNothing(),
       /*cancel_callback=*/base::DoNothing());
 }
@@ -768,7 +765,8 @@ TEST_F(ChromePaymentsAutofillClientTest, OnPurchaseAmountExtracted) {
   MockTouchToFillPaymentMethodController* ttf_payment_method_controller =
       InjectMockTouchToFillPaymentMethodController();
   std::optional<int64_t> extracted_amount = 12345;
-  std::optional<std::string> app_locale = "en-US";
+  std::optional<base::i18n::LanguageTag> app_locale =
+      base::i18n::GetKnownLanguageTag("en-US");
   const std::vector<payments::BnplIssuerContext> issuer_context = {
       payments::BnplIssuerContext(
           test::GetTestLinkedBnplIssuer(),
@@ -939,106 +937,19 @@ TEST_F(ChromePaymentsAutofillClientTest,
   EXPECT_FALSE(chrome_payments_client()->IsAutofillPaymentMethodsEnabled());
 }
 
-#if !BUILDFLAG(IS_ANDROID)
-class TestOfferNotificationBubbleController
-    : public OfferNotificationBubbleControllerImpl {
- public:
-  explicit TestOfferNotificationBubbleController(
-      content::WebContents* web_contents)
-      : OfferNotificationBubbleControllerImpl(web_contents) {}
-
- private:
-  // OfferNotificationBubbleControllerImpl:
-  void UpdatePageActionIcon() override {}
-  bool IsWebContentsActive() override { return false; }
-};
-
-// Enables the offer notification before the client is created, since the
-// client only observes the payments data if it is enabled.
-class ChromePaymentsAutofillClientOfferNotificationTest
-    : public ChromePaymentsAutofillClientTest {
- public:
-  ChromePaymentsAutofillClientOfferNotificationTest() {
-    feature_list_.InitWithFeatures(
-        {features::kAutofillEnableWalletDirectOffers,
-         features::kAutofillEnableWalletDirectOffersNotificationBubble},
-        {});
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-  // Wallet direct offers are only shown for supported locales.
-  ScopedBrowserLocale scoped_browser_locale_{"en-US"};
-};
-
-// Tests that offers arriving after the navigation update the offer
-// notification for the current page.
-TEST_F(ChromePaymentsAutofillClientOfferNotificationTest,
-       PaymentsDataChanged_UpdatesOfferNotification) {
-  tabs::MockTabInterface mock_tab_interface;
-  tabs::TabLookupFromWebContents::CreateForWebContents(web_contents(),
-                                                       &mock_tab_interface);
-  web_contents()->SetUserData(
-      OfferNotificationBubbleControllerImpl::UserDataKey(),
-      std::make_unique<TestOfferNotificationBubbleController>(web_contents()));
-  const OfferNotificationBubbleControllerImpl* const controller =
-      OfferNotificationBubbleControllerImpl::FromWebContents(web_contents());
-  PaymentsDataManager& payments_data_manager =
-      client()->GetPersonalDataManager().payments_data_manager();
-  payments_data_manager.SetSyncingForTest(true);
-  NavigateAndCommit(GURL("https://www.example.com/checkout"));
-  ASSERT_FALSE(controller->IsIconVisible());
-
-  const AutofillOfferData offer =
-      test::GetPromoCodeOfferData(GURL("https://www.example.com"));
-  test_api(payments_data_manager)
-      .AddOfferData(std::make_unique<AutofillOfferData>(offer));
-  test_api(payments_data_manager).NotifyObservers();
-
-  EXPECT_TRUE(controller->IsIconVisible());
-  EXPECT_EQ(*controller->GetOffer(), offer);
-}
-#endif  // !BUILDFLAG(IS_ANDROID)
-
 #if BUILDFLAG(IS_ANDROID)
-class ChromePaymentsAutofillClientWalletBrandingTest
-    : public ChromePaymentsAutofillClientTest,
-      public testing::WithParamInterface<bool> {
- public:
-  ChromePaymentsAutofillClientWalletBrandingTest() {
-    if (IsWalletBrandingEnabled()) {
-      feature_list_.InitAndEnableFeature(
-          features::kAutofillEnableWalletBranding);
-    } else {
-      feature_list_.InitAndDisableFeature(
-          features::kAutofillEnableWalletBranding);
-    }
-  }
-
-  bool IsWalletBrandingEnabled() { return GetParam(); }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-INSTANTIATE_TEST_SUITE_P(,
-                         ChromePaymentsAutofillClientWalletBrandingTest,
-                         testing::Bool());
-
 // Verify that the prompt to upload save a user's card without CVC is shown in a
 // bottom sheet.
-TEST_P(ChromePaymentsAutofillClientWalletBrandingTest,
+TEST_F(ChromePaymentsAutofillClientTest,
        ShowSaveCreditCardToCloud_CardSaveTypeIsOnlyCard_RequestsBottomSheet) {
   MockAutofillSaveCardBottomSheetBridge* bottom_sheet_bridge =
       InjectMockAutofillSaveCardBottomSheetBridge();
 
   std::u16string expected_description;
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-  expected_description = IsWalletBrandingEnabled()
-                             ? u"To pay faster next time, save your card and "
-                               u"billing address in Google Wallet"
-                             : u"To pay faster next time, save your card and "
-                               u"billing address in your Google Account";
+  expected_description =
+      u"To pay faster next time, save your card and billing address in Google "
+      u"Wallet";
 #endif
 
   // Verify that `AutofillSaveCardUiInfo` has the correct attributes
@@ -1061,18 +972,16 @@ TEST_P(ChromePaymentsAutofillClientWalletBrandingTest,
 
 // Verify that the prompt to upload save a user's card with CVC is shown in a
 // bottom sheet.
-TEST_P(ChromePaymentsAutofillClientWalletBrandingTest,
+TEST_F(ChromePaymentsAutofillClientTest,
        ShowSaveCreditCardToCloud_CardSaveTypeIsWithCvc_RequestsBottomSheet) {
   MockAutofillSaveCardBottomSheetBridge* bottom_sheet_bridge =
       InjectMockAutofillSaveCardBottomSheetBridge();
 
   std::u16string expected_description;
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-  expected_description = IsWalletBrandingEnabled()
-                             ? u"Pay faster when your card is saved. Card "
-                               u"details are encrypted in Google Wallet."
-                             : u"Pay faster when your card is saved. Card "
-                               u"details are encrypted in your Google Account.";
+  expected_description =
+      u"Pay faster when your card is saved. Card details are encrypted in "
+      u"Google Wallet.";
 #endif
 
   // Verify that `AutofillSaveCardUiInfo` has the correct attributes

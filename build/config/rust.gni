@@ -444,38 +444,35 @@ if (toolchain_for_rust_host_build_tools) {
 rust_prebuilt_stdlib =
     !use_chromium_rust_toolchain || toolchain_for_rust_host_build_tools
 
+# Whether Rust crates that set
+# `override_crate_type_as_dylib_in_component_builds` (e.g. `std`) are built as
+# `dylib`s.  This avoids a separate copy of their global state (e.g. the panic
+# hook of `std`) in each component.
+#
+# TODO(https://crbug.com/498216362): Enable on all platforms and in projects
+# other than Chromium.  (`rust_prebuilt_stdlib` will still need to be excluded,
+# because `//build/rust/std` uses only `rlib`s of a prebuilt stdlib.)
+rust_dylibs_in_component_build = false
+
 # `rust_sysroot` is the toolchain root (and the default sysroot of rustc),
 # but the locally built stdlib uses a different sysroot.
-local_rustc_sysroot = "$root_out_dir/local_rustc_sysroot"
-
-# `cpp_api_from_rust` (aka `cc_bindings_from_rs`) is available when building
-# Chromium, but may be missing or can't be used in some other cases.
-# `enable_cpp_api_from_rust` is checked under `//build/rust/*.gni` (and may be
-# used in other `.gn` files) to prevent using the tool in unsupported scenarios.
 #
-# See the `assert` comments in `cpp_api_from_rust.gni` for explanation of
-# the conditions used here.
-enable_cpp_api_from_rust = enable_rust && build_with_chromium
-
-declare_args() {
-  # Whether it is okay to use `rust_api_from_cpp.gni`.  The default is `false`,
-  # because the `rust_api_from_cpp` tool is not yet officially supported (i.e.
-  # it may get removed from the Rust toolchain package in an emergency).  Set to
-  # `true` in `args.gn` for local experimentation.
-  #
-  # TODO(crbug.com/40226863): After officially supporting `rust_api_from_cpp`:
-  # * Introduce `_enable_crubit = enable_rust && build_with_chromium`
-  # * Set `enable_cpp_api_from_rust = _enable_crubit`
-  # * Set `enable_rust_api_from_cpp = _enable_crubit`
-  #   (and it should just be a variable, not an `args.gn` setting / not in
-  #   `declare_args`)
-  # * Make sure that comments explaining the conditions above are retained and
-  #   make sense (and are not duplicated in each of the two `.gni`s?).
-  # * Remove `ENABLE_BUILDING_RS_BINDINGS_FROM_CC` from
-  #   `//tools/rust/build_crubit.py`: after that, every Rust toolchain package
-  #   has to include the tool.
-  enable_rust_api_from_cpp = false
+# `rustc` finds stdlib crates by scanning the sysroot directory.  A change of
+# `rust_dylibs_in_component_build` must not leave stale `.rlib` / `.rmeta` /
+# `.so` files in that directory (see https://crbug.com/498216362#comment2), so
+# each value uses a separate directory.
+if (rust_dylibs_in_component_build) {
+  local_rustc_sysroot = "$root_out_dir/local_rustc_sysroot_for_dylib_std"
+} else {
+  local_rustc_sysroot = "$root_out_dir/local_rustc_sysroot"
 }
+
+# Crubit is not yet supported in projects other than Chromium - see
+# "2nd-party project limitations" in `//docs/rust/crubit/README.md`.
+# This is why `build_with_chromium` is a condition for using Crubit.
+_enable_crubit = enable_rust && build_with_chromium
+enable_cpp_api_from_rust = _enable_crubit
+enable_rust_api_from_cpp = _enable_crubit
 
 rustc_wrapper_inputs = [
   "//build/action_helpers.py",

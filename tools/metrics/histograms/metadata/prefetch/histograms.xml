@@ -90,11 +90,16 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.{PrerenderOrNonPrerender}.{WasServed}.{TriggerTypeAndEagerness}"
-    units="ms" expires_after="2027-04-11">
+    units="ms" expires_after="2027-02-28">
   <owner>kenoss@chromium.org</owner>
   <owner>taiyo@chromium.org</owner>
   <owner>chrome-loading@chromium.org</owner>
   <summary>
+    Deprecated in favor of
+    `Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.{PrerenderOrNonPrerender}.{WasServed}.{TriggerTypeAndEagerness}`
+    (which extends the upper range from 10 seconds to 3 minutes); kept
+    temporarily while server-side configs migrate.
+
     When a navigation started, `PrefetchMatchResolver` collects potentially
     matching prefetches for it. Judging a prefetch actually matches or not needs
     non-redirect header. If a prefetch has non-redirect header and actually
@@ -119,11 +124,16 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.{WasServed}.{TriggerTypeAndEagerness}"
-    units="ms" expires_after="2027-03-14">
+    units="ms" expires_after="2027-02-28">
   <owner>kenoss@chromium.org</owner>
   <owner>taiyo@chromium.org</owner>
   <owner>chrome-loading@chromium.org</owner>
   <summary>
+    Deprecated in favor of
+    `Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.{WasServed}.{TriggerTypeAndEagerness}`
+    (which extends the upper range from 10 seconds to 3 minutes); kept
+    temporarily while server-side configs migrate.
+
     When a navigation started, `PrefetchMatchResolver` collects potentially
     matching prefetches for it. Judging a prefetch actually matches or not needs
     non-redirect header. If a prefetch has non-redirect header and actually
@@ -147,8 +157,72 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram
+    name="Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.{PrerenderOrNonPrerender}.{WasServed}.{TriggerTypeAndEagerness}"
+    units="ms" expires_after="2027-09-12">
+  <owner>kenoss@chromium.org</owner>
+  <owner>taiyo@chromium.org</owner>
+  <owner>chrome-loading@chromium.org</owner>
+  <summary>
+    When a navigation started, `PrefetchMatchResolver` collects potentially
+    matching prefetches for it. Judging a prefetch actually matches or not needs
+    non-redirect header. If a prefetch has non-redirect header and actually
+    matched, then this process ends synchronously. If not, it waits non-redirect
+    headers until it finds a matched and servable one or there is no more
+    candidates.
+
+    This histogram records that duration navigation was blocked by the prefetch
+    matching, when the matching is settled (range: 1ms to 3 minutes, 50
+    buckets). Zero is recorded when the navigation is not blocked.
+
+    This histogram is recorded per potentially matching candidate, with its
+    TriggerType and Eagerness as {TriggerTypeAndEagerness}, and whether its
+    candidate was eventually served or not as {WasServed}.
+
+    Recorded iff {PrerenderOrNonPrerender}.
+
+    Replaces
+    `Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.{PrerenderOrNonPrerender}.{WasServed}.{TriggerTypeAndEagerness}`
+    (which capped at 10 seconds).
+  </summary>
+  <token key="PrerenderOrNonPrerender" variants="PrerenderOrNonPrerender"/>
+  <token key="WasServed" variants="WasServed"/>
+  <token key="TriggerTypeAndEagerness" variants="TriggerTypeAndEagerness"/>
+</histogram>
+
+<histogram
+    name="Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.{WasServed}.{TriggerTypeAndEagerness}"
+    units="ms" expires_after="2027-09-12">
+  <owner>kenoss@chromium.org</owner>
+  <owner>taiyo@chromium.org</owner>
+  <owner>chrome-loading@chromium.org</owner>
+  <summary>
+    When a navigation started, `PrefetchMatchResolver` collects potentially
+    matching prefetches for it. Judging a prefetch actually matches or not needs
+    non-redirect header. If a prefetch has non-redirect header and actually
+    matched, then this process ends synchronously. If not, it waits non-redirect
+    headers until it finds a matched and servable one or there is no more
+    candidates.
+
+    This histogram records that duration navigation was blocked by the prefetch
+    matching, when the matching is settled (range: 1ms to 3 minutes, 50
+    buckets). Zero is recorded when the navigation is not blocked.
+
+    This histogram is recorded per potentially matching candidate, with its
+    TriggerType and Eagerness as {TriggerTypeAndEagerness}, and whether its
+    candidate was eventually served or not as {WasServed}.
+
+    Replaces
+    `Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.{WasServed}.{TriggerTypeAndEagerness}`
+    (which capped at 10 seconds; before 2025-04-25, recorded as
+    `PrefetchProxy.AfterClick.BlockUntilHeadDuration2NoBias.*`).
+  </summary>
+  <token key="WasServed" variants="WasServed"/>
+  <token key="TriggerTypeAndEagerness" variants="TriggerTypeAndEagerness"/>
+</histogram>
+
+<histogram
     name="Prefetch.PrefetchContainer.AddedToDomainLookupStarted2.{TriggerTypeAndEagerness}"
-    units="ms" expires_after="2027-03-21">
+    units="ms" expires_after="2027-05-23">
   <owner>yoichio@chromium.org</owner>
   <owner>taiyo@chromium.org</owner>
   <owner>chrome-loading@chromium.org</owner>
@@ -286,7 +360,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Prefetch.PrefetchContainer.ConnectedCallbackDelay.{TriggerTypeAndEagerness}"
-    units="ms" expires_after="2026-11-12">
+    units="ms" expires_after="2027-05-12">
   <owner>taiyo@chromium.org</owner>
   <owner>chrome-loading@chromium.org</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -303,7 +377,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Prefetch.PrefetchContainer.CreateStreamDelay.{TriggerTypeAndEagerness}"
-    units="ms" expires_after="2026-11-12">
+    units="ms" expires_after="2027-05-12">
   <owner>taiyo@chromium.org</owner>
   <owner>chrome-loading@chromium.org</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -340,7 +414,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Prefetch.PrefetchContainer.InitializeStreamDelay.{TriggerTypeAndEagerness}"
-    units="ms" expires_after="2026-11-12">
+    units="ms" expires_after="2027-05-12">
   <owner>taiyo@chromium.org</owner>
   <owner>chrome-loading@chromium.org</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -401,7 +475,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Prefetch.PrefetchContainer.PrefetchStartedToDomainLookupStarted2.{TriggerTypeAndEagerness}"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>yoichio@chromium.org</owner>
   <owner>taiyo@chromium.org</owner>
   <owner>chrome-loading@chromium.org</owner>
@@ -592,7 +666,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Prefetch.PrefetchMatchResolver.OnDeterminedHeadWithUnmatch.PotentialCandidateServingResultAndServableStateAndMatcherAction"
-    units="code" expires_after="2027-03-21">
+    units="code" expires_after="2027-05-23">
   <owner>kenoss@chromium.org</owner>
   <owner>chrome-prerendering@google.com</owner>
   <summary>
@@ -721,25 +795,6 @@ chromium-metrics-reviews@google.com.
     `SubresourceProxyingURLLoaderService::BindContext` is destroyed upon
     navigation away. Only recorded if at least one token was minted during the
     lifetime of the document context (total_tokens_generated &gt; 0).
-  </summary>
-</histogram>
-
-<histogram
-    name="PrefetchProxy.AfterClick.Mainframe.CookieCopyStartToInterceptorCheck"
-    units="ms" expires_after="2025-03-01">
-  <owner>kouhei@chromium.org</owner>
-  <owner>chrome-loading@chromium.org</owner>
-  <summary>
-    Cross-Origin prefetches are made in an isolated network context. When the
-    prefetched link is navigated to, the cookies are copied from this isolated
-    network context to the user's default network context.
-
-    This histogram records the time from the start of the cookie copy to when
-    the URL interceptor trying to serve the prefetch checks the status of the
-    cookie copy.
-
-    Warning: this histogram was expired from 2024-09-01 to 2024-10-11; data may
-    be missing.
   </summary>
 </histogram>
 
@@ -905,26 +960,6 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram
-    name="PrefetchProxy.CanaryChecker.NumAttemptsBeforeSuccess.{PrefetchProxyCanaryCheckerClient}"
-    units="count" expires_after="2025-03-01">
-  <owner>kouhei@chromium.org</owner>
-  <owner>chrome-loading@chromium.org</owner>
-  <summary>
-    Records the number of attempts that are made to achieve a successful canary
-    check. This is recorded every time we make a canary check and the result is
-    a success. In particular, this means this is no recorded when a result was
-    already cached or when the check attempt fails after exhausting its retries.
-    This metric is 1-based so if a probe succeeds the first time, a sample of 1
-    will be recorded.
-
-    Warning: this histogram was expired from 2024-09-01 to 2024-10-11; data may
-    be missing.
-  </summary>
-  <token key="PrefetchProxyCanaryCheckerClient"
-      variants="PrefetchProxyCanaryCheckerClient"/>
-</histogram>
-
-<histogram
     name="PrefetchProxy.CanaryChecker.TimeUntilFailure.{PrefetchProxyCanaryCheckerClient}"
     units="ms" expires_after="2027-04-11">
   <owner>kouhei@chromium.org</owner>
@@ -984,16 +1019,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="PrefetchProxy.Prefetch.Mainframe.CookiesToCopy" units="count"
-    expires_after="2024-09-01">
-  <owner>kouhei@chromium.org</owner>
-  <owner>chrome-loading@chromium.org</owner>
-  <summary>
-    Records the number of cookies that needed to be copied from the prefetch
-    navigation to the user's profile after a prefetched link is navigated to.
-  </summary>
-</histogram>
-
 <histogram name="PrefetchProxy.Prefetch.Mainframe.NetError"
     enum="NetErrorCodes" expires_after="2027-03-28">
   <owner>kouhei@chromium.org</owner>
@@ -1015,16 +1040,6 @@ chromium-metrics-reviews@google.com.
     Records the HTTP response code encountered when prefetching a mainframe HTML
     resource. Recorded for non-network error prefetches only. Redirects are not
     included here.
-  </summary>
-</histogram>
-
-<histogram name="PrefetchProxy.Prefetch.Mainframe.RetryAfter" units="ms"
-    expires_after="2024-09-01">
-  <owner>kouhei@chromium.org</owner>
-  <owner>chrome-loading@chromium.org</owner>
-  <summary>
-    Records the duration of a Retry-After header on a 503 response to a
-    mainframe prefetch request.
   </summary>
 </histogram>
 
@@ -1077,7 +1092,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="PrefetchProxy.Proxy.RespCode" enum="HttpResponseCode"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>kouhei@chromium.org</owner>
   <owner>chrome-loading@chromium.org</owner>
   <summary>

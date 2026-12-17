@@ -103,7 +103,6 @@
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/line_ending.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 
@@ -174,7 +173,9 @@ void CompleteUrls(DocumentFragment& fragment, const String& base_url) {
         // "javascript:" URL. Not reachable from current callers, since the
         // parser strips such attributes when scripting content is disallowed.
         KURL completed_url(parsed_base_url, attribute.Value());
-        if (completed_url.ProtocolIsJavaScript()) {
+        // Keep the raw spelling so reparsing retains dangling-markup detection.
+        if (completed_url.ProtocolIsJavaScript() ||
+            completed_url.PotentiallyDanglingMarkup()) {
           continue;
         }
         changes.push_back(AttributeChange(&element, attribute.GetName(),
@@ -357,8 +358,7 @@ bool IsInForeignContentForSerialization(const Node& node) {
       }
     }
   }
-  if (!node.GetDocument().IsFlatTreeTraversalForbidden() &&
-      !node.IsShadowRoot()) {
+  if (!node.IsShadowRoot()) {
     for (const Node& runner : FlatTreeTraversal::InclusiveAncestorsOf(node)) {
       if (const auto* element = DynamicTo<Element>(runner)) {
         if (IsForeignElementForSerialization(*element)) {
@@ -697,9 +697,14 @@ DocumentFragment* CreateFragmentFromText(const EphemeralRange& context,
   // Break string into paragraphs. Extra line breaks turn into empty paragraphs.
   Element* block =
       EnclosingBlock(context.StartPosition().NodeAsRangeFirstNode());
+  // Cloning a table cell per line nests invalid markup inside the cell
+  // (https://crbug.com/41170588); use default paragraph elements instead.
   bool use_clones_of_enclosing_block =
       block && !IsA<HTMLBodyElement>(block) && !IsA<HTMLHtmlElement>(block) &&
-      block != RootEditableElementOf(context.StartPosition());
+      block != RootEditableElementOf(context.StartPosition()) &&
+      !(RuntimeEnabledFeatures::
+            PasteMultilineTextIntoTableCellAsBlocksEnabled() &&
+        IsA<HTMLTableCellElement>(block));
 
   // `list` will contain empty strings.
   Vector<StringView> list = StringView(string).Split('\n');

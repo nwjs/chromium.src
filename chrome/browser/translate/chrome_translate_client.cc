@@ -82,7 +82,6 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
-#include "chrome/browser/ui/toasts/toast_features.h"
 #include "chrome/browser/ui/views/translate/translate_bubble_controller.h"
 #include "ui/base/l10n/l10n_util.h"
 #endif
@@ -142,7 +141,7 @@ class ChromeTranslateClient::ReadAnythingObserver
         reason == ReadAnythingCloseReason::kToggledPresentation) {
       return;
     }
-    client_->OnSidePanelClosed();
+    client_->OnReadingModeClosed();
     if (client_->web_contents()) {
       tabs::TabInterface* tab =
           tabs::TabInterface::MaybeGetFromContents(client_->web_contents());
@@ -161,11 +160,10 @@ class ChromeTranslateClient::ReadAnythingObserver
 };
 #endif
 
-void ChromeTranslateClient::TriggerPdfTranslation() {
+void ChromeTranslateClient::OnPdfTranslationRequested() {
 #if !BUILDFLAG(IS_ANDROID)
-  if (!IsReadingModeOpen()) {
-    opened_side_panel_for_pdf_translation_ = true;
-  }
+  // Observe Reading Mode whether or not it's already open, so that the
+  // translation is reverted when it closes.
   tabs::TabInterface* tab =
       tabs::TabInterface::MaybeGetFromContents(web_contents());
   if (tab) {
@@ -181,6 +179,12 @@ void ChromeTranslateClient::TriggerPdfTranslation() {
       controller->AddObserver(read_anything_observer_.get());
     }
   }
+  // If Reading Mode is already open, the translation was dispatched directly,
+  // so there's nothing to show.
+  if (IsReadingModeOpen()) {
+    return;
+  }
+  opened_side_panel_for_pdf_translation_ = true;
   read_anything::ReadAnythingEntryPointController::ShowUI(
       tab ? tab->GetBrowserWindowInterface() : nullptr,
       ReadAnythingOpenTrigger::kPdfTranslation,
@@ -202,7 +206,7 @@ void ChromeTranslateClient::RevertPdfTranslation() {
 #endif
 }
 
-void ChromeTranslateClient::OnSidePanelClosed() {
+void ChromeTranslateClient::OnReadingModeClosed() {
 #if !BUILDFLAG(IS_ANDROID)
   // Revert translation specifically for PDF documents when Reading Mode UI closes.
   const bool is_pdf =
@@ -213,14 +217,19 @@ void ChromeTranslateClient::OnSidePanelClosed() {
     opened_side_panel_for_pdf_translation_ = false;
     translate::LanguageState* language_state =
         GetTranslateManager()->GetLanguageState();
+    // A translation can be pending even if the page is already translated,
+    // e.g. when re-translating it to another language, so handle both.
+    if (language_state->translation_pending()) {
+      // Reading Mode closed before the PDF translation finished. It may not
+      // have started yet, which only happens once Reading Mode's content is
+      // distilled, or it may be in progress in Reading Mode, whose contents
+      // stay alive while it's closed. Cancel it, so that it doesn't start
+      // while Reading Mode is closed, or is stopped and reverted if it's in
+      // progress.
+      GetTranslateManager()->CancelPendingTranslation();
+    }
     if (language_state->IsPageTranslated()) {
       GetTranslateManager()->RevertTranslation();
-    } else if (language_state->pending_source_language().has_value()) {
-      // Reading Mode closed before the PDF translation started, which only
-      // happens once its content is distilled. Cancel the translation, which
-      // also clears the pending translation languages, so that it doesn't
-      // start while Reading Mode is closed.
-      language_state->set_translation_pending(false);
     }
   }
 #endif
@@ -378,6 +387,9 @@ bool ChromeTranslateClient::ShowTranslateUI(
     // The Automatic translation snackbar is only shown after translation
     // has completed. The translating step is a no-op with the Snackbar.
     if (step == translate::TRANSLATE_STEP_AFTER_TRANSLATE) {
+      if (web_contents()->GetVisibility() == content::Visibility::HIDDEN) {
+        return false;
+      }
       // An automatic translation has completed show the snackbar.
       if (!auto_translate_snackbar_controller_) {
         auto_translate_snackbar_controller_ =
@@ -609,32 +621,25 @@ ShowTranslateBubbleResult ChromeTranslateClient::ShowBubble(
     if (GetLanguageState().InTranslateNavigation()) {
       return ShowTranslateBubbleResult::kSuccess;
     }
-    ToastController* toast_controller =
-        ToastController::MaybeGetForWebContents(web_contents());
-    bool is_toast_enabled =
-        toast_controller &&
-        base::FeatureList::IsEnabled(toast_features::kTranslateToast);
+    if (ToastController* toast_controller =
+            ToastController::MaybeGetForWebContents(web_contents())) {
+      // If not in a translate navigation, this is the first time we are
+      // auto-translating this page/site in this session. Show the toast instead
+      // of the bubble.
+      if (step == translate::TRANSLATE_STEP_AFTER_TRANSLATE) {
+        TranslateController* controller = TranslateController::From(browser);
+        if (controller && controller->GetTranslateBubble()) {
+          return TranslateBubbleFactory::Show(
+              BrowserWindow::FromBrowser(browser), web_contents(), step,
+              source_language, target_language, error_type, is_user_gesture);
+        }
 
-    // If not in a translate navigation, this is the first time we are
-    // auto-translating this page/site in this session. Show the toast instead
-    // of the bubble.
-    if (step == translate::TRANSLATE_STEP_AFTER_TRANSLATE) {
-      TranslateController* controller = TranslateController::From(browser);
-      if (controller && controller->GetTranslateBubble()) {
-        return TranslateBubbleFactory::Show(
-            BrowserWindow::FromBrowser(browser), web_contents(), step,
-            source_language, target_language, error_type, is_user_gesture);
-      }
-
-      if (is_toast_enabled) {
         ToastParams params(ToastId::kTranslate);
         std::u16string language_name = l10n_util::GetDisplayNameForLocale(
             target_language, g_browser_process->GetApplicationLocale(), true);
         params.body_string_replacement_params.push_back(language_name);
         toast_controller->MaybeShowToast(std::move(params));
       }
-    }
-    if (is_toast_enabled) {
       return ShowTranslateBubbleResult::kSuccess;
     }
   }

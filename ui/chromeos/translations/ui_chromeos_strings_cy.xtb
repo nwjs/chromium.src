@@ -78,6 +78,7 @@
 <translation id="1620510694547887537">Camera</translation>
 <translation id="162175252992296058">Portiwgaleg gyda bysellfwrdd Rhyngwladol UDA</translation>
 <translation id="1629521517399325891">Nid yw'r dystysgrif defnyddiwr ar gael ar gyfer dilysu rhwydwaith.</translation>
+<translation id="1639239467298939599">Wrthi'n llwytho</translation>
 <translation id="1641780993263690097">Pinyin Tsieinëeg</translation>
 <translation id="164969095109328410">Dyfais Chrome</translation>
 <translation id="1661207570040737402">Rydych wedi defnyddio'ch holl storfa Gyriant Cyffredin Google Workspace.</translation>
@@ -240,6 +241,7 @@
 <translation id="2819519502129272135">Mae cysoni ffeiliau wedi'i ddiffodd</translation>
 <translation id="2820957248982571256">Wrthi'n sganio...</translation>
 <translation id="2830077785865012357">Zhuyin Tseinëeg</translation>
+<translation id="2838379631617906747">Wrthi’n gosod</translation>
 <translation id="2843806747483486897">Newid y math ffeil diofyn…</translation>
 <translation id="2873951654529031587">Bin Sbwriel</translation>
 <translation id="2887314858867008269">Colemak UDA</translation>
@@ -558,7 +560,6 @@
 <translation id="5305688511332277257">Dim wedi'i osod</translation>
 <translation id="5317780077021120954">Cadw</translation>
 <translation id="5318819489018851358">Rhannu â Linux</translation>
-<translation id="5330145655348521461">Gwnaeth y ffeiliau hyn agor ar fwrdd gwaith gwahanol. Symudwch i <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />) i'w gweld.</translation>
 <translation id="5330512191124428349">Cael gwybodaeth</translation>
 <translation id="535792325654997756">Person â chathod</translation>
 <translation id="5358764674931277">Cyfradd ffrâm</translation>
@@ -699,7 +700,6 @@
 <translation id="636254897931573416">Gwerth cyfateb ôl-ddodiad parth annilys</translation>
 <translation id="6364301859968397756">Mae lle storio'r sefydliad yn llawn</translation>
 <translation id="6367976544441405720">Fan</translation>
-<translation id="637062427944097960">Gwnaeth y ffeil hon agor ar fwrdd gwaith gwahanol. Symudwch i <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />) i'w gweld.</translation>
 <translation id="6394388407447716302">Darllen yn unig</translation>
 <translation id="6395575651121294044"><ph name="NUMBER_OF_FILES" /> eitem</translation>
 <translation id="6407769893376380348">Ni fu modd symud <ph name="FILE_NAME" /> oherwydd ei fod wedi'i amgryptio.</translation>
@@ -1021,6 +1021,7 @@
 <translation id="8639391553632924850"><ph name="INPUT_LABEL" /> - Porth</translation>
 <translation id="8656407365183407932">Roedd yn rhaid tynnu eich ffeiliau all-lein</translation>
 <translation id="8656768832129462377">Peidio â gwirio</translation>
+<translation id="8662978096466608964">Ni all Chrome osod papur wal.</translation>
 <translation id="8688591111840995413">Cyfrinair gwael</translation>
 <translation id="8698464937041809063">Llun Google</translation>
 <translation id="8698877009525468705">Mae'r ffeil hon yn gyfrinachol ac yn amodol ar gyfyngiadau gan bolisi gweinyddwr.</translation>

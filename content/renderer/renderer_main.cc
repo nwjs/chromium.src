@@ -46,6 +46,7 @@
 #include "content/common/skia_utils.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/common/main_function_params.h"
+#include "content/public/common/process_type.h"
 #include "content/public/renderer/content_renderer_client.h"
 #include "content/public/renderer/render_thread.h"
 #include "content/renderer/memory_coordinator/last_resort_gc_policy.h"
@@ -58,7 +59,6 @@
 #include "mojo/public/cpp/bindings/mojo_buildflags.h"
 #include "sandbox/policy/switches.h"
 #include "services/tracing/public/cpp/trace_startup.h"
-#include "services/webnn/public/cpp/webnn_sandbox_init.h"
 #include "skia/ext/font_utils.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/platform/platform.h"
@@ -238,6 +238,14 @@ int RendererMain(MainFunctionParams parameters) {
   // can install observers.
   performance_scenarios::ScopedScenarioObserverList scenario_observer_list;
 
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+  // Thread type delegate of the process should be registered before the first
+  // thread type change, which `main_thread_scheduler` makes for the main thread
+  // when it is created. It also needs to be registered before the process has
+  // multiple threads, which may race with application of the sandbox.
+  SandboxedProcessThreadTypeHandler::Create();
+#endif
+
   // This scope is used to reduce the number of stack frames needed to be
   // scanned during conservative stack scanning in cppgc. It allows us to skip
   // scanning the caller frames of this function.
@@ -254,7 +262,9 @@ int RendererMain(MainFunctionParams parameters) {
   // zygote_main_linux.cc.  However, calling multiple times from the same thread
   // is OK.
   InitializeWebRtcModuleBeforeSandbox();
-  webnn::PreSandboxWebNNInitialization(/*is_gpu_process=*/false);
+
+  ChildMemoryCoordinator::Get().InitializeProcessTypePolicies(
+      PROCESS_TYPE_RENDERER);
 
   std::optional<LastResortGCPolicy> last_resort_gc_policy;
   if (base::FeatureList::IsEnabled(kMemoryCoordinatorLastResortGC)) {
@@ -286,14 +296,6 @@ int RendererMain(MainFunctionParams parameters) {
         client->PostSandboxInitialized();
       }
     }
-#endif
-
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-    // Thread type delegate of the process should be registered before
-    // first thread type change in ChildProcess constructor.
-    // It also needs to be registered before the process has multiple threads,
-    // which may race with application of the sandbox.
-    SandboxedProcessThreadTypeHandler::Create();
 #endif
 
     // Startup tracing creates a tracing thread, which is incompatible on

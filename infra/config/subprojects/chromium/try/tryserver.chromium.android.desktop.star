@@ -24,6 +24,7 @@ try_.defaults.set(
     execution_timeout = try_constants.DEFAULT_EXECUTION_TIMEOUT,
     experiments = {
         "chromium_tests.resultdb_module": 100,
+        "luci.buildbucket.run_in_turboci.grpc_client": 100,
         "luci.buildbucket.run_in_turboci": 100,
     },
     orchestrator_cores = 4,
@@ -136,7 +137,6 @@ try_.orchestrator_builder(
         equivalent_builder_percentage = 100,
         equivalent_builder_whitelist = "google/chrome-al-eng@google.com",
         on_default_cq = True,
-        reuse_max_commit_distance = 800 if settings.is_main else None,
     ),
     experiments = {
         # crbug.com/40617829
@@ -256,17 +256,22 @@ try_.builder(
 )
 
 try_.builder(
-    name = "android-desktop-17-x64-fyi-rel",
+    name = "android-desktop-x64-rel-17-tests",
+    description_html = "Run Chromium tests on Android 17 Desktop emulator.",
     mirrors = [
-        "ci/android-desktop-17-x64-fyi-rel",
+        "ci/android-desktop-x64-compile-rel",
+        "ci/android-desktop-x64-rel-17-tests",
     ],
     gn_args = gn_args.config(
         configs = [
-            "ci/android-desktop-17-x64-fyi-rel",
+            "ci/android-desktop-x64-compile-rel",
             "release_try_builder",
         ],
     ),
     ssd = True,
+    experiments = {
+        "chromium_rts.filter_file_analysis": 100,
+    },
 )
 
 try_.builder(

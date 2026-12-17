@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 
+#include "base/check_deref.h"
 #include "base/check_op.h"
 #include "base/compiler_specific.h"
 #include "base/functional/bind.h"
@@ -53,6 +54,7 @@
 #include "chrome/common/webui_url_constants.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
+#include "components/signin/core/browser/account_preview_data_service.h"
 #include "components/signin/core/browser/signin_error_controller.h"
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/base/signin_metrics.h"
@@ -64,7 +66,6 @@
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/primary_account_mutator.h"
 #include "components/strings/grit/components_strings.h"
-#include "components/sync/base/features.h"
 #include "components/sync/base/passphrase_enums.h"
 #include "components/sync/base/user_selectable_type.h"
 #include "components/sync/service/sync_service.h"
@@ -667,10 +668,10 @@ base::ListValue PeopleHandler::GetStoredAccountsList() {
 
   if (populate_accounts_list) {
     // If dice is enabled, show all the accounts.
-    for (const auto& account : signin_ui_util::GetOrderedAccountsForDisplay(
-             identity_manager,
+    for (const auto& account : signin::GetOrderedAccountsForDisplay(
+             CHECK_DEREF(identity_manager),
              AccountPreviewDataServiceFactory::GetForProfile(profile_),
-             /*restrict_to_accounts_eligible_for_signin=*/true)) {
+             g_browser_process->local_state())) {
       accounts.Append(GetAccountValue(identity_manager, account));
     }
     return accounts;
@@ -787,8 +788,7 @@ void PeopleHandler::HandleShowSyncSetupUI(const base::ListValue& args) {
 
 #if BUILDFLAG(IS_CHROMEOS)
   // Mark Sync as requested by the user, in case it was reset via dashboard.
-  if (service && (service->HasSyncConsent() ||
-                  !syncer::IsReplaceSyncPromosWithSignInPromosEnabled())) {
+  if (service && service->HasSyncConsent()) {
     service->GetUserSettings()->ClearSyncFeatureDisabledViaDashboard();
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -832,9 +832,10 @@ void PeopleHandler::HandleStartSignin(const base::ListValue& args) {
   // Should only be called if the user is not already signed in, has a auth
   // error, or a unrecoverable sync error requiring re-auth.
   syncer::SyncService* service = GetSyncService();
-  CHECK(IsProfileAuthNeededOrHasErrors() ||
-            (service && service->HasUnrecoverableError()),
-        base::NotFatalUntil::M162);
+  // TODO(crbug.com/588953528): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(IsProfileAuthNeededOrHasErrors() ||
+         (service && service->HasUnrecoverableError()));
   DisplayGaiaLogin(access_point);
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -978,7 +979,6 @@ void PeopleHandler::HandleShowSyncPassphraseDialog(
 }
 
 void PeopleHandler::HandleShowAccountSettingsUI(const base::ListValue& args) {
-  CHECK(syncer::IsReplaceSyncPromosWithSignInPromosEnabled());
   AllowJavascript();
 
   // Observe the web contents for a before unload event.
@@ -992,7 +992,6 @@ void PeopleHandler::HandleShowAccountSettingsUI(const base::ListValue& args) {
 }
 
 void PeopleHandler::HandleSetDatatype(const base::ListValue& args) {
-  CHECK(syncer::IsReplaceSyncPromosWithSignInPromosEnabled());
   AllowJavascript();
 
   CHECK_EQ(3U, args.size());

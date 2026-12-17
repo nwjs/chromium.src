@@ -6,7 +6,6 @@ import './contextual_action_menu.js';
 import './contextual_entrypoint_button.js';
 
 import {I18nMixinLit} from '//resources/cr_elements/i18n_mixin_lit.js';
-import {loadTimeData} from '//resources/js/load_time_data.js';
 import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import type {TabInfo} from '//resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
@@ -71,7 +70,6 @@ export class ContextualEntrypointAndMenuElement extends
       searchboxLayoutMode: {type: String},
       disableAutoReposition: {type: Boolean},
       isSidePanel: {type: Boolean},
-      usePecApi: {type: Boolean},
       energyEffectAnimationEnabled: {type: Boolean, reflect: true},
       disableFallbackGlifAnimation: {type: Boolean},
       recentTabId: {type: Number},
@@ -81,15 +79,15 @@ export class ContextualEntrypointAndMenuElement extends
         type: Boolean,
         attribute: 'unbounded-menu-enabled',
       },
-
-      // =========================================================================
-      // Protected properties
-      // =========================================================================
-      enableMultiTabSelection_: {
-        reflect: true,
-        type: Boolean,
-      },
+      // Forwarded to the entrypoint button. Reflected so that hosts can style
+      // this element the same way they style a bare entrypoint button.
+      applyContextButtonBackground: {type: Boolean, reflect: true},
+      isOblongShape: {type: Boolean, reflect: true},
       sharedTabs: {type: Array},
+      // Forwarded to the entrypoint button, for hosts that move focus
+      // virtually, e.g. with the arrow keys in the omnibox popup. Reflected so
+      // that hosts can style this element like a bare entrypoint button.
+      hasVirtualFocus: {type: Boolean, reflect: true},
     };
   }
 
@@ -111,6 +109,9 @@ export class ContextualEntrypointAndMenuElement extends
   accessor recentTabId: number|null = null;
   accessor shareTabsFlyoutOpen: boolean = false;
   accessor unboundedMenuEnabled: boolean = false;
+  accessor applyContextButtonBackground: boolean = false;
+  accessor isOblongShape: boolean = false;
+  accessor hasVirtualFocus: boolean = false;
   accessor tabSuggestionsState: TabSuggestionsState =
       TabSuggestionsState.NOT_STARTED;
   menuOpenDelayMs: number = 200;
@@ -120,22 +121,27 @@ export class ContextualEntrypointAndMenuElement extends
   accessor hasImageFiles: boolean = false;
   accessor searchboxLayoutMode: string = '';
   accessor disableAutoReposition: boolean = false;
-  accessor usePecApi: boolean = false;
   accessor energyEffectAnimationEnabled: boolean = false;
   accessor isSidePanel: boolean = false;
   accessor disableFallbackGlifAnimation: boolean = false;
-
-  protected accessor enableMultiTabSelection_: boolean =
-      loadTimeData.getBoolean('composeboxContextMenuEnableMultiTabSelection');
 
   // TODO(crbug.com/499310611): Explore avoiding/removing this local property.
   private shouldOpenMenuForMultiSelection_: boolean = false;
 
   openMenuForMultiSelection() {
-    if (this.enableMultiTabSelection_) {
-      this.shouldOpenMenuForMultiSelection_ = true;
-      this.requestUpdate();
+    this.shouldOpenMenuForMultiSelection_ = true;
+    this.requestUpdate();
+  }
+
+  // Lets hosts reach the "+" without depending on this element's private ids.
+  async getEntrypoint(): Promise<HTMLElement|null> {
+    await this.updateComplete;
+    const {entrypointButton} = this.getEntrypointElements_();
+    if (!entrypointButton) {
+      return null;
     }
+    await entrypointButton.updateComplete;
+    return this.getEntrypointElements_().entrypoint ?? null;
   }
 
   private getEntrypointElements_(): EntrypointElements {
@@ -173,8 +179,8 @@ export class ContextualEntrypointAndMenuElement extends
       const {entrypointButton, entrypoint} = this.getEntrypointElements_();
       // Clear the flag if the entrypoint is fully or partially rendered, or if
       // inputState is truthy (valid) but the entrypoint is not rendered
-      // (ex: because `hasAllowedInputs()` returned false based on
-      // `usePecApi` or disabled inputs) to prevent a delayed pop open.
+      // (ex: because `hasAllowedInputs()` returned false due to disabled
+      // inputs) to prevent a delayed pop open.
       if (entrypoint || entrypointButton || this.inputState) {
         this.shouldOpenMenuForMultiSelection_ = false;
       }
@@ -192,7 +198,16 @@ export class ContextualEntrypointAndMenuElement extends
   }
 
   closeMenu() {
+    if (this.openTimeoutId_ !== null) {
+      window.clearTimeout(this.openTimeoutId_);
+      this.openTimeoutId_ = null;
+      this.onMenuClose_();
+    }
     this.$.menu.close();
+  }
+
+  openMenu() {
+    this.onContextMenuEntrypointClick_();
   }
 
   protected onMenuClose_() {

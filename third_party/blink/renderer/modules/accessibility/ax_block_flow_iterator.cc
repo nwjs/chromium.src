@@ -4,6 +4,8 @@
 
 #include "third_party/blink/renderer/modules/accessibility/ax_block_flow_iterator.h"
 
+#include <algorithm>
+#include <iterator>
 #include <numeric>
 #include <optional>
 #include <utility>
@@ -60,11 +62,15 @@ bool IncludeTrailingWhitespace(const String& text,
     return false;
   }
 
+  const LayoutObject* layout_object = item.GetLayoutObject();
+  if (!layout_object) {
+    return false;
+  }
+
   if (item.Style().ShouldPreserveWhiteSpaces()) {
     return false;
   }
 
-  const LayoutObject* layout_object = item.GetLayoutObject();
   const OffsetMapping* mapping = OffsetMapping::GetFor(layout_object);
   if (!mapping) {
     return false;
@@ -89,13 +95,16 @@ T MoveIndexToNeighbor(const bool forward, const T& index) {
 LayoutText* AXBlockFlowData::GetFirstLetterPseudoLayoutText(
     FragmentIndex index) const {
   const FragmentItem* item = ItemAt(index);
-  const auto it = layout_fragment_map_.find(item->GetLayoutObject());
+  const LayoutObject* layout_object = item->GetLayoutObject();
+  if (!layout_object) {
+    return nullptr;
+  }
+  const auto it = layout_fragment_map_.find(layout_object);
   if (it == layout_fragment_map_.end() || it->value != index) {
     return nullptr;
   }
 
-  const LayoutText* layout_text =
-      DynamicTo<LayoutText>(item->GetLayoutObject());
+  const LayoutText* layout_text = DynamicTo<LayoutText>(layout_object);
   if (!layout_text) {
     return nullptr;
   }
@@ -152,10 +161,16 @@ String AXBlockFlowData::GetText(wtf_size_t item_index) const {
 
 std::optional<AXBlockFlowData::Line> AXBlockFlowData::GetLine(
     wtf_size_t index) const {
-  for (const Line& line : lines_) {
-    if (index >= line.start_index && index < line.start_index + line.length) {
-      return line;
-    }
+  // Binary search for the line that contains the fragment at `index`. This
+  // works because `lines_` only holds outermost lines in fragment order, so
+  // they are sorted and never overlap.
+  auto it = std::ranges::upper_bound(lines_, index, {}, &Line::start_index);
+  if (it == lines_.begin()) {
+    return std::nullopt;
+  }
+  const Line& line = *std::prev(it);
+  if (index < line.start_index + line.length) {
+    return line;
   }
   return std::nullopt;
 }
@@ -177,17 +192,24 @@ AXBlockFlowData::Neighbor AXBlockFlowData::ComputeNeighborOnLine(
             index = MoveIndexToNeighbor(forward, index)) {
     switch (it->Type()) {
       case FragmentItem::kText:
-      case FragmentItem::kGeneratedText:
-        if (!it->GetLayoutObject()) [[unlikely]] {
+      case FragmentItem::kGeneratedText: {
+        const LayoutObject* layout_object = it->GetLayoutObject();
+        if (!layout_object) {
           // A generated text fragment item may not have a backing LayoutObject.
-          // For regular text, we expect them to always have one.
-          CHECK_EQ(it->Type(), FragmentItem::kGeneratedText);
-        } else if (it->GetLayoutObject()->IsText()) {
+          // A regular text fragment item can also have its LayoutObject nulled
+          // when destroyed or moved before relayout (e.g. inside a
+          // display-locked subtree).
+          CHECK(it->Type() == FragmentItem::kGeneratedText ||
+                block_flow_container_->NeedsLayout());
+          break;
+        }
+        if (layout_object->IsText()) {
           // TODO(accessibility): Investigate when an item can be text, but its
           // LayoutObject is not marked as such.
-          return std::make_pair(it->GetLayoutObject(), index);
+          return std::make_pair(layout_object, index);
         }
         break;
+      }
 
       case FragmentItem::kLine:
         return FailureReason::kAtLineBoundary;
@@ -279,9 +301,9 @@ void AXBlockFlowData::ProcessBoxFragment(const PhysicalBoxFragment* fragment,
   std::optional<wtf_size_t> current_outermost_line_index;
   for (auto it = items->Items().begin(); it != items->Items().end();
        it++, fragment_index++) {
-    const LayoutObject* layout_object = it->GetLayoutObject();
-    auto range_it = layout_fragment_map_.find(layout_object);
-    if (range_it == layout_fragment_map_.end()) {
+    if (const LayoutObject* layout_object = it->GetLayoutObject()) {
+      // HashMap::insert() does not overwrite existing entries, so this records
+      // only the first fragment index for `layout_object`.
       layout_fragment_map_.insert(layout_object, fragment_index);
     }
 
@@ -293,6 +315,10 @@ void AXBlockFlowData::ProcessBoxFragment(const PhysicalBoxFragment* fragment,
     if (it->Type() == FragmentItem::kLine) {
       if (!on_current_line) {
         // We are moving to a new line that is not nested in the previous line.
+        // GetLine() relies on `lines_` staying sorted and non-overlapping.
+        DCHECK(lines_.empty() ||
+               lines_.back().start_index + lines_.back().length <=
+                   fragment_index);
         wtf_size_t length = it->DescendantsCount();
         const InlineBreakToken* break_token = it->GetInlineBreakToken();
         bool forced_break = break_token && break_token->IsForcedBreak();
@@ -320,6 +346,9 @@ bool AXBlockFlowData::OnLine(const Line& line, wtf_size_t index) const {
 
 const std::optional<wtf_size_t> AXBlockFlowData::FindFirstFragment(
     const LayoutObject* layout_object) const {
+  if (!layout_object) {
+    return std::nullopt;
+  }
   auto it = layout_fragment_map_.find(layout_object);
   if (it != layout_fragment_map_.end()) {
     return it->value;

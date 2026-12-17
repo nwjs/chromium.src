@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "base/i18n/language_tag.h"
 #include "base/notimplemented.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
@@ -18,7 +19,9 @@
 #include "chrome/browser/autofill/android/save_update_address_profile_prompt_view.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
+#include "components/application_locale_storage/application_locale_storage.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/field_types.h"
@@ -53,7 +56,9 @@ SaveUpdateAddressProfilePromptController::
       decision_callback_(std::move(decision_callback)),
       dismissal_callback_(std::move(dismissal_callback)) {
   if (original_profile_) {
-    const std::string& locale = g_browser_process->GetApplicationLocale();
+    const base::i18n::LanguageTag& locale = g_browser_process->GetFeatures()
+                                                ->application_locale_storage()
+                                                ->GetTag();
     differences_for_ui_ =
         GetProfileDifferenceForUi(original_profile_.value(), profile_, locale);
     // TODO(crbug.com/481234059): Convert this to CHECK after investigation.
@@ -199,36 +204,38 @@ std::u16string SaveUpdateAddressProfilePromptController::GetNegativeButtonText()
 }
 
 std::u16string SaveUpdateAddressProfilePromptController::GetAddress() const {
+  const base::i18n::LanguageTag& locale =
+      g_browser_process->GetFeatures()->application_locale_storage()->GetTag();
   if (IsMigrationToAccount()) {
-    const std::u16string name =
-        profile_.GetInfo(NAME_FULL, g_browser_process->GetApplicationLocale());
-    const std::u16string address = profile_.GetInfo(
-        ADDRESS_HOME_LINE1, g_browser_process->GetApplicationLocale());
+    const std::u16string name = profile_.GetInfo(NAME_FULL, locale);
+    const std::u16string address = profile_.GetInfo(ADDRESS_HOME_LINE1, locale);
     const std::u16string separator =
         !name.empty() && !address.empty() ? u"\n" : u"";
     return base::StrCat({name, separator, address});
   } else {
-    return GetEnvelopeStyleAddress(profile_,
-                                   g_browser_process->GetApplicationLocale(),
+    return GetEnvelopeStyleAddress(profile_, locale,
                                    /*include_recipient=*/true,
                                    /*include_country=*/true);
   }
 }
 
 std::u16string SaveUpdateAddressProfilePromptController::GetEmail() const {
-  return profile_.GetInfo(EMAIL_ADDRESS,
-                          g_browser_process->GetApplicationLocale());
+  return profile_.GetInfo(
+      EMAIL_ADDRESS,
+      g_browser_process->GetFeatures()->application_locale_storage()->GetTag());
 }
 
 std::u16string SaveUpdateAddressProfilePromptController::GetPhoneNumber()
     const {
-  return profile_.GetInfo(PHONE_HOME_WHOLE_NUMBER,
-                          g_browser_process->GetApplicationLocale());
+  return profile_.GetInfo(
+      PHONE_HOME_WHOLE_NUMBER,
+      g_browser_process->GetFeatures()->application_locale_storage()->GetTag());
 }
 
 std::u16string SaveUpdateAddressProfilePromptController::GetSubtitle() const {
   CHECK(original_profile_, base::NotFatalUntil::M161);
-  const std::string locale = g_browser_process->GetApplicationLocale();
+  const base::i18n::LanguageTag& locale =
+      g_browser_process->GetFeatures()->application_locale_storage()->GetTag();
   bool address_updated = std::ranges::contains(
       differences_for_ui_, ADDRESS_HOME_ADDRESS, &ProfileValueDifference::type);
   return GetProfileDescription(
@@ -305,7 +312,8 @@ void SaveUpdateAddressProfilePromptController::OnUserEdited(
     existing_profile = &original_profile_.value();
   }
   AutofillProfile edited_profile = AutofillProfile::CreateFromJavaObject(
-      jprofile, existing_profile, g_browser_process->GetApplicationLocale());
+      jprofile, existing_profile,
+      g_browser_process->GetFeatures()->application_locale_storage()->GetTag());
   profile_ = edited_profile;
   RunSaveAddressProfileCallback(
       AutofillClient::AddressPromptUserDecision::kEditAccepted);

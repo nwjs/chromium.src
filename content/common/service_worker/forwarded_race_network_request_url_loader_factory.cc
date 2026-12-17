@@ -7,12 +7,19 @@
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
+#include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 
 namespace content {
+
+// Closes unconsumed `client_receiver_` pipes when the renderer's
+// `URLLoaderFactory` remote disconnects on FetchEvent completion.
+// TODO(https://crbug.com/548916010): Remove once rolled out.
+BASE_FEATURE(kServiceWorkerRaceNetworkRequestCloseUnconsumedClientPipe,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 namespace {
 // Kill switch for multiple CreateLoaderAndStart calls.
@@ -85,6 +92,17 @@ void ServiceWorkerForwardedRaceNetworkRequestURLLoaderFactory::
                     "MultipleCalls"}),
       is_data_pipe_fused_);
   if (!is_data_pipe_fused_) {
+    is_data_pipe_fused_ = true;
+    if (!loader_.is_valid()) {
+      // The subresource loader has already reclaimed `loader_` to continue
+      // handling the network request after fetch handler fallback. Dispatch
+      // this request via `fallback_factory_`.
+      CHECK(!is_main_resource_);
+      fallback_factory_->CreateLoaderAndStart(
+          std::move(receiver), request_id, options, resource_request,
+          std::move(client), traffic_annotation);
+      return;
+    }
     // We fuse the URLLoaderClient pipes directly. The URLLoaderClient is a data
     // delivery channel (outgoing from the network process to the renderer) and
     // does not expose any control methods that the renderer can use to drive
@@ -111,7 +129,6 @@ void ServiceWorkerForwardedRaceNetworkRequestURLLoaderFactory::
       result = mojo::FusePipes(std::move(receiver), std::move(loader_));
       CHECK(result) << resource_request.url;
     }
-    is_data_pipe_fused_ = true;
   } else {
     SCOPED_CRASH_KEY_STRING1024("ServiceWorker", "race_req_url",
                                 resource_request.url.spec());
@@ -138,11 +155,31 @@ void ServiceWorkerForwardedRaceNetworkRequestURLLoaderFactory::
 void ServiceWorkerForwardedRaceNetworkRequestURLLoaderFactory::Clone(
     mojo::PendingReceiver<network::mojom::URLLoaderFactory> receiver) {
   receiver_.Bind(std::move(receiver));
+  if (base::FeatureList::IsEnabled(
+          kServiceWorkerRaceNetworkRequestCloseUnconsumedClientPipe)) {
+    receiver_.set_disconnect_handler(base::BindOnce(
+        &ServiceWorkerForwardedRaceNetworkRequestURLLoaderFactory::OnDisconnect,
+        base::Unretained(this)));
+  }
+}
+
+void ServiceWorkerForwardedRaceNetworkRequestURLLoaderFactory::OnDisconnect() {
+  // If the fetch handler finished without calling `fetch(event.request)`
+  // (`CreateLoaderAndStart` never fused `client_receiver_`), close
+  // `client_receiver_` so `ServiceWorkerRaceNetworkRequestURLLoaderClient`
+  // sees peer disconnection and aborts any unread fetch-handler data pipe.
+  client_receiver_.reset();
 }
 
 mojo::PendingReceiver<network::mojom::URLLoader>
 ServiceWorkerForwardedRaceNetworkRequestURLLoaderFactory::
     InitURLLoaderNewPipeAndPassReceiver() {
   return loader_.InitWithNewPipeAndPassReceiver();
+}
+
+mojo::PendingRemote<network::mojom::URLLoader>
+ServiceWorkerForwardedRaceNetworkRequestURLLoaderFactory::TakeURLLoader() {
+  CHECK(!is_main_resource_);
+  return std::move(loader_);
 }
 }  // namespace content

@@ -20,6 +20,7 @@
 
 class AccountId;
 class GURL;
+class PrefService;
 class Profile;
 
 namespace aura {
@@ -85,7 +86,8 @@ bool IsArcProvisioned(const Profile* profile);
 // The actual filesystem check is performed only when it is running on the
 // Chrome OS device. Otherwise, it just returns the dummy value set by
 // SetArcBlockedDueToIncompatibleFileSystemForTesting (false by default.)
-bool IsArcBlockedDueToIncompatibleFileSystem(const Profile* profile);
+bool IsArcBlockedDueToIncompatibleFileSystem(PrefService& local_state,
+                                             const Profile* profile);
 
 // Sets the result of IsArcBlockedDueToIncompatibleFileSystem for testing.
 void SetArcBlockedDueToIncompatibleFileSystemForTesting(bool block);
@@ -94,7 +96,8 @@ void SetArcBlockedDueToIncompatibleFileSystemForTesting(bool block);
 // compatible to the currently installed ARC version. The check almost never
 // is meaningful on test workstation. Usually it should be checked only when
 // running on the real Chrome OS.
-bool IsArcCompatibleFileSystemUsedForUser(const user_manager::User* user);
+bool IsArcCompatibleFileSystemUsedForUser(PrefService& local_state,
+                                          const user_manager::User* user);
 
 // Disallows ARC for all profiles for testing.
 // In most cases, disabling ARC should be done via commandline. However,
@@ -144,18 +147,19 @@ bool SetArcPlayStoreEnabledForProfile(Profile* profile, bool enabled);
 bool AreArcAllOptInPreferencesIgnorableForProfile(const Profile* profile);
 
 // Returns true if ChromeOS OOBE opt-in window is currently showing.
-bool IsArcOobeOptInActive();
+bool IsArcOobeOptInActive(PrefService& local_state);
 
 // Returns true if opt-in during ChromeOS OOBE is triggered by configuration.
-bool IsArcOobeOptInConfigurationBased();
+bool IsArcOobeOptInConfigurationBased(PrefService& local_state);
 
 // Returns true if Terms of Service negotiation is needed. Otherwise false.
-bool IsArcTermsOfServiceNegotiationNeeded(const Profile* profile);
+bool IsArcTermsOfServiceNegotiationNeeded(PrefService& local_state,
+                                          const Profile* profile);
 
 // Returns true if Terms of Service negotiation is needed in OOBE flow.
 // Otherwise false. Similar to IsArcTermsOfServiceNegotiationNeeded but
 // also checks set of preconditions and uses active user profile.
-bool IsArcTermsOfServiceOobeNegotiationNeeded();
+bool IsArcTermsOfServiceOobeNegotiationNeeded(PrefService& local_state);
 
 // Returns true if stats reporting is enabled. Otherwise false.
 bool IsArcStatsReportingEnabled();
@@ -166,7 +170,10 @@ bool IsArcDemoModeSetupFlow();
 // Checks and updates the preference value whether the underlying filesystem
 // for the profile is compatible with ARC, when necessary. After it's done (or
 // skipped), |callback| is run either synchronously or asynchronously.
+// `local_state` must be non-null and must remain valid until `callback` is
+// called (or the current sequence stops running tasks on shutdown).
 void UpdateArcFileSystemCompatibilityPrefIfNeeded(
+    PrefService* local_state,
     const AccountId& account_id,
     const base::FilePath& profile_path,
     base::OnceClosure callback);
@@ -178,15 +185,12 @@ ArcManagementTransition GetManagementTransition(const Profile* profile);
 // session.
 bool IsPlayStoreAvailable();
 
-// Returns whether adding secondary account to ARC++ is enabled for child
-// user.
-bool IsSecondaryAccountForChildEnabled();
-
 // Skip to show OOBE/in session UI asking users to set up ARC OptIn
 // preferences, iff all of them are managed by the admin policy. Skips in
 // session play terms of service for managed user and starts ARC directly.
 // Leaves B&R/GLS off if not set by admin since users don't see the Tos page.
-bool ShouldStartArcSilentlyForManagedProfile(const Profile* profile);
+bool ShouldStartArcSilentlyForManagedProfile(PrefService& local_state,
+                                             const Profile* profile);
 
 // Returns an ARC window with the given task ID.
 aura::Window* GetArcWindow(int32_t task_id);

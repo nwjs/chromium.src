@@ -262,12 +262,26 @@ class WTF_EXPORT StringImpl {
     DCHECK(!Is8Bit());
     return CharacterBuffer<uint16_t>();
   }
+  // Returns the address of the inline character buffer without reading
+  // `Is8Bit()`. Prefer `Span8()`, `Span16()`, or `RawByteSpan()` when
+  // accessing the buffer contents.
+  ALWAYS_INLINE constexpr const void* Bytes() const {
+    // SAFETY: `StringImpl` allocates character data inline immediately after
+    // `*this` (or `this + 1` is one past `*this` for empty strings), and the
+    // returned `const void*` is not dereferenced here.
+    return UNSAFE_BUFFERS(this + 1);
+  }
+  // Exposes the underlying byte representation of the character buffer (either
+  // Latin-1 or UTF-16 code units). Use `Span8()` or `Span16()` when
+  // interpreting the string as code units. If only the buffer address is needed
+  // (i.e., `RawByteSpan().data()`), use `Bytes()` instead to avoid an
+  // unnecessary atomic load in `Is8Bit()`.
   ALWAYS_INLINE base::span<const uint8_t> RawByteSpan() const {
     // SAFETY: The AllocationSize<CharType>() helper function computes a size
     // that includes `length_` UChar/LChar characters in addition to the size
     // required for the StringImpl.
     return UNSAFE_BUFFERS(base::span(base::unchecked,
-                                     reinterpret_cast<const uint8_t*>(this + 1),
+                                     static_cast<const uint8_t*>(Bytes()),
                                      CharactersSizeInBytes()));
   }
   // Create a new std::u16string based on this.
@@ -298,7 +312,13 @@ class WTF_EXPORT StringImpl {
     HashAndFlagsAtomic().fetch_and(~kIsAtomic, std::memory_order_release);
   }
 
-  bool IsStatic() const {
+  constexpr bool IsStatic() const {
+    if consteval {
+      if (this == &g_global_empty || this == &g_global_empty16_bit) {
+        return true;
+      }
+      return hash_and_flags_ & kIsStatic;
+    }
     return HashAndFlagsAtomic().load(std::memory_order_relaxed) & kIsStatic;
   }
 
@@ -339,8 +359,8 @@ class WTF_EXPORT StringImpl {
   ALWAYS_INLINE constexpr void AddRef() const {
     if consteval {
       // Compile-time StringImpl instances are always static (kIsStatic) and
-      // never reference-counted. (`IsStatic()` cannot be called here because
-      // it uses atomic loads.)
+      // never reference-counted.
+      CHECK(IsStatic());
       return;
     }
     if (!IsStatic()) {
@@ -377,8 +397,8 @@ class WTF_EXPORT StringImpl {
   ALWAYS_INLINE constexpr void Release() {
     if consteval {
       // Compile-time StringImpl instances are always static (kIsStatic) and
-      // never reference-counted or destroyed. (`IsStatic()` cannot be called
-      // here because it uses atomic loads.)
+      // never reference-counted or destroyed.
+      CHECK(IsStatic());
       return;
     }
     if (!IsStatic()) {
@@ -456,10 +476,6 @@ class WTF_EXPORT StringImpl {
       }
     });
   }
-
-  // It is no longer required to create isolated copies for thread-safety
-  // purposes.
-  scoped_refptr<StringImpl> IsolatedCopy() const;
 
   scoped_refptr<StringImpl> Substring(size_type pos,
                                       size_type len = npos) const;
@@ -702,10 +718,6 @@ class WTF_EXPORT StringImpl {
   // Calculates the kContainsOnlyAscii and kIsLowerAscii flags. Returns
   // a bitfield with those 2 values.
   uint32_t ComputeAsciiFlags() const;
-
-#if DCHECK_IS_ON()
-  std::string AsciiForDebugging() const;
-#endif
 
   static size_type highest_static_string_length_;
 
@@ -1166,12 +1178,6 @@ static inline int CodeUnitCompare(const StringImpl* string1,
     return -CodeUnitCompare(string2->Span8(), string1->Span16());
   }
   return CodeUnitCompare(string1->Span16(), string2->Span16());
-}
-
-inline scoped_refptr<StringImpl> StringImpl::IsolatedCopy() const {
-  if (Is8Bit())
-    return Create(Span8());
-  return Create(Span16());
 }
 
 template <typename BufferType>

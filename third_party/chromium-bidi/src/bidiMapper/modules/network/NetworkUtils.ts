@@ -63,13 +63,39 @@ export function bidiNetworkHeadersFromCdpNetworkHeaders(
     return [];
   }
 
-  return Object.entries(headers).map(([name, value]) => ({
-    name,
-    value: {
-      type: 'string',
-      value,
-    },
-  }));
+  return Object.entries(headers).flatMap(([name, value]) =>
+    value.split('\n').map((headerValue) => ({
+      name,
+      value: {
+        type: 'string',
+        value: headerValue,
+      },
+    })),
+  );
+}
+
+/** Merges two CDP header maps case-insensitively without mutating inputs. */
+export function mergeCdpNetworkHeaders(
+  base?: Protocol.Network.Headers,
+  extra?: Protocol.Network.Headers,
+): Protocol.Network.Headers | undefined {
+  if (!base && !extra) {
+    return undefined;
+  }
+
+  const result: Protocol.Network.Headers = {};
+  const extraLowerKeys = new Set(
+    Object.keys(extra ?? {}).map((key) => key.toLowerCase()),
+  );
+  for (const [key, value] of Object.entries(base ?? {})) {
+    if (!extraLowerKeys.has(key.toLowerCase())) {
+      result[key] = value;
+    }
+  }
+  for (const [key, value] of Object.entries(extra ?? {})) {
+    result[key] = value;
+  }
+  return result;
 }
 
 /** Converts from CDP Fetch domain headers to BiDi network headers. */
@@ -142,24 +168,59 @@ export function networkHeaderFromCookieHeaders(
     return undefined;
   }
 
-  const value = headers.reduce((acc, value, index) => {
-    if (index > 0) {
-      acc += ';';
-    }
-    const cookieValue =
-      value.value.type === 'base64'
-        ? btoa(value.value.value)
-        : value.value.value;
-    acc += `${value.name}=${cookieValue}`;
-
-    return acc;
-  }, '');
+  const value = headers
+    .map((cookie) => `${cookie.name}=${deserializeByteValue(cookie.value)}`)
+    .join(';');
 
   return {
     name: 'Cookie',
     value: {
       type: 'string',
       value,
+    },
+  };
+}
+
+const SAME_SITE_HEADER_VALUES: Record<string, string> = {
+  strict: 'Strict',
+  lax: 'Lax',
+  none: 'None',
+};
+
+/** Converts a BiDi SetCookieHeader into a `Set-Cookie` response header. */
+export function setCookieHeaderFromBidiSetCookieHeader(
+  cookie: Network.SetCookieHeader,
+): Network.Header {
+  const parts = [`${cookie.name}=${deserializeByteValue(cookie.value)}`];
+  if (cookie.domain !== undefined) {
+    parts.push(`Domain=${cookie.domain}`);
+  }
+  if (cookie.path !== undefined) {
+    parts.push(`Path=${cookie.path}`);
+  }
+  if (cookie.expiry !== undefined) {
+    parts.push(`Expires=${cookie.expiry}`);
+  }
+  if (cookie.maxAge !== undefined) {
+    parts.push(`Max-Age=${cookie.maxAge}`);
+  }
+  if (cookie.secure) {
+    parts.push('Secure');
+  }
+  if (cookie.httpOnly) {
+    parts.push('HttpOnly');
+  }
+  if (cookie.sameSite !== undefined) {
+    const sameSiteValue = SAME_SITE_HEADER_VALUES[cookie.sameSite];
+    if (sameSiteValue !== undefined) {
+      parts.push(`SameSite=${sameSiteValue}`);
+    }
+  }
+  return {
+    name: 'Set-Cookie',
+    value: {
+      type: 'string',
+      value: parts.join(';'),
     },
   };
 }

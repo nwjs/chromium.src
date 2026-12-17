@@ -14,6 +14,19 @@
   height: 100%;
 }
 
+/* When fully enabled, the toolbar is sized to its contents, and the JS layout
+ * logic sizes the controls so that its width matches the window's. */
+:host([webui-toolbar-fully-enabled]) {
+  width: max-content;
+}
+
+/* An unbound spare keeps its template profile's state off screen until it
+ * applies the adopting window's bind message. Unlike visibility, descendants
+ * cannot override opacity, and layout still runs. */
+:host([awaiting-bind]) {
+  opacity: 0;
+}
+
 /* Controls are excluded from the draggable 'app-region' declared on the
  * document, so only the space around them is treated as window caption.
  * Children that are not controls themselves override this in their own
@@ -30,4 +43,8 @@
  * margins do not additively widen to 8px. */
 avatar-button:not([label-mode='no-text']):not(.overflow-display-none) ~ app-menu-button[has-label] {
   margin-inline-start: 0;
+}
+
+tab-focus-disabler {
+  display: contents;
 }

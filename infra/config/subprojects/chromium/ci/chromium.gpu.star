@@ -89,6 +89,8 @@ shared_gpu.ci.linux_builder(
         android_config = builder_config.android_config(
             config = "base_config",
         ),
+        # Kept in sync with "ci/android-14-arm64-rel" for mirroring.
+        gn_check_generated = True,
     ),
     gn_args = gn_args.config(
         configs = [
@@ -133,10 +135,11 @@ shared_gpu.ci.linux_builder(
             config = "chromium",
             apply_configs = [
                 "use_clang_coverage",
-                # This is not necessary for this builder itself, but is
+                # These are not necessary for this builder itself, but are
                 # necessary in order to keep configs in sync with
                 # "ci/Linux Builder" in order for mirroring to work correctly.
                 "chromium_with_telemetry_dependencies",
+                "checkout_snap_runtime",
             ],
         ),
         chromium_config = builder_config.chromium_config(
@@ -148,6 +151,8 @@ shared_gpu.ci.linux_builder(
             target_bits = 64,
             target_platform = builder_config.target_platform.LINUX,
         ),
+        # Kept in sync with "ci/Linux Builder" for mirroring.
+        gn_check_generated = True,
     ),
     gn_args = gn_args.config(
         configs = [
@@ -307,6 +312,8 @@ shared_gpu.ci.mac_builder(
             target_bits = 64,
             target_platform = builder_config.target_platform.MAC,
         ),
+        # Kept in sync with "ci/mac-arm64-rel" for mirroring.
+        gn_check_generated = True,
     ),
     gn_args = gn_args.config(
         configs = [
@@ -350,6 +357,8 @@ shared_gpu.ci.windows_builder(
             target_bits = 64,
             target_platform = builder_config.target_platform.WIN,
         ),
+        # Kept in sync with "ci/Win x64 Builder" for mirroring.
+        gn_check_generated = True,
     ),
     gn_args = gn_args.config(
         configs = [
@@ -666,6 +675,26 @@ ci.thin_tester(
             "mac_retina_amd_gpu_stable",
             "puppet_production",
         ],
+        # Temporarily move low-AMD-specificity suites to ci_only to reduce
+        # pending time on AMD 0x7340 bots while offline machines are recovered
+        # (crbug.com/587053573).
+        per_test_modifications = {
+            "gpu_process_launch_tests": targets.per_test_modification(
+                mixins = "ci_only",
+            ),
+            "hardware_accelerated_feature_tests": targets.per_test_modification(
+                mixins = "ci_only",
+            ),
+            "info_collection_tests": targets.per_test_modification(
+                mixins = "ci_only",
+            ),
+            "screenshot_sync_metal_passthrough_graphite_tests": targets.per_test_modification(
+                mixins = "ci_only",
+            ),
+            "trace_test": targets.per_test_modification(
+                mixins = "ci_only",
+            ),
+        },
     ),
     targets_settings = targets.settings(
         browser_config = targets.browser_config.RELEASE,

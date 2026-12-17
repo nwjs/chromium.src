@@ -166,9 +166,16 @@ SkFontHinting FontRenderParamsHintingToSkFontHinting(
     case FontRenderParams::HINTING_SLIGHT:
       return SkFontHinting::kSlight;
     case FontRenderParams::HINTING_MEDIUM:
-      return SkFontHinting::kNormal;
     case FontRenderParams::HINTING_FULL:
-      return SkFontHinting::kFull;
+      // Skia's MakeCanonicalized() shapes glyphs without SkSurfaceProps
+      // (kUnknown_SkPixelGeometry), which downgrades kFull to kNormal, whereas
+      // opaque LCD surfaces keep kFull (FT_LOAD_TARGET_LCD / SmoothMode::Lcd)
+      // and non-opaque layers or SetSubpixelRenderingSuppressed(true) collapse
+      // back to kNormal. Map HINTING_FULL to kNormal (matching Qt 6's HintFull
+      // -> FT_LOAD_TARGET_NORMAL with LCD mask rasterization); HINTING_FULL
+      // still preserves integer glyph positioning via
+      // params.subpixel_positioning == false at 1x scale (crbug.com/472679086).
+      return SkFontHinting::kNormal;
   }
   return SkFontHinting::kNone;
 }
@@ -381,6 +388,19 @@ void SkiaTextRenderer::DrawPosText(const SkPoint* pos,
                   .copy_from(base::span(pos, glyph_count)));
 
   canvas_skia_->drawTextBlob(builder.make(), 0, 0, flags_);
+}
+
+void SkiaTextRenderer::SaveAndClipHorizontally(std::optional<SkScalar> left,
+                                               std::optional<SkScalar> right) {
+  constexpr SkScalar kUnbounded = 1e9f;
+  canvas_skia_->save();
+  canvas_skia_->clipRect(
+      SkRect::MakeLTRB(left.value_or(-kUnbounded), -kUnbounded,
+                       right.value_or(kUnbounded), kUnbounded));
+}
+
+void SkiaTextRenderer::Restore() {
+  canvas_skia_->restore();
 }
 
 void SkiaTextRenderer::DrawUnderline(int x,
@@ -1676,7 +1696,6 @@ void RenderText::EnsureLayoutTextUpdated() const {
   // Iterates through graphemes from |text_| and rewrite its codepoints to
   // |layout_text_|.
   base::i18n::UTF16CharIterator text_iter(text_);
-  internal::StyleIterator styles = GetTextStyleIterator();
   bool text_truncated = false;
   std::vector<uint32_t> grapheme_codepoints;
   while (!text_iter.end() && !text_truncated) {
@@ -1749,7 +1768,6 @@ void RenderText::EnsureLayoutTextUpdated() const {
 
     for (uint32_t codepoint : grapheme_codepoints) {
       // Append the codepoint to the layout text.
-      const size_t current_layout_text_position = layout_text_.size();
       const size_t codepoint_length = U16_LENGTH(codepoint);
       if (codepoint_length == 1) {
         layout_text_ += codepoint;
@@ -1757,29 +1775,46 @@ void RenderText::EnsureLayoutTextUpdated() const {
         layout_text_ += U16_LEAD(codepoint);
         layout_text_ += U16_TRAIL(codepoint);
       }
+    }
+  }
 
-      // Apply the style at current grapheme position to the layout text.
-      styles.IncrementToPosition(text_grapheme_start_position);
+  // Apply the styles of |text_| to |layout_text_|. A grapheme takes the styles
+  // at its start in |text_|, so apply them once per run of graphemes that start
+  // in the same style range and that are either all inside or all outside the
+  // composition range.
+  const auto in_composition = [this](size_t text_index) {
+    return composition_range_.Contains(Range(text_index, text_index + 1));
+  };
+  internal::StyleIterator styles = GetTextStyleIterator();
+  const auto graphemes_end = text_to_display_indices_.end();
+  for (auto grapheme = text_to_display_indices_.begin();
+       grapheme != graphemes_end;) {
+    const auto first = grapheme;
+    styles.IncrementToPosition(first->text_index);
+    const size_t style_end = styles.GetRange().end();
+    const bool underline = in_composition(first->text_index);
+    do {
+      ++grapheme;
+    } while (grapheme != graphemes_end && grapheme->text_index < style_end &&
+             in_composition(grapheme->text_index) == underline);
 
-      Range range(current_layout_text_position, layout_text_.size());
-      layout_colors_.ApplyValue(styles.color(), range);
-      layout_baselines_.ApplyValue(styles.baseline(), range);
-      layout_font_size_overrides_.ApplyValue(styles.font_size_override(),
-                                             range);
-      layout_resolved_typefaces_.ApplyValue(styles.resolved_typeface(), range);
-      layout_fill_styles_.ApplyValue(styles.fill_style(), range);
-      layout_stroke_widths_.ApplyValue(styles.stroke_width(), range);
-      layout_weights_.ApplyValue(styles.weight(), range);
-      for (size_t i = 0; i < layout_styles_.size(); ++i) {
-        layout_styles_[i].ApplyValue(styles.style(static_cast<TextStyle>(i)),
-                                     range);
-      }
-
-      // Apply an underline to the composition range in |underlines|.
-      const Range grapheme_start_range(text_grapheme_start_position,
-                                       text_grapheme_start_position + 1);
-      if (composition_range_.Contains(grapheme_start_range))
-        layout_styles_[TEXT_STYLE_HEAVY_UNDERLINE].ApplyValue(true, range);
+    const Range range(first->display_index, grapheme == graphemes_end
+                                                ? layout_text_.size()
+                                                : grapheme->display_index);
+    layout_colors_.ApplyValue(styles.color(), range);
+    layout_baselines_.ApplyValue(styles.baseline(), range);
+    layout_font_size_overrides_.ApplyValue(styles.font_size_override(), range);
+    layout_resolved_typefaces_.ApplyValue(styles.resolved_typeface(), range);
+    layout_fill_styles_.ApplyValue(styles.fill_style(), range);
+    layout_stroke_widths_.ApplyValue(styles.stroke_width(), range);
+    layout_weights_.ApplyValue(styles.weight(), range);
+    for (size_t i = 0; i < layout_styles_.size(); ++i) {
+      layout_styles_[i].ApplyValue(styles.style(static_cast<TextStyle>(i)),
+                                   range);
+    }
+    // Apply an underline to the composition range.
+    if (underline) {
+      layout_styles_[TEXT_STYLE_HEAVY_UNDERLINE].ApplyValue(true, range);
     }
   }
 
@@ -2176,6 +2211,82 @@ void RenderText::OnTextAttributeChanged() {
   OnLayoutTextAttributeChanged();
 }
 
+// static
+std::u16string RenderText::BuildElidedText(
+    std::u16string_view text,
+    const StringSlicer& slicer,
+    size_t max_retained_length,
+    ElideBehavior behavior,
+    base::i18n::TextDirection text_direction) {
+  const std::u16string_view ellipsis = kEllipsisUTF16;
+  const bool insert_ellipsis = (behavior != TRUNCATE);
+  std::u16string new_text = slicer.CutString(
+      max_retained_length, insert_ellipsis && behavior != ELIDE_TAIL);
+
+  // This has to be an additional step so that the ellipsis is rendered with
+  // same style as trailing part of the text.
+  if (insert_ellipsis && behavior == ELIDE_TAIL) {
+    // When ellipsis follows text whose directionality is not the same as that
+    // of the whole text, it will be rendered with the directionality of the
+    // whole text. Since we want ellipsis to indicate continuation of the
+    // preceding text, we force the directionality of ellipsis to be same as
+    // the preceding text using LTR or RTL markers.
+    base::i18n::TextDirection trailing_text_direction =
+        base::i18n::GetLastStrongCharacterDirection(new_text);
+
+    // Ensures that the |new_text| will always be smaller or equal to the
+    // original text. There is a corner case when only one character is elided
+    // and two characters are added back (ellipsis and directional marker).
+    if (trailing_text_direction != text_direction &&
+        new_text.length() + 2 > text.length() && max_retained_length >= 1) {
+      new_text = slicer.CutString(max_retained_length - 1, false);
+      trailing_text_direction =
+          base::i18n::GetLastStrongCharacterDirection(new_text);
+    }
+
+    // Append the ellipsis and the optional directional marker characters.
+    // Do not append the BiDi marker if the only codepoint in the text is
+    // an ellipsis.
+    new_text.append(ellipsis);
+    if (new_text.size() != 1 && trailing_text_direction != text_direction) {
+      if (trailing_text_direction == base::i18n::LEFT_TO_RIGHT) {
+        new_text += base::i18n::kLeftToRightMark;
+      } else {
+        new_text += base::i18n::kRightToLeftMark;
+      }
+    }
+  }
+  return new_text;
+}
+
+float RenderText::MeasureElidedCandidate(
+    RenderText* candidate_render_text,
+    std::u16string_view candidate_text) const {
+  // Restore colors. They will be truncated to size by SetText.
+  candidate_render_text->colors_ = colors_;
+  candidate_render_text->SetText(candidate_text);
+
+  // Restore styles and baselines without breaking multi-codepoint graphemes.
+  candidate_render_text->styles_ = styles_;
+  for (auto& style : candidate_render_text->styles_) {
+    RestoreBreakList(candidate_render_text, &style);
+  }
+  RestoreBreakList(candidate_render_text, &candidate_render_text->baselines_);
+  RestoreBreakList(candidate_render_text,
+                   &candidate_render_text->font_size_overrides_);
+  candidate_render_text->weights_ = weights_;
+  RestoreBreakList(candidate_render_text, &candidate_render_text->weights_);
+  RestoreBreakList(candidate_render_text,
+                   &candidate_render_text->resolved_typefaces_);
+  RestoreBreakList(candidate_render_text, &candidate_render_text->fill_styles_);
+  RestoreBreakList(candidate_render_text,
+                   &candidate_render_text->stroke_widths_);
+
+  // We check the width of the whole desired string at once to ensure we
+  // handle kerning/ligatures/etc. correctly.
+  return candidate_render_text->GetContentWidthF();
+}
+
 std::u16string RenderText::Elide(std::u16string_view text,
                                  float text_width,
                                  float available_width,
@@ -2243,64 +2354,15 @@ std::u16string RenderText::Elide(std::u16string_view text,
     guess = std::clamp(guess, lo, hi);
     DCHECK_NE(last_guess, guess);
 
-    // Restore colors. They will be truncated to size by SetText.
-    render_text->colors_ = colors_;
     std::u16string new_text =
-        slicer.CutString(guess, insert_ellipsis && behavior != ELIDE_TAIL);
-
-    // This has to be an additional step so that the ellipsis is rendered with
-    // same style as trailing part of the text.
-    if (insert_ellipsis && behavior == ELIDE_TAIL) {
-      // When ellipsis follows text whose directionality is not the same as that
-      // of the whole text, it will be rendered with the directionality of the
-      // whole text. Since we want ellipsis to indicate continuation of the
-      // preceding text, we force the directionality of ellipsis to be same as
-      // the preceding text using LTR or RTL markers.
-      base::i18n::TextDirection trailing_text_direction =
-          base::i18n::GetLastStrongCharacterDirection(new_text);
-
-      // Ensures that the |new_text| will always be smaller or equal to the
-      // original text. There is a corner case when only one character is elided
-      // and two characters are added back (ellipsis and directional marker).
-      if (trailing_text_direction != text_direction &&
-          new_text.length() + 2 > text.length() && guess >= 1) {
-        new_text = slicer.CutString(guess - 1, false);
-        trailing_text_direction =
-            base::i18n::GetLastStrongCharacterDirection(new_text);
-      }
-
-      // Append the ellipsis and the optional directional marker characters.
-      // Do not append the BiDi marker if the only codepoint in the text is
-      // an ellipsis.
-      new_text.append(ellipsis);
-      if (new_text.size() != 1 && trailing_text_direction != text_direction) {
-        if (trailing_text_direction == base::i18n::LEFT_TO_RIGHT)
-          new_text += base::i18n::kLeftToRightMark;
-        else
-          new_text += base::i18n::kRightToLeftMark;
-      }
-    }
+        BuildElidedText(text, slicer, guess, behavior, text_direction);
 
     // The elided text must be smaller in bytes. Otherwise, break-lists are not
     // consistent and the characters after the last range are not styled.
     DCHECK_LE(new_text.size(), text.size());
-    render_text->SetText(new_text);
 
-    // Restore styles and baselines without breaking multi-character graphemes.
-    render_text->styles_ = styles_;
-    for (auto& style : render_text->styles_)
-      RestoreBreakList(render_text.get(), &style);
-    RestoreBreakList(render_text.get(), &render_text->baselines_);
-    RestoreBreakList(render_text.get(), &render_text->font_size_overrides_);
-    render_text->weights_ = weights_;
-    RestoreBreakList(render_text.get(), &render_text->weights_);
-    RestoreBreakList(render_text.get(), &render_text->resolved_typefaces_);
-    RestoreBreakList(render_text.get(), &render_text->fill_styles_);
-    RestoreBreakList(render_text.get(), &render_text->stroke_widths_);
-
-    // We check the width of the whole desired string at once to ensure we
-    // handle kerning/ligatures/etc. correctly.
-    const float guess_width = render_text->GetContentWidthF();
+    const float guess_width =
+        MeasureElidedCandidate(render_text.get(), new_text);
     if (guess_width == available_width)
       break;
     if (guess_width > available_width) {

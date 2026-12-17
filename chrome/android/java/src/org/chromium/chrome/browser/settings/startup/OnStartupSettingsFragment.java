@@ -16,6 +16,8 @@ import android.text.TextUtils;
 import org.chromium.base.Callback;
 import org.chromium.base.CallbackController;
 import org.chromium.base.IntentUtils;
+import org.chromium.base.metrics.RecordHistogram;
+import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
@@ -24,7 +26,9 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
+import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.history.BrowsingHistoryBridge;
+import org.chromium.chrome.browser.multiwindow.SessionStartupPref;
 import org.chromium.chrome.browser.multiwindow.TabbedStartupCoordinator;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.settings.ChromeBaseSettingsFragment;
@@ -39,6 +43,7 @@ import org.chromium.chrome.browser.ui.favicon.FaviconHelper;
 import org.chromium.components.browser_ui.settings.SettingsFragment;
 import org.chromium.components.browser_ui.settings.SettingsUtils;
 import org.chromium.components.embedder_support.util.UrlUtilities;
+import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.prefs.PrefChangeRegistrar;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.user_prefs.UserPrefs;
@@ -87,9 +92,14 @@ public class OnStartupSettingsFragment extends ChromeBaseSettingsFragment {
                 .initialize(
                         TabbedStartupCoordinator.getSessionStartupType(),
                         TabbedStartupCoordinator.getSessionStartupUrls(prefService),
-                        startupType ->
-                                TabbedStartupCoordinator.setSessionStartupType(
-                                        getProfile(), startupType),
+                        startupType -> {
+                            TabbedStartupCoordinator.setSessionStartupType(
+                                    getProfile(), startupType);
+                            RecordHistogram.recordEnumeratedHistogram(
+                                    "Settings.OnStartup.StartupTypeChanged",
+                                    startupType,
+                                    SessionStartupPref.MAX);
+                        },
                         new RadioButtonGroupOnStartupPreference.StartupPageItemActionListener() {
                             @Override
                             public void onAddNewStartupPage() {
@@ -119,6 +129,7 @@ public class OnStartupSettingsFragment extends ChromeBaseSettingsFragment {
                                     }
                                     urls.remove(matchedIndex);
                                 }
+                                RecordUserAction.record("Settings.OnStartup.RemovePage");
                                 TabbedStartupCoordinator.setSessionStartupUrls(prefService, urls);
                             }
 
@@ -153,6 +164,13 @@ public class OnStartupSettingsFragment extends ChromeBaseSettingsFragment {
                                 TabbedStartupCoordinator.getSessionStartupUrls(prefService));
                     }
                 });
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        TrackerFactory.getTrackerForProfile(getProfile())
+                .notifyEvent(EventConstants.SETTINGS_ON_STARTUP_OPENED);
     }
 
     @Override
@@ -221,10 +239,12 @@ public class OnStartupSettingsFragment extends ChromeBaseSettingsFragment {
                 new ArrayList<>(TabbedStartupCoordinator.getSessionStartupUrls(prefService));
         if (initialUrl == null) {
             urls.add(validatedUrl);
+            RecordUserAction.record("Settings.OnStartup.AddPage");
         } else if (editIndex >= 0
                 && editIndex < urls.size()
                 && TextUtils.equals(urls.get(editIndex), initialUrl)) {
             urls.set(editIndex, validatedUrl);
+            RecordUserAction.record("Settings.OnStartup.EditPage");
         } else {
             return;
         }
@@ -263,6 +283,7 @@ public class OnStartupSettingsFragment extends ChromeBaseSettingsFragment {
                 currentUrls.add(gurl.getSpec());
             }
         }
+        RecordUserAction.record("Settings.OnStartup.UseCurrentPages");
         TabbedStartupCoordinator.setSessionStartupUrls(prefService, currentUrls);
     }
 

@@ -854,20 +854,20 @@ targets.legacy_matrix_compound_suite(
         "ondevice_stability_tests_suite": None,
         "litert_e2e_tests_gpu_suite": None,
         "litert_e2e_tests_cpu_suite": None,
+        "litert_conversation_e2e_tests_gpu_suite": None,
+        "litert_conversation_e2e_tests_cpu_suite": None,
         "litert_lm_advanced_main_legacy_tests_cpu_suite": None,
         "litert_lm_advanced_main_legacy_tests_gpu_suite": None,
         "chrome_ai_wpt_tests_manifest_suite": None,
         "chrome_ai_wpt_tests_manifest_conversation_suite": targets.legacy_matrix_config(
             mixins = [
                 "ci_only",
-                "experiments",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_gemma4_suite": None,
         "chrome_ai_wpt_tests_manifest_gemma4_conversation_suite": targets.legacy_matrix_config(
             mixins = [
                 "ci_only",
-                "experiments",
             ],
         ),
     },
@@ -880,14 +880,12 @@ targets.legacy_matrix_compound_suite(
         "chrome_ai_wpt_tests_manifest_conversation_suite": targets.legacy_matrix_config(
             mixins = [
                 "ci_only",
-                "experiments",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_gemma4_suite": None,
         "chrome_ai_wpt_tests_manifest_gemma4_conversation_suite": targets.legacy_matrix_config(
             mixins = [
                 "ci_only",
-                "experiments",
             ],
         ),
         "model_validation_tests_light_suite": None,
@@ -948,6 +946,18 @@ targets.legacy_matrix_compound_suite(
                 "non-gce",
             ],
         ),
+        "litert_conversation_e2e_tests_gpu_suite": targets.legacy_matrix_config(
+            mixins = [
+                "chrome-intelligence-swarming-pool",
+                "non-gce",
+            ],
+        ),
+        "litert_conversation_e2e_tests_cpu_suite": targets.legacy_matrix_config(
+            mixins = [
+                "chrome-intelligence-swarming-pool",
+                "non-gce",
+            ],
+        ),
         "litert_lm_advanced_main_legacy_tests_cpu_suite": targets.legacy_matrix_config(
             mixins = [
                 "chrome-intelligence-swarming-pool",
@@ -957,33 +967,25 @@ targets.legacy_matrix_compound_suite(
         "chrome_ai_wpt_tests_manifest_cpu_suite": targets.legacy_matrix_config(
             mixins = [
                 "chrome-intelligence-swarming-pool",
-                "gce",
                 "x64_ai_wpt_shards",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_cpu_conversation_suite": targets.legacy_matrix_config(
             mixins = [
                 "chrome-intelligence-swarming-pool",
-                "gce",
                 "x64_ai_wpt_shards",
-                "ci_only",
-                "experiments",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_cpu_gemma4_suite": targets.legacy_matrix_config(
             mixins = [
                 "chrome-intelligence-swarming-pool",
-                "gce",
                 "x64_ai_wpt_shards",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_cpu_gemma4_conversation_suite": targets.legacy_matrix_config(
             mixins = [
                 "chrome-intelligence-swarming-pool",
-                "gce",
                 "x64_ai_wpt_shards",
-                "ci_only",
-                "experiments",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_gpu_high_tier_suite": targets.legacy_matrix_config(
@@ -1001,7 +1003,6 @@ targets.legacy_matrix_compound_suite(
                 "x64_ai_wpt_shards",
                 "linux_gpu_high_tier_ai_wpt_dimensions",
                 "ci_only",
-                "experiments",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_gpu_high_tier_gemma4_suite": targets.legacy_matrix_config(
@@ -1009,7 +1010,7 @@ targets.legacy_matrix_compound_suite(
                 "chrome-intelligence-swarming-pool",
                 "non-gce",
                 "x64_ai_wpt_shards",
-                "linux_gpu_high_tier_gemma4_ai_wpt_dimensions",
+                "linux_gpu_high_tier_ai_wpt_dimensions",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_gpu_high_tier_gemma4_conversation_suite": targets.legacy_matrix_config(
@@ -1017,9 +1018,8 @@ targets.legacy_matrix_compound_suite(
                 "chrome-intelligence-swarming-pool",
                 "non-gce",
                 "x64_ai_wpt_shards",
-                "linux_gpu_high_tier_gemma4_ai_wpt_dimensions",
+                "linux_gpu_high_tier_ai_wpt_dimensions",
                 "ci_only",
-                "experiments",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_gpu_low_tier_suite": targets.legacy_matrix_config(
@@ -1035,7 +1035,6 @@ targets.legacy_matrix_compound_suite(
                 "non-gce",
                 "x64_ai_wpt_shards",
                 "ci_only",
-                "experiments",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_gpu_low_tier_gemma4_suite": targets.legacy_matrix_config(
@@ -1043,7 +1042,6 @@ targets.legacy_matrix_compound_suite(
                 "chrome-intelligence-swarming-pool",
                 "non-gce",
                 "x64_ai_wpt_shards",
-                "linux_gpu_high_tier_gemma4_ai_wpt_dimensions",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_gpu_low_tier_gemma4_conversation_suite": targets.legacy_matrix_config(
@@ -1051,9 +1049,7 @@ targets.legacy_matrix_compound_suite(
                 "chrome-intelligence-swarming-pool",
                 "non-gce",
                 "x64_ai_wpt_shards",
-                "linux_gpu_high_tier_gemma4_ai_wpt_dimensions",
                 "ci_only",
-                "experiments",
             ],
         ),
         "litert_lm_advanced_main_legacy_tests_gpu_suite": targets.legacy_matrix_config(
@@ -1075,13 +1071,12 @@ targets.legacy_matrix_compound_suite(
             ],
         ),
         "optimization_guide_gpu_gtests": targets.legacy_matrix_config(
-            mixins = [
-                "win10",
-            ],
             variants = [
-                "AMD_RADEON_RX_5500_XT",
+                "WIN_HIGH_PERF_AMD",
                 "INTEL_UHD_630_OR_770",
-                "NVIDIA_GEFORCE_GTX_1660",
+                # TODO(crbug.com/585311789): Switch back to WIN_HIGH_PERF_NVIDIA
+                # once WebNN LayerNorm+ReLU fusion passes on Win11 RTX 4070/5070.
+                "WIN10_NVIDIA_GTX_1660",
             ],
         ),
     },
@@ -1093,17 +1088,19 @@ targets.legacy_matrix_compound_suite(
         "model_validation_tests_suite": targets.legacy_matrix_config(
             mixins = [
                 "gce",
+                "win10",
             ],
         ),
         "model_validation_tests_light_suite": targets.legacy_matrix_config(
             mixins = [
                 "gce",
+                "win10",
             ],
         ),
         "ondevice_stability_tests_suite": targets.legacy_matrix_config(
             variants = [
-                "AMD_RADEON_RX_5500_XT",
-                "NVIDIA_GEFORCE_GTX_1660",
+                "WIN_HIGH_PERF_AMD",
+                "WIN_HIGH_PERF_NVIDIA",
             ],
         ),
     },
@@ -1125,26 +1122,27 @@ targets.legacy_matrix_compound_suite(
             ],
         ),
         "ondevice_api_scrape_tests_suite": targets.legacy_matrix_config(
-            mixins = [
-                "win10",
-            ],
             variants = [
-                "AMD_RADEON_RX_5500_XT",
+                "WIN_HIGH_PERF_AMD",
                 "INTEL_UHD_630_OR_770",
-                "NVIDIA_GEFORCE_GTX_1660",
+                "WIN_HIGH_PERF_NVIDIA",
             ],
         ),
         "ondevice_stability_tests_suite": targets.legacy_matrix_config(
-            mixins = [
-                "win10",
-            ],
             variants = [
-                "AMD_RADEON_RX_5500_XT",
+                "WIN_HIGH_PERF_AMD",
                 "INTEL_UHD_630_OR_770",
-                "NVIDIA_GEFORCE_GTX_1660",
+                "WIN_HIGH_PERF_NVIDIA",
             ],
         ),
         "litert_e2e_tests_gpu_suite": targets.legacy_matrix_config(
+            mixins = [
+                "chrome-intelligence-swarming-pool",
+                "non-gce",
+                "win10",
+            ],
+        ),
+        "litert_conversation_e2e_tests_gpu_suite": targets.legacy_matrix_config(
             mixins = [
                 "chrome-intelligence-swarming-pool",
                 "non-gce",
@@ -1164,7 +1162,6 @@ targets.legacy_matrix_compound_suite(
                 "x64_ai_wpt_shards",
                 "win_cpu_ai_wpt_dimensions",
                 "ci_only",
-                "experiments",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_cpu_gemma4_suite": targets.legacy_matrix_config(
@@ -1180,7 +1177,6 @@ targets.legacy_matrix_compound_suite(
                 "x64_ai_wpt_shards",
                 "win_cpu_ai_wpt_dimensions",
                 "ci_only",
-                "experiments",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_gpu_high_tier_suite": targets.legacy_matrix_config(
@@ -1198,7 +1194,6 @@ targets.legacy_matrix_compound_suite(
                 "x64_ai_wpt_shards",
                 "win_gpu_ai_wpt_dimensions",
                 "ci_only",
-                "experiments",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_gpu_high_tier_gemma4_suite": targets.legacy_matrix_config(
@@ -1216,7 +1211,6 @@ targets.legacy_matrix_compound_suite(
                 "x64_ai_wpt_shards",
                 "win_gpu_gemma4_ai_wpt_dimensions",
                 "ci_only",
-                "experiments",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_gpu_low_tier_suite": targets.legacy_matrix_config(
@@ -1234,7 +1228,6 @@ targets.legacy_matrix_compound_suite(
                 "x64_ai_wpt_shards",
                 "win_gpu_ai_wpt_dimensions",
                 "ci_only",
-                "experiments",
             ],
         ),
         "chrome_ai_wpt_tests_manifest_gpu_low_tier_gemma4_suite": targets.legacy_matrix_config(
@@ -1252,10 +1245,16 @@ targets.legacy_matrix_compound_suite(
                 "x64_ai_wpt_shards",
                 "win_gpu_gemma4_ai_wpt_dimensions",
                 "ci_only",
-                "experiments",
             ],
         ),
         "litert_e2e_tests_cpu_suite": targets.legacy_matrix_config(
+            mixins = [
+                "chrome-intelligence-swarming-pool",
+                "non-gce",
+                "win10",
+            ],
+        ),
+        "litert_conversation_e2e_tests_cpu_suite": targets.legacy_matrix_config(
             mixins = [
                 "chrome-intelligence-swarming-pool",
                 "non-gce",

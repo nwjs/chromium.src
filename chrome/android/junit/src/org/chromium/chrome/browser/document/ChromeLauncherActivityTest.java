@@ -17,6 +17,7 @@ import android.app.ActivityManager.AppTask;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Resources;
+import android.net.Uri;
 
 import org.junit.After;
 import org.junit.Assert;
@@ -31,16 +32,26 @@ import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 import org.robolectric.android.controller.ActivityController;
 
+import org.chromium.base.ApkInfo;
+import org.chromium.base.IntentUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.IntentHandler;
+import org.chromium.chrome.browser.actor.ActorKeyedService;
+import org.chromium.chrome.browser.actor.ActorKeyedServiceFactory;
+import org.chromium.chrome.browser.actor.ActorTask;
+import org.chromium.chrome.browser.actor.ActorTaskState;
+import org.chromium.chrome.browser.actor.notifications.ActorNotificationFactory;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.multiwindow.MultiWindowTestUtils;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+import org.chromium.chrome.browser.notifications.NotificationConstants;
+import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
@@ -57,6 +68,8 @@ public class ChromeLauncherActivityTest {
 
     private static final int TEST_TAB_ID = 100;
     private static final int TEST_WINDOW_ID = 2;
+    private static final int ACTOR_TASK_ID = 7;
+    private static final int OTHER_WINDOW_ID = 3;
 
     private static final String HISTOGRAM_BRING_TAB_TO_FRONT_RESULT =
             "Android.Intent.BringTabToFront.Result";
@@ -94,7 +107,7 @@ public class ChromeLauncherActivityTest {
 
         @Override
         @SuppressWarnings("MissingSuperCall")
-        public void onNewIntent(Intent intent) {
+        public void onNewIntent(Intent newIntent, Intent oldIntent) {
             mOnNewIntentCalled = true;
         }
 
@@ -119,6 +132,9 @@ public class ChromeLauncherActivityTest {
     @Mock private ActivityManager mActivityManager;
     @Mock private TabWindowManager mTabWindowManager;
     @Mock private TabModel mTabModel;
+    @Mock private Profile mProfile;
+    @Mock private ActorKeyedService mActorKeyedService;
+    @Mock private ActorTask mActorTask;
 
     public static class TestChromeLauncherActivity extends ChromeLauncherActivity {}
 
@@ -128,6 +144,9 @@ public class ChromeLauncherActivityTest {
         // Robolectric automatically registers created activities with ApplicationStatus
         mTabbedActivity = Robolectric.buildActivity(MockChromeTabbedActivity.class).create().get();
         mTabbedActivity.setActivityManager(mActivityManager);
+        // State must be initialized before we can receive new intents, but we can't run
+        // initializeState without mocking the world.
+        mTabbedActivity.setInitializedForTesting(true);
 
         // Inject mocks into our shadow activity
         mTabbedActivity.mTabModelSelector = mTabModelSelector;
@@ -244,6 +263,22 @@ public class ChromeLauncherActivityTest {
     }
 
     @Test
+    @EnableFeatures({ChromeFeatureList.IGNORE_NEW_INTENTS_DURING_STARTUP})
+    public void testBringTabToFront_IntentDroppedBeforeStateInitialized() {
+        mTabbedActivity.setInitializedForTesting(false);
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("about:blank"));
+        mTabbedActivity.onNewIntent(intent);
+
+        // Verify onNewIntent was called on the target activity
+        Assert.assertFalse(mTabbedActivity.mOnNewIntentCalled);
+
+        intent.setPackage(ApkInfo.getHostPackageName());
+        IntentUtils.addTrustedIntentExtras(intent);
+        mTabbedActivity.onNewIntent(intent);
+        Assert.assertTrue(mTabbedActivity.mOnNewIntentCalled);
+    }
+
+    @Test
     @EnableFeatures({ChromeFeatureList.MOVE_TO_FRONT_IN_LAUNCH_INTENT_DISPATCHER})
     public void testBringTabToFront_CallsAppTaskStartActivity() {
         Intent intent =
@@ -336,5 +371,95 @@ public class ChromeLauncherActivityTest {
         Assert.assertTrue(launcherActivity.isFinishing());
 
         histogramWatcher.assertExpected();
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.MOVE_TO_FRONT_IN_LAUNCH_INTENT_DISPATCHER})
+    public void testActorNotificationIntent_ProfileNotInitialized_LeavesTabUnresolved() {
+        Assert.assertFalse(ProfileManager.isInitialized());
+        Intent intent = createActorNotificationIntent();
+        var histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(HISTOGRAM_BRING_TAB_TO_FRONT_RESULT)
+                        .build();
+
+        ChromeLauncherActivity launcherActivity =
+                Robolectric.buildActivity(TestChromeLauncherActivity.class, intent).create().get();
+
+        Assert.assertEquals(
+                Tab.INVALID_TAB_ID,
+                launcherActivity
+                        .getIntent()
+                        .getIntExtra(IntentHandler.BRING_TAB_TO_FRONT_EXTRA, Tab.INVALID_TAB_ID));
+        verify(mTabWindowManager, never()).getTabWindowInfoById(anyInt());
+        histogramWatcher.assertExpected();
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.MOVE_TO_FRONT_IN_LAUNCH_INTENT_DISPATCHER})
+    public void testActorNotificationIntent_ProfileInitialized_StampsAndRoutesToTaskTab() {
+        Intent intent = createActorNotificationIntent();
+        stubTaskTabInWindow(TEST_WINDOW_ID);
+        var histogramWatcher =
+                HistogramWatcher.newSingleRecordWatcher(
+                        HISTOGRAM_BRING_TAB_TO_FRONT_RESULT,
+                        ChromeLauncherActivity.BringTabToFrontResult.SUCCESS);
+
+        ChromeLauncherActivity launcherActivity =
+                Robolectric.buildActivity(TestChromeLauncherActivity.class, intent).create().get();
+
+        Assert.assertEquals(
+                TEST_TAB_ID,
+                launcherActivity
+                        .getIntent()
+                        .getIntExtra(IntentHandler.BRING_TAB_TO_FRONT_EXTRA, Tab.INVALID_TAB_ID));
+        Assert.assertTrue(mTabbedActivity.mOnNewIntentCalled);
+        histogramWatcher.assertExpected();
+    }
+
+    @Test
+    @EnableFeatures({ChromeFeatureList.MOVE_TO_FRONT_IN_LAUNCH_INTENT_DISPATCHER})
+    public void testActorNotificationIntent_TwoWindows_RoutesOnlyToTabWindow() {
+        MockChromeTabbedActivity decoyWindowActivity =
+                Robolectric.buildActivity(MockChromeTabbedActivity.class).create().get();
+        try {
+            MultiWindowUtils.setActivityByWindowIdForTesting(OTHER_WINDOW_ID, decoyWindowActivity);
+            stubTaskTabInWindow(TEST_WINDOW_ID);
+            var histogramWatcher =
+                    HistogramWatcher.newSingleRecordWatcher(
+                            HISTOGRAM_BRING_TAB_TO_FRONT_RESULT,
+                            ChromeLauncherActivity.BringTabToFrontResult.SUCCESS);
+
+            Robolectric.buildActivity(
+                            TestChromeLauncherActivity.class, createActorNotificationIntent())
+                    .create();
+
+            Assert.assertTrue(mTabbedActivity.mOnNewIntentCalled);
+            Assert.assertFalse(decoyWindowActivity.mOnNewIntentCalled);
+            histogramWatcher.assertExpected();
+        } finally {
+            decoyWindowActivity.finish();
+        }
+    }
+
+    private void stubTaskTabInWindow(int windowId) {
+        ProfileManager.setLastUsedProfileForTesting(mProfile);
+        ActorKeyedServiceFactory.setForTesting(mActorKeyedService);
+        when(mActorKeyedService.getTask(ACTOR_TASK_ID)).thenReturn(mActorTask);
+        when(mActorTask.getTargetTabId()).thenReturn(TEST_TAB_ID);
+        TabWindowInfo tabWindowInfo =
+                new TabWindowInfo(windowId, mTabModelSelector, mTabModel, mTab);
+        when(mTabWindowManager.getTabWindowInfoById(TEST_TAB_ID)).thenReturn(tabWindowInfo);
+        when(mActivityManager.getAppTasks()).thenReturn(Collections.emptyList());
+    }
+
+    private static Intent createActorNotificationIntent() {
+        Intent intent =
+                IntentHandler.createTrustedBringTabToFrontIntent(
+                        Tab.INVALID_TAB_ID, IntentHandler.BringToFrontSource.NOTIFICATION);
+        intent.putExtra(ActorNotificationFactory.EXTRA_SHOW_ACTOR_CONTROL, true);
+        intent.putExtra(NotificationConstants.EXTRA_ACTOR_TASK_ID, ACTOR_TASK_ID);
+        intent.putExtra(NotificationConstants.EXTRA_ACTOR_TASK_STATE, ActorTaskState.FINISHED);
+        return intent;
     }
 }

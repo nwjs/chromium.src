@@ -24,13 +24,13 @@ static_library("optin") {
     "//chrome/browser/ash/settings",
     "//chrome/browser/metrics",
     "//chrome/browser/profiles:profile",
+    "//chrome/common/extensions/api",
     "//chromeos/ash/components/browser_context_helper",
     "//chromeos/ash/experiences/arc",
     "//components/metrics",
     "//components/prefs",
     "//components/session_manager/core",
     "//components/user_manager",
-    "//third_party/nearby:presence_types",
     "//third_party/private_membership",
   ]
 

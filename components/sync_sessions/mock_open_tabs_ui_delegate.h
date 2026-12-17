@@ -35,8 +35,9 @@ class MockOpenTabsUIDelegate : public OpenTabsUIDelegate {
 
   MOCK_METHOD(bool,
               GetAllForeignSessions,
-              ((std::vector<raw_ptr<const SyncedSession, VectorExperimental>> *
-                sessions)),
+              ((std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>> *
+                sessions),
+               ForeignSessionFilter filter),
               (override));
   MOCK_METHOD((base::flat_map<std::string, base::Time>),
               GetAllForeignSessionLastModifiedTimes,

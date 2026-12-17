@@ -82,6 +82,49 @@ void LogDecision(ReadAnythingOmniboxChipDecision decision) {
   base::UmaHistogramEnumeration(kOmniboxDecisionHistogram, decision);
 }
 
+// Marks the omnibox promo as used when Reading Mode opens, so it doesn't keep
+// coming back.
+void NotifyPageActionPromoUsed(BrowserWindowInterface* bwi,
+                               ReadAnythingOpenTrigger open_trigger) {
+  if (!features::IsReadAnythingOmniboxChipEnabled()) {
+    return;
+  }
+  auto* user_ed = BrowserUserEducationInterface::From(bwi);
+  if (!user_ed) {
+    return;
+  }
+
+  switch (open_trigger) {
+    // The user already found the omnibox entry point.
+    case ReadAnythingOpenTrigger::kOmniboxChip:
+      break;
+    // These only reopen or move Reading Mode that was already open.
+    case ReadAnythingOpenTrigger::kTabSwitch:
+    case ReadAnythingOpenTrigger::kReadAnythingTogglePresentationButton:
+      return;
+    // Only close a showing promo as used, so it still shows the first time.
+    // Otherwise, opening Reading Mode aborts the promo, which lets it show
+    // again.
+    case ReadAnythingOpenTrigger::kAppMenu:
+    case ReadAnythingOpenTrigger::kReadAnythingContextMenu:
+    case ReadAnythingOpenTrigger::kReadAnythingNavigationThrottle:
+    case ReadAnythingOpenTrigger::kPinnedSidePanelEntryToolbarButton:
+    case ReadAnythingOpenTrigger::kKeyboardShortcut:
+    case ReadAnythingOpenTrigger::kListenToThisPageContextMenu:
+    case ReadAnythingOpenTrigger::kPdfTranslation:
+    case ReadAnythingOpenTrigger::kUnknown:
+      if (!user_ed->IsFeaturePromoActive(
+              feature_engagement::kIPHReadingModePageActionLabelFeature)) {
+        return;
+      }
+      break;
+  }
+
+  user_ed->NotifyFeaturePromoFeatureUsed(
+      feature_engagement::kIPHReadingModePageActionLabelFeature,
+      FeaturePromoFeatureUsedAction::kClosePromoIfPresent);
+}
+
 #if BUILDFLAG(ENABLE_PDF)
 size_t g_min_pdf_text_length_for_omnibox = 1100;
 constexpr float kMaxNonAlphaFraction = 0.33;
@@ -133,9 +176,9 @@ void RunPdfDistillableHeuristic(
 }
 #endif
 
-pdf::PDFDocumentHelper* GetPdf(content::WebContents& contents) {
+pdf::PDFDocumentHelper* GetFullPagePdf(content::WebContents& contents) {
 #if BUILDFLAG(ENABLE_PDF)
-  return pdf::PDFDocumentHelper::MaybeGetForWebContents(contents);
+  return pdf::PDFDocumentHelper::MaybeGetForFullPagePdf(contents);
 #else
   return nullptr;
 #endif
@@ -153,7 +196,7 @@ void OnReadabilityDecision(base::OnceCallback<void(bool)> result_callback,
 void RunReadabilityHeuristic(content::WebContents* contents,
                              base::OnceCallback<void(bool)> result_callback) {
   CHECK(contents);
-  RunHeuristicsOnWebContents(
+  reader_mode::RunHeuristicsOnWebContents(
       contents,
       base::BindOnce(&OnReadabilityDecision, std::move(result_callback)));
 }
@@ -171,7 +214,7 @@ void OnOptimizationGuideDecision(
 
   // This check is already done in CheckIfShouldSuggestReadingMode but it's
   // possible that the page was not detected as a PDF yet so check again.
-  if (auto* pdf_helper = GetPdf(*contents)) {
+  if (auto* pdf_helper = GetFullPagePdf(*contents)) {
     RunPdfDistillableHeuristic(pdf_helper, std::move(result_callback));
     return;
   }
@@ -240,10 +283,6 @@ void ReadAnythingEntryPointController::InvokePageAction(
     // Reset the ignored count for the omnibox entrypoint because it was used.
     bwi->GetProfile()->GetPrefs()->SetInteger(
         prefs::kAccessibilityReadAnythingOmniboxChipIgnoredCount, 0);
-    auto* const user_ed = BrowserUserEducationInterface::From(bwi);
-    user_ed->NotifyFeaturePromoFeatureUsed(
-        feature_engagement::kIPHReadingModePageActionLabelFeature,
-        FeaturePromoFeatureUsedAction::kClosePromoIfPresent);
   } else {
     open_trigger = SidePanelToReadAnythingOpenTrigger(
         static_cast<SidePanelOpenTrigger>(side_panel_trigger));
@@ -271,6 +310,7 @@ void ReadAnythingEntryPointController::ShowUI(
   if (tabs::TabInterface* tab = bwi->GetActiveTabInterface()) {
     auto* controller = ReadAnythingController::From(tab);
     CHECK(controller);
+    NotifyPageActionPromoUsed(bwi, open_trigger);
     switch (presentation) {
       case Presentation::kPreferred:
         controller->ShowInPreferredUI(
@@ -306,7 +346,8 @@ void ReadAnythingEntryPointController::ToggleUI(
     return;
   }
 
-  if (!IsUIShowing(bwi)) {
+  const bool is_opening = !IsUIShowing(bwi);
+  if (is_opening) {
     base::UmaHistogramEnumeration("Accessibility.ReadAnything.ShowTriggered",
                                   open_trigger);
   }
@@ -314,6 +355,9 @@ void ReadAnythingEntryPointController::ToggleUI(
   if (tabs::TabInterface* tab = bwi->GetActiveTabInterface()) {
     auto* controller = ReadAnythingController::From(tab);
     CHECK(controller);
+    if (is_opening) {
+      NotifyPageActionPromoUsed(bwi, open_trigger);
+    }
     // Tell user education the keyboard shortcut was used, whether it opens or
     // closes Reading Mode.
     if (open_trigger == ReadAnythingOpenTrigger::kKeyboardShortcut) {
@@ -367,7 +411,10 @@ void ReadAnythingEntryPointController::UpdatePageActionVisibility(
 
   page_actions::PageActionController* page_action_controller =
       page_actions::PageActionController::From(tab);
-  if (!page_action_controller) {
+  // The action isn't registered when the window has no location bar, e.g. in
+  // unit tests.
+  if (!page_action_controller ||
+      !page_action_controller->ActionExists(kActionSidePanelShowReadAnything)) {
     return;
   }
   auto* const user_ed = BrowserUserEducationInterface::From(bwi);
@@ -476,7 +523,7 @@ void ReadAnythingEntryPointController::CheckIfShouldSuggestReadingMode(
     return;
   }
   content::WebContents* contents = tab->GetContents();
-  if (auto* pdf_helper = GetPdf(*contents)) {
+  if (auto* pdf_helper = GetFullPagePdf(*contents)) {
     RunPdfDistillableHeuristic(pdf_helper, std::move(result_callback));
     return;
   }

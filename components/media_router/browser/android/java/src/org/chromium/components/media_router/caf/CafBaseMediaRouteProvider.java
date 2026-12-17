@@ -50,6 +50,8 @@ public abstract class CafBaseMediaRouteProvider
     protected Handler mHandler = new Handler();
 
     private @Nullable CreateRouteRequestInfo mPendingCreateRouteRequestInfo;
+    private boolean mIsSessionManagerListenerRegistered;
+    private boolean mHasActiveSession;
 
     protected CafBaseMediaRouteProvider(MediaRouter androidMediaRouter, MediaRouteManager manager) {
         mAndroidMediaRouter = androidMediaRouter;
@@ -57,8 +59,8 @@ public abstract class CafBaseMediaRouteProvider
     }
 
     /**
-     * @return A MediaSource object constructed from |sourceId|, or null if the derived class does
-     *     not support the source.
+     * Returns a {@link MediaSource} object constructed from {@code sourceId}, or null if the
+     * derived class does not support the source.
      */
     protected abstract @Nullable MediaSource getSourceFromId(String sourceId);
 
@@ -188,7 +190,7 @@ public abstract class CafBaseMediaRouteProvider
             boolean isOffTheRecord,
             int nativeRequestId) {
         Log.d(TAG, "createRoute");
-        if (sessionController().isConnected()) {
+        if (mHasActiveSession || sessionController().isConnected()) {
             // If there is an active session or a pending create route request, force end the
             // current session and clean up the routes (can't wait for session ending as the signal
             // might be delayed).
@@ -225,6 +227,7 @@ public abstract class CafBaseMediaRouteProvider
         CastUtils.getCastContext()
                 .getSessionManager()
                 .addSessionManagerListener(this, CastSession.class);
+        mIsSessionManagerListenerRegistered = true;
 
         mPendingCreateRouteRequestInfo =
                 new CreateRouteRequestInfo(
@@ -262,6 +265,38 @@ public abstract class CafBaseMediaRouteProvider
         removeRoute(routeId, /* error= */ null);
     }
 
+    @Override
+    public void teardown() {
+        for (DiscoveryCallback callback : mDiscoveryCallbacks.values()) {
+            mAndroidMediaRouter.removeCallback(callback);
+        }
+        mDiscoveryCallbacks.clear();
+        mHandler.removeCallbacksAndMessages(null);
+
+        boolean hadPendingRequest = mPendingCreateRouteRequestInfo != null;
+        mPendingCreateRouteRequestInfo = null;
+
+        // Unregister before endSession() so a synchronous onSessionEnding/onSessionEnded
+        // callback from GMS does not re-enter handleSessionEnd().
+        if (mIsSessionManagerListenerRegistered) {
+            CastUtils.getCastContext()
+                    .getSessionManager()
+                    .removeSessionManagerListener(this, CastSession.class);
+            mIsSessionManagerListenerRegistered = false;
+        }
+
+        if (mHasActiveSession
+                || hasSession()
+                || sessionController().getSession() != null
+                || hadPendingRequest) {
+            sessionController().endSession();
+            handleSessionEnd(/* removeSessionManagerListener= */ false);
+        } else {
+            terminateAllRoutes();
+            sessionController().clearRouteCreationInfo();
+        }
+    }
+
     ///////////////////////////////////////////////////////
     // SessionManagerListener implementation begin
     ///////////////////////////////////////////////////////
@@ -273,8 +308,16 @@ public abstract class CafBaseMediaRouteProvider
 
     @Override
     public void onSessionStartFailed(CastSession session, int error) {
+        mHasActiveSession = false;
         removeAllRoutes("Launch error");
         cancelPendingRequest("Launch error");
+        if (mIsSessionManagerListenerRegistered) {
+            CastUtils.getCastContext()
+                    .getSessionManager()
+                    .removeSessionManagerListener(this, CastSession.class);
+            mIsSessionManagerListenerRegistered = false;
+        }
+        sessionController().clearRouteCreationInfo();
     }
 
     @Override
@@ -327,28 +370,32 @@ public abstract class CafBaseMediaRouteProvider
     ///////////////////////////////////////////////////////
 
     protected void handleSessionStart(CastSession session, String sessionId) {
+        mHasActiveSession = true;
         sessionController().attachToCastSession(session);
         sessionController().onSessionStarted();
-        assumeNonNull(mPendingCreateRouteRequestInfo);
 
-        MediaSink sink = mPendingCreateRouteRequestInfo.sink;
-        MediaSource source = mPendingCreateRouteRequestInfo.getMediaSource();
+        CreateRouteRequestInfo requestInfo = assumeNonNull(mPendingCreateRouteRequestInfo);
+        // Clear the pending request before notifying native so a synchronous route termination
+        // during addRoute() is not ignored by handleSessionEnd().
+        mPendingCreateRouteRequestInfo = null;
+
+        MediaSink sink = requestInfo.sink;
+        MediaSource source = requestInfo.getMediaSource();
         MediaRoute route =
-                new MediaRoute(
-                        sink.getId(),
-                        source.getSourceId(),
-                        mPendingCreateRouteRequestInfo.presentationId);
+                new MediaRoute(sink.getId(), source.getSourceId(), requestInfo.presentationId);
         addRoute(
                 route,
-                mPendingCreateRouteRequestInfo.origin,
-                mPendingCreateRouteRequestInfo.tabId,
-                mPendingCreateRouteRequestInfo.nativeRequestId,
+                requestInfo.origin,
+                requestInfo.tabId,
+                requestInfo.nativeRequestId,
                 /* wasLaunched= */ true);
-
-        mPendingCreateRouteRequestInfo = null;
     }
 
     private void handleSessionEnd() {
+        handleSessionEnd(/* removeSessionManagerListener= */ true);
+    }
+
+    private void handleSessionEnd(boolean removeSessionManagerListener) {
         if (mPendingCreateRouteRequestInfo != null) {
             // The Cast SDK notifies about session ending when a route is unselected, even when
             // there's no current session. Because CastSessionController unselects the route to set
@@ -356,13 +403,17 @@ public abstract class CafBaseMediaRouteProvider
             // sure the listener is not unregistered during a session relaunch.
             return;
         }
+        mHasActiveSession = false;
         sessionController().onSessionEnded();
         sessionController().detachFromCastSession();
         mAndroidMediaRouter.selectRoute(mAndroidMediaRouter.getDefaultRoute());
         terminateAllRoutes();
-        CastUtils.getCastContext()
-                .getSessionManager()
-                .removeSessionManagerListener(this, CastSession.class);
+        if (removeSessionManagerListener) {
+            CastUtils.getCastContext()
+                    .getSessionManager()
+                    .removeSessionManagerListener(this, CastSession.class);
+            mIsSessionManagerListenerRegistered = false;
+        }
     }
 
     private void cancelPendingRequest(String error) {
@@ -401,7 +452,7 @@ public abstract class CafBaseMediaRouteProvider
         mManager.onRouteCreated(route.id, route.sinkId, nativeRequestId, this, wasLaunched);
     }
 
-    /** Updates the media source for the route identified by @param routeId */
+    /** Updates the media source for the route identified by {@code routeId} */
     public void updateRouteMediaSource(String routeId, String sourceId) {
         assumeNonNull(mRoutes.get(routeId)).setSourceId(sourceId);
         mManager.onRouteMediaSourceUpdated(routeId, sourceId);
@@ -411,6 +462,7 @@ public abstract class CafBaseMediaRouteProvider
      * Removes a route for bookkeeping and notify the reason. This should be called whenever a route
      * is closed.
      *
+     * @param routeId the id of the route to remove.
      * @param error the reason for the route close, {@code null} indicates no error.
      */
     protected void removeRoute(String routeId, @Nullable String error) {

@@ -13,9 +13,11 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <cfenv>
 #include <memory>
 #include <tuple>
 
+#include "base/check_op.h"
 #include "base/compiler_specific.h"
 #include "base/dcheck_is_on.h"
 #include "base/lazy_instance.h"
@@ -42,6 +44,7 @@
 
 #if BUILDFLAG(IS_FUCHSIA)
 #include <lib/zx/thread.h>
+#include <locale.h>
 
 #include "base/fuchsia/koid.h"
 #else
@@ -70,6 +73,18 @@ struct ThreadParams {
 };
 
 void* ThreadFunc(void* params) {
+#if BUILDFLAG(IS_FUCHSIA)
+  // Fuchsia's libc leaves the per-thread locale unset on threads other than
+  // the main thread, so `MB_CUR_MAX` and the multibyte/wide conversion
+  // functions dereference null on them. libc++ used to hide this by calling
+  // uselocale() around its uses of those functions, but stopped doing so in
+  // https://github.com/llvm/llvm-project/pull/239100. Point this thread at the
+  // global locale so that those functions are safe to call.
+  // TODO(crbug.com/534049474): Remove once the Fuchsia SDK's libc initializes
+  // the locale of new threads.
+  uselocale(LC_GLOBAL_LOCALE);
+#endif
+
   PlatformThread::Delegate* delegate = nullptr;
 
   {
@@ -94,6 +109,17 @@ void* ThreadFunc(void* params) {
     // where they were created. This explicitly sets the priority of all new
     // threads.
     PlatformThread::SetDefaultThreadType(thread_params->thread_type);
+
+    // Threads also inherit the floating-point environment (e.g. MXCSR on x86,
+    // FPCR on ARM) of the thread that created them. If that thread temporarily
+    // changed it, e.g. enabled flush-to-zero inside an audio rendering
+    // DenormalDisabler scope, the new thread would keep the non-default state
+    // for its whole lifetime. That breaks code that runs on it and relies on
+    // IEEE-754 semantics, such as V8 compile jobs on thread pool workers
+    // (https://crbug.com/578297817). Start all threads with the default
+    // floating-point environment.
+    const int fesetenv_result = std::fesetenv(FE_DFL_ENV);
+    DCHECK_EQ(fesetenv_result, 0);
   }
 
   ThreadIdNameManager::GetInstance()->RegisterThread(

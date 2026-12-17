@@ -10,11 +10,12 @@
             "builder_id": {
               "bucket": "ci",
               "builder": "ios-simulator",
-              "project": "chromium-m159"
+              "project": "chromium-m160"
             },
             "builder_spec": {
               "builder_group": "chromium.mac",
               "execution_mode": "COMPILE_AND_TEST",
+              "gn_check_generated": true,
               "legacy_chromium_config": {
                 "apply_configs": [
                   "mb",
@@ -40,7 +41,7 @@
         {
           "bucket": "ci",
           "builder": "ios-simulator",
-          "project": "chromium-m159"
+          "project": "chromium-m160"
         }
       ],
       "mirroring_builder_group_and_names": [

@@ -11,6 +11,7 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
+#include "base/timer/elapsed_timer.h"
 #include "components/pdf/renderer/pdf_accessibility_table_detector.h"
 #include "components/pdf/renderer/pdf_accessibility_tree.h"
 #include "pdf/accessibility_structs.h"
@@ -44,7 +45,9 @@ class PdfAccessibilityTreeBuilder {
       std::map<int32_t, chrome_pdf::PageCharacterIndex>*
           node_id_to_page_char_index,
       std::map<int32_t, PdfAccessibilityTree::AnnotationInfo>*
-          node_id_to_annotation_info);
+          node_id_to_annotation_info,
+      std::map<int32_t, PdfAccessibilityTree::ImageInfo>*
+          node_id_to_image_info);
 
   PdfAccessibilityTreeBuilder(const PdfAccessibilityTreeBuilder&) = delete;
   PdfAccessibilityTreeBuilder& operator=(const PdfAccessibilityTreeBuilder&) =
@@ -90,6 +93,7 @@ class PdfAccessibilityTreeBuilder {
       const {
     return *graphics_;
   }
+  const std::vector<RulingLine>& ruling_lines() const { return ruling_lines_; }
   uint32_t page_index() const { return page_index_; }
 
   // Node creation methods used by tree builders.
@@ -137,6 +141,9 @@ class PdfAccessibilityTreeBuilder {
   //
   // Whether `BuildPageTree()` uses the structure tree instead of heuristics.
   const bool use_structure_mode_;
+  // Times heuristic page setup and tree building, from `ruling_lines_` through
+  // `NameHeadingsFromContents()`. Unset in structure tree mode.
+  const std::optional<base::ElapsedTimer> heuristic_build_timer_;
   // Only extracted in heuristic mode, since the structure tree refers to text
   // runs that must not change.
   const std::vector<RulingLine> ruling_lines_;
@@ -173,6 +180,8 @@ class PdfAccessibilityTreeBuilder {
       node_id_to_page_char_index_;
   raw_ptr<std::map<int32_t, PdfAccessibilityTree::AnnotationInfo>>
       node_id_to_annotation_info_;
+  raw_ptr<std::map<int32_t, PdfAccessibilityTree::ImageInfo>>
+      node_id_to_image_info_;
 };
 
 }  // namespace pdf

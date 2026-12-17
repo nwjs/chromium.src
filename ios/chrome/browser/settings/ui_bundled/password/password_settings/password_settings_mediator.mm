@@ -23,9 +23,10 @@
 #import "components/sync/base/user_selectable_type.h"
 #import "components/sync/service/sync_service_utils.h"
 #import "components/sync/service/sync_user_settings.h"
+#import "components/trusted_vault/trusted_vault_key_and_version.h"
 #import "ios/chrome/browser/credential_provider/model/features.h"
+#import "ios/chrome/browser/passwords/model/saved_passwords_presenter_observer.h"
 #import "ios/chrome/browser/passwords/password_exporter/coordinator/password_exporter.h"
-#import "ios/chrome/browser/settings/ui_bundled/password/saved_passwords_presenter_observer.h"
 #import "ios/chrome/browser/settings/ui_bundled/utils/password_auto_fill_status_manager.h"
 #import "ios/chrome/browser/signin/model/system_identity.h"
 #import "ios/chrome/browser/signin/model/trusted_vault/trusted_vault_client_backend.h"
@@ -51,7 +52,7 @@ constexpr const char* kBulkMovePasswordsToAccountButtonClickedUserAction =
 // Returns true if the credential passed is a password (not a passkey) and not
 // stored in the account store.
 bool IsCredentialLocalPassword(const CredentialUIEntry& credential) {
-  return credential.passkey_credential_id.empty() &&
+  return !credential.IsPasskey() &&
          !credential.stored_in.contains(
              password_manager::PasswordForm::Store::kAccountStore);
 }
@@ -233,8 +234,6 @@ bool IsCredentialLocalPassword(const CredentialUIEntry& credential) {
   _syncService->TriggerLocalDataMigration(
       syncer::DataTypeSet{syncer::DataType::PASSWORDS});
 
-  // TODO(crbug.com/40281800): Remove this histogram enumeration when using
-  // `MoveCredentialsToAccount`.
   base::UmaHistogramEnumeration(
       "PasswordManager.AccountStorage.MoveToAccountStoreFlowAccepted2",
       password_manager::metrics_util::MoveToAccountStoreTrigger::
@@ -291,10 +290,10 @@ bool IsCredentialLocalPassword(const CredentialUIEntry& credential) {
     if (entry.blocked_by_user) {
       continue;
     }
-    if (entry.passkey_credential_id.empty()) {
-      passwordsCount++;
-    } else {
+    if (entry.IsPasskey()) {
       passkeysCount++;
+    } else {
+      passwordsCount++;
     }
   }
   struct CredentialCounts credentialCounts;
@@ -579,9 +578,10 @@ bool IsCredentialLocalPassword(const CredentialUIEntry& credential) {
   __weak id<PasswordSettingsConsumer> weakConsumer = self.consumer;
   _trustedVaultClientBackend->FetchKeys(
       _identity, trusted_vault::SecurityDomainId::kPasskeys,
-      base::BindOnce(^(const std::vector<std::vector<uint8_t>>& keys) {
-        [weakConsumer setCanChangeGPMPin:!keys.empty()];
-      }));
+      base::BindOnce(
+          ^(const std::vector<trusted_vault::TrustedVaultKeyAndVersion>& keys) {
+            [weakConsumer setCanChangeGPMPin:!keys.empty()];
+          }));
 }
 
 // Called when the PasskeyModel changes or becomes ready.

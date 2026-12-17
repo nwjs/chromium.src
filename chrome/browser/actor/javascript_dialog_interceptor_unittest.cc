@@ -30,6 +30,7 @@
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/enterprise_policy_checker.h"
 #include "chrome/browser/actor/tools/fake_tool_request.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/common/actor.mojom.h"
 #include "chrome/common/actor/action_result.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
@@ -678,7 +679,7 @@ TEST_F(JavaScriptDialogInterceptorTest,
     ASSERT_NO_FATAL_FAILURE(buffer_alert(contents1, u"same task dialog"));
 
     std::unique_ptr<ToolRequest> request = std::make_unique<FakeToolRequest>(
-        base::BindOnce([](ToolCallback callback) {
+        base::BindOnce([](DeprecatedToolCallback callback) {
           std::move(callback).Run(MakeOkResult());
         }),
         base::DoNothing(), handle2);

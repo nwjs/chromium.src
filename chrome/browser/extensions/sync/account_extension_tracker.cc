@@ -31,6 +31,7 @@
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_registry_factory.h"
+#include "extensions/browser/pref_types.h"
 #include "extensions/buildflags/buildflags.h"
 
 static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
@@ -158,8 +159,9 @@ void AccountExtensionTracker::OnPrimaryAccountChanged(
           continue;
         }
 
-        CHECK(sync_util::ShouldSync(profile_, extension),
-              base::NotFatalUntil::M161);
+        // TODO(crbug.com/581636820): CHECK-exclusion: Convert to a CHECK once
+        // we are confident it won't be triggered.
+        DCHECK(sync_util::ShouldSync(profile_, extension));
         SetAccountExtensionType(
             extension_from_promo,
             AccountExtensionType::kAccountInstalledSignedIn);

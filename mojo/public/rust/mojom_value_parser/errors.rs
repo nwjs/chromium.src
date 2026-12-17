@@ -27,16 +27,16 @@ pub enum ParsingErrorType {
     /// Indicates that we ran out of data while parsing
     NotEnoughData {
         /// A description of what we tried to parse (a type, or padding, etc)
-        tried_to_parse: String,
+        tried_to_parse: &'static str,
         expected_size: usize,
         /// How much data was actually left
         remaining_bytes: usize,
     },
     /// Indicates that there was data left over after we finished parsing
     TooMuchData { remaining_bytes: usize },
-    /// Indicates a pointer that was either too small, too large to fit into a
-    /// usize, unexpectedly null, or not divisible by 8 (so the pointed-to data
-    /// wouldn't be aligned)
+    /// Indicates a pointer that was either too small, points past the end of
+    /// the remaining message buffer, was unexpectedly null, or was not
+    /// divisible by 8 (so the pointed-to data wouldn't be aligned)
     InvalidPointer { value: u64 },
     /// Indicates that a nested field wasn't at the pointed-to location
     WrongPointer { name: String, expected_offset: usize, actual_offset: usize },
@@ -59,7 +59,7 @@ pub enum ParsingErrorType {
     /// Indicates that the key and value arrays for a map were different lengths
     MismatchedMap { key_len: usize, value_len: usize },
     /// Indicates that the corresponding mojom feature has yet to be implemented
-    NotImplemented { feature_name: String },
+    NotImplemented { feature_name: &'static str },
     /// Indicates that we failed to retrieve a handle from the given index
     InvalidHandleIndex { idx: usize, is_interface_id: bool },
     /// Indicates that the interface ID array contained an invalid value
@@ -70,9 +70,10 @@ pub enum ParsingErrorType {
 }
 
 impl ParsingError {
+    #[cold]
     pub fn not_enough_data(
         offset: usize,
-        tried_to_parse: String,
+        tried_to_parse: &'static str,
         expected_size: usize,
         remaining_bytes: usize,
     ) -> ParsingError {
@@ -82,18 +83,22 @@ impl ParsingError {
         }
     }
 
+    #[cold]
     pub fn too_much_data(offset: usize, remaining_bytes: usize) -> ParsingError {
         ParsingError { offset, ty: ParsingErrorType::TooMuchData { remaining_bytes } }
     }
 
+    #[cold]
     pub fn invalid_pointer(offset: usize, value: u64) -> ParsingError {
         ParsingError { offset, ty: ParsingErrorType::InvalidPointer { value } }
     }
 
+    #[cold]
     pub fn invalid_size(offset: usize, value: u32) -> ParsingError {
         ParsingError { offset, ty: ParsingErrorType::InvalidSize { value } }
     }
 
+    #[cold]
     pub fn wrong_pointer(
         offset: usize,
         name: String,
@@ -106,42 +111,52 @@ impl ParsingError {
         }
     }
 
+    #[cold]
     pub fn wrong_size(offset: usize, expected_size: usize, actual_size: usize) -> ParsingError {
         ParsingError { offset, ty: ParsingErrorType::WrongSize { expected_size, actual_size } }
     }
 
+    #[cold]
     pub fn invalid_discriminant(offset: usize, value: i32) -> ParsingError {
         ParsingError { offset, ty: ParsingErrorType::InvalidDiscriminant { value } }
     }
 
+    #[cold]
     pub fn wrong_array_size(offset: usize, expected: usize, actual: usize) -> ParsingError {
         ParsingError { offset, ty: ParsingErrorType::WrongArraySize { expected, actual } }
     }
 
+    #[cold]
     pub fn non_utf8_string(offset: usize, err: std::string::FromUtf8Error) -> ParsingError {
         ParsingError { offset, ty: ParsingErrorType::NonUTF8String { err } }
     }
 
+    #[cold]
     pub fn duplicate_map_key(offset: usize, dup: crate::ast::MojomValue) -> ParsingError {
         ParsingError { offset, ty: ParsingErrorType::DuplicateMapKey { dup } }
     }
 
+    #[cold]
     pub fn mismatched_map(offset: usize, key_len: usize, value_len: usize) -> ParsingError {
         ParsingError { offset, ty: ParsingErrorType::MismatchedMap { key_len, value_len } }
     }
 
-    pub fn not_implemented(offset: usize, feature_name: String) -> ParsingError {
+    #[cold]
+    pub fn not_implemented(offset: usize, feature_name: &'static str) -> ParsingError {
         ParsingError { offset, ty: ParsingErrorType::NotImplemented { feature_name } }
     }
 
+    #[cold]
     pub fn invalid_handle_index(offset: usize, idx: usize, is_interface_id: bool) -> ParsingError {
         ParsingError { offset, ty: ParsingErrorType::InvalidHandleIndex { idx, is_interface_id } }
     }
 
+    #[cold]
     pub fn invalid_interface_id(offset: usize, idx: usize, value: u32) -> ParsingError {
         ParsingError { offset, ty: ParsingErrorType::InvalidInterfaceId { idx, value } }
     }
 
+    #[cold]
     pub fn unconvertible_value(offset: usize, err: String) -> ParsingError {
         ParsingError { offset, ty: ParsingErrorType::UnconvertibleValue { err } }
     }
@@ -170,7 +185,9 @@ impl std::fmt::Display for ParsingError {
                 write!(f, "There were {remaining_bytes} bytes remaining after parsing finished.")
             }
             ParsingErrorType::InvalidPointer { value } => {
-                if *value < 8 {
+                if *value == 0 {
+                    write!(f, "Pointer was unexpectedly null.")
+                } else if *value < 8 {
                     write!(f, "Pointer value {value} is less than its own size (8).")
                 } else if *value % 8 != 0 {
                     write!(
@@ -179,7 +196,7 @@ impl std::fmt::Display for ParsingError {
                          (because it is not divisible by 8)."
                     )
                 } else {
-                    write!(f, "Pointer value {value} doesn't fit into 64 bits.")
+                    write!(f, "Pointer value {value} points past the end of the message.")
                 }
             }
             ParsingErrorType::InvalidSize { value } => {

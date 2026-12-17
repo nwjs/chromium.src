@@ -115,9 +115,11 @@ import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateMa
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler.BackPressResult;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
+import org.chromium.components.tab_group_sync.OpeningSource;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_group_sync.TabGroupUiActionHandler;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.PageTransition;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.insets.InsetObserver;
@@ -248,7 +250,6 @@ public class TabSearchOverlayCoordinatorUnitTest {
                         ObservableSuppliers.createNonNull(mModalDialogManager),
                         mActivityLifecycleDispatcher,
                         mTabModelSelectorSupplier,
-                        /* edgeToEdgeSystemBarColorHelper= */ null,
                         mBackPressManager,
                         ObservableSuppliers.createNonNull(mCompositorViewHolder),
                         mTabGroupUiActionHandlerSupplier,
@@ -329,7 +330,6 @@ public class TabSearchOverlayCoordinatorUnitTest {
                         ObservableSuppliers.createNonNull(mModalDialogManager),
                         mActivityLifecycleDispatcher,
                         mTabModelSelectorSupplier,
-                        /* edgeToEdgeSystemBarColorHelper= */ null,
                         mBackPressManager,
                         ObservableSuppliers.createNonNull(mCompositorViewHolder),
                         mTabGroupUiActionHandlerSupplier,
@@ -615,10 +615,11 @@ public class TabSearchOverlayCoordinatorUnitTest {
         Token groupId = new Token(1, 2);
         SavedTabGroup syncGroup = new SavedTabGroup();
         syncGroup.syncId = "sync_id_1";
-        syncGroup.localId = new LocalTabGroupId(groupId);
+        syncGroup.localId = new LocalTabGroupId(TabGroupId.fromRawToken(groupId));
 
         when(mTabGroupSyncService.getGroup("group_id_1")).thenReturn(syncGroup);
-        when(mTabModel.getTabsInGroup(groupId)).thenReturn(List.of(mTab));
+        when(mTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId)))
+                .thenReturn(List.of(mTab));
         when(mTabModel.indexOf(mTab)).thenReturn(2);
 
         Callback<String> callback = mBringTabGroupToFrontCallbackCaptor.getValue();
@@ -632,7 +633,7 @@ public class TabSearchOverlayCoordinatorUnitTest {
         watcher.assertExpected();
         assertFalse(mCoordinator.isVisible());
 
-        verify(mTabGroupUiActionHandler, never()).openTabGroup(any());
+        verify(mTabGroupUiActionHandler, never()).openTabGroup(any(), anyInt());
         verify(mTabModel).setIndex(2, TabSelectionType.FROM_USER);
     }
 
@@ -648,12 +649,13 @@ public class TabSearchOverlayCoordinatorUnitTest {
 
         SavedTabGroup syncGroupAfter = new SavedTabGroup();
         syncGroupAfter.syncId = "sync_id_1";
-        syncGroupAfter.localId = new LocalTabGroupId(groupId);
+        syncGroupAfter.localId = new LocalTabGroupId(TabGroupId.fromRawToken(groupId));
 
         when(mTabGroupSyncService.getGroup("group_id_1"))
                 .thenReturn(syncGroupBefore)
                 .thenReturn(syncGroupAfter);
-        when(mTabModel.getTabsInGroup(groupId)).thenReturn(List.of(mTab));
+        when(mTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId)))
+                .thenReturn(List.of(mTab));
         when(mTabModel.indexOf(mTab)).thenReturn(2);
 
         Callback<String> callback = mBringTabGroupToFrontCallbackCaptor.getValue();
@@ -667,7 +669,8 @@ public class TabSearchOverlayCoordinatorUnitTest {
         watcher.assertExpected();
         assertFalse(mCoordinator.isVisible());
 
-        verify(mTabGroupUiActionHandler).openTabGroup("sync_id_1");
+        verify(mTabGroupUiActionHandler)
+                .openTabGroup("sync_id_1", OpeningSource.OPENED_FROM_REVISIT_UI);
         verify(mTabModel).setIndex(2, TabSelectionType.FROM_USER);
     }
 
@@ -767,7 +770,6 @@ public class TabSearchOverlayCoordinatorUnitTest {
                         any(),
                         mBringTabGroupToFrontCallbackCaptor.capture(),
                         mOmniboxActionDelegateCaptor.capture(),
-                        any(),
                         any(),
                         any());
     }
@@ -1333,7 +1335,6 @@ public class TabSearchOverlayCoordinatorUnitTest {
                         ObservableSuppliers.createNonNull(mModalDialogManager),
                         mActivityLifecycleDispatcher,
                         mTabModelSelectorSupplier,
-                        /* edgeToEdgeSystemBarColorHelper= */ null,
                         mBackPressManager,
                         ObservableSuppliers.createNonNull(mCompositorViewHolder),
                         mTabGroupUiActionHandlerSupplier,

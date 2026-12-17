@@ -24,7 +24,7 @@
 #include <thread>
 #include <vector>
 
-#include "third_party/jsoncpp/source/include/json/json.h"
+#include "third_party/jsoncpp/src/include/json/json.h"
 #include "third_party/zlib/google/compression_utils_portable.h"
 #include "tools/binary_size/libsupersize/viewer/caspian/file_format_v2.h"
 #include "tools/binary_size/libsupersize/viewer/caspian/model.h"
@@ -536,6 +536,15 @@ void ParseDiffSizeInfo(char* file,
   if (added_sources_len) {
     ParseCompressedStringList(rest, added_sources_len, added_sources);
     rest += added_sources_len;
+  }
+
+  if (IsSizeV2(rest, before_len) || IsSizeV2(rest + before_len, after_len)) {
+    // ParseSizeInfoV2() already parallelizes internally across worker threads.
+    // Running both halves sequentially on the calling thread lets both use
+    // ParallelFor() and avoids nested Emscripten pthreads.
+    ParseSizeInfo(rest, before_len, before);
+    ParseSizeInfo(rest + before_len, after_len, after);
+    return;
   }
 
   std::thread before_thread([rest, before_len, before]() {

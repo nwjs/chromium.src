@@ -4,21 +4,28 @@
 
 #include "content/browser/devtools/devtools_session.h"
 
+#include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
+#include "base/containers/fixed_flat_set.h"
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/trace_event/trace_event.h"
 #include "content/browser/bad_message.h"
 #include "content/browser/devtools/devtools_manager.h"
-#include "content/public/browser/render_process_host.h"
 #include "content/browser/devtools/protocol/devtools_domain_handler.h"
 #include "content/browser/devtools/protocol/protocol.h"
 #include "content/browser/devtools/render_frame_devtools_agent_host.h"
 #include "content/public/browser/devtools_external_agent_proxy_delegate.h"
 #include "content/public/browser/devtools_manager_delegate.h"
 #include "content/public/browser/network_service_instance.h"
+#include "content/public/browser/render_process_host.h"
 #include "third_party/inspector_protocol/crdtp/cbor.h"
 #include "third_party/inspector_protocol/crdtp/dispatch.h"
 #include "third_party/inspector_protocol/crdtp/json.h"
@@ -26,27 +33,24 @@
 
 namespace content {
 namespace {
-// Keep in sync with WebDevToolsAgent::ShouldInterruptForMethod.
-// TODO(petermarshall): find a way to share this.
-bool ShouldSendOnIO(crdtp::span<uint8_t> method) {
-  static auto* kEntries = new std::vector<crdtp::span<uint8_t>>{
-      crdtp::SpanFrom("Debugger.getPossibleBreakpoints"),
-      crdtp::SpanFrom("Debugger.getScriptSource"),
-      crdtp::SpanFrom("Debugger.getStackTrace"),
-      crdtp::SpanFrom("Debugger.pause"),
-      crdtp::SpanFrom("Debugger.removeBreakpoint"),
-      crdtp::SpanFrom("Debugger.resume"),
-      crdtp::SpanFrom("Debugger.setBreakpoint"),
-      crdtp::SpanFrom("Debugger.setBreakpointByUrl"),
-      crdtp::SpanFrom("Debugger.setBreakpointsActive"),
-      crdtp::SpanFrom("Emulation.setScriptExecutionDisabled"),
-      crdtp::SpanFrom("Page.crash"),
-      crdtp::SpanFrom("Performance.getMetrics"),
-      crdtp::SpanFrom("Runtime.terminateExecution"),
-  };
-  DCHECK(std::is_sorted(kEntries->begin(), kEntries->end(), crdtp::SpanLt()));
-  return std::binary_search(kEntries->begin(), kEntries->end(), method,
-                            crdtp::SpanLt());
+
+bool ShouldSendOnIO(std::string_view method) {
+  static constexpr auto kEntries = base::MakeFixedFlatSet<std::string_view>({
+      "Debugger.getPossibleBreakpoints",
+      "Debugger.getScriptSource",
+      "Debugger.getStackTrace",
+      "Debugger.pause",
+      "Debugger.removeBreakpoint",
+      "Debugger.resume",
+      "Debugger.setBreakpoint",
+      "Debugger.setBreakpointByUrl",
+      "Debugger.setBreakpointsActive",
+      "Emulation.setScriptExecutionDisabled",
+      "Page.crash",
+      "Performance.getMetrics",
+      "Runtime.terminateExecution",
+  });
+  return kEntries.contains(method);
 }
 
 // During navigation, we only suspend the main-thread messages. The IO thread
@@ -66,7 +70,7 @@ bool ShouldSendOnIO(crdtp::span<uint8_t> method) {
 // To give the renderer a chance to wake up, we always forward the messages
 // for the IO thread to the renderer.
 bool ShouldSuspendDuringNavigation(crdtp::span<uint8_t> method) {
-  return !ShouldSendOnIO(method);
+  return !ShouldSendOnIO(base::as_string_view(method));
 }
 
 // Async control commands (such as CSS.enable) are idempotent and can
@@ -94,6 +98,163 @@ bool MayCauseJavascriptExecution(crdtp::span<uint8_t> method) {
 
 const char kResumeMethod[] = "Runtime.runIfWaitingForDebugger";
 const char kSessionId[] = "sessionId";
+const char kMethod[] = "method";
+
+// CDP notifications that may originate from a renderer process (Blink or V8
+// inspector agents). Notifications from browser-only domains (e.g. Fetch,
+// Target, Browser, Storage, Security) and browser-only events in shared domains
+// (e.g. Page, Network, Inspector, Overlay, Preload, Emulation) are excluded.
+// Keep in sync with third_party/blink/renderer/core/inspector/
+// inspector_protocol_config.json and v8/include/js_protocol.pdl.
+constexpr auto kAllowedRendererNotifications =
+    base::MakeFixedFlatSet<std::string_view>({
+        "Accessibility.loadComplete",
+        "Accessibility.nodesUpdated",
+        "Animation.animationCanceled",
+        "Animation.animationCreated",
+        "Animation.animationStarted",
+        "Animation.animationUpdated",
+        "Audits.issueAdded",
+        "CSS.computedStyleUpdated",
+        "CSS.fontsUpdated",
+        "CSS.mediaQueryResultChanged",
+        "CSS.styleSheetAdded",
+        "CSS.styleSheetChanged",
+        "CSS.styleSheetRemoved",
+        "Console.messageAdded",
+        "DOM.adRelatedStateUpdated",
+        "DOM.adoptedStyleSheetsModified",
+        "DOM.affectedByStartingStylesFlagUpdated",
+        "DOM.attributeModified",
+        "DOM.attributeRemoved",
+        "DOM.characterDataModified",
+        "DOM.childNodeCountUpdated",
+        "DOM.childNodeInserted",
+        "DOM.childNodeRemoved",
+        "DOM.distributedNodesUpdated",
+        "DOM.documentUpdated",
+        "DOM.inlineStyleInvalidated",
+        "DOM.pseudoElementAdded",
+        "DOM.pseudoElementRemoved",
+        "DOM.scrollableFlagUpdated",
+        "DOM.setChildNodes",
+        "DOM.shadowRootPopped",
+        "DOM.shadowRootPushed",
+        "DOM.topLayerElementsUpdated",
+        "DOMStorage.domStorageItemAdded",
+        "DOMStorage.domStorageItemRemoved",
+        "DOMStorage.domStorageItemUpdated",
+        "DOMStorage.domStorageItemsCleared",
+        "Debugger.breakpointResolved",
+        "Debugger.paused",
+        "Debugger.resumed",
+        "Debugger.scriptFailedToParse",
+        "Debugger.scriptParsed",
+        "Emulation.virtualTimeBudgetExpired",
+        "HeapProfiler.addHeapSnapshotChunk",
+        "HeapProfiler.heapStatsUpdate",
+        "HeapProfiler.lastSeenObjectId",
+        "HeapProfiler.reportHeapSnapshotProgress",
+        "HeapProfiler.resetProfiles",
+        "Inspector.workerScriptLoaded",
+        "LayerTree.layerPainted",
+        "LayerTree.layerTreeDidChange",
+        "Log.entryAdded",
+        "Media.playerCreated",
+        "Media.playerErrorsRaised",
+        "Media.playerEventsAdded",
+        "Media.playerMessagesLogged",
+        "Media.playerPropertiesChanged",
+        "Network.dataReceived",
+        "Network.directTCPSocketAborted",
+        "Network.directTCPSocketChunkReceived",
+        "Network.directTCPSocketChunkSent",
+        "Network.directTCPSocketClosed",
+        "Network.directTCPSocketCreated",
+        "Network.directTCPSocketOpened",
+        "Network.directUDPSocketAborted",
+        "Network.directUDPSocketChunkReceived",
+        "Network.directUDPSocketChunkSent",
+        "Network.directUDPSocketClosed",
+        "Network.directUDPSocketCreated",
+        "Network.directUDPSocketJoinedMulticastGroup",
+        "Network.directUDPSocketLeftMulticastGroup",
+        "Network.directUDPSocketOpened",
+        "Network.eventSourceMessageReceived",
+        "Network.loadingFailed",
+        "Network.loadingFinished",
+        "Network.requestServedFromCache",
+        "Network.requestWillBeSent",
+        "Network.resourceChangedPriority",
+        "Network.responseReceived",
+        "Network.webSocketClosed",
+        "Network.webSocketCreated",
+        "Network.webSocketFrameError",
+        "Network.webSocketFrameReceived",
+        "Network.webSocketFrameSent",
+        "Network.webSocketHandshakeResponseReceived",
+        "Network.webSocketWillSendHandshakeRequest",
+        "Network.webTransportClosed",
+        "Network.webTransportConnectionEstablished",
+        "Network.webTransportCreated",
+        "Overlay.inspectModeCanceled",
+        "Overlay.inspectNodeRequested",
+        "Overlay.nodeHighlightRequested",
+        "Overlay.screenshotRequested",
+        "Page.compilationCacheProduced",
+        "Page.documentOpened",
+        "Page.domContentEventFired",
+        "Page.fileChooserOpened",
+        "Page.frameAttached",
+        "Page.frameClearedScheduledNavigation",
+        "Page.frameDetached",
+        "Page.frameNavigated",
+        "Page.frameRequestedNavigation",
+        "Page.frameResized",
+        "Page.frameScheduledNavigation",
+        "Page.frameSubtreeWillBeDetached",
+        "Page.lifecycleEvent",
+        "Page.loadEventFired",
+        "Page.navigatedWithinDocument",
+        "Page.windowOpen",
+        "Performance.metrics",
+        "PerformanceTimeline.timelineEventAdded",
+        "Preload.preloadingAttemptSourcesUpdated",
+        "Preload.ruleSetRemoved",
+        "Preload.ruleSetUpdated",
+        "Profiler.consoleProfileFinished",
+        "Profiler.consoleProfileStarted",
+        "Profiler.preciseCoverageDeltaUpdate",
+        "Runtime.bindingCalled",
+        "Runtime.consoleAPICalled",
+        "Runtime.exceptionRevoked",
+        "Runtime.exceptionThrown",
+        "Runtime.executionContextCreated",
+        "Runtime.executionContextDestroyed",
+        "Runtime.executionContextsCleared",
+        "Runtime.inspectRequested",
+        "WebAudio.audioListenerCreated",
+        "WebAudio.audioListenerWillBeDestroyed",
+        "WebAudio.audioNodeCreated",
+        "WebAudio.audioNodeWillBeDestroyed",
+        "WebAudio.audioParamCreated",
+        "WebAudio.audioParamWillBeDestroyed",
+        "WebAudio.contextChanged",
+        "WebAudio.contextCreated",
+        "WebAudio.contextWillBeDestroyed",
+        "WebAudio.nodeParamConnected",
+        "WebAudio.nodeParamDisconnected",
+        "WebAudio.nodesConnected",
+        "WebAudio.nodesDisconnected",
+        "WebMCP.toolInvoked",
+        "WebMCP.toolResponded",
+        "WebMCP.toolsAdded",
+        "WebMCP.toolsRemoved",
+    });
+
+bool IsAllowedRendererNotification(crdtp::span<uint8_t> method) {
+  return kAllowedRendererNotifications.contains(base::as_string_view(method));
+}
 
 // Clients match against this error message verbatim (http://crbug.com/1001678).
 const char kTargetClosedMessage[] = "Inspected target navigated or closed";
@@ -152,12 +313,15 @@ DevToolsSession::~DevToolsSession() {
     --g_root_session_count;
     CHECK_GE(g_root_session_count, 0);
   }
-  if (proxy_delegate_)
+  if (proxy_delegate_) {
     proxy_delegate_->Detach(this);
+  }
   // It is Ok for session to be deleted without the dispose -
   // it can be kicked out by an extension connect / disconnect.
-  if (dispatcher_)
+  if (dispatcher_) {
     Dispose();
+  }
+  dispose_callbacks_.Notify();
 }
 
 void DevToolsSession::SetAgentHost(DevToolsAgentHostImpl* agent_host) {
@@ -176,9 +340,24 @@ bool DevToolsSession::IsWaitingForDebuggerOnStart() const {
 
 void DevToolsSession::Dispose() {
   dispatcher_.reset();
-  for (auto& pair : handlers_)
+  for (auto& pair : handlers_) {
     pair.second->Disable();
-  handlers_.clear();
+  }
+  // Destroy handlers in reverse order: `handlers_` is sorted by domain name,
+  // and `PageHandler` holds `raw_ptr`s to `BrowserHandler` and
+  // `EmulationHandler`, which sort before "Page".
+  while (!handlers_.empty()) {
+    handlers_.erase(std::prev(handlers_.end()));
+  }
+  // Notify after disabling and destroying `handlers_` so no callback can be
+  // registered during handler teardown and left with a dangling pointer to
+  // `this`.
+  dispose_callbacks_.Notify();
+}
+
+base::CallbackListSubscription DevToolsSession::RegisterDisposeCallback(
+    base::OnceClosure callback) {
+  return dispose_callbacks_.Add(std::move(callback));
 }
 
 DevToolsSession* DevToolsSession::GetRootSession() {
@@ -271,8 +450,9 @@ void DevToolsSession::AttachToAgent(blink::mojom::DevToolsAgent* agent,
   // - cross-process navigation in the main frame
   // Therefore, we re-send outstanding messages to the new host.
   for (const PendingMessage& message : pending_messages_) {
-    if (waiting_for_response_.count(message.call_id))
+    if (waiting_for_response_.count(message.call_id)) {
       DispatchToAgent(message);
+    }
   }
 }
 
@@ -491,7 +671,7 @@ void DevToolsSession::DispatchToAgent(const PendingMessage& message) {
   DCHECK(!browser_only_);
   // We send all messages on the IO channel for workers so that messages like
   // Debugger.pause don't get stuck behind other blocking messages.
-  if (ShouldSendOnIO(crdtp::SpanFrom(message.method)) || use_io_session_) {
+  if (ShouldSendOnIO(message.method) || use_io_session_) {
     if (io_session_) {
       TRACE_EVENT("devtools", "DevToolsSession::DispatchToAgent on IO",
                   perfetto::Flow::ProcessScoped(message.call_id), "method",
@@ -523,8 +703,9 @@ void DevToolsSession::ResumeSendingMessagesToAgent() {
   for (auto it = pending_messages_.begin(); it != pending_messages_.end();
        ++it) {
     const PendingMessage& message = *it;
-    if (waiting_for_response_.count(message.call_id))
+    if (waiting_for_response_.count(message.call_id)) {
       continue;
+    }
     DispatchToAgent(message);
     waiting_for_response_[message.call_id] = it;
   }
@@ -578,7 +759,7 @@ void DevToolsSession::DispatchProtocolResponseOrNotification(
     DevToolsAgentHostImpl* agent_host,
     blink::mojom::DevToolsMessagePtr message,
     const std::string& session_id,
-    const bool& is_notification) {
+    std::optional<int> call_id) {
   // If BigBuffer is backed by shared memory, make a copy so that a compromised
   // renderer wouldn't be able to mess with the message as we validate it.
   std::vector<uint8_t> message_bytes;
@@ -599,8 +780,7 @@ void DevToolsSession::DispatchProtocolResponseOrNotification(
 
   const bool message_is_valid =
       !message_span.empty() &&
-      ValidateMessage(session_id,
-                      /*expected_has_id=*/!is_notification, message_span,
+      ValidateMessage(session_id, /*expected_call_id=*/call_id, message_span,
                       /*expect_cbor */ client->UsesBinaryProtocol());
   if (!message_is_valid) {
     if (RenderProcessHost* process_host = agent_host->GetProcessHost()) {
@@ -623,13 +803,16 @@ void DevToolsSession::DispatchProtocolResponse(
   auto it = waiting_for_response_.find(call_id);
   // TODO(johannes): Consider shutting down renderer instead of just
   // dropping the message. See shutdownForBadMessage().
-  if (it == waiting_for_response_.end())
+  if (it == waiting_for_response_.end()) {
     return;
+  }
   pending_messages_.erase(it->second);
   waiting_for_response_.erase(it);
+  // The client reads the call id from the message and not from |call_id|, so
+  // the validation makes sure that the two are equal.
   DispatchProtocolResponseOrNotification(client_, agent_host_,
                                          std::move(message), session_id_,
-                                         /*is_notification=*/false);
+                                         /*call_id=*/call_id);
   // |this| may be deleted at this point.
 }
 
@@ -639,7 +822,7 @@ void DevToolsSession::DispatchProtocolNotification(
   ApplySessionStateUpdates(std::move(updates));
   DispatchProtocolResponseOrNotification(client_, agent_host_,
                                          std::move(message), session_id_,
-                                         /*is_notification=*/true);
+                                         /*call_id=*/std::nullopt);
   // |this| may be deleted at this point.
 }
 
@@ -673,8 +856,9 @@ void DevToolsSession::ConnectionClosed() {
 
 void DevToolsSession::ApplySessionStateUpdates(
     blink::mojom::RendererOriginatingSessionStatePtr updates) {
-  if (!updates)
+  if (!updates) {
     return;
+  }
   if (!session_state_cookie_->renderer_originating_session_state) {
     session_state_cookie_->renderer_originating_session_state =
         blink::mojom::RendererOriginatingSessionState::New();
@@ -703,8 +887,9 @@ DevToolsSession* DevToolsSession::AttachChildSession(
   session->SetRuntimeResumeCallback(std::move(resume_callback));
   DevToolsSession* session_ptr = session.get();
   // If attach did not succeed, |session| is already destroyed.
-  if (!agent_host->AttachInternal(std::move(session)))
+  if (!agent_host->AttachInternal(std::move(session))) {
     return nullptr;
+  }
   child_sessions_[session_id] = session_ptr;
   for (auto& observer : child_observers_) {
     observer.SessionAttached(*session_ptr);
@@ -730,8 +915,6 @@ void DevToolsSession::AddObserver(ChildObserver* obs) {
 void DevToolsSession::RemoveObserver(ChildObserver* obs) {
   child_observers_.RemoveObserver(obs);
 }
-
-
 
 void DevToolsSession::PrepareForReload(std::string script_to_evaluate_on_load) {
   session_state_cookie_->browser_originating_session_state
@@ -772,14 +955,15 @@ DevToolsSession::MaybeGetDurableMessageCollector() {
              : nullptr;
 }
 
-DevToolsSession* DevToolsSession::GetSessionById(const std::string& session_id) {
+DevToolsSession* DevToolsSession::GetSessionById(
+    const std::string& session_id) {
   auto it = child_sessions_.find(session_id);
   return it == child_sessions_.end() ? nullptr : it->second.get();
 }
 
 // static
 bool DevToolsSession::ValidateMessage(const std::string& expected_session_id,
-                                      const bool expected_has_id,
+                                      std::optional<int> expected_call_id,
                                       base::span<const uint8_t> message,
                                       bool expect_cbor) {
   std::vector<uint8_t> cbor_message;
@@ -816,10 +1000,47 @@ bool DevToolsSession::ValidateMessage(const std::string& expected_session_id,
     }
   }
 
-  if (!expected_has_id &&
-      crdtp::cbor::HasKeyInMap(span_message, crdtp::SpanFrom("id"))) {
-    DLOG(ERROR) << "Expected no id in the message but received one";
-    return false;
+  if (expected_call_id.has_value()) {
+    if (crdtp::cbor::HasKeyInMap(span_message, crdtp::SpanFrom(kMethod)) ||
+        crdtp::cbor::HasKeyInMap(span_message, crdtp::SpanFrom("params"))) {
+      DLOG(ERROR) << "Expected no method or params in response message";
+      return false;
+    }
+    // The renderer sends the call id two times: as a Mojo argument and as the
+    // top-level `id` of the message. The browser uses the Mojo argument to find
+    // the pending command, and the client uses the `id` of the message to find
+    // the command that the response belongs to. The two must be equal.
+    // GetInt32ValueFromMap returns no value if `id` is absent, is not an
+    // integer, or occurs more than once.
+    const std::optional<int32_t> message_call_id =
+        crdtp::cbor::GetInt32ValueFromMap(span_message, crdtp::SpanFrom("id"));
+    if (!message_call_id.has_value() || *message_call_id != *expected_call_id) {
+      DLOG(ERROR) << "Expected response id: " << *expected_call_id
+                  << ", but got: "
+                  << (message_call_id.has_value()
+                          ? base::NumberToString(*message_call_id)
+                          : "no valid id");
+      return false;
+    }
+  } else {
+    if (crdtp::cbor::HasKeyInMap(span_message, crdtp::SpanFrom("id")) ||
+        crdtp::cbor::HasKeyInMap(span_message, crdtp::SpanFrom("result")) ||
+        crdtp::cbor::HasKeyInMap(span_message, crdtp::SpanFrom("error"))) {
+      DLOG(ERROR) << "Expected no response fields in notification message";
+      return false;
+    }
+    crdtp::span<uint8_t> method = crdtp::cbor::GetString8ValueFromMap(
+        span_message, crdtp::SpanFrom(kMethod));
+    // GetString8ValueFromMap accepts well-formed multi-byte UTF-8 in a CBOR
+    // STRING8 value, so check for 7-bit ASCII explicitly.
+    if (method.empty() || !base::IsStringASCII(base::as_string_view(method))) {
+      DLOG(ERROR) << "Expected a unique 7-bit string method";
+      return false;
+    }
+    if (!IsAllowedRendererNotification(method)) {
+      DLOG(ERROR) << "Unexpected method: " << base::as_string_view(method);
+      return false;
+    }
   }
 
   // Do NOT use crdtp::Dispatchable here. It enforces the presence of both

@@ -17,7 +17,7 @@ import '//resources/cr_elements/cr_toggle/cr_toggle.js';
 // <if expr="not is_chromeos">
 import type {CrToggleElement} from '//resources/cr_elements/cr_toggle/cr_toggle.js';
 // </if>
-import {assert, assertNotReached} from '//resources/js/assert.js';
+import {assert, assertNotReached, assertNotReachedCase} from '//resources/js/assert.js';
 import {focusWithoutInk} from '//resources/js/focus_without_ink.js';
 import {PluralStringProxyImpl} from '//resources/js/plural_string_proxy.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
@@ -70,8 +70,7 @@ export class LocalCertsSectionElement extends CrLitElement {
 
   protected accessor numPolicyCertsString_: string = '';
   protected accessor numUserCertsString_: string = '';
-  protected accessor certManagementMetadata_: CertManagementMetadata|null =
-      null;
+  private accessor certManagementMetadata_: CertManagementMetadata|null = null;
   // <if expr="not is_chromeos">
   protected accessor numSystemCertsString_: string = '';
   // </if>
@@ -112,8 +111,13 @@ export class LocalCertsSectionElement extends CrLitElement {
         assert(userLinkRow);
         focusWithoutInk(userLinkRow);
         break;
-      default:
+      case Page.LOCAL_CERTS:
+      case Page.CLIENT_CERTS:
+      case Page.CRS_CERTS:
+      case Page.PLATFORM_CLIENT_CERTS:
         assertNotReached();
+      default:
+        assertNotReachedCase(p);
     }
   }
 

@@ -19,7 +19,6 @@
 #include "chrome/browser/devtools/protocol/devtools_protocol_test_support.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/extensions/scoped_test_mv2_enabler.h"
-#include "chrome/browser/login_detection/login_detection_util.h"
 #include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu_browsertest_util.h"
@@ -41,6 +40,7 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/profile_destruction_waiter.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/login_detection/login_detection_util.h"
 #include "components/prefs/pref_service.h"
 #include "components/site_isolation/features.h"
 #include "components/site_isolation/pref_names.h"
@@ -699,11 +699,10 @@ IN_PROC_BROWSER_TEST_F(ChromeNavigationBrowserTest,
     ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
     EXPECT_FALSE(observer.last_navigation_succeeded());
     EXPECT_EQ(url, observer.last_navigation_url());
-    EXPECT_EQ(GURL(content::kUnreachableWebDataURL),
-              web_contents->GetPrimaryMainFrame()
-                  ->GetSiteInstance()
-                  ->GetSecurityPrincipal()
-                  .GetDeprecatedSiteURL());
+    EXPECT_TRUE(web_contents->GetPrimaryMainFrame()
+                    ->GetSiteInstance()
+                    ->GetSecurityPrincipal()
+                    .IsErrorPage());
   }
 
   // Install an extension, which will redirect all navigations to a.com URLs to
@@ -745,11 +744,10 @@ IN_PROC_BROWSER_TEST_F(ChromeNavigationBrowserTest,
     observer.Wait();
     EXPECT_TRUE(observer.last_navigation_succeeded());
     EXPECT_EQ(GURL(url::kAboutBlankURL), observer.last_navigation_url());
-    EXPECT_NE(GURL(content::kUnreachableWebDataURL),
-              web_contents->GetPrimaryMainFrame()
-                  ->GetSiteInstance()
-                  ->GetSecurityPrincipal()
-                  .GetDeprecatedSiteURL());
+    EXPECT_FALSE(web_contents->GetPrimaryMainFrame()
+                     ->GetSiteInstance()
+                     ->GetSecurityPrincipal()
+                     .IsErrorPage());
   }
 
   // In the above setup, the reload was carried out with the error page being
@@ -1959,7 +1957,7 @@ IN_PROC_BROWSER_TEST_F(ChromeNavigationBrowserTest,
       blink::mojom::WebFeature::kOpenerNavigationDownloadCrossOrigin, 1);
 
   // Ensure that no download happened.
-  std::vector<raw_ptr<download::DownloadItem, VectorExperimental>>
+  std::vector<raw_ptr<download::DownloadItem, DanglingUntriaged>>
       download_items;
   content::DownloadManager* manager =
       browser()->GetProfile()->GetDownloadManager();
@@ -2007,7 +2005,7 @@ IN_PROC_BROWSER_TEST_F(ChromeNavigationBrowserTest,
       blink::mojom::WebFeature::kOpenerNavigationDownloadCrossOrigin, 0);
 
   // Delete any pending download.
-  std::vector<raw_ptr<download::DownloadItem, VectorExperimental>>
+  std::vector<raw_ptr<download::DownloadItem, DanglingUntriaged>>
       download_items;
   content::DownloadManager* manager =
       browser()->GetProfile()->GetDownloadManager();
@@ -2328,6 +2326,10 @@ IN_PROC_BROWSER_TEST_F(NavigationConsumingTest,
       embedded_test_server()->GetURL("/navigation_consumes_gesture.html")));
   content::WebContents* contents =
       browser()->tab_strip_model()->GetActiveWebContents();
+
+  // Fullscreen requests from unfocused views are rejected, and browser tests
+  // that run in parallel can't rely on OS-level window activation.
+  contents->GetRenderWidgetHostView()->SetHasFocusForTesting(true);
 
   // Normally, fullscreen should work, as long as there is a user gesture.
   EXPECT_EQ(true, content::EvalJs(contents,

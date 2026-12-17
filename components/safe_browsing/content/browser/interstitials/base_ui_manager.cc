@@ -42,6 +42,12 @@ using safe_browsing::ThreatSeverity;
 
 // Returns the key that should be used in a AllowlistUrlSet.
 std::string GetAllowlistEntryKey(const GURL& url) {
+  // Embedders (such as Android WebView) can pass empty or uninitialized
+  // GURLs before a navigation commits. Guard against them here to prevent
+  // crashes during allowlist key generation.
+  if (!url.is_valid()) {
+    return std::string();
+  }
   // The allowlist needs to store 'view-source' URLs and regular URLs separately
   // because the rules for displaying 'view-source' might be different from
   // regular domains. For example, an admin might want to disallow viewing the
@@ -394,10 +400,20 @@ void BaseUIManager::OnBlockingPageDone(
       AddToAllowlistUrlSet(main_frame_url, resource.navigation_id, web_contents,
                            false /* Pending -> permanent */,
                            resource.threat_type);
+      if (web_contents && GetAllowlistEntryKey(resource.url) !=
+                              GetAllowlistEntryKey(main_frame_url)) {
+        RemoveAllowlistUrlSet(resource.url, resource.navigation_id,
+                              web_contents, /*from_pending_only=*/true);
+      }
     } else if (web_contents) {
       // |web_contents| doesn't exist if the tab has been closed.
-      RemoveAllowlistUrlSet(main_frame_url, resource.navigation_id,
-                            web_contents, /*from_pending_only=*/true);
+      RemoveAllowlistUrlSet(resource.url, resource.navigation_id, web_contents,
+                            /*from_pending_only=*/true);
+      if (GetAllowlistEntryKey(resource.url) !=
+          GetAllowlistEntryKey(main_frame_url)) {
+        RemoveAllowlistUrlSet(main_frame_url, resource.navigation_id,
+                              web_contents, /*from_pending_only=*/true);
+      }
     }
   }
 }
@@ -462,16 +478,12 @@ void BaseUIManager::DisplayBlockingPage(const UnsafeResource& resource) {
   //
   // In other cases, the error interstitial is manually loaded here, after the
   // load is canceled:
-  // - Delayed Warning Experiment: When enabled, this method is only called
-  //   after the navigation completes and a user action occurs so the throttle
-  //   cannot be used.
   // - Async check: If the check is not able to complete before
   //   DidFinishNavigation, it won't hit the throttle.
   // - Client side detection phishing warning: CSD check starts after the
   //   navigation has completed, so the throttle cannot be used.
   const bool load_post_commit_error_page =
-      !AsyncCheckTracker::IsMainPageResourceLoadPending(resource) ||
-      resource.is_delayed_warning;
+      !AsyncCheckTracker::IsMainPageResourceLoadPending(resource);
   if (!load_post_commit_error_page) {
     AddUnsafeResource(unsafe_url, resource);
   }
@@ -484,10 +496,6 @@ void BaseUIManager::DisplayBlockingPage(const UnsafeResource& resource) {
       FROM_HERE, false /* proceed */,
       !load_post_commit_error_page /* showed_interstitial */,
       !load_post_commit_error_page /* has_post_commit_interstitial_skipped */);
-
-  if (!base::FeatureList::IsEnabled(safe_browsing::kDelayedWarnings)) {
-    DCHECK(!resource.is_delayed_warning);
-  }
 
   if (load_post_commit_error_page) {
     DCHECK(!IsAllowlisted(resource.url, resource.rfh_locator,

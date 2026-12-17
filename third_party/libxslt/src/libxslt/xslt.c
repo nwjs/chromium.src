@@ -16,6 +16,7 @@
 #define IN_LIBXSLT
 #include "libxslt.h"
 
+#include <limits.h>
 #include <string.h>
 
 #include <libxml/xmlmemory.h>
@@ -828,11 +829,20 @@ xsltNewStylesheet(void) {
  * Allocate an extra runtime information slot statically while compiling
  * the stylesheet and return its number
  *
- * Returns the number of the slot
+ * Returns the number of the slot or -1 in case of error
  */
 int
 xsltAllocateExtra(xsltStylesheetPtr style)
 {
+    if (style == NULL)
+	return(-1);
+    if ((style->extrasNr < 0) ||
+	(style->extrasNr >= XSLT_MAX_EXTRAS - 100)) {
+	xsltTransformError(NULL, style, NULL,
+		"xsltAllocateExtra: maximum number of extras exceeded\n");
+	style->errors++;
+	return(-1);
+    }
     return(style->extrasNr++);
 }
 
@@ -844,22 +854,26 @@ xsltAllocateExtra(xsltStylesheetPtr style)
  * and return its number
  * This make sure there is a slot ready in the transformation context
  *
- * Returns the number of the slot
+ * Returns the number of the slot or -1 in case of error
  */
 int
 xsltAllocateExtraCtxt(xsltTransformContextPtr ctxt)
 {
+    if ((ctxt == NULL) || (ctxt->extrasNr < 0) ||
+	(ctxt->extrasMax < 0) || (ctxt->extrasNr > ctxt->extrasMax))
+	return(-1);
     if (ctxt->extrasNr >= ctxt->extrasMax) {
 	int i;
 	if (ctxt->extrasNr == 0) {
-	    ctxt->extrasMax = 20;
 	    ctxt->extras = (xsltRuntimeExtraPtr)
-		xmlMalloc(ctxt->extrasMax * sizeof(xsltRuntimeExtra));
+		xmlMalloc(20 * sizeof(xsltRuntimeExtra));
 	    if (ctxt->extras == NULL) {
 		xsltTransformError(ctxt, NULL, NULL,
 			"xsltAllocateExtraCtxt: out of memory\n");
-		return(0);
+		ctxt->state = XSLT_STATE_STOPPED;
+		return(-1);
 	    }
+	    ctxt->extrasMax = 20;
 	    for (i = 0;i < ctxt->extrasMax;i++) {
 		ctxt->extras[i].info = NULL;
 		ctxt->extras[i].deallocate = NULL;
@@ -869,15 +883,23 @@ xsltAllocateExtraCtxt(xsltTransformContextPtr ctxt)
 	} else {
 	    xsltRuntimeExtraPtr tmp;
 
-	    ctxt->extrasMax += 100;
+	    if (ctxt->extrasMax > XSLT_MAX_EXTRAS - 100) {
+		xsltTransformError(ctxt, NULL, NULL,
+			"xsltAllocateExtraCtxt: maximum number of extras exceeded\n");
+		ctxt->state = XSLT_STATE_STOPPED;
+		return(-1);
+	    }
 	    tmp = (xsltRuntimeExtraPtr) xmlRealloc(ctxt->extras,
-		            ctxt->extrasMax * sizeof(xsltRuntimeExtra));
+		            (size_t)(ctxt->extrasMax + 100) *
+		            sizeof(xsltRuntimeExtra));
 	    if (tmp == NULL) {
 		xsltTransformError(ctxt, NULL, NULL,
 			"xsltAllocateExtraCtxt: out of memory\n");
-		return(0);
+		ctxt->state = XSLT_STATE_STOPPED;
+		return(-1);
 	    }
 	    ctxt->extras = tmp;
+	    ctxt->extrasMax += 100;
 	    for (i = ctxt->extrasNr;i < ctxt->extrasMax;i++) {
 		ctxt->extras[i].info = NULL;
 		ctxt->extras[i].deallocate = NULL;
@@ -4904,7 +4926,7 @@ void
 xsltParseTemplateContent(xsltStylesheetPtr style, xmlNodePtr templ) {
     xmlNodePtr cur, delete;
 
-    if ((style == NULL) || (templ == NULL) ||
+    if ((style == NULL) || (style->nopreproc) || (templ == NULL) ||
         (templ->type == XML_NAMESPACE_DECL)) return;
 
     /*
@@ -5034,10 +5056,6 @@ xsltParseTemplateContent(xsltStylesheetPtr style, xmlNodePtr templ) {
 	     * This is an element which will be output as part of the
 	     * template exectution, precompile AVT if found.
 	     */
-	    if ((cur->ns == NULL) && (style->defaultAlias != NULL)) {
-		cur->ns = xmlSearchNsByHref(cur->doc, cur,
-			style->defaultAlias);
-	    }
 	    if (cur->properties != NULL) {
 	        xmlAttrPtr attr = cur->properties;
 
@@ -5300,7 +5318,8 @@ xsltParseXSLTTemplate(xsltCompilerCtxtPtr cctxt, xmlNodePtr templNode) {
     prop = xmlGetNsProp(templNode, (const xmlChar *)"priority", NULL);
     if (prop != NULL) {
 	priority = xmlXPathStringEvalNumber(prop);
-	templ->priority = (float) priority;
+	if (!xmlXPathIsNaN(priority))
+	    templ->priority = (float) priority;
 	xmlFree(prop);
 	prop = NULL;
     }
@@ -5462,7 +5481,8 @@ xsltParseStylesheetTemplate(xsltStylesheetPtr style, xmlNodePtr template) {
     prop = xmlGetNsProp(template, (const xmlChar *)"priority", NULL);
     if (prop != NULL) {
 	priority = xmlXPathStringEvalNumber(prop);
-	ret->priority = (float) priority;
+	if (!xmlXPathIsNaN(priority))
+	    ret->priority = (float) priority;
 	xmlFree(prop);
     }
 
@@ -6983,7 +7003,8 @@ xsltLoadStylesheetPI(xmlDocPtr doc) {
 		ID = xmlGetID(doc, (const xmlChar *) &(URI->fragment[1]));
 	    else
 		ID = xmlGetID(doc, (const xmlChar *) URI->fragment);
-	    if (ID == NULL) {
+	    if ((ID == NULL) || (ID->parent == NULL) ||
+		(ID->parent->type != XML_ELEMENT_NODE)) {
 		xsltTransformError(NULL, NULL, child,
 		    "xml-stylesheet : no ID %s found\n", URI->fragment);
 	    } else {
@@ -7028,9 +7049,12 @@ xsltLoadStylesheetPI(xmlDocPtr doc) {
 		    * Add all namespaces in scope of embedded stylesheet to
 		    * root element of newly created stylesheet document
 		    */
-		    while ((subtree = subtree->parent) != (xmlNodePtr)doc) {
-			for (ns = subtree->ns; ns; ns = ns->next) {
-			    xmlNewNs(newtree,  ns->href, ns->prefix);
+		    while (((subtree = subtree->parent) != NULL) &&
+			   (subtree != (xmlNodePtr)doc)) {
+			if (subtree->type == XML_ELEMENT_NODE) {
+			    for (ns = subtree->ns; ns; ns = ns->next) {
+				xmlNewNs(newtree,  ns->href, ns->prefix);
+			    }
 			}
 		    }
 

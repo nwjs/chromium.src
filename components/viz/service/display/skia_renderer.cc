@@ -530,7 +530,6 @@ class SkiaRenderer::VizDebuggerLog {
     base::trace_event::TracedValue::Dictionary(
         {
             {"size", backing.size.ToString()},
-            {"generate_mipmap", backing.generate_mipmap},
             {"color_space", backing.color_space.ToString()},
             {"alpha_type", backing.alpha_type == RenderPassAlphaType::kPremul
                                ? "premul"
@@ -551,7 +550,6 @@ class SkiaRenderer::VizDebuggerLog {
     base::trace_event::TracedValue::Dictionary(
         {
             {"size", requirements.size.ToString()},
-            {"generate_mipmap", requirements.generate_mipmap},
             {"format", requirements.format.ToString()},
             {"color_space", requirements.color_space.ToString()},
             {"alpha_type", static_cast<int>(requirements.alpha_type)},
@@ -572,7 +570,6 @@ SkiaRenderer::RenderPassBacking& SkiaRenderer::RenderPassBacking::operator=(
 
 SkiaRenderer::RenderPassBacking::RenderPassBacking(
     gfx::Size size,
-    bool generate_mipmap,
     gfx::ColorSpace color_space,
     RenderPassAlphaType alpha_type,
     SharedImageFormat format,
@@ -582,7 +579,6 @@ SkiaRenderer::RenderPassBacking::RenderPassBacking(
     bool scanout_dcomp_surface,
     std::unique_ptr<BufferQueue> buffer_queue)
     : size(size),
-      generate_mipmap(generate_mipmap),
       color_space(color_space),
       alpha_type(alpha_type),
       format(format),
@@ -601,8 +597,6 @@ bool SkiaRenderer::RenderPassBacking::IsSufficientForRequirements(
                                   size.height() >= requirements.size.height();
   const bool size_appropriate =
       is_root ? size_is_exact_match : size_is_sufficient;
-  const bool mipmap_appropriate =
-      !requirements.generate_mipmap || generate_mipmap;
   const bool no_change_in_format = requirements.format == format;
   const bool no_change_in_alpha_type = requirements.alpha_type == alpha_type;
   const bool no_change_in_color_space = requirements.color_space == color_space;
@@ -610,9 +604,8 @@ bool SkiaRenderer::RenderPassBacking::IsSufficientForRequirements(
       requirements.is_scanout == is_scanout &&
       requirements.scanout_dcomp_surface == scanout_dcomp_surface;
 
-  return size_appropriate && mipmap_appropriate && no_change_in_format &&
-         no_change_in_alpha_type && no_change_in_color_space &&
-         scanout_appropriate;
+  return size_appropriate && no_change_in_format && no_change_in_alpha_type &&
+         no_change_in_color_space && scanout_appropriate;
 }
 
 // chrome style prevents this from going in skia_renderer.h, but since it
@@ -1598,8 +1591,6 @@ void SkiaRenderer::BeginDrawingRenderPass(
     const RenderPassBacking& backing = iter->second;
     current_canvas_ = skia_output_surface_->BeginPaintRenderPass(
         render_pass->id, backing.size, backing.format, backing.alpha_type,
-        backing.generate_mipmap ? skgpu::Mipmapped::kYes
-                                : skgpu::Mipmapped::kNo,
         backing.scanout_dcomp_surface, RenderPassBackingColorSpace(backing),
         /*is_overlay=*/backing.is_scanout, backing.mailbox);
   }
@@ -2141,10 +2132,6 @@ std::optional<const DrawQuad*> SkiaRenderer::CanPassBeDrawnDirectly(
   if (pass->quad_list.size() != 1) {
     return std::nullopt;
   }
-
-  // If it there are supposed to be mipmaps, the renderpass must exist
-  if (pass->generate_mipmap)
-    return std::nullopt;
 
     // Force passes whose backings can be directly scanned out from being a
     // bypass quad. This logic should mirror
@@ -3485,8 +3472,7 @@ void SkiaRenderer::DrawRenderPassQuad(
   sk_sp<SkImage> content_image =
       skia_output_surface_->MakePromiseSkImageFromRenderPass(
           quad->render_pass_id, backing.size, backing.format,
-          backing.generate_mipmap, RenderPassBackingColorSpace(backing),
-          backing.mailbox);
+          RenderPassBackingColorSpace(backing), backing.mailbox);
   DLOG_IF(ERROR, !content_image)
       << "MakePromiseSkImageFromRenderPass() failed for render pass";
 
@@ -3497,10 +3483,6 @@ void SkiaRenderer::DrawRenderPassQuad(
           GetSrgbAsGamma22ColorSpace(RenderPassBackingColorSpace(backing))) {
     content_image = content_image->reinterpretColorSpace(gamma22_color_space);
   }
-
-  if (backing.generate_mipmap)
-    params->sampling =
-        SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear);
 
   params->vis_tex_coords = cc::MathUtil::ScaleRectProportional(
       quad->tex_coord_rect(), gfx::RectF(quad->rect), params->visible_rect);
@@ -3694,7 +3676,10 @@ void SkiaRenderer::UpdateRenderPassTextures(
     // be destroyed when the backing is destroyed.
     if (!(root_buffer_queue_ && backing.is_root) && !backing.buffer_queue) {
       const bool should_stash_scanout_backing =
-          backing.is_scanout && !scanout_backing_for_reuse_ &&
+          backing.is_scanout &&
+          (!scanout_backing_for_reuse_ ||
+           backing.size.GetArea() >
+               scanout_backing_for_reuse_->size.GetArea()) &&
           base::FeatureList::IsEnabled(kReuseScanoutRenderPassBacking);
 #if BUILDFLAG(IS_WIN)
       // We only expect scanout backings with partially delegated compositing.
@@ -3709,8 +3694,13 @@ void SkiaRenderer::UpdateRenderPassTextures(
         // a scanout backing.
         //
         // If there are multiple scanout backings being discarded, only keep the
-        // first one we see. This is not a great heuristic, but it is not worse
-        // than not keeping a reuse pool.
+        // largest one we see. This lets us avoid extra allocation when we go
+        // from multiple web contents (e.g. split tab) to a single web contents.
+        // This is not worse than not keeping a reuse pool.
+        if (scanout_backing_for_reuse_) {
+          skia_output_surface_->DestroySharedImage(
+              scanout_backing_for_reuse_->mailbox);
+        }
         scanout_backing_for_reuse_.emplace(std::move(backing));
       } else {
         skia_output_surface_->DestroySharedImage(backing.mailbox);
@@ -3739,7 +3729,6 @@ void SkiaRenderer::AllocateRenderPassResourceIfNeeded(
       backing.is_root = is_root;
       backing.mailbox =
           GetRenderPassBufferQueue(render_pass_id)->GetCurrentBuffer();
-      backing.generate_mipmap = requirements.generate_mipmap;
       backing.size = requirements.size;
       backing.format = requirements.format;
       backing.alpha_type = requirements.alpha_type;
@@ -3762,10 +3751,9 @@ void SkiaRenderer::AllocateRenderPassResourceIfNeeded(
 
     render_pass_backings_.emplace(
         render_pass_id,
-        RenderPassBacking(requirements.size, requirements.generate_mipmap,
-                          requirements.color_space, requirements.alpha_type,
-                          requirements.format, mailbox, is_root,
-                          /*is_scanout=*/true,
+        RenderPassBacking(requirements.size, requirements.color_space,
+                          requirements.alpha_type, requirements.format, mailbox,
+                          is_root, /*is_scanout=*/true,
                           /*scanout_dcomp_surface=*/false, std::move(queue)));
     return;
   }
@@ -3787,10 +3775,10 @@ void SkiaRenderer::AllocateRenderPassResourceIfNeeded(
     if (reusable.IsSufficientForRequirements(requirements)) {
       render_pass_backings_.emplace(
           render_pass_id,
-          RenderPassBacking(reusable.size, reusable.generate_mipmap,
-                            reusable.color_space, reusable.alpha_type,
-                            reusable.format, reusable.mailbox, is_root,
-                            reusable.is_scanout, reusable.scanout_dcomp_surface,
+          RenderPassBacking(reusable.size, reusable.color_space,
+                            reusable.alpha_type, reusable.format,
+                            reusable.mailbox, is_root, reusable.is_scanout,
+                            reusable.scanout_dcomp_surface,
                             /*buffer_queue=*/nullptr));
       scanout_backing_for_reuse_.reset();
       if (base::FeatureList::IsEnabled(
@@ -3806,10 +3794,6 @@ void SkiaRenderer::AllocateRenderPassResourceIfNeeded(
 
   gpu::SharedImageUsageSet usage = gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
                                    gpu::SHARED_IMAGE_USAGE_DISPLAY_WRITE;
-  if (requirements.generate_mipmap) {
-    DCHECK(!requirements.is_scanout);
-    usage |= gpu::SHARED_IMAGE_USAGE_MIPMAP;
-  }
   if (requirements.is_scanout &&
       !settings_->force_non_scanout_backing_for_pixel_tests) {
     usage |= gpu::SHARED_IMAGE_USAGE_SCANOUT;
@@ -3849,10 +3833,9 @@ void SkiaRenderer::AllocateRenderPassResourceIfNeeded(
 
   render_pass_backings_.emplace(
       render_pass_id,
-      RenderPassBacking(requirements.size, requirements.generate_mipmap,
-                        requirements.color_space, requirements.alpha_type,
-                        requirements.format, mailbox, is_root,
-                        requirements.is_scanout,
+      RenderPassBacking(requirements.size, requirements.color_space,
+                        requirements.alpha_type, requirements.format, mailbox,
+                        is_root, requirements.is_scanout,
                         requirements.scanout_dcomp_surface,
                         /*buffer_queue=*/nullptr));
   if (base::FeatureList::IsEnabled(
@@ -3975,7 +3958,6 @@ SkiaRenderer::GetRenderPassBackingForDirectScanout(
                               backing_it->first, &AggregatedRenderPass::id);
         CHECK(pass_it != current_frame()->render_passes_in_draw_order->end());
 
-        DCHECK(!pass_it->get()->generate_mipmap);
         DCHECK(!(pass_it->get()->will_backing_be_read_by_viz &&
                  backing_it->second.scanout_dcomp_surface));
       }
@@ -4019,7 +4001,6 @@ SkiaRenderer::GetOrCreateRenderPassOverlayBacking(
         buffer_format, buffer_size, color_space, RenderPassAlphaType::kPremul,
         kOverlayUsage, "RenderPassOverlay", gpu::kNullSurfaceHandle);
     overlay_params.render_pass_backing = {buffer_size,
-                                          /*generate_mipmap=*/false,
                                           color_space,
                                           RenderPassAlphaType::kPremul,
                                           buffer_format,
@@ -4227,7 +4208,7 @@ void SkiaRenderer::PrepareRenderPassOverlay(
     current_canvas_ = skia_output_surface_->BeginPaintRenderPass(
         quad->render_pass_id, dst_overlay_backing.size,
         dst_overlay_backing.format, dst_overlay_backing.alpha_type,
-        skgpu::Mipmapped::kNo, dst_overlay_backing.scanout_dcomp_surface,
+        dst_overlay_backing.scanout_dcomp_surface,
         RenderPassBackingColorSpace(dst_overlay_backing),
         /*is_overlay=*/true, overlay->mailbox);
     if (!current_canvas_) {
@@ -4262,7 +4243,7 @@ void SkiaRenderer::PrepareRenderPassOverlay(
       auto content_image =
           skia_output_surface_->MakePromiseSkImageFromRenderPass(
               quad->render_pass_id, src_quad_backing->size,
-              src_quad_backing->format, src_quad_backing->generate_mipmap,
+              src_quad_backing->format,
               RenderPassBackingColorSpace(*src_quad_backing),
               src_quad_backing->mailbox);
       if (!content_image) {
@@ -4271,11 +4252,6 @@ void SkiaRenderer::PrepareRenderPassOverlay(
         EndPaint(gfx::Rect(dst_overlay_backing.size), /*failed=*/true,
                  /*is_overlay=*/true);
         return;
-      }
-
-      if (src_quad_backing->generate_mipmap) {
-        params.sampling =
-            SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear);
       }
 
       params.vis_tex_coords = cc::MathUtil::ScaleRectProportional(

@@ -31,6 +31,7 @@
 #include "chrome/browser/ui/views/profiles/profile_picker_web_contents_host.h"
 #include "chrome/browser/ui/webui/search_engine_choice/search_engine_choice_ui.h"
 #include "chrome/browser/ui/webui/signin/managed_user_profile_notice_ui.h"
+#include "chrome/browser/ui/webui/signin/profile_picker_ui.h"
 #include "chrome/browser/ui/webui/signin/signin_utils.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/regional_capabilities/regional_capabilities_metrics.h"
@@ -38,6 +39,8 @@
 #include "components/search_engines/search_engine_choice/search_engine_choice_utils.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_ui.h"
 
 namespace {
 class ProfilePickerAppStepController : public ProfileManagementStepController {
@@ -62,6 +65,14 @@ class ProfilePickerAppStepController : public ProfileManagementStepController {
     if (reset_state) {
       // Don't do a full reset, just go back to the beginning of the history:
       host().GetPickerContents()->GetController().GoToIndex(0);
+    }
+    if (content::WebContents* picker_contents = host().GetPickerContents();
+        picker_contents && picker_contents->GetWebUI()) {
+      if (auto* picker_ui = picker_contents->GetWebUI()
+                                ->GetController()
+                                ->GetAs<ProfilePickerUI>()) {
+        picker_ui->ResetPickerButtons();
+      }
     }
     host().ShowScreenInPickerContents(GURL(), std::move(step_shown_success));
   }
@@ -376,17 +387,17 @@ class DeviceSignalsDisclaimerStepController
  public:
   DeviceSignalsDisclaimerStepController(
       ProfilePickerWebContentsHost* host,
-      Profile* profile,
+      std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive,
       base::OnceCallback<void(signin::DeviceSignalsDisclaimerResult)> callback)
       : ProfileManagementStepController(host),
-        web_contents_(content::WebContents::Create(
-            content::WebContents::CreateParams(profile))),
+        profile_keep_alive_(std::move(profile_keep_alive)),
+        web_contents_(
+            content::WebContents::Create(content::WebContents::CreateParams(
+                CHECK_DEREF(profile_keep_alive_).profile()))),
         callback_(std::move(callback)) {
-    CHECK(profile);
+    CHECK(profile_keep_alive_->profile());
     CHECK(web_contents_);
     CHECK(callback_);
-    profile_keep_alive_ = std::make_unique<ScopedProfileKeepAlive>(
-        profile, ProfileKeepAliveOrigin::kProfileCreationFlow);
   }
 
   ~DeviceSignalsDisclaimerStepController() override = default;
@@ -437,11 +448,12 @@ class DeviceSignalsDisclaimerStepController
   }
 
  private:
+  // Keep the profile alive while the step is active. Declared before
+  // `web_contents_` so `web_contents_` is destroyed first.
+  std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive_;
+
   // The web contents in which we want to display the disclaimer.
   std::unique_ptr<content::WebContents> web_contents_;
-
-  // Keep the profile alive while the step is active.
-  std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive_;
 
   // Callback called when the user makes a choice on the dialog.
   base::OnceCallback<void(signin::DeviceSignalsDisclaimerResult)> callback_;
@@ -513,10 +525,10 @@ ProfileManagementStepController::CreateForFinishFlowAndRunInBrowser(
 std::unique_ptr<ProfileManagementStepController>
 ProfileManagementStepController::CreateForDeviceSignalsDisclaimer(
     ProfilePickerWebContentsHost* host,
-    Profile* profile,
+    std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive,
     base::OnceCallback<void(signin::DeviceSignalsDisclaimerResult)> callback) {
   return std::make_unique<DeviceSignalsDisclaimerStepController>(
-      host, profile, std::move(callback));
+      host, std::move(profile_keep_alive), std::move(callback));
 }
 
 ProfileManagementStepController::ProfileManagementStepController(

@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "base/containers/flat_map.h"
+#include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -210,6 +211,37 @@ TEST_F(CriticalActionServiceTest, CallsAfterShutdownGracefullyFail) {
   EXPECT_FALSE(get_future.Get().has_value());
 
   task_environment_.RunUntilIdle();
+}
+
+// Verifies that the database is opened lazily: creating the service, reading,
+// and History deletions (including expiry) do not create the database file, but
+// the first persisted critical action does.
+TEST_F(CriticalActionServiceTest, DatabaseCreatedOnFirstWrite) {
+  FlushBackend();
+  EXPECT_FALSE(base::PathExists(db_path_));
+
+  CriticalActionEntry entry = CreateDefaultEntry();
+  EXPECT_FALSE(GetCriticalActionSync(entry.critical_action_id).has_value());
+  base::test::TestFuture<std::vector<CriticalActionEntry>> get_all_future;
+  service_->GetCriticalActions(CriticalActionQueryOptions(),
+                               get_all_future.GetCallback());
+  EXPECT_TRUE(get_all_future.Get().empty());
+  service_->OnHistoryDeletions(nullptr, history::DeletionInfo::ForAllHistory());
+  // History's routine expiry of old visits, the most frequent deletion.
+  service_->OnHistoryDeletions(
+      nullptr, history::DeletionInfo(history::DeletionTimeRange::Invalid(),
+                                     /*is_from_expiration=*/true,
+                                     history::DeletionInfo::Reason::kOther,
+                                     /*deleted_rows=*/{},
+                                     /*deleted_visit_ids=*/{123, 456},
+                                     /*favicon_urls=*/{},
+                                     /*restrict_urls=*/std::nullopt));
+  FlushBackend();
+  EXPECT_FALSE(base::PathExists(db_path_));
+
+  service_->AddCriticalAction(entry);
+  EXPECT_TRUE(GetCriticalActionSync(entry.critical_action_id).has_value());
+  EXPECT_TRUE(base::PathExists(db_path_));
 }
 
 TEST_F(CriticalActionServiceTest, DeleteAllHistoryDeletesEverything) {
@@ -1285,44 +1317,26 @@ TEST_F(CriticalActionServiceAnchorTest,
 }
 
 TEST_F(CriticalActionServiceAnchorTest,
-       MarkConversationAnchorDroppedTooLongInvalidatesPreviousAnchor) {
+       EmptyConversationAnchorClearsDroppedTooLongState) {
   base::HistogramTester histogram_tester;
-  constexpr std::string_view kTaskId = "task_marked_dropped";
+  constexpr std::string_view kTaskId = "task_oversized_then_cleared";
 
-  // Marking an empty task ID is a safe no-op.
-  service_->MarkActorTaskConversationAnchorDroppedTooLong("");
+  service_->SetActorTaskConversationAnchorId(
+      kTaskId, std::string(kMaxConversationAnchorIdLength + 1, 'z'));
+  // Clearing the anchor also clears the dropped state, so the next action
+  // records `kCacheMiss` rather than `kDroppedTooLong`.
+  service_->SetActorTaskConversationAnchorId(kTaskId, "");
+  CriticalActionEntry entry = CreateDefaultEntry();
+  entry.actor_task_id = std::string(kTaskId);
+  service_->AddCriticalAction(entry);
 
-  service_->SetActorTaskConversationAnchorId(kTaskId, "turn_1");
-  // A caller-enforced length violation invalidates `"turn_1"` and records
-  // `kDroppedTooLong` rather than `kCacheMiss`, even though the anchor itself
-  // never reached the service.
-  service_->MarkActorTaskConversationAnchorDroppedTooLong(kTaskId);
-  CriticalActionEntry entry1 = CreateDefaultEntry();
-  entry1.actor_task_id = std::string(kTaskId);
-  service_->AddCriticalAction(entry1);
+  auto retrieved = GetCriticalActionSync(entry.critical_action_id);
+  ASSERT_TRUE(retrieved.has_value());
+  EXPECT_EQ(retrieved->conversation_anchor_id, "");
 
-  auto retrieved1 = GetCriticalActionSync(entry1.critical_action_id);
-  ASSERT_TRUE(retrieved1.has_value());
-  EXPECT_EQ(retrieved1->conversation_anchor_id, "");
-
-  // Setting a valid anchor afterwards recovers normal resolution.
-  service_->SetActorTaskConversationAnchorId(kTaskId, "turn_2");
-  CriticalActionEntry entry2 = CreateDefaultEntry();
-  entry2.actor_task_id = std::string(kTaskId);
-  service_->AddCriticalAction(entry2);
-
-  auto retrieved2 = GetCriticalActionSync(entry2.critical_action_id);
-  ASSERT_TRUE(retrieved2.has_value());
-  EXPECT_EQ(retrieved2->conversation_anchor_id, "turn_2");
-
-  histogram_tester.ExpectTotalCount(
-      "CriticalActions.ConversationAnchorResolutionOutcome.Actor", 2);
-  histogram_tester.ExpectBucketCount(
+  histogram_tester.ExpectUniqueSample(
       "CriticalActions.ConversationAnchorResolutionOutcome.Actor",
-      ConversationAnchorResolutionOutcome::kDroppedTooLong, 1);
-  histogram_tester.ExpectBucketCount(
-      "CriticalActions.ConversationAnchorResolutionOutcome.Actor",
-      ConversationAnchorResolutionOutcome::kResolvedFromCache, 1);
+      ConversationAnchorResolutionOutcome::kCacheMiss, 1);
 }
 
 TEST_F(CriticalActionServiceAnchorTest,
@@ -1434,7 +1448,6 @@ TEST_F(CriticalActionServiceAnchorTest,
   // no-ops without emitting additional anchor resolution histograms.
   service_->SetActorTaskConversationAnchorId(kTaskId, "turn_2");
   service_->SetActorTaskConversationAnchorId(kTaskId, "");
-  service_->MarkActorTaskConversationAnchorDroppedTooLong(kTaskId);
 
   CriticalActionEntry after_shutdown = CreateDefaultEntry();
   after_shutdown.actor_task_id = std::string(kTaskId);
@@ -1499,7 +1512,6 @@ TEST_F(CriticalActionServiceActionLevelDisabledTest,
   direct_entry.actor_task_id = std::string(kTaskId);
   service_->AddCriticalAction(direct_entry);
 
-  service_->MarkActorTaskConversationAnchorDroppedTooLong(kTaskId);
   CriticalActionEntry nav_entry = CreateDefaultEntry();
   nav_entry.actor_task_id = std::string(kTaskId);
   service_->AddCriticalActionWithNavigationId(nav_entry, kNavId);

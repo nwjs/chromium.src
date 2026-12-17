@@ -34,6 +34,7 @@
 #include "partition_alloc/partition_alloc_public_constants.h"
 #include "partition_alloc/partition_bucket.h"
 #include "partition_alloc/partition_cookie.h"
+#include "partition_alloc/partition_lock.h"
 #include "partition_alloc/partition_oom.h"
 #include "partition_alloc/partition_page.h"
 #include "partition_alloc/reservation_offset_table.h"
@@ -380,7 +381,7 @@ static size_t PartitionPurgeSlotSpan(PartitionRoot* root,
 
   if (slot_span->CanStoreRawSize()) {
     uint32_t utilized_slot_size =
-        static_cast<uint32_t>(RoundUpToSystemPage(slot_span->GetRawSize()));
+        static_cast<uint32_t>(RoundUpToSystemPage(slot_span->GetRawSize(root)));
     discardable_bytes = bucket->slot_size - utilized_slot_size;
     if (discardable_bytes && !accounting_only) {
       SlotSpanStart slot_span_start =
@@ -483,20 +484,12 @@ static size_t PartitionPurgeSlotSpan(PartitionRoot* root,
     }
   }
 
-  // If `accounting_only` isn't set, then take action to remove unprovisioned
-  // slots from the free list (if any) and "straighten" the list (if
-  // requested) to help reduce fragmentation in the future. Then
-  // discard/decommit the pages hosting the unprovisioned slots.
-  if (!accounting_only) {
-    auto straighten_mode =
-        PartitionRoot::GetStraightenLargerSlotSpanFreeListsMode();
-    bool straighten =
-        straighten_mode == StraightenLargerSlotSpanFreeListsMode::kAlways ||
-        (straighten_mode ==
-             StraightenLargerSlotSpanFreeListsMode::kOnlyWhenUnprovisioning &&
-         unprovisioned_bytes);
-
-    PA_DCHECK((unprovisioned_bytes > 0) == (truncated_slots > 0));
+  // If `accounting_only` isn't set and there are unprovisioned slots, then take
+  // action to remove them from the free list and "straighten" the list to help
+  // reduce fragmentation in the future. Then discard/decommit the pages hosting
+  // the unprovisioned slots.
+  PA_DCHECK((unprovisioned_bytes > 0) == (truncated_slots > 0));
+  if (!accounting_only && unprovisioned_bytes) {
     size_t new_unprovisioned_slots =
         truncated_slots + slot_span->num_unprovisioned_slots;
     PA_DCHECK(new_unprovisioned_slots <= bucket->get_slots_per_span());
@@ -504,103 +497,69 @@ static size_t PartitionPurgeSlotSpan(PartitionRoot* root,
 
     size_t num_new_freelist_entries = 0;
     internal::FreelistEntry* back = nullptr;
-    if (straighten) {
-      // Rewrite the freelist to "straighten" it. This achieves two things:
-      // getting rid of unprovisioned entries, ordering etnries based on how
-      // close they're to the slot span start. This reduces chances of
-      // allocating further slots, in hope that we'll get some unused pages at
-      // the end of the span that can be unprovisioned, thus reducing
-      // fragmentation.
-      for (size_t slot_index = 0; slot_index < num_provisioned_slots;
-           ++slot_index) {
-        if (slot_usage[slot_index]) {
-          continue;
-        }
-        // Add the slot to the end of the list. The most proper thing to do
-        // would be to null-terminate the new entry with:
-        //   auto* entry = FreelistEntry::EmplaceAndInitNull(
-        //       slot_span_start + (slot_size * slot_index));
-        // But no need to do this, as it's last-ness is likely temporary, and
-        // the next iteration's back->SetNext(), or the post-loop
-        // FreelistEntry::EmplaceAndInitNull(back) will override it
-        // anyway.
-        auto* entry = slot_span_start.GetNthSlotStart(slot_index, slot_size)
-                          .Tag()
-                          .ToObject<FreelistEntry>();
-        if (num_new_freelist_entries) {
-          back->SetNext(entry);
-        } else {
-          slot_span->SetFreelistHead(entry);
-        }
-        back = entry;
-        num_new_freelist_entries++;
+    // Rewrite the freelist to "straighten" it. This achieves two things:
+    // getting rid of unprovisioned entries, and ordering entries based on how
+    // close they're to the slot span start. This reduces chances of
+    // allocating further slots, in hope that we'll get some unused pages at
+    // the end of the span that can be unprovisioned, thus reducing
+    // fragmentation.
+    for (size_t slot_index = 0; slot_index < num_provisioned_slots;
+         ++slot_index) {
+      if (slot_usage[slot_index]) {
+        continue;
       }
-    } else if (unprovisioned_bytes) {
-      // If there are any unprovisioned entries, scan the list to remove them,
-      // without "straightening" it.
-      uintptr_t first_unprovisioned_slot =
-          slot_span_start.value() + (num_provisioned_slots * slot_size);
-      bool skipped = false;
-      for (FreelistEntry* entry = slot_span->get_freelist_head(); entry;
-           entry = entry->GetNext(slot_size)) {
-        uintptr_t entry_addr = SlotStart::Unchecked(entry).Untag().value();
-        if (entry_addr >= first_unprovisioned_slot) {
-          skipped = true;
-          continue;
-        }
-        // If the last visited entry was skipped (due to being unprovisioned),
-        // update the next pointer of the last not skipped entry (or the head
-        // if no entry exists). Otherwise the link is already correct.
-        if (skipped) {
-          if (num_new_freelist_entries) {
-            back->SetNext(entry);
-          } else {
-            slot_span->SetFreelistHead(entry);
-          }
-          skipped = false;
-        }
-        back = entry;
-        num_new_freelist_entries++;
-      }
-    }
-    // If any of the above loops were executed, null-terminate the last entry,
-    // or the head if no entry exists.
-    if (straighten || unprovisioned_bytes) {
+      // Add the slot to the end of the list. The most proper thing to do
+      // would be to null-terminate the new entry with:
+      //   auto* entry = FreelistEntry::EmplaceAndInitNull(
+      //       slot_span_start + (slot_size * slot_index));
+      // But no need to do this, as its last-ness is likely temporary, and
+      // the next iteration's back->SetNext(), or the post-loop
+      // FreelistEntry::EmplaceAndInitNull(back) will override it
+      // anyway.
+      auto* entry = slot_span_start.GetNthSlotStart(slot_index, slot_size)
+                        .Tag()
+                        .ToObject<FreelistEntry>();
       if (num_new_freelist_entries) {
-        PA_DCHECK(back);
-        FreelistEntry::EmplaceAndInitNull(back);
-#if !PA_BUILDFLAG(IS_WIN)
-        // Memorize index of the last slot in the list, as it may be able to
-        // participate in an optimization related to page discaring (below), due
-        // to its next pointer encoded as 0.
-        last_slot = bucket->GetSlotNumber(
-            slot_span_start.offset(SlotStart::Unchecked(back).Untag().value()));
-#endif
+        back->SetNext(entry);
       } else {
-        PA_DCHECK(!back);
-        slot_span->SetFreelistHead(nullptr);
+        slot_span->SetFreelistHead(entry, root);
       }
-      PA_DCHECK(num_new_freelist_entries ==
-                num_provisioned_slots - slot_span->num_allocated_slots);
+      back = entry;
+      num_new_freelist_entries++;
     }
+    // Null-terminate the last entry, or the head if no entry exists.
+    if (num_new_freelist_entries) {
+      PA_DCHECK(back);
+      FreelistEntry::EmplaceAndInitNull(back);
+#if !PA_BUILDFLAG(IS_WIN)
+      // Memorize index of the last slot in the list, as it may be able to
+      // participate in an optimization related to page discarding (below), due
+      // to its next pointer encoded as 0.
+      last_slot = bucket->GetSlotNumber(
+          slot_span_start.offset(SlotStart::Unchecked(back).Untag().value()));
+#endif
+    } else {
+      PA_DCHECK(!back);
+      slot_span->SetFreelistHead(nullptr, root);
+    }
+    PA_DCHECK(num_new_freelist_entries ==
+              num_provisioned_slots - slot_span->num_allocated_slots);
 
-    if (unprovisioned_bytes) {
-      if (!kUseLazyCommit) {
-        // Discard the memory.
-        ScopedSyscallTimer timer{root};
-        DiscardSystemPages(begin_addr, unprovisioned_bytes);
-      } else {
-        // See crbug.com/1431606 to understand the detail. LazyCommit depends
-        // on the design: both used slots and unused slots (=in the freelist)
-        // are committed. However this removes the unused slots from the
-        // freelist. So if using DiscardSystemPages() here, PartitionAlloc may
-        // commit the system pages which has been already committed again.
-        // This will make commited_size and max_committed_size metrics wrong.
-        // PA should use DecommitSystemPagesForData() instead.
-        root->DecommitSystemPagesForData(
-            begin_addr, unprovisioned_bytes,
-            PageAccessibilityDisposition::kAllowKeepForPerf);
-      }
+    if (!kUseLazyCommit) {
+      // Discard the memory.
+      ScopedSyscallTimer timer{root};
+      DiscardSystemPages(begin_addr, unprovisioned_bytes);
+    } else {
+      // See crbug.com/1431606 to understand the detail. LazyCommit depends
+      // on the design: both used slots and unused slots (=in the freelist)
+      // are committed. However this removes the unused slots from the
+      // freelist. So if using DiscardSystemPages() here, PartitionAlloc may
+      // commit the system pages which has been already committed again.
+      // This will make commited_size and max_committed_size metrics wrong.
+      // PA should use DecommitSystemPagesForData() instead.
+      root->DecommitSystemPagesForData(
+          begin_addr, unprovisioned_bytes,
+          PageAccessibilityDisposition::kAllowKeepForPerf);
     }
   }
 
@@ -707,7 +666,8 @@ static void PartitionDumpSlotSpanStats(PartitionBucketMemoryStats* stats_out,
   }
 
   if (slot_span->CanStoreRawSize()) {
-    stats_out->active_bytes += static_cast<uint32_t>(slot_span->GetRawSize());
+    stats_out->active_bytes +=
+        static_cast<uint32_t>(slot_span->GetRawSize(root));
   } else {
     stats_out->active_bytes +=
         (slot_span->num_allocated_slots * stats_out->bucket_slot_size);
@@ -1177,8 +1137,6 @@ void PartitionRoot::Init(PartitionOptions opts) {
         internal::GetMetadataOffset(settings_.pool_handle);
 #endif  // PA_CONFIG(MOVE_METADATA_OUT_OF_GIGACAGE)
 
-    settings_.use_tighter_aligned_alloc_bound =
-        (opts.tighter_aligned_alloc_bound == PartitionOptions::kEnabled);
     settings_.allow_giga_allocations =
         (opts.allow_giga_allocations == PartitionOptions::kAllowed);
 
@@ -1359,7 +1317,7 @@ bool PartitionRoot::TryReallocInPlaceForDirectMap(
 
   DecreaseTotalSizeOfAllocatedBytes(reinterpret_cast<uintptr_t>(slot_span),
                                     slot_span->bucket->slot_size);
-  slot_span->SetRawSize(raw_size);
+  slot_span->SetRawSize(raw_size, this);
   slot_span->bucket->slot_size = new_slot_size;
   IncreaseTotalSizeOfAllocatedBytes(reinterpret_cast<uintptr_t>(slot_span),
                                     slot_span->bucket->slot_size, raw_size);
@@ -1431,11 +1389,23 @@ bool PartitionRoot::TryReallocInPlaceForNormalBuckets(
   }
 #endif  // PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT)
 
-  size_t current_usable_size = GetSlotUsableSize(slot_span);
+  size_t current_usable_size =
+      slot_span->CanStoreRawSize() ? 0 : GetSlotUsableSize(slot_span);
+  size_t new_usable_size = current_usable_size;
 
   if (slot_span->CanStoreRawSize()) {
-    size_t new_raw_size = AdjustSizeForExtrasAdd(new_size);
-    slot_span->SetRawSize(new_raw_size);
+    const size_t new_raw_size = AdjustSizeForExtrasAdd(new_size);
+    {
+      // `PartitionPurgeSlotSpan()` and `PartitionDumpSlotSpanStats()` read
+      // `GetRawSize()` under `PartitionRootLock(this)`. Synchronize raw size
+      // updates with the root lock so concurrent purging cannot discard pages
+      // needed by the resized allocation.
+      ::partition_alloc::internal::ScopedGuard guard{
+          internal::PartitionRootLock(this)};
+      current_usable_size = GetSlotUsableSize(slot_span);
+      slot_span->SetRawSize(new_raw_size, this);
+      new_usable_size = GetSlotUsableSize(slot_span);
+    }
 #if PARTITION_ALLOC_HAS_DCHECKED_BRP
     if (brp_enabled()) [[likely]] {
       internal::InSlotMetadata* new_ref_count = internal::InSlotMetadata::From(
@@ -1457,7 +1427,7 @@ bool PartitionRoot::TryReallocInPlaceForNormalBuckets(
     // raw size (otherwise we wouldn't know where to look for it later).
     if (settings_.use_cookie) {
       internal::PartitionCookieWriteValue(PA_UNSAFE_TODO(
-          static_cast<unsigned char*>(object) + GetSlotUsableSize(slot_span)));
+          static_cast<unsigned char*>(object) + new_usable_size));
     }
 #endif  // PA_BUILDFLAG(USE_PARTITION_COOKIE)
 
@@ -1483,7 +1453,7 @@ bool PartitionRoot::TryReallocInPlaceForNormalBuckets(
   internal::ThreadCache* thread_cache = GetOrCreateThreadCache();
   if (internal::ThreadCache::IsValid(thread_cache)) [[likely]] {
     thread_cache->RecordDeallocation(current_usable_size);
-    thread_cache->RecordAllocation(GetSlotUsableSize(slot_span));
+    thread_cache->RecordAllocation(new_usable_size);
   }
 
   return object;
@@ -1627,17 +1597,15 @@ PurgeResult PartitionRoot::PurgeMemory(int flags, PurgeState& purge_state) {
         // simple.
         internal::PartitionPurgeBucket(this, &bucket);
       } else {
-        if (sort_smaller_slot_span_free_lists_) {
-          bucket.SortSmallerSlotSpanFreeLists(this);
-        }
+        bucket.SortSmallerSlotSpanFreeLists(this);
       }
 
       // Do it at the end, as the actions above change the status of slot
       // spans (e.g. empty -> decommitted).
-      bucket.MaintainActiveList();
+      bucket.MaintainActiveList(this);
 
       if (sort_active_slot_spans_) {
-        bucket.SortActiveSlotSpans();
+        bucket.SortActiveSlotSpans(this);
       }
       // Checking at the end to make sure we make progress by processing at
       // least one bucket.
@@ -1716,8 +1684,6 @@ void PartitionRoot::DumpStats(const char* partition_name,
 
   stats.total_intended_leak_bytes =
       intended_leak_size_.load(std::memory_order_relaxed);
-  stats.total_aligned_alloc_wasted_bytes =
-      total_aligned_alloc_wasted_bytes_.load(std::memory_order_relaxed);
 
   // Collect data with the lock held, cannot allocate or call third-party code
   // below.
@@ -2063,17 +2029,6 @@ void PartitionRoot::AdjustSlotSpanRing(int16_t ring_size,
 }
 
 // static
-void PartitionRoot::SetStraightenLargerSlotSpanFreeListsMode(
-    StraightenLargerSlotSpanFreeListsMode new_value) {
-  straighten_larger_slot_span_free_lists_ = new_value;
-}
-
-// static
-void PartitionRoot::SetSortSmallerSlotSpanFreeListsEnabled(bool new_value) {
-  sort_smaller_slot_span_free_lists_ = new_value;
-}
-
-// static
 void PartitionRoot::SetSortActiveSlotSpansEnabled(bool new_value) {
   sort_active_slot_spans_ = new_value;
 }
@@ -2138,8 +2093,7 @@ PA_NOINLINE PartitionRoot* PartitionRoot::GetRootFromAddress(void* object) {
   if (table.IsManagedByDirectMap(address)) {
     uintptr_t reservation_start_address =
         table.GetDirectMapReservationStart(address);
-    return GetRootFromAddressInFirstSuperpage(
-        internal::TagAddr(reservation_start_address));
+    return FromFirstSuperPage(reservation_start_address);
   }
 
   return nullptr;

@@ -6,12 +6,10 @@ static_library("renderer") {
   sources = [
     "a11y_util.cc",
     "a11y_util.h",
-    "at_memory_handler.cc",
-    "at_memory_handler.h",
     "autofill_agent.cc",
     "autofill_agent.h",
-    "custom_form_control_agent_impl.cc",
-    "custom_form_control_agent_impl.h",
+    "custom_form_control_agent.cc",
+    "custom_form_control_agent.h",
     "custom_form_control_script_executor.cc",
     "custom_form_control_script_executor.h",
     "custom_form_control_util.cc",
@@ -29,8 +27,6 @@ static_library("renderer") {
     "html_based_username_detector.cc",
     "html_based_username_detector.h",
     "html_based_username_detector_vocabulary.h",
-    "javascript_autofill_tracker.cc",
-    "javascript_autofill_tracker.h",
     "page_form_analyser_logger.cc",
     "page_form_analyser_logger.h",
     "page_passwords_analyser.cc",
@@ -60,7 +56,6 @@ static_library("renderer") {
     "//components/autofill/core/common:autofill_regex",
     "//components/password_manager/core/common",
     "//components/safe_browsing:buildflags",
-    "//components/signin/public/base:signin_buildflags",
     "//components/signin/public/base:signin_switches",
     "//components/strings",
     "//content/public/common",
@@ -68,17 +63,22 @@ static_library("renderer") {
     "//google_apis",
     "//mojo/public/cpp/system",
     "//net",
-    "//services/metrics/public/cpp:ukm_builders",
     "//services/service_manager/public/cpp",
     "//skia",
     "//third_party/blink/public:blink",
     "//third_party/blink/public/common",
     "//third_party/re2",
     "//ui/base",
-    "//ui/events/blink",
     "//url",
     "//v8",
   ]
+
+  if (!is_android) {
+    sources += [
+      "javascript_autofill_tracker.cc",
+      "javascript_autofill_tracker.h",
+    ]
+  }
 }
 
 static_library("test_support") {
@@ -91,12 +91,15 @@ static_library("test_support") {
     "focus_test_util.h",
     "form_cache_test_api.h",
     "form_submission_tracker_test_api.h",
-    "javascript_autofill_tracker_test_api.h",
     "test_password_autofill_agent.cc",
     "test_password_autofill_agent.h",
     "test_util.cc",
     "test_util.h",
   ]
+
+  if (!is_android) {
+    sources += [ "javascript_autofill_tracker_test_api.h" ]
+  }
 
   public_deps = [
     ":renderer",
@@ -136,10 +139,9 @@ source_set("browser_tests") {
   testonly = true
   sources = [
     "a11y_util_browsertest.cc",
-    "at_memory_handler_browsertest.cc",
     "autofill_agent_browsertest.cc",
     "autofill_agent_form_interaction_browsertest.cc",
-    "custom_form_control_agent_impl_browsertest.cc",
+    "custom_form_control_agent_browsertest.cc",
     "custom_form_control_script_executor_browsertest.cc",
     "custom_form_control_util_browsertest.cc",
     "dom_label_browsertest.cc",
@@ -149,9 +151,12 @@ source_set("browser_tests") {
     "form_cache_browsertest.cc",
     "form_submission_tracker_browsertest.cc",
     "html_based_username_detector_browsertest.cc",
-    "javascript_autofill_tracker_browsertest.cc",
     "password_form_conversion_util_browsertest.cc",
   ]
+
+  if (!is_android) {
+    sources += [ "javascript_autofill_tracker_browsertest.cc" ]
+  }
 
   deps = [
     ":test_support",
@@ -160,10 +165,8 @@ source_set("browser_tests") {
     "//components/autofill/content/common/mojom",
     "//components/autofill/core/common",
     "//components/autofill/core/common:test_support",
-    "//components/ukm:test_support",
     "//content/public/renderer",
     "//google_apis",
-    "//services/metrics/public/cpp:ukm_builders",
     "//testing/gmock",
     "//testing/gtest",
     "//third_party/blink/public:blink",

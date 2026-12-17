@@ -9,6 +9,7 @@
 
 #include "build/build_config.h"
 #include "gpu/config/gpu_config_export.h"
+#include "gpu/config/gpu_feature_info.h"
 #include "gpu/config/gpu_info.h"
 #include "gpu/config/gpu_preferences.h"
 #include "ui/gfx/gpu_extra_info.h"
@@ -28,6 +29,10 @@ struct SystemInfo;
 namespace base {
 class CommandLine;
 }
+
+namespace dawn::native {
+class Adapter;
+}  // namespace dawn::native
 
 namespace gpu {
 // Collects basic GPU info without creating a GL/DirectX context (and without
@@ -111,8 +116,14 @@ GPU_CONFIG_EXPORT bool CollectGpuExtraInfo(gfx::GpuExtraInfo* gpu_extra_info,
 // Collect Dawn Toggle name info for about:gpu
 GPU_CONFIG_EXPORT void CollectDawnInfo(
     const gpu::GpuPreferences& gpu_preferences,
+    const gpu::GpuFeatureInfo& gpu_feature_info,
     bool collect_metrics,
     std::vector<std::string>* dawn_info_list);
+
+// Checks whether a Dawn WebGPU adapter can share textures with Chrome's
+// compositor (SharedImage).
+GPU_CONFIG_EXPORT bool WebGPUAdapterSupportsExternalTextures(
+    const dawn::native::Adapter& native_adapter);
 
 }  // namespace gpu
 

@@ -7,9 +7,10 @@
 #import "base/base64url.h"
 #import "components/autofill/core/common/unique_ids.h"
 #import "components/autofill/ios/browser/autofill_util.h"
+#import "components/webauthn/core/browser/gpm_user_verification_policy.h"
 #import "components/webauthn/core/browser/webauthn_security_utils.h"
-#import "device/fido/fido_user_verification_requirement.h"
 #import "device/fido/public/fido_constants.h"
+#import "device/fido/public/fido_types.h"
 
 namespace webauthn {
 
@@ -20,6 +21,7 @@ constexpr char kEvent[] = "event";
 
 // Message event types.
 constexpr char kCancelRequest[] = "cancelRequest";
+constexpr char kCleanupRequest[] = "cleanupRequest";
 constexpr char kHandleGetRequest[] = "handleGetRequest";
 constexpr char kHandleCreateRequest[] = "handleCreateRequest";
 constexpr char kLogGetRequest[] = "logGetRequest";
@@ -92,12 +94,10 @@ base::expected<const std::string, PasskeysParsingError> ValidateString(
 
 // Encodes a byte vector to base 64 URL encoded string.
 std::string Base64UrlEncode(base::span<const uint8_t> input) {
-  std::string output;
   // Omit padding, according to the spec. See:
   // https://w3c.github.io/webauthn/#base64url-encoding
-  base::Base64UrlEncode(input, base::Base64UrlEncodePolicy::OMIT_PADDING,
-                        &output);
-  return output;
+  return base::Base64UrlEncode(input,
+                               base::Base64UrlEncodePolicy::OMIT_PADDING);
 }
 
 // Decodes a base 64 URL encoded string into a data vector.
@@ -196,10 +196,7 @@ device::UserVerificationRequirement ToUserVerificationRequirement(
     return device::UserVerificationRequirement::kPreferred;
   }
 
-  // TODO(crbug.com/460484682): Merge this code with
-  // ShouldPerformUserVerificationForPreference().
-  return device::ConvertToUserVerificationRequirement(*user_verification)
-      .value_or(device::UserVerificationRequirement::kPreferred);
+  return UserVerificationRequirementFromString(*user_verification);
 }
 
 // Converts the provided booleans to a PasskeyRequestParams::RequestType enum.
@@ -254,7 +251,7 @@ ReadCredentials(const base::ListValue* serialized_descriptors) {
         std::optional<device::FidoTransportProtocol> fidoTransportProtocol =
             device::ConvertToFidoTransportProtocol(transport.GetString());
         if (fidoTransportProtocol.has_value()) {
-          credential_descriptor.transports.insert(*fidoTransportProtocol);
+          credential_descriptor.transports.Put(*fidoTransportProtocol);
         }
       }
     }
@@ -621,6 +618,9 @@ std::optional<PasskeyScriptEvent> ParsePasskeyScriptEvent(
   if (*event_string == kCancelRequest) {
     return PasskeyScriptEvent::kCancelRequest;
   }
+  if (*event_string == kCleanupRequest) {
+    return PasskeyScriptEvent::kCleanupRequest;
+  }
   if (*event_string == kHandleGetRequest) {
     return PasskeyScriptEvent::kHandleGetRequest;
   }
@@ -682,6 +682,21 @@ std::optional<PasskeyScriptEvent> ParsePasskeyScriptEvent(
   }
 
   return std::nullopt;
+}
+
+std::optional<PasskeyRequestMediation> ParsePasskeyRequestMediation(
+    const base::DictValue& dict) {
+  std::optional<bool> is_conditional = dict.FindBool(kIsConditional);
+  if (!is_conditional.has_value()) {
+    if (const base::DictValue* request_dict = dict.FindDict(kRequest)) {
+      is_conditional = request_dict->FindBool(kIsConditional);
+    }
+  }
+  if (!is_conditional.has_value()) {
+    return std::nullopt;
+  }
+  return *is_conditional ? PasskeyRequestMediation::kConditional
+                         : PasskeyRequestMediation::kModal;
 }
 
 }  // namespace webauthn

@@ -27,11 +27,13 @@ def GetScopedUnitTests(input_api, build_android_dir, *, is_upload):
         J('gyp', 'java_cpp_strings_tests.py'),
         J('gyp', 'java_google_api_keys_tests.py'),
         J('gyp', 'tracereferences_test.py'),
+        J('gyp', 'util', 'build_utils_test.py'),
         J('gyp', 'util', 'java_cpp_utils_test.py'),
         J('gyp', 'util', 'manifest_utils_test.py'),
         J('gyp', 'util', 'md5_check_test.py'),
         J('gyp', 'util', 'params_json_util_test.py'),
         J('gyp', 'util', 'resource_utils_test.py'),
+        J('gyp', 'util', 'zipbuilder_test.py'),
     ]
     pylib_tests = [
         J('pylib', 'base', 'output_manager_test_case.py'),

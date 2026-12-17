@@ -66,6 +66,14 @@ class CORE_EXPORT AXObjectCache : public GarbageCollected<AXObjectCache> {
   static AXObjectCache* Create(Document&, const ui::AXMode&);
   static AXObjectCache* CreateSnapshotter(Document&, const ui::AXMode&);
 
+  // Takes a one-time snapshot of `document`'s accessibility tree (recording
+  // request and error UMA histograms) without changing its accessibility mode.
+  static void SnapshotAccessibilityTree(Document* document,
+                                        size_t max_nodes,
+                                        base::TimeDelta timeout,
+                                        ui::AXTreeUpdate* response,
+                                        const ui::AXMode& ax_mode);
+
   AXObjectCache(const AXObjectCache&) = delete;
   AXObjectCache& operator=(const AXObjectCache&) = delete;
   virtual ~AXObjectCache() = default;
@@ -107,10 +115,12 @@ class CORE_EXPORT AXObjectCache : public GarbageCollected<AXObjectCache> {
   virtual void Remove(Node*) = 0;
   virtual void RemoveSubtree(const Node*) = 0;
   virtual void RemoveSubtree(const Node*, bool remove_root) = 0;
+  virtual void RemoveSubtree(const Node*,
+                             bool remove_root,
+                             bool notify_parent,
+                             bool dom_children_already_removed) = 0;
   virtual void RemoveAXObjectsInLayoutSubtree(LayoutObject*) = 0;
   virtual void RemovePopup(Document*) = 0;
-
-  virtual const Element* RootAXEditableElement(const Node*) = 0;
 
   // Called when aspects of the style (e.g. color, alignment) change.
   virtual void StyleChanged(const LayoutObject*,
@@ -239,7 +249,7 @@ class CORE_EXPORT AXObjectCache : public GarbageCollected<AXObjectCache> {
       size_t max_nodes,
       base::TimeDelta timeout,
       ui::AXTreeUpdate*,
-      std::set<ui::AXSerializationErrorFlag>* out_error) = 0;
+      ui::AXSerializationErrorFlagSet* out_error) = 0;
 
   // Recompute the entire tree and reserialize it.
   // This method is useful when something that potentially affects most of the

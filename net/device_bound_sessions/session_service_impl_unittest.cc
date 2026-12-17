@@ -4,6 +4,9 @@
 
 #include "net/device_bound_sessions/session_service_impl.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -13,10 +16,23 @@
 #include <variant>
 #include <vector>
 
+#include "base/base64url.h"
+#include "base/cancelable_callback.h"
+#include "base/check.h"
+#include "base/containers/extend.h"
+#include "base/containers/span.h"
 #include "base/containers/to_vector.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
+#include "base/location.h"
 #include "base/logging.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_view_util.h"
+#include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/gmock_expected_support.h"
@@ -25,10 +41,16 @@
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
-#include "base/types/optional_ref.h"
+#include "base/types/expected.h"
+#include "base/types/expected_macros.h"
+#include "base/types/optional_util.h"
+#include "base/values.h"
 #include "components/unexportable_keys/background_task_origin.h"
+#include "components/unexportable_keys/background_task_priority.h"
 #include "components/unexportable_keys/features.h"
 #include "components/unexportable_keys/mock_unexportable_key_service.h"
+#include "components/unexportable_keys/service_error.h"
+#include "components/unexportable_keys/unexportable_key_id.h"
 #include "components/unexportable_keys/unexportable_key_service_impl.h"
 #include "components/unexportable_keys/unexportable_key_task_manager.h"
 #include "crypto/keypair.h"
@@ -38,15 +60,34 @@
 #include "crypto/sign.h"
 #include "net/base/features.h"
 #include "net/base/isolation_info.h"
+#include "net/base/load_flags.h"
+#include "net/base/net_errors.h"
+#include "net/base/network_handle.h"
+#include "net/base/request_priority.h"
 #include "net/cookies/site_for_cookies.h"
 #include "net/device_bound_sessions/challenge_result.h"
+#include "net/device_bound_sessions/dbsc_request.h"
+#include "net/device_bound_sessions/deletion_reason.h"
 #include "net/device_bound_sessions/jwk_utils.h"
 #include "net/device_bound_sessions/mock_session_store.h"
 #include "net/device_bound_sessions/proto/storage.pb.h"
+#include "net/device_bound_sessions/refresh_result.h"
+#include "net/device_bound_sessions/registration_fetcher.h"
+#include "net/device_bound_sessions/registration_fetcher_param.h"
+#include "net/device_bound_sessions/registration_result.h"
+#include "net/device_bound_sessions/session.h"
+#include "net/device_bound_sessions/session_access.h"
+#include "net/device_bound_sessions/session_error.h"
+#include "net/device_bound_sessions/session_key.h"
+#include "net/device_bound_sessions/session_params.h"
+#include "net/device_bound_sessions/session_service.h"
 #include "net/device_bound_sessions/session_store.h"
 #include "net/device_bound_sessions/single_sign_on_key_manager.h"
 #include "net/device_bound_sessions/test_support.h"
 #include "net/device_bound_sessions/unexportable_key_service_factory.h"
+#include "net/http/http_request_headers.h"
+#include "net/http/http_response_headers.h"
+#include "net/log/net_log_with_source.h"
 #include "net/log/test_net_log.h"
 #include "net/ssl/ssl_cert_request_info.h"
 #include "net/test/test_with_task_environment.h"
@@ -59,10 +100,14 @@
 #include "net/url_request/url_request_test_util.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/abseil-cpp/absl/strings/str_format.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
+using base::test::ErrorIs;
+using base::test::HasValue;
 using base::test::RunOnceCallback;
+using base::test::ValueIs;
 using ::testing::_;
 using ::testing::ElementsAre;
 using ::testing::Eq;
@@ -71,6 +116,7 @@ using ::testing::Invoke;
 using ::testing::IsEmpty;
 using ::testing::Not;
 using ::testing::Pair;
+using ::testing::Pointee;
 using ::testing::Property;
 using ::testing::Return;
 using ::testing::SaveArgByMove;
@@ -115,6 +161,36 @@ constexpr char kRelyingPartyOrigin[] = "https://rp.test";
 constexpr char kIdentityProviderOrigin[] = "https://provider.test";
 constexpr char kProviderKey[] = "key_digest_123";
 
+constexpr char kSubdomainUrl[] = "https://sub.example.com";
+constexpr char kSubdomainRefreshUrl[] = "https://sub.example.com/refresh";
+constexpr char kApexWellKnownUrl[] =
+    "https://example.com/.well-known/device-bound-sessions";
+
+constexpr char kOriginScopedConfigJson[] = R"json({
+  "session_identifier": "SessionId",
+  "scope": {
+    "include_site": false
+  },
+  "credentials": [{
+    "type": "cookie",
+    "name": "test_cookie",
+    "attributes": "Secure"
+  }]
+})json";
+
+constexpr char kSiteWideningRefreshConfigJson[] = R"json({
+  "session_identifier": "SessionId",
+  "scope": {
+    "origin": "https://example.com",
+    "include_site": true
+  },
+  "credentials": [{
+    "type": "cookie",
+    "name": "test_cookie",
+    "attributes": "Domain=example.com; Secure"
+  }]
+})json";
+
 proto::Session CreateSessionProto(std::string_view session_id,
                                   std::string_view url_string) {
   base::Time expiry_time = base::Time::Now() + base::Days(1);
@@ -142,6 +218,30 @@ proto::Session CreateSessionProto(std::string_view session_id,
   craving_proto->set_source_scheme(proto::CookieSourceScheme::SECURE);
   session_proto.set_wrapped_key("mock_wrapped_key");
   return session_proto;
+}
+
+// Returns a session for `kRelyingPartyOrigin` bound to `key_id`.
+base::expected<std::unique_ptr<Session>, SessionError>
+CreateRelyingPartySession(std::string_view session_id,
+                          unexportable_keys::UnexportableSigningKeyId key_id) {
+  return Session::CreateIfValid(SessionParams{
+      .session_id = std::string(session_id),
+      .fetcher_url = GURL(kRelyingPartyOrigin).Resolve("/refresh"),
+      .refresh_url = base::StrCat({kRelyingPartyOrigin, "/refresh"}),
+      .scope =
+          {
+              .include_site = true,
+              .origin = kRelyingPartyOrigin,
+          },
+      .credentials =
+          {
+              {
+                  .name = "test_cookie",
+                  .attributes = "secure",
+              },
+          },
+      .key_id = key_id,
+  });
 }
 
 // Matcher for SessionKeys
@@ -224,34 +324,149 @@ std::unique_ptr<URLRequest> CreateRequestWithContext(
   return request;
 }
 
-class RequestContextCapturingInterceptor : public URLRequestInterceptor {
- public:
-  explicit RequestContextCapturingInterceptor(
-      base::RepeatingCallback<void(CapturedRequestContext)> on_intercept,
-      bool auto_advance = true)
-      : auto_advance_(auto_advance), on_intercept_(std::move(on_intercept)) {}
+struct TestHttpResponse {
+  std::string body;
+  std::string headers = "HTTP/1.1 200 OK\n\n";
+};
 
-  ~RequestContextCapturingInterceptor() override = default;
+class TestUrlInterceptor : public URLRequestInterceptor {
+ public:
+  using ResponseCallback =
+      base::RepeatingCallback<TestHttpResponse(const URLRequest&)>;
+
+  explicit TestUrlInterceptor(ResponseCallback response_callback)
+      : response_callback_(std::move(response_callback)) {}
+
+  ~TestUrlInterceptor() override = default;
 
   std::unique_ptr<URLRequestJob> MaybeInterceptRequest(
       URLRequest* request) const override {
-    CapturedRequestContext context{
-        .site_for_cookies = request->site_for_cookies(),
-        .isolation_info = request->isolation_info(),
-        .initiator = request->initiator(),
-    };
-    if (on_intercept_) {
-      on_intercept_.Run(std::move(context));
-    }
-    return std::make_unique<URLRequestTestJob>(request, "HTTP/1.1 200 OK\n\n",
-                                               /*response_data=*/"",
-                                               auto_advance_);
+    TestHttpResponse response = response_callback_.Run(*request);
+    return std::make_unique<URLRequestTestJob>(
+        request, response.headers, response.body, /*auto_advance=*/true);
   }
 
  private:
-  const bool auto_advance_ = true;
-  base::RepeatingCallback<void(CapturedRequestContext)> on_intercept_;
+  ResponseCallback response_callback_;
 };
+
+// Registers an HTTP response handler for `url` on `URLRequestFilter` (cleared
+// in `TearDown()`).
+void AddHttpResponseHandler(const GURL& url,
+                            TestUrlInterceptor::ResponseCallback callback) {
+  URLRequestFilter::GetInstance()->AddUrlInterceptor(
+      url, std::make_unique<TestUrlInterceptor>(std::move(callback)));
+}
+
+void AddHttpResponse(const GURL& url, TestHttpResponse response = {}) {
+  AddHttpResponseHandler(
+      url, base::BindRepeating([](const TestHttpResponse& response,
+                                  const URLRequest&) { return response; },
+                               std::move(response)));
+}
+
+void AddDefaultHttpResponseAndCaptureRequestContext(
+    const GURL& url,
+    base::RepeatingCallback<void(CapturedRequestContext)> on_intercept) {
+  AddHttpResponseHandler(
+      url,
+      base::BindRepeating(
+          [](base::RepeatingCallback<void(CapturedRequestContext)> on_intercept,
+             const URLRequest& request) {
+            on_intercept.Run(CapturedRequestContext{
+                .site_for_cookies = request.site_for_cookies(),
+                .isolation_info = request.isolation_info(),
+                .initiator = request.initiator(),
+            });
+            return TestHttpResponse{};
+          },
+          std::move(on_intercept)));
+}
+
+// Creates a `URLRequest` for `url` with `DeviceBoundSessionMode::kAllowed`.
+std::unique_ptr<URLRequest> CreateAllowedRequest(URLRequestContext* context,
+                                                 const GURL& url) {
+  std::unique_ptr<URLRequest> request = context->CreateRequest(
+      url, DEFAULT_PRIORITY, /*delegate=*/nullptr, kDummyAnnotation,
+      net::handles::kInvalidNetworkHandle);
+  request->set_site_for_cookies(SiteForCookies::FromUrl(url));
+  request->set_device_bound_session_mode(DeviceBoundSessionMode::kAllowed);
+  return request;
+}
+
+// Returns 401 response headers with a Secure-Session-GenerateKey header.
+scoped_refptr<HttpResponseHeaders> CreateGenerateKeyHeaders(
+    std::string_view provider_session_id) {
+  return HttpResponseHeaders::Builder({1, 1}, "401 Unauthorized")
+      .AddHeader(
+          "Secure-Session-GenerateKey",
+          absl::StrFormat(R"((ES256); target_origin="%s"; )"
+                          R"(provider_session_id="%s"; challenge="test_chal")",
+                          kRelyingPartyOrigin, provider_session_id))
+      .Build();
+}
+
+SessionService::KeyBindingCallback KeyBindingCallbackNotRun(
+    const base::Location& location = FROM_HERE) {
+  return base::IgnoreArgs<SessionErrorOr<std::string>>(
+      base::MakeExpectedNotRunClosure(location));
+}
+
+// Returns the JWK thumbprint of the key that `binding_statement` certifies, or
+// nullopt if the statement can't be parsed. The fake key provider certifies in
+// the TPM 2.0 format (`crypto::AttestationStatement::kTpm`), so "sub_key" is a
+// `TPMT_PUBLIC`. For a P-256 key that structure ends with the public point: X
+// and Y, each 32 bytes after a 2-byte length.
+std::optional<std::string> GetSubjectKeyThumbprint(
+    std::string_view binding_statement) {
+  static constexpr size_t kLengthSize = 2;
+  static constexpr size_t kCoordinateSize = 32;
+  static constexpr size_t kTpmPointSize = 2 * (kLengthSize + kCoordinateSize);
+
+  ASSIGN_OR_RETURN(
+      std::vector<uint8_t> json,
+      base::Base64UrlDecode(binding_statement,
+                            base::Base64UrlDecodePolicy::DISALLOW_PADDING));
+  ASSIGN_OR_RETURN(base::DictValue statement,
+                   base::JSONReader::ReadDict(base::as_string_view(json),
+                                              base::JSON_PARSE_RFC));
+  ASSIGN_OR_RETURN(std::string encoded_sub_key,
+                   base::OptionalFromPtr(statement.FindString("sub_key")));
+  ASSIGN_OR_RETURN(
+      std::vector<uint8_t> sub_key,
+      base::Base64UrlDecode(encoded_sub_key,
+                            base::Base64UrlDecodePolicy::DISALLOW_PADDING));
+  if (sub_key.size() < kTpmPointSize) {
+    return std::nullopt;
+  }
+
+  // Build the uncompressed X9.62 point: 0x04 || X || Y.
+  base::span<const uint8_t, kTpmPointSize> tpm_point =
+      base::span(sub_key).last<kTpmPointSize>();
+  base::span<const uint8_t, kCoordinateSize> x =
+      tpm_point.subspan<kLengthSize, kCoordinateSize>();
+  base::span<const uint8_t, kCoordinateSize> y =
+      tpm_point.last<kCoordinateSize>();
+  std::vector<uint8_t> point = {0x04};
+  base::Extend(point, x);
+  base::Extend(point, y);
+  return crypto::keypair::PublicKey::FromEcP256Point(point).and_then(
+      &CreateJwkThumbprint);
+}
+
+// Consumes `expected_remaining_units` signing quota units on
+// https://provider.test, expecting each to succeed, and expects the site's
+// quota to be exhausted afterwards.
+void ExhaustProviderSigningQuota(SessionServiceImpl& service,
+                                 size_t expected_remaining_units) {
+  const SchemefulSite site{GURL(kIdentityProviderOrigin)};
+  for (size_t i = 0; i < expected_remaining_units; ++i) {
+    EXPECT_TRUE(
+        service.TryConsumeSigningQuota(site, SigningQuotaOperation::kRefresh));
+  }
+  EXPECT_FALSE(
+      service.TryConsumeSigningQuota(site, SigningQuotaOperation::kRefresh));
+}
 
 class SessionServiceImplTest : public ::testing::Test,
                                public WithTaskEnvironment {
@@ -277,6 +492,9 @@ class SessionServiceImplTest : public ::testing::Test,
   }
 
   void TearDown() override {
+    // Wait for in-flight `UnexportableKeyTaskManager` background tasks.
+    // `task_manager_` is destroyed before the base class's `TaskEnvironment`.
+    base::ThreadPoolInstance::Get()->FlushForTesting();
     // Reset the `network_delegate_` to avoid a dangling pointer.
     network_delegate_ = nullptr;
     net::URLRequestFilter::GetInstance()->ClearHandlers();
@@ -289,13 +507,18 @@ class SessionServiceImplTest : public ::testing::Test,
     return &unexportable_key_service_;
   }
 
-  // Take list of <session_id, site_url> to add sessions for testing.
-  void AddSessionsForTesting(
-      std::vector<std::tuple<std::string, std::string, std::string>>
-          id_url_origin_list) {
-    for (const auto& [id, url_str, origin] : id_url_origin_list) {
+  struct TestSessionParams {
+    std::string id;
+    std::string url_str;
+    std::string origin;
+    bool include_site = true;
+  };
+
+  void AddSessionsForTesting(std::vector<TestSessionParams> sessions) {
+    for (const auto& [id, url_str, origin, include_site] : sessions) {
       auto scoped_test_fetcher =
-          ScopedTestRegistrationFetcher::CreateWithSuccess(id, url_str, origin);
+          ScopedTestRegistrationFetcher::CreateWithSuccess(id, url_str, origin,
+                                                           include_site);
       auto fetch_param = RegistrationFetcherParam::CreateInstanceForTesting(
           GURL(url_str), {crypto::sign::ECDSA_SHA256}, "challenge",
           /*authorization=*/std::nullopt);
@@ -314,10 +537,12 @@ class SessionServiceImplTest : public ::testing::Test,
  private:
   raw_ptr<TestNetworkDelegate> network_delegate_;
   std::unique_ptr<URLRequestContext> context_;
+  // Installed before the key service, which may use the provider during
+  // construction and teardown.
+  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider_;
   unexportable_keys::UnexportableKeyTaskManager task_manager_;
   unexportable_keys::UnexportableKeyServiceImpl unexportable_key_service_{
       task_manager_, kTaskOrigin, crypto::UnexportableKeyProvider::Config()};
-  crypto::ScopedFakeUnexportableKeyProvider scoped_fake_key_provider_;
   std::unique_ptr<SessionServiceImpl> service_;
 };
 
@@ -1501,6 +1726,7 @@ TEST_F(SessionServiceImplTest, RefreshedSessionKeepsAttestationKey) {
                       .name = "test_cookie",
                       .attributes = "secure",
                   }},
+                  .key_id = unexportable_keys::UnexportableSigningKeyId(),
                   .attestation_key_id = attestation_key_id,
               })));
         },
@@ -3023,7 +3249,9 @@ INSTANTIATE_TEST_SUITE_P(
 
 class SessionServiceImplWithStoreTest : public TestWithTaskEnvironment {
  public:
-  SessionServiceImplWithStoreTest()
+  explicit SessionServiceImplWithStoreTest(
+      SessionService::CookieAccessCallback has_cookie_access_cb =
+          base::NullCallback())
       : TestWithTaskEnvironment(
             base::test::TaskEnvironment::TimeSource::MOCK_TIME),
         context_(CreateTestURLRequestContextBuilder()->Build()),
@@ -3032,7 +3260,7 @@ class SessionServiceImplWithStoreTest : public TestWithTaskEnvironment {
                  context_.get(),
                  store_.get(),
                  /*restricted_sites=*/std::vector<SchemefulSite>(),
-                 /*has_cookie_access_cb=*/base::NullCallback(),
+                 std::move(has_cookie_access_cb),
                  /*client_cert_handler=*/base::DoNothing()) {
     AddScopedFeatureList().InitAndEnableFeature(
         net::features::kDeviceBoundSessionsFederatedRegistration);
@@ -3040,6 +3268,9 @@ class SessionServiceImplWithStoreTest : public TestWithTaskEnvironment {
 
   SessionServiceImpl& service() { return service_; }
   StrictMock<SessionStoreMock>& store() { return *store_; }
+  SingleSignOnKeyManager& sso_key_manager() {
+    return service().sso_key_manager_;
+  }
 
   crypto::ScopedMockUnexportableKeyProvider& SwitchToMockKeyProvider() {
     // Using `emplace()` to destroy the existing scoped object before
@@ -3156,19 +3387,25 @@ class SessionServiceImplWithStoreTest : public TestWithTaskEnvironment {
   }
 
   // Loads a session for `kTestUrl` whose binding key has not been restored, so
-  // that refreshing it first restores the key asynchronously. The key restore
-  // is expected once, and its callback is saved to `restore_key_callback`.
+  // that refreshing it triggers a key restore. If `restore_key_callback` is
+  // set, the key restore is expected once, and its callback is saved there.
+  // Otherwise the test sets up its own expectations for the key restore.
   void LoadSessionWithUnrestoredKey(
-      SessionStore::RestoreSessionBindingKeyCallback* restore_key_callback) {
+      SessionStore::RestoreSessionBindingKeyCallback* restore_key_callback =
+          nullptr,
+      std::string_view refresh_url = kUrlString) {
     EXPECT_CALL(store(), LoadSessions);
     service().LoadSessionsAsync();
-    ASSERT_OK_AND_ASSIGN(
-        std::unique_ptr<Session> session,
-        Session::CreateFromProto(CreateSessionProto(kSessionId, kUrlString)));
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<Session> session,
+                         Session::CreateFromProto(CreateSessionProto(
+                             kSessionId, std::string(refresh_url))));
     SessionStore::SessionsMap session_map;
     session_map.insert({SessionKey{SchemefulSite(kTestUrl), session->id()},
                         std::move(session)});
     FinishLoadingSessions(std::move(session_map));
+    if (!restore_key_callback) {
+      return;
+    }
 
     EXPECT_CALL(
         store(),
@@ -3271,6 +3508,9 @@ class SessionServiceImplWithStoreTest : public TestWithTaskEnvironment {
   }
 
   void TearDown() override {
+    // Wait for in-flight `UnexportableKeyTaskManager` background tasks.
+    // `task_manager_` is destroyed before the base class's `TaskEnvironment`.
+    base::ThreadPoolInstance::Get()->FlushForTesting();
     net::URLRequestFilter::GetInstance()->ClearHandlers();
   }
 
@@ -3281,12 +3521,14 @@ class SessionServiceImplWithStoreTest : public TestWithTaskEnvironment {
   }
 
  private:
-  unexportable_keys::UnexportableKeyTaskManager task_manager_;
-  unexportable_keys::UnexportableKeyServiceImpl unexportable_key_service_{
-      task_manager_, kTaskOrigin, crypto::UnexportableKeyProvider::Config()};
+  // Installed before the key service, which may use the provider during
+  // construction and teardown.
   std::variant<crypto::ScopedFakeUnexportableKeyProvider,
                crypto::ScopedMockUnexportableKeyProvider>
       scoped_key_provider_;
+  unexportable_keys::UnexportableKeyTaskManager task_manager_;
+  unexportable_keys::UnexportableKeyServiceImpl unexportable_key_service_{
+      task_manager_, kTaskOrigin, crypto::UnexportableKeyProvider::Config()};
   std::unique_ptr<URLRequestContext> context_;
   std::unique_ptr<StrictMock<SessionStoreMock>> store_;
   SessionServiceImpl service_;
@@ -3737,9 +3979,8 @@ TEST_F(SessionServiceImplWithStoreTest,
   FinishLoadingSessions(std::move(session_map));
 
   base::test::TestFuture<CapturedRequestContext> intercept_future;
-  net::URLRequestFilter::GetInstance()->AddUrlInterceptor(
-      kTestRefreshUrl, std::make_unique<RequestContextCapturingInterceptor>(
-                           intercept_future.GetRepeatingCallback()));
+  AddDefaultHttpResponseAndCaptureRequestContext(
+      kTestRefreshUrl, intercept_future.GetRepeatingCallback());
 
   // Create request1 (context A) that should be deferred due to missing cookie.
   const url::Origin origin1 = url::Origin::Create(kTestUrl);
@@ -4002,6 +4243,330 @@ TEST_F(SessionServiceImplWithStoreTest, RefreshDurationWithKeyRestoration) {
   histograms.ExpectUniqueTimeSample(
       "Net.DeviceBoundSessions.RefreshDuration.MissingCookie.Success",
       kTotalExpectedDuration, 1);
+}
+
+class ConcurrentKeyRestoreTest : public SessionServiceImplWithStoreTest {
+ protected:
+  ScopedTestRegistrationFetcher CaptureRefreshCallback(
+      RegistrationFetcher::RegistrationCompleteCallback* out_callback) {
+    return ScopedTestRegistrationFetcher::CreateWithDynamicCallback(
+        base::BindLambdaForTesting(
+            [out_callback](
+                RegistrationFetcher::RegistrationCompleteCallback callback) {
+              *out_callback = std::move(callback);
+            }));
+  }
+
+  void DeferRefreshRequest(base::test::TestFuture<RefreshResult>& future) {
+    requests_.push_back(CreateRequestWithContext(
+        context(), kTestUrl, url::Origin::Create(kTestUrl), &delegate_));
+    DbscRequest dbsc_request(requests_.back().get());
+    service().DeferRequestForRefresh(
+        dbsc_request, SessionService::DeferralParams(Session::Id(kSessionId)),
+        future.GetCallback());
+  }
+
+  const SessionKey session_key_{SchemefulSite(kTestUrl),
+                                Session::Id(kSessionId)};
+
+ private:
+  base::test::ScopedFeatureList feature_list_{
+      features::kDeviceBoundSessionsConcurrentKeyRestore};
+  net::TestDelegate delegate_;
+  std::vector<std::unique_ptr<URLRequest>> requests_;
+};
+
+TEST_F(ConcurrentKeyRestoreTest, RefreshStartsBeforeKeyIsRestored) {
+  SessionStore::RestoreSessionBindingKeyCallback restore_key_callback;
+  LoadSessionWithUnrestoredKey(&restore_key_callback);
+
+  // The test fetcher finishes synchronously with an error while key restoration
+  // is still pending.
+  auto scoped_test_fetcher = ScopedTestRegistrationFetcher::CreateWithFailure(
+      SessionError::kNetError, kUrlString);
+  base::test::TestFuture<RefreshResult> future;
+  DeferRefreshRequest(future);
+
+  ASSERT_TRUE(restore_key_callback);
+  EXPECT_EQ(future.Take(), RefreshResult::kUnreachable);
+
+  // Finishing the restore after the refresh is done must be harmless.
+  std::move(restore_key_callback)
+      .Run(unexportable_keys::UnexportableSigningKeyId());
+}
+
+TEST_F(ConcurrentKeyRestoreTest, KeyRestoreFailsWhileRefreshInFlight) {
+  SessionStore::RestoreSessionBindingKeyCallback restore_key_callback;
+  LoadSessionWithUnrestoredKey(&restore_key_callback);
+
+  RegistrationFetcher::RegistrationCompleteCallback fetch_callback;
+  ScopedTestRegistrationFetcher scoped_test_fetcher =
+      CaptureRefreshCallback(&fetch_callback);
+  base::test::TestFuture<RefreshResult> future;
+  DeferRefreshRequest(future);
+  ASSERT_TRUE(fetch_callback);
+  ASSERT_TRUE(restore_key_callback);
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_EQ(GetOngoingRegistrationFetchesCount(), 1u);
+
+  // A transient restore failure unblocks the request without waiting for the
+  // in-flight refresh, and drops its fetcher.
+  std::move(restore_key_callback)
+      .Run(base::unexpected(unexportable_keys::ServiceError::kKeyNotReady));
+  EXPECT_EQ(future.Take(), RefreshResult::kTransientSigningError);
+  EXPECT_EQ(GetOngoingRegistrationFetchesCount(), 0u);
+}
+
+TEST_F(ConcurrentKeyRestoreTest,
+       KeyRestoreFailsPersistentlyWhileRefreshInFlight) {
+  SessionStore::RestoreSessionBindingKeyCallback restore_key_callback;
+  LoadSessionWithUnrestoredKey(&restore_key_callback);
+
+  RegistrationFetcher::RegistrationCompleteCallback fetch_callback;
+  ScopedTestRegistrationFetcher scoped_test_fetcher =
+      CaptureRefreshCallback(&fetch_callback);
+  base::test::TestFuture<RefreshResult> future;
+  DeferRefreshRequest(future);
+  ASSERT_TRUE(fetch_callback);
+  ASSERT_TRUE(restore_key_callback);
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_EQ(GetOngoingRegistrationFetchesCount(), 1u);
+
+  // A persistent restore failure deletes the session, unblocks the request, and
+  // drops the in-flight fetcher.
+  EXPECT_CALL(store(), DeleteSession(session_key_));
+  std::move(restore_key_callback)
+      .Run(base::unexpected(unexportable_keys::ServiceError::kKeyNotFound));
+  EXPECT_EQ(future.Take(), RefreshResult::kFatalError);
+  EXPECT_EQ(service().GetSession(session_key_), nullptr);
+  EXPECT_EQ(GetOngoingRegistrationFetchesCount(), 0u);
+}
+
+// The key restore can fail before `RestoreSessionKey()` returns. The refresh
+// fetcher was started first and is dropped again.
+TEST_F(ConcurrentKeyRestoreTest, KeyRestoreFailsSynchronously) {
+  LoadSessionWithUnrestoredKey();
+  EXPECT_CALL(store(), RestoreSessionBindingKey(session_key_, _, _))
+      .WillOnce(RunOnceCallback<2>(
+          base::unexpected(unexportable_keys::ServiceError::kKeyNotFound)));
+  EXPECT_CALL(store(), DeleteSession(session_key_));
+
+  RegistrationFetcher::RegistrationCompleteCallback fetch_callback;
+  ScopedTestRegistrationFetcher scoped_test_fetcher =
+      CaptureRefreshCallback(&fetch_callback);
+  base::test::TestFuture<RefreshResult> future;
+  DeferRefreshRequest(future);
+  EXPECT_TRUE(fetch_callback);
+  EXPECT_EQ(future.Take(), RefreshResult::kFatalError);
+  EXPECT_EQ(service().GetSession(session_key_), nullptr);
+  EXPECT_EQ(GetOngoingRegistrationFetchesCount(), 0u);
+}
+
+// Uses the real fetcher. The refresh endpoint answers the unsigned request with
+// 200 and an empty body, which means that the session config is unchanged.
+TEST_F(ConcurrentKeyRestoreTest, RefreshSucceedsBeforeKeyIsRestored) {
+  SessionStore::RestoreSessionBindingKeyCallback restore_key_callback;
+  LoadSessionWithUnrestoredKey(&restore_key_callback, kRefreshUrlString);
+
+  AddHttpResponse(kTestRefreshUrl);
+  EXPECT_CALL(
+      store(),
+      SaveSession(session_key_.site,
+                  Property(&Session::unexportable_key_id,
+                           base::test::ErrorIs(
+                               unexportable_keys::ServiceError::kKeyNotReady)),
+                  SessionStore::SaveSessionMode::kRefresh));
+
+  base::test::TestFuture<RefreshResult> future;
+  DeferRefreshRequest(future);
+  EXPECT_EQ(future.Take(), RefreshResult::kRefreshed);
+  EXPECT_EQ(GetOngoingRegistrationFetchesCount(), 0u);
+  ASSERT_TRUE(restore_key_callback);
+
+  const unexportable_keys::UnexportableSigningKeyId key;
+  std::move(restore_key_callback).Run(key);
+  EXPECT_THAT(service().GetSession(session_key_),
+              Pointee(Property(&Session::unexportable_key_id,
+                               base::test::ValueIs(key))));
+}
+
+// Uses the real fetcher. The refresh endpoint answers the unsigned request with
+// a 403. The fetcher signs the challenge once the restored key is handed over.
+TEST_F(ConcurrentKeyRestoreTest, RestoredKeySignsChallenge) {
+  base::test::TestFuture<unexportable_keys::ServiceErrorOr<
+      unexportable_keys::UnexportableSigningKeyId>>
+      key_future;
+  key_service()->GenerateSigningKeySlowlyAsync(
+      {crypto::sign::ECDSA_SHA256},
+      unexportable_keys::BackgroundTaskPriority::kBestEffort,
+      key_future.GetCallback());
+  ASSERT_OK_AND_ASSIGN(const unexportable_keys::UnexportableSigningKeyId key,
+                       key_future.Take());
+
+  SessionStore::RestoreSessionBindingKeyCallback restore_key_callback;
+  LoadSessionWithUnrestoredKey(&restore_key_callback, kRefreshUrlString);
+  Session* loaded_session = service().GetSession(session_key_);
+  ASSERT_TRUE(loaded_session);
+
+  base::test::TestFuture<void> unsigned_request;
+  // Simulate a refresh endpoint requiring a signed challenge: respond with an
+  // empty 200 to signed requests (`Secure-Session-Response` header present),
+  // and signal `unsigned_request` while returning 403 for unsigned requests.
+  AddHttpResponseHandler(
+      kTestRefreshUrl,
+      base::BindRepeating(
+          [](base::RepeatingClosure on_unsigned_request,
+             const URLRequest& request) {
+            if (request.extra_request_headers().HasHeader(
+                    "Secure-Session-Response")) {
+              return TestHttpResponse{};
+            }
+            on_unsigned_request.Run();
+            return TestHttpResponse{.headers = "HTTP/1.1 403 Forbidden\n\n"};
+          },
+          unsigned_request.GetRepeatingCallback()));
+  base::test::TestFuture<RefreshResult> future;
+  DeferRefreshRequest(future);
+  ASSERT_TRUE(restore_key_callback);
+
+  // `URLRequestTestJob` skips storing the 403 challenge header on the session.
+  loaded_session->set_cached_challenge("challenge");
+  // The unsigned request is sent before the key is there. Let the fetcher
+  // handle the 403: `URLRequestTestJob` answers on this sequence, so the
+  // fetcher is waiting for the key afterwards.
+  ASSERT_TRUE(unsigned_request.Wait());
+  RunUntilIdle();
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_EQ(GetOngoingRegistrationFetchesCount(), 1u);
+
+  EXPECT_CALL(store(), SaveSession(session_key_.site,
+                                   Property(&Session::unexportable_key_id,
+                                            base::test::ValueIs(key)),
+                                   SessionStore::SaveSessionMode::kRefresh));
+  std::move(restore_key_callback).Run(key);
+  EXPECT_EQ(future.Take(), RefreshResult::kRefreshed);
+}
+
+TEST_F(ConcurrentKeyRestoreTest, RefreshedSessionGetsKeyRestoredLater) {
+  SessionStore::RestoreSessionBindingKeyCallback restore_key_callback;
+  LoadSessionWithUnrestoredKey(&restore_key_callback);
+
+  RegistrationFetcher::RegistrationCompleteCallback fetch_callback;
+  ScopedTestRegistrationFetcher scoped_test_fetcher =
+      CaptureRefreshCallback(&fetch_callback);
+  base::test::TestFuture<RefreshResult> future;
+  DeferRefreshRequest(future);
+  ASSERT_TRUE(fetch_callback);
+  ASSERT_TRUE(restore_key_callback);
+
+  ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<Session> refreshed_session,
+      Session::CreateFromProto(CreateSessionProto(kSessionId, kUrlString)));
+  const Session* refreshed_session_ptr = refreshed_session.get();
+  EXPECT_CALL(
+      store(),
+      SaveSession(session_key_.site,
+                  Property(&Session::unexportable_key_id,
+                           base::test::ErrorIs(
+                               unexportable_keys::ServiceError::kKeyNotReady)),
+                  SessionStore::SaveSessionMode::kRefresh));
+  std::move(fetch_callback)
+      .Run(nullptr, RegistrationResult(std::move(refreshed_session)));
+  EXPECT_EQ(future.Take(), RefreshResult::kRefreshed);
+  ASSERT_EQ(service().GetSession(session_key_), refreshed_session_ptr);
+
+  const unexportable_keys::UnexportableSigningKeyId key;
+  std::move(restore_key_callback).Run(key);
+  EXPECT_EQ(refreshed_session_ptr->unexportable_key_id(), key);
+}
+
+// The first refresh fails while its key restore is still pending, and a second
+// refresh starts its own key restore. The first restore then belongs to a
+// fetcher that is gone, so its failure must not unblock the request that waits
+// for the second refresh.
+TEST_F(ConcurrentKeyRestoreTest, StaleKeyRestoreFailureKeepsNextRefresh) {
+  URLRequestFailedJob::AddUrlHandlerForHostname("example.com");
+  LoadSessionWithUnrestoredKey(
+      /*restore_key_callback=*/nullptr,
+      URLRequestFailedJob::GetMockHttpsUrlForHostname(ERR_CONNECTION_FAILED,
+                                                      "example.com")
+          .spec());
+  SessionStore::RestoreSessionBindingKeyCallback restore_key_callback_1;
+  SessionStore::RestoreSessionBindingKeyCallback restore_key_callback_2;
+  EXPECT_CALL(store(), RestoreSessionBindingKey(session_key_, _, _))
+      .WillOnce(SaveArgByMove<2>(&restore_key_callback_1))
+      .WillOnce(SaveArgByMove<2>(&restore_key_callback_2));
+
+  // The first refresh uses the real fetcher, so that the service drops it
+  // when it fails.
+  base::test::TestFuture<RefreshResult> future_1;
+  DeferRefreshRequest(future_1);
+  EXPECT_EQ(future_1.Take(), RefreshResult::kUnreachable);
+  EXPECT_EQ(GetOngoingRegistrationFetchesCount(), 0u);
+  ASSERT_TRUE(restore_key_callback_1);
+
+  RegistrationFetcher::RegistrationCompleteCallback fetch_callback;
+  ScopedTestRegistrationFetcher scoped_test_fetcher =
+      CaptureRefreshCallback(&fetch_callback);
+  base::test::TestFuture<RefreshResult> future_2;
+  DeferRefreshRequest(future_2);
+  ASSERT_TRUE(fetch_callback);
+  ASSERT_TRUE(restore_key_callback_2);
+  EXPECT_EQ(GetOngoingRegistrationFetchesCount(), 1u);
+
+  std::move(restore_key_callback_1)
+      .Run(base::unexpected(unexportable_keys::ServiceError::kKeyNotReady));
+  EXPECT_FALSE(future_2.IsReady());
+  EXPECT_EQ(GetOngoingRegistrationFetchesCount(), 1u);
+
+  std::move(restore_key_callback_2)
+      .Run(base::unexpected(unexportable_keys::ServiceError::kKeyNotReady));
+  EXPECT_EQ(future_2.Take(), RefreshResult::kTransientSigningError);
+  EXPECT_EQ(GetOngoingRegistrationFetchesCount(), 0u);
+}
+
+TEST_F(ConcurrentKeyRestoreTest, CachedChallengeRestoresKeyFirst) {
+  SessionStore::RestoreSessionBindingKeyCallback restore_key_callback;
+  LoadSessionWithUnrestoredKey(&restore_key_callback);
+  Session* session = service().GetSession(session_key_);
+  ASSERT_TRUE(session);
+  session->set_cached_challenge("challenge");
+
+  RegistrationFetcher::RegistrationCompleteCallback fetch_callback;
+  ScopedTestRegistrationFetcher scoped_test_fetcher =
+      CaptureRefreshCallback(&fetch_callback);
+  base::test::TestFuture<RefreshResult> future;
+  DeferRefreshRequest(future);
+
+  ASSERT_TRUE(restore_key_callback);
+  EXPECT_FALSE(fetch_callback);
+
+  std::move(restore_key_callback)
+      .Run(unexportable_keys::UnexportableSigningKeyId());
+  EXPECT_TRUE(fetch_callback);
+}
+
+// If `kDeviceBoundSessionsRequireSameSiteRefresh` is disabled, a refresh can
+// move the session to another site, so it must not start without its key.
+TEST_F(ConcurrentKeyRestoreTest, CrossSiteRefreshAllowedRestoresKeyFirst) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      kDeviceBoundSessionsRequireSameSiteRefresh);
+  SessionStore::RestoreSessionBindingKeyCallback restore_key_callback;
+  LoadSessionWithUnrestoredKey(&restore_key_callback);
+
+  RegistrationFetcher::RegistrationCompleteCallback fetch_callback;
+  ScopedTestRegistrationFetcher scoped_test_fetcher =
+      CaptureRefreshCallback(&fetch_callback);
+  base::test::TestFuture<RefreshResult> future;
+  DeferRefreshRequest(future);
+
+  ASSERT_TRUE(restore_key_callback);
+  EXPECT_FALSE(fetch_callback);
+
+  std::move(restore_key_callback)
+      .Run(unexportable_keys::UnexportableSigningKeyId());
+  EXPECT_TRUE(fetch_callback);
 }
 
 TEST_F(SessionServiceImplWithStoreTest, RecoveryFromTransientSigningError) {
@@ -4358,6 +4923,64 @@ TEST_F(SessionServiceImplWithStoreTest,
   EXPECT_EQ(service().GetSession({SchemefulSite(GURL("https://rp.com")),
                                   Session::Id("RelyingSession")}),
             nullptr);
+}
+
+// A transient error restoring the provider's key for a federated registration
+// doesn't unblock the requests waiting on a refresh of the provider session,
+// which restores the key itself.
+TEST_F(SessionServiceImplWithStoreTest,
+       TransientFederatedKeyRestoreErrorDoesNotUnblockRefreshStartedEarlier) {
+  auto [provider_session_key, provider_key, fetch_param] =
+      SetUpFederatedRegistration();
+
+  base::HistogramTester histograms;
+  auto scoped_test_fetcher = ScopedTestRegistrationFetcher::CreateWithSuccess(
+      kSessionId, kUrlString, kOrigin);
+
+  // The registration starts restoring the provider key.
+  SessionStore::RestoreSessionBindingKeyCallback federated_restore_callback;
+  EXPECT_CALL(store(),
+              RestoreSessionBindingKey(
+                  provider_session_key,
+                  unexportable_keys::BackgroundTaskPriority::kUserVisible, _))
+      .WillOnce(SaveArgByMove<2>(&federated_restore_callback));
+  service().RegisterBoundSession(
+      SessionService::OnAccessCallback(), std::move(fetch_param),
+      IsolationInfo::CreateTransient(/*nonce=*/std::nullopt), SiteForCookies(),
+      NetLogWithSource(), /*original_request_initiator=*/std::nullopt);
+  ASSERT_TRUE(federated_restore_callback);
+
+  // A request is deferred on the provider session, and its refresh restores
+  // the key too.
+  SessionStore::RestoreSessionBindingKeyCallback refresh_restore_callback;
+  EXPECT_CALL(store(),
+              RestoreSessionBindingKey(
+                  provider_session_key,
+                  unexportable_keys::BackgroundTaskPriority::kUserBlocking, _))
+      .WillOnce(SaveArgByMove<2>(&refresh_restore_callback));
+  net::TestDelegate delegate;
+  std::unique_ptr<URLRequest> request = CreateRequestWithContext(
+      context(), kTestUrl, url::Origin::Create(kTestUrl), &delegate);
+  DbscRequest dbsc_request(request.get());
+  base::test::TestFuture<RefreshResult> refresh_future;
+  service().DeferRequestForRefresh(
+      dbsc_request, SessionService::DeferralParams(Session::Id(kSessionId)),
+      refresh_future.GetCallback());
+  ASSERT_TRUE(refresh_restore_callback);
+
+  // The registration's restore fails with a transient error. The registration
+  // fails, but the request keeps waiting for its refresh.
+  std::move(federated_restore_callback)
+      .Run(base::unexpected(unexportable_keys::ServiceError::kKeyNotReady));
+  histograms.ExpectUniqueSample(
+      "Net.DeviceBoundSessions.RegistrationResult",
+      SessionError::kInvalidFederatedSessionProviderFailedToRestoreKey, 1);
+  ASSERT_FALSE(refresh_future.IsReady());
+
+  // The refresh completes once its own restore succeeds.
+  EXPECT_CALL(store(), SaveSession);
+  std::move(refresh_restore_callback).Run(provider_key);
+  EXPECT_EQ(refresh_future.Take(), RefreshResult::kRefreshed);
 }
 
 TEST_F(SessionServiceImplWithStoreTest, NoSessionUsageDuringInitialization) {
@@ -5548,6 +6171,7 @@ TEST_F(SessionServiceImplTest, PrewarmSessionsForUrl_DifferingResults) {
                                   .attributes = "secure",
                               },
                           },
+                      .key_id = unexportable_keys::UnexportableSigningKeyId(),
                   })));
             }));
     service().RegisterBoundSession(
@@ -5800,6 +6424,7 @@ TEST_F(
                                   .attributes = "secure",
                               },
                           },
+                      .key_id = unexportable_keys::UnexportableSigningKeyId(),
                   })));
             }));
     service().RegisterBoundSession(
@@ -5869,12 +6494,19 @@ class SessionServiceImplPreProvisionedKeyTest : public SessionServiceImplTest {
         /*restricted_sites=*/std::vector<SchemefulSite>(),
         /*has_cookie_access_cb=*/
         base::BindLambdaForTesting([&](const CookieAccessCheckParams& params) {
-          return allow_cookie_access_;
+          return cookie_access_cb_.Run(params);
         }),
         /*client_cert_handler=*/base::DoNothing()));
   }
 
-  void SetCookieAccess(bool allow) { allow_cookie_access_ = allow; }
+  void SetCookieAccess(bool allow) {
+    cookie_access_cb_ = base::BindLambdaForTesting(
+        [allow](const CookieAccessCheckParams&) { return allow; });
+  }
+
+  void SetCookieAccessCallback(SessionService::CookieAccessCallback callback) {
+    cookie_access_cb_ = std::move(callback);
+  }
 
   bool AddPreProvisionedKey(
       const url::Origin& rp_origin,
@@ -5886,24 +6518,77 @@ class SessionServiceImplPreProvisionedKeyTest : public SessionServiceImplTest {
   }
 
   SessionErrorOr<unexportable_keys::UnexportableSigningKeyId>
-  FindPreProvisionedKey(
-      std::string_view provider_key,
-      base::optional_ref<const url::Origin> original_request_initiator) {
-    return service().sso_key_manager_.FindPreProvisionedKey(
-        provider_key, original_request_initiator);
+  FindPreProvisionedKey(std::string_view provider_key,
+                        const url::Origin& rp_origin) {
+    return service().sso_key_manager_.FindPreProvisionedKey(provider_key,
+                                                            rp_origin);
+  }
+
+  // Returns whether any pre-provisioned key is stored.
+  bool HasPreProvisionedKeys() {
+    return service().sso_key_manager_.HasPreProvisionedKeysForTesting();
+  }
+
+  // Returns whether a `GenerateKey()` request is still in flight.
+  bool HasGenerateKeyRequests() {
+    return service().sso_key_manager_.HasGenerateKeyRequestsForTesting();
+  }
+
+  void SetLastRefreshResult(const SchemefulSite& site,
+                            SessionError::ErrorType result) {
+    service().refresh_last_result_.insert_or_assign(site, SessionError(result));
+  }
+
+  // Registers an origin-scoped provider session for `kIdentityProviderOrigin`
+  // with an attestation key.
+  void AddProviderSessionWithAttestationKey() {
+    base::test::TestFuture<unexportable_keys::ServiceErrorOr<
+        unexportable_keys::UnexportableAttestationKeyId>>
+        aik_future;
+    key_service()->GenerateAttestationKeySlowlyAsync(
+        {crypto::sign::ECDSA_SHA256},
+        unexportable_keys::BackgroundTaskPriority::kUserBlocking,
+        aik_future.GetCallback());
+    ASSERT_OK_AND_ASSIGN(unexportable_keys::UnexportableAttestationKeyId aik_id,
+                         aik_future.Get());
+
+    const GURL refresh_url = GURL(kIdentityProviderOrigin).Resolve("/refresh");
+    auto scoped_fetcher =
+        ScopedTestRegistrationFetcher(base::BindLambdaForTesting(
+            [aik_id, refresh_url](
+                RegistrationFetcher::RegistrationCompleteCallback callback) {
+              std::move(callback).Run(
+                  nullptr, RegistrationResult(Session::CreateIfValid({
+                               .session_id = "SessionWithAik",
+                               .fetcher_url = refresh_url,
+                               .refresh_url = refresh_url.spec(),
+                               .scope = {.include_site = false,
+                                         .origin = kIdentityProviderOrigin},
+                               .credentials = {{.name = "test_cookie",
+                                                .attributes = "secure"}},
+                               .attestation_key_id = aik_id,
+                           })));
+            }));
+
+    auto fetch_param = RegistrationFetcherParam::CreateInstanceForTesting(
+        refresh_url, {crypto::sign::ECDSA_SHA256}, "challenge", std::nullopt);
+    service().RegisterBoundSession(base::DoNothing(), std::move(fetch_param),
+                                   IsolationInfo::CreateTransient(std::nullopt),
+                                   SiteForCookies(), NetLogWithSource(),
+                                   std::nullopt);
   }
 
  private:
-  bool allow_cookie_access_ = true;
+  SessionService::CookieAccessCallback cookie_access_cb_ =
+      base::BindRepeating([](const CookieAccessCheckParams&) { return true; });
 };
 
 TEST_F(SessionServiceImplPreProvisionedKeyTest,
-       DeleteAllSessionsUpdatesCounter) {
+       DeleteAllSessionsClearsPreProvisionedKeys) {
   auto rp_origin = url::Origin::Create(GURL("https://example.test"));
   auto provider_origin = url::Origin::Create(GURL("https://provider.test"));
 
-  const size_t kNumKeysToGenerate =
-      SingleSignOnKeyManager::kMaxPreProvisionedKeysPerIdentityProvider;
+  constexpr size_t kNumKeysToGenerate = 2;
 
   std::vector<unexportable_keys::UnexportableSigningKeyId> key_ids;
   for (size_t i = 0; i < kNumKeysToGenerate; ++i) {
@@ -5933,8 +6618,14 @@ TEST_F(SessionServiceImplPreProvisionedKeyTest,
                               run_loop.QuitClosure());
   run_loop.Run();
 
-  // Try to add one more key. Since the keys should have been purged and the
-  // counter correctly decremented, this should succeed.
+  // Verify that all cleared pre-provisioned keys were deleted from the key
+  // service.
+  EXPECT_TRUE(std::ranges::none_of(
+      key_ids, [&](unexportable_keys::UnexportableSigningKeyId key_id) {
+        return key_service()->GetWrappedKey(key_id).has_value();
+      }));
+
+  // Re-adding an earlier `provider_key` succeeds once the keys were purged.
   base::test::TestFuture<unexportable_keys::ServiceErrorOr<
       unexportable_keys::UnexportableSigningKeyId>>
       key_future;
@@ -5944,8 +6635,7 @@ TEST_F(SessionServiceImplPreProvisionedKeyTest,
       key_future.GetCallback());
   unexportable_keys::UnexportableSigningKeyId key_id = *key_future.Take();
 
-  EXPECT_TRUE(
-      AddPreProvisionedKey(rp_origin, "new_key", provider_origin, key_id));
+  EXPECT_TRUE(AddPreProvisionedKey(rp_origin, "0", provider_origin, key_id));
 }
 
 TEST_F(SessionServiceImplPreProvisionedKeyTest,
@@ -5957,8 +6647,7 @@ TEST_F(SessionServiceImplPreProvisionedKeyTest,
   AddSessionsForTesting(
       {{kSessionId, "https://example.test/refresh", "https://example.test"}});
 
-  const size_t kNumKeysToGenerate =
-      SingleSignOnKeyManager::kMaxPreProvisionedKeysPerIdentityProvider;
+  constexpr size_t kNumKeysToGenerate = 2;
 
   std::vector<unexportable_keys::UnexportableSigningKeyId> key_ids;
   for (size_t i = 0; i < kNumKeysToGenerate; ++i) {
@@ -5999,8 +6688,7 @@ TEST_F(SessionServiceImplPreProvisionedKeyTest,
     EXPECT_TRUE(key_service()->GetWrappedKey(key_id).has_value());
   }
 
-  // Try to add one more key. Since the keys should NOT have been purged and
-  // the counter shouldn't have been decremented, this should fail.
+  // Since the keys were not purged, re-adding `"0"` fails as a duplicate.
   base::test::TestFuture<unexportable_keys::ServiceErrorOr<
       unexportable_keys::UnexportableSigningKeyId>>
       key_future;
@@ -6010,8 +6698,7 @@ TEST_F(SessionServiceImplPreProvisionedKeyTest,
       key_future.GetCallback());
   unexportable_keys::UnexportableSigningKeyId key_id = *key_future.Take();
 
-  EXPECT_FALSE(
-      AddPreProvisionedKey(rp_origin, "new_key", provider_origin, key_id));
+  EXPECT_FALSE(AddPreProvisionedKey(rp_origin, "0", provider_origin, key_id));
 }
 
 TEST_F(SessionServiceImplPreProvisionedKeyTest,
@@ -6037,30 +6724,13 @@ TEST_F(SessionServiceImplPreProvisionedKeyTest,
   FakeDeviceBoundSessionObserver observer;
   base::HistogramTester histograms;
   auto scoped_test_fetcher = ScopedTestRegistrationFetcher(base::BindRepeating(
-      [](unexportable_keys::UnexportableSigningKeyId key_id, const GURL& rp_url,
+      [](unexportable_keys::UnexportableSigningKeyId key_id,
          RegistrationFetcher::RegistrationCompleteCallback callback) {
-        auto session = Session::CreateIfValid(SessionParams{
-            .session_id = kRelyingPartySessionId,
-            .fetcher_url = rp_url.Resolve("/refresh"),
-            .refresh_url = base::StrCat({kRelyingPartyOrigin, "/refresh"}),
-            .scope =
-                {
-                    .include_site = true,
-                    .origin = kRelyingPartyOrigin,
-                },
-            .credentials =
-                {
-                    {
-                        .name = "test_cookie",
-                        .attributes = "secure",
-                    },
-                },
-        });
-        (*session)->set_unexportable_key_id(key_id);
-        std::move(callback).Run(/*fetcher=*/nullptr,
-                                RegistrationResult(std::move(*session)));
+        std::move(callback).Run(
+            /*fetcher=*/nullptr, RegistrationResult(CreateRelyingPartySession(
+                                     kRelyingPartySessionId, key_id)));
       },
-      key_id, rp_url));
+      key_id));
 
   auto fetch_param = RegistrationFetcherParam::CreateInstanceForTesting(
       rp_url.Resolve("/register"), {crypto::sign::ECDSA_SHA256}, kChallenge,
@@ -6106,6 +6776,163 @@ TEST_F(SessionServiceImplPreProvisionedKeyTest,
 }
 
 TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       RegisterBoundSessionSingleSignOnKeyClearedWhileInFlight) {
+  auto provider_origin = url::Origin::Create(GURL(kIdentityProviderOrigin));
+  GURL rp_url(kRelyingPartyOrigin);
+  auto rp_origin = url::Origin::Create(rp_url);
+
+  base::test::TestFuture<unexportable_keys::ServiceErrorOr<
+      unexportable_keys::UnexportableSigningKeyId>>
+      key_future;
+  key_service()->GenerateSigningKeySlowlyAsync(
+      {crypto::sign::ECDSA_SHA256},
+      unexportable_keys::BackgroundTaskPriority::kBestEffort,
+      key_future.GetCallback());
+  unexportable_keys::UnexportableSigningKeyId key_id = *key_future.Take();
+
+  EXPECT_TRUE(
+      AddPreProvisionedKey(rp_origin, kProviderKey, provider_origin, key_id));
+
+  FakeDeviceBoundSessionObserver observer;
+  base::MockCallback<SessionService::OnEventCallback> event_callback;
+  base::CallbackListSubscription event_subscription =
+      service().AddEventObserver(event_callback.Get());
+  EXPECT_CALL(event_callback, Run(_))
+      .WillOnce([&rp_url](const SessionEvent& event) {
+        EXPECT_EQ(event.site, SchemefulSite(rp_url));
+        EXPECT_EQ(event.session_id, std::nullopt);
+        EXPECT_FALSE(event.succeeded);
+        ASSERT_TRUE(std::holds_alternative<CreationEventDetails>(
+            event.event_type_details));
+        const auto& details =
+            std::get<CreationEventDetails>(event.event_type_details);
+        EXPECT_EQ(details.fetch_error,
+                  SessionError::kPreProvisionedKeyNotFound);
+        EXPECT_EQ(details.new_session_display, std::nullopt);
+      });
+  base::HistogramTester histograms;
+  RegistrationFetcher::RegistrationCompleteCallback held_callback;
+  auto scoped_test_fetcher =
+      ScopedTestRegistrationFetcher(base::BindLambdaForTesting(
+          [&](RegistrationFetcher::RegistrationCompleteCallback callback) {
+            held_callback = std::move(callback);
+          }));
+
+  auto fetch_param = RegistrationFetcherParam::CreateInstanceForTesting(
+      rp_url.Resolve("/register"), {crypto::sign::ECDSA_SHA256}, kChallenge,
+      /*authorization=*/std::nullopt,
+      ProviderRegistrationParams{.provider_key{kProviderKey}},
+      AttestationMode::kNone, rp_origin);
+
+  service().RegisterBoundSession(
+      observer.GetCallback(), std::move(fetch_param),
+      IsolationInfo::CreateTransient(/*nonce=*/std::nullopt), SiteForCookies(),
+      NetLogWithSource(), rp_origin);
+  ASSERT_TRUE(held_callback);
+
+  // Clear the RP's site data while the registration fetch is in flight.
+  base::RunLoop clear_loop;
+  service().DeleteAllSessions(
+      DeletionReason::kClearBrowsingData, /*created_after_time=*/std::nullopt,
+      /*created_before_time=*/std::nullopt,
+      base::BindRepeating(
+          [](const url::Origin& target_origin, const url::Origin& origin,
+             const net::SchemefulSite& site) {
+            return origin == target_origin;
+          },
+          rp_origin),
+      clear_loop.QuitClosure());
+  clear_loop.Run();
+  EXPECT_THAT(
+      key_service()->GetWrappedKey(key_id),
+      base::test::ErrorIs(unexportable_keys::ServiceError::kKeyNotFound));
+
+  std::move(held_callback)
+      .Run(/*fetcher=*/nullptr, RegistrationResult(CreateRelyingPartySession(
+                                    kRelyingPartySessionId, key_id)));
+
+  EXPECT_EQ(service().GetSession(
+                {SchemefulSite(rp_url), Session::Id(kRelyingPartySessionId)}),
+            nullptr);
+  EXPECT_TRUE(observer.notifications().empty());
+
+  histograms.ExpectUniqueSample("Net.DeviceBoundSessions.RegistrationResult",
+                                SessionError::kPreProvisionedKeyNotFound, 1);
+  histograms.ExpectUniqueSample(
+      "Net.DeviceBoundSessions.RegistrationResult.SingleSignOn",
+      SessionError::kPreProvisionedKeyNotFound, 1);
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       RegisterBoundSessionSingleSignOnConcurrentRegistrationsWithSameKey) {
+  auto provider_origin = url::Origin::Create(GURL(kIdentityProviderOrigin));
+  GURL rp_url(kRelyingPartyOrigin);
+  auto rp_origin = url::Origin::Create(rp_url);
+
+  base::test::TestFuture<unexportable_keys::ServiceErrorOr<
+      unexportable_keys::UnexportableSigningKeyId>>
+      key_future;
+  key_service()->GenerateSigningKeySlowlyAsync(
+      {crypto::sign::ECDSA_SHA256},
+      unexportable_keys::BackgroundTaskPriority::kBestEffort,
+      key_future.GetCallback());
+  unexportable_keys::UnexportableSigningKeyId key_id = *key_future.Take();
+
+  EXPECT_TRUE(
+      AddPreProvisionedKey(rp_origin, kProviderKey, provider_origin, key_id));
+
+  base::HistogramTester histograms;
+  std::vector<RegistrationFetcher::RegistrationCompleteCallback> held_callbacks;
+  auto scoped_test_fetcher =
+      ScopedTestRegistrationFetcher(base::BindLambdaForTesting(
+          [&](RegistrationFetcher::RegistrationCompleteCallback callback) {
+            held_callbacks.push_back(std::move(callback));
+          }));
+
+  for (int i = 0; i < 2; ++i) {
+    auto fetch_param = RegistrationFetcherParam::CreateInstanceForTesting(
+        rp_url.Resolve("/register"), {crypto::sign::ECDSA_SHA256}, kChallenge,
+        /*authorization=*/std::nullopt,
+        ProviderRegistrationParams{.provider_key{kProviderKey}},
+        AttestationMode::kNone, rp_origin);
+    service().RegisterBoundSession(
+        SessionService::OnAccessCallback(), std::move(fetch_param),
+        IsolationInfo::CreateTransient(/*nonce=*/std::nullopt),
+        SiteForCookies(), NetLogWithSource(), rp_origin);
+  }
+  ASSERT_EQ(held_callbacks.size(), 2u);
+
+  std::move(held_callbacks[0])
+      .Run(/*fetcher=*/nullptr,
+           RegistrationResult(CreateRelyingPartySession("session_1", key_id)));
+  std::move(held_callbacks[1])
+      .Run(/*fetcher=*/nullptr,
+           RegistrationResult(CreateRelyingPartySession("session_2", key_id)));
+
+  EXPECT_NE(
+      service().GetSession({SchemefulSite(rp_url), Session::Id("session_1")}),
+      nullptr);
+  EXPECT_EQ(
+      service().GetSession({SchemefulSite(rp_url), Session::Id("session_2")}),
+      nullptr);
+  EXPECT_TRUE(key_service()->GetWrappedKey(key_id).has_value());
+
+  histograms.ExpectTotalCount("Net.DeviceBoundSessions.RegistrationResult", 2);
+  histograms.ExpectBucketCount("Net.DeviceBoundSessions.RegistrationResult",
+                               SessionError::kSuccess, 1);
+  histograms.ExpectBucketCount("Net.DeviceBoundSessions.RegistrationResult",
+                               SessionError::kPreProvisionedKeyNotFound, 1);
+  histograms.ExpectTotalCount(
+      "Net.DeviceBoundSessions.RegistrationResult.SingleSignOn", 2);
+  histograms.ExpectBucketCount(
+      "Net.DeviceBoundSessions.RegistrationResult.SingleSignOn",
+      SessionError::kSuccess, 1);
+  histograms.ExpectBucketCount(
+      "Net.DeviceBoundSessions.RegistrationResult.SingleSignOn",
+      SessionError::kPreProvisionedKeyNotFound, 1);
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
        RegisterBoundSessionSingleSignOnKeyNotFound) {
   FakeDeviceBoundSessionObserver observer;
   base::HistogramTester histograms;
@@ -6147,10 +6974,116 @@ TEST_F(SessionServiceImplPreProvisionedKeyTest,
 }
 
 TEST_F(SessionServiceImplPreProvisionedKeyTest,
-       RegisterBoundSessionSingleSignOnMissingInitiator) {
+       RegisterBoundSessionSingleSignOnNonRpInitiatorSucceeds) {
+  auto provider_origin = url::Origin::Create(GURL(kIdentityProviderOrigin));
+  auto rp_origin = url::Origin::Create(GURL(kRelyingPartyOrigin));
+  const GURL registration_url("https://auth.rp.test/register");
+
+  std::vector<std::pair<url::Origin, url::Origin>> cookie_checks;
+  SetCookieAccessCallback(base::BindLambdaForTesting(
+      [&cookie_checks](const CookieAccessCheckParams& params) {
+        cookie_checks.emplace_back(*params.provider_origin,
+                                   *params.relying_party_origin);
+        return true;
+      }));
+
+  // Covers an IdP-initiated form_post response and a browser-initiated
+  // navigation (null initiator) to the RP, with a same-site registration
+  // endpoint on a different origin from `referring_origin`. Each case registers
+  // its own session, so that the second one doesn't replace the first.
+  struct TestCase {
+    std::optional<url::Origin> initiator;
+    std::string session_id;
+  };
+  for (const auto& [initiator, session_id] : {
+           TestCase{.initiator = provider_origin,
+                    .session_id = "FormPostSessionId"},
+           TestCase{.initiator = std::nullopt,
+                    .session_id = "NavigationSessionId"},
+       }) {
+    SCOPED_TRACE(testing::Message()
+                 << "initiator="
+                 << (initiator ? initiator->Serialize() : "nullopt"));
+
+    base::test::TestFuture<unexportable_keys::ServiceErrorOr<
+        unexportable_keys::UnexportableSigningKeyId>>
+        key_future;
+    key_service()->GenerateSigningKeySlowlyAsync(
+        {crypto::sign::ECDSA_SHA256},
+        unexportable_keys::BackgroundTaskPriority::kBestEffort,
+        key_future.GetCallback());
+    ASSERT_OK_AND_ASSIGN(unexportable_keys::UnexportableSigningKeyId key_id,
+                         key_future.Take());
+
+    EXPECT_TRUE(
+        AddPreProvisionedKey(rp_origin, kProviderKey, provider_origin, key_id));
+    // Adding the key checked cookie access too.
+    cookie_checks.clear();
+
+    base::HistogramTester histograms;
+    auto scoped_test_fetcher =
+        ScopedTestRegistrationFetcher(base::BindRepeating(
+            [](unexportable_keys::UnexportableSigningKeyId key_id,
+               const GURL& registration_url, const std::string& session_id,
+               RegistrationFetcher::RegistrationCompleteCallback callback) {
+              std::move(callback).Run(
+                  /*fetcher=*/nullptr,
+                  RegistrationResult(Session::CreateIfValid(SessionParams{
+                      .session_id = session_id,
+                      .fetcher_url = registration_url,
+                      .refresh_url =
+                          base::StrCat({kRelyingPartyOrigin, "/refresh"}),
+                      .scope =
+                          {
+                              .include_site = true,
+                              .origin = kRelyingPartyOrigin,
+                          },
+                      .credentials =
+                          {
+                              {
+                                  .name = "test_cookie",
+                                  .attributes = "Domain=rp.test; Secure",
+                              },
+                          },
+                      .key_id = key_id,
+                  })));
+            },
+            key_id, registration_url, session_id));
+
+    auto fetch_param = RegistrationFetcherParam::CreateInstanceForTesting(
+        registration_url, {crypto::sign::ECDSA_SHA256}, kChallenge,
+        /*authorization=*/std::nullopt,
+        ProviderRegistrationParams{.provider_key{kProviderKey}},
+        AttestationMode::kNone, rp_origin);
+
+    service().RegisterBoundSession(
+        SessionService::OnAccessCallback(), std::move(fetch_param),
+        IsolationInfo::CreateTransient(/*nonce=*/std::nullopt),
+        SiteForCookies(), NetLogWithSource(), initiator);
+
+    EXPECT_THAT(cookie_checks, ElementsAre(Pair(provider_origin, rp_origin)));
+
+    Session* relying_session = service().GetSession(
+        {SchemefulSite(rp_origin), Session::Id(session_id)});
+    ASSERT_NE(relying_session, nullptr);
+    EXPECT_EQ(relying_session->unexportable_key_id(), key_id);
+
+    histograms.ExpectUniqueSample("Net.DeviceBoundSessions.RegistrationResult",
+                                  SessionError::kSuccess, 1);
+    histograms.ExpectUniqueSample(
+        "Net.DeviceBoundSessions.RegistrationResult.SingleSignOn",
+        SessionError::kSuccess, 1);
+  }
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       RegisterBoundSessionSingleSignOnOtherReferringOriginKeyNotFound) {
   auto provider_origin = url::Origin::Create(GURL(kIdentityProviderOrigin));
   GURL rp_url(kRelyingPartyOrigin);
   auto rp_origin = url::Origin::Create(rp_url);
+  // Same-site sibling origin so matching by `registration_endpoint()`,
+  // `original_request_initiator`, or `SchemefulSite` would wrongly succeed.
+  auto sub_rp_origin = url::Origin::Create(GURL("https://sub.rp.test"));
 
   base::test::TestFuture<unexportable_keys::ServiceErrorOr<
       unexportable_keys::UnexportableSigningKeyId>>
@@ -6159,37 +7092,44 @@ TEST_F(SessionServiceImplPreProvisionedKeyTest,
       {crypto::sign::ECDSA_SHA256},
       unexportable_keys::BackgroundTaskPriority::kBestEffort,
       key_future.GetCallback());
-  unexportable_keys::UnexportableSigningKeyId key_id = *key_future.Take();
+  ASSERT_OK_AND_ASSIGN(unexportable_keys::UnexportableSigningKeyId key_id,
+                       key_future.Take());
 
   EXPECT_TRUE(
       AddPreProvisionedKey(rp_origin, kProviderKey, provider_origin, key_id));
 
   base::HistogramTester histograms;
-  auto scoped_test_fetcher = ScopedTestRegistrationFetcher::CreateWithSuccess(
-      kRelyingPartySessionId, base::StrCat({kRelyingPartyOrigin, "/refresh"}),
-      kRelyingPartyOrigin);
+  auto scoped_test_fetcher = ScopedTestRegistrationFetcher(base::BindRepeating(
+      [](unexportable_keys::UnexportableSigningKeyId key_id,
+         RegistrationFetcher::RegistrationCompleteCallback callback) {
+        std::move(callback).Run(
+            /*fetcher=*/nullptr, RegistrationResult(CreateRelyingPartySession(
+                                     kRelyingPartySessionId, key_id)));
+      },
+      key_id));
+
   auto fetch_param = RegistrationFetcherParam::CreateInstanceForTesting(
       rp_url.Resolve("/register"), {crypto::sign::ECDSA_SHA256}, kChallenge,
       /*authorization=*/std::nullopt,
       ProviderRegistrationParams{.provider_key{kProviderKey}},
-      AttestationMode::kNone, rp_origin);
+      AttestationMode::kNone, sub_rp_origin);
 
   service().RegisterBoundSession(
       SessionService::OnAccessCallback(), std::move(fetch_param),
       IsolationInfo::CreateTransient(/*nonce=*/std::nullopt), SiteForCookies(),
-      NetLogWithSource(), /*original_request_initiator=*/std::nullopt);
+      NetLogWithSource(), /*original_request_initiator=*/rp_origin);
 
-  // Validate the session does not exist.
-  Session* relying_session = service().GetSession(
-      {SchemefulSite(rp_url), Session::Id(kRelyingPartySessionId)});
-  EXPECT_EQ(relying_session, nullptr);
+  EXPECT_EQ(service().GetSession(
+                {SchemefulSite(rp_url), Session::Id(kRelyingPartySessionId)}),
+            nullptr);
+  EXPECT_THAT(FindPreProvisionedKey(kProviderKey, rp_origin),
+              base::test::ValueIs(key_id));
 
-  histograms.ExpectUniqueSample(
-      "Net.DeviceBoundSessions.RegistrationResult",
-      SessionError::kInvalidPreProvisionedKeyInitiatorMissing, 1);
+  histograms.ExpectUniqueSample("Net.DeviceBoundSessions.RegistrationResult",
+                                SessionError::kPreProvisionedKeyNotFound, 1);
   histograms.ExpectUniqueSample(
       "Net.DeviceBoundSessions.RegistrationResult.SingleSignOn",
-      SessionError::kInvalidPreProvisionedKeyInitiatorMissing, 1);
+      SessionError::kPreProvisionedKeyNotFound, 1);
 }
 
 TEST_F(SessionServiceImplPreProvisionedKeyTest,
@@ -6284,6 +7224,11 @@ TEST_F(SessionServiceImplPreProvisionedKeyTest,
   histograms.ExpectUniqueSample(
       "Net.DeviceBoundSessions.RegistrationResult.SingleSignOn",
       SessionError::kNetError, 1);
+
+  // A failed fetch keeps the key, so the RP can retry the registration.
+  EXPECT_THAT(FindPreProvisionedKey(kProviderKey, rp_origin),
+              base::test::ValueIs(key_id));
+  EXPECT_OK(key_service()->GetWrappedKey(key_id));
 }
 
 class SessionServiceImplTestWithoutSingleSignOn
@@ -6448,9 +7393,8 @@ TEST_F(SessionServiceImplTest,
       CreateRequestWithContext(context(), kTestUrl, expected_origin, &delegate);
 
   base::test::TestFuture<CapturedRequestContext> intercept_future;
-  net::URLRequestFilter::GetInstance()->AddUrlInterceptor(
-      kTestRefreshUrl, std::make_unique<RequestContextCapturingInterceptor>(
-                           intercept_future.GetRepeatingCallback()));
+  AddDefaultHttpResponseAndCaptureRequestContext(
+      kTestRefreshUrl, intercept_future.GetRepeatingCallback());
 
   base::test::TestFuture<RefreshResult> refresh_future;
   DbscRequest dbsc_request(request.get());
@@ -6485,9 +7429,8 @@ TEST_F(SessionServiceImplTest,
   request->set_maybe_sent_cookies({{*cookie, CookieAccessResult()}});
 
   base::test::TestFuture<CapturedRequestContext> intercept_future;
-  net::URLRequestFilter::GetInstance()->AddUrlInterceptor(
-      kTestRefreshUrl, std::make_unique<RequestContextCapturingInterceptor>(
-                           intercept_future.GetRepeatingCallback()));
+  AddDefaultHttpResponseAndCaptureRequestContext(
+      kTestRefreshUrl, intercept_future.GetRepeatingCallback());
 
   // The request shouldn't be deferred, but it should trigger a proactive
   // refresh.
@@ -6506,9 +7449,8 @@ TEST_F(SessionServiceImplTest,
   AddSessionsForTesting({{kSessionId, kRefreshUrlString, kOrigin}});
 
   base::test::TestFuture<CapturedRequestContext> intercept_future;
-  net::URLRequestFilter::GetInstance()->AddUrlInterceptor(
-      kTestRefreshUrl, std::make_unique<RequestContextCapturingInterceptor>(
-                           intercept_future.GetRepeatingCallback()));
+  AddDefaultHttpResponseAndCaptureRequestContext(
+      kTestRefreshUrl, intercept_future.GetRepeatingCallback());
 
   base::test::TestFuture<SessionPrewarmResult> prewarm_future;
   service().PrewarmSessionsForUrl(kTestUrl, prewarm_future.GetCallback());
@@ -6533,9 +7475,8 @@ TEST_F(SessionServiceImplTest,
       expected_site_for_cookies);
 
   base::test::TestFuture<CapturedRequestContext> intercept_future;
-  net::URLRequestFilter::GetInstance()->AddUrlInterceptor(
-      kTestRegisterUrl, std::make_unique<RequestContextCapturingInterceptor>(
-                            intercept_future.GetRepeatingCallback()));
+  AddDefaultHttpResponseAndCaptureRequestContext(
+      kTestRegisterUrl, intercept_future.GetRepeatingCallback());
 
   auto fetch_param = RegistrationFetcherParam::CreateInstanceForTesting(
       kTestRegisterUrl, {crypto::sign::ECDSA_SHA256}, "challenge",
@@ -6554,9 +7495,8 @@ TEST_F(SessionServiceImplTest,
 
   base::test::TestFuture<CapturedRequestContext> intercept_future(
       base::test::TestFutureMode::kQueue);
-  net::URLRequestFilter::GetInstance()->AddUrlInterceptor(
-      kTestRefreshUrl, std::make_unique<RequestContextCapturingInterceptor>(
-                           intercept_future.GetRepeatingCallback()));
+  AddDefaultHttpResponseAndCaptureRequestContext(
+      kTestRefreshUrl, intercept_future.GetRepeatingCallback());
 
   const url::Origin origin1 = url::Origin::Create(kTestUrl);
   net::TestDelegate delegate1;
@@ -6604,5 +7544,980 @@ TEST_F(SessionServiceImplTest,
   EXPECT_FALSE(intercept_future.IsReady());
 
   EXPECT_EQ(future2_retry.Take(), RefreshResult::kRefreshed);
+}
+
+class SessionServiceImplSubdomainRefreshTest : public SessionServiceImplTest {
+ public:
+  void AddOriginScopedSubdomainSession() {
+    AddSessionsForTesting({{kSessionId, kSubdomainRefreshUrl, kSubdomainUrl,
+                            /*include_site=*/false}});
+  }
+
+  std::optional<SessionService::DeferralParams> ShouldDeferUrl(
+      const GURL& url) {
+    net::TestDelegate delegate;
+    std::unique_ptr<URLRequest> request = CreateRequestWithContext(
+        context(), url, url::Origin::Create(url), &delegate);
+    DbscRequest dbsc_request(request.get());
+    HttpRequestHeaders extra_headers;
+    return service().ShouldDefer(dbsc_request, &extra_headers);
+  }
+
+  // Defers a request to `kSubdomainUrl` for refresh, or returns `std::nullopt`
+  // if the request was not deferred.
+  std::optional<RefreshResult> DeferSubdomainRequestForRefresh() {
+    const GURL url(kSubdomainUrl);
+    net::TestDelegate delegate;
+    std::unique_ptr<URLRequest> request = CreateRequestWithContext(
+        context(), url, url::Origin::Create(url), &delegate);
+    DbscRequest dbsc_request(request.get());
+    HttpRequestHeaders extra_headers;
+    std::optional<SessionService::DeferralParams> deferral =
+        service().ShouldDefer(dbsc_request, &extra_headers);
+    if (!deferral.has_value()) {
+      return std::nullopt;
+    }
+
+    base::test::TestFuture<RefreshResult> future;
+    service().DeferRequestForRefresh(dbsc_request, *deferral,
+                                     future.GetCallback());
+    return future.Take();
+  }
+};
+
+TEST_F(SessionServiceImplSubdomainRefreshTest,
+       ScopeWideningAuthorizedByWellKnownWidensSession) {
+  AddOriginScopedSubdomainSession();
+  EXPECT_FALSE(ShouldDeferUrl(kTestUrl).has_value());
+
+  AddHttpResponse(GURL(kSubdomainRefreshUrl),
+                  {.body = kSiteWideningRefreshConfigJson});
+  AddHttpResponse(
+      GURL(kApexWellKnownUrl),
+      {.body = absl::StrFormat(R"json({"registering_origins": ["%s"]})json",
+                               kSubdomainUrl)});
+
+  EXPECT_EQ(DeferSubdomainRequestForRefresh(), RefreshResult::kRefreshed);
+  EXPECT_TRUE(ShouldDeferUrl(kTestUrl).has_value());
+}
+
+struct UrlAndResponse {
+  std::string_view url;
+  TestHttpResponse response;
+};
+
+struct FatalRefreshTestCase {
+  std::string_view test_name;
+  std::vector<UrlAndResponse> responses;
+  SessionError::ErrorType expected_error;
+  DeletionReason expected_deletion_reason;
+};
+
+class SessionServiceImplFatalRefreshErrorTest
+    : public SessionServiceImplSubdomainRefreshTest,
+      public ::testing::WithParamInterface<FatalRefreshTestCase> {};
+
+TEST_P(SessionServiceImplFatalRefreshErrorTest, TerminatesSession) {
+  AddOriginScopedSubdomainSession();
+  for (const auto& [url, response] : GetParam().responses) {
+    AddHttpResponse(GURL(url), response);
+  }
+
+  base::HistogramTester histograms;
+  std::optional<SessionError::ErrorType> observed_error;
+  base::CallbackListSubscription subscription = service().AddEventObserver(
+      base::BindLambdaForTesting([&](const SessionEvent& event) {
+        if (const auto* details =
+                std::get_if<RefreshEventDetails>(&event.event_type_details)) {
+          observed_error = details->fetch_error;
+        }
+      }));
+
+  EXPECT_EQ(DeferSubdomainRequestForRefresh(), RefreshResult::kFatalError);
+  EXPECT_EQ(observed_error, GetParam().expected_error);
+  EXPECT_FALSE(ShouldDeferUrl(GURL(kSubdomainUrl)).has_value());
+  EXPECT_EQ(
+      service().GetSession({SchemefulSite(kTestUrl), Session::Id(kSessionId)}),
+      nullptr);
+  histograms.ExpectUniqueSample("Net.DeviceBoundSessions.RefreshResult",
+                                GetParam().expected_error, 1);
+  histograms.ExpectUniqueSample("Net.DeviceBoundSessions.DeletionReason",
+                                GetParam().expected_deletion_reason, 1);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    SessionServiceImplFatalRefreshErrorTest,
+    ::testing::Values(
+        FatalRefreshTestCase{
+            .test_name = "CrossSiteRedirectRefreshConfig",
+            .responses =
+                {
+                    {
+                        .url = kSubdomainRefreshUrl,
+                        .response = {.headers =
+                                         "HTTP/1.1 302 Found\nLocation: "
+                                         "https://example2.com/refresh\n\n"},
+                    },
+                    {
+                        .url = kRefreshUrlString2,
+                        .response = {.body = kOriginScopedConfigJson},
+                    },
+                },
+            .expected_error = SessionError::kCrossSiteRefreshSessionConfig,
+            .expected_deletion_reason = DeletionReason::kRefreshFatalError,
+        },
+        FatalRefreshTestCase{
+            .test_name = "ScopeWideningWellKnownUnavailable",
+            .responses =
+                {
+                    {
+                        .url = kSubdomainRefreshUrl,
+                        .response = {.body = kSiteWideningRefreshConfigJson},
+                    },
+                    {
+                        .url = kApexWellKnownUrl,
+                        .response = {.headers = "HTTP/1.1 500 Internal Server "
+                                                "Error\n\n"},
+                    },
+                },
+            .expected_error =
+                SessionError::kSubdomainRegistrationWellKnownUnavailable,
+            .expected_deletion_reason = DeletionReason::kRefreshFatalError,
+        },
+        FatalRefreshTestCase{
+            .test_name = "ScopeWideningWellKnownUnauthorized",
+            .responses =
+                {
+                    {
+                        .url = kSubdomainRefreshUrl,
+                        .response = {.body = kSiteWideningRefreshConfigJson},
+                    },
+                    {
+                        .url = kApexWellKnownUrl,
+                        .response =
+                            {.body = R"json({"registering_origins": []})json"},
+                    },
+                },
+            .expected_error = SessionError::kSubdomainRegistrationUnauthorized,
+            .expected_deletion_reason = DeletionReason::kRefreshFatalError,
+        },
+        FatalRefreshTestCase{
+            .test_name = "ScopeWideningWellKnownMalformed",
+            .responses =
+                {
+                    {
+                        .url = kSubdomainRefreshUrl,
+                        .response = {.body = kSiteWideningRefreshConfigJson},
+                    },
+                    {
+                        .url = kApexWellKnownUrl,
+                        .response = {.body = "not valid json"},
+                    },
+                },
+            .expected_error =
+                SessionError::kSubdomainRegistrationWellKnownMalformed,
+            .expected_deletion_reason = DeletionReason::kRefreshFatalError,
+        },
+        FatalRefreshTestCase{
+            .test_name = "CrossOriginScopeWithoutIncludeSite",
+            .responses =
+                {
+                    {
+                        .url = kSubdomainRefreshUrl,
+                        .response = {.body = R"json({
+                              "session_identifier": "SessionId",
+                              "scope": {
+                                "origin": "https://example.com",
+                                "include_site": false
+                              },
+                              "credentials": [{
+                                "type": "cookie",
+                                "name": "test_cookie",
+                                "attributes": "Domain=example.com; Secure"
+                              }]
+                            })json"},
+                    },
+                },
+            .expected_error =
+                SessionError::kCrossOriginRegistrationSiteNotIncluded,
+            .expected_deletion_reason = DeletionReason::kInvalidSessionParams,
+        }),
+    [](const ::testing::TestParamInfo<FatalRefreshTestCase>& info) {
+      return std::string(info.param.test_name);
+    });
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       HandleGenerateKeyHeader_FeatureDisabled) {
+  AddProviderSessionWithAttestationKey();
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      net::features::kDeviceBoundSessionsForSingleSignOn);
+
+  std::unique_ptr<URLRequest> request =
+      CreateAllowedRequest(context(), GURL("https://provider.test"));
+  DbscRequest dbsc_request(request.get());
+
+  EXPECT_FALSE(service().HandleGenerateKeyHeader(
+      dbsc_request, *CreateGenerateKeyHeaders("SessionWithAik"),
+      KeyBindingCallbackNotRun()));
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       HandleGenerateKeyHeader_MissingHeader) {
+  AddProviderSessionWithAttestationKey();
+
+  std::unique_ptr<URLRequest> request =
+      CreateAllowedRequest(context(), GURL("https://provider.test"));
+  DbscRequest dbsc_request(request.get());
+
+  EXPECT_FALSE(service().HandleGenerateKeyHeader(
+      dbsc_request, *HttpResponseHeaders::Builder({1, 1}, "200 OK").Build(),
+      KeyBindingCallbackNotRun()));
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       HandleGenerateKeyHeader_UnparsableHeader) {
+  AddProviderSessionWithAttestationKey();
+
+  std::unique_ptr<URLRequest> request =
+      CreateAllowedRequest(context(), GURL("https://provider.test"));
+  DbscRequest dbsc_request(request.get());
+
+  EXPECT_FALSE(service().HandleGenerateKeyHeader(
+      dbsc_request,
+      *HttpResponseHeaders::Builder({1, 1}, "401 Unauthorized")
+           .AddHeader("Secure-Session-GenerateKey", "invalid")
+           .Build(),
+      KeyBindingCallbackNotRun()));
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       HandleGenerateKeyHeader_BypassDeferralMode) {
+  AddProviderSessionWithAttestationKey();
+
+  std::unique_ptr<URLRequest> request =
+      CreateAllowedRequest(context(), GURL("https://provider.test"));
+  request->set_device_bound_session_mode(
+      DeviceBoundSessionMode::kBypassDeferral);
+  DbscRequest dbsc_request(request.get());
+
+  EXPECT_FALSE(service().HandleGenerateKeyHeader(
+      dbsc_request, *CreateGenerateKeyHeaders("SessionWithAik"),
+      KeyBindingCallbackNotRun()));
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       HandleGenerateKeyHeader_CookieAccessDenied) {
+  AddProviderSessionWithAttestationKey();
+  SetCookieAccess(false);
+
+  std::unique_ptr<URLRequest> request =
+      CreateAllowedRequest(context(), GURL("https://provider.test"));
+  DbscRequest dbsc_request(request.get());
+
+  EXPECT_FALSE(service().HandleGenerateKeyHeader(
+      dbsc_request, *CreateGenerateKeyHeaders("SessionWithAik"),
+      KeyBindingCallbackNotRun()));
+  ExhaustProviderSigningQuota(service(), 6);
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       HandleGenerateKeyHeader_NoProviderSession) {
+  std::unique_ptr<URLRequest> request =
+      CreateAllowedRequest(context(), GURL("https://provider.test"));
+  DbscRequest dbsc_request(request.get());
+
+  EXPECT_FALSE(service().HandleGenerateKeyHeader(
+      dbsc_request, *CreateGenerateKeyHeaders("NonExistentSession"),
+      KeyBindingCallbackNotRun()));
+  ExhaustProviderSigningQuota(service(), 6);
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       HandleGenerateKeyHeader_ProviderSessionWithoutAttestationKey) {
+  // Add a session without attestation key.
+  AddSessionsForTesting({{"SessionNoAik", "https://provider.test/refresh",
+                          "https://provider.test"}});
+
+  std::unique_ptr<URLRequest> request =
+      CreateAllowedRequest(context(), GURL("https://provider.test"));
+  DbscRequest dbsc_request(request.get());
+
+  EXPECT_FALSE(service().HandleGenerateKeyHeader(
+      dbsc_request, *CreateGenerateKeyHeaders("SessionNoAik"),
+      KeyBindingCallbackNotRun()));
+  ExhaustProviderSigningQuota(service(), 6);
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       HandleGenerateKeyHeader_AttestationKeyNotReadyWithoutStore) {
+  SessionKey session_key(SchemefulSite(GURL("https://provider.test")),
+                         Session::Id("SessionWithAik"));
+  AddSessionsForTesting({{"SessionWithAik", "https://provider.test/refresh",
+                          "https://provider.test"}});
+  Session* session = service().GetSession(session_key);
+  ASSERT_TRUE(session);
+  session->set_unexportable_attestation_key_id(
+      base::unexpected(unexportable_keys::ServiceError::kKeyNotReady));
+
+  std::unique_ptr<URLRequest> request =
+      CreateAllowedRequest(context(), GURL("https://provider.test"));
+  DbscRequest dbsc_request(request.get());
+
+  EXPECT_FALSE(service().HandleGenerateKeyHeader(
+      dbsc_request, *CreateGenerateKeyHeaders("SessionWithAik"),
+      KeyBindingCallbackNotRun()));
+  ExhaustProviderSigningQuota(service(), 6);
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       HandleGenerateKeyHeader_RequestUrlOutsideScope) {
+  AddProviderSessionWithAttestationKey();
+
+  // Request to a different origin on the same site when include_site is false.
+  std::unique_ptr<URLRequest> request = CreateAllowedRequest(
+      context(), GURL("https://subdomain.provider.test/auth"));
+  DbscRequest dbsc_request(request.get());
+
+  EXPECT_FALSE(service().HandleGenerateKeyHeader(
+      dbsc_request, *CreateGenerateKeyHeaders("SessionWithAik"),
+      KeyBindingCallbackNotRun()));
+  ExhaustProviderSigningQuota(service(), 6);
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       HandleGenerateKeyHeader_CantSetBoundCookie) {
+  AddProviderSessionWithAttestationKey();
+
+  std::unique_ptr<URLRequest> request =
+      CreateAllowedRequest(context(), GURL("https://provider.test/auth"));
+  request->SetLoadFlags(LOAD_DO_NOT_SAVE_COOKIES);
+  DbscRequest dbsc_request(request.get());
+
+  EXPECT_FALSE(service().HandleGenerateKeyHeader(
+      dbsc_request, *CreateGenerateKeyHeaders("SessionWithAik"),
+      KeyBindingCallbackNotRun()));
+  EXPECT_FALSE(HasPreProvisionedKeys());
+  ExhaustProviderSigningQuota(service(), 6);
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       HandleGenerateKeyHeader_SigningQuotaExceeded) {
+  AddProviderSessionWithAttestationKey();
+  // Use up the quota without a refusal, so that the GenerateKey refusal below
+  // is the first of its out-of-quota episode and gets recorded.
+  const SchemefulSite provider_site{GURL(kIdentityProviderOrigin)};
+  for (size_t i = 0; i < 6; ++i) {
+    EXPECT_TRUE(service().TryConsumeSigningQuota(
+        provider_site, SigningQuotaOperation::kRefresh));
+  }
+  SetLastRefreshResult(provider_site, SessionError::kNetError);
+  base::HistogramTester histogram_tester;
+
+  std::unique_ptr<URLRequest> request =
+      CreateAllowedRequest(context(), GURL("https://provider.test/auth"));
+  FakeDeviceBoundSessionObserver access_observer;
+  request->SetDeviceBoundSessionAccessCallback(access_observer.GetCallback());
+  DbscRequest dbsc_request(request.get());
+
+  EXPECT_FALSE(service().HandleGenerateKeyHeader(
+      dbsc_request, *CreateGenerateKeyHeaders("SessionWithAik"),
+      KeyBindingCallbackNotRun()));
+  EXPECT_THAT(access_observer.notifications(), IsEmpty());
+  EXPECT_THAT(
+      histogram_tester.GetAllSamples(
+          "Net.DeviceBoundSessions.SigningQuotaUnitsNeeded.GenerateKey"),
+      BucketsAre(base::Bucket(7, 1)));
+  histogram_tester.ExpectUniqueSample(
+      "Net.DeviceBoundSessions.SigningQuotaExceededLastResult2",
+      SessionError::kNetError, 1);
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       HandleGenerateKeyHeader_NotifiesSessionAccess) {
+  AddProviderSessionWithAttestationKey();
+
+  FakeDeviceBoundSessionObserver access_observer;
+  std::unique_ptr<URLRequest> refused_request = CreateAllowedRequest(
+      context(), GURL("https://subdomain.provider.test/auth"));
+  refused_request->SetDeviceBoundSessionAccessCallback(
+      access_observer.GetCallback());
+  DbscRequest refused_dbsc_request(refused_request.get());
+  EXPECT_FALSE(service().HandleGenerateKeyHeader(
+      refused_dbsc_request, *CreateGenerateKeyHeaders("SessionWithAik"),
+      KeyBindingCallbackNotRun()));
+  EXPECT_THAT(access_observer.notifications(), IsEmpty());
+
+  std::unique_ptr<URLRequest> request =
+      CreateAllowedRequest(context(), GURL("https://provider.test/auth"));
+  request->SetDeviceBoundSessionAccessCallback(access_observer.GetCallback());
+  DbscRequest dbsc_request(request.get());
+  base::test::TestFuture<SessionErrorOr<std::string>> key_binding_future;
+  ASSERT_TRUE(service().HandleGenerateKeyHeader(
+      dbsc_request, *CreateGenerateKeyHeaders("SessionWithAik"),
+      key_binding_future.GetCallback()));
+  EXPECT_THAT(access_observer.notifications(),
+              ElementsAre(SessionAccess{
+                  SessionAccess::AccessType::kUpdate,
+                  SessionKey(SchemefulSite(GURL(kIdentityProviderOrigin)),
+                             Session::Id("SessionWithAik"))}));
+  EXPECT_THAT(key_binding_future.Take(), HasValue());
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       HandleGenerateKeyHeader_Success) {
+  AddProviderSessionWithAttestationKey();
+
+  // Request URL has a path and query.
+  GURL request_url("https://provider.test/auth/signin?prompt=consent");
+  std::unique_ptr<URLRequest> request =
+      CreateAllowedRequest(context(), request_url);
+  DbscRequest dbsc_request(request.get());
+
+  std::optional<url::Origin> captured_provider_origin;
+  std::optional<url::Origin> captured_rp_origin;
+  SetCookieAccessCallback(base::BindLambdaForTesting(
+      [&captured_provider_origin,
+       &captured_rp_origin](const CookieAccessCheckParams& params) {
+        captured_provider_origin = *params.provider_origin;
+        captured_rp_origin = *params.relying_party_origin;
+        return true;
+      }));
+
+  base::test::TestFuture<SessionErrorOr<std::string>> key_binding_future;
+  ASSERT_TRUE(service().HandleGenerateKeyHeader(
+      dbsc_request, *CreateGenerateKeyHeaders("SessionWithAik"),
+      key_binding_future.GetCallback()));
+  EXPECT_EQ(captured_provider_origin, url::Origin::Create(request_url));
+  url::Origin rp_origin = url::Origin::Create(GURL(kRelyingPartyOrigin));
+  EXPECT_EQ(captured_rp_origin, rp_origin);
+  EXPECT_FALSE(key_binding_future.IsReady());
+
+  // The key stored for the RP is the one that the binding statement certifies.
+  ASSERT_OK_AND_ASSIGN(std::string binding_statement,
+                       key_binding_future.Take());
+  ASSERT_OK_AND_ASSIGN(std::string thumbprint,
+                       GetSubjectKeyThumbprint(binding_statement));
+  // The lookup checks cookie access for the provider origin that the key was
+  // generated for.
+  captured_provider_origin.reset();
+  EXPECT_THAT(FindPreProvisionedKey(thumbprint, rp_origin), HasValue());
+  EXPECT_EQ(captured_provider_origin, url::Origin::Create(request_url));
+
+  // `HandleGenerateKeyHeader()` consumed 1 unit of the 6-unit quota.
+  ExhaustProviderSigningQuota(service(), 5);
+}
+
+TEST_F(SessionServiceImplPreProvisionedKeyTest,
+       HandleGenerateKeyHeader_CancelledCallbackStoresNoKey) {
+  AddProviderSessionWithAttestationKey();
+
+  std::unique_ptr<URLRequest> request =
+      CreateAllowedRequest(context(), GURL("https://provider.test/auth"));
+  DbscRequest dbsc_request(request.get());
+  base::CancelableOnceCallback<void(SessionErrorOr<std::string>)> key_callback(
+      KeyBindingCallbackNotRun());
+  ASSERT_TRUE(service().HandleGenerateKeyHeader(
+      dbsc_request, *CreateGenerateKeyHeaders("SessionWithAik"),
+      key_callback.callback()));
+
+  // Cancel before keygen replies. The key manager only sees this if
+  // `HandleGenerateKeyHeader()` passes the callback on without wrapping it.
+  key_callback.Cancel();
+  ASSERT_TRUE(base::test::RunUntil([&] { return !HasGenerateKeyRequests(); }));
+
+  EXPECT_FALSE(HasPreProvisionedKeys());
+  // The quota unit is not refunded.
+  ExhaustProviderSigningQuota(service(), 5);
+}
+
+class SessionServiceImplWithStoreSingleSignOnTest
+    : public SessionServiceImplWithStoreTest {
+ public:
+  using RestoreCallback = SessionStore::RestoreSessionAttestationKeyCallback;
+  using RestoreResult = unexportable_keys::ServiceErrorOr<
+      unexportable_keys::UnexportableAttestationKeyId>;
+
+  SessionServiceImplWithStoreSingleSignOnTest()
+      : SessionServiceImplWithStoreTest(base::BindLambdaForTesting(
+            [this](const CookieAccessCheckParams& params) {
+              return cookie_access_cb_.Run(params);
+            })) {
+    AddScopedFeatureList().InitAndEnableFeature(
+        net::features::kDeviceBoundSessionsForSingleSignOn);
+  }
+
+  void SetUp() override {
+    SessionServiceImplWithStoreTest::SetUp();
+    LoadProviderSessionWithUnrestoredAttestationKey();
+  }
+
+  void TearDown() override {
+    // Drain main-thread continuations (e.g. `BackgroundLongTaskScheduler`
+    // scheduling its next task) before flushing the thread pool.
+    RunUntilIdle();
+    SessionServiceImplWithStoreTest::TearDown();
+  }
+
+  void SetCookieAccessCallback(SessionService::CookieAccessCallback callback) {
+    cookie_access_cb_ = std::move(callback);
+  }
+
+  static SessionKey IdpSessionKey() {
+    return SessionKey{SchemefulSite(GURL(kIdentityProviderOrigin)),
+                      Session::Id("SessionWithAik")};
+  }
+
+  Session& IdpSession() {
+    Session* session = service().GetSession(IdpSessionKey());
+    CHECK(session);
+    return *session;
+  }
+
+  unexportable_keys::UnexportableAttestationKeyId GenerateAttestationKey() {
+    base::test::TestFuture<RestoreResult> aik_future;
+    key_service()->GenerateAttestationKeySlowlyAsync(
+        {crypto::sign::ECDSA_SHA256},
+        unexportable_keys::BackgroundTaskPriority::kUserBlocking,
+        aik_future.GetCallback());
+    return aik_future.Take().value();
+  }
+
+  // Expects one restore of the IdP session's AIK and hands the store's
+  // callback to `held`, so the test decides when the restore completes.
+  void HoldRestore(base::test::TestFuture<RestoreCallback>& held) {
+    EXPECT_CALL(
+        store(),
+        RestoreSessionAttestationKey(
+            IdpSessionKey(),
+            unexportable_keys::BackgroundTaskPriority::kUserBlocking, _))
+        .WillOnce([&held](const SessionKey&,
+                          unexportable_keys::BackgroundTaskPriority,
+                          RestoreCallback callback) {
+          held.SetValue(std::move(callback));
+        })
+        .RetiresOnSaturation();
+  }
+
+  // Expects one restore of the IdP session's AIK that completes with `result`.
+  void ExpectRestore(RestoreResult result) {
+    EXPECT_CALL(
+        store(),
+        RestoreSessionAttestationKey(
+            IdpSessionKey(),
+            unexportable_keys::BackgroundTaskPriority::kUserBlocking, _))
+        .WillOnce(RunOnceCallback<2>(std::move(result)));
+  }
+
+  bool StartGenerateKey(
+      SessionService::KeyBindingCallback callback,
+      SessionService::OnAccessCallback access_callback = base::NullCallback()) {
+    std::unique_ptr<URLRequest> request =
+        CreateAllowedRequest(context(), GURL("https://provider.test/auth"));
+    if (access_callback) {
+      request->SetDeviceBoundSessionAccessCallback(std::move(access_callback));
+    }
+    DbscRequest dbsc_request(request.get());
+    return service().HandleGenerateKeyHeader(
+        dbsc_request, *CreateGenerateKeyHeaders("SessionWithAik"),
+        std::move(callback));
+  }
+
+ private:
+  // Loads an origin-scoped provider session ("SessionWithAik") for
+  // https://provider.test from the store with an unrestored wrapped
+  // attestation key (`ServiceError::kKeyNotReady`).
+  void LoadProviderSessionWithUnrestoredAttestationKey() {
+    EXPECT_CALL(store(), LoadSessions).Times(1);
+    service().LoadSessionsAsync();
+
+    proto::Session session_proto =
+        CreateSessionProto("SessionWithAik", "https://provider.test/refresh");
+    session_proto.mutable_session_inclusion_rules()->set_origin(
+        kIdentityProviderOrigin);
+    session_proto.mutable_cookie_cravings(0)->set_domain("provider.test");
+    session_proto.set_wrapped_attestation_key("mock_wrapped_attestation_key");
+    ASSERT_OK_AND_ASSIGN(std::unique_ptr<Session> session,
+                         Session::CreateFromProto(session_proto));
+    ASSERT_TRUE(session);
+    ASSERT_THAT(session->maybe_unexportable_attestation_key_id(),
+                ErrorIs(unexportable_keys::ServiceError::kKeyNotReady));
+
+    SessionStore::SessionsMap session_map;
+    session_map.insert({IdpSessionKey(), std::move(session)});
+    FinishLoadingSessions(std::move(session_map));
+  }
+
+  SessionService::CookieAccessCallback cookie_access_cb_ =
+      base::BindRepeating([](const CookieAccessCheckParams&) { return true; });
+};
+
+TEST_F(SessionServiceImplWithStoreSingleSignOnTest,
+       HandleGenerateKeyHeader_RestoresAttestationKeyOnUse) {
+  unexportable_keys::UnexportableAttestationKeyId aik_id =
+      GenerateAttestationKey();
+  ExpectRestore(base::ok(aik_id));
+
+  std::optional<url::Origin> captured_provider_origin;
+  SetCookieAccessCallback(base::BindLambdaForTesting(
+      [&captured_provider_origin](const CookieAccessCheckParams& params) {
+        captured_provider_origin = *params.provider_origin;
+        return true;
+      }));
+
+  FakeDeviceBoundSessionObserver access_observer;
+  base::test::TestFuture<SessionErrorOr<std::string>> key_binding_future;
+  ASSERT_TRUE(StartGenerateKey(key_binding_future.GetCallback(),
+                               access_observer.GetCallback()));
+  EXPECT_THAT(access_observer.notifications(),
+              ElementsAre(SessionAccess{SessionAccess::AccessType::kUpdate,
+                                        IdpSessionKey()}));
+
+  // The key stored for the RP is the one that the binding statement certifies.
+  ASSERT_OK_AND_ASSIGN(std::string binding_statement,
+                       key_binding_future.Take());
+  ASSERT_OK_AND_ASSIGN(std::string thumbprint,
+                       GetSubjectKeyThumbprint(binding_statement));
+  // The lookup checks cookie access for the provider origin that
+  // `HandleGenerateKeyHeader()` passed to the key manager.
+  captured_provider_origin.reset();
+  EXPECT_THAT(sso_key_manager().FindPreProvisionedKey(
+                  thumbprint, url::Origin::Create(GURL(kRelyingPartyOrigin))),
+              HasValue());
+  EXPECT_EQ(captured_provider_origin,
+            url::Origin::Create(GURL(kIdentityProviderOrigin)));
+  EXPECT_THAT(IdpSession().maybe_unexportable_attestation_key_id(),
+              ValueIs(aik_id));
+
+  // A later request uses the restored AIK without another restore: the store
+  // mock allows only the one above.
+  base::test::TestFuture<SessionErrorOr<std::string>> second_future;
+  ASSERT_TRUE(StartGenerateKey(second_future.GetCallback()));
+  EXPECT_THAT(second_future.Take(), HasValue());
+
+  // Each `HandleGenerateKeyHeader()` call consumed 1 unit of the 6-unit
+  // quota, on the restore path and on the direct path.
+  ExhaustProviderSigningQuota(service(), 4);
+}
+
+TEST_F(SessionServiceImplWithStoreSingleSignOnTest,
+       HandleGenerateKeyHeader_SigningQuotaExceededOnRestore) {
+  EXPECT_CALL(store(), RestoreSessionAttestationKey).Times(0);
+
+  // Use up the quota without a refusal, so that the GenerateKey refusal below
+  // is the first of its out-of-quota episode and gets recorded.
+  for (size_t i = 0; i < 6; ++i) {
+    EXPECT_TRUE(service().TryConsumeSigningQuota(
+        IdpSessionKey().site, SigningQuotaOperation::kRefresh));
+  }
+  base::HistogramTester histogram_tester;
+
+  FakeDeviceBoundSessionObserver access_observer;
+  EXPECT_FALSE(StartGenerateKey(KeyBindingCallbackNotRun(),
+                                access_observer.GetCallback()));
+  EXPECT_THAT(access_observer.notifications(), IsEmpty());
+  EXPECT_THAT(
+      histogram_tester.GetAllSamples(
+          "Net.DeviceBoundSessions.SigningQuotaUnitsNeeded.GenerateKey"),
+      BucketsAre(base::Bucket(7, 1)));
+  EXPECT_THAT(IdpSession().maybe_unexportable_attestation_key_id(),
+              ErrorIs(unexportable_keys::ServiceError::kKeyNotReady));
+}
+
+TEST_F(SessionServiceImplWithStoreSingleSignOnTest,
+       HandleGenerateKeyHeader_RestoreAttestationKeyFailure) {
+  ExpectRestore(
+      base::unexpected(unexportable_keys::ServiceError::kKeyNotFound));
+
+  base::test::TestFuture<SessionErrorOr<std::string>> key_binding_future;
+  ASSERT_TRUE(StartGenerateKey(key_binding_future.GetCallback()));
+  EXPECT_FALSE(key_binding_future.IsReady());
+
+  EXPECT_THAT(key_binding_future.Take(),
+              ErrorIs(SessionError::kFailedToUnwrapKey));
+
+  // The session itself remains valid, and its attestation key is cleared so
+  // subsequent requests don't repeatedly hit the store on persistent failure.
+  EXPECT_THAT(IdpSession().maybe_unexportable_attestation_key_id(),
+              ValueIs(std::nullopt));
+  EXPECT_FALSE(StartGenerateKey(KeyBindingCallbackNotRun()));
+}
+
+TEST_F(SessionServiceImplWithStoreSingleSignOnTest,
+       HandleGenerateKeyHeader_TransientRestoreFailureKeepsAttestationKey) {
+  ExpectRestore(
+      base::unexpected(unexportable_keys::ServiceError::kOperationCancelled));
+
+  base::test::TestFuture<SessionErrorOr<std::string>> key_binding_future;
+  ASSERT_TRUE(StartGenerateKey(key_binding_future.GetCallback()));
+  EXPECT_FALSE(key_binding_future.IsReady());
+
+  EXPECT_THAT(key_binding_future.Take(),
+              ErrorIs(SessionError::kFailedToUnwrapKey));
+  // `kOperationCancelled` is not persistent, so the wrapped AIK stays.
+  EXPECT_THAT(IdpSession().maybe_unexportable_attestation_key_id(),
+              ErrorIs(unexportable_keys::ServiceError::kKeyNotReady));
+}
+
+TEST_F(SessionServiceImplWithStoreSingleSignOnTest,
+       HandleGenerateKeyHeader_SessionDeletedDuringRestore) {
+  base::test::TestFuture<RestoreCallback> restore;
+  HoldRestore(restore);
+  EXPECT_CALL(store(), DeleteSession(IdpSessionKey())).Times(1);
+
+  base::test::TestFuture<SessionErrorOr<std::string>> key_binding_future;
+  ASSERT_TRUE(StartGenerateKey(key_binding_future.GetCallback()));
+
+  service().DeleteSessionAndNotify(DeletionReason::kClearBrowsingData,
+                                   IdpSessionKey(), base::NullCallback());
+  restore.Take().Run(base::ok(GenerateAttestationKey()));
+
+  EXPECT_THAT(key_binding_future.Take(),
+              ErrorIs(SessionError::kSigningKeyGenerationError));
+}
+
+TEST_F(SessionServiceImplWithStoreSingleSignOnTest,
+       HandleGenerateKeyHeader_AttestationKeyClearedDuringRestore) {
+  base::test::TestFuture<RestoreCallback> restore;
+  HoldRestore(restore);
+
+  base::test::TestFuture<SessionErrorOr<std::string>> key_binding_future;
+  ASSERT_TRUE(StartGenerateKey(key_binding_future.GetCallback()));
+
+  IdpSession().set_unexportable_attestation_key_id(std::nullopt);
+  restore.Take().Run(base::ok(GenerateAttestationKey()));
+
+  EXPECT_THAT(key_binding_future.Take(),
+              ErrorIs(SessionError::kSigningKeyGenerationError));
+  EXPECT_THAT(IdpSession().maybe_unexportable_attestation_key_id(),
+              ValueIs(std::nullopt));
+}
+
+TEST_F(SessionServiceImplWithStoreSingleSignOnTest,
+       HandleGenerateKeyHeader_AttestationKeyReplacedDuringRestore) {
+  unexportable_keys::UnexportableAttestationKeyId first_aik =
+      GenerateAttestationKey();
+  unexportable_keys::UnexportableAttestationKeyId second_aik =
+      GenerateAttestationKey();
+  ASSERT_NE(second_aik, first_aik);
+
+  base::test::TestFuture<RestoreCallback> restore;
+  HoldRestore(restore);
+
+  base::test::TestFuture<SessionErrorOr<std::string>> key_binding_future;
+  ASSERT_TRUE(StartGenerateKey(key_binding_future.GetCallback()));
+
+  IdpSession().set_unexportable_attestation_key_id(second_aik);
+  restore.Take().Run(base::ok(first_aik));
+
+  EXPECT_THAT(key_binding_future.Take(),
+              ErrorIs(SessionError::kSigningKeyGenerationError));
+  EXPECT_THAT(IdpSession().maybe_unexportable_attestation_key_id(),
+              ValueIs(second_aik));
+}
+
+TEST_F(SessionServiceImplWithStoreSingleSignOnTest,
+       HandleGenerateKeyHeader_SessionRefreshedDuringRestore) {
+  unexportable_keys::UnexportableAttestationKeyId aik_id =
+      GenerateAttestationKey();
+
+  base::test::TestFuture<RestoreCallback> restore;
+  HoldRestore(restore);
+
+  base::test::TestFuture<SessionErrorOr<std::string>> key_binding_future;
+  ASSERT_TRUE(StartGenerateKey(key_binding_future.GetCallback()));
+  // The key manager already has the request while the restore is pending.
+  EXPECT_TRUE(sso_key_manager().HasGenerateKeyRequestsForTesting());
+
+  // A refresh puts a new `Session` under the same key. It still waits for the
+  // same wrapped AIK, so the restored key goes to the new `Session`.
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<Session> refreshed_session,
+                       Session::CreateIfValid(SessionParams{
+                           .session_id = "SessionWithAik",
+                           .fetcher_url = GURL("https://provider.test/refresh"),
+                           .refresh_url = "https://provider.test/refresh",
+                           .scope = {.origin = kIdentityProviderOrigin},
+                       }));
+  const Session* refreshed_session_ptr = refreshed_session.get();
+  EXPECT_CALL(store(), SaveSession(IdpSessionKey().site, _,
+                                   SessionStore::SaveSessionMode::kRefresh));
+  EXPECT_EQ(OnRefreshRequestCompletionInternal(
+                base::NullCallback(), IdpSessionKey(), /*fetcher=*/nullptr,
+                RegistrationResult(std::move(refreshed_session),
+                                   /*maybe_stored_cookies=*/{})),
+            SessionError::kSuccess);
+  ASSERT_EQ(&IdpSession(), refreshed_session_ptr);
+  restore.Take().Run(base::ok(aik_id));
+
+  EXPECT_THAT(key_binding_future.Take(), HasValue());
+  EXPECT_THAT(IdpSession().maybe_unexportable_attestation_key_id(),
+              ValueIs(aik_id));
+}
+
+TEST_F(SessionServiceImplWithStoreSingleSignOnTest,
+       HandleGenerateKeyHeader_SessionRegisteredAgainDuringRestore) {
+  base::test::TestFuture<RestoreCallback> restore;
+  HoldRestore(restore);
+
+  base::test::TestFuture<SessionErrorOr<std::string>> key_binding_future;
+  ASSERT_TRUE(StartGenerateKey(key_binding_future.GetCallback()));
+
+  // A new registration under the same key replaces the stored session. It has
+  // no AIK, so it doesn't wait for the one being restored.
+  EXPECT_CALL(store(), DeleteSession(IdpSessionKey()));
+  EXPECT_CALL(store(), SaveSession(IdpSessionKey().site, _,
+                                   SessionStore::SaveSessionMode::kNewSession));
+  auto scoped_test_fetcher = ScopedTestRegistrationFetcher::CreateWithSuccess(
+      "SessionWithAik", "https://provider.test/refresh",
+      kIdentityProviderOrigin);
+  service().RegisterBoundSession(
+      base::DoNothing(),
+      RegistrationFetcherParam::CreateInstanceForTesting(
+          GURL("https://provider.test/refresh"), {crypto::sign::ECDSA_SHA256},
+          "challenge", /*authorization=*/std::nullopt),
+      IsolationInfo::CreateTransient(/*nonce=*/std::nullopt), SiteForCookies(),
+      NetLogWithSource(), /*original_request_initiator=*/std::nullopt);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return IdpSession().maybe_unexportable_attestation_key_id().has_value();
+  }));
+  restore.Take().Run(base::ok(GenerateAttestationKey()));
+
+  EXPECT_THAT(key_binding_future.Take(),
+              ErrorIs(SessionError::kSigningKeyGenerationError));
+  EXPECT_THAT(IdpSession().maybe_unexportable_attestation_key_id(),
+              ValueIs(std::nullopt));
+}
+
+TEST_F(SessionServiceImplWithStoreSingleSignOnTest,
+       HandleGenerateKeyHeader_FailedRestoreKeepsReplacedAttestationKey) {
+  unexportable_keys::UnexportableAttestationKeyId second_aik =
+      GenerateAttestationKey();
+
+  base::test::TestFuture<RestoreCallback> restore;
+  HoldRestore(restore);
+
+  base::test::TestFuture<SessionErrorOr<std::string>> key_binding_future;
+  ASSERT_TRUE(StartGenerateKey(key_binding_future.GetCallback()));
+
+  IdpSession().set_unexportable_attestation_key_id(second_aik);
+  restore.Take().Run(
+      base::unexpected(unexportable_keys::ServiceError::kKeyNotFound));
+
+  EXPECT_THAT(key_binding_future.Take(),
+              ErrorIs(SessionError::kFailedToUnwrapKey));
+  EXPECT_THAT(IdpSession().maybe_unexportable_attestation_key_id(),
+              ValueIs(second_aik));
+}
+
+TEST_F(SessionServiceImplWithStoreSingleSignOnTest,
+       HandleGenerateKeyHeader_SiteDataClearedDuringRestore) {
+  unexportable_keys::UnexportableAttestationKeyId aik_id =
+      GenerateAttestationKey();
+
+  base::test::TestFuture<RestoreCallback> restore;
+  HoldRestore(restore);
+
+  base::test::TestFuture<SessionErrorOr<std::string>> key_binding_future;
+  ASSERT_TRUE(StartGenerateKey(key_binding_future.GetCallback()));
+
+  // Clear the RP's site data while the restore is pending. The IdP session
+  // doesn't match and stays.
+  base::test::TestFuture<void> cleared;
+  service().DeleteAllSessions(
+      DeletionReason::kClearBrowsingData, /*created_after_time=*/std::nullopt,
+      /*created_before_time=*/std::nullopt,
+      base::BindRepeating([](const url::Origin& origin, const SchemefulSite&) {
+        return origin == url::Origin::Create(GURL(kRelyingPartyOrigin));
+      }),
+      cleared.GetCallback());
+  ASSERT_TRUE(cleared.Wait());
+  // Clearing fails the request without waiting for the restore; the restored
+  // AIK is still kept for later requests and no key is stored.
+  EXPECT_THAT(key_binding_future.Take(),
+              ErrorIs(SessionError::kSigningKeyGenerationError));
+  restore.Take().Run(base::ok(aik_id));
+
+  EXPECT_THAT(IdpSession().maybe_unexportable_attestation_key_id(),
+              ValueIs(aik_id));
+  EXPECT_FALSE(sso_key_manager().HasPreProvisionedKeysForTesting());
+}
+
+TEST_F(SessionServiceImplWithStoreSingleSignOnTest,
+       HandleGenerateKeyHeader_UnrelatedSiteDataClearedDuringRestore) {
+  unexportable_keys::UnexportableAttestationKeyId aik_id =
+      GenerateAttestationKey();
+
+  base::test::TestFuture<RestoreCallback> restore;
+  HoldRestore(restore);
+
+  base::test::TestFuture<SessionErrorOr<std::string>> key_binding_future;
+  ASSERT_TRUE(StartGenerateKey(key_binding_future.GetCallback()));
+
+  // Clear the data of a site that is neither the RP nor the IdP.
+  base::test::TestFuture<void> cleared;
+  service().DeleteAllSessions(
+      DeletionReason::kClearBrowsingData, /*created_after_time=*/std::nullopt,
+      /*created_before_time=*/std::nullopt,
+      base::BindRepeating([](const url::Origin& origin, const SchemefulSite&) {
+        return origin == url::Origin::Create(GURL("https://unrelated.test"));
+      }),
+      cleared.GetCallback());
+  ASSERT_TRUE(cleared.Wait());
+  restore.Take().Run(base::ok(aik_id));
+
+  // Clearing an unrelated origin doesn't affect the in-flight request.
+  EXPECT_THAT(key_binding_future.Take(), HasValue());
+  EXPECT_THAT(IdpSession().maybe_unexportable_attestation_key_id(),
+              ValueIs(aik_id));
+  EXPECT_TRUE(sso_key_manager().HasPreProvisionedKeysForTesting());
+}
+
+TEST_F(SessionServiceImplWithStoreSingleSignOnTest,
+       HandleGenerateKeyHeader_OverlappingRestoresBothSucceed) {
+  unexportable_keys::UnexportableAttestationKeyId aik_id =
+      GenerateAttestationKey();
+
+  base::test::TestFuture<RestoreCallback> restore1;
+  base::test::TestFuture<RestoreCallback> restore2;
+  {
+    InSequence seq;
+    HoldRestore(restore1);
+    HoldRestore(restore2);
+  }
+
+  base::test::TestFuture<SessionErrorOr<std::string>> future1;
+  base::test::TestFuture<SessionErrorOr<std::string>> future2;
+  ASSERT_TRUE(StartGenerateKey(future1.GetCallback()));
+  ASSERT_TRUE(StartGenerateKey(future2.GetCallback()));
+
+  restore1.Take().Run(base::ok(aik_id));
+  restore2.Take().Run(base::ok(aik_id));
+
+  EXPECT_THAT(future1.Take(), HasValue());
+  EXPECT_THAT(future2.Take(), HasValue());
+}
+
+TEST_F(SessionServiceImplWithStoreSingleSignOnTest,
+       HandleGenerateKeyHeader_CancelledDuringRestore) {
+  unexportable_keys::UnexportableAttestationKeyId aik_id =
+      GenerateAttestationKey();
+  base::CancelableOnceCallback<void(SessionErrorOr<std::string>)> key_callback(
+      KeyBindingCallbackNotRun());
+
+  base::test::TestFuture<RestoreCallback> restore;
+  HoldRestore(restore);
+
+  ASSERT_TRUE(StartGenerateKey(key_callback.callback()));
+
+  key_callback.Cancel();
+  // Let keygen finish so the cancelled request completes before the restore
+  // replies; the restored AIK is still written back to the session.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !sso_key_manager().HasGenerateKeyRequestsForTesting(); }));
+  restore.Take().Run(base::ok(aik_id));
+  EXPECT_THAT(IdpSession().maybe_unexportable_attestation_key_id(),
+              ValueIs(aik_id));
+  EXPECT_FALSE(sso_key_manager().HasPreProvisionedKeysForTesting());
 }
 }  // namespace net::device_bound_sessions

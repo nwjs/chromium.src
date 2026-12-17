@@ -57,9 +57,10 @@ class FrameNodeImpl
   // Construct a frame node associated with a `process_node`, a `page_node` and
   // optionally with a `parent_frame_node`. For the main frame of `page_node`
   // the `parent_frame_node` parameter should be nullptr. For <fencedframe>s,
-  // and MPArch aware <webview>s,  `outer_document_for_inner_frame_root` should
-  // be set to its outer document, nullptr otherwise. `render_frame_id` is the
-  // routing id of the frame (from RenderFrameHost::GetRoutingID).
+  // MPArch aware <webview>s and <persistentwidget>s,
+  // `outer_document_for_inner_frame_root` should be set to its outer document,
+  // nullptr otherwise. `render_frame_id` is the routing id of the frame (from
+  // RenderFrameHost::GetRoutingID).
   FrameNodeImpl(ProcessNodeImpl* process_node,
                 PageNodeImpl* page_node,
                 FrameNodeImpl* parent_frame_node,
@@ -123,8 +124,7 @@ class FrameNodeImpl
   bool HasFreezingOriginTrialOptOut() const override;
   ViewportIntersection GetViewportIntersection() const override;
   Visibility GetVisibility() const override;
-  bool IsIntersectingLargeArea() const override;
-  bool IsRendered() const override;
+  ViewportIntersectionArea GetViewportIntersectionArea() const override;
   bool IsImportant() const override;
   const RenderFrameHostProxy& GetRenderFrameHostProxy() const override;
   base::ByteSize GetResidentSetEstimate() const override;
@@ -163,11 +163,35 @@ class FrameNodeImpl
   void SetViewportIntersection(ViewportIntersection viewport_intersection);
   void SetInitialVisibility(Visibility visibility);
   void SetVisibility(Visibility visibility);
-  void SetIsRendered(bool is_rendered);
-  void SetIsIntersectingLargeArea(bool is_intersecting_large_area);
+  void SetViewportIntersectionArea(ViewportIntersectionArea area);
   void SetIsImportant(bool is_important);
   void SetResidentSetEstimate(base::ByteSize rss_estimate);
   void SetPrivateFootprintEstimate(base::ByteSize private_footprint_estimate);
+
+  // Updates the outer document of this inner frame root. This may only be
+  // called on a frame node that was created with a non-null
+  // `outer_document_for_inner_frame_root`. `outer_document` may be null, in
+  // which case this inner frame root is detached from any outer document, but
+  // is still not considered to be an outermost main frame. Notifies
+  // FrameNodeObserver::OnParentOrOuterDocumentChanged().
+  //
+  // A detached inner frame root keeps its last known viewport intersection and
+  // GetViewportIntersectionArea() state. When it is attached to a new outer
+  // document, it adopts that document's GetViewportIntersectionArea() state,
+  // and its viewport intersection is updated the next time
+  // SetViewportIntersection() is called.
+  //
+  // This is only expected to be used for the root of a <persistentwidget>
+  // inner frame tree, which can outlive or move between embedding documents.
+  // It is a CHECK failure to call this if blink::features::kPersistentWidgetAPI
+  // is disabled.
+  void SetOuterDocumentForInnerFrameRoot(FrameNodeImpl* outer_document);
+
+  // Returns true if this frame node is the root of an inner frame tree (e.g.
+  // an MPArch <webview> or a <persistentwidget>). This is constant over the
+  // lifetime of the frame node, even if the inner frame root's outer document
+  // changes or is cleared.
+  bool is_inner_frame_root() const;
 
   // Invoked when a navigation is committed in the frame.
   void OnNavigationCommitted(GURL url,
@@ -309,17 +333,42 @@ class FrameNodeImpl
   bool HasFrameNodeInDescendants(FrameNodeImpl* frame_node) const;
   bool HasFrameNodeInTree(FrameNodeImpl* frame_node) const;
 
+  // Updates the inherited `GetViewportIntersectionArea()` property of this
+  // frame.
+  void SetInheritedViewportIntersectionArea(ViewportIntersectionArea area);
 
-  // Updates the inherited `IsIntersectingLargeArea()` property of this frame.
-  void SetInheritedIsIntersectingLargeArea(bool is_intersecting_large_area);
+  // Sets `viewport_intersection_` and `viewport_intersection_area_`, notifying
+  // observers whenever the value returned by `GetViewportIntersection()` or
+  // `GetViewportIntersectionArea()` changes, and propagating
+  // `viewport_intersection_area_` changes to same-process child frames.
+  void SetViewportIntersectionAndArea(
+      ViewportIntersection viewport_intersection,
+      ViewportIntersectionArea viewport_intersection_area);
 
-  void SetIsIntersectingLargeAreaImpl(bool is_intersecting_large_area);
+  // Returns true if this frame is always fully intersecting with the viewport
+  // because it is an outermost main frame or embedder.
+  bool IsAlwaysIntersectingViewport() const;
+
+  // Returns true if viewport intersection / area updates are tracked for this
+  // frame. Otherwise returns false, possibly reporting a bad Mojo message.
+  bool CanSetViewportIntersection() const;
 
   mojo::Receiver<mojom::DocumentCoordinationUnit> receiver_{this};
 
   const raw_ptr<FrameNodeImpl, DanglingUntriaged> parent_frame_node_;
-  const raw_ptr<FrameNodeImpl, DanglingUntriaged>
+  // Not const because the outer document of a <persistentwidget> inner frame
+  // root can change. See SetOuterDocumentForInnerFrameRoot().
+  // TODO(crbug.com/537818859): Make this `const` again if <persistentwidget>
+  // no longer needs to change it.
+  // TODO(crbug.com/537818859): Remove DanglingUntriaged once inner frame roots
+  // are always detached from their outer document in OnBeforeLeavingGraph().
+  raw_ptr<FrameNodeImpl, DanglingUntriaged>
       outer_document_for_inner_frame_root_;
+  // See is_inner_frame_root(). This is only needed because
+  // `outer_document_for_inner_frame_root_` can become null. If that member is
+  // made `const` again, this can be removed and replaced with
+  // `outer_document_for_inner_frame_root_ != nullptr`.
+  const bool is_inner_frame_root_;
   const raw_ptr<PageNodeImpl, DanglingUntriaged> page_node_;
   const raw_ptr<ProcessNodeImpl, DanglingUntriaged> process_node_;
   // The routing id of the frame.
@@ -431,14 +480,15 @@ class FrameNodeImpl
 
   // Indicates the intersection between the frame and the viewport.
   //
-  // Note that calling `GetViewportIntersection()` will always returns
-  // ViewportIntersection::kIntersecting for the outermost main frame. This is
+  // Note that calling `GetViewportIntersection()` will always return
+  // `ViewportIntersection::kIntersecting` for the outermost main frame. This is
   // because it always occupies the entirety of the viewport, so there is no
   // point in tracking it.
-  ObservedProperty::NotifiesOnlyOnChanges<
-      ViewportIntersection,
-      &FrameNodeObserver::OnViewportIntersectionChanged>
-      viewport_intersection_{ViewportIntersection::kUnknown};
+  //
+  // Not using ObservedProperty here so `SetViewportIntersection()` can update
+  // `viewport_intersection_` alongside inherited `viewport_intersection_area_`
+  // before notifying observers.
+  ViewportIntersection viewport_intersection_ = ViewportIntersection::kUnknown;
 
   // Indicates if the frame is visible. This is maintained by the
   // FrameVisibilityDecorator.
@@ -448,17 +498,20 @@ class FrameNodeImpl
       TracedWrapper<Visibility>>
       visibility_;
 
-  // Indicates if this frame is rendered.
-  bool is_rendered_ = false;
+  // Indicates the area of the frame's intersection with the outermost
+  // viewport.
+  //
+  // Note that calling `GetViewportIntersectionArea()` returns
+  // `ViewportIntersectionArea::kLarge` for an outermost main frame, and clamps
+  // to `kUnknown` or `kSmallOrNone` if `GetViewportIntersection()` is not
+  // `kIntersecting`.
+  ViewportIntersectionArea viewport_intersection_area_ =
+      ViewportIntersectionArea::kUnknown;
 
-  // Indicates if this frame intersects with a large area of the viewport.
-  // Defaults to true when its value is unknown.
-  bool is_intersecting_large_area_ = true;
-
-  // Indicates that SetIsIntersectingLargeArea() was called for this frame. This
-  // is only called for local root frames and means this frame should not
+  // Indicates that `SetViewportIntersectionArea()` was called for this frame.
+  // This is only called for local root frames and means this frame should not
   // inherit the value of its parent.
-  bool has_is_intersecting_large_area_updates_ = false;
+  bool has_viewport_intersection_area_updates_ = false;
 
   ObservedProperty::
       NotifiesOnlyOnChanges<bool, &FrameNodeObserver::OnIsImportantChanged>

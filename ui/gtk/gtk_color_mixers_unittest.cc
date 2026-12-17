@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -159,6 +160,21 @@ TEST_F(GtkColorMixersTest, MatchingPaletteUsesGtkColors) {
   }
 }
 
+// Regression test for crbug.com/41486474: themes like Orchis give the window
+// a translucent background, which must not reach BlendForMinContrast() (it
+// DCHECKs on non-opaque backgrounds).
+TEST_F(GtkColorMixersTest, TranslucentWindowBackground) {
+  UseAdwaita(/*dark=*/false);
+  base::ScopedClosureRunner css = AddGlobalCssForTesting(
+      "window.background { background: rgba(246, 246, 246, 0.867); }");
+  ClearStyleColorCache();
+  auto provider = CreateProvider(ColorMode::kLight);
+  EXPECT_EQ(SkColorGetA(provider->GetColor(ui::kColorPrimaryBackground)),
+            SK_AlphaOPAQUE);
+  ExpectReadable(*provider, ui::kColorPrimaryForeground,
+                 ui::kColorPrimaryBackground);
+}
+
 // Regression test for crbug.com/571161438: focus rings and tab hover used
 // Chrome's baseline blue instead of the GTK accent color. The GTK mixer must
 // not clobber the Material colors generated from the accent.
@@ -181,6 +197,23 @@ TEST_F(GtkColorMixersTest, MaterialColorsFollowAccent) {
               primary.get(dark ? 80 : 40));
     EXPECT_EQ(provider->GetColor(ui::kColorFocusableBorderFocused),
               primary.get(dark ? 80 : 40));
+  }
+}
+
+// Regression test for crbug.com/40777195: the toggle track came from GTK's
+// toggle button background while the thumb kept its Material color, so in
+// Adwaita-dark the "on" thumb almost disappeared into the track.
+TEST_F(GtkColorMixersTest, ToggleButtonThumbVisibleOnTrack) {
+  for (bool dark : {false, true}) {
+    SCOPED_TRACE(dark ? "dark" : "light");
+    UseAdwaita(dark);
+    auto provider = CreateProvider(dark ? ColorMode::kDark : ColorMode::kLight);
+    const SkColor track = provider->GetColor(ui::kColorToggleButtonTrackOn);
+    const SkColor thumb = color_utils::GetResultingPaintColor(
+        provider->GetColor(ui::kColorToggleButtonThumbOn), track);
+    EXPECT_GE(color_utils::GetContrastRatio(thumb, track),
+              color_utils::kMinimumVisibleContrastRatio)
+        << ui::SkColorName(thumb) << " on " << ui::SkColorName(track);
   }
 }
 

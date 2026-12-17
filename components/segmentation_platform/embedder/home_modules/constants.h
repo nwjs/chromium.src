@@ -77,6 +77,14 @@ const char kHasThemeTipBottomSheetBeenShown[] =
     "has_theme_tip_bottom_sheet_been_shown";
 const char kThemeTipBottomSheetShownCount[] =
     "theme_tip_bottom_sheet_shown_count";
+const char kHasNtpThemePromoShownInOtherSurface[] =
+    "has_ntp_theme_promo_shown_in_other_surface";
+const char kNtpThemeIphShownCount[] = "ntp_theme_iph_shown_count";
+const char kIsEligibleToTipsOptIn[] = "is_eligible_to_tips_opt_in";
+const char kTipsNotificationsPromoShownCount[] =
+    "tips_notifications_promo_shown_count";
+inline constexpr char kFuseboxPromoShownCount[] = "fusebox_promo_shown_count";
+inline constexpr char kIsFuseboxEligible[] = "is_fusebox_eligible";
 
 const char kAuxiliarySearchAvailable[] = "auxiliary_search_available";
 
@@ -128,6 +136,8 @@ inline constexpr char kTabGroupSyncPromo[] = "TabGroupSyncPromo";
 inline constexpr char kQuickDeletePromo[] = "QuickDeletePromo";
 inline constexpr char kHistorySyncPromo[] = "HistorySyncPromo";
 inline constexpr char kNtpThemePromo[] = "NtpThemePromo";
+inline constexpr char kTipsNotificationsPromo[] = "TipsNotificationsPromo";
+inline constexpr char kFuseboxPromo[] = "FuseboxPromo";
 
 // General limits for emphemeral android modules.
 // This controls the display frequency limit for the general educational tip

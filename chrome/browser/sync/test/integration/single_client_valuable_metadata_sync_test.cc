@@ -5,7 +5,6 @@
 #include "base/test/protobuf_matchers.h"
 #include "chrome/browser/autofill/autofill_entity_data_manager_factory.h"
 #include "chrome/browser/sync/test/integration/fake_server_match_status_checker.h"
-#include "chrome/browser/sync/test/integration/sync_datatype_helper.h"
 #include "chrome/browser/sync/test/integration/sync_service_impl_harness.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
 #include "components/autofill/core/browser/data_manager/autofill_ai/entity_data_manager_test_util.h"
@@ -14,6 +13,8 @@
 #include "components/sync/base/features.h"
 #include "components/sync/protocol/autofill_valuable_metadata_specifics.pb.h"
 #include "components/sync/protocol/entity_data.h"
+#include "components/sync/protocol/sync_enums.pb.h"
+#include "components/sync/test/fake_server.h"
 #include "content/public/test/browser_test.h"
 #include "testing/gmock/include/gmock/gmock.h"
 
@@ -27,7 +28,6 @@ using autofill::test::GetVehicleEntityInstance;
 using autofill::test::GetVehicleEntityInstanceWithRandomGuid;
 using autofill::test::VehicleOptions;
 using base::test::EqualsProto;
-using sync_datatype_helper::test;
 using testing::ElementsAre;
 using testing::IsEmpty;
 using testing::UnorderedElementsAre;
@@ -67,8 +67,9 @@ class FakeServerValuableMetadataChecker
   using Matcher =
       testing::Matcher<std::vector<sync_pb::AutofillValuableMetadataSpecifics>>;
 
-  explicit FakeServerValuableMetadataChecker(const Matcher& matcher)
-      : matcher_(matcher) {}
+  FakeServerValuableMetadataChecker(fake_server::FakeServer* fake_server,
+                                    const Matcher& matcher)
+      : FakeServerMatchStatusChecker(fake_server), matcher_(matcher) {}
 
   bool IsExitConditionSatisfied(std::ostream* os) override {
     *os << "Waiting for server valuable metadata to match: ";
@@ -106,8 +107,7 @@ class SingleClientValuableMetadataSyncTest
   }
 
   EntityDataManager* GetEntityDataManager() {
-    return AutofillEntityDataManagerFactory::GetForProfile(
-        test()->GetProfile(0));
+    return AutofillEntityDataManagerFactory::GetForProfile(GetProfile(0));
   }
 
   base::span<const autofill::EntityInstance> GetEntityInstances() {
@@ -241,6 +241,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientValuableMetadataSyncTest,
   WaitForNumberOfEntityInstances(1, edm);
   EXPECT_TRUE(
       FakeServerValuableMetadataChecker(
+          GetFakeServer(),
           UnorderedElementsAre(EqualsProto(AsAutofillValuableMetadataSpecifics(
               vehicle.metadata(), sync_pb::AutofillValuableMetadataSpecifics::
                                       VEHICLE_REGISTRATION))))
@@ -264,6 +265,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientValuableMetadataSyncTest,
   WaitForNumberOfEntityInstances(1, edm);
   EXPECT_TRUE(
       FakeServerValuableMetadataChecker(
+          GetFakeServer(),
           UnorderedElementsAre(EqualsProto(AsAutofillValuableMetadataSpecifics(
               vehicle.metadata(), sync_pb::AutofillValuableMetadataSpecifics::
                                       VEHICLE_REGISTRATION))))
@@ -281,6 +283,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientValuableMetadataSyncTest,
   WaitForNumberOfEntityInstances(1, edm);
   EXPECT_TRUE(
       FakeServerValuableMetadataChecker(
+          GetFakeServer(),
           UnorderedElementsAre(EqualsProto(AsAutofillValuableMetadataSpecifics(
               updated_metadata, sync_pb::AutofillValuableMetadataSpecifics::
                                     VEHICLE_REGISTRATION))))
@@ -325,6 +328,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientValuableMetadataSyncTest,
 
   EXPECT_TRUE(
       FakeServerValuableMetadataChecker(
+          GetFakeServer(),
           UnorderedElementsAre(EqualsProto(AsAutofillValuableMetadataSpecifics(
               vehicle2_metadata, sync_pb::AutofillValuableMetadataSpecifics::
                                      VEHICLE_REGISTRATION))))
@@ -342,12 +346,14 @@ IN_PROC_BROWSER_TEST_P(SingleClientValuableMetadataSyncTest,
   edm->AddOrUpdateEntityInstance(local_vehicle);
   WaitForNumberOfEntityInstances(1, edm);
   EXPECT_THAT(GetMetadataEntries(), ElementsAre(local_vehicle.metadata()));
-  EXPECT_TRUE(FakeServerValuableMetadataChecker(IsEmpty()).Wait());
+  EXPECT_TRUE(
+      FakeServerValuableMetadataChecker(GetFakeServer(), IsEmpty()).Wait());
 
   base::Time last_used = base::Time::FromSecondsSinceUnixEpoch(500);
   edm->RecordEntityUsed(local_vehicle.guid(), last_used);
   WaitForNumberOfEntityInstances(1, edm);
-  EXPECT_TRUE(FakeServerValuableMetadataChecker(IsEmpty()).Wait());
+  EXPECT_TRUE(
+      FakeServerValuableMetadataChecker(GetFakeServer(), IsEmpty()).Wait());
 }
 
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -405,6 +411,10 @@ IN_PROC_BROWSER_TEST_P(SingleClientValuableMetadataSyncTest,
   ASSERT_EQ(1u, GetEntityInstances().size());
   ASSERT_THAT(GetMetadataEntries(), ElementsAre(vehicle.metadata()));
 
+  // Reject commits temporarily so the local usage update cannot overwrite the
+  // server entity before the conflicting remote update is downloaded.
+  GetFakeServer()->TriggerCommitError(sync_pb::SyncEnums::TRANSIENT_ERROR);
+
   // Simulate a local usage update.
   base::Time last_used = base::Time::FromSecondsSinceUnixEpoch(500);
   edm->RecordEntityUsed(vehicle.guid(), last_used);
@@ -419,10 +429,12 @@ IN_PROC_BROWSER_TEST_P(SingleClientValuableMetadataSyncTest,
       conflicting_metadata,
       sync_pb::AutofillValuableMetadataSpecifics::VEHICLE_REGISTRATION);
 
-  while (GetMetadataEntries().empty() ||
+  while (edm->HasPendingQueries() || GetMetadataEntries().empty() ||
          GetMetadataEntries()[0].use_count != conflicting_metadata.use_count) {
     EntityDataChangedWaiter(edm).Wait();
   }
+  GetFakeServer()->TriggerCommitError(sync_pb::SyncEnums::SUCCESS);
+
   // Check that server data wins.
   EXPECT_THAT(GetMetadataEntries(), ElementsAre(conflicting_metadata));
 }

@@ -90,11 +90,11 @@ public class SharedWebViewChromium {
                 (SharedWebViewContentsClientAdapter) awContents.getContentsClient();
     }
 
-    public void setAwContentsForTransfer(AwContents awContents) {
+    public void setAwContentsForTransfer(
+            AwContents awContents, SharedWebViewContentsClientAdapter contentsClientAdapter) {
         assert ThreadUtils.runningOnUiThread();
         mAwContents = awContents;
-        mContentsClientAdapter =
-                (SharedWebViewContentsClientAdapter) awContents.getContentsClient();
+        mContentsClientAdapter = contentsClientAdapter;
     }
 
     // Forbids later attempts to begin applying builder configuration on the WebView instance.
@@ -310,6 +310,20 @@ public class SharedWebViewChromium {
         }
 
         mAwContents.saveState(outState, maxSize, includeForwardState);
+    }
+
+    public byte[] serializeState(int maxSize, boolean includeForwardState) {
+        ThreadUtils.checkUiThread();
+        mStartupController.triggerAndWaitForChromiumStarted(
+                StartupCallSite.WEBVIEW_INSTANCE_SAVE_STATE);
+        return mAwContents.serializeState(maxSize, includeForwardState);
+    }
+
+    public boolean restoreState(byte[] state) {
+        ThreadUtils.checkUiThread();
+        mStartupController.triggerAndWaitForChromiumStarted(
+                StartupCallSite.WEBVIEW_INSTANCE_RESTORE_STATE);
+        return mAwContents.restoreState(state);
     }
 
     public List<String> addJavascriptInterfaces(

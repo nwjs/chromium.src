@@ -436,7 +436,8 @@ export enum YourSavedInfoDataCategory {
   IDENTITY_DOCS = 3,
   TRAVEL = 4,
   SHOPPING = 5,
-  COUNT = 6,
+  OFFERS_AND_LOYALTY_CARDS = 6,
+  COUNT = 7,
 }
 // LINT.ThenChange(/tools/metrics/histograms/metadata/autofill/enums.xml:YourSavedInfoDataCategory)
 
@@ -466,7 +467,8 @@ export enum YourSavedInfoDataChip {
   VEHICLES = 12,
   SHIPMENTS = 13,
   ORDERS = 14,
-  COUNT = 15,
+  OFFERS = 15,
+  COUNT = 16,
 }
 // LINT.ThenChange(/tools/metrics/histograms/metadata/autofill/enums.xml:YourSavedInfoDataChip)
 

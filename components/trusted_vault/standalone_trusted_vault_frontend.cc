@@ -30,6 +30,7 @@
 #include "components/trusted_vault/trusted_vault_access_token_fetcher_impl.h"
 #include "components/trusted_vault/trusted_vault_client.h"
 #include "components/trusted_vault/trusted_vault_connection_impl.h"
+#include "components/trusted_vault/trusted_vault_key_and_version.h"
 #include "google_apis/gaia/google_service_auth_error.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 
@@ -410,7 +411,8 @@ void StandaloneTrustedVaultFrontend::UnregisterClient(
 void StandaloneTrustedVaultFrontend::FetchKeys(
     const CoreAccountInfo& account_info,
     SecurityDomainId security_domain,
-    base::OnceCallback<void(const std::vector<std::vector<uint8_t>>&)> cb) {
+    base::OnceCallback<void(const std::vector<TrustedVaultKeyAndVersion>&)>
+        cb) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!backend_) {
     pending_tasks_.push_back(base::BindOnce(
@@ -545,18 +547,20 @@ void StandaloneTrustedVaultFrontend::Enroll(
 }
 
 void StandaloneTrustedVaultFrontend::ClearLocalDataForAccount(
-    const CoreAccountInfo& account_info) {
+    const CoreAccountInfo& account_info,
+    SecurityDomainId security_domain) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!backend_) {
     pending_tasks_.push_back(base::BindOnce(
         &StandaloneTrustedVaultFrontend::ClearLocalDataForAccount,
-        base::Unretained(this), account_info));
+        base::Unretained(this), account_info, security_domain));
     return;
   }
   backend_task_runner_->PostTask(
       FROM_HERE,
       base::BindOnce(&StandaloneTrustedVaultBackend::ClearLocalDataForAccount,
-                     base::Unretained(backend_.get()), account_info));
+                     base::Unretained(backend_.get()), account_info,
+                     security_domain));
 }
 
 void StandaloneTrustedVaultFrontend::InitializeBackendForTesting(
@@ -596,25 +600,6 @@ void StandaloneTrustedVaultFrontend::
       base::BindOnce(&StandaloneTrustedVaultBackend::
                          GetLastAddedRecoveryMethodPublicKeyForTesting,
                      base::Unretained(backend_.get())),
-      std::move(callback));
-}
-
-void StandaloneTrustedVaultFrontend::GetLastKeyVersionForTesting(
-    const GaiaId& gaia_id,
-    SecurityDomainId security_domain,
-    base::OnceCallback<void(int last_key_version)> callback) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!backend_) {
-    pending_tasks_.push_back(base::BindOnce(
-        &StandaloneTrustedVaultFrontend::GetLastKeyVersionForTesting,
-        base::Unretained(this), gaia_id, security_domain, std::move(callback)));
-    return;
-  }
-  backend_task_runner_->PostTaskAndReplyWithResult(
-      FROM_HERE,
-      base::BindOnce(
-          &StandaloneTrustedVaultBackend::GetLastKeyVersionForTesting,
-          base::Unretained(backend_.get()), gaia_id, security_domain),
       std::move(callback));
 }
 

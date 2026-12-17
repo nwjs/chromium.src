@@ -43,6 +43,7 @@
 #include "extensions/common/permissions/permissions_data.h"
 #include "extensions/common/user_script.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
+#include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "url/origin.h"
 
@@ -870,9 +871,7 @@ ExtensionFunction::ResponseAction WebViewInternalFindFunction::Run() {
   EXTENSION_FUNCTION_VALIDATE(params);
 
   // Convert the std::string search_text to string16.
-  std::u16string search_text;
-  base::UTF8ToUTF16(
-      params->search_text.c_str(), params->search_text.length(), &search_text);
+  std::u16string search_text = base::UTF8ToUTF16(params->search_text);
 
   // Set the find options to their default values.
   auto options = blink::mojom::FindOptions::New();

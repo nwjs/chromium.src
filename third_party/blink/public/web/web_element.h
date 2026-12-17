@@ -179,13 +179,13 @@ class BLINK_EXPORT WebElement : public WebNode {
   // Returns the owning shadow host for this element, if there is one.
   WebElement OwnerShadowHost() const;
 
-  // Returns an author ShadowRoot attached to this element, regardless
-  // of open or closed.  This returns null WebNode if this
-  // element has no ShadowRoot or has a UA ShadowRoot.
-  WebNode ShadowRoot() const;
+  // Returns an author ShadowRoot (open or closed) attached to this element, or
+  // a null WebNode if this element has no ShadowRoot or has a UA ShadowRoot.
+  WebNode OpenOrClosedShadowRoot() const;
 
-  // Returns the open shadow root or the closed shadow root.
-  WebNode OpenOrClosedShadowRoot();
+  // Returns the open ShadowRoot attached to this element, or a null WebNode if
+  // this element has no ShadowRoot or has a closed or UA ShadowRoot.
+  WebNode OpenShadowRoot() const;
 
   // Returns the bounds of the element relative to the RenderWidget (local root
   // frame + viewport transform in the main frame). The bounds have been
@@ -194,7 +194,8 @@ class BLINK_EXPORT WebElement : public WebNode {
   gfx::Rect BoundsInWidget() const;
 
   // Same as above but this method will clip the bounds based on any of the
-  // element's ancestor overflow or frame boxes.
+  // element's ancestor overflow or frame boxes. This function will also update
+  // the layout if required.
   gfx::Rect VisibleBoundsInWidget() const;
 
   // Returns the client rects of this Element relative to the RenderWidget
@@ -205,8 +206,14 @@ class BLINK_EXPORT WebElement : public WebNode {
 
   // Returns the image contents of this element or a null SkBitmap if there
   // isn't any. For <canvas> elements, returns a null SkBitmap if the canvas is
-  // not origin-clean.
+  // not origin-clean. For standalone SVG documents, updates the lifecycle
+  // and rasterizes the current document; returns an empty bitmap if the
+  // document cannot be rendered.
   SkBitmap ImageContents();
+
+  // Returns true if this element is a <canvas> element whose content is
+  // origin-clean.
+  bool IsCanvasOriginClean() const;
 
   // Returns a copy of original image data of this element or an empty vector
   // if there isn't any.

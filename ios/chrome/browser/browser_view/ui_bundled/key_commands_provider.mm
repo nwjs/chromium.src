@@ -33,6 +33,7 @@
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/public/commands/bookmarks_commands.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
+#import "ios/chrome/browser/shared/public/commands/download_list_commands.h"
 #import "ios/chrome/browser/shared/public/commands/find_in_page_commands.h"
 #import "ios/chrome/browser/shared/public/commands/omnibox_commands.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
@@ -40,6 +41,7 @@
 #import "ios/chrome/browser/shared/public/commands/reading_list_add_command.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/settings_commands.h"
+#import "ios/chrome/browser/shared/public/commands/voice_search_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
 #import "ios/chrome/browser/shared/ui/util/layout_guide_names.h"
@@ -193,15 +195,19 @@ using base::UserMetricsAction;
     }
     return canPerformForward;
   }
+  if (sel_isEqual(action, @selector(keyCommand_reload))) {
+    return self.tabsCount > 0 && self.navigationAgent->CanReload();
+  }
+  if (sel_isEqual(action, @selector(keyCommand_stop))) {
+    return self.tabsCount > 0 && self.navigationAgent->CanStopLoading();
+  }
   if (sel_isEqual(action, @selector(keyCommand_showHistory))) {
     return !_browser->GetProfile()->IsOffTheRecord() && self.tabsCount > 0;
   }
   if (sel_isEqual(action, @selector(keyCommand_openLocation)) ||
       sel_isEqual(action, @selector(keyCommand_closeTab)) ||
       sel_isEqual(action, @selector(keyCommand_showBookmarks)) ||
-      sel_isEqual(action, @selector(keyCommand_reload)) ||
       sel_isEqual(action, @selector(keyCommand_voiceSearch)) ||
-      sel_isEqual(action, @selector(keyCommand_stop)) ||
       sel_isEqual(action, @selector(keyCommand_showHelp)) ||
       sel_isEqual(action, @selector(keyCommand_showDownloads)) ||
       sel_isEqual(action, @selector(keyCommand_select1)) ||
@@ -469,7 +475,7 @@ using base::UserMetricsAction;
   [LayoutGuideCenterForBrowser(_browser.get())
       referenceView:nil
           underName:kVoiceSearchButtonGuide];
-  [_browserCoordinatorHandler startVoiceSearch];
+  [_voiceSearchHandler startVoiceSearch];
 }
 
 - (void)keyCommand_showSettings {
@@ -489,7 +495,7 @@ using base::UserMetricsAction;
 
 - (void)keyCommand_showDownloads {
   RecordAction(UserMetricsAction("MobileKeyCommandShowDownloads"));
-  [_browserCoordinatorHandler showDownloadsFolder];
+  [_downloadListHandler showDownloadList];
 }
 
 - (void)keyCommand_select1 {

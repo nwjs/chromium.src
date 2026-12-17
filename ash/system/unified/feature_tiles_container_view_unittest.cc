@@ -132,9 +132,7 @@ class FeatureTilesContainerViewTest : public AshTestBase,
 
   int GetVisibleCount() { return container()->GetVisibleFeatureTileCount(); }
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> pages() {
-    return container()->children();
-  }
+  views::View::Views pages() { return container()->children(); }
 
   // Fills the container with a number of `pages` given the max amount of
   // displayable primary tiles per page.

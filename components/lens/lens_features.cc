@@ -34,9 +34,6 @@ BASE_FEATURE(kLensOverlayTranslateButton, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensOverlayTranslateLanguages, base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kLensOverlayImageContextMenuActions,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kLensOverlayContextualSearchbox, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensOverlaySuggestionsMigration,
@@ -52,12 +49,6 @@ BASE_FEATURE(kLensOverlaySurvey, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kLensOverlaySidePanelOpenInNewTab,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kLensOverlayVisualSelectionUpdates,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kLensOverlayUpdatedClientContext,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
 BASE_FEATURE(kLensSearchSidePanelNewFeedback,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -70,6 +61,8 @@ BASE_FEATURE(kLensOverlayOmniboxEntryPoint, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kLensOverlayUploadChunking, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensBypassCompressionForC2pa, base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kLensDesktopImageUploadParams, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensOverlayRecontextualizeOnQuery,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -93,8 +86,6 @@ BASE_FEATURE(kLensSearchNotFoundOnPageToast,
 
 BASE_FEATURE(kLensSearchAimM3, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kLensSearchAimM3EnUs, base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE(kLensSearchAimM3UseAimEligibility,
-             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensSearchReinvocationAffordance,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -113,8 +104,6 @@ BASE_FEATURE(kLensAimSuggestionsGradientBackground,
 BASE_FEATURE(kLensVideoCitations, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensUpdatedFeedbackEntrypoint, base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kLensSidePanelUnification, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensOverlayNonBlockingPrivacyNotice,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -155,12 +144,7 @@ BASE_FEATURE(kLensRestrictAnnotatedPageContentToSameSiteFramesForNextQueries,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensWakeHiddenTabForPageContentExtraction,
-#if BUILDFLAG(IS_ANDROID)
-             base::FEATURE_ENABLED_BY_DEFAULT
-#else
-             base::FEATURE_DISABLED_BY_DEFAULT
-#endif
-);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensDeleteContextOnPageNavigation,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -187,6 +171,16 @@ const base::FeatureParam<int> kLensOverlayScreenshotRenderQuality{
     &kLensOverlay, "overlay-screenshot-render-quality", 90};
 const base::FeatureParam<int> kLensOverlayImageCompressionQuality{
     &kLensOverlay, "image-compression-quality", 40};
+const base::FeatureParam<int> kLensDesktopImageUploadJpegQuality{
+    &kLensDesktopImageUploadParams, "jpeg-quality", 70};
+const base::FeatureParam<int> kLensDesktopNtpImageUploadMaxArea{
+    &kLensDesktopImageUploadParams, "ntp-upload-max-area", 1000000};
+const base::FeatureParam<int> kLensDesktopImageUploadMaxArea{
+    &kLensDesktopImageUploadParams, "max-area", 1500000};
+const base::FeatureParam<int> kLensDesktopImageUploadMaxHeight{
+    &kLensDesktopImageUploadParams, "max-height", 1600};
+const base::FeatureParam<int> kLensDesktopImageUploadMaxWidth{
+    &kLensDesktopImageUploadParams, "max-width", 1600};
 const base::FeatureParam<bool> kLensOverlayUseTieredDownscaling{
     &kLensOverlay, "enable-tiered-downscaling", false};
 const base::FeatureParam<bool> kLensOverlaySendLatencyGen204{
@@ -321,18 +315,6 @@ const base::FeatureParam<bool> kLensOverlayEnableInFullscreen{
 constexpr base::FeatureParam<int> kLensOverlaySegmentationMaskCornerRadius{
     &kLensOverlay, "segmentation-mask-corner-radius", 12};
 
-constexpr base::FeatureParam<bool>
-    kLensOverlayImageContextMenuActionsEnableCopyAsImage{
-        &kLensOverlayImageContextMenuActions, "enable-copy-as-image", true};
-
-constexpr base::FeatureParam<bool>
-    kLensOverlayImageContextMenuActionsEnableSaveAsImage{
-        &kLensOverlayImageContextMenuActions, "enable-save-as-image", false};
-
-constexpr base::FeatureParam<int>
-    kLensOverlayImageContextMenuActionsTextReceivedTimeout{
-        &kLensOverlayImageContextMenuActions, "text-received-timeout", 2000};
-
 constexpr base::FeatureParam<bool> kEnableClusterInfoOptimization{
     &kLensOverlayLatencyOptimizations, "enable-cluster-info-optimization",
     true};
@@ -458,52 +440,6 @@ constexpr base::FeatureParam<base::TimeDelta> kSupportedLanguagesCacheTimeoutMs{
 constexpr base::FeatureParam<int> kRecentLanguagesAmount{
     &kLensOverlayTranslateLanguages, "recent-languages-amount", 5};
 
-
-constexpr base::FeatureParam<bool>
-    kLensOverlayVisualSelectionUpdatesEnableBorderGlow{
-        &kLensOverlayVisualSelectionUpdates, "enable-border-glow", true};
-
-constexpr base::FeatureParam<bool>
-    kLensOverlayVisualSelectionUpdatesEnableGradientRegionStroke{
-        &kLensOverlayVisualSelectionUpdates, "enable-gradient-region-stroke",
-        false};
-
-constexpr base::FeatureParam<bool>
-    kLensOverlayVisualSelectionUpdatesEnableWhiteRegionStroke{
-        &kLensOverlayVisualSelectionUpdates, "enable-white-region-stroke",
-        true};
-
-constexpr base::FeatureParam<bool>
-    kLensOverlayVisualSelectionUpdatesEnableRegionSelectedGlow{
-        &kLensOverlayVisualSelectionUpdates, "enable-region-selected-glow",
-        true};
-
-constexpr base::FeatureParam<bool>
-    kLensOverlayVisualSelectionUpdatesEnableGradientSuperG{
-        &kLensOverlayVisualSelectionUpdates, "enable-gradient-super-g", true};
-
-constexpr base::FeatureParam<bool>
-    kLensOverlayVisualSelectionUpdatesCsbThumbnail{
-        &kLensOverlayVisualSelectionUpdates, "enable-csb-thumbnail", true};
-
-constexpr base::FeatureParam<bool>
-    kLensOverlayVisualSelectionUpdatesEnableCsbMotionTweaks{
-        &kLensOverlayVisualSelectionUpdates, "enable-csb-motion-tweaks", true};
-
-constexpr base::FeatureParam<bool>
-    kLensOverlayVisualSelectionUpdatesThumbnailSizingTweaks{
-        &kLensOverlayVisualSelectionUpdates, "enable-thumbnail-sizing-tweaks",
-        true};
-
-constexpr base::FeatureParam<bool>
-    kLensOverlayVisualSelectionUpdatesHideCsbEllipsis{
-        &kLensOverlayVisualSelectionUpdates, "hide-csb-ellipsis", true};
-
-constexpr base::FeatureParam<bool>
-    kLensOverlayVisualSelectionUpdatesCloseButtonTweaks{
-        &kLensOverlayVisualSelectionUpdates, "enable-close-button-tweaks",
-        true};
-
 constexpr base::FeatureParam<std::string> kHomepageURLForLens{
     &kLensStandalone, "lens-homepage-url", "https://lens.google.com/v3/"};
 
@@ -593,9 +529,6 @@ const base::FeatureParam<LensAimSuggestionsType> kLensAimSuggestionsType(
 const base::FeatureParam<int> kLensOverlayNonBlockingPrivacyNoticeImpressionCap{
     &kLensOverlayNonBlockingPrivacyNotice, "impression-cap", 0};
 
-const base::FeatureParam<bool> kLensSidePanelUnificationAllowSignedOut{
-    &kLensSidePanelUnification, "allow-signed-out", true};
-
 std::string_view LensAimSuggestionModeToString(
     LensAimSuggestionsType type) {
   switch (type) {
@@ -672,6 +605,30 @@ std::string GetLensOverlayResultsSearchURL() {
 
 int GetLensOverlayImageCompressionQuality() {
   return kLensOverlayImageCompressionQuality.Get();
+}
+
+bool IsLensDesktopImageUploadParamsEnabled() {
+  return base::FeatureList::IsEnabled(kLensDesktopImageUploadParams);
+}
+
+int GetLensDesktopImageUploadJpegQuality() {
+  return kLensDesktopImageUploadJpegQuality.Get();
+}
+
+int GetLensDesktopNtpImageUploadMaxArea() {
+  return kLensDesktopNtpImageUploadMaxArea.Get();
+}
+
+int GetLensDesktopImageUploadMaxArea() {
+  return kLensDesktopImageUploadMaxArea.Get();
+}
+
+int GetLensDesktopImageUploadMaxHeight() {
+  return kLensDesktopImageUploadMaxHeight.Get();
+}
+
+int GetLensDesktopImageUploadMaxWidth() {
+  return kLensDesktopImageUploadMaxWidth.Get();
 }
 
 int GetLensOverlayScreenshotRenderQuality() {
@@ -931,31 +888,8 @@ bool IsLensOverlayTranslateButtonEnabled() {
   return base::FeatureList::IsEnabled(kLensOverlayTranslateButton);
 }
 
-bool IsLensOverlayCopyAsImageEnabled() {
-  return base::FeatureList::IsEnabled(kLensOverlayImageContextMenuActions) &&
-         kLensOverlayImageContextMenuActionsEnableCopyAsImage.Get();
-}
-
-bool IsLensOverlaySaveAsImageEnabled() {
-  return base::FeatureList::IsEnabled(kLensOverlayImageContextMenuActions) &&
-         kLensOverlayImageContextMenuActionsEnableSaveAsImage.Get();
-}
-
-int GetLensOverlayImageContextMenuActionsTextReceivedTimeout() {
-  return kLensOverlayImageContextMenuActionsTextReceivedTimeout.Get();
-}
-
 bool IsLensOverlaySidePanelOpenInNewTabEnabled() {
   return base::FeatureList::IsEnabled(kLensOverlaySidePanelOpenInNewTab);
-}
-
-bool IsLensSidePanelUnificationEnabled() {
-  return base::FeatureList::IsEnabled(kLensSidePanelUnification);
-}
-
-bool IsLensSidePanelUnificationAllowSignedOut() {
-  return IsLensSidePanelUnificationEnabled() &&
-         kLensSidePanelUnificationAllowSignedOut.Get();
 }
 
 bool IsLensOverlayClusterInfoOptimizationEnabled() {
@@ -1032,71 +966,12 @@ bool ShouldAutoFocusSearchbox() {
   return kAutoFocusSearchbox.Get();
 }
 
-bool IsLensOverlayVisualSelectionUpdatesEnabled() {
-  return base::FeatureList::IsEnabled(kLensOverlayVisualSelectionUpdates);
-}
-
-
-bool GetVisualSelectionUpdatesEnableBorderGlow() {
-  return IsLensOverlayVisualSelectionUpdatesEnabled() &&
-         kLensOverlayVisualSelectionUpdatesEnableBorderGlow.Get();
-}
-
-bool GetVisualSelectionUpdatesEnableGradientRegionStroke() {
-  return IsLensOverlayVisualSelectionUpdatesEnabled() &&
-         kLensOverlayVisualSelectionUpdatesEnableGradientRegionStroke.Get();
-}
-
-bool GetVisualSelectionUpdatesEnableWhiteRegionStroke() {
-  return IsLensOverlayVisualSelectionUpdatesEnabled() &&
-         kLensOverlayVisualSelectionUpdatesEnableWhiteRegionStroke.Get();
-}
-
-bool GetVisualSelectionUpdatesEnableRegionSelectedGlow() {
-  return IsLensOverlayVisualSelectionUpdatesEnabled() &&
-         kLensOverlayVisualSelectionUpdatesEnableRegionSelectedGlow.Get();
-}
-
-bool GetVisualSelectionUpdatesEnableGradientSuperG() {
-  return IsLensOverlayVisualSelectionUpdatesEnabled() &&
-         kLensOverlayVisualSelectionUpdatesEnableGradientSuperG.Get();
-}
-
-bool GetVisualSelectionUpdatesEnableCsbThumbnail() {
-  return IsLensOverlayVisualSelectionUpdatesEnabled() &&
-         kLensOverlayVisualSelectionUpdatesCsbThumbnail.Get();
-}
-
-bool GetVisualSelectionUpdatesEnableCsbMotionTweaks() {
-  return IsLensOverlayVisualSelectionUpdatesEnabled() &&
-         kLensOverlayVisualSelectionUpdatesEnableCsbMotionTweaks.Get();
-}
-
-bool GetVisualSelectionUpdatesEnableThumbnailSizingTweaks() {
-  return IsLensOverlayVisualSelectionUpdatesEnabled() &&
-         kLensOverlayVisualSelectionUpdatesThumbnailSizingTweaks.Get();
-}
-
-bool GetVisualSelectionUpdatesHideCsbEllipsis() {
-  return IsLensOverlayVisualSelectionUpdatesEnabled() &&
-         kLensOverlayVisualSelectionUpdatesHideCsbEllipsis.Get();
-}
-
-bool GetVisualSelectionUpdatesEnableCloseButtonTweaks() {
-  return IsLensOverlayVisualSelectionUpdatesEnabled() &&
-         kLensOverlayVisualSelectionUpdatesCloseButtonTweaks.Get();
-}
-
 bool UpdateViewportEachQueryEnabled() {
   return kUpdateViewportEachQuery.Get();
 }
 
 bool ShowContextualSearchboxZeroPrefixSuggest() {
   return kShowContextualSearchboxZeroPrefixSuggest.Get();
-}
-
-bool IsUpdatedClientContextEnabled() {
-  return base::FeatureList::IsEnabled(kLensOverlayUpdatedClientContext);
 }
 
 bool ShouldShowAimInSidePanel() {
@@ -1311,7 +1186,12 @@ bool IsLensOnlySendAaiExcludeRawAndDriveFilesEnabled() {
 }
 
 BASE_FEATURE(kLensComposeboxIdentityDelegation,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+#if BUILDFLAG(IS_IOS)
+             base::FEATURE_DISABLED_BY_DEFAULT
+#else
+             base::FEATURE_ENABLED_BY_DEFAULT
+#endif
+);
 
 constexpr base::FeatureParam<std::string>
     kLensComposeboxIdentityDelegationClusterInfoEndpointUrl{

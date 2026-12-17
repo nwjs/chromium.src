@@ -9,6 +9,7 @@
 
 #include "base/numerics/safe_conversions.h"
 #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+#include "third_party/blink/renderer/core/dom/slot_assignment_engine.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
@@ -302,9 +303,14 @@ IntersectionGeometry::RootAndTarget::RootAndTarget(
     const Node* root_node,
     const Element& target_element,
     bool has_target_margin,
-    bool has_scroll_margin)
-    : target(GetTargetLayoutObject(target_element)),
-      root(target ? GetRootLayoutObject(root_node) : nullptr) {
+    bool has_scroll_margin) {
+  if (root_node && root_node->GetDocument().GetFrame() !=
+                       target_element.GetDocument().GetFrame()) {
+    relationship = kInvalid;
+    return;
+  }
+  target = GetTargetLayoutObject(target_element);
+  root = target ? GetRootLayoutObject(root_node) : nullptr;
   ComputeRelationship(!root_node, has_target_margin, has_scroll_margin);
 }
 
@@ -323,8 +329,13 @@ const LayoutObject* IntersectionGeometry::GetTargetLayoutObject(
     return nullptr;
   }
   // If the target is inside a locked subtree, it isn't ever visible.
-  if (target->GetFrameView()->IsDisplayLocked() ||
-      DisplayLockUtilities::IsInLockedSubtreeCrossingFrames(target_element))
+  if (target->GetFrameView()->IsDisplayLockThrottled()) [[unlikely]] {
+    return nullptr;
+  }
+  CHECK(!target_element.GetDocument()
+             .GetSlotAssignmentEngine()
+             .HasPendingSlotAssignmentRecalc());
+  if (DisplayLockUtilities::IsInLockedSubtreeCrossingFrames(target_element))
       [[unlikely]] {
     return nullptr;
   }
@@ -396,14 +407,6 @@ void IntersectionGeometry::RootAndTarget::ComputeRelationship(
       // get populated.
       return;
     }
-  }
-
-  if (target->GetFrame() != root->GetFrame() && !root_is_implicit) {
-    // The case of different frame with implicit root has been covered by the
-    // previous condition.
-    // The target and the explicit root are required to be in the same frame.
-    relationship = kInvalid;
-    return;
   }
 
   bool has_intermediate_scrollers = false;

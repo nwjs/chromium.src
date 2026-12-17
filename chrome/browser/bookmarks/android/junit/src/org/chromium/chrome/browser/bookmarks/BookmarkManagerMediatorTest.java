@@ -953,6 +953,67 @@ public class BookmarkManagerMediatorTest {
     }
 
     @Test
+    public void testDrag_detachedViewHolderAndSwapGuards() {
+        mBookmarkUiPrefs.setBookmarkRowSortOrder(BookmarkRowSortOrder.MANUAL);
+        mDragReorderableRecyclerViewAdapter.registerType(
+                ViewType.SEARCH_BOX,
+                parent -> new View(parent.getContext()),
+                (model, view, key) -> {});
+        mDragReorderableRecyclerViewAdapter.registerDraggableType(
+                ViewType.IMPROVED_BOOKMARK_COMPACT,
+                parent -> new View(parent.getContext()),
+                (model, view, key) -> {},
+                (viewHolder, itemTouchHelper) -> {},
+                mMediator.getDraggabilityProvider());
+        mRecyclerView.setAdapter(mDragReorderableRecyclerViewAdapter);
+
+        finishLoading();
+        mMediator.openFolder(mFolderId1);
+        int spec = View.MeasureSpec.makeMeasureSpec(/* size= */ 500, View.MeasureSpec.EXACTLY);
+        mRecyclerView.measure(spec, spec);
+        mRecyclerView.layout(/* l= */ 0, /* t= */ 0, /* r= */ 500, /* b= */ 500);
+
+        RecyclerView.ViewHolder attachedHolder =
+                mRecyclerView.findViewHolderForAdapterPosition(/* position= */ 1);
+        assertNotNull(attachedHolder);
+        assertTrue(mDragTouchHandler.isActivelyDraggable(attachedHolder));
+
+        // A detached ViewHolder with a registered draggable viewType (bindingAdapterPosition ==
+        // NO_POSITION) must return false rather than throwing IndexOutOfBoundsException.
+        RecyclerView.ViewHolder detachedHolder =
+                mDragReorderableRecyclerViewAdapter.createViewHolder(
+                        mRecyclerView, ViewType.IMPROVED_BOOKMARK_COMPACT);
+        assertEquals(ViewType.IMPROVED_BOOKMARK_COMPACT, detachedHolder.getItemViewType());
+        assertEquals(RecyclerView.NO_POSITION, detachedHolder.getBindingAdapterPosition());
+        assertFalse(mDragTouchHandler.isActivelyDraggable(detachedHolder));
+        assertFalse(mDragTouchHandler.isPassivelyDraggable(detachedHolder));
+        mRecyclerView.setAdapter(/* adapter= */ null);
+
+        // Queued swap callbacks must be ignored when drag is disabled by sort order, in
+        // non-reorderable folders (reading list / root), or after entering search mode.
+        verify(mDragTouchHandler).addDragListener(mDragListenerArgumentCaptor.capture());
+
+        mBookmarkUiPrefs.setBookmarkRowSortOrder(BookmarkRowSortOrder.CHRONOLOGICAL);
+        mDragListenerArgumentCaptor.getValue().onSwap(/* targetIndex= */ 1);
+
+        mBookmarkUiPrefs.setBookmarkRowSortOrder(BookmarkRowSortOrder.MANUAL);
+        mMediator.openFolder(mReadingListFolderId);
+        mDragListenerArgumentCaptor.getValue().onSwap(/* targetIndex= */ 1);
+
+        mMediator.openFolder(mPartnerBookmarkFolderId);
+        mDragListenerArgumentCaptor.getValue().onSwap(/* targetIndex= */ 1);
+
+        mMediator.openFolder(mRootFolderId);
+        mDragListenerArgumentCaptor.getValue().onSwap(/* targetIndex= */ 1);
+
+        mMediator.openFolder(mFolderId1);
+        mMediator.search("query");
+        mDragListenerArgumentCaptor.getValue().onSwap(/* targetIndex= */ 1);
+
+        verify(mBookmarkModel, never()).reorderBookmarks(any(), any());
+    }
+
+    @Test
     public void testDrag_improvedBookmarks_whileFiltering() {
         mBookmarkUiPrefs.setBookmarkRowSortOrder(BookmarkRowSortOrder.MANUAL);
 
@@ -1476,6 +1537,62 @@ public class BookmarkManagerMediatorTest {
             }
         }
         assertTrue(found);
+    }
+
+    @Test
+    public void testCreateListMenuModelList_JavascriptBookmarklet() {
+        doReturn(true).when(mIncognitoUtilsNatives).getIncognitoModeEnabled(/* profile= */ any());
+        doReturn(true).when(mBookmarkOpener).isOpenInNewWindowSupported();
+        finishLoading();
+        mMediator.openFolder(mFolderId2);
+
+        BookmarkId jsBookmarkId = new BookmarkId(/* id= */ 99, BookmarkType.NORMAL);
+        BookmarkItem jsBookmarkItem =
+                new BookmarkItem(
+                        jsBookmarkId,
+                        "JS Bookmark",
+                        new GURL("javascript:void(0)"),
+                        /* isFolder= */ false,
+                        mFolderId2,
+                        /* isEditable= */ true,
+                        /* isManaged= */ false,
+                        /* dateAdded= */ 0,
+                        /* read= */ false,
+                        /* dateLastOpened= */ 0,
+                        /* isAccountBookmark= */ false);
+        doReturn(jsBookmarkItem).when(mBookmarkModel).getBookmarkById(jsBookmarkId);
+
+        BookmarkListEntry entry =
+                BookmarkListEntry.createBookmarkEntry(
+                        jsBookmarkItem, /* meta= */ null, BookmarkRowDisplayPref.COMPACT);
+        ModelList modelList = mMediator.createListMenuModelList(entry, Location.MIDDLE);
+
+        ListItem openInNewTab = null;
+        ListItem openInIncognito = null;
+        ListItem openInNewWindow = null;
+        ListItem edit = null;
+        ListItem copyLink = null;
+        for (ListItem item : modelList) {
+            int titleId = item.model.get(ListMenuItemProperties.TITLE_ID);
+            if (titleId == R.string.contextmenu_open_in_new_tab) openInNewTab = item;
+            if (titleId == R.string.contextmenu_open_in_incognito_tab) openInIncognito = item;
+            if (titleId == R.string.contextmenu_open_in_new_window) openInNewWindow = item;
+            if (titleId == R.string.bookmark_item_edit) edit = item;
+            if (titleId == R.string.bookmark_item_copy_link) copyLink = item;
+        }
+        assertNotNull(openInNewTab);
+        verifyBookmarkListMenuItem(
+                openInNewTab, R.string.contextmenu_open_in_new_tab, /* enabled= */ false);
+        assertNotNull(openInIncognito);
+        verifyBookmarkListMenuItem(
+                openInIncognito, R.string.contextmenu_open_in_incognito_tab, /* enabled= */ false);
+        assertNotNull(openInNewWindow);
+        verifyBookmarkListMenuItem(
+                openInNewWindow, R.string.contextmenu_open_in_new_window, /* enabled= */ false);
+        assertNotNull(edit);
+        verifyBookmarkListMenuItem(edit, R.string.bookmark_item_edit, /* enabled= */ true);
+        assertNotNull(copyLink);
+        verifyBookmarkListMenuItem(copyLink, R.string.bookmark_item_copy_link, /* enabled= */ true);
     }
 
     @Test

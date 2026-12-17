@@ -11,7 +11,6 @@
 #include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
 #include "base/check_op.h"
-#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/json/values_util.h"
 #include "base/lazy_instance.h"
@@ -212,18 +211,39 @@ bool isEnterpriseBlockDownloadDangerType(
 }
 // LINT.ThenChange(//components/browser_ui/util/android/java/src/org/chromium/components/browser_ui/util/DownloadUtils.java:isBlockedSensitiveDownload)
 
-ui::WindowAndroid* GetCurrentWindow() {
-  // Iterate through all tab models to find the active one.
-  for (const TabModel* model : TabModelList::models()) {
+ui::WindowAndroid* GetCurrentWindow(const Profile* profile) {
+  if (!profile) {
+    return nullptr;
+  }
+  // Iterate through all tab models for the profile to find the active one.
+  ui::WindowAndroid* window = nullptr;
+  TabModelList::ForEach(profile, [&window](TabModel* model) {
     if (!model->IsActiveModel()) {
-      continue;
+      return true;
     }
     content::WebContents* active_web_contents = model->GetActiveWebContents();
     if (active_web_contents) {
-      return active_web_contents->GetTopLevelNativeWindow();
+      window = active_web_contents->GetTopLevelNativeWindow();
+      if (window) {
+        return false;
+      }
     }
-  }
-  return nullptr;
+    return true;
+  });
+  return window;
+}
+
+bool HasMultipleLiveTabbedModels(const Profile* profile) {
+  int count = 0;
+  TabModelList::ForEach(profile, [&count](TabModel* model) {
+    if (model->GetTabModelType() == TabModel::TabModelType::kStandard &&
+        model->activity_type() == chrome::android::ActivityType::kTabbed &&
+        model->GetTabCount() > 0) {
+      return ++count < 2;
+    }
+    return true;
+  });
+  return count > 1;
 }
 
 }  // namespace
@@ -257,9 +277,9 @@ static void JNI_DownloadController_CancelDownload(
   }
 }
 
-static void JNI_DownloadController_DownloadUrl(
-    const std::string& url,
-    content::WebContents* web_contents) {
+// static
+void DownloadController::DownloadUrl(const std::string& url,
+                                     content::WebContents* web_contents) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 
   if (!web_contents) {
@@ -279,10 +299,10 @@ static void JNI_DownloadController_DownloadUrl(
   }
 }
 
-static void JNI_DownloadController_DownloadLocalFile(
-    const std::string& url,
-    const std::u16string& suggested_name,
-    content::WebContents* web_contents) {
+// static
+void DownloadController::DownloadLocalFile(const std::string& url,
+                                           const std::u16string& suggested_name,
+                                           content::WebContents* web_contents) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   if (!web_contents) {
     return;
@@ -321,6 +341,19 @@ static void JNI_DownloadController_DownloadLocalFile(
   download_manager->DownloadUrl(std::move(dl_params));
 }
 
+static void JNI_DownloadController_DownloadUrl(
+    const std::string& url,
+    content::WebContents* web_contents) {
+  DownloadController::DownloadUrl(url, web_contents);
+}
+
+static void JNI_DownloadController_DownloadLocalFile(
+    const std::string& url,
+    const std::u16string& suggested_name,
+    content::WebContents* web_contents) {
+  DownloadController::DownloadLocalFile(url, suggested_name, web_contents);
+}
+
 // static
 DownloadControllerBase* DownloadControllerBase::Get() {
   base::AutoLock lock(g_download_controller_lock_.Get());
@@ -344,16 +377,37 @@ void DownloadController::CloseTabIfEmpty(content::WebContents* web_contents,
     return;
   }
 
-  // If the download is dangerous, don't close the tab now. The dangerous
-  // infobar needs to be shown.
-  if (download && download->IsDangerous() &&
+  // Sensitive content warnings still use a tab-modal dialog
+  // (PolicyWarningDownloadDialog), which would be automatically dismissed if
+  // the tab were closed here. Other dangerous downloads use an app-modal
+  // dialog (DangerousDownloadDialog) or download message and can safely close
+  // the empty tab.
+  if (download &&
+      download->GetDangerType() ==
+          download::DOWNLOAD_DANGER_TYPE_SENSITIVE_CONTENT_WARNING &&
       (download->GetState() != DownloadItem::CANCELLED)) {
     return;
   }
 
+  TabAndroid* tab = TabAndroid::FromWebContents(web_contents);
   TabModel* tab_model = TabModelList::GetTabModelForWebContents(web_contents);
-  if (!tab_model || tab_model->GetTabCount() == 1) {
-    return;
+  if (!tab_model) {
+    // Allow closing if the tab is temporarily detached from its TabModel (e.g.
+    // while being reparented to a new window).
+    if (!tab) {
+      return;
+    }
+  } else if (tab_model->GetTabCount() == 1) {
+    // Don't close the last tab in the sole window unless the tab was
+    // specifically created to open a link in a new window.
+    bool is_new_window_link =
+        tab && tab->GetTabLaunchTypeAtCreation() ==
+                   static_cast<int>(
+                       TabModel::TabLaunchType::FROM_LINK_CREATING_NEW_WINDOW);
+    if (!is_new_window_link &&
+        !HasMultipleLiveTabbedModels(tab_model->GetProfile())) {
+      return;
+    }
   }
 
   if (!download) {
@@ -491,7 +545,7 @@ void DownloadController::OnDownloadUpdated(DownloadItem* item) {
     } else {
       // Don't show notification for a dangerous download, as user can resume
       // the download after browser crash through notification.
-      warning_shown = OnDangerousDownload(item);
+      warning_shown = ShowDangerousDownloadDialog(item);
     }
 
     if (warning_shown) {
@@ -559,24 +613,6 @@ bool DownloadController::ShowDangerousDownloadWarning(DownloadUIModel& model) {
   return false;
 }
 
-bool DownloadController::OnDangerousDownload(download::DownloadItem* item) {
-  // The chrome.downloads extension API uses the dangerous download prompt
-  // shared by all extensions platforms (see download_danger_dialog.cc).
-  if (item->GetDownloadSource() == download::DownloadSource::EXTENSION_API) {
-    return false;
-  }
-
-  ui::WindowAndroid* window_android =
-      GetWindowHelper(item, /*should_schedule_removal=*/true);
-
-  if (!dangerous_download_bridge_) {
-    dangerous_download_bridge_ =
-        std::make_unique<DangerousDownloadDialogBridge>();
-  }
-  dangerous_download_bridge_->Show(item, window_android);
-  return (window_android != nullptr);
-}
-
 bool DownloadController::OnSensitiveDownload(download::DownloadItem* item) {
   ui::WindowAndroid* window_android =
       GetWindowHelper(item, /*should_schedule_removal=*/true);
@@ -591,19 +627,19 @@ bool DownloadController::OnSensitiveDownload(download::DownloadItem* item) {
 
 bool DownloadController::ShowDangerousDownloadDialog(
     download::DownloadItem* item) {
+  // The chrome.downloads extension API uses the dangerous download prompt
+  // shared by all extensions platforms (see download_danger_dialog.cc).
   if (item->GetDownloadSource() == download::DownloadSource::EXTENSION_API) {
     return false;
   }
 
   // Check the current active window first (or if the originating tab is
   // inactive).
-  ui::WindowAndroid* window_android = GetCurrentWindow();
+  ui::WindowAndroid* window_android =
+      GetCurrentWindow(Profile::FromBrowserContext(
+          content::DownloadItemUtils::GetBrowserContext(item)));
   if (!window_android) {
     window_android = GetWindowHelper(item, /*should_schedule_removal=*/false);
-  }
-  if (!window_android && !base::FeatureList::IsEnabled(
-                             safe_browsing::kMaliciousApkDownloadCheck)) {
-    return false;
   }
 
   if (!dangerous_download_bridge_) {

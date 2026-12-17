@@ -10,6 +10,7 @@
 #include <string>
 #include <tuple>
 
+#include "base/i18n/language_tag.h"
 #include "base/i18n/message_formatter.h"
 #include "base/i18n/test/scoped_rtl_for_testing.h"
 #include "base/strings/strcat.h"
@@ -23,13 +24,16 @@
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state.h"
 #include "chrome/browser/ui/views/tabs/common/tab_group_style.h"
 #include "chrome/browser/ui/views/tabs/common/tab_group_unfocus_button.h"
+#include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
 #include "chrome/grit/generated_resources.h"
+#include "components/tab_groups/tab_group_color.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tab_groups/tab_group_visual_data.h"
 #include "components/tabs/public/mock_tab_group.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/l10n/test/scoped_application_locale.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
 #include "ui/events/test/event_generator.h"
 #include "ui/events/types/event_type.h"
@@ -39,6 +43,7 @@
 #include "ui/views/test/views_test_base.h"
 #include "ui/views/test/views_test_utils.h"
 #include "ui/views/widget/widget.h"
+#include "url/gurl.h"
 
 namespace {
 
@@ -712,6 +717,90 @@ TEST_F(TabGroupHeaderViewTest, HoverCardAccessibilityText_UnnamedGroup) {
   EXPECT_EQ(header->GetViewAccessibility().GetCachedName(), expected_acc_text);
 }
 
+// Tests that the list of tabs in the accessible name of an unnamed group is
+// joined with the unit list pattern of the current locale.
+TEST_F(TabGroupHeaderViewTest, HoverCardAccessibilityText_AcrossLocales) {
+  MockDelegate delegate;
+  tab_groups::TabGroupVisualData visual_data(
+      u"", tab_groups::TabGroupColorId::kRed, false);
+
+  auto header = std::make_unique<TabGroupHeaderView>(
+      delegate, TabStripOrientation::kVertical, nullptr, &visual_data);
+
+  tab_groups::TabGroupId group_id = tab_groups::TabGroupId::GenerateNew();
+  tabs::MockTabGroup mock_tab_group(nullptr, group_id, visual_data);
+
+  EXPECT_CALL(delegate, GetTabGroup())
+      .WillRepeatedly(testing::ReturnRef(mock_tab_group));
+
+  tabs::TabGroupData data;
+  data.visual_data = visual_data;
+  data.num_tabs_in_group = 2;
+
+  tabs::TabGroupTabData tab1;
+  tab1.title = u"Tab 1";
+  tab1.last_committed_url = GURL("https://google.com");
+  data.tab_data.push_back(tab1);
+
+  tabs::TabGroupTabData tab2;
+  tab2.title = u"Tab 2";
+  tab2.last_committed_url = GURL("https://google.com");
+  data.tab_data.push_back(tab2);
+
+  EXPECT_CALL(delegate, GetTabGroupData())
+      .WillRepeatedly(testing::ReturnRef(data));
+
+  {
+    const base::i18n::LanguageTag locale =
+        base::i18n::GetKnownLanguageTag("en-US");
+    ui::test::ScopedApplicationLocale scoped_app_locale(locale);
+    header->OnDataChanged(data);
+#if BUILDFLAG(IS_MAC)
+    EXPECT_EQ(header->GetViewAccessibility().GetCachedName(),
+              u" unnamed group - 2 Tabs, \u2022  Tab 1, \u2022  Tab 2 - "
+              u"Expanded");
+#else
+    EXPECT_EQ(header->GetViewAccessibility().GetCachedName(),
+              u" unnamed group - 2 tabs, \u2022  Tab 1, \u2022  Tab 2 - "
+              u"Expanded");
+#endif
+  }
+  {
+    const base::i18n::LanguageTag locale =
+        base::i18n::GetKnownLanguageTag("fr");
+    ui::test::ScopedApplicationLocale scoped_app_locale(locale);
+    header->OnDataChanged(data);
+    EXPECT_EQ(header->GetViewAccessibility().GetCachedName(),
+              u"Groupe sans nom \u00a0\u2013 2\u00a0onglets, \u2022  Tab 1 et "
+              u"\u2022  Tab 2\u00a0\u2013 D\u00e9velopp\u00e9");
+  }
+  {
+    const base::i18n::LanguageTag locale =
+        base::i18n::GetKnownLanguageTag("de");
+    ui::test::ScopedApplicationLocale scoped_app_locale(locale);
+    header->OnDataChanged(data);
+    EXPECT_EQ(header->GetViewAccessibility().GetCachedName(),
+              u" unbenannte Gruppe\u00a0\u2013 2 Tabs, \u2022  Tab 1 und "
+              u"\u2022  Tab 2\u00a0\u2013 Erweitert");
+  }
+  {
+    const base::i18n::LanguageTag locale =
+        base::i18n::GetKnownLanguageTag("ar");
+    ui::test::ScopedApplicationLocale scoped_app_locale(locale);
+    header->OnDataChanged(data);
+#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_ANDROID)
+    EXPECT_EQ(
+        header->GetViewAccessibility().GetCachedName(),
+        u"\u200Fمجموعة  بدون اسم - \u200Fعلامتا تبويب (2)، و\u2022  Tab 1، "
+        u"و\u2022  Tab 2 - \u200Fموسع");
+#else
+    EXPECT_EQ(header->GetViewAccessibility().GetCachedName(),
+              u"مجموعة  بدون اسم - علامتا تبويب (2)، و\u2022  Tab 1، "
+              u"و\u2022  Tab 2 - موسع");
+#endif
+  }
+}
+
 TEST_F(TabGroupHeaderViewTest, HoverCardAccessibilityText_LongTabTitleElided) {
   MockDelegate delegate;
   tab_groups::TabGroupVisualData visual_data(
@@ -857,8 +946,8 @@ TEST_F(TabGroupHeaderViewTest, HorizontalPreferredSize_NamedGroup) {
   header->OnDataChanged(data);
 
   const gfx::Size preferred_size = header->CalculatePreferredSize({});
-  EXPECT_EQ(preferred_size.height(), TabGroupStyle::GetEmptyChipSize());
-  EXPECT_GE(preferred_size.width(), TabGroupStyle::GetEmptyChipSize());
+  EXPECT_EQ(preferred_size.height(), TabGroupStyle::GetHeaderHeight());
+  EXPECT_GE(preferred_size.width(), TabGroupStyle::GetHeaderHeight());
 }
 
 TEST_F(TabGroupHeaderViewTest, HorizontalPreferredSize_UnnamedGroup) {
@@ -887,8 +976,8 @@ TEST_F(TabGroupHeaderViewTest, HorizontalPreferredSize_UnnamedGroup) {
   const gfx::Size preferred_size = header->CalculatePreferredSize({});
   // An unnamed group header should match legacy tab strip empty chip size
   // (20x20).
-  EXPECT_EQ(preferred_size, gfx::Size(TabGroupStyle::GetEmptyChipSize(),
-                                      TabGroupStyle::GetEmptyChipSize()));
+  EXPECT_EQ(preferred_size, gfx::Size(TabGroupStyle::GetHeaderHeight(),
+                                      TabGroupStyle::GetHeaderHeight()));
 }
 
 TEST_F(TabGroupHeaderViewTest, AnchorBounds_HorizontalWithParent) {
@@ -1059,22 +1148,26 @@ TEST_F(TabGroupHeaderViewTest, UnfocusButtonCollapsedState) {
       tabs::kVerticalTabStripCollapsedWidth -
       2 * GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
 
-  // Expanded width: shows text and no icon.
+  // Expanded width: shows text, no icon, and no tooltip.
   button->SetBounds(0, 0, collapsed_width + 20, 24);
   EXPECT_EQ(button->GetText(), expected_text);
+  EXPECT_TRUE(button->GetTooltipText().empty());
   EXPECT_FALSE(button->GetImageModel(views::Button::STATE_NORMAL).has_value());
   EXPECT_EQ(button->GetViewAccessibility().GetCachedName(), expected_ax_name);
 
-  // Collapsed width: clears text, shows icon, and preserves accessible name.
+  // Collapsed width: clears text, shows icon, sets tooltip, and preserves
+  // accessible name.
   button->SetBounds(0, 0, collapsed_width, 24);
   EXPECT_TRUE(button->GetText().empty());
+  EXPECT_EQ(button->GetTooltipText(), expected_text);
   ASSERT_TRUE(button->GetImageModel(views::Button::STATE_NORMAL).has_value());
   EXPECT_FALSE(button->GetImageModel(views::Button::STATE_NORMAL)->IsEmpty());
   EXPECT_EQ(button->GetViewAccessibility().GetCachedName(), expected_ax_name);
 
-  // Expanding again restores text and clears icon.
+  // Expanding again restores text, clears icon, and clears tooltip.
   button->SetBounds(0, 0, collapsed_width + 20, 24);
   EXPECT_EQ(button->GetText(), expected_text);
+  EXPECT_TRUE(button->GetTooltipText().empty());
   ASSERT_TRUE(button->GetImageModel(views::Button::STATE_NORMAL).has_value());
   EXPECT_TRUE(button->GetImageModel(views::Button::STATE_NORMAL)->IsEmpty());
   EXPECT_EQ(button->GetViewAccessibility().GetCachedName(), expected_ax_name);
@@ -1136,7 +1229,8 @@ TEST_F(TabGroupHeaderViewTest, FocusAnimationInsetsMatchRestingInsets) {
 
   header->SetFocusAnimationState({.progress = 1.0f});
   EXPECT_EQ(header->GetInteriorMargin(),
-            TabGroupStyle::GetInsetsForFocusedHeaderChip());
+            TabGroupStyle::GetHeaderInsets(TabStripOrientation::kHorizontal,
+                                           /*in_focused_state=*/true));
 
   header->SetFocusAnimationState({.progress = 0.0f});
   EXPECT_EQ(header->GetInteriorMargin(), unfocused_insets);
@@ -1144,8 +1238,8 @@ TEST_F(TabGroupHeaderViewTest, FocusAnimationInsetsMatchRestingInsets) {
   // Midway, each edge lies strictly between the two resting values (or equals
   // them when they coincide), so the insets really interpolate.
   header->SetFocusAnimationState({.progress = 0.5f});
-  const gfx::Insets focused_insets =
-      TabGroupStyle::GetInsetsForFocusedHeaderChip();
+  const gfx::Insets focused_insets = TabGroupStyle::GetHeaderInsets(
+      TabStripOrientation::kHorizontal, /*in_focused_state=*/true);
   const gfx::Insets mid_insets = header->GetInteriorMargin();
   const auto between = [](int value, int a, int b) {
     return value >= std::min(a, b) && value <= std::max(a, b) &&
@@ -1510,7 +1604,10 @@ TEST_F(TabGroupHeaderViewTest,
   EXPECT_CALL(delegate, IsGroupFocused()).WillRepeatedly(testing::Return(true));
 
   SetGroupTitleAndLayout(header, delegate, u"\U0001F60A");
-  EXPECT_EQ(TabGroupStyle::GetInsetsForFocusedHeaderChip().left() + 1,
+  EXPECT_EQ(TabGroupStyle::GetHeaderInsets(TabStripOrientation::kHorizontal,
+                                           /*in_focused_state=*/true)
+                    .left() +
+                1,
             header->title_label_for_testing()->x());
 }
 
@@ -1530,7 +1627,10 @@ TEST_F(TabGroupHeaderViewTest,
   EXPECT_CALL(delegate, IsGroupFocused()).WillRepeatedly(testing::Return(true));
 
   SetGroupTitleAndLayout(header, delegate, u"\U0001F60A");
-  EXPECT_EQ(TabGroupStyle::GetInsetsForFocusedHeaderChip().left() - 1,
+  EXPECT_EQ(TabGroupStyle::GetHeaderInsets(TabStripOrientation::kHorizontal,
+                                           /*in_focused_state=*/true)
+                    .left() -
+                1,
             header->title_label_for_testing()->x());
 }
 

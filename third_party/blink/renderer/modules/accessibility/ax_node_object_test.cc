@@ -57,6 +57,35 @@ TEST_F(AccessibilityTest, ColorValueSupportsCSSColorSyntax) {
   EXPECT_EQ(Color::FromRGBA(51, 102, 153, 128).Rgb(), ax_color->ColorValue());
 }
 
+TEST_F(AccessibilityTest, TextDecorationOnlyAppliedOnHover) {
+  ScopedCompositeHoverStyleForTest composite_hover_style(true);
+  SetBodyInnerHTML(R"HTML(
+      <style>
+        #source:hover { text-decoration: underline; }
+      </style>
+      <div style="text-decoration: overline">
+        <span id="source">Text</span>
+      </div>
+  )HTML");
+
+  const AXObject* ax_source = GetAXObjectByElementId("source");
+  ASSERT_NE(nullptr, ax_source);
+  const AXObject* ax_text = ax_source->FirstChildIncludingIgnored();
+  ASSERT_NE(nullptr, ax_text);
+  using ax::mojom::blink::TextDecorationStyle;
+  int32_t unused_text_style = 0;
+  TextDecorationStyle overline_style;
+  TextDecorationStyle unused_strikethrough_style;
+  TextDecorationStyle underline_style;
+  ax_text->GetTextStyleAndTextDecorationStyle(
+      &unused_text_style, &overline_style, &unused_strikethrough_style,
+      &underline_style);
+  // The underline that the <span> only applies once it is hovered isn't
+  // exposed until then.
+  EXPECT_EQ(TextDecorationStyle::kSolid, overline_style);
+  EXPECT_EQ(TextDecorationStyle::kNone, underline_style);
+}
+
 TEST_F(AccessibilityTest, TextOffsetInFormattingContextWithLayoutReplaced) {
   SetBodyInnerHTML(R"HTML(
       <p>
@@ -175,6 +204,45 @@ TEST_F(AccessibilityTest, NativeLabelNameStripsLeadingAndTrailingWhitespace) {
   const AXObject* internal = GetAXObjectByElementId("internal");
   EXPECT_EQ("ok go", internal->ComputedName());
   ExpectNativeLabelNameAndSourceText(internal, "ok go");
+}
+
+// An unplayable media element (here: no source, so networkState is
+// NETWORK_EMPTY) takes its name from the author like any other element,
+// instead of a hardcoded playback error string. It stays disabled.
+TEST_F(AccessibilityTest, UnplayableMediaElementNameComesFromAuthor) {
+  SetBodyInnerHTML(R"HTML(
+      <span id="label1">Label one</span>
+      <span id="label2">Label two</span>
+      <video id="labelledby" aria-labelledby="label1 label2"></video>
+      <video id="label" aria-label="Product demo" title="Hover text"></video>
+      <video id="title" title="Video title"></video>
+      <video id="bare"></video>
+      <a id="link" href="#"><video></video>Watch</a>)HTML");
+
+  const AXObject* labelledby = GetAXObjectByElementId("labelledby");
+  ASSERT_NE(nullptr, labelledby);
+  EXPECT_EQ(ax::mojom::Role::kVideo, labelledby->RoleValue());
+  EXPECT_EQ("Label one Label two", labelledby->ComputedName());
+  EXPECT_EQ(kRestrictionDisabled, labelledby->Restriction());
+
+  const AXObject* label = GetAXObjectByElementId("label");
+  ASSERT_NE(nullptr, label);
+  EXPECT_EQ("Product demo", label->ComputedName());
+
+  const AXObject* title = GetAXObjectByElementId("title");
+  ASSERT_NE(nullptr, title);
+  EXPECT_EQ("Video title", title->ComputedName());
+
+  const AXObject* bare = GetAXObjectByElementId("bare");
+  ASSERT_NE(nullptr, bare);
+  EXPECT_EQ("", bare->ComputedName());
+  EXPECT_EQ(kRestrictionDisabled, bare->Restriction());
+
+  // The media element's name must not leak into an ancestor whose name is
+  // computed from its contents.
+  const AXObject* link = GetAXObjectByElementId("link");
+  ASSERT_NE(nullptr, link);
+  EXPECT_EQ("Watch", link->ComputedName());
 }
 
 TEST_F(AccessibilityTest, NativeLabelNameStripsASCIIWhitespace) {

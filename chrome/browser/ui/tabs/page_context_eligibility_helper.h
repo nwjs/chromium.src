@@ -20,11 +20,6 @@ class Page;
 class WebContents;
 }  // namespace content
 
-namespace optimization_guide {
-class PageContextEligibilityObserver;
-class PageContextEligibility;
-}  // namespace optimization_guide
-
 namespace tabs {
 class TabInterface;
 
@@ -48,6 +43,12 @@ class PageContextEligibilityHelper : public tabs::ContentsObservingTabFeature {
   virtual optimization_guide::PageContextEligibilityStatus
   IsPageContextEligible() const;
 
+  // Returns the tab's most recent `kEligible` or `kNotEligible` result, which
+  // stays in place while a new page is `kUnknown` (for example during a
+  // reload). Returns `kUnknown` only if the tab has never resolved.
+  virtual optimization_guide::PageContextEligibilityStatus
+  GetLastKnownPageContextEligibility() const;
+
   using EligibilityChangeCallback = base::RepeatingCallback<void(
       optimization_guide::PageContextEligibilityStatus)>;
 
@@ -60,15 +61,18 @@ class PageContextEligibilityHelper : public tabs::ContentsObservingTabFeature {
  protected:
   // content::WebContentsObserver:
   void PrimaryPageChanged(content::Page& page) override;
+  void WasDiscarded() override;
 
   // tabs::ContentsObservingTabFeature:
   void OnDiscardContents(tabs::TabInterface* tab,
                          content::WebContents* old_contents,
                          content::WebContents* new_contents) override;
 
+  // Records `status` and notifies registered callbacks if it changed.
+  void NotifyEligibilityChanged(
+      optimization_guide::PageContextEligibilityStatus status);
+
  private:
-  void OnTabActivated(tabs::TabInterface* tab);
-  void OnTabDeactivated(tabs::TabInterface* tab);
   void OnWillDetach(tabs::TabInterface* tab,
                     tabs::TabInterface::DetachReason reason);
   void OnEligibilityChanged(
@@ -77,18 +81,18 @@ class PageContextEligibilityHelper : public tabs::ContentsObservingTabFeature {
 
   void CreateObserver(content::WebContents* contents);
   void ResetObserverAndNotifyUnknown();
-  void NotifyEligibilityChanged(
-      optimization_guide::PageContextEligibilityStatus status);
 
   base::RepeatingCallbackList<void(
       optimization_guide::PageContextEligibilityStatus)>
       callbacks_;
 
-  std::vector<base::CallbackListSubscription> tab_subscriptions_;
+  base::CallbackListSubscription will_detach_subscription_;
 
   std::unique_ptr<optimization_guide::PageContextEligibilityObserver> observer_;
 
   optimization_guide::PageContextEligibilityStatus last_eligibility_ =
+      optimization_guide::PageContextEligibilityStatus::kUnknown;
+  optimization_guide::PageContextEligibilityStatus last_known_eligibility_ =
       optimization_guide::PageContextEligibilityStatus::kUnknown;
 
   ui::ScopedUnownedUserData<PageContextEligibilityHelper>

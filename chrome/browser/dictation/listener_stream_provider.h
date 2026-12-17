@@ -15,6 +15,7 @@
 #include "chrome/browser/dictation/dictation_context.h"
 #include "chrome/browser/dictation/dictation_multiplexer.h"
 #include "chrome/browser/dictation/stream_provider.h"
+#include "extensions/common/extension_id.h"
 
 namespace content {
 class BrowserContext;
@@ -29,15 +30,16 @@ class Target;
 // dictation private extension API.
 class ListenerStreamProvider : public StreamProvider {
  public:
-  explicit ListenerStreamProvider(content::BrowserContext* browser_context,
-                                  StreamProviderDelegate& delegate);
+  ListenerStreamProvider(content::BrowserContext* browser_context,
+                         StreamProviderDelegate& delegate);
   ~ListenerStreamProvider() override;
 
   ListenerStreamProvider(const ListenerStreamProvider&) = delete;
   ListenerStreamProvider& operator=(const ListenerStreamProvider&) = delete;
 
   // StreamProvider:
-  void BindToTargetAndConnect(std::unique_ptr<Target> target) override;
+  void BindToTargetAndConnect(Target& target) override;
+  void DetachTarget() override;
   void Stop(DictationStreamEndTrigger trigger) override;
   void OnTranscriptionUpdated(const std::string& data, bool is_final) override;
   void OnStreamStateChanged(StreamState state,
@@ -62,15 +64,21 @@ class ListenerStreamProvider : public StreamProvider {
   void ForwardSelectedTextToTarget(const DictationContext& context);
   void OnPendingInsertionsComplete();
   void RecordExitMetric(DictationStreamEndTrigger trigger);
+  // Records whether a stream that started transcribing committed text. Only
+  // the first call per stream records; no-op if the stream never transcribed.
+  void RecordTextOutcome(bool committed);
 
   // Owns this
   const base::raw_ref<StreamProviderDelegate> delegate_;
-  std::unique_ptr<Target> target_;
+  raw_ptr<Target> target_ = nullptr;
   raw_ptr<content::BrowserContext> browser_context_;
 
   bool needs_end_stream_ = false;
   bool has_recorded_exit_status_ = false;
+  bool has_started_transcribing_ = false;
+  bool has_recorded_text_outcome_ = false;
   DictationMultiplexer::StreamId stream_id_;
+  extensions::ExtensionId target_extension_id_;
   std::string latest_transcription_;
   StreamState state_ = StreamState::kInitializing;
 

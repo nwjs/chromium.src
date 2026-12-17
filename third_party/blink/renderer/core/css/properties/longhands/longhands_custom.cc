@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "base/memory/values_equivalent.h"
+#include "base/no_destructor.h"
 #include "base/numerics/clamped_math.h"
 #include "third_party/blink/public/strings/grit/blink_strings.h"
 #include "third_party/blink/renderer/core/animation/css/css_animation_data.h"
@@ -101,7 +102,6 @@
 #include "third_party/blink/renderer/platform/text/platform_locale.h"
 #include "third_party/blink/renderer/platform/text/quotes_data.h"
 #include "third_party/blink/renderer/platform/wtf/leak_annotations.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/thread_specific.h"
 
@@ -480,9 +480,9 @@ const CSSValue* AnimationDelay::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* AnimationDelay::InitialValue() const {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(ThreadSpecific<Persistent<const CSSValue>>,
-                                  thread_specific_value, ());
-  Persistent<const CSSValue>& value = *thread_specific_value;
+  static base::NoDestructor<ThreadSpecific<Persistent<const CSSValue>>>
+      thread_specific_value;
+  Persistent<const CSSValue>& value = **thread_specific_value;
   if (!value) [[unlikely]] {
     value = ComputedStyleUtils::ValueForAnimationDelay(
         CSSTimingData::InitialDelayStart());
@@ -581,9 +581,9 @@ const CSSValue* AnimationIterationCount::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* AnimationIterationCount::InitialValue() const {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(ThreadSpecific<Persistent<const CSSValue>>,
-                                  thread_specific_value, ());
-  Persistent<const CSSValue>& value = *thread_specific_value;
+  static base::NoDestructor<ThreadSpecific<Persistent<const CSSValue>>>
+      thread_specific_value;
+  Persistent<const CSSValue>& value = **thread_specific_value;
   if (!value) [[unlikely]] {
     value = CSSNumericLiteralValue::Create(
         CSSAnimationData::InitialIterationCount(),
@@ -1399,10 +1399,10 @@ const CSSValue* BackgroundRepeat::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* BackgroundRepeat::InitialValue() const {
-  DEFINE_STATIC_LOCAL(const Persistent<CSSValue>, value,
-                      (MakeGarbageCollected<CSSRepeatStyleValue>(
-                          CSSIdentifierValue::Create(CSSValueID::kRepeat))));
-  return value;
+  static const base::NoDestructor<Persistent<CSSValue>> value(
+      MakeGarbageCollected<CSSRepeatStyleValue>(
+          CSSIdentifierValue::Create(CSSValueID::kRepeat)));
+  return *value;
 }
 
 const CSSValue* BaselineSource::CSSValueFromComputedStyleInternal(
@@ -1633,10 +1633,9 @@ const CSSValue* BorderImageOutset::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* BorderImageOutset::InitialValue() const {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(
-      ThreadSpecific<Persistent<const CSSQuadValue>>, thread_specific_value,
-      ());
-  Persistent<const CSSQuadValue>& value = *thread_specific_value;
+  static base::NoDestructor<ThreadSpecific<Persistent<const CSSQuadValue>>>
+      thread_specific_value;
+  Persistent<const CSSQuadValue>& value = **thread_specific_value;
   if (!value) [[unlikely]] {
     value = MakeGarbageCollected<CSSQuadValue>(
         CSSNumericLiteralValue::Create(0,
@@ -1663,10 +1662,9 @@ const CSSValue* BorderImageRepeat::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* BorderImageRepeat::InitialValue() const {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(
-      ThreadSpecific<Persistent<const CSSValuePair>>, thread_specific_value,
-      ());
-  Persistent<const CSSValuePair>& value = *thread_specific_value;
+  static base::NoDestructor<ThreadSpecific<Persistent<const CSSValuePair>>>
+      thread_specific_value;
+  Persistent<const CSSValuePair>& value = **thread_specific_value;
   if (!value) [[unlikely]] {
     value = MakeGarbageCollected<CSSValuePair>(
         CSSIdentifierValue::Create(CSSValueID::kStretch),
@@ -1695,11 +1693,11 @@ const CSSValue* BorderImageSlice::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* BorderImageSlice::InitialValue() const {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(
-      ThreadSpecific<Persistent<const cssvalue::CSSBorderImageSliceValue>>,
-      thread_specific_value, ());
+  static base::NoDestructor<
+      ThreadSpecific<Persistent<const cssvalue::CSSBorderImageSliceValue>>>
+      thread_specific_value;
   Persistent<const cssvalue::CSSBorderImageSliceValue>& value =
-      *thread_specific_value;
+      **thread_specific_value;
   if (!value) [[unlikely]] {
     value = MakeGarbageCollected<cssvalue::CSSBorderImageSliceValue>(
         MakeGarbageCollected<CSSQuadValue>(
@@ -1751,10 +1749,9 @@ const CSSValue* BorderImageWidth::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* BorderImageWidth::InitialValue() const {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(
-      ThreadSpecific<Persistent<const CSSQuadValue>>, thread_specific_value,
-      ());
-  Persistent<const CSSQuadValue>& value = *thread_specific_value;
+  static base::NoDestructor<ThreadSpecific<Persistent<const CSSQuadValue>>>
+      thread_specific_value;
+  Persistent<const CSSQuadValue>& value = **thread_specific_value;
   if (!value) [[unlikely]] {
     value = MakeGarbageCollected<CSSQuadValue>(
         CSSNumericLiteralValue::Create(1,
@@ -2081,6 +2078,15 @@ const CSSValue* ConsumeBasicShapeAndGeometryBox(
   return shape;
 }
 
+const CSSValue& StripDefaultBox(const CSSValue& value, CSSValueID default_box) {
+  if (const auto* pair = DynamicTo<CSSValuePair>(value);
+      pair &&
+      To<CSSIdentifierValue>(pair->Second()).GetValueID() == default_box) {
+    return pair->First();
+  }
+  return value;
+}
+
 }  // namespace
 
 const CSSValue* BorderShape::ParseSingleValue(
@@ -2108,12 +2114,12 @@ const CSSValue* BorderShape::ParseSingleValue(
   // circle() border-box circle() padding-box.
   if (!inner || (outer->IsBaseValuePair() && inner->IsBaseValuePair() &&
                  base::ValuesEquivalent(inner, outer))) {
-    return outer;
+    return &StripDefaultBox(*outer, CSSValueID::kHalfBorderBox);
   }
 
   CSSValueList* list = CSSValueList::CreateSpaceSeparated();
-  list->Append(*outer);
-  list->Append(*inner);
+  list->Append(StripDefaultBox(*outer, CSSValueID::kBorderBox));
+  list->Append(StripDefaultBox(*inner, CSSValueID::kPaddingBox));
   return list;
 }
 
@@ -2125,47 +2131,29 @@ const CSSValue* BorderShape::CSSValueFromComputedStyleInternal(
   if (!style.HasBorderShape()) {
     return CSSIdentifierValue::Create(CSSValueID::kNone);
   }
-  const StyleBorderShape& border_shape = *style.BorderShape();
-
-  const CSSValue* outer = nullptr;
-  const CSSValue* inner = nullptr;
-  bool is_single_shape = !border_shape.HasSeparateInnerShape();
-
-  // Outer shape and coord box
-  CSSValue* outer_shape = ValueForBasicShape(style, border_shape.OuterShape());
-  GeometryBox outer_box = border_shape.OuterBox();
-  // For single-shape border-shape, half-border-box is the default and should
-  // be omitted from serialization
-  bool should_omit_outer_box =
-      (is_single_shape && outer_box == GeometryBox::kHalfBorderBox) ||
-      (!is_single_shape && outer_box == GeometryBox::kBorderBox);
-  if (!should_omit_outer_box) {
-    CSSValue* outer_box_value = CSSIdentifierValue::Create(outer_box);
-    outer = MakeGarbageCollected<CSSValuePair>(
-        outer_shape, outer_box_value, CSSValuePair::kKeepIdenticalValues);
-  } else {
-    outer = outer_shape;
-  }
-
-  // Inner shape and coord box
-  if (!is_single_shape) {
-    CSSValue* inner_shape =
-        ValueForBasicShape(style, border_shape.InnerShape());
-    GeometryBox inner_box = border_shape.InnerBox();
-    if (inner_box != GeometryBox::kPaddingBox) {
-      CSSValue* inner_box_value = CSSIdentifierValue::Create(inner_box);
-      inner = MakeGarbageCollected<CSSValuePair>(
-          inner_shape, inner_box_value, CSSValuePair::kKeepIdenticalValues);
-    } else {
-      inner = inner_shape;
+  auto to_css_value = [&style](const BasicShape& shape,
+                               GeometryBox geometry_box,
+                               GeometryBox default_box) -> const CSSValue* {
+    const CSSValue* css_shape = ValueForBasicShape(style, shape);
+    if (geometry_box == default_box) {
+      return css_shape;
     }
-  } else {
-    return outer;
+    return MakeGarbageCollected<CSSValuePair>(
+        css_shape, CSSIdentifierValue::Create(geometry_box),
+        CSSValuePair::kKeepIdenticalValues);
+  };
+
+  const StyleBorderShape& border_shape = *style.BorderShape();
+  if (!border_shape.HasSeparateInnerShape()) {
+    return to_css_value(border_shape.OuterShape(), border_shape.OuterBox(),
+                        GeometryBox::kHalfBorderBox);
   }
 
   CSSValueList* list = CSSValueList::CreateSpaceSeparated();
-  list->Append(*outer);
-  list->Append(*inner);
+  list->Append(*to_css_value(border_shape.OuterShape(), border_shape.OuterBox(),
+                             GeometryBox::kBorderBox));
+  list->Append(*to_css_value(border_shape.InnerShape(), border_shape.InnerBox(),
+                             GeometryBox::kPaddingBox));
   return list;
 }
 
@@ -4395,6 +4383,10 @@ const CSSValue* FlexBasis::ParseSingleValue(
           CSSValueID::kStretch>(stream.Peek().Id())) {
     return css_parsing_utils::ConsumeIdent(stream);
   }
+  if (RuntimeEnabledFeatures::CssSizeShrinkContentEnabled() &&
+      stream.Peek().Id() == CSSValueID::kShrinkContent) {
+    return css_parsing_utils::ConsumeIdent(stream);
+  }
 
   return css_parsing_utils::ConsumeLengthOrPercent(
       stream, context, local_context,
@@ -4670,7 +4662,6 @@ const CSSValue* FontSizeAdjust::ParseSingleValue(
     CSSParserTokenStream& stream,
     const CSSParserContext& context,
     CSSParserLocalContext& local_context) const {
-  DCHECK(RuntimeEnabledFeatures::CSSFontSizeAdjustEnabled());
   return css_parsing_utils::ConsumeFontSizeAdjust(stream, context,
                                                   local_context);
 }
@@ -4968,7 +4959,6 @@ const CSSValue* FontLanguageOverride::ParseSingleValue(
     CSSParserTokenStream& stream,
     const CSSParserContext& context,
     CSSParserLocalContext& local_context) const {
-  DCHECK(RuntimeEnabledFeatures::FontLanguageOverrideEnabled());
   return css_parsing_utils::ConsumeFontLanguageOverride(stream, context);
 }
 
@@ -4977,7 +4967,6 @@ const CSSValue* FontLanguageOverride::CSSValueFromComputedStyleInternal(
     const LayoutObject*,
     bool,
     CSSValuePhase) const {
-  DCHECK(RuntimeEnabledFeatures::FontLanguageOverrideEnabled());
   return ComputedStyleUtils::ValueForFontLanguageOverride(style);
 }
 
@@ -7707,13 +7696,36 @@ const CSSValue* OffsetRotate::CSSValueFromComputedStyleInternal(
   return list;
 }
 
+const CSSValue* Opacity::ParseSingleValue(
+    CSSParserTokenStream& stream,
+    const CSSParserContext& context,
+    CSSParserLocalContext& local_context) const {
+  if (RuntimeEnabledFeatures::CSSCustomHighlightExtensionsEnabled() &&
+      stream.Peek().Id() == CSSValueID::kAuto) {
+    return css_parsing_utils::ConsumeIdent(stream);
+  }
+  return css_parsing_utils::ConsumeAlphaValue(stream, context, local_context);
+}
+
 const CSSValue* Opacity::CSSValueFromComputedStyleInternal(
     const ComputedStyle& style,
     const LayoutObject*,
     bool allow_visited_style,
     CSSValuePhase value_phase) const {
+  if (style.OpacityIsAuto()) {
+    return CSSIdentifierValue::Create(CSSValueID::kAuto);
+  }
   return CSSNumericLiteralValue::Create(style.Opacity(),
                                         CSSPrimitiveValue::UnitType::kNumber);
+}
+
+void Opacity::ApplyInherit(StyleResolverState& state) const {
+  auto& builder = state.StyleBuilder();
+  builder.SetOpacity(state.ParentStyle()->Opacity());
+  builder.SetOpacityIsAuto(state.IsForHighlight() &&
+                           state.ParentStyle()->OpacityIsAuto());
+  builder.CopyAnimatedSourceFrom(CSSPropertyID::kOpacity, state.ParentStyle(),
+                                 /*has_untracked_dependencies=*/false);
 }
 
 const CSSValue* Order::CSSValueFromComputedStyleInternal(
@@ -8339,11 +8351,11 @@ const CSSValue* ViewTransitionName::ParseSingleValue(
   }
   if (stream.Peek().Id() == CSSValueID::kAuto) {
     return RuntimeEnabledFeatures::CSSViewTransitionAutoNameEnabled()
-               ? css_parsing_utils::ConsumeIdent(stream)
+               ? css_parsing_utils::ConsumeScopedKeywordValue(stream)
                : nullptr;
   }
   if (stream.Peek().Id() == CSSValueID::kMatchElement) {
-    return css_parsing_utils::ConsumeIdent(stream);
+    return css_parsing_utils::ConsumeScopedKeywordValue(stream);
   }
   return css_parsing_utils::ConsumeCustomIdent(stream, context, local_context);
 }
@@ -8405,9 +8417,11 @@ const CSSValue* ViewTransitionGroup::ParseSingleValue(
     const CSSParserContext& context,
     CSSParserLocalContext& local_context) const {
   auto id = stream.Peek().Id();
-  if (id == CSSValueID::kNormal || id == CSSValueID::kNearest ||
-      id == CSSValueID::kContain) {
+  if (id == CSSValueID::kNormal) {
     return css_parsing_utils::ConsumeIdent(stream);
+  }
+  if (id == CSSValueID::kNearest || id == CSSValueID::kContain) {
+    return css_parsing_utils::ConsumeScopedKeywordValue(stream);
   }
   return css_parsing_utils::ConsumeCustomIdent(stream, context, local_context);
 }
@@ -9548,20 +9562,8 @@ const CSSValue* ShapeOutside::ParseSingleValue(
   CSSValueList* list = CSSValueList::CreateSpaceSeparated();
   CSSValue* box_value = css_parsing_utils::ConsumeShapeBox(stream);
 
-  const bool allow_path_shape =
-      RuntimeEnabledFeatures::CSSShapeOutsidePathAndShapeSupportEnabled();
-  const bool allow_rect_xywh =
-      RuntimeEnabledFeatures::CSSShapeOutsideRectAndXywhSupportEnabled();
-  CSSValue* shape_value = css_parsing_utils::ConsumeBasicShape(
-      stream, context, local_context,
-      allow_path_shape ? css_parsing_utils::AllowPathValue::kAllow
-                       : css_parsing_utils::AllowPathValue::kForbid,
-      allow_path_shape ? css_parsing_utils::AllowShapeValue::kAllow
-                       : css_parsing_utils::AllowShapeValue::kForbid,
-      allow_rect_xywh ? css_parsing_utils::AllowBasicShapeRectValue::kAllow
-                      : css_parsing_utils::AllowBasicShapeRectValue::kForbid,
-      allow_rect_xywh ? css_parsing_utils::AllowBasicShapeXYWHValue::kAllow
-                      : css_parsing_utils::AllowBasicShapeXYWHValue::kForbid);
+  CSSValue* shape_value =
+      css_parsing_utils::ConsumeBasicShape(stream, context, local_context);
 
   if (shape_value) {
     list->Append(*shape_value);
@@ -10846,9 +10848,9 @@ const CSSValue* TransitionDelay::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* TransitionDelay::InitialValue() const {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(ThreadSpecific<Persistent<const CSSValue>>,
-                                  thread_specific_value, ());
-  Persistent<const CSSValue>& value = *thread_specific_value;
+  static base::NoDestructor<ThreadSpecific<Persistent<const CSSValue>>>
+      thread_specific_value;
+  Persistent<const CSSValue>& value = **thread_specific_value;
   if (!value) [[unlikely]] {
     value = ComputedStyleUtils::ValueForAnimationDelay(
         CSSTimingData::InitialDelayStart());
@@ -10880,9 +10882,9 @@ const CSSValue* TransitionDuration::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* TransitionDuration::InitialValue() const {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(ThreadSpecific<Persistent<const CSSValue>>,
-                                  thread_specific_value, ());
-  Persistent<const CSSValue>& value = *thread_specific_value;
+  static base::NoDestructor<ThreadSpecific<Persistent<const CSSValue>>>
+      thread_specific_value;
+  Persistent<const CSSValue>& value = **thread_specific_value;
   if (!value) [[unlikely]] {
     value = CSSNumericLiteralValue::Create(
         CSSTransitionData::InitialDuration().value(),
@@ -11938,10 +11940,10 @@ const CSSValue* MaskRepeat::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* MaskRepeat::InitialValue() const {
-  DEFINE_STATIC_LOCAL(const Persistent<CSSValue>, value,
-                      (MakeGarbageCollected<CSSRepeatStyleValue>(
-                          CSSIdentifierValue::Create(CSSValueID::kRepeat))));
-  return value;
+  static const base::NoDestructor<Persistent<CSSValue>> value(
+      MakeGarbageCollected<CSSRepeatStyleValue>(
+          CSSIdentifierValue::Create(CSSValueID::kRepeat)));
+  return *value;
 }
 
 const CSSValue* MaskSize::CSSValueFromComputedStyleInternal(
@@ -12802,11 +12804,11 @@ void WillChange::ApplyValue(StyleResolverState& state,
     return;
   }
 
-  static CSSBitset transform_properties({CSSPropertyID::kTransform,
-                                         CSSPropertyID::kPerspective,
-                                         CSSPropertyID::kTransformStyle});
+  static constexpr CSSBitset kTransformProperties(
+      {CSSPropertyID::kTransform, CSSPropertyID::kPerspective,
+       CSSPropertyID::kTransformStyle});
 
-  static CSSBitset any_transform_properties(
+  static constexpr CSSBitset kAnyTransformProperties(
       {CSSPropertyID::kTransform, CSSPropertyID::kPerspective,
        CSSPropertyID::kTransformStyle, CSSPropertyID::kTranslate,
        CSSPropertyID::kScale, CSSPropertyID::kRotate,
@@ -12825,10 +12827,10 @@ void WillChange::ApplyValue(StyleResolverState& state,
 
   auto process_longhand = [&](CSSPropertyID id) {
     resolved_longhand_ids.Set(id);
-    if (transform_properties.Has(id)) {
+    if (kTransformProperties.Has(id)) {
       has_transform_property = true;
     }
-    if (any_transform_properties.Has(id)) {
+    if (kAnyTransformProperties.Has(id)) {
       has_any_transform_property = true;
     }
   };

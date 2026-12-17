@@ -36,6 +36,7 @@
 #include <tuple>
 
 #include "base/memory/values_equivalent.h"
+#include "base/no_destructor.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_computed_effect_timing.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_timeline_range_offset.h"
@@ -102,8 +103,10 @@
 #include "third_party/blink/renderer/core/style/scoped_css_name.h"
 #include "third_party/blink/renderer/core/style/style_base_data.h"
 #include "third_party/blink/renderer/core/style/style_timeline_scope.h"
+#include "third_party/blink/renderer/core/style/style_trigger_attachment.h"
 #include "third_party/blink/renderer/core/style_property_shorthand.h"
 #include "third_party/blink/renderer/platform/animation/timing_function.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/stable_sort.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/instrumentation/histogram.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
@@ -482,7 +485,7 @@ StringKeyframeVector ProcessKeyframesRule(
   for (wtf_size_t i = 0; i < keyframes.size(); i++) {
     keyframes[i]->SetIndex(i);
   }
-  std::stable_sort(keyframes.begin(), keyframes.end(), &Keyframe::LessThan);
+  StableSort(keyframes, &Keyframe::LessThan);
   return keyframes;
 }
 
@@ -1067,19 +1070,19 @@ Vector<const CSSProperty*> PropertiesForTransitionAll(
 
 const StylePropertyShorthand& PropertiesForTransitionAllDiscrete(
     const ExecutionContext* execution_context) {
-  DEFINE_STATIC_LOCAL(Vector<const CSSProperty*>, properties,
-                      (PropertiesForTransitionAll(true, execution_context)));
-  DEFINE_STATIC_LOCAL(StylePropertyShorthand, property_shorthand,
-                      (CSSPropertyID::kInvalid, properties));
+  static base::NoDestructor<Vector<const CSSProperty*>> properties(
+      PropertiesForTransitionAll(true, execution_context));
+  static StylePropertyShorthand property_shorthand(CSSPropertyID::kInvalid,
+                                                   *properties);
   return property_shorthand;
 }
 
 const StylePropertyShorthand& PropertiesForTransitionAllNormal(
     const ExecutionContext* execution_context) {
-  DEFINE_STATIC_LOCAL(Vector<const CSSProperty*>, properties,
-                      (PropertiesForTransitionAll(false, execution_context)));
-  DEFINE_STATIC_LOCAL(StylePropertyShorthand, property_shorthand,
-                      (CSSPropertyID::kInvalid, properties));
+  static base::NoDestructor<Vector<const CSSProperty*>> properties(
+      PropertiesForTransitionAll(false, execution_context));
+  static StylePropertyShorthand property_shorthand(CSSPropertyID::kInvalid,
+                                                   *properties);
   return property_shorthand;
 }
 
@@ -2160,7 +2163,8 @@ void CSSAnimations::CalculateAnimationUpdate(
             existing_animation->specified_timing != specified_timing ||
             is_paused != was_paused || logical_property_mapping_change ||
             timeline != existing_animation->Timeline() || range_changed ||
-            trigger_attachments != existing_trigger_attachments) {
+            !TriggerAttachmentsEqual(trigger_attachments,
+                                     existing_trigger_attachments)) {
           DCHECK(!is_animation_style_change);
 
           CSSAnimationProxy animation_proxy(timeline, trigger_attachments,
@@ -2322,35 +2326,41 @@ bool BackdropFilterMayChange(const AnimationEffect& effect,
 }
 
 void UpdateAnimationFlagsForEffect(const AnimationEffect& effect,
+                                   const CascadeFilter& filter,
                                    ComputedStyleBuilder& builder) {
-  if (effect.Affects(PropertyHandle(GetCSSPropertyOpacity())))
+  auto affects = [&](const CSSProperty& property) {
+    return filter.Accepts(property) && effect.Affects(PropertyHandle(property));
+  };
+  if (affects(GetCSSPropertyOpacity()))
     builder.SetHasCurrentOpacityAnimation(true);
-  if (effect.Affects(PropertyHandle(GetCSSPropertyTransform())))
+  if (affects(GetCSSPropertyTransform()))
     builder.SetHasCurrentTransformAnimation(true);
-  if (effect.Affects(PropertyHandle(GetCSSPropertyRotate())))
+  if (affects(GetCSSPropertyRotate()))
     builder.SetHasCurrentRotateAnimation(true);
-  if (effect.Affects(PropertyHandle(GetCSSPropertyScale())))
+  if (affects(GetCSSPropertyScale()))
     builder.SetHasCurrentScaleAnimation(true);
-  if (effect.Affects(PropertyHandle(GetCSSPropertyTranslate())))
+  if (affects(GetCSSPropertyTranslate()))
     builder.SetHasCurrentTranslateAnimation(true);
-  if (effect.Affects(PropertyHandle(GetCSSPropertyFilter())))
+  if (affects(GetCSSPropertyFilter()))
     builder.SetHasCurrentFilterAnimation(true);
-  if (effect.Affects(PropertyHandle(GetCSSPropertyBackdropFilter()))) {
+  if (affects(GetCSSPropertyBackdropFilter())) {
     builder.SetHasCurrentBackdropFilterAnimation(true);
     if (BackdropFilterMayChange(effect, builder)) {
       builder.SetHasCurrentDynamicBackdropFilterAnimation(true);
     }
   }
-  if (effect.Affects(PropertyHandle(GetCSSPropertyClipPath()))) {
+  if (affects(GetCSSPropertyClipPath())) {
     builder.SetHasCurrentClipPathAnimation(true);
   }
-  if (AffectsBackgroundColor(effect))
+  if (filter.Accepts(GetCSSPropertyBackgroundColor()) &&
+      AffectsBackgroundColor(effect))
     builder.SetHasCurrentBackgroundColorAnimation(true);
 }
 
 // Called for animations that are newly created or updated.
 void UpdateAnimationFlagsForInertEffect(
     const InertEffect& effect,
+    const CascadeFilter& filter,
     ComputedStyleBuilder& builder,
     std::optional<size_t> animation_index = std::nullopt) {
   bool has_triggers = RuntimeEnabledFeatures::AnimationTriggerEnabled() &&
@@ -2363,11 +2373,12 @@ void UpdateAnimationFlagsForInertEffect(
     return;
   }
 
-  UpdateAnimationFlagsForEffect(effect, builder);
+  UpdateAnimationFlagsForEffect(effect, filter, builder);
 }
 
 // Called for existing animations that are not modified in this update.
 void UpdateAnimationFlagsForAnimation(const Animation& animation,
+                                      const CascadeFilter& filter,
                                       ComputedStyleBuilder& builder) {
   const AnimationEffect& effect = *animation.effect();
 
@@ -2380,7 +2391,7 @@ void UpdateAnimationFlagsForAnimation(const Animation& animation,
     return;
   }
 
-  UpdateAnimationFlagsForEffect(effect, builder);
+  UpdateAnimationFlagsForEffect(effect, filter, builder);
 }
 
 // Records this element as the source of tracked properties animated on it.
@@ -2412,16 +2423,19 @@ void UpdateAnimatedSources(const CSSAnimationUpdate& update,
 void CSSAnimations::UpdateAnimationFlags(Element& animating_element,
                                          CSSAnimationUpdate& update,
                                          ComputedStyleBuilder& builder) {
+  const CascadeFilter filter = animating_element.GetCascadeFilter();
   for (const auto& new_animation : update.NewAnimations()) {
-    UpdateAnimationFlagsForInertEffect(*new_animation.effect, builder,
+    UpdateAnimationFlagsForInertEffect(*new_animation.effect, filter, builder,
                                        new_animation.name_index);
   }
 
-  for (const auto& updated_animation : update.AnimationsWithUpdates())
-    UpdateAnimationFlagsForInertEffect(*updated_animation.effect, builder);
+  for (const auto& updated_animation : update.AnimationsWithUpdates()) {
+    UpdateAnimationFlagsForInertEffect(*updated_animation.effect, filter,
+                                       builder);
+  }
 
   for (const auto& entry : update.NewTransitions())
-    UpdateAnimationFlagsForInertEffect(*entry.value->effect, builder);
+    UpdateAnimationFlagsForInertEffect(*entry.value->effect, filter, builder);
 
   if (auto* element_animations = animating_element.GetElementAnimations()) {
     HeapHashSet<Member<const Animation>> cancelled_transitions =
@@ -2437,14 +2451,14 @@ void CSSAnimations::UpdateAnimationFlags(Element& animating_element,
 
     for (auto& entry : element_animations->Animations()) {
       if (!is_suppressed(*entry.key))
-        UpdateAnimationFlagsForAnimation(*entry.key, builder);
+        UpdateAnimationFlagsForAnimation(*entry.key, filter, builder);
     }
 
     for (auto& entry : element_animations->GetWorkletAnimations()) {
       // TODO(majidvp): we should check the effect's phase before updating the
       // style once the timing of effect is ready to use.
       // https://crbug.com/814851.
-      UpdateAnimationFlagsForEffect(*entry->GetEffect(), builder);
+      UpdateAnimationFlagsForEffect(*entry->GetEffect(), filter, builder);
     }
 
     EffectStack& effect_stack = element_animations->GetEffectStack();
@@ -2487,6 +2501,8 @@ void CSSAnimations::UpdateAnimationFlags(Element& animating_element,
   }
 
   if (RuntimeEnabledFeatures::TrackAnimatedSourcesEnabled()) {
+    // TODO(freedebreuil): Investigate whether filter should be passed in here
+    // as well.
     UpdateAnimatedSources(update, animating_element, builder);
   }
 }
@@ -2662,8 +2678,12 @@ void CSSAnimations::MaybeApplyPendingUpdate(Element* element) {
     if (RunningTransition* running = transitions_.Take(property)) {
       Animation* animation = running->animation;
       // Transition must be downgraded
-      if (auto* effect = DynamicTo<KeyframeEffect>(animation->effect()))
+      if (auto* effect = DynamicTo<KeyframeEffect>(animation->effect())) {
         effect->DowngradeToNormal();
+      }
+      if (!animation->Inactive() && animation->TimelineInternal()) {
+        animation->TimelineInternal()->ScheduleServiceOnNextFrame();
+      }
     }
   }
 
@@ -2814,10 +2834,21 @@ void CSSAnimations::CalculateTransitionUpdateForPropertyHandle(
               *running_transition->to)) {
         return;
       }
-      state.update.CancelTransition(property);
-      DCHECK(!state.animating_element.GetElementAnimations() ||
-             !state.animating_element.GetElementAnimations()
-                  ->IsAnimationStyleChange());
+      if (running_transition->animation->CalculateAnimationPlayState() ==
+          V8AnimationPlayState::Enum::kFinished) {
+        // The previous transition has already completed (it may still be in
+        // `active_transitions` awaiting removal in `MaybeApplyPendingUpdate()`
+        // or awaiting an animation frame after an on-demand timing update).
+        // Finish it rather than canceling it, and do not treat it as an
+        // interrupted running transition.
+        state.update.FinishTransition(property);
+        running_transition = nullptr;
+      } else {
+        state.update.CancelTransition(property);
+        DCHECK(!state.animating_element.GetElementAnimations() ||
+               !state.animating_element.GetElementAnimations()
+                    ->IsAnimationStyleChange());
+      }
     }
   }
 
@@ -2897,7 +2928,7 @@ void CSSAnimations::CalculateTransitionUpdateForPropertyHandle(
     const Document& document = state.animating_element.GetDocument();
     const CSSValue* start_css_value =
         AnimationUtils::KeyframeValueFromComputedStyle(
-            property, state.old_style, document,
+            property, before_change_style, document,
             state.animating_element.GetLayoutObject());
     const CSSValue* end_css_value =
         AnimationUtils::KeyframeValueFromComputedStyle(
@@ -3274,10 +3305,15 @@ void CSSAnimations::CalculateTransitionUpdate(
   if (active_transitions) {
     for (const auto& entry : *active_transitions) {
       const PropertyHandle& property = entry.key;
-      if (!any_transition_had_transition_all && !animation_style_recalc &&
-          !listed_properties.Contains(property)) {
+      Animation* animation = entry.value->animation;
+      if (animation->CalculateAnimationPlayState() ==
+          V8AnimationPlayState::Enum::kFinished) {
+        update.FinishTransition(property);
+      } else if (!any_transition_had_transition_all &&
+                 !animation_style_recalc &&
+                 !listed_properties.Contains(property)) {
         update.CancelTransition(property);
-      } else if (entry.value->animation->Inactive()) {
+      } else if (animation->Inactive()) {
         update.FinishTransition(property);
       }
     }
@@ -3545,13 +3581,45 @@ void CSSAnimations::Cancel(const Document& document) {
   CHECK(!style_engine.InApplyAnimationUpdate());
 
   for (const auto& running_animation : running_animations_) {
-    running_animation->animation->cancel();
-    running_animation->animation->Update(kTimingUpdateOnDemand);
+    Animation* animation = running_animation->animation;
+    // If a CSS animation with no active fill (e.g., animating `display` on an
+    // element whose base style is `display: none`) has already reached the
+    // finished state, avoid canceling it so it remains finished and any
+    // pending finish notification or `animationend` event can complete.
+    // TODO(crbug.com/386304676): Investigate the edge case where a finished
+    // CSS animation with a forwards fill (`IsInEffect()`) is canceled before
+    // its finished promise has resolved (e.g. during an on-demand style update
+    // under `ScriptForbiddenScope`).
+    if (animation->CalculateAnimationPlayState() ==
+            V8AnimationPlayState::Enum::kFinished &&
+        (!animation->effect() || !animation->effect()->IsInEffect())) {
+      if (!animation->Inactive() && animation->TimelineInternal()) {
+        animation->TimelineInternal()->ScheduleServiceOnNextFrame();
+      }
+      continue;
+    }
+    animation->cancel();
+    animation->Update(kTimingUpdateOnDemand);
   }
 
   for (const auto& entry : transitions_) {
-    entry.value->animation->cancel();
-    entry.value->animation->Update(kTimingUpdateOnDemand);
+    Animation* animation = entry.value->animation;
+    if (animation->CalculateAnimationPlayState() ==
+        V8AnimationPlayState::Enum::kFinished) {
+      // A transition that has already reached its end (either finished on the
+      // animation frame and still awaiting removal in
+      // `MaybeApplyPendingUpdate()`, or advanced to the after phase during an
+      // on-demand timing update) has completed and must not be canceled.
+      if (auto* effect = DynamicTo<KeyframeEffect>(animation->effect())) {
+        effect->DowngradeToNormal();
+      }
+      if (!animation->Inactive() && animation->TimelineInternal()) {
+        animation->TimelineInternal()->ScheduleServiceOnNextFrame();
+      }
+    } else {
+      animation->cancel();
+      animation->Update(kTimingUpdateOnDemand);
+    }
   }
 
   for (auto [attaching_timeline, deferred_timeline] :
@@ -3625,6 +3693,38 @@ bool IsLineHeightPropertyHandle(const PropertyHandle& property) {
 
 bool IsZoomPropertyHandle(const PropertyHandle& property) {
   return property == PropertyHandle(GetCSSPropertyZoom());
+}
+
+bool IsHighPriorityPropertyHandle(const PropertyHandle& property) {
+  if (property.IsCSSCustomProperty()) {
+    return false;
+  }
+  const CSSProperty& css_property = property.GetCSSProperty();
+  if (!IsHighPriority(css_property.PropertyID())) {
+    return false;
+  }
+  // Font-affecting properties are handled separately (only invalidating base
+  // style when font-relative units are present).
+  if (css_property.AffectsFont()) {
+    return false;
+  }
+  switch (css_property.PropertyID()) {
+    // Handled separately in CanReuseBaseComputedStyle() behind its feature
+    // flag.
+    case CSSPropertyID::kZoom:
+    // Color resolves currentcolor at used-value time, except when accent-color
+    // depends on currentcolor (handled separately via
+    // IsAnimatingColorProperty()).
+    case CSSPropertyID::kColor:
+    case CSSPropertyID::kInternalVisitedColor:
+      return false;
+    default:
+      return true;
+  }
+}
+
+bool IsColorPropertyHandle(const PropertyHandle& property) {
+  return property == PropertyHandle(GetCSSPropertyColor());
 }
 
 bool IsDisplayPropertyHandle(const PropertyHandle& property) {
@@ -3708,8 +3808,23 @@ void CSSAnimations::CalculateTransitionActiveInterpolations(
       active_interpolations_for_transitions);
 }
 
+CSSAnimations::AnimationEventDelegate::AnimationEventDelegate(
+    Element* animation_target,
+    const AtomicString& name,
+    Timing::Phase previous_phase,
+    std::optional<double> previous_iteration)
+    : animation_target_(animation_target),
+      event_target_(
+          &EventPath::EventTargetRespectingTargetRules(*animation_target)),
+      name_(name),
+      previous_phase_(previous_phase),
+      previous_iteration_(previous_iteration) {}
+
 EventTarget* CSSAnimations::AnimationEventDelegate::GetEventTarget() const {
-  return &EventPath::EventTargetRespectingTargetRules(*animation_target_);
+  DCHECK(!animation_target_->isConnected() ||
+         event_target_.Get() ==
+             &EventPath::EventTargetRespectingTargetRules(*animation_target_));
+  return event_target_.Get();
 }
 
 void CSSAnimations::AnimationEventDelegate::MaybeDispatch(
@@ -3820,11 +3935,25 @@ void CSSAnimations::AnimationEventDelegate::OnEventCondition(
 
 void CSSAnimations::AnimationEventDelegate::Trace(Visitor* visitor) const {
   visitor->Trace(animation_target_);
+  visitor->Trace(event_target_);
   AnimationEffect::EventDelegate::Trace(visitor);
 }
 
+CSSAnimations::TransitionEventDelegate::TransitionEventDelegate(
+    Element* transition_target,
+    const PropertyHandle& property,
+    Timing::Phase previous_phase)
+    : property_(property),
+      transition_target_(transition_target),
+      event_target_(
+          &EventPath::EventTargetRespectingTargetRules(*transition_target)),
+      previous_phase_(previous_phase) {}
+
 EventTarget* CSSAnimations::TransitionEventDelegate::GetEventTarget() const {
-  return &EventPath::EventTargetRespectingTargetRules(*transition_target_);
+  DCHECK(!transition_target_->isConnected() ||
+         event_target_.Get() ==
+             &EventPath::EventTargetRespectingTargetRules(*transition_target_));
+  return event_target_.Get();
 }
 
 void CSSAnimations::TransitionEventDelegate::OnEventCondition(
@@ -3925,6 +4054,7 @@ void CSSAnimations::TransitionEventDelegate::EnqueueEvent(
 
 void CSSAnimations::TransitionEventDelegate::Trace(Visitor* visitor) const {
   visitor->Trace(transition_target_);
+  visitor->Trace(event_target_);
   AnimationEffect::EventDelegate::Trace(visitor);
 }
 
@@ -3994,6 +4124,20 @@ bool CSSAnimations::IsAnimatingZoomProperty(
   return element_animations &&
          element_animations->GetEffectStack().AffectsProperties(
              IsZoomPropertyHandle);
+}
+
+bool CSSAnimations::IsAnimatingHighPriorityProperties(
+    const ElementAnimations* element_animations) {
+  return element_animations &&
+         element_animations->GetEffectStack().AffectsProperties(
+             IsHighPriorityPropertyHandle);
+}
+
+bool CSSAnimations::IsAnimatingColorProperty(
+    const ElementAnimations* element_animations) {
+  return element_animations &&
+         element_animations->GetEffectStack().AffectsProperties(
+             IsColorPropertyHandle);
 }
 
 bool CSSAnimations::IsAnimatingRevert(

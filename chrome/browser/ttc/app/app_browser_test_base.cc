@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ttc/app/app_browser_test_base.h"
 
+#include <string>
 #include <utility>
 
 #include "base/check_deref.h"
@@ -32,6 +33,7 @@
 #include "media/audio/test_audio_thread.h"
 #include "media/base/audio_parameters.h"
 #include "media/base/channel_layout.h"
+#include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "testing/gmock/include/gmock/gmock.h"
 
@@ -101,8 +103,12 @@ void AppBrowserTestBase::SetUpBrowserContextKeyedServices(
 
 void AppBrowserTestBase::SetUpOnMainThread() {
   PlatformBrowserTest::SetUpOnMainThread();
+  host_resolver()->AddRule("*", "127.0.0.1");
   embedded_test_server()->ServeFilesFromSourceDirectory("chrome/test/data");
   ASSERT_TRUE(embedded_test_server()->Start());
+  embedded_https_test_server().ServeFilesFromSourceDirectory(
+      "chrome/test/data");
+  ASSERT_TRUE(embedded_https_test_server().Start());
 
   audio_manager_ = std::make_unique<media::MockAudioManager>(
       std::make_unique<media::TestAudioThread>());
@@ -251,6 +257,17 @@ void AppBrowserTestBase::RespondServerError(
     optimization_guide::proto::ServerErrorNotification::ErrorCode error_code,
     std::string_view error_message) {
   SimulateResponse(MakeServerErrorFrame(error_code, error_message));
+}
+
+void AppBrowserTestBase::SendServerAudio(base::span<const int16_t> samples,
+                                         int64_t sequence_number) {
+  optimization_guide::proto::TtcServerFrame frame;
+  optimization_guide::proto::AudioChunk* chunk =
+      frame.mutable_server_content()->mutable_audio_output();
+  chunk->set_sequence_number(sequence_number);
+  chunk->set_audio_data(std::string(
+      reinterpret_cast<const char*>(samples.data()), samples.size_bytes()));
+  SimulateResponse(frame);
 }
 
 bool AppBrowserTestBase::WaitForServiceState(ServiceState state) {

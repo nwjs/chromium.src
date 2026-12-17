@@ -5,11 +5,13 @@
 #include "content/browser/accessibility/browser_accessibility_manager_android.h"
 
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "base/android/android_info.h"
 #include "base/check.h"
 #include "base/i18n/char_iterator.h"
+#include "base/memory/weak_ptr.h"
 #include "base/notreached.h"
 #include "base/strings/utf_string_conversions.h"
 #include "content/browser/accessibility/browser_accessibility_android.h"
@@ -123,6 +125,32 @@ TryReanchorToOriginalAnchor(const ui::AXNode* original_anchor,
   }
 
   return std::nullopt;
+}
+
+// Returns true if a Chrome tree position with given `lowest_platform_ancestor`
+// should be converted to an Android text position.
+bool ShouldConvertChromeTreePositionToAndroidTextPosition(
+    const ui::AXNodePosition::AXPositionInstance& original_position,
+    const BrowserAccessibilityAndroid* lowest_platform_ancestor) {
+  CHECK(original_position->GetAnchor());
+  CHECK(lowest_platform_ancestor);
+  if (!lowest_platform_ancestor->IsLeaf() ||
+      !lowest_platform_ancestor->IsTextSelectable()) {
+    return false;
+  }
+
+  // Child text nodes are flattened into `lowest_platform_ancestor` on Android,
+  // so represent the position as a character offset.
+  if (lowest_platform_ancestor->HasTextContent()) {
+    return true;
+  }
+
+  // Blink serializes a caret on an empty, childless element (such as
+  // `<p tabindex="0"></p>` or the inner editor `<div>` of an empty `<input>`)
+  // as a tree position because there is no text node child, whereas Android
+  // represents it at text offset 0 on `lowest_platform_ancestor`.
+  return !original_position->IsIgnored() &&
+         original_position->GetAnchor()->GetChildCount() == 0;
 }
 
 }  // namespace
@@ -370,7 +398,9 @@ void BrowserAccessibilityManagerAndroid::FireSourceEvent(
       wcax->HandleClicked(android_node->GetUniqueId());
       break;
     case ax::mojom::Event::kEndOfTest:
-      wcax->HandleEndOfTestSignal();
+      // Defer the end-of-test sentinel to `FinalizeAccessibilityEvents()` so it
+      // fires after all deferred events (such as `DOCUMENT_SELECTION_CHANGED`).
+      pending_end_of_test_ = true;
       break;
     case ax::mojom::Event::kHover:
       HandleHoverEvent(node);
@@ -441,9 +471,13 @@ void BrowserAccessibilityManagerAndroid::FireDocumentSelectionChangedEvent(
     return;
   }
 
-  // Send event to the focus node.
+  // Send event to the focus node unless it is an editable combobox navigating
+  // options via `aria-activedescendant` in this same update, where
+  // `HandleActiveDescendantChanged()` will announce the newly selected option.
   CHECK(selection->focus.node);
-  wcax->HandleTextSelectionChanged(selection->focus.node->GetUniqueId());
+  if (!IsComboBoxWithActiveDescendantChange(selection->focus.node)) {
+    wcax->HandleTextSelectionChanged(selection->focus.node->GetUniqueId());
+  }
 
   // The event is sent to the text field, but the extended selection which is
   // exposed on the root of the main frame is the page selection, and now must
@@ -464,6 +498,63 @@ bool isNodeLikelyKnownForExperiment(WebContentsAccessibilityBase* wcax,
     return wcax->IsNodeLikelyKnownByAndroidFrameworkForExperiment(unique_id);
   }
   return true;
+}
+
+// TODO(crbug.com/579059364): Remove this suppression logic once we implement
+// dedicated `aria-activedescendant` events and stop firing accessibility focus
+// events on descendants. TalkBack will then receive both text changes and
+// active-descendant events and can perform its own deduplication. Note that
+// this skips checking `mAccessibilityFocusId == activeDescendantId` in C++ to
+// avoid a per-event JNI call.
+bool BrowserAccessibilityManagerAndroid::IsComboBoxWithActiveDescendantChange(
+    const BrowserAccessibilityAndroid* node) const {
+  if (!node || !node->IsTextField() || !ui::IsComboBox(node->GetRole())) {
+    return false;
+  }
+  ui::AXNodeID active_descendant_id =
+      node->GetIntAttribute(ax::mojom::IntAttribute::kActivedescendantId);
+  if (active_descendant_id == ui::kInvalidAXNodeID) {
+    return false;
+  }
+  ui::BrowserAccessibility* active_descendant = GetFromID(active_descendant_id);
+  if (!active_descendant || active_descendant == node ||
+      active_descendant->IsInvisibleOrIgnored() ||
+      !active_descendant->CanFireEvents()) {
+    return false;
+  }
+  if (active_descendant_changed_node_ids_.contains(node->GetId())) {
+    return true;
+  }
+  // Keep the `event_generator()` fallback for Pass 1 calls
+  // (`VALUE_IN_TEXT_FIELD_CHANGED`, and non-deferred root
+  // `DOCUMENT_SELECTION_CHANGED` when the kill-switch is disabled), which can
+  // run before `FireGeneratedEvent(ACTIVE_DESCENDANT_CHANGED)` populates
+  // `active_descendant_changed_node_ids_`. Deferred
+  // `DOCUMENT_SELECTION_CHANGED` runs in `FinalizeAccessibilityEvents()` after
+  // `event_generator().ClearEvents()` and relies on the set above.
+  for (const auto& targeted_event : event_generator()) {
+    if (targeted_event.node_id == node->GetId() &&
+        targeted_event.event_params->event ==
+            ui::AXEventGenerator::Event::ACTIVE_DESCENDANT_CHANGED) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool BrowserAccessibilityManagerAndroid::ShouldFireGeneratedEvent(
+    ui::AXEventGenerator::Event event_type) const {
+  switch (event_type) {
+    // Always generated together with another event on the same node.
+    case ui::AXEventGenerator::Event::ATK_TEXT_OBJECT_ATTRIBUTE_CHANGED:
+    case ui::AXEventGenerator::Event::WIN_IACCESSIBLE_STATE_CHANGED:
+    // Only generated for the busy flag, which isn't exposed on Android.
+    case ui::AXEventGenerator::Event::BUSY_CHANGED:
+    case ui::AXEventGenerator::Event::LAYOUT_INVALIDATED:
+      return false;
+    default:
+      return BrowserAccessibilityManager::ShouldFireGeneratedEvent(event_type);
+  }
 }
 
 void BrowserAccessibilityManagerAndroid::FireGeneratedEvent(
@@ -494,11 +585,16 @@ void BrowserAccessibilityManagerAndroid::FireGeneratedEvent(
 
   switch (event_type) {
     case ui::AXEventGenerator::Event::ACTIVE_DESCENDANT_CHANGED: {
+      active_descendant_changed_node_ids_.insert(node->id());
       wcax->HandleActiveDescendantChanged(android_node->GetUniqueId());
       break;
     }
     case ui::AXEventGenerator::Event::ALERT: {
-      wcax->HandlePaneOpened(android_node->GetUniqueId());
+      if (ui::IsDialog(android_node->GetRole())) {
+        wcax->HandleDialogPaneOpened(android_node->GetUniqueId());
+      } else {
+        wcax->HandlePaneOpened(android_node->GetUniqueId());
+      }
       // ALERT events are only fired on the root node of the alert live region,
       // but verify that `node` is in fact an atomic live region root.
       if (node->data().IsAtomicLiveRegionRoot()) {
@@ -538,7 +634,11 @@ void BrowserAccessibilityManagerAndroid::FireGeneratedEvent(
       break;
     }
     case ui::AXEventGenerator::Event::DOCUMENT_SELECTION_CHANGED: {
-      FireDocumentSelectionChangedEvent(wcax);
+      if (features::IsAccessibilityDeferDocumentSelectionChangedEnabled()) {
+        pending_document_selection_changed_ = true;
+      } else {
+        FireDocumentSelectionChangedEvent(wcax);
+      }
       break;
     }
     case ui::AXEventGenerator::Event::EXPANDED: {
@@ -667,7 +767,7 @@ void BrowserAccessibilityManagerAndroid::FireGeneratedEvent(
       // pane opened event is already handled for kAlertDialog by the ALERT
       // event.
       if (android_node->GetRole() == ax::mojom::Role::kDialog) {
-        wcax->HandlePaneOpened(android_node->GetUniqueId());
+        wcax->HandleDialogPaneOpened(android_node->GetUniqueId());
       }
       break;
     }
@@ -677,7 +777,8 @@ void BrowserAccessibilityManagerAndroid::FireGeneratedEvent(
       // leaf node might not be a text field. For example, in the unusual case
       // when the text field is inside a button, the leaf node is the button not
       // the text field.
-      if (android_node->IsTextField() && GetFocus() == wrapper) {
+      if (android_node->IsTextField() && GetFocus() == wrapper &&
+          !IsComboBoxWithActiveDescendantChange(android_node)) {
         int32_t text_change_types =
             ANDROID_ACCESSIBILITY_EVENT_TEXT_CHANGE_TYPE_UNDEFINED;
         if (android_node->GetBoolAttribute(
@@ -767,6 +868,38 @@ void BrowserAccessibilityManagerAndroid::FireGeneratedEvent(
     case ui::AXEventGenerator::Event::TEXT_SELECTION_CHANGED:
     case ui::AXEventGenerator::Event::WIN_IACCESSIBLE_STATE_CHANGED:
       break;
+  }
+}
+
+void BrowserAccessibilityManagerAndroid::BeforeAccessibilityEvents() {
+  ui::BrowserAccessibilityManager::BeforeAccessibilityEvents();
+  pending_document_selection_changed_ = false;
+  pending_end_of_test_ = false;
+  active_descendant_changed_node_ids_.clear();
+}
+
+void BrowserAccessibilityManagerAndroid::FinalizeAccessibilityEvents() {
+  ui::BrowserAccessibilityManager::FinalizeAccessibilityEvents();
+
+  base::WeakPtr<ui::AXPlatformTreeManager> weak_this = GetWeakPtr();
+
+  if (std::exchange(pending_document_selection_changed_, false)) {
+    if (WebContentsAccessibilityBase* wcax =
+            GetWebContentsAXFromRootManager()) {
+      FireDocumentSelectionChangedEvent(wcax);
+      if (!weak_this) {
+        return;
+      }
+    }
+  }
+
+  active_descendant_changed_node_ids_.clear();
+
+  if (std::exchange(pending_end_of_test_, false)) {
+    if (WebContentsAccessibilityBase* wcax =
+            GetWebContentsAXFromRootManager()) {
+      wcax->HandleEndOfTestSignal();
+    }
   }
 }
 
@@ -957,6 +1090,7 @@ void BrowserAccessibilityManagerAndroid::OnAtomicUpdateStarting(
           static_cast<BrowserAccessibilityAndroid*>(wrapper);
 
       ClearNodeInfoCacheForGivenId(android_node->GetUniqueId());
+      wcax->ClearLastOpenedDialog(android_node->GetUniqueId());
 
       // When a node will be deleted, clear its parent from the cache as well,
       // or the parent could erroneously report the cleared node as a child
@@ -1029,10 +1163,22 @@ void BrowserAccessibilityManagerAndroid::OnAtomicUpdateFinished(
         BrowserAccessibilityAndroid::ResetLeafCache();
         ClearNodeInfoCacheForGivenId(wrapper->GetUniqueId());
         break;
+      case ui::AXEventGenerator::Event::IGNORED_CHANGED:
+        // Reset dialog deduplication when a dialog becomes ignored so showing
+        // it again with the same unique ID announces it.
+        if (wcax && wrapper->IsIgnored()) {
+          wcax->ClearLastOpenedDialog(wrapper->GetUniqueId());
+        }
+        break;
       case ui::AXEventGenerator::Event::NAME_CHANGED:
-      case ui::AXEventGenerator::Event::ROLE_CHANGED:
       case ui::AXEventGenerator::Event::STATE_CHANGED:
         wrapper->EraseLeafCacheDataForNode();
+        break;
+      case ui::AXEventGenerator::Event::ROLE_CHANGED:
+        wrapper->EraseLeafCacheDataForNode();
+        if (wcax && !ui::IsDialog(wrapper->GetRole())) {
+          wcax->ClearLastOpenedDialog(wrapper->GetUniqueId());
+        }
         break;
       default:
         break;
@@ -1067,11 +1213,22 @@ BrowserAccessibilityManagerAndroid::GenerateAccessibilityNodeInfoString(
 std::optional<BrowserAccessibilityManagerAndroid::SelectionRange>
 BrowserAccessibilityManagerAndroid::GetSelectionRange() const {
   ui::AXSelection selection = ax_tree()->GetSelection();
+  if (selection.anchor_object_id == ui::kInvalidAXNodeID ||
+      selection.focus_object_id == ui::kInvalidAXNodeID ||
+      selection.anchor_offset == ax::mojom::kNoSelectionOffset ||
+      selection.focus_offset == ax::mojom::kNoSelectionOffset) {
+    return std::nullopt;
+  }
+  if (features::IsAccessibilitySelectionOffsetTypesEnabled()) {
+    CHECK(selection.anchor_offset_type);
+    CHECK(selection.focus_offset_type);
+  }
 
   std::optional<AndroidPosition> anchor =
       ConvertChromeSelectionPositionToAndroid(
           selection.anchor_object_id, selection.anchor_offset,
-          selection.anchor_affinity, selection.is_backward);
+          selection.anchor_affinity, selection.anchor_offset_type,
+          selection.is_backward);
   if (!anchor.has_value()) {
     return std::nullopt;
   }
@@ -1079,7 +1236,8 @@ BrowserAccessibilityManagerAndroid::GetSelectionRange() const {
   std::optional<AndroidPosition> focus =
       ConvertChromeSelectionPositionToAndroid(
           selection.focus_object_id, selection.focus_offset,
-          selection.focus_affinity, selection.is_backward);
+          selection.focus_affinity, selection.focus_offset_type,
+          selection.is_backward);
   if (!focus.has_value()) {
     return std::nullopt;
   }
@@ -1122,11 +1280,18 @@ void BrowserAccessibilityManagerAndroid::ClearSelection() {
   SetSelection(action_data);
 }
 
+// TODO(crbug.com/527726308): Once `OffsetType` is wired end-to-end, refactor
+// and simplify `ConvertChromeSelectionPositionToAndroid()` and
+// `ConvertAndroidSelectionPositionToChrome()` (e.g. peeling ignored wrappers
+// for tree positions before falling back to `AsUnignoredSelectionPosition()` so
+// `TryReanchorToOriginalAnchor()` and tree/text position ping-ponging can be
+// removed).
 std::optional<BrowserAccessibilityManagerAndroid::AndroidPosition>
 BrowserAccessibilityManagerAndroid::ConvertChromeSelectionPositionToAndroid(
     ui::AXNodeID node_id,
     int offset,
     ax::mojom::TextAffinity affinity,
+    std::optional<ax::mojom::OffsetType> offset_type,
     bool is_backward) const {
   ui::AXNode* node = ax_tree()->GetFromId(node_id);
   if (!node) {
@@ -1134,7 +1299,7 @@ BrowserAccessibilityManagerAndroid::ConvertChromeSelectionPositionToAndroid(
   }
 
   ui::AXNodePosition::AXPositionInstance position =
-      ui::AXNodePosition::CreatePosition(*node, offset, affinity);
+      ui::AXNodePosition::CreatePosition(*node, offset, affinity, offset_type);
   const ui::AXNodePosition::AXPositionInstance original_position =
       position->Clone();
   // Move the position to the nearest unignored node. This node can be a
@@ -1175,13 +1340,9 @@ BrowserAccessibilityManagerAndroid::ConvertChromeSelectionPositionToAndroid(
     return std::nullopt;
   }
 
-  // If a tree position's lowest platform ancestor is a text-selectable leaf on
-  // the platform with text content, convert it to a text position. This will
-  // result in more accurate representation of the position on Android as the
-  // child node are flattened.
-  if (position->IsTreePosition() && lowest_platform_ancestor->IsLeaf() &&
-      lowest_platform_ancestor->HasTextContent() &&
-      lowest_platform_ancestor->IsTextSelectable()) {
+  if (position->IsTreePosition() &&
+      ShouldConvertChromeTreePositionToAndroidTextPosition(
+          original_position, lowest_platform_ancestor)) {
     position = position->AsTextPosition();
   }
 

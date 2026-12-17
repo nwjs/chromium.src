@@ -60,8 +60,7 @@ AutofillClient::PopupOpenArgs::PopupOpenArgs(
     int32_t form_control_ax_id,
     PopupAnchorType anchor_type,
     bool show_tabbed_popup,
-    bool prefer_prev_arrow_side_on_suggestions_update,
-    std::u16string search_bar_initial_value)
+    bool prefer_prev_arrow_side_on_suggestions_update)
     : form_id(std::move(form_id)),
       field_id(std::move(field_id)),
       element_bounds(element_bounds),
@@ -72,8 +71,7 @@ AutofillClient::PopupOpenArgs::PopupOpenArgs(
       anchor_type(anchor_type),
       show_tabbed_popup(show_tabbed_popup),
       prefer_prev_arrow_side_on_suggestions_update(
-          prefer_prev_arrow_side_on_suggestions_update),
-      search_bar_initial_value(std::move(search_bar_initial_value)) {}
+          prefer_prev_arrow_side_on_suggestions_update) {}
 AutofillClient::PopupOpenArgs::PopupOpenArgs(
     const AutofillClient::PopupOpenArgs&) = default;
 AutofillClient::PopupOpenArgs::PopupOpenArgs(AutofillClient::PopupOpenArgs&&) =
@@ -456,11 +454,6 @@ void AutofillClient::ShowAutofillAiFetchEntityFailureNotification() {
   NOTIMPLEMENTED();
 }
 
-void AutofillClient::ShowAtMemoryFetchFailureNotification(
-    std::optional<std::u16string> message_override) {
-  NOTIMPLEMENTED();
-}
-
 void AutofillClient::ShowAutofillAiPreFetchFailureNotification() {
   NOTIMPLEMENTED();
 }
@@ -483,9 +476,18 @@ void AutofillClient::ShowAutofillAiSuggestionRemovedNotification(
   NOTIMPLEMENTED();
 }
 
+void AutofillClient::ShowAutofillAiAttributionVerification(
+    const EntityInstance& entity,
+    const GURL& source_url,
+    const gfx::RectF& field_bounds,
+    AutofillAiVerificationDecisionCallback decision_cb) {
+  NOTIMPLEMENTED();
+}
+
 void AutofillClient::ShowEmailVerificationPopup(
     const gfx::RectF& element_bounds,
     const url::Origin& issuer_origin,
+    const gfx::Image& issuer_logo,
     const std::u16string& email,
     base::OnceCallback<void(EmailVerificationPermissionUiStatus)> callback) {
   NOTIMPLEMENTED();
@@ -543,10 +545,6 @@ one_time_tokens::GmailOtpBackend* AutofillClient::GetGmailOtpBackend() const {
   return nullptr;
 }
 
-bool AutofillClient::DocumentUsedWebOTP() {
-  return false;
-}
-
 PasswordManagerAutofillHelperDelegate*
 AutofillClient::GetPasswordManagerAutofillHelper() {
   return nullptr;
@@ -562,11 +560,6 @@ OtpPhishGuardDelegate* AutofillClient::GetOtpPhishGuardDelegate() {
 
 void AutofillClient::OpenGmailForOtps() {}
 
-void AutofillClient::OpenGeminiInSidebar(const std::u16string& prompt) {
-  // TODO(crbug.com/493824736): Implement opening Gemini in the sidebar.
-  NOTIMPLEMENTED();
-}
-
 bool AutofillClient::IsGlicEnabled() const {
   return false;
 }
@@ -579,6 +572,11 @@ bool AutofillClient::IsAutofillTypeBlockedByPolicy(
     const GURL& url,
     AutofillPolicyDataCategory category) const {
   return false;
+}
+
+const CustomFormControlScriptIndex*
+AutofillClient::GetCustomFormControlScriptIndex() const {
+  return nullptr;
 }
 
 }  // namespace autofill

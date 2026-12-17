@@ -105,13 +105,15 @@ std::unique_ptr<KeyedService> IOSSharingServiceFactory::BuildServiceInstanceFor(
   auto channel_sender = std::make_unique<SharingChannelSender>(
       message_bridge, gcm_driver, device_info_tracker,
       local_device_info_provider, sync_service,
-      ios::sync_start_util::GetFlareForSyncableService(&profile));
-  SharingChannelSender* channel_sender_ptr = channel_sender.get();
+      // TODO(crbug.com/585389233): Remove `start_sync_flare` from
+      // `SharingChannelSender` once its Sync queue is removed.
+      /*start_sync_flare=*/base::DoNothing());
 
   scoped_refptr<base::SingleThreadTaskRunner> task_runner =
       web::GetUIThreadTaskRunner({});
   auto sharing_message_sender = std::make_unique<SharingMessageSender>(
-      std::move(channel_sender), local_device_info_provider, task_runner);
+      std::move(channel_sender), local_device_info_provider, sync_service,
+      ios::sync_start_util::GetFlareForSyncableService(&profile), task_runner);
 
   auto device_source = std::make_unique<SharingDeviceSourceSync>(
       sync_service, local_device_info_provider, device_info_tracker);
@@ -120,8 +122,7 @@ std::unique_ptr<KeyedService> IOSSharingServiceFactory::BuildServiceInstanceFor(
       sharing_message_sender.get());
 
   auto fcm_handler = std::make_unique<SharingFCMHandler>(
-      gcm_driver, device_info_tracker, channel_sender_ptr,
-      handler_registry.get());
+      gcm_driver, sharing_message_sender.get(), handler_registry.get());
 
   send_tab_to_self::SendTabToSelfModel* send_tab_model =
       SendTabToSelfSyncServiceFactory::GetForProfile(profile)

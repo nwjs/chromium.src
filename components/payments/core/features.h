@@ -5,6 +5,8 @@
 #ifndef COMPONENTS_PAYMENTS_CORE_FEATURES_H_
 #define COMPONENTS_PAYMENTS_CORE_FEATURES_H_
 
+#include <string>
+
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
 
@@ -85,6 +87,11 @@ BASE_DECLARE_FEATURE(kPaymentRequestRejectTooSmallWindows);
 // the URL load.
 BASE_DECLARE_FEATURE(kPaymentHandlerDialogUseInitiatorInUrlLoad);
 
+// Used to control whether the Payment Handler dialog uses the invoking frame's
+// security origin (instead of the top-level `WebContents` URL) as
+// `initiator_origin` during the URL load.
+BASE_DECLARE_FEATURE(kPaymentHandlerDialogUseFrameOriginAsInitiator);
+
 // Used to control whether to support HTML head <meta name="theme-color"> in
 // Payment Handler dialog headers.
 BASE_DECLARE_FEATURE(kPaymentHandlerHtmlHeadThemeColor);
@@ -123,6 +130,20 @@ BASE_DECLARE_FEATURE(kPaymentRequestResetActivationlessShowOnReload);
 // Used to control whether the Page Info icon in Payment Handler dialog headers
 // follows the HTML head <meta name="theme-color">.
 BASE_DECLARE_FEATURE(kPaymentHandlerPageInfoThemeColor);
+
+// Used to control whether checkout and order confirmation telemetry is
+// collected on allowlisted merchant navigations.
+BASE_DECLARE_FEATURE(kCheckoutTelemetry);
+
+// Regexes used to match merchant URLs and page titles when collecting
+// checkout telemetry.
+extern const base::FeatureParam<std::string> kCheckoutTelemetryCheckoutUrlRegex;
+extern const base::FeatureParam<std::string>
+    kCheckoutTelemetryOrderConfirmationUrlRegex;
+extern const base::FeatureParam<std::string>
+    kCheckoutTelemetryCheckoutTitleRegex;
+extern const base::FeatureParam<std::string>
+    kCheckoutTelemetryOrderConfirmationTitleRegex;
 
 }  // namespace features
 }  // namespace payments

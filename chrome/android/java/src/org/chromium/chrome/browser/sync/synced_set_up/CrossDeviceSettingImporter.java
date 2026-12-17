@@ -308,7 +308,6 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
             };
 
     private @Nullable Tab mObservedTab;
-    private @Nullable Runnable mLocalStateObserver;
     private @Nullable CrossDevicePrefTracker mPrefTrackerBeingObserved;
     private @Nullable CrossDevicePrefTrackerObserver mPrefTrackerObserver;
     private @Nullable CrossDeviceThemeTracker mThemeTrackerBeingObserved;
@@ -383,13 +382,6 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
     public void onTopResumedActivityChanged(boolean isTopResumedActivity) {
         if (!isTopResumedActivity) return;
         onTabChangeOrGainFocus(mActivityTabSupplier.get());
-    }
-
-    private void stopObservingLocalState() {
-        if (mLocalStateObserver != null) {
-            LocalStatePrefs.removeObserver(mLocalStateObserver);
-        }
-        mLocalStateObserver = null;
     }
 
     private void stopObservingPrefTracker() {
@@ -543,8 +535,6 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
 
         ensureNtpCustomizationConfigManagerInitialized();
 
-        boolean localStateReady = LocalStatePrefs.areNativePrefsLoaded();
-
         @Nullable CrossDevicePrefTracker crossDevicePrefTracker =
                 CrossDevicePrefTrackerFactory.getForProfile(profile);
         if (crossDevicePrefTracker == null) return;
@@ -570,17 +560,15 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
         if (ChromeFeatureList.isEnabled(CROSS_DEVICE_PREF_TRACKER_EXTRA_LOGS)) {
             Log.i(
                     TAG,
-                    "onTabChangeOrGainFocus - localStateReady = %s, prefTrackerReady = %s,"
-                            + " themeTrackerReady = %s, ntpSyncedThemeReady = %s",
-                    localStateReady,
+                    "onTabChangeOrGainFocus - prefTrackerReady = %s, themeTrackerReady = %s,"
+                            + " ntpSyncedThemeReady = %s",
                     prefTrackerReady,
                     themeTrackerReady,
                     ntpSyncedThemeReady);
         }
 
         // If all dependencies are ready, stop any active observation and proceed to import.
-        if (localStateReady && prefTrackerReady && themeTrackerReady && ntpSyncedThemeReady) {
-            stopObservingLocalState();
+        if (prefTrackerReady && themeTrackerReady && ntpSyncedThemeReady) {
             stopObservingPrefTracker();
             stopObservingThemeTracker();
             stopObservingNtpSyncedThemeManager();
@@ -590,12 +578,6 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
         }
 
         // Otherwise, defer the logic by observing whichever dependency is not yet ready.
-        if (!localStateReady) {
-            ensureObservingLocalState();
-        } else {
-            stopObservingLocalState();
-        }
-
         if (!prefTrackerReady) {
             ensureObservingPrefTracker(crossDevicePrefTracker, profile);
         } else {
@@ -609,7 +591,7 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
         }
 
         if (ntpSyncedThemeManager != null && !ntpSyncedThemeReady) {
-            // If all sync trackers (localState, prefTracker, themeTracker, and
+            // If all sync trackers (prefTracker, themeTracker, and
             // NtpAndroidThemeSyncBridge) were already ready on the initial check
             // (availableImmediately == true), and we are only waiting for
             // NtpSyncedThemeManager to finish its asynchronous bitmap download, preserve
@@ -619,7 +601,6 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
             // background.
             boolean onlyWaitingForThemeImageDownload =
                     availableImmediately
-                            && localStateReady
                             && prefTrackerReady
                             && themeTrackerReady
                             && ntpSyncedThemeManager.isContinuousSyncedImageDownloading();
@@ -627,24 +608,6 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
         } else {
             stopObservingNtpSyncedThemeManager();
         }
-    }
-
-    private void ensureObservingLocalState() {
-        if (mLocalStateObserver != null) return;
-
-        if (ChromeFeatureList.isEnabled(CROSS_DEVICE_PREF_TRACKER_EXTRA_LOGS)) {
-            Log.i(TAG, "Started observing local state");
-        }
-        mLocalStateObserver =
-                () -> {
-                    if (ChromeFeatureList.isEnabled(CROSS_DEVICE_PREF_TRACKER_EXTRA_LOGS)) {
-                        Log.i(TAG, "Local state readiness observer was triggered");
-                    }
-                    stopObservingLocalState();
-                    onTabChangeOrGainFocus(
-                            mActivityTabSupplier.get(), /* availableImmediately= */ false);
-                };
-        LocalStatePrefs.addObserver(mLocalStateObserver);
     }
 
     private void ensureObservingPrefTracker(CrossDevicePrefTracker prefTracker, Profile profile) {
@@ -1139,7 +1102,7 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
                                         ? candidateCollection.getPrimaryColor()
                                         : NtpCustomizationUtils.getContentBasedSeedColor(bitmap);
                         @Nullable String fileIdHash =
-                                NtpCustomizationUtils.getFileName(info.backgroundUrl.getPath());
+                                NtpCustomizationUtils.getFileIdHashFromUrl(info.backgroundUrl);
                         // TODO(crbug.com/517615321): Preserve seed color and browser color variant
                         // from candidateCollection (or set UNSPECIFIED when extracted from bitmap)
                         // once NtpBackgroundDataThemeCollection stores them.
@@ -1283,11 +1246,17 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
             return null;
         }
 
-        // Match the same wallpaper with a compatible primary color. targetCollection's color is
-        // null on an in-flight Android download, while downloadedCollection's color is non-null
-        // once NtpSyncedThemeManager extracts the seed color from the bitmap. Only reject when
-        // both have a non-null primary color and they differ.
-        if (!targetCollection.hasSameThemeAndCompatibleColor(downloadedCollection)) {
+        // The downloaded bitmap is only reused for the image it was downloaded for. A theme
+        // collection with daily refresh is the same theme whichever image it shows, so the image
+        // is compared separately.
+        //
+        // Without daily refresh, the primary colors must be compatible as well: targetCollection's
+        // color is null on an in-flight Android download, while downloadedCollection's color is
+        // non-null once NtpSyncedThemeManager extracts the seed color from the bitmap, so the
+        // bitmap is only rejected when both colors are non-null and differ. With daily refresh the
+        // color isn't compared, since it follows the image.
+        if (!targetCollection.isSameThemeAcrossDevices(downloadedCollection)
+                || !targetCollection.hasSameImage(downloadedCollection)) {
             return null;
         }
 
@@ -1457,11 +1426,8 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
             Profile profile, @Nullable NtpBackgroundDataBase incomingTheme) {
         Map<String, Object> prefs = new HashMap<>();
 
-        PrefService localStatePrefs = LocalStatePrefs.get();
-        if (localStatePrefs != null) {
-            String omniboxPositionPref = Pref.IS_OMNIBOX_IN_BOTTOM_POSITION;
-            prefs.put(omniboxPositionPref, localStatePrefs.getBoolean(omniboxPositionPref));
-        }
+        String omniboxPositionPref = Pref.IS_OMNIBOX_IN_BOTTOM_POSITION;
+        prefs.put(omniboxPositionPref, LocalStatePrefs.get().getBoolean(omniboxPositionPref));
 
         if (UserPrefs.areNativePrefsLoaded(profile)) {
             PrefService userPrefs = UserPrefs.get(profile);
@@ -1487,7 +1453,7 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
     boolean isThemeFeatureEnabled() {
         return ChromeFeatureList.sXplatSyncedSetupThemes.isEnabled()
                 && ChromeFeatureList.sNewTabPageCustomizationThemeSync.isEnabled()
-                && NtpCustomizationUtils.isNtpThemeCustomizationEnabled();
+                && NtpCustomizationUtils.isNtpThemeCustomizationEnabledByPolicy();
     }
 
     /**
@@ -1584,13 +1550,9 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
      */
     @VisibleForTesting
     boolean importedSettingsAffectNonNtp(Map<String, Object> preferences) {
-        PrefService localPrefs = LocalStatePrefs.get();
-        if (localPrefs == null) {
-            return false;
-        }
-
         if (preferences.get(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION) instanceof Boolean bottomOmnibox) {
-            boolean localBottomOmnibox = localPrefs.getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION);
+            boolean localBottomOmnibox =
+                    LocalStatePrefs.get().getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION);
             if (ChromeFeatureList.isEnabled(
                     ChromeFeatureList.CROSS_DEVICE_PREF_TRACKER_EXTRA_LOGS)) {
                 Log.i(
@@ -1641,7 +1603,7 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
         }
         // A null primary color means "unknown" (e.g. iOS never sends one), so the same image with a
         // null color on either side is not a theme change.
-        return !candidateTheme.hasSameThemeAndCompatibleColor(currentTheme);
+        return !candidateTheme.isSameThemeAcrossDevices(currentTheme);
     }
 
     /**
@@ -1691,8 +1653,7 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
                 && themeToApply.getPlatformType() == PlatformType.ANDROID
                 && ((themeToApply instanceof NtpBackgroundDataImageBase imageBase
                                 && imageBase.getBitmap() == null)
-                        || themeToApply.hasSameThemeAndColor(
-                                configManager.getSyncedNtpBackgroundData()))) {
+                        || themeToApply.isIdentical(configManager.getSyncedNtpBackgroundData()))) {
             // Promoting a staged incoming Android theme (or an un-downloaded Android image):
             // maybeApplyBackgroundUpdateFromDeviceSync checks for mismatch, promotes
             // mSyncedNtpBackgroundData with shouldNotifyThemeSyncObserver=false (avoiding echoing
@@ -1765,14 +1726,11 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
      * @param preferencesToApply The preferences to apply.
      */
     private void applyLocalStateSettings(Map<String, Object> preferencesToApply) {
-        PrefService localStatePrefs = LocalStatePrefs.get();
-        if (localStatePrefs == null) return;
-
         String omniboxKey = Pref.IS_OMNIBOX_IN_BOTTOM_POSITION;
         if (!preferencesToApply.containsKey(omniboxKey)) return;
 
         if (preferencesToApply.get(omniboxKey) instanceof Boolean booleanValue) {
-            localStatePrefs.setBoolean(omniboxKey, booleanValue);
+            LocalStatePrefs.get().setBoolean(omniboxKey, booleanValue);
         }
 
         // Force an update from LocalStatePrefs to AddressBarPreference.
@@ -1912,7 +1870,6 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
             mObservedTab.removeObserver(mTabObserver);
             mObservedTab = null;
         }
-        stopObservingLocalState();
         stopObservingPrefTracker();
         stopObservingThemeTracker();
         stopObservingNtpSyncedThemeManager();

@@ -22,24 +22,29 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.mockito.quality.Strictness;
 
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.transit.Triggers;
 import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
-import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.profiles.OtrProfileId;
+import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.webapps.TestFetchStorageCallback;
 import org.chromium.chrome.browser.webapps.WebappRegistry;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
-import org.chromium.chrome.test.util.ChromeTabUtils;
+import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.content_public.browser.test.NativeLibraryTestUtils;
 import org.chromium.net.test.util.TestWebServer;
 import org.chromium.network.mojom.ReferrerPolicy;
@@ -104,6 +109,8 @@ public final class ServiceTabLauncherTest {
 
     private ChromeTabbedActivity launchTabAndWaitForActivity(
             String url, Origin initiatorOrigin, boolean isRendererInitiated) {
+        Profile profile =
+                ThreadUtils.runOnUiThreadBlocking(ProfileManager::getLastUsedRegularProfile);
         ChromeTabbedActivity activity =
                 ApplicationTestUtils.waitForActivityWithClass(
                         ChromeTabbedActivity.class,
@@ -111,7 +118,7 @@ public final class ServiceTabLauncherTest {
                         () ->
                                 ServiceTabLauncher.launchTab(
                                         0,
-                                        false,
+                                        profile,
                                         new GURL(url),
                                         WindowOpenDisposition.NEW_FOREGROUND_TAB,
                                         "",
@@ -125,23 +132,23 @@ public final class ServiceTabLauncherTest {
     }
 
     private void waitForRequest(String path) {
+        waitForRequest(sWebServer, path);
+    }
+
+    private void waitForRequest(TestWebServer webServer, String path) {
         CriteriaHelper.pollInstrumentationThread(
                 () -> {
-                    Criteria.checkThat(sWebServer.getRequestCount(path), Matchers.greaterThan(0));
+                    Criteria.checkThat(webServer.getRequestCount(path), Matchers.greaterThan(0));
                 },
                 CHROME_LAUNCH_TIMEOUT_MS,
                 CriteriaHelper.DEFAULT_POLLING_INTERVAL);
     }
 
     private void waitForTabLoaded(ChromeTabbedActivity activity, String url) {
-        CriteriaHelper.pollUiThread(
-                () -> {
-                    Criteria.checkThat(activity.getActivityTab(), Matchers.notNullValue());
-                },
-                CHROME_LAUNCH_TIMEOUT_MS,
-                CriteriaHelper.DEFAULT_POLLING_INTERVAL);
-        Tab tab = ThreadUtils.runOnUiThreadBlocking(() -> activity.getActivityTab());
-        ChromeTabUtils.waitForTabPageLoaded(tab, url);
+        // The activity was just launched, so its tab may not exist yet.
+        Triggers.noopTo()
+                .withTimeout(CHROME_LAUNCH_TIMEOUT_MS)
+                .hopOnTo(activity, WebPageStation.newBuilder().initForEntryPointUrl(url).build());
     }
 
     /**
@@ -203,7 +210,7 @@ public final class ServiceTabLauncherTest {
                 () ->
                         ServiceTabLauncher.launchTab(
                                 0,
-                                false,
+                                ProfileManager.getLastUsedRegularProfile(),
                                 new GURL(targetUrl),
                                 WindowOpenDisposition.NEW_FOREGROUND_TAB,
                                 "",
@@ -249,7 +256,7 @@ public final class ServiceTabLauncherTest {
                 () ->
                         ServiceTabLauncher.launchTab(
                                 0,
-                                false,
+                                ProfileManager.getLastUsedRegularProfile(),
                                 new GURL(targetUrl),
                                 WindowOpenDisposition.NEW_FOREGROUND_TAB,
                                 "",
@@ -311,8 +318,138 @@ public final class ServiceTabLauncherTest {
     }
 
     /**
-     * Tests {@link ServiceTabLauncher#canLaunchInApp} gating logic across browser-initiated,
-     * same-origin, cross-origin, and opaque navigations.
+     * Tests that a launch requested by a non-primary off-the-record profile (such as an Ephemeral
+     * or Incognito Custom Tab) is rejected and does not open a tab in the primary Incognito
+     * profile.
+     */
+    @Test
+    @MediumTest
+    public void testLaunchTabRejectsNonPrimaryOtrProfile() {
+        String initialUrl = sWebServer.setResponse("/initial.html", PAGE_BODY, null);
+        String targetUrl = sWebServer.setResponse("/non-primary-otr.html", PAGE_BODY, null);
+
+        ChromeTabbedActivity activity = launchTabAndWaitForActivity(initialUrl, null, false);
+        waitForTabLoaded(activity, initialUrl);
+
+        Origin initiatorOrigin = Origin.create(new GURL(INITIATOR_URL));
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    Profile regularProfile = ProfileManager.getLastUsedRegularProfile();
+                    Profile ephemeralCctProfile =
+                            regularProfile.getOrCreateOffTheRecordProfile(
+                                    OtrProfileId.createUnique("CCT:Ephemeral"));
+                    Profile incognitoCctProfile =
+                            regularProfile.getOrCreateOffTheRecordProfile(
+                                    OtrProfileId.createUniqueIncognitoCctId());
+
+                    ServiceTabLauncher.launchTab(
+                            42,
+                            ephemeralCctProfile,
+                            new GURL(targetUrl),
+                            WindowOpenDisposition.NEW_FOREGROUND_TAB,
+                            "",
+                            ReferrerPolicy.DEFAULT,
+                            "",
+                            null,
+                            initiatorOrigin,
+                            true);
+                    ServiceTabLauncher.launchTab(
+                            43,
+                            incognitoCctProfile,
+                            new GURL(targetUrl),
+                            WindowOpenDisposition.NEW_FOREGROUND_TAB,
+                            "",
+                            ReferrerPolicy.DEFAULT,
+                            "",
+                            null,
+                            initiatorOrigin,
+                            true);
+
+                    ProfileManager.destroyWhenAppropriate(ephemeralCctProfile);
+                    ProfileManager.destroyWhenAppropriate(incognitoCctProfile);
+                });
+
+        Mockito.verify(mServiceTabLauncherJni, Mockito.timeout(CHROME_LAUNCH_TIMEOUT_MS))
+                .onWebContentsForRequestAvailable(42, null);
+        Mockito.verify(mServiceTabLauncherJni, Mockito.timeout(CHROME_LAUNCH_TIMEOUT_MS))
+                .onWebContentsForRequestAvailable(43, null);
+        Assert.assertEquals(0, sWebServer.getRequestCount("/non-primary-otr.html"));
+        int incognitoTabCount =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () ->
+                                activity.getTabModelSelector()
+                                        .getModel(/* incognito= */ true)
+                                        .getCount());
+        Assert.assertEquals(0, incognitoTabCount);
+    }
+
+    /**
+     * Tests that a launch requested by the primary Incognito profile for a URL matching a
+     * recently-used standalone web app stays inside an Incognito browser tab rather than escaping
+     * into a regular-profile web app frame with regular-profile cookies.
+     */
+    @Test
+    @MediumTest
+    public void testLaunchTabPrimaryIncognitoDoesNotCaptureWebapp() throws Exception {
+        String setCookiesUrl =
+                sWebServer.setResponse(
+                        "/set-cookies.html",
+                        PAGE_BODY,
+                        Arrays.asList(Pair.create("Set-Cookie", "regular_cookie=1; Path=/")));
+
+        // Plant a host-only localhost cookie in the regular profile first, then serve the target
+        // page from an additional TestWebServer instance so an unused regular-profile preconnect
+        // socket cannot block single-threaded WebServer.ServerThread while the isolated Incognito
+        // socket pool connects.
+        ChromeTabbedActivity activity = launchTabAndWaitForActivity(setCookiesUrl, null, false);
+        waitForTabLoaded(activity, setCookiesUrl);
+
+        try (TestWebServer targetServer = TestWebServer.startAdditional()) {
+            String targetUrl = targetServer.setResponse("/incognito-target.html", PAGE_BODY, null);
+            registerWebappWithScope("test_webapp_id", targetServer.getBaseUrl());
+
+            int initialIncognitoTabCount =
+                    ThreadUtils.runOnUiThreadBlocking(
+                            () -> TabWindowManagerSingleton.getInstance().getIncognitoTabCount());
+            Assert.assertEquals(0, initialIncognitoTabCount);
+
+            Origin sameOriginInitiator = Origin.create(new GURL(targetUrl));
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        Profile primaryIncognitoProfile =
+                                ProfileManager.getLastUsedRegularProfile()
+                                        .getOrCreatePrimaryOtrProfile();
+                        ServiceTabLauncher.launchTab(
+                                0,
+                                primaryIncognitoProfile,
+                                new GURL(targetUrl),
+                                WindowOpenDisposition.NEW_FOREGROUND_TAB,
+                                "",
+                                ReferrerPolicy.DEFAULT,
+                                "",
+                                null,
+                                sameOriginInitiator,
+                                true);
+                    });
+            waitForRequest(targetServer, "/incognito-target.html");
+
+            CriteriaHelper.pollUiThread(
+                    () -> {
+                        Criteria.checkThat(
+                                TabWindowManagerSingleton.getInstance().getIncognitoTabCount(),
+                                Matchers.is(1));
+                    },
+                    CHROME_LAUNCH_TIMEOUT_MS,
+                    CriteriaHelper.DEFAULT_POLLING_INTERVAL);
+            String cookieHeader =
+                    targetServer.getLastRequest("/incognito-target.html").headerValue("Cookie");
+            Assert.assertEquals("", cookieHeader);
+        }
+    }
+
+    /**
+     * Tests {@link ServiceTabLauncher#canLaunchInApp} gating logic across off-the-record,
+     * browser-initiated, same-origin, cross-origin, and opaque navigations.
      */
     @Test
     @SmallTest
@@ -324,17 +461,23 @@ public final class ServiceTabLauncherTest {
         Origin differentScheme = Origin.create(new GURL("http://example.com"));
         Origin opaqueOrigin = Origin.createOpaqueOrigin();
 
-        // Browser-initiated navigations are always allowed to capture into apps.
-        Assert.assertTrue(ServiceTabLauncher.canLaunchInApp(false, null, targetUrl));
-        Assert.assertTrue(ServiceTabLauncher.canLaunchInApp(false, crossOrigin, targetUrl));
+        // Off-the-record navigations must never capture into regular-profile web apps.
+        Assert.assertFalse(ServiceTabLauncher.canLaunchInApp(true, false, null, targetUrl));
+        Assert.assertFalse(ServiceTabLauncher.canLaunchInApp(true, true, sameOrigin, targetUrl));
+
+        // Browser-initiated regular-profile navigations are allowed to capture into apps.
+        Assert.assertTrue(ServiceTabLauncher.canLaunchInApp(false, false, null, targetUrl));
+        Assert.assertTrue(ServiceTabLauncher.canLaunchInApp(false, false, crossOrigin, targetUrl));
 
         // Renderer-initiated navigations require a non-null, non-opaque, strictly same-origin
         // initiator.
-        Assert.assertFalse(ServiceTabLauncher.canLaunchInApp(true, null, targetUrl));
-        Assert.assertFalse(ServiceTabLauncher.canLaunchInApp(true, opaqueOrigin, targetUrl));
-        Assert.assertFalse(ServiceTabLauncher.canLaunchInApp(true, crossOrigin, targetUrl));
-        Assert.assertFalse(ServiceTabLauncher.canLaunchInApp(true, differentPort, targetUrl));
-        Assert.assertFalse(ServiceTabLauncher.canLaunchInApp(true, differentScheme, targetUrl));
-        Assert.assertTrue(ServiceTabLauncher.canLaunchInApp(true, sameOrigin, targetUrl));
+        Assert.assertFalse(ServiceTabLauncher.canLaunchInApp(false, true, null, targetUrl));
+        Assert.assertFalse(ServiceTabLauncher.canLaunchInApp(false, true, opaqueOrigin, targetUrl));
+        Assert.assertFalse(ServiceTabLauncher.canLaunchInApp(false, true, crossOrigin, targetUrl));
+        Assert.assertFalse(
+                ServiceTabLauncher.canLaunchInApp(false, true, differentPort, targetUrl));
+        Assert.assertFalse(
+                ServiceTabLauncher.canLaunchInApp(false, true, differentScheme, targetUrl));
+        Assert.assertTrue(ServiceTabLauncher.canLaunchInApp(false, true, sameOrigin, targetUrl));
     }
 }

@@ -11,10 +11,10 @@
 
 namespace content {
 
-void NotifyFrameHostOfAudioStreamStarted(int render_process_id,
+void NotifyFrameHostOfAudioStreamStarted(ChildProcessId render_process_id,
                                          int render_frame_id,
                                          bool is_capturing) {
-  auto impl = [](int render_process_id, int render_frame_id,
+  auto impl = [](ChildProcessId render_process_id, int render_frame_id,
                  bool is_capturing) {
     if (auto* host =
             RenderFrameHostImpl::FromID(render_process_id, render_frame_id)) {
@@ -30,10 +30,10 @@ void NotifyFrameHostOfAudioStreamStarted(int render_process_id,
       base::BindOnce(impl, render_process_id, render_frame_id, is_capturing));
 }
 
-void NotifyFrameHostOfAudioStreamStopped(int render_process_id,
+void NotifyFrameHostOfAudioStreamStopped(ChildProcessId render_process_id,
                                          int render_frame_id,
                                          bool is_capturing) {
-  auto impl = [](int render_process_id, int render_frame_id,
+  auto impl = [](ChildProcessId render_process_id, int render_frame_id,
                  bool is_capturing) {
     RenderFrameHostImpl* host =
         RenderFrameHostImpl::FromID(render_process_id, render_frame_id);

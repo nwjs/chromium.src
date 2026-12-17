@@ -144,14 +144,14 @@ class CONTENT_EXPORT Transaction : public blink::mojom::IDBTransaction {
   // Common verifiers for mojo messages:
   // Verifies that `object_store_id` exists for version change transactions,
   // or is in the transaction's validated scope otherwise.
-  static VerificationCallback ObjectStoreMustExist(
+  static VerificationCallback ObjectStoreMustBeValid(
       int64_t object_store_id,
       mojo::ReportBadMessageCallback report_bad_message_callback =
           mojo::GetBadMessageCallback());
   // As above, plus, verifies the given index exists, unless `index_id` is
   // std::nullopt. If not nullopt, it must not be kInvalid and must exist in the
   // provided object store.
-  static VerificationCallback ObjectStoreAndIndexMustExist(
+  static VerificationCallback ObjectStoreAndIndexMustBeValid(
       int64_t object_store_id,
       std::optional<int64_t> index_id);
 
@@ -356,7 +356,7 @@ class CONTENT_EXPORT Transaction : public blink::mojom::IDBTransaction {
   // See crbug.com/1493696 for discussion of how this should be improved.
   base::ByteSizeDelta preliminary_size_estimate_;
 
-  std::set<raw_ptr<Cursor, SetExperimental>> open_cursors_;
+  std::set<raw_ptr<Cursor>> open_cursors_;
 
   // This timer is started after requests have been processed. If no subsequent
   // requests are processed before the timer fires, assume the script is

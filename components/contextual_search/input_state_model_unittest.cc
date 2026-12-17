@@ -277,7 +277,7 @@ TEST_F(InputStateModelTest, TestSubscribeAndNotify) {
 
   EXPECT_CALL(mock_subscriber, Run(testing::_)).Times(1);
   // Setting a tool notifies subscribers.
-  input_state_model_->SetActiveTool(ToolMode::TOOL_MODE_UNSPECIFIED);
+  input_state_model_->SetActiveTool(omnibox::ToolMode::TOOL_MODE_UNSPECIFIED);
 }
 
 TEST_F(InputStateModelTest, DefaultToFirstAllowedModel) {
@@ -851,6 +851,18 @@ TEST_F(InputStateModelTest, ModelWithAllowAllInputsIsNotDisabled) {
   // Regular model should not be disabled as it allows all input types.
   EXPECT_THAT(state.disabled_models,
               UnorderedElementsAre(omnibox::ModelMode::MODEL_MODE_GEMINI_PRO));
+}
+
+TEST_F(InputStateModelTest, GetCurrentInputTypesTreatsNonImageFilesAsLensFile) {
+  std::vector<FileInfo> file_infos(2);
+  file_infos[0].mime_type_string = "application/pdf";
+  file_infos[1].mime_type_string = "text/plain";
+  ON_CALL(session_handle_, GetUploadedContextFileInfos())
+      .WillByDefault(testing::Return(file_infos));
+
+  EXPECT_THAT(InputStateModel::GetCurrentInputTypes(&session_handle_),
+              testing::ElementsAre(omnibox::InputType::INPUT_TYPE_LENS_FILE,
+                                   omnibox::InputType::INPUT_TYPE_LENS_FILE));
 }
 
 class InputStateModelCompatibilityTest : public InputStateModelTest {
@@ -2286,7 +2298,7 @@ class InputStateModelDynamicAimTest : public InputStateModelTest {
   bool WillFulfillInAim() {
     return input_state_model_->GetInputState().will_fulfill_in_aim;
   }
-  omnibox::ModelMode ActiveModel() {
+  omnibox::ModelKey ActiveModel() {
     return input_state_model_->GetInputState().active_model;
   }
 };
@@ -2366,6 +2378,113 @@ TEST_F(InputStateModelDynamicAimTest, AttachmentsRouteByMode) {
 
   // Tabs always go to AIM, even right after the model is cleared.
   SetInputs(/*images=*/0, /*tabs=*/1);
+  input_state_model_->SetActiveModel(
+      omnibox::ModelMode::MODEL_MODE_UNSPECIFIED);
+  EXPECT_TRUE(WillFulfillInAim());
+}
+
+// Create Images with an image follows the SRP input mode and doesn't enter AI
+// Mode.
+TEST_F(InputStateModelDynamicAimTest, ImageGenWithImageStaysOnSrp) {
+  input_state_model_->EnableDynamicAimFulfillment();
+  input_state_model_->SetActiveTool(omnibox::ToolMode::TOOL_MODE_IMAGE_GEN);
+
+  // Default mode (single image).
+  SetInputs(/*images=*/1);
+  EXPECT_FALSE(WillFulfillInAim());
+  EXPECT_EQ(ActiveModel(), omnibox::ModelMode::MODEL_MODE_UNSPECIFIED);
+  EXPECT_EQ(input_state_model_->GetFulfillmentDecision().url_params,
+            (UrlParams{{"imgn", "1"}}));
+
+  // Removing the image stays on SRP.
+  SetInputs(/*images=*/0);
+  EXPECT_FALSE(WillFulfillInAim());
+  EXPECT_EQ(ActiveModel(), omnibox::ModelMode::MODEL_MODE_UNSPECIFIED);
+
+  // Two images aren't allowed on SRP, so they go to AIM.
+  SetInputs(/*images=*/2);
+  EXPECT_TRUE(WillFulfillInAim());
+  EXPECT_EQ(ActiveModel(), omnibox::ModelMode::MODEL_MODE_GEMINI_REGULAR);
+}
+
+// Tests that attachments the SRP input mode allows can go to SRP even while
+// the composition is in AI Mode.
+TEST_F(InputStateModelDynamicAimTest, CanAttachmentsGoToSrpIgnoresAiMode) {
+  input_state_model_->EnableDynamicAimFulfillment();
+  SetInputs(/*images=*/1);
+
+  input_state_model_->SetActiveModel(
+      omnibox::ModelMode::MODEL_MODE_GEMINI_REGULAR);
+
+  EXPECT_TRUE(WillFulfillInAim());
+  EXPECT_TRUE(input_state_model_->CanAttachmentsGoToSrp());
+}
+
+// Tests that attachments the SRP input mode doesn't allow can't go to SRP.
+TEST_F(InputStateModelDynamicAimTest, CanAttachmentsGoToSrpFollowsInputMode) {
+  input_state_model_->EnableDynamicAimFulfillment();
+
+  SetInputs(/*images=*/2);
+  EXPECT_FALSE(input_state_model_->CanAttachmentsGoToSrp());
+
+  SetInputs(/*images=*/0, /*tabs=*/1);
+  EXPECT_FALSE(input_state_model_->CanAttachmentsGoToSrp());
+}
+
+// Tests that attachments can't go to SRP without dynamic AIM fulfillment, even
+// those the SRP input mode allows.
+TEST_F(InputStateModelDynamicAimTest,
+       CanAttachmentsGoToSrpFalseWithoutDynamicAimFulfillment) {
+  SetInputs(/*images=*/1);
+
+  EXPECT_FALSE(input_state_model_->CanAttachmentsGoToSrp());
+}
+
+TEST_F(InputStateModelDynamicAimTest, ServerSrpInputModeUsedByDefault) {
+  input_state_model_->EnableDynamicAimFulfillment();
+
+  // When server mode is unset, falls back to the hardcoded default
+  // (single_image), so 2 images go to AIM.
+  SetInputs(/*images=*/2);
+  EXPECT_TRUE(WillFulfillInAim());
+
+  // With use_server_input_rules enabled by default, server mode kMultiImage
+  // is used and keeps 2 images on SRP once AI Mode is cleared.
+  input_state_model_->SetServerSrpInputMode(SrpInputMode::kMultiImage);
+  EXPECT_EQ(input_state_model_->server_srp_input_mode(),
+            SrpInputMode::kMultiImage);
+  input_state_model_->SetActiveModel(
+      omnibox::ModelMode::MODEL_MODE_UNSPECIFIED);
+  EXPECT_FALSE(WillFulfillInAim());
+  EXPECT_EQ(ActiveModel(), omnibox::ModelMode::MODEL_MODE_UNSPECIFIED);
+
+  // Changing server mode to kSingleImage flips 2 images to AIM.
+  input_state_model_->SetServerSrpInputMode(SrpInputMode::kSingleImage);
+  EXPECT_TRUE(WillFulfillInAim());
+
+  // If server mode is cleared (std::nullopt), falls back to Finch/hardcoded
+  // mode (single_image).
+  input_state_model_->SetServerSrpInputMode(std::nullopt);
+  input_state_model_->SetActiveModel(
+      omnibox::ModelMode::MODEL_MODE_UNSPECIFIED);
+  EXPECT_TRUE(WillFulfillInAim());
+
+  // If server mode is unset while Finch srp_input_mode is set, falls back to
+  // the Finch srp_input_mode param.
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndEnableFeatureWithParameters(
+        omnibox::kDynamicAimFulfillment, {{"srp_input_mode", "multi_image"}});
+    input_state_model_->SetActiveModel(
+        omnibox::ModelMode::MODEL_MODE_UNSPECIFIED);
+    EXPECT_FALSE(WillFulfillInAim());
+  }
+
+  // When use_server_input_rules is explicitly disabled, server mode is ignored.
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      omnibox::kDynamicAimFulfillment, {{"use_server_input_rules", "false"}});
+  input_state_model_->SetServerSrpInputMode(SrpInputMode::kMultiImage);
   input_state_model_->SetActiveModel(
       omnibox::ModelMode::MODEL_MODE_UNSPECIFIED);
   EXPECT_TRUE(WillFulfillInAim());
@@ -2591,6 +2710,29 @@ TEST_F(InputStateModelDynamicAimTest,
   EXPECT_EQ(ActiveModel(), omnibox::ModelMode::MODEL_MODE_GEMINI_PRO);
   EXPECT_THAT(input_state_model_->GetAdditionalQueryParams(),
               testing::UnorderedElementsAre(testing::Pair("nem", "143")));
+}
+
+// The submit decision matches the routing, with the tool and model params.
+TEST_F(InputStateModelDynamicAimTest, GetFulfillmentDecision) {
+  input_state_model_->SetActiveTool(omnibox::ToolMode::TOOL_MODE_IMAGE_GEN);
+
+  // Not opted in: AIM with today's params.
+  FulfillmentDecision decision = input_state_model_->GetFulfillmentDecision();
+  EXPECT_TRUE(decision.will_fulfill_in_aim);
+  EXPECT_EQ(decision.url_params,
+            input_state_model_->GetAdditionalQueryParams());
+
+  // Opted in: Create Images goes to SRP with only its own params.
+  input_state_model_->EnableDynamicAimFulfillment();
+  decision = input_state_model_->GetFulfillmentDecision();
+  EXPECT_FALSE(decision.will_fulfill_in_aim);
+  EXPECT_EQ(decision.url_params, (UrlParams{{"imgn", "1"}}));
+
+  // Canvas goes to AIM.
+  input_state_model_->SetActiveTool(omnibox::ToolMode::TOOL_MODE_CANVAS);
+  decision = input_state_model_->GetFulfillmentDecision();
+  EXPECT_TRUE(decision.will_fulfill_in_aim);
+  EXPECT_EQ(decision.url_params, (UrlParams{{"udm", "50"}}));
 }
 
 }  // namespace contextual_search

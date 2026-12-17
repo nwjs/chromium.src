@@ -326,6 +326,11 @@ void ChromeClientImpl::DidChangeBackgroundColor(SkColor4f background_color,
   web_view_->DidChangeBackgroundColor(background_color, color_adjust);
 }
 
+void ChromeClientImpl::UpdateEncoding(const String& encoding_name) {
+  DCHECK(web_view_);
+  web_view_->UpdateEncoding(encoding_name);
+}
+
 void ChromeClientImpl::RequestFrameWithoutVSyncFromRoot(LocalFrame& frame) {
   if (auto* widget = frame.GetWidgetForLocalRoot()) {
     widget->SendEarlyFinalBeginMainFrame();
@@ -470,17 +475,6 @@ void ChromeClientImpl::SetOverscrollBehavior(
       overscroll_behavior);
 }
 
-bool ChromeClientImpl::ShouldReportDetailedMessageForSourceAndSeverity(
-    LocalFrame& local_frame,
-    mojom::blink::ConsoleMessageLevel log_level,
-    const String& url) {
-  WebLocalFrameImpl* webframe =
-      WebLocalFrameImpl::FromFrame(local_frame.LocalFrameRoot());
-  return webframe && webframe->Client() &&
-         webframe->Client()->ShouldReportDetailedMessageForSourceAndSeverity(
-             log_level, url);
-}
-
 void ChromeClientImpl::AddMessageToConsole(LocalFrame* local_frame,
                                            mojom::ConsoleMessageSource source,
                                            mojom::ConsoleMessageLevel level,
@@ -494,12 +488,9 @@ void ChromeClientImpl::AddMessageToConsole(LocalFrame* local_frame,
         stack_trace);
   }
 
-  WebLocalFrameImpl* frame = WebLocalFrameImpl::FromFrame(local_frame);
-  if (frame && frame->Client()) {
-    frame->Client()->DidAddMessageToConsole(
-        WebConsoleMessage(static_cast<mojom::ConsoleMessageLevel>(level),
-                          message),
-        source_id, line_number, stack_trace);
+  if (WebLocalFrameImpl* frame = WebLocalFrameImpl::FromFrame(local_frame)) {
+    frame->DidAddMessageToConsole(WebConsoleMessage(level, message), source_id,
+                                  line_number, stack_trace);
   }
 }
 
@@ -798,7 +789,7 @@ void ChromeClientImpl::DispatchViewportPropertiesDidChange(
 void ChromeClientImpl::PrintDelegate(LocalFrame* frame) {
   NotifyPopupOpeningObservers();
   WebLocalFrameImpl* web_frame = WebLocalFrameImpl::FromFrame(frame);
-  web_frame->Client()->ScriptedPrint();
+  web_frame->ScriptedPrint();
 }
 
 ColorChooser* ChromeClientImpl::OpenColorChooser(
@@ -1345,15 +1336,14 @@ void ChromeClientImpl::WillDispatchPointerDown(Node& node) {
   }
 }
 
-bool ChromeClientImpl::HandleKeyboardEventOnEditableElement(
-    HTMLElement& element,
+void ChromeClientImpl::HandleKeyboardEventOnTextField(
+    HTMLInputElement& input_element,
     KeyboardEvent& event) {
   if (auto* fill_client =
-          AutofillClientFromFrame(element.GetDocument().GetFrame())) {
-    return fill_client->DidReceiveKeyDown(WebElement(&element),
-                                          WebKeyboardEventBuilder(event));
+          AutofillClientFromFrame(input_element.GetDocument().GetFrame())) {
+    fill_client->TextFieldDidReceiveKeyDown(WebInputElement(&input_element),
+                                            WebKeyboardEventBuilder(event));
   }
-  return false;
 }
 
 void ChromeClientImpl::DidChangeValueInTextField(

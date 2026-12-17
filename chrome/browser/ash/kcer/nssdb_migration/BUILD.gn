@@ -13,10 +13,10 @@ static_library("nssdb_migration") {
   deps = [
     "//ash/constants",
     "//base",
+    "//chrome/browser/ash/kcer",
     "//chrome/browser/ash/profiles",
     "//chrome/browser/net",
     "//chrome/browser/profiles:profile",
-    "//chrome/common",
     "//chromeos/ash/components/browser_context_helper",
     "//chromeos/ash/components/kcer",
     "//chromeos/ash/components/network",

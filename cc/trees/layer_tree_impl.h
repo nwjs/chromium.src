@@ -25,6 +25,7 @@
 #include "cc/layers/layer_impl.h"
 #include "cc/layers/layer_list_iterator.h"
 #include "cc/metrics/event_metrics.h"
+#include "cc/paint/deferred_value_map.h"
 #include "cc/resources/ui_resource_client.h"
 #include "cc/trees/browser_controls_params.h"
 #include "cc/trees/layer_tree_host.h"
@@ -378,6 +379,19 @@ class CC_EXPORT LayerTreeImpl {
   SkColor4f background_color() const { return background_color_; }
   void set_background_color(SkColor4f color) { background_color_ = color; }
 
+  const DeferredValueMap& deferred_values() const {
+    DCHECK(!IsRecycleTree());
+    return deferred_values_;
+  }
+  DeferredValueMap& deferred_values_mutable() {
+    DCHECK(IsSyncTree());
+    return deferred_values_;
+  }
+  void SetDeferredValues(const DeferredValueMap& values) {
+    DCHECK(!IsRecycleTree());
+    deferred_values_.CopyFrom(values);
+  }
+
   gfx::OverlayTransform display_transform_hint() const {
     return display_transform_hint_;
   }
@@ -530,10 +544,22 @@ class CC_EXPORT LayerTreeImpl {
   }
 
   void ForceRedrawNextActivation() { next_activation_forces_redraw_ = true; }
+  void ForceMinimalDamageNextActivation() {
+    next_activation_forces_minimal_damage_ = true;
+  }
 
   void set_ui_resource_request_queue(UIResourceRequestQueue queue);
 
   const RenderSurfaceList& GetRenderSurfaceList() const;
+  // Returns the render surface list computed by the most recent
+  // UpdateDrawProperties(), even if draw properties have since been marked
+  // dirty. LayerTreeHostImpl uses this after PrepareToDraw(), while the list
+  // still describes the frame being drawn but draw properties can already be
+  // dirty (e.g. from HUD updates, view transition requests or copy requests).
+  // Prefer GetRenderSurfaceList() everywhere else.
+  const RenderSurfaceList& GetLastComputedRenderSurfaceList() const {
+    return render_surface_list_;
+  }
   RenderSurfaceImpl* GetRenderSurface(int effect_id);
   const RenderSurfaceImpl* GetRenderSurface(int effect_id) const;
   const Region& UnoccludedScreenSpaceRegion() const;
@@ -927,6 +953,7 @@ class CC_EXPORT LayerTreeImpl {
   raw_ptr<HeadsUpDisplayLayerImpl> hud_layer_;
   PropertyTrees property_trees_;
   SkColor4f background_color_;
+  DeferredValueMap deferred_values_;
 
   ViewportPropertyIds viewport_property_ids_;
 
@@ -962,6 +989,8 @@ class CC_EXPORT LayerTreeImpl {
   bool needs_surface_ranges_sync_ : 1 = false;
 
   bool next_activation_forces_redraw_ : 1 = false;
+
+  bool next_activation_forces_minimal_damage_ : 1 = false;
 
   bool handle_visibility_changed_ : 1 = false;
 

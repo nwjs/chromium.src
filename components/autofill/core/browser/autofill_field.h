@@ -8,6 +8,7 @@
 #include <stddef.h>
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -23,6 +24,7 @@
 #include "base/types/pass_key.h"
 #include "components/autofill/core/browser/autofill_format_string.h"
 #include "components/autofill/core/browser/autofill_type.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 #include "components/autofill/core/browser/data_quality/addresses/profile_token_quality.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/filling/filling_product.h"
@@ -247,6 +249,16 @@ class AutofillField : public FormFieldData {
   void set_field_modifiers(std::vector<FieldModifier> field_modifiers,
                            base::PassKey<FormFiller>) {
     field_modifiers_ = std::move(field_modifiers);
+    ++field_modifiers_generation_;
+  }
+
+  // Returns a counter that is incremented whenever the field's modifiers are
+  // written, even if the sequence of modifiers stays the same (e.g., on a
+  // repeated user edit). Comparing two values of the same field tells whether
+  // the field was modified in between. Copies of the field keep the value.
+  // Fields whose modifiers were never written return 0.
+  uint32_t field_modifiers_generation() const {
+    return field_modifiers_generation_;
   }
 
   void set_only_fill_when_focused(bool fill_when_focused) {
@@ -461,6 +473,14 @@ class AutofillField : public FormFieldData {
   }
   FillingProduct filling_product() const { return filling_product_; }
 
+  void set_filled_entity_record_type(
+      std::optional<EntityInstance::RecordType> filled_entity_record_type) {
+    filled_entity_record_type_ = filled_entity_record_type;
+  }
+  std::optional<EntityInstance::RecordType> filled_entity_record_type() const {
+    return filled_entity_record_type_;
+  }
+
   bool WasAutofilledWithFallback() const;
 
   void set_did_trigger_suggestions(bool did_trigger_suggestions) {
@@ -621,6 +641,9 @@ class AutofillField : public FormFieldData {
   //   time in the renderer process.
   std::vector<FieldModifier> field_modifiers_;
 
+  // See `field_modifiers_generation()`.
+  uint32_t field_modifiers_generation_ = 0;
+
   // Whether the field should be filled when it is not the highlighted field.
   bool only_fill_when_focused_ = false;
 
@@ -650,6 +673,10 @@ class AutofillField : public FormFieldData {
   // tied to the field type, as some filling mechanisms are independent of the
   // field type (e.g. Autocomplete).
   FillingProduct filling_product_ = FillingProduct::kNone;
+
+  // The record type of the Autofill AI entity last used to fill the field, if
+  // the last autofill operation was performed by Autofill AI.
+  std::optional<EntityInstance::RecordType> filled_entity_record_type_;
 
   // Denotes whether a user triggered suggestions from this field.
   bool did_trigger_suggestions_ = false;

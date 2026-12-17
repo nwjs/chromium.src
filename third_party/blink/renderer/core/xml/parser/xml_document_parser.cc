@@ -1266,6 +1266,11 @@ void XMLDocumentParser::StartElementNs(
                                                             is, registry)) {
       throw_on_dynamic_markup_insertions.emplace(document_);
       document_->GetAgent().event_loop()->PerformMicrotaskCheckpoint();
+      // A microtask may synchronously detach the document and stop this parser
+      // (clearing `current_node_`).
+      if (IsStopped()) {
+        return;
+      }
       reactions.emplace(isolate);
     }
   }
@@ -1275,6 +1280,16 @@ void XMLDocumentParser::StartElementNs(
                         : CreateElementFlags::ByParser(document_);
   if (ShouldMarkScriptAlreadyStarted()) {
     flags.SetAlreadyStarted(true);
+  }
+  if (reactions.has_value()) {
+    // A synchronous custom element constructor is about to run, so the element
+    // must be fully constructed: some elements (e.g. HTMLInputElement) only
+    // partially construct themselves when created by the parser, deferring the
+    // rest to ParserSetAttributes()/ParserDidSetAttributes(), which is not
+    // used for synchronous custom elements (see below). Mirror
+    // HTMLConstructionSite::CreateElement and clear the CreatedByParser flag.
+    // See crbug.com/1080673 and crbug.com/583431476.
+    flags.SetCreatedByParser(false, nullptr);
   }
 
   Element* new_element =
@@ -1299,9 +1314,15 @@ void XMLDocumentParser::StartElementNs(
     }
     for (const auto& attribute : prefixed_attributes) {
       new_element->setAttribute(attribute.GetName(), attribute.Value());
+      if (IsStopped()) {
+        return;
+      }
     }
   } else {
     SetAttributes(new_element, prefixed_attributes, GetParserContentPolicy());
+    if (IsStopped()) {
+      return;
+    }
   }
 
   if (parsing_fragment_ && encountered_namespace_reset &&
@@ -1322,10 +1343,16 @@ void XMLDocumentParser::StartElementNs(
     return;
   }
 
-  if (auto* template_element = DynamicTo<HTMLTemplateElement>(*new_element))
-    PushCurrentNode(template_element->content());
-  else
+  if (auto* template_element = DynamicTo<HTMLTemplateElement>(*new_element)) {
+    DocumentFragment* content = template_element->content();
+    if (!content) {
+      StopParsing();
+      return;
+    }
+    PushCurrentNode(content);
+  } else {
     PushCurrentNode(new_element);
+  }
 
   // Note: |insertedByParser| will perform dispatching if this is an
   // HTMLHtmlElement.
@@ -1903,7 +1930,7 @@ void XMLDocumentParser::DoEnd() {
 }
 
 xmlDocPtr XmlDocPtrForString(Document* document,
-                             const String& source,
+                             const StringView& source,
                              const String& url) {
   if (source.empty())
     return nullptr;

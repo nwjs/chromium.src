@@ -259,7 +259,7 @@ void SharingService::UnregisterDevice() {
   should_unregister_previous_session_ = false;
   sharing_device_registration_->UnregisterDevice(base::BindOnce(
       &SharingService::OnDeviceUnregistered, weak_ptr_factory_.GetWeakPtr()));
-  message_sender_->ClearPendingMessages();
+  message_sender_->FailPendingMessages();
 }
 
 void SharingService::OnDeviceRegistered(

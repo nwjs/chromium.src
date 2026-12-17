@@ -19,7 +19,6 @@
 #include "build/build_config.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/actor/actor_keyed_service_factory.h"
-#include "chrome/browser/browser_actuator/transport/transport_service_factory.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/glic/experimental_triggering/glic_experimental_triggering_coordinator.h"
 #include "chrome/browser/glic/experimental_triggering/glic_experimental_triggering_metrics.h"
@@ -35,21 +34,23 @@
 #include "chrome/browser/glic/test_support/mock_glic_keyed_service.h"
 #include "chrome/browser/glic/test_support/scoped_glic_provider_override.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
+#include "chrome/browser/stream_transport/transport_service_factory.h"
+#include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "components/browser_actuator/public/features.h"
-#include "components/browser_actuator/public/transport/common.h"
-#include "components/browser_actuator/public/transport/payload_type_mapping.h"
-#include "components/browser_actuator/public/transport/transport_channel.h"
-#include "components/browser_actuator/public/transport/transport_handler_factory_registry.h"
-#include "components/browser_actuator/public/transport/transport_service.h"
-#include "components/browser_actuator/public/transport/transport_session.h"
 #include "components/policy/core/common/management/management_service.h"
 #include "components/policy/core/common/management/scoped_management_service_override_for_testing.h"
 #include "components/prefs/pref_service.h"
 #include "components/sharing_message/proto/glic_experimental_triggering.pb.h"
+#include "components/stream_transport/public/common.h"
+#include "components/stream_transport/public/payload_type_mapping.h"
+#include "components/stream_transport/public/transport_channel.h"
+#include "components/stream_transport/public/transport_handler_factory_registry.h"
+#include "components/stream_transport/public/transport_service.h"
+#include "components/stream_transport/public/transport_session.h"
 #include "components/sync_device_info/device_info.h"
 #include "components/tabs/public/mock_tab_interface.h"
 #include "content/public/test/browser_task_environment.h"
@@ -59,10 +60,10 @@
 namespace glic {
 namespace {
 
-using browser_actuator::transport::FactoryId;
-using browser_actuator::transport::PayloadType;
-using browser_actuator::transport::SendUpstreamMessageError;
-using browser_actuator::transport::TransportSession;
+using stream_transport::FactoryId;
+using stream_transport::PayloadType;
+using stream_transport::SendUpstreamMessageError;
+using stream_transport::TransportSession;
 
 class MockTransportSession : public TransportSession {
  public:
@@ -76,7 +77,7 @@ class MockTransportSession : public TransportSession {
                const google::protobuf::MessageLite& message),
               (override));
   MOCK_METHOD(void,
-              OnMessage,
+              OnWakeMessage,
               (PayloadType payload_type, std::string_view serialized_payload),
               (override));
   MOCK_METHOD(void, Close, (), (override));
@@ -97,6 +98,9 @@ class MockGlicExperimentalTriggeringCoordinator
                GlicExperimentalTriggeringUpdateCallback update_callback,
                tabs::TabInterface* prepared_tab),
               (override));
+  MOCK_METHOD(BrowserWindowInterface*, GetBrowserWindow, (), (const, override));
+  MOCK_METHOD(tabs::TabInterface*, GetActiveTab, (), (const, override));
+  MOCK_METHOD(bool, IsChromeInBackground, (), (const, override));
 };
 
 class GlicExperimentalTriggeringTransportHandlerTest : public testing::Test {
@@ -562,6 +566,93 @@ TEST_F(GlicExperimentalTriggeringTransportHandlerTest,
                     triggering.SerializeAsString());
 }
 
+// The coordinator drops a duplicate start during a running task with an empty
+// reply. On this transport an empty reply sends nothing, and the session stays
+// open for the running task.
+TEST_F(GlicExperimentalTriggeringTransportHandlerTest,
+       DuplicateStartMidTaskSendsNothingAndKeepsSession) {
+  OptIn();
+  testing::NiceMock<MockGlicExperimentalTriggeringCoordinator> mock_coordinator(
+      profile_);
+  EXPECT_CALL(mock_coordinator, OnRequest)
+      .WillOnce([](const std::string& context_id,
+                   const ExperimentalTriggeringRequest& request,
+                   ScopedIncomingMessageResultLogger result_logger,
+                   GlicExperimentalTriggeringUpdateCallback update_callback,
+                   tabs::TabInterface* prepared_tab)
+                    -> std::optional<ExperimentalTriggeringResponse> {
+        result_logger.set_result(
+            GlicExperimentalTriggeringIncomingMessageResult::
+                kTaskAlreadyRunning);
+        return std::nullopt;
+      });
+  EXPECT_CALL(*session_, SendUpstreamMessage).Times(0);
+  EXPECT_CALL(*session_, Close()).Times(0);
+  GlicExperimentalTriggeringTransportHandler handler(
+      profile_, session_.get(), mock_coordinator.GetWeakPtr());
+
+  components_sharing_message::GlicExperimentalTriggering triggering;
+  triggering.set_context_id("test_session_id");
+  triggering.mutable_task_metadata()->set_conversation_id("conv_123");
+  triggering.mutable_request()->mutable_trigger_actuation_request();
+  base::HistogramTester histogram_tester;
+  handler.OnMessage(PayloadType::kExperimentalTriggering,
+                    triggering.SerializeAsString());
+
+  histogram_tester.ExpectUniqueSample(
+      "Glic.ExperimentalTriggering.IncomingMessageResult."
+      "BrowserActuatorTransport",
+      GlicExperimentalTriggeringIncomingMessageResult::kTaskAlreadyRunning, 1);
+}
+
+// The coordinator replies FAILED to a request that it refuses during a running
+// task, for example a Continue after the user opted out, which ends the task.
+// On this transport the terminal reply also closes the session.
+TEST_F(GlicExperimentalTriggeringTransportHandlerTest,
+       RefusedRequestMidTaskSendsFailedAndClosesSession) {
+  OptIn();
+  testing::NiceMock<MockGlicExperimentalTriggeringCoordinator> mock_coordinator(
+      profile_);
+  EXPECT_CALL(mock_coordinator, OnRequest)
+      .WillOnce([](const std::string& context_id,
+                   const ExperimentalTriggeringRequest& request,
+                   ScopedIncomingMessageResultLogger result_logger,
+                   GlicExperimentalTriggeringUpdateCallback update_callback,
+                   tabs::TabInterface* prepared_tab)
+                    -> std::optional<ExperimentalTriggeringResponse> {
+        result_logger.set_result(
+            GlicExperimentalTriggeringIncomingMessageResult::kUserNotOptedIn);
+        ExperimentalTriggeringResponse response;
+        response.context_id = context_id;
+        response.task_update = TaskUpdate{
+            .state = TaskUpdate::State::kFailed,
+            .data_type = TaskUpdate::DataType::kErrorMessage,
+            .data = "User is not opted in to experimental triggering."};
+        return response;
+      });
+  EXPECT_CALL(*session_, SendUpstreamMessage(
+                             PayloadType::kExperimentalTriggering, testing::_))
+      .WillOnce([](PayloadType type, const google::protobuf::MessageLite& msg)
+                    -> base::expected<void, SendUpstreamMessageError> {
+        const auto& response = static_cast<
+            const components_sharing_message::GlicExperimentalTriggering&>(msg);
+        EXPECT_EQ(components_sharing_message::GlicExperimentalTriggering::
+                      ExperimentalTriggeringResponse::TaskUpdate::FAILED,
+                  response.response().task_update().state());
+        return {};
+      });
+  EXPECT_CALL(*session_, Close()).Times(1);
+  GlicExperimentalTriggeringTransportHandler handler(
+      profile_, session_.get(), mock_coordinator.GetWeakPtr());
+
+  components_sharing_message::GlicExperimentalTriggering triggering;
+  triggering.set_context_id("test_session_id");
+  triggering.mutable_task_metadata()->set_conversation_id("conv_123");
+  triggering.mutable_request()->mutable_continue_actuation_request();
+  handler.OnMessage(PayloadType::kExperimentalTriggering,
+                    triggering.SerializeAsString());
+}
+
 #if BUILDFLAG(IS_ANDROID)
 TEST_F(GlicExperimentalTriggeringTransportHandlerTest,
        QueuesTriggerActuationUntilBackgroundTabPreparedOnAndroid) {
@@ -761,6 +852,69 @@ TEST_F(GlicExperimentalTriggeringTransportHandlerTest,
       GlicExperimentalTriggeringIncomingMessageResult::kSuccess, 1);
 }
 
+// A request that is rejected before any handler (here a version mismatch)
+// replies FAILED, which ends the task for the server. A Trigger that waits for
+// a background tab on the same context must not start the task later.
+TEST_F(GlicExperimentalTriggeringTransportHandlerTest,
+       VersionMismatchCancelsQueuedPendingMessageOnAndroid) {
+  base::test::ScopedFeatureList bg_feature;
+  bg_feature.InitAndEnableFeature(features::kGlicBackgroundTriggering);
+  OptIn();
+
+  testing::NiceMock<MockGlicExperimentalTriggeringCoordinator> mock_coordinator(
+      profile_);
+  GlicExperimentalTriggeringTransportHandler handler(
+      profile_, session_.get(), mock_coordinator.GetWeakPtr());
+
+  base::HistogramTester histogram_tester;
+  components_sharing_message::GlicExperimentalTriggering start_msg;
+  start_msg.set_context_id("bg_reject_context_id");
+  start_msg.mutable_task_metadata()->set_sender_sequence_number(5);
+  start_msg.mutable_request()->mutable_trigger_actuation_request();
+  handler.OnMessage(PayloadType::kExperimentalTriggering,
+                    start_msg.SerializeAsString());
+
+  actor::ActorKeyedService* actor_service =
+      actor::ActorKeyedService::Get(profile_);
+  ASSERT_TRUE(actor_service);
+  EXPECT_TRUE(actor_service->HasPendingTask("bg_reject_context_id"));
+
+  components_sharing_message::GlicExperimentalTriggering bad_msg;
+  bad_msg.set_context_id("bg_reject_context_id");
+  bad_msg.set_glic_experimental_triggering_version(9999);
+  bad_msg.mutable_request()->mutable_device_opt_in_request();
+
+  EXPECT_CALL(*session_, SendUpstreamMessage(
+                             PayloadType::kExperimentalTriggering, testing::_))
+      .WillRepeatedly([](PayloadType type,
+                         const google::protobuf::MessageLite& msg)
+                          -> base::expected<void, SendUpstreamMessageError> {
+        const auto& response = static_cast<
+            const components_sharing_message::GlicExperimentalTriggering&>(msg);
+        EXPECT_EQ("bg_reject_context_id", response.context_id());
+        EXPECT_EQ(components_sharing_message::GlicExperimentalTriggering::
+                      ExperimentalTriggeringResponse::TaskUpdate::FAILED,
+                  response.response().task_update().state());
+        return {};
+      });
+  EXPECT_CALL(*session_, Close()).Times(testing::AtLeast(1));
+  // The queued Trigger is dropped, so it never reaches OnRequest().
+  EXPECT_CALL(mock_coordinator, OnRequest).Times(0);
+
+  handler.OnMessage(PayloadType::kExperimentalTriggering,
+                    bad_msg.SerializeAsString());
+  EXPECT_FALSE(actor_service->HasPendingTask("bg_reject_context_id"));
+  histogram_tester.ExpectTotalCount(
+      "Glic.ExperimentalTriggering.Android.BackgroundSetupLatency.Cancelled",
+      1);
+  histogram_tester.ExpectBucketCount(
+      "Glic.ExperimentalTriggering.IncomingMessageResult."
+      "BrowserActuatorTransport",
+      GlicExperimentalTriggeringIncomingMessageResult::
+          kVersionMismatchOrUnavailable,
+      2);
+}
+
 TEST_F(GlicExperimentalTriggeringTransportHandlerTest,
        DestroyingCoordinatorCancelsPendingMessagesOnAndroid) {
   base::test::ScopedFeatureList bg_feature;
@@ -830,7 +984,7 @@ class GlicExperimentalTriggeringTransportRegistrationTest
 
   // Creates a profile latched to `provider` and returns the factories
   // registered for experimental triggering payloads on its transport channel.
-  std::vector<browser_actuator::transport::TransportHandlerFactory*>
+  std::vector<stream_transport::TransportHandlerFactory*>
   GetRegisteredFactories(GlicProvider provider) {
     ScopedGlicProviderOverride provider_override(provider);
     TestingProfile::TestingFactories testing_factories;
@@ -848,9 +1002,8 @@ class GlicExperimentalTriggeringTransportRegistrationTest
     TestingProfile* profile = profile_manager_.CreateTestingProfile(
         "profile", std::move(testing_factories));
     EXPECT_TRUE(GlicKeyedService::Get(profile));
-    browser_actuator::transport::TransportService* transport_service =
-        browser_actuator::transport::TransportServiceFactory::GetForProfile(
-            profile);
+    stream_transport::TransportService* transport_service =
+        stream_transport::TransportServiceFactory::GetForProfile(profile);
     if (!transport_service || !transport_service->GetChannel()) {
       ADD_FAILURE() << "No BrowserActuator transport channel";
       return {};
@@ -880,11 +1033,225 @@ TEST_F(GlicExperimentalTriggeringTransportRegistrationTest,
 // Pins `ExpectedTypeUrl` to the generated proto; this layer may include it.
 TEST(GlicExperimentalTriggeringTypeUrlTest, MatchesProtoTypeName) {
   EXPECT_EQ(
-      browser_actuator::transport::ExpectedTypeUrl(
-          PayloadType::kExperimentalTriggering),
-      base::StrCat({browser_actuator::transport::kTypeUrlPrefix,
+      stream_transport::ExpectedTypeUrl(PayloadType::kExperimentalTriggering),
+      base::StrCat({stream_transport::kTypeUrlPrefix,
                     components_sharing_message::GlicExperimentalTriggering()
                         .GetTypeName()}));
+}
+
+TEST_F(
+    GlicExperimentalTriggeringTransportHandlerTest,
+    FirstResponseIncludesDeviceCapabilitiesWhenNotOptedInAndNoBrowserWindow) {
+  GlicKeyedService* glic_service =
+      GlicKeyedServiceFactory::GetGlicKeyedService(profile_, /*create=*/true);
+  ASSERT_TRUE(glic_service);
+  profile_->GetPrefs()->SetInteger(
+      glic::prefs::kGlicSparkPolicySettings,
+      static_cast<int>(glic::prefs::GlicSparkPolicyState::kEnabled));
+  ASSERT_EQ(glic_service->enabling().GetExperimentalTriggeringState(),
+            syncer::DeviceInfo::GlicExperimentalTriggeringState::kNeedsOptIn);
+
+  testing::NiceMock<MockGlicExperimentalTriggeringCoordinator> coordinator(
+      profile_);
+  ON_CALL(coordinator, GetBrowserWindow())
+      .WillByDefault(testing::Return(nullptr));
+  ON_CALL(coordinator, GetActiveTab()).WillByDefault(testing::Return(nullptr));
+  ON_CALL(coordinator, IsChromeInBackground())
+      .WillByDefault(testing::Return(false));
+  ON_CALL(coordinator, OnRequest)
+      .WillByDefault(
+          [&coordinator](const std::string& context_id,
+                         const ExperimentalTriggeringRequest& request,
+                         ScopedIncomingMessageResultLogger result_logger,
+                         GlicExperimentalTriggeringUpdateCallback update_cb,
+                         tabs::TabInterface* prepared_tab) {
+            return coordinator.GlicExperimentalTriggeringCoordinator::OnRequest(
+                context_id, request, std::move(result_logger),
+                std::move(update_cb), prepared_tab);
+          });
+
+  GlicExperimentalTriggeringTransportHandler handler(profile_, session_.get(),
+                                                     coordinator.GetWeakPtr());
+
+  components_sharing_message::GlicExperimentalTriggering req_msg;
+  req_msg.set_context_id("caps_ctx_1");
+  req_msg.mutable_task_metadata()->set_task_id("task_1");
+  req_msg.mutable_request()
+      ->mutable_trigger_actuation_request()
+      ->set_initial_prompt("Book a flight");
+
+  EXPECT_CALL(*session_, SendUpstreamMessage(
+                             PayloadType::kExperimentalTriggering, testing::_))
+      .WillOnce([](PayloadType type, const google::protobuf::MessageLite& msg)
+                    -> base::expected<void, SendUpstreamMessageError> {
+        const auto& response = static_cast<
+            const components_sharing_message::GlicExperimentalTriggering&>(msg);
+        EXPECT_EQ("caps_ctx_1", response.context_id());
+        EXPECT_EQ(GlicEnabling::kExperimentalTriggeringProtocolVersion,
+                  response.glic_experimental_triggering_version());
+        EXPECT_TRUE(response.response().has_task_update());
+        EXPECT_TRUE(response.has_device_capabilities());
+        const auto& caps = response.device_capabilities();
+        EXPECT_EQ(components_sharing_message::GlicExperimentalTriggering::
+                      DeviceCapabilities::NEEDS_OPT_IN,
+                  caps.state());
+        EXPECT_THAT(caps.capabilities(),
+                    testing::IsSupersetOf(
+                        {std::string(kGlicCapabilityStructuredYields),
+                         std::string(kGlicCapabilityPaymentMetadata)}));
+        EXPECT_FALSE(caps.browser_window_available());
+        EXPECT_FALSE(caps.can_show_opt_in_ui());
+        return {};
+      });
+  EXPECT_CALL(*session_, Close()).Times(1);
+
+  handler.OnMessage(PayloadType::kExperimentalTriggering,
+                    req_msg.SerializeAsString());
+}
+
+TEST_F(GlicExperimentalTriggeringTransportHandlerTest,
+       FirstResponseIncludesDeviceCapabilitiesOncePerSession) {
+  OptIn();
+
+  testing::NiceMock<MockGlicExperimentalTriggeringCoordinator> coordinator(
+      profile_);
+  MockBrowserWindowInterface fake_window;
+  ON_CALL(coordinator, GetBrowserWindow())
+      .WillByDefault(testing::Return(&fake_window));
+  ON_CALL(coordinator, GetActiveTab()).WillByDefault(testing::Return(nullptr));
+
+  GlicExperimentalTriggeringUpdateCallback captured_update_cb;
+  EXPECT_CALL(coordinator, OnRequest)
+      .WillOnce([&captured_update_cb](
+                    const std::string& context_id,
+                    const ExperimentalTriggeringRequest& request,
+                    ScopedIncomingMessageResultLogger result_logger,
+                    GlicExperimentalTriggeringUpdateCallback update_cb,
+                    tabs::TabInterface* prepared_tab) {
+        result_logger.set_result(
+            GlicExperimentalTriggeringIncomingMessageResult::kSuccess);
+        captured_update_cb = std::move(update_cb);
+        ExperimentalTriggeringResponse resp;
+        resp.context_id = context_id;
+        resp.task_update = TaskUpdate{.state = TaskUpdate::State::kStarting};
+        return resp;
+      });
+
+  GlicExperimentalTriggeringTransportHandler handler(profile_, session_.get(),
+                                                     coordinator.GetWeakPtr());
+
+  components_sharing_message::GlicExperimentalTriggering req_msg;
+  req_msg.set_context_id("caps_ctx_2");
+  req_msg.mutable_task_metadata()->set_task_id("task_2");
+  req_msg.mutable_request()
+      ->mutable_trigger_actuation_request()
+      ->set_initial_prompt("Book a hotel");
+
+  testing::InSequence seq;
+  EXPECT_CALL(*session_, SendUpstreamMessage(
+                             PayloadType::kExperimentalTriggering, testing::_))
+      .WillOnce([](PayloadType type, const google::protobuf::MessageLite& msg)
+                    -> base::expected<void, SendUpstreamMessageError> {
+        const auto& response = static_cast<
+            const components_sharing_message::GlicExperimentalTriggering&>(msg);
+        EXPECT_EQ("caps_ctx_2", response.context_id());
+        EXPECT_EQ(GlicEnabling::kExperimentalTriggeringProtocolVersion,
+                  response.glic_experimental_triggering_version());
+        EXPECT_TRUE(response.has_device_capabilities());
+        const auto& caps = response.device_capabilities();
+        EXPECT_EQ(components_sharing_message::GlicExperimentalTriggering::
+                      DeviceCapabilities::READY,
+                  caps.state());
+        EXPECT_TRUE(caps.browser_window_available());
+        return {};
+      });
+  EXPECT_CALL(*session_, SendUpstreamMessage(
+                             PayloadType::kExperimentalTriggering, testing::_))
+      .WillOnce([](PayloadType type, const google::protobuf::MessageLite& msg)
+                    -> base::expected<void, SendUpstreamMessageError> {
+        const auto& response = static_cast<
+            const components_sharing_message::GlicExperimentalTriggering&>(msg);
+        EXPECT_FALSE(response.has_device_capabilities());
+        return {};
+      });
+
+  handler.OnMessage(PayloadType::kExperimentalTriggering,
+                    req_msg.SerializeAsString());
+  ASSERT_TRUE(captured_update_cb);
+  ExperimentalTriggeringResponse second_resp;
+  second_resp.context_id = "caps_ctx_2";
+  second_resp.task_update = TaskUpdate{.state = TaskUpdate::State::kRunning};
+  captured_update_cb.Run(second_resp);
+}
+
+TEST_F(GlicExperimentalTriggeringTransportHandlerTest,
+       EmptyWakeupPayloadSendsDeviceCapabilitiesWithoutClosingSession) {
+  OptIn();
+
+  testing::NiceMock<MockGlicExperimentalTriggeringCoordinator> coordinator(
+      profile_);
+  MockBrowserWindowInterface fake_window;
+  ON_CALL(coordinator, GetBrowserWindow())
+      .WillByDefault(testing::Return(&fake_window));
+  ON_CALL(coordinator, GetActiveTab()).WillByDefault(testing::Return(nullptr));
+  EXPECT_CALL(coordinator, OnRequest).Times(0);
+
+  GlicExperimentalTriggeringTransportHandler handler(profile_, session_.get(),
+                                                     coordinator.GetWeakPtr());
+
+  EXPECT_CALL(*session_, SendUpstreamMessage(
+                             PayloadType::kExperimentalTriggering, testing::_))
+      .WillOnce([](PayloadType type, const google::protobuf::MessageLite& msg)
+                    -> base::expected<void, SendUpstreamMessageError> {
+        const auto& response = static_cast<
+            const components_sharing_message::GlicExperimentalTriggering&>(msg);
+        EXPECT_TRUE(response.context_id().empty());
+        EXPECT_FALSE(response.has_response());
+        EXPECT_EQ(GlicEnabling::kExperimentalTriggeringProtocolVersion,
+                  response.glic_experimental_triggering_version());
+        EXPECT_TRUE(response.has_device_capabilities());
+        EXPECT_EQ(components_sharing_message::GlicExperimentalTriggering::
+                      DeviceCapabilities::READY,
+                  response.device_capabilities().state());
+        EXPECT_TRUE(response.device_capabilities().browser_window_available());
+        EXPECT_TRUE(response.device_capabilities().can_show_opt_in_ui());
+        return {};
+      });
+  EXPECT_CALL(*session_, Close()).Times(0);
+
+  handler.OnMessage(PayloadType::kExperimentalTriggering,
+                    /*serialized_payload=*/"");
+  // A duplicate empty wake-up payload should be a no-op.
+  handler.OnMessage(PayloadType::kExperimentalTriggering,
+                    /*serialized_payload=*/"");
+}
+
+TEST_F(GlicExperimentalTriggeringTransportHandlerTest,
+       EmptyWakeupPayloadWithoutCoordinatorSendsNotEligibleCapabilities) {
+  GlicExperimentalTriggeringTransportHandler handler(profile_, session_.get(),
+                                                     /*coordinator=*/nullptr);
+
+  EXPECT_CALL(*session_, SendUpstreamMessage(
+                             PayloadType::kExperimentalTriggering, testing::_))
+      .WillOnce([](PayloadType type, const google::protobuf::MessageLite& msg)
+                    -> base::expected<void, SendUpstreamMessageError> {
+        const auto& response = static_cast<
+            const components_sharing_message::GlicExperimentalTriggering&>(msg);
+        EXPECT_TRUE(response.context_id().empty());
+        EXPECT_FALSE(response.has_response());
+        EXPECT_FALSE(response.has_glic_experimental_triggering_version());
+        EXPECT_TRUE(response.has_device_capabilities());
+        EXPECT_EQ(components_sharing_message::GlicExperimentalTriggering::
+                      DeviceCapabilities::NOT_ELIGIBLE,
+                  response.device_capabilities().state());
+        EXPECT_FALSE(response.device_capabilities().browser_window_available());
+        EXPECT_FALSE(response.device_capabilities().can_show_opt_in_ui());
+        return {};
+      });
+  EXPECT_CALL(*session_, Close()).Times(0);
+
+  handler.OnMessage(PayloadType::kExperimentalTriggering,
+                    /*serialized_payload=*/"");
 }
 
 }  // namespace

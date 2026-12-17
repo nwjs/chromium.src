@@ -38,6 +38,7 @@ import("//third_party/closure_compiler/compile_js.gni")
 import("//tools/ipc_fuzzer/ipc_fuzzer.gni")
 import("//ui/base/ui_features.gni")
 import("//ui/gl/features.gni")
+import("//ui/qt/qt.gni")
 import("//v8/gni/v8.gni")
 
 if (is_android) {
@@ -59,6 +60,8 @@ if (is_linux) {
 }
 
 if (use_blink) {
+  import("//build/config/devtools.gni")
+  import("//chrome/common/features.gni")
   import("//v8/gni/snapshot_toolchain.gni")
 }
 
@@ -330,6 +333,10 @@ group("gn_all") {
       deps += [ "//ui/gtk:gtk_unittests" ]
     }
 
+    if (use_qt) {
+      deps += [ "//ui/qt:qt_unittests" ]
+    }
+
     if (enterprise_watermark && toolkit_views) {
       deps += [ "//chrome/browser/enterprise/watermark:watermark_app" ]
     }
@@ -386,6 +393,7 @@ group("gn_all") {
       deps += [
         "//base:base_junit_tests",
         "//base/android/linker:chromium_android_linker",
+        "//build/android/bytecode:bytecode_rewriter_java",
         "//build/android/gyp/test:hello_world",
         "//build/android/stacktrace:java_deobfuscate",
         "//build/config/android/test/proto:test_build_protos",
@@ -614,7 +622,8 @@ group("gn_all") {
         deps += [ "//chrome/test:chrome_app_unittests" ]
       }
 
-      if (!is_debug && !is_component_build && !is_castos) {
+      if (!is_debug && !is_component_build && !is_castos &&
+          enable_service_discovery) {
         deps += [ "//chrome/tools/service_discovery_sniffer" ]
       }
     }
@@ -1533,6 +1542,33 @@ if (use_blink && !is_cronet_build) {
     if (is_ios) {
       data += [ "//third_party/blink/web_tests/IOSTestExpectations" ]
     }
+  }
+
+  group("devtools_api_tests") {
+    testonly = true
+    data_deps = [ "//$devtools_root_location/test/api:devtools_api_tests" ]
+  }
+
+  group("devtools_e2e_tests") {
+    testonly = true
+    data_deps = [ "//$devtools_root_location/test/e2e:devtools_e2e_tests" ]
+  }
+
+  group("devtools_node_unit_tests") {
+    testonly = true
+    data_deps =
+        [ "//$devtools_root_location/test/unit:devtools_node_unit_tests" ]
+  }
+
+  group("devtools_script_tests") {
+    testonly = true
+    data_deps =
+        [ "//$devtools_root_location/test/scripts:devtools_script_tests" ]
+  }
+
+  group("devtools_unit_tests") {
+    testonly = true
+    data_deps = [ "//$devtools_root_location/test/unit:devtools_unit_tests" ]
   }
 }
 

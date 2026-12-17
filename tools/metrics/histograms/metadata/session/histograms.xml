@@ -55,7 +55,7 @@ chromium-metrics-reviews@google.com.
 </variants>
 
 <histogram name="Session.Android.TabbedSessionContainedGoogleSearch"
-    enum="Boolean" expires_after="2027-03-21">
+    enum="Boolean" expires_after="2027-05-23">
   <owner>nafisabedin@google.com</owner>
   <owner>yfriedman@chromium.org</owner>
   <summary>
@@ -67,7 +67,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Session.Background.TotalDuration" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>asvitkine@chromium.org</owner>
   <owner>src/base/metrics/OWNERS</owner>
   <summary>
@@ -98,7 +98,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Session.CommandStorageBackend.{SessionType}.{EncryptedStatus}.AppendCommands.{Slice}.Duration"
-    units="ms" expires_after="2027-07-01">
+    units="ms" expires_after="2027-05-09">
   <owner>arichiv@google.com</owner>
   <owner>sammon@google.com</owner>
   <owner>dljames@chromium.org</owner>
@@ -115,7 +115,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Session.CommandStorageBackend.{SessionType}.{EncryptedStatus}.AppendCommands.{Slice}.FileSize"
-    units="bytes" expires_after="2027-07-01">
+    units="bytes" expires_after="2027-05-09">
   <owner>arichiv@google.com</owner>
   <owner>sammon@google.com</owner>
   <owner>dljames@chromium.org</owner>
@@ -132,7 +132,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Session.CommandStorageBackend.{SessionType}.{EncryptedStatus}.AppendCommands.{Slice}.Status"
-    enum="CommandStorageWriteStatus" expires_after="2027-07-01">
+    enum="CommandStorageWriteStatus" expires_after="2027-05-09">
   <owner>arichiv@google.com</owner>
   <owner>sammon@google.com</owner>
   <owner>dljames@chromium.org</owner>
@@ -170,7 +170,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Session.CommandStorageBackend.{SessionType}.{EncryptedStatus}.ReadLastSessionCommands.Duration"
-    units="ms" expires_after="2027-07-01">
+    units="ms" expires_after="2027-05-09">
   <owner>arichiv@google.com</owner>
   <owner>sammon@google.com</owner>
   <owner>dljames@chromium.org</owner>
@@ -185,7 +185,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Session.CommandStorageBackend.{SessionType}.{EncryptedStatus}.ReadLastSessionCommands.Status"
-    enum="CommandStorageReadStatus" expires_after="2027-07-01">
+    enum="CommandStorageReadStatus" expires_after="2027-05-09">
   <owner>arichiv@google.com</owner>
   <owner>sammon@google.com</owner>
   <owner>dljames@chromium.org</owner>
@@ -237,6 +237,49 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Session.Counterfactual.EmptyWindowTabWouldHaveBeenLost"
+    enum="BooleanHit" expires_after="2027-11-09">
+  <owner>dljames@chromium.org</owner>
+  <owner>musalmaan@chromium.org</owner>
+  <summary>
+    Recorded when a tab is added to a window that had no tabs the last time the
+    session file was rewritten from scratch. Before the fix for
+    https://crbug.com/582855753, such windows were left out of that rewrite, so
+    the new tab would not have been saved until the next full rewrite and would
+    have been lost if the browser exited first. Recorded at most once per window
+    per rewrite.
+  </summary>
+</histogram>
+
+<histogram name="Session.Counterfactual.FullRewriteAvoided" enum="BooleanHit"
+    expires_after="2027-11-09">
+  <owner>dljames@chromium.org</owner>
+  <owner>musalmaan@chromium.org</owner>
+  <summary>
+    Recorded when a tab navigates forward to a new page and the browser saves
+    the change as a small update, in a case where the code before the fix for
+    https://crbug.com/582857520 would have rewritten the whole session file from
+    scratch instead. Not recorded when a full rewrite is already pending, since
+    the old rewrite would have merged into it. Each record is one full session
+    file rewrite that no longer happens. This measures saved disk writes, not
+    lost data.
+  </summary>
+</histogram>
+
+<histogram name="Session.Counterfactual.RebuildWouldHaveDroppedTabs"
+    enum="Boolean" expires_after="2027-11-09">
+  <owner>dljames@chromium.org</owner>
+  <owner>musalmaan@chromium.org</owner>
+  <summary>
+    Recorded each time enough changes pile up that the browser schedules a
+    rewrite of the session file from scratch. True if, at that moment, the last
+    window was partway through closing and some of its tabs were already gone.
+    Before the fix for https://crbug.com/582857276, the rewrite ran right away
+    and those tabs would have been missing after a restart. Only this
+    last-window case is counted, so the true count is a lower bound.
+  </summary>
+</histogram>
+
 <histogram name="Session.ID.RestoredDifference" units="Session IDs"
     expires_after="2027-02-07">
   <owner>gambard@chromium.org</owner>
@@ -252,7 +295,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Session.IsActive" enum="BooleanActive"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>rogerm@chromium.org</owner>
   <owner>src/base/metrics/OWNERS</owner>
   <summary>
@@ -275,7 +318,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Session.IsActive2" enum="BooleanActive"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>rogerm@chromium.org</owner>
   <owner>src/base/metrics/OWNERS</owner>
   <summary>
@@ -341,7 +384,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Session.OpenedTabCounts" units="operations"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>rohitrao@chromium.org</owner>
   <owner>marq@chromium.org</owner>
   <summary>
@@ -372,6 +415,28 @@ chromium-metrics-reviews@google.com.
     tablet mode all the time, which lands in the 100 bucket. The two imply
     different amounts of touch investment, so they are worth telling apart.
   </summary>
+</histogram>
+
+<histogram name="Session.ResetFromCurrentBrowsers.{Reason}.HasPendingTabCloses"
+    enum="Boolean" expires_after="2027-11-09">
+  <owner>dljames@chromium.org</owner>
+  <owner>musalmaan@chromium.org</owner>
+  <summary>
+    Recorded each time SessionService::ResetFromCurrentBrowsers() runs an
+    immediate rebuild of the session file from open browsers due to {Reason}
+    while saving is enabled (not recorded for AppSessionService). True if the
+    last window was partway through closing and had already-closed tabs in
+    pending_tab_close_ids_ that are dropped by the synchronous rebuild.
+  </summary>
+  <token key="Reason">
+    <variant name="NavigationIndexOutOfRange"
+        summary="a navigation index outside the tab's persisted range"/>
+    <variant name="ServiceStartup"
+        summary="initial SessionService construction"/>
+    <variant name="WebAppReparenting"
+        summary="reparenting a WebContents into a non-app browser window
+                 (e.g. out of a web app)"/>
+  </token>
 </histogram>
 
 <histogram name="Session.Restore.SettingChanged.{SessionRestoreInfobarType}"
@@ -916,7 +981,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Session.TotalDuration.TabletMode" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>robliao@chromium.org</owner>
   <owner>gerchiko@microsoft.com</owner>
   <owner>wangsongjin@microsoft.com</owner>
@@ -1265,7 +1330,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Session.WebStates.NativeRestoreHasFetchers"
-    enum="BooleanHasFetchers" expires_after="2026-12-31">
+    enum="BooleanHasFetchers" expires_after="2027-12-31">
   <owner>justincohen@chromium.org</owner>
   <owner>michaeldo@chromium.org</owner>
   <summary>
@@ -1275,7 +1340,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Session.WebStates.NativeRestoreSession" enum="BooleanSuccess"
-    expires_after="2026-12-31">
+    expires_after="2027-12-31">
   <owner>justincohen@chromium.org</owner>
   <owner>michaeldo@chromium.org</owner>
   <summary>
@@ -1286,7 +1351,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Session.WebStates.NativeRestoreSessionFromCache"
-    enum="BooleanSuccess" expires_after="2026-12-31">
+    enum="BooleanSuccess" expires_after="2027-12-31">
   <owner>justincohen@chromium.org</owner>
   <owner>michaeldo@chromium.org</owner>
   <summary>
@@ -1297,7 +1362,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Session.WebStates.NativeRestoreSessionFromCacheHasData"
-    enum="BooleanHasData" expires_after="2026-12-31">
+    enum="BooleanHasData" expires_after="2027-12-31">
   <owner>justincohen@chromium.org</owner>
   <owner>michaeldo@chromium.org</owner>
   <summary>
@@ -1308,7 +1373,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Session.WebStates.NativeRestoreSessionHasData"
-    enum="BooleanHasData" expires_after="2026-12-31">
+    enum="BooleanHasData" expires_after="2027-12-31">
   <owner>justincohen@chromium.org</owner>
   <owner>michaeldo@chromium.org</owner>
   <summary>
@@ -1332,6 +1397,36 @@ chromium-metrics-reviews@google.com.
     Large values for this histogram is indicative of jank for the user as the
     main thread is blocked for the duration reported in the histogram in one
     giant operation.
+  </summary>
+</histogram>
+
+<histogram name="Session.WindowClosing.CommittedPendingCloseCountedAsOpen"
+    enum="Boolean" expires_after="2027-11-09">
+  <owner>dljames@chromium.org</owner>
+  <owner>musalmaan@chromium.org</owner>
+  <summary>
+    Recorded once per tracked browser window when it starts closing in
+    SessionService::WindowClosing(). Records true when closing the last open
+    browser window is misidentified as a non-last window close because a
+    different window whose pending close was already committed is still in the
+    process of closing, causing both windows to be marked closed and not
+    restorable in the next session. Records false on all other tracked browser
+    window closes.
+  </summary>
+</histogram>
+
+<histogram name="Session.WindowTracking.UntrackedTrackableWindowChangeDropped"
+    enum="Boolean" expires_after="2027-11-09">
+  <owner>dljames@chromium.org</owner>
+  <owner>musalmaan@chromium.org</owner>
+  <summary>
+    Recorded when SessionServiceBase handles a tab insertion, tab selection, or
+    navigation update for a trackable browser window. Records true when
+    SessionServiceBase drops the update because the browser window is missing
+    from its windows_tracking_ set even though the window is currently open in
+    the browser collection and eligible for session restore tracking; records
+    false when the window is present in windows_tracking_. Each outcome is
+    recorded at most once per window per session file rebuild.
   </summary>
 </histogram>
 
@@ -1385,8 +1480,61 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="SessionRestore.BackgroundTabLoading.TabCount{Outcome}"
+    units="tabs" expires_after="2027-05-02">
+  <owner>fdoray@chromium.org</owner>
+  <owner>joenotcharles@google.com</owner>
+  <owner>catan-team@chromium.org</owner>
+  <summary>
+    The number of restored tabs handed to BackgroundTabLoadingPolicy that
+    {Outcome}. Recorded once per restore wave when the policy finishes loading
+    all tracked restored tabs (i.e. when HasRestoredTabsToLoad() becomes false),
+    or when the policy is removed from the PerformanceManager graph during
+    shutdown if a restore wave is still in progress.
+
+    Overlapping ScheduleLoadForRestoredTabs() calls (such as multiple profiles
+    restoring concurrently at startup or TabRestoreService reopening multiple
+    tabs) are combined into a single restore wave; sequential calls after the
+    previous wave has finished each emit their own sample. Also recorded when
+    ScheduleLoadForRestoredTabs() is invoked by TabRestoreService (e.g.
+    reopening closed tabs or windows).
+
+    Every tab passed to ScheduleLoadForRestoredTabs() is counted in the base
+    histogram and in exactly one outcome variant, so the sum of all outcome
+    variants equals SessionRestore.BackgroundTabLoading.TabCount. Not recorded
+    if no tab was scheduled in the wave; otherwise, every outcome variant
+    records a sample (0 when no tab in the wave had that outcome).
+  </summary>
+  <token key="Outcome">
+    <variant name="" summary="were scheduled in the restore wave"/>
+    <variant name=".AlreadyLoading"
+        summary="were already loading when scheduled (e.g. active foreground
+                 tabs started by session restore on desktop)"/>
+    <variant name=".ClosedBeforeLoading"
+        summary="were closed before loading started (including queued tabs
+                 remaining when the browser shuts down)"/>
+    <variant name=".LoadedByPolicy"
+        summary="had their load initiated by BackgroundTabLoadingPolicy"/>
+    <variant name=".LoadedExternally"
+        summary="started loading for another reason (e.g. user activation)
+                 while queued"/>
+    <variant name=".SkippedForFreeMemory"
+        summary="were not loaded because free physical memory was below the
+                 150 MiB threshold"/>
+    <variant name=".SkippedForMaxTabs"
+        summary="were not loaded because the policy reached the maximum
+                 restored tab load cap (default 20)"/>
+    <variant name=".SkippedForTabAge"
+        summary="were not loaded because time since last visibility change
+                 exceeded the 30-day threshold"/>
+    <variant name=".StoppedForMemoryPressure"
+        summary="were dropped from the loading queue when moderate or higher
+                 memory pressure triggered StopLoadingTabs()"/>
+  </token>
+</histogram>
+
 <histogram name="SessionRestore.ErrorReason.{Type}"
-    enum="SessionRestoreErrorReason" expires_after="2027-03-14">
+    enum="SessionRestoreErrorReason" expires_after="2027-05-23">
   <owner>jacastro@chromium.org</owner>
   <owner>chrome-counter-abuse-alerts@google.com</owner>
   <summary>
@@ -1417,7 +1565,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="SessionRestore.ForegroundTabFirstPaint4.FinishReason"
-    enum="SessionRestoreFinishReason" expires_after="2027-03-07">
+    enum="SessionRestoreFinishReason" expires_after="2027-05-09">
   <owner>joenotcharles@google.com</owner>
   <owner>catan-team@chromium.org</owner>
   <summary>
@@ -1468,7 +1616,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="SessionRestore.InfoBar.TurnOnSessionRestore"
-    enum="SessionRestoreInfoBarAction" expires_after="2027-03-07">
+    enum="SessionRestoreInfoBarAction" expires_after="2027-05-09">
   <owner>musalmaan@chromium.org</owner>
   <owner>koretadaniel@chromium.org</owner>
   <summary>
@@ -1478,7 +1626,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="SessionRestore.Outcome.{Type}" enum="SessionRestoreOutcome"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>jacastro@chromium.org</owner>
   <owner>chrome-counter-abuse-alerts@google.com</owner>
   <summary>

@@ -4,7 +4,6 @@
 
 import type {ForeignSession, HistorySyncedDeviceCardElement, HistorySyncedDeviceManagerElement} from 'chrome://history/history.js';
 import {BrowserProxyImpl, foreignSessionBrowserProxyFactory, HistorySignInState, SyncState} from 'chrome://history/history.js';
-import {webUIListenerCallback} from 'chrome://resources/js/cr.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
@@ -44,7 +43,26 @@ suite('<history-synced-device-manager>', function() {
     element.sessionList = sessions;
   }
 
-  setup(function() {
+  async function createSyncedDeviceManager():
+      Promise<HistorySyncedDeviceManagerElement> {
+    if (element) {
+      element.remove();
+    }
+    const manager = document.createElement('history-synced-device-manager');
+    // |signInState| is generally set after |searchTerm| in Polymer 2. Set in
+    // the same order in tests, in order to catch regressions like
+    // https://crbug.com/40606784.
+    manager.searchTerm = '';
+    manager.configureSignInForTest({
+      signInAllowed: true,
+      guestSession: false,
+    });
+    document.body.appendChild(manager);
+    await microtasksFinished();
+    return manager;
+  }
+
+  setup(async function() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     window.history.replaceState({}, '', '/');
     testProxy = new TestHistoryBrowserProxy();
@@ -54,21 +72,11 @@ suite('<history-synced-device-manager>', function() {
         foreignSessionBrowserProxyFactory.createForTest(foreignSessionProxy);
     foreignSessionBrowserProxyFactory.setInstance(instance);
     testProxy.setInitialIdentityState({
-      signIn: HistorySignInState.SIGNED_IN,
-      tabsSync: SyncState.TURNED_ON,
-      historySync: SyncState.TURNED_OFF,
+      signIn: HistorySignInState.kSignedIn,
+      tabsSync: SyncState.kTurnedOn,
+      historySync: SyncState.kTurnedOff,
     });
-    element = document.createElement('history-synced-device-manager');
-    // |signInState| is generally set after |searchTerm| in Polymer 2. Set in
-    // the same order in tests, in order to catch regressions like
-    // https://crbug.com/40606784.
-    element.searchTerm = '';
-    element.configureSignInForTest({
-      signInAllowed: true,
-      guestSession: false,
-    });
-    document.body.appendChild(element);
-    return microtasksFinished();
+    element = await createSyncedDeviceManager();
   });
 
   test('single card, single window', async () => {
@@ -243,6 +251,14 @@ suite('<history-synced-device-manager>', function() {
   });
 
   test('delete a session', async () => {
+    // TODO(crbug.com/570417844): This test covers the legacy "Hide for now"
+    // button. Delete this test once kDeviceTabVisibilitySettings is launched
+    // and cleaned up.
+    loadTimeData.overrideValues({
+      enableDeviceTabVisibilitySettings: false,
+    });
+    element = await createSyncedDeviceManager();
+
     const sessionList: ForeignSession[] = [
       createSession('Nexus 5', [createWindow(['http://www.example.com'])]),
       createSession('Pixel C', [createWindow(['http://www.badssl.com'])]),
@@ -267,6 +283,48 @@ suite('<history-synced-device-manager>', function() {
     cards = getCards(element);
     assertEquals(1, cards.length);
     assertEquals('http://www.badssl.com', cards[0]!.windows[0]!.tabs[0]!.title);
+  });
+
+  // Verifies that enabling `enableDeviceTabVisibilitySettings` replaces the
+  // legacy "Hide for now" menu item with the manage visibility action and
+  // opens the Device tab visibility settings subpage in a new tab when clicked.
+  test('manage device tabs visibility replaces delete session', async () => {
+    loadTimeData.overrideValues({
+      enableDeviceTabVisibilitySettings: true,
+    });
+    element = await createSyncedDeviceManager();
+
+    setForeignSessions([
+      createSession('Nexus 5', [createWindow(['http://www.example.com'])]),
+    ]);
+    await microtasksFinished();
+
+    const cards = getCards(element);
+    assertEquals(1, cards.length);
+    cards[0]!.$.menuButton.click();
+    await microtasksFinished();
+
+    // The legacy "Hide for now" button is omitted when the feature is enabled.
+    assertEquals(
+        null,
+        element.shadowRoot.querySelector<HTMLElement>('#menuDeleteButton'));
+
+    // Clicking "Manage visibility" closes the action menu and opens
+    // `chrome://settings/deviceTabVisibility` without deleting the foreign
+    // session.
+    const manageVisibilityButton =
+        element.shadowRoot.querySelector<HTMLElement>(
+            '#menuManageVisibilityButton');
+    assertTrue(!!manageVisibilityButton);
+    assertEquals(
+        loadTimeData.getString('manageDeviceTabVisibility'),
+        manageVisibilityButton.textContent.trim());
+
+    manageVisibilityButton.click();
+    const [url] = await testProxy.handler.whenCalled('navigateToUrl');
+    assertEquals('chrome://settings/deviceTabVisibility', url);
+    assertFalse(element.$.menu.getIfExists()!.open);
+    assertEquals(0, foreignSessionProxy.getCallCount('deleteForeignSession'));
   });
 
   test('delete a collapsed session', async () => {
@@ -359,38 +417,15 @@ suite('<history-synced-device-manager>', function() {
     assertTrue(element.$.menu.getIfExists()!.open);
   });
 
-  // <if expr="is_chromeos">
-  // On ChromeOS, this promo may be shown depending on the
-  // replaceSyncPromosWithSignInPromos loadTimeData value. For other platforms,
-  // the flag is true so this promo is not shown (checked in other tests below).
-  test('show sign in promo', async () => {
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGNED_OUT,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_OFF,
-    });
-    await microtasksFinished();
-    assertEquals(
-        loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos'),
-        element.$.signInGuide.hidden);
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGNED_IN,
-      tabsSync: SyncState.TURNED_ON,
-      historySync: SyncState.TURNED_OFF,
-    });
-    await microtasksFinished();
-    assertTrue(element.$.signInGuide.hidden);
-  });
-  // </if>
-
   test('no synced tabs message', async () => {
     await microtasksFinished();
     // When user is not logged in, there is no synced tabs.
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGNED_OUT,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_OFF,
+    testProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignedOut,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kTurnedOff,
     });
+    await testProxy.pageRemote.$.flushForTesting();
     element.clearSyncedDevicesForTest();
     await microtasksFinished();
     assertTrue(element.$.noSyncedTabs.hidden);
@@ -398,11 +433,12 @@ suite('<history-synced-device-manager>', function() {
     let cards = getCards(element);
     assertEquals(0, cards.length);
 
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGNED_IN,
-      tabsSync: SyncState.TURNED_ON,
-      historySync: SyncState.TURNED_OFF,
+    testProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignedIn,
+      tabsSync: SyncState.kTurnedOn,
+      historySync: SyncState.kTurnedOff,
     });
+    await testProxy.pageRemote.$.flushForTesting();
 
     await microtasksFinished();
     // When user signs in, first show loading message.
@@ -425,43 +461,52 @@ suite('<history-synced-device-manager>', function() {
     // If there are any synced tabs, hide the 'no synced tabs' message.
     assertTrue(element.$.noSyncedTabs.hidden);
 
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGNED_OUT,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_OFF,
+    testProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignedOut,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kTurnedOff,
     });
+    await testProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
     // When user signs out, don't show the message.
     assertTrue(element.$.noSyncedTabs.hidden);
   });
 
+  // <if expr="not is_chromeos">
   test('hide sign in promo in guest mode', async () => {
+    testProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignedOut,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kTurnedOff,
+    });
+    await testProxy.pageRemote.$.flushForTesting();
+    await microtasksFinished();
+    assertTrue(isChildVisible(element, '#history-sync-optin'));
     element.configureSignInForTest({
       signInAllowed: true,
       guestSession: true,
     });
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGNED_OUT,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_OFF,
-    });
     await microtasksFinished();
-    assertTrue(element.$.signInGuide.hidden);
+    assertFalse(isChildVisible(element, '#history-sync-optin'));
   });
 
   test('hide sign-in promo if sign-in is disabled', async function() {
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGNED_OUT,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_OFF,
+    testProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignedOut,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kTurnedOff,
     });
+    await testProxy.pageRemote.$.flushForTesting();
+    await microtasksFinished();
+    assertTrue(isChildVisible(element, '#history-sync-optin'));
     element.configureSignInForTest({
       signInAllowed: false,
       guestSession: false,
     });
     await microtasksFinished();
-    assertTrue(element.$.signInGuide.hidden);
+    assertFalse(isChildVisible(element, '#history-sync-optin'));
   });
+  // </if>
 
   test('no synced tabs message displays on load', async () => {
     // On initial load, the identityStateChanged_ callback is triggered, which
@@ -495,6 +540,21 @@ suite('<history-synced-device-manager>', function() {
   });
 
   // <if expr="is_android">
+  test('SyncedTabRowsAreSeparated', async () => {
+    setForeignSessions([createSession('Nexus 6', [
+      createWindow(['http://test.com', 'http://www.gmail.com', 'http://a.com']),
+    ])]);
+    await microtasksFinished();
+    const rows =
+        getCards(element)[0]!.shadowRoot.querySelectorAll('.item-container');
+    assertEquals(3, rows.length);
+    for (let i = 1; i < rows.length; i++) {
+      const gap = rows[i]!.getBoundingClientRect().top -
+          rows[i - 1]!.getBoundingClientRect().bottom;
+      assertTrue(gap > 0, `gap above row ${i}: ${gap}`);
+    }
+  });
+
   test('EmptyStateIllustrationAndroid', async () => {
     assertNoSyncedTabsMessageShown(element, 'loading');
     assertEquals(null, element.$.noSyncedTabs.querySelector('svg'));
@@ -537,9 +597,9 @@ suite('<history-sync-optin>', function() {
         foreignSessionBrowserProxyFactory.createForTest(foreignSessionProxy);
     foreignSessionBrowserProxyFactory.setInstance(instance);
     testProxy.setInitialIdentityState({
-      signIn: HistorySignInState.WEB_ONLY_SIGNED_IN,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_OFF,
+      signIn: HistorySignInState.kWebOnlySignedIn,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kTurnedOff,
     });
 
     element = document.createElement('history-synced-device-manager');
@@ -561,9 +621,6 @@ suite('<history-sync-optin>', function() {
   test('check history sync optin elements are visible', async () => {
     await microtasksFinished();
 
-    // The old promo should not be visible.
-    assertFalse(isChildVisible(element, '#turn-on-sync-promo'));
-
     // The new promo elements for WEB_ONLY_SIGNED_IN state are shown correctly.
     assertTrue(isChildVisible(element, '#sync-history-button'));
     assertTrue(isChildVisible(element, '#history-sync-optin'));
@@ -582,13 +639,13 @@ suite('<history-sync-optin>', function() {
   });
 
   test('check elements in signed out state', async () => {
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGNED_OUT,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_OFF,
+    testProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignedOut,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kTurnedOff,
     });
+    await testProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
-    assertFalse(isChildVisible(element, '#signInGuide'));
     // The other states promo elements should not be visible.
     assertFalse(isChildVisible(element, '#signed-in-sync-history-promo-desc'));
     assertFalse(isChildVisible(element, '#verify-its-you-button'));
@@ -609,11 +666,12 @@ suite('<history-sync-optin>', function() {
   });
 
   test('check elements in pending signin without tabs sync state', async () => {
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGN_IN_PENDING,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_OFF,
+    testProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignInPending,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kTurnedOff,
     });
+    await testProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
 
     // The other states promo elements should not be visible.
@@ -632,11 +690,12 @@ suite('<history-sync-optin>', function() {
   });
 
   test('check elements in pending signin with tabs sync state', async () => {
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGN_IN_PENDING,
-      tabsSync: SyncState.TURNED_ON,
-      historySync: SyncState.TURNED_OFF,
+    testProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignInPending,
+      tabsSync: SyncState.kTurnedOn,
+      historySync: SyncState.kTurnedOff,
     });
+    await testProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
 
     // The other states promo elements should not be visible.
@@ -653,11 +712,12 @@ suite('<history-sync-optin>', function() {
   });
 
   test('check elements in SYNC_DISABLED sign in state', async () => {
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGNED_IN,
-      tabsSync: SyncState.DISABLED,
-      historySync: SyncState.TURNED_OFF,
+    testProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignedIn,
+      tabsSync: SyncState.kDisabled,
+      historySync: SyncState.kTurnedOff,
     });
+    await testProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
 
     // The 'no synced tabs' message should be shown.
@@ -717,11 +777,12 @@ suite('<history-sync-optin>', function() {
   test('calls turnOnHistorySync when button is clicked', async () => {
     // For the sake of diversity, using other signin state in this test,
     // different from WEB_ONLY_SIGN_IN
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGNED_IN,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_OFF,
+    testProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignedIn,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kTurnedOff,
     });
+    await testProxy.pageRemote.$.flushForTesting();
     const button =
         element.shadowRoot.querySelector<HTMLElement>('#sync-history-button');
     assertTrue(!!button);
@@ -733,42 +794,49 @@ suite('<history-sync-optin>', function() {
 
   test('check recorded metrics in pending signin', async () => {
     // The signin pending offered histogram is recorded once.
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGN_IN_PENDING,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_OFF,
+    testProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignInPending,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kTurnedOff,
     });
+    await testProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
-    assertEquals(1, testProxy.getCallCount('recordSigninPendingOffered'));
+    assertEquals(
+        1, testProxy.handler.getCallCount('recordSigninPendingOffered'));
     assertEquals(
         AccessPoint.kRecentTabs,
-        await testProxy.whenCalled('recordSigninPendingOffered'));
+        await testProxy.handler.whenCalled('recordSigninPendingOffered'));
 
     // Firing a sign in pending state again does not record again.
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGN_IN_PENDING,
-      tabsSync: SyncState.TURNED_ON,
-      historySync: SyncState.TURNED_OFF,
+    testProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignInPending,
+      tabsSync: SyncState.kTurnedOn,
+      historySync: SyncState.kTurnedOff,
     });
+    await testProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
-    assertEquals(1, testProxy.getCallCount('recordSigninPendingOffered'));
+    assertEquals(
+        1, testProxy.handler.getCallCount('recordSigninPendingOffered'));
 
     // Signing in and then getting into sign in pending state again records the
     // histogram again.
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGNED_IN,
-      tabsSync: SyncState.TURNED_ON,
-      historySync: SyncState.TURNED_OFF,
+    testProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignedIn,
+      tabsSync: SyncState.kTurnedOn,
+      historySync: SyncState.kTurnedOff,
     });
+    await testProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGN_IN_PENDING,
-      tabsSync: SyncState.TURNED_ON,
-      historySync: SyncState.TURNED_OFF,
+    testProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignInPending,
+      tabsSync: SyncState.kTurnedOn,
+      historySync: SyncState.kTurnedOff,
     });
+    await testProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
 
-    assertEquals(2, testProxy.getCallCount('recordSigninPendingOffered'));
+    assertEquals(
+        2, testProxy.handler.getCallCount('recordSigninPendingOffered'));
   });
 });
 // </if>

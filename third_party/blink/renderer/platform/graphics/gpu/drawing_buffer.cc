@@ -70,7 +70,6 @@
 #include "third_party/blink/public/platform/web_graphics_shared_image_interface_provider.h"
 #include "third_party/blink/public/web/blink.h"
 #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/exported_canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/canvas_utils.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/extensions_3d_util.h"
@@ -124,33 +123,6 @@ sk_sp<SkData> TryAllocateSkDataForBitmap(viz::SharedImageFormat format,
 
   return TryAllocateSkData(data_size.value());
 }
-
-class ScopedDrawBuffer {
-  STACK_ALLOCATED();
-
- public:
-  explicit ScopedDrawBuffer(gpu::gles2::GLES2Interface* gl,
-                            GLenum prev_draw_buffer,
-                            GLenum new_draw_buffer)
-      : gl_(gl),
-        prev_draw_buffer_(prev_draw_buffer),
-        new_draw_buffer_(new_draw_buffer) {
-    if (prev_draw_buffer_ != new_draw_buffer_) {
-      gl_->DrawBuffersEXT(1, &new_draw_buffer_);
-    }
-  }
-
-  ~ScopedDrawBuffer() {
-    if (prev_draw_buffer_ != new_draw_buffer_) {
-      gl_->DrawBuffersEXT(1, &prev_draw_buffer_);
-    }
-  }
-
- private:
-  gpu::gles2::GLES2Interface* gl_;
-  GLenum prev_draw_buffer_;
-  GLenum new_draw_buffer_;
-};
 
 bool IsBackgroundBufferDiscardEnabled() {
   return base::FeatureList::IsEnabled(features::kWebGLDiscardBackBuffer) ||
@@ -492,56 +464,20 @@ bool DrawingBuffer::PrepareTransferableResource(
     return false;
   }
 
-  if (IsUsingGpuCompositing()) {
-    gpu::SyncToken sync_token;
-    auto shared_image =
-        ExportSharedImageFromBackBuffer(sync_token, out_release_callback);
-    if (!shared_image) {
-      return false;
-    }
-
-    // Populate the output TransferableResource from the SharedImage.
-    *out_resource = viz::TransferableResource::Make(
-        shared_image, viz::TransferableResource::ResourceSource::kDrawingBuffer,
-        sync_token);
-    out_resource->hdr_metadata = hdr_metadata_;
-  } else {
-    // Populate the TransferableResource with a SharedImage for the software
-    // compositor.
-    scoped_refptr<gpu::ClientImage> resource =
-        CreateOrRecycleSoftwareResource();
-    if (!resource || !resource->GetSharedImage()) {
-      return false;
-    }
-
-    auto mapping = resource->GetSharedImage()->Map();
-    if (!mapping) {
-      return false;
-    }
-
-    ReadBackFramebuffer(
-        mapping->GetMemoryForPlane(0), resource->GetSharedImage()->format(),
-        kPremul_SkAlphaType, kBottomLeft_GrSurfaceOrigin, kBackBuffer);
-
-    *out_resource = viz::TransferableResource::Make(
-        resource->GetSharedImage(),
-        viz::TransferableResource::ResourceSource::kDrawingBuffer,
-        resource->GetSyncToken());
-
-    out_resource->hdr_metadata = hdr_metadata_;
-
-    // This holds a ref on the DrawingBuffer that will keep it alive until the
-    // mailbox is released (and while the release callback is running). It also
-    // owns the resource.
-    *out_release_callback = base::BindOnce(
-        &DrawingBuffer::MailboxReleasedSoftware, weak_factory_.GetWeakPtr(),
-        software_resource_pool_->GetWeakPtr(), std::move(resource));
-
-    contents_changed_ = false;
-    if (preserve_drawing_buffer_ == kDiscard) {
-      SetBufferClearNeeded(true);
-    }
+  gpu::SyncToken sync_token;
+  auto shared_image =
+      IsUsingGpuCompositing()
+          ? ExportSharedImageFromBackBuffer(sync_token, out_release_callback)
+          : ExportSoftwareSharedImageFromBackBuffer(sync_token,
+                                                    out_release_callback);
+  if (!shared_image) {
+    return false;
   }
+
+  *out_resource = viz::TransferableResource::Make(
+      shared_image, viz::TransferableResource::ResourceSource::kDrawingBuffer,
+      sync_token);
+  out_resource->hdr_metadata = hdr_metadata_;
 
   return true;
 }
@@ -728,12 +664,53 @@ void DrawingBuffer::MailboxReleasedSoftware(
     scoped_refptr<gpu::ClientImage> resource,
     const gpu::SyncToken& sync_token,
     bool lost_resource) {
-  resource->SetReleaseSyncToken(sync_token);
+  // Ignore an empty SyncToken so we do not clobber `creation_sync_token` (or a
+  // prior verified SyncToken), e.g., when an ExportedCanvasResource is dropped
+  // before reaching Viz.
+  if (sync_token.HasData()) {
+    resource->SetReleaseSyncToken(sync_token);
+  }
   if (destruction_in_progress_ || lost_resource || is_hidden_ || !pool) {
     return;
   }
 
   pool->ReleaseImage(std::move(resource));
+}
+
+scoped_refptr<gpu::ClientSharedImage>
+DrawingBuffer::ExportSoftwareSharedImageFromBackBuffer(
+    gpu::SyncToken& sync_token,
+    viz::ReleaseCallback* out_release_callback) {
+  scoped_refptr<gpu::ClientImage> resource = CreateOrRecycleSoftwareResource();
+  if (!resource || !resource->GetSharedImage()) {
+    return nullptr;
+  }
+
+  auto mapping = resource->GetSharedImage()->Map();
+  if (!mapping) {
+    return nullptr;
+  }
+
+  ReadBackFramebuffer(mapping->GetMemoryForPlane(0),
+                      resource->GetSharedImage()->format(), kPremul_SkAlphaType,
+                      kBottomLeft_GrSurfaceOrigin, kBackBuffer);
+
+  auto shared_image = resource->GetSharedImage();
+  sync_token = resource->GetSyncToken();
+
+  // This holds a ref on the DrawingBuffer that will keep it alive until the
+  // mailbox is released (and while the release callback is running). It also
+  // owns the resource.
+  *out_release_callback = base::BindOnce(
+      &DrawingBuffer::MailboxReleasedSoftware, weak_factory_.GetWeakPtr(),
+      software_resource_pool_->GetWeakPtr(), std::move(resource));
+
+  contents_changed_ = false;
+  if (preserve_drawing_buffer_ == kDiscard) {
+    SetBufferClearNeeded(true);
+  }
+
+  return shared_image;
 }
 
 scoped_refptr<StaticBitmapImage> DrawingBuffer::TransferToStaticBitmapImage() {
@@ -873,7 +850,9 @@ DrawingBuffer::ExportLowLatencyCanvasResource() {
   return base::MakeRefCounted<ExportedCanvasResource>(
       back_color_buffer_->shared_image, sync_token,
       viz::TransferableResource::ResourceSource::kDrawingBuffer, hdr_metadata_,
-      viz::ReleaseCallback(), context_provider_->GetWeakPtr());
+      context_provider_->GetWeakPtr(), /*accelerated_raster=*/true,
+      /*wait_sync_token=*/base::NullCallback(), viz::ReleaseCallback(),
+      /*use_legacy_external_canvas_resource_bitmap_path=*/true);
 }
 
 scoped_refptr<StaticBitmapImage> DrawingBuffer::ExportLowLatencyBitmap() {
@@ -905,11 +884,14 @@ scoped_refptr<ExportedCanvasResource> DrawingBuffer::ExportCanvasResource() {
     return nullptr;
   }
 
-  CHECK(IsUsingGpuCompositing());
+  const bool using_gpu_compositing = IsUsingGpuCompositing();
   gpu::SyncToken sync_token;
   viz::ReleaseCallback out_release_callback;
   scoped_refptr<gpu::ClientSharedImage> client_si =
-      ExportSharedImageFromBackBuffer(sync_token, &out_release_callback);
+      using_gpu_compositing
+          ? ExportSharedImageFromBackBuffer(sync_token, &out_release_callback)
+          : ExportSoftwareSharedImageFromBackBuffer(sync_token,
+                                                    &out_release_callback);
   if (!client_si) {
     return nullptr;
   }
@@ -917,7 +899,11 @@ scoped_refptr<ExportedCanvasResource> DrawingBuffer::ExportCanvasResource() {
   return base::MakeRefCounted<ExportedCanvasResource>(
       client_si, sync_token,
       viz::TransferableResource::ResourceSource::kDrawingBuffer, hdr_metadata_,
-      std::move(out_release_callback), context_provider_->GetWeakPtr());
+      using_gpu_compositing ? context_provider_->GetWeakPtr() : nullptr,
+      /*accelerated_raster=*/using_gpu_compositing,
+      /*wait_sync_token=*/base::NullCallback(), std::move(out_release_callback),
+      /*use_legacy_external_canvas_resource_bitmap_path=*/
+      using_gpu_compositing);
 }
 
 DrawingBuffer::ColorBuffer::ColorBuffer(
@@ -1588,24 +1574,30 @@ bool DrawingBuffer::ClearFramebuffersInternal(GLbitfield clear_mask,
   }
   state_restorer_->SetFramebufferBindingDirty();
 
-  GLenum prev_draw_buffer =
-      draw_buffer_ == GL_BACK ? GL_COLOR_ATTACHMENT0 : draw_buffer_;
-
   // Clear the multisample FBO, but also clear the non-multisampled buffer if
   // requested.
   if (multisample_fbo_ && clear_option == kClearAllFBOs) {
+    // When explicit MSAA is enabled, `fbo_` is an internal FBO whose draw
+    // buffer is always GL_COLOR_ATTACHMENT0.
     gl_->BindFramebuffer(GL_FRAMEBUFFER, fbo_);
-    ScopedDrawBuffer scoped_draw_buffer(gl_, prev_draw_buffer,
-                                        GL_COLOR_ATTACHMENT0);
     gl_->Clear(GL_COLOR_BUFFER_BIT);
   }
 
   if (multisample_fbo_ || clear_option == kClearAllFBOs) {
     gl_->BindFramebuffer(GL_FRAMEBUFFER,
                          multisample_fbo_ ? multisample_fbo_ : fbo_);
-    ScopedDrawBuffer scoped_draw_buffer(gl_, prev_draw_buffer,
-                                        GL_COLOR_ATTACHMENT0);
+    // Temporarily set the default FBO's draw buffer to GL_COLOR_ATTACHMENT0
+    // for the clear, then restore it to its previous value.
+    GLenum prev_draw_buffer =
+        draw_buffer_ == GL_BACK ? GL_COLOR_ATTACHMENT0 : draw_buffer_;
+    if (prev_draw_buffer != GL_COLOR_ATTACHMENT0) {
+      constexpr GLenum kColorAttachment0 = GL_COLOR_ATTACHMENT0;
+      gl_->DrawBuffersEXT(1, &kColorAttachment0);
+    }
     gl_->Clear(clear_mask);
+    if (prev_draw_buffer != GL_COLOR_ATTACHMENT0) {
+      gl_->DrawBuffersEXT(1, &prev_draw_buffer);
+    }
   }
   return true;
 }
@@ -1818,17 +1810,6 @@ void DrawingBuffer::ResolveMultisampleFramebufferInternal() {
 
     gl_->BlitFramebufferCHROMIUM(0, 0, width, height, 0, 0, width, height,
                                  GL_COLOR_BUFFER_BIT, filter);
-
-    // On old AMD GPUs on OS X, glColorMask doesn't work correctly for
-    // multisampled renderbuffers and the alpha channel can be overwritten.
-    // Clear the alpha channel of |m_fbo|.
-    if (DefaultBufferRequiresAlphaChannelToBePreserved() &&
-        ContextProvider()->GetGpuFeatureInfo().IsWorkaroundEnabled(
-            gpu::DISABLE_MULTISAMPLING_COLOR_MASK_USAGE)) {
-      gl_->ClearColor(0, 0, 0, 1);
-      gl_->ColorMask(false, false, false, true);
-      gl_->Clear(GL_COLOR_BUFFER_BIT);
-    }
   }
 
   gl_->BindFramebuffer(GL_FRAMEBUFFER, fbo_);

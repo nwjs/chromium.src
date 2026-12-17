@@ -21,6 +21,7 @@
 #include "chrome/browser/image_fetcher/image_decoder_impl.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/signin/public/identity_manager/primary_account_access_token_fetcher.h"
 #include "content/public/browser/browser_context.h"
@@ -42,10 +43,6 @@
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image.h"
 #include "url/url_util.h"
-
-#if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 namespace {
 
@@ -189,20 +186,20 @@ void SanitizedImageSource::StartDataRequest(
 
   signin::IdentityManager* identity_manager = identity_manager_;
   request_attributes.url_loader_factory = url_loader_factory_;
-#if !BUILDFLAG(IS_ANDROID)
   if (!url_loader_factory_) {
     // In TopChromeWebUIProfile, which is shared by the windows of all profiles,
-    // use the account and the network of the user who requests the image. The
-    // user profile is set when the WebContents is created in
-    // TopChromeWebUIProfile, and outlives it.
+    // use the account and the network of the user who requests the image. A
+    // WebContents whose user profile is not bound yet gets an empty response.
     content::WebContents* web_contents = wc_getter.Run();
     CHECK(web_contents);
     Profile* user_profile = webui::GetUserProfile(web_contents);
-    CHECK(user_profile);
+    if (!user_profile) {
+      std::move(callback).Run(nullptr);
+      return;
+    }
     identity_manager = IdentityManagerFactory::GetForProfile(user_profile);
     request_attributes.url_loader_factory = user_profile->GetURLLoaderFactory();
   }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
   // Download the image body.
   if (!send_auth_token) {
@@ -252,46 +249,16 @@ void SanitizedImageSource::StartImageDownload(
     content::URLDataSource::GotDataCallback callback) {
   auto request = std::make_unique<network::ResourceRequest>();
   request->url = request_attributes.image_url;
-  if (request_attributes.image_url.host() == "drive.google.com") {
-    request->credentials_mode = network::mojom::CredentialsMode::kInclude;
-  } else {
-    request->credentials_mode = network::mojom::CredentialsMode::kOmit;
-  }
+  request->credentials_mode = network::mojom::CredentialsMode::kOmit;
   if (request_attributes.access_token_info) {
     request->headers.SetHeader(
         net::HttpRequestHeaders::kAuthorization,
         base::StrCat({"Bearer ", request_attributes.access_token_info->token}));
   }
 
-  std::unique_ptr<network::SimpleURLLoader> loader;
-  if (request_attributes.image_url.host() == "drive.google.com") {
-    loader = network::SimpleURLLoader::Create(
-        std::move(request),
-        net::DefineNetworkTrafficAnnotation("drive_thumbnail_source", R"(
-        semantics {
-          sender: "Drive Thumbnail Source"
-          description:
-            "This request fetches a Google Drive thumbnail image to be "
-            "displayed in a Chrome internal page or dialog."
-          trigger:
-            "When the user opens the Drive File Picker and uploads image/video "
-            "files."
-          data: "Cookies are sent to authenticate the user to Google Drive."
-          destination: WEBSITE
-        }
-        policy {
-          cookies_allowed: YES
-          cookies_store: "user"
-          setting: "This feature cannot be disabled by settings."
-          policy_exception_justification:
-            "This is a helper request that can be indirectly disabled by "
-            "controlling the calling feature (e.g., by disabling Drive File "
-            "Picker)."
-        })"));
-  } else {
-    loader = network::SimpleURLLoader::Create(
-        std::move(request),
-        net::DefineNetworkTrafficAnnotation("sanitized_image_source", R"(
+  auto loader = network::SimpleURLLoader::Create(
+      std::move(request),
+      net::DefineNetworkTrafficAnnotation("sanitized_image_source", R"(
         semantics {
           sender: "WebUI Sanitized Image Source"
           description:
@@ -312,7 +279,6 @@ void SanitizedImageSource::StartImageDownload(
             "controlling the calling feature (e.g., by disabling New Tab Page "
             "customization via policy)."
         })"));
-  }
   auto* loader_ptr = loader.get();
   // Take the factory before `request_attributes` is moved into the callback.
   scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory =

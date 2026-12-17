@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/compiler_specific.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
@@ -2433,7 +2434,11 @@ std::vector<AnnotatedVisit> HistoryBackend::ToAnnotatedVisitsFromRows(
   }
 
   VisitSourceMap sources;
-  GetVisitsSource(visit_rows, &sources);
+  if (std::ranges::any_of(visit_rows, [](const VisitRow& row) {
+        return !row.source.has_value();
+      })) {
+    GetVisitsSource(visit_rows, &sources);
+  }
 
   base::flat_map<VisitID, VisitRow> redirect_start_cache;
   std::vector<AnnotatedVisit> annotated_visits;
@@ -2478,9 +2483,14 @@ std::vector<AnnotatedVisit> HistoryBackend::ToAnnotatedVisitsFromRows(
       opener_visit_of_redirect_chain_start = redirect_start.opener_visit;
     }
 
-    const auto source = sources.count(visit_row.visit_id) == 0
-                            ? VisitSource::SOURCE_BROWSED
-                            : sources[visit_row.visit_id];
+    VisitSource source;
+    if (visit_row.source.has_value()) {
+      source = *visit_row.source;
+    } else {
+      auto source_it = sources.find(visit_row.visit_id);
+      source = source_it == sources.end() ? VisitSource::SOURCE_BROWSED
+                                          : source_it->second;
+    }
 
     annotated_visits.emplace_back(url_row, visit_row, context_annotations,
                                   content_annotations,
@@ -2570,9 +2580,6 @@ base::Time HistoryBackend::FindMostRecentClusteredTime() {
   const auto clusters = GetMostRecentClusters(
       base::Time::Min(), base::Time::Max(),
       /*max_clusters=*/1, /*max_visits_soft_cap=*/0, false);
-  // TODO(manukh): If the most recent cluster is invalid (due to DB corruption),
-  //  `GetMostRecentClusters()` will return no clusters. We should handle this
-  //  case and not assume we've exhausted history.
   return clusters.empty() ? base::Time::Min()
                           : clusters[0]
                                 .GetMostRecentVisit()
@@ -2684,27 +2691,24 @@ std::vector<Cluster> HistoryBackend::GetMostRecentClusters(
     size_t max_visits_soft_cap,
     bool include_keywords_and_duplicates) {
   TRACE_EVENT0("browser", "HistoryBackend::GetMostRecentClusters");
-  if (!db_) {
+  if (!db_ || max_clusters == 0) {
     return {};
   }
-  const auto cluster_ids = db_->GetMostRecentClusterIds(
-      inclusive_min_time, exclusive_max_time, max_clusters);
   std::vector<Cluster> clusters;
   size_t accumulated_visits_count = 0;
-  for (const auto cluster_id : cluster_ids) {
-    const auto cluster =
-        GetCluster(cluster_id, include_keywords_and_duplicates);
-    // `cluster` should be valid in the normal flow, but DB corruption can
-    // happen. `GetCluster()` returning a cluster_id` of 0 indicates an invalid
-    // cluster.
-    if (cluster.cluster_id.value() > 0) {
-      accumulated_visits_count += cluster.visits.size();
-      clusters.push_back(std::move(cluster));
-      if (accumulated_visits_count >= max_visits_soft_cap) {
-        break;
-      }
-    }
-  }
+  // Apply the limits after validation. Otherwise an invalid batch could look
+  // like the end of history while older valid clusters still exist.
+  db_->ForEachRecentCluster(
+      inclusive_min_time, exclusive_max_time, [&](ClusterId cluster_id) {
+        auto cluster = GetCluster(cluster_id, include_keywords_and_duplicates);
+        if (cluster.cluster_id.value() <= 0) {
+          return true;
+        }
+        accumulated_visits_count += cluster.visits.size();
+        clusters.push_back(std::move(cluster));
+        return clusters.size() < max_clusters &&
+               accumulated_visits_count < max_visits_soft_cap;
+      });
   return clusters;
 }
 
@@ -2855,7 +2859,7 @@ QueryResults HistoryBackend::QueryHistory(const std::u16string& text_query,
                                           const QueryOptions& options) {
   QueryResults query_results;
   if (db_) {
-    if (text_query.empty() && options.hostname_suffix.empty()) {
+    if (text_query.empty()) {
       // Basic history query for the main database.
       QueryHistoryBasic(options, &query_results);
     } else {
@@ -2876,14 +2880,11 @@ void HistoryBackend::QueryHistoryBasic(const QueryOptions& options,
   bool has_more_results = db_->GetVisibleVisitsInRange(options, &visits);
   DCHECK_LE(static_cast<int>(visits.size()), options.EffectiveMaxCount());
 
-  VisitSourceMap sources;
-  GetVisitsSource(visits, &sources);
-
   // Now add them and the URL rows to the results.
   std::vector<URLResult> matching_results =
       base::FeatureList::IsEnabled(kHistoryQueryBatchedLookups)
-          ? QueryHistoryBasicBatched(visits, sources)
-          : QueryHistoryBasicLegacy(visits, sources);
+          ? QueryHistoryBasicBatched(visits)
+          : QueryHistoryBasicLegacy(visits);
 
   base::UmaHistogramTimes("History.QueryHistoryBasic.Duration",
                           timer.Elapsed());
@@ -2895,8 +2896,7 @@ void HistoryBackend::QueryHistoryBasic(const QueryOptions& options,
 }
 
 std::vector<URLResult> HistoryBackend::QueryHistoryBasicBatched(
-    const VisitVector& visits,
-    const VisitSourceMap& sources) {
+    const VisitVector& visits) {
   // Phase 1: Collect unique URL IDs and visit IDs for batched database
   // lookups.
   std::vector<URLID> unique_url_ids;
@@ -2946,18 +2946,8 @@ std::vector<URLResult> HistoryBackend::QueryHistoryBasicBatched(
       url_result.set_content_annotations(std::move(annot_it->second));
     }
 
-    VisitSource visit_source;
-    if (visit.source.has_value()) {
-      visit_source = visit.source.value();
-    } else {
-      auto source_it = sources.find(visit.visit_id);
-      if (source_it == sources.end()) {
-        visit_source = VisitSource::SOURCE_BROWSED;
-      } else {
-        visit_source = source_it->second;
-      }
-    }
-    url_result.set_actor_source(visit_source == VisitSource::SOURCE_ACTOR);
+    CHECK(visit.source.has_value());
+    url_result.set_actor_source(visit.source == VisitSource::SOURCE_ACTOR);
 
     // Set whether the visit was blocked for a managed user by looking at the
     // transition type.
@@ -2972,8 +2962,7 @@ std::vector<URLResult> HistoryBackend::QueryHistoryBasicBatched(
 }
 
 std::vector<URLResult> HistoryBackend::QueryHistoryBasicLegacy(
-    const VisitVector& visits,
-    const VisitSourceMap& sources) {
+    const VisitVector& visits) {
   // Legacy per-visit loop: executes 2 individual queries per visit.
   std::vector<URLResult> matching_results;
   URLResult url_result;
@@ -2999,18 +2988,8 @@ std::vector<URLResult> HistoryBackend::QueryHistoryBasicLegacy(
     db_->GetContentAnnotationsForVisit(visit.visit_id, &content_annotations);
     url_result.set_content_annotations(std::move(content_annotations));
 
-    VisitSource visit_source;
-    if (visit.source.has_value()) {
-      visit_source = visit.source.value();
-    } else {
-      auto source_it = sources.find(visit.visit_id);
-      if (source_it == sources.end()) {
-        visit_source = VisitSource::SOURCE_BROWSED;
-      } else {
-        visit_source = source_it->second;
-      }
-    }
-    url_result.set_actor_source(visit_source == VisitSource::SOURCE_ACTOR);
+    CHECK(visit.source.has_value());
+    url_result.set_actor_source(visit.source == VisitSource::SOURCE_ACTOR);
 
     url_result.set_blocked_visit(
         (visit.transition & ui::PAGE_TRANSITION_BLOCKED) != 0);
@@ -3024,27 +3003,18 @@ std::vector<URLResult> HistoryBackend::QueryHistoryBasicLegacy(
 void HistoryBackend::QueryHistoryText(const std::u16string& text_query,
                                       const QueryOptions& options,
                                       QueryResults* result) {
-  URLRows text_matches;
-  if (text_query.empty()) {
-    // Host-only search.
-    text_matches = GetMatchesForHost(options.hostname_suffix);
-  } else {
-    // Text search or combined text + host search.
-    text_matches = db_->GetTextMatchesWithAlgorithm(
-        text_query, options.matching_algorithm.value_or(
-                        query_parser::MatchingAlgorithm::DEFAULT));
+  base::ElapsedTimer timer;
 
-    if (!options.hostname_suffix.empty()) {
-      const bool use_improved_matching = base::FeatureList::IsEnabled(
-          kBrowsingHistoryImprovedHostnameSuffixMatching);
-      const std::string hostname_suffix =
-          use_improved_matching ? base::ToLowerASCII(options.hostname_suffix)
-                                : options.hostname_suffix;
-      std::erase_if(text_matches, [&](const URLRow& row) {
-        return use_improved_matching ? !row.url().DomainIs(hostname_suffix)
-                                     : (row.url().GetHost() != hostname_suffix);
-      });
-    }
+  URLRows text_matches = db_->GetTextMatchesWithAlgorithm(
+      text_query, options.matching_algorithm.value_or(
+                      query_parser::MatchingAlgorithm::DEFAULT));
+
+  if (!options.hostname_suffix.empty()) {
+    const std::string hostname_suffix =
+        base::ToLowerASCII(options.hostname_suffix);
+    std::erase_if(text_matches, [&](const URLRow& row) {
+      return !row.url().DomainIs(hostname_suffix);
+    });
   }
 
   std::vector<URLResult> matching_visits;
@@ -3058,24 +3028,14 @@ void HistoryBackend::QueryHistoryText(const std::u16string& text_query,
       has_more_results = true;
     }
 
-    VisitSourceMap sources;
-    GetVisitsSource(visits, &sources);
-
     for (const auto& visit : visits) {
       URLResult url_result(text_match);
       url_result.set_visit_id(visit.visit_id);
       url_result.set_visit_time(visit.visit_time);
       url_result.set_app_id(visit.app_id);
 
-      VisitSource visit_source;
-      if (visit.source.has_value()) {
-        visit_source = visit.source.value();
-      } else if (sources.count(visit.visit_id) == 0) {
-        visit_source = VisitSource::SOURCE_BROWSED;
-      } else {
-        visit_source = sources[visit.visit_id];
-      }
-      url_result.set_actor_source(visit_source == VisitSource::SOURCE_ACTOR);
+      CHECK(visit.source.has_value());
+      url_result.set_actor_source(visit.source == VisitSource::SOURCE_ACTOR);
 
       matching_visits.push_back(url_result);
     }
@@ -3105,32 +3065,11 @@ void HistoryBackend::QueryHistoryText(const std::u16string& text_query,
       url_result.set_content_annotations(std::move(annot_it->second));
     }
   }
+
+  base::UmaHistogramTimes("History.QueryHistoryText.Duration", timer.Elapsed());
+
   result->SetURLResults(std::move(matching_visits));
   result->set_has_more_results(has_more_results);
-}
-
-URLRows HistoryBackend::GetMatchesForHost(const std::string& hostname_suffix) {
-  URLRows results;
-  URLDatabase::URLEnumerator iter;
-
-  if (db_ && db_->InitURLEnumeratorForEverything(&iter)) {
-    URLRow row;
-    const bool improved_suffix_matching = base::FeatureList::IsEnabled(
-        kBrowsingHistoryImprovedHostnameSuffixMatching);
-    const std::string target_host = improved_suffix_matching
-                                        ? base::ToLowerASCII(hostname_suffix)
-                                        : hostname_suffix;
-    while (iter.GetNextURL(&row)) {
-      const bool matches_host = improved_suffix_matching
-                                    ? row.url().DomainIs(target_host)
-                                    : (row.url().GetHost() == target_host);
-      if (row.url().is_valid() && matches_host) {
-        results.push_back(std::move(row));
-      }
-    }
-  }
-
-  return results;
 }
 
 RedirectList HistoryBackend::QueryRedirectsFrom(const GURL& from_url) {
@@ -3752,10 +3691,9 @@ void HistoryBackend::ExpireHistoryBetween(
     // possibility of an information leak.
     DeleteAllHistory();
   } else {
-    // Clearing parts of history, have the expirer do the depend
-    expirer_.ExpireHistoryBetween(restrict_urls, restrict_app_id, begin_time,
-                                  end_time, user_initiated);
-
+    // Clearing parts of history, have the expirer do the dependency following.
+    ExpireHistoryBetweenImpl(restrict_urls, restrict_app_id, begin_time,
+                             end_time, user_initiated);
     // Force a commit, if the user is deleting something for privacy reasons,
     // we want to get it on disk ASAP.
     Commit();
@@ -3814,9 +3752,35 @@ void HistoryBackend::ExpireHistory(
     const std::vector<ExpireHistoryArgs>& expire_list) {
   if (db_) {
     for (const auto& expire : expire_list) {
-      expirer_.ExpireHistoryBetween(expire.urls, expire.restrict_app_id,
-                                    expire.begin_time, expire.end_time, true);
+      ExpireHistoryBetweenImpl(expire.urls, expire.restrict_app_id,
+                               expire.begin_time, expire.end_time,
+                               /*user_initiated=*/true);
     }
+    // `ExpireHistoryBetweenImpl()` doesn't commit the last batch, so the caller
+    // has to commit.
+    Commit();
+  }
+}
+
+void HistoryBackend::ExpireHistoryBetweenImpl(
+    const std::set<GURL>& restrict_urls,
+    std::optional<std::string> restrict_app_id,
+    Time begin_time,
+    Time end_time,
+    bool user_initiated) {
+  std::optional<base::Time> next_begin_time = begin_time;
+  while (true) {
+    next_begin_time = expirer_.ExpireSomeHistoryBetween(
+        restrict_urls, restrict_app_id, *next_begin_time, end_time,
+        user_initiated);
+    if (!next_begin_time.has_value()) {
+      break;
+    }
+    // Commit after each intermediate batch to bound transaction size and ensure
+    // progress is persisted if the browser crashes or is killed mid-deletion.
+    // The caller commits after the final batch so that callers like
+    // `ExpireHistory()` can consolidate a sequence of small
+    // `ExpireHistoryBetweenImpl()` calls into a single commit.
     Commit();
   }
 }

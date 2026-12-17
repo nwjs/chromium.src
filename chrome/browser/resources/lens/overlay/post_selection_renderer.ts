@@ -5,7 +5,7 @@
 import '//resources/cr_elements/cr_icon_button/cr_icon_button.js';
 
 import {I18nMixin} from '//resources/cr_elements/i18n_mixin.js';
-import {assert, assertInstanceof, assertNotReached} from '//resources/js/assert.js';
+import {assert, assertInstanceof, assertNotReached, assertNotReachedCase} from '//resources/js/assert.js';
 import {EventTracker} from '//resources/js/event_tracker.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
 import type {RectF} from '//resources/mojo/ui/gfx/geometry/mojom/geometry.mojom-webui.js';
@@ -263,11 +263,11 @@ export class PostSelectionRendererElement extends
   declare private canvasWidth: number;
   declare private canvasPhysicalHeight: number;
   declare private canvasPhysicalWidth: number;
+  // Whether the region selected glow is enabled via feature flag.
+  declare regionSelectedGlowEnabled: boolean;
   // The bounds of the parent element. This is updated by the parent to avoid
   // this class needing to call getBoundingClientRect().
-  // Whether the region selected glow is enabled via feature flag.
-  declare private regionSelectedGlowEnabled: boolean;
-  declare private selectionOverlayRect: DOMRect;
+  declare selectionOverlayRect: DOMRect;
   // Whether the background gradient should be hidden.
   declare private backgroundGradientHidden: boolean;
   // Whether to hide the corner handles. The region can't be resized without
@@ -277,7 +277,7 @@ export class PostSelectionRendererElement extends
   declare hideCloseButton: boolean;
   declare private multiRegionSelectionEnabled: boolean;
   declare private staticRegions: StaticRegion[];
-  declare private activeRegionId: string;
+  declare activeRegionId: string;
   declare private activeRegionHasPolyline: boolean;
   declare protected activePolylinePoints: Point[];
   declare private selectedRegions: SelectedRegion[];
@@ -625,8 +625,10 @@ export class PostSelectionRendererElement extends
         newRight = currentRight;
         newBottom = Math.max(normalizedY, currentTop + normalizedMinBoxHeight);
         break;
-      default:
+      case DragTarget.NONE:
         assertNotReached();
+      default:
+        assertNotReachedCase(this.currentDragTarget);
     }
     assert(newLeft !== undefined);
     assert(newTop !== undefined);

@@ -8,6 +8,7 @@
 #include <string>
 
 #include "base/functional/callback_forward.h"
+#include "components/image_fetcher/core/image_fetcher_types.h"
 
 namespace data_decoder {
 class DataDecoder;
@@ -35,20 +36,29 @@ class ImageDecoder {
   virtual ~ImageDecoder() = default;
 
   // Decodes the passed `image_data` and runs the given callback. The callback
-  // is run even if decoding the image fails. In case an error occured during
+  // is run even if decoding the image fails. In case an error occurred during
   // decoding the image an empty image is passed to the callback.
   // For images with multiple frames (e.g. ico files), a frame with a size as
   // close as possible to `desired_image_frame_size` is chosen (tries to take
   // one in larger size if there's no precise match). Passing gfx::Size() as
-  // `desired_image_frame_size` is also supported and will result in chosing the
-  // smallest available size. Pass `data_decoder` to batch multiple image
+  // `desired_image_frame_size` is also supported and will result in choosing
+  // the smallest available size. Pass `data_decoder` to batch multiple image
   // decodes in the same process. If `data_decoder` is null, a new process will
   // be created to decode this image. `data_decoder` must outlive the
   // ImageDecoder.
-  virtual void DecodeImage(const std::string& image_data,
+  // `image_data` must be non-null. Implementations may retain it while
+  // decoding.
+  virtual void DecodeImage(ImageData image_data,
                            const gfx::Size& desired_image_frame_size,
                            data_decoder::DataDecoder* data_decoder,
                            ImageDecodedCallback callback) = 0;
+
+  // Copies string data into a shared buffer for callers that do not already
+  // have one. Empty strings are passed through as empty, non-null buffers.
+  void DecodeImageFromString(const std::string& image_data,
+                             const gfx::Size& desired_image_frame_size,
+                             data_decoder::DataDecoder* data_decoder,
+                             ImageDecodedCallback callback);
 };
 
 }  // namespace image_fetcher

@@ -24,6 +24,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/trace_event/trace_event.h"
+#include "base/values.h"
 #include "components/guest_view/buildflags/buildflags.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
@@ -53,6 +54,7 @@
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_util.h"
 #include "extensions/browser/extensions_browser_client.h"
+#include "extensions/browser/process_manager.h"
 #include "extensions/browser/process_map.h"
 #include "extensions/browser/rules_registry_ids.h"
 #include "extensions/browser/safe_browsing_delegate.h"
@@ -511,7 +513,7 @@ class CrossContextData {
  private:
   using CrossContextMap =
       std::map<content::BrowserContext*,
-               raw_ptr<content::BrowserContext, CtnExperimental>>;
+               raw_ptr<content::BrowserContext, DanglingUntriaged>>;
 
   // For each on-the-record context that has an off-the-record context, this
   // bi-map contains an entry for both contexts where the value is the other
@@ -1531,6 +1533,7 @@ void WebRequestEventRouter::OnCompleted(
       CreateEventDetails(*request, extra_info_spec));
   event_details->SetResponseHeaders(*request, request->response_headers.get());
   event_details->SetResponseSource(*request);
+  event_details->SetSecurityInfo(*request);
 
   DispatchEvent(browser_context, request, listeners, std::move(event_details));
 }

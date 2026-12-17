@@ -35,10 +35,10 @@
 #include <optional>
 
 #include "base/feature_list.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/task/single_thread_task_runner.h"
 #include "build/buildflag.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
-#include "services/network/public/cpp/permissions_policy/permissions_policy.h"
 #include "third_party/blink/public/common/blob/blob_utils.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
@@ -51,14 +51,14 @@
 #include "third_party/blink/renderer/core/fetch/request.h"
 #include "third_party/blink/renderer/core/fileapi/public_url_manager.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
-#include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/messaging/message_channel.h"
 #include "third_party/blink/renderer/core/messaging/message_port.h"
-#include "third_party/blink/renderer/core/permissions_policy/permissions_policy_parser.h"
 #include "third_party/blink/renderer/core/probe/core_probes.h"
 #include "third_party/blink/renderer/core/script/script.h"
 #include "third_party/blink/renderer/core/workers/shared_worker_client_holder.h"
+#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+#include "third_party/blink/renderer/platform/bindings/script_state.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
@@ -68,6 +68,9 @@
 namespace blink {
 
 namespace {
+
+constexpr char kSharedWorkerDisabledInWorldMessage[] =
+    "SharedWorker creation is disabled in this isolated world.";
 
 void RecordSharedWorkerUsage(LocalDOMWindow* window) {
   UseCounter::Count(window, WebFeature::kSharedWorkerStart);
@@ -92,36 +95,42 @@ SharedWorker::SharedWorker(ExecutionContext* context)
   }
 }
 SharedWorker* SharedWorker::Create(
-    ExecutionContext* context,
+    ScriptState* script_state,
     const V8UnionTrustedScriptURLOrUSVString* url,
     const V8UnionSharedWorkerOptionsOrString* name_or_options,
     ExceptionState& exception_state) {
+  if (script_state->World().IsRestrictedIsolatedWorld()) {
+    exception_state.ThrowSecurityError(kSharedWorkerDisabledInWorldMessage);
+    return nullptr;
+  }
+  ExecutionContext* context = ExecutionContext::From(script_state);
   String compliant_url = TrustedTypesCheckForScriptURL(
       url, context, trusted_types_names::kSharedWorker,
       trusted_types_names::kCreate, exception_state);
   if (exception_state.HadException()) {
     return 0;
   }
-  return CreateImpl(context, compliant_url, name_or_options, exception_state,
+  return CreateImpl(script_state, compliant_url, name_or_options,
+                    exception_state,
                     &To<LocalDOMWindow>(context)->GetPublicURLManager(),
                     /*connector_override=*/nullptr);
 }
 
 SharedWorker* SharedWorker::Create(
     base::PassKey<StorageAccessHandle>,
-    ExecutionContext* context,
+    ScriptState* script_state,
     const String& url,
     const V8UnionSharedWorkerOptionsOrString* name_or_options,
     ExceptionState& exception_state,
     PublicURLManager* public_url_manager,
     const HeapMojoRemote<mojom::blink::SharedWorkerConnector>*
         connector_override) {
-  return CreateImpl(context, url, name_or_options, exception_state,
+  return CreateImpl(script_state, url, name_or_options, exception_state,
                     public_url_manager, connector_override);
 }
 
 SharedWorker* SharedWorker::CreateImpl(
-    ExecutionContext* context,
+    ScriptState* script_state,
     const String& url,
     const V8UnionSharedWorkerOptionsOrString* name_or_options,
     ExceptionState& exception_state,
@@ -129,7 +138,12 @@ SharedWorker* SharedWorker::CreateImpl(
     const HeapMojoRemote<mojom::blink::SharedWorkerConnector>*
         connector_override) {
   DCHECK(IsMainThread());
+  if (script_state->World().IsRestrictedIsolatedWorld()) {
+    exception_state.ThrowSecurityError(kSharedWorkerDisabledInWorldMessage);
+    return nullptr;
+  }
 
+  ExecutionContext* context = ExecutionContext::From(script_state);
   if (context->IsContextDestroyed()) {
     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidAccessError,
                                       "The context provided is invalid.");
@@ -165,8 +179,13 @@ SharedWorker* SharedWorker::CreateImpl(
 
   if (!worker->CheckCanReadScriptURLForNoThrow(script_url) ||
       !worker->CheckAllowedByCSPForNoThrow(script_url)) {
-    // Return the unconnected worker. The port_ will be closed when remote_port
-    // goes out of scope after returning from this function.
+    // Return the unconnected worker and dispatch an error event asynchronously
+    // so script has a chance to register an event handler. The port_ will be
+    // closed when remote_port goes out of scope after returning from this
+    // function.
+    context->GetTaskRunner(TaskType::kInternalLoading)
+        ->PostTask(FROM_HERE, BindOnce(&SharedWorker::DispatchErrorEvent,
+                                       WrapPersistent(worker)));
     return worker;
   }
 
@@ -279,45 +298,29 @@ SharedWorker::ParsePermissionsPolicy(const KURL& script_url,
   if (!RuntimeEnabledFeatures::PermissionsPolicyForSharedWorkersEnabled()) {
     return network::PermissionsPolicyFeaturesBitset();
   }
-  const SecurityOrigin* self_origin =
-      GetExecutionContext()->GetSecurityOrigin();
-  scoped_refptr<const SecurityOrigin> src_origin =
-      SecurityOrigin::Create(script_url);
-  PolicyParserMessageBuffer logger;
-  network::PermissionsPolicyFeaturesBitset parsed_permissions_policy =
-      PermissionsPolicyParser::ParseAllowForWorkers(
-          allow, *self_origin, *src_origin, logger, GetExecutionContext());
-  for (const auto& message : logger.GetMessages()) {
-    GetExecutionContext()->AddConsoleMessage(
-        MakeGarbageCollected<ConsoleMessage>(
-            mojom::blink::ConsoleMessageSource::kOther, message.level,
-            message.content));
+  scoped_refptr<const SecurityOrigin> worker_origin =
+      ComputeWorkerOrigin(script_url);
+  std::optional<network::ParsedPermissionsPolicy> parsed_permissions_policy =
+      AbstractWorker::ParsePermissionsPolicy(*worker_origin, allow);
+  if (!parsed_permissions_policy) {
+    GetExecutionContext()
+        ->GetTaskRunner(TaskType::kInternalLoading)
+        ->PostTask(FROM_HERE, BindOnce(&SharedWorker::DispatchErrorEvent,
+                                       WrapPersistent(this)));
+    return std::nullopt;
   }
-  const network::PermissionsPolicy* permissions_policy =
-      GetExecutionContext()->GetSecurityContext().GetPermissionsPolicy();
-  CHECK(permissions_policy);
-  const url::Origin src_url_origin = src_origin->ToUrlOrigin();
-  for (const auto& entry :
-       GetDefaultFeatureNameMap(GetExecutionContext()->IsIsolatedContext())) {
-    if (parsed_permissions_policy.Contains(entry.value) &&
-        !permissions_policy->CanDelegateFeatureToOrigin(entry.value,
-                                                        src_url_origin)) {
-      GetExecutionContext()->AddConsoleMessage(
-          MakeGarbageCollected<ConsoleMessage>(
-              mojom::blink::ConsoleMessageSource::kSecurity,
-              mojom::blink::ConsoleMessageLevel::kError,
-              StrCat({"Permissions-Policy feature '", entry.key,
-                      "' specified in the 'allow' option cannot be delegated "
-                      "by the creating context to the worker script's "
-                      "origin."})));
-      GetExecutionContext()
-          ->GetTaskRunner(TaskType::kInternalLoading)
-          ->PostTask(FROM_HERE, BindOnce(&SharedWorker::DispatchErrorEvent,
-                                         WrapWeakPersistent(this)));
-      return std::nullopt;
+  const url::Origin worker_url_origin = worker_origin->ToUrlOrigin();
+  network::PermissionsPolicyFeaturesBitset allowed_features;
+  for (const auto& decl : *parsed_permissions_policy) {
+    // The 'allow' parameter for shared workers determines the feature->boolean
+    // mapping of whether each feature is enabled or not in the worker. Since
+    // workers cannot be navigated away, we can just check here whether the
+    // worker's origin (which is immutable) is allowed or not.
+    if (decl.Contains(worker_url_origin)) {
+      allowed_features.Add(decl.feature);
     }
   }
-  return parsed_permissions_policy;
+  return allowed_features;
 }
 
 const AtomicString& SharedWorker::InterfaceName() const {

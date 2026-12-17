@@ -14,6 +14,7 @@
 #include "base/strings/string_split.h"
 #include "chrome/common/extensions/api/omnibox.h"
 #include "chrome/common/extensions/api/side_panel.h"
+#include "chrome/common/extensions/api/sidebar.h"
 #include "extensions/common/api/chrome_url_overrides.h"
 #include "extensions/common/api/content_scripts.h"
 #include "extensions/common/api/cross_origin_isolation.h"
@@ -24,6 +25,7 @@
 #include "extensions/common/api/shared_module.h"
 #include "extensions/common/api/web_accessible_resources.h"
 #include "extensions/common/extension_builder.h"
+#include "extensions/common/features/feature.h"
 #include "extensions/common/features/feature_provider.h"
 #include "extensions/common/manifest_constants.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -106,6 +108,7 @@ constexpr const char* kDisallowedFeatures[] = {
     extensions::api::shared_module::ManifestKeys::kExport,
     extensions::api::shared_module::ManifestKeys::kImport,
     extensions::api::side_panel::ManifestKeys::kSidePanel,
+    extensions::api::sidebar::ManifestKeys::kSidebar,
     extensions::api::web_accessible_resources::ManifestKeys::
         kWebAccessibleResources,
 
@@ -143,9 +146,11 @@ TEST(ExtensionSimpleOverridesTest,
       extensions::FeatureProvider::GetManifestFeatures();
   ASSERT_TRUE(manifest_features);
 
-  const extensions::FeatureMap& known_features =
-      manifest_features->GetAllFeatures();
+  extensions::FeatureSpan known_features = manifest_features->GetAllFeatures();
 
+  auto is_known = [manifest_features](std::string_view name) {
+    return manifest_features->GetFeature(name) != nullptr;
+  };
   std::vector<std::string> allowlisted_features =
       simple_overrides::GetAllowlistedManifestKeysForTesting();
 
@@ -155,8 +160,7 @@ TEST(ExtensionSimpleOverridesTest,
   // Verify that all disallowed features are recognized and that none are in
   // both the disallowed and allowed feature sets.
   for (const auto& feature : disallowed_features) {
-    EXPECT_TRUE(known_features.contains(feature))
-        << "Unknown feature: " << feature;
+    EXPECT_TRUE(is_known(feature)) << "Unknown feature: " << feature;
     EXPECT_FALSE(std::ranges::contains(allowlisted_features, feature))
         << "Feature in both allowed and disallowed: " << feature;
   }
@@ -164,15 +168,15 @@ TEST(ExtensionSimpleOverridesTest,
   // Verify that all allowed features are recognized and that none are in
   // both the disallowed and allowed feature sets.
   for (const auto& feature : allowlisted_features) {
-    EXPECT_TRUE(known_features.contains(feature))
-        << "Unknown feature: " << feature;
+    EXPECT_TRUE(is_known(feature)) << "Unknown feature: " << feature;
     EXPECT_FALSE(std::ranges::contains(disallowed_features, feature))
         << "Feature in both allowed and disallowed: " << feature;
   }
 
   // Verify that all known features are in either the allowed or disallowed
   // set.
-  for (const auto& [key, value] : known_features) {
+  for (const extensions::Feature* feature : known_features) {
+    const std::string_view key = feature->name();
     // Is this expectation failing for you?
     // Review the comment in simple_overrides.cc above the allowed feature
     // list and evaluate whether your new feature belongs in the allowed or

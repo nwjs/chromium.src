@@ -82,6 +82,10 @@ class SVGAnimatedPropertyBase : public GarbageCollectedMixin {
     return CssPropertyId() != CSSPropertyID::kInvalid;
   }
   bool HasContentAttribute() const {
+    return HasValidContentAttribute() ||
+           content_attribute_state_ == kHasInvalidValue;
+  }
+  bool HasValidContentAttribute() const {
     return content_attribute_state_ == kHasValue ||
            content_attribute_state_ == kUnsynchronizedValue;
   }
@@ -127,6 +131,9 @@ class SVGAnimatedPropertyBase : public GarbageCollectedMixin {
     // would be removed, and is waiting to be synchronized to content attribute
     // storage.
     kUnsynchronizedRemoval,
+
+    // The content attribute is set, but the value is in error.
+    kHasInvalidValue,
   };
 
   void SetContentAttributeState(ContentAttributeState content_attribute_state) {
@@ -142,7 +149,7 @@ class SVGAnimatedPropertyBase : public GarbageCollectedMixin {
 
   // Tracks the state of the associated content attribute. See
   // ContentAttributeState above for details.
-  unsigned content_attribute_state_ : 2;
+  unsigned content_attribute_state_ : 3;
 
   Member<SVGElement> context_element_;
   const raw_ref<const QualifiedName, UnprotectedInRelease | DanglingUntriaged>
@@ -164,25 +171,29 @@ SVGParsingError SVGAnimatedPropertyBase::UpdateBaseValueFromAttribute(
   static_assert(Property::kInitialValueBits <= kInitialValueStorageBits,
                 "enough bits for the initial value");
 
-  const bool is_attr_removal = value.IsNull();
-  SetContentAttributeState(is_attr_removal ? kNotSet : kHasValue);
+  SVGParsingError parse_status = SVGParseStatus::kNoError;
+  if (!value.IsNull()) {
+    SetContentAttributeState(kHasValue);
 
-  if constexpr (Property::kInitialValueBits > 0) {
-    SVGParsingError parse_status = SVGParseStatus::kNoError;
-    if (!is_attr_removal) {
-      parse_status =
-          base_value.SetValueAsString(value, std::forward<Args>(args)...);
+    parse_status =
+        base_value.SetValueAsString(value, std::forward<Args>(args)...);
+    // If parsing succeeded, check for semantic errors.
+    if (parse_status == SVGParseStatus::kNoError) [[likely]] {
+      parse_status = validator(base_value);
       if (parse_status == SVGParseStatus::kNoError) [[likely]] {
-        parse_status = validator(base_value);
+        return parse_status;
       }
     }
-    if (is_attr_removal || parse_status != SVGParseStatus::kNoError) {
-      base_value.SetInitial(InitialValueStorage());
-    }
-    return parse_status;
+    SetContentAttributeState(kHasInvalidValue);
   } else {
-    return base_value.SetValueAsString(value, std::forward<Args>(args)...);
+    SetContentAttributeState(kNotSet);
   }
+  if constexpr (Property::kInitialValueBits > 0) {
+    base_value.SetInitial(InitialValueStorage());
+  } else {
+    base_value.SetInitial();
+  }
+  return parse_status;
 }
 
 template <typename Property>

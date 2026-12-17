@@ -25,6 +25,9 @@
 #include "base/task/current_thread.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
+#include "base/test/simple_test_tick_clock.h"
+#include "base/time/default_tick_clock.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "ui/accessibility/ax_action_data.h"
 #include "ui/accessibility/ax_mode.h"
@@ -32,6 +35,7 @@
 #include "ui/accessibility/platform/ax_platform_for_test.h"
 #include "ui/accessibility/platform/ax_platform_node.h"
 #include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
+#include "ui/base/ime/composition_text.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -54,6 +58,7 @@
 #include "ui/views/accessibility/ax_update_notifier.h"
 #include "ui/views/accessibility/ax_update_observer.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/controls/button/image_button.h"
 #include "ui/views/controls/button/label_button.h"
 #include "ui/views/controls/button/menu_button.h"
 #include "ui/views/controls/button/menu_button_controller.h"
@@ -92,7 +97,6 @@
 #include "ui/views/controls/menu/menu_pre_target_handler.h"
 #include "ui/views/rect_based_targeting_utils.h"
 #endif
-
 
 #if BUILDFLAG(SUPPORTS_OZONE_X11)
 #include "ui/events/test/events_test_utils_x11.h"
@@ -1890,6 +1894,43 @@ TEST_F(MenuControllerTest, ChildButtonHotTrackedWhenNested) {
   EXPECT_EQ(button2, hot_button());
 }
 
+TEST_F(MenuControllerTest, SetHotTrackedButtonScrollsIntoView) {
+  CreateMenu();
+  MenuItemView* const top_item = menu_item()->GetSubmenu()->GetMenuItemAt(0);
+  auto* const top_button = top_item->AddChildView(
+      std::make_unique<LabelButton>(Button::PressedCallback(), u"Top"));
+  top_button->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+
+  // Add enough items so shrinking the menu height still leaves plenty of
+  // viewport for `top_button` while clipping `bottom_button` out of view.
+  for (int i = 10; i < 20; ++i) {
+    menu_item()->AppendMenuItem(i, u"Item");
+  }
+
+  MenuItemView* const bottom_item = AddButtonMenuItems(/*single_child=*/true);
+  GET_CHILD_BUTTON(bottom_button, bottom_item, 0);
+
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  MenuHost::InitParams params;
+  params.parent = owner();
+  params.bounds = gfx::Rect(GetPreferredSizeForSubmenu(*submenu));
+  params.bounds.set_height(params.bounds.height() / 2);
+  submenu->ShowAt(params);
+
+  // Initially, `top_button` is fully visible and `bottom_button` is clipped.
+  ASSERT_EQ(top_button->GetVisibleBounds(), top_button->GetLocalBounds());
+  ASSERT_NE(bottom_button->GetVisibleBounds(), bottom_button->GetLocalBounds());
+
+  // Hot-tracking `bottom_button` should scroll it fully into view.
+  SetHotTrackedButton(bottom_button);
+  EXPECT_EQ(bottom_button->GetVisibleBounds(), bottom_button->GetLocalBounds());
+  EXPECT_NE(top_button->GetVisibleBounds(), top_button->GetLocalBounds());
+
+  // Hot-tracking `top_button` should scroll it back into view.
+  SetHotTrackedButton(top_button);
+  EXPECT_EQ(top_button->GetVisibleBounds(), top_button->GetLocalBounds());
+}
+
 // Tests that destroying a non-root MenuItemView subtree notifies the
 // MenuController so it drops its references to the destroyed items. Only the
 // root item holds a direct controller pointer, so the destructor has to walk up
@@ -2894,8 +2935,6 @@ TEST_F(MenuControllerTest, WidgetStateChangeCancelsMenu) {
   EXPECT_EQ(MenuController::ExitType::kAll, menu_controller()->exit_type());
 }
 
-// TODO(pkasting): The test below fails most of the time on Wayland; not clear
-// it's important to support this case.
 #if BUILDFLAG(ENABLE_DESKTOP_AURA)
 class DesktopMenuControllerTest : public MenuControllerTest {
  public:
@@ -2903,6 +2942,14 @@ class DesktopMenuControllerTest : public MenuControllerTest {
   void SetUp() override {
     set_native_widget_type(NativeWidgetType::kDesktop);
     MenuControllerTest::SetUp();
+#if BUILDFLAG(IS_OZONE)
+    // Parentless popup menus are not supported on Wayland because xdg_popup
+    // requires a parent window. See crbug.com/529612149.
+    if (::ui::OzonePlatform::RunningOnWaylandForTest()) {
+      GTEST_SKIP() << "Parentless menus are not supported on Wayland "
+                      "(crbug.com/529612149)";
+    }
+#endif
   }
 };
 
@@ -2912,13 +2959,51 @@ class DesktopMenuControllerTest : public MenuControllerTest {
 TEST_F(DesktopMenuControllerTest, RunWithoutWidgetDoesntCrash) {
   // Don't show menu yet; test runs menu with null owner widget.
   CreateMenu({.show = false});
-#if BUILDFLAG(IS_OZONE)
-  if (::ui::OzonePlatform::RunningOnWaylandForTest()) {
-    GTEST_SKIP() << "Fails on Wayland";
-  }
-#endif
   menu_controller()->Run(nullptr, nullptr, menu_item(), gfx::Rect(),
                          MenuAnchorPosition::kTopLeft);
+}
+
+TEST_F(DesktopMenuControllerTest,
+       FirstMenuItemSelectedWhenOpenedFromKeyboardWithoutParent) {
+  // System tray context menus (e.g. StatusIconWin) open with `parent ==
+  // nullptr`. Ensure keyboard-invoked menus still auto-select the first item.
+  if (!PlatformStyle::kAutoSelectFirstMenuItemFromKeyboard) {
+    GTEST_SKIP() << "Behavior not present on this platform";
+  }
+  CreateMenu({.show = false});
+  MenuItemView* root = menu_item();
+  MenuItemView* item1 = root->GetSubmenu()->GetMenuItemAt(0);
+  MenuItemView* item2 = root->GetSubmenu()->GetMenuItemAt(1);
+  MenuItemView* item3 = root->GetSubmenu()->GetMenuItemAt(2);
+
+  menu_controller()->Run(/*parent=*/nullptr, /*button_controller=*/nullptr,
+                         root, gfx::Rect(), MenuAnchorPosition::kTopLeft,
+                         ui::mojom::MenuSourceType::kKeyboard,
+                         /*menu_type=*/MenuController::MenuType::kNormal,
+                         /*is_nested_drag=*/false);
+
+  EXPECT_TRUE(item1->IsSelected());
+  EXPECT_FALSE(item2->IsSelected());
+  EXPECT_FALSE(item3->IsSelected());
+}
+
+TEST_F(DesktopMenuControllerTest,
+       NoItemSelectedWhenOpenedFromMouseWithoutParent) {
+  if (!PlatformStyle::kAutoSelectFirstMenuItemFromKeyboard) {
+    GTEST_SKIP() << "Behavior not present on this platform";
+  }
+  CreateMenu({.show = false});
+  MenuItemView* root = menu_item();
+
+  menu_controller()->Run(/*parent=*/nullptr, /*button_controller=*/nullptr,
+                         root, gfx::Rect(), MenuAnchorPosition::kTopLeft,
+                         ui::mojom::MenuSourceType::kMouse,
+                         /*menu_type=*/MenuController::MenuType::kNormal,
+                         /*is_nested_drag=*/false);
+
+  EXPECT_FALSE(root->GetSubmenu()->GetMenuItemAt(0)->IsSelected());
+  EXPECT_FALSE(root->GetSubmenu()->GetMenuItemAt(1)->IsSelected());
+  EXPECT_FALSE(root->GetSubmenu()->GetMenuItemAt(2)->IsSelected());
 }
 #endif  // BUILDFLAG(ENABLE_DESKTOP_AURA)
 
@@ -3130,7 +3215,6 @@ TEST_F(MenuControllerTest, RepostEventToEmptyMenuItem) {
   EXPECT_EQ(menu_controller_delegate(), current_controller_delegate());
 }
 
-#if BUILDFLAG(IS_OZONE)
 // Tests that if a context menu is opened above a submenu from a top level
 // bookmark folder with no parent, and a right-click occurs over the submenu,
 // the folder does not get dismissed. This is a regression test for
@@ -3139,15 +3223,6 @@ TEST_F(MenuControllerTest, RepostEventToEmptyMenuItem) {
 TEST_F(MenuControllerTest,
        TopLevelBookmarkFolderContextMenuShouldNotDismissFolder) {
   CreateMenu();
-  // Override the platform property to force
-  // PlatformSetsParentForNonTopLevelWindows()
-  // to return true for this test.
-  using SupportsForTest =
-      ui::OzonePlatform::PlatformProperties::SupportsForTest;
-  base::AutoReset<SupportsForTest> auto_reset(
-      &ui::OzonePlatform::PlatformProperties::
-          override_set_parent_for_non_top_level_windows_for_test,
-      SupportsForTest::kYes);
 
   MenuItemView* root_item = menu_item();
   ASSERT_EQ(nullptr, root_item->GetParentMenuItem());
@@ -3191,7 +3266,6 @@ TEST_F(MenuControllerTest,
   EXPECT_FALSE(context_menu->SubmenuIsShowing());
   EXPECT_FALSE(root_item->SubmenuIsShowing());
 }
-#endif  // BUILDFLAG(IS_OZONE)
 
 // Drag the mouse from an external view into a menu
 // When the mouse leaves the menu while still in the process of dragging
@@ -4416,6 +4490,33 @@ TEST_F(MenuControllerTest, MenuHostHasCorrectZOrderLevel) {
   EXPECT_EQ(ui::ZOrderLevel::kFloatingWindow, host->GetZOrderLevel());
 }
 
+// The menu has no bottom inset while its last item is a highlighted footnote,
+// which paints the rounded bottom corners itself. Removing or restoring the
+// footnote after the menu is shown must update the border accordingly.
+TEST_F(MenuControllerTest, BorderFollowsHighlightedFootnote) {
+  CreateMenu({.show = false});
+  MenuItemView* const footnote = menu_item()->AppendMenuItemImpl(
+      5, u"Footnote", ui::ImageModel(), MenuItemView::Type::kHighlighted);
+  CreateMenu();
+  MenuScrollViewContainer* const container =
+      menu_item()->GetSubmenu()->GetScrollViewContainer();
+  ASSERT_TRUE(container);
+  const gfx::Insets insets_with_footnote = container->GetInsets();
+
+  // Removing the footnote restores the bottom inset.
+  menu_item()->RemoveMenuItem(footnote);
+  menu_item()->ChildrenChanged();
+  const gfx::Insets insets_without_footnote = container->GetInsets();
+  EXPECT_GT(insets_without_footnote.bottom(), insets_with_footnote.bottom());
+  EXPECT_EQ(insets_without_footnote.top(), insets_with_footnote.top());
+
+  // Adding a footnote back drops it again.
+  menu_item()->AppendMenuItemImpl(6, u"Footnote", ui::ImageModel(),
+                                  MenuItemView::Type::kHighlighted);
+  menu_item()->ChildrenChanged();
+  EXPECT_EQ(container->GetInsets(), insets_with_footnote);
+}
+
 // Tests that updating an empty menu's children, while the "empty item"
 // placeholder is selected correctly transfers selection to the parent.
 TEST_F(MenuControllerTest, RemoveEmptyMenuMenuItemWhileSelected) {
@@ -4956,6 +5057,98 @@ TEST_F(MenuControllerTest, SelectChildButtonViewWithSubmenuByMnemonic) {
   anchored_submenu->SetAnchorView(nullptr);
 }
 
+// Tests that prefix selection reaches child buttons that set
+// kMenuPrefixTextKey, and that a multi-character prefix continues across them.
+TEST_F(MenuControllerTest, PrefixSelectChildButtons) {
+  CreateMenu();
+  SetComboboxType(MenuController::ComboboxType::kReadonly);
+  MenuItemView* const buttons_item = AddButtonMenuItems(/*single_child=*/false);
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  const View* const buttons_view = submenu->children()[4];
+  ASSERT_NE(nullptr, buttons_view);
+  GET_CHILD_BUTTON(button1, buttons_view, 0);
+  GET_CHILD_BUTTON(button2, buttons_view, 1);
+  GET_CHILD_BUTTON(button3, buttons_view, 2);
+  button1->SetProperty(kMenuPrefixTextKey, u"Cut");
+  button2->SetProperty(kMenuPrefixTextKey, u"Copy");
+  button3->SetProperty(kMenuPrefixTextKey, u"Paste");
+
+  base::SimpleTestTickClock clock;
+  clock.Advance(base::Seconds(10));
+  menu_controller()->SetPrefixSelectorTickClockForTesting(&clock);
+
+  // "c" matches the first button.
+  SelectByChar('c');
+  EXPECT_EQ(buttons_item, pending_state_item());
+  EXPECT_EQ(button1, hot_button());
+
+  // Continuing the prefix to "co" moves to the next matching button.
+  SelectByChar('o');
+  EXPECT_EQ(buttons_item, pending_state_item());
+  EXPECT_EQ(button2, hot_button());
+
+  // After the prefix times out, "t" selects a menu item and clears the
+  // hot-tracked button.
+  clock.Advance(base::Seconds(2));
+  SelectByChar('t');
+  EXPECT_EQ(2, pending_state_item()->GetCommand());
+  EXPECT_EQ(nullptr, hot_button());
+
+  // "p" searches forward from the selected item and reaches the last button.
+  clock.Advance(base::Seconds(2));
+  SelectByChar('p');
+  EXPECT_EQ(buttons_item, pending_state_item());
+  EXPECT_EQ(button3, hot_button());
+  menu_controller()->SetPrefixSelectorTickClockForTesting(
+      base::DefaultTickClock::GetInstance());
+}
+
+// Tests that buttons without kMenuPrefixTextKey (e.g. icon-only buttons) are
+// not prefix-selectable, even if their accessible names match, and don't
+// replace the row of the menu item that contains them.
+TEST_F(MenuControllerTest, PrefixSelectIgnoresIconOnlyButtons) {
+  CreateMenu();
+  SetComboboxType(MenuController::ComboboxType::kReadonly);
+  MenuItemView* const icons_item = menu_item()->AppendMenuItem(5, u"Five");
+  for (const char16_t* name : {u"Forward", u"Zoom in"}) {
+    auto* const button =
+        icons_item->AddChildView(std::make_unique<ImageButton>());
+    button->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+    button->GetViewAccessibility().SetName(std::u16string(name));
+  }
+  ShowSubmenu();
+
+  base::SimpleTestTickClock clock;
+  clock.Advance(base::Seconds(10));
+  menu_controller()->SetPrefixSelectorTickClockForTesting(&clock);
+
+  // "f" matches "Four" first.
+  SelectByChar('f');
+  EXPECT_EQ(4, pending_state_item()->GetCommand());
+  EXPECT_EQ(nullptr, hot_button());
+
+  // The next "f" reaches the "Five" item itself, not its "Forward" button.
+  clock.Advance(base::Seconds(2));
+  SelectByChar('f');
+  EXPECT_EQ(icons_item, pending_state_item());
+  EXPECT_EQ(nullptr, hot_button());
+
+  // And wraps back to "Four".
+  clock.Advance(base::Seconds(2));
+  SelectByChar('f');
+  EXPECT_EQ(4, pending_state_item()->GetCommand());
+  EXPECT_EQ(nullptr, hot_button());
+
+  // "z" matches only the "Zoom in" button's accessible name, so nothing
+  // changes.
+  clock.Advance(base::Seconds(2));
+  SelectByChar('z');
+  EXPECT_EQ(4, pending_state_item()->GetCommand());
+  EXPECT_EQ(nullptr, hot_button());
+  menu_controller()->SetPrefixSelectorTickClockForTesting(
+      base::DefaultTickClock::GetInstance());
+}
+
 TEST_F(MenuControllerTest, DragBetweenButtonsAndMenuItems) {
   MenuController::TurnOffMenuSelectionHoldForTest();
   CreateMenu();
@@ -5327,6 +5520,13 @@ TEST_F(MenuControllerTest, MenuHostedTextfieldMouseAndVisibility) {
       inline_button, submenu, inline_button->GetLocalBounds().CenterPoint()));
   EXPECT_TRUE(textfield->HasFocus());
   EXPECT_EQ(nullptr, hot_button());
+  // The hovered inline button is not the menu's hot button, so arrow keys
+  // still start from the textfield.
+  ASSERT_EQ(Button::STATE_HOVERED, inline_button->GetState());
+  DispatchKey(ui::VKEY_DOWN);
+  EXPECT_EQ(sibling_button, hot_button());
+  DispatchKey(ui::VKEY_UP);
+  ASSERT_TRUE(textfield->HasFocus());
   ProcessMouseWheel(
       submenu,
       ui::MouseWheelEvent(gfx::Vector2d(0, -ui::MouseWheelEvent::kWheelDelta),
@@ -5356,7 +5556,7 @@ TEST_F(MenuControllerTest, MenuHostedTextfieldMouseAndVisibility) {
   DispatchKey(ui::VKEY_RETURN);
   EXPECT_NE(MenuController::ExitType::kAll, menu_exit_type());
   EXPECT_TRUE(textfield->HasFocus());
-  EXPECT_EQ(2, ax_counter.GetCount(ax::mojom::Event::kFocus, textfield));
+  EXPECT_EQ(3, ax_counter.GetCount(ax::mojom::Event::kFocus, textfield));
 
   // Down moves from the textfield to the sibling button and Up returns, also
   // after the pointer leaves the menu.
@@ -5384,7 +5584,7 @@ TEST_F(MenuControllerTest, MenuHostedTextfieldMouseAndVisibility) {
   textfield->RequestFocus();
   ASSERT_TRUE(textfield->HasFocus());
   EXPECT_EQ(first_item, pending_state_item());
-  EXPECT_EQ(4, ax_counter.GetCount(ax::mojom::Event::kFocus, textfield));
+  EXPECT_EQ(5, ax_counter.GetCount(ax::mojom::Event::kFocus, textfield));
 #if !BUILDFLAG(IS_MAC)
   EXPECT_TRUE(has_popup_focus(textfield));
 #endif
@@ -5565,13 +5765,20 @@ TEST_F(MenuControllerTest, MenuHostedTextfieldYieldsToOwnerFocusChange) {
                          ui::mojom::MenuSourceType::kNone);
   ui::InputMethod* const input_method = owner->GetInputMethod();
 
-  // Moving the owner's focus takes the shared InputMethod back from the menu.
+  // Moving the owner's focus takes the shared InputMethod back from the menu
+  // and commits the menu Textfield's composition.
   textfield->RequestFocus();
   ASSERT_EQ(textfield, input_method->GetTextInputClient());
+  ui::CompositionText composition;
+  composition.text = u"ni";
+  textfield->SetCompositionText(composition);
+  ASSERT_TRUE(textfield->HasCompositionText());
   other_owner_textfield->RequestFocus();
   EXPECT_FALSE(textfield->HasFocus());
   EXPECT_TRUE(other_owner_textfield->HasFocus());
   EXPECT_EQ(other_owner_textfield, input_method->GetTextInputClient());
+  EXPECT_FALSE(textfield->HasCompositionText());
+  EXPECT_EQ(u"ni", textfield->GetText());
 
   // Clearing the owner's focus leaves no menu client on the InputMethod.
   textfield->RequestFocus();
@@ -5579,6 +5786,111 @@ TEST_F(MenuControllerTest, MenuHostedTextfieldYieldsToOwnerFocusChange) {
   owner->GetFocusManager()->ClearFocus();
   EXPECT_FALSE(textfield->HasFocus());
   EXPECT_FALSE(input_method->GetTextInputClient());
+}
+
+namespace {
+
+// Reports `point` as the cursor location while in scope, so a test that
+// rebuilds menu rows does not depend on where the real pointer is.
+class ScopedCursorScreenPoint : public display::ScreenBase {
+ public:
+  explicit ScopedCursorScreenPoint(const gfx::Point& point)
+      : point_(point),
+        previous_screen_(display::Screen::SetScreenInstance(nullptr)) {
+    ProcessDisplayChanged(previous_screen_->GetPrimaryDisplay(),
+                          /*is_primary=*/true);
+    display::Screen::SetScreenInstance(this);
+  }
+
+  ScopedCursorScreenPoint(const ScopedCursorScreenPoint&) = delete;
+  ScopedCursorScreenPoint& operator=(const ScopedCursorScreenPoint&) = delete;
+
+  ~ScopedCursorScreenPoint() override {
+    display::Screen::SetScreenInstance(nullptr);
+    display::Screen::SetScreenInstance(previous_screen_);
+  }
+
+  // display::ScreenBase:
+  gfx::Point GetCursorScreenPoint() override { return point_; }
+
+ private:
+  const gfx::Point point_;
+  const raw_ptr<display::Screen> previous_screen_;
+};
+
+}  // namespace
+
+// Replacing the rows around a focused menu-hosted Textfield, as a search field
+// does on every query change, keeps the Textfield focused and attached to the
+// InputMethod, so an IME composition survives. This holds even when the pointer
+// rests over another row. Regression test for crbug.com/582788496.
+TEST_F(MenuControllerTest, MenuHostedTextfieldKeepsFocusWhenSiblingRowsChange) {
+  CreateMenu({.show = false});
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  MenuItemView* const first_item = submenu->GetMenuItemAt(0);
+  MenuItemView* const third_item = submenu->GetMenuItemAt(2);
+  Textfield* const textfield = AddTextfieldToMenuItem(first_item);
+  menu_controller()->Run(owner(), /*button_controller=*/nullptr, menu_item(),
+                         gfx::Rect(), MenuAnchorPosition::kTopLeft,
+                         ui::mojom::MenuSourceType::kNone);
+  DispatchKey(ui::VKEY_DOWN);
+  ASSERT_TRUE(textfield->HasFocus());
+  ui::InputMethod* const input_method = textfield->GetInputMethod();
+  ASSERT_EQ(textfield, input_method->GetTextInputClient());
+  ui::CompositionText composition;
+  composition.text = u"ni";
+  textfield->SetCompositionText(composition);
+  ASSERT_TRUE(textfield->HasCompositionText());
+
+  menu_item()->RemoveMenuItem(submenu->GetMenuItemAt(1));
+  menu_item()->AppendMenuItem(100, u"Result");
+  {
+    const ScopedCursorScreenPoint cursor(
+        third_item->GetBoundsInScreen().CenterPoint());
+    menu_item()->ChildrenChanged();
+  }
+
+  EXPECT_TRUE(textfield->HasFocus());
+  EXPECT_TRUE(menu_controller()->HasFocusedTextfield());
+  EXPECT_EQ(textfield, input_method->GetTextInputClient());
+  EXPECT_TRUE(textfield->HasCompositionText());
+  EXPECT_EQ(u"ni", textfield->GetText());
+  EXPECT_EQ(first_item, pending_state_item());
+
+  menu_controller()->Cancel(MenuController::ExitType::kAll);
+}
+
+// Moving the selection off a Textfield confirms its IME composition. The
+// platform ends the IME session when the Textfield blurs. A composition left
+// in it would still be there when focus returns, and the menu would leave keys
+// such as Backspace to an IME that is no longer composing.
+TEST_F(MenuControllerTest, MenuHostedTextfieldBlurConfirmsComposition) {
+  CreateMenu({.show = false});
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  MenuItemView* const second_item = submenu->GetMenuItemAt(1);
+  Textfield* const textfield =
+      AddTextfieldToMenuItem(submenu->GetMenuItemAt(0));
+  menu_controller()->Run(owner(), /*button_controller=*/nullptr, menu_item(),
+                         gfx::Rect(), MenuAnchorPosition::kTopLeft,
+                         ui::mojom::MenuSourceType::kNone);
+  textfield->RequestFocus();
+  ASSERT_TRUE(textfield->HasFocus());
+  ui::CompositionText composition;
+  composition.text = u"x";
+  textfield->SetCompositionText(composition);
+  ASSERT_TRUE(textfield->HasCompositionText());
+
+  const gfx::Point second_loc = second_item->bounds().CenterPoint();
+  ProcessMouseMoved(submenu,
+                    ui::MouseEvent(ui::EventType::kMouseMoved, second_loc,
+                                   second_loc, ui::EventTimeForNow(), 0, 0));
+
+  ASSERT_EQ(second_item, pending_state_item());
+  EXPECT_FALSE(textfield->HasFocus());
+  EXPECT_FALSE(textfield->HasCompositionText());
+  EXPECT_EQ(u"x", textfield->GetText());
+
+  menu_controller()->Cancel(MenuController::ExitType::kAll);
 }
 
 namespace {

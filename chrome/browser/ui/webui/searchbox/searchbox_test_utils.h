@@ -132,6 +132,7 @@ class MockSearchboxPage : public searchbox::mojom::Page {
               OnPermissionPromptChanged,
               (bool, const gfx::Size&),
               (override));
+  MOCK_METHOD(void, OnSpeechAudioLevelChanged, (float), (override));
   MOCK_METHOD(void,
               SetRestoredTabIds,
               (const std::vector<int32_t>& ids),
@@ -148,6 +149,10 @@ class MockSearchboxPage : public searchbox::mojom::Page {
   MOCK_METHOD(void,
               UpdateProfileInfo,
               (const GURL&, const std::string&, const std::string&),
+              (override));
+  MOCK_METHOD(void,
+              SetSearchEngineInfo,
+              (searchbox::mojom::SearchEngineInfoPtr info),
               (override));
 };
 

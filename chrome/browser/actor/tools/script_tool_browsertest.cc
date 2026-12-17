@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
@@ -23,6 +25,7 @@
 #include "chrome/browser/actor/tools/script_tool_host.h"
 #include "chrome/browser/actor/tools/script_tool_request.h"
 #include "chrome/browser/actor/tools/tool_request.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/actor/tools/tools_test_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -49,6 +52,7 @@
 #include "third_party/blink/public/common/features_generated.h"
 #include "ui/base/page_transition_types.h"
 #include "url/url_constants.h"
+#include "url/url_util.h"
 
 using base::test::TestFuture;
 
@@ -81,10 +85,12 @@ class ActorToolsTestScriptTool : public ActorToolsTest {
 
     const auto& action_results = result.Get();
     EXPECT_EQ(action_results.size(), 1u);
-    EXPECT_TRUE(action_results.at(0).result);
-    mojom::ActionResultPtr action_result = action_results.at(0).result->Clone();
+    const auto& act_result =
+        action_results.at(0).tool_result.deprecated_action_result();
+    EXPECT_TRUE(act_result);
+    mojom::ActionResultPtr action_result = act_result->Clone();
     actor::mojom::ScriptToolResponsePtr response =
-        std::move(action_results.at(0).result->script_tool_response);
+        std::move(action_result->script_tool_response);
     EXPECT_TRUE(response);
     return {std::move(action_result), std::move(response)};
   }
@@ -116,7 +122,7 @@ class ActorToolsTestScriptTool : public ActorToolsTest {
     EXPECT_TRUE(nav_observer.last_navigation_succeeded());
 
     auto response = result.Get();
-    ExpectOkResult(*response[0].result);
+    ExpectOkResult(*response[0].tool_result.deprecated_action_result());
   }
 
   content::RenderFrameHost& NavigateSubframe(
@@ -163,14 +169,18 @@ IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptTool, Basic) {
   EXPECT_EQ(response->result, "This is an example sentence.");
   EXPECT_EQ(response->input_arguments, input_arguments);
   EXPECT_EQ(response->tool->name, "echo");
-  EXPECT_EQ(response->tool->description, "echo input");
-  EXPECT_EQ(response->tool->annotations->read_only, true);
+  ASSERT_TRUE(response->tool->natural_language_properties);
+  EXPECT_EQ(response->tool->natural_language_properties->description,
+            "echo input");
+  EXPECT_EQ(response->tool->natural_language_properties->annotations->read_only,
+            true);
   EXPECT_TRUE(action_result->requires_page_stabilization);
 
   const std::string expected_input_schema =
       R"JSON({"type":"object","properties":{"text":{"description":)JSON"
       R"JSON("Value to echo","type":"string"}},"required":["text"]})JSON";
-  EXPECT_EQ(response->tool->input_schema, expected_input_schema);
+  EXPECT_EQ(response->tool->natural_language_properties->input_schema,
+            expected_input_schema);
 
   // Navigate to a new document before invoking the tool; a request bound to
   // the previous document's identifier must fail with kTabWentAway.
@@ -234,11 +244,14 @@ IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptTool, DeclarativeToolCrossDocument) {
   ASSERT_TRUE(response);
   EXPECT_EQ(response->input_arguments, declarative_input);
   EXPECT_EQ(response->tool->name, "declarative_tool");
-  EXPECT_EQ(response->tool->description, "A declarative WebMCP tool");
-  EXPECT_FALSE(response->tool->annotations);
+  ASSERT_TRUE(response->tool->natural_language_properties);
+  EXPECT_EQ(response->tool->natural_language_properties->description,
+            "A declarative WebMCP tool");
+  EXPECT_FALSE(response->tool->natural_language_properties->annotations);
   const std::string expected_input_schema =
       R"JSON({"type":"object","properties":{"echo":{"type":"string","description":"Value to echo"}},"required":["echo"]})JSON";
-  EXPECT_EQ(response->tool->input_schema, expected_input_schema);
+  EXPECT_EQ(response->tool->natural_language_properties->input_schema,
+            expected_input_schema);
 
   base::Value actual_json = base::test::ParseJson(*response->result);
   base::Value expected_json = base::test::ParseJson(R"JSON(
@@ -317,9 +330,11 @@ IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptToolNoTimeout,
 
   const auto& action_results = result.Get();
   ASSERT_EQ(action_results.size(), 1u);
-  ASSERT_TRUE(action_results.at(0).result->script_tool_response);
-  base::Value actual_json = base::test::ParseJson(
-      *action_results.at(0).result->script_tool_response->result);
+  const auto& act_result =
+      action_results.at(0).tool_result.deprecated_action_result();
+  ASSERT_TRUE(act_result->script_tool_response);
+  base::Value actual_json =
+      base::test::ParseJson(*act_result->script_tool_response->result);
 
   base::Value expected_json = base::test::ParseJson(R"JSON(
   [
@@ -496,7 +511,10 @@ IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptTool, WindowOpenTopLevelNavigate) {
   EXPECT_TRUE(nav_observer.last_navigation_succeeded());
 
   auto results = result.Get();
-  EXPECT_EQ(results[0].result->script_tool_response->result, "opened");
+  EXPECT_EQ(results[0]
+                .tool_result.deprecated_action_result()
+                ->script_tool_response->result,
+            "opened");
 }
 
 IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptTool, WindowOpenSucceeds) {
@@ -527,12 +545,15 @@ IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptTool, WindowOpenSucceeds) {
   nav_observer.Wait();
 
   auto results = result.Get();
-  EXPECT_EQ(results[0].result->script_tool_response->result, "opened");
+  EXPECT_EQ(results[0]
+                .tool_result.deprecated_action_result()
+                ->script_tool_response->result,
+            "opened");
 
   // Validate the newly opened window is not included in the observation's tab
   // list, but is included in the window observations.
   base::test::TestFuture<
-      base::TimeTicks, std::vector<actor::ActionResultWithLatencyInfo>,
+      base::TimeTicks, std::vector<actor::ToolResultWithLatencyInfo>,
       actor::TaskId, bool,
       std::optional<page_content_annotations::ScreenshotOptions::
                         ScreenshotCollectionOptions>,
@@ -591,7 +612,9 @@ IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptTool,
   nav_observer.Wait();
 
   auto results = result.Get();
-  EXPECT_EQ(results[0].result->script_tool_response->result,
+  EXPECT_EQ(results[0]
+                .tool_result.deprecated_action_result()
+                ->script_tool_response->result,
             R"({"first":"opened","second":"blocked"})");
 }
 
@@ -688,7 +711,7 @@ IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptTool,
   nav_observer.Wait();
   EXPECT_TRUE(nav_observer.last_navigation_succeeded());
   auto response = result.Get();
-  ExpectOkResult(*response[0].result);
+  ExpectOkResult(*response[0].tool_result.deprecated_action_result());
 }
 
 IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptTool,
@@ -708,7 +731,7 @@ IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptTool,
   nav_observer.Wait();
   EXPECT_TRUE(nav_observer.last_navigation_succeeded());
   auto response = result.Get();
-  ExpectOkResult(*response[0].result);
+  ExpectOkResult(*response[0].tool_result.deprecated_action_result());
 }
 
 IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptTool,
@@ -916,8 +939,8 @@ IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptTool, ToolReentrantExecution) {
 
   auto response1 = result1.Get();
   auto response2 = result2.Get();
-  EXPECT_TRUE(response1[0].result);
-  EXPECT_TRUE(response2[0].result);
+  EXPECT_TRUE(response1[0].tool_result.deprecated_action_result());
+  EXPECT_TRUE(response2[0].tool_result.deprecated_action_result());
 }
 
 IN_PROC_BROWSER_TEST_F(
@@ -999,7 +1022,10 @@ IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptToolSkipVoting, SkipVoting) {
   EXPECT_EQ(strategy.GetPageContentExtractionPolicy(
                 ActorSurfaceHandle::From(active_tab()->GetHandle())),
             PageContentExtractionPolicy::kSkipped);
-  EXPECT_FALSE(result.Get().at(0).result->requires_page_stabilization);
+  EXPECT_FALSE(result.Get()
+                   .at(0)
+                   .tool_result.deprecated_action_result()
+                   ->requires_page_stabilization);
 }
 
 IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptTool, PermissionsPolicyDisabled) {
@@ -1153,10 +1179,6 @@ IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptTool,
 
 class ActorToolsTestScriptToolRegistration : public ActorToolsTestScriptTool {
  public:
-  ActorToolsTestScriptToolRegistration() {
-    features_.InitAndEnableFeature(blink::features::kWebMCPWaitForToolsUntil);
-  }
-
   // Returns the names of the script tools in an observation of the active tab,
   // as the actor's client would take it once an action completes.
   std::vector<std::string> GetObservedToolNames() {
@@ -1202,9 +1224,6 @@ class ActorToolsTestScriptToolRegistration : public ActorToolsTestScriptTool {
       "/actor/script_tool_navigate_to_deferred_registration.html";
   static constexpr char kDeferredRegistrationResultPath[] =
       "/actor/script_tool_deferred_registration_result.html";
-
- private:
-  base::test::ScopedFeatureList features_;
 };
 
 // The page registers `deferred_tool` after it has loaded. The wait for the page
@@ -1292,7 +1311,10 @@ IN_PROC_BROWSER_TEST_F(
   content::ExecuteScriptAsync(web_contents(), "finishAsyncWork()");
 
   ExpectOkResult(result);
-  EXPECT_EQ(result.Get().at(0).result->script_tool_response->result,
+  EXPECT_EQ(result.Get()
+                .at(0)
+                .tool_result.deprecated_action_result()
+                ->script_tool_response->result,
             "trigger_tool result");
   EXPECT_THAT(GetObservedToolNames(),
               testing::UnorderedElementsAre("trigger_tool", "deferred_tool"));
@@ -1325,7 +1347,10 @@ IN_PROC_BROWSER_TEST_F(
 
   ExpectOkResult(result);
   EXPECT_EQ(
-      result.Get().at(0).result->script_tool_response->result,
+      result.Get()
+          .at(0)
+          .tool_result.deprecated_action_result()
+          ->script_tool_response->result,
       R"([{"@context":"https://schema.org","@type":"Message","text":"navigated"}])");
   EXPECT_THAT(GetObservedToolNames(),
               testing::UnorderedElementsAre("deferred_tool"));
@@ -1406,6 +1431,363 @@ IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptTool,
 
   actor_task().CancelOngoingActions(mojom::ActionResultCode::kActionsCancelled);
   ExpectErrorResult(result, mojom::ActionResultCode::kActionsCancelled);
+}
+
+namespace {
+
+// Inserts a throttle that cancels the navigation when it starts.
+void CancelNavigationAtStart(content::NavigationThrottleRegistry& registry) {
+  auto throttle = std::make_unique<content::TestNavigationThrottle>(registry);
+  throttle->SetResponse(content::TestNavigationThrottle::WILL_START_REQUEST,
+                        content::TestNavigationThrottle::SYNCHRONOUS,
+                        content::NavigationThrottle::CANCEL);
+  registry.AddThrottle(std::move(throttle));
+}
+
+}  // namespace
+
+class ActorToolsTestScriptToolContinuations : public ActorToolsTestScriptTool {
+ public:
+  ActorToolsTestScriptToolContinuations() {
+    // `IntermediateCrossOriginNavigation` navigates cross-origin while the tool
+    // is waiting for its continuation.
+    features_.InitWithFeatures({blink::features::kWebMCPContinuations},
+                               {kGlicCrossOriginNavigationGating});
+  }
+
+ private:
+  base::test::ScopedFeatureList features_;
+};
+
+IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptToolContinuations,
+                       CrossDocumentContinuation) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=billing");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  auto action = MakeScriptToolRequest(*main_frame(), "multi_step_checkout",
+                                      R"JSON({"item": "widget"})JSON");
+  auto [action_result, response] = RunScriptTool(std::move(action));
+  EXPECT_EQ(response->result, "confirmed");
+  EXPECT_THAT(web_contents()->GetLastCommittedURL().query(),
+              testing::HasSubstr("step=confirmation"));
+}
+
+IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptToolContinuations,
+                       SameOriginIframeContinuation) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=billing");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  auto action = MakeScriptToolRequest(*main_frame(), "iframe_handoff",
+                                      R"JSON({"item": "widget"})JSON");
+  auto [action_result, response] = RunScriptTool(std::move(action));
+  EXPECT_EQ(response->result, "confirmed");
+}
+
+IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptToolContinuations,
+                       IntermediateCrossOriginNavigation) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=billing");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  const GURL return_url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=confirmation");
+  const std::string query =
+      "step=bounce&return_url=" + url::EncodeUriComponent(return_url.spec());
+  const GURL bounce_url = embedded_https_test_server().GetURL(
+      "b.com", "/actor/script_tool_continuation.html?" + query);
+
+  const std::string input_arguments =
+      base::StringPrintf(R"JSON({"item": "widget", "bounce_url": "%s"})JSON",
+                         bounce_url.spec().c_str());
+  auto action = MakeScriptToolRequest(*main_frame(), "cross_origin_bounce",
+                                      input_arguments);
+  auto [action_result, response] = RunScriptTool(std::move(action));
+  EXPECT_EQ(response->result, "confirmed");
+}
+
+IN_PROC_BROWSER_TEST_F(
+    ActorToolsTestScriptToolContinuations,
+    ContinuationSucceedsWhenInitialRejectsAfterRequestToken) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=billing");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  auto action =
+      MakeScriptToolRequest(*main_frame(), "reject_after_request_token", "{}");
+  auto [action_result, response] = RunScriptTool(std::move(action));
+  EXPECT_EQ(response->result, "confirmed");
+}
+
+IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptToolContinuations,
+                       ResumedStepRejectionFailsTool) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=billing");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  auto action = MakeScriptToolRequest(*main_frame(), "resume_and_reject", "{}");
+  RunScriptToolExpectingError(
+      std::move(action), mojom::ActionResultCode::kScriptToolInvocationFailed);
+}
+
+// Cancelling the tool while it waits for its continuation token to be redeemed
+// fails the tool, but leaves the token redeemable.
+IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptToolContinuations,
+                       CancelWhileWaitingForRedemption) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=billing");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  content::DOMMessageQueue message_queue(web_contents());
+  ActResultFuture result;
+  actor_task().Act(ToRequestList(MakeScriptToolRequest(
+                       *main_frame(), "request_token_and_navigate", "{}")),
+                   result.GetCallback());
+  std::string token;
+  ASSERT_TRUE(message_queue.WaitForMessage(&token));
+
+  actor_task().CancelOngoingActions(mojom::ActionResultCode::kActionsCancelled);
+  ExpectErrorResult(result, mojom::ActionResultCode::kActionsCancelled);
+  EXPECT_EQ("redeemed", content::EvalJs(web_contents(), R"(
+      document.modelContext
+          .resumeTool(window.pendingToken, async () => 'ignored')
+          .then(() => 'redeemed');
+  )"));
+}
+
+// Closing the tab while the tool waits for its continuation token to be
+// redeemed ends the task.
+IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptToolContinuations,
+                       TabClosedWhileWaitingForRedemption) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=billing");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+  content::WebContents* contents = web_contents();
+  // Keep a second tab so the window stays open.
+  ASSERT_TRUE(
+      AddTabAtIndex(1, GURL(url::kAboutBlankURL), ::ui::PAGE_TRANSITION_TYPED));
+
+  content::DOMMessageQueue message_queue(contents);
+  ActResultFuture result;
+  actor_task().Act(
+      ToRequestList(MakeScriptToolRequest(*contents->GetPrimaryMainFrame(),
+                                          "request_token_and_navigate", "{}")),
+      result.GetCallback());
+  std::string token;
+  ASSERT_TRUE(message_queue.WaitForMessage(&token));
+
+  browser()->GetTabStripModel()->CloseWebContentsAt(
+      0, TabCloseTypes::CLOSE_USER_GESTURE);
+  ExpectErrorResult(result, mojom::ActionResultCode::kTaskWentAway);
+}
+
+// A navigation that doesn't commit while the tool waits for its continuation
+// token to be redeemed doesn't fail the tool, so the document can still redeem
+// the token.
+IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptToolContinuations,
+                       RedeemAfterNavigationDidNotCommit) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=billing");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+  content::TestNavigationThrottleInserter throttle_inserter(
+      web_contents(), base::BindRepeating(&CancelNavigationAtStart));
+
+  content::TestNavigationObserver nav_observer(web_contents());
+  ActResultFuture result;
+  actor_task().Act(ToRequestList(MakeScriptToolRequest(
+                       *main_frame(), "request_token_and_navigate",
+                       R"JSON({"url": "/title1.html"})JSON")),
+                   result.GetCallback());
+  nav_observer.Wait();
+  ASSERT_FALSE(nav_observer.last_navigation_succeeded());
+  EXPECT_FALSE(result.IsReady());
+
+  ASSERT_TRUE(content::ExecJs(web_contents(), R"(
+      document.modelContext.resumeTool(
+          window.pendingToken, async () => 'confirmed');
+  )"));
+  ExpectOkResult(result);
+  EXPECT_EQ(result.Get()
+                .at(0)
+                .tool_result.deprecated_action_result()
+                ->script_tool_response->result,
+            "confirmed");
+}
+
+// An error page that commits while the tool waits for its continuation token
+// to be redeemed doesn't fail the tool, so a later document can still redeem
+// the token.
+IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptToolContinuations,
+                       RedeemAfterErrorPage) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=billing");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  content::DOMMessageQueue message_queue(web_contents());
+  content::TestNavigationObserver nav_observer(web_contents());
+  ActResultFuture result;
+  actor_task().Act(ToRequestList(MakeScriptToolRequest(
+                       *main_frame(), "request_token_and_navigate",
+                       R"JSON({"url": "/non-existent"})JSON")),
+                   result.GetCallback());
+  std::string token_message;
+  ASSERT_TRUE(message_queue.WaitForMessage(&token_message));
+  nav_observer.Wait();
+  ASSERT_FALSE(nav_observer.last_navigation_succeeded());
+  EXPECT_FALSE(result.IsReady());
+
+  std::string token;
+  base::TrimString(token_message, "\"", &token);
+  ASSERT_TRUE(content::NavigateToURL(
+      web_contents(),
+      embedded_https_test_server().GetURL(
+          "example.com",
+          "/actor/script_tool_continuation.html?step=confirmation&token=" +
+              token)));
+  ExpectOkResult(result);
+  EXPECT_EQ(result.Get()
+                .at(0)
+                .tool_result.deprecated_action_result()
+                ->script_tool_response->result,
+            "confirmed");
+}
+
+// The tool can request a continuation token after it starts a navigation, while
+// its document is still active.
+IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptToolContinuations,
+                       RequestTokenAfterStartingNavigation) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=billing");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  // Keep the navigation from committing, so the document stays active.
+  const GURL next_url =
+      embedded_https_test_server().GetURL("example.com", "/title1.html");
+  content::TestNavigationManager navigation(web_contents(), next_url);
+  ActResultFuture result;
+  actor_task().Act(ToRequestList(MakeScriptToolRequest(
+                       *main_frame(), "navigate_then_request_token",
+                       base::StringPrintf(R"JSON({"url": "%s"})JSON",
+                                          next_url.spec().c_str()))),
+                   result.GetCallback());
+  ASSERT_TRUE(navigation.WaitForRequestStart());
+
+  ExpectOkResult(result);
+  EXPECT_EQ(result.Get()
+                .at(0)
+                .tool_result.deprecated_action_result()
+                ->script_tool_response->result,
+            "confirmed");
+}
+
+// Cancelling the tool while its resumed step is running aborts the resumed
+// step's signal, and fails the tool with the cancellation code.
+IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptToolContinuations,
+                       CancelDuringResumedStep) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=billing");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  content::DOMMessageQueue message_queue(web_contents());
+  ActResultFuture result;
+  actor_task().Act(ToRequestList(MakeScriptToolRequest(*main_frame(),
+                                                       "hang_on_resume", "{}")),
+                   result.GetCallback());
+  std::string message;
+  ASSERT_TRUE(message_queue.WaitForMessage(&message));
+  ASSERT_EQ("\"resumed_step_started\"", message);
+
+  actor_task().CancelOngoingActions(mojom::ActionResultCode::kActionsCancelled);
+  ExpectErrorResult(result, mojom::ActionResultCode::kActionsCancelled);
+  ASSERT_TRUE(message_queue.WaitForMessage(&message));
+  EXPECT_EQ("\"resumed_step_aborted\"", message);
+}
+
+class ActorToolsTestScriptToolContinuationsShortExecutionTimeout
+    : public ActorToolsTestScriptToolContinuations {
+ public:
+  ActorToolsTestScriptToolContinuationsShortExecutionTimeout() {
+    timeout_features_.InitAndEnableFeatureWithParameters(
+        kGlicActorEnableScriptTools, {{"execution_timeout", "2s"}});
+  }
+
+ private:
+  base::test::ScopedFeatureList timeout_features_;
+};
+
+// The tool execution timeout bounds the whole execution, including the time
+// until the continuation token is redeemed.
+IN_PROC_BROWSER_TEST_F(
+    ActorToolsTestScriptToolContinuationsShortExecutionTimeout,
+    ExecutionTimeoutWhileWaitingForRedemption) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=billing");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  auto action = MakeScriptToolRequest(*main_frame(), "redeem_after_delay",
+                                      R"JSON({"delay_ms": 3000})JSON");
+  RunScriptToolExpectingError(std::move(action),
+                              mojom::ActionResultCode::kScriptToolNoResponse);
+}
+
+class ActorToolsTestScriptToolContinuationsShortTimeout
+    : public ActorToolsTestScriptToolContinuations {
+ public:
+  ActorToolsTestScriptToolContinuationsShortTimeout() {
+    timeout_features_.InitAndEnableFeatureWithParameters(
+        blink::features::kWebMCPContinuations,
+        {{"continuation_timeout", "100ms"}});
+  }
+
+ private:
+  base::test::ScopedFeatureList timeout_features_;
+};
+
+// A continuation token that is never redeemed expires, and the tool call fails
+// instead of reporting the initial step's intermediate result.
+IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptToolContinuationsShortTimeout,
+                       ContinuationTokenExpires) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=billing");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  auto action =
+      MakeScriptToolRequest(*main_frame(), "request_token_and_drop", "{}");
+  RunScriptToolExpectingError(
+      std::move(action), mojom::ActionResultCode::kScriptToolInvocationFailed);
+}
+
+// The tool fails when its continuation token expires after a navigation that
+// doesn't commit.
+IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptToolContinuationsShortTimeout,
+                       TokenExpiresAfterNavigationDidNotCommit) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=billing");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+  content::TestNavigationThrottleInserter throttle_inserter(
+      web_contents(), base::BindRepeating(&CancelNavigationAtStart));
+
+  auto action =
+      MakeScriptToolRequest(*main_frame(), "request_token_and_navigate",
+                            R"JSON({"url": "/title1.html"})JSON");
+  RunScriptToolExpectingError(
+      std::move(action), mojom::ActionResultCode::kScriptToolInvocationFailed);
+}
+
+// The tool fails when its continuation token expires after an error page
+// commits.
+IN_PROC_BROWSER_TEST_F(ActorToolsTestScriptToolContinuationsShortTimeout,
+                       TokenExpiresAfterErrorPage) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/script_tool_continuation.html?step=billing");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  auto action =
+      MakeScriptToolRequest(*main_frame(), "request_token_and_navigate",
+                            R"JSON({"url": "/non-existent"})JSON");
+  RunScriptToolExpectingError(
+      std::move(action), mojom::ActionResultCode::kScriptToolInvocationFailed);
 }
 
 }  // namespace actor

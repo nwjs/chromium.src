@@ -17,6 +17,7 @@
 
 #include "base/gtest_prod_util.h"
 #include "base/time/time.h"
+#include "base/types/optional_ref.h"
 #include "build/build_config.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component.h"
 #include "components/autofill/core/browser/data_model/form_group.h"
@@ -26,6 +27,10 @@
 #include "components/autofill/core/browser/suggestions/suggestion.h"
 #include "components/autofill/core/common/autofill_payments_features.h"
 #include "url/gurl.h"
+
+namespace base::i18n {
+class LanguageTag;
+}
 
 namespace autofill {
 
@@ -177,17 +182,18 @@ class CreditCard : public FormGroup {
 
   // FormGroup:
   void GetMatchingTypes(std::u16string_view text,
-                        std::string_view app_locale,
+                        const base::i18n::LanguageTag& app_locale,
                         FieldTypeSet* matching_types) const override;
-  std::u16string GetInfo(FieldType type,
-                         std::string_view app_locale) const override;
+  std::u16string GetInfo(
+      FieldType type,
+      const base::i18n::LanguageTag& app_locale) const override;
   std::u16string GetRawInfo(FieldType type) const override;
   void SetRawInfoWithVerificationStatus(FieldType type,
                                         std::u16string_view value,
                                         VerificationStatus status) override;
   bool SetInfoWithVerificationStatus(FieldType type,
                                      std::u16string_view value,
-                                     std::string_view app_locale,
+                                     const base::i18n::LanguageTag& app_locale,
                                      VerificationStatus status) override;
   VerificationStatus GetVerificationStatus(FieldType type) const override;
 
@@ -233,8 +239,9 @@ class CreditCard : public FormGroup {
   // two wouldn't result in unverified data overwriting verified data,
   // overwrites `this` card's data with the data in `imported_card`. Returns
   // true if the card numbers match, false otherwise.
-  [[nodiscard]] bool UpdateFromImportedCard(const CreditCard& imported_card,
-                                            const std::string& app_locale);
+  [[nodiscard]] bool UpdateFromImportedCard(
+      const CreditCard& imported_card,
+      const base::i18n::LanguageTag& app_locale);
 
   // Comparison for Sync.  Returns 0 if the card is the same as `this`, or < 0,
   // or > 0 if it is different.  The implied ordering can be used for culling
@@ -283,7 +290,7 @@ class CreditCard : public FormGroup {
   void set_record_type(RecordType rt) { record_type_ = rt; }
 
   // Returns true if there are no values (field types) set.
-  bool IsEmpty(const std::string& app_locale) const;
+  bool IsEmpty(const base::i18n::LanguageTag& app_locale) const;
 
   // Returns true if the card is enrolled in card info retrieval.
   bool IsEnrolledInCardInfoRetrieval() const;
@@ -332,8 +339,9 @@ class CreditCard : public FormGroup {
 
   // Sets `expiration_month_` to the integer conversion of `text` and returns
   // whether the operation was successful.
-  bool SetExpirationMonthFromString(std::u16string_view text,
-                                    std::string_view app_locale);
+  bool SetExpirationMonthFromString(
+      std::u16string_view text,
+      base::optional_ref<const base::i18n::LanguageTag> app_locale);
 
   // Sets `expiration_year_` to the integer conversion of `text`. Will handle
   // 4-digit year or 2-digit year (eventually converted to 4-digit year).
@@ -402,7 +410,7 @@ class CreditCard : public FormGroup {
   // This label is used as a second line label when the cardholder
   // name/expiration date field is selected.
   std::u16string CardIdentifierStringAndDescriptiveExpiration(
-      const std::string& app_locale,
+      const base::i18n::LanguageTag& app_locale,
       std::u16string customized_nickname = std::u16string()) const;
 
   // A name to identify this card. It is the nickname if available, or the
@@ -413,7 +421,8 @@ class CreditCard : public FormGroup {
   // A label for this card formatted as 'Expires on MM/YY'.
   // This label is used as a second line label when the autofill dropdown
   // uses a two line layout and the credit card number is selected.
-  std::u16string DescriptiveExpiration(const std::string& app_locale) const;
+  std::u16string DescriptiveExpiration(
+      const base::i18n::LanguageTag& app_locale) const;
 
   // Localized expiration for this card formatted as 'Exp: 06/17' if with_prefix
   // is true or as '06/17' otherwise.

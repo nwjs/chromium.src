@@ -10,7 +10,7 @@ import './preview_area.js';
 import './sidebar.js';
 
 import {WebUiListenerMixinLit} from 'chrome://resources/cr_elements/web_ui_listener_mixin_lit.js';
-import {assert} from 'chrome://resources/js/assert.js';
+import {assert, assertNotReachedCase} from 'chrome://resources/js/assert.js';
 import {EventTracker} from 'chrome://resources/js/event_tracker.js';
 import {FocusOutlineManager} from 'chrome://resources/js/focus_outline_manager.js';
 import {isMac, isWindows} from 'chrome://resources/js/platform.js';
@@ -87,10 +87,10 @@ export class PrintPreviewAppElement extends PrintPreviewAppElementBase {
   private accessor destinationsManaged_: boolean = false;
   protected accessor documentSettings_: DocumentSettings =
       createDocumentSettings();
-  protected accessor error_: Error|null = null;
+  protected accessor error_: Error = Error.NONE;
   protected accessor margins_: Margins|null = null;
   protected accessor pageSize_: Size = new Size(612, 792);
-  protected accessor settingsManaged_: boolean = false;
+  private accessor settingsManaged_: boolean = false;
   protected accessor measurementSystem_: MeasurementSystem|null = null;
 
   private nativeLayer_: NativeLayer|null = null;
@@ -169,7 +169,7 @@ export class PrintPreviewAppElement extends PrintPreviewAppElementBase {
     }
 
     if (changedPrivateProperties.has('error_')) {
-      if (this.error_ !== null && this.error_ !== Error.NONE) {
+      if (this.error_ !== Error.NONE) {
         this.nativeLayer_!.recordInHistogram(
             'PrintPreview.StateError', this.error_, Error.MAX_BUCKET);
       }
@@ -321,8 +321,10 @@ export class PrintPreviewAppElement extends PrintPreviewAppElementBase {
 
         this.$.state.transitTo(State.ERROR);
         break;
-      default:
+      case DestinationState.INIT:
         break;
+      default:
+        assertNotReachedCase(destinationState);
     }
   }
 
@@ -426,7 +428,7 @@ export class PrintPreviewAppElement extends PrintPreviewAppElementBase {
   }
 
   // <if expr="is_macosx">
-  protected onOpenPdfInPreview_() {
+  private onOpenPdfInPreview_() {
     this.openPdfInPreview_ = true;
     this.$.previewArea.setOpeningPdfInPreview();
     this.onPrintRequested_();
@@ -461,8 +463,11 @@ export class PrintPreviewAppElement extends PrintPreviewAppElementBase {
                                                       State.FATAL_ERROR);
         }
         break;
-      default:
+      case PreviewAreaState.LOADING:
+      case PreviewAreaState.OPEN_IN_PREVIEW_LOADING:
         break;
+      default:
+        assertNotReachedCase(previewState);
     }
   }
 

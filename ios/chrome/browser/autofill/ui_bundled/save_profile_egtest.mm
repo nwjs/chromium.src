@@ -20,9 +20,9 @@
 #import "components/strings/grit/components_strings.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
+#import "ios/chrome/browser/autofill/test/autofill_app_interface.h"
+#import "ios/chrome/browser/autofill/test/autofill_egtest_util.h"
 #import "ios/chrome/browser/autofill/ui_bundled/address_editor/autofill_constants.h"
-#import "ios/chrome/browser/autofill/ui_bundled/autofill_app_interface.h"
-#import "ios/chrome/browser/autofill/ui_bundled/autofill_egtest_util.h"
 #import "ios/chrome/browser/autofill/ui_bundled/bottom_sheet/bottom_sheet_constants.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_constants.h"
 #import "ios/chrome/browser/infobars/ui_bundled/banners/infobar_banner_constants.h"
@@ -214,8 +214,9 @@ void TypeTextInXframeField(NSString* fieldID, NSString* text) {
       [self
           isRunningTest:@selector(testUserData_LocalHideBottomSheetOnCancel)]) {
     // TODO(crbug.com/467331873): Re-enable this when the test is updated for
-    // PSF.
-    config.features_disabled.push_back(kProactiveSuggestionsFramework);
+    // Page Action Menu.
+    config.features_disabled.push_back(kPageActionMenu);
+    config.features_enabled.push_back(kGeminiKillSwitch);
   }
 
   config.features_disabled.push_back(

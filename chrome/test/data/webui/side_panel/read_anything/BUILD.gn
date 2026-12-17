@@ -12,12 +12,14 @@ build_webui_tests("build") {
   is_chrome_untrusted = true
   files = [
     "accent_menu_test.ts",
+    "ai_feedback_dialog_test.ts",
     "appearance_menu_test.ts",
     "app_content_test.ts",
     "app_line_focus_test.ts",
     "app_receives_toolbar_changes_test.ts",
     "app_style_updater_test.ts",
     "audio_menu_test.ts",
+    "block_selection_highlighter_test.ts",
     "color_menu_test.ts",
     "common.ts",
     "common_test.ts",
@@ -64,7 +66,7 @@ build_webui_tests("build") {
     "speech_test.ts",
     "test_color_updater_browser_proxy.ts",
     "test_metrics_browser_proxy.ts",
-    "test_read_aloud_browser_proxy.ts",
+    "test_read_aloud_model.ts",
     "test_speech_browser_proxy.ts",
     "text_menu_test.ts",
     "text_segmenter_test.ts",

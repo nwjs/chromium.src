@@ -16,7 +16,6 @@
 
 #include "base/android/scoped_java_ref.h"
 #include "base/check_op.h"
-#include "base/feature_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/notimplemented.h"
 #include "base/notreached.h"
@@ -24,7 +23,6 @@
 #include "base/sequence_checker.h"
 #include "build/android_buildflags.h"
 #include "chrome/browser/android/tab_android.h"
-#include "chrome/browser/flags/android/chrome_feature_list.h"
 #include "chrome/browser/flags/android/chrome_session_state.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/android/tab_model/tab_model.h"
@@ -100,6 +98,15 @@ tabs::TabInterface* TestTabModel::CreateTab(
     std::unique_ptr<content::WebContents> web_contents,
     int index,
     TestTabModel::TabLaunchType type,
+    bool should_pin) {
+  return nullptr;
+}
+
+tabs::TabInterface* TestTabModel::CreateFrozenTab(
+    int index,
+    const base::android::JavaRef<jobject>& web_contents_state_buffer,
+    int web_contents_state_version,
+    TabLaunchType type,
     bool should_pin) {
   return nullptr;
 }
@@ -247,6 +254,11 @@ int TestTabModel::GetIndexOfTab(tabs::TabHandle tab) {
 void TestTabModel::HighlightTabs(tabs::TabHandle tab_to_activate,
                                  const std::set<tabs::TabHandle>& tabs) {
   NOTIMPLEMENTED();
+}
+
+std::vector<tabs::TabInterface*> TestTabModel::GetHighlightedTabs() {
+  NOTIMPLEMENTED();
+  return {};
 }
 
 void TestTabModel::MoveTab(tabs::TabHandle tab, int index) {
@@ -485,18 +497,8 @@ void OwningTestTabModel::CloseTabsAt(const std::vector<int>& indices) {
 
   bool is_all_tabs = (tabs_to_close.size() == owned_tabs_.size());
 
-  if (base::FeatureList::IsEnabled(
-          chrome::android::kTabClosureMethodRefactor)) {
-    observer_list_.Notify(&TabModelObserver::WillCloseTabs, tabs_to_close,
-                          is_all_tabs, /*allow_undo=*/false);
-  } else {
-    for (auto* tab : tabs_to_close) {
-      observer_list_.Notify(&TabModelObserver::WillCloseTab, tab);
-    }
-    if (is_all_tabs) {
-      observer_list_.Notify(&TabModelObserver::AllTabsAreClosing);
-    }
-  }
+  observer_list_.Notify(&TabModelObserver::WillCloseTabs, tabs_to_close,
+                        is_all_tabs, /*allow_undo=*/false);
 
   int active_index = GetActiveIndex();
   bool active_tab_is_closing =
@@ -572,6 +574,16 @@ tabs::TabInterface* OwningTestTabModel::CreateTab(
   return AddTabFromWebContents(std::move(web_contents), insertion_index,
                                select_tab,
                                TabModel::TabLaunchType::FROM_RESTORE);
+}
+
+tabs::TabInterface* OwningTestTabModel::CreateFrozenTab(
+    int index,
+    const base::android::JavaRef<jobject>& web_contents_state_buffer,
+    int web_contents_state_version,
+    TabLaunchType type,
+    bool should_pin) {
+  NOTIMPLEMENTED();
+  return nullptr;
 }
 
 bool OwningTestTabModel::IsActiveModel() const {
@@ -692,6 +704,11 @@ int OwningTestTabModel::GetIndexOfTab(tabs::TabHandle tab) {
 void OwningTestTabModel::HighlightTabs(tabs::TabHandle tab_to_activate,
                                        const std::set<tabs::TabHandle>& tabs) {
   NOTIMPLEMENTED();
+}
+
+std::vector<tabs::TabInterface*> OwningTestTabModel::GetHighlightedTabs() {
+  NOTIMPLEMENTED();
+  return {};
 }
 
 void OwningTestTabModel::MoveTab(tabs::TabHandle tab, int index) {

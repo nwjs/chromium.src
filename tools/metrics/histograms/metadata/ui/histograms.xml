@@ -36,56 +36,50 @@ chromium-metrics-reviews@google.com.
       summary="Aggregated metrics for ProfileMenuViewBase bubbles"/>
 </variants>
 
-<variants name="ContextMenuAndroidTypes">
-  <variant name="" summary=""/>
-  <variant name=".Image"
-      summary="The context menu was shown for a (non-link) image."/>
-  <variant name=".ImageLink"
-      summary="The context menu was shown for an image which is also a link."/>
-  <variant name=".Link"
-      summary="The context menu was shown for a (non-image) link"/>
-  <variant name=".LinkWithInterestFor"
-      summary="The context menu was shown for a link (image or non-image)
-               that has the `interestfor` attribute."/>
-  <variant name=".Page" summary="The context menu was shown for a page."/>
-  <variant name=".SharedHighlightingInteraction"
-      summary="The context menu was shown from tap on highlighted text."/>
-  <variant name=".Video" summary="The context menu was shown for a video"/>
-</variants>
-
 <!-- LINT.IfChange(CreationSource) -->
+
+<!-- Note: kUnknown and kTest are not recorded as histogram variants. -->
 
 <variants name="CreationSource">
   <variant name=".AllSources" summary="Aggregated across all sources"/>
   <variant name=".DragToNewWindow"
-      summary="Triggered by dragging a tab to a new window"/>
+      summary="Triggered by dragging tab(s) to a new window"/>
   <variant name=".Extension"
       summary="Triggered by an extension API or extension host helper opening
                a new normal browser window (e.g. chrome.windows.create(),
                chrome.tabs.create(), chrome.runtime.openOptionsPage(),
                OpenTabHelper, or ChromeExtensionHostDelegate)"/>
   <variant name=".Launch"
-      summary="Triggered by a browser launch that opens a new window (e.g. an
-               OS/shell shortcut or --new-window handled by an already
-               running browser, or opening a window for another profile or
-               Guest mode). As with other sources, the first window of the
-               browser process is recorded under InitialWebUI.Startup instead"/>
+      summary="Triggered by a browser or app launch that opens a new normal
+               browser window (e.g. an OS/shell shortcut or --new-window
+               handled by an already running browser, opening a window for
+               another profile or Guest mode, macOS AppleEvent URL launch,
+               launching a web/extension app in a browser tab when no tabbed
+               window exists, or launching a ChromeOS desk template or coral
+               group). As with other sources, the first window of the browser
+               process is recorded under InitialWebUI.Startup instead"/>
   <variant name=".MoveTabsToNewWindow"
       summary="Triggered by moving tab(s) or a tab group to a new window
-               (e.g. via tab or tab group context menu)"/>
+               (e.g. via tab or tab group context menu,
+               CreateNewStripWithTabs, or workspace/desk tab-grouping tools)"/>
   <variant name=".Navigation"
-      summary="Triggered by a navigation in Navigate() or web app navigation
-               capturing that creates a new window (e.g. opening a link in a
-               new window or incognito window, Shift+Enter in the omnibox,
-               navigating when no tabbed browser window exists for the
-               profile, or capturing/reparenting a web app navigation into a
-               new tabbed browser window)"/>
+      summary="Triggered by a navigation in Navigate(), web app navigation
+               capturing, or navigation helpers that creates a new window
+               (e.g. opening a link in a new window or incognito window,
+               Shift+Enter in the omnibox, navigating when no tabbed browser
+               window exists for the profile, or capturing/reparenting a web
+               app navigation into a new tabbed browser window)"/>
   <variant name=".NewEmptyWindow"
       summary="Triggered by opening a new empty window (e.g. keyboard
-               shortcut, app menu, macOS Dock click, or a feature such as
-               Glic, background mode, or ScopedTabbedBrowserDisplayer opening
-               a window when the profile has none)"/>
-  <variant name=".SessionRestore" summary="Triggered by session restore"/>
+               shortcut, app menu, macOS Dock or menu bar command,
+               AppleScript, or a feature such as Glic, Actor, background
+               mode, settings, or ScopedTabbedBrowserDisplayer opening a
+               window when the profile has none)"/>
+  <variant name=".SessionRestore"
+      summary="Triggered by restoring saved windows or tabs (e.g. session
+               restore, kLastAndUrlsStartupPref, foreign tab restore,
+               TabRestoreService window restore, or ChromeOS opening startup
+               URLs in a new window after a restore)"/>
   <variant name=".SessionRestoreFallback"
       summary="Triggered by session restore opening a fallback window when
                the restored session has no tabbed browser windows; the window
@@ -149,7 +143,10 @@ chromium-metrics-reviews@google.com.
 </variants>
 
 <variants name="NewWindowMetricVersion">
-  <variant name="2" summary="(V2 with fixed metric start times)"/>
+  <variant name="2"
+      summary="(DEPRECATED in M160. Replaced by V3; V2 with fixed metric
+               start times)"/>
+  <variant name="3" summary="(V3 covering all normal window creation sources)"/>
 </variants>
 
 <variants name="PaintType">
@@ -282,37 +279,6 @@ chromium-metrics-reviews@google.com.
   <token key="BubbleName" variants="BubbleName"/>
 </histogram>
 
-<histogram name="ContextMenu.LensSupportStatus" enum="LensSupportStatus"
-    expires_after="2027-04-04">
-  <owner>benwgold@google.com</owner>
-  <owner>lens-chrome@google.com</owner>
-  <summary>
-    Whether the user supports the Lens intent and if not, the reason why.
-    Recorded only if the feature is enabled when the long-press context menu is
-    shown for an image.
-  </summary>
-</histogram>
-
-<histogram name="ContextMenu.SelectedOptionAndroid{Type}"
-    enum="ContextMenuOptionAndroid" expires_after="never">
-<!-- expires-never: part of top-line metric (internal: go/chrome-browser-nsm) -->
-
-<!-- expires-never: part of vital metric ChromeSearch.Actions -->
-
-  <owner>twellington@chromium.org</owner>
-  <owner>clank-app-team@google.com</owner>
-  <summary>
-    {Type}
-
-    The option that the user selected from a context menu on Android. This is
-    logged on Android only; check out ContextMenu.SelectedOptionIOS for iOS, and
-    ContextMenu.SelectedOptionDesktop for desktop. Note that if a menu is
-    invoked on mixed content, only one of the submetrics receives the log; read
-    the code to determine which one.
-  </summary>
-  <token key="Type" variants="ContextMenuAndroidTypes"/>
-</histogram>
-
 <histogram name="ContextMenu.SelectedOptionDesktop{ContextMenuTypeDesktop}"
     enum="ContextMenuOptionDesktop" expires_after="2027-04-11">
   <owner>avi@chromium.org</owner>
@@ -338,27 +304,6 @@ chromium-metrics-reviews@google.com.
         summary="The context menu was shown for a text selection"/>
     <variant name=".Video" summary="The context menu was shown for a video"/>
   </token>
-</histogram>
-
-<histogram name="ContextMenu.Shown{Type}" enum="BooleanPresent"
-    expires_after="2027-04-11">
-  <owner>mpearson@chromium.org</owner>
-  <owner>twellington@chromium.org</owner>
-  <owner>clank-app-team@google.com</owner>
-  <summary>
-    {Type}
-
-    Recorded when a context menu is shown, sliced by whether a web contents was
-    present. (It generally should be; indeed, this code path should not be
-    followed when it is absent. For instance, invoking a context menu from the
-    new tab page or from the sad tab page will not cause an emission to this
-    histogram.) Note that this refers to link context menus, not the
-    cut-copy-paste context menus that can appear during long presses on text on
-    a web page or long presses in the omnibox. This is an Android-only metric;
-    compare with RenderViewContextMenu.Shown and RenderViewContextMenu.Used on
-    desktop.
-  </summary>
-  <token key="Type" variants="ContextMenuAndroidTypes"/>
 </histogram>
 
 <histogram name="ContextMenu.ViewsTextServices.Emoji" enum="Boolean"
@@ -393,6 +338,38 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="DefaultBrowser.AnnotatedShellIntegration.Outcome"
+    enum="DefaultBrowserAnnotatedShellIntegrationOutcome"
+    expires_after="2027-08-06">
+  <owner>alsan@chromium.org</owner>
+  <owner>atharvmaan@chromium.org</owner>
+  <owner>koretadaniel@chromium.org</owner>
+  <summary>
+    How the bubble that the annotated shell integration setter points at the
+    Windows Settings &quot;Set default&quot; button ended: on its own (e.g. the
+    user closed the bubble, or the button could not be located), or because the
+    shell integration flow finished first (and whether Chrome became the default
+    browser). Recorded on Windows 11 only, once per guidance session. The flow's
+    own result is in DefaultBrowser.AnnotatedShellIntegration.Result.
+  </summary>
+</histogram>
+
+<histogram
+    name="DefaultBrowser.ChangeDetectedNotification.TimeUntilDefaultWithoutClick"
+    units="ms" expires_after="2027-08-06">
+  <owner>alsan@chromium.org</owner>
+  <owner>atharvmaan@chromium.org</owner>
+  <owner>koretadaniel@chromium.org</owner>
+  <owner>chrome-desktop-ui-waterloo@google.com</owner>
+  <summary>
+    Duration between displaying the default-browser-changed OS notification and
+    Chrome becoming the default browser again without the user clicking or
+    dismissing the notification (at which point Chrome closes the notification).
+    Recorded once per closed notification if it is still displayed when the
+    return to default is detected.
+  </summary>
+</histogram>
+
 <histogram name="DefaultBrowser.InfoBar.TimesShownBeforeAccept" units="count"
     expires_after="2027-04-11">
   <owner>agale@chromium.org</owner>
@@ -422,17 +399,37 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="DefaultBrowser.StartupLostDefault.DaysSinceChange"
-    units="days" expires_after="2027-04-27">
+<histogram name="DefaultBrowser.StartupLostDefault.DaysSinceChange2"
+    units="days" expires_after="2027-11-25">
   <owner>koretadaniel@chromium.org</owner>
   <owner>alsan@chromium.org</owner>
   <owner>atharvmaan@chromium.org</owner>
   <owner>chrome-desktop-ui-waterloo@google.com</owner>
   <summary>
     Windows only. Days between the last change of the http or https default
-    (latest HKCU UserChoice last-write time) and this startup. Recorded once per
-    startup when DefaultBrowser.StartupStateTransition is &quot;Lost
-    default&quot;; 0 means less than a day.
+    (latest last-write time across HKCU UrlAssociations UserChoice,
+    UserChoiceLatest, and UserChoiceLatest\ProgId keys for http and https) and
+    this startup. Recorded once per startup when
+    DefaultBrowser.StartupStateTransition is &quot;Lost default&quot; and at
+    least one of those keys is readable; 0 means less than a day. Replaces
+    DefaultBrowser.StartupLostDefault.DaysSinceChange, which only inspected
+    legacy UserChoice keys.
+  </summary>
+</histogram>
+
+<histogram name="DefaultBrowser.StartupLostDefault.DaysSinceLastWasDefault"
+    units="days" expires_after="2027-11-25">
+  <owner>koretadaniel@chromium.org</owner>
+  <owner>alsan@chromium.org</owner>
+  <owner>atharvmaan@chromium.org</owner>
+  <owner>chrome-desktop-ui-waterloo@google.com</owner>
+  <summary>
+    Windows only. Days between the LastWasDefault installer beacon (when Chrome
+    or setup.exe last observed any Chrome install mode as default) and this
+    startup. Recorded once per startup when
+    DefaultBrowser.StartupStateTransition is &quot;Lost default&quot;; 0 means
+    less than a day. Provides an upper bound on how long ago default status was
+    lost for comparison with DefaultBrowser.StartupLostDefault.DaysSinceChange2.
   </summary>
 </histogram>
 
@@ -601,7 +598,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DefaultBrowser.{DefaultBrowserSetterType}.Result"
-    enum="BooleanSuccess" expires_after="2027-03-07">
+    enum="BooleanSuccess" expires_after="2027-05-09">
   <owner>alsan@chromium.org</owner>
   <owner>atharvmaan@chromium.org</owner>
   <owner>koretadaniel@chromium.org</owner>
@@ -672,7 +669,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="InitialWebUI.NewWindow{CreationSource}.{ExistingWindow}.BrowserWindow.ClosedBeforeFirstPaint{Version}"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>annasato@chromium.org</owner>
   <owner>chrome-webium-product-eng@google.com</owner>
   <summary>
@@ -688,8 +685,35 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram
+    name="InitialWebUI.NewWindow{CreationSource}.{ExistingWindow}.BrowserWindow.FirstPaint.FromTrigger3"
+    units="ms" expires_after="2027-05-23">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <summary>
+    Records the time from the user input that opened a new browser window to the
+    window's first paint. It is recorded only when Chrome knows when that input
+    happened. Today that means the Ctrl+N and Ctrl+Shift+N shortcuts on Windows,
+    Linux, and ChromeOS, and dragging a tab out of the tab strip into a new
+    window, timed from the move that pulls the tab out rather than from the
+    start of the drag. Windows opened any other way, such as from the app menu,
+    with Cmd+N on macOS, or from a link, are not recorded yet, and
+    session-restore windows never are. Those windows still record
+    FromConstructor3, so comparing the two counts for one source shows how many
+    windows this histogram covers. On Windows and Linux Wayland, the input time
+    is when Chrome receives the event, so time the event waits in the OS is not
+    included. Other platforms take it at other points, so compare this histogram
+    within one platform. {CreationSource} {ExistingWindow}.
+
+    This is only recorded for desktop platforms when the InitialWebUIMetrics is
+    enabled.
+  </summary>
+  <token key="CreationSource" variants="CreationSource"/>
+  <token key="ExistingWindow" variants="ExistingWindow"/>
+</histogram>
+
+<histogram
     name="InitialWebUI.NewWindow{CreationSource}.{ExistingWindow}.BrowserWindow.FirstPaint.{StartPoint}{Version}"
-    units="ms" expires_after="2027-03-14">
+    units="ms" expires_after="2027-05-23">
   <owner>mych@chromium.org</owner>
   <owner>chrome-webium-product-eng@google.com</owner>
   <summary>
@@ -751,7 +775,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="InitialWebUI.NewWindow{CreationSource}.{ExistingWindow}.ReloadButton.{PaintType}.{StartPoint}{Version}"
-    units="ms" expires_after="2027-03-14">
+    units="ms" expires_after="2027-05-23">
   <owner>mych@chromium.org</owner>
   <owner>chrome-webium-product-eng@google.com</owner>
   <summary>
@@ -796,7 +820,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="InitialWebUI.ReloadButton.InputCount"
-    enum="ReloadButtonInputType" expires_after="2027-03-21">
+    enum="ReloadButtonInputType" expires_after="2027-05-23">
   <owner>mych@chromium.org</owner>
   <owner>chrome-webium-product-eng@google.com</owner>
   <summary>
@@ -871,29 +895,36 @@ chromium-metrics-reviews@google.com.
   <owner>mych@chromium.org</owner>
   <owner>chrome-webium-product-eng@google.com</owner>
   <summary>
-    Recorded per browser window when InitialWebUISurfaceSync is enabled upon
-    first presentation, post-deadline paint, or pre-paint session termination.
-    Measures whether the reload button WebUI painted within the Finch-configured
-    deadline, exceeded the deadline and painted later, or terminated before
-    paint (window closed or renderer crashed).
+    Recorded once per browser window when InitialWebUISurfaceSync is enabled.
+    Records whether the reload button WebUI had painted by the browser window's
+    first presentation, painted after it, or never painted because the window
+    closed or the reload button renderer went away, before or after that
+    presentation.
+
+    A paint after the browser window's presentation does not mean the surface
+    sync deadline (deadline_in_frames) expired. Viz presents the browser frame
+    as soon as the toolbar surface has any frame, even one that does not show
+    the reload button yet.
   </summary>
 </histogram>
 
 <histogram
-    name="InitialWebUI.ReloadButton.SurfaceSync.TimeToPaintAfterDeadline"
+    name="InitialWebUI.ReloadButton.SurfaceSync.TimeToPaintAfterBrowserPresentation"
     units="ms" expires_after="2027-04-01">
   <owner>mych@chromium.org</owner>
   <owner>chrome-webium-product-eng@google.com</owner>
   <summary>
-    Records the elapsed time between the surface sync deadline expiration and
-    the first visually non-empty paint of the reload button WebUI. Only recorded
-    when the reload button paints after the deadline has passed.
+    Records the time from the browser window's first presentation to the first
+    paint of the reload button WebUI, when InitialWebUISurfaceSync is enabled
+    and the reload button paints after the browser window is presented. Recorded
+    once per window, together with the &quot;Painted After Browser
+    Presentation&quot; bucket of InitialWebUI.ReloadButton.SurfaceSync.Result.
   </summary>
 </histogram>
 
 <histogram
     name="InitialWebUI.Startup{Scenario}.BrowserWindow.ClosedBeforeFirstPaint{StartupTemperature}"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>annasato@chromium.org</owner>
   <owner>chrome-webium-product-eng@google.com</owner>
   <summary>
@@ -1058,7 +1089,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="InitialWebUI.Toolbar.ProcessAlreadyExistsForTheSameProfileOnCreation"
-    enum="Boolean" expires_after="2027-03-21">
+    enum="Boolean" expires_after="2027-05-23">
   <owner>leimy@chromium.org</owner>
   <owner>chrome-webium-product-eng@google.com</owner>
   <summary>
@@ -1073,23 +1104,31 @@ chromium-metrics-reviews@google.com.
   <owner>mych@chromium.org</owner>
   <owner>chrome-webium-product-eng@google.com</owner>
   <summary>
-    Records whether a new normal browser window of a regular profile adopted the
-    WebUI toolbar that its profile prewarmed, and if not, why.
+    Records whether a new normal browser window adopted a prewarmed WebUI
+    toolbar, and if not, why: either its regular profile's spare, or (with
+    TopChromeWebUIPrerenderingUnbound enabled) the process-wide unbound spare
+    shared by windows of any profile.
 
-    Recorded each time such a window is created while the WebUI toolbar, the
+    Recorded each time an eligible normal browser window is created (a regular
+    profile by default, or any profile when TopChromeWebUIPrerenderingUnbound is
+    enabled alongside TopChromeWebUISharedRenderer and
+    WebUIReloadButtonPrewarmWebUIPreNavigate) while the WebUI toolbar, the
     TopChromeWebUIPrerendering feature, and the WebUIReloadButtonPrewarmWebUI
     and WebUIReloadButtonProfilePrewarming params of the WebUIReloadButton
-    feature are enabled. The profile builds no prewarmed toolbar when it is
-    created, only after its first window, so windows opened before that first
-    build, such as every window of a startup or session restore, record &quot;No
-    spare&quot;. So do windows opened before the profile rebuilds its prewarmed
-    toolbar after the last window took it, or while memory pressure stops the
-    rebuild.
+    feature are enabled. By default (TopChromeWebUIPrerenderingAtStartup off),
+    no prewarmed toolbar is built before the first window opens, so windows
+    opened before that first build, such as every window of a startup or session
+    restore, record &quot;No spare&quot;. With
+    TopChromeWebUIPrerenderingAtStartup on, one spare is built before the first
+    startup window opens. Windows opened after the last window took the spare
+    and before it is rebuilt (including later startup or session restore windows
+    when TopChromeWebUIPrerenderingAtStartup is on), or while memory pressure
+    stops the rebuild, also record &quot;No spare&quot;.
   </summary>
 </histogram>
 
 <histogram name="InitialWebUI.Toolbar.RenderProcessGone"
-    enum="TerminationStatus" expires_after="2026-07-05">
+    enum="TerminationStatus" expires_after="2027-11-25">
   <owner>leimy@chromium.org</owner>
   <owner>chrome-webium-product-eng@google.com</owner>
   <summary>
@@ -1099,16 +1138,22 @@ chromium-metrics-reviews@google.com.
     `PrimaryMainFrameRenderProcessGone()` signal including the normal
     termination (i.e. `TERMINATION_STATUS_NORMAL_TERMINATION` and
     `TERMINATION_STATUS_STILL_RUNNING`).
+
+    Warning: this histogram was expired from 2026-07-05 to 2026-11-25; data may
+    be missing.
   </summary>
 </histogram>
 
 <histogram name="InitialWebUI.Toolbar.RenderProcessGoneExceedingRecoveryLimit"
-    enum="Boolean" expires_after="2026-07-05">
+    enum="Boolean" expires_after="2027-11-25">
   <owner>leimy@chromium.org</owner>
   <owner>chrome-webium-product-eng@google.com</owner>
   <summary>
     Record the number of times that the Web UI Toolbar render process is
     terminated abnormmaly and it exceeds the recovery limit.
+
+    Warning: this histogram was expired from 2026-07-05 to 2026-11-25; data may
+    be missing.
   </summary>
 </histogram>
 
@@ -1126,7 +1171,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="RenderTextHarfBuzz.GetFallbackFontsTime" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>dayeung@chromium.org</owner>
   <owner>etienneb@chromium.org</owner>
   <summary>
@@ -1137,7 +1182,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="RenderTextHarfBuzz.GetFallbackFontTime" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>dayeung@chromium.org</owner>
   <owner>etienneb@chromium.org</owner>
   <summary>
@@ -1155,7 +1200,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="RenderTextHarfBuzz.ShapeRunsFallback" enum="ShapeRunFallback"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>dayeung@chromium.org</owner>
   <owner>etienneb@chromium.org</owner>
   <summary>
@@ -1165,7 +1210,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="RenderTextHarfBuzz.ShapeRunsWithFallbackFontsTime" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>dayeung@chromium.org</owner>
   <owner>etienneb@chromium.org</owner>
   <summary>
@@ -1226,7 +1271,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Snackbar.QueueDepthAtInsertion" units="Snackbars"
-    expires_after="2026-12-31">
+    expires_after="2027-11-23">
   <owner>vpasupathy@google.com</owner>
   <owner>chrome-ui-security-bugs@google.com</owner>
   <summary>
@@ -1247,7 +1292,7 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Snackbar.TimerDrift" units="ms" expires_after="2026-12-31">
+<histogram name="Snackbar.TimerDrift" units="ms" expires_after="2027-11-23">
   <owner>vpasupathy@google.com</owner>
   <owner>chrome-ui-security-bugs@google.com</owner>
   <summary>
@@ -1449,6 +1494,31 @@ features through Chrome Labs. -->
   <summary>URLs for which Chrome creates WebUIControllers.</summary>
 </histogram>
 
+<histogram name="WebUI.Dino.HasBookmark" enum="Boolean"
+    expires_after="2027-05-01">
+  <owner>musalmaan@chromium.org</owner>
+  <owner>amyhwang@chromium.org</owner>
+  <owner>yeroshkin@chromium.org</owner>
+  <summary>
+    Records whether the user profile has chrome://dino saved in its bookmark
+    model. Emitted once per profile load when the BookmarkModel finishes
+    loading.
+  </summary>
+</histogram>
+
+<histogram name="WebUI.Dino.ImpressionSource" enum="DinoImpressionSource"
+    expires_after="2027-05-01">
+  <owner>musalmaan@chromium.org</owner>
+  <owner>amyhwang@chromium.org</owner>
+  <owner>yeroshkin@chromium.org</owner>
+  <summary>
+    Records the impression source (the reason the user saw the Chrome Dino game
+    page) when a primary main-frame navigation commits for chrome://dino or for
+    an offline network error page (ERR_INTERNET_DISCONNECTED), regardless of
+    whether the user starts playing the game.
+  </summary>
+</histogram>
+
 <histogram name="WebUI.Settings.ActiveDuration" units="ms"
     expires_after="2027-08-31">
   <owner>mickeyburks@google.com</owner>
@@ -1461,7 +1531,7 @@ features through Chrome Labs. -->
 </histogram>
 
 <histogram name="WebUI.Settings.PathVisited" enum="WebUISettingsPathHashes"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>dschuyler@chromium.org</owner>
   <owner>tbuckley@chromium.org</owner>
   <owner>bettes@chromium.org</owner>
@@ -1490,6 +1560,26 @@ features through Chrome Labs. -->
   </summary>
 </histogram>
 
+<histogram
+    name="WebUI.TopChrome.Graphics.Smoothness.PercentDroppedFrames3.AllSequences"
+    units="%" expires_after="2027-05-09">
+  <owner>mych@chromium.org</owner>
+  <owner>chrome-webium-product-eng@google.com</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    Graphics.Smoothness.PercentDroppedFrames3.AllSequences samples recorded by
+    top-chrome WebUI renderer processes (for example
+    chrome://webui-toolbar.top-chrome). Not recorded directly: when the
+    WebiumMetricsMapping feature is enabled, SubprocessMetricsProvider renames
+    those samples to this histogram as it merges histograms from top-chrome
+    WebUI renderers, per Chrome's built-in top-chrome mapping rule, which
+    overrides the Finch-provided MetricsNameMappingConfiguration. Those samples
+    then no longer count toward
+    Graphics.Smoothness.PercentDroppedFrames3.AllSequences, which separates jank
+    in top-chrome WebUI from jank in web content.
+  </summary>
+</histogram>
+
 <histogram name="WebUI.TopChrome.Preload.Reason" enum="WebUIPreloadReason"
     expires_after="2027-04-11">
   <owner>kerenzhu@chromium.org</owner>
@@ -1514,7 +1604,7 @@ features through Chrome Labs. -->
 </histogram>
 
 <histogram name="WebUI.TopChrome.RequestToFCP{WebUIName}" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>kerenzhu@chromium.org</owner>
   <owner>chrome-webui-for-features@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -1528,7 +1618,7 @@ features through Chrome Labs. -->
 </histogram>
 
 <histogram name="WebUI.TopChrome.RequestToLCP{WebUIName}" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>kerenzhu@chromium.org</owner>
   <owner>chrome-webui-for-features@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -1563,7 +1653,7 @@ features through Chrome Labs. -->
 </histogram>
 
 <histogram name="WrenchMenu.MenuAction" enum="WrenchMenuAction"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>ainslie@chromium.org</owner>
   <owner>edwardjung@chromium.org</owner>
   <summary>Number of times that each menu item is clicked.</summary>
@@ -1579,8 +1669,236 @@ features through Chrome Labs. -->
   </summary>
 </histogram>
 
+<histogram name="WrenchMenu.Search.ClearMethod"
+    enum="WrenchMenuSearchClearMethod" expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Records how the user cleared a non-empty query in the app menu search bar
+    (clear button, Escape key, or editing/backspace to empty). Emitted each time
+    a non-empty search query is cleared to empty while the app menu is open.
+  </summary>
+</histogram>
+
+<histogram name="WrenchMenu.Search.CorpusSize" units="items"
+    expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Total number of searchable items indexed from the app menu hierarchy.
+    Emitted once when the app menu search index is built for a menu session.
+  </summary>
+</histogram>
+
+<histogram name="WrenchMenu.Search.FocusSource"
+    enum="WrenchMenuSearchFocusSource" expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Records whether initial focus entered the app menu search bar via
+    mouse/touch input or keyboard navigation. Emitted at most once per menu
+    session, on the first time the search bar gains focus.
+  </summary>
+</histogram>
+
+<histogram name="WrenchMenu.Search.HasResults" enum="Boolean"
+    expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Records true if an app menu search query returned at least one result, or
+    false if no results matched. Emitted once per search query that meets the
+    minimum query length threshold.
+  </summary>
+</histogram>
+
+<histogram name="WrenchMenu.Search.IndexInitializationTime"
+    units="microseconds" expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    Time spent traversing the app menu hierarchy and constructing the search
+    index. Emitted once when the search index is initialized for a menu session.
+    Only reported for clients with high-resolution clocks.
+  </summary>
+</histogram>
+
+<histogram name="WrenchMenu.Search.QueryLatency" units="microseconds"
+    expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <improvement direction="LOWER_IS_BETTER"/>
+  <summary>
+    Time spent running fuzzy search (FuzzyFinder::FuzzyFind()) for a query; does
+    not include processing results or building the search results tree. Emitted
+    once per search query that meets the minimum query length threshold. Only
+    reported for clients with high-resolution clocks.
+  </summary>
+</histogram>
+
+<histogram name="WrenchMenu.Search.QueryLength.Chars.{Outcome}"
+    units="characters" expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Length in UTF-16 characters of the trimmed app menu search query when
+    {Outcome}. Only the character count is recorded; no query text is stored.
+  </summary>
+  <token key="Outcome">
+    <variant name="NoResults" summary="the query produced no results"/>
+    <variant name="Selected" summary="the user selected a search result"/>
+  </token>
+</histogram>
+
+<histogram name="WrenchMenu.Search.QueryLength.Words.{Outcome}" units="words"
+    expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Number of whitespace-delimited words in the trimmed app menu search query
+    when {Outcome}. Only the word count is recorded; no query text is stored.
+  </summary>
+  <token key="Outcome">
+    <variant name="NoResults" summary="the query produced no results"/>
+    <variant name="Selected" summary="the user selected a search result"/>
+  </token>
+</histogram>
+
+<histogram name="WrenchMenu.Search.QueryRefinementCount" units="refinements"
+    expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Number of non-prefix query revisions made after a committed query reaches
+    the minimum query length during an app menu session. Emitted once when the
+    app menu closes, only if a committed query met the minimum query length
+    during the session.
+  </summary>
+</histogram>
+
+<histogram name="WrenchMenu.Search.ResultCount" units="results"
+    expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Total number of search results shown across all sections after applying
+    per-section caps. Emitted once per search query that meets the minimum query
+    length threshold.
+  </summary>
+</histogram>
+
+<histogram name="WrenchMenu.Search.SectionCapHit.{Section}" enum="Boolean"
+    expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Records true if the {Section} section reached its maximum display cap for a
+    search query, or false otherwise. Emitted once per search query that meets
+    the minimum query length threshold.
+  </summary>
+  <token key="Section">
+    <variant name="Actions" summary="Actions (cap 6)"/>
+    <variant name="Bookmarks" summary="Bookmarks (cap 3)"/>
+    <variant name="RecentTabs" summary="Recent Tabs (cap 3)"/>
+    <variant name="TabGroups" summary="Tab Groups (cap 3)"/>
+  </token>
+</histogram>
+
+<histogram name="WrenchMenu.Search.SelectedAction" enum="WrenchMenuAction"
+    expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Identifies which built-in browser action was clicked from app menu search
+    results. Emitted when a user selects a search result that maps to a
+    WrenchMenuAction.
+  </summary>
+</histogram>
+
+<histogram name="WrenchMenu.Search.SelectedResultCategory"
+    enum="WrenchMenuSearchResultCategory" expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Category of the selected app menu search result (action, bookmark, tab
+    group, recent tab, or settings fallback). Emitted when a user clicks a
+    result in the app menu search view.
+  </summary>
+</histogram>
+
+<histogram name="WrenchMenu.Search.SelectedResultMatchSource"
+    enum="WrenchMenuSearchResultMatchSource" expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Matching strategy that produced the selected app menu search result (exact
+    title, fuzzy title, secondary text, synonym, or multi-token). Emitted when a
+    user selects a matched search result.
+  </summary>
+</histogram>
+
+<histogram name="WrenchMenu.Search.SelectedResultPosition" units="position"
+    expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Zero-based display position (0 to 15) of the selected result across all
+    visible app menu search result rows. Emitted when a user clicks a search
+    result.
+  </summary>
+</histogram>
+
+<histogram name="WrenchMenu.Search.SessionOutcome"
+    enum="WrenchMenuSearchSessionOutcome" expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Final outcome of an app menu session in which the user focused or typed in
+    the search bar. Emitted once when the app menu closes or executes a result.
+  </summary>
+</histogram>
+
+<histogram name="WrenchMenu.Search.TimeFromFirstKeystrokeToAction" units="ms"
+    expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Elapsed time from the user's first keystroke in the app menu search bar to
+    selecting a search result. Emitted when a user selects a search result.
+  </summary>
+</histogram>
+
+<histogram name="WrenchMenu.Search.TimeToAction" units="ms"
+    expires_after="2027-11-24">
+  <owner>dljames@chromium.org</owner>
+  <owner>emshack@chromium.org</owner>
+  <owner>top-chrome-desktop-ui@google.com</owner>
+  <summary>
+    Elapsed time from opening the app menu to selecting a search result. Emitted
+    when a user selects a search result.
+  </summary>
+</histogram>
+
 <histogram name="WrenchMenu.TimeToAction{Action}" units="ms"
-    expires_after="2027-03-14">
+    expires_after="2027-05-16">
   <owner>ainslie@chromium.org</owner>
   <owner>edwardjung@chromium.org</owner>
   <summary>
@@ -1660,6 +1978,7 @@ features through Chrome Labs. -->
     <variant name=".SavedTabGroupPin"/>
     <variant name=".SavePage"/>
     <variant name=".ScheduledRestartDialog"/>
+    <variant name=".SearchInSettings"/>
     <variant name=".SeeDeviceTabs"/>
     <variant name=".SendToDevices"/>
     <variant name=".SetBrowserAsDefault"/>
@@ -1679,6 +1998,8 @@ features through Chrome Labs. -->
     <variant name=".ShowKaleidoscope"/>
     <variant name=".ShowLensOverlay"/>
     <variant name=".ShowManagementPage"/>
+    <variant name=".ShowOffersAndLoyaltyCards"/>
+    <variant name=".ShowPasskeyUnlock"/>
     <variant name=".ShowPasswordManager"/>
     <variant name=".ShowPaymentMethods"/>
     <variant name=".ShowPerformanceSettings"/>

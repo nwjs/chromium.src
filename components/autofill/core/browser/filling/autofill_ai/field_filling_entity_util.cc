@@ -21,6 +21,7 @@
 #include "base/containers/map_util.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
+#include "base/i18n/language_tag.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/types/optional_ref.h"
@@ -95,7 +96,7 @@ std::u16string MaybeStripPrefix(const std::u16string& value,
 std::optional<SelectOption> GetValueForDateSelect(
     const AttributeInstance& attribute,
     const AutofillField& field,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   const FieldType type =
       field.Type().GetAutofillAiType(attribute.type().entity_type());
   if (!IsDateFieldType(type)) {
@@ -131,7 +132,7 @@ std::optional<SelectOption> GetValueForDateSelect(
 
 std::u16string GetValueForInput(const AttributeInstance& attribute,
                                 const AutofillField& field,
-                                const std::string& app_locale) {
+                                const base::i18n::LanguageTag& app_locale) {
   const FieldType type =
       field.Type().GetAutofillAiType(attribute.type().entity_type());
   // TODO(crbug.com/389625753): Investigate whether only passing the
@@ -163,7 +164,7 @@ std::u16string GetValueForInput(const AttributeInstance& attribute,
 std::optional<SelectOption> GetOptionForSelect(
     const AttributeInstance& attribute,
     const AutofillField& field,
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     AddressNormalizer* address_normalizer) {
   const FieldType type =
       field.Type().GetAutofillAiType(attribute.type().entity_type());
@@ -300,7 +301,7 @@ FillingValueAndType GetFillingValueAndTypeForEntity(
     base::span<const AutofillFieldWithAttributeType> fields_and_types,
     const AutofillField& field,
     mojom::ActionPersistence action_persistence,
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     AddressNormalizer* address_normalizer) {
   auto attribute = [&]() -> base::optional_ref<const AttributeInstance> {
     auto it = std::ranges::find(fields_and_types, field.global_id(),
@@ -350,11 +351,11 @@ FillingValueAndType GetFillingValueAndTypeForEntity(
 bool WillFillSensitiveAttributes(const EntityInstance& entity,
                                  const FormStructure& form,
                                  const Section& section,
-                                 std::string_view app_locale) {
+                                 const base::i18n::LanguageTag& app_locale) {
   return std::ranges::any_of(
       RationalizeAndDetermineAttributeTypes(form.fields(), section,
                                             entity.type()),
-      [&entity, app_locale](const AutofillFieldWithAttributeType& f) {
+      [&entity, &app_locale](const AutofillFieldWithAttributeType& f) {
         base::optional_ref<const AttributeInstance> attribute =
             entity.attribute(f.type);
         return entity.type() == f.type.entity_type() && attribute &&
@@ -369,7 +370,7 @@ bool WillFillSensitiveAttributes(const EntityInstance& entity,
 bool WillRequireServerFetch(const EntityInstance& entity,
                             const FormStructure& form,
                             const Section& section,
-                            std::string_view app_locale) {
+                            const base::i18n::LanguageTag& app_locale) {
   if (!entity.IsMaskedEntity() || !entity.IsServerInstance() ||
       !WillFillSensitiveAttributes(entity, form, section, app_locale)) {
     return false;

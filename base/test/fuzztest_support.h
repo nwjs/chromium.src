@@ -7,9 +7,11 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/containers/to_vector.h"
 #include "base/types/optional_ref.h"
 #include "base/values.h"
@@ -57,7 +59,8 @@ auto ArbitraryValueString() {
   return fuzztest::ReversibleMap(
       [](std::string string) { return base::Value(std::move(string)); },
       [](const base::Value& value) {
-        return Wrap<std::string>(value.GetIfString());
+        return value.GetIfStr().transform(
+            [](std::string_view s) { return std::tuple<std::string>(s); });
       },
       fuzztest::Utf8String());
 }
@@ -66,7 +69,9 @@ auto ArbitraryValueBlob() {
   return fuzztest::ReversibleMap(
       [](std::vector<uint8_t> blob) { return base::Value(std::move(blob)); },
       [](const base::Value& value) {
-        return Wrap<std::vector<uint8_t>>(value.GetIfBlob());
+        return value.GetIfBlob().transform([](base::span<const uint8_t> b) {
+          return std::tuple{base::ToVector(b)};
+        });
       },
       fuzztest::Arbitrary<std::vector<uint8_t>>());
 }

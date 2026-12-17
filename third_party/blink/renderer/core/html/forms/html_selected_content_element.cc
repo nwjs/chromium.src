@@ -7,16 +7,75 @@
 #include "base/functional/bind.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/events/event_dispatch_forbidden_scope.h"
+#include "third_party/blink/renderer/core/dom/shadow_including_tree_order_traversal.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/html/forms/html_option_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
 #include "third_party/blink/renderer/core/html/html_collection.h"
+#include "third_party/blink/renderer/core/html_names.h"
+#include "third_party/blink/renderer/core/svg/svg_script_element.h"
 #include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
+
+namespace {
+
+bool ShouldOmitFromSelectedContent(const Element& element) {
+  return element.HasTagName(html_names::kScriptTag) ||
+         IsA<SVGScriptElement>(element) ||
+         element.HasTagName(html_names::kFrameTag) ||
+         element.HasTagName(html_names::kIFrameTag) ||
+         element.HasTagName(html_names::kEmbedTag) ||
+         element.HasTagName(html_names::kObjectTag);
+}
+
+// Clones the children of `option` and appends them to `nodes`, omitting
+// script, SVG script, frame, iframe, embed, and object elements, including
+// those in shadow trees.
+// https://html.spec.whatwg.org/#clone-an-option-into-a-selectedcontent
+void CloneOptionChildrenForSelectedContent(HTMLOptionElement& option,
+                                           VectorOf<Node>& nodes) {
+  HeapVector<Member<Element>> omitted_elements;
+  for (Node& child : NodeTraversal::ChildrenOf(option)) {
+    Node* clone = child.cloneNode(/*deep=*/true);
+    if (RuntimeEnabledFeatures::SelectedcontentOmitScriptsAndFramesEnabled()) {
+      for (Node& node :
+           ShadowIncludingTreeOrderTraversal::InclusiveDescendantsOf(*clone)) {
+        if (auto* element = DynamicTo<Element>(node);
+            element && ShouldOmitFromSelectedContent(*element)) {
+          omitted_elements.push_back(element);
+        }
+      }
+      if (auto* element = DynamicTo<Element>(clone);
+          element && ShouldOmitFromSelectedContent(*element)) {
+        // This element would be removed from the document fragment, so just
+        // don't include it.
+        continue;
+      }
+    }
+    nodes.push_back(clone);
+  }
+  // The clones aren't connected to a document yet, so removing elements from
+  // them can't run script. None of these elements should be in user-agent
+  // shadow trees, which shouldn't be modified. Omitted clones of the option's
+  // children don't have a parent, so remove() does nothing for them.
+  for (Element* element : omitted_elements) {
+    CHECK(!element->IsInUserAgentShadowRoot());
+    option.AddConsoleMessage(
+        mojom::blink::ConsoleMessageSource::kRendering,
+        mojom::blink::ConsoleMessageLevel::kWarning,
+        "A <" + element->localName() +
+            "> element in an <option> was not cloned into <selectedcontent>. "
+            "script, frame, iframe, embed, and object elements are not cloned "
+            "into <selectedcontent>.");
+    element->remove();
+  }
+}
+
+}  // namespace
 
 HTMLSelectedContentElement::HTMLSelectedContentElement(Document& document)
     : HTMLElement(html_names::kSelectedcontentTag, document) {
@@ -24,7 +83,7 @@ HTMLSelectedContentElement::HTMLSelectedContentElement(Document& document)
 }
 
 void HTMLSelectedContentElement::CloneContentsFromOptionElement(
-    const HTMLOptionElement* option) {
+    HTMLOptionElement* option) {
   if (disabled_) {
     return;
   }
@@ -41,9 +100,7 @@ void HTMLSelectedContentElement::CloneContentsFromOptionElement(
     // after the caller resolved it.
     HTMLSelectElement* owner_select = option->OwnerSelectElement();
     CHECK(!owner_select || !owner_select->IsMultiple());
-    for (Node& child : NodeTraversal::ChildrenOf(*option)) {
-      nodes.push_back(child.cloneNode(/*deep=*/true));
-    }
+    CloneOptionChildrenForSelectedContent(*option, nodes);
   }
 
   // `ASSERT_NO_EXCEPTION` is safe here because `ReplaceChildren()` only
@@ -67,8 +124,11 @@ void HTMLSelectedContentElement::CloneMultipleOptionsFromSelectElement(
   for (Element* option : *select.selectedOptions()) {
     HTMLDivElement* container =
         MakeGarbageCollected<HTMLDivElement>(GetDocument());
-    for (Node& child : NodeTraversal::ChildrenOf(*option)) {
-      container->appendChild(child.cloneNode(/*deep=*/true));
+    VectorOf<Node> option_nodes;
+    CloneOptionChildrenForSelectedContent(To<HTMLOptionElement>(*option),
+                                          option_nodes);
+    for (Node* option_node : option_nodes) {
+      container->appendChild(option_node);
     }
     nodes.push_back(container);
   }
@@ -79,21 +139,7 @@ void HTMLSelectedContentElement::CloneMultipleOptionsFromSelectElement(
   ReplaceChildren(nodes, ASSERT_NO_EXCEPTION);
 }
 
-Node::InsertionNotificationRequest HTMLSelectedContentElement::InsertedInto(
-    ContainerNode& insertion_point) {
-  HTMLElement::InsertedInto(insertion_point);
-
-  // We need to call SelectedContentElementInserted in InsertedInto instead of
-  // DidNotifySubtreeInsertionsToDocument because
-  // DidNotifySubtreeInsertionsToDocument calls other methods which iterate
-  // through all descendant selectedcontent elements within the nearest
-  // ancestor select element, which we optimize with a TreeOrderedList which
-  // gets updated in SelectedContentElementInserted.
-  //
-  // The disabled state is also calculated here instead of the post-connection
-  // steps to avoid having time in between insertion and post-insertion where
-  // the element isn't considered disabled yet.
-
+void HTMLSelectedContentElement::UpdateDisabledFlagAndNearestAncestorSelect() {
   disabled_ = false;
   HTMLSelectElement* first_ancestor_select = nullptr;
   for (auto* ancestor = parentNode(); ancestor;
@@ -116,10 +162,67 @@ Node::InsertionNotificationRequest HTMLSelectedContentElement::InsertedInto(
   }
 
   if (nearest_ancestor_select_ != first_ancestor_select) {
-    CHECK(!nearest_ancestor_select_);
+    if (nearest_ancestor_select_) {
+      CHECK(RuntimeEnabledFeatures::SelectedcontentSpec3Enabled());
+      nearest_ancestor_select_->SelectedContentElementRemoved(this);
+    }
     nearest_ancestor_select_ = first_ancestor_select;
-    nearest_ancestor_select_->SelectedContentElementInserted(this);
+    if (nearest_ancestor_select_) {
+      nearest_ancestor_select_->SelectedContentElementInserted(this);
+    }
   }
+}
+
+Node::InsertionNotificationRequest HTMLSelectedContentElement::InsertedInto(
+    ContainerNode& insertion_point) {
+  HTMLElement::InsertedInto(insertion_point);
+
+  if (RuntimeEnabledFeatures::SelectedcontentSpec3Enabled()) {
+    // Unlike normal insertions, post-insertion steps
+    // (DidNotifySubtreeInsertionsToDocument) are not run during atomic moves
+    // (Node.moveBefore()). In both cases, we queue a microtask here to update
+    // the ancestor <select>'s descendant <selectedcontent> elements, and for
+    // normal insertions, DidNotifySubtreeInsertionsToDocument() performs the
+    // pending update synchronously.
+    //
+    // Because RemovedFrom() skips updating `disabled_` and
+    // `nearest_ancestor_select_` during atomic moves, we can compare them
+    // against their pre-move values here and avoid queuing a redundant update
+    // if the <selectedcontent> was moved within the same <select> and wasn't
+    // previously disabled.
+    const bool is_move = GetDocument().StatePreservingAtomicMoveInProgress();
+    const InsertionNotificationRequest request =
+        is_move ? kInsertionDone
+                : kInsertionShouldCallDidNotifySubtreeInsertions;
+    HTMLSelectElement* old_select = nearest_ancestor_select_;
+    bool was_disabled = disabled_;
+    UpdateDisabledFlagAndNearestAncestorSelect();
+    if (!isConnected()) {
+      return request;
+    }
+    if (disabled_ || !nearest_ancestor_select_ ||
+        (nearest_ancestor_select_->IsMultiple() &&
+         !RuntimeEnabledFeatures::SelectedcontentMultipleEnabled())) {
+      return request;
+    }
+    if (is_move && !was_disabled && nearest_ancestor_select_ == old_select) {
+      return request;
+    }
+    nearest_ancestor_select_->QueueSelectedcontentUpdate();
+    return request;
+  }
+
+  // We need to call SelectedContentElementInserted in InsertedInto instead of
+  // DidNotifySubtreeInsertionsToDocument because
+  // DidNotifySubtreeInsertionsToDocument calls other methods which iterate
+  // through all descendant selectedcontent elements within the nearest
+  // ancestor select element, which we optimize with a TreeOrderedList which
+  // gets updated in SelectedContentElementInserted.
+  //
+  // The disabled state is also calculated here instead of the post-connection
+  // steps to avoid having time in between insertion and post-insertion where
+  // the element isn't considered disabled yet.
+  UpdateDisabledFlagAndNearestAncestorSelect();
 
   return Node::InsertionNotificationRequest::
       kInsertionShouldCallDidNotifySubtreeInsertions;
@@ -131,11 +234,32 @@ void HTMLSelectedContentElement::DidNotifySubtreeInsertionsToDocument() {
   // TODO(crbug.com/40236878): Use a flat tree traversal here.
   DCHECK_EQ(nearest_ancestor_select_,
             Traversal<HTMLSelectElement>::FirstAncestor(*this));
+  if (RuntimeEnabledFeatures::SelectedcontentSpec3Enabled()) {
+    // Perform the pending update queued in InsertedInto() (or by another
+    // mutation) synchronously. When <option> and <selectedcontent> elements are
+    // inserted together, whichever post-insertion steps run first perform the
+    // update, and the others do nothing.
+    if (nearest_ancestor_select_) {
+      nearest_ancestor_select_->UpdateAllSelectedcontentsIfPending();
+    }
+    return;
+  }
   UpdateFromAncestorSelect();
 }
 
 void HTMLSelectedContentElement::RemovedFrom(ContainerNode& removed_from) {
   HTMLElement::RemovedFrom(removed_from);
+  if (RuntimeEnabledFeatures::SelectedcontentSpec3Enabled()) {
+    // Do not update `disabled_` and `nearest_ancestor_select_` during atomic
+    // move steps (Node.moveBefore()) because InsertedInto() runs immediately
+    // after RemovedFrom() and needs to compare the new `disabled_` and
+    // `nearest_ancestor_select_` values against the pre-move values to avoid
+    // redundant updates when moving within the same <select>.
+    if (!GetDocument().StatePreservingAtomicMoveInProgress()) {
+      UpdateDisabledFlagAndNearestAncestorSelect();
+    }
+    return;
+  }
   auto* new_nearest_ancestor_select =
       Traversal<HTMLSelectElement>::FirstAncestor(*this);
   if (new_nearest_ancestor_select == nearest_ancestor_select_) {
@@ -149,6 +273,10 @@ void HTMLSelectedContentElement::RemovedFrom(ContainerNode& removed_from) {
 }
 
 void HTMLSelectedContentElement::MovedFrom(ContainerNode& old_parent) {
+  HTMLElement::MovedFrom(old_parent);
+  if (RuntimeEnabledFeatures::SelectedcontentSpec3Enabled()) {
+    return;
+  }
   GetDocument().GetAgent().event_loop()->EnqueueMicrotask(
       BindOnce(&HTMLSelectedContentElement::UpdateFromAncestorSelect,
                WrapWeakPersistent(this)));

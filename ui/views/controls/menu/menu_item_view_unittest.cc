@@ -8,7 +8,9 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
+#include "base/auto_reset.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
@@ -26,6 +28,8 @@
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/geometry/insets.h"
+#include "ui/gfx/range/range.h"
+#include "ui/gfx/skia_util.h"
 #include "ui/strings/grit/ui_strings.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/actions/action_view_controller.h"
@@ -103,6 +107,48 @@ TEST_F(MenuItemViewUnitTest, AppendMenuItemSeparator) {
   EXPECT_EQ(submenu->GetMenuItems().size(), 2u);
   EXPECT_EQ(submenu->GetMenuItems()[0], item1);
   EXPECT_EQ(submenu->GetMenuItems()[1], item2);
+}
+
+TEST_F(MenuItemViewUnitTest, HighlightRanges) {
+  views::TestMenuItemView root_menu;
+  MenuItemView* item = root_menu.AppendMenuItem(1, u"New Tab");
+  EXPECT_TRUE(item->highlight_ranges().empty());
+
+  ViewTestApi(item).ClearNeedsPaint();
+  item->SetHighlightRanges({gfx::Range(0, 3)});
+  EXPECT_EQ(item->highlight_ranges(), std::vector({gfx::Range(0, 3)}));
+  EXPECT_TRUE(ViewTestApi(item).needs_paint());
+
+  // Invalid, empty, reversed, and out-of-bounds ranges are filtered out before
+  // checking whether the effective ranges changed.
+  ViewTestApi(item).ClearNeedsPaint();
+  item->SetHighlightRanges({gfx::Range::InvalidRange(), gfx::Range(0, 3),
+                            gfx::Range(3, 0), gfx::Range(2, 2),
+                            gfx::Range(4, 8), gfx::Range(7, 10)});
+  EXPECT_EQ(item->highlight_ranges(), std::vector({gfx::Range(0, 3)}));
+  EXPECT_FALSE(ViewTestApi(item).needs_paint());
+
+  // Passing only out-of-bounds ranges clears active highlights.
+  ViewTestApi(item).ClearNeedsPaint();
+  item->SetHighlightRanges({gfx::Range(4, 8), gfx::Range(7, 10)});
+  EXPECT_TRUE(item->highlight_ranges().empty());
+  EXPECT_TRUE(ViewTestApi(item).needs_paint());
+
+  // Calling SetTitle with the same title preserves highlight_ranges, while a
+  // different title clears them.
+  item->SetHighlightRanges({gfx::Range(0, 3), gfx::Range(5, 7)});
+  item->SetTitle(u"New Tab");
+  EXPECT_EQ(item->highlight_ranges(),
+            std::vector({gfx::Range(0, 3), gfx::Range(5, 7)}));
+  item->SetTitle(u"Close Tab");
+  EXPECT_TRUE(item->highlight_ranges().empty());
+
+  // Clearing active ranges with `{}` schedules a paint.
+  item->SetHighlightRanges({gfx::Range(0, 5)});
+  ViewTestApi(item).ClearNeedsPaint();
+  item->SetHighlightRanges({});
+  EXPECT_TRUE(item->highlight_ranges().empty());
+  EXPECT_TRUE(ViewTestApi(item).needs_paint());
 }
 
 namespace {
@@ -768,6 +814,149 @@ TEST_F(MenuItemViewLayoutTest, ContainerLayoutRespectsBackgroundPadding) {
             test_item()->GetLocalBounds().InsetsFrom(child_view->bounds()));
 }
 
+TEST_F(MenuItemViewLayoutTest, SecondaryTitleHeight) {
+  test_item()->SetTitle(u"Primary");
+
+  MenuItemView* two_line = root_menu()->AppendMenuItem(2, u"Primary");
+  two_line->SetSecondaryTitle(u"Secondary");
+  two_line->set_secondary_title_vertical_spacing(2);
+
+  PerformLayout();
+
+  const int font_h = MenuConfig::instance().font_list.GetHeight();
+  EXPECT_EQ(font_h, test_item()->GetLabelTextHeight());
+  EXPECT_EQ(font_h * 2 + 2, two_line->GetLabelTextHeight());
+}
+
+// Icons and check marks align vertically with the primary title rather than
+// the center of the full row.
+TEST_F(MenuItemViewLayoutTest, IconAlignedWithPrimaryTitle) {
+  constexpr int kIconSize = 16;
+  const ui::ImageModel icon = ui::ImageModel::FromVectorIcon(
+      kCheckSmallIcon, ui::kColorMenuIcon, kIconSize);
+
+  MenuItemView* two_line = root_menu()->AppendMenuItemImpl(
+      2, u"Primary", icon, MenuItemView::Type::kCheckbox);
+  two_line->SetSecondaryTitle(u"Secondary");
+
+  MenuItemView* asymmetric = root_menu()->AppendMenuItemImpl(
+      3, u"Primary", icon, MenuItemView::Type::kCheckbox);
+  asymmetric->set_top_margin(12);
+  asymmetric->set_bottom_margin(2);
+
+  PerformLayout();
+
+  const int font_h = MenuConfig::instance().font_list.GetHeight();
+  const int aligned_y = two_line->GetTopMargin() + (font_h - kIconSize) / 2;
+  EXPECT_LT(aligned_y, (two_line->height() - kIconSize) / 2);
+  EXPECT_EQ(aligned_y, two_line->icon_view()->y());
+  EXPECT_EQ(aligned_y, TestMenuItemView::radio_check_image_view(two_line)->y());
+
+  // When the row is taller than its text, the text block is centered in the
+  // extra height and the icon follows the primary title.
+  constexpr int kExtraHeight = 20;
+  two_line->SetSize(
+      gfx::Size(two_line->width(), two_line->height() + kExtraHeight));
+  EXPECT_EQ(aligned_y + kExtraHeight / 2, two_line->icon_view()->y());
+  EXPECT_EQ(aligned_y + kExtraHeight / 2,
+            TestMenuItemView::radio_check_image_view(two_line)->y());
+
+  // A single-line item with asymmetric margins still aligns with its title
+  // rather than the row center.
+  const int asymmetric_available_h = asymmetric->height() -
+                                     asymmetric->GetTopMargin() -
+                                     asymmetric->GetBottomMargin();
+  const int asymmetric_y = asymmetric->GetTopMargin() +
+                           (asymmetric_available_h - font_h) / 2 +
+                           (font_h - kIconSize) / 2;
+  EXPECT_NE((asymmetric->height() - kIconSize) / 2, asymmetric_y);
+  EXPECT_EQ(asymmetric_y, asymmetric->icon_view()->y());
+  EXPECT_EQ(asymmetric_y,
+            TestMenuItemView::radio_check_image_view(asymmetric)->y());
+}
+
+// An item's icon-to-label spacing moves only that item's label.
+TEST_F(MenuItemViewLayoutTest, IconLabelSpacingAppliesToOneItem) {
+  constexpr int kIconSize = 16;
+  constexpr int kExtraSpacing = 8;
+  const ui::ImageModel icon = ui::ImageModel::FromVectorIcon(
+      kCheckSmallIcon, ui::kColorMenuIcon, kIconSize);
+  test_item()->SetTitle(u"Title");
+  test_item()->SetIcon(icon);
+
+  const int default_spacing = MenuConfig::instance().icon_label_spacing;
+  MenuItemView* wide = root_menu()->AppendMenuItem(2, u"Title", icon);
+  wide->SetIconLabelSpacing(default_spacing + kExtraSpacing);
+
+  MenuItemView* checkbox_default = root_menu()->AppendMenuItemImpl(
+      3, u"Title", icon, MenuItemView::Type::kCheckbox);
+  MenuItemView* checkbox_wide = root_menu()->AppendMenuItemImpl(
+      4, u"Title", icon, MenuItemView::Type::kCheckbox);
+  checkbox_wide->SetIconLabelSpacing(default_spacing + kExtraSpacing);
+  MenuItemView* checkbox_zero = root_menu()->AppendMenuItemImpl(
+      5, u"Title", icon, MenuItemView::Type::kCheckbox);
+  checkbox_zero->SetIconLabelSpacing(0);
+
+  PerformLayout();
+
+  // The label is part of the item's width, so a later label start makes the
+  // item that much wider.
+  EXPECT_EQ(test_item()->GetDimensions().standard_width + kExtraSpacing,
+            wide->GetDimensions().standard_width);
+  // The label start shared by the menu's other items does not move.
+  const int shared_label_start =
+      root_menu()->GetContentStart() + kIconSize + default_spacing;
+  EXPECT_EQ(shared_label_start, root_menu()->GetSubmenu()->label_start());
+
+  // On a checkbox item that also has an icon, the icon stays at the shared
+  // label start and the spacing adjusts the gap between the icon and the text.
+  EXPECT_EQ(shared_label_start, checkbox_default->icon_view()->x());
+  EXPECT_EQ(shared_label_start, checkbox_wide->icon_view()->x());
+  EXPECT_EQ(shared_label_start, checkbox_zero->icon_view()->x());
+  EXPECT_EQ(checkbox_default->GetDimensions().standard_width + kExtraSpacing,
+            checkbox_wide->GetDimensions().standard_width);
+  EXPECT_EQ(checkbox_default->GetDimensions().standard_width - default_spacing,
+            checkbox_zero->GetDimensions().standard_width);
+}
+
+TEST_F(MenuItemViewLayoutTest, IconLabelSpacingWithIconsInLabel) {
+  base::AutoReset<bool> icons_in_label(
+      &const_cast<MenuConfig&>(MenuConfig::instance()).icons_in_label, true);
+  constexpr int kIconSize = 16;
+  constexpr int kExtraSpacing = 8;
+  const int default_spacing = MenuConfig::instance().icon_label_spacing;
+
+  // With only checkbox items and no icons, `SubmenuView::icon_area_width()` is
+  // 0 under `icons_in_label`, while `label_start()` still includes the check
+  // column and default spacing.
+  test_item()->SetTitle(u"Title");
+  MenuItemView* check_default = root_menu()->AppendMenuItemImpl(
+      2, u"Title", ui::ImageModel(), MenuItemView::Type::kCheckbox);
+  MenuItemView* check_wide = root_menu()->AppendMenuItemImpl(
+      3, u"Title", ui::ImageModel(), MenuItemView::Type::kCheckbox);
+  check_wide->SetIconLabelSpacing(default_spacing + kExtraSpacing);
+
+  PerformLayout();
+
+  EXPECT_EQ(0, root_menu()->GetSubmenu()->icon_area_width());
+  EXPECT_EQ(check_default->GetDimensions().standard_width + kExtraSpacing,
+            check_wide->GetDimensions().standard_width);
+
+  // When items have icons in the label area, the per-item spacing adjusts the
+  // gap between the icon and the label.
+  const ui::ImageModel icon = ui::ImageModel::FromVectorIcon(
+      kCheckSmallIcon, ui::kColorMenuIcon, kIconSize);
+  TestMenuItemView menu_with_icons;
+  MenuItemView* icon_default =
+      menu_with_icons.AppendMenuItem(1, u"Title", icon);
+  MenuItemView* icon_wide = menu_with_icons.AppendMenuItem(2, u"Title", icon);
+  icon_wide->SetIconLabelSpacing(default_spacing + kExtraSpacing);
+  menu_with_icons.UpdateEmptyMenusAndMetrics();
+
+  EXPECT_EQ(icon_default->GetDimensions().standard_width + kExtraSpacing,
+            icon_wide->GetDimensions().standard_width);
+}
+
 class MenuItemViewPaintUnitTest : public ViewsTestBase {
  public:
   MenuItemViewPaintUnitTest() = default;
@@ -971,6 +1160,40 @@ TEST_F(MenuItemViewPaintUnitTest, DontSchedulePaintFromOnPaint) {
   EXPECT_FALSE(ViewTestApi(submenu_arrow_image_view).needs_paint());
 }
 
+TEST_F(MenuItemViewPaintUnitTest, HighlightRangesPaintCoverage) {
+  MenuItemView* item = menu_item_view()->AppendMenuItem(1, u"New Tab");
+  // Add a wider sibling so bolding doesn't elide the second word in `item`.
+  menu_item_view()->AppendMenuItem(2, u"New Tab Wider Sibling");
+
+  menu_runner()->RunMenuAt(widget(), nullptr, gfx::Rect(),
+                           MenuAnchorPosition::kTopLeft,
+                           ui::mojom::MenuSourceType::kKeyboard);
+
+  auto paint = [item]() {
+    gfx::Canvas canvas(item->size(), 1.f, /*is_opaque=*/false);
+    item->OnPaint(&canvas);
+    return canvas.GetBitmap();
+  };
+
+  const SkBitmap unhighlighted = paint();
+
+  item->SetHighlightRanges({gfx::Range(0, 3)});
+  const SkBitmap single_highlighted = paint();
+  EXPECT_FALSE(gfx::BitmapsAreEqual(unhighlighted, single_highlighted));
+
+  // Multiple disjoint ranges bold each range regardless of order.
+  item->SetHighlightRanges({gfx::Range(0, 3), gfx::Range(5, 7)});
+  const SkBitmap multi_highlighted = paint();
+  EXPECT_FALSE(gfx::BitmapsAreEqual(unhighlighted, multi_highlighted));
+  EXPECT_FALSE(gfx::BitmapsAreEqual(single_highlighted, multi_highlighted));
+
+  item->SetHighlightRanges({gfx::Range(5, 7), gfx::Range(0, 3)});
+  EXPECT_TRUE(gfx::BitmapsAreEqual(multi_highlighted, paint()));
+
+  item->SetHighlightRanges({});
+  EXPECT_TRUE(gfx::BitmapsAreEqual(unhighlighted, paint()));
+}
+
 // Tests that the selection highlight doesn't cover the background's padding,
 // and is clipped to the background's rounded corner next to the padding.
 TEST_F(MenuItemViewPaintUnitTest, HighlightSkipsBackgroundPadding) {
@@ -1008,6 +1231,25 @@ TEST_F(MenuItemViewPaintUnitTest, HighlightSkipsBackgroundPadding) {
   // corner pixel is outside the curve, and a pixel just inside is highlighted.
   EXPECT_FALSE(is_highlighted(0, kPadding));
   EXPECT_TRUE(is_highlighted(2, kPadding));
+}
+
+// Tests that a drag image of a menu item has the menu background, as nothing
+// else paints one behind it. Without it, the text alone may be unreadable over
+// the content below the drag (e.g. light text in dark mode over a light page).
+TEST_F(MenuItemViewPaintUnitTest, PaintForDragPaintsMenuBackground) {
+  MenuItemView* item = menu_item_view()->AppendMenuItem(1, u"Item");
+
+  menu_runner()->RunMenuAt(widget(), nullptr, gfx::Rect(),
+                           MenuAnchorPosition::kTopLeft,
+                           ui::mojom::MenuSourceType::kKeyboard);
+
+  const SkColor background =
+      item->GetColorProvider()->GetColor(ui::kColorMenuBackground);
+  ASSERT_EQ(SkColorGetA(background), SK_AlphaOPAQUE);
+
+  gfx::Canvas canvas(item->size(), 1.f, /*is_opaque=*/false);
+  TestMenuItemView::PaintForDragForTesting(item, &canvas);
+  EXPECT_EQ(background, canvas.GetBitmap().getColor(0, 0));
 }
 
 TEST_F(MenuItemViewPaintUnitTest, SelectionIconColors) {
@@ -1062,6 +1304,119 @@ TEST_F(MenuItemViewPaintUnitTest, SelectionIconColors) {
                                                  ->GetImageModel()
                                                  .GetVectorIcon()
                                                  .color());
+}
+
+TEST_F(MenuItemViewPaintUnitTest,
+       SetIconAppliesDisabledAndSelectedColorWhileShowing) {
+  MenuItemView* disabled_item =
+      menu_item_view()->AppendMenuItem(1, u"disabled");
+  disabled_item->SetEnabled(false);
+
+  MenuItemView* selected_item =
+      menu_item_view()->AppendMenuItem(2, u"selected");
+
+  menu_runner()->RunMenuAt(widget(), nullptr, gfx::Rect(),
+                           MenuAnchorPosition::kTopLeft,
+                           ui::mojom::MenuSourceType::kMouse);
+  selected_item->SetForcedVisualSelection(true);
+
+  const ui::ColorProvider* color_provider = disabled_item->GetColorProvider();
+  const SkColor disabled_color =
+      color_provider->GetColor(ui::kColorMenuIconDisabled);
+  const SkColor selected_color = color_utils::DeriveDefaultIconColor(
+      color_provider->GetColor(ui::kColorMenuItemForegroundSelected));
+  const SkColor normal_color = color_provider->GetColor(ui::kColorMenuIcon);
+  ASSERT_NE(disabled_color, normal_color);
+  ASSERT_NE(selected_color, normal_color);
+
+  const ui::ImageModel icon = ui::ImageModel::FromVectorIcon(
+      features::IsRoundedIconsEnabled() ? kCheckSmallIcon
+                                        : views::kMenuCheckOldIcon,
+      ui::kColorMenuIcon);
+  disabled_item->SetIcon(icon);
+  selected_item->SetIcon(icon);
+
+  ASSERT_TRUE(disabled_item->icon_view());
+  EXPECT_EQ(disabled_item->icon_view()
+                ->GetImageModel()
+                .GetVectorIcon()
+                .color()
+                .ResolveToSkColor(color_provider),
+            disabled_color);
+  ASSERT_TRUE(selected_item->icon_view());
+  EXPECT_EQ(selected_item->icon_view()
+                ->GetImageModel()
+                .GetVectorIcon()
+                .color()
+                .ResolveToSkColor(color_provider),
+            selected_color);
+}
+
+TEST_F(MenuItemViewPaintUnitTest,
+       SetEnabledUpdatesIconAndSubmenuArrowColorsWhileShowing) {
+  MenuItemView* icon_item = menu_item_view()->AppendMenuItem(1, u"icon item");
+  icon_item->SetIcon(ui::ImageModel::FromVectorIcon(
+      features::IsRoundedIconsEnabled() ? kCheckSmallIcon
+                                        : views::kMenuCheckOldIcon,
+      ui::kColorMenuIcon));
+  MenuItemView* submenu_item =
+      menu_item_view()->AppendSubMenu(2, u"submenu item");
+
+  menu_runner()->RunMenuAt(widget(), nullptr, gfx::Rect(),
+                           MenuAnchorPosition::kTopLeft,
+                           ui::mojom::MenuSourceType::kMouse);
+
+  const ui::ColorProvider* color_provider = icon_item->GetColorProvider();
+  const SkColor enabled_icon_color =
+      color_provider->GetColor(ui::kColorMenuIcon);
+  const SkColor disabled_icon_color =
+      color_provider->GetColor(ui::kColorMenuIconDisabled);
+  const SkColor enabled_arrow_color = color_utils::DeriveDefaultIconColor(
+      color_provider->GetColor(ui::kColorMenuItemForeground));
+  const SkColor disabled_arrow_color = color_utils::DeriveDefaultIconColor(
+      color_provider->GetColor(ui::kColorMenuItemForegroundDisabled));
+  ASSERT_NE(enabled_icon_color, disabled_icon_color);
+  ASSERT_NE(enabled_arrow_color, disabled_arrow_color);
+
+  ImageView* submenu_arrow =
+      TestMenuItemView::submenu_arrow_image_view(submenu_item);
+  ASSERT_TRUE(submenu_arrow);
+  EXPECT_EQ(icon_item->icon_view()
+                ->GetImageModel()
+                .GetVectorIcon()
+                .color()
+                .ResolveToSkColor(color_provider),
+            enabled_icon_color);
+  EXPECT_EQ(
+      submenu_arrow->GetImageModel().GetVectorIcon().color().ResolveToSkColor(
+          color_provider),
+      enabled_arrow_color);
+
+  icon_item->SetEnabled(false);
+  submenu_item->SetEnabled(false);
+  EXPECT_EQ(icon_item->icon_view()
+                ->GetImageModel()
+                .GetVectorIcon()
+                .color()
+                .ResolveToSkColor(color_provider),
+            disabled_icon_color);
+  EXPECT_EQ(
+      submenu_arrow->GetImageModel().GetVectorIcon().color().ResolveToSkColor(
+          color_provider),
+      disabled_arrow_color);
+
+  icon_item->SetEnabled(true);
+  submenu_item->SetEnabled(true);
+  EXPECT_EQ(icon_item->icon_view()
+                ->GetImageModel()
+                .GetVectorIcon()
+                .color()
+                .ResolveToSkColor(color_provider),
+            enabled_icon_color);
+  EXPECT_EQ(
+      submenu_arrow->GetImageModel().GetVectorIcon().color().ResolveToSkColor(
+          color_provider),
+      enabled_arrow_color);
 }
 
 // Tests to ensure that selection based state is not updated if a menu item or

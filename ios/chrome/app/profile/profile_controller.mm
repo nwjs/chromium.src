@@ -34,6 +34,7 @@
 #import "components/language/core/browser/language_usage_metrics.h"
 #import "components/language/core/browser/pref_names.h"
 #import "components/prefs/pref_service.h"
+#import "components/signin/public/base/signin_switches.h"
 #import "components/translate/core/browser/translate_metrics_logger_impl.h"
 #import "components/webauthn/core/browser/device_authorization/device_authorization_features.h"
 #import "ios/chrome/app/application_delegate/app_state.h"
@@ -56,6 +57,7 @@
 #import "ios/chrome/app/profile/synced_set_up_profile_agent.h"
 #import "ios/chrome/app/spotlight/spotlight_manager.h"
 #import "ios/chrome/app/tests_hook.h"
+#import "ios/chrome/browser/authentication/account_switching_promo/model/account_switching_promo_profile_agent.h"
 #import "ios/chrome/browser/backend_promo/model/backend_promo_profile_agent.h"
 #import "ios/chrome/browser/content_settings/model/host_content_settings_map_factory.h"
 #import "ios/chrome/browser/credential_provider/model/credential_provider_buildflags.h"
@@ -120,9 +122,6 @@ using SessionIds = ProfileAttributesIOS::SessionIds;
 
 // The delay for cleaning external files.
 constexpr base::TimeDelta kExternalFilesCleanupDelay = base::Minutes(1);
-
-// Name of the block deleting the leftover session state files.
-NSString* const kStartupPurgeUnassociatedData = @"StartupPurgeUnassociatedData";
 
 // Name of the block creating the MailtoHandlerService instance.
 NSString* const kStartupCreateMailtoHandlerService =
@@ -636,6 +635,11 @@ void RemoveSessionsFromSessionsToDiscard(const SessionIds& session_ids,
   if (IsGeminiActorBackgroundingEnabled()) {
     [_state addAgent:[[ActorProfileAgent alloc] init]];
   }
+
+  if (base::FeatureList::IsEnabled(
+          switches::kEnableAccountPreviewSwitchingAccount)) {
+    [_state addAgent:[[AccountSwitchingPromoProfileAgent alloc] init]];
+  }
 }
 
 - (void)maybeContinueForegroundInitialization {
@@ -724,7 +728,6 @@ void RemoveSessionsFromSessionsToDiscard(const SessionIds& session_ids,
   [self scheduleRemoveExternalFiles];
   [self scheduleCreateSearchEngineDataUpdater];
   [self scheduleClearingSessionCookies];
-  [self scheduleCleanupSessionStateCache];
   [self scheduleCreateMailtoHandlerService];
   [self scheduleCleanupReadingListOfflineData];
   [self scheduleResyncSpotlightIndex];
@@ -794,16 +797,6 @@ void RemoveSessionsFromSessionsToDiscard(const SessionIds& session_ids,
   }
 }
 
-// Schedules deleting leftover session state cache files.
-- (void)scheduleCleanupSessionStateCache {
-  DCHECK(_state.deferredRunner);
-  __weak ProfileController* weakSelf = self;
-  [_state.deferredRunner enqueueBlockNamed:kStartupPurgeUnassociatedData
-                                     block:^{
-                                       [weakSelf cleanupSessionStateCache];
-                                     }];
-}
-
 // Schedules creating the MailtoHandlerService instance.
 - (void)scheduleCreateMailtoHandlerService {
   DCHECK(_state.deferredRunner);
@@ -870,13 +863,6 @@ void RemoveSessionsFromSessionsToDiscard(const SessionIds& session_ids,
   DCHECK(_state.profile);
   _searchEngineDataUpdater = std::make_unique<ExtensionSearchEngineDataUpdater>(
       ios::TemplateURLServiceFactory::GetForProfile(_state.profile));
-}
-
-// Ensures obsolete session state cache files are deleted.
-- (void)cleanupSessionStateCache {
-  DCHECK(_state.profile);
-  SessionRestorationServiceFactory::GetForProfile(_state.profile)
-      ->PurgeUnassociatedData(base::DoNothing());
 }
 
 // Ensures the MailtoHandlerService is instantiated.

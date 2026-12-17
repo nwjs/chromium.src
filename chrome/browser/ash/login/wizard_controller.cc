@@ -155,8 +155,6 @@
 #include "chrome/browser/ash/system/timezone_resolver_manager.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
-#include "chrome/browser/enterprise/util/affiliation.h"
-#include "chrome/browser/enterprise/util/managed_browser_utils.h"
 #include "chrome/browser/metrics/cros_pre_choice_metrics_manager.h"
 #include "chrome/browser/metrics/metrics_reporting_state.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
@@ -273,6 +271,7 @@
 #include "components/prefs/pref_service.h"
 #include "components/session_manager/core/session_manager.h"
 #include "components/user_manager/known_user.h"
+#include "components/user_manager/user.h"
 #include "components/user_manager/user_manager.h"
 #include "components/user_manager/user_names.h"
 #include "components/version_info/version_info.h"
@@ -408,6 +407,24 @@ bool IsInitialSetup(const WizardContext& wizard_context) {
          WizardContext::AuthChangeFlow::kInitialSetup;
 }
 
+// Whether the device is enrolled or the signed-in user is managed.
+bool IsDeviceOrUserManaged() {
+  if (InstallAttributes::Get()->IsEnterpriseManaged()) {
+    return true;
+  }
+  // Before login there is no user, so only the device counts. The user's
+  // policy status is known by post-login OOBE.
+  const user_manager::UserManager* user_manager =
+      user_manager::UserManager::Get();
+  for (const user_manager::User* user :
+       {user_manager->GetActiveUser(), user_manager->GetPrimaryUser()}) {
+    if (user && user->is_managed().value_or(false)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void InvalidateTokenAndRequestSignout(const WizardContext& wizard_context) {
   if (!wizard_context.extra_factors_token.has_value()) {
     // If there is no token, we can just sign out. This can happen when the user
@@ -456,6 +473,7 @@ WizardController::WizardController(
     const user_manager::MultiUserSignInPolicyController*
         multi_user_sign_in_policy_controller,
     system::SystemClock* system_clock,
+    system::TimeZoneResolverManager* timezone_resolver_manager,
     WizardContext* wizard_context)
     : local_state_(CHECK_DEREF(local_state)),
       metrics_service_(metrics_service),
@@ -468,6 +486,7 @@ WizardController::WizardController(
       multi_user_sign_in_policy_controller_(
           CHECK_DEREF(multi_user_sign_in_policy_controller)),
       system_clock_(CHECK_DEREF(system_clock)),
+      timezone_resolver_manager_(CHECK_DEREF(timezone_resolver_manager)),
       quickstart_controller_(
           std::make_unique<quick_start::QuickStartController>(
               &local_state_.get())),
@@ -1443,9 +1462,7 @@ void WizardController::ShowOsTrialScreen() {
 
 void WizardController::ShowConsolidatedConsentScreen() {
   // Disable PreChoice metrics if the user is affiliated or managed.
-  Profile* profile = ProfileManager::GetActiveUserProfile();
-  CHECK(profile);
-  if (enterprise_util::IsBrowserManaged(profile)) {
+  if (IsDeviceOrUserManaged()) {
     if (metrics::CrOSPreChoiceMetricsManager::Get()) {
       metrics::CrOSPreChoiceMetricsManager::Get()->Disable();
     }
@@ -2498,7 +2515,8 @@ void WizardController::OnEnrollmentDone() {
         &application_locale_storage_.get(), shared_url_loader_factory_,
         &browser_policy_connector_ash_.get(), component_manager_ash_,
         device_restriction_schedule_controller_.get(),
-        &multi_user_sign_in_policy_controller_.get(), &system_clock_.get());
+        &multi_user_sign_in_policy_controller_.get(), &system_clock_.get(),
+        &timezone_resolver_manager_.get());
   } else {
     ShowLoginScreen();
   }
@@ -2555,7 +2573,8 @@ void WizardController::OnDemoSetupScreenExit(DemoSetupScreen::Result result) {
           &application_locale_storage_.get(), shared_url_loader_factory_,
           &browser_policy_connector_ash_.get(), component_manager_ash_,
           device_restriction_schedule_controller_.get(),
-          &multi_user_sign_in_policy_controller_.get(), &system_clock_.get());
+          &multi_user_sign_in_policy_controller_.get(), &system_clock_.get(),
+          &timezone_resolver_manager_.get());
       break;
     case DemoSetupScreen::Result::kCanceled:
       ShowWelcomeScreen();
@@ -3084,7 +3103,7 @@ void WizardController::OnGeminiIntroScreenExit(
                GeminiIntroScreen::GetResultString(result));
 
   if (result == GeminiIntroScreen::Result::kBack) {
-    CHECK(!AiIntroScreen::ShouldBeSkipped());
+    CHECK(!AiIntroScreen::ShouldBeSkipped(wizard_context_->onboarding_user));
     ShowAiIntroScreen();
     return;
   }
@@ -3410,9 +3429,7 @@ void WizardController::StartNetworkTimezoneResolve() {
 // Resolving the timezone consists of first determining the location,
 // and then determining the timezone.
 void WizardController::StartTimezoneResolve() {
-  if (!g_browser_process->platform_part()
-           ->GetTimezoneResolverManager()
-           ->TimeZoneResolverShouldBeRunning()) {
+  if (!timezone_resolver_manager_->TimeZoneResolverShouldBeRunning()) {
     return;
   }
 
@@ -3987,9 +4004,7 @@ void WizardController::OnLocationResolved(const Geoposition& position,
     return;
   }
 
-  if (!g_browser_process->platform_part()
-           ->GetTimezoneResolverManager()
-           ->TimeZoneResolverShouldBeRunning()) {
+  if (!timezone_resolver_manager_->TimeZoneResolverShouldBeRunning()) {
     return;
   }
 
@@ -4101,9 +4116,7 @@ void WizardController::MaybeEnablePreChoiceMetrics() {
   }
   // Enable pre-choice metrics if this device is in oobe and is the first
   // user.
-  Profile* profile = ProfileManager::GetActiveUserProfile();
-  CHECK(profile);
-  if (enterprise_util::IsBrowserManaged(profile)) {
+  if (IsDeviceOrUserManaged()) {
     VLOG(1) << "Device enrolled. Do not enable pre choice metrics.";
     return;
   }

@@ -19,6 +19,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.text.Spanned;
 import android.text.style.StyleSpan;
+import android.view.FocusFinder;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -42,23 +43,27 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.FeatureOverrides;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.glic.R;
-import org.chromium.components.browser_ui.settings.SettingsCustomTabLauncher;
+import org.chromium.components.browser_ui.util.CustomTabLauncher;
 import org.chromium.ui.base.TestActivity;
 import org.chromium.ui.text.ChromeClickableSpan;
 import org.chromium.ui.widget.ButtonCompat;
 import org.chromium.ui.widget.ChromeImageButton;
 import org.chromium.ui.widget.TextViewWithClickableSpans;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /** Unit tests for {@link GlicBottomSheetFreCoordinator}. */
 @RunWith(BaseRobolectricTestRunner.class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class GlicBottomSheetFreCoordinatorUnitTest {
     private static final long FADE_ADVANCE_MS =
             GlicBottomSheetFreTransitionController.CROSSFADE_DURATION_MS + 50;
@@ -67,7 +72,7 @@ public class GlicBottomSheetFreCoordinatorUnitTest {
 
     @Mock private Runnable mOnAccept;
     @Mock private Runnable mOnDecline;
-    @Mock private SettingsCustomTabLauncher mCustomTabLauncher;
+    @Mock private CustomTabLauncher mCustomTabLauncher;
 
     private Activity mActivity;
     private FrameLayout mParentContainer;
@@ -262,6 +267,57 @@ public class GlicBottomSheetFreCoordinatorUnitTest {
         pressEnter(rootView);
         verify(mOnDecline).run();
         hover.recycle();
+    }
+
+    @Test
+    public void testKeyboardFocusOrderFollowsVisualOrder() {
+        View outsideBefore = new View(mActivity);
+        outsideBefore.setFocusableInTouchMode(true);
+        mParentContainer.addView(outsideBefore);
+
+        GlicBottomSheetFreCoordinator coordinator =
+                createCoordinator(/* isEnterpriseAccount= */ false);
+        View rootView = coordinator.getView();
+        View bodyView = rootView.findViewById(R.id.glic_fre_body);
+        View acceptButton = rootView.findViewById(R.id.glic_fre_accept_button);
+        View closeButton = rootView.findViewById(R.id.glic_fre_close_button);
+
+        View outsideAfter = new View(mActivity);
+        outsideAfter.setFocusableInTouchMode(true);
+        mParentContainer.addView(outsideAfter);
+        ShadowLooper.idleMainLooper();
+
+        ArrayList<View> keyboardFocusables = new ArrayList<>();
+        rootView.addFocusables(keyboardFocusables, View.FOCUS_FORWARD, View.FOCUSABLES_ALL);
+        assertEquals(List.of(bodyView, acceptButton, closeButton), keyboardFocusables);
+
+        bodyView.setFocusableInTouchMode(true);
+        acceptButton.setFocusableInTouchMode(true);
+        closeButton.setFocusableInTouchMode(true);
+
+        FocusFinder finder = FocusFinder.getInstance();
+        assertEquals(
+                closeButton,
+                finder.findNextFocus(mParentContainer, outsideBefore, View.FOCUS_FORWARD));
+        assertEquals(
+                bodyView, finder.findNextFocus(mParentContainer, closeButton, View.FOCUS_FORWARD));
+        assertEquals(
+                acceptButton, finder.findNextFocus(mParentContainer, bodyView, View.FOCUS_FORWARD));
+        assertEquals(
+                outsideAfter,
+                finder.findNextFocus(mParentContainer, acceptButton, View.FOCUS_FORWARD));
+
+        assertEquals(
+                acceptButton,
+                finder.findNextFocus(mParentContainer, outsideAfter, View.FOCUS_BACKWARD));
+        assertEquals(
+                bodyView,
+                finder.findNextFocus(mParentContainer, acceptButton, View.FOCUS_BACKWARD));
+        assertEquals(
+                closeButton, finder.findNextFocus(mParentContainer, bodyView, View.FOCUS_BACKWARD));
+        assertEquals(
+                outsideBefore,
+                finder.findNextFocus(mParentContainer, closeButton, View.FOCUS_BACKWARD));
     }
 
     @Test

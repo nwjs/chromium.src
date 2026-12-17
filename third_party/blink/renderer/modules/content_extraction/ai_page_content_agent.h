@@ -5,7 +5,7 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_CONTENT_EXTRACTION_AI_PAGE_CONTENT_AGENT_H_
 #define THIRD_PARTY_BLINK_RENDERER_MODULES_CONTENT_EXTRACTION_AI_PAGE_CONTENT_AGENT_H_
 
-#include <cstdint>
+#include <stdint.h>
 
 #include "base/containers/enum_set.h"
 #include "base/functional/callback.h"
@@ -185,8 +185,6 @@ class MODULES_EXPORT AIPageContentAgent final
                            ax::mojom::blink::Role aria_role,
                            Vector<mojom::blink::AIPageContentAnnotatedRole>&
                                annotated_roles) const;
-    void AddLabel(const LayoutObject& object,
-                  mojom::blink::AIPageContentAttributes& attributes) const;
     // Adds the control node id if this is a label associated with a form
     // control. This includes both explicit association using for, or
     // implicit association when the input node is a descendant of the label

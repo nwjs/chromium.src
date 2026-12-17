@@ -8,6 +8,7 @@
 
 #import <memory>
 
+#import "base/functional/bind.h"
 #import "base/functional/callback_helpers.h"
 #import "base/memory/raw_ptr.h"
 #import "base/test/scoped_feature_list.h"
@@ -21,11 +22,12 @@
 #import "components/signin/public/base/signin_metrics.h"
 #import "components/signin/public/base/signin_pref_names.h"
 #import "components/signin/public/base/signin_switches.h"
+#import "components/sync/base/user_selectable_type.h"
 #import "components/sync/service/sync_service.h"
 #import "components/sync/service/sync_user_settings.h"
 #import "components/sync_preferences/pref_service_mock_factory.h"
 #import "components/sync_preferences/pref_service_syncable.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin/features.h"
+#import "ios/chrome/browser/authentication/signin/fullscreen_promo/public/features.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
@@ -41,17 +43,13 @@
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/browser/signin/model/signin_util.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
+#import "ios/chrome/browser/sync/model/test_sync_service_utils.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/web/public/test/web_task_environment.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/platform_test.h"
 
 namespace {
-
-std::unique_ptr<KeyedService> BuildFeatureEngagementMockTracker(
-    ProfileIOS* profile) {
-  return std::make_unique<feature_engagement::test::MockTracker>();
-}
 
 void ExpectNextShowTimeInRange(base::Time next_show_time) {
   base::Time lo = base::Time::Now() - base::Days(13);
@@ -72,21 +70,26 @@ class SigninUtilsTest : public PlatformTest {
         AuthenticationServiceFactory::GetInstance(),
         AuthenticationServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              SyncServiceFactory::GetDefaultFactory());
+                              base::BindOnce(&CreateTestSyncService));
     builder.AddTestingFactory(
         feature_engagement::TrackerFactory::GetInstance(),
-        base::BindRepeating(&BuildFeatureEngagementMockTracker));
+        base::BindOnce(
+            &std::make_unique<feature_engagement::test::MockTracker>));
     feature_list_.InitAndDisableFeature(
         switches::kFullscreenSignInPromoUseDate);
     profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
     identity_manager_ = IdentityManagerFactory::GetForProfile(profile_);
     sync_service_ = SyncServiceFactory::GetForProfile(profile_);
+    // `TestSyncService` enables all selectable types by default, whereas
+    // history and tabs sync require an explicit opt-in on iOS.
+    sync_service_->GetUserSettings()->SetSelectedType(
+        syncer::UserSelectableType::kHistory, false);
+    sync_service_->GetUserSettings()->SetSelectedType(
+        syncer::UserSelectableType::kTabs, false);
     account_manager_service_ =
         ChromeAccountManagerServiceFactory::GetForProfile(profile_);
     mock_tracker_ = static_cast<feature_engagement::test::MockTracker*>(
         feature_engagement::TrackerFactory::GetForProfile(profile_));
-    time_in_past_ = base::Time::Now();
-    task_environment_.FastForwardBy(base::Days(2));
   }
 
   void TearDown() override {
@@ -135,7 +138,6 @@ class SigninUtilsTest : public PlatformTest {
   raw_ptr<signin::IdentityManager> identity_manager_ = nullptr;
   raw_ptr<syncer::SyncService> sync_service_ = nullptr;
   raw_ptr<ChromeAccountManagerService> account_manager_service_ = nullptr;
-  base::Time time_in_past_;
 };
 
 // Should not show the sign-in upgrade for the first time, after FRE.
@@ -553,10 +555,7 @@ TEST_F(SigninUtilsTest, TestWillShowIfSignedInWithoutHistoryOptIn) {
   const base::Version version_1_0("1.0");
   signin::RecordFullscreenSigninPromoStarted(
       identity_manager_, account_manager_service_, version_1_0);
-  // Using task_environment_.FastForwardBy() causes this test to crash due to
-  // sync internal logic.
-  GetLocalState()->SetTime(
-      prefs::kSigninStartupPromoLastShownTimeWithRandomOffset, time_in_past_);
+  task_environment_.FastForwardBy(base::Days(100));
 
   EXPECT_TRUE(signin::ShouldPresentUserSigninUpgrade(profile_, version_1_0));
   EXPECT_FALSE(
@@ -579,10 +578,7 @@ TEST_F(SigninUtilsTest, TestWillNotShowIfSignedInWithHistoryOptIn) {
   const base::Version version_1_0("1.0");
   signin::RecordFullscreenSigninPromoStarted(
       identity_manager_, account_manager_service_, version_1_0);
-  // Using task_environment_.FastForwardBy() causes this test to crash due to
-  // sync internal logic.
-  GetLocalState()->SetTime(
-      prefs::kSigninStartupPromoLastShownTimeWithRandomOffset, time_in_past_);
+  task_environment_.FastForwardBy(base::Days(100));
 
   syncer::SyncUserSettings* sync_user_settings =
       sync_service_->GetUserSettings();

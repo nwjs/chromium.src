@@ -6,6 +6,8 @@ source_set("model") {
   sources = [
     "data_protection_browser_agent.h",
     "data_protection_browser_agent.mm",
+    "data_protection_policy_utils.h",
+    "data_protection_policy_utils.mm",
     "data_protection_tab_helper.h",
     "data_protection_tab_helper.mm",
     "data_protection_tab_helper_observer.h",
@@ -20,6 +22,7 @@ source_set("model") {
     "//base",
     "//components/content_settings/core/browser",
     "//components/enterprise/data_protection",
+    "//components/policy/core/common:common_constants",
     "//components/prefs",
     "//components/safe_browsing/core/browser/realtime:enterprise_url_lookup_service",
     "//components/safe_browsing/core/browser/realtime:url_lookup_service_base",
@@ -45,6 +48,7 @@ source_set("unit_tests") {
   testonly = true
   sources = [
     "data_protection_browser_agent_unittest.mm",
+    "data_protection_policy_utils_unittest.mm",
     "data_protection_tab_helper_observer_bridge_unittest.mm",
     "data_protection_tab_helper_unittest.mm",
   ]
@@ -58,6 +62,7 @@ source_set("unit_tests") {
     "//components/enterprise/data_controls/core/browser",
     "//components/enterprise/data_controls/core/browser:test_support",
     "//components/enterprise/data_protection",
+    "//components/policy/core/common:common_constants",
     "//components/prefs",
     "//components/prefs:test_support",
     "//components/safe_browsing/core/browser/realtime:enterprise_url_lookup_service",

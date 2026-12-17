@@ -35,6 +35,7 @@
 #include "components/trusted_vault/trusted_vault_client.h"
 #include "components/trusted_vault/trusted_vault_connection.h"
 #include "components/trusted_vault/trusted_vault_histograms.h"
+#include "components/trusted_vault/trusted_vault_key_and_version.h"
 #include "components/trusted_vault/trusted_vault_server_constants.h"
 #include "components/trusted_vault/trusted_vault_throttling_connection_impl.h"
 #include "google_apis/gaia/gaia_auth_util.h"
@@ -366,7 +367,8 @@ void StandaloneTrustedVaultBackend::AttemptRecoveryFactor(
   local_recovery_factors_[local_recovery_factor]->AttemptRecovery(
       security_domain,
       base::BindOnce(&StandaloneTrustedVaultBackend::OnKeysRecovered,
-                     weak_ptr_factory_.GetWeakPtr(), local_recovery_factor));
+                     primary_account_weak_ptr_factory_.GetWeakPtr(),
+                     local_recovery_factor));
 }
 
 void StandaloneTrustedVaultBackend::StoreKeys(
@@ -425,6 +427,7 @@ void StandaloneTrustedVaultBackend::SetPrimaryAccount(
   }
 
   primary_account_ = primary_account;
+  primary_account_weak_ptr_factory_.InvalidateWeakPtrs();
   degraded_recoverability_handlers_.clear();
   ongoing_add_recovery_method_requests_.clear();
   // This aborts all ongoing recoveries / registrations.
@@ -437,6 +440,7 @@ void StandaloneTrustedVaultBackend::SetPrimaryAccount(
   FulfillAllOngoingFetchKeys(TrustedVaultRecoverKeysOutcomeForUMA::kAborted);
 
   if (!primary_account_.has_value()) {
+    NotifyIdleForTestingIfNecessary();
     return;
   }
 
@@ -500,10 +504,11 @@ bool StandaloneTrustedVaultBackend::MarkLocalKeysAsStale(
     const CoreAccountInfo& account_info,
     SecurityDomainId security_domain) {
   CHECK(GetSupportedSecurityDomainIdValues().contains(security_domain));
-  if (storage_->GetVaultKeys(account_info.gaia, security_domain).empty() ||
+  if (!storage_->HasNonConstantKey(account_info.gaia, security_domain) ||
       storage_->GetKeysMarkedAsStaleByConsumer(account_info.gaia,
                                                security_domain)) {
-    // No keys available for |account_info| or they are already marked as stale.
+    // No non-constant keys available for `account_info` or they are already
+    // marked as stale.
     return false;
   }
 
@@ -611,7 +616,8 @@ void StandaloneTrustedVaultBackend::AddTrustedRecoveryMethod(
           UnspecifiedAuthenticationFactorType(method_type_hint),
           base::BindOnce(
               &StandaloneTrustedVaultBackend::OnTrustedRecoveryMethodAdded,
-              weak_ptr_factory_.GetWeakPtr(), security_domain, std::move(cb)));
+              primary_account_weak_ptr_factory_.GetWeakPtr(), security_domain,
+              std::move(cb)));
 }
 
 void StandaloneTrustedVaultBackend::CanEnroll(
@@ -619,44 +625,97 @@ void StandaloneTrustedVaultBackend::CanEnroll(
     SecurityDomainId security_domain,
     base::OnceCallback<void(bool)> cb) {
   CHECK(GetSupportedSecurityDomainIdValues().contains(security_domain));
-  if (primary_account_.has_value() &&
-      primary_account_->gaia == account_info.gaia &&
-      refresh_token_error_state_ !=
-          RefreshTokenErrorState::kPersistentAuthError) {
-    auto it = enrollment_handlers_.find(security_domain);
-    if (it != enrollment_handlers_.end() && it->second) {
-      it->second->CanEnroll(std::move(cb));
-      return;
-    }
+  if (!connection_) {
+    // Feature disabled.
+    std::move(cb).Run(false);
+    return;
   }
-  std::move(cb).Run(false);
+  if (!primary_account_.has_value() ||
+      primary_account_->gaia != account_info.gaia) {
+    RecordTrustedVaultCanEnrollOutcome(
+        security_domain, TrustedVaultCanEnrollOutcomeForUMA::kNoPrimaryAccount);
+    std::move(cb).Run(false);
+    return;
+  }
+  auto it = enrollment_handlers_.find(security_domain);
+  CHECK(it != enrollment_handlers_.end());
+  if (!it->second) {
+    RecordTrustedVaultCanEnrollOutcome(
+        security_domain,
+        TrustedVaultCanEnrollOutcomeForUMA::kUnsupportedSecurityDomain);
+    std::move(cb).Run(false);
+    return;
+  }
+  if (refresh_token_error_state_ ==
+      RefreshTokenErrorState::kPersistentAuthError) {
+    RecordTrustedVaultCanEnrollOutcome(
+        security_domain,
+        TrustedVaultCanEnrollOutcomeForUMA::kPersistentAuthError);
+    std::move(cb).Run(false);
+    return;
+  }
+  it->second->CanEnroll(
+      base::BindOnce(&StandaloneTrustedVaultBackend::OnCanEnrollCompleted,
+                     primary_account_weak_ptr_factory_.GetWeakPtr(),
+                     security_domain, std::move(cb)));
+}
+
+void StandaloneTrustedVaultBackend::OnCanEnrollCompleted(
+    SecurityDomainId security_domain,
+    base::OnceCallback<void(bool)> cb,
+    bool can_enroll,
+    TrustedVaultCanEnrollOutcomeForUMA outcome) {
+  CHECK(primary_account_.has_value());
+  RecordTrustedVaultCanEnrollOutcome(security_domain, outcome);
+  std::move(cb).Run(can_enroll);
 }
 
 void StandaloneTrustedVaultBackend::Enroll(const CoreAccountInfo& account_info,
                                            SecurityDomainId security_domain,
                                            EnrollCallback cb) {
   CHECK(GetSupportedSecurityDomainIdValues().contains(security_domain));
-  if (primary_account_.has_value() &&
-      primary_account_->gaia == account_info.gaia &&
-      refresh_token_error_state_ !=
-          RefreshTokenErrorState::kPersistentAuthError) {
-    auto it = enrollment_handlers_.find(security_domain);
-    if (it != enrollment_handlers_.end() && it->second) {
-      it->second->Enroll(base::BindOnce(
-          &StandaloneTrustedVaultBackend::OnEnrolled,
-          weak_ptr_factory_.GetWeakPtr(), security_domain, std::move(cb)));
-      return;
-    }
+  if (!connection_) {
+    // Feature disabled.
+    std::move(cb).Run(std::vector<uint8_t>(), -1);
+    return;
   }
-  std::move(cb).Run(std::vector<uint8_t>(), -1);
+  if (!primary_account_.has_value() ||
+      primary_account_->gaia != account_info.gaia) {
+    RecordTrustedVaultEnrollOutcome(
+        security_domain, TrustedVaultEnrollOutcomeForUMA::kNoPrimaryAccount);
+    std::move(cb).Run(std::vector<uint8_t>(), -1);
+    return;
+  }
+  auto it = enrollment_handlers_.find(security_domain);
+  CHECK(it != enrollment_handlers_.end());
+  if (!it->second) {
+    RecordTrustedVaultEnrollOutcome(
+        security_domain,
+        TrustedVaultEnrollOutcomeForUMA::kUnsupportedSecurityDomain);
+    std::move(cb).Run(std::vector<uint8_t>(), -1);
+    return;
+  }
+  if (refresh_token_error_state_ ==
+      RefreshTokenErrorState::kPersistentAuthError) {
+    RecordTrustedVaultEnrollOutcome(
+        security_domain, TrustedVaultEnrollOutcomeForUMA::kPersistentAuthError);
+    std::move(cb).Run(std::vector<uint8_t>(), -1);
+    return;
+  }
+  it->second->Enroll(
+      base::BindOnce(&StandaloneTrustedVaultBackend::OnEnrolled,
+                     primary_account_weak_ptr_factory_.GetWeakPtr(),
+                     security_domain, std::move(cb)));
 }
 
 void StandaloneTrustedVaultBackend::OnEnrolled(
     SecurityDomainId security_domain,
     EnrollCallback cb,
     const std::vector<uint8_t>& new_shared_key,
-    int new_key_version) {
+    int new_key_version,
+    TrustedVaultEnrollOutcomeForUMA outcome) {
   CHECK(primary_account_.has_value());
+  RecordTrustedVaultEnrollOutcome(security_domain, outcome);
   if (!new_shared_key.empty()) {
     std::vector<std::vector<uint8_t>> keys =
         storage_->GetVaultKeys(primary_account_->gaia, security_domain);
@@ -673,14 +732,19 @@ void StandaloneTrustedVaultBackend::OnEnrolled(
 }
 
 void StandaloneTrustedVaultBackend::ClearLocalDataForAccount(
-    const CoreAccountInfo& account_info) {
-  storage_->ClearDataForUser(account_info.gaia);
+    const CoreAccountInfo& account_info,
+    SecurityDomainId security_domain) {
+  CHECK(GetSupportedSecurityDomainIdValues().contains(security_domain));
+  storage_->ClearDomainDataForUser(account_info.gaia, security_domain);
 
-  // This codepath invoked as part of sync reset. While sync reset can cause
-  // resetting primary account, this is not the case for Chrome OS and Butter
-  // mode. Trigger recovery factor registration attempt immediately as it can
-  // succeed in these cases.
-  MaybeRegisterLocalRecoveryFactorsForAllDomains();
+  // This codepath is invoked as part of sync reset. While sync reset can cause
+  // resetting the primary account, this is not the case for ChromeOS and Butter
+  // mode. Trigger recovery factor registration immediately for the primary
+  // account as it can succeed in these cases.
+  if (primary_account_.has_value() &&
+      primary_account_->gaia == account_info.gaia) {
+    MaybeRegisterLocalRecoveryFactors(security_domain);
+  }
   NotifyIdleForTestingIfNecessary();
 }
 
@@ -693,13 +757,6 @@ std::vector<uint8_t>
 StandaloneTrustedVaultBackend::GetLastAddedRecoveryMethodPublicKeyForTesting()
     const {
   return last_added_recovery_method_public_key_for_testing_;
-}
-
-int StandaloneTrustedVaultBackend::GetLastKeyVersionForTesting(
-    const GaiaId& gaia_id,
-    SecurityDomainId security_domain) {
-  CHECK(GetSupportedSecurityDomainIdValues().contains(security_domain));
-  return storage_->GetLastKeyVersion(gaia_id, security_domain);
 }
 
 bool StandaloneTrustedVaultBackend::HasPendingTrustedRecoveryMethodForTesting()
@@ -724,7 +781,7 @@ void StandaloneTrustedVaultBackend::MaybeRegisterLocalRecoveryFactors(
             security_domain,
             base::BindOnce(
                 &StandaloneTrustedVaultBackend::OnRecoveryFactorRegistered,
-                weak_ptr_factory_.GetWeakPtr(), factor_type));
+                primary_account_weak_ptr_factory_.GetWeakPtr(), factor_type));
 
     if (registration_state.has_value() && should_record_metrics) {
       recovery_factor_registration_state_recorded_to_uma_.insert(
@@ -778,17 +835,15 @@ void StandaloneTrustedVaultBackend::OnRecoveryFactorRegistered(
     TrustedVaultRegistrationStatus status,
     int key_version,
     bool had_local_keys) {
+  CHECK(primary_account_.has_value());
   CHECK(GetSupportedSecurityDomainIdValues().contains(security_domain));
-  // SetPrimaryAccount() cancels ongoing registration attempts and clears
-  // the map. However, there is a chance that a call for this callback is
-  // already scheduled at that time. Checking for <= 0 defensively covers this
-  // case.
+
   auto it = ongoing_registration_attempts_.find(
       {security_domain, local_recovery_factor_type});
-  if (it != ongoing_registration_attempts_.end()) {
-    if (--it->second <= 0) {
-      ongoing_registration_attempts_.erase(it);
-    }
+  CHECK(it != ongoing_registration_attempts_.end());
+  CHECK_GT(it->second, 0);
+  if (--it->second == 0) {
+    ongoing_registration_attempts_.erase(it);
   }
 
   if (status == TrustedVaultRegistrationStatus::kRegistrationNotAttempted ||
@@ -796,10 +851,6 @@ void StandaloneTrustedVaultBackend::OnRecoveryFactorRegistered(
     NotifyIdleForTestingIfNecessary();
     return;
   }
-
-  // If |primary_account_| was changed meanwhile, this callback must be
-  // cancelled.
-  DCHECK(primary_account_.has_value());
 
   RecordTrustedVaultRecoveryFactorRegistrationOutcome(
       local_recovery_factor_type, security_domain,
@@ -905,6 +956,7 @@ void StandaloneTrustedVaultBackend::OnTrustedRecoveryMethodAdded(
     base::OnceCallback<void(bool)> cb,
     TrustedVaultRegistrationStatus status,
     int unused_epoch) {
+  CHECK(primary_account_.has_value());
   CHECK(GetSupportedSecurityDomainIdValues().contains(security_domain));
   ongoing_add_recovery_method_requests_.erase(security_domain);
 
@@ -987,8 +1039,11 @@ void StandaloneTrustedVaultBackend::FulfillFetchKeys(
       vault_keys.front() == GetConstantTrustedVaultKey()) {
     vault_keys.erase(vault_keys.begin());
   }
+  const int last_key_version =
+      storage_->GetLastKeyVersion(gaia_id, security_domain);
 
-  std::move(callback).Run(vault_keys);
+  std::move(callback).Run(
+      GetTrustedVaultKeysWithVersions(vault_keys, last_key_version));
   NotifyIdleForTestingIfNecessary();
 }
 

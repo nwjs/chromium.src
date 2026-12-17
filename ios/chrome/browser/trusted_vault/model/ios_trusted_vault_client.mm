@@ -4,16 +4,46 @@
 
 #import "ios/chrome/browser/trusted_vault/model/ios_trusted_vault_client.h"
 
+#import <algorithm>
+#import <utility>
+#import <vector>
+
 #import "base/feature_list.h"
+#import "base/functional/bind.h"
+#import "base/functional/callback.h"
 #import "base/functional/callback_helpers.h"
+#import "base/location.h"
 #import "base/notimplemented.h"
 #import "base/task/sequenced_task_runner.h"
 #import "components/signin/public/identity_manager/account_info.h"
 #import "components/trusted_vault/features.h"
+#import "components/trusted_vault/trusted_vault_key_and_version.h"
 #import "components/trusted_vault/trusted_vault_server_constants.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
 #import "ios/chrome/browser/signin/model/trusted_vault/trusted_vault_client_backend.h"
 #import "services/network/public/cpp/shared_url_loader_factory.h"
+
+namespace {
+
+void SortByVersionAndRunCallback(
+    base::OnceCallback<void(
+        const std::vector<trusted_vault::TrustedVaultKeyAndVersion>&)> callback,
+    const std::vector<trusted_vault::TrustedVaultKeyAndVersion>& keys) {
+  // Key management on iOS is delegated to an external library, so sort
+  // defensively to uphold the `TrustedVaultClient::FetchKeys()` ordering
+  // contract.
+  if (std::ranges::is_sorted(
+          keys, {}, &trusted_vault::TrustedVaultKeyAndVersion::version)) {
+    std::move(callback).Run(keys);
+    return;
+  }
+  std::vector<trusted_vault::TrustedVaultKeyAndVersion> sorted_keys = keys;
+  std::ranges::stable_sort(sorted_keys, {},
+                           &trusted_vault::TrustedVaultKeyAndVersion::version);
+  std::move(callback).Run(sorted_keys);
+}
+
+}  // namespace
 
 IOSTrustedVaultClient::IOSTrustedVaultClient(
     ChromeAccountManagerService* account_manager_service,
@@ -40,10 +70,23 @@ void IOSTrustedVaultClient::RemoveObserver(Observer* observer) {
 
 void IOSTrustedVaultClient::FetchKeys(
     const CoreAccountInfo& account_info,
-    base::OnceCallback<void(const std::vector<std::vector<uint8_t>>&)>
+    base::OnceCallback<
+        void(const std::vector<trusted_vault::TrustedVaultKeyAndVersion>&)>
         callback) {
-  backend_->FetchKeys(IdentityForAccount(account_info), security_domain_id_,
-                      std::move(callback));
+  id<SystemIdentity> identity = IdentityForAccount(account_info);
+  if (!identity) {
+    // Preserve `TrustedVaultClient`'s async contract so callers do not receive
+    // re-entrant callbacks.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            std::move(callback),
+            std::vector<trusted_vault::TrustedVaultKeyAndVersion>()));
+    return;
+  }
+  backend_->FetchKeys(
+      identity, security_domain_id_,
+      base::BindOnce(&SortByVersionAndRunCallback, std::move(callback)));
 }
 
 void IOSTrustedVaultClient::StoreKeys(
@@ -58,8 +101,16 @@ void IOSTrustedVaultClient::StoreKeys(
 void IOSTrustedVaultClient::MarkLocalKeysAsStale(
     const CoreAccountInfo& account_info,
     base::OnceCallback<void(bool)> callback) {
+  id<SystemIdentity> identity = IdentityForAccount(account_info);
+  if (!identity) {
+    // Preserve `TrustedVaultClient`'s async contract to avoid re-entrant
+    // callbacks.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(callback), false));
+    return;
+  }
   backend_->MarkLocalKeysAsStale(
-      IdentityForAccount(account_info), security_domain_id_,
+      identity, security_domain_id_,
       // Since false positives are allowed in the API, always invoke `callback`
       // with true, indicating that something may have changed.
       base::BindOnce(std::move(callback), true));
@@ -68,8 +119,15 @@ void IOSTrustedVaultClient::MarkLocalKeysAsStale(
 void IOSTrustedVaultClient::GetIsRecoverabilityDegraded(
     const CoreAccountInfo& account_info,
     base::OnceCallback<void(bool)> callback) {
-  backend_->GetDegradedRecoverabilityStatus(IdentityForAccount(account_info),
-                                            security_domain_id_,
+  id<SystemIdentity> identity = IdentityForAccount(account_info);
+  if (!identity) {
+    // Preserve `TrustedVaultClient`'s async contract to avoid re-entrant
+    // callbacks.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(callback), false));
+    return;
+  }
+  backend_->GetDegradedRecoverabilityStatus(identity, security_domain_id_,
                                             std::move(callback));
 }
 
@@ -99,8 +157,11 @@ void IOSTrustedVaultClient::Enroll(
 
 void IOSTrustedVaultClient::ClearLocalDataForAccount(
     const CoreAccountInfo& account_info) {
-  backend_->ClearLocalData(IdentityForAccount(account_info),
-                           security_domain_id_, base::DoNothing());
+  id<SystemIdentity> identity = IdentityForAccount(account_info);
+  if (!identity) {
+    return;
+  }
+  backend_->ClearLocalData(identity, security_domain_id_, base::DoNothing());
 }
 
 id<SystemIdentity> IOSTrustedVaultClient::IdentityForAccount(

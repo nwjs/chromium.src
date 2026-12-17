@@ -80,7 +80,8 @@ bool PlatformFunctions::InitializeFromPath(
       base::LoadNativeLibrary(ort_library_path, &error));
   if (!ort_library.is_valid()) {
     LOG(ERROR) << "[WebNN] Failed to load ONNX Runtime library from: "
-               << ort_library_path << ", error: " << error.ToString();
+               << ort_library_path
+               << ", error: " << logging::SystemErrorCodeToString(error.code);
     return false;
   }
 
@@ -138,7 +139,7 @@ PlatformFunctions::~PlatformFunctions() = default;
 
 base::FilePath PlatformFunctions::InitializePackageDependency(
     base::wcstring_view package_family_name,
-    PACKAGE_VERSION min_version) {
+    PackageVersion min_version) {
   std::wstring dependency_id =
       TryCreatePackageDependencyForProcess(package_family_name, min_version);
   if (dependency_id.empty()) {

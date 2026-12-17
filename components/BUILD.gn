@@ -7,6 +7,7 @@ import("//build/config/cast.gni")
 import("//build/config/chrome_build.gni")
 import("//build/config/features.gni")
 import("//build/config/ui.gni")
+import("//components/bidi_mapper/buildflags.gni")
 import("//components/compose/features.gni")
 import("//components/enterprise/buildflags/buildflags.gni")
 import("//components/guest_contents/common/buildflags.gni")
@@ -320,7 +321,6 @@ test("components_unittests") {
     "//components/reporting/client:unit_tests",
     "//components/reporting/compression:unit_tests",
     "//components/reporting/encryption:unit_tests",
-    "//components/reporting/metrics:unit_tests",
     "//components/reporting/storage:unit_tests",
     "//components/reporting/util:unit_tests",
     "//components/resources:unit_tests",
@@ -348,11 +348,13 @@ test("components_unittests") {
     "//components/site_token_provider:unit_tests",
     "//components/skills:unit_tests",
     "//components/speech:unit_tests",
+    "//components/split_tabs:unit_tests",
     "//components/sqlite_encrypted_vfs:unit_tests",
     "//components/sqlite_migration_vfs:unit_tests",
     "//components/sqlite_proto:unit_tests",
     "//components/sqlite_vfs:unit_tests",
     "//components/ssl_errors:unit_tests",
+    "//components/stream_transport:unit_tests",
     "//components/streaming_client:unit_tests",
     "//components/strike_database:unit_tests",
     "//components/subresource_filter/core/browser:unit_tests",
@@ -369,11 +371,13 @@ test("components_unittests") {
     "//components/sync_user_events:unit_tests",
     "//components/system_cpu:unit_tests",
     "//components/system_media_controls:unit_tests",
+    "//components/tab_groups:unit_tests",
     "//components/test:run_all_unittests",
     "//components/themes:unit_tests",
     "//components/translate/core/browser:unit_tests",
     "//components/translate/core/common:unit_tests",
     "//components/translate/core/language_detection:unit_tests",
+    "//components/trusted_vault:unit_tests",
     "//components/ttc/app:unit_tests",
     "//components/ukm:unit_tests",
     "//components/undo:unit_tests",
@@ -393,6 +397,7 @@ test("components_unittests") {
     "//components/user_education/product_messaging:unit_tests",
     "//components/user_prefs:unit_tests",
     "//components/variations:unit_tests",
+    "//components/variations/feature_list_creator:unit_tests",
     "//components/variations/field_trial_config:unit_tests",
     "//components/variations/service:unit_tests",
     "//components/vector_icons:unit_tests",
@@ -519,8 +524,10 @@ test("components_unittests") {
       "//components/language/content/browser:unit_tests",
       "//components/language_detection/content/browser:unit_tests",
       "//components/link_header_util:unit_tests",
+      "//components/login_detection:unit_tests",
       "//components/media_device_salt:unit_tests",
       "//components/media_effects:unit_tests",
+      "//components/media_gallery_util:unit_tests",
       "//components/mirroring:mirroring_tests",
       "//components/navigation_interception:unit_tests",
       "//components/no_state_prefetch/browser:unit_tests",
@@ -554,7 +561,6 @@ test("components_unittests") {
       "//components/push_messaging:unit_tests",
       "//components/record_replay/content/browser:unit_tests",
       "//components/record_replay/core/browser:unit_tests",
-      "//components/reduce_accept_language/browser:unit_tests",
       "//components/reporting/resources:unit_tests",
       "//components/services/paint_preview_compositor:unit_tests",
       "//components/services/storage:tests",
@@ -613,6 +619,7 @@ test("components_unittests") {
     }
     deps += [
       "//components/autofill/ios/browser:unit_tests",
+      "//components/autofill/ios/common:unit_tests",
       "//components/autofill/ios/form_util:unit_tests",
       "//components/commerce/ios/browser:unit_tests",
       "//components/contextual_search/internal/ios:unit_tests",
@@ -665,6 +672,10 @@ test("components_unittests") {
       "//components/user_education/webui:unit_tests",
     ]
 
+    if (!is_win) {  #!iOS and!Windows
+      deps += [ "//components/cast:unit_tests" ]
+    }
+
     if (!is_fuchsia) {  #!iOS and!Fuchsia
       deps += [
         "//components/crash/content/browser:unit_tests",
@@ -690,6 +701,7 @@ test("components_unittests") {
       "//base:base_unittest_support_java",
       "//components/android_autofill/browser:unit_tests",
       "//components/autofill/android:main_autofill_java",
+      "//components/autofill/android:unit_tests",
       "//components/browser_ui/accessibility/android:unit_tests",
       "//components/browser_ui/contacts_picker/android:unit_tests",
       "//components/browser_ui/site_settings/android:unit_tests",
@@ -741,8 +753,11 @@ test("components_unittests") {
       "//components/signin/public/android:java",
       "//components/signin/public/android:signin_java_test_support",
       "//components/spellcheck/browser/android:java",
+      "//components/split_tabs:split_tabs_java",
       "//components/supervised_user/core/browser/android:unit_tests",
       "//components/sync_preferences/cross_device_pref_tracker/android:java",
+      "//components/tab_groups:tab_groups_java",
+      "//components/thin_webview/internal:unit_tests",
       "//components/translate/content/android:unit_tests",
       "//components/variations:variations_associated_data",
       "//components/variations/android:variations_java",
@@ -790,7 +805,6 @@ test("components_unittests") {
       # TODO(crbug.com/470475787): Enable this test on Android.
       "//components/soda:unit_tests",
       "//components/storage_monitor:unit_tests",
-      "//components/trusted_vault:unit_tests",
       "//components/web_modal:unit_tests",
       "//components/zoom:unit_tests",
     ]
@@ -823,6 +837,8 @@ test("components_unittests") {
       "//components/guest_os:unit_tests",
       "//components/ownership:unit_tests",
       "//components/reporting/health:unit_tests",
+      "//components/session_manager/core:unit_tests",
+      "//components/session_manager/test:unit_tests",
       "//components/user_manager:unit_tests",
     ]
   }
@@ -834,11 +850,16 @@ test("components_unittests") {
   if (is_win || is_mac || is_linux || is_chromeos) {
     deps += [
       "//components/metrics/private_metrics:unit_tests",
-      "//components/metrics/structured:unit_tests",
-      "//components/metrics/structured/mojom:unit_tests",
       "//components/private_insights:unit_tests",
       "//components/stability_report:unit_tests",
       "//components/webapps/isolated_web_apps:unit_tests",
+    ]
+  }
+
+  if (is_win || is_mac || is_linux || is_chromeos || is_android) {
+    deps += [
+      "//components/metrics/structured:unit_tests",
+      "//components/metrics/structured/mojom:unit_tests",
     ]
   }
 
@@ -878,13 +899,13 @@ test("components_unittests") {
       "//components/safe_browsing/content/browser/download:unittests",
       "//components/safe_browsing/content/browser/notification_content_detection:unittests",
       "//components/safe_browsing/content/common/file_type_policies:file_type_policies_unittest",
-      "//components/safe_browsing/core/browser:intelligent_scan_delegate_unittest",
       "//components/safe_browsing/core/browser:referring_app_info_unittest",
       "//components/safe_browsing/core/browser:safe_browsing_hats_delegate_unittest",
       "//components/safe_browsing/core/browser:safe_browsing_metrics_collector_unittest",
       "//components/safe_browsing/core/browser:safe_browsing_url_checker_unittest",
       "//components/safe_browsing/core/browser:suspicious_site_warning_allowlist_unittest",
       "//components/safe_browsing/core/browser:token_fetcher_unit_tests",
+      "//components/safe_browsing/core/browser/client_side_detection/intelligent_scan_delegate:unit_tests",
       "//components/safe_browsing/core/browser/hashprefix_realtime:unit_tests",
       "//components/safe_browsing/core/browser/password_protection:unit_tests",
       "//components/safe_browsing/core/browser/realtime:unit_tests",
@@ -911,7 +932,6 @@ test("components_unittests") {
     deps += [
       "//components/safe_browsing/content/renderer:throttles_unittest",
       "//components/safe_browsing/content/renderer/phishing_classifier:unit_tests",
-      "//components/safe_browsing/core/browser:client_side_detection_service_base_unittest",
       "//components/safe_browsing/core/browser:ping_manager_unittest",
       "//components/safe_browsing/core/browser:user_population_unittest",
       "//components/safe_browsing/core/browser:verdict_cache_manager_unittest",
@@ -959,6 +979,10 @@ test("components_unittests") {
       "//components/remote_cocoa/common:unit_tests",
       "//components/wifi:unit_tests",
     ]
+  }
+
+  if (enable_bidi_mapper) {
+    deps += [ "//components/bidi_mapper/host:unit_tests" ]
   }
 
   if (enable_on_device_translation) {
@@ -1188,6 +1212,7 @@ if (use_blink) {
       "//components/facilitated_payments/content/renderer:browser_tests",
       "//components/input:browser_tests",
       "//components/js_injection/browser:browser_tests",
+      "//components/login_detection:browser_tests",
       "//components/metrics:content",
       "//components/network_session_configurator/common",
       "//components/optimization_guide/content/browser",
@@ -1285,6 +1310,7 @@ if (use_blink) {
         "//components/pdf/renderer",
         "//pdf:accessibility",
         "//pdf:features",
+        "//skia",
         "//ui/strings:auto_image_annotation_strings",
       ]
     }
@@ -1293,7 +1319,6 @@ if (use_blink) {
       deps += [
         "//services/screen_ai",
         "//services/screen_ai/public/mojom",
-        "//skia",
       ]
     }
 
@@ -1320,6 +1345,13 @@ if (use_blink) {
         ":components_browsertests_assets",
         ":components_browsertests_java",
       ]
+
+      # Meet effects assets are only used by the GPU integration tests in
+      # //content/test/gpu, so do not push them to the device.
+      device_data_filters = [
+        "-//content/test/data/gpu/meet_effects/*",
+        "-//content/test/data/gpu/meet_effects_videos/*",
+      ]
     }
 
     if (is_chromeos) {
@@ -1333,6 +1365,10 @@ if (use_blink) {
         "//testing/gmock",
         "//testing/gtest",
       ]
+    }
+
+    if (enable_bidi_mapper) {
+      deps += [ "//components/bidi_mapper/host:browser_tests" ]
     }
 
     if (enable_printing) {
@@ -1397,7 +1433,6 @@ if (use_blink) {
       "//components/autofill/core/common:test_support",
       "//components/bookmarks/test",
       "//components/cbor",
-      "//components/cbor:buildflags",
       "//components/discardable_memory/common",
       "//components/history/core/test",
       "//components/omnibox/browser",
@@ -1512,7 +1547,11 @@ if (is_android) {
       "//components/stylus_handwriting/android:stylus_handwriting_junit_tests",
       "//components/subresource_filter/android:junit",
       "//components/supervised_user/android:junit",
+      "//components/sync/android:junit",
+      "//components/sync_preferences/synced_set_up/android:junit",
+      "//components/tab_groups:junit",
       "//components/thin_webview/internal:junit",
+      "//components/trusted_vault/android:junit",
       "//components/ukm/android:ukm_junit_tests",
       "//components/variations/android:components_variations_junit_tests",
       "//components/webapk/android/libs/client:junit",

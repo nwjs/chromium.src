@@ -134,7 +134,7 @@ def continuous_fuzz_coverage_builder(
 
     # TODO(crbug.com/449026537): Remove elevated timeout once performance improves.
     kwargs.setdefault("execution_timeout", 48 * time.hour)
-    kwargs.setdefault("notifies", ["chrome-fuzzing-core"])
+    kwargs.setdefault("notifies", ["chrome-fuzzing-core", "chrome-fuzzing-infra"])
     kwargs.setdefault("triggered_by", ["chromium-gitiles-trigger"])
     kwargs.setdefault("triggering_policy", scheduler.greedy_batching(
         max_concurrent_invocations = 1,
@@ -402,7 +402,7 @@ nightly_coverage_builder(
             # Keep this same as android-10-x86-rel
             "content_browsertests": targets.mixin(
                 args = [
-                    "--test-launcher-filter-file=../../testing/buildbot/filters/android.emulator_10.content_browsertests.filter",
+                    "--test-launcher-filter-file=../../testing/buildbot/filters/android.emulator_10_11.content_browsertests.filter",
                 ],
                 swarming = targets.swarming(
                     dimensions = {

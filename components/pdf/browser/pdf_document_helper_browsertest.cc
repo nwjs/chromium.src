@@ -4,11 +4,15 @@
 
 #include "components/pdf/browser/pdf_document_helper.h"
 
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/memory/weak_ptr.h"
 #include "base/test/metrics/user_action_tester.h"
 #include "base/test/test_future.h"
-#include "base/test/with_feature_override.h"
 #include "build/build_config.h"
 #include "components/pdf/browser/pdf_document_helper_client.h"
+#include "components/pdf/common/pdf_accessibility.mojom.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/touch_selection_controller_client_manager.h"
 #include "content/public/browser/web_contents.h"
@@ -16,11 +20,15 @@
 #include "content/public/test/content_browser_test.h"
 #include "content/public/test/content_browser_test_utils.h"
 #include "content/shell/browser/shell.h"
+#include "mojo/public/cpp/bindings/associated_receiver.h"
+#include "mojo/public/cpp/bindings/pending_associated_receiver.h"
 #include "mojo/public/cpp/bindings/receiver.h"
+#include "mojo/public/cpp/bindings/scoped_interface_endpoint_handle.h"
 #include "pdf/mojom/pdf.mojom.h"
-#include "pdf/pdf_features.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+#include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/gfx/selection_bound.h"
 #include "ui/touch_selection/touch_editing_controller.h"
 
@@ -73,6 +81,41 @@ class FakePdfListener : public pdf::mojom::PdfListener {
 #endif  // BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
 };
 
+class FakePdfAccessibilityImageProvider
+    : public pdf::mojom::PdfAccessibilityImageProvider {
+ public:
+  FakePdfAccessibilityImageProvider() = default;
+  FakePdfAccessibilityImageProvider(const FakePdfAccessibilityImageProvider&) =
+      delete;
+  FakePdfAccessibilityImageProvider& operator=(
+      const FakePdfAccessibilityImageProvider&) = delete;
+  ~FakePdfAccessibilityImageProvider() override = default;
+
+  void BindReceiver(mojo::ScopedInterfaceEndpointHandle handle) {
+    receiver_.reset();
+    receiver_.Bind(
+        mojo::PendingAssociatedReceiver<
+            pdf::mojom::PdfAccessibilityImageProvider>(std::move(handle)));
+  }
+
+  void ResetReceiver() { receiver_.reset(); }
+
+  base::WeakPtr<FakePdfAccessibilityImageProvider> GetWeakPtr() {
+    return weak_ptr_factory_.GetWeakPtr();
+  }
+
+  MOCK_METHOD(void,
+              GetImageForNode,
+              (int32_t, GetImageForNodeCallback callback),
+              (override));
+
+ private:
+  mojo::AssociatedReceiver<pdf::mojom::PdfAccessibilityImageProvider> receiver_{
+      this};
+  base::WeakPtrFactory<FakePdfAccessibilityImageProvider> weak_ptr_factory_{
+      this};
+};
+
 class TestPDFDocumentHelperClient : public PDFDocumentHelperClient {
  public:
   TestPDFDocumentHelperClient() = default;
@@ -100,11 +143,9 @@ class TestPDFDocumentHelperClient : public PDFDocumentHelperClient {
 
 }  // namespace
 
-class PDFDocumentHelperTest : public base::test::WithFeatureOverride,
-                              public content::ContentBrowserTest {
+class PDFDocumentHelperTest : public content::ContentBrowserTest {
  public:
-  PDFDocumentHelperTest()
-      : base::test::WithFeatureOverride(chrome_pdf::features::kPdfOopif) {}
+  PDFDocumentHelperTest() = default;
   ~PDFDocumentHelperTest() override = default;
 
  protected:
@@ -116,9 +157,12 @@ class PDFDocumentHelperTest : public base::test::WithFeatureOverride,
                                             right_height);
   }
 
+  content::RenderFrameHost* GetPrimaryMainFrame() {
+    return shell()->web_contents()->GetPrimaryMainFrame();
+  }
+
   PDFDocumentHelper* pdf_document_helper() {
-    return PDFDocumentHelper::GetForCurrentDocument(
-        shell()->web_contents()->GetPrimaryMainFrame());
+    return PDFDocumentHelper::GetForCurrentDocument(GetPrimaryMainFrame());
   }
 
   content::RenderWidgetHostView* GetRenderWidgetHostView() {
@@ -127,6 +171,17 @@ class PDFDocumentHelperTest : public base::test::WithFeatureOverride,
 
   TestPDFDocumentHelperClient* client() { return client_; }
 
+  void SetAccessibilityImageProvider(
+      FakePdfAccessibilityImageProvider& image_provider) {
+    GetPrimaryMainFrame()
+        ->GetRemoteAssociatedInterfaces()
+        ->OverrideBinderForTesting(
+            pdf::mojom::PdfAccessibilityImageProvider::Name_,
+            base::BindRepeating(
+                &FakePdfAccessibilityImageProvider::BindReceiver,
+                image_provider.GetWeakPtr()));
+  }
+
   // content::ContentBrowserTest:
   void SetUpOnMainThread() override {
     content::ContentBrowserTest::SetUpOnMainThread();
@@ -134,11 +189,16 @@ class PDFDocumentHelperTest : public base::test::WithFeatureOverride,
     ASSERT_TRUE(content::NavigateToURL(shell(), GURL("about:blank")));
     auto client = std::make_unique<TestPDFDocumentHelperClient>();
     client_ = client.get();
-    PDFDocumentHelper::CreateForCurrentDocument(
-        shell()->web_contents()->GetPrimaryMainFrame(), std::move(client));
+    PDFDocumentHelper::CreateForCurrentDocument(GetPrimaryMainFrame(),
+                                                std::move(client));
   }
 
   void TearDownOnMainThread() override {
+    GetPrimaryMainFrame()
+        ->GetRemoteAssociatedInterfaces()
+        ->OverrideBinderForTesting(
+            pdf::mojom::PdfAccessibilityImageProvider::Name_,
+            base::NullCallback());
     client_ = nullptr;
     content::ContentBrowserTest::TearDownOnMainThread();
   }
@@ -147,7 +207,7 @@ class PDFDocumentHelperTest : public base::test::WithFeatureOverride,
   raw_ptr<TestPDFDocumentHelperClient> client_ = nullptr;
 };
 
-IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest, SetListenerTwice) {
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest, SetListenerTwice) {
   NiceMock<FakePdfListener> listener;
 
   {
@@ -163,7 +223,7 @@ IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest, SetListenerTwice) {
 
 // Tests that select-changed on a pdf text brings up selection handles and the
 // quick menu in the reasonable position.
-IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest, SelectionChanged) {
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest, SelectionChanged) {
   gfx::SelectionBound initial_start = client()->GetSelectionBoundStart();
   gfx::SelectionBound initial_end = client()->GetSelectionBoundEnd();
 
@@ -235,7 +295,7 @@ IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest, SelectionChanged) {
 }
 
 // When selecting something, only the copy command id should be enabled.
-IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest, IsCommandIdEnabledCopyEnabled) {
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest, IsCommandIdEnabledCopyEnabled) {
   EXPECT_FALSE(pdf_document_helper()->IsCommandIdEnabled(
       std::to_underlying(ui::TouchEditable::MenuCommands::kCut),
       /*can_paste=*/true));
@@ -267,7 +327,7 @@ IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest, IsCommandIdEnabledCopyEnabled) {
 }
 
 // Test that the copy command executes.
-IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest, ExecuteCommandCopy) {
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest, ExecuteCommandCopy) {
   base::UserActionTester action_tester;
   EXPECT_EQ(0, action_tester.GetActionCount("Copy"));
 
@@ -277,14 +337,14 @@ IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest, ExecuteCommandCopy) {
   EXPECT_EQ(1, action_tester.GetActionCount("Copy"));
 }
 
-IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest, DefaultImplementation) {
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest, DefaultImplementation) {
   EXPECT_FALSE(pdf_document_helper()->SupportsAnimation());
   EXPECT_FALSE(pdf_document_helper()->CreateDrawable());
   EXPECT_FALSE(pdf_document_helper()->ShouldShowQuickMenu(/*can_paste=*/true));
   EXPECT_TRUE(pdf_document_helper()->GetSelectedText().empty());
 }
 
-IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest, DocumentLoadComplete) {
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest, DocumentLoadComplete) {
   base::test::TestFuture<void> load_complete_future;
   EXPECT_FALSE(pdf_document_helper()->IsDocumentLoadComplete());
   pdf_document_helper()->RegisterForDocumentLoadComplete(
@@ -299,14 +359,14 @@ IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest, DocumentLoadComplete) {
   EXPECT_TRUE(load_complete_future.WaitAndClear());
 }
 
-IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest,
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest,
                        HasMeaningfulTextReturnsFalseBeforeLoad) {
   base::test::TestFuture<bool> future;
   pdf_document_helper()->HasMeaningfulText(future.GetCallback());
   EXPECT_FALSE(future.Get());
 }
 
-IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest,
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest,
                        HasMeaningfulTextReturnsFalseWhenNoText) {
   NiceMock<FakePdfListener> listener;
   mojo::Receiver<pdf::mojom::PdfListener> receiver(&listener);
@@ -324,7 +384,7 @@ IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest,
   EXPECT_FALSE(future.Get());
 }
 
-IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest,
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest,
                        HasMeaningfulTextReturnsTrueWhenNonEmptyText) {
   NiceMock<FakePdfListener> listener;
   mojo::Receiver<pdf::mojom::PdfListener> receiver(&listener);
@@ -342,14 +402,14 @@ IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest,
   EXPECT_TRUE(future.Get());
 }
 
-IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest,
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest,
                        HasJavaScriptReturnsFalseBeforeLoad) {
   base::test::TestFuture<bool> future;
   pdf_document_helper()->HasJavaScript(future.GetCallback());
   EXPECT_FALSE(future.Get());
 }
 
-IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest,
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest,
                        HasJavaScriptReturnsTrueWhenHasJavaScript) {
   NiceMock<FakePdfListener> listener;
   mojo::Receiver<pdf::mojom::PdfListener> receiver(&listener);
@@ -367,14 +427,14 @@ IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest,
   EXPECT_TRUE(future.Get());
 }
 
-IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest,
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest,
                        IsPasswordProtectedReturnsFalseBeforeLoad) {
   base::test::TestFuture<bool> future;
   pdf_document_helper()->IsPasswordProtected(future.GetCallback());
   EXPECT_FALSE(future.Get());
 }
 
-IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest,
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest,
                        IsPasswordProtectedReturnsTrueWhenPasswordProtected) {
   NiceMock<FakePdfListener> listener;
   mojo::Receiver<pdf::mojom::PdfListener> receiver(&listener);
@@ -392,8 +452,55 @@ IN_PROC_BROWSER_TEST_P(PDFDocumentHelperTest,
   EXPECT_TRUE(future.Get());
 }
 
-// TODO(crbug.com/40268279): Stop testing both modes after OOPIF PDF viewer
-// launches.
-INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(PDFDocumentHelperTest);
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest,
+                       GetImageForNodeReturnsEmptyBeforeLoad) {
+  base::test::TestFuture<const SkBitmap&> future;
+  pdf_document_helper()->GetImageForNode(/*ax_node_id=*/42,
+                                         future.GetCallback());
+  EXPECT_TRUE(future.Get().drawsNothing());
+}
+
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest, GetImageForNodeAfterLoad) {
+  NiceMock<FakePdfAccessibilityImageProvider> image_provider;
+  SetAccessibilityImageProvider(image_provider);
+
+  EXPECT_CALL(image_provider, GetImageForNode(42, testing::_))
+      .WillOnce([](int32_t ax_node_id,
+                   FakePdfAccessibilityImageProvider::GetImageForNodeCallback
+                       callback) {
+        SkBitmap bitmap;
+        bitmap.allocN32Pixels(10, 20);
+        std::move(callback).Run(bitmap);
+      });
+
+  pdf_document_helper()->OnDocumentLoadComplete();
+
+  base::test::TestFuture<const SkBitmap&> future;
+  pdf_document_helper()->GetImageForNode(/*ax_node_id=*/42,
+                                         future.GetCallback());
+  const SkBitmap& result = future.Get();
+  EXPECT_FALSE(result.drawsNothing());
+  EXPECT_EQ(10, result.width());
+  EXPECT_EQ(20, result.height());
+}
+
+IN_PROC_BROWSER_TEST_F(PDFDocumentHelperTest,
+                       GetImageForNodeReturnsEmptyWhenDisconnected) {
+  NiceMock<FakePdfAccessibilityImageProvider> image_provider;
+  SetAccessibilityImageProvider(image_provider);
+
+  EXPECT_CALL(image_provider, GetImageForNode(42, testing::_))
+      .WillOnce([&image_provider](
+                    int32_t ax_node_id,
+                    FakePdfAccessibilityImageProvider::GetImageForNodeCallback
+                        callback) { image_provider.ResetReceiver(); });
+
+  pdf_document_helper()->OnDocumentLoadComplete();
+
+  base::test::TestFuture<const SkBitmap&> future;
+  pdf_document_helper()->GetImageForNode(/*ax_node_id=*/42,
+                                         future.GetCallback());
+  EXPECT_TRUE(future.Get().drawsNothing());
+}
 
 }  // namespace pdf

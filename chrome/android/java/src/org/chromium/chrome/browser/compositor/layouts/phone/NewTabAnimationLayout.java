@@ -258,11 +258,6 @@ public class NewTabAnimationLayout extends Layout {
     }
 
     @Override
-    public boolean handlesTabClosing() {
-        return false;
-    }
-
-    @Override
     protected EventFilter getEventFilter() {
         return mBlackHoleEventFilter;
     }
@@ -288,7 +283,7 @@ public class NewTabAnimationLayout extends Layout {
 
         @Nullable Tab tab = mTabModelSelector.getCurrentTab();
         if (tab != null && tab.isNativePage()) {
-            mTabContentManager.cacheTabThumbnail(tab);
+            mTabContentManager.cacheTabThumbnail(tab, /* deferUntilNextFrame= */ false);
         }
     }
 
@@ -456,7 +451,7 @@ public class NewTabAnimationLayout extends Layout {
     private void ensureSceneLayerExists() {
         if (mSceneLayer != null) return;
 
-        mSceneLayer = new StaticTabSceneLayer();
+        mSceneLayer = new StaticTabSceneLayer(/* canUseThumbnail= */ true);
         if (mTabContentManager == null) return;
 
         mSceneLayer.setTabContentManager(mTabContentManager);
@@ -468,7 +463,7 @@ public class NewTabAnimationLayout extends Layout {
         assumeNonNull(mTabModelSelector);
         @Nullable Tab tab = mTabModelSelector.getTabById(sourceTabId);
         if (tab == null) return;
-        LayoutTab sourceLayoutTab = createLayoutTab(sourceTabId, tab.isIncognitoBranded());
+        LayoutTab sourceLayoutTab = createLayoutTab(sourceTabId);
 
         mLayoutTabs = new LayoutTab[] {sourceLayoutTab};
         updateCacheVisibleIds(Collections.singletonList(sourceTabId));
@@ -611,7 +606,7 @@ public class NewTabAnimationLayout extends Layout {
             boolean newIsIncognito,
             @Nullable Tab oldTab,
             Tab newTab) {
-        LayoutTab newLayoutTab = createLayoutTab(id, newIsIncognito);
+        LayoutTab newLayoutTab = createLayoutTab(id);
         if (mLayoutTabs == null || mLayoutTabs.length == 0) {
             mLayoutTabs = new LayoutTab[] {newLayoutTab};
             updateCacheVisibleIds(Collections.singletonList(id));
@@ -730,8 +725,14 @@ public class NewTabAnimationLayout extends Layout {
                         mSkipForceAnimationToFinish = true;
                         startHiding();
                         assumeNonNull(mTabModelSelector);
-                        mTabModelSelector.selectModel(newIsIncognito);
-                        mNextTabId = id;
+                        @Nullable Tab tab =
+                                mTabModelSelector.getModel(newIsIncognito).getTabById(id);
+                        if (tab != null && !tab.isClosing() && !tab.isDestroyed()) {
+                            mTabModelSelector.selectModel(newIsIncognito);
+                            mNextTabId = id;
+                        } else {
+                            mNextTabId = Tab.INVALID_TAB_ID;
+                        }
                     }
 
                     @Override

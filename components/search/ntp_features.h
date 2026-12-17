@@ -20,6 +20,7 @@ namespace ntp_features {
 // The features should be documented alongside the definition of their values in
 // the .cc file.
 
+BASE_DECLARE_FEATURE(kCustomizeChromeRefresh);
 BASE_DECLARE_FEATURE(kCustomizeChromeSidePanelExtensionsCard);
 BASE_DECLARE_FEATURE(kCustomizeChromeWallpaperSearch);
 BASE_DECLARE_FEATURE(kCustomizeChromeWallpaperSearchButton);
@@ -49,7 +50,6 @@ BASE_DECLARE_FEATURE(kNtpComponentExtension);
 extern const base::FeatureParam<bool> kNtpComponentExtensionUseComponentUpdater;
 BASE_DECLARE_FEATURE(kNtpCustomizeChromeAutoOpen);
 BASE_DECLARE_FEATURE(kNtpCustomizeWebUiAndroid);
-BASE_DECLARE_FEATURE(kNtpDisableBrowserInitiatedLinks);
 BASE_DECLARE_FEATURE(kNtpDriveModule);
 BASE_DECLARE_FEATURE(kNtpDriveModuleHistorySyncRequirement);
 BASE_DECLARE_FEATURE(kNtpDriveModuleLink);
@@ -105,9 +105,13 @@ BASE_DECLARE_FEATURE(kNtpShortcutsRedesign);
 BASE_DECLARE_FEATURE(kNtpSimplificationBookmarkBar);
 BASE_DECLARE_FEATURE(kBookmarkBarUpdatesForTesting);
 BASE_DECLARE_FEATURE(kNtpThreadsRail);
+BASE_DECLARE_FEATURE(kNtpThreadsRailBrandmarkOverlay);
 BASE_DECLARE_FEATURE(kNtpEnableInstantApiAndroid);
 BASE_DECLARE_FEATURE(kNtpShortcutsReorder);
 BASE_DECLARE_FEATURE(kNtpLazyLoadComposebox);
+BASE_DECLARE_FEATURE(kNtpWidgetPlatform);
+BASE_DECLARE_FEATURE(kNtpLaunchpadWidget);
+BASE_DECLARE_FEATURE(kKeepNtpRendererAlive);
 
 // Parameter for controlling the luminosity difference for NTP elements on light
 // backgrounds.
@@ -264,17 +268,6 @@ extern const base::FeatureParam<bool> kNtpNextClientSensitivityCheckParam;
 // steady state in NTP. If false, one is NOT generated in the steady state,
 // while one is still generated in the deep-dive state.
 extern const base::FeatureParam<bool> kNtpNextShowStaticRecentTabChipParam;
-
-// Parameter determining if the Action Chips on the NTP should display the
-// dismissal UI.
-extern const base::FeatureParam<bool> kNtpNextShowDismissalUIParam;
-
-// Parameter determining if right-clicking an action chip should display the
-// disablement context menu.
-extern const base::FeatureParam<bool> kNtpNextDisablementContextMenuParam;
-
-// Parameter determining if the disablement is enabled for NTP Next.
-extern const base::FeatureParam<bool> kNtpNextDisablementParam;
 
 // Parameter determining if the tab upload should be delayed when tab context is
 // added from an action chip.

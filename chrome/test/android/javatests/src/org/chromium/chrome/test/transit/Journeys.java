@@ -14,9 +14,8 @@ import android.content.Intent;
 import android.util.Pair;
 
 import org.chromium.base.Log;
-import org.chromium.base.Token;
+import org.chromium.base.test.transit.Outcome;
 import org.chromium.base.test.transit.TravelException;
-import org.chromium.base.test.transit.TripBuilder;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.IntentHandler;
@@ -40,6 +39,7 @@ import org.chromium.chrome.test.transit.tabmodel.TabThumbnailCondition;
 import org.chromium.chrome.test.util.TabBinningUtil;
 import org.chromium.chrome.test.util.tabmodel.TabBinList;
 import org.chromium.chrome.test.util.tabmodel.TabBinList.TabBinPosition;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -561,24 +561,21 @@ public class Journeys {
     }
 
     private static List<Tab> getTabsInGroupOrSelf(TabModel tabModel, Tab tab) {
-        Token tabGroupId = tab.getTabGroupId();
+        TabGroupId tabGroupId = tab.getTabGroupId();
         return tabGroupId != null ? tabModel.getTabsInGroup(tabGroupId) : List.of(tab);
     }
 
     /**
-     * Begins a new tab group creation UI flow. See {@link TabGroupCreationUiDelegate}
+     * Outcome: the new tab group creation UI flow begins, showing the new tab group dialog and the
+     * soft keyboard. See {@link TabGroupCreationUiDelegate}.
      *
      * @param <HostStationT> The type of station this is scoped to.
-     * @param tripBuilder TripBuilder with the Trigger to begin the flow from.
      */
     public static <HostStationT extends ChromeActivityTabModelBoundStation<ChromeTabbedActivity>>
-            NewTabGroupDialogFacility<HostStationT> beginNewTabGroupUiFlow(
-                    TripBuilder tripBuilder) {
+            Outcome<NewTabGroupDialogFacility<HostStationT>> newTabGroupUiFlow() {
         SoftKeyboardFacility softKeyboard = new SoftKeyboardFacility();
-        NewTabGroupDialogFacility<HostStationT> dialog =
-                new NewTabGroupDialogFacility<>(softKeyboard);
-        tripBuilder.enterFacilities(dialog, softKeyboard);
-        return dialog;
+        return Outcome.enter(new NewTabGroupDialogFacility<HostStationT>(softKeyboard))
+                .and(softKeyboard);
     }
 
     /**
@@ -615,22 +612,22 @@ public class Journeys {
      * @param currentModel the TabModel containing the list of tabs that have been merged.
      */
     private static void verifyTabGroupMergeSuccessful(List<Tab> tabs, TabModel currentModel) {
-        List<Token> tabGroupIdsOfGroupedTabs = new ArrayList<>();
+        List<TabGroupId> tabGroupIdsOfGroupedTabs = new ArrayList<>();
         for (Tab tab : tabs) {
             int id = tab.getId();
             Tab tabById = runOnUiThreadBlocking(() -> currentModel.getTabById(id));
             if (tabById != null) {
-                Token tabGroupId = tabById.getTabGroupId();
+                TabGroupId tabGroupId = tabById.getTabGroupId();
                 tabGroupIdsOfGroupedTabs.add(tabGroupId);
             }
         }
 
         assert tabGroupIdsOfGroupedTabs.size() == tabs.size();
 
-        // Assert all tokens are the same.
-        Token baseToken = tabGroupIdsOfGroupedTabs.get(0);
-        for (Token token : tabGroupIdsOfGroupedTabs) {
-            assert Objects.equals(baseToken, token);
+        // Assert all group IDs are the same.
+        TabGroupId baseTabGroupId = tabGroupIdsOfGroupedTabs.get(0);
+        for (TabGroupId tabGroupId : tabGroupIdsOfGroupedTabs) {
+            assert Objects.equals(baseTabGroupId, tabGroupId);
         }
     }
 

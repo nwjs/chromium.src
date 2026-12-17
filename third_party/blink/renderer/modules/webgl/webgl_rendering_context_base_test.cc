@@ -70,7 +70,8 @@ class WebGLTestPlatform : public GpuCompositingTestPlatform {
       bool fail_if_major_performance_caveat,
       Platform::WebGLContextType context_type,
       const WebURL& document_url,
-      Platform::WebGLContextInfo* gl_info) override {
+      Platform::WebGLContextInfo* gl_info,
+      Platform::GraphicsContextThread context_thread) override {
     if (gl_info) {
       gl_info->using_gpu_compositing = true;
     }
@@ -539,6 +540,253 @@ TEST_F(WebGLRenderingContextBaseTest,
 
   worker_thread->Terminate();
   worker_thread->WaitForShutdownForTesting();
+}
+
+// Tests that `WebGLRenderingContextBase::IsOpaque()` and
+// `HTMLCanvasElement::IsOpaque()` return false when the drawing buffer is
+// clamped below the canvas size.
+TEST_F(WebGLRenderingContextBaseTest, ClampedOpaqueWebGLCanvasIsNotOpaque) {
+  static constexpr int kUnclampedSize = 100;
+  static constexpr int kClampedWidth = 2048;
+
+  CanvasContextCreationAttributesCore attrs;
+  attrs.alpha = false;
+  WebGLRenderingContextBase* gl_ctx = CreateWebGLContext(attrs);
+  ASSERT_NE(gl_ctx, nullptr);
+
+  EXPECT_EQ(gl_ctx->drawingBufferWidth(), kUnclampedSize);
+  EXPECT_EQ(gl_ctx->drawingBufferHeight(), kUnclampedSize);
+  EXPECT_TRUE(gl_ctx->IsOpaque());
+  EXPECT_TRUE(canvas_->IsOpaque());
+
+  // Resize beyond `GL_MAX_TEXTURE_SIZE` (1024 in `GLES2InterfaceForTests`) so
+  // the drawing buffer width is clamped below the canvas width.
+  canvas_->SetSize(gfx::Size(kClampedWidth, kUnclampedSize));
+  EXPECT_LT(gl_ctx->drawingBufferWidth(), kClampedWidth);
+  EXPECT_FALSE(gl_ctx->IsOpaque());
+  EXPECT_FALSE(canvas_->IsOpaque());
+
+  // Restoring to an unclamped size restores opacity.
+  canvas_->SetSize(gfx::Size(kUnclampedSize, kUnclampedSize));
+  EXPECT_EQ(gl_ctx->drawingBufferWidth(), kUnclampedSize);
+  EXPECT_TRUE(gl_ctx->IsOpaque());
+  EXPECT_TRUE(canvas_->IsOpaque());
+}
+
+// Tests that `WebGLRenderingContextBase::IsOpaque()` and
+// `HTMLCanvasElement::IsOpaque()` return false when the context is lost.
+TEST_F(WebGLRenderingContextBaseTest, LostOpaqueWebGLCanvasIsNotOpaque) {
+  CanvasContextCreationAttributesCore attrs;
+  attrs.alpha = false;
+  WebGLRenderingContextBase* gl_ctx = CreateWebGLContext(attrs);
+  ASSERT_NE(gl_ctx, nullptr);
+
+  EXPECT_TRUE(gl_ctx->IsOpaque());
+  EXPECT_TRUE(canvas_->IsOpaque());
+
+  gl_ctx->ForceLostContext(WebGLRenderingContextBase::kRealLostContext,
+                           WebGLRenderingContextBase::kAuto);
+  EXPECT_TRUE(gl_ctx->isContextLost());
+  EXPECT_FALSE(gl_ctx->IsOpaque());
+  EXPECT_FALSE(canvas_->IsOpaque());
+}
+
+// Verifies that when `GetSharedImageResourceProvider()` fails and
+// `PaintRenderingResultsToSnapshot()` falls back to `cached_snapshot_`, the
+// cached snapshot is reused while no new draw occurs and refreshed after a
+// subsequent draw.
+TEST_F(
+    WebGLRenderingContextBaseTest,
+    PaintRenderingResultsToSnapshotRefreshesCachedSnapshotOnSubsequentDraws) {
+  CanvasContextCreationAttributesCore attrs;
+  WebGLRenderingContextBase* gl_ctx = CreateWebGLContext(attrs);
+  ASSERT_NE(gl_ctx, nullptr);
+
+  // Force `SharedGpuContext::ContextProviderWrapper()` to return nullptr so
+  // `GetSharedImageResourceProvider()` returns nullptr and
+  // `PaintRenderingResultsToSnapshot()` uses `cached_snapshot_`.
+  SharedGpuContext::Reset();
+  SharedGpuContext::SetContextProviderFactoryForTesting(
+      BindRepeating([]() -> std::unique_ptr<WebGraphicsContext3DProvider> {
+        return nullptr;
+      }));
+
+  CanvasRenderingContext* rendering_ctx = gl_ctx;
+  gl_ctx->clear(GL_COLOR_BUFFER_BIT);
+  scoped_refptr<StaticBitmapImage> snapshot1 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_NE(snapshot1, nullptr);
+
+  // Without a new draw, `cached_snapshot_` should be returned directly.
+  scoped_refptr<StaticBitmapImage> snapshot2 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  EXPECT_EQ(snapshot1, snapshot2);
+
+  // After a new draw, `cached_snapshot_` must be refreshed rather than
+  // returning the stale snapshot.
+  gl_ctx->clear(GL_COLOR_BUFFER_BIT);
+  scoped_refptr<StaticBitmapImage> snapshot3 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_NE(snapshot3, nullptr);
+  EXPECT_NE(snapshot1, snapshot3);
+}
+
+// Verifies that when `preserveDrawingBuffer` is false, a direct post-composite
+// `PaintRenderingResultsToSnapshot()` refreshes the cached snapshot after
+// clearing the drawing buffer and then re-caches the cleared snapshot.
+TEST_F(WebGLRenderingContextBaseTest,
+       PaintRenderingResultsToSnapshotRefreshesAfterCompositeAndRecaches) {
+  CanvasContextCreationAttributesCore attrs;
+  attrs.preserve_drawing_buffer = false;
+  WebGLRenderingContextBase* gl_ctx = CreateWebGLContext(attrs);
+  ASSERT_NE(gl_ctx, nullptr);
+
+  CanvasRenderingContext* rendering_ctx = gl_ctx;
+  gl_ctx->clear(GL_COLOR_BUFFER_BIT);
+  scoped_refptr<StaticBitmapImage> snapshot1 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_NE(snapshot1, nullptr);
+
+  // Without compositing or another draw, the cached snapshot is reused.
+  scoped_refptr<StaticBitmapImage> snapshot2 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  EXPECT_EQ(snapshot1, snapshot2);
+
+  // After compositing, the next snapshot clears the drawing buffer and must
+  // refresh rather than returning the pre-composite snapshot.
+  rendering_ctx->MarkLayerComposited();
+  scoped_refptr<StaticBitmapImage> snapshot3 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_NE(snapshot3, nullptr);
+  EXPECT_NE(snapshot1, snapshot3);
+
+  // Subsequent snapshots without further compositing or draws reuse the
+  // refreshed snapshot.
+  scoped_refptr<StaticBitmapImage> snapshot4 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  EXPECT_EQ(snapshot3, snapshot4);
+}
+
+// Verifies that when `preserveDrawingBuffer` is true, compositing and
+// subsequent non-draw operations (`ClearIfComposited()` returning `kSkipped`)
+// do not spuriously invalidate the cached snapshot.
+TEST_F(
+    WebGLRenderingContextBaseTest,
+    PaintRenderingResultsToSnapshotPreservesCacheWhenPreserveDrawingBufferTrue) {
+  CanvasContextCreationAttributesCore attrs;
+  attrs.preserve_drawing_buffer = true;
+  WebGLRenderingContextBase* gl_ctx = CreateWebGLContext(attrs);
+  ASSERT_NE(gl_ctx, nullptr);
+
+  WebGLTexture* tex = gl_ctx->createTexture();
+  ASSERT_NE(tex, nullptr);
+  gl_ctx->bindTexture(GL_TEXTURE_2D, tex);
+
+  CanvasRenderingContext* rendering_ctx = gl_ctx;
+  gl_ctx->clear(GL_COLOR_BUFFER_BIT);
+  scoped_refptr<StaticBitmapImage> snapshot1 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_NE(snapshot1, nullptr);
+
+  // With `preserveDrawingBuffer: true`, compositing does not schedule an
+  // implicit clear, so `ClearIfComposited()` skips clearing and the cached
+  // snapshot remains valid.
+  rendering_ctx->MarkLayerComposited();
+  gl_ctx->copyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 10, 10, 0);
+  scoped_refptr<StaticBitmapImage> snapshot2 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  EXPECT_EQ(snapshot1, snapshot2);
+
+  // An actual draw still invalidates and refreshes the cached snapshot.
+  gl_ctx->clear(GL_COLOR_BUFFER_BIT);
+  scoped_refptr<StaticBitmapImage> snapshot3 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_NE(snapshot3, nullptr);
+  EXPECT_NE(snapshot1, snapshot3);
+}
+
+// Verifies that when a non-draw operation (such as `copyTexImage2D()`) clears
+// the drawing buffer after compositing, a subsequent
+// `PaintRenderingResultsToSnapshot()` refreshes rather than returning a stale
+// pre-clear snapshot (both with GPU compositing and when falling back to an
+// unaccelerated snapshot).
+TEST_F(WebGLRenderingContextBaseTest,
+       PaintRenderingResultsToSnapshotRefreshesAfterNonDrawClearIfComposited) {
+  CanvasContextCreationAttributesCore attrs;
+  attrs.preserve_drawing_buffer = false;
+  WebGLRenderingContextBase* gl_ctx = CreateWebGLContext(attrs);
+  ASSERT_NE(gl_ctx, nullptr);
+
+  WebGLTexture* tex = gl_ctx->createTexture();
+  ASSERT_NE(tex, nullptr);
+  gl_ctx->bindTexture(GL_TEXTURE_2D, tex);
+
+  CanvasRenderingContext* rendering_ctx = gl_ctx;
+
+  // 1. Default GPU-composited snapshot path.
+  gl_ctx->clear(GL_COLOR_BUFFER_BIT);
+  scoped_refptr<StaticBitmapImage> snapshot1 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_NE(snapshot1, nullptr);
+
+  rendering_ctx->MarkLayerComposited();
+  gl_ctx->copyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 10, 10, 0);
+
+  scoped_refptr<StaticBitmapImage> snapshot2 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_NE(snapshot2, nullptr);
+  EXPECT_NE(snapshot1, snapshot2);
+
+  // 2. Unaccelerated fallback snapshot path when `SharedGpuContext` is
+  // unavailable.
+  SharedGpuContext::Reset();
+  SharedGpuContext::SetContextProviderFactoryForTesting(
+      BindRepeating([]() -> std::unique_ptr<WebGraphicsContext3DProvider> {
+        return nullptr;
+      }));
+  canvas_->SetSize(gfx::Size(50, 50));
+
+  gl_ctx->clear(GL_COLOR_BUFFER_BIT);
+  scoped_refptr<StaticBitmapImage> fallback_snapshot1 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_NE(fallback_snapshot1, nullptr);
+
+  rendering_ctx->MarkLayerComposited();
+  gl_ctx->copyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 10, 10, 0);
+
+  scoped_refptr<StaticBitmapImage> fallback_snapshot2 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_NE(fallback_snapshot2, nullptr);
+  EXPECT_NE(fallback_snapshot1, fallback_snapshot2);
+}
+
+// Verifies that when a user framebuffer is bound after compositing and a call
+// clears the default drawing buffer (e.g., `clear(0)` triggering the implicit
+// post-composite clear), a subsequent `PaintRenderingResultsToSnapshot()`
+// refreshes rather than returning a stale pre-clear snapshot.
+TEST_F(WebGLRenderingContextBaseTest,
+       PaintRenderingResultsToSnapshotRefreshesAfterUserFboClearPostComposite) {
+  CanvasContextCreationAttributesCore attrs;
+  attrs.preserve_drawing_buffer = false;
+  WebGLRenderingContextBase* gl_ctx = CreateWebGLContext(attrs);
+  ASSERT_NE(gl_ctx, nullptr);
+
+  CanvasRenderingContext* rendering_ctx = gl_ctx;
+  gl_ctx->clear(GL_COLOR_BUFFER_BIT);
+  scoped_refptr<StaticBitmapImage> snapshot1 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_NE(snapshot1, nullptr);
+
+  rendering_ctx->MarkLayerComposited();
+  WebGLFramebuffer* user_fbo = gl_ctx->createFramebuffer();
+  ASSERT_NE(user_fbo, nullptr);
+  gl_ctx->bindFramebuffer(GL_FRAMEBUFFER, user_fbo);
+  gl_ctx->clear(0);
+
+  scoped_refptr<StaticBitmapImage> snapshot2 =
+      rendering_ctx->PaintRenderingResultsToSnapshot(kBackBuffer);
+  ASSERT_NE(snapshot2, nullptr);
+  EXPECT_NE(snapshot1, snapshot2);
 }
 
 }  // namespace blink

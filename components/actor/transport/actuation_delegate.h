@@ -8,17 +8,18 @@
 #include "base/functional/callback_forward.h"
 #include "components/actor/core/task_id.h"
 
-namespace chrome::aix::autobrowse::proto {
+namespace actor {
+
+namespace proto {
+class PauseTaskRequest;
 class PerformActionsRequest;
 class PerformActionsResponse;
+class ResumeTaskRequest;
+class ResumeTaskResponse;
 class StartTaskRequest;
 class StartTaskResponse;
 class StopTaskRequest;
-}  // namespace chrome::aix::autobrowse::proto
-
-namespace actor {
-
-namespace proto = ::chrome::aix::autobrowse::proto;
+}  // namespace proto
 
 // Delegate interface for executing actuation tasks and actions on the browser.
 //
@@ -40,6 +41,17 @@ class ActuationDelegate {
   virtual void StopTask(TaskId task_id,
                         const proto::StopTaskRequest& request,
                         StopTaskCallback callback) = 0;
+
+  using PauseTaskCallback = base::OnceCallback<void(bool /*success*/)>;
+  virtual void PauseTask(TaskId task_id,
+                         const proto::PauseTaskRequest& request,
+                         PauseTaskCallback callback) = 0;
+
+  using ResumeTaskCallback =
+      base::OnceCallback<void(proto::ResumeTaskResponse)>;
+  virtual void ResumeTask(TaskId task_id,
+                          const proto::ResumeTaskRequest& request,
+                          ResumeTaskCallback callback) = 0;
 
   using ActCallback = base::OnceCallback<void(proto::PerformActionsResponse)>;
   virtual void Act(TaskId task_id,

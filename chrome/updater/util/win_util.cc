@@ -84,7 +84,6 @@
 #include "chrome/updater/updater_version.h"
 #include "chrome/updater/util/util.h"
 #include "chrome/updater/util/win_util.h"
-#include "chrome/updater/win/scoped_handle.h"
 #include "chrome/updater/win/user_info.h"
 #include "chrome/updater/win/win_constants.h"
 #include "chrome/windows_services/service_program/scoped_client_impersonation.h"
@@ -451,6 +450,19 @@ std::wstring GetAppClientsKey(const std::string& app_id) {
 
 std::wstring GetAppClientsKey(const std::wstring& app_id) {
   return base::StrCat({CLIENTS_KEY, SanitizeAppId(app_id)});
+}
+
+bool AppClientsKeyExists(UpdaterScope scope, const std::string& app_id) {
+  const HKEY root = UpdaterScopeToHKeyRoot(scope);
+  const std::wstring app_clients_key = GetAppClientsKey(app_id);
+  for (const REGSAM access_mask : {KEY_WOW64_32KEY, KEY_WOW64_64KEY}) {
+    if (base::win::RegKey().Open(root, app_clients_key.c_str(),
+                                 KEY_READ | access_mask) !=
+        ERROR_FILE_NOT_FOUND) {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::wstring GetAppClientStateKey(const std::string& app_id) {
@@ -1686,10 +1698,12 @@ void LogComCaller(base::cstring_view caller_func) {
     return;
   }
 
-  ScopedKernelHANDLE handle;
+  // `ICallingProcessInfo` is undocumented, so `handle` is only trusted and
+  // owned if the call succeeds. Closing an unspecified value on failure could
+  // close an unrelated handle owned by this process.
+  HANDLE handle = nullptr;
   hr = calling_proc_info->OpenCallerProcessHandle(
-      PROCESS_QUERY_LIMITED_INFORMATION,
-      ScopedKernelHANDLE::Receiver(handle).get());
+      PROCESS_QUERY_LIMITED_INFORMATION, &handle);
   if (FAILED(hr)) {
     VLOG(2) << caller_func
             << ": ICallingProcessInfo::OpenCallerProcessHandle failed: "
@@ -1697,7 +1711,7 @@ void LogComCaller(base::cstring_view caller_func) {
     return;
   }
 
-  const base::Process process(handle.release());
+  const base::Process process(handle);
   if (!process.IsValid()) {
     VLOG(2) << caller_func
             << ": ICallingProcessInfo::OpenCallerProcessHandle returned an "

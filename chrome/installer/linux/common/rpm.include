@@ -40,10 +40,9 @@ install_rpm_key() {
   # Make sure no older version of the key is installed because it appears
   # 'rpm --import' won't overwrite an existing key package.
   if [ -n "$KEY_PACKAGES" ]; then
-    # Note, if this is run during the package install, it will fail because rpm
-    # can't recursively run rpm, but it should work when run later as part of
-    # the installed cron job (and probably nothing needs the new keys before
-    # then).
+    # Note, this must not run during the package install, since rpm can't
+    # recursively run rpm, so it's only called from the installed cron job
+    # (and probably nothing needs the new keys before then).
     rpm -e --allmatches $KEY_PACKAGES >/dev/null 2>&1 || return
   fi
 
@@ -68,17 +67,17 @@ KEYDATA
 }
 
 determine_rpm_package_manager() {
-  local RELEASE
+  PACKAGEMANAGERS=""
 
   # Modern method using os-release(5)
   if [ -f "/etc/os-release" ]; then
     RELEASE=$(. "/etc/os-release"; echo "$ID")
     case $RELEASE in
     "fedora"|"rhel"|"centos"|"amzn"|"mageia"|"openmandriva")
-      PACKAGEMANAGERS=(yum)
+      PACKAGEMANAGERS="yum"
       ;;
     "suse"|"sles"|"sled"|"opensuse"|"opensuse-leap"|"opensuse-tumbleweed")
-      PACKAGEMANAGERS=(zypp)
+      PACKAGEMANAGERS="zypp"
       ;;
     esac
   fi
@@ -93,10 +92,10 @@ determine_rpm_package_manager() {
     RELEASE=$(lsb_release -i 2> /dev/null | sed 's/:\t/:/' | cut -d ':' -f 2-)
     case $RELEASE in
     "Fedora"|"Amazon"|"Mageia"|"OpenMandrivaLinux")
-      PACKAGEMANAGERS=(yum)
+      PACKAGEMANAGERS="yum"
       ;;
     "SUSE LINUX"|"openSUSE")
-      PACKAGEMANAGERS=(zypp)
+      PACKAGEMANAGERS="zypp"
       ;;
     esac
   fi
@@ -107,11 +106,11 @@ determine_rpm_package_manager() {
 
   # Fallback methods that are probably unnecessary on modern systems.
   if [ -f "/etc/fedora-release" ] || [ -f "/etc/redhat-release" ]; then
-    PACKAGEMANAGERS=(yum)
+    PACKAGEMANAGERS="yum"
   elif [ -f "/etc/system-release" ] && grep -Fq "Amazon Linux" "/etc/system-release"; then
-    PACKAGEMANAGERS=(yum)
+    PACKAGEMANAGERS="yum"
   elif [ -f "/etc/SuSE-release" ]; then
-    PACKAGEMANAGERS=(zypp)
+    PACKAGEMANAGERS="zypp"
   fi
 }
 
@@ -120,8 +119,11 @@ YUM_REPO_FILE="/etc/yum.repos.d/@@PACKAGE.repo"
 ZYPPER_REPO_FILE="/etc/zypp/repos.d/@@PACKAGE.repo"
 
 install_yum() {
-  install_rpm_key
-
+  # Don't import the signing key here: install_yum() runs from the package's
+  # %post scriptlet, where 'rpm --import' always fails because the running
+  # transaction holds the rpmdb lock (crbug.com/40246150). The cron job
+  # imports the key instead, and the package manager can also import it
+  # from the gpgkey URL in the repository file.
   if [ ! "$REPOCONFIG" ]; then
     return 0
   fi
@@ -164,8 +166,7 @@ REPOCONTENT
 # Check if the automatic repository configuration is done, so we know when to
 # stop trying.
 verify_install() {
-  # It's probably enough to see that the repo configs have been created. If they
-  # aren't configured properly, update_bad_repo should catch that when it's run.
+  # Check that the repository configuration file has been created.
   case $1 in
   "yum")
     [ -f "$YUM_REPO_FILE" ]
@@ -174,63 +175,6 @@ verify_install() {
     [ -f "$ZYPPER_REPO_FILE" ]
     ;;
   esac
-}
-
-# Update the Google repository if it's not set correctly.
-update_bad_repo() {
-  if [ ! "$REPOCONFIG" ]; then
-    return 0
-  fi
-
-  determine_rpm_package_manager
-
-  for PACKAGEMANAGER in ${PACKAGEMANAGERS[*]}
-  do
-    case $PACKAGEMANAGER in
-    "yum")
-      update_repo_file "$YUM_REPO_FILE"
-      ;;
-    "zypp")
-      update_repo_file "$ZYPPER_REPO_FILE"
-      ;;
-    esac
-  done
-}
-
-update_repo_file() {
-  REPO_FILE="$1"
-
-  # Don't do anything if the file isn't there, since that probably means the
-  # user disabled it.
-  if [ ! -r "$REPO_FILE" ]; then
-    return 0
-  fi
-
-  # Check if the correct repository configuration is in there.
-  REPOMATCH=$(grep "^baseurl=$REPOCONFIG/$DEFAULT_ARCH" "$REPO_FILE" \
-    2>/dev/null)
-  # If it's there, nothing to do
-  if [ "$REPOMATCH" ]; then
-    return 0
-  fi
-
-  # Check if it's there but disabled by commenting out (as opposed to using the
-  # 'enabled' setting).
-  MATCH_DISABLED=$(grep "^[[:space:]]*#.*baseurl=$REPOCONFIG/$DEFAULT_ARCH" \
-    "$REPO_FILE" 2>/dev/null)
-  if [ "$MATCH_DISABLED" ]; then
-    # It's OK for it to be disabled, as long as nothing bogus is enabled in its
-    # place.
-    ACTIVECONFIGS=$(grep "^baseurl=.*" "$REPO_FILE" 2>/dev/null)
-    if [ ! "$ACTIVECONFIGS" ]; then
-      return 0
-    fi
-  fi
-
-  # If we get here, the correct repository wasn't found, or something else is
-  # active, so fix it. This assumes there is a 'baseurl' setting, but if not,
-  # then that's just another way of disabling, so we won't try to add it.
-  sed -i -e "s,^baseurl=.*,baseurl=$REPOCONFIG/$DEFAULT_ARCH," "$REPO_FILE"
 }
 
 # We only remove the repository configuration during a purge. Since RPM has

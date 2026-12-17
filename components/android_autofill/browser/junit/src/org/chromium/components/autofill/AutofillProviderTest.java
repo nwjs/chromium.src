@@ -109,6 +109,7 @@ public class AutofillProviderTest {
 
     private static class TestContainerView extends FrameLayout {
         private Rect mVisibleRect = new Rect();
+        private boolean mIsVisible = true;
         private int mScreenX;
         private int mScreenY;
 
@@ -122,10 +123,14 @@ public class AutofillProviderTest {
             mScreenY = screenY;
         }
 
+        void setIsVisible(boolean isVisible) {
+            mIsVisible = isVisible;
+        }
+
         @Override
         public boolean getGlobalVisibleRect(Rect r, Point globalOffset) {
             r.set(mVisibleRect);
-            return true;
+            return mIsVisible;
         }
 
         @Override
@@ -230,7 +235,8 @@ public class AutofillProviderTest {
         setContainerScreenGeometry(new Rect(0, 0, 2000, 2000), LOCATION_X, LOCATION_Y);
 
         RenderCoordinatesImpl.setInstanceForTesting(mRenderCoordinates);
-        when(mRenderCoordinates.getContentOffsetYPixInt()).thenReturn(0);
+        when(mRenderCoordinates.getContentOffsetTopPixInt()).thenReturn(0);
+        when(mRenderCoordinates.getContentOffsetBottomPixInt()).thenReturn(0);
 
         AutofillProviderJni.setInstanceForTesting(mNativeMock);
     }
@@ -255,6 +261,29 @@ public class AutofillProviderTest {
         mAutofillProvider.switchToContext(new ImmutableWeakReference<>(null));
 
         assertNotNull(mAutofillProvider.getAutofillManagerWrapper());
+    }
+
+    @Test
+    public void testContextChangeEndsNativeSession() {
+        FormData form =
+                new FormData(
+                        /* sessionId= */ 123,
+                        /* name= */ null,
+                        /* host= */ null,
+                        Collections.singletonList(new FormFieldDataBuilder().build()));
+        mAutofillProvider.startAutofillSession(
+                form,
+                /* focus= */ 0,
+                /* x= */ 0,
+                /* y= */ 10,
+                /* width= */ 50,
+                /* height= */ 20,
+                /* hasServerPrediction= */ false);
+
+        mAutofillProvider.switchToContext(
+                new WeakReference<>(Robolectric.buildActivity(Activity.class).get()));
+
+        verify(mNativeMock).onSessionEndedByContextSwitch(eq(mMockedNativeAndroidAutofillProvider));
     }
 
     @Test
@@ -290,7 +319,7 @@ public class AutofillProviderTest {
     public void testTransformToWindowBounds() {
         RectF source = new RectF(10, 20, 300, 400);
         final int offsetY = 10;
-        when(mRenderCoordinates.getContentOffsetYPixInt()).thenReturn(offsetY);
+        when(mRenderCoordinates.getContentOffsetTopPixInt()).thenReturn(offsetY);
         Rect result = mAutofillProvider.transformToWindowBounds(source);
         assertEquals(10 * EXPECTED_DIP_SCALE + LOCATION_X, result.left, 0);
         assertEquals(20 * EXPECTED_DIP_SCALE + LOCATION_Y + offsetY, result.top, 0);
@@ -325,8 +354,8 @@ public class AutofillProviderTest {
                 /* focus= */ 1,
                 /* x= */ 0,
                 /* y= */ 0,
-                /* width= */ 0,
-                /* height= */ 0,
+                /* width= */ 50,
+                /* height= */ 20,
                 /* hasServerPrediction= */ false);
 
         assertTrue(formData.mFields.get(0).isAutofilled());
@@ -359,8 +388,8 @@ public class AutofillProviderTest {
                 /* focus= */ 0,
                 /* x= */ 0,
                 /* y= */ 0,
-                /* width= */ 0,
-                /* height= */ 0,
+                /* width= */ 50,
+                /* height= */ 20,
                 /* hasServerPrediction= */ false);
 
         SparseArray<AutofillValue> fillResult = new SparseArray<>(1);
@@ -406,8 +435,8 @@ public class AutofillProviderTest {
                 focus,
                 /* x= */ 0,
                 /* y= */ 0,
-                /* width= */ 0,
-                /* height= */ 0,
+                /* width= */ 50,
+                /* height= */ 20,
                 /* hasServerPrediction= */ false);
 
         // showAutofillDialog should be called so it has to hold the correct virtualId.
@@ -438,8 +467,8 @@ public class AutofillProviderTest {
                 focus,
                 /* x= */ 0,
                 /* y= */ 0,
-                /* width= */ 0,
-                /* height= */ 0,
+                /* width= */ 50,
+                /* height= */ 20,
                 /* hasServerPrediction= */ false);
 
         // shouldAutofillDialog returns false so we call notifyVirtualViewEntered as well and both
@@ -470,8 +499,8 @@ public class AutofillProviderTest {
                 focus,
                 /* x= */ 0,
                 /* y= */ 0,
-                /* width= */ 0,
-                /* height= */ 0,
+                /* width= */ 50,
+                /* height= */ 20,
                 /* hasServerPrediction= */ false);
 
         // shouldAutofillDialog returns false so we call notifyVirtualViewEntered as well and both
@@ -504,8 +533,8 @@ public class AutofillProviderTest {
                 focus,
                 /* x= */ 0,
                 /* y= */ 0,
-                /* width= */ 0,
-                /* height= */ 0,
+                /* width= */ 50,
+                /* height= */ 20,
                 /* hasServerPrediction= */ false);
 
         // showAutofillDialog shouldn't be called so this has to be 0.
@@ -522,8 +551,8 @@ public class AutofillProviderTest {
                 focus,
                 /* x= */ 0,
                 /* y= */ 0,
-                /* width= */ 0,
-                /* height= */ 0,
+                /* width= */ 50,
+                /* height= */ 20,
                 /* hasServerPrediction= */ false);
         assertEquals(0, mDialogVirtualId);
     }
@@ -549,8 +578,8 @@ public class AutofillProviderTest {
                 focus,
                 /* x= */ 0,
                 /* y= */ 0,
-                /* width= */ 0,
-                /* height= */ 0,
+                /* width= */ 50,
+                /* height= */ 20,
                 /* hasServerPrediction= */ false);
         assertEquals(0, mDialogVirtualId);
         assertEquals(FormData.toFieldVirtualId(sessionId, (short) focus), mFocusVirtualId);
@@ -573,8 +602,8 @@ public class AutofillProviderTest {
                 focus,
                 /* x= */ 0,
                 /* y= */ 0,
-                /* width= */ 0,
-                /* height= */ 0,
+                /* width= */ 50,
+                /* height= */ 20,
                 /* hasServerPrediction= */ false);
         assertEquals(0, mDialogVirtualId);
         assertEquals(FormData.toFieldVirtualId(sessionId, (short) focus), mFocusVirtualId);
@@ -648,7 +677,7 @@ public class AutofillProviderTest {
         setContainerScreenGeometry(new Rect(0, 0, 100, 100), 0, 0);
 
         // Set offset Y to 40. Effective visible bounds top should be 40.
-        when(mRenderCoordinates.getContentOffsetYPixInt()).thenReturn(40);
+        when(mRenderCoordinates.getContentOffsetTopPixInt()).thenReturn(40);
 
         // Reset mFocusVirtualId and mFocusBounds.
         mFocusVirtualId = 0;
@@ -707,6 +736,197 @@ public class AutofillProviderTest {
         // Bounds should be clamped.
         assertNotNull(mFocusBounds);
         assertEquals(new Rect(0, 40, 100, 60), mFocusBounds);
+    }
+
+    @Test
+    public void testSuppressEmptyBounds() {
+        setContainerScreenGeometry(new Rect(0, 0, 100, 100), 0, 0);
+        mFocusVirtualId = 0;
+        mFocusBounds = null;
+
+        FormFieldDataBuilder fieldBuilder = new FormFieldDataBuilder();
+        FormData formData =
+                new FormData(
+                        123,
+                        /* name= */ null,
+                        /* host= */ null,
+                        Collections.singletonList(fieldBuilder.build()));
+
+        // Off-screen fields collapsed to 0x0 points by TransformToRootCoordinates() must be
+        // suppressed even when the collapsed point lands on the top/left boundary or inside the
+        // container's visible bounds.
+        float[][] emptyPointInputs = {
+            {10f, 0f}, // Top edge: [20, 0, 20, 0]
+            {0f, 10f}, // Left edge: [0, 20, 0, 20]
+            {10f, 10f}, // Interior: [20, 20, 20, 20]
+        };
+
+        for (float[] point : emptyPointInputs) {
+            mAutofillProvider.startAutofillSession(
+                    formData,
+                    /* focus= */ 0,
+                    /* x= */ point[0],
+                    /* y= */ point[1],
+                    /* width= */ 0,
+                    /* height= */ 0,
+                    /* hasServerPrediction= */ false);
+            assertEquals(0, mFocusVirtualId);
+            assertNull(mFocusBounds);
+
+            mAutofillProvider.queryAutofillSuggestion();
+            verify(mAutofillManager, never()).requestAutofill(any(), anyInt(), any());
+        }
+    }
+
+    private FormData setUpBottomToolbarOffsetTest() {
+        setContainerScreenGeometry(new Rect(0, 0, 100, 100), 0, 0);
+        // Effective visible bounds: [0, 0, 100, 70].
+        when(mRenderCoordinates.getContentOffsetBottomPixInt()).thenReturn(30);
+        mFocusVirtualId = 0;
+        mFocusBounds = null;
+
+        FormFieldDataBuilder fieldBuilder = new FormFieldDataBuilder();
+        return new FormData(
+                123,
+                /* name= */ null,
+                /* host= */ null,
+                Collections.singletonList(fieldBuilder.build()));
+    }
+
+    @Test
+    public void testBottomToolbarOffset_suppressesFieldInsideBottomToolbar() {
+        FormData formData = setUpBottomToolbarOffsetTest();
+
+        // Field lies entirely inside the bottom toolbar region ([0, 70, 100, 100]).
+        mAutofillProvider.startAutofillSession(
+                formData,
+                /* focus= */ 0,
+                /* x= */ 0,
+                /* y= */ 35,
+                /* width= */ 50,
+                /* height= */ 15,
+                /* hasServerPrediction= */ false);
+
+        assertEquals(0, mFocusVirtualId);
+        assertNull(mFocusBounds);
+        mAutofillProvider.queryAutofillSuggestion();
+        verify(mAutofillManager, never()).requestAutofill(any(), anyInt(), any());
+    }
+
+    @Test
+    public void testBottomToolbarOffset_clampsPartiallyOverlappingField() {
+        FormData formData = setUpBottomToolbarOffsetTest();
+        int fieldVirtualId = FormData.toFieldVirtualId(123, (short) 0);
+
+        // Field partially overlaps the bottom toolbar ([0, 50, 100, 90]) -> clamped to
+        // [0, 50, 100, 70].
+        mAutofillProvider.startAutofillSession(
+                formData,
+                /* focus= */ 0,
+                /* x= */ 0,
+                /* y= */ 25,
+                /* width= */ 50,
+                /* height= */ 20,
+                /* hasServerPrediction= */ false);
+
+        assertEquals(fieldVirtualId, mFocusVirtualId);
+        assertEquals(new Rect(0, 50, 100, 70), mFocusBounds);
+        mAutofillProvider.queryAutofillSuggestion();
+        verify(mAutofillManager)
+                .requestAutofill(
+                        eq(mContainerView), eq(fieldVirtualId), eq(new Rect(0, 50, 100, 70)));
+    }
+
+    @Test
+    public void testBottomToolbarOffset_preservesFieldAboveBottomToolbar() {
+        FormData formData = setUpBottomToolbarOffsetTest();
+        int fieldVirtualId = FormData.toFieldVirtualId(123, (short) 0);
+
+        // Field lies completely above the bottom toolbar ([0, 20, 100, 60]) -> unchanged.
+        mAutofillProvider.startAutofillSession(
+                formData,
+                /* focus= */ 0,
+                /* x= */ 0,
+                /* y= */ 10,
+                /* width= */ 50,
+                /* height= */ 20,
+                /* hasServerPrediction= */ false);
+
+        assertEquals(fieldVirtualId, mFocusVirtualId);
+        assertEquals(new Rect(0, 20, 100, 60), mFocusBounds);
+        mAutofillProvider.queryAutofillSuggestion();
+        verify(mAutofillManager)
+                .requestAutofill(
+                        eq(mContainerView), eq(fieldVirtualId), eq(new Rect(0, 20, 100, 60)));
+    }
+
+    @Test
+    public void testSuppressNotificationWhenToolbarsObscureEntireContainer() {
+        setContainerScreenGeometry(new Rect(0, 0, 100, 100), 0, 0);
+        // Combined top (60) and bottom (50) browser controls exceed container height (100),
+        // producing an inverted [0, 60, 100, 50] rect before normalization to [0, 0, 0, 0].
+        when(mRenderCoordinates.getContentOffsetTopPixInt()).thenReturn(60);
+        when(mRenderCoordinates.getContentOffsetBottomPixInt()).thenReturn(50);
+
+        mFocusVirtualId = 0;
+        mFocusBounds = null;
+
+        FormFieldDataBuilder fieldBuilder = new FormFieldDataBuilder();
+        FormData formData =
+                new FormData(
+                        123,
+                        /* name= */ null,
+                        /* host= */ null,
+                        Collections.singletonList(fieldBuilder.build()));
+
+        // Transforms to [-10, -10, 90, 90], which spans both [0, 0, 0, 0] and [0, 60, 100, 50] so
+        // Android's Rect.intersect() would falsely return true without the empty-bounds guards.
+        mAutofillProvider.startAutofillSession(
+                formData,
+                /* focus= */ 0,
+                /* x= */ -5,
+                /* y= */ -35,
+                /* width= */ 50,
+                /* height= */ 50,
+                /* hasServerPrediction= */ false);
+
+        assertEquals(0, mFocusVirtualId);
+        assertNull(mFocusBounds);
+        mAutofillProvider.queryAutofillSuggestion();
+        verify(mAutofillManager, never()).requestAutofill(any(), anyInt(), any());
+    }
+
+    @Test
+    public void testSuppressNotificationWhenContainerNotVisible() {
+        // Simulate View.getGlobalVisibleRect() mutating `rect` to non-empty dimensions before an
+        // ancestor clips/hides the container and returns false.
+        setContainerScreenGeometry(new Rect(0, 0, 100, 100), 0, 0);
+        mContainerView.setIsVisible(false);
+
+        mFocusVirtualId = 0;
+        mFocusBounds = null;
+
+        FormFieldDataBuilder fieldBuilder = new FormFieldDataBuilder();
+        FormData formData =
+                new FormData(
+                        123,
+                        /* name= */ null,
+                        /* host= */ null,
+                        Collections.singletonList(fieldBuilder.build()));
+
+        mAutofillProvider.startAutofillSession(
+                formData,
+                /* focus= */ 0,
+                /* x= */ 0,
+                /* y= */ 10,
+                /* width= */ 50,
+                /* height= */ 20,
+                /* hasServerPrediction= */ false);
+
+        assertEquals(0, mFocusVirtualId);
+        assertNull(mFocusBounds);
+        mAutofillProvider.queryAutofillSuggestion();
+        verify(mAutofillManager, never()).requestAutofill(any(), anyInt(), any());
     }
 
     @Test
@@ -995,6 +1215,50 @@ public class AutofillProviderTest {
 
     @Test
     public void testStartAutofillSessionRefetchesDisabledAutofillManager() {
+        when(mAutofillManager.getAutofillServiceComponentName())
+                .thenReturn(new ComponentName("com.google.android.gms", "AutofillService"));
+        mAutofillProvider.switchToContext(new WeakReference<>(mContextWrapper));
+        Mockito.clearInvocations(mAutofillManager);
+        AutofillManager newAutofillManager =
+                moveToActivityWithAutofillManager(/* isEnabled= */ true);
+        HistogramWatcher providerWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(AutofillProviderUMA.UMA_AUTOFILL_PROVIDER)
+                        .build();
+
+        startSessionOnSingleField();
+
+        verify(newAutofillManager).notifyViewEntered(any(View.class), anyInt(), any(Rect.class));
+        verify(mAutofillManager, never())
+                .notifyViewEntered(any(View.class), anyInt(), any(Rect.class));
+        // An AutofillManager has only one AutofillCallback, which may be the app's.
+        verify(newAutofillManager, never()).registerCallback(any());
+        verify(newAutofillManager, never()).getAutofillServiceComponentName();
+        verify(mAutofillManager).unregisterCallback(any());
+        assertFalse(mAutofillProvider.isAutofillDisabled());
+        assertEquals(
+                "com.google.android.gms",
+                mAutofillProvider.getAutofillManagerWrapper().getPackageName());
+        assertTrue(mAutofillProvider.getAutofillManagerWrapper().isAwGCurrentAutofillService());
+        providerWatcher.assertExpected();
+
+        // Verify AutofillProviderUMA kept the provider package from the initial wrapper.
+        HistogramWatcher sessionWatcher =
+                HistogramWatcher.newSingleRecordWatcher(
+                        AutofillProviderUMA.UMA_AUTOFILL_AUTOFILL_SESSION,
+                        AutofillProviderUMA.NO_SUGGESTION_FORM_AUTOFILLED_AWG);
+        simulateOnProvideAutofillStructure();
+        SparseArray<AutofillValue> values = new SparseArray<>();
+        values.put(FormData.toFieldVirtualId(123, (short) 0), AutofillValue.forText("alice"));
+        mAutofillProvider.autofill(values);
+        mAutofillProvider.onFormSubmitted(SubmissionSource.FORM_SUBMISSION);
+        sessionWatcher.assertExpected();
+    }
+
+    @Test
+    public void testRefetchQueriesServiceInfoWhenInitialManagerWasNull() {
+        when(mContext.getSystemService(AUTOFILL_SERVICE_NAME)).thenReturn(null);
+        mAutofillProvider.switchToContext(new WeakReference<>(mContextWrapper));
         AutofillManager newAutofillManager =
                 moveToActivityWithAutofillManager(/* isEnabled= */ true);
         when(newAutofillManager.getAutofillServiceComponentName())
@@ -1006,20 +1270,14 @@ public class AutofillProviderTest {
 
         startSessionOnSingleField();
 
-        verify(newAutofillManager).notifyViewEntered(any(View.class), anyInt(), any(Rect.class));
-        verify(mAutofillManager, never())
-                .notifyViewEntered(any(View.class), anyInt(), any(Rect.class));
-        // An AutofillManager has only one AutofillCallback, which may be the app's.
-        verify(newAutofillManager, never()).registerCallback(any());
-        verify(mAutofillManager).unregisterCallback(any());
-        assertFalse(mAutofillProvider.isAutofillDisabled());
+        verify(newAutofillManager).getAutofillServiceComponentName();
         assertEquals(
                 "com.google.android.gms",
                 mAutofillProvider.getAutofillManagerWrapper().getPackageName());
         assertTrue(mAutofillProvider.getAutofillManagerWrapper().isAwGCurrentAutofillService());
         providerWatcher.assertExpected();
 
-        // Verify AutofillProviderUMA also picked up the updated provider package.
+        // Verify AutofillProviderUMA also picked up the newly fetched provider package.
         HistogramWatcher sessionWatcher =
                 HistogramWatcher.newSingleRecordWatcher(
                         AutofillProviderUMA.UMA_AUTOFILL_AUTOFILL_SESSION,
@@ -1194,15 +1452,17 @@ public class AutofillProviderTest {
 
     @Test
     public void testStartAutofillSessionRefetchesAutofillManagerAfterActivityChange() {
-        AutofillManager oldAutofillManager = createWrapperForNewActivity();
+        mInitialActivity = Robolectric.buildActivity(Activity.class).get();
+        AutofillManager oldAutofillManager = setActivityWithAutofillManager(mInitialActivity);
+        when(oldAutofillManager.getAutofillServiceComponentName())
+                .thenReturn(new ComponentName("com.google.android.gms", "AutofillService"));
+        mAutofillProvider.switchToContext(new WeakReference<>(mContextWrapper));
         AutofillManager newAutofillManager =
                 setActivityWithAutofillManager(Robolectric.buildActivity(Activity.class).get());
-        when(newAutofillManager.getAutofillServiceComponentName())
-                .thenReturn(new ComponentName("com.google.android.gms", "AutofillService"));
         HistogramWatcher providerWatcher =
-                HistogramWatcher.newSingleRecordWatcher(
-                        AutofillProviderUMA.UMA_AUTOFILL_PROVIDER,
-                        AutofillProviderUMA.Provider.AWG);
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(AutofillProviderUMA.UMA_AUTOFILL_PROVIDER)
+                        .build();
 
         startSessionOnSingleField();
 
@@ -1211,6 +1471,7 @@ public class AutofillProviderTest {
                 .notifyViewEntered(any(View.class), anyInt(), any(Rect.class));
         // An AutofillManager has only one AutofillCallback, which may be the app's.
         verify(newAutofillManager, never()).registerCallback(any());
+        verify(newAutofillManager, never()).getAutofillServiceComponentName();
         verify(oldAutofillManager).unregisterCallback(any());
         assertTrue(mAutofillProvider.getAutofillManagerWrapper().isAwGCurrentAutofillService());
         providerWatcher.assertExpected();
@@ -1567,6 +1828,67 @@ public class AutofillProviderTest {
         assertEquals(field0VirtualId, mFocusVirtualId);
         verify(mAutofillManager, Mockito.atLeastOnce())
                 .notifyViewEntered(eq(mContainerView), eq(field0VirtualId), any());
+    }
+
+    @Test
+    public void testTransformToWindowBounds_nullWindowAndroid() {
+        when(mWebContents.getTopLevelNativeWindow()).thenReturn(null);
+        float density = mContainerView.getResources().getDisplayMetrics().density;
+        RectF source = new RectF(10, 20, 300, 400);
+        final int offsetY = 10;
+        when(mRenderCoordinates.getContentOffsetTopPixInt()).thenReturn(offsetY);
+
+        Rect result = mAutofillProvider.transformToWindowBounds(source);
+        assertEquals(10 * density + LOCATION_X, result.left, 0);
+        assertEquals(20 * density + LOCATION_Y + offsetY, result.top, 0);
+        assertEquals(300 * density + LOCATION_X, result.right, 0);
+        assertEquals(400 * density + LOCATION_Y + offsetY, result.bottom, 0);
+    }
+
+    @Test
+    public void testTransformFormFieldToContainViewCoordinates_nullWindowAndroid() {
+        when(mWebContents.getTopLevelNativeWindow()).thenReturn(null);
+        float density = mContainerView.getResources().getDisplayMetrics().density;
+        FormFieldDataBuilder fieldBuilder = new FormFieldDataBuilder();
+        fieldBuilder.mBounds =
+                new RectF(/* left= */ 10, /* top= */ 20, /* right= */ 300, /* bottom= */ 60);
+        FormData formData =
+                new FormData(
+                        /* sessionId= */ 123,
+                        /* name= */ null,
+                        /* host= */ null,
+                        Collections.singletonList(fieldBuilder.build()));
+
+        mAutofillProvider.transformFormFieldToContainViewCoordinates(formData);
+        RectF result = formData.mFields.get(0).getBoundsInContainerViewCoordinates();
+        assertEquals(10 * density + SCROLL_X, result.left, 0);
+        assertEquals(20 * density + SCROLL_Y, result.top, 0);
+        assertEquals(300 * density + SCROLL_X, result.right, 0);
+        assertEquals(60 * density + SCROLL_Y, result.bottom, 0);
+    }
+
+    @Test
+    public void testStartAutofillSession_nullWindowAndroid() {
+        when(mWebContents.getTopLevelNativeWindow()).thenReturn(null);
+        FormFieldDataBuilder fieldBuilder = new FormFieldDataBuilder();
+        fieldBuilder.mBounds = new RectF(0, 0, 50, 20);
+        FormData formData =
+                new FormData(
+                        /* sessionId= */ 123,
+                        /* name= */ null,
+                        /* host= */ null,
+                        Collections.singletonList(fieldBuilder.build()));
+
+        mAutofillProvider.startAutofillSession(
+                formData,
+                /* focus= */ 0,
+                /* x= */ 0,
+                /* y= */ 0,
+                /* width= */ 50,
+                /* height= */ 20,
+                /* hasServerPrediction= */ false);
+
+        assertEquals(FormData.toFieldVirtualId(123, (short) 0), mFocusVirtualId);
     }
 
     FormData setupPrefillRequest(int sessionId) {

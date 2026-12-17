@@ -10,6 +10,8 @@
 #include "base/android/jni_android.h"
 #include "base/android/jni_array.h"
 #include "base/android/jni_string.h"
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/debug/crash_logging.h"
 #include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
@@ -134,21 +136,30 @@ void AndroidAutofillProvider::AttachToJavaAutofillProvider(
 
 void AndroidAutofillProvider::RenderFrameDeleted(
     content::RenderFrameHost* rfh) {
-  // If the popup menu has been triggered from within an iframe and that frame
-  // is deleted, hide the popup. This is necessary because the popup may
-  // actually be shown by the AutofillExternalDelegate of an ancestor frame,
-  // which is not notified about `rfh`'s destruction and therefore won't close
-  // the popup.
-  if (session_state_ && session_state_->manager &&
-      session_state_->last_queried_field_rfh_id == rfh->GetGlobalId()) {
-    OnHidePopup(session_state_->manager.get());
-    session_state_->last_queried_field_rfh_id = {};
-  }
-  if (credman_sheet_rfh_id_ == rfh->GetGlobalId()) {
-    // `WebAuthnCredManDelegateFactory` takes care of cleaning up
-    // `GetCredManDelegate(rfh)`.
-    credman_sheet_status_ = CredManBottomSheetLifecycle::kNotShown;
-    credman_sheet_rfh_id_ = {};
+  // RenderFrameHostStateChanged() is not called on FrameTree::Shutdown():
+  // crbug.com/40693086.
+  MaybeHidePopupAndResetCredMan(rfh->GetGlobalId());
+}
+
+void AndroidAutofillProvider::RenderFrameHostStateChanged(
+    content::RenderFrameHost* rfh,
+    content::RenderFrameHost::LifecycleState old_state,
+    content::RenderFrameHost::LifecycleState new_state) {
+  auto should_hide_popup = [](content::RenderFrameHost::LifecycleState state) {
+    switch (state) {
+      case content::RenderFrameHost::LifecycleState::kActive:
+        return false;
+      case content::RenderFrameHost::LifecycleState::kPendingCommit:
+      case content::RenderFrameHost::LifecycleState::kPrerendering:
+      case content::RenderFrameHost::LifecycleState::kInBackForwardCache:
+      case content::RenderFrameHost::LifecycleState::kPendingDeletion:
+        return true;
+    }
+    NOTREACHED();
+  };
+
+  if (should_hide_popup(new_state)) {
+    MaybeHidePopupAndResetCredMan(rfh->GetGlobalId());
   }
 }
 
@@ -158,21 +169,28 @@ void AndroidAutofillProvider::DidFinishNavigation(
       navigation_handle->IsSameDocument()) {
     return;
   }
+  MaybeHidePopupAndResetCredMan(
+      navigation_handle->GetPreviousRenderFrameHostId());
+}
 
+void AndroidAutofillProvider::MaybeHidePopupAndResetCredMan(
+    content::GlobalRenderFrameHostId rfh_id) {
+  CHECK(rfh_id);
+  // If the popup menu has been triggered from within an iframe and that frame
+  // becomes inactive, navigates, or is deleted, hide the popup. This is
+  // necessary because `session_state_->manager` may belong to an ancestor
+  // frame, which is not reset and therefore won't close the popup via
+  // OnManagerResetOrDestroyed().
   if (session_state_ && session_state_->manager &&
-      session_state_->last_queried_field_rfh_id ==
-          navigation_handle->GetPreviousRenderFrameHostId()) {
+      session_state_->last_queried_field_rfh_id == rfh_id) {
     OnHidePopup(session_state_->manager.get());
-    session_state_->last_queried_field_rfh_id = {};
   }
-
-  if (credman_sheet_rfh_id_ ==
-      navigation_handle->GetPreviousRenderFrameHostId()) {
+  if (credman_sheet_rfh_id_ == rfh_id) {
     // Clear the callback to prevent a race condition where the platform UI
-    // dismissal (triggered by navigation) calls back and overwrites the
-    // `credman_sheet_status_` to `kClosed` after we reset it to `kNotShown`.
-    ClearCredManCompletionCallback();
-    credman_sheet_status_ = CredManBottomSheetLifecycle::kNotShown;
+    // dismissal calls back and overwrites `credman_sheet_status_` to `kClosed`
+    // after we reset it to `kNotShown`. `WebAuthnCredManDelegateFactory` takes
+    // care of cleaning up `WebAuthnCredManDelegate` itself on frame deletion.
+    ClearCredManCompletionCallback(CredManBottomSheetLifecycle::kNotShown);
   }
 }
 
@@ -470,6 +488,10 @@ bool AndroidAutofillProvider::HasPasskeyRequest() {
       GetRenderFrameHost(session_state_->manager.get(), field->host_frame()));
 }
 
+void AndroidAutofillProvider::OnSessionEndedByContextSwitch() {
+  Reset();
+}
+
 void AndroidAutofillProvider::OnTriggerPasskeyRequest() {
   if (credman_sheet_status_ == CredManBottomSheetLifecycle::kIsShowing) {
     return;
@@ -685,6 +707,7 @@ void AndroidAutofillProvider::OnHidePopup(AndroidAutofillManager* manager) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   if (session_state_ && manager == session_state_->manager.get()) {
     bridge_->HideDatalistPopup();
+    session_state_->last_queried_field_rfh_id = {};
   }
 }
 
@@ -858,16 +881,18 @@ gfx::RectF AndroidAutofillProvider::ToClientAreaBound(
 }
 
 void AndroidAutofillProvider::Reset() {
-  ClearCredManCompletionCallback();
+  const bool has_active_session = session_state_ || cached_data_;
+  ClearCredManCompletionCallback(CredManBottomSheetLifecycle::kNotShown);
 
   // Clear all session-specific state.
   session_state_.reset();
 
-  credman_sheet_status_ = CredManBottomSheetLifecycle::kNotShown;
   was_shown_bottom_sheet_timer_.Stop();
   was_bottom_sheet_just_shown_ = false;
 
-  CancelSession();
+  if (has_active_session) {
+    CancelSession();
+  }
 
   // Resets the Java instance and hides the datalist popup if there is one.
   bridge_->Reset();
@@ -1002,7 +1027,10 @@ AndroidAutofillProvider::CachedData::operator=(CachedData&&) = default;
 
 AndroidAutofillProvider::CachedData::~CachedData() = default;
 
-void AndroidAutofillProvider::ClearCredManCompletionCallback() {
+void AndroidAutofillProvider::ClearCredManCompletionCallback(
+    CredManBottomSheetLifecycle new_status) {
+  CHECK_NE(new_status, CredManBottomSheetLifecycle::kIsShowing);
+  credman_sheet_status_ = new_status;
   if (!credman_sheet_rfh_id_) {
     return;
   }
@@ -1027,8 +1055,7 @@ void AndroidAutofillProvider::OnCredManUiClosed(
       credman_sheet_rfh_id_ != rfh_id) {
     return;
   }
-  credman_sheet_status_ = CredManBottomSheetLifecycle::kClosed;
-  ClearCredManCompletionCallback();
+  ClearCredManCompletionCallback(CredManBottomSheetLifecycle::kClosed);
   if (keyboard_suppressor_) {
     keyboard_suppressor_->Unsuppress();
   }

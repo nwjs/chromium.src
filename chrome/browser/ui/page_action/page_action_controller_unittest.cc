@@ -80,6 +80,10 @@ class TestDelegate : public PageActionController::Delegate {
       IsChipShowingChangedCallback callback) override {}
   void SetImageAnimationStartedCallback(
       ImageAnimationStartedCallback callback) override {}
+  void SetVisibilityAnimationStartedCallback(
+      VisibilityAnimationStartedCallback callback) override {
+    visibility_animation_started_callback_ = std::move(callback);
+  }
   void SetAnchoredMessageCloseCallback(
       base::RepeatingClosure callback) override {}
   void SetAnchoredMessageExpandCallback(
@@ -102,6 +106,7 @@ class TestDelegate : public PageActionController::Delegate {
   base::RepeatingClosure expand_callback_;
   base::RepeatingClosure collapse_callback_;
   base::RepeatingClosure downgrade_callback_;
+  base::RepeatingClosure visibility_animation_started_callback_;
   base::RepeatingCallback<void(PageActionTrigger)> click_callback_;
 };
 
@@ -508,7 +513,7 @@ TEST_F(PageActionControllerMockModelTest,
               SetShouldShowAnchoredMessage(_, true));
   controller().ShowAnchoredMessage(
       kFirstActionItemId,
-      {.priority = PageActionPriorityCategory::kUserInteraction});
+      AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
 
   EXPECT_CALL(models().Get(kFirstActionItemId),
               SetShouldShowSuggestionChip(_, true))
@@ -523,7 +528,8 @@ TEST_F(PageActionControllerMockModelTest,
               SetShouldShowAnchoredMessage(_, true));
   controller().ShowAnchoredMessage(
       kFirstActionItemId,
-      {.priority = PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      AnchoredMessageConfig(
+          PageActionPriorityCategory::kSecurityTrustAndPermissions));
 
   EXPECT_CALL(models().Get(kFirstActionItemId),
               SetShouldShowSuggestionChip(_, true))
@@ -532,6 +538,61 @@ TEST_F(PageActionControllerMockModelTest,
               SetShouldShowAnchoredMessage(_, false))
       .Times(1);
   task_environment_.FastForwardBy(base::Seconds(16));
+}
+
+TEST_F(PageActionControllerMockModelTest, AnchoredMessageCustomTimeout) {
+  EXPECT_CALL(models().Get(kFirstActionItemId),
+              SetShouldShowAnchoredMessage(_, true));
+  AnchoredMessageConfig config(
+      PageActionPriorityCategory::kSecurityTrustAndPermissions);
+  config.set_timeout_for_testing(base::Seconds(30));
+  controller().ShowAnchoredMessage(kFirstActionItemId, config);
+
+  EXPECT_CALL(models().Get(kFirstActionItemId),
+              SetShouldShowSuggestionChip(_, true))
+      .Times(0);
+  task_environment_.FastForwardBy(base::Seconds(16));
+  testing::Mock::VerifyAndClearExpectations(&models().Get(kFirstActionItemId));
+
+  EXPECT_CALL(models().Get(kFirstActionItemId),
+              SetShouldShowSuggestionChip(_, true))
+      .Times(1);
+  EXPECT_CALL(models().Get(kFirstActionItemId),
+              SetShouldShowAnchoredMessage(_, false))
+      .Times(1);
+  task_environment_.FastForwardBy(base::Seconds(14));
+}
+
+TEST_F(PageActionControllerMockModelTest,
+       AnchoredMessageNonPositiveTimeoutUsesDefault) {
+  for (const base::TimeDelta invalid_timeout :
+       {base::Seconds(0), base::Seconds(-5)}) {
+    EXPECT_CALL(models().Get(kFirstActionItemId),
+                SetShouldShowAnchoredMessage(_, true));
+    AnchoredMessageConfig config(
+        PageActionPriorityCategory::kSecurityTrustAndPermissions);
+    config.set_timeout_for_testing(invalid_timeout);
+    controller().ShowAnchoredMessage(kFirstActionItemId, config);
+
+    EXPECT_CALL(models().Get(kFirstActionItemId),
+                SetShouldShowSuggestionChip(_, true))
+        .Times(0);
+    task_environment_.FastForwardBy(base::Seconds(14));
+    testing::Mock::VerifyAndClearExpectations(
+        &models().Get(kFirstActionItemId));
+
+    EXPECT_CALL(models().Get(kFirstActionItemId),
+                SetShouldShowSuggestionChip(_, true))
+        .Times(1);
+    EXPECT_CALL(models().Get(kFirstActionItemId),
+                SetShouldShowAnchoredMessage(_, false))
+        .Times(1);
+    task_environment_.FastForwardBy(base::Seconds(2));
+    testing::Mock::VerifyAndClearExpectations(
+        &models().Get(kFirstActionItemId));
+
+    controller().HideAnchoredMessage(kFirstActionItemId);
+  }
 }
 
 TEST_F(PageActionControllerMockModelTest,
@@ -543,7 +604,8 @@ TEST_F(PageActionControllerMockModelTest,
 
   controller().ShowAnchoredMessage(
       kFirstActionItemId,
-      {.priority = PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      AnchoredMessageConfig(
+          PageActionPriorityCategory::kSecurityTrustAndPermissions));
 
   delegate.expand_callback_.Run();
   delegate.expand_callback_.Run();
@@ -574,7 +636,8 @@ TEST_F(PageActionControllerMockModelTest, AnchoredMessageTimeoutResetOnHide) {
 
   controller().ShowAnchoredMessage(
       kFirstActionItemId,
-      {.priority = PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      AnchoredMessageConfig(
+          PageActionPriorityCategory::kSecurityTrustAndPermissions));
 
   delegate.expand_callback_.Run();
   controller().HideAnchoredMessage(kFirstActionItemId);
@@ -583,7 +646,8 @@ TEST_F(PageActionControllerMockModelTest, AnchoredMessageTimeoutResetOnHide) {
               SetShouldShowAnchoredMessage(_, true));
   controller().ShowAnchoredMessage(
       kFirstActionItemId,
-      {.priority = PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      AnchoredMessageConfig(
+          PageActionPriorityCategory::kSecurityTrustAndPermissions));
 
   EXPECT_CALL(models().Get(kFirstActionItemId),
               SetShouldShowSuggestionChip(_, true))
@@ -639,6 +703,47 @@ TEST_F(PageActionControllerMockModelTest, TabDeactivation) {
   EXPECT_CALL(models().Get(kFirstActionItemId), SetTabActive(_, false))
       .Times(1);
   tab_interface().Deactivate();
+}
+
+TEST_F(PageActionControllerMockModelTest, ShowWithVisibilityConfig) {
+  {
+    base::test::ScopedFeatureList disabled_feature;
+    disabled_feature.InitAndDisableFeature(
+        features::kPageActionsElevatedToolbar);
+    EXPECT_CALL(models().Get(kFirstActionItemId), SetVisibilityConfig).Times(0);
+    EXPECT_CALL(models().Get(kFirstActionItemId), SetShowRequested(_, true))
+        .Times(1);
+    controller().Show(kFirstActionItemId);
+  }
+
+  base::test::ScopedFeatureList enabled_feature{
+      features::kPageActionsElevatedToolbar};
+  testing::InSequence seq;
+  EXPECT_CALL(models().Get(kFirstActionItemId),
+              SetVisibilityConfig(
+                  _, PageActionVisibilityConfig{.should_animate = true}))
+      .Times(1);
+  EXPECT_CALL(models().Get(kFirstActionItemId), SetShowRequested(_, true))
+      .Times(1);
+  controller().Show(kFirstActionItemId);
+
+  EXPECT_CALL(models().Get(kFirstActionItemId),
+              SetVisibilityConfig(
+                  _, PageActionVisibilityConfig{.should_animate = false}))
+      .Times(1);
+  EXPECT_CALL(models().Get(kFirstActionItemId), SetShowRequested(_, true))
+      .Times(1);
+  controller().Show(kFirstActionItemId, {.should_animate = false});
+}
+
+TEST_F(PageActionControllerMockModelTest, VisibilityAnimationStartedCallback) {
+  TestDelegate delegate;
+  controller().RegisterCallbacks(PageActionPassKey::PassKeyForTesting(),
+                                 kFirstActionItemId, &delegate);
+
+  EXPECT_CALL(models().Get(kFirstActionItemId), SetDidAnimateVisibility(_))
+      .Times(1);
+  delegate.visibility_animation_started_callback_.Run();
 }
 
 TEST_F(PageActionControllerMockModelTest, ShowSuggestionChip) {
@@ -928,7 +1033,8 @@ TEST_F(PageActionControllerMockModelTest,
       .Times(1);
   controller().ShowAnchoredMessage(
       kFirstActionItemId,
-      {.priority = PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      AnchoredMessageConfig(
+          PageActionPriorityCategory::kSecurityTrustAndPermissions));
   EXPECT_EQ(controller().GetActiveAnchoredMessage(), kFirstActionItemId);
 
   EXPECT_CALL(models().Get(kFirstActionItemId),
@@ -971,7 +1077,8 @@ TEST_F(PageActionControllerMockModelTest,
       .Times(1);
   controller().ShowAnchoredMessage(
       kFirstActionItemId,
-      {.priority = PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      AnchoredMessageConfig(
+          PageActionPriorityCategory::kSecurityTrustAndPermissions));
 
   EXPECT_EQ(controller().GetActiveAnchoredMessage(), std::nullopt);
 }
@@ -990,7 +1097,8 @@ TEST_F(PageActionControllerMockModelTest,
 
   controller().ShowAnchoredMessage(
       kSecondActionItemId,
-      {.priority = PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      AnchoredMessageConfig(
+          PageActionPriorityCategory::kSecurityTrustAndPermissions));
 
   EXPECT_EQ(controller().GetActiveAnchoredMessage(), std::nullopt);
 }
@@ -1009,7 +1117,7 @@ TEST_F(PageActionControllerMockModelTest,
 
   controller().ShowAnchoredMessage(
       kSecondActionItemId,
-      {.priority = PageActionPriorityCategory::kProactiveSuggestion});
+      AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
 
   EXPECT_EQ(controller().GetActiveAnchoredMessage(), std::nullopt);
 }
@@ -1028,7 +1136,7 @@ TEST_F(PageActionControllerMockModelTest,
 
   controller().ShowAnchoredMessage(
       kSecondActionItemId,
-      {.priority = PageActionPriorityCategory::kUserInteraction});
+      AnchoredMessageConfig(PageActionPriorityCategory::kUserInteraction));
 
   EXPECT_EQ(controller().GetActiveAnchoredMessage(), kSecondActionItemId);
 }
@@ -1041,7 +1149,8 @@ TEST_F(
       .Times(1);
   controller().ShowAnchoredMessage(
       kFirstActionItemId,
-      {.priority = PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      AnchoredMessageConfig(
+          PageActionPriorityCategory::kSecurityTrustAndPermissions));
   EXPECT_EQ(controller().GetActiveAnchoredMessage(), kFirstActionItemId);
 
   EXPECT_CALL(models().Get(kSecondActionItemId), SetActionActive(_, true))
@@ -1072,8 +1181,8 @@ TEST_F(
       controller()->CreateActionItemSubscription(action_item_b.get());
 
   controller()->ShowAnchoredMessage(
-      0,
-      {.priority = PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      0, AnchoredMessageConfig(
+             PageActionPriorityCategory::kSecurityTrustAndPermissions));
   EXPECT_EQ(controller()->GetActiveAnchoredMessage(), 0);
 
   action_item_b->SetIsShowingBubble(true);
@@ -1092,7 +1201,8 @@ TEST_F(PageActionControllerMockModelTest,
       .Times(1);
   controller().ShowAnchoredMessage(
       kFirstActionItemId,
-      {.priority = PageActionPriorityCategory::kSecurityTrustAndPermissions});
+      AnchoredMessageConfig(
+          PageActionPriorityCategory::kSecurityTrustAndPermissions));
   EXPECT_EQ(controller().GetActiveAnchoredMessage(), kFirstActionItemId);
 
   delegate.expand_callback_.Run();
@@ -1128,7 +1238,7 @@ TEST_F(PageActionControllerMockModelTest,
       .Times(0);
   controller().ShowAnchoredMessage(
       kSecondActionItemId,
-      {.priority = PageActionPriorityCategory::kProactiveSuggestion});
+      AnchoredMessageConfig(PageActionPriorityCategory::kProactiveSuggestion));
   EXPECT_EQ(controller().GetActiveAnchoredMessage(), std::nullopt);
 
   EXPECT_CALL(models().Get(kFirstActionItemId), SetActionActive(_, true))

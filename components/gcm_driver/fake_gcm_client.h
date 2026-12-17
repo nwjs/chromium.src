@@ -8,8 +8,9 @@
 #include <map>
 
 #include "base/compiler_specific.h"
-#include "base/memory/raw_ptr.h"
+#include "base/functional/callback_forward.h"
 #include "base/memory/weak_ptr.h"
+#include "base/observer_list.h"
 #include "components/fcm/engine/fcm_stats_recorder_impl.h"
 #include "components/gcm_driver/gcm_client.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
@@ -62,14 +63,17 @@ class FakeGCMClient : public GCMClient {
           get_socket_factory_callback,
       const scoped_refptr<network::SharedURLLoaderFactory>& url_loader_factory,
       network::NetworkConnectionTracker* network_connection_tracker,
-      std::unique_ptr<Encryptor> encryptor,
-      Delegate* delegate) override;
+      std::unique_ptr<Encryptor> encryptor) override;
+  void AddObserver(Observer* observer) override;
+  void RemoveObserver(Observer* observer) override;
   void Start(StartMode start_mode) override;
   void Stop() override;
-  void Register(scoped_refptr<RegistrationInfo> registration_info) override;
+  void Register(
+      scoped_refptr<GCMRegistrationInfo> gcm_registration_info) override;
   bool ValidateRegistration(scoped_refptr<RegistrationInfo> registration_info,
                             const std::string& registration_id) override;
-  void Unregister(scoped_refptr<RegistrationInfo> registration_info) override;
+  void Unregister(
+      scoped_refptr<GCMRegistrationInfo> gcm_registration_info) override;
   void Send(const std::string& app_id,
             const std::string& receiver_id,
             const OutgoingMessage& message) override;
@@ -85,6 +89,11 @@ class FakeGCMClient : public GCMClient {
   void GetInstanceIDData(const std::string& app_id,
                          std::string* instance_id,
                          std::string* extra_data) override;
+  void GetToken(scoped_refptr<InstanceIDTokenInfo> token_info,
+                GetTokenCallback callback) override;
+  void DeleteToken(scoped_refptr<InstanceIDTokenInfo> token_info,
+                   DeleteTokenCallback callback) override;
+  void WaitForInitialConnectionReady(base::OnceClosure callback) override;
 
   // Initiate the start that has been delayed.
   // Called on UI thread.
@@ -104,9 +113,11 @@ class FakeGCMClient : public GCMClient {
   // Called on IO thread.
   void DoStart();
   void Started();
-  void RegisterFinished(scoped_refptr<RegistrationInfo> registration_info,
-                        const std::string& registrion_id);
-  void UnregisterFinished(scoped_refptr<RegistrationInfo> registration_info);
+  void RegisterFinished(
+      scoped_refptr<GCMRegistrationInfo> gcm_registration_info,
+      const std::string& registrion_id);
+  void UnregisterFinished(
+      scoped_refptr<GCMRegistrationInfo> gcm_registration_info);
   void SendFinished(const std::string& app_id, const OutgoingMessage& message);
   void MessageReceived(const std::string& app_id,
                        const IncomingMessage& message);
@@ -114,8 +125,7 @@ class FakeGCMClient : public GCMClient {
   void MessageSendError(const std::string& app_id,
                         const SendErrorDetails& send_error_details);
 
-  raw_ptr<Delegate> delegate_;
-  std::string product_category_for_subtypes_;
+  base::ObserverList<Observer, /*check_empty=*/true> observers_;
   bool started_;
   StartMode start_mode_;
   StartModeOverridding start_mode_overridding_;

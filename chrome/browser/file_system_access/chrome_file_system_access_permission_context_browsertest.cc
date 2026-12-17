@@ -319,7 +319,9 @@ class ChromeFileSystemAccessPermissionContextBrowserTest
   ChromeFileSystemAccessPermissionContextBrowserTest() {
     scoped_feature_list_.InitWithFeatures(
         {features::kFileSystemAccessPersistentPermissions,
-         features::kFileSystemAccessMoveWithOverwrite},
+         features::kFileSystemAccessMoveWithOverwrite,
+         // Exposes `move()` on directory handles.
+         blink::features::kFileSystemAccessAPIExperimental},
         {});
   }
   ~ChromeFileSystemAccessPermissionContextBrowserTest() override = default;
@@ -830,6 +832,89 @@ IN_PROC_BROWSER_TEST_F(ChromeFileSystemAccessPermissionContextBrowserTest,
             ChromeFileSystemAccessPermissionContext::HandleType::kFile);
   EXPECT_FALSE(base::PathExists(git_hooks_dir.AppendASCII("post-commit")));
   EXPECT_TRUE(base::PathExists(test_dir.AppendASCII("probe.txt")));
+}
+
+// Verifies that moving a directory checks each descendant's destination path
+// against the blocklist. `.git/refs/<name>` is allowlisted so the destination
+// kSave check passes, while a nested `.git` inside `nested.d` is rejected as a
+// descendant. Likewise, `.git/objects` itself is allowlisted, so only the
+// descendant check rejects turning the page-writable `info/alternates` into
+// blocked `.git/objects/info/alternates`.
+IN_PROC_BROWSER_TEST_F(ChromeFileSystemAccessPermissionContextBrowserTest,
+                       GitDirectoryMoveChecksDescendants) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
+
+  const base::FilePath test_dir = temp_dir().GetPath().AppendASCII("test");
+  const base::FilePath git_dir =
+      test_dir.AppendASCII("repo").AppendASCII(".git");
+  const base::FilePath refs_dir = git_dir.AppendASCII("refs");
+  ASSERT_TRUE(base::CreateDirectory(refs_dir));
+
+  const base::FilePath nested_git_dir =
+      test_dir.AppendASCII("nested.d").AppendASCII(".git");
+  ASSERT_TRUE(base::CreateDirectory(nested_git_dir));
+  const base::FilePath nested_config = nested_git_dir.AppendASCII("config");
+  ASSERT_TRUE(base::WriteFile(nested_config, "[core]\n"));
+
+  const base::FilePath alt_info_dir =
+      test_dir.AppendASCII("alt").AppendASCII("info");
+  ASSERT_TRUE(base::CreateDirectory(alt_info_dir));
+  const base::FilePath alt_alternates = alt_info_dir.AppendASCII("alternates");
+  ASSERT_TRUE(base::WriteFile(alt_alternates, "/tmp\n"));
+
+  const base::FilePath heads_dir = test_dir.AppendASCII("heads.d");
+  ASSERT_TRUE(base::CreateDirectory(heads_dir));
+  ASSERT_TRUE(base::WriteFile(heads_dir.AppendASCII("main"), "ref\n"));
+
+  const GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  base::ScopedClosureRunner reset_dialog_factory(
+      base::BindOnce([]() { ui::SelectFileDialog::SetFactory(nullptr); }));
+  ASSERT_NO_FATAL_FAILURE(PickDirectoryAsDirHandle(test_dir));
+
+  auto move_into_refs = [&](std::string_view dir_name) {
+    const std::string script = content::JsReplace(
+        R"((async () => {
+          try {
+            const repo = await self.dirHandle.getDirectoryHandle('repo');
+            const git = await repo.getDirectoryHandle('.git');
+            const refs = await git.getDirectoryHandle('refs');
+            const src = await self.dirHandle.getDirectoryHandle($1);
+            await src.move(refs);
+            return 'ALLOWED';
+          } catch (e) {
+            return 'BLOCKED: ' + e.name;
+          }
+        })())",
+        dir_name);
+    return content::EvalJs(GetWebContents(), script).ExtractString();
+  };
+
+  EXPECT_EQ(move_into_refs("nested.d"), "BLOCKED: TypeError");
+  EXPECT_TRUE(base::PathExists(nested_config));
+  EXPECT_FALSE(base::PathExists(refs_dir.AppendASCII("nested.d")));
+
+  const std::string move_alt_into_git = R"((async () => {
+    try {
+      const repo = await self.dirHandle.getDirectoryHandle('repo');
+      const git = await repo.getDirectoryHandle('.git');
+      const src = await self.dirHandle.getDirectoryHandle('alt');
+      await src.move(git, 'objects');
+      return 'ALLOWED';
+    } catch (e) {
+      return 'BLOCKED: ' + e.name;
+    }
+  })())";
+  EXPECT_EQ(
+      content::EvalJs(GetWebContents(), move_alt_into_git).ExtractString(),
+      "BLOCKED: TypeError");
+  EXPECT_TRUE(base::PathExists(alt_alternates));
+  EXPECT_FALSE(base::PathExists(git_dir.AppendASCII("objects")));
+
+  EXPECT_EQ(move_into_refs("heads.d"), "ALLOWED");
+  EXPECT_TRUE(
+      base::PathExists(refs_dir.AppendASCII("heads.d").AppendASCII("main")));
 }
 
 // Tests that renaming a file to a destination with a pre-existing permission
@@ -1731,6 +1816,77 @@ IN_PROC_BROWSER_TEST_F(
 
   ui::SelectFileDialog::SetFactory(nullptr);
 }
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+// A handle granted under another spelling of an overwritten destination must
+// not expose the contents of a source whose read permission was revoked.
+IN_PROC_BROWSER_TEST_F(
+    ChromeFileSystemAccessPermissionContextRevokeAndRestoreBrowserTest,
+    RenameRevokedSourceRevokesDestinationCaseAlias) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), embedded_test_server()->GetURL("/empty.html")));
+  const base::FilePath source = CreateTestFile("original source");
+  const base::FilePath lower = temp_dir().GetPath().AppendASCII("decoy.txt");
+  const base::FilePath upper = temp_dir().GetPath().AppendASCII("DECOY.TXT");
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    ASSERT_TRUE(base::WriteFile(lower, "decoy"));
+    // This regression exercises actual aliasing on a case-insensitive volume.
+    if (!base::PathExists(upper)) {
+      GTEST_SKIP() << "The test directory is case-sensitive";
+    }
+  }
+
+  SetUpAndGetHandleWithInitialPermissions("source", source);
+  RemoveFileAndVerifyPermissionsRevoked("source", GetOrigin(), source);
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    ASSERT_TRUE(base::WriteFile(source, "replacement secret"));
+  }
+
+  ui::SelectFileDialog::SetFactory(
+      std::make_unique<content::FakeSelectFileDialogFactory>(
+          std::vector<base::FilePath>{lower}));
+  ASSERT_TRUE(content::ExecJs(GetWebContents(), R"(
+    (async () => {
+      [self.alias] = await self.showOpenFilePicker();
+    })()
+  )"));
+  ASSERT_EQ(content::EvalJs(GetWebContents(), "self.alias.queryPermission()"),
+            "granted");
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    ASSERT_TRUE(base::DeleteFile(lower));
+  }
+  SetUpAndGetHandleWithInitialPermissions("destination", upper);
+  content::RunAllTasksUntilIdle();
+
+  // Confirm that the recreated source is unreadable before the overwrite.
+  ASSERT_EQ(content::EvalJs(GetWebContents(), R"(
+    self.source.getFile().then(() => 'readable', e => e.name)
+  )"),
+            "NotAllowedError");
+  ASSERT_TRUE(content::ExecJs(GetWebContents(), R"(
+    self.source.move('DECOY.TXT')
+  )"));
+  // The move really happened; a failure to move must not make this test pass.
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    std::string contents;
+    ASSERT_TRUE(base::ReadFileToString(upper, &contents));
+    EXPECT_EQ(contents, "replacement secret");
+    EXPECT_FALSE(base::PathExists(source));
+  }
+  EXPECT_EQ(content::EvalJs(GetWebContents(), "self.source.queryPermission()"),
+            "denied");
+  EXPECT_EQ(content::EvalJs(GetWebContents(), "self.alias.queryPermission()"),
+            "denied");
+  EXPECT_EQ(content::EvalJs(GetWebContents(), R"(
+    self.alias.getFile().then(file => file.text(), e => e.name)
+  )"),
+            "NotAllowedError");
+}
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 
 class ChromeFileSystemAccessPermissionContextPrerenderingBrowserTest
     : public InProcessBrowserTest {

@@ -382,6 +382,7 @@ static_library("renderer") {
       "accessibility/read_anything/read_anything_readability_distiller.h",
       "accessibility/read_anything/read_anything_screen2x_distiller.cc",
       "accessibility/read_anything/read_anything_screen2x_distiller.h",
+      "accessibility/read_anything/read_anything_text_aligner.cc",
       "accessibility/read_anything/read_anything_text_aligner.h",
       "media/chrome_speech_recognition_client.cc",
       "media/chrome_speech_recognition_client.h",
@@ -391,6 +392,7 @@ static_library("renderer") {
 
     deps += [
       "//chrome/common/read_anything:mojo_bindings",
+      "//chrome/renderer/webui",
       "//chrome/renderer/webui_browser",
       "//components/password_manager/core/common/remote_actor",
       "//components/record_replay/content/renderer",
@@ -468,6 +470,7 @@ if (!is_android) {
       "chrome_render_frame_observer_browsertest.cc",
       "commerce/commerce_web_extractor_browsertest.cc",
       "indigo/indigo_agent_browsertest.cc",
+      "password_manager/remote_actor_credential_sharing_extension_browsertest.cc",
       "translate/translate_agent_browsertest.cc",
       "translate/translate_script_browsertest.cc",
     ]
@@ -475,6 +478,7 @@ if (!is_android) {
       ":renderer",
       "//base/test:test_support",
       "//chrome/common",
+      "//chrome/common:mojo_bindings",
       "//chrome/common:non_code_constants",
       "//chrome/common/read_anything:mojo_bindings",
       "//chrome/test/base:chrome_render_view_test",
@@ -485,6 +489,7 @@ if (!is_android) {
       "//components/commerce/core:commerce_constants",
       "//components/no_state_prefetch/renderer",
       "//components/optimization_guide/content/renderer",
+      "//components/password_manager/core/common/remote_actor:features",
       "//components/resources:components_resources",
       "//components/safe_browsing/core/common/phishing_classifier",
       "//components/safe_browsing/core/common/proto:client_model_proto",
@@ -538,11 +543,12 @@ source_set("platform_browser_tests") {
   deps = [
     ":renderer",
     "//base",
-    "//chrome/test:test_support",
+    "//chrome/common:test_support",
     "//chrome/test/base:chrome_render_view_test",
     "//chrome/test/base:chrome_test_utils",
     "//content/public/browser",
     "//content/public/common",
+    "//content/public/renderer",
     "//content/test:test_support",
     "//extensions/buildflags",
     "//net:test_support",
@@ -579,7 +585,6 @@ if (is_android) {
       "//base",
       "//base/test:test_support",
       "//chrome/common",
-      "//chrome/test:test_support",
       "//chrome/test/base:chrome_render_view_test",
       "//components/autofill/content/common/mojom",
       "//components/autofill/content/renderer",
@@ -615,6 +620,7 @@ if (is_android) {
         "//components/safe_browsing/core/common/proto:client_model_proto",
         "//components/safe_browsing/core/common/proto:csd_proto",
         "//crypto",
+        "//net:test_support",
       ]
     }
   }
@@ -637,14 +643,28 @@ source_set("unit_tests") {
     ":renderer",
     "//base:base_stack_sampling_profiler_test_util",
     "//base/test:test_support",
-    "//chrome/test:test_support",
+    "//chrome/common",
+    "//chrome/common:mojo_bindings",
+    "//chrome/common:offline_page_auto_fetcher_mojom",
+    "//chrome/common:test_support",
     "//chrome/test/base:chrome_render_view_test",
+    "//components/error_page/common",
+    "//components/resources:components_resources",
+    "//components/strings:components_strings",
+    "//components/sync/base:features",
     "//components/sync_tab_context:constants",
     "//components/translate/core/common",
+    "//content/public/common",
+    "//extensions/buildflags",
     "//gin",
     "//gin:gin_test",
     "//testing/gtest",
+    "//ui/webui:buildflags",
+    "//url",
   ]
+  if (enable_extensions_core) {
+    deps += [ "//extensions/common" ]
+  }
 
   if (enable_bound_session_credentials) {
     sources += [
@@ -665,14 +685,22 @@ source_set("unit_tests") {
       "accessibility/read_anything/read_anything_app_controller_unittest.cc",
       "accessibility/read_anything/read_anything_app_model_unittest.cc",
       "accessibility/read_anything/read_anything_node_utils_unittest.cc",
+      "accessibility/read_anything/read_anything_text_aligner_unittest.cc",
       "media/webrtc_logging_agent_impl_unittest.cc",
       "searchbox/searchbox_unittest.cc",
     ]
     deps += [
+      "//chrome/common/read_anything:mojo_bindings_shared_cpp_sources",
+      "//chrome/renderer/webui:unit_tests",
       "//components/ukm:test_support",
       "//services/metrics/public/cpp:ukm_builders",
       "//services/strings",
       "//third_party/fuzztest",
+
+      # tflite provides the third_party/tflite/src/ include path, needed because
+      # the read_anything / phrase_segmentation test headers transitively
+      # include tflite internal headers.
+      "//third_party/tflite",
     ]
   }
 

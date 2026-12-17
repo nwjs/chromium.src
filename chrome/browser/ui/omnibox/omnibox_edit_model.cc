@@ -262,6 +262,10 @@ OmniboxEditModel::State::~State() = default;
 
 // OmniboxEditModel -----------------------------------------------------------
 
+void OmniboxEditModel::Observer::OnMatchRichImageUpdated(size_t index) {
+  OnContentsChanged();
+}
+
 OmniboxEditModel::OmniboxEditModel(OmniboxController* controller)
     : controller_(controller) {}
 
@@ -1149,6 +1153,40 @@ void OmniboxEditModel::AcceptTemporaryTextAsUserText() {
   }
 }
 
+void OmniboxEditModel::AcceptInlineAutocompletionAsUserText() {
+  if (!user_input_in_progress_ || has_temporary_text_ ||
+      inline_autocompletion_.empty()) {
+    return;
+  }
+  InternalSetUserText(user_text_ + inline_autocompletion_);
+  // Update the view to the accepted text and collapse the selection to the end.
+  if (view_) {
+    view_->SetWindowTextAndCaretPos(user_text_, user_text_.length(),
+                                    /*update_popup=*/false,
+                                    /*notify_text_changed=*/false);
+  }
+  controller_->client()->OnInputStateChanged();
+}
+
+void OmniboxEditModel::ClearPopupSelection() {
+  const OmniboxPopupSelection no_match(
+      OmniboxPopupSelection::kNoMatch,
+      OmniboxPopupSelection::LineState::kNormal);
+  if (popup_selection_ == no_match && !has_temporary_text_ &&
+      inline_autocompletion_.empty()) {
+    return;
+  }
+  popup_selection_ = no_match;
+  has_temporary_text_ = false;
+  // Pass the current keyword state, so keyword mode is kept.
+  OnPopupDataChanged(/*temporary_text=*/std::u16string(),
+                     /*is_temporary_text=*/false,
+                     /*inline_autocompletion=*/std::u16string(), keyword_,
+                     keyword_placeholder_, keyword_state_,
+                     /*additional_text=*/std::u16string(),
+                     /*new_match=*/AutocompleteMatch());
+}
+
 void OmniboxEditModel::ClearKeyword() {
   if (!is_keyword_selected() || !view_) {
     return;
@@ -1292,6 +1330,38 @@ void OmniboxEditModel::ClearAdditionalText() {
   if (view_) {
     view_->SetAdditionalText(std::u16string());
   }
+}
+
+bool OmniboxEditModel::AcceptAdditionalText() {
+  if (!view_) {
+    return false;
+  }
+
+  // If moving the cursor within the text or accepting inline autocompletion,
+  // then don't also accept additional text.
+  const gfx::Range selection = view_->GetSelectionBounds();
+  if (has_temporary_text_ || !inline_autocompletion_.empty() ||
+      !selection.is_empty() || selection.end() != user_text_.size() ||
+      current_match_.additional_text.empty() ||
+      current_match_.fill_into_edit.empty()) {
+    return false;
+  }
+
+  // Replace the omnibox text with the `fill_into_edit`. That's similar to the
+  // `additional_text`, but it's unelided and consistent with arrowing through
+  // matches.
+  const std::u16string text = current_match_.fill_into_edit;
+  SetUserTextKeepingMatches(text);
+  view_->SetWindowTextAndCaretPos(text, text.size(), /*update_popup=*/false,
+                                  /*notify_text_changed=*/true);
+  return true;
+}
+
+void OmniboxEditModel::SetUserTextKeepingMatches(const std::u16string& text) {
+  // Stop running autocompletion to avoid updating the matches, and don't rerun
+  // it, so the matches don't change.
+  controller_->StopAutocomplete(/*clear_result=*/false);
+  InternalSetUserText(text);
 }
 
 void OmniboxEditModel::OnSetFocus(bool control_down) {
@@ -2386,7 +2456,7 @@ void OmniboxEditModel::SetPopupRichSuggestionBitmap(int result_index,
                                                     const SkBitmap& bitmap) {
   DCHECK(popup_view_);
   rich_suggestion_bitmaps_[result_index] = bitmap;
-  observers_.Notify(&Observer::OnContentsChanged);
+  observers_.Notify(&Observer::OnMatchRichImageUpdated, result_index);
 }
 
 void OmniboxEditModel::SetIconBitmap(const GURL& icon_url,
@@ -3116,11 +3186,18 @@ void OmniboxEditModel::SetFocusState(OmniboxFocusState state,
     return;
   }
 
-  // Update state and notify view if the omnibox caret visibility changed.
+  // Update state and notify view if the omnibox focus or caret visibility
+  // changed.
+  const bool had_focus = has_focus();
   const bool was_caret_visible = is_caret_visible();
   focus_state_ = state;
-  if (is_caret_visible() != was_caret_visible && view_) {
-    view_->ApplyCaretVisibility();
+  if (view_) {
+    if (has_focus() != had_focus) {
+      view_->OnFocusChanged();
+    }
+    if (is_caret_visible() != was_caret_visible) {
+      view_->ApplyCaretVisibility();
+    }
   }
 
   controller_->client()->OnFocusChanged(focus_state_, reason);
@@ -3289,7 +3366,7 @@ void OmniboxEditModel::InitializeQueryContextualizerIfNeeded() {
 
   query_contextualizer_delegate_ =
       std::make_unique<contextual_tasks::DesktopQueryContextualizerDelegate>(
-          std::move(get_session_callback),
+          profile, std::move(get_session_callback),
           std::move(get_viewport_options_callback),
           contextual_tasks::ContextualTasksContextServiceFactory::GetForProfile(
               profile),

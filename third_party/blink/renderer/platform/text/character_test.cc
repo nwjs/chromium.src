@@ -5,6 +5,8 @@
 #include "third_party/blink/renderer/platform/text/character.h"
 
 #include <ubidi_props.h>
+#include <unicode/ucptrie.h>
+#include <unicode/umutablecptrie.h>
 #include <unicode/uniset.h>
 #include <unicode/unistr.h>
 #include <unicode/uscript.h>
@@ -12,8 +14,12 @@
 #include <unicode/utypes.h>
 
 #include <algorithm>
+#include <memory>
 
+#include "base/containers/heap_array.h"
+#include "base/containers/span.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/renderer/platform/text/character_emoji_data.h"
 #include "third_party/blink/renderer/platform/text/character_property_data.h"
 #include "third_party/blink/renderer/platform/text/emoji_segmentation_category.h"
 #include "third_party/blink/renderer/platform/text/emoji_segmentation_category_inline_header.h"
@@ -40,7 +46,6 @@ testing::AssertionResult IsCjkIdeographOrSymbolWithMessage(UChar32 codepoint) {
 // Test Unicode-derived functions work as intended.
 // These functions may need to be adjusted if Unicode changes.
 TEST(CharacterTest, Derived) {
-  StringBuilder builder;
   // Extended_Pictographic codepoints in RGI emoji sequences must be
   // IsCjkIdeographOrSymbol so that the word segmenter enters the emoji code
   // path and keeps multi-codepoint sequences together.
@@ -89,10 +94,9 @@ TEST(CharacterTest, Derived) {
     if (bidi == UCharDirection::U_RIGHT_TO_LEFT ||
         bidi == UCharDirection::U_RIGHT_TO_LEFT_ARABIC ||
         unicode::IsBidiControl(ch)) {
-      builder.Clear();
+      StringBuilder builder;
       builder.Append(ch);
-      const String utf16 = builder.ToString();
-      DCHECK(unicode::MaybeBidiRtl(utf16));
+      DCHECK(unicode::MaybeBidiRtl(builder));
     }
   }
 }
@@ -510,6 +514,35 @@ TEST(CharacterTest, IsBidiControl) {
   EXPECT_FALSE(unicode::IsBidiControl(0x05D0));
 }
 
+TEST(CharacterTest, ContainsUnicodeControlOrFormat) {
+  // Null and empty strings.
+  EXPECT_FALSE(unicode::ContainsUnicodeControlOrFormat(String()));
+  EXPECT_FALSE(unicode::ContainsUnicodeControlOrFormat(g_empty_string));
+  EXPECT_FALSE(unicode::ContainsUnicodeControlOrFormat(""));
+
+  // 8-bit strings without control or format characters.
+  String str8("hello world");
+  ASSERT_TRUE(str8.Is8Bit());
+  EXPECT_FALSE(unicode::ContainsUnicodeControlOrFormat(str8));
+
+  // 8-bit strings with ASCII control characters (Cc) and Latin-1 Soft Hyphen
+  // (Cf, 0xAD).
+  EXPECT_TRUE(unicode::ContainsUnicodeControlOrFormat("hello\nworld"));
+  EXPECT_TRUE(unicode::ContainsUnicodeControlOrFormat("hello\x7Fworld"));
+  EXPECT_TRUE(unicode::ContainsUnicodeControlOrFormat("hello\x85world"));
+  EXPECT_TRUE(unicode::ContainsUnicodeControlOrFormat("hello\xADworld"));
+
+  // 16-bit strings without control or format characters.
+  String str16(u"hello \u3042 \U0002070E");
+  ASSERT_FALSE(str16.Is8Bit());
+  EXPECT_FALSE(unicode::ContainsUnicodeControlOrFormat(str16));
+
+  // 16-bit strings with BMP and supplementary Format characters (Cf).
+  EXPECT_TRUE(unicode::ContainsUnicodeControlOrFormat(u"hello\u200Bworld"));
+  EXPECT_TRUE(unicode::ContainsUnicodeControlOrFormat(u"hello\u202Eworld"));
+  EXPECT_TRUE(unicode::ContainsUnicodeControlOrFormat(u"hello\U000E0001world"));
+}
+
 TEST(CharacterTest, IsNonCharacter) {
   // See http://www.unicode.org/faq/private_use.html#nonchar4
   EXPECT_FALSE(unicode::IsNonCharacter(0xFDD0 - 1));
@@ -587,11 +620,8 @@ TEST(CharacterTest, IsVerticalMathCharacter) {
     } else if (test_char == uchar::kArabicMathematicalOperatorHahWithDal) {
       EXPECT_FALSE(unicode::IsVerticalMathCharacter(test_char));
     } else {
-      bool in_vertical = !std::binary_search(
-          stretchy_operator_with_inline_axis,
-          UNSAFE_TODO(stretchy_operator_with_inline_axis +
-                      std::size(stretchy_operator_with_inline_axis)),
-          test_char);
+      bool in_vertical = !std::ranges::binary_search(
+          stretchy_operator_with_inline_axis, test_char);
       EXPECT_TRUE(unicode::IsVerticalMathCharacter(test_char) == in_vertical);
     }
   }
@@ -893,6 +923,83 @@ static struct CanReceiveTextEmphasisTestData {
     {uchar::kFullwidthAmpersand, true},
     {uchar::kFullwidthCommercialAt, true},
 };
+
+// `HasLikelyScript` picks a fallback-hint character inside a shaping
+// cluster. A code point whose ICU script is `USCRIPT_UNKNOWN` (here
+// U+FE1A in the Vertical Forms block, unassigned in the Unicode version
+// ICU ships with) has no font coverage, so letting it win the hint
+// pulls its cluster neighbours into a font that has no glyphs for them.
+// crbug.com/583357775.
+TEST(CharacterTest, HasLikelyScriptIgnoresUnknownScript) {
+  EXPECT_FALSE(HasLikelyScript(0xFE1A));
+  EXPECT_TRUE(HasLikelyScript('A'));
+  EXPECT_FALSE(HasLikelyScript(' '));
+}
+
+TEST(CharacterTest, EmojiData) {
+  static_assert(ParseUnicodeVersion("17.0") ==
+                std::array<uint8_t, 4>{17, 0, 0, 0});
+  static_assert(ParseUnicodeVersion("15.1") ==
+                std::array<uint8_t, 4>{15, 1, 0, 0});
+  static_assert(ParseUnicodeVersion("18.0") > ParseUnicodeVersion("17.0"));
+
+  constexpr UChar32 kSize = uchar::kMaxCodepoint + 1;
+  auto values = base::HeapArray<uint8_t>::WithSize(kSize);
+  auto set_bit = [&](base::span<const UChar32> ranges,
+                     base::span<const UChar32> singles, uint8_t bit) {
+    ASSERT_EQ(ranges.size() % 2, 0u);
+    for (size_t i = 0; i < ranges.size(); i += 2) {
+      ASSERT_LE(ranges[i], ranges[i + 1]);
+      ASSERT_LE(ranges[i + 1], uchar::kMaxCodepoint);
+      for (UChar32 c = ranges[i]; c <= ranges[i + 1]; ++c) {
+        values[c] |= bit;
+      }
+    }
+    for (UChar32 c : singles) {
+      ASSERT_LE(c, uchar::kMaxCodepoint);
+      values[c] |= bit;
+    }
+  };
+  set_bit(kIsEmojiRanges, kIsEmojiArray, kIsEmojiBit);
+  set_bit(kIsEmojiPresentationRanges, kIsEmojiPresentationArray,
+          kIsEmojiPresentationBit);
+  set_bit(kIsEmojiModifierBaseRanges, kIsEmojiModifierBaseArray,
+          kIsEmojiModifierBaseBit);
+
+  UErrorCode error = U_ZERO_ERROR;
+  std::unique_ptr<UMutableCPTrie, decltype(&umutablecptrie_close)> mutable_trie(
+      umutablecptrie_open(0, 0, &error), umutablecptrie_close);
+  ASSERT_EQ(error, U_ZERO_ERROR);
+  for (UChar32 c = 0; c < kSize; ++c) {
+    if (values[c]) {
+      umutablecptrie_set(mutable_trie.get(), c, values[c], &error);
+      ASSERT_EQ(error, U_ZERO_ERROR);
+    }
+  }
+  std::unique_ptr<UCPTrie, decltype(&ucptrie_close)> trie(
+      umutablecptrie_buildImmutable(mutable_trie.get(), UCPTRIE_TYPE_FAST,
+                                    UCPTRIE_VALUE_BITS_8, &error),
+      ucptrie_close);
+  ASSERT_EQ(error, U_ZERO_ERROR);
+
+  constexpr bool kMatchesIcuVersion =
+      kEmojiDataVersion == ParseUnicodeVersion(U_UNICODE_VERSION);
+  if constexpr (kUseBlinkEmojiData || kMatchesIcuVersion) {
+    for (UChar32 ch = 0; ch <= uchar::kMaxCodepoint; ++ch) {
+      const uint8_t bits = static_cast<uint8_t>(ucptrie_get(trie.get(), ch));
+      ASSERT_EQ(static_cast<bool>(bits & kIsEmojiBit), IsEmoji(ch)) << ch;
+      ASSERT_EQ((bits & (kIsEmojiBit | kIsEmojiPresentationBit)) == kIsEmojiBit,
+                IsEmojiTextDefault(ch))
+          << ch;
+      ASSERT_EQ(static_cast<bool>(bits & kIsEmojiPresentationBit),
+                IsEmojiEmojiDefault(ch))
+          << ch;
+      ASSERT_EQ(static_cast<bool>(bits & kIsEmojiModifierBaseBit),
+                IsEmojiModifierBase(ch))
+          << ch;
+    }
+  }
+}
 
 class CanReceiveTextEmphasisTest
     : public testing::Test,

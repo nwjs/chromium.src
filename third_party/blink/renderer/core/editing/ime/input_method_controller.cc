@@ -30,6 +30,8 @@
 #include <tuple>
 
 #include "base/feature_list.h"
+#include "base/no_destructor.h"
+#include "base/numerics/clamped_math.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
 #include "third_party/blink/public/web/web_frame_widget.h"
@@ -207,21 +209,21 @@ int ComputeAutocapitalizeFlags(const Element* element) {
 
   int flags = 0;
 
-  DEFINE_STATIC_LOCAL(const AtomicString, characters,
-                      (AtomicString::FromLiteral<"characters">()));
-  DEFINE_STATIC_LOCAL(const AtomicString, words,
-                      (AtomicString::FromLiteral<"words">()));
-  DEFINE_STATIC_LOCAL(const AtomicString, sentences,
-                      (AtomicString::FromLiteral<"sentences">()));
+  static const base::NoDestructor<AtomicString> characters(
+      AtomicString::FromLiteral<"characters">());
+  static const base::NoDestructor<AtomicString> words(
+      AtomicString::FromLiteral<"words">());
+  static const base::NoDestructor<AtomicString> sentences(
+      AtomicString::FromLiteral<"sentences">());
 
   const AtomicString& autocapitalize = html_element->autocapitalize();
   if (autocapitalize == keywords::kNone) {
     flags |= kWebTextInputFlagAutocapitalizeNone;
-  } else if (autocapitalize == characters) {
+  } else if (autocapitalize == *characters) {
     flags |= kWebTextInputFlagAutocapitalizeCharacters;
-  } else if (autocapitalize == words) {
+  } else if (autocapitalize == *words) {
     flags |= kWebTextInputFlagAutocapitalizeWords;
-  } else if (autocapitalize == sentences) {
+  } else if (autocapitalize == *sentences) {
     flags |= kWebTextInputFlagAutocapitalizeSentences;
   } else if (autocapitalize == g_empty_atom) {
     // https://html.spec.whatwg.org/multipage/interaction.html#autocapitalization
@@ -1436,6 +1438,21 @@ void InputMethodController::ExtendSelectionAndDelete(int before, int after) {
   PlainTextRange selection_offsets(GetSelectionOffsets());
   if (selection_offsets.IsNull())
     return;
+
+  if (RuntimeEnabledFeatures::ExtendSelectionAndDeleteInCodeUnitsEnabled()) {
+    if (before < 0 || after < 0) {
+      return;
+    }
+    const wtf_size_t start = base::ClampSub(selection_offsets.Start(),
+                                            static_cast<wtf_size_t>(before));
+    const wtf_size_t end =
+        base::ClampAdd(selection_offsets.End(), static_cast<wtf_size_t>(after));
+    if (!SetSelectionOffsets(PlainTextRange(start, end))) {
+      return;
+    }
+    std::ignore = DeleteSelectionWithoutAdjustment();
+    return;
+  }
 
   // A common call of before=1 and after=0 will fail if the last character
   // is multi-code-word UTF-16, including both multi-16bit code-points and

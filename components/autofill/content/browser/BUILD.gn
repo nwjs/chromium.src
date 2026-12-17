@@ -20,8 +20,6 @@ static_library("browser") {
     "content_identity_credential_delegate.h",
     "integrators/actor/autofill_annotations_provider_impl.cc",
     "integrators/actor/autofill_annotations_provider_impl.h",
-    "integrators/custom_form_controls/custom_form_control_script_index.cc",
-    "integrators/custom_form_controls/custom_form_control_script_index.h",
     "integrators/custom_form_controls/custom_form_control_script_runner.cc",
     "integrators/custom_form_controls/custom_form_control_script_runner.h",
     "integrators/email_verifier/email_verifier_delegate.cc",
@@ -51,6 +49,7 @@ static_library("browser") {
   ]
   deps = [
     "//base:i18n",
+    "//base/i18n:language_tag",
     "//components/autofill/core/browser/integrators/password_manager",
     "//components/credential_management:browser",
     "//components/page_load_metrics/browser",
@@ -70,7 +69,6 @@ static_library("browser") {
     "//services/device/public/mojom",
     "//services/service_manager/public/cpp",
     "//sql",
-    "//third_party/re2",
     "//ui/base",
     "//ui/display",
     "//ui/gfx",
@@ -96,6 +94,8 @@ source_set("test_support") {
     "content_autofill_driver_factory_test_api.cc",
     "content_autofill_driver_factory_test_api.h",
     "content_autofill_driver_test_api.h",
+    "integrators/custom_form_controls/mock_custom_form_control_agent.cc",
+    "integrators/custom_form_controls/mock_custom_form_control_agent.h",
     "test_autofill_client_injector.cc",
     "test_autofill_client_injector.h",
     "test_autofill_driver_injector.cc",
@@ -119,6 +119,7 @@ source_set("test_support") {
     "//components/credential_management:browser",
     "//content/public/browser",
     "//content/test:test_support",
+    "//testing/gmock",
   ]
 
   deps = [
@@ -135,7 +136,7 @@ source_set("unit_tests") {
     "content_autofill_driver_unittest.cc",
     "content_identity_credential_delegate_unittest.cc",
     "integrators/actor/autofill_annotations_provider_impl_unittest.cc",
-    "integrators/custom_form_controls/custom_form_control_script_index_unittest.cc",
+    "integrators/custom_form_controls/custom_form_control_script_runner_test_api.h",
     "integrators/custom_form_controls/custom_form_control_script_runner_unittest.cc",
     "integrators/email_verifier/email_verifier_delegate_unittest.cc",
     "suggestions/identity_credential_suggestion_generator_unittest.cc",
@@ -145,6 +146,7 @@ source_set("unit_tests") {
     ":browser",
     ":test_support",
     "//base",
+    "//base/i18n:language_tag",
     "//components/autofill/content/common/mojom",
     "//components/autofill/core/browser",
     "//components/autofill/core/browser:test_support",
@@ -157,10 +159,12 @@ source_set("unit_tests") {
     "//content/public/common",
     "//content/test:test_support",
     "//mojo/public/cpp/system",
+    "//mojo/public/cpp/test_support:test_utils",
     "//net:test_support",
     "//services/service_manager/public/cpp",
     "//testing/gmock",
     "//testing/gtest",
+    "//ui/gfx:test_support",
   ]
 }
 
@@ -176,6 +180,7 @@ source_set("browser_tests") {
   deps = [
     ":test_support",
     "//base",
+    "//base/i18n:language_tag",
     "//content/public/browser",
     "//content/test:browsertest_support",
     "//content/test:test_support",

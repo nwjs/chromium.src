@@ -6,6 +6,7 @@ package org.chromium.chrome.browser.tabmodel;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -16,6 +17,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -48,12 +50,20 @@ import org.chromium.chrome.browser.app.tabmodel.AsyncTabParamsManagerSingleton;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestrator;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestratorFactory;
+import org.chromium.chrome.browser.price_tracking.PriceTrackingFeatures;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabDelegateFactory;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabState;
+import org.chromium.chrome.browser.tab.TabStateAttributes;
+import org.chromium.chrome.browser.tab.TabStateAttributes.DirtinessState;
+import org.chromium.chrome.browser.tab.TabStateAttributesRegistry;
+import org.chromium.chrome.browser.tab.TabTestUtils;
+import org.chromium.chrome.browser.tab.WebContentsState;
+import org.chromium.content_public.browser.AdditionalNavigationParams;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.base.WindowAndroid;
@@ -101,11 +111,13 @@ public class ChromeTabCreatorJUnitTest {
     @Test
     public void testCreateNewTab_NullTabModel() {
         // mTabModel is null by default.
+        LoadUrlParams loadUrlParams = new LoadUrlParams("about:blank");
+        AdditionalNavigationParams additionalParams = mock(AdditionalNavigationParams.class);
+        loadUrlParams.setAdditionalNavigationParams(additionalParams);
         assertNull(
                 mTabCreator.createNewTab(
-                        new LoadUrlParams("about:blank"),
-                        TabLaunchType.FROM_CHROME_UI,
-                        /* parent= */ null));
+                        loadUrlParams, TabLaunchType.FROM_CHROME_UI, /* parent= */ null));
+        verify(additionalParams).destroy();
     }
 
     @Test
@@ -113,11 +125,13 @@ public class ChromeTabCreatorJUnitTest {
         mTabCreator.setTabModel(new StubTabModel(/* isIncognito= */ true, /* profile= */ null));
         mTabCreator.setTabModelOrderController(mock(TabModelOrderController.class));
 
+        LoadUrlParams loadUrlParams = new LoadUrlParams("about:blank");
+        AdditionalNavigationParams additionalParams = mock(AdditionalNavigationParams.class);
+        loadUrlParams.setAdditionalNavigationParams(additionalParams);
         assertNull(
                 mTabCreator.createNewTab(
-                        new LoadUrlParams("about:blank"),
-                        TabLaunchType.FROM_CHROME_UI,
-                        /* parent= */ null));
+                        loadUrlParams, TabLaunchType.FROM_CHROME_UI, /* parent= */ null));
+        verify(additionalParams).destroy();
     }
 
     @Test
@@ -142,7 +156,10 @@ public class ChromeTabCreatorJUnitTest {
 
         assertNull(
                 mTabCreator.createFrozenTab(
-                        new TabState(), /* id= */ 1, TabModel.INVALID_TAB_INDEX));
+                        new TabState(),
+                        /* id= */ 1,
+                        TabModel.INVALID_TAB_INDEX,
+                        TabLaunchType.FROM_RESTORE));
     }
 
     @Test
@@ -306,7 +323,12 @@ public class ChromeTabCreatorJUnitTest {
 
         boolean[] finalizeRan = new boolean[1];
         TabReparentingParams params =
-                new TabReparentingParams(mockTab, () -> finalizeRan[0] = true);
+                new TabReparentingParams(
+                        mockTab,
+                        /* sourceSelector= */ null,
+                        /* shouldReload= */ false,
+                        () -> finalizeRan[0] = true,
+                        /* recreationToken= */ AsyncTabParams.NO_RECREATION_TOKEN);
         AsyncTabParamsManagerSingleton.getInstance().add(tabId, params);
 
         doAnswer(
@@ -323,12 +345,88 @@ public class ChromeTabCreatorJUnitTest {
                 .when(tabModel)
                 .addTab(any(Tab.class), anyInt(), anyInt(), anyInt());
 
-        tabCreator.createFrozenTab(/* state= */ null, tabId, /* index= */ 0);
+        tabCreator.createFrozenTab(
+                /* state= */ null, tabId, /* index= */ 0, TabLaunchType.FROM_RESTORE);
 
         assertFalse(
                 "AsyncTabParams must be removed after createFrozenTab",
                 AsyncTabParamsManagerSingleton.getInstance().hasParamsForTabId(tabId));
         verify(tabModel).addTab(eq(mockTab), eq(0), eq(TabLaunchType.FROM_RESTORE), anyInt());
+    }
+
+    @Test
+    public void testCreateFrozenTab_ReparentingReloadsOnlyWhenRequestedOrFileScheme() {
+        mTabCreator.setTabModel(mTabModel);
+        mTabCreator.setTabModelOrderController(mock(TabModelOrderController.class));
+
+        Tab unloadedTab =
+                createReparentedFrozenTab(
+                        /* tabId= */ 101,
+                        PRIMARY_URL,
+                        /* shouldReload= */ false,
+                        /* needsReload= */ true,
+                        /* index= */ 0);
+        verify(unloadedTab, never()).reload();
+        verify(unloadedTab, never()).reloadIgnoringCache();
+
+        Tab reloadingTab =
+                createReparentedFrozenTab(
+                        /* tabId= */ 102,
+                        PRIMARY_URL,
+                        /* shouldReload= */ true,
+                        /* needsReload= */ false,
+                        /* index= */ 1);
+        verify(reloadingTab).reload();
+        verify(reloadingTab, never()).reloadIgnoringCache();
+
+        Tab fileTab =
+                createReparentedFrozenTab(
+                        /* tabId= */ 103,
+                        "file:///sdcard/photo.jpg",
+                        /* shouldReload= */ false,
+                        /* needsReload= */ false,
+                        /* index= */ 2);
+        verify(fileTab).reloadIgnoringCache();
+        verify(fileTab, never()).reload();
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.LOAD_ALL_TABS_AT_STARTUP)
+    public void testCreateFrozenTab_FromUndoClosure() {
+        PriceTrackingFeatures.setIsSignedInAndSyncEnabledForTesting(
+                /* isSignedInAndSyncEnabled= */ false);
+        PriceTrackingFeatures.setPriceAnnotationsEnabledForTesting(/* enabled= */ false);
+        TabTestUtils.mockTabJni();
+
+        TabModelOrderController orderController = mock(TabModelOrderController.class);
+        mTabCreator.setTabModel(mTabModel);
+        mTabCreator.setTabModelOrderController(orderController);
+
+        TabState tabState = new TabState();
+        WebContentsState contentsState = mock(WebContentsState.class);
+        when(contentsState.getVirtualUrlFromState()).thenReturn(PRIMARY_URL);
+        when(contentsState.getDisplayTitleFromState()).thenReturn("Title");
+        tabState.contentsState = contentsState;
+
+        Tab tab =
+                mTabCreator.createFrozenTab(
+                        tabState, /* id= */ 1, /* index= */ 0, TabLaunchType.FROM_UNDO_CLOSURE);
+
+        assertNotNull(tab);
+        assertEquals(TabLaunchType.FROM_UNDO_CLOSURE, tab.getLaunchType());
+        TabStateAttributes attributes =
+                TabStateAttributesRegistry.getAttributesFor(tab, TabPersistentStoreImpl.class);
+        assertNotNull(attributes);
+        assertEquals(DirtinessState.DIRTY, attributes.getDirtinessState());
+        verify(orderController)
+                .willOpenInForeground(
+                        TabLaunchType.FROM_UNDO_CLOSURE, /* isNewTabIncognitoBranded= */ false);
+        verify(mTabModel)
+                .addTab(
+                        tab,
+                        /* index= */ 0,
+                        TabLaunchType.FROM_UNDO_CLOSURE,
+                        TabCreationState.FROZEN_ON_RESTORE);
     }
 
     @Test
@@ -338,20 +436,18 @@ public class ChromeTabCreatorJUnitTest {
 
         Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         RedirectTabCreator redirectTabCreator =
-                new RedirectTabCreator(
-                        activity,
-                        mock(WindowAndroid.class),
-                        () -> mock(TabDelegateFactory.class),
-                        new OneshotSupplierImpl<>(),
-                        /* incognito= */ true,
-                        AsyncTabParamsManagerSingleton.getInstance(),
-                        SupplierUtils.ofNull(),
-                        SupplierUtils.ofNull());
+                createRedirectTabCreator(activity, /* incognito= */ true);
         redirectTabCreator.setTabModel(mock(TabModel.class));
 
         int tabId = 321;
         Tab mockTab = mock(Tab.class);
-        TabReparentingParams params = new TabReparentingParams(mockTab, null);
+        TabReparentingParams params =
+                new TabReparentingParams(
+                        mockTab,
+                        /* sourceSelector= */ null,
+                        /* shouldReload= */ false,
+                        /* finalizeCallback= */ null,
+                        /* recreationToken= */ AsyncTabParams.NO_RECREATION_TOKEN);
         AsyncTabParamsManagerSingleton.getInstance().add(tabId, params);
 
         Intent intent = new Intent();
@@ -367,6 +463,124 @@ public class ChromeTabCreatorJUnitTest {
                 "AsyncTabParams must be removed after RedirectTabCreator.createNewTab",
                 AsyncTabParamsManagerSingleton.getInstance().hasParamsForTabId(tabId));
         verify(mockTab).destroy();
+    }
+
+    @Test
+    public void testRedirectTabCreator_PreservesAdditionalNavigationParamsAcrossDestroy() {
+        MultiInstanceOrchestrator orchestrator = mock(MultiInstanceOrchestrator.class);
+        MultiInstanceOrchestratorFactory.setInstanceForTesting(orchestrator);
+
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        RedirectTabCreator redirectTabCreator =
+                createRedirectTabCreator(activity, /* incognito= */ true);
+
+        int tabId = 322;
+        LoadUrlParams loadUrlParams = new LoadUrlParams("https://example.com");
+        AdditionalNavigationParams additionalParams = mock(AdditionalNavigationParams.class);
+        loadUrlParams.setAdditionalNavigationParams(additionalParams);
+        AsyncTabCreationParams asyncParams = new AsyncTabCreationParams(loadUrlParams);
+        AsyncTabParamsManagerSingleton.getInstance().add(tabId, asyncParams);
+
+        Intent intent = new Intent();
+        IntentHandler.setTabId(intent, tabId);
+
+        redirectTabCreator.createNewTabs(
+                loadUrlParams,
+                /* additionalUrls= */ null,
+                TabLaunchType.FROM_CHROME_UI,
+                /* parent= */ null,
+                /* openInTabGroup= */ false,
+                intent);
+
+        assertFalse(
+                "AsyncTabParams must be removed after RedirectTabCreator.createNewTabs",
+                AsyncTabParamsManagerSingleton.getInstance().hasParamsForTabId(tabId));
+        verify(additionalParams, never()).destroy();
+        assertEquals(additionalParams, loadUrlParams.getAdditionalNavigationParams());
+        verify(orchestrator)
+                .openUrlsInOtherWindow(
+                        eq(activity),
+                        eq(loadUrlParams),
+                        isNull(),
+                        eq(Tab.INVALID_TAB_ID),
+                        eq(false),
+                        eq(true),
+                        eq(false));
+    }
+
+    @Test
+    public void testAsyncTabCreationParams_DestroyDestroysAdditionalNavigationParams() {
+        LoadUrlParams destroyLoadUrlParams = new LoadUrlParams("https://example.com");
+        AdditionalNavigationParams destroyAdditionalParams = mock(AdditionalNavigationParams.class);
+        destroyLoadUrlParams.setAdditionalNavigationParams(destroyAdditionalParams);
+        WebContents destroyWebContents = mock(WebContents.class);
+        AsyncTabCreationParams destroyParams =
+                new AsyncTabCreationParams(destroyLoadUrlParams, destroyWebContents);
+
+        destroyParams.destroy();
+
+        verify(destroyAdditionalParams).destroy();
+        verify(destroyWebContents).destroy();
+        assertNull(destroyLoadUrlParams.getAdditionalNavigationParams());
+
+        LoadUrlParams preservedLoadUrlParams = new LoadUrlParams("https://example.com");
+        AdditionalNavigationParams preservedAdditionalParams =
+                mock(AdditionalNavigationParams.class);
+        preservedLoadUrlParams.setAdditionalNavigationParams(preservedAdditionalParams);
+        WebContents preservedWebContents = mock(WebContents.class);
+        AsyncTabCreationParams preservedParams =
+                new AsyncTabCreationParams(preservedLoadUrlParams, preservedWebContents);
+
+        preservedParams.destroyPreservingLoadUrlParams();
+
+        verify(preservedAdditionalParams, never()).destroy();
+        verify(preservedWebContents).destroy();
+        assertEquals(
+                preservedAdditionalParams, preservedLoadUrlParams.getAdditionalNavigationParams());
+    }
+
+    @Test
+    public void testRedirectTabCreator_CreateFrozenTabReturnsNullAndDestroysAsyncParams() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        RedirectTabCreator redirectTabCreator =
+                createRedirectTabCreator(activity, /* incognito= */ false);
+        TabModel tabModel = mock(TabModel.class);
+        TabModelOrderController orderController = mock(TabModelOrderController.class);
+        redirectTabCreator.setTabModel(tabModel);
+        redirectTabCreator.setTabModelOrderController(orderController);
+
+        int tabId = 654;
+        Tab mockTab = mock(Tab.class);
+        TabReparentingParams params =
+                new TabReparentingParams(
+                        mockTab,
+                        /* sourceSelector= */ null,
+                        /* shouldReload= */ false,
+                        /* finalizeCallback= */ null,
+                        /* recreationToken= */ AsyncTabParams.NO_RECREATION_TOKEN);
+        AsyncTabParamsManagerSingleton.getInstance().add(tabId, params);
+
+        assertNull(
+                redirectTabCreator.createFrozenTab(
+                        /* state= */ null, tabId, /* index= */ 0, TabLaunchType.FROM_RESTORE));
+
+        assertFalse(
+                "AsyncTabParams must be removed after RedirectTabCreator.createFrozenTab",
+                AsyncTabParamsManagerSingleton.getInstance().hasParamsForTabId(tabId));
+        verify(mockTab).destroy();
+        verify(tabModel, never()).addTab(any(Tab.class), anyInt(), anyInt(), anyInt());
+    }
+
+    private RedirectTabCreator createRedirectTabCreator(Activity activity, boolean incognito) {
+        return new RedirectTabCreator(
+                activity,
+                mock(WindowAndroid.class),
+                () -> mock(TabDelegateFactory.class),
+                new OneshotSupplierImpl<>(),
+                incognito,
+                AsyncTabParamsManagerSingleton.getInstance(),
+                SupplierUtils.ofNull(),
+                SupplierUtils.ofNull());
     }
 
     private ChromeTabCreator createTabCreator(Activity activity, boolean incognito) {
@@ -413,7 +627,13 @@ public class ChromeTabCreatorJUnitTest {
         when(mockTab.getUrl()).thenReturn(GURL.emptyGURL());
         when(mockTab.getUserDataHost()).thenReturn(new UserDataHost());
 
-        TabReparentingParams params = new TabReparentingParams(mockTab, null);
+        TabReparentingParams params =
+                new TabReparentingParams(
+                        mockTab,
+                        /* sourceSelector= */ null,
+                        /* shouldReload= */ false,
+                        /* finalizeCallback= */ null,
+                        /* recreationToken= */ AsyncTabParams.NO_RECREATION_TOKEN);
         AsyncTabParamsManagerSingleton.getInstance().add(tabId, params);
 
         Intent intent = new Intent();
@@ -441,5 +661,37 @@ public class ChromeTabCreatorJUnitTest {
                 AsyncTabParamsManagerSingleton.getInstance().hasParamsForTabId(tabId));
         verify(tabModel)
                 .addTab(eq(mockTab), anyInt(), eq(TabLaunchType.FROM_REPARENTING), anyInt());
+    }
+
+    private Tab createReparentedFrozenTab(
+            int tabId, String url, boolean shouldReload, boolean needsReload, int index) {
+        Tab tab = mock(Tab.class);
+        when(tab.isIncognito()).thenReturn(false);
+        when(tab.getUrl()).thenReturn(new GURL(url));
+        if (needsReload) {
+            when(tab.needsReload()).thenReturn(true);
+        }
+        when(tab.getUserDataHost()).thenReturn(new UserDataHost());
+        AsyncTabParamsManagerSingleton.getInstance()
+                .add(
+                        tabId,
+                        new TabReparentingParams(
+                                tab,
+                                /* sourceSelector= */ null,
+                                shouldReload,
+                                /* finalizeCallback= */ null,
+                                /* recreationToken= */ AsyncTabParams.NO_RECREATION_TOKEN));
+
+        assertEquals(
+                tab,
+                mTabCreator.createFrozenTab(
+                        new TabState(), tabId, index, TabLaunchType.FROM_RESTORE));
+        verify(mTabModel)
+                .addTab(
+                        tab,
+                        index,
+                        TabLaunchType.FROM_RESTORE,
+                        TabCreationState.LIVE_IN_BACKGROUND);
+        return tab;
     }
 }

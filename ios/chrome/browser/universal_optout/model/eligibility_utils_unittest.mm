@@ -18,6 +18,7 @@
 #import "components/universal_optout/universal_optout_service.h"
 #import "components/variations/service/test_variations_service.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
+#import "ios/chrome/browser/shared/model/profile/test/testing_factories.h"
 #import "ios/chrome/browser/shared/public/features/system_flags.h"
 #import "ios/chrome/browser/universal_optout/model/universal_optout_service_factory.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
@@ -74,11 +75,11 @@ class UniversalOptOutEligibilityUtilsTest : public PlatformTest {
 
   std::unique_ptr<KeyedService> CreateOptOutServiceForProfile(
       bool eligible,
-      ProfileIOS* profile) {
+      ProfileIOS& profile) {
     auto service = std::make_unique<UniversalOptOutService>(
-        *profile->GetPrefs(), *variations_service_,
+        *profile.GetPrefs(), *variations_service_,
         *identity_test_env_.identity_manager(), test_clock_);
-    profile->GetPrefs()->SetBoolean(prefs::kUniversalOptOutEligible, eligible);
+    profile.GetPrefs()->SetBoolean(prefs::kUniversalOptOutEligible, eligible);
     return service;
   }
 
@@ -86,7 +87,7 @@ class UniversalOptOutEligibilityUtilsTest : public PlatformTest {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         UniversalOptOutServiceFactory::GetInstance(),
-        base::BindRepeating(
+        base::BindOnce(
             &UniversalOptOutEligibilityUtilsTest::CreateOptOutServiceForProfile,
             base::Unretained(this), eligible));
     return std::move(builder).Build();
@@ -250,12 +251,8 @@ TEST_F(UniversalOptOutEligibilityUtilsTest,
        TestGPCExtensionEnabledWithNullService) {
   EnableAllFeatures();
   TestProfileIOS::Builder builder;
-  builder.AddTestingFactory(
-      UniversalOptOutServiceFactory::GetInstance(),
-      base::BindRepeating(
-          [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
-            return nullptr;
-          }));
+  builder.AddTestingFactory(UniversalOptOutServiceFactory::GetInstance(),
+                            KeyedServiceTestingFactoryIOS{});
   std::unique_ptr<TestProfileIOS> profile = std::move(builder).Build();
   EXPECT_FALSE(IsGPCExtensionEnabled(profile.get()));
 }

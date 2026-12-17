@@ -49,6 +49,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #endif
 
+class GURL;
 class Profile;
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -73,6 +74,7 @@ class BackoffEntry;
 }  // namespace net
 
 namespace optimization_guide {
+class ModelBrokerClient;
 class ModelQualityLogEntry;
 class RemoteModelExecutor;
 struct OptimizationGuideModelExecutionResult;
@@ -93,8 +95,9 @@ class TabGroupSyncService;
 
 namespace context_hub {
 
-class TabGroupStore;
 class ContextHubBackend;
+class ImageCaptionJob;
+class TabGroupStore;
 struct FetchedChatImage;
 
 class ContextHubService : public KeyedService,
@@ -126,14 +129,17 @@ class ContextHubService : public KeyedService,
     virtual void OnMemoryBankEntriesDeleted(const std::vector<int64_t>& ids) {}
     // Called with the effective Auto Tab Groups preferences (the stored
     // document, or the defaults when nothing is stored) whenever they change.
+    // `source` says what changed them.
     virtual void OnAutoTabGroupsPreferencesChanged(
-        const std::string& effective_text) {}
+        const std::string& effective_text,
+        browser::context_hub::mojom::PreferencesChangeSource source) {}
   };
 
   // Hard cap, in UTF-8 bytes, on the Auto Tab Groups preferences document kept
-  // in the browser process. Deliberately a constant rather than a feature
-  // param: the server enforces the same bound.
-  static constexpr size_t kMaxAutoTabGroupsPreferencesLength = 4000;
+  // in the browser process. Defined in `context_hub.mojom` so the IPC bound
+  // and WebUI share the single compile-time constant.
+  static constexpr size_t kMaxAutoTabGroupsPreferencesLength =
+      browser::context_hub::mojom::kMaxAutoTabGroupsPreferencesLength;
 
   ContextHubService(
       Profile* profile,
@@ -149,7 +155,9 @@ class ContextHubService : public KeyedService,
       std::unique_ptr<MemoryBank> memory_bank,
       std::unique_ptr<TabGroupStore> tab_group_store,
       std::unique_ptr<ContextHubBackend> context_hub_backend,
-      std::unique_ptr<AutoTodosStore> auto_todos_store);
+      std::unique_ptr<AutoTodosStore> auto_todos_store,
+      std::unique_ptr<optimization_guide::ModelBrokerClient>
+          model_broker_client);
 
   ContextHubService(const ContextHubService&) = delete;
   ContextHubService& operator=(const ContextHubService&) = delete;
@@ -289,6 +297,14 @@ class ContextHubService : public KeyedService,
   // Clears all tab group chat history turns from the LRU cache.
   void ClearTabGroupChatHistory();
 
+  // Must be called when the user clicks "Create groups", by whichever path
+  // performs the confirmation. When `groups_created` is true (at least one
+  // group was actually created) and the conversation contains a user turn,
+  // hands the chat history to preference refinement (one model call, best
+  // effort), then clears the session's chat history and deletes all unconfirmed
+  // tab group suggestions, running `done` upon completion.
+  void FinishTabGroupSession(bool groups_created, base::OnceClosure done);
+
   // Auto Tab Groups preferences: a short markdown document, written by the
   // user or distilled by the model, that shapes grouping decisions. The
   // built-in defaults are never persisted: a stored document always wins over
@@ -361,6 +377,10 @@ class ContextHubService : public KeyedService,
   // Returns all unique collections from the memory bank.
   void GetAllMemoryBankCollections(
       MemoryBank::GetStringsCallback callback) const;
+  // Returns memory bank entries semantically related to `query`, ordered by
+  // descending relevance and capped at `features::kMaxMemoryBankSearchResults`.
+  void SearchMemoryBankEntries(std::string query,
+                               MemoryBank::GetEntriesCallback callback);
 
   using GetTabGroupsCallback =
       base::OnceCallback<void(std::vector<TabGroupEntry>)>;
@@ -422,12 +442,24 @@ class ContextHubService : public KeyedService,
   }
 
  private:
+  // Implements `SetAutoTabGroupsPreferences()` (`kUser`) and the refinement
+  // write path (`kRefinement`); reports `source` to observers.
+  bool StoreAutoTabGroupsPreferences(
+      std::string_view text,
+      browser::context_hub::mojom::PreferencesChangeSource source);
+
   // Attempts to generate 1P AutoTodos if eligible and not already in flight.
   void MaybeTriggerFirstPartyAutoTodosGeneration();
 
   // Triggered periodically by `first_party_auto_todos_timer_` to generate 1P
   // AutoTodos.
   void OnFirstPartyAutoTodosTimerTriggered();
+
+  // Builds the search URL for a Search History `query` using the profile's
+  // default search provider. Returns an empty GURL when the default search
+  // provider is not Google (or is unavailable), in which case the reference
+  // should not be surfaced.
+  GURL BuildGoogleSearchUrl(std::string_view query) const;
 
   // Adds a TabGroupEntry to TabGroupSyncService and returns its SavedTabGroup
   // GUID if successful, or std::nullopt if conversion failed.
@@ -467,11 +499,37 @@ class ContextHubService : public KeyedService,
       int64_t id,
       std::vector<MemoryBankEntry> entries);
 
+  // Enqueues an on-device visual captioning job for `entry` (replacing any
+  // queued or running job for the entry) and starts the queue if idle. Returns
+  // false if image captioning is disabled or unavailable for `entry`.
+  bool MaybeEnqueueImageCaptionJob(const MemoryBankEntry& entry);
+
+  // Starts the next queued image captioning job if none is currently running.
+  // Jobs run one at a time since the on-device model handles one request at a
+  // time and each caption can take several seconds on CPU-only devices.
+  void MaybeStartNextImageCaptionJob();
+
+  // Handles the async response when an on-device visual caption is generated
+  // (or falls back to an empty string) for an image `entry`.
+  void OnImageCaptionGenerated(MemoryBankEntry entry, std::string caption);
+
+  // Starts a passage embedding computation job for `entry_id` with `passages`.
+  void StartMemoryBankEmbeddingJob(int64_t entry_id,
+                                   std::vector<std::string> passages);
+
   // Handles the async response from the embedder for `entry_id`.
   void OnMemoryBankEmbeddingsComputed(
       int64_t entry_id,
       std::vector<std::string> passages,
       std::vector<passage_embeddings::Embedding> embeddings,
+      uint64_t job_id,
+      passage_embeddings::ComputeEmbeddingsStatus status);
+
+  // Handles the embedder's response for a `SearchMemoryBankEntries()` query.
+  void OnMemoryBankQueryEmbeddingComputed(
+      MemoryBank::GetEntriesCallback callback,
+      std::vector<std::string> query_passages,
+      std::vector<passage_embeddings::Embedding> query_embeddings,
       uint64_t job_id,
       passage_embeddings::ComputeEmbeddingsStatus status);
 
@@ -509,6 +567,22 @@ class ContextHubService : public KeyedService,
   void GenerateTabGroups(std::vector<TabData> tabs,
                          const std::string& user_command,
                          GroupTabsCallback callback);
+
+  // Asks the model to distill durable preferences from `history`, the chat
+  // history of one completed session (the user has just created the groups).
+  // At most one refinement is in flight at a time; a second request while one
+  // is pending is dropped.
+  void RefineAutoTabGroupsPreferences(
+      std::vector<optimization_guide::proto::ChatHistoryTurn> history);
+
+  // Handles the refinement result. `generation` is the value of
+  // `auto_tab_groups_preferences_generation_` when the request was sent; a
+  // result computed against an older document than the one the user has since
+  // saved or reset is discarded. Errors are dropped silently (no retries).
+  void HandleAutoTabGroupsPreferenceRefinementResult(
+      uint64_t generation,
+      optimization_guide::OptimizationGuideModelExecutionResult result,
+      std::unique_ptr<optimization_guide::ModelQualityLogEntry> log_entry);
 
   // Handles the async response when all auto todos are fetched to populate
   // existing first party todos in the CMS request.
@@ -597,8 +671,9 @@ class ContextHubService : public KeyedService,
   // passage embedder is unavailable.
   const raw_ptr<passage_embeddings::Embedder> embedder_;
 
-  // Metadata of the embeddings model. Invalid until the model is available.
-  passage_embeddings::EmbedderMetadata embedder_metadata_{0, 0};
+  // Metadata of the embeddings model. `std::nullopt` until the model is
+  // available.
+  std::optional<passage_embeddings::EmbedderMetadata> embedder_metadata_;
 
   // Indicates if a First Party Auto Todos generation request is in flight.
   // Remains true while waiting for exponential backoff retries via
@@ -641,6 +716,13 @@ class ContextHubService : public KeyedService,
                  optimization_guide::proto::ChatHistoryTurn>
       tab_group_chat_history_cache_;
 
+  // Incremented on every committed user save or reset so that a refinement
+  // result computed against an older document can be discarded.
+  uint64_t auto_tab_groups_preferences_generation_ = 0;
+
+  // True while a `PREFERENCE_REFINEMENT` request is pending.
+  bool auto_tab_groups_preference_refinement_in_flight_ = false;
+
   using MemoryBankChatHistoryTurnId =
       base::IdType64<class MemoryBankChatHistoryTurnIdTag>;
   MemoryBankChatHistoryTurnId::Generator
@@ -670,11 +752,30 @@ class ContextHubService : public KeyedService,
   base::ScopedObservation<MemoryBank, MemoryBank::Observer>
       memory_bank_observation_{this};
 
+  // Fetches saved images for Memory Bank Chat and visual caption generation.
+  std::unique_ptr<image_fetcher::ImageFetcher> image_fetcher_;
+
+  // Client for on-device multimodal model execution used to caption image
+  // memory bank entries before embedding. May be null if unavailable.
+  std::unique_ptr<optimization_guide::ModelBrokerClient> model_broker_client_;
+
+  // In-flight image captioning jobs keyed by memory bank entry ID. Declared
+  // after `image_fetcher_` and `model_broker_client_` because each job holds
+  // references to them.
+  base::flat_map<int64_t, std::unique_ptr<ImageCaptionJob>>
+      memory_bank_image_caption_jobs_;
+
   // In-flight embedding jobs keyed by memory bank entry ID. Destroying a job
   // cancels it if it has not started yet. Declared after
   // `context_hub_backend_` since completed jobs write to it.
   base::flat_map<int64_t, passage_embeddings::Embedder::Job>
       memory_bank_embedding_jobs_;
+
+  // In-flight embedding job for the most recent `SearchMemoryBankEntries()`
+  // query. Replacing it cancels the previous query's job if it has not started
+  // yet.
+  std::optional<passage_embeddings::Embedder::Job>
+      memory_bank_query_embedding_job_;
 
   // Reference counts of in-flight `GetMemoryBankEntriesByIds()` lookups
   // triggered by `OnMemoryBankEntryUpdated()`, keyed by entry ID. Erased when
@@ -682,7 +783,8 @@ class ContextHubService : public KeyedService,
   // changes.
   base::flat_map<int64_t, int> memory_bank_pending_annotation_update_ids_;
 
-  // Declared after `context_hub_backend_`, `memory_bank_embedding_jobs_`, and
+  // Declared after `context_hub_backend_`, `memory_bank_image_caption_jobs_`,
+  // `memory_bank_embedding_jobs_`, and
   // `memory_bank_pending_annotation_update_ids_` because the provider may
   // notify synchronously when observed.
   base::ScopedObservation<passage_embeddings::EmbedderMetadataProvider,
@@ -692,8 +794,6 @@ class ContextHubService : public KeyedService,
   std::unique_ptr<TabGroupStore> tab_group_store_;
 
   std::unique_ptr<AutoTodosStore> auto_todos_store_;
-
-  std::unique_ptr<image_fetcher::ImageFetcher> image_fetcher_;
 
   // Metadata for the most recent First Party Auto Todos generation during the
   // current browser session.

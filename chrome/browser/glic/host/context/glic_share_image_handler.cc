@@ -5,6 +5,7 @@
 #include "chrome/browser/glic/host/context/glic_share_image_handler.h"
 
 #include "base/feature_list.h"
+#include "base/metrics/histogram_functions.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/enterprise/data_protection/data_protection_clipboard_utils.h"
@@ -94,13 +95,13 @@ void GlicShareImageHandler::ShareContextImage(
     content::RenderFrameHost* render_frame_host,
     const GURL& src_url) {
   if (!tab) {
-    service_->metrics()->OnShareImageComplete(ShareImageResult::kFailedNoTab);
+    RecordShareImageComplete(ShareImageResult::kFailedNoTab);
     return;
   }
 
   if (!render_frame_host) {
     MaybeShowErrorToast(tab);
-    service_->metrics()->OnShareImageComplete(ShareImageResult::kFailedNoFrame);
+    RecordShareImageComplete(ShareImageResult::kFailedNoFrame);
     return;
   }
 
@@ -111,7 +112,7 @@ void GlicShareImageHandler::ShareContextImage(
 
   Reset();
   is_share_in_progress_ = true;
-  service_->metrics()->OnShareImageStarted();
+  share_image_start_time_ = base::TimeTicks::Now();
 
   tab_handle_ = tab->GetHandle();
   src_url_ = src_url;
@@ -231,7 +232,8 @@ void GlicShareImageHandler::OnReceivedImage(
       &GlicShareImageHandler::OnInvokeError, weak_ptr_factory_.GetWeakPtr());
   invoke_options.on_success = base::BindOnce(
       &GlicShareImageHandler::OnInvokeSuccess, weak_ptr_factory_.GetWeakPtr());
-  current_invocation_instance_ = service_->Invoke(std::move(invoke_options));
+  current_invocation_instance_ =
+      service_->Invoke(std::move(invoke_options)).instance();
   StopObservingNavigation();
 }
 
@@ -306,6 +308,7 @@ void GlicShareImageHandler::OnInvokeError(GlicInvokeError error) {
       ShareComplete(ShareImageResult::kFailedLostInstance);
       break;
     case GlicInvokeError::kPanelClosed:
+    case GlicInvokeError::kLockedFullscreen:
       ShareComplete(ShareImageResult::kFailedCancelled);
       break;
   }
@@ -322,8 +325,22 @@ void GlicShareImageHandler::ShareComplete(ShareImageResult result) {
     // Policy checks already show UI when they fail and don't need a toast.
     MaybeShowErrorToast(tab_handle_.Get());
   }
-  service_->metrics()->OnShareImageComplete(result);
+  RecordShareImageComplete(result);
   Reset();
+}
+
+void GlicShareImageHandler::RecordShareImageComplete(ShareImageResult result) {
+  if (!share_image_start_time_.is_null() &&
+      result == ShareImageResult::kSentImageToClient) {
+    // Justification: Existing unsplit ShareImage histogram moved from
+    // GlicMetrics.
+    base::UmaHistogramMediumTimes(
+        "Glic.TabContext.ShareImageDuration",
+        base::TimeTicks::Now() - share_image_start_time_);
+  }
+  // Justification: Existing unsplit ShareImage histogram moved from
+  // GlicMetrics.
+  base::UmaHistogramEnumeration("Glic.TabContext.ShareImageResult", result);
 }
 
 void GlicShareImageHandler::MaybeShowErrorToast(tabs::TabInterface* tab) {
@@ -456,6 +473,7 @@ void GlicShareImageHandler::Reset() {
   weak_ptr_factory_.InvalidateWeakPtrs();
 
   is_share_in_progress_ = false;
+  share_image_start_time_ = base::TimeTicks();
 }
 
 }  // namespace glic

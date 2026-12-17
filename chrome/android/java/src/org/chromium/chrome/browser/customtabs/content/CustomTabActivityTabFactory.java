@@ -59,6 +59,7 @@ public class CustomTabActivityTabFactory {
     private final CipherFactory mCipherFactory;
 
     private @Nullable CustomTabsTabModelOrchestrator mTabModelOrchestrator;
+    private @Nullable Runnable mReleaseAppTabModelOrchestratorCallback;
     private @ActivityType int mActivityType;
 
     public CustomTabActivityTabFactory(
@@ -101,6 +102,18 @@ public class CustomTabActivityTabFactory {
         return TabDestroyStatus.NO_SHUTDOWN;
     }
 
+    /** Sets the callback invoked to release the activity from its app-scoped orchestrator. */
+    public void setReleaseAppTabModelOrchestratorCallback(@Nullable Runnable callback) {
+        mReleaseAppTabModelOrchestratorCallback = callback;
+    }
+
+    /** Releases the activity from its app-scoped orchestrator, if configured. */
+    public void releaseAppTabModelOrchestrator() {
+        if (mReleaseAppTabModelOrchestratorCallback != null) {
+            mReleaseAppTabModelOrchestratorCallback.run();
+        }
+    }
+
     /** Calls the {@link TabModelOrchestrator} to create TabModels and TabPersistentStore. */
     public void createTabModels() {
         assumeNonNull(mTabModelOrchestrator)
@@ -123,6 +136,11 @@ public class CustomTabActivityTabFactory {
             createTabModels();
         }
         return assertNonNull(orchestrator.getTabModelSelector());
+    }
+
+    /** Returns the {@link TabModelSelector} if it has already been initialized, or null. */
+    public @Nullable TabModelSelectorBase getTabModelSelectorIfInitialized() {
+        return mTabModelOrchestrator != null ? mTabModelOrchestrator.getTabModelSelector() : null;
     }
 
     /** Returns the previously created {@link CustomTabsTabModelOrchestrator}. */

@@ -24,9 +24,11 @@ import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.preferences.Pref;
+import org.chromium.chrome.browser.profiles.ProfileAttributesStorage;
 import org.chromium.components.externalauth.ExternalAuthUtils;
 import org.chromium.components.prefs.PrefChangeRegistrar;
 import org.chromium.components.prefs.PrefService;
@@ -334,25 +336,6 @@ class SigninManagerImpl implements SigninManager, AccountsChangeObserver {
         // started until this one completes (see {@link isOperationInProgress()}).
         mSignInState = signInState;
 
-        if (!SigninFeatureMap.isEnabled(SigninFeatures.SKIP_CHECK_FOR_ACCOUNT_MANAGEMENT_ON_SIGNIN)
-                && !getUserAcceptedAccountManagement()) {
-            isAccountManaged(
-                    mSignInState.mCoreAccountInfo,
-                    (Boolean isAccountManaged) -> {
-                        if (isAccountManaged) {
-                            throw new IllegalStateException(
-                                    "User must accept Account Management before "
-                                            + "signing into a Managed account.");
-                        } else {
-                            signinInternalAfterCheckingManagedState();
-                        }
-                    });
-        } else {
-            signinInternalAfterCheckingManagedState();
-        }
-    }
-
-    private void signinInternalAfterCheckingManagedState() {
         // Retrieve the primary account and use it to seed and reload all accounts.
         if (!mAccountManagerFacade.getAccounts().isFulfilled()) {
             throw new IllegalStateException("Account information should be available on signin");
@@ -379,6 +362,16 @@ class SigninManagerImpl implements SigninManager, AccountsChangeObserver {
         // Retain the sign-in callback since pref commit callback will be called after sign-in is
         // considered completed and sign-in state is reset.
         final SignInCallback signInCallback = mSignInState.mCallback;
+        // Checked right before setting the primary account, as another profile may have signed in
+        // the account while this sign-in was in progress. This profile isn't signed in, so any
+        // profile with this primary account is another profile.
+        if (ChromeFeatureList.sAndroidMultiprofile.isEnabled()
+                && ProfileAttributesStorage.get()
+                        .isPrimaryAccountForAnyProfile(mSignInState.mCoreAccountInfo.getId())) {
+            // TODO(crbug.com/565219205): Tell the user why the sign-in failed.
+            abortSignIn();
+            return;
+        }
         @PrimaryAccountError
         int primaryAccountError =
                 mIdentityMutator.setPrimaryAccount(
@@ -569,8 +562,6 @@ class SigninManagerImpl implements SigninManager, AccountsChangeObserver {
         }
         mIdentityMutator.seedAccountsThenReloadAllAccountsWithPrimaryAccount(
                 accounts, primaryAccountId);
-        // TODO(crbug.com/365057341): move this logic to the native seed and reload method.
-        mIdentityManager.refreshAccountInfoIfStale();
         // Should be called after re-seeding accounts to make sure that we get the new email.
         maybeUpdateLegacyPrimaryAccountEmail();
     }

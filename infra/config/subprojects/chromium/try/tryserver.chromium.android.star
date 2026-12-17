@@ -26,6 +26,7 @@ try_.defaults.set(
     execution_timeout = try_constants.DEFAULT_EXECUTION_TIMEOUT,
     experiments = {
         "chromium_tests.resultdb_module": 100,
+        "luci.buildbucket.run_in_turboci.grpc_client": 100,
         "luci.buildbucket.run_in_turboci": 100,
     },
     orchestrator_cores = 4,
@@ -428,20 +429,20 @@ try_.builder(
 )
 
 try_.builder(
-    name = "android-17-x64-fyi-rel",
+    name = "android-17-x64-rel",
+    branch_selector = branches.selector.ANDROID_BRANCHES,
+    description_html = "Run Chromium tests on Android 17 emulator.",
     mirrors = [
-        "ci/android-17-x64-fyi-rel",
+        "ci/android-17-x64-rel",
     ],
     gn_args = gn_args.config(
         configs = [
-            "ci/android-17-x64-fyi-rel",
+            "ci/android-17-x64-rel",
             "release_try_builder",
         ],
     ),
     ssd = True,
     contact_team_email = "clank-engprod@google.com",
-    experiments = {
-    },
     siso_remote_jobs = siso.remote_jobs.LOW_JOBS_FOR_CQ,
 )
 
@@ -517,7 +518,6 @@ try_.orchestrator_builder(
     coverage_test_types = ["unit", "overall"],
     cq_settings = try_.cq_settings(
         on_default_cq = True,
-        reuse_max_commit_distance = 800 if settings.is_main else None,
     ),
     experiments = {
         # go/nplus1shardsproposal
@@ -1191,7 +1191,6 @@ try_.orchestrator_builder(
     coverage_test_types = ["unit", "overall"],
     cq_settings = try_.cq_settings(
         on_default_cq = True,
-        reuse_max_commit_distance = 800 if settings.is_main else None,
     ),
     experiments = {
         # go/nplus1shardsproposal
@@ -1238,7 +1237,6 @@ try_.orchestrator_builder(
     coverage_test_types = ["unit", "overall"],
     cq_settings = try_.cq_settings(
         on_default_cq = True,
-        reuse_max_commit_distance = 800 if settings.is_main else None,
     ),
     experiments = {
         "chromium.add_one_test_shard": 10,
@@ -1448,7 +1446,6 @@ try_.builder(
     contact_team_email = "clank-engprod@google.com",
     cq_settings = try_.cq_settings(
         on_default_cq = True,
-        reuse_max_commit_distance = 800 if settings.is_main else None,
     ),
     experiments = {
         # crbug/940930

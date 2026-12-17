@@ -6,7 +6,6 @@
 
 #include <tuple>
 
-#include "base/base64.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/strings/strcat.h"
@@ -29,7 +28,6 @@
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_factory.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
-#include "chrome/browser/contextual_tasks/list_accounts_response.pb.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h"
 #include "chrome/browser/contextual_tasks/mock_contextual_tasks_page.h"
 #include "chrome/browser/contextual_tasks/mock_contextual_tasks_panel_controller.h"
@@ -50,6 +48,7 @@
 #include "components/feature_engagement/public/feature_constants.h"
 #include "third_party/lens_server_proto/search_communication.pb.h"
 #include "ui/actions/actions.h"  // nogncheck
+#include "ui/base/pointer/touch_ui_controller.h"
 #endif
 #include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
@@ -83,6 +82,7 @@
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/test_web_ui.h"
 #include "content/public/test/web_contents_tester.h"
+#include "google_apis/gaia/gaia_auth_test_util.h"
 #include "google_apis/gaia/gaia_constants.h"
 #include "google_apis/gaia/gaia_urls.h"
 #include "net/base/url_util.h"
@@ -282,9 +282,13 @@ class FakeContextualTasksPermissionController
       toolbar_ui_api::mojom::LhsChipIdentifier identifier) override {}
   void OnChipCollapseAnimationEnded(
       toolbar_ui_api::mojom::LhsChipIdentifier identifier) override {}
+  void CompletePendingCollapseAnimations() override {
+    ++complete_pending_collapse_animations_count;
+  }
 
   // Arguments of the last `OnChipClicked()` call.
   int chip_clicked_count = 0;
+  int complete_pending_collapse_animations_count = 0;
   toolbar_ui_api::mojom::LhsChipIdentifier last_clicked_identifier =
       toolbar_ui_api::mojom::LhsChipIdentifier::kLocationIcon;
   bool last_clicked_is_mouse_interaction = false;
@@ -334,6 +338,10 @@ class MockToolbarPage : public contextual_tasks_toolbar::mojom::Page {
               (const std::string& full_name, const std::string& email),
               (override));
   MOCK_METHOD(void, SetSignedInAccountCount, (uint32_t count), (override));
+  MOCK_METHOD(void,
+              OnLayoutConstantsVersionChanged,
+              (uint32_t version),
+              (override));
 
   mojo::PendingRemote<contextual_tasks_toolbar::mojom::Page>
   BindAndGetRemote() {
@@ -2162,7 +2170,36 @@ TEST_F(ContextualTasksUiTest, ContextualTasksToolbarUIServiceBindTest) {
     auto result = future.Take();
     ASSERT_TRUE(result.has_value());
     EXPECT_TRUE(result.value()->state);
-    EXPECT_TRUE(result.value()->update_stream.is_valid());
+    ASSERT_TRUE(result.value()->update_stream.is_valid());
+    EXPECT_EQ(fake_controller.complete_pending_collapse_animations_count, 1);
+
+    // Keep the first observer pipe alive while a second client queries initial
+    // state: pending collapse animations must not be force-completed while an
+    // active observer is still connected.
+    mojo::ScopedMessagePipeHandle live_observer_pipe =
+        result.value()->update_stream.PassPipe();
+    base::test::TestFuture<
+        base::expected<contextual_tasks_toolbar::mojom::InitialStatePtr,
+                       mojo_base::mojom::ErrorPtr>>
+        second_future;
+    remote->GetInitialState(second_future.GetCallback());
+    auto second_result = second_future.Take();
+    ASSERT_TRUE(second_result.has_value());
+    EXPECT_EQ(fake_controller.complete_pending_collapse_animations_count, 1);
+  }
+
+  // Once all previous observers disconnect (e.g. across a WebUI rebind), the
+  // next `GetInitialState()` settles any stranded mid-collapse animations.
+  task_environment()->RunUntilIdle();
+  {
+    base::test::TestFuture<
+        base::expected<contextual_tasks_toolbar::mojom::InitialStatePtr,
+                       mojo_base::mojom::ErrorPtr>>
+        rebind_future;
+    remote->GetInitialState(rebind_future.GetCallback());
+    auto rebind_result = rebind_future.Take();
+    ASSERT_TRUE(rebind_result.has_value());
+    EXPECT_EQ(fake_controller.complete_pending_collapse_animations_count, 2);
   }
 
   remote->OnChipClicked(
@@ -2191,6 +2228,40 @@ TEST_F(ContextualTasksUiTest, ContextualTasksToolbarUIServiceBindTest) {
   EXPECT_EQ(fake_controller.last_pointer_exited(),
             toolbar_ui_api::mojom::LhsChipIdentifier::kPermissionIndicator);
 }
+
+#if !BUILDFLAG(IS_ANDROID)
+TEST_F(ContextualTasksUiTest,
+       TouchUiChangeUpdatesToolbarLayoutConstantsVersion) {
+  ui::TouchUiController::TouchUiScoperForTesting touch_scoper(
+      /*touch_ui_enabled=*/false);
+
+  content::TestWebUI web_ui;
+  web_ui.set_web_contents(embedded_web_contents_.get());
+  ContextualTasksUI controller(&web_ui);
+
+  testing::NiceMock<MockContextualTasksToolbarPage> toolbar_page;
+  mojo::PendingRemote<contextual_tasks_toolbar::mojom::PageHandler>
+      handler_remote;
+  controller.CreatePageHandler(toolbar_page.BindAndGetRemote(),
+                               handler_remote.InitWithNewPipeAndPassReceiver());
+  toolbar_page.FlushForTesting();
+
+  EXPECT_CALL(toolbar_page, OnLayoutConstantsVersionChanged(1u)).Times(1);
+  touch_scoper.UpdateState(/*enabled=*/true);
+  toolbar_page.FlushForTesting();
+
+  // Rebinding a new toolbar `Page` remote pushes the current non-zero version.
+  testing::NiceMock<MockContextualTasksToolbarPage> rebound_toolbar_page;
+  mojo::PendingRemote<contextual_tasks_toolbar::mojom::PageHandler>
+      rebound_handler_remote;
+  EXPECT_CALL(rebound_toolbar_page, OnLayoutConstantsVersionChanged(1u))
+      .Times(1);
+  controller.CreatePageHandler(
+      rebound_toolbar_page.BindAndGetRemote(),
+      rebound_handler_remote.InitWithNewPipeAndPassReceiver());
+  rebound_toolbar_page.FlushForTesting();
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 TEST_F(ContextualTasksUiTest, SetThreadTitle_DispatchesToToolbarPage) {
   content::TestWebUI web_ui;
@@ -5130,6 +5201,8 @@ TEST_F(ContextualTasksUiTest,
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 TEST_F(ContextualTasksUiTest, ProfileIndicator_SignedOutInitially) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   content::TestWebUI web_ui;
   web_ui.set_web_contents(embedded_web_contents_.get());
   TestContextualTasksUIBase controller(&web_ui);
@@ -5153,6 +5226,8 @@ TEST_F(ContextualTasksUiTest, ProfileIndicator_SignedOutInitially) {
 }
 
 TEST_F(ContextualTasksUiTest, ProfileIndicator_WebSignedInWithoutExtendedInfo) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info =
       identity_test_env()->MakeAccountAvailable("user@example.com");
   identity_test_env()->SetCookieAccounts(
@@ -5181,6 +5256,8 @@ TEST_F(ContextualTasksUiTest, ProfileIndicator_WebSignedInWithoutExtendedInfo) {
 }
 
 TEST_F(ContextualTasksUiTest, ProfileIndicator_HiddenUntilCookieJarIsFresh) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info =
       identity_test_env()->MakeAccountAvailable("user@example.com");
   identity_test_env()->SetCookieAccounts(
@@ -5220,6 +5297,8 @@ TEST_F(ContextualTasksUiTest, ProfileIndicator_HiddenUntilCookieJarIsFresh) {
 }
 
 TEST_F(ContextualTasksUiTest, ProfileIndicator_WebSignedInWithExtendedInfo) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info =
       identity_test_env()->MakeAccountAvailable("user@example.com");
   SkBitmap bitmap;
@@ -5257,6 +5336,8 @@ TEST_F(ContextualTasksUiTest, ProfileIndicator_WebSignedInWithExtendedInfo) {
 }
 
 TEST_F(ContextualTasksUiTest, AccountInfo_WebSignedInWithFullName) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info =
       identity_test_env()->MakeAccountAvailable("user@example.com");
   account_info =
@@ -5292,6 +5373,8 @@ TEST_F(ContextualTasksUiTest, AccountInfo_WebSignedInWithFullName) {
 }
 
 TEST_F(ContextualTasksUiTest, SignedInAccountCount_MultipleWebAccounts) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info1 =
       identity_test_env()->MakeAccountAvailable("user1@example.com");
   AccountInfo account_info2 =
@@ -5321,6 +5404,8 @@ TEST_F(ContextualTasksUiTest, SignedInAccountCount_MultipleWebAccounts) {
 }
 
 TEST_F(ContextualTasksUiTest, SignedInAccountCount_ZeroWhenSignedOut) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   content::TestWebUI web_ui;
   web_ui.set_web_contents(embedded_web_contents_.get());
   TestContextualTasksUIBase controller(&web_ui);
@@ -5361,6 +5446,8 @@ TEST_F(ContextualTasksUiTest,
 }
 
 TEST_F(ContextualTasksUiTest, AccountInfo_EmptyWhenSignedOut) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   content::TestWebUI web_ui;
   web_ui.set_web_contents(embedded_web_contents_.get());
   TestContextualTasksUIBase controller(&web_ui);
@@ -5387,6 +5474,8 @@ TEST_F(ContextualTasksUiTest, AccountInfo_EmptyWhenSignedOut) {
 }
 
 TEST_F(ContextualTasksUiTest, AccountInfo_EmptyWhenSignedInToChrome) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info = identity_test_env()->MakePrimaryAccountAvailable(
       "user@example.com", signin::ConsentLevel::kSignin);
   identity_test_env()->SetCookieAccounts(
@@ -5418,6 +5507,8 @@ TEST_F(ContextualTasksUiTest, AccountInfo_EmptyWhenSignedInToChrome) {
 }
 
 TEST_F(ContextualTasksUiTest, ProfileIndicator_HiddenWhenSignedInToChrome) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info = identity_test_env()->MakePrimaryAccountAvailable(
       "user@example.com", signin::ConsentLevel::kSignin);
   SkBitmap bitmap;
@@ -5453,6 +5544,8 @@ TEST_F(ContextualTasksUiTest, ProfileIndicator_HiddenWhenSignedInToChrome) {
 
 TEST_F(ContextualTasksUiTest,
        ProfileIndicator_UpdateProfileIndicatorPushesAvatarUrl) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   content::TestWebUI web_ui;
   web_ui.set_web_contents(embedded_web_contents_.get());
   TestContextualTasksUIBase controller(&web_ui);
@@ -5531,6 +5624,8 @@ TEST_F(ContextualTasksUiTest,
 }
 
 TEST_F(ContextualTasksUiTest, ProfileIndicator_LoadTimeDataPopulated) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   // Signed-out test.
   base::DictValue signed_out_dict =
       ContextualTasksUIBase::GetContextualTasksLoadTimeData(profile_);
@@ -5575,6 +5670,43 @@ TEST_F(ContextualTasksUiTest, ProfileIndicator_LoadTimeDataPopulated) {
       chrome_signed_in_dict.FindString("profileAvatarUrl");
   ASSERT_TRUE(chrome_signed_in_avatar_url);
   EXPECT_EQ(*chrome_signed_in_avatar_url, "");
+}
+
+TEST_F(ContextualTasksUiTest,
+       ProfileIndicator_DisabledWhenSidePanelRearchitectureOff) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      kContextualTasksSidePanelRearchitecture);
+
+  AccountInfo account_info =
+      identity_test_env()->MakeAccountAvailable("user@example.com");
+  identity_test_env()->SetCookieAccounts(
+      {{std::string(account_info.GetEmail()), account_info.GetGaiaId()}});
+
+  base::DictValue dict =
+      ContextualTasksUIBase::GetContextualTasksLoadTimeData(profile_);
+  const std::string* avatar_url = dict.FindString("profileAvatarUrl");
+  ASSERT_TRUE(avatar_url);
+  EXPECT_EQ(*avatar_url, "");
+
+  content::TestWebUI web_ui;
+  web_ui.set_web_contents(embedded_web_contents_.get());
+  TestContextualTasksUIBase controller(&web_ui);
+
+  mojo::Remote<contextual_tasks_toolbar::mojom::PageHandlerFactory>
+      factory_remote;
+  controller.BindInterface(factory_remote.BindNewPipeAndPassReceiver());
+
+  testing::NiceMock<MockContextualTasksToolbarPage> mock_page;
+  EXPECT_CALL(mock_page, SetProfileAvatarUrl(_)).Times(0);
+  EXPECT_CALL(mock_page, SetAccountInfo(_, _)).Times(0);
+  EXPECT_CALL(mock_page, SetSignedInAccountCount(_)).Times(0);
+
+  mojo::Remote<contextual_tasks_toolbar::mojom::PageHandler> page_handler;
+  factory_remote->CreatePageHandler(mock_page.BindAndGetRemote(),
+                                    page_handler.BindNewPipeAndPassReceiver());
+  controller.UpdateProfileIndicator(GURL("https://google.com/search"));
+  mock_page.FlushForTesting();
 }
 
 TEST_F(ContextualTasksUiTest, ProfileIndicator_IncognitoSignedOutInitially) {
@@ -5682,21 +5814,29 @@ TEST_F(ContextualTasksUiTest,
   EXPECT_EQ(account_count_future.Take(), 0u);
   EXPECT_EQ(test_url_loader_factory_.NumPending(), 0);
 
-  // Simulate signing in to google.com in Incognito: build a binary
-  // ListAccountsResponse where account 1 includes `display_name` and
-  // `photo_url`, and account 2 omits them to test the placeholder fallback.
-  contextual_tasks::ListAccountsResponse list_accounts_response;
-  contextual_tasks::Account* account1 = list_accounts_response.add_account();
-  account1->set_display_name("Incognito User 1");
-  account1->set_display_email("incognito1@example.com");
-  account1->set_photo_url("https://lh3.googleusercontent.com/a/photo1.jpg");
-  account1->set_obfuscated_id("gaia_incog_1");
-  contextual_tasks::Account* account2 = list_accounts_response.add_account();
-  account2->set_display_email("incognito2@example.com");
-  account2->set_obfuscated_id("gaia_incog_2");
+  // Simulate signing in to google.com in Incognito: build a /ListAccounts
+  // response where account 1 includes `display_name` and `photo_url`, and
+  // account 2 omits them to test the placeholder fallback.
   test_url_loader_factory_.AddResponse(
       list_accounts_url,
-      base::Base64Encode(list_accounts_response.SerializeAsString()));
+      gaia::CreateListAccountsResponseInBinaryFormat({
+          {
+              .email = "incognito1@example.com",
+              .gaia_id = GaiaId("gaia_incog_1"),
+              .valid = true,
+              .signed_out = false,
+              .verified = true,
+              .display_name = "Incognito User 1",
+              .photo_url = "https://lh3.googleusercontent.com/a/photo1.jpg",
+          },
+          {
+              .email = "incognito2@example.com",
+              .gaia_id = GaiaId("gaia_incog_2"),
+              .valid = true,
+              .signed_out = false,
+              .verified = true,
+          },
+      }));
 
   network::mojom::CookieManager* cookie_manager =
       otr_profile->GetDefaultStoragePartition()
@@ -5754,6 +5894,8 @@ TEST_F(ContextualTasksUiTest,
 
 TEST_F(ContextualTasksUiTest,
        ProfileIndicator_UpdatesWhenExtendedAccountInfoArrivesLater) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   identity_test_env()->EnableRemovalOfExtendedAccountInfo();
 
   content::TestWebUI web_ui;
@@ -5832,6 +5974,8 @@ TEST_F(ContextualTasksUiTest,
 
 TEST_F(ContextualTasksUiTest,
        ProfileIndicator_UpdatesWhenPrimaryAccountChanges) {
+  base::test::ScopedFeatureList scoped_feature_list{
+      kContextualTasksSidePanelRearchitecture};
   AccountInfo account_info =
       identity_test_env()->MakeAccountAvailable("user@example.com");
   account_info =
@@ -6259,6 +6403,33 @@ TEST_F(ContextualTasksUiTest,
   auto state = future.Take();
   ASSERT_TRUE(state);
   EXPECT_TRUE(state->is_contextual_tasks_enabled);
+}
+
+TEST_F(ContextualTasksUiTest, IsWebUIEnabled_OffTheRecord) {
+  ContextualTasksUIConfig config;
+  Profile* otr_profile =
+      profile_->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  ASSERT_TRUE(otr_profile);
+
+#if BUILDFLAG(IS_ANDROID)
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitWithFeatures({kContextualTasksSidePanel},
+                                         {kAllowSignedOutUserInDesktopAndroid});
+    EXPECT_TRUE(config.IsWebUIEnabled(profile_));
+    EXPECT_FALSE(config.IsWebUIEnabled(otr_profile));
+  }
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitWithFeatures(
+        {kContextualTasksSidePanel, kAllowSignedOutUserInDesktopAndroid}, {});
+    EXPECT_TRUE(config.IsWebUIEnabled(profile_));
+    EXPECT_TRUE(config.IsWebUIEnabled(otr_profile));
+  }
+#else
+  EXPECT_TRUE(config.IsWebUIEnabled(profile_));
+  EXPECT_TRUE(config.IsWebUIEnabled(otr_profile));
+#endif
 }
 
 }  // namespace contextual_tasks

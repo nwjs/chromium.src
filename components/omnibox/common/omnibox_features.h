@@ -43,7 +43,6 @@ BASE_DECLARE_FEATURE_PARAM(
 BASE_DECLARE_FEATURE(kOnClobberSuggestIOS);
 BASE_DECLARE_FEATURE(kHideContextualGroupHeaders);
 BASE_DECLARE_FEATURE(kHideSuggestionGroupHeaders);
-BASE_DECLARE_FEATURE(kLocalHistoryZeroSuggestBeyondNTP);
 BASE_DECLARE_FEATURE(kZeroSuggestPrefetchDebouncing);
 BASE_DECLARE_FEATURE(kZeroSuggestPrefetchingForComposebox);
 BASE_DECLARE_FEATURE(kZeroSuggestPrefetchingOnSRP);
@@ -95,6 +94,13 @@ BASE_DECLARE_FEATURE(kOmniboxAimPopupDeferCreation);
 inline constexpr base::FeatureParam<bool>
     kOmniboxAimPopupCreateOnFirstPresentation{
         &kOmniboxAimPopupDeferCreation, "create_on_first_presentation", true};
+// Only applies when `kOmniboxAimPopupCreateOnFirstPresentation` is true. When
+// true, creating the AIM popup content also waits for the active tab's first
+// visually non-empty paint, as `kOmniboxWebUIPopupDeferUntilFirstTabPaint`
+// does for the suggestion popup.
+inline constexpr base::FeatureParam<bool>
+    kOmniboxAimPopupDeferUntilFirstTabPaint{
+        &kOmniboxAimPopupDeferCreation, "defer_until_first_tab_paint", false};
 BASE_DECLARE_FEATURE(kOmniboxWebUIPopupDeferCreation);
 // When true, the deferred suggestion popup content is not created after every
 // browser window's first presentation, only once the omnibox has been focused
@@ -102,6 +108,14 @@ BASE_DECLARE_FEATURE(kOmniboxWebUIPopupDeferCreation);
 // omnibox is never focused never create it.
 inline constexpr base::FeatureParam<bool> kOmniboxWebUIPopupCreateOnFocus{
     &kOmniboxWebUIPopupDeferCreation, "create_on_focus", false};
+// When true, deferred suggestion popup prewarming also waits for the active
+// tab's first visually non-empty paint, so creating the popup WebUI does not
+// compete with the active tab's initial render. With
+// `kOmniboxWebUIPopupCreateOnFocus`, prewarming waits for both omnibox focus
+// and that first tab paint.
+inline constexpr base::FeatureParam<bool>
+    kOmniboxWebUIPopupDeferUntilFirstTabPaint{
+        &kOmniboxWebUIPopupDeferCreation, "defer_until_first_tab_paint", false};
 BASE_DECLARE_FEATURE(kOmniboxWebUIDebounceResize);
 BASE_DECLARE_FEATURE(kOmniboxAimDebounceResize);
 BASE_DECLARE_FEATURE(kOmniboxFullWebUIDebounceResize);
@@ -113,7 +127,6 @@ BASE_DECLARE_FEATURE(kOmniboxWebUIPopupStabilizeStartupShow);
 BASE_DECLARE_FEATURE(kOmniboxAimDetachWebContentsOnHide);
 BASE_DECLARE_FEATURE(kOmniboxWebUIDetachWebContentsOnHide);
 BASE_DECLARE_FEATURE(kOmniboxFullWebUIDetachWebContentsOnHide);
-BASE_DECLARE_FEATURE(kOmniboxWebUIPopupMarkAsHidden);
 BASE_DECLARE_FEATURE(kOmniboxWebUIEvictOnHide);
 BASE_DECLARE_FEATURE(kOmniboxAimEvictOnHide);
 BASE_DECLARE_FEATURE(kOmniboxAimEvictOnHideWithFullWebUI);
@@ -123,7 +136,6 @@ BASE_DECLARE_FEATURE(kOmniboxFullWebUIShadow);
 BASE_DECLARE_FEATURE(kOmniboxAimSizeWebViewToPreferredHeight);
 BASE_DECLARE_FEATURE(kOmniboxWebUISizeWebViewToPreferredHeight);
 BASE_DECLARE_FEATURE(kOmniboxFullWebUISizeWebViewToPreferredHeight);
-BASE_DECLARE_FEATURE(kOmniboxWebUIPopupHideOnCreation);
 BASE_DECLARE_FEATURE(kOmniboxWebUIPopupCreateWidgetOnShow);
 BASE_DECLARE_FEATURE(kOmniboxFullWebUIDestroyWidgetOnHide);
 BASE_DECLARE_FEATURE(kOmniboxAimDestroyWidgetOnHide);
@@ -235,12 +247,12 @@ BASE_DECLARE_FEATURE(kTruncateSearchUrlQ);
 inline constexpr base::FeatureParam<int> kTruncateSearchUrlQLength{
     &kTruncateSearchUrlQ, "truncate_search_url_q_length", 2048};
 
-BASE_DECLARE_FEATURE(kOmniboxFuseboxAsyncInflation);
 BASE_DECLARE_FEATURE(kOmniboxEarlyInflation);
 
 BASE_DECLARE_FEATURE(kOmniboxMobileParityUpdate);
 BASE_DECLARE_FEATURE(kOmniboxMobileParityUpdateV2);
 BASE_DECLARE_FEATURE(kOmniboxXGeoFailClosedOnPreciseLeak);
+BASE_DECLARE_FEATURE(kOmniboxValidateDeletionUrl);
 BASE_DECLARE_FEATURE(kExactMatchFavicons);
 BASE_DECLARE_FEATURE(kOmniboxAimImageDownscaling);
 
@@ -340,6 +352,14 @@ BASE_DECLARE_FEATURE(kOmniboxVoicePlateIntent);
 // gfx::VectorIcon definitions (shared with desktop) instead of being sourced
 // from Android XML drawables.
 BASE_DECLARE_FEATURE(kOmniboxNativeVectorIcons);
+// If enabled, Fusebox icons identified by IconResourceIds (e.g. tool and model
+// icons) are rendered from the native OmniboxIconSource, falling back to the
+// bundled Android drawables when an icon is unavailable.
+BASE_DECLARE_FEATURE(kOmniboxFuseboxNativeIcons);
+// If enabled, the AI Mode button in the desktop omnibox is stateful: it stays
+// visible in AI Mode, and turns into a send button once there is something to
+// submit.
+BASE_DECLARE_FEATURE(kOmniboxStatefulAiModeButton);
 #endif  // BUILDFLAG(IS_ANDROID)
 
 // If enabled, X-Geo headers are sent for all search navigations on all

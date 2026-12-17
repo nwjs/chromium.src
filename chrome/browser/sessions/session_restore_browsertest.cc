@@ -22,8 +22,8 @@
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
-#include "base/memory/memory_pressure_listener_registry.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory_coordinator/scoped_memory_pressure_level_override.h"
 #include "base/metrics/statistics_recorder.h"
 #include "base/path_service.h"
 #include "base/process/launch.h"
@@ -138,8 +138,10 @@
 #include "components/sessions/core/command_storage_manager.h"
 #include "components/sessions/core/command_storage_manager_test_helper.h"
 #include "components/sessions/core/serialized_navigation_entry_test_helper.h"
+#include "components/sessions/core/session_command.h"
 #include "components/sessions/core/session_constants.h"
 #include "components/sessions/core/session_id.h"
+#include "components/sessions/core/session_service_commands.h"
 #include "components/sessions/core/session_types.h"
 #include "components/sessions/core/tab_restore_service.h"
 #include "components/sync/model/data_type_store.h"
@@ -186,6 +188,8 @@
 
 #if !BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/first_run/scoped_relaunch_chrome_browser_override.h"
+#include "ui/views/test/widget_test_api.h"
+#include "ui/views/widget/widget.h"
 #endif
 
 #if BUILDFLAG(IS_MAC)
@@ -429,7 +433,7 @@ class SessionRestoreTest : public InProcessBrowserTest {
 
     // Stop loading anything more if we are running out of space.
     if (!no_memory_pressure) {
-      base::MemoryPressureListenerRegistry::SimulatePressureNotification(
+      memory_pressure_level_override_.SetLevel(
           base::MEMORY_PRESSURE_LEVEL_CRITICAL);
     }
     restore_observer.Wait();
@@ -504,6 +508,10 @@ class SessionRestoreTest : public InProcessBrowserTest {
 #endif  // !BUILDFLAG(GOOGLE_CHROME_BRANDING)
 
   base::CallbackListSubscription dependency_manager_subscription_;
+
+  // Used by QuitBrowserAndRestore() to simulate memory pressure. Outlives the
+  // restore so that the pressure isn't lifted while tabs are still loading.
+  base::ScopedMemoryPressureLevelOverride memory_pressure_level_override_;
 };
 
 // Activates the smart restore behaviour.
@@ -779,7 +787,11 @@ IN_PROC_BROWSER_TEST_F(SessionRestoreTest,
       TabRestoreServiceFactory::GetForProfile(browser()->GetProfile());
   service->ClearEntries();
 
-  browser()->GetWindow()->Close();
+  ScopedKeepAlive keep_alive(KeepAliveOrigin::SESSION_RESTORE,
+                             KeepAliveRestartOption::DISABLED);
+  ScopedProfileKeepAlive profile_keep_alive(
+      browser()->GetProfile(), ProfileKeepAliveOrigin::kBrowserWindow);
+  CloseBrowserAsynchronously(browser());
 
   // Expect a window with three tabs.
   ASSERT_EQ(1U, service->entries().size());
@@ -1122,6 +1134,150 @@ IN_PROC_BROWSER_TEST_F(SessionRestoreTest, WindowBoundsAreRestored) {
   }
 }
 
+#if !BUILDFLAG(IS_CHROMEOS)
+namespace {
+
+// Returns the bounds that the last window placement save wrote to the
+// profile's prefs, or nullopt if any placement key is missing. These are the
+// same bounds that are sent to the session service.
+std::optional<gfx::Rect> GetSavedWindowPlacementPrefBounds(Profile* profile) {
+  const base::DictValue& placement =
+      profile->GetPrefs()->GetDict(prefs::kBrowserWindowPlacement);
+  const std::optional<int> left = placement.FindInt("left");
+  const std::optional<int> top = placement.FindInt("top");
+  const std::optional<int> right = placement.FindInt("right");
+  const std::optional<int> bottom = placement.FindInt("bottom");
+  if (!left || !top || !right || !bottom) {
+    return std::nullopt;
+  }
+  return gfx::Rect(*left, *top, *right - *left, *bottom - *top);
+}
+
+bool IsSetWindowBoundsCommand(const sessions::SessionCommand& command,
+                              SessionID window_id,
+                              const gfx::Rect& bounds) {
+  for (auto state : {ui::mojom::WindowShowState::kNormal,
+                     ui::mojom::WindowShowState::kInactive}) {
+    std::unique_ptr<sessions::SessionCommand> expected =
+        sessions::CreateSetWindowBoundsCommand(window_id, bounds, state);
+    if (expected->id() == command.id() &&
+        std::ranges::equal(expected->contents(), command.contents())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Returns the pending SetWindowBounds commands. Other commands can be
+// scheduled at any time, e.g. SetWindowWorkspace when the restorable state of
+// a window changes on Mac or when a window gains focus on Windows.
+std::vector<const sessions::SessionCommand*> GetPendingSetWindowBoundsCommands(
+    SessionServiceTestHelper& helper) {
+  const sessions::SessionCommand::id_type set_window_bounds_id =
+      sessions::CreateSetWindowBoundsCommand(
+          SessionID::InvalidValue(), gfx::Rect(),
+          ui::mojom::WindowShowState::kNormal)
+          ->id();
+  std::vector<const sessions::SessionCommand*> commands;
+  for (const auto& command :
+       helper.command_storage_manager()->pending_commands()) {
+    if (command->id() == set_window_bounds_id) {
+      commands.push_back(command.get());
+    }
+  }
+  return commands;
+}
+
+}  // namespace
+
+// SessionEnding() (e.g. on SIGTERM at logout) terminates the process without
+// closing windows. Window moves aren't saved as they happen, so the window
+// placement must be saved before termination.
+IN_PROC_BROWSER_TEST_F(SessionRestoreTest, SessionEndingSavesMovedWindow) {
+#if BUILDFLAG(IS_OZONE)
+  if (::ui::OzonePlatform::RunningOnWaylandForTest()) {
+    GTEST_SKIP() << "Wayland clients cannot set top-level window positions.";
+  }
+#endif
+  // Navigate to trigger SessionService creation, and open a second window.
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetUrl1()));
+  Profile* profile = browser()->GetProfile();
+  SessionServiceTestHelper helper(profile);
+
+  chrome::SaveAllWindowPlacementsForTesting();
+  const std::optional<gfx::Rect> first_initial_bounds =
+      GetSavedWindowPlacementPrefBounds(profile);
+  ASSERT_TRUE(first_initial_bounds.has_value());
+
+  BrowserWindowInterface* second_browser = CreateBrowser(profile);
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(second_browser, GetUrl1()));
+  views::Widget::GetWidgetForNativeWindow(
+      second_browser->GetWindow()->GetNativeWindow())
+      ->SaveWindowPlacementIfNeeded();
+  const std::optional<gfx::Rect> second_initial_bounds =
+      GetSavedWindowPlacementPrefBounds(profile);
+  ASSERT_TRUE(second_initial_bounds.has_value());
+
+  // Activate before moving: deactivating a window saves its placement, which
+  // would flush the moved bounds before SaveAllWindowPlacementsForTesting().
+  browser()->GetWindow()->Activate();
+  views::DisableActivationChangeHandlingForTests();
+
+  chrome::SaveAllWindowPlacementsForTesting();
+  const std::optional<gfx::Rect> initial_saved_bounds =
+      GetSavedWindowPlacementPrefBounds(profile);
+  ASSERT_TRUE(initial_saved_bounds.has_value());
+  helper.SaveNow();
+  ASSERT_TRUE(helper.command_storage_manager()->pending_commands().empty());
+
+  // Move both windows to distinct positions without resizing them, which
+  // doesn't save their placements.
+  const gfx::Vector2d first_offset(20, 15);
+  const gfx::Rect first_bounds =
+      browser()->GetWindow()->GetBounds() + first_offset;
+  browser()->GetWindow()->SetBounds(first_bounds);
+  const gfx::Vector2d second_offset(40, 30);
+  const gfx::Rect second_bounds =
+      second_browser->GetWindow()->GetBounds() + second_offset;
+  second_browser->GetWindow()->SetBounds(second_bounds);
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return browser()->GetWindow()->GetBounds().origin() ==
+               first_bounds.origin() &&
+           second_browser->GetWindow()->GetBounds().origin() ==
+               second_bounds.origin();
+  }));
+  ASSERT_TRUE(GetPendingSetWindowBoundsCommands(helper).empty());
+  EXPECT_EQ(initial_saved_bounds, GetSavedWindowPlacementPrefBounds(profile));
+
+  const gfx::Rect first_expected = *first_initial_bounds + first_offset;
+  const gfx::Rect second_expected = *second_initial_bounds + second_offset;
+  ASSERT_NE(first_expected, second_expected);
+  const bool first_is_active =
+      GetLastActiveBrowserWindowInterfaceWithAnyProfile() == browser();
+  const gfx::Rect& active_expected =
+      first_is_active ? first_expected : second_expected;
+  const gfx::Rect& inactive_expected =
+      first_is_active ? second_expected : first_expected;
+  const SessionID active_id =
+      (first_is_active ? browser() : second_browser)->GetSessionID();
+  const SessionID inactive_id =
+      (first_is_active ? second_browser : browser())->GetSessionID();
+
+  chrome::SaveAllWindowPlacementsForTesting();
+  EXPECT_EQ(active_expected, GetSavedWindowPlacementPrefBounds(profile));
+
+  // SessionService receives SetWindowBounds commands from least to most
+  // recently active.
+  const std::vector<const sessions::SessionCommand*> pending =
+      GetPendingSetWindowBoundsCommands(helper);
+  ASSERT_EQ(2u, pending.size());
+  EXPECT_TRUE(
+      IsSetWindowBoundsCommand(*pending[0], inactive_id, inactive_expected));
+  EXPECT_TRUE(
+      IsSetWindowBoundsCommand(*pending[1], active_id, active_expected));
+}
+#endif  // !BUILDFLAG(IS_CHROMEOS)
+
 namespace {
 
 // Counts the OnProfileSessionRestored() notifications sent while it is alive
@@ -1439,7 +1595,7 @@ class SessionRestoreTabGroupsTest : public SessionRestoreTest {
     // The test parameter determines whether to do a command reset.
     SessionService* const session_service =
         SessionServiceFactory::GetForProfile(browser->GetProfile());
-    session_service->ResetFromCurrentBrowsers();
+    session_service->ResetFromCurrentBrowsersForTesting();
 
     return SessionRestoreTest::QuitBrowserAndRestore(browser);
   }
@@ -2840,7 +2996,7 @@ IN_PROC_BROWSER_TEST_F(SessionRestoreTest,
     // the new one that we initiated. This would be true iff the DownloadManager
     // has exactly two downloads and they correspond to |first_download_url| and
     // |second_download_url|.
-    std::vector<raw_ptr<download::DownloadItem, VectorExperimental>> downloads;
+    std::vector<raw_ptr<download::DownloadItem, DanglingUntriaged>> downloads;
     download_manager->GetAllDownloads(&downloads);
     ASSERT_EQ(2u, downloads.size());
     std::set<GURL> download_urls{downloads[0]->GetURL(),
@@ -2943,7 +3099,7 @@ class MultiBrowserObserver : public BrowserCollectionObserver {
 
   // Note that the returned pointers might no longer be valid (because the
   // Browser objects were closed).
-  std::vector<raw_ptr<BrowserWindowInterface, VectorExperimental>> Wait() {
+  std::vector<raw_ptr<BrowserWindowInterface, DanglingUntriaged>> Wait() {
     run_loop_.Run();
     return browsers_;
   }
@@ -2969,7 +3125,7 @@ class MultiBrowserObserver : public BrowserCollectionObserver {
  private:
   size_t num_expected_;
   Event event_;
-  std::vector<raw_ptr<BrowserWindowInterface, VectorExperimental>> browsers_;
+  std::vector<raw_ptr<BrowserWindowInterface, DanglingUntriaged>> browsers_;
   base::RunLoop run_loop_;
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
       browser_collection_observation_{this};
@@ -3046,7 +3202,7 @@ IN_PROC_BROWSER_TEST_F(SessionRestoreTest, RestoreAllBrowsers) {
   // Reopen the second profile and trigger session restore.
   MultiBrowserObserver added_observer(2, MultiBrowserObserver::Event::kAdded);
   profiles::SwitchToProfile(second_profile_path, false, {});
-  std::vector<raw_ptr<BrowserWindowInterface, VectorExperimental>> browsers =
+  std::vector<raw_ptr<BrowserWindowInterface, DanglingUntriaged>> browsers =
       added_observer.Wait();
 
   // Verify that the correct URLs where restored.
@@ -3084,7 +3240,7 @@ class LoadOrderObserver : public BrowserCollectionObserver,
 
   void WaitForAllTabsToStartLoading() { run_loop_.Run(); }
 
-  const std::vector<raw_ptr<content::WebContents, VectorExperimental>>&
+  const std::vector<raw_ptr<content::WebContents, DanglingUntriaged>>&
   web_contents() const {
     return web_contents_;
   }
@@ -3127,7 +3283,7 @@ class LoadOrderObserver : public BrowserCollectionObserver,
   base::RunLoop run_loop_;
   WebContentsCollection web_contents_collection_{this};
   // Ordered by load start order.
-  std::vector<raw_ptr<content::WebContents, VectorExperimental>> web_contents_;
+  std::vector<raw_ptr<content::WebContents, DanglingUntriaged>> web_contents_;
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
       browser_collection_observation_{this};
 };
@@ -4086,7 +4242,8 @@ IN_PROC_BROWSER_TEST_F(SessionRestoreTest, OmitFromSessionRestore) {
   BrowserWindowCreateParams params(browser()->GetProfile(),
                                    /*from_user_gesture=*/true);
   params.omit_from_session_restore = true;
-  BrowserWindowInterface* browser3 = CreateBrowserWindow(std::move(params));
+  BrowserWindowInterface* browser3 =
+      CreateBrowserWindowForTesting(std::move(params));
   content::WebContents* tab = chrome::AddSelectedTabWithURL(
       browser3, GURL(GetUrl3()), ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
   content::TestNavigationObserver observer(tab);
@@ -6027,7 +6184,7 @@ class SessionRestoreFocusModeTest : public SessionRestoreTest {
       BrowserWindowInterface* browser) {
     SessionService* const session_service =
         SessionServiceFactory::GetForProfile(browser->GetProfile());
-    session_service->ResetFromCurrentBrowsers();
+    session_service->ResetFromCurrentBrowsersForTesting();
 
     return SessionRestoreTest::QuitBrowserAndRestore(browser);
   }

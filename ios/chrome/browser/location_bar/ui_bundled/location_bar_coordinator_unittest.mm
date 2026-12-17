@@ -36,6 +36,7 @@
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
+#import "ios/chrome/browser/shared/model/profile/test/testing_factories.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_opener.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
@@ -103,11 +104,6 @@ using variations::VariationsIdsProvider;
 
 namespace {
 
-std::unique_ptr<KeyedService> CreateTestTracker(ProfileIOS* context) {
-  return std::make_unique<
-      testing::NiceMock<feature_engagement::test::MockTracker>>();
-}
-
 class LocationBarCoordinatorTest : public PlatformTest {
  protected:
   LocationBarCoordinatorTest() {}
@@ -119,12 +115,11 @@ class LocationBarCoordinatorTest : public PlatformTest {
 
     test_profile_builder.AddTestingFactory(
         feature_engagement::TrackerFactory::GetInstance(),
-        base::BindRepeating(&CreateTestTracker));
-    test_profile_builder.AddTestingFactory(
-        GeminiServiceFactory::GetInstance(),
-        base::BindRepeating([](ProfileIOS*) -> std::unique_ptr<KeyedService> {
-          return nullptr;
-        }));
+        base::BindOnce(
+            &std::make_unique<
+                testing::NiceMock<feature_engagement::test::MockTracker>>));
+    test_profile_builder.AddTestingFactory(GeminiServiceFactory::GetInstance(),
+                                           KeyedServiceTestingFactoryIOS{});
 
     test_profile_builder.AddTestingFactory(
         ios::TemplateURLServiceFactory::GetInstance(),

@@ -214,8 +214,9 @@ enum ChromeDistanceMetric {
   DISTANCE_ACTION_APP_MENU_MEDIUM_ITEM_HEIGHT,
   // Height of a large Action App Menu item row (e.g. App Info).
   DISTANCE_ACTION_APP_MENU_LARGE_ITEM_HEIGHT,
-  // Height of an expanded Action App Menu item row (e.g. Zoom,
-  // Profile).
+  // Height of an extra-large Action App Menu item row (e.g. Zoom).
+  DISTANCE_ACTION_APP_MENU_EXTRA_LARGE_ITEM_HEIGHT,
+  // Height of an expanded Action App Menu item row (e.g. Profile).
   DISTANCE_ACTION_APP_MENU_EXPANDED_ITEM_HEIGHT,
   // Width of a entry in the Action App Menu.
   DISTANCE_ACTION_APP_MENU_BLOCK_ENTRY_WIDTH,
@@ -236,11 +237,16 @@ enum ChromeDistanceMetric {
   DISTANCE_ACTION_APP_MENU_FOOTER_SEPARATOR_BOTTOM_MARGIN,
   // Bottom margin for the separator in the Action App Menu search bar.
   DISTANCE_ACTION_APP_MENU_SEARCH_SEPARATOR_BOTTOM_MARGIN,
+  // Horizontal spacing between the search icon and the text in the Action App
+  // Menu search bar.
+  DISTANCE_ACTION_APP_MENU_SEARCH_ICON_TEXT_SPACING,
   // Extra top margin for the block section when it follows the Action App Menu
   // search bar.
   DISTANCE_ACTION_APP_MENU_SEARCH_BLOCK_MARGIN,
   // Vertical margin for section headers in the Action App Menu.
   DISTANCE_ACTION_APP_MENU_HEADER_VERTICAL_MARGIN,
+  // Bottom margin for root card section headers in the Action App Menu.
+  DISTANCE_ACTION_APP_MENU_HEADER_BOTTOM_MARGIN,
   // Spacing between buttons in a block action row.
   DISTANCE_ACTION_APP_MENU_BLOCK_ROW_SPACING,
   // Vertical spacing between icon and label inside a block entry button.
@@ -252,6 +258,12 @@ enum ChromeDistanceMetric {
   DISTANCE_ACTION_APP_MENU_CONTAINER_VERTICAL_PADDING,
   // Top margin added below a notification header in the App Menu.
   DISTANCE_ACTION_APP_MENU_NOTIFICATION_MARGIN,
+  // Vertical spacing between the primary and secondary title in a two-line
+  // Action App Menu item row.
+  DISTANCE_ACTION_APP_MENU_SECONDARY_TITLE_VERTICAL_SPACING,
+  // Horizontal spacing between the leading icon and title in Action App Menu
+  // search result rows.
+  DISTANCE_ACTION_APP_MENU_SEARCH_ICON_LABEL_SPACING,
   // Maximum width for the Action App Menu.
   DISTANCE_ACTION_APP_MENU_MAX_WIDTH,
   // Maximum width for Action App Menu submenus containing user/web content
@@ -276,8 +288,6 @@ enum ChromeShapeContextTokens : views::ShapeContextToken {
   kRecentActivityFaviconContainerRadius,
   // Corner radius for Action App Menu section container cards.
   kActionAppMenuContainerCornerRadius,
-  // Corner radius for a Action App Menu footer button.
-  kActionAppMenuFooterButtonCornerRadius,
   // Rounded corner radius for a block entry button.
   kActionAppMenuBlockEntryCornerRadius,
   // Corner radius for Action App Menu items adjacent to a divider.

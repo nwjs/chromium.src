@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "base/containers/circular_deque.h"
+#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
@@ -50,8 +51,6 @@ struct ReliablePacketInfo;
 // network requests are performed on.
 class GCM_EXPORT MCSClient {
  public:
-  // Any change made to this enum should have corresponding change in the
-  // GetStateString(...) function.
   enum State {
     UNINITIALIZED,  // Uninitialized.
     LOADED,         // GCM Load finished, waiting to connect.
@@ -83,15 +82,19 @@ class GCM_EXPORT MCSClient {
     SEND_STATUS_COUNT
   };
 
-  // Callback when a message is received.
-  using OnMessageReceivedCallback =
-      base::RepeatingCallback<void(const MCSMessage& message)>;
-  // Callback when a message is sent (and receipt has been acknowledged by
-  // the MCS endpoint).
-  using OnMessageSentCallback =
-      base::RepeatingCallback<void(const std::string& app_id,
-                                   const std::string& message_id,
-                                   MessageSendStatus status)>;
+  class Delegate {
+   public:
+    virtual ~Delegate() = default;
+
+    // Called when a message is received from the MCS endpoint.
+    virtual void OnMessageReceivedFromMCS(const MCSMessage& message) = 0;
+
+    // Called when a message is queued for sending, acknowledged by the MCS
+    // endpoint, or when sending fails.
+    virtual void OnMessageSentToMCS(const std::string& app_id,
+                                    const std::string& message_id,
+                                    MessageSendStatus status) = 0;
+  };
 
   MCSClient(const std::string& version_string,
             base::Clock* clock,
@@ -106,29 +109,37 @@ class GCM_EXPORT MCSClient {
   virtual ~MCSClient();
 
   // Initializes the client from `load_result`, restoring any previous id/token
-  // information and unacknowledged messages. If no device credentials are
-  // present in `load_result`, assumes a fresh client.
-  void Initialize(const OnMessageReceivedCallback& message_received_callback,
-                  const OnMessageSentCallback& message_sent_callback,
+  // information and unacknowledged messages. `delegate` must not be null and
+  // must outlive `this`. If no device credentials are present in `load_result`,
+  // assumes a fresh client.
+  void Initialize(Delegate* delegate,
                   std::unique_ptr<GCMStore::LoadResult> load_result);
 
   // Logs the client into the server. Client must be initialized.
   // `android_id` and `security_token` are optional if this is not a new
   // client, else they must be non-zero.
-  // Successful login will result in `message_received_callback` being invoked
-  // with a valid LoginResponse.
+  // Successful login will result in `Delegate::OnMessageReceivedFromMCS()`
+  // being invoked with a valid `LoginResponse`.
   // Login failure (typically invalid id/token) resets the client state and
   // signals a connection reset.
   virtual void Login(uint64_t android_id, uint64_t security_token);
 
   // Sends a message, with or without reliable message queueing (RMQ) support.
-  // Will asynchronously invoke the OnMessageSent callback regardless.
-  // Whether to use RMQ depends on whether the protobuf has |ttl| set or not.
-  // |ttl == 0| denotes the message should only be sent if the connection is
-  // open. |ttl > 0| will keep the message saved for |ttl| seconds, after which
+  // Asynchronously invokes `Delegate::OnMessageSentToMCS()` regardless.
+  // Whether to use RMQ depends on whether the protobuf has `ttl` set or not.
+  // `ttl == 0` denotes the message should only be sent if the connection is
+  // open. `ttl > 0` will keep the message saved for `ttl` seconds, after which
   // it will be dropped if it was unable to be sent. When a message is dropped,
-  // |message_sent_callback_| is invoked with a TTL expiration error.
+  // `Delegate::OnMessageSentToMCS()` is invoked with a TTL expiration error.
   virtual void SendMessage(const MCSMessage& message);
+
+  // Invokes `callback` once the initial MCS session has logged in and
+  // completed a post-login heartbeat round-trip (ensuring any messages queued
+  // on the server prior to login have been delivered first), or immediately if
+  // that milestone was already reached during `this` instance's lifetime.
+  // `callback` is not invoked if `this` is destroyed before readiness is
+  // reached (or while login/heartbeat has not yet succeeded).
+  void WaitForInitialConnectionReady(base::OnceClosure callback);
 
   // Returns the current state of the client.
   State state() const { return state_; }
@@ -139,9 +150,6 @@ class GCM_EXPORT MCSClient {
   // Returns the size of the resend messaage queue.
   int GetResendQueueSize() const;
 
-  // Returns text representation of the state enum.
-  std::string GetStateString() const;
-
  private:
   using StreamId = uint32_t;
   using PersistentId = std::string;
@@ -149,6 +157,20 @@ class GCM_EXPORT MCSClient {
   using PersistentIdList = std::vector<PersistentId>;
   using StreamIdToPersistentIdMap = std::map<StreamId, PersistentId>;
   using MCSPacketInternal = std::unique_ptr<ReliablePacketInfo>;
+
+  enum class InitialConnectionReadinessState {
+    // Initial state before the first `LoginResponse` is received.
+    kWaitingForLogin,
+    // Post-login `HeartbeatPing` has been queued/sent; waiting for its
+    // `HeartbeatAck` (reverts to `kWaitingForLogin` if disconnected first).
+    kWaitingForPostLoginHeartbeatAck,
+    // `HeartbeatAck` has arrived and `DeliverInitialConnectionReady()` is
+    // posted behind any pending `DeliverMessageToDelegate()` tasks.
+    kReadyPendingDelivery,
+    // Initial startup messages have been delivered (or the feature kill switch
+    // is disabled); subsequent readiness callbacks run immediately.
+    kReady,
+  };
 
   // Resets the internal state and builds a new login request, acknowledging
   // any pending server-to-device messages and rebuilding the send queue
@@ -196,7 +218,15 @@ class GCM_EXPORT MCSClient {
   void OnConnectionResetByHeartbeat(
       ConnectionFactory::ConnectionResetReason reason);
 
-  // Runs the message_sent_callback_ with send |status| of the |protobuf|.
+  // Delivers `message` to `delegate_`.
+  void DeliverMessageToDelegate(const MCSMessage& message);
+
+  // Schedules `DeliverInitialConnectionReady()` behind any pending message
+  // deliveries on `io_task_runner_`, then runs queued readiness callbacks.
+  void NotifyInitialConnectionReady();
+  void DeliverInitialConnectionReady();
+
+  // Notifies `delegate_` of the send `status` of `protobuf`.
   void NotifyMessageSendStatus(const google::protobuf::MessageLite& protobuf,
                                MessageSendStatus status);
 
@@ -213,9 +243,7 @@ class GCM_EXPORT MCSClient {
   // Client state.
   State state_;
 
-  // Callbacks for owner.
-  OnMessageReceivedCallback message_received_callback_;
-  OnMessageSentCallback message_sent_callback_;
+  raw_ptr<Delegate> delegate_ = nullptr;
 
   // The android id and security token in use by this device.
   uint64_t android_id_;
@@ -237,8 +265,7 @@ class GCM_EXPORT MCSClient {
   base::circular_deque<MCSPacketInternal> to_resend_;
 
   // Map of collapse keys to their pending messages.
-  std::map<CollapseKey, raw_ptr<ReliablePacketInfo, CtnExperimental>>
-      collapse_key_map_;
+  std::map<CollapseKey, raw_ptr<ReliablePacketInfo>> collapse_key_map_;
 
   // Last device_to_server stream id acknowledged by the server.
   StreamId last_device_to_server_stream_id_received_;
@@ -274,6 +301,12 @@ class GCM_EXPORT MCSClient {
 
   // Manager to handle triggering/detecting heartbeats.
   HeartbeatManager heartbeat_manager_;
+
+  // Tracks whether the initial MCS session has logged in and drained queued
+  // server messages via a post-login heartbeat round-trip, along with any
+  // callbacks waiting for that milestone.
+  InitialConnectionReadinessState initial_connection_readiness_state_;
+  std::vector<base::OnceClosure> initial_connection_ready_callbacks_;
 
   // Recorder that records GCM activities for debugging purpose. Not owned.
   raw_ptr<GCMStatsRecorder> recorder_;

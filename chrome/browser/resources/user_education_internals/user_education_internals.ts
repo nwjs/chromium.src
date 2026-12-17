@@ -28,7 +28,9 @@ import type {CrMenuSelectorElement} from 'chrome://resources/cr_elements/cr_menu
 import type {CrPageSelectorElement} from 'chrome://resources/cr_elements/cr_page_selector/cr_page_selector.js';
 import type {CrToastElement} from 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
 import {assertNotReached} from 'chrome://resources/js/assert.js';
+// <if expr="not is_chromeos">
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
+// </if>
 import {TrackedElementManager} from 'chrome://resources/js/tracked_element/tracked_element_manager.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
@@ -188,18 +190,20 @@ export class UserEducationInternalsElement extends
         value: false,
       },
 
+      // <if expr="not is_chromeos">
       /**
        * The current version used to request the What's New page.
        */
       whatsNewVersionToRequest_: {
         type: Number,
       },
+      currentChromeVersion_: {type: Number},
+      // </if>
       whatsNewModules_: {type: Array},
       whatsNewEditions_: {type: Array},
       ntpPromos_: {type: Array},
       ntpPromoPreferences_: {type: Array},
       sessionData_: {type: Array},
-      currentChromeVersion_: {type: Number},
       initialized_: {type: Boolean},
     };
   }
@@ -219,10 +223,12 @@ export class UserEducationInternalsElement extends
   protected accessor narrow_: boolean = false;
   protected accessor sessionExpanded_: boolean = false;
   protected accessor sessionData_: FeaturePromoDemoPageData[] = [];
+  // <if expr="not is_chromeos">
   protected accessor whatsNewVersionToRequest_: number =
       loadTimeData.getInteger('whatsNewVersionToRequest');
   protected accessor currentChromeVersion_: number =
       loadTimeData.getInteger('currentChromeVersion');
+  // </if>
   protected accessor initialized_ = false;
 
   private handler_: UserEducationInternalsPageHandlerInterface;
@@ -386,7 +392,7 @@ export class UserEducationInternalsElement extends
     }
   }
 
-  protected onTutorialLaunch_(id: string) {
+  private onTutorialLaunch_(id: string) {
     this.featurePromoErrorMessage_ = '';
 
     this.handler_.startTutorial(id).then(({errorMessage}) => {
@@ -397,7 +403,7 @@ export class UserEducationInternalsElement extends
     });
   }
 
-  protected onFeaturePromoLaunch_(id: string) {
+  private onFeaturePromoLaunch_(id: string) {
     this.featurePromoErrorMessage_ = '';
 
     // Promos may go into a queue, so notify the user that the promo is waiting
@@ -414,7 +420,7 @@ export class UserEducationInternalsElement extends
     });
   }
 
-  protected onNotifyFeaturePromoFeatureUsed_(id: string) {
+  private onNotifyFeaturePromoFeatureUsed_(id: string) {
     this.userEducation_.notifyFeaturePromoFeatureUsed(
         id, FeaturePromoFeatureUsedAction.kClosePromoIfPresent);
     this.handler_.getFeaturePromos().then(({featurePromos}) => {
@@ -469,7 +475,7 @@ export class UserEducationInternalsElement extends
     });
   }
 
-  protected onFeaturePromoClearPromoData_(id: string) {
+  private onFeaturePromoClearPromoData_(id: string) {
     this.featurePromoErrorMessage_ = '';
 
     this.handler_.clearFeaturePromoData(id).then(({errorMessage}) => {
@@ -485,7 +491,7 @@ export class UserEducationInternalsElement extends
     });
   }
 
-  protected onTestNewBadge_(id: string) {
+  private onTestNewBadge_(id: string) {
     this.featurePromoErrorMessage_ = '';
 
     this.userEducation_.maybeShowNewBadgeFor(id).then(({shouldShow}) => {
@@ -498,14 +504,14 @@ export class UserEducationInternalsElement extends
     });
   }
 
-  protected onNotifyNewBadgeFeatureUsed_(id: string) {
+  private onNotifyNewBadgeFeatureUsed_(id: string) {
     this.userEducation_.notifyNewBadgeFeatureUsed(id);
     this.handler_.getNewBadges().then(({newBadges}) => {
       this.newBadges_ = newBadges;
     });
   }
 
-  protected onNewBadgeClearPromoData_(id: string) {
+  private onNewBadgeClearPromoData_(id: string) {
     this.featurePromoErrorMessage_ = '';
 
     this.handler_.clearNewBadgeData(id).then(({errorMessage}) => {
@@ -521,7 +527,7 @@ export class UserEducationInternalsElement extends
     });
   }
 
-  protected onNonIphClearPromoData_(id: string) {
+  private onNonIphClearPromoData_(id: string) {
     this.featurePromoErrorMessage_ = '';
 
     this.handler_.clearNonIphPromoData(id).then(({errorMessage}) => {
@@ -537,7 +543,7 @@ export class UserEducationInternalsElement extends
     });
   }
 
-  protected onNtpPromoClearPromoData_(id: string) {
+  private onNtpPromoClearPromoData_(id: string) {
     this.featurePromoErrorMessage_ = '';
     this.handler_.clearNtpPromoData(id).then(({errorMessage}) => {
       this.featurePromoErrorMessage_ = errorMessage;
@@ -552,7 +558,8 @@ export class UserEducationInternalsElement extends
     });
   }
 
-  protected onClearWhatsNewData_() {
+  // <if expr="not is_chromeos">
+  private onClearWhatsNewData_() {
     this.featurePromoErrorMessage_ = '';
 
     this.handler_.clearWhatsNewData().then(({errorMessage}) => {
@@ -569,6 +576,7 @@ export class UserEducationInternalsElement extends
       }
     });
   }
+  // </if>
 
   protected onModuleClearWhatsNewData_(e: CustomEvent<string>) {
     this.featurePromoErrorMessage_ = '';

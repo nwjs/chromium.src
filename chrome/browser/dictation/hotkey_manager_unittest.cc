@@ -5,13 +5,14 @@
 #include "chrome/browser/dictation/hotkey_manager.h"
 
 #include <memory>
-#include <optional>
 
 #include "chrome/browser/dictation/dictation_keyed_service_factory.h"
+#include "chrome/browser/dictation/features.h"
 #include "chrome/browser/dictation/scoped_global_hotkey.h"
 #include "chrome/browser/dictation/session_state.h"
 #include "chrome/browser/dictation/test_util.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/voice/hotkeys/fake_hotkey_registry.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/prefs/pref_service.h"
@@ -26,70 +27,6 @@
 namespace dictation {
 
 namespace {
-
-class FakeScopedHotkeyRegistration
-    : public HotkeyManager::ScopedHotkeyRegistration {
- public:
-  explicit FakeScopedHotkeyRegistration(base::OnceClosure destruction_callback)
-      : destruction_callback_(std::move(destruction_callback)) {}
-
-  ~FakeScopedHotkeyRegistration() override {
-    if (destruction_callback_) {
-      std::move(destruction_callback_).Run();
-    }
-  }
-
- private:
-  base::OnceClosure destruction_callback_;
-};
-
-class FakeState {
- public:
-  std::unique_ptr<HotkeyManager::ScopedHotkeyRegistration>
-  CreateScopedHotkeyRegistration(ui::Accelerator accelerator,
-                                 HotkeyManager& /*hotkey_manager*/) {
-    last_registered_accelerator_ = accelerator;
-    registration_count_++;
-    auto registration =
-        std::make_unique<FakeScopedHotkeyRegistration>(base::BindOnce(
-            &FakeState::OnRegistrationDestroyed, base::Unretained(this)));
-    is_registered_ = true;
-    return registration;
-  }
-
-  std::optional<ui::Accelerator> last_registered_accelerator() const {
-    return last_registered_accelerator_;
-  }
-
-  int registration_count() const { return registration_count_; }
-  int destruction_count() const { return destruction_count_; }
-  bool is_registered() const { return is_registered_; }
-
- private:
-  void OnRegistrationDestroyed() {
-    destruction_count_++;
-    is_registered_ = false;
-  }
-
-  std::optional<ui::Accelerator> last_registered_accelerator_;
-  int registration_count_ = 0;
-  int destruction_count_ = 0;
-  bool is_registered_ = false;
-};
-
-class FakeRegistrationDelegate : public HotkeyManager::RegistrationDelegate {
- public:
-  explicit FakeRegistrationDelegate(FakeState* state) : state_(state) {}
-  std::unique_ptr<HotkeyManager::ScopedHotkeyRegistration>
-  CreateScopedHotkeyRegistration(Profile* profile,
-                                 ui::Accelerator accelerator,
-                                 HotkeyManager& hotkey_manager) override {
-    return state_->CreateScopedHotkeyRegistration(accelerator, hotkey_manager);
-  }
-
- private:
-  raw_ptr<FakeState> state_;
-};
 
 class DictationHotkeyManagerTest : public testing::Test {
  public:
@@ -109,8 +46,7 @@ class DictationHotkeyManagerTest : public testing::Test {
     // Create the mock service (and so its fake global listener) first.
     CHECK(DictationKeyedService::Get(&profile_));
     manager_ = std::make_unique<HotkeyManager>(
-        &profile_, std::make_unique<FakeRegistrationDelegate>(&fake_state_),
-        is_listening);
+        &profile_, fake_registry_.CreateDelegate(), is_listening);
   }
 
   // The fake installed by MockDictationKeyedService for all managers.
@@ -124,30 +60,30 @@ class DictationHotkeyManagerTest : public testing::Test {
   content::BrowserTaskEnvironment task_environment_;
   base::test::ScopedFeatureList scoped_feature_list_;
   TestingProfile profile_;
-  FakeState fake_state_;
+  voice::FakeHotkeyRegistry fake_registry_;
   std::unique_ptr<HotkeyManager> manager_;
 };
 
 TEST_F(DictationHotkeyManagerTest, NoRegistrationIfPrefEmpty) {
   profile_.GetPrefs()->SetString(prefs::kVoiceTypingHotkey, "");
   CreateManager();
-  EXPECT_FALSE(fake_state_.is_registered());
-  EXPECT_EQ(fake_state_.registration_count(), 0);
+  EXPECT_FALSE(fake_registry_.is_registered());
+  EXPECT_EQ(fake_registry_.registration_count(), 0);
 }
 
 TEST_F(DictationHotkeyManagerTest, RegistrationWithDefaultPref) {
   // Do not set kVoiceTypingHotkey pref explicitly.
   // It should use the default set in browser_prefs.cc.
   CreateManager();
-  EXPECT_TRUE(fake_state_.is_registered());
+  EXPECT_TRUE(fake_registry_.is_registered());
 #if BUILDFLAG(IS_MAC)
-  EXPECT_EQ(fake_state_.last_registered_accelerator(),
+  EXPECT_EQ(fake_registry_.last_registered_accelerator(),
             ui::Accelerator(ui::VKEY_SPACE, ui::EF_ALT_DOWN));
 #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
-  EXPECT_EQ(fake_state_.last_registered_accelerator(),
+  EXPECT_EQ(fake_registry_.last_registered_accelerator(),
             ui::Accelerator(ui::VKEY_SPACE, ui::EF_CONTROL_DOWN));
 #else
-  EXPECT_EQ(fake_state_.last_registered_accelerator(),
+  EXPECT_EQ(fake_registry_.last_registered_accelerator(),
             ui::Accelerator(ui::VKEY_SPACE, ui::EF_ALT_DOWN));
 #endif
 }
@@ -158,16 +94,16 @@ TEST_F(DictationHotkeyManagerTest, RegistrationIfPrefValid) {
   profile_.GetPrefs()->SetString(prefs::kVoiceTypingHotkey,
                                  ui::Command::AcceleratorToString(accelerator));
   CreateManager();
-  EXPECT_TRUE(fake_state_.is_registered());
-  EXPECT_EQ(fake_state_.registration_count(), 1);
-  EXPECT_EQ(fake_state_.last_registered_accelerator(), accelerator);
+  EXPECT_TRUE(fake_registry_.is_registered());
+  EXPECT_EQ(fake_registry_.registration_count(), 1);
+  EXPECT_EQ(fake_registry_.last_registered_accelerator(), accelerator);
 }
 
 TEST_F(DictationHotkeyManagerTest, PrefChangeUpdatesFromDefaultToCustom) {
   // Start with default pref (do not set kVoiceTypingHotkey explicitly).
   CreateManager();
-  EXPECT_TRUE(fake_state_.is_registered());
-  EXPECT_EQ(fake_state_.registration_count(), 1);
+  EXPECT_TRUE(fake_registry_.is_registered());
+  EXPECT_EQ(fake_registry_.registration_count(), 1);
 
   // Change pref to custom accelerator
   ui::Accelerator custom_accelerator(ui::VKEY_D,
@@ -176,22 +112,22 @@ TEST_F(DictationHotkeyManagerTest, PrefChangeUpdatesFromDefaultToCustom) {
       prefs::kVoiceTypingHotkey,
       ui::Command::AcceleratorToString(custom_accelerator));
 
-  EXPECT_TRUE(fake_state_.is_registered());
-  EXPECT_EQ(fake_state_.registration_count(), 2);
-  EXPECT_EQ(fake_state_.destruction_count(), 1);
-  EXPECT_EQ(fake_state_.last_registered_accelerator(), custom_accelerator);
+  EXPECT_TRUE(fake_registry_.is_registered());
+  EXPECT_EQ(fake_registry_.registration_count(), 2);
+  EXPECT_EQ(fake_registry_.destruction_count(), 1);
+  EXPECT_EQ(fake_registry_.last_registered_accelerator(), custom_accelerator);
 }
 
 TEST_F(DictationHotkeyManagerTest, PrefClearedUnregistersFromDefault) {
   // Start with default pref (do not set kVoiceTypingHotkey explicitly).
   CreateManager();
-  EXPECT_TRUE(fake_state_.is_registered());
+  EXPECT_TRUE(fake_registry_.is_registered());
 
   // Clear pref
   profile_.GetPrefs()->SetString(prefs::kVoiceTypingHotkey, "");
 
-  EXPECT_FALSE(fake_state_.is_registered());
-  EXPECT_EQ(fake_state_.destruction_count(), 1);
+  EXPECT_FALSE(fake_registry_.is_registered());
+  EXPECT_EQ(fake_registry_.destruction_count(), 1);
 }
 
 TEST_F(DictationHotkeyManagerTest, AcceleratorPressedCallsEventHandler) {
@@ -257,7 +193,85 @@ TEST_F(DictationHotkeyManagerTest, InvalidPrefDoesNotRegister) {
   // A modifier is required for the dictation hot key to be valid.
   profile_.GetPrefs()->SetString(prefs::kVoiceTypingHotkey, "D");
   CreateManager();
-  EXPECT_FALSE(fake_state_.is_registered());
+  EXPECT_FALSE(fake_registry_.is_registered());
+}
+
+TEST_F(DictationHotkeyManagerTest, PressAndHoldRegistrationWithDefaultPref) {
+  base::test::ScopedFeatureList press_and_hold_feature{kDictationPressAndHold};
+  profile_.GetPrefs()->SetString(prefs::kVoiceTypingHotkey, "");
+  CreateManager();
+  EXPECT_TRUE(fake_registry_.is_registered());
+  EXPECT_EQ(
+      fake_registry_.last_registered_accelerator(),
+      ui::Accelerator(ui::VKEY_D, ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN |
+                                      ui::EF_ALT_DOWN));
+}
+
+TEST_F(DictationHotkeyManagerTest,
+       PressAndHoldAcceleratorPressedCallsEventHandler) {
+  base::test::ScopedFeatureList press_and_hold_feature{kDictationPressAndHold};
+  ui::Accelerator toggle_accelerator(ui::VKEY_D, ui::EF_CONTROL_DOWN);
+  ui::Accelerator hold_accelerator(ui::VKEY_D,
+                                   ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN);
+  profile_.GetPrefs()->SetString(
+      prefs::kVoiceTypingHotkey,
+      ui::Command::AcceleratorToString(toggle_accelerator));
+  profile_.GetPrefs()->SetString(
+      prefs::kVoiceTypingPressAndHoldHotkey,
+      ui::Command::AcceleratorToString(hold_accelerator));
+  CreateManager();
+  EXPECT_EQ(fake_registry_.registration_count(), 2);
+
+  MockDictationKeyedService* mock_service =
+      static_cast<MockDictationKeyedService*>(
+          DictationKeyedService::Get(&profile_));
+  EXPECT_CALL(*mock_service, PressAndHoldHotkeyHandler()).Times(1);
+  EXPECT_CALL(*mock_service, ToggleHotkeyHandler()).Times(0);
+
+  EXPECT_TRUE(manager_->AcceleratorPressed(hold_accelerator));
+}
+
+TEST_F(DictationHotkeyManagerTest,
+       SameHotkeyForToggleAndPressAndHoldAllowedAndDeduplicated) {
+  base::test::ScopedFeatureList press_and_hold_feature{kDictationPressAndHold};
+  ui::Accelerator shared_accelerator(ui::VKEY_D, ui::EF_CONTROL_DOWN);
+  const std::string shared_str =
+      ui::Command::AcceleratorToString(shared_accelerator);
+  profile_.GetPrefs()->SetString(prefs::kVoiceTypingHotkey, shared_str);
+  profile_.GetPrefs()->SetString(prefs::kVoiceTypingPressAndHoldHotkey,
+                                 shared_str);
+
+  EXPECT_EQ(GetDictationHotkeyFromPrefs(&profile_), shared_accelerator);
+  EXPECT_EQ(GetDictationPressAndHoldHotkeyFromPrefs(&profile_),
+            shared_accelerator);
+
+  CreateManager();
+  // FocusManager registration is deduplicated to a single registration, and
+  // pressing the shared hotkey routes through the press-and-hold path.
+  EXPECT_EQ(fake_registry_.registration_count(), 1);
+
+  MockDictationKeyedService* mock_service =
+      static_cast<MockDictationKeyedService*>(
+          DictationKeyedService::Get(&profile_));
+  EXPECT_CALL(*mock_service, PressAndHoldHotkeyHandler()).Times(1);
+  EXPECT_TRUE(manager_->AcceleratorPressed(shared_accelerator));
+}
+
+TEST_F(DictationHotkeyManagerTest, AcceleratorRepeatIgnored) {
+  ui::Accelerator accelerator(ui::VKEY_D, ui::EF_CONTROL_DOWN);
+  profile_.GetPrefs()->SetString(prefs::kVoiceTypingHotkey,
+                                 ui::Command::AcceleratorToString(accelerator));
+  CreateManager();
+
+  MockDictationKeyedService* mock_service =
+      static_cast<MockDictationKeyedService*>(
+          DictationKeyedService::Get(&profile_));
+  EXPECT_CALL(*mock_service, ToggleHotkeyHandler()).Times(0);
+  EXPECT_CALL(*mock_service, PressAndHoldHotkeyHandler()).Times(0);
+
+  ui::Accelerator repeat_accelerator(ui::VKEY_D,
+                                     ui::EF_CONTROL_DOWN | ui::EF_IS_REPEAT);
+  EXPECT_TRUE(manager_->AcceleratorPressed(repeat_accelerator));
 }
 
 }  // namespace

@@ -38,7 +38,6 @@
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
 #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
-#include "chrome/browser/ui/tabs/organizer/organizer_panel_utils.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/view_ids.h"
@@ -105,6 +104,7 @@
 #include "ui/views/accessibility/atomic_view_ax_tree_manager.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/textfield/textfield_test_api.h"
+#include "ui/views/test/views_test_utils.h"
 #include "ui/views/views_features.h"
 
 #if BUILDFLAG(IS_OZONE)
@@ -355,8 +355,13 @@ IN_PROC_BROWSER_TEST_F(OmniboxViewViewsTest, DISABLED_SelectAllOnClick) {
   EXPECT_FALSE(omnibox_view->IsSelectAll());
 }
 
-// TODO(crbug.com/339098004): Flaky across multiple builders.
-IN_PROC_BROWSER_TEST_F(OmniboxViewViewsTest, DISABLED_SelectionClipboard) {
+#if BUILDFLAG(IS_LINUX)
+IN_PROC_BROWSER_TEST_F(OmniboxViewViewsTest, SelectionClipboard) {
+  // Middle-click paste follows the desktop setting (e.g. GNOME's
+  // gtk-enable-primary-paste, which defaults to false since GNOME 50).
+  if (!ui::Clipboard::IsMiddleClickPasteEnabled()) {
+    GTEST_SKIP() << "Middle-click paste is disabled by the desktop settings.";
+  }
   OmniboxView* omnibox_view = nullptr;
   ASSERT_NO_FATAL_FAILURE(GetOmniboxViewForBrowser(browser(), &omnibox_view));
   omnibox_view->SetUserText(u"http://www.google.com/");
@@ -370,6 +375,9 @@ IN_PROC_BROWSER_TEST_F(OmniboxViewViewsTest, DISABLED_SelectionClipboard) {
       ui_test_utils::ClickOnView(browser(), VIEW_ID_TAB_CONTAINER));
   EXPECT_FALSE(ui_test_utils::IsViewFocused(browser(), VIEW_ID_OMNIBOX));
   EXPECT_FALSE(omnibox_view->IsSelectAll());
+  // Blurring the omnibox can change the location bar layout; let it settle
+  // before computing the click location.
+  views::test::RunScheduledLayout(omnibox_view_views);
 
   size_t cursor_position = 14;
   int cursor_x =
@@ -391,7 +399,9 @@ IN_PROC_BROWSER_TEST_F(OmniboxViewViewsTest, DISABLED_SelectionClipboard) {
   EXPECT_EQ(u"http://www.goo123gle.com/", omnibox_view->GetText());
   EXPECT_EQ(17U, omnibox_view_views->GetCursorPosition());
 
-  // The omnibox can move when it gains focus, so refresh the click location.
+  // The omnibox can move when it gains focus, so let the layout settle and
+  // refresh the click location.
+  views::test::RunScheduledLayout(omnibox_view_views);
   click_location.set_x(omnibox_view_views->GetBoundsInScreen().origin().x() +
                        cursor_x + render_text->display_rect().x());
 
@@ -404,6 +414,7 @@ IN_PROC_BROWSER_TEST_F(OmniboxViewViewsTest, DISABLED_SelectionClipboard) {
   EXPECT_EQ(u"http://www.goo4567123gle.com/", omnibox_view->GetText());
   EXPECT_EQ(18U, omnibox_view_views->GetCursorPosition());
 }
+#endif  // BUILDFLAG(IS_LINUX)
 
 // No touch on desktop Mac. Tracked in http://crbug.com/41150204.
 #if !BUILDFLAG(IS_MAC) || defined(USE_AURA)
@@ -494,13 +505,7 @@ IN_PROC_BROWSER_TEST_F(OmniboxViewViewsTest,
 
 #endif  // !BUILDFLAG(IS_MAC) || defined(USE_AURA)
 
-// TODO(crbug.com/589394143): Re-enable on Linux Wayland.
-#if BUILDFLAG(IS_LINUX)
-#define MAYBE_SelectAllOnTabToFocus DISABLED_SelectAllOnTabToFocus
-#else
-#define MAYBE_SelectAllOnTabToFocus SelectAllOnTabToFocus
-#endif
-IN_PROC_BROWSER_TEST_F(OmniboxViewViewsTest, MAYBE_SelectAllOnTabToFocus) {
+IN_PROC_BROWSER_TEST_F(OmniboxViewViewsTest, SelectAllOnTabToFocus) {
   OmniboxView* omnibox_view = nullptr;
   ASSERT_NO_FATAL_FAILURE(GetOmniboxViewForBrowser(browser(), &omnibox_view));
   ASSERT_TRUE(
@@ -1422,12 +1427,9 @@ class OmniboxViewViewsOnFocusZpsTest : public OmniboxViewViewsTest {
         suggest_config;
     suggest_config.Get().enabled = true;
 
-    // TODO(crbug.com/579051362): Fix test failures related to organizer panel
-    // focus.
     base::test::ScopedFeatureList scoped_feature_list;
-    scoped_feature_list.InitWithFeatures(
-        /*enabled_features=*/{omnibox::kFocusTriggersWebAndSRPZeroSuggest},
-        /*disabled_features=*/{organizer_panel::kOrganizerPanel});
+    scoped_feature_list.InitAndEnableFeature(
+        omnibox::kFocusTriggersWebAndSRPZeroSuggest);
 
     InProcessBrowserTest::SetUp();
   }

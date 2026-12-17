@@ -38,8 +38,7 @@ class NtpThemeCollectionBridge : public NtpBackgroundServiceObserver,
   NtpThemeCollectionBridge(const NtpThemeCollectionBridge&) = delete;
   NtpThemeCollectionBridge& operator=(const NtpThemeCollectionBridge&) = delete;
 
-  // Called by the Java counterpart to destroy this object.
-  void Destroy(JNIEnv* env);
+  ~NtpThemeCollectionBridge() override;
 
   // Fetches the list of background collections. The `j_callback` will be
   // invoked with the list of `BackgroundCollection` objects.
@@ -71,9 +70,6 @@ class NtpThemeCollectionBridge : public NtpBackgroundServiceObserver,
   // enabled.
   void SetThemeCollectionDailyRefreshed(const std::string& collection_id);
 
-  // Fetches the next image for a theme collection with daily refresh enabled.
-  void FetchNextThemeCollectionImage(JNIEnv* env);
-
   // Fetches the current custom background information (e.g., URL, collection
   // ID) from the NtpAndroidCustomBackgroundService.
   base::android::ScopedJavaLocalRef<jobject> GetCustomBackgroundInfo(
@@ -88,7 +84,6 @@ class NtpThemeCollectionBridge : public NtpBackgroundServiceObserver,
 
  protected:
   NtpThemeCollectionBridge();
-  ~NtpThemeCollectionBridge() override;
 
  private:
   // NtpBackgroundServiceObserver:

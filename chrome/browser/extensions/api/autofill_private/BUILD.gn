@@ -23,14 +23,18 @@ source_set("autofill_private") {
 
   deps = [
     "//base",
+    "//base:i18n",
     "//chrome/browser:browser_process",
+    "//chrome/browser:global_features",
     "//chrome/browser/autofill",
     "//chrome/browser/extensions",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/search_engines",
     "//chrome/browser/sync",
     "//chrome/browser/ui/user_education",
+    "//chrome/browser/ui/webui/settings",
     "//chrome/common/extensions/api",
+    "//components/application_locale_storage",
     "//components/autofill/content/browser",
     "//components/autofill/core/browser",
     "//components/autofill/core/common:credit_card_number_validation",

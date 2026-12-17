@@ -5,6 +5,8 @@
 #ifndef CHROME_BROWSER_SIGNIN_CROSS_DEVICE_SIGNIN_PROMO_MANAGER_H_
 #define CHROME_BROWSER_SIGNIN_CROSS_DEVICE_SIGNIN_PROMO_MANAGER_H_
 
+#include <string_view>
+
 #include "base/callback_list.h"
 #include "base/functional/callback_forward.h"
 
@@ -20,7 +22,9 @@ enum class CrossDeviceSigninPromoEntryPoint {
   kSendTabToSelf = 2,
   kWhatsNewPage = 3,
   kForeignTabs = 4,
-  kMaxValue = kForeignTabs,
+  kBookmarkSave = 5,
+  kPasswordSave = 6,
+  kMaxValue = kPasswordSave,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/signin/enums.xml:CrossDeviceSigninPromoEntryPoint)
 
@@ -34,17 +38,42 @@ enum class CrossDeviceSigninPromoShouldShowResult {
   kDataTypeNotEnabled = 3,
   kShownLimitReached = 4,
   kCooldownActive = 5,
-  kAlreadyShownAfterDismissalLimitReached = 6,
+  // Deprecated: kAlreadyShownAfterDismissalLimitReached = 6,
   kProfileTypeNotEligible = 7,
-  kMaxValue = kProfileTypeNotEligible,
+  kGlobalDismissalLimitReached = 8,
+  kDismissalLimitReached = 9,
+  kGlobalShownLimitReached = 10,
+  kMaxValue = kGlobalShownLimitReached,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/signin/enums.xml:CrossDeviceSigninPromoShouldShowResult)
 
+// Returns whether `entry_point` is enabled by its feature flags.
+bool IsCrossDeviceSigninPromoEntryPointEnabled(
+    CrossDeviceSigninPromoEntryPoint entry_point);
+
+// Returns whether the cross-device sign-in QR code promo can be shown at
+// `entry_point`: `entry_point` is enabled, the user is eligible, the
+// impression/dismissal frequency caps allow it, and no non-replaceable QR code
+// bubble is already open for `profile` (matching
+// `MaybeShowCrossDeviceSigninQrPromo()`). `profile` must be non-null and this
+// must be called on the UI thread.
+//
+// When `record_metrics` is true (the default), records
+// `Signin.CrossDeviceSigninPromo.ShouldShowResult.*` (unless blocked by an
+// already-open non-replaceable QR code bubble). Pass `record_metrics = false`
+// only when an earlier lookahead needs to check whether a subsequent trigger
+// will show (e.g. to suppress a competing IPH) without double-logging metrics.
+bool CanShowCrossDeviceSigninQrPromo(
+    CrossDeviceSigninPromoEntryPoint entry_point,
+    Profile* profile,
+    bool record_metrics = true);
+
 // Returns whether the cross-device sign-in promo should start being shown at
 // `entry_point`: the entry point is enabled by its feature flags, the user is
-// eligible (signed in with no error, without a synced mobile device and with
-// the required data types enabled) and the impression/dismissal frequency caps
-// allow it. Meant to be called once at the promo's trigger point.
+// eligible (signed in with no error, without a synced mobile device where
+// applicable, and with the required data types enabled) and the
+// impression/dismissal frequency caps allow it. Meant to be called once at the
+// promo's trigger point.
 // Records the eligibility result in the
 // `Signin.CrossDeviceSigninPromo.ShouldShowResult.*` histograms. While the
 // `kCrossDeviceSigninPromoEligibilityLogging` kill switch is enabled, the
@@ -73,6 +102,27 @@ void OnCrossDeviceSigninPromoDismissed(
     CrossDeviceSigninPromoEntryPoint entry_point,
     Profile* profile);
 
+// Evaluates whether the cross-device sign-in QR code promo should be shown at
+// `entry_point` (recording `ShouldShowResult` metrics, including in the control
+// arm when disabled), and if so runs `promo_will_show_callback` (if non-null),
+// records the impression, opens the QR code bubble in `browser_window`, and
+// records a dismissal if the user explicitly dismisses the bubble while still
+// eligible. Returns true if the QR code bubble was opened. Must be called on
+// the UI thread for a dismissible entry point.
+//
+// If this returns true, `promo_closed_callback` (if non-null) is run once when
+// this QR code bubble closes for any reason: closed by the user or passively,
+// replaced by a bubble opened from a permanent entry point (possibly in another
+// window), or never created (e.g. the account changed before the bubble could
+// be anchored). It may run synchronously, before this function returns or
+// while another bubble replaces this one. If this returns false, neither
+// callback is run.
+bool MaybeShowCrossDeviceSigninQrPromo(
+    BrowserWindowInterface* browser_window,
+    CrossDeviceSigninPromoEntryPoint entry_point,
+    base::OnceClosure promo_will_show_callback = base::OnceClosure(),
+    base::OnceClosure promo_closed_callback = base::OnceClosure());
+
 // Opens the "Sign in to phone" QR code bubble associated with the specified
 // `browser_window`. `closing_callback` is run when the bubble closes.
 //
@@ -85,6 +135,13 @@ void OnCrossDeviceSigninPromoDismissed(
 void OpenSigninToPhoneQrCodeBubble(BrowserWindowInterface* browser_window,
                                    CrossDeviceSigninPromoEntryPoint entry_point,
                                    base::OnceClosure closing_callback);
+
+// Closes any cross-device sign-in QR code bubble (avatar- or omnibox-anchored)
+// in `browser_window` and synchronously flushes any deferred omnibox anchor
+// cleanup from a focus-loss close, without affecting unrelated sign-in bubbles
+// or QR bubbles in other windows. Safe to call when `browser_window` is null
+// or no such bubble is open. Must be called on the UI thread.
+void CloseCrossDeviceSigninQrBubble(BrowserWindowInterface* browser_window);
 
 // Returns whether the QR code bubble is currently open for `profile`. Must be
 // called on the UI thread. Unlike
@@ -100,5 +157,9 @@ base::CallbackListSubscription
 RegisterCrossDeviceSigninPromoBubbleStateCallback(
     Profile* profile,
     base::RepeatingCallback<void(bool)> callback);
+
+// Returns the histogram suffix for `entry_point`.
+std::string_view GetEntryPointHistogramSuffixForTesting(
+    CrossDeviceSigninPromoEntryPoint entry_point);
 
 #endif  // CHROME_BROWSER_SIGNIN_CROSS_DEVICE_SIGNIN_PROMO_MANAGER_H_

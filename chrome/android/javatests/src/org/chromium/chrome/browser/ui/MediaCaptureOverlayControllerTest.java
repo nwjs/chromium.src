@@ -7,7 +7,6 @@ package org.chromium.chrome.browser.ui;
 import android.view.View;
 
 import androidx.test.filters.SmallTest;
-import androidx.test.platform.app.InstrumentationRegistry;
 
 import org.junit.Assert;
 import org.junit.Before;
@@ -23,12 +22,10 @@ import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
-import org.chromium.chrome.test.transit.page.WebPageStation;
-import org.chromium.chrome.test.util.ChromeTabUtils;
+import org.chromium.chrome.test.transit.page.CtaPageStation;
 import org.chromium.ui.base.DeviceFormFactor;
 
 import java.util.concurrent.TimeoutException;
@@ -41,7 +38,7 @@ public class MediaCaptureOverlayControllerTest {
     public final AutoResetCtaTransitTestRule mActivityTestRule =
             ChromeTransitTestRules.fastAutoResetCtaActivityRule();
 
-    private WebPageStation mPage;
+    private CtaPageStation mPage;
     private ChromeTabbedActivity mActivity;
 
     private MediaCaptureOverlayController mController;
@@ -61,8 +58,8 @@ public class MediaCaptureOverlayControllerTest {
 
     public Tab openNewTab() {
         // Launch a new tab in the foreground.
-        ChromeTabUtils.newTabFromMenu(InstrumentationRegistry.getInstrumentation(), mActivity);
-        return mActivityTestRule.getActivityTab();
+        mPage = mPage.openNewTabFast();
+        return mPage.getTab();
     }
 
     public void waitForOverlayVisibility(boolean visible) {
@@ -104,7 +101,7 @@ public class MediaCaptureOverlayControllerTest {
         waitForOverlayVisibility(true);
 
         // Summon the overview, and assert that the overlay is no longer visible.
-        TabUiTestHelper.enterTabSwitcher(mActivity);
+        mPage.openRegularTabSwitcher();
         waitForOverlayVisibility(false);
 
         // Now hide the overview and assert that it becomes visible again.
@@ -124,7 +121,7 @@ public class MediaCaptureOverlayControllerTest {
         waitForOverlayVisibility(true);
 
         // Now close the tab and assert that the overlay disappears.
-        ChromeTabUtils.closeCurrentTab(InstrumentationRegistry.getInstrumentation(), mActivity);
+        mPage.closeLastTabToTabSwitcherFast();
         waitForOverlayVisibility(false);
     }
 

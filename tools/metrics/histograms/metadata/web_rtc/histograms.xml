@@ -104,7 +104,7 @@ chromium-metrics-reviews@google.com.
 </variants>
 
 <histogram name="WebRTC.Audio.Agc.InputClippingRate" units="%"
-    expires_after="2027-02-07">
+    expires_after="2027-05-09">
   <owner>silen@chromium.org</owner>
   <owner>peah@chromium.org</owner>
   <owner>webrtc-audio-uma@google.com</owner>
@@ -159,7 +159,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRTC.Audio.AgcClippingAdjustmentAllowed" enum="Boolean"
-    expires_after="2027-01-17">
+    expires_after="2027-05-09">
   <owner>hlundin@chromium.org</owner>
   <owner>webrtc-audio-uma@google.com</owner>
   <summary>
@@ -173,7 +173,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRTC.Audio.Apm.RecommendedInputVolume.OnChangeToMatchTarget"
-    units="volume" expires_after="2027-02-07">
+    units="volume" expires_after="2027-05-09">
   <owner>silen@chromium.org</owner>
   <owner>peah@chromium.org</owner>
   <owner>webrtc-audio-uma@google.com</owner>
@@ -221,7 +221,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRTC.Audio.Apm.{InputVolumeType}.{Metric}Rate"
-    units="changes/minute" expires_after="2027-02-07">
+    units="changes/minute" expires_after="2027-05-09">
   <owner>silen@chromium.org</owner>
   <owner>peah@chromium.org</owner>
   <owner>webrtc-audio-uma@google.com</owner>
@@ -242,7 +242,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRTC.Audio.ApmCaptureInputLevelAverageRms"
-    units="dBFS (negated)" expires_after="2027-02-28">
+    units="dBFS (negated)" expires_after="2027-05-09">
   <owner>hlundin@chromium.org</owner>
   <owner>webrtc-audio-uma@google.com</owner>
   <summary>
@@ -255,7 +255,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRTC.Audio.ApmCaptureInputLevelPeakRms"
-    units="dBFS (negated)" expires_after="2026-12-27">
+    units="dBFS (negated)" expires_after="2027-05-09">
   <owner>hlundin@chromium.org</owner>
   <owner>webrtc-audio-uma@google.com</owner>
   <summary>
@@ -268,7 +268,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRTC.Audio.ApmCaptureOutputLevelAverageRms"
-    units="dBFS (negated)" expires_after="2027-01-17">
+    units="dBFS (negated)" expires_after="2027-05-09">
   <owner>peah@chromium.org</owner>
   <owner>webrtc-audio-uma@google.com</owner>
   <summary>
@@ -719,7 +719,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRTC.Audio.ReceiverJitterBufferDelayMs" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>hlundin@chromium.org</owner>
   <owner>webrtc-audio-uma@google.com</owner>
   <summary>
@@ -832,7 +832,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRTC.BWE.InitiallyLostPackets" units="packets"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>holmer@chromium.org</owner>
   <summary>
     The number of video packets lost durig the first 2 seconds in a WebRTC call.
@@ -1001,7 +1001,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRTC.Call.LifetimeInSeconds" units="seconds"
-    expires_after="2027-02-28">
+    expires_after="2027-05-09">
   <owner>asapersson@chromium.org</owner>
   <summary>
     The lifetime of a call. Recorded when a Call instance is destroyed.
@@ -1243,17 +1243,17 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="WebRTC.DesktopCapture.Win.WgcWindowFallbackSelectSource"
-    enum="WebRtcFallbackSelectSourceResult" expires_after="2027-10-16">
+<histogram name="WebRTC.DesktopCapture.Win.WgcWindowFallbackStartOutcome"
+    enum="WebRtcFallbackStartOutcome" expires_after="2027-10-16">
   <owner>agpalak@chromium.org</owner>
   <owner>rtc-meet-in-chrome@google.com</owner>
   <summary>
-    Records the combined SelectSource() results of the primary WGC window
-    capturer and the secondary fallback window capturer, on every SelectSource()
-    call of a WGC window capturer with fallback enabled. The primary counts as
-    failed if it failed in this call or permanently failed earlier, in which
-    case it is not called again. Only recorded on Windows when the
-    WebRtcWgcWindowCroppingFallback feature is enabled.
+    Records how a WGC window capture with fallback started, at most once per
+    capture: WGC returned its first frame, SelectSource() failed, or the
+    fallback capturer took over (WGC rejected the window or failed before its
+    first frame) and then returned a frame or failed. The 1x1 black frame the
+    fallback returns for a minimized window counts as a frame. Only recorded on
+    Windows when the WebRtcWgcWindowCroppingFallback feature is enabled.
   </summary>
 </histogram>
 
@@ -1304,7 +1304,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRTC.P2P.UDP.SendResult"
-    enum="CombinedHttpResponseAndNetErrorCode" expires_after="2027-03-07">
+    enum="CombinedHttpResponseAndNetErrorCode" expires_after="2027-05-09">
   <owner>danilchap@chromium.org</owner>
   <owner>stevebe@microsoft.com</owner>
   <owner>webrtc-dev@chromium.org</owner>
@@ -1437,7 +1437,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRTC.PeerConnection.DtlsVersion{Role}"
-    enum="WebRtcDtlsVersion" expires_after="2027-03-14">
+    enum="WebRtcDtlsVersion" expires_after="2027-05-23">
   <owner>guidou@chromium.org</owner>
   <owner>danilchap@chromium.org</owner>
   <owner>webrtc-dev@chromium.org</owner>
@@ -1452,7 +1452,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRTC.PeerConnection.Dtls{Role}ConnectionTime"
-    units="microseconds" expires_after="2027-03-14">
+    units="microseconds" expires_after="2027-05-16">
   <owner>guidou@chromium.org</owner>
   <owner>danilchap@chromium.org</owner>
   <owner>webrtc-dev@chromium.org</owner>
@@ -1733,7 +1733,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRTC.PeerConnection.SdpMunging.{DescriptionType}.{Stage}"
-    enum="SdpMungingType" expires_after="2027-03-14">
+    enum="SdpMungingType" expires_after="2027-05-16">
   <owner>danilchap@chromium.org</owner>
   <owner>webrtc-dev@chromium.org</owner>
   <summary>
@@ -1951,7 +1951,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRTC.Screenshare.DesktopCapturerFullScreenFindEditorUsage"
-    enum="Boolean" expires_after="2027-03-07">
+    enum="Boolean" expires_after="2027-05-09">
   <owner>agpalak@chromium.org</owner>
   <owner>tovep@chromium.org</owner>
   <owner>rtc-meet-in-chrome@google.com</owner>
@@ -4332,7 +4332,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRtcTextLogging.UploadFailureNetErrorCode"
-    enum="NetErrorCodes" expires_after="2026-11-06">
+    enum="NetErrorCodes" expires_after="2027-11-06">
   <owner>toprice@chromium.org</owner>
   <owner>olka@chromium.org</owner>
   <owner>guidou@chromium.org</owner>
@@ -4345,7 +4345,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRtcTextLogging.UploadFailureReason"
-    enum="WebRtcLoggingUploadFailureReason" expires_after="2026-11-06">
+    enum="WebRtcLoggingUploadFailureReason" expires_after="2027-11-06">
   <owner>toprice@chromium.org</owner>
   <owner>olka@chromium.org</owner>
   <owner>guidou@chromium.org</owner>
@@ -4359,7 +4359,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebRtcTextLogging{WebRtcLoggingEvent}"
-    enum="WebRtcLoggingWebAppIdHash" expires_after="2026-11-26">
+    enum="WebRtcLoggingWebAppIdHash" expires_after="2027-11-06">
   <owner>toprice@chromium.org</owner>
   <owner>olka@chromium.org</owner>
   <owner>guidou@chromium.org</owner>

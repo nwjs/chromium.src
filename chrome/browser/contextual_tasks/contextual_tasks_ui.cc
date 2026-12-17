@@ -618,15 +618,9 @@ base::DictValue ContextualTasksUI::GetContextualTasksLoadTimeData(
            contextual_tasks::IsContextualTasksSidePanelRearchitectureEnabled());
 
   dict.Set("isLensSearchbox", true);
-  dict.Set("forceHideEllipsis",
-           lens::features::GetVisualSelectionUpdatesHideCsbEllipsis());
-  dict.Set("enableCsbMotionTweaks",
-           lens::features::GetVisualSelectionUpdatesEnableCsbMotionTweaks());
-  dict.Set("enableVisualSelectionUpdates",
-           lens::features::IsLensOverlayVisualSelectionUpdatesEnabled());
-  dict.Set(
-      "enableThumbnailSizingTweaks",
-      lens::features::GetVisualSelectionUpdatesEnableThumbnailSizingTweaks());
+  dict.Set("forceHideEllipsis", true);
+  dict.Set("enableCsbMotionTweaks", true);
+  dict.Set("enableThumbnailSizingTweaks", true);
   dict.Set("composeboxSmartComposeEnabled",
            contextual_tasks::GetEnableContextualTasksSmartCompose());
   dict.Set("enableNativeZeroStateSuggestions",
@@ -635,7 +629,6 @@ base::DictValue ContextualTasksUI::GetContextualTasksLoadTimeData(
   AddContextMenuItemEligibilityLoadTimeData(dict, profile);
   dict.Set("composeboxShowChip", false);
   dict.Set("composeboxShowContextMenuTabPreviews", false);
-  dict.Set("composeboxContextMenuEnableMultiTabSelection", true);
   dict.Set("composeboxContextMenuEnableTabDeselection",
            omnibox::IsTabDeselectionInComposeboxEnabled());
   dict.Set("composeboxContextMenuTooltipsEnabled",
@@ -1015,17 +1008,16 @@ void ContextualTasksUI::BindInterface(
       std::move(pending_receiver));
 }
 
-
 bool ContextualTasksUIConfig::IsWebUIEnabled(
     content::BrowserContext* browser_context) {
-  // Keep Contextual Tasks disabled for incognito profiles unless Lens Side
-  // Panel Unification is enabled or signed-out users are allowed on Desktop
-  // Android.
+#if BUILDFLAG(IS_ANDROID)
+  // Keep Contextual Tasks disabled for incognito profiles unless signed-out
+  // users are allowed on Desktop Android.
   if (browser_context->IsOffTheRecord() &&
-      !lens::features::IsLensSidePanelUnificationEnabled() &&
       !contextual_tasks::IsAllowSignedOutUserInDesktopAndroidEnabled()) {
     return false;
   }
+#endif
   return contextual_tasks::IsContextualTasksUIEnabled();
 }
 

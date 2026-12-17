@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "ash/constants/web_app_id_constants.h"
+#include "base/check.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -86,8 +87,10 @@
 #include "components/signin/public/identity_manager/primary_account_mutator.h"
 #include "components/subscription_eligibility/ai_subscription_tier_names.h"
 #include "components/sync/service/sync_service.h"
+#include "components/trusted_vault/trusted_vault_client.h"
 #include "components/user_education/common/new_badge/new_badge_controller.h"
 #include "components/vector_icons/vector_icons.h"
+#include "device/fido/public/features.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/ui_base_features.h"
@@ -130,6 +133,11 @@ std::u16string GetSyncErrorButtonText(
           signin::ConsentLevel::kSync)) {
     // Only shown for "Sync-the-feature".
     return l10n_util::GetStringUTF16(IDS_SYNC_RELOGIN_BUTTON_MAYBE_TITLE_CASE);
+  }
+
+  if (error == syncer::SyncService::UserActionableError::kPasskeysLocked) {
+    CHECK(base::FeatureList::IsEnabled(device::kPasskeyUnlockIdentityErrorUi));
+    return webauthn::GetPasskeyErrorProfileMenuButtonLabel();
   }
 
   return l10n_util::GetStringUTF16(
@@ -246,8 +254,9 @@ void ProfileMenuView::OnManageGoogleAccountButtonClicked() {
 
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(&profile());
-  CHECK(identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin),
-        base::NotFatalUntil::M162);
+  // TODO(crbug.com/591403451): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin));
   NavigateToGoogleAccountPage(
       &profile(),
       identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin)
@@ -259,7 +268,9 @@ void ProfileMenuView::OnGuestProfileButtonClicked() {
   if (!perform_menu_actions()) {
     return;
   }
-  CHECK(profiles::IsGuestModeEnabled(profile()), base::NotFatalUntil::M162);
+  // TODO(crbug.com/590230957): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(profiles::IsGuestModeEnabled(profile()));
   profiles::SwitchToGuestProfile();
 }
 
@@ -376,8 +387,11 @@ void ProfileMenuView::OnSyncErrorButtonClicked(
               kProfileMenu);
       break;
     case syncer::SyncService::UserActionableError::kPasskeysLocked:
-      // TODO(crbug.com/470338958): Handle `kPasskeysLocked` in the profile
-      // menu.
+      CHECK(
+          base::FeatureList::IsEnabled(device::kPasskeyUnlockIdentityErrorUi));
+      webauthn::PasskeyUnlockManager::OpenTabWithPasskeyUnlockChallenge(
+          &browser(), trusted_vault::TrustedVaultUserActionTriggerForUMA::
+                          kPasskeyUnlockProfileMenu);
       break;
     case syncer::SyncService::UserActionableError::kNone:
       NOTREACHED();
@@ -501,7 +515,10 @@ void ProfileMenuView::OnEditProfileButtonClicked() {
   if (!perform_menu_actions()) {
     return;
   }
-  chrome::ShowSettingsSubPage(&browser(), chrome::kManageProfileSubPage);
+  // Closing the menu may delete `this`.
+  BrowserWindowInterface* browser_ptr = &browser();
+  GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
+  chrome::ShowEditProfile(browser_ptr);
 }
 
 void ProfileMenuView::OnYourSavedInfoSettingsButtonClicked() {

@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
@@ -117,16 +119,6 @@ TEST_F(GeicFreTest, DisabledWithoutGeicFreFeature) {
 
   EXPECT_EQ(GetFreStatus(&profile), std::nullopt);
 
-  CompleteFre(&profile);
-  EXPECT_TRUE(profile.GetPrefs()->GetDict(prefs::kGeicCompletedFre).empty());
-}
-
-TEST_F(GeicFreTest, DisabledWithoutGeic) {
-  base::test::ScopedFeatureList disabled;
-  disabled.InitAndDisableFeature(features::kGeic);
-  TestingProfile profile;
-
-  EXPECT_EQ(GetFreStatus(&profile), std::nullopt);
   CompleteFre(&profile);
   EXPECT_TRUE(profile.GetPrefs()->GetDict(prefs::kGeicCompletedFre).empty());
 }
@@ -296,6 +288,32 @@ TEST_F(GeicFreTest, CompletionSurvivesLocaleChange) {
   browser_process->SetApplicationLocale(original_locale);
 }
 
+TEST_F(GeicFreTest, CompletionSurvivesUiLocaleOverrideChange) {
+  PrefService* local_state = TestingBrowserProcess::GetGlobal()->local_state();
+  base::ScopedClosureRunner reset_locale_override(
+      base::BindOnce(&PrefService::ClearPref, base::Unretained(local_state),
+                     glic::prefs::kGlicUiLocaleOverride));
+
+  base::test::ScopedFeatureList feature_list;
+  InitGeicFeatures(feature_list,
+                   "https://business.gemini.google/side-panel?configId=abc");
+  TestingProfile profile;
+
+  const GURL default_guest_url =
+      glic::GetGlicProviderSpec(&profile).GetGuestUrl(&profile);
+  CompleteFre(&profile);
+  EXPECT_EQ(GetFreStatus(&profile), GeicFreStatus::kCompleted);
+
+  local_state->SetString(glic::prefs::kGlicUiLocaleOverride, "hi");
+  const GURL overridden_guest_url =
+      glic::GetGlicProviderSpec(&profile).GetGuestUrl(&profile);
+  EXPECT_NE(overridden_guest_url, default_guest_url);
+  EXPECT_EQ(
+      overridden_guest_url,
+      GURL("https://business.gemini.google/side-panel?configId=abc&hl=hi"));
+  EXPECT_EQ(GetFreStatus(&profile), GeicFreStatus::kCompleted);
+}
+
 // `GetFrePrefKey()` only strips `hl` from `GetGuestUrl()`. If this fails
 // because `GetGuestUrl()` adds another per-session param, strip it from the key
 // too.
@@ -316,11 +334,23 @@ TEST_F(GeicFreTest, GuestUrlOnlyAddsLocaleParam) {
   EXPECT_EQ(keys, (std::vector<std::string>{"configId", "hl"}));
 }
 
-TEST_F(GeicFreTest, KeyDropsOnlyLocaleParam) {
+TEST_F(GeicFreTest, KeyDropsLocaleAndIdpParams) {
   EXPECT_EQ(GetFreKeyForGuestUrl("https://business.gemini.google/side-panel?"
                                  "foo=bar&hl=de&configId=abc#frag"),
             "https://business.gemini.google/side-panel?foo=bar&configId=abc"
             "#frag");
+  EXPECT_EQ(
+      GetFreKeyForGuestUrl(
+          "https://auth.cloud.google/signin/locations/global/workforcePools/"
+          "my-pool-1/providers/my-idp?continueUrl=https%3A%2F%2F"
+          "vertexaisearch.cloud.google%2Fhome%2Fcid%2Fabc"),
+      GetFreKeyForGuestUrl("https://vertexaisearch.cloud.google/home/cid/abc"));
+  EXPECT_EQ(
+      GetFreKeyForGuestUrl(
+          "https://auth.cloud.google/signin/locations/global/workforcePools/"
+          "my-pool-1/providers/my-idp?continueUrl=https%3A%2F%2F"
+          "enterprise.gemini.cloud.google%2Fside-panel"),
+      "https://enterprise.gemini.cloud.google/side-panel");
   EXPECT_EQ(GetFreKeyForGuestUrl(
                 "https://business.gemini.google/side-panel?configId="),
             "https://business.gemini.google/side-panel?configId=");

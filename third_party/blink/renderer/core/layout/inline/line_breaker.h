@@ -73,6 +73,10 @@ class CORE_EXPORT LineBreaker {
   // `InlineNode::IsScoreLineBreakDisabled()`, but some conditions can change
   // withoiut `CollectInlines`. They are determined by this.
   bool ShouldDisableScoreLineBreak() const { return disable_score_line_break_; }
+  // True if there are leading floats that have not been consumed yet.
+  bool HasUnconsumedLeadingFloats() const {
+    return leading_floats_index_ < leading_floats_.Count();
+  }
   // True if there are items that `ParagraphLineBreaker` doesn't support.
   bool ShouldDisableBisectLineBreak() const {
     return disable_bisect_line_break_;
@@ -86,9 +90,16 @@ class CORE_EXPORT LineBreaker {
   void SetBreakAt(const LineBreakPoint& offset);
 
   void SetLineClampEllipsisWidth(LayoutUnit width) {
-    DCHECK(RuntimeEnabledFeatures::CSSLineClampLineBreakingEllipsisEnabled());
+    DCHECK(RuntimeEnabledFeatures::CSSLineClampEnabled());
+    bool had_ellipsis = line_clamp_ellipsis_width_;
     line_clamp_ellipsis_width_ = width;
     UpdateAvailableWidth();
+
+    // The presence of an ellipsis has an effect on how the style is applied.
+    if (current_style_ &&
+        had_ellipsis != static_cast<bool>(line_clamp_ellipsis_width_)) {
+      SetCurrentStyleForce(*current_style_);
+    }
   }
 
   // Computing |LineBreakerMode::kMinContent| with |MaxSizeCache| caches
@@ -147,7 +158,9 @@ class CORE_EXPORT LineBreaker {
   const String& Text() const { return text_content_; }
   const InlineItems& Items() const { return items_data_->items; }
 
-  InlineItemResult* AddItem(const InlineItem&, unsigned end_offset, LineInfo*);
+  InlineItemResult* AddItem(const InlineItem&,
+                            wtf_size_t end_offset,
+                            LineInfo*);
   InlineItemResult* AddItem(const InlineItem&, LineInfo*);
   InlineItemResult* AddEmptyItem(const InlineItem&, LineInfo*);
 
@@ -161,6 +174,10 @@ class CORE_EXPORT LineBreaker {
   // event if "white-space" means wrap, because combined text should be laid
   // out in one line.
   bool ShouldAutoWrap(const ComputedStyle& style) const;
+
+  // True if this is a sub-LineBreaker for <ruby> that doesn't retry with
+  // `override_break_anywhere_` by itself, but inherits it from the parent.
+  bool DefersBreakAnywhereToParent() const;
 
   enum class LineBreakState {
     // The line breaking is complete.
@@ -207,11 +224,11 @@ class CORE_EXPORT LineBreaker {
 
   const ShapeResultView* TruncateLineEndResult(const LineInfo&,
                                                const InlineItemResult&,
-                                               unsigned end_offset);
+                                               wtf_size_t end_offset);
   void UpdateShapeResult(const LineInfo&, InlineItemResult*);
   const ShapeResult* ShapeText(const InlineItem&,
-                               unsigned start,
-                               unsigned end,
+                               wtf_size_t start,
+                               wtf_size_t end,
                                ShapeOptions = ShapeOptions());
 
   void HandleTrailingSpaces(const InlineItem&, LineInfo*);
@@ -249,6 +266,7 @@ class CORE_EXPORT LineBreaker {
   LineInfo CreateSubLineInfo(
       InlineItemTextIndex start,
       wtf_size_t end_item_index,
+      const ComputedStyle& line_style,
       LineBreakerMode mode,
       LayoutUnit limit,
       WhitespaceState initial_whitespace_state,
@@ -271,14 +289,14 @@ class CORE_EXPORT LineBreaker {
   //    kNoBreakSpace (U+00A0) if |sticky_images_quirk_|.
   bool MayBeAtomicInline(wtf_size_t offset) const;
   const InlineItem* TryGetAtomicInlineItemAfter(const InlineItem& item) const;
-  unsigned IgnorableBidiControlLength(const InlineItem& item) const;
+  wtf_size_t IgnorableBidiControlLength(const InlineItem& item) const;
 
   bool ShouldPushFloatAfterLine(UnpositionedFloat*, LineInfo*);
   void HandleFloat(const InlineItem&,
                    const BlockBreakToken* float_break_token,
                    LineInfo*);
   void UpdateLineOpportunity();
-  void RewindFloats(unsigned new_end, LineInfo&, InlineItemResults&);
+  void RewindFloats(wtf_size_t new_end, LineInfo&, InlineItemResults&);
 
   void HandleInitialLetter(const InlineItem&, LineInfo*);
   void HandleOutOfFlowPositioned(const InlineItem&, LineInfo*);
@@ -290,11 +308,11 @@ class CORE_EXPORT LineBreaker {
   // NOINLINE prevents a compiler for Android 64bit from code size bloat.
   NOINLINE void HandleOverflow(LineInfo*);
   void RetryAfterOverflow(LineInfo*, InlineItemResults*);
-  void RewindOverflow(unsigned new_end, LineInfo*);
-  void Rewind(unsigned new_end, LineInfo*);
+  void RewindOverflow(wtf_size_t new_end, LineInfo*);
+  void Rewind(wtf_size_t new_end, LineInfo*);
   void ResetRewindLoopDetector() { last_rewind_.reset(); }
 
-  const ComputedStyle& ComputeCurrentStyle(unsigned item_result_index,
+  const ComputedStyle& ComputeCurrentStyle(wtf_size_t item_result_index,
                                            LineInfo*) const;
   void SetCurrentStyle(const ComputedStyle&);
   void SetCurrentStyleForce(const ComputedStyle&);
@@ -342,7 +360,7 @@ class CORE_EXPORT LineBreaker {
   // Represents the current offset of the input.
   LineBreakState state_;
   InlineItemTextIndex current_;
-  unsigned svg_addressable_offset_ = 0;
+  wtf_size_t svg_addressable_offset_ = 0;
   LineBreakPoint break_at_;
 
   // |WhitespaceState| of the current end. When a line is broken, this indicates
@@ -496,7 +514,7 @@ class CORE_EXPORT LineBreaker {
 
   // Keep track of handled float items. See HandleFloat().
   const LeadingFloats& leading_floats_;
-  unsigned leading_floats_index_ = 0u;
+  wtf_size_t leading_floats_index_ = 0u;
 
   // Cache for computing |MinMaxSize|. See |MaxSizeCache|.
   MaxSizeCache* max_size_cache_ = nullptr;
@@ -509,7 +527,7 @@ class CORE_EXPORT LineBreaker {
   TextDirection base_direction_;
 
   // Fields for `box-decoration-break: clone`.
-  unsigned cloned_box_decorations_count_ = 0;
+  wtf_size_t cloned_box_decorations_count_ = 0;
   LayoutUnit cloned_box_decorations_initial_size_;
   LayoutUnit cloned_box_decorations_end_size_;
   bool has_cloned_box_decorations_ = false;
@@ -528,6 +546,9 @@ class CORE_EXPORT LineBreaker {
 
   // This member is available after calling SetInputRange().
   const LineBreaker* parent_breaker_ = nullptr;
+
+  // The line style of a sub-LineBreaker for <ruby>. Set by CreateSubLineInfo().
+  const ComputedStyle* sub_line_style_ = nullptr;
 };
 
 }  // namespace blink

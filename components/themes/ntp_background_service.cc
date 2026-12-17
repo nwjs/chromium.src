@@ -15,7 +15,6 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/observer_list.h"
 #include "base/strings/strcat.h"
-#include "base/time/time.h"
 #include "components/application_locale_storage/application_locale_storage.h"
 #include "components/search/ntp_features.h"
 #include "components/themes/ntp_background.pb.h"
@@ -113,6 +112,7 @@ void NtpBackgroundService::FetchCollectionInfo(
           data:
             "The Backdrop protocol buffer messages. No user data is included."
           destination: GOOGLE_OWNED_SERVICE
+          legacy_api_url: "https://clients3.google.com/cast/chromecast/home/wallpaper/collections"
           internal {
             contacts {
             email: "chrome-desktop-ntp@google.com"
@@ -315,6 +315,7 @@ void NtpBackgroundService::VerifyImageURL(
           data:
             "The HTTP headers for a NTP background image."
           destination: GOOGLE_OWNED_SERVICE
+          static_content: true
           internal {
             contacts {
             email: "chrome-desktop-ntp@google.com"
@@ -358,14 +359,12 @@ void NtpBackgroundService::VerifyImageURL(
       url_loader_factory_.get(),
       base::BindOnce(&NtpBackgroundService::OnImageURLHeadersFetchComplete,
                      base::Unretained(this), std::move(it),
-                     std::move(image_url_headers_received_callback),
-                     base::TimeTicks::Now()));
+                     std::move(image_url_headers_received_callback)));
 }
 
 void NtpBackgroundService::OnImageURLHeadersFetchComplete(
     URLLoaderList::iterator it,
     base::OnceCallback<void(int)> image_url_headers_received_callback,
-    base::TimeTicks request_start,
     scoped_refptr<net::HttpResponseHeaders> headers) {
   if (pending_image_url_header_loaders_.empty()) {
     return;
@@ -376,23 +375,6 @@ void NtpBackgroundService::OnImageURLHeadersFetchComplete(
 
   UMA_HISTOGRAM_SPARSE("NewTabPage.BackgroundService.Images.Headers.StatusCode",
                        headers_response_code);
-  auto request_time = base::TimeTicks::Now() - request_start;
-  UMA_HISTOGRAM_TIMES(
-      "NewTabPage.BackgroundService.Images.Headers.RequestLatency",
-      request_time);
-  if (headers_response_code == net::HTTP_OK) {
-    UMA_HISTOGRAM_TIMES(
-        "NewTabPage.BackgroundService.Images.Headers.RequestLatency.Ok",
-        request_time);
-  } else if (headers_response_code == net::HTTP_NOT_FOUND) {
-    UMA_HISTOGRAM_TIMES(
-        "NewTabPage.BackgroundService.Images.Headers.RequestLatency.NotFound",
-        request_time);
-  } else {
-    UMA_HISTOGRAM_TIMES(
-        "NewTabPage.BackgroundService.Images.Headers.RequestLatency.Other",
-        request_time);
-  }
 
   std::move(image_url_headers_received_callback).Run(headers_response_code);
 }
@@ -483,6 +465,7 @@ void NtpBackgroundService::FetchNextCollectionImage(
             "The Backdrop protocol buffer messages. ApplicationLocale is "
             "included in the request."
           destination: GOOGLE_OWNED_SERVICE
+          legacy_api_url: "https://clients3.google.com/cast/chromecast/home/wallpaper/image"
           internal {
             contacts {
             email: "chrome-desktop-ntp@google.com"
@@ -589,6 +572,7 @@ void NtpBackgroundService::FetchCollectionImageInfoInternal(
           data:
             "The Backdrop protocol buffer messages. No user data is included."
           destination: GOOGLE_OWNED_SERVICE
+          legacy_api_url: "https://clients3.google.com/cast/chromecast/home/wallpaper/collection-images"
           internal {
             contacts {
             email: "chrome-desktop-ntp@google.com"

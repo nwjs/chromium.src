@@ -50,6 +50,11 @@ inline constexpr char kNtpShortcutsStalenessCount[] =
 inline constexpr char kNtpShortcutsAutoRemovalDisabled[] =
     "ntp.shortcuts_auto_removal_disabled";
 
+// Time of the previous New Tab Page navigation. The value predates the `ntp.`
+// naming convention and must not change, since it is persisted.
+inline constexpr char kNtpPrevNavigationTime[] =
+    "NewTabPage.PrevNavigationTime";
+
 // Tracks the last time the staleness counter was updated for modules.
 inline constexpr char kNtpLastModuleStalenessUpdate[] =
     "ntp.last_module_staleness_update";
@@ -78,6 +83,12 @@ inline constexpr char kNtpMostVisitedTileHoverCount[] =
 // Tracks how many times a user navigates to a NewTabPage tile link.
 inline constexpr char kNtpMostVisitedTileNavigationCount[] =
     "ntp.most_visited_tile_navigation_count";
+
+// Tracks the user's NTP widget platform presets and active preset selection
+// as a dictionary containing the active preset id and per-preset widget layouts
+// (order, grid spans, and enabled/disabled state).
+inline constexpr char kNtpWidgetPlatformPresets[] =
+    "ntp.widget_platform_presets";
 
 }  // namespace ntp_prefs
 

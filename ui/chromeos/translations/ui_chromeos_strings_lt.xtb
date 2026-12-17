@@ -78,6 +78,7 @@
 <translation id="1620510694547887537">Kamera</translation>
 <translation id="162175252992296058">Portugalų k. su JAV tarptautine klaviatūra</translation>
 <translation id="1629521517399325891">Naudotojo sertifikatas nepasiekiamas tinklo autentifikavimui.</translation>
+<translation id="1639239467298939599">Įkeliama</translation>
 <translation id="1641780993263690097">Kinų k. „Pinyin“</translation>
 <translation id="164969095109328410">„Chrome“ įrenginys</translation>
 <translation id="1661207570040737402">Išnaudojote visą bendro disko „Google Workspace“ saugyklą.</translation>
@@ -240,6 +241,7 @@
 <translation id="2819519502129272135">Failų sinchronizavimas išjungtas</translation>
 <translation id="2820957248982571256">Nuskaitoma...</translation>
 <translation id="2830077785865012357">Kinų k. „Zhuyin“</translation>
+<translation id="2838379631617906747">Diegiama</translation>
 <translation id="2843806747483486897">Keisti numatytąjį...</translation>
 <translation id="2873951654529031587">Šiukšliadėžė</translation>
 <translation id="2887314858867008269">JAV „Colemak“</translation>
@@ -558,7 +560,6 @@
 <translation id="5305688511332277257">Nėra įdiegtų</translation>
 <translation id="5317780077021120954">Išsaugoti</translation>
 <translation id="5318819489018851358">Bendrinimas su „Linux“</translation>
-<translation id="5330145655348521461">Šie failai atidaryti kitame darbalaukyje. Perkelkite failus <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />), kad peržiūrėtumėte juos.</translation>
 <translation id="5330512191124428349">Gauti informacijos</translation>
 <translation id="535792325654997756">Žmogus su katėmis</translation>
 <translation id="5358764674931277">Kadrų dažnis</translation>
@@ -699,7 +700,6 @@
 <translation id="636254897931573416">Netinkama domeno plėtinio atitikties vertė</translation>
 <translation id="6364301859968397756">Organizacijos saugykla pilna</translation>
 <translation id="6367976544441405720">Vanas</translation>
-<translation id="637062427944097960">Šis failas atidarytas kitame darbalaukyje. Perkelkite failus <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />), kad peržiūrėtumėte juos.</translation>
 <translation id="6394388407447716302">Tik skaitoma</translation>
 <translation id="6395575651121294044">Elementų: <ph name="NUMBER_OF_FILES" /></translation>
 <translation id="6407769893376380348">Nepavyko perkelti failo „<ph name="FILE_NAME" />“, nes jis šifruotas.</translation>
@@ -1021,6 +1021,7 @@
 <translation id="8639391553632924850"><ph name="INPUT_LABEL" /> – prievadas</translation>
 <translation id="8656407365183407932">Neprisijungus pasiekiamus failus teko pašalinti</translation>
 <translation id="8656768832129462377">Netikrinti</translation>
+<translation id="8662978096466608964">„Chrome“ negali nustatyti darbalaukio fono.</translation>
 <translation id="8688591111840995413">Netinkamas slaptažodis</translation>
 <translation id="8698464937041809063">„Google“ piešinys</translation>
 <translation id="8698877009525468705">Šis failas yra konfidencialus ir jam taikomi administratoriaus politikos apribojimai.</translation>

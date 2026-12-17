@@ -160,8 +160,11 @@ class InterceptedRequest : public network::mojom::URLLoader,
       mojo::PendingRemote<network::mojom::URLLoaderClient> client,
       mojo::PendingRemote<network::mojom::URLLoaderFactory> target_factory,
       bool intercept_only,
+      bool is_for_profile_initiated_prefetch,
       std::optional<AwProxyingURLLoaderFactory::SecurityOptions>
           security_options,
+      bool is_for_network_service,
+      bool block_content_urls,
       scoped_refptr<AwProxyingURLLoaderFactory::ProxySharedState>
           proxy_shared_state,
       scoped_refptr<AwBrowserContextIoThreadHandle> browser_context_handle);
@@ -293,8 +296,15 @@ class InterceptedRequest : public network::mojom::URLLoader,
   // When true, the loader will not not proceed unless the
   // shouldInterceptRequest callback provided a non-null response.
   bool intercept_only_ = false;
+  bool is_for_profile_initiated_prefetch_ = false;
 
   std::optional<AwProxyingURLLoaderFactory::SecurityOptions> security_options_;
+
+  // See AwProxyingURLLoaderFactory::is_for_network_service_.
+  const bool is_for_network_service_;
+
+  // See AwProxyingURLLoaderFactory::block_content_urls_.
+  const bool block_content_urls_;
 
   // If the |target_loader_| called OnComplete with an error this stores it.
   // That way the destructor can send it to OnReceivedError if safe browsing
@@ -413,7 +423,10 @@ InterceptedRequest::InterceptedRequest(
     mojo::PendingRemote<network::mojom::URLLoaderClient> client,
     mojo::PendingRemote<network::mojom::URLLoaderFactory> target_factory,
     bool intercept_only,
+    bool is_for_profile_initiated_prefetch,
     std::optional<AwProxyingURLLoaderFactory::SecurityOptions> security_options,
+    bool is_for_network_service,
+    bool block_content_urls,
     scoped_refptr<AwProxyingURLLoaderFactory::ProxySharedState>
         proxy_shared_state,
     scoped_refptr<AwBrowserContextIoThreadHandle> browser_context_handle)
@@ -424,7 +437,10 @@ InterceptedRequest::InterceptedRequest(
       request_id_(request_id),
       options_(options),
       intercept_only_(intercept_only),
+      is_for_profile_initiated_prefetch_(is_for_profile_initiated_prefetch),
       security_options_(security_options),
+      is_for_network_service_(is_for_network_service),
+      block_content_urls_(block_content_urls),
       last_url_(request.url),
       request_(std::move(request)),
       traffic_annotation_(traffic_annotation),
@@ -454,7 +470,8 @@ void InterceptedRequest::Restart() {
   std::unique_ptr<AwContentsIoThreadClient> io_thread_client =
       GetIoThreadClient();
 
-  if (ShouldBlockURL(request_.url, io_thread_client.get())) {
+  if (ShouldBlockURL(request_.url, io_thread_client.get(),
+                     block_content_urls_)) {
     SendErrorAndCompleteImmediately(net::ERR_ACCESS_DENIED);
     return;
   }
@@ -614,13 +631,23 @@ void InterceptedRequest::ContinueAfterIntercept() {
 void InterceptedRequest::ContinueAfterInterceptWithOverride(
     std::unique_ptr<embedder_support::WebResourceResponse> response,
     std::unique_ptr<embedder_support::InputStream> input_stream) {
+  // Content sets |is_for_network_service_| to false for per-scheme non-network
+  // factories (such as file:// and filesystem:), which run without the network
+  // service's CORS layer. Intercepting a file:// request skips the underlying
+  // factory's CORS check, so apply |security_options_| here to enforce WebView
+  // file-access settings. Other non-network factories (like filesystem:) allow
+  // CORS requests, so scope this to file://.
+  std::optional<AwProxyingURLLoaderFactory::SecurityOptions> security_options;
+  if (!is_for_network_service_ && request_.url.SchemeIsFile()) {
+    security_options = security_options_;
+  }
   embedder_support::AndroidStreamReaderURLLoader* loader =
       new embedder_support::AndroidStreamReaderURLLoader(
           request_, proxied_client_receiver_.BindNewPipeAndPassRemote(),
           traffic_annotation_,
           std::make_unique<InterceptResponseDelegate>(
               std::move(response), weak_factory_.GetWeakPtr()),
-          std::nullopt, set_cookie_header_);
+          security_options, set_cookie_header_);
   loader->Start(std::move(input_stream));
 }
 
@@ -745,18 +772,9 @@ bool InterceptedRequest::ShouldNotInterceptRequest() {
     return true;
   }
 
-  bool should_skip_intercept_for_prefetch_enabled =
-      base::FeatureList::IsEnabled(features::kWebViewSkipInterceptsForPrefetch);
-  if (should_skip_intercept_for_prefetch_enabled) {
-    // Only skip if the prefetch is not also a prerender.
-    if (AwPrefetchManager::IsPrefetchRequest(request_) &&
-        !AwPrefetchManager::IsPrerenderRequest(request_)) {
-      // Only skip if the prefetch if it is not associated with any web
-      // contents. This is required in order for browser context initiated
-      // prefetch requests to skip shouldInterceptRequest while excluding
-      // renderer initiated prefetches (e.g. speculation rules).
-      return web_contents_key_ == std::nullopt;
-    }
+  if (AwProxyingURLLoaderFactory::ShouldSkipInterceptForPrefetch(
+          request_, is_for_profile_initiated_prefetch_)) {
+    return true;
   }
 
   // Do not call shouldInterceptRequest callback for special android urls,
@@ -1126,7 +1144,10 @@ AwProxyingURLLoaderFactory::AwProxyingURLLoaderFactory(
     mojo::PendingReceiver<network::mojom::URLLoaderFactory> loader_receiver,
     mojo::PendingRemote<network::mojom::URLLoaderFactory> target_factory_remote,
     bool intercept_only,
+    bool is_for_profile_initiated_prefetch,
     std::optional<SecurityOptions> security_options,
+    bool is_for_network_service,
+    bool block_content_urls,
     std::vector<scoped_refptr<AwOriginMatchedHeader>> origin_matched_headers,
     std::vector<InterceptorEntryPtr> profile_header_interceptors,
     std::vector<InterceptorEntryPtr> web_contents_header_interceptors,
@@ -1141,7 +1162,10 @@ AwProxyingURLLoaderFactory::AwProxyingURLLoaderFactory(
       web_contents_key_(web_contents_key),
       frame_tree_node_id_(frame_tree_node_id),
       intercept_only_(intercept_only),
+      is_for_profile_initiated_prefetch_(is_for_profile_initiated_prefetch),
       security_options_(security_options),
+      is_for_network_service_(is_for_network_service),
+      block_content_urls_(block_content_urls),
       browser_context_handle_(std::move(browser_context_handle)),
       navigation_id_(navigation_id) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
@@ -1190,7 +1214,10 @@ void AwProxyingURLLoaderFactory::CreateProxy(
     content::FrameTreeNodeId frame_tree_node_id,
     mojo::PendingReceiver<network::mojom::URLLoaderFactory> loader_receiver,
     mojo::PendingRemote<network::mojom::URLLoaderFactory> target_factory_remote,
+    bool is_for_profile_initiated_prefetch,
     std::optional<SecurityOptions> security_options,
+    bool is_for_network_service,
+    bool block_content_urls,
     std::vector<scoped_refptr<AwOriginMatchedHeader>> origin_matched_headers,
     std::vector<InterceptorEntryPtr> profile_header_interceptors,
     std::vector<InterceptorEntryPtr> web_contents_header_interceptors,
@@ -1202,10 +1229,34 @@ void AwProxyingURLLoaderFactory::CreateProxy(
   new AwProxyingURLLoaderFactory(
       std::move(cookie_manager), cookie_access_policy, isolation_info,
       web_contents_key, frame_tree_node_id, std::move(loader_receiver),
-      std::move(target_factory_remote), false, security_options,
+      std::move(target_factory_remote), /*intercept_only=*/false,
+      is_for_profile_initiated_prefetch, security_options,
+      is_for_network_service, block_content_urls,
       std::move(origin_matched_headers), std::move(profile_header_interceptors),
       std::move(web_contents_header_interceptors),
       std::move(browser_context_handle), navigation_id);
+}
+
+// static
+bool AwProxyingURLLoaderFactory::ShouldSkipInterceptForPrefetch(
+    const network::ResourceRequest& request,
+    bool is_for_profile_initiated_prefetch) {
+  if (!base::FeatureList::IsEnabled(
+          features::kWebViewSkipInterceptsForPrefetch)) {
+    return false;
+  }
+  // Only skip when the factory was created for a profile-initiated prefetch.
+  // This is required in order for prefetch requests initiated through
+  // `AwPrefetchManager` to skip shouldInterceptRequest while excluding
+  // renderer-initiated prefetches (e.g. speculation rules) and other
+  // requests that happen not to be associated with a WebContents (e.g.
+  // service worker subresources).
+  if (!is_for_profile_initiated_prefetch) {
+    return false;
+  }
+  // Only skip if the prefetch is not also a prerender.
+  return AwPrefetchManager::IsPrefetchRequest(request) &&
+         !AwPrefetchManager::IsPrerenderRequest(request);
 }
 
 void AwProxyingURLLoaderFactory::CreateLoaderAndStart(
@@ -1241,15 +1292,15 @@ void AwProxyingURLLoaderFactory::CreateLoaderAndStart(
       request.request_initiator->scheme() != url::kContentScheme &&
       request.request_initiator->scheme() != url::kFileScheme) {
     if (request.url.SchemeIs(url::kContentScheme)) {
-      if (recorded_content_access_destinations_.insert(request.destination)
-              .second) {
+      if (!recorded_content_access_destinations_.Has(request.destination)) {
+        recorded_content_access_destinations_.Put(request.destination);
         base::UmaHistogramEnumeration(
             "Android.WebView.LoadDataWithBaseUrl.ContentAccessDestination",
             request.destination);
       }
     } else if (request.url.SchemeIsFile()) {
-      if (recorded_file_access_destinations_.insert(request.destination)
-              .second) {
+      if (!recorded_file_access_destinations_.Has(request.destination)) {
+        recorded_file_access_destinations_.Put(request.destination);
         base::UmaHistogramEnumeration(
             "Android.WebView.LoadDataWithBaseUrl.FileAccessDestination",
             request.destination);
@@ -1309,7 +1360,9 @@ void AwProxyingURLLoaderFactory::CreateLoaderAndStart(
       web_contents_key_, frame_tree_node_id_, request_id, options,
       std::move(request), traffic_annotation, std::move(loader),
       std::move(client), std::move(target_factory_clone), intercept_only_,
-      security_options_, proxy_shared_state_, browser_context_handle_);
+      is_for_profile_initiated_prefetch_, security_options_,
+      is_for_network_service_, block_content_urls_, proxy_shared_state_,
+      browser_context_handle_);
   req->Restart();
 }
 
@@ -1350,10 +1403,19 @@ void AwProxyingURLLoaderFactory::GetCookieHeader(
           static_cast<int32_t>(blink::mojom::ResourceType::kMainFrame) ||
       request.resource_type ==
           static_cast<int32_t>(blink::mojom::ResourceType::kSubFrame)) {
+    // WebView intercepts before the network stack can populate the redirect
+    // chain. Direct downloads inherit kMainFrame but have an empty chain here;
+    // use their request URL while preserving real navigation redirect chains.
+    std::vector<GURL> single_url_chain;
+    const std::vector<GURL>* url_chain = &request.navigation_redirect_chain;
+    if (url_chain->empty()) {
+      single_url_chain.push_back(request.url);
+      url_chain = &single_url_chain;
+    }
     options.set_same_site_cookie_context(
         net::cookie_util::ComputeSameSiteContextForRequest(
-            request.method, request.navigation_redirect_chain,
-            request.site_for_cookies, request.request_initiator,
+            request.method, *url_chain, request.site_for_cookies,
+            request.request_initiator,
             request.resource_type ==
                 static_cast<int32_t>(blink::mojom::ResourceType::kMainFrame),
             /*force_ignore_site_for_cookies=*/false,
@@ -1383,18 +1445,20 @@ void AwProxyingURLLoaderFactory::GetCookieHeader(
              base::OnceCallback<void(std::string)> callback,
              const net::CookieAccessResultList& results,
              const net::CookieAccessResultList& excluded_cookies) {
-            net::CookieList cookies;
-
-            for (const net::CookieWithAccessResult& cookie : results) {
-              if (privacy_setting == PrivacySetting::kStateAllowed ||
-                  cookie.cookie.IsPartitioned()) {
-                cookies.push_back(cookie.cookie);
+            std::string cookie_line;
+            if (privacy_setting == PrivacySetting::kStateAllowed) {
+              cookie_line = net::CanonicalCookie::BuildCookieLine(results);
+            } else {
+              net::CookieList cookies;
+              cookies.reserve(results.size());
+              for (const net::CookieWithAccessResult& cookie : results) {
+                if (cookie.cookie.IsPartitioned()) {
+                  cookies.push_back(cookie.cookie);
+                }
               }
+              cookie_line = net::CanonicalCookie::BuildCookieLine(cookies);
             }
-
-            std::string cookie_line =
-                net::CanonicalCookie::BuildCookieLine(cookies);
-            std::move(callback).Run(cookie_line);
+            std::move(callback).Run(std::move(cookie_line));
             UMA_HISTOGRAM_TIMES(
                 "Android.WebView.ShouldInterceptRequest.GetCookieHeader."
                 "PostMojo.TimeToRun",

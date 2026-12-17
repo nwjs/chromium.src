@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/metrics/user_metrics.h"
 #include "base/metrics/user_metrics_action.h"
@@ -573,8 +574,14 @@ void RenderWidgetHostViewEventHandler::OnTouchEvent(ui::TouchEvent* event) {
   }
   pointer_state_.CleanupRemovedTouchPoints(*event);
 
-  if (handled)
+  if (had_no_pointer && (handled || !ShouldRouteEvents())) {
+    const gfx::PointF point = event->location_f();
+    host_view_->MaybeDismissUnboundedSurfaceForPoints(
+        base::span_from_ref(point), /*is_touch=*/true);
+  }
+  if (handled) {
     return;
+  }
 
   if (had_no_pointer)
     delegate_->selection_controller_client()->OnTouchDown();
@@ -1038,7 +1045,8 @@ bool RenderWidgetHostViewEventHandler::IsKeyLocked(const ui::KeyEvent& event) {
   if (!IsKeyboardLocked() || event.code() == ui::DomCode::ESCAPE)
     return false;
 
-  return scoped_keyboard_hook_->IsKeyLocked(event.code());
+  aura::WindowTreeHost* host = window_ ? window_->GetHost() : nullptr;
+  return host && host->IsKeyLocked(event.code());
 }
 
 }  // namespace content

@@ -18,6 +18,7 @@ import android.net.Uri;
 import android.provider.Browser;
 import android.view.LayoutInflater;
 import android.view.View;
+import android.view.ViewStub;
 import android.widget.TextView;
 
 import androidx.annotation.Px;
@@ -37,7 +38,8 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.LaunchIntentDispatcher;
-import org.chromium.chrome.browser.app.ChromeActivity;
+import org.chromium.chrome.browser.customtabs.BaseCustomTabActivity;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.android.webid.data.Account;
 import org.chromium.chrome.browser.ui.android.webid.data.IdentityCredentialTokenError;
@@ -114,10 +116,13 @@ public class AccountSelectionCoordinator
     private final Tab mTab;
     private final WindowAndroid mWindowAndroid;
     private final BottomSheetController mBottomSheetController;
-    private final AccountSelectionBottomSheetContent mBottomSheetContent;
     private final AccountSelectionComponent.Delegate mDelegate;
-    private final AccountSelectionMediator mMediator;
-    private final RecyclerView mSheetItemListView;
+    // The sheet and the mediator that shows the FedCM UI in it. The active mode sheet replaces the
+    // passive mode one when a passive mode request asks for permission through it, see
+    // `switchToActiveSheetForPermission()`. A new passive mode sheet then replaces the active mode
+    // one if the failure dialog is shown, see `showFailureDialog()`.
+    private AccountSelectionBottomSheetContent mBottomSheetContent;
+    private AccountSelectionMediator mMediator;
     private @Nullable WeakReference<AccountSelectionComponent> mPopupComponent;
     private @Nullable WeakReference<AccountSelectionComponent.Delegate> mOpenerDelegate;
 
@@ -132,44 +137,7 @@ public class AccountSelectionCoordinator
         mBottomSheetController = sheetController;
         mWindowAndroid = windowAndroid;
         mDelegate = delegate;
-        Context context = assertNonNull(mWindowAndroid.getContext().get());
-
-        PropertyModel model =
-                new PropertyModel.Builder(AccountSelectionProperties.ItemProperties.ALL_KEYS)
-                        .build();
-        // Construct view and its related adaptor to be displayed in the bottom sheet.
-        ModelList sheetItems = new ModelList();
-        View contentView = setupContentView(context, model, sheetItems, rpMode);
-        mSheetItemListView = contentView.findViewById(R.id.sheet_item_list);
-
-        // Setup the bottom sheet content view.
-        mBottomSheetContent =
-                new AccountSelectionBottomSheetContent(
-                        contentView,
-                        mBottomSheetController,
-                        mSheetItemListView::computeVerticalScrollOffset,
-                        rpMode);
-
-        @Px
-        int avatarSize =
-                context.getResources()
-                        .getDimensionPixelSize(
-                                rpMode == RpMode.ACTIVE
-                                        ? R.dimen.account_selection_active_mode_sheet_avatar_size
-                                        : R.dimen.account_selection_account_avatar_size);
-        mMediator =
-                new AccountSelectionMediator(
-                        tab,
-                        delegate,
-                        model,
-                        sheetItems,
-                        mBottomSheetController,
-                        mBottomSheetContent,
-                        avatarSize,
-                        rpMode,
-                        context,
-                        assertNonNull(windowAndroid.getModalDialogManager()),
-                        canShowUi);
+        createSheet(rpMode, canShowUi);
 
         // If this object is corresponding to the custom tab opened by showModalDialog, this
         // is the first chance to associate it with the opener, so do so now.
@@ -182,6 +150,78 @@ public class AccountSelectionCoordinator
         mOpenerDelegate.get().setPopupComponent(this);
     }
 
+    /**
+     * Creates the sheet for {@code rpMode} and the mediator that shows the FedCM UI in it, and sets
+     * {@link #mBottomSheetContent} and {@link #mMediator} to them.
+     */
+    private void createSheet(@RpMode.EnumType int rpMode, boolean canShowUi) {
+        Context context = assertNonNull(mWindowAndroid.getContext().get());
+
+        PropertyModel model =
+                new PropertyModel.Builder(AccountSelectionProperties.ItemProperties.ALL_KEYS)
+                        .build();
+        // Construct view and its related adaptor to be displayed in the bottom sheet.
+        ModelList sheetItems = new ModelList();
+        View contentView = setupContentView(context, model, sheetItems, rpMode);
+        RecyclerView sheetItemListView = contentView.findViewById(R.id.sheet_item_list);
+
+        // Setup the bottom sheet content view.
+        mBottomSheetContent =
+                new AccountSelectionBottomSheetContent(
+                        contentView,
+                        mBottomSheetController,
+                        sheetItemListView::computeVerticalScrollOffset,
+                        rpMode);
+
+        @Px
+        int avatarSize =
+                context.getResources()
+                        .getDimensionPixelSize(
+                                rpMode == RpMode.ACTIVE
+                                        ? R.dimen.account_selection_active_mode_sheet_avatar_size
+                                        : R.dimen.account_selection_account_avatar_size);
+        mMediator =
+                new AccountSelectionMediator(
+                        mTab,
+                        mDelegate,
+                        model,
+                        sheetItems,
+                        mBottomSheetController,
+                        mBottomSheetContent,
+                        avatarSize,
+                        rpMode,
+                        context,
+                        assertNonNull(mWindowAndroid.getModalDialogManager()),
+                        canShowUi,
+                        // Only the passive mode sheet can switch to the active mode one.
+                        rpMode == RpMode.PASSIVE ? this::switchToActiveSheetForPermission : null);
+    }
+
+    /**
+     * Replaces the current sheet with a new one for {@code rpMode}, without notifying the delegate.
+     */
+    private void replaceSheet(@RpMode.EnumType int rpMode) {
+        boolean canShowUi = mMediator.canShowUi();
+        // Hide the current sheet first, so that the bottom sheet can show the new one right away.
+        mMediator.closeWithoutAnimation();
+        createSheet(rpMode, canShowUi);
+    }
+
+    /**
+     * Replaces the passive mode sheet with the active mode sheet's request permission dialog for
+     * {@code account}, which also shows the identity provider's links, like desktop replaces the
+     * bubble with the modal dialog. The rest of the flow continues in the active mode sheet, except
+     * for the failure dialog, see {@link #showFailureDialog}.
+     */
+    private void switchToActiveSheetForPermission(
+            RelyingPartyData rpData,
+            List<Account> accounts,
+            List<IdentityProviderData> idpDataList,
+            Account account) {
+        replaceSheet(RpMode.ACTIVE);
+        mMediator.showRequestPermissionFromPassiveSheet(rpData, accounts, idpDataList, account);
+    }
+
     static View setupContentView(
             Context context,
             PropertyModel model,
@@ -192,6 +232,18 @@ public class AccountSelectionCoordinator
                         ? R.layout.account_selection_active_mode_sheet
                         : R.layout.account_selection_sheet;
         View contentView = LayoutInflater.from(context).inflate(accountSelectionSheetLayout, null);
+        if (rpMode == RpMode.ACTIVE) {
+            ViewStub consentStub = contentView.findViewById(R.id.user_data_sharing_consent_stub);
+            // With `FedCmPermissionUiWithContainer` enabled, the data sharing consent text is
+            // shown next to an icon in a container. The identity provider's links are shown in the
+            // container too, so `FedCmIdpLinks` also enables it.
+            consentStub.setLayoutResource(
+                    ChromeFeatureList.sFedCmPermissionUiWithContainer.isEnabled()
+                                    || ChromeFeatureList.sFedCmIdpLinks.isEnabled()
+                            ? R.layout.account_selection_active_mode_data_sharing_consent_container
+                            : R.layout.account_selection_active_mode_data_sharing_consent_item);
+            consentStub.inflate();
+        }
 
         PropertyModelChangeProcessor.create(
                 model, contentView, AccountSelectionViewBinder::bindContentView);
@@ -227,6 +279,15 @@ public class AccountSelectionCoordinator
                 AccountSelectionProperties.ITEM_TYPE_SEPARATOR,
                 new LayoutViewBuilder<>(R.layout.account_selection_login_buttons_start_separator),
                 (_, _, _) -> {});
+        adapter.registerType(
+                AccountSelectionProperties.ITEM_TYPE_IDP,
+                new LayoutViewBuilder<>(R.layout.account_selection_active_mode_idp_item),
+                AccountSelectionViewBinder::bindIdpView);
+        adapter.registerType(
+                AccountSelectionProperties.ITEM_TYPE_SHOW_IDP_PICKER,
+                new LayoutViewBuilder<>(
+                        R.layout.account_selection_active_mode_add_account_row_item),
+                AccountSelectionViewBinder::bindShowIdpPickerView);
         sheetItemListView.setAdapter(adapter);
 
         return contentView;
@@ -252,6 +313,12 @@ public class AccountSelectionCoordinator
             String idpForDisplay,
             IdentityProviderMetadata idpMetadata,
             @RpContext.EnumType int rpContext) {
+        // Only passive mode shows the failure dialog, so if the active mode sheet replaced the
+        // passive mode one, show it in a new passive mode sheet, like desktop shows it in a new
+        // bubble.
+        if (!mMediator.wasDismissed() && mMediator.wasSwitchedFromPassiveSheet()) {
+            replaceSheet(RpMode.PASSIVE);
+        }
         return mMediator.showFailureDialog(rpData, idpForDisplay, idpMetadata, rpContext);
     }
 
@@ -385,8 +452,8 @@ public class AccountSelectionCoordinator
     @Override
     public void onModalDialogClosed() {
         // When the opener is notified that the CCT is about to be closed, we call
-        // removeActivityStateObserver() so that we do not invoke onDismissed() once the
-        // activity is resumed.
+        // removeActivityStateObserver() so that we do not invoke onModalDialogClosedByUser() once
+        // the activity is resumed.
         mWindowAndroid.removeActivityStateObserver(this);
         mMediator.onModalDialogClosed();
     }
@@ -420,7 +487,7 @@ public class AccountSelectionCoordinator
         // closed such that this is resumed. This method would then be invoked on the CCT opener's
         // object.
         mWindowAndroid.removeActivityStateObserver(this);
-        mMediator.onDismissed(IdentityRequestDialogDismissReason.OTHER);
+        mMediator.onModalDialogClosedByUser();
     }
 
     @Override
@@ -516,10 +583,10 @@ public class AccountSelectionCoordinator
                 } else {
                     mDelegate.onNativeAppLoginFinished();
                 }
+                mMediator.onModalDialogClosed();
             } else {
-                mMediator.onDismissed(IdentityRequestDialogDismissReason.OTHER);
+                mMediator.onModalDialogClosedByUser();
             }
-            mMediator.onModalDialogClosed();
         }
     }
 
@@ -631,11 +698,11 @@ public class AccountSelectionCoordinator
     private int getFedCmId() {
         // This should be called on the object corresponding to the CCT.
         Activity activity = mWindowAndroid.getActivity().get();
-        if (!(activity instanceof ChromeActivity)) {
+        if (!(activity instanceof BaseCustomTabActivity customTabActivity)) {
             return -1;
         }
-        ChromeActivity chromeActivity = (ChromeActivity) activity;
-        return IntentUtils.safeGetIntExtra(
-                chromeActivity.getIntent(), IntentHandler.EXTRA_FEDCM_ID, -1);
+        var intentDataProvider = customTabActivity.getIntentDataProvider();
+        Integer fedCmId = intentDataProvider != null ? intentDataProvider.getFedCmId() : null;
+        return fedCmId != null ? fedCmId : -1;
     }
 }

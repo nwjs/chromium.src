@@ -37,6 +37,7 @@
 #include "chrome/browser/ui/webui/top_chrome/profile_preload_candidate_selector.h"
 #include "chrome/browser/ui/webui/top_chrome/top_chrome_web_ui_controller.h"
 #include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_config.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_profile.h"
 #include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/browser/ui/webui/top_chrome/webui_contents_preload_state.h"
 #include "chrome/common/webui_url_constants.h"
@@ -132,8 +133,7 @@ content::WebUIController* GetWebUIController(
 }
 
 bool IsShowingErrorPage(content::WebContents* web_contents) {
-  return web_contents->GetSiteInstance()->GetSecurityPrincipal().SchemeIs(
-      content::kChromeErrorScheme);
+  return web_contents->GetSiteInstance()->GetSecurityPrincipal().IsErrorPage();
 }
 
 views::Widget* GetLastActiveBrowserWidget(
@@ -412,7 +412,7 @@ void WebUIContentsPreloadManager::MaybePreloadForBrowserContext(
 
   // Don't preload if already preloaded for this `browser_context`.
   if (preloaded_web_contents_ &&
-      preloaded_web_contents_->GetBrowserContext() == browser_context &&
+      webui::GetUserProfile(preloaded_web_contents_.get()) == browser_context &&
       preloaded_web_contents_->GetVisibleURL().GetWithEmptyPath() ==
           preload_url->GetWithEmptyPath()) {
     return;
@@ -455,8 +455,8 @@ void WebUIContentsPreloadManager::SetPreloadedContents(
   preloaded_web_contents_ = std::move(web_contents);
   if (preloaded_web_contents_) {
     webui_controller_embedder_stub_->AttachTo(preloaded_web_contents_.get());
-    profile_observation_.Observe(Profile::FromBrowserContext(
-        preloaded_web_contents_->GetBrowserContext()));
+    profile_observation_.Observe(
+        webui::GetUserProfile(preloaded_web_contents_.get()));
     auto* preload_state = WebUIContentsPreloadState::FromWebContents(
         preloaded_web_contents_.get());
     preload_state->preloaded = true;
@@ -466,19 +466,24 @@ void WebUIContentsPreloadManager::SetPreloadedContents(
 
 RequestResult WebUIContentsPreloadManager::Request(
     const GURL& webui_url,
-    content::BrowserContext* browser_context,
-    Profile* user_profile) {
+    content::BrowserContext* browser_context) {
   const base::TimeTicks request_time = base::TimeTicks::Now();
+  Profile* user_profile = Profile::FromBrowserContext(browser_context);
+  content::BrowserContext* contents_browser_context =
+      &webui::GetProfileForTopChromeWebUIContents(user_profile, webui_url);
   std::unique_ptr<content::WebContents> web_contents_ret;
   WebUIPreloadResult preload_result = preloaded_web_contents_
                                           ? WebUIPreloadResult::kMiss
                                           : WebUIPreloadResult::kNoPreload;
 
   // Use preloaded contents if requested the same WebUI under the same browser
-  // context. Navigating to or from a blank page is also allowed.
+  // context for the same user profile. Navigating to or from a blank page is
+  // also allowed.
   // TODO(325836830): allow navigations between WebUIs.
   if (preloaded_web_contents_ &&
-      preloaded_web_contents_->GetBrowserContext() == browser_context &&
+      preloaded_web_contents_->GetBrowserContext() ==
+          contents_browser_context &&
+      webui::GetUserProfile(preloaded_web_contents_.get()) == browser_context &&
       (preloaded_web_contents_->GetURL().host() == webui_url.host() ||
        preloaded_web_contents_->GetURL().IsAboutBlank() ||
        webui_url.IsAboutBlank())) {
@@ -491,8 +496,7 @@ RequestResult WebUIContentsPreloadManager::Request(
     web_contents_ret = std::move(preloaded_web_contents_);
     SetPreloadedContents(nullptr);
   } else {
-    web_contents_ret =
-        CreateNewContents(browser_context, webui_url, user_profile);
+    web_contents_ret = CreateNewContents(browser_context, webui_url);
   }
 
   // Navigate to path if the request URL has a different path.
@@ -575,17 +579,18 @@ void WebUIContentsPreloadManager::ReenableNavigationForTesting() {
 std::unique_ptr<content::WebContents>
 WebUIContentsPreloadManager::CreateNewContents(
     content::BrowserContext* browser_context,
-    GURL url,
-    Profile* user_profile) {
+    GURL url) {
+  Profile* user_profile = Profile::FromBrowserContext(browser_context);
+  Profile& contents_profile =
+      webui::GetProfileForTopChromeWebUIContents(user_profile, url);
   std::unique_ptr<content::WebContents> web_contents =
       content::WebContents::Create(
-          GetWebContentsCreateParams(url, browser_context));
+          GetWebContentsCreateParams(url, &contents_profile));
 
   // In TopChromeWebUIProfile, which is shared by the windows of all profiles,
   // set the user profile first, since the helpers below and the WebUI
   // controller created by the navigation use it.
-  if (Profile::FromBrowserContext(browser_context)->IsTopChromeWebUIProfile()) {
-    CHECK(user_profile);
+  if (contents_profile.IsTopChromeWebUIProfile()) {
     webui::SetUserProfile(web_contents.get(), user_profile);
   }
 
@@ -671,7 +676,7 @@ void WebUIContentsPreloadManager::OnProfileWillBeDestroyed(Profile* profile) {
   }
 
   webui_controller_embedder_stub_->Detach();
-  CHECK_EQ(preloaded_web_contents_->GetBrowserContext(), profile);
+  CHECK_EQ(webui::GetUserProfile(preloaded_web_contents_.get()), profile);
   preloaded_web_contents_.reset();
 }
 
@@ -681,10 +686,10 @@ void WebUIContentsPreloadManager::OnWebContentsDestroyed(
   // preloaded content would only be the second highest engaged WebUI for
   // the most time.
   if (IsDelayPreloadEnabled()) {
-    MaybePreloadForBrowserContextLater(web_contents->GetBrowserContext(),
+    MaybePreloadForBrowserContextLater(webui::GetUserProfile(web_contents),
                                        nullptr, PreloadReason::kWebUIDestroyed);
   } else {
-    MaybePreloadForBrowserContext(web_contents->GetBrowserContext(),
+    MaybePreloadForBrowserContext(webui::GetUserProfile(web_contents),
                                   PreloadReason::kWebUIDestroyed);
   }
 }
@@ -700,15 +705,13 @@ void WebUIContentsPreloadManager::OnWebContentsPrimaryPageChanged(
     static crash_reporter::CrashKeyString<1024> visible_url(
         "webui-preload-visible-url");
     visible_url.Set(web_contents->GetVisibleURL().possibly_invalid_spec());
-    static crash_reporter::CrashKeyString<1024> site_instance_url(
-        "webui-preload-site-instance-url");
-    site_instance_url.Set(web_contents->GetSiteInstance()
-                              ->GetSecurityPrincipal()
-                              .GetDeprecatedSiteURL()
-                              .possibly_invalid_spec());
+    static crash_reporter::CrashKeyString<1024> site_instance_host(
+        "webui-preload-site-instance-host");
+    site_instance_host.Set(
+        web_contents->GetSiteInstance()->GetSecurityPrincipal().GetHost());
 
     const bool should_auto_reisze_host =
-        TopChromeWebUIConfig::From(web_contents->GetBrowserContext(),
+        TopChromeWebUIConfig::From(webui::GetUserProfile(web_contents),
                                    web_contents->GetVisibleURL())
             ->ShouldAutoResizeHost();
     if (render_widget_host_view && should_auto_reisze_host) {

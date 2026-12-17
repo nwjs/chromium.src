@@ -9,6 +9,7 @@ import "cc/mojom/browser_controls_state.mojom";
 import "mojo/public/mojom/base/big_buffer.mojom";
 import "mojo/public/mojom/base/byte_size.mojom";
 import "mojo/public/mojom/base/byte_string.mojom";
+import "mojo/public/mojom/base/file_path.mojom";
 import "mojo/public/mojom/base/shared_memory.mojom";
 import "mojo/public/mojom/base/string16.mojom";
 import "mojo/public/mojom/base/time.mojom";
@@ -78,6 +79,7 @@ import "third_party/blink/public/mojom/unbounded_element/unbounded_element.mojom
 import "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom";
 import "third_party/blink/public/mojom/widget/platform_widget.mojom";
 import "third_party/blink/public/mojom/window_features/window_features.mojom";
+import "ui/accessibility/mojom/ax_tree_update.mojom";
 import "ui/base/ime/mojom/virtual_keyboard_types.mojom";
 import "ui/base/mojom/window_open_disposition.mojom";
 import "ui/events/mojom/scroll_granularity.mojom";
@@ -104,6 +106,21 @@ struct GetSavableResourceLinksReply {
   array<url.mojom.Url> resources_list;
   blink.mojom.Referrer referrer;
   array<SavableSubframe> subframes;
+};
+
+// Provided with each call to LocalFrame::GetSerializedHtmlWithLocalLinks() so
+// that the renderer can notify the browser process each time a chunk of HTML
+// data gets serialized, as well as when the entire process is finished.
+interface FrameHTMLSerializerHandler {
+  // Sent by the renderer as a response to GetSerializedHtmlWithLocalLinks() to
+  // indicate that HTML data has been serialized, included in `data_buffer`.
+  // Uses ByteString because the serialized HTML is encoded in the document's
+  // character encoding, which may not be UTF-8.
+  DidReceiveData(mojo_base.mojom.ByteString data_buffer);
+
+  // Reports that the serialization process is finished. It is expected to
+  // receive this message right after the last time DidReceiveData() is called.
+  Done();
 };
 
 struct FindInPageResultAXParams {
@@ -573,8 +590,17 @@ interface LocalFrameHost {
   // Notification that the text selection has changed.
   // Note: The second parameter is the character based offset of the
   // std::u16string text in the document.
-  TextSelectionChanged(
-      mojo_base.mojom.BigString16 text, uint32 offset, gfx.mojom.Range range);
+  // `has_selection` is true when the frame has a non-collapsed selection
+  // (`WebLocalFrame::HasSelection()`), i.e. a range selection in the DOM or
+  // active `EditContext`, or a selection in a plugin. This cannot be inferred
+  // from `text` or `range`: selecting only non-textual content (such as an
+  // `<img>` without `alt` text) can produce an empty `text` and `range` while
+  // `has_selection` is true, whereas a collapsed caret in a non-empty editable
+  // element sends non-empty surrounding `text` while `has_selection` is false.
+  TextSelectionChanged(mojo_base.mojom.BigString16 text,
+                       uint32 offset,
+                       gfx.mojom.Range range,
+                       bool has_selection);
 
   // Show a popup menu using native controls on Mac or Android.
   // The popup menu is hidden when the mojo channel is closed.
@@ -668,8 +694,8 @@ interface LocalFrameHost {
   // |untrusted_stack_trace| should only be printed or sent to other services;
   // it's untrusted and should not be parsed to get a structured stack trace.
   // The stack trace is only present if
-  // content.mojom.Frame.SetWantErrorMessageStackTrace has been called for this
-  // frame and the log_level is kError.
+  // blink.mojom.LocalFrame.SetWantErrorMessageStackTrace has been called for
+  // this frame and the log_level is kError.
   DidAddMessageToConsole(ConsoleMessageLevel log_level,
                          mojo_base.mojom.BigString16 msg,
                          uint32 line_number,
@@ -785,6 +811,19 @@ interface LocalFrameHost {
   // text controls and non-form editable elements such as contenteditable) for
   // the first time.
   DidHaveUserEdit();
+
+  // Sent by the renderer to indicate that the document input stream has
+  // been updated using document.open() and that the URL for the current
+  // document in the frame should be updated to `url` per step 12 of
+  // https://whatwg.org/C/dynamic-markup-insertion.html#document-open-steps.
+  DidOpenDocumentInputStream(url.mojom.Url url);
+
+  // Sent by the renderer when it replaces the frame's document with a new one
+  // without a navigation that commits in the browser: the result of a
+  // javascript: URL, of an XSLT transform, or of discarding the frame. The
+  // browser keeps its document (e.g. the DocumentToken stays the same), but
+  // must drop state that is tied to the replaced document in the renderer.
+  DidCommitDocumentReplacement();
 };
 
 // Implemented in Browser, this interface defines frame-specific methods
@@ -813,6 +852,25 @@ interface NonAssociatedLocalFrameHost {
   MaybeStartOutermostMainFrameNavigation(array<url.mojom.Url> urls);
 };
 
+// Parameters for `LocalFrame.SnapshotAccessibilityTree()`.
+struct SnapshotAccessibilityTreeParams {
+  // See ui/accessibility/ax_mode.h for valid values of |ax_mode|.
+  uint32 ax_mode;
+
+  // The maximum number of nodes to snapshot before exiting early.
+  // Note that this is not a hard limit; once this limit is reached a
+  // few more nodes may be added in order to ensure a well-formed
+  // tree is returned. Use 0 for no max. The corresponding C++ code
+  // uses size_t.
+  uint64 max_nodes;
+
+  // The maximum amount of time to spend snapshotting the tree. Like
+  // max_nodes, this is not a hard limit, and once this limit is reached
+  // a few more nodes may be added in order to ensure a well-formed tree.
+  // Use 0 for no timeout.
+  mojo_base.mojom.TimeDelta timeout;
+};
+
 // Implemented in Blink, this interface defines frame-specific methods that will
 // be invoked from the browser process (e.g. content::RenderFrameHostImpl).
 //
@@ -821,6 +879,7 @@ interface NonAssociatedLocalFrameHost {
 // content. In the future this interface will likely host more methods as the
 // Onion Soup project advances, which can potentially lead to the removal of
 // content/common/frame.mojom if enough code is moved to Blink.
+
 // Identifies a WebMCP script tool registered in a frame, for
 // `LocalFrame.InvokeScriptToolForInspector()`.
 union ScriptToolSelector {
@@ -1144,6 +1203,18 @@ interface LocalFrame {
   // Note: this covers only the immediate frame / doesn't cover subframes.
   GetSavableResourceLinks() => (GetSavableResourceLinksReply? reply);
 
+  // Get HTML data by serializing the target frame and replacing all resource
+  // links with a path to the local copy passed in the message payload. Keys in
+  // `url_map` are expected to be valid URLs. In order to report progress to the
+  // browser process, a pending remote is passed via `handler_remote`, so that
+  // direct communication with the caller that initiated the process can be
+  // established.
+  GetSerializedHtmlWithLocalLinks(
+      map<url.mojom.Url, mojo_base.mojom.FilePath> url_map,
+      map<blink.mojom.FrameToken, mojo_base.mojom.FilePath> frame_token_map,
+      bool save_with_empty_url,
+      pending_remote<FrameHTMLSerializerHandler> handler_remote);
+
   // Sent to a frame to notify about mixed content found externally.
   MixedContentFound(url.mojom.Url main_resource_url,
                     url.mojom.Url mixed_content_url,
@@ -1269,6 +1340,16 @@ interface LocalFrame {
   // Request to perform spell check for full text content.
   [EnableIf=is_android]
   PerformFullContentSpellCheck();
+
+  // Indicates that the frame host (browser) wants the `untrusted_stack_trace`
+  // parameter of LocalFrameHost.DidAddMessageToConsole() filled in for Error
+  // messages if at all possible.
+  SetWantErrorMessageStackTrace();
+
+  // Requests a one-time snapshot of the accessibility tree without enabling
+  // accessibility if it wasn't already enabled.
+  SnapshotAccessibilityTree(SnapshotAccessibilityTreeParams params)
+      => (ax.mojom.AXTreeUpdate snapshot);
 };
 
 // Implemented in Blink, this interface defines main-frame-specific methods that
@@ -1462,4 +1543,8 @@ interface LocalMainFrameHost {
   // page's largest contentful paint. `presentation_time` is the renderer-side
   // presentation timestamp of the current candidate.
   OnLargestContentfulPaint(mojo_base.mojom.TimeTicks presentation_time);
+
+  // Change the encoding name of the page in UI when the page has detected
+  // proper encoding name.
+  UpdateEncoding(string encoding_name);
 };

@@ -24,6 +24,7 @@
 #include "content/public/renderer/render_frame.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/public/web/modules/autofill/web_form_element_observer.h"
 #include "third_party/blink/public/web/web_element.h"
 #include "third_party/blink/public/web/web_form_control_element.h"
@@ -178,7 +179,7 @@ void FormSubmissionTracker::ElementDisappeared(
 void FormSubmissionTracker::TrackAutofilledElement(FieldRendererId field_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(form_submission_tracker_sequence_checker_);
   const WebFormControlElement element =
-      form_util::GetFormControlByRendererId(field_id);
+      form_util::GetFormControlByRendererId(GetDocument(), field_id);
   if (!element) {
     return;
   }
@@ -194,9 +195,10 @@ void FormSubmissionTracker::TrackAutofilledElement(FieldRendererId field_id) {
 void FormSubmissionTracker::TrackAutofilledElement(
     const base::flat_map<FieldRendererId, FormRendererId>&
         filled_fields_and_forms) {
-  auto field_is_owned = [](const std::pair<FieldRendererId, FormRendererId>&
-                               filled_field_and_form) {
-    return !form_util::GetFormByRendererId(filled_field_and_form.second)
+  auto field_is_owned = [&](const std::pair<FieldRendererId, FormRendererId>&
+                                filled_field_and_form) {
+    return !form_util::GetFormByRendererId(GetDocument(),
+                                           filled_field_and_form.second)
                 .IsNull();
   };
   if (auto it = std::ranges::find_if(filled_fields_and_forms, field_is_owned);
@@ -205,11 +207,9 @@ void FormSubmissionTracker::TrackAutofilledElement(
     if (base::FeatureList::IsEnabled(
             features::kAutofillAcceptDomMutationAfterAutofillSubmission)) {
       TrackAutofilledElement(filled_field_id);
-    } else if (WebFormElement form =
-                   form_util::GetFormByRendererId(filled_form_id)) {
+    } else if (WebFormElement form = form_util::GetFormByRendererId(
+                   GetDocument(), filled_form_id)) {
       UpdateLastInteractedElement(form);
-    } else {
-      NOTREACHED();
     }
   } else {
     for (const auto& [filled_field_id, filled_form_id] :
@@ -218,10 +218,9 @@ void FormSubmissionTracker::TrackAutofilledElement(
               features::kAutofillAcceptDomMutationAfterAutofillSubmission)) {
         TrackAutofilledElement(filled_field_id);
       } else if (WebFormControlElement control_element =
-                     form_util::GetFormControlByRendererId(filled_field_id)) {
+                     form_util::GetFormControlByRendererId(GetDocument(),
+                                                           filled_field_id)) {
         UpdateLastInteractedElement(control_element);
-      } else {
-        NOTREACHED();
       }
     }
   }
@@ -271,14 +270,18 @@ void FormSubmissionTracker::FormControlDidChange(
   if (!unsafe_render_frame()) {
     return;
   }
-  weak_ptr_factory_.InvalidateWeakPtrs();
+  form_control_did_change_weak_ptr_factory_.InvalidateWeakPtrs();
+  // Defer `FormControlDidChangeImpl()` out of the synchronous input / JS
+  // call stack so `ExtractFormData()` (via `blink::WebNode::IsFocusable()` and
+  // `blink::WebElement::BoundsInWidget()`) does not force synchronous style and
+  // layout recalculation while the element or DOM is still updating.
   unsafe_render_frame()
       ->GetWebFrame()
       ->GetTaskRunner(blink::TaskType::kInternalAutofill)
       ->PostTask(
           FROM_HERE,
           base::BindOnce(&FormSubmissionTracker::FormControlDidChangeImpl,
-                         weak_ptr_factory_.GetWeakPtr(),
+                         form_control_did_change_weak_ptr_factory_.GetWeakPtr(),
                          form_util::GetFieldRendererId(element),
                          std::move(callback)));
 }
@@ -287,11 +290,12 @@ void FormSubmissionTracker::FormControlDidChangeImpl(
     FieldRendererId element_id,
     ElementDidChangeCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(form_submission_tracker_sequence_checker_);
+  WebDocument document = GetDocument();
   WebFormControlElement element =
-      form_util::GetFormControlByRendererId(element_id);
+      form_util::GetFormControlByRendererId(document, element_id);
   // This function may be called asynchronously, so a navigation may have
-  // happened. Since this event isn't submission-related.
-  if (!form_util::IsOwnedByFrame(element, unsafe_render_frame())) {
+  // happened. Since this event isn't submission-related, we can ignore it.
+  if (!document || !element || document != element.GetDocument()) {
     return;
   }
   WebFormElement form = element.GetOwningFormForAutofill();
@@ -313,6 +317,40 @@ void FormSubmissionTracker::DidCommitProvisionalLoad(
 
 void FormSubmissionTracker::DidFinishSameDocumentNavigation() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(form_submission_tracker_sequence_checker_);
+  if (IsTracking() &&
+      base::FeatureList::IsEnabled(
+          features::kAutofillDeferSameDocumentSubmissionInference)) {
+    // Coalesce consecutive navigations in the same turn into the
+    // already-queued check so its FIFO position ahead of any later
+    // `FormControlDidChange()` task is preserved.
+    if (!unsafe_render_frame() ||
+        same_document_navigation_weak_ptr_factory_.HasWeakPtrs()) {
+      return;
+    }
+    // Defer `FireSubmissionIfFormDisappear()` out of the synchronous JS
+    // `history.pushState()` / `history.replaceState()` call stack so
+    // `blink::WebNode::IsFocusable()` does not force synchronous style and
+    // layout recalculation.
+    unsafe_render_frame()
+        ->GetWebFrame()
+        ->GetTaskRunner(blink::TaskType::kInternalAutofill)
+        ->PostTask(
+            FROM_HERE,
+            base::BindOnce(
+                [](base::WeakPtr<FormSubmissionTracker> self) {
+                  if (!self) {
+                    return;
+                  }
+                  DCHECK_CALLED_ON_VALID_SEQUENCE(
+                      self->form_submission_tracker_sequence_checker_);
+                  self->submission_triggering_events_
+                      .finished_same_document_navigation = true;
+                  self->FireSubmissionIfFormDisappear(
+                      SubmissionSource::SAME_DOCUMENT_NAVIGATION);
+                },
+                same_document_navigation_weak_ptr_factory_.GetWeakPtr()));
+    return;
+  }
   submission_triggering_events_.finished_same_document_navigation = true;
   FireSubmissionIfFormDisappear(SubmissionSource::SAME_DOCUMENT_NAVIGATION);
 }
@@ -383,6 +421,12 @@ void FormSubmissionTracker::WillDetach(blink::DetachReason detach_reason) {
 void FormSubmissionTracker::WillSendSubmitEvent(const WebFormElement& form) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(form_submission_tracker_sequence_checker_);
   CHECK(form);
+  if (base::FeatureList::IsEnabled(features::kAutofillRequireSameDocument) &&
+      form.GetDocument() != GetDocument()) {
+    // The `form`'s `invalid` event handler may have moved the `form` element to
+    // another document.
+    return;
+  }
   // TODO(crbug.com/40281981): Figure out if this is still needed, and document
   // the reason, otherwise remove.
   UpdateLastInteractedElement(form);
@@ -410,7 +454,8 @@ void FormSubmissionTracker::WillSubmitForm(const WebFormElement& form) {
   // form submission event. If we didn't, we would send |form| to an
   // AutofillAgent and then to a ContentAutofillDriver etc. which haven't seen
   // this form before. See crbug.com/1240247#c13 for details.
-  if (!form_util::IsOwnedByFrame(form, unsafe_render_frame())) {
+  if (WebDocument document = GetDocument();
+      !document || !form || document != form.GetDocument()) {
     return;
   }
   FireFormSubmission(mojom::SubmissionSource::FORM_SUBMISSION, form);
@@ -493,7 +538,7 @@ void FormSubmissionTracker::FireSubmissionIfFormDisappear(
 bool FormSubmissionTracker::CanInferFormSubmitted() {
   if (last_interacted_.form_id) {
     WebFormElement last_interacted_form =
-        form_util::GetFormByRendererId(last_interacted_.form_id);
+        form_util::GetFormByRendererId(GetDocument(), last_interacted_.form_id);
     // Infer submission if the form was removed or all its elements are hidden.
     return !last_interacted_form ||
            std::ranges::none_of(
@@ -503,7 +548,7 @@ bool FormSubmissionTracker::CanInferFormSubmitted() {
   if (last_interacted_.formless_element_id) {
     WebFormControlElement last_interacted_formless_element =
         form_util::GetFormControlByRendererId(
-            last_interacted_.formless_element_id);
+            GetDocument(), last_interacted_.formless_element_id);
     // Infer submission if the field was removed or it's hidden.
     return !last_interacted_formless_element ||
            !last_interacted_formless_element.IsFocusable();
@@ -526,13 +571,14 @@ void FormSubmissionTracker::TrackElement(mojom::SubmissionSource source) {
       base::BindOnce(&FormSubmissionTracker::ElementWasHiddenOrRemoved,
                      base::Unretained(this), source);
 
+  WebDocument document = GetDocument();
   if (WebFormElement last_interacted_form =
-          form_util::GetFormByRendererId(last_interacted_.form_id)) {
+          form_util::GetFormByRendererId(document, last_interacted_.form_id)) {
     form_element_observer_ = blink::WebFormElementObserver::Create(
         last_interacted_form, std::move(callback));
   } else if (WebFormControlElement last_interacted_formless_element =
                  form_util::GetFormControlByRendererId(
-                     last_interacted_.formless_element_id)) {
+                     document, last_interacted_.formless_element_id)) {
     form_element_observer_ = blink::WebFormElementObserver::Create(
         last_interacted_formless_element, std::move(callback));
   }
@@ -629,15 +675,12 @@ std::optional<FormData> FormSubmissionTracker::GetSubmittedForm(
     return cached_form;
   }
 
-  WebDocument document = GetDocument();
-  std::optional<FormData> extracted_form = form_util::ExtractFormData(
-      document,
+  std::optional<FormData> extracted_form = autofill_agent_->ExtractFormData(
+      GetDocument(),
       submitted_form_element.has_value()
           ? form_util::GetFormRendererId(*submitted_form_element)
           : last_interacted_.form_id,
-      autofill_agent_->field_data_manager(),
-      autofill_agent_->GetCallTimerState(kGetSubmittedForm),
-      autofill_agent_->button_titles_cache());
+      kGetSubmittedForm);
 
   // - Return null if there was no interaction so far and no `form_element` is
   //   provided.
@@ -657,39 +700,41 @@ void FormSubmissionTracker::UpdateLastInteractedElement(
     std::variant<WebFormElement, WebFormControlElement> element) {
   ResetLastInteractedElements();
 
-  // `document` is the WebDocument of `element`'s element. It is not
-  // necessarily the same as the current frame's document.
-  WebDocument document = std::visit(
+  std::visit(
       absl::Overload{
           [this](WebFormElement form) {
             CHECK(form);
             last_interacted_.form_id = form_util::GetFormRendererId(form);
-            return form.GetDocument();
           },
           [this](WebFormControlElement form_control) {
             CHECK(form_control);
             last_interacted_.formless_element_id =
                 form_util::GetFieldRendererId(form_control);
-            return form_control.GetDocument();
           },
       },
       element);
-  CHECK(document);
 
-  // We use the element's `document`, not the current frame's document, because
-  // `element_id` may refer to an element that is not in the current frame's
-  // document.
-  last_interacted_.saved_state = form_util::ExtractFormData(
-      document, last_interacted_.form_id, autofill_agent_->field_data_manager(),
-      autofill_agent_->GetCallTimerState(
-          CallTimerState::CallSite::kUpdateLastInteractedElement),
-      autofill_agent_->button_titles_cache());
+  WebDocument document =
+      base::FeatureList::IsEnabled(features::kAutofillRequireSameDocument)
+          ? GetDocument()
+          : std::visit(
+                [](const auto& e) {
+                  CHECK(e);
+                  return e.GetDocument();
+                },
+                element);
+  last_interacted_.saved_state = autofill_agent_->ExtractFormData(
+      document, last_interacted_.form_id,
+      CallTimerState::CallSite::kUpdateLastInteractedElement);
 }
 
 void FormSubmissionTracker::ResetLastInteractedElements() {
   last_interacted_ = {};
   submission_triggering_events_ = {};
   form_element_observer_.reset();
+  if (same_document_navigation_weak_ptr_factory_.HasWeakPtrs()) {
+    same_document_navigation_weak_ptr_factory_.InvalidateWeakPtrs();
+  }
 }
 
 bool FormSubmissionTracker::IsTracking() const {

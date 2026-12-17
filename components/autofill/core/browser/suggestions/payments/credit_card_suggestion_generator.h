@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/functional/callback_forward.h"
 #include "base/functional/function_ref.h"
@@ -23,6 +24,10 @@
 #include "components/autofill/core/browser/suggestions/suggestion.h"
 #include "components/autofill/core/browser/suggestions/suggestion_generator.h"
 #include "components/autofill/core/common/form_data.h"
+
+namespace base::i18n {
+class LanguageTag;
+}
 
 namespace autofill {
 
@@ -54,7 +59,7 @@ std::vector<Suggestion> GetSuggestionsForCreditCards(
 
 std::vector<Suggestion> GetSuggestionsForBnpl(
     std::vector<payments::BnplIssuerContext> issuer_contexts,
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     const bool is_card_number_field_empty);
 
 Suggestion GetLoadingSuggestionForPayLaterTab(
@@ -78,7 +83,8 @@ std::vector<Suggestion> GetCreditCardFooterSuggestionsForTest(
 class CreditCardSuggestionGenerator : public SuggestionGenerator {
  public:
   explicit CreditCardSuggestionGenerator(
-      base::span<const std::string> four_digit_combinations_in_dom,
+      base::span<const std::string> four_digit_combinations_in_dom
+          LIFETIME_BOUND,
       payments::AmountExtractionManager* amount_extraction_manager,
       payments::BnplManager* bnpl_manager,
       autofill_metrics::CreditCardFormEventLogger*

@@ -4,6 +4,8 @@
 
 #include "chrome/browser/glic/experimental_triggering/glic_experimental_triggering_coordinator.h"
 
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -14,6 +16,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
+#include "base/supports_user_data.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -26,11 +29,13 @@
 #include "chrome/browser/actor/actor_keyed_service_factory.h"
 #include "chrome/browser/actor/actor_surface_registry.h"
 #include "chrome/browser/actor/actor_task.h"
+#include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/ui/test_support/mock_actor_ui_tab_controller.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/glic/actor/glic_actor_policy_checker.h"
 #include "chrome/browser/glic/actor/glic_actor_task_manager.h"
 #include "chrome/browser/glic/experimental_opt_in/glic_experimental_opt_in_controller.h"
+#include "chrome/browser/glic/experimental_triggering/actor_log.h"
 #include "chrome/browser/glic/experimental_triggering/glic_experimental_triggering_manager.h"
 #include "chrome/browser/glic/experimental_triggering/glic_experimental_triggering_metrics.h"
 #include "chrome/browser/glic/experimental_triggering/glic_experimental_triggering_types.h"
@@ -56,6 +61,8 @@
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "components/actor/core/actor_features.h"
+#include "components/actor/core/aggregated_journal.h"
+#include "components/actor/core/journal_details_builder.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/optimization_guide/content/browser/page_content_proto_util.h"
 #include "components/policy/core/common/management/management_service.h"
@@ -70,6 +77,12 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/unowned_user_data/unowned_user_data_host.h"
+
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/jni_android.h"
+#include "chrome/browser/glic/experimental_triggering/glic_background_opt_in_notifier_android.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#endif
 
 namespace glic {
 
@@ -216,15 +229,19 @@ class GlicExperimentalTriggeringCoordinatorTest : public testing::Test {
     profile_ = profile_manager_.CreateTestingProfile(
         "test_profile", std::move(testing_factories));
 
+    auto* actor_service =
+        actor::ActorKeyedServiceFactory::GetActorKeyedService(profile_);
+    ASSERT_TRUE(actor_service);
+    journal_recorder_ = std::make_unique<actor::ActorJournalRecorder>(
+        actor_service->GetJournal());
+
     coordinator_ =
         std::make_unique<TestGlicExperimentalTriggeringCoordinator>(profile_);
     OptIn();
 
     actor_policy_checker_ = std::make_unique<GlicActorPolicyChecker>(*profile_);
     actor_task_manager_ = std::make_unique<GlicActorTaskManager>(
-        profile_,
-        actor::ActorKeyedServiceFactory::GetActorKeyedService(profile_),
-        *actor_policy_checker_,
+        profile_, actor_service, *actor_policy_checker_,
         /*instance_metrics=*/nullptr,
         /*sharing_manager=*/nullptr,
         /*delegate=*/nullptr);
@@ -239,6 +256,7 @@ class GlicExperimentalTriggeringCoordinatorTest : public testing::Test {
     coordinator_.reset();
     actor_task_manager_.reset();
     actor_policy_checker_.reset();
+    journal_recorder_.reset();
     profile_ = nullptr;
   }
 
@@ -296,16 +314,71 @@ class GlicExperimentalTriggeringCoordinatorTest : public testing::Test {
 
   std::optional<ExperimentalTriggeringResponse> SendRequest(
       const ExperimentalTriggeringRequest& request,
-      tabs::TabInterface* prepared_tab = nullptr) {
+      tabs::TabInterface* prepared_tab = nullptr,
+      const std::string& context_id = kTestContextId) {
     if (prepared_tab) {
       coordinator_->set_active_tab(prepared_tab);
     }
     return coordinator_->OnRequest(
-        kTestContextId, request,
+        context_id, request,
         ScopedIncomingMessageResultLogger(
             GlicMetricReporter(profile_),
             ScopedIncomingMessageResultLogger::Channel::kSharingMessage),
         base::DoNothing(), nullptr);
+  }
+
+  void ExpectHandlerDestroyed(
+      const base::HistogramTester& tester,
+      GlicExperimentalTriggeringHandlerDestroyReason reason,
+      base::HistogramBase::Count32 count = 1,
+      std::string_view context_id = kTestContextId) {
+    for (const char* name :
+         {"Glic.ExperimentalTriggering.UpdatesHandlerDestroyed",
+          "Glic.Consumer.ExperimentalTriggering.UpdatesHandlerDestroyed"}) {
+      tester.ExpectUniqueSample(name, reason, count);
+    }
+    if (!journal_recorder_) {
+      return;
+    }
+    auto entries = journal_recorder_->GetEntries("UpdatesHandlerDestroyed");
+    ASSERT_EQ(entries.size(), static_cast<size_t>(count));
+    for (const auto& entry : entries) {
+      EXPECT_EQ(entry.track_uuid,
+                actor::MakeGlicExperimentalTriggeringTrackUUID(context_id));
+      EXPECT_THAT(
+          entry.details,
+          testing::IsSupersetOf(
+              {testing::Pair("context_id", std::string(context_id)),
+               testing::Pair(
+                   "reason",
+                   std::string(
+                       ExperimentalTriggeringHandlerDestroyReasonToString(
+                           reason)))}));
+    }
+  }
+
+  void ExpectSequenceAnomalyCount(
+      const base::HistogramTester& tester,
+      GlicExperimentalTriggeringSequenceAnomaly anomaly,
+      base::HistogramBase::Count32 count) {
+    for (const char* name :
+         {"Glic.ExperimentalTriggering.SequenceAnomaly",
+          "Glic.Consumer.ExperimentalTriggering.SequenceAnomaly"}) {
+      tester.ExpectBucketCount(name, anomaly, count);
+    }
+  }
+
+  void ExpectSequenceAnomalyTotalCount(const base::HistogramTester& tester,
+                                       base::HistogramBase::Count32 count) {
+    for (const char* name :
+         {"Glic.ExperimentalTriggering.SequenceAnomaly",
+          "Glic.Consumer.ExperimentalTriggering.SequenceAnomaly"}) {
+      tester.ExpectTotalCount(name, count);
+    }
+    if (journal_recorder_) {
+      EXPECT_EQ(journal_recorder_->GetEntries("SequenceAnomaly").size(),
+                static_cast<size_t>(count));
+    }
   }
 
  protected:
@@ -319,6 +392,7 @@ class GlicExperimentalTriggeringCoordinatorTest : public testing::Test {
   TestingProfileManager profile_manager_{TestingBrowserProcess::GetGlobal()};
   raw_ptr<TestingProfile> profile_;
   GlicProfileManager glic_profile_manager_;
+  std::unique_ptr<actor::ActorJournalRecorder> journal_recorder_;
   std::unique_ptr<TestGlicExperimentalTriggeringCoordinator> coordinator_;
   testing::NiceMock<TestExperimentalTriggeringManager> test_triggering_manager_;
   testing::NiceMock<MockGlicInstance> mock_glic_instance_;
@@ -1037,13 +1111,15 @@ class GlicExperimentalTriggeringCoordinatorWithTabTest
   // a reply must pass the same callback to each request.
   std::optional<ExperimentalTriggeringResponse> SendRequestWithCallback(
       const ExperimentalTriggeringRequest& request,
-      GlicExperimentalTriggeringUpdateCallback update_callback) {
+      GlicExperimentalTriggeringUpdateCallback update_callback,
+      tabs::TabInterface* prepared_tab = nullptr,
+      const std::string& context_id = kTestContextId) {
     return coordinator_->OnRequest(
-        kTestContextId, request,
+        context_id, request,
         ScopedIncomingMessageResultLogger(
             GlicMetricReporter(profile_),
             ScopedIncomingMessageResultLogger::Channel::kSharingMessage),
-        std::move(update_callback), nullptr);
+        std::move(update_callback), prepared_tab);
   }
 
   MockGlicKeyedService* mock_glic_service() {
@@ -1534,154 +1610,24 @@ INSTANTIATE_TEST_SUITE_P(
       return info.param.test_name;
     });
 
-// Handlers are shared per context id, so a request that fails early must not
-// tear down a live session on the same context (b/574916669). The tests below
-// cover one early failure per request type, first on an actuation session and
-// then on a direct action execution.
-
-// Regression test for the user-visible symptoms: if the failure tore the
-// handler down, web client updates would be dropped, and the next reply would
-// come from a new handler that restarts at sequence number 0, which the server
-// discards as stale.
+// Without a live session, a request that fails early still cleans up the
+// handler that it created.
 TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
-       EarlyFailureDuringActuation_KeepsUpdatesAndSequenceNumbers) {
-  auto send = [&](const ExperimentalTriggeringRequest& request,
-                  GlicExperimentalTriggeringUpdateCallback update_callback) {
-    return coordinator_->OnRequest(
-        kTestContextId, request,
-        ScopedIncomingMessageResultLogger(
-            GlicMetricReporter(profile_),
-            ScopedIncomingMessageResultLogger::Channel::kSharingMessage),
-        std::move(update_callback), nullptr);
-  };
-
-  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
-  auto start_response =
-      send(CreateRequest(TriggerActuationRequest{.initial_prompt = "hello"}),
-           update_future.GetRepeatingCallback());
-  ASSERT_TRUE(start_response.has_value());
-  EXPECT_EQ(start_response->task_metadata->sender_sequence_number, 0);
-
-  auto failure_response = send(CreateRequest(RequestPayloadNotSet{}),
-                               GlicExperimentalTriggeringUpdateCallback());
-  ASSERT_TRUE(failure_response.has_value());
-  EXPECT_EQ(failure_response->task_metadata->sender_sequence_number, 1);
-  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
-
-  // A recreated handler would restart this at 0.
-  auto next_response = send(CreateRequest(std::monostate()),
-                            GlicExperimentalTriggeringUpdateCallback());
-  ASSERT_TRUE(next_response.has_value());
-  EXPECT_EQ(next_response->task_metadata->sender_sequence_number, 2);
-
-  auto update = mojom::ExperimentalTriggeringUpdate::New();
-  update->type = mojom::ExperimentalTriggeringUpdateType::kWorklog;
-  update->data = "still running";
-  test_triggering_manager_.SendUpdate(
-      std::move(update), mojom::SubscriberObservationType::kUpdate);
-  test_triggering_manager_.FlushForTesting();
-  ASSERT_TRUE(update_future.IsReady());
-  auto async_response = update_future.Take();
-  ASSERT_TRUE(async_response.task_update.has_value());
-  EXPECT_EQ(async_response.task_update->data, "still running");
-  EXPECT_EQ(async_response.task_metadata->sender_sequence_number, 3);
-}
-
-TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
-       MissingTaskMetadataDuringActuation_KeepsHandler) {
-  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
-  auto start_response = coordinator_->OnRequest(
-      kTestContextId,
-      CreateRequest(TriggerActuationRequest{.initial_prompt = "hello"}),
-      ScopedIncomingMessageResultLogger(
-          GlicMetricReporter(profile_),
-          ScopedIncomingMessageResultLogger::Channel::kSharingMessage),
-      update_future.GetRepeatingCallback(), nullptr);
-  ASSERT_TRUE(start_response.has_value());
-  ASSERT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
-
-  ExperimentalTriggeringRequest request =
-      CreateRequest(TriggerActuationRequest{.initial_prompt = "hello"});
-  request.task_metadata.reset();
-  auto failure_response = coordinator_->OnRequest(
-      kTestContextId, request,
-      ScopedIncomingMessageResultLogger(
-          GlicMetricReporter(profile_),
-          ScopedIncomingMessageResultLogger::Channel::kSharingMessage),
-      GlicExperimentalTriggeringUpdateCallback(), nullptr);
-  ExpectFailedTaskUpdate(
-      failure_response,
-      "Received GlicExperimentalTriggering message with missing task "
-      "metadata.");
-  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
-
-  // Subsequent updates on the active actuation session must still be delivered
-  // rather than muted by `terminal_update_sent_`.
-  auto update = mojom::ExperimentalTriggeringUpdate::New();
-  update->type = mojom::ExperimentalTriggeringUpdateType::kWorklog;
-  update->data = "still running";
-  test_triggering_manager_.SendUpdate(
-      std::move(update), mojom::SubscriberObservationType::kUpdate);
-  test_triggering_manager_.FlushForTesting();
-  ASSERT_TRUE(update_future.IsReady());
-  auto worklog = update_future.Take();
-  ASSERT_TRUE(worklog.task_update.has_value());
-  EXPECT_EQ(worklog.task_update->state, TaskUpdate::State::kRunning);
-  EXPECT_EQ(worklog.task_update->data, "still running");
-
-  auto complete = mojom::ExperimentalTriggeringUpdate::New();
-  complete->type = mojom::ExperimentalTriggeringUpdateType::kTerminalCompletion;
-  complete->data = "done";
-  test_triggering_manager_.SendUpdate(
-      std::move(complete), mojom::SubscriberObservationType::kUpdate);
-  test_triggering_manager_.FlushForTesting();
-  ASSERT_TRUE(update_future.IsReady());
-  auto terminal = update_future.Take();
-  ASSERT_TRUE(terminal.task_update.has_value());
-  EXPECT_EQ(terminal.task_update->state, TaskUpdate::State::kComplete);
-}
-
-TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
-       RequestPayloadNotSetDuringActuation_KeepsHandler) {
-  StartActuationSession();
-
-  ExpectFailedTaskUpdate(
-      SendRequestToLiveSession(CreateRequest(RequestPayloadNotSet{})),
-      "Received GlicExperimentalTriggering message with no actionable "
-      "request.");
-}
-
-TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
-       MonostatePayloadDuringActuation_KeepsHandler) {
-  StartActuationSession();
-
-  ExpectFailedTaskUpdate(
-      SendRequestToLiveSession(CreateRequest(std::monostate())),
-      "Received GlicExperimentalTriggering message with no actionable "
-      "request.");
-}
-
-TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
-       ContinueActuationNotOptedInDuringActuation_KeepsHandler) {
-  StartActuationSession();
+       TriggerActuationNotOptedInWithoutSession_CleansUpHandler) {
   OptOut();
 
-  ExpectFailedTaskUpdate(
-      SendRequestToLiveSession(CreateRequest(
-          ContinueActuationRequest{.continuation_prompt = "keep going"})),
-      "User is not opted in to experimental triggering.");
+  ExpectFailedTaskUpdate(SendRequest(CreateRequest(
+                             TriggerActuationRequest{.initial_prompt = "hi"})),
+                         "User is not opted in to experimental triggering.");
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
 }
 
-TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
-       ContinueActuationNoBrowserWindowDuringActuation_KeepsHandler) {
-  StartActuationSession();
-  coordinator_->set_browser_window(nullptr);
-
-  ExpectFailedTaskUpdate(
-      SendRequestToLiveSession(CreateRequest(
-          ContinueActuationRequest{.continuation_prompt = "keep going"})),
-      "No browser window found for current profile.");
-}
+// Handlers are shared per context id, so a request that fails early with a
+// non-terminal reply must not tear down a live session on the same context
+// (b/574916669). The tests below cover one such failure per request type, first
+// on an actuation session and then on a direct action execution. A request
+// that fails with a terminal reply ends the session; see
+// GlicExperimentalTriggeringCoordinatorSyncTerminalTest.
 
 TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
        DeviceOptInFailureDuringActuation_KeepsHandler) {
@@ -1689,32 +1635,23 @@ TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
   features.InitAndDisableFeature(
       features::kGlicExperimentalTriggeringOptInTabFocus);
   StartActuationSession();
+  base::HistogramTester histogram_tester;
   // Without a tab there is no WebContents to show the opt-in dialog in.
   coordinator_->set_active_tab(nullptr);
 
-  EXPECT_TRUE(SendRequestToLiveSession(CreateRequest(DeviceOptInRequest{}))
-                  .has_value());
-}
-
-TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
-       ExecuteActionsDisabledDuringActuation_KeepsHandler) {
-  StartActuationSession();
-  base::test::ScopedFeatureList features;
-  features.InitAndDisableFeature(
-      features::kGlicExperimentalTriggeringScriptTools);
-
-  ExpectFailedTaskUpdate(
-      SendRequestToLiveSession(CreateExecuteScriptToolRequest()),
-      "Script tool execution is not enabled.");
-}
-
-TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
-       ExecuteActionsDuringActuation_RejectedAndKeepsHandler) {
-  StartActuationSession();
-
-  ExpectFailedTaskUpdate(
-      SendRequestToLiveSession(CreateExecuteScriptToolRequest()),
-      "Another task is already executing for this context.");
+  auto response = SendRequestToLiveSession(CreateRequest(DeviceOptInRequest{}));
+  ASSERT_TRUE(response.has_value());
+  ASSERT_TRUE(response->device_opt_in_result.has_value());
+  EXPECT_EQ(*response->device_opt_in_result, DeviceOptInResult::kFailed);
+  // The live session keeps its handler, so no outcome is recorded for it.
+  histogram_tester.ExpectBucketCount(
+      "Glic.ExperimentalTriggering.ExecutionOutcome",
+      GlicExperimentalTriggeringExecutionOutcome::kDestroyedBeforeCompletion,
+      0);
+  histogram_tester.ExpectBucketCount(
+      "Glic.Consumer.ExperimentalTriggering.ExecutionOutcome",
+      GlicExperimentalTriggeringExecutionOutcome::kDestroyedBeforeCompletion,
+      0);
 }
 
 TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
@@ -1727,6 +1664,34 @@ TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
   ASSERT_TRUE(response->confirmation_result.has_value());
   EXPECT_EQ(response->confirmation_result->status,
             ConfirmationResult::Status::kErrorUnavailable);
+}
+
+// Once actuation starts, the invocation succeeds and is no longer pending, but
+// the task keeps running. A request during the task must not tear down its
+// handler: only the Glic instance shows that the task still runs.
+TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
+       RequestAfterInvocationSucceeded_KeepsHandler) {
+  base::OnceClosure on_success;
+  EXPECT_CALL(*mock_glic_service(),
+              InvokeWithAutoSubmit(testing::_, testing::_, testing::_))
+      .WillOnce([&](InvokeWithAutoSubmitPasskey passkey,
+                    GlicInvokeOptions options,
+                    GlicInvokeWithAutoSubmitOptions auto_submit_options) {
+        on_success = std::move(options.on_success);
+        return mock_glic_instance_.GetWeakPtr();
+      });
+  StartActuationSession();
+  // GlicInvokeHandler posts `on_success` when actuation starts.
+  ASSERT_TRUE(on_success);
+  std::move(on_success).Run();
+
+  base::HistogramTester histogram_tester;
+  EXPECT_FALSE(SendRequestToLiveSession(CreateRequest(TaskMetadataUpdated{}))
+                   .has_value());
+  histogram_tester.ExpectBucketCount(
+      "Glic.ExperimentalTriggering.ExecutionOutcome",
+      GlicExperimentalTriggeringExecutionOutcome::kDestroyedBeforeCompletion,
+      0);
 }
 
 TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
@@ -1849,6 +1814,7 @@ TEST_F(GlicExperimentalTriggeringCoordinatorOptInTest,
   // would be sent if the handler did not drop it.
   StartActuationSession();
 
+  base::HistogramTester histogram_tester;
   std::vector<ExperimentalTriggeringResponse> results;
   auto record =
       base::BindLambdaForTesting([&](ExperimentalTriggeringResponse response) {
@@ -1861,7 +1827,15 @@ TEST_F(GlicExperimentalTriggeringCoordinatorOptInTest,
         SendRequestWithCallback(CreateRequest(DeviceOptInRequest{}), record)
             .has_value());
   }
-  // Both answers were posted already, so this task runs after them.
+  histogram_tester.ExpectBucketCount(
+      "Glic.ExperimentalTriggering.IncomingMessageResult.SharingMessage",
+      GlicExperimentalTriggeringIncomingMessageResult::kSuccess, 1);
+  histogram_tester.ExpectBucketCount(
+      "Glic.ExperimentalTriggering.IncomingMessageResult.SharingMessage",
+      GlicExperimentalTriggeringIncomingMessageResult::
+          kOptInDialogAlreadyShowing,
+      1);
+  // The answer was posted already, so this task runs after it.
   base::RunLoop run_loop;
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, run_loop.QuitClosure());
@@ -2095,6 +2069,182 @@ TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
   EXPECT_TRUE(actor_service->HasPendingTask(kTestContextId));
   EXPECT_EQ(actor_service->GetPendingTasksCount(), 1u);
 }
+
+#if BUILDFLAG(IS_ANDROID)
+TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
+       BackgroundContinuationRegistersAndClearsPendingTaskOnActuation) {
+  auto* actor_service =
+      actor::ActorKeyedServiceFactory::GetActorKeyedService(profile_);
+  ASSERT_TRUE(actor_service);
+  EXPECT_EQ(actor_service->GetPendingTasksCount(), 0u);
+
+  int added_callback_count = 0;
+  auto added_sub = actor_service->AddPendingTaskAddedCallback(
+      base::BindRepeating([](int* count, const std::string&) { (*count)++; },
+                          base::Unretained(&added_callback_count)));
+
+  coordinator_->set_is_chrome_in_background(true);
+  EXPECT_CALL(mock_glic_instance_, IsActuating())
+      .WillRepeatedly(testing::Return(false));
+
+  ExperimentalTriggeringRequest continue_request;
+  continue_request.version = 1;
+  continue_request.context_id = kTestContextId;
+  continue_request.task_metadata = TaskMetadata{.conversation_id = "conv_123"};
+  continue_request.payload =
+      ContinueActuationRequest{.continuation_prompt = "keep going"};
+
+  auto response = SendRequest(continue_request);
+  ASSERT_TRUE(response.has_value());
+  ASSERT_TRUE(response->task_update.has_value());
+  EXPECT_EQ(response->task_update->state, TaskUpdate::State::kStarting);
+
+  EXPECT_TRUE(actor_service->HasPendingTask(kTestContextId));
+  EXPECT_EQ(actor_service->GetPendingTasksCount(), 1u);
+  EXPECT_EQ(added_callback_count, 0);
+
+  // Actuation starting clears the continuation pending entry.
+  actor_task_manager_->NotifyActuatingChangedForTesting(true);
+  EXPECT_FALSE(actor_service->HasPendingTask(kTestContextId));
+  EXPECT_EQ(actor_service->GetPendingTasksCount(), 0u);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
+       BackgroundContinuationClearsPendingTaskOnTerminalUpdate) {
+  auto* actor_service =
+      actor::ActorKeyedServiceFactory::GetActorKeyedService(profile_);
+  ASSERT_TRUE(actor_service);
+
+  coordinator_->set_is_chrome_in_background(true);
+  EXPECT_CALL(mock_glic_instance_, IsActuating())
+      .WillRepeatedly(testing::Return(false));
+
+  ExperimentalTriggeringRequest continue_request;
+  continue_request.version = 1;
+  continue_request.context_id = kTestContextId;
+  continue_request.task_metadata = TaskMetadata{.conversation_id = "conv_123"};
+  continue_request.payload =
+      ContinueActuationRequest{.continuation_prompt = "text reply only"};
+
+  auto response = SendRequest(continue_request);
+  ASSERT_TRUE(response.has_value());
+  EXPECT_TRUE(actor_service->HasPendingTask(kTestContextId));
+
+  // A terminal completion without creating a new actor task must clear the
+  // pending entry so the foreground service does not linger.
+  auto complete_update = mojom::ExperimentalTriggeringUpdate::New();
+  complete_update->type =
+      mojom::ExperimentalTriggeringUpdateType::kTerminalCompletion;
+  complete_update->data = "done";
+  test_triggering_manager_.SendUpdate(
+      std::move(complete_update), mojom::SubscriberObservationType::kUpdate);
+  test_triggering_manager_.FlushForTesting();
+
+  EXPECT_FALSE(actor_service->HasPendingTask(kTestContextId));
+  EXPECT_EQ(actor_service->GetPendingTasksCount(), 0u);
+}
+
+class GlicExperimentalTriggeringCoordinatorBackgroundContinuationYieldTest
+    : public GlicExperimentalTriggeringCoordinatorWithTabTest,
+      public testing::WithParamInterface<
+          mojom::ExperimentalTriggeringUpdateType> {};
+
+// A continuation turn can hand control back to the user (e.g. a clarifying
+// question) before any actor task starts. The pending entry must be cleared,
+// since pending entries never expire.
+TEST_P(GlicExperimentalTriggeringCoordinatorBackgroundContinuationYieldTest,
+       ClearsPendingTask) {
+  auto* actor_service =
+      actor::ActorKeyedServiceFactory::GetActorKeyedService(profile_);
+  ASSERT_TRUE(actor_service);
+
+  coordinator_->set_is_chrome_in_background(true);
+  EXPECT_CALL(mock_glic_instance_, IsActuating())
+      .WillRepeatedly(testing::Return(false));
+
+  ExperimentalTriggeringRequest continue_request;
+  continue_request.version = 1;
+  continue_request.context_id = kTestContextId;
+  continue_request.task_metadata = TaskMetadata{.conversation_id = "conv_123"};
+  continue_request.payload =
+      ContinueActuationRequest{.continuation_prompt = "ask me first"};
+
+  auto response = SendRequest(continue_request);
+  ASSERT_TRUE(response.has_value());
+  EXPECT_TRUE(actor_service->HasPendingTask(kTestContextId));
+
+  auto update = mojom::ExperimentalTriggeringUpdate::New();
+  update->type = GetParam();
+  update->data = "which size?";
+  test_triggering_manager_.SendUpdate(
+      std::move(update), mojom::SubscriberObservationType::kUpdate);
+  test_triggering_manager_.FlushForTesting();
+
+  EXPECT_FALSE(actor_service->HasPendingTask(kTestContextId));
+  EXPECT_EQ(actor_service->GetPendingTasksCount(), 0u);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    GlicExperimentalTriggeringCoordinatorBackgroundContinuationYieldTest,
+    testing::Values(mojom::ExperimentalTriggeringUpdateType::kYieldToUser,
+                    mojom::ExperimentalTriggeringUpdateType::kPaused));
+
+// If the invocation fails synchronously (no instance is returned), no pending
+// entry is added for a request that is about to fail.
+TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
+       BackgroundContinuationWithoutInstanceDoesNotAddPendingTask) {
+  auto* actor_service =
+      actor::ActorKeyedServiceFactory::GetActorKeyedService(profile_);
+  ASSERT_TRUE(actor_service);
+
+  coordinator_->set_is_chrome_in_background(true);
+  auto* service = static_cast<MockGlicKeyedService*>(
+      GlicKeyedServiceFactory::GetGlicKeyedService(profile_, false));
+  EXPECT_CALL(*service,
+              InvokeWithAutoSubmit(testing::_, testing::_, testing::_))
+      .WillOnce([](InvokeWithAutoSubmitPasskey passkey,
+                   GlicInvokeOptions options,
+                   GlicInvokeWithAutoSubmitOptions auto_submit_options) {
+        return base::WeakPtr<GlicInstance>();
+      });
+
+  ExperimentalTriggeringRequest continue_request;
+  continue_request.version = 1;
+  continue_request.context_id = kTestContextId;
+  continue_request.task_metadata = TaskMetadata{.conversation_id = "conv_123"};
+  continue_request.payload =
+      ContinueActuationRequest{.continuation_prompt = "keep going"};
+
+  auto response = SendRequest(continue_request);
+  ASSERT_TRUE(response.has_value());
+  EXPECT_FALSE(actor_service->HasPendingTask(kTestContextId));
+  EXPECT_EQ(actor_service->GetPendingTasksCount(), 0u);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
+       BackgroundContinuationWhileAlreadyActuatingDoesNotAddPendingTask) {
+  auto* actor_service =
+      actor::ActorKeyedServiceFactory::GetActorKeyedService(profile_);
+  ASSERT_TRUE(actor_service);
+
+  coordinator_->set_is_chrome_in_background(true);
+  EXPECT_CALL(mock_glic_instance_, IsActuating())
+      .WillRepeatedly(testing::Return(true));
+
+  ExperimentalTriggeringRequest continue_request;
+  continue_request.version = 1;
+  continue_request.context_id = kTestContextId;
+  continue_request.task_metadata = TaskMetadata{.conversation_id = "conv_123"};
+  continue_request.payload =
+      ContinueActuationRequest{.continuation_prompt = "mid-task yield resume"};
+
+  auto response = SendRequest(continue_request);
+  ASSERT_TRUE(response.has_value());
+  EXPECT_FALSE(actor_service->HasPendingTask(kTestContextId));
+  EXPECT_EQ(actor_service->GetPendingTasksCount(), 0u);
+}
+#endif
 
 TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
        RemovesPendingTaskOnInvokeError) {
@@ -2735,94 +2885,6 @@ TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
   EXPECT_THAT(show_panel_values, testing::ElementsAre(true, false));
 }
 
-// A duplicate trigger request while the first invocation is still in flight
-// fails with kInvokeInProgress. Unlike kSuperseded, that error must still be
-// surfaced as a FAILED update even though another invocation is pending, while
-// preserving milestones already latched by the in-flight invocation.
-TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
-       DuplicateTriggerWhileInvocationInFlight_ReportsFailure) {
-  base::HistogramTester histogram_tester;
-
-  auto* service = static_cast<MockGlicKeyedService*>(
-      GlicKeyedServiceFactory::GetGlicKeyedService(profile_, false));
-  base::OnceClosure first_on_panel_opened;
-  base::OnceCallback<void(GlicInvokeError, std::string)> trigger_on_error;
-  EXPECT_CALL(*service,
-              InvokeWithAutoSubmit(testing::_, testing::_, testing::_))
-      .WillOnce([&](InvokeWithAutoSubmitPasskey passkey,
-                    GlicInvokeOptions options,
-                    GlicInvokeWithAutoSubmitOptions auto_submit_options) {
-        // The first invocation stays in progress after opening the panel.
-        first_on_panel_opened = std::move(options.on_panel_opened);
-        trigger_on_error = options.TakeOnErrorWithDiagnostics(
-            GlicApiTestPasskeys::GetErrorDiagnosticsPassKey());
-        return mock_glic_instance_.GetWeakPtr();
-      })
-      .WillOnce([&](InvokeWithAutoSubmitPasskey passkey,
-                    GlicInvokeOptions options,
-                    GlicInvokeWithAutoSubmitOptions auto_submit_options) {
-        options
-            .TakeOnErrorWithDiagnostics(
-                GlicApiTestPasskeys::GetErrorDiagnosticsPassKey())
-            .Run(GlicInvokeError::kInvokeInProgress, "");
-        return mock_glic_instance_.GetWeakPtr();
-      });
-
-  ExperimentalTriggeringRequest request;
-  request.version = 1;
-  request.context_id = kTestContextId;
-  request.task_metadata = TaskMetadata{.conversation_id = "conv_123"};
-  request.payload = TriggerActuationRequest{.initial_prompt = "test"};
-
-  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
-  auto first_response = coordinator_->OnRequest(
-      kTestContextId, request,
-      ScopedIncomingMessageResultLogger(
-          GlicMetricReporter(profile_),
-          ScopedIncomingMessageResultLogger::Channel::kSharingMessage),
-      update_future.GetRepeatingCallback(), nullptr);
-  ASSERT_TRUE(first_response.has_value());
-  ASSERT_TRUE(first_response->task_update.has_value());
-  EXPECT_EQ(first_response->task_update->state, TaskUpdate::State::kStarting);
-
-  task_environment_.FastForwardBy(base::Milliseconds(80));
-  ASSERT_TRUE(first_on_panel_opened);
-  std::move(first_on_panel_opened).Run();
-
-  task_environment_.FastForwardBy(base::Milliseconds(120));
-  auto second_response = coordinator_->OnRequest(
-      kTestContextId, request,
-      ScopedIncomingMessageResultLogger(
-          GlicMetricReporter(profile_),
-          ScopedIncomingMessageResultLogger::Channel::kSharingMessage),
-      update_future.GetRepeatingCallback(), nullptr);
-  ASSERT_TRUE(second_response.has_value());
-  ASSERT_TRUE(second_response->task_update.has_value());
-  EXPECT_EQ(second_response->task_update->state, TaskUpdate::State::kStarting);
-  ASSERT_TRUE(trigger_on_error);
-
-  auto failure = update_future.Take();
-  ASSERT_TRUE(failure.task_update.has_value());
-  EXPECT_EQ(failure.task_update->state, TaskUpdate::State::kFailed);
-  EXPECT_THAT(failure.task_update->metadata,
-              UnorderedElementsAre(Pair("panel_opened", "1"),
-                                   Pair("client_connected", "0"),
-                                   Pair("t_to_panel_open_ms", "80"),
-                                   Pair("t_to_terminal_ms", "200")));
-  ASSERT_TRUE(base::test::RunUntil([&]() {
-    return coordinator_->GetUpdatesHandlerMapSizeForTesting() == 0;
-  }));
-
-  histogram_tester.ExpectUniqueSample(
-      "Glic.ExperimentalTriggering.ExecutionOutcome",
-      GlicExperimentalTriggeringExecutionOutcome::kInvokeErrorInvokeInProgress,
-      1);
-  histogram_tester.ExpectUniqueSample(
-      "Glic.Consumer.ExperimentalTriggering.ExecutionOutcome",
-      GlicExperimentalTriggeringExecutionOutcome::kInvokeErrorInvokeInProgress,
-      1);
-}
-
 TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
        ActuationUpdatesRegistrationFailed_RecordsOutcome) {
   base::HistogramTester histogram_tester;
@@ -3072,8 +3134,11 @@ struct SessionEndTestCase {
   // For End::kUpdate.
   mojom::ExperimentalTriggeringUpdateType type =
       mojom::ExperimentalTriggeringUpdateType::kUnknown;
+  bool create_actor_task = true;
   TaskUpdate::State expected_state;
   bool expect_cancel_task;
+  bool expect_cancel_invocation = true;
+  GlicExperimentalTriggeringHandlerDestroyReason expected_destroy_reason;
 };
 
 class GlicExperimentalTriggeringCoordinatorSessionEndTest
@@ -3083,15 +3148,38 @@ class GlicExperimentalTriggeringCoordinatorSessionEndTest
 TEST_P(GlicExperimentalTriggeringCoordinatorSessionEndTest,
        StopsOwnedWorkAndEndsSession) {
   const SessionEndTestCase& test_case = GetParam();
-  // An invocation is in progress on the instance. GlicInstance can't tell
-  // whether it is this handler's, so it is left alone.
+  base::HistogramTester destroy_tester;
+  // Instance-wide `CancelInvoke()` must stay unused so an unrelated invocation
+  // on the shared `GlicInstance` is left alone; only this handler's
+  // `GlicInvocationHandle` is cancelled when needed.
   ON_CALL(mock_glic_instance_, IsInvoking())
       .WillByDefault(testing::Return(true));
   EXPECT_CALL(mock_glic_instance_, CancelInvoke()).Times(0);
   EXPECT_CALL(mock_glic_instance_, CancelTask())
       .Times(test_case.expect_cancel_task ? 1 : 0);
+  int invocation_cancel_count = 0;
+  EXPECT_CALL(*mock_glic_service(),
+              InvokeWithAutoSubmit(testing::_, testing::_, testing::_))
+      .WillOnce([this, &invocation_cancel_count](
+                    InvokeWithAutoSubmitPasskey passkey,
+                    GlicInvokeOptions options,
+                    GlicInvokeWithAutoSubmitOptions auto_submit_options) {
+        if (auto_submit_options.show_panel && options.on_panel_opened) {
+          std::move(options.on_panel_opened).Run();
+        }
+        if (options.on_client_connected) {
+          std::move(options.on_client_connected)
+              .Run(mock_glic_instance_.GetWeakPtr());
+        }
+        return GlicInvocationHandle(
+            mock_glic_instance_.GetWeakPtr(),
+            base::BindRepeating([](int* count) { ++(*count); },
+                                &invocation_cancel_count));
+      });
   StartSession();
-  CreateActorTask();
+  if (test_case.create_actor_task) {
+    CreateActorTask();
+  }
 
   switch (test_case.end) {
     case SessionEndTestCase::End::kUpdate:
@@ -3109,48 +3197,88 @@ TEST_P(GlicExperimentalTriggeringCoordinatorSessionEndTest,
       break;
   }
   ExpectNextUpdate(test_case.expected_state);
-  if (test_case.end == SessionEndTestCase::End::kDestroy) {
-    return;
+  const int expected_cancel_count = test_case.expect_cancel_invocation ? 1 : 0;
+  EXPECT_EQ(invocation_cancel_count, expected_cancel_count);
+  if (test_case.end != SessionEndTestCase::End::kDestroy) {
+    ExpectSessionEnded();
+    ASSERT_TRUE(base::test::RunUntil([&]() {
+      return coordinator_->GetUpdatesHandlerMapSizeForTesting() == 0;
+    }));
   }
-  ExpectSessionEnded();
+  ExpectHandlerDestroyed(destroy_tester, test_case.expected_destroy_reason);
+  EXPECT_EQ(invocation_cancel_count, expected_cancel_count);
 }
 
 INSTANTIATE_TEST_SUITE_P(
     ,
     GlicExperimentalTriggeringCoordinatorSessionEndTest,
     testing::Values(
-        // After COMPLETE the web client stops its actor task itself.
+        // After COMPLETE with an actor task, the web client stops its actor
+        // task itself, which finishes `WaitForActuationTask` as `kSuccess`.
         SessionEndTestCase{
             .test_name = "TerminalCompletion",
             .end = SessionEndTestCase::End::kUpdate,
             .type =
                 mojom::ExperimentalTriggeringUpdateType::kTerminalCompletion,
+            .create_actor_task = true,
             .expected_state = TaskUpdate::State::kComplete,
-            .expect_cancel_task = false},
+            .expect_cancel_task = false,
+            .expect_cancel_invocation = false,
+            .expected_destroy_reason =
+                GlicExperimentalTriggeringHandlerDestroyReason::
+                    kSessionComplete},
+        // On a text-only COMPLETE where no actor task was created, cancelling
+        // the handle unblocks `WaitForActuationTask` immediately.
+        SessionEndTestCase{
+            .test_name = "TerminalCompletionWithoutActorTask",
+            .end = SessionEndTestCase::End::kUpdate,
+            .type =
+                mojom::ExperimentalTriggeringUpdateType::kTerminalCompletion,
+            .create_actor_task = false,
+            .expected_state = TaskUpdate::State::kComplete,
+            .expect_cancel_task = false,
+            .expect_cancel_invocation = true,
+            .expected_destroy_reason =
+                GlicExperimentalTriggeringHandlerDestroyReason::
+                    kSessionComplete},
         SessionEndTestCase{
             .test_name = "TerminalStopped",
             .end = SessionEndTestCase::End::kUpdate,
             .type = mojom::ExperimentalTriggeringUpdateType::kTerminalStopped,
             .expected_state = TaskUpdate::State::kStopped,
-            .expect_cancel_task = true},
+            .expect_cancel_task = true,
+            .expected_destroy_reason =
+                GlicExperimentalTriggeringHandlerDestroyReason::
+                    kSessionStopped},
         SessionEndTestCase{
             .test_name = "TerminalFailed",
             .end = SessionEndTestCase::End::kUpdate,
             .type = mojom::ExperimentalTriggeringUpdateType::kTerminalFailed,
             .expected_state = TaskUpdate::State::kFailed,
-            .expect_cancel_task = true},
-        SessionEndTestCase{.test_name = "ErrorObservation",
-                           .end = SessionEndTestCase::End::kErrorObservation,
-                           .expected_state = TaskUpdate::State::kFailed,
-                           .expect_cancel_task = true},
+            .expect_cancel_task = true,
+            .expected_destroy_reason =
+                GlicExperimentalTriggeringHandlerDestroyReason::kSessionFailed},
+        SessionEndTestCase{
+            .test_name = "ErrorObservation",
+            .end = SessionEndTestCase::End::kErrorObservation,
+            .expected_state = TaskUpdate::State::kFailed,
+            .expect_cancel_task = true,
+            .expected_destroy_reason =
+                GlicExperimentalTriggeringHandlerDestroyReason::kSessionFailed},
         SessionEndTestCase{.test_name = "Disconnect",
                            .end = SessionEndTestCase::End::kDisconnect,
                            .expected_state = TaskUpdate::State::kFailed,
-                           .expect_cancel_task = true},
+                           .expect_cancel_task = true,
+                           .expected_destroy_reason =
+                               GlicExperimentalTriggeringHandlerDestroyReason::
+                                   kClientDisconnected},
         SessionEndTestCase{.test_name = "DestroyedMidTask",
                            .end = SessionEndTestCase::End::kDestroy,
                            .expected_state = TaskUpdate::State::kFailed,
-                           .expect_cancel_task = true}),
+                           .expect_cancel_task = true,
+                           .expected_destroy_reason =
+                               GlicExperimentalTriggeringHandlerDestroyReason::
+                                   kCoordinatorShutdown}),
     [](const testing::TestParamInfo<SessionEndTestCase>& info) {
       return info.param.test_name;
     });
@@ -3160,6 +3288,7 @@ struct InvokeErrorTestCase {
   bool create_actor_task;
   GlicInvokeError error;
   bool expect_cancel_task;
+  GlicExperimentalTriggeringHandlerDestroyReason expected_destroy_reason;
 };
 
 class GlicExperimentalTriggeringCoordinatorInvokeErrorTest
@@ -3169,6 +3298,7 @@ class GlicExperimentalTriggeringCoordinatorInvokeErrorTest
 TEST_P(GlicExperimentalTriggeringCoordinatorInvokeErrorTest,
        SendsFailedAndEndsSession) {
   const InvokeErrorTestCase& test_case = GetParam();
+  base::HistogramTester destroy_tester;
   base::OnceCallback<void(GlicInvokeError, std::string)> on_error;
   ExpectInvocation(on_error, /*client_connects=*/true);
   EXPECT_CALL(mock_glic_instance_, CancelTask())
@@ -3182,29 +3312,57 @@ TEST_P(GlicExperimentalTriggeringCoordinatorInvokeErrorTest,
   std::move(on_error).Run(test_case.error, std::string());
   ExpectNextUpdate(TaskUpdate::State::kFailed);
   ExpectSessionEnded();
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return coordinator_->GetUpdatesHandlerMapSizeForTesting() == 0;
+  }));
+  ExpectHandlerDestroyed(destroy_tester, test_case.expected_destroy_reason);
 }
 
 INSTANTIATE_TEST_SUITE_P(
     ,
     GlicExperimentalTriggeringCoordinatorInvokeErrorTest,
     testing::Values(
-        InvokeErrorTestCase{.test_name = "AfterActorTask",
-                            .create_actor_task = true,
-                            .error = GlicInvokeError::kTabClosed,
-                            .expect_cancel_task = true},
+        InvokeErrorTestCase{
+            .test_name = "AfterActorTask",
+            .create_actor_task = true,
+            .error = GlicInvokeError::kTabClosed,
+            .expect_cancel_task = true,
+            .expected_destroy_reason =
+                GlicExperimentalTriggeringHandlerDestroyReason::kTabClosed},
         // The client connected, but the invocation failed before an actor
         // task was created, for example before the prompt was sent. An actor
         // task that is active on the instance belongs to another caller.
-        InvokeErrorTestCase{.test_name = "BeforeActorTask",
-                            .create_actor_task = false,
-                            .error = GlicInvokeError::kTimeout,
-                            .expect_cancel_task = false},
+        InvokeErrorTestCase{
+            .test_name = "BeforeActorTask",
+            .create_actor_task = false,
+            .error = GlicInvokeError::kTimeout,
+            .expect_cancel_task = false,
+            .expected_destroy_reason =
+                GlicExperimentalTriggeringHandlerDestroyReason::kInvokeError},
+        InvokeErrorTestCase{
+            .test_name = "InvokeInProgress",
+            .create_actor_task = false,
+            .error = GlicInvokeError::kInvokeInProgress,
+            .expect_cancel_task = false,
+            .expected_destroy_reason =
+                GlicExperimentalTriggeringHandlerDestroyReason::kInvokeError},
+        InvokeErrorTestCase{
+            .test_name = "InstanceDestroyedArchived",
+            .create_actor_task = false,
+            .error = GlicInvokeError::kInstanceDestroyedArchived,
+            .expect_cancel_task = false,
+            .expected_destroy_reason =
+                GlicExperimentalTriggeringHandlerDestroyReason::
+                    kInstanceDestroyed},
         // The superseding invocation doesn't start an actor task for this
         // handler.
-        InvokeErrorTestCase{.test_name = "Superseded",
-                            .create_actor_task = false,
-                            .error = GlicInvokeError::kSuperseded,
-                            .expect_cancel_task = false}),
+        InvokeErrorTestCase{
+            .test_name = "Superseded",
+            .create_actor_task = false,
+            .error = GlicInvokeError::kSuperseded,
+            .expect_cancel_task = false,
+            .expected_destroy_reason =
+                GlicExperimentalTriggeringHandlerDestroyReason::kSuperseded}),
     [](const testing::TestParamInfo<InvokeErrorTestCase>& info) {
       return info.param.test_name;
     });
@@ -3308,7 +3466,9 @@ INSTANTIATE_TEST_SUITE_P(
 TEST_F(GlicExperimentalTriggeringCoordinatorTerminalUpdateTest,
        StaleCleanupDoesNotDeleteNewHandler) {
   // The invocation succeeds without a Glic instance, so the handler has no
-  // live work left, but has not sent a terminal update.
+  // live work left, but has not sent a terminal update. So the Trigger deletes
+  // it right away: its destructor sends FAILED and posts a cleanup for the same
+  // context id.
   EXPECT_CALL(*mock_glic_service(),
               InvokeWithAutoSubmit(testing::_, testing::_, testing::_))
       .WillOnce([](InvokeWithAutoSubmitPasskey passkey,
@@ -3318,13 +3478,10 @@ TEST_F(GlicExperimentalTriggeringCoordinatorTerminalUpdateTest,
         return base::WeakPtr<GlicInstance>();
       })
       .WillRepeatedly(testing::DoDefault());
-  StartSession();
-
-  // The next request deletes that handler. Its destructor sends FAILED and
-  // posts a cleanup for the same context id.
-  EXPECT_FALSE(SendRequestWithCallback(CreateRequest(TaskMetadataUpdated{}),
-                                       updates_.GetRepeatingCallback())
-                   .has_value());
+  auto first = SendTrigger();
+  ASSERT_TRUE(first.has_value());
+  ASSERT_TRUE(first->task_update.has_value());
+  EXPECT_EQ(first->task_update->state, TaskUpdate::State::kStarting);
   ExpectNextUpdate(TaskUpdate::State::kFailed);
   EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
 
@@ -3340,6 +3497,512 @@ TEST_F(GlicExperimentalTriggeringCoordinatorTerminalUpdateTest,
       FROM_HERE, run_loop.QuitClosure());
   run_loop.Run();
   EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
+}
+
+// A synchronous terminal reply ends the task for the server, so Chrome must
+// also stop the task and end the session. A duplicate start request gets an
+// empty reply and must leave the running task untouched.
+class GlicExperimentalTriggeringCoordinatorSyncTerminalTest
+    : public GlicExperimentalTriggeringCoordinatorTerminalUpdateTest {
+ protected:
+  std::optional<ExperimentalTriggeringResponse> SendProto(
+      const components_sharing_message::GlicExperimentalTriggering& proto) {
+    base::test::TestFuture<std::optional<ExperimentalTriggeringResponse>>
+        response_future;
+    coordinator_->OnProtoMessage(
+        kTestContextId, proto,
+        ScopedIncomingMessageResultLogger(
+            GlicMetricReporter(profile_),
+            ScopedIncomingMessageResultLogger::Channel::kSharingMessage),
+        updates_.GetRepeatingCallback(), response_future.GetCallback());
+    return response_future.Take();
+  }
+
+  components_sharing_message::GlicExperimentalTriggering
+  CreateVersionMismatchProto() {
+    components_sharing_message::GlicExperimentalTriggering proto;
+    proto.set_context_id(kTestContextId);
+    proto.set_glic_experimental_triggering_version(9999);
+    proto.mutable_request()->mutable_device_opt_in_request();
+    return proto;
+  }
+
+  // Starts a session whose actor task this handler owns, and expects that
+  // the task is cancelled exactly once.
+  void StartSessionWithActorTask() {
+    EXPECT_CALL(mock_glic_instance_, CancelTask());
+    StartSession();
+    CreateActorTask();
+  }
+
+  // Starts a session whose actor task yielded to the user.
+  void StartYieldedSession() {
+    StartSessionWithActorTask();
+    SendWebClientUpdate(mojom::ExperimentalTriggeringUpdateType::kYieldToUser);
+    ExpectNextUpdate(TaskUpdate::State::kYield);
+  }
+
+  // Expects `response` to be FAILED with `expected_error`, and the session to
+  // be over.
+  void ExpectFailedAndSessionEnded(
+      const std::optional<ExperimentalTriggeringResponse>& response,
+      std::string_view expected_error) {
+    ExpectFailedTaskUpdate(response, expected_error);
+    ExpectSessionOver();
+  }
+
+  // Expects `response` to be STOPPED, and the session to be over.
+  void ExpectStoppedAndSessionEnded(
+      const std::optional<ExperimentalTriggeringResponse>& response) {
+    ASSERT_TRUE(response.has_value());
+    ASSERT_TRUE(response->task_update.has_value());
+    EXPECT_EQ(response->task_update->state, TaskUpdate::State::kStopped);
+    ExpectSessionOver();
+  }
+
+  // Expects that the running task was not touched: it is not cancelled, and
+  // its web client updates still reach the original update callback.
+  void ExpectTaskKeepsRunning() {
+    EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
+    histogram_tester_.ExpectBucketCount(
+        "Glic.ExperimentalTriggering.IncomingMessageResult.SharingMessage",
+        GlicExperimentalTriggeringIncomingMessageResult::kTaskAlreadyRunning,
+        1);
+    testing::Mock::VerifyAndClearExpectations(&mock_glic_instance_);
+
+    SendWebClientUpdate(mojom::ExperimentalTriggeringUpdateType::kWorklog);
+    ExpectNextUpdate(TaskUpdate::State::kRunning);
+
+    // After COMPLETE the web client ends its own actor task.
+    EXPECT_CALL(mock_glic_instance_, CancelTask()).Times(0);
+    SendWebClientUpdate(
+        mojom::ExperimentalTriggeringUpdateType::kTerminalCompletion);
+    ExpectNextUpdate(TaskUpdate::State::kComplete);
+    ExpectSessionEnded();
+  }
+
+ private:
+  // Expects that the session is over: the task expectations were met, the
+  // handler is gone, later web client updates are dropped, and the next
+  // trigger starts a new handler.
+  void ExpectSessionOver() {
+    EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+    testing::Mock::VerifyAndClearExpectations(&mock_glic_instance_);
+
+    SendWebClientUpdate(mojom::ExperimentalTriggeringUpdateType::kWorklog);
+    EXPECT_FALSE(updates_.IsReady());
+
+    auto next_response = SendTrigger();
+    ASSERT_TRUE(next_response.has_value());
+    ASSERT_TRUE(next_response->task_metadata.has_value());
+    EXPECT_EQ(next_response->task_metadata->sender_sequence_number, 0);
+  }
+};
+
+TEST_F(GlicExperimentalTriggeringCoordinatorSyncTerminalTest,
+       StopAfterActorTask_CancelsTaskOnce) {
+  StartSessionWithActorTask();
+
+  auto response = SendRequestWithCallback(
+      CreateRequest(StopActuationRequest{.stop_reason = "STOPPED_BY_USER"}),
+      updates_.GetRepeatingCallback());
+  histogram_tester_.ExpectUniqueSample(
+      "Glic.ExperimentalTriggering.ExecutionOutcome",
+      GlicExperimentalTriggeringExecutionOutcome::kTerminalStopped, 1);
+  ExpectStoppedAndSessionEnded(response);
+}
+
+// An actor task on a shared Glic instance that was not created after this
+// handler's trigger belongs to another caller, so Stop must not cancel it.
+TEST_F(GlicExperimentalTriggeringCoordinatorSyncTerminalTest,
+       StopBeforeActorTask_DoesNotCancelTask) {
+  EXPECT_CALL(mock_glic_instance_, CancelTask()).Times(0);
+  StartSession();
+
+  ExpectStoppedAndSessionEnded(SendRequestWithCallback(
+      CreateRequest(StopActuationRequest{.stop_reason = "STOPPED_BY_USER"}),
+      updates_.GetRepeatingCallback()));
+}
+
+// After COMPLETE, the handler stays in the map until its posted cleanup runs.
+// A failing request in that window must not cancel the actor task, which the
+// web client ends itself after COMPLETE. The parameter is true for a request
+// that the coordinator rejects before OnRequest().
+class GlicExperimentalTriggeringCoordinatorFailureAfterCompletionTest
+    : public GlicExperimentalTriggeringCoordinatorSyncTerminalTest,
+      public testing::WithParamInterface<bool> {};
+
+TEST_P(GlicExperimentalTriggeringCoordinatorFailureAfterCompletionTest,
+       DoesNotCancelTask) {
+  const bool rejected_proto = GetParam();
+  EXPECT_CALL(mock_glic_instance_, CancelTask()).Times(0);
+  StartSession();
+  CreateActorTask();
+  SendWebClientUpdate(
+      mojom::ExperimentalTriggeringUpdateType::kTerminalCompletion);
+  ExpectNextUpdate(TaskUpdate::State::kComplete);
+  ASSERT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
+
+  if (rejected_proto) {
+    ExpectFailedTaskUpdate(SendProto(CreateVersionMismatchProto()),
+                           "Rejected: version mismatch or unavailable.");
+  } else {
+    ExpectFailedTaskUpdate(
+        SendRequestWithCallback(CreateRequest(RequestPayloadNotSet{}),
+                                updates_.GetRepeatingCallback()),
+        "Received GlicExperimentalTriggering message with no actionable "
+        "request.");
+  }
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+  // The outcome stays the one that COMPLETE recorded.
+  histogram_tester_.ExpectBucketCount(
+      "Glic.ExperimentalTriggering.ExecutionOutcome",
+      GlicExperimentalTriggeringExecutionOutcome::kTerminalFailed, 0);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    GlicExperimentalTriggeringCoordinatorFailureAfterCompletionTest,
+    testing::Bool(),
+    [](const testing::TestParamInfo<bool>& info) {
+      return info.param ? "RejectedProto" : "OnRequest";
+    });
+
+// A refused first request started no actuation, so it records no outcome.
+TEST_F(GlicExperimentalTriggeringCoordinatorSyncTerminalTest,
+       RefusedFirstTrigger_RecordsNoOutcome) {
+  OptOut();
+
+  ExpectFailedTaskUpdate(SendTrigger(),
+                         "User is not opted in to experimental triggering.");
+  histogram_tester_.ExpectTotalCount(
+      "Glic.ExperimentalTriggering.ExecutionOutcome", 0);
+}
+
+struct SyncFailureTestCase {
+  enum class Setup {
+    // A running session with an actor task.
+    kMidTask,
+    // A yielded session, then the user opts out.
+    kYieldedThenOptOut,
+    // A yielded session, then the browser window goes away.
+    kYieldedThenNoBrowserWindow,
+  };
+  std::string test_name;
+  Setup setup;
+  ExperimentalTriggeringRequest::Payload payload;
+  bool clear_task_metadata = false;
+  std::string expected_error;
+};
+
+class GlicExperimentalTriggeringCoordinatorSyncFailureTest
+    : public GlicExperimentalTriggeringCoordinatorSyncTerminalTest,
+      public testing::WithParamInterface<SyncFailureTestCase> {};
+
+TEST_P(GlicExperimentalTriggeringCoordinatorSyncFailureTest,
+       StopsTaskAndEndsSession) {
+  const SyncFailureTestCase& test_case = GetParam();
+  switch (test_case.setup) {
+    case SyncFailureTestCase::Setup::kMidTask:
+      StartSessionWithActorTask();
+      break;
+    case SyncFailureTestCase::Setup::kYieldedThenOptOut:
+      StartYieldedSession();
+      OptOut();
+      break;
+    case SyncFailureTestCase::Setup::kYieldedThenNoBrowserWindow:
+      StartYieldedSession();
+      coordinator_->set_browser_window(nullptr);
+      break;
+  }
+
+  ExperimentalTriggeringRequest request = CreateRequest(test_case.payload);
+  if (test_case.clear_task_metadata) {
+    request.task_metadata.reset();
+  }
+  auto response =
+      SendRequestWithCallback(request, updates_.GetRepeatingCallback());
+  // The server was told FAILED, so the outcome is a terminal failure, not a
+  // teardown.
+  histogram_tester_.ExpectUniqueSample(
+      "Glic.ExperimentalTriggering.ExecutionOutcome",
+      GlicExperimentalTriggeringExecutionOutcome::kTerminalFailed, 1);
+  ExpectFailedAndSessionEnded(response, test_case.expected_error);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    GlicExperimentalTriggeringCoordinatorSyncFailureTest,
+    testing::Values(
+        SyncFailureTestCase{
+            .test_name = "RequestPayloadNotSetMidTask",
+            .setup = SyncFailureTestCase::Setup::kMidTask,
+            .payload = RequestPayloadNotSet{},
+            .expected_error = "Received GlicExperimentalTriggering message "
+                              "with no actionable request."},
+        SyncFailureTestCase{
+            .test_name = "MonostatePayloadMidTask",
+            .setup = SyncFailureTestCase::Setup::kMidTask,
+            .payload = std::monostate(),
+            .expected_error = "Received GlicExperimentalTriggering message "
+                              "with no actionable request."},
+        // A start request without task metadata is malformed, not a
+        // duplicate.
+        SyncFailureTestCase{
+            .test_name = "MissingTaskMetadataMidTask",
+            .setup = SyncFailureTestCase::Setup::kMidTask,
+            .payload = TriggerActuationRequest{.initial_prompt = "hello"},
+            .clear_task_metadata = true,
+            .expected_error = "Received GlicExperimentalTriggering message "
+                              "with missing task metadata."},
+        SyncFailureTestCase{
+            .test_name = "ContinueNotOptedInAfterYield",
+            .setup = SyncFailureTestCase::Setup::kYieldedThenOptOut,
+            .payload =
+                ContinueActuationRequest{.continuation_prompt = "keep going"},
+            .expected_error =
+                "User is not opted in to experimental triggering."},
+        SyncFailureTestCase{
+            .test_name = "ContinueNoBrowserWindowAfterYield",
+            .setup = SyncFailureTestCase::Setup::kYieldedThenNoBrowserWindow,
+            .payload =
+                ContinueActuationRequest{.continuation_prompt = "keep going"},
+            .expected_error = "No browser window found for current profile."}),
+    [](const testing::TestParamInfo<SyncFailureTestCase>& info) {
+      return info.param.test_name;
+    });
+
+// Malformed protos that OnProtoMessage() rejects before it converts them.
+class GlicExperimentalTriggeringCoordinatorRejectedProtoTest
+    : public GlicExperimentalTriggeringCoordinatorSyncTerminalTest,
+      public testing::WithParamInterface<bool> {};
+
+TEST_P(GlicExperimentalTriggeringCoordinatorRejectedProtoTest,
+       StopsTaskAndEndsSession) {
+  const bool version_mismatch = GetParam();
+  StartSessionWithActorTask();
+
+  components_sharing_message::GlicExperimentalTriggering proto;
+  if (version_mismatch) {
+    proto = CreateVersionMismatchProto();
+  } else {
+    proto.set_context_id(kTestContextId);
+    proto.mutable_task_metadata()->set_conversation_id(kTestConversationId);
+  }
+  auto response = SendProto(proto);
+  histogram_tester_.ExpectUniqueSample(
+      "Glic.ExperimentalTriggering.ExecutionOutcome",
+      GlicExperimentalTriggeringExecutionOutcome::kTerminalFailed, 1);
+  // The reply continues the session's sequence numbers. Reply 0 was STARTING,
+  // so a reply numbered 0 would be dropped as stale.
+  ASSERT_TRUE(response.has_value());
+  ASSERT_TRUE(response->task_metadata.has_value());
+  EXPECT_EQ(response->task_metadata->sender_sequence_number, 1);
+  ExpectFailedAndSessionEnded(
+      response, version_mismatch ? "Rejected: version mismatch or unavailable."
+                                 : "Received GlicExperimentalTriggering "
+                                   "message with no request payload.");
+}
+
+INSTANTIATE_TEST_SUITE_P(,
+                         GlicExperimentalTriggeringCoordinatorRejectedProtoTest,
+                         testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "VersionMismatch"
+                                             : "MissingPayload";
+                         });
+
+// Before an actor task exists, a synchronous terminal failure cancels this
+// handler's in-flight `GlicInvocationHandle` without calling `CancelTask()` or
+// instance-wide `CancelInvoke()` (b/582416328).
+TEST_F(GlicExperimentalTriggeringCoordinatorSyncTerminalTest,
+       FailureBeforeActorTask_CancelsInvocationWithoutCancellingTask) {
+  EXPECT_CALL(mock_glic_instance_, CancelTask()).Times(0);
+  EXPECT_CALL(mock_glic_instance_, CancelInvoke()).Times(0);
+  int invocation_cancel_count = 0;
+  EXPECT_CALL(*mock_glic_service(),
+              InvokeWithAutoSubmit(testing::_, testing::_, testing::_))
+      .WillOnce([this, &invocation_cancel_count](
+                    InvokeWithAutoSubmitPasskey passkey,
+                    GlicInvokeOptions options,
+                    GlicInvokeWithAutoSubmitOptions auto_submit_options) {
+        if (options.on_client_connected) {
+          std::move(options.on_client_connected)
+              .Run(mock_glic_instance_.GetWeakPtr());
+        }
+        return GlicInvocationHandle(
+            mock_glic_instance_.GetWeakPtr(),
+            base::BindRepeating([](int* count) { ++(*count); },
+                                &invocation_cancel_count));
+      });
+  StartSession();
+  EXPECT_EQ(invocation_cancel_count, 0);
+
+  ExpectFailedTaskUpdate(
+      SendRequestWithCallback(CreateRequest(RequestPayloadNotSet{}),
+                              updates_.GetRepeatingCallback()),
+      "Received GlicExperimentalTriggering message with no actionable "
+      "request.");
+  EXPECT_EQ(invocation_cancel_count, 1);
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorTerminalUpdateTest,
+       CompletedInvocationIsNotCancelledWhenSessionEnds) {
+  EXPECT_CALL(mock_glic_instance_, CancelInvoke()).Times(0);
+  EXPECT_CALL(mock_glic_instance_, CancelTask()).Times(1);
+  base::OnceClosure on_success;
+  int invocation_cancel_count = 0;
+  EXPECT_CALL(*mock_glic_service(),
+              InvokeWithAutoSubmit(testing::_, testing::_, testing::_))
+      .WillOnce([this, &on_success, &invocation_cancel_count](
+                    InvokeWithAutoSubmitPasskey passkey,
+                    GlicInvokeOptions options,
+                    GlicInvokeWithAutoSubmitOptions auto_submit_options) {
+        if (options.on_client_connected) {
+          std::move(options.on_client_connected)
+              .Run(mock_glic_instance_.GetWeakPtr());
+        }
+        on_success = std::move(options.on_success);
+        return GlicInvocationHandle(
+            mock_glic_instance_.GetWeakPtr(),
+            base::BindRepeating([](int* count) { ++(*count); },
+                                &invocation_cancel_count));
+      });
+  StartSession();
+  CreateActorTask();
+  ASSERT_TRUE(on_success);
+  std::move(on_success).Run();
+
+  SendWebClientUpdate(
+      mojom::ExperimentalTriggeringUpdateType::kTerminalStopped);
+  ExpectNextUpdate(TaskUpdate::State::kStopped);
+  ExpectSessionEnded();
+  EXPECT_EQ(invocation_cancel_count, 0);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorTerminalUpdateTest,
+       RegistrationFailureDuringInvoke_CancelsReturnedHandle) {
+  ON_CALL(mock_glic_instance_, GetExperimentalTriggeringManager())
+      .WillByDefault(testing::Return(nullptr));
+  EXPECT_CALL(mock_glic_instance_, CancelInvoke()).Times(0);
+  EXPECT_CALL(mock_glic_instance_, CancelTask()).Times(0);
+  int invocation_cancel_count = 0;
+  EXPECT_CALL(*mock_glic_service(),
+              InvokeWithAutoSubmit(testing::_, testing::_, testing::_))
+      .WillOnce([this, &invocation_cancel_count](
+                    InvokeWithAutoSubmitPasskey passkey,
+                    GlicInvokeOptions options,
+                    GlicInvokeWithAutoSubmitOptions auto_submit_options) {
+        if (options.on_client_connected) {
+          std::move(options.on_client_connected)
+              .Run(mock_glic_instance_.GetWeakPtr());
+        }
+        return GlicInvocationHandle(
+            mock_glic_instance_.GetWeakPtr(),
+            base::BindRepeating([](int* count) { ++(*count); },
+                                &invocation_cancel_count));
+      });
+
+  StartSession();
+  ExpectNextUpdate(TaskUpdate::State::kFailed);
+  EXPECT_EQ(invocation_cancel_count, 1);
+  ExpectSessionEnded();
+}
+
+// A duplicate start while the session runs is dropped with an empty reply,
+// whether or not the invocation has created an actor task yet.
+class GlicExperimentalTriggeringCoordinatorDuplicateStartTest
+    : public GlicExperimentalTriggeringCoordinatorSyncTerminalTest,
+      public testing::WithParamInterface<bool> {
+ protected:
+  void StartRunningSession() {
+    EXPECT_CALL(mock_glic_instance_, CancelTask()).Times(0);
+    StartSession();
+    if (GetParam()) {
+      CreateActorTask();
+    }
+  }
+};
+
+TEST_P(GlicExperimentalTriggeringCoordinatorDuplicateStartTest,
+       DuplicateTrigger_DroppedAndKeepsTask) {
+  StartRunningSession();
+
+  // The duplicate brings its own update callback, which must not replace the
+  // running task's.
+  base::test::TestFuture<ExperimentalTriggeringResponse> duplicate_updates;
+  EXPECT_FALSE(SendRequestWithCallback(CreateRequest(TriggerActuationRequest{
+                                           .initial_prompt = "again"}),
+                                       duplicate_updates.GetRepeatingCallback())
+                   .has_value());
+
+  ExpectTaskKeepsRunning();
+  EXPECT_FALSE(duplicate_updates.IsReady());
+}
+
+TEST_P(GlicExperimentalTriggeringCoordinatorDuplicateStartTest,
+       ExecuteActions_DroppedAndKeepsTask) {
+  StartRunningSession();
+  // With script tools off, ProcessExecuteActionsRequest() would reply FAILED,
+  // and that terminal reply would end the running session. The duplicate
+  // check must run first.
+  base::test::ScopedFeatureList features;
+  features.InitAndDisableFeature(
+      features::kGlicExperimentalTriggeringScriptTools);
+
+  base::test::TestFuture<ExperimentalTriggeringResponse> duplicate_updates;
+  EXPECT_FALSE(SendRequestWithCallback(CreateExecuteScriptToolRequest(),
+                                       duplicate_updates.GetRepeatingCallback())
+                   .has_value());
+
+  ExpectTaskKeepsRunning();
+  EXPECT_FALSE(duplicate_updates.IsReady());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    GlicExperimentalTriggeringCoordinatorDuplicateStartTest,
+    testing::Bool(),
+    [](const testing::TestParamInfo<bool>& info) {
+      return info.param ? "AfterActorTask" : "BeforeActorTask";
+    });
+
+// An invocation can still be pending without an instance:
+// InvokeWithAutoSubmit() returned none, and neither callback has run yet. A
+// start request in that window is a duplicate too.
+TEST_F(GlicExperimentalTriggeringCoordinatorSyncTerminalTest,
+       DuplicateStartWhileInvocationPendingWithoutInstance_Dropped) {
+  base::OnceCallback<void(GlicInvokeError, std::string)> on_error;
+  EXPECT_CALL(*mock_glic_service(),
+              InvokeWithAutoSubmit(testing::_, testing::_, testing::_))
+      .WillOnce([&](InvokeWithAutoSubmitPasskey passkey,
+                    GlicInvokeOptions options,
+                    GlicInvokeWithAutoSubmitOptions auto_submit_options) {
+        on_error = options.TakeOnErrorWithDiagnostics(
+            GlicApiTestPasskeys::GetErrorDiagnosticsPassKey());
+        return base::WeakPtr<GlicInstance>();
+      });
+  StartSession();
+
+  base::test::TestFuture<ExperimentalTriggeringResponse> duplicate_updates;
+  EXPECT_FALSE(SendRequestWithCallback(CreateRequest(TriggerActuationRequest{
+                                           .initial_prompt = "again"}),
+                                       duplicate_updates.GetRepeatingCallback())
+                   .has_value());
+  EXPECT_FALSE(SendRequestWithCallback(CreateExecuteScriptToolRequest(),
+                                       duplicate_updates.GetRepeatingCallback())
+                   .has_value());
+  histogram_tester_.ExpectBucketCount(
+      "Glic.ExperimentalTriggering.IncomingMessageResult.SharingMessage",
+      GlicExperimentalTriggeringIncomingMessageResult::kTaskAlreadyRunning, 2);
+
+  // The pending invocation still reports to the original update callback.
+  ASSERT_TRUE(on_error);
+  std::move(on_error).Run(GlicInvokeError::kTimeout, "");
+  ExpectNextUpdate(TaskUpdate::State::kFailed);
+  ExpectSessionEnded();
+  EXPECT_FALSE(duplicate_updates.IsReady());
 }
 
 TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
@@ -3664,92 +4327,61 @@ TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
 }
 
 TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
-       ExecuteActions_AlreadyExecuting) {
+       DuplicateStartWhileExecutingActions_DroppedAndKeepsExecution) {
   auto* user_data = optimization_guide::DocumentIdentifierUserData::
       GetOrCreateForCurrentDocument(web_contents_->GetPrimaryMainFrame());
-
-  ExperimentalTriggeringRequest request = CreateExecuteScriptToolRequest(
-      /*tab_id=*/std::nullopt, user_data->serialized_token());
-
-  auto response1 = SendRequest(request);
-  EXPECT_FALSE(response1.has_value());
-  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
-
-  auto response2 = SendRequest(request);
-  ASSERT_TRUE(response2.has_value());
-  ASSERT_TRUE(response2->task_update.has_value());
-  EXPECT_EQ(response2->task_update->state, TaskUpdate::State::kFailed);
-  EXPECT_EQ(response2->task_update->data,
-            "Another task is already executing for this context.");
-  histogram_tester_.ExpectBucketCount(
-      "Glic.ExperimentalTriggering.IncomingMessageResult.SharingMessage",
-      GlicExperimentalTriggeringIncomingMessageResult::kTaskAlreadyRunning, 1);
-  histogram_tester_.ExpectBucketCount(
-      "Glic.Consumer.ExperimentalTriggering.IncomingMessageResult."
-      "SharingMessage",
-      GlicExperimentalTriggeringIncomingMessageResult::kTaskAlreadyRunning, 1);
-  // Rejecting the second request must not tear down the first execution.
-  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
-
-  // Clean up the in-flight execution.
-  ExperimentalTriggeringRequest stop_request;
-  stop_request.version = 1;
-  stop_request.context_id = kTestContextId;
-  stop_request.task_metadata =
-      TaskMetadata{.conversation_id = kTestConversationId};
-  stop_request.payload = StopActuationRequest{.stop_reason = "STOPPED_BY_USER"};
-  EXPECT_TRUE(SendRequest(stop_request).has_value());
-}
-
-TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
-       TriggerActuationWhileExecutingActions_Rejected) {
-  auto* user_data = optimization_guide::DocumentIdentifierUserData::
-      GetOrCreateForCurrentDocument(web_contents_->GetPrimaryMainFrame());
-
-  ExperimentalTriggeringRequest request = CreateExecuteScriptToolRequest(
-      /*tab_id=*/std::nullopt, user_data->serialized_token());
-
-  EXPECT_FALSE(SendRequest(request).has_value());
-  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
-
   auto* service = static_cast<MockGlicKeyedService*>(
       GlicKeyedServiceFactory::GetGlicKeyedService(profile_, false));
   EXPECT_CALL(*service,
               InvokeWithAutoSubmit(testing::_, testing::_, testing::_))
       .Times(0);
+  const ExperimentalTriggeringRequest execute_request =
+      CreateExecuteScriptToolRequest(mock_tab_.GetHandle().raw_value(),
+                                     user_data->serialized_token());
 
-  ExperimentalTriggeringRequest actuation_request;
-  actuation_request.version = 1;
-  actuation_request.context_id = kTestContextId;
-  actuation_request.task_metadata =
-      TaskMetadata{.conversation_id = kTestConversationId};
-  actuation_request.payload = TriggerActuationRequest{.initial_prompt = "test"};
+  const struct {
+    const char* name;
+    ExperimentalTriggeringRequest request;
+  } kDuplicates[] = {
+      {"Trigger",
+       CreateRequest(TriggerActuationRequest{.initial_prompt = "test"})},
+      {"Continue",
+       CreateRequest(ContinueActuationRequest{.continuation_prompt = "test"})},
+      {"ExecuteActions", execute_request},
+  };
+  for (const auto& duplicate : kDuplicates) {
+    SCOPED_TRACE(duplicate.name);
+    base::HistogramTester histogram_tester;
+    base::test::TestFuture<ExperimentalTriggeringResponse> first_updates;
+    EXPECT_FALSE(SendRequestWithCallback(execute_request,
+                                         first_updates.GetRepeatingCallback(),
+                                         &mock_tab_)
+                     .has_value());
+    EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
 
-  auto response = SendRequest(actuation_request);
-  ASSERT_TRUE(response.has_value());
-  ASSERT_TRUE(response->task_update.has_value());
-  EXPECT_EQ(response->task_update->state, TaskUpdate::State::kFailed);
-  EXPECT_EQ(response->task_update->data,
-            "Direct action execution is already in progress for this "
-            "context.");
-  histogram_tester_.ExpectBucketCount(
-      "Glic.ExperimentalTriggering.IncomingMessageResult.SharingMessage",
-      GlicExperimentalTriggeringIncomingMessageResult::kTaskAlreadyRunning, 1);
-  histogram_tester_.ExpectBucketCount(
-      "Glic.Consumer.ExperimentalTriggering.IncomingMessageResult."
-      "SharingMessage",
-      GlicExperimentalTriggeringIncomingMessageResult::kTaskAlreadyRunning, 1);
-  // The in-flight execution and its handler must survive the rejection.
-  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
+    // The duplicate is dropped with an empty reply, before the execution
+    // finishes.
+    base::test::TestFuture<ExperimentalTriggeringResponse> duplicate_updates;
+    EXPECT_FALSE(
+        SendRequestWithCallback(duplicate.request,
+                                duplicate_updates.GetRepeatingCallback())
+            .has_value());
+    histogram_tester.ExpectBucketCount(
+        "Glic.ExperimentalTriggering.IncomingMessageResult.SharingMessage",
+        GlicExperimentalTriggeringIncomingMessageResult::kTaskAlreadyRunning,
+        1);
+    histogram_tester.ExpectBucketCount(
+        "Glic.Consumer.ExperimentalTriggering.IncomingMessageResult."
+        "SharingMessage",
+        GlicExperimentalTriggeringIncomingMessageResult::kTaskAlreadyRunning,
+        1);
 
-  // Clean up the in-flight execution.
-  ExperimentalTriggeringRequest stop_request;
-  stop_request.version = 1;
-  stop_request.context_id = kTestContextId;
-  stop_request.task_metadata =
-      TaskMetadata{.conversation_id = kTestConversationId};
-  stop_request.payload = StopActuationRequest{.stop_reason = "STOPPED_BY_USER"};
-  EXPECT_TRUE(SendRequest(stop_request).has_value());
+    // The execution continues and reports its result to its own callback.
+    ExperimentalTriggeringResponse result = first_updates.Take();
+    EXPECT_TRUE(result.execute_actions_response.has_value());
+    EXPECT_FALSE(duplicate_updates.IsReady());
+    EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+  }
 }
 
 TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
@@ -4407,100 +5039,6 @@ TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
 }
 
 TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
-       NonContinuationRetriggerOnSameContext_ResetsTaskMilestoneTimings) {
-  auto* service = static_cast<MockGlicKeyedService*>(
-      GlicKeyedServiceFactory::GetGlicKeyedService(profile_, false));
-  base::OnceClosure first_on_panel_opened;
-  base::OnceCallback<void(base::WeakPtr<GlicInstance>)>
-      first_on_client_connected;
-  base::OnceClosure first_on_success;
-  base::OnceCallback<void(GlicInvokeError, std::string)>
-      second_on_error_with_diagnostics;
-
-  EXPECT_CALL(*service,
-              InvokeWithAutoSubmit(testing::_, testing::_, testing::_))
-      .WillOnce([&](InvokeWithAutoSubmitPasskey passkey,
-                    GlicInvokeOptions options,
-                    GlicInvokeWithAutoSubmitOptions auto_submit_options) {
-        first_on_panel_opened = std::move(options.on_panel_opened);
-        first_on_client_connected = std::move(options.on_client_connected);
-        first_on_success = std::move(options.on_success);
-        return mock_glic_instance_.GetWeakPtr();
-      })
-      .WillOnce([&](InvokeWithAutoSubmitPasskey passkey,
-                    GlicInvokeOptions options,
-                    GlicInvokeWithAutoSubmitOptions auto_submit_options) {
-        second_on_error_with_diagnostics = options.TakeOnErrorWithDiagnostics(
-            GlicApiTestPasskeys::GetErrorDiagnosticsPassKey());
-        return mock_glic_instance_.GetWeakPtr();
-      });
-
-  ExperimentalTriggeringRequest request;
-  request.version = 1;
-  request.context_id = kTestContextId;
-  request.task_metadata = TaskMetadata{.conversation_id = "conv_123"};
-  request.payload = TriggerActuationRequest{.initial_prompt = "first"};
-
-  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
-  ASSERT_TRUE(
-      coordinator_
-          ->OnRequest(
-              kTestContextId, request,
-              ScopedIncomingMessageResultLogger(
-                  GlicMetricReporter(profile_),
-                  ScopedIncomingMessageResultLogger::Channel::kSharingMessage),
-              update_future.GetRepeatingCallback(), nullptr)
-          .has_value());
-
-  task_environment_.FastForwardBy(base::Milliseconds(40));
-  std::move(first_on_panel_opened).Run();
-  task_environment_.FastForwardBy(base::Milliseconds(60));
-  std::move(first_on_client_connected).Run(mock_glic_instance_.GetWeakPtr());
-  std::move(first_on_success).Run();
-  task_environment_.FastForwardBy(base::Milliseconds(150));
-
-  auto first_yield = mojom::ExperimentalTriggeringUpdate::New();
-  first_yield->type = mojom::ExperimentalTriggeringUpdateType::kYieldToUser;
-  first_yield->data = "first yielded";
-  test_triggering_manager_.SendUpdate(
-      std::move(first_yield), mojom::SubscriberObservationType::kUpdate);
-  test_triggering_manager_.FlushForTesting();
-  ASSERT_EQ(update_future.Take().task_update->state, TaskUpdate::State::kYield);
-
-  // Send a fresh non-continuation TriggerActuationRequest on the same live
-  // handler; milestones from the previous epoch must be cleared.
-  task_environment_.FastForwardBy(base::Milliseconds(500));
-  ASSERT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
-  request.payload = TriggerActuationRequest{.initial_prompt = "second"};
-  ASSERT_TRUE(
-      coordinator_
-          ->OnRequest(
-              kTestContextId, request,
-              ScopedIncomingMessageResultLogger(
-                  GlicMetricReporter(profile_),
-                  ScopedIncomingMessageResultLogger::Channel::kSharingMessage),
-              update_future.GetRepeatingCallback(), nullptr)
-          .has_value());
-
-  task_environment_.FastForwardBy(base::Milliseconds(65));
-  ASSERT_TRUE(second_on_error_with_diagnostics);
-  std::move(second_on_error_with_diagnostics)
-      .Run(GlicInvokeError::kClientLoadError,
-           "stage=WAIT_FOR_CLIENT_READY;load_error=OFFLINE");
-
-  auto second_failure = update_future.Take();
-  ASSERT_TRUE(second_failure.task_update.has_value());
-  EXPECT_EQ(second_failure.task_update->state, TaskUpdate::State::kFailed);
-  EXPECT_THAT(second_failure.task_update->metadata,
-              UnorderedElementsAre(
-                  Pair("chrome_error_code", "GLIC_CLIENT_LOAD_ERROR"),
-                  Pair("chrome_invoke_diagnostics",
-                       "stage=WAIT_FOR_CLIENT_READY;load_error=OFFLINE"),
-                  Pair("panel_opened", "0"), Pair("client_connected", "0"),
-                  Pair("t_to_terminal_ms", "65")));
-}
-
-TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
        StopActuationWithoutInstanceAfterStart_PopulatesDiagnosticMetadata) {
   auto* service = static_cast<MockGlicKeyedService*>(
       GlicKeyedServiceFactory::GetGlicKeyedService(profile_, false));
@@ -4664,6 +5202,10 @@ TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
 
 TEST_F(GlicExperimentalTriggeringCoordinatorTest,
        DeviceOptInRequestFailsWhenChromeInBackground) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kGlicExperimentalTriggeringBackgroundOptInNotification);
+  OptOut();
   coordinator_->set_is_chrome_in_background(true);
 
   ExperimentalTriggeringRequest request;
@@ -4696,6 +5238,421 @@ TEST_F(GlicExperimentalTriggeringCoordinatorTest,
       "Glic.ExperimentalTriggering.IncomingMessageResult.SharingMessage",
       GlicExperimentalTriggeringIncomingMessageResult::kAndroidOptInUnsupported,
       1);
+}
+
+class GlicExperimentalTriggeringCoordinatorBackgroundOptInTest
+    : public GlicExperimentalTriggeringCoordinatorWithTabTest {
+ public:
+  void SetUp() override {
+    GlicExperimentalTriggeringCoordinatorWithTabTest::SetUp();
+    BackgroundOptInNotifier::Get().SetCallbacksForTesting(
+        base::BindLambdaForTesting([this]() {
+          if (!can_show_background_opt_in_notification_) {
+            return false;
+          }
+          is_background_opt_in_notification_showing_ = true;
+          return true;
+        }),
+        base::BindLambdaForTesting(
+            [this]() { is_background_opt_in_notification_showing_ = false; }));
+    OptOut();
+    coordinator_->set_is_chrome_in_background(true);
+  }
+
+  void TearDown() override {
+    GlicExperimentalTriggeringCoordinatorWithTabTest::TearDown();
+    BackgroundOptInNotifier::Get().SetCallbacksForTesting({}, {});
+  }
+
+  std::optional<ExperimentalTriggeringResponse> SendOptInRequest(
+      base::test::TestFuture<ExperimentalTriggeringResponse>& update_future,
+      std::string_view context_id = kTestContextId) {
+    ExperimentalTriggeringRequest request =
+        CreateRequest(DeviceOptInRequest{.triggering_source = "Android"});
+    request.context_id = std::string(context_id);
+    request.task_metadata = TaskMetadata{.sender_sequence_number = 42};
+    return coordinator_->OnRequest(
+        std::string(context_id), request,
+        ScopedIncomingMessageResultLogger(
+            GlicMetricReporter(profile_),
+            ScopedIncomingMessageResultLogger::Channel::kSharingMessage),
+        update_future.GetRepeatingCallback(), nullptr);
+  }
+
+  void ForegroundChrome() {
+    coordinator_->set_is_chrome_in_background(false);
+    BackgroundOptInNotifier::Get().ScheduleForegroundNotification();
+  }
+
+  void set_can_show_background_opt_in_notification(bool can_show) {
+    can_show_background_opt_in_notification_ = can_show;
+  }
+
+  bool is_background_opt_in_notification_showing() const {
+    return is_background_opt_in_notification_showing_;
+  }
+
+ private:
+  bool can_show_background_opt_in_notification_ = true;
+  bool is_background_opt_in_notification_showing_ = false;
+};
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       ShowsNotificationAndDefersDialogUntilForegrounded) {
+  base::HistogramTester histogram_tester;
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
+  EXPECT_FALSE(SendOptInRequest(update_future).has_value());
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
+  histogram_tester.ExpectUniqueSample(
+      "Glic.ExperimentalTriggering.IncomingMessageResult.SharingMessage",
+      GlicExperimentalTriggeringIncomingMessageResult::
+          kDeferredForBackgroundOptIn,
+      1);
+
+  ForegroundChrome();
+
+  // In unit tests without a WindowAndroid, GlicExperimentalOptInUIHostAndroid
+  // dismisses the dialog when ShowDialog() is reached.
+  auto result = update_future.Take();
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+  EXPECT_EQ(result.device_opt_in_result, DeviceOptInResult::kDeclined);
+  EXPECT_EQ(result.task_metadata->last_seen_sequence_number, 42);
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       AlreadyOptedInReturnsAcceptedImmediatelyWithoutShowingNotification) {
+  OptIn();
+
+  base::HistogramTester histogram_tester;
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
+  auto response = SendOptInRequest(update_future);
+
+  ASSERT_TRUE(response.has_value());
+  EXPECT_EQ(response->device_opt_in_result, DeviceOptInResult::kAccepted);
+  EXPECT_EQ(response->task_metadata->last_seen_sequence_number, 42);
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+  EXPECT_FALSE(update_future.IsReady());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+  histogram_tester.ExpectUniqueSample(
+      "Glic.ExperimentalTriggering.IncomingMessageResult.SharingMessage",
+      GlicExperimentalTriggeringIncomingMessageResult::kSuccess, 1);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       TimesOutWhenUserNeverForegroundsChrome) {
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
+  EXPECT_FALSE(SendOptInRequest(update_future).has_value());
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+
+  task_environment_.FastForwardBy(
+      features::kGlicExperimentalTriggeringBackgroundOptInTimeout.Get());
+
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+  EXPECT_EQ(update_future.Take().device_opt_in_result,
+            DeviceOptInResult::kFailed);
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       CancelledStopsTimerAndFailsImmediately) {
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
+  EXPECT_FALSE(SendOptInRequest(update_future).has_value());
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+
+  BackgroundOptInNotifier::Get().Notify(
+      BackgroundOptInNotifier::Event::kCancelled);
+
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+  auto result = update_future.Take();
+  EXPECT_EQ(result.device_opt_in_result, DeviceOptInResult::kFailed);
+  EXPECT_EQ(result.task_metadata->last_seen_sequence_number, 42);
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       FailsImmediatelyWhenNotificationCannotBeShown) {
+  set_can_show_background_opt_in_notification(false);
+
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
+  auto response = SendOptInRequest(update_future);
+
+  ASSERT_TRUE(response.has_value());
+  EXPECT_EQ(response->device_opt_in_result, DeviceOptInResult::kFailed);
+  EXPECT_FALSE(update_future.IsReady());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       MultipleRequestsKeepNotificationUntilAllResolved) {
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future1;
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future2;
+  EXPECT_FALSE(SendOptInRequest(update_future1, "context_1").has_value());
+  EXPECT_FALSE(SendOptInRequest(update_future2, "context_2").has_value());
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 2u);
+
+  ExperimentalTriggeringRequest stop_request =
+      CreateRequest(StopActuationRequest{});
+  stop_request.context_id = "context_1";
+  coordinator_->OnRequest(
+      "context_1", stop_request,
+      ScopedIncomingMessageResultLogger(
+          GlicMetricReporter(profile_),
+          ScopedIncomingMessageResultLogger::Channel::kSharingMessage),
+      update_future1.GetRepeatingCallback(), nullptr);
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+
+  ForegroundChrome();
+
+  EXPECT_EQ(update_future2.Take().device_opt_in_result,
+            DeviceOptInResult::kDeclined);
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       MultipleCoordinatorsShareProcessWideNotificationState) {
+  auto second_coordinator =
+      std::make_unique<TestGlicExperimentalTriggeringCoordinator>(profile_);
+  second_coordinator->set_is_chrome_in_background(true);
+
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future1;
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future2;
+  EXPECT_FALSE(SendOptInRequest(update_future1, "context_1").has_value());
+
+  ExperimentalTriggeringRequest request2 =
+      CreateRequest(DeviceOptInRequest{.triggering_source = "Android"});
+  request2.context_id = "context_2";
+  request2.task_metadata = TaskMetadata{.sender_sequence_number = 42};
+  EXPECT_FALSE(
+      second_coordinator
+          ->OnRequest(
+              "context_2", request2,
+              ScopedIncomingMessageResultLogger(
+                  GlicMetricReporter(profile_),
+                  ScopedIncomingMessageResultLogger::Channel::kSharingMessage),
+              update_future2.GetRepeatingCallback(), nullptr)
+          .has_value());
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+
+  second_coordinator.reset();
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+
+  coordinator_.reset();
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       AutoAcceptsWithoutCreatingTabWhenOptInBecomesNotNeeded) {
+  coordinator_->set_active_tab(nullptr);
+
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
+  EXPECT_FALSE(SendOptInRequest(update_future).has_value());
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+
+  OptIn();
+  ForegroundChrome();
+
+  EXPECT_EQ(update_future.Take().device_opt_in_result,
+            DeviceOptInResult::kAccepted);
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       FailsWhenNoWebContentsAvailableUponForegrounding) {
+  base::test::ScopedFeatureList disable_tab_focus;
+  disable_tab_focus.InitAndDisableFeature(
+      features::kGlicExperimentalTriggeringOptInTabFocus);
+  coordinator_->set_active_tab(nullptr);
+
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
+  EXPECT_FALSE(SendOptInRequest(update_future).has_value());
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+
+  ForegroundChrome();
+
+  EXPECT_EQ(update_future.Take().device_opt_in_result,
+            DeviceOptInResult::kFailed);
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       ResentRequestInForegroundStopsBackgroundWaitAndTimer) {
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
+  EXPECT_FALSE(SendOptInRequest(update_future).has_value());
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+
+  coordinator_->set_is_chrome_in_background(false);
+  EXPECT_FALSE(SendOptInRequest(update_future).has_value());
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+  EXPECT_EQ(update_future.Take().device_opt_in_result,
+            DeviceOptInResult::kDeclined);
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+
+  task_environment_.FastForwardBy(
+      features::kGlicExperimentalTriggeringBackgroundOptInTimeout.Get());
+  EXPECT_FALSE(update_future.IsReady());
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       ResentRequestWhenOptInNotNeededStopsBackgroundWaitAndTimer) {
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
+  EXPECT_FALSE(SendOptInRequest(update_future).has_value());
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+
+  OptIn();
+  auto response = SendOptInRequest(update_future);
+  ASSERT_TRUE(response.has_value());
+  EXPECT_EQ(response->device_opt_in_result, DeviceOptInResult::kAccepted);
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+
+  task_environment_.FastForwardBy(
+      features::kGlicExperimentalTriggeringBackgroundOptInTimeout.Get());
+  EXPECT_FALSE(update_future.IsReady());
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       ResentRequestWhileForegroundDialogPendingAndBackgroundedIsCoalesced) {
+  base::test::ScopedFeatureList disable_tab_focus;
+  disable_tab_focus.InitAndDisableFeature(
+      features::kGlicExperimentalTriggeringOptInTabFocus);
+  OptIn();
+  coordinator_->set_is_chrome_in_background(false);
+
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
+  EXPECT_FALSE(SendOptInRequest(update_future).has_value());
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+  ASSERT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
+
+  coordinator_->set_is_chrome_in_background(true);
+  base::HistogramTester histogram_tester;
+  EXPECT_FALSE(SendOptInRequest(update_future).has_value());
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+  histogram_tester.ExpectUniqueSample(
+      "Glic.ExperimentalTriggering.IncomingMessageResult.SharingMessage",
+      GlicExperimentalTriggeringIncomingMessageResult::
+          kOptInDialogAlreadyShowing,
+      1);
+
+  ASSERT_TRUE(update_future.Wait());
+  EXPECT_EQ(update_future.Take().device_opt_in_result,
+            DeviceOptInResult::kAccepted);
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       ActuationRequestStopsBackgroundOptInWaitAndTimer) {
+  auto* glic_service = static_cast<MockGlicKeyedService*>(
+      GlicKeyedServiceFactory::GetGlicKeyedService(profile_, /*create=*/false));
+  ASSERT_TRUE(glic_service);
+  EXPECT_CALL(*glic_service,
+              InvokeWithAutoSubmit(testing::_, testing::_, testing::_))
+      .WillOnce(testing::Return(mock_glic_instance_.GetWeakPtr()));
+
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
+  EXPECT_FALSE(SendOptInRequest(update_future).has_value());
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+
+  OptIn();
+  ExperimentalTriggeringRequest trigger_request =
+      CreateRequest(TriggerActuationRequest{.initial_prompt = "act"});
+  auto response = coordinator_->OnRequest(
+      kTestContextId, trigger_request,
+      ScopedIncomingMessageResultLogger(
+          GlicMetricReporter(profile_),
+          ScopedIncomingMessageResultLogger::Channel::kSharingMessage),
+      update_future.GetRepeatingCallback(), &mock_tab_);
+  ASSERT_TRUE(response.has_value());
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+
+  task_environment_.FastForwardBy(
+      features::kGlicExperimentalTriggeringBackgroundOptInTimeout.Get());
+  EXPECT_FALSE(update_future.IsReady());
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       IgnoresNonBrowserActivityUntilBrowserWindowBecomesVisible) {
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
+  EXPECT_FALSE(SendOptInRequest(update_future).has_value());
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+
+  // A translucent notification trampoline activity starts while the browser
+  // window is still in the background.
+  BackgroundOptInNotifier::Get().Notify(
+      BackgroundOptInNotifier::Event::kForegrounded);
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+  EXPECT_FALSE(update_future.IsReady());
+
+  // The browser activity now becomes visible and starts.
+  ForegroundChrome();
+
+  auto result = update_future.Take();
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+  EXPECT_EQ(result.device_opt_in_result, DeviceOptInResult::kDeclined);
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       ColdStartBrowserWindowCreatedAfterActivityResumeShowsDeferredDialog) {
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
+  EXPECT_FALSE(SendOptInRequest(update_future).has_value());
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+
+  // Activity.onResume() fires during cold start before post-native startup
+  // creates the browser window and initializes the active TabModel.
+  BackgroundOptInNotifier::Get().Notify(
+      BackgroundOptInNotifier::Event::kForegrounded);
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+  EXPECT_FALSE(update_future.IsReady());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
+
+  // Post-native startup finishes creating the browser window and active tab
+  // without firing another ActivityState.RESUMED transition.
+  coordinator_->set_is_chrome_in_background(false);
+  JNIEnv* env = base::android::AttachCurrentThread();
+  const int64_t browser_ptr = reinterpret_cast<int64_t>(&mock_browser_window_);
+  GlobalBrowserCollection::GetInstance()
+      ->GetPlatformDelegate()
+      ->OnBrowserCreated(env, browser_ptr);
+  base::ScopedClosureRunner close_browser(base::BindOnce(
+      [](JNIEnv* env, int64_t browser_ptr) {
+        GlobalBrowserCollection::GetInstance()
+            ->GetPlatformDelegate()
+            ->OnBrowserClosed(env, browser_ptr);
+      },
+      env, browser_ptr));
+
+  auto result = update_future.Take();
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+  EXPECT_EQ(result.device_opt_in_result, DeviceOptInResult::kDeclined);
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorBackgroundOptInTest,
+       ResentRequestSyncFailureStopsBackgroundWaitAndCleansUpHandler) {
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
+  EXPECT_FALSE(SendOptInRequest(update_future).has_value());
+  EXPECT_TRUE(is_background_opt_in_notification_showing());
+  ASSERT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
+
+  GlicKeyedServiceFactory::GetInstance()->SetTestingFactory(
+      profile_, BrowserContextKeyedServiceFactory::TestingFactory());
+
+  auto response = SendOptInRequest(update_future);
+  ASSERT_TRUE(response.has_value());
+  EXPECT_EQ(response->device_opt_in_result, DeviceOptInResult::kFailed);
+  EXPECT_FALSE(is_background_opt_in_notification_showing());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+
+  task_environment_.FastForwardBy(
+      features::kGlicExperimentalTriggeringBackgroundOptInTimeout.Get());
+  EXPECT_FALSE(update_future.IsReady());
 }
 #endif
 
@@ -5347,6 +6304,677 @@ TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
       "Glic.ExperimentalTriggering.ExecutionOutcome",
       GlicExperimentalTriggeringExecutionOutcome::kDestroyedBeforeCompletion,
       1);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorOptInTest,
+       UpdatesHandlerDestroyed_RecordsIdleAfterOptInAndWithoutSession) {
+  base::HistogramTester histogram_tester;
+
+  // 1. Completed DeviceOptInRequest destroys the handler with kIdle.
+  base::test::TestFuture<ExperimentalTriggeringResponse> opt_in_future;
+  EXPECT_FALSE(SendRequestWithCallback(CreateRequest(DeviceOptInRequest{}),
+                                       opt_in_future.GetRepeatingCallback())
+                   .has_value());
+  ASSERT_TRUE(opt_in_future.Wait());
+  EXPECT_EQ(*opt_in_future.Take().device_opt_in_result,
+            DeviceOptInResult::kAccepted);
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return coordinator_->GetUpdatesHandlerMapSizeForTesting() == 0;
+  }));
+
+  // 2. Stateless helper request with no active session also destroys with
+  // kIdle.
+  EXPECT_FALSE(SendRequest(CreateRequest(TaskMetadataUpdated{})).has_value());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+
+  ExpectHandlerDestroyed(histogram_tester,
+                         GlicExperimentalTriggeringHandlerDestroyReason::kIdle,
+                         /*count=*/2);
+  for (const auto& entry :
+       journal_recorder_->GetEntries("UpdatesHandlerDestroyed")) {
+    EXPECT_THAT(
+        entry.details,
+        UnorderedElementsAre(
+            Pair("context_id", std::string(kTestContextId)),
+            Pair("reason", "Idle"), Pair("has_instance", "false"),
+            Pair("has_actions_runner", "false"),
+            Pair("awaiting_opt_in", "false"), Pair("pending_invoke_count", "0"),
+            Pair("is_actuation_started", "false"),
+            Pair("terminal_update_sent", "false")));
+  }
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
+       UpdatesHandlerDestroyed_RecordsIdleAfterExecuteActions) {
+  base::HistogramTester histogram_tester;
+  auto* user_data = optimization_guide::DocumentIdentifierUserData::
+      GetOrCreateForCurrentDocument(web_contents_->GetPrimaryMainFrame());
+  ExperimentalTriggeringRequest request = CreateExecuteScriptToolRequest(
+      mock_tab_.GetHandle().raw_value(), user_data->serialized_token());
+
+  base::test::TestFuture<ExperimentalTriggeringResponse> update_future;
+  SendRequestWithCallback(request, update_future.GetRepeatingCallback(),
+                          &mock_tab_);
+  ASSERT_TRUE(update_future.Take().execute_actions_response.has_value());
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return coordinator_->GetUpdatesHandlerMapSizeForTesting() == 0;
+  }));
+
+  ExpectHandlerDestroyed(histogram_tester,
+                         GlicExperimentalTriggeringHandlerDestroyReason::kIdle);
+}
+
+struct InstanceTeardownDestroyReasonTestCase {
+  const char* test_name;
+  GlicExperimentalTriggeringManager::InstanceTeardownReason teardown_reason;
+  GlicExperimentalTriggeringHandlerDestroyReason expected_destroy_reason;
+};
+
+class GlicExperimentalTriggeringCoordinatorInstanceTeardownTest
+    : public GlicExperimentalTriggeringCoordinatorWithTabTest,
+      public testing::WithParamInterface<
+          InstanceTeardownDestroyReasonTestCase> {};
+
+TEST_P(GlicExperimentalTriggeringCoordinatorInstanceTeardownTest,
+       UpdatesHandlerDestroyed_RecordsReason) {
+  const InstanceTeardownDestroyReasonTestCase& test_case = GetParam();
+  base::HistogramTester tester;
+
+  StartActuationSession();
+  test_triggering_manager_.NotifyInstanceWillBeDestroyed(
+      test_case.teardown_reason);
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return coordinator_->GetUpdatesHandlerMapSizeForTesting() == 0;
+  }));
+
+  ExpectHandlerDestroyed(tester, test_case.expected_destroy_reason);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    GlicExperimentalTriggeringCoordinatorInstanceTeardownTest,
+    testing::Values(
+        InstanceTeardownDestroyReasonTestCase{
+            .test_name = "TabClosed",
+            .teardown_reason = GlicExperimentalTriggeringManager::
+                InstanceTeardownReason::kTabClosed,
+            .expected_destroy_reason =
+                GlicExperimentalTriggeringHandlerDestroyReason::kTabClosed},
+        InstanceTeardownDestroyReasonTestCase{
+            .test_name = "InstanceDestroyed",
+            .teardown_reason = GlicExperimentalTriggeringManager::
+                InstanceTeardownReason::kInstanceDestroyed,
+            .expected_destroy_reason =
+                GlicExperimentalTriggeringHandlerDestroyReason::
+                    kInstanceDestroyed}),
+    [](const testing::TestParamInfo<InstanceTeardownDestroyReasonTestCase>&
+           info) { return info.param.test_name; });
+
+TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
+       UpdatesHandlerDestroyed_RecordsSessionStoppedOnSyncStop) {
+  base::HistogramTester tester;
+  StartActuationSession();
+  ASSERT_TRUE(
+      SendRequest(CreateRequest(StopActuationRequest{.stop_reason = "stop"}))
+          .has_value());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+  ExpectHandlerDestroyed(
+      tester, GlicExperimentalTriggeringHandlerDestroyReason::kSessionStopped);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
+       UpdatesHandlerDestroyed_RecordsRejectedSynchronouslyOnOptedOutTrigger) {
+  base::HistogramTester tester;
+  OptOut();
+  ASSERT_TRUE(SendRequest(CreateRequest(
+                              TriggerActuationRequest{.initial_prompt = "no"}))
+                  .has_value());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+  ExpectHandlerDestroyed(
+      tester,
+      GlicExperimentalTriggeringHandlerDestroyReason::kRejectedSynchronously);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
+       UpdatesHandlerDestroyed_RecordsRegistrationFailed) {
+  base::HistogramTester tester;
+  test_triggering_manager_.set_registration_success(false);
+  StartActuationSession();
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return coordinator_->GetUpdatesHandlerMapSizeForTesting() == 0;
+  }));
+  ExpectHandlerDestroyed(
+      tester,
+      GlicExperimentalTriggeringHandlerDestroyReason::kRegistrationFailed);
+}
+
+TEST_F(
+    GlicExperimentalTriggeringCoordinatorWithTabTest,
+    UpdatesHandlerDestroyed_RecordsUnexpectedLiveWithoutInstanceOrTerminalUpdate) {
+  base::HistogramTester tester;
+  base::OnceClosure invoke_on_success;
+  EXPECT_CALL(*mock_glic_service(),
+              InvokeWithAutoSubmit(testing::_, testing::_, testing::_))
+      .WillOnce([&invoke_on_success](InvokeWithAutoSubmitPasskey,
+                                     GlicInvokeOptions options,
+                                     GlicInvokeWithAutoSubmitOptions) {
+        invoke_on_success = std::move(options.on_success);
+        return base::WeakPtr<GlicInstance>();
+      });
+
+  // Invocation completes asynchronously without binding a GlicInstance
+  // (`is_actuation_started_=true`, `!terminal_update_sent_`, `!HasLiveWork()`),
+  // and a subsequent `TaskMetadataUpdated` triggers cleanup of the un-ended
+  // actuation session.
+  StartActuationSession();
+  ASSERT_TRUE(invoke_on_success);
+  std::move(invoke_on_success).Run();
+  EXPECT_FALSE(SendRequest(CreateRequest(TaskMetadataUpdated{})).has_value());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+  ExpectHandlerDestroyed(tester,
+                         GlicExperimentalTriggeringHandlerDestroyReason::
+                             kUnexpectedLiveDestruction);
+  EXPECT_THAT(
+      journal_recorder_->GetEntries("UpdatesHandlerDestroyed")[0].details,
+      UnorderedElementsAre(
+          Pair("context_id", std::string(kTestContextId)),
+          Pair("reason", "UnexpectedLiveDestruction"),
+          Pair("has_instance", "false"), Pair("has_actions_runner", "false"),
+          Pair("awaiting_opt_in", "false"), Pair("pending_invoke_count", "0"),
+          Pair("is_actuation_started", "true"),
+          Pair("terminal_update_sent", "false")));
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
+       UpdatesHandlerDestroyed_PreservesSessionEndReasonOnCoordinatorShutdown) {
+  base::HistogramTester tester;
+  StartActuationSession();
+  auto update = mojom::ExperimentalTriggeringUpdate::New();
+  update->type = mojom::ExperimentalTriggeringUpdateType::kTerminalCompletion;
+  test_triggering_manager_.SendUpdate(
+      std::move(update), mojom::SubscriberObservationType::kUpdate);
+  test_triggering_manager_.FlushForTesting();
+  ASSERT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
+
+  coordinator_.reset();
+  ExpectHandlerDestroyed(
+      tester, GlicExperimentalTriggeringHandlerDestroyReason::kSessionComplete);
+  EXPECT_THAT(
+      journal_recorder_->GetEntries("UpdatesHandlerDestroyed")[0].details,
+      IsSupersetOf({Pair("terminal_update_sent", "true")}));
+}
+
+// Owns a coordinator as `Profile` `SupportsUserData::Data` so it is torn down
+// inside `~SupportsUserData()` during `TestingProfile` destruction—after
+// `PerformInterlockedTwoPhaseShutdown()` has run `MarkContextDead()` and
+// destroyed `ActorKeyedService`—without running a second shutdown pass.
+class PostContextDeadCoordinatorHolder : public base::SupportsUserData::Data {
+ public:
+  PostContextDeadCoordinatorHolder(
+      std::unique_ptr<TestGlicExperimentalTriggeringCoordinator> coordinator,
+      base::OnceClosure on_before_destroy)
+      : coordinator_(std::move(coordinator)),
+        on_before_destroy_(std::move(on_before_destroy)) {}
+
+  ~PostContextDeadCoordinatorHolder() override {
+    if (on_before_destroy_) {
+      std::move(on_before_destroy_).Run();
+    }
+    coordinator_.reset();
+  }
+
+ private:
+  std::unique_ptr<TestGlicExperimentalTriggeringCoordinator> coordinator_;
+  base::OnceClosure on_before_destroy_;
+};
+
+TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
+       UpdatesHandlerDestroyed_LateWorkBeforeCleanupRecordsUnexpectedLive) {
+  base::HistogramTester tester;
+  base::OnceCallback<void(GlicInvokeError, std::string)> on_error;
+  EXPECT_CALL(*mock_glic_service(),
+              InvokeWithAutoSubmit(testing::_, testing::_, testing::_))
+      .WillOnce([&on_error](InvokeWithAutoSubmitPasskey,
+                            GlicInvokeOptions options,
+                            GlicInvokeWithAutoSubmitOptions) {
+        on_error = options.TakeOnErrorWithDiagnostics(
+            GlicApiTestPasskeys::GetErrorDiagnosticsPassKey());
+        return base::WeakPtr<GlicInstance>();
+      });
+
+  StartActuationSession();
+  ASSERT_TRUE(on_error);
+  std::move(on_error).Run(GlicInvokeError::kInvokeInProgress, std::string());
+  ASSERT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
+
+  // Start async ExecuteActions work on the same context before the posted
+  // `CleanupAsync()` task from `OnInvokeError` runs. When `CleanupAsync()`
+  // executes first on the task queue while `actions_runner_` is still live, it
+  // must record `kUnexpectedLiveDestruction` rather than `kInvokeError`.
+  auto* user_data = optimization_guide::DocumentIdentifierUserData::
+      GetOrCreateForCurrentDocument(web_contents_->GetPrimaryMainFrame());
+  ExperimentalTriggeringRequest exec_req = CreateExecuteScriptToolRequest(
+      mock_tab_.GetHandle().raw_value(), user_data->serialized_token());
+  SendRequestWithCallback(exec_req, base::DoNothing(), &mock_tab_);
+
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return coordinator_->GetUpdatesHandlerMapSizeForTesting() == 0;
+  }));
+  ExpectHandlerDestroyed(tester,
+                         GlicExperimentalTriggeringHandlerDestroyReason::
+                             kUnexpectedLiveDestruction);
+  EXPECT_THAT(
+      journal_recorder_->GetEntries("UpdatesHandlerDestroyed")[0].details,
+      IsSupersetOf({Pair("has_actions_runner", "true"),
+                    Pair("terminal_update_sent", "true")}));
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorTest,
+       UpdatesHandlerDestroyed_SafeDuringPostContextDeadShutdown) {
+  auto* actor_service =
+      actor::ActorKeyedServiceFactory::GetActorKeyedService(profile_);
+  ASSERT_TRUE(actor_service);
+  base::WeakPtr<actor::ActorKeyedService> actor_service_weak =
+      actor_service->GetWeakPtr();
+
+  MockBrowserWindowInterface shutdown_window;
+  ON_CALL(shutdown_window, GetProfile())
+      .WillByDefault(testing::Return(profile_.get()));
+  coordinator_->set_browser_window(&shutdown_window);
+
+  ExperimentalTriggeringRequest req;
+  req.version = 1;
+  req.context_id = "ctx_phase2";
+  req.task_metadata = TaskMetadata{.conversation_id = "conv_123"};
+  req.payload = TriggerActuationRequest{.initial_prompt = "go"};
+  ASSERT_TRUE(
+      SendRequest(req, /*prepared_tab=*/nullptr, "ctx_phase2").has_value());
+  ASSERT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
+  coordinator_->set_browser_window(nullptr);
+
+  // Tear down the fixture's `"test_profile"` rather than creating a second
+  // `TestingProfile`: on Android, `GCMDriver` enforces a process-wide Java
+  // singleton (`sInstance == null`) and throws `IllegalStateException` if two
+  // profiles instantiate `GCMDriverAndroid` concurrently.
+  bool destroyed_after_actor_service = false;
+  TestingProfile* profile_to_delete = profile_;
+  profile_ = nullptr;
+  actor_task_manager_.reset();
+  actor_policy_checker_.reset();
+  journal_recorder_.reset();
+
+  static const int kCoordinatorHolderKey = 0;
+  profile_to_delete->SetUserData(
+      &kCoordinatorHolderKey,
+      std::make_unique<PostContextDeadCoordinatorHolder>(
+          std::move(coordinator_),
+          base::BindLambdaForTesting(
+              [&destroyed_after_actor_service, actor_service_weak]() {
+                destroyed_after_actor_service = !actor_service_weak;
+              })));
+  profile_to_delete = nullptr;
+
+  // Deleting `"test_profile"` through `TestingProfileManager` runs
+  // `PerformInterlockedTwoPhaseShutdown()` once and destroys
+  // `PostContextDeadCoordinatorHolder`—and with it `coordinator_`—after both
+  // `MarkContextDead()` and `~ActorKeyedService()`.
+  base::HistogramTester tester;
+  profile_manager_.DeleteTestingProfile("test_profile");
+  EXPECT_TRUE(destroyed_after_actor_service);
+  ExpectHandlerDestroyed(
+      tester,
+      GlicExperimentalTriggeringHandlerDestroyReason::kCoordinatorShutdown);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
+       SequenceAnomaly_NormalUnsetNegativeAndDroppedAdvanceRecordNothing) {
+  base::HistogramTester histogram_tester;
+
+  // 1. Legacy/unset and negative sentinel sequence numbers record no anomalies.
+  ExperimentalTriggeringRequest unset_trigger =
+      CreateRequest(TriggerActuationRequest{.initial_prompt = "legacy"});
+  unset_trigger.context_id = "ctx_legacy";
+  unset_trigger.task_metadata = TaskMetadata{
+      .conversation_id = "conv_legacy",
+      .sender_sequence_number = -1,
+      .last_seen_sequence_number = -1,
+  };
+  ASSERT_TRUE(SendRequest(unset_trigger, /*prepared_tab=*/nullptr, "ctx_legacy")
+                  .has_value());
+
+  // 2. Well-ordered multi-turn sequence + dropped duplicate-start with
+  // advancing sequence number records no anomalies.
+  base::test::TestFuture<ExperimentalTriggeringResponse> updates;
+  ExperimentalTriggeringRequest trigger =
+      CreateRequest(TriggerActuationRequest{.initial_prompt = "turn 1"});
+  trigger.task_metadata = TaskMetadata{
+      .conversation_id = "conv_123",
+      .sender_sequence_number = 0,
+      .last_seen_sequence_number = std::nullopt,
+  };
+  auto start_resp =
+      SendRequestWithCallback(trigger, updates.GetRepeatingCallback());
+  ASSERT_TRUE(start_resp.has_value());
+  EXPECT_EQ(start_resp->task_metadata->sender_sequence_number, 0);
+
+  // Dropped duplicate Trigger with seq=1 advances the anomaly high-water mark
+  // to 1 without mutating the running session's last_seen_sequence_number_.
+  ExperimentalTriggeringRequest dup_trigger =
+      CreateRequest(TriggerActuationRequest{.initial_prompt = "dup"});
+  dup_trigger.task_metadata = TaskMetadata{
+      .conversation_id = "conv_123",
+      .sender_sequence_number = 1,
+      .last_seen_sequence_number = 0,
+  };
+  EXPECT_FALSE(SendRequest(dup_trigger).has_value());
+
+  auto yield_update = mojom::ExperimentalTriggeringUpdate::New();
+  yield_update->type = mojom::ExperimentalTriggeringUpdateType::kYieldToUser;
+  yield_update->data = "question";
+  test_triggering_manager_.SendUpdate(
+      std::move(yield_update), mojom::SubscriberObservationType::kUpdate);
+  test_triggering_manager_.FlushForTesting();
+  auto yield_resp = updates.Take();
+  EXPECT_EQ(yield_resp.task_metadata->sender_sequence_number, 1);
+  // Running task kept its last_seen_sequence_number = 0 despite dropped seq=1.
+  EXPECT_EQ(yield_resp.task_metadata->last_seen_sequence_number, 0);
+
+  ExperimentalTriggeringRequest cont =
+      CreateRequest(ContinueActuationRequest{.continuation_prompt = "turn 2"});
+  cont.task_metadata = TaskMetadata{
+      .conversation_id = "conv_123",
+      .sender_sequence_number = 2,
+      .last_seen_sequence_number = 1,
+  };
+  ASSERT_TRUE(SendRequestWithCallback(cont, updates.GetRepeatingCallback())
+                  .has_value());
+
+  ExpectSequenceAnomalyTotalCount(histogram_tester, 0);
+}
+
+TEST_F(
+    GlicExperimentalTriggeringCoordinatorWithTabTest,
+    SequenceAnomaly_RecreatedHandlerRecordsSingleMostSpecificStreamRestartedBucket) {
+  base::HistogramTester histogram_tester;
+
+  // Continuation arriving at a brand-new handler (sent_reply_count=0,
+  // prev_max_seen=none) with sender_sequence_number=1 and
+  // last_seen_sequence_number=0 matches both StreamRestarted and
+  // MissingHistory, but records only the single most specific bucket
+  // (kStreamRestarted) while still advancing max_seen_request_sequence_number_
+  // to 1.
+  ExperimentalTriggeringRequest cont =
+      CreateRequest(ContinueActuationRequest{.continuation_prompt = "resume"});
+  cont.task_metadata = TaskMetadata{
+      .conversation_id = "conv_123",
+      .sender_sequence_number = 1,
+      .last_seen_sequence_number = 0,
+  };
+  ASSERT_TRUE(SendRequest(cont).has_value());
+
+  ExpectSequenceAnomalyCount(
+      histogram_tester,
+      GlicExperimentalTriggeringSequenceAnomaly::kStreamRestarted, 1);
+  ExpectSequenceAnomalyCount(
+      histogram_tester,
+      GlicExperimentalTriggeringSequenceAnomaly::kMissingHistory, 0);
+  ExpectSequenceAnomalyTotalCount(histogram_tester, 1);
+
+  auto events = journal_recorder_->GetEntries("SequenceAnomaly");
+  ASSERT_EQ(events.size(), 1u);
+  EXPECT_EQ(events[0].track_uuid,
+            actor::MakeGlicExperimentalTriggeringTrackUUID(kTestContextId));
+  EXPECT_THAT(events[0].details,
+              UnorderedElementsAre(
+                  Pair("context_id", std::string(kTestContextId)),
+                  Pair("anomaly", "StreamRestarted"),
+                  Pair("request_type", "ContinueActuationRequest"),
+                  Pair("request_seq", "1"), Pair("request_last_seen", "0"),
+                  Pair("handler_max_seen_request_seq", "none"),
+                  Pair("handler_sent_count", "0")));
+
+  // Follow-up in-order request with seq=2 and last_seen=0 (<
+  // sent_reply_count=1) confirms max_seen_request_sequence_number_ advanced to
+  // 1 on the first request (records 0 additional anomalies).
+  ExperimentalTriggeringRequest meta = CreateRequest(TaskMetadataUpdated{});
+  meta.task_metadata = TaskMetadata{
+      .conversation_id = "conv_123",
+      .sender_sequence_number = 2,
+      .last_seen_sequence_number = 0,
+  };
+  EXPECT_FALSE(SendRequest(meta).has_value());
+  ExpectSequenceAnomalyTotalCount(histogram_tester, 1);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorOptInTest,
+       SequenceAnomaly_DeviceOptInRetryExemptFromDuplicateOrReplayedRequest) {
+  base::HistogramTester histogram_tester;
+  base::test::TestFuture<ExperimentalTriggeringResponse> opt_in_future;
+
+  ExperimentalTriggeringRequest opt_in_req =
+      CreateRequest(DeviceOptInRequest{});
+  opt_in_req.task_metadata = TaskMetadata{
+      .conversation_id = "conv_opt_in",
+      .sender_sequence_number = 0,
+      .last_seen_sequence_number = std::nullopt,
+  };
+
+  // First Sync opt-in opens the pending dialog (`awaiting_opt_in_ == true`).
+  EXPECT_FALSE(
+      SendRequestWithCallback(opt_in_req, opt_in_future.GetRepeatingCallback())
+          .has_value());
+  ASSERT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 1u);
+
+  // Resumed Sync opt-in retry stamps sender_sequence_number = 0 again while the
+  // dialog handler is still open; exempted from kDuplicateOrReplayedRequest.
+  EXPECT_FALSE(
+      SendRequestWithCallback(opt_in_req, opt_in_future.GetRepeatingCallback())
+          .has_value());
+  ExpectSequenceAnomalyTotalCount(histogram_tester, 0);
+
+  ASSERT_TRUE(opt_in_future.Wait());
+  EXPECT_EQ(*opt_in_future.Take().device_opt_in_result,
+            DeviceOptInResult::kAccepted);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
+       SequenceAnomaly_StopAndTaskMetadataUpdatedExemptOnFreshHandler) {
+  base::HistogramTester histogram_tester;
+
+  ExperimentalTriggeringRequest metadata_req =
+      CreateRequest(TaskMetadataUpdated{});
+  metadata_req.context_id = "ctx_meta";
+  metadata_req.task_metadata = TaskMetadata{
+      .conversation_id = "conv_1",
+      .sender_sequence_number = 3,
+      .last_seen_sequence_number = 2,
+  };
+  EXPECT_FALSE(SendRequest(metadata_req, /*prepared_tab=*/nullptr, "ctx_meta")
+                   .has_value());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+
+  ExperimentalTriggeringRequest stop_req =
+      CreateRequest(StopActuationRequest{.stop_reason = "cancel"});
+  stop_req.context_id = "ctx_stop";
+  stop_req.task_metadata = TaskMetadata{
+      .conversation_id = "conv_1",
+      .sender_sequence_number = 4,
+      .last_seen_sequence_number = 2,
+  };
+  EXPECT_TRUE(
+      SendRequest(stop_req, /*prepared_tab=*/nullptr, "ctx_stop").has_value());
+  EXPECT_EQ(coordinator_->GetUpdatesHandlerMapSizeForTesting(), 0u);
+
+  ExpectSequenceAnomalyTotalCount(histogram_tester, 0);
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
+       SequenceAnomaly_OutOfOrderAndDuplicateReplayUseMonotonicHighWaterMark) {
+  base::HistogramTester histogram_tester;
+  base::test::TestFuture<ExperimentalTriggeringResponse> updates;
+
+  // Initial trigger: seq=0, sends STARTING at reply seq=0 (sent_reply_count=1).
+  ExperimentalTriggeringRequest trigger =
+      CreateRequest(TriggerActuationRequest{.initial_prompt = "start"});
+  trigger.task_metadata = TaskMetadata{
+      .conversation_id = "conv_123",
+      .sender_sequence_number = 0,
+      .last_seen_sequence_number = std::nullopt,
+  };
+  ASSERT_TRUE(SendRequestWithCallback(trigger, updates.GetRepeatingCallback())
+                  .has_value());
+
+  // 1. Replayed TriggerActuationRequest with seq=0: evaluated before
+  // IsDuplicateStart(), records kDuplicateOrReplayedRequest while dropped.
+  EXPECT_FALSE(SendRequest(trigger).has_value());
+  ExpectSequenceAnomalyCount(
+      histogram_tester,
+      GlicExperimentalTriggeringSequenceAnomaly::kDuplicateOrReplayedRequest,
+      1);
+  ExpectSequenceAnomalyTotalCount(histogram_tester, 1);
+
+  // 2. Non-start TaskMetadataUpdated with seq=2 and last_seen=1 (>= 1 sent):
+  // LastSeenAheadOfSent takes precedence over RequestGap (1 bucket per request)
+  // while still advancing max_seen to 2.
+  ExperimentalTriggeringRequest ahead_with_gap =
+      CreateRequest(TaskMetadataUpdated{});
+  ahead_with_gap.task_metadata = TaskMetadata{
+      .conversation_id = "conv_123",
+      .sender_sequence_number = 2,
+      .last_seen_sequence_number = 1,
+  };
+  EXPECT_FALSE(
+      SendRequestWithCallback(ahead_with_gap, updates.GetRepeatingCallback())
+          .has_value());
+
+  // 3. Out-of-order late non-start TaskMetadataUpdated with seq=1 (<
+  // max_seen=2): records kDuplicateOrReplayedRequest and MUST NOT regress
+  // max_seen or last_seen_sequence_number_ from 2 back to 1.
+  ExperimentalTriggeringRequest late_seq_1 =
+      CreateRequest(TaskMetadataUpdated{});
+  late_seq_1.task_metadata = TaskMetadata{
+      .conversation_id = "conv_123",
+      .sender_sequence_number = 1,
+      .last_seen_sequence_number = 0,
+  };
+  EXPECT_FALSE(
+      SendRequestWithCallback(late_seq_1, updates.GetRepeatingCallback())
+          .has_value());
+
+  // Verify outgoing async update still echoes last_seen_sequence_number = 2
+  // (not regressed to 1).
+  auto worklog = mojom::ExperimentalTriggeringUpdate::New();
+  worklog->type = mojom::ExperimentalTriggeringUpdateType::kWorklog;
+  worklog->data = "step";
+  test_triggering_manager_.SendUpdate(
+      std::move(worklog), mojom::SubscriberObservationType::kUpdate);
+  test_triggering_manager_.FlushForTesting();
+  EXPECT_EQ(updates.Take().task_metadata->last_seen_sequence_number, 2);
+
+  // 4. Next in-order TaskMetadataUpdated with seq=3 and valid last_seen=1
+  // (< sent_reply_count=2): records ZERO anomalies (no spurious gap!).
+  ExperimentalTriggeringRequest in_order_3 =
+      CreateRequest(TaskMetadataUpdated{});
+  in_order_3.task_metadata = TaskMetadata{
+      .conversation_id = "conv_123",
+      .sender_sequence_number = 3,
+      .last_seen_sequence_number = 1,
+  };
+  EXPECT_FALSE(SendRequest(in_order_3).has_value());
+
+  // 5. TaskMetadataUpdated jumping from max_seen=3 to seq=5 with valid
+  // last_seen=1 (< sent_reply_count=2): records kRequestGap.
+  ExperimentalTriggeringRequest gap_to_5 = CreateRequest(TaskMetadataUpdated{});
+  gap_to_5.task_metadata = TaskMetadata{
+      .conversation_id = "conv_123",
+      .sender_sequence_number = 5,
+      .last_seen_sequence_number = 1,
+  };
+  EXPECT_FALSE(SendRequest(gap_to_5).has_value());
+
+  ExpectSequenceAnomalyCount(
+      histogram_tester,
+      GlicExperimentalTriggeringSequenceAnomaly::kDuplicateOrReplayedRequest,
+      2);
+  ExpectSequenceAnomalyCount(
+      histogram_tester,
+      GlicExperimentalTriggeringSequenceAnomaly::kLastSeenAheadOfSent, 1);
+  ExpectSequenceAnomalyCount(
+      histogram_tester, GlicExperimentalTriggeringSequenceAnomaly::kRequestGap,
+      1);
+  ExpectSequenceAnomalyTotalCount(histogram_tester, 4);
+
+  auto events = journal_recorder_->GetEntries("SequenceAnomaly");
+  ASSERT_EQ(events.size(), 4u);
+  EXPECT_THAT(events[0].details,
+              UnorderedElementsAre(
+                  Pair("context_id", std::string(kTestContextId)),
+                  Pair("anomaly", "DuplicateOrReplayedRequest"),
+                  Pair("request_type", "TriggerActuationRequest"),
+                  Pair("request_seq", "0"), Pair("request_last_seen", "none"),
+                  Pair("handler_max_seen_request_seq", "0"),
+                  Pair("handler_sent_count", "1")));
+  EXPECT_THAT(events[1].details,
+              UnorderedElementsAre(
+                  Pair("context_id", std::string(kTestContextId)),
+                  Pair("anomaly", "LastSeenAheadOfSent"),
+                  Pair("request_type", "TaskMetadataUpdated"),
+                  Pair("request_seq", "2"), Pair("request_last_seen", "1"),
+                  Pair("handler_max_seen_request_seq", "0"),
+                  Pair("handler_sent_count", "1")));
+  EXPECT_THAT(events[2].details,
+              UnorderedElementsAre(
+                  Pair("context_id", std::string(kTestContextId)),
+                  Pair("anomaly", "DuplicateOrReplayedRequest"),
+                  Pair("request_type", "TaskMetadataUpdated"),
+                  Pair("request_seq", "1"), Pair("request_last_seen", "0"),
+                  Pair("handler_max_seen_request_seq", "2"),
+                  Pair("handler_sent_count", "1")));
+  EXPECT_THAT(events[3].details,
+              UnorderedElementsAre(
+                  Pair("context_id", std::string(kTestContextId)),
+                  Pair("anomaly", "RequestGap"),
+                  Pair("request_type", "TaskMetadataUpdated"),
+                  Pair("request_seq", "5"), Pair("request_last_seen", "1"),
+                  Pair("handler_max_seen_request_seq", "3"),
+                  Pair("handler_sent_count", "2")));
+}
+
+TEST_F(GlicExperimentalTriggeringCoordinatorWithTabTest,
+       SequenceAnomaly_Int64MaxDoesNotOverflow) {
+  base::HistogramTester histogram_tester;
+  constexpr int64_t kMaxSeq = std::numeric_limits<int64_t>::max();
+
+  ExperimentalTriggeringRequest trigger =
+      CreateRequest(TriggerActuationRequest{.initial_prompt = "max"});
+  trigger.task_metadata = TaskMetadata{
+      .conversation_id = "conv_max",
+      .sender_sequence_number = kMaxSeq,
+      .last_seen_sequence_number = std::nullopt,
+  };
+  ASSERT_TRUE(SendRequest(trigger).has_value());
+  ExpectSequenceAnomalyCount(
+      histogram_tester,
+      GlicExperimentalTriggeringSequenceAnomaly::kMissingHistory, 1);
+  ExpectSequenceAnomalyTotalCount(histogram_tester, 1);
+
+  // Duplicate INT64_MAX must classify as kDuplicateOrReplayedRequest without
+  // signed integer overflow on +1.
+  ExperimentalTriggeringRequest dup_max = CreateRequest(TaskMetadataUpdated{});
+  dup_max.task_metadata = TaskMetadata{
+      .conversation_id = "conv_max",
+      .sender_sequence_number = kMaxSeq,
+      .last_seen_sequence_number = 0,
+  };
+  EXPECT_FALSE(SendRequest(dup_max).has_value());
+  ExpectSequenceAnomalyCount(
+      histogram_tester,
+      GlicExperimentalTriggeringSequenceAnomaly::kDuplicateOrReplayedRequest,
+      1);
+  ExpectSequenceAnomalyCount(
+      histogram_tester, GlicExperimentalTriggeringSequenceAnomaly::kRequestGap,
+      0);
+  ExpectSequenceAnomalyTotalCount(histogram_tester, 2);
 }
 
 }  // namespace

@@ -13,7 +13,6 @@
 #include "base/json/json_reader.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
@@ -104,6 +103,25 @@ class AutocompleteControllerTest : public testing::Test {
       omnibox::IntranetRedirectorBehavior behavior) {
     provider_client()->GetLocalState()->SetInteger(
         omnibox::kIntranetRedirectBehavior, static_cast<int>(behavior));
+  }
+
+  // Verifies `ShouldRunProvider()` allows exactly `expected` provider types
+  // for a typed input on `page_classification`.
+  void ExpectProvidersRun(
+      metrics::OmniboxEventProto::PageClassification page_classification,
+      const std::set<AutocompleteProvider::Type>& expected) {
+    controller_.input_ = AutocompleteInput(u"a", 1u, page_classification,
+                                           TestSchemeClassifier());
+    // The test controller does not create a recently closed tabs provider.
+    controller_.providers_.push_back(
+        base::MakeRefCounted<FakeAutocompleteProvider>(
+            AutocompleteProvider::Type::kRecentlyClosedTabs));
+    for (auto& provider : controller_.providers()) {
+      EXPECT_EQ(controller_.ShouldRunProvider(provider.get()),
+                expected.contains(provider->type()))
+          << "Provider Type: "
+          << AutocompleteProvider::TypeToString(provider->type());
+    }
   }
 
  protected:
@@ -362,7 +380,6 @@ TEST_F(AutocompleteControllerTest, UpdateShownInSessionAgenticUpdate) {
 }
 
 TEST_F(AutocompleteControllerTest, RemoveCompanyEntityImage) {
-  base::HistogramTester histogram_tester;
   std::vector<AutocompleteMatch> matches;
   // To ablate entity image the historical match must be the first and the
   // company entity can be in any other slot.
@@ -377,15 +394,12 @@ TEST_F(AutocompleteControllerTest, RemoveCompanyEntityImage) {
 
   MaybeRemoveCompanyEntityImages();
   ASSERT_TRUE(ImageURLAndImageDominantColorIsEmpty(/*index=*/2));
-  histogram_tester.ExpectBucketCount("Omnibox.CompanyEntityImageAblated", true,
-                                     1);
 }
 
 TEST_F(AutocompleteControllerTest, CompanyEntityImageNotRemoved) {
   // History match is not the first suggestion. Entity's image should not be
   // removed.
   {
-    base::HistogramTester histogram_tester;
     std::vector<AutocompleteMatch> matches;
     matches.push_back(CreateCompanyEntityMatch(
         /*website_uri=*/"https://www.wellsfargo.com/"));
@@ -399,14 +413,11 @@ TEST_F(AutocompleteControllerTest, CompanyEntityImageNotRemoved) {
     MaybeRemoveCompanyEntityImages();
     // The entity's image_url should remain as is.
     ASSERT_FALSE(ImageURLAndImageDominantColorIsEmpty(/*index=*/0));
-    histogram_tester.ExpectBucketCount("Omnibox.CompanyEntityImageAblated",
-                                       false, 1);
   }
 
   // History match is the first suggestion, but there isn't a matching company
   // entity.
   {
-    base::HistogramTester histogram_tester;
     std::vector<AutocompleteMatch> matches;
     matches.push_back(CreateHistoryURLMatch(
         /*destination_url=*/"https://www.wellsfargo.com/"));
@@ -419,12 +430,9 @@ TEST_F(AutocompleteControllerTest, CompanyEntityImageNotRemoved) {
     MaybeRemoveCompanyEntityImages();
     // The entity's image_url should remain as is.
     ASSERT_FALSE(ImageURLAndImageDominantColorIsEmpty(/*index=*/1));
-    histogram_tester.ExpectBucketCount("Omnibox.CompanyEntityImageAblated",
-                                       false, 1);
   }
   // There is a company entity, but no history match.
   {
-    base::HistogramTester histogram_tester;
     std::vector<AutocompleteMatch> matches;
     matches.push_back(CreateSearchMatch());
     matches.push_back(
@@ -436,8 +444,6 @@ TEST_F(AutocompleteControllerTest, CompanyEntityImageNotRemoved) {
     MaybeRemoveCompanyEntityImages();
     // The entity's image_url should remain as is.
     ASSERT_FALSE(ImageURLAndImageDominantColorIsEmpty(/*index=*/1));
-    histogram_tester.ExpectBucketCount("Omnibox.CompanyEntityImageAblated",
-                                       false, 1);
   }
 }
 
@@ -2855,52 +2861,53 @@ TEST_F(AutocompleteControllerTest,
 
 #if BUILDFLAG(IS_ANDROID)
 TEST_F(AutocompleteControllerTest, ShouldRunProvider_AndroidHubSearch) {
-  // Regular Hub search (ANDROID_HUB) should run all 4 providers.
-  std::set<AutocompleteProvider::Type> expected_provider_types = {
-      AutocompleteProvider::Type::kSearch, AutocompleteProvider::Type::kOpenTab,
-      AutocompleteProvider::Type::kBookmark,
-      AutocompleteProvider::Type::kHistoryQuick};
-
-  controller_.input_ =
-      AutocompleteInput(u"a", 1u, metrics::OmniboxEventProto::ANDROID_HUB,
-                        TestSchemeClassifier());
-  // Recently closed tabs are only supported by the Tab Search overlay.
-  controller_.providers_.push_back(
-      base::MakeRefCounted<FakeAutocompleteProvider>(
-          AutocompleteProvider::Type::kRecentlyClosedTabs));
-  for (auto& provider : controller_.providers()) {
-    EXPECT_EQ(controller_.ShouldRunProvider(provider.get()),
-              expected_provider_types.contains(provider->type()))
-        << "Provider Type: "
-        << AutocompleteProvider::TypeToString(provider->type());
-  }
+  // Hub search never runs the recently closed tabs provider, even when enabled.
+  base::test::ScopedFeatureList feature_list(
+      omnibox::kAndroidTabSearchRecentTabs);
+  ExpectProvidersRun(metrics::OmniboxEventProto::ANDROID_HUB,
+                     {AutocompleteProvider::Type::kSearch,
+                      AutocompleteProvider::Type::kOpenTab,
+                      AutocompleteProvider::Type::kBookmark,
+                      AutocompleteProvider::Type::kHistoryQuick});
 }
 
-TEST_F(AutocompleteControllerTest, ShouldRunProvider_AndroidTabSearchOverlay) {
-  // Tab Search Overlay allows search, open tabs, bookmarks, history, and
-  // recently closed tabs.
-  // Note: While AutocompleteController allows them to run, the individual
-  // providers (e.g. SearchProvider, BookmarkProvider) will filter themselves
-  // out in their Start() methods.
-  std::set<AutocompleteProvider::Type> expected_provider_types = {
-      AutocompleteProvider::Type::kSearch, AutocompleteProvider::Type::kOpenTab,
-      AutocompleteProvider::Type::kBookmark,
-      AutocompleteProvider::Type::kHistoryQuick,
-      AutocompleteProvider::Type::kRecentlyClosedTabs};
+// Note: While AutocompleteController allows the providers below to run, some
+// (e.g. SearchProvider, BookmarkProvider) filter themselves out in Start().
+TEST_F(AutocompleteControllerTest,
+       ShouldRunProvider_AndroidTabSearchOverlay_RecentTabsDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(omnibox::kAndroidTabSearchRecentTabs);
+  ExpectProvidersRun(metrics::OmniboxEventProto::ANDROID_TAB_SEARCH_OVERLAY,
+                     {AutocompleteProvider::Type::kSearch,
+                      AutocompleteProvider::Type::kOpenTab,
+                      AutocompleteProvider::Type::kBookmark,
+                      AutocompleteProvider::Type::kHistoryQuick});
+}
 
-  AutocompleteInput input(
-      u"a", 1u, metrics::OmniboxEventProto::ANDROID_TAB_SEARCH_OVERLAY,
-      TestSchemeClassifier());
-  controller_.input_ = input;
-  controller_.providers_.push_back(
-      base::MakeRefCounted<FakeAutocompleteProvider>(
-          AutocompleteProvider::Type::kRecentlyClosedTabs));
-  for (auto& provider : controller_.providers()) {
-    EXPECT_EQ(controller_.ShouldRunProvider(provider.get()),
-              expected_provider_types.contains(provider->type()))
-        << "Provider Type: "
-        << AutocompleteProvider::TypeToString(provider->type());
-  }
+TEST_F(AutocompleteControllerTest,
+       ShouldRunProvider_AndroidTabSearchOverlay_RecentTabsEnabled) {
+  // Recently closed tabs replace history suggestions.
+  base::test::ScopedFeatureList feature_list(
+      omnibox::kAndroidTabSearchRecentTabs);
+  ExpectProvidersRun(metrics::OmniboxEventProto::ANDROID_TAB_SEARCH_OVERLAY,
+                     {AutocompleteProvider::Type::kSearch,
+                      AutocompleteProvider::Type::kOpenTab,
+                      AutocompleteProvider::Type::kBookmark,
+                      AutocompleteProvider::Type::kRecentlyClosedTabs});
+}
+
+TEST_F(AutocompleteControllerTest,
+       ShouldRunProvider_AndroidTabSearchOverlay_RecentTabsEnabledIncognito) {
+  // Recently closed tabs are unavailable in incognito, so history remains.
+  base::test::ScopedFeatureList feature_list(
+      omnibox::kAndroidTabSearchRecentTabs);
+  EXPECT_CALL(*provider_client(), IsOffTheRecord())
+      .WillRepeatedly(testing::Return(true));
+  ExpectProvidersRun(metrics::OmniboxEventProto::ANDROID_TAB_SEARCH_OVERLAY,
+                     {AutocompleteProvider::Type::kSearch,
+                      AutocompleteProvider::Type::kOpenTab,
+                      AutocompleteProvider::Type::kBookmark,
+                      AutocompleteProvider::Type::kHistoryQuick});
 }
 #endif
 

@@ -5,6 +5,7 @@
 #include "third_party/blink/renderer/core/paint/box_fragment_painter.h"
 
 #include <algorithm>
+#include <optional>
 #include <vector>
 
 #include "base/test/scoped_feature_list.h"
@@ -23,7 +24,10 @@
 #include "third_party/blink/renderer/core/paint/paint_controller_paint_test.h"
 #include "third_party/blink/renderer/core/paint/paint_event.h"
 #include "third_party/blink/renderer/core/paint/timing/paint_timing.h"
+#include "third_party/blink/renderer/platform/graphics/compositor_element_id.h"
+#include "third_party/blink/renderer/platform/graphics/paint/drawing_display_item.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
+#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 
 using testing::ElementsAre;
 
@@ -52,6 +56,28 @@ class BoxFragmentPainterTest : public PaintControllerPaintTest {
   explicit BoxFragmentPainterTest(
       LocalFrameClient* local_frame_client = nullptr)
       : PaintControllerPaintTest(local_frame_client) {}
+
+ protected:
+  std::optional<cc::PaintColor> GetBackgroundPaintColor(const char* id) {
+    const DisplayItemClientId client_id = GetLayoutBoxByElementId(id)->Id();
+    for (const DisplayItem& item : ContentDisplayItems()) {
+      if (item.ClientId() != client_id) {
+        continue;
+      }
+      const PaintRecord& record = To<DrawingDisplayItem>(item).GetPaintRecord();
+      if (!record.empty()) {
+        return static_cast<const cc::PaintOpWithFlags&>(record.GetFirstOp())
+            .flags.getPaintColor();
+      }
+    }
+    return std::nullopt;
+  }
+
+  cc::DeferredPropertyKey GetBackgroundColorKey(const char* id) {
+    return {
+        CompositorElementIdFromDOMNodeId(GetElementById(id)->GetDomNodeId()),
+        cc::DeferredPropertyType::kBackgroundColor};
+  }
 };
 
 INSTANTIATE_PAINT_TEST_SUITE_P(BoxFragmentPainterTest);
@@ -672,6 +698,7 @@ TEST(BoxFragmentPainterAdLabelTest, AdLabelText) {
 
   // One type: no separator.
   EXPECT_EQ(BoxFragmentPainter::AdLabelText({Type::kPopup}), "popup");
+  EXPECT_EQ(BoxFragmentPainter::AdLabelText({Type::kPrestitial}), "prestitial");
   EXPECT_EQ(BoxFragmentPainter::AdLabelText({Type::kSticky}), "sticky");
   EXPECT_EQ(BoxFragmentPainter::AdLabelText({Type::kVideo}), "video");
 
@@ -680,16 +707,27 @@ TEST(BoxFragmentPainterAdLabelTest, AdLabelText) {
             "popup, sticky");
   EXPECT_EQ(BoxFragmentPainter::AdLabelText({Type::kSticky, Type::kVideo}),
             "sticky, video");
+  // A prestitial is always also a popup; the two words are adjacent.
+  EXPECT_EQ(BoxFragmentPainter::AdLabelText({Type::kPopup, Type::kPrestitial}),
+            "popup, prestitial");
 
   // Three types: two separators.
   EXPECT_EQ(BoxFragmentPainter::AdLabelText(
                 {Type::kPopup, Type::kSticky, Type::kVideo}),
             "popup, sticky, video");
 
+  // All types.
+  EXPECT_EQ(BoxFragmentPainter::AdLabelText(
+                {Type::kPopup, Type::kPrestitial, Type::kSticky, Type::kVideo}),
+            "popup, prestitial, sticky, video");
+
   // Word order follows `AdLabelType` order, not the order the types were
   // listed in.
   EXPECT_EQ(BoxFragmentPainter::AdLabelText({Type::kVideo, Type::kPopup}),
             "popup, video");
+  EXPECT_EQ(BoxFragmentPainter::AdLabelText(
+                {Type::kVideo, Type::kPrestitial, Type::kPopup}),
+            "popup, prestitial, video");
 }
 
 TEST_P(BoxFragmentPainterTest, PaintPopupBadgeForOverlayPopupAd) {
@@ -979,6 +1017,124 @@ TEST_P(BoxFragmentPainterTest, PaintCombinedBadgeForPopupVideoAd) {
   EXPECT_EQ(popup_video_label.height(), popup_label.height());
 }
 
+// A prestitial ad is a popup ad that appeared before the user interacted with
+// the page, so it gets the combined "popup, prestitial" label (see the
+// AdLabelText test), not a separate label.
+TEST_P(BoxFragmentPainterTest, PaintCombinedBadgeForPrestitialAd) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(features::kAdHighlightLabel);
+
+  GetDocument().GetPage()->GetSettings().SetHighlightAds(true);
+  // Stacked vertically so the two labels can be told apart by their y-position.
+  SetBodyInnerHTML(R"HTML(
+    <div id="popup_ad" style="width: 200px; height: 100px;"></div>
+    <div id="prestitial_ad" style="width: 200px; height: 100px;"></div>
+  )HTML");
+  SimulateFirstContentfulPaint(GetDocument());
+
+  Element* popup_ad = GetDocument().getElementById(AtomicString("popup_ad"));
+  Element* prestitial_ad =
+      GetDocument().getElementById(AtomicString("prestitial_ad"));
+  ASSERT_TRUE(popup_ad);
+  ASSERT_TRUE(prestitial_ad);
+  popup_ad->SetIsAdRelated(NoProvenance{});
+  popup_ad->SetIsOverlayPopupAd();
+  // What OverlayInterstitialAdDetector does for a prestitial: tag it as a
+  // popup ad first, then as a prestitial ad.
+  prestitial_ad->SetIsAdRelated(NoProvenance{});
+  prestitial_ad->SetIsOverlayPopupAd();
+  prestitial_ad->SetIsPrestitialAd();
+  ASSERT_TRUE(prestitial_ad->IsOverlayPopupAd());
+  ASSERT_TRUE(prestitial_ad->IsPrestitialAd());
+  ASSERT_FALSE(popup_ad->IsPrestitialAd());
+
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+
+  PaintRecordBuilder builder;
+  GetDocument().View()->PaintOutsideOfLifecycle(
+      builder.Context(), PaintFlag::kOmitCompositingInfo, CullRect::Infinite());
+  auto record = builder.EndRecording();
+
+  // Both ads get the red highlight and one label each.
+  EXPECT_TRUE(ContainsDrawRectWithColor(record, kRedOverlay));
+  EXPECT_EQ(CountDrawTextBlobOpsWithColor(record, kAdLabelTextColor), 2);
+
+  std::vector<SkRect> label_rects;
+  CollectDrawRectsWithColor(record, kAdLabelBackgroundColor, label_rects);
+  ASSERT_EQ(label_rects.size(), 2u);
+  std::ranges::sort(label_rects, {}, &SkRect::fTop);
+  const SkRect& popup_label = label_rects[0];
+  const SkRect& prestitial_label = label_rects[1];
+
+  // "popup, prestitial" has more text than "popup", so its box is wider; the
+  // single line of text keeps the height the same.
+  EXPECT_GT(prestitial_label.width(), popup_label.width());
+  EXPECT_EQ(prestitial_label.height(), popup_label.height());
+}
+
+TEST_P(BoxFragmentPainterTest, PrestitialBadgeAddedAfterAdHighlightIsPainted) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(features::kAdHighlightLabel);
+
+  GetDocument().GetPage()->GetSettings().SetHighlightAds(true);
+  SetBodyInnerHTML(R"HTML(
+    <div id="ad" style="width: 200px; height: 100px;"></div>
+  )HTML");
+  SimulateFirstContentfulPaint(GetDocument());
+
+  Element* ad = GetElementById("ad");
+  ASSERT_TRUE(ad);
+  ad->SetIsAdRelated(NoProvenance{});
+  ad->SetIsOverlayPopupAd();
+
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+
+  SkRect popup_label;
+  {
+    PaintRecordBuilder builder;
+    GetDocument().View()->PaintOutsideOfLifecycle(
+        builder.Context(), PaintFlag::kOmitCompositingInfo,
+        CullRect::Infinite());
+    auto record = builder.EndRecording();
+    EXPECT_TRUE(ContainsDrawRectWithColor(record, kRedOverlay));
+    EXPECT_EQ(CountDrawTextBlobOpsWithColor(record, kAdLabelTextColor), 1);
+
+    std::vector<SkRect> label_rects;
+    CollectDrawRectsWithColor(record, kAdLabelBackgroundColor, label_rects);
+    ASSERT_EQ(label_rects.size(), 1u);
+    popup_label = label_rects[0];
+  }
+
+  // Now flag the already-painted popup ad as a prestitial ad too. Since the
+  // highlight is already shown with the "popup" label, this must invalidate
+  // paint so the label is repainted as "popup, prestitial". Check the
+  // invalidation flag directly: PaintRecordBuilder below paints without a
+  // display item cache, so it would show the new label even without
+  // invalidation.
+  ad->SetIsPrestitialAd();
+  EXPECT_TRUE(ad->GetLayoutObject()->ShouldDoFullPaintInvalidation());
+  UpdateAllLifecyclePhasesForTest();
+
+  {
+    PaintRecordBuilder builder;
+    GetDocument().View()->PaintOutsideOfLifecycle(
+        builder.Context(), PaintFlag::kOmitCompositingInfo,
+        CullRect::Infinite());
+    auto record = builder.EndRecording();
+    // Still one label, but wider now that it has more text.
+    EXPECT_TRUE(ContainsDrawRectWithColor(record, kRedOverlay));
+    EXPECT_EQ(CountDrawTextBlobOpsWithColor(record, kAdLabelTextColor), 1);
+
+    std::vector<SkRect> label_rects;
+    CollectDrawRectsWithColor(record, kAdLabelBackgroundColor, label_rects);
+    ASSERT_EQ(label_rects.size(), 1u);
+    EXPECT_GT(label_rects[0].width(), popup_label.width());
+    EXPECT_EQ(label_rects[0].height(), popup_label.height());
+  }
+}
+
 // Unlike popup and video, there is no setter for stickiness: it is detected by
 // DisplayAdElementMonitor from scrolling. So this drives the real detection, as
 // DisplayAdElementMonitorTest.LargeStickyAdDetected does: a fixed-position ad
@@ -1041,6 +1197,98 @@ TEST_P(BoxFragmentPainterTest, StickyBadgeAddedWhenAdBecomesSticky) {
     EXPECT_TRUE(ContainsDrawRectWithColor(record, kAdLabelBackgroundColor));
     EXPECT_EQ(CountDrawTextBlobOpsWithColor(record, kAdLabelTextColor), 1);
   }
+}
+
+TEST_P(BoxFragmentPainterTest, SvgTextIgnoresFirstLineBoxDecoration) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { margin: 0; }
+      svg text::first-line {
+        font-size: 100px;
+        background: #ff0000;
+        box-shadow: 0 -80px 0 50px #ff0000;
+      }
+    </style>
+    <svg width="200" height="200">
+      <text id="svg-text" x="20" y="150">Text</text>
+    </svg>
+  )HTML");
+
+  for (const DisplayItem& item : ContentDisplayItems()) {
+    EXPECT_NE(item.GetType(), DisplayItem::kBoxDecorationBackground);
+  }
+}
+
+TEST_P(BoxFragmentPainterTest,
+       CompositedBgColorAnimationDoesNotPaintIntoFirstLine) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { margin: 0; }
+      @keyframes bg-anim {
+        from { background-color: #000000; }
+        to { background-color: #111111; }
+      }
+      #occluder {
+        width: 200px;
+        line-height: 2px;
+        animation: bg-anim 10s linear infinite;
+      }
+      #occluder::first-line {
+        font-size: 200px;
+        line-height: 2px;
+      }
+    </style>
+    <div id="occluder"><span style="display:inline-block;width:200px;height:2px;vertical-align:top"></span></div>
+  )HTML");
+
+  LayoutBlockFlow* occluder =
+      To<LayoutBlockFlow>(GetLayoutObjectByElementId("occluder"));
+  ASSERT_NE(occluder, nullptr);
+  InlineCursor cursor(*occluder);
+  cursor.MoveToFirstLine();
+  ASSERT_TRUE(cursor);
+  const DisplayItemClient* line_client =
+      cursor.Current().Item()->GetDisplayItemClient();
+  for (const DisplayItem& item : ContentDisplayItems()) {
+    if (item.ClientId() == line_client->Id() && item.GetId().fragment != 0u) {
+      EXPECT_NE(item.GetType(), DisplayItem::kBoxDecorationBackground);
+    }
+  }
+}
+
+TEST_P(BoxFragmentPainterTest, AnimatedBackgroundRecordsDeferredPaintColor) {
+  ScopedCompositeColorAnimationForTest enabled(true);
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      @keyframes fade_in {
+        from { background-color: transparent; }
+        to { background-color: blue; }
+      }
+      @keyframes from_black {
+        from { background-color: black; }
+        to { background-color: blue; }
+      }
+      div { width: 40px; height: 40px; }
+      #rect { animation: fade_in 10s steps(1, end); }
+      #inherited { background-color: inherit; position: relative; }
+      #rounded { border-radius: 6px; animation: from_black 10s steps(1, end); }
+    </style>
+    <div id="rect"><div id="inherited"></div></div>
+    <div id="rounded"></div>
+  )HTML");
+
+  // Transparent start frames (including inherited sources without a local
+  // animation) still record a keyed op so raster can update the color.
+  const cc::DeferredPropertyKey rect_key = GetBackgroundColorKey("rect");
+  EXPECT_EQ(GetBackgroundPaintColor("rect"),
+            cc::PaintColor(SkColors::kTransparent, rect_key));
+  EXPECT_EQ(GetBackgroundPaintColor("inherited"),
+            cc::PaintColor(SkColors::kTransparent, rect_key));
+
+  // Black matches default FillFlags(), checking FillRoundedRect sets the key.
+  const cc::DeferredPropertyKey rounded_key = GetBackgroundColorKey("rounded");
+  EXPECT_EQ(GetBackgroundPaintColor("rounded"),
+            cc::PaintColor(SkColors::kBlack, rounded_key));
 }
 
 }  // namespace blink

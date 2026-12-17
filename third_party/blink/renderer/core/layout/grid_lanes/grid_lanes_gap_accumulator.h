@@ -22,6 +22,7 @@ class GapGeometry;
 class GridLanesGapGeometry;
 class GridLanesRunningPositions;
 class GridLayoutTrackCollection;
+struct GridLanesOccupancyEvent;
 struct LogicalRect;
 
 // Placement-derived inputs used to build grid-lanes gap geometry.
@@ -43,7 +44,7 @@ struct GridLanesGapGeometryState {
 
 // Builds gap-decoration geometry and related state for grid-lanes.
 // Real cross gaps are stacking-axis gutters based on placement before item
-// self-alignment. Artificial cross gaps record final item occupancy and
+// self-alignment. Artificial cross gaps record final item boundaries and
 // positions one stacking gap before and after spanners.
 class CORE_EXPORT GridLanesGapAccumulator {
   STACK_ALLOCATED();
@@ -89,25 +90,27 @@ class CORE_EXPORT GridLanesGapAccumulator {
   LogicalRect FinalItemBounds(const GridLanesItemData& item,
                               const BoxFragmentBuilder& builder) const;
 
+  // Returns the clearance-expanded spans blocking the preceding main gap.
+  Vector<TrackOpeningCoordinates> SpannerBlockedIntervals(
+      const LaneItems& lane_items,
+      const GridLanesGapGeometryState& state,
+      const BoxFragmentBuilder& builder) const;
+
   // Builds ordered cross gaps for final item bounds and positions one stacking
-  // gap before and after spanners. Item-boundary types require available
-  // alignment space.
+  // gap before and after spanners. Redundant spanner offsets are filtered
+  // before creating cross gaps. Item-boundary types require available alignment
+  // space. Actual item entry/exit events are stored separately in `occupancy`.
   Vector<CrossGap> BuildArtificialCrossGaps(
       const LaneItems& lane_items,
       wtf_size_t compact_track_index,
+      const Vector<Vector<CrossGap>>& lane_gutters,
       const GridLanesGapGeometryState& state,
-      const BoxFragmentBuilder& builder);
+      const BoxFragmentBuilder& builder,
+      Vector<GridLanesOccupancyEvent>& occupancy);
 
-  // Keeps item and spanner boundaries only where at least one adjacent main
-  // gap needs them. Item boundaries covered by gutters or outside the content
-  // bounds become occupancy-only cross gaps.
-  void FilterArtificialCrossGaps(Vector<CrossGap>& boundaries,
-                                 wtf_size_t compact_track_index,
-                                 const Vector<Vector<CrossGap>>& lane_gutters,
-                                 LayoutUnit stacking_gap) const;
-
-  // Stores an ordered lane run and associates it with adjacent main gaps.
-  void AppendLaneCrossGaps(const Vector<CrossGap>& lane_cross_gaps,
+  // Merges ordered gutters and boundaries into geometry for adjacent main gaps.
+  void AppendLaneCrossGaps(const Vector<CrossGap>& gutters,
+                           const Vector<CrossGap>& boundaries,
                            wtf_size_t compact_track_index);
 
   // Records the item and adds its real cross gap when the lane traversal
@@ -121,20 +124,25 @@ class CORE_EXPORT GridLanesGapAccumulator {
 
   // Records every item in a dense-packing tree in placement-opening order,
   // after fill-reverse. Final aligned box edges may have a different order.
+  // A lane's first-placed item has a preceding gutter if it spans another
+  // track with an earlier item.
   // `contains_last_item_in_lane` is true for each subtree on the path to the
   // lane's final item.
   void RecordLaneItemTree(GridLanesItemData& item,
+                          const GridLanesDataVector& grid_lanes,
                           bool contains_last_item_in_lane,
                           wtf_size_t compact_track_index,
                           const GridLanesGapGeometryState& state,
                           LaneItems& lane_items,
                           Vector<CrossGap>& lane_cross_gaps);
 
-  // Records spanner-blocked ranges between two lanes. Entries that share
-  // placement data identify the same spanning item.
+  // Records spanner-blocked ranges between two lanes.
+  // Spanners in the current lane that also cover the previous lane block the
+  // main gap between them, with stacking-axis clearance on each side.
   void RecordMainGapSegmentStates(wtf_size_t main_gap_index,
-                                  const LaneItems& before_items,
-                                  const LaneItems& after_items);
+                                  const LaneItems& lane_items,
+                                  const GridLanesGapGeometryState& state,
+                                  const BoxFragmentBuilder& builder);
 
   // Flattens the lane graph and collects ordered placement gutters by lane.
   void CollectLaneEntries(const GridLanesDataVector& grid_lanes,
@@ -142,8 +150,8 @@ class CORE_EXPORT GridLanesGapAccumulator {
                           HeapVector<LaneItems>& lane_items,
                           Vector<Vector<CrossGap>>& lane_gutters);
 
-  // Builds real `CrossGap`s grouped by track in ascending track order, and
-  // records spanner-blocked ranges between neighboring lanes.
+  // Builds real and artificial `CrossGap`s grouped by track in ascending track
+  // order, and records spanner-blocked ranges between neighboring lanes.
   void BuildCrossGaps(const GridLanesDataVector& grid_lanes,
                       const GridLanesGapGeometryState& state,
                       const BoxFragmentBuilder& builder);

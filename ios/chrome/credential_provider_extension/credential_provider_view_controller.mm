@@ -6,6 +6,8 @@
 
 #import <Foundation/Foundation.h>
 
+#import <vector>
+
 #import "base/apple/foundation_util.h"
 #import "base/check.h"
 #import "base/command_line.h"
@@ -13,6 +15,7 @@
 #import "base/not_fatal_until.h"
 #import "base/notreached.h"
 #import "components/password_manager/core/common/browser_assisted_login_type.h"
+#import "components/trusted_vault/trusted_vault_key_and_version.h"
 #import "components/webauthn/core/browser/passkey_model_utils.h"
 #import "components/webauthn/ios/passkey_types.h"
 #import "ios/chrome/common/app_group/app_group_metrics.h"
@@ -303,10 +306,11 @@ enum class PasskeyCreationEligibility {
 - (void)prepareInterfaceForExtensionConfiguration {
   if (HasSavedPasskeys(self.credentialStore.credentials)) {
     __weak __typeof__(self) weakSelf = self;
-    auto completion =
-        ^(webauthn::SharedKeyList trustedVaultKeys, NSError* error) {
-          [weakSelf completeTrustedVaultKeyFetchForExtensionConfiguration];
-        };
+    auto completion = ^(
+        std::vector<trusted_vault::TrustedVaultKeyAndVersion> trustedVaultKeys,
+        NSError* error) {
+      [weakSelf completeTrustedVaultKeyFetchForExtensionConfiguration];
+    };
 
     // Trigger trusted vault keys fetch to know whether the user needs to
     // bootstrap (create/enter their GPM pin) to use passkeys on their device.
@@ -582,7 +586,8 @@ enum class PasskeyCreationEligibility {
       passkeyRequestDetails:(PasskeyRequestDetails*)passkeyRequestDetails {
   __weak __typeof(self) weakSelf = self;
   auto completion =
-      ^(webauthn::SharedKeyList trustedVaultKeys, NSError* error) {
+      ^(std::vector<trusted_vault::TrustedVaultKeyAndVersion> trustedVaultKeys,
+        NSError* error) {
         [weakSelf passkeyAssertionWithCredential:credential
                            passkeyRequestDetails:passkeyRequestDetails
                                 trustedVaultKeys:std::move(trustedVaultKeys)];
@@ -1072,8 +1077,6 @@ enum class PasskeyCreationEligibility {
 // Displays sheet with information that credential saving is disabled by the
 // enterprise policy.
 - (void)showSavingDisabledByEnterpriseAlert {
-  // TODO(crbug.com/362719658): Check whether it's possible to make the whole
-  // VC a half sheet.
   UIViewController* savingEnterpriseDisabledViewController =
       [self createPasskeyErrorAlertForErrorType:
                 ErrorType::kEnterpriseDisabledSavingCredentials];
@@ -1174,7 +1177,9 @@ enum class PasskeyCreationEligibility {
 // Attempts to create a passkey.
 - (void)createPasskeyWithDetails:(PasskeyRequestDetails*)passkeyRequestDetails
                             gaia:(NSString*)gaia
-                trustedVaultKeys:(webauthn::SharedKeyList)trustedVaultKeys {
+                trustedVaultKeys:
+                    (std::vector<trusted_vault::TrustedVaultKeyAndVersion>)
+                        trustedVaultKeys {
   if (trustedVaultKeys.empty()) {
     [self exitWithErrorCode:ASExtensionErrorCodeFailed];
     return;
@@ -1205,7 +1210,8 @@ enum class PasskeyCreationEligibility {
                             gaia:(NSString*)gaia {
   __weak __typeof(self) weakSelf = self;
   auto completion =
-      ^(webauthn::SharedKeyList trustedVaultKeys, NSError* error) {
+      ^(std::vector<trusted_vault::TrustedVaultKeyAndVersion> trustedVaultKeys,
+        NSError* error) {
         [weakSelf createPasskeyWithDetails:passkeyRequestDetails
                                       gaia:gaia
                           trustedVaultKeys:std::move(trustedVaultKeys)];
@@ -1223,7 +1229,9 @@ enum class PasskeyCreationEligibility {
 - (void)
     passkeyAssertionWithCredential:(id<Credential>)credential
              passkeyRequestDetails:(PasskeyRequestDetails*)passkeyRequestDetails
-                  trustedVaultKeys:(webauthn::SharedKeyList)trustedVaultKeys {
+                  trustedVaultKeys:
+                      (std::vector<trusted_vault::TrustedVaultKeyAndVersion>)
+                          trustedVaultKeys {
   if (trustedVaultKeys.empty()) {
     [self exitWithErrorCode:ASExtensionErrorCodeFailed];
     return;
@@ -1265,6 +1273,7 @@ enum class PasskeyCreationEligibility {
   [self.passkeyKeychainProviderBridge fetchTrustedVaultKeysForGaia:gaia
                                                         credential:credential
                                                            purpose:purpose
+                                                           allowUI:YES
                                                         completion:completion];
 }
 

@@ -6,6 +6,7 @@
 #import "base/strings/string_util.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
+#import "base/time/time.h"
 #import "components/autofill/core/common/autofill_prefs.h"
 #import "components/enterprise/browser/enterprise_switches.h"
 #import "components/enterprise/connectors/core/features.h"
@@ -23,16 +24,18 @@
 #import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
 #import "ios/chrome/browser/content_suggestions/public/content_suggestions_constants.h"
 #import "ios/chrome/browser/device_reauth/test/reauthentication_app_interface.h"
+#import "ios/chrome/browser/enterprise/data_protection/test/data_protection_app_interface.h"
+#import "ios/chrome/browser/history/ui_bundled/history_ui_constants.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_constants.h"
 #import "ios/chrome/browser/policy/model/cloud/user_policy_constants.h"
 #import "ios/chrome/browser/policy/model/policy_app_interface.h"
 #import "ios/chrome/browser/policy/model/policy_earl_grey_utils.h"
 #import "ios/chrome/browser/popup_menu/public/popup_menu_constants.h"
+#import "ios/chrome/browser/settings/password/public/passwords_table_view_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_settings_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/elements/elements_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/language/language_settings_ui_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_settings/password_settings_constants.h"
-#import "ios/chrome/browser/settings/ui_bundled/password/passwords_table_view_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/privacy/privacy_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_root_table_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_table_view_controller_constants.h"
@@ -56,10 +59,93 @@
 #import "ios/web/public/test/element_selector.h"
 #import "net/test/embedded_test_server/embedded_test_server.h"
 #import "ui/base/l10n/l10n_util.h"
+#import "url/gurl.h"
 
+using base::test::ios::kWaitForClearBrowsingDataTimeout;
 using policy_test_utils::SetPolicy;
 
 namespace {
+
+// Opens the History UI, verifies whether `kHistoryToolbarEditButtonIdentifier`
+// is enabled or disabled, and closes the History UI.
+void VerifyHistoryUIForAllowDeletingBrowserHistory(bool expected_enabled) {
+  [ChromeEarlGreyUI openToolsMenu];
+  [ChromeEarlGreyUI
+      tapToolsMenuButton:chrome_test_util::HistoryDestinationButton()];
+
+  id<GREYMatcher> edit_button_state_matcher =
+      expected_enabled
+          ? grey_allOf(grey_enabled(), grey_sufficientlyVisible(), nil)
+          : grey_allOf(grey_not(grey_enabled()), grey_sufficientlyVisible(),
+                       nil);
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                          kHistoryToolbarEditButtonIdentifier)]
+      assertWithMatcher:edit_button_state_matcher];
+
+  [[EarlGrey selectElementWithMatcher:
+                 grey_accessibilityID(
+                     kHistoryNavigationControllerDoneButtonIdentifier)]
+      performAction:grey_tap()];
+  [ChromeEarlGrey
+      waitForUIElementToDisappearWithMatcher:grey_accessibilityID(
+                                                 kHistoryTableViewIdentifier)];
+}
+
+// Opens Quick Delete (Clear Browsing Data), navigates to the Browsing Data
+// selection page, verifies whether the Browsing History row is enabled and
+// selected or disabled and unselected, and dismisses Quick Delete without
+// deleting the seeded history entries.
+void VerifyQuickDeleteForAllowDeletingBrowserHistory(bool expected_enabled) {
+  [ChromeEarlGreyUI openToolsMenu];
+  [ChromeEarlGreyUI
+      tapToolsMenuAction:chrome_test_util::ButtonWithAccessibilityLabel(
+                             l10n_util::GetNSString(
+                                 IDS_IOS_TOOLS_MENU_CLEAR_BROWSING_DATA))];
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      chrome_test_util::ClearBrowsingDataView()];
+  [ChromeEarlGrey
+      waitForUIElementToDisappearWithMatcher:
+          grey_text(l10n_util::GetNSString(IDS_CLEAR_BROWSING_DATA_CALCULATING))
+                                     timeout:kWaitForClearBrowsingDataTimeout];
+
+  [[EarlGrey
+      selectElementWithMatcher:chrome_test_util::BrowsingDataButtonMatcher()]
+      performAction:grey_tap()];
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:
+          chrome_test_util::NavigationBarTitleWithAccessibilityLabelId(
+              IDS_IOS_DELETE_BROWSING_DATA_TITLE)];
+
+  NSString* expected_counter_subtitle = l10n_util::GetNSStringF(
+      IDS_DEL_BROWSING_HISTORY_COUNTER_SINGLE_DOMAIN_TEXT, u"example.com");
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:
+          grey_allOf(
+              grey_ancestor(chrome_test_util::ClearBrowsingHistoryButton()),
+              chrome_test_util::ContainsPartialText(expected_counter_subtitle),
+              nil)];
+  id<GREYMatcher> history_row_state_matcher =
+      expected_enabled
+          ? grey_allOf(grey_enabled(),
+                       grey_accessibilityTrait(UIAccessibilityTraitSelected),
+                       grey_sufficientlyVisible(), nil)
+          : grey_allOf(
+                grey_accessibilityTrait(UIAccessibilityTraitNotEnabled),
+                grey_not(grey_accessibilityTrait(UIAccessibilityTraitSelected)),
+                grey_sufficientlyVisible(), nil);
+  [[EarlGrey
+      selectElementWithMatcher:chrome_test_util::ClearBrowsingHistoryButton()]
+      assertWithMatcher:history_row_state_matcher];
+
+  [[EarlGrey
+      selectElementWithMatcher:chrome_test_util::NavigationBarCancelButton()]
+      performAction:grey_tap()];
+  [ChromeEarlGreyUI tapClearBrowsingDataMenuButton:
+                        chrome_test_util::ButtonWithAccessibilityLabelId(
+                            IDS_IOS_DELETE_BROWSING_DATA_CANCEL)];
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:
+                      chrome_test_util::ClearBrowsingDataView()];
+}
 
 // Verifies that a bool type policy sets the pref properly.
 void VerifyBoolPolicy(const std::string& policy_key,
@@ -149,6 +235,10 @@ const char kTestPagePath[] = "/pony.html";
 // The text on the pony page.
 const char kTestPageText[] = "pony";
 
+// Timeout for the initial page load away from the native New Tab Page, allowing
+// WebKit helper processes to launch when exceeding `kWaitForUIElementTimeout`.
+constexpr base::TimeDelta kInitialPageLoadTimeout = base::Seconds(20);
+
 }  // namespace
 
 // Test case to verify that enterprise policies are set and respected.
@@ -161,6 +251,7 @@ const char kTestPageText[] = "pony";
 }
 
 - (void)tearDownHelper {
+  [ChromeEarlGrey clearUserPrefWithName:prefs::kWebInspectorEnabled];
   if (_settingsOpened) {
     [ChromeEarlGrey dismissSettings];
     [ChromeEarlGreyUI waitForAppToIdle];
@@ -179,6 +270,47 @@ const char kTestPageText[] = "pony";
   [ChromeEarlGreyUI
       tapSettingsMenuButton:grey_accessibilityID(
                                 kSettingsAutofillAndPasswordsCellId)];
+}
+
+// Opens "Bandwidth" settings and verifies that the "Preload webpages" row is
+// managed, displays `expectedStatusID`, and presents the enterprise popover.
+- (void)verifyNetworkPredictionManagedSettingsUIWithStatusID:
+    (int)expectedStatusID {
+  [self openSettingsMenu];
+  [ChromeEarlGreyUI
+      tapSettingsMenuButton:grey_accessibilityID(kSettingsBandwidthCellId)];
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                          kSettingsManagedPreloadCellId)]
+      assertWithMatcher:grey_accessibilityValue(
+                            l10n_util::GetNSString(expectedStatusID))];
+  VerifyManagedSettingItem(kSettingsManagedPreloadCellId,
+                           kBandwidthSettingsTableViewId);
+}
+
+// Turns the user's Web Inspector setting on, sets DeveloperToolsAvailability to
+// `developerToolsAvailability` and loads chrome://policy filtered to that
+// policy. Then opens Settings > Content Settings and waits for the Web
+// Inspector row to show `webInspectorStatus` (`IDS_IOS_SETTING_ON` or
+// `IDS_IOS_SETTING_OFF`).
+- (void)setDeveloperToolsAvailability:(int)developerToolsAvailability
+         andWaitForWebInspectorStatus:(int)webInspectorStatus {
+  [ChromeEarlGrey setBoolValue:YES forUserPref:prefs::kWebInspectorEnabled];
+  SetPolicy(developerToolsAvailability,
+            policy::key::kDeveloperToolsAvailability);
+  [ChromeEarlGrey loadURL:GURL(kChromeUIPolicyURL)
+                              .Resolve("?filter=DeveloperToolsAvailability")];
+  [ChromeEarlGrey waitForWebStateContainingText:l10n_util::GetStringUTF8(
+                                                    IDS_POLICY_HEADER_NAME)];
+
+  [self openSettingsMenu];
+  [ChromeEarlGreyUI
+      tapSettingsMenuButton:chrome_test_util::ContentSettingsButton()];
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:
+          grey_allOf(grey_accessibilityID(kSettingsWebInspectorCellId),
+                     grey_accessibilityValue(
+                         l10n_util::GetNSString(webInspectorStatus)),
+                     nil)];
 }
 
 - (AppLaunchConfiguration)appConfigurationForTestCase {
@@ -355,6 +487,103 @@ const char kTestPageText[] = "pony";
   [ChromeEarlGrey waitForWebStateContainingText:kTestPageText];
   GREYAssertEqual([ChromeEarlGrey browsingHistoryEntryCount], 1,
                   @"History had an unexpected entry count");
+}
+
+// Tests for the AllowDeletingBrowserHistory policy across unset, false, and
+// true states on History UI (including dynamically exiting active Edit mode)
+// and Quick Delete (Clear Browsing Data).
+- (void)testAllowDeletingBrowserHistory {
+  GREYAssertTrue(self.testServer->Start(), @"Test server failed to start.");
+
+  // Set history to a clean state and verify it is clean.
+  if (![ChromeTestCase forceRestartAndWipe]) {
+    [ChromeEarlGrey clearBrowsingHistory];
+  }
+
+  [ChromeEarlGrey resetBrowsingDataPrefs];
+  GREYAssertEqual([ChromeEarlGrey browsingHistoryEntryCount], 0,
+                  @"History was unexpectedly non-empty");
+
+  // Perform a navigation and seed a domain visit so History UI and Quick Delete
+  // (`HistoryCounter` unique domains) both display non-empty browsing history.
+  [ChromeEarlGrey loadURL:self.testServer->GetURL(kTestPagePath)];
+  [ChromeEarlGrey waitForWebStateContainingText:kTestPageText];
+  [ChromeEarlGrey addHistoryServiceTypedURL:GURL("https://example.com/")];
+  GREYAssertEqual([ChromeEarlGrey browsingHistoryEntryCount], 2,
+                  @"History had an unexpected entry count");
+
+  // Unset state (default allows deleting browser history).
+  [PolicyAppInterface clearPolicies];
+  GREYAssertTrue(base::test::ios::WaitUntilConditionOrTimeout(
+                     base::test::ios::kWaitForUIElementTimeout,
+                     ^{
+                       return [ChromeEarlGrey
+                           userBooleanPref:prefs::kAllowDeletingBrowserHistory];
+                     }),
+                 @"Unexpected default value for AllowDeletingBrowserHistory");
+  VerifyQuickDeleteForAllowDeletingBrowserHistory(/*expected_enabled=*/true);
+
+  // Verify History UI in unset state, enter active Edit mode, then dynamically
+  // set AllowDeletingBrowserHistory to false and verify History UI exits active
+  // Edit mode and disables the Edit button.
+  [ChromeEarlGreyUI openToolsMenu];
+  [ChromeEarlGreyUI
+      tapToolsMenuButton:chrome_test_util::HistoryDestinationButton()];
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                          kHistoryToolbarEditButtonIdentifier)]
+      assertWithMatcher:grey_allOf(grey_enabled(), grey_sufficientlyVisible(),
+                                   nil)];
+
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                          kHistoryToolbarEditButtonIdentifier)]
+      performAction:grey_tap()];
+  [[EarlGrey
+      selectElementWithMatcher:grey_accessibilityID(
+                                   kHistoryToolbarDeleteButtonIdentifier)]
+      assertWithMatcher:grey_sufficientlyVisible()];
+
+  SetPolicy(false, policy::key::kAllowDeletingBrowserHistory);
+  GREYAssertTrue(
+      base::test::ios::WaitUntilConditionOrTimeout(
+          base::test::ios::kWaitForUIElementTimeout,
+          ^{
+            return ![ChromeEarlGrey
+                userBooleanPref:prefs::kAllowDeletingBrowserHistory];
+          }),
+      @"AllowDeletingBrowserHistory preference was unexpectedly true");
+  [[EarlGrey
+      selectElementWithMatcher:grey_accessibilityID(
+                                   kHistoryToolbarDeleteButtonIdentifier)]
+      assertWithMatcher:grey_nil()];
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                          kHistoryToolbarEditButtonIdentifier)]
+      assertWithMatcher:grey_allOf(grey_not(grey_enabled()),
+                                   grey_sufficientlyVisible(), nil)];
+
+  [[EarlGrey selectElementWithMatcher:
+                 grey_accessibilityID(
+                     kHistoryNavigationControllerDoneButtonIdentifier)]
+      performAction:grey_tap()];
+  [ChromeEarlGrey
+      waitForUIElementToDisappearWithMatcher:grey_accessibilityID(
+                                                 kHistoryTableViewIdentifier)];
+
+  // False (disabled) state across History UI and Quick Delete.
+  VerifyHistoryUIForAllowDeletingBrowserHistory(/*expected_enabled=*/false);
+  VerifyQuickDeleteForAllowDeletingBrowserHistory(/*expected_enabled=*/false);
+
+  // True (enabled) state across History UI and Quick Delete.
+  SetPolicy(true, policy::key::kAllowDeletingBrowserHistory);
+  GREYAssertTrue(
+      base::test::ios::WaitUntilConditionOrTimeout(
+          base::test::ios::kWaitForUIElementTimeout,
+          ^{
+            return [ChromeEarlGrey
+                userBooleanPref:prefs::kAllowDeletingBrowserHistory];
+          }),
+      @"AllowDeletingBrowserHistory preference was unexpectedly false");
+  VerifyHistoryUIForAllowDeletingBrowserHistory(/*expected_enabled=*/true);
+  VerifyQuickDeleteForAllowDeletingBrowserHistory(/*expected_enabled=*/true);
 }
 
 // Tests for the SearchSuggestEnabled policy.
@@ -949,6 +1178,177 @@ const char kTestPageText[] = "pony";
   print = [[app staticTexts] matchingIdentifier:@"Print"];
   GREYAssertTrue(print.count == 0,
                  @"'Print' option should not have been on the share menu");
+}
+
+// Tests that Full Page screenshot PDF generation is allowed when the
+// `DisableScreenshots` enterprise policy is unset.
+- (void)testDisableScreenshotsUnset {
+  GREYAssertTrue(self.testServer->Start(), @"Test server failed to start.");
+
+  [ChromeEarlGrey loadURL:self.testServer->GetURL(kTestPagePath)
+              withTimeout:kInitialPageLoadTimeout];
+  [ChromeEarlGrey waitForWebStateContainingText:kTestPageText];
+  GREYAssertTrue(
+      [DataProtectionAppInterface canGenerateFullPageScreenshotPDF],
+      @"Full Page screenshot PDF should be generated when policy is unset.");
+}
+
+// Tests that Full Page screenshot PDF generation is blocked in both regular and
+// Incognito tabs when the `DisableScreenshots` enterprise policy is set to
+// `true`.
+- (void)testDisableScreenshotsEnabled {
+  GREYAssertTrue(self.testServer->Start(), @"Test server failed to start.");
+
+  SetPolicy(true, policy::key::kDisableScreenshots);
+
+  [ChromeEarlGrey loadURL:self.testServer->GetURL(kTestPagePath)
+              withTimeout:kInitialPageLoadTimeout];
+  [ChromeEarlGrey waitForWebStateContainingText:kTestPageText];
+  GREYAssertFalse(
+      [DataProtectionAppInterface canGenerateFullPageScreenshotPDF],
+      @"Full Page screenshot PDF should be blocked when DisableScreenshots is "
+      @"true.");
+
+  [ChromeEarlGrey openNewIncognitoTab];
+  [ChromeEarlGrey loadURL:self.testServer->GetURL(kTestPagePath)
+              withTimeout:kInitialPageLoadTimeout];
+  [ChromeEarlGrey waitForWebStateContainingText:kTestPageText];
+  GREYAssertFalse(
+      [DataProtectionAppInterface canGenerateFullPageScreenshotPDF],
+      @"Full Page screenshot PDF should be blocked in Incognito when "
+      @"DisableScreenshots is true.");
+}
+
+// Tests that Full Page screenshot PDF generation is allowed when the
+// `DisableScreenshots` enterprise policy is set to `false`.
+- (void)testDisableScreenshotsDisabled {
+  GREYAssertTrue(self.testServer->Start(), @"Test server failed to start.");
+
+  SetPolicy(false, policy::key::kDisableScreenshots);
+
+  [ChromeEarlGrey loadURL:self.testServer->GetURL(kTestPagePath)
+              withTimeout:kInitialPageLoadTimeout];
+  [ChromeEarlGrey waitForWebStateContainingText:kTestPageText];
+  GREYAssertTrue(
+      [DataProtectionAppInterface canGenerateFullPageScreenshotPDF],
+      @"Full Page screenshot PDF should be generated when DisableScreenshots "
+      @"is false.");
+}
+
+// Tests that the dinosaur game is playable on `chrome://dino/` when the
+// `AllowDinosaurEasterEgg` enterprise policy is set to `true`.
+- (void)testAllowDinosaurEasterEggEnabled {
+  SetPolicy(true, policy::key::kAllowDinosaurEasterEgg);
+  [ChromeEarlGrey loadURL:GURL(kChromeDinoGameURL)
+              withTimeout:kInitialPageLoadTimeout];
+  ElementSelector* containerSelector =
+      [ElementSelector selectorWithCSSSelector:".runner-container"];
+  [ChromeEarlGrey waitForWebStateContainingElement:containerSelector];
+  [ChromeEarlGrey
+      waitForWebStateContainingElement:
+          [ElementSelector selectorWithCSSSelector:".runner-canvas"]];
+  [ChromeEarlGrey waitForWebStateNotContainingElement:
+                      [ElementSelector selectorWithCSSSelector:".snackbar"]];
+  [ChromeEarlGrey
+      waitForWebStateNotContainingText:l10n_util::GetStringUTF8(
+                                           IDS_ERRORPAGE_FUN_DISABLED)];
+
+  // Tapping the runner container starts the game.
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::WebViewMatcher()]
+      performAction:chrome_test_util::TapWebElementUnverified(
+                        containerSelector)];
+  [ChromeEarlGrey waitForWebStateContainingElement:
+                      [ElementSelector selectorWithCSSSelector:".controller"]];
+}
+
+// Tests that `chrome://dino/` shows the disabled page instead of the dinosaur
+// game when the `AllowDinosaurEasterEgg` enterprise policy is set to `false`.
+- (void)testAllowDinosaurEasterEggDisabled {
+  SetPolicy(false, policy::key::kAllowDinosaurEasterEgg);
+  [ChromeEarlGrey loadURL:GURL(kChromeDinoGameURL)];
+  [ChromeEarlGrey
+      waitForWebStateContainingText:l10n_util::GetStringUTF8(
+                                        IDS_ERRORPAGE_FUN_DISABLED)];
+  [ChromeEarlGrey
+      waitForWebStateNotContainingElement:
+          [ElementSelector selectorWithCSSSelector:".runner-canvas"]];
+  // The page creates the snackbar and registers its keydown listener together.
+  [ChromeEarlGrey waitForWebStateContainingElement:
+                      [ElementSelector selectorWithCSSSelector:".snackbar"]];
+
+  // A Space keydown on the disabled page shows the disabled message and icon.
+  // The event is dispatched from JavaScript because a simulated hardware key
+  // press does not reach this page on physical devices.
+  [ChromeEarlGrey
+      evaluateJavaScriptForSideEffect:
+          @"document.dispatchEvent(new KeyboardEvent('keydown', {key: ' ', "
+          @"code: 'Space', keyCode: 32, which: 32, bubbles: true, "
+          @"cancelable: true}));"];
+  [ChromeEarlGrey
+      waitForWebStateContainingElement:
+          [ElementSelector selectorWithCSSSelector:".snackbar.snackbar-show"]];
+  [ChromeEarlGrey
+      waitForWebStateContainingElement:
+          [ElementSelector selectorWithCSSSelector:".icon.icon-disabled"]];
+}
+
+// Tests that setting `NetworkPredictionOptions` to `0`
+// (`NetworkPredictionAlways`) locks the "Preload webpages" row to "Always" in
+// "Bandwidth" settings.
+- (void)testNetworkPredictionOptionsAlways {
+  SetPolicy(0, policy::key::kNetworkPredictionOptions);
+  [self verifyNetworkPredictionManagedSettingsUIWithStatusID:
+            IDS_IOS_OPTIONS_DATA_USAGE_ALWAYS];
+}
+
+// Tests that setting `NetworkPredictionOptions` to `1`
+// (`NetworkPredictionWifiOnly`) locks the "Preload webpages" row to
+// "Only on Wi-Fi" in "Bandwidth" settings.
+- (void)testNetworkPredictionOptionsWifiOnly {
+  SetPolicy(1, policy::key::kNetworkPredictionOptions);
+  [self verifyNetworkPredictionManagedSettingsUIWithStatusID:
+            IDS_IOS_OPTIONS_DATA_USAGE_ONLY_WIFI];
+}
+
+// Tests that setting `NetworkPredictionOptions` to `2`
+// (`NetworkPredictionNever`) locks the "Preload webpages" row to "Never" in
+// "Bandwidth" settings.
+- (void)testNetworkPredictionOptionsNever {
+  SetPolicy(2, policy::key::kNetworkPredictionOptions);
+  [self verifyNetworkPredictionManagedSettingsUIWithStatusID:
+            IDS_IOS_OPTIONS_DATA_USAGE_NEVER];
+}
+
+// Tests that DeveloperToolsAvailability = 1 (Allowed) keeps the user's Web
+// Inspector setting, shown as On in Content Settings, and lets the user toggle
+// it in Web Inspector settings.
+- (void)testDeveloperToolsAvailabilityAllowed {
+  [self setDeveloperToolsAvailability:1
+         andWaitForWebInspectorStatus:IDS_IOS_SETTING_ON];
+
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                          kSettingsWebInspectorCellId)]
+      performAction:grey_tap()];
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::TableViewSwitchCell(
+                                          kSettingsWebInspectorSwitchCellId,
+                                          /*is_toggled_on=*/YES)]
+      performAction:chrome_test_util::TurnTableViewSwitchOn(NO)];
+  GREYAssertFalse([ChromeEarlGrey userBooleanPref:prefs::kWebInspectorEnabled],
+                  @"kWebInspectorEnabled should be NO after toggling switch.");
+}
+
+// Tests that DeveloperToolsAvailability = 2 (Disallowed) forces Web Inspector
+// off, shown as Off in Content Settings, even when the user turned it on, and
+// shows the managed setting UI in Web Inspector settings.
+- (void)testDeveloperToolsAvailabilityDisallowed {
+  [self setDeveloperToolsAvailability:2
+         andWaitForWebInspectorStatus:IDS_IOS_SETTING_OFF];
+
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                          kSettingsWebInspectorCellId)]
+      performAction:grey_tap()];
+  VerifyManagedSettingItem(kSettingsWebInspectorManagedCellId,
+                           kWebInspectorSettingsTableViewId);
 }
 
 @end

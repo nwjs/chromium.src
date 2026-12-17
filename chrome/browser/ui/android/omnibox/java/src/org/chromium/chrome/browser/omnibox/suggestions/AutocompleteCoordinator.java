@@ -48,10 +48,10 @@ import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.share.ShareDelegate;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
-import org.chromium.components.omnibox.AutocompleteInput;
 import org.chromium.components.omnibox.AutocompleteMatch;
 import org.chromium.components.omnibox.AutocompleteStopReason;
 import org.chromium.components.omnibox.OmniboxFeatures;
+import org.chromium.omnibox.mojom.NavigationPredictor;
 import org.chromium.ui.AsyncViewProvider;
 import org.chromium.ui.AsyncViewStub;
 import org.chromium.ui.ViewProvider;
@@ -401,15 +401,6 @@ public class AutocompleteCoordinator implements OmniboxSuggestionsVisualState {
     }
 
     /**
-     * Serve Java-cached ZPS before session can be started with Autocomplete support.
-     *
-     * @param input The input to serve ZPS for.
-     */
-    public void serveCachedZeroSuggest(AutocompleteInput input) {
-        mMediator.serveCachedZeroSuggest(input);
-    }
-
-    /**
      * Setup the animation for showing the suggestions list. If the animation exists and can be
      * synchronized, it is returned in an unstarted state; otherwise null is returned.
      */
@@ -445,19 +436,24 @@ public class AutocompleteCoordinator implements OmniboxSuggestionsVisualState {
      * position of the list.
      *
      * @param index The index of the suggestion to fetch.
-     * @return The suggestion at the given index.
+     * @return The suggestion at the given index, or {@code null} if unavailable or out of bounds.
      */
-    public @Nullable AutocompleteMatch getSuggestionAt(int index) {
-        return mMediator.getSuggestionAt(index);
+    public @Nullable AutocompleteMatch getSuggestionAtForTest(int index) {
+        return mMediator.getSuggestionAtForTest(index);
     }
 
-    /** Triggers a prefetch for the default (first) autocomplete suggestion, if available. */
-    public void prefetchDefaultMatch(long eventTime) {
-        if (getSuggestionCount() > 0) {
-            AutocompleteMatch suggestion = getSuggestionAt(0);
-            if (suggestion != null) {
-                mMediator.onSuggestionTouchDown(suggestion, 0, eventTime);
-            }
+    /**
+     * Triggers a prefetch for the default (first) autocomplete suggestion, if available.
+     *
+     * @param eventTime Uptime of the triggering input event in milliseconds.
+     * @param navigationPredictor The user interaction that triggered this signal.
+     */
+    public void prefetchDefaultMatch(
+            long eventTime, @NavigationPredictor.EnumType int navigationPredictor) {
+        AutocompleteMatch suggestion = mMediator.getDefaultMatch();
+        if (suggestion != null) {
+            mMediator.onNavigationLikely(
+                    suggestion, /* matchIndex= */ 0, eventTime, navigationPredictor);
         }
     }
 
@@ -725,6 +721,14 @@ public class AutocompleteCoordinator implements OmniboxSuggestionsVisualState {
      */
     public ModelList getSuggestionModelListForTest() {
         return mMediator.getSuggestionModelListForTest();
+    }
+
+    /**
+     * @return The URL bar text (including inline autocompletion) at the time the currently shown
+     *     suggestions were received, or null if no suggestions have been received this session.
+     */
+    public @Nullable String getUrlTextAfterSuggestionsReceivedForTesting() {
+        return mMediator.getUrlTextAfterSuggestionsReceivedForTesting();
     }
 
     public @Nullable ModalDialogManager getModalDialogManagerForTest() {

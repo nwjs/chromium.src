@@ -77,8 +77,8 @@ class PasswordAutofillManager : public autofill::AutofillSuggestionDelegate,
   std::optional<autofill::Suggestion> GetWebauthnInlineQrCodeSuggestion()
       const override;
   void OnWebauthnInlineQrCodeSuggestionShown() override;
-  std::optional<autofill::Suggestion> GetTrustedVaultUnlockSuggestion()
-      const override;
+  std::optional<autofill::Suggestion> GetTrustedVaultUnlockSuggestion(
+      const autofill::FieldGlobalId& field_id) const override;
 
   // AutofillSuggestionDelegate implementation.
   void OnSuggestionsShown(base::span<const autofill::Suggestion> suggestions,
@@ -97,7 +97,6 @@ class PasswordAutofillManager : public autofill::AutofillSuggestionDelegate,
   void ClearPreviewedForm() override;
   autofill::FillingProduct GetMainFillingProduct() const override;
   void OnTabSelected(autofill::TabbedPaneTabType tab_type) override;
-  bool IsSearching() const override;
   autofill::FieldGlobalId GetQueriedFieldId() const override;
 
   // PasswordAutofillManager ignores the `form_id` and `field_id` in
@@ -225,12 +224,14 @@ class PasswordAutofillManager : public autofill::AutofillSuggestionDelegate,
       PasswordManagerClient::ReauthSucceeded reauth_succeeded);
 
   // Called when the biometric reauth that guards password filling completes.
-  // Runs `fill_suggestion_callback` if reauth  was successful
+  // Runs `fill_suggestion_callback` if reauth succeeded and the originating
+  // frame can still show Autofill UI (`CanShowAutofillUi()`).
   void OnBiometricReauthCompleted(base::OnceClosure fill_suggestion_callback,
                                   bool auth_succeded);
 
   // Fills the password credential suggestion by running
-  // `fill_suggestion_callback`. Triggers authentication if needed.
+  // `fill_suggestion_callback` if the originating frame can still show Autofill
+  // UI (`CanShowAutofillUi()`). Triggers authentication if needed.
   void OnPasswordCredentialSuggestionAccepted(
       base::OnceClosure fill_suggestion_callback);
 

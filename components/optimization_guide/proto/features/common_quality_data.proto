@@ -1516,13 +1516,7 @@ message AnySite {
 message RuleMetadata {
   // The set of resources that the agent may access when visiting/actuating
   // according to this rule. May be empty if no resources are accessible.
-  // NOTE: This field will be deprecated in favor of `accessible_resource` once
-  // Chrome fully supports the new field.
   repeated AgentResource accessible_resources = 1;
-
-  // The resource that the agent may access when visiting/actuating according to
-  // this rule. May be unset if no resource is accessible.
-  AgentResource accessible_resource = 3 [features = { field_presence: EXPLICIT }];
 
 
   // How the agent may interact with the page.
@@ -1629,6 +1623,8 @@ message RuleMetadata {
     // Allows executing JavaScript code in a document.
     CAPABILITY_EXECUTE_JS = 30;
   }
+
+  reserved 3;
 }
 
 // Next ID: 2
@@ -2514,7 +2510,7 @@ enum AnnotatedPageContentMode {
 // When adding new types, please also update AIPageContentAttributeType in
 // third_party/blink/public/mojom/content_extraction/ai_page_content.mojom.
 // See crrev.com/c/6072788 for an example.
-// Next ID: 31
+// Next ID: 32
 enum ContentAttributeType {
   // Unknown is not a valid attribute type and should never be used by the
   // client. You can consider discarding ContentNodes with this attribute type.
@@ -2569,6 +2565,9 @@ enum ContentAttributeType {
 
   // MathML formulas.
   CONTENT_ATTRIBUTE_MATH = 30;
+
+  // Labels, captions, and legends (e.g. <legend>, <caption>, <label>).
+  CONTENT_ATTRIBUTE_LABEL = 31;
 
   reserved 12, 13, 14, 15, 16, 17, 18, 19;
 }

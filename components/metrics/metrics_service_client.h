@@ -25,16 +25,8 @@ namespace ukm {
 class UkmService;
 }
 
-namespace regional_capabilities {
-class CountryIdHolder;
-}
-
 namespace metrics::dwa {
 class DwaService;
-}
-
-namespace metrics::private_metrics {
-class PumaService;
 }
 
 namespace network_time {
@@ -81,9 +73,6 @@ class MetricsServiceClient {
   // Returns the DwaService instance that this client is associated with.
   virtual metrics::dwa::DwaService* GetDwaService();
 
-  // Returns the PumaService instance that this client is associated with.
-  virtual metrics::private_metrics::PumaService* GetPumaService();
-
   // Returns the StructuredMetricsService instance that this client is
   // associated with.
   virtual structured::StructuredMetricsService* GetStructuredMetricsService();
@@ -121,9 +110,9 @@ class MetricsServiceClient {
   virtual std::string GetVersionString() = 0;
 
   // Called by the metrics service when a new environment has been recorded.
-  // Takes the serialized environment as a parameter. The contents of
-  // |serialized_environment| are consumed by the call, but the caller maintains
-  // ownership.
+  // Takes the serialized environment as a parameter, with UMA client and
+  // session identifiers stripped. The contents of |serialized_environment| are
+  // consumed by the call, but the caller maintains ownership.
   virtual void OnEnvironmentUpdate(std::string* serialized_environment) {}
 
   // Collects child process histograms and merges them into StatisticsRecorder.
@@ -269,11 +258,6 @@ class MetricsServiceClient {
   // disabled, or current user should not have a user id.
   virtual std::optional<std::string> GetCurrentUserId() const;
 #endif  // BUILDFLAG(IS_CHROMEOS)
-
-  // Returns the country ID associated with the profile used for metrics.
-  // Returns std::nullopt if it's not available.
-  virtual std::optional<regional_capabilities::CountryIdHolder>
-  GetProfileCountryIdForPrivateMetricsReporting();
 
  private:
   base::RepeatingClosure update_running_services_;

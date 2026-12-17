@@ -7,6 +7,7 @@
 
 #include <memory>
 
+#include "base/functional/callback_forward.h"
 #include "chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_screenshare_controller.h"
 #include "chrome/browser/ui/webui/omnibox_everywhere/debug/omnibox_everywhere_debug.mojom.h"
 #include "chrome/browser/ui/webui/omnibox_everywhere/mojom/omnibox_everywhere.mojom.h"
@@ -159,6 +160,7 @@ class OmniboxEverywhereUI
   // Shows the native Views context menu anchored below the WebUI entrypoint
   // button. `anchor_rect` is in WebUI viewport coordinates (CSS DIPs).
   void ShowContextActionMenu(const gfx::Rect& anchor_rect);
+  void OpenFileUploadDialog(bool is_image);
 
   // Shows the native overflow (three-dot) menu containing Omnibox Everywhere
   // settings, anchored below the WebUI overflow button. `anchor_rect` is in
@@ -217,6 +219,9 @@ class OmniboxEverywhereUI
   void ShowRegionSelectOverlay(const SkBitmap& screenshot,
                                const RegionCaptureSource& source,
                                RegionSelectedCallback callback) override;
+  void ShowRegionSelectOverlayForDisplays(
+      const RegionSelectDisplaysParams& params,
+      RegionSelectDisplaysCallback callback) override;
   void OnScreenshotMenuClosed();
   bool CancelChromeDefaultPicker();
 
@@ -225,6 +230,11 @@ class OmniboxEverywhereUI
   bool IsCommandIdChecked(int command_id) const override;
   bool IsCommandIdEnabled(int command_id) const override;
   bool IsCommandIdVisible(int command_id) const override;
+
+  void ExecuteScreenshotOption(
+      int command_id,
+      base::WeakPtr<ContextualSearchboxScreenshareController> controller);
+  void OnLensSearchClicked();
 
   void OnFileChooserOpened();
   void OnFileChooserClosed();
@@ -257,14 +267,31 @@ class OmniboxEverywhereUI
   void FocusInput();
   void OnDemoted();
 
+  OmniboxEverywhereFileSelector* file_selector_for_testing() const {
+    return file_selector_.get();
+  }
+
  private:
+  // Whether this WebUI's WebContents is the popup owned by the UI manager,
+  // rather than a tab or any other host. Production handlers are only bound
+  // there.
+  bool IsOwnedByUIManager() const;
+
   void OnComposeboxHandlerDisconnected();
   void ExecuteScreenshotCommand(
       int command_id,
       base::WeakPtr<ContextualSearchboxScreenshareController> controller);
+  // Runs `task` now, or once the user accepts the one-time screenshot
+  // disclosure.
+  void RunAfterScreenshotDisclosure(base::OnceClosure task);
+  // Opens the composebox in its pending upload state before a capture starts.
+  // Returns false, after resetting the page, if AI Mode is no longer
+  // available.
+  bool OpenPendingComposebox();
   void OnScreenshotCaptureDone(
       const std::optional<base::UnguessableToken>& token);
   void OnContextUploadCanceled();
+  void EnsureFileSelector(content::WebContents* web_contents);
   void ResetScreenshotMenu();
   void SynthesizeMouseMoveEvent();
 

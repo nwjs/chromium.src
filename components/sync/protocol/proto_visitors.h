@@ -26,6 +26,7 @@
 #include "components/sync/protocol/data_type_progress_marker.pb.h"
 #include "components/sync/protocol/data_type_state.pb.h"
 #include "components/sync/protocol/deletion_origin.pb.h"
+#include "components/sync/protocol/device_info_specifics.pb.h"
 #include "components/sync/protocol/dictionary_specifics.pb.h"
 #include "components/sync/protocol/encrypted_tab_context_container_specifics.pb.h"
 #include "components/sync/protocol/encrypted_tab_context_item_specifics.pb.h"
@@ -251,6 +252,7 @@ VISIT_PROTO_FIELDS(const sync_pb::AutofillProfileSpecifics& proto) {
   VISIT(address_home_street_address);
   VISIT(address_home_sorting_code);
   VISIT(address_home_dependent_locality);
+  VISIT(address_home_dependent_sub_locality);
   VISIT(address_home_thoroughfare_name);
   VISIT(address_home_thoroughfare_number);
   VISIT(address_home_subpremise_name);
@@ -277,6 +279,7 @@ VISIT_PROTO_FIELDS(const sync_pb::AutofillProfileSpecifics& proto) {
   VISIT_ENUM(address_home_street_address_status);
   VISIT_ENUM(address_home_sorting_code_status);
   VISIT_ENUM(address_home_dependent_locality_status);
+  VISIT_ENUM(address_home_dependent_sub_locality_status);
   VISIT_ENUM(address_home_thoroughfare_name_status);
   VISIT_ENUM(address_home_thoroughfare_number_status);
   VISIT_ENUM(address_home_subpremise_name_status);
@@ -419,6 +422,7 @@ VISIT_PROTO_FIELDS(const sync_pb::ContactInfoSpecifics& proto) {
   VISIT(address_street_address);
   VISIT(address_sorting_code);
   VISIT(address_dependent_locality);
+  VISIT(address_dependent_sub_locality);
   VISIT(address_thoroughfare_name);
   VISIT(address_thoroughfare_number);
   VISIT(address_subpremise_name);
@@ -638,6 +642,7 @@ VISIT_PROTO_FIELDS(const sync_pb::DeviceInfoSpecifics& proto) {
   VISIT(android_os_build_fingerprint_prefix);
   VISIT(server_determined_model_name);
   VISIT(personal_context_fields);
+  VISIT(browser_actuator_fields);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::DesktopToMobilePromoMessage& proto) {
@@ -666,7 +671,7 @@ VISIT_PROTO_FIELDS(const sync_pb::SharingSpecificFields& proto) {
   VISIT_REP(enabled_features);
   VISIT(sender_id_fcm_token_v2);
   VISIT_BYTES(sender_id_p256dh_v2);
-  VISIT_BYTES(sender_id_auth_secret_v2);
+  VISIT_SECRET(sender_id_auth_secret_v2);
   VISIT(chime_representative_target_id);
 }
 
@@ -692,6 +697,10 @@ VISIT_PROTO_FIELDS(const sync_pb::PersonalContextSpecificFields& proto) {
   VISIT_BYTES(p256dh_v2);
   VISIT_BYTES(serialized_tink_keyset);
   VISIT(eligible_for_spii);
+}
+
+VISIT_PROTO_FIELDS(const sync_pb::BrowserActuatorSpecificFields& proto) {
+  VISIT_BYTES(colocation_serialized_tink_keyset);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::DictionarySpecifics& proto) {
@@ -1477,6 +1486,7 @@ VISIT_PROTO_FIELDS(const sync_pb::SessionTab& proto) {
   VISIT_REP(variation_id);
   VISIT_ENUM(browser_type);
   VISIT(last_active_time_unix_epoch_millis);
+  VISIT(saved_tab_guid);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::SessionTabScreenshot& proto) {
@@ -1671,6 +1681,8 @@ VISIT_PROTO_FIELDS(const google::protobuf::Timestamp& proto) {
 VISIT_PROTO_FIELDS(
     const sync_pb::TabContextContainerAccessToken::Payload& proto) {
   VISIT(container_key);
+  VISIT(obfuscated_gaia_id);
+  VISIT(container_id);
 }
 
 VISIT_PROTO_FIELDS(const sync_pb::TabContextContainerAccessToken& proto) {

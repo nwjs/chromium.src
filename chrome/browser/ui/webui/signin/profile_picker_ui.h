@@ -20,12 +20,20 @@ class ForceSigninUIError;
 class ProfilePickerUI;
 class SigninUIError;
 
+namespace base {
+class FilePath;
+}
+
 class ProfilePickerUIConfig
     : public content::DefaultWebUIConfig<ProfilePickerUI> {
  public:
   ProfilePickerUIConfig()
       : DefaultWebUIConfig(content::kChromeUIScheme,
                            chrome::kChromeUIProfilePickerHost) {}
+
+  // content::WebUIConfig:
+  // Only enabled for the System profile hosted by the native Profile Picker.
+  bool IsWebUIEnabled(content::BrowserContext* browser_context) override;
 };
 
 // The WebUI controller for chrome://profile-picker/.
@@ -45,6 +53,14 @@ class ProfilePickerUI : public TopChromeWebUIController,
   // Shows a signin error dialog on top of the ProfilePicker.
   void ShowSigninErrorDialog(
       const std::variant<ForceSigninUIError, SigninUIError>& error);
+
+  // Launches the locked-profile flow for `profile_path` once the main picker
+  // view has initialized in JavaScript.
+  void TryLaunchLockedProfileWhenInitialized(
+      const base::FilePath& profile_path);
+
+  // Re-enables picker WebUI buttons when returning to the picker screen.
+  void ResetPickerButtons();
 
   // Get the minimum size for the picker UI.
   static gfx::Size GetMinimumSize();

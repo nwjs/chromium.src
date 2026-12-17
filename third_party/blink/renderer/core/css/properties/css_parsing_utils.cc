@@ -15,6 +15,7 @@
 #include "base/compiler_specific.h"
 #include "base/notreached.h"
 #include "services/network/public/mojom/referrer_policy.mojom-blink.h"
+#include "third_party/blink/renderer/core/ad_tracker/ad_tracker.h"
 #include "third_party/blink/renderer/core/css/counter_style_map.h"
 #include "third_party/blink/renderer/core/css/css_axis_value.h"
 #include "third_party/blink/renderer/core/css/css_basic_shape_values.h"
@@ -202,6 +203,17 @@ CSSValue* ConsumeBaseline(CSSParserTokenStream& stream) {
   return baseline;
 }
 
+double ClampEasingValue(double value) {
+  if (std::isnan(value)) {
+    return 0.0;
+  }
+  // Clamp to float range (matching numeric literal tokens in CSSParserToken)
+  // so subsequent double-precision arithmetic (stop interpolation, evaluation,
+  // and range calculation) cannot overflow.
+  constexpr double kMax = std::numeric_limits<float>::max();
+  return ClampTo<double>(value, -kMax, kMax);
+}
+
 std::optional<cssvalue::CSSLinearStop> ConsumeLinearStop(
     CSSParserTokenStream& stream,
     const CSSParserContext& context,
@@ -222,6 +234,7 @@ std::optional<cssvalue::CSSLinearStop> ConsumeLinearStop(
     if (!number.has_value() && value && value->IsNumber()) {
       number = value->GetValueIfKnown();
       if (number.has_value()) {
+        number = ClampEasingValue(*number);
         continue;
       }
       return {};
@@ -233,6 +246,7 @@ std::optional<cssvalue::CSSLinearStop> ConsumeLinearStop(
       if (!length_a.has_value()) {
         return {};
       }
+      length_a = ClampEasingValue(*length_a);
       value = ConsumePercent(stream, context, local_context,
                              CSSPrimitiveValue::ValueRange::kAll);
       if (value && value->IsPercentage()) {
@@ -240,6 +254,7 @@ std::optional<cssvalue::CSSLinearStop> ConsumeLinearStop(
         if (!length_b.has_value()) {
           return {};
         }
+        length_b = ClampEasingValue(*length_b);
       }
       continue;
     }
@@ -448,7 +463,7 @@ CSSValue* ConsumeCubicBezier(CSSParserTokenStream& stream,
     if (!number.has_value()) {
       return nullptr;
     }
-    args[i] = number.value();
+    args[i] = ClampEasingValue(number.value());
   }
   if (args[0] < 0 || args[0] > 1 || args[2] < 0 || args[2] > 1) {
     return nullptr;
@@ -1704,64 +1719,9 @@ CSSIdentifierValue* ConsumeIdentRange(CSSParserTokenStream& stream,
   return ConsumeIdent(stream);
 }
 
-// https://drafts.csswg.org/css-values-5/#ident
-CSSFunctionValue* ConsumeIdentFunction(CSSParserTokenStream& stream,
-                                       const CSSParserContext& context) {
-  CHECK(RuntimeEnabledFeatures::CSSIdentFunctionEnabled());
-  if (stream.Peek().FunctionId() != CSSValueID::kIdent) {
-    return nullptr;
-  }
-
-  CSSParserTokenStream::RestoringBlockGuard guard(stream);
-  stream.ConsumeWhitespace();
-
-  HeapVector<Member<const CSSValue>, 4> values;
-
-  CSSParserLocalContext local_context =
-      CSSParserLocalContext::CreateWithoutPropertyForIdent();
-  while (!stream.AtEnd()) {
-    if (CSSValue* custom_ident =
-            ConsumeCustomIdent(stream, context, local_context)) {
-      values.push_back(custom_ident);
-      continue;
-    }
-    if (CSSValue* string_value = ConsumeString(stream)) {
-      values.push_back(string_value);
-      continue;
-    }
-    if (CSSValue* integer_value =
-            ConsumeInteger(stream, context, local_context,
-                           CSSPrimitiveValue::ValueRange::kInteger,
-                           /*is_percentage_allowed=*/false)) {
-      // TODO(crbug.com/488111037): Add support for random() inside ident().
-      if (integer_value->HasRandomFunctions()) {
-        return nullptr;
-      }
-      values.push_back(integer_value);
-      continue;
-    }
-    return nullptr;
-  }
-
-  if (values.empty()) {
-    return nullptr;
-  }
-
-  CHECK(guard.Release());
-  stream.ConsumeWhitespace();
-
-  return MakeGarbageCollected<CSSFunctionValue>(
-      CSSValueID::kIdent, CSSValueList::kSpaceSeparator, std::move(values));
-}
-
 CSSCustomIdentValue* ConsumeCustomIdent(CSSParserTokenStream& stream,
                                         const CSSParserContext& context,
                                         CSSParserLocalContext& local_context) {
-  if (RuntimeEnabledFeatures::CSSIdentFunctionEnabled()) {
-    if (auto* ident_function = ConsumeIdentFunction(stream, context)) {
-      return MakeGarbageCollected<CSSCustomIdentValue>(*ident_function);
-    }
-  }
   if (stream.Peek().GetType() != kIdentToken ||
       IsCSSWideKeyword(stream.Peek().Id()) ||
       stream.Peek().Id() == CSSValueID::kDefault) {
@@ -1774,11 +1734,10 @@ CSSCustomIdentValue* ConsumeCustomIdent(CSSParserTokenStream& stream,
 CSSCustomIdentValue* ConsumeDashedIdent(CSSParserTokenStream& stream,
                                         const CSSParserContext& context,
                                         CSSParserLocalContext& local_context) {
-  // Note that the ident() function can currently bypass the double-dash
-  // requirement of <dashed-ident>.
-  // https://github.com/w3c/csswg-drafts/issues/12206
-  if (stream.Peek().GetType() == kIdentToken &&
-      !stream.Peek().Value().starts_with(kTwoDashes)) {
+  if (stream.Peek().GetType() != kIdentToken) {
+    return nullptr;
+  }
+  if (!stream.Peek().Value().starts_with(kTwoDashes)) {
     return nullptr;
   }
   return ConsumeCustomIdent(stream, context, local_context);
@@ -1835,10 +1794,20 @@ const CSSUrlData* CollectUrlData(const StringView& url,
                                  const CSSUrlRequestModifiers& modifiers,
                                  const CSSParserContext& context) {
   AtomicString url_string = url.ToAtomicString();
+  bool is_ad_related = context.IsAdRelated();
+  if (!is_ad_related && context.CheckAdScriptOnUrlParse()) {
+    // Skip during style recalc: the V8 stack reflects whatever triggered
+    // recalc rather than the script that wrote the style. Note that inline
+    // declarations using `var()` (e.g., `background: url(x) var(--pos)`) are
+    // only parsed during recalc, so their `url()`s are not tagged here.
+    if (const Document* document = context.GetDocument();
+        document && !document->InStyleRecalc()) {
+      is_ad_related = AdTracker::IsAdScriptExecutingInDocument(document);
+    }
+  }
   return MakeGarbageCollected<CSSUrlData>(
       url_string, context.CompleteNonEmptyURL(url_string),
-      context.GetReferrer(), context.IsOriginClean(), context.IsAdRelated(),
-      modifiers);
+      context.GetReferrer(), context.IsOriginClean(), is_ad_related, modifiers);
 }
 
 }  // namespace
@@ -2241,21 +2210,22 @@ CSSValue* ConsumeColorMixFunction(
       return nullptr;
     }
 
+    const bool variadic_enabled =
+        RuntimeEnabledFeatures::CSSColorMixVariadicEnabled();
+    const wtf_size_t min_items = variadic_enabled ? 1 : 2;
+    const wtf_size_t max_items =
+        variadic_enabled ? std::numeric_limits<wtf_size_t>::max() : 2;
     cssvalue::CSSColorMixValue::ItemVector items;
     items.reserve(2);
-    if (!ConsumeColorMixItem(stream, context, local_context,
-                             color_parser_context, items)) {
-      return nullptr;
-    }
-    if (!ConsumeCommaIncludingWhitespace(stream)) {
-      return nullptr;
-    }
-    if (!ConsumeColorMixItem(stream, context, local_context,
-                             color_parser_context, items)) {
-      return nullptr;
-    }
+    do {
+      if (!ConsumeColorMixItem(stream, context, local_context,
+                               color_parser_context, items)) {
+        return nullptr;
+      }
+    } while (items.size() < max_items &&
+             ConsumeCommaIncludingWhitespace(stream));
 
-    if (!stream.AtEnd()) {
+    if (!stream.AtEnd() || items.size() < min_items) {
       return nullptr;
     }
 
@@ -3760,6 +3730,7 @@ static CSSImageSetOptionValue* ConsumeImageSetOption(
     return nullptr;
   }
 
+  const wtf_size_t value_start_offset = stream.LookAheadOffset();
   // Type could appear before or after resolution
   CSSImageSetTypeValue* type = ConsumeImageSetType(stream);
   CSSPrimitiveValue* resolution =
@@ -3775,6 +3746,13 @@ static CSSImageSetOptionValue* ConsumeImageSetOption(
   }
   if (!type) {
     type = ConsumeImageSetType(stream);
+  }
+
+  const wtf_size_t value_end_offset = stream.LookAheadOffset();
+  if (stream.IsAttrTainted(value_start_offset, value_end_offset)) {
+    // Resolution and type() can select which URL is fetched, so they must not
+    // depend on attribute data.
+    return nullptr;
   }
 
   return MakeGarbageCollected<CSSImageSetOptionValue>(image, resolution, type);
@@ -6415,7 +6393,6 @@ bool IsAngleWithinLimits(CSSPrimitiveValue* angle) {
 }
 
 bool IsAngleZero(CSSPrimitiveValue* angle) {
-  DCHECK(RuntimeEnabledFeatures::FontStyleObliqueZeroDegreeAsNormalEnabled());
   auto* numeric_angle = DynamicTo<CSSNumericLiteralValue>(angle);
   if (!numeric_angle) {
     return false;
@@ -6454,8 +6431,7 @@ CSSValue* ConsumeFontStyle(CSSParserTokenStream& stream,
   }
 
   if (context.Mode() != kCSSFontFaceRuleMode || stream.AtEnd()) {
-    if (RuntimeEnabledFeatures::FontStyleObliqueZeroDegreeAsNormalEnabled() &&
-        IsAngleZero(start_angle)) {
+    if (IsAngleZero(start_angle)) {
       return MakeGarbageCollected<CSSIdentifierValue>(CSSValueID::kNormal);
     }
     CSSValueList* value_list = CSSValueList::CreateSpaceSeparated();
@@ -6470,8 +6446,7 @@ CSSValue* ConsumeFontStyle(CSSParserTokenStream& stream,
     return nullptr;
   }
 
-  if (RuntimeEnabledFeatures::FontStyleObliqueZeroDegreeAsNormalEnabled() &&
-      IsAngleZero(start_angle) && IsAngleZero(end_angle)) {
+  if (IsAngleZero(start_angle) && IsAngleZero(end_angle)) {
     return MakeGarbageCollected<CSSIdentifierValue>(CSSValueID::kNormal);
   }
 
@@ -8301,6 +8276,10 @@ bool ValidWidthOrHeightKeyword(CSSValueID id, const CSSParserContext& context) {
     }
     return true;
   }
+  if (RuntimeEnabledFeatures::CssSizeShrinkContentEnabled() &&
+      id == CSSValueID::kShrinkContent) {
+    return true;
+  }
   return false;
 }
 
@@ -9688,19 +9667,20 @@ CSSValue* ParseSpacing(CSSParserTokenStream& stream,
 CSSValue* ConsumeSingleContainerName(CSSParserTokenStream& stream,
                                      const CSSParserContext& context,
                                      CSSParserLocalContext& local_context) {
-  if (stream.Peek().GetType() == kIdentToken) {
-    if (stream.Peek().Id() == CSSValueID::kNone) {
-      return nullptr;
-    }
-    if (EqualIgnoringAsciiCase(stream.Peek().Value(), "not")) {
-      return nullptr;
-    }
-    if (EqualIgnoringAsciiCase(stream.Peek().Value(), "and")) {
-      return nullptr;
-    }
-    if (EqualIgnoringAsciiCase(stream.Peek().Value(), "or")) {
-      return nullptr;
-    }
+  if (stream.Peek().GetType() != kIdentToken) {
+    return nullptr;
+  }
+  if (stream.Peek().Id() == CSSValueID::kNone) {
+    return nullptr;
+  }
+  if (EqualIgnoringAsciiCase(stream.Peek().Value(), "not")) {
+    return nullptr;
+  }
+  if (EqualIgnoringAsciiCase(stream.Peek().Value(), "and")) {
+    return nullptr;
+  }
+  if (EqualIgnoringAsciiCase(stream.Peek().Value(), "or")) {
+    return nullptr;
   }
   return ConsumeCustomIdent(stream, context, local_context);
 }

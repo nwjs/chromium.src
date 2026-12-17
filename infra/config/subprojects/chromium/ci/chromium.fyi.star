@@ -1177,90 +1177,6 @@ ci.builder(
 )
 
 ci.builder(
-    name = "linux-arm64-rel-fyi",
-    description_html = "Linux ARM64 Release FYI builder.",
-    builder_spec = builder_config.builder_spec(
-        gclient_config = builder_config.gclient_config(
-            config = "chromium",
-            apply_configs = [
-                "arm64",
-            ],
-        ),
-        chromium_config = builder_config.chromium_config(
-            config = "chromium",
-            apply_configs = ["mb"],
-            build_config = builder_config.build_config.RELEASE,
-            target_arch = builder_config.target_arch.ARM,
-            target_bits = 64,
-            target_platform = builder_config.target_platform.LINUX,
-        ),
-    ),
-    gn_args = gn_args.config(
-        configs = [
-            "release_builder",
-            "remoteexec",
-            "minimal_symbols",
-            "linux",
-            "arm64",
-        ],
-    ),
-    targets = targets.bundle(
-        targets = [
-            "chromium_linux_gtests",
-        ],
-        mixins = [
-            "linux-jammy",
-            "arm64",
-            "gce",  # So as not to take up baremetal arm bots for VM testing.
-            # TODO(crbug.com/493903786): Can remove the increased expirations
-            # if/when the full resources are delivered.
-            "very_limited_capacity_bot",
-        ],
-        per_test_modifications = {
-            "browser_tests": targets.mixin(
-                args = [
-                    "--test-launcher-filter-file=../../testing/buildbot/filters/linux-arm64-rel-fyi.browser_tests.filter",
-                ],
-            ),
-            "content_browsertests": targets.mixin(
-                args = [
-                    "--test-launcher-filter-file=../../testing/buildbot/filters/linux-arm64-rel-fyi.content_browsertests.filter",
-                ],
-            ),
-            "interactive_ui_tests": targets.mixin(
-                args = [
-                    "--test-launcher-filter-file=../../testing/buildbot/filters/linux-arm64-rel-fyi.interactive_ui_tests.filter",
-                ],
-                swarming = targets.swarming(
-                    shards = 5,
-                ),
-            ),
-            "sync_integration_tests": targets.mixin(
-                args = [
-                    "--test-launcher-filter-file=../../testing/buildbot/filters/linux-arm64-rel-fyi.sync_integration_tests.filter",
-                ],
-            ),
-            "unit_tests": targets.mixin(
-                args = [
-                    "--test-launcher-filter-file=../../testing/buildbot/filters/linux-arm64-rel-fyi.unit_tests.filter",
-                ],
-            ),
-        },
-    ),
-    targets_settings = targets.settings(
-        browser_config = targets.browser_config.RELEASE,
-        os_type = targets.os_type.LINUX,
-    ),
-    os = os.LINUX_DEFAULT,
-    ssd = None,
-    console_view_entry = consoles.console_view_entry(
-        category = "linux|arm64",
-        short_name = "rel",
-    ),
-    contact_team_email = "chrome-linux-engprod@google.com",
-)
-
-ci.builder(
     name = "linux-arm64-wayland-rel-fyi",
     description_html = "Linux ARM64 Wayland Release FYI builder.",
     builder_spec = builder_config.builder_spec(
@@ -1285,6 +1201,7 @@ ci.builder(
             "gpu_tests",
             "release_builder",
             "remoteexec",
+            "minimal_symbols",
             "linux_wayland",
             "ozone_headless",
             "arm64",
@@ -2696,6 +2613,7 @@ ci.builder(
             "devtools_api_tests",
             "devtools_e2e_tests",
             "devtools_node_unit_tests",
+            "devtools_script_tests",
             "devtools_unit_tests",
         ],
         mixins = [
@@ -2743,6 +2661,7 @@ ci.builder(
             "devtools_api_tests",
             "devtools_e2e_tests",
             "devtools_node_unit_tests",
+            "devtools_script_tests",
             "devtools_unit_tests",
         ],
         mixins = [
@@ -2792,6 +2711,7 @@ ci.builder(
             "devtools_api_tests",
             "devtools_e2e_tests",
             "devtools_node_unit_tests",
+            "devtools_script_tests",
             "devtools_unit_tests",
         ],
         mixins = [

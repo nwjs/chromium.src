@@ -12,7 +12,7 @@ import '//resources/cr_elements/cr_textarea/cr_textarea.js';
 import '/strings.m.js';
 
 import type {CrInputElement} from '//resources/cr_elements/cr_input/cr_input.js';
-import {assert} from '//resources/js/assert.js';
+import {assert, assertNotReachedCase} from '//resources/js/assert.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 import type {FilePath} from '//resources/mojo/mojo/public/mojom/base/file_path.mojom-webui.js';
@@ -62,8 +62,10 @@ function getPerformanceClassText(performanceClass: PerformanceClass): string {
       return 'GPU blocked';
     case PerformanceClass.kFailedToLoadLibrary:
       return 'Failed to load native library';
-    default:
+    case PerformanceClass.kError:
       return 'Error';
+    default:
+      assertNotReachedCase(performanceClass);
   }
 }
 
@@ -133,7 +135,6 @@ class OnDeviceInternalsToolsElement extends CrLitElement {
       audioError_: {type: String},
       performanceHint_: {type: String},
       loadedPerformanceHint_: {type: Number},
-      showPlatformModelCheckbox_: {type: Boolean},
     };
   }
 
@@ -149,7 +150,7 @@ class OnDeviceInternalsToolsElement extends CrLitElement {
   private accessor modelPath_: string = '';
   protected accessor model_: OnDeviceModelRemote|null = null;
   protected accessor performanceClassText_: string = 'Loading...';
-  protected accessor showPlatformModelCheckbox_: boolean =
+  protected readonly showPlatformModelCheckbox_: boolean =
       loadTimeData.getBoolean('useChromeOSModelService');
   protected accessor usePlatformModel_: boolean = false;
   protected accessor responses_: Response[] = [];
@@ -242,7 +243,6 @@ class OnDeviceInternalsToolsElement extends CrLitElement {
     this.audioFile_ = null;
     this.$.audioInput.value = '';
   }
-
 
   protected onPerformanceHintChange_() {
     this.performanceHint_ = this.$.performanceHintSelect.value;
@@ -494,7 +494,7 @@ class OnDeviceInternalsToolsElement extends CrLitElement {
     this.text_ = '';
   }
 
-  protected canEnterInput_(): boolean {
+  private canEnterInput_(): boolean {
     return !this.currentResponse_ && this.model_ !== null;
   }
 

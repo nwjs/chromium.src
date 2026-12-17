@@ -60,6 +60,7 @@
 #include "third_party/blink/renderer/platform/graphics/subtree_paint_property_update_reason.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_linked_hash_set.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cancellable_task.h"
 #include "third_party/blink/renderer/platform/timer.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
@@ -172,6 +173,11 @@ class CORE_EXPORT LocalFrameView final
     // be clean but don't need to update state that is pushed further in the
     // rendering pipeline.
     virtual void DidFinishPostLifecycleSteps(const LocalFrameView&) {}
+
+    // Called when the view's display lock state changes. A display-locked view
+    // is throttled, so observers registered with kSuppressWhenThrottled get no
+    // other notifications while locked.
+    virtual void DisplayLockedStateChanged(const LocalFrameView&) {}
 
     // Called when the LocalFrameView is being disposed (e.g. during
     // Document::Shutdown).
@@ -402,6 +408,10 @@ class CORE_EXPORT LocalFrameView final
   // desired state.
   bool UpdateAllLifecyclePhasesExceptPaint(DocumentUpdateReason reason);
 
+  // Same as above, for a hit test with `request`. If this is a local root and
+  // the hit test can't enter child frames, they are skipped as if throttled.
+  bool UpdateLifecyclePhasesForHitTest(const HitTestRequest& request);
+
   // Printing needs everything up-to-date except paint (which will be done
   // specially). We may also print a detached frame or a descendant of a
   // detached frame and need special handling of the frame.
@@ -543,6 +553,17 @@ class CORE_EXPORT LocalFrameView final
 
   void AddScrollableAreaWithScrollNode(PaintLayerScrollableArea&);
   void RemoveScrollableAreaWithScrollNode(PaintLayerScrollableArea&);
+
+  // State for PaintLayerScrollableArea::DelayScrollOffsetClampScope.
+  void BeginDelayScrollOffsetClamp();
+  // Returns the scrollable areas to clamp when the last scope ends, and an
+  // empty list otherwise. Either way the stored list is then empty whenever
+  // no scope is alive.
+  HeapVector<Member<PaintLayerScrollableArea>> EndDelayScrollOffsetClamp();
+  bool IsScrollOffsetClampingDelayed() const {
+    return delay_scroll_offset_clamp_count_ > 0;
+  }
+  void AddNeedsScrollOffsetClamp(PaintLayerScrollableArea&);
 
   void ServiceScrollAnimations(base::TimeTicks);
 
@@ -1120,6 +1141,7 @@ class CORE_EXPORT LocalFrameView final
   static bool CollectDraggableRegions(LayoutObject&,
                                       Vector<DraggableRegionValue>&);
 
+  void ForAllPlugins(base::FunctionRef<void(WebPluginContainerImpl&)>);
   void ForAllChildViewsAndPlugins(
       base::FunctionRef<void(EmbeddedContentView&)>);
 
@@ -1252,6 +1274,10 @@ class CORE_EXPORT LocalFrameView final
   ScrollableAreaMap scrollable_areas_;
   ScrollableAreaSet scrollable_areas_with_scroll_node_;
 
+  // See PaintLayerScrollableArea::DelayScrollOffsetClampScope.
+  int delay_scroll_offset_clamp_count_ = 0;
+  HeapVector<Member<PaintLayerScrollableArea>> needs_scroll_offset_clamp_list_;
+
   BoxModelObjectSet background_attachment_fixed_objects_;
   Member<FrameViewAutoSizeInfo> auto_size_info_;
 
@@ -1272,6 +1298,7 @@ class CORE_EXPORT LocalFrameView final
 #endif
 
   PluginSet plugins_;
+  int plugins_iteration_count_ = 0;
   HeapHashSet<Member<Scrollbar>> scrollbars_;
 
   // TODO(bokan): This is unneeded when root-layer-scrolls is turned on.
@@ -1294,6 +1321,8 @@ class CORE_EXPORT LocalFrameView final
   bool allow_throttling_ = false;
   // Used by ForceThrottlingScope
   bool force_throttling_ = false;
+  // Used by UpdateLifecyclePhasesForHitTest()
+  bool throttle_child_frames_ = false;
 
   // This is set on the local root frame view only.
   DocumentLifecycle::LifecycleState target_state_;

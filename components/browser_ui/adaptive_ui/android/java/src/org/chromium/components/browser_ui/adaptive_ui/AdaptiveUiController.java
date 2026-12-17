@@ -26,18 +26,24 @@ public interface AdaptiveUiController {
 
     /**
      * Requests that {@code entry} be shown. The entry may wait in the chosen container's queue;
-     * {@link AdaptiveUiObserver#onShown} fires once it is visible.
+     * {@link AdaptiveUiProperties.Delegate#onShown} runs once it is visible.
      *
      * @param entry The entry to show.
+     * @return The container that is now showing the entry or actively taking over for it (such as
+     *     superseding a lower-precedence sheet); null if the entry was queued behind existing
+     *     content, suppressed, or dropped (e.g. already showing or queued, or destroyed). A queued
+     *     entry learns its container from {@link AdaptiveUiProperties.Delegate#onShown}.
      */
-    void show(AdaptiveUiEntry entry);
+    @Nullable
+    @AdaptiveUiContainer
+    Integer show(AdaptiveUiEntry entry);
 
     /**
-     * Closes {@code entry} if it is showing or queued. {@link AdaptiveUiObserver#onDismissed} fires
-     * with {@code reason}.
+     * Dismisses {@code entry} if it is showing or queued. {@link
+     * AdaptiveUiProperties.Delegate#onDismissed} runs with {@code reason}.
      *
-     * @param entry The entry to close.
-     * @param reason Why the feature closed the entry.
+     * @param entry The entry to dismiss.
+     * @param reason Why the feature dismissed the entry.
      */
-    void hide(AdaptiveUiEntry entry, @DismissReason int reason);
+    void dismiss(AdaptiveUiEntry entry, @DismissReason int reason);
 }

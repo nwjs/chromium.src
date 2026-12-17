@@ -29,6 +29,7 @@
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+#include "third_party/blink/renderer/core/html/html_capability_element_base.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/layout/adjust_for_absolute_zoom.h"
 #include "third_party/blink/renderer/core/layout/layout_box.h"
@@ -51,7 +52,6 @@
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/hash_map.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/wtf_size_t.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
@@ -147,11 +147,13 @@ ViewTransition* ViewTransition::CreateFromScript(
     Element* element,
     V8ViewTransitionCallback* callback,
     const std::optional<Vector<String>>& types,
+    const HeapVector<Member<ShadowRoot>>* shadow_roots,
     Delegate* delegate,
     ViewTransition* previously_active) {
   CHECK(element->GetExecutionContext());
-  return MakeGarbageCollected<ViewTransition>(
-      PassKey(), element, callback, types, delegate, previously_active);
+  return MakeGarbageCollected<ViewTransition>(PassKey(), element, callback,
+                                              types, shadow_roots, delegate,
+                                              previously_active);
 }
 
 ViewTransition* ViewTransition::CreateSkipped(
@@ -166,12 +168,14 @@ ViewTransition* ViewTransition::CreateSkipped(
   return transition;
 }
 
-ViewTransition::ViewTransition(PassKey,
-                               Element* element,
-                               V8ViewTransitionCallback* update_dom_callback,
-                               const std::optional<Vector<String>>& types,
-                               Delegate* delegate,
-                               ViewTransition* previously_active)
+ViewTransition::ViewTransition(
+    PassKey,
+    Element* element,
+    V8ViewTransitionCallback* update_dom_callback,
+    const std::optional<Vector<String>>& types,
+    const HeapVector<Member<ShadowRoot>>* shadow_roots,
+    Delegate* delegate,
+    ViewTransition* previously_active)
     : ExecutionContextLifecycleObserver(element->GetExecutionContext()),
       creation_type_(CreationType::kScript),
       document_(element->GetDocument()),
@@ -180,7 +184,8 @@ ViewTransition::ViewTransition(PassKey,
       delegate_(delegate),
       style_tracker_(
           MakeGarbageCollected<ViewTransitionStyleTracker>(*element,
-                                                           transition_token_)),
+                                                           transition_token_,
+                                                           shadow_roots)),
       script_delegate_(MakeGarbageCollected<DOMViewTransition>(
           element->GetExecutionContext(),
           *this,
@@ -767,6 +772,10 @@ void ViewTransition::ProcessCurrentState() {
       case State::kWaitingForCaptureRects:
         if (!capture_rects_received_) {
           break;
+        }
+
+        if (script_delegate_) {
+          script_delegate_->ResolveUpdateCallbackDone();
         }
 
         // For testing check: if the flag is enabled, re-create the style
@@ -1364,6 +1373,10 @@ bool ViewTransition::HasIncompatibleStyle() const {
     return false;
   }
 
+  if (IsA<HTMLCapabilityElementBase>(source)) {
+    return true;
+  }
+
   const ComputedStyle* style = source->GetComputedStyle();
   if (!style) {
     return false;
@@ -1432,6 +1445,10 @@ void ViewTransition::OnRenderingPausedTimeout() {
 }
 
 bool ViewTransition::UnsupportedCapture() {
+  if (IsA<HTMLCapabilityElementBase>(Scope())) {
+    return true;
+  }
+
   if (scope_) {
     // Skip if the scope was disconnected, moved documents, or became the
     // document element.

@@ -46,6 +46,7 @@ import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.TestActivity;
 import org.chromium.ui.listmenu.ListMenuItemProperties;
 import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
@@ -91,17 +92,18 @@ public class PinnedTabStripItemContextMenuCoordinatorTest {
         when(mTabBookmarkerSupplier.get()).thenReturn(mTabBookmarker);
 
         when(mTabModel.getTabGroupCount()).thenReturn(1);
-        when(mTabModel.containsTabGroup(mTabGroupId)).thenReturn(true);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(mTabGroupId)))
+                .thenReturn(true);
         SavedTabGroup savedGroup = new SavedTabGroup();
         savedGroup.syncId = "sync_group_id";
-        savedGroup.localId = new LocalTabGroupId(mTabGroupId);
+        savedGroup.localId = new LocalTabGroupId(TabGroupId.fromRawToken(mTabGroupId));
         SavedTabGroupTab savedTab = new SavedTabGroupTab();
         savedGroup.savedTabs.add(savedTab);
         when(mTabGroupSyncService.getAllGroupIds()).thenReturn(new String[] {"sync_group_id"});
         when(mTabGroupSyncService.getGroup("sync_group_id")).thenReturn(savedGroup);
         when(mTabModel.getTabRemover()).thenReturn(mTabRemover);
         when(mTabModel.getProfile()).thenReturn(mProfile);
-        when(mTab.getTabGroupId()).thenReturn(mTabGroupId);
+        when(mTab.getTabGroupId()).thenReturn(TabGroupId.fromOptionalToken(mTabGroupId));
 
         BookmarkModel.setInstanceForTesting(mBookmarkModel);
         MultiInstanceOrchestratorFactory.setInstanceForTesting(mMultiInstanceOrchestrator);
@@ -173,7 +175,7 @@ public class PinnedTabStripItemContextMenuCoordinatorTest {
                 TAB_ID,
                 /* collaborationId= */ null,
                 /* listViewTouchTracker= */ null);
-        verify(mTabBookmarker).addOrEditBookmark(mTab);
+        verify(mTabBookmarker).addOrEditBookmark(mTab, /* anchorView= */ null);
     }
 
     @Test
@@ -190,7 +192,7 @@ public class PinnedTabStripItemContextMenuCoordinatorTest {
                 TAB_ID,
                 /* collaborationId= */ null,
                 /* listViewTouchTracker= */ null);
-        verify(mTabBookmarker).addOrEditBookmark(mTab);
+        verify(mTabBookmarker).addOrEditBookmark(mTab, /* anchorView= */ null);
     }
 
     @Test

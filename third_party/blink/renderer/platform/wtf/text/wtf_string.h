@@ -189,7 +189,9 @@ class WTF_EXPORT String {
   String(scoped_refptr<StringImpl> impl) : impl_(std::move(impl)) {}
   struct StaticImplTag {};
   constexpr String(const StringImpl* static_impl, StaticImplTag)
-      : impl_(static_impl, StringImplRef::StaticImplTag{}) {}
+      : impl_(static_impl, StringImplRef::StaticImplTag{}) {
+    CHECK(static_impl->IsStatic());
+  }
 
   // Copying a String is a relatively inexpensive, since the underlying data is
   // immutable and refcounted.
@@ -367,9 +369,18 @@ class WTF_EXPORT String {
     return impl_->SpanUint16();
   }
 
+  // Returns the address of the underlying character buffer without reading
+  // `Is8Bit()`, or `nullptr` if `IsNull()`. Prefer `Span8()`, `Span16()`, or
+  // `RawByteSpan()` when accessing the buffer contents.
+  ALWAYS_INLINE constexpr const void* Bytes() const {
+    return impl_ ? impl_.get()->Bytes() : nullptr;
+  }
+
   // This exposes the underlying representation of the string. Use with
   // care. When interpreting the string as a sequence of code units
-  // Span8()/Span16() should be used.
+  // Span8()/Span16() should be used. If only the buffer address is needed
+  // (i.e., `RawByteSpan().data()`), use `Bytes()` instead to avoid an
+  // unnecessary atomic load in `Is8Bit()`.
   base::span<const uint8_t> RawByteSpan() const {
     if (!impl_) {
       return {};
@@ -680,7 +691,9 @@ class WTF_EXPORT String {
     using scoped_refptr<StringImpl>::scoped_refptr;
     using scoped_refptr<StringImpl>::operator=;
     constexpr StringImplRef() = default;
-    StringImplRef(scoped_refptr<StringImpl>&& other) noexcept
+    explicit StringImplRef(const scoped_refptr<StringImpl>& other)
+        : scoped_refptr<StringImpl>(other) {}
+    explicit StringImplRef(scoped_refptr<StringImpl>&& other) noexcept
         : scoped_refptr<StringImpl>(std::move(other)) {}
     StringImplRef(const StringImplRef&) = default;
     StringImplRef& operator=(const StringImplRef&) = default;

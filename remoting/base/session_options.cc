@@ -71,6 +71,10 @@ static constexpr auto kBoolFieldsMap =
         {kSessionOptionAv1ActiveMap, &SessionOptions::av1_active_map},
         {kSessionOptionEnablePrivacyOverlay,
          &SessionOptions::enable_privacy_overlay},
+#if BUILDFLAG(IS_LINUX)
+        {kSessionOptionTerminateLocalSession,
+         &SessionOptions::terminate_local_session},
+#endif  // BUILDFLAG(IS_LINUX)
     });
 
 static constexpr auto kIntFieldsMap =
@@ -100,7 +104,7 @@ SessionOptions SessionOptions::Parse(const base::DictValue& dict) {
       LOG(WARNING) << "Unexpected non-string value for option key " << key;
       continue;
     }
-    const std::string& string_val = value.GetString();
+    std::string_view string_val = value.GetStr();
 
     auto bool_it = kBoolFieldsMap.find(key);
     if (bool_it != kBoolFieldsMap.end()) {

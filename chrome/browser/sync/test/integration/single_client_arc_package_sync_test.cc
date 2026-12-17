@@ -10,7 +10,6 @@
 #include "chrome/browser/sync/test/integration/sync_arc_package_helper.h"
 #include "chrome/browser/sync/test/integration/sync_service_impl_harness.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
-#include "chrome/browser/sync/test/integration/updated_progress_marker_checker.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync/protocol/arc_package_specifics.pb.h"
 #include "components/sync/protocol/entity_specifics.pb.h"
@@ -52,9 +51,11 @@ class ArcPackagesCountChecker : public SingleClientStatusChangeChecker {
 class FakeServerArcPackageMatchChecker
     : public fake_server::FakeServerMatchStatusChecker {
  public:
-  explicit FakeServerArcPackageMatchChecker(
+  FakeServerArcPackageMatchChecker(
+      fake_server::FakeServer* fake_server,
       const std::vector<sync_pb::EntitySpecifics>& expected_entities)
-      : expected_entities_(expected_entities) {}
+      : FakeServerMatchStatusChecker(fake_server),
+        expected_entities_(expected_entities) {}
   ~FakeServerArcPackageMatchChecker() override = default;
 
   bool IsExitConditionSatisfied(std::ostream* os) override {
@@ -124,7 +125,9 @@ IN_PROC_BROWSER_TEST_F(SingleClientArcPackageSyncTest,
 
   ASSERT_THAT(ArcAppListPrefs::Get(GetProfile(0))->GetPackagesFromPrefs(),
               SizeIs(kNumPackages));
-  EXPECT_TRUE(FakeServerArcPackageMatchChecker(expected_specifics).Wait());
+  EXPECT_TRUE(
+      FakeServerArcPackageMatchChecker(GetFakeServer(), expected_specifics)
+          .Wait());
 }
 
 // Regression test for crbug.com/41467957.

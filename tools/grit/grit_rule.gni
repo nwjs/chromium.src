@@ -109,6 +109,16 @@ import("//tools/grit/grit_args.gni")
 _strip_resource_files = is_android && is_official_build
 _css_minifier = "//tools/grit/minimize_css.py"
 
+# On Mac ASan, executables depend on sanitizer_runtime_bundle_data, and GN
+# propagates bundle_data through action() (https://crbug.com/gn/95). Depending
+# directly on a host tool would therefore add it to every create_bundle() above
+# a grit action, which breaks bundles that do not set bundle_executable_dir
+# (https://crbug.com/983200). //tools/grit:*_mac_asan_workaround absorb it
+# instead. bundle_data does not propagate across toolchains, so the workaround
+# is only needed, and only defined, when the action is in the host toolchain.
+_use_mac_asan_bundle_workaround =
+    is_mac && is_asan && current_toolchain == host_toolchain
+
 grit_resource_id_target = "//tools/gritsettings:default_resource_ids"
 grit_resource_id_file =
     get_label_info(grit_resource_id_target, "target_gen_dir") +
@@ -176,8 +186,8 @@ template("grit") {
     # This action is used to warn about outdated gritdeps files.
     _check_gritdeps_target = "${target_name}_check_gritdeps"
 
-    action_with_pydeps(_check_gritdeps_target) {
-      script = grit_info_script
+    python_action(_check_gritdeps_target) {
+      python_binary = "//tools/grit:grit_info"
       inputs = [
         invoker.gritdeps,
         invoker.source,
@@ -201,8 +211,8 @@ template("grit") {
     _grit_custom_target = invoker.grit_action_name_override
   }
 
-  action_with_pydeps(_grit_custom_target) {
-    script = "//tools/grit/grit.py"
+  python_action(_grit_custom_target) {
+    python_binary = "//tools/grit"
     inputs = [ invoker.source ]
 
     testonly = defined(invoker.testonly) && invoker.testonly
@@ -235,7 +245,7 @@ template("grit") {
     if (_enable_grit_info && compute_inputs_for_analyze) {
       # Only call exec_script when the user has explicitly opted into greater
       # precision at the expense of performance.
-      _rel_inputs = exec_script("//tools/grit/grit_info.py",
+      _rel_inputs = exec_script(grit_info_script,
                                 [
                                       "--inputs",
                                       _rebased_source_path,
@@ -279,6 +289,31 @@ template("grit") {
         "--brotli",
         rebase_path(_brotli_executable, root_build_dir),
       ]
+    }
+
+    _use_zstd = _pak_info_outputs != []
+    if (defined(invoker.use_zstd)) {
+      _use_zstd = invoker.use_zstd
+    }
+    if (_use_zstd) {
+      # Add the zstd executable by default for .pak targets, since grit
+      # compresses some file types with zstd by default.
+      _zstd_target = "//third_party/zstd:zstd($host_toolchain)"
+      _zstd_executable = get_label_info(_zstd_target, "root_out_dir") + "/" +
+                         get_label_info(_zstd_target, "name")
+      if (host_os == "win") {
+        _zstd_executable += ".exe"
+      }
+      inputs += [ _zstd_executable ]
+      args += [
+        "--zstd",
+        rebase_path(_zstd_executable, root_build_dir),
+      ]
+      if (_use_mac_asan_bundle_workaround) {
+        deps += [ "//tools/grit:zstd_mac_asan_workaround" ]
+      } else {
+        deps += [ _zstd_target ]
+      }
     }
 
     _resource_ids = grit_resource_id_file
@@ -356,7 +391,7 @@ template("grit") {
     }
 
     if (defined(invoker.use_brotli) && invoker.use_brotli) {
-      if (is_mac && is_asan) {
+      if (_use_mac_asan_bundle_workaround) {
         deps += [ "//tools/grit:brotli_mac_asan_workaround" ]
       } else {
         deps += [ "//third_party/brotli:brotli($host_toolchain)" ]
@@ -518,11 +553,16 @@ template("grit_strings") {
                                  "locales",
                                  "output_prefix",
                                  "outputs",
+                                 "use_zstd",
                                ])
 
     outputs = _outputs
     grit_flags = _grit_flags
     grit_action_name_override = "${target_name}__strings_grit"
+
+    # String .pak files generally contain only <message> entries, which are not
+    # compressed.
+    use_zstd = defined(invoker.use_zstd) && invoker.use_zstd
   }
 }
 

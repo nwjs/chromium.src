@@ -4,8 +4,6 @@
 
 #include "third_party/blink/renderer/platform/fonts/shaping/stretchy_operator_shaper.h"
 
-#include <hb-ot.h>
-#include <hb.h>
 #include <unicode/uchar.h>
 
 #include "base/numerics/safe_conversions.h"
@@ -13,6 +11,7 @@
 #include "third_party/blink/renderer/platform/fonts/font.h"
 #include "third_party/blink/renderer/platform/fonts/opentype/open_type_math_support.h"
 #include "third_party/blink/renderer/platform/fonts/shaping/harfbuzz_face.h"
+#include "third_party/blink/renderer/platform/fonts/shaping/hb_shim.h"
 #include "third_party/blink/renderer/platform/fonts/shaping/shape_result_run.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/text/unicode.h"
@@ -41,7 +40,7 @@ GetAssemblyParameters(const HarfBuzzFace* harfbuzz_face,
   if (parts.empty())
     return std::nullopt;
 
-  hb_font_t* const hb_font = harfbuzz_face->GetScaledFont();
+  hb_shim::Font* const hb_font = harfbuzz_face->GetScaledFont();
 
   auto hb_stretch_axis =
       stretch_axis == OpenTypeMathStretchData::StretchAxis::Horizontal
@@ -51,7 +50,7 @@ GetAssemblyParameters(const HarfBuzzFace* harfbuzz_face,
   // Go over the assembly parts and determine parameters used below.
   // https://w3c.github.io/mathml-core/#the-glyphassembly-table
   float min_connector_overlap = HarfBuzzUnitsToFloat(
-      hb_ot_math_get_min_connector_overlap(hb_font, hb_stretch_axis));
+      hb_shim::ot_math_get_min_connector_overlap(hb_font, hb_stretch_axis));
   float max_connector_overlap = std::numeric_limits<float>::max();
   float non_extender_advance_sum = 0, extender_advance_sum = 0;
   wtf_size_t non_extender_count = 0, extender_count = 0;
@@ -88,7 +87,7 @@ GetAssemblyParameters(const HarfBuzzFace* harfbuzz_face,
 
   // Calculate the minimal number of repetitions needed to obtain an assembly
   // size of size at least target size (r_min in MathML Core). Use a saturated
-  // cast; if the value does not fit in unsigned, the kMaxGlyphs limit below
+  // cast; if the value does not fit in wtf_size_t, the kMaxGlyphs limit below
   // will take effect anyway.
   wtf_size_t repetition_count =
       base::saturated_cast<wtf_size_t>(std::max<float>(
@@ -146,10 +145,6 @@ const ShapeResult* StretchyOperatorShaper::Shape(const Font* font,
 
   Glyph glyph_variant;
   float glyph_variant_stretch_size;
-  TextDirection direction =
-      RuntimeEnabledFeatures::MathMLOperatorRTLMirroringEnabled()
-          ? direction_
-          : TextDirection::kLtr;
 
   // Try different glyph variants.
   for (auto& variant : OpenTypeMathSupport::GetGlyphVariantRecords(
@@ -169,7 +164,7 @@ const ShapeResult* StretchyOperatorShaper::Shape(const Font* font,
             : bounds.height();
     if (glyph_variant_stretch_size >= target_size) {
       return ShapeResult::CreateForStretchyMathOperator(
-          font, direction, glyph_variant, glyph_variant_stretch_size);
+          font, direction_, glyph_variant, glyph_variant_stretch_size);
     }
   }
 
@@ -179,12 +174,12 @@ const ShapeResult* StretchyOperatorShaper::Shape(const Font* font,
                                       metrics ? &italic_correction : nullptr);
   if (!params) {
     return ShapeResult::CreateForStretchyMathOperator(
-        font, direction, glyph_variant, glyph_variant_stretch_size);
+        font, direction_, glyph_variant, glyph_variant_stretch_size);
   }
 
   const ShapeResult* shape_result_for_glyph_assembly =
-      ShapeResult::CreateForStretchyMathOperator(font, direction, stretch_axis_,
-                                                 std::move(*params));
+      ShapeResult::CreateForStretchyMathOperator(
+          font, direction_, stretch_axis_, std::move(*params));
   if (metrics) {
     // The OpenType MATH specification does provide any distinction between
     // the advance width and ink width, so the latter is returned here.

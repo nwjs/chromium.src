@@ -21,6 +21,7 @@
 #include "ash/system/unified/unified_system_tray_model.h"
 #include "ash/test/ash_test_base.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/strings/stringprintf.h"
@@ -338,10 +339,12 @@ class UnifiedAudioDetailedViewControllerTest : public AshTestBase {
         AudioDetailedView::AudioDetailedViewID::kNbsWarningView);
   }
 
-  std::map<uint64_t, raw_ptr<views::View, CtnExperimental>> input_sliders_map_;
-  std::map<uint64_t, raw_ptr<views::View, CtnExperimental>> output_sliders_map_;
-  std::map<uint64_t, raw_ptr<views::View, CtnExperimental>> toggles_map_;
-  std::map<uint64_t, raw_ptr<views::View, CtnExperimental>>
+  std::map<uint64_t, raw_ptr<views::View, DanglingUntriaged>>
+      input_sliders_map_;
+  std::map<uint64_t, raw_ptr<views::View, DanglingUntriaged>>
+      output_sliders_map_;
+  std::map<uint64_t, raw_ptr<views::View, DanglingUntriaged>> toggles_map_;
+  std::map<uint64_t, raw_ptr<views::View, DanglingUntriaged>>
       style_transfer_toggles_map_;
   MicGainSliderController::MapDeviceSliderCallback
       map_input_device_sliders_callback_;

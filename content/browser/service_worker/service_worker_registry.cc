@@ -4,6 +4,7 @@
 
 #include "content/browser/service_worker/service_worker_registry.h"
 
+#include <algorithm>
 #include <type_traits>
 #include <utility>
 
@@ -36,11 +37,14 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/common/content_features.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
+#include "services/network/public/mojom/url_response_head.mojom.h"
 #include "storage/browser/quota/quota_manager_proxy.h"
 #include "storage/browser/quota/special_storage_policy.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/service_worker/service_worker_scope_match.h"
 #include "third_party/blink/public/common/service_worker/service_worker_status_code.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
+#include "third_party/blink/public/mojom/service_worker/service_worker_database.mojom-forward.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_registration_options.mojom.h"
 #include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 #include "url/origin.h"
@@ -161,11 +165,21 @@ constexpr size_t kServiceWorkerScopeCacheLimitSize = 100;
 // (https://crbug.com/40254732).
 constexpr size_t kServiceWorkerRegistrationCacheSize = 100;
 
+bool HasEmptyUserDataKey(const std::vector<std::string>& keys) {
+  return keys.empty() || std::ranges::any_of(keys, [](const std::string& key) {
+           return key.empty();
+         });
+}
+
 }  // namespace
 
 // Enables merging duplicate calls of FindRegistrationForClientUrl.
 BASE_FEATURE(kServiceWorkerMergeFindRegistrationForClientUrl,
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Validates UserData registration IDs and keys before sending storage requests.
+BASE_FEATURE(kServiceWorkerValidateUserDataArguments,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 template <typename... ReplyArgs>
 class InflightCallWithInvoker final
@@ -816,6 +830,14 @@ void ServiceWorkerRegistry::GetUserData(int64_t registration_id,
                                         const std::vector<std::string>& keys,
                                         GetUserDataCallback callback) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  if ((registration_id == blink::mojom::kInvalidServiceWorkerRegistrationId ||
+       HasEmptyUserDataKey(keys)) &&
+      base::FeatureList::IsEnabled(kServiceWorkerValidateUserDataArguments)) {
+    RunSoon(FROM_HERE,
+            base::BindOnce(std::move(callback), std::vector<std::string>(),
+                           blink::ServiceWorkerStatusCode::kErrorFailed));
+    return;
+  }
   CreateInvokerAndStartRemoteCall(
       &storage::mojom::ServiceWorkerStorageControl::GetUserData,
       base::BindOnce(&ServiceWorkerRegistry::DidGetUserData,
@@ -828,6 +850,14 @@ void ServiceWorkerRegistry::GetUserDataByKeyPrefix(
     const std::string& key_prefix,
     GetUserDataCallback callback) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  if ((registration_id == blink::mojom::kInvalidServiceWorkerRegistrationId ||
+       key_prefix.empty()) &&
+      base::FeatureList::IsEnabled(kServiceWorkerValidateUserDataArguments)) {
+    RunSoon(FROM_HERE,
+            base::BindOnce(std::move(callback), std::vector<std::string>(),
+                           blink::ServiceWorkerStatusCode::kErrorFailed));
+    return;
+  }
   CreateInvokerAndStartRemoteCall(
       &storage::mojom::ServiceWorkerStorageControl::GetUserDataByKeyPrefix,
       base::BindOnce(&ServiceWorkerRegistry::DidGetUserData,
@@ -840,6 +870,15 @@ void ServiceWorkerRegistry::GetUserKeysAndDataByKeyPrefix(
     const std::string& key_prefix,
     GetUserKeysAndDataCallback callback) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  if ((registration_id == blink::mojom::kInvalidServiceWorkerRegistrationId ||
+       key_prefix.empty()) &&
+      base::FeatureList::IsEnabled(kServiceWorkerValidateUserDataArguments)) {
+    RunSoon(FROM_HERE,
+            base::BindOnce(std::move(callback),
+                           blink::ServiceWorkerStatusCode::kErrorFailed,
+                           base::flat_map<std::string, std::string>()));
+    return;
+  }
   CreateInvokerAndStartRemoteCall(
       &storage::mojom::ServiceWorkerStorageControl::
           GetUserKeysAndDataByKeyPrefix,
@@ -866,6 +905,13 @@ void ServiceWorkerRegistry::StoreUserData(
   // storage::mojom::ServiceWorkerUserDataPtr instead of converting
   //|key_value_pairs|.
   for (const auto& kv : key_value_pairs) {
+    if (kv.first.empty() &&
+        base::FeatureList::IsEnabled(kServiceWorkerValidateUserDataArguments)) {
+      RunSoon(FROM_HERE,
+              base::BindOnce(std::move(callback),
+                             blink::ServiceWorkerStatusCode::kErrorFailed));
+      return;
+    }
     user_data.push_back(storage::mojom::ServiceWorkerUserData::New(
         registration_id, kv.first, kv.second));
   }
@@ -884,6 +930,14 @@ void ServiceWorkerRegistry::ClearUserData(int64_t registration_id,
                                           const std::vector<std::string>& keys,
                                           StatusCallback callback) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  if ((registration_id == blink::mojom::kInvalidServiceWorkerRegistrationId ||
+       HasEmptyUserDataKey(keys)) &&
+      base::FeatureList::IsEnabled(kServiceWorkerValidateUserDataArguments)) {
+    RunSoon(FROM_HERE,
+            base::BindOnce(std::move(callback),
+                           blink::ServiceWorkerStatusCode::kErrorFailed));
+    return;
+  }
   auto wrapped_callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
       std::move(callback), blink::ServiceWorkerStatusCode::kErrorFailed);
   CreateInvokerAndStartRemoteCall(
@@ -898,6 +952,14 @@ void ServiceWorkerRegistry::ClearUserDataByKeyPrefixes(
     const std::vector<std::string>& key_prefixes,
     StatusCallback callback) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  if ((registration_id == blink::mojom::kInvalidServiceWorkerRegistrationId ||
+       HasEmptyUserDataKey(key_prefixes)) &&
+      base::FeatureList::IsEnabled(kServiceWorkerValidateUserDataArguments)) {
+    RunSoon(FROM_HERE,
+            base::BindOnce(std::move(callback),
+                           blink::ServiceWorkerStatusCode::kErrorFailed));
+    return;
+  }
   auto wrapped_callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
       std::move(callback), blink::ServiceWorkerStatusCode::kErrorFailed);
   CreateInvokerAndStartRemoteCall(
@@ -911,6 +973,13 @@ void ServiceWorkerRegistry::ClearUserDataForAllRegistrationsByKeyPrefix(
     const std::string& key_prefix,
     StatusCallback callback) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  if (key_prefix.empty() &&
+      base::FeatureList::IsEnabled(kServiceWorkerValidateUserDataArguments)) {
+    RunSoon(FROM_HERE,
+            base::BindOnce(std::move(callback),
+                           blink::ServiceWorkerStatusCode::kErrorFailed));
+    return;
+  }
   auto wrapped_callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
       std::move(callback), blink::ServiceWorkerStatusCode::kErrorFailed);
   CreateInvokerAndStartRemoteCall(
@@ -925,6 +994,14 @@ void ServiceWorkerRegistry::GetUserDataForAllRegistrations(
     const std::string& key,
     GetUserDataForAllRegistrationsCallback callback) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  if (key.empty() &&
+      base::FeatureList::IsEnabled(kServiceWorkerValidateUserDataArguments)) {
+    RunSoon(FROM_HERE,
+            base::BindOnce(std::move(callback),
+                           std::vector<std::pair<int64_t, std::string>>(),
+                           blink::ServiceWorkerStatusCode::kErrorFailed));
+    return;
+  }
   auto wrapped_callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
       std::move(callback), std::vector<std::pair<int64_t, std::string>>(),
       blink::ServiceWorkerStatusCode::kErrorFailed);
@@ -940,6 +1017,14 @@ void ServiceWorkerRegistry::GetUserDataForAllRegistrationsByKeyPrefix(
     const std::string& key_prefix,
     GetUserDataForAllRegistrationsCallback callback) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  if (key_prefix.empty() &&
+      base::FeatureList::IsEnabled(kServiceWorkerValidateUserDataArguments)) {
+    RunSoon(FROM_HERE,
+            base::BindOnce(std::move(callback),
+                           std::vector<std::pair<int64_t, std::string>>(),
+                           blink::ServiceWorkerStatusCode::kErrorFailed));
+    return;
+  }
   auto wrapped_callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
       std::move(callback), std::vector<std::pair<int64_t, std::string>>(),
       blink::ServiceWorkerStatusCode::kErrorFailed);
@@ -949,6 +1034,92 @@ void ServiceWorkerRegistry::GetUserDataForAllRegistrationsByKeyPrefix(
       base::BindOnce(&ServiceWorkerRegistry::DidGetUserDataForAllRegistrations,
                      weak_factory_.GetWeakPtr(), std::move(wrapped_callback)),
       key_prefix);
+}
+
+void ServiceWorkerRegistry::StoreSyntheticResponseEntry(
+    const blink::StorageKey& key,
+    const GURL& scope,
+    network::mojom::URLResponseHeadPtr response_head) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  if (is_storage_disabled_) {
+    return;
+  }
+  TrackSyntheticResponseStorageKeys({key});
+  // Synthetic response persistence is a best-effort cache, so database errors
+  // are ignored rather than calling `ScheduleDeleteAndStartOver()` (which would
+  // wipe all real ServiceWorker registrations and script caches).
+  CreateInvokerAndStartRemoteCall(
+      &storage::mojom::ServiceWorkerStorageControl::StoreSyntheticResponseEntry,
+      base::BindOnce([](storage::mojom::ServiceWorkerDatabaseStatus) {}), key,
+      scope, std::move(response_head));
+}
+
+void ServiceWorkerRegistry::GetSyntheticResponseEntry(
+    const blink::StorageKey& key,
+    GetSyntheticResponseEntryCallback callback) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  if (is_storage_disabled_) {
+    std::move(callback).Run(nullptr);
+    return;
+  }
+  auto wrapped_callback =
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(callback), nullptr);
+  CreateInvokerAndStartRemoteCall(
+      &storage::mojom::ServiceWorkerStorageControl::GetSyntheticResponseEntry,
+      base::IgnoreArgs<storage::mojom::ServiceWorkerDatabaseStatus>(
+          std::move(wrapped_callback)),
+      key);
+}
+
+void ServiceWorkerRegistry::GetSyntheticResponseStorageKeys(
+    GetSyntheticResponseStorageKeysCallback callback) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  if (is_storage_disabled_) {
+    std::move(callback).Run({});
+    return;
+  }
+  auto wrapped_callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+      std::move(callback), std::vector<blink::StorageKey>());
+  CreateInvokerAndStartRemoteCall(
+      &storage::mojom::ServiceWorkerStorageControl::
+          GetSyntheticResponseStorageKeys,
+      base::IgnoreArgs<storage::mojom::ServiceWorkerDatabaseStatus>(
+          std::move(wrapped_callback)));
+}
+
+void ServiceWorkerRegistry::DeleteSyntheticResponseEntries(
+    const std::vector<blink::StorageKey>& keys,
+    base::OnceClosure done_callback) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  if (keys.empty()) {
+    std::move(done_callback).Run();
+    return;
+  }
+  for (const blink::StorageKey& key : keys) {
+    // Stop tracking origins that no longer have a persisted synthetic entry or
+    // any stored real registration. Wait until `registrations_initialized_` so
+    // we do not accidentally drop tracking for an origin with a real worker.
+    if (synthetic_response_tracked_origins_.erase(key.origin()) &&
+        storage_policy_observer_ && registrations_initialized_ &&
+        !std::ranges::any_of(registered_storage_keys_,
+                             [&](const blink::StorageKey& registered_key) {
+                               return registered_key.origin() == key.origin();
+                             })) {
+      storage_policy_observer_->StopTrackingOrigin(key.origin());
+    }
+  }
+  if (is_storage_disabled_) {
+    std::move(done_callback).Run();
+    return;
+  }
+  auto wrapped_callback =
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(done_callback));
+  CreateInvokerAndStartRemoteCall(
+      &storage::mojom::ServiceWorkerStorageControl::
+          DeleteSyntheticResponseEntries,
+      base::IgnoreArgs<storage::mojom::ServiceWorkerDatabaseStatus>(
+          std::move(wrapped_callback)),
+      keys);
 }
 
 void ServiceWorkerRegistry::GetRegisteredStorageKeys(
@@ -1082,6 +1253,18 @@ void ServiceWorkerRegistry::Start(base::TimeTicks start_time) {
     GetRegisteredStorageKeys(base::BindOnce(
         &ServiceWorkerRegistry::DidGetRegisteredStorageKeysOnStartup,
         weak_factory_.GetWeakPtr(), start_time));
+    // Synthetic response entries can exist for origins without registrations.
+    // Gate the startup scan on `persist_headers_across_sessions` so
+    // non-persistence profiles do not pay an extra Mojo IPC, LevelDB scan, and
+    // `ReadResult` UMA sample. Entries written for a session-only origin are
+    // already tracked by `StoreSyntheticResponseEntry()` and purged on that
+    // session's shutdown.
+    if (blink::features::
+            kServiceWorkerSyntheticResponsePersistHeadersAcrossSessions.Get()) {
+      GetSyntheticResponseStorageKeys(base::BindOnce(
+          &ServiceWorkerRegistry::TrackSyntheticResponseStorageKeys,
+          weak_factory_.GetWeakPtr()));
+    }
   }
 
   if (!special_storage_policy_ ||
@@ -1795,8 +1978,13 @@ void ServiceWorkerRegistry::NotifyRegistrationDeletedForStorageKey(
       storage::mojom::ServiceWorkerStorageStorageKeyState::kDelete) {
     registered_storage_keys_.erase(key);
     context_->NotifyAllRegistrationsDeletedForStorageKey(key);
-    if (storage_policy_observer_)
+    // Keep tracking the origin while synthetic response headers may remain
+    // persisted for it; otherwise a session-only policy would not purge the
+    // persisted entries at shutdown once the last regular registration is gone.
+    if (storage_policy_observer_ &&
+        !synthetic_response_tracked_origins_.contains(key.origin())) {
       storage_policy_observer_->StopTrackingOrigin(key.origin());
+    }
   }
 
   // For all other blink::ServiceWorkerStatusCode entries,
@@ -1975,6 +2163,7 @@ void ServiceWorkerRegistry::DidDeleteAndStartOver(
     storage::mojom::ServiceWorkerDatabaseStatus status) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   remote_storage_control_.reset();
+  synthetic_response_tracked_origins_.clear();
   ClearAllInternalCache();
   std::move(callback).Run(DatabaseStatusToStatusCode(status));
 }
@@ -1999,6 +2188,23 @@ void ServiceWorkerRegistry::DidDisable() {
 void ServiceWorkerRegistry::DidApplyPolicyUpdates(
     storage::mojom::ServiceWorkerDatabaseStatus status) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+}
+
+void ServiceWorkerRegistry::TrackSyntheticResponseStorageKeys(
+    const std::vector<blink::StorageKey>& keys) {
+  if (!storage_policy_observer_ || keys.empty()) {
+    return;
+  }
+  std::vector<url::Origin> origins;
+  origins.reserve(keys.size());
+  for (const blink::StorageKey& key : keys) {
+    if (synthetic_response_tracked_origins_.insert(key.origin()).second) {
+      origins.push_back(key.origin());
+    }
+  }
+  if (!origins.empty()) {
+    storage_policy_observer_->StartTrackingOrigins(origins);
+  }
 }
 
 void ServiceWorkerRegistry::DidGetRegisteredStorageKeysOnStartup(

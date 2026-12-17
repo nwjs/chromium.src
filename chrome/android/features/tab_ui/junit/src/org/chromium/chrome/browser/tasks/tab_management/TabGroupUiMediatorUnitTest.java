@@ -19,6 +19,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
@@ -52,6 +53,7 @@ import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
+import org.chromium.base.ObserverList;
 import org.chromium.base.Token;
 import org.chromium.base.supplier.LazyOneshotSupplier;
 import org.chromium.base.supplier.ObservableSuppliers;
@@ -63,6 +65,7 @@ import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.collaboration.CollaborationServiceFactory;
 import org.chromium.chrome.browser.data_sharing.DataSharingServiceFactory;
 import org.chromium.chrome.browser.data_sharing.ui.shared_image_tiles.SharedImageTilesConfig;
@@ -102,9 +105,11 @@ import org.chromium.components.data_sharing.SharedGroupTestHelper;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.modelutil.PropertyModel;
+import org.chromium.url.JUnitTestGURLs;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -295,9 +300,9 @@ public class TabGroupUiMediatorUnitTest {
         // Set up Tabs.
         mTab1 = prepareTab(TAB1_ID);
         mTab2 = prepareTab(TAB2_ID);
-        when(mTab2.getTabGroupId()).thenReturn(TAB2_GROUP_ID);
+        when(mTab2.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB2_GROUP_ID));
         mTab3 = prepareTab(TAB3_ID);
-        when(mTab3.getTabGroupId()).thenReturn(TAB2_GROUP_ID);
+        when(mTab3.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB2_GROUP_ID));
         mTabGroup2 = new ArrayList<>(Arrays.asList(mTab2, mTab3));
 
         // Setup TabModel.
@@ -305,7 +310,7 @@ public class TabGroupUiMediatorUnitTest {
         when(mTabModel.getTabCountForGroup(any()))
                 .thenAnswer(
                         (org.mockito.invocation.InvocationOnMock invocation) -> {
-                            Token groupId = invocation.getArgument(0);
+                            TabGroupId groupId = invocation.getArgument(0);
                             List<Tab> tabs = mTabModel.getTabsInGroup(groupId);
                             return tabs == null ? 0 : tabs.size();
                         });
@@ -338,7 +343,8 @@ public class TabGroupUiMediatorUnitTest {
         doNothing().when(mTab3).addObserver(mTabObserverCaptor.capture());
 
         // Setup TabModel.
-        when(mTabModel.getTabsInGroup(TAB2_GROUP_ID)).thenReturn(mTabGroup2);
+        when(mTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(TAB2_GROUP_ID)))
+                .thenReturn(mTabGroup2);
         doReturn(false).when(mTabModel).isTabInTabGroup(mTab1);
         doReturn(true).when(mTabModel).isTabInTabGroup(mTab2);
         doReturn(true).when(mTabModel).isTabInTabGroup(mTab3);
@@ -408,7 +414,7 @@ public class TabGroupUiMediatorUnitTest {
 
         listener.onClick(mView);
 
-        verify(mTabContentManager).cacheTabThumbnail(mTab2);
+        verify(mTabContentManager).cacheTabThumbnail(mTab2, /* deferUntilNextFrame= */ false);
         verify(mResetHandler).resetGridWithListOfTabs(mTabGroup2);
     }
 
@@ -447,6 +453,77 @@ public class TabGroupUiMediatorUnitTest {
     }
 
     @Test
+    public void onClickToolbarButtons_NullCurrentTab() {
+        initAndAssertProperties(mTab2);
+        View.OnClickListener showGroupDialogListener =
+                mModel.get(TabGroupUiProperties.SHOW_GROUP_DIALOG_ON_CLICK_LISTENER);
+        View.OnClickListener newTabListener =
+                mModel.get(TabGroupUiProperties.NEW_TAB_BUTTON_ON_CLICK_LISTENER);
+        when(mTabModelSelector.getCurrentTab()).thenReturn(null);
+
+        showGroupDialogListener.onClick(mView);
+        newTabListener.onClick(mView);
+
+        verify(mTabContentManager, never()).cacheTabThumbnail(any(), anyBoolean());
+        verify(mResetHandler, never()).resetGridWithListOfTabs(any());
+        verify(mTabCreator, never()).createNewTab(any(), anyInt(), any());
+    }
+
+    @Test
+    public void onClickToolbarButtons_EmptyGroup() {
+        initAndAssertProperties(mTab2);
+        View.OnClickListener showGroupDialogListener =
+                mModel.get(TabGroupUiProperties.SHOW_GROUP_DIALOG_ON_CLICK_LISTENER);
+        View.OnClickListener newTabListener =
+                mModel.get(TabGroupUiProperties.NEW_TAB_BUTTON_ON_CLICK_LISTENER);
+        // Tab 1 is ungrouped, so its group is empty while the strip is still showing.
+        when(mTabModelSelector.getCurrentTab()).thenReturn(mTab1);
+
+        showGroupDialogListener.onClick(mView);
+        newTabListener.onClick(mView);
+
+        verify(mTabContentManager, never()).cacheTabThumbnail(any(), anyBoolean());
+        verify(mResetHandler, never()).resetGridWithListOfTabs(any());
+        verify(mTabCreator, never()).createNewTab(any(), anyInt(), any());
+    }
+
+    @Test
+    public void onClickToolbarButtons_AfterDestroy() {
+        initAndAssertProperties(mTab2);
+        View.OnClickListener showGroupDialogListener =
+                mModel.get(TabGroupUiProperties.SHOW_GROUP_DIALOG_ON_CLICK_LISTENER);
+        View.OnClickListener newTabListener =
+                mModel.get(TabGroupUiProperties.NEW_TAB_BUTTON_ON_CLICK_LISTENER);
+
+        mTabGroupUiMediator.destroy();
+        showGroupDialogListener.onClick(mView);
+        newTabListener.onClick(mView);
+
+        verify(mTabContentManager, never()).cacheTabThumbnail(any(), anyBoolean());
+        verify(mResetHandler, never()).resetGridWithListOfTabs(any());
+        verify(mTabCreator, never()).createNewTab(any(), anyInt(), any());
+    }
+
+    @Test
+    public void onClickToolbarButtons_AfterStripHidden() {
+        initAndAssertProperties(mTab2);
+        View.OnClickListener showGroupDialogListener =
+                mModel.get(TabGroupUiProperties.SHOW_GROUP_DIALOG_ON_CLICK_LISTENER);
+        View.OnClickListener newTabListener =
+                mModel.get(TabGroupUiProperties.NEW_TAB_BUTTON_ON_CLICK_LISTENER);
+
+        // Clicks queued on the strip run after it hides, while the current tab is still grouped.
+        mOmniboxFocusStateSupplier.set(true);
+        verifyResetStrip(/* isVisible= */ false, /* tabs= */ null);
+        showGroupDialogListener.onClick(mView);
+        newTabListener.onClick(mView);
+
+        verify(mTabContentManager, never()).cacheTabThumbnail(any(), anyBoolean());
+        verify(mResetHandler, never()).resetGridWithListOfTabs(any());
+        verify(mTabCreator, never()).createNewTab(any(), anyInt(), any());
+    }
+
+    @Test
     public void tabSelection_NotSameGroup_GroupToSingleTab() {
         initAndAssertProperties(mTab2);
 
@@ -467,7 +544,7 @@ public class TabGroupUiMediatorUnitTest {
         // Mock that tab 1 is not a single tab.
         Tab newTab = prepareTab(TAB4_ID);
         List<Tab> tabs = new ArrayList<>(Arrays.asList(mTab1, newTab));
-        Token tab1GroupId = new Token(1L, 32L);
+        TabGroupId tab1GroupId = TabGroupId.generateNew();
         when(mTab1.getTabGroupId()).thenReturn(tab1GroupId);
         when(newTab.getTabGroupId()).thenReturn(tab1GroupId);
         when(mTabModel.getTabsInGroup(tab1GroupId)).thenReturn(tabs);
@@ -630,7 +707,7 @@ public class TabGroupUiMediatorUnitTest {
 
         Tab newTab = prepareTab(TAB4_ID);
         List<Tab> tabs = new ArrayList<>(Arrays.asList(mTab1, newTab));
-        Token tab1GroupId = new Token(3478L, 348L);
+        TabGroupId tab1GroupId = TabGroupId.generateNew();
         when(mTab1.getTabGroupId()).thenReturn(tab1GroupId);
         when(newTab.getTabGroupId()).thenReturn(tab1GroupId);
         when(mTabModel.getTabsInGroup(tab1GroupId)).thenReturn(tabs);
@@ -689,7 +766,7 @@ public class TabGroupUiMediatorUnitTest {
 
         Tab newTab = prepareTab(TAB4_ID);
         mTabGroup2.add(newTab);
-        when(newTab.getTabGroupId()).thenReturn(TAB2_GROUP_ID);
+        when(newTab.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB2_GROUP_ID));
 
         mTabModelObserverArgumentCaptor
                 .getValue()
@@ -800,7 +877,7 @@ public class TabGroupUiMediatorUnitTest {
         // closure.
         Tab newTab = prepareTab(TAB4_ID);
         List<Tab> tabs = new ArrayList<>(Arrays.asList(mTab1, newTab));
-        Token tab1GroupId = new Token(1L, 3789L);
+        TabGroupId tab1GroupId = TabGroupId.generateNew();
         when(mTab1.getTabGroupId()).thenReturn(tab1GroupId);
         when(newTab.getTabGroupId()).thenReturn(tab1GroupId);
         when(mTabModel.getTabsInGroup(tab1GroupId)).thenReturn(tabs);
@@ -928,9 +1005,10 @@ public class TabGroupUiMediatorUnitTest {
         initAndAssertProperties(mTab3);
 
         List<Tab> tabs = new ArrayList<>(Arrays.asList(mTab3));
-        when(mTabModel.getTabsInGroup(TAB3_GROUP_ID)).thenReturn(tabs);
+        when(mTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(TAB3_GROUP_ID)))
+                .thenReturn(tabs);
         doReturn(true).when(mTabModel).isTabInTabGroup(mTab3);
-        doReturn(TAB3_GROUP_ID).when(mTab3).getTabGroupId();
+        doReturn(TabGroupId.fromRawToken(TAB3_GROUP_ID)).when(mTab3).getTabGroupId();
         mTabGroupObserverArgumentCaptor.getValue().didMoveTabOutOfGroup(mTab3, TAB2_GROUP_ID);
 
         verifyResetStrip(true, tabs);
@@ -941,9 +1019,10 @@ public class TabGroupUiMediatorUnitTest {
         initAndAssertProperties(mTab1);
 
         List<Tab> tabs = new ArrayList<>(Arrays.asList(mTab1, mTab2));
-        when(mTabModel.getTabsInGroup(TAB2_GROUP_ID)).thenReturn(tabs);
+        when(mTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(TAB2_GROUP_ID)))
+                .thenReturn(tabs);
         doReturn(true).when(mTabModel).isTabInTabGroup(mTab1);
-        doReturn(TAB2_GROUP_ID).when(mTab1).getTabGroupId();
+        doReturn(TabGroupId.fromRawToken(TAB2_GROUP_ID)).when(mTab1).getTabGroupId();
         mTabGroupObserverArgumentCaptor
                 .getValue()
                 .didMergeTabToGroup(mTab1, /* isDestinationTab= */ true);
@@ -1053,20 +1132,42 @@ public class TabGroupUiMediatorUnitTest {
     }
 
     @Test
-    public void testTabModelSelectorTabObserverDestroyWhenDetach() {
-        InOrder tabObserverDestroyInOrder = inOrder(mTab1);
-        initAndAssertProperties(mTab1);
+    public void testSingleTabDetachKeepsObservingRemainingTabs() {
+        ObserverList<TabObserver> tab2Observers = new ObserverList<>();
+        doAnswer(
+                        inv -> {
+                            tab2Observers.addObserver(inv.getArgument(0));
+                            return null;
+                        })
+                .when(mTab2)
+                .addObserver(any());
+        doAnswer(
+                        inv -> {
+                            tab2Observers.removeObserver(inv.getArgument(0));
+                            return null;
+                        })
+                .when(mTab2)
+                .removeObserver(any());
+
+        initAndAssertProperties(mTab2);
         mTabModelSupplier.set(mTabModel);
+        RobolectricUtil.runAllBackgroundAndUi();
+        assertFalse(tab2Observers.isEmpty());
 
-        mTabObserverCaptor.getValue().onActivityAttachmentChanged(mTab1, null);
+        // Detach only mTab1, e.g. to reparent it to another window. mTab2 stays in this window.
+        TabObserver tabObserver = mTabObserverCaptor.getValue();
+        tabObserver.onActivityAttachmentChanged(mTab1, null);
+        verify(mTab1).removeObserver(tabObserver);
 
-        tabObserverDestroyInOrder.verify(mTab1).removeObserver(mTabObserverCaptor.capture());
+        HistogramWatcher histogramWatcher =
+                HistogramWatcher.newSingleRecordWatcher("TabStrip.TabCountOnPageLoad", 2);
+        for (TabObserver observer : tab2Observers) {
+            observer.onPageLoadStarted(mTab2, JUnitTestGURLs.EXAMPLE_URL);
+        }
+        histogramWatcher.assertExpected();
 
         mTabGroupUiMediator.destroy();
-
-        tabObserverDestroyInOrder
-                .verify(mTab1, never())
-                .removeObserver(mTabObserverCaptor.capture());
+        assertTrue(tab2Observers.isEmpty());
     }
 
     @Test
@@ -1201,7 +1302,11 @@ public class TabGroupUiMediatorUnitTest {
         verify(mThemeColorProvider).addTintObserver(mTintObserverCaptor.capture());
         mTintObserverCaptor
                 .getValue()
-                .onTintChanged(mTintList2, mTintList2, BrandedColorScheme.APP_DEFAULT);
+                .onTintChanged(
+                        mTintList2,
+                        mTintList2,
+                        /* unfocusedAlpha= */ 1.0f,
+                        BrandedColorScheme.APP_DEFAULT);
         assertEquals(mTintList2, mModel.get(TabGroupUiProperties.TINT));
     }
 }

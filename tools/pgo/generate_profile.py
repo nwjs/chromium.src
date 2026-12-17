@@ -36,7 +36,7 @@ import time
 import psutil
 import tempfile
 from dataclasses import dataclass, field, replace
-from typing import List, Optional
+from typing import Optional
 
 _SRC_DIR = pathlib.Path(__file__).parents[2]
 _TELEMETRY_DIR = _SRC_DIR / 'third_party/catapult/telemetry'
@@ -82,14 +82,6 @@ _HANG_WATCHER_FEATURES = (
     'EnableHangWatcherOnGpuProcess',
 )
 
-# Telemetry sets these on every benchmark run, on top of the field trial config,
-# see GetFromBrowserOptions in //third_party/catapult/telemetry/telemetry/
-# internal/backends/chrome/chrome_startup_args.py. Keep them in sync so that
-# crossbench profiles the same browser configuration telemetry does.
-_TELEMETRY_STARTUP_BROWSER_ARGS = (
-    f'--disable-features={",".join(_HANG_WATCHER_FEATURES)}',
-)
-
 # Benchmark files to serve from a local HTTP file server, since devices in
 # isolated lab environments have no access to the live benchmark URLs. The
 # version has to match the one crossbench resolves for the benchmark name, see
@@ -117,9 +109,9 @@ class Benchmark:
     '''Describes a benchmark and the set of arguments needed to run it.'''
 
     name: str
-    args: List[str]
-    enable_features: List[str] = field(default_factory=list)
-    disable_features: List[str] = field(default_factory=list)
+    args: list[str]
+    enable_features: list[str] = field(default_factory=list)
+    disable_features: list[str] = field(default_factory=list)
     pageset_repeat: int = 1
     weight: int = 1
 
@@ -139,7 +131,7 @@ class Benchmark:
         )
 
     def ProduceBrowserArgs(
-        self, extra_disabled_features: Optional[List[str]] = None
+        self, extra_disabled_features: Optional[list[str]] = None
     ):
         '''Returns the browser flags this benchmark needs.'''
         if extra_disabled_features is None:
@@ -168,8 +160,8 @@ class Benchmark:
 
     def ProduceBenchmarkArgs(
         self,
-        extra_disabled_features: Optional[List[str]] = None,
-        browser_args: Optional[List[str]] = None,
+        extra_disabled_features: Optional[list[str]] = None,
+        browser_args: Optional[list[str]] = None,
     ):
         if any(a.startswith('--extra-browser-args') for a in self.args):
             raise RuntimeError(
@@ -481,7 +473,7 @@ def get_crossbench_driver_path(args: OptionsNamespace):
     raise FileNotFoundError(f"chromedriver not found for {args.builddir}")
 
 
-def build_crossbench_flags_dict(browser_args: List[str]):
+def build_crossbench_flags_dict(browser_args: list[str]):
     '''Turns `--flag` / `--flag=value` strings into crossbench's dict form.
 
     Valueless flags map to ''. Rejects anything else (e.g. a space-separated
@@ -489,7 +481,7 @@ def build_crossbench_flags_dict(browser_args: List[str]):
     letting it silently turn into a broken flag, and rejects conflicting
     duplicates instead of silently keeping the last value.
     '''
-    flags = {}
+    flags: dict[str, str] = {}
     for flag in browser_args:
         name, _, value = flag.partition('=')
         if not name.startswith('-') or ' ' in name:
@@ -507,7 +499,7 @@ def build_crossbench_flags_dict(browser_args: List[str]):
 
 
 def write_crossbench_browser_config(
-    args: OptionsNamespace, browser_args: List[str], config_path: str
+    args: OptionsNamespace, browser_args: list[str], config_path: str
 ):
     '''Writes a crossbench browser config and returns the args selecting it.'''
     # TODO(crbug.com/479547498): Support passing flags directly as a list in
@@ -545,7 +537,7 @@ def write_crossbench_browser_config(
     return [f'--browser-config={config_path}']
 
 
-def get_crossbench_variations_browser_args(browser_args: List[str]):
+def get_crossbench_variations_browser_args(browser_args: list[str]):
     '''Returns `browser_args` plus the field trials telemetry applies.'''
     # Telemetry enables the field trial testing config for every perf benchmark.
     # On Android it cannot use --enable-field-trial-config, because the config's
@@ -572,13 +564,11 @@ def get_crossbench_variations_browser_args(browser_args: List[str]):
         raise RuntimeError(f'No field trial args generated from {config_path}.')
 
     # Merge, so that the duplicate --enable-features/--disable-features coming
-    # from the three sources become a single flag each. Chrome keeps only the
+    # from the two sources become a single flag each. Chrome keeps only the
     # last value of a repeated switch, so leaving them separate would silently
-    # drop features. Telemetry adds _TELEMETRY_STARTUP_BROWSER_ARGS after
-    # generating the field trial args, so they are deliberately not part of the
-    # override set above.
+    # drop features.
     return fieldtrial_util.MergeFeaturesAndFieldTrialsArgs(
-        browser_args + generated_args + list(_TELEMETRY_STARTUP_BROWSER_ARGS)
+        browser_args + generated_args
     )
 
 
@@ -635,16 +625,8 @@ def run_benchmark(benchmark: Benchmark, args: OptionsNamespace):
         # incomplete profraw files. See https://crbug.com/366235732.
         'SpareRendererForSitePerProcess',
         'AndroidWarmUpSpareRendererWithTimeout',
+        *_HANG_WATCHER_FEATURES,
     ]
-    if not args.android_browser:
-        # On Android these are added by
-        # get_crossbench_variations_browser_args() (crossbench) or by telemetry
-        # itself, see _HANG_WATCHER_FEATURES.
-        disabled_features.extend(_HANG_WATCHER_FEATURES)
-        if sys.platform == 'win32':
-            # Prevents flakiness on Windows 10 devices, see
-            # https://crbug.com/457520120 and https://crbug.com/461512702.
-            disabled_features.append('SessionRestoreInfobar')
 
     browser_args = benchmark.ProduceBrowserArgs(disabled_features)
     if (
@@ -901,7 +883,7 @@ def run_benchmark(benchmark: Benchmark, args: OptionsNamespace):
         # basename.
         # e.g., 'default-12345.profraw' -> prefix 'default'
         # e.g., 'renderer-12345.profraw' -> prefix 'renderer'
-        files_by_prefix = {}
+        files_by_prefix: dict[str, list[str]] = {}
         for f in profraw_files:
             filename = os.path.basename(f)
             prefix = (
@@ -927,10 +909,10 @@ def run_benchmark(benchmark: Benchmark, args: OptionsNamespace):
             _LOGGER.warning(f'No non-default profile files found for {name}')
 
     # Test merge to prevent issues like: https://crbug.com/353702041
-    with tempfile.NamedTemporaryFile() as f:
+    with tempfile.NamedTemporaryFile() as tmp_file:
         _LOGGER.debug("Testing profdata merge")
 
-        run_profdata_merge(f.name, [profdata_path], args)
+        run_profdata_merge(tmp_file.name, [profdata_path], args)
 
 
 def run_benchmark_with_repeats(benchmark: Benchmark, args: OptionsNamespace):
@@ -991,16 +973,22 @@ def get_stories(benchmark: Benchmark, args: OptionsNamespace):
     proc = subprocess.run(
         print_stories_cmd, text=True, capture_output=True, cwd=_ROOT_DIR
     )
+    if proc.returncode not in (0, 111):
+        _LOGGER.error('Stdout:\n%s\nStderr:\n%s', proc.stdout, proc.stderr)
+        proc.check_returncode()
 
     stories = []
     for line in proc.stdout.splitlines():
         if line and not line.startswith(('[', 'View results at')):
             stories.append(line)
     _LOGGER.debug(f"Found {len(stories)} stories")
+    if not stories:
+        _LOGGER.error('Stdout:\n%s\nStderr:\n%s', proc.stdout, proc.stderr)
+        raise RuntimeError(f'No runnable stories found for {benchmark.name}')
     return stories
 
 
-def run_benchmarks(benchmarks: List[Benchmark], args: OptionsNamespace):
+def run_benchmarks(benchmarks: list[Benchmark], args: OptionsNamespace):
     fail_count = 0
     for benchmark in benchmarks:
         _LOGGER.info(f"Starting benchmark: {benchmark.name}")
@@ -1026,7 +1014,7 @@ def run_benchmarks(benchmarks: List[Benchmark], args: OptionsNamespace):
 def merge_profdata(
     profile_output_path: str,
     args: OptionsNamespace,
-    benchmarks: Optional[List[Benchmark]] = None,
+    benchmarks: Optional[list[Benchmark]] = None,
 ):
     _LOGGER.info(f"Merging all profdata files into: {profile_output_path}")
     all_profdata = glob.glob(f'{args.profiledir}/*.profdata')
@@ -1064,7 +1052,7 @@ def merge_profdata(
     else:
         benchmark_names = {b.name for b in benchmarks} if benchmarks else set()
         default_profdata = []
-        files_by_prefix = {}
+        files_by_prefix: dict[str, list[str]] = {}
         for f in all_profdata:
             basename = os.path.basename(f)
             stem = (
@@ -1129,6 +1117,12 @@ def write_isolated_script_test_output(
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
     status = 'PASS' if passed else 'FAIL'
+    test_entry: dict[str, str | bool] = {
+        'expected': 'PASS',
+        'actual': status,
+    }
+    if not passed:
+        test_entry['is_unexpected'] = True
     results = {
         'version': 3,
         'interrupted': False,
@@ -1137,17 +1131,12 @@ def write_isolated_script_test_output(
             start_time if start_time is not None else time.time()
         ),
         'tests': {
-            'generate_profile': {
-                'expected': 'PASS',
-                'actual': status,
-            }
+            'generate_profile': test_entry,
         },
         'num_failures_by_type': {
             status: 1,
         },
     }
-    if not passed:
-        results['tests']['generate_profile']['is_unexpected'] = True
     with open(output_path, 'w') as f:
         json.dump(results, f)
 
@@ -1192,6 +1181,7 @@ def main():
     # On Apple Silicon, Speedometer3 executes quickly enough that 3 repeats and
     # a 5x merge weight (see https://crbug.com/363195532) are used to match the
     # mac-arm-pgo builder configuration.
+    # TODO(crbug.com/590548281): Unify PGO weights across platforms.
     is_mac_arm = (
         not args.android_browser
         and sys.platform == 'darwin'
@@ -1212,8 +1202,7 @@ def main():
         # timeouts, see https://crbug.com/487336000 and
         # https://crbug.com/565414952.
         jetstream_args.append(
-            '--stories=default,-babylonjs-scene-es6,'
-            '-transformersjs-bert-wasm'
+            '--stories=default,-babylonjs-scene-es6,-transformersjs-bert-wasm'
         )
     benchmarks.append(Benchmark('jetstream3.crossbench', jetstream_args))
 
@@ -1221,19 +1210,15 @@ def main():
     # https://www.chromium.org/developers/telemetry/upload_to_cloud_storage/#request-access-for-google-partners
     if not args.run_public_benchmarks_only:
         platform = 'mobile' if args.android_browser else 'desktop'
-        # GPU-dependent benchmarks (system_health, motionmark) are disabled on
-        # Linux desktop until the Swarming pool GPU driver issue is resolved,
-        # see https://crbug.com/444038165.
-        if args.android_browser or not sys.platform.startswith('linux'):
-            benchmarks.append(
-                Benchmark(
-                    'system_health',
-                    [
-                        f'system_health.common_{platform}',
-                        '--run-abridged-story-set',
-                    ],
-                )
+        benchmarks.append(
+            Benchmark(
+                'system_health',
+                [
+                    f'system_health.common_{platform}',
+                    '--run-abridged-story-set',
+                ],
             )
+        )
 
         motionmark_benchmark_args = [
             f'rendering.{platform}',
@@ -1277,23 +1262,9 @@ def main():
                     ],
                 )
             )
-        elif platform == 'mobile':
+        else:
             benchmarks.append(
                 Benchmark('motionmark', motionmark_benchmark_args)
-            )
-        elif sys.platform == 'darwin':
-            # MotionMark is disabled on Linux (https://crbug.com/444038165) and
-            # Windows (https://crbug.com/327032629) desktop PGO builders.
-            benchmarks.append(
-                Benchmark('motionmark', motionmark_benchmark_args)
-            )
-            # Exercise the Skia Graphite path on macOS.
-            benchmarks.append(
-                Benchmark(
-                    'motionmark_graphite',
-                    motionmark_benchmark_args,
-                    enable_features=['SkiaGraphite'],
-                )
             )
 
     os.makedirs(args.outputdir, exist_ok=True)

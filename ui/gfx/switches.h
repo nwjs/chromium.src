@@ -43,11 +43,13 @@ GFX_SWITCHES_EXPORT BASE_DECLARE_FEATURE(kTransparentIconWorkaround);
 // data.
 GFX_SWITCHES_EXPORT BASE_DECLARE_FEATURE(kHarfBuzzZeroCopyFontTable);
 
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-// When enabled, fontconfig initialization is done asynchronously on a worker
-// thread to prevent blocking browser startup. See https://crbug.com/41496758.
-GFX_SWITCHES_EXPORT BASE_DECLARE_FEATURE(kAsyncFontconfigInitialization);
-#endif
+#if BUILDFLAG(IS_LINUX)
+// When enabled, subpixel positioning at scale factors above 1x caps hinting at
+// HINTING_SLIGHT instead of disabling it. Slight hinting only adjusts glyphs
+// vertically, so it is compatible with fractional horizontal positions. Used as
+// a killswitch.
+GFX_SWITCHES_EXPORT BASE_DECLARE_FEATURE(kSlightHintingWithSubpixelPositioning);
+#endif  // BUILDFLAG(IS_LINUX)
 
 }  // namespace features
 

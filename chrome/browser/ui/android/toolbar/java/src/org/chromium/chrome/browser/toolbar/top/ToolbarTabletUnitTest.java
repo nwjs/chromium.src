@@ -386,6 +386,20 @@ public final class ToolbarTabletUnitTest {
     }
 
     @Test
+    public void testTtcShortcutDoesNotTakeOptionalButton() {
+        updateOptionalButton(
+                /* buttonVariant= */ AdaptiveToolbarButtonVariant.SHARE,
+                R.string.adaptive_toolbar_button_preference_share);
+        assertEquals(
+                View.VISIBLE, mToolbarTablet.getOptionalButtonViewForTesting().getVisibility());
+
+        // The dedicated TTC button shows the TTC shortcut on large screens.
+        updateOptionalButton(
+                /* buttonVariant= */ AdaptiveToolbarButtonVariant.TTC, /* tooltipTextResId= */ 0);
+        assertEquals(View.GONE, mToolbarTablet.getOptionalButtonViewForTesting().getVisibility());
+    }
+
+    @Test
     public void testTtcButtonActiveState() {
         View ttcButton = mToolbarTablet.findViewById(R.id.ttc_toolbar_button);
         Drawable defaultBackground = ttcButton.getBackground();
@@ -714,7 +728,7 @@ public final class ToolbarTabletUnitTest {
     }
 
     @Test
-    public void testOptionalButtonWithErrorBadge() {
+    public void testOptionalButtonPadding() {
         updateOptionalButton(
                 /* buttonVariant= */ AdaptiveToolbarButtonVariant.READER_MODE,
                 /* tooltipTextResId= */ 0);
@@ -728,26 +742,6 @@ public final class ToolbarTabletUnitTest {
                 mActivity
                         .getResources()
                         .getDimensionPixelSize(R.dimen.optional_toolbar_tablet_button_padding_top),
-                mToolbarTablet.getOptionalButtonViewForTesting().getPaddingTop());
-
-        // Test whether the paddings are set correctly.
-        updateOptionalButton(
-                /* buttonVariant= */ AdaptiveToolbarButtonVariant.SHARE,
-                /* tooltipTextResId= */ 0,
-                /* hasErrorBadge= */ true);
-        assertEquals(
-                mActivity
-                        .getResources()
-                        .getDimensionPixelSize(
-                                R.dimen
-                                        .optional_toolbar_tablet_button_with_error_badge_padding_start),
-                mToolbarTablet.getOptionalButtonViewForTesting().getPaddingStart());
-        assertEquals(
-                mActivity
-                        .getResources()
-                        .getDimensionPixelSize(
-                                R.dimen
-                                        .optional_toolbar_tablet_button_with_error_badge_padding_top),
                 mToolbarTablet.getOptionalButtonViewForTesting().getPaddingTop());
     }
 
@@ -822,7 +816,8 @@ public final class ToolbarTabletUnitTest {
                 /* buttonVariant= */ AdaptiveToolbarButtonVariant.NEW_TAB,
                 R.string.adaptive_toolbar_button_preference_new_tab);
         for (TintObserver observer : mTintObservers) {
-            observer.onTintChanged(tint, tint, BrandedColorScheme.APP_DEFAULT);
+            observer.onTintChanged(
+                    tint, tint, /* unfocusedAlpha= */ 1.0f, BrandedColorScheme.APP_DEFAULT);
         }
 
         // Verify the toolbar icon tints, assuming that the activity is initially focused.
@@ -830,9 +825,14 @@ public final class ToolbarTabletUnitTest {
 
         // Simulate a tint change triggered when the activity loses focus.
         for (TintObserver observer : mTintObservers) {
-            observer.onTintChanged(tint, unfocusedTint, BrandedColorScheme.APP_DEFAULT);
+            observer.onTintChanged(
+                    tint,
+                    unfocusedTint,
+                    /* unfocusedAlpha= */ 0.5f,
+                    BrandedColorScheme.APP_DEFAULT);
         }
-        mToolbarTablet.onTintChanged(tint, unfocusedTint, BrandedColorScheme.APP_DEFAULT);
+        mToolbarTablet.onTintChanged(
+                tint, unfocusedTint, /* unfocusedAlpha= */ 0.5f, BrandedColorScheme.APP_DEFAULT);
 
         // Verify the icon tints for the unfocused activity.
         verifyToolbarIconTints(tint, unfocusedTint);
@@ -1466,14 +1466,22 @@ public final class ToolbarTabletUnitTest {
         assertNotNull("Glic icon should be inflated and non-null.", glicChip);
 
         // Apply focused activity tint first.
-        mToolbarTablet.onTintChanged(focusedTint, focusedTint, BrandedColorScheme.APP_DEFAULT);
+        mToolbarTablet.onTintChanged(
+                focusedTint,
+                focusedTint,
+                /* unfocusedAlpha= */ 1.0f,
+                BrandedColorScheme.APP_DEFAULT);
         assertEquals(
                 "Glic action chip should initially have the focused tint.",
                 focusedTint.getDefaultColor(),
                 glicChip.getImageTintList().getDefaultColor());
 
         // 2. Simulate activity losing focus / tint update.
-        mToolbarTablet.onTintChanged(focusedTint, unfocusedTint, BrandedColorScheme.APP_DEFAULT);
+        mToolbarTablet.onTintChanged(
+                focusedTint,
+                unfocusedTint,
+                /* unfocusedAlpha= */ 0.5f,
+                BrandedColorScheme.APP_DEFAULT);
 
         // Verify the Glic action chip receives the unfocused activity tint.
         assertEquals(
@@ -1703,13 +1711,6 @@ public final class ToolbarTabletUnitTest {
 
     private void updateOptionalButton(
             @AdaptiveToolbarButtonVariant int buttonVariant, int tooltipTextResId) {
-        updateOptionalButton(buttonVariant, tooltipTextResId, /* hasErrorBadge= */ false);
-    }
-
-    private void updateOptionalButton(
-            @AdaptiveToolbarButtonVariant int buttonVariant,
-            int tooltipTextResId,
-            boolean hasErrorBadge) {
         // Verify reader mode tooltip text is null.
         ButtonSpec buttonSpec =
                 new ButtonSpec.Builder(
@@ -1719,7 +1720,6 @@ public final class ToolbarTabletUnitTest {
                         .setOnLongClickListener(v -> false)
                         .setButtonVariant(buttonVariant)
                         .setHoverTooltipTextId(tooltipTextResId)
-                        .setHasErrorBadge(hasErrorBadge)
                         .build();
 
         ButtonDataImpl buttonData =

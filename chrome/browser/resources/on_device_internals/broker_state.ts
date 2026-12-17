@@ -4,6 +4,7 @@
 
 import '//resources/cr_elements/cr_button/cr_button.js';
 
+import {assertNotReachedCase} from '//resources/js/assert.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 
 import {getCss} from './broker_state.css.js';
@@ -151,7 +152,7 @@ export class OnDeviceInternalsBrokerStateElement extends CrLitElement {
       case BrokerAssetState.kUninstalling:
         return 'Uninstalling';
       default:
-        return 'Unknown';
+        assertNotReachedCase(state);
     }
   }
 
@@ -169,12 +170,14 @@ export class OnDeviceInternalsBrokerStateElement extends CrLitElement {
         return 'Pending Assets';
       case ModelUnavailableReason.kPendingUsage:
         return 'Pending Usage';
+      case ModelUnavailableReason.kTransientError:
+        return 'Transient Error';
       default:
-        return 'Unknown';
+        assertNotReachedCase(reason);
     }
   }
 
-  protected formatBytes(bytes: bigint): string {
+  private formatBytes_(bytes: bigint): string {
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
     let val = Number(bytes);
     let pow = 0;
@@ -201,8 +204,8 @@ export class OnDeviceInternalsBrokerStateElement extends CrLitElement {
 
   protected getProgressText(asset: BrokerAssetInfo): string {
     if (asset.bytesTotal > 0n) {
-      return `${this.formatBytes(asset.bytesDownloaded)} / ` +
-          `${this.formatBytes(asset.bytesTotal)}`;
+      return `${this.formatBytes_(asset.bytesDownloaded)} / ` +
+          `${this.formatBytes_(asset.bytesTotal)}`;
     }
     return asset.state === BrokerAssetState.kReady ? '100%' : '0%';
   }

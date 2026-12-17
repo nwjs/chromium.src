@@ -10,6 +10,7 @@
 
 #import "base/check.h"
 #import "ios/chrome/browser/assistant/ui/assistant_container_accessibility_manager.h"
+#import "ios/chrome/browser/assistant/ui/assistant_container_constants.h"
 #import "ios/chrome/browser/assistant/ui/assistant_container_delegate.h"
 #import "ios/chrome/browser/assistant/ui/assistant_container_detent.h"
 #import "ios/chrome/browser/assistant/ui/assistant_container_layout_utils.h"
@@ -157,8 +158,10 @@ AccessibilityNotificationPoster DefaultAccessibilityNotificationPoster() {
 - (void)loadView {
   // Use a ChromeOverlayContainerView as the root view. Its bounds are static,
   // which prevents excessive layout passes in the parent view when resizing
-  // the Assistant container.
+  // the Assistant container. Clip subviews so the sheet slides behind an
+  // anchored bottom toolbar rather than drawing over it.
   self.view = [[ChromeOverlayContainerView alloc] init];
+  self.view.clipsToBounds = YES;
   [self setupDimmingView];
 
   _assistantContainerView = [[AssistantContainerView alloc] init];
@@ -639,6 +642,8 @@ AccessibilityNotificationPoster DefaultAccessibilityNotificationPoster() {
 - (void)setupDimmingView {
   _dimmingView = [[UIView alloc] init];
   _dimmingView.translatesAutoresizingMaskIntoConstraints = NO;
+  _dimmingView.accessibilityIdentifier =
+      kAssistantContainerDimmingViewAccessibilityIdentifier;
   _dimmingView.backgroundColor = UIColor.blackColor;
   _dimmingView.alpha = 0.0;
 

@@ -4,7 +4,6 @@
 
 #include "components/autofill/content/renderer/custom_form_control_script_executor.h"
 
-#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -16,23 +15,17 @@
 #include "base/memory/raw_ref.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
-#include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "components/autofill/content/renderer/custom_form_control_util.h"
 #include "components/autofill/core/common/form_field_data.h"
-#include "content/public/common/isolated_world_ids.h"
 #include "content/public/renderer/render_frame.h"
-#include "content/public/renderer/render_frame_observer.h"
 #include "content/public/test/render_view_test.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
-#include "third_party/blink/public/platform/web_string.h"
 #include "third_party/blink/public/web/web_document.h"
 #include "third_party/blink/public/web/web_element.h"
 #include "third_party/blink/public/web/web_frame.h"
 #include "third_party/blink/public/web/web_local_frame.h"
-#include "third_party/blink/public/web/web_script_source.h"
 #include "v8/include/v8-context.h"
 #include "v8/include/v8-exception.h"
 #include "v8/include/v8-local-handle.h"
@@ -66,9 +59,6 @@ class CustomFormControlScriptExecutorTestApi {
 
 namespace {
 
-// Any isolated world id that the test doesn't otherwise use.
-constexpr int32_t kWorldId = content::ISOLATED_WORLD_ID_CONTENT_END + 1;
-
 using Argument = CustomFormControlScriptExecutorTestApi::Argument;
 using MayReturnPromise =
     CustomFormControlScriptExecutorTestApi::MayReturnPromise;
@@ -92,8 +82,8 @@ class CustomFormControlScriptExecutorTest : public content::RenderViewTest {
   void SetUp() override {
     content::RenderViewTest::SetUp();
     LoadHTML("<div>Hello</div>");
-    executor_ = std::make_unique<CustomFormControlScriptExecutor>(
-        *GetMainRenderFrame(), kWorldId);
+    executor_ =
+        std::make_unique<CustomFormControlScriptExecutor>(GetMainRenderFrame());
   }
 
   void TearDown() override {
@@ -110,24 +100,6 @@ class CustomFormControlScriptExecutorTest : public content::RenderViewTest {
     return result == 1;
   }
 
-  // Evaluates `expression` in the executor's isolated world of the main frame
-  // and returns the result if it is a string.
-  std::optional<std::string> EvaluateInIsolatedWorld(
-      const std::string& expression) {
-    v8::Isolate* isolate = GetMainFrame()->GetAgentGroupScheduler()->Isolate();
-    v8::HandleScope handle_scope(isolate);
-    v8::Local<v8::Value> result =
-        GetMainFrame()->ExecuteScriptInIsolatedWorldAndReturnValue(
-            kWorldId,
-            blink::WebScriptSource(blink::WebString::FromUtf8(expression)),
-            blink::BackForwardCacheAware::kAllow);
-    // Converting other values would run script (e.g. `toString()`).
-    if (result.IsEmpty() || !result->IsString()) {
-      return std::nullopt;
-    }
-    return ToUtf8(isolate, result.As<v8::String>());
-  }
-
   struct CallResult {
     bool done = false;
     // Whether the callback got an isolate.
@@ -135,6 +107,8 @@ class CustomFormControlScriptExecutorTest : public content::RenderViewTest {
     // The result converted to a string, or `std::nullopt` if the call or the
     // conversion failed.
     std::optional<std::string> value;
+    // Signaled when the call finishes.
+    base::test::TestFuture<void> finished;
   };
 
   // Starts a call. `result` is updated when the call finishes.
@@ -151,18 +125,18 @@ class CustomFormControlScriptExecutorTest : public content::RenderViewTest {
                   result.done = true;
                   result.had_isolate = isolate;
                   // The call failed if the frame is gone.
-                  if (!isolate) {
-                    return;
+                  if (isolate) {
+                    // Converting the value may run script (e.g. `toString()`),
+                    // which may throw.
+                    v8::TryCatch try_catch(isolate);
+                    v8::Local<v8::Value> local;
+                    v8::Local<v8::String> string;
+                    if (value.ToLocal(&local) &&
+                        local->ToString(context).ToLocal(&string)) {
+                      result.value = ToUtf8(isolate, string);
+                    }
                   }
-                  // Converting the value may run script (e.g. `toString()`),
-                  // which may throw.
-                  v8::TryCatch try_catch(isolate);
-                  v8::Local<v8::Value> local;
-                  v8::Local<v8::String> string;
-                  if (value.ToLocal(&local) &&
-                      local->ToString(context).ToLocal(&string)) {
-                    result.value = ToUtf8(isolate, string);
-                  }
+                  result.finished.SetValue();
                 }));
   }
 
@@ -245,20 +219,30 @@ TEST_F(CustomFormControlScriptExecutorTest, FailsWithoutValidManager) {
   }
 }
 
-// Tests that the script's declarations and globals aren't visible to the page.
-TEST_F(CustomFormControlScriptExecutorTest, ScriptDoesNotLeakIntoMainWorld) {
+// Tests that the script's top-level declarations don't become globals of the
+// page.
+TEST_F(CustomFormControlScriptExecutorTest, DeclarationsDoNotLeakIntoPage) {
   ASSERT_TRUE(executor_->LoadScript(R"(
-    window.leaked = 1;
+    var leaked = 1;
     function createCustomFormControlManager() { return {}; }
   )"));
   EXPECT_TRUE(IsUndefinedInMainWorld("createCustomFormControlManager"));
-  EXPECT_TRUE(IsUndefinedInMainWorld("window.leaked"));
+  EXPECT_TRUE(IsUndefinedInMainWorld("leaked"));
+}
+
+// Tests that a script that doesn't declare the entry point doesn't pick up a
+// global of the page with the entry point's name.
+TEST_F(CustomFormControlScriptExecutorTest, IgnoresGlobalsOfPage) {
+  ExecuteJavaScriptForTests(
+      "window.createCustomFormControlManager = () => ({});");
+  EXPECT_FALSE(executor_->LoadScript("var x = 1;"));
+  EXPECT_FALSE(executor_->has_manager());
 }
 
 // Tests that a script that doesn't declare the entry point doesn't pick up a
 // global left by an earlier script.
 TEST_F(CustomFormControlScriptExecutorTest, IgnoresGlobalsOfEarlierScripts) {
-  // Leave a global with the entry point's name in the isolated world.
+  // Leave a global with the entry point's name.
   ASSERT_TRUE(executor_->LoadScript(R"(
     window.createCustomFormControlManager = () => ({});
     function createCustomFormControlManager() { return {}; }
@@ -301,7 +285,7 @@ TEST_F(CustomFormControlScriptExecutorTest,
     const x = 1;
     function createCustomFormControlManager() { return {}; }
   )"));
-  // Redeclaring `x` would throw if it were a global of the isolated world.
+  // Redeclaring `x` would throw if it were a global.
   EXPECT_TRUE(executor_->LoadScript(R"(
     const x = 2;
     function createCustomFormControlManager() { return {}; }
@@ -310,38 +294,29 @@ TEST_F(CustomFormControlScriptExecutorTest,
   EXPECT_FALSE(executor_->LoadScript("var y = 1;"));
 }
 
-// Stands in for an owner that destroys the executor synchronously in its own
-// `OnDestruct()` (unlike `AutofillAgent`, which is deleted asynchronously).
-// This lets a test destroy the executor while `LoadScript()` is still running
-// the script that detaches the frame.
-class DestroyExecutorOnFrameDestruction : public content::RenderFrameObserver {
- public:
-  DestroyExecutorOnFrameDestruction(
-      content::RenderFrame* render_frame,
-      std::unique_ptr<CustomFormControlScriptExecutor>& executor)
-      : content::RenderFrameObserver(render_frame), executor_(executor) {}
-
- private:
-  void OnDestruct() override { executor_->reset(); }
-
-  const raw_ref<std::unique_ptr<CustomFormControlScriptExecutor>> executor_;
-};
-
-// Tests that loading fails, without using the executor after it is destroyed,
-// if the script detaches the frame and the owner destroys the executor.
-TEST_F(CustomFormControlScriptExecutorTest,
-       LoadFailsIfExecutorIsDestroyedDuringLoad) {
+// Tests that loading fails, and no manager is kept, if the script detaches
+// the frame.
+TEST_F(CustomFormControlScriptExecutorTest, LoadFailsIfFrameIsDetached) {
   LoadHTML("<iframe src='about:blank'></iframe>");
   content::RenderFrame* child = content::RenderFrame::FromWebFrame(
       GetMainFrame()->FirstChild()->ToWebLocalFrame());
-  auto child_executor =
-      std::make_unique<CustomFormControlScriptExecutor>(*child, kWorldId);
-  DestroyExecutorOnFrameDestruction owner(child, child_executor);
-  EXPECT_FALSE(child_executor->LoadScript(R"(
+  CustomFormControlScriptExecutor child_executor(child);
+  EXPECT_FALSE(child_executor.LoadScript(R"(
     frameElement.remove();
     function createCustomFormControlManager() { return {}; }
   )"));
-  EXPECT_FALSE(child_executor);
+  EXPECT_FALSE(child_executor.has_manager());
+}
+
+// Tests that loading fails in a frame sandboxed without `allow-scripts`, where
+// the page's own scripts can't run either.
+TEST_F(CustomFormControlScriptExecutorTest, LoadFailsInSandboxedFrame) {
+  LoadHTML("<iframe sandbox src='about:blank'></iframe>");
+  content::RenderFrame* child = content::RenderFrame::FromWebFrame(
+      GetMainFrame()->FirstChild()->ToWebLocalFrame());
+  CustomFormControlScriptExecutor child_executor(child);
+  EXPECT_FALSE(child_executor.LoadScript(kValidScript));
+  EXPECT_FALSE(child_executor.has_manager());
 }
 
 // Tests that the manager of a subframe is dropped when the subframe is
@@ -350,7 +325,7 @@ TEST_F(CustomFormControlScriptExecutorTest, DropsManagerOnFrameDetach) {
   LoadHTML("<iframe src='about:blank'></iframe>");
   blink::WebLocalFrame* child = GetMainFrame()->FirstChild()->ToWebLocalFrame();
   CustomFormControlScriptExecutor child_executor(
-      *content::RenderFrame::FromWebFrame(child), kWorldId);
+      content::RenderFrame::FromWebFrame(child));
   ASSERT_TRUE(child_executor.LoadScript(kValidScript));
 
   ExecuteJavaScriptForTests("document.querySelector('iframe').remove();");
@@ -383,30 +358,31 @@ TEST_F(CustomFormControlScriptExecutorTest,
   EXPECT_TRUE(executor_->has_manager());
 }
 
-// Tests that the isolated world's Content Security Policy blocks `eval()` and
-// `new Function()` in scripts, without affecting the page.
-TEST_F(CustomFormControlScriptExecutorTest, IsolatedWorldBlocksEval) {
-  ASSERT_TRUE(executor_->LoadScript(kValidScript));
-  EXPECT_EQ(EvaluateInIsolatedWorld(
-                "try { eval('1'); 'allowed' } catch (e) { 'blocked' }"),
-            "blocked");
-  EXPECT_EQ(EvaluateInIsolatedWorld(
-                "try { new Function('1'); 'allowed' } catch (e) { 'blocked' }"),
-            "blocked");
-  // The page's own scripts may still use `eval()`.
-  int result = 0;
-  EXPECT_TRUE(ExecuteJavaScriptAndReturnIntValue(u"eval('1 + 1')", &result));
-  EXPECT_EQ(result, 2);
+constexpr char kEvalScript[] = R"(
+  function createCustomFormControlManager() {
+    return {
+      tryEval() {
+        try { eval('1'); return 'allowed'; } catch (e) { return 'blocked'; }
+      },
+    };
+  }
+)";
+
+// Tests that scripts may use `eval()` if the page's Content Security Policy
+// allows it.
+TEST_F(CustomFormControlScriptExecutorTest, PageWithoutCspAllowsEval) {
+  ASSERT_TRUE(executor_->LoadScript(kEvalScript));
+  EXPECT_EQ(Call("tryEval"), "allowed");
 }
 
-// Tests that scripts can still access the DOM of their frame under the
-// isolated world's Content Security Policy.
-TEST_F(CustomFormControlScriptExecutorTest, IsolatedWorldCanAccessDom) {
-  LoadHTML("<div id=target>Hello</div>");
-  ASSERT_TRUE(executor_->LoadScript(kValidScript));
-  EXPECT_EQ(
-      EvaluateInIsolatedWorld("document.getElementById('target').textContent"),
-      "Hello");
+// Tests that the page's Content Security Policy applies to scripts, e.g. blocks
+// `eval()` without 'unsafe-eval'. Together with `PageWithoutCspAllowsEval`,
+// this shows that the page's policy, not one of the executor, applies.
+TEST_F(CustomFormControlScriptExecutorTest, PageCspBlocksEval) {
+  LoadHTML(R"(<meta http-equiv="Content-Security-Policy"
+                   content="script-src 'unsafe-inline'">)");
+  ASSERT_TRUE(executor_->LoadScript(kEvalScript));
+  EXPECT_EQ(Call("tryEval"), "blocked");
 }
 
 // Tests that calls pass DOM nodes and strings to the manager's methods, with
@@ -427,9 +403,9 @@ TEST_F(CustomFormControlScriptExecutorTest, CallsFunctionWithArguments) {
             "target,text,true,manager");
 }
 
-// Tests that calls run in the isolated world, so that properties they set on
-// DOM nodes aren't visible to the page.
-TEST_F(CustomFormControlScriptExecutorTest, CallsUseIsolatedWorld) {
+// Tests that calls run in the main world, so that properties they set on DOM
+// nodes are visible to the page.
+TEST_F(CustomFormControlScriptExecutorTest, CallsUseMainWorld) {
   LoadHTML("<div id=target></div>");
   ASSERT_TRUE(executor_->LoadScript(R"(
     function createCustomFormControlManager() {
@@ -437,8 +413,10 @@ TEST_F(CustomFormControlScriptExecutorTest, CallsUseIsolatedWorld) {
     }
   )"));
   EXPECT_EQ(Call("mark", {GetTarget()}), "1");
-  EXPECT_TRUE(
-      IsUndefinedInMainWorld("document.getElementById('target').marked"));
+  int marked = 0;
+  EXPECT_TRUE(ExecuteJavaScriptAndReturnIntValue(
+      u"document.getElementById('target').marked", &marked));
+  EXPECT_EQ(marked, 1);
 }
 
 constexpr char kClosePopoverScript[] = R"(
@@ -498,6 +476,179 @@ TEST_F(CustomFormControlScriptExecutorTest, ClosePopoverFails) {
     base::test::TestFuture<bool> future;
     executor_->ClosePopover(GetTarget(), future.GetCallback());
     EXPECT_FALSE(future.Get());
+  }
+}
+
+using OptionsFuture =
+    base::test::TestFuture<std::optional<CustomFormControlOptions>>;
+
+// Tests that `ExtractOptions()` passes the element to `extractOptions()` and
+// returns the options once its promise is fulfilled.
+TEST_F(CustomFormControlScriptExecutorTest, ExtractsOptions) {
+  LoadHTML("<div id=target></div>");
+  ASSERT_TRUE(executor_->LoadScript(R"(
+    function createCustomFormControlManager() {
+      return {
+        async extractOptions(node) {
+          await new Promise(r => setTimeout(r, 0));
+          return {
+            options: [
+              {text: node.id, value: 'v'},
+              {text: 'no value'},
+            ],
+            popoverNeedsToBeClosed: true,
+          };
+        },
+      };
+    }
+  )"));
+  OptionsFuture future;
+  executor_->ExtractOptions(GetTarget(), future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_EQ(future.Take(),
+            (CustomFormControlOptions{
+                .options = {{.value = u"v", .text = u"target"},
+                            {.value = u"no value", .text = u"no value"}},
+                .popover_needs_to_be_closed = true,
+            }));
+}
+
+// Tests that `ExtractOptions()` skips invalid entries, only treats `true` as
+// true and defaults `value` to `text` if it isn't a string.
+TEST_F(CustomFormControlScriptExecutorTest, ExtractOptionsSkipsInvalidEntries) {
+  LoadHTML("<div id=target></div>");
+  ASSERT_TRUE(executor_->LoadScript(R"(
+    function createCustomFormControlManager() {
+      return {
+        extractOptions() {
+          return {
+            options: [
+              null,
+              {text: 'first'},
+              42,
+              {},
+              {text: 42},
+              {text: {toString() { return 'text'; }}},
+              {get text() { throw new Error('error'); }},
+              {text: 'text', get value() { throw new Error(); }},
+              {text: 'last', value: 42},
+            ],
+            popoverNeedsToBeClosed: 1,
+          };
+        },
+      };
+    }
+  )"));
+  OptionsFuture future;
+  executor_->ExtractOptions(GetTarget(), future.GetCallback());
+  EXPECT_EQ(future.Take(),
+            (CustomFormControlOptions{
+                .options = {{.value = u"first", .text = u"first"},
+                            {.value = u"last", .text = u"last"}},
+            }));
+}
+
+// Tests that `ExtractOptions()` fails if there is no manager, if
+// `extractOptions()` throws or its promise is rejected, or if the result isn't
+// valid.
+TEST_F(CustomFormControlScriptExecutorTest, ExtractOptionsFails) {
+  LoadHTML("<div id=target></div>");
+  OptionsFuture no_manager;
+  executor_->ExtractOptions(GetTarget(), no_manager.GetCallback());
+  EXPECT_EQ(no_manager.Take(), std::nullopt);
+
+  for (const char* result : {
+           "null",
+           "{}",
+           "{options: {length: 1, 0: {text: 'text'}}}",
+           "{get options() { throw new Error('error'); }}",
+           "{options: [], get popoverNeedsToBeClosed() { throw 1; }}",
+           "Promise.reject(new Error('error'))",
+           "(() => { throw new Error('error'); })()",
+       }) {
+    SCOPED_TRACE(result);
+    ASSERT_TRUE(executor_->LoadScript(
+        std::string("function createCustomFormControlManager() {"
+                    "  return { extractOptions() { return ") +
+        result + "; } };}"));
+    OptionsFuture future;
+    executor_->ExtractOptions(GetTarget(), future.GetCallback());
+    EXPECT_EQ(future.Take(), std::nullopt);
+  }
+}
+
+using SetValueResult = CustomFormControlSetValueResult;
+using SetValueFuture = base::test::TestFuture<CustomFormControlSetValueResult>;
+
+// Tests that `SetValue()` passes the element, the option's value and its text
+// to `setValue()` and returns its result once its promise is fulfilled.
+TEST_F(CustomFormControlScriptExecutorTest, SetsValue) {
+  LoadHTML("<div id=target></div>");
+  ASSERT_TRUE(executor_->LoadScript(R"(
+    function createCustomFormControlManager() {
+      return {
+        async setValue(node, value, text) {
+          await new Promise(r => setTimeout(r, 0));
+          switch (value) {
+            case 'missing': return {status: 'OPTION_NOT_FOUND'};
+            case 'error': return {status: 'EXECUTION_ERROR'};
+          }
+          node.textContent = `${value}:${text}`;
+          return {status: 'OK'};
+        },
+      };
+    }
+  )"));
+  SetValueFuture future;
+  executor_->SetValue(GetTarget(), {.value = u"AL", .text = u"Alabama"},
+                      future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_EQ(future.Take(), SetValueResult::kOk);
+  EXPECT_EQ(GetTarget().TextContent().Utf8(), "AL:Alabama");
+
+  const struct {
+    std::u16string value;
+    SetValueResult result;
+  } kTestCases[] = {
+      {u"missing", SetValueResult::kOptionNotFound},
+      {u"error", SetValueResult::kExecutionError},
+  };
+  for (const auto& test_case : kTestCases) {
+    SCOPED_TRACE(base::UTF16ToUTF8(test_case.value));
+    executor_->SetValue(GetTarget(), {.value = test_case.value},
+                        future.GetCallback());
+    EXPECT_EQ(future.Take(), test_case.result);
+  }
+}
+
+// Tests that `SetValue()` returns `kExecutionError` if there is no manager, if
+// `setValue()` throws or its promise is rejected, or if the result isn't valid.
+TEST_F(CustomFormControlScriptExecutorTest, SetValueFails) {
+  LoadHTML("<div id=target></div>");
+  SetValueFuture no_manager;
+  executor_->SetValue(GetTarget(), {.value = u"value", .text = u"text"},
+                      no_manager.GetCallback());
+  EXPECT_EQ(no_manager.Take(), SetValueResult::kExecutionError);
+
+  for (const char* result : {
+           "null",
+           "{}",
+           "{status: 'ok'}",
+           "{status: 0}",
+           "{status: {toString() { return 'OK'; }}}",
+           "{get status() { throw new Error('error'); }}",
+           "Promise.reject(new Error('error'))",
+           "(() => { throw new Error('error'); })()",
+       }) {
+    SCOPED_TRACE(result);
+    ASSERT_TRUE(executor_->LoadScript(
+        std::string("function createCustomFormControlManager() {"
+                    "  return { setValue() { return ") +
+        result + "; } };}"));
+    SetValueFuture future;
+    executor_->SetValue(GetTarget(), {.value = u"value", .text = u"text"},
+                        future.GetCallback());
+    EXPECT_EQ(future.Take(), SetValueResult::kExecutionError);
   }
 }
 
@@ -574,18 +725,18 @@ TEST_F(CustomFormControlScriptExecutorTest, MicrotasksRunAfterCall) {
   EXPECT_EQ(Call("queuesMicrotask"), "ok");
   EXPECT_EQ(Call("microtaskRan"), "false");
   // Running a script in the page performs a microtask checkpoint afterwards,
-  // which also runs the isolated world's microtasks.
+  // which also runs the script's microtasks.
   ExecuteJavaScriptForTests("0;");
   EXPECT_EQ(Call("microtaskRan"), "true");
 }
 
 // Tests that a call fails, without crashing, if the method detaches the frame,
-// which releases the isolated world's script context during the call.
+// which releases the main world's script context during the call.
 TEST_F(CustomFormControlScriptExecutorTest, CallFailsIfFrameIsDetached) {
   LoadHTML("<iframe src='about:blank'></iframe>");
   blink::WebLocalFrame* child = GetMainFrame()->FirstChild()->ToWebLocalFrame();
   CustomFormControlScriptExecutor child_executor(
-      *content::RenderFrame::FromWebFrame(child), kWorldId);
+      content::RenderFrame::FromWebFrame(child));
   ASSERT_TRUE(child_executor.LoadScript(R"(
     function createCustomFormControlManager() {
       return { detach() { frameElement.remove(); return 'detached'; } };
@@ -770,12 +921,12 @@ TEST_F(CustomFormControlScriptExecutorTest, CallsWaitForPromises) {
   CallResult later;
   StartCall(MayReturnPromise(true), "later", later);
   EXPECT_FALSE(later.done);
-  ASSERT_TRUE(base::test::RunUntil([&] { return later.done; }));
+  ASSERT_TRUE(later.finished.Wait());
   EXPECT_EQ(later.value, "later");
 
   CallResult rejected;
   StartCall(MayReturnPromise(true), "rejectLater", rejected);
-  ASSERT_TRUE(base::test::RunUntil([&] { return rejected.done; }));
+  ASSERT_TRUE(rejected.finished.Wait());
   EXPECT_TRUE(rejected.had_isolate);
   EXPECT_EQ(rejected.value, std::nullopt);
 }
@@ -799,23 +950,9 @@ TEST_F(CustomFormControlScriptExecutorTest, CallsFailWhileWaiting) {
   StartCall(MayReturnPromise(false), "sync", sync);
   EXPECT_TRUE(sync.done);
   EXPECT_EQ(sync.value, std::nullopt);
-  ASSERT_TRUE(base::test::RunUntil([&] { return later.done; }));
+  ASSERT_TRUE(later.finished.Wait());
   EXPECT_EQ(later.value, "later");
   EXPECT_EQ(Call("sync"), "sync");
-}
-
-// Tests that loading a script fails a call that waits for a promise of the
-// previous manager.
-TEST_F(CustomFormControlScriptExecutorTest, LoadScriptFailsPendingCall) {
-  ASSERT_TRUE(executor_->LoadScript(kAsyncScript));
-  CallResult never;
-  StartCall(MayReturnPromise(true), "never", never);
-  EXPECT_FALSE(never.done);
-  EXPECT_TRUE(executor_->LoadScript(kValidScript));
-  EXPECT_TRUE(never.done);
-  EXPECT_TRUE(never.had_isolate);
-  EXPECT_EQ(never.value, std::nullopt);
-  EXPECT_TRUE(executor_->has_manager());
 }
 
 // Tests that a call waiting for a promise fails when a new document is
@@ -832,9 +969,9 @@ TEST_F(CustomFormControlScriptExecutorTest, FailsPendingCallOnNavigation) {
   EXPECT_EQ(never.value, std::nullopt);
 }
 
-// Tests that destroying the executor while a call waits for a promise fails the
-// call, and that the promise settling afterwards is ignored.
-TEST_F(CustomFormControlScriptExecutorTest, DestroyedWhileWaiting) {
+// Tests that loading a script fails a call that waits for a promise of the
+// previous manager, and that the promise settling afterwards is ignored.
+TEST_F(CustomFormControlScriptExecutorTest, LoadScriptFailsPendingCall) {
   ASSERT_TRUE(executor_->LoadScript(R"(
     function createCustomFormControlManager() {
       return {
@@ -849,15 +986,26 @@ TEST_F(CustomFormControlScriptExecutorTest, DestroyedWhileWaiting) {
   )"));
   CallResult later;
   StartCall(MayReturnPromise(true), "later", later);
-  executor_.reset();
+  EXPECT_FALSE(later.done);
+  EXPECT_TRUE(executor_->LoadScript(R"(
+    function createCustomFormControlManager() {
+      return {
+        afterLater() {
+          return new Promise(r => setTimeout(() => r(`${window.resolved}`), 0));
+        },
+      };
+    }
+  )"));
   EXPECT_TRUE(later.done);
-  EXPECT_FALSE(later.had_isolate);
+  EXPECT_TRUE(later.had_isolate);
   EXPECT_EQ(later.value, std::nullopt);
-  // The promise's reaction finds no executor.
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    return EvaluateInIsolatedWorld("String(window.resolved === true)") ==
-           "true";
-  }));
+  EXPECT_TRUE(executor_->has_manager());
+  // Timers with the same delay run in order, so `later`'s promise settles
+  // first. Its reaction must not finish the new call.
+  CallResult after_later;
+  StartCall(MayReturnPromise(true), "afterLater", after_later);
+  ASSERT_TRUE(after_later.finished.Wait());
+  EXPECT_EQ(after_later.value, "true");
 }
 
 // Tests that calls finish right away if their promise is already fulfilled
@@ -889,7 +1037,7 @@ TEST_F(CustomFormControlScriptExecutorTest, FailsOnRejectedPromise) {
 TEST_F(CustomFormControlScriptExecutorTest, CallbackMayMakeAnotherCall) {
   ASSERT_TRUE(executor_->LoadScript(kAsyncScript));
   std::optional<std::string> nested;
-  bool done = false;
+  base::test::TestFuture<void> done;
   CustomFormControlScriptExecutorTestApi(executor_.get())
       .CallFunction(
           MayReturnPromise(true), "later", {},
@@ -897,9 +1045,9 @@ TEST_F(CustomFormControlScriptExecutorTest, CallbackMayMakeAnotherCall) {
               [this, &nested, &done](v8::Isolate*, v8::Local<v8::Context>,
                                      v8::MaybeLocal<v8::Value>) {
                 nested = Call("sync");
-                done = true;
+                done.SetValue();
               }));
-  ASSERT_TRUE(base::test::RunUntil([&] { return done; }));
+  ASSERT_TRUE(done.Wait());
   EXPECT_EQ(nested, "sync");
 }
 
@@ -910,7 +1058,7 @@ TEST_F(CustomFormControlScriptExecutorTest, FailsPendingCallOnFrameDetach) {
   LoadHTML("<iframe src='about:blank'></iframe>");
   blink::WebLocalFrame* child = GetMainFrame()->FirstChild()->ToWebLocalFrame();
   CustomFormControlScriptExecutor child_executor(
-      *content::RenderFrame::FromWebFrame(child), kWorldId);
+      content::RenderFrame::FromWebFrame(child));
   ASSERT_TRUE(child_executor.LoadScript(kAsyncScript));
   CallResult never;
   CustomFormControlScriptExecutorTestApi(&child_executor)

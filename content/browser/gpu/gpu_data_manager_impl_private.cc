@@ -450,10 +450,6 @@ GpuDataManagerImplPrivate::GpuDataManagerImplPrivate(GpuDataManagerImpl* owner)
   EnableIntelShaderCache();
 #endif  // BUILDFLAG(IS_WIN)
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
-  if (command_line->HasSwitch(switches::kDisableGpuCompositing)) {
-    SetGpuCompositingDisabled();
-  }
-
   if (command_line->HasSwitch(switches::kSingleProcess) ||
       command_line->HasSwitch(switches::kInProcessGPU)) {
     AppendGpuCommandLine(command_line, GPU_PROCESS_KIND_SANDBOXED);
@@ -920,7 +916,6 @@ void GpuDataManagerImplPrivate::UpdateGpuInfo(
   uint32_t vulkan_version = gpu_info_.vulkan_version;
 #endif
   gpu_info_ = gpu_info;
-  RecordDiscreteGpuHistograms(gpu_info_);
   RecordNpuHistograms(gpu_info_);
 #if BUILDFLAG(ENABLE_VULKAN)
   // Remember the initial hardware_supports_vulkan value so it doesn't change
@@ -1057,6 +1052,7 @@ void GpuDataManagerImplPrivate::TerminateInfoCollectionGpuProcess() {
 
   // GpuProcessHost::Get() calls GpuDataManagerImpl functions and causes a
   // re-entry of lock.
+  owner_->lock_.AssertAcquired();
   base::AutoUnlock unlock(owner_->lock_);
   // GpuProcessHost::Get() only runs on the IO thread. Get() can be called
   // directly here from TerminateInfoCollectionGpuProcess(), which also runs on
@@ -1445,6 +1441,7 @@ base::ListValue GpuDataManagerImplPrivate::GetLogMessages() const {
 
 void GpuDataManagerImplPrivate::OnDisplayAdded(
     const display::Display& new_display) {
+  owner_->lock_.AssertAcquired();
   base::AutoUnlock unlock(owner_->lock_);
 
   // Pass the notification to the GPU process to notify observers there.
@@ -1458,6 +1455,7 @@ void GpuDataManagerImplPrivate::OnDisplayAdded(
 
 void GpuDataManagerImplPrivate::OnDisplaysRemoved(
     const display::Displays& removed_displays) {
+  owner_->lock_.AssertAcquired();
   base::AutoUnlock unlock(owner_->lock_);
 
   // Pass the notification to the GPU process to notify observers there.
@@ -1472,6 +1470,7 @@ void GpuDataManagerImplPrivate::OnDisplaysRemoved(
 void GpuDataManagerImplPrivate::OnDisplayMetricsChanged(
     const display::Display& display,
     uint32_t changed_metrics) {
+  owner_->lock_.AssertAcquired();
   base::AutoUnlock unlock(owner_->lock_);
 
   // Pass the notification to the GPU process to notify observers there.

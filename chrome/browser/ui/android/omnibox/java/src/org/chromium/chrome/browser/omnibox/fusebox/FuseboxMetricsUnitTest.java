@@ -22,6 +22,8 @@ import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.AiModeActivationSource;
+import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.AttachmentsPopupSource;
+import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.DrivePermissionDeniedReason;
 import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.FuseboxAttachmentButtonType;
 import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.FuseboxAttachmentSizeLimitCheck;
 import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics.MobileFuseboxPickerAttachmentType;
@@ -48,6 +50,14 @@ public class FuseboxMetricsUnitTest {
             FuseboxMetrics.getPickerOutcomeHistogram(MobileFuseboxPickerAttachmentType.DRIVE);
     private static final String HISTOGRAM_PICKER_OUTCOME_TABS =
             FuseboxMetrics.getPickerOutcomeHistogram(MobileFuseboxPickerAttachmentType.TABS);
+    private static final String HISTOGRAM_POPUP_ITEM_SELECTED =
+            FuseboxMetrics.ATTACHMENTS_POPUP_ITEM_SELECTED_HISTOGRAM;
+    private static final String HISTOGRAM_POPUP_ITEM_SELECTED_NTP_PLUS_BUTTON =
+            FuseboxMetrics.getAttachmentsPopupItemSelectedHistogram(
+                    AttachmentsPopupSource.NTP_PLUS_BUTTON);
+    private static final String HISTOGRAM_POPUP_ITEM_SELECTED_OMNIBOX_PLUS_BUTTON =
+            FuseboxMetrics.getAttachmentsPopupItemSelectedHistogram(
+                    AttachmentsPopupSource.OMNIBOX_PLUS_BUTTON);
 
     @Rule
     public final MockitoRule mMockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
@@ -179,6 +189,18 @@ public class FuseboxMetricsUnitTest {
                         InputSource.INPUT_SOURCE_CAMERA);
 
         FuseboxMetrics.notifyAttachmentIconFallback(InputSource.INPUT_SOURCE_CAMERA);
+
+        histogramWatcher.assertExpected();
+    }
+
+    @Test
+    public void testRecordTabPickerTabsAttached() {
+        int attachedCount = 2;
+        var histogramWatcher =
+                HistogramWatcher.newSingleRecordWatcher(
+                        FuseboxMetrics.TAB_PICKER_TABS_ATTACHED_HISTOGRAM, attachedCount);
+
+        FuseboxMetrics.recordTabPickerTabsAttached(attachedCount);
 
         histogramWatcher.assertExpected();
     }
@@ -377,18 +399,47 @@ public class FuseboxMetricsUnitTest {
     @Test
     public void testNotifyAttachmentsPopupClosed_ItemSelected() {
         var histogramWatcher =
-                HistogramWatcher.newSingleRecordWatcher(
-                        "Omnibox.MobileFusebox.AttachmentsPopupItemSelected", true);
-        FuseboxMetrics.notifyAttachmentsPopupClosed(/* itemSelected= */ true);
+                HistogramWatcher.newBuilder()
+                        .expectBooleanRecord(HISTOGRAM_POPUP_ITEM_SELECTED, true)
+                        .expectBooleanRecord(
+                                HISTOGRAM_POPUP_ITEM_SELECTED_OMNIBOX_PLUS_BUTTON, true)
+                        .expectNoRecords(HISTOGRAM_POPUP_ITEM_SELECTED_NTP_PLUS_BUTTON)
+                        .build();
+
+        FuseboxMetrics.notifyAttachmentsPopupClosed(
+                /* itemSelected= */ true, AttachmentsPopupSource.OMNIBOX_PLUS_BUTTON);
+
         histogramWatcher.assertExpected();
     }
 
     @Test
     public void testNotifyAttachmentsPopupClosed_NoItemSelected() {
         var histogramWatcher =
-                HistogramWatcher.newSingleRecordWatcher(
-                        "Omnibox.MobileFusebox.AttachmentsPopupItemSelected", false);
-        FuseboxMetrics.notifyAttachmentsPopupClosed(/* itemSelected= */ false);
+                HistogramWatcher.newBuilder()
+                        .expectBooleanRecord(HISTOGRAM_POPUP_ITEM_SELECTED, false)
+                        .expectBooleanRecord(
+                                HISTOGRAM_POPUP_ITEM_SELECTED_OMNIBOX_PLUS_BUTTON, false)
+                        .expectNoRecords(HISTOGRAM_POPUP_ITEM_SELECTED_NTP_PLUS_BUTTON)
+                        .build();
+
+        FuseboxMetrics.notifyAttachmentsPopupClosed(
+                /* itemSelected= */ false, AttachmentsPopupSource.OMNIBOX_PLUS_BUTTON);
+
+        histogramWatcher.assertExpected();
+    }
+
+    @Test
+    public void testNotifyAttachmentsPopupClosed_NtpPlusButton() {
+        var histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectBooleanRecord(HISTOGRAM_POPUP_ITEM_SELECTED, true)
+                        .expectBooleanRecord(HISTOGRAM_POPUP_ITEM_SELECTED_NTP_PLUS_BUTTON, true)
+                        .expectNoRecords(HISTOGRAM_POPUP_ITEM_SELECTED_OMNIBOX_PLUS_BUTTON)
+                        .build();
+
+        FuseboxMetrics.notifyAttachmentsPopupClosed(
+                /* itemSelected= */ true, AttachmentsPopupSource.NTP_PLUS_BUTTON);
+
         histogramWatcher.assertExpected();
     }
 
@@ -767,6 +818,29 @@ public class FuseboxMetricsUnitTest {
     }
 
     @Test
+    public void testRecordDrivePermissionDeniedReason() {
+        var watcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecords(
+                                "Omnibox.MobileFusebox.Drive.PermissionDeniedReason",
+                                DrivePermissionDeniedReason.ACCOUNT_RESTRICTED,
+                                DrivePermissionDeniedReason.PAGE_NOT_SHOWN,
+                                DrivePermissionDeniedReason.PAGE_FAILED_AFTER_SHOWN,
+                                DrivePermissionDeniedReason.USER_CLOSED_AFTER_SHOWN)
+                        .build();
+
+        FuseboxMetrics.recordDrivePermissionDeniedReason(
+                DrivePermissionDeniedReason.ACCOUNT_RESTRICTED);
+        FuseboxMetrics.recordDrivePermissionDeniedReason(
+                DrivePermissionDeniedReason.PAGE_NOT_SHOWN);
+        FuseboxMetrics.recordDrivePermissionDeniedReason(
+                DrivePermissionDeniedReason.PAGE_FAILED_AFTER_SHOWN);
+        FuseboxMetrics.recordDrivePermissionDeniedReason(
+                DrivePermissionDeniedReason.USER_CLOSED_AFTER_SHOWN);
+        watcher.assertExpected();
+    }
+
+    @Test
     public void testRecordTabPickerOutcome() {
         var watcher =
                 HistogramWatcher.newBuilder()
@@ -873,7 +947,6 @@ public class FuseboxMetricsUnitTest {
     }
 
     private static FuseboxAttachment createAttachment(@FuseboxAttachmentButtonType int buttonType) {
-        return FuseboxAttachment.forFile(
-                /* thumbnail= */ null, "title", "text/plain", new byte[0], 0L, buttonType);
+        return FuseboxAttachment.forFile("title", "text/plain", new byte[0], 0L, buttonType);
     }
 }

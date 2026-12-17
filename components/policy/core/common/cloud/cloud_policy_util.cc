@@ -4,11 +4,14 @@
 
 #include "components/policy/core/common/cloud/cloud_policy_util.h"
 
+#include <string_view>
+
 #include "base/strings/strcat.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/version_info/version_info.h"
 #include "build/build_config.h"
 #include "components/policy/core/common/cloud/cloud_policy_constants.h"
+#include "components/policy/core/common/cloud/network_name_cache.h"
 #include "components/policy/proto/device_management_backend.pb.h"
 #include "net/base/network_interfaces.h"
 
@@ -47,6 +50,7 @@
 #include <utility>
 
 #include "base/check.h"
+#include "base/feature_list.h"
 #include "base/notreached.h"
 #include "base/system/sys_info.h"
 #if BUILDFLAG(IS_WIN)
@@ -96,6 +100,8 @@ namespace policy {
 BASE_FEATURE(kReportAndroidMachineName, base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_ANDROID)
 
+BASE_FEATURE(kUseCachedNetworkName, base::FEATURE_ENABLED_BY_DEFAULT);
+
 #if BUILDFLAG(IS_IOS)
 BASE_FEATURE(kIOSReportMachineName, base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_IOS)
@@ -111,8 +117,9 @@ const int kMinimumVersionForExtensionInstallPolicy = 146;
 std::string GetMachineName() {
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_FUCHSIA)
   char hostname[HOST_NAME_MAX];
-  if (gethostname(hostname, HOST_NAME_MAX) == 0)  // Success.
+  if (gethostname(hostname, HOST_NAME_MAX) == 0) {  // Success.
     return hostname;
+  }
   return std::string();
 #elif BUILDFLAG(IS_IOS)
   if (base::FeatureList::IsEnabled(kIOSReportMachineName)) {
@@ -132,14 +139,16 @@ std::string GetMachineName() {
       kCFAllocatorDefault, CFSTR("chrome_sync"), NULL, &context));
   base::apple::ScopedCFTypeRef<CFStringRef> machine_name(
       SCDynamicStoreCopyLocalHostName(store.get()));
-  if (machine_name.get())
+  if (machine_name.get()) {
     return base::SysCFStringRefToUTF8(machine_name.get());
+  }
 
   // Fall back to get computer name.
   base::apple::ScopedCFTypeRef<CFStringRef> computer_name(
       SCDynamicStoreCopyComputerName(store.get(), NULL));
-  if (computer_name.get())
+  if (computer_name.get()) {
     return base::SysCFStringRefToUTF8(computer_name.get());
+  }
 
   // If all else fails, return to using a slightly nicer version of the hardware
   // model. Warning: This will soon return just a useless "Mac" string.
@@ -157,7 +166,8 @@ std::string GetMachineName() {
   DWORD size = std::size(computer_name);
   if (::GetComputerNameW(computer_name, &size)) {
     std::string result;
-    bool conversion_successful = base::WideToUTF8(computer_name, size, &result);
+    bool conversion_successful =
+        base::WideToUTF8(std::wstring_view(computer_name, size), &result);
     DCHECK(conversion_successful);
     return result;
   }
@@ -206,8 +216,9 @@ std::string GetOSArchitecture() {
 std::string GetOSUsername() {
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_APPLE)
   struct passwd* creds = getpwuid(getuid());
-  if (!creds || !creds->pw_name)
+  if (!creds || !creds->pw_name) {
     return std::string();
+  }
 
   return creds->pw_name;
 #elif BUILDFLAG(IS_WIN)
@@ -294,7 +305,8 @@ std::string GetDeviceFqdn() {
   if (::GetComputerNameExW(ComputerNameDnsFullyQualified, &result_wstr[0],
                            &size)) {
     std::string result;
-    if (base::WideToUTF8(result_wstr.data(), size, &result)) {
+    if (base::WideToUTF8(std::wstring_view(result_wstr).substr(0, size),
+                         &result)) {
       return result;
     }
   }
@@ -304,8 +316,20 @@ std::string GetDeviceFqdn() {
   return net::GetHostName();
 }
 
-std::string GetNetworkName() {
-  return net::GetWifiSSID();
+std::string GetNetworkName(NetworkNameCache* network_name_cache) {
+  if (!base::FeatureList::IsEnabled(kUseCachedNetworkName)) {
+#if BUILDFLAG(IS_WIN)
+    // On Windows 11 24H2+, the synchronous WLAN API calls made by
+    // `net::GetWifiSSID()` can hang the calling thread, so skip querying it
+    // when the `kUseCachedNetworkName` kill switch is disabled.
+    if (base::win::GetVersion() >= base::win::Version::WIN11_24H2) {
+      return std::string();
+    }
+#endif  // BUILDFLAG(IS_WIN)
+    return net::GetWifiSSID();
+  }
+  return network_name_cache ? network_name_cache->GetNetworkName()
+                            : std::string();
 }
 
 #if BUILDFLAG(IS_WIN)
@@ -352,7 +376,6 @@ bool IsUserLevelPolicyType(const std::string& policy_type) {
   return policy_type == dm_protocol::GetChromeUserPolicyType() ||
          policy_type == dm_protocol::kChromeExtensionInstallUserCloudPolicyType;
 }
-
 
 std::string PolicyTypeLogPrefix(std::string_view policy_type,
                                 std::string_view settings_entity_id) {

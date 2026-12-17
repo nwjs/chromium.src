@@ -62,13 +62,6 @@ NodeRareData::~NodeRareData() {
   DCHECK(!GetField(FieldId::kPseudoElementData));
 }
 
-NodeRareDataField* NodeRareData::GetField(FieldId field_id) const {
-  if (HasField(field_id)) {
-    return ArraySlot(field_id);
-  }
-  return nullptr;
-}
-
 NodeRareData* NodeRareData::SetField(FieldId field_id,
                                      NodeRareDataField* field) {
   NodeRareData* vec = this;
@@ -187,6 +180,12 @@ bool NodeRareData::HasScrollButtonOrMarkerGroupPseudos() const {
   return data && data->HasScrollButtonOrMarkerGroupPseudos();
 }
 
+bool NodeRareData::HasAXIncludedPseudos() const {
+  PseudoElementData* data =
+      static_cast<PseudoElementData*>(GetField(FieldId::kPseudoElementData));
+  return data && data->HasAXIncludedPseudos();
+}
+
 PseudoElementData::PseudoElementVector NodeRareData::GetPseudoElements() const {
   PseudoElementData* data =
       static_cast<PseudoElementData*>(GetField(FieldId::kPseudoElementData));
@@ -195,6 +194,7 @@ PseudoElementData::PseudoElementVector NodeRareData::GetPseudoElements() const {
   }
   return data->GetPseudoElements();
 }
+
 RareDataUpdate<void> NodeRareData::AddColumnPseudoElement(
     ColumnPseudoElement& column_pseudo_element) {
   auto update = EnsureField<PseudoElementData>(FieldId::kPseudoElementData);
@@ -835,6 +835,24 @@ RareDataUpdate<void> NodeRareData::SetOverscrollContainer(Element* element) {
 Element* NodeRareData::GetOverscrollContainer() const {
   if (auto* value =
           GetWrappedField<WeakMember<Element>>(FieldId::kOverscrollContainer)) {
+    return value->Get();
+  }
+  return nullptr;
+}
+
+RareDataUpdate<void> NodeRareData::SetImplicitAnchor(Element* element) {
+  if (!element) {
+    SetFieldToNullIfExists(FieldId::kImplicitAnchor);
+    return RareDataUpdate<void>(this);
+  }
+  element->SetMayBeImplicitAnchor();
+  return SetWrappedField<WeakMember<Element>>(FieldId::kImplicitAnchor,
+                                              element);
+}
+
+Element* NodeRareData::GetImplicitAnchor() const {
+  if (auto* value =
+          GetWrappedField<WeakMember<Element>>(FieldId::kImplicitAnchor)) {
     return value->Get();
   }
   return nullptr;

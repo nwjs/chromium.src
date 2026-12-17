@@ -30,7 +30,6 @@ android_library("java") {
     "//chrome/browser/browser_controls/android:java",
     "//chrome/browser/ui/android/actions:java",
     "//chrome/browser/ui/android/appmenu:java",
-    "//chrome/browser/ui/android/theme:java",
     "//components/browser_ui/styles/android:java",
     "//components/browser_ui/util/android:java",
     "//components/browser_ui/widget/android:java",
@@ -39,6 +38,7 @@ android_library("java") {
     "//third_party/androidx:androidx_appcompat_appcompat_java",
     "//third_party/androidx:androidx_appcompat_appcompat_resources_java",
     "//third_party/androidx:androidx_core_core_java",
+    "//ui/android:ui_android_features_java",
     "//ui/android:ui_java",
   ]
   resources_package = "org.chromium.chrome.browser.ui.appmenu.internal"
@@ -136,7 +136,9 @@ robolectric_library("junit") {
   resources_package = "org.chromium.chrome.browser.ui.appmenu"
   sources = [
     "java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuItemViewBinderTest.java",
+    "java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuOutsideTouchTest.java",
     "java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuPopupPositionTest.java",
+    "java/src/org/chromium/chrome/browser/ui/appmenu/AppMenuUnitTest.java",
   ]
   deps = [
     ":java",
@@ -144,7 +146,6 @@ robolectric_library("junit") {
     "//base:base_java",
     "//base:base_java_test_support",
     "//base:base_junit_test_support",
-    "//chrome/browser/flags:java",
     "//chrome/browser/ui/android/appmenu:java",
     "//components/browser_ui/util/android:java",
     "//components/browser_ui/util/android:test_support_java",

@@ -47,12 +47,13 @@ class MdTextButton;
 // `mediation:'conditional', uiMode:'passive'`.
 //
 // Initially displays a compact summary for the first credential with a "Sign
-// in" button and an expand button:
+// in" (or "Continue", see `AmbientLoginPermissionRequest::ButtonLabel`) button
+// and an expand button:
 // |-------------------------------------------------------|
 // | Title                                             [X] |
 // |-------------------------------------------------------|
 // | [Icon]  Username                      [ Sign in ] [v] |
-// |         Provider (optional)                           |
+// |         Origin / Provider (optional)                  |
 // |-------------------------------------------------------|
 //
 // Clicking the expand button [v] replaces the summary with a scrollable list of
@@ -61,7 +62,7 @@ class MdTextButton;
 // | Title                                             [X] |
 // |-------------------------------------------------------|
 // | [Icon]  Display name / Username                       |
-// |         Username (optional)                           |
+// |         Username / Origin (optional)                  |
 // |         Provider                                      |
 // | [Icon]  Display name / Username                       |
 // |         Provider                                      |

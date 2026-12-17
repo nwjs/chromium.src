@@ -36,6 +36,10 @@
 :host([is-critical-actions-enabled_]) {
   --website-title-margin-start: 24px;
 }
+
+:host-context([history-page-refresh-enabled]) {
+  --item-container-padding-start: 10px;
+}
 </if>
 
 #main-container {
@@ -46,6 +50,22 @@
   margin-bottom: var(--card-padding-between);
 }
 
+<if expr="not is_android">
+:host-context([history-page-refresh-enabled]) #main-container {
+  margin-bottom: 2px;
+}
+
+:host([is-session-end]):host-context([history-page-refresh-enabled])
+    #main-container {
+  margin-bottom: 8px;
+}
+
+:host([is-card-end]):host-context([history-page-refresh-enabled])
+    #main-container {
+  margin-bottom: 24px;
+}
+</if>
+
 :host([is-card-start][is-card-end]) #main-container {
   border-radius: var(--cr-card-border-radius);
 }
@@ -54,8 +74,8 @@
   display: none;
 <if expr="is_android">
   font-weight: 500;
-  height: 48px;
-  padding-block: 8px 16px;
+  height: 56px;
+  padding-block: 16px;
 </if>
 }
 
@@ -75,6 +95,12 @@
 :host([is-card-start][is-card-collapsed]) #date-accessed {
   padding-bottom: 23px;
 }
+
+:host([is-card-start]):host-context([history-page-refresh-enabled])
+    #date-accessed {
+  border-bottom: none;
+  padding: 16px 20px;
+}
 </if>
 
 :host([is-card-collapsed]:not([is-card-start])) {
@@ -93,6 +119,7 @@
   padding-inline-start: var(--item-container-padding-start);
   pointer-events: auto;
 <if expr="is_android">
+  border-radius: calc(var(--cr-card-border-radius) / 4);
   padding-block: 12px;
 </if>
 }
@@ -112,6 +139,27 @@
   border-end-start-radius: var(--cr-card-border-radius);
 </if>
 }
+
+<if expr="not is_android">
+:host-context([history-page-refresh-enabled]) #item-container {
+  background-color: var(--cr-card-background-color);
+  border-radius: 4px;
+  box-shadow: var(--cr-card-shadow);
+  padding-block: var(--card-first-last-item-padding);
+}
+
+:host([is-session-start]):host-context([history-page-refresh-enabled])
+    #item-container {
+  border-start-end-radius: 16px;
+  border-start-start-radius: 16px;
+}
+
+:host([is-session-end]):host-context([history-page-refresh-enabled])
+    #item-container {
+  border-end-end-radius: 16px;
+  border-end-start-radius: 16px;
+}
+</if>
 
 #checkbox-cell {
   align-items: center;
@@ -281,11 +329,16 @@
 }
 
 #bookmark-star {
-  --cr-icon-button-fill-color: var(--interactive-color);
-  --cr-icon-button-icon-size: 16px;
   --cr-icon-button-margin-start: 12px;
   --cr-icon-button-size: 32px;
+<if expr="not is_android">
+  --cr-icon-button-fill-color: var(--interactive-color);
+  --cr-icon-button-icon-size: 16px;
+</if>
 <if expr="is_android">
+  --cr-icon-button-fill-color:
+      var(--color-history-page-bookmark-star, var(--interactive-color));
+  --cr-icon-button-icon-size: 24px;
   --cr-icon-button-margin-end: 8px;
 </if>
 }
@@ -413,6 +466,12 @@
 </if>
 }
 
+<if expr="not is_android">
+:host-context([history-page-refresh-enabled]) #time-gap-separator {
+  display: none;
+}
+</if>
+
 @media (prefers-color-scheme: dark) {
   #time-gap-separator {
     border-color: var(--google-grey-500);
@@ -438,9 +497,16 @@
 :host([is-card-start]) #background-clip {
   clip: auto;
 <if expr="is_android">
-  top: 48px;
+  top: 56px;
 </if>
 }
+
+<if expr="not is_android">
+/* Each row paints its own box. */
+:host-context([history-page-refresh-enabled]) #background-clip {
+  display: none;
+}
+</if>
 
 #background {
   background-color: var(--cr-card-background-color);
@@ -453,15 +519,29 @@
 }
 
 :host(:not([is-card-start])) #background {
+<if expr="not is_android">
   top: -5px; /* Draw the box shadow up the full edge of the background. */
+</if>
+<if expr="is_android">
+  border-radius: calc(var(--cr-card-border-radius) / 4);
+  top: 2px;
+</if>
 }
 
 :host([is-card-start]) #background {
   border-radius: var(--cr-card-border-radius) var(--cr-card-border-radius) 0 0;
+<if expr="is_android">
+  border-end-end-radius: calc(var(--cr-card-border-radius) / 4);
+  border-end-start-radius: calc(var(--cr-card-border-radius) / 4);
+</if>
 }
 
 :host([is-card-end]) #background {
   border-radius: 0 0 var(--cr-card-border-radius) var(--cr-card-border-radius);
+<if expr="is_android">
+  border-start-end-radius: calc(var(--cr-card-border-radius) / 4);
+  border-start-start-radius: calc(var(--cr-card-border-radius) / 4);
+</if>
 }
 
 :host([is-card-start][is-card-end]) #background {
@@ -483,10 +563,19 @@ cr-checkbox::part(label-container) {
 }
 
 <if expr="is_android">
-/* 2px page-colored row divider; fallback preserves row height pre-load. */
-:host(:not([is-card-start])) #date-accessed + [role=row] {
-  border-top: 2px solid var(--color-sys-surface-container,
-      var(--md-background-color));
+/* Separates row tiles. #background starts below this border. */
+:host(:not([is-card-start])) #card-collapse > [role=row] {
+  border-top: 2px solid transparent;
+}
+
+[role=rowheader] {
+  min-width: 0;
+  overflow: hidden;
+}
+
+[role=heading] {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @media (hover: hover) {

@@ -6,6 +6,7 @@
 
 #include <utility>
 
+#include "base/check.h"
 #include "base/check_deref.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -16,27 +17,37 @@
 
 namespace autofill {
 
+namespace {
+
+void LogPermissionUiStatus(
+    AutofillClient::EmailVerificationPermissionUiStatus status) {
+  base::UmaHistogramEnumeration("Blink.Evp.PermissionUi.Status", status);
+}
+
+}  // namespace
+
 EmailVerificationController::EmailVerificationController(
-    content::WebContents* web_contents)
-    : web_contents_(CHECK_DEREF(web_contents)) {}
+    content::WebContents* web_contents,
+    base::RepeatingClosure open_settings_callback)
+    : web_contents_(CHECK_DEREF(web_contents)),
+      open_settings_callback_(std::move(open_settings_callback)) {
+  CHECK(open_settings_callback_);
+}
 
 EmailVerificationController::~EmailVerificationController() = default;
 
 void EmailVerificationController::ShowPopup(
     const gfx::RectF& element_bounds,
     const url::Origin& issuer_origin,
+    const gfx::Image& issuer_logo,
     const std::u16string& email,
     base::OnceCallback<
         void(AutofillClient::EmailVerificationPermissionUiStatus)>
         decision_callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (IsFirstRunRequestInFlight()) {
-    // TODO(crbug.com/554034658): Consolidate metric reporting into a helper
-    // method.
-    base::UmaHistogramEnumeration(
-        "Blink.Evp.PermissionUi.Status",
-        AutofillClient::EmailVerificationPermissionUiStatus::
-            kOverlappingPrompt);
+    LogPermissionUiStatus(AutofillClient::EmailVerificationPermissionUiStatus::
+                              kOverlappingPrompt);
     std::move(decision_callback)
         .Run(AutofillClient::EmailVerificationPermissionUiStatus::
                  kOverlappingPrompt);
@@ -47,12 +58,16 @@ void EmailVerificationController::ShowPopup(
   hide_active_ui_callback_ =
       base::BindOnce(&EmailVerificationController::HidePopupImpl, GetWeakPtr());
   ShowPopupImpl(
-      element_bounds, issuer_origin, email,
+      element_bounds, issuer_origin, issuer_logo, email,
       base::BindOnce(
           [](base::WeakPtr<EmailVerificationController> self,
              base::OnceCallback<void(
                  AutofillClient::EmailVerificationPermissionUiStatus)> callback,
              AutofillClient::EmailVerificationPermissionUiStatus status) {
+            // Log unconditionally rather than inside `OnPromptDecision()` so
+            // dismissals triggered during controller destruction (after the
+            // subclass `WeakPtrFactory` is invalidated) are still recorded.
+            LogPermissionUiStatus(status);
             if (self) {
               DCHECK_CALLED_ON_VALID_SEQUENCE(self->sequence_checker_);
               self->OnPromptDecision(status);
@@ -67,8 +82,6 @@ void EmailVerificationController::ShowPopup(
 void EmailVerificationController::OnPromptDecision(
     AutofillClient::EmailVerificationPermissionUiStatus status) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  // TODO(crbug.com/554034658): Record the Blink.Evp.PermissionUi.Status
-  // histogram here across Desktop and Android in a follow-up CL.
   if (status == AutofillClient::EmailVerificationPermissionUiStatus::kAllowed) {
     StartLoadingTimer();
   } else {

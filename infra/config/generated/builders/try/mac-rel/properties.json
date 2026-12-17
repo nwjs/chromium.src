@@ -14,11 +14,12 @@
             "builder_id": {
               "bucket": "ci",
               "builder": "GPU Mac arm64 Builder",
-              "project": "chromium-m159"
+              "project": "chromium-m160"
             },
             "builder_spec": {
               "builder_group": "chromium.gpu",
               "execution_mode": "COMPILE_AND_TEST",
+              "gn_check_generated": true,
               "legacy_chromium_config": {
                 "apply_configs": [
                   "mb"
@@ -42,7 +43,7 @@
             "builder_id": {
               "bucket": "ci",
               "builder": "Mac Retina Release (Apple M2)",
-              "project": "chromium-m159"
+              "project": "chromium-m160"
             },
             "builder_spec": {
               "builder_group": "chromium.gpu",
@@ -63,7 +64,7 @@
               "parent": {
                 "bucket": "ci",
                 "builder": "GPU Mac arm64 Builder",
-                "project": "chromium-m159"
+                "project": "chromium-m160"
               }
             }
           },
@@ -71,11 +72,12 @@
             "builder_id": {
               "bucket": "ci",
               "builder": "mac-arm64-rel",
-              "project": "chromium-m159"
+              "project": "chromium-m160"
             },
             "builder_spec": {
               "builder_group": "chromium.mac",
               "execution_mode": "COMPILE_AND_TEST",
+              "gn_check_generated": true,
               "legacy_chromium_config": {
                 "apply_configs": [
                   "mb"
@@ -99,7 +101,7 @@
             "builder_id": {
               "bucket": "ci",
               "builder": "mac26-arm64-rel-tests",
-              "project": "chromium-m159"
+              "project": "chromium-m160"
             },
             "builder_spec": {
               "builder_group": "chromium.mac",
@@ -120,7 +122,7 @@
               "parent": {
                 "bucket": "ci",
                 "builder": "mac-arm64-rel",
-                "project": "chromium-m159"
+                "project": "chromium-m160"
               }
             }
           }
@@ -130,24 +132,24 @@
         {
           "bucket": "ci",
           "builder": "GPU Mac arm64 Builder",
-          "project": "chromium-m159"
+          "project": "chromium-m160"
         },
         {
           "bucket": "ci",
           "builder": "mac-arm64-rel",
-          "project": "chromium-m159"
+          "project": "chromium-m160"
         }
       ],
       "builder_ids_in_scope_for_testing": [
         {
           "bucket": "ci",
           "builder": "Mac Retina Release (Apple M2)",
-          "project": "chromium-m159"
+          "project": "chromium-m160"
         },
         {
           "bucket": "ci",
           "builder": "mac26-arm64-rel-tests",
-          "project": "chromium-m159"
+          "project": "chromium-m160"
         }
       ],
       "targets_spec_directory": "infra/config/generated/builders/try/mac-rel/targets"

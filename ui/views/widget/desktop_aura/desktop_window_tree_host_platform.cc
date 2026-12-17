@@ -314,7 +314,12 @@ void DesktopWindowTreeHostPlatform::Init(const Widget::InitParams& params) {
     compositor()->set_wait_for_all_frame_sinks(false);
   }
 
-  WindowTreeHost::OnAcceleratedWidgetAvailable();
+  // The platform window may fail to create a native window (e.g. an X11 status
+  // icon without a system tray). Don't give the compositor a null widget, or it
+  // would request a frame sink that has no surface to present to.
+  if (GetAcceleratedWidget() != gfx::kNullAcceleratedWidget) {
+    WindowTreeHost::OnAcceleratedWidgetAvailable();
+  }
   InitHost();
   window()->Show();
 }
@@ -343,31 +348,6 @@ void DesktopWindowTreeHostPlatform::OnWidgetInitDone() {
 
 void DesktopWindowTreeHostPlatform::SetBackgroundColor(
     SkColor background_color) {}
-
-void DesktopWindowTreeHostPlatform::OnActiveWindowChanged(bool active) {
-#if BUILDFLAG(IS_OZONE)
-  // With accelerated bubbles, subwindows (e.g. Wayland subsurfaces) get no
-  // activation state from the OS. When Aura activates either the parent of an
-  // active bubble or an inactive bubble (e.g. one shown via ShowInactive()),
-  // forward it to the platform window so key events are routed correctly.
-  if (!base::FeatureList::IsEnabled(
-          features::kOzoneBubblesUsePlatformWidgets) ||
-      !active || IsActive()) {
-    return;
-  }
-  if (!window_children_.empty() || IsBubbleSubwindow()) {
-    Activate();
-  }
-#endif
-}
-
-#if BUILDFLAG(IS_OZONE)
-bool DesktopWindowTreeHostPlatform::IsBubbleSubwindow() const {
-  return window_parent_ &&
-         GetPlatformWindowType(desktop_native_widget_aura_->widget_type()) ==
-             ui::PlatformWindowType::kBubble;
-}
-#endif
 
 std::unique_ptr<corewm::Tooltip>
 DesktopWindowTreeHostPlatform::CreateTooltip() {
@@ -435,7 +415,7 @@ void DesktopWindowTreeHostPlatform::CloseNow() {
 
   // If we have children, close them. Use a copy for iteration because they'll
   // remove themselves.
-  std::set<raw_ptr<DesktopWindowTreeHostPlatform, SetExperimental>>
+  std::set<raw_ptr<DesktopWindowTreeHostPlatform, DanglingUntriaged>>
       window_children_copy = window_children_;
   for (DesktopWindowTreeHostPlatform* child : window_children_copy) {
     child->CloseNow();
@@ -475,6 +455,15 @@ void DesktopWindowTreeHostPlatform::Show(ui::mojom::WindowShowState show_state,
   OnAcceleratedWidgetMadeVisible(true);
   if (compositor()) {
     compositor()->SetVisible(true);
+  }
+
+  if (show_state == ui::mojom::WindowShowState::kMaximized &&
+      !restore_bounds.IsEmpty() && !IsVisible()) {
+    // Size the window to its restored bounds before it is shown. Some
+    // platforms (e.g. X11) restore an unmaximized window to the geometry it
+    // had when it was mapped, so a window that was never sized (e.g. a popup
+    // created maximized) would otherwise restore to a tiny size.
+    platform_window()->SetBoundsInDIP(restore_bounds);
   }
 
   platform_window()->Show(DetermineInactivity(show_state));

@@ -4,9 +4,9 @@
 
 package org.chromium.components.tab_group_sync;
 
-import org.chromium.base.Token;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.Objects;
 
@@ -17,14 +17,14 @@ import java.util.Objects;
 @NullMarked
 public class LocalTabGroupId {
     // Stable ID of the tab group. This should be used going forward.
-    public final Token tabGroupId;
+    public final TabGroupId tabGroupId;
 
     /**
      * Constructor.
      *
      * @param tabGroupId The stable ID of the tab group in {@link TabModel}.
      */
-    public LocalTabGroupId(Token tabGroupId) {
+    public LocalTabGroupId(TabGroupId tabGroupId) {
         assert tabGroupId != null;
         this.tabGroupId = tabGroupId;
     }

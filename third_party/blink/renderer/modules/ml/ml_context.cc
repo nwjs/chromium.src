@@ -14,6 +14,7 @@
 #include "base/types/expected.h"
 #include "base/types/expected_macros.h"
 #include "base/types/pass_key.h"
+#include "build/build_config.h"
 #include "components/viz/common/resources/shared_image_format.h"
 #include "gpu/command_buffer/client/client_shared_image.h"
 #include "gpu/command_buffer/client/shared_image_interface.h"
@@ -23,7 +24,6 @@
 #include "services/webnn/public/cpp/supported_data_types.h"
 #include "services/webnn/public/cpp/webnn_errors.h"
 #include "services/webnn/public/cpp/webnn_trace.h"
-#include "services/webnn/public/mojom/features.mojom-blink.h"
 #include "services/webnn/public/mojom/webnn_context_provider.mojom-blink.h"
 #include "services/webnn/public/mojom/webnn_graph_builder.mojom-blink.h"
 #include "services/webnn/public/mojom/webnn_tensor.mojom-blink.h"
@@ -136,6 +136,7 @@ blink::V8MLInputOperandLayout::Enum InputOperandLayoutToBlink(
   }
 }
 
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 // Flatten N-D shape into 2D size for shared image creation.
 // For example:
 //   shape = [2,3,4]  W=4 x H=6 = 24 elements
@@ -221,6 +222,7 @@ gpu::SharedImageUsageSet OperandUsageToSharedImageUsageSet(
   }
   return shared_image_usage_set;
 }
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 
 #if BUILDFLAG(IS_MAC)
 // CoreML uses OneComponent16Half pixel buffer for webgpu interop, with last
@@ -292,7 +294,7 @@ base::expected<void, String> ValidateNamedMLTensors(
       message.Append("\" doesn't match the expected shape: [");
       AppendVectorOfNumbers(info->shape(), message);
       message.Append("]");
-      return base::unexpected(message.ToString());
+      return base::unexpected(message.ReleaseString());
     }
     if (tensor->context() != context) {
       return base::unexpected(
@@ -401,13 +403,12 @@ ScriptPromise<MLContextLostInfo> MLContext::lost(ScriptState* script_state) {
 void MLContext::destroy(ScriptState* script_state,
                         ExceptionState& exception_state) {
   if (!script_state->ContextIsValid()) {
-    exception_state.ThrowDOMException(
-        DOMExceptionCode::kInvalidStateError,
-        "destroy() called on an invalid context.");
+    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                      "Invalid script state.");
     return;
   }
 
-  if (context_remote_.is_bound()) {
+  if (!is_lost()) {
     OnLost(0, "destroy() called on MLContext.");
 
     for (const auto& graph : graphs_) {
@@ -427,9 +428,7 @@ void MLContext::destroy(ScriptState* script_state,
 MLGraphBuilder* MLContext::CreateWebNNGraphBuilder(
     ScriptState* script_state,
     ExceptionState& exception_state) {
-  if (!context_remote_.is_bound()) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "Context is lost.");
+  if (!ValidateContextState(script_state, exception_state)) {
     return nullptr;
   }
 
@@ -465,6 +464,23 @@ MLGraphBuilder* MLContext::CreateWebNNGraphBuilder(
   return graph_builder;
 }
 
+bool MLContext::ValidateContextState(ScriptState* script_state,
+                                     ExceptionState& exception_state) const {
+  if (!script_state->ContextIsValid()) {
+    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                      "Invalid script state.");
+    return false;
+  }
+
+  if (is_lost()) {
+    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                      "Context is lost.");
+    return false;
+  }
+
+  return true;
+}
+
 void MLContext::OnCompilerContextDisconnected() {
   // Do not eagerly reconnect. The next CreateWebNNGraphBuilder() call will
   // trigger a reconnect on demand.
@@ -487,11 +503,16 @@ void MLContext::OnLost(uint32_t custom_reason, const std::string& description) {
   CHECK_EQ(lost_property_->GetState(), LostProperty::kPending);
   lost_property_->Resolve(context_lost_info);
 
-  for (const auto& resolver : pending_resolvers_) {
+  // Rejecting a promise can run script synchronously (e.g. a debugger pause on
+  // an unhandled rejection). Move the pending resolvers out of the member
+  // before iterating so a re-entrant call cannot free the backing store under
+  // the live iterator.
+  HeapHashSet<Member<ScriptPromiseResolver<MLTensor>>> resolvers;
+  resolvers.swap(pending_resolvers_);
+  for (const auto& resolver : resolvers) {
     resolver->RejectWithDOMException(DOMExceptionCode::kInvalidStateError,
                                      "Context is lost.");
   }
-  pending_resolvers_.clear();
 }
 
 gpu::SyncToken MLContext::GenerateVerifiedReleaseToken() {
@@ -1306,7 +1327,7 @@ void MLContext::DestroyGraph(const blink::WebNNGraphToken& graph_token) {
     in_renderer_context_handle_->DestroyGraph(graph_token);
     return;
   }
-  if (context_remote_.is_bound()) {
+  if (!is_lost()) {
     context_remote_->DestroyGraph(graph_token);
   }
 }
@@ -1316,22 +1337,7 @@ ScriptPromise<MLTensor> MLContext::createTensor(
     const MLTensorDescriptor* descriptor,
     ExceptionState& exception_state) {
   webnn::ScopedTrace scoped_trace("MLContext::createTensor");
-  if (!script_state->ContextIsValid()) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "Invalid script state");
-    return EmptyPromise();
-  }
-
-  if (!base::FeatureList::IsEnabled(
-          webnn::mojom::features::kWebMachineLearningNeuralNetwork)) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kNotSupportedError,
-                                      "Not implemented");
-    return EmptyPromise();
-  }
-
-  if (!context_remote_.is_bound()) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "Context is lost.");
+  if (!ValidateContextState(script_state, exception_state)) {
     return EmptyPromise();
   }
 
@@ -1397,22 +1403,7 @@ ScriptPromise<MLTensor> MLContext::createExportableTensor(
     GPUDevice* device,
     ExceptionState& exception_state) {
   webnn::ScopedTrace scoped_trace("MLContext::createExportableTensor");
-  if (!script_state->ContextIsValid()) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "Invalid script state");
-    return EmptyPromise();
-  }
-
-  if (!base::FeatureList::IsEnabled(
-          webnn::mojom::features::kWebMachineLearningNeuralNetwork)) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kNotSupportedError,
-                                      "Not implemented");
-    return EmptyPromise();
-  }
-
-  if (!context_remote_.is_bound()) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "Context is lost.");
+  if (!ValidateContextState(script_state, exception_state)) {
     return EmptyPromise();
   }
 
@@ -1441,6 +1432,25 @@ ScriptPromise<MLTensor> MLContext::createExportableTensor(
                     exception_state.ThrowTypeError(String(error));
                     return ScriptPromise<MLTensor>();
                   });
+
+#if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_MAC)
+  // Only Windows (D3D) and macOS (IOSurface) SharedImage backing factories
+  // support SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR. Calling
+  // CreateSharedImageForMLTensor() on other platforms fails in SharedImageStub
+  // and tears down the renderer's GpuChannel.
+  exception_state.ThrowDOMException(
+      DOMExceptionCode::kNotSupportedError,
+      "WebGPU interop is not supported on this platform.");
+  return EmptyPromise();
+#else
+  // In-renderer contexts do not have access to GPU-process SharedImageManager
+  // for WebGPU interop. Reject before allocating a SharedImage.
+  if (in_renderer_context_handle_) {
+    exception_state.ThrowDOMException(
+        DOMExceptionCode::kNotSupportedError,
+        "WebGPU interop is not supported in this context.");
+    return EmptyPromise();
+  }
 
   // Map the IDL tensor usage flags to the `MLTensorUsage` enumset.
   //
@@ -1536,6 +1546,7 @@ ScriptPromise<MLTensor> MLContext::createExportableTensor(
       shared_image_create_finished_token);
 
   return resolver->Promise();
+#endif  // !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_MAC)
 }
 
 ScriptPromise<MLTensor> MLContext::createConstantTensor(
@@ -1555,9 +1566,7 @@ void MLContext::writeTensor(ScriptState* script_state,
                             const V8AllowSharedBufferSource* src_data,
                             ExceptionState& exception_state) {
   webnn::ScopedTrace scoped_trace("MLContext::writeTensor");
-  if (!script_state->ContextIsValid()) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "Invalid script state");
+  if (!ValidateContextState(script_state, exception_state)) {
     return;
   }
 
@@ -1592,9 +1601,7 @@ ScriptPromise<DOMArrayBuffer> MLContext::readTensor(
     MLTensor* src_tensor,
     ExceptionState& exception_state) {
   webnn::ScopedTrace scoped_trace("MLContext::readTensor");
-  if (!script_state->ContextIsValid()) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "Invalid script state");
+  if (!ValidateContextState(script_state, exception_state)) {
     return EmptyPromise();
   }
 
@@ -1620,9 +1627,7 @@ ScriptPromise<IDLUndefined> MLContext::readTensor(
     V8AllowSharedBufferSource* dst_data,
     ExceptionState& exception_state) {
   webnn::ScopedTrace scoped_trace("MLContext::readTensor");
-  if (!script_state->ContextIsValid()) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "Invalid script state");
+  if (!ValidateContextState(script_state, exception_state)) {
     return EmptyPromise();
   }
 
@@ -1651,15 +1656,7 @@ void MLContext::dispatch(ScriptState* script_state,
                          const MLNamedTensors& outputs,
                          ExceptionState& exception_state) {
   webnn::ScopedTrace scoped_trace("MLContext::dispatch");
-  if (!script_state->ContextIsValid()) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "Invalid script state");
-    return;
-  }
-
-  if (!context_remote_.is_bound()) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "Context is lost.");
+  if (!ValidateContextState(script_state, exception_state)) {
     return;
   }
 
@@ -1777,14 +1774,7 @@ GPUBuffer* MLContext::exportToGPU(ScriptState* script_state,
                                   MLTensor* tensor,
                                   ExceptionState& exception_state) {
   webnn::ScopedTrace scoped_trace("MLContext::exportToGPU");
-  if (!script_state->ContextIsValid()) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "Invalid script state");
-    return nullptr;
-  }
-  if (!context_remote_.is_bound()) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
-                                      "Context is lost.");
+  if (!ValidateContextState(script_state, exception_state)) {
     return nullptr;
   }
   if (tensor->context() != this) {

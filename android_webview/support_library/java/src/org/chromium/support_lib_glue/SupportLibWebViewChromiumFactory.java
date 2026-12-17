@@ -21,6 +21,7 @@ import com.android.webview.chromium.SharedTracingControllerAdapter;
 import com.android.webview.chromium.WebViewChromiumAwInit;
 import com.android.webview.chromium.WebkitToSharedGlueConverter;
 
+import org.chromium.android_webview.AwDawnLoader;
 import org.chromium.android_webview.AwServiceWorkerController;
 import org.chromium.android_webview.AwTracingController;
 import org.chromium.android_webview.AwWebContent;
@@ -168,10 +169,14 @@ public class SupportLibWebViewChromiumFactory
                 Features.ADD_QUIC_HINTS_WILDCARDS,
                 Features.THEME_COLOR_CALLBACK + Features.DEV_SUFFIX,
                 Features.NAVIGATION_LISTENER_NAVIGATION_STATE,
-                Features.HEADER_INTERCEPTOR + Features.DEV_SUFFIX,
+                Features.HEADER_INTERCEPTOR,
                 Features.GOOGLE_ACCOUNTS_CALLBACK,
                 Features.PROFILE_SELECTED_SITE_ISOLATION_V1,
+                Features.WEBGPU + Features.DEV_SUFFIX,
+                WebFeatures.WEB_CONTENT_V2,
+                Features.SERIALIZE_STATE + Features.DEV_SUFFIX,
                 Features.WEBVIEW_NAVIGATE_REFERRER,
+                Features.DOWNLOAD_HANDLER,
                 // Add new features above. New features must include `+ Features.DEV_SUFFIX`
                 // when they're initially added (this can be removed in a future CL). The one
                 // exception is when adding a new method to an interface that extends from
@@ -193,7 +198,9 @@ public class SupportLibWebViewChromiumFactory
                     Features.ENQUEUE_PRECONNECT,
                     AwFeatures.WEBVIEW_PROFILE_STORE_NOT_TRIGGER_STARTUP,
                     Features.CROSS_ORIGIN_ISOLATED_ALLOW_LIST,
-                    AwFeatures.WEBVIEW_CROSS_ORIGIN_ALLOWLIST_API);
+                    AwFeatures.WEBVIEW_CROSS_ORIGIN_ALLOWLIST_API,
+                    Features.WEB_GRAPHICS_ENABLED + Features.DEV_SUFFIX,
+                    AwFeatures.WEBVIEW_WEB_GRAPHICS_SWITCH_ENABLED);
 
     // mAwInit.getLazyInitLock() guards access to fields that are lazily initialized.
     // This lock is shared across WebViewChromiumAwInit, WebViewChromiumFactoryProvider,
@@ -439,6 +446,22 @@ public class SupportLibWebViewChromiumFactory
         ApiCall.GOOGLE_ACCOUNTS_EVENT_IS_NAVIGATION_REQUEST,
         ApiCall.CONFIGURE_ISOLATED_SITES,
         ApiCall.CAN_CONFIGURE_ISOLATED_SITES,
+        ApiCall.SET_WEB_GRAPHICS_ENABLED,
+        ApiCall.IS_WEB_GRAPHICS_ENABLED,
+        ApiCall.GET_WGPU_PROC_GET_PROC_ADDRESS,
+        ApiCall.SERIALIZE_STATE,
+        ApiCall.RESTORE_SERIALIZED_STATE,
+        ApiCall.SET_DOWNLOAD_HANDLER,
+        ApiCall.CLEAR_DOWNLOAD_HANDLER,
+        ApiCall.WEB_DOWNLOAD_GET_URL,
+        ApiCall.WEB_DOWNLOAD_GET_MIME_TYPE,
+        ApiCall.WEB_DOWNLOAD_GET_CONTENT_LENGTH,
+        ApiCall.WEB_DOWNLOAD_GET_SUGGESTED_FILENAME,
+        ApiCall.WEB_DOWNLOAD_SAVE_TO,
+        ApiCall.WEB_DOWNLOAD_CANCEL,
+        ApiCall.WEB_DOWNLOAD_IS_EXPLICIT_DOWNLOAD,
+        ApiCall.WEB_DOWNLOAD_IS_FOR_MAIN_FRAME,
+        ApiCall.WEB_DOWNLOAD_HAS_GESTURE,
         // Add new constants above. The final constant should have a trailing comma for cleaner
         // diffs.
         ApiCall.COUNT, // Added to suppress WrongConstant in #recordApiCall
@@ -692,8 +715,25 @@ public class SupportLibWebViewChromiumFactory
         int GOOGLE_ACCOUNTS_EVENT_IS_NAVIGATION_REQUEST = 241;
         int CONFIGURE_ISOLATED_SITES = 242;
         int CAN_CONFIGURE_ISOLATED_SITES = 243;
+        int SET_WEB_GRAPHICS_ENABLED = 244;
+        int IS_WEB_GRAPHICS_ENABLED = 245;
+        int GET_WGPU_PROC_GET_PROC_ADDRESS = 246;
+        int SERIALIZE_STATE = 247;
+        int RESTORE_SERIALIZED_STATE = 248;
+        int SET_DOWNLOAD_HANDLER = 249;
+        int CLEAR_DOWNLOAD_HANDLER = 250;
+        int WEB_DOWNLOAD_GET_URL = 251;
+        int WEB_DOWNLOAD_GET_MIME_TYPE = 252;
+        int WEB_DOWNLOAD_GET_CONTENT_LENGTH = 253;
+        int WEB_DOWNLOAD_GET_SUGGESTED_FILENAME = 254;
+        int WEB_DOWNLOAD_SAVE_TO = 255;
+        int WEB_DOWNLOAD_CANCEL = 256;
+        int WEB_DOWNLOAD_IS_EXPLICIT_DOWNLOAD = 257;
+        int WEB_DOWNLOAD_IS_FOR_MAIN_FRAME = 258;
+        int WEB_DOWNLOAD_HAS_GESTURE = 259;
+
         // Remember to update AndroidXWebkitApiCall in enums.xml when adding new values here
-        int COUNT = 244;
+        int COUNT = 260;
     }
 
     // LINT.ThenChange(/tools/metrics/histograms/metadata/android/enums.xml:AndroidXWebkitApiCall)
@@ -747,7 +787,7 @@ public class SupportLibWebViewChromiumFactory
             WebApiCallLogger.recordWebApiCall(WebApiCall.BUILD_WEB_CONTENT);
             WebContentBuilder builder = new WebContentBuilder();
             buildConfig.accept(builder);
-            AwWebContent webContent = builder.build();
+            AwWebContent webContent = builder.build(mAwInit.getStartupController());
             SupportLibWebContentAdapter adapter = new SupportLibWebContentAdapter(webContent);
             return BoundaryInterfaceReflectionUtil.createInvocationHandlerFor(adapter);
         }
@@ -1165,5 +1205,14 @@ public class SupportLibWebViewChromiumFactory
             // or convert the Proxy way to use BiConsumer similar to WebViewBuilder.
         }
         return profilesToLoad;
+    }
+
+    @Override
+    public long getWGPUProcGetProcAddress(int majorVersion, long minorVersion) {
+        try (TraceEvent event =
+                TraceEvent.scoped("WebView.APICall.AndroidX.GET_WGPU_PROC_GET_PROC_ADDRESS")) {
+            recordApiCall(ApiCall.GET_WGPU_PROC_GET_PROC_ADDRESS);
+            return AwDawnLoader.getWGPUProcGetProcAddress(majorVersion, minorVersion);
+        }
     }
 }

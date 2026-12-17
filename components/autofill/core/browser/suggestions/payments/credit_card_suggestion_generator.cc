@@ -18,6 +18,7 @@
 #include "base/functional/callback.h"
 #include "base/functional/function_ref.h"
 #include "base/i18n/case_conversion.h"
+#include "base/i18n/language_tag.h"
 #include "base/strings/strcat.h"
 #include "build/buildflag.h"
 #include "components/autofill/core/browser/autofill_field.h"
@@ -39,6 +40,7 @@
 #include "components/autofill/core/browser/payments/bnpl_manager.h"
 #include "components/autofill/core/browser/payments/bnpl_util.h"
 #include "components/autofill/core/browser/payments/constants.h"
+#include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "components/autofill/core/browser/studies/autofill_experiments.h"
 #include "components/autofill/core/browser/suggestions/payments/payments_suggestion_generator_util.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
@@ -465,7 +467,7 @@ std::vector<Suggestion> GetSuggestionsForCreditCards(
 
 std::vector<Suggestion> GetSuggestionsForBnpl(
     std::vector<payments::BnplIssuerContext> issuer_contexts,
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     const bool is_card_number_field_empty) {
   std::vector<Suggestion> bnpl_suggestions;
   bnpl_suggestions.reserve(issuer_contexts.size());
@@ -549,7 +551,9 @@ void CreditCardSuggestionGenerator::GenerateSuggestions(
     const AutofillField* trigger_autofill_field,
     AutofillClient& client,
     base::FunctionRef<void(ReturnedSuggestions)> callback) {
-  if (client.IsAutofillTypeBlockedByPolicy(
+  if (!client.GetPaymentsAutofillClient() ||
+      !client.GetPaymentsAutofillClient()->IsAutofillPaymentMethodsEnabled() ||
+      client.IsAutofillTypeBlockedByPolicy(
           client.GetLastCommittedPrimaryMainFrameURL(),
           AutofillClient::AutofillPolicyDataCategory::kPayments)) {
     callback({SuggestionDataSource::kCreditCard, {}});

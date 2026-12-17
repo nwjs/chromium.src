@@ -57,6 +57,7 @@ source_set("model") {
     "//ios/web/public/js_messaging",
     "//net",
     "//services/network/public/cpp",
+    "//url",
   ]
 
   public_deps = [ "//ios/web/public" ]
@@ -146,6 +147,7 @@ source_set("eg2_tests") {
   deps = [
     "//base",
     "//components/browsing_data/core",
+    "//components/omnibox/browser:aim_eligibility_service_features",
     "//components/policy:policy_code_generate",
     "//components/signin/internal/identity_manager",
     "//components/strings",
@@ -154,6 +156,8 @@ source_set("eg2_tests") {
     "//ios/chrome/browser/authentication/test:eg_test_support+eg2",
     "//ios/chrome/browser/content_suggestions/public:constants",
     "//ios/chrome/browser/metrics/model:eg_test_support+eg2",
+    "//ios/chrome/browser/ntp/ui_bundled:constants",
+    "//ios/chrome/browser/ntp/ui_bundled:feature_flags",
     "//ios/chrome/browser/policy/model:eg_test_support+eg2",
     "//ios/chrome/browser/policy/model:policy_earl_grey_matchers",
     "//ios/chrome/browser/policy/model:policy_util",

@@ -25,7 +25,6 @@ class OmniboxController;
 class OmniboxPopupHost;
 class OmniboxResultView;
 class OmniboxSuggestionButtonRowView;
-class OmniboxPopupViewBrowserView;
 namespace gfx {
 class Point;
 }
@@ -129,6 +128,10 @@ class OmniboxPopupView {
   virtual bool RequestWebUIContextMenu(const gfx::Point& screen_point,
                                        ui::mojom::MenuSourceType source_type);
 
+  // Handles `IDC_CUT`, `IDC_COPY` or `IDC_PASTE` for a focused WebUI omnibox
+  // input. Returns false if the caller should handle the command.
+  virtual bool HandleCutCopyPasteCommand(int command_id);
+
   // Notifies the popup view that its WebUI page handler is ready.
   virtual void OnPopupHandlerReady() {}
 
@@ -142,11 +145,12 @@ class OmniboxPopupView {
   virtual bool IsReverting() const;
   virtual void SetIsReverting(bool reverting);
 
+  // Updates the AI Mode button shown by popups that host it. Called whenever
+  // the location bar refreshes its AI Mode page action.
+  virtual void UpdateAimButtonVisibility();
+
   // Called when a browser fullscreen transition starts, in either direction.
   virtual void OnFullscreenTransitionStarting() {}
-
-  // Safe downcasting to the BrowserView-embedded implementation.
-  virtual OmniboxPopupViewBrowserView* AsOmniboxPopupViewBrowserView();
 
   base::TimeTicks construction_time() const { return construction_time_; }
 

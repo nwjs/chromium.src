@@ -94,9 +94,10 @@ id<GREYMatcher> AnyVisualRichSlideTitle() {
 }
 
 // Matcher for the title in the lightweight FRE.
-id<GREYMatcher> LightweightFRETitle(int string_id) {
-  NSString* expectedTitle = l10n_util::GetNSString(string_id);
-  return grey_allOf(grey_accessibilityLabel(expectedTitle),
+id<GREYMatcher> LightweightFRETitle() {
+  NSString* expected_title =
+      l10n_util::GetNSString(IDS_IOS_BWG_LIGHTWEIGHT_PROMO_CONVENIENCE_TITLE);
+  return grey_allOf(grey_accessibilityLabel(expected_title),
                     grey_accessibilityTrait(UIAccessibilityTraitHeader),
                     grey_sufficientlyVisible(), nil);
 }
@@ -112,6 +113,11 @@ id<GREYMatcher> FirstConsentBulletPointTitle() {
 
 // Test suite for Gemini First Run Experience (FRE) UI.
 @interface GeminiFirstRunTestCase : ChromeTestCase
+
+// Returns whether `kIOSGeminiBottomSheetMigration` is enabled for this test
+// case.
+- (BOOL)isBottomSheetMigrationEnabled;
+
 @end
 
 @implementation GeminiFirstRunTestCase
@@ -142,6 +148,12 @@ id<GREYMatcher> FirstConsentBulletPointTitle() {
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config = [super appConfigurationForTestCase];
   config.features_enabled.push_back(kPageActionMenu);
+  if ([self isBottomSheetMigrationEnabled]) {
+    config.features_enabled.push_back(kAssistantContainer);
+    config.features_enabled.push_back(kIOSGeminiBottomSheetMigration);
+  } else {
+    config.features_disabled.push_back(kIOSGeminiBottomSheetMigration);
+  }
 
   [self configureFirstRunExperimentForConfiguration:config];
 
@@ -153,23 +165,12 @@ id<GREYMatcher> FirstConsentBulletPointTitle() {
 - (void)configureFirstRunExperimentForConfiguration:
     (AppLaunchConfiguration&)config {
   std::string experimentParam;
-  if ([self isRunningTest:@selector(
-                              testLightweightConvenienceFREAcceptConsent)] ||
-      [self isRunningTest:@selector(
-                              testLightweightConvenienceFREDeclineConsent)] ||
+  if ([self isRunningTest:@selector(testLightweightFREAcceptConsent)] ||
+      [self isRunningTest:@selector(testLightweightFREDeclineConsent)] ||
       [self
-          isRunningTest:
-              @selector(testLightweightConvenienceFREMaxContentSizeCategory)] ||
-      [self
-          isRunningTest:@selector(
-                            testLightweightConvenienceFREOrientationChange)]) {
+          isRunningTest:@selector(testLightweightFREMaxContentSizeCategory)] ||
+      [self isRunningTest:@selector(testLightweightFREOrientationChange)]) {
     experimentParam = kGeminiFREExperimentParamLightweightConvenience;
-  } else if ([self isRunningTest:
-                       @selector(testLightweightPageSharingFRETitleVisible)]) {
-    experimentParam = kGeminiFREExperimentParamLightweightPageSharing;
-  } else if ([self isRunningTest:@selector(
-                                     testLightweightDiverseFRETitleVisible)]) {
-    experimentParam = kGeminiFREExperimentParamLightweightDiverse;
   } else if ([self isRunningTest:@selector(testVisualRichFREAcceptConsent)] ||
              [self isRunningTest:@selector(testVisualRichFREDeclineConsent)] ||
              [self
@@ -272,72 +273,46 @@ id<GREYMatcher> FirstConsentBulletPointTitle() {
   [self verifyMaxContentSizeCategoryFirstBulletPoint];
 }
 
-// Tests accepting consent from the Lightweight Convenience FRE screen.
-- (void)testLightweightConvenienceFREAcceptConsent {
+// Tests accepting consent from the Lightweight FRE screen.
+- (void)testLightweightFREAcceptConsent {
   [self invokeGeminiEntryPoint];
 
-  // Verify the convenience title is visible.
-  [[EarlGrey
-      selectElementWithMatcher:
-          LightweightFRETitle(IDS_IOS_BWG_LIGHTWEIGHT_PROMO_CONVENIENCE_TITLE)]
+  // Verify the lightweight title is visible.
+  [[EarlGrey selectElementWithMatcher:LightweightFRETitle()]
       assertWithMatcher:grey_sufficientlyVisible()];
 
   [self acceptConsentAndVerifyDismissal];
 }
 
-// Tests declining consent from the Lightweight Convenience FRE screen.
-- (void)testLightweightConvenienceFREDeclineConsent {
+// Tests declining consent from the Lightweight FRE screen.
+- (void)testLightweightFREDeclineConsent {
   [self invokeGeminiEntryPoint];
 
-  // Verify the convenience title is visible.
-  [[EarlGrey
-      selectElementWithMatcher:
-          LightweightFRETitle(IDS_IOS_BWG_LIGHTWEIGHT_PROMO_CONVENIENCE_TITLE)]
+  // Verify the lightweight title is visible.
+  [[EarlGrey selectElementWithMatcher:LightweightFRETitle()]
       assertWithMatcher:grey_sufficientlyVisible()];
 
   [self declineConsentAndVerifyDismissal];
 }
 
-// Tests landscape orientation layout adaptation for Lightweight Convenience
-// FRE.
-- (void)testLightweightConvenienceFREOrientationChange {
+// Tests landscape orientation layout adaptation for Lightweight FRE.
+- (void)testLightweightFREOrientationChange {
   [self invokeGeminiEntryPoint];
-  [self
-      verifyOrientationChangeForTitleMatcher:
-          LightweightFRETitle(IDS_IOS_BWG_LIGHTWEIGHT_PROMO_CONVENIENCE_TITLE)];
+  [self verifyOrientationChangeForTitleMatcher:LightweightFRETitle()];
 }
 
 // Tests that under the maximum dynamic type size, the first consent bullet
 // point remains visible in the Lightweight FRE.
-- (void)testLightweightConvenienceFREMaxContentSizeCategory {
+- (void)testLightweightFREMaxContentSizeCategory {
   [self invokeGeminiEntryPoint];
   [self verifyMaxContentSizeCategoryFirstBulletPoint];
 }
 
-// Tests that the Lightweight Page Sharing FRE screen displays the expected
-// title.
-- (void)testLightweightPageSharingFRETitleVisible {
-  [self invokeGeminiEntryPoint];
-
-  // Verify the page sharing title is visible.
-  [[EarlGrey
-      selectElementWithMatcher:
-          LightweightFRETitle(IDS_IOS_BWG_LIGHTWEIGHT_PROMO_PAGE_SHARING_TITLE)]
-      assertWithMatcher:grey_sufficientlyVisible()];
-}
-
-// Tests that the Lightweight Diverse FRE screen displays the expected title.
-- (void)testLightweightDiverseFRETitleVisible {
-  [self invokeGeminiEntryPoint];
-
-  // Verify the diverse title is visible.
-  [[EarlGrey
-      selectElementWithMatcher:LightweightFRETitle(
-                                   IDS_IOS_BWG_LIGHTWEIGHT_PROMO_DIVERSE_TITLE)]
-      assertWithMatcher:grey_sufficientlyVisible()];
-}
-
 #pragma mark - Helpers
+
+- (BOOL)isBottomSheetMigrationEnabled {
+  return YES;
+}
 
 - (void)invokeGeminiEntryPoint {
   if ([ChromeEarlGrey isChromeNextEnabled]) {
@@ -439,6 +414,20 @@ id<GREYMatcher> FirstConsentBulletPointTitle() {
     topController = topController.presentedViewController;
   }
   return topController;
+}
+
+@end
+
+// Test suite for Gemini First Run Experience (FRE) UI with
+// `kIOSGeminiBottomSheetMigration` disabled.
+@interface GeminiFirstRunBottomSheetMigrationDisabledTestCase
+    : GeminiFirstRunTestCase
+@end
+
+@implementation GeminiFirstRunBottomSheetMigrationDisabledTestCase
+
+- (BOOL)isBottomSheetMigrationEnabled {
+  return NO;
 }
 
 @end

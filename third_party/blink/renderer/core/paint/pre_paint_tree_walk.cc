@@ -365,7 +365,8 @@ void PrePaintTreeWalk::UpdateContainerTimingContext(
       case Result::kPropagateCurrentRoot:
         object.GetMutableForPainting().SetShouldInheritContainerTimingRoot(
             false);
-        context.container_timing_context_root = To<Element>(object.GetNode());
+        context.container_timing_context_root =
+            To<HTMLElement>(object.GetNode());
         break;
       case Result::kStopPropagation:
         object.GetMutableForPainting().SetShouldInheritContainerTimingRoot(
@@ -381,13 +382,12 @@ void PrePaintTreeWalk::UpdateContainerTimingContext(
     // Cached result: this node is a container root or stop node.
     // ShouldInheritContainerTimingRoot() can only be false when
     // kPropagateCurrentRoot or kStopPropagation was returned by
-    // UpdateOnPrePaint(), which only happens for elements (not anonymous
+    // UpdateOnPrePaint(), which only happens for HTML elements (not anonymous
     // boxes, which always return kPropagateAncestorRoot). So GetNode() is
-    // guaranteed non-null here.
-    CHECK(object.GetNode());
-    auto* element = DynamicTo<Element>(object.GetNode());
-    if (element &&
-        element->FastHasAttribute(html_names::kContainertimingAttr)) {
+    // guaranteed to be an HTMLElement here.
+    auto* element = To<HTMLElement>(object.GetNode());
+    CHECK(element);
+    if (element->FastHasAttribute(html_names::kContainertimingAttr)) {
       context.container_timing_context_root = element;
     } else {
       // Stop node (containertimingignore without containertiming).
@@ -434,7 +434,8 @@ bool PrePaintTreeWalk::ObjectRequiresTreeBuilderContext(
          object.ShouldCheckLayoutForPaintInvalidation() ||
          (!object.ChildPrePaintBlockedByDisplayLock() &&
           (object.DescendantNeedsPaintPropertyUpdate() ||
-           object.DescendantShouldCheckLayoutForPaintInvalidation()));
+           object.DescendantShouldCheckLayoutForPaintInvalidation() ||
+           object.SubtreePaintPropertyUpdateReasons()));
 }
 
 bool PrePaintTreeWalk::ContextRequiresChildTreeBuilderContext(
@@ -464,6 +465,7 @@ void PrePaintTreeWalk::CheckTreeBuilderContextState(
   DCHECK(!object.DescendantNeedsPaintPropertyUpdate());
   DCHECK(!object.DescendantShouldCheckLayoutForPaintInvalidation());
   DCHECK(!object.ShouldCheckLayoutForPaintInvalidation());
+  DCHECK(!object.SubtreePaintPropertyUpdateReasons());
   NOTREACHED() << "Unknown reason.";
 }
 #endif
@@ -643,9 +645,17 @@ void PrePaintTreeWalk::UpdateContextForOOFContainer(
   if (!object.CanContainAbsolutePositionObjects())
     return;
 
+  CHECK(context.is_hidden_due_to_layout || !fragment ||
+        !fragment->IsHiddenDueToLayout());
+
   context.absolute_positioned_container = context.current_container;
-  if (object.CanContainFixedPositionObjects())
+  context.is_abspos_container_hidden_due_to_layout =
+      context.is_hidden_due_to_layout;
+  if (object.CanContainFixedPositionObjects()) {
     context.fixed_positioned_container = context.absolute_positioned_container;
+    context.is_fixedpos_container_hidden_due_to_layout =
+        context.is_hidden_due_to_layout;
+  }
 }
 
 void PrePaintTreeWalk::WalkInternal(const LayoutObject& object,
@@ -765,6 +775,11 @@ void PrePaintTreeWalk::WalkInternal(const LayoutObject& object,
     property_tree_builder->IssueInvalidationsAfterUpdate();
     needs_invalidate_chrome_client_and_intersection_ |=
         property_tree_builder->PropertiesChanged();
+  }
+
+  if (object == &paint_invalidator_context.painting_layer->GetLayoutObject()) {
+    paint_invalidator_context.painting_layer->SetIsHiddenDueToLayout(
+        context.is_hidden_due_to_layout);
   }
 }
 
@@ -1489,6 +1504,35 @@ void PrePaintTreeWalk::Walk(const LayoutObject& object,
 
   PrePaintTreeWalkContext context(parent_context,
                                   needs_tree_builder_context_update);
+
+  if (object.IsOutOfFlowPositioned()) {
+    context.is_hidden_due_to_layout =
+        object.IsFixedPositioned()
+            ? context.is_fixedpos_container_hidden_due_to_layout
+            : context.is_abspos_container_hidden_due_to_layout;
+  }
+
+  if (!context.is_hidden_due_to_layout) {
+    // We only need to check `LayoutBox`es for the `IsHiddenDueToLayout` flag
+    // because `LayoutInline`s can't create new formatting contexts in layout.
+    // Storing this flag in the `PrePaintTreeWalkContext` is only done to deal
+    // with cases where layout can't easily track it through nested formatting
+    // contexts; so there's no need to do this for inlines too.
+    if (auto* box = DynamicTo<LayoutBox>(&object)) {
+      if (!box->IsFragmentLessBox()) {
+        context.is_hidden_due_to_layout =
+            box->GetPhysicalFragment(0)->IsHiddenDueToLayout();
+#if DCHECK_IS_ON()
+        // Make sure that all fragments agree on whether the layout object is
+        // hidden due to layout.
+        for (wtf_size_t i = 1; i < box->PhysicalFragmentCount(); i++) {
+          DCHECK_EQ(box->GetPhysicalFragment(i)->IsHiddenDueToLayout(),
+                    context.is_hidden_due_to_layout);
+        }
+#endif
+      }
+    }
+  }
 
   WalkInternal(object, context, pre_paint_info);
 

@@ -13,6 +13,7 @@
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/test/bind.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
@@ -31,6 +32,12 @@ class FakeManifestMonitorDelegate : public ManifestMonitorDelegate {
   void GetFreeDiskSpace(base::OnceCallback<void(std::optional<base::ByteSize>)>
                             callback) const override {
     pending_callbacks_.push_back(std::move(callback));
+  }
+
+  void GetStagingFreeDiskSpace(
+      base::OnceCallback<void(std::optional<base::ByteSize>)> callback)
+      const override {
+    std::move(callback).Run(std::nullopt);
   }
 
   size_t pending_count() const { return pending_callbacks_.size(); }
@@ -73,7 +80,6 @@ TEST(DiskSpaceStatusTest, EvaluatesDeduplicatesAndExpiresAfterTtl) {
   EXPECT_TRUE(status.IsFresh());
   EXPECT_FALSE(status.IsEvaluationPending());
   EXPECT_TRUE(status.IsSufficientForOnDemandInstall());
-  EXPECT_FALSE(status.IsSufficientForBackgroundInstall());
   EXPECT_EQ(status.free_space(), base::GiB(25));
   EXPECT_EQ(events, (std::vector<std::string>{"cb1", "cb2"}));
 
@@ -88,6 +94,26 @@ TEST(DiskSpaceStatusTest, EvaluatesDeduplicatesAndExpiresAfterTtl) {
   // After the 10s freshness TTL expires, EnsureEvaluated() queries again.
   task_environment.FastForwardBy(base::Seconds(11));
   EXPECT_FALSE(status.IsFresh());
+}
+
+TEST(DiskSpaceStatusTest, CachesBuildDiskSpaceCheckDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(kOnDeviceModelCachesDiskSpaceCheck);
+
+  EXPECT_FALSE(
+      IsFreeDiskSpaceTooLowForOnDeviceModelCachesBuild(base::ByteSize(0)));
+}
+
+TEST(DiskSpaceStatusTest, CachesBuildDiskSpaceCheckCustomParam) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kOnDeviceModelCachesDiskSpaceCheck,
+      {{"free_space_mb_required_to_build_caches", "2048"}});
+
+  EXPECT_TRUE(
+      IsFreeDiskSpaceTooLowForOnDeviceModelCachesBuild(base::MiB(2048)));
+  EXPECT_FALSE(IsFreeDiskSpaceTooLowForOnDeviceModelCachesBuild(
+      base::MiB(2048) + base::ByteSize(1)));
 }
 
 }  // namespace

@@ -48,10 +48,6 @@ export class SettingsCreditCardListEntryElement extends
     return {
       /** A saved credit card. */
       creditCard: {type: Object},
-
-      autofillEnableWalletBrandingEnabled_: {type: Boolean},
-
-      autofillEnableGradientGoogleLogosEnabled_: {type: Boolean},
     };
   }
 
@@ -67,11 +63,13 @@ export class SettingsCreditCardListEntryElement extends
     },
   };
 
-  private accessor autofillEnableWalletBrandingEnabled_: boolean =
+  private readonly autofillEnableWalletBrandingEnabled_: boolean =
       loadTimeData.getBoolean('autofillEnableWalletBranding');
 
-  private accessor autofillEnableGradientGoogleLogosEnabled_: boolean =
+  // <if expr="_google_chrome">
+  private readonly autofillEnableGradientGoogleLogosEnabled_: boolean =
       loadTimeData.getBoolean('autofillEnableGradientGoogleLogos');
+  // </if>
 
   get dotsMenu(): HTMLElement|null {
     return this.shadowRoot.getElementById('creditCardMenu');
@@ -279,6 +277,7 @@ export class SettingsCreditCardListEntryElement extends
         this.creditCard.imageSrc;
   }
 
+  // <if expr="_google_chrome">
   protected getGooglePayLightModeLogoSrcSet_(): string {
     const logoId = this.autofillEnableGradientGoogleLogosEnabled_ ?
         'chrome://theme/IDR_AUTOFILL_GOOGLE_PAY_WITH_GRADIENT_SMALL' :
@@ -292,6 +291,7 @@ export class SettingsCreditCardListEntryElement extends
         'chrome://theme/IDR_AUTOFILL_GOOGLE_PAY_DARK_SMALL';
     return getScaledSrcSet(logoId);
   }
+  // </if>
 }
 
 declare global {

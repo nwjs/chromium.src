@@ -11,7 +11,7 @@ android_library("java") {
     "android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeys.java",
     "android/java/src/org/chromium/chrome/browser/preferences/ChromeSharedPreferences.java",
     "android/java/src/org/chromium/chrome/browser/preferences/DeprecatedChromePreferenceKeys.java",
-    "android/java/src/org/chromium/chrome/browser/preferences/LegacyChromePreferenceKeys.java",
+    "android/java/src/org/chromium/chrome/browser/preferences/ProfilePreferenceKeys.java",
     "android/java/src/org/chromium/chrome/browser/preferences/SharedPreferencesMetrics.java",
   ]
 
@@ -50,6 +50,7 @@ android_library("pref_service_java") {
 # target for each pref file.
 java_cpp_strings("java_pref_names_srcjar") {
   sources = [
+    "//chrome/browser/first_run/android/first_run_prefs.cc",
     "//chrome/browser/new_tab_page/prefs/ntp_pref_names.h",
     "//chrome/browser/ttc/core/prefs.h",
     "//chrome/browser/ui/safety_hub/safety_hub_prefs.h",
@@ -57,12 +58,14 @@ java_cpp_strings("java_pref_names_srcjar") {
     "//components/autofill/core/common/autofill_prefs.h",
     "//components/bookmarks/common/bookmark_pref_names.h",
     "//components/commerce/core/pref_names.h",
+    "//components/content_settings/core/common/pref_names.h",
     "//components/embedder_support/pref_names.h",
     "//components/enterprise/browser/reporting/common_pref_names.cc",
     "//components/feed/core/common/pref_names.cc",
     "//components/feed/core/shared_prefs/pref_names.cc",
     "//components/history/core/common/pref_names.cc",
     "//components/language/core/browser/pref_names.h",
+    "//components/metrics/metrics_pref_names.h",
     "//components/metrics/metrics_profile_pref_names.h",
     "//components/ntp_tiles/pref_names.h",
     "//components/omnibox/browser/omnibox_pref_names.h",
@@ -80,6 +83,7 @@ java_cpp_strings("java_pref_names_srcjar") {
     "//components/unified_consent/pref_names.cc",
     "//components/universal_optout/prefs.h",
     "//components/web_distiller/core/pref_names.h",
+    "//components/web_resource/web_resource_pref_names.cc",
   ]
 
   class_name = "org.chromium.chrome.browser.preferences.Pref"
@@ -103,6 +107,7 @@ source_set("android") {
 robolectric_library("preferences_junit_tests") {
   sources = [
     "android/java/src/org/chromium/chrome/browser/preferences/ChromePreferenceKeysTest.java",
+    "android/java/src/org/chromium/chrome/browser/preferences/LegacyChromePreferenceKeys.java",
     "android/java/src/org/chromium/chrome/browser/preferences/SharedPreferencesMetricsTest.java",
   ]
   deps = [

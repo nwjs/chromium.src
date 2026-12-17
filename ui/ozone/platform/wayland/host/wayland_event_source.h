@@ -99,6 +99,7 @@ class WaylandEventSource : public PlatformEventSource,
   void OnKeyboardModifiersChanged(int modifiers) override;
   uint32_t OnKeyboardKeyEvent(EventType type,
                               DomCode dom_code,
+                              std::optional<uint32_t> xkb_keycode,
                               bool repeat,
                               std::optional<uint32_t> serial,
                               base::TimeTicks timestamp,
@@ -250,6 +251,9 @@ class WaylandEventSource : public PlatformEventSource,
 
   // Wrap up method to support async touch release processing.
   void OnTouchReleaseInternal(PointerId id);
+  // Makes the cursor position fall back to the last pointer location once no
+  // touch point is down.
+  void ResetTouchCursorPosition();
 
   // Ensure a valid instance of the PointerScrollData class member.
   void EnsurePointerScrollData(const std::optional<base::TimeTicks>& timestamp);

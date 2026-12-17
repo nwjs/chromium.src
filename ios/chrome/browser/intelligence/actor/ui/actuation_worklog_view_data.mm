@@ -46,7 +46,6 @@ constexpr NSUInteger kMaxColumnActionCount = 3;
                      subtitle:(NSString*)subtitle
                          icon:(UIImage*)icon
                         style:(ActuationWorklogItemStyle)style
-                       active:(BOOL)active
                 accessoryItem:(ActuationWorklogAccessoryItem*)accessoryItem {
   CHECK(title);
   CHECK(!accessoryItem || style == ActuationWorklogItemStyle::kCard);
@@ -57,7 +56,6 @@ constexpr NSUInteger kMaxColumnActionCount = 3;
     _subtitle = [subtitle copy];
     _icon = icon;
     _style = style;
-    _active = active;
     _accessoryItem = accessoryItem;
   }
   return self;
@@ -66,56 +64,48 @@ constexpr NSUInteger kMaxColumnActionCount = 3;
 - (instancetype)initWithTitle:(NSString*)title
                      subtitle:(NSString*)subtitle
                          icon:(UIImage*)icon
-                        style:(ActuationWorklogItemStyle)style
-                       active:(BOOL)active {
+                        style:(ActuationWorklogItemStyle)style {
   return [self initWithTitle:title
                     subtitle:subtitle
                         icon:icon
                        style:style
-                      active:active
                accessoryItem:nil];
 }
 
 #pragma mark - Factory Constructors
 
-+ (instancetype)simpleItemWithTitle:(NSString*)title active:(BOOL)active {
++ (instancetype)simpleItemWithTitle:(NSString*)title {
   return [[ActuationWorklogItem alloc]
       initWithTitle:title
            subtitle:nil
                icon:nil
               style:ActuationWorklogItemStyle::kSimple
-             active:active
       accessoryItem:nil];
 }
 
 + (instancetype)labeledItemWithTitle:(NSString*)title
                             subtitle:(NSString*)subtitle
-                                icon:(UIImage*)icon
-                              active:(BOOL)active {
+                                icon:(UIImage*)icon {
   return [[ActuationWorklogItem alloc]
       initWithTitle:title
            subtitle:subtitle
                icon:icon
               style:ActuationWorklogItemStyle::kLabeled
-             active:active
       accessoryItem:nil];
 }
 
 + (instancetype)cardItemWithTitle:(NSString*)title
                          subtitle:(NSString*)subtitle
-                             icon:(UIImage*)icon
-                           active:(BOOL)active {
+                             icon:(UIImage*)icon {
   return [self cardItemWithTitle:title
                         subtitle:subtitle
                             icon:icon
-                          active:active
                    accessoryItem:nil];
 }
 
 + (instancetype)cardItemWithTitle:(NSString*)title
                          subtitle:(NSString*)subtitle
                              icon:(UIImage*)icon
-                           active:(BOOL)active
                     accessoryItem:
                         (ActuationWorklogAccessoryItem*)accessoryItem {
   return [[ActuationWorklogItem alloc]
@@ -123,7 +113,6 @@ constexpr NSUInteger kMaxColumnActionCount = 3;
            subtitle:subtitle
                icon:icon
               style:ActuationWorklogItemStyle::kCard
-             active:active
       accessoryItem:accessoryItem];
 }
 
@@ -133,17 +122,7 @@ constexpr NSUInteger kMaxColumnActionCount = 3;
            subtitle:nil
                icon:nil
               style:ActuationWorklogItemStyle::kFreeform
-             active:NO
       accessoryItem:nil];
-}
-
-- (instancetype)withActive:(BOOL)active {
-  return [[ActuationWorklogItem alloc] initWithTitle:self.title
-                                            subtitle:self.subtitle
-                                                icon:self.icon
-                                               style:self.style
-                                              active:active
-                                       accessoryItem:self.accessoryItem];
 }
 
 @end
@@ -196,17 +175,21 @@ constexpr NSUInteger kMaxColumnActionCount = 3;
                        title:(NSString*)title
                     subtitle:(NSString*)subtitle
                      actions:(NSArray<ActuationInterventionAction*>*)actions {
-  CHECK_GT(actions.count, 0u);
   switch (type) {
     case ActuationInterventionType::kCard:
       CHECK(title);
       CHECK_EQ(actions.count, 1u);
       break;
     case ActuationInterventionType::kRow:
+      CHECK_GT(actions.count, 0u);
       CHECK_LE(actions.count, kMaxRowActionCount);
       break;
     case ActuationInterventionType::kColumn:
+      CHECK_GT(actions.count, 0u);
       CHECK_LE(actions.count, kMaxColumnActionCount);
+      break;
+    case ActuationInterventionType::kInput:
+      CHECK_EQ(actions.count, 0u);
       break;
   }
 
@@ -251,15 +234,26 @@ constexpr NSUInteger kMaxColumnActionCount = 3;
            actions:actions];
 }
 
++ (instancetype)inputItem {
+  return [[ActuationInterventionData alloc]
+      initWithType:ActuationInterventionType::kInput
+             title:nil
+          subtitle:nil
+           actions:@[]];
+}
+
 @end
 
 @implementation ActuationHeaderContent
 
-- (instancetype)initWithTitle:(NSString*)title subtitle:(NSString*)subtitle {
+- (instancetype)initWithTitle:(NSString*)title
+                     subtitle:(NSString*)subtitle
+                  primaryItem:(IntelligenceHeaderItem*)primaryItem {
   self = [super init];
   if (self) {
     _title = [title copy];
     _subtitle = [subtitle copy];
+    _primaryItem = primaryItem;
   }
   return self;
 }
@@ -298,77 +292,51 @@ constexpr NSUInteger kMaxColumnActionCount = 3;
 
 @end
 
-@interface ActuationHeaderItem ()
+@implementation ActuationWorklogEntry
 
-- (instancetype)initWithStyle:(ActuationHeaderItemStyle)style
-                         icon:(UIImage*)icon
-                        title:(NSString*)title
-      accessibilityIdentifier:(NSString*)accessibilityIdentifier
-                       action:(UIAction*)action
-                         menu:(UIMenu*)menu NS_DESIGNATED_INITIALIZER;
+- (instancetype)initWithItem:(ActuationWorklogItem*)item
+                        chip:(ActuationWorklogChip*)chip {
+  CHECK(item);
+  self = [super init];
+  if (self) {
+    _item = item;
+    _chip = chip;
+  }
+  return self;
+}
 
 @end
 
-@implementation ActuationHeaderItem
+@implementation ActuationWorklogState
 
-+ (instancetype)itemWithIcon:(UIImage*)icon
-                       title:(NSString*)title
-     accessibilityIdentifier:(NSString*)accessibilityIdentifier
-                      action:(UIAction*)action {
-  CHECK(icon);
-  CHECK(action);
-  return [[self alloc] initWithStyle:ActuationHeaderItemStyleIcon
-                                icon:icon
-                               title:title
-             accessibilityIdentifier:accessibilityIdentifier
-                              action:action
-                                menu:nil];
-}
-
-+ (instancetype)itemWithIcon:(UIImage*)icon
-                       title:(NSString*)title
-     accessibilityIdentifier:(NSString*)accessibilityIdentifier
-                        menu:(UIMenu*)menu {
-  CHECK(icon);
-  CHECK(menu);
-  return [[self alloc] initWithStyle:ActuationHeaderItemStyleIcon
-                                icon:icon
-                               title:title
-             accessibilityIdentifier:accessibilityIdentifier
-                              action:nil
-                                menu:menu];
-}
-
-+ (instancetype)callToActionWithTitle:(NSString*)title
-              accessibilityIdentifier:(NSString*)accessibilityIdentifier
-                               action:(UIAction*)action {
-  CHECK(action);
-  return [[self alloc] initWithStyle:ActuationHeaderItemStyleCallToAction
-                                icon:nil
-                               title:title
-             accessibilityIdentifier:accessibilityIdentifier
-                              action:action
-                                menu:nil];
-}
-
-#pragma mark - Private
-
-- (instancetype)initWithStyle:(ActuationHeaderItemStyle)style
-                         icon:(UIImage*)icon
-                        title:(NSString*)title
-      accessibilityIdentifier:(NSString*)accessibilityIdentifier
-                       action:(UIAction*)action
-                         menu:(UIMenu*)menu {
-  CHECK(title);
-
+- (instancetype)
+    initWithActuationActive:(BOOL)actuationActive
+              headerContent:(ActuationHeaderContentVariants*)headerContent
+                    entries:(NSArray<ActuationWorklogEntry*>*)entries
+               intervention:(ActuationInterventionData*)intervention
+                suggestions:(NSArray<ActorFormSuggestion*>*)suggestions
+    selectedSuggestionIndex:(NSInteger)selectedSuggestionIndex
+           suggestionsEntry:(ActuationWorklogEntry*)suggestionsEntry {
+  CHECK(headerContent);
+  CHECK(entries);
+  CHECK_EQ(!suggestions, !suggestionsEntry);
+  if (suggestions) {
+    CHECK_GT(suggestions.count, 0u);
+    CHECK_GE(selectedSuggestionIndex, 0);
+    CHECK_LT(static_cast<NSUInteger>(selectedSuggestionIndex),
+             suggestions.count);
+  } else {
+    CHECK_EQ(selectedSuggestionIndex, NSNotFound);
+  }
   self = [super init];
   if (self) {
-    _style = style;
-    _icon = icon;
-    _title = [title copy];
-    _accessibilityIdentifier = [accessibilityIdentifier copy];
-    _action = action;
-    _menu = menu;
+    _actuationActive = actuationActive;
+    _headerContent = headerContent;
+    _entries = [entries copy];
+    _intervention = intervention;
+    _suggestions = [suggestions copy];
+    _selectedSuggestionIndex = selectedSuggestionIndex;
+    _suggestionsEntry = suggestionsEntry;
   }
   return self;
 }

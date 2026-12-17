@@ -37,13 +37,10 @@
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/api/toast_registry.h"
 #include "chrome/browser/ui/toasts/api/toast_specification.h"
-#include "chrome/browser/ui/toasts/toast_controller.h"
-#include "chrome/browser/ui/toasts/toast_features.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
-#include "components/autofill/core/browser/at_memory/at_memory_enablement_util.h"
 #include "components/autofill/core/browser/data_manager/autofill_ai/personal_context_entity_metadata_manager.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 #include "components/autofill/core/common/autofill_features.h"
@@ -61,6 +58,7 @@
 #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/menus/simple_menu_model.h"
+#include "url/gurl.h"
 
 #if BUILDFLAG(ENTERPRISE_CONTENT_ANALYSIS)
 #include "chrome/browser/enterprise/connectors/analysis/copy_warning_delegate_tracker.h"
@@ -78,9 +76,6 @@ ToastService::ToastService(BrowserWindowInterface* browser_window_interface)
           browser_window_interface->GetUnownedUserDataHost(),
           *this) {
   toast_registry_ = std::make_unique<ToastRegistry>();
-  toast_controller_ = std::make_unique<ToastController>(
-      browser_window_interface, toast_registry_.get());
-  toast_controller_->Init();
   RegisterToasts();
 }
 
@@ -355,6 +350,16 @@ void ToastService::RegisterToasts() {
           .AddCloseButton()
           .Build());
 
+  // Shown when a citation clicked in the contextual tasks side panel points
+  // at the page that is already open, but the cited text is not on it.
+  toast_registry_->RegisterToast(
+      ToastId::kContextualTasksCitationNotFound,
+      ToastSpecification::Builder(
+          features::IsRoundedIconsEnabled() ? vector_icons::kInfoIcon
+                                            : vector_icons::kInfoRefreshOldIcon,
+          IDS_LENS_OVERLAY_TOAST_PAGE_CONTENT_NOT_FOUND_MESSAGE)
+          .Build());
+
   toast_registry_->RegisterToast(
       ToastId::kGlic,
       ToastSpecification::Builder(glic::GlicVectorIconManager::GetVectorIcon(
@@ -483,17 +488,6 @@ void ToastService::RegisterToasts() {
                                 entity_id.GetString()));
                       }
                     }))
-            .AddGlobalScoped()
-            .Build());
-  }
-  if (autofill::IsAtMemoryFeatureEnabled(/*google_groups_manager=*/nullptr)) {
-    toast_registry_->RegisterToast(
-        ToastId::kAtMemorySpiiFetchErrorMessage,
-        ToastSpecification::Builder(
-            features::IsRoundedIconsEnabled()
-                ? vector_icons::kInfoIcon
-                : vector_icons::kInfoRefreshOldIcon,
-            IDS_AUTOFILL_AT_MEMORY_FETCH_ERROR_NOTIFICATION)
             .AddGlobalScoped()
             .Build());
   }
@@ -651,6 +645,21 @@ void ToastService::RegisterToasts() {
             features::IsRoundedIconsEnabled() ? kCheckSmallIcon : kCheckOldIcon,
             IDS_INDIGO_DELETE_SUCCESS_TOAST_BODY)
             .Build());
+    toast_registry_->RegisterToast(
+        ToastId::kIndigoWebAndAppActivityOff,
+        ToastSpecification::Builder(features::IsRoundedIconsEnabled()
+                                        ? vector_icons::kErrorIcon
+                                        : vector_icons::kErrorOutlineOldIcon,
+                                    IDS_INDIGO_WEB_AND_APP_ACTIVITY_TOAST_BODY)
+            .AddActionButton(
+                IDS_INDIGO_WEB_AND_APP_ACTIVITY_TOAST_MANAGE_BUTTON,
+                base::BindRepeating([](BrowserWindowInterface* window) {
+                  window->OpenGURL(
+                      GURL(features::kIndigoWebAndAppActivityUrl.Get()),
+                      ui::mojom::WindowOpenDisposition::kNewForegroundTab);
+                }))
+            .AddCloseButton()
+            .Build());
   }
 
   toast_registry_->RegisterToast(
@@ -802,6 +811,54 @@ void ToastService::RegisterToasts() {
                                         ? vector_icons::kErrorIcon
                                         : vector_icons::kErrorOldIcon,
                                     IDS_TTC_INACTIVITY_TIMEOUT_TOAST)
+            .AddCloseButton()
+            .AddGlobalScoped()
+            .Build());
+    toast_registry_->RegisterToast(
+        ToastId::kTtcMicrophoneMuted,
+        ToastSpecification::Builder(
+            features::IsRoundedIconsEnabled()
+                ? vector_icons::kMicOffIcon
+                : vector_icons::kMicOffChromeRefreshOldIcon,
+            IDS_TTC_MIC_MUTED_TOAST)
+            .AddCloseButton()
+            .AddGlobalScoped()
+            .Build());
+    toast_registry_->RegisterToast(
+        ToastId::kTtcPermissionDenied,
+        ToastSpecification::Builder(features::IsRoundedIconsEnabled()
+                                        ? vector_icons::kErrorIcon
+                                        : vector_icons::kErrorOldIcon,
+                                    IDS_TTC_PERMISSION_DENIED_TOAST)
+            .AddCloseButton()
+            .AddGlobalScoped()
+            .Build());
+    toast_registry_->RegisterToast(
+        ToastId::kTtcSafetyBlockedError,
+        ToastSpecification::Builder(features::IsRoundedIconsEnabled()
+                                        ? vector_icons::kErrorIcon
+                                        : vector_icons::kErrorOldIcon,
+                                    IDS_TTC_SAFETY_BLOCKED_ERROR_TOAST)
+            .AddCloseButton()
+            .AddGlobalScoped()
+            .Build());
+    toast_registry_->RegisterToast(
+        ToastId::kTtcSpeakerMuted,
+        ToastSpecification::Builder(
+            features::IsRoundedIconsEnabled()
+                ? vector_icons::kVolumeOffIcon
+                : vector_icons::kVolumeOffChromeRefreshOldIcon,
+            IDS_TTC_SPEAKER_MUTED_TOAST)
+            .AddCloseButton()
+            .AddGlobalScoped()
+            .Build());
+    toast_registry_->RegisterToast(
+        ToastId::kTtcSpeakerVolumeLow,
+        ToastSpecification::Builder(
+            features::IsRoundedIconsEnabled()
+                ? vector_icons::kVolumeUpIcon
+                : vector_icons::kVolumeUpChromeRefreshOldIcon,
+            IDS_TTC_SPEAKER_VOLUME_LOW_TOAST)
             .AddCloseButton()
             .AddGlobalScoped()
             .Build());

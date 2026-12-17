@@ -324,9 +324,6 @@ class MenuListSelectType final : public SelectType {
   Member<PopoverElementForAppearanceBase> popover_;
   Member<HTMLSlotElement> popover_input_slot_;
   Member<HTMLSlotElement> popover_options_slot_;
-  // TODO(40146374): The option_slot_ can be removed when the CustomizableSelect
-  // flag is removed.
-  Member<HTMLSlotElement> option_slot_;
   Member<MenuListInnerElement> inner_element_;
   int ax_menulist_last_active_index_ = -1;
   bool has_updated_menulist_active_option_ = false;
@@ -351,7 +348,6 @@ void MenuListSelectType::Trace(Visitor* visitor) const {
   visitor->Trace(popover_);
   visitor->Trace(popover_input_slot_);
   visitor->Trace(popover_options_slot_);
-  visitor->Trace(option_slot_);
   visitor->Trace(inner_element_);
   SelectType::Trace(visitor);
 }
@@ -702,11 +698,13 @@ void MenuListSelectType::ManuallyAssignSlots() {
     select_->last_on_change_option_->UpdateMutationObserver(
         /*in_style_recalc=*/true);
   }
-  button_slot_->Assign(first_button);
-  popover_options_slot_->Assign(all_children_except_first_button);
+  button_slot_->SetManuallyAssignedNodesForRecalc(first_button);
+  popover_options_slot_->SetManuallyAssignedNodesForRecalc(
+      all_children_except_first_button);
   if (popover_input_slot_) {
     CHECK(RuntimeEnabledFeatures::FilterableSelectEnabled());
-    popover_input_slot_->Assign(children_with_descendant_input);
+    popover_input_slot_->SetManuallyAssignedNodesForRecalc(
+        children_with_descendant_input);
   }
 }
 
@@ -1972,10 +1970,11 @@ void ListBoxSelectType::ManuallyAssignSlots() {
     }
   }
   CHECK(option_slot_);
-  option_slot_->Assign(option_nodes);
+  option_slot_->SetManuallyAssignedNodesForRecalc(option_nodes);
   if (input_slot_) {
     CHECK(RuntimeEnabledFeatures::FilterableSelectEnabled());
-    input_slot_->Assign(children_with_descendant_input);
+    input_slot_->SetManuallyAssignedNodesForRecalc(
+        children_with_descendant_input);
   }
 }
 

@@ -25,10 +25,13 @@
 #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
+#include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
+#include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/html/html_anchor_element.h"
 #include "third_party/blink/renderer/core/html/html_area_element.h"
 #include "third_party/blink/renderer/core/html/html_base_element.h"
@@ -1598,6 +1601,26 @@ auto StyleRuleWithSelectorText(String selector_text) {
   return ::testing::MakePolymorphicMatcher(StyleRuleMatcher(selector_text));
 }
 
+// Runs a one-shot callback at the end of a `LocalFrameView` lifecycle update,
+// while `LocalFrameView::AllowThrottlingScope` is active on the stack.
+class PostLayoutCallback final
+    : public GarbageCollected<PostLayoutCallback>,
+      public LocalFrameView::LifecycleNotificationObserver {
+ public:
+  explicit PostLayoutCallback(base::OnceClosure callback)
+      : callback_(std::move(callback)) {}
+
+  void WillStartLifecycleUpdate(const LocalFrameView&) override {}
+  void DidFinishLifecycleUpdate(const LocalFrameView&) override {
+    if (callback_) {
+      std::move(callback_).Run();
+    }
+  }
+
+ private:
+  base::OnceClosure callback_;
+};
+
 class DocumentRulesTest : public SpeculationRuleSetTest {
  public:
   ~DocumentRulesTest() override = default;
@@ -2480,6 +2503,123 @@ TEST_F(DocumentRulesTest, LinkWithNonHttpHref) {
     link->setHref("https://foo.com/bar");
   });
   EXPECT_THAT(candidates, HasURLs("https://foo.com/bar"));
+}
+
+// Tests that links with potentially dangling markup are silently ignored.
+TEST_F(DocumentRulesTest, LinkWithPotentiallyDanglingMarkup) {
+  auto* chrome_client = MakeGarbageCollected<ConsoleCapturingChromeClient>();
+  DummyPageHolder page_holder(/*initial_view_size=*/{}, chrome_client);
+  StubSpeculationHost speculation_host;
+  Document& document = page_holder.GetDocument();
+
+  auto* nl_link = AddAnchor(*document.body(), "https://foo.com/nl_lt?\n<");
+  auto* cr_link = AddAnchor(*document.body(), "https://foo.com/cr_lt?\r<");
+  auto* tab_link = AddAnchor(*document.body(), "https://foo.com/tab_lt?\t<");
+  auto* area_link =
+      AddAreaElement(*document.body(), "https://foo.com/area_lt?\n<");
+  ASSERT_TRUE(nl_link->HrefURL().PotentiallyDanglingMarkup());
+  ASSERT_TRUE(cr_link->HrefURL().PotentiallyDanglingMarkup());
+  ASSERT_TRUE(tab_link->HrefURL().PotentiallyDanglingMarkup());
+  ASSERT_TRUE(area_link->HrefURL().PotentiallyDanglingMarkup());
+
+  auto* ok_link = AddAnchor(*document.body(), "https://foo.com/ok");
+  auto* nl_only = AddAnchor(*document.body(), "https://foo.com/nl_only?\nb");
+  auto* lt_only = AddAnchor(*document.body(), "https://foo.com/lt_only?<b");
+  auto* enc_lt = AddAnchor(*document.body(), "https://foo.com/enc_lt?\n%3Cb");
+  ASSERT_FALSE(ok_link->HrefURL().PotentiallyDanglingMarkup());
+  ASSERT_FALSE(nl_only->HrefURL().PotentiallyDanglingMarkup());
+  ASSERT_FALSE(lt_only->HrefURL().PotentiallyDanglingMarkup());
+  ASSERT_FALSE(enc_lt->HrefURL().PotentiallyDanglingMarkup());
+
+  String speculation_script = R"({
+    "prefetch": [{"source": "document"}]
+  })";
+  PropagateRulesToStubSpeculationHost(page_holder, speculation_host,
+                                      speculation_script);
+  const auto& candidates = speculation_host.candidates();
+  EXPECT_THAT(
+      candidates,
+      HasURLs("https://foo.com/ok", "https://foo.com/nl_only?b",
+              "https://foo.com/lt_only?%3Cb", "https://foo.com/enc_lt?%3Cb"));
+  EXPECT_TRUE(chrome_client->ConsoleMessages().empty());
+
+  PropagateRulesToStubSpeculationHost(page_holder, speculation_host, [&]() {
+    ok_link->setHref("https://foo.com/ok?\n<");
+    nl_link->setHref("https://foo.com/restored");
+  });
+  EXPECT_THAT(
+      candidates,
+      HasURLs("https://foo.com/restored", "https://foo.com/nl_only?b",
+              "https://foo.com/lt_only?%3Cb", "https://foo.com/enc_lt?%3Cb"));
+
+  PropagateRulesToStubSpeculationHost(page_holder, speculation_host, [&]() {
+    nl_link->remove();
+    cr_link->remove();
+  });
+  EXPECT_THAT(candidates, HasURLs("https://foo.com/nl_only?b",
+                                  "https://foo.com/lt_only?%3Cb",
+                                  "https://foo.com/enc_lt?%3Cb"));
+}
+
+// Tests that non-immediate document rules do not enact dangling links on
+// interaction heuristics.
+TEST_F(DocumentRulesTest,
+       LinkWithPotentiallyDanglingMarkupNonImmediateHeuristics) {
+  DummyPageHolder page_holder;
+  StubSpeculationHost speculation_host;
+  Document& document = page_holder.GetDocument();
+
+  auto* link = AddAnchor(*document.body(), "https://foo.com/dangling?\n<");
+  ASSERT_TRUE(link->HrefURL().PotentiallyDanglingMarkup());
+
+  String speculation_script = R"({
+    "prefetch": [{"source": "document", "eagerness": "moderate"}]
+  })";
+  PropagateRulesToStubSpeculationHost(page_holder, speculation_host,
+                                      speculation_script);
+  EXPECT_TRUE(speculation_host.candidates().empty());
+
+  auto& rules = DocumentSpeculationRules::From(document);
+  EXPECT_TRUE(rules.sent_candidates().empty());
+  EXPECT_FALSE(rules.OnHoverHeuristic(
+      link->HrefURL(), mojom::blink::SpeculationEagerness::kModerate));
+  EXPECT_FALSE(rules.OnPointerDownHeuristic(link->HrefURL()));
+}
+
+// Tests that a tainted <base> URL suppresses both relative document-rule links
+// and relative list-rule URLs without emitting console warnings.
+TEST_F(DocumentRulesTest, BaseURLWithPotentiallyDanglingMarkup) {
+  auto* chrome_client = MakeGarbageCollected<ConsoleCapturingChromeClient>();
+  DummyPageHolder page_holder(/*initial_view_size=*/{}, chrome_client);
+  StubSpeculationHost speculation_host;
+  Document& document = page_holder.GetDocument();
+
+  auto* base = MakeGarbageCollected<HTMLBaseElement>(document);
+  base->setAttribute(html_names::kHrefAttr,
+                     AtomicString("https://foo.com/dir?\n<"));
+  document.head()->appendChild(base);
+
+  auto* link = AddAnchor(*document.body(), "page.html");
+  ASSERT_TRUE(link->HrefURL().PotentiallyDanglingMarkup());
+
+  String speculation_script = R"({
+    "prefetch": [
+      {"source": "document"},
+      {"urls": ["list-page.html"]}
+    ]
+  })";
+  PropagateRulesToStubSpeculationHost(page_holder, speculation_host,
+                                      speculation_script);
+  const auto& candidates = speculation_host.candidates();
+  EXPECT_TRUE(candidates.empty());
+  EXPECT_TRUE(chrome_client->ConsoleMessages().empty());
+
+  PropagateRulesToStubSpeculationHost(page_holder, speculation_host, [&]() {
+    base->setAttribute(html_names::kHrefAttr,
+                       AtomicString("https://foo.com/dir/"));
+  });
+  EXPECT_THAT(candidates, HasURLs("https://foo.com/dir/list-page.html",
+                                  "https://foo.com/dir/page.html"));
 }
 
 // Tests a couple of edge cases:
@@ -4754,6 +4894,246 @@ TEST_F(DocumentRulesTest, DisplayLockedLinkForceUpdated) {
   PropagateRulesToStubSpeculationHost(page_holder, speculation_host,
                                       speculation_script);
   EXPECT_THAT(candidates, HasURLs());
+}
+
+// Verifies that forced candidate updates wait for clean style when throttled.
+//
+// Scenario (crbug.com/567651964):
+//
+// - A document has an active display lock, a shadow host with 20 slotted links
+//   already in `matched_links_`, one invalidated slotted link in
+//   `pending_links_`, and a dirty slot assignment (the `<slot>` is removed).
+// - While the frame is render-throttled, removing a rule set queues a microtask
+//   with `force_style_update=true`, and `UpdateStyleAndLayoutTree()` returns
+//   early without cleaning style or slot assignments.
+// - The microtask must defer to `kOnNextStyleUpdate` instead of walking the
+//   dirty flat tree and mutating `pending_links_` during evaluation, and must
+//   push the updated candidates once rendering is unthrottled.
+TEST_F(DocumentRulesTest,
+       RemoveRuleSetWhileRenderThrottledWithDirtySlotAssignment) {
+  StubSpeculationHost speculation_host;
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize();
+  frame_test_helpers::LoadHTMLString(
+      web_view_helper.LocalMainFrame(),
+      "<html><body><div id='lock'><iframe src='about:blank'></iframe></div>"
+      "</body></html>",
+      KURL("https://example.com/"));
+
+  LocalFrame* main_frame = web_view_helper.LocalMainFrame()->GetFrame();
+  LocalFrame* child_frame =
+      To<WebLocalFrameImpl>(web_view_helper.LocalMainFrame()->FirstChild())
+          ->GetFrame();
+  ASSERT_TRUE(child_frame);
+  Document& document = *child_frame->GetDocument();
+  child_frame->GetSettings()->SetScriptEnabled(true);
+
+  uint32_t update_count = 0;
+  speculation_host.SetCandidatesUpdatedCallback(base::BindLambdaForTesting(
+      [&](const Vector<mojom::blink::SpeculationCandidatePtr>&) {
+        ++update_count;
+      }));
+  auto& broker = child_frame->DomWindow()->GetBrowserInterfaceBroker();
+  broker.SetBinderForTesting(mojom::blink::SpeculationHost::Name_,
+                             BindRepeating(&StubSpeculationHost::BindUnsafe,
+                                           Unretained(&speculation_host)));
+  auto* event_loop = child_frame->DomWindow()->GetAgent()->event_loop();
+
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <div style="content-visibility: hidden">
+      <a href="https://example.com/locked">locked</a>
+    </div>
+    <a id="keep" href="https://example.com/keep">keep</a>
+    <div id="host"></div>
+  )HTML");
+  Element* host = document.getElementById(AtomicString("host"));
+  ShadowRoot& shadow_root =
+      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
+  shadow_root.SetInnerHTMLWithoutTrustedTypes(
+      R"HTML(<slot name="s"></slot>)HTML");
+
+  HTMLAnchorElement* trigger_link = nullptr;
+  for (int i = 0; i < 20; ++i) {
+    HTMLAnchorElement* link =
+        AddAnchor(*host, "https://example.com/slotted-" + String::Number(i));
+    link->setAttribute(html_names::kSlotAttr, AtomicString("s"));
+    if (i == 0) {
+      trigger_link = link;
+    }
+  }
+
+  InsertSpeculationRules(document, R"({
+    "prefetch": [{
+      "source": "document",
+      "where": {"href_matches": "https://example.com/*"}
+    }]
+  })");
+  HTMLScriptElement* to_remove = InsertSpeculationRules(document, R"({
+    "prefetch": [{
+      "source": "list",
+      "urls": ["https://example.com/remove-me"]
+    }]
+  })");
+
+  event_loop->PerformMicrotaskCheckpoint();
+  main_frame->View()->UpdateAllLifecyclePhasesForTest();
+  DocumentSpeculationRules::From(document).FlushMojoMessageForTesting();
+  ASSERT_EQ(update_count, 1u);
+  ASSERT_EQ(speculation_host.candidates().size(), 22u);
+
+  // Put `trigger_link` back into `pending_links_` while keeping its existing
+  // `ComputedStyle`, then dirty the shadow host's slot assignment by removing
+  // the `<slot>`.
+  trigger_link->setAttribute(html_names::kTargetAttr, AtomicString("_blank"));
+  shadow_root.firstChild()->remove();
+  ASSERT_TRUE(document.IsSlotAssignmentDirty());
+  ASSERT_TRUE(document.NeedsLayoutTreeUpdate());
+
+  // Throttle `child_frame` via display locking so it stays render-throttled
+  // during the main frame's lifecycle update, and remove `to_remove` while
+  // throttling is active (`force_style_update=true`).
+  document.View()->UpdateRenderThrottlingStatus(
+      /*hidden_for_throttling=*/false, /*subtree_throttled=*/false,
+      /*display_locked=*/true);
+  bool ran_while_throttled = false;
+  auto* observer = MakeGarbageCollected<PostLayoutCallback>(
+      base::BindLambdaForTesting([&]() {
+        ASSERT_TRUE(document.View()->ShouldThrottleRendering());
+        to_remove->remove();
+        event_loop->PerformMicrotaskCheckpoint();
+        ran_while_throttled = true;
+      }));
+  main_frame->View()->RegisterForLifecycleNotifications(observer);
+  main_frame->View()->UpdateAllLifecyclePhasesForTest();
+  main_frame->View()->UnregisterFromLifecycleNotifications(observer);
+  DocumentSpeculationRules::From(document).FlushMojoMessageForTesting();
+  ASSERT_TRUE(ran_while_throttled);
+
+  // `UpdateStyleAndLayoutTree()` returned early because the subframe was
+  // throttled, so slot assignment remains dirty and candidate evaluation was
+  // deferred.
+  EXPECT_TRUE(document.IsSlotAssignmentDirty());
+  EXPECT_TRUE(document.NeedsLayoutTreeUpdate());
+  EXPECT_EQ(update_count, 1u);
+
+  // Unthrottling the subframe cleans style and flushes the deferred update so
+  // only `#keep` remains.
+  document.View()->UpdateRenderThrottlingStatus(
+      /*hidden_for_throttling=*/false, /*subtree_throttled=*/false,
+      /*display_locked=*/false);
+  main_frame->View()->UpdateAllLifecyclePhasesForTest();
+  DocumentSpeculationRules::From(document).FlushMojoMessageForTesting();
+
+  EXPECT_FALSE(document.NeedsLayoutTreeUpdate());
+  EXPECT_EQ(update_count, 2u);
+  EXPECT_THAT(speculation_host.candidates(),
+              HasURLs(KURL("https://example.com/keep")));
+
+  broker.SetBinderForTesting(mojom::blink::SpeculationHost::Name_, {});
+}
+
+// Verifies that `DisplayLockedRootsForceUpdateEnded()` does not walk a dirty
+// flat tree when a forced style update returns early due to render throttling.
+//
+// Scenario:
+//
+// - A subframe has a display-locked `#lock` element containing both a `#target`
+//   sibling and a `#host` shadow host whose slot assignment is made dirty.
+// - While the subframe is render-throttled, calling
+//   `UpdateStyleAndLayoutTreeForElement(#target)` constructs a
+//   `ScopedForcedUpdate` for `#lock`, returns early from
+//   `UpdateStyleAndLayoutTree()`, and invokes
+//   `DisplayLockedRootsForceUpdateEnded({#lock})` on scope destruction.
+// - `DisplayLockedRootsForceUpdateEnded()` must bail out while
+//   `NeedsLayoutTreeUpdate()` is true instead of traversing `#lock`'s flat-tree
+//   descendants and triggering `SlotAssignment::RecalcAssignment()`.
+TEST_F(DocumentRulesTest,
+       ForcedUpdateWhileRenderThrottledDoesNotWalkDirtyFlatTree) {
+  StubSpeculationHost speculation_host;
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize();
+  frame_test_helpers::LoadHTMLString(
+      web_view_helper.LocalMainFrame(),
+      "<html><body><div><iframe "
+      "src='about:blank'></iframe></div></body></html>",
+      KURL("https://example.com/"));
+
+  LocalFrame* main_frame = web_view_helper.LocalMainFrame()->GetFrame();
+  LocalFrame* child_frame =
+      To<WebLocalFrameImpl>(web_view_helper.LocalMainFrame()->FirstChild())
+          ->GetFrame();
+  ASSERT_TRUE(child_frame);
+  Document& document = *child_frame->GetDocument();
+  child_frame->GetSettings()->SetScriptEnabled(true);
+
+  auto& broker = child_frame->DomWindow()->GetBrowserInterfaceBroker();
+  broker.SetBinderForTesting(mojom::blink::SpeculationHost::Name_,
+                             BindRepeating(&StubSpeculationHost::BindUnsafe,
+                                           Unretained(&speculation_host)));
+  auto* event_loop = child_frame->DomWindow()->GetAgent()->event_loop();
+
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <div id="lock" style="content-visibility: hidden">
+      <div id="target"></div>
+      <div id="host"></div>
+    </div>
+  )HTML");
+  Element* target = document.getElementById(AtomicString("target"));
+  Element* host = document.getElementById(AtomicString("host"));
+  ShadowRoot& shadow_root =
+      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
+  shadow_root.SetInnerHTMLWithoutTrustedTypes(
+      R"HTML(<slot name="s"></slot>)HTML");
+  HTMLAnchorElement* link = AddAnchor(*host, "https://example.com/locked-link");
+  link->setAttribute(html_names::kSlotAttr, AtomicString("s"));
+
+  InsertSpeculationRules(document, R"({
+    "prefetch": [{
+      "source": "document",
+      "where": {"selector_matches": "#lock a"}
+    }]
+  })");
+  event_loop->PerformMicrotaskCheckpoint();
+  main_frame->View()->UpdateAllLifecyclePhasesForTest();
+  DocumentSpeculationRules::From(document).FlushMojoMessageForTesting();
+  EXPECT_THAT(speculation_host.candidates(), HasURLs());
+
+  // Dirty both `#target`'s style and `#host`'s slot assignment, then throttle
+  // `child_frame` and trigger a forced element style update on `#target` while
+  // throttling is active.
+  target->setAttribute(html_names::kClassAttr, AtomicString("dirty"));
+  shadow_root.firstChild()->remove();
+  ASSERT_TRUE(document.IsSlotAssignmentDirty());
+
+  document.View()->UpdateRenderThrottlingStatus(
+      /*hidden_for_throttling=*/false, /*subtree_throttled=*/false,
+      /*display_locked=*/true);
+  bool ran_while_throttled = false;
+  auto* observer = MakeGarbageCollected<PostLayoutCallback>(
+      base::BindLambdaForTesting([&]() {
+        ASSERT_TRUE(document.View()->ShouldThrottleRendering());
+        document.UpdateStyleAndLayoutTreeForElement(
+            target, DocumentUpdateReason::kComputedStyle);
+        ran_while_throttled = true;
+      }));
+  main_frame->View()->RegisterForLifecycleNotifications(observer);
+  main_frame->View()->UpdateAllLifecyclePhasesForTest();
+  main_frame->View()->UnregisterFromLifecycleNotifications(observer);
+  ASSERT_TRUE(ran_while_throttled);
+
+  // `DisplayLockedRootsForceUpdateEnded()` must not have traversed `#lock` or
+  // recalculated `#host`'s slot assignment while the tree remained dirty.
+  EXPECT_TRUE(document.IsSlotAssignmentDirty());
+  EXPECT_TRUE(document.NeedsLayoutTreeUpdate());
+
+  document.View()->UpdateRenderThrottlingStatus(
+      /*hidden_for_throttling=*/false, /*subtree_throttled=*/false,
+      /*display_locked=*/false);
+  main_frame->View()->UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(document.IsSlotAssignmentDirty());
+  EXPECT_FALSE(document.NeedsLayoutTreeUpdate());
+
+  broker.SetBinderForTesting(mojom::blink::SpeculationHost::Name_, {});
 }
 
 }  // namespace

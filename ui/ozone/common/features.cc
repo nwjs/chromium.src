@@ -14,6 +14,10 @@ BASE_FEATURE(kWaylandOverlayDelegation, base::FEATURE_DISABLED_BY_DEFAULT);
 // enabled.
 BASE_FEATURE(kWaylandFractionalScaleV1, base::FEATURE_ENABLED_BY_DEFAULT);
 
+// Reports PlatformWindowOcclusionState changes for Wayland toplevel windows
+// based on xdg_toplevel::suspended and unanswered wl_surface.frame callbacks.
+BASE_FEATURE(kWaylandWindowOcclusion, base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Controls whether support for the xdg-toplevel-drag protocol should be
 // enabled. On Lacros it will then be used even if the Exo-only extended-drag
 // protocol is supported.
@@ -50,12 +54,25 @@ BASE_FEATURE(kWaylandUnscaledTouchpadScrolling,
 const base::FeatureParam<double> kWaylandUnscaledTouchpadScrollingNewFactor{
     &kWaylandUnscaledTouchpadScrolling, "scroll_scaling_factor", 2.5};
 
+// Kill switch for composing c with cedilla from Dead<acute> + c on Wayland
+// when GTK would do so (pt_BR locales or the "cedilla" input method).
+BASE_FEATURE(kWaylandCedillaCompose, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Controls whether Ozone/Wayland composes dead-key and Multi_key sequences via
+// libxkbcommon (honouring ~/.XCompose, $XCOMPOSEFILE, and locale Compose
+// tables) instead of the static CharacterComposer sequence table.
+BASE_FEATURE(kWaylandXkbCompose, base::FEATURE_ENABLED_BY_DEFAULT);
+
 bool IsWaylandOverlayDelegationEnabled() {
   return base::FeatureList::IsEnabled(kWaylandOverlayDelegation);
 }
 
 bool IsWaylandFractionalScaleV1Enabled() {
   return base::FeatureList::IsEnabled(kWaylandFractionalScaleV1);
+}
+
+bool IsWaylandWindowOcclusionEnabled() {
+  return base::FeatureList::IsEnabled(kWaylandWindowOcclusion);
 }
 
 bool IsWaylandXdgToplevelDragEnabled() {
@@ -84,6 +101,10 @@ bool IsWaylandUnscaledTouchpadScrollingEnabled() {
 
 double GetWaylandUnscaledTouchpadScrollingNewFactor() {
   return kWaylandUnscaledTouchpadScrollingNewFactor.Get();
+}
+
+bool IsWaylandXkbComposeEnabled() {
+  return base::FeatureList::IsEnabled(kWaylandXkbCompose);
 }
 
 }  // namespace ui

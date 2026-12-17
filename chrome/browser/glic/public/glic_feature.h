@@ -10,6 +10,11 @@ namespace glic {
 // A Glic feature whose availability depends on the profile's Glic provider
 // (consumer Gemini or Gemini Enterprise). See
 // `GlicProviderSpec::SupportsFeature()`.
+//
+// When adding a value whose availability is gated by a feature flag, declare
+// the flag and its parameters in `provider_features.h` rather than in a
+// separate features file, so that any call site that requires a feature check
+// goes through `GlicProviderSpec`.
 enum class GlicFeature {
   // Gemini Live.
   kLive,
@@ -59,8 +64,18 @@ enum class GlicFeature {
   // Personal Context eligibility (Ambient Autofill, @memory and their notices).
   // Read by `PersonalContextEligibilityServiceFactory`.
   kPersonalContext,
+  // The context menu item shown for text selections.
+  kTextSelectionContextMenu,
+  // Chrome's modal Google Drive file picker (`chrome://drive-picker-host`).
+  kDrivePicker,
+  // The Smart Suggestions context menu item ("Ask about ..."), which opens the
+  // selection overlay with server-provided suggestions.
+  kSmartSuggestionContextMenu,
+  // Linking to consumer Gemini Apps Activity
+  // (myactivity.google.com/product/gemini).
+  kGeminiAppsActivity,
 
-  kMaxValue = kPersonalContext,
+  kMaxValue = kGeminiAppsActivity,
 };
 
 }  // namespace glic

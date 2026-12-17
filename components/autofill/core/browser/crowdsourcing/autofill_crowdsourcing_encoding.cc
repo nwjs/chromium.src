@@ -41,6 +41,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/types/expected.h"
 #include "base/types/optional_ref.h"
+#include "build/build_config.h"
 #include "build/buildflag.h"
 #include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/autofill_format_string.h"
@@ -540,6 +541,11 @@ void EncodeFormFieldsForUpload(
       added_field->set_initial_value_changed(field->initial_value() !=
                                              field->value());
     }
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+    added_field->mutable_traits()->set_triggers_javascript_autofill(
+        field->did_trigger_javascript_autofill());
+#endif
 
     if (field_options) {
       for (const auto& [type, string] : field_options->format_strings) {
@@ -1094,7 +1100,7 @@ std::vector<AutofillUploadContents> EncodeUploadRequest(
   // Build AutofillUploadContents for the renderer forms that have been
   // flattened into `this` (see the function's documentation for details).
   std::erase_if(upload_fields, [&form](const AutofillField* field) {
-    // Autofill on iOS and the Password Manager in general have a null
+    // Only Password Manager forms can have a null
     // FormFieldData::host_form_signature.
     return !field->host_form_signature() ||
            field->host_form_signature() == form.form_signature();
@@ -1102,6 +1108,12 @@ std::vector<AutofillUploadContents> EncodeUploadRequest(
   // Partition `upload_fields` with respect to the forms' renderer id.
   std::ranges::stable_sort(upload_fields, /*comp=*/{},
                            &FormFieldData::renderer_form_id);
+
+  const bool upload_per_iframe_signatures = base::FeatureList::IsEnabled(
+      features::kAutofillUploadPerIframeStructuralSignatures);
+  if (upload_per_iframe_signatures) {
+    uploads[0].set_is_subform(false);
+  }
 
   for (auto subform_begin = upload_fields.begin();
        subform_begin != upload_fields.end();) {
@@ -1112,6 +1124,9 @@ std::vector<AutofillUploadContents> EncodeUploadRequest(
         (*subform_begin)->host_form_signature().value());
     upload_content.set_autofill_used(false);
     upload_content.set_data_present(data_present);
+    if (upload_per_iframe_signatures) {
+      upload_content.set_is_subform(true);
+    }
 
     auto subform_end =
         std::find_if(subform_begin, upload_fields.end(),
@@ -1172,8 +1187,7 @@ ServerPredictions::ServerPredictions(
     std::map<std::pair<FormSignature, FieldSignature>,
              std::deque<FieldSuggestion>>& field_signature_map,
     const FormData& form)
-    : version_(form.version()),
-      may_run_autofill_ai_model_(may_run_autofill_ai_model) {
+    : may_run_autofill_ai_model_(may_run_autofill_ai_model) {
   predictions_ =
       base::MakeFlatMap<FieldGlobalId, std::optional<FieldSuggestion>>(
           form.fields(), {}, [&](const FormFieldData& field) {
@@ -1195,10 +1209,6 @@ ServerPredictions& ServerPredictions::operator=(ServerPredictions&&) = default;
 ServerPredictions::~ServerPredictions() = default;
 
 void ServerPredictions::ApplyTo(FormStructure& form) const {
-  if (version_ < form.last_successfully_queried_version()) {
-    return;
-  }
-  form.set_last_successfully_queried_version(version_);
   form.set_may_run_autofill_ai_model(may_run_autofill_ai_model_);
 
   // Fields can share the same field signature. This map records for each

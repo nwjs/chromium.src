@@ -105,6 +105,14 @@ source_set("acl_util") {
   deps = [ "//base" ]
 }
 
+source_set("file_security_util") {
+  sources = [
+    "file_security_util.cc",
+    "file_security_util.h",
+  ]
+  public_deps = [ "//base" ]
+}
+
 component("rdp_window") {
   sources = [
     "com_imported_mstscax.h",
@@ -156,6 +164,8 @@ source_set("win") {
     "host_window_win_util.h",
     "input_extra_info.cc",
     "input_extra_info.h",
+    "io_completion_port_drainer.cc",
+    "io_completion_port_drainer.h",
     "launch_process_with_token.cc",
     "launch_process_with_token.h",
     "mouse_cursor_monitor_win.cc",
@@ -233,6 +243,7 @@ source_set("win") {
   libs = [
     "shcore.lib",
     "userenv.lib",
+    "wtsapi32.lib",
   ]
 }
 
@@ -247,9 +258,11 @@ source_set("unit_tests") {
     "event_trace_data.cc",
     "event_trace_data.h",
     "event_trace_data_unittest.cc",
+    "file_security_util_unittest.cc",
     "hang_watchdog_unittest.cc",
     "host_window_win_util_unittest.cc",
     "input_extra_info_unittest.cc",
+    "io_completion_port_drainer_unittest.cc",
     "launch_process_with_token_unittest.cc",
     "mouse_cursor_monitor_win_unittest.cc",
     "rdp_client_unittest.cc",
@@ -260,6 +273,7 @@ source_set("unit_tests") {
 
   deps = [
     ":chromoting_module",
+    ":file_security_util",
     ":win",
     "//base/test:test_support",
     "//ipc",

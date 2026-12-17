@@ -88,6 +88,8 @@ chromium-metrics-reviews@google.com.
   <variant name="ExitFullscreen" summary="Exit Fullscreen"/>
   <variant name="FileUpload" summary="File Upload"/>
   <variant name="FindAndHighlight" summary="Find And Highlight"/>
+  <variant name="GetPointer" summary="Get Pointer"/>
+  <variant name="GetScreenshot" summary="Get Screenshot"/>
   <variant name="HistoryBack" summary="History Back"/>
   <variant name="HistoryForward" summary="History Forward"/>
   <variant name="LoadAndExtractContent" summary="Load And Extract Content"/>
@@ -125,6 +127,7 @@ chromium-metrics-reviews@google.com.
   <variant name="StartTask" summary="StartTask UiEvent"/>
   <variant name="StoppedActingOnTab" summary="StoppedActingOnTab UiEvent"/>
   <variant name="StopTask" summary="StopTask UiEvent"/>
+  <variant name="TaskActRequested" summary="TaskActRequested UiEvent"/>
   <variant name="TaskStateChanged" summary="TaskStateChanged UiEvent"/>
   <variant name="TaskStepProgressUpdated"
       summary="TaskStepProgressUpdated UiEvent"/>
@@ -322,6 +325,24 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Actor.ExecutionEngine.Action.ResultCode.AfterSkippedWait"
+    enum="ActionResultCode" expires_after="2027-05-01">
+  <owner>ndestin@google.com</owner>
+  <owner>weiguo@google.com</owner>
+  <owner>yuhengh@google.com</owner>
+  <owner>chrome-synapse-team@google.com</owner>
+  <summary>
+    Reports the ActionResultCode of each action in ExecutionEngine that started
+    while a preceding bundled action's full page-stabilization wait was still
+    deferred. Only recorded when ActorStabilizeOncePerBundle is enabled. Unlike
+    Actor.ExecutionEngine.Action.ResultCode (which records once per Act()
+    sequence in CompleteActions()), this histogram records once per eligible
+    action when it completes or fails, so the two counts cannot be directly
+    divided as a subset. Includes failures before tool invocation as well as
+    cancellation and pause codes (for example kTaskPaused).
+  </summary>
+</histogram>
+
 <histogram name="Actor.ForegroundService.Duration" units="ms"
     expires_after="2027-03-31">
   <owner>bbetini@google.com</owner>
@@ -412,7 +433,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.Login.Federated.HangingFedCmRequestExists"
-    enum="Boolean" expires_after="2027-02-25">
+    enum="Boolean" expires_after="2027-05-23">
   <owner>ioanap@google.com</owner>
   <owner>otara@google.com</owner>
   <owner>web-identity-eng@google.com</owner>
@@ -423,7 +444,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.Login.Federated.LoginResult"
-    enum="ActorLoginFederatedLoginResult" expires_after="2027-02-25">
+    enum="ActorLoginFederatedLoginResult" expires_after="2027-05-23">
   <owner>ioanap@google.com</owner>
   <owner>otara@google.com</owner>
   <owner>web-identity-eng@google.com</owner>
@@ -530,17 +551,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Actor.NavigationGating.DarkLaunchConfirmationRequestLatency"
-    units="ms" expires_after="2027-05-02">
-  <owner>masnoble@google.com</owner>
-  <owner>dylancutler@google.com</owner>
-  <summary>
-    Records the latency of the dark launch navigation confirmation request.
-    Recorded when the browser receives the response from the confirmation
-    request in dark launch mode.
-  </summary>
-</histogram>
-
 <histogram name="Actor.NavigationGating.GatingDecision2" enum="GatingDecision"
     expires_after="2027-05-02">
   <owner>tquintanilla@google.com</owner>
@@ -564,7 +574,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.NavigationGating.Same{Scope}{Origin}"
-    enum="BooleanMatched" expires_after="2027-03-07">
+    enum="BooleanMatched" expires_after="2027-05-09">
   <owner>dylancutler@google.com</owner>
   <owner>johannhof@google.com</owner>
   <owner>cfredric@chromium.org</owner>
@@ -723,7 +733,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.OriginGating.SubframeDryRun.BlockReason"
-    enum="ActorMayActOnUrlBlockReason" expires_after="2027-03-24">
+    enum="ActorMayActOnUrlBlockReason" expires_after="2027-05-23">
   <owner>masnoble@google.com</owner>
   <owner>cfredric@chromium.org</owner>
   <summary>
@@ -738,7 +748,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.OriginGating.SubframeDryRun.Outcome"
-    enum="ActorSubframeGatingDryRunOutcome" expires_after="2027-03-24">
+    enum="ActorSubframeGatingDryRunOutcome" expires_after="2027-05-23">
   <owner>masnoble@google.com</owner>
   <owner>cfredric@chromium.org</owner>
   <summary>
@@ -752,7 +762,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.OriginGating.TargetFrameType"
-    enum="ActorPageActionTargetFrameType" expires_after="2027-03-24">
+    enum="ActorPageActionTargetFrameType" expires_after="2027-05-23">
   <owner>masnoble@google.com</owner>
   <owner>cfredric@chromium.org</owner>
   <summary>
@@ -764,7 +774,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Actor.PageContext.APC.Comparison.{Source}.IsIdenticalToPreviousFetch"
-    enum="Boolean" expires_after="2027-03-07">
+    enum="Boolean" expires_after="2027-05-09">
   <owner>linnan@google.com</owner>
   <owner>shivanisha@google.com</owner>
   <owner>chrome-synapse-team@google.com</owner>
@@ -794,7 +804,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.PageContext.APC.Status"
-    enum="AIPageContentExtractionStatus" expires_after="2027-03-14">
+    enum="AIPageContentExtractionStatus" expires_after="2027-05-23">
   <owner>linnan@google.com</owner>
   <owner>chrome-synapse-team@google.com</owner>
   <summary>
@@ -804,7 +814,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.PageContext.ObservationOutcome"
-    enum="ActorObservationOutcome" expires_after="2027-03-14">
+    enum="ActorObservationOutcome" expires_after="2027-05-23">
   <owner>bokan@google.com</owner>
   <owner>chrome-synapse-team@google.com</owner>
   <summary>
@@ -822,7 +832,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.PageContext.Screenshot.Status"
-    enum="ScreenshotCaptureStatus" expires_after="2027-03-14">
+    enum="ScreenshotCaptureStatus" expires_after="2027-05-23">
   <owner>linnan@google.com</owner>
   <owner>chrome-synapse-team@google.com</owner>
   <summary>
@@ -839,7 +849,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.PageContext.TabObservationResult"
-    enum="ActorTabObservationResult" expires_after="2027-03-14">
+    enum="ActorTabObservationResult" expires_after="2027-05-23">
   <owner>bokan@google.com</owner>
   <owner>chrome-synapse-team@google.com</owner>
   <summary>
@@ -1041,7 +1051,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.SafetyListParseResult.NavigationAllowed"
-    enum="SafetyListParseResult" expires_after="2027-03-07">
+    enum="SafetyListParseResult" expires_after="2027-05-09">
   <owner>tquintanilla@google.com</owner>
   <owner>dylancutler@google.com</owner>
   <summary>
@@ -1052,7 +1062,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.SafetyListParseResult.NavigationBlocked"
-    enum="SafetyListParseResult" expires_after="2027-03-07">
+    enum="SafetyListParseResult" expires_after="2027-05-09">
   <owner>tquintanilla@google.com</owner>
   <owner>dylancutler@google.com</owner>
   <summary>
@@ -1113,17 +1123,18 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.Task.CreateFailedReason"
-    enum="ActorTaskCreateFailedReason" expires_after="2027-03-07">
+    enum="ActorTaskCreateFailedReason" expires_after="2027-05-09">
   <owner>rosiey@google.com</owner>
   <owner>sauski@google.com</owner>
   <summary>
     Tracks the reason why the Browser Agent might be blocked from performing an
     actuation on a web page. This is recorded every time a new task is initiated
     via GlicActorTaskManager::CreateTask. The logged value comes from the
-    GlicActorPolicyChecker::CannotActReason enum, detailing the specific policy
-    or capability issue (e.g., kDisabledByPolicy, kAccountCapabilityIneligible).
-    Note that if a domain is exempted from a block via a URL allowlist, the
-    actuation succeeds and logs kNone.
+    GlicActorPolicyChecker::CannotActReason enum, detailing the specific policy,
+    capability or provider issue (e.g., kDisabledByPolicy,
+    kAccountCapabilityIneligible, kProviderUnsupported). Note that if a domain
+    is exempted from a block via a URL allowlist, the actuation succeeds and
+    logs kNone.
   </summary>
 </histogram>
 
@@ -1354,7 +1365,9 @@ chromium-metrics-reviews@google.com.
   <owner>chrome-synapse-team@google.com</owner>
   <summary>
     The duration of how long a given tool took to stabilize after execution when
-    it was successful.
+    it was successful. When ActorStabilizeOncePerBundle is enabled, page actions
+    that defer their stabilization wait to a later action in the same bundle are
+    not recorded here. The action that runs the bundle's shared wait records it.
   </summary>
   <token key="ToolRequest" variants="ToolRequest"/>
 </histogram>

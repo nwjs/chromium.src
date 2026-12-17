@@ -12,10 +12,12 @@
 #include <string>
 #include <vector>
 
+#include "base/containers/flat_set.h"
 #include "base/containers/span.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/raw_span.h"
+#include "components/pdf/renderer/pdf_accessibility_table_detector.h"
 #include "pdf/accessibility_structs.h"
 #include "services/screen_ai/buildflags/buildflags.h"
 #include "ui/accessibility/ax_enums.mojom-forward.h"
@@ -43,6 +45,10 @@ struct OrderedMarkerType {
   enum class CounterStyle {
     // "1", "2", "3", ...
     kDecimal,
+    // ASCII "a", "b", "c", ...
+    kLowerAlpha,
+    // ASCII "i", "ii", "iii", ...
+    kLowerRoman,
   };
 
   friend bool operator==(const OrderedMarkerType&,
@@ -58,7 +64,8 @@ struct OrderedMarkerType {
 
 // An ordered list marker.
 struct OrderedMarker {
-  // The marker's position in its list, not its text, e.g. 2 for "2.".
+  // The marker's position in its list, not its text, e.g. 2 for "2.", "b)" or
+  // "ii.".
   int value = 0;
   OrderedMarkerType type;
 };
@@ -106,6 +113,16 @@ struct ListLevel {
 //    spacing, and spatial relationships.
 //
 
+// Tables to add to a page, and which text runs they contain.
+struct PageTables {
+  // Tables that share no text runs, in increasing `anchor_text_run_index`
+  // order.
+  std::vector<HeuristicTable> tables;
+
+  // Indices of the text runs in `tables`.
+  base::flat_set<size_t> table_text_run_indices;
+};
+
 // Bundles raw page layout data (text runs, characters, start indices) used by
 // the heuristic tree builder.
 struct PageLayoutData {
@@ -117,6 +134,10 @@ struct PageLayoutData {
 
   // The starting character index for each text run on the page.
   base::raw_span<const uint32_t> text_run_start_indices;
+
+  // Indices of the text runs in detected tables. See
+  // `PageTables::table_text_run_indices`.
+  raw_ref<const base::flat_set<size_t>> table_text_run_indices;
 };
 
 // Bundles a text run with its characters and the runs just before and after
@@ -126,11 +147,11 @@ struct TextRunContext {
   const raw_ref<const chrome_pdf::AccessibilityTextRunInfo> run;
 
   // The immediately preceding text run on the page, or nullptr if `run` is the
-  // first run.
+  // first run or only one of the two runs belongs to a table.
   raw_ptr<const chrome_pdf::AccessibilityTextRunInfo> previous_run = nullptr;
 
   // The immediately following text run on the page, or nullptr if `run` is the
-  // last run.
+  // last run or only one of the two runs belongs to a table.
   raw_ptr<const chrome_pdf::AccessibilityTextRunInfo> next_run = nullptr;
 
   // The characters belonging to `run`.
@@ -288,12 +309,37 @@ class PdfAccessibilityTreeBuilderHeuristic {
                            LineHelper* line_helper,
                            size_t* text_run_index);
 
-  void AddLinkToParaNode(const chrome_pdf::AccessibilityLinkInfo& link,
+  // Like `AddTextToObjectNode()`, but `*text_run_index` is the first run not
+  // added yet, so it only moves forward. Returns false if no new runs were
+  // added.
+  //
+  // TODO(crbug.com/467180032): Rename to `AddTextToObjectNode()` and remove the
+  // old one when `kPdfAccessibilityHeuristicEnhancements` is removed.
+  bool AddTextToObjectNodeWithEnhancements(
+      size_t object_text_run_index,
+      uint32_t object_text_run_count,
+      ui::AXNodeData* object_node,
+      ui::AXNodeData* para_node,
+      ui::AXNodeData** previous_on_line_node,
+      LineHelper* line_helper,
+      size_t* text_run_index);
+
+  // Adds `link` to `para_node`. Returns false if the link has no text, or if
+  // `kPdfAccessibilityHeuristicEnhancements` is enabled and all of its runs
+  // were already added.
+  //
+  // When `kPdfAccessibilityHeuristicEnhancements` is enabled, `*text_run_index`
+  // is the first run not added yet, so it only moves forward. Otherwise, it's
+  // the current run, and moves backward for a link with no text, so the caller
+  // revisits it.
+  bool AddLinkToParaNode(const chrome_pdf::AccessibilityLinkInfo& link,
                          ui::AXNodeData* para_node,
                          ui::AXNodeData** previous_on_line_node,
                          LineHelper* line_helper,
                          size_t* text_run_index);
 
+  // Adds `image` to `para_node`. Only moves `*text_run_index` backward when
+  // `kPdfAccessibilityHeuristicEnhancements` is disabled.
   void AddImageToParaNode(const chrome_pdf::AccessibilityImageInfo& image,
                           ui::AXNodeData* para_node,
                           size_t* text_run_index);
@@ -314,7 +360,20 @@ class PdfAccessibilityTreeBuilderHeuristic {
 #endif
   );
 
+  // Builds a `kTable` node for `table`, with a `kRow` for each row and a
+  // `kCell` for each cell, including empty ones. Each cell holds the text
+  // nodes for its text runs. Returns the table node; the caller adds it to the
+  // page.
+  ui::AXNodeData* BuildTableNode(const HeuristicTable& table);
+
   raw_ref<PdfAccessibilityTreeBuilder> builder_;
+
+  // Filtered graphics from `builder_`.
+  const std::vector<chrome_pdf::AccessibilityFormGraphicInfo>
+      filtered_graphics_;
+
+  // The page's tables. Backs `page_layout_.table_text_run_indices`.
+  const PageTables page_tables_;
 
   // The page's text runs and characters from `builder_`.
   const PageLayoutData page_layout_;

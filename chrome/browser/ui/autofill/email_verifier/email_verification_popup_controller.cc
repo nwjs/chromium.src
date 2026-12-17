@@ -7,7 +7,6 @@
 #include <utility>
 
 #include "base/functional/bind.h"
-#include "base/metrics/histogram_functions.h"
 #include "chrome/browser/ui/autofill/email_verifier/email_verification_popup_view.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/views/widget/widget.h"
@@ -18,10 +17,6 @@ namespace {
 
 using EmailVerificationPermissionUiStatus =
     AutofillClient::EmailVerificationPermissionUiStatus;
-
-void LogPermissionUiStatus(EmailVerificationPermissionUiStatus status) {
-  base::UmaHistogramEnumeration("Blink.Evp.PermissionUi.Status", status);
-}
 
 EmailVerificationPermissionUiStatus MapReasonToStatus(
     SuggestionHidingReason reason) {
@@ -39,7 +34,9 @@ EmailVerificationPermissionUiStatus MapReasonToStatus(
     case SuggestionHidingReason::kOverlappingWithPasswordGenerationPopup:
     case SuggestionHidingReason::kOverlappingWithTouchToFillSurface:
     case SuggestionHidingReason::kOverlappingWithAutofillContextMenu:
+    case SuggestionHidingReason::kOverlappingWithHtmlFormPopup:
     case SuggestionHidingReason::kContextMenuOpened:
+    case SuggestionHidingReason::kHtmlFormPopupOpened:
       return EmailVerificationPermissionUiStatus::kOverlappingPrompt;
     case SuggestionHidingReason::kAcceptSuggestion:
     case SuggestionHidingReason::kAttachInterstitialPage:
@@ -74,19 +71,18 @@ EmailVerificationPopupController::~EmailVerificationPopupController() {
 void EmailVerificationPopupController::Show(
     const gfx::RectF& element_bounds,
     const url::Origin& issuer_origin,
+    const gfx::Image& issuer_logo,
     const std::u16string& email,
     base::OnceCallback<
         void(AutofillClient::EmailVerificationPermissionUiStatus)> callback,
-    base::OnceClosure on_dismissed) {
+    base::OnceClosure on_dismissed,
+    base::RepeatingClosure on_settings_link_clicked) {
   if (!web_contents()) {
-    LogPermissionUiStatus(EmailVerificationPermissionUiStatus::kOther);
     std::move(callback).Run(EmailVerificationPermissionUiStatus::kOther);
     return;
   }
 
   if (is_loading_) {
-    LogPermissionUiStatus(
-        EmailVerificationPermissionUiStatus::kOverlappingPrompt);
     std::move(callback).Run(
         EmailVerificationPermissionUiStatus::kOverlappingPrompt);
     return;
@@ -101,6 +97,7 @@ void EmailVerificationPopupController::Show(
   element_bounds_ = element_bounds;
   callback_ = std::move(callback);
   on_dismissed_ = std::move(on_dismissed);
+  on_settings_link_clicked_ = std::move(on_settings_link_clicked);
 
   auto on_view_decision = base::BindOnce(
       [](base::WeakPtr<EmailVerificationPopupController> self, bool confirmed) {
@@ -115,17 +112,20 @@ void EmailVerificationPopupController::Show(
       },
       GetWeakPtr());
 
+  base::RepeatingClosure on_view_settings_link = base::BindRepeating(
+      &EmailVerificationPopupController::OnSettingsLinkClicked, GetWeakPtr());
+
   views::Widget* parent_widget =
       views::Widget::GetTopLevelWidgetForNativeView(container_view());
 
   base::WeakPtr<EmailVerificationPopupView> view =
       view_factory_for_testing_
-          ? view_factory_for_testing_.Run(GetWeakPtr(), parent_widget,
-                                          issuer_origin, email,
-                                          std::move(on_view_decision))
-          : EmailVerificationPopupView::Show(GetWeakPtr(), parent_widget,
-                                             issuer_origin, email,
-                                             std::move(on_view_decision));
+          ? view_factory_for_testing_.Run(
+                GetWeakPtr(), parent_widget, issuer_origin, issuer_logo, email,
+                std::move(on_view_decision), std::move(on_view_settings_link))
+          : EmailVerificationPopupView::Show(
+                GetWeakPtr(), parent_widget, issuer_origin, issuer_logo, email,
+                std::move(on_view_decision), std::move(on_view_settings_link));
   if (!view || !callback_) {
     if (view) {
       view->Hide();
@@ -184,12 +184,14 @@ void EmailVerificationPopupController::Hide(SuggestionHidingReason reason) {
       case SuggestionHidingReason::kFieldValueChanged:
       case SuggestionHidingReason::kFocusChanged:
       case SuggestionHidingReason::kHiddenByCaller:
+      case SuggestionHidingReason::kHtmlFormPopupOpened:
       case SuggestionHidingReason::kInsufficientSpace:
       case SuggestionHidingReason::kMouseLocked:
       case SuggestionHidingReason::kNoFrameHasFocus:
       case SuggestionHidingReason::kNoSuggestions:
       case SuggestionHidingReason::kOverlappingWithAnotherPrompt:
       case SuggestionHidingReason::kOverlappingWithAutofillContextMenu:
+      case SuggestionHidingReason::kOverlappingWithHtmlFormPopup:
       case SuggestionHidingReason::kOverlappingWithPasswordGenerationPopup:
       case SuggestionHidingReason::kOverlappingWithPictureInPictureWindow:
       case SuggestionHidingReason::kOverlappingWithTouchToFillSurface:
@@ -206,6 +208,10 @@ void EmailVerificationPopupController::Hide(SuggestionHidingReason reason) {
 
 void EmailVerificationPopupController::Dismiss() {
   HideImpl(EmailVerificationPermissionUiStatus::kOther);
+}
+
+bool EmailVerificationPopupController::HasFocus() const {
+  return view_ && view_->IsActive();
 }
 
 void EmailVerificationPopupController::ViewDestroyed() {
@@ -251,6 +257,7 @@ void EmailVerificationPopupController::HideImpl(
   base::OnceCallback<void(AutofillClient::EmailVerificationPermissionUiStatus)>
       callback = std::move(callback_);
   base::OnceClosure on_dismissed = std::move(on_dismissed_);
+  on_settings_link_clicked_.Reset();
   popup_hide_helper_.reset();
   weak_ptr_factory_.InvalidateWeakPtrs();
   if (base::WeakPtr<EmailVerificationPopupView> view =
@@ -259,7 +266,6 @@ void EmailVerificationPopupController::HideImpl(
   }
 
   if (callback) {
-    LogPermissionUiStatus(status);
     std::move(callback).Run(status);
   }
 
@@ -290,13 +296,19 @@ void EmailVerificationPopupController::OnConfirm() {
   // so it can initiate background token retrieval and track the loading
   // duration in parallel with the loading animation.
   if (callback_) {
-    LogPermissionUiStatus(EmailVerificationPermissionUiStatus::kAllowed);
     std::move(callback_).Run(EmailVerificationPermissionUiStatus::kAllowed);
   }
 }
 
 void EmailVerificationPopupController::OnCancel() {
   HideImpl(EmailVerificationPermissionUiStatus::kDeclined);
+}
+
+void EmailVerificationPopupController::OnSettingsLinkClicked() {
+  CHECK(on_settings_link_clicked_);
+  // TODO(crbug.com/590890540): Preserve the prompt across opening Settings and
+  // record settings-link click metrics.
+  on_settings_link_clicked_.Run();
 }
 
 }  // namespace autofill

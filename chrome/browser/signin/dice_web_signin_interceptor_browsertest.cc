@@ -24,11 +24,16 @@
 #include "chrome/browser/enterprise/signin/profile_management_disclaimer_service.h"
 #include "chrome/browser/enterprise/signin/profile_management_disclaimer_service_factory.h"
 #include "chrome/browser/enterprise/util/managed_browser_utils.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
+#include "chrome/browser/prefs/incognito_mode_prefs.h"
+#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_init_params.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
+#include "chrome/browser/profiles/profile_test_util.h"
 #include "chrome/browser/profiles/profile_window.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/signin/account_preview_data_service_factory.h"
@@ -46,6 +51,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/hats/hats_service_factory.h"
 #include "chrome/browser/ui/hats/mock_hats_service.h"
 #include "chrome/browser/ui/hats/survey_config.h"
@@ -67,6 +73,7 @@
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/metrics/profile_metrics_service.h"
 #include "components/password_manager/core/browser/features/password_manager_features_util.h"
+#include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/search_engines/search_engine_choice/search_engine_choice_service.h"
 #include "components/search_engines/search_engine_choice/search_engine_choice_utils.h"
@@ -82,6 +89,7 @@
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/account_capabilities_test_mutator.h"
 #include "components/signin/public/identity_manager/account_info.h"
+#include "components/signin/public/identity_manager/accounts_in_cookie_jar_info.h"
 #include "components/signin/public/identity_manager/accounts_mutator.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
@@ -304,9 +312,28 @@ class DiceWebSigninInterceptorBrowserTest : public SigninBrowserTestBase {
     return test_account_preview_data_services_[profile];
   }
 
+  void ForgetProfileForTesting(Profile* profile) {
+    interceptor_delegates_.erase(profile);
+    test_account_preview_data_services_.erase(profile);
+  }
+
+  // Installs a `TestURLLoaderFactory` interceptor that replies instantly to
+  // Gaia endpoints (including an empty account list for `/ListAccounts`) so
+  // injecting accounts into a newly created profile does not time out.
+  //
+  // Callers without a primary account must add accounts and populate Gaia
+  // cookies before calling this: in cookie-based consistency mode
+  // `AccountReconcilor` revokes refresh tokens missing from `/ListAccounts`,
+  // and this interceptor overrides `/ListAccounts` for all subsequent requests
+  // (including later `SetCookieAccounts()` calls).
   void SetupGaiaResponses() {
-    // Instantly return from Gaia calls, to avoid timing out when injecting the
-    // account in the new profile.
+    ASSERT_TRUE(
+        identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSignin) ||
+        (!identity_manager()->GetAccountsWithRefreshTokens().empty() &&
+         identity_manager()->GetCachedAccountsInCookieJar().AreAccountsFresh()))
+        << "Add accounts and set Gaia cookies before calling "
+           "SetupGaiaResponses() when there is no primary account.";
+
     network::TestURLLoaderFactory* loader_factory = test_url_loader_factory();
     loader_factory->SetInterceptor(base::BindLambdaForTesting(
         [loader_factory](const network::ResourceRequest& request) {
@@ -325,8 +352,10 @@ class DiceWebSigninInterceptorBrowserTest : public SigninBrowserTestBase {
 
   AccountInfo MakeAccountInfoAvailableAndUpdate(
       std::string_view email,
-      const std::string& hosted_domain) {
-    AccountInfo account_info = identity_test_env()->MakeAccountAvailable(email);
+      const std::string& hosted_domain,
+      signin::SimpleAccountAvailabilityOptions options = {}) {
+    AccountInfo account_info =
+        identity_test_env()->MakeAccountAvailable(email, options);
     // Fill the account info, in particular for the hosted_domain field.
     account_info = AccountInfo::Builder(account_info)
                        .SetFullName("fullname")
@@ -704,9 +733,6 @@ class DiceWebSigninInterceptorGaiaBrowserTest
 
   net::EmbeddedTestServer* gaia_server() { return &https_server_; }
 
-  // TODO(crbug.com/390905260): Add browser test coverage for new profile
-  // creation when intercepting a Gaia URL.
-
  protected:
   // Performs a DICE profile switch interception for a tab opened at
   // `intercepted_url` and verifies that the moved tab in the target browser
@@ -714,6 +740,8 @@ class DiceWebSigninInterceptorGaiaBrowserTest
   void SwitchToExistingProfileAndVerifyMovedTabUrl(
       const GURL& intercepted_url,
       const GURL& expected_url,
+      DiceInterceptedSessionStartupHelper::DestinationUrlResolution
+          expected_resolution,
       base::HistogramTester& histogram_tester) {
     AccountInfo account_info = MakeAccountInfoAvailableAndUpdate(
         "alice@example.com", /*hosted_domain=*/std::string());
@@ -781,11 +809,63 @@ class DiceWebSigninInterceptorGaiaBrowserTest
     CheckHistograms(
         histogram_tester,
         SigninInterceptionHeuristicOutcome::kInterceptProfileSwitch);
+    histogram_tester.ExpectUniqueSample(
+        kSigninInterceptDestinationUrlResolution, expected_resolution, 1);
 
     EXPECT_EQ(other_browser->GetTabStripModel()
                   ->GetActiveWebContents()
                   ->GetVisibleURL(),
               expected_url);
+  }
+
+  // Performs a DICE multi-user new-profile interception for a tab opened at
+  // `intercepted_url` and verifies that the moved tab in the new browser
+  // navigates to `expected_url`.
+  void CreateNewProfileAndVerifyMovedTabUrl(
+      const GURL& intercepted_url,
+      const GURL& expected_url,
+      DiceInterceptedSessionStartupHelper::DestinationUrlResolution
+          expected_resolution,
+      base::HistogramTester& histogram_tester) {
+    identity_test_env()->MakePrimaryAccountAvailable(
+        "alice@example.com", signin::ConsentLevel::kSignin);
+    AccountInfo account_info = MakeAccountInfoAvailableAndUpdate(
+        "bob@example.com", /*hosted_domain=*/std::string());
+
+    SetupGaiaResponses();
+
+    content::WebContents* web_contents = AddTab(intercepted_url);
+    int original_tab_count = browser()->GetTabStripModel()->count();
+    ASSERT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 1u);
+
+    ui_test_utils::BrowserCreatedObserver browser_created_observer;
+    Profile* new_profile = InterceptAndWaitProfileCreation(
+        web_contents, account_info.GetAccountId());
+    ASSERT_TRUE(new_profile);
+    signin::IdentityManager* new_identity_manager =
+        IdentityManagerFactory::GetForProfile(new_profile);
+    EXPECT_TRUE(new_identity_manager->HasAccountWithRefreshToken(
+        account_info.GetAccountId()));
+
+    IdentityTestEnvironmentProfileAdaptor adaptor(new_profile);
+    adaptor.identity_test_env()->SetAutomaticIssueOfAccessTokens(true);
+
+    BrowserWindowInterface* added_browser = browser_created_observer.Wait();
+    ASSERT_TRUE(added_browser);
+    ASSERT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 2u);
+    EXPECT_EQ(added_browser->GetProfile(), new_profile);
+    EXPECT_EQ(browser()->GetTabStripModel()->count(), original_tab_count - 1);
+    EXPECT_EQ(added_browser->GetTabStripModel()
+                  ->GetActiveWebContents()
+                  ->GetVisibleURL(),
+              expected_url);
+
+    CheckHistograms(histogram_tester,
+                    SigninInterceptionHeuristicOutcome::kInterceptMultiUser);
+    histogram_tester.ExpectUniqueSample(
+        kSigninInterceptDestinationUrlResolution, expected_resolution, 1);
+    EXPECT_EQ(GetInterceptorDelegate(new_profile)->fre_browser(),
+              added_browser);
   }
 
  private:
@@ -818,7 +898,10 @@ IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorGaiaSanitizeDisabledBrowserTest,
   GURL intercepted_url =
       gaia_server()->GetURL("accounts.google.com", "/defaultresponse");
   SwitchToExistingProfileAndVerifyMovedTabUrl(
-      intercepted_url, /*expected_url=*/intercepted_url, histogram_tester);
+      intercepted_url, /*expected_url=*/intercepted_url,
+      DiceInterceptedSessionStartupHelper::DestinationUrlResolution::
+          kSanitizationDisabledKeepUrl,
+      histogram_tester);
 }
 
 // Tests that profile switch from a Gaia signin URL without a continue URL
@@ -831,6 +914,8 @@ IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorGaiaBrowserTest,
       gaia_server()->GetURL("accounts.google.com", "/defaultresponse");
   SwitchToExistingProfileAndVerifyMovedTabUrl(
       intercepted_url, /*expected_url=*/GURL("chrome://newtab/"),
+      DiceInterceptedSessionStartupHelper::DestinationUrlResolution::
+          kGaiaWithoutContinueFallbackToNtp,
       histogram_tester);
 }
 
@@ -845,7 +930,43 @@ IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorGaiaBrowserTest,
       gaia_server()->GetURL("accounts.google.com", "/defaultresponse"),
       "continue", continue_url.spec());
   SwitchToExistingProfileAndVerifyMovedTabUrl(
-      intercepted_url, /*expected_url=*/continue_url, histogram_tester);
+      intercepted_url, /*expected_url=*/continue_url,
+      DiceInterceptedSessionStartupHelper::DestinationUrlResolution::
+          kGaiaAllowedContinueUrl,
+      histogram_tester);
+}
+
+// Tests that creating a new profile from a Gaia signin URL without a continue
+// URL opens the New Tab Page instead of reopening the Gaia signin page.
+IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorGaiaBrowserTest,
+                       NewProfile_GaiaSigninUrlRedirectsToNtp) {
+  base::HistogramTester histogram_tester;
+
+  GURL intercepted_url =
+      gaia_server()->GetURL("accounts.google.com", "/defaultresponse");
+  CreateNewProfileAndVerifyMovedTabUrl(
+      intercepted_url, /*expected_url=*/GURL("chrome://newtab/"),
+      DiceInterceptedSessionStartupHelper::DestinationUrlResolution::
+          kGaiaWithoutContinueFallbackToNtp,
+      histogram_tester);
+}
+
+// Tests that creating a new profile from a Gaia signin URL with a valid Google
+// continue URL opens the continue URL instead of reopening the Gaia signin
+// page.
+IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorGaiaBrowserTest,
+                       NewProfile_GaiaSigninUrlWithContinue) {
+  base::HistogramTester histogram_tester;
+
+  const GURL continue_url("https://mail.google.com/");
+  GURL intercepted_url = net::AppendQueryParameter(
+      gaia_server()->GetURL("accounts.google.com", "/defaultresponse"),
+      "continue", continue_url.spec());
+  CreateNewProfileAndVerifyMovedTabUrl(
+      intercepted_url, /*expected_url=*/continue_url,
+      DiceInterceptedSessionStartupHelper::DestinationUrlResolution::
+          kGaiaAllowedContinueUrl,
+      histogram_tester);
 }
 
 // Close the source tab during the interception and check that the NTP is opened
@@ -904,6 +1025,80 @@ IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorBrowserTest, CloseSourceTab) {
                 ->GetActiveWebContents()
                 ->GetVisibleURL(),
             GURL("chrome://newtab/"));
+}
+
+// Remove the intercepted account from the source profile while profile creation
+// is in progress and check that the interception is aborted and the new profile
+// is deleted (regression test for https://crbug.com/580839325).
+IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorBrowserTest,
+                       AccountRemovedDuringProfileCreation) {
+  base::HistogramTester histogram_tester;
+
+  // Setup profile for interception.
+  identity_test_env()->MakePrimaryAccountAvailable(
+      "alice@gmail.com", signin::ConsentLevel::kSignin);
+
+  AccountInfo account_info = MakeAccountInfoAvailableAndUpdate(
+      "bob@example.com", /*hosted_domain=*/std::string());
+
+  // Add a tab.
+  GURL intercepted_url = embedded_test_server()->GetURL("/defaultresponse");
+  content::WebContents* contents = AddTab(intercepted_url);
+  int original_tab_count = browser()->GetTabStripModel()->count();
+
+  ProfileAttributesStorage& storage =
+      g_browser_process->profile_manager()->GetProfileAttributesStorage();
+  ASSERT_EQ(storage.GetNumberOfProfiles(), 1u);
+
+  // Start the signin interception and wait for the posted bubble acceptance
+  // task to run.
+  DiceWebSigninInterceptor* interceptor =
+      DiceWebSigninInterceptorFactory::GetForProfile(GetProfile());
+  interceptor->MaybeInterceptWebSignin(
+      contents, account_info.GetAccountId(),
+      signin_metrics::AccessPoint::kWebSignin,
+      /*is_new_account=*/true,
+      /*is_chrome_signin=*/false,
+      /*primary_is_connected=*/signin::Tribool::kUnknown);
+  base::test::TestFuture<void> bubble_accepted;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, bubble_accepted.GetCallback());
+  ASSERT_TRUE(bubble_accepted.Wait());
+
+  // Completing the session synchronously starts `DiceSignedInProfileCreator`.
+  // Remove the account before the asynchronous profile creation finishes.
+  interceptor->OnDiceSigninSessionComplete(account_info.GetAccountId(), {});
+  ASSERT_TRUE(interceptor->has_dice_signed_in_profile_creator_for_testing());
+  identity_test_env()->RemoveRefreshTokenForAccount(
+      account_info.GetAccountId());
+
+  // Wait for the new profile to be created and for the interception to abort.
+  base::FilePath new_profile_path;
+  {
+    ProfileWaiter profile_waiter;
+    Profile* new_profile = profile_waiter.WaitForProfileAdded();
+    ASSERT_TRUE(new_profile);
+    new_profile_path = new_profile->GetPath();
+    ForgetProfileForTesting(new_profile);
+  }
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return !interceptor->is_interception_in_progress(); }));
+
+  // No new browser was created, the tab remained in the source browser, and the
+  // newly created profile was deleted.
+  EXPECT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 1u);
+  EXPECT_EQ(browser()->GetTabStripModel()->count(), original_tab_count);
+  EXPECT_TRUE(
+      GetInterceptorDelegate(GetProfile())->intercept_bubble_destroyed());
+  EXPECT_EQ(GetInterceptorDelegate(GetProfile())->fre_browser(), nullptr);
+  EXPECT_FALSE(storage.GetProfileAttributesWithPath(new_profile_path));
+  EXPECT_EQ(storage.GetNumberOfProfiles(), 1u);
+  histogram_tester.ExpectUniqueSample(
+      "Profile.DeleteProfileAction",
+      ProfileMetrics::DELETE_PROFILE_ACCOUNT_REMOVED_WHILE_CREATING, 1);
+  histogram_tester.ExpectBucketCount(
+      "Profile.AddNewUser", ProfileMetrics::ADD_NEW_USER_SIGNIN_INTERCEPTION,
+      0);
 }
 
 class DiceWebSigninInterceptorWithChromeSigninHelpersBrowserTest
@@ -2217,8 +2412,8 @@ IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorBrowserTest,
       WebSigninInterceptor::SigninInterceptionType::kEnterprise);
   Profile* new_profile = InterceptAndWaitProfileCreation(
       web_contents, account_info.GetAccountId());
-  EXPECT_FALSE(enterprise_util::UserAcceptedAccountManagement(new_profile));
   ASSERT_TRUE(new_profile);
+  EXPECT_FALSE(enterprise_util::UserAcceptedAccountManagement(new_profile));
   EXPECT_TRUE(source_interceptor_delegate->intercept_bubble_shown());
   signin::IdentityManager* new_identity_manager =
       IdentityManagerFactory::GetForProfile(new_profile);
@@ -2264,6 +2459,123 @@ IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorBrowserTest,
   EXPECT_EQ(new_interceptor_delegate->fre_account_id(),
             account_info.GetAccountId());
   EXPECT_EQ(source_interceptor_delegate->fre_browser(), nullptr);
+}
+
+// Regression test for crbug.com/582965050: when the intercepted tab is the
+// only tab in the only open browser window, moving the tab to the target
+// profile must open the new browser window before closing the intercepted tab
+// so that closing the old browser window does not trigger browser shutdown.
+IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorBrowserTest,
+                       InterceptionSingleTabInLastBrowserDoesNotStartShutdown) {
+  // Keep the source profile alive when its only browser window closes so that
+  // SigninBrowserTestBase can tear down its
+  // IdentityTestEnvironmentProfileAdaptor cleanly. Note that
+  // ScopedProfileKeepAlive does not register a KeepAliveOrigin::BROWSER in
+  // KeepAliveRegistry.
+  auto source_profile_keep_alive = ScopedProfileKeepAlive::TryAcquire(
+      GetProfile(), ProfileKeepAliveOrigin::kAppWindow);
+  ASSERT_TRUE(source_profile_keep_alive);
+
+  // Navigate the existing single tab instead of opening a second tab so that
+  // closing the intercepted tab closes the source browser window.
+  GURL intercepted_url = embedded_test_server()->GetURL("/defaultresponse");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), intercepted_url));
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 1);
+  ASSERT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 1u);
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  base::WeakPtr<content::WebContents> weak_web_contents =
+      web_contents->GetWeakPtr();
+
+  // Create a second profile with the account already in its cookie jar so
+  // `DiceInterceptedSessionStartupHelper` moves the tab immediately.
+  ProfileManager* profile_manager = g_browser_process->profile_manager();
+  Profile& new_profile = profiles::testing::CreateProfileSync(
+      profile_manager, profile_manager->GenerateNextProfileDirectoryPath());
+  signin::IdentityManager* new_identity_manager =
+      IdentityManagerFactory::GetForProfile(&new_profile);
+  AccountInfo account_info =
+      signin::MakeAccountAvailable(new_identity_manager, "bob@example.com");
+  signin::SetCookieAccounts(
+      new_identity_manager, test_url_loader_factory(),
+      {{std::string(account_info.GetEmail()), account_info.GetGaiaId()}});
+
+  base::test::TestFuture<BrowserWindowInterface*> future;
+  DiceInterceptedSessionStartupHelper helper(
+      &new_profile, /*is_new_profile=*/true, account_info.GetAccountId(),
+      web_contents);
+  helper.Startup(future.GetCallback());
+  BrowserWindowInterface* added_browser = future.Get();
+
+  EXPECT_FALSE(browser_shutdown::HasShutdownStarted());
+  EXPECT_FALSE(g_browser_process->IsShuttingDown());
+  ASSERT_TRUE(added_browser);
+  EXPECT_EQ(added_browser->GetProfile(), &new_profile);
+  EXPECT_EQ(added_browser->GetTabStripModel()
+                ->GetActiveWebContents()
+                ->GetVisibleURL(),
+            intercepted_url);
+  EXPECT_FALSE(weak_web_contents);
+}
+
+// Regression test for crbug.com/582965050: if creating a browser window for the
+// new profile fails (for example, because browser window creation is disallowed
+// for the profile or during shutdown when PerformMoveTab() runs
+// asynchronously), OnNewBrowserCreated() must not crash and the intercepted tab
+// in the source browser must remain open.
+IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorBrowserTest,
+                       InterceptionNewProfileWhenBrowserCreationDisallowed) {
+  GURL intercepted_url = embedded_test_server()->GetURL("/defaultresponse");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), intercepted_url));
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 1);
+  ASSERT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 1u);
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  base::WeakPtr<content::WebContents> weak_web_contents =
+      web_contents->GetWeakPtr();
+
+  ProfileManager* profile_manager = g_browser_process->profile_manager();
+  Profile& new_profile = profiles::testing::CreateProfileSync(
+      profile_manager, profile_manager->GenerateNextProfileDirectoryPath());
+  signin::IdentityManager* new_identity_manager =
+      IdentityManagerFactory::GetForProfile(&new_profile);
+  AccountInfo account_info =
+      signin::MakeAccountAvailable(new_identity_manager, "bob@example.com");
+  signin::SetCookieAccounts(
+      new_identity_manager, test_url_loader_factory(),
+      {{std::string(account_info.GetEmail()), account_info.GetGaiaId()}});
+
+  // Disallow opening a normal browser window for `new_profile` before
+  // `PerformMoveTab()` runs so that `Navigate(&params)` cannot create a
+  // browser window.
+  IncognitoModePrefs::SetAvailability(
+      new_profile.GetPrefs(), policy::IncognitoModeAvailability::kForced);
+
+  auto bubble_handle = std::make_unique<FakeBubbleHandle>();
+  base::WeakPtr<FakeBubbleHandle> weak_bubble_handle =
+      bubble_handle->AsWeakPtr();
+  FakeDiceWebSigninInterceptorDelegate* new_interceptor_delegate =
+      GetInterceptorDelegate(&new_profile);
+
+  DiceWebSigninInterceptorFactory::GetForProfile(&new_profile)
+      ->CreateBrowserAfterSigninInterception(
+          account_info.GetAccountId(), web_contents, std::move(bubble_handle),
+          /*is_new_profile=*/true,
+          WebSigninInterceptor::SigninInterceptionType::kMultiUser);
+
+  // Wait for `OnNewBrowserCreated()` to run and close the interception bubble
+  // without crashing.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return weak_bubble_handle.WasInvalidated(); }));
+
+  EXPECT_FALSE(browser_shutdown::HasShutdownStarted());
+  EXPECT_FALSE(g_browser_process->IsShuttingDown());
+  EXPECT_EQ(ProfileBrowserCollection::GetForProfile(&new_profile)
+                ->GetLastActiveBrowser(),
+            nullptr);
+  EXPECT_EQ(new_interceptor_delegate->fre_browser(), nullptr);
+  EXPECT_TRUE(weak_web_contents);
+  EXPECT_EQ(browser()->GetTabStripModel()->count(), 1);
 }
 
 // Tests the complete interception flow including profile and browser creation.
@@ -2483,8 +2795,8 @@ IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorBrowserTest,
 IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorBrowserTest,
                        ForcedEnterpriseInterceptionTestAccountLevelPolicy) {
   base::HistogramTester histogram_tester;
-  AccountInfo account_info =
-      MakeAccountInfoAvailableAndUpdate("alice@example.com", "example.com");
+  AccountInfo account_info = MakeAccountInfoAvailableAndUpdate(
+      "alice@example.com", "example.com", {.set_cookie = true});
 
   // Enforce enterprise profile separation.
   GetProfile()->GetPrefs()->SetString(prefs::kManagedAccountsSigninRestriction,
@@ -2508,8 +2820,8 @@ IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorBrowserTest,
       WebSigninInterceptor::SigninInterceptionType::kEnterpriseForced);
   Profile* new_profile = InterceptAndWaitProfileCreation(
       web_contents, account_info.GetAccountId());
-  EXPECT_TRUE(enterprise_util::UserAcceptedAccountManagement(new_profile));
   ASSERT_TRUE(new_profile);
+  EXPECT_TRUE(enterprise_util::UserAcceptedAccountManagement(new_profile));
   EXPECT_TRUE(source_interceptor_delegate->intercept_bubble_shown());
   signin::IdentityManager* new_identity_manager =
       IdentityManagerFactory::GetForProfile(new_profile);
@@ -2563,8 +2875,8 @@ IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorBrowserTest,
 IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorBrowserTest,
                        EnterpriseForcedInterceptionInPopup) {
   base::HistogramTester histogram_tester;
-  AccountInfo account_info =
-      MakeAccountInfoAvailableAndUpdate("alice@example.com", "example.com");
+  AccountInfo account_info = MakeAccountInfoAvailableAndUpdate(
+      "alice@example.com", "example.com", {.set_cookie = true});
 
   // Enforce enterprise profile separation.
   GetProfile()->GetPrefs()->SetString(prefs::kManagedAccountsSigninRestriction,
@@ -2618,8 +2930,8 @@ class DiceWebSigninInterceptorPopupDisabledByFlagBrowserTest
 IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorPopupDisabledByFlagBrowserTest,
                        EnterpriseForcedInterceptionInPopupDisabledByFlag) {
   base::HistogramTester histogram_tester;
-  AccountInfo account_info =
-      MakeAccountInfoAvailableAndUpdate("alice@example.com", "example.com");
+  AccountInfo account_info = MakeAccountInfoAvailableAndUpdate(
+      "alice@example.com", "example.com", {.set_cookie = true});
 
   // Enforce enterprise profile separation.
   GetProfile()->GetPrefs()->SetString(prefs::kManagedAccountsSigninRestriction,
@@ -2695,8 +3007,8 @@ IN_PROC_BROWSER_TEST_F(
     DiceWebSigninInterceptorBrowserTest,
     ForcedEnterpriseInterceptionTestAccountLevelPolicyMergeData) {
   base::HistogramTester histogram_tester;
-  AccountInfo account_info =
-      MakeAccountInfoAvailableAndUpdate("alice@example.com", "example.com");
+  AccountInfo account_info = MakeAccountInfoAvailableAndUpdate(
+      "alice@example.com", "example.com", {.set_cookie = true});
 
   // Enforce enterprise profile separation.
   GetProfile()->GetPrefs()->SetString(prefs::kManagedAccountsSigninRestriction,
@@ -2749,8 +3061,8 @@ IN_PROC_BROWSER_TEST_F(
     DiceWebSigninInterceptorBrowserTest,
     ForcedEnterpriseInterceptionTestAccountLevelPolicyDeclined) {
   base::HistogramTester histogram_tester;
-  AccountInfo account_info =
-      MakeAccountInfoAvailableAndUpdate("alice@example.com", "example.com");
+  AccountInfo account_info = MakeAccountInfoAvailableAndUpdate(
+      "alice@example.com", "example.com", {.set_cookie = true});
 
   // Enforce enterprise profile separation.
   GetProfile()->GetPrefs()->SetString(prefs::kManagedAccountsSigninRestriction,
@@ -2810,8 +3122,8 @@ IN_PROC_BROWSER_TEST_F(
     DiceWebSigninInterceptorBrowserTest,
     ForcedEnterpriseInterceptionTestAccountLevelPolicyStrictDeclined) {
   base::HistogramTester histogram_tester;
-  AccountInfo account_info =
-      MakeAccountInfoAvailableAndUpdate("alice@example.com", "example.com");
+  AccountInfo account_info = MakeAccountInfoAvailableAndUpdate(
+      "alice@example.com", "example.com", {.set_cookie = true});
 
   // Enforce enterprise profile separation.
   GetProfile()->GetPrefs()->SetString(prefs::kManagedAccountsSigninRestriction,
@@ -2870,8 +3182,8 @@ IN_PROC_BROWSER_TEST_F(
 IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorBrowserTest,
                        ForcedEnterpriseInterceptionTest) {
   base::HistogramTester histogram_tester;
-  AccountInfo account_info =
-      MakeAccountInfoAvailableAndUpdate("alice@example.com", "example.com");
+  AccountInfo account_info = MakeAccountInfoAvailableAndUpdate(
+      "alice@example.com", "example.com", {.set_cookie = true});
 
   // Enforce enterprise profile separation.
   GetProfile()->GetPrefs()->SetString(prefs::kManagedAccountsSigninRestriction,
@@ -2892,8 +3204,8 @@ IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorBrowserTest,
       WebSigninInterceptor::SigninInterceptionType::kEnterpriseForced);
   Profile* new_profile = InterceptAndWaitProfileCreation(
       web_contents, account_info.GetAccountId());
-  EXPECT_TRUE(enterprise_util::UserAcceptedAccountManagement(new_profile));
   ASSERT_TRUE(new_profile);
+  EXPECT_TRUE(enterprise_util::UserAcceptedAccountManagement(new_profile));
   EXPECT_TRUE(source_interceptor_delegate->intercept_bubble_shown());
   signin::IdentityManager* new_identity_manager =
       IdentityManagerFactory::GetForProfile(new_profile);
@@ -3514,7 +3826,10 @@ class DiceWebSigninInterceptorLatePolicyCallbackUAFTest
 
   bool HasPendingFetcher(DiceWebSigninInterceptor* interceptor) {
     return interceptor->state_
-               ->account_level_signin_restriction_policy_fetcher_ != nullptr;
+                   ->account_level_signin_restriction_policy_fetcher_ !=
+               nullptr ||
+           interceptor->state_->account_level_management_status_fetcher_ !=
+               nullptr;
   }
 
   bool HasProfileCreator(DiceWebSigninInterceptor* interceptor) {
@@ -3632,4 +3947,66 @@ IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorLatePolicyCallbackUAFTest,
   // so calling MoveAccount() will not trigger a premature Reset() and
   // destruction of DiceSignedInProfileCreator.
   profile_waiter.WaitForProfileAdded();
+}
+
+// Regression test for crbug.com/580836376: when full extended account info
+// (including capabilities) is already available, the interceptor must still
+// observe `IdentityManager` while waiting asynchronously for the enterprise
+// policy fetch so that signing out cancels the interception and timeout rather
+// than crashing in `OnInterceptionInfoFetchTimeout()`.
+IN_PROC_BROWSER_TEST_F(DiceWebSigninInterceptorLatePolicyCallbackUAFTest,
+                       SignOutWhileWaitingForEnterprisePolicyFetch) {
+  base::HistogramTester histogram_tester;
+  identity_test_env()->MakePrimaryAccountAvailable(
+      "primary@gmail.com", signin::ConsentLevel::kSignin);
+
+  AccountInfo account_info =
+      identity_test_env()->MakeAccountAvailable("alice@example.com");
+  account_info = AccountInfo::Builder(account_info)
+                     .SetFullName("fullname")
+                     .SetGivenName("givenname")
+                     .SetHostedDomain("example.com")
+                     .SetAvatarUrl("https://example.com")
+                     .SetLocale("en")
+                     .Build();
+  AccountCapabilitiesTestMutator mutator(&account_info);
+  mutator.set_is_subject_to_parental_controls(false);
+  mutator.set_is_subject_to_enterprise_features(true);
+  mutator.set_is_subject_to_account_level_enterprise_policies(true);
+  ASSERT_TRUE(account_info.IsValid());
+  identity_test_env()->UpdateAccountInfoForAccount(account_info);
+
+  content::WebContents* web_contents =
+      AddTab(embedded_test_server()->GetURL("/defaultresponse"));
+
+  DiceWebSigninInterceptor* interceptor =
+      DiceWebSigninInterceptorFactory::GetForProfile(GetProfile());
+  interceptor->SetInterceptedAccountProfileSeparationPoliciesForTesting(
+      std::nullopt);
+
+  interceptor->MaybeInterceptWebSignin(
+      web_contents, account_info.GetAccountId(),
+      signin_metrics::AccessPoint::kWebSignin,
+      /*is_new_account=*/true,
+      /*is_chrome_signin=*/false,
+      /*primary_is_connected=*/signin::Tribool::kUnknown);
+
+  // Even though full extended account info is already available, the
+  // interceptor must keep observing `IdentityManager` while the enterprise
+  // policy fetch is pending.
+  ASSERT_TRUE(interceptor->is_interception_in_progress());
+  ASSERT_TRUE(HasPendingFetcher(interceptor));
+  ASSERT_TRUE(IsObservingIdentityManager(interceptor));
+
+  // Sign out of the intercepted account while the policy fetch is pending.
+  identity_test_env()->RemoveRefreshTokenForAccount(
+      account_info.GetAccountId());
+
+  EXPECT_FALSE(interceptor->is_interception_in_progress());
+  EXPECT_FALSE(HasPendingFetcher(interceptor));
+  EXPECT_FALSE(IsObservingIdentityManager(interceptor));
+  EXPECT_FALSE(delegate()->bubble_shown());
+  histogram_tester.ExpectUniqueSample(
+      "Signin.Intercept.HeuristicOutcome",
+      SigninInterceptionHeuristicOutcome::kAbortSignedOut, 1);
 }

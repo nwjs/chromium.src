@@ -38,7 +38,6 @@
 #include "components/search_engines/search_engine_type.h"
 #include "components/search_engines/search_engine_utils.h"
 #include "components/search_engines/search_engines_pref_names.h"
-#include "components/search_engines/search_engines_switches.h"
 #include "components/search_engines/search_engines_test_environment.h"
 #include "components/search_engines/search_engines_test_util.h"
 #include "components/search_engines/search_terms_data.h"
@@ -61,6 +60,7 @@ using ::TemplateURLPrepopulateData::bing;
 using ::TemplateURLPrepopulateData::duckduckgo;
 using ::TemplateURLPrepopulateData::ecosia;
 using ::TemplateURLPrepopulateData::PrepopulatedEngine;
+using ::TemplateURLPrepopulateData::PrepopulatedEngineVector;
 using ::TemplateURLPrepopulateData::yahoo;
 
 namespace TemplateURLPrepopulateData {
@@ -236,12 +236,12 @@ TEST_F(TemplateURLPrepopulateDataTest, ValidSearchURLs) {
 TEST_F(TemplateURLPrepopulateDataTest, UniqueIDs) {
   for (CountryId country_id : kAllCountryIds) {
     OverrideCountryId(country_id);
-    std::vector<std::unique_ptr<TemplateURLData>> urls =
+    PrepopulatedEngineVector engines =
         prepopulate_data_resolver().GetPrepopulatedEngines();
     std::set<int> unique_ids;
-    for (const std::unique_ptr<TemplateURLData>& url : urls) {
-      ASSERT_TRUE(unique_ids.find(url->prepopulate_id) == unique_ids.end());
-      unique_ids.insert(url->prepopulate_id);
+    for (const PrepopulatedEngine* engine : engines) {
+      ASSERT_TRUE(unique_ids.find(engine->id) == unique_ids.end());
+      unique_ids.insert(engine->id);
     }
   }
 }
@@ -295,7 +295,9 @@ TEST_F(TemplateURLPrepopulateDataTest, EntriesPerCountryConsistency) {
     // country.
     std::vector<std::string> actual_urls =
         base::ToVector(prepopulate_data_resolver().GetPrepopulatedEngines(),
-                       [](const auto& t_url) { return t_url->url(); });
+                       [](const PrepopulatedEngine* engine) {
+                         return std::string(engine->search_url);
+                       });
 
     // Pulled straight from the country -> engine mapping.
     auto expected_urls = base::ToVector(
@@ -315,212 +317,39 @@ TEST_F(TemplateURLPrepopulateDataTest,
 
   // Fetch the list of search engines twice and make sure the order stays the
   // same.
-  std::vector<std::unique_ptr<TemplateURLData>> t_urls_1 =
+  PrepopulatedEngineVector engines_1 =
       prepopulate_data_resolver().GetPrepopulatedEngines();
-  std::vector<std::unique_ptr<TemplateURLData>> t_urls_2 =
+  PrepopulatedEngineVector engines_2 =
       prepopulate_data_resolver().GetPrepopulatedEngines();
 
-  ASSERT_EQ(t_urls_1.size(), t_urls_2.size());
-  for (size_t i = 0; i < t_urls_1.size(); i++) {
-    // Each prepopulated engine has a unique prepopulate_id, so we simply
-    // compare those.
-    ASSERT_EQ(t_urls_1[i]->prepopulate_id, t_urls_2[i]->prepopulate_id);
+  ASSERT_EQ(engines_1.size(), engines_2.size());
+  for (size_t i = 0; i < engines_1.size(); i++) {
+    // Each prepopulated engine has a unique id, so we simply compare those.
+    ASSERT_EQ(engines_1[i]->id, engines_2[i]->id);
   }
-}
-
-// Verifies that default search providers from the preferences file
-// override the built-in ones.
-TEST_F(TemplateURLPrepopulateDataTest, ProvidersFromPrefs) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(switches::kIgnoreSearchProviderOverrides);
-
-  pref_service()->SetUserPref(prefs::kSearchProviderOverridesVersion,
-                              std::make_unique<base::Value>(1));
-  base::ListValue overrides;
-
-  // Set only the minimal required settings for a search provider configuration.
-  base::DictValue entry =
-      base::DictValue()
-          .Set("name", "foo")
-          .Set("keyword", "fook")
-          .Set("search_url", "http://foo.com/s?q={searchTerms}")
-          .Set("favicon_url", "http://foi.com/favicon.ico")
-          .Set("encoding", "UTF-8")
-          .Set("id", 1001);
-  overrides.Append(entry.Clone());
-  pref_service()->SetUserPref(prefs::kSearchProviderOverrides,
-                              std::move(overrides));
-
-  int version = TemplateURLPrepopulateData::GetDataVersion(pref_service());
-  EXPECT_EQ(1, version);
-
-  std::vector<std::unique_ptr<TemplateURLData>> t_urls =
-      prepopulate_data_resolver().GetPrepopulatedEngines();
-
-  ASSERT_EQ(1u, t_urls.size());
-  EXPECT_EQ(u"foo", t_urls[0]->short_name());
-  EXPECT_EQ(u"fook", t_urls[0]->keyword());
-  EXPECT_EQ("foo.com", GetHostFromTemplateURLData(*t_urls[0]));
-  EXPECT_EQ("foi.com", t_urls[0]->favicon_url.GetHost());
-  EXPECT_EQ(1u, t_urls[0]->input_encodings.size());
-  EXPECT_EQ(1001, t_urls[0]->prepopulate_id);
-  EXPECT_TRUE(t_urls[0]->suggestions_url.empty());
-  EXPECT_EQ(0u, t_urls[0]->alternate_urls.size());
-  EXPECT_TRUE(t_urls[0]->safe_for_autoreplace);
-  EXPECT_TRUE(t_urls[0]->date_created.is_null());
-  EXPECT_TRUE(t_urls[0]->last_modified.is_null());
-
-  // Test the optional settings too.
-  entry.Set("suggest_url", "http://foo.com/suggest?q={searchTerms}");
-  entry.Set("alternate_urls", base::ListValue().Append(
-                                  "http://foo.com/alternate?q={searchTerms}"));
-
-  overrides = base::ListValue().Append(entry.Clone());
-  pref_service()->SetUserPref(prefs::kSearchProviderOverrides,
-                              std::move(overrides));
-
-  t_urls = prepopulate_data_resolver().GetPrepopulatedEngines();
-  ASSERT_EQ(1u, t_urls.size());
-  EXPECT_EQ(u"foo", t_urls[0]->short_name());
-  EXPECT_EQ(u"fook", t_urls[0]->keyword());
-  EXPECT_EQ("foo.com", GetHostFromTemplateURLData(*t_urls[0]));
-  EXPECT_EQ("foi.com", t_urls[0]->favicon_url.GetHost());
-  EXPECT_EQ(1u, t_urls[0]->input_encodings.size());
-  EXPECT_EQ(1001, t_urls[0]->prepopulate_id);
-  EXPECT_EQ("http://foo.com/suggest?q={searchTerms}",
-            t_urls[0]->suggestions_url);
-  ASSERT_EQ(1u, t_urls[0]->alternate_urls.size());
-  EXPECT_EQ("http://foo.com/alternate?q={searchTerms}",
-            t_urls[0]->alternate_urls[0]);
-
-  // Test that subsequent providers are loaded even if an intermediate
-  // provider has an incomplete configuration.
-  overrides = base::ListValue().Append(entry.Clone());
-  entry.Set("id", 1002);
-  entry.Set("name", "bar");
-  entry.Set("keyword", "bark");
-  entry.Set("encoding", std::string());
-  overrides.Append(entry.Clone());
-  entry.Set("id", 1003);
-  entry.Set("name", "baz");
-  entry.Set("keyword", "bazk");
-  entry.Set("encoding", "UTF-8");
-  overrides.Append(entry.Clone());
-  pref_service()->SetUserPref(prefs::kSearchProviderOverrides,
-                              std::move(overrides));
-
-  t_urls = prepopulate_data_resolver().GetPrepopulatedEngines();
-  EXPECT_EQ(2u, t_urls.size());
-}
-
-TEST_F(TemplateURLPrepopulateDataTest,
-       ProvidersFromPrefsIgnoredWhenFlagEnabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(switches::kIgnoreSearchProviderOverrides);
-  base::HistogramTester histogram_tester;
-
-  pref_service()->SetUserPref(prefs::kSearchProviderOverridesVersion,
-                              std::make_unique<base::Value>(1));
-  base::ListValue overrides;
-  base::DictValue entry;
-  entry.Set("name", "foo");
-  entry.Set("keyword", "fook");
-  entry.Set("search_url", "http://foo.com/s?q={searchTerms}");
-  entry.Set("favicon_url", "http://foi.com/favicon.ico");
-  entry.Set("encoding", "UTF-8");
-  entry.Set("id", 1001);
-  overrides.Append(entry.Clone());
-  pref_service()->SetUserPref(prefs::kSearchProviderOverrides,
-                              std::move(overrides));
-
-  // Version should be the default one, not 1.
-  EXPECT_EQ(TemplateURLPrepopulateData::kCurrentDataVersion,
-            TemplateURLPrepopulateData::GetDataVersion(pref_service()));
-
-  // Engines should be the default ones, not from overrides.
-  std::vector<std::unique_ptr<TemplateURLData>> t_urls =
-      prepopulate_data_resolver().GetPrepopulatedEngines();
-  for (const auto& t_url : t_urls) {
-    EXPECT_NE(u"fook", t_url->keyword());
-  }
-
-  histogram_tester.ExpectUniqueSample("Search.SearchProviderOverrideStatus",
-                                      /*kIgnoredPref=*/3, 1);
-}
-
-TEST_F(TemplateURLPrepopulateDataTest, ClearProvidersFromPrefs) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(switches::kIgnoreSearchProviderOverrides);
-
-  OverrideCountryId(CountryId());
-  pref_service()->SetUserPref(prefs::kSearchProviderOverridesVersion,
-                              std::make_unique<base::Value>(1));
-
-  // Set only the minimal required settings for a search provider configuration.
-  base::DictValue entry =
-      base::DictValue()
-          .Set("name", "foo")
-          .Set("keyword", "fook")
-          .Set("search_url", "http://foo.com/s?q={searchTerms}")
-          .Set("favicon_url", "http://foi.com/favicon.ico")
-          .Set("encoding", "UTF-8")
-          .Set("id", 1001);
-  base::ListValue overrides = base::ListValue().Append(std::move(entry));
-  pref_service()->SetUserPref(prefs::kSearchProviderOverrides,
-                              std::move(overrides));
-
-  int version = TemplateURLPrepopulateData::GetDataVersion(pref_service());
-  EXPECT_EQ(1, version);
-
-  // This call removes the above search engine.
-  TemplateURLPrepopulateData::ClearPrepopulatedEnginesInPrefs(pref_service());
-
-  version = TemplateURLPrepopulateData::GetDataVersion(pref_service());
-  EXPECT_EQ(TemplateURLPrepopulateData::kCurrentDataVersion, version);
-
-  std::vector<std::unique_ptr<TemplateURLData>> t_urls =
-      prepopulate_data_resolver().GetPrepopulatedEngines();
-  ASSERT_FALSE(t_urls.empty());
-  for (size_t i = 0; i < t_urls.size(); ++i) {
-    EXPECT_NE(u"foo", t_urls[i]->short_name());
-    EXPECT_NE(u"fook", t_urls[i]->keyword());
-    EXPECT_NE("foi.com", t_urls[i]->favicon_url.GetHost());
-    EXPECT_NE("foo.com", GetHostFromTemplateURLData(*t_urls[i]));
-    EXPECT_NE(1001, t_urls[i]->prepopulate_id);
-  }
-
-  // Ensures the fallback URL is Google and has the optional fields filled.
-  std::unique_ptr<TemplateURLData> fallback_t_url =
-      prepopulate_data_resolver().GetFallbackSearch();
-  EXPECT_EQ(TemplateURLPrepopulateData::google.name,
-            fallback_t_url->short_name());
-  EXPECT_FALSE(fallback_t_url->suggestions_url.empty());
-  EXPECT_FALSE(fallback_t_url->image_url.empty());
-  EXPECT_FALSE(fallback_t_url->contextual_search_url.empty());
-  EXPECT_FALSE(fallback_t_url->image_url_post_params.empty());
-  EXPECT_EQ(TemplateURLPrepopulateData::google.type,
-            TemplateURL(*fallback_t_url).GetEngineType(SearchTermsData()));
 }
 
 // Verifies that built-in search providers are processed correctly.
 TEST_F(TemplateURLPrepopulateDataTest, ProvidersFromPrepopulated) {
   // Use United States.
   OverrideCountryId(CountryId("US"));
-  std::vector<std::unique_ptr<TemplateURLData>> t_urls =
+  PrepopulatedEngineVector engines =
       prepopulate_data_resolver().GetPrepopulatedEngines();
 
   // Ensure all the URLs have the required fields populated.
-  ASSERT_FALSE(t_urls.empty());
-  for (size_t i = 0; i < t_urls.size(); ++i) {
-    ASSERT_FALSE(t_urls[i]->short_name().empty());
-    ASSERT_FALSE(t_urls[i]->keyword().empty());
-    ASSERT_FALSE(t_urls[i]->favicon_url.GetHost().empty());
-    ASSERT_FALSE(GetHostFromTemplateURLData(*t_urls[i]).empty());
-    ASSERT_FALSE(t_urls[i]->input_encodings.empty());
-    EXPECT_GT(t_urls[i]->prepopulate_id, 0);
-    EXPECT_TRUE(t_urls[0]->safe_for_autoreplace);
-    EXPECT_TRUE(t_urls[0]->date_created.is_null());
-    EXPECT_TRUE(t_urls[0]->last_modified.is_null());
+  ASSERT_FALSE(engines.empty());
+  for (const PrepopulatedEngine* engine : engines) {
+    std::unique_ptr<TemplateURLData> t_url =
+        TemplateURLDataFromPrepopulatedEngine(*engine);
+    ASSERT_FALSE(t_url->short_name().empty());
+    ASSERT_FALSE(t_url->keyword().empty());
+    ASSERT_FALSE(t_url->favicon_url.GetHost().empty());
+    ASSERT_FALSE(GetHostFromTemplateURLData(*t_url).empty());
+    ASSERT_FALSE(t_url->input_encodings.empty());
+    EXPECT_GT(t_url->prepopulate_id, 0);
+    EXPECT_TRUE(t_url->safe_for_autoreplace);
+    EXPECT_TRUE(t_url->date_created.is_null());
+    EXPECT_TRUE(t_url->last_modified.is_null());
   }
 
   // Ensures the fallback URL is Google and has the optional fields filled.
@@ -548,11 +377,13 @@ TEST_F(TemplateURLPrepopulateDataTest, PrepopulatedAreHttps) {
   for (CountryId country_id : kAllCountryIds) {
     OverrideCountryId(country_id);
 
-    std::vector<std::unique_ptr<TemplateURLData>> t_urls =
+    PrepopulatedEngineVector engines =
         prepopulate_data_resolver().GetPrepopulatedEngines();
 
-    ASSERT_FALSE(t_urls.empty());
-    for (const auto& t_url : t_urls) {
+    ASSERT_FALSE(engines.empty());
+    for (const PrepopulatedEngine* engine : engines) {
+      std::unique_ptr<TemplateURLData> t_url =
+          TemplateURLDataFromPrepopulatedEngine(*engine);
       CheckUrlIsEmptyOrSecure(t_url->url());
       CheckUrlIsEmptyOrSecure(t_url->image_url);
       CheckUrlIsEmptyOrSecure(t_url->image_translate_url);
@@ -837,6 +668,21 @@ TEST_F(TemplateURLPrepopulateDataTest, GetPrepopulatedEngineFromFullList) {
           TemplateURLPrepopulateData::ecosia.keyword);
   ASSERT_TRUE(found_engine_by_keyword);
   ExpectSimilar(expected_engine.get(), found_engine_by_keyword.get());
+
+  // Also verify lookup by SearchEngineType, including regional priority.
+  EXPECT_EQ(&TemplateURLPrepopulateData::ecosia,
+            prepopulate_data_resolver().GetEngineFromFullList(
+                TemplateURLPrepopulateData::ecosia.type));
+  EXPECT_EQ(nullptr, prepopulate_data_resolver().GetEngineFromFullList(
+                         SEARCH_ENGINE_OTHER));
+  OverrideCountryId(CountryId("JP"));
+  EXPECT_EQ(
+      &TemplateURLPrepopulateData::yahoo_jp,
+      prepopulate_data_resolver().GetEngineFromFullList(SEARCH_ENGINE_YAHOO));
+  OverrideCountryId(CountryId("US"));
+  EXPECT_EQ(
+      &TemplateURLPrepopulateData::yahoo,
+      prepopulate_data_resolver().GetEngineFromFullList(SEARCH_ENGINE_YAHOO));
 }
 
 TEST_F(TemplateURLPrepopulateDataTest, GetAllPrepopulatedEngines_UniqueIds) {
@@ -926,15 +772,6 @@ TEST_F(TemplateURLPrepopulateDataTest,
     ASSERT_TRUE(from_full_list);
     ExpectSimilar(from_catalog.get(), from_full_list.get());
   }
-}
-
-TEST_F(TemplateURLPrepopulateDataTest,
-       GetAllPrepopulatedEngines_EmptyWhenOverridesHonored) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(switches::kIgnoreSearchProviderOverrides);
-
-  OverrideCountryId(CountryId("US"));
-  EXPECT_TRUE(prepopulate_data_resolver().GetAllPrepopulatedEngines().empty());
 }
 
 TEST_F(TemplateURLPrepopulateDataTest, GetPrepopulatedEngineWithVariants) {
@@ -1096,16 +933,17 @@ TEST_F(TemplateURLPrepopulateDataTest, GetLocalPrepopulatedEngines) {
   OverrideCountryId(CountryId(sample_country));
 
   // For a given country, the output from `GetLocalPrepopulatedEngines`
-  // should match the template URLs obtained from `GetPrepopulatedEngines`.
-  auto expected_urls = prepopulate_data_resolver().GetPrepopulatedEngines();
+  // should match the prepopulated engines obtained from
+  // `GetPrepopulatedEngines`.
+  auto expected_engines = prepopulate_data_resolver().GetPrepopulatedEngines();
   auto actual_urls = TemplateURLPrepopulateData::GetLocalPrepopulatedEngines(
       sample_country, *pref_service());
 
-  ASSERT_EQ(actual_urls.size(), expected_urls.size());
+  ASSERT_EQ(actual_urls.size(), expected_engines.size());
   for (unsigned int i = 0; i < actual_urls.size(); ++i) {
-    EXPECT_EQ(actual_urls[i]->prepopulate_id, expected_urls[i]->prepopulate_id);
-    EXPECT_EQ(actual_urls[i]->keyword(), expected_urls[i]->keyword());
-    EXPECT_EQ(actual_urls[i]->url(), expected_urls[i]->url());
+    EXPECT_EQ(actual_urls[i]->prepopulate_id, expected_engines[i]->id);
+    EXPECT_EQ(actual_urls[i]->keyword(), expected_engines[i]->keyword);
+    EXPECT_EQ(actual_urls[i]->url(), expected_engines[i]->search_url);
   }
 
   EXPECT_THAT(TemplateURLPrepopulateData::GetLocalPrepopulatedEngines(
@@ -1372,9 +1210,6 @@ struct UpdateRequirementsTestParams {
   KeywordTable::PrepopulatedEngineMigrationSet db_migration_state;
   std::string profile_country;
 
-  // TODO(crbug.com/530597465): Remove these test cases during cleanup.
-  std::optional<int> pref_override_version;
-
   bool is_engine_migration_enabled = false;
   bool is_shadow_variants_enabled = false;
 
@@ -1392,10 +1227,6 @@ std::ostream& operator<<(std::ostream& os,
      << ", db_version=" << value.db_version
      << ", db_migration_state=" << value.db_migration_state.ToString()
      << ", profile_country=" << value.profile_country;
-
-  if (value.pref_override_version.has_value()) {
-    os << ", pref_override_version=" << value.pref_override_version.value();
-  }
 
   os << ", is_engine_migration_enabled=" << value.is_engine_migration_enabled;
   os << ", is_shadow_variants_enabled=" << value.is_shadow_variants_enabled;
@@ -1417,11 +1248,6 @@ class TemplateURLPrepopulateDataUpdateRequirementsTest
     TemplateURLPrepopulateDataTest::SetUp();
     OverrideCountryCommandLine(GetParam().profile_country);
 
-    if (GetParam().pref_override_version.has_value()) {
-      pref_service()->SetInteger(prefs::kSearchProviderOverridesVersion,
-                                 GetParam().pref_override_version.value());
-    }
-
     std::vector<base::test::FeatureRef> enabled_features;
     std::vector<base::test::FeatureRef> disabled_features;
 
@@ -1436,8 +1262,6 @@ class TemplateURLPrepopulateDataUpdateRequirementsTest
     } else {
       disabled_features.push_back(switches::kPrepopulatedEnginesShadowVariants);
     }
-
-    disabled_features.push_back(switches::kIgnoreSearchProviderOverrides);
 
     scoped_feature_list_.InitWithFeatures(enabled_features, disabled_features);
 
@@ -1520,16 +1344,6 @@ class TemplateURLPrepopulateDataUpdateRequirementsTest
             .profile_country = "DE",
             .expected_output = BuildMetadata(CountryId("DE"),
                                              kCurrentDataVersion, no_migration),
-        },
-        {
-            .test_case_name = "PrefOverride",
-            .db_country = "DE",
-            .db_version = kCurrentDataVersion,
-            .db_migration_state = no_migration,
-            .profile_country = "DE",
-            .pref_override_version = kCurrentDataVersion + 42,
-            .expected_output = BuildMetadata(
-                CountryId("DE"), kCurrentDataVersion + 42, no_migration),
         },
         UpdateRequirementsTestParams{
             .test_case_name = "UpToDateMetadataWithEngineMigration",
@@ -1741,13 +1555,12 @@ class TemplateURLPrepopulateDataListTest
       pref_service()->ClearPref(
           prefs::kDefaultSearchProviderChoiceScreenRandomShuffleSeed);
 
-      std::vector<std::unique_ptr<TemplateURLData>> actual_list =
+      PrepopulatedEngineVector actual_list =
           prepopulate_data_resolver().GetPrepopulatedEngines();
 
       ASSERT_EQ(actual_list.size(), kEeaChoiceScreenItemCount);
       for (size_t index = 0; index < kEeaChoiceScreenItemCount; ++index) {
-        per_engine_and_index_observations[actual_list[index]->prepopulate_id]
-                                         [index]++;
+        per_engine_and_index_observations[actual_list[index]->id][index]++;
       }
     }
 
@@ -1895,4 +1708,57 @@ TEST_P(TemplateURLPrepopulateDataListTest,
 TEST_P(TemplateURLPrepopulateDataListTest,
        DISABLED_ManualEeaEngineListIsRandomPerCountry) {
   RunEeaEngineListIsRandomTest(20000, 0.01);
+}
+
+TEST_F(TemplateURLPrepopulateDataTest, RecordSearchProviderOverrideStatus) {
+  {
+    base::HistogramTester histogram_tester;
+    TemplateURLPrepopulateData::RecordSearchProviderOverrideStatus(
+        *pref_service());
+    histogram_tester.ExpectUniqueSample("Search.SearchProviderOverrideStatus2",
+                                        0, 1);
+  }
+
+  {
+    base::HistogramTester histogram_tester;
+    pref_service()->SetUserPref(prefs::kSearchProviderOverrides,
+                                base::ListValue());
+    TemplateURLPrepopulateData::RecordSearchProviderOverrideStatus(
+        *pref_service());
+    histogram_tester.ExpectUniqueSample("Search.SearchProviderOverrideStatus2",
+                                        1, 1);
+  }
+
+  {
+    base::HistogramTester histogram_tester;
+    pref_service()->SetUserPref(
+        prefs::kSearchProviderOverrides,
+        base::ListValue().Append(base::DictValue()
+                                     .Set("name", "foo")
+                                     .Set("keyword", "fook")
+                                     .Set("favicon_url", "http://foi.com/f.ico")
+                                     .Set("id", 1001)));
+    TemplateURLPrepopulateData::RecordSearchProviderOverrideStatus(
+        *pref_service());
+    histogram_tester.ExpectUniqueSample("Search.SearchProviderOverrideStatus2",
+                                        1, 1);
+  }
+
+  {
+    base::HistogramTester histogram_tester;
+    pref_service()->SetUserPref(
+        prefs::kSearchProviderOverrides,
+        base::ListValue().Append(
+            base::DictValue()
+                .Set("name", "foo")
+                .Set("keyword", "fook")
+                .Set("search_url", "http://foo.com/s?q={searchTerms}")
+                .Set("favicon_url", "http://foi.com/favicon.ico")
+                .Set("encoding", "UTF-8")
+                .Set("id", 1001)));
+    TemplateURLPrepopulateData::RecordSearchProviderOverrideStatus(
+        *pref_service());
+    histogram_tester.ExpectUniqueSample("Search.SearchProviderOverrideStatus2",
+                                        2, 1);
+  }
 }

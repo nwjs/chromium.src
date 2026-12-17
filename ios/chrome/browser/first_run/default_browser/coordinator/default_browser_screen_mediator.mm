@@ -27,11 +27,14 @@
 #import "components/segmentation_platform/embedder/default_model/device_switcher_model.h"
 #import "components/segmentation_platform/embedder/default_model/device_switcher_result_dispatcher.h"
 #import "components/segmentation_platform/public/result.h"
+#import "components/sync/service/sync_service.h"
 #import "components/web_resource/web_resource_pref_names.h"
+#import "ios/chrome/browser/first_run/default_browser/ui/default_browser_android_switcher_screen_consumer.h"
 #import "ios/chrome/browser/first_run/default_browser/ui/default_browser_screen_consumer.h"
 #import "ios/chrome/browser/first_run/model/first_run_metrics.h"
 #import "ios/chrome/browser/first_run/public/features.h"
 #import "ios/chrome/browser/first_run/public/first_run_util.h"
+#import "ios/chrome/browser/lens/ui_bundled/lens_availability.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
@@ -154,6 +157,8 @@ void RecordDeviceSwitcherSignalMetrics(
 }  // namespace
 
 @implementation DefaultBrowserScreenMediator {
+  // `YES` if presented during the First Run Experience.
+  BOOL _firstRun;
   // True if the sign-in screen will be the first screen in the FRE sequence.
   BOOL _firstScreenInFRESequence;
   // Local state pref service.
@@ -162,9 +167,14 @@ void RecordDeviceSwitcherSignalMetrics(
   raw_ptr<AuthenticationService> _authenticationService;
   // Account manager service providing on-device identities for the profile.
   raw_ptr<ChromeAccountManagerService> _accountManagerService;
+  // Sync service used to check whether Sync transport can run for DeviceInfo.
+  raw_ptr<syncer::SyncService> _syncService;
   // Dispatcher providing device switcher segmentation classification results.
   raw_ptr<segmentation_platform::DeviceSwitcherResultDispatcher>
       _deviceSwitcherResultDispatcher;
+  // Template URL service used to check whether the default search engine is
+  // Google, which Lens requires.
+  raw_ptr<TemplateURLService> _templateURLService;
   // Timestamp captured when async device switcher signal evaluation begins.
   base::TimeTicks _evaluationStartTime;
   // Timer bounding the switcher info wait duration.
@@ -181,18 +191,23 @@ void RecordDeviceSwitcherSignalMetrics(
      initWithAuthenticationService:(AuthenticationService*)authenticationService
              accountManagerService:
                  (ChromeAccountManagerService*)accountManagerService
+                       syncService:(syncer::SyncService*)syncService
     deviceSwitcherResultDispatcher:
-        (segmentation_platform::DeviceSwitcherResultDispatcher*)dispatcher {
+        (segmentation_platform::DeviceSwitcherResultDispatcher*)dispatcher
+                templateURLService:(TemplateURLService*)templateURLService
+                          firstRun:(BOOL)firstRun {
   self = [super init];
   if (self) {
+    _firstRun = firstRun;
     _authenticationService = authenticationService;
     _accountManagerService = accountManagerService;
+    _syncService = syncService;
     _deviceSwitcherResultDispatcher = dispatcher;
+    _templateURLService = templateURLService;
     _UMAReportingUserChoice = kDefaultMetricsReportingCheckboxValue;
     _localState = GetApplicationContext()->GetLocalState();
     _firstScreenInFRESequence =
-        !first_run::IsAnimatedDefaultBrowserPromoInFREEnabled() &&
-        base::FeatureList::IsEnabled(first_run::kUpdatedFirstRunSequence) &&
+        _firstRun && !first_run::IsAnimatedDefaultBrowserPromoInFREEnabled() &&
         !_localState->GetBoolean(prefs::kEulaAccepted);
   }
   return self;
@@ -228,7 +243,9 @@ void RecordDeviceSwitcherSignalMetrics(
   _localState = nullptr;
   _authenticationService = nullptr;
   _accountManagerService = nullptr;
+  _syncService = nullptr;
   _deviceSwitcherResultDispatcher = nullptr;
+  _templateURLService = nullptr;
 }
 
 - (void)setConsumer:(id<DefaultBrowserScreenConsumer>)consumer {
@@ -247,6 +264,21 @@ void RecordDeviceSwitcherSignalMetrics(
   } else {
     _consumer.screenIntent = DefaultBrowserScreenConsumerScreenIntent::kDefault;
   }
+}
+
+- (void)setAndroidSwitcherConsumer:
+    (id<DefaultBrowserAndroidSwitcherScreenConsumer>)androidSwitcherConsumer {
+  if (_androidSwitcherConsumer == androidSwitcherConsumer) {
+    return;
+  }
+  _androidSwitcherConsumer = androidSwitcherConsumer;
+  if (!_androidSwitcherConsumer) {
+    return;
+  }
+  [_androidSwitcherConsumer
+      setLensSlotFeature:lens_availability::IsLensAvailable(_templateURLService)
+                             ? AndroidSwitcherLensSlotFeature::kLens
+                             : AndroidSwitcherLensSlotFeature::kSafeBrowsing];
 }
 
 - (void)finishPresenting {
@@ -289,10 +321,15 @@ void RecordDeviceSwitcherSignalMetrics(
   }
 
   // Segmentation classification relies on Sync DeviceInfo, which requires a
-  // signed-in primary account. The dispatcher can also be null in tests where
-  // SegmentationPlatformService is unavailable.
+  // signed-in primary account and an enabled, unpaused Sync transport. The
+  // sync service or dispatcher can also be null in tests or with
+  // `--disable-sync`.
   if (!_authenticationService ||
-      !_authenticationService->HasPrimaryIdentity() ||
+      !_authenticationService->HasPrimaryIdentity() || !_syncService ||
+      _syncService->GetTransportState() ==
+          syncer::SyncService::TransportState::DISABLED ||
+      _syncService->GetTransportState() ==
+          syncer::SyncService::TransportState::PAUSED ||
       !_deviceSwitcherResultDispatcher) {
     [self notifyEvaluationFinishedWithAndroidSwitcherPromo:NO];
     return;
@@ -365,8 +402,10 @@ void RecordDeviceSwitcherSignalMetrics(
     return;
   }
   _switcherInfoTimer.Stop();
-  base::TimeDelta elapsed = base::TimeTicks::Now() - _evaluationStartTime;
-  RecordDeviceSwitcherSignalMetrics(result, elapsed);
+  if (_firstRun) {
+    base::TimeDelta elapsed = base::TimeTicks::Now() - _evaluationStartTime;
+    RecordDeviceSwitcherSignalMetrics(result, elapsed);
+  }
   BOOL showAndroidSwitcherPromo =
       result ==
       first_run::DefaultBrowserPromoSegmentationResult::kAndroidSwitcher;

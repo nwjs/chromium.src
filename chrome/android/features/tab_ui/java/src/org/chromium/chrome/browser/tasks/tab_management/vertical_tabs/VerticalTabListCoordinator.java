@@ -20,10 +20,8 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewStub;
-import android.view.Window;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.VisibleForTesting;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -39,7 +37,6 @@ import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.back_press.BackPressManager;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.compositor.overlays.strip.TabContextMenuCoordinator;
@@ -72,6 +69,7 @@ import org.chromium.chrome.browser.tab_ui.MultiThumbnailCardProvider;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tab_ui.TabListFaviconProvider;
 import org.chromium.chrome.browser.tab_ui.TabListMode;
+import org.chromium.chrome.browser.tab_ui.TabSwitcherUtils;
 import org.chromium.chrome.browser.tab_ui.undo_tab_close_snackbar.UndoBarThrottle;
 import org.chromium.chrome.browser.tabmodel.NextTabSelectionUtil;
 import org.chromium.chrome.browser.tabmodel.TabClosingSource;
@@ -105,7 +103,10 @@ import org.chromium.chrome.browser.tasks.tab_management.TabProperties.UiType;
 import org.chromium.chrome.browser.tasks.tab_management.TabSwitcherBackPressHandlerManager;
 import org.chromium.chrome.browser.tasks.tab_management.TabSwitcherDragHandler;
 import org.chromium.chrome.browser.tasks.tab_management.TabSwitcherDragHandler.DragHandlerDelegate;
+import org.chromium.chrome.browser.tasks.tab_management.TabUiFeatureUtilities;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiUtils;
+import org.chromium.chrome.browser.tasks.tab_management.data_provider.GroupedTabListDataProvider;
+import org.chromium.chrome.browser.tasks.tab_management.data_provider.TabListDataProvider;
 import org.chromium.chrome.browser.tasks.tab_management.pinned_tabs.PinnedTabGridMediator;
 import org.chromium.chrome.browser.tasks.tab_management.vertical_tabs.VerticalExternalViewDragDropReorderStrategy.DropTargetResult;
 import org.chromium.chrome.browser.tasks.tab_management.vertical_tabs.VerticalTabItemHoverController.TabHoverListener;
@@ -118,6 +119,7 @@ import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateMa
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager.AppHeaderObserver;
 import org.chromium.components.browser_ui.util.motion.MotionEventInfo;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.accessibility.KeyboardFocusUtil;
 import org.chromium.ui.base.ActivityResultTracker;
 import org.chromium.ui.base.WindowAndroid;
@@ -194,7 +196,7 @@ public class VerticalTabListCoordinator {
     private final VerticalPinnedTabListRecyclerView mPinnedTabsRecyclerView;
     private final ListObservable.ListObserver<Void> mPinnedTabsListObserver;
     private final TabModelSelector mTabModelSelector;
-    private final Profile mProfile;
+    private final Profile mOriginalProfile;
     private final WindowAndroid mWindowAndroid;
     private final ActivityResultTracker mActivityResultTracker;
     private final MultiInstanceManager mMultiInstanceManager;
@@ -221,16 +223,15 @@ public class VerticalTabListCoordinator {
     private final VerticalTabItemHoverController mTabItemHoverController;
     private final RecyclerView.OnScrollListener mOnScrollListener;
     private final VerticalTabKeyboardHandler mKeyboardHandler;
-    private final BackPressManager mBackPressManager;
-    private final TabSwitcherBackPressHandlerManager mBackPressHandlerManager =
-            new TabSwitcherBackPressHandlerManager();
     private final @Nullable DesktopWindowStateManager mDesktopWindowStateManager;
     private final @Nullable AppHeaderObserver mAppHeaderObserver;
     private final @Nullable BooleanSupplier mCanActivateTabLayoutToggleMenuSupplier;
     private final @Nullable UndoBarThrottle mUndoBarThrottle;
     private final @Nullable TabUnderlineManager mTabUnderlineManager;
+    private final @Nullable GroupedTabListDataProvider mDataProvider;
     private final BrowserControlsStateProvider mBrowserControlsStateProvider;
     private final Supplier<@Nullable TabContentManager> mTabContentManagerSupplier;
+    private final Supplier<TabWindowManager> mTabWindowManagerSupplier;
     private final List<DragSurface> mDragSurfaces = new ArrayList<>();
     private final TabSwitcherDragHandler mTabSwitcherDragHandler;
     private final DragHandlerDelegate mNonOriginatingDragHandlerDelegate;
@@ -241,9 +242,6 @@ public class VerticalTabListCoordinator {
     private @Nullable TabGroupContextMenuCoordinator mTabGroupContextMenuCoordinator;
     private @Nullable StripDragShadowView mDragShadowView;
     private @Nullable MultiThumbnailCardProvider mMultiThumbnailCardProvider;
-
-    /** Decor view the drag-end relay is installed on while a rail-initiated drag is in flight. */
-    private @Nullable View mDragEndRelayView;
 
     private @Nullable ExternalDragObserver mExternalDragObserver;
 
@@ -297,24 +295,23 @@ public class VerticalTabListCoordinator {
     }
 
     private class VerticalTabListClickHandler implements TabListItemOnClickListenerProvider {
-        private final TabActionListener mTabGroupClickedListener =
-                new TabActionListener() {
-                    @Override
-                    public void run(
-                            View view, int tabId, @Nullable MotionEventInfo triggeringMotion) {
-                        toggleTabGroupExpansion(tabId);
-                    }
-
-                    @Override
-                    public void run(
-                            View view, String syncId, @Nullable MotionEventInfo triggeringMotion) {
-                        // Intentional no-op: Sync groups are not supported in Vertical Tabs.
-                    }
-                };
-
         @Override
         public @Nullable TabActionListener onTabGroupClicked(Tab tab) {
-            return mTabGroupClickedListener;
+            TabGroupId tabGroupId = tab.getTabGroupId();
+            if (tabGroupId == null) return null;
+            return new TabActionListener() {
+                @Override
+                public void run(View view, int tabId, @Nullable MotionEventInfo triggeringMotion) {
+                    mMediator.toggleTabGroupExpansion(tabGroupId.getToken());
+                }
+
+                @Override
+                public void run(
+                        View view, String syncId, @Nullable MotionEventInfo triggeringMotion) {
+                    // Intentional no-op: only archived group cards pass a sync ID, and Vertical
+                    // Tabs doesn't display Archived tabs/group.
+                }
+            };
         }
 
         @Override
@@ -340,7 +337,7 @@ public class VerticalTabListCoordinator {
                 Tab tab,
                 PropertyModel model,
                 Supplier<TabActionListener> defaultOverflowListenerSupplier) {
-            Token tabGroupId = tab.getTabGroupId();
+            Token tabGroupId = TabGroupId.toOptionalToken(tab.getTabGroupId());
             if (tabGroupId == null) {
                 return null;
             }
@@ -372,7 +369,8 @@ public class VerticalTabListCoordinator {
      *
      * @param activity The host activity.
      * @param tabModelSelector The selector for accessing tab models.
-     * @param profile The current user profile.
+     * @param originalProfile The regular profile that owns this window's tabs. Incognito tabs are
+     *     still shown, and their incognito state comes from the tab model.
      * @param verticalTabsActionDelegate Delegate for performing actions on tabs.
      * @param windowAndroid The window hosting the UI.
      * @param activityResultTracker Tracker for activity results.
@@ -391,12 +389,15 @@ public class VerticalTabListCoordinator {
      * @param undoBarThrottle Throttler for undo bar messages.
      * @param browserControlsStateProvider Provider for browser controls sizing and state.
      * @param backPressManager Manager for intercepting system back press and physical ESC keys.
+     * @param backPressHandlerManager The activity's shared handler for cancelling tab drags on ESC.
+     * @param tabWindowManagerSupplier Supplier for the {@link TabWindowManager}.
+     * @param collapseController The controller that owns the rail collapse state.
      */
     @SuppressLint("ClickableViewAccessibility")
     public VerticalTabListCoordinator(
             Activity activity,
             TabModelSelector tabModelSelector,
-            Profile profile,
+            Profile originalProfile,
             VerticalTabsActionDelegate verticalTabsActionDelegate,
             WindowAndroid windowAndroid,
             ActivityResultTracker activityResultTracker,
@@ -413,12 +414,16 @@ public class VerticalTabListCoordinator {
             Supplier<@Nullable TabContentManager> tabContentManagerSupplier,
             @Nullable UndoBarThrottle undoBarThrottle,
             BrowserControlsStateProvider browserControlsStateProvider,
-            BackPressManager backPressManager) {
+            BackPressManager backPressManager,
+            TabSwitcherBackPressHandlerManager backPressHandlerManager,
+            Supplier<TabWindowManager> tabWindowManagerSupplier,
+            VerticalTabRailCollapseController collapseController) {
         mCanActivateTabLayoutToggleMenuSupplier = canActivateTabLayoutToggleMenuSupplier;
         mVerticalTabsActiveSupplier = verticalTabsActiveSupplier;
         mVerticalTabsWidthSupplier = verticalTabsWidthSupplier;
         mTabModelSelector = tabModelSelector;
-        mProfile = profile;
+        assert !originalProfile.isOffTheRecord() : "Expecting a non-incognito profile.";
+        mOriginalProfile = originalProfile;
         mWindowAndroid = windowAndroid;
         mActivityResultTracker = activityResultTracker;
         mMultiInstanceManager = multiInstanceManager;
@@ -427,19 +432,19 @@ public class VerticalTabListCoordinator {
         mDataSharingTabManager = dataSharingTabManager;
         mUndoBarThrottle = undoBarThrottle;
         mBrowserControlsStateProvider = browserControlsStateProvider;
-        mBackPressManager = backPressManager;
-        // Register the TabSwitcherBackPressHandlerManager to receive ESC / Back events.
-        mBackPressManager.addHandler(
-                mBackPressHandlerManager, BackPressHandler.Type.CANCEL_TAB_SWITCHER_DRAG);
+        // The tab switcher shares this handler and may have registered it first.
+        if (!backPressManager.has(BackPressHandler.Type.CANCEL_TAB_SWITCHER_DRAG)) {
+            backPressManager.addHandler(
+                    backPressHandlerManager, BackPressHandler.Type.CANCEL_TAB_SWITCHER_DRAG);
+        }
         mTabContentManagerSupplier = tabContentManagerSupplier;
+        mTabWindowManagerSupplier = tabWindowManagerSupplier;
         if (GlicEnabling.isEnabledByFlags() || ContextualTasksUtils.isContextualTasksUiEnabled()) {
             mTabUnderlineManager = new TabUnderlineManager(windowAndroid);
         } else {
             mTabUnderlineManager = null;
         }
-        mCollapseController =
-                new VerticalTabRailCollapseController(
-                        this::setRailCollapseState, this::setCollapseButtonEnabled, mWindowAndroid);
+        mCollapseController = collapseController;
         mModelList = new TabListModel();
 
         mContainerView =
@@ -582,7 +587,8 @@ public class VerticalTabListCoordinator {
                         R.dimen.default_favicon_corner_radius,
                         TabFavicon::getBitmap);
 
-        mTabSwitcherDragHandler = createTabSwitcherDragHandler(activity, tabModelSelector);
+        mTabSwitcherDragHandler =
+                createTabSwitcherDragHandler(activity, tabModelSelector, backPressHandlerManager);
         mNonOriginatingDragHandlerDelegate =
                 createNonOriginatingDragHandlerDelegate(mTabSwitcherDragHandler);
         mTabSwitcherDragHandler.setDragHandlerDelegate(mNonOriginatingDragHandlerDelegate);
@@ -602,6 +608,13 @@ public class VerticalTabListCoordinator {
         mDropIndicatorDecoration = new VerticalTabDropIndicatorDecoration(activity);
         recyclerView.addItemDecoration(mDropIndicatorDecoration);
 
+        mDataProvider =
+                TabUiFeatureUtilities.isTabUiDataVirtualizationEnabled(TabListLayoutType.NESTED)
+                        ? new GroupedTabListDataProvider(
+                                TabListDataProvider.createSingleModelListSupplier(
+                                        tabModelSelector.getCurrentTabModelSupplier()),
+                                /* supportsGroupExpansion= */ true)
+                        : null;
         TabListConfig tabListConfig =
                 new TabListConfig.Builder(TabListLayoutType.NESTED)
                         .setSupportsTabGroups(/* supportsTabGroups= */ true)
@@ -612,11 +625,15 @@ public class VerticalTabListCoordinator {
                                 mCollapseController.getRailCollapseStateSupplier())
                         .setTabHoverListener(mTabItemHoverController.getTabHoverListener())
                         .setTabUnderlineManager(mTabUnderlineManager)
+                        .setDataProvider(mDataProvider)
                         .build();
 
-        // The tab search button is only shown when tab search is enabled, matching the
-        // horizontal tab strip.
+        // The tab search button opens the tab search overlay when enabled, matching the horizontal
+        // tab strip. When the overlay is disabled, fall back to the grid tab switcher (Hub) search
+        // as long as the grid tab switcher is available; otherwise hide the button entirely since
+        // it would have no functional target.
         boolean isTabSearchEnabled = ChromeFeatureList.sTabSearchForDesktop.isEnabled();
+        boolean isHubSearchAvailable = !TabSwitcherUtils.isGridTabSwitcherDisabled();
         mContainerModel =
                 new PropertyModel.Builder(VerticalTabListProperties.ALL_KEYS)
                         .with(
@@ -624,11 +641,15 @@ public class VerticalTabListCoordinator {
                                 v -> {
                                     RecordUserAction.record(
                                             "Android.VerticalTabs.SearchButtonClicked");
-                                    verticalTabsActionDelegate.openTabSearch();
+                                    if (isTabSearchEnabled) {
+                                        verticalTabsActionDelegate.openTabSearch();
+                                    } else {
+                                        verticalTabsActionDelegate.openHubSearch();
+                                    }
                                 })
                         .with(
                                 VerticalTabListProperties.IS_SEARCH_BUTTON_VISIBLE,
-                                isTabSearchEnabled)
+                                isTabSearchEnabled || isHubSearchAvailable)
                         .with(
                                 VerticalTabListProperties.ON_NEW_TAB_CLICK_LISTENER,
                                 v -> handleNewTabButtonClick())
@@ -673,7 +694,7 @@ public class VerticalTabListCoordinator {
                         TabListEditorCoordinator.UNLIMITED_SELECTION,
                         /* onDragStateChangedListener */ CallbackUtils.emptyRunnable());
 
-        mMediator.initWithNative(profile.getOriginalProfile());
+        mMediator.initWithNative(originalProfile);
         mMediator.setupAccessibilityDelegate(mRecyclerView);
         mMediator.setOnLongPressTabItemEventListener(
                 (tabId, cardView) -> {
@@ -853,11 +874,6 @@ public class VerticalTabListCoordinator {
                     }
 
                     @Override
-                    public void willCloseTab(Tab tab, boolean didCloseAlone) {
-                        mTabItemHoverController.resetHoverState();
-                    }
-
-                    @Override
                     public void willCloseTabs(
                             List<Tab> tabs, boolean isAllTabs, boolean allowUndo) {
                         mTabItemHoverController.resetHoverState();
@@ -949,6 +965,7 @@ public class VerticalTabListCoordinator {
         mMediator.destroy();
         mRecyclerView.setAdapter(null);
         mModelList.clear();
+        if (mDataProvider != null) mDataProvider.destroy();
         mTabModelSelector.removeObserver(mTabModelSelectorObserver);
         mTabModelSelector.getCurrentTabModelSupplier().removeObserver(mCurrentTabModelObserver);
         mTabListFaviconProvider.destroy();
@@ -980,10 +997,6 @@ public class VerticalTabListCoordinator {
         mSpineDecoration.destroy();
         mTabModelSelectorTabModelObserver.destroy();
         mVerticalTabsActiveSupplier.removeObserver(mActiveObserver);
-        if (mBackPressManager.has(BackPressHandler.Type.CANCEL_TAB_SWITCHER_DRAG)) {
-            mBackPressManager.removeHandler(BackPressHandler.Type.CANCEL_TAB_SWITCHER_DRAG);
-        }
-        removeDragEndRelay();
         // The drag handler is destroyed without ending an in-progress drag through its listener,
         // so the drag's end would never be reported otherwise.
         notifyExternalDragEnded();
@@ -998,7 +1011,6 @@ public class VerticalTabListCoordinator {
         mRecyclerView.removeOnScrollListener(mOnScrollListener);
 
         mRailHoverController.destroy();
-        mCollapseController.destroy();
         if (mTabUnderlineManager != null) {
             mTabUnderlineManager.destroy();
         }
@@ -1033,11 +1045,6 @@ public class VerticalTabListCoordinator {
 
     public VerticalTabPinnedDropIndicatorDecoration getPinnedDropIndicatorDecorationForTesting() {
         return mPinnedDropIndicatorDecoration;
-    }
-
-    /** Returns the {@link VerticalTabRailCollapseController} for managing rail collapse state. */
-    VerticalTabRailCollapseController getCollapseController() {
-        return mCollapseController;
     }
 
     /**
@@ -1135,16 +1142,6 @@ public class VerticalTabListCoordinator {
             return true;
         }
         return false;
-    }
-
-    /**
-     * Toggles the expanded/collapsed visual and layout state of a tab group.
-     *
-     * @param tabId The ID of a tab in the tab group.
-     */
-    @VisibleForTesting
-    void toggleTabGroupExpansion(int tabId) {
-        mMediator.toggleTabGroupExpansion(tabId);
     }
 
     private void setActive(boolean isActive) {
@@ -1252,12 +1249,12 @@ public class VerticalTabListCoordinator {
     }
 
     private boolean isIncognitoButtonVisible() {
-        if (mProfile.shutdownStarted() || IncognitoUtils.shouldOpenIncognitoAsWindow()) {
+        if (mOriginalProfile.shutdownStarted() || IncognitoUtils.shouldOpenIncognitoAsWindow()) {
             return false;
         }
         TabModel incognitoModel = mTabModelSelector.getModel(/* incognito= */ true);
         boolean hasIncognitoTabs = incognitoModel != null && incognitoModel.getCount() > 0;
-        return hasIncognitoTabs && IncognitoUtils.isIncognitoModeEnabled(mProfile);
+        return hasIncognitoTabs && IncognitoUtils.isIncognitoModeEnabled(mOriginalProfile);
     }
 
     private void updateIncognitoButtonVisibility() {
@@ -1360,7 +1357,8 @@ public class VerticalTabListCoordinator {
                     @Nullable Tab firstGroupTab = null;
                     if (isGroupHeader) {
                         tabGroupId = assumeNonNull(model.get(TabProperties.TAB_GROUP_HEADER_ID));
-                        List<Tab> groupTabs = tabModel.getTabsInGroup(tabGroupId);
+                        List<Tab> groupTabs =
+                                tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(tabGroupId));
                         if (groupTabs.isEmpty()) return;
                         firstGroupTab = groupTabs.get(0);
                     } else {
@@ -1392,10 +1390,6 @@ public class VerticalTabListCoordinator {
 
                     initDragShadowView(viewHolder.itemView.getContext());
 
-                    // Installed before the drag starts: ACTION_DRAG_STARTED is dispatched
-                    // asynchronously, but only a view that already has a listener can claim it.
-                    installDragEndRelay(mTabSwitcherDragHandler);
-
                     boolean dragStarted;
                     if (isGroupHeader) {
                         if (mDragShadowView != null) {
@@ -1423,7 +1417,6 @@ public class VerticalTabListCoordinator {
                     }
 
                     if (!dragStarted) {
-                        removeDragEndRelay();
                         if (mDragShadowView != null) {
                             mDragShadowView.clear();
                         }
@@ -1469,7 +1462,7 @@ public class VerticalTabListCoordinator {
                         tabContentManager,
                         mTabModelSelector.getCurrentTabModelSupplier(),
                         TabFavicon::getBitmap);
-        mMultiThumbnailCardProvider.initWithNative(mProfile.getOriginalProfile());
+        mMultiThumbnailCardProvider.initWithNative(mOriginalProfile);
 
         mDragShadowView =
                 (StripDragShadowView)
@@ -1487,7 +1480,9 @@ public class VerticalTabListCoordinator {
     }
 
     private TabSwitcherDragHandler createTabSwitcherDragHandler(
-            Activity activity, TabModelSelector tabModelSelector) {
+            Activity activity,
+            TabModelSelector tabModelSelector,
+            TabSwitcherBackPressHandlerManager backPressHandlerManager) {
         if (sTabSwitcherDragHandlerSupplierForTesting != null) {
             return sTabSwitcherDragHandlerSupplierForTesting.get();
         }
@@ -1502,88 +1497,11 @@ public class VerticalTabListCoordinator {
                         activitySupplier,
                         mMultiInstanceManager,
                         dragDropDelegate,
-                        mBackPressHandlerManager,
-                        /* fadeDragShadow= */ false);
+                        backPressHandlerManager,
+                        /* fadeDragShadow= */ false,
+                        mTabWindowManagerSupplier);
         dragHandler.setTabModelSelector(tabModelSelector);
         return dragHandler;
-    }
-
-    /**
-     * Installs a relay on the window's decor view that forwards {@code ACTION_DRAG_ENDED} to {@code
-     * dragHandler} when the rail is unable to receive it.
-     *
-     * <p>The rail's only drag listener lives on the rail container, which sits in the subtree that
-     * {@code SideUiCoordinatorImpl} removes from the anchor container ({@code
-     * anchorContainer.removeView(sideUiContainerView)}) when the window is resized below the width
-     * that shows vertical tabs. {@code ViewGroup#removeViewInternal()} drops the removed child from
-     * {@code mChildrenInterestedInDrag} and {@code ViewGroup#dispatchDetachedFromWindow()} clears
-     * the detached subtree's own drag bookkeeping, so from then on the container is not sent {@code
-     * ACTION_DRAG_ENDED}: {@link TabSwitcherDragHandler} never reaches {@code finishDrag()}, the
-     * process-wide {@link DragDropGlobalState} is never released, and the tabbed activity's drag
-     * touch observer ({@code e -> DragDropGlobalState.hasValue()}) then swallows every touch in
-     * every Chrome window of the process.
-     *
-     * <p>The decor view outlives the rail, so it is used purely as a delivery point. The relay
-     * claims {@code ACTION_DRAG_STARTED}, because only views that claim it are sent {@code
-     * ACTION_DRAG_ENDED}, and forwards nothing but that end event. Forwarding the event rather than
-     * open-coding a teardown is deliberate: the handler's normal end path both releases the drag
-     * state and restores the rail through {@code handleExternalDragEnd()} - dragged item, single
-     * item min height, drag shadow, drop indicators, delegate reset - so the rail is intact when
-     * the window is widened again.
-     *
-     * <p>A view has a single {@code OnDragListener} slot. Nothing else in Chrome sets one on a
-     * decor view; do not add a second one without merging it with this.
-     *
-     * <p>Not installed with {@link ChromeFeatureList#SIDE_UI_ALLOW_PAUSE}: the rail's Side UI
-     * container is then frozen for the duration of a drag started from the rail (see {@link
-     * VerticalTabsSideUiCoordinator}), so the rail's listener is never detached mid-drag and {@code
-     * ACTION_DRAG_ENDED} reaches it on its normal path. TODO(crbug.com/556140903): Remove the relay
-     * once the flag ships.
-     *
-     * @param dragHandler The drag handler to forward {@code ACTION_DRAG_ENDED} to.
-     */
-    private void installDragEndRelay(TabSwitcherDragHandler dragHandler) {
-        removeDragEndRelay();
-        if (ChromeFeatureList.sSideUiAllowPause.isEnabled()) return;
-
-        Activity activity = mWindowAndroid.getActivity().get();
-        if (activity == null) return;
-        Window window = activity.getWindow();
-        if (window == null) return;
-        // peekDecorView() rather than getDecorView(), so that starting a drag never inflates one.
-        View decorView = window.peekDecorView();
-        if (decorView == null) return;
-
-        mDragEndRelayView = decorView;
-        decorView.setOnDragListener(
-                (view, dragEvent) -> {
-                    switch (dragEvent.getAction()) {
-                        case DragEvent.ACTION_DRAG_STARTED:
-                            // Claiming is what makes ACTION_DRAG_ENDED get delivered here. Never
-                            // claim a drop: the real drop targets are descendants of the decor
-                            // view and beat it in ViewGroup#findFrontmostDroppableChildAt.
-                            return true;
-                        case DragEvent.ACTION_DRAG_ENDED:
-                            removeDragEndRelay();
-                            // False once an attached rail listener has already handled this same
-                            // event: a ViewGroup runs its own drag listener after its children's,
-                            // and finishDrag() has cleared the handler's drag source by then.
-                            if (dragHandler.isDragSource()) {
-                                dragHandler.onDrag(view, dragEvent);
-                            }
-                            return false;
-                        default:
-                            return false;
-                    }
-                });
-    }
-
-    /** Uninstalls the drag-end relay. No-op when it is not installed. */
-    private void removeDragEndRelay() {
-        if (mDragEndRelayView == null) return;
-
-        mDragEndRelayView.setOnDragListener(null);
-        mDragEndRelayView = null;
     }
 
     /**
@@ -1792,7 +1710,8 @@ public class VerticalTabListCoordinator {
                     int indexInGroup = 0;
 
                     if (destGroupId != null) {
-                        List<Tab> groupTabs = tabModel.getTabsInGroup(destGroupId);
+                        List<Tab> groupTabs =
+                                tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(destGroupId));
                         if (groupTabs.isEmpty()) {
                             destGroupId = null;
                         } else {
@@ -1816,7 +1735,7 @@ public class VerticalTabListCoordinator {
                     if (destGroupId != null) {
                         tabModel.mergeListOfTabsToExistingGroup(
                                 Collections.singletonList(tab),
-                                destGroupId,
+                                TabGroupId.fromRawToken(destGroupId),
                                 indexInGroup,
                                 TabGroupMergeNotificationType.DONT_NOTIFY);
                     }
@@ -1835,17 +1754,17 @@ public class VerticalTabListCoordinator {
                 if (tab.getTabGroupId() == null && !dropData.isTabInGroup) {
                     return;
                 }
+                TabWindowManager tabWindowManager = mTabWindowManagerSupplier.get();
                 TabModel sourceTabModel = null;
                 if (dropData.windowId != TabWindowManager.INVALID_WINDOW_ID) {
                     TabModelSelector sourceSelector =
-                            TabWindowManagerSingleton.getInstance()
-                                    .getTabModelSelectorById(dropData.windowId);
+                            tabWindowManager.getTabModelSelectorById(dropData.windowId);
                     if (sourceSelector != null) {
                         sourceTabModel = sourceSelector.getModel(tab.isIncognitoBranded());
                     }
                 }
                 if (sourceTabModel == null) {
-                    sourceTabModel = TabWindowManagerSingleton.getInstance().getTabModelForTab(tab);
+                    sourceTabModel = tabWindowManager.getTabModelForTab(tab);
                 }
                 if (sourceTabModel != null && sourceTabModel.isTabInTabGroup(tab)) {
                     sourceTabModel
@@ -1878,7 +1797,8 @@ public class VerticalTabListCoordinator {
             if (TabProperties.isTabGroupHeader(model)) {
                 Token groupId = model.get(TabProperties.TAB_GROUP_HEADER_ID);
                 if (groupId != null) {
-                    draggedTabs.addAll(tabModel.getTabsInGroup(groupId));
+                    draggedTabs.addAll(
+                            tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId)));
                 }
             } else {
                 int tabId = model.get(TabProperties.TAB_ID);
@@ -2199,7 +2119,9 @@ public class VerticalTabListCoordinator {
         mRecyclerView.post(
                 () -> {
                     TabModel currentModel = mTabModelSelector.getCurrentModel();
-                    if (currentModel == null || !currentModel.containsTabGroup(tabGroupId)) {
+                    if (currentModel == null
+                            || !currentModel.containsTabGroup(
+                                    TabGroupId.fromOptionalToken(tabGroupId))) {
                         return;
                     }
 
@@ -2219,10 +2141,12 @@ public class VerticalTabListCoordinator {
         if (tabGroupId == null) return false;
 
         TabModel currentModel = mTabModelSelector.getCurrentModel();
-        if (currentModel == null || !currentModel.containsTabGroup(tabGroupId)) {
+        if (currentModel == null
+                || !currentModel.containsTabGroup(TabGroupId.fromOptionalToken(tabGroupId))) {
             return false;
         }
-        List<Tab> tabsInGroup = currentModel.getTabsInGroup(tabGroupId);
+        List<Tab> tabsInGroup =
+                currentModel.getTabsInGroup(TabGroupId.fromOptionalToken(tabGroupId));
         if (tabsInGroup.isEmpty()) {
             return false;
         }

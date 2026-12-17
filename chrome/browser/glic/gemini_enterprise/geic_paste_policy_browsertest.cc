@@ -72,6 +72,7 @@ class GeicPastePolicyBrowserTest : public GlicBrowserTest {
     GlicBrowserTest::SetUpCommandLine(command_line);
     command_line->AppendSwitchASCII(geic::kGeicGuestURLSwitch,
                                     GetGuestURL().spec());
+    command_line->AppendSwitch(geic::kGeicAllowAnyGuestURLSwitch);
     command_line->AppendSwitch(::switches::kGlicDev);
   }
 
@@ -138,7 +139,7 @@ class GeicPastePolicyBrowserTest : public GlicBrowserTest {
       ADD_FAILURE() << "GEiC client did not become ready: " << ready.error();
       return nullptr;
     }
-    EXPECT_EQ(GlicProviderLatch::GetProvider(*GetProfile()),
+    EXPECT_EQ(GlicProviderLatch::GetProviderForTesting(*GetProfile()),
               GlicProvider::kGeminiEnterprise);
     EXPECT_TRUE(GlicKeyedService::IsNoWebviewEnabled(GetProfile()));
 

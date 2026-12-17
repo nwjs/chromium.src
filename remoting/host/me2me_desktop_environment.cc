@@ -98,6 +98,7 @@ Me2MeDesktopEnvironment::CreateScreenControls() {
   return resizer;
 }
 
+// LINT.IfChange(get_capabilities)
 std::string Me2MeDesktopEnvironment::GetCapabilities() const {
   std::string capabilities = BasicDesktopEnvironment::GetCapabilities();
   if (!capabilities.empty()) {
@@ -153,6 +154,7 @@ std::string Me2MeDesktopEnvironment::GetCapabilities() const {
 
   return capabilities;
 }
+// LINT.ThenChange(//remoting/host/desktop_session_proxy.cc:get_capabilities)
 
 Me2MeDesktopEnvironment::Me2MeDesktopEnvironment(
     scoped_refptr<base::SingleThreadTaskRunner> caller_task_runner,
@@ -243,11 +245,12 @@ bool Me2MeDesktopEnvironment::InitializeSecurity(
     }
 #elif BUILDFLAG(IS_MAC)
     if (desktop_environment_options().enable_privacy_overlay()) {
-      // TODO(crbug.com/451238243): Hook up HostWindow::CreatePrivacyOverlay().
-      NOTIMPLEMENTED();
+      disconnect_window_ = HostWindow::CreatePrivacyOverlay(
+          interaction_strategy().CreateLocalInputMonitor());
+    } else {
+      disconnect_window_ = HostWindow::CreateAutoHidingDisconnectWindow(
+          interaction_strategy().CreateLocalInputMonitor());
     }
-    disconnect_window_ = HostWindow::CreateAutoHidingDisconnectWindow(
-        interaction_strategy().CreateLocalInputMonitor());
 #else
     if (desktop_environment_options().enable_privacy_overlay()) {
       NOTIMPLEMENTED();

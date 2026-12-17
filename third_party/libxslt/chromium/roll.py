@@ -77,6 +77,12 @@ PATCHES = [
     '0006-Fix-type-confusion-in-xsltParseTemplateContent.patch',
     '0007-Return-an-empty-node-set-from-document-function-with-invalid-uri.patch',
     '0008-Fix-use-after-free-in-direct-pattern-match-cache.patch',
+    '0009-Fix-key-pattern-parsing-and-validate-node-document-i.patch',
+    '0010-Check-element-node-type-in-xsltLoadStylesheetPI.patch',
+    '0011-Check-allocation-failure-in-xsltAddTextString.patch',
+    '0012-Traverse-xslt-data-structures-better-when-normalizin.patch',
+    '0014-Avoid-mutating-template-content-across-includes.patch',
+    '0015-Fix-pattern-extra-slot-allocation-and-error-handling.patch',
 ]
 
 

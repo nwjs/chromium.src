@@ -23,6 +23,9 @@
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/i18n/icu4c_tag_converter.h"
+#include "base/i18n/icubridge/default_icu_locale.h"
+#include "base/i18n/language_tag.h"
 #include "base/i18n/string_compare.h"
 #include "base/location.h"
 #include "base/memory/weak_ptr.h"
@@ -78,7 +81,6 @@
 #include "device/fido/enclave/constants.h"
 #include "device/fido/enclave/metrics.h"
 #include "device/fido/fido_authenticator.h"
-#include "device/fido/fido_discovery_factory.h"
 #include "device/fido/fido_request_handler_base.h"
 #include "device/fido/pin.h"
 #include "device/fido/public/features.h"
@@ -86,7 +88,6 @@
 #include "device/fido/public/fido_transport_protocol.h"
 #include "device/fido/public/fido_types.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
-#include "third_party/icu/source/common/unicode/locid.h"
 #include "third_party/icu/source/common/unicode/utypes.h"
 #include "third_party/icu/source/i18n/unicode/coll.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -1714,17 +1715,10 @@ void AuthenticatorRequestDialogController::SetUIPresentation(
 }
 
 void AuthenticatorRequestDialogController::ConfigureEnclaveForUpgrade(
-    device::FidoDiscoveryFactory* discovery_factory,
+    PasskeyUpgradeRequestController::EnclaveRequestCallback
+        enclave_request_callback,
     bool cmtg_key_requested) {
   CHECK(!passkey_upgrade_request_controller_);
-
-  using EnclaveEventStream = device::FidoDiscoveryBase::EventStream<
-      std::unique_ptr<device::enclave::CredentialRequest>>;
-  std::unique_ptr<EnclaveEventStream> event_stream;
-  PasskeyUpgradeRequestController::EnclaveRequestCallback
-      enclave_request_callback;
-  std::tie(enclave_request_callback, event_stream) = EnclaveEventStream::New();
-  discovery_factory->set_enclave_ui_request_stream(std::move(event_stream));
 
   content::RenderFrameHost* render_frame_host = MaybeGetRenderFrameHost();
   if (!render_frame_host) {
@@ -1923,9 +1917,11 @@ void AuthenticatorRequestDialogController::SortRecognizedCredentials() {
                     std::ref(id_comparator));
 
   struct UsernameComparator {
-    explicit UsernameComparator(const icu::Locale* locale) {
+    explicit UsernameComparator(const base::i18n::LanguageTag& locale) {
       UErrorCode error = U_ZERO_ERROR;
-      collator_.reset(icu::Collator::createInstance(*locale, error));
+      collator_.reset(icu::Collator::createInstance(
+          base::i18n::IcuLocaleConverter::GetInstance().FromLanguageTag(locale),
+          error));
     }
 
     bool operator()(const device::DiscoverableCredentialMetadata& a,
@@ -1937,7 +1933,7 @@ void AuthenticatorRequestDialogController::SortRecognizedCredentials() {
 
     std::unique_ptr<icu::Collator> collator_;
   };
-  UsernameComparator user_name_comparator(&icu::Locale::getDefault());
+  UsernameComparator user_name_comparator(base::i18n::GetDefaultIcuLocale());
 
   std::ranges::stable_sort(transport_availability_.recognized_credentials,
                            std::ref(user_name_comparator));
@@ -2009,7 +2005,7 @@ void AuthenticatorRequestDialogController::PopulateMechanisms() {
     }
   }
   if (!did_enumerate_local_passkeys &&
-      transport_availability_.available_transports.contains(
+      transport_availability_.available_transports.Has(
           AuthenticatorTransport::kInternal)) {
     transports_to_list_if_active.push_back(AuthenticatorTransport::kInternal);
   }
@@ -2019,7 +2015,7 @@ void AuthenticatorRequestDialogController::PopulateMechanisms() {
   bool include_add_phone_option = false;
 
   if (model_->cable_qr_string.has_value() &&
-      transport_availability_.available_transports.contains(kCable)) {
+      transport_availability_.available_transports.Has(kCable)) {
     include_add_phone_option = !windows_handles_hybrid;
   }
 
@@ -2091,7 +2087,7 @@ void AuthenticatorRequestDialogController::PopulateMechanisms() {
   // not available, if tapping it would trigger a prompt to enable BLE, or if
   // hints suggest that hybrid and USB should be separate options.
   const bool include_usb_option =
-      transport_availability_.available_transports.contains(
+      transport_availability_.available_transports.Has(
           AuthenticatorTransport::kUsbHumanInterfaceDevice) &&
       (!include_add_phone_option ||
        transport_availability_.ble_status != BleStatus::kOn ||
@@ -2100,7 +2096,7 @@ void AuthenticatorRequestDialogController::PopulateMechanisms() {
 
   if (include_add_phone_option) {
     model_->show_security_key_on_qr_sheet =
-        transport_availability_.available_transports.contains(
+        transport_availability_.available_transports.Has(
             AuthenticatorTransport::kUsbHumanInterfaceDevice) &&
         !include_usb_option;
     std::u16string label = l10n_util::GetStringUTF16(
@@ -2119,7 +2115,7 @@ void AuthenticatorRequestDialogController::PopulateMechanisms() {
   }
 
   for (const auto transport : transports_to_list_if_active) {
-    if (!transport_availability_.available_transports.contains(transport)) {
+    if (!transport_availability_.available_transports.Has(transport)) {
       continue;
     }
 
@@ -2408,9 +2404,11 @@ void AuthenticatorRequestDialogController::PopulatePasswords() {
             &AuthenticatorRequestDialogModel::OnPasswordCredentialSelected,
             base::Unretained(model_.get()),
             std::make_pair(password->username_value,
-                           password->password_value.value())));
+                           password->password_value)));
     mechanism.description = l10n_util::GetStringUTF16(
-        IDS_PASSWORD_MANAGER_PASSWORD_FROM_GOOGLE_PASSWORD_MANAGER);
+        ui_presentation() == UIPresentation::kModalImmediate
+            ? IDS_PASSWORD_MANAGER_PASSWORD_FROM_GOOGLE_PASSWORD_MANAGER
+            : IDS_WEBAUTHN_SOURCE_GOOGLE_PASSWORD_MANAGER);
 
     model_->mechanisms.emplace_back(std::move(mechanism));
   }

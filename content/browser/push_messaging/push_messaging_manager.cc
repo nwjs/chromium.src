@@ -11,6 +11,7 @@
 
 #include "base/check_op.h"
 #include "base/command_line.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/metrics/histogram_macros.h"
@@ -24,6 +25,7 @@
 #include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/browser/service_worker/service_worker_context_core.h"
 #include "content/browser/service_worker/service_worker_context_wrapper.h"
+#include "content/browser/service_worker/service_worker_registry.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/child_process_host.h"
@@ -37,6 +39,7 @@
 #include "third_party/blink/public/mojom/devtools/console_message.mojom.h"
 #include "third_party/blink/public/mojom/push_messaging/push_messaging.mojom.h"
 #include "third_party/blink/public/mojom/push_messaging/push_messaging_status.mojom.h"
+#include "third_party/blink/public/mojom/service_worker/service_worker_database.mojom-forward.h"
 #include "url/origin.h"
 
 namespace content {
@@ -181,6 +184,13 @@ void PushMessagingManager::Subscribe(
     return;
   }
 
+  if (service_worker_registration_id ==
+          blink::mojom::kInvalidServiceWorkerRegistrationId &&
+      base::FeatureList::IsEnabled(kServiceWorkerValidateUserDataArguments)) {
+    receivers_.ReportBadMessage("Invalid service worker registration ID");
+    return;
+  }
+
   RegisterData data;
 
   data.service_worker_registration_id = service_worker_registration_id;
@@ -206,7 +216,7 @@ void PushMessagingManager::Subscribe(
   // own registration.
   if (service_worker_registration->ancestor_frame_type() ==
       blink::mojom::AncestorFrameType::kFencedFrame) {
-    bad_message::ReceivedBadMessage(render_process_host_->GetDeprecatedID(),
+    bad_message::ReceivedBadMessage(render_process_host_->GetID(),
                                     bad_message::PMM_SUBSCRIBE_IN_FENCED_FRAME);
     return;
   }
@@ -339,7 +349,7 @@ void PushMessagingManager::Register(PushMessagingManager::RegisterData data) {
             blink::mojom::PushRegistrationStatus::INCOGNITO_PERMISSION_DENIED);
       } else {
         RenderFrameHostImpl* render_frame_host_impl =
-            RenderFrameHostImpl::FromID(render_process_host_->GetDeprecatedID(),
+            RenderFrameHostImpl::FromID(render_process_host_->GetID(),
                                         render_frame_id_);
         if (render_frame_host_impl) {
           render_frame_host_impl->AddMessageToConsole(
@@ -533,6 +543,13 @@ void PushMessagingManager::Unsubscribe(int64_t service_worker_registration_id,
     return;
   }
 
+  if (service_worker_registration_id ==
+          blink::mojom::kInvalidServiceWorkerRegistrationId &&
+      base::FeatureList::IsEnabled(kServiceWorkerValidateUserDataArguments)) {
+    receivers_.ReportBadMessage("Invalid service worker registration ID");
+    return;
+  }
+
   scoped_refptr<ServiceWorkerRegistration> service_worker_registration =
       service_worker_context_->GetLiveRegistration(
           service_worker_registration_id);
@@ -551,27 +568,6 @@ void PushMessagingManager::Unsubscribe(int64_t service_worker_registration_id,
     return;
   }
 
-  service_worker_context_->GetRegistrationUserData(
-      service_worker_registration_id, {kPushSenderIdServiceWorkerKey},
-      base::BindOnce(&PushMessagingManager::UnsubscribeHavingGottenSenderId,
-                     weak_factory_.GetWeakPtr(), std::move(callback),
-                     service_worker_registration_id, origin));
-}
-
-void PushMessagingManager::UnsubscribeHavingGottenSenderId(
-    UnsubscribeCallback callback,
-    int64_t service_worker_registration_id,
-    const url::Origin& requesting_origin,
-    const std::vector<std::string>& sender_ids,
-    blink::ServiceWorkerStatusCode service_worker_status) {
-  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
-
-  std::string sender_id;
-  if (service_worker_status == blink::ServiceWorkerStatusCode::kOk) {
-    CHECK_EQ(1u, sender_ids.size(), base::NotFatalUntil::M159);
-    sender_id = sender_ids[0];
-  }
-
   PushMessagingService* push_service = GetService();
   if (!push_service) {
     // This shouldn't be possible in incognito mode, since we've already checked
@@ -584,8 +580,8 @@ void PushMessagingManager::UnsubscribeHavingGottenSenderId(
   }
 
   push_service->Unsubscribe(
-      blink::mojom::PushUnregistrationReason::JAVASCRIPT_API,
-      requesting_origin.GetURL(), service_worker_registration_id, sender_id,
+      blink::mojom::PushUnregistrationReason::JAVASCRIPT_API, origin.GetURL(),
+      service_worker_registration_id,
       base::BindOnce(&PushMessagingManager::DidUnregister, AsWeakPtr(),
                      std::move(callback)));
 }
@@ -633,6 +629,13 @@ void PushMessagingManager::GetSubscription(
     bad_message::ReceivedBadMessage(
         &*render_process_host_,
         bad_message::PMM_GET_SUBSCRIPTION_IN_FENCED_FRAME);
+    return;
+  }
+
+  if (service_worker_registration_id ==
+          blink::mojom::kInvalidServiceWorkerRegistrationId &&
+      base::FeatureList::IsEnabled(kServiceWorkerValidateUserDataArguments)) {
+    receivers_.ReportBadMessage("Invalid service worker registration ID");
     return;
   }
 
@@ -806,7 +809,7 @@ void PushMessagingManager::GetSubscriptionDidGetInfo(
     push_service->Unsubscribe(
         blink::mojom::PushUnregistrationReason::
             GET_SUBSCRIPTION_STORAGE_CORRUPT,
-        origin.GetURL(), service_worker_registration_id, application_server_key,
+        origin.GetURL(), service_worker_registration_id,
         base::BindOnce(&PushMessagingManager::GetSubscriptionDidUnsubscribe,
                        AsWeakPtr(), std::move(callback), status));
 

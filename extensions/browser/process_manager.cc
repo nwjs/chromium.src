@@ -7,11 +7,13 @@
 #include <algorithm>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <set>
 #include <vector>
 
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/metrics/field_trial_params.h"
@@ -36,6 +38,7 @@
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/service_worker_context.h"
 #include "content/public/browser/service_worker_external_request_result.h"
+#include "content/public/browser/service_worker_external_request_timeout_type.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/url_constants.h"
@@ -415,7 +418,7 @@ bool ProcessManager::WakeEventPage(const ExtensionId& extension_id,
   const Extension* extension =
       extension_registry_->enabled_extensions().GetByID(extension_id);
   if ((extension && BackgroundInfo::IsServiceWorkerBased(extension) &&
-       !GetServiceWorkersForExtension(extension_id).empty()) ||
+       HasServiceWorkerForExtension(extension_id)) ||
       GetBackgroundHostForExtension(extension_id)) {
     // The extension is already awake.
     return false;
@@ -991,8 +994,7 @@ void ProcessManager::UnregisterExtension(const ExtensionId& extension_id) {
   }
 #if DCHECK_IS_ON()
   // Sanity check: No worker entry should exist for |extension_id|.
-  DCHECK(
-      all_running_extension_workers_.GetAllForExtension(extension_id).empty());
+  DCHECK(!HasServiceWorkerForExtension(extension_id));
 #endif
 }
 
@@ -1062,9 +1064,9 @@ void ProcessManager::UntrackRenderProcessForWorkers(
 #if DCHECK_IS_ON()
   // Sanity check: No worker entry should exist for any |extension_id| running
   // inside the RenderProcessHost that died.
-  for (const ExtensionId& extension_id : iter->second)
-    DCHECK(all_running_extension_workers_.GetAllForExtension(extension_id)
-               .empty());
+  for (const ExtensionId& extension_id : iter->second) {
+    DCHECK(!HasServiceWorkerForExtension(extension_id));
+  }
 #endif
   worker_process_to_extension_ids_.erase(iter);
 }
@@ -1120,21 +1122,30 @@ void ProcessManager::StopTrackingServiceWorkerRunningInstance(
   // re-activated before StopTrackingServiceWorkerRunningInstance() is called.
   // In that case we might try to stop tracking the new version instance of the
   // running worker if we don't check the version id.
-  std::vector<WorkerId> worker_ids_for_extension =
-      all_running_extension_workers_.GetAllForExtension(extension_id,
-                                                        worker_version_id);
-
   // TODO(crbug.com/40936639): After the fix releases there should only be one
   // worker instance tracked for each extension at any time.
-  for (const WorkerId& worker_id : worker_ids_for_extension) {
-    if (worker_id.start_token == service_worker_token) {
-      StopTrackingServiceWorkerRunningInstance(worker_id);
-    }
+  if (std::optional<WorkerId> worker_id =
+          all_running_extension_workers_.FindForExtension(
+              extension_id, worker_version_id, service_worker_token)) {
+    StopTrackingServiceWorkerRunningInstance(*worker_id);
   }
 }
 
 bool ProcessManager::HasServiceWorker(const WorkerId& worker_id) const {
   return all_running_extension_workers_.Contains(worker_id);
+}
+
+bool ProcessManager::HasServiceWorkerForExtension(
+    const ExtensionId& extension_id) const {
+  return all_running_extension_workers_.ContainsForExtension(extension_id);
+}
+
+bool ProcessManager::HasServiceWorkerForExtension(
+    const ExtensionId& extension_id,
+    int64_t worker_version_id,
+    int worker_thread_id) const {
+  return all_running_extension_workers_.ContainsForExtension(
+      extension_id, worker_version_id, worker_thread_id);
 }
 
 std::vector<WorkerId> ProcessManager::GetServiceWorkersForExtension(

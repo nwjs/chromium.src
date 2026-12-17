@@ -25,6 +25,7 @@
 #include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/i18n/case_conversion.h"
+#include "base/i18n/language_tag.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
@@ -267,7 +268,7 @@ void SetSuggestionLabelsForCard(
     FieldType trigger_field_type,
     autofill_metrics::CardMetadataLoggingContext& metadata_logging_context,
     Suggestion& suggestion) {
-  const std::string& app_locale =
+  const base::i18n::LanguageTag& app_locale =
       client.GetPersonalDataManager().payments_data_manager().app_locale();
 
   if (credit_card.record_type() == CreditCard::RecordType::kVirtualCard &&

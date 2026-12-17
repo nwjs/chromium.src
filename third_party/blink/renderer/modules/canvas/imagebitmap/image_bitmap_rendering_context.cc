@@ -30,7 +30,6 @@
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
 #include "third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/graphics_context.h"
 #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
@@ -259,72 +258,42 @@ bool ImageBitmapRenderingContext::PrepareTransferableResource(
 
   const bool gpu_compositing = SharedGpuContext::IsGpuCompositingEnabled();
 
-  if (gpu_compositing) {
-    scoped_refptr<StaticBitmapImage> image_for_compositor =
-        ImageBitmapRenderingContext::MakeAccelerated(
-            image_, SharedGpuContext::ContextProviderWrapper());
-    if (!image_for_compositor) {
-      return false;
-    }
-
-    auto shared_image = image_for_compositor->GetSharedImage();
-    if (!shared_image) {
-      return false;
-    }
-
-    *out_resource = viz::TransferableResource::Make(
-        shared_image,
-        viz::TransferableResource::ResourceSource::kImageLayerBridge,
-        image_for_compositor->GetSyncToken());
-
-    auto func = blink::BindOnce(
-        &ImageBitmapRenderingContext::ResourceReleasedGpu,
-        WrapWeakPersistent(this), std::move(image_for_compositor));
-    *out_release_callback = std::move(func);
-  } else {
-    image_ = image_->MakeUnaccelerated();
-    if (!image_) {
-      return false;
-    }
-
-    sk_sp<SkImage> sk_image =
-        image_->PaintImageForCurrentFrame().GetSwSkImage();
-    if (!sk_image) {
-      return false;
-    }
-
-    const gfx::Size size(image_->width(), image_->height());
-
-    SoftwareResource resource =
-        CreateOrRecycleSoftwareResource(size, image_->GetColorSpace());
-    if (!resource.shared_image) {
-      return false;
-    }
-
-    SkImageInfo dst_info =
-        SkImageInfo::Make(size.width(), size.height(),
-                          ToClosestSkColorType(resource.shared_image->format()),
-                          kPremul_SkAlphaType, sk_image->refColorSpace());
-
-    // Copy from SkImage into SharedMemory owned by |resource|.
-    auto dst_mapping = resource.shared_image->Map();
-    if (!sk_image->readPixels(/*context=*/nullptr,
-                              dst_mapping->GetSkPixmapForPlane(0, dst_info), 0,
-                              0)) {
-      return false;
-    }
-
-    *out_resource = viz::TransferableResource::Make(
-        resource.shared_image,
-        viz::TransferableResource::ResourceSource::kImageLayerBridge,
-        resource.sync_token);
-    auto func =
-        blink::BindOnce(&ImageBitmapRenderingContext::ResourceReleasedSoftware,
-                        WrapWeakPersistent(this), std::move(resource));
-    *out_release_callback = std::move(func);
+  gpu::SyncToken sync_token;
+  auto shared_image =
+      gpu_compositing
+          ? PrepareGpuSharedImage(sync_token, out_release_callback)
+          : PrepareSoftwareSharedImage(sync_token, out_release_callback);
+  if (!shared_image) {
+    return false;
   }
 
+  *out_resource = viz::TransferableResource::Make(
+      shared_image,
+      viz::TransferableResource::ResourceSource::kImageLayerBridge, sync_token);
   return true;
+}
+
+scoped_refptr<gpu::ClientSharedImage>
+ImageBitmapRenderingContext::PrepareGpuSharedImage(
+    gpu::SyncToken& sync_token,
+    viz::ReleaseCallback* out_release_callback) {
+  scoped_refptr<StaticBitmapImage> image_for_compositor =
+      ImageBitmapRenderingContext::MakeAccelerated(
+          image_, SharedGpuContext::ContextProviderWrapper());
+  if (!image_for_compositor) {
+    return nullptr;
+  }
+
+  auto shared_image = image_for_compositor->GetSharedImage();
+  if (!shared_image) {
+    return nullptr;
+  }
+
+  sync_token = image_for_compositor->GetSyncToken();
+  *out_release_callback = blink::BindOnce(
+      &ImageBitmapRenderingContext::ResourceReleasedGpu,
+      WrapWeakPersistent(this), std::move(image_for_compositor));
+  return shared_image;
 }
 
 void ImageBitmapRenderingContext::ResourceReleasedGpu(
@@ -386,6 +355,49 @@ ImageBitmapRenderingContext::CreateOrRecycleSoftwareResource(
   shared_image_interface->VerifySyncToken(resource.sync_token);
 
   return resource;
+}
+
+scoped_refptr<gpu::ClientSharedImage>
+ImageBitmapRenderingContext::PrepareSoftwareSharedImage(
+    gpu::SyncToken& sync_token,
+    viz::ReleaseCallback* out_release_callback) {
+  image_ = image_->MakeUnaccelerated();
+  if (!image_) {
+    return nullptr;
+  }
+
+  sk_sp<SkImage> sk_image = image_->PaintImageForCurrentFrame().GetSwSkImage();
+  if (!sk_image) {
+    return nullptr;
+  }
+
+  const gfx::Size size(image_->width(), image_->height());
+
+  SoftwareResource resource =
+      CreateOrRecycleSoftwareResource(size, image_->GetColorSpace());
+  if (!resource.shared_image) {
+    return nullptr;
+  }
+
+  SkImageInfo dst_info =
+      SkImageInfo::Make(size.width(), size.height(),
+                        ToClosestSkColorType(resource.shared_image->format()),
+                        kPremul_SkAlphaType, sk_image->refColorSpace());
+
+  // Copy from SkImage into SharedMemory owned by |resource|.
+  auto dst_mapping = resource.shared_image->Map();
+  if (!sk_image->readPixels(/*context=*/nullptr,
+                            dst_mapping->GetSkPixmapForPlane(0, dst_info), 0,
+                            0)) {
+    return nullptr;
+  }
+
+  auto shared_image = resource.shared_image;
+  sync_token = resource.sync_token;
+  *out_release_callback =
+      blink::BindOnce(&ImageBitmapRenderingContext::ResourceReleasedSoftware,
+                      WrapWeakPersistent(this), std::move(resource));
+  return shared_image;
 }
 
 void ImageBitmapRenderingContext::ResourceReleasedSoftware(
@@ -461,7 +473,6 @@ ImageBitmapRenderingContext::GetResourceForPushFrame(
       resource_provider_for_offscreen_canvas_ =
           CanvasNon2DResourceProvider::Create(
               image->Size(), format, alpha_type, color_space, hdr_metadata,
-              SharedGpuContext::ContextProviderWrapper(),
               gpu::SHARED_IMAGE_USAGE_DISPLAY_READ,
               blink::BindOnce(&CanvasRenderingContextHost::NotifyGpuContextLost,
                               WrapWeakPersistent(Host())));
@@ -477,10 +488,6 @@ ImageBitmapRenderingContext::GetResourceForPushFrame(
     Host()->UpdateMemoryUsage();
 
     if (resource_provider_for_offscreen_canvas_.get()) {
-      base::UmaHistogramBoolean("Blink.Canvas.ResourceProviderIsAccelerated",
-                                is_gpu_compositing_enabled);
-      base::UmaHistogramEnumeration("Blink.Canvas.ResourceProviderType",
-                                    CanvasResourceProviderType::kSharedImage);
       Host()->DidDraw();
     }
   }

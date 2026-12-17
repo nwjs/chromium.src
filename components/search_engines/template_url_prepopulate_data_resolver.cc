@@ -18,6 +18,7 @@
 #include "components/regional_capabilities/regional_capabilities_utils.h"
 #include "components/search_engines/keyword_table.h"
 #include "components/search_engines/keyword_web_data_service.h"
+#include "components/search_engines/search_engine_type.h"
 #include "components/search_engines/template_url_data.h"
 #include "components/search_engines/template_url_prepopulate_data.h"
 #include "url/gurl.h"
@@ -29,11 +30,8 @@ Resolver::Resolver(
     regional_capabilities::RegionalCapabilitiesService& regional_capabilities)
     : profile_prefs_(prefs), regional_capabilities_(regional_capabilities) {}
 
-std::vector<std::unique_ptr<TemplateURLData>> Resolver::GetPrepopulatedEngines()
-    const {
-  return TemplateURLPrepopulateData::GetPrepopulatedEngines(
-      profile_prefs_.get(),
-      regional_capabilities_->GetRegionalPrepopulatedEngines());
+PrepopulatedEngineVector Resolver::GetPrepopulatedEngines() const {
+  return regional_capabilities_->GetRegionalPrepopulatedEngines();
 }
 
 std::unique_ptr<TemplateURLData> Resolver::GetPrepopulatedEngine(
@@ -60,8 +58,14 @@ std::unique_ptr<TemplateURLData> Resolver::GetEngineFromFullList(
       regional_capabilities_->GetRegionalVariants(), keyword);
 }
 
-std::vector<raw_ptr<const PrepopulatedEngine>>
-Resolver::GetAllPrepopulatedEngines() const {
+const PrepopulatedEngine* Resolver::GetEngineFromFullList(
+    SearchEngineType engine_type) const {
+  return TemplateURLPrepopulateData::GetPrepopulatedEngineFromBuiltInData(
+      engine_type, regional_capabilities_->GetRegionalPrepopulatedEngines(),
+      regional_capabilities_->GetRegionalVariants());
+}
+
+PrepopulatedEngineVector Resolver::GetAllPrepopulatedEngines() const {
   return TemplateURLPrepopulateData::GetAllPrepopulatedEngines(
       regional_capabilities_->GetRegionalPrepopulatedEngines());
 }

@@ -82,7 +82,8 @@ class VIEWS_EXPORT MenuRunnerImpl : public MenuRunnerImplInterface,
   ~MenuRunnerImpl() override;
 
   // Returns true if mnemonics should be shown in the menu.
-  bool ShouldShowMnemonics(int32_t run_types);
+  bool ShouldShowMnemonics(int32_t run_types,
+                           ui::mojom::MenuSourceType source_type);
 
   // Delegate owned by `this`, see TakeOwnershipOfDelegate(). Declared before
   // `menu_` so that it outlives `menu_`.
@@ -98,7 +99,7 @@ class VIEWS_EXPORT MenuRunnerImpl : public MenuRunnerImplInterface,
   std::unique_ptr<MenuItemView> menu_;
 
   // Any sibling menus. Does not include |menu_|. We own these too.
-  std::set<raw_ptr<MenuItemView, SetExperimental>> sibling_menus_;
+  std::set<raw_ptr<MenuItemView, DanglingUntriaged>> sibling_menus_;
 
   // Are we in run waiting for it to return?
   bool running_ = false;

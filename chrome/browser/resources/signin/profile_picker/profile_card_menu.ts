@@ -11,10 +11,11 @@ import 'chrome://resources/cr_elements/icons.html.js';
 
 import type {CrActionMenuElement} from 'chrome://resources/cr_elements/cr_action_menu/cr_action_menu.js';
 import type {CrDialogElement} from 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
+import type {CrIconButtonElement} from 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
 import {WebUiListenerMixinLit} from 'chrome://resources/cr_elements/web_ui_listener_mixin_lit.js';
-import {assertNotReached} from 'chrome://resources/js/assert.js';
-import {htmlEscape} from 'chrome://resources/js/util.js';
+import {assertNotReachedCase} from 'chrome://resources/js/assert.js';
+import {htmlEscape, isRTL} from 'chrome://resources/js/util.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
@@ -54,7 +55,7 @@ enum ProfileStatistics {
 export interface ProfileCardMenuElement {
   $: {
     actionMenu: CrActionMenuElement,
-    moreActionsButton: HTMLElement,
+    moreActionsButton: CrIconButtonElement,
     removeConfirmationDialog: CrDialogElement,
   };
 }
@@ -78,6 +79,7 @@ export class ProfileCardMenuElement extends ProfileCardMenuElementBase {
   static override get properties() {
     return {
       profileState: {type: Object},
+      disabled: {type: Boolean},
       profileIndex: {type: Number},
       profilesCount: {type: Number},
 
@@ -99,6 +101,7 @@ export class ProfileCardMenuElement extends ProfileCardMenuElementBase {
   }
 
   accessor profileState: ProfileState = createDummyProfileState();
+  accessor disabled: boolean = false;
   accessor profileIndex: number = -1;
   accessor profilesCount: number = 0;
   private accessor statistics_: Statistics = {
@@ -197,7 +200,7 @@ export class ProfileCardMenuElement extends ProfileCardMenuElementBase {
       case ProfileStatistics.AUTOFILL:
         return this.i18n('removeWarningAutofill');
       default:
-        assertNotReached();
+        assertNotReachedCase(dataType);
     }
   }
 
@@ -237,26 +240,37 @@ export class ProfileCardMenuElement extends ProfileCardMenuElementBase {
   }
 
   protected onCustomizeButtonClick_() {
+    this.fire('disable-all-picker-buttons');
     this.manageProfilesBrowserProxy_.openManageProfileSettingsSubPage(
         this.profileState.profilePath);
     this.$.actionMenu.close();
   }
 
-  protected canMoveLeft_(): boolean {
+  private canMoveToStart_(): boolean {
     return isProfilesReorderingEnabled() && this.profileIndex > 0;
   }
 
-  protected canMoveRight_(): boolean {
+  private canMoveToEnd_(): boolean {
     return isProfilesReorderingEnabled() && this.profileIndex >= 0 &&
         this.profileIndex < this.profilesCount - 1;
   }
 
+  protected canMoveLeft_(): boolean {
+    return isRTL() ? this.canMoveToEnd_() : this.canMoveToStart_();
+  }
+
+  protected canMoveRight_(): boolean {
+    return isRTL() ? this.canMoveToStart_() : this.canMoveToEnd_();
+  }
+
   protected onMoveLeftButtonClick_() {
-    this.moveProfile_(MoveProfileDirection.LEFT);
+    this.moveProfile_(
+        isRTL() ? MoveProfileDirection.END : MoveProfileDirection.START);
   }
 
   protected onMoveRightButtonClick_() {
-    this.moveProfile_(MoveProfileDirection.RIGHT);
+    this.moveProfile_(
+        isRTL() ? MoveProfileDirection.START : MoveProfileDirection.END);
   }
 
   private moveProfile_(direction: MoveProfileDirection) {

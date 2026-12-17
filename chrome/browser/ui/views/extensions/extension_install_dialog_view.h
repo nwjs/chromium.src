@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
+#include "base/scoped_multi_source_observation.h"
 #include "base/scoped_observation.h"
 #include "base/timer/elapsed_timer.h"
 #include "base/timer/timer.h"
@@ -24,7 +25,9 @@
 #include "ui/views/layout/table_layout_view.h"
 #include "ui/views/metadata/view_factory.h"
 #include "ui/views/view.h"
+#include "ui/views/view_observer.h"
 
+class ExpandableSiteListView;
 class PictureInPictureInputProtector;
 class Profile;
 class ExtensionJustificationView;
@@ -34,7 +37,8 @@ class ExtensionJustificationView;
 // Not a normal "bubble" despite being a subclass of BubbleDialogDelegateView.
 class ExtensionInstallDialogView : public views::BubbleDialogDelegateView,
                                    public extensions::ExtensionRegistryObserver,
-                                   public views::TextfieldController {
+                                   public views::TextfieldController,
+                                   public views::ViewObserver {
   METADATA_HEADER(ExtensionInstallDialogView, views::BubbleDialogDelegateView)
 
  public:
@@ -58,9 +62,6 @@ class ExtensionInstallDialogView : public views::BubbleDialogDelegateView,
 
   static void SetInstallButtonDelayForTesting(int timeout_in_ms);
 
-  // Changes the widget size to accommodate the contents' preferred size.
-  void ResizeWidget();
-
   // views::BubbleDialogDelegateView:
   void VisibilityChanged(views::View* starting_from, bool is_visible) override;
   void AddedToWidget() override;
@@ -82,8 +83,11 @@ class ExtensionInstallDialogView : public views::BubbleDialogDelegateView,
   views::RadioButton* on_click_radio_button_for_testing() {
     return on_click_radio_button_;
   }
-  views::RadioButton* always_all_sites_radio_button_for_testing() {
-    return always_all_sites_radio_button_;
+  views::RadioButton* always_on_sites_radio_button_for_testing() {
+    return always_on_sites_radio_button_;
+  }
+  ExpandableSiteListView* site_list_view_for_testing() {
+    return site_list_view_;
   }
 
  private:
@@ -119,9 +123,24 @@ class ExtensionInstallDialogView : public views::BubbleDialogDelegateView,
       bool requires_justification,
       bool has_site_access_options);
 
+  // Caps `scroll_view_` maximum height so that the dialog fits within the
+  // display work area, clamped between
+  // `DISTANCE_DIALOG_SCROLLABLE_AREA_MAX_HEIGHT` and
+  // `DISTANCE_MODAL_DIALOG_SCROLLABLE_AREA_MAX_HEIGHT`.
+  void UpdateScrollViewMaxHeight();
+
+  // Creates the site access radio group section shown at the top of "It can:".
+  [[nodiscard]] std::unique_ptr<views::View> CreateSiteAccessSection();
+  void UpdateAlwaysOnSitesAccessibleDescription();
+
   // views::TextfieldController:
   void ContentsChanged(views::Textfield* sender,
                        const std::u16string& new_contents) override;
+
+  // views::ViewObserver:
+  void OnViewAddedToWidget(views::View* observed_view) override;
+  void OnViewPreferredSizeChanged(views::View* observed_view) override;
+  void OnViewIsDeleting(views::View* observed_view) override;
 
   // Enables the install button and updates the dialog buttons.
   void EnableInstallButton();
@@ -154,9 +173,11 @@ class ExtensionInstallDialogView : public views::BubbleDialogDelegateView,
   // entered text length is larger than the defined limit.
   bool request_button_enabled_ = true;
 
-  // Radio buttons used to select site access permissions on install.
+  // Radio buttons and site list used to select site access permissions on
+  // install.
   raw_ptr<views::RadioButton> on_click_radio_button_ = nullptr;
-  raw_ptr<views::RadioButton> always_all_sites_radio_button_ = nullptr;
+  raw_ptr<views::RadioButton> always_on_sites_radio_button_ = nullptr;
+  raw_ptr<ExpandableSiteListView> site_list_view_ = nullptr;
 
   // The justification text field view where users enter their justification for
   // requesting an extension.
@@ -167,6 +188,11 @@ class ExtensionInstallDialogView : public views::BubbleDialogDelegateView,
   // interactions.
   std::unique_ptr<PictureInPictureInputProtector>
       picture_in_picture_input_protector_;
+
+  base::ScopedMultiSourceObservation<views::View, views::ViewObserver>
+      preferred_size_observations_{this};
+  base::ScopedObservation<views::View, views::ViewObserver>
+      dialog_client_view_observation_{this};
 };
 
 #endif  // CHROME_BROWSER_UI_VIEWS_EXTENSIONS_EXTENSION_INSTALL_DIALOG_VIEW_H_

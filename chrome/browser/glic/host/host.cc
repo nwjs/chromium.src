@@ -8,11 +8,14 @@
 #include <memory>
 #include <ranges>
 
+#include "base/check_op.h"
 #include "base/containers/to_vector.h"
+#include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
 #include "base/notimplemented.h"
 #include "base/trace_event/trace_event.h"
+#include "build/build_config.h"
 #include "chrome/browser/glic/glic_pref_names.h"
 #include "chrome/browser/glic/glic_profile_manager.h"
 #include "chrome/browser/glic/host/context/glic_pin_candidate_provider.h"
@@ -32,23 +35,33 @@
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
 #include "chrome/browser/glic/public/glic_provider_spec.h"
+#include "chrome/browser/glic/public/glic_provider_switch_notice.h"
 #include "chrome/browser/glic/public/service/glic_instance_coordinator.h"
 #include "chrome/browser/glic/service/glic_instance_coordinator_impl.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/common/actor_webui.mojom.h"
 #include "chrome/common/chrome_features.h"
+#include "chrome/common/pref_names.h"
 #include "components/guest_view/browser/guest_view_base.h"
+#include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
-#include "extensions/buildflags/buildflags.h"
 #include "mojo/public/cpp/base/proto_wrapper.h"
+#include "printing/buildflags/buildflags.h"
 
-#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-#include "extensions/browser/guest_view/web_view/web_view_guest.h"
-#else
-#include "components/guest_view/browser/slim_web_view/slim_web_view_guest.h"  // nogncheck
-#endif
+#if BUILDFLAG(ENABLE_PRINTING)
+#include "chrome/browser/printing/print_view_manager_common.h"
+
+#if !BUILDFLAG(IS_ANDROID)
+#include "components/web_modal/web_contents_modal_dialog_manager.h"
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_CHROMEOS)
+#include "mojo/public/cpp/bindings/associated_remote.h"
+#endif  // BUILDFLAG(IS_CHROMEOS)
+#endif  // BUILDFLAG(ENABLE_PRINTING)
 
 namespace glic {
 
@@ -61,6 +74,12 @@ void Host::EmbedderDelegate::Resize(const gfx::Size& size,
 void Host::EmbedderDelegate::SetDragResizeEnabled(bool enabled) {}
 
 void Host::EmbedderDelegate::SetMinimumWidgetSize(const gfx::Size& size) {}
+
+bool Host::EmbedderDelegate::ShouldRestoreFocusAfterReload() {
+  return false;
+}
+
+void Host::EmbedderDelegate::RestoreFocusAfterReload() {}
 
 bool EmptyEmbedderDelegate::IsShowing() const {
   return true;
@@ -96,10 +115,23 @@ Host::Host(Profile* profile,
            InstanceDelegate* instance_delegate)
     : profile_(profile),
       pending_provider_change_(GlicEnabling::GetPendingProviderChange(profile)),
+      // The relaunch prompt takes priority over the notice.
+      provider_switch_notice_(pending_provider_change_ ==
+                                      GlicProviderChange::kNone
+                                  ? GetProviderSwitchNotice(*profile)
+                                  : GlicProviderChange::kNone),
       instance_delegate_(instance_delegate),
       glic_instance_(glic_instance),
       sharing_manager_provider_(sharing_manager_provider) {
   VLOG(1) << "Glic [Host] Constructor";
+  if (provider_switch_notice_ != GlicProviderChange::kNone) {
+    // Drops the notice if the user continues from it in another instance.
+    known_provider_registrar_.Init(profile_->GetPrefs());
+    known_provider_registrar_.Add(
+        prefs::kGlicProviderSwitchNoticeKnownProviderKey,
+        base::BindRepeating(&Host::OnKnownProviderChanged,
+                            base::Unretained(this)));
+  }
 }
 
 Host::~Host() {
@@ -138,10 +170,16 @@ void Host::HibernateImpl(bool is_destroying) {
   contents_.reset();
   web_contents_visibility_ = content::Visibility::HIDDEN;
   if (!is_destroying) {
+    // `page_handler_` was cleared above before `contents_.reset()`, which
+    // skipped `WebUIPageHandlerRemoved()` resetting `primary_webui_state_`.
+    // Reset it explicitly so observers, native loading, and reload waiters do
+    // not see stale `kReady` state after the WebUI is torn down.
+    WebUiStateChanged(nullptr, mojom::WebUiState::kUninitialized);
     // Covers hibernating with no web client to tear down.
     UpdateClientLoadState();
     UpdateNativeLoadingState();
   } else {
+    primary_webui_state_ = mojom::WebUiState::kUninitialized;
     is_showing_native_loading_ = false;
   }
 }
@@ -156,7 +194,8 @@ bool Host::IsAwake() const {
 
 bool Host::IsWebContentPresentAndMatches(
     content::RenderFrameHost* render_frame_host) {
-  if (!render_frame_host) {
+  // A hibernated host has no WebContents to match against.
+  if (!render_frame_host || !contents_) {
     return false;
   }
   content::WebContents* rfh_contents =
@@ -194,8 +233,30 @@ void Host::InvokeInternal(mojom::InvokeOptionsPtr options,
   }
 }
 
-void Host::Close() {
-  delegate_->ClosePanel();
+void Host::AcknowledgeProviderSwitchNotice() {
+  if (provider_switch_notice_ == GlicProviderChange::kNone) {
+    return;
+  }
+  provider_switch_notice_ = GlicProviderChange::kNone;
+  known_provider_registrar_.RemoveAll();
+  glic::AcknowledgeProviderSwitchNotice(*profile_);
+}
+
+void Host::OnKnownProviderChanged() {
+  // The registrar only observes while this instance has a notice.
+  CHECK_NE(provider_switch_notice_, GlicProviderChange::kNone);
+  // Only ever clears the notice: one is never added to an existing instance.
+  if (GetProviderSwitchNotice(*profile_) != GlicProviderChange::kNone) {
+    return;
+  }
+  provider_switch_notice_ = GlicProviderChange::kNone;
+  known_provider_registrar_.RemoveAll();
+  if (contents_) {
+    contents_->OnProviderSwitchNoticeCleared();
+  }
+  if (page_handler_) {
+    page_handler_->HideProviderSwitchNotice();
+  }
 }
 
 void Host::Reload() {
@@ -203,9 +264,14 @@ void Host::Reload() {
     return;
   }
 
+  const bool restore_focus =
+      delegate_ && delegate_->ShouldRestoreFocusAfterReload();
   UnsetWebClient();
   Hibernate();
   Awaken();
+  if (restore_focus && delegate_) {
+    delegate_->RestoreFocusAfterReload();
+  }
 }
 
 void Host::Awaken() {
@@ -406,6 +472,40 @@ void Host::Zoom(mojom::ZoomAction zoom_action, ZoomSource source) {
   if (GlicPageHandler* handler = page_handler()) {
     handler->Zoom(zoom_action, source);
   }
+}
+
+bool Host::Print() {
+#if BUILDFLAG(ENABLE_PRINTING)
+  if (!profile_->GetPrefs()->GetBoolean(::prefs::kPrintingEnabled)) {
+    return false;
+  }
+  content::WebContents* web_contents = web_client_contents();
+  if (!web_contents) {
+    web_contents = webui_contents();
+  }
+  if (!web_contents || web_contents->IsCrashed()) {
+    return true;
+  }
+#if !BUILDFLAG(IS_ANDROID)
+  if (const auto* manager =
+          web_modal::WebContentsModalDialogManager::FromWebContents(
+              guest_view::GuestViewBase::GetTopLevelWebContents(
+                  web_contents->GetResponsibleWebContents()));
+      manager && manager->IsDialogActive()) {
+    return true;
+  }
+#endif  // !BUILDFLAG(IS_ANDROID)
+  printing::StartPrint(
+      web_contents,
+#if BUILDFLAG(IS_CHROMEOS)
+      /*print_renderer=*/mojo::NullAssociatedRemote(),
+#endif
+      profile_->GetPrefs()->GetBoolean(::prefs::kPrintPreviewDisabled),
+      /*has_selection=*/false);
+  return true;
+#else
+  return false;
+#endif  // BUILDFLAG(ENABLE_PRINTING)
 }
 
 GlicWebClientAccess* Host::GetPrimaryWebClient() const {
@@ -815,6 +915,7 @@ bool Host::ComputeIsShowingNativeLoading() const {
     case mojom::WebUiState::kIneligibleAccount:
     case mojom::WebUiState::kGuestLoaded:
     case mojom::WebUiState::kPendingProviderChangeGeminiToGeic:
+    case mojom::WebUiState::kProviderSwitchNoticeGeicToGemini:
       return false;
   }
 }
@@ -843,6 +944,13 @@ void Host::NotifyAdditionalContext(mojom::AdditionalContextPtr context) {
     return;
   }
   pending_additional_contexts_[context->source] = std::move(context);
+}
+
+void Host::NotifyDataTransferActionsBlocked(
+    mojom::DataTransferActionsBlockedNoticePtr notice) {
+  if (auto* client = GetPrimaryWebClient()) {
+    client->NotifyDataTransferActionsBlocked(std::move(notice));
+  }
 }
 
 content::RenderProcessHost* Host::GetWebClientRenderProcessHost() const {

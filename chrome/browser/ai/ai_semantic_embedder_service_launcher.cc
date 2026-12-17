@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/no_destructor.h"
@@ -67,6 +68,11 @@ AISemanticEmbedderServiceLauncher::GetIfExists() {
 void AISemanticEmbedderServiceLauncher::SetForTesting(  // IN-TEST
     AISemanticEmbedderServiceLauncher* testing_instance) {
   testing_instance_ = testing_instance;
+}
+
+uint32_t AISemanticEmbedderServiceLauncher::input_window_size() {
+  CHECK(controller_.IsModelAvailable());
+  return input_window_size_;
 }
 
 void AISemanticEmbedderServiceLauncher::RecordSuccessfulUse() {
@@ -153,9 +159,9 @@ void AISemanticEmbedderServiceLauncher::OnModelAccessPrefsChanged() {
   // TODO(crbug.com/579902011): On Windows, deleting the files fails while the
   // embeddings process still has them mapped, and the next startup with the
   // setting off is what removes them. Retry once the process disconnects.
-  component_updater::ManageAIEmbeddingsComponentRegistration(
+  component_updater::PurgeAIEmbeddingsComponent(
       g_browser_process ? g_browser_process->component_updater() : nullptr,
-      local_state);
+      *local_state);
 
   // Drop the loaded model. This disconnects the embedder remote, so in-flight
   // requests fail, and makes IsModelAvailable() false, so queued jobs and
@@ -234,8 +240,8 @@ void AISemanticEmbedderServiceLauncher::OnComponentRegistrationCompleted(
   if (!local_state ||
       !component_updater::IsAIEmbeddingsModelAllowed(local_state)) {
     if (local_state) {
-      component_updater::ManageAIEmbeddingsComponentRegistration(
-          g_browser_process->component_updater(), local_state);
+      component_updater::PurgeAIEmbeddingsComponent(
+          g_browser_process->component_updater(), *local_state);
     }
     FlushCallbacks();
     return;
@@ -295,7 +301,9 @@ void AISemanticEmbedderServiceLauncher::OnEvent(
 }
 
 void AISemanticEmbedderServiceLauncher::EmbedderMetadataUpdated(
-    passage_embeddings::EmbedderMetadata /*metadata*/) {
+    passage_embeddings::EmbedderMetadata metadata) {
+  // Set it before `FlushCallbacks()`, because the callbacks read it.
+  input_window_size_ = metadata.input_window_size;
   crash_tracker_.ResetCrashCount();
   FlushCallbacks();
 }

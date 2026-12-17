@@ -267,6 +267,10 @@ void HlsRenditionImpl::FetchManifestUpdates(ManifestDemuxer::DelayCallback cb,
 void HlsRenditionImpl::OnManifestUpdate(ManifestDemuxer::DelayCallback cb,
                                         base::TimeDelta delay,
                                         HlsDemuxerStatus success) {
+  if (!success.is_ok()) {
+    rendition_host_->Quit(std::move(success).AddHere());
+    return;
+  }
   auto update_duration = base::TimeTicks::Now() - last_download_time_;
   if (update_duration > delay) {
     std::move(cb).Run(base::Seconds(0));
@@ -355,6 +359,7 @@ ManifestDemuxer::SeekResponse HlsRenditionImpl::Seek(
   // If this stream uses initialization segments, we're going to need once now,
   // since chunk demuxer is empty.
   requires_init_segment_ = true;
+  requires_parser_reset_ = false;
 
   return ManifestDemuxer::SeekState::kNeedsData;
 }
@@ -367,7 +372,12 @@ void HlsRenditionImpl::ResumeLivePlayback(base::TimeDelta estimated_resume,
   // seek to the start of the loaded ranges that we have.
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   segments_->ResetExpectingFutureManifest(estimated_resume);
-  engine_host_->Remove(role_, base::TimeDelta(), estimated_resume);
+  // Resetting the parser flushes it, which can emit frames (e.g. for MPEG-TS)
+  // back into the buffer, so Remove() has to come after it.
+  engine_host_->ResetParserState(role_, kInfiniteDuration, &parse_offset_);
+  // Drop everything, not just the part before `estimated_resume`, so stale data
+  // can't overlap the re-fetched segments.
+  engine_host_->Remove(role_, base::TimeDelta(), kInfiniteDuration);
   FetchManifestUpdates(
       base::BindOnce(&HlsRenditionImpl::ManifestUpdateForLiveResume,
                      weak_factory_.GetWeakPtr(), std::move(done)),
@@ -426,7 +436,11 @@ void HlsRenditionImpl::UpdatePlaylist(
 }
 
 void HlsRenditionImpl::UpdatePlaylistURI(const GURL& playlist_uri) {
-  media_playlist_uri_ = playlist_uri;
+  if (media_playlist_uri_ != playlist_uri) {
+    media_playlist_uri_ = playlist_uri;
+    requires_init_segment_ = true;
+    requires_parser_reset_ = true;
+  }
 }
 
 const GURL& HlsRenditionImpl::MediaPlaylistUri() const {
@@ -532,11 +546,14 @@ void HlsRenditionImpl::OnSegmentData(
     return;
   }
 
-  if (last_discontinuity_sequence_num_.value_or(
+  const bool discontinuity_changed =
+      last_discontinuity_sequence_num_.value_or(
           segment->GetDiscontinuitySequenceNumber()) !=
-      segment->GetDiscontinuitySequenceNumber()) {
+      segment->GetDiscontinuitySequenceNumber();
+  if (discontinuity_changed || requires_parser_reset_) {
     engine_host_->ResetParserState(role_, kInfiniteDuration, &parse_offset_);
   }
+  requires_parser_reset_ = false;
 
   if (!engine_host_->AppendAndParseData(role_, kInfiniteDuration,
                                         &parse_offset_, stream_data)) {

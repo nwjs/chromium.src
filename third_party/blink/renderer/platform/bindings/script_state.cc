@@ -30,21 +30,10 @@ ScriptState::ScriptState(v8::Local<v8::Context> context,
                                              this, kTypeTag);
   // NW.js stores its own data (node env pointer, script state slot and the
   // security token marker) in high embedder data indexes, e.g. node's
-  // NODE_CONTEXT_EMBEDDER_DATA_INDEX (32). Contexts are created with only
-  // V8_EMBEDDER_DATA_ARRAY_SIZE slots, and the non-growing V2 APIs refuse to
-  // grow the array ("Index too large"), so keep using the growing variant here
-  // to pre-allocate and zero those slots. V8 deprecated the growing setters
-  // (they are what embedders with a larger v8_embedder_data_array_size
-  // replaced), so silence the deprecation locally instead.
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-  for (int i = 32; i <= 36; i++) {  // node_context_data.h
-    context->SetAlignedPointerInEmbedderData(
-        i, nullptr, v8::kEmbedderDataTypeTagDefault);
-  }
-  context->SetAlignedPointerInEmbedderData(
-      50, nullptr, v8::kEmbedderDataTypeTagDefault);
-#pragma GCC diagnostic pop
+  // NODE_CONTEXT_EMBEDDER_DATA_INDEX (32). Those slots are allocated and
+  // zeroed for every context because V8 is built with a
+  // v8_embedder_data_array_size that covers them (v8/BUILD.gn), so no
+  // pre-allocation is needed here.
 }
 
 void ScriptState::EnqueueMicrotask(

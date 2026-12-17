@@ -1,8 +1,8 @@
 # Local Policy Testing on the Desktop
 
 This workflow is for users who want to run `fake_dmserver` for desktop Chrome on
-Linux. You will use the generator script to create a policy blob, and then
-manually start `fake_dmserver`.
+Linux or macOS. You will use the generator script to create a policy blob, and
+then manually start `fake_dmserver`.
 
 ### Step 1: Define Your Policies
 
@@ -21,8 +21,8 @@ Create a simple JSON file with the policies you want to test (e.g.,
 > (for example, `alice@example.com`). Other domains will fail validation or
 > cause `fake_dmserver` to return an HTTP 400 error.
 
-Here is a minimal example, where you log into Chromium as alice@example.com and
-want both machine-level and user-level policies.
+Here is a minimal example for testing both machine-level and user-level
+policies.
 
 ```json
 {
@@ -60,18 +60,37 @@ out/Default/fake_dmserver --policy-path=$HOME/dmserver_data/policies.json
 This will create a `state.json` file in the same directory as `policies.json`,
 for `fake_dmserver` to save/load its internal state.
 
+On macOS, the `fake_dmserver` target exists only when `target_cpu` is the same
+as the CPU of the build machine.
+
 Optional arguments:
 - `--help`, `-h`: Show help message.
-- `--port=...`: Set the server port (defaults to 6112).
+- `--port=...`: Set the server port (defaults to 6112; 0 for random port).
+- `--fcm-port=...`: Set the mock FCM push notification port (defaults to 6113;
+  0 for random port).
+- `--no-fcm`: Disable the mock FCM push notification server.
 
 ### Step 3: Launch Chrome
 
-When launching Chromium or Chrome, tell it to use your local server. For
-Chromium builds, use `--use-fake-dmserver` to configure the default DMServer URL
-and automatically enable cloud management:
+When launching Chromium or Chrome, tell it to use your local server. Use
+`--use-fake-dmserver` to configure default DMServer, real-time reporting, and
+FCM push endpoints, and automatically enable cloud management:
 
 ```bash
 ./out/Default/chrome --use-fake-dmserver
+```
+
+On macOS, the browser binary is in the app bundle. Use
+`./out/Default/Chromium.app/Contents/MacOS/Chromium` instead of
+`./out/Default/chrome` in each command of this step.
+
+The `--use-fake-dmserver` switch is available only when the
+`allow_fake_dmserver` GN arg is true. The arg is true by default in Chromium
+builds on Linux and macOS, and false in Google Chrome builds. To use the switch
+in a local Google Chrome build, add this line to `args.gn`:
+
+```
+allow_fake_dmserver = true
 ```
 
 To enroll the browser in Chrome Browser Cloud Management (CBCM) without
@@ -84,26 +103,65 @@ configuring an OS-level `CloudManagementEnrollmentToken`, use:
 This supplies a dummy enrollment token when no token is provided by the
 operating system, allowing machine-level enrollment to proceed immediately.
 
-Alternatively, or for Google Chrome builds where `--use-fake-dmserver` is not
-available, specify the parameters manually:
+> **Warning (macOS)**: With `--use-fake-dmserver`, the browser keeps the DM
+> token in `Policy/Enrollment/` in the user data directory, as on Linux, so
+> `--user-data-dir` isolates it. `--user-data-dir` does not isolate these items:
+> - The enrollment token. It comes from the `com.google.Chrome` managed
+>   preference or from `/Library/Google/Chrome/CloudManagementEnrollmentToken`.
+>   On a Mac that has one of these, the browser sends the real enrollment token
+>   to `fake_dmserver`.
+> - The DM token, if you use the manual parameters below instead of
+>   `--use-fake-dmserver`. The DM token is then in
+>   `~/Library/Application Support/Google/Chrome Cloud Enrollment/`. All Chrome
+>   and Chromium browsers of the same OS user share this directory. The browser
+>   sends the DM token of the installed browser to `fake_dmserver`, and it can
+>   overwrite that token.
+
+Alternatively, or for builds where `allow_fake_dmserver` is false, specify the
+parameters manually:
 
 ```bash
 # Replace the URL with the host and port from the previous step
 ./out/Default/chrome \
   --enable-chrome-browser-cloud-management \
-  --device-management-url=http://127.0.0.1:6112/device_management
+  --device-management-url=http://127.0.0.1:6112/device_management \
+  --realtime-reporting-url=http://127.0.0.1:6112/realtime_reporting \
+  --gcm-mcs-endpoint=http://127.0.0.1:6113 \
+  --gcm-checkin-url=http://127.0.0.1:6112/gcm_checkin \
+  --gcm-registration-url=http://127.0.0.1:6112/gcm_register
 ```
 
 Note that some features only work with `--use-fake-dmserver`.
 
 ### Step 4: Test Your Feature
 
-Use server logs for debugging. `policies.json` should auto-reload without
-needing to restart the server. Use chrome://policy to load and reload policies
-after every change.
+Use server logs for debugging. `policies.json` will auto-reload without
+needing to restart the server.
 
-Browser and profile reports are saved in human-readable .textproto files in
+Changes to `policies.json` also push invalidations to Chrome automatically when
+Chrome uses the mock FCM server. This is the case with `--use-fake-dmserver`, or
+with the GCM flags above (`--gcm-mcs-endpoint`, `--gcm-checkin-url`,
+`--gcm-registration-url`). Otherwise, click "Reload policies" on
+`chrome://policy` to fetch updated policies.
+
+Browser reports, profile reports, and real-time reporting events are saved in
 `$HOME/dmserver_data`.
+
+### Step 5: Web Administration Dashboard
+
+`fake_dmserver` provides an interactive web dashboard at
+`http://127.0.0.1:6112/admin`.
+
+Supported features:
+* View registered clients.
+* View browser reports, profile reports, and real-time reporting events.
+* Edit policies live with immediate push notification updates.
+* Send remote commands and view execution results.
+
+### Step 6: REST API
+
+`fake_dmserver` also provides a REST API for automated testing and scripting.
+See [rest_api.md](rest_api.md) for endpoint details and examples.
 
 ## 2. How to Set Valid Policies (`policies.json`)
 
@@ -122,10 +180,17 @@ define the actual policies to be applied.
     * `action`: (String enum) `"allow"` or `"block"`
     * `reasons`: (Array of String enums) elements can be `"blocked_category"`
       or `"risk_score"`
+*   `machine-extensions`, `user-extensions`: (Object) A dictionary where keys
+    are 32-character extension IDs (`[a-p]{32}`) and values are dictionaries
+    of policy names to values for `chrome.storage.managed`. Values can be raw
+    values (e.g., `{"PolicyName": "value"}`) or explicit dictionaries with
+    a `"Value"` key (e.g., `{"PolicyName": {"Value": "val"}}`).
 *   `policy_user`: (String) The user ID (e.g., email address) to embed in
     policy responses. On desktop, this must use one of the supported signature
-    domains (`example.com`, `chromepolicytest.com`, or `managedchrome.com`). For
-    user policies, it must also match the signed-in profile account.
+    domains (`example.com`, `chromepolicytest.com`, or `managedchrome.com`), and
+    defaults to `username@example.com` if omitted. When using
+    `--use-fake-dmserver`, you can sign into the browser with any managed
+    account without matching `policy_user`.
 *   `managed_users`: (Array of Strings) A list of users that the server should
     treat as managed. Use `"*"` to treat all users as managed.
 *   `device_affiliation_ids`: (Array of Strings) A list of affiliation IDs for
@@ -176,6 +241,15 @@ More complete example showcasing some of `fake_dmserver`'s features:
   },
   "recommended_machine": {
     "BookmarkBarEnabled": true
+  },
+  "machine-extensions": {
+    "abcdefghijklmnopabcdefghijklmnop": {
+      "server_url": "https://sync.example.com",
+      "sync_frequency": {
+        "Value": 300,
+        "Level": "Recommended"
+      }
+    }
   },
   "machine-extension-install": {
     "abcdefghijklmnopabcdefghijklmnop@1.0.0": {

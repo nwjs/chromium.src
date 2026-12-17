@@ -95,7 +95,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Input.Digitizer.{Interaction}" enum="PointerDigitizerType"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>kouhei@chromium.org</owner>
   <owner>gastonr@microsoft.com</owner>
   <owner>gerchiko@microsoft.com</owner>
@@ -158,7 +158,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Input.ToolType.Android" units="tool type"
-    expires_after="2026-12-06">
+    expires_after="2027-12-06">
   <owner>alexmitra@chromium.org</owner>
   <owner>flackr@chromium.org</owner>
   <owner>peconn@chromium.org</owner>
@@ -2080,7 +2080,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="InputMethod.VirtualKeyboard.Handwriting.DWServiceCallbackFailed"
-    enum="Boolean" expires_after="2026-11-21">
+    enum="Boolean" expires_after="2027-11-21">
   <owner>alexmitra@chromium.org</owner>
   <owner>peconn@chromium.org</owner>
   <summary>
@@ -2392,31 +2392,6 @@ chromium-metrics-reviews@google.com.
     <variant name="Startup"/>
     <variant name="Switch"/>
   </token>
-</histogram>
-
-<histogram name="Untrusted.InputMethod.PhysicalKeyboard.VietnameseActions"
-    enum="VietnameseActions" expires_after="2025-01-05">
-  <owner>jhtin@chromium.org</owner>
-  <owner>essential-inputs-team@google.com</owner>
-  <summary>
-    Actions used by the Vietnamese engine to compose text. Since this is logged
-    from a sandboxed service so it has to be in the untrusted namespace.
-  </summary>
-</histogram>
-
-<!--
-These viewport metrics are in input/ since they're related to pinch-zoom, which
-is owned by the Blink input team.
--->
-
-<histogram name="Viewport.MetaTagType" enum="MetaTagTypeEnum"
-    expires_after="2025-03-23">
-  <owner>bokan@chromium.org</owner>
-  <owner>input-dev@chromium.org</owner>
-  <summary>
-    The viewport meta tag type seen on each page load. Only recorded on Android.
-    Recorded when the page finishes loading.
-  </summary>
 </histogram>
 
 </histograms>

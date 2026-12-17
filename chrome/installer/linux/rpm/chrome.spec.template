@@ -23,9 +23,10 @@ Autoreqprov     : No
 
 BuildRoot       : %{_tmppath}/%{name}-%{version}-root
 
-# The prefix is pretty important; RPM uses this to figure out
-# how to make a package relocatable
-prefix          : /opt
+# The package is intentionally not relocatable (no "Prefix:" tag): the
+# install scriptlets, the /usr/bin symlink, the desktop files and the
+# browser itself all refer to @@INSTALLDIR, so "rpm --prefix" would
+# produce a broken install. Without a prefix, rpm rejects --prefix.
 
 #------------------------------------------------------------------------------
 #   Description
@@ -82,7 +83,7 @@ rm -rf "$RPM_BUILD_ROOT"
 #%doc README
 
 # We cheat and just let RPM figure it out for us; everything we install
-# should go under this prefix anyways.
+# should go under this directory anyways.
 @@INSTALLDIR
 
 # Be explicit about the files we scatter throughout the system we don't
@@ -90,10 +91,12 @@ rm -rf "$RPM_BUILD_ROOT"
 /etc/cron.daily/@@PACKAGE
 %ghost %attr(755,root,root) /usr/bin/@@package_orig
 /usr/bin/@@usr_bin_symlink_name
-/usr/share/appdata/@@PACKAGE.appdata.xml
+/usr/lib/systemd/system/@@PACKAGE-repo.service
+/usr/lib/systemd/system/@@PACKAGE-repo.timer
 /usr/share/applications/@@PACKAGE.desktop
 /usr/share/applications/@@rdn_desktop.desktop
 /usr/share/gnome-control-center/default-apps/@@PACKAGE.xml
+/usr/share/metainfo/@@PACKAGE.metainfo.xml
 %docdir /usr/share/man/man1
 # These two files will be the same on non-stable channels.
 /usr/share/man/man1/@@PACKAGE.1.gz
@@ -136,7 +139,7 @@ fi
 if [ "$repo_add_once" = "true" ]; then
   determine_rpm_package_manager
 
-  for PACKAGEMANAGER in ${PACKAGEMANAGERS[*]}
+  for PACKAGEMANAGER in $PACKAGEMANAGERS
   do
     case $PACKAGEMANAGER in
     "yum")
@@ -168,6 +171,17 @@ esac
 %{_sbindir}/update-alternatives --install /usr/bin/@@package_orig \
   @@package_orig /usr/bin/@@usr_bin_symlink_name $PRIORITY
 
+# Run the daily repo/key job from a systemd timer, since many systems have
+# no cron daemon (crbug.com/325838110). "systemctl mask" opts out. Enabling
+# works without a running systemd (e.g. in containers); starting does not.
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl --no-reload enable @@PACKAGE-repo.timer >/dev/null 2>&1 || :
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || :
+    systemctl start @@PACKAGE-repo.timer >/dev/null 2>&1 || :
+  fi
+fi
+
 exit 0
 
 
@@ -195,6 +209,13 @@ if [ "$mode" = "uninstall" ]; then
 
   %{_sbindir}/update-alternatives --remove @@package_orig \
     /usr/bin/@@usr_bin_symlink_name
+
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --no-reload disable @@PACKAGE-repo.timer >/dev/null 2>&1 || :
+    if [ -d /run/systemd/system ]; then
+      systemctl stop @@PACKAGE-repo.timer >/dev/null 2>&1 || :
+    fi
+  fi
 fi
 
 # On Debian we only remove when we purge. However, RPM has no equivalent to
@@ -202,7 +223,7 @@ fi
 #
 #determine_rpm_package_manager
 #
-#for PACKAGEMANAGER in ${PACKAGEMANAGERS[*]}
+#for PACKAGEMANAGER in $PACKAGEMANAGERS
 #do
 #  case $PACKAGEMANAGER in
 #  "yum")
@@ -220,5 +241,9 @@ exit 0
 #   Post uninstallation script
 #------------------------------------------------------------------------------
 %postun
+
+if [ "$1" -eq "0" ] && [ -d /run/systemd/system ]; then
+  systemctl daemon-reload >/dev/null 2>&1 || :
+fi
 
 exit 0

@@ -216,20 +216,12 @@ class MockSystemTrustStore : public SystemTrustStore {
     return mock_is_known_root_;
   }
 
-  bool IsKnownMtcAnchor(const bssl::MTCAnchor* anchor) const override {
-    return mock_is_known_mtc_anchor_;
-  }
-
   void AddTrustStore(bssl::TrustStore* store) {
     trust_store_.AddTrustStore(store);
   }
 
   void SetMockIsKnownRoot(bool is_known_root) {
     mock_is_known_root_ = is_known_root;
-  }
-
-  void SetMockIsKnownMtcAnchor(bool is_known_root) {
-    mock_is_known_mtc_anchor_ = is_known_root;
   }
 
 #if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
@@ -320,7 +312,7 @@ class MockSystemTrustStore : public SystemTrustStore {
   bool IsMtcCosignerPolicySatisfied(
       const bssl::ParsedCertificate& target_cert,
       base::Time current_time,
-      const bssl::MTCAnchor* mtc_anchor,
+      const bssl::ParsedCertificate& mtc_ca_cert,
       base::span<const std::vector<uint8_t>> valid_additional_cosigners,
       const NetLogWithSource& net_log) const override {
     got_valid_additional_cosigners_ =
@@ -359,7 +351,6 @@ class MockSystemTrustStore : public SystemTrustStore {
  private:
   bssl::TrustStoreCollection trust_store_;
   bool mock_is_known_root_ = false;
-  bool mock_is_known_mtc_anchor_ = false;
 #if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
   int64_t mock_crs_version_ = 0;
   std::optional<base::Time> mock_signer_set_timestamp_;
@@ -564,6 +555,12 @@ class CertVerifyProcBuiltinTest : public ::testing::Test {
     std::string crl = BuildCrl(crl_issuer->GetSubject(), crl_issuer->GetKey(),
                                revoked_serials, signature_algorithm);
     std::string crl_path = MakeRandomPath(".crl");
+    return ServeCrl(test_server, crl, crl_path);
+  }
+
+  GURL ServeCrl(EmbeddedTestServer* test_server,
+                const std::string& crl,
+                const std::string& crl_path) {
     test_server->RegisterRequestHandler(
         base::BindRepeating(&test_server::HandlePrefixedRequest, crl_path,
                             base::BindRepeating(ServeResponse, HTTP_OK,
@@ -577,10 +574,6 @@ class CertVerifyProcBuiltinTest : public ::testing::Test {
 
   void SetMockIsKnownRoot(bool is_known_root) {
     mock_system_trust_store_->SetMockIsKnownRoot(is_known_root);
-  }
-
-  void SetMockIsKnownMtcAnchor(bool is_known_root) {
-    mock_system_trust_store_->SetMockIsKnownMtcAnchor(is_known_root);
   }
 
 #if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
@@ -694,8 +687,8 @@ TEST_F(CertVerifyProcBuiltinTest, CertNetFetcherShouldBypassHSTS) {
 
     // Verify the certificate with soft-fail revocation checking.
     Verify(chain.get(), "www.example.com",
-           CertVerifyProc::VERIFY_REV_CHECKING_ENABLED,
-           &verify_result, &verify_net_log_source, verify_callback.callback());
+           CertVerifyProc::VERIFY_REV_CHECKING_ENABLED, &verify_result,
+           &verify_net_log_source, verify_callback.callback());
 
     // The CRL fetch should not use HSTS, and thus should succeed, which will
     // cause the certificate to be marked as revoked. (If the CRL fetch were to
@@ -731,6 +724,10 @@ TEST_F(CertVerifyProcBuiltinTest, SimpleSuccess) {
 
 class CertVerifyProcBuiltinMtcTest : public CertVerifyProcBuiltinTest {
  public:
+  CertVerifyProcBuiltinMtcTest() {
+    feature_list_.InitAndEnableFeature(features::kVerifyMTCs);
+  }
+
   std::shared_ptr<const bssl::MTCAnchor> CreateMTCAnchor(
       base::span<const uint8_t> ca_id,
       bssl::SignatureAlgorithm ca_signature_algorithm,
@@ -754,6 +751,9 @@ class CertVerifyProcBuiltinMtcTest : public CertVerifyProcBuiltinTest {
     return signer;
   }
 #endif
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
 };
 
 TEST_F(CertVerifyProcBuiltinMtcTest, SimpleSignaturelessMtcSuccess) {
@@ -787,10 +787,7 @@ TEST_F(CertVerifyProcBuiltinMtcTest, SimpleSignaturelessMtcSuccess) {
       X509Certificate::CreateFromBytes(*leaf_der);
   ASSERT_TRUE(chain);
 
-  // MTCs don't use IsKnownRoot, so this returning true shouldn't mark it as a
-  // known root.
-  SetMockIsKnownRoot(true);
-  SetMockIsKnownMtcAnchor(false);
+  SetMockIsKnownRoot(false);
 
   {
     CertVerifyResult verify_result;
@@ -810,8 +807,23 @@ TEST_F(CertVerifyProcBuiltinMtcTest, SimpleSignaturelessMtcSuccess) {
     EXPECT_FALSE(verify_result.is_issued_by_known_root);
   }
 
-  SetMockIsKnownRoot(false);
-  SetMockIsKnownMtcAnchor(true);
+  {
+    // Verification should fail if the base::Feature is disabled.
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatureState(features::kVerifyMTCs, false);
+
+    CertVerifyResult verify_result;
+    NetLogSource verify_net_log_source;
+    TestCompletionCallback callback;
+    Verify(chain.get(), "www.example.com", /*flags=*/0, &verify_result,
+           &verify_net_log_source, callback.callback());
+
+    int error = callback.WaitForResult();
+    EXPECT_THAT(error, IsError(ERR_CERT_INVALID));
+    EXPECT_TRUE(verify_result.cert_status & CERT_STATUS_INVALID);
+  }
+
+  SetMockIsKnownRoot(true);
 
   {
     CertVerifyResult verify_result;
@@ -968,7 +980,6 @@ TEST_F(CertVerifyProcBuiltinMtcTest, StandaloneMtcVerification) {
   ASSERT_TRUE(leaf);
 
   SetMockIsKnownRoot(false);
-  SetMockIsKnownMtcAnchor(false);
 
   bssl::TrustStoreInMemory trust_store;
   auto mtc_anchor = CreateMTCAnchor(
@@ -995,6 +1006,22 @@ TEST_F(CertVerifyProcBuiltinMtcTest, StandaloneMtcVerification) {
         mtc_anchor->AsCert()->cert_buffer(),
         verify_result.verified_cert->cert_buffers()[1].get()));
     EXPECT_FALSE(verify_result.is_issued_by_known_root);
+  }
+
+  {
+    // Verification should fail if the base::Feature is disabled.
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatureState(features::kVerifyMTCs, false);
+
+    CertVerifyResult verify_result;
+    NetLogSource verify_net_log_source;
+    TestCompletionCallback callback;
+    Verify(leaf.get(), "www.example.com", /*flags=*/0, &verify_result,
+           &verify_net_log_source, callback.callback());
+
+    int error = callback.WaitForResult();
+    EXPECT_THAT(error, IsError(ERR_CERT_INVALID));
+    EXPECT_TRUE(verify_result.cert_status & CERT_STATUS_INVALID);
   }
 
   // Standalone MTC verification fails if the MTCAnchor in the trust store has
@@ -1082,15 +1109,11 @@ TEST_F(CertVerifyProcBuiltinMtcTest, StandaloneMtcCosignerPolicy) {
       X509Certificate::CreateFromBytes(*leaf_with_mirror_only_der);
   ASSERT_TRUE(leaf_with_mirror_only);
 
-  // MTCs don't use IsKnownRoot, so this returning true shouldn't mark it as a
-  // known root.
-  SetMockIsKnownRoot(true);
-
   // If the MTC CA is not a known one, can verify successfully without
   // checking cosigner policy. Setting the IsMtcCosignerPolicySatisfied
   // result to false doesn't affect the result for the first round of tests
-  // with SetMockIsKnownMtcAnchor(false) since it won't be called.
-  SetMockIsKnownMtcAnchor(false);
+  // with SetMockIsKnownRoot(false) since it won't be called.
+  SetMockIsKnownRoot(false);
   SetMockIsMtcCosignerPolicySatisfied(false);
 
   {
@@ -1177,11 +1200,10 @@ TEST_F(CertVerifyProcBuiltinMtcTest, StandaloneMtcCosignerPolicy) {
                       .size());
   }
 
-  // Second round of tests, with KnownMtcAnchor=true.
+  // Second round of tests, with IsKnownRoot=true.
   // These tests check that GetMtcMirrorKey and IsMtcCosignerPolicySatisfied
   // are correctly used.
-  SetMockIsKnownRoot(false);
-  SetMockIsKnownMtcAnchor(true);
+  SetMockIsKnownRoot(true);
 
   {
     // MTC validation should fail when mirror policy is enforced and not
@@ -1359,7 +1381,7 @@ TEST_F(CertVerifyProcBuiltinMtcTest, MtcLogNumberLimits) {
             *mtc_log.CreateSignaturelessCertificate(leaf_index));
     ASSERT_TRUE(landmark_relative_cert);
     {
-      SetMockIsKnownMtcAnchor(false);
+      SetMockIsKnownRoot(false);
       CertVerifyResult verify_result;
       NetLogSource verify_net_log_source;
       TestCompletionCallback callback;
@@ -1370,7 +1392,7 @@ TEST_F(CertVerifyProcBuiltinMtcTest, MtcLogNumberLimits) {
       EXPECT_THAT(error, IsError(test.expected_result_for_local_root));
     }
     {
-      SetMockIsKnownMtcAnchor(true);
+      SetMockIsKnownRoot(true);
       CertVerifyResult verify_result;
       NetLogSource verify_net_log_source;
       TestCompletionCallback callback;
@@ -1387,7 +1409,7 @@ TEST_F(CertVerifyProcBuiltinMtcTest, MtcLogNumberLimits) {
             *mtc_log.CreateStandaloneCertificate(leaf_index, {&ca_cosigner}));
     ASSERT_TRUE(standalone_cert);
     {
-      SetMockIsKnownMtcAnchor(false);
+      SetMockIsKnownRoot(false);
       CertVerifyResult verify_result;
       NetLogSource verify_net_log_source;
       TestCompletionCallback callback;
@@ -1398,7 +1420,7 @@ TEST_F(CertVerifyProcBuiltinMtcTest, MtcLogNumberLimits) {
       EXPECT_THAT(error, IsError(test.expected_result_for_local_root));
     }
     {
-      SetMockIsKnownMtcAnchor(true);
+      SetMockIsKnownRoot(true);
       CertVerifyResult verify_result;
       NetLogSource verify_net_log_source;
       TestCompletionCallback callback;
@@ -1612,7 +1634,7 @@ TEST_F(CertVerifyProcBuiltinMtcTest, MtcCrsAnchorUsageHistogram) {
     for (bool is_known_root : {false, true}) {
       SCOPED_TRACE(is_known_root);
       SetMockCRSVersion(1);
-      SetMockIsKnownMtcAnchor(is_known_root);
+      SetMockIsKnownRoot(is_known_root);
       base::HistogramTester histograms;
       CertVerifyResult verify_result;
       NetLogSource verify_net_log_source;
@@ -1786,6 +1808,126 @@ TEST_F(CertVerifyProcBuiltinMtcTest, MtcRevocation) {
       int error = callback.WaitForResult();
       EXPECT_THAT(error, IsError(ERR_CERT_REVOKED));
     }
+  }
+}
+
+// Tests that VERIFY_REV_CHECKING_REQUIRED_LOCAL_ANCHORS fails verification of
+// an MTC from a locally-trusted anchor if the MTC has no revocation mechanism,
+// the same as for a certificate from a traditional CA.
+TEST_F(CertVerifyProcBuiltinMtcTest,
+       MtcRevocationCheckingRequiredLocalAnchors) {
+  constexpr uint8_t kMtcCaId[] = {0x09, 0x08, 0x07};
+  constexpr uint16_t kLogNumber = 1;
+  net::MtcLogBuilder mtc_log(CreateLogBuilder(kMtcCaId, kLogNumber));
+  std::unique_ptr<net::CertBuilder> mtc_leaf =
+      std::move(net::CertBuilder::CreateSimpleChain(1u)[0]);
+  uint64_t leaf_index = mtc_log.AddEntry(*mtc_leaf);
+  mtc_log.AdvanceLandmark();
+
+  InitializeVerifyProc(CreateParams(/*additional_trust_anchors=*/{}));
+
+  auto ca_key = crypto::keypair::PrivateKey::GenerateEcP256();
+  bssl::TrustStoreInMemory trust_store;
+  ASSERT_TRUE(trust_store.AddMTCTrustAnchor(CreateMTCAnchor(
+      kMtcCaId, bssl::SignatureAlgorithm::kEcdsaSha256,
+      x509_util::CreateCryptoBuffer(ca_key.ToSubjectPublicKeyInfo()),
+      mtc_log.GetPerLogLandmarkSubtreeHashes())));
+  AddTrustStore(&trust_store);
+
+  auto leaf_der = mtc_log.CreateSignaturelessCertificate(leaf_index);
+  ASSERT_TRUE(leaf_der);
+  scoped_refptr<X509Certificate> chain =
+      X509Certificate::CreateFromBytes(*leaf_der);
+  ASSERT_TRUE(chain);
+
+  struct {
+    bool is_known_root;
+    int flags;
+    int expected_error;
+  } kTests[] = {
+      {false, 0, OK},
+      {false, CertVerifyProc::VERIFY_REV_CHECKING_REQUIRED_LOCAL_ANCHORS,
+       ERR_CERT_NO_REVOCATION_MECHANISM},
+      {true, CertVerifyProc::VERIFY_REV_CHECKING_REQUIRED_LOCAL_ANCHORS, OK},
+  };
+  for (const auto& test : kTests) {
+    SCOPED_TRACE(testing::Message() << "is_known_root=" << test.is_known_root
+                                    << " flags=" << test.flags);
+    SetMockIsKnownRoot(test.is_known_root);
+
+    CertVerifyResult verify_result;
+    NetLogSource verify_net_log_source;
+    TestCompletionCallback callback;
+    Verify(chain.get(), "www.example.com", test.flags, &verify_result,
+           &verify_net_log_source, callback.callback());
+
+    int error = callback.WaitForResult();
+    EXPECT_THAT(error, IsError(test.expected_error));
+  }
+}
+
+// Tests that an MTC's revocation status is checked with a CRL issued by the MTC
+// CA, the same as for a certificate from a traditional CA.
+TEST_F(CertVerifyProcBuiltinMtcTest, MtcCrlRevocation) {
+  constexpr uint8_t kMtcCaId[] = {0x09, 0x08, 0x07};
+  constexpr uint16_t kLogNumber = 1;
+
+  for (bool revoked : {false, true}) {
+    SCOPED_TRACE(revoked);
+    InitializeVerifyProc(CreateParams(/*additional_trust_anchors=*/{}));
+
+    EmbeddedTestServer test_server(EmbeddedTestServer::TYPE_HTTP);
+    ASSERT_TRUE(test_server.InitializeAndListen());
+    std::string crl_path = MakeRandomPath(".crl");
+
+    net::MtcLogBuilder mtc_log(CreateLogBuilder(kMtcCaId, kLogNumber));
+    std::unique_ptr<net::CertBuilder> mtc_leaf =
+        std::move(net::CertBuilder::CreateSimpleChain(1u)[0]);
+    mtc_leaf->SetCrlDistributionPointUrl(test_server.GetURL(crl_path));
+    uint64_t leaf_index = mtc_log.AddEntry(*mtc_leaf);
+    mtc_log.AdvanceLandmark();
+    // The MTC's serial number is its log number and index in the log.
+    const uint64_t leaf_serial = (uint64_t{kLogNumber} << 48) | leaf_index;
+
+    // The MTC CA signs the CRL with its CA cosigner key.
+    auto ca_key = crypto::keypair::PrivateKey::GenerateEcP256();
+    auto mtc_anchor = CreateMTCAnchor(
+        kMtcCaId, bssl::SignatureAlgorithm::kEcdsaSha256,
+        x509_util::CreateCryptoBuffer(ca_key.ToSubjectPublicKeyInfo()),
+        mtc_log.GetPerLogLandmarkSubtreeHashes());
+    ASSERT_TRUE(mtc_anchor);
+    bssl::TrustStoreInMemory trust_store;
+    ASSERT_TRUE(trust_store.AddMTCTrustAnchor(mtc_anchor));
+    AddTrustStore(&trust_store);
+
+    std::string crl = BuildCrl(
+        std::string(
+            base::as_string_view(mtc_anchor->AsCert()->tbs().subject_tlv)),
+        ca_key.key(), {revoked ? leaf_serial : leaf_serial + 1});
+    ServeCrl(&test_server, crl, crl_path);
+    test_server.StartAcceptingConnections();
+
+    auto leaf_der = mtc_log.CreateSignaturelessCertificate(leaf_index);
+    ASSERT_TRUE(leaf_der);
+    scoped_refptr<X509Certificate> chain =
+        X509Certificate::CreateFromBytes(*leaf_der);
+    ASSERT_TRUE(chain);
+
+    CertVerifyResult verify_result;
+    NetLogSource verify_net_log_source;
+    TestCompletionCallback callback;
+    Verify(chain.get(), "www.example.com",
+           CertVerifyProc::VERIFY_REV_CHECKING_REQUIRED_LOCAL_ANCHORS,
+           &verify_result, &verify_net_log_source, callback.callback());
+
+    int error = callback.WaitForResult();
+    if (revoked) {
+      EXPECT_THAT(error, IsError(ERR_CERT_REVOKED));
+      EXPECT_TRUE(verify_result.cert_status & CERT_STATUS_REVOKED);
+    } else {
+      EXPECT_THAT(error, IsOk());
+    }
+    EXPECT_TRUE(verify_result.cert_status & CERT_STATUS_REV_CHECKING_ENABLED);
   }
 }
 
@@ -2835,8 +2977,8 @@ TEST_F(CertVerifyProcBuiltinTest, CRLNotCheckedForKnownRoots) {
     CertVerifyResult verify_result;
     TestCompletionCallback verify_callback;
     Verify(chain.get(), "www.example.com",
-           CertVerifyProc::VERIFY_REV_CHECKING_ENABLED,
-           &verify_result, &verify_net_log_source, verify_callback.callback());
+           CertVerifyProc::VERIFY_REV_CHECKING_ENABLED, &verify_result,
+           &verify_net_log_source, verify_callback.callback());
 
     int error = verify_callback.WaitForResult();
     EXPECT_THAT(error, IsError(ERR_CERT_REVOKED));
@@ -2849,8 +2991,8 @@ TEST_F(CertVerifyProcBuiltinTest, CRLNotCheckedForKnownRoots) {
     CertVerifyResult verify_result;
     TestCompletionCallback verify_callback;
     Verify(chain.get(), "www.example.com",
-           CertVerifyProc::VERIFY_REV_CHECKING_ENABLED,
-           &verify_result, &verify_net_log_source, verify_callback.callback());
+           CertVerifyProc::VERIFY_REV_CHECKING_ENABLED, &verify_result,
+           &verify_net_log_source, verify_callback.callback());
 
     int error = verify_callback.WaitForResult();
     // CRLs are not checked for chains issued by known roots, so verification
@@ -2912,8 +3054,8 @@ TEST_F(CertVerifyProcBuiltinTest, RevocationCheckDeadlineCRL) {
   NetLogSource verify_net_log_source;
   TestCompletionCallback verify_callback;
   Verify(chain.get(), "www.example.com",
-         CertVerifyProc::VERIFY_REV_CHECKING_ENABLED,
-         &verify_result, &verify_net_log_source, verify_callback.callback());
+         CertVerifyProc::VERIFY_REV_CHECKING_ENABLED, &verify_result,
+         &verify_net_log_source, verify_callback.callback());
 
   for (int i = 0; i < expected_request_count; i++) {
     // Wait for request #|i| to be made.
@@ -2984,8 +3126,8 @@ TEST_F(CertVerifyProcBuiltinTest, RevocationCheckDeadlineOCSP) {
   NetLogSource verify_net_log_source;
   TestCompletionCallback verify_callback;
   Verify(chain.get(), "www.example.com",
-         CertVerifyProc::VERIFY_REV_CHECKING_ENABLED,
-         &verify_result, &verify_net_log_source, verify_callback.callback());
+         CertVerifyProc::VERIFY_REV_CHECKING_ENABLED, &verify_result,
+         &verify_net_log_source, verify_callback.callback());
 
   for (int i = 0; i < expected_request_count; i++) {
     // Wait for request #|i| to be made.
@@ -3047,8 +3189,8 @@ TEST_F(CertVerifyProcBuiltinTest, EVNoOCSPRevocationChecks) {
   NetLogSource verify_net_log_source;
   TestCompletionCallback verify_callback;
   Verify(chain.get(), "www.example.com",
-         /*flags=*/0,
-         &verify_result, &verify_net_log_source, verify_callback.callback());
+         /*flags=*/0, &verify_result, &verify_net_log_source,
+         verify_callback.callback());
 
   // EV doesn't do revocation checking, therefore verification result
   // should be OK and EV.
@@ -3732,6 +3874,50 @@ TEST_F(CertVerifyProcBuiltinTest, ChromeRootStoreConstraintMinAndMaxVersion) {
 
     int error = callback.WaitForResult();
     EXPECT_THAT(error, IsOk());
+  }
+}
+
+// Tests that serial number constraints are enforced for traditional roots, the
+// same as for MTC CAs.
+TEST_F(CertVerifyProcBuiltinTest, ChromeRootStoreConstraintSerialNumber) {
+  auto [leaf, root] = CertBuilder::CreateSimpleChain2();
+  constexpr uint64_t kLeafSerial = 1000;
+  leaf->SetSerialNumber(kLeafSerial);
+  ScopedTestRoot scoped_root(root->GetX509Certificate());
+  scoped_refptr<X509Certificate> chain = leaf->GetX509Certificate();
+  ASSERT_TRUE(chain.get());
+
+  struct TestCase {
+    StaticChromeRootCertConstraints constraint;
+    bool expected_verification_success;
+  };
+  const TestCase tests[] = {
+      {{.serial_not_after = kLeafSerial}, true},
+      {{.serial_not_after = kLeafSerial - 1}, false},
+      {{.serial_after = kLeafSerial - 1}, true},
+      {{.serial_after = kLeafSerial}, false},
+  };
+  for (const auto& test : tests) {
+    SCOPED_TRACE(testing::Message()
+                 << "serial_not_after="
+                 << test.constraint.serial_not_after.value_or(0)
+                 << " serial_after="
+                 << test.constraint.serial_after.value_or(0));
+    SetMockChromeRootConstraints({test.constraint});
+
+    CertVerifyResult verify_result;
+    NetLogSource verify_net_log_source;
+    TestCompletionCallback callback;
+    Verify(chain.get(), "www.example.com",
+           /*flags=*/0, &verify_result, &verify_net_log_source,
+           callback.callback());
+
+    int error = callback.WaitForResult();
+    if (test.expected_verification_success) {
+      EXPECT_THAT(error, IsOk());
+    } else {
+      EXPECT_THAT(error, IsError(ERR_CERT_AUTHORITY_INVALID));
+    }
   }
 }
 
@@ -4871,8 +5057,8 @@ TEST_F(CertVerifyProcBuiltinTest, DeadlineExceededDuringSyncGetIssuers) {
   NetLogSource verify_net_log_source;
   TestCompletionCallback verify_callback;
   Verify(chain.get(), "www.example.com",
-         /*flags=*/0,
-         &verify_result, &verify_net_log_source, verify_callback.callback());
+         /*flags=*/0, &verify_result, &verify_net_log_source,
+         verify_callback.callback());
 
   // Wait for trust_store.SyncGetIssuersOf to be called.
   trust_store.sync_get_issuer_started_event_.Wait();

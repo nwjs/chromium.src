@@ -21,20 +21,19 @@
 #include "build/build_config.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
 #include "chrome/browser/autofill/autofill_entity_data_manager_factory.h"
-#include "chrome/browser/autofill/cross_tab_copy_paste_tracker_factory.h"
 #include "chrome/browser/autofill/mock_autofill_agent.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/autofill/ui/ui_util.h"
 #include "chrome/browser/personal_context/personal_context_eligibility_service_factory.h"
 #include "chrome/browser/ssl/chrome_security_state_util.h"
 #include "chrome/browser/ui/autofill/autofill_popup_controller_impl.h"
+#include "chrome/browser/ui/autofill/chrome_autofill_client_test_api.h"
 #include "chrome/browser/ui/autofill/edit_address_profile_dialog_controller_impl.h"
+#include "chrome/browser/ui/autofill/email_verifier/email_verification_controller_test_api.h"
 #include "chrome/browser/ui/autofill/popup_controller_common.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/hats/hats_service.h"
 #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
-#include "chrome/browser/user_education/user_education_service.h"
-#include "chrome/browser/user_education/user_education_service_factory.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
@@ -43,6 +42,7 @@
 #include "components/autofill/content/browser/test_autofill_client_injector.h"
 #include "components/autofill/content/browser/test_autofill_driver_injector.h"
 #include "components/autofill/content/browser/test_content_autofill_driver.h"
+#include "components/autofill/core/browser/actor/actor_autofill_manager.h"
 #include "components/autofill/core/browser/data_manager/autofill_ai/entity_data_manager.h"
 #include "components/autofill/core/browser/data_manager/test_personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
@@ -56,7 +56,6 @@
 #include "components/autofill/core/browser/foundations/test_browser_autofill_manager.h"
 #include "components/autofill/core/browser/integrators/one_time_tokens/gmail_otp_opt_in_result.h"
 #include "components/autofill/core/browser/integrators/password_form_classification.h"
-#include "components/autofill/core/browser/metrics/cross_tab_copy_paste_tracker.h"
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/browser/test_utils/entity_data_test_util.h"
@@ -73,14 +72,10 @@
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/personal_context/core/personal_context_eligibility_service.h"
-#include "components/personal_context/core/personal_context_prefs.h"
 #include "components/personal_context/core/personal_context_types.h"
 #include "components/prefs/pref_service.h"
 #include "components/security_state/core/security_state.h"
-#include "components/sessions/content/session_tab_helper.h"
 #include "components/strings/grit/components_strings.h"
-#include "components/unified_consent/pref_names.h"
-#include "components/user_education/common/feature_promo/feature_promo_result.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
@@ -104,29 +99,35 @@
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/gfx/geometry/rect_f.h"
+#include "ui/gfx/image/image.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/ui/android/autofill/autofill_ai_attribution_verification_sheet_bridge.h"
 #include "chrome/browser/ui/android/autofill/autofill_cvc_save_message_delegate.h"
 #include "chrome/browser/ui/android/autofill/autofill_save_card_bottom_sheet_bridge.h"
 #include "chrome/browser/ui/android/autofill/autofill_save_card_delegate_android.h"
 #include "chrome/browser/ui/android/autofill/autofill_snackbar_controller_impl.h"
 #include "chrome/browser/ui/android/autofill/autofill_snackbar_type.h"
 #include "chrome/browser/ui/android/autofill/email_verification_bottom_sheet_bridge.h"
-#include "chrome/browser/ui/autofill/email_verifier/email_verification_controller_test_api.h"
 #include "components/autofill/core/browser/payments/autofill_save_card_ui_info.h"
 #include "components/autofill/core/browser/ui/autofill_tapjacking_protector.h"
 #include "components/autofill/core/browser/ui/mock_autofill_tapjacking_protector.h"
 #include "ui/android/window_android.h"
 #else  // BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/account_settings/account_setting_service_factory.h"
+#include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/actor/actor_keyed_service_factory.h"
 #include "chrome/browser/actor/actor_keyed_service_fake.h"
+#include "chrome/browser/actor/actor_surface.h"
+#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_surface_registry.h"
+#include "chrome/browser/actor/actor_task.h"
+#include "chrome/browser/actor/actor_task_options.h"
+#include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/glic/glic_profile_manager.h"
-#include "chrome/browser/glic/host/glic.mojom.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
-#include "chrome/browser/glic/public/glic_invoke_options.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
 #include "chrome/browser/glic/public/glic_provider.h"
@@ -144,6 +145,7 @@
 #include "chrome/browser/ui/hats/mock_hats_service.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile_manager.h"
+#include "components/actor/core/task_source_info.h"
 #include "components/tabs/public/mock_tab_interface.h"
 #include "components/tabs/public/tab_interface.h"
 #endif  //   BUILDFLAG(IS_ANDROID)
@@ -227,12 +229,6 @@ class TestChromeAutofillClient : public ChromeAutofillClient {
   explicit TestChromeAutofillClient(content::WebContents* web_contents)
       : ChromeAutofillClient(web_contents) {}
   ~TestChromeAutofillClient() override = default;
-
-  using ChromeAutofillClient::GetEmailVerificationController;
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS)
-  using ChromeAutofillClient::at_memory_copy_paste_observer;
-#endif
 };
 
 class ChromeAutofillClientTest : public ChromeRenderViewHostTestHarness {
@@ -278,7 +274,7 @@ class ChromeAutofillClientTest : public ChromeRenderViewHostTestHarness {
         .WillByDefault(Return(false));
     ON_CALL(*autofill_field_promo_controller_, GetFeaturePromo)
         .WillByDefault(ReturnRef(feature_promo));
-    client()->SetAutofillFieldPromoTesting(
+    test_api(*client()).set_autofill_field_promo_controller(
         std::move(autofill_field_promo_controller));
   }
 #endif  // !BUILDFLAG(IS_ANDROID)
@@ -736,14 +732,6 @@ class ChromeAutofillClientTestWithMockWindow : public ChromeAutofillClientTest {
         .WillByDefault(Return(mocks.mock_tab_weak_factory.GetWeakPtr()));
   }
 
-  void SetUpMockTabAndWindow(content::WebContents* web_contents,
-                             Profile* profile,
-                             TabAndWindowMocks& mocks) {
-    SetUpMockTabAndWindow(
-        base::BindRepeating([](content::WebContents* wc) { return wc; },
-                            web_contents),
-        profile, mocks);
-  }
   std::unique_ptr<TestAutofillDriverInjector<MockContentAutofillDriver>>
       driver_injector_;
 
@@ -782,26 +770,6 @@ TEST_F(ChromeAutofillClientTestWithMockWindow,
       AutofillClient::IphFeature::kWalletDirectOffers);
 }
 
-// Tests that `OpenGeminiInSidebar` invokes Glic with the correct options and
-// prompt.
-TEST_F(ChromeAutofillClientTestWithMockWindow, OpenGeminiInSidebar) {
-  glic::MockGlicKeyedService* mock_glic_service = SetUpMockGlicKeyedService();
-  ASSERT_TRUE(mock_glic_service);
-
-  // We expect that the glic service is invoked with kAutofill as the invocation
-  // source and containing the correct prompt.
-  EXPECT_CALL(
-      *mock_glic_service,
-      Invoke(AllOf(
-          Property(&glic::GlicInvokeOptions::GetInvocationSource,
-                   glic::mojom::InvocationSource::kAutofill),
-          Field(&glic::GlicInvokeOptions::prompts, ElementsAre("test prompt")),
-          Field(&glic::GlicInvokeOptions::focus_on_show, true))))
-      .WillOnce(testing::Return(base::WeakPtr<glic::GlicInstance>()));
-
-  client()->OpenGeminiInSidebar(u"test prompt");
-}
-
 // Like `ChromeAutofillClientTestWithMockWindow`, but the profile is latched to
 // Gemini Enterprise.
 class ChromeAutofillClientGeminiEnterpriseTest
@@ -811,7 +779,7 @@ class ChromeAutofillClientGeminiEnterpriseTest
       glic::GlicProvider::kGeminiEnterprise};
 };
 
-// Autofill doesn't open Gemini Enterprise.
+// Autofill doesn't report Gemini Enterprise as Glic enabled.
 TEST_F(ChromeAutofillClientGeminiEnterpriseTest, GlicEntryPointsDisabled) {
   glic::MockGlicKeyedService* mock_glic_service = SetUpMockGlicKeyedService();
   ASSERT_TRUE(mock_glic_service);
@@ -820,8 +788,6 @@ TEST_F(ChromeAutofillClientGeminiEnterpriseTest, GlicEntryPointsDisabled) {
             glic::kGeminiEnterpriseSettingsSectionId);
 
   EXPECT_FALSE(client()->IsGlicEnabled());
-  EXPECT_CALL(*mock_glic_service, Invoke).Times(0);
-  client()->OpenGeminiInSidebar(u"test prompt");
 }
 
 // Gemini Enterprise consent isn't reported to Autofill as Gemini in Chrome
@@ -879,338 +845,189 @@ TEST_F(ChromeAutofillClientTestWithMockWindow,
   actor_service->NotifyTaskStateChanged(*task);
 }
 
-#endif  //  !BUILDFLAG(IS_ANDROID)
-
-#if (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-     BUILDFLAG(IS_CHROMEOS))
-
-// Tests that `ShowAutofillAtMemoryPromo` is propagated to the browser user
-// education service when AtMemory is enabled.
+// Tests that `OnActorTaskStateChange()` tracks whether the user controls the
+// task, so that user fills during a pause are not logged as critical actions.
 TEST_F(ChromeAutofillClientTestWithMockWindow,
-       ShowAutofillAtMemoryPromo_Enabled) {
-  base::test::ScopedFeatureList feature_list(features::kAutofillAtMemory);
-  InitializePersonalContextEligibilityService();
-  EXPECT_CALL(*personal_context_eligibility_service(), GetEligibilityState())
-      .WillRepeatedly(
-          Return(personal_context::PersonalContextEligibilityState::kEligible));
+       OnActorTaskStateChange_TracksUserControl) {
+  actor::ActorKeyedServiceFake* actor_service =
+      static_cast<actor::ActorKeyedServiceFake*>(
+          actor::ActorKeyedService::Get(profile()));
+  ASSERT_TRUE(actor_service);
 
-  MockBrowserUserEducationInterface mock_user_education(
-      &mock_browser_window_interface());
-  EXPECT_CALL(mock_user_education,
-              MaybeShowFeaturePromo(testing::Truly(
-                  [](const user_education::FeaturePromoParams& params) {
-                    return &*params.feature ==
-                           &feature_engagement::kIPHAutofillAtMemoryFeature;
-                  })))
-      .WillOnce(Return(true));
+  MockContentAutofillDriver* mock_driver = (*driver_injector_)[web_contents()];
+  ASSERT_TRUE(mock_driver);
+  EXPECT_CALL(*mock_driver, TriggerFormExtractionInAllFrames)
+      .Times(::testing::AnyNumber());
 
-  client()->ShowAutofillAtMemoryPromo();
+  actor::TaskId task_id = actor_service->CreateTaskForTesting();
+  actor::ActorTask* task = actor_service->GetTask(task_id);
+  ASSERT_TRUE(task);
+
+  // Associate the active tab with the task.
+  actor_service->GetSurfaceRegistry().OnTabCreated(mock_tab_interface());
+  task->AddTab(mock_tab_interface().GetHandle(),
+               /*stop_task_on_detach=*/true, base::DoNothing());
+
+  actor_service->NotifyTaskStateChanged(*task);
+  ASSERT_TRUE(client()->GetActorAutofillManager()->active_actor_task());
+  EXPECT_FALSE(client()
+                   ->GetActorAutofillManager()
+                   ->active_actor_task()
+                   ->is_under_user_control);
+
+  // The user takes over.
+  actor_service->PauseTaskForTesting(task_id, /*from_actor=*/false);
+  actor_service->NotifyTaskStateChanged(*task);
+  ASSERT_TRUE(client()->GetActorAutofillManager()->active_actor_task());
+  EXPECT_TRUE(client()
+                  ->GetActorAutofillManager()
+                  ->active_actor_task()
+                  ->is_under_user_control);
+  EXPECT_TRUE(client()->IsTabInActorMode());
 }
 
-// Tests that `ShowAutofillAtMemoryPromo` is not propagated to the browser user
-// education service when AtMemory eligibility checks fail.
-TEST_F(ChromeAutofillClientTestWithMockWindow,
-       ShowAutofillAtMemoryPromo_ServiceDisabled) {
-  base::test::ScopedFeatureList feature_list(features::kAutofillAtMemory);
-  InitializePersonalContextEligibilityService();
-  EXPECT_CALL(*personal_context_eligibility_service(), GetEligibilityState())
-      .WillRepeatedly(Return(personal_context::PersonalContextEligibilityState::
-                                 kDisabledNotEligible));
+class ChromeAutofillClientActorTaskSourceTest
+    : public ChromeAutofillClientTestWithMockWindow {
+ protected:
+  // Starts a task created by `source_info`, adds it to the tab and notifies
+  // the client about the task state.
+  void StartTaskOnTab(const actor::TaskSourceInfo& source_info) {
+    auto* actor_service = static_cast<actor::ActorKeyedServiceFake*>(
+        actor::ActorKeyedService::Get(profile()));
+    ASSERT_TRUE(actor_service);
 
-  MockBrowserUserEducationInterface mock_user_education(
-      &mock_browser_window_interface());
-  EXPECT_CALL(mock_user_education, MaybeShowFeaturePromo).Times(0);
+    MockContentAutofillDriver* mock_driver =
+        (*driver_injector_)[web_contents()];
+    ASSERT_TRUE(mock_driver);
+    EXPECT_CALL(*mock_driver, TriggerFormExtractionInAllFrames)
+        .Times(::testing::AnyNumber());
 
-  client()->ShowAutofillAtMemoryPromo();
+    actor::TaskId task_id =
+        actor_service->CreateTaskWithSourceInfoForTesting(source_info);
+    actor::ActorTask* task = actor_service->GetTask(task_id);
+    ASSERT_TRUE(task);
+    actor_service->GetSurfaceRegistry().OnTabCreated(mock_tab_interface());
+    task->AddTab(mock_tab_interface().GetHandle(),
+                 /*stop_task_on_detach=*/true, base::DoNothing());
+
+    actor_service->NotifyTaskStateChanged(*task);
+  }
+
+  std::optional<ActorAutofillManager::ActorTaskInfo> active_actor_task() {
+    return client()->GetActorAutofillManager()->active_actor_task();
+  }
+};
+
+// Tests that `OnActorTaskStateChange()` marks a Glic task's source as
+// supported, so that its fills are logged as critical actions.
+TEST_F(ChromeAutofillClientActorTaskSourceTest,
+       OnActorTaskStateChange_GlicTaskSourceIsSupported) {
+  StartTaskOnTab(actor::TaskSourceInfo(actor::TaskSourceInfo::Client::kGlic,
+                                       "conversation-123"));
+
+  ASSERT_TRUE(active_actor_task());
+  EXPECT_TRUE(active_actor_task()->critical_action_logger_supports_task_source);
 }
 
-// Tests that `ShowAutofillAtMemoryPromo` is not propagated to the browser user
-// education service when AtMemory feature is disabled.
-TEST_F(ChromeAutofillClientTestWithMockWindow,
-       ShowAutofillAtMemoryPromo_FeatureDisabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(features::kAutofillAtMemory);
-  InitializePersonalContextEligibilityService();
-  EXPECT_CALL(*personal_context_eligibility_service(), GetEligibilityState())
-      .WillRepeatedly(
-          Return(personal_context::PersonalContextEligibilityState::kEligible));
+// Tests that `OnActorTaskStateChange()` marks a non-Glic task's source as
+// unsupported, so that its fills are not logged as critical actions, while the
+// tab stays in actor mode.
+TEST_F(ChromeAutofillClientActorTaskSourceTest,
+       OnActorTaskStateChange_NonGlicTaskSourceIsNotSupported) {
+  StartTaskOnTab(actor::TaskSourceInfo(
+      actor::TaskSourceInfo::Client::kExperimentalActor, std::nullopt));
 
-  MockBrowserUserEducationInterface mock_user_education(
-      &mock_browser_window_interface());
-  EXPECT_CALL(mock_user_education, MaybeShowFeaturePromo).Times(0);
-
-  client()->ShowAutofillAtMemoryPromo();
+  ASSERT_TRUE(active_actor_task());
+  EXPECT_FALSE(
+      active_actor_task()->critical_action_logger_supports_task_source);
+  EXPECT_TRUE(client()->IsTabInActorMode());
 }
 
-// Tests that `ShowAutofillAtMemoryPromo` is not propagated to the browser user
-// education service when the Personal Context toggle is off.
+// Tests that `OnActorTaskStateChange()` on a page without a tab (a headless
+// actor page) only picks up tasks that act on that page.
 TEST_F(ChromeAutofillClientTestWithMockWindow,
-       ShowAutofillAtMemoryPromo_PersonalContextToggleOff) {
-  base::test::ScopedFeatureList feature_list(features::kAutofillAtMemory);
-  InitializePersonalContextEligibilityService();
-  EXPECT_CALL(*personal_context_eligibility_service(), GetEligibilityState())
-      .WillRepeatedly(
-          Return(personal_context::PersonalContextEligibilityState::kEligible));
-  profile()->GetPrefs()->SetBoolean(
-      personal_context::prefs::kPersonalContextInAutofillSettingsToggleStatus,
-      false);
+       OnActorTaskStateChange_HeadlessPageIgnoresTasksOnOtherPages) {
+  actor::ActorKeyedServiceFake* actor_service =
+      static_cast<actor::ActorKeyedServiceFake*>(
+          actor::ActorKeyedService::Get(profile()));
+  ASSERT_TRUE(actor_service);
 
-  MockBrowserUserEducationInterface mock_user_education(
-      &mock_browser_window_interface());
-  EXPECT_CALL(mock_user_education, MaybeShowFeaturePromo).Times(0);
+  actor::ScopedHeadlessActorSurface headless =
+      actor_service->CreateHeadlessActorSurface();
+  const actor::ActorSurfaceHandle headless_handle =
+      headless.actor_surface_handle();
+  content::WebContents* headless_contents =
+      headless_handle.Get()->GetWebContents();
+  TestChromeAutofillClient* headless_client = client(headless_contents);
+  ASSERT_TRUE(headless_client);
+  ASSERT_FALSE(tabs::TabInterface::MaybeGetFromContents(headless_contents));
 
-  client()->ShowAutofillAtMemoryPromo();
-}
+  // A task acting on the tab must not put the headless page in actor mode.
+  actor::TaskId tab_task_id = actor_service->CreateTaskForTesting();
+  actor::ActorTask* tab_task = actor_service->GetTask(tab_task_id);
+  ASSERT_TRUE(tab_task);
+  actor_service->GetSurfaceRegistry().OnTabCreated(mock_tab_interface());
+  tab_task->AddTab(mock_tab_interface().GetHandle(),
+                   /*stop_task_on_detach=*/true, base::DoNothing());
+  actor_service->NotifyTaskStateChanged(*tab_task);
 
-// Tests that `AtMemoryCopyPasteObserver` does not track copy/paste signals and
-// does not trigger the promo for incognito profiles.
-TEST_F(ChromeAutofillClientTestWithMockWindow,
-       AtMemoryCopyPasteObserver_IncognitoNoTracking) {
-  base::test::ScopedFeatureList feature_list(features::kAutofillAtMemory);
+  EXPECT_TRUE(client()->IsTabInActorMode());
+  EXPECT_FALSE(headless_client->IsTabInActorMode());
 
-  // Verify that for regular profiles, the tracker exists.
-  Profile* regular_profile = profile();
-  EXPECT_NE(
-      CrossTabCopyPasteTrackerFactory::GetForBrowserContext(regular_profile),
-      nullptr);
+  // A task acting on the headless page puts it in actor mode.
+  actor::TaskId headless_task_id = actor_service->CreateTaskForTesting();
+  actor::ActorTask* headless_task = actor_service->GetTask(headless_task_id);
+  ASSERT_TRUE(headless_task);
+  headless_task->AddActorSurface(headless_handle,
+                                 /*stop_task_on_detach=*/false,
+                                 base::DoNothing());
+  actor_service->NotifyTaskStateChanged(*headless_task);
 
-  // Create an `OffTheRecord` (incognito) profile.
-  Profile* incognito_profile =
-      regular_profile->GetPrimaryOTRProfile(/*create_if_needed=*/true);
-  ASSERT_TRUE(incognito_profile);
-
-  // Verify that for incognito profile, the tracker factory returns nullptr.
+  ASSERT_TRUE(headless_client->GetActorAutofillManager()->active_actor_task());
   EXPECT_EQ(
-      CrossTabCopyPasteTrackerFactory::GetForBrowserContext(incognito_profile),
-      nullptr);
-
-  // Create web contents and client for the incognito profile.
-  std::unique_ptr<content::WebContents> incognito_main_web_contents =
-      content::WebContentsTester::CreateTestWebContents(incognito_profile,
-                                                        nullptr);
-  TestChromeAutofillClient* incognito_main_client =
-      client(incognito_main_web_contents.get());
-  ASSERT_TRUE(incognito_main_client);
-
-  // Setup a secondary `WebContents` for pasting (so the copy and paste are
-  // in different tabs).
-  std::unique_ptr<content::WebContents> incognito_secondary_web_contents =
-      content::WebContentsTester::CreateTestWebContents(incognito_profile,
-                                                        nullptr);
-  TestChromeAutofillClient* incognito_secondary_client =
-      client(incognito_secondary_web_contents.get());
-  ASSERT_TRUE(incognito_secondary_client);
-
-  // Setup mock tab/window for the incognito `WebContents`.
-  TabAndWindowMocks incognito_main_mocks;
-  SetUpMockTabAndWindow(incognito_main_web_contents.get(), incognito_profile,
-                        incognito_main_mocks);
-
-  // Setup mock tab/window for the incognito `WebContents`.
-  TabAndWindowMocks incognito_secondary_mocks;
-  SetUpMockTabAndWindow(incognito_secondary_web_contents.get(),
-                        incognito_profile, incognito_secondary_mocks);
-
-  // Create mock user education for both windows.
-  MockBrowserUserEducationInterface incognito_main_mock_user_education(
-      &incognito_main_mocks.mock_window);
-  MockBrowserUserEducationInterface incognito_secondary_mock_user_education(
-      &incognito_secondary_mocks.mock_window);
-
-  // Verify that `MaybeShowFeaturePromo` is not called for either window.
-  EXPECT_CALL(incognito_main_mock_user_education, MaybeShowFeaturePromo)
-      .Times(0);
-  EXPECT_CALL(incognito_secondary_mock_user_education, MaybeShowFeaturePromo)
-      .Times(0);
-
-  // Create `SessionTabHelper` for both tabs to give them valid IDs.
-  sessions::SessionTabHelper::CreateForWebContents(
-      incognito_main_web_contents.get(),
-      sessions::SessionTabHelper::DelegateLookup());
-  sessions::SessionTabHelper::CreateForWebContents(
-      incognito_secondary_web_contents.get(),
-      sessions::SessionTabHelper::DelegateLookup());
-
-  // Copy on the first tab, and paste on the second tab.
-  incognito_main_client->at_memory_copy_paste_observer()
-      .OnTextCopiedToClipboard(
-          incognito_main_web_contents->GetPrimaryMainFrame(), u"some text");
-  incognito_secondary_client->at_memory_copy_paste_observer().OnPaste();
+      headless_client->GetActorAutofillManager()->active_actor_task()->task_id,
+      headless_task_id);
+  EXPECT_EQ(client()->GetActorAutofillManager()->active_actor_task()->task_id,
+            tab_task_id);
 }
 
-// Tests that `AtMemoryCopyPasteObserver` tracks copy/paste signals and
-// triggers the promo for regular profiles.
+// Test that `actor::ActorTaskOptions::skip_history_recording` is forwarded to
+// `ActorAutofillManager::ActorTaskInfo::skip_history_recording`.
 TEST_F(ChromeAutofillClientTestWithMockWindow,
-       AtMemoryCopyPasteObserver_RegularProfileTracking) {
-  base::test::ScopedFeatureList feature_list(features::kAutofillAtMemory);
-  InitializePersonalContextEligibilityService();
-  EXPECT_CALL(*personal_context_eligibility_service(), GetEligibilityState())
-      .WillRepeatedly(
-          Return(personal_context::PersonalContextEligibilityState::kEligible));
+       OnActorTaskStateChange_PropagatesSkipHistoryRecording) {
+  actor::ActorKeyedServiceFake* actor_service =
+      static_cast<actor::ActorKeyedServiceFake*>(
+          actor::ActorKeyedService::Get(profile()));
+  ASSERT_TRUE(actor_service);
 
-  // Setup a secondary `WebContents` for pasting (so the copy and paste are in
-  // different tabs).
-  std::unique_ptr<content::WebContents> secondary_web_contents =
-      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
-  TestChromeAutofillClient* secondary_client =
-      client(secondary_web_contents.get());
-  ASSERT_TRUE(secondary_client);
+  MockContentAutofillDriver* mock_driver = (*driver_injector_)[web_contents()];
+  ASSERT_TRUE(mock_driver);
+  EXPECT_CALL(*mock_driver, TriggerFormExtractionInAllFrames)
+      .Times(::testing::AnyNumber());
 
-  // Setup mock tab/window for the secondary `WebContents`.
-  TabAndWindowMocks secondary_mocks;
-  SetUpMockTabAndWindow(secondary_web_contents.get(), profile(),
-                        secondary_mocks);
+  actor::ActorTaskOptions options;
+  options.skip_history_recording = true;
+  actor::TaskId task_id = actor_service->CreateTaskForTesting(
+      actor::TestTaskSourceInfo(), std::move(options));
+  actor::ActorTask* task = actor_service->GetTask(task_id);
+  ASSERT_TRUE(task);
 
-  // Create mock user education for both windows.
-  MockBrowserUserEducationInterface mock_user_education(
-      &mock_browser_window_interface());
-  MockBrowserUserEducationInterface secondary_mock_user_education(
-      &secondary_mocks.mock_window);
+  actor_service->GetSurfaceRegistry().OnTabCreated(mock_tab_interface());
+  task->AddTab(mock_tab_interface().GetHandle(),
+               /*stop_task_on_detach=*/true, base::DoNothing());
 
-  // Expect the promo to be shown on the SECONDARY tab (where the paste
-  // happens).
-  EXPECT_CALL(secondary_mock_user_education,
-              MaybeShowFeaturePromo(testing::Truly(
-                  [](const user_education::FeaturePromoParams& params) {
-                    return &*params.feature ==
-                           &feature_engagement::kIPHAutofillAtMemoryFeature;
-                  })))
-      .WillOnce(Return(true));
-
-  // The promo should not be shown on the primary tab (where the copy happens).
-  EXPECT_CALL(mock_user_education, MaybeShowFeaturePromo).Times(0);
-
-  // Create `SessionTabHelper` for both tabs to give them valid IDs.
-  sessions::SessionTabHelper::CreateForWebContents(
-      web_contents(), sessions::SessionTabHelper::DelegateLookup());
-  sessions::SessionTabHelper::CreateForWebContents(
-      secondary_web_contents.get(),
-      sessions::SessionTabHelper::DelegateLookup());
-
-  // Copy on the first tab, and paste on the second tab.
-  client()->at_memory_copy_paste_observer().OnTextCopiedToClipboard(
-      web_contents()->GetPrimaryMainFrame(), u"some text");
-  secondary_client->at_memory_copy_paste_observer().OnPaste();
+  actor_service->NotifyTaskStateChanged(*task);
+  EXPECT_TRUE(client()->IsTabInActorMode());
+  ASSERT_TRUE(client()->GetActorAutofillManager());
+  ASSERT_TRUE(
+      client()->GetActorAutofillManager()->active_actor_task().has_value());
+  EXPECT_TRUE(client()
+                  ->GetActorAutofillManager()
+                  ->active_actor_task()
+                  ->skip_history_recording);
 }
 
-// Tests that `AtMemoryCopyPasteObserver` detects hotkey paste events via
-// `DidGetUserInteraction` and triggers the promo when an editable element is
-// focused.
-TEST_F(ChromeAutofillClientTestWithMockWindow,
-       AtMemoryCopyPasteObserver_HotkeyPasteDidGetUserInteraction) {
-  base::test::ScopedFeatureList feature_list(features::kAutofillAtMemory);
-  InitializePersonalContextEligibilityService();
-  EXPECT_CALL(*personal_context_eligibility_service(), GetEligibilityState())
-      .WillRepeatedly(
-          Return(personal_context::PersonalContextEligibilityState::kEligible));
-
-  std::unique_ptr<content::WebContents> secondary_web_contents =
-      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
-  TestChromeAutofillClient* secondary_client =
-      client(secondary_web_contents.get());
-  ASSERT_TRUE(secondary_client);
-
-  TabAndWindowMocks secondary_mocks;
-  SetUpMockTabAndWindow(secondary_web_contents.get(), profile(),
-                        secondary_mocks);
-
-  MockBrowserUserEducationInterface secondary_mock_user_education(
-      &secondary_mocks.mock_window);
-
-  EXPECT_CALL(secondary_mock_user_education,
-              MaybeShowFeaturePromo(testing::Truly(
-                  [](const user_education::FeaturePromoParams& params) {
-                    return &*params.feature ==
-                           &feature_engagement::kIPHAutofillAtMemoryFeature;
-                  })))
-      .WillOnce(Return(true));
-
-  sessions::SessionTabHelper::CreateForWebContents(
-      web_contents(), sessions::SessionTabHelper::DelegateLookup());
-  sessions::SessionTabHelper::CreateForWebContents(
-      secondary_web_contents.get(),
-      sessions::SessionTabHelper::DelegateLookup());
-
-  // Copy on the first tab.
-  client()->at_memory_copy_paste_observer().OnTextCopiedToClipboard(
-      web_contents()->GetPrimaryMainFrame(), u"some text");
-
-  // Simulate Ctrl+V / Cmd+V via `DidGetUserInteraction` on the second tab.
-#if BUILDFLAG(IS_MAC)
-  constexpr int modifiers = blink::WebInputEvent::kMetaKey;
-#else
-  constexpr int modifiers = blink::WebInputEvent::kControlKey;
-#endif
-  blink::WebKeyboardEvent paste_event(blink::WebInputEvent::Type::kRawKeyDown,
-                                      modifiers, base::TimeTicks::Now());
-  paste_event.windows_key_code = ui::VKEY_V;
-
-  // Focus an editable element in the second tab.
-  content::FocusWebContentsOnFrame(
-      secondary_web_contents.get(),
-      secondary_web_contents->GetPrimaryMainFrame());
-  content::RenderFrameHostTester::For(
-      secondary_web_contents->GetPrimaryMainFrame())
-      ->SimulateFocusedElementChanged(/*is_editable_element=*/true,
-                                      /*is_richly_editable_element=*/false);
-
-  secondary_client->at_memory_copy_paste_observer().DidGetUserInteraction(
-      paste_event);
-}
-
-// Tests that `AtMemoryCopyPasteObserver` does not trigger the promo when a
-// hotkey paste occurs and no editable element is focused.
-TEST_F(ChromeAutofillClientTestWithMockWindow,
-       AtMemoryCopyPasteObserver_HotkeyPasteDidGetUserInteraction_NotEditable) {
-  base::test::ScopedFeatureList feature_list(features::kAutofillAtMemory);
-  InitializePersonalContextEligibilityService();
-  EXPECT_CALL(*personal_context_eligibility_service(), GetEligibilityState())
-      .WillRepeatedly(
-          Return(personal_context::PersonalContextEligibilityState::kEligible));
-
-  std::unique_ptr<content::WebContents> secondary_web_contents =
-      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
-  TestChromeAutofillClient* secondary_client =
-      client(secondary_web_contents.get());
-  ASSERT_TRUE(secondary_client);
-
-  TabAndWindowMocks secondary_mocks;
-  SetUpMockTabAndWindow(secondary_web_contents.get(), profile(),
-                        secondary_mocks);
-
-  MockBrowserUserEducationInterface secondary_mock_user_education(
-      &secondary_mocks.mock_window);
-
-  EXPECT_CALL(secondary_mock_user_education, MaybeShowFeaturePromo).Times(0);
-
-  sessions::SessionTabHelper::CreateForWebContents(
-      web_contents(), sessions::SessionTabHelper::DelegateLookup());
-  sessions::SessionTabHelper::CreateForWebContents(
-      secondary_web_contents.get(),
-      sessions::SessionTabHelper::DelegateLookup());
-
-  // Copy on the first tab.
-  client()->at_memory_copy_paste_observer().OnTextCopiedToClipboard(
-      web_contents()->GetPrimaryMainFrame(), u"some text");
-
-  // Simulate Ctrl+V / Cmd+V via `DidGetUserInteraction` on the second tab.
-#if BUILDFLAG(IS_MAC)
-  constexpr int modifiers = blink::WebInputEvent::kMetaKey;
-#else
-  constexpr int modifiers = blink::WebInputEvent::kControlKey;
-#endif
-  blink::WebKeyboardEvent paste_event(blink::WebInputEvent::Type::kRawKeyDown,
-                                      modifiers, base::TimeTicks::Now());
-  paste_event.windows_key_code = ui::VKEY_V;
-
-  // No content editable is focused by default.
-
-  secondary_client->at_memory_copy_paste_observer().DidGetUserInteraction(
-      paste_event);
-}
-
-#endif  // (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
-        // BUILDFLAG(IS_CHROMEOS))
+#endif  //  !BUILDFLAG(IS_ANDROID)
 
 // Tests that if there is no enablement service available to the profile, client
 // defaults to kDisabledNotEligible state.
@@ -1236,7 +1053,7 @@ TEST_F(ChromeAutofillClientTest, HideSuggestions_ProductFilter) {
   testing::NiceMock<MockAutofillPopupController> mock_controller;
   ON_CALL(mock_controller, GetMainFillingProduct)
       .WillByDefault(Return(FillingProduct::kAddress));
-  client()->set_suggestion_controller_for_testing(mock_controller.GetWeakPtr());
+  test_api(*client()).set_suggestion_controller(mock_controller.GetWeakPtr());
 
   // Attempt to hide with a non-matching product filter should be ignored.
   EXPECT_CALL(mock_controller, Hide).Times(0);
@@ -1258,7 +1075,7 @@ TEST_F(ChromeAutofillClientTest,
   testing::NiceMock<MockAutofillPopupController> mock_controller;
   mock_controller.set_anchor_frame_token(token1);
 
-  client()->set_suggestion_controller_for_testing(mock_controller.GetWeakPtr());
+  test_api(*client()).set_suggestion_controller(mock_controller.GetWeakPtr());
 
   std::vector<SelectOption> options = {{.value = u"val", .text = u"txt"}};
 
@@ -1394,7 +1211,7 @@ TEST_F(ChromeAutofillClientTest, ShowTapjackingProtector) {
       *mock_protector,
       Show(AutofillTapjackingProtector::AuthorizationType::kPayments, _));
 
-  client()->SetAutofillTapjackingProtectorImplForTesting(
+  test_api(*client()).set_autofill_tapjacking_protector(
       std::move(mock_protector));
 
   base::MockCallback<AutofillTapjackingProtector::AuthorizationCallback>
@@ -1427,16 +1244,73 @@ TEST_F(ChromeAutofillClientTest,
   auto mock_bridge =
       std::make_unique<MockEmailVerificationBottomSheetBridge>(web_contents());
   MockEmailVerificationBottomSheetBridge* bridge_ptr = mock_bridge.get();
-  test_api(*client()->GetEmailVerificationController())
+  test_api(*test_api(*client()).email_verification_controller())
       .set_bottom_sheet_bridge(std::move(mock_bridge));
 
   EXPECT_CALL(*bridge_ptr, ShowJavaBottomSheet);
   client()->ShowEmailVerificationPopup(
       gfx::RectF(0, 0, 10, 10), url::Origin::Create(GURL("https://google.com")),
-      u"user@example.com", base::DoNothing());
+      gfx::Image(), u"user@example.com", base::DoNothing());
 
   EXPECT_CALL(*bridge_ptr, HideJavaBottomSheet);
   client()->HideEmailVerificationPopup();
+}
+
+class MockAutofillAiAttributionVerificationSheetBridge
+    : public AutofillAiAttributionVerificationSheetBridge {
+ public:
+  explicit MockAutofillAiAttributionVerificationSheetBridge(
+      content::WebContents* web_contents)
+      : AutofillAiAttributionVerificationSheetBridge(web_contents) {}
+  ~MockAutofillAiAttributionVerificationSheetBridge() override = default;
+
+  MOCK_METHOD(void,
+              RequestShowContent,
+              (AutofillClient::AutofillAiVerificationDecisionCallback),
+              (override));
+};
+
+TEST_F(ChromeAutofillClientTest,
+       ShowAutofillAiAttributionVerification_DelegatesToBridge) {
+  auto mock_bridge =
+      std::make_unique<MockAutofillAiAttributionVerificationSheetBridge>(
+          web_contents());
+  MockAutofillAiAttributionVerificationSheetBridge* bridge_ptr =
+      mock_bridge.get();
+  test_api(*client()).set_autofill_ai_attribution_verification_sheet_bridge(
+      std::move(mock_bridge));
+
+  EXPECT_CALL(*bridge_ptr, RequestShowContent)
+      .WillOnce(
+          [](AutofillClient::AutofillAiVerificationDecisionCallback callback) {
+            std::move(callback).Run(
+                AutofillClient::AutofillAiVerificationDecision::kConfirm);
+          });
+
+  base::MockCallback<AutofillClient::AutofillAiVerificationDecisionCallback>
+      decision_cb;
+  EXPECT_CALL(decision_cb,
+              Run(AutofillClient::AutofillAiVerificationDecision::kConfirm));
+
+  client()->ShowAutofillAiAttributionVerification(
+      test::GetPassportEntityInstance(
+          {.record_type = EntityInstance::RecordType::kPersonalContext}),
+      GURL("https://mail.google.com/mail/u/0/#inbox/1"),
+      gfx::RectF(0, 0, 10, 10), decision_cb.Get());
+}
+
+TEST_F(ChromeAutofillClientTest,
+       ShowAutofillAiAttributionVerification_LazilyCreatesBridge) {
+  base::MockCallback<AutofillClient::AutofillAiVerificationDecisionCallback>
+      decision_cb;
+  EXPECT_CALL(decision_cb,
+              Run(AutofillClient::AutofillAiVerificationDecision::kDismiss));
+
+  client()->ShowAutofillAiAttributionVerification(
+      test::GetPassportEntityInstance(
+          {.record_type = EntityInstance::RecordType::kPersonalContext}),
+      GURL("https://mail.google.com/mail/u/0/#inbox/1"),
+      gfx::RectF(0, 0, 10, 10), decision_cb.Get());
 }
 #endif  // BUILDFLAG(IS_ANDROID)
 
@@ -1511,7 +1385,7 @@ TEST_F(ChromeAutofillClientTest, GetOtpCoordinator_FeatureDisabled) {
 class ChromeAutofillClientReauthAvailabilityTest : public testing::Test {
  protected:
   using CheckerFactory =
-      ChromeAutofillClient::DeviceAuthAvailabilityCheckerFactoryForTesting;
+      ChromeAutofillClientTestApi::DeviceAuthAvailabilityCheckerFactory;
 
   std::unique_ptr<TestingProfile> BuildProfileWithEntityDataManager() {
     return TestingProfile::Builder()
@@ -1568,9 +1442,8 @@ class ChromeAutofillClientReauthAvailabilityTest : public testing::Test {
        password_manager::features::kDeviceReauthRefactor},
       {}};
   base::MockCallback<CheckerFactory> checker_factory_;
-  base::AutoReset<CheckerFactory> reset_checker_factory_{
-      ChromeAutofillClient::SetDeviceAuthAvailabilityCheckerFactoryForTesting(
-          checker_factory_.Get())};
+  ChromeAutofillClientTestApi::ScopedDeviceAuthAvailabilityCheckerFactory
+      scoped_checker_factory_{checker_factory_.Get()};
 };
 
 TEST_F(ChromeAutofillClientReauthAvailabilityTest,
@@ -1733,5 +1606,19 @@ TEST_F(ChromeAutofillClientTest,
   EXPECT_EQ(client()->GetSecurityLevelForUmaHistograms(),
             security_state::SECURE);
 }
+
+#if !BUILDFLAG(IS_ANDROID)
+// Tests that running the EVP settings opener callback is a safe no-op when the
+// tab is not attached to a browser window or has already been destroyed.
+TEST_F(ChromeAutofillClientTest, EmailVerification_OpenSettingsNoBrowserNoOp) {
+  base::RepeatingClosure open_settings =
+      test_api(*test_api(*client()).email_verification_controller())
+          .open_settings_callback();
+  open_settings.Run();
+
+  DeleteContents();
+  open_settings.Run();
+}
+#endif
 }  // namespace
 }  // namespace autofill

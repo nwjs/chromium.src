@@ -142,6 +142,7 @@
 #include "ui/views/controls/focus_ring.h"
 #include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/focus/focus_manager.h"
+#include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/metrics.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
@@ -673,8 +674,11 @@ void OmniboxViewViews::ApplyFocusRingToAimButton(bool force_focus) {
 }
 
 bool OmniboxViewViews::AimButtonVisible() const {
-  IconLabelBubbleView* aim_icon_view = GetAiModePageActionIconView();
-  return aim_icon_view && aim_icon_view->GetVisible();
+  if (!location_bar_view_ || !location_bar_view_->IsInitialized()) {
+    return false;
+  }
+  return location_bar_view_->page_action_container()->IsPageActionVisible(
+      kActionAiMode);
 }
 
 int OmniboxViewViews::GetTextWidth() const {
@@ -1947,10 +1951,14 @@ void OmniboxViewViews::OnBlur() {
         controller()->popup_state_manager()->SetPopupState(
             OmniboxPopupState::kNone);
       }
+      return;
     }
-    return;
   }
 
+  HandleLogicalBlur();
+}
+
+void OmniboxViewViews::HandleLogicalBlur() {
   // Save the user's existing selection to restore it later.
   saved_selection_for_focus_change_ = GetSelectedRange();
 
@@ -2368,6 +2376,23 @@ bool OmniboxViewViews::HandleKeyEvent(views::Textfield* textfield,
       controller()->edit_model()->ClearKeyword();
       return true;
 
+    case ui::VKEY_LEFT:
+    case ui::VKEY_RIGHT:
+    case ui::VKEY_END: {
+      // With the caret at the end, End and the arrow toward the end (Right in
+      // LTR text, Left in RTL text) should accept the additional text.
+      const bool is_rtl = GetTextDirection() == base::i18n::RIGHT_TO_LEFT;
+      const ui::KeyboardCode key_code = event.key_code();
+      const bool moves_to_end =
+          key_code == ui::VKEY_END ||
+          key_code == (is_rtl ? ui::VKEY_LEFT : ui::VKEY_RIGHT);
+      if (moves_to_end && !shift && !control && !alt && !command &&
+          controller()->edit_model()->AcceptAdditionalText()) {
+        return true;
+      }
+      break;
+    }
+
     case ui::VKEY_HOME:
       // The Home key indicates that the user wants to move the cursor to the
       // beginning of the full URL, so it should always trigger an unelide.
@@ -2465,13 +2490,19 @@ void OmniboxViewViews::HandleCutOrCopyAdjustments(
           controller()->edit_model()->GetPageClassification());
     }
 
-    if (clipboard_buffer != ui::ClipboardBuffer::kSelection &&
-        location_bar_view_) {
-      auto* web_contents = location_bar_view_->GetWebContents();
-      if (web_contents) {
-        if (auto* clusters_helper =
-                HistoryClustersTabHelper::FromWebContents(web_contents)) {
-          clusters_helper->OnOmniboxUrlCopied();
+    if (clipboard_buffer != ui::ClipboardBuffer::kSelection) {
+      if (write_url && url.is_valid()) {
+        views::ElementTrackerViews::GetInstance()->NotifyCustomEvent(
+            kOmniboxUrlCopiedEventId, this);
+      }
+
+      if (location_bar_view_) {
+        auto* web_contents = location_bar_view_->GetWebContents();
+        if (web_contents) {
+          if (auto* clusters_helper =
+                  HistoryClustersTabHelper::FromWebContents(web_contents)) {
+            clusters_helper->OnOmniboxUrlCopied();
+          }
         }
       }
     }

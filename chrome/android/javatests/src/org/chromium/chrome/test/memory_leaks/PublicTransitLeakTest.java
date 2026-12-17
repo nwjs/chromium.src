@@ -94,7 +94,7 @@ public class PublicTransitLeakTest {
         // settings tab, so close it programmatically instead.
         TripBuilder exitSettings =
                 SettingsInTab.shouldOpenSettingsInTab()
-                        ? ChromeTriggers.closeCurrentTabProgrammaticallyTo(
+                        ? ChromeTriggers.closeCurrentTabTo(
                                 settings, mChromeTabbedActivityTestRule.getActivity())
                         : settings.pressBackTo();
         exitSettings.arriveAt(WebPageStation.newBuilder().initFrom(page).build());
@@ -113,8 +113,6 @@ public class PublicTransitLeakTest {
 
     @Test
     @LargeTest
-    // For some reason, this test is flaky on desktop.
-    @DisableIf.Device(DeviceFormFactor.DESKTOP)
     public void searchActivityTest() {
         var page = mChromeTabbedActivityTestRule.startOnBlankPage();
         var activity = mChromeTabbedActivityTestRule.getActivity();

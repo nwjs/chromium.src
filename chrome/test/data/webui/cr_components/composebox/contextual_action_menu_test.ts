@@ -78,7 +78,6 @@ suite('ContextualActionMenu', () => {
   setup(async () => {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     loadTimeData.overrideValues({
-      composeboxContextMenuEnableMultiTabSelection: true,
       composeboxFileMaxCount: 10,
       composeboxShowContextMenuTabPreviews: true,
       ShowContextMenuHeaders: true,
@@ -87,8 +86,12 @@ suite('ContextualActionMenu', () => {
       composeboxContextMenuEnableTabDeselection: false,
       composeboxSingleTabMenuItemEnabled: false,
       useSearchboxConfigIconIds: true,
+      // The Smart Tab Sharing strings are only available in en-US for now.
       stsMegaplusAutomaticallyAddTabsHeader: 'Automatically add tabs',
       stsMegaplusManuallyAddTabsHeader: 'Manually add tabs',
+      stsMegaplusCheckedA11yLabel: '$1, checked',
+      stsMegaplusTurnOffSharingHint: 'Select to turn off sharing',
+      stsMegaplusTurnOnSharingHint: 'Select to turn on sharing',
     });
 
     const pluralStringProxy = new TestPluralStringProxy();
@@ -260,6 +263,7 @@ suite('ContextualActionMenu', () => {
           menuLabel: 'Deep Search',
           disableActiveModelSelection: false,
           chipLabel: '',
+          chipA11yLabel: '',
           hintText: '',
           aimUrlParams: [],
           menuTooltip: '',
@@ -270,6 +274,7 @@ suite('ContextualActionMenu', () => {
           menuLabel: 'Generate Image',
           disableActiveModelSelection: false,
           chipLabel: '',
+          chipA11yLabel: '',
           hintText: '',
           aimUrlParams: [],
           menuTooltip: '',
@@ -329,6 +334,7 @@ suite('ContextualActionMenu', () => {
           menuLabel: 'Deep Search',
           disableActiveModelSelection: false,
           chipLabel: '',
+          chipA11yLabel: '',
           hintText: '',
           aimUrlParams: [],
           menuTooltip: '',
@@ -339,6 +345,7 @@ suite('ContextualActionMenu', () => {
           menuLabel: 'Generate Image',
           disableActiveModelSelection: false,
           chipLabel: '',
+          chipA11yLabel: '',
           hintText: '',
           aimUrlParams: [],
           menuTooltip: '',
@@ -386,6 +393,7 @@ suite('ContextualActionMenu', () => {
           menuLabel: 'Deep Search',
           disableActiveModelSelection: false,
           chipLabel: '',
+          chipA11yLabel: '',
           hintText: '',
           aimUrlParams: [],
           menuTooltip: '',
@@ -396,6 +404,7 @@ suite('ContextualActionMenu', () => {
           menuLabel: 'Generate Image',
           disableActiveModelSelection: false,
           chipLabel: '',
+          chipA11yLabel: '',
           hintText: '',
           aimUrlParams: [],
           menuTooltip: '',
@@ -627,6 +636,7 @@ suite('ContextualActionMenu', () => {
           menuLabel: 'Deep Search',
           disableActiveModelSelection: false,
           chipLabel: '',
+          chipA11yLabel: '',
           icon: 94,
           hintText: '',
           aimUrlParams: [],
@@ -637,6 +647,7 @@ suite('ContextualActionMenu', () => {
           menuLabel: 'Create Images',
           disableActiveModelSelection: false,
           chipLabel: '',
+          chipA11yLabel: '',
           icon: 100,
           hintText: '',
           aimUrlParams: [],
@@ -647,6 +658,7 @@ suite('ContextualActionMenu', () => {
           menuLabel: 'Canvas',
           disableActiveModelSelection: false,
           chipLabel: '',
+          chipA11yLabel: '',
           icon: 96,
           hintText: '',
           aimUrlParams: [],
@@ -690,6 +702,7 @@ suite('ContextualActionMenu', () => {
               menuLabel: 'Deep Search',
               disableActiveModelSelection: false,
               chipLabel: '',
+              chipA11yLabel: '',
               icon: 0,
               hintText: '',
               aimUrlParams: [],
@@ -700,6 +713,7 @@ suite('ContextualActionMenu', () => {
               menuLabel: 'Create Images',
               disableActiveModelSelection: false,
               chipLabel: '',
+              chipA11yLabel: '',
               icon: 0,
               hintText: '',
               aimUrlParams: [],
@@ -710,6 +724,7 @@ suite('ContextualActionMenu', () => {
               menuLabel: 'Canvas',
               disableActiveModelSelection: false,
               chipLabel: '',
+              chipA11yLabel: '',
               icon: 0,
               hintText: '',
               aimUrlParams: [],
@@ -792,6 +807,7 @@ suite('ContextualActionMenu', () => {
               menuLabel: 'Deep Search',
               disableActiveModelSelection: false,
               chipLabel: '',
+              chipA11yLabel: '',
               icon: 94,
               hintText: '',
               aimUrlParams: [],
@@ -802,6 +818,7 @@ suite('ContextualActionMenu', () => {
               menuLabel: 'Create Images',
               disableActiveModelSelection: false,
               chipLabel: '',
+              chipA11yLabel: '',
               icon: 100,
               hintText: '',
               aimUrlParams: [],
@@ -812,6 +829,7 @@ suite('ContextualActionMenu', () => {
               menuLabel: 'Canvas',
               disableActiveModelSelection: false,
               chipLabel: '',
+              chipA11yLabel: '',
               icon: 96,
               hintText: '',
               aimUrlParams: [],
@@ -889,7 +907,12 @@ suite('ContextualActionMenu', () => {
                   intId} and composebox:${stringName}`);
         }
 
-        const newToolIconIds = [108];
+        const newToolIconIds = [
+          108,
+          // <if expr="_google_chrome">
+          109,
+          // </if>
+        ];
         for (const intId of newToolIconIds) {
           const intIcon = searchboxConfigIconset.createIcon(`${intId}`);
           assertTrue(
@@ -911,6 +934,7 @@ suite('ContextualActionMenu', () => {
           menuLabel: 'Deep Search',
           disableActiveModelSelection: false,
           chipLabel: '',
+          chipA11yLabel: '',
           hintText: '',
           aimUrlParams: [],
           menuTooltip: '',
@@ -921,6 +945,7 @@ suite('ContextualActionMenu', () => {
           menuLabel: 'Generate Image',
           disableActiveModelSelection: false,
           chipLabel: '',
+          chipA11yLabel: '',
           hintText: '',
           aimUrlParams: [],
           menuTooltip: '',
@@ -1047,6 +1072,7 @@ suite('ContextualActionMenu', () => {
         menuLabel: 'Deep Search',
         disableActiveModelSelection: false,
         chipLabel: '',
+        chipA11yLabel: '',
         hintText: '',
         aimUrlParams: [],
         menuTooltip: '',
@@ -1105,6 +1131,7 @@ suite('ContextualActionMenu', () => {
         menuLabel: 'Canvas',
         disableActiveModelSelection: false,
         chipLabel: '',
+        chipA11yLabel: '',
         hintText: '',
         aimUrlParams: [],
         menuTooltip: '',
@@ -1302,6 +1329,7 @@ suite('ContextualActionMenu', () => {
         menuLabel: deepSearchLabel,
         disableActiveModelSelection: false,
         chipLabel: '',
+        chipA11yLabel: '',
         hintText: '',
         aimUrlParams: [],
         menuTooltip: '',
@@ -1359,6 +1387,7 @@ suite('ContextualActionMenu', () => {
               menuLabel: 'Deep Search',
               disableActiveModelSelection: false,
               chipLabel: '',
+              chipA11yLabel: '',
               hintText: '',
               aimUrlParams: [],
               menuTooltip: deepSearchTooltip,
@@ -1369,6 +1398,7 @@ suite('ContextualActionMenu', () => {
               menuLabel: 'Generate Image',
               disableActiveModelSelection: false,
               chipLabel: '',
+              chipA11yLabel: '',
               hintText: '',
               aimUrlParams: [],
               menuTooltip: '',
@@ -1432,6 +1462,7 @@ suite('ContextualActionMenu', () => {
           menuLabel: 'Deep Search',
           disableActiveModelSelection: false,
           chipLabel: '',
+          chipA11yLabel: '',
           hintText: '',
           aimUrlParams: [],
           menuTooltip: 'Deep search tooltip content',
@@ -1543,7 +1574,6 @@ suite('ContextualActionMenu', () => {
     const item = $$(actionMenu, '#smartTabSharingItem');
     assertTrue(!!item);
     assertTrue(!!item.querySelector('.share-tabs-check'));
-    assertEquals('true', item.getAttribute('aria-checked'));
 
     let eventDetail: {active: boolean}|null = null;
     actionMenu.addEventListener(
@@ -1591,6 +1621,47 @@ suite('ContextualActionMenu', () => {
 
     assertFalse(actionMenu.$.menu.open);
   });
+
+  test(
+      'Smart tab sharing rows spell out state and hint in their label',
+      async () => {
+        actionMenu.remove();
+        actionMenu =
+            document.createElement('cr-composebox-contextual-action-menu');
+        actionMenu.smartTabSharingVisible = true;
+        actionMenu.contextManagementInComposeboxEnabled = true;
+        actionMenu.tabSuggestions = [createTabSuggestion()];
+        actionMenu.inputState = new MockInputState({
+          allowedInputTypes: [InputType.kBrowserTab],
+        });
+        document.body.appendChild(actionMenu);
+        const label =
+            loadTimeData.getString('stsMegaplusShareRelevantOpenTabs');
+
+        actionMenu.smartTabSharingActive = true;
+        actionMenu.showAt(actionMenu);
+        await actionMenu.updateComplete;
+        const checkedItem = $$(actionMenu, '#smartTabSharingItem');
+        assertTrue(!!checkedItem);
+        assertEquals('menuitem', checkedItem.getAttribute('role'));
+        assertFalse(checkedItem.hasAttribute('aria-checked'));
+        assertEquals(
+            `${label}, checked`, checkedItem.getAttribute('aria-label'));
+        assertEquals(
+            'Select to turn off sharing',
+            checkedItem.getAttribute('aria-description'));
+
+        actionMenu.smartTabSharingActive = false;
+        await actionMenu.updateComplete;
+        const uncheckedItem = $$(actionMenu, '#smartTabSharingItemFlyout');
+        assertTrue(!!uncheckedItem);
+        assertEquals('menuitem', uncheckedItem.getAttribute('role'));
+        assertFalse(uncheckedItem.hasAttribute('aria-checked'));
+        assertFalse(uncheckedItem.hasAttribute('aria-label'));
+        assertEquals(
+            'Select to turn on sharing',
+            uncheckedItem.getAttribute('aria-description'));
+      });
 
   test('AutoRepositionEnabledByDefaultOnSharedWrapper', () => {
     const innerMenu = actionMenu.$.menu;
@@ -1716,8 +1787,11 @@ suite('ContextualActionMenu', () => {
     const dialog = actionMenu.$.menu.getDialog();
     assertTrue(actionMenu.$.menu.open);
 
-    const expectedMaxHeight =
-        Math.min(DEFAULT_MAX_MENU_HEIGHT_PX, window.innerHeight - VIEWPORT_BUFFER_PX);
+    const expectedMaxHeight = Math.max(
+        MIN_MENU_HEIGHT_PX,
+        Math.min(
+            DEFAULT_MAX_MENU_HEIGHT_PX,
+            window.innerHeight - VIEWPORT_BUFFER_PX * 2));
     assertEquals(expectedMaxHeight, dialog.offsetHeight);
 
     const style = window.getComputedStyle(dialog);
@@ -2665,9 +2739,6 @@ suite('ContextualActionMenu', () => {
   test(
       'Menu stays open after tab selection in Side Panel with multi-tab selection',
       async () => {
-        loadTimeData.overrideValues({
-          composeboxContextMenuEnableMultiTabSelection: true,
-        });
         actionMenu.remove();
         actionMenu =
             document.createElement('cr-composebox-contextual-action-menu');
@@ -2709,7 +2780,6 @@ suite('ContextualActionMenu', () => {
           title: 'Tab 1',
         });
         loadTimeData.overrideValues({
-          composeboxContextMenuEnableMultiTabSelection: true,
           keepMenuOpenOnTabSelectForRealbox: false,
         });
         actionMenu.remove();
@@ -2750,7 +2820,6 @@ suite('ContextualActionMenu', () => {
         });
         loadTimeData.overrideValues({
           contextManagementInComposeboxEnabled: false,
-          composeboxContextMenuEnableMultiTabSelection: true,
         });
         actionMenu.remove();
         actionMenu =
@@ -2802,7 +2871,6 @@ suite('ContextualActionMenu', () => {
         overrides: Partial<ContextualActionMenuElement> = {}) {
       loadTimeData.overrideValues({
         composeboxSingleTabMenuItemEnabled: enabled,
-        composeboxContextMenuEnableMultiTabSelection: true,
       });
       actionMenu.remove();
       actionMenu =
@@ -3077,7 +3145,6 @@ suite('ContextualActionMenu', () => {
       assertTrue(!!flyoutToggleItem);
       assertTrue(isVisible(flyoutToggleItem));
 
-      assertEquals('false', flyoutToggleItem.getAttribute('aria-checked'));
       assertFalse(!!flyoutToggleItem.querySelector('.share-tabs-check'));
       const icon = flyoutToggleItem.querySelector('cr-icon');
       assertTrue(!!icon);
@@ -3146,7 +3213,6 @@ suite('ContextualActionMenu', () => {
       assertTrue(!!mainMenuToggle);
       assertTrue(isVisible(mainMenuToggle));
 
-      assertEquals('true', mainMenuToggle.getAttribute('aria-checked'));
       assertTrue(!!mainMenuToggle.querySelector('.share-tabs-check'));
       const icon = mainMenuToggle.querySelector('cr-icon:not(.share-tabs-check)');
       assertTrue(!!icon);
@@ -4458,6 +4524,162 @@ suite('ContextualActionMenu', () => {
 
           assertFalse(actionMenu.$.menu.open);
         });
+
+    test(
+        'calls setUnbounded and uses screen bounds when ' +
+            'unboundedMenuEnabled is true',
+        async () => {
+          const hadShowUnbounded =
+              'showUnboundedElement' in HTMLElement.prototype;
+          if (!hadShowUnbounded) {
+            Object.defineProperty(
+                HTMLElement.prototype, 'showUnboundedElement', {
+                  configurable: true,
+                  value: () => Promise.resolve(),
+                });
+          }
+          let setUnboundedCalled = false;
+          const origSetUnbounded =
+              actionMenu.$.menu.setUnbounded.bind(actionMenu.$.menu);
+          actionMenu.$.menu.setUnbounded = async () => {
+            setUnboundedCalled = true;
+            return origSetUnbounded();
+          };
+
+          try {
+            actionMenu.unboundedMenuEnabled = true;
+            await microtasksFinished();
+            assertTrue(setUnboundedCalled);
+
+            actionMenu.showAt(actionMenu);
+            await microtasksFinished();
+            assertTrue(actionMenu.$.menu.open);
+            assertEquals(
+                'default',
+                getComputedStyle(actionMenu.$.menu.getDialog()).cursor);
+            assertTrue(!!actionMenu.$.menu.style.getPropertyValue(
+                '--contextual-menu-max-height'));
+          } finally {
+            actionMenu.close();
+            if (!hadShowUnbounded) {
+              delete (
+                  HTMLElement.prototype as unknown as
+                  Record<string, unknown>)['showUnboundedElement'];
+            }
+          }
+        });
+
+    test(
+        'ensureUnboundedAndOpen_ ignores stale anchor when showAt is called again',
+        async () => {
+          actionMenu.close();
+          await microtasksFinished();
+          const anchor1 = document.createElement('button');
+          const anchor2 = document.createElement('button');
+          document.body.appendChild(anchor1);
+          document.body.appendChild(anchor2);
+
+          const menu = actionMenu.$.menu;
+          const origSetUnbounded = menu.setUnbounded;
+          const origShowAt = menu.showAt;
+          const hadShowUnbounded =
+              'showUnboundedElement' in HTMLElement.prototype;
+          if (!hadShowUnbounded) {
+            Object.defineProperty(
+                HTMLElement.prototype, 'showUnboundedElement', {
+                  configurable: true,
+                  value: () => {},
+                });
+          }
+
+          const resolvers: Array<(value: boolean) => void> = [];
+          const shownAnchors: HTMLElement[] = [];
+          menu.setUnbounded = () => new Promise<boolean>(resolve => {
+            resolvers.push(resolve);
+          });
+          menu.showAt = (target, config) => {
+            shownAnchors.push(target);
+            origShowAt.call(menu, target, config);
+          };
+
+          try {
+            actionMenu.unboundedMenuEnabled = true;
+            await microtasksFinished();
+            // Clear the initial setUnbounded() call from updated().
+            resolvers.shift()?.(true);
+            await microtasksFinished();
+
+            actionMenu.showAt(anchor1);
+            actionMenu.showAt(anchor2);
+            assertEquals(2, resolvers.length);
+
+            // Resolving the first in-flight call must not open with anchor1.
+            resolvers[0]!(true);
+            await microtasksFinished();
+            assertEquals(0, shownAnchors.length);
+
+            // Resolving the latest call opens with anchor2.
+            resolvers[1]!(true);
+            await microtasksFinished();
+            assertEquals(1, shownAnchors.length);
+            assertEquals(anchor2, shownAnchors[0]);
+          } finally {
+            actionMenu.close();
+            menu.setUnbounded = origSetUnbounded;
+            menu.showAt = origShowAt;
+            if (!hadShowUnbounded) {
+              delete (
+                  HTMLElement.prototype as unknown as
+                  Record<string, unknown>)['showUnboundedElement'];
+            }
+            anchor1.remove();
+            anchor2.remove();
+          }
+        });
+
+    test(
+        'close cancels pending unbounded open before setUnbounded resolves',
+        async () => {
+          const hadShowUnbounded =
+              'showUnboundedElement' in HTMLElement.prototype;
+          if (!hadShowUnbounded) {
+            Object.defineProperty(
+                HTMLElement.prototype, 'showUnboundedElement', {
+                  configurable: true,
+                  value: () => Promise.resolve(),
+                });
+          }
+          const resolvers: Array<(value: boolean) => void> = [];
+          const origSetUnbounded = actionMenu.$.menu.setUnbounded;
+          actionMenu.$.menu.setUnbounded = () =>
+              new Promise<boolean>(resolve => {
+                resolvers.push(resolve);
+              });
+
+          try {
+            actionMenu.unboundedMenuEnabled = true;
+            await microtasksFinished();
+            // Resolve the initial setUnbounded() call from updated().
+            resolvers.shift()?.(true);
+            await microtasksFinished();
+
+            actionMenu.showAt(actionMenu);
+            assertEquals(1, resolvers.length);
+            actionMenu.close();
+            resolvers[0]!(true);
+            await microtasksFinished();
+
+            assertFalse(actionMenu.$.menu.open);
+          } finally {
+            actionMenu.close();
+            actionMenu.$.menu.setUnbounded = origSetUnbounded;
+            if (!hadShowUnbounded) {
+              delete (
+                  HTMLElement.prototype as unknown as
+                  Record<string, unknown>)['showUnboundedElement'];
+            }
+          }
+        });
   });
 
   suite('SmartTabSharingMetrics', () => {
@@ -4920,4 +5142,156 @@ suite('ContextualActionMenu', () => {
           assertFalse(!!isActive);
         });
   });
+
+  test(
+      'unbounded reposition_ skips positionDialog_ and updateFlyoutPosition_ ' +
+          'respects secondary monitor bounds',
+      async () => {
+        const hadShowUnbounded =
+            'showUnboundedElement' in HTMLElement.prototype;
+        if (!hadShowUnbounded) {
+          Object.defineProperty(HTMLElement.prototype, 'showUnboundedElement', {
+            configurable: true,
+            value: () => Promise.resolve(),
+          });
+        }
+        const hadHideUnbounded =
+            'hideUnboundedElement' in HTMLElement.prototype;
+        if (!hadHideUnbounded) {
+          Object.defineProperty(HTMLElement.prototype, 'hideUnboundedElement', {
+            configurable: true,
+            value: () => Promise.resolve(),
+          });
+        }
+
+        actionMenu.unboundedMenuEnabled = true;
+        actionMenu.contextManagementInComposeboxEnabled = true;
+        actionMenu.inputState = new MockInputState({
+          allowedInputTypes: [InputType.kBrowserTab],
+        });
+        actionMenu.tabSuggestions = [createTabSuggestion({tabId: 1})];
+        const anchor = document.createElement('button');
+        anchor.style.position = 'fixed';
+        anchor.style.top = '40px';
+        anchor.style.left = '40px';
+        anchor.style.width = '24px';
+        anchor.style.height = '24px';
+        document.body.appendChild(anchor);
+
+        const origScrollingElement =
+            Object.getOwnPropertyDescriptor(document, 'scrollingElement');
+        const origScreen = window.screen;
+        const origScreenX = Object.getOwnPropertyDescriptor(window, 'screenX');
+        const origScreenY = Object.getOwnPropertyDescriptor(window, 'screenY');
+
+        try {
+          await actionMenu.showAt(anchor);
+          await microtasksFinished();
+
+          Object.defineProperty(document, 'scrollingElement', {
+            configurable: true,
+            value: {scrollLeft: 150, scrollTop: 300},
+          });
+          let positionDialogCalled = false;
+          const menuInternal = (actionMenu.$.menu as unknown) as {
+            positionDialog_: (c: {top?: number, left?: number}) => void,
+          };
+          const origPositionDialog =
+              menuInternal.positionDialog_.bind(actionMenu.$.menu);
+          menuInternal.positionDialog_ = (c) => {
+            positionDialogCalled = true;
+            origPositionDialog(c);
+          };
+
+          asInternal(actionMenu).reposition_();
+          assertFalse(positionDialogCalled);
+          const dialog = actionMenu.$.menu.getDialog();
+          assertEquals('', dialog.style.left);
+          assertEquals('', dialog.style.top);
+          assertEquals('', dialog.style.right);
+
+          Object.defineProperty(window, 'screen', {
+            configurable: true,
+            value: {
+              availLeft: 1920,
+              availTop: 100,
+              availWidth: 1280,
+              availHeight: 720,
+            },
+          });
+          Object.defineProperty(window, 'screenX', {
+            configurable: true,
+            value: 3050,
+          });
+          Object.defineProperty(window, 'screenY', {
+            configurable: true,
+            value: 150,
+          });
+
+          const trigger = $$(actionMenu, '#shareTabsTrigger') as HTMLElement;
+          assertTrue(!!trigger);
+          trigger.dispatchEvent(new PointerEvent('pointerenter'));
+          await microtasksFinished();
+
+          const flyout = actionMenu.shadowRoot.querySelector<HTMLElement>(
+              '.share-tabs-flyout');
+          assertTrue(!!flyout);
+          assertEquals('left', flyout.getAttribute('data-position'));
+
+          // When neither right nor left fits on the secondary monitor, the
+          // flyout falls back to 'bottom' and clamps within secondary bounds.
+          Object.defineProperty(window, 'screen', {
+            configurable: true,
+            value: {
+              availLeft: 1920,
+              availTop: 100,
+              availWidth: 100,
+              availHeight: 720,
+            },
+          });
+          Object.defineProperty(window, 'screenX', {
+            configurable: true,
+            value: 1800,
+          });
+          asInternal(actionMenu).updateFlyoutPosition_();
+          await microtasksFinished();
+          assertEquals('bottom', flyout.getAttribute('data-position'));
+          assertEquals(
+              '0px',
+              flyout.style.getPropertyValue('--share-tabs-flyout-indent'));
+        } finally {
+          actionMenu.close();
+          anchor.remove();
+          if (!hadShowUnbounded) {
+            Reflect.deleteProperty(
+                HTMLElement.prototype, 'showUnboundedElement');
+          }
+          if (!hadHideUnbounded) {
+            Reflect.deleteProperty(
+                HTMLElement.prototype, 'hideUnboundedElement');
+          }
+          if (origScrollingElement) {
+            Object.defineProperty(
+                document, 'scrollingElement', origScrollingElement);
+          } else {
+            delete (
+                document as unknown as
+                Record<string, unknown>)['scrollingElement'];
+          }
+          Object.defineProperty(window, 'screen', {
+            configurable: true,
+            value: origScreen,
+          });
+          if (origScreenX) {
+            Object.defineProperty(window, 'screenX', origScreenX);
+          } else {
+            delete (window as unknown as Record<string, unknown>)['screenX'];
+          }
+          if (origScreenY) {
+            Object.defineProperty(window, 'screenY', origScreenY);
+          } else {
+            delete (window as unknown as Record<string, unknown>)['screenY'];
+          }
+        }
+      });
 });

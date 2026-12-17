@@ -4,17 +4,24 @@
 
 #include "third_party/blink/renderer/core/html/parser/patch.h"
 
+#include <optional>
+
+#include "base/check.h"
 #include "base/memory/stack_allocated.h"
+#include "base/no_destructor.h"
 #include "base/types/pass_key.h"
+#include "third_party/blink/renderer/core/dom/active_template_mutation_scope.h"
 #include "third_party/blink/renderer/core/dom/container_node.h"
 #include "third_party/blink/renderer/core/dom/document.h"
-#include "third_party/blink/renderer/core/dom/document_fragment.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/events/event.h"
+#include "third_party/blink/renderer/core/dom/mutation_observer_interest_group.h"
 #include "third_party/blink/renderer/core/dom/node_traversal.h"
+#include "third_party/blink/renderer/core/dom/patch_marker_map.h"
 #include "third_party/blink/renderer/core/dom/processing_instruction.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/dom/throw_on_dynamic_markup_insertion_count_incrementer.h"
+#include "third_party/blink/renderer/core/dom/tree_scope.h"
 #include "third_party/blink/renderer/core/event_type_names.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/html/cross_origin_attribute.h"
@@ -24,6 +31,7 @@
 #include "third_party/blink/renderer/core/html/parser/html_document_parser.h"
 #include "third_party/blink/renderer/core/html/parser/text_resource_decoder.h"
 #include "third_party/blink/renderer/core/html_names.h"
+#include "third_party/blink/renderer/core/sanitizer/sanitizer.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/loader/fetch/fetch_parameters.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
@@ -36,7 +44,7 @@ namespace blink {
 
 namespace {
 
-class NodeRemovalScope {
+class [[nodiscard]] NodeRemovalScope {
   STACK_ALLOCATED();
 
  public:
@@ -44,25 +52,97 @@ class NodeRemovalScope {
 
   void Remove(Node* node) { nodes_to_remove.push_back(node); }
 
+  void SetActiveTemplate(ActiveTemplateInvocation* invocation,
+                         ContainerNode* parent,
+                         Node* start_marker) {
+    invocation_ = invocation;
+    parent_ = parent;
+    start_marker_ = start_marker;
+  }
+
   ~NodeRemovalScope() {
     ThrowOnDynamicMarkupInsertionCountIncrementer
         throw_on_dynamic_markup_insertions(&document_);
+    if (!invocation_) {
+      for (Node* node : nodes_to_remove) {
+        node->remove();
+      }
+      return;
+    }
+
+    bool emitted_start_on_parent = false;
     for (Node* node : nodes_to_remove) {
-      node->remove();
+      if (node->parentNode() == parent_) {
+        ActiveTemplateMutationScope template_scope(
+            V8MutationRecordActiveTemplateStatus::Enum::kStart, invocation_);
+        node->remove();
+        emitted_start_on_parent |= template_scope.WasUsed();
+      } else {
+        node->remove();
+      }
+    }
+    if (!emitted_start_on_parent && parent_) {
+      MutationObserverInterestGroup::EnqueueActiveTemplateRecord(
+          *parent_, V8MutationRecordActiveTemplateStatus::Enum::kStart,
+          invocation_, start_marker_,
+          start_marker_ ? start_marker_->nextSibling() : nullptr);
     }
   }
 
  private:
   Document& document_;
   HeapVector<Member<Node>> nodes_to_remove;
+  ActiveTemplateInvocation* invocation_ = nullptr;
+  ContainerNode* parent_ = nullptr;
+  Node* start_marker_ = nullptr;
 };
+
+ProcessingInstruction* FindTargetMarker(
+    ContainerNode& scope,
+    const AtomicString& marker_name,
+    const AtomicString& marker_target,
+    const AtomicString& start_target,
+    std::optional<const PatchMarkerMap*> fragment_patch_markers) {
+  if (RuntimeEnabledFeatures::HTMLPatchingMarkerMapEnabled()) {
+    if (scope.IsInTreeScope()) {
+      return scope.GetTreeScope().FindPatchMarker(marker_name, scope);
+    }
+    if (fragment_patch_markers.has_value()) {
+      return *fragment_patch_markers ? (*fragment_patch_markers)
+                                           ->FindFirstWithin(marker_name, scope)
+                                     : nullptr;
+    }
+  }
+
+  static base::NoDestructor<AtomicString> kNamePseudoAttr(
+      AtomicString::FromLiteral<"name">());
+  for (Node& descendant : NodeTraversal::DescendantsOf(scope)) {
+    auto* processing_instruction = DynamicTo<ProcessingInstruction>(descendant);
+    if (!processing_instruction) {
+      continue;
+    }
+    const String& target = processing_instruction->target();
+    if (target != marker_target && target != start_target) {
+      continue;
+    }
+    if (processing_instruction->GetAttributeValue(
+            *kNamePseudoAttr, g_empty_atom) == marker_name) {
+      return processing_instruction;
+    }
+  }
+  return nullptr;
+}
 
 }  // namespace
 
-Patch* Patch::Prepare(ContainerNode* scope,
-                      const AtomicString& marker_name,
-                      HTMLTemplateElement* template_element) {
-  if (marker_name.IsNull()) {
+Patch* Patch::Prepare(
+    ContainerNode* scope,
+    const AtomicString& marker_name,
+    HTMLTemplateElement* template_element,
+    StreamingSanitizer* parent_sanitizer,
+    ParserContentPolicy content_policy,
+    std::optional<const PatchMarkerMap*> fragment_patch_markers) {
+  if (marker_name.empty()) {
     return nullptr;
   }
 
@@ -76,82 +156,88 @@ Patch* Patch::Prepare(ContainerNode* scope,
     scope = parent_template->InsertionTarget();
   }
 
+  if (scope == scope->GetDocument().body()) {
+    scope = scope->GetDocument().documentElement();
+  }
+
+  static base::NoDestructor<AtomicString> kMarkerTarget(
+      AtomicString::FromLiteral<"marker">());
+  static base::NoDestructor<AtomicString> kStartTarget(
+      AtomicString::FromLiteral<"start">());
+  static base::NoDestructor<AtomicString> kEndTarget(
+      AtomicString::FromLiteral<"end">());
+
+  ProcessingInstruction* processing_instruction =
+      FindTargetMarker(*scope, marker_name, *kMarkerTarget, *kStartTarget,
+                       fragment_patch_markers);
+  if (!processing_instruction) {
+    return nullptr;
+  }
+
+  const bool has_external_src =
+      template_element &&
+      RuntimeEnabledFeatures::DeclarativeFragmentEnabled() &&
+      !template_element->FastGetAttribute(html_names::kSrcAttr).empty();
+  const bool track_active_template =
+      RuntimeEnabledFeatures::MutationObserverActiveTemplateEnabled() &&
+      !has_external_src;
+
   ContainerNode* parent = nullptr;
   Node* start_marker = nullptr;
   Node* end_marker = nullptr;
+  bool had_end_marker = false;
+  ActiveTemplateInvocation* invocation = nullptr;
 
-  if (marker_name.empty()) {
-    if (RuntimeEnabledFeatures::DeclarativeFragmentEnabled()) {
-      parent = scope;
-      start_marker = template_element;
-      end_marker = template_element;
+  if (processing_instruction->target() == *kMarkerTarget) {
+    parent = processing_instruction->parentNode();
+    start_marker = processing_instruction;
+    end_marker = processing_instruction;
+    had_end_marker = true;
+    if (track_active_template) {
+      invocation = ActiveTemplateInvocation::Create(template_element, parent);
+      if (parent && invocation) {
+        MutationObserverInterestGroup::EnqueueActiveTemplateRecord(
+            *parent, V8MutationRecordActiveTemplateStatus::Enum::kStart,
+            invocation, start_marker->previousSibling(), start_marker);
+      }
     }
   } else {
-    if (scope == scope->GetDocument().body()) {
-      scope = scope->GetDocument().documentElement();
+    DCHECK_EQ(processing_instruction->target(), *kStartTarget);
+    ContainerNode* pi_parent = processing_instruction->parentNode();
+    int marker_depth = 0;
+    NodeRemovalScope remove_scope(scope->GetDocument());
+
+    for (Node* node = processing_instruction->nextSibling(); node;
+         node = node->nextSibling()) {
+      if (ProcessingInstruction* next_processing_instruction =
+              DynamicTo<ProcessingInstruction>(*node)) {
+        if (next_processing_instruction->target() == *kStartTarget) {
+          marker_depth++;
+        } else if (next_processing_instruction->target() == *kEndTarget) {
+          if (marker_depth == 0) {
+            parent = pi_parent;
+            start_marker = processing_instruction;
+            end_marker = next_processing_instruction;
+            had_end_marker = true;
+            break;
+          }
+          marker_depth--;
+        }
+      }
+
+      remove_scope.Remove(node);
     }
 
-    DEFINE_STATIC_LOCAL(AtomicString, kNamePseudoAttr,
-                        (AtomicString::FromLiteral<"name">()));
-    DEFINE_STATIC_LOCAL(AtomicString, kMarkerTarget,
-                        (AtomicString::FromLiteral<"marker">()));
-    DEFINE_STATIC_LOCAL(AtomicString, kStartTarget,
-                        (AtomicString::FromLiteral<"start">()));
-    DEFINE_STATIC_LOCAL(AtomicString, kEndTarget,
-                        (AtomicString::FromLiteral<"end">()));
-
-    for (Node& descendant : NodeTraversal::DescendantsOf(*scope)) {
-      auto* processing_instruction =
-          DynamicTo<ProcessingInstruction>(descendant);
-      if (!processing_instruction ||
-          (processing_instruction->GetAttributeValue(
-               kNamePseudoAttr, g_empty_atom) != marker_name)) {
-        continue;
-      }
-      if (processing_instruction->target() == kMarkerTarget) {
-        parent = processing_instruction->parentNode();
-        start_marker = processing_instruction;
-        end_marker = processing_instruction;
-        break;
-      }
-
-      if (processing_instruction->target() != kStartTarget) {
-        continue;
-      }
-
-      ContainerNode* pi_parent = processing_instruction->parentNode();
-      int marker_depth = 0;
-      NodeRemovalScope remove_scope(scope->GetDocument());
-
-      for (Node* node = processing_instruction->nextSibling(); node;
-           node = node->nextSibling()) {
-        if (ProcessingInstruction* next_processing_instruction =
-                DynamicTo<ProcessingInstruction>(*node)) {
-          if (next_processing_instruction->target() == kStartTarget) {
-            marker_depth++;
-          } else if (next_processing_instruction->target() == kEndTarget) {
-            if (marker_depth == 0) {
-              parent = pi_parent;
-              start_marker = processing_instruction;
-              end_marker = next_processing_instruction;
-              break;
-            }
-            marker_depth--;
-          }
-        }
-
-        remove_scope.Remove(node);
-      }
-
-      if (parent) {
-        break;
-      }
-
+    if (!parent) {
       // No end PI found.
       parent = pi_parent;
       start_marker = processing_instruction;
       end_marker = nullptr;
-      break;
+    }
+
+    if (track_active_template && parent) {
+      invocation = ActiveTemplateInvocation::Create(template_element, parent);
+      remove_scope.SetActiveTemplate(invocation, parent, start_marker);
     }
   }
 
@@ -159,9 +245,9 @@ Patch* Patch::Prepare(ContainerNode* scope,
     return nullptr;
   }
 
-  return MakeGarbageCollected<Patch>(base::PassKey<Patch>(), parent,
-                                     start_marker, end_marker,
-                                     template_element);
+  return MakeGarbageCollected<Patch>(
+      base::PassKey<Patch>(), parent, start_marker, end_marker, had_end_marker,
+      template_element, invocation, parent_sanitizer, content_policy);
 }
 
 void Patch::Apply(HTMLConstructionSite::InsertionLocation& location) {
@@ -187,26 +273,80 @@ Patch::Patch(base::PassKey<Patch> key,
              ContainerNode* parent,
              Node* start_marker,
              Node* end_marker,
-             HTMLTemplateElement* template_element)
-    : parent_(parent), start_marker_(start_marker), end_marker_(end_marker) {
+             bool had_end_marker,
+             HTMLTemplateElement* template_element,
+             ActiveTemplateInvocation* invocation,
+             StreamingSanitizer* parent_sanitizer,
+             ParserContentPolicy content_policy)
+    : parent_(parent),
+      start_marker_(start_marker),
+      end_marker_(end_marker),
+      invocation_(invocation),
+      had_end_marker_(had_end_marker),
+      was_connected_(parent && parent->isConnected()) {
   const AtomicString& src_attr =
       (template_element && RuntimeEnabledFeatures::DeclarativeFragmentEnabled())
           ? template_element->FastGetAttribute(html_names::kSrcAttr)
           : g_null_atom;
   if (!src_attr.empty()) {
-    loader_ = MakeGarbageCollected<ExternalPatchLoader>(this, template_element,
-                                                        src_attr);
+    StreamingSanitizer* sanitizer =
+        EqualIgnoringAsciiCase(
+            template_element->FastGetAttribute(html_names::kSanitizeAttr),
+            "unsafe")
+            ? parent_sanitizer
+            : StreamingSanitizer::SafeFor(parent_sanitizer);
+    // A safe sanitizer strips scripts anyway, so there is no need to mark them
+    // as parser-inserted. Never upgrade a policy that disallows scripting.
+    if (sanitizer && sanitizer->IsSafe() &&
+        ScriptingContentIsAllowed(content_policy)) {
+      content_policy = kAllowScriptingContent;
+    }
+    loader_ = MakeGarbageCollected<ExternalPatchLoader>(
+        this, template_element, src_attr, sanitizer, content_policy);
   }
 }
 
 void Patch::Finalize(HTMLTemplateElement* template_element) {
-  if (ContainerNode* start_parent = start_marker_->parentNode()) {
-    start_parent->ParserRemoveChild(*start_marker_);
+  const bool closed_normally =
+      !template_element || template_element->ClosedNormally();
+  // `end_marker_` is never cleared, so it is set whenever `had_end_marker_` is.
+  DCHECK(!had_end_marker_ || end_marker_);
+  const bool marker_displaced =
+      had_end_marker_ && end_marker_->parentNode() != parent_;
+  const bool target_detached =
+      was_connected_ && (!parent_ || !parent_->isConnected());
+  const V8MutationRecordActiveTemplateStatus::Enum end_status =
+      (closed_normally && !marker_displaced && !target_detached)
+          ? V8MutationRecordActiveTemplateStatus::Enum::kEnd
+          : V8MutationRecordActiveTemplateStatus::Enum::kAbort;
+
+  bool emitted_end_record_on_parent = false;
+  if (start_marker_) {
+    if (ContainerNode* start_parent = start_marker_->parentNode()) {
+      if (invocation_ && start_parent == parent_) {
+        ActiveTemplateMutationScope template_scope(end_status, invocation_);
+        start_parent->ParserRemoveChild(*start_marker_);
+        emitted_end_record_on_parent = true;
+      } else {
+        start_parent->ParserRemoveChild(*start_marker_);
+      }
+    }
   }
   if (end_marker_ && end_marker_ != start_marker_) {
     if (ContainerNode* end_parent = end_marker_->parentNode()) {
-      end_parent->ParserRemoveChild(*end_marker_);
+      if (invocation_ && end_parent == parent_) {
+        ActiveTemplateMutationScope template_scope(end_status, invocation_);
+        end_parent->ParserRemoveChild(*end_marker_);
+        emitted_end_record_on_parent = true;
+      } else {
+        end_parent->ParserRemoveChild(*end_marker_);
+      }
     }
+  }
+
+  if (!emitted_end_record_on_parent && parent_ && invocation_) {
+    MutationObserverInterestGroup::EnqueueActiveTemplateRecord(
+        *parent_, end_status, invocation_);
   }
 
   if (template_element && template_element->parentNode()) {
@@ -225,6 +365,7 @@ void Patch::Trace(Visitor* visitor) const {
   visitor->Trace(parent_);
   visitor->Trace(start_marker_);
   visitor->Trace(end_marker_);
+  visitor->Trace(invocation_);
   visitor->Trace(loader_);
 }
 

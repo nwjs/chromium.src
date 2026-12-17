@@ -9,7 +9,10 @@
 #include <set>
 #include <vector>
 
+#include "base/functional/bind.h"
+#include "base/scoped_observation.h"
 #include "base/test/scoped_feature_list.h"
+#include "chrome/browser/android/flags/chrome_cached_flags.h"
 #include "chrome/browser/android/tab_android.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/flags/android/chrome_feature_list.h"
@@ -17,6 +20,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/tab_list/tab_list_interface_observer.h"
+#include "chrome/browser/tab_list/tab_removed_reason.h"
 #include "chrome/test/base/android/android_browser_test.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
@@ -24,6 +28,8 @@
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/performance_manager/public/graph/page_node.h"
 #include "components/performance_manager/public/performance_manager.h"
+#include "components/split_tabs/split_tab_id.h"
+#include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
@@ -34,7 +40,10 @@
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "net/dns/mock_host_resolver.h"
+#include "net/http/http_status_code.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "net/test/embedded_test_server/http_request.h"
+#include "net/test/embedded_test_server/http_response.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "url/gurl.h"
 
@@ -179,17 +188,29 @@ IN_PROC_BROWSER_TEST_F(TabModelJniBridgeTest, ChangeActivationAndSelection) {
 
   auto* tab_a = tab_list->GetTab(0);
   auto* tab_b = tab_list->OpenTab(GURL("about:blank"), /*index=*/-1);
+  auto* tab_c = tab_list->OpenTab(GURL("about:blank"), /*index=*/-1);
+  ASSERT_TRUE(tab_b);
+  ASSERT_TRUE(tab_c);
 
   tab_list->ActivateTab(tab_a->GetHandle());
   ASSERT_EQ(tab_a, tab_list->GetActiveTab());
-  ASSERT_THAT(tab_model->GetOrderedMultiSelectedTabs(),
+  EXPECT_THAT(tab_model->GetOrderedMultiSelectedTabs(),
               testing::ElementsAre(tab_a->GetHandle()));
+  EXPECT_THAT(tab_list->GetHighlightedTabs(), testing::ElementsAre(tab_a));
 
-  tab_list->HighlightTabs(tab_b->GetHandle(),
-                          {tab_a->GetHandle(), tab_b->GetHandle()});
-  ASSERT_EQ(tab_b, tab_list->GetActiveTab());
-  ASSERT_THAT(tab_model->GetOrderedMultiSelectedTabs(),
-              testing::ElementsAre(tab_a->GetHandle(), tab_b->GetHandle()));
+  tab_list->HighlightTabs(tab_c->GetHandle(),
+                          {tab_a->GetHandle(), tab_c->GetHandle()});
+  ASSERT_EQ(tab_c, tab_list->GetActiveTab());
+  EXPECT_THAT(tab_model->GetOrderedMultiSelectedTabs(),
+              testing::ElementsAre(tab_a->GetHandle(), tab_c->GetHandle()));
+  EXPECT_THAT(tab_list->GetHighlightedTabs(),
+              testing::ElementsAre(tab_a, tab_c));
+
+  tab_list->MoveTab(tab_c->GetHandle(), 0);
+  EXPECT_THAT(tab_model->GetOrderedMultiSelectedTabs(),
+              testing::ElementsAre(tab_a->GetHandle(), tab_c->GetHandle()));
+  EXPECT_THAT(tab_list->GetHighlightedTabs(),
+              testing::ElementsAre(tab_c, tab_a));
 }
 
 class MockTabListInterfaceObserver : public TabListInterfaceObserver {
@@ -197,6 +218,32 @@ class MockTabListInterfaceObserver : public TabListInterfaceObserver {
   MOCK_METHOD(void,
               OnTabAdded,
               (TabListInterface & tab_list, tabs::TabInterface* tab, int index),
+              (override));
+  MOCK_METHOD(void,
+              OnTabRemoved,
+              (TabListInterface & tab_list,
+               tabs::TabInterface* tab,
+               TabRemovedReason removed_reason),
+              (override));
+  MOCK_METHOD(void,
+              OnTabMoved,
+              (TabListInterface & tab_list,
+               tabs::TabInterface* tab,
+               int from_index,
+               int to_index),
+              (override));
+  MOCK_METHOD(void,
+              OnSplitTabAdded,
+              (TabListInterface & tab_list,
+               split_tabs::SplitTabId split_id,
+               const std::vector<tabs::TabInterface*>& tabs,
+               const split_tabs::SplitTabVisualData& visual_data),
+              (override));
+  MOCK_METHOD(void,
+              OnSplitTabRemoved,
+              (TabListInterface & tab_list,
+               split_tabs::SplitTabId split_id,
+               const std::vector<tabs::TabInterface*>& tabs),
               (override));
 };
 
@@ -606,6 +653,318 @@ IN_PROC_BROWSER_TEST_F(TabModelJniBridgeDisabledBackgroundTabLoadingTest,
 
   // Should still need reload because background loading policy was not active.
   EXPECT_TRUE(tab2->GetContents()->GetController().NeedsReload());
+}
+
+IN_PROC_BROWSER_TEST_F(TabModelJniBridgeTest,
+                       HandlePopupNavigationPreservesInitiatorPolicyContainer) {
+  embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url != "/csp.html") {
+          return nullptr;
+        }
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        response->set_code(net::HTTP_OK);
+        response->set_content_type("text/html");
+        response->AddCustomHeader("Content-Security-Policy",
+                                  "script-src 'self'");
+        response->set_content("<!doctype html><html><body></body></html>");
+        return response;
+      }));
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  const GURL url = embedded_test_server()->GetURL("a.test", "/csp.html");
+  TabListInterface* tab_list = GetTabListInterface();
+  ASSERT_TRUE(tab_list);
+  tabs::TabInterface* initial_tab = NavigateTab(tab_list->GetTab(0), url);
+  ASSERT_TRUE(initial_tab);
+
+  content::WebContentsAddedObserver new_tab_observer;
+  ASSERT_TRUE(content::ExecJs(initial_tab->GetContents(),
+                              R"(
+        const html = "<title>INITIAL</title>" +
+                     "<script>document.title='EXECUTED';</script>";
+        const blobUrl = URL.createObjectURL(
+            new Blob([html], {type: "text/html"}));
+        const a = document.createElement("a");
+        a.href = blobUrl;
+        document.body.appendChild(a);
+        a.dispatchEvent(new MouseEvent("click", {
+          ctrlKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true
+        }));
+      )"));
+
+  content::WebContents* new_contents = new_tab_observer.GetWebContents();
+  ASSERT_TRUE(new_contents);
+  ASSERT_TRUE(content::WaitForLoadStop(new_contents));
+
+  EXPECT_TRUE(new_contents->GetLastCommittedURL().SchemeIsBlob());
+  EXPECT_EQ(u"INITIAL", new_contents->GetTitle());
+}
+
+IN_PROC_BROWSER_TEST_F(TabModelJniBridgeTest, CreateSplit_SplitViewEnabled) {
+  // CachedFlag ignores `defaultValueInTests` on `is_chrome_branded = true`
+  // builds (see CachedFlag.java), so regardless of `defaultValueInTests`, we
+  // need to explicitly enable the feature flag here.
+  chrome::android::ScopedJavaDrivenFeatureForTesting enable_split_view(
+      chrome::android::kEnableAndroidSplitView, true);
+
+  // Arrange:
+  TabListInterface* tab_list = GetTabListInterface();
+  ASSERT_TRUE(tab_list);
+
+  tabs::TabInterface* tab_a = tab_list->GetTab(0);
+  tabs::TabInterface* tab_b =
+      tab_list->OpenTab(GURL("about:blank"), /*index=*/-1);
+  ASSERT_TRUE(tab_a);
+  ASSERT_TRUE(tab_b);
+
+  const split_tabs::SplitTabVisualData expected_visual_data(
+      split_tabs::SplitTabLayout::kSideBySide, /*split_ratio=*/0.4);
+
+  // Act:
+  std::optional<split_tabs::SplitTabId> split_id = tab_list->CreateSplit(
+      {tab_a->GetHandle(), tab_b->GetHandle()}, expected_visual_data);
+
+  // Assert:
+  ASSERT_TRUE(split_id.has_value());
+  EXPECT_EQ(tab_a->GetSplit(), split_id);
+  EXPECT_EQ(tab_b->GetSplit(), split_id);
+  EXPECT_THAT(tab_list->ListSplits(), testing::ElementsAre(*split_id));
+  EXPECT_EQ(tab_list->GetSplitTabVisualData(*split_id), expected_visual_data);
+}
+
+IN_PROC_BROWSER_TEST_F(TabModelJniBridgeTest, CreateSplit_SplitViewDisabled) {
+  chrome::android::ScopedJavaDrivenFeatureForTesting disable_split_view(
+      chrome::android::kEnableAndroidSplitView, false);
+
+  // Arrange:
+  TabListInterface* tab_list = GetTabListInterface();
+  ASSERT_TRUE(tab_list);
+
+  tabs::TabInterface* tab_a = tab_list->GetTab(0);
+  tabs::TabInterface* tab_b =
+      tab_list->OpenTab(GURL("about:blank"), /*index=*/-1);
+  ASSERT_TRUE(tab_a);
+  ASSERT_TRUE(tab_b);
+
+  const split_tabs::SplitTabVisualData visual_data(
+      split_tabs::SplitTabLayout::kSideBySide, /*split_ratio=*/0.4);
+
+  // Act:
+  std::optional<split_tabs::SplitTabId> split_id = tab_list->CreateSplit(
+      {tab_a->GetHandle(), tab_b->GetHandle()}, visual_data);
+
+  // Assert:
+  EXPECT_FALSE(split_id.has_value());
+  EXPECT_FALSE(tab_a->GetSplit().has_value());
+  EXPECT_FALSE(tab_b->GetSplit().has_value());
+  EXPECT_TRUE(tab_list->ListSplits().empty());
+}
+
+IN_PROC_BROWSER_TEST_F(TabModelJniBridgeTest, Unsplit) {
+  chrome::android::ScopedJavaDrivenFeatureForTesting enable_split_view(
+      chrome::android::kEnableAndroidSplitView, true);
+
+  // Arrange:
+  TabListInterface* tab_list = GetTabListInterface();
+  ASSERT_TRUE(tab_list);
+
+  tabs::TabInterface* tab_a = tab_list->GetTab(/*index=*/0);
+  tabs::TabInterface* tab_b =
+      tab_list->OpenTab(GURL("about:blank"), /*index=*/-1);
+  ASSERT_TRUE(tab_a);
+  ASSERT_TRUE(tab_b);
+
+  const split_tabs::SplitTabVisualData visual_data(
+      split_tabs::SplitTabLayout::kSideBySide, /*split_ratio=*/0.4);
+  std::optional<split_tabs::SplitTabId> split_id = tab_list->CreateSplit(
+      {tab_a->GetHandle(), tab_b->GetHandle()}, visual_data);
+  ASSERT_TRUE(split_id.has_value());
+  EXPECT_EQ(tab_a->GetSplit(), split_id);
+  EXPECT_EQ(tab_b->GetSplit(), split_id);
+  EXPECT_THAT(tab_list->ListSplits(), testing::ElementsAre(*split_id));
+  EXPECT_EQ(tab_list->GetSplitTabVisualData(*split_id), visual_data);
+  ASSERT_EQ(tab_list->GetTabCount(), 2);
+  EXPECT_EQ(tab_list->GetTab(/*index=*/0), tab_a);
+  EXPECT_EQ(tab_list->GetTab(/*index=*/1), tab_b);
+
+  // Act:
+  tab_list->Unsplit(*split_id);
+
+  // Assert:
+  EXPECT_FALSE(tab_a->GetSplit().has_value());
+  EXPECT_FALSE(tab_b->GetSplit().has_value());
+  EXPECT_TRUE(tab_list->ListSplits().empty());
+  EXPECT_EQ(tab_list->GetSplitTabVisualData(*split_id), std::nullopt);
+  ASSERT_EQ(tab_list->GetTabCount(), 2);
+  EXPECT_EQ(tab_list->GetTab(/*index=*/0), tab_a);
+  EXPECT_EQ(tab_list->GetTab(/*index=*/1), tab_b);
+}
+
+IN_PROC_BROWSER_TEST_F(TabModelJniBridgeTest,
+                       ObserverOnSplitTabAdded_AdjacentTabs) {
+  chrome::android::ScopedJavaDrivenFeatureForTesting enable_split_view(
+      chrome::android::kEnableAndroidSplitView, true);
+
+  // Arrange:
+  TabListInterface* tab_list = GetTabListInterface();
+  ASSERT_TRUE(tab_list);
+
+  tabs::TabInterface* tab_a = tab_list->GetTab(/*index=*/0);
+  tabs::TabInterface* tab_b =
+      tab_list->OpenTab(GURL("about:blank"), /*index=*/-1);
+  ASSERT_TRUE(tab_a);
+  ASSERT_TRUE(tab_b);
+
+  testing::StrictMock<MockTabListInterfaceObserver> observer;
+  base::ScopedObservation<TabListInterface, TabListInterfaceObserver>
+      observation(&observer);
+  observation.Observe(tab_list);
+
+  const split_tabs::SplitTabVisualData expected_visual_data(
+      split_tabs::SplitTabLayout::kSideBySide, /*split_ratio=*/0.4);
+
+  std::optional<split_tabs::SplitTabId> observed_split_id;
+  EXPECT_CALL(observer, OnTabMoved).Times(0);
+  EXPECT_CALL(observer, OnSplitTabAdded(testing::Ref(*tab_list), testing::_,
+                                        testing::ElementsAre(tab_a, tab_b),
+                                        expected_visual_data))
+      .WillOnce(testing::SaveArg<1>(&observed_split_id));
+
+  // Act:
+  std::optional<split_tabs::SplitTabId> split_id = tab_list->CreateSplit(
+      {tab_a->GetHandle(), tab_b->GetHandle()}, expected_visual_data);
+
+  // Assert:
+  ASSERT_TRUE(split_id.has_value());
+  EXPECT_EQ(observed_split_id, split_id);
+}
+
+IN_PROC_BROWSER_TEST_F(TabModelJniBridgeTest,
+                       ObserverOnSplitTabAdded_NonadjacentTabs) {
+  chrome::android::ScopedJavaDrivenFeatureForTesting enable_split_view(
+      chrome::android::kEnableAndroidSplitView, true);
+
+  // Arrange:
+  TabListInterface* tab_list = GetTabListInterface();
+  ASSERT_TRUE(tab_list);
+
+  tabs::TabInterface* tab_0 = tab_list->GetTab(/*index=*/0);
+  tabs::TabInterface* tab_1 =
+      tab_list->OpenTab(GURL("about:blank"), /*index=*/1);
+  tabs::TabInterface* tab_2 =
+      tab_list->OpenTab(GURL("about:blank"), /*index=*/2);
+  tabs::TabInterface* tab_3 =
+      tab_list->OpenTab(GURL("about:blank"), /*index=*/3);
+  ASSERT_TRUE(tab_0);
+  ASSERT_TRUE(tab_1);
+  ASSERT_TRUE(tab_2);
+  ASSERT_TRUE(tab_3);
+  ASSERT_THAT(tab_list->GetAllTabs(),
+              testing::ElementsAre(tab_0, tab_1, tab_2, tab_3));
+
+  testing::StrictMock<MockTabListInterfaceObserver> observer;
+  base::ScopedObservation<TabListInterface, TabListInterfaceObserver>
+      observation(&observer);
+  observation.Observe(tab_list);
+
+  const split_tabs::SplitTabVisualData expected_visual_data(
+      split_tabs::SplitTabLayout::kStacked, /*split_ratio=*/0.6);
+
+  std::optional<split_tabs::SplitTabId> observed_split_id;
+  {
+    testing::InSequence seq;
+    EXPECT_CALL(observer, OnTabMoved(testing::Ref(*tab_list), tab_3,
+                                     /*from_index=*/3, /*to_index=*/1));
+    EXPECT_CALL(observer, OnSplitTabAdded(testing::Ref(*tab_list), testing::_,
+                                          testing::ElementsAre(tab_0, tab_3),
+                                          expected_visual_data))
+        .WillOnce(testing::SaveArg<1>(&observed_split_id));
+  }
+
+  // Act:
+  std::optional<split_tabs::SplitTabId> split_id = tab_list->CreateSplit(
+      {tab_0->GetHandle(), tab_3->GetHandle()}, expected_visual_data);
+
+  // Assert:
+  ASSERT_TRUE(split_id.has_value());
+  EXPECT_EQ(observed_split_id, split_id);
+}
+
+IN_PROC_BROWSER_TEST_F(TabModelJniBridgeTest,
+                       ObserverOnSplitTabRemoved_TriggeredOnUnsplit) {
+  chrome::android::ScopedJavaDrivenFeatureForTesting enable_split_view(
+      chrome::android::kEnableAndroidSplitView, true);
+
+  // Arrange:
+  TabListInterface* tab_list = GetTabListInterface();
+  ASSERT_TRUE(tab_list);
+
+  tabs::TabInterface* tab_a = tab_list->GetTab(/*index=*/0);
+  tabs::TabInterface* tab_b =
+      tab_list->OpenTab(GURL("about:blank"), /*index=*/-1);
+  ASSERT_TRUE(tab_a);
+  ASSERT_TRUE(tab_b);
+
+  const split_tabs::SplitTabVisualData visual_data(
+      split_tabs::SplitTabLayout::kSideBySide, /*split_ratio=*/0.4);
+  std::optional<split_tabs::SplitTabId> split_id = tab_list->CreateSplit(
+      {tab_a->GetHandle(), tab_b->GetHandle()}, visual_data);
+  ASSERT_TRUE(split_id.has_value());
+
+  testing::StrictMock<MockTabListInterfaceObserver> observer;
+  base::ScopedObservation<TabListInterface, TabListInterfaceObserver>
+      observation(&observer);
+  observation.Observe(tab_list);
+
+  EXPECT_CALL(observer, OnSplitTabRemoved(testing::Ref(*tab_list), *split_id,
+                                          testing::ElementsAre(tab_a, tab_b)));
+
+  // Act:
+  tab_list->Unsplit(*split_id);
+}
+
+IN_PROC_BROWSER_TEST_F(TabModelJniBridgeTest,
+                       ObserverOnSplitTabRemoved_TriggeredOnTabRemoval) {
+  chrome::android::ScopedJavaDrivenFeatureForTesting enable_split_view(
+      chrome::android::kEnableAndroidSplitView, true);
+
+  // Arrange:
+  TabListInterface* tab_list = GetTabListInterface();
+  ASSERT_TRUE(tab_list);
+
+  tabs::TabInterface* tab_a = tab_list->GetTab(/*index=*/0);
+  tabs::TabInterface* tab_b =
+      tab_list->OpenTab(GURL("about:blank"), /*index=*/-1);
+  ASSERT_TRUE(tab_a);
+  ASSERT_TRUE(tab_b);
+
+  const split_tabs::SplitTabVisualData visual_data(
+      split_tabs::SplitTabLayout::kSideBySide, /*split_ratio=*/0.5);
+  std::optional<split_tabs::SplitTabId> split_id = tab_list->CreateSplit(
+      {tab_a->GetHandle(), tab_b->GetHandle()}, visual_data);
+  ASSERT_TRUE(split_id.has_value());
+
+  testing::StrictMock<MockTabListInterfaceObserver> observer;
+  base::ScopedObservation<TabListInterface, TabListInterfaceObserver>
+      observation(&observer);
+  observation.Observe(tab_list);
+
+  {
+    testing::InSequence seq;
+    EXPECT_CALL(observer,
+                OnSplitTabRemoved(testing::Ref(*tab_list), *split_id,
+                                  testing::ElementsAre(tab_a, tab_b)));
+    EXPECT_CALL(observer, OnTabRemoved(testing::Ref(*tab_list), tab_a,
+                                       TabRemovedReason::kDeleted));
+  }
+
+  // Act:
+  tab_list->CloseTab(tab_a->GetHandle());
 }
 
 }  // namespace

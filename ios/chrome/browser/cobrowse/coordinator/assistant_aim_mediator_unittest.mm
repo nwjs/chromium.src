@@ -22,6 +22,7 @@
 #import "ios/chrome/browser/cobrowse/model/assistant_aim_tab_helper.h"
 #import "ios/chrome/browser/cobrowse/model/cobrowse_browser_agent.h"
 #import "ios/chrome/browser/cobrowse/model/cobrowse_context.h"
+#import "ios/chrome/browser/cobrowse/shared/metrics/assistant_aim_metrics_constants.h"
 #import "ios/chrome/browser/cobrowse/shared/metrics/assistant_aim_metrics_recorder.h"
 #import "ios/chrome/browser/cobrowse/ui/assistant_aim_consumer.h"
 #import "ios/chrome/browser/cobrowse/ui/assistant_aim_ui_constants.h"
@@ -29,6 +30,7 @@
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
+#import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
@@ -80,14 +82,6 @@ constexpr char kAimZeroStateURL[] =
     "https://www.google.com/"
     "search?udm=50&sourceid=chrome-mobile&gsas=4&csuir=1&cs=0";
 
-// Builds an AIM eligibility service that makes the profile eligible for AIM
-// Cobrowse, which AimCobrowseJavaScriptFeature requires to message the page.
-std::unique_ptr<KeyedService> BuildMockIOSChromeAimEligibilityService(
-    ProfileIOS* profile) {
-  return MockIOSChromeAimEligibilityService::CreateTestingProfileService(
-      profile);
-}
-
 }  // namespace
 
 class AssistantAIMMediatorTest : public PlatformTest {
@@ -99,12 +93,13 @@ class AssistantAIMMediatorTest : public PlatformTest {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         IOSChromeAimEligibilityServiceFactory::GetInstance(),
-        base::BindRepeating(&BuildMockIOSChromeAimEligibilityService));
+        base::BindOnce(
+            &MockIOSChromeAimEligibilityService::CreateTestingProfileService));
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
         AuthenticationServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestSyncService));
+                              base::BindOnce(&CreateTestSyncService));
     profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
     browser_ = std::make_unique<TestBrowser>(profile_);
     UrlLoadingNotifierBrowserAgent::CreateForBrowser(browser_.get());
@@ -115,18 +110,9 @@ class AssistantAIMMediatorTest : public PlatformTest {
 
   void SetUp() override {
     PlatformTest::SetUp();
-    auto fake_web_state = std::make_unique<web::FakeWebState>();
-    fake_web_state->SetNavigationManager(
-        std::make_unique<web::FakeNavigationManager>());
+    std::unique_ptr<web::FakeWebState> fake_web_state =
+        CreateConfiguredFakeWebState();
     fake_web_state_ = fake_web_state.get();
-    fake_web_state->SetBrowserState(profile_);
-    auto manager = std::make_unique<web::FakeWebFramesManager>();
-    fake_web_state->SetWebFramesManager(web::ContentWorld::kPageContentWorld,
-                                        std::move(manager));
-    AssistantAimTabHelper::CreateForWebState(
-        fake_web_state.get(),
-        IOSChromeAimEligibilityServiceFactory::GetForProfile(profile_),
-        profile_->GetPrefs());
     web::test::OverrideJavaScriptFeatures(
         profile_, {AimCobrowseJavaScriptFeature::GetInstance()});
 
@@ -156,6 +142,23 @@ class AssistantAIMMediatorTest : public PlatformTest {
     mediator_.consumer = mock_consumer_;
   }
 
+  // Creates a configured `FakeWebState` with navigation and web frames
+  // managers and `AssistantAimTabHelper` attached.
+  std::unique_ptr<web::FakeWebState> CreateConfiguredFakeWebState() {
+    auto fake_web_state = std::make_unique<web::FakeWebState>();
+    fake_web_state->SetNavigationManager(
+        std::make_unique<web::FakeNavigationManager>());
+    fake_web_state->SetBrowserState(profile_);
+    auto manager = std::make_unique<web::FakeWebFramesManager>();
+    fake_web_state->SetWebFramesManager(web::ContentWorld::kPageContentWorld,
+                                        std::move(manager));
+    AssistantAimTabHelper::CreateForWebState(
+        fake_web_state.get(),
+        IOSChromeAimEligibilityServiceFactory::GetForProfile(profile_),
+        profile_->GetPrefs());
+    return fake_web_state;
+  }
+
   void TearDown() override {
     browser_web_state_delegate_.ClearLastProxyAuthenticationRequest();
     fake_web_state_ = nullptr;
@@ -165,6 +168,18 @@ class AssistantAIMMediatorTest : public PlatformTest {
     browser_.reset();
     profile_ = nullptr;
     PlatformTest::TearDown();
+  }
+
+  // Sets a default `CobrowseContext` on the browser agent, loads it in the
+  // mediator, and resets the navigation manager so subsequent reloads can be
+  // observed cleanly.
+  void SetDefaultContextAndResetNavigationManager() {
+    CobrowseBrowserAgent* agent =
+        CobrowseBrowserAgent::FromBrowser(browser_.get());
+    agent->SetCobrowseContext([CobrowseContext defaultContext]);
+    [mediator_ updateContext];
+    fake_web_state_->SetNavigationManager(
+        std::make_unique<web::FakeNavigationManager>());
   }
 
   // Simulates a network change and waits until it has been delivered to the
@@ -667,6 +682,9 @@ TEST_F(AssistantAIMMediatorTest, HandshakeCapabilitiesResetOnNavigation) {
 // Tests that createNewWebStateForURL correctly dispatches the request to open
 // in a new tab via the scene handler, and minimizes the assistant container.
 TEST_F(AssistantAIMMediatorTest, OpensWebStateInNewTabViaDelegate) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(kEphemeralBottomSheet);
+
   GURL url("https://example.com");
 
   // Expect the scene handler to be called with a command to open the URL in a
@@ -878,10 +896,7 @@ TEST_F(AssistantAIMMediatorTest, DidGetSelectedThreadURLDoesNotAnimateDetent) {
 // Tests that the AIM URL is reloaded when the network reconnects after a page
 // load failure.
 TEST_F(AssistantAIMMediatorTest, ReloadsOnReconnectAfterPageLoadFailure) {
-  // Replace the navigation manager to clear the initial load triggered during
-  // `SetUp()`.
-  fake_web_state_->SetNavigationManager(
-      std::make_unique<web::FakeNavigationManager>());
+  SetDefaultContextAndResetNavigationManager();
   fake_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::FAILURE);
 
   // Simulate the error-page placeholder navigation starting with an error; this
@@ -917,10 +932,7 @@ TEST_F(AssistantAIMMediatorTest, ReloadsOnReconnectAfterPageLoadFailure) {
 // `CONNECTION_NONE` after a page load failure.
 TEST_F(AssistantAIMMediatorTest,
        DoesNotReloadWhenDisconnectedAfterPageLoadFailure) {
-  // Replace the navigation manager to clear the initial load triggered during
-  // `SetUp()`.
-  fake_web_state_->SetNavigationManager(
-      std::make_unique<web::FakeNavigationManager>());
+  SetDefaultContextAndResetNavigationManager();
   fake_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::FAILURE);
 
   NotifyNetworkChangeAndWait(net::NetworkChangeNotifier::CONNECTION_NONE);
@@ -934,10 +946,7 @@ TEST_F(AssistantAIMMediatorTest,
 // Tests that when the AIM page loads successfully while online, a subsequent
 // network disconnection and reconnection does not reload the page.
 TEST_F(AssistantAIMMediatorTest, DoesNotReloadOnReconnectAfterPageLoadSuccess) {
-  // Replace the navigation manager to clear the initial load triggered during
-  // `SetUp()`.
-  fake_web_state_->SetNavigationManager(
-      std::make_unique<web::FakeNavigationManager>());
+  SetDefaultContextAndResetNavigationManager();
   fake_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
 
   NotifyNetworkChangeAndWait(net::NetworkChangeNotifier::CONNECTION_NONE);
@@ -954,10 +963,7 @@ TEST_F(AssistantAIMMediatorTest, DoesNotReloadOnReconnectAfterPageLoadSuccess) {
 // non-error navigation has already started after a page load failure.
 TEST_F(AssistantAIMMediatorTest,
        DoesNotReloadOnReconnectAfterNewNavigationStarts) {
-  // Replace the navigation manager to clear the initial load triggered during
-  // `SetUp()`.
-  fake_web_state_->SetNavigationManager(
-      std::make_unique<web::FakeNavigationManager>());
+  SetDefaultContextAndResetNavigationManager();
   fake_web_state_->OnPageLoaded(web::PageLoadCompletionStatus::FAILURE);
 
   web::FakeNavigationContext context;
@@ -1126,4 +1132,159 @@ TEST_F(AssistantAIMMediatorTest,
 
   [mock_recorder verify];
   [mock_recorder stopMocking];
+}
+
+// Tests that initializing the mediator when `CobrowseBrowserAgent` has no
+// context leaves the agent's context nil and does not load a URL.
+TEST_F(AssistantAIMMediatorTest,
+       KeepsContextNilAndDoesNotLoadURLWhenAgentContextIsNil) {
+  CobrowseBrowserAgent* agent =
+      CobrowseBrowserAgent::FromBrowser(browser_.get());
+  agent->SetCobrowseContext(nil);
+
+  std::unique_ptr<web::FakeWebState> fake_web_state =
+      CreateConfiguredFakeWebState();
+  web::FakeWebState* web_state_ptr = fake_web_state.get();
+
+  AssistantAIMMediator* mediator = [[AssistantAIMMediator alloc]
+             initWithWebState:std::move(fake_web_state)
+      browserWebStateDelegate:&browser_web_state_delegate_
+         cobrowseBrowserAgent:agent
+             containerHandler:mock_container_handler_
+       contextualTasksService:nullptr
+                    URLLoader:url_loader_
+        authenticationService:AuthenticationServiceFactory::GetForProfile(
+                                  profile_)];
+  id consumer = OCMProtocolMock(@protocol(AssistantAIMConsumer));
+
+  mediator.consumer = consumer;
+
+  EXPECT_EQ(agent->GetCobrowseContext(), nil);
+  web::FakeNavigationManager* navigation_manager =
+      static_cast<web::FakeNavigationManager*>(
+          web_state_ptr->GetNavigationManager());
+  EXPECT_FALSE(navigation_manager->LoadURLWithParamsWasCalled());
+
+  [mediator disconnect];
+}
+
+// Tests that initializing the mediator when `CobrowseBrowserAgent` already has
+// a context loads its URL and preserves the context and entrypoint on the
+// agent.
+TEST_F(AssistantAIMMediatorTest, LoadsExistingContextFromAgentOnInit) {
+  CobrowseBrowserAgent* agent =
+      CobrowseBrowserAgent::FromBrowser(browser_.get());
+  CobrowseContext* initial_context = [CobrowseContext defaultContext];
+  initial_context.entrypoint = AssistantAimEntrypoint::kAskAboutCurrentPage;
+  agent->SetCobrowseContext(initial_context);
+
+  std::unique_ptr<web::FakeWebState> fake_web_state =
+      CreateConfiguredFakeWebState();
+  web::FakeWebState* web_state_ptr = fake_web_state.get();
+
+  AssistantAIMMediator* mediator = [[AssistantAIMMediator alloc]
+             initWithWebState:std::move(fake_web_state)
+      browserWebStateDelegate:&browser_web_state_delegate_
+         cobrowseBrowserAgent:agent
+             containerHandler:mock_container_handler_
+       contextualTasksService:nullptr
+                    URLLoader:url_loader_
+        authenticationService:AuthenticationServiceFactory::GetForProfile(
+                                  profile_)];
+  id consumer = OCMProtocolMock(@protocol(AssistantAIMConsumer));
+
+  mediator.consumer = consumer;
+
+  EXPECT_EQ(agent->GetCobrowseContext(), initial_context);
+  EXPECT_EQ(agent->GetCobrowseContext().entrypoint,
+            AssistantAimEntrypoint::kAskAboutCurrentPage);
+  web::FakeNavigationManager* navigation_manager =
+      static_cast<web::FakeNavigationManager*>(
+          web_state_ptr->GetNavigationManager());
+  ASSERT_TRUE(navigation_manager->LoadURLWithParamsWasCalled());
+  EXPECT_EQ(navigation_manager->GetLastLoadURLWithParams()->url,
+            GURL(kAimZeroStateURL));
+
+  [mediator disconnect];
+}
+
+// Tests that intercepting a third-party link in `shouldAllowRequest:`
+// terminates the cobrowse session instead of minimizing the container when
+// `kEphemeralBottomSheet` is enabled.
+TEST_F(AssistantAIMMediatorTest,
+       ShouldAllowRequest_ClosesAssistantWhenEphemeralEnabled) {
+  base::test::ScopedFeatureList ephemeral_feature_list(kEphemeralBottomSheet);
+
+  [browser_->GetCommandDispatcher()
+      startDispatchingToTarget:mock_scene_handler_
+                   forProtocol:@protocol(SceneCommands)];
+  CobrowseBrowserAgent* agent =
+      CobrowseBrowserAgent::FromBrowser(browser_.get());
+  agent->SetSessionActive(true);
+
+  [[mock_container_handler_ reject]
+      animateAssistantContainerToDetent:AssistantContainerDetent::kMinimized
+                               duration:kSheetDetentAnimationDuration
+                                  curve:UIViewAnimationCurveEaseInOut];
+  OCMExpect([mock_scene_handler_ closeAssistant]);
+
+  id<CRWWebStatePolicyDecider> policy_decider =
+      static_cast<id<CRWWebStatePolicyDecider>>(mediator_);
+  GURL third_party_url("https://example.com");
+  base::test::TestFuture<web::WebStatePolicyDecider::PolicyDecision> future;
+  [policy_decider
+      shouldAllowRequest:[NSURLRequest
+                             requestWithURL:net::NSURLWithGURL(third_party_url)]
+             requestInfo:web::WebStatePolicyDecider::RequestInfo(
+                             ui::PageTransition::PAGE_TRANSITION_LINK,
+                             /*target_frame_is_main=*/true,
+                             /*target_frame_is_cross_origin=*/true,
+                             /*target_window_is_cross_origin=*/false,
+                             /*is_user_initiated=*/true,
+                             /*user_tapped_recently=*/true)
+         decisionHandler:base::CallbackToBlock(future.GetCallback())];
+
+  EXPECT_TRUE(future.Get().ShouldCancelNavigation());
+  EXPECT_EQ(url_loader_->load_new_tab_call_count, 1);
+  EXPECT_EQ(url_loader_->last_params.web_params.url, third_party_url);
+  EXPECT_FALSE(agent->IsSessionActive());
+  [mock_scene_handler_ verify];
+  [mock_container_handler_ verify];
+}
+
+// Tests that `createNewWebStateForURL:` terminates the cobrowse session
+// instead of minimizing the container when `kEphemeralBottomSheet` is enabled.
+TEST_F(AssistantAIMMediatorTest,
+       CreateNewWebStateForURL_ClosesAssistantWhenEphemeralEnabled) {
+  base::test::ScopedFeatureList ephemeral_feature_list(kEphemeralBottomSheet);
+
+  [browser_->GetCommandDispatcher()
+      startDispatchingToTarget:mock_scene_handler_
+                   forProtocol:@protocol(SceneCommands)];
+  CobrowseBrowserAgent* agent =
+      CobrowseBrowserAgent::FromBrowser(browser_.get());
+  agent->SetSessionActive(true);
+
+  GURL url("https://example.com");
+  OCMExpect([mock_scene_handler_
+      openURLInNewTab:[OCMArg checkWithBlock:^BOOL(OpenNewTabCommand* command) {
+        return command.URL == url && !command.inIncognito;
+      }]]);
+  OCMExpect([mock_scene_handler_ closeAssistant]);
+  [[mock_container_handler_ reject]
+      animateAssistantContainerToDetent:AssistantContainerDetent::kMinimized
+                               duration:kSheetDetentAnimationDuration
+                                  curve:UIViewAnimationCurveEaseInOut];
+
+  id<CRWWebStateDelegate> delegate =
+      static_cast<id<CRWWebStateDelegate>>(mediator_);
+  web::WebState* result = [delegate webState:fake_web_state_
+                     createNewWebStateForURL:url
+                                   openerURL:GURL()
+                             initiatedByUser:YES];
+
+  EXPECT_EQ(result, nullptr);
+  EXPECT_FALSE(agent->IsSessionActive());
+  [mock_scene_handler_ verify];
+  [mock_container_handler_ verify];
 }

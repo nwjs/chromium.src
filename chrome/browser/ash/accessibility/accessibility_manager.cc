@@ -64,7 +64,6 @@
 #include "chrome/browser/extensions/component_loader.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/ash/keyboard/chrome_keyboard_controller_client.h"
-#include "chrome/browser/ui/ash/multi_user/multi_user_util.h"
 #include "chrome/browser/ui/singleton_tabs.h"
 #include "chromeos/ash/components/audio/sounds.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
@@ -76,7 +75,7 @@
 #include "chromeos/ash/grit/ash_resources.h"
 #include "chromeos/constants/devicetype.h"
 #include "chromeos/dbus/power/power_manager_client.h"
-#include "chromeos/strings/grit/chromeos_strings.h"
+#include "chromeos/resources/grit/chromeos_strings.h"
 #include "components/application_locale_storage/application_locale_storage.h"
 #include "components/language/core/browser/pref_names.h"
 #include "components/live_caption/pref_names.h"
@@ -649,7 +648,6 @@ AccessibilityManager::~AccessibilityManager() {
 
   if (chromevox_panel_) {
     chromevox_panel_->CloseNow();
-    chromevox_panel_ = nullptr;
   }
 
   AcceleratorController::SetVolumeAdjustmentSoundCallback({});
@@ -796,11 +794,9 @@ void AccessibilityManager::OnSpokenFeedbackChanged() {
   const bool enabled = profile_->GetPrefs()->GetBoolean(
       prefs::kAccessibilitySpokenFeedbackEnabled);
 
-  if (IsUserBrowserContext(profile_)) {
+  if (account_id_.is_valid()) {
     user_manager::KnownUser known_user(&local_state_.get());
-    known_user.SetBooleanPref(
-        multi_user_util::GetAccountIdFromProfile(profile_),
-        kUserSpokenFeedbackEnabled, enabled);
+    known_user.SetBooleanPref(account_id_, kUserSpokenFeedbackEnabled, enabled);
   }
 
   if (enabled) {
@@ -1225,10 +1221,6 @@ void AccessibilityManager::OnMonoAudioChanged() {
 
 void AccessibilityManager::SetDarkenScreen(bool darken) {
   AccessibilityController::Get()->SetDarkenScreen(darken);
-
-  if (screen_darken_observer_for_test_) {
-    screen_darken_observer_for_test_.Run();
-  }
 }
 
 void AccessibilityManager::SetCaretHighlightEnabled(bool enabled) {
@@ -1713,12 +1705,23 @@ void AccessibilityManager::OnActiveOutputNodeChanged() {
 
 void AccessibilityManager::OnProfileWillBeDestroyed(Profile* profile) {
   CHECK_EQ(profile_, profile, base::NotFatalUntil::M160);
-  SetProfile(nullptr);
+  SetProfile(nullptr, EmptyAccountId());
 }
 
-void AccessibilityManager::SetProfile(Profile* profile) {
-  if (profile_ == profile)
+void AccessibilityManager::SetProfile(Profile* profile,
+                                      const AccountId& account_id) {
+  if (profile_ == profile) {
+    CHECK_EQ(account_id_, account_id);
     return;
+  }
+
+  // `account_id` identifies the user who owns `profile`. It is empty if there
+  // is no profile or `profile` is the sign-in profile.
+  if (!profile || IsSigninBrowserContext(profile)) {
+    CHECK(!account_id.is_valid());
+  } else {
+    CHECK(account_id.is_valid());
+  }
 
   if (profile_)
     CHECK(profile_observation_.IsObservingSource(profile_.get()),
@@ -1849,6 +1852,7 @@ void AccessibilityManager::SetProfile(Profile* profile) {
 
   bool had_profile = (profile_ != nullptr);
   profile_ = profile;
+  account_id_ = account_id;
 
   if (!had_profile && profile)
     CheckBrailleState();
@@ -1878,7 +1882,7 @@ void AccessibilityManager::SetProfileByUser(const user_manager::User* user) {
   Profile* profile = Profile::FromBrowserContext(
       BrowserContextHelper::Get()->GetBrowserContextByUser(user));
   CHECK(profile, base::NotFatalUntil::M160);
-  SetProfile(profile);
+  SetProfile(profile, user->GetAccountId());
 }
 
 void AccessibilityManager::ActiveUserChanged(user_manager::User* active_user) {
@@ -2107,7 +2111,8 @@ void AccessibilityManager::SetActiveProfile() {
   // Update `profile_` when entering the login screen.
   if (!session_manager::SessionManager::Get()->GetActiveSession()) {
     SetProfile(Profile::FromBrowserContext(
-        BrowserContextHelper::Get()->GetSigninBrowserContext()));
+                   BrowserContextHelper::Get()->GetSigninBrowserContext()),
+               EmptyAccountId());
   }
 }
 
@@ -2241,7 +2246,6 @@ void AccessibilityManager::PostUnloadChromeVox() {
 
   if (chromevox_panel_) {
     chromevox_panel_->Close();
-    chromevox_panel_ = nullptr;
   }
 
   // In case the user darkened the screen, undarken it now.
@@ -2254,7 +2258,7 @@ void AccessibilityManager::PostUnloadChromeVox() {
 void AccessibilityManager::CreateChromeVoxPanel() {
   CHECK(!chromevox_panel_ && spoken_feedback_enabled(),
         base::NotFatalUntil::M160);
-  chromevox_panel_ = new ChromeVoxPanel(profile_);
+  chromevox_panel_ = std::make_unique<ChromeVoxPanel>(profile_);
   chromevox_panel_widget_observer_ =
       std::make_unique<AccessibilityPanelWidgetObserver>(
           chromevox_panel_->GetWidget(),
@@ -2265,16 +2269,22 @@ void AccessibilityManager::CreateChromeVoxPanel() {
 void AccessibilityManager::PostSwitchChromeVoxProfile() {
   if (chromevox_panel_) {
     chromevox_panel_->CloseNow();
-    chromevox_panel_ = nullptr;
   }
   if (!chromevox_panel_ && spoken_feedback_enabled()) {
     CreateChromeVoxPanel();
   }
 }
 
+content::BrowserContext* AccessibilityManager::browser_context() {
+  return profile_;
+}
+
 void AccessibilityManager::OnChromeVoxPanelDestroying() {
   chromevox_panel_widget_observer_.reset(nullptr);
-  chromevox_panel_ = nullptr;
+  // The panel can't be deleted during its widget's notifications, and its
+  // window may still be closing. The panel frees its widget once the window is
+  // gone.
+  closed_chromevox_panel_ = std::move(chromevox_panel_);
 }
 
 void AccessibilityManager::PostLoadSelectToSpeak() {
@@ -2509,9 +2519,6 @@ void AccessibilityManager::SetCaretBounds(const gfx::Rect& bounds_in_screen) {
     return;
 
   AccessibilityController::Get()->SetCaretBounds(bounds_in_screen);
-
-  if (caret_bounds_observer_for_test_)
-    caret_bounds_observer_for_test_.Run(bounds_in_screen);
 }
 
 bool AccessibilityManager::GetStartupSoundEnabled() const {
@@ -2533,8 +2540,7 @@ void AccessibilityManager::SetStartupSoundEnabled(bool value) const {
     return;
 
   user_manager::KnownUser known_user(&local_state_.get());
-  known_user.SetBooleanPref(multi_user_util::GetAccountIdFromProfile(profile_),
-                            kUserStartupSoundEnabled, value);
+  known_user.SetBooleanPref(account_id_, kUserStartupSoundEnabled, value);
 }
 
 void AccessibilityManager::PreviewFlashNotification() const {
@@ -2563,24 +2569,20 @@ void AccessibilityManager::UpdateBluetoothBrailleDisplayAddress(
     return;
 
   user_manager::KnownUser known_user(&local_state_.get());
-  known_user.SetStringPref(multi_user_util::GetAccountIdFromProfile(profile_),
-                           kUserBluetoothBrailleDisplayAddress, address);
+  known_user.SetStringPref(account_id_, kUserBluetoothBrailleDisplayAddress,
+                           address);
   RestartBrltty(address);
 }
 
-void AccessibilityManager::SetProfileForTest(Profile* profile) {
-  SetProfile(profile);
+void AccessibilityManager::SetProfileForTest(Profile* profile,
+                                             const AccountId& account_id) {
+  SetProfile(profile, account_id);
 }
 
 // static
 void AccessibilityManager::SetBrailleControllerForTest(
     BrailleController* controller) {
   g_braille_controller_for_test = controller;
-}
-
-void AccessibilityManager::SetScreenDarkenObserverForTest(
-    base::RepeatingCallback<void()> observer) {
-  screen_darken_observer_for_test_ = observer;
 }
 
 void AccessibilityManager::SetOpenSettingsSubpageObserverForTest(
@@ -2602,11 +2604,6 @@ void AccessibilityManager::SetHighlightsObserverForTest(
 void AccessibilityManager::SetSelectToSpeakStateObserverForTest(
     base::RepeatingCallback<void()> observer) {
   select_to_speak_state_observer_for_test_ = observer;
-}
-
-void AccessibilityManager::SetCaretBoundsObserverForTest(
-    base::RepeatingCallback<void(const gfx::Rect&)> observer) {
-  caret_bounds_observer_for_test_ = observer;
 }
 
 void AccessibilityManager::SetMagnifierBoundsObserverForTest(

@@ -528,11 +528,6 @@ AwBrowserContext::GetFileSystemAccessPermissionContext() {
   return &fsa_permission_context_;
 }
 
-content::ReduceAcceptLanguageControllerDelegate*
-AwBrowserContext::GetReduceAcceptLanguageControllerDelegate() {
-  return nullptr;
-}
-
 std::unique_ptr<download::InProgressDownloadManager>
 AwBrowserContext::RetrieveInProgressDownloadManager() {
   return std::make_unique<download::InProgressDownloadManager>(
@@ -937,6 +932,15 @@ AwBrowserContext::GetServiceWorkerIoThreadClientThreadSafe() {
   return nullptr;
 }
 
+bool AwBrowserContext::ShouldBlockServiceWorkerNetworkLoads() {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  if (!obj_) {
+    return false;
+  }
+  JNIEnv* env = base::android::AttachCurrentThread();
+  return Java_AwBrowserContext_shouldBlockServiceWorkerNetworkLoads(env, obj_);
+}
+
 // static
 base::FilePath AwBrowserContext::BuildStoragePath(
     const base::FilePath& relative_path) {
@@ -1074,6 +1078,13 @@ std::vector<std::string> AwBrowserContext::ConfigureIsolatedSites(
     net::SchemefulSite site(origin);
     bool is_in_canonical_form = site.Serialize() == site_str;
     if (!is_in_canonical_form) {
+      invalid_sites.push_back(site_str);
+      continue;
+    }
+    // A trailing dot is equivalent to the same site without it for the
+    // purposes of site isolation (see SiteInfo::GetShardForUrlInfo()), so only
+    // the form without the trailing dot is accepted.
+    if (gurl.host().ends_with('.')) {
       invalid_sites.push_back(site_str);
       continue;
     }

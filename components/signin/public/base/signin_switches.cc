@@ -39,12 +39,12 @@ const char kForceFreDefaultBrowserStep[] = "force-fre-default-browser-step";
 const char kForceFreFeatureShowcaseSteps[] = "force-fre-feature-showcase-steps";
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_ANDROID)
+// TODO(crbug.com/587328974): Migrate Android Identity surveys to
+// `hats::PermanentSurveyConfig` and remove `kHatsSurveyProbabilityName`.
 // Feature param to pass probability for identity surveys.
 constexpr char kHatsSurveyProbabilityName[] = "probability";
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
-        // BUILDFLAG(IS_ANDROID)
+#endif  // BUILDFLAG(IS_ANDROID)
 
 // Feature declarations, sorted by the name of the BASE_FEATURE in each block.
 // Please keep all FeatureParam and helper function definitions for a given
@@ -53,11 +53,6 @@ constexpr char kHatsSurveyProbabilityName[] = "probability";
 // clang-format off
 // keep-sorted start allow_yaml_lists=yes case=no group_prefixes=["#if", "#else", "#endif", "const", "};", "}", ");", "//", "bool", "base::", "BASE_FEATURE", "BASE_FEATURE_PARAM"] by_regex=["BASE_FEATURE\\(.*\\);"] skip_lines=2
 // clang-format on
-
-#if BUILDFLAG(IS_IOS)
-BASE_FEATURE(kAccountRetrievalWaitsForRestoration,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-#endif
 
 #if BUILDFLAG(IS_ANDROID)
 // When enabled, an ADDSESSION Mirror header without an email is handled for the
@@ -77,6 +72,10 @@ BASE_FEATURE(kAddSessionReauthPrimaryAccountFirst,
 
 BASE_FEATURE(kAiSubscriptionAvatarRingFollowup,
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+#if BUILDFLAG(IS_ANDROID)
+BASE_FEATURE(kAndroidAccountProfileMapper, base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_ANDROID)
 
 BASE_FEATURE(kAvoidAutoTriggerListAccountsOnStale,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -153,95 +152,30 @@ BASE_FEATURE_PARAM(double,
 #endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
-constexpr double kMediumSurveyProbability = 0.08;
-constexpr double kLowSurveyProbability = 0.008;
 BASE_FEATURE(kChromeIdentitySurveyAddressBubbleSignin,
              base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(double,
-                   kChromeIdentitySurveyAddressBubbleSigninProbability,
-                   &kChromeIdentitySurveyAddressBubbleSignin,
-                   kHatsSurveyProbabilityName,
-                   kMediumSurveyProbability);
 BASE_FEATURE(kChromeIdentitySurveyDiceWebSigninAccepted,
              base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(double,
-                   kChromeIdentitySurveyDiceWebSigninAcceptedProbability,
-                   &kChromeIdentitySurveyDiceWebSigninAccepted,
-                   kHatsSurveyProbabilityName,
-                   kMediumSurveyProbability);
 BASE_FEATURE(kChromeIdentitySurveyDiceWebSigninDeclined,
              base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(double,
-                   kChromeIdentitySurveyDiceWebSigninDeclinedProbability,
-                   &kChromeIdentitySurveyDiceWebSigninDeclined,
-                   kHatsSurveyProbabilityName,
-                   kMediumSurveyProbability);
 BASE_FEATURE(kChromeIdentitySurveyFirstRunSignin,
              base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(double,
-                   kChromeIdentitySurveyFirstRunSigninProbability,
-                   &kChromeIdentitySurveyFirstRunSignin,
-                   kHatsSurveyProbabilityName,
-                   kMediumSurveyProbability);
 BASE_FEATURE(kChromeIdentitySurveyPasswordBubbleSignin,
              base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(double,
-                   kChromeIdentitySurveyPasswordBubbleSigninProbability,
-                   &kChromeIdentitySurveyPasswordBubbleSignin,
-                   kHatsSurveyProbabilityName,
-                   kMediumSurveyProbability);
 BASE_FEATURE(kChromeIdentitySurveyProfileMenuDismissed,
              base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(double,
-                   kChromeIdentitySurveyProfileMenuDismissedProbability,
-                   &kChromeIdentitySurveyProfileMenuDismissed,
-                   kHatsSurveyProbabilityName,
-                   kLowSurveyProbability);
 BASE_FEATURE(kChromeIdentitySurveyProfileMenuSignin,
              base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(double,
-                   kChromeIdentitySurveyProfileMenuSigninProbability,
-                   &kChromeIdentitySurveyProfileMenuSignin,
-                   kHatsSurveyProbabilityName,
-                   kMediumSurveyProbability);
 BASE_FEATURE(kChromeIdentitySurveyProfilePickerAddProfileSignin,
              base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(
-    double,
-    kChromeIdentitySurveyProfilePickerAddProfileSigninProbability,
-    &kChromeIdentitySurveyProfilePickerAddProfileSignin,
-    kHatsSurveyProbabilityName,
-    kMediumSurveyProbability);
 BASE_FEATURE(kChromeIdentitySurveySigninInterceptProfileSeparation,
              base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(
-    double,
-    kChromeIdentitySurveySigninInterceptProfileSeparationProbability,
-    &kChromeIdentitySurveySigninInterceptProfileSeparation,
-    kHatsSurveyProbabilityName,
-    kMediumSurveyProbability);
 BASE_FEATURE(kChromeIdentitySurveySigninPromoBubbleDismissed,
              base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(double,
-                   kChromeIdentitySurveySigninPromoBubbleDismissedProbability,
-                   &kChromeIdentitySurveySigninPromoBubbleDismissed,
-                   kHatsSurveyProbabilityName,
-                   kMediumSurveyProbability);
 BASE_FEATURE(kChromeIdentitySurveySwitchProfileFromProfileMenu,
              base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(double,
-                   kChromeIdentitySurveySwitchProfileFromProfileMenuProbability,
-                   &kChromeIdentitySurveySwitchProfileFromProfileMenu,
-                   kHatsSurveyProbabilityName,
-                   kLowSurveyProbability);
 BASE_FEATURE(kChromeIdentitySurveySwitchProfileFromProfilePicker,
              base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(
-    double,
-    kChromeIdentitySurveySwitchProfileFromProfilePickerProbability,
-    &kChromeIdentitySurveySwitchProfileFromProfilePicker,
-    kHatsSurveyProbabilityName,
-    kMediumSurveyProbability);
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
@@ -281,6 +215,10 @@ BASE_FEATURE(kCrossDeviceSigninFromDesktopFollowup,
              base::FEATURE_DISABLED_BY_DEFAULT);
 const base::FeatureParam<bool> kCrossDeviceSigninFromDesktopWhatsNew{
     &kCrossDeviceSigninFromDesktopFollowup, "whats_new", true};
+const base::FeatureParam<bool> kCrossDeviceSigninFromDesktopBookmarkSave{
+    &kCrossDeviceSigninFromDesktopFollowup, "bookmark_save", true};
+const base::FeatureParam<bool> kCrossDeviceSigninFromDesktopPasswordSave{
+    &kCrossDeviceSigninFromDesktopFollowup, "password_save", true};
 
 BASE_FEATURE(kCrossDeviceSigninPromoEligibilityLogging,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -298,15 +236,19 @@ BASE_FEATURE(kDiceInterceptSanitizeGaiaUrl, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kDiceLinkedAccounts, base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
+#if BUILDFLAG(IS_ANDROID)
+BASE_FEATURE(kDisableAddAccountWhenRestricted,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_ANDROID)
+
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 BASE_FEATURE(kDisableFirstRunAnimationsForTesting,
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
-#if BUILDFLAG(IS_IOS)
-BASE_FEATURE(kDontIncludeSIDUnsecureCookiesInGaiaAuthFetcher,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-#endif
+#if BUILDFLAG(IS_ANDROID)
+BASE_FEATURE(kEnableAccountMenu, base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_ANDROID)
 
 // Enables fetching sync preview data from the server for accounts with refresh
 // tokens.
@@ -326,7 +268,7 @@ const base::FeatureParam<bool> kAccountPreviewDataPersistAccounts{
 // Controls optimizations for fetching account preview data. This flag has no
 // effect if `kEnableAccountPreviewData` is not enabled.
 BASE_FEATURE(kEnableAccountPreviewDataFetchOptimizations,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 // Controls whether only the reduced set of data types (required for heuristics
 // and string personalization) is requested and recorded for account preview
 // data.
@@ -357,7 +299,12 @@ BASE_FEATURE(kEnableAccountPreviewEntityPreviews,
 // signed-out users to sign in is enabled. This flag has no effect if
 // `kEnableAccountPreviewData` is not enabled.
 BASE_FEATURE(kEnableAccountPreviewPreferredAccount,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+#if BUILDFLAG(IS_ANDROID)
+             base::FEATURE_ENABLED_BY_DEFAULT
+#else
+             base::FEATURE_DISABLED_BY_DEFAULT
+#endif
+);
 BASE_FEATURE_PARAM(size_t,
                    kPasswordsQ1Threshold,
                    &kEnableAccountPreviewPreferredAccount,
@@ -472,13 +419,27 @@ BASE_FEATURE_PARAM(bool,
                    &kEnableAccountPreviewSwitchingAccount,
                    "SkipCooldown",
                    false);
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+constexpr base::FeatureParam<AccountPreviewSwitchingAccountDesktopArm>::Option
+    kAccountPreviewSwitchingAccountDesktopArmOptions[] = {
+        {AccountPreviewSwitchingAccountDesktopArm::kInProfileSwitch,
+         "in_profile_switch"},
+        {AccountPreviewSwitchingAccountDesktopArm::kNewProfile, "new_profile"},
+};
+BASE_FEATURE_ENUM_PARAM(
+    AccountPreviewSwitchingAccountDesktopArm,
+    kAccountPreviewSwitchingAccountDesktopArm,
+    &kEnableAccountPreviewSwitchingAccount,
+    AccountPreviewSwitchingAccountDesktopArm::kInProfileSwitch,
+    &kAccountPreviewSwitchingAccountDesktopArmOptions);
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 #if BUILDFLAG(IS_ANDROID)
 // This flag controls whether the CCT captures the account name of the 1p app
 // account when triggered in this context, and passes it to the native
 // AccountPreviewService
 BASE_FEATURE(kEnableAccountPreviewUseAppAccount,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE_PARAM(base::TimeDelta,
                    kAccountPreviewAppAccountExpirationDuration,
                    &kEnableAccountPreviewUseAppAccount,
@@ -552,11 +513,6 @@ bool IsChromeRefreshTokenBindingEnabled(const PrefService* profile_prefs) {
 // kEnableChromeRefreshTokenBinding to be enabled as a prerequisite.
 BASE_FEATURE(kEnableChromeRefreshTokenBindingUpgrade,
              base::FEATURE_DISABLED_BY_DEFAULT);
-BASE_FEATURE_PARAM(bool,
-                   kOamlCookieUpgradeEnabled,
-                   &kEnableChromeRefreshTokenBindingUpgrade,
-                   "oaml-cookie-upgrade-enabled",
-                   true);
 constexpr base::FeatureParam<RefreshTokenBindingUpgradeType>::Option
     kRefreshTokenBindingUpgradeTypeOptions[] = {
         {RefreshTokenBindingUpgradeType::kDarkLaunch, "dark-launch"},
@@ -654,9 +610,6 @@ BASE_FEATURE_PARAM(bool,
                    &kEnableOAuthMultiloginYoutubeCookiesBinding,
                    true);
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
-
-BASE_FEATURE(kEnablePreferencesAccountStorage,
-             base::FEATURE_ENABLED_BY_DEFAULT);
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 BASE_FEATURE(kEnableSearchAIModeSigninPromo, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -790,7 +743,17 @@ BASE_FEATURE_PARAM(int,
                    -1);
 #endif
 
-BASE_FEATURE(kGaiaAccountIdEnforcement, base::FEATURE_ENABLED_BY_DEFAULT);
+// TODO(crbug.com/594679878): Re-enable on iOS once the supervised user
+// regression is fixed.
+BASE_FEATURE(kGaiaAccountIdEnforcement,
+#if BUILDFLAG(IS_IOS)
+             base::FEATURE_DISABLED_BY_DEFAULT
+#else
+             base::FEATURE_ENABLED_BY_DEFAULT
+#endif
+);
+
+BASE_FEATURE(kGaiaAndAvatarCustomization, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kHandleMdmErrorsForDasherAccounts,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -834,7 +797,7 @@ BASE_FEATURE(kMigrateAccountManagerDelegate, base::FEATURE_DISABLED_BY_DEFAULT);
 
 #if BUILDFLAG(IS_IOS)
 BASE_FEATURE(kMigrateToSigninReauthCoordinator,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_IOS)
 
 BASE_FEATURE(kNonDefaultGaiaOriginCheck, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -869,10 +832,6 @@ BASE_FEATURE(kProfileCreationDeclineSigninCTAExperiment,
              base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
-#if BUILDFLAG(IS_ANDROID)
-BASE_FEATURE(kProfileDiscOnAllPages, base::FEATURE_ENABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_ANDROID)
-
 BASE_FEATURE(kProfilesReordering, base::FEATURE_DISABLED_BY_DEFAULT);
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
@@ -884,6 +843,14 @@ BASE_FEATURE(kReauthSkipIdentifierPageFollowup,
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 BASE_FEATURE(kRecordChromeLastSigninTime, base::FEATURE_ENABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+BASE_FEATURE(kReplaceManageProfileWithDialog,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+bool IsManageProfileDialogEnabled() {
+  return base::FeatureList::IsEnabled(kReplaceManageProfileWithDialog);
+}
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -902,7 +869,7 @@ BASE_FEATURE(kSecondaryGoogleAccountsSigninAllowedOnAndroid,
 #endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_ANDROID)
-BASE_FEATURE(kSigninButtonProfileMenu, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kSigninButtonProfileMenu, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kSigninButtonProfileMenuErrorCard,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -914,10 +881,6 @@ BASE_FEATURE(kSigninButtonProfileMenuRefinements,
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 BASE_FEATURE(kSigninInterceptGraphicUpdate, base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
-
-#if BUILDFLAG(IS_ANDROID)
-BASE_FEATURE(kSigninLevelUpButton, base::FEATURE_ENABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 BASE_FEATURE(kSignInPromoMaterialNextUI, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -946,24 +909,6 @@ bool IsSigninWindows10DepreciationState() {
   return false;
 #endif
 }
-
-#if BUILDFLAG(IS_ANDROID)
-BASE_FEATURE(kSignOutDeletesBrowsingData, base::FEATURE_ENABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_ANDROID)
-
-#if BUILDFLAG(IS_ANDROID)
-BASE_FEATURE(kSignOutOfChrome, base::FEATURE_ENABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_ANDROID)
-
-#if BUILDFLAG(IS_ANDROID)
-// Feature to bypass double-checking that signin callers have correctly gotten
-// the user to accept account management. This check is slow and not strictly
-// necessary, so disable it while we work on adding caching.
-// TODO(https://crbug.com/339457762): Restore the check when we implement
-// caching.
-BASE_FEATURE(kSkipCheckForAccountManagementOnSignin,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_ANDROID)
 
 BASE_FEATURE(kSkipListAccountsWithoutGaiaCookies,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -1001,11 +946,6 @@ BASE_FEATURE(kSupportSigninInterceptionInPopups,
 BASE_FEATURE(kSupportWebSigninAddSession, base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_ANDROID)
 
-#if BUILDFLAG(IS_ANDROID)
-// Enables an option in settings to open an Incognito window on Desktop Android.
-BASE_FEATURE(kSwitchToIncognitoInSettings, base::FEATURE_ENABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_ANDROID)
-
 BASE_FEATURE(kSyncEnableBookmarksInTransportMode,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -1013,10 +953,6 @@ BASE_FEATURE(kSyncEnableBookmarksInTransportMode,
 BASE_FEATURE(kUndoChromeOsUseConsentLevelSignin,
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_CHROMEOS)
-
-#if BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
-BASE_FEATURE(kUnifyWaitForCookies, base::FEATURE_DISABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
 
 #if BUILDFLAG(IS_IOS)
 BASE_FEATURE(kUseAccountInfoFetcherIos, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -1026,11 +962,6 @@ BASE_FEATURE(kUseAccountInfoFetcherIos, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kUserPolicyFetchRequiresAcceptance,
              base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_ANDROID)
-
-#if BUILDFLAG(IS_IOS)
-BASE_FEATURE(kVerifyRequestInitiatorForMirrorHeaders,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_IOS)
 
 // keep-sorted end
 

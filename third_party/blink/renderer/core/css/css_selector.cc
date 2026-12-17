@@ -32,6 +32,7 @@
 #include <new>
 
 #include "base/containers/span.h"
+#include "base/no_destructor.h"
 #include "base/strings/string_view_util.h"
 #include "style_rule.h"
 #include "third_party/blink/renderer/core/css/css_markup.h"
@@ -51,7 +52,6 @@
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/hash_map.h"
 #include "third_party/blink/renderer/platform/wtf/size_assertions.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 
 #if DCHECK_IS_ON()
@@ -146,23 +146,23 @@ CSSSelector::CSSSelector(MatchType match_type,
 // static
 const AtomicString& CSSSelector::NameForInlineSelectorListPseudo(
     PseudoType pseudo_type) {
-  DEFINE_STATIC_LOCAL(const AtomicString, is_atom,
-                      (AtomicString::FromLiteral<"is">()));
-  DEFINE_STATIC_LOCAL(const AtomicString, where_atom,
-                      (AtomicString::FromLiteral<"where">()));
-  DEFINE_STATIC_LOCAL(const AtomicString, not_atom,
-                      (AtomicString::FromLiteral<"not">()));
-  DEFINE_STATIC_LOCAL(const AtomicString, has_atom,
-                      (AtomicString::FromLiteral<"has">()));
+  static const base::NoDestructor<AtomicString> is_atom(
+      AtomicString::FromLiteral<"is">());
+  static const base::NoDestructor<AtomicString> where_atom(
+      AtomicString::FromLiteral<"where">());
+  static const base::NoDestructor<AtomicString> not_atom(
+      AtomicString::FromLiteral<"not">());
+  static const base::NoDestructor<AtomicString> has_atom(
+      AtomicString::FromLiteral<"has">());
   switch (pseudo_type) {
     case kPseudoIs:
-      return is_atom;
+      return *is_atom;
     case kPseudoWhere:
-      return where_atom;
+      return *where_atom;
     case kPseudoNot:
-      return not_atom;
+      return *not_atom;
     case kPseudoHas:
-      return has_atom;
+      return *has_atom;
     default:
       NOTREACHED();
   }
@@ -478,8 +478,6 @@ PseudoId CSSSelector::GetPseudoId(PseudoType type) {
       return kPseudoIdViewTransitionNew;
     case kPseudoOverscrollAreaParent:
       return kPseudoIdOverscrollAreaParent;
-    case kPseudoOverscrollBackdrop:
-      return kPseudoIdOverscrollBackdrop;
     case kPseudoSkeleton:
       return kPseudoIdSkeleton;
     case kPseudoAnimatedImage:
@@ -766,7 +764,6 @@ constexpr static NameToPseudoStruct kPseudoTypeWithoutArgumentsMap[] = {
     {"open", CSSSelector::kPseudoOpen},
     {"optional", CSSSelector::kPseudoOptional},
     {"out-of-range", CSSSelector::kPseudoOutOfRange},
-    {"overscroll-backdrop", CSSSelector::kPseudoOverscrollBackdrop},
     {"overscroll-closed", CSSSelector::kPseudoOverscrollClosed},
     {"overscroll-open", CSSSelector::kPseudoOverscrollOpen},
     {"past", CSSSelector::kPseudoPastCue},
@@ -940,12 +937,6 @@ CSSSelector::PseudoType CSSSelector::NameToPseudoType(
     return CSSSelector::kPseudoUnknown;
   }
 
-  if ((match->type == CSSSelector::kPseudoSearchText ||
-       match->type == CSSSelector::kPseudoCurrent) &&
-      !RuntimeEnabledFeatures::SearchTextHighlightPseudoEnabled()) {
-    return CSSSelector::kPseudoUnknown;
-  }
-
   if ((match->type == CSSSelector::kPseudoToolFormActive ||
        match->type == CSSSelector::kPseudoToolSubmitActive) &&
       document &&
@@ -961,15 +952,6 @@ CSSSelector::PseudoType CSSSelector::NameToPseudoType(
 
   if (match->type == CSSSelector::kPseudoHasSlotted &&
       !RuntimeEnabledFeatures::CSSPseudoHasSlottedEnabled()) {
-    return CSSSelector::kPseudoUnknown;
-  }
-
-  if ((match->type == CSSSelector::kPseudoOverscrollAreaParent ||
-       match->type == CSSSelector::kPseudoOverscrollBackdrop ||
-       match->type == CSSSelector::kPseudoOverscrollClosed ||
-       match->type == CSSSelector::kPseudoOverscrollOpen) &&
-      !RuntimeEnabledFeatures::OverscrollAreasEnabled(
-          document ? document->GetExecutionContext() : nullptr)) {
     return CSSSelector::kPseudoUnknown;
   }
 
@@ -1080,7 +1062,6 @@ void CSSSelector::UpdatePseudoType(AtomicString value,
     case kPseudoInterestButton:
     case kPseudoCheckMark:
     case kPseudoBackdrop:
-    case kPseudoOverscrollBackdrop:
     case kPseudoCue:
     case kPseudoMarker:
     case kPseudoPart:
@@ -1219,8 +1200,6 @@ void CSSSelector::UpdatePseudoType(AtomicString value,
     case kPseudoOpen:
     case kPseudoOptional:
     case kPseudoOutOfRange:
-    case kPseudoOverscrollClosed:
-    case kPseudoOverscrollOpen:
     case kPseudoParent:
     case kPseudoPastCue:
     case kPseudoPaused:
@@ -1264,6 +1243,15 @@ void CSSSelector::UpdatePseudoType(AtomicString value,
     case kPseudoToolFormActive:
     case kPseudoToolSubmitActive:
       if (Match() != kPseudoClass) {
+        bits_.set<PseudoTypeField>(kPseudoUnknown);
+      }
+      break;
+    case kPseudoOverscrollClosed:
+    case kPseudoOverscrollOpen:
+      if (Match() != kPseudoClass ||
+          (mode != kUASheetMode &&
+           !RuntimeEnabledFeatures::OverscrollAreasEnabled(
+               context.GetExecutionContext()))) {
         bits_.set<PseudoTypeField>(kPseudoUnknown);
       }
       break;
@@ -1886,7 +1874,6 @@ bool CSSSelector::IsTreeAbidingPseudoElement() const {
           GetPseudoType() == kPseudoPlaceholder ||
           GetPseudoType() == kPseudoFileSelectorButton ||
           GetPseudoType() == kPseudoBackdrop ||
-          GetPseudoType() == kPseudoOverscrollBackdrop ||
           GetPseudoType() == kPseudoViewTransition ||
           GetPseudoType() == kPseudoViewTransitionGroup ||
           GetPseudoType() == kPseudoViewTransitionGroupChildren ||
@@ -1941,7 +1928,6 @@ bool CSSSelector::IsAllowedAfterPart() const {
     case kPseudoSpellingError:
     case kPseudoGrammarError:
     case kPseudoBackdrop:
-    case kPseudoOverscrollBackdrop:
     case kPseudoCue:
     case kPseudoMarker:
     case kPseudoResizer:

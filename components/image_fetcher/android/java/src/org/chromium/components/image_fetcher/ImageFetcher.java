@@ -5,13 +5,17 @@
 package org.chromium.components.image_fetcher;
 
 import android.graphics.Bitmap;
+import android.graphics.ImageDecoder;
+import android.graphics.Rect;
 import android.media.ThumbnailUtils;
+import android.util.Size;
 
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.Callback;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.net.NetworkTrafficAnnotationTag;
 import org.chromium.url.GURL;
 
 /**
@@ -51,22 +55,29 @@ public abstract class ImageFetcher {
         /**
          * Creates image fetcher parameters. The image will not be resized.
          *
-         * @see {@link #Params(String, String, int, int, boolean, int, boolean)}.
+         * @see {@link #Params(String, String, NetworkTrafficAnnotationTag, int, int, boolean, int,
+         *     boolean)}.
          */
-        public static Params create(final GURL url, String clientName) {
-            return create(url.getSpec(), clientName);
+        public static Params create(
+                final GURL url, String clientName, NetworkTrafficAnnotationTag trafficAnnotation) {
+            return create(url.getSpec(), clientName, trafficAnnotation);
         }
 
         /**
          * Creates image fetcher parameters. The image will not be resized.
          *
-         * @see {@link #Params(String, String, int, int, boolean, int, boolean)}.
+         * @see {@link #Params(String, String, NetworkTrafficAnnotationTag, int, int, boolean, int,
+         *     boolean)}.
          */
         @Deprecated
-        public static Params create(final String url, String clientName) {
+        public static Params create(
+                final String url,
+                String clientName,
+                NetworkTrafficAnnotationTag trafficAnnotation) {
             return new Params(
                     url,
                     clientName,
+                    trafficAnnotation,
                     /* width= */ 0,
                     /* height= */ 0,
                     /* shouldResize= */ false,
@@ -78,23 +89,30 @@ public abstract class ImageFetcher {
          * Creates image fetcher parameters for an image loaded from a trusted source. The image
          * will not be resized.
          *
-         * @see {@link #Params(String, String, int, int, boolean, int, boolean)}.
+         * @see {@link #Params(String, String, NetworkTrafficAnnotationTag, int, int, boolean, int,
+         *     boolean)}.
          */
-        public static Params createFromTrustedSource(final GURL url, String clientName) {
-            return createFromTrustedSource(url.getSpec(), clientName);
+        public static Params createFromTrustedSource(
+                final GURL url, String clientName, NetworkTrafficAnnotationTag trafficAnnotation) {
+            return createFromTrustedSource(url.getSpec(), clientName, trafficAnnotation);
         }
 
         /**
          * Creates image fetcher parameters for an image loaded from a trusted source. The image
          * will not be resized.
          *
-         * @see {@link #Params(String, String, int, int, boolean, int, boolean)}.
+         * @see {@link #Params(String, String, NetworkTrafficAnnotationTag, int, int, boolean, int,
+         *     boolean)}.
          */
         @Deprecated
-        public static Params createFromTrustedSource(final String url, String clientName) {
+        public static Params createFromTrustedSource(
+                final String url,
+                String clientName,
+                NetworkTrafficAnnotationTag trafficAnnotation) {
             return new Params(
                     url,
                     clientName,
+                    trafficAnnotation,
                     /* width= */ 0,
                     /* height= */ 0,
                     /* shouldResize= */ false,
@@ -105,23 +123,55 @@ public abstract class ImageFetcher {
         /**
          * Creates image fetcher parameters with image size specified.
          *
-         * @see {@link #Params(String, String, int, int, boolean, int, boolean)}.
+         * @see {@link #Params(String, String, NetworkTrafficAnnotationTag, int, int, boolean, int,
+         *     boolean)}.
          */
-        public static Params create(final GURL url, String clientName, int width, int height) {
-            return create(url.getSpec(), clientName, width, height);
+        public static Params create(
+                final GURL url,
+                String clientName,
+                NetworkTrafficAnnotationTag trafficAnnotation,
+                int width,
+                int height) {
+            return create(url.getSpec(), clientName, trafficAnnotation, width, height);
+        }
+
+        /**
+         * Creates parameters using the legacy native traffic annotation.
+         *
+         * @deprecated Pass a traffic annotation describing the caller's request instead.
+         */
+        // Retained for the downstream data-sharing caller until it passes an annotation.
+        @Deprecated
+        public static Params create(final String url, String clientName, int width, int height) {
+            return new Params(
+                    url,
+                    clientName,
+                    /* trafficAnnotation= */ null,
+                    width,
+                    height,
+                    /* shouldResize= */ width > 0 && height > 0,
+                    INVALID_EXPIRATION_INTERVAL,
+                    /* isTrustedSource= */ false);
         }
 
         /**
          * Creates image fetcher parameters with image size specified.
          *
-         * @see {@link #Params(String, String, int, int, boolean, int, boolean)}.
+         * @see {@link #Params(String, String, NetworkTrafficAnnotationTag, int, int, boolean, int,
+         *     boolean)}.
          */
         @Deprecated
-        public static Params create(final String url, String clientName, int width, int height) {
+        public static Params create(
+                final String url,
+                String clientName,
+                NetworkTrafficAnnotationTag trafficAnnotation,
+                int width,
+                int height) {
             boolean shouldResize = (width > 0 && height > 0);
             return new Params(
                     url,
                     clientName,
+                    trafficAnnotation,
                     width,
                     height,
                     shouldResize,
@@ -132,13 +182,19 @@ public abstract class ImageFetcher {
         /**
          * Creates image fetcher parameters with image size specified.
          *
-         * @see {@link #Params(String, String, int, int, boolean, int, boolean)}.
+         * @see {@link #Params(String, String, NetworkTrafficAnnotationTag, int, int, boolean, int,
+         *     boolean)}.
          */
         public static Params createNoResizing(
-                final GURL url, String clientName, int width, int height) {
+                final GURL url,
+                String clientName,
+                NetworkTrafficAnnotationTag trafficAnnotation,
+                int width,
+                int height) {
             return new Params(
                     url.getSpec(),
                     clientName,
+                    trafficAnnotation,
                     width,
                     height,
                     /* shouldResize= */ false,
@@ -150,11 +206,13 @@ public abstract class ImageFetcher {
          * Only used in rare cases. Creates image fetcher parameters that keeps the cache file for a
          * certain period of time.
          *
-         * @see {@link #Params(String, String, int, int, boolean, int, boolean)}.
+         * @see {@link #Params(String, String, NetworkTrafficAnnotationTag, int, int, boolean, int,
+         *     boolean)}.
          */
         public static Params createWithExpirationInterval(
                 final GURL url,
                 String clientName,
+                NetworkTrafficAnnotationTag trafficAnnotation,
                 int width,
                 int height,
                 int expirationIntervalMinutes) {
@@ -164,6 +222,7 @@ public abstract class ImageFetcher {
             return new Params(
                     url.getSpec(),
                     clientName,
+                    trafficAnnotation,
                     width,
                     height,
                     shouldResize,
@@ -176,19 +235,22 @@ public abstract class ImageFetcher {
          *
          * @param url URL to fetch the image from.
          * @param clientName Name of the cached image fetcher client to report UMA metrics for.
+         * @param trafficAnnotation Describes the request, or null to use the legacy native
+         *     annotation.
          * @param width The bitmap's desired width (in pixels). For a multi-resolution image such as
-         *         an .ico, the desired width affects which .ico frame is selected.
+         *     an .ico, the desired width affects which .ico frame is selected.
          * @param height The bitmap's desired height (in pixels). For a multi-resolution image such
-         *         as an .ico, the desired height affects which .ico frame is selected.
+         *     as an .ico, the desired height affects which .ico frame is selected.
          * @param shouldResize Whether the downloaded bitmaps should be resized to `width` and
-         *         `height`.
+         *     `height`.
          * @param expirationIntervalMinutes Specified in rare cases. The length of time in minutes
-         *         to keep the cache file on disk. Any value <= 0 will be ignored.
+         *     to keep the cache file on disk. Any value <= 0 will be ignored.
          * @param isTrustedSource Whether the image is being loaded from a trusted source.
          */
         private Params(
                 String url,
                 String clientName,
+                @Nullable NetworkTrafficAnnotationTag trafficAnnotation,
                 int width,
                 int height,
                 boolean shouldResize,
@@ -199,11 +261,17 @@ public abstract class ImageFetcher {
 
             this.url = url;
             this.clientName = clientName;
+            this.trafficAnnotation = trafficAnnotation;
             this.width = width;
             this.height = height;
             this.shouldResize = shouldResize;
             this.expirationIntervalMinutes = expirationIntervalMinutes;
             this.isTrustedSource = isTrustedSource;
+        }
+
+        /** Returns -1 for the legacy native annotation; annotation hashes are nonnegative. */
+        int getTrafficAnnotationHash() {
+            return trafficAnnotation == null ? -1 : trafficAnnotation.getHashCode();
         }
 
         @Override
@@ -214,6 +282,7 @@ public abstract class ImageFetcher {
             ImageFetcher.Params otherParams = (ImageFetcher.Params) other;
             return url.equals(otherParams.url)
                     && clientName.equals(otherParams.clientName)
+                    && getTrafficAnnotationHash() == otherParams.getTrafficAnnotationHash()
                     && width == otherParams.width
                     && height == otherParams.height
                     && shouldResize == otherParams.shouldResize
@@ -225,6 +294,7 @@ public abstract class ImageFetcher {
         public int hashCode() {
             int result = (url != null) ? url.hashCode() : 0;
             result = 31 * result + ((clientName != null) ? clientName.hashCode() : 0);
+            result = 31 * result + getTrafficAnnotationHash();
             result = 31 * result + width;
             result = 31 * result + height;
             result = 2 * result + (shouldResize ? 1 : 0);
@@ -240,22 +310,22 @@ public abstract class ImageFetcher {
         public final String clientName;
 
         /**
-         * Has an effect if either:
-         * - `url` refers to a multi-resolution image such as .ico.
-         * OR
-         * - `shouldResize` == true.
+         * Describes the feature that requested the image; null for legacy callers. Not used for
+         * cache identity.
+         */
+        public final @Nullable NetworkTrafficAnnotationTag trafficAnnotation;
+
+        /**
+         * Has an effect if either: - `url` refers to a multi-resolution image such as .ico. OR -
+         * `shouldResize` == true.
          *
-         * If `url` refers to a multi-resolution image, `width` and `height` affect which frame of
-         * the multi-resolution image is returned in callback.
-         * Example:
-         * `url`: image.ico (contains 16x16 and 32x32 frames)
-         * `width`: 31
-         * `height`: 31
-         * `shouldResize`: false
-         * 32x32 frame from image.ico will be returned.
+         * <p>If `url` refers to a multi-resolution image, `width` and `height` affect which frame
+         * of the multi-resolution image is returned in callback. Example: `url`: image.ico
+         * (contains 16x16 and 32x32 frames) `width`: 31 `height`: 31 `shouldResize`: false 32x32
+         * frame from image.ico will be returned.
          *
-         * If `shouldResize` == true, the selected frame of the downloaded bitmap will be resized to
-         * `width` and `height`.
+         * <p>If `shouldResize` == true, the selected frame of the downloaded bitmap will be resized
+         * to `width` and `height`.
          */
         public final int width;
 
@@ -329,6 +399,50 @@ public abstract class ImageFetcher {
     }
 
     /**
+     * Configures {@code decoder} to decode as a software bitmap and, when valid target dimensions
+     * are provided and both source dimensions differ from the target, scale and center-crop to
+     * {@code targetWidth} x {@code targetHeight}.
+     *
+     * @param decoder The {@link ImageDecoder} to configure.
+     * @param info Metadata about the encoded image being decoded.
+     * @param targetWidth The desired width in pixels, or {@code <= 0} to skip resizing.
+     * @param targetHeight The desired height in pixels, or {@code <= 0} to skip resizing.
+     */
+    static void configureDecoderForResize(
+            ImageDecoder decoder, ImageDecoder.ImageInfo info, int targetWidth, int targetHeight) {
+        // Force software-backed bitmaps; hardware bitmaps fail on software Canvas draws and pixel
+        // reads.
+        decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+        // Skip resizing if either target dimension is non-positive, for parity with resizeImage.
+        if (targetWidth <= 0 || targetHeight <= 0) return;
+        Size size = info.getSize();
+        int width = size.getWidth();
+        int height = size.getHeight();
+        if (width <= 0 || height <= 0) return;
+        // Skip scaling and cropping when either source dimension already matches, for parity with
+        // resizeImage.
+        if (width == targetWidth || height == targetHeight) return;
+        double scale = Math.max((double) targetWidth / width, (double) targetHeight / height);
+        long scaledWidth = Math.max((long) targetWidth, Math.round(scale * width));
+        long scaledHeight = Math.max((long) targetHeight, Math.round(scale * height));
+        // Skip scaling if the uncropped target would overflow int or exceed Android's 2 GiB
+        // allocation cap (8 bytes/pixel conservatively covers ARGB_8888 and RGBA_F16).
+        if (scaledWidth > Integer.MAX_VALUE
+                || scaledHeight > Integer.MAX_VALUE
+                || scaledWidth > Integer.MAX_VALUE / 8L / scaledHeight) {
+            return;
+        }
+        int targetScaledWidth = (int) scaledWidth;
+        int targetScaledHeight = (int) scaledHeight;
+        decoder.setTargetSize(targetScaledWidth, targetScaledHeight);
+        if (targetScaledWidth != targetWidth || targetScaledHeight != targetHeight) {
+            int left = (targetScaledWidth - targetWidth) / 2;
+            int top = (targetScaledHeight - targetHeight) / 2;
+            decoder.setCrop(new Rect(left, top, left + targetWidth, top + targetHeight));
+        }
+    }
+
+    /**
      * Report an event metric.
      *
      * @param clientName Name of the cached image fetcher client to report UMA metrics for.
@@ -342,9 +456,9 @@ public abstract class ImageFetcher {
      * Fetch the gif for the given url.
      *
      * @param params The parameters to specify image fetching details. If using CachedImageFetcher
-     *         to fetch images and gifs, use separate {@link Params#clientName} for them.
+     *     to fetch images and gifs, use separate {@link Params#clientName} for them.
      * @param callback The function which will be called when the image is ready; will be called
-     *         with null result if fetching fails.
+     *     with null result if fetching fails.
      */
     public abstract void fetchGif(
             ImageFetcher.Params params, Callback<ImageDataFetchResult> callback);

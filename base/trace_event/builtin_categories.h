@@ -11,7 +11,6 @@
 #include "build/build_config.h"
 
 PERFETTO_DEFINE_TEST_CATEGORY_PREFIXES("cat",
-                                       "cast_perf_test",
                                        "foo",
                                        "test",
                                        "test_gpu",
@@ -202,6 +201,10 @@ PERFETTO_DEFINE_CATEGORIES_IN_NAMESPACE_WITH_ATTRS(
       "etc."),
     perfetto::Category("offline_pages"),
     perfetto::Category("omnibox"),
+    perfetto::Category("on_device_translation").SetDescription(
+        "Events of the Translator API: availability and translator creation "
+        "in the browser, and the TranslateKit library and model loads in the "
+        "on-device translation service."),
     perfetto::Category("oobe"),
     perfetto::Category("openscreen"),
 
@@ -234,6 +237,19 @@ PERFETTO_DEFINE_CATEGORIES_IN_NAMESPACE_WITH_ATTRS(
     perfetto::Category("print"),
     perfetto::Category("raf_investigation"),
     perfetto::Category("rail"),
+    perfetto::Category("remoting")
+        .SetDescription(
+            "Lifecycle, signaling, and control-plane events for Chrome Remote "
+            "Desktop."),
+    perfetto::Category("remoting.debug")
+        .SetTags("debug")
+        .SetDescription(
+            "Verbose per-strip and debug events for Chrome Remote Desktop."),
+    perfetto::Category("remoting.video")
+        .SetTags("video")
+        .SetDescription(
+            "Desktop frame capture, video encoding, video stream, and renderer "
+            "events for Chrome Remote Desktop."),
     perfetto::Category("renderer"),
     perfetto::Category("renderer_host"),
     perfetto::Category("renderer.scheduler"),
@@ -347,6 +363,9 @@ PERFETTO_DEFINE_CATEGORIES_IN_NAMESPACE_WITH_ATTRS(
         .SetTags("slow"),
     perfetto::Category(TRACE_DISABLED_BY_DEFAULT("devtools.screenshot"))
         .SetTags("slow"),
+    perfetto::Category(TRACE_DISABLED_BY_DEFAULT("devtools.video_screenshot"))
+        .SetDescription("AV1-encoded video screenshots captured by DevTools.")
+        .SetTags("slow"),
     perfetto::Category(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"))
         .SetTags("slow"),
     perfetto::Category(TRACE_DISABLED_BY_DEFAULT("devtools.timeline.frame"))
@@ -407,6 +426,9 @@ PERFETTO_DEFINE_CATEGORIES_IN_NAMESPACE_WITH_ATTRS(
     perfetto::Category(TRACE_DISABLED_BY_DEFAULT("network")).SetTags("slow"),
     perfetto::Category(TRACE_DISABLED_BY_DEFAULT("paint-worklet"))
         .SetTags("slow"),
+    perfetto::Category(TRACE_DISABLED_BY_DEFAULT("partition_alloc"))
+        .SetTags("slow")
+        .SetDescription("PartitionAlloc scheduler-loop quarantine events."),
     perfetto::Category(TRACE_DISABLED_BY_DEFAULT("power"))
         .SetTags("slow"),
     perfetto::Category(TRACE_DISABLED_BY_DEFAULT("system_metrics"))

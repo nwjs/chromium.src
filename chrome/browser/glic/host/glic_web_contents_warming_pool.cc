@@ -11,6 +11,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
+#include "chrome/browser/glic/glic_pref_names.h"
 #include "chrome/browser/glic/host/glic_no_webview_contents_manager.h"
 #include "chrome/browser/glic/host/glic_web_client_manager.h"
 #include "chrome/browser/glic/host/glic_web_contents_manager.h"
@@ -31,8 +32,10 @@ BASE_FEATURE(kGlicReloadWebContentsAfterExpiry,
 const base::FeatureParam<int> kGlicMaxReloadCount{
     &kGlicReloadWebContentsAfterExpiry, "max_reload_count", 4};
 
+// Default-enabled platforms: all (caps warming pool recovery under memory
+// pressure).
 BASE_FEATURE(kGlicLimitMemoryPressureRecovery,
-             FEATURE_ENABLED_BY_DEFAULT_ALL_PLATFORMS);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 const base::FeatureParam<int> kGlicMaxMemoryPressureRecoveries{
     &kGlicLimitMemoryPressureRecovery, "max_recoveries", 2};
@@ -70,9 +73,6 @@ class GlicWebContentsWarmingPool::Metrics {
 
   void OnReloadAfterExpiry(
       GlicWebContentsWarmingPool::ReloadAfterExpiryStatus status) {
-    // Resolved per call: this pool is built during GlicKeyedService
-    // construction, when GetGlicProviderSpec() still returns the Consumer
-    // fallback (b/574535435).
     metric_reporter_.RecordEnumeration("WarmingPool.ReloadAfterExpiry", status);
   }
 
@@ -93,6 +93,8 @@ class GlicWebContentsWarmingPool::Metrics {
     warmed_container_creation_time_ = base::TimeTicks::Now();
     miss_status_ = WarmingPoolStatus::kCold;
   }
+
+  void OnContainerTaken() { warmed_container_creation_time_.reset(); }
 
   void RecordWarmedContainerFate(WarmedContainerFate fate) {
     metric_reporter_.RecordEnumeration("WarmingPool.WarmedContainerFate", fate);
@@ -125,6 +127,7 @@ class GlicWebContentsWarmingPool::Metrics {
     switch (reason) {
       case ClearReason::kShutdown:
         fate = WarmedContainerFate::kDeletedOnChromeClosed;
+        warmed_container_creation_time_.reset();
         break;
       case ClearReason::kMemoryPressure:
         fate = WarmedContainerFate::kDeletedOnMemoryPressure;
@@ -169,8 +172,9 @@ class GlicWebContentsWarmingPool::Metrics {
   // Reason for a miss if warmed_container_ is not present when taken.
   WarmingPoolStatus miss_status_ = WarmingPoolStatus::kCold;
 
-  // Creation time of the warmed_container_. For misses, this is preserved
-  // from the most recently destroyed container until reported.
+  // Creation time of the pre-warmed container. For misses, this is preserved
+  // from the most recently destroyed unused container until reported. Cleared
+  // when a container is handed out or on shutdown.
   std::optional<base::TimeTicks> warmed_container_creation_time_;
 
   GlicMetricReporter metric_reporter_;
@@ -191,6 +195,12 @@ GlicWebContentsWarmingPool::GlicWebContentsWarmingPool(Profile* profile,
       metrics_(std::make_unique<Metrics>(profile)) {
   CHECK(enabling_);
   profile_observation_.Observe(profile_);
+  pref_change_registrar_.Init(profile_->GetPrefs());
+  pref_change_registrar_.Add(
+      prefs::kGlicGuestUrlQueryParams,
+      base::BindRepeating(
+          &GlicWebContentsWarmingPool::OnGuestUrlQueryParamsChanged,
+          base::Unretained(this)));
   if (base::FeatureList::IsEnabled(features::kGlicWebContentsWarming)) {
     expiry_delay_ = features::kGlicWebContentsWarmingPoolExpiryDelay.Get();
   }
@@ -212,6 +222,7 @@ GlicWebContentsWarmingPool::TakeContainer() {
   EnsurePreload(ContainerCreationReason::kUserTriggeredColdStart);
   std::unique_ptr<GlicWebContentsManager> result = std::move(warmed_container_);
   warmed_container_ = nullptr;
+  metrics_->OnContainerTaken();
   expiry_timer_.Stop();
   if (result) {
     result->SetErrorCallback({});
@@ -236,12 +247,22 @@ bool GlicWebContentsWarmingPool::MaybeStartWarming(GlicWarmingTrigger trigger) {
 
 void GlicWebContentsWarmingPool::Shutdown() {
   profile_observation_.Reset();
+  pref_change_registrar_.RemoveAll();
   should_warm_when_memory_allows_ = false;
   Clear(ClearReason::kShutdown);
 }
 
 void GlicWebContentsWarmingPool::OnProfileWillBeDestroyed(Profile* profile) {
   Shutdown();
+}
+
+void GlicWebContentsWarmingPool::OnGuestUrlQueryParamsChanged() {
+  if (!warmed_container_) {
+    return;
+  }
+  warmed_container_.reset();
+  expiry_timer_.Stop();
+  EnsurePreloadDelayed(ContainerCreationReason::kRefill);
 }
 
 std::unique_ptr<GlicWebContentsManager>
@@ -423,16 +444,8 @@ GlicWebContentsWarmingPool::GetWarmedWebContents() const {
   if (!warmed_container_) {
     return std::nullopt;
   }
-  if (GlicKeyedService::IsNoWebviewEnabled(profile_)) {
-    auto* no_webview_container =
-        static_cast<GlicNoWebviewContentsManager*>(warmed_container_.get());
-    return WarmedWebContents{
-        .webui_contents = no_webview_container->overlay_contents(),
-        .guest_contents = no_webview_container->guest_contents(),
-    };
-  }
   return WarmedWebContents{
-      .webui_contents = warmed_container_->active_web_contents(),
+      .webui_contents = warmed_container_->webui_contents(),
       .guest_contents = warmed_container_->guest_contents(),
   };
 }

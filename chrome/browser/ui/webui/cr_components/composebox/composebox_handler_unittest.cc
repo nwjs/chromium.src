@@ -16,6 +16,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_move_support.h"
+#include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "base/unguessable_token.h"
@@ -31,6 +32,7 @@
 #include "components/contextual_tasks/public/features.h"
 #include "components/contextual_tasks/public/prefs.h"
 #include "components/omnibox/browser/searchbox.mojom.h"
+#include "components/omnibox/common/composebox_features.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/sessions/core/session_id.h"
@@ -539,92 +541,47 @@ class DestructingTestWebContentsDelegate : public TestWebContentsDelegate {
   base::OnceClosure on_open_url_;
 };
 
+// Opening a URL in the current tab can destroy the WebUI that owns the handler
+// before `WebContents::OpenURL()` returns, e.g. when the tab's renderer has
+// crashed. `DestructingTestWebContentsDelegate` stands in for that in the tests
+// below by destroying the handler once the navigation reaches the delegate.
+// The handler posts the navigation, so it must have returned by then.
 TEST_F(ComposeboxHandlerTest, ProcessContextAndOpenUrl_DestructionSafe) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(omnibox::kOmniboxEverywhere);
+  feature_list.InitWithFeatures(
+      {omnibox::kOmniboxEverywhere, omnibox::kContextManagementInComposebox},
+      {});
 
-  class TestComposeboxHandler : public ComposeboxHandler {
-   public:
-    using ComposeboxHandler::ComposeboxHandler;
-
-    void ProcessContextAndOpenUrl(
-        GURL url,
-        const ui::mojom::WindowOpenDisposition disposition) override {
-      auto weak_this = weak_ptr_factory_.GetWeakPtr();
-      ContextualSearchboxHandler::ProcessContextAndOpenUrl(url, disposition);
-      if (!weak_this) {
-        return;
-      }
-      ResetInputStateModel();
-      ClearSessionHandle();
-      InitializeInputStateModel();
-      auto* contextual_session_handle = GetContextualSessionHandle();
-      if (contextual_session_handle) {
-        contextual_session_handle->NotifySessionStarted();
-      }
-    }
-
-   private:
-    base::WeakPtrFactory<TestComposeboxHandler> weak_ptr_factory_{this};
-  };
-
-  std::unique_ptr<TestComposeboxHandler> test_handler;
+  std::unique_ptr<ComposeboxHandler> test_handler;
   DestructingTestWebContentsDelegate destructing_delegate(
       base::BindLambdaForTesting([&]() { test_handler.reset(); }));
   web_contents()->SetDelegate(&destructing_delegate);
 
   mock_searchbox_page_.receiver_.reset();
 
-  test_handler = std::make_unique<TestComposeboxHandler>(
+  test_handler = std::make_unique<ComposeboxHandler>(
       mojo::PendingReceiver<composebox::mojom::PageHandler>(),
       mojo::PendingReceiver<searchbox::mojom::PageHandler>(),
       mock_searchbox_page_.BindAndGetRemote(), profile(), web_contents(),
       base::BindLambdaForTesting([&]() { return contextual_session_handle(); }),
       base::DoNothing());
 
-  // Calling ProcessContextAndOpenUrl will post a navigation task to the task
-  // runner. Running pending tasks will trigger
-  // WebContentsDelegate::OpenURLFromTab, which synchronously destroys the
-  // handler, and it should complete safely without any use-after-free crashes.
   test_handler->ProcessContextAndOpenUrl(
       GURL("https://google.com"),
       ui::mojom::WindowOpenDisposition::kCurrentTab);
+  // The navigation has not started, so the handler is still there.
+  EXPECT_TRUE(test_handler);
 
-  base::RunLoop().RunUntilIdle();
-
-  EXPECT_EQ(test_handler, nullptr);
+  EXPECT_TRUE(base::test::RunUntil([&]() { return !test_handler; }));
 }
 
 TEST_F(ComposeboxHandlerTest, SubmitQuery_DestructionSafe) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(omnibox::kOmniboxEverywhere);
+  feature_list.InitWithFeatures(
+      {omnibox::kOmniboxEverywhere, omnibox::kContextManagementInComposebox},
+      {});
 
-  class TestComposeboxHandler : public ComposeboxHandler {
-   public:
-    using ComposeboxHandler::ComposeboxHandler;
-
-    void ProcessContextAndOpenUrl(
-        GURL url,
-        const ui::mojom::WindowOpenDisposition disposition) override {
-      auto weak_this = weak_ptr_factory_.GetWeakPtr();
-      ContextualSearchboxHandler::ProcessContextAndOpenUrl(url, disposition);
-      if (!weak_this) {
-        return;
-      }
-      ResetInputStateModel();
-      ClearSessionHandle();
-      InitializeInputStateModel();
-      auto* contextual_session_handle = GetContextualSessionHandle();
-      if (contextual_session_handle) {
-        contextual_session_handle->NotifySessionStarted();
-      }
-    }
-
-   private:
-    base::WeakPtrFactory<TestComposeboxHandler> weak_ptr_factory_{this};
-  };
-
-  std::unique_ptr<TestComposeboxHandler> test_handler;
+  std::unique_ptr<ComposeboxHandler> test_handler;
   DestructingTestWebContentsDelegate destructing_delegate(
       base::BindLambdaForTesting([&]() {
         base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -635,7 +592,7 @@ TEST_F(ComposeboxHandlerTest, SubmitQuery_DestructionSafe) {
 
   mock_searchbox_page_.receiver_.reset();
 
-  test_handler = std::make_unique<TestComposeboxHandler>(
+  test_handler = std::make_unique<ComposeboxHandler>(
       mojo::PendingReceiver<composebox::mojom::PageHandler>(),
       mojo::PendingReceiver<searchbox::mojom::PageHandler>(),
       mock_searchbox_page_.BindAndGetRemote(), profile(), web_contents(),
@@ -653,6 +610,41 @@ TEST_F(ComposeboxHandlerTest, SubmitQuery_DestructionSafe) {
   base::RunLoop().RunUntilIdle();
 
   EXPECT_EQ(test_handler, nullptr);
+}
+
+TEST_F(ComposeboxHandlerTest, SubmitQuery_SynchronousDestructionSafe) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {omnibox::kOmniboxEverywhere, omnibox::kContextManagementInComposebox},
+      {});
+
+  std::unique_ptr<ComposeboxHandler> test_handler;
+  DestructingTestWebContentsDelegate destructing_delegate(
+      base::BindLambdaForTesting([&]() { test_handler.reset(); }));
+  web_contents()->SetDelegate(&destructing_delegate);
+
+  mock_searchbox_page_.receiver_.reset();
+
+  test_handler = std::make_unique<ComposeboxHandler>(
+      mojo::PendingReceiver<composebox::mojom::PageHandler>(),
+      mojo::PendingReceiver<searchbox::mojom::PageHandler>(),
+      mock_searchbox_page_.BindAndGetRemote(), profile(), web_contents(),
+      base::BindLambdaForTesting([&]() { return contextual_session_handle(); }),
+      base::DoNothing());
+
+  // SubmitQuery triggers ContextualizeQueryAndOpenUrl -> ComputeAndOpenQueryUrl
+  // -> CreateSearchUrl -> ProcessContextAndOpenUrl -> OpenUrl before it
+  // returns. OpenUrl posts the navigation, so the handler is only destroyed
+  // inside OpenURLFromTab once all of them have returned.
+  EXPECT_CALL(query_controller(), CreateSearchUrl)
+      .WillOnce(testing::Invoke(&query_controller(),
+                                &MockQueryController::FakeCreateSearchUrl));
+  test_handler->SubmitQuery("test query", 1, false, false, false, false, false);
+  testing::Mock::VerifyAndClearExpectations(&query_controller());
+  // The navigation has not started, so the handler is still there.
+  EXPECT_TRUE(test_handler);
+
+  EXPECT_TRUE(base::test::RunUntil([&]() { return !test_handler; }));
 }
 
 TEST_F(ComposeboxHandlerTest, SubmitQuery_NullInputStateModel) {

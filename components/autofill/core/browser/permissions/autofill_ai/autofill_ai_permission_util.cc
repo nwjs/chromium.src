@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "base/check.h"
+#include "base/check_deref.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/feature.h"
 #include "base/feature_list.h"
@@ -27,6 +28,8 @@
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_type_names.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
+#include "components/autofill/core/browser/geo/country_data.h"
+#include "components/autofill/core/browser/integrators/autofill_ai/metrics/autofill_ai_metrics.h"
 #include "components/autofill/core/common/autofill_debug_features.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_prefs.h"
@@ -39,6 +42,8 @@
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/base/gaia_id_hash.h"
+#include "components/signin/public/identity_manager/account_capabilities.h"
+#include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/tribool.h"
 #include "components/sync/base/account_pref_utils.h"
@@ -86,7 +91,8 @@ void MaybeOutputReason(std::string* out, std::string_view message) {
     const GeoIpCountryCode& country_code) {
   // List of countries where Wallet is supported.
   constexpr static auto kWalletSupportedCountries =
-      base::MakeFixedFlatSet<std::string_view>(
+      base::MakeFixedFlatSet<FixedCountryCode>(
+          base::sorted_unique,
           {"AD", "AE", "AF", "AG", "AI", "AL", "AM", "AO", "AQ", "AR", "AS",
            "AT", "AU", "AW", "AX", "AZ", "BA", "BB", "BD", "BE", "BF", "BG",
            "BH", "BI", "BJ", "BL", "BM", "BN", "BO", "BQ", "BR", "BS", "BT",
@@ -272,7 +278,12 @@ void MaybeOutputReason(std::string* out, std::string_view message) {
     case AutofillAiAction::kAmbientAutofill:
     case AutofillAiAction::kShowAmbientAutofillInSettings:
     case AutofillAiAction::kTypeSupportsAmbientAutofillData:
-      return is_enabled(features::kAutofillAmbientAutofill);
+      if (!is_enabled(features::kAutofillAmbientAutofill)) {
+        MaybeOutputReason(debug_message,
+                          "AutofillAmbientAutofill is not enabled.");
+        return false;
+      }
+      return true;
   }
   NOTREACHED();
 }
@@ -370,20 +381,49 @@ void MaybeOutputReason(std::string* out, std::string_view message) {
     case AutofillAiAction::kShowAmbientAutofillInSettings:
       return is_allowed_by_opt_in_or_default;
     case AutofillAiAction::kAmbientAutofill:
-      return personal_context_pref_enabled && is_allowed_by_opt_in_or_default;
+      if (!personal_context_pref_enabled) {
+        MaybeOutputReason(
+            debug_message,
+            "Personal Context toggle in Autofill settings is disabled.");
+        return false;
+      }
+      if (!is_allowed_by_opt_in_or_default) {
+        MaybeOutputReason(
+            debug_message,
+            "User has not opted in or enterprise policy disallows action.");
+        return false;
+      }
+      return true;
     case AutofillAiAction::kTypeSupportsAmbientAutofillData: {
       if (!entity_type) {
+        MaybeOutputReason(debug_message, "Entity type is not specified.");
         return false;
       }
       if (!GetAutofillAmbientAutofillSupportedEntityTypes().contains(
               *entity_type)) {
+        MaybeOutputReason(
+            debug_message,
+            "Entity type is not supported by Ambient Autofill feature param.");
         return false;
       }
       if (!personal_context_pref_enabled) {
+        MaybeOutputReason(
+            debug_message,
+            "Personal Context toggle in Autofill settings is disabled.");
         return false;
       }
-      return EntityTypeIsEnabledInSettings(*prefs, *entity_type) &&
-             is_allowed_by_opt_in_or_default;
+      if (!EntityTypeIsEnabledInSettings(*prefs, *entity_type)) {
+        MaybeOutputReason(debug_message,
+                          "Entity type category is disabled in settings.");
+        return false;
+      }
+      if (!is_allowed_by_opt_in_or_default) {
+        MaybeOutputReason(
+            debug_message,
+            "User has not opted in or enterprise policy disallows action.");
+        return false;
+      }
+      return true;
     }
     case AutofillAiAction::kImportToWallet:
       if (!EntityTypeIsEnabledInSettings(*prefs, *entity_type)) {
@@ -413,6 +453,73 @@ void MaybeOutputReason(std::string* out, std::string_view message) {
   NOTREACHED();
 }
 
+// Checks whether the signed-in primary account's `AccountCapabilities` allow
+// importing `entity_type` (for both `kImport` and `kImportToWallet`).
+[[nodiscard]] bool SatisfiesImportAccountCapabilities(
+    const IdentityManager& identity_manager,
+    AutofillAiAction action,
+    EntityType entity_type,
+    std::string* debug_message) {
+  CHECK(action == AutofillAiAction::kImport ||
+        action == AutofillAiAction::kImportToWallet);
+  if (GetWalletPassType(entity_type,
+                        EntityInstance::RecordType::kServerWallet) !=
+      EntityInstance::WalletPassType::kPrivate) {
+    // For non-private passes, there are no additional account requirements.
+    return true;
+  }
+
+  const AccountInfo account_info = identity_manager.FindExtendedAccountInfo(
+      identity_manager.GetPrimaryAccountInfo(signin::ConsentLevel::kSignin));
+  const AccountCapabilities& capabilities =
+      account_info.GetAccountCapabilities();
+  const signin::Tribool buttons_capability =
+      capabilities
+          .must_show_equally_weighted_buttons_for_private_passes_in_autofill();
+
+  if (action == AutofillAiAction::kImport) {
+    // Log only for `kImport` which is checked once per observed entity on form
+    // submission for both local and Wallet saves.
+    LogPrivatePassEquallyWeightedButtonsCapabilityUnknown(
+        buttons_capability == signin::Tribool::kUnknown);
+  }
+
+  if (base::FeatureList::IsEnabled(
+          features::kAutofillRegionalizedPrivatePassesUxRefine) &&
+      buttons_capability == signin::Tribool::kUnknown) {
+    MaybeOutputReason(
+        debug_message,
+        "Account capability for private pass prompt buttons is unknown.");
+    return false;
+  }
+
+  if (action != AutofillAiAction::kImportToWallet) {
+    // All non-Wallet requirements are handled before here.
+    return true;
+  }
+
+  if (base::FeatureList::IsEnabled(
+          features::kAutofillAiWalletPrivatePassesCapability)) {
+    if (capabilities.supports_wallet_private_passes_in_autofill() !=
+        signin::Tribool::kTrue) {
+      MaybeOutputReason(debug_message,
+                        "Account doesn't support private passes in Autofill.");
+      return false;
+    }
+  } else if (capabilities.can_use_model_execution_features() !=
+             signin::Tribool::kTrue) {
+    // For private passes, underaged users are not allowed to save. When
+    // `kAutofillAiWalletPrivatePassesCapability` is enabled, the
+    // `supports_wallet_private_passes_in_autofill()` capability covers this
+    // requirement. If the feature is disabled, this branch hackily implements
+    // the requirement by relying on another capability.
+    MaybeOutputReason(debug_message, "User is underaged.");
+    return false;
+  }
+
+  return true;
+}
+
 // Checks whether all requirements for `IdentityManager` state are
 // met.
 [[nodiscard]] bool SatisfiesAccountRequirements(
@@ -439,67 +546,12 @@ void MaybeOutputReason(std::string* out, std::string_view message) {
                       "User's sign-in is in a persistent error state.");
     return false;
   }
-  switch (action) {
-    case AutofillAiAction::kImportToWallet: {
-      CHECK(entity_type) << "An entity type is required to check if an entity "
-                            "can be upstreamed";
-      if (GetWalletPassType(*entity_type,
-                            EntityInstance::RecordType::kServerWallet) !=
-          EntityInstance::WalletPassType::kPrivate) {
-        // For non-private passes, there are no additional account requirements.
-        break;
-      }
 
-      AccountInfo account_info = identity_manager->FindExtendedAccountInfo(
-          identity_manager->GetPrimaryAccountInfo(
-              signin::ConsentLevel::kSignin));
-      const AccountCapabilities& capabilities =
-          account_info.GetAccountCapabilities();
-      if (base::FeatureList::IsEnabled(
-              features::kAutofillAiWalletPrivatePassesCapability)) {
-        if (capabilities.supports_wallet_private_passes_in_autofill() !=
-            signin::Tribool::kTrue) {
-          MaybeOutputReason(
-              debug_message,
-              "Account doesn't support private passes in Autofill.");
-          return false;
-        }
-      } else {
-        // For private passes, underaged users are not allowed to save. When
-        // AutofillAiWalletPrivatePassesCapability is enabled, the
-        // supports_wallet_private_passes_in_autofill() capability covers this
-        // requirement. Before, it was hackily implemented by relying on another
-        // capability.
-        if (capabilities.can_use_model_execution_features() !=
-            signin::Tribool::kTrue) {
-          MaybeOutputReason(debug_message, "User is underaged.");
-          return false;
-        }
-      }
-      break;
-    }
-    case AutofillAiAction::kOptIn: {
-      if (!GetAccountGaiaIdHash(identity_manager).has_value()) {
-        return false;
-      }
-      break;
-    }
-    case AutofillAiAction::kAddLocalEntityInstanceInSettings:
-    case AutofillAiAction::kAmbientAutofill:
-    case AutofillAiAction::kCrowdsourcingVote:
-    case AutofillAiAction::kEditAndDeleteEntityInstanceInSettings:
-    case AutofillAiAction::kFilling:
-    case AutofillAiAction::kImport:
-    case AutofillAiAction::kListEntityInstancesInSettings:
-    case AutofillAiAction::kLogToMqls:
-    case AutofillAiAction::kEnableOrDisable:
-    case AutofillAiAction::kServerClassificationModel:
-    case AutofillAiAction::kShowAmbientAutofillInSettings:
-    case AutofillAiAction::kTypeSupportsAmbientAutofillData:
-    case AutofillAiAction::kUseCachedServerClassificationModelResults:
-    case AutofillAiAction::kWalletDataSharingPromotion:
-      break;
+  if (action == AutofillAiAction::kOptIn &&
+      !GetAccountGaiaIdHash(identity_manager).has_value()) {
+    return false;
   }
+
   return true;
 }
 
@@ -588,6 +640,9 @@ void MaybeOutputReason(std::string* out, std::string_view message) {
     case AutofillAiAction::kAmbientAutofill:
     case AutofillAiAction::kTypeSupportsAmbientAutofillData: {
       if (!IsPersonalContextEligible(personal_context_eligibility_state)) {
+        MaybeOutputReason(
+            debug_message,
+            "PersonalContextEligibilityService state is not eligible.");
         return false;
       }
       break;
@@ -619,6 +674,8 @@ void MaybeOutputReason(std::string* out, std::string_view message) {
               EntityInstance::PersonalContextSpiiType::kSpii &&
           !base::FeatureList::IsEnabled(
               features::debug::kAutofillAiDisableReauthRequirement)) {
+        MaybeOutputReason(debug_message,
+                          "Reauth is not available for SPII entity type.");
         return false;
       }
       break;
@@ -724,10 +781,24 @@ bool MayPerformAutofillAiAction(
   }
 
   // If the re-auth availability is unknown, error on the side of caution.
-  return SatisfiesMiscellaneousRequirements(
-      is_off_the_record, edm->GetReauthAvailability().value_or(false),
-      has_entity_data_saved, country_code, personal_context_eligibility_state,
-      action, entity_type, debug_message);
+  if (!SatisfiesMiscellaneousRequirements(
+          is_off_the_record, edm->GetReauthAvailability().value_or(false),
+          has_entity_data_saved, country_code,
+          personal_context_eligibility_state, action, entity_type,
+          debug_message)) {
+    return false;
+  }
+
+  // Check requirements that may log metrics last.
+  if (action == AutofillAiAction::kImport ||
+      action == AutofillAiAction::kImportToWallet) {
+    CHECK(entity_type)
+        << "An entity type is required to check if an entity can be imported";
+    return SatisfiesImportAccountCapabilities(
+        CHECK_DEREF(identity_manager), action, *entity_type, debug_message);
+  }
+
+  return true;
 }
 
 bool GetAutofillAiOptInStatus(const AutofillClient& client) {
@@ -919,6 +990,32 @@ DenseSet<EntityType> GetAutofillAmbientAutofillSupportedEntityTypes() {
     supported_types.insert(EntityType(EntityTypeName::kDriversLicense));
   }
   return supported_types;
+}
+
+bool MustShowEquallyWeightedButtons(
+    const signin::IdentityManager* identity_manager,
+    EntityType entity_type) {
+  return GetWalletPassType(entity_type,
+                           EntityInstance::RecordType::kServerWallet) ==
+             EntityInstance::WalletPassType::kPrivate &&
+         MustShowEquallyWeightedButtonsForPrivatePasses(identity_manager);
+}
+
+bool MustShowEquallyWeightedButtonsForPrivatePasses(
+    const signin::IdentityManager* identity_manager) {
+  if (!base::FeatureList::IsEnabled(
+          features::kAutofillRegionalizedPrivatePassesUxRefine)) {
+    return false;
+  }
+  if (!identity_manager) {
+    return false;
+  }
+  const AccountInfo account_info = identity_manager->FindExtendedAccountInfo(
+      identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin));
+  const signin::Tribool must_show_equally_weighted_buttons =
+      account_info.GetAccountCapabilities()
+          .must_show_equally_weighted_buttons_for_private_passes_in_autofill();
+  return must_show_equally_weighted_buttons != signin::Tribool::kFalse;
 }
 
 }  // namespace autofill

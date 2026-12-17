@@ -5,6 +5,9 @@
 #ifndef CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_BACKGROUND_TAB_LOADING_POLICY_H_
 #define CHROME_BROWSER_PERFORMANCE_MANAGER_POLICIES_BACKGROUND_TAB_LOADING_POLICY_H_
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <vector>
@@ -13,6 +16,9 @@
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory_coordinator/memory_consumer.h"
+#include "base/memory_coordinator/memory_limit.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "components/performance_manager/public/graph/graph.h"
 #include "components/performance_manager/public/graph/graph_registered.h"
 #include "components/performance_manager/public/graph/node_data_describer.h"
@@ -56,6 +62,7 @@ class BackgroundTabLoadingPolicy
   void OnTakenFromGraph(Graph* graph) override;
 
   // PageNodeObserver implementation:
+  void OnIsVisibleChanged(const PageNode* page_node) override;
   void OnLoadingStateChanged(const PageNode* page_node,
                              PageNode::LoadingState previous_state) override;
   void OnBeforePageNodeRemoved(const PageNode* page_node) override;
@@ -84,6 +91,9 @@ class BackgroundTabLoadingPolicy
       std::vector<PageNodeData> page_node_and_permission_vector);
 
   void SetMockLoaderForTesting(std::unique_ptr<mechanism::PageLoader> loader);
+  // Overrides the maximum number of restored tabs to load for tests, clamping
+  // the minimum tab-load count to `max_tabs_to_load` (up to the default
+  // minimum).
   void SetMaxLoadedTabCountForTesting(size_t max_tabs_to_load);
   void SetMaxSimultaneousLoadsForTesting(size_t loading_slots);
   void SetFreeMemoryForTesting(size_t free_memory_mb);
@@ -92,6 +102,53 @@ class BackgroundTabLoadingPolicy
  private:
   friend class ::performance_manager::BackgroundTabLoadingBrowserTest;
   friend class BackgroundTabLoadingPolicyTest;
+
+  // Decision returned by `ShouldLoad()`.
+  enum class LoadDecision {
+    kLoad,
+    kSkipForMaxTabs,
+    kSkipForFreeMemory,
+    kSkipForTabAge,
+  };
+
+  // Mutually exclusive outcomes for tabs passed to
+  // `ScheduleLoadForRestoredTabs()`.
+  // LINT.IfChange(TabLoadOutcome)
+  enum class TabLoadOutcome {
+    kLoadedByPolicy,
+    kAlreadyLoading,
+    kLoadedExternally,
+    kClosedBeforeLoading,
+    kSkippedForMaxTabs,
+    kSkippedForFreeMemory,
+    kSkippedForTabAge,
+    kStoppedForMemoryPressure,
+    kMaxValue = kStoppedForMemoryPressure,
+  };
+  // LINT.ThenChange(//chrome/browser/performance_manager/policies/background_tab_loading_policy.cc:TabLoadOutcomeHistogramNames)
+
+  // Tab counts for the active restore wave.
+  //
+  // Invariant while a wave is active (prior to `OnTakenFromGraph()`):
+  //   `num_tabs_scheduled ==
+  //       sum(num_tabs_per_outcome) + page_nodes_to_load_.size()`
+  // Every non-null PageNode passed to `ScheduleLoadForRestoredTabs()`
+  // increments `num_tabs_scheduled` and either immediately records
+  // `kAlreadyLoading` or enters `page_nodes_to_load_` (recording one outcome
+  // when removed). When `RecordRestoreTabCountMetrics()` runs, all queued tabs
+  // have recorded an outcome, so `num_tabs_scheduled ==
+  // sum(num_tabs_per_outcome)`.
+  struct RestoreTabCounts {
+    // Number of tabs passed to `ScheduleLoadForRestoredTabs()` in the wave.
+    // Recorded to `SessionRestore.BackgroundTabLoading.TabCount` and checked
+    // against the sum of `num_tabs_per_outcome` to verify that every scheduled
+    // tab recorded exactly one outcome.
+    size_t num_tabs_scheduled = 0;
+
+    // Number of tabs per `TabLoadOutcome` in the wave.
+    std::array<size_t, static_cast<size_t>(TabLoadOutcome::kMaxValue) + 1>
+        num_tabs_per_outcome{};
+  };
 
   // Holds data about a PageNode waiting to be loaded by this policy.
   struct PageNodeToLoadData {
@@ -134,15 +191,21 @@ class BackgroundTabLoadingPolicy
   // testing.
   virtual SiteDataReader* GetSiteDataReader(const PageNode* page_node) const;
 
-  // Determines whether or not the given PageNode should be loaded. If this
-  // returns false, then the policy no longer attempts to load |page_node| and
-  // removes it from the policy's internal state. This is called immediately
-  // prior to trying to load the PageNode.
-  bool ShouldLoad(const PageNodeToLoadData& page_node_data);
+  // Determines whether `page_node_data` should be loaded or why it should be
+  // skipped. Called immediately prior to trying to load the PageNode.
+  LoadDecision ShouldLoad(const PageNodeToLoadData& page_node_data) const;
 
   // This will initialize |page_node_to_load_data->used_in_bg| to the proper
   // value, score the tab and call DispatchNotifyAllTabsScoredIfNeeded().
   void OnUsedInBackgroundAvailable(base::WeakPtr<PageNode> page_node);
+
+  // Returns true if a finite non-negative `max_time_since_last_use_to_load_`
+  // constraint is configured.
+  bool HasMaxTimeSinceLastUseLimit() const;
+
+  // Returns true if the current `memory_limit()` requires stopping queued
+  // background tab loads.
+  bool ShouldStopForMemoryLimit() const;
 
   // Stops loading tabs by clearing |page_nodes_to_load_|.
   void StopLoadingTabs();
@@ -168,9 +231,11 @@ class BackgroundTabLoadingPolicy
   // Helper to load a single PageNode.
   void InitiateSinglePageLoad(const PageNode* page_node);
 
-  // Removes the PageNode from all the sets of PageNodes that the policy is
-  // tracking.
-  void RemovePageNode(const PageNode* page_node);
+  // Removes `page_node` from all sets of PageNodes tracked by the policy. If
+  // `page_node` was still queued in `page_nodes_to_load_`, records
+  // `outcome_if_queued`.
+  void RemovePageNode(const PageNode* page_node,
+                      TabLoadOutcome outcome_if_queued);
 
   // Initiates the load of enough tabs to fill all loading slots. No-ops if all
   // loading slots are occupied.
@@ -180,6 +245,20 @@ class BackgroundTabLoadingPolicy
   // avoid exceeding the number of loading slots.
   size_t GetMaxNewTabLoads() const;
 
+  // Returns true if any page in `page_nodes_loading_` is currently visible.
+  bool HasLoadingVisiblePage() const;
+
+  // Starts `visible_page_load_timeout_timer_` when background tab loads are
+  // deferred by a loading visible page, or stops the timer and resets
+  // `has_visible_page_load_timed_out_` once the deferral window ends (when no
+  // restored tabs remain in `page_nodes_to_load_` or no visible page is
+  // loading).
+  void UpdateVisiblePageLoadDeferralTimeout();
+
+  // Invoked when `visible_page_load_timeout_timer_` expires so a slow or hung
+  // visible page load cannot block background tab restoration indefinitely.
+  void OnVisiblePageLoadTimedOut();
+
   // Loads the next tab. This should only be called if there is a next tab to
   // load. This will always start loading a next tab even if the number of
   // simultaneously loading tabs is exceeded.
@@ -188,9 +267,17 @@ class BackgroundTabLoadingPolicy
   // Compute the amount of free memory on the system.
   size_t GetFreePhysicalMemoryMib() const;
 
-  // If `page_node` is in the set of page nodes to load, removes it and returns
-  // true.
-  bool ErasePageNodeToLoadData(const PageNode* page_node);
+  // If `page_node` is in `page_nodes_to_load_`, removes it, records `outcome`,
+  // and returns true.
+  bool ErasePageNodeToLoadData(const PageNode* page_node,
+                               TabLoadOutcome outcome);
+
+  // Increments the count for `outcome` in `restore_tab_counts_` by `count`.
+  void RecordTabOutcomes(TabLoadOutcome outcome, size_t count);
+
+  // Emits `SessionRestore.BackgroundTabLoading.TabCount*` histograms for
+  // `restore_tab_counts_` and resets `restore_tab_counts_`.
+  void RecordRestoreTabCountMetrics();
 
   // Returns the `PageNodeToLoadData` for `page_node` if it exists, nullptr
   // otherwise.
@@ -226,8 +313,7 @@ class BackgroundTabLoadingPolicy
   // The set of PageNodes that BackgroundTabLoadingPolicy has initiated loading,
   // and for which we are waiting for the loading to actually start. This signal
   // will be received from |OnIsLoadingChanged|.
-  std::vector<raw_ptr<const PageNode, VectorExperimental>>
-      page_nodes_load_initiated_;
+  std::vector<raw_ptr<const PageNode>> page_nodes_load_initiated_;
 
   // PageNodes that are currently loading, mapped to a boolean indicating
   // whether this policy was responsible for scheduling the load.
@@ -236,6 +322,9 @@ class BackgroundTabLoadingPolicy
   // The number of simultaneous tab loads that are permitted by policy. This
   // is computed based on the number of cores on the machine.
   size_t max_simultaneous_tab_loads_;
+
+  // Counts of scheduled tabs and their outcomes for the active restore.
+  RestoreTabCounts restore_tab_counts_;
 
   // The number of tab loads that have started. Every call to InitiateLoad
   // increments this value.
@@ -247,23 +336,34 @@ class BackgroundTabLoadingPolicy
   size_t tabs_scored_ = 0;
 
   // Used to overwrite the amount of free memory available on the system.
-  size_t free_memory_mb_for_testing_ = 0;
+  std::optional<size_t> free_memory_mb_for_testing_;
 
   // The minimum total number of restored tabs to load, unless overridden in a
-  // test.
+  // test or field trial.
   static constexpr uint32_t kMinTabsToLoad = 4;
   uint32_t min_tabs_to_load_ = kMinTabsToLoad;
 
   // The maximum total number of restored tabs to load, unless overridden in a
-  // test.
+  // test or field trial.
   static constexpr uint32_t kMaxTabsToLoad = 20;
   uint32_t max_tabs_to_load_ = kMaxTabsToLoad;
 
   // The minimum amount of memory to keep free.
   static constexpr uint32_t kDesiredAmountOfFreeMemoryMb = 150;
+  uint32_t desired_free_memory_mb_ = kDesiredAmountOfFreeMemoryMb;
 
   // The maximum time since last use of a tab in order for it to be loaded.
+  // Negative values or `base::TimeDelta::Max()` (`"inf"`) disable the tab-age
+  // constraint.
   static constexpr base::TimeDelta kMaxTimeSinceLastUseToLoad = base::Days(30);
+  base::TimeDelta max_time_since_last_use_to_load_ = kMaxTimeSinceLastUseToLoad;
+
+  // `base::MemoryLimit` allowed-capacity percentage at or below which queued
+  // loads stop (100 = no pressure, 50 = moderate pressure, 0 = critical
+  // pressure; negative values disable stopping on memory pressure).
+  static constexpr int kStopLoadingMemoryLimitPercent =
+      base::MemoryLimit::ModeratePressureThreshold().percent();
+  int stop_loading_memory_limit_percent_ = kStopLoadingMemoryLimitPercent;
 
   // Lower bound for the maximum number of tabs to load simultaneously.
   static constexpr uint32_t kMinSimultaneousTabLoads = 1;
@@ -274,6 +374,24 @@ class BackgroundTabLoadingPolicy
   // The number of CPU cores required per permitted simultaneous tab
   // load.
   static constexpr uint32_t kCoresPerSimultaneousTabLoad = 2;
+
+  // Maximum time to defer initiating background tab loads per contiguous
+  // window in which at least one visible page is loading. This bounds
+  // deferral both while a visible page is in `kLoadedBusy` (which
+  // `PageLoadTrackerDecorator` otherwise keeps active for up to
+  // `kWaitingForIdleTimeout` = 1 minute) and if a visible page hangs in
+  // post-commit `kLoading` without firing `DidStopLoading()`.
+  static constexpr base::TimeDelta kMaxVisibleLoadingDeferralTimeout =
+      base::Seconds(15);
+
+  // Whether `visible_page_load_timeout_timer_` has expired for the current
+  // contiguous visible-loading episode. Reset once no visible page is in
+  // `page_nodes_loading_` or `page_nodes_to_load_` becomes empty.
+  bool has_visible_page_load_timed_out_ = false;
+
+  // Bounds how long background tab restoration waits for a loading visible
+  // page.
+  base::OneShotTimer visible_page_load_timeout_timer_;
 
   // It's possible for this policy object to be destroyed while it has posted
   // tasks. The tasks are bound to a weak pointer so that they are not executed

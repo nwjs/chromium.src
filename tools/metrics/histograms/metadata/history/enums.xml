@@ -43,11 +43,6 @@ chromium-metrics-reviews@google.com.
   <int value="1" label="Killed">The database was razed.</int>
 </enum>
 
-<enum name="BooleanQueried">
-  <int value="0" label="Not Queried"/>
-  <int value="1" label="Queried"/>
-</enum>
-
 <!-- LINT.IfChange(BrowsingDataRemoverTasks) -->
 
 <enum name="BrowsingDataRemoverTasks">
@@ -130,19 +125,6 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.h:TracingDataType) -->
-
-<enum name="ClusterFilterReason">
-  <int value="0" label="Not filtered"/>
-  <int value="1" label="Not enough visits with images"/>
-  <int value="2" label="Not a match for the allowed categories"/>
-  <int value="3" label="Not search initiated"/>
-  <int value="4" label="No related searches"/>
-  <int value="5" label="Too many noisy/mundane visits"/>
-  <int value="6" label="Only contained a single visit"/>
-  <int value="7" label="Contains content that should not be visible"/>
-  <int value="8" label="Contains blocked category"/>
-  <int value="9" label="Not enough non-hidden visits"/>
-</enum>
 
 <enum name="ComputeEmbeddingsStatus">
   <int value="0" label="Success"/>
@@ -241,6 +223,18 @@ chromium-metrics-reviews@google.com.
   <int value="1" label="Grouped history search result"/>
   <int value="2" label="(Obsolete) Embeddings search result"/>
 </enum>
+
+<!-- LINT.IfChange(HistoryTimePeriodOptionId) -->
+
+<enum name="HistoryTimePeriodOptionId">
+  <int value="0" label="All time"/>
+  <int value="1" label="Yesterday"/>
+  <int value="2" label="Earlier this week"/>
+  <int value="3" label="Last week"/>
+  <int value="4" label="2 weeks ago"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/history/core/browser/time_period_filter_utils.h:TimePeriodOptionId) -->
 
 <enum name="OtherSessionsActions">
   <int value="0" label="Menu initialized"/>

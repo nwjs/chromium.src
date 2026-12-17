@@ -82,11 +82,13 @@ ${this.errorMessage ? html`
       ${this.isAimButtonShown_ ? html`
         <cr-composebox-aim-button slot="action-buttons"
             .mode="${this.getAimButtonMode()}"
+            .isActive="${this.willFulfillInAim}"
             .showExitIcon="${this.showAimButtonExitIcon_}"
             .disabled="${this.isAimButtonDisabled()}"
             .energyEffectAnimationEnabled="${
                 this.energyEffectAnimationEnabled_}"
             .label="${this.i18n('searchboxComposeButtonText')}"
+            .enterTitle="${this.i18n('searchboxComposeButtonTitle')}"
             .exitTitle="${this.i18n('composeboxAimButtonExitTitle')}"
             .sendTitle="${this.i18n('composeboxAimButtonSendTitle')}"
             @aim-button-click="${this.onAimButtonClick}"
@@ -130,7 +132,7 @@ ${this.errorMessage ? html`
             part="context-menu-and-tools"
             @mousedown="${this.onContextMenuContainerMousedown}"
             @click="${this.onContextMenuContainerClick}">
-          ${hasAllowedInputs(this.inputState, this.usePecApi) ? html`
+          ${hasAllowedInputs(this.inputState) ? html`
             <cr-composebox-contextual-entrypoint-button id="contextEntrypoint"
                 part="composebox-entrypoint"
                 exportparts="context-menu-entrypoint-icon, entrypoint-button"

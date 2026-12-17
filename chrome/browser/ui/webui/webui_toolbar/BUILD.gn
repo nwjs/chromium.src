@@ -7,6 +7,17 @@ assert(!is_android)
 import("//mojo/public/tools/bindings/mojom.gni")
 import("//ui/webui/resources/tools/build_webui.gni")
 
+source_set("initial_webui_features_switch") {
+  sources = [
+    "initial_webui_features_switch.cc",
+    "initial_webui_features_switch.h",
+  ]
+  deps = [
+    "//base",
+    "//chrome/common:non_code_constants",
+  ]
+}
+
 source_set("webui_toolbar") {
   sources = [
     "browser_controls_service.h",
@@ -84,6 +95,7 @@ source_set("impl") {
     "//chrome/browser/extensions",
     "//chrome/browser/glic/browser_ui",
     "//chrome/browser/glic/resources:grit_grit",
+    "//chrome/browser/performance_manager/public/user_tuning",
     "//chrome/browser/resources/webui_toolbar:resources_grit",
     "//chrome/browser/resources/webui_toolbar_shared:resources_grit",
     "//chrome/browser/ui:browser_element_identifiers",
@@ -102,6 +114,7 @@ source_set("impl") {
     "//chrome/browser/ui/views/toolbar",
     "//chrome/browser/ui/waap",
     "//chrome/browser/ui/webui:favicon_source",
+    "//chrome/browser/ui/webui:theme_colors_source_manager",
     "//chrome/browser/ui/webui:theme_source",
     "//chrome/browser/ui/webui:webui_util",
     "//chrome/browser/ui/webui/cr_components/searchbox",
@@ -111,6 +124,10 @@ source_set("impl") {
     "//components/prefs",
     "//components/user_education/webui",
     "//ui/base",
+    "//ui/color",
+    "//ui/events",
+    "//ui/gfx/geometry",
+    "//ui/views",
   ]
 }
 
@@ -133,6 +150,7 @@ source_set("unit_tests") {
   sources = [
     "browser_controls_service_unittest.cc",
     "icon_table_unittest.cc",
+    "initial_webui_features_switch_unittest.cc",
     "toolbar_ui_service_unittest.cc",
     "webui_toolbar_drop_navigator_unittest.cc",
     "webui_toolbar_layout_css_helper_unittest.cc",
@@ -141,6 +159,7 @@ source_set("unit_tests") {
 
   deps = [
     ":impl",
+    ":initial_webui_features_switch",
     ":layout_css_helper",
     ":test_support",
     ":webui_toolbar",
@@ -150,20 +169,33 @@ source_set("unit_tests") {
     "//base",
     "//base/test:test_support",
     "//chrome/app/theme:theme_resources",
+    "//chrome/browser/glic",
+    "//chrome/browser/glic/public:features",
+    "//chrome/browser/themes",
     "//chrome/browser/ui/views:layout_provider",
     "//chrome/browser/ui/waap",
+    "//chrome/browser/ui/waap:waap_utils",
+    "//chrome/browser/ui/webui:theme_source",
     "//chrome/browser/ui/webui:webui_util",
     "//chrome/browser/ui/webui/metrics_reporter:test_support",
+    "//chrome/browser/ui/webui/top_chrome",
+    "//chrome/common:chrome_features",
+    "//chrome/common:constants",
     "//chrome/test:test_support",
     "//chrome/test/base:chrome_render_view_host_test_harness",
     "//components/browser_apis/browser_controls:mojom",
     "//components/browser_apis/browser_controls:mojom_data_model",
     "//components/browser_apis/ui_controllers/toolbar:mojom",
     "//components/omnibox/browser:vector_icons",
+    "//components/prefs",
     "//content/test:test_support",
     "//testing/gmock",
     "//testing/gtest",
+    "//third_party/blink/public/mojom:mojom_platform_headers",
+    "//ui/color",
     "//ui/views",
+    "//ui/views:test_support",
+    "//ui/webui",
     "//url",
   ]
 }
@@ -183,9 +215,12 @@ source_set("browser_tests") {
     "//chrome/browser/ui:browser_window_header",
     "//chrome/browser/ui:ui_features",
     "//chrome/browser/ui/location_bar",
+    "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui/webui:theme_colors_source_manager",
     "//chrome/browser/ui/webui:webui_util",
     "//chrome/test:test_support",
+    "//chrome/test/base:chrome_test_utils",
+    "//components/tabs:public",
     "//testing/gtest",
     "//url",
   ]

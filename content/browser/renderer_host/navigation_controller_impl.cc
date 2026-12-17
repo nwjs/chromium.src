@@ -44,10 +44,12 @@
 #include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/escape.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -89,6 +91,7 @@
 #include "content/common/trace_utils.h"
 #include "content/public/browser/back_forward_transition_animation_manager.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/disallow_activation_reason.h"
 #include "content/public/browser/invalidate_type.h"
@@ -533,6 +536,33 @@ bool DoesSandboxNavigationStayWithinSubtree(
   return true;
 }
 
+// Returns whether `frame_entry` could belong to the document currently in
+// `render_frame_host`, such that it is safe to send the entry's URL, PageState,
+// POST data, and referenced files to that document's process in a same-document
+// history navigation. This guards against both unique-name collisions across
+// frames (e.g., a removed frame) and uncommitted early-swapped RenderFrameHosts
+// whose frame still points to a prior document's NavigationEntry.
+//
+// Entries without a SiteInstance (e.g., restored entries that have not
+// committed in this session yet) or without a committed origin (e.g., error
+// pages) are never sent as same-document history navigations. Note that this
+// does not support same-document navigations to uncommitted entries after a
+// session restore; this is already true for other reasons (e.g.,
+// GetNavigationType() treats restored entries as cross-document RESTORE
+// navigations), though we may want to support that in the future.
+bool CanSendFrameEntryToSameDocument(const FrameNavigationEntry& frame_entry,
+                                     RenderFrameHostImpl& render_frame_host) {
+  if (!render_frame_host.IsRenderFrameLive()) {
+    return false;
+  }
+  if (frame_entry.site_instance() != render_frame_host.GetSiteInstance()) {
+    return false;
+  }
+  return frame_entry.committed_origin().has_value() &&
+         frame_entry.committed_origin()->IsSameOriginWith(
+             render_frame_host.GetLastCommittedOrigin());
+}
+
 // Used for "Navigation.SessionHistoryCount" histogram.
 enum class HistoryNavTypeForHistogram {
   // A same-doc or cross-doc navigation of the main frame. We can only have one
@@ -971,6 +1001,14 @@ void NavigationControllerImpl::Restore(
 
 void NavigationControllerImpl::Reload(ReloadType reload_type,
                                       bool check_for_repost) {
+  ReloadWithRepostCheckCallback(reload_type, check_for_repost,
+                                base::DoNothing());
+}
+
+void NavigationControllerImpl::ReloadWithRepostCheckCallback(
+    ReloadType reload_type,
+    bool check_for_repost,
+    RepostCheckCallback callback) {
   base::TimeTicks actual_navigation_start = base::TimeTicks::Now();
   SCOPED_CRASH_KEY_NUMBER("nav_reentrancy_caller1", "Reload_type",
                           (int)reload_type);
@@ -1009,6 +1047,7 @@ void NavigationControllerImpl::Reload(ReloadType reload_type,
   // If we are no where, then we can't reload.  TODO(darin): We should add a
   // CanReload method.
   if (!entry) {
+    std::move(callback).Run(/*proceed=*/true);
     return;
   }
 
@@ -1019,6 +1058,7 @@ void NavigationControllerImpl::Reload(ReloadType reload_type,
     // legacy behavior where trying to reload when the main frame is on the
     // initial empty document won't result in a navigation. See also
     // https://crbug.com/1277414.
+    std::move(callback).Run(/*proceed=*/true);
     return;
   }
 
@@ -1028,10 +1068,27 @@ void NavigationControllerImpl::Reload(ReloadType reload_type,
     // with check_for_repost = false.
     delegate_->NotifyBeforeFormRepostWarningShow();
 
+    // This request replaces a pending repost.
+    if (pending_reload_callback_) {
+      std::move(pending_reload_callback_).Run(/*proceed=*/false);
+    }
     pending_reload_ = reload_type;
-    delegate_->ActivateAndShowRepostFormWarningDialog();
+    pending_reload_callback_ = std::move(callback);
+    if (!delegate_->ActivateAndShowRepostFormWarningDialog() &&
+        pending_reload_callback_) {
+      // The embedder cannot show the dialog, thus no response to the
+      // dialog can occur. `pending_reload_` stays set, as before.
+      std::move(pending_reload_callback_).Run(/*proceed=*/false);
+    }
     return;
   }
+
+  // This reload replaces a pending repost. Without this, the pending repost
+  // stays set if this reload does not commit. ContinuePendingReload() clears
+  // the pending repost before it calls this method.
+  CancelPendingReload();
+
+  std::move(callback).Run(/*proceed=*/true);
 
   // Set ReloadType for |entry|.
   entry->set_reload_type(reload_type);
@@ -1055,6 +1112,9 @@ void NavigationControllerImpl::Reload(ReloadType reload_type,
 
 void NavigationControllerImpl::CancelPendingReload() {
   pending_reload_ = ReloadType::NONE;
+  if (pending_reload_callback_) {
+    std::move(pending_reload_callback_).Run(/*proceed=*/false);
+  }
 }
 
 void NavigationControllerImpl::ContinuePendingReload() {
@@ -1063,8 +1123,12 @@ void NavigationControllerImpl::ContinuePendingReload() {
   if (pending_reload_ == ReloadType::NONE) {
     return;
   }
-  Reload(pending_reload_, false);
-  pending_reload_ = ReloadType::NONE;
+  RepostCheckCallback callback = pending_reload_callback_
+                                     ? std::move(pending_reload_callback_)
+                                     : base::DoNothing();
+  ReloadWithRepostCheckCallback(
+      std::exchange(pending_reload_, ReloadType::NONE), false,
+      std::move(callback));
 }
 
 bool NavigationControllerImpl::IsInitialNavigation() {
@@ -1378,86 +1442,16 @@ std::optional<int> NavigationControllerImpl::GetIndexWithSkipping(
     }
   }
 
-  // Helper to conditionally report DevTools issues or record metrics for the
-  // back-to-ad intervention. The `is_cross_origin_skip` parameter indicates if
-  // the ad-skipping logic attempts to land on a cross-origin page relative to
-  // the start point. (Refer to `get_origin_for_intervention` below for details
-  // on the 'same-origin exception').
-  auto maybe_report_back_to_ad_intervention = [&](bool is_cross_origin_skip) {
-    // Only report DevTools issues or record metrics if we are doing a
-    // single-step navigation (GoBack/GoForward), or during the first iteration
-    // of a multi-step navigation (GoToOffsetWithSkipping).
-    //
-    // Also, we attribute the UKM to the page where the navigation started,
-    // instead of the intermediate ad entry, i.e., while the start page and ad
-    // entry are often the same during a "back" navigation, they usually differ
-    // during "forward" navigations or when ad entries are mixed with original
-    // skippable entries. This is to ease metrics reporting (i.e., it is more
-    // convenient to record a UKM for the active page), and this reporting scope
-    // is sufficient to collect data for future analysis.
-    //
-    // TODO(crbug.com/489138113): Investigate expanding the metrics API to allow
-    // consistent metrics logging for non-active, intermediate entries during
-    // multi-step navigations.
-    if (from_index == GetCurrentEntryIndex()) {
-      RenderFrameHostImpl* main_frame_rfh_for_reporting =
-          frame_tree_->root()->current_frame_host();
-
-      // DevTools Reporting Notes:
-      // 1. Not conditioned on `performing_navigation` to give developers a
-      //    better chance to notice issues on the pre-skip page. This might
-      //    triggers duplicate reports since `GetIndexWithSkipping` may be
-      //    called multiple times (e.g., via `NotifyUserActivation`), but the
-      //    frontend safely drops duplicates.
-      // 2. We use the main frame RFH because this event signals that the next
-      //    UI navigation will skip an ad entry. Using the pre-skip page's main
-      //    frame is the most logical fit since it isn't tied to the current
-      //    entry.
-      if (is_cross_origin_skip &&
-          base::FeatureList::IsEnabled(features::kBackToAdIntervention) &&
-          direction == Direction::kBack) {
-        devtools_instrumentation::OnBackUINavigationWouldSkipAd(
-            main_frame_rfh_for_reporting);
-      }
-
-      // Condition metrics reporting on `performing_navigation` to reduce
-      // reporting volume and to better align with actual user impact. Because
-      // metrics are collected across all eligible clients, it's unlikely a
-      // potentially impacted site is missed completely.
-      if (performing_navigation) {
-        auto* browser_client = GetContentClient()->browser();
-
-        blink::mojom::WebFeature feature_skipped =
-            (direction == Direction::kBack)
-                ? blink::mojom::WebFeature::kHistoryGoBackWouldSkipAd
-                : blink::mojom::WebFeature::kHistoryGoForwardWouldSkipAd;
-
-        blink::mojom::WebFeature feature_excluded =
-            (direction == Direction::kBack)
-                ? blink::mojom::WebFeature::
-                      kHistoryGoBackWouldNotSkipAdDueToSameOriginExclusion
-                : blink::mojom::WebFeature::
-                      kHistoryGoForwardWouldNotSkipAdDueToSameOriginExclusion;
-
-        browser_client->LogWebFeatureForCurrentPage(
-            main_frame_rfh_for_reporting,
-            is_cross_origin_skip ? feature_skipped : feature_excluded);
-
-        if (is_cross_origin_skip && is_first_skipped_ad_same_origin &&
-            direction == Direction::kBack) {
-          browser_client->LogWebFeatureForCurrentPage(
-              main_frame_rfh_for_reporting,
-              blink::mojom::WebFeature::kHistoryGoBackWouldSkipSameOriginAd);
-        }
-      }
-    }
-  };
-
   // Handle the case where the ad-skipping logic exhausts all history entries.
   if (!result_index_with_ad_skipping.has_value()) {
     // Treat "skipping all entries" as a cross-origin skip for reporting
-    // purposes (metrics and DevTools).
-    maybe_report_back_to_ad_intervention(/*is_cross_origin_skip=*/true);
+    // purposes (metrics and DevTools issues). No intervention report is sent,
+    // as there is no entry to navigate to.
+    MaybeReportBackToAdIntervention(from_index, direction,
+                                    performing_navigation,
+                                    /*is_cross_origin_skip=*/true,
+                                    /*skipped_ad_entry_index=*/std::nullopt,
+                                    is_first_skipped_ad_same_origin);
 
     if (base::FeatureList::IsEnabled(features::kBackToAdIntervention)) {
       return std::nullopt;
@@ -1480,7 +1474,13 @@ std::optional<int> NavigationControllerImpl::GetIndexWithSkipping(
 
     bool is_cross_origin_skip = !start_origin.IsSameOriginWith(target_origin);
 
-    maybe_report_back_to_ad_intervention(is_cross_origin_skip);
+    // Since the back-to-ad logic starts from `result_index`, which isn't
+    // skippable by the original intervention, it must be an ad entry. It is
+    // thus the first entry skipped due to the back-to-ad intervention.
+    MaybeReportBackToAdIntervention(from_index, direction,
+                                    performing_navigation, is_cross_origin_skip,
+                                    /*skipped_ad_entry_index=*/result_index,
+                                    is_first_skipped_ad_same_origin);
 
     // Only execute the skip if it takes the user to a cross-origin page
     // relative to the page where the navigation started, AND the feature is
@@ -1492,6 +1492,161 @@ std::optional<int> NavigationControllerImpl::GetIndexWithSkipping(
   }
 
   return result_index;
+}
+
+void NavigationControllerImpl::MaybeReportBackToAdIntervention(
+    int from_index,
+    Direction direction,
+    bool performing_navigation,
+    bool is_cross_origin_skip,
+    std::optional<int> skipped_ad_entry_index,
+    bool is_first_skipped_ad_same_origin) {
+  // Only report DevTools issues, send intervention reports, or record metrics
+  // if we are doing a single-step navigation (GoBack/GoForward), or during the
+  // first iteration of a multi-step navigation (GoToOffsetWithSkipping).
+  //
+  // Also, we attribute the UKM to the page where the navigation started,
+  // instead of the intermediate ad entry, i.e., while the start page and ad
+  // entry are often the same during a "back" navigation, they usually differ
+  // during "forward" navigations or when ad entries are mixed with original
+  // skippable entries. This is to ease metrics reporting (i.e., it is more
+  // convenient to record a UKM for the active page), and this reporting scope
+  // is sufficient to collect data for future analysis.
+  //
+  // TODO(crbug.com/489138113): Investigate expanding the metrics API to allow
+  // consistent metrics logging for non-active, intermediate entries during
+  // multi-step navigations.
+  if (from_index != GetCurrentEntryIndex()) {
+    return;
+  }
+
+  RenderFrameHostImpl* main_frame_rfh_for_reporting =
+      frame_tree_->root()->current_frame_host();
+
+  // Send DevTools issues and intervention reports to the pre-skip page's main
+  // frame, as the skipped ad entry is usually related to that page.
+  if (is_cross_origin_skip &&
+      base::FeatureList::IsEnabled(features::kBackToAdIntervention) &&
+      direction == Direction::kBack) {
+    // DevTools issues are not conditioned on `performing_navigation` to give
+    // developers a better chance to notice issues on the pre-skip page. This
+    // might trigger duplicate issues since `GetIndexWithSkipping` may be
+    // called multiple times (e.g., via `NotifyUserActivation`), but the
+    // frontend safely drops duplicates.
+    devtools_instrumentation::OnBackUINavigationWouldSkipAd(
+        main_frame_rfh_for_reporting);
+
+    // Only send the report when navigating, both for semantic accuracy and
+    // because intervention reports are not deduplicated. Also, only send it
+    // when navigating from the last committed entry (i.e., no other history
+    // navigation is pending), whose document receives the report.
+    //
+    // The report is sent as the navigation starts, rather than when it
+    // commits, as the pre-skip document is unloaded by then and can no longer
+    // receive it. As a result, a report may be sent for a navigation that
+    // never commits (e.g., one canceled by a beforeunload handler, or a
+    // multi-step navigation whose later step finds no entry to navigate to).
+    // That is fine, as the report reflects the decision to skip the ad entry.
+    if (performing_navigation && skipped_ad_entry_index.has_value() &&
+        from_index == GetLastCommittedEntryIndex() &&
+        main_frame_rfh_for_reporting->IsRenderFrameLive()) {
+      // Include the main frame URL of the skipped ad entry to make the report
+      // actionable. To avoid leaking information (e.g., about cross-origin
+      // entries), only send the report if that URL may be revealed to the
+      // pre-skip document.
+      //
+      // `SendInterventionReport()` passes the message through as is, so the
+      // URL is sanitized here: any URL in a report must be stripped of its
+      // credentials and fragment
+      // (https://w3c.github.io/reporting/#capability-urls). `GetAsReferrer()`
+      // does exactly that, like the `KURL::StrippedForUseAsReferrer()` that
+      // Blink applies to the URLs in other intervention reports. It also
+      // returns an empty `GURL` for URLs that can't be referrers (i.e., most
+      // non-HTTP(S) URLs), in which case no report is sent.
+      GURL skipped_ad_url = GetMainFrameUrlVisibleToCurrentDocument(
+                                skipped_ad_entry_index.value())
+                                .GetAsReferrer();
+
+      if (skipped_ad_url.is_valid()) {
+        static constexpr char kBackToAdInterventionReportId[] =
+            "BackToAdIntervention";
+
+        static constexpr char kBackToAdInterventionReportMessage[] =
+            "An ad-related entry was detected in the session history. To "
+            "improve the user experience, Chrome skips some such entries when "
+            "the user navigates back via the browser UI. See "
+            "https://crbug.com/581090711.";
+
+        main_frame_rfh_for_reporting->SendInterventionReport(
+            kBackToAdInterventionReportId,
+            base::StrCat({kBackToAdInterventionReportMessage,
+                          " (url=", skipped_ad_url.spec(), ")"}),
+            /*child_frame=*/nullptr);
+      }
+    }
+  }
+
+  // Condition metrics reporting on `performing_navigation` to reduce reporting
+  // volume and to better align with actual user impact. Because metrics are
+  // collected across all eligible clients, it's unlikely a potentially impacted
+  // site is missed completely.
+  if (!performing_navigation) {
+    return;
+  }
+
+  auto* browser_client = GetContentClient()->browser();
+
+  blink::mojom::WebFeature feature_skipped =
+      (direction == Direction::kBack)
+          ? blink::mojom::WebFeature::kHistoryGoBackWouldSkipAd
+          : blink::mojom::WebFeature::kHistoryGoForwardWouldSkipAd;
+
+  blink::mojom::WebFeature feature_excluded =
+      (direction == Direction::kBack)
+          ? blink::mojom::WebFeature::
+                kHistoryGoBackWouldNotSkipAdDueToSameOriginExclusion
+          : blink::mojom::WebFeature::
+                kHistoryGoForwardWouldNotSkipAdDueToSameOriginExclusion;
+
+  browser_client->LogWebFeatureForCurrentPage(
+      main_frame_rfh_for_reporting,
+      is_cross_origin_skip ? feature_skipped : feature_excluded);
+
+  if (is_cross_origin_skip && is_first_skipped_ad_same_origin &&
+      direction == Direction::kBack) {
+    browser_client->LogWebFeatureForCurrentPage(
+        main_frame_rfh_for_reporting,
+        blink::mojom::WebFeature::kHistoryGoBackWouldSkipSameOriginAd);
+  }
+}
+
+GURL NavigationControllerImpl::GetMainFrameUrlVisibleToCurrentDocument(
+    int entry_index) {
+  NavigationEntryImpl* entry = GetEntryAtIndex(entry_index);
+  FrameNavigationEntry* frame_entry = entry->root_node()->frame_entry.get();
+
+  // The entry's main frame must be same-origin with the current document. The
+  // committed origin is unknown for entries that haven't committed in this
+  // session (e.g., restored entries) and for error pages. Conservatively treat
+  // those as not visible.
+  const url::Origin& current_origin =
+      frame_tree_->root()->current_frame_host()->GetLastCommittedOrigin();
+  if (!frame_entry->committed_origin().has_value() ||
+      !current_origin.IsSameOriginWith(
+          frame_entry->committed_origin().value())) {
+    return GURL();
+  }
+
+  // A document can hide its full URL from other documents, including
+  // same-origin ones, via a "no-referrer" or "origin" referrer policy. Like the
+  // navigation API, honor that unless the entry is for the current document.
+  if (frame_entry->protect_url_in_navigation_api() &&
+      entry->GetMainFrameDocumentSequenceNumber() !=
+          GetLastCommittedEntry()->GetMainFrameDocumentSequenceNumber()) {
+    return GURL();
+  }
+
+  return frame_entry->url();
 }
 
 bool NavigationControllerImpl::CanGoForward() {
@@ -1872,6 +2027,9 @@ NavigationControllerImpl::RendererDidNavigate(
   // Any pending request to repost a form submission is no longer valid, since a
   // different NavigationEntry is committing.
   pending_reload_ = ReloadType::NONE;
+  if (pending_reload_callback_) {
+    std::move(pending_reload_callback_).Run(/*proceed=*/false);
+  }
 
   // Save the previous state before we clobber it.
   bool overriding_user_agent_changed = false;
@@ -2322,16 +2480,6 @@ NavigationType NavigationControllerImpl::ClassifyNavigation(
     return NAVIGATION_TYPE_MAIN_FRAME_EXISTING_ENTRY;
   }
 
-  if (navigation_request->DidEncounterError() &&
-      failed_pending_entry_id_ != 0 &&
-      nav_entry_id == failed_pending_entry_id_) {
-    // If the renderer was going to a pending entry that got cleared because of
-    // an error, then the error page will replace the existing entry.
-    trace_return.set_return_reason(
-        "unreachable, matching pending, existing entry");
-    return NAVIGATION_TYPE_MAIN_FRAME_EXISTING_ENTRY;
-  }
-
   // Now we know that the notification is for an existing entry; find it.
   int existing_entry_index = GetEntryIndexWithUniqueID(nav_entry_id);
   trace_return.traced_value()->SetInteger("existing_entry_index",
@@ -2341,6 +2489,16 @@ NavigationType NavigationControllerImpl::ClassifyNavigation(
     // exists. Because the renderer is showing that page, resurrect that entry.
     trace_return.set_return_reason("existing entry -1, new entry");
     return NAVIGATION_TYPE_MAIN_FRAME_NEW_ENTRY;
+  }
+
+  if (navigation_request->DidEncounterError() &&
+      failed_pending_entry_id_ != 0 &&
+      nav_entry_id == failed_pending_entry_id_) {
+    // If the renderer was going to a pending entry that got cleared because of
+    // an error, then the error page will replace the existing entry.
+    trace_return.set_return_reason(
+        "unreachable, matching pending, existing entry");
+    return NAVIGATION_TYPE_MAIN_FRAME_EXISTING_ENTRY;
   }
 
   // Since we weeded out "new" navigations above, we know this is an existing
@@ -2501,8 +2659,16 @@ NavigationControllerImpl::RendererDidNavigateToNewEntry(
   // entry instead of looking at the pending entry, because the pending entry
   // does not have any subframe history items.
   if (is_same_document) {
+    // Use the actual last committed FrameNavigationEntry from the frame, rather
+    // than assuming GetLastCommittedEntry() refers to the same one. During
+    // session history navigations affecting multiple frames,
+    // GetLastCommittedEntry() may be updated before all affected frames have
+    // finished.
     FrameNavigationEntry* previous_frame_entry =
-        GetLastCommittedEntry()->GetFrameEntry(rfh->frame_tree_node());
+        base::FeatureList::IsEnabled(
+            features::kSessionHistoryUseFrameCommittedEntry)
+            ? rfh->last_committed_frame_entry()
+            : GetLastCommittedEntry()->GetFrameEntry(rfh->frame_tree_node());
     auto frame_entry = base::MakeRefCounted<FrameNavigationEntry>(
         rfh->frame_tree_node()->unique_name(), params.item_sequence_number,
         params.document_sequence_number, params.navigation_api_key,
@@ -2901,8 +3067,15 @@ NavigationControllerImpl::RendererDidNavigateNewSubframe(
                                                   request->GetURL());
   bool protect_url_in_navigation_api = false;
   if (is_same_document) {
+    // Use the frame's own last committed FrameNavigationEntry, rather than the
+    // one in GetLastCommittedEntry(). During session history navigations
+    // affecting multiple frames, GetLastCommittedEntry() may be updated before
+    // this frame has finished, and would then refer to another document.
     FrameNavigationEntry* previous_frame_entry =
-        GetLastCommittedEntry()->GetFrameEntry(rfh->frame_tree_node());
+        base::FeatureList::IsEnabled(
+            features::kSessionHistoryUseFrameCommittedEntry)
+            ? rfh->last_committed_frame_entry()
+            : GetLastCommittedEntry()->GetFrameEntry(rfh->frame_tree_node());
     // Try to preserve protect_url_in_navigation_api from the previous
     // FrameNavigationEntry.
     protect_url_in_navigation_api =
@@ -3813,11 +3986,19 @@ NavigationControllerImpl::NavigateToExistingPendingEntry(
     // need to repeat history navigations until finding the one that works.
     // Consider changing this behavior to keep looking for the first valid
     // history entry that finds frames to navigate.
+    FrameNavigationEntry* root_frame_entry =
+        pending_entry_->GetFrameEntry(root);
+    // Only send `root_frame_entry` as a same-document navigation if it could
+    // belong to the document currently in `root` (e.g., not an uncommitted
+    // early-swapped RenderFrameHost after a crash; see
+    // https://crbug.com/586072209). Otherwise, reload it cross-document.
+    const bool is_same_document = CanSendFrameEntryToSameDocument(
+        *root_frame_entry, *root->current_frame_host());
     std::unique_ptr<NavigationRequest> navigation_request =
         CreateNavigationRequestFromEntry(
-            root, pending_entry_, pending_entry_->GetFrameEntry(root),
+            root, pending_entry_, root_frame_entry,
             ReloadType::NONE /* reload_type */,
-            true /* is_same_document_history_load */,
+            is_same_document /* is_same_document_history_load */,
             false /* is_history_navigation_in_new_child */,
             initiator_frame_token, initiator_process_id,
             initiator_navigation_state, actual_navigation_start);
@@ -3826,7 +4007,11 @@ NavigationControllerImpl::NavigateToExistingPendingEntry(
       DiscardPendingEntry(false);
       return {};
     }
-    same_document_loads.push_back(std::move(navigation_request));
+    if (navigation_request->IsSameDocument()) {
+      same_document_loads.push_back(std::move(navigation_request));
+    } else {
+      different_document_loads.push_back(std::move(navigation_request));
+    }
 
     // Sanity check that we never take this branch for any kinds of reloads,
     // as those should've queued a different-document load in the main frame.
@@ -4217,12 +4402,25 @@ NavigationControllerImpl::DetermineActionForHistoryNavigation(
     return HistoryNavigationAction::kDifferentDocument;
   }
 
+  // Also schedule a different-document load if the current RenderFrameHost was
+  // early-swapped before committing a navigation (e.g., after a renderer crash)
+  // and has not yet committed. Otherwise, FindFramesToNavigate() could treat it
+  // as already on `new_item` when `item_sequence_number()` matches via the
+  // `old_item` fallback, leaving the uncommitted frame in place or recursing
+  // into its children. See https://crbug.com/586072209.
+  if (render_frame_host->committed_speculative_rfh_before_navigation_commit()) {
+    return HistoryNavigationAction::kDifferentDocument;
+  }
+
   if (new_item->item_sequence_number() != old_item->item_sequence_number()) {
     // Starting a navigation after a crash early-promotes the speculative
     // RenderFrameHost. Then we have a RenderFrameHost with no document in it
     // committed yet, so we can not possibly perform a same-document history
     // navigation. The frame would need to be reloaded with a cross-document
-    // navigation.
+    // navigation. Note that `has_committed_any_navigation_` is set when
+    // CommitNavigation or FailedNavigation is sent and survives a cancelled
+    // commit, so `committed_speculative_rfh_before_navigation_commit()` above
+    // and CanSendFrameEntryToSameDocument() below are also required.
     if (!frame->current_frame_host()->has_committed_any_navigation()) {
       return HistoryNavigationAction::kDifferentDocument;
     }
@@ -4231,6 +4429,16 @@ NavigationControllerImpl::DetermineActionForHistoryNavigation(
     // sequence number but different item sequence number.
     if (new_item->document_sequence_number() ==
         old_item->document_sequence_number()) {
+      // `new_item` and `old_item` may both belong to a different document than
+      // `render_frame_host` (e.g., if this frame reuses the unique name of a
+      // removed frame, or if `render_frame_host` is an uncommitted
+      // early-swapped frame after a crash). Only send `new_item` to this
+      // frame's process if it could belong to the current document, and
+      // otherwise load it in a new document. See https://crbug.com/584893933
+      // and https://crbug.com/586072209.
+      if (!CanSendFrameEntryToSameDocument(*new_item, *render_frame_host)) {
+        return HistoryNavigationAction::kDifferentDocument;
+      }
       return HistoryNavigationAction::kSameDocument;
     }
 
@@ -4853,12 +5061,9 @@ NavigationControllerImpl::CreateNavigationRequestFromLoadParams(
           /*force_new_document_sequence_number=*/false,
           /*navigation_metrics_token=*/base::UnguessableToken::Create(),
           /*commit_target_frame_token=*/std::nullopt,
-  /*is_initial_webui=*/
-#if !BUILDFLAG(IS_ANDROID)
-          GetContentClient()->browser()->IsInitialWebUIURL(common_params->url),
-#else
-          false,
-#endif
+          // Whether this is an initial WebUI navigation is decided by the
+          // `NavigationRequest`.
+          /*is_initial_webui=*/false,
           /*permissions_policy_override=*/std::nullopt,
           /*internal_scroll_to_text_fragment=*/
           params.internal_scroll_to_text_fragment,
@@ -5113,7 +5318,30 @@ size_t NavigationControllerImpl::max_entry_count() {
 
 void NavigationControllerImpl::SetActive(bool is_active) {
   if (is_active && needs_reload_) {
-    LoadIfNecessary();
+    // We can become active in the middle of arbitrary UI or content code
+    // (e.g., a visibility change caused by a window being shown, hidden or
+    // moved). Starting a navigation there can synchronously destroy objects
+    // that are still on the stack, e.g., when the early swap of a crashed
+    // RenderFrameHost deletes it. Post the load instead. See
+    // https://crbug.com/592511776.
+    //
+    // Tabs that haven't committed anything yet (e.g., duplicated or restored
+    // tabs) only have an initial empty document, so keep loading those
+    // synchronously, since some callers (e.g., chrome.tabs.duplicate) expect
+    // the load to have started.
+    if (base::FeatureList::IsEnabled(
+            features::kPostLoadIfNecessaryOnSetActive) &&
+        !IsInitialNavigation()) {
+      if (!load_if_necessary_posted_) {
+        load_if_necessary_posted_ = true;
+        GetUIThreadTaskRunner()->PostTask(
+            FROM_HERE,
+            base::BindOnce(&NavigationControllerImpl::RunPostedLoadIfNecessary,
+                           weak_factory_.GetWeakPtr()));
+      }
+    } else {
+      LoadIfNecessary();
+    }
   }
 
 #if BUILDFLAG(IS_ANDROID)
@@ -5122,6 +5350,17 @@ void NavigationControllerImpl::SetActive(bool is_active) {
     cache->SetVisible(is_active);
   }
 #endif  // BUILDFLAG(IS_ANDROID)
+}
+
+void NavigationControllerImpl::RunPostedLoadIfNecessary() {
+  load_if_necessary_posted_ = false;
+  // Note that this intentionally doesn't check whether the controller is still
+  // active. This turns out to be important when activating a crashed tab: this
+  // shows the sad tab, which hides the WebContents' view, so SetActive(false)
+  // is called right after SetActive(true), in the same task and before this
+  // task runs. The reload still needs to happen in that case.
+  // LoadIfNecessary() returns early if a reload is no longer needed.
+  LoadIfNecessary();
 }
 
 void NavigationControllerImpl::LoadIfNecessary() {
@@ -5483,9 +5722,17 @@ NavigationControllerImpl::ComputePolicyContainerPoliciesForFrameEntry(
   }
 
   if (is_same_document) {
-    DCHECK(GetLastCommittedEntry());
+    // Same-document navigations keep the policies of the current document.
+    // Take them from the frame's own last committed FrameNavigationEntry, not
+    // from GetLastCommittedEntry(). During session history navigations
+    // affecting multiple frames, GetLastCommittedEntry() may be updated before
+    // this frame has finished, and would then hold another document's
+    // policies.
     FrameNavigationEntry* previous_frame_entry =
-        GetLastCommittedEntry()->GetFrameEntry(rfh->frame_tree_node());
+        base::FeatureList::IsEnabled(
+            features::kSessionHistoryUseFrameCommittedEntry)
+            ? rfh->last_committed_frame_entry()
+            : GetLastCommittedEntry()->GetFrameEntry(rfh->frame_tree_node());
 
     // TODO(crbug.com/40467594): Remove this nullptr check when we can
     // ensure we always have a FrameNavigationEntry here.
@@ -5895,7 +6142,15 @@ bool NavigationControllerImpl::ShouldMaintainTrivialSessionHistory(
 void NavigationControllerImpl::DidChangeReferrerPolicy(
     FrameTreeNode* node,
     network::mojom::ReferrerPolicy referrer_policy) {
-  FrameNavigationEntry* entry = GetLastCommittedEntry()->GetFrameEntry(node);
+  // Update the FrameNavigationEntry of the document currently in the frame.
+  // During session history navigations affecting multiple frames,
+  // GetLastCommittedEntry() may be updated before this frame has finished, so
+  // its FrameNavigationEntry for `node` may belong to another document.
+  FrameNavigationEntry* entry =
+      base::FeatureList::IsEnabled(
+          features::kSessionHistoryUseFrameCommittedEntry)
+          ? node->current_frame_host()->last_committed_frame_entry()
+          : GetLastCommittedEntry()->GetFrameEntry(node);
   if (!entry) {
     return;
   }

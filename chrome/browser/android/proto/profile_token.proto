@@ -6,8 +6,17 @@ syntax = "proto3";
 option optimize_for = LITE_RUNTIME;
 package profile_resolver;
 
+option java_package = "org.chromium.chrome.browser.profiles.proto";
+option java_outer_classname = "ProfileTokenProtos";
+
 // Used to support serializing enough information about a profile that it can
 // be looked up at a later time.
+//
+// Serialized tokens are persisted outside of Chrome's control, e.g.
+// ProfileTokenUtils puts them in intents, PendingIntent identities and
+// notification tags. Changing the serialized form of an existing profile's
+// token (e.g. by adding a field that is always set) breaks those, so it needs a
+// migration.
 message ProfileToken {
   // The relative path to the profile directory from the user data directory.
   string relative_path = 1;

@@ -51,6 +51,7 @@ class BackgroundActuationCapability;
 #endif  // BUILDFLAG(IS_ANDROID)
 class GlicActorPolicyChecker;
 class GlicKeyedService;
+class GlicProviderSpec;
 namespace prefs {
 enum class FreStatus;
 }  // namespace prefs
@@ -178,6 +179,15 @@ class GlicGlobalEnabling {
   // since ui::GetDeviceFormFactor() reports an unfolded foldable as a tablet.
   static bool IsAndroidFormFactorAllowed(ui::DeviceFormFactor form_factor,
                                          bool is_foldable);
+  // Returns whether the given Android form factor uses the Glic side panel
+  // instead of the bottom sheet. Callers must also check that the side panel
+  // is enabled (kGlicAndroidSidePanel and AndroidSidePanelEnabledFn). Desktop
+  // always does; tablets only with kGlicAndroidTablet. Foldables never do in
+  // either posture.
+  // TODO(crbug.com/519677400): Let foldables use the side panel once Glic can
+  // switch containers when the device folds or unfolds.
+  static bool IsAndroidSidePanelFormFactor(ui::DeviceFormFactor form_factor,
+                                           bool is_foldable);
 #endif  // BUILDFLAG(IS_ANDROID)
   bool IsLocaleEnabled() const { return locale_enablement_.value_or(true); }
   // Note that country checks are executed along profile-level checks because
@@ -438,11 +448,15 @@ class GlicEnabling final : public signin::IdentityManager::Observer,
   static bool IsContextualMenuItemEnabled(Profile* profile,
                                           const std::u16string& selection_text);
 
+  // Whether the text selection contextual menu item is enabled for the profile.
+  static bool IsTextSelectionContextMenuEnabled(Profile* profile);
+
   // Whether the inline cue is enabled.
   static bool IsInlineCueEnabledForProfile(Profile* profile);
 
-  // Returns true if Glic is enabled for the profile, the feature is enabled,
-  // and the account is non-enterprise (or for Glic dev).
+  // Returns true if Glic is enabled for the profile, the account is
+  // non-enterprise (or for Glic dev), and the profile's provider supports
+  // `GlicFeature::kShareImage` (e.g. disabled for Gemini Enterprise).
   static bool IsShareImageEnabledForProfile(Profile* profile);
 
   // Returns true if the profile can be launched from OS-level entry points
@@ -500,7 +514,8 @@ class GlicEnabling final : public signin::IdentityManager::Observer,
     // Whether live (audio) functionality is allowed for this account type.
     bool live_allowed : 1 = true;
 
-    // Whether share image functionality is allowed for this account type.
+    // Whether share image functionality is allowed for this provider, flag,
+    // and account type.
     bool share_image_allowed : 1 = true;
 
     // LINT.IfChange(FeatureDisabledReason)
@@ -827,6 +842,7 @@ class GlicEnabling final : public signin::IdentityManager::Observer,
 
   bool recorded_startup_metrics_ = false;
 
+  const raw_ref<const GlicProviderSpec> provider_spec_;
   raw_ptr<Profile> profile_;
   raw_ptr<ProfileAttributesStorage> profile_attributes_storage_;
   // Owned by the GlicKeyedService, which also owns this object. May be null.

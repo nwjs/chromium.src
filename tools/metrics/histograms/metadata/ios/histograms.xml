@@ -99,11 +99,10 @@ chromium-metrics-reviews@google.com.
   <variant name="ScrollToTool" summary="Scroll to tool"/>
   <variant name="SelectTool" summary="Select tool"/>
   <variant name="TypeTool" summary="Type tool"/>
-  <variant name="UnknownTool" summary="Unknown tool"/>
   <variant name="WaitTool" summary="Wait tool"/>
 </variants>
 
-<!-- LINT.ThenChange(//ios/chrome/browser/intelligence/actor/tools/utils/actor_tool_utils.mm:IOSActorUiToolName) -->
+<!-- LINT.ThenChange(//ios/chrome/browser/intelligence/actor/tools/public/actor_tool_types.mm:IOSActorUiToolName) -->
 
 <variants name="IOSFrameType">
   <variant name="Aggregate"
@@ -349,6 +348,25 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="IOS.Actor.Dialog.Suppressed" enum="IOSDialogDuringActuation"
+    expires_after="2027-05-17">
+  <owner>kaklilu@google.com</owner>
+  <owner>bling-ai-foundations@google.com</owner>
+  <summary>
+    Records that a web prompt, dialog, or permission request from a page was
+    suppressed without prompting the user, because an actor task was acting on
+    the tab at the time.
+
+    Recorded once per suppressed dialog or permission request. For media
+    permissions, WebKit delivers camera and microphone as a single decision
+    request, so a page asking for both records one sample under the combined
+    bucket.
+
+    Permission requests denied earlier by parental controls are attributed there
+    and are deliberately absent from this histogram.
+  </summary>
+</histogram>
+
 <histogram name="IOS.Actor.ExecutionEngine.Action.ResultCode"
     enum="ActionResultCode" expires_after="2027-04-15">
   <owner>kaklilu@google.com</owner>
@@ -421,7 +439,9 @@ chromium-metrics-reviews@google.com.
   <owner>kaklilu@google.com</owner>
   <owner>bling-ai-foundations@google.com</owner>
   <summary>
-    Records the final outcome of an iOS page stability monitoring check.
+    Records the final outcome of an iOS page stability monitoring check,
+    including timeouts, frame destruction, requester cancellations, and
+    JavaScript dispatch or execution errors.
 
     Page stability indicates that the web page is 'stable' (i.e. DOM mutations
     have ceased or settled within configured thresholds) so that the Actor can
@@ -589,7 +609,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Annotations.{Action}.Type" enum="IOSAnnotationType"
-    expires_after="2027-01-31">
+    expires_after="2027-05-23">
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-squid-squad@google.com</owner>
   <summary>The type of an annotation that is {Action}.</summary>
@@ -601,7 +621,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.AppBar.AssistantButtonDefaultStateOnLoad"
-    enum="IOSAppBarAssistantButtonState" expires_after="2027-03-07">
+    enum="IOSAppBarAssistantButtonState" expires_after="2027-05-09">
   <owner>gambard@chromium.org</owner>
   <owner>bling-meridian@google.com</owner>
   <summary>
@@ -614,7 +634,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.AppBar.AssistantButtonPreferredStateOnLoad"
-    enum="IOSAppBarAssistantButtonPreferredState" expires_after="2027-03-07">
+    enum="IOSAppBarAssistantButtonPreferredState" expires_after="2027-05-09">
   <owner>gambard@chromium.org</owner>
   <owner>bling-meridian@google.com</owner>
   <summary>
@@ -626,7 +646,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.AppBar.AssistantButtonStateOnLoad"
-    enum="IOSAppBarAssistantButtonState" expires_after="2027-03-07">
+    enum="IOSAppBarAssistantButtonState" expires_after="2027-05-09">
   <owner>gambard@chromium.org</owner>
   <owner>bling-meridian@google.com</owner>
   <summary>
@@ -636,7 +656,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.AppBar.AssistantButtonTapped"
-    enum="IOSAppBarAssistantButtonState" expires_after="2027-03-07">
+    enum="IOSAppBarAssistantButtonState" expires_after="2027-05-09">
   <owner>gambard@chromium.org</owner>
   <owner>bling-meridian@google.com</owner>
   <summary>
@@ -666,7 +686,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.AppModeFetching.Outcome"
-    enum="IOSAppModeFetchingOutcomeType" expires_after="2027-03-21">
+    enum="IOSAppModeFetchingOutcomeType" expires_after="2027-05-23">
   <owner>erahmaoui@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
   <summary>
@@ -808,7 +828,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.BackgroundRefresh.ExecutionDuration" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>fedegermi@google.com</owner>
   <owner>marq@chromium.org</owner>
   <summary>
@@ -819,7 +839,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.BackgroundRefresh.ExecutionDuration.NoOp" units="ms"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>fedegermi@google.com</owner>
   <owner>marq@chromium.org</owner>
   <summary>
@@ -852,7 +872,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.BackgroundRefresh.LaunchType"
-    enum="LaunchTypeForBackgroundRefreshType" expires_after="2027-03-07">
+    enum="LaunchTypeForBackgroundRefreshType" expires_after="2027-05-09">
   <owner>fedegermi@google.com</owner>
   <owner>marq@chromium.org</owner>
   <summary>
@@ -908,7 +928,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.BackgroundRefresh.TaskDuration" units="ms"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>fedegermi@google.com</owner>
   <owner>marq@chromium.org</owner>
   <summary>
@@ -919,7 +939,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.BackgroundRefresh.TaskDuration.Timeout" units="ms"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>fedegermi@google.com</owner>
   <owner>marq@chromium.org</owner>
   <summary>
@@ -1070,7 +1090,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.CertificateVerification.TrustEvaluationMatch"
-    enum="Boolean" expires_after="2027-03-09">
+    enum="Boolean" expires_after="2027-05-09">
   <owner>fedegermi@google.com</owner>
   <owner>bling-fundamentals@google.com</owner>
   <summary>
@@ -1143,6 +1163,68 @@ chromium-metrics-reviews@google.com.
   <summary>
     Records the outcome of a context menu update triggered by a long-press
     gesture. Reported after the DOM element at the gesture point is retrieved.
+  </summary>
+</histogram>
+
+<histogram name="IOS.ContextualCueing.CueFormFactor.Shown" enum="CueFormFactor"
+    expires_after="2027-05-19">
+  <owner>kanouche@google.com</owner>
+  <owner>bling-alchemy-eng@google.com</owner>
+  <summary>
+    Records the UI form factor (infobar banner or omnibox chip) of a Gemini
+    contextual cue when it is shown to the user.
+  </summary>
+</histogram>
+
+<histogram name="IOS.ContextualCueing.CueInteraction{CueInteractionSlice}"
+    enum="ContextualCueingInteraction" expires_after="2027-05-19">
+  <owner>kanouche@google.com</owner>
+  <owner>bling-alchemy-eng@google.com</owner>
+  <summary>
+    Records how a shown Gemini contextual cue presentation ended for
+    {CueInteractionSlice}. Logged at most once per cue presentation. For infobar
+    banners, a dismissal is recorded only when the user swipes the banner away
+    or dismisses its settings sheet; a banner that times out records nothing
+    here (timeouts are in
+    Mobile.Messages.Banner.Dismiss.InfobarTypeContextualCue). When the user
+    opens the settings sheet from a banner, the first action taken in the sheet
+    (edit prompt, suggestions settings, or dismissal) is recorded. For omnibox
+    chips, no dismissal is recorded: a chip that collapses without being tapped
+    records nothing here. Nothing is recorded either when the cue is removed
+    because of a navigation, a tab switch, or Gemini being opened from another
+    entry point.
+  </summary>
+  <token key="CueInteractionSlice">
+    <variant name="" summary="all contextual cue presentations"/>
+    <variant name=".Category.Education"
+        summary="contextual cues classified as Education"/>
+    <variant name=".Category.Shopping"
+        summary="contextual cues classified as Shopping"/>
+    <variant name=".Infobar"
+        summary="contextual cues shown as an infobar banner"/>
+    <variant name=".OmniboxChip"
+        summary="contextual cues shown as an omnibox chip"/>
+  </token>
+</histogram>
+
+<histogram name="IOS.ContextualCueing.CueShown.Category"
+    enum="IOSContextualCueCategory" expires_after="2027-05-19">
+  <owner>kanouche@google.com</owner>
+  <owner>bling-alchemy-eng@google.com</owner>
+  <summary>
+    Records the vertical page category (or Unknown if unavailable) associated
+    with a Gemini contextual cue when it is shown to the user.
+  </summary>
+</histogram>
+
+<histogram name="IOS.ContextualCueing.CueShownLatency" units="ms"
+    expires_after="2027-05-19">
+  <owner>kanouche@google.com</owner>
+  <owner>bling-alchemy-eng@google.com</owner>
+  <summary>
+    Records the elapsed time from when page classification started on a visible
+    tab until the Gemini contextual cue was shown. Not recorded if the tab was
+    backgrounded before the cue was shown.
   </summary>
 </histogram>
 
@@ -1347,29 +1429,8 @@ chromium-metrics-reviews@google.com.
   <token key="ContextualPanelItemType" variants="ContextualPanelItemType"/>
 </histogram>
 
-<histogram name="IOS.CookieCopyWorkaroundMissingCookies" units="count"
-    expires_after="2026-07-01">
-  <owner>justincohen@chromium.org</owner>
-  <owner>bling-fundamentals@google.com</owner>
-  <summary>
-    Used by the SkipCookieCaching experiment in the enabled-with-copy-workaround
-    mode. Records the count of cookies that failed a round-trip conversion from
-    NSHTTPCookie to net::CanonicalCookie and back again.
-  </summary>
-</histogram>
-
-<histogram name="IOS.CookieCopyWorkaroundTime" units="ms"
-    expires_after="2026-07-01">
-  <owner>justincohen@chromium.org</owner>
-  <owner>bling-fundamentals@google.com</owner>
-  <summary>
-    Used by the SkipCookieCaching experiment in the enabled-with-copy-workaround
-    mode. Records the performance overhead of the copy operation.
-  </summary>
-</histogram>
-
 <histogram name="IOS.CredentialExchange.CredentialExportScreenAction"
-    enum="CredentialExportScreenAction" expires_after="2027-02-01">
+    enum="CredentialExportScreenAction" expires_after="2027-05-09">
   <owner>rgod@google.com</owner>
   <owner>sinhasourav@google.com</owner>
   <owner>bling-transactions@google.com</owner>
@@ -1440,7 +1501,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.CredentialExtension.IsEnabled.Startup" enum="Boolean"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>rgod@google.com</owner>
   <owner>tmartino@chromium.org</owner>
   <owner>bling-transactions-eng@google.com</owner>
@@ -1530,7 +1591,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.CredentialExtension.QuickPasskeyUseCount" units="count"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>rgod@google.com</owner>
   <owner>tmartino@chromium.org</owner>
   <owner>bling-transactions-eng@google.com</owner>
@@ -1672,7 +1733,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.CrossPlatformPromos.Promo.Shown.{Source}"
-    enum="IOSCrossPlatformPromoType" expires_after="2027-01-24">
+    enum="IOSCrossPlatformPromoType" expires_after="2027-05-09">
   <owner>hiramahmood@google.com</owner>
   <owner>scottyoder@google.com</owner>
   <owner>bling-pandamonium@google.com</owner>
@@ -1962,11 +2023,15 @@ chromium-metrics-reviews@google.com.
   <owner>gujen@google.com</owner>
   <owner>rkgibson@google.com</owner>
   <owner>bling-mony-pod@google.com</owner>
-  <summary>The default browser promo type shown to the user.</summary>
+  <summary>
+    The default browser promo type shown to the user. Before M160, the Stay Safe
+    and Made for iOS buckets were swapped: Stay Safe impressions were recorded
+    as Made for iOS and vice versa.
+  </summary>
 </histogram>
 
 <histogram name="IOS.DefaultBrowserSettingsPageUsage{Source}"
-    enum="IOSDefaultBrowserSettingsPageUsage" expires_after="2027-03-07">
+    enum="IOSDefaultBrowserSettingsPageUsage" expires_after="2027-05-09">
   <owner>gayane@google.com</owner>
   <owner>bling-mony-pod@google.com</owner>
   <summary>
@@ -2044,7 +2109,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.DefaultStatusAPI.CooldownError.DaysLeft" units="Days"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>gujen@google.com</owner>
   <owner>sebsg@chromium.org</owner>
   <owner>rkgibson@google.com</owner>
@@ -2062,7 +2127,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.DefaultStatusAPI.DaysSinceLastSuccessfulCall" units="Days"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>gujen@google.com</owner>
   <owner>sebsg@chromium.org</owner>
   <owner>rkgibson@google.com</owner>
@@ -2080,7 +2145,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.DefaultStatusAPI.DefaultStatusRetention"
-    enum="IOSDefaultStatusRetention" expires_after="2027-03-07">
+    enum="IOSDefaultStatusRetention" expires_after="2027-05-09">
   <owner>gujen@google.com</owner>
   <owner>sebsg@chromium.org</owner>
   <owner>rkgibson@google.com</owner>
@@ -2182,12 +2247,12 @@ chromium-metrics-reviews@google.com.
   </token>
 </histogram>
 
-<!-- LINT.ThenChange(/ios/chrome/browser/default_browser/default_status/model/default_status_helper.mm:kCohortCount) -->
+<!-- LINT.ThenChange(/ios/chrome/browser/default_browser/default_status/model/default_browser_api_monitor.mm:kCohortCount) -->
 
 <!-- TODO(crbug.com/401551080) Mark this "expires-never" after validating it works as intended. -->
 
 <histogram name="IOS.DefaultStatusAPI.IsDefaultBrowser.StrictCohorts"
-    enum="Boolean" expires_after="2027-03-07">
+    enum="Boolean" expires_after="2027-05-09">
   <owner>gujen@google.com</owner>
   <owner>sebsg@chromium.org</owner>
   <owner>rkgibson@google.com</owner>
@@ -2210,7 +2275,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.DefaultStatusAPI.OutcomeType"
-    enum="IOSDefaultStatusAPIOutcomeType" expires_after="2027-03-07">
+    enum="IOSDefaultStatusAPIOutcomeType" expires_after="2027-05-09">
   <owner>gujen@google.com</owner>
   <owner>sebsg@chromium.org</owner>
   <owner>rkgibson@google.com</owner>
@@ -2227,7 +2292,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Desktop.Promo.TotalImpressionsLimitHit" enum="Boolean"
-    expires_after="2026-11-01">
+    expires_after="2027-05-09">
   <owner>hiramahmood@google.com</owner>
   <owner>bling-pandamonium@google.com</owner>
   <summary>
@@ -2285,7 +2350,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Discover.BackgroundRefresh.ServiceAvailability"
-    enum="DiscoverFeedServiceAvailability" expires_after="2027-03-21">
+    enum="DiscoverFeedServiceAvailability" expires_after="2027-05-23">
   <owner>sadhvikch@google.com</owner>
   <owner>sreeshmanair@google.com</owner>
   <owner>iga-discover-bld@google.com</owner>
@@ -2356,10 +2421,10 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.DocumentDownload.ConflictResolution"
-    enum="DocumentDownloadConflictResolution" expires_after="2026-12-28">
+    enum="DocumentDownloadConflictResolution" expires_after="2027-05-02">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
-  <owner>bling-team@google.com</owner>
+  <owner>bling-squid-squad@google.com</owner>
   <summary>
     Whether there was already a download in progress when starting a document
     download and how it was resolved.
@@ -2370,7 +2435,7 @@ chromium-metrics-reviews@google.com.
     expires_after="2027-05-02">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
-  <owner>bling-team@google.com</owner>
+  <owner>bling-squid-squad@google.com</owner>
   <summary>The final state of the document download.</summary>
 </histogram>
 
@@ -2378,23 +2443,23 @@ chromium-metrics-reviews@google.com.
     expires_after="2027-05-02">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
-  <owner>bling-team@google.com</owner>
+  <owner>bling-squid-squad@google.com</owner>
   <summary>The mime type of a document downloaded from Preview.</summary>
 </histogram>
 
 <histogram name="IOS.DocumentDownload.SizeInMB" units="MB"
-    expires_after="2026-12-28">
+    expires_after="2027-05-02">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
-  <owner>bling-team@google.com</owner>
+  <owner>bling-squid-squad@google.com</owner>
   <summary>The size of a document downloaded from Preview (in MB).</summary>
 </histogram>
 
 <histogram name="IOS.DocumentDownload.StateAtNavigation"
-    enum="DocumentDownloadState" expires_after="2026-12-28">
+    enum="DocumentDownloadState" expires_after="2027-05-02">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
-  <owner>bling-team@google.com</owner>
+  <owner>bling-squid-squad@google.com</owner>
   <summary>
     The state of the download when the user navigates out of the document.
   </summary>
@@ -2459,7 +2524,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.EditMenu.SelectedAction" enum="IOSEditMenuActions"
-    expires_after="2027-03-09">
+    expires_after="2027-05-09">
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-team@google.com</owner>
   <summary>
@@ -2716,7 +2781,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.FileUploadPanel.Camera.Result" enum="BooleanSuccess"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-team@google.com</owner>
@@ -2727,7 +2792,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.FileUploadPanel.CameraActionVariant"
-    enum="IOSFileUploadPanelCameraActionVariant" expires_after="2027-03-21">
+    enum="IOSFileUploadPanelCameraActionVariant" expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-team@google.com</owner>
@@ -2739,7 +2804,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="IOS.FileUploadPanel.ContextMenuActionVariant"
     enum="IOSFileUploadPanelContextMenuActionVariant"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-team@google.com</owner>
@@ -2751,7 +2816,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.FileUploadPanel.ContextMenuVariant"
-    enum="IOSFileUploadPanelContextMenuVariant" expires_after="2027-03-21">
+    enum="IOSFileUploadPanelContextMenuVariant" expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-team@google.com</owner>
@@ -2762,7 +2827,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.FileUploadPanel.EntryPointVariant"
-    enum="IOSFileUploadPanelEntryPointVariant" expires_after="2027-03-21">
+    enum="IOSFileUploadPanelEntryPointVariant" expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-team@google.com</owner>
@@ -2773,7 +2838,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.FileUploadPanel.FilePicker.FileCount" units="count"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-team@google.com</owner>
@@ -2784,7 +2849,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.FileUploadPanel.FilePicker.Result" enum="BooleanSuccess"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-team@google.com</owner>
@@ -2819,7 +2884,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.FileUploadPanel.PhotoPicker.FileCount" units="count"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-team@google.com</owner>
@@ -2830,7 +2895,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.FileUploadPanel.PhotoPicker.Result" enum="BooleanSuccess"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-team@google.com</owner>
@@ -2841,7 +2906,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.FileUploadPanel.PhotoPicker.ResultLoader.FileCount"
-    units="count" expires_after="2027-03-21">
+    units="count" expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>bling-team@google.com</owner>
   <summary>
@@ -2851,7 +2916,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.FileUploadPanel.PhotoPicker.ResultLoader.Result"
-    enum="BooleanSuccess" expires_after="2027-03-21">
+    enum="BooleanSuccess" expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>bling-team@google.com</owner>
   <summary>
@@ -2861,7 +2926,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.FileUploadPanel.SubmittedFileCount" units="count"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-team@google.com</owner>
@@ -2935,7 +3000,6 @@ chromium-metrics-reviews@google.com.
     <variant name="Lens"/>
     <variant name="LockedIncognitoTabs" summary="Locked Incognito Tabs"/>
     <variant name="PasswordsInOtherApps" summary="Passwords In Other Apps"/>
-    <variant name="PriceTracking" summary="Price Tracking"/>
     <variant name="SaveAutofillPasswords"
         summary="Save and Autofill Passwords"/>
     <variant name="SharePasswords" summary="Share Passwords"/>
@@ -3025,7 +3089,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Frame.FirstInputDelay.MainFrame2" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>danieltwhite@chromium.org</owner>
   <owner>bling-fundamentals@google.com</owner>
   <summary>
@@ -3076,8 +3140,8 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="IOS.Frame.InteractionToNextPaint.{FrameType}" units="ms"
-    expires_after="2027-03-30">
+<histogram name="IOS.Frame.InteractionToNextPaint.{FrameType}{NavigationType}"
+    units="ms" expires_after="2027-03-30">
   <owner>jfle@google.com</owner>
   <owner>bling-fundamentals@google.com</owner>
   <summary>
@@ -3086,7 +3150,9 @@ chromium-metrics-reviews@google.com.
     interactions throughout a user's visit to a page, capturing the 98th
     percentile latency (discarding outliers).
 
-    This histogram records the INP {FrameType}.
+    This histogram records the INP {FrameType} {NavigationType}. For
+    AfterBackForwardCacheRestore variants, only interactions after restore are
+    measured.
 
     Measured via the JavaScript PerformanceObserver API, where event timing
     entries have a minimum duration threshold of 16ms. As a result, interactions
@@ -3104,6 +3170,11 @@ chromium-metrics-reviews@google.com.
     but with less precision due to PerformanceObserver.
   </summary>
   <token key="FrameType" variants="IOSFrameType"/>
+  <token key="NavigationType">
+    <variant name="" summary="for normal page loads"/>
+    <variant name=".AfterBackForwardCacheRestore"
+        summary="after a back/forward cache restore"/>
+  </token>
 </histogram>
 
 <histogram name="IOS.Fullscreen.State" enum="CrFullscreenState"
@@ -3150,7 +3221,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Fullscreen.TimeSpentScrollingToTheBottom" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>alionadangla@chromium.org</owner>
   <owner>scottyoder@google.com</owner>
   <summary>
@@ -3321,7 +3392,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Gemini.EntryPoint.Available" enum="IOSGeminiEntryPoint"
-    expires_after="2027-03-10">
+    expires_after="2027-05-09">
   <owner>yasamans@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
   <improvement direction="HIGHER_IS_BETTER"/>
@@ -3356,7 +3427,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Gemini.Feedback" enum="IOSGeminiFeedback"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>joepeplowski@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
   <summary>
@@ -3431,6 +3502,22 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="IOS.Gemini.FRE.ConsentAction.{Action}"
+    enum="IOSGeminiEntryPoint" expires_after="2027-05-19">
+  <owner>kanouche@google.com</owner>
+  <owner>bling-alchemy-eng@google.com</owner>
+  <summary>
+    Records the entry point that triggered the Gemini FRE when the user {Action}
+    on the consent screen. Recorded together with IOS.Gemini.FRE.ConsentAction.
+  </summary>
+  <token key="Action">
+    <variant name="Accept" summary="accepted"/>
+    <variant name="Dismiss" summary="dismissed"/>
+    <variant name="LinkClick"
+        summary="tapped a link for additional information"/>
+  </token>
+</histogram>
+
 <histogram name="IOS.Gemini.FRE.EntryPoint" enum="IOSGeminiEntryPoint"
     expires_after="2027-04-18">
   <owner>sebsg@chromium.org</owner>
@@ -3495,7 +3582,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Gemini.ImageRemix.IPH.DismissalReason"
-    enum="InProductHelpDismissalReason" expires_after="2027-03-21">
+    enum="InProductHelpDismissalReason" expires_after="2027-05-23">
   <owner>joepeplowski@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
   <summary>
@@ -3689,7 +3776,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Gemini.Prompt.MultiTabUsed" enum="Boolean"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>joepeplowski@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
   <summary>
@@ -3707,7 +3794,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Gemini.Prompt.TabsAttachedCount" units="count"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>joepeplowski@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
   <summary>
@@ -3735,7 +3822,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Gemini.Response.Latency" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>joepeplowski@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -3746,7 +3833,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Gemini.Response.Latency.MultiTabNotUsed" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>joepeplowski@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -3758,7 +3845,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Gemini.Response.Latency.MultiTabUsed" units="ms"
-    expires_after="2027-01-14">
+    expires_after="2027-05-23">
   <owner>joepeplowski@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -3790,7 +3877,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Gemini.Response.Latency.WithoutContext" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>kanouche@google.com</owner>
   <owner>bling-alchemy@google.com</owner>
   <summary>
@@ -3860,7 +3947,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Gemini.SessionLength.FRE.{SessionType}" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>kanouche@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
   <summary>
@@ -3877,7 +3964,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Gemini.SessionLength.{SessionType}" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>kanouche@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
   <summary>
@@ -3899,16 +3986,6 @@ chromium-metrics-reviews@google.com.
   <summary>
     Records whether the page loading snackbar is shown on the opening invocation
     while page context is loading.
-  </summary>
-</histogram>
-
-<histogram name="IOS.Gemini.SignInRequiredSnackbarShown"
-    enum="IOSGeminiEntryPoint" expires_after="2026-11-01">
-  <owner>joemerramos@google.com</owner>
-  <owner>bling-alchemy-eng@google.com</owner>
-  <summary>
-    Records the entry point source from which Gemini was triggered on a page
-    when the sign-in required snackbar is shown.
   </summary>
 </histogram>
 
@@ -4061,7 +4138,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.HomeCustomization.Background.Color.Outcome"
-    enum="IOSBackgroundSelectionOutcome" expires_after="2027-03-21">
+    enum="IOSBackgroundSelectionOutcome" expires_after="2027-05-23">
   <owner>cheickcisse@google.com</owner>
   <owner>bling-mony-pod@google.com</owner>
   <summary>
@@ -4084,7 +4161,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="IOS.HomeCustomization.Background.Gallery.CollectionImageFetchError"
-    enum="IOSNtpBackgroundServiceErrorType" expires_after="2027-03-21">
+    enum="IOSNtpBackgroundServiceErrorType" expires_after="2027-05-23">
   <owner>cheickcisse@google.com</owner>
   <owner>bling-mony-pod@google.com</owner>
   <summary>
@@ -4096,7 +4173,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="IOS.HomeCustomization.Background.Gallery.CollectionInfoFetchError"
-    enum="IOSNtpBackgroundServiceErrorType" expires_after="2027-03-21">
+    enum="IOSNtpBackgroundServiceErrorType" expires_after="2027-05-23">
   <owner>cheickcisse@google.com</owner>
   <owner>bling-mony-pod@google.com</owner>
   <summary>
@@ -4120,7 +4197,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="IOS.HomeCustomization.Background.Gallery.ImageDownloadSuccessful"
-    enum="Boolean" expires_after="2027-03-21">
+    enum="Boolean" expires_after="2027-05-23">
   <owner>cheickcisse@google.com</owner>
   <owner>bling-mony-pod@google.com</owner>
   <summary>
@@ -4131,7 +4208,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.HomeCustomization.Background.Gallery.MaxVisibleItemIndex"
-    units="index" expires_after="2027-03-21">
+    units="index" expires_after="2027-05-23">
   <owner>cheickcisse@google.com</owner>
   <owner>bling-mony-pod@google.com</owner>
   <summary>
@@ -4143,7 +4220,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="IOS.HomeCustomization.Background.Gallery.MaxVisibleSectionIndex"
-    units="index" expires_after="2027-03-21">
+    units="index" expires_after="2027-05-23">
   <owner>cheickcisse@google.com</owner>
   <owner>bling-mony-pod@google.com</owner>
   <summary>
@@ -4153,7 +4230,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.HomeCustomization.Background.Gallery.Outcome"
-    enum="IOSBackgroundSelectionOutcome" expires_after="2027-03-21">
+    enum="IOSBackgroundSelectionOutcome" expires_after="2027-05-23">
   <owner>cheickcisse@google.com</owner>
   <owner>bling-mony-pod@google.com</owner>
   <summary>
@@ -4175,19 +4252,8 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="IOS.HomeCustomization.Background.Ntp.CacheCleanupEvent"
-    enum="NtpBackgroundCacheCleanupEvent" expires_after="2027-01-19">
-  <owner>pabouchard@google.com</owner>
-  <owner>bling-mony-pod@google.com</owner>
-  <summary>
-    Records events related to the NTP background image fetcher cache cleanup.
-    Logged once, the first time the NTP is loaded for a user requiring the
-    migration, and never again.
-  </summary>
-</histogram>
-
 <histogram name="IOS.HomeCustomization.Background.Ntp.ImageDownloadErrorCode"
-    enum="HttpResponseCode" expires_after="2027-03-21">
+    enum="HttpResponseCode" expires_after="2027-05-23">
   <owner>cheickcisse@google.com</owner>
   <owner>bling-mony-pod@google.com</owner>
   <summary>
@@ -4209,7 +4275,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.HomeCustomization.Background.Ntp.Loaded"
-    enum="IOSHomeCustomizationBackgroundStyle" expires_after="2027-03-21">
+    enum="IOSHomeCustomizationBackgroundStyle" expires_after="2027-05-23">
   <owner>cheickcisse@google.com</owner>
   <owner>bling-mony-pod@google.com</owner>
   <summary>
@@ -4219,7 +4285,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.HomeCustomization.Background.RecentlyUsed.ClickCount"
-    units="count" expires_after="2027-03-21">
+    units="count" expires_after="2027-05-23">
   <owner>cheickcisse@google.com</owner>
   <owner>bling-mony-pod@google.com</owner>
   <summary>
@@ -4254,7 +4320,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="IOS.HomeCustomization.Background.UserUploaded.ImageMemoryFootprint"
-    units="KB" expires_after="2027-03-21">
+    units="KB" expires_after="2027-05-23">
   <owner>cheickcisse@google.com</owner>
   <owner>bling-mony-pod@google.com</owner>
   <summary>
@@ -4317,7 +4383,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.HomeCustomization.MagicStack.Tips.Enabled" enum="Boolean"
-    expires_after="2027-01-19">
+    expires_after="2027-05-23">
   <owner>bwwilliams@google.com</owner>
   <owner>adamta@google.com</owner>
   <owner>bling-pandamonium@google.com</owner>
@@ -4328,7 +4394,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.HomeCustomization.Opened"
-    enum="IOSHomeCustomizationEntrypoint" expires_after="2027-03-21">
+    enum="IOSHomeCustomizationEntrypoint" expires_after="2027-05-23">
   <owner>adamta@google.com</owner>
   <owner>bling-pandamonium@google.com</owner>
   <summary>
@@ -4381,7 +4447,7 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="IOS.Incognito.TimeSpent" units="ms" expires_after="2027-03-07">
+<histogram name="IOS.Incognito.TimeSpent" units="ms" expires_after="2027-05-09">
   <owner>olivierrobin@chromium.org</owner>
   <owner>qpubert@google.com</owner>
   <summary>
@@ -4423,7 +4489,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.IncognitoLockImpression"
-    enum="IncognitoLockImpressionType" expires_after="2027-03-07">
+    enum="IncognitoLockImpressionType" expires_after="2027-05-09">
   <owner>alimariam@google.com</owner>
   <owner>chrome-browser-privacy-team@google.com</owner>
   <summary>Logged when the Incognito lock overlay is displayed.</summary>
@@ -4448,7 +4514,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.IncognitoLockSettingStartupState"
-    enum="IncognitoLockSettingStartupState" expires_after="2027-03-07">
+    enum="IncognitoLockSettingStartupState" expires_after="2027-05-09">
   <owner>alimariam@google.com</owner>
   <owner>chrome-browser-privacy-team@google.com</owner>
   <summary>
@@ -5018,7 +5084,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.MagicStack.Module.Disabled" enum="IOSMagicStackModuleType"
-    expires_after="2027-01-25">
+    expires_after="2027-05-23">
   <owner>thegreenfrog@chromium.org</owner>
   <owner>bling-pandamonium@google.com</owner>
   <summary>Records when a module was disabled.</summary>
@@ -5422,7 +5488,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="IOS.MetricKit.{MXVersion}ForegroundTimePerDay{ActivityReportDomain}"
-    units="s" expires_after="2027-03-07">
+    units="s" expires_after="2027-05-09">
   <owner>justincohen@chromium.org</owner>
   <owner>olivierrobin@chromium.org</owner>
   <summary>
@@ -5452,7 +5518,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.MetricKit.{MXVersion}OptimizedTimeToFirstDraw" units="ms"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>justincohen@chromium.org</owner>
   <owner>bling-fundamentals@google.com</owner>
   <summary>
@@ -5569,7 +5635,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.MostVisited.AIM.ImpressionIndex" units="index"
-    expires_after="2027-01-09">
+    expires_after="2027-05-23">
   <owner>ericekey@google.com</owner>
   <owner>bling-pandamonium@google.com</owner>
   <summary>
@@ -5684,7 +5750,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="IOS.Notifications.PriceTracking.ClientStatus.Enabled.ByProvider"
-    enum="Boolean" expires_after="2027-03-07">
+    enum="Boolean" expires_after="2027-05-09">
   <owner>davidjm@chromium.org</owner>
   <owner>chrome-shopping@google.come</owner>
   <summary>
@@ -5808,7 +5874,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Notifications.Tips.{Event}" enum="IOSTipsNotificationType"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>scottyoder@google.com</owner>
   <owner>bling-gsu-pod@google.com</owner>
   <summary>Logs when a Tips notification {Event}.</summary>
@@ -5847,7 +5913,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.NTP.Impression" enum="IOSNTPImpressionType"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>thegreenfrog@chromium.org</owner>
   <owner>bling-team@google.com</owner>
   <summary>
@@ -5867,7 +5933,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.NTP.LandscapeMode" enum="Boolean"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>cheickcisse@google.com</owner>
   <owner>bling-mony-pod@google.com</owner>
   <summary>
@@ -5898,7 +5964,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.NumberOfContextsToOpen" enum="ContextsToOpen"
-    expires_after="2026-12-20">
+    expires_after="2027-05-09">
   <owner>fedegermi@google.com</owner>
   <owner>bling-fundamentals@google.com</owner>
   <summary>
@@ -6326,7 +6392,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="IOS.PageContext.AnnotatedPageContent.{Config}.HighRangeSizeInKB"
-    units="KB" expires_after="2027-03-21">
+    units="KB" expires_after="2027-05-23">
   <owner>nicolasmacbeth@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
   <summary>
@@ -6356,7 +6422,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.PageContext.{Task}.{Status}.Latency" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>nicolasmacbeth@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
   <summary>
@@ -6379,14 +6445,14 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.PageLoadCount.Counts"
-    enum="IOSPageLoadCountNavigationType" expires_after="2027-03-07">
+    enum="IOSPageLoadCountNavigationType" expires_after="2027-05-09">
   <owner>gambard@chromium.org</owner>
   <owner>bling-team@google.com</owner>
   <summary>The number of navigation started events by navigation type.</summary>
 </histogram>
 
 <histogram name="IOS.PageLoadCount.LoadingStarted" units="units"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>gambard@chromium.org</owner>
   <owner>bling-team@google.com</owner>
   <summary>
@@ -6406,25 +6472,13 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.PageLoadTiming.OmnibarToPageLoaded" units="ms"
-    expires_after="2027-03-09">
+    expires_after="2027-05-09">
   <owner>gambard@chromium.org</owner>
   <owner>bling-fundamentals@google.com</owner>
   <summary>
     Measures the time from the end of user input in the omnibox to when the page
     is fully loaded. Only measures page loads initiated by user typing a URL or
     selecting a suggested entry from the URL bar.
-  </summary>
-</histogram>
-
-<histogram name="IOS.ParcelTracking.OptInStatus"
-    enum="IOSParcelTrackingOptInStatus" expires_after="2025-07-06">
-  <owner>hiramahmood@google.com</owner>
-  <owner>bling-pandamonium@google.com</owner>
-  <summary>
-    Logs the opt-in status the user has given for whether or not they allow
-    parcel tracking on the device. Logged once per app start. For users who have
-    not yet interacted with the opt-in prompt, new users on M127 will log
-    StatusNotSet, while users before M127 will log AskToTrack.
   </summary>
 </histogram>
 
@@ -6442,6 +6496,31 @@ chromium-metrics-reviews@google.com.
   <summary>The length of the selection received from javascript.</summary>
 </histogram>
 
+<histogram name="IOS.PasskeyCreationBottomSheet.ExitReason"
+    enum="PasskeyCreationBottomSheetExitReason" expires_after="2027-04-11">
+  <owner>sugoi@chromium.org</owner>
+  <owner>tmartino@chromium.org</owner>
+  <owner>bling-transactions@google.com</owner>
+  <summary>
+    Records the mutually exclusive exit reason of the modal Passkey Creation
+    Bottom Sheet on iOS. Emitted once per bottom sheet lifecycle when the user
+    confirms creation, falls back to saving another way, dismisses the sheet,
+    fails reauthentication, or when the sheet fails to present or is dismissed
+    externally.
+  </summary>
+</histogram>
+
+<histogram name="IOS.PasskeySuggestionBottomSheet.ExitReason"
+    enum="PasskeySuggestionBottomSheetExitReason" expires_after="2027-04-11">
+  <owner>sugoi@chromium.org</owner>
+  <owner>bling-transactions@google.com</owner>
+  <summary>
+    Tracks the exit reason for the modal passkey suggestion bottom sheet
+    (dismissal, passkey selection, More Passkeys fallback, long press menu
+    actions, or presentation failure). Recorded at most once per sheet instance.
+  </summary>
+</histogram>
+
 <histogram name="IOS.PasswordBottomSheet.Details.ValidCredential"
     enum="Boolean" expires_after="2027-04-11">
   <owner>sugoi@chromium.org</owner>
@@ -6457,8 +6536,8 @@ chromium-metrics-reviews@google.com.
   <owner>sugoi@chromium.org</owner>
   <owner>tmartino@chromium.org</owner>
   <summary>
-    Tracks the bottom sheet dismissal, use of a password suggestion and long
-    press menu events.
+    Tracks the autofill/conditional credential bottom sheet dismissal, use of a
+    password or conditional passkey suggestion, and long press menu events.
   </summary>
 </histogram>
 
@@ -6537,7 +6616,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.PasswordManager.TrustedVaultKeyRetrievalPromo.Action"
-    enum="PromoWithTrustedVaultKeyRetrievalAction" expires_after="2026-07-19">
+    enum="PromoWithTrustedVaultKeyRetrievalAction" expires_after="2027-03-01">
   <owner>ylahodiuk@google.com</owner>
   <owner>rgod@google.com</owner>
   <summary>
@@ -6546,6 +6625,8 @@ chromium-metrics-reviews@google.com.
     upon' event per a single 'Displayed' event (this can make the interpretation
     harder as we are not be able to distinguish 100 display with 1 activation
     each, or 100 display with 50 having 2 activations and 50 without any).
+    Warning: this histogram was expired from 2026-07-19 to 2026-11-18; data may
+    be missing.
   </summary>
 </histogram>
 
@@ -6560,7 +6641,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.PaymentsBottomSheet.ExitReason"
-    enum="PaymentsSuggestionBottomSheetExitReason" expires_after="2027-03-14">
+    enum="PaymentsSuggestionBottomSheetExitReason" expires_after="2027-05-23">
   <owner>sugoi@chromium.org</owner>
   <owner>tmartino@chromium.org</owner>
   <summary>
@@ -6685,7 +6766,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.PersistTabContext.DeleteDirectoryResult"
-    enum="IOSPersistTabContextDeleteDirectoryResult" expires_after="2027-03-14">
+    enum="IOSPersistTabContextDeleteDirectoryResult" expires_after="2027-05-23">
   <owner>cloutierc@google.com</owner>
   <owner>nicolasmacbeth@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
@@ -6744,7 +6825,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.PersistTabContext.ReadTime" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>cloutierc@google.com</owner>
   <owner>nicolasmacbeth@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
@@ -6756,7 +6837,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.PersistTabContext.Size" units="bytes"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>cloutierc@google.com</owner>
   <owner>nicolasmacbeth@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
@@ -6767,7 +6848,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.PersistTabContext.StorageDifference" units="difference"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>cloutierc@google.com</owner>
   <owner>nicolasmacbeth@google.com</owner>
   <owner>bling-alchemy-eng@google.com</owner>
@@ -7284,7 +7365,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.ReaderMode.AccessPointWithMode"
-    enum="ReaderModeAccessPointWithMode" expires_after="2027-03-09">
+    enum="ReaderModeAccessPointWithMode" expires_after="2027-05-09">
   <owner>fernandex@google.com</owner>
   <owner>qpubert@google.com</owner>
   <owner>bling-squid-squad@google.com</owner>
@@ -7397,7 +7478,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.ReaderMode.State" enum="ReaderModeState"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>fernandex@google.com</owner>
   <owner>bling-squid-squad@google.com</owner>
   <summary>
@@ -7419,7 +7500,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.ReaderMode.TimeSpent" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>fernandex@google.com</owner>
   <owner>bling-squid-squad@google.com</owner>
   <summary>
@@ -7578,7 +7659,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.SafariImport.Import.ExitOnStage"
-    enum="SafariDataImportStage" expires_after="2027-03-14">
+    enum="SafariDataImportStage" expires_after="2027-05-23">
   <owner>ginnyhuang@chromium.org</owner>
   <owner>bling-pandamonium@google.com</owner>
   <summary>
@@ -7885,7 +7966,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.SaveToDrive.UI.ManageStorageAlert.Shown"
-    enum="BooleanShown" expires_after="2027-03-21">
+    enum="BooleanShown" expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-squid-squad@google.com</owner>
@@ -7897,7 +7978,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.SaveToDrive.UI.MimeType.{Outcome}"
-    enum="DownloadMimeTypeResult" expires_after="2027-01-15">
+    enum="DownloadMimeTypeResult" expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-squid-squad@google.com</owner>
@@ -7925,7 +8006,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.SaveToDrive.UI.Outcome" enum="IOSSaveToDriveOutcomeType"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-squid-squad@google.com</owner>
@@ -7950,7 +8031,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.SaveToDrive.UploadTask.FinalState"
-    enum="IOSSaveToDriveUploadTaskStateType" expires_after="2027-03-21">
+    enum="IOSSaveToDriveUploadTaskStateType" expires_after="2027-05-23">
   <owner>qpubert@google.com</owner>
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-squid-squad@google.com</owner>
@@ -8297,14 +8378,14 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.SearchWith.Trigger" enum="IOSSearchWithContext"
-    expires_after="2027-03-09">
+    expires_after="2027-05-09">
   <owner>olivierrobin@chromium.org</owner>
   <owner>bling-squid-squad@google.com</owner>
   <summary>The context in which Search With has been triggered.</summary>
 </histogram>
 
 <histogram name="IOS.Sessions.DiscardedSceneConnectedAfterBeingPurged"
-    enum="Boolean" expires_after="2027-03-07">
+    enum="Boolean" expires_after="2027-05-09">
   <owner>sdefresne@google.com</owner>
   <owner>bling-fundamentals@google.com</owner>
   <summary>
@@ -8378,7 +8459,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.SetUpList.ItemCompleted" enum="IOSSetUpListItemType"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>scottyoder@google.com</owner>
   <owner>bling-pandamonium@google.com</owner>
   <summary>
@@ -8949,7 +9030,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.SyncedSetUp.Interstitial.RemotePrefDifference"
-    enum="SyncedSetUpRemotePrefDifference" expires_after="2027-03-21">
+    enum="SyncedSetUpRemotePrefDifference" expires_after="2027-05-23">
   <owner>ericekey@google.com</owner>
   <owner>bwwilliams@google.com</owner>
   <owner>scottyoder@google.com</owner>
@@ -8961,7 +9042,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.SyncedSetUp.Interstitial.Shown" enum="Boolean"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>ericekey@google.com</owner>
   <owner>bwwilliams@google.com</owner>
   <owner>scottyoder@google.com</owner>
@@ -8972,7 +9053,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.SyncedSetUp.PrefApplied" enum="SyncedSetUpAppliedPref"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>bwwilliams@google.com</owner>
   <owner>scottyoder@google.com</owner>
   <owner>ericekey@google.com</owner>
@@ -8996,7 +9077,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.SyncedSetUp.Snackbar.Interaction"
-    enum="SyncedSetUpSnackbarInteraction" expires_after="2027-03-21">
+    enum="SyncedSetUpSnackbarInteraction" expires_after="2027-05-23">
   <owner>ericekey@google.com</owner>
   <owner>bwwilliams@google.com</owner>
   <owner>scottyoder@google.com</owner>
@@ -9008,7 +9089,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.SyncedSetUp.TriggerSource" enum="SyncedSetUpTriggerSource"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>ericekey@google.com</owner>
   <owner>bwwilliams@google.com</owner>
   <owner>scottyoder@google.com</owner>
@@ -9286,7 +9367,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.TabSwitcher.TimeSpent" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>huitingyu@google.com</owner>
   <owner>bling-pandamonium@google.com</owner>
   <summary>
@@ -9387,7 +9468,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.TipsMagicStack.Module.TappedType" enum="TipIdentifier"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>bmcclure@google.com</owner>
   <owner>bwwilliams@google.com</owner>
   <summary>
@@ -9429,7 +9510,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.TipsNotification.{PromoType}.PromoAction"
-    enum="IOSTipsNotificationPromoAction" expires_after="2027-03-17">
+    enum="IOSTipsNotificationPromoAction" expires_after="2027-05-23">
   <owner>bmcclure@google.com</owner>
   <owner>bling-pandamonium@google.com</owner>
   <summary>
@@ -9538,7 +9619,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Variations.FirstRun.SeedFetchResult"
-    enum="VariationsSeedFetchResult" expires_after="2027-03-14">
+    enum="VariationsSeedFetchResult" expires_after="2027-05-16">
   <owner>ginnyhuang@chromium.org</owner>
   <owner>bling-pandamonium@google.com</owner>
   <summary>
@@ -9649,7 +9730,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.Web.JSMessaging.ScriptMessageConversion.Duration"
-    units="microseconds" expires_after="2027-01-03">
+    units="microseconds" expires_after="2028-01-03">
   <owner>danieltwhite@google.com</owner>
   <owner>bling-fundamentals@google.com</owner>
   <summary>
@@ -9743,7 +9824,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="IOS.WebState.Clipboard.{Action}.Source"
-    enum="IOSClipboardSource" expires_after="2027-02-07">
+    enum="IOSClipboardSource" expires_after="2027-05-23">
   <owner>eic@google.com</owner>
   <owner>mxlg@google.com</owner>
   <owner>bling-enterprise@google.com</owner>

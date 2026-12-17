@@ -17,6 +17,7 @@
 #include "chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_controller.h"  // nogncheck
 #include "chrome/browser/ui/passwords/ui_utils.h"
 #include "components/password_manager/core/browser/password_manager_util.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/password_ui_utils.h"
 #include "third_party/jni_zero/default_conversions.h"
 #include "third_party/jni_zero/jni_zero.h"
@@ -42,7 +43,8 @@ UiCredential ConvertJavaCredential(JNIEnv* env,
                                    const JavaRef<jobject>& credential) {
   return UiCredential(
       Java_Credential_getUsername(env, credential),
-      Java_Credential_getPassword(env, credential),
+      password_manager::PasswordString(
+          Java_Credential_getPassword(env, credential)),
       url::Origin::Create(GURL(Java_Credential_getOriginUrl(env, credential))),
       Java_Credential_getDisplayName(env, credential),
       static_cast<password_manager_util::GetLoginMatchType>(
@@ -83,6 +85,7 @@ TouchToFillPasswordManagerViewImpl::~TouchToFillPasswordManagerViewImpl() {
 
 bool TouchToFillPasswordManagerViewImpl::Show(
     const GURL& url,
+    const std::u16string& display_origin,
     IsOriginSecure is_origin_secure,
     base::span<const Credential> credentials,
     int flags) {
@@ -95,7 +98,7 @@ bool TouchToFillPasswordManagerViewImpl::Show(
     return false;
   }
   // Serialize the |credentials| span into a Java array and instruct the bridge
-  // to show it together with |url| to the user.
+  // to show it together with |display_origin| to the user.
   JNIEnv* env = AttachCurrentThread();
   jni_zero::ScopedJavaLocalRef<jobjectArray> credential_array =
       Java_TouchToFillPasswordManagerBridge_createCredentialArray(
@@ -106,7 +109,7 @@ bool TouchToFillPasswordManagerViewImpl::Show(
             std::get_if<password_manager::UiCredential>(&credentials[i])) {
       Java_TouchToFillPasswordManagerBridge_insertCredential(
           env, credential_array, i, credential->username(),
-          credential->password(), GetDisplayUsername(*credential),
+          credential->password().value(), GetDisplayUsername(*credential),
           credential->origin().Serialize(), credential->display_name(),
           static_cast<int>(credential->match_type()),
           credential->last_used().InMillisecondsSinceUnixEpoch(),
@@ -125,7 +128,7 @@ bool TouchToFillPasswordManagerViewImpl::Show(
   }
 
   Java_TouchToFillPasswordManagerBridge_showCredentials(
-      env, java_object_internal_, url, is_origin_secure.value(),
+      env, java_object_internal_, url, display_origin, is_origin_secure.value(),
       credential_array,
       !!(flags & TouchToFillPasswordManagerView::kTriggerSubmission),
       !!(flags & TouchToFillPasswordManagerView::kShouldShowHybridOption),

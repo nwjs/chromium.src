@@ -3,8 +3,6 @@
 # found in the LICENSE file.
 """Starts Chrome on a ChromeOS sender through Crossbench."""
 
-import importlib.abc
-import importlib.util
 import logging
 import re
 import sys
@@ -14,17 +12,9 @@ from unittest.mock import MagicMock
 from selenium.common.exceptions import WebDriverException
 
 import perf_config
+import remote_transport
 import senders
 
-# Optional Crossbench dependencies that the perf bots do not install.
-_MOCKED_PACKAGES = [
-    "google.cloud",
-    "psutil",
-    "xlsxwriter",
-    "hjson",
-    "mobly",
-    "snippet_uiautomator",
-]
 # Geometry flags are handled by the Viewport, and passing them to the
 # autologin launch script crashes it.
 _EXCLUDED_FLAGS = [
@@ -34,46 +24,18 @@ _EXCLUDED_FLAGS = [
     '--start-fullscreen',
 ]
 _CROS_CHROME_PATH = "/opt/google/chrome/chrome"
-
-
-class _MockFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
-    """Serves a MagicMock for any import under `mocked_packages`."""
-
-    def __init__(self, mocked_packages):
-        self.mocked_packages = mocked_packages
-
-    def find_spec(self, fullname, path, target=None):
-        del path, target
-        if any(
-            fullname == pkg or fullname.startswith(pkg + '.')
-            for pkg in self.mocked_packages
-        ):
-            return importlib.util.spec_from_loader(fullname, self)
-        return None
-
-    def create_module(self, spec):
-        mock = MagicMock()
-        # Ensure the mock is treated as a package for submodule imports.
-        mock.__path__ = []
-        return mock
-
-    def exec_module(self, module):
-        pass
+_PREINSTALLED_CHROMEDRIVER = "/usr/local/chromedriver/chromedriver"
 
 
 def _prepare_crossbench_imports():
-    """Makes Crossbench importable without its optional dependencies."""
-    sys.meta_path.insert(0, _MockFinder(_MOCKED_PACKAGES))
-    try:
-        # pylint: disable-next=import-outside-toplevel
-        import google.protobuf.runtime_version
+    """Puts Crossbench on sys.path.
 
-        google.protobuf.runtime_version.ValidateProtobufRuntimeVersion = (
-            lambda *args, **kwargs: None
-        )
-    except (ImportError, AttributeError):
-        pass
-    sys.path.insert(0, perf_config.CROSSBENCH_ROOT)
+    The test runs under Crossbench's own vpython spec (see
+    perf_config.reexec_with_crossbench_python), so its Python version and
+    dependencies are already in place.
+    """
+    if perf_config.CROSSBENCH_ROOT not in sys.path:
+        sys.path.insert(0, perf_config.CROSSBENCH_ROOT)
 
 
 def _selenium_driver(browser):
@@ -105,15 +67,19 @@ def detect_milestone(cb_platform):
 
 
 def install_chromedriver(sender, milestone):
-    """Installs a chromedriver matching `milestone` on the DUT.
+    """Returns a working chromedriver path on the ChromeOS DUT.
 
-    Crossbench's SSH platform expects the driver to be on the remote device.
-    Install failures propagate: without a matching chromedriver the run
-    cannot produce valid results.
-
-    Returns:
-        The remote chromedriver path.
+    Prefers the native ChromeOS test-image binary when present so it matches
+    the DUT's shared libraries (such as avoiding linux64 X11 deps).
     """
+    result = sender.run(f"{_PREINSTALLED_CHROMEDRIVER} --version")
+    if result.returncode == 0:
+        logging.info(
+            "Using preinstalled ChromeOS chromedriver %s (%s).",
+            _PREINSTALLED_CHROMEDRIVER,
+            (result.stdout or "").strip(),
+        )
+        return _PREINSTALLED_CHROMEDRIVER
     sender.install_chrome(milestone)
     return sender.driver_path
 
@@ -121,9 +87,12 @@ def install_chromedriver(sender, milestone):
 def _crossbench_flags(chrome_options_list):
     """Converts Chrome switches to Crossbench's (name, value) flag format."""
     flags = []
+    has_log_file = False
     for flag in chrome_options_list:
         if any(f in flag for f in _EXCLUDED_FLAGS):
             continue
+        if flag.startswith('--log-file'):
+            has_log_file = True
         if '=' in flag:
             flags.append(tuple(flag.split('=', 1)))
         else:
@@ -131,7 +100,10 @@ def _crossbench_flags(chrome_options_list):
 
     # Force the window to launch in a maximized state.
     flags.append(("--window-state", "maximized"))
-    flags.append(('--log-file', '/tmp/chrome_debug.log'))
+    if not has_log_file:
+        flags.append(
+            ('--log-file', f'{senders.CrosSender.LOG_DIR}/chrome_debug.log')
+        )
     return flags
 
 
@@ -162,6 +134,14 @@ def setup_cros_environment(args, chrome_version, chrome_options_list):
         ssh_port=22,
         ssh_user=args.username,
     )
+    if getattr(sender.transport, 'using_testing_rsa', False):
+        cb_platform.SSH_OPTIONS = (
+            *cb_platform.SSH_OPTIONS,
+            '-o',
+            'PubkeyAcceptedAlgorithms=+ssh-rsa',
+            '-i',
+            remote_transport.get_testing_rsa_path(),
+        )
 
     # Enable detailed logging for Crossbench to debug autologin issues.
     logging.getLogger('crossbench').setLevel(logging.DEBUG)
@@ -169,6 +149,12 @@ def setup_cros_environment(args, chrome_version, chrome_options_list):
     # Aggressively clear any leaked sessions.
     logging.info("Purging stale Chrome processes on device...")
     cb_platform.sh("pkill", "-9", "chrome", check=False)
+    # Chrome runs as `chronos` inside a private `/tmp` mount namespace and
+    # `cros_browser` SELinux domain: binaries live in `/usr/local/tmp` while
+    # browser startup traces and debug logs live in `/var/log/chrome`.
+    log_dir = getattr(sender, 'LOG_DIR', None) or sender.TMP_DIR
+    cb_platform.sh("mkdir", "-p", sender.TMP_DIR, log_dir, check=False)
+    cb_platform.sh("chmod", "1777", sender.TMP_DIR, log_dir, check=False)
     time.sleep(1)
 
     # Use the DUT's Chrome milestone to pick a matching chromedriver.

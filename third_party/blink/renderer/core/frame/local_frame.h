@@ -278,8 +278,6 @@ class CORE_EXPORT LocalFrame final
   // BackForwardCacheLoaderHelperImpl::Delegate:
   void EvictFromBackForwardCache(mojom::blink::RendererEvictionReason reason,
                                  SourceLocation* source_location) override;
-  void DidBufferLoadWhileInBackForwardCache(bool update_process_wide_count,
-                                            size_t num_bytes) override;
 
   void DidChangeThemeColor(bool update_theme_color_cache);
   void DidChangeBackgroundColor(SkColor4f background_color, bool color_adjust);
@@ -483,7 +481,8 @@ class CORE_EXPORT LocalFrame final
   String SelectedTextForClipboard() const;
   void TextSelectionChanged(const String& selection_text,
                             uint32_t offset,
-                            const gfx::Range& range) const;
+                            const gfx::Range& range,
+                            bool has_selection) const;
 
   PositionWithAffinityTemplate<EditingAlgorithm<NodeTraversal>>
   PositionForPoint(const PhysicalOffset& frame_point);
@@ -1026,12 +1025,19 @@ class CORE_EXPORT LocalFrame final
 #if BUILDFLAG(IS_ANDROID)
   void PerformFullContentSpellCheck();
 #endif  // BUILDFLAG(IS_ANDROID)
+
+  void SetWantErrorMessageStackTrace();
+  bool WantErrorMessageStackTrace() const {
+    return want_error_message_stack_trace_;
+  }
+
  private:
   friend class FrameNavigationDisabler;
   // LocalFrameMojoHandler is a part of LocalFrame.
   friend class LocalFrameMojoHandler;
 
   FRIEND_TEST_ALL_PREFIXES(LocalFrameTest, CharacterIndexAtPointWithPinchZoom);
+  FRIEND_TEST_ALL_PREFIXES(WebFrameTest, OnStop);
   FRIEND_TEST_ALL_PREFIXES(WebFrameTest, SmartClipData);
   FRIEND_TEST_ALL_PREFIXES(WebFrameTest, SmartClipDataWithPinchZoom);
   FRIEND_TEST_ALL_PREFIXES(WebFrameTest,
@@ -1291,6 +1297,10 @@ class CORE_EXPORT LocalFrame final
   // CPU (wall) time spent executing ad scripts in this frame that has not yet
   // been reported via DidChangeCpuTiming.
   base::TimeDelta unreported_ad_task_time_;
+
+  // True if the frame host wants stack traces on JavaScript console messages of
+  // kError severity.
+  bool want_error_message_stack_trace_ = false;
 };
 
 inline FrameLoader& LocalFrame::Loader() const {

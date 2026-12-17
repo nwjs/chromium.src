@@ -802,7 +802,9 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
   void DeleteURLsUntil(
       const std::vector<std::pair<GURL, base::Time>>& urls_and_timestamps);
 
-  // Calls ExpireHistoryBackend::ExpireHistoryBetween and commits the change.
+  // Expires all visits matching `restrict_urls` (or all URLs if empty) and
+  // `restrict_app_id` (or all entries if absent) in `[begin_time, end_time)` in
+  // batches, committing after each batch.
   void ExpireHistoryBetween(const std::set<GURL>& restrict_urls,
                             std::optional<std::string> restrict_app_id,
                             base::Time begin_time,
@@ -974,18 +976,11 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
   // search for results which match the given text query.
   // Both functions assume QueryHistory already checked the DB for validity.
   void QueryHistoryBasic(const QueryOptions& options, QueryResults* result);
-  std::vector<URLResult> QueryHistoryBasicBatched(
-      const VisitVector& visits,
-      const VisitSourceMap& sources);
-  std::vector<URLResult> QueryHistoryBasicLegacy(const VisitVector& visits,
-                                                 const VisitSourceMap& sources);
+  std::vector<URLResult> QueryHistoryBasicBatched(const VisitVector& visits);
+  std::vector<URLResult> QueryHistoryBasicLegacy(const VisitVector& visits);
   void QueryHistoryText(const std::u16string& text_query,
                         const QueryOptions& options,
                         QueryResults* result);
-
-  // Performs a brute force search over the database to find any host names that
-  // match the `hostname_suffix` string. Returns any matches.
-  URLRows GetMatchesForHost(const std::string& hostname_suffix);
 
   // Committing ----------------------------------------------------------------
 
@@ -1087,7 +1082,16 @@ class HistoryBackend : public base::RefCountedThreadSafe<HistoryBackend>,
                           VisitUpdateReason reason) override;
   void NotifyVisitsDeleted(const std::vector<DeletedVisit>& visits) override;
 
-  // Deleting all history ------------------------------------------------------
+  // Deleting history ----------------------------------------------------------
+
+  // Expires visits in `[begin_time, end_time)` in batches, committing between
+  // batches to bound transaction size. The caller is responsible for calling
+  // `Commit()` after the final batch.
+  void ExpireHistoryBetweenImpl(const std::set<GURL>& restrict_urls,
+                                std::optional<std::string> restrict_app_id,
+                                base::Time begin_time,
+                                base::Time end_time,
+                                bool user_initiated);
 
   // Deletes all history. This is a special case of deleting that is separated
   // from our normal dependency-following method for performance reasons. The

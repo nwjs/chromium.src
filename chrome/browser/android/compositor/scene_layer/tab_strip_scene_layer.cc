@@ -6,12 +6,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 #include "base/android/jni_android.h"
 #include "base/android/scoped_java_ref.h"
 #include "base/android/token_android.h"
 #include "base/functional/bind.h"
-#include "base/metrics/histogram_functions.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "cc/slim/layer.h"
@@ -22,6 +22,9 @@
 #include "chrome/browser/android/compositor/layer/group_indicator_layer.h"
 #include "chrome/browser/android/compositor/layer/tab_handle_layer.h"
 #include "chrome/browser/android/compositor/layer_title_cache.h"
+#include "chrome/browser/android/compositor/tab_strip_ntb_webui_host.h"
+#include "chrome/browser/android/compositor/tab_strip_window_tracker.h"
+#include "chrome/browser/profiles/profile.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/viz/common/frame_timing_details.h"
 #include "third_party/jni_zero/jni_zero.h"
@@ -30,11 +33,6 @@
 #include "ui/base/l10n/l10n_util_android.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/transform.h"
-#include "ui/webui/buildflags.h"
-
-#if BUILDFLAG(ENABLE_WEBUI_TABSTRIP_NTB)
-#include "chrome/browser/android/compositor/tab_strip_ntb_webui_host.h"  // nogncheck
-#endif
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "chrome/android/chrome_jni_headers/TabStripSceneLayer_jni.h"
@@ -56,6 +54,12 @@ class TabStripRootLayer : public cc::slim::Layer {
     activity_creation_time_ = activity_creation_time;
   }
 
+  void SetProfile(Profile* profile) {
+    if (!window_tracker_) {
+      window_tracker_ = std::make_unique<TabStripWindowTracker>(profile);
+    }
+  }
+
   void OnNewTabButtonVisible() {
     ntb_first_paint_ready_ = true;
     MaybeRequestFirstPaintPresentationTime();
@@ -75,25 +79,31 @@ class TabStripRootLayer : public cc::slim::Layer {
       return;
     }
     recorded_ntb_first_paint_ = true;
+    // SetProfile() is called from StripLayoutHelperManager#setTabModelSelector
+    // whenever the native new tab button is used, which happens before this
+    // layer can be attached to a LayerTree.
+    CHECK(window_tracker_);
     layer_tree()->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
-        [](base::TimeTicks activity_creation_time,
+        [](base::TimeTicks activity_creation_time, bool had_existing_window,
            const viz::FrameTimingDetails& details) {
           base::TimeTicks presentation_time =
               details.presentation_feedback.timestamp;
           if (presentation_time >= activity_creation_time) {
             TRACE_EVENT_INSTANT("ui", "TabStripNewTabButtonFirstPaint",
                                 presentation_time);
-            base::UmaHistogramMediumTimes(
-                "Android.TabStrip.NewTabButton.ActivityCreationToFirstPaint",
-                presentation_time - activity_creation_time);
+            RecordNewTabButtonActivityCreationToFirstPaint(
+                presentation_time - activity_creation_time,
+                had_existing_window);
           }
         },
-        activity_creation_time_));
+        activity_creation_time_, window_tracker_->had_existing_window()));
   }
 
   base::TimeTicks activity_creation_time_;
   bool ntb_first_paint_ready_ = false;
   bool recorded_ntb_first_paint_ = false;
+  // Registers this window with the per-profile window count.
+  std::unique_ptr<TabStripWindowTracker> window_tracker_;
 };
 
 }  // namespace
@@ -278,6 +288,11 @@ void TabStripSceneLayer::SetConstants(int32_t reorder_background_top_margin,
   }
 }
 
+void TabStripSceneLayer::SetProfile(Profile* profile) {
+  CHECK(profile);
+  static_cast<TabStripRootLayer*>(layer().get())->SetProfile(profile);
+}
+
 void TabStripSceneLayer::SetContentTree(JNIEnv* env,
                                         const JavaRef<jobject>& jcontent_tree) {
   SceneLayer* content_tree = FromJavaObject(env, jcontent_tree);
@@ -438,7 +453,6 @@ void TabStripSceneLayer::UpdateNtbWebUi(TabStripNtbWebUiHost* host,
                                         float y,
                                         float width,
                                         float height) {
-#if BUILDFLAG(ENABLE_WEBUI_TABSTRIP_NTB)
   new_tab_button_->SetHideLayerAndSubtree(true);
   new_tab_button_background_->SetHideLayerAndSubtree(true);
   new_tab_button_keyboard_focus_ring_->SetIsDrawable(false);
@@ -452,6 +466,7 @@ void TabStripSceneLayer::UpdateNtbWebUi(TabStripNtbWebUiHost* host,
   }
 
   if (webui_layer->parent() != ntb_webui_container_.get()) {
+    TRACE_EVENT_INSTANT("ui", "TabStripNtbWebUi.AttachedToScene");
     ntb_webui_container_->RemoveAllChildren();
     ntb_webui_container_->AddChild(webui_layer);
   }
@@ -463,7 +478,6 @@ void TabStripSceneLayer::UpdateNtbWebUi(TabStripNtbWebUiHost* host,
   ntb_webui_container_->SetBounds(
       gfx::Size(std::round(width), std::round(height)));
   ntb_webui_container_->SetHideLayerAndSubtree(false);
-#endif
 }
 
 // The Glic button layer can be constructed with the following dynamic layout:
@@ -1054,12 +1068,11 @@ void TabStripSceneLayer::PutStripTabLayer(
 }
 
 void TabStripSceneLayer::PutGroupIndicatorLayer(
-    JNIEnv* env,
     bool incognito,
     bool foreground,
     bool collapsed,
     bool show_bubble,
-    const base::android::JavaRef<jobject>& jgroup_token,
+    const base::Token& group_token,
     int32_t tint,
     int32_t reorder_background_tint,
     int32_t bubble_tint,
@@ -1098,10 +1111,9 @@ void TabStripSceneLayer::PutGroupIndicatorLayer(
     }
   }
 
-  const tab_groups::TabGroupId& group_token =
-      tab_groups::TabGroupId::FromRawToken(
-          base::android::TokenAndroid::FromJavaToken(env, jgroup_token));
-  layer->SetProperties(group_token, tint, reorder_background_tint, bubble_tint,
+  const tab_groups::TabGroupId& group_id =
+      tab_groups::TabGroupId::FromRawToken(group_token);
+  layer->SetProperties(group_id, tint, reorder_background_tint, bubble_tint,
                        incognito, foreground, collapsed, show_bubble, x, y,
                        width, height, title_start_padding, title_end_padding,
                        corner_radius, bottom_indicator_width,

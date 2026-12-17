@@ -78,6 +78,7 @@ import org.chromium.chrome.browser.tasks.tab_management.TabProperties.UiType;
 import org.chromium.chrome.browser.tasks.tab_management.TabSwitcherMessageManager.MessageType;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.Tracker;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.SimpleRecyclerViewAdapter;
@@ -470,8 +471,12 @@ public class TabGridItemTouchHelperCallbackUnitTest {
         verify(mGridLayoutManager).removeView(mItemView1);
         verify(mTracker).notifyEvent(eq(EventConstants.TAB_DRAG_AND_DROP_TO_GROUP));
         assertThat(
-                mModel.get(0).model.get(CardProperties.CARD_ANIMATION_STATUS),
+                mModel.get(1).model.get(CardProperties.CARD_ANIMATION_STATUS),
                 equalTo(AnimationStatus.HOVERED_CARD_ZOOM_OUT));
+        assertThat(
+                mModel.get(0).model.get(CardProperties.CARD_ANIMATION_STATUS),
+                equalTo(AnimationStatus.SELECTED_CARD_ZOOM_OUT));
+        assertThat(mModel.get(0).model.get(CARD_ALPHA), equalTo(1f));
     }
 
     @Test
@@ -501,8 +506,11 @@ public class TabGridItemTouchHelperCallbackUnitTest {
         verify(mGridLayoutManager, never()).removeView(mItemView1);
         verify(mTracker).notifyEvent(eq(EventConstants.TAB_DRAG_AND_DROP_TO_GROUP));
         assertThat(
-                mModel.get(0).model.get(CardProperties.CARD_ANIMATION_STATUS),
+                mModel.get(1).model.get(CardProperties.CARD_ANIMATION_STATUS),
                 equalTo(AnimationStatus.HOVERED_CARD_ZOOM_OUT));
+        assertThat(
+                mModel.get(0).model.get(CardProperties.CARD_ANIMATION_STATUS),
+                equalTo(AnimationStatus.SELECTED_CARD_ZOOM_OUT));
     }
 
     @Test
@@ -1205,7 +1213,7 @@ public class TabGridItemTouchHelperCallbackUnitTest {
     @Test
     public void onHoverOverArchivalCard_sharedTabGroup() {
         when(mTabGroupColorViewProvider.hasCollaborationId()).thenReturn(true);
-        when(mTab1.getTabGroupId()).thenReturn(Token.createRandom());
+        when(mTab1.getTabGroupId()).thenReturn(TabGroupId.generateNew());
         mViewHolder1.model.set(
                 TabProperties.TAB_GROUP_COLOR_VIEW_PROVIDER, mTabGroupColorViewProvider);
 
@@ -1248,7 +1256,8 @@ public class TabGridItemTouchHelperCallbackUnitTest {
         Token groupId = Token.createRandom();
         doAnswer(
                         invocation -> {
-                            when(mTab2.getTabGroupId()).thenReturn(groupId);
+                            when(mTab2.getTabGroupId())
+                                    .thenReturn(TabGroupId.fromOptionalToken(groupId));
                             return null;
                         })
                 .when(mTabModel)
@@ -1277,8 +1286,10 @@ public class TabGridItemTouchHelperCallbackUnitTest {
         Token groupId = Token.createRandom();
         mModel.get(POSITION2).model.set(CARD_TYPE, ModelType.TAB_GROUP);
         mModel.get(POSITION2).model.set(TabProperties.TAB_GROUP_HEADER_ID, groupId);
-        when(mTab2.getTabGroupId()).thenReturn(groupId);
-        doReturn(List.of(mTab2)).when(mTabModel).getTabsInGroup(groupId);
+        when(mTab2.getTabGroupId()).thenReturn(TabGroupId.fromOptionalToken(groupId));
+        doReturn(List.of(mTab2))
+                .when(mTabModel)
+                .getTabsInGroup(TabGroupId.fromOptionalToken(groupId));
 
         // Simulate the selection of card#1 in TabListModel.
         mItemTouchHelperCallback.setSelectedTabIndexForTesting(POSITION1);
@@ -1303,9 +1314,11 @@ public class TabGridItemTouchHelperCallbackUnitTest {
         Token groupId = Token.createRandom();
         mModel.get(POSITION1).model.set(CARD_TYPE, ModelType.TAB_GROUP);
         mModel.get(POSITION1).model.set(TabProperties.TAB_GROUP_HEADER_ID, groupId);
-        when(mTab1.getTabGroupId()).thenReturn(groupId);
-        when(mTab3.getTabGroupId()).thenReturn(groupId);
-        doReturn(List.of(mTab1, mTab3)).when(mTabModel).getTabsInGroup(groupId);
+        when(mTab1.getTabGroupId()).thenReturn(TabGroupId.fromOptionalToken(groupId));
+        when(mTab3.getTabGroupId()).thenReturn(TabGroupId.fromOptionalToken(groupId));
+        doReturn(List.of(mTab1, mTab3))
+                .when(mTabModel)
+                .getTabsInGroup(TabGroupId.fromOptionalToken(groupId));
 
         mItemTouchHelperCallback.setSelectedTabIndexForTesting(POSITION1);
         mItemTouchHelperCallback.setHoveredTabIndexForTesting(POSITION2);
@@ -1320,6 +1333,46 @@ public class TabGridItemTouchHelperCallbackUnitTest {
         verify(mTabGroupCreationDialogManager, never()).showDialog(any(), any());
         assertEquals(0, mActionTester.getActionCount("TabGroup.Created.DropToMergeV2"));
         assertEquals(1, mActionTester.getActionCount("TabGrid.Drag.DropToMergeV2"));
+    }
+
+    @Test
+    public void onReleaseTab_MergeGroupOntoTab_ListShifts_ResetsCardStates() {
+        Token groupId = Token.createRandom();
+        mModel.get(POSITION1).model.set(CARD_TYPE, ModelType.TAB_GROUP);
+        mModel.get(POSITION1).model.set(TabProperties.TAB_GROUP_HEADER_ID, groupId);
+        when(mTab1.getTabGroupId()).thenReturn(TabGroupId.fromOptionalToken(groupId));
+        when(mTab3.getTabGroupId()).thenReturn(TabGroupId.fromOptionalToken(groupId));
+        doReturn(List.of(mTab1, mTab3))
+                .when(mTabModel)
+                .getTabsInGroup(TabGroupId.fromOptionalToken(groupId));
+
+        PropertyModel draggedModel = mModel.get(POSITION1).model;
+        PropertyModel hoveredModel = mModel.get(POSITION2).model;
+        PropertyModel neighborModel = mModel.get(POSITION3).model;
+        draggedModel.set(CARD_ANIMATION_STATUS, AnimationStatus.SELECTED_CARD_ZOOM_IN);
+        draggedModel.set(CARD_ALPHA, 0.8f);
+        hoveredModel.set(CARD_ANIMATION_STATUS, AnimationStatus.HOVERED_CARD_ZOOM_IN);
+        mItemTouchHelperCallback.setSelectedTabIndexForTesting(POSITION1);
+        mItemTouchHelperCallback.setSelectedModelForTesting(draggedModel);
+        mItemTouchHelperCallback.setHoveredTabIndexForTesting(POSITION2);
+
+        // Like a data provider: the hovered tab card is removed and the dragged group survives.
+        doAnswer(
+                        invocation -> {
+                            mModel.removeAt(POSITION2);
+                            return null;
+                        })
+                .when(mTabModel)
+                .mergeListOfTabsToGroup(any(), eq(mTab2), anyInt());
+
+        mItemTouchHelperCallback.onSelectedChanged(mViewHolder1, ItemTouchHelper.ACTION_STATE_IDLE);
+
+        assertEquals(
+                AnimationStatus.HOVERED_CARD_ZOOM_OUT, hoveredModel.get(CARD_ANIMATION_STATUS));
+        assertEquals(
+                AnimationStatus.SELECTED_CARD_ZOOM_OUT, draggedModel.get(CARD_ANIMATION_STATUS));
+        assertEquals(1f, draggedModel.get(CARD_ALPHA), 0f);
+        assertEquals(AnimationStatus.CARD_RESTORE, neighborModel.get(CARD_ANIMATION_STATUS));
     }
 
     @Test
@@ -1435,7 +1488,7 @@ public class TabGridItemTouchHelperCallbackUnitTest {
         when(mTab2.getIsPinned()).thenReturn(true);
         when(mTab3.getIsPinned()).thenReturn(false);
         when(mTab4.getIsPinned()).thenReturn(false);
-        Token groupId = Token.createRandom();
+        TabGroupId groupId = TabGroupId.generateNew();
         when(mTab3.getTabGroupId()).thenReturn(groupId);
         when(mTab4.getTabGroupId()).thenReturn(groupId);
 
@@ -1461,7 +1514,7 @@ public class TabGridItemTouchHelperCallbackUnitTest {
         when(mTab2.getIsPinned()).thenReturn(true);
         when(mTab3.getIsPinned()).thenReturn(false);
         when(mTab4.getIsPinned()).thenReturn(false);
-        Token groupId = Token.createRandom();
+        TabGroupId groupId = TabGroupId.generateNew();
         when(mTab3.getTabGroupId()).thenReturn(groupId);
         when(mTabModel.indexOf(mTab1)).thenReturn(0);
         when(mTabModel.indexOf(mTab2)).thenReturn(1);

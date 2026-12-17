@@ -13,6 +13,7 @@
 
 #include "base/check_op.h"
 #include "base/feature_list.h"
+#include "base/i18n/language_tag.h"
 #include "base/strings/utf_string_conversions.h"
 #include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
@@ -170,7 +171,7 @@ void Address::SetRawInfoWithVerificationStatus(FieldType type,
 }
 
 void Address::GetMatchingTypes(std::u16string_view text,
-                               std::string_view app_locale,
+                               const base::i18n::LanguageTag& app_locale,
                                FieldTypeSet* matching_types) const {
   FormGroup::GetMatchingTypes(text, app_locale, matching_types);
 
@@ -208,7 +209,8 @@ FieldTypeSet Address::GetSupportedTypes() const {
   return GetRoot().GetSupportedTypes();
 }
 
-std::u16string Address::GetInfo(FieldType type, std::string_view locale) const {
+std::u16string Address::GetInfo(FieldType type,
+                                const base::i18n::LanguageTag& locale) const {
   if (type == ADDRESS_HOME_COUNTRY) {
     return AutofillCountry(GetRoot().GetValueForType(ADDRESS_HOME_COUNTRY),
                            locale)
@@ -218,10 +220,11 @@ std::u16string Address::GetInfo(FieldType type, std::string_view locale) const {
   return GetRawInfo(type);
 }
 
-bool Address::SetInfoWithVerificationStatus(FieldType type,
-                                            std::u16string_view value,
-                                            std::string_view locale,
-                                            VerificationStatus status) {
+bool Address::SetInfoWithVerificationStatus(
+    FieldType type,
+    std::u16string_view value,
+    const base::i18n::LanguageTag& locale,
+    VerificationStatus status) {
   if (type == ADDRESS_HOME_COUNTRY) {
     // `ParseCountry` handles empty values, trying to parse the country from a
     // country code or a country name

@@ -17,6 +17,8 @@
 #include "ui/events/event_constants.h"
 #include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/events/keycodes/dom/dom_key.h"
+#include "ui/events/keycodes/dom/dom_keyboard_layout_map.h"
+#include "ui/events/keycodes/dom/keycode_converter.h"
 #include "ui/events/keycodes/keyboard_code_conversion.h"
 #include "ui/events/keycodes/keyboard_codes_posix.h"
 #include "ui/events/ozone/layout/scoped_keyboard_layout_engine.h"
@@ -158,7 +160,9 @@ class VkTestXkbKeyboardLayoutEngine : public XkbKeyboardLayoutEngine {
 // as the current layout of |layout_engine|. Uses gtest assertions, so callers
 // should wrap it in ASSERT_NO_FATAL_FAILURE.
 void SetLayoutFromName(XkbKeyboardLayoutEngine& layout_engine,
-                       const char* layout) {
+                       const char* layout,
+                       const char* variant = "",
+                       const char* options = "") {
   std::unique_ptr<xkb_context, XkbContextDeleter> xkb_context(
       xkb_context_new(XKB_CONTEXT_NO_FLAGS));
   ASSERT_TRUE(xkb_context);
@@ -166,13 +170,14 @@ void SetLayoutFromName(XkbKeyboardLayoutEngine& layout_engine,
       .rules = nullptr,
       .model = "pc101",
       .layout = layout,
-      .variant = "",
-      .options = "",
+      .variant = variant,
+      .options = options,
   };
   std::unique_ptr<xkb_keymap, XkbKeymapDeleter> xkb_keymap(
       xkb_keymap_new_from_names(xkb_context.get(), &names,
                                 XKB_KEYMAP_COMPILE_NO_FLAGS));
-  ASSERT_TRUE(xkb_keymap) << "Failed to compile keymap for layout: " << layout;
+  ASSERT_TRUE(xkb_keymap) << "Failed to compile keymap for layout: " << layout
+                          << " variant: " << variant;
   std::unique_ptr<char, base::FreeDeleter> keymap_string(
       xkb_keymap_get_as_string(xkb_keymap.get(), XKB_KEYMAP_FORMAT_TEXT_V1));
   ASSERT_TRUE(keymap_string);
@@ -371,7 +376,7 @@ TEST_F(XkbLayoutEngineVkTest, KeyboardCodeForPrintable) {
       /* 82 */ {{0x002F, 0x2460, 0x2461, DomCode::SLASH}, VKEY_OEM_2},
       // solidus, *, *
       /* 83 */
-      {{0x002F, 0x2460, 0x2461, DomCode::CONTROL_RIGHT}, VKEY_RCONTROL},
+      {{0x002F, 0x2460, 0x2461, DomCode::CONTROL_RIGHT}, VKEY_OEM_2},
       // colon, *, *
       /* 84 */ {{0x003A, 0x2460, 0x2461, DomCode::DIGIT1}, VKEY_1},
       // colon, *, *
@@ -800,6 +805,9 @@ TEST_F(XkbLayoutEngineVkTest, KeyboardCodeForPrintable) {
       /* 296 */ {{'9', '(', '+', DomCode::NONE}, VKEY_9},
       /* 297 */ {{'0', ')', '-', DomCode::NONE}, VKEY_0},
 
+      // solidus, *, * on IntlRo (Brazilian ABNT2).
+      /* 298 */ {{0x002F, 0x2460, 0x2461, DomCode::INTL_RO}, VKEY_OEM_2},
+
   });
 
   for (size_t i = 0; i < std::size(kVkeyTestCase); ++i) {
@@ -847,6 +855,22 @@ TEST_F(XkbLayoutEngineVkTest, KeyboardCodeForNonPrintable) {
       {{DomCode::ALT_LEFT, EF_NONE, XKB_KEY_Alt_L}, VKEY_MENU},
       {{DomCode::ALT_RIGHT, EF_NONE, XKB_KEY_Alt_R}, VKEY_MENU},
       {{DomCode::ALT_RIGHT, EF_NONE, XKB_KEY_ISO_Level3_Shift}, VKEY_ALTGR},
+      {{DomCode::ALT_RIGHT, EF_NONE, XKB_KEY_ISO_Level5_Shift}, VKEY_OEM_8},
+      {{DomCode::INTL_BACKSLASH, EF_NONE, XKB_KEY_ISO_Level5_Shift},
+       VKEY_OEM_8},
+      // Modifier and group-switching keysyms without a VKEY equivalent must
+      // return VKEY_UNKNOWN rather than falling back to the physical US layout.
+      {{DomCode::ALT_RIGHT, EF_NONE, XKB_KEY_ISO_Level3_Latch}, VKEY_UNKNOWN},
+      {{DomCode::CAPS_LOCK, EF_NONE, XKB_KEY_ISO_Level5_Lock}, VKEY_UNKNOWN},
+      {{DomCode::CONTEXT_MENU, EF_NONE, XKB_KEY_ISO_Next_Group}, VKEY_UNKNOWN},
+      {{DomCode::ALT_RIGHT, EF_NONE, XKB_KEY_ISO_Next_Group}, VKEY_UNKNOWN},
+      {{DomCode::CAPS_LOCK, EF_NONE, XKB_KEY_ISO_Prev_Group}, VKEY_UNKNOWN},
+      {{DomCode::SHIFT_LEFT, EF_ALT_DOWN, XKB_KEY_ISO_First_Group},
+       VKEY_UNKNOWN},
+      {{DomCode::SHIFT_RIGHT, EF_ALT_DOWN, XKB_KEY_ISO_Last_Group},
+       VKEY_UNKNOWN},
+      {{DomCode::CAPS_LOCK, EF_NONE, XKB_KEY_Hyper_L}, VKEY_UNKNOWN},
+      {{DomCode::CAPS_LOCK, EF_NONE, XKB_KEY_Shift_Lock}, VKEY_UNKNOWN},
       {{DomCode::DIGIT1, EF_NONE, XKB_KEY_1}, VKEY_1},
       {{DomCode::NUMPAD1, EF_NONE, XKB_KEY_KP_1}, VKEY_1},
       {{DomCode::CAPS_LOCK, EF_NONE, XKB_KEY_Caps_Lock}, VKEY_CAPITAL},
@@ -1209,6 +1233,96 @@ TEST(XkbKeyboardLayoutEngineTest, ControlTransformedToNul) {
   EXPECT_EQ(ui::VKEY_RETURN, key_code);
 }
 
+// Regression test for crbug.com/547963398. The punctuation keys of the
+// Turkish Q layout must produce the same key codes as the Windows Turkish Q
+// layout (KBDTUQ), e.g. '.' must map to VKEY_OEM_PERIOD rather than to the
+// key code of the US key at the same position.
+TEST(XkbKeyboardLayoutEngineTest, TurkishQPunctuation) {
+  XkbEvdevCodes evdev_codes;
+  XkbKeyboardLayoutEngine layout_engine(evdev_codes);
+
+  ASSERT_NO_FATAL_FAILURE(SetLayoutFromName(layout_engine, "tr"));
+
+  constexpr struct {
+    DomCode dom_code;
+    char16_t character;
+    KeyboardCode key_code;
+  } kTestCases[] = {
+      {DomCode::BACKSLASH, u',', VKEY_OEM_COMMA},
+      {DomCode::COMMA, u'\u00F6', VKEY_OEM_2},   // o diaeresis
+      {DomCode::PERIOD, u'\u00E7', VKEY_OEM_5},  // c cedilla
+      {DomCode::SLASH, u'.', VKEY_OEM_PERIOD},
+      {DomCode::SEMICOLON, u'\u015F', VKEY_OEM_1},  // s cedilla
+  };
+  for (const auto& test_case : kTestCases) {
+    SCOPED_TRACE(static_cast<int>(test_case.dom_code));
+    DomKey dom_key = DomKey::NONE;
+    KeyboardCode key_code = VKEY_UNKNOWN;
+    EXPECT_TRUE(
+        layout_engine.Lookup(test_case.dom_code, EF_NONE, &dom_key, &key_code));
+    EXPECT_EQ(DomKey::FromCharacter(test_case.character), dom_key);
+    EXPECT_EQ(test_case.key_code, key_code);
+  }
+}
+
+// Layouts with '.' and ',' on the US slash key (e.g. Russian) keep
+// VKEY_OEM_2 for that key, as on Windows.
+TEST(XkbKeyboardLayoutEngineTest, RussianSlashKey) {
+  XkbEvdevCodes evdev_codes;
+  XkbKeyboardLayoutEngine layout_engine(evdev_codes);
+
+  ASSERT_NO_FATAL_FAILURE(SetLayoutFromName(layout_engine, "ru"));
+
+  DomKey dom_key = DomKey::NONE;
+  KeyboardCode key_code = VKEY_UNKNOWN;
+  EXPECT_TRUE(
+      layout_engine.Lookup(DomCode::SLASH, EF_NONE, &dom_key, &key_code));
+  EXPECT_EQ(DomKey::FromCharacter('.'), dom_key);
+  EXPECT_EQ(VKEY_OEM_2, key_code);
+}
+
+// Regression test for crbug.com/470131728. The Brazilian layouts put '/' on
+// IntlRo (ABNT2) or on ControlRight (ThinkPad). It must map to VKEY_OEM_2,
+// matching X11, rather than to the US layout VKEY of the physical key.
+TEST(XkbKeyboardLayoutEngineTest, BrazilianSlash) {
+  XkbEvdevCodes evdev_codes;
+  const struct {
+    const char* variant;
+    DomCode dom_code;
+  } kTestCases[] = {
+      {"", DomCode::INTL_RO},
+      {"thinkpad", DomCode::CONTROL_RIGHT},
+  };
+  for (const auto& test_case : kTestCases) {
+    SCOPED_TRACE(test_case.variant);
+    XkbKeyboardLayoutEngine layout_engine(evdev_codes);
+    ASSERT_NO_FATAL_FAILURE(
+        SetLayoutFromName(layout_engine, "br", test_case.variant));
+
+    DomKey dom_key = DomKey::NONE;
+    KeyboardCode key_code = VKEY_UNKNOWN;
+    EXPECT_TRUE(
+        layout_engine.Lookup(test_case.dom_code, EF_NONE, &dom_key, &key_code));
+    EXPECT_EQ(DomKey::FromCharacter('/'), dom_key);
+    EXPECT_EQ(VKEY_OEM_2, key_code);
+
+    dom_key = DomKey::NONE;
+    key_code = VKEY_UNKNOWN;
+    EXPECT_TRUE(layout_engine.Lookup(test_case.dom_code, EF_SHIFT_DOWN,
+                                     &dom_key, &key_code));
+    EXPECT_EQ(DomKey::FromCharacter('?'), dom_key);
+    EXPECT_EQ(VKEY_OEM_2, key_code);
+
+    // Ctrl+/ is a common shortcut.
+    dom_key = DomKey::NONE;
+    key_code = VKEY_UNKNOWN;
+    EXPECT_TRUE(layout_engine.Lookup(test_case.dom_code, EF_CONTROL_DOWN,
+                                     &dom_key, &key_code));
+    EXPECT_EQ(DomKey::FromCharacter('/'), dom_key);
+    EXPECT_EQ(VKEY_OEM_2, key_code);
+  }
+}
+
 TEST(XkbKeyboardLayoutEngineTest, NoStateBeforeKeymap) {
   // GTK IM events (e.g. from fcitx5 on first input activation) can arrive
   // before the compositor delivers the first keymap. The engine must not
@@ -1220,6 +1334,300 @@ TEST(XkbKeyboardLayoutEngineTest, NoStateBeforeKeymap) {
                                              /*locked=*/0, /*group=*/0));
   EXPECT_EQ(DomCode::NONE,
             layout_engine.GetDomCodeByKeysym(XKB_KEY_a, std::nullopt));
+  EXPECT_EQ(0u, layout_engine.GetKeyboardLayoutCount());
+}
+
+TEST(XkbKeyboardLayoutEngineTest, ActiveLayoutAndAsciiFallbackInLayoutMap) {
+  XkbEvdevCodes evdev_codes;
+  auto layout_engine = std::make_unique<XkbKeyboardLayoutEngine>(evdev_codes);
+  auto* engine_ptr = layout_engine.get();
+  ScopedKeyboardLayoutEngine scoped_engine(std::move(layout_engine));
+
+  // [US, Dvorak]: active group 0 (US) -> KeyQ is "q", switching to group 1
+  // (Dvorak) -> KeyQ is "'". Single-group keys like IntlBackslash (<LSGT>)
+  // wrap into group 1 as well.
+  ASSERT_NO_FATAL_FAILURE(SetLayoutFromName(*engine_ptr, "us,us", ",dvorak"));
+  auto map = GenerateDomKeyboardLayoutMap();
+  EXPECT_EQ("q", map["KeyQ"]);
+  EXPECT_EQ("<", map["IntlBackslash"]);
+
+  engine_ptr->UpdateModifiers(/*depressed=*/0, /*latched=*/0, /*locked=*/0,
+                              /*group=*/1);
+  map = GenerateDomKeyboardLayoutMap();
+  EXPECT_EQ("'", map["KeyQ"]);
+  EXPECT_EQ("<", map["IntlBackslash"]);
+
+  // Reordering to [Dvorak, US] while group 1 remains active preserves group 1
+  // (now US -> KeyQ is "q") even before another modifiers event arrives.
+  ASSERT_NO_FATAL_FAILURE(SetLayoutFromName(*engine_ptr, "us,us", "dvorak,"));
+  map = GenerateDomKeyboardLayoutMap();
+  EXPECT_EQ("q", map["KeyQ"]);
+
+  // [Dvorak, Russian, US]: when active group 1 (Russian) is non-ASCII-capable,
+  // fallback picks the highest-priority ASCII-capable layout (group 0, Dvorak).
+  ASSERT_NO_FATAL_FAILURE(
+      SetLayoutFromName(*engine_ptr, "us,ru,us", "dvorak,,"));
+  engine_ptr->UpdateModifiers(/*depressed=*/0, /*latched=*/0, /*locked=*/0,
+                              /*group=*/1);
+  map = GenerateDomKeyboardLayoutMap();
+  EXPECT_EQ("'", map["KeyQ"]);
+
+  // Switching to group 2 (US) selects US directly.
+  engine_ptr->UpdateModifiers(/*depressed=*/0, /*latched=*/0, /*locked=*/0,
+                              /*group=*/2);
+  map = GenerateDomKeyboardLayoutMap();
+  EXPECT_EQ("q", map["KeyQ"]);
+
+  // Loading a single-group keymap clamps an out-of-range active group to 0.
+  ASSERT_NO_FATAL_FAILURE(SetLayoutFromName(*engine_ptr, "us", "dvorak"));
+  map = GenerateDomKeyboardLayoutMap();
+  EXPECT_EQ("'", map["KeyQ"]);
+}
+
+// Keymaps may map keycodes that have no DomCode, e.g. XKB keycodes above 202
+// (evdev KEY_F24). LookupNativeKeycode() resolves them from the keymap.
+TEST(XkbKeyboardLayoutEngineTest, LookupNativeKeycodeWithoutDomCode) {
+  constexpr char kKeymap[] = R"(xkb_keymap {
+    xkb_keycodes "test" {
+      minimum = 8;
+      maximum = 400;
+      <AC01> = 38;
+      <I203> = 203;
+      <I300> = 300;
+      <I301> = 301;
+      <I302> = 302;
+      <I303> = 303;
+      <I304> = 304;
+      <I305> = 305;
+      <I306> = 306;
+      <I307> = 307;
+    };
+    xkb_types "test" {
+      type "ONE_LEVEL" {
+        modifiers = none;
+        level_name[Level1] = "Any";
+      };
+      type "TWO_LEVEL" {
+        modifiers = Shift;
+        map[Shift] = Level2;
+        level_name[Level1] = "Base";
+        level_name[Level2] = "Shift";
+      };
+    };
+    xkb_compatibility "test" {
+      interpret Shift_L {
+        action = SetMods(modifiers=Shift);
+      };
+      interpret Control_L {
+        action = SetMods(modifiers=Control);
+      };
+    };
+    xkb_symbols "test" {
+      key <AC01> { type = "TWO_LEVEL", [ a, A ] };
+      key <I203> { type = "TWO_LEVEL", [ b, B ] };
+      key <I300> { type = "TWO_LEVEL", [ c, C ] };
+      key <I301> { type = "ONE_LEVEL", [ space ] };
+      key <I302> { type = "TWO_LEVEL", [ period, greater ] };
+      key <I303> { type = "TWO_LEVEL", [ comma, less ] };
+      key <I304> { type = "TWO_LEVEL", [ minus, underscore ] };
+      key <I305> { type = "TWO_LEVEL", [ equal, plus ] };
+      key <I306> { type = "TWO_LEVEL", [ NoSymbol, exclam ] };
+      key <I307> { type = "ONE_LEVEL", [ XF86Close ] };
+    };
+  };)";
+
+  XkbEvdevCodes evdev_codes;
+  XkbKeyboardLayoutEngine layout_engine(evdev_codes);
+  ASSERT_TRUE(layout_engine.SetCurrentLayoutFromBuffer(kKeymap));
+
+  // Keycodes without a DomCode.
+  for (uint32_t code : {203u, 300u, 301u, 302u, 303u, 304u, 305u, 306u, 307u}) {
+    ASSERT_EQ(DomCode::NONE, KeycodeConverter::XkbKeycodeToDomCode(code))
+        << code;
+  }
+
+  const auto expect_lookup = [&](uint32_t keycode, int flags,
+                                 DomKey expected_key,
+                                 KeyboardCode expected_vkey) {
+    SCOPED_TRACE(testing::Message()
+                 << "keycode=" << keycode << " flags=" << flags);
+    DomKey dom_key = DomKey::NONE;
+    KeyboardCode key_code = VKEY_UNKNOWN;
+    EXPECT_TRUE(
+        layout_engine.LookupNativeKeycode(keycode, flags, &dom_key, &key_code));
+    EXPECT_EQ(expected_key, dom_key);
+    EXPECT_EQ(expected_vkey, key_code);
+  };
+
+  expect_lookup(203, EF_NONE, DomKey::FromCharacter('b'), VKEY_B);
+  expect_lookup(203, EF_SHIFT_DOWN, DomKey::FromCharacter('B'), VKEY_B);
+  expect_lookup(300, EF_NONE, DomKey::FromCharacter('c'), VKEY_C);
+
+  // Space and ASCII punctuation fall back to US-layout VKEYs when DomCode is
+  // DomCode::NONE.
+  expect_lookup(301, EF_NONE, DomKey::FromCharacter(' '), VKEY_SPACE);
+  expect_lookup(301, EF_CONTROL_DOWN, DomKey::FromCharacter(' '), VKEY_SPACE);
+  expect_lookup(302, EF_NONE, DomKey::FromCharacter('.'), VKEY_OEM_PERIOD);
+  expect_lookup(302, EF_SHIFT_DOWN, DomKey::FromCharacter('>'),
+                VKEY_OEM_PERIOD);
+  expect_lookup(303, EF_NONE, DomKey::FromCharacter(','), VKEY_OEM_COMMA);
+  expect_lookup(303, EF_SHIFT_DOWN, DomKey::FromCharacter('<'), VKEY_OEM_COMMA);
+  expect_lookup(304, EF_NONE, DomKey::FromCharacter('-'), VKEY_OEM_MINUS);
+  expect_lookup(304, EF_SHIFT_DOWN, DomKey::FromCharacter('_'), VKEY_OEM_MINUS);
+  expect_lookup(305, EF_NONE, DomKey::FromCharacter('='), VKEY_OEM_PLUS);
+  expect_lookup(305, EF_SHIFT_DOWN, DomKey::FromCharacter('+'), VKEY_OEM_PLUS);
+
+  // Key with unmapped Level1 (NoSymbol) and printable shifted character falls
+  // back via the resolved DomKey.
+  expect_lookup(306, EF_SHIFT_DOWN, DomKey::FromCharacter('!'), VKEY_1);
+
+  // Non-printable keysym whose VKEY comes from the DomCode fallback table.
+  expect_lookup(307, EF_NONE, DomKey::CLOSE, VKEY_CLOSE);
+
+  // A keycode with a DomCode gives the same result as Lookup().
+  expect_lookup(38, EF_NONE, DomKey::FromCharacter('a'), VKEY_A);
+
+  // Keycodes (or levels) the keymap doesn't map are not resolved, and the
+  // outputs are left untouched.
+  DomKey dom_key = DomKey::NONE;
+  KeyboardCode key_code = VKEY_UNKNOWN;
+  EXPECT_FALSE(
+      layout_engine.LookupNativeKeycode(204, EF_NONE, &dom_key, &key_code));
+  EXPECT_FALSE(
+      layout_engine.LookupNativeKeycode(306, EF_NONE, &dom_key, &key_code));
+  EXPECT_FALSE(
+      layout_engine.LookupNativeKeycode(1000, EF_NONE, &dom_key, &key_code));
+  EXPECT_EQ(DomKey::NONE, dom_key);
+  EXPECT_EQ(VKEY_UNKNOWN, key_code);
+}
+
+// Regression test for crbug.com/581081916. In the German Neo2 layout, AltRight
+// and IntlBackslash produce ISO_Level5_Shift (Mod4). They must map to
+// DomKey::SHIFT_LEVEL5 and VKEY_OEM_8 rather than falling back to VKEY_MENU or
+// VKEY_OEM_102.
+TEST(XkbKeyboardLayoutEngineTest, Neo2Modifiers) {
+  XkbEvdevCodes evdev_codes;
+  XkbKeyboardLayoutEngine layout_engine(evdev_codes);
+
+  ASSERT_NO_FATAL_FAILURE(SetLayoutFromName(layout_engine, "de", "neo"));
+
+  DomKey dom_key = DomKey::NONE;
+  KeyboardCode key_code = VKEY_UNKNOWN;
+
+  EXPECT_TRUE(
+      layout_engine.Lookup(DomCode::ALT_RIGHT, EF_NONE, &dom_key, &key_code));
+  EXPECT_EQ(DomKey::SHIFT_LEVEL5, dom_key);
+  EXPECT_EQ(VKEY_OEM_8, key_code);
+
+  dom_key = DomKey::NONE;
+  key_code = VKEY_UNKNOWN;
+  EXPECT_TRUE(layout_engine.Lookup(DomCode::INTL_BACKSLASH, EF_NONE, &dom_key,
+                                   &key_code));
+  EXPECT_EQ(DomKey::SHIFT_LEVEL5, dom_key);
+  EXPECT_EQ(VKEY_OEM_8, key_code);
+
+  dom_key = DomKey::NONE;
+  key_code = VKEY_UNKNOWN;
+  EXPECT_TRUE(
+      layout_engine.Lookup(DomCode::CAPS_LOCK, EF_NONE, &dom_key, &key_code));
+  EXPECT_EQ(DomKey::ALT_GRAPH, dom_key);
+  EXPECT_EQ(VKEY_ALTGR, key_code);
+
+  dom_key = DomKey::NONE;
+  key_code = VKEY_UNKNOWN;
+  EXPECT_TRUE(
+      layout_engine.Lookup(DomCode::BACKSLASH, EF_NONE, &dom_key, &key_code));
+  EXPECT_EQ(DomKey::ALT_GRAPH, dom_key);
+  EXPECT_EQ(VKEY_ALTGR, key_code);
+
+  dom_key = DomKey::NONE;
+  key_code = VKEY_UNKNOWN;
+  EXPECT_TRUE(
+      layout_engine.Lookup(DomCode::ALT_LEFT, EF_NONE, &dom_key, &key_code));
+  EXPECT_EQ(DomKey::ALT, dom_key);
+  EXPECT_EQ(VKEY_MENU, key_code);
+}
+
+// Regression test for crbug.com/578545242. Keys rebound to XKB group switching
+// (such as Menu with grp:menu_toggle, CapsLock with grp:caps_toggle, or
+// AltRight with grp:toggle) must map to VKEY_UNKNOWN rather than falling back
+// to VKEY_APPS, VKEY_CAPITAL, or VKEY_MENU.
+TEST(XkbKeyboardLayoutEngineTest, GroupSwitchKeys) {
+  XkbEvdevCodes evdev_codes;
+  XkbKeyboardLayoutEngine layout_engine(evdev_codes);
+
+  ASSERT_NO_FATAL_FAILURE(
+      SetLayoutFromName(layout_engine, "us,ru", "",
+                        "grp:menu_toggle,grp:caps_toggle,grp:toggle"));
+
+  for (DomCode code :
+       {DomCode::CONTEXT_MENU, DomCode::CAPS_LOCK, DomCode::ALT_RIGHT}) {
+    SCOPED_TRACE(static_cast<int>(code));
+    DomKey dom_key = DomKey::NONE;
+    KeyboardCode key_code = VKEY_APPS;
+    EXPECT_TRUE(layout_engine.Lookup(code, EF_NONE, &dom_key, &key_code));
+    EXPECT_EQ(DomKey::GROUP_NEXT, dom_key);
+    EXPECT_EQ(VKEY_UNKNOWN, key_code);
+  }
+}
+
+// Super+Space bound to ISO_Next_Group (grp:win_space_toggle) must not be
+// reported as a US-layout VKEY. https://crbug.com/393384255
+TEST(XkbKeyboardLayoutEngineTest, WinSpaceToggle) {
+  XkbEvdevCodes evdev_codes;
+  XkbKeyboardLayoutEngine layout_engine(evdev_codes);
+  ASSERT_NO_FATAL_FAILURE(
+      SetLayoutFromName(layout_engine, "us,ru", "", "grp:win_space_toggle"));
+  DomKey dom_key = DomKey::NONE;
+  KeyboardCode key_code = VKEY_APPS;
+  EXPECT_TRUE(layout_engine.Lookup(DomCode::SPACE, EF_COMMAND_DOWN, &dom_key,
+                                   &key_code));
+  EXPECT_EQ(DomKey::GROUP_NEXT, dom_key);
+  EXPECT_EQ(VKEY_UNKNOWN, key_code);
+  // Plain Space is unaffected.
+  EXPECT_TRUE(
+      layout_engine.Lookup(DomCode::SPACE, EF_NONE, &dom_key, &key_code));
+  EXPECT_EQ(DomKey::FromCharacter(' '), dom_key);
+  EXPECT_EQ(VKEY_SPACE, key_code);
+}
+
+// Regression test for crbug.com/40900105. With "us(dvorak),ru", a key that
+// produces a Cyrillic letter in the Russian layout gets the VKEY of the Dvorak
+// letter on that key rather than the VKEY of the US QWERTY letter.
+TEST(XkbKeyboardLayoutEngineTest, NonLatinLayoutUsesLatinLayoutKeyboardCode) {
+  XkbEvdevCodes evdev_codes;
+  XkbKeyboardLayoutEngine layout_engine(evdev_codes);
+  ASSERT_NO_FATAL_FAILURE(SetLayoutFromName(layout_engine, "us,ru", "dvorak,"));
+  layout_engine.UpdateModifiers(/*depressed=*/0, /*latched=*/0, /*locked=*/0,
+                                /*group=*/1);
+
+  // The US 'K' key is 't' in Dvorak and Cyrillic 'л' in Russian.
+  DomKey dom_key = DomKey::NONE;
+  KeyboardCode key_code = VKEY_UNKNOWN;
+  EXPECT_TRUE(layout_engine.Lookup(DomCode::US_K, EF_CONTROL_DOWN, &dom_key,
+                                   &key_code));
+  EXPECT_EQ(DomKey::FromCharacter(u'\u043b'), dom_key);
+  EXPECT_EQ(VKEY_T, key_code);
+}
+
+TEST(XkbKeyboardLayoutEngineTest, KeyRepeats) {
+  XkbEvdevCodes evdev_codes;
+  XkbKeyboardLayoutEngine layout_engine(evdev_codes);
+  EXPECT_FALSE(layout_engine.HasKeymap());
+  EXPECT_FALSE(layout_engine.KeyRepeats(38 /* <AC01> / 'a' */));
+
+  ASSERT_NO_FATAL_FAILURE(SetLayoutFromName(layout_engine, "us"));
+  EXPECT_TRUE(layout_engine.HasKeymap());
+  EXPECT_TRUE(layout_engine.KeyRepeats(38 /* <AC01> / 'a' */));
+  EXPECT_TRUE(layout_engine.KeyRepeats(22 /* <BKSP> */));
+  EXPECT_FALSE(layout_engine.KeyRepeats(50 /* <LFSH> */));
+  EXPECT_FALSE(layout_engine.KeyRepeats(66 /* <CAPS> */));
+
+  // Colemak remaps CapsLock (<CAPS>, XKB keycode 66) to BackSpace with
+  // repeat=yes.
+  ASSERT_NO_FATAL_FAILURE(SetLayoutFromName(layout_engine, "us", "colemak"));
+  EXPECT_TRUE(layout_engine.KeyRepeats(66 /* <CAPS> */));
+  EXPECT_FALSE(layout_engine.KeyRepeats(50 /* <LFSH> */));
 }
 
 }  // namespace ui

@@ -19,8 +19,6 @@ build_webui("build") {
     "images/compare_sync_promo_dark.svg",
     "images/list.svg",
     "images/list_old.svg",
-    "images/sign_in_promo.svg",
-    "images/sign_in_promo_dark.svg",
     "images/sync_history_promo.svg",
     "images/sync_history_promo_dark.svg",
   ]
@@ -39,6 +37,7 @@ build_webui("build") {
     "history_list.ts",
     "history_toolbar.html.ts",
     "history_toolbar.ts",
+    "mouse_event_util.ts",
     "query_manager.ts",
     "router.ts",
     "searched_label.html.ts",
@@ -55,11 +54,15 @@ build_webui("build") {
   }
   if (!is_chromeos) {
     ts_files += [
+      "history_sync_promo.html.ts",
+      "history_sync_promo.ts",
+    ]
+  }
+  if (!is_chromeos && !is_android) {
+    ts_files += [
       "history_cross_device_signin_promo.html.ts",
       "history_cross_device_signin_promo.ts",
       "history_cross_device_signin_promo_browser_proxy.ts",
-      "history_sync_promo.html.ts",
-      "history_sync_promo.ts",
     ]
   }
 
@@ -77,10 +80,10 @@ build_webui("build") {
     "synced_device_manager.css",
   ]
   if (!is_chromeos) {
-    css_files += [
-      "history_cross_device_signin_promo.css",
-      "history_sync_promo.css",
-    ]
+    css_files += [ "history_sync_promo.css" ]
+  }
+  if (!is_chromeos && !is_android) {
+    css_files += [ "history_cross_device_signin_promo.css" ]
   }
 
   icons_html_files = [ "shared_icons.html" ]

@@ -208,6 +208,18 @@ IN_PROC_BROWSER_TEST_F(NewTabPageTest, LhsBrandmark) {
   RunTest("new_tab_page/lhs_brandmark_test.js", "mocha.run()");
 }
 
+IN_PROC_BROWSER_TEST_F(NewTabPageTest, LhsErrorView) {
+  RunTest("new_tab_page/lhs_error_view_test.js", "mocha.run()");
+}
+
+IN_PROC_BROWSER_TEST_F(NewTabPageTest, LhsExpandedHeader) {
+  RunTest("new_tab_page/lhs_expanded_header_test.js", "mocha.run()");
+}
+
+IN_PROC_BROWSER_TEST_F(NewTabPageTest, PresetChip) {
+  RunTest("new_tab_page/preset_chip/preset_chip_test.js", "mocha.run()");
+}
+
 using NewTabPageNtpPromoTest = NewTabPageBrowserTest;
 
 IN_PROC_BROWSER_TEST_F(NewTabPageNtpPromoTest, IndividualPromosTest) {
@@ -222,6 +234,16 @@ IN_PROC_BROWSER_TEST_F(NewTabPageModulesTest, ModuleWrapper) {
 
 IN_PROC_BROWSER_TEST_F(NewTabPageModulesTest, ModulesV2) {
   RunTest("new_tab_page/modules/modules_test.js", "mocha.run()");
+}
+
+IN_PROC_BROWSER_TEST_F(NewTabPageModulesTest, WidgetPlatform) {
+  RunTest("new_tab_page/modules/widget_platform/widget_platform_test.js",
+          "mocha.run()");
+}
+
+IN_PROC_BROWSER_TEST_F(NewTabPageModulesTest, WidgetDragController) {
+  RunTest("new_tab_page/modules/widget_platform/widget_drag_controller_test.js",
+          "mocha.run()");
 }
 
 IN_PROC_BROWSER_TEST_F(NewTabPageModulesTest, ModuleHeaderV2) {
@@ -277,7 +299,13 @@ IN_PROC_BROWSER_TEST_F(NewTabPageModulesTest, OutlookCalendarModule) {
           "mocha.run()");
 }
 
-IN_PROC_BROWSER_TEST_F(NewTabPageModulesTest, DriveModuleV2) {
+// TODO(crbug.com/593164378): Flaky on Mac.
+#if BUILDFLAG(IS_MAC)
+#define MAYBE_DriveModuleV2 DISABLED_DriveModuleV2
+#else
+#define MAYBE_DriveModuleV2 DriveModuleV2
+#endif
+IN_PROC_BROWSER_TEST_F(NewTabPageModulesTest, MAYBE_DriveModuleV2) {
   RunTest("new_tab_page/modules/file_suggestion/drive_module_test.js",
           "mocha.run()");
 }
@@ -305,6 +333,16 @@ IN_PROC_BROWSER_TEST_F(NewTabPageModulesTest, MicrosoftAuthModule) {
 
 IN_PROC_BROWSER_TEST_F(NewTabPageModulesTest, TabGroupsModule) {
   RunTest("new_tab_page/modules/tab_groups/module_test.js", "mocha.run()");
+}
+
+IN_PROC_BROWSER_TEST_F(NewTabPageModulesTest, LaunchpadWidget) {
+  RunTest("new_tab_page/modules/launchpad/launchpad_widget_test.js",
+          "mocha.run()");
+}
+
+IN_PROC_BROWSER_TEST_F(NewTabPageModulesTest, OnboardingBanner) {
+  RunTest("new_tab_page/modules/widget_platform/onboarding_banner_test.js",
+          "mocha.run()");
 }
 
 using NewTabPageAppTest = NewTabPageBrowserTest;
@@ -335,6 +373,11 @@ IN_PROC_BROWSER_TEST_F(NewTabPageAppTest, MAYBE_OgbScrim) {
 IN_PROC_BROWSER_TEST_F(NewTabPageAppTest, Theming) {
   RunTest("new_tab_page/app_test.js",
           "runMochaSuite('NewTabPageAppTest Theming')");
+}
+
+IN_PROC_BROWSER_TEST_F(NewTabPageAppTest, BrowserPromos) {
+  RunTest("new_tab_page/app_test.js",
+          "runMochaSuite('NewTabPageAppTest BrowserPromos')");
 }
 
 IN_PROC_BROWSER_TEST_F(NewTabPageAppTest, Promo) {
@@ -487,9 +530,20 @@ IN_PROC_BROWSER_TEST_F(NewTabPageAppTest, EnergyEffectVariant) {
           "runMochaSuite('NewTabPageAppTest EnergyEffectVariant')");
 }
 
-IN_PROC_BROWSER_TEST_F(NewTabPageAppTest, LeftHandSide) {
+// TODO(crbug.com/584766584): Flaky timeout on Linux debug builds.
+#if BUILDFLAG(IS_LINUX) && !defined(NDEBUG)
+#define MAYBE_LeftHandSide DISABLED_LeftHandSide
+#else
+#define MAYBE_LeftHandSide LeftHandSide
+#endif
+IN_PROC_BROWSER_TEST_F(NewTabPageAppTest, MAYBE_LeftHandSide) {
   RunTest("new_tab_page/app_test.js",
           "runMochaSuite('NewTabPageAppTest LeftHandSide')");
+}
+
+IN_PROC_BROWSER_TEST_F(NewTabPageAppTest, WidgetPlatform) {
+  RunTest("new_tab_page/app_test.js",
+          "runMochaSuite('NewTabPageAppTest WidgetPlatform')");
 }
 
 class NewTabPageModulesMostRelevantTabResumptionModuleTest

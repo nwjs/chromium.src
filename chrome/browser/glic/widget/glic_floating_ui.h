@@ -84,6 +84,8 @@ class GlicFloatingUi : public GlicUiEmbedder,
       mojom::WebClientHandler::SwitchConversationCallback callback) override;
   void ClosePanel() override;
   void OnMicrophoneStatusChanged(mojom::MicrophoneStatus status) override;
+  bool ShouldRestoreFocusAfterReload() override;
+  void RestoreFocusAfterReload() override;
 
   // Host::Observer:
   void ActiveWebContentsChanged(content::WebContents* new_contents) override;
@@ -108,6 +110,7 @@ class GlicFloatingUi : public GlicUiEmbedder,
   void Zoom(mojom::ZoomAction zoom_action, ZoomSource source) override;
   void ShowTitleBarContextMenuAt(gfx::Point event_loc) override;
   bool Print() override;
+  bool Find() override;
 #if !BUILDFLAG(IS_ANDROID)
   bool HasSelectionOverlay() override;
   void CloseSelectionOverlay() override;

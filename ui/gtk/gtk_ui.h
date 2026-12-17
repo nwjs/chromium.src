@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "base/containers/flat_map.h"
 #include "base/memory/raw_ptr.h"
 #include "printing/buildflags/buildflags.h"
 #include "ui/base/glib/scoped_gsignal.h"
@@ -34,8 +35,11 @@ typedef struct _GtkParamSpec GtkParamSpec;
 typedef struct _GtkSettings GtkSettings;
 typedef struct _GtkStyle GtkStyle;
 
+namespace ui {
+class LinuxKeyBindingsHandler;
+}
+
 namespace gtk {
-class GtkKeyBindingsHandler;
 class NativeThemeGtk;
 class OsSettingsProviderGtk;
 class SettingsProvider;
@@ -63,14 +67,13 @@ class GtkUi : public ui::LinuxUiAndTheme {
   gfx::Image GetIconForContentType(const std::string& content_type,
                                    int size,
                                    float scale) const override;
-  base::flat_map<std::string, std::string> GetKeyboardLayoutMap() override;
 #if BUILDFLAG(ENABLE_PRINTING)
   std::unique_ptr<printing::PrintDialogLinuxInterface> CreatePrintDialog(
       printing::PrintingContextLinux* context) override;
   gfx::Size GetPdfPaperSize(printing::PrintingContextLinux* context) override;
 #endif
   ui::SelectFileDialog* CreateSelectFileDialog(
-      void* listener,
+      ui::SelectFileDialogListener* listener,
       std::unique_ptr<ui::SelectFilePolicy> policy) const override;
   std::string GetCursorThemeName() override;
   int GetCursorThemeSize() override;
@@ -124,6 +127,8 @@ class GtkUi : public ui::LinuxUiAndTheme {
 
   void OnPrimaryPasteChanged(GtkSettings* settings, GtkParamSpec* param);
 
+  void OnFontNameChanged(GtkSettings* settings, GtkParamSpec* param);
+
   void OnGtkXftDpiChanged(GtkSettings* settings, GParamSpec* param);
 
   void OnScreenResolutionChanged(GdkScreen* screen, GParamSpec* param);
@@ -165,8 +170,7 @@ class GtkUi : public ui::LinuxUiAndTheme {
 
   std::unique_ptr<SettingsProvider> settings_provider_;
 
-  // This is only used on GTK3.
-  std::unique_ptr<GtkKeyBindingsHandler> key_bindings_handler_;
+  std::unique_ptr<ui::LinuxKeyBindingsHandler> key_bindings_handler_;
 
   // The action to take when middle, double, or right clicking the titlebar.
   base::flat_map<WindowFrameActionSource, WindowFrameAction>

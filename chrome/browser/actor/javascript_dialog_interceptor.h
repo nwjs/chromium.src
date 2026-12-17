@@ -10,7 +10,7 @@
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
-#include "chrome/common/actor/action_result.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "content/public/browser/javascript_dialog_manager.h"
 #include "content/public/browser/web_contents_user_data.h"
 

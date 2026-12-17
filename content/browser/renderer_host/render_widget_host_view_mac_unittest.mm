@@ -4,6 +4,7 @@
 
 #include "content/browser/renderer_host/render_widget_host_view_mac.h"
 
+#include <Carbon/Carbon.h>
 #include <Cocoa/Cocoa.h>
 #include <Foundation/Foundation.h>
 #import <objc/runtime.h>
@@ -15,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 
 #include "base/apple/scoped_cftyperef.h"
 #include "base/apple/scoped_nsautorelease_pool.h"
@@ -83,6 +85,9 @@
 #include "ui/events/base_event_utils.h"
 #include "ui/events/blink/blink_features.h"
 #include "ui/events/blink/web_input_event_traits.h"
+#include "ui/events/keycodes/dom/dom_code.h"
+#include "ui/events/keycodes/dom/dom_key.h"
+#include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/events/test/cocoa_test_event_utils.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_conversions.h"
@@ -619,6 +624,20 @@ class RenderWidgetHostViewMacTest : public RenderViewHostImplTestHarness {
     return base::UTF16ToUTF8(rwhv_mac_->GetTextSelection()->selected_text());
   }
 
+  // Waits until at least one input event is sent to the renderer, and returns
+  // the names of the input events sent until then.
+  std::string WaitForDispatchedMessageNames() {
+    MockWidgetInputHandler::MessageVector events;
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      MockWidgetInputHandler::MessageVector new_events =
+          host_->GetAndResetDispatchedMessages();
+      std::move(new_events.begin(), new_events.end(),
+                std::back_inserter(events));
+      return !events.empty();
+    }));
+    return GetMessageNames(events);
+  }
+
   MockRenderWidgetHostDelegate delegate_;
 
   std::unique_ptr<TestBrowserContext> browser_context_;
@@ -756,6 +775,70 @@ TEST_F(RenderWidgetHostViewMacTest, HiddenViewDeliversMouseExit) {
   EXPECT_EQ("MouseLeave", GetMessageNames(events));
 }
 
+// A nested event-tracking loop, such as the one AppKit runs for a native
+// <select> popup menu, can consume the left mouse-up so that the view never
+// sees it. AppKit only sends mouse moved events while no button is pressed, so
+// the next one must end the open mouse-down. Otherwise the view keeps handling
+// moves over an overlapping view and both views fight over the cursor, e.g.
+// the inspected page over docked DevTools after using a DevTools <select>.
+// See https://crbug.com/573358004.
+TEST_F(RenderWidgetHostViewMacTest, MouseMoveEndsOpenMouseDownWithoutMouseUp) {
+  // Cover the right half of the view with an overlapping view.
+  const NSRect bounds = window_.contentView.bounds;
+  NSView* overlapping_view = [[NSView alloc]
+      initWithFrame:NSMakeRect(NSMidX(bounds), NSMinY(bounds),
+                               NSWidth(bounds) / 2, NSHeight(bounds))];
+  [window_.contentView addSubview:overlapping_view];
+  const NSPoint uncovered_point =
+      NSMakePoint(NSMinX(bounds) + NSWidth(bounds) / 4, NSMidY(bounds));
+  const NSPoint covered_point =
+      NSMakePoint(NSMaxX(bounds) - NSWidth(bounds) / 4, NSMidY(bounds));
+
+  [rwhv_cocoa_ mouseDown:cocoa_test_event_utils::LeftMouseDownAtPointInWindow(
+                             uncovered_point, window_)];
+  EXPECT_EQ("MouseDown", WaitForDispatchedMessageNames());
+
+  // While the button is held, drags over the overlapping view still go to the
+  // view where the mouse-down started.
+  [rwhv_cocoa_
+      mouseDragged:cocoa_test_event_utils::MouseEventAtPointInWindow(
+                       covered_point, NSEventTypeLeftMouseDragged, window_, 1)];
+  EXPECT_EQ("MouseMove", WaitForDispatchedMessageNames());
+
+  // The mouse-up is consumed elsewhere. The next move over the overlapping view
+  // is ignored again.
+  [rwhv_cocoa_
+      mouseMoved:cocoa_test_event_utils::MouseEventAtPointInWindow(
+                     covered_point, NSEventTypeMouseMoved, window_, 0)];
+  EXPECT_EQ("MouseLeave", WaitForDispatchedMessageNames());
+}
+
+// Same as above, but for the mouse leaving the view: the next mouse moved event
+// must also end the drag that BaseView tracks from the mouse-down. Otherwise
+// BaseView holds back the mouse exited event until that drag ends, which never
+// happens, so the page never sees the mouse leave. If the page shows e.g. a
+// pointer cursor where the mouse leaves it, that cursor stays stuck over the
+// browser UI next to the page, such as the bookmark bar.
+TEST_F(RenderWidgetHostViewMacTest, MouseExitAfterMouseDownWithoutMouseUp) {
+  const NSRect bounds = window_.contentView.bounds;
+  const NSPoint down_point = NSMakePoint(NSMidX(bounds), NSMidY(bounds));
+  const NSPoint moved_point = NSMakePoint(NSMidX(bounds), NSMaxY(bounds) - 1);
+  const NSPoint exit_point = NSMakePoint(NSMidX(bounds), NSMaxY(bounds) + 1);
+
+  [rwhv_cocoa_ mouseDown:cocoa_test_event_utils::LeftMouseDownAtPointInWindow(
+                             down_point, window_)];
+  EXPECT_EQ("MouseDown", WaitForDispatchedMessageNames());
+
+  // The mouse-up is consumed elsewhere, then the mouse moves within the view.
+  [rwhv_cocoa_ mouseMoved:cocoa_test_event_utils::MouseEventAtPointInWindow(
+                              moved_point, NSEventTypeMouseMoved, window_, 0)];
+  EXPECT_EQ("MouseMove", WaitForDispatchedMessageNames());
+
+  [rwhv_cocoa_
+      mouseExited:cocoa_test_event_utils::ExitEvent(exit_point, window_)];
+  EXPECT_EQ("MouseLeave", WaitForDispatchedMessageNames());
+}
+
 // This test verifies that RenderWidgetHostViewCocoa's implementation of
 // NSTextInputClientConformance conforms to requirements.
 TEST_F(RenderWidgetHostViewMacTest, NSTextInputClientConformance) {
@@ -849,6 +932,119 @@ TEST_F(RenderWidgetHostViewMacTest, InvalidKeyCode) {
                    0xFF, 0, NSEventTypeFlagsChanged, 0)];
   base::RunLoop().RunUntilIdle();
   EXPECT_EQ(0U, host_->GetAndResetDispatchedMessages().size());
+}
+
+// Regression test for https://crbug.com/582864500: when a key (such as Escape)
+// is released during a macOS fullscreen Space transition, AppKit swallows the
+// NSEventTypeKeyUp event. Verify that a balancing KeyUp is synthesized once
+// NSWindowDidExitFullScreenNotification fires, and any late duplicate KeyUp is
+// suppressed.
+TEST_F(RenderWidgetHostViewMacTest,
+       SynthesizesMissingKeyUpAfterExitFullScreen) {
+  rwhv_cocoa_.isKeyDownForTesting = ^(unsigned short key_code) {
+    return NO;
+  };
+  host_->GetAndResetDispatchedMessages();
+
+  [rwhv_cocoa_ keyEvent:cocoa_test_event_utils::SynthesizeKeyEvent(
+                            window_, /*keyDown=*/true, ui::VKEY_ESCAPE, 0)];
+  base::RunLoop().RunUntilIdle();
+  MockWidgetInputHandler::MessageVector events =
+      host_->GetAndResetDispatchedMessages();
+  EXPECT_THAT(GetMessageNames(events), ::testing::HasSubstr("RawKeyDown"));
+  EXPECT_FALSE([rwhv_cocoa_ suppressNextKeyUpForTesting:kVK_Escape]);
+
+  [[NSNotificationCenter defaultCenter]
+      postNotificationName:NSWindowDidExitFullScreenNotification
+                    object:window_];
+  base::RunLoop().RunUntilIdle();
+  events = host_->GetAndResetDispatchedMessages();
+  ASSERT_EQ("KeyUp", GetMessageNames(events));
+  ASSERT_TRUE(events[0]->ToEvent());
+
+  const auto& key_up = static_cast<const blink::WebKeyboardEvent&>(
+      events[0]->ToEvent()->Event()->Event());
+  EXPECT_EQ(ui::VKEY_ESCAPE, key_up.windows_key_code);
+  EXPECT_EQ(kVK_Escape, key_up.native_key_code);
+  EXPECT_EQ(static_cast<int>(ui::DomCode::ESCAPE), key_up.dom_code);
+  EXPECT_EQ(ui::DomKey::ESCAPE, key_up.dom_key);
+  EXPECT_TRUE([rwhv_cocoa_ suppressNextKeyUpForTesting:kVK_Escape]);
+
+  // A subsequent NSEventTypeKeyUp for Escape must be ignored as unmatched.
+  [rwhv_cocoa_ keyEvent:cocoa_test_event_utils::SynthesizeKeyEvent(
+                            window_, /*keyDown=*/false, ui::VKEY_ESCAPE, 0)];
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(host_->GetAndResetDispatchedMessages().empty());
+}
+
+// Verify that if a key is still held down when a fullscreen transition
+// finishes, no premature KeyUp is synthesized and the real KeyUp is still
+// delivered when the user eventually releases the key.
+TEST_F(RenderWidgetHostViewMacTest,
+       DoesNotSynthesizeKeyUpWhenKeyRemainsPressedAfterFullScreenTransition) {
+  rwhv_cocoa_.isKeyDownForTesting = ^(unsigned short key_code) {
+    return YES;
+  };
+  host_->GetAndResetDispatchedMessages();
+
+  [rwhv_cocoa_ keyEvent:cocoa_test_event_utils::SynthesizeKeyEvent(
+                            window_, /*keyDown=*/true, ui::VKEY_ESCAPE, 0)];
+  base::RunLoop().RunUntilIdle();
+  ASSERT_FALSE(host_->GetAndResetDispatchedMessages().empty());
+  EXPECT_FALSE([rwhv_cocoa_ suppressNextKeyUpForTesting:kVK_Escape]);
+
+  [[NSNotificationCenter defaultCenter]
+      postNotificationName:NSWindowDidExitFullScreenNotification
+                    object:window_];
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(host_->GetAndResetDispatchedMessages().empty());
+  EXPECT_FALSE([rwhv_cocoa_ suppressNextKeyUpForTesting:kVK_Escape]);
+
+  // Releasing the key after the transition delivers KeyUp normally.
+  [rwhv_cocoa_ keyEvent:cocoa_test_event_utils::SynthesizeKeyEvent(
+                            window_, /*keyDown=*/false, ui::VKEY_ESCAPE, 0)];
+  base::RunLoop().RunUntilIdle();
+  MockWidgetInputHandler::MessageVector events =
+      host_->GetAndResetDispatchedMessages();
+  EXPECT_EQ("KeyUp", GetMessageNames(events));
+  EXPECT_TRUE([rwhv_cocoa_ suppressNextKeyUpForTesting:kVK_Escape]);
+}
+
+// Verify that NSWindowDidEnterFullScreenNotification also synthesizes KeyUp
+// only for keys that were released during the transition while preserving keys
+// that remain pressed.
+TEST_F(RenderWidgetHostViewMacTest,
+       SynthesizesMissingKeyUpAfterEnterFullScreen) {
+  rwhv_cocoa_.isKeyDownForTesting = ^(unsigned short key_code) {
+    return key_code == kVK_ANSI_A ? YES : NO;
+  };
+  host_->GetAndResetDispatchedMessages();
+
+  [rwhv_cocoa_ keyEvent:cocoa_test_event_utils::SynthesizeKeyEvent(
+                            window_, /*keyDown=*/true, ui::VKEY_A, 0)];
+  [rwhv_cocoa_ keyEvent:cocoa_test_event_utils::SynthesizeKeyEvent(
+                            window_, /*keyDown=*/true, ui::VKEY_F, 0)];
+  base::RunLoop().RunUntilIdle();
+  host_->GetAndResetDispatchedMessages();
+
+  [[NSNotificationCenter defaultCenter]
+      postNotificationName:NSWindowDidEnterFullScreenNotification
+                    object:window_];
+  base::RunLoop().RunUntilIdle();
+  MockWidgetInputHandler::MessageVector events =
+      host_->GetAndResetDispatchedMessages();
+  ASSERT_EQ("KeyUp", GetMessageNames(events));
+  ASSERT_TRUE(events[0]->ToEvent());
+
+  const auto& key_up = static_cast<const blink::WebKeyboardEvent&>(
+      events[0]->ToEvent()->Event()->Event());
+  EXPECT_EQ(ui::VKEY_F, key_up.windows_key_code);
+  EXPECT_EQ(kVK_ANSI_F, key_up.native_key_code);
+  EXPECT_EQ(static_cast<int>(ui::DomCode::US_F), key_up.dom_code);
+  EXPECT_EQ(ui::DomKey::FromCharacter('f'), key_up.dom_key);
+
+  EXPECT_TRUE([rwhv_cocoa_ suppressNextKeyUpForTesting:kVK_ANSI_F]);
+  EXPECT_FALSE([rwhv_cocoa_ suppressNextKeyUpForTesting:kVK_ANSI_A]);
 }
 
 TEST_P(RenderWidgetHostViewMacCachedFirstRectTest,
@@ -1992,7 +2188,7 @@ TEST_F(RenderWidgetHostViewMacTest, EventLatencyOSMouseWheelHistogram) {
 // different variations of RWHVMac::SelectChanged updates.
 TEST_F(RenderWidgetHostViewMacTest, SelectedText) {
   std::u16string sample_text;
-  base::UTF8ToUTF16("hello world!", 12, &sample_text);
+  std::ignore = base::UTF8ToUTF16("hello world!", &sample_text);
   gfx::Range range(6, 11);
 
   // Send a valid selection for the word 'World'.
@@ -2268,6 +2464,34 @@ TEST_F(InputMethodMacTest, InsertText) {
   base::RunLoop().RunUntilIdle();
   events = host_->GetAndResetDispatchedMessages();
   EXPECT_EQ("CommitText", GetMessageNames(events));
+}
+
+// Inserting an empty string after a composition is cancelled must not crash
+// and must leave the selection collapsed where the composition started.
+TEST_F(InputMethodMacTest, InsertEmptyTextAfterCancelledComposition) {
+  SetTextInputType(tab_view(), ui::TEXT_INPUT_TYPE_TEXT);
+  EXPECT_EQ(tab_widget(), text_input_manager()->GetActiveWidget());
+
+  // Start a composition, then cancel it with an empty marked text.
+  [tab_GetInProcessNSView() setMarkedText:@"x"
+                            selectedRange:NSMakeRange(1, 0)
+                         replacementRange:NSMakeRange(2, 0)];
+  [tab_GetInProcessNSView() setMarkedText:@""
+                            selectedRange:NSMakeRange(0, 0)
+                         replacementRange:NSMakeRange(NSNotFound, 0)];
+  EXPECT_EQ((signed)[tab_GetInProcessNSView() markedRange].location,
+            (signed)NSNotFound);
+  EXPECT_NSEQ(NSMakeRange(2, 0), [tab_GetInProcessNSView() selectedRange]);
+
+  // With no marked range, inserted text replaces the selection, so the caret
+  // is predicted to land right after the inserted text.
+  [tab_GetInProcessNSView() insertText:@""
+                      replacementRange:NSMakeRange(NSNotFound, 0)];
+  EXPECT_NSEQ(NSMakeRange(2, 0), [tab_GetInProcessNSView() selectedRange]);
+
+  [tab_GetInProcessNSView() insertText:@"ab"
+                      replacementRange:NSMakeRange(NSNotFound, 0)];
+  EXPECT_NSEQ(NSMakeRange(4, 0), [tab_GetInProcessNSView() selectedRange]);
 }
 
 // This test makes sure that calling finishComposingText on the cocoa view will

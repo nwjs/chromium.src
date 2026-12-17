@@ -4,19 +4,27 @@
 
 #include "chrome/browser/safe_browsing/extension_telemetry/extension_telemetry_service.h"
 
+#include "base/callback_list.h"
 #include "base/command_line.h"
+#include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_file_value_serializer.h"
 #include "base/json/values_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/strings/strcat.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/time/time.h"
+#include "base/values.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/enterprise/connectors/reporting/extension_telemetry_event_router_factory.h"
 #include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client.h"
 #include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client_factory.h"
 #include "chrome/browser/enterprise/connectors/test/deep_scanning_test_utils.h"
+#include "chrome/browser/extensions/activity_log/activity_log.h"
 #include "chrome/browser/extensions/test_extension_system.h"
 #include "chrome/browser/policy/dm_token_utils.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/cookies_get_signal.h"
@@ -53,6 +61,7 @@
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/install_prefs_helper.h"
 #include "extensions/browser/pref_names.h"
+#include "extensions/browser/unloaded_extension_reason.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_builder.h"
 #include "extensions/common/extension_features.h"
@@ -111,7 +120,8 @@ class ExtensionTelemetryServiceTest : public ::testing::Test {
   explicit ExtensionTelemetryServiceTest(
       base::test::TaskEnvironment::TimeSource time_source =
           base::test::TaskEnvironment::TimeSource::MOCK_TIME,
-      const std::vector<base::test::FeatureRef>& enabled_features = {});
+      const std::vector<base::test::FeatureRef>& enabled_features = {},
+      bool isolated_mode_replaces_incognito = false);
   void SetUp() override {
     ASSERT_NE(telemetry_service_, nullptr);
     ASSERT_TRUE(extensions_root_dir_.CreateUniqueTempDir());
@@ -236,8 +246,10 @@ class ExtensionTelemetryServiceTest : public ::testing::Test {
   }
 
   // Initialized before the task environment and the profile, so that their
-  // services see the enabled features.
+  // services see the enabled features and Isolated Mode override.
   base::test::ScopedFeatureList scoped_feature_list_;
+  enterprise_isolated_mode::ScopedIsolatedModeOverrideForTesting
+      scoped_isolated_mode_;
   // Test directory that serves as the root directory for all test extension
   // files.
   base::ScopedTempDir extensions_root_dir_;
@@ -254,8 +266,11 @@ class ExtensionTelemetryServiceTest : public ::testing::Test {
 
 ExtensionTelemetryServiceTest::ExtensionTelemetryServiceTest(
     base::test::TaskEnvironment::TimeSource time_source,
-    const std::vector<base::test::FeatureRef>& enabled_features)
-    : scoped_feature_list_(enabled_features), task_environment_{time_source} {
+    const std::vector<base::test::FeatureRef>& enabled_features,
+    bool isolated_mode_replaces_incognito)
+    : scoped_feature_list_(enabled_features),
+      scoped_isolated_mode_(isolated_mode_replaces_incognito),
+      task_environment_{time_source} {
   // Create extension prefs and registry instances.
   extension_prefs_ = extensions::ExtensionPrefs::Get(&profile_);
   extension_registrar_ = extensions::ExtensionRegistrar::Get(&profile_);
@@ -1951,11 +1966,14 @@ class ExtensionTelemetryServiceIsolatedModeTest
     : public ExtensionTelemetryServiceTest {
  protected:
   // `ExtensionTelemetryEventRouter` is only created for Isolated Mode
-  // profiles when Milestone 2 is enabled.
+  // profiles when Milestone 2 is enabled. DOM activity telemetry also needs
+  // its own feature.
   ExtensionTelemetryServiceIsolatedModeTest()
       : ExtensionTelemetryServiceTest(
             base::test::TaskEnvironment::TimeSource::MOCK_TIME,
-            {enterprise_isolated_mode::kEnterpriseIsolatedModeMilestone2}) {
+            {enterprise_isolated_mode::kEnterpriseIsolatedModeMilestone2,
+             extensions_features::kEnterpriseExtensionDOMActivityTelemetry},
+            /*isolated_mode_replaces_incognito=*/true) {
     isolated_profile_ =
         profile_.GetPrimaryOTRProfile(/*create_if_needed=*/true);
     enterprise_connectors::RealtimeReportingClientFactory::GetInstance()
@@ -1973,9 +1991,6 @@ class ExtensionTelemetryServiceIsolatedModeTest
     ExtensionTelemetryServiceTest::SetUp();
   }
 
-  // Makes the primary Off-The-Record profile an Isolated Mode profile.
-  enterprise_isolated_mode::ScopedIsolatedModeOverrideForTesting
-      scoped_isolated_mode_;
   raw_ptr<Profile> isolated_profile_ = nullptr;
 };
 
@@ -1997,6 +2012,67 @@ TEST_F(ExtensionTelemetryServiceIsolatedModeTest, IsNeverEnabledForESB) {
   // Without a persister, the service can't touch the parent profile's
   // persisted ESB reports.
   EXPECT_FALSE(HasPersister());
+}
+
+TEST_F(ExtensionTelemetryServiceIsolatedModeTest,
+       KeepsParentProfilePersistedReports) {
+  // Simulate an ESB report persisted by the parent profile's service. The
+  // Isolated Mode profile shares the parent profile's path.
+  ASSERT_EQ(isolated_profile_->GetPath(), profile_.GetPath());
+  const base::FilePath persisted_report = profile_.GetPath()
+                                              .AppendASCII("CRXTelemetry")
+                                              .AppendASCII("CRXTelemetry_0");
+  ASSERT_TRUE(base::CreateDirectory(persisted_report.DirName()));
+  ASSERT_TRUE(base::WriteFile(persisted_report, "report"));
+  ASSERT_TRUE(IsEnhancedProtectionEnabled(*isolated_profile_->GetPrefs()));
+
+  // Turning the parent profile's ESB off would make a regular profile's
+  // service delete its persisted reports. The fixture's Isolated Mode service
+  // must not.
+  prefs()->SetBoolean(prefs::kSafeBrowsingEnhanced, false);
+  ASSERT_FALSE(IsEnhancedProtectionEnabled(*isolated_profile_->GetPrefs()));
+  telemetry_service_->Shutdown();
+  telemetry_service_.reset();
+  // A service enabled for ESB would have posted
+  // `ExtensionTelemetryPersister::ClearPersistedFiles()` to its persister's
+  // thread pool sequence. With mock time, this runs the posted tasks without
+  // advancing the clock.
+  task_environment_.FastForwardBy(base::TimeDelta());
+
+  EXPECT_TRUE(base::PathExists(persisted_report));
+}
+
+TEST_F(ExtensionTelemetryServiceIsolatedModeTest,
+       KeepsParentProfileSearchHijackingData) {
+  // Simulate search hijacking data saved by the parent profile's service.
+  prefs()->SetDict(prefs::kExtensionTelemetrySearchHijackingSignalData,
+                   base::DictValue().Set(kExtensionId[0], base::DictValue()));
+  const base::DictValue search_hijacking_data =
+      prefs()
+          ->GetDict(prefs::kExtensionTelemetrySearchHijackingSignalData)
+          .Clone();
+  ASSERT_FALSE(search_hijacking_data.empty());
+
+  // Turning the parent profile's ESB off would make a regular profile's
+  // service clear its search hijacking data. The fixture's Isolated Mode
+  // service must not.
+  prefs()->SetBoolean(prefs::kSafeBrowsingEnhanced, false);
+  ASSERT_FALSE(IsEnhancedProtectionEnabled(*isolated_profile_->GetPrefs()));
+  telemetry_service_->Shutdown();
+  telemetry_service_.reset();
+
+  EXPECT_EQ(
+      prefs()->GetDict(prefs::kExtensionTelemetrySearchHijackingSignalData),
+      search_hijacking_data);
+}
+
+TEST_F(ExtensionTelemetryServiceIsolatedModeTest,
+       UsesShortEnterpriseReportingInterval) {
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent});
+  ASSERT_TRUE(IsTelemetryServiceEnabledForEnterprise());
+  EXPECT_EQ(telemetry_service_->GetEnterpriseTimerDelayForTesting(),
+            base::Seconds(30));
 }
 
 TEST_F(ExtensionTelemetryServiceIsolatedModeTest, CanBeEnabledForEnterprise) {
@@ -2062,6 +2138,67 @@ TEST_F(ExtensionTelemetryServiceIsolatedModeTest,
   ASSERT_EQ(extension_info.file_infos_size(), 1);
   EXPECT_EQ(extension_info.file_infos(0).name(), kJavaScriptFile);
   EXPECT_EQ(extension_info.file_infos(0).hash(), kFileHash);
+}
+
+TEST_F(ExtensionTelemetryServiceIsolatedModeTest,
+       RecordsIsolatedEnterpriseHistograms) {
+  constexpr char kSignalTypeHistogram[] =
+      "SafeBrowsing.ExtensionTelemetry.Enterprise.Signals.SignalType";
+  constexpr char kReportSizeHistogram[] =
+      "SafeBrowsing.ExtensionTelemetry.Enterprise.ReportSize";
+  base::HistogramTester histogram_tester;
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent});
+
+  // Add a signal, then trigger an enterprise report.
+  PrimeTelemetryServiceWithSignal();
+  task_environment_.FastForwardBy(
+      telemetry_service_->GetEnterpriseTimerDelayForTesting());
+
+  // Both histograms are recorded only in their Isolated Mode variants.
+  histogram_tester.ExpectUniqueSample(
+      base::StrCat({kSignalTypeHistogram, ".Isolated"}),
+      ExtensionSignalType::kCookiesGet, 1);
+  histogram_tester.ExpectTotalCount(kSignalTypeHistogram, 0);
+  histogram_tester.ExpectTotalCount(
+      base::StrCat({kReportSizeHistogram, ".Isolated"}), 1);
+  histogram_tester.ExpectTotalCount(kReportSizeHistogram, 0);
+}
+
+TEST_F(ExtensionTelemetryServiceIsolatedModeTest,
+       CreatesActivityLogIngesterAlongsideRegularOne) {
+  // Simulate the regular profile's ingester. Both profiles share the same
+  // `ActivityLog`.
+  auto* activity_log = extensions::ActivityLog::GetInstance(&profile_);
+  ASSERT_EQ(extensions::ActivityLog::GetInstance(isolated_profile_),
+            activity_log);
+  base::CallbackListSubscription regular_subscription =
+      activity_log->AddTelemetrySubscriber(&profile_, base::DoNothing());
+
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent,
+                         enterprise_connectors::kExtensionDOMActivityEvent});
+  ASSERT_TRUE(IsTelemetryServiceEnabledForEnterprise());
+  EXPECT_TRUE(HasActivityLogIngester());
+  EXPECT_TRUE(
+      activity_log->IsTelemetryLoggingActiveForContext(isolated_profile_));
+}
+
+TEST_F(ExtensionTelemetryServiceIsolatedModeTest,
+       DestroyingIsolatedServiceKeepsRegularDomTelemetry) {
+  auto* activity_log = extensions::ActivityLog::GetInstance(&profile_);
+  base::CallbackListSubscription regular_subscription =
+      activity_log->AddTelemetrySubscriber(&profile_, base::DoNothing());
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent,
+                         enterprise_connectors::kExtensionDOMActivityEvent});
+  ASSERT_TRUE(HasActivityLogIngester());
+
+  telemetry_service_.reset();
+
+  EXPECT_FALSE(
+      activity_log->IsTelemetryLoggingActiveForContext(isolated_profile_));
+  EXPECT_TRUE(activity_log->IsTelemetryLoggingActiveForContext(&profile_));
 }
 
 }  // namespace safe_browsing

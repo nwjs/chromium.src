@@ -99,7 +99,7 @@ export function getHtml(this: SettingsPaymentsPageElement) {
             this.onCanMakePaymentSettingsBooleanControlChange_}">
     </settings-toggle-button>
 
-    <div id="manageLink" class="cr-row">
+    <div id="manageLink" class="cr-row section-row-sublabel">
       <!-- This span lays out the link correctly, relative to the text. -->
       <div class="cr-padded-text">$i18nRaw{manageCreditCardsLabel}</div>
     </div>
@@ -107,8 +107,8 @@ export function getHtml(this: SettingsPaymentsPageElement) {
   </div>
   <div class="card">
 
-    <div class="cr-row continuation">
-      <h2 class="flex">$i18n{creditCards}</h2>
+    <div class="cr-row continuation section-header-row">
+      <h2 class="flex section-header">$i18n{creditCards}</h2>
       ${!this.shouldShowIbanSettings_() ? html`
         <cr-button id="addCreditCard" class="header-aligned-button"
             @click="${this.onAddCreditCardClick_}"
@@ -191,10 +191,19 @@ export function getHtml(this: SettingsPaymentsPageElement) {
     </cr-lazy-render-lit>
 
     ${this.showCreditCardDialog_ ? html`
-      <settings-credit-card-edit-dialog .creditCard="${this.activeCreditCard_!}"
-          @close="${this.onCreditCardDialogClose_}"
-          @save-credit-card="${this.onSaveCreditCard_}">
-      </settings-credit-card-edit-dialog>
+      ${this.settingsRefresh2026Enabled_ ? html`
+        <settings-credit-card-edit-dialog-v2
+            .creditCard="${this.activeCreditCard_!}"
+            @close="${this.onCreditCardDialogClose_}"
+            @save-credit-card="${this.onSaveCreditCard_}">
+        </settings-credit-card-edit-dialog-v2>
+      ` : html`
+        <settings-credit-card-edit-dialog
+            .creditCard="${this.activeCreditCard_!}"
+            @close="${this.onCreditCardDialogClose_}"
+            @save-credit-card="${this.onSaveCreditCard_}">
+        </settings-credit-card-edit-dialog>
+      `}
     ` : ''}
     ${this.showIbanDialog_ ? html`
       <settings-iban-edit-dialog .iban="${this.activeIban_}"
@@ -237,7 +246,6 @@ export function getHtml(this: SettingsPaymentsPageElement) {
           @close="${this.onShowBulkRemoveCvcConfirmationDialogClose_}">
       </settings-simple-confirmation-dialog>
     ` : ''}
-
   </div>
 
 </settings-subpage>

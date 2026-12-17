@@ -2,16 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'chrome://webui-toolbar.top-chrome/lazy_load.js';
+import 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 import {assertNotReached} from '//resources/js/assert.js';
 import {CrLitElement, html} from '//resources/lit/v3_0/lit.rollup.js';
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
-import {OverflowableToolbarActionContainerMixin, OverflowableToolbarActionMixin} from 'chrome://webui-toolbar.top-chrome/lazy_load.js';
-import type {OverflowableToolbarActionElement} from 'chrome://webui-toolbar.top-chrome/lazy_load.js';
-import {PinnedToolbarAction} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
-import type {OverflowMenuItem} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+import {OverflowableToolbarActionContainerMixin, OverflowableToolbarActionMixin, PinnedToolbarAction} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+import type {OverflowableToolbarActionElement, OverflowMenuItem} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 const DummyActionElementBase = OverflowableToolbarActionMixin(CrLitElement);
 
@@ -202,10 +200,9 @@ suite('OverflowableToolbarActionContainerMixinTest', () => {
     // thus grouped with element 1, only element 3 (the last) will be hidden.
 
     let mockHost = {
-      getAvailableWidth: () => {
+      toolbarWidthFitsInWindow: () => {
         const actions = control.getActions();
-        return actions[1]!.classList.contains('overflow-display-none') ? 100 :
-                                                                         -10;
+        return actions[1]!.classList.contains('overflow-display-none');
       },
     };
     Object.defineProperty(control, 'getRootNode', {
@@ -232,11 +229,9 @@ suite('OverflowableToolbarActionContainerMixinTest', () => {
     // This time, elements 1 through 3 should all be shown.
 
     mockHost = {
-      getAvailableWidth: () => {
+      toolbarWidthFitsInWindow: () => {
         const currentActions = control.getActions();
-        return currentActions[0]!.classList.contains('overflow-display-none') ?
-            100 :
-            -10;
+        return currentActions[0]!.classList.contains('overflow-display-none');
       },
     };
 
@@ -256,7 +251,7 @@ suite('OverflowableToolbarActionContainerMixinTest', () => {
 
     // Simulate no available space to expand the pinned actions.
     let mockHost = {
-      getAvailableWidth: () => -10,
+      toolbarWidthFitsInWindow: () => false,
     };
     Object.defineProperty(control, 'getRootNode', {
       value: () => ({host: mockHost}),
@@ -284,7 +279,7 @@ suite('OverflowableToolbarActionContainerMixinTest', () => {
 
     // Simulate ample available space to expand all controls.
     mockHost = {
-      getAvailableWidth: () => 100,
+      toolbarWidthFitsInWindow: () => true,
     };
 
     control.expandUpToPreferredWidth();
@@ -304,12 +299,12 @@ suite('OverflowableToolbarActionContainerMixinTest', () => {
     // Only allow one additional element to be shown beyond those shown at
     // min width (`icon1` and the divider).
     const mockHost = {
-      getAvailableWidth: () => {
+      toolbarWidthFitsInWindow: () => {
         const hiddenCount =
             control.getActions()
                 .filter(a => a.classList.contains('overflow-display-none'))
                 .length;
-        return hiddenCount >= 1 ? 100 : -10;
+        return hiddenCount >= 1;
       },
     };
     Object.defineProperty(control, 'getRootNode', {
@@ -466,5 +461,26 @@ suite('OverflowableToolbarActionContainerMixinTest', () => {
     icon1.preventOverflow = false;
     await microtasksFinished();
     assertEquals(1, layoutFiredCount);
+  });
+
+  test('layout methods see actions added before updated() runs', () => {
+    // Append a new action directly without triggering a Lit update cycle on
+    // the container (simulating a child firing 'layout-now' before the
+    // container's updated() has run).
+    const emptyControl =
+        document.createElement(
+            'test-dynamic-overflowable-toolbar-action-container') as
+        TestDynamicOverflowableToolbarActionContainerElement;
+    emptyControl.items = [];
+    document.body.appendChild(emptyControl);
+    assertFalse(emptyControl.shouldBeShown());
+
+    const icon = document.createElement('dummy-icon') as DummyIconElement;
+    emptyControl.shadowRoot.appendChild(icon);
+
+    assertTrue(emptyControl.shouldBeShown());
+    emptyControl.setToMinWidth();
+    assertTrue(icon.classList.contains('overflow-display-none'));
+    assertEquals(1, emptyControl.controlsToAddToOverflowMenu().length);
   });
 });

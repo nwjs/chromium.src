@@ -17,18 +17,14 @@
 #include "base/numerics/safe_conversions.h"
 #include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
-#include "components/cbor/cbor_buildflags.h"
 #include "components/cbor/constants.h"
 #include "components/cbor/experiment_metrics.h"
-#include "third_party/abseil-cpp/absl/functional/overload.h"
-
-#if BUILDFLAG(USE_CBOR_RUST)
 #include "components/cbor/rust/cbor_rust.h"
-#endif
+#include "third_party/abseil-cpp/absl/functional/overload.h"
 
 namespace cbor {
 
-BASE_FEATURE(kUseRustCborWriter, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kUseRustCborWriter, base::FEATURE_ENABLED_BY_DEFAULT);
 
 namespace {
 
@@ -65,17 +61,11 @@ class [[nodiscard]] ScopedMetricsReporter {
 
 // Resolves `Writer::Config::use_rust`, defaulting to `kUseRustCborWriter`.
 bool ShouldUseRustWriter(std::optional<bool> use_rust) {
-  if (use_rust.has_value()) {
-    return *use_rust;
-  }
-#if BUILDFLAG(USE_CBOR_RUST)
-  return base::FeatureList::IsEnabled(kUseRustCborWriter);
-#else
-  return false;
-#endif
+  return use_rust.has_value()
+             ? *use_rust
+             : base::FeatureList::IsEnabled(kUseRustCborWriter);
 }
 
-#if BUILDFLAG(USE_CBOR_RUST)
 // Converts `node` (or map `key`) into a `cbor::rust::Value` / `MapKey`
 // borrowing string and byte payloads from `node`. The returned value must not
 // outlive `node`.
@@ -137,21 +127,21 @@ std::optional<cbor::rust::Value> ConvertCppValueToRust(
         return cbor::rust::Value::String::Make(*str_ref);
       },
       [&](base::span<const Value> array) -> std::optional<cbor::rust::Value> {
-        rs::Vec<cbor::rust::Value> items =
-            cbor::rust::vec_with_capacity_values(array.size());
+        rs::Vec<cbor::rust::Value> items;
+        items.reserve(array.size());
         for (const Value& elem : array) {
           std::optional<cbor::rust::Value> converted = ConvertCppValueToRust(
               elem, max_nesting_level - 1, allow_invalid_utf8);
           if (!converted) {
             return std::nullopt;
           }
-          cbor::rust::vec_push_value(items, *std::move(converted));
+          items.push_back(*std::move(converted));
         }
         return cbor::rust::Value::Array::Make(std::move(items));
       },
       [&](const Value::MapValue& map) -> std::optional<cbor::rust::Value> {
-        rs::Vec<cbor::rust::MapEntry> entries =
-            cbor::rust::vec_with_capacity_entries(map.size());
+        rs::Vec<cbor::rust::MapEntry> entries;
+        entries.reserve(map.size());
         for (const auto& [cpp_key, cpp_value] : map) {
           std::optional<cbor::rust::MapKey> key = ConvertCppMapKeyToRust(
               cpp_key, max_nesting_level - 1, allow_invalid_utf8);
@@ -163,9 +153,7 @@ std::optional<cbor::rust::Value> ConvertCppValueToRust(
           if (!value) {
             return std::nullopt;
           }
-          cbor::rust::vec_push_entry(
-              entries,
-              cbor::rust::MapEntry{*std::move(key), *std::move(value)});
+          entries.emplace_back(*std::move(key), *std::move(value));
         }
         // `Value::MapValue` is already sorted in canonical CBOR order.
         return cbor::rust::Value::Map::Make(
@@ -182,7 +170,6 @@ std::optional<cbor::rust::Value> ConvertCppValueToRust(
       },
   });
 }
-#endif
 
 }  // namespace
 
@@ -200,7 +187,6 @@ std::optional<std::vector<uint8_t>> Writer::Write(ValueView node,
     reporter.emplace(output_size);
   }
 
-#if BUILDFLAG(USE_CBOR_RUST)
   if (use_rust) {
     std::optional<cbor::rust::Value> rust_val = ConvertCppValueToRust(
         node, config.max_nesting_level, config.allow_invalid_utf8_for_testing);
@@ -211,9 +197,6 @@ std::optional<std::vector<uint8_t>> Writer::Write(ValueView node,
     output_size = out.size();
     return std::vector<uint8_t>(out.begin(), out.end());
   }
-#else
-  CHECK(!use_rust) << "CBOR Rust writer is statically disabled in this build";
-#endif
 
   std::vector<uint8_t> cbor;
   Writer writer(&cbor);

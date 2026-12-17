@@ -80,6 +80,7 @@
 #include "media/base/audio_codecs.h"
 #include "net/base/url_util.h"
 #include "services/audio/public/cpp/sounds/sounds_manager.h"
+#include "ui/gfx/animation/animation.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_WIN)
@@ -241,7 +242,10 @@ class IntroBasedAnimatedStepController : public IntroBasedStepController {
 
  protected:
   void SetupIntroUI(IntroUI& intro_ui) override {
-    if (!effects_button_shown_by_default_) {
+    // When not shown by default, the button only controls the animations of
+    // this step, which are not played if the user prefers reduced motion.
+    if (!effects_button_shown_by_default_ &&
+        !gfx::Animation::PrefersReducedMotion()) {
       host().SetNativeToolbarEffectsControlButtonVisible(true);
     }
     intro_ui.ToggleAnimations(query_effects_callback_.Run());
@@ -581,9 +585,21 @@ class FirstRunPostSignInAdapter : public ProfilePickerPostSignInAdapter {
     std::move(step_completed_callback_).Run(std::move(combined_callback));
   }
 
-  void ShowSignInCelebration(base::OnceClosure celebration_finished) override {
-    ProfilePickerPostSignInAdapter::ShowSignInCelebration(
-        std::move(celebration_finished));
+  void MaybeShowSignInCelebration(
+      base::OnceClosure celebration_finished) override {
+    if (!switches::IsFirstRunDesktopRevampEnabled(
+            IsProfileInSearchEngineChoiceRegion(profile())) ||
+        gfx::Animation::PrefersReducedMotion()) {
+      std::move(celebration_finished).Run();
+      return;
+    }
+    host()->ShowScreen(
+        contents(),
+        GURL(chrome::kChromeUIIntroURL)
+            .Resolve(chrome::kChromeUIIntroSignInCelebrationSubPage),
+        base::BindOnce(
+            &FirstRunPostSignInAdapter::SwitchToSignInCelebrationFinished,
+            weak_ptr_factory_.GetWeakPtr(), std::move(celebration_finished)));
     if (play_celebration_sound_callback_) {
       std::move(play_celebration_sound_callback_).Run();
     }
@@ -600,8 +616,19 @@ class FirstRunPostSignInAdapter : public ProfilePickerPostSignInAdapter {
   }
 
  private:
+  void SwitchToSignInCelebrationFinished(
+      base::OnceClosure celebration_finished) {
+    IntroUI* intro_ui =
+        contents()->GetWebUI()->GetController()->GetAs<IntroUI>();
+    CHECK(intro_ui);
+    intro_ui->SetSignInCelebrationFinishedCallback(
+        std::move(celebration_finished));
+  }
+
   IdentityStepsCompletedCallback step_completed_callback_;
   base::OnceClosure play_celebration_sound_callback_;
+
+  base::WeakPtrFactory<FirstRunPostSignInAdapter> weak_ptr_factory_{this};
 };
 
 class WelcomeStepController : public IntroBasedStepController {

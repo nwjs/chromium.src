@@ -51,6 +51,7 @@ cargo_crate("alloc") {
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/alloc/src/collections/linked_list.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/alloc/src/collections/linked_list/tests.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/alloc/src/collections/mod.rs",
+    "//third_party/rust-toolchain/lib/rustlib/src/rust/library/alloc/src/collections/retain.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/alloc/src/collections/vec_deque/drain.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/alloc/src/collections/vec_deque/extract_if.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/alloc/src/collections/vec_deque/into_iter.rs",
@@ -108,6 +109,7 @@ cargo_crate("alloc") {
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/alloc/src/vec/peek_mut.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/alloc/src/vec/set_len_on_drop.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/alloc/src/vec/spec_extend.rs",
+    "//third_party/rust-toolchain/lib/rustlib/src/rust/library/alloc/src/vec/spec_extend_with.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/alloc/src/vec/spec_from_elem.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/alloc/src/vec/spec_from_iter.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/alloc/src/vec/spec_from_iter_nested.rs",
@@ -158,8 +160,7 @@ cargo_crate("alloc") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("cfg_if") {
@@ -208,8 +209,7 @@ cargo_crate("cfg_if") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("compiler_builtins") {
@@ -480,8 +480,7 @@ cargo_crate("compiler_builtins") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("core") {
@@ -654,6 +653,7 @@ cargo_crate("core") {
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/num/f16.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/num/f32.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/num/f64.rs",
+    "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/num/float_macros.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/num/float_parse.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/num/imp/bignum.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/num/imp/dec2flt/common.rs",
@@ -680,6 +680,7 @@ cargo_crate("core") {
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/num/imp/overflow_panic.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/num/imp/ppcf128.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/num/imp/traits.rs",
+    "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/num/imp/x87_f80.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/num/int_macros.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/num/mod.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/num/niche_types.rs",
@@ -885,8 +886,10 @@ cargo_crate("core") {
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/../../stdarch/crates/core_arch/src/powerpc64/mod.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/../../stdarch/crates/core_arch/src/powerpc64/vsx.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/../../stdarch/crates/core_arch/src/riscv32/mod.rs",
+    "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/../../stdarch/crates/core_arch/src/riscv32/zb.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/../../stdarch/crates/core_arch/src/riscv32/zk.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/../../stdarch/crates/core_arch/src/riscv64/mod.rs",
+    "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/../../stdarch/crates/core_arch/src/riscv64/zb.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/../../stdarch/crates/core_arch/src/riscv64/zk.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/../../stdarch/crates/core_arch/src/riscv_shared/mod.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/core/src/../../stdarch/crates/core_arch/src/riscv_shared/p.rs",
@@ -1047,8 +1050,7 @@ cargo_crate("core") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("getopts") {
@@ -1103,8 +1105,7 @@ cargo_crate("getopts") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("hashbrown") {
@@ -1186,8 +1187,7 @@ cargo_crate("hashbrown") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("libc") {
@@ -1679,8 +1679,7 @@ cargo_crate("libc") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("memchr") {
@@ -1778,8 +1777,7 @@ cargo_crate("memchr") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("object") {
@@ -1931,8 +1929,7 @@ cargo_crate("object") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("panic_abort") {
@@ -1984,8 +1981,7 @@ cargo_crate("panic_abort") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("proc_macro") {
@@ -2048,8 +2044,7 @@ cargo_crate("proc_macro") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("profiler_builtins") {
@@ -2075,7 +2070,11 @@ cargo_crate("profiler_builtins") {
     "//build/config/compiler:disallow_unstable_features",
   ]
   executable_configs += [ "//build/config/compiler:no_chromium_code" ]
-  deps = [ "//build/rust/std:std_build_deps" ]
+  deps = [
+    ":compiler_builtins",
+    ":core",
+    "//build/rust/std:std_build_deps",
+  ]
   rustenv = [
     "CFG_DISABLE_UNSTABLE_FEATURES=0",
     "STD_ENV_ARCH=$rust_target_arch",
@@ -2085,8 +2084,7 @@ cargo_crate("profiler_builtins") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("rustc_demangle") {
@@ -2139,8 +2137,7 @@ cargo_crate("rustc_demangle") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("rustc_literal_escaper") {
@@ -2185,8 +2182,7 @@ cargo_crate("rustc_literal_escaper") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("rustc_std_workspace_alloc") {
@@ -2226,8 +2222,7 @@ cargo_crate("rustc_std_workspace_alloc") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("rustc_std_workspace_core") {
@@ -2268,8 +2263,7 @@ cargo_crate("rustc_std_workspace_core") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("rustc_std_workspace_std") {
@@ -2309,12 +2303,12 @@ cargo_crate("rustc_std_workspace_std") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("std") {
   crate_type = "rlib"
+  override_crate_type_as_dylib_in_component_builds = true
   crate_root =
       "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/lib.rs"
   sources = [
@@ -2844,7 +2838,6 @@ cargo_crate("std") {
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/random/linux.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/random/mod.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/random/motor.rs",
-    "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/random/redox.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/random/sgx.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/random/solid.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/random/teeos.rs",
@@ -2930,6 +2923,7 @@ cargo_crate("std") {
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/thread/xous.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/thread_local/destructors/linux_like.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/thread_local/destructors/list.rs",
+    "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/thread_local/guard/aix.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/thread_local/guard/apple.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/thread_local/guard/key.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std/src/sys/thread_local/guard/retained.rs",
@@ -3115,8 +3109,7 @@ cargo_crate("std") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("std_detect") {
@@ -3127,7 +3120,6 @@ cargo_crate("std_detect") {
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std_detect/src/detect/arch/arm.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std_detect/src/detect/arch/loongarch.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std_detect/src/detect/arch/mips.rs",
-    "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std_detect/src/detect/arch/mips64.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std_detect/src/detect/arch/mod.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std_detect/src/detect/arch/powerpc.rs",
     "//third_party/rust-toolchain/lib/rustlib/src/rust/library/std_detect/src/detect/arch/riscv.rs",
@@ -3209,8 +3201,7 @@ cargo_crate("std_detect") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("sysroot") {
@@ -3253,8 +3244,7 @@ cargo_crate("sysroot") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("test") {
@@ -3334,8 +3324,7 @@ cargo_crate("test") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("unwind") {
@@ -3387,8 +3376,7 @@ cargo_crate("unwind") {
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
     "-Zlink-directives=false",
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }
 
 cargo_crate("windows_link") {
@@ -3428,6 +3416,5 @@ cargo_crate("windows_link") {
     "-Zforce-unstable-if-unmarked",
     "--cap-lints=allow",  # Suppress all warnings in stdlib crates
   ]
-  output_dir =
-      "$root_out_dir/local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
+  output_dir = "$local_rustc_sysroot/lib/rustlib/$rust_abi_target/lib/"
 }

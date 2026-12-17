@@ -22,9 +22,11 @@ import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tabmodel.TabGroupUtils;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.components.tab_group_sync.OpeningSource;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_group_sync.TabGroupUiActionHandler;
+import org.chromium.components.tab_groups.TabGroupId;
 
 /** Utility methods for TabSwitcher related actions. */
 @NullMarked
@@ -36,7 +38,8 @@ public class TabSwitcherUtils {
      * <p>In test environments, this defaults to false unless explicitly overridden via
      * {@code @EnableFeatures} or {@link FeatureOverrides}.
      *
-     * TODO(crbug.com/545634112): This may also be considered for tablets behind a different flag.
+     * <p>TODO(crbug.com/545634112): This may also be considered for tablets behind a different
+     * flag.
      */
     public static boolean isGridTabSwitcherDisabled() {
         if (!DeviceInfo.isDesktop()) {
@@ -116,16 +119,19 @@ public class TabSwitcherUtils {
         if (syncGroup == null) return;
 
         if (syncGroup.localId == null) {
-            tabGroupUiActionHandler.openTabGroup(assertNonNull(syncGroup.syncId));
+            tabGroupUiActionHandler.openTabGroup(
+                    assertNonNull(syncGroup.syncId), OpeningSource.OPENED_FROM_REVISIT_UI);
             syncGroup = tabGroupSyncService.getGroup(syncId);
             assert syncGroup != null;
             assert syncGroup.localId != null;
         }
 
-        Token tabGroupId = syncGroup.localId.tabGroupId;
-        if (!tabModel.containsTabGroup(tabGroupId)) return;
+        Token tabGroupId = syncGroup.localId.tabGroupId.getToken();
+        if (!tabModel.containsTabGroup(TabGroupId.fromOptionalToken(tabGroupId))) return;
         if (isGridTabSwitcherDisabled()) {
-            Tab tab = TabGroupUtils.getSelectedOrFirstTabInGroup(tabModel, tabGroupId);
+            Tab tab =
+                    TabGroupUtils.getSelectedOrFirstTabInGroup(
+                            tabModel, TabGroupId.fromOptionalToken(tabGroupId));
             if (tab != null) {
                 tabModel.setIndex(tabModel.indexOf(tab), TabSelectionType.FROM_USER);
             }

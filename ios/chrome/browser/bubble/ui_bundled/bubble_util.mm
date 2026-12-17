@@ -4,6 +4,7 @@
 
 #import "ios/chrome/browser/bubble/ui_bundled/bubble_util.h"
 
+#import <algorithm>
 #import <ostream>
 
 #import "base/check_op.h"
@@ -361,6 +362,27 @@ CGFloat FloatingArrowAlignmentOffset(CGFloat bounding_width,
   // leading edge when using a leading alignment.
   return MAX(MIN(kBubbleMaxWidth / 2, alignment_offset),
              BubbleDefaultAlignmentOffset());
+}
+
+// Returns whether `x` is in the leading half of a superview `bounding_width`
+// wide. `is_rtl` is `true` if the coordinates are in right-to-left language
+// coordinates. Exposed for testing.
+bool IsInLeadingHalf(CGFloat x, CGFloat bounding_width, bool is_rtl) {
+  CGFloat middle = bounding_width / 2.0;
+  return is_rtl ? x > middle : x < middle;
+}
+
+bool IsInLeadingHalf(CGFloat x, CGFloat bounding_width) {
+  return IsInLeadingHalf(x, bounding_width, base::i18n::IsRTL());
+}
+
+CGFloat AnchorXKeepingBubbleOnScreen(CGFloat anchor_x, CGFloat bounding_width) {
+  // Accounts for subpixel rounding in `LeadingDistance`.
+  constexpr CGFloat kSubpixelRoundingMargin = 1.0;
+  CGFloat min_anchor_x =
+      BubbleDefaultAlignmentOffset() + kSubpixelRoundingMargin;
+  CGFloat max_anchor_x = bounding_width - min_anchor_x;
+  return std::max(min_anchor_x, std::min(anchor_x, max_anchor_x));
 }
 
 }  // namespace bubble_util

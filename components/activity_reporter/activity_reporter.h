@@ -20,7 +20,8 @@ class NetworkFetcherFactory;
 
 namespace activity_reporter {
 
-// The persisted DateLastActive state when ActivityReporter is constructed.
+// The persisted DateLastActive state of `kChromeActivityId` at the first report
+// in a session.
 //
 // These values are persisted to logs. Entries should not be renumbered and
 // numeric values should never be reused.
@@ -39,7 +40,7 @@ enum class InitialDateLastActiveState {
   kInvalid = 3,
   kMaxValue = kInvalid,
 };
-// LINT.ThenChange(//tools/metrics/histograms/metadata/others/enums.xml:InitialDateLastActiveState)
+// LINT.ThenChange(//tools/metrics/histograms/metadata/activity_reporter/enums.xml:InitialDateLastActiveState)
 
 // An ActivityReporter is capable of reporting that Chrome was actively used by
 // the user in a privacy-preserving manner.

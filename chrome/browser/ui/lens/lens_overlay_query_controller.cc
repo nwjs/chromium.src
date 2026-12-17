@@ -126,6 +126,7 @@ constexpr net::NetworkTrafficAnnotationTag kTrafficAnnotationTag =
             "viewport (image bytes) and user interaction data (coordinates of "
             "a box within the screenshot or tapped object-id) are sent."
           destination: GOOGLE_OWNED_SERVICE
+          api_service_name: "lensfrontend-pa.googleapis.com"
           internal {
             contacts {
               email: "hujasonx@google.com"
@@ -2179,15 +2180,10 @@ void LensOverlayQueryController::OnFetchResponseReceived(
 lens::LensOverlayClientContext
 LensOverlayQueryController::CreateClientContext() {
   lens::LensOverlayClientContext context;
-  if (lens::features::IsUpdatedClientContextEnabled()) {
-    context.set_surface(lens::SURFACE_LENS_OVERLAY);
-    context.set_platform(lens::PLATFORM_LENS_OVERLAY);
-  } else {
-    context.set_surface(lens::SURFACE_CHROMIUM);
-    context.set_platform(lens::PLATFORM_WEB);
-    context.mutable_rendering_context()->set_rendering_environment(
-        lens::RENDERING_ENV_LENS_OVERLAY);
-  }
+  context.set_surface(lens::SURFACE_CHROMIUM);
+  context.set_platform(lens::PLATFORM_WEB);
+  context.mutable_rendering_context()->set_rendering_environment(
+      lens::RENDERING_ENV_LENS_OVERLAY);
   context.mutable_client_filters()->add_filter()->set_filter_type(
       lens::AUTO_FILTER);
   context.mutable_locale_context()->set_language(
@@ -2332,11 +2328,8 @@ std::string LensOverlayQueryController::EncodeVisualSearchInteractionLogData(
   parent_query_sent_ = true;
   std::string serialized_proto;
   CHECK(interaction_data.SerializeToString(&serialized_proto));
-  std::string encoded_proto;
-  base::Base64UrlEncode(serialized_proto,
-                        base::Base64UrlEncodePolicy::OMIT_PADDING,
-                        &encoded_proto);
-  return encoded_proto;
+  return base::Base64UrlEncode(serialized_proto,
+                               base::Base64UrlEncodePolicy::OMIT_PADDING);
 }
 
 lens::LensOverlayServerRequest

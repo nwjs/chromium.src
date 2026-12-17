@@ -31,12 +31,13 @@
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/supplementable.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
-#include "third_party/blink/renderer/platform/wtf/hash_set.h"
 
 namespace blink {
 class AnimationFrameTimingInfo;
+class ContainerTiming;
 class ElementTiming;
 class LargestContentfulPaintManager;
+struct HeapTimeTicks;
 class ImageRecord;
 class LocalFrame;
 class PaintTimingClient;
@@ -234,6 +235,10 @@ class CORE_EXPORT PaintTiming final : public GarbageCollected<PaintTiming>,
 
   ElementTiming* GetElementTiming() { return element_timing_; }
 
+  // Null until EnsureContainerTiming(), which requires container timing.
+  ContainerTiming* GetContainerTiming() { return container_timing_; }
+  ContainerTiming& EnsureContainerTiming();
+
   // Adds a `PaintTimingClient` to observe contentful paints. The client must
   // not have been previously added.
   void AddClient(PaintTimingClient*);
@@ -250,7 +255,7 @@ class CORE_EXPORT PaintTiming final : public GarbageCollected<PaintTiming>,
   friend class RecodingTimeAfterBackForwardCacheRestoreFrameCallback;
 
   struct PendingPaintTimingRecord {
-    HashSet<PaintEvent> paint_events;
+    PaintEventSet paint_events;
     base::TimeTicks rendering_update_end_time;
   };
 
@@ -258,13 +263,14 @@ class CORE_EXPORT PaintTiming final : public GarbageCollected<PaintTiming>,
   // captured at paint time and used by the associated presentation callback.
   struct PresentationCallbackData
       : public GarbageCollected<PresentationCallbackData> {
-    PresentationCallbackData(uint32_t id,
-                             const PendingPaintTimingRecord&,
-                             AnimationFrameTimingInfo*,
-                             HeapVector<Member<TextRecord>> text_records,
-                             HeapVector<Member<ImageRecord>> image_records,
-                             Vector<PaintTimingCallback> client_callbacks,
-                             HeapVector<Member<ImageRecord>> animated_images);
+    PresentationCallbackData(
+        uint32_t id,
+        const PendingPaintTimingRecord&,
+        AnimationFrameTimingInfo*,
+        HeapVector<Member<TextRecord>> text_records,
+        HeapVector<Member<ImageRecord>> image_records,
+        Vector<PaintTimingCallback> client_callbacks,
+        HeapVector<Member<HeapTimeTicks>> pending_timestamps);
 
     bool HasPaintTimingInfo() const { return paint_timing_info.has_value(); }
 
@@ -284,7 +290,7 @@ class CORE_EXPORT PaintTiming final : public GarbageCollected<PaintTiming>,
     const HeapVector<Member<TextRecord>> text_records;
     const HeapVector<Member<ImageRecord>> image_records;
     Vector<PaintTimingCallback> client_callbacks;
-    const HeapVector<Member<ImageRecord>> animated_images;
+    const HeapVector<Member<HeapTimeTicks>> pending_timestamps;
 
     // Values set at presentation time.
     base::TimeTicks raw_presentation_timestamp;
@@ -388,12 +394,12 @@ class CORE_EXPORT PaintTiming final : public GarbageCollected<PaintTiming>,
   void MaybeRecordBeforeInputOrScrollHistogram();
   void MaybeRecordHistogramsOnPageHiddenOrContextDestroyed();
 
-  // Propagates the paint timing info and presentation time to the
-  // `PaintTimingRecord`s owned by the `PresentationCallbackData`.
-  void SetPaintTimingInfoForPaintTimingRecords(
-      PresentationCallbackData&,
-      const DOMPaintTimingInfo&,
-      base::TimeTicks raw_presentation_timestamp);
+  // Resolves the presentation time for `pending_timestamps` and runs the
+  // `client_callbacks` owned by the `PresentationCallbackData`.
+  void FlushPresentationCallbackData(PresentationCallbackData&,
+                                     const DOMPaintTimingInfo&,
+                                     base::TimeTicks raw_presentation_timestamp,
+                                     uint64_t navigation_id);
 
   Vector<base::TimeTicks>
       first_paints_after_back_forward_cache_restore_presentation_;
@@ -426,13 +432,14 @@ class CORE_EXPORT PaintTiming final : public GarbageCollected<PaintTiming>,
 
   Member<PaintTimingDetector> paint_timing_detector_;
   Member<ElementTiming> element_timing_;
+  Member<ContainerTiming> container_timing_;
   Member<LargestContentfulPaintManager> largest_contentful_paint_manager_;
   Member<FirstMeaningfulPaintDetector> fmp_detector_;
   // The callback ID for requestAnimationFrame to record its time after the page
   // is restored from the back-forward cache.
   int raf_after_bfcache_restore_measurement_callback_id_ = 0;
 
-  HashSet<PaintEvent> pending_paint_events_;
+  PaintEventSet pending_paint_events_;
 
   // Set in some unit tests.
   Member<CallbackManager> callback_manager_;

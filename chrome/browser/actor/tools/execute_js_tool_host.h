@@ -35,20 +35,20 @@ class ExecuteJsToolHost : public Tool, content::WebContentsObserver {
   ~ExecuteJsToolHost() override;
 
   // actor::Tool implementation.
-  void Validate(ToolCallback callback) override;
+  void Validate(DeprecatedToolCallback callback) override;
   mojom::ActionResultPtr TimeOfUseValidation(
       const optimization_guide::proto::AnnotatedPageContent* last_observation)
       override;
   std::unique_ptr<ObservationDelayController> GetObservationDelayer(
       ObservationDelayController::PageStabilityConfig page_stability_config)
       override;
-  void Invoke(ToolCallback callback) override;
+  void Invoke(DeprecatedToolCallback callback) override;
   void Cancel() override;
   std::string DebugString() const override;
   GURL JournalURL() const override;
   std::string JournalEvent() const override;
   void UpdateTaskBeforeInvoke(ActorTask& task,
-                              ToolCallback callback) const override;
+                              DeprecatedToolCallback callback) const override;
   ActorSurfaceHandle GetTargetActorSurface() const override;
 
   // Enforces UTF-8 validity and size/line caps on a renderer-supplied response
@@ -66,7 +66,8 @@ class ExecuteJsToolHost : public Tool, content::WebContentsObserver {
       content::NavigationHandle* navigation_handle) override;
 
   void OnToolInvoked(mojom::ActionResultPtr result);
-  void PostErrorResult(ToolCallback tool_callback,
+  void OnDocumentTainted(content::RenderFrameHost& tainted_rfh);
+  void PostErrorResult(DeprecatedToolCallback tool_callback,
                        mojom::ActionResultCode code,
                        const std::string& message = "");
   void OnToolTimeout();
@@ -82,7 +83,7 @@ class ExecuteJsToolHost : public Tool, content::WebContentsObserver {
   const std::string script_code_;
   // See `mojom::ExecuteJsAction::timeout_ms`.
   const uint32_t timeout_ms_;
-  ToolCallback tool_done_callback_;
+  DeprecatedToolCallback tool_done_callback_;
 
   mojo::AssociatedRemote<chrome::mojom::ChromeRenderFrame>
       target_document_render_frame_;
@@ -94,6 +95,7 @@ class ExecuteJsToolHost : public Tool, content::WebContentsObserver {
 
   base::OneShotTimer timeout_timer_;
   base::CallbackListSubscription tab_will_detach_subscription_;
+  base::CallbackListSubscription document_tainted_subscription_;
   base::WeakPtrFactory<ExecuteJsToolHost> weak_ptr_factory_{this};
 };
 

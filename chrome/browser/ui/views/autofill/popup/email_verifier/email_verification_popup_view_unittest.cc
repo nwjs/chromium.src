@@ -5,22 +5,19 @@
 #include "chrome/browser/ui/autofill/email_verifier/email_verification_popup_view.h"
 
 #include <memory>
-#include <optional>
+#include <string>
+#include <utility>
 
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
-#include "base/memory/ref_counted_memory.h"
 #include "base/memory/weak_ptr.h"
-#include "base/test/gmock_move_support.h"
-#include "base/test/scoped_command_line.h"
-#include "chrome/browser/favicon/large_icon_service_factory.h"
+#include "base/test/test_future.h"
 #include "chrome/browser/ui/autofill/email_verifier/email_verification_popup_controller.h"
 #include "chrome/browser/ui/views/autofill/popup/email_verifier/email_verification_popup_view_impl.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/views/chrome_views_test_base.h"
-#include "components/favicon/core/large_icon_service.h"
-#include "components/favicon/core/test/mock_large_icon_service.h"
-#include "components/favicon_base/fallback_icon_style.h"
-#include "components/favicon_base/favicon_types.h"
+#include "components/autofill/core/browser/foundations/autofill_client.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/test_renderer_host.h"
@@ -30,8 +27,11 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/image_model.h"
 #include "ui/color/color_id.h"
-#include "ui/display/display.h"
-#include "ui/gfx/codec/png_codec.h"
+#include "ui/events/event_constants.h"
+#include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/events/test/event_generator.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/image/image_skia.h"
@@ -40,18 +40,21 @@
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/controls/image_view.h"
+#include "ui/views/controls/styled_label.h"
 #include "ui/views/controls/throbber.h"
 #include "ui/views/controls/webview/webview.h"
+#include "ui/views/test/widget_test.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
+#include "ui/views/widget/widget_utils.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
 namespace autofill {
 namespace {
 
-using ::favicon::MockLargeIconService;
-using ::testing::_;
+using EmailVerificationPermissionUiStatus =
+    AutofillClient::EmailVerificationPermissionUiStatus;
 
 class EmailVerificationPopupViewTest : public ChromeViewsTestBase {
  public:
@@ -94,8 +97,8 @@ TEST_F(EmailVerificationPopupViewTest, NoInitialButtonFocus) {
       std::make_unique<EmailVerificationPopupController>(web_contents());
   auto view = std::make_unique<EmailVerificationPopupViewImpl>(
       controller->GetWeakPtr(), widget_.get(),
-      url::Origin::Create(GURL("https://issuer.com")), u"user@example.com",
-      base::DoNothing());
+      url::Origin::Create(GURL("https://issuer.com")), gfx::Image(),
+      u"user@example.com", base::DoNothing(), base::DoNothing());
 
   views::MdTextButton* cancel_button = views::AsViewClass<views::MdTextButton>(
       view->GetViewByID(static_cast<int>(
@@ -119,8 +122,8 @@ TEST_F(EmailVerificationPopupViewTest, ShowLoadingStateRealView) {
   base::WeakPtr<EmailVerificationPopupViewImpl> view =
       EmailVerificationPopupViewImpl::Show(
           controller->GetWeakPtr(), widget_.get(),
-          url::Origin::Create(GURL("https://example.com")), u"user@example.com",
-          base::DoNothing());
+          url::Origin::Create(GURL("https://example.com")), gfx::Image(),
+          u"user@example.com", base::DoNothing(), base::DoNothing());
 
   ASSERT_TRUE(view);
   ASSERT_TRUE(view->confirm_button_for_testing());
@@ -154,146 +157,236 @@ TEST_F(EmailVerificationPopupViewTest, ShowLoadingStateRealView) {
   view->GetWidget()->CloseNow();
 }
 
-// Returns a `LargeIconResult` holding a square PNG favicon of `size` pixels.
-favicon_base::LargeIconResult CreateFaviconResult(int size) {
-  gfx::Image test_image = gfx::test::CreateImage(size, size);
-  std::optional<std::vector<uint8_t>> encoded =
-      gfx::PNGCodec::EncodeBGRASkBitmap(*test_image.ToSkBitmap(),
-                                        /*discard_transparency=*/false);
-  favicon_base::FaviconRawBitmapResult bitmap_result;
-  bitmap_result.bitmap_data =
-      base::MakeRefCounted<base::RefCountedBytes>(std::move(encoded.value()));
-  bitmap_result.pixel_size = gfx::Size(size, size);
-  bitmap_result.icon_url = GURL("https://accounts.issuer.com/favicon.ico");
-  return favicon_base::LargeIconResult(bitmap_result);
+// An `EmailVerificationPopupController::ViewFactoryForTesting` that shows a
+// real popup view in `parent_widget` and stores it in `view_out`. If
+// `decision_callback_out` is non-null, the controller's decision callback is
+// stored there instead of being passed to the view, so that tests can confirm
+// the popup directly.
+base::WeakPtr<EmailVerificationPopupView> ShowPopupViewForTesting(
+    views::Widget* parent_widget,
+    base::WeakPtr<EmailVerificationPopupViewImpl>* view_out,
+    base::OnceCallback<void(bool)>* decision_callback_out,
+    base::WeakPtr<EmailVerificationPopupController> controller,
+    views::Widget* /*web_contents_widget*/,
+    const url::Origin& issuer_origin,
+    const gfx::Image& issuer_logo,
+    const std::u16string& email,
+    base::OnceCallback<void(bool)> decision_callback,
+    base::RepeatingClosure on_settings_link_clicked) {
+  if (decision_callback_out) {
+    *decision_callback_out = std::move(decision_callback);
+    decision_callback = base::DoNothing();
+  }
+  *view_out = EmailVerificationPopupViewImpl::Show(
+      controller, parent_widget, issuer_origin, issuer_logo, email,
+      std::move(decision_callback), std::move(on_settings_link_clicked));
+  return *view_out;
 }
 
-// Installs a `MockLargeIconService` for `profile` and returns it.
-MockLargeIconService* SetUpMockLargeIconService(TestingProfile* profile) {
-  return static_cast<MockLargeIconService*>(
-      LargeIconServiceFactory::GetInstance()->SetTestingFactoryAndUse(
-          profile,
-          base::BindRepeating(
-              [](content::BrowserContext*) -> std::unique_ptr<KeyedService> {
-                return std::make_unique<MockLargeIconService>();
-              })));
+// Tests that `IsActive()` reports whether the popup's widget is active. The
+// popup takes activation when it's shown, and loses it when another widget is
+// activated.
+TEST_F(EmailVerificationPopupViewTest, IsActiveReflectsWidgetActivation) {
+  EmailVerificationPopupController controller(web_contents());
+  base::WeakPtr<EmailVerificationPopupViewImpl> view;
+  base::OnceCallback<void(bool)> decision_callback;
+  controller.set_view_factory_for_testing(base::BindRepeating(
+      &ShowPopupViewForTesting, widget_.get(), &view, &decision_callback));
+  // The popup closes right away if the element it's anchored to is outside of
+  // the web contents, which isn't at the screen origin on every platform.
+  controller.Show(gfx::RectF(10, 10, 100, 20) +
+                      web_contents()->GetContainerBounds().OffsetFromOrigin(),
+                  url::Origin::Create(GURL("https://issuer.com")), gfx::Image(),
+                  u"user@example.com", base::DoNothing(), base::DoNothing(),
+                  base::DoNothing());
+  ASSERT_TRUE(view);
+  EXPECT_TRUE(view->IsActive());
+
+  // Confirm the popup so that it enters the loading state, in which it stays
+  // open when it loses focus.
+  std::move(decision_callback).Run(/*confirmed=*/true);
+  ASSERT_TRUE(controller.is_loading());
+
+  widget_->Activate();
+  ASSERT_TRUE(view);
+  EXPECT_FALSE(view->IsActive());
+
+  view->GetWidget()->CloseNow();
 }
 
-// Tests that the popup requests the favicon using the full `issuer_origin` URL
-// (preserving subdomains) via `GetIconRawBitmapOrFallbackStyleForPageUrl` and
-// updates the headline icon when the bitmap loads.
-TEST_F(EmailVerificationPopupViewTest, LoadsFaviconUsingIssuerOrigin) {
-  MockLargeIconService* mock_large_icon_service =
-      SetUpMockLargeIconService(&profile_);
+// Tests that Esc dismisses the popup without declining it. The popup takes
+// focus when it's shown, so it handles Esc itself rather than relying on the
+// platform to forward the key to the browser window, which Mac doesn't do.
+TEST_F(EmailVerificationPopupViewTest, EscapeDismissesPopup) {
+  EmailVerificationPopupController controller(web_contents());
+  base::WeakPtr<EmailVerificationPopupViewImpl> view;
+  controller.set_view_factory_for_testing(
+      base::BindRepeating(&ShowPopupViewForTesting, widget_.get(), &view,
+                          /*decision_callback_out=*/nullptr));
+  base::test::TestFuture<EmailVerificationPermissionUiStatus> status;
+  controller.Show(gfx::RectF(10, 10, 100, 20) +
+                      web_contents()->GetContainerBounds().OffsetFromOrigin(),
+                  url::Origin::Create(GURL("https://issuer.com")), gfx::Image(),
+                  u"user@example.com", status.GetCallback(), base::DoNothing(),
+                  base::DoNothing());
+  ASSERT_TRUE(view);
+  views::test::WidgetDestroyedWaiter popup_destroyed(view->GetWidget());
 
-  favicon_base::LargeIconCallback saved_callback;
-  EXPECT_CALL(*mock_large_icon_service,
-              GetIconRawBitmapOrFallbackStyleForPageUrl(
-                  GURL("https://accounts.issuer.com/"), 20, _, _))
-      .WillOnce(MoveArgAndReturn<2>(&saved_callback,
-                                    base::CancelableTaskTracker::kBadTaskId));
+  ui::test::EventGenerator generator(GetRootWindow(view->GetWidget()));
+  generator.PressKey(ui::VKEY_ESCAPE, ui::EF_NONE);
 
+  EXPECT_EQ(status.Get(), EmailVerificationPermissionUiStatus::kUserAborted);
+  // The popup's widget closes asynchronously. Wait for it, so that it doesn't
+  // outlive its parent widget.
+  popup_destroyed.Wait();
+}
+
+// Tests that Esc doesn't dismiss the popup while it's loading, like the other
+// dismissals, so that the verification in progress keeps its spinner.
+TEST_F(EmailVerificationPopupViewTest, EscapeIgnoredWhileLoading) {
+  EmailVerificationPopupController controller(web_contents());
+  base::WeakPtr<EmailVerificationPopupViewImpl> view;
+  base::OnceCallback<void(bool)> decision_callback;
+  controller.set_view_factory_for_testing(base::BindRepeating(
+      &ShowPopupViewForTesting, widget_.get(), &view, &decision_callback));
+  controller.Show(gfx::RectF(10, 10, 100, 20) +
+                      web_contents()->GetContainerBounds().OffsetFromOrigin(),
+                  url::Origin::Create(GURL("https://issuer.com")), gfx::Image(),
+                  u"user@example.com", base::DoNothing(), base::DoNothing(),
+                  base::DoNothing());
+  ASSERT_TRUE(view);
+  std::move(decision_callback).Run(/*confirmed=*/true);
+  ASSERT_TRUE(controller.is_loading());
+  ASSERT_TRUE(view->IsActive());
+
+  ui::test::EventGenerator generator(GetRootWindow(view->GetWidget()));
+  generator.PressKey(ui::VKEY_ESCAPE, ui::EF_NONE);
+
+  ASSERT_TRUE(view);
+  EXPECT_TRUE(controller.is_loading());
+
+  view->GetWidget()->CloseNow();
+}
+
+// Tests that the issuer logo is shown in the 20 DIP headline icon, and that a
+// 40px logo provides a full-resolution 2x representation instead of being
+// upscaled from 1x.
+TEST_F(EmailVerificationPopupViewTest, ShowsIssuerLogo) {
   auto controller =
       std::make_unique<EmailVerificationPopupController>(web_contents());
   auto view = std::make_unique<EmailVerificationPopupViewImpl>(
       controller->GetWeakPtr(), widget_.get(),
       url::Origin::Create(GURL("https://accounts.issuer.com")),
-      u"user@example.com", base::DoNothing());
+      gfx::test::CreateImage(40, 40), u"user@example.com", base::DoNothing(),
+      base::DoNothing());
+
+  ASSERT_TRUE(view->icon_view_for_testing());
+  const ui::ImageModel& image_model =
+      view->icon_view_for_testing()->GetImageModel();
+  ASSERT_TRUE(image_model.IsImage());
+  EXPECT_EQ(image_model.Size(), gfx::Size(20, 20));
+  const gfx::ImageSkia image = image_model.GetImage().AsImageSkia();
+  EXPECT_EQ(image.GetRepresentation(1.0f).pixel_size(), gfx::Size(20, 20));
+  EXPECT_EQ(image.GetRepresentation(2.0f).pixel_size(), gfx::Size(40, 40));
+}
+
+// Tests that the generic email icon is shown if the issuer has no logo.
+TEST_F(EmailVerificationPopupViewTest, ShowsGenericIconWithoutLogo) {
+  auto controller =
+      std::make_unique<EmailVerificationPopupController>(web_contents());
+  auto view = std::make_unique<EmailVerificationPopupViewImpl>(
+      controller->GetWeakPtr(), widget_.get(),
+      url::Origin::Create(GURL("https://accounts.issuer.com")), gfx::Image(),
+      u"user@example.com", base::DoNothing(), base::DoNothing());
 
   ASSERT_TRUE(view->icon_view_for_testing());
   EXPECT_TRUE(view->icon_view_for_testing()->GetImageModel().IsVectorIcon());
-  ASSERT_TRUE(saved_callback);
-
-  std::move(saved_callback).Run(CreateFaviconResult(20));
-  const ui::ImageModel& image_model =
-      view->icon_view_for_testing()->GetImageModel();
-  ASSERT_TRUE(image_model.IsImage());
-  EXPECT_EQ(image_model.Size(), gfx::Size(20, 20));
-  const gfx::ImageSkia image = image_model.GetImage().AsImageSkia();
-  ASSERT_TRUE(image.HasRepresentation(1.0f));
-  EXPECT_EQ(image.GetRepresentation(1.0f).pixel_size(), gfx::Size(20, 20));
 }
 
-// Tests that the static email-verified icon is kept if no big enough favicon is
-// available and only a fallback style is returned.
-TEST_F(EmailVerificationPopupViewTest, KeepsStaticIconIfNoFavicon) {
-  MockLargeIconService* mock_large_icon_service =
-      SetUpMockLargeIconService(&profile_);
-
-  favicon_base::LargeIconCallback saved_callback;
-  EXPECT_CALL(*mock_large_icon_service,
-              GetIconRawBitmapOrFallbackStyleForPageUrl(_, 20, _, _))
-      .WillOnce(MoveArgAndReturn<2>(&saved_callback,
-                                    base::CancelableTaskTracker::kBadTaskId));
-
+// Tests that a non-square logo is not shown, since it would be distorted.
+TEST_F(EmailVerificationPopupViewTest, ShowsGenericIconForNonSquareLogo) {
   auto controller =
       std::make_unique<EmailVerificationPopupController>(web_contents());
   auto view = std::make_unique<EmailVerificationPopupViewImpl>(
       controller->GetWeakPtr(), widget_.get(),
       url::Origin::Create(GURL("https://accounts.issuer.com")),
-      u"user@example.com", base::DoNothing());
-  ASSERT_TRUE(saved_callback);
+      gfx::test::CreateImage(40, 20), u"user@example.com", base::DoNothing(),
+      base::DoNothing());
 
-  std::move(saved_callback)
-      .Run(favicon_base::LargeIconResult(
-          std::make_unique<favicon_base::FallbackIconStyle>()));
+  ASSERT_TRUE(view->icon_view_for_testing());
   EXPECT_TRUE(view->icon_view_for_testing()->GetImageModel().IsVectorIcon());
 }
 
-// Runs the popup on a display with a device scale factor of 2.
-class EmailVerificationPopupViewHighDpiTest
-    : public EmailVerificationPopupViewTest {
- public:
-  void SetUp() override {
-    // The device scale factor must be forced before the test screen is
-    // created. `SetForceDeviceScaleFactor()` appends a command line switch, so
-    // scope the command line to this test.
-    scoped_command_line_.emplace();
-    display::Display::SetForceDeviceScaleFactor(2.0);
-    EmailVerificationPopupViewTest::SetUp();
-  }
-
-  void TearDown() override {
-    EmailVerificationPopupViewTest::TearDown();
-    // Restore the command line before resetting the cached forced device scale
-    // factor so that it is not re-read from the switch by later tests.
-    scoped_command_line_.reset();
-    display::Display::ResetForceDeviceScaleFactorForTesting();
-  }
-
- private:
-  std::optional<base::test::ScopedCommandLine> scoped_command_line_;
-};
-
-// Tests that on a 2x display the favicon is requested at 40px and shown as a
-// 2x 40px bitmap in the 20 DIP headline icon, so it is not upscaled.
-TEST_F(EmailVerificationPopupViewHighDpiTest, LoadsFaviconAtDeviceScaleFactor) {
-  MockLargeIconService* mock_large_icon_service =
-      SetUpMockLargeIconService(&profile_);
-
-  favicon_base::LargeIconCallback saved_callback;
-  EXPECT_CALL(*mock_large_icon_service,
-              GetIconRawBitmapOrFallbackStyleForPageUrl(
-                  GURL("https://accounts.issuer.com/"), 40, _, _))
-      .WillOnce(MoveArgAndReturn<2>(&saved_callback,
-                                    base::CancelableTaskTracker::kBadTaskId));
-
+// Tests that a square logo smaller than the 20 DIP headline icon is not shown,
+// since it would be upscaled.
+TEST_F(EmailVerificationPopupViewTest, ShowsGenericIconForUndersizedLogo) {
   auto controller =
       std::make_unique<EmailVerificationPopupController>(web_contents());
   auto view = std::make_unique<EmailVerificationPopupViewImpl>(
       controller->GetWeakPtr(), widget_.get(),
       url::Origin::Create(GURL("https://accounts.issuer.com")),
-      u"user@example.com", base::DoNothing());
-  ASSERT_TRUE(saved_callback);
+      gfx::test::CreateImage(16, 16), u"user@example.com", base::DoNothing(),
+      base::DoNothing());
 
-  std::move(saved_callback).Run(CreateFaviconResult(40));
+  ASSERT_TRUE(view->icon_view_for_testing());
+  EXPECT_TRUE(view->icon_view_for_testing()->GetImageModel().IsVectorIcon());
+}
+
+// Tests that a logo larger than the 1024 px limit is not shown, since it would
+// be resized on the UI thread and kept in memory.
+TEST_F(EmailVerificationPopupViewTest, ShowsGenericIconForOversizedLogo) {
+  auto controller =
+      std::make_unique<EmailVerificationPopupController>(web_contents());
+  auto view = std::make_unique<EmailVerificationPopupViewImpl>(
+      controller->GetWeakPtr(), widget_.get(),
+      url::Origin::Create(GURL("https://accounts.issuer.com")),
+      gfx::test::CreateImage(1025, 1025), u"user@example.com",
+      base::DoNothing(), base::DoNothing());
+
+  ASSERT_TRUE(view->icon_view_for_testing());
+  EXPECT_TRUE(view->icon_view_for_testing()->GetImageModel().IsVectorIcon());
+}
+
+// Tests that a logo of exactly the 20 DIP headline icon size is tagged as a 1x
+// representation instead of an unscaled one, so that a HiDPI display resamples
+// it instead of painting the 1x bitmap as is.
+TEST_F(EmailVerificationPopupViewTest, IconSizedIssuerLogoIsNotUnscaled) {
+  auto controller =
+      std::make_unique<EmailVerificationPopupController>(web_contents());
+  auto view = std::make_unique<EmailVerificationPopupViewImpl>(
+      controller->GetWeakPtr(), widget_.get(),
+      url::Origin::Create(GURL("https://accounts.issuer.com")),
+      gfx::test::CreateImage(20, 20), u"user@example.com", base::DoNothing(),
+      base::DoNothing());
+
+  ASSERT_TRUE(view->icon_view_for_testing());
   const ui::ImageModel& image_model =
       view->icon_view_for_testing()->GetImageModel();
   ASSERT_TRUE(image_model.IsImage());
-  EXPECT_EQ(image_model.Size(), gfx::Size(20, 20));
-  const gfx::ImageSkia image = image_model.GetImage().AsImageSkia();
-  ASSERT_TRUE(image.HasRepresentation(2.0f));
-  EXPECT_EQ(image.GetRepresentation(2.0f).pixel_size(), gfx::Size(40, 40));
+  EXPECT_FALSE(
+      image_model.GetImage().AsImageSkia().GetRepresentation(2.0f).unscaled());
+}
+
+// Tests that the description renders the formatted prompt body in a
+// `StyledLabel`.
+TEST_F(EmailVerificationPopupViewTest, FormatsDescriptionWithStyledLabel) {
+  auto controller =
+      std::make_unique<EmailVerificationPopupController>(web_contents());
+  base::WeakPtr<EmailVerificationPopupViewImpl> view =
+      EmailVerificationPopupViewImpl::Show(
+          controller->GetWeakPtr(), widget_.get(),
+          url::Origin::Create(GURL("https://accounts.issuer.com")),
+          gfx::Image(), u"user@example.com", base::DoNothing(),
+          base::DoNothing());
+  ASSERT_TRUE(view);
+
+  views::StyledLabel* description_label = view->description_label_for_testing();
+  ASSERT_NE(description_label, nullptr);
+  EXPECT_EQ(description_label->GetText(),
+            l10n_util::GetStringFUTF16(IDS_AUTOFILL_EMAIL_VERIFIER_PROMPT_BODY,
+                                       u"issuer.com", u"user@example.com"));
+
+  view->GetWidget()->CloseNow();
 }
 
 }  // namespace

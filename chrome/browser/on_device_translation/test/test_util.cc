@@ -30,6 +30,10 @@ MockComponentManager::~MockComponentManager() = default;
 TestInstallerAdapter::TestInstallerAdapter() = default;
 TestInstallerAdapter::~TestInstallerAdapter() = default;
 
+bool TestInstallerAdapter::IsSupported() const {
+  return OnDeviceTranslationInstaller::GetInstance()->IsSupported();
+}
+
 bool TestInstallerAdapter::IsInit() const {
   return OnDeviceTranslationInstaller::GetInstance()->IsInit();
 }
@@ -58,7 +62,9 @@ base::FilePath TestInstallerAdapter::GetLanguagePackPath(
 
 void TestInstallerAdapter::Init(base::RepeatingClosure on_ready_callback) {
   ComponentManager::GetInstance().RegisterTranslateKitComponent();
-  on_ready_callback.Run();
+  if (on_ready_callback) {
+    on_ready_callback.Run();
+  }
 }
 
 void TestInstallerAdapter::InstallLanguagePack(LanguagePackKey language_pack) {
@@ -70,6 +76,14 @@ void TestInstallerAdapter::UnInstallLanguagePack(
     LanguagePackKey language_pack) {
   ComponentManager::GetInstance().UninstallTranslateKitLanguagePackComponent(
       language_pack);
+}
+
+void TestInstallerAdapter::CheckDownloadEligibility(
+    bool needs_library,
+    bool needs_language_packs,
+    base::OnceCallback<void(std::optional<InstallError>)> callback) {
+  OnDeviceTranslationInstaller::GetInstance()->CheckDownloadEligibility(
+      needs_library, needs_language_packs, std::move(callback));
 }
 
 void TestInstallerAdapter::AddObserver(Observer* observer) {

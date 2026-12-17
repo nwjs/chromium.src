@@ -26,6 +26,7 @@
 #include "components/strings/grit/components_strings.h"
 #include "components/sync/base/user_selectable_type.h"
 #include "components/sync/service/sync_service.h"
+#include "components/sync/service/sync_service_utils.h"
 #include "google_apis/gaia/core_account_id.h"
 
 HistorySyncOptinServiceDefaultDelegate::
@@ -54,13 +55,6 @@ void HistorySyncOptinServiceDefaultDelegate::ShowAccountManagementScreen(
     signin::SigninChoiceCallback on_account_management_screen_closed) {
   // Flows with access to a browser should rely on
   // `ProfileManagementDisclaimerService` for displaying management screens.
-  NOTREACHED();
-}
-
-void HistorySyncOptinServiceDefaultDelegate::ShowSignInCelebration(
-    base::OnceClosure celebration_finished) {
-  // The celebration screen is only available for the FRE flow, which does
-  // not use this delegate.
   NOTREACHED();
 }
 
@@ -297,6 +291,9 @@ void HistorySyncOptinService::OnPrimaryAccountChanged(
     case signin_metrics::AccessPoint::kGeminiExternalAppStoreEvent:
     case signin_metrics::AccessPoint::kPasswordManagerCard:
     case signin_metrics::AccessPoint::kEnterpriseProxy:
+    case signin_metrics::AccessPoint::kOtherDeviceTabsMenu:
+    case signin_metrics::AccessPoint::kAccountSwitchingPromo:
+    case signin_metrics::AccessPoint::kProfileMenuSwitchAccount:
       return;
   }
 
@@ -326,7 +323,7 @@ void HistorySyncOptinService::OnPrimaryAccountChanged(
         signin_util::EnableHistorySync(sync_service);
 
         // If the required data types cannot be enabled, show an error.
-        if (!signin_util::IsSyncingUserSelectableTypesAllowedByPolicy(
+        if (!syncer::IsSyncingUserSelectableTypesAllowedByPolicy(
                 sync_service, required_types)) {
           HistorySyncOptinService* history_sync_optin_service =
               HistorySyncOptinServiceFactory::GetForProfile(profile);

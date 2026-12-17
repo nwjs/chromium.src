@@ -22,6 +22,10 @@ class CSSPrivateBindings final : public GarbageCollected<CSSPrivateBindings> {
                      PrivateNameMap own_bindings)
       : parent_(parent), own_bindings_(std::move(own_bindings)) {}
 
+  static bool IsPrivateName(const AtomicString& name) {
+    return name.starts_with(PropertyRegistry::kPrivatePropertyNamePrefix);
+  }
+
   // Returns the hygienic name for `name`, or null if it isn't private here.
   const AtomicString& Lookup(const AtomicString& name) const {
     auto it = own_bindings_.find(name);

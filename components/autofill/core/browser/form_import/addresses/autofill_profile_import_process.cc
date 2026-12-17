@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -16,6 +17,7 @@
 #include "base/containers/map_util.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
+#include "base/i18n/language_tag.h"
 #include "base/notreached.h"
 #include "base/time/time.h"
 #include "base/types/optional_ref.h"
@@ -52,7 +54,7 @@ using UserDecision = AutofillClient::AddressPromptUserDecision;
 bool ShouldCountryApproximationBeRemoved(
     const AutofillProfile& profile,
     base::span<const AutofillProfile* const> existing_profiles,
-    std::string_view app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   auto is_mergeable_with_existing_profiles =
       [&existing_profiles, &app_locale](AutofillProfile& profile_to_check) {
         return std::ranges::any_of(
@@ -122,7 +124,7 @@ ProfileImportMetadata::~ProfileImportMetadata() = default;
 
 ProfileImportProcess::ProfileImportProcess(
     const AutofillProfile& observed_profile,
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     const GURL& form_source_url,
     ukm::SourceId ukm_source_id,
     AddressDataManager* address_data_manager,

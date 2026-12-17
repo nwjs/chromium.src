@@ -13,6 +13,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/test/task_environment.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/glib/scoped_gobject.h"
 #include "ui/gtk/gtk_compat.h"
 #include "ui/gtk/gtk_ui_platform_stub.h"
 #include "ui/shell_dialogs/select_file_dialog.h"
@@ -43,29 +44,30 @@ class TestListener : public ui::SelectFileDialog::Listener {
   std::vector<base::FilePath> selected_paths_;
 };
 
-// Records the windows passed to ShowGtkWindow(). When `defer_show_` is set,
-// leaves them unmapped, like GtkUiPlatformWayland does while a transient
-// parent is being exported.
+// Records the windows passed to ShowGtkWindow(), holding a reference so they
+// outlive the dialog's `GtkWindowDestroy()`. When `defer_show_` is set, leaves
+// them unmapped, like GtkUiPlatformWayland does while a transient parent is
+// being exported.
 class TestGtkUiPlatform : public GtkUiPlatformStub {
  public:
   TestGtkUiPlatform() = default;
   ~TestGtkUiPlatform() override = default;
 
   void ShowGtkWindow(GtkWindow* window) override {
-    shown_windows_.push_back(window);
+    shown_windows_.push_back(WrapGObject(window));
     if (!defer_show_) {
       GtkUiPlatformStub::ShowGtkWindow(window);
     }
   }
 
   void set_defer_show(bool defer_show) { defer_show_ = defer_show; }
-  const std::vector<GtkWindow*>& shown_windows() const {
+  const std::vector<ScopedGObject<GtkWindow>>& shown_windows() const {
     return shown_windows_;
   }
 
  private:
   bool defer_show_ = false;
-  std::vector<GtkWindow*> shown_windows_;
+  std::vector<ScopedGObject<GtkWindow>> shown_windows_;
 };
 
 // Reads the "visible" property through GObject, since GTK functions are only
@@ -249,13 +251,63 @@ TEST_F(SelectFileDialogLinuxGtkTest, PlatformMapsDialog) {
   GtkWidget* widget = GetDialogWidget();
   ASSERT_TRUE(widget);
   ASSERT_EQ(platform_->shown_windows().size(), 1u);
-  GtkWindow* window = platform_->shown_windows()[0];
+  GtkWindow* window = platform_->shown_windows()[0].get();
   EXPECT_EQ(reinterpret_cast<GtkWidget*>(window), widget);
   EXPECT_FALSE(IsVisible(widget));
 
   // The platform maps the dialog once the transient parent is in effect.
   platform_->GtkUiPlatformStub::ShowGtkWindow(window);
   EXPECT_TRUE(IsVisible(widget));
+}
+
+// Tests that folder selection dialogs restrict the view to folders without
+// showing a filter drop-down that has a single "Select Folder" entry.
+TEST_F(SelectFileDialogLinuxGtkTest, SelectFolderHasNoUserSelectableFilters) {
+  dialog_->SelectFile(ui::SelectFileDialog::SELECT_FOLDER, u"Select Folder",
+                      base::FilePath(), nullptr, 0,
+                      base::FilePath::StringType(), nullptr);
+
+  GtkWidget* widget = GetDialogWidget();
+  ASSERT_TRUE(widget);
+
+  EXPECT_EQ(SelectFileDialogLinuxGtk::GetFilterCountForTesting(widget), 0);
+
+  // The view must still be restricted to folders.
+  GObject* filter = nullptr;
+  g_object_get(widget, "filter", &filter, nullptr);
+  ASSERT_TRUE(filter);
+  g_object_unref(filter);
+}
+
+// Tests that a filter with an empty description falls back to a name built
+// from its extensions instead of being left unnamed.
+TEST_F(SelectFileDialogLinuxGtkTest, EmptyFilterDescriptionUsesExtensions) {
+  ui::SelectFileDialog::FileTypeInfo file_types({{"txt"}, {"png"}},
+                                                {u"", u"Image"});
+  dialog_->SelectFile(ui::SelectFileDialog::SELECT_OPEN_FILE, u"Open File",
+                      base::FilePath(), &file_types, 1,
+                      base::FilePath::StringType(), nullptr);
+
+  GtkWidget* widget = GetDialogWidget();
+  ASSERT_TRUE(widget);
+  // The 1st filter (selected by index 1) is named from its extension instead
+  // of its empty description.
+  EXPECT_EQ(SelectFileDialogLinuxGtk::GetSelectedFilterNameForTesting(widget),
+            "*.txt");
+}
+
+// Tests that a filter's description is followed by its extensions.
+TEST_F(SelectFileDialogLinuxGtkTest, FilterDescriptionShowsExtensions) {
+  ui::SelectFileDialog::FileTypeInfo file_types({{"txt", "text", "xml"}},
+                                                {u"Custom Files"});
+  dialog_->SelectFile(ui::SelectFileDialog::SELECT_OPEN_FILE, u"Open File",
+                      base::FilePath(), &file_types, 1,
+                      base::FilePath::StringType(), nullptr);
+
+  GtkWidget* widget = GetDialogWidget();
+  ASSERT_TRUE(widget);
+  EXPECT_EQ(SelectFileDialogLinuxGtk::GetSelectedFilterNameForTesting(widget),
+            "Custom Files (*.text, *.txt, *.xml)");
 }
 
 }  // namespace gtk

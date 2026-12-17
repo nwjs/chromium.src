@@ -19,9 +19,9 @@
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_opener.h"
-#import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
+#import "ios/chrome/browser/shared/public/commands/primary_account_reauth_commands.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/scene_sign_in_commands.h"
 #import "ios/chrome/browser/shared/public/commands/settings_commands.h"
@@ -51,7 +51,7 @@ class AccountConsistencyBrowserAgentTest : public PlatformTest {
         AuthenticationServiceFactory::GetInstance(),
         AuthenticationServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestSyncService));
+                              base::BindOnce(&CreateTestSyncService));
     personal_profile_ =
         profile_manager_.AddProfileWithBuilder(std::move(builder));
     scene_state_ =
@@ -73,11 +73,11 @@ class AccountConsistencyBrowserAgentTest : public PlatformTest {
     [browser_->GetCommandDispatcher()
         startDispatchingToTarget:settings_commands_mock_
                      forProtocol:@protocol(SettingsCommands)];
-    browser_coordinator_commands_mock_ =
-        OCMStrictProtocolMock(@protocol(BrowserCoordinatorCommands));
+    primary_account_reauth_commands_mock_ =
+        OCMStrictProtocolMock(@protocol(PrimaryAccountReauthCommands));
     [browser_->GetCommandDispatcher()
-        startDispatchingToTarget:browser_coordinator_commands_mock_
-                     forProtocol:@protocol(BrowserCoordinatorCommands)];
+        startDispatchingToTarget:primary_account_reauth_commands_mock_
+                     forProtocol:@protocol(PrimaryAccountReauthCommands)];
 
     base_view_controller_mock_ = OCMStrictClassMock([UIViewController class]);
     LensBrowserAgent::CreateForBrowser(browser_);
@@ -100,7 +100,7 @@ class AccountConsistencyBrowserAgentTest : public PlatformTest {
     EXPECT_OCMOCK_VERIFY((id)mock_scene_handler_);
     EXPECT_OCMOCK_VERIFY((id)mock_scene_sign_in_handler_);
     EXPECT_OCMOCK_VERIFY((id)settings_commands_mock_);
-    EXPECT_OCMOCK_VERIFY((id)browser_coordinator_commands_mock_);
+    EXPECT_OCMOCK_VERIFY((id)primary_account_reauth_commands_mock_);
     EXPECT_OCMOCK_VERIFY((id)base_view_controller_mock_);
     agent_ = nullptr;
     browser_ = nullptr;
@@ -136,7 +136,7 @@ class AccountConsistencyBrowserAgentTest : public PlatformTest {
   id<SceneCommands> mock_scene_handler_;
   id<SceneSignInCommands> mock_scene_sign_in_handler_;
   id<SettingsCommands> settings_commands_mock_;
-  id<BrowserCoordinatorCommands> browser_coordinator_commands_mock_;
+  id<PrimaryAccountReauthCommands> primary_account_reauth_commands_mock_;
   UIViewController* base_view_controller_mock_;
 };
 
@@ -186,7 +186,7 @@ TEST_F(AccountConsistencyBrowserAgentTest, OnAddAccountWithoutPresentedView) {
       .andReturn((id)nil);
   signin_metrics::AccessPoint access_point =
       signin_metrics::AccessPoint::kAccountConsistencyService;
-  OCMExpect([browser_coordinator_commands_mock_
+  OCMExpect([primary_account_reauth_commands_mock_
       showAddAccountWithAccessPoint:access_point
                      prefilledEmail:@"test"]);
   agent_->OnAddAccount(GURL(), "test",
@@ -239,10 +239,30 @@ TEST_F(AccountConsistencyBrowserAgentTest, OnAddAccountShowsAddAccount) {
   // instead of the add-account flow.
   signin_metrics::AccessPoint access_point =
       signin_metrics::AccessPoint::kAccountConsistencyService;
-  OCMExpect([browser_coordinator_commands_mock_
+  OCMExpect([primary_account_reauth_commands_mock_
       showAddAccountWithAccessPoint:access_point
                      prefilledEmail:email]);
   agent_->OnAddAccount(url_, base::SysNSStringToUTF8(email),
+                       browser_->GetWebStateList()->GetActiveWebState());
+}
+
+// Tests that `OnAddAccount()` with an email of an account on device when the
+// user is signed out shows the web sign-in promo bottom sheet with prefilled
+// email.
+TEST_F(AccountConsistencyBrowserAgentTest,
+       OnAddAccountShowsWebSigninPromoWithPrefilledEmail) {
+  FakeSystemIdentity* fake_identity = [FakeSystemIdentity fakeIdentity2];
+  GetSystemIdentityManager()->AddIdentity(fake_identity);
+
+  OCMStub([base_view_controller_mock_ presentedViewController])
+      .andReturn((id)nil);
+
+  OCMExpect([mock_scene_sign_in_handler_
+      showWebSigninPromoFromViewController:base_view_controller_mock_
+                                       URL:url_
+                            prefilledEmail:fake_identity.userEmail]);
+
+  agent_->OnAddAccount(url_, base::SysNSStringToUTF8(fake_identity.userEmail),
                        browser_->GetWebStateList()->GetActiveWebState());
 }
 
@@ -287,7 +307,8 @@ TEST_F(AccountConsistencyBrowserAgentTest,
       browser_.get()->GetWebStateList()->GetActiveWebState();
   OCMExpect([mock_scene_sign_in_handler_
       showWebSigninPromoFromViewController:base_view_controller_mock_
-                                       URL:url_]);
+                                       URL:url_
+                            prefilledEmail:nil]);
   agent_->OnShowConsistencyPromo(url_, web_state);
   // Expect -showWebSigninPromoFromViewController:URL: to have been called.
   // This is ensured by TearDown because mock_scene_sign_in_handler_ is a strict

@@ -11,9 +11,15 @@ import static org.chromium.base.test.util.CriteriaHelper.DEFAULT_POLLING_INTERVA
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.app.Instrumentation.ActivityMonitor;
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Point;
+import android.graphics.drawable.Drawable;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.View;
@@ -30,9 +36,11 @@ import org.junit.Rule;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
+import org.chromium.base.ContextUtils;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.base.test.util.PackageManagerWrapper;
 import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.compositor.layouts.LayoutManagerImpl;
 import org.chromium.chrome.browser.compositor.overlay_panel.OverlayPanel.StateChangeReason;
@@ -55,6 +63,7 @@ import org.chromium.chrome.browser.readaloud.ReadAloudController;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.components.embedder_support.view.ContentView;
 import org.chromium.content_public.browser.SelectAroundCaretResult;
 import org.chromium.content_public.browser.SelectionClient;
@@ -69,6 +78,8 @@ import org.chromium.net.test.EmbeddedTestServer;
 import org.chromium.ui.base.ViewAndroidDelegate;
 import org.chromium.ui.touch_selection.SelectionEventType;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.TimeoutException;
 
 /** This is a base class for various Contextual Search instrumentation tests. */
@@ -316,7 +327,7 @@ public class ContextualSearchInstrumentationBase {
     protected static final String RELATED_SEARCHES_NODE = "intelligence";
 
     private static final String TAG = "CSIBase";
-    private static final int TEST_TIMEOUT = 1500;
+    private static final long TEST_TIMEOUT = CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL_LONG;
     private static final int TEST_EXPECTED_FAILURE_TIMEOUT = 1000;
 
     private static final int PANEL_INTERACTION_RETRY_DELAY_MS = 200;
@@ -331,6 +342,9 @@ public class ContextualSearchInstrumentationBase {
 
     protected static final String EXTERNAL_APP_URL =
             "intent://test/#Intent;scheme=externalappscheme;end";
+    protected static final String GEO_SCHEME = "geo";
+    private static final String FAKE_MAPS_ACTIVITY_NAME = "FakeMapsActivity";
+    private static final String FAKE_MAPS_APP_NAME = "Maps";
 
     protected ContextualSearchManager mManager;
     protected ContextualSearchPolicy mPolicy;
@@ -339,6 +353,9 @@ public class ContextualSearchInstrumentationBase {
     protected EmbeddedTestServer mTestServer;
 
     protected String mTestPage = "/chrome/test/data/android/contextualsearch/simple_test.html";
+
+    /** The test page loaded by {@link #setUp()}. */
+    protected WebPageStation mPage;
 
     protected ContextualSearchManagerWrapper mContextualSearchManager;
     protected OverlayPanelManagerWrapper mPanelManager;
@@ -356,6 +373,8 @@ public class ContextualSearchInstrumentationBase {
 
     @Before
     public void setUp() throws Exception {
+        ContextUtils.initApplicationContextForTests(
+                createContextWithGeoIntentHandler(ContextUtils.getApplicationContext()));
         final ChromeActivity activity = mActivityTestRule.getActivity();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -379,7 +398,7 @@ public class ContextualSearchInstrumentationBase {
 
         mTestServer = mActivityTestRule.getTestServer();
 
-        mActivityTestRule.loadUrl(mTestServer.getURL(mTestPage));
+        mPage = mActivityTestRule.startOnTestServerUrl(mTestPage);
         // DOMUtils sometimes hits the wrong node due to an incorrect page scale factor,
         // so wait until that is set. https://crbug.com/40840940
         mActivityTestRule.assertWaitForPageScaleFactorMatch(1.0f);
@@ -887,9 +906,12 @@ public class ContextualSearchInstrumentationBase {
      * @param isFailure whether the request resulted in a failure.
      */
     protected void fakeContentViewDidNavigate(boolean isFailure) {
-        String url = mFakeServer.getLoadedUrl();
-        mManager.getOverlayPanelContentDelegate()
-                .onMainFrameNavigation(url, false, isFailure, false);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    String url = mFakeServer.getLoadedUrl();
+                    mManager.getOverlayPanelContentDelegate()
+                            .onMainFrameNavigation(url, false, isFailure, false);
+                });
     }
 
     /**
@@ -1039,10 +1061,14 @@ public class ContextualSearchInstrumentationBase {
     protected void waitForNormalPriorityUrlLoaded() {
         CriteriaHelper.pollInstrumentationThread(
                 () -> {
-                    Criteria.checkThat(mFakeServer.getLoadedUrl(), Matchers.notNullValue());
+                    String loadedUrl = mFakeServer.getLoadedUrl();
+                    Criteria.checkThat(loadedUrl, Matchers.notNullValue());
                     Criteria.checkThat(
-                            mFakeServer.getLoadedUrl(),
-                            Matchers.containsString(NORMAL_PRIORITY_SEARCH_ENDPOINT));
+                            loadedUrl, Matchers.containsString(NORMAL_PRIORITY_SEARCH_ENDPOINT));
+                    Criteria.checkThat(
+                            loadedUrl,
+                            Matchers.not(
+                                    Matchers.containsString(CONTEXTUAL_SEARCH_PREFETCH_PARAM)));
                 },
                 TEST_TIMEOUT,
                 DEFAULT_POLLING_INTERVAL);
@@ -1259,7 +1285,7 @@ public class ContextualSearchInstrumentationBase {
 
     /** Scrolls the base page. */
     protected void scrollBasePage() {
-        fling(0.f, 0.75f, 0.f, 0.7f, 100);
+        fling(0.5f, 0.75f, 0.5f, 0.7f, 100);
     }
 
     /** Taps the base page near the top. */
@@ -1294,13 +1320,15 @@ public class ContextualSearchInstrumentationBase {
                     if (mFakeServer.getContentsObserver() != null) {
                         mFakeServer.getContentsObserver().onVisibilityChanged(Visibility.VISIBLE);
                     }
-                    mPanel.animatePanelToState(
-                            PanelState.EXPANDED,
-                            StateChangeReason.UNKNOWN,
-                            PANEL_INTERACTION_RETRY_DELAY_MS);
                     float tapX = (mPanel.getOffsetX() + mPanel.getWidth()) / 2f;
                     float tapY = (mPanel.getOffsetY() + mPanel.getBarContainerHeight()) / 2f;
                     mPanel.handleBarClick(tapX, tapY);
+                    if (!mPanel.isExpanded() && !mPanel.isHeightAnimationRunning()) {
+                        mPanel.animatePanelToState(
+                                PanelState.EXPANDED,
+                                StateChangeReason.UNKNOWN,
+                                PANEL_INTERACTION_RETRY_DELAY_MS);
+                    }
                 });
     }
 
@@ -1376,5 +1404,70 @@ public class ContextualSearchInstrumentationBase {
                 () ->
                         readAloudController.setActivePlaybackTab(
                                 mActivityTestRule.getActivity().getActivityTab()));
+    }
+
+    private static Context createContextWithGeoIntentHandler(Context baseContext) {
+        if (baseContext.getPackageManager() instanceof GeoIntentPackageManager) {
+            return baseContext;
+        }
+        return new ContextWrapper(baseContext) {
+            private PackageManager mPackageManager;
+
+            @Override
+            public PackageManager getPackageManager() {
+                if (mPackageManager == null) {
+                    mPackageManager =
+                            new GeoIntentPackageManager(super.getPackageManager(), baseContext);
+                }
+                return mPackageManager;
+            }
+        };
+    }
+
+    private static class GeoIntentPackageManager extends PackageManagerWrapper {
+        private final Context mContext;
+
+        public GeoIntentPackageManager(PackageManager basePm, Context context) {
+            super(basePm);
+            mContext = context;
+        }
+
+        @Override
+        public ResolveInfo resolveActivity(Intent intent, int flags) {
+            if (intent != null && GEO_SCHEME.equals(intent.getScheme())) {
+                return createFakeGeoResolveInfo(mContext);
+            }
+            return super.resolveActivity(intent, flags);
+        }
+
+        @Override
+        public List<ResolveInfo> queryIntentActivities(Intent intent, int flags) {
+            if (intent != null && GEO_SCHEME.equals(intent.getScheme())) {
+                return Collections.singletonList(createFakeGeoResolveInfo(mContext));
+            }
+            return super.queryIntentActivities(intent, flags);
+        }
+    }
+
+    private static ResolveInfo createFakeGeoResolveInfo(Context baseContext) {
+        ActivityInfo activityInfo = new ActivityInfo();
+        activityInfo.packageName = baseContext.getPackageName();
+        activityInfo.name = FAKE_MAPS_ACTIVITY_NAME;
+        activityInfo.exported = true;
+        activityInfo.applicationInfo = baseContext.getApplicationInfo();
+        ResolveInfo resolveInfo =
+                new ResolveInfo() {
+                    @Override
+                    public Drawable loadIcon(PackageManager pm) {
+                        return baseContext.getApplicationInfo().loadIcon(pm);
+                    }
+
+                    @Override
+                    public CharSequence loadLabel(PackageManager pm) {
+                        return FAKE_MAPS_APP_NAME;
+                    }
+                };
+        resolveInfo.activityInfo = activityInfo;
+        return resolveInfo;
     }
 }

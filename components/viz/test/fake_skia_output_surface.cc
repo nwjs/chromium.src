@@ -152,7 +152,6 @@ SkCanvas* FakeSkiaOutputSurface::BeginPaintRenderPass(
     const gfx::Size& surface_size,
     SharedImageFormat format,
     RenderPassAlphaType alpha_type,
-    skgpu::Mipmapped,
     bool scanout_dcomp_surface,
     const gfx::ColorSpace& color_space,
     bool is_overlay,
@@ -199,7 +198,6 @@ sk_sp<SkImage> FakeSkiaOutputSurface::MakePromiseSkImageFromRenderPass(
     const AggregatedRenderPassId& id,
     const gfx::Size& size,
     SharedImageFormat format,
-    bool mipmap,
     const gfx::ColorSpace& color_space,
     const gpu::Mailbox& mailbox) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
@@ -387,12 +385,6 @@ gpu::Mailbox FakeSkiaOutputSurface::CreateSharedImage(
     gpu::SharedImageUsageSet usage,
     std::string_view debug_label,
     gpu::SurfaceHandle surface_handle) {
-  return gpu::Mailbox::Generate();
-}
-
-gpu::Mailbox FakeSkiaOutputSurface::CreateSolidColorSharedImage(
-    const SkColor4f& color,
-    const gfx::ColorSpace& color_space) {
   return gpu::Mailbox::Generate();
 }
 

@@ -30,8 +30,11 @@
 
 #include "third_party/blink/renderer/core/html/html_slot_element.h"
 
+#include <algorithm>
 #include <ranges>
 
+#include "base/check.h"
+#include "base/no_destructor.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_assigned_nodes_options.h"
 #include "third_party/blink/renderer/core/css/style_change_reason.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
@@ -41,6 +44,7 @@
 #include "third_party/blink/renderer/core/dom/node_traversal.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/dom/slot_assignment.h"
+#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_in_progress_scope.h"
 #include "third_party/blink/renderer/core/dom/text.h"
 #include "third_party/blink/renderer/core/dom/whitespace_attacher.h"
 #include "third_party/blink/renderer/core/frame/web_feature.h"
@@ -49,11 +53,12 @@
 #include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/wtf/wtf.h"
 
 namespace blink {
 
 namespace {
-constexpr size_t kLCSTableSizeLimit = 16;
+constexpr wtf_size_t kLCSTableSizeLimit = 16;
 }
 
 HTMLSlotElement::HTMLSlotElement(Document& document)
@@ -76,6 +81,9 @@ const HeapVector<Member<Node>>& HTMLSlotElement::AssignedNodes() const {
     CHECK(assigned_nodes_.empty());
     return assigned_nodes_;
   }
+  SlotAssignmentRecalcInProgressScope::ReportViolationIf(
+      SlotAssignmentRecalcInProgressScope::IsFlatTreeTraversalForbidden(),
+      SlotAssignmentInvariant::kNoFlatTreeAccessWhileForbidden);
   root->GetSlotAssignment().RecalcAssignment();
   return assigned_nodes_;
 }
@@ -198,10 +206,10 @@ void HTMLSlotElement::Assign(const HeapVector<Member<Node>>& nodes) {
 
   // A slottable's manual slot assignment on Node (`ManuallyAssignedSlot()`)
   // tracks imperative author slot assignment via `HTMLSlotElement.assign()`.
-  // User-agent shadow roots (`<details>`, `<select>`, `<optgroup>`) also use
-  // `Assign()` during `ManuallyAssignSlots()` inside `RecalcAssignment()`,
-  // which must not overwrite or clear an author `<slot>`'s manual assignment
-  // for a node, or dirty another shadow root mid-recalc.
+  // User-agent shadow roots (`<details>`, `<select>`, `<optgroup>`) use
+  // `SetManuallyAssignedNodesForRecalc()` during `ManuallyAssignSlots()`
+  // instead. If `Assign()` is called on a user-agent slot, it must not
+  // overwrite or clear an author `<slot>`'s manual assignment for a node.
   const bool is_user_agent_slot = IsInUserAgentShadowRoot();
 
   bool updated = false;
@@ -226,16 +234,10 @@ void HTMLSlotElement::Assign(const HeapVector<Member<Node>>& nodes) {
     }
   }
 
-  updated |= added_nodes.size() != manually_assigned_nodes_.size();
-  if (!updated) {
-    for (auto it1 = added_nodes.begin(), it2 = manually_assigned_nodes_.begin();
-         it1 != added_nodes.end(); ++it1, ++it2) {
-      if (!(*it1 == *it2)) {
-        updated = true;
-        break;
-      }
-    }
-  }
+  static_assert(std::ranges::sized_range<decltype(added_nodes)>);
+  static_assert(std::ranges::sized_range<decltype(manually_assigned_nodes_)>);
+  updated =
+      updated || !std::ranges::equal(added_nodes, manually_assigned_nodes_);
 
   ShadowRoot* shadow_root = ContainingShadowRoot();
   if (updated) {
@@ -280,6 +282,32 @@ void HTMLSlotElement::Assign(Node* node) {
   Assign(nodes);
 }
 
+void HTMLSlotElement::SetManuallyAssignedNodesForRecalc(
+    const HeapVector<Member<Node>>& nodes) {
+  DCHECK(IsInUserAgentShadowRoot());
+  DCHECK(ContainingShadowRoot()->IsManualSlotting());
+  HeapLinkedHashSet<WeakMember<Node>> new_nodes;
+  for (Node* node : nodes) {
+    new_nodes.insert(node);
+  }
+  static_assert(std::ranges::sized_range<decltype(new_nodes)>);
+  static_assert(std::ranges::sized_range<decltype(manually_assigned_nodes_)>);
+  bool changed = !std::ranges::equal(new_nodes, manually_assigned_nodes_);
+  if (!changed) {
+    return;
+  }
+  manually_assigned_nodes_.Swap(new_nodes);
+  has_slotted_invalidation_pending_ = true;
+}
+
+void HTMLSlotElement::SetManuallyAssignedNodesForRecalc(Node* node) {
+  VectorOf<Node> nodes;
+  if (node) {
+    nodes.push_back(node);
+  }
+  SetManuallyAssignedNodesForRecalc(nodes);
+}
+
 void HTMLSlotElement::AppendAssignedNode(Node& host_child) {
   DCHECK(host_child.IsSlotable());
   assigned_nodes_.push_back(&host_child);
@@ -292,12 +320,13 @@ void HTMLSlotElement::ClearAssignedNodes() {
 void HTMLSlotElement::ClearAssignedNodesAndFlatTreeChildren() {
   ClearAssignedNodes();
   flat_tree_children_.clear();
+  fallback_children_changed_ = true;
 }
 
-void HTMLSlotElement::UpdateFlatTreeNodeDataForAssignedNodes() {
+void HTMLSlotElement::UpdateFlatTreeNodeDataForAssignedNodes(
+    SlotRecalcSideEffects& side_effects) {
   Node* previous = nullptr;
-  const HeapVector<Member<Node>> assigned_nodes = assigned_nodes_;
-  for (auto& current : assigned_nodes) {
+  for (auto& current : assigned_nodes_) {
     bool mark_parent_slot_changed = false;
     if (FlatTreeNodeData* node_data = current->GetFlatTreeNodeData()) {
       // This invalidation is covering the case where the node did not
@@ -321,7 +350,7 @@ void HTMLSlotElement::UpdateFlatTreeNodeDataForAssignedNodes() {
     }
     previous = current;
     if (mark_parent_slot_changed) {
-      current->ParentSlotChanged();
+      side_effects.nodes_needing_parent_slot_changed.push_back(current);
     }
   }
   if (previous) {
@@ -330,33 +359,32 @@ void HTMLSlotElement::UpdateFlatTreeNodeDataForAssignedNodes() {
   }
 }
 
-void HTMLSlotElement::DetachDisplayLockedAssignedNodesLayoutTreeIfNeeded() {
-  // If the assigned node is now under a display locked subtree and its layout
-  // is in 'forced reattach' mode, it means that this node potentially changed
-  // slots into a display locked subtree. We would normally update its layout
+void HTMLSlotElement::MarkAssignedNodesForDisplayLockDetachCheck() {
+  // If an assigned node is now under a display locked subtree and its layout is
+  // in 'forced reattach' mode, it means that this node potentially changed
+  // slots into a display locked subtree.  We would normally update its layout
   // tree during a layout tree update phase, but that is skipped in display
   // locked subtrees. In order to avoid a corrupt layout tree as a result, we
-  // detach the node's layout tree.
+  // need to detach the node's layout tree.  We don't know authoritatively
+  // whether this slot is in a display-locked subtree until style recalc, so we
+  // register the assigned nodes to be reexamined at that time.
   StyleEngine& style_engine = GetDocument().GetStyleEngine();
-  StyleEngine::DetachLayoutTreeScope detach_scope(style_engine);
-  const HeapVector<Member<Node>> assigned_nodes = assigned_nodes_;
-  for (auto& current : assigned_nodes) {
+  for (auto& current : assigned_nodes_) {
     if (current->GetForceReattachLayoutTree()) {
-      current->DetachLayoutTree();
-      // Restore the force-reattach state for when it's no longer display
-      // locked.
-      current->SetForceReattachLayoutTree();
+      style_engine.AddFlatTreeMovedNode(*current);
     }
   }
 }
 
-void HTMLSlotElement::RecalcFlatTreeChildren() {
+void HTMLSlotElement::RecalcFlatTreeChildren(
+    SlotRecalcSideEffects& side_effects) {
   DCHECK(SupportsAssignment());
 
-  HeapVector<Member<Node>> old_flat_tree_children;
-  old_flat_tree_children.swap(flat_tree_children_);
+  CHECK(side_effects.old_flat_tree_children.empty());
+  side_effects.old_flat_tree_children.swap(flat_tree_children_);
 
-  if (assigned_nodes_.empty()) {
+  const bool new_children_are_fallback = assigned_nodes_.empty();
+  if (new_children_are_fallback) {
     // Use children as fallback
     for (auto& child : NodeTraversal::ChildrenOf(*this)) {
       if (child.IsSlotable()) {
@@ -364,22 +392,56 @@ void HTMLSlotElement::RecalcFlatTreeChildren() {
       }
     }
   } else {
+    // Fallback nodes are detached by ApplyRecalcSideEffects().
     flat_tree_children_ = assigned_nodes_;
+  }
+
+  side_effects.switched_between_assignment_and_fallback =
+      flat_tree_children_are_fallback_ != new_children_are_fallback;
+  flat_tree_children_are_fallback_ = new_children_are_fallback;
+  // Children of a slot with assigned nodes are inactive fallback content, and
+  // must not have layout objects. They were detached when the slot switched
+  // to assigned nodes, so they only need to be detached again if they may
+  // have been attached since then (see fallback_children_changed_).
+  side_effects.detach_fallback_children =
+      !new_children_are_fallback &&
+      (side_effects.switched_between_assignment_and_fallback ||
+       fallback_children_changed_);
+  fallback_children_changed_ = false;
+}
+
+SlotRecalcSideEffects* HTMLSlotElement::DidRecalcAssignedNodes() {
+  auto* side_effects = MakeGarbageCollected<SlotRecalcSideEffects>();
+  UpdateFlatTreeNodeDataForAssignedNodes(*side_effects);
+  RecalcFlatTreeChildren(*side_effects);
+  return side_effects;
+}
+
+void HTMLSlotElement::ApplyRecalcSideEffects(
+    const SlotRecalcSideEffects& side_effects,
+    bool display_locked_subtree) {
+  if (has_slotted_invalidation_pending_) {
+    has_slotted_invalidation_pending_ = false;
+    PseudoStateChanged(CSSSelector::kPseudoHasSlotted);
+  }
+  for (Node* node : side_effects.nodes_needing_parent_slot_changed) {
+    node->ParentSlotChanged();
+  }
+  if (side_effects.detach_fallback_children) {
     for (auto& child : NodeTraversal::ChildrenOf(*this)) {
       // Detach fallback nodes. Host children which are no longer slotted are
-      // detached in SlotAssignment::RecalcAssignment().
+      // detached by SlotAssignment.
       if (child.IsSlotable()) {
         child.RemovedFromFlatTree();
       }
     }
   }
-
-  bool switched_between_assignment_and_fallback =
-      flat_tree_children_are_fallback_ != assigned_nodes_.empty();
-  NotifySlottedNodesOfFlatTreeChange(old_flat_tree_children,
-                                     flat_tree_children_,
-                                     switched_between_assignment_and_fallback);
-  flat_tree_children_are_fallback_ = assigned_nodes_.empty();
+  NotifySlottedNodesOfFlatTreeChange(
+      side_effects.old_flat_tree_children, flat_tree_children_,
+      side_effects.switched_between_assignment_and_fallback);
+  if (display_locked_subtree) {
+    MarkAssignedNodesForDisplayLockDetachCheck();
+  }
 }
 
 void HTMLSlotElement::DispatchSlotChangeEvent() {
@@ -403,6 +465,11 @@ void HTMLSlotElement::AttachLayoutTreeForSlotChildren(AttachContext& context) {
 }
 
 void HTMLSlotElement::DetachLayoutTree(bool performing_reattach) {
+  DetachAssignedNodesLayoutTree(performing_reattach);
+  HTMLElement::DetachLayoutTree(performing_reattach);
+}
+
+void HTMLSlotElement::DetachAssignedNodesLayoutTree(bool performing_reattach) {
   if (SupportsAssignment()) {
     auto* host = OwnerShadowHost();
     // Defensive copy to prevent UAF from sync recalc. See crbug.com/497830330.
@@ -418,11 +485,11 @@ void HTMLSlotElement::DetachLayoutTree(bool performing_reattach) {
       // 4. It might have been marked style-dirty in its new location and
       //    calling DetachLayoutTree here would have incorrectly cleared those
       //    dirty bits.
-      if (host == node->parentNode())
+      if (host == node->parentNode()) {
         node->DetachLayoutTree(performing_reattach);
+      }
     }
   }
-  HTMLElement::DetachLayoutTree(performing_reattach);
 }
 
 void HTMLSlotElement::RebuildDistributedChildrenLayoutTrees(
@@ -564,9 +631,9 @@ void HTMLSlotElement::NotifySlottedNodesOfFlatTreeChangeByDynamicProgramming(
   using BacktrackTable =
       Vector<LCSArray<Backtrack, kLCSTableSizeLimit>, kLCSTableSizeLimit>;
 
-  DEFINE_STATIC_LOCAL(LCSTable*, lcs_table, (new LCSTable(kLCSTableSizeLimit)));
-  DEFINE_STATIC_LOCAL(BacktrackTable*, backtrack_table,
-                      (new BacktrackTable(kLCSTableSizeLimit)));
+  DCHECK(IsMainThread());
+  static base::NoDestructor<LCSTable> lcs_table(kLCSTableSizeLimit);
+  static base::NoDestructor<BacktrackTable> backtrack_table(kLCSTableSizeLimit);
 
   FillLongestCommonSubsequenceDynamicProgrammingTable(
       old_slotted, new_slotted, *lcs_table, *backtrack_table);
@@ -840,6 +907,7 @@ bool HTMLSlotElement::HasAssignedNodesSlow() const {
 
 void HTMLSlotElement::ChildrenChanged(const ChildrenChange& change) {
   HTMLElement::ChildrenChanged(change);
+  fallback_children_changed_ = true;
   if (SupportsAssignment())
     SetShadowRootNeedsAssignmentRecalc();
 }

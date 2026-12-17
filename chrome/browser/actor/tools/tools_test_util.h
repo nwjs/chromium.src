@@ -5,8 +5,10 @@
 #ifndef CHROME_BROWSER_ACTOR_TOOLS_TOOLS_TEST_UTIL_H_
 #define CHROME_BROWSER_ACTOR_TOOLS_TOOLS_TEST_UTIL_H_
 
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/command_line.h"
 #include "base/files/scoped_temp_dir.h"
@@ -15,12 +17,14 @@
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/actor/actor_task.h"
+#include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/tools/tool_delegate.h"
 #include "chrome/test/base/platform_browser_test.h"
 #include "components/optimization_guide/content/browser/page_content_proto_provider.h"
 #include "components/password_manager/core/browser/actor_login/actor_login_quality_logger_interface.h"
 #include "components/password_manager/core/browser/actor_login/actor_login_service.h"
 #include "components/password_manager/core/browser/actor_login/actor_login_types.h"
+#include "content/public/browser/frame_tree_node_id.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/webid/identity_credential_source.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -96,7 +100,9 @@ class MockToolDelegate : public ToolDelegate {
               (override));
   MOCK_METHOD(void,
               RequestToShowGmailOtpConfirmationDialog,
-              (const std::string&, GmailOtpConfirmationCallback),
+              (const std::string&,
+               const std::string&,
+               GmailOtpConfirmationCallback),
               (override));
   MOCK_METHOD(void, InterruptFromTool, (), (override));
   MOCK_METHOD(void, InterruptFromTool, (bool), (override));
@@ -159,6 +165,12 @@ class MockActorLoginService : public actor_login::ActorLoginService {
 
   void SetLoginStatus(actor_login::LoginStatusResultOrError login_status);
 
+  // Makes `AttemptLogin()` report `frame_ids` as the frames it fills, before
+  // replying. Otherwise, the frame filling started callback is saved for
+  // `last_frame_filling_started_cb()`.
+  void SetFramesReportedAsFilled(
+      std::vector<content::FrameTreeNodeId> frame_ids);
+
   using FederatedLoginResumeCallback =
       base::OnceCallback<void(content::webid::FederatedLoginResult)>;
   using FederatedLoginDelayCallback =
@@ -180,6 +192,8 @@ class MockActorLoginService : public actor_login::ActorLoginService {
 
   actor_login::CredentialsOrError credentials_;
   actor_login::LoginStatusResultOrError login_status_;
+  std::optional<std::vector<content::FrameTreeNodeId>>
+      frames_reported_as_filled_;
 
   base::WeakPtr<actor_login::ActionSequenceDelegate> action_sequence_delegate_;
   base::CallbackListSubscription action_sequence_subscription_;
@@ -235,7 +249,10 @@ class ActorToolsTest : public PlatformBrowserTest {
       base::OnceClosure quit_closure,
       optimization_guide::AIPageContentResultOrError page_content);
 
+  void StubNavigationConfirmationRequest(bool permission_granted);
+
   TaskId task_id_;
+  testing::NiceMock<MockActorTaskDelegate> mock_task_delegate_;
 
  private:
   base::test::ScopedFeatureList scoped_feature_list_;

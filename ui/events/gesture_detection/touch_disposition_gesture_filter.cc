@@ -459,7 +459,9 @@ void TouchDispositionGestureFilter::SendGesture(
       CancelFlingIfNecessary(packet_being_sent);
       break;
     case EventType::kGestureTapDown:
-      CHECK(!needs_tap_ending_event_, base::NotFatalUntil::M163);
+      // TODO(crbug.com/582454376): CHECK-exclusion: Convert to a CHECK once we
+      // are confident it won't be triggered.
+      DCHECK(!needs_tap_ending_event_);
       ending_event_motion_event_id_ = event.motion_event_id;
       ending_event_primary_tool_type_ = event.primary_tool_type;
       ending_event_flags_ = event.flags;
@@ -558,7 +560,9 @@ void TouchDispositionGestureFilter::CancelFlingIfNecessary(
                             ending_event_primary_tool_type_,
                             ending_event_flags_, packet_being_sent),
               packet_being_sent);
-  CHECK(!needs_fling_ending_event_, base::NotFatalUntil::M163);
+  // TODO(crbug.com/584058716): CHECK-exclusion: Convert to a CHECK once
+  // we are confident it won't be triggered.
+  DCHECK(!needs_fling_ending_event_);
 }
 
 void TouchDispositionGestureFilter::EndScrollIfNecessary(

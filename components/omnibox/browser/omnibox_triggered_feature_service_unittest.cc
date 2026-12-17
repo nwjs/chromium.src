@@ -2,10 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "omnibox_triggered_feature_service.h"
+#include "components/omnibox/browser/omnibox_triggered_feature_service.h"
 
-#include "base/test/metrics/histogram_tester.h"
-#include "components/omnibox/browser/autocomplete_match.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/metrics_proto/omnibox_event.pb.h"
 
@@ -24,23 +22,17 @@ class OmniboxTriggeredFeatureServiceTest : public testing::Test {
       OmniboxTriggeredFeatureService::Features features,
       OmniboxTriggeredFeatureService::Features features_triggered_in_session) {
     service_.RecordToLogs(&feature_triggered_, &feature_triggered_in_session_);
-    EXPECT_THAT(feature_triggered_, testing::ElementsAreArray(features));
-    EXPECT_THAT(feature_triggered_in_session_,
-                testing::ElementsAreArray(features_triggered_in_session));
+    EXPECT_EQ(feature_triggered_, features);
+    EXPECT_EQ(feature_triggered_in_session_, features_triggered_in_session);
   }
 
   OmniboxTriggeredFeatureService service_;
   OmniboxTriggeredFeatureService::Features feature_triggered_;
   OmniboxTriggeredFeatureService::Features feature_triggered_in_session_;
-  base::HistogramTester histogram_;
 };
 
 TEST_F(OmniboxTriggeredFeatureServiceTest, NoFeaturesTriggered) {
   RecordAndExpectFeatures({});
-
-  histogram_.ExpectTotalCount("Omnibox.RichAutocompletion.Triggered", 0);
-  histogram_.ExpectUniqueSample("Omnibox.RichAutocompletion.Triggered.Any",
-                                false, 1);
 }
 
 TEST_F(OmniboxTriggeredFeatureServiceTest, TwoFeaturesTriggered) {
@@ -54,79 +46,21 @@ TEST_F(OmniboxTriggeredFeatureServiceTest, TwoFeaturesTriggered) {
        metrics::
            OmniboxEventProto_Feature_SHORT_BOOKMARK_SUGGESTIONS_BY_TOTAL_INPUT_LENGTH});
 
-  histogram_.ExpectTotalCount("Omnibox.RichAutocompletion.Triggered", 0);
-  histogram_.ExpectUniqueSample("Omnibox.RichAutocompletion.Triggered.Any",
-                                false, 1);
-
   service_.ResetSession();
   RecordAndExpectFeatures({});
 }
 
-TEST_F(OmniboxTriggeredFeatureServiceTest, TriggerRichAutocompletionType_kNo) {
-  // Simulate 2 updates in the session, neither of which had rich
-  // autocompletion.
-  service_.RichAutocompletionTypeTriggered(
-      AutocompleteMatch::RichAutocompletionType::kNone);
-  service_.RichAutocompletionTypeTriggered(
-      AutocompleteMatch::RichAutocompletionType::kNone);
-
-  RecordAndExpectFeatures({});
-
-  histogram_.ExpectUniqueSample(
-      "Omnibox.RichAutocompletion.Triggered",
-      AutocompleteMatch::RichAutocompletionType::kNone, 1);
-  histogram_.ExpectUniqueSample("Omnibox.RichAutocompletion.Triggered.Any",
-                                false, 1);
-
-  {
-    SCOPED_TRACE("Reset session");
-    base::HistogramTester histogram;
-    service_.ResetSession();
-    RecordAndExpectFeatures({});
-    histogram.ExpectTotalCount("Omnibox.RichAutocompletion.Triggered", 0);
-    histogram.ExpectUniqueSample("Omnibox.RichAutocompletion.Triggered.Any",
-                                 false, 1);
-  }
-}
-
-TEST_F(OmniboxTriggeredFeatureServiceTest, RichAutocompletionTypeTriggered) {
-  // Simulate 4 updates in the session, 3 of which had rich
-  // autocompletion, of 2 different types.
+TEST_F(OmniboxTriggeredFeatureServiceTest, RichAutocompletionFeatureTriggered) {
   service_.FeatureTriggered(
       metrics::OmniboxEventProto_Feature_RICH_AUTOCOMPLETION);
-  service_.RichAutocompletionTypeTriggered(
-      AutocompleteMatch::RichAutocompletionType::kShortcutTextPrefix);
-  service_.RichAutocompletionTypeTriggered(
-      AutocompleteMatch::RichAutocompletionType::kTitlePrefix);
-  service_.RichAutocompletionTypeTriggered(
-      AutocompleteMatch::RichAutocompletionType::kTitlePrefix);
-  service_.RichAutocompletionTypeTriggered(
-      AutocompleteMatch::RichAutocompletionType::kNone);
 
   RecordAndExpectFeatures(
       {metrics::OmniboxEventProto_Feature_RICH_AUTOCOMPLETION});
 
-  histogram_.ExpectTotalCount("Omnibox.RichAutocompletion.Triggered", 3);
-  histogram_.ExpectBucketCount(
-      "Omnibox.RichAutocompletion.Triggered",
-      AutocompleteMatch::RichAutocompletionType::kShortcutTextPrefix, 1);
-  histogram_.ExpectBucketCount(
-      "Omnibox.RichAutocompletion.Triggered",
-      AutocompleteMatch::RichAutocompletionType::kTitlePrefix, 1);
-  histogram_.ExpectBucketCount("Omnibox.RichAutocompletion.Triggered",
-                               AutocompleteMatch::RichAutocompletionType::kNone,
-                               1);
-  histogram_.ExpectUniqueSample("Omnibox.RichAutocompletion.Triggered.Any",
-                                true, 1);
-
   {
     SCOPED_TRACE("Reset session");
-    base::HistogramTester histogram;
     service_.ResetSession();
     RecordAndExpectFeatures({});
-    histogram.ExpectTotalCount("Omnibox.RichAutocompletion.Triggered", 0);
-    histogram.ExpectUniqueSample("Omnibox.RichAutocompletion.Triggered.Any",
-                                 false, 1);
   }
 }
 
@@ -143,4 +77,41 @@ TEST_F(OmniboxTriggeredFeatureServiceTest, ResetInput) {
       {metrics::OmniboxEventProto_Feature_REMOTE_SEARCH_FEATURE,
        metrics::
            OmniboxEventProto_Feature_SHORT_BOOKMARK_SUGGESTIONS_BY_TOTAL_INPUT_LENGTH});
+}
+
+TEST_F(OmniboxTriggeredFeatureServiceTest, GetFeatureTriggeredInSession) {
+  EXPECT_FALSE(service_.GetFeatureTriggeredInSession(
+      metrics::OmniboxEventProto_Feature_REMOTE_SEARCH_FEATURE));
+
+  service_.FeatureTriggered(
+      metrics::OmniboxEventProto_Feature_REMOTE_SEARCH_FEATURE);
+  EXPECT_TRUE(service_.GetFeatureTriggeredInSession(
+      metrics::OmniboxEventProto_Feature_REMOTE_SEARCH_FEATURE));
+  EXPECT_FALSE(service_.GetFeatureTriggeredInSession(
+      metrics::OmniboxEventProto_Feature_ML_URL_SCORING));
+
+  // Starting a new input preserves session-level feature tracking.
+  service_.ResetInput();
+  EXPECT_TRUE(service_.GetFeatureTriggeredInSession(
+      metrics::OmniboxEventProto_Feature_REMOTE_SEARCH_FEATURE));
+
+  // Starting a new session clears session-level feature tracking.
+  service_.ResetSession();
+  EXPECT_FALSE(service_.GetFeatureTriggeredInSession(
+      metrics::OmniboxEventProto_Feature_REMOTE_SEARCH_FEATURE));
+}
+
+TEST_F(OmniboxTriggeredFeatureServiceTest, BoundaryFeaturesAndOverwrite) {
+  // Pre-populate output sets to verify RecordToLogs overwrites stale bits.
+  feature_triggered_ = {
+      metrics::OmniboxEventProto_Feature_REMOTE_SEARCH_FEATURE};
+  feature_triggered_in_session_ = {
+      metrics::OmniboxEventProto_Feature_REMOTE_SEARCH_FEATURE};
+
+  service_.FeatureTriggered(metrics::OmniboxEventProto::Feature_MIN);
+  service_.FeatureTriggered(metrics::OmniboxEventProto::Feature_MAX);
+  service_.FeatureTriggered(metrics::OmniboxEventProto::Feature_MAX);
+
+  RecordAndExpectFeatures({metrics::OmniboxEventProto::Feature_MIN,
+                           metrics::OmniboxEventProto::Feature_MAX});
 }

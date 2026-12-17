@@ -322,6 +322,8 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   // media::MediaObserverClient implementation.
   void SwitchToRemoteRenderer(
       const std::string& remote_device_friendly_name) override;
+  void SetMediaRedirectionTargetId(
+      const base::Token& tracked_element_id) override;
   void SwitchToLocalRenderer(
       media::MediaObserverClient::ReasonToSwitchToLocal reason) override;
   void UpdateRemotePlaybackCompatibility(bool is_compatible) override;
@@ -453,8 +455,7 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   void MakeDemuxerThreadDumper(media::Demuxer* demuxer) override;
   bool CouldPlayIfEnoughData() override;
   void StopForDemuxerReset() override;
-  void RestartForHls() override;
-  void UpdateLoadedUrl(const GURL& url) override;
+  void RestartForDemuxerChange(bool is_hls) override;
   void DemuxerRequestsSeek(base::TimeDelta seek_time) override;
   void AddTrack(const media::MediaTrack&) override;
   void RemoveTrack(const media::MediaTrack&) override;
@@ -1136,9 +1137,6 @@ class PLATFORM_EXPORT WebMediaPlayerImpl
   // Time of the last call to GetCurrentFrameFromCompositor(). Used to prevent
   // background optimizations from being applied when capturing is active.
   base::TimeTicks last_frame_request_time_;
-
-  // Count the number of times a video frame is being readback.
-  unsigned video_frame_readback_count_ = 0;
 
 #if BUILDFLAG(IS_WIN)
   // The media time when a hardware context reset occurs. Used to prevent having

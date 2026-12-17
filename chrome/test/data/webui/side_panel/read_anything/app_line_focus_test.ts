@@ -5,22 +5,17 @@
 import 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 
 import type {AppElement, ContentController, ContentPosition, SelectionController, SpeechController} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
-import {calculateTextBounds, ContentPositionSource, ContentType, LineFocusController, LineFocusMovement, LineFocusStyle, ToolbarEvent} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+import {calculateTextBounds, ContentPositionSource, ContentType, LineFocusController, LineFocusMovement, LineFocusStyle, ReadAloudNode, ToolbarEvent} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 import {assertEquals, assertFalse, assertLT, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
 import {eventToPromise, microtasksFinished, whenCheck} from 'chrome-untrusted://webui-test/test_util.js';
 
-import {emitEvent, setupAppTestEnvironment} from './common.js';
+import {applyContainerStyles, createWordSegment, emitEvent, getLineFocusPadding, setupAppTestEnvironment} from './common.js';
 
 suite('AppLineFocus', () => {
   let app: AppElement;
   let contentController: ContentController;
   let selectionController: SelectionController;
   let speechController: SpeechController;
-
-  function getLineFocusPadding(): number {
-    const val = app.style.getPropertyValue('--line-focus-padding');
-    return val ? parseInt(val) : 0;
-  }
 
   setup(async () => {
     const result = await setupAppTestEnvironment();
@@ -34,6 +29,29 @@ suite('AppLineFocus', () => {
     document.body.style.height = '';
     app.style.height = '';
   });
+
+  async function setupScrollableStaticLineFocus(
+      lines: string[], style: LineFocusStyle = LineFocusStyle.UNDERLINE):
+      Promise<HTMLParagraphElement> {
+    document.body.style.height = '400px';
+    app.style.height = '400px';
+    const paragraph = document.createElement('p');
+    applyContainerStyles(paragraph);
+    // These tests expect 30px lines, e.g. the scrollTop of 20 they wait for.
+    paragraph.style.lineHeight = '30px';
+    paragraph.textContent = lines.join('\n');
+    app.$.container.replaceChildren(paragraph);
+    contentController.setState(ContentType.HAS_CONTENT);
+    await microtasksFinished();
+
+    emitEvent(app, ToolbarEvent.LINE_FOCUS_STYLE, {detail: {data: style}});
+    emitEvent(
+        app, ToolbarEvent.LINE_FOCUS_MOVEMENT,
+        {detail: {data: LineFocusMovement.STATIC}});
+    emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: true}});
+    await microtasksFinished();
+    return paragraph;
+  }
 
   test('connected callback adds line focus mouse listener', async () => {
     emitEvent(
@@ -68,12 +86,12 @@ suite('AppLineFocus', () => {
         app, ToolbarEvent.LINE_FOCUS_STYLE,
         {detail: {data: LineFocusStyle.UNDERLINE}});
     await microtasksFinished();
-    assertEquals(0, getLineFocusPadding());
+    assertEquals(0, getLineFocusPadding(app));
 
     app.updateContent();
-    await whenCheck(app, () => getLineFocusPadding() !== 0);
+    await whenCheck(app, () => getLineFocusPadding(app) !== 0);
 
-    assertLT(0, getLineFocusPadding());
+    assertLT(0, getLineFocusPadding(app));
   });
 
   test(
@@ -84,12 +102,12 @@ suite('AppLineFocus', () => {
             {detail: {data: LineFocusMovement.STATIC}});
         emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: false}});
         await microtasksFinished();
-        assertEquals(0, getLineFocusPadding());
+        assertEquals(0, getLineFocusPadding(app));
 
         app.updateContent();
         await microtasksFinished();
 
-        assertEquals(0, getLineFocusPadding());
+        assertEquals(0, getLineFocusPadding(app));
       });
 
   test('line focus only shows on content', async () => {
@@ -233,27 +251,9 @@ suite('AppLineFocus', () => {
   test(
       'switching from static to cursor at top keeps first line focused',
       async () => {
-        document.body.style.height = '400px';
-        app.style.height = '400px';
-        const paragraph = document.createElement('p');
-        paragraph.style.whiteSpace = 'pre';
-        paragraph.style.margin = '0';
-        paragraph.style.fontSize = '20px';
-        paragraph.style.lineHeight = '30px';
-        paragraph.textContent =
-            Array.from({length: 30}, (_, i) => `Line ${i}`).join('\n');
-        app.$.container.replaceChildren(paragraph);
-        contentController.setState(ContentType.HAS_CONTENT);
-        await microtasksFinished();
-
-        emitEvent(
-            app, ToolbarEvent.LINE_FOCUS_STYLE,
-            {detail: {data: LineFocusStyle.SMALL_WINDOW}});
-        emitEvent(
-            app, ToolbarEvent.LINE_FOCUS_MOVEMENT,
-            {detail: {data: LineFocusMovement.STATIC}});
-        emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: true}});
-        await microtasksFinished();
+        await setupScrollableStaticLineFocus(
+            Array.from({length: 30}, (_, i) => `Line ${i}`),
+            LineFocusStyle.SMALL_WINDOW);
         if (app.$.containerScroller.scrollTop !== 20) {
           const setupScrollEnd =
               eventToPromise('scrollend', app.$.containerScroller);
@@ -261,7 +261,7 @@ suite('AppLineFocus', () => {
           await setupScrollEnd;
         }
 
-        assertLT(0, getLineFocusPadding());
+        assertLT(0, getLineFocusPadding(app));
         const staticY =
             Number.parseFloat(app.style.getPropertyValue('--line-focus-y'));
 
@@ -276,7 +276,7 @@ suite('AppLineFocus', () => {
         await cursorScrollEnd;
         await microtasksFinished();
 
-        assertEquals(0, getLineFocusPadding());
+        assertEquals(0, getLineFocusPadding(app));
         const cursorY =
             Number.parseFloat(app.style.getPropertyValue('--line-focus-y'));
         const firstLineTop =
@@ -536,4 +536,84 @@ suite('AppLineFocus', () => {
       assertEquals(0, caretCalls);
     });
   });
+
+  test(
+      'switching from static to cursor on single line title focuses title',
+      async () => {
+        document.body.style.height = '400px';
+        app.style.height = '400px';
+        const heading = document.createElement('h1');
+        heading.style.whiteSpace = 'pre';
+        heading.textContent = 'Single line title';
+        app.$.container.replaceChildren(heading);
+        contentController.setState(ContentType.HAS_CONTENT);
+        await microtasksFinished();
+
+        emitEvent(
+            app, ToolbarEvent.LINE_FOCUS_STYLE,
+            {detail: {data: LineFocusStyle.UNDERLINE}});
+        emitEvent(
+            app, ToolbarEvent.LINE_FOCUS_MOVEMENT,
+            {detail: {data: LineFocusMovement.STATIC}});
+        emitEvent(app, ToolbarEvent.LINE_FOCUS_TOGGLE, {detail: {data: true}});
+        await microtasksFinished();
+        app.$.containerScroller.scrollTop =
+            app.$.containerScroller.scrollHeight;
+
+        emitEvent(
+            app, ToolbarEvent.LINE_FOCUS_MOVEMENT,
+            {detail: {data: LineFocusMovement.CURSOR}});
+        await microtasksFinished();
+
+        assertEquals(0, getLineFocusPadding(app));
+        const cursorY =
+            Number.parseFloat(app.style.getPropertyValue('--line-focus-y'));
+        const titleBottom =
+            calculateTextBounds(
+                app.$.container, app.$.appFlexParent.clientHeight)
+                .bounds[0]!.bottom;
+        assertLT(Math.abs(titleBottom - cursorY), 1);
+      });
+
+  test(
+      'static line focus deduplicates in-flight speech scrolls before scrollend',
+      async () => {
+        const lines =
+            Array.from({length: 30}, (_, i) => `Line ${i} first second`);
+        const paragraph = await setupScrollableStaticLineFocus(lines);
+
+        // Any value other than the current scrollTop works, so that scrollend
+        // fires.
+        const startingScrollTop =
+            app.$.containerScroller.scrollTop === 20 ? 30 : 20;
+        const setupScrollEnd =
+            eventToPromise('scrollend', app.$.containerScroller);
+        app.$.containerScroller.scrollTop = startingScrollTop;
+        await setupScrollEnd;
+
+        const node = ReadAloudNode.create(paragraph);
+        const line10Word1 = createWordSegment(node, lines[10]!, 'first');
+        const line10Word2 = createWordSegment(node, lines[10]!, 'second');
+        const line11Word1 = createWordSegment(node, lines[11]!, 'first');
+
+        const scrollToTops: number[] = [];
+        app.$.containerScroller.scrollTo =
+            (options?: ScrollToOptions|number) => {
+              assertTrue(typeof options === 'object');
+              assertTrue(options.top !== undefined);
+              scrollToTops.push(options.top);
+            };
+
+        app.onWordBoundary(line10Word1);
+        assertEquals(1, scrollToTops.length);
+
+        // A second word on the same line before scrollend is deduplicated.
+        app.onWordBoundary(line10Word2);
+        assertEquals(1, scrollToTops.length);
+
+        // After scrollend, speaking the next line advances normally.
+        app.$.containerScroller.dispatchEvent(new Event('scrollend'));
+        app.onWordBoundary(line11Word1);
+        assertEquals(2, scrollToTops.length);
+      });
 });

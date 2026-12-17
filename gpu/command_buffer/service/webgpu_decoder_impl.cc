@@ -52,6 +52,7 @@
 #include "gpu/command_buffer/service/webgpu_decoder.h"
 #include "gpu/config/gpu_feature_info.h"
 #include "gpu/config/gpu_finch_features.h"
+#include "gpu/config/gpu_info_collector.h"
 #include "gpu/config/gpu_preferences.h"
 #include "gpu/config/webgpu_blocklist_impl.h"
 #include "gpu/webgpu/callback.h"
@@ -74,8 +75,6 @@
 #if BUILDFLAG(IS_WIN)
 #include <dawn/native/D3D11Backend.h>
 #include <dawn/native/D3D12Backend.h>
-
-#include "gpu/config/gpu_info_collector.h"
 #endif
 
 namespace gpu {
@@ -708,11 +707,12 @@ class WebGPUDecoderImpl final : public WebGPUDecoder {
       } else {
         DCHECK(shared_context_state_->graphite_shared_context());
         DCHECK(shared_context_state_->gpu_main_graphite_recorder());
-        if (success && !GraphiteReadPixelsSync(
-                           shared_context_state_->graphite_shared_context(),
-                           shared_context_state_->gpu_main_graphite_recorder(),
-                           sk_image.get(), sk_image->imageInfo(), dst_pointer,
-                           bytes_per_row, 0, 0)) {
+        if (success &&
+            !GraphiteReadPixelsSync(
+                shared_context_state_->graphite_shared_context(),
+                shared_context_state_->gpu_main_graphite_recorder(),
+                scoped_read_access.get(), sk_image.get(), sk_image->imageInfo(),
+                dst_pointer, bytes_per_row, 0, 0)) {
           DLOG(ERROR) << "Failed to read from SkImage";
           success = false;
         }
@@ -1562,12 +1562,13 @@ WGPUFuture WebGPUDecoderImpl::RequestDeviceImpl(
   // fallback (Swiftshader) instead of OpenGLES Adapter can still be
   // selected.
   // Make sure the adapter backend type is OpenGLES.
-  // Then if on Desktop GL via ANGLE, require GL texture sharing.
+  // Then request ANGLETextureSharing regardless of the ANGLE implementation,
+  // to keep texture names consistent between Dawn's context and the shared GL
+  // context.
   wgpu::AdapterInfo adapter_info = {};
   adapter_obj.GetInfo(&adapter_info);
   if (adapter_info.backendType == wgpu::BackendType::OpenGLES &&
-      gl::GetANGLEImplementation() == gl::ANGLEImplementation::kOpenGL) {
-    DCHECK(adapter_obj.HasFeature(wgpu::FeatureName::ANGLETextureSharing));
+      adapter_obj.HasFeature(wgpu::FeatureName::ANGLETextureSharing)) {
     required_features.push_back(wgpu::FeatureName::ANGLETextureSharing);
   }
 #endif
@@ -1584,6 +1585,11 @@ WGPUFuture WebGPUDecoderImpl::RequestDeviceImpl(
   // Disallows usage of SPIR-V by default for security (we only ensure that WGSL
   // is secure).
   require_device_enabled_toggles.push_back("disallow_spirv");
+
+  // Keep Dawn's OpenGL/OpenGLES context current only during Dawn calls and
+  // restore the previous EGL context afterwards so Chrome's thread-local
+  // GLContext state stays in sync with the driver.
+  require_device_enabled_toggles.push_back("gl_make_current_during_use_only");
 
   // Enable timestamp quantization by default for privacy, unless
   // --enable-webgpu-developer-features is used.
@@ -1851,38 +1857,14 @@ wgpu::Adapter WebGPUDecoderImpl::CreatePreferredAdapter(
     // The adapter must be able to import external textures, or it must be a
     // SwiftShader adapter. For SwiftShader, we will perform a manual
     // upload/readback to/from shared images.
-    bool supports_external_textures = false;
-
-#if BUILDFLAG(IS_CHROMEOS)
-    if (!adapter.HasFeature(wgpu::FeatureName::SharedTextureMemoryDmaBuf) ||
-        !adapter.HasFeature(wgpu::FeatureName::SharedFenceSyncFD)) {
+#if BUILDFLAG(IS_ANDROID)
+    if (adapter_info.backendType == wgpu::BackendType::OpenGLES &&
+        !base::FeatureList::IsEnabled(features::kWebGPUAndroidOpenGLES)) {
       return false;
     }
 #endif
-
-#if BUILDFLAG(IS_APPLE)
-    supports_external_textures =
-        adapter.HasFeature(wgpu::FeatureName::SharedTextureMemoryIOSurface);
-#elif BUILDFLAG(IS_ANDROID)
-    if (adapter_info.backendType == wgpu::BackendType::OpenGLES) {
-      if (!base::FeatureList::IsEnabled(features::kWebGPUAndroidOpenGLES)) {
-        return false;
-      }
-      supports_external_textures = native_adapter.SupportsExternalImages();
-    } else {
-      supports_external_textures = adapter.HasFeature(
-          wgpu::FeatureName::SharedTextureMemoryAHardwareBuffer);
-    }
-#else
-    // Chromium is in the midst of being transitioned to SharedTextureMemory
-    // platform by platform. On platforms that have not yet been transitioned,
-    // Chromium uses the platform-specific ExternalImage API surfaces.  NOTE:
-    // These platforms should be switched to the corresponding
-    // SharedTextureMemory feature check as they are converted to using
-    // SharedTextureMemory.
-    supports_external_textures = native_adapter.SupportsExternalImages();
-#endif
-    if (!(supports_external_textures || is_swiftshader)) {
+    if (!(WebGPUAdapterSupportsExternalTextures(native_adapter) ||
+          is_swiftshader)) {
       return false;
     }
 
@@ -2042,6 +2024,11 @@ error::Error WebGPUDecoderImpl::HandleDawnCommands(
   TRACE_EVENT1(TRACE_DISABLED_BY_DEFAULT("gpu.dawn"),
                "WebGPUDecoderImpl::HandleDawnCommands", "bytes", size);
 
+  // TODO(crbug.com/592820844): Consider batching GL context switches across
+  // multiple Dawn commands using dawn::native::opengl::MakeGLCurrent() to
+  // reduce overhead from `gl_make_current_during_use_only`. Currently this is
+  // complicated because HandleDawnCommands() can run commands targeting
+  // multiple devices (including creating new devices or adapters).
   {
     const auto resetter = ScopedParentDecoder(this);
     if (!wire_server_->HandleCommands(*shm_commands)) {

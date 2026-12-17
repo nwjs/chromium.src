@@ -51,6 +51,8 @@ import org.chromium.chrome.browser.share.send_tab_to_self.SendTabToSelfAndroidBr
 import org.chromium.chrome.browser.share.send_tab_to_self.SendTabToSelfAndroidBridgeJni;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabId;
+import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncFeatures;
+import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncFeaturesJni;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabRemover;
@@ -64,6 +66,7 @@ import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.TestActivity;
 import org.chromium.ui.listmenu.ListMenuItemProperties;
 import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
@@ -104,6 +107,7 @@ public class TabGridContextMenuCoordinatorUnitTest {
     @Mock private ViewRectProvider mViewRectProvider;
     @Mock private MultiInstanceOrchestrator mMultiInstanceOrchestrator;
     @Mock private SendTabToSelfAndroidBridge.Natives mSendTabToSelfAndroidBridgeNatives;
+    @Mock private TabGroupSyncFeatures.Natives mTabGroupSyncFeaturesJni;
 
     private TabGridContextMenuCoordinator mCoordinator;
     private ModelList mMenuItemList;
@@ -119,16 +123,18 @@ public class TabGridContextMenuCoordinatorUnitTest {
         mTabBookmarkerSupplier = ObservableSuppliers.createNonNull(mTabBookmarker);
 
         when(mTabModel.getTabGroupCount()).thenReturn(2);
-        when(mTabModel.containsTabGroup(mTabGroupId)).thenReturn(true);
-        when(mTabModel.containsTabGroup(otherGroupId)).thenReturn(true);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(mTabGroupId)))
+                .thenReturn(true);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(otherGroupId)))
+                .thenReturn(true);
         SavedTabGroup savedGroup = new SavedTabGroup();
         savedGroup.syncId = "sync_group_id";
-        savedGroup.localId = new LocalTabGroupId(mTabGroupId);
+        savedGroup.localId = new LocalTabGroupId(TabGroupId.fromRawToken(mTabGroupId));
         SavedTabGroupTab savedTab = new SavedTabGroupTab();
         savedGroup.savedTabs.add(savedTab);
         SavedTabGroup otherSavedGroup = new SavedTabGroup();
         otherSavedGroup.syncId = "other_sync_group_id";
-        otherSavedGroup.localId = new LocalTabGroupId(otherGroupId);
+        otherSavedGroup.localId = new LocalTabGroupId(TabGroupId.fromRawToken(otherGroupId));
         SavedTabGroupTab otherSavedTab = new SavedTabGroupTab();
         otherSavedGroup.savedTabs.add(otherSavedTab);
         when(mTabGroupSyncService.getAllGroupIds())
@@ -139,7 +145,7 @@ public class TabGridContextMenuCoordinatorUnitTest {
         when(mTabModel.getTabUngrouper()).thenReturn(mTabUngrouper);
         when(mTabModel.getProfile()).thenReturn(mProfile);
         when(mShareDelegateSupplier.get()).thenReturn(mShareDelegate);
-        when(mTab.getTabGroupId()).thenReturn(mTabGroupId);
+        when(mTab.getTabGroupId()).thenReturn(TabGroupId.fromOptionalToken(mTabGroupId));
 
         BookmarkModel.setInstanceForTesting(mBookmarkModel);
         MultiInstanceOrchestratorFactory.setInstanceForTesting(mMultiInstanceOrchestrator);
@@ -166,6 +172,7 @@ public class TabGridContextMenuCoordinatorUnitTest {
         SendTabToSelfAndroidBridgeJni.setInstanceForTesting(mSendTabToSelfAndroidBridgeNatives);
         when(mSendTabToSelfAndroidBridgeNatives.getEntryPointDisplayReason(any(), any()))
                 .thenReturn(null);
+        TabGroupSyncFeaturesJni.setInstanceForTesting(mTabGroupSyncFeaturesJni);
     }
 
     @Test
@@ -285,7 +292,7 @@ public class TabGridContextMenuCoordinatorUnitTest {
                 TAB_ID,
                 /* collaborationId= */ null,
                 /* listViewTouchTracker= */ null);
-        verify(mTabBookmarker).addOrEditBookmark(mTab);
+        verify(mTabBookmarker).addOrEditBookmark(mTab, /* anchorView= */ null);
     }
 
     @Test
@@ -304,7 +311,7 @@ public class TabGridContextMenuCoordinatorUnitTest {
                 TAB_ID,
                 /* collaborationId= */ null,
                 /* listViewTouchTracker= */ null);
-        verify(mTabBookmarker).addOrEditBookmark(mTab);
+        verify(mTabBookmarker).addOrEditBookmark(mTab, /* anchorView= */ null);
     }
 
     @Test

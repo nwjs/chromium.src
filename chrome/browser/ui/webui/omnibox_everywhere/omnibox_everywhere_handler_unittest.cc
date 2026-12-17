@@ -17,19 +17,23 @@
 #include "base/test/icu_test_util.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
 #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
 #include "chrome/browser/autocomplete/chrome_aim_eligibility_service.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/contextual_search/contextual_search_service_factory.h"
+#include "chrome/browser/search_engines/template_url_service_test_util.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_fre_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere_service.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere_service_factory.h"
 #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
+#include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_utils.h"
 #include "chrome/browser/ui/webui/omnibox_everywhere/composebox_everywhere_handler.h"
 #include "chrome/browser/ui/webui/omnibox_everywhere/debug/omnibox_everywhere_debug.mojom.h"
 #include "chrome/browser/ui/webui/omnibox_everywhere/mojom/omnibox_everywhere.mojom.h"
+#include "chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_file_selector.h"
 #include "chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_page_handler.h"
 #include "chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h"
 #include "chrome/browser/ui/webui/searchbox/contextual_searchbox_test_utils.h"
@@ -50,12 +54,17 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/test_web_ui.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
+#include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/url_util.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/page_transition_types.h"
+#include "ui/shell_dialogs/fake_select_file_dialog.h"
+#include "ui/shell_dialogs/select_file_dialog.h"
 #include "url/gurl.h"
 
 namespace {
@@ -142,7 +151,7 @@ class MockOmniboxEverywhereService : public OmniboxEverywhereService {
                    navigation_handle_callback),
               (override));
   MOCK_METHOD(void,
-              OpenUrlWithInPlaceWindow,
+              OpenUrlInNewWindow,
               (const GURL& url,
                ui::PageTransition transition,
                base::OnceCallback<void(content::NavigationHandle&)>
@@ -151,10 +160,43 @@ class MockOmniboxEverywhereService : public OmniboxEverywhereService {
   MOCK_METHOD(void, ShowProfilePicker, (), (override));
   MOCK_METHOD(void, HidePopup, (), (override));
   MOCK_METHOD(bool, IsPopupVisibleForProfile, (), (const, override));
+  MOCK_METHOD(void, OnLensSearchClicked, (), (override));
+  MOCK_METHOD(void,
+              ShowScreenshotDisclosureDialog,
+              (base::OnceClosure on_accepted, base::OnceClosure on_cancelled),
+              (override));
   MOCK_METHOD(void, OnDrivePickerOpened, (), (override));
   MOCK_METHOD(void, OnDrivePickerClosed, (), (override));
   MOCK_METHOD(void, OnHotkeyDropdownOpened, (), (override));
   MOCK_METHOD(void, OnHotkeyDropdownClosed, (), (override));
+  MOCK_METHOD(void,
+              ShowRegionSelectOverlayForDisplays,
+              (const RegionSelectDisplaysParams& params,
+               RegionSelectDisplaysCallback callback),
+              (override));
+};
+
+class MockOmniboxEverywherePage : public omnibox_everywhere::mojom::Page {
+ public:
+  MOCK_METHOD(void, OnContextMenuClosed, (), (override));
+  MOCK_METHOD(void, OnOverflowMenuClosed, (), (override));
+  MOCK_METHOD(void,
+              OpenComposebox,
+              (omnibox_everywhere::mojom::ComposeboxInitialStatePtr),
+              (override));
+  MOCK_METHOD(void, OnContextUploadCancelled, (), (override));
+  MOCK_METHOD(void, FocusInput, (), (override));
+  MOCK_METHOD(void, OnDemoted, (), (override));
+
+  mojo::PendingRemote<omnibox_everywhere::mojom::Page> BindAndGetRemote() {
+    receiver_.reset();
+    return receiver_.BindNewPipeAndPassRemote();
+  }
+
+  void FlushForTesting() { receiver_.FlushForTesting(); }
+
+ private:
+  mojo::Receiver<omnibox_everywhere::mojom::Page> receiver_{this};
 };
 
 class OmniboxEverywhereHandlerPublic : public OmniboxEverywhereHandler {
@@ -489,6 +531,29 @@ TEST_F(OmniboxEverywhereHandlerTest, OpenUrlForwardsToService) {
           });
 
   handler_->OpenUrl(test_url, ui::mojom::WindowOpenDisposition::kCurrentTab,
+                    base::NullCallback());
+}
+
+TEST_F(OmniboxEverywhereHandlerTest, OpenUrlOpensNewWindowForAllQueries) {
+  base::test::ScopedFeatureList feature_list(
+      omnibox::kOmniboxEverywhereNewWindowForAllQueries);
+  const GURL test_url("https://www.google.com");
+
+  EXPECT_CALL(*mock_service_, OpenUrl).Times(0);
+  EXPECT_CALL(*mock_service_,
+              OpenUrlInNewWindow(test_url, testing::_, testing::_));
+  handler_->OpenUrl(test_url, ui::mojom::WindowOpenDisposition::kCurrentTab,
+                    base::NullCallback());
+  testing::Mock::VerifyAndClearExpectations(mock_service_.get());
+
+  // An explicit new tab disposition still opens a tab.
+  EXPECT_CALL(*mock_service_, OpenUrlInNewWindow).Times(0);
+  EXPECT_CALL(
+      *mock_service_,
+      OpenUrl(test_url, ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
+              testing::_, testing::_));
+  handler_->OpenUrl(test_url,
+                    ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
                     base::NullCallback());
 }
 
@@ -1001,6 +1066,122 @@ TEST_F(OmniboxEverywhereHandlerTest,
 }
 
 TEST_F(OmniboxEverywhereHandlerTest,
+       ExecuteScreenshotOptionGatingAndDisclosureCancel) {
+  SetUpAimEligibilityService(/*is_fusebox_eligible=*/true);
+  testing::NiceMock<MockOmniboxEverywhereService>* factory_service = nullptr;
+  OmniboxEverywhereServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+      profile(),
+      base::BindLambdaForTesting([&](content::BrowserContext* context)
+                                     -> std::unique_ptr<KeyedService> {
+        auto service =
+            std::make_unique<testing::NiceMock<MockOmniboxEverywhereService>>(
+                Profile::FromBrowserContext(context));
+        factory_service = service.get();
+        return service;
+      }));
+  ASSERT_TRUE(factory_service);
+
+  OmniboxEverywhereUI ui(&web_ui_);
+  testing::NiceMock<MockOmniboxEverywherePage> mock_everywhere_page;
+  mojo::Remote<omnibox_everywhere::mojom::PageHandler> page_handler_remote;
+  ui.CreatePageHandler(mock_everywhere_page.BindAndGetRemote(),
+                       page_handler_remote.BindNewPipeAndPassReceiver());
+
+  testing::NiceMock<MockSearchboxPage> mock_searchbox_page;
+  mojo::Remote<searchbox::mojom::PageHandler> searchbox_handler_remote;
+  ui.CreatePageHandler(mock_searchbox_page.BindAndGetRemote(),
+                       searchbox_handler_remote.BindNewPipeAndPassReceiver());
+  ASSERT_NE(nullptr, ui.omnibox_handler());
+  auto* screenshare_controller =
+      ui.omnibox_handler()->screenshare_controller_for_testing();
+  ASSERT_NE(nullptr, screenshare_controller);
+
+  // Null controller or Fusebox disabled immediately notifies upload cancelled.
+  EXPECT_CALL(mock_everywhere_page, OnContextUploadCancelled()).Times(1);
+  ui.ExecuteScreenshotOption(OmniboxEverywhereUI::kScreenshotEntireScreen,
+                             /*controller=*/nullptr);
+  mock_everywhere_page.FlushForTesting();
+  testing::Mock::VerifyAndClearExpectations(&mock_everywhere_page);
+
+  profile()->GetPrefs()->SetBoolean(
+      omnibox_everywhere::prefs::kOmniboxEverywhereShowAiMode, false);
+  EXPECT_CALL(mock_everywhere_page, OnContextUploadCancelled()).Times(1);
+  ui.ExecuteScreenshotOption(OmniboxEverywhereUI::kScreenshotEntireScreen,
+                             screenshare_controller->GetWeakPtr());
+  mock_everywhere_page.FlushForTesting();
+  testing::Mock::VerifyAndClearExpectations(&mock_everywhere_page);
+
+  // With Fusebox enabled and disclosure unaccepted, cancelling the disclosure
+  // dialog notifies upload cancelled.
+  profile()->GetPrefs()->SetBoolean(
+      omnibox_everywhere::prefs::kOmniboxEverywhereShowAiMode, true);
+  base::OnceClosure captured_on_cancelled;
+  EXPECT_CALL(*factory_service, OnLensSearchClicked()).Times(0);
+  EXPECT_CALL(*factory_service,
+              ShowScreenshotDisclosureDialog(testing::_, testing::_))
+      .WillOnce([&](base::OnceClosure /*on_accepted*/,
+                    base::OnceClosure on_cancelled) {
+        captured_on_cancelled = std::move(on_cancelled);
+      });
+  ui.ExecuteScreenshotOption(OmniboxEverywhereUI::kScreenshotRegion,
+                             screenshare_controller->GetWeakPtr());
+  ASSERT_TRUE(captured_on_cancelled);
+  EXPECT_CALL(mock_everywhere_page, OnContextUploadCancelled()).Times(1);
+  std::move(captured_on_cancelled).Run();
+  mock_everywhere_page.FlushForTesting();
+  testing::Mock::VerifyAndClearExpectations(&mock_everywhere_page);
+
+  // Both OmniboxEverywhereHandler and ComposeboxEverywhereHandler resolve
+  // StartScreenshare and CaptureRegionScreenshot callbacks with std::nullopt.
+  bool omnibox_start_called = false;
+  handler_->StartScreenshare(
+      /*prefer_entire_screen=*/true,
+      base::BindLambdaForTesting(
+          [&](const std::optional<base::UnguessableToken>& token) {
+            omnibox_start_called = true;
+            EXPECT_FALSE(token.has_value());
+          }));
+  EXPECT_TRUE(omnibox_start_called);
+
+  bool omnibox_region_called = false;
+  handler_->CaptureRegionScreenshot(base::BindLambdaForTesting(
+      [&](const std::optional<base::UnguessableToken>& token) {
+        omnibox_region_called = true;
+        EXPECT_FALSE(token.has_value());
+      }));
+  EXPECT_TRUE(omnibox_region_called);
+
+  mojo::Remote<composebox::mojom::PageHandler> composebox_remote;
+  mojo::Remote<searchbox::mojom::PageHandler> composebox_searchbox_remote;
+  testing::NiceMock<MockSearchboxPage> composebox_mock_page;
+  ComposeboxEverywhereHandlerPublic composebox_handler(
+      composebox_remote.BindNewPipeAndPassReceiver(),
+      composebox_searchbox_remote.BindNewPipeAndPassReceiver(),
+      composebox_mock_page.BindAndGetRemote(), profile(), web_contents(),
+      base::BindLambdaForTesting(
+          [&]() { return contextual_session_handle_.get(); }),
+      base::DoNothing(), /*screenshare_delegate=*/nullptr);
+
+  bool composebox_start_called = false;
+  composebox_handler.StartScreenshare(
+      /*prefer_entire_screen=*/false,
+      base::BindLambdaForTesting(
+          [&](const std::optional<base::UnguessableToken>& token) {
+            composebox_start_called = true;
+            EXPECT_FALSE(token.has_value());
+          }));
+  EXPECT_TRUE(composebox_start_called);
+
+  bool composebox_region_called = false;
+  composebox_handler.CaptureRegionScreenshot(base::BindLambdaForTesting(
+      [&](const std::optional<base::UnguessableToken>& token) {
+        composebox_region_called = true;
+        EXPECT_FALSE(token.has_value());
+      }));
+  EXPECT_TRUE(composebox_region_called);
+}
+
+TEST_F(OmniboxEverywhereHandlerTest,
        ComposeboxEverywhereScreenshotOpensWithInPlaceWindow) {
   MockOmniboxEverywhereService* factory_service = nullptr;
   OmniboxEverywhereServiceFactory::GetInstance()->SetTestingFactoryAndUse(
@@ -1026,7 +1207,7 @@ TEST_F(OmniboxEverywhereHandlerTest,
       base::DoNothing(), /*screenshare_delegate=*/nullptr);
 
   // Regular uploaded images (not added via AddFileContextToPage) should open
-  // via OpenUrl, not OpenUrlWithInPlaceWindow.
+  // via OpenUrl, not OpenUrlInNewWindow.
   const base::UnguessableToken uploaded_image_token =
       contextual_session_handle_->CreateContextToken();
   query_controller_->AddFileInfoForTesting(uploaded_image_token,
@@ -1035,7 +1216,7 @@ TEST_F(OmniboxEverywhereHandlerTest,
   const GURL kUploadedImageUrl(
       "https://www.google.com/search?q=uploaded+image+query&udm=50");
   EXPECT_CALL(*factory_service,
-              OpenUrlWithInPlaceWindow(testing::_, testing::_, testing::_))
+              OpenUrlInNewWindow(testing::_, testing::_, testing::_))
       .Times(0);
   EXPECT_CALL(
       *factory_service,
@@ -1057,13 +1238,25 @@ TEST_F(OmniboxEverywhereHandlerTest,
 
   const GURL kScreenshotUrl(
       "https://www.google.com/search?q=screenshot+query&udm=50");
+
+  // An explicit new tab request still opens a tab.
+  EXPECT_CALL(*factory_service, OpenUrlInNewWindow).Times(0);
+  EXPECT_CALL(*factory_service,
+              OpenUrl(kScreenshotUrl,
+                      ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
+                      testing::_, testing::_));
+  composebox_handler.OpenUrl(
+      kScreenshotUrl, ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
+      base::NullCallback());
+  testing::Mock::VerifyAndClearExpectations(factory_service);
+
   GURL captured_url;
   ui::PageTransition captured_transition;
   EXPECT_CALL(*factory_service,
               OpenUrl(testing::_, testing::_, testing::_, testing::_))
       .Times(0);
   EXPECT_CALL(*factory_service,
-              OpenUrlWithInPlaceWindow(testing::_, testing::_, testing::_))
+              OpenUrlInNewWindow(testing::_, testing::_, testing::_))
       .WillOnce(
           [&](const GURL& url, ui::PageTransition transition,
               base::OnceCallback<void(content::NavigationHandle&)> callback) {
@@ -1077,6 +1270,215 @@ TEST_F(OmniboxEverywhereHandlerTest,
   EXPECT_EQ(kScreenshotUrl, captured_url);
   EXPECT_TRUE(ui::PageTransitionCoreTypeIs(captured_transition,
                                            ui::PAGE_TRANSITION_GENERATED));
+}
+
+TEST_F(OmniboxEverywhereHandlerTest, PushesSearchEngineInfoOnConstruction) {
+  const std::string expected_icon_path = GetDefaultSearchProviderIcon(
+      template_url_service(), /*is_dark_mode=*/false);
+  const std::string expected_dark_mode_icon_path = GetDefaultSearchProviderIcon(
+      template_url_service(), /*is_dark_mode=*/true);
+  EXPECT_CALL(page_, SetSearchEngineInfo(testing::_))
+      .WillOnce([&](searchbox::mojom::SearchEngineInfoPtr info) {
+        ASSERT_TRUE(info);
+        // Matches the text Omnibox Everywhere showed before the placeholder
+        // became DSE-specific.
+        EXPECT_EQ("Search Google or type a URL", info->placeholder_text);
+        EXPECT_EQ(expected_icon_path, info->icon_path);
+        EXPECT_EQ(expected_dark_mode_icon_path, info->dark_mode_icon_path);
+      });
+  page_.FlushForTesting();
+}
+
+TEST_F(OmniboxEverywhereHandlerTest,
+       PushesSearchEngineInfoWhenDefaultSearchEngineChanges) {
+  // Drain the push from construction.
+  page_.FlushForTesting();
+
+  searchbox::mojom::SearchEngineInfoPtr last_info;
+  EXPECT_CALL(page_, SetSearchEngineInfo(testing::_))
+      .Times(testing::AtLeast(1))
+      .WillRepeatedly([&](searchbox::mojom::SearchEngineInfoPtr info) {
+        last_info = std::move(info);
+      });
+  EXPECT_CALL(page_, SetAvailableKeywordModels(testing::_, testing::_))
+      .Times(testing::AnyNumber());
+  EXPECT_CALL(page_, SetAvailableKeywordModels(testing::_, "example.com"))
+      .Times(testing::AtLeast(1));
+
+  TemplateURLData data;
+  data.SetShortName(u"Example");
+  data.SetKeyword(u"example.com");
+  data.SetURL("https://example.com/search?q={searchTerms}");
+  data.favicon_url = GURL("https://example.com/favicon.ico");
+  template_url_service()->SetUserSelectedDefaultSearchProvider(
+      template_url_service()->Add(std::make_unique<TemplateURL>(data)));
+  page_.FlushForTesting();
+
+  ASSERT_TRUE(last_info);
+  EXPECT_EQ("Search Example or type a URL", last_info->placeholder_text);
+  EXPECT_THAT(last_info->icon_path,
+              testing::StartsWith(
+                  "chrome://favicon2/?iconUrl=https%3A%2F%2Fexample.com%2F"
+                  "favicon.ico"));
+  EXPECT_EQ(last_info->icon_path, last_info->dark_mode_icon_path);
+}
+
+TEST_F(OmniboxEverywhereHandlerTest,
+       PushesNullSearchEngineInfoWhenNoDefaultSearchEngine) {
+  // Drain the push from construction.
+  page_.FlushForTesting();
+
+  EXPECT_CALL(page_, SetSearchEngineInfo(testing::IsFalse()))
+      .Times(testing::AtLeast(1));
+
+  // Equivalent to the DefaultSearchProviderEnabled=false policy.
+  SetManagedDefaultSearchPreferences(TemplateURLData(), /*enabled=*/false,
+                                     profile());
+  ASSERT_FALSE(template_url_service()->GetDefaultSearchProvider());
+  page_.FlushForTesting();
+}
+
+TEST_F(OmniboxEverywhereHandlerTest,
+       ShowRegionSelectOverlayForDisplaysForwardsToService) {
+  MockOmniboxEverywhereService* factory_service = nullptr;
+  OmniboxEverywhereServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+      profile(),
+      base::BindLambdaForTesting([&](content::BrowserContext* context)
+                                     -> std::unique_ptr<KeyedService> {
+        auto service = std::make_unique<MockOmniboxEverywhereService>(
+            Profile::FromBrowserContext(context));
+        factory_service = service.get();
+        return service;
+      }));
+  ASSERT_TRUE(factory_service);
+
+  SkBitmap input_bitmap;
+  input_bitmap.allocN32Pixels(20, 20);
+  input_bitmap.eraseColor(SK_ColorRED);
+  SkBitmap result_bitmap;
+  result_bitmap.allocN32Pixels(10, 10);
+  result_bitmap.eraseColor(SK_ColorBLUE);
+
+  EXPECT_CALL(*factory_service,
+              ShowRegionSelectOverlayForDisplays(testing::_, testing::_))
+      .WillOnce(
+          [&](const OmniboxEverywhereService::RegionSelectDisplaysParams&
+                  params,
+              OmniboxEverywhereService::RegionSelectDisplaysCallback callback) {
+            ASSERT_EQ(params.screenshots.size(), 1u);
+            ASSERT_TRUE(params.screenshots.contains(7));
+            EXPECT_EQ(params.screenshots.at(7).getColor(0, 0), SK_ColorRED);
+            std::move(callback).Run(
+                {.outcome = OmniboxEverywhereService::
+                     RegionSelectDisplaysResult::Outcome::kSelected,
+                 .bitmap = result_bitmap});
+          });
+
+  OmniboxEverywhereUI ui(&web_ui_);
+  OmniboxEverywhereUI::RegionSelectDisplaysParams params;
+  params.screenshots.emplace(7, input_bitmap);
+  base::test::TestFuture<const OmniboxEverywhereUI::RegionSelectDisplaysResult&>
+      future;
+  ui.ShowRegionSelectOverlayForDisplays(params, future.GetCallback());
+
+  ASSERT_TRUE(future.IsReady());
+  EXPECT_EQ(
+      future.Get().outcome,
+      OmniboxEverywhereUI::RegionSelectDisplaysResult::Outcome::kSelected);
+  EXPECT_EQ(future.Get().bitmap.width(), 10);
+  EXPECT_EQ(future.Get().bitmap.getColor(0, 0), SK_ColorBLUE);
+}
+
+TEST_F(OmniboxEverywhereHandlerTest,
+       ShowRegionSelectOverlayForDisplaysWithoutServiceCancels) {
+  OmniboxEverywhereServiceFactory::GetInstance()->SetTestingFactory(
+      profile(),
+      base::BindLambdaForTesting(
+          [](content::BrowserContext*) -> std::unique_ptr<KeyedService> {
+            return nullptr;
+          }));
+
+  OmniboxEverywhereUI ui(&web_ui_);
+  base::test::TestFuture<const OmniboxEverywhereUI::RegionSelectDisplaysResult&>
+      future;
+  ui.ShowRegionSelectOverlayForDisplays({}, future.GetCallback());
+
+  ASSERT_TRUE(future.IsReady());
+  EXPECT_EQ(
+      future.Get().outcome,
+      OmniboxEverywhereUI::RegionSelectDisplaysResult::Outcome::kCancelled);
+  EXPECT_TRUE(future.Get().bitmap.empty());
+}
+
+TEST_F(OmniboxEverywhereHandlerTest, OpenFileUploadDialogGatingAndReuse) {
+  auto* dialog_factory = ui::FakeSelectFileDialog::RegisterFactory();
+  base::ScopedClosureRunner reset_dialog_factory(
+      base::BindOnce([]() { ui::SelectFileDialog::SetFactory(nullptr); }));
+  int dialog_opened_count = 0;
+  dialog_factory->SetOpenCallback(base::BindRepeating(
+      [](int* count) { ++(*count); }, &dialog_opened_count));
+  SetUpAimEligibilityService(/*is_fusebox_eligible=*/true);
+
+  OmniboxEverywhereUI ui(&web_ui_);
+  testing::NiceMock<MockOmniboxEverywherePage> mock_page;
+  mojo::Remote<omnibox_everywhere::mojom::PageHandler> page_handler_remote;
+  ui.CreatePageHandler(mock_page.BindAndGetRemote(),
+                       page_handler_remote.BindNewPipeAndPassReceiver());
+
+  // With Fusebox disabled, OpenFileUploadDialog returns early without
+  // creating `file_selector_` and notifies the page that upload was cancelled.
+  profile()->GetPrefs()->SetBoolean(
+      omnibox_everywhere::prefs::kOmniboxEverywhereShowAiMode, false);
+  EXPECT_CALL(mock_page, OnContextUploadCancelled()).Times(1);
+  page_handler_remote->OpenFileUploadDialog(/*is_image=*/false);
+  page_handler_remote.FlushForTesting();
+  mock_page.FlushForTesting();
+  testing::Mock::VerifyAndClearExpectations(&mock_page);
+  EXPECT_EQ(nullptr, ui.file_selector_for_testing());
+  EXPECT_EQ(0, dialog_opened_count);
+
+  // With Fusebox enabled, OpenFileUploadDialog creates `file_selector_` and
+  // reuses it across image/file calls, cancelling cleanly on teardown.
+  profile()->GetPrefs()->SetBoolean(
+      omnibox_everywhere::prefs::kOmniboxEverywhereShowAiMode, true);
+  page_handler_remote->OpenFileUploadDialog(/*is_image=*/true);
+  page_handler_remote.FlushForTesting();
+  EXPECT_NE(nullptr, ui.file_selector_for_testing());
+  EXPECT_EQ(1, dialog_opened_count);
+  auto* first_selector = ui.file_selector_for_testing();
+
+  page_handler_remote->OpenFileUploadDialog(/*is_image=*/false);
+  page_handler_remote.FlushForTesting();
+  EXPECT_EQ(first_selector, ui.file_selector_for_testing());
+  EXPECT_EQ(2, dialog_opened_count);
+
+  EXPECT_CALL(mock_page, OnContextUploadCancelled()).Times(1);
+  ui.file_selector_for_testing()->Cancel();
+  mock_page.FlushForTesting();
+}
+
+TEST_F(OmniboxEverywhereHandlerTest, OnLensSearchClickedNotifiesService) {
+  MockOmniboxEverywhereService* factory_service = nullptr;
+  OmniboxEverywhereServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+      profile(),
+      base::BindLambdaForTesting([&](content::BrowserContext* context)
+                                     -> std::unique_ptr<KeyedService> {
+        auto service = std::make_unique<MockOmniboxEverywhereService>(
+            Profile::FromBrowserContext(context));
+        factory_service = service.get();
+        return service;
+      }));
+  ASSERT_TRUE(factory_service);
+
+  OmniboxEverywhereUI ui(&web_ui_);
+  testing::NiceMock<MockOmniboxEverywherePage> mock_page;
+  mojo::Remote<omnibox_everywhere::mojom::PageHandler> page_handler_remote;
+  ui.CreatePageHandler(mock_page.BindAndGetRemote(),
+                       page_handler_remote.BindNewPipeAndPassReceiver());
+
+  EXPECT_CALL(*factory_service, OnLensSearchClicked()).Times(1);
+  page_handler_remote->OnLensSearchClicked();
+  page_handler_remote.FlushForTesting();
 }
 
 }  // namespace

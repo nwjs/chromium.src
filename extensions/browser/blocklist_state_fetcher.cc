@@ -10,6 +10,7 @@
 #include "base/functional/bind.h"
 #include "base/strings/escape.h"
 #include "base/task/single_thread_task_runner.h"
+#include "components/safe_browsing/core/browser/db/sb_protocol_config.h"
 #include "components/safe_browsing/core/browser/db/sb_protocol_manager_util.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/proto/crx_info.pb.h"
@@ -87,6 +88,7 @@ void BlocklistStateFetcher::SendRequest(const std::string& id) {
             "extensions are scanned."
           data: "The identifier of the installed extension."
           destination: GOOGLE_OWNED_SERVICE
+          legacy_api_url: "https://safebrowsing.google.com/safebrowsing/clientreport/crx-list-info"
           internal {
             contacts {
               owners: "//extensions/OWNERS"

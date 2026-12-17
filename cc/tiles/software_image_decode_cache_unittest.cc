@@ -5,25 +5,41 @@
 #include "cc/tiles/software_image_decode_cache.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <map>
 #include <memory>
+#include <optional>
 #include <utility>
 
+#include "base/byte_size.h"
 #include "base/compiler_specific.h"
+#include "base/containers/heap_array.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/discardable_memory.h"
 #include "base/memory/discardable_memory_allocator.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/run_loop.h"
+#include "base/synchronization/lock.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/test/bind.h"
 #include "base/test/test_discardable_memory_allocator.h"
+#include "base/thread_annotations.h"
+#include "base/threading/thread.h"
 #include "base/threading/thread_restrictions.h"
 #include "cc/base/features.h"
 #include "cc/paint/draw_image.h"
 #include "cc/paint/paint_image_builder.h"
+#include "cc/paint/paint_op.h"
+#include "cc/paint/paint_op_buffer.h"
+#include "cc/raster/playback_image_provider.h"
 #include "cc/test/fake_paint_image_generator.h"
 #include "cc/test/skia_common.h"
 #include "cc/test/test_tile_task_runner.h"
@@ -31,11 +47,14 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/skia/include/core/SkAlphaType.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkCanvas.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkColorType.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
 #include "third_party/skia/include/core/SkM44.h"
+#include "third_party/skia/include/core/SkPixmap.h"
 #include "third_party/skia/include/core/SkRect.h"
 #include "third_party/skia/include/core/SkRefCnt.h"
 #include "third_party/skia/include/core/SkSize.h"
@@ -128,7 +147,7 @@ class SoftwareImageDecodeCacheTest : public testing::Test {
 TEST_F(SoftwareImageDecodeCacheTest, ImageKeyNoneQuality) {
   PaintImage paint_image = CreatePaintImage(100, 100);
   bool is_decomposable = true;
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()),
       PaintFlags::FilterQuality::kNone,
@@ -151,7 +170,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
        ImageKeyLowQualityIncreasedToMediumIfDownscale) {
   PaintImage paint_image = CreatePaintImage(100, 100);
   bool is_decomposable = true;
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()),
       PaintFlags::FilterQuality::kLow,
@@ -171,7 +190,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
        ImageKeyMediumQualityDropsToLowIfMipLevel0) {
   PaintImage paint_image = CreatePaintImage(100, 100);
   bool is_decomposable = true;
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()),
       PaintFlags::FilterQuality::kMedium,
@@ -191,7 +210,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
 TEST_F(SoftwareImageDecodeCacheTest, LowUnscalableFormatStaysLow) {
   PaintImage paint_image = CreatePaintImage(100, 100);
   bool is_decomposable = true;
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()),
       PaintFlags::FilterQuality::kLow,
@@ -211,7 +230,7 @@ TEST_F(SoftwareImageDecodeCacheTest, LowUnscalableFormatStaysLow) {
 TEST_F(SoftwareImageDecodeCacheTest, HighUnscalableFormatBecomesLow) {
   PaintImage paint_image = CreatePaintImage(100, 100);
   bool is_decomposable = true;
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()),
       PaintFlags::FilterQuality::kHigh,
@@ -231,7 +250,7 @@ TEST_F(SoftwareImageDecodeCacheTest, HighUnscalableFormatBecomesLow) {
 TEST_F(SoftwareImageDecodeCacheTest, ImageKeyLowQualityKeptLowIfUpscale) {
   PaintImage paint_image = CreatePaintImage(100, 100);
   bool is_decomposable = true;
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()),
       PaintFlags::FilterQuality::kLow,
@@ -253,7 +272,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ImageKeyMediumQuality) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.4f), is_decomposable),
@@ -274,7 +293,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.5f, 1.5f), is_decomposable),
@@ -295,7 +314,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ImageKeyMediumQualityDropToLowIfIdentity) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.f, 1.f), is_decomposable),
@@ -317,7 +336,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.001f, 1.001f), is_decomposable),
@@ -339,7 +358,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.999f, 0.999f), is_decomposable),
@@ -361,7 +380,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
   bool is_decomposable = false;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 1.5f), is_decomposable),
@@ -383,7 +402,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ImageKeyMediumQualityAt1_5Scale) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.5f, 1.5f), is_decomposable),
@@ -404,7 +423,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ImageKeyMediumQualityAt1_0cale) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.f, 1.f), is_decomposable),
@@ -425,7 +444,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ImageKeyLowQualityAt0_75Scale) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.75f, 0.75f), is_decomposable),
@@ -446,7 +465,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ImageKeyMediumQualityAt0_5Scale) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
@@ -466,7 +485,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ImageKeyMediumQualityAt0_49Scale) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.49f, 0.49f), is_decomposable),
@@ -486,7 +505,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ImageKeyMediumQualityAt0_1Scale) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.1f, 0.1f), is_decomposable),
@@ -506,7 +525,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ImageKeyMediumQualityAt0_01Scale) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.01f, 0.01f), is_decomposable),
@@ -527,7 +546,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.2f), is_decomposable),
@@ -547,7 +566,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ImageKeyUpscaleIsLowQuality) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(2.5f, 1.5f), is_decomposable),
@@ -572,7 +591,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
 
   // At least one dimension should scale down, so that medium quality doesn't
   // become low.
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.45f, 0.45f), is_decomposable),
@@ -593,7 +612,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
   bool is_decomposable = false;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 1.5f), is_decomposable),
@@ -614,7 +633,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ImageKeyHighQualityDropToLowIfIdentity) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.f, 1.f), is_decomposable),
@@ -636,7 +655,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.001f, 1.001f), is_decomposable),
@@ -658,7 +677,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.999f, 0.999f), is_decomposable),
@@ -693,7 +712,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ImageKeyDownscaleMipLevelWithRounding) {
   //   https://crbug.com/891316.
   PaintImage paint_image = CreatePaintImage(97, 61);
   bool is_decomposable = true;
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()),
       PaintFlags::FilterQuality::kMedium,
@@ -715,7 +734,7 @@ TEST_F(SoftwareImageDecodeCacheTest, OriginalDecodesAreEqual) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kNone;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5), is_decomposable),
@@ -730,7 +749,7 @@ TEST_F(SoftwareImageDecodeCacheTest, OriginalDecodesAreEqual) {
   EXPECT_EQ(key.type(), SoftwareImageDecodeCache::CacheKey::kOriginal);
   EXPECT_EQ(100u * 100u * 4u, key.locked_bytes());
 
-  DrawImage another_draw_image(
+  DrawImageWithTarget another_draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.5f, 1.5), is_decomposable),
@@ -753,7 +772,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ImageRectDoesNotContainSrcRect) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeXYWH(25, 35, paint_image.width(), paint_image.height()),
       quality, CreateMatrix(SkSize::Make(1.f, 1.f), is_decomposable),
@@ -774,7 +793,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ImageRectDoesNotContainSrcRectWithScale) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeXYWH(20, 30, paint_image.width(), paint_image.height()),
       quality, CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
@@ -795,7 +814,7 @@ TEST_F(SoftwareImageDecodeCacheTest, GetTaskForImageSameImage) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
@@ -805,7 +824,7 @@ TEST_F(SoftwareImageDecodeCacheTest, GetTaskForImageSameImage) {
   EXPECT_TRUE(result.need_unref);
   EXPECT_TRUE(result.task);
 
-  DrawImage another_draw_image(
+  DrawImageWithTarget another_draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
@@ -827,7 +846,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
     return;
   }
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()),
       PaintFlags::FilterQuality::kHigh,
@@ -863,7 +882,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
     return;
   }
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()),
       PaintFlags::FilterQuality::kHigh,
@@ -902,7 +921,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
     return;
   }
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()),
       PaintFlags::FilterQuality::kHigh,
@@ -948,7 +967,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ExternalDependentRasterTaskCanceled) {
   }
 
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()),
       PaintFlags::FilterQuality::kHigh,
@@ -1013,7 +1032,7 @@ TEST_F(SoftwareImageDecodeCacheTest, GetTaskForImageProcessUnrefCancel) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
@@ -1042,7 +1061,7 @@ TEST_F(SoftwareImageDecodeCacheTest, GetTaskForImageSameImageDifferentQuality) {
   PaintImage paint_image = CreatePaintImage(100, 100);
   bool is_decomposable = true;
 
-  DrawImage high_quality_draw_image(
+  DrawImageWithTarget high_quality_draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()),
       PaintFlags::FilterQuality::kHigh,
@@ -1054,7 +1073,7 @@ TEST_F(SoftwareImageDecodeCacheTest, GetTaskForImageSameImageDifferentQuality) {
   EXPECT_TRUE(high_quality_result.need_unref);
   EXPECT_TRUE(high_quality_result.task);
 
-  DrawImage none_quality_draw_image(
+  DrawImageWithTarget none_quality_draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()),
       PaintFlags::FilterQuality::kNone,
@@ -1079,7 +1098,7 @@ TEST_F(SoftwareImageDecodeCacheTest, GetTaskForImageSameImageDifferentSize) {
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
-  DrawImage half_size_draw_image(
+  DrawImageWithTarget half_size_draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
@@ -1089,7 +1108,7 @@ TEST_F(SoftwareImageDecodeCacheTest, GetTaskForImageSameImageDifferentSize) {
   EXPECT_TRUE(half_size_result.need_unref);
   EXPECT_TRUE(half_size_result.task);
 
-  DrawImage quarter_size_draw_image(
+  DrawImageWithTarget quarter_size_draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.25f, 0.25f), is_decomposable),
@@ -1113,7 +1132,7 @@ TEST_F(SoftwareImageDecodeCacheTest, GetTaskForImageDifferentImage) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
   PaintImage first_paint_image = CreatePaintImage(100, 100);
-  DrawImage first_draw_image(
+  DrawImageWithTarget first_draw_image(
       first_paint_image, false,
       SkIRect::MakeWH(first_paint_image.width(), first_paint_image.height()),
       quality, CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
@@ -1124,7 +1143,7 @@ TEST_F(SoftwareImageDecodeCacheTest, GetTaskForImageDifferentImage) {
   EXPECT_TRUE(first_result.task);
 
   PaintImage second_paint_image = CreatePaintImage(100, 100);
-  DrawImage second_draw_image(
+  DrawImageWithTarget second_draw_image(
       second_paint_image, false,
       SkIRect::MakeWH(second_paint_image.width(), second_paint_image.height()),
       quality, CreateMatrix(SkSize::Make(0.25f, 0.25f), is_decomposable),
@@ -1164,7 +1183,7 @@ TEST_F(SoftwareImageDecodeCacheTest, MAYBE_GetTaskForImageDifferentColorSpace) {
   TargetColorParams target_color_params_c(gfx::ColorSpace::CreateSRGB());
 
   PaintImage paint_image = CreatePaintImage(100, 100, target_color_params_a);
-  DrawImage first_draw_image(
+  DrawImageWithTarget first_draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.0f, 1.0f), is_decomposable),
@@ -1174,7 +1193,7 @@ TEST_F(SoftwareImageDecodeCacheTest, MAYBE_GetTaskForImageDifferentColorSpace) {
   EXPECT_TRUE(first_result.need_unref);
   EXPECT_TRUE(first_result.task);
 
-  DrawImage second_draw_image(
+  DrawImageWithTarget second_draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.0f, 1.0f), is_decomposable),
@@ -1185,7 +1204,7 @@ TEST_F(SoftwareImageDecodeCacheTest, MAYBE_GetTaskForImageDifferentColorSpace) {
   EXPECT_TRUE(second_result.task);
   EXPECT_TRUE(first_result.task.get() != second_result.task.get());
 
-  DrawImage third_draw_image(
+  DrawImageWithTarget third_draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.0f, 1.0f), is_decomposable),
@@ -1209,7 +1228,7 @@ TEST_F(SoftwareImageDecodeCacheTest, GetTaskForImageAlreadyDecoded) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
@@ -1238,7 +1257,7 @@ TEST_F(SoftwareImageDecodeCacheTest, GetTaskForImageAlreadyPrerolled) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kLow;
 
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.f, 1.f), is_decomposable),
@@ -1273,7 +1292,7 @@ TEST_F(SoftwareImageDecodeCacheTest, GetTaskForImageCanceledGetsNewTask) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
@@ -1314,7 +1333,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
@@ -1354,7 +1373,7 @@ TEST_F(SoftwareImageDecodeCacheTest, GetDecodedImageForDraw) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
@@ -1388,7 +1407,7 @@ TEST_F(SoftwareImageDecodeCacheTest, GetDecodedImageForDrawScaleWithGainmap) {
     int kGainSize = 50;
     PaintImage paint_image = CreatePaintImageWithGainmap(
         gfx::Size(kBaseSize, kBaseSize), gfx::Size(kGainSize, kGainSize));
-    DrawImage draw_image(
+    DrawImageWithTarget draw_image(
         paint_image,
         /*use_dark_mode=*/false, SkIRect::MakeWH(kBaseSize, kBaseSize),
         PaintFlags::FilterQuality::kHigh,
@@ -1428,14 +1447,18 @@ TEST_F(SoftwareImageDecodeCacheTest, GetDecodedImageForDrawScaleWithGainmap) {
 class DirtyDiscardableMemoryAllocator
     : public base::TestDiscardableMemoryAllocator {
  public:
+  using base::TestDiscardableMemoryAllocator::AllocateLockedDiscardableMemory;
+
   std::unique_ptr<base::DiscardableMemory> AllocateLockedDiscardableMemory(
-      size_t size) override {
+      base::ByteSize size) override {
     auto memory =
         base::TestDiscardableMemoryAllocator::AllocateLockedDiscardableMemory(
             size);
     // SAFETY: `memory` was just allocated with `size` bytes.
-    UNSAFE_BUFFERS(
-        std::ranges::fill(base::span(memory->data_as<uint8_t>(), size), 0xABu));
+    UNSAFE_BUFFERS(std::ranges::fill(
+        base::span(memory->data_as<uint8_t>(),
+                   base::checked_cast<size_t>(size.InBytes())),
+        0xABu));
     return memory;
   }
 };
@@ -1456,7 +1479,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
 
   // Decode and lock the original-size entry so it serves as a candidate for the
   // scaled decode below.
-  DrawImage orig_draw_image(
+  DrawImageWithTarget orig_draw_image(
       paint_image,
       /*use_dark_mode=*/false, SkIRect::MakeWH(kBaseSize, kBaseSize),
       PaintFlags::FilterQuality::kHigh,
@@ -1470,7 +1493,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
   // Request a 0.25x scaled draw image, which scales both the base image and
   // the gainmap via GenerateCacheEntryFromCandidate() into dirty discardable
   // memory pre-filled with 0xAB.
-  DrawImage scaled_draw_image(
+  DrawImageWithTarget scaled_draw_image(
       paint_image,
       /*use_dark_mode=*/false, SkIRect::MakeWH(kBaseSize, kBaseSize),
       PaintFlags::FilterQuality::kHigh,
@@ -1502,7 +1525,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeXYWH(20, 30, paint_image.width(), paint_image.height()),
       quality, CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
@@ -1534,7 +1557,7 @@ TEST_F(SoftwareImageDecodeCacheTest, GetDecodedImageForDrawAtRasterDecode) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
@@ -1560,7 +1583,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
@@ -1591,7 +1614,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ZeroSizedImagesAreSkipped) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.f, 0.f), is_decomposable),
@@ -1614,7 +1637,7 @@ TEST_F(SoftwareImageDecodeCacheTest, NonOverlappingSrcRectImagesAreSkipped) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeXYWH(150, 150, paint_image.width(), paint_image.height()),
       quality, CreateMatrix(SkSize::Make(1.f, 1.f), is_decomposable),
@@ -1637,7 +1660,7 @@ TEST_F(SoftwareImageDecodeCacheTest, LowQualityFilterIsHandled) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kLow;
 
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.f, 1.f), is_decomposable),
@@ -1666,7 +1689,7 @@ TEST_F(SoftwareImageDecodeCacheTest, LowQualityScaledSubrectIsHandled) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kLow;
 
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false, SkIRect::MakeXYWH(10, 10, 80, 80), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
       PaintImage::kDefaultFrameIndex, DefaultTargetColorParams());
@@ -1700,7 +1723,7 @@ TEST_F(SoftwareImageDecodeCacheTest, NoneQualityScaledSubrectIsHandled) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kNone;
 
   PaintImage paint_image = CreatePaintImage(100, 100);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false, SkIRect::MakeXYWH(10, 10, 80, 80), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
       PaintImage::kDefaultFrameIndex, DefaultTargetColorParams());
@@ -1731,7 +1754,7 @@ TEST_F(SoftwareImageDecodeCacheTest, MediumQualityAt01_5ScaleIsHandled) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
   PaintImage paint_image = CreatePaintImage(500, 200);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.5f, 1.5f), is_decomposable),
@@ -1763,7 +1786,7 @@ TEST_F(SoftwareImageDecodeCacheTest, MediumQualityAt1_0ScaleIsHandled) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
   PaintImage paint_image = CreatePaintImage(500, 200);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.f, 1.f), is_decomposable),
@@ -1795,7 +1818,7 @@ TEST_F(SoftwareImageDecodeCacheTest, MediumQualityAt0_75ScaleIsHandled) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
   PaintImage paint_image = CreatePaintImage(500, 200);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.75f, 0.75f), is_decomposable),
@@ -1827,7 +1850,7 @@ TEST_F(SoftwareImageDecodeCacheTest, MediumQualityAt0_5ScaleIsHandled) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
   PaintImage paint_image = CreatePaintImage(500, 200);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
@@ -1859,7 +1882,7 @@ TEST_F(SoftwareImageDecodeCacheTest, MediumQualityAt0_49ScaleIsHandled) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
   PaintImage paint_image = CreatePaintImage(500, 200);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.49f, 0.49f), is_decomposable),
@@ -1891,7 +1914,7 @@ TEST_F(SoftwareImageDecodeCacheTest, MediumQualityAt0_1ScaleIsHandled) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
   PaintImage paint_image = CreatePaintImage(500, 200);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.1f, 0.1f), is_decomposable),
@@ -1923,7 +1946,7 @@ TEST_F(SoftwareImageDecodeCacheTest, MediumQualityAt0_01ScaleIsHandled) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
   PaintImage paint_image = CreatePaintImage(500, 200);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.01f, 0.01f), is_decomposable),
@@ -1955,7 +1978,7 @@ TEST_F(SoftwareImageDecodeCacheTest, MediumQualityAt0_001ScaleIsHandled) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
   PaintImage paint_image = CreatePaintImage(500, 200);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.001f, 0.001f), is_decomposable),
@@ -1979,12 +2002,12 @@ TEST_F(SoftwareImageDecodeCacheTest,
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kMedium;
 
   PaintImage paint_image = CreatePaintImage(500, 200);
-  DrawImage draw_image_50(
+  DrawImageWithTarget draw_image_50(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5f, 0.5f), is_decomposable),
       PaintImage::kDefaultFrameIndex, DefaultTargetColorParams());
-  DrawImage draw_image_49(
+  DrawImageWithTarget draw_image_49(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.49f, 0.49f), is_decomposable),
@@ -2033,7 +2056,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ClearCache) {
 
   for (int i = 0; i < 10; ++i) {
     PaintImage paint_image = CreatePaintImage(100, 100);
-    DrawImage draw_image(
+    DrawImageWithTarget draw_image(
         paint_image, false,
         SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
         CreateMatrix(SkSize::Make(1.0f, 1.0f), is_decomposable),
@@ -2071,10 +2094,10 @@ TEST_F(SoftwareImageDecodeCacheTest, CacheDecodesExpectedFrames) {
 
   bool is_decomposable = true;
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
-  DrawImage draw_image(image, false,
-                       SkIRect::MakeWH(image.width(), image.height()), quality,
-                       CreateMatrix(SkSize::Make(1.0f, 1.0f), is_decomposable),
-                       1u, DefaultTargetColorParams());
+  DrawImageWithTarget draw_image(
+      image, false, SkIRect::MakeWH(image.width(), image.height()), quality,
+      CreateMatrix(SkSize::Make(1.0f, 1.0f), is_decomposable), 1u,
+      DefaultTargetColorParams());
   auto decoded_image = cache_.GetDecodedImageForDraw(draw_image);
   ASSERT_TRUE(decoded_image.image());
   ASSERT_EQ(generator->frames_decoded().size(), 1u);
@@ -2083,8 +2106,8 @@ TEST_F(SoftwareImageDecodeCacheTest, CacheDecodesExpectedFrames) {
   cache_.DrawWithImageFinished(draw_image, decoded_image);
 
   // Scaled.
-  DrawImage scaled_draw_image(draw_image, 0.5f, 2u,
-                              draw_image.target_color_params());
+  DrawImageWithTarget scaled_draw_image(draw_image.draw_image(), 0.5f, 2u,
+                                        draw_image.target_color_params());
   decoded_image = cache_.GetDecodedImageForDraw(scaled_draw_image);
   ASSERT_TRUE(decoded_image.image());
   ASSERT_EQ(generator->frames_decoded().size(), 1u);
@@ -2093,7 +2116,7 @@ TEST_F(SoftwareImageDecodeCacheTest, CacheDecodesExpectedFrames) {
   cache_.DrawWithImageFinished(scaled_draw_image, decoded_image);
 
   // Subset.
-  DrawImage subset_draw_image(
+  DrawImageWithTarget subset_draw_image(
       image, false, SkIRect::MakeWH(5, 5), quality,
       CreateMatrix(SkSize::Make(1.0f, 1.0f), is_decomposable), 3u,
       DefaultTargetColorParams());
@@ -2112,7 +2135,7 @@ TEST_F(SoftwareImageDecodeCacheTest, SizeSubrectingIsHandled) {
 
   auto paint_image = CreateDiscardablePaintImage(
       gfx::Size(min_dimension, min_dimension), DefaultSkColorSpace(), false);
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false, SkIRect::MakeXYWH(0, 0, 10, 10), quality,
       CreateMatrix(SkSize::Make(1.f, 1.f), is_decomposable),
       PaintImage::kDefaultFrameIndex, DefaultTargetColorParams());
@@ -2145,17 +2168,17 @@ TEST_F(SoftwareImageDecodeCacheTest, EmptyTargetSizeDecode) {
   // Populate the cache with an original sized decode.
   auto paint_image =
       CreateDiscardablePaintImage(gfx::Size(100, 100), DefaultSkColorSpace());
-  DrawImage draw_image(paint_image, false, SkIRect::MakeWH(100, 100), quality,
-                       CreateMatrix(SkSize::Make(1.f, 1.f), is_decomposable),
-                       PaintImage::kDefaultFrameIndex,
-                       DefaultTargetColorParams());
+  DrawImageWithTarget draw_image(
+      paint_image, false, SkIRect::MakeWH(100, 100), quality,
+      CreateMatrix(SkSize::Make(1.f, 1.f), is_decomposable),
+      PaintImage::kDefaultFrameIndex, DefaultTargetColorParams());
   DecodedDrawImage decoded_draw_image =
       cache_.GetDecodedImageForDraw(draw_image);
   EXPECT_TRUE(decoded_draw_image.image());
   cache_.DrawWithImageFinished(draw_image, decoded_draw_image);
 
   // Ask for another decode, this time with an empty subrect.
-  DrawImage empty_draw_image(
+  DrawImageWithTarget empty_draw_image(
       paint_image, false, SkIRect::MakeEmpty(), quality,
       CreateMatrix(SkSize::Make(1.f, 1.f), is_decomposable),
       PaintImage::kDefaultFrameIndex, DefaultTargetColorParams());
@@ -2172,7 +2195,7 @@ TEST_F(SoftwareImageDecodeCacheTest, BitmapImageColorConverted) {
       gfx::ColorSpace::CreateDisplayP3D65());
 
   PaintImage paint_image = CreateBitmapImage(gfx::Size(100, 100));
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.f, 1.f), is_decomposable),
@@ -2197,7 +2220,7 @@ TEST_F(SoftwareImageDecodeCacheTest, BitmapImageNotColorConverted) {
   PaintFlags::FilterQuality quality = PaintFlags::FilterQuality::kHigh;
 
   PaintImage paint_image = CreateBitmapImage(gfx::Size(100, 100));
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(1.f, 1.f), is_decomposable),
@@ -2222,7 +2245,7 @@ TEST_F(SoftwareImageDecodeCacheTest, DISABLED_ContentIdCaching) {
     // Cache two entries of different scales.
     for (int j = 0; j < 2; ++j) {
       float scale = j == 0 ? 1.f : 0.5f;
-      DrawImage draw_image(
+      DrawImageWithTarget draw_image(
           paint_image, false,
           SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
           CreateMatrix(SkSize::Make(scale, scale), is_decomposable),
@@ -2261,7 +2284,7 @@ TEST_F(SoftwareImageDecodeCacheTest, DecodeToScale) {
 
   // Scale to mip level 1, there should be a single entry in the cache from
   // the direct decode.
-  DrawImage draw_image1(
+  DrawImageWithTarget draw_image1(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5, 0.5), is_decomposable),
@@ -2279,7 +2302,7 @@ TEST_F(SoftwareImageDecodeCacheTest, DecodeToScale) {
 
   // Scale to mip level 2, we should be using the existing entry instead of
   // re-decoding.
-  DrawImage draw_image2(
+  DrawImageWithTarget draw_image2(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.25, 0.25), is_decomposable),
@@ -2320,10 +2343,10 @@ TEST_F(SoftwareImageDecodeCacheTest, DecodeToScaleSubrect) {
 
   // Scale to mip level 1, there should be 2 entries in the cache, since the
   // subrect vetoes decode to scale.
-  DrawImage draw_image(paint_image, false, SkIRect::MakeWH(50, 50), quality,
-                       CreateMatrix(SkSize::Make(0.5, 0.5), is_decomposable),
-                       PaintImage::kDefaultFrameIndex,
-                       DefaultTargetColorParams());
+  DrawImageWithTarget draw_image(
+      paint_image, false, SkIRect::MakeWH(50, 50), quality,
+      CreateMatrix(SkSize::Make(0.5, 0.5), is_decomposable),
+      PaintImage::kDefaultFrameIndex, DefaultTargetColorParams());
   DecodedDrawImage decoded_image = cache_.GetDecodedImageForDraw(draw_image);
   ASSERT_TRUE(decoded_image.image());
   EXPECT_EQ(decoded_image.image()->width(), 25);
@@ -2355,7 +2378,7 @@ TEST_F(SoftwareImageDecodeCacheTest, DecodeToScaleNoneQuality) {
                                .set_paint_image_generator(generator)
                                .TakePaintImage();
 
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
       CreateMatrix(SkSize::Make(0.5, 0.5), is_decomposable),
@@ -2382,20 +2405,143 @@ TEST_F(SoftwareImageDecodeCacheTest, HdrDecodeToHdr) {
   bitmap.allocPixels(info);
   PaintImage image = PaintImageBuilder::WithDefault()
                          .set_id(PaintImage::kInvalidId)
-                         .set_is_high_bit_depth(true)
                          .set_image(SkImages::RasterFromBitmap(bitmap),
                                     PaintImage::GetNextContentId())
                          .TakePaintImage();
 
-  DrawImage draw_image(image, false,
-                       SkIRect::MakeWH(image.width(), image.height()),
-                       PaintFlags::FilterQuality::kMedium,
-                       CreateMatrix(SkSize::Make(0.5, 0.5), true),
-                       PaintImage::kDefaultFrameIndex, target_color_params);
+  DrawImageWithTarget draw_image(
+      image, false, SkIRect::MakeWH(image.width(), image.height()),
+      PaintFlags::FilterQuality::kMedium,
+      CreateMatrix(SkSize::Make(0.5, 0.5), true),
+      PaintImage::kDefaultFrameIndex, target_color_params);
 
   DecodedDrawImage decoded_image = cache_.GetDecodedImageForDraw(draw_image);
   EXPECT_EQ(decoded_image.image()->colorType(), kRGBA_F16_SkColorType);
   cache_.DrawWithImageFinished(draw_image, decoded_image);
+}
+
+TEST_F(SoftwareImageDecodeCacheTest, PreserveImagePrecision) {
+  // Create a high bit depth image and a low bit depth image, both with sRGB
+  // content.
+  auto size = SkISize::Make(100, 100);
+  auto create_image = [&](SkColorType color_type) {
+    auto info =
+        SkImageInfo::Make(size.width(), size.height(), color_type,
+                          kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+    SkBitmap bitmap;
+    bitmap.allocPixels(info);
+    return PaintImageBuilder::WithDefault()
+        .set_id(PaintImage::kInvalidId)
+        .set_image(SkImages::RasterFromBitmap(bitmap),
+                   PaintImage::GetNextContentId())
+        .TakePaintImage();
+  };
+  PaintImage f16_image = create_image(kRGBA_F16_SkColorType);
+  PaintImage n32_image = create_image(kN32_SkColorType);
+
+  TargetColorParams reduce_params(gfx::ColorSpace::CreateDisplayP3D65());
+  TargetColorParams preserve_params = reduce_params;
+  preserve_params.preserve_image_precision = true;
+
+  auto create_draw_image = [&](const PaintImage& image,
+                               const TargetColorParams& params) {
+    return DrawImageWithTarget(image, false,
+                               SkIRect::MakeWH(image.width(), image.height()),
+                               PaintFlags::FilterQuality::kMedium,
+                               CreateMatrix(SkSize::Make(0.5, 0.5), true),
+                               PaintImage::kDefaultFrameIndex, params);
+  };
+  auto get_decoded_color_type = [&](SoftwareImageDecodeCache& cache,
+                                    const DrawImageWithTarget& draw_image) {
+    DecodedDrawImage decoded_image = cache.GetDecodedImageForDraw(draw_image);
+    SkColorType color_type = decoded_image.image()->colorType();
+    cache.DrawWithImageFinished(draw_image, decoded_image);
+    return color_type;
+  };
+
+  DrawImageWithTarget f16_reduce = create_draw_image(f16_image, reduce_params);
+  DrawImageWithTarget f16_preserve =
+      create_draw_image(f16_image, preserve_params);
+  DrawImageWithTarget n32_reduce = create_draw_image(n32_image, reduce_params);
+  DrawImageWithTarget n32_preserve =
+      create_draw_image(n32_image, preserve_params);
+
+  // The precision is part of the cache key, so that the same cache may store
+  // the same image with different SkColorTypes.
+  EXPECT_NE(SoftwareImageDecodeCache::CacheKey::FromDrawImage(f16_reduce,
+                                                              kN32_SkColorType),
+            SoftwareImageDecodeCache::CacheKey::FromDrawImage(
+                f16_preserve, kN32_SkColorType));
+
+  // The cache used by the test fixture specifies N32. High bit depth images
+  // are reduced to N32 unless the target requests that precision be preserved.
+  EXPECT_EQ(get_decoded_color_type(cache_, f16_reduce), kN32_SkColorType);
+  EXPECT_EQ(get_decoded_color_type(cache_, f16_preserve),
+            kRGBA_F16_SkColorType);
+  EXPECT_EQ(get_decoded_color_type(cache_, n32_reduce), kN32_SkColorType);
+  EXPECT_EQ(get_decoded_color_type(cache_, n32_preserve), kN32_SkColorType);
+
+  // A cache that specifies 4444 will reduce all images to 4444 unless the
+  // target requests that precision be preserved.
+  SoftwareImageDecodeCache cache_4444(kARGB_4444_SkColorType,
+                                      kLockedMemoryLimitBytes);
+  EXPECT_EQ(get_decoded_color_type(cache_4444, f16_reduce),
+            kARGB_4444_SkColorType);
+  EXPECT_EQ(get_decoded_color_type(cache_4444, f16_preserve),
+            kRGBA_F16_SkColorType);
+  EXPECT_EQ(get_decoded_color_type(cache_4444, n32_reduce),
+            kARGB_4444_SkColorType);
+  EXPECT_EQ(get_decoded_color_type(cache_4444, n32_preserve), kN32_SkColorType);
+}
+
+TEST_F(SoftwareImageDecodeCacheTest,
+       PreserveImagePrecisionDoesNotUseReducedCandidate) {
+  // Create a high bit depth sRGB image, with a pixel value that cannot be
+  // represented at low bit depth.
+  auto info = SkImageInfo::Make(100, 100, kRGBA_F16_SkColorType,
+                                kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+  SkBitmap bitmap;
+  bitmap.allocPixels(info);
+  bitmap.eraseColor(SkColor4f{2.f, 0.f, 0.f, 1.f});
+  PaintImage image = PaintImageBuilder::WithDefault()
+                         .set_id(PaintImage::kInvalidId)
+                         .set_image(SkImages::RasterFromBitmap(bitmap),
+                                    PaintImage::GetNextContentId())
+                         .TakePaintImage();
+
+  TargetColorParams reduce_params(gfx::ColorSpace::CreateDisplayP3D65());
+  TargetColorParams preserve_params = reduce_params;
+  preserve_params.preserve_image_precision = true;
+
+  auto create_draw_image = [&](float scale, const TargetColorParams& params) {
+    return DrawImageWithTarget(image, false,
+                               SkIRect::MakeWH(image.width(), image.height()),
+                               PaintFlags::FilterQuality::kMedium,
+                               CreateMatrix(SkSize::Make(scale, scale), true),
+                               PaintImage::kDefaultFrameIndex, params);
+  };
+
+  // Decode the image at reduced precision, and keep the decode locked, so
+  // that it is available to be scaled to create other decodes.
+  DrawImageWithTarget reduce_draw_image =
+      create_draw_image(0.5f, reduce_params);
+  DecodedDrawImage reduce_decoded_image =
+      cache_.GetDecodedImageForDraw(reduce_draw_image);
+  EXPECT_EQ(reduce_decoded_image.image()->colorType(), kN32_SkColorType);
+
+  // Decode the image at a smaller scale, with its precision preserved. This
+  // should not be created by scaling the reduced precision decode.
+  DrawImageWithTarget preserve_draw_image =
+      create_draw_image(0.25f, preserve_params);
+  DecodedDrawImage preserve_decoded_image =
+      cache_.GetDecodedImageForDraw(preserve_draw_image);
+  EXPECT_EQ(preserve_decoded_image.image()->colorType(), kRGBA_F16_SkColorType);
+  SkPixmap pixmap;
+  ASSERT_TRUE(preserve_decoded_image.image()->peekPixels(&pixmap));
+  EXPECT_GT(pixmap.getColor4f(0, 0).fR, 1.f);
+
+  cache_.DrawWithImageFinished(reduce_draw_image, reduce_decoded_image);
+  cache_.DrawWithImageFinished(preserve_draw_image, preserve_decoded_image);
 }
 
 TEST_F(SoftwareImageDecodeCacheTest, HdrDecodeToSdr) {
@@ -2408,7 +2554,6 @@ TEST_F(SoftwareImageDecodeCacheTest, HdrDecodeToSdr) {
   bitmap.allocPixels(info);
   PaintImage image = PaintImageBuilder::WithDefault()
                          .set_id(PaintImage::kInvalidId)
-                         .set_is_high_bit_depth(true)
                          .set_image(SkImages::RasterFromBitmap(bitmap),
                                     PaintImage::GetNextContentId())
                          .TakePaintImage();
@@ -2416,7 +2561,7 @@ TEST_F(SoftwareImageDecodeCacheTest, HdrDecodeToSdr) {
   // Note: We use P3 here since software cache shouldn't be used when conversion
   // to SRGB is needed.
   auto raster_color_space = gfx::ColorSpace::CreateDisplayP3D65();
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       image, false, SkIRect::MakeWH(image.width(), image.height()),
       PaintFlags::FilterQuality::kMedium,
       CreateMatrix(SkSize::Make(0.5, 0.5), true),
@@ -2435,7 +2580,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ReduceCacheOnUnrefWithTasks) {
 
   for (size_t i = 0; i < 2 * cache_.GetMaxNumCacheEntriesForTesting(); ++i) {
     PaintImage paint_image = CreatePaintImage(100, 100);
-    DrawImage draw_image(
+    DrawImageWithTarget draw_image(
         paint_image, false,
         SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
         CreateMatrix(SkSize::Make(1.0f, 1.0f), is_decomposable),
@@ -2458,7 +2603,7 @@ TEST_F(SoftwareImageDecodeCacheTest, ReduceCacheOnUnrefWithDraw) {
 
   for (size_t i = 0; i < 2 * cache_.GetMaxNumCacheEntriesForTesting(); ++i) {
     PaintImage paint_image = CreatePaintImage(100, 100);
-    DrawImage draw_image(
+    DrawImageWithTarget draw_image(
         paint_image, false,
         SkIRect::MakeWH(paint_image.width(), paint_image.height()), quality,
         CreateMatrix(SkSize::Make(1.0f, 1.0f), is_decomposable),
@@ -2526,7 +2671,7 @@ TEST_F(SoftwareImageDecodeCacheTest,
                                .set_id(PaintImage::GetNextId())
                                .set_paint_image_generator(generator)
                                .TakePaintImage();
-  DrawImage draw_image(
+  DrawImageWithTarget draw_image(
       paint_image, false,
       SkIRect::MakeWH(paint_image.width(), paint_image.height()),
       PaintFlags::FilterQuality::kLow,
@@ -2583,11 +2728,11 @@ TEST_F(SoftwareImageDecodeCacheTest,
   // or free its `CacheEntry` while `DecodeImageIfNecessary()` is running.
   for (size_t i = 0; i < cache2.GetMaxNumCacheEntriesForTesting(); ++i) {
     PaintImage small_image = CreatePaintImage(1, 1);
-    DrawImage small_draw_image(small_image, false, SkIRect::MakeWH(1, 1),
-                               PaintFlags::FilterQuality::kLow,
-                               CreateMatrix(SkSize::Make(1.f, 1.f), true),
-                               PaintImage::kDefaultFrameIndex,
-                               DefaultTargetColorParams());
+    DrawImageWithTarget small_draw_image(
+        small_image, false, SkIRect::MakeWH(1, 1),
+        PaintFlags::FilterQuality::kLow,
+        CreateMatrix(SkSize::Make(1.f, 1.f), true),
+        PaintImage::kDefaultFrameIndex, DefaultTargetColorParams());
     DecodedDrawImage small_decoded =
         cache2.GetDecodedImageForDraw(small_draw_image);
     cache2.DrawWithImageFinished(small_draw_image, small_decoded);
@@ -2599,6 +2744,251 @@ TEST_F(SoftwareImageDecodeCacheTest,
   controller.FlushDecodeTasksForTesting();
   EXPECT_TRUE(callback_called);
   controller.SetImageDecodeCache(nullptr);
+}
+
+// Lets a test make two decodes of the same image race. The first GetPixels()
+// call blocks until AllowFirstDecodeToFail() is called, and then fails. All
+// other calls succeed right away.
+class FirstDecodeFailsPaintImageGenerator : public FakePaintImageGenerator {
+ public:
+  static constexpr SkColor kDecodedColor = SK_ColorBLUE;
+
+  explicit FirstDecodeFailsPaintImageGenerator(const SkImageInfo& info)
+      : FakePaintImageGenerator(info) {}
+
+  bool GetPixels(SkPixmap dst_pixmap,
+                 size_t frame_index,
+                 PaintImage::GeneratorClientId client_id,
+                 uint64_t lazy_pixel_ref) override {
+    if (num_decodes_.fetch_add(1) == 0) {
+      base::ScopedAllowBaseSyncPrimitivesForTesting allow_sync;
+      first_decode_started_.Signal();
+      allow_first_decode_to_fail_.Wait();
+      return false;
+    }
+    return dst_pixmap.erase(kDecodedColor);
+  }
+
+  void WaitUntilFirstDecodeStarted() {
+    base::ScopedAllowBaseSyncPrimitivesForTesting allow_sync;
+    first_decode_started_.Wait();
+  }
+  void AllowFirstDecodeToFail() { allow_first_decode_to_fail_.Signal(); }
+
+ private:
+  ~FirstDecodeFailsPaintImageGenerator() override = default;
+
+  std::atomic<int> num_decodes_{0};
+  base::WaitableEvent first_decode_started_;
+  base::WaitableEvent allow_first_decode_to_fail_;
+};
+
+// Discardable memory that, like the real thing, keeps its contents while it is
+// unlocked, until it is purged. Lock() fails once the memory has been purged.
+// PurgeUnlockedMemory() frees the contents of all unlocked memory, like the
+// browser does when it enforces its discardable memory limit, or the renderer
+// does on its scheduled purge. The allocator replaces the process-wide
+// instance for as long as it is alive.
+class PurgeableDiscardableMemoryAllocator
+    : public base::DiscardableMemoryAllocator {
+ public:
+  PurgeableDiscardableMemoryAllocator()
+      : previous_allocator_(base::DiscardableMemoryAllocator::GetInstance()) {
+    base::DiscardableMemoryAllocator::SetInstance(nullptr);
+    base::DiscardableMemoryAllocator::SetInstance(this);
+  }
+  ~PurgeableDiscardableMemoryAllocator() override {
+    base::DiscardableMemoryAllocator::SetInstance(nullptr);
+    base::DiscardableMemoryAllocator::SetInstance(previous_allocator_);
+  }
+
+  // base::DiscardableMemoryAllocator:
+  std::unique_ptr<base::DiscardableMemory> AllocateLockedDiscardableMemory(
+      base::ByteSize size) override {
+    base::AutoLock hold(lock_);
+    const int id = next_id_++;
+    allocations_[id].data = base::HeapArray<uint8_t>::Uninit(
+        base::checked_cast<size_t>(size.InBytes()));
+    return std::make_unique<Memory>(*this, id);
+  }
+  base::ByteSize GetAllocatedSize() const override { return base::ByteSize(0); }
+  void ReleaseFreeMemory() override {}
+
+  void PurgeUnlockedMemory() {
+    base::AutoLock hold(lock_);
+    for (auto& [id, allocation] : allocations_) {
+      if (!allocation.locked) {
+        allocation.data = base::HeapArray<uint8_t>();
+      }
+    }
+  }
+
+  // Returns whether the pixels of `image` are in locked memory from this
+  // allocator.
+  bool IsBackedByLockedMemory(const SkImage* image) {
+    SkPixmap pixmap;
+    if (!image || !image->peekPixels(&pixmap)) {
+      return false;
+    }
+    const auto address = reinterpret_cast<uintptr_t>(pixmap.addr());
+    base::AutoLock hold(lock_);
+    for (const auto& [id, allocation] : allocations_) {
+      const auto begin = reinterpret_cast<uintptr_t>(allocation.data.data());
+      if (allocation.locked && address >= begin &&
+          address < begin + allocation.data.size()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+ private:
+  struct Allocation {
+    // Empty once purged.
+    base::HeapArray<uint8_t> data;
+    bool locked = true;
+  };
+
+  class Memory : public base::DiscardableMemory {
+   public:
+    Memory(PurgeableDiscardableMemoryAllocator& allocator, int id)
+        : allocator_(allocator), id_(id) {}
+    ~Memory() override { allocator_->FreeMemory(id_); }
+
+    // base::DiscardableMemory:
+    bool Lock() override { return allocator_->LockMemory(id_); }
+    void Unlock() override { allocator_->UnlockMemory(id_); }
+    void* data() const override { return allocator_->GetMemoryData(id_); }
+    void DiscardForTesting() override { allocator_->DiscardMemory(id_); }
+    base::trace_event::MemoryAllocatorDump* CreateMemoryAllocatorDump(
+        const char* name,
+        base::trace_event::ProcessMemoryDump* pmd) const override {
+      return nullptr;
+    }
+
+   private:
+    const raw_ref<PurgeableDiscardableMemoryAllocator> allocator_;
+    const int id_;
+  };
+
+  Allocation& GetAllocation(int id) EXCLUSIVE_LOCKS_REQUIRED(lock_) {
+    auto it = allocations_.find(id);
+    CHECK(it != allocations_.end());
+    return it->second;
+  }
+  bool LockMemory(int id) {
+    base::AutoLock hold(lock_);
+    Allocation& allocation = GetAllocation(id);
+    CHECK(!allocation.locked);
+    if (allocation.data.empty()) {
+      return false;
+    }
+    allocation.locked = true;
+    return true;
+  }
+  void UnlockMemory(int id) {
+    base::AutoLock hold(lock_);
+    Allocation& allocation = GetAllocation(id);
+    CHECK(allocation.locked);
+    allocation.locked = false;
+  }
+  void* GetMemoryData(int id) {
+    base::AutoLock hold(lock_);
+    Allocation& allocation = GetAllocation(id);
+    CHECK(allocation.locked);
+    return allocation.data.data();
+  }
+  void DiscardMemory(int id) {
+    base::AutoLock hold(lock_);
+    Allocation& allocation = GetAllocation(id);
+    CHECK(!allocation.locked);
+    allocation.data = base::HeapArray<uint8_t>();
+  }
+  void FreeMemory(int id) {
+    base::AutoLock hold(lock_);
+    allocations_.erase(id);
+  }
+
+  const raw_ptr<base::DiscardableMemoryAllocator> previous_allocator_;
+  base::Lock lock_;
+  int next_id_ GUARDED_BY(lock_) = 0;
+  std::map<int, Allocation> allocations_ GUARDED_BY(lock_);
+};
+
+// DecodeImageIfNecessary() decodes with `lock_` released, so two threads can
+// decode the same image at the same time. If the first decode to finish
+// succeeds, its memory moves into the cache entry. If the other decode then
+// fails, that must not mark the entry as failed: a failed entry is never locked
+// again, but GetDecodedImageForDraw() keeps handing out an SkImage over its
+// memory, which can be purged once the entry is unlocked.
+TEST_F(SoftwareImageDecodeCacheTest,
+       FailedDecodeAfterConcurrentSuccessfulDecode) {
+  PurgeableDiscardableMemoryAllocator allocator;
+  TestSoftwareImageDecodeCache cache;
+
+  constexpr int kSize = 100;
+  auto generator = sk_make_sp<FirstDecodeFailsPaintImageGenerator>(
+      SkImageInfo::MakeN32Premul(kSize, kSize, DefaultSkColorSpace()));
+  PaintImage paint_image = PaintImageBuilder::WithDefault()
+                               .set_id(PaintImage::GetNextId())
+                               .set_paint_image_generator(generator)
+                               .TakePaintImage();
+  // Not scaled, so the image is decoded at its original size.
+  DrawImageWithTarget draw_image(
+      paint_image, false, SkIRect::MakeWH(kSize, kSize),
+      PaintFlags::FilterQuality::kLow,
+      CreateMatrix(SkSize::Make(1.f, 1.f), true),
+      PaintImage::kDefaultFrameIndex, DefaultTargetColorParams());
+
+  // Thread B starts decoding the image, and blocks in the generator.
+  base::Thread thread_b("ThreadB");
+  ASSERT_TRUE(thread_b.Start());
+  thread_b.task_runner()->PostTask(
+      FROM_HERE, base::BindLambdaForTesting([&] {
+        DecodedDrawImage decoded_image =
+            cache.GetDecodedImageForDraw(draw_image);
+        cache.DrawWithImageFinished(draw_image, decoded_image);
+      }));
+  generator->WaitUntilFirstDecodeStarted();
+
+  // Thread A (this thread) decodes the same image. Its decode succeeds and
+  // fills the cache entry.
+  DecodedDrawImage decoded_image = cache.GetDecodedImageForDraw(draw_image);
+  EXPECT_TRUE(allocator.IsBackedByLockedMemory(decoded_image.image().get()));
+
+  // Then thread B's decode fails. That must not affect thread A's image.
+  generator->AllowFirstDecodeToFail();
+  thread_b.Stop();
+  EXPECT_TRUE(allocator.IsBackedByLockedMemory(decoded_image.image().get()));
+
+  // Thread A drops the last ref, which unlocks the entry. Its memory can now
+  // be purged.
+  cache.DrawWithImageFinished(draw_image, decoded_image);
+  allocator.PurgeUnlockedMemory();
+
+  // The next draw must get an image in memory that the cache has locked, not
+  // one over the purged memory.
+  decoded_image = cache.GetDecodedImageForDraw(draw_image);
+  EXPECT_TRUE(allocator.IsBackedByLockedMemory(decoded_image.image().get()));
+  cache.DrawWithImageFinished(draw_image, decoded_image);
+
+  // Raster the image the way a raster task does. This reads the pixels that
+  // the cache hands out.
+  PaintOpBuffer buffer;
+  buffer.push<DrawImageRectOp>(paint_image, SkRect::MakeWH(kSize, kSize),
+                               SkRect::MakeWH(kSize, kSize),
+                               SkCanvas::kStrict_SrcRectConstraint);
+  std::optional<PlaybackImageProvider::Settings> settings;
+  settings.emplace();
+  PlaybackImageProvider image_provider(&cache, DefaultTargetColorParams(),
+                                       std::move(settings));
+  SkBitmap bitmap;
+  bitmap.allocN32Pixels(kSize, kSize);
+  bitmap.eraseColor(SK_ColorWHITE);
+  SkCanvas canvas(bitmap);
+  buffer.Playback(&canvas, PlaybackParams(&image_provider));
+  EXPECT_EQ(FirstDecodeFailsPaintImageGenerator::kDecodedColor,
+            bitmap.getColor(kSize / 2, kSize / 2));
 }
 
 }  // namespace

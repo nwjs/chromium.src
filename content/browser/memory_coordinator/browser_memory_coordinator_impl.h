@@ -10,12 +10,13 @@
 #include <optional>
 
 #include "base/memory_coordinator/memory_consumer_registry.h"
+#include "build/build_config.h"
 #include "content/browser/memory_coordinator/zero_limit_policy.h"
 #include "content/common/buildflags.h"
 #include "content/common/content_export.h"
 #include "content/common/memory_coordinator/memory_consumer_registry.h"
 #include "content/common/memory_coordinator/memory_coordinator_policy_manager.h"
-#include "content/common/memory_coordinator/memory_pressure_listener_policy.h"
+#include "content/common/memory_coordinator/memory_pressure_policy.h"
 #include "content/common/memory_coordinator/mojom/memory_coordinator.mojom-forward.h"
 #include "content/public/browser/browser_memory_coordinator.h"
 #include "content/public/common/child_process_id.h"
@@ -23,6 +24,12 @@
 #include "content/public/common/process_type.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
+
+#if BUILDFLAG(IS_ANDROID)
+#include "base/scoped_observation.h"
+#include "content/common/memory_coordinator/background_policy.h"
+#include "content/common/process_priority_tracker.h"
+#endif
 
 namespace content {
 
@@ -32,7 +39,12 @@ class ChildMemoryConsumerRegistryHost;
 // MemoryConsumerRegistry, the ChildMemoryConsumerRegistryHost
 // instances, and the MemoryCoordinatorPolicyManager.
 class CONTENT_EXPORT BrowserMemoryCoordinatorImpl
-    : public BrowserMemoryCoordinator {
+    : public BrowserMemoryCoordinator
+#if BUILDFLAG(IS_ANDROID)
+    ,
+      public ProcessPriorityTracker::ProcessPriorityObserver
+#endif
+{
  public:
   static BrowserMemoryCoordinatorImpl& Get();
 
@@ -75,6 +87,11 @@ class CONTENT_EXPORT BrowserMemoryCoordinatorImpl
       mojo::PendingReceiver<mojom::ChildMemoryConsumerRegistryHost> receiver);
 
  private:
+#if BUILDFLAG(IS_ANDROID)
+  // ProcessPriorityTracker::ProcessPriorityObserver:
+  void OnPriorityChanged(base::Process::Priority process_priority) override;
+#endif
+
   void OnHostDisconnected(ChildProcessId child_process_id);
 
   MemoryCoordinatorPolicyManager policy_manager_;
@@ -85,11 +102,22 @@ class CONTENT_EXPORT BrowserMemoryCoordinatorImpl
       hosts_;
 
   // The policies are created by InitializePolicies().
-  std::optional<MemoryPressureListenerPolicy> memory_pressure_listener_policy_;
+  std::optional<MemoryPressurePolicy> memory_pressure_policy_;
   std::optional<MemoryCoordinatorPolicyRegistration>
-      memory_pressure_listener_policy_registration_;
+      memory_pressure_policy_registration_;
 
   std::optional<ZeroLimitPolicy> zero_limit_policy_;
+
+#if BUILDFLAG(IS_ANDROID)
+  // On other platforms, the browser process is never considered backgrounded.
+  std::optional<BackgroundPolicy> background_policy_;
+
+  // Declared after `background_policy_` so that observation stops before the
+  // policy is destroyed.
+  base::ScopedObservation<ProcessPriorityTracker,
+                          ProcessPriorityTracker::ProcessPriorityObserver>
+      process_priority_observation_{this};
+#endif
 
 #if BUILDFLAG(ENABLE_MEMORY_COORDINATOR_INTERNALS)
   size_t diagnostic_observer_count_ = 0u;

@@ -3,17 +3,23 @@
 // found in the LICENSE file.
 
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <utility>
 #include <vector>
 
+#include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/nix/xdg_util.h"
 #include "base/run_loop.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/task_environment.h"
+#include "build/build_config.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/hit_test.h"
+#include "ui/base/x/x11_pointer_grab.h"
 #include "ui/base/x/x11_util.h"
 #include "ui/display/display.h"
 #include "ui/display/screen_base.h"
@@ -23,6 +29,7 @@
 #include "ui/events/test/events_test_utils_x11.h"
 #include "ui/gfx/x/connection.h"
 #include "ui/gfx/x/event.h"
+#include "ui/gfx/x/event_observer.h"
 #include "ui/ozone/platform/x11/x11_window.h"
 #include "ui/ozone/platform/x11/x11_window_manager.h"
 #include "ui/ozone/test/mock_platform_window_delegate.h"
@@ -30,6 +37,7 @@
 #include "ui/platform_window/platform_window_delegate.h"
 #include "ui/platform_window/platform_window_init_properties.h"
 #include "ui/platform_window/wm/wm_move_loop_handler.h"
+#include "ui/platform_window/wm/wm_move_resize_handler.h"
 
 namespace ui {
 
@@ -198,6 +206,67 @@ TEST_F(X11WindowOzoneTest, SendPlatformEventToCapturedWindow) {
   EXPECT_TRUE(event.get());
   EXPECT_EQ(EventType::kMousePressed, event->type());
   EXPECT_EQ(gfx::Point(-277, 215), event->AsLocatedEvent()->location());
+}
+
+// XInput 2.4 touchpad pinch events must be dispatched as touchpad pinch
+// gestures whose scale is relative to the previous update.
+TEST_F(X11WindowOzoneTest, TouchpadPinch) {
+  MockPlatformWindowDelegate delegate;
+  gfx::AcceleratedWidget widget;
+  auto window = CreatePlatformWindow(&delegate, gfx::Rect(30, 80, 800, 600),
+                                     &widget, nullptr);
+
+  std::vector<std::pair<EventType, float>> received;
+  EXPECT_CALL(delegate, DispatchEvent(_)).WillRepeatedly([&](Event* event) {
+    ASSERT_TRUE(event->IsGestureEvent());
+    auto* gesture = event->AsGestureEvent();
+    EXPECT_EQ(GestureDeviceType::DEVICE_TOUCHPAD,
+              gesture->details().device_type());
+    EXPECT_EQ(gfx::PointF(100, 50), gesture->location_f());
+    received.emplace_back(gesture->type(),
+                          gesture->type() == EventType::kGesturePinchUpdate
+                              ? gesture->details().scale()
+                              : 0.0f);
+  });
+
+  // XInput 2 sends coordinates and the pinch scale as FP1616 (16.16 fixed
+  // point) values, as it does for all XI2 device and gesture events.
+  auto to_fp1616 = [](double value) {
+    return static_cast<x11::Input::Fp1616>(value * (1 << 16));
+  };
+  auto dispatch_pinch = [&](x11::Input::GesturePinchEvent::Opcode opcode,
+                            uint16_t source_id, double scale) {
+    x11::Input::GesturePinchEvent pinch{
+        .opcode = opcode,
+        .event = static_cast<x11::Window>(widget),
+        .event_x = to_fp1616(100),
+        .event_y = to_fp1616(50),
+        .scale = to_fp1616(scale),
+        .sourceid = static_cast<x11::Input::DeviceId>(source_id),
+    };
+    x11::Connection::Get()->DispatchEvent(x11::Event(false, std::move(pinch)));
+  };
+  // Pinches on two touchpads overlap and must be tracked separately.
+  dispatch_pinch(x11::Input::GesturePinchEvent::Begin, 2, 1.0);
+  dispatch_pinch(x11::Input::GesturePinchEvent::Update, 2, 2.0);
+  dispatch_pinch(x11::Input::GesturePinchEvent::Begin, 3, 1.0);
+  dispatch_pinch(x11::Input::GesturePinchEvent::Update, 3, 0.5);
+  dispatch_pinch(x11::Input::GesturePinchEvent::Update, 2, 3.0);
+  dispatch_pinch(x11::Input::GesturePinchEvent::End, 2, 3.0);
+  dispatch_pinch(x11::Input::GesturePinchEvent::End, 3, 0.5);
+
+  EXPECT_EQ((std::vector<std::pair<EventType, float>>{
+                {EventType::kGesturePinchBegin, 0.0f},
+                {EventType::kGesturePinchUpdate, 2.0f},
+                {EventType::kGesturePinchBegin, 0.0f},
+                {EventType::kGesturePinchUpdate, 0.5f},
+                {EventType::kGesturePinchUpdate, 1.5f},
+                {EventType::kGesturePinchEnd, 0.0f},
+                {EventType::kGesturePinchEnd, 0.0f},
+            }),
+            received);
+
+  EXPECT_CALL(delegate, OnClosed()).Times(1);
 }
 
 // This test case ensures window_manager properly provides X11Window instances
@@ -392,6 +461,189 @@ TEST_F(X11WindowOzoneTest, NotifyStartupCompletePreservesGeometryCache) {
   EXPECT_EQ(window->GetBoundsInPixels(), kNewBounds);
 }
 
+// Verifies that _GTK_FRAME_EXTENTS is not set when the window manager can't
+// handle it (https://crbug.com/396808830).
+TEST_F(X11WindowOzoneTest, NoFrameExtentsWhenDecorationInsetsUnsupported) {
+  testing::NiceMock<MockPlatformWindowDelegate> delegate;
+  ON_CALL(delegate, CalculateInsetsInDIP(_))
+      .WillByDefault(testing::Return(gfx::Insets(4)));
+  gfx::AcceleratedWidget widget;
+  auto window = CreatePlatformWindow(&delegate, gfx::Rect(10, 20, 300, 400),
+                                     &widget, nullptr);
+  if (window->CanSetDecorationInsets()) {
+    GTEST_SKIP() << "The window manager supports _GTK_FRAME_EXTENTS.";
+  }
+
+  window->Show(/*inactive=*/false);
+  x11::Connection::Get()->Sync();
+
+  scoped_refptr<base::RefCountedMemory> data;
+  x11::Atom type;
+  EXPECT_FALSE(GetRawBytesOfProperty(
+      static_cast<x11::Window>(widget),
+      x11::Connection::Get()->GetAtom("_GTK_FRAME_EXTENTS"), &data, &type));
+}
+
+#if !BUILDFLAG(IS_CHROMEOS)
+TEST_F(X11WindowOzoneTest, ActivateSetsRequestorCurrentlyActiveWindow) {
+  auto* connection = x11::Connection::Get();
+  ASSERT_TRUE(
+      connection->WmSupportsHint(connection->GetAtom("_NET_ACTIVE_WINDOW")));
+  ASSERT_NE(GuessWindowManager(), WM_WMII);
+
+  x11::Connection observer;
+  ASSERT_TRUE(observer.Ready());
+  auto root_events = observer.ScopedSelectEvent(
+      observer.default_root(), x11::EventMask::SubstructureNotify);
+  observer.Sync();
+
+  auto take_active_window_message =
+      [&](x11::Window target_window) -> std::optional<x11::ClientMessageEvent> {
+    connection->Sync();
+    observer.Sync();
+    observer.ReadResponses();
+    const x11::Atom net_active_window = observer.GetAtom("_NET_ACTIVE_WINDOW");
+    std::optional<x11::ClientMessageEvent> found;
+    for (const auto& ev : observer.events()) {
+      if (const auto* msg = ev.As<x11::ClientMessageEvent>();
+          msg && msg->type == net_active_window &&
+          msg->window == target_window) {
+        found = *msg;
+      }
+    }
+    observer.events().clear();
+    return found;
+  };
+
+  auto dispatch_focus = [&](x11::Window target_window, bool focus_in) {
+    x11::FocusEvent focus_event{
+        .opcode = focus_in ? x11::FocusEvent::In : x11::FocusEvent::Out,
+        .detail = x11::NotifyDetail::Nonlinear,
+        .event = target_window,
+        .mode = x11::NotifyMode::Normal,
+    };
+    connection->DispatchEvent(x11::Event(false, focus_event));
+  };
+
+  testing::NiceMock<MockPlatformWindowDelegate> delegate_1;
+  gfx::AcceleratedWidget widget_1;
+  auto window_1 = CreatePlatformWindow(&delegate_1, gfx::Rect(0, 0, 100, 100),
+                                       &widget_1, nullptr);
+  const auto xwindow_1 = static_cast<x11::Window>(widget_1);
+
+  testing::NiceMock<MockPlatformWindowDelegate> delegate_2;
+  gfx::AcceleratedWidget widget_2;
+  auto window_2 = CreatePlatformWindow(&delegate_2, gfx::Rect(200, 0, 100, 100),
+                                       &widget_2, nullptr);
+  const auto xwindow_2 = static_cast<x11::Window>(widget_2);
+
+  window_1->Show(/*inactive=*/true);
+  window_2->Show(/*inactive=*/true);
+  connection->DispatchAll();
+  dispatch_focus(xwindow_1, false);
+  dispatch_focus(xwindow_2, false);
+  observer.events().clear();
+
+  // With no active window, data[2] must be 0 (x11::Window::None).
+  window_2->Activate();
+  auto msg = take_active_window_message(xwindow_2);
+  ASSERT_TRUE(msg.has_value());
+  EXPECT_EQ(msg->data.data32[0], 1u);
+  EXPECT_EQ(msg->data.data32[2], 0u);
+
+  // With `window_1` active, activating `window_2` must pass `window_1` in
+  // data[2].
+  connection->DispatchAll();
+  dispatch_focus(xwindow_2, false);
+  dispatch_focus(xwindow_1, true);
+  ASSERT_TRUE(static_cast<X11Window*>(window_1.get())->IsActive());
+  ASSERT_FALSE(static_cast<X11Window*>(window_2.get())->IsActive());
+  observer.events().clear();
+
+  window_2->Activate();
+  msg = take_active_window_message(xwindow_2);
+  ASSERT_TRUE(msg.has_value());
+  EXPECT_EQ(msg->data.data32[0], 1u);
+  EXPECT_EQ(msg->data.data32[2], static_cast<uint32_t>(xwindow_1));
+
+  // Deactivating `window_1` before re-activating it must not report `window_1`
+  // as already active even while `has_window_focus_` has not yet cleared.
+  connection->DispatchAll();
+  dispatch_focus(xwindow_2, false);
+  dispatch_focus(xwindow_1, true);
+  window_1->Deactivate();
+  ASSERT_FALSE(static_cast<X11Window*>(window_1.get())->IsActive());
+  observer.events().clear();
+
+  window_1->Activate();
+  msg = take_active_window_message(xwindow_1);
+  ASSERT_TRUE(msg.has_value());
+  EXPECT_EQ(msg->data.data32[0], 1u);
+  EXPECT_EQ(msg->data.data32[2], 0u);
+}
+#endif  // !BUILDFLAG(IS_CHROMEOS)
+
+TEST_F(X11WindowOzoneTest, ShowMapsWindowWithoutExplicitSync) {
+  testing::NiceMock<MockPlatformWindowDelegate> delegate;
+  gfx::AcceleratedWidget widget;
+  auto window = CreatePlatformWindow(&delegate, gfx::Rect(0, 0, 100, 100),
+                                     &widget, nullptr);
+  auto* x11_window = static_cast<X11Window*>(window.get());
+  auto* connection = x11::Connection::Get();
+  connection->Sync();
+  connection->DispatchAll();
+  connection->Sync();
+  connection->DispatchAll();
+
+  window->Show(/*inactive=*/true);
+  EXPECT_TRUE(x11_window->IsMapPending());
+  EXPECT_TRUE(
+      base::test::RunUntil([&]() { return !x11_window->IsMapPending(); }));
+}
+
+// Verifies that once a window with a window manager frame is mapped, moves
+// requested by other clients (e.g. `xdotool windowmove`) position the frame,
+// while moves requested by Chrome position the client window
+// (https://crbug.com/338741570).
+TEST_F(X11WindowOzoneTest, MoveWithWindowManagerFrame) {
+  testing::NiceMock<MockPlatformWindowDelegate> delegate;
+  gfx::AcceleratedWidget widget;
+  EXPECT_CALL(delegate, OnAcceleratedWidgetAvailable(_))
+      .WillOnce(StoreWidget(&widget));
+  X11Window window(&delegate);
+  window.Initialize(
+      PlatformWindowInitProperties(gfx::Rect(100, 100, 300, 200)));
+  window.SetUseNativeFrame(true);
+  window.Show(/*inactive=*/false);
+  ASSERT_TRUE(base::test::RunUntil([&] { return !window.IsMapPending(); }));
+  auto* connection = x11::Connection::Get();
+  connection->Sync();
+  connection->DispatchAll();
+  const gfx::Rect bounds = window.GetBoundsInPixels();
+  const gfx::Vector2d frame_offset =
+      bounds.origin() - window.GetOuterBounds().origin();
+  if (frame_offset.IsZero()) {
+    GTEST_SKIP() << "The window manager does not provide a frame.";
+  }
+  // StaticGravity places the client window, not the frame, at the requested
+  // position. The window manager may ignore the position (Openbox does while
+  // windows of parallel test processes are there), so don't expect it.
+  EXPECT_NE(window.GetOuterBounds().origin(), gfx::Point(100, 100));
+
+  // Move the window like another X client would.
+  connection->ConfigureWindow(
+      {.window = static_cast<x11::Window>(widget), .x = 0, .y = 0});
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return window.GetBoundsInPixels().origin() != bounds.origin(); }));
+  EXPECT_EQ(window.GetBoundsInPixels().origin(), gfx::Point() + frame_offset);
+
+  constexpr gfx::Point kOrigin(150, 120);
+  window.SetBoundsInPixels(gfx::Rect(kOrigin, bounds.size()));
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return !window.IsWmSyncActiveForTest(); }));
+  EXPECT_EQ(window.GetBoundsInPixels().origin(), kOrigin);
+}
+
 namespace {
 
 constexpr int kTouchDeviceId = 0;
@@ -419,6 +671,32 @@ void DispatchTouch(int evtype, int tracking_id, x11::Window event_window) {
   event->As<x11::Input::DeviceEvent>()->event = event_window;
   x11::Connection::Get()->DispatchEvent(*event);
 }
+
+// Stores the button of a _NET_WM_MOVERESIZE message for `window`.
+class MoveResizeObserver : public x11::EventObserver {
+ public:
+  MoveResizeObserver(x11::Connection& connection,
+                     x11::Window window,
+                     std::optional<uint32_t>* button)
+      : connection_(connection), window_(window), button_(button) {
+    connection_->AddEventObserver(this);
+  }
+  ~MoveResizeObserver() override { connection_->RemoveEventObserver(this); }
+
+  // x11::EventObserver:
+  void OnEvent(const x11::Event& xev) override {
+    auto* message = xev.As<x11::ClientMessageEvent>();
+    if (message && message->window == window_ &&
+        message->type == connection_->GetAtom("_NET_WM_MOVERESIZE")) {
+      *button_ = message->data.data32[3];
+    }
+  }
+
+ private:
+  const raw_ref<x11::Connection> connection_;
+  const x11::Window window_;
+  const raw_ptr<std::optional<uint32_t>> button_;
+};
 
 }  // namespace
 
@@ -527,6 +805,102 @@ TEST_F(X11WindowOzoneTouchTest, MoveLoopWithoutPointerGrabKeepsActiveTouches) {
 
   EXPECT_TRUE(received_touches_.empty());
   window_->ReleaseCapture();
+}
+
+// The window manager follows the touch only through pointer emulation, so a
+// move started by a touch must report the emulated button 1 as held.
+// https://crbug.com/40928551
+TEST_F(X11WindowOzoneTouchTest, TouchStartsWindowManagerMoveWithButton) {
+  // Receive _NET_WM_MOVERESIZE as the window manager would.
+  x11::Connection wm_connection;
+  wm_connection.ChangeWindowAttributes(x11::ChangeWindowAttributesRequest{
+      .window = wm_connection.default_root(),
+      .event_mask = x11::EventMask::SubstructureNotify,
+  });
+  wm_connection.Sync();
+
+  ON_CALL(delegate_, DispatchEvent(_)).WillByDefault([this](Event* event) {
+    if (event->type() == EventType::kTouchPressed) {
+      GetWmMoveResizeHandler(*window_)->DispatchHostWindowDragMovement(
+          HTCAPTION, gfx::Point(100, 100));
+    }
+  });
+  DispatchTouch(x11::Input::DeviceEvent::TouchBegin, 10, xwindow());
+  x11::Connection::Get()->Sync();
+
+  std::optional<uint32_t> button;
+  MoveResizeObserver observer(wm_connection, xwindow(), &button);
+  wm_connection.Sync();
+  wm_connection.DispatchAll();
+  EXPECT_EQ(1u, button);
+}
+
+// Setting and releasing capture on a window while a drag or move loop holds the
+// pointer grab must leave the loop's grab in place.
+TEST_F(X11WindowOzoneTest, CaptureKeepsMoveLoopPointerGrab) {
+  testing::NiceMock<MockPlatformWindowDelegate> delegate;
+  gfx::AcceleratedWidget widget;
+  EXPECT_CALL(delegate, OnClosed()).Times(1);
+  auto window = CreatePlatformWindow(&delegate, gfx::Rect(0, 0, 100, 100),
+                                     &widget, nullptr);
+
+  // Stand in for the input window of a move loop.
+  auto* connection = x11::Connection::Get();
+  const auto loop_window = connection->GenerateId<x11::Window>();
+  connection->CreateWindow(x11::CreateWindowRequest{
+      .wid = loop_window,
+      .parent = connection->default_root(),
+      .x = -100,
+      .y = -100,
+      .width = 10,
+      .height = 10,
+      .c_class = x11::WindowClass::InputOnly,
+      .override_redirect = x11::Bool32(true),
+  });
+  connection->MapWindow(loop_window);
+  connection->Sync();
+  if (GrabPointer(loop_window, false, nullptr) != x11::GrabStatus::Success) {
+    connection->DestroyWindow({loop_window});
+    GTEST_SKIP() << "Another client holds the pointer grab.";
+  }
+
+  window->SetCapture();
+  EXPECT_TRUE(window->HasCapture());
+  EXPECT_EQ(loop_window, GetActivePointerGrabWindow());
+
+  window->ReleaseCapture();
+  EXPECT_FALSE(window->HasCapture());
+  EXPECT_EQ(loop_window, GetActivePointerGrabWindow());
+
+  // The X server must still report the grab: another client can't grab the
+  // pointer.
+  connection->Sync();
+  x11::Connection other_connection;
+  const auto other_window = other_connection.GenerateId<x11::Window>();
+  other_connection.CreateWindow(x11::CreateWindowRequest{
+      .wid = other_window,
+      .parent = other_connection.default_root(),
+      .width = 10,
+      .height = 10,
+      .c_class = x11::WindowClass::InputOnly,
+      .override_redirect = x11::Bool32(true),
+  });
+  other_connection.MapWindow(other_window);
+  auto reply = other_connection
+                   .GrabPointer(x11::GrabPointerRequest{
+                       .grab_window = other_window,
+                       .pointer_mode = x11::GrabMode::Async,
+                       .keyboard_mode = x11::GrabMode::Async,
+                       .time = x11::Time::CurrentTime,
+                   })
+                   .Sync();
+  ASSERT_TRUE(reply);
+  EXPECT_EQ(x11::GrabStatus::AlreadyGrabbed, reply->status);
+  other_connection.UngrabPointer();
+  other_connection.Sync();
+
+  UngrabPointer();
+  connection->DestroyWindow({loop_window});
 }
 
 }  // namespace ui

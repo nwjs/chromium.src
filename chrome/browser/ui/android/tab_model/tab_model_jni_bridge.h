@@ -26,6 +26,7 @@ class BrowserWindowInterface;
 class SessionID;
 class TabAndroid;
 class TabModelObserverJniBridge;
+class TabStripServiceFeature;
 
 namespace content {
 class WebContents;
@@ -56,7 +57,7 @@ class TabModelJniBridge : public TabModel {
   void MoveTabToWindowForTesting(TabAndroid* tab,
                                  BrowserWindowInterface* browser_window,
                                  int new_index);
-  bool MoveTabGroupToWindowForTesting(const base::Token& group_id,
+  bool MoveTabGroupToWindowForTesting(tab_groups::TabGroupId group_id,
                                       BrowserWindowInterface* browser_window,
                                       int new_index);
   void SetMuteSetting(const std::vector<TabAndroid*>& tabs, bool mute);
@@ -86,6 +87,12 @@ class TabModelJniBridge : public TabModel {
       TabAndroid* parent,
       std::unique_ptr<content::WebContents> web_contents,
       int index,
+      TabLaunchType type,
+      bool should_pin) override;
+  tabs::TabInterface* CreateFrozenTab(
+      int index,
+      const base::android::JavaRef<jobject>& web_contents_state_buffer,
+      int web_contents_state_version,
       TabLaunchType type,
       bool should_pin) override;
   void HandlePopupNavigation(TabAndroid* parent,
@@ -140,6 +147,7 @@ class TabModelJniBridge : public TabModel {
   int GetIndexOfTab(tabs::TabHandle tab) override;
   void HighlightTabs(tabs::TabHandle tab_to_activate,
                      const std::set<tabs::TabHandle>& tabs) override;
+  std::vector<tabs::TabInterface*> GetHighlightedTabs() override;
   void MoveTab(tabs::TabHandle tab, int index) override;
   void CloseTab(tabs::TabHandle tab) override;
   std::vector<tabs::TabInterface*> GetAllTabs() override;
@@ -197,6 +205,7 @@ class TabModelJniBridge : public TabModel {
   // the constructor.
   std::unique_ptr<ui::ScopedUnownedUserData<TabListInterface>>
       scoped_unowned_user_data_;
+  std::unique_ptr<TabStripServiceFeature> tab_strip_service_feature_;
 
   // Whether restored background tabs have already been scheduled with
   // BackgroundTabLoadingPolicy. Duplicate calls to

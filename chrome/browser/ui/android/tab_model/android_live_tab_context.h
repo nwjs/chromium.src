@@ -83,6 +83,10 @@ class AndroidLiveTabContext : public sessions::LiveTabContext {
   const gfx::Rect GetRestoredBounds() const override;
   ui::mojom::WindowShowState GetRestoredState() const override;
   std::string GetWorkspace() const override;
+  // Restores `tab` into `tab_model_` via `TabModel::CreateTab`. Returns nullptr
+  // if `CreateTab` returns nullptr (e.g., for non-standard tab models or on
+  // failure) or returns a tab with no `WebContents` (i.e.,
+  // `created_tab->GetContents()` is null).
   sessions::LiveTab* AddRestoredTab(
       const sessions::tab_restore::Tab& tab,
       int tab_index,
@@ -98,10 +102,15 @@ class AndroidLiveTabContext : public sessions::LiveTabContext {
       const split_tabs::SplitTabVisualData& visual_data) override;
   void CloseTab() override;
 
+  // Finds the standard tabbed non-incognito LiveTabContext for `contents`, or
+  // nullptr if `contents` has no valid window association or belongs to a
+  // non-standard/non-tabbed/incognito TabModel. `contents` must be non-null.
   static LiveTabContext* FindContextForWebContents(
       const content::WebContents* contents);
   // Finds the LiveTabContext with `desired_id` for `profile`, falling back to
-  // the first non-incognito LiveTabContext belonging to `profile` if not found.
+  // the first eligible LiveTabContext belonging to `profile` if not found. Both
+  // direct lookup and fallback require a standard, tabbed, non-incognito
+  // TabModel with a valid window SessionID (returning nullptr if none exists).
   // `profile` must be non-null.
   static sessions::LiveTabContext* FindContextWithID(SessionID desired_id,
                                                      Profile* profile);

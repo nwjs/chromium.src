@@ -6,10 +6,10 @@ package org.chromium.chrome.browser.tabmodel;
 
 import android.content.Context;
 
-import org.chromium.base.Token;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.Objects;
 
@@ -54,8 +54,8 @@ public class TabGroupTitleUtils {
     }
 
     /**
-     * Returns a displayable title for a given tab group by tab group Token. While this function can
-     * help some UI surfaces, sometimes it is difficult to follow MVC with this approach.
+     * Returns a displayable title for a given tab group by {@link TabGroupId}. While this function
+     * can help some UI surfaces, sometimes it is difficult to follow MVC with this approach.
      *
      * @param context To load resources from.
      * @param tabModel To read tab and tab group data from.
@@ -63,7 +63,7 @@ public class TabGroupTitleUtils {
      * @return A non-null string that can be shown to users.
      */
     public static String getDisplayableTitle(
-            Context context, TabModel tabModel, @Nullable Token tabGroupId) {
+            Context context, TabModel tabModel, @Nullable TabGroupId tabGroupId) {
         if (tabGroupId == null || !tabModel.containsTabGroup(tabGroupId)) {
             return getDefaultTitle(context, /* numRelatedTabs= */ 0);
         }

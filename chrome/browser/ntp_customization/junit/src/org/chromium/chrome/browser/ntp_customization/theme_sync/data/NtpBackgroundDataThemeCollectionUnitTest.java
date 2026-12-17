@@ -27,6 +27,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
@@ -154,14 +155,14 @@ public class NtpBackgroundDataThemeCollectionUnitTest {
         // The device the image came from is not part of the theme identity.
         assertEquals(data1, dataFromDesktop);
         assertEquals(data1.hashCode(), dataFromDesktop.hashCode());
-        assertTrue(data1.hasSameThemeAndColor(dataFromDesktop));
+        assertTrue(data1.isIdentical(dataFromDesktop));
 
-        // hasSameThemeAndColor() additionally requires primaryColor to match.
-        assertTrue(data1.hasSameThemeAndColor(data2));
-        assertTrue(data1.hasSameThemeAndColor(data4));
-        assertFalse(data1.hasSameThemeAndColor(data3));
-        assertFalse(data1.hasSameThemeAndColor(dataNullColor));
-        assertFalse(data1.hasSameThemeAndColor(dataOtherCollection));
+        // isIdentical() additionally requires primaryColor to match.
+        assertTrue(data1.isIdentical(data2));
+        assertTrue(data1.isIdentical(data4));
+        assertFalse(data1.isIdentical(data3));
+        assertFalse(data1.isIdentical(dataNullColor));
+        assertFalse(data1.isIdentical(dataOtherCollection));
 
         // isBitmapSaved should not affect equality.
         data1.setIsBitmapSaved(/* isBitmapSaved= */ true);
@@ -170,7 +171,7 @@ public class NtpBackgroundDataThemeCollectionUnitTest {
     }
 
     @Test
-    public void testHasSameThemeAndCompatibleColor() {
+    public void testIsSameThemeAcrossDevices() {
         CustomBackgroundInfo info =
                 new CustomBackgroundInfo(
                         GURL.emptyGURL(),
@@ -192,23 +193,105 @@ public class NtpBackgroundDataThemeCollectionUnitTest {
                 createThemeCollection(infoOtherCollection, null);
 
         // Two known colors must match.
-        assertTrue(red.hasSameThemeAndCompatibleColor(red2));
-        assertFalse(red.hasSameThemeAndCompatibleColor(blue));
+        assertTrue(red.isSameThemeAcrossDevices(red2));
+        assertFalse(red.isSameThemeAcrossDevices(blue));
 
         // A null color is "unknown" and is compatible with any color, in both directions.
-        assertTrue(red.hasSameThemeAndCompatibleColor(noColor));
-        assertTrue(noColor.hasSameThemeAndCompatibleColor(red));
-        assertTrue(noColor.hasSameThemeAndCompatibleColor(noColor2));
+        assertTrue(red.isSameThemeAcrossDevices(noColor));
+        assertTrue(noColor.isSameThemeAcrossDevices(red));
+        assertTrue(noColor.isSameThemeAcrossDevices(noColor2));
 
         // The theme identity must still match.
-        assertFalse(noColor.hasSameThemeAndCompatibleColor(otherCollectionNoColor));
-        assertFalse(noColor.hasSameThemeAndCompatibleColor(null));
+        assertFalse(noColor.isSameThemeAcrossDevices(otherCollectionNoColor));
+        assertFalse(noColor.isSameThemeAcrossDevices(null));
         assertFalse(
-                noColor.hasSameThemeAndCompatibleColor(
+                noColor.isSameThemeAcrossDevices(
                         new NtpBackgroundDataBase(PlatformType.ANDROID, "default")));
 
-        // Unlike hasSameThemeAndCompatibleColor(), hasSameThemeAndColor() is strict about null.
-        assertFalse(red.hasSameThemeAndColor(noColor));
+        // Unlike isSameThemeAcrossDevices(), isIdentical() is strict about null.
+        assertFalse(red.isIdentical(noColor));
+    }
+
+    @Test
+    public void testIsSameThemeAcrossDevices_dailyRefresh() {
+        // The same collection with daily refresh on two devices, each showing its own image.
+        NtpBackgroundDataThemeCollection red =
+                createThemeCollection(
+                        createDailyRefreshInfo(JUnitTestGURLs.URL_1, TEST_COLLECTION_ID),
+                        Color.RED);
+        NtpBackgroundDataThemeCollection otherImageBlue =
+                createThemeCollection(
+                        createDailyRefreshInfo(JUnitTestGURLs.URL_2, TEST_COLLECTION_ID),
+                        Color.BLUE);
+        NtpBackgroundDataThemeCollection otherCollection =
+                createThemeCollection(
+                        createDailyRefreshInfo(JUnitTestGURLs.URL_1, TEST_OTHER_COLLECTION_ID),
+                        Color.RED);
+
+        // The image and its color rotate on each device, so neither is compared.
+        assertTrue(red.isSameThemeAcrossDevices(otherImageBlue));
+        assertFalse(red.isSameThemeAcrossDevices(otherCollection));
+    }
+
+    @Test
+    public void testIsIdentical_dailyRefresh() {
+        NtpBackgroundDataThemeCollection red =
+                createThemeCollection(
+                        createDailyRefreshInfo(JUnitTestGURLs.URL_1, TEST_COLLECTION_ID),
+                        Color.RED);
+
+        // Another image of the collection looks different.
+        assertFalse(
+                red.isIdentical(
+                        createThemeCollection(
+                                createDailyRefreshInfo(JUnitTestGURLs.URL_2, TEST_COLLECTION_ID),
+                                Color.RED)));
+        // The same image with another color looks different.
+        assertFalse(
+                red.isIdentical(
+                        createThemeCollection(
+                                createDailyRefreshInfo(JUnitTestGURLs.URL_1, TEST_COLLECTION_ID),
+                                Color.BLUE)));
+        // The same image with the same color looks the same.
+        assertTrue(
+                red.isIdentical(
+                        createThemeCollection(
+                                createDailyRefreshInfo(JUnitTestGURLs.URL_1, TEST_COLLECTION_ID),
+                                Color.RED)));
+    }
+
+    @Test
+    public void testHasSameImage() {
+        NtpBackgroundDataThemeCollection staticImage =
+                createThemeCollection(createStaticInfo(), Color.RED);
+        NtpBackgroundDataThemeCollection dailyImage =
+                createThemeCollection(
+                        createDailyRefreshInfo(JUnitTestGURLs.URL_1, TEST_COLLECTION_ID),
+                        Color.RED);
+
+        // The color isn't compared.
+        assertTrue(staticImage.hasSameImage(createThemeCollection(createStaticInfo(), Color.BLUE)));
+        // Another image of the collection with daily refresh is the same theme, but not the same
+        // image.
+        assertFalse(
+                dailyImage.hasSameImage(
+                        createThemeCollection(
+                                createDailyRefreshInfo(JUnitTestGURLs.URL_2, TEST_COLLECTION_ID),
+                                Color.RED)));
+        // A static image and a daily refresh image with the same URL are different themes, but show
+        // the same image.
+        assertTrue(staticImage.hasSameImage(dailyImage));
+        // Two backgrounds without an image URL don't show the same image.
+        CustomBackgroundInfo infoWithoutUrl =
+                createDailyRefreshInfo(GURL.emptyGURL(), TEST_COLLECTION_ID);
+        assertFalse(
+                createThemeCollection(infoWithoutUrl, Color.RED)
+                        .hasSameImage(createThemeCollection(infoWithoutUrl, Color.RED)));
+        // Neither null nor a background without an image shows the same image.
+        assertFalse(staticImage.hasSameImage(null));
+        assertFalse(
+                staticImage.hasSameImage(
+                        new NtpBackgroundDataBase(PlatformType.ANDROID, "default")));
     }
 
     @Test
@@ -283,7 +366,8 @@ public class NtpBackgroundDataThemeCollectionUnitTest {
 
     @Test
     public void testGetBitmapOrLoadImage_borrowsFromCurrentBackground() {
-        NtpBackgroundDataThemeCollection currentData = setUpCurrentThemeCollection();
+        NtpBackgroundDataThemeCollection currentData =
+                setUpCurrentThemeCollection(createStaticInfo());
 
         // A recommended theme collection card only has a preview bitmap.
         Bitmap previewBitmap = Bitmap.createBitmap(5, 5, Bitmap.Config.ARGB_8888);
@@ -305,10 +389,11 @@ public class NtpBackgroundDataThemeCollectionUnitTest {
 
     @Test
     public void testGetBitmapOrLoadImage_borrowsFromCurrentBackground_keepsOwnData() {
-        NtpBackgroundDataThemeCollection currentData = setUpCurrentThemeCollection();
+        NtpBackgroundDataThemeCollection currentData =
+                setUpCurrentThemeCollection(createStaticInfo());
+        String ownFileIdHash = "own_file_id_hash";
 
         // A history entry loaded from prefs has no bitmap in memory yet.
-        String ownFileIdHash = "own_file_id_hash";
         BackgroundImageInfo ownImageInfo =
                 new BackgroundImageInfo(
                         new Matrix(),
@@ -330,6 +415,32 @@ public class NtpBackgroundDataThemeCollectionUnitTest {
         assertSame(ownImageInfo, historyEntry.getBackgroundImageInfo());
         assertEquals(Color.GREEN, historyEntry.getPrimaryColor().intValue());
         assertEquals(ownFileIdHash, historyEntry.getFileIdHash());
+    }
+
+    @Test
+    public void testGetBitmapOrLoadImage_dailyRefreshOtherImage_doesNotBorrow() {
+        NtpBackgroundDataThemeCollection currentData =
+                setUpCurrentThemeCollection(
+                        createDailyRefreshInfo(JUnitTestGURLs.URL_1, TEST_COLLECTION_ID));
+
+        // The history entry of the collection holds the image it was selected with, which the
+        // collection has rotated away from since. It equals the current background and differs
+        // from it only in the image URL, so the current bitmap is not borrowed.
+        NtpBackgroundDataThemeCollection historyEntry =
+                new NtpBackgroundDataThemeCollection(
+                        PlatformType.ANDROID,
+                        createDailyRefreshInfo(JUnitTestGURLs.URL_2, TEST_COLLECTION_ID),
+                        currentData.getBackgroundImageInfo(),
+                        /* bitmap= */ null,
+                        currentData.getPrimaryColor(),
+                        currentData.getFileIdHash());
+        assertEquals(currentData, historyEntry);
+
+        historyEntry.getBitmapOrLoadImage(_ -> {});
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        // The entry's own image file doesn't exist in this test, so nothing is loaded.
+        assertNull(historyEntry.getBitmap());
     }
 
     @Test
@@ -405,7 +516,7 @@ public class NtpBackgroundDataThemeCollectionUnitTest {
         assertEquals(
                 !attributionActionUrl.isEmpty(),
                 json.getJSONObject(NtpBackgroundDataThemeCollection.CUSTOM_BACKGROUND_INFO_KEY)
-                        .has(NtpBackgroundDataThemeCollection.ATTRIBUTION_ACTION_URL_KEY));
+                        .has(CustomBackgroundInfo.ATTRIBUTION_ACTION_URL_KEY));
         NtpBackgroundDataThemeCollection restored = NtpBackgroundDataThemeCollection.fromJson(json);
 
         assertEquals(platformType, restored.getPlatformType());
@@ -645,6 +756,21 @@ public class NtpBackgroundDataThemeCollectionUnitTest {
         assertNotEquals(info1, infoDailyRefreshEnabled);
     }
 
+    @Test
+    public void testCustomBackgroundInfo_equalsAndHashCode_dailyRefresh() {
+        CustomBackgroundInfo daily =
+                createDailyRefreshInfo(JUnitTestGURLs.URL_1, TEST_COLLECTION_ID);
+        CustomBackgroundInfo dailyOtherImage =
+                createDailyRefreshInfo(JUnitTestGURLs.URL_2, TEST_COLLECTION_ID);
+        CustomBackgroundInfo dailyOtherCollection =
+                createDailyRefreshInfo(JUnitTestGURLs.URL_1, TEST_OTHER_COLLECTION_ID);
+
+        // A collection with daily refresh is one theme whichever image a device shows.
+        assertEquals(daily, dailyOtherImage);
+        assertEquals(daily.hashCode(), dailyOtherImage.hashCode());
+        assertNotEquals(daily, dailyOtherCollection);
+    }
+
     private static NtpBackgroundDataThemeCollection createThemeCollection(
             CustomBackgroundInfo info, @Nullable @ColorInt Integer primaryColor) {
         return new NtpBackgroundDataThemeCollection(
@@ -656,21 +782,33 @@ public class NtpBackgroundDataThemeCollectionUnitTest {
                 /* fileIdHash= */ null);
     }
 
+    /** Returns the info of a static image of {@link #TEST_COLLECTION_ID}. */
+    private static CustomBackgroundInfo createStaticInfo() {
+        return new CustomBackgroundInfo(
+                JUnitTestGURLs.URL_1,
+                TEST_COLLECTION_ID,
+                /* isUploadedImage= */ false,
+                /* isDailyRefreshEnabled= */ false);
+    }
+
+    /** Returns the info of an image of the given theme collection with daily refresh enabled. */
+    private static CustomBackgroundInfo createDailyRefreshInfo(GURL url, String collectionId) {
+        return new CustomBackgroundInfo(
+                url, collectionId, /* isUploadedImage= */ false, /* isDailyRefreshEnabled= */ true);
+    }
+
     /**
-     * Sets a theme collection, which has a bitmap, a BackgroundImageInfo, a primary color and a
-     * file ID hash, as the current background and returns it.
+     * Sets a theme collection with the given info, which has a bitmap, a BackgroundImageInfo, a
+     * primary color and a file ID hash, as the current background and returns it.
      */
-    private static NtpBackgroundDataThemeCollection setUpCurrentThemeCollection() {
+    private static NtpBackgroundDataThemeCollection setUpCurrentThemeCollection(
+            CustomBackgroundInfo info) {
         Matrix matrix = new Matrix();
         matrix.setTranslate(10f, 0f);
         NtpBackgroundDataThemeCollection currentData =
                 new NtpBackgroundDataThemeCollection(
                         PlatformType.ANDROID,
-                        new CustomBackgroundInfo(
-                                JUnitTestGURLs.URL_1,
-                                TEST_COLLECTION_ID,
-                                /* isUploadedImage= */ false,
-                                /* isDailyRefreshEnabled= */ false),
+                        info,
                         new BackgroundImageInfo(
                                 matrix,
                                 new Matrix(matrix),

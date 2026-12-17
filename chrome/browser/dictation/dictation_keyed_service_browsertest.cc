@@ -4,6 +4,7 @@
 
 #include "chrome/browser/dictation/dictation_keyed_service.h"
 
+#include <memory>
 #include <optional>
 #include <string_view>
 
@@ -15,11 +16,11 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/dictation/dictation_browser_test_base.h"
 #include "chrome/browser/dictation/dictation_keyed_service_factory.h"
+#include "chrome/browser/dictation/dom_target.h"
 #include "chrome/browser/dictation/features.h"
 #include "chrome/browser/dictation/listener_stream_provider.h"
 #include "chrome/browser/dictation/metrics.h"
 #include "chrome/browser/dictation/stream_provider.h"
-#include "chrome/browser/dictation/target.h"
 #include "chrome/browser/dictation/test_util.h"
 #include "chrome/browser/feature_engagement/tracker_factory.h"
 #include "chrome/browser/glic/browser_ui/tab_underline_view.h"
@@ -48,6 +49,7 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/device_service.h"
 #include "content/public/browser/global_dom_node_id.h"
+#include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
@@ -58,6 +60,7 @@
 #include "services/device/public/mojom/wake_lock_provider.mojom.h"
 #include "third_party/blink/public/common/context_menu_data/edit_flags.h"
 #include "third_party/blink/public/common/dom/dom_node_id.h"
+#include "third_party/blink/public/common/input/web_input_event.h"
 #include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/events/keycodes/dom/dom_key.h"
 #include "ui/events/keycodes/keyboard_codes.h"
@@ -189,9 +192,13 @@ IN_PROC_BROWSER_TEST_F(DictationKeyedServiceBrowserTest,
   StreamProvider* provider = session_controller()->attached_stream_provider();
   ASSERT_NE(provider, nullptr);
   ASSERT_NE(provider->GetTarget(), nullptr);
-  EXPECT_EQ(provider->GetTarget()->global_dom_node_id().target_element_dom_id,
+  ASSERT_NE(provider->GetTarget()->AsDomTarget(), nullptr);
+  EXPECT_EQ(provider->GetTarget()
+                ->AsDomTarget()
+                ->global_dom_node_id()
+                .target_element_dom_id,
             blink::DOMNodeIdType(123));
-  EXPECT_FALSE(provider->GetTarget()->richly_editable());
+  EXPECT_FALSE(provider->GetTarget()->AsDomTarget()->richly_editable());
 }
 
 // Ensure the context menu item can be used to start a new stream in the same
@@ -220,8 +227,11 @@ IN_PROC_BROWSER_TEST_F(DictationKeyedServiceBrowserTest,
   ASSERT_NE(attached_stream(), nullptr);
   auto stream2_id = attached_stream()->stream_id_for_testing();
   EXPECT_NE(stream1_id, stream2_id);
+  ASSERT_NE(attached_stream()->GetTarget(), nullptr);
+  ASSERT_NE(attached_stream()->GetTarget()->AsDomTarget(), nullptr);
   EXPECT_EQ(attached_stream()
                 ->GetTarget()
+                ->AsDomTarget()
                 ->global_dom_node_id()
                 .target_element_dom_id,
             blink::DOMNodeIdType(456));
@@ -264,16 +274,14 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_NE(attached_stream(), nullptr);
   auto stream2_id = attached_stream()->stream_id_for_testing();
   EXPECT_NE(stream1_id, stream2_id);
-  EXPECT_EQ(attached_stream()
-                ->GetTarget()
-                ->global_dom_node_id()
-                .target_element_dom_id,
+  ASSERT_NE(attached_stream()->GetTarget(), nullptr);
+  DomTarget* dom_target = attached_stream()->GetTarget()->AsDomTarget();
+  ASSERT_NE(dom_target, nullptr);
+  EXPECT_EQ(dom_target->global_dom_node_id().target_element_dom_id,
             blink::DOMNodeIdType(456));
-  EXPECT_EQ(attached_stream()
-                ->GetTarget()
-                ->global_dom_node_id()
-                .document.AsRenderFrameHostIfValid(),
-            window2_contents->GetPrimaryMainFrame());
+  EXPECT_EQ(
+      dom_target->global_dom_node_id().document.AsRenderFrameHostIfValid(),
+      window2_contents->GetPrimaryMainFrame());
 
   // Ensure final transcript can be sent for stream 1 after stream 2 started.
   ExtensionSendTranscriptUpdate(
@@ -303,9 +311,13 @@ IN_PROC_BROWSER_TEST_F(DictationKeyedServiceBrowserTest,
   StreamProvider* provider = session_controller()->attached_stream_provider();
   ASSERT_NE(provider, nullptr);
   ASSERT_NE(provider->GetTarget(), nullptr);
-  EXPECT_EQ(provider->GetTarget()->global_dom_node_id().target_element_dom_id,
+  ASSERT_NE(provider->GetTarget()->AsDomTarget(), nullptr);
+  EXPECT_EQ(provider->GetTarget()
+                ->AsDomTarget()
+                ->global_dom_node_id()
+                .target_element_dom_id,
             blink::DOMNodeIdType(123));
-  EXPECT_TRUE(provider->GetTarget()->richly_editable());
+  EXPECT_TRUE(provider->GetTarget()->AsDomTarget()->richly_editable());
 }
 
 class DictationPasswordLikeFieldBrowserTest
@@ -636,9 +648,9 @@ IN_PROC_BROWSER_TEST_F(DictationKeyedServiceBrowserTest,
 
   // Start a second stream while the first is finalizing. The controller should
   // immediately enter kStreamInitializing.
-  controller->StartDictationStream(DefaultInPageTarget(web_contents()),
-                                   DictationStreamStartTrigger::kSessionStart,
-                                   base::TimeTicks::Now());
+  controller->StartDictationStream(
+      std::make_unique<DomTarget>(DefaultInPageTarget(web_contents())),
+      DictationStreamStartTrigger::kSessionStart, base::TimeTicks::Now());
   EXPECT_EQ(controller->GetState(), SessionState::kStreamInitializing);
 
   // Wait for the stream to enter transcribing state.
@@ -820,6 +832,74 @@ IN_PROC_BROWSER_TEST_F(DictationKeyedServiceBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(DictationKeyedServiceBrowserTest,
+                       EnterInEditableEndsStreamWithoutNewline) {
+  const GURL url =
+      embedded_test_server()->GetURL("/textinput/simple_textarea.html");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+  content::SimulateEndOfPaintHoldingOnPrimaryMainFrame(web_contents());
+  content::MainThreadFrameObserver frame_observer(
+      web_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost());
+  frame_observer.Wait();
+
+  // Focus the textarea so that keyboard input and dictation target it.
+  content::SimulateMouseClickOrTapElementWithId(web_contents(), "text_id");
+
+  // Type an initial character into the textarea.
+  content::SimulateKeyPress(web_contents(), ui::DomKey::FromCharacter('a'),
+                            ui::DomCode::US_A, ui::VKEY_A, false, false, false,
+                            false);
+  EXPECT_EDITABLE_TEXT_EQ("#text_id", "a");
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return web_contents()->IsFocusedElementEditable(); }));
+
+  std::optional<int> dom_node_id =
+      content::GetDOMNodeId(*web_contents()->GetPrimaryMainFrame(), "#text_id");
+  ASSERT_TRUE(dom_node_id.has_value());
+
+  // Start a dictation session for the textarea.
+  StartSession(TargetDetails(content::GlobalDOMNodeId{
+      web_contents()->GetPrimaryMainFrame()->GetWeakDocumentPtr(),
+      blink::DOMNodeIdType(dom_node_id.value())}));
+
+  SessionController* controller = session_controller();
+  ASSERT_NE(controller, nullptr);
+  ListenerStreamProvider* provider = static_cast<ListenerStreamProvider*>(
+      controller->attached_stream_provider());
+  ASSERT_NE(provider, nullptr);
+  auto stream_id = provider->stream_id_for_testing();
+
+  ExtensionWaitForStreamStart(profile(), stream_id);
+  ExtensionSendStreamStateUpdate(profile(), stream_id,
+                                 ExtensionStreamState::kTranscribing);
+  ASSERT_EQ(controller->GetState(), SessionState::kTranscribing);
+
+  // While transcribing, press Enter.
+  ForwardEnterKeyPress(
+      web_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost(),
+      blink::WebInputEvent::kNoModifiers);
+
+  // Verify that pressing Enter causes the stream to finalize.
+  WaitForSessionState(SessionState::kFinalizing);
+  EXPECT_EQ(controller->attached_stream_provider(), nullptr);
+
+  ExtensionWaitForStreamEnd(profile(), stream_id);
+  SimulateSpeechRecognition(provider, ExtensionTranscriptionType::kFinal, "c");
+  ExtensionSendStreamStateUpdate(profile(), stream_id,
+                                 ExtensionStreamState::kComplete);
+
+  WaitForSessionState(SessionState::kInactive);
+
+  // Verify no newline was inserted into the textarea by the Enter key press.
+  EXPECT_EDITABLE_TEXT_EQ("#text_id", "a c");
+
+  // After dictation ends, pressing Enter should insert a newline as normal.
+  ForwardEnterKeyPress(
+      web_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost(),
+      blink::WebInputEvent::kNoModifiers);
+  EXPECT_EDITABLE_TEXT_EQ("#text_id", "a c\n");
+}
+
+IN_PROC_BROWSER_TEST_F(DictationKeyedServiceBrowserTest,
                        AcquiresDisplayWakeLockWhileActive) {
   const GURL url =
       embedded_test_server()->GetURL("/textinput/simple_textarea.html");
@@ -932,11 +1012,16 @@ class DictationGlicBrowserTest : public glic::GlicBrowserTest,
     StreamProvider* provider = controller->attached_stream_provider();
     ASSERT_NE(provider, nullptr);
     ASSERT_NE(provider->GetTarget(), nullptr);
+    ASSERT_NE(provider->GetTarget()->AsDomTarget(), nullptr);
     EXPECT_EQ(provider->GetTarget()
+                  ->AsDomTarget()
                   ->global_dom_node_id()
                   .document.AsRenderFrameHostIfValid(),
               rfh);
-    EXPECT_EQ(provider->GetTarget()->global_dom_node_id().target_element_dom_id,
+    EXPECT_EQ(provider->GetTarget()
+                  ->AsDomTarget()
+                  ->global_dom_node_id()
+                  .target_element_dom_id,
               blink::DOMNodeIdType(*expected_node_id));
   }
 

@@ -31,7 +31,6 @@
 #include "base/numerics/safe_conversions.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/text/break_iterator_data_inline_header.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/ascii_ctype.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_names.h"
 #include "third_party/blink/renderer/platform/wtf/text/unicode.h"
@@ -177,9 +176,10 @@ struct LazyLineBreakIterator::Context {
 
    public:
     ContextChar() = default;
-    explicit ContextChar(UChar ch) : ch(ch), is_space(IsBreakableSpace(ch)) {}
+    explicit ContextChar(CharacterType ch)
+        : ch(ch), is_space(IsBreakableSpace(ch)) {}
 
-    UChar ch = 0;
+    CharacterType ch = 0;
     bool is_space = false;
   };
 
@@ -188,9 +188,9 @@ struct LazyLineBreakIterator::Context {
           wtf_size_t start_offset,
           wtf_size_t index) {
     DCHECK_GE(index, start_offset);
-    CHECK_LE(index, len);
+    DCHECK_LT(index, len);
     if (index > start_offset) {
-      // SAFETY: `index <= len`, and `index > start_offset` guarantees
+      // SAFETY: `index < len`, and `index > start_offset` guarantees
       // `index - 1` is a valid character within `str`.
       last = ContextChar(UNSAFE_BUFFERS(str[index - 1]));
       if (index > start_offset + 1) {
@@ -215,8 +215,8 @@ struct LazyLineBreakIterator::Context {
   }
 
   FastBreakResult ShouldBreakFast(bool disable_soft_hyphen) const {
-    const UChar last_ch = last.ch;
-    const UChar ch = current.ch;
+    const CharacterType last_ch = last.ch;
+    const CharacterType ch = current.ch;
     if (last_ch < kFastLineBreakMinChar || ch < kFastLineBreakMinChar)
         [[unlikely]] {
       return FastBreakResult::kNoBreak;
@@ -291,6 +291,11 @@ inline wtf_size_t LazyLineBreakIterator::NextBreakablePosition(
     base::span<const CharacterType> span) const {
   const CharacterType* str = span.data();
   wtf_size_t len = base::checked_cast<wtf_size_t>(span.size());
+  DCHECK_GE(pos, start_offset_);
+  CHECK_LE(pos, len);
+  if (pos == len) [[unlikely]] {
+    return len;
+  }
   Context<CharacterType> context(str, len, start_offset_, pos);
   wtf_size_t next_break = 0;
   ULineBreak last_line_break;

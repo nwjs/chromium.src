@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/functional/callback.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
@@ -60,7 +61,7 @@ class PrefHashFilter final : public InterceptablePrefFilter {
   // A map from changed paths to their corresponding TrackedPreferences (which
   // aren't owned by this map).
   using ChangedPathsMap =
-      std::map<std::string, raw_ptr<const TrackedPreference, CtnExperimental>>;
+      std::map<std::string, raw_ptr<const TrackedPreference>>;
 
   // Constructs a PrefHashFilter tracking the specified |tracked_preferences|
   // using |pref_hash_store| to check/store hashes. An optional |delegate| is
@@ -130,6 +131,8 @@ class PrefHashFilter final : public InterceptablePrefFilter {
   // construction and before any deferred tasks can run that might need it.
   void SetPrefService(PrefService* pref_service) override;
 
+  void SetMigratedPaths(base::span<const std::string> migrated_paths) override;
+
  private:
   // Friend fixtures for unit testing.
   FRIEND_TEST_ALL_PREFIXES(PrefHashFilterTest,
@@ -170,9 +173,10 @@ class PrefHashFilter final : public InterceptablePrefFilter {
 
   // Performs the deferred work of re-validating preferences after the
   // encryptor has been fetched. This is posted from FinalizeFilterOnLoad.
-  // |pref_store_contents_at_load| is a copy of the preference dictionary as
-  //     it was read from disk, before any resets. This is used to validate
-  //     against the original state.
+  // |pref_store_contents_at_load| is a copy of the parts of the preference
+  //     dictionary returned by CopyContentsForRevalidation(), as they were
+  //     read from disk, before any resets. This is used to validate against
+  //     the original state.
   // |already_reset_paths| is a set of preference paths that were already
   //     found to be invalid and were reset during the initial synchronous
   //     validation pass. These paths will be skipped.
@@ -189,11 +193,23 @@ class PrefHashFilter final : public InterceptablePrefFilter {
   // preference in `changed_paths_`.
   void RecordPrefValueChanges() const;
 
+  // Returns a copy of the parts of |pref_store_contents| that are needed by
+  // DeferredEncryptorRevalidation(): tracked preferences, their hashes, and the
+  // list of reset preferences. This avoids copying the entire pref store.
+  base::DictValue CopyContentsForRevalidation(
+      const base::DictValue& pref_store_contents) const;
+
+  // Returns a copy of the list of reset preferences in |pref_store_contents|,
+  // if present.
+  static std::optional<base::ListValue> CloneResetList(
+      const base::DictValue& pref_store_contents);
+
   // Applies resets found during any validation pass to the live PrefService.
-  // This is posted as a task to run after PrefService initialization is
+  // |reset_list| is the list of reset preferences, or nullopt if there is
+  // none. This is posted as a task to run after PrefService initialization is
   // complete.
   void UpdateTrackedPreferencesResetListInPrefStore(
-      const base::DictValue& pref_store_contents_at_load);
+      std::optional<base::ListValue> reset_list);
 
   // Callback to be invoked only once (and subsequently reset) on the next
   // FilterOnLoad event. It will be allowed to modify the |prefs| handed to
@@ -223,6 +239,9 @@ class PrefHashFilter final : public InterceptablePrefFilter {
   // The set of all paths whose value has changed since the last call to
   // FilterSerializeData.
   ChangedPathsMap changed_paths_;
+
+  // The set of paths migrated during FilterOnLoad (e.g. initial preferences).
+  std::vector<std::string> migrated_paths_;
 
   // The total number of reporting IDs.
   const size_t reporting_ids_count_;

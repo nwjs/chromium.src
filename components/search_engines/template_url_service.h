@@ -524,8 +524,11 @@ class TemplateURLService final : public WebDataServiceConsumer,
   void RepairStarterPackEngines();
 
   // Removes all user-added and auto-generated search engines from the model and
-  // database. Does not remove prepopulated engines, starter pack engines,
-  // policy engines, or extension-controlled engines.
+  // database, including prepopulated engines that are not in the profile's
+  // regional list (e.g. selected from the "More search engines" dialog in
+  // settings). Does not remove the default search engine, regional prepopulated
+  // engines, starter pack engines, policy engines, or extension-controlled
+  // engines.
   void RemoveUserAddedTemplateURLs();
 
   // Observers used to listen for changes to the model.
@@ -698,10 +701,10 @@ class TemplateURLService final : public WebDataServiceConsumer,
   friend class ProfileInternalsHandler;
 
   using GUIDToTURL =
-      std::map<std::string, raw_ptr<TemplateURL, CtnExperimental>>;
+      std::map<std::string, raw_ptr<TemplateURL, DanglingUntriaged>>;
 
   using IdToTURL =
-      std::map<TemplateURLID, raw_ptr<TemplateURL, CtnExperimental>>;
+      std::map<TemplateURLID, raw_ptr<TemplateURL, DanglingUntriaged>>;
 
   // A mapping from keywords to the corresponding TemplateURLs.
   // This is a multimap, so the system can
@@ -712,7 +715,7 @@ class TemplateURLService final : public WebDataServiceConsumer,
   // value for each key must traverse through all matching items. The vast
   // majority of keywords should only have one item.
   using KeywordToTURL =
-      std::multimap<std::u16string, raw_ptr<TemplateURL, CtnExperimental>>;
+      std::multimap<std::u16string, raw_ptr<TemplateURL, DanglingUntriaged>>;
 
   // Declaration of values to be used in an enumerated histogram to tally
   // changes to the default search provider from various entry points. In
@@ -887,6 +890,11 @@ class TemplateURLService final : public WebDataServiceConsumer,
   // by the user.
   void MaybeSetIsActiveSearchEngines(OwnedTemplateURLVector* template_urls);
 
+  // Returns whether `template_url` is a prepopulated engine from the profile's
+  // regional list. Prepopulated engines from other regions (e.g. selected from
+  // the "More search engines" dialog in settings) are not.
+  bool IsRegionalPrepopulatedEngine(const TemplateURL& template_url) const;
+
   // Returns the TemplateURL corresponding to |prepopulated_id|, if any.
   // TODO(crbug.com/570940695): When several engines share `prepopulated_id`,
   // this returns the first match in insertion order rather than ranking
@@ -977,7 +985,7 @@ class TemplateURLService final : public WebDataServiceConsumer,
   IdToTURL id_to_turl_;
 
   // Mapping from keyword to TemplateURLs created by the policy.
-  base::flat_map<std::u16string, raw_ptr<TemplateURL, CtnExperimental>>
+  base::flat_map<std::u16string, raw_ptr<TemplateURL, DanglingUntriaged>>
       enterprise_search_keyword_to_turl_;
 
   OwnedTemplateURLVector template_urls_;

@@ -144,6 +144,7 @@ if (!is_android) {
       "//base/test:test_support",
       "//chrome/app:generated_resources",
       "//chrome/app/vector_icons",
+      "//chrome/browser/password_manager",
       "//chrome/browser/ui:test_support",
       "//chrome/browser/ui/passwords:test_support_ui",
       "//chrome/test:test_support",
@@ -158,8 +159,10 @@ if (!is_android) {
       "//components/password_manager/core/browser:metrics_util",
       "//components/permissions:test_support",
       "//components/tabs:test_support",
+      "//components/ukm:test_support",
       "//content/test:test_support",
       "//device/fido",
+      "//services/metrics/public/cpp:ukm_builders",
       "//testing/gmock",
       "//testing/gtest",
       "//ui/base",
@@ -192,5 +195,28 @@ if (!is_android) {
       "//net:test_support",
       "//testing/gtest",
     ]
+  }
+
+  if (!is_chromeos_device) {
+    source_set("interactive_ui_tests") {
+      testonly = true
+      defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+      sources = [ "ambient/ambient_signin_interactive_uitest.cc" ]
+      deps = [
+        "//base",
+        "//base/test:test_support",
+        "//chrome/browser/ui/views/permissions",
+        "//chrome/test:test_support",
+        "//content/public/browser",
+        "//content/public/common",
+        "//content/test:test_support",
+        "//device/fido",
+        "//device/fido:test_support",
+        "//net",
+        "//net:test_support",
+        "//testing/gtest",
+        "//ui/views",
+      ]
+    }
   }
 }

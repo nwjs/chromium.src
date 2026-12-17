@@ -42,18 +42,18 @@ class TabManagementTool : public Tool, public TabListInterfaceObserver {
   ~TabManagementTool() override;
 
   // actor::Tool:
-  void Validate(ToolCallback callback) override;
-  void Invoke(ToolCallback callback) override;
+  void Validate(DeprecatedToolCallback callback) override;
+  void Invoke(ToolResultCallback callback) override;
   std::string DebugString() const override;
   std::string JournalEvent() const override;
   std::unique_ptr<ObservationDelayController> GetObservationDelayer(
       ObservationDelayController::PageStabilityConfig page_stability_config)
       override;
   void UpdateTaskBeforeInvoke(ActorTask& task,
-                              ToolCallback callback) const override;
+                              DeprecatedToolCallback callback) const override;
   void UpdateTaskAfterInvoke(ActorTask& task,
-                             mojom::ActionResultPtr result,
-                             ToolCallback callback) const override;
+                             ToolResult result,
+                             ToolResultCallback callback) const override;
   ActorSurfaceHandle GetTargetActorSurface() const override;
 
   // TabListInterfaceObserver:
@@ -77,7 +77,7 @@ class TabManagementTool : public Tool, public TabListInterfaceObserver {
 
   Action action_;
 
-  ToolCallback callback_;
+  ToolResultCallback callback_;
 
   // Used for activate or close action. For the create action, this will be
   // updated to the newly created tab after `Invoke()` is called.

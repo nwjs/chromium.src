@@ -41,7 +41,6 @@
 #include "ui/base/ime/linux/fake_input_method_context.h"
 #include "ui/base/ime/linux/linux_input_method_context.h"
 #include "ui/base/ime/text_edit_commands.h"
-#include "ui/base/ime/text_input_flags.h"
 #include "ui/base/ozone_buildflags.h"
 #include "ui/base/ui_base_switches.h"
 #include "ui/color/color_id.h"
@@ -49,10 +48,6 @@
 #include "ui/color/color_provider_key.h"
 #include "ui/color/color_provider_manager.h"
 #include "ui/display/display.h"
-#include "ui/events/keycodes/dom/dom_code.h"
-#include "ui/events/keycodes/dom/dom_keyboard_layout.h"
-#include "ui/events/keycodes/dom/dom_keyboard_layout_manager.h"
-#include "ui/events/keycodes/dom/keycode_converter.h"
 #include "ui/gfx/animation/animation.h"
 #include "ui/gfx/font_render_params.h"
 #include "ui/gfx/geometry/rect.h"
@@ -65,7 +60,6 @@
 #include "ui/gfx/skbitmap_operations.h"
 #include "ui/gtk/gtk_color_mixers.h"
 #include "ui/gtk/gtk_compat.h"
-#include "ui/gtk/gtk_key_bindings_handler.h"
 #include "ui/gtk/gtk_ui_platform.h"
 #include "ui/gtk/gtk_ui_platform_stub.h"
 #include "ui/gtk/gtk_util.h"
@@ -80,6 +74,7 @@
 #include "ui/gtk/window_frame_provider_gtk.h"
 #include "ui/linux/cursor_theme_manager_observer.h"
 #include "ui/linux/device_scale_factor_observer.h"
+#include "ui/linux/linux_key_bindings_handler.h"
 #include "ui/linux/linux_ui.h"
 #include "ui/linux/linux_ui_delegate.h"
 #include "ui/linux/nav_button_provider.h"
@@ -122,29 +117,32 @@ gfx::FontRenderParams GetGtkFontRenderParams() {
   gfx::FontRenderParams params;
   params.antialiasing = antialias != 0;
 
-  if (hinting == 0 || !hint_style ||
-      UNSAFE_TODO(strcmp(hint_style, "hintnone")) == 0) {
+  if (hinting == 0 || !hint_style) {
     params.hinting = gfx::FontRenderParams::HINTING_NONE;
-  } else if (UNSAFE_TODO(strcmp(hint_style, "hintslight")) == 0) {
+  } else if (const std::string_view style(hint_style); style == "hintnone") {
+    params.hinting = gfx::FontRenderParams::HINTING_NONE;
+  } else if (style == "hintslight") {
     params.hinting = gfx::FontRenderParams::HINTING_SLIGHT;
-  } else if (UNSAFE_TODO(strcmp(hint_style, "hintmedium")) == 0) {
+  } else if (style == "hintmedium") {
     params.hinting = gfx::FontRenderParams::HINTING_MEDIUM;
-  } else if (UNSAFE_TODO(strcmp(hint_style, "hintfull")) == 0) {
+  } else if (style == "hintfull") {
     params.hinting = gfx::FontRenderParams::HINTING_FULL;
   } else {
     LOG(WARNING) << "Unexpected gtk-xft-hintstyle \"" << hint_style << "\"";
     params.hinting = gfx::FontRenderParams::HINTING_NONE;
   }
 
-  if (!rgba || UNSAFE_TODO(strcmp(rgba, "none")) == 0) {
+  if (!rgba) {
     params.subpixel_rendering = gfx::FontRenderParams::SUBPIXEL_RENDERING_NONE;
-  } else if (UNSAFE_TODO(strcmp(rgba, "rgb")) == 0) {
+  } else if (const std::string_view rgba_str(rgba); rgba_str == "none") {
+    params.subpixel_rendering = gfx::FontRenderParams::SUBPIXEL_RENDERING_NONE;
+  } else if (rgba_str == "rgb") {
     params.subpixel_rendering = gfx::FontRenderParams::SUBPIXEL_RENDERING_RGB;
-  } else if (UNSAFE_TODO(strcmp(rgba, "bgr")) == 0) {
+  } else if (rgba_str == "bgr") {
     params.subpixel_rendering = gfx::FontRenderParams::SUBPIXEL_RENDERING_BGR;
-  } else if (UNSAFE_TODO(strcmp(rgba, "vrgb")) == 0) {
+  } else if (rgba_str == "vrgb") {
     params.subpixel_rendering = gfx::FontRenderParams::SUBPIXEL_RENDERING_VRGB;
-  } else if (UNSAFE_TODO(strcmp(rgba, "vbgr")) == 0) {
+  } else if (rgba_str == "vbgr") {
     params.subpixel_rendering = gfx::FontRenderParams::SUBPIXEL_RENDERING_VBGR;
   } else {
     LOG(WARNING) << "Unexpected gtk-xft-rgba \"" << rgba << "\"";
@@ -283,10 +281,10 @@ bool GtkUi::Initialize() {
   };
 
   GtkSettings* settings = gtk_settings_get_default();
-  connect(settings, "notify::gtk-theme-name", &GtkUi::OnThemeChanged);
+  for (const auto& signal : GetThemeChangedSignals(settings)) {
+    connect(settings, signal.c_str(), &GtkUi::OnThemeChanged);
+  }
   connect(settings, "notify::gtk-icon-theme-name", &GtkUi::OnThemeChanged);
-  connect(settings, "notify::gtk-application-prefer-dark-theme",
-          &GtkUi::OnThemeChanged);
   connect(settings, "notify::gtk-cursor-theme-name",
           &GtkUi::OnCursorThemeNameChanged);
   connect(settings, "notify::gtk-cursor-theme-size",
@@ -295,6 +293,7 @@ bool GtkUi::Initialize() {
           &GtkUi::OnEnableAnimationsChanged);
   connect(settings, "notify::gtk-enable-primary-paste",
           &GtkUi::OnPrimaryPasteChanged);
+  connect(settings, "notify::gtk-font-name", &GtkUi::OnFontNameChanged);
 
   // Listen for DPI changes, if supported.  GdkScreen was removed in GTK4, so
   // `gtk-xft-dpi` is the only DPI source there, even if it's currently unset
@@ -333,8 +332,6 @@ bool GtkUi::Initialize() {
 }
 
 void GtkUi::InitializeFontSettings() {
-  gfx::SetFontRenderParamsDeviceScaleFactor(display_config().primary_scale);
-
   auto fake_label = TakeGObject(gtk_label_new(nullptr));
   PangoContext* pc = gtk_widget_get_pango_context(fake_label);
   const PangoFontDescription* desc = pango_context_get_font_description(pc);
@@ -572,11 +569,10 @@ gfx::FontRenderParams GtkUi::GetDefaultFontRenderParams() {
 }
 
 ui::SelectFileDialog* GtkUi::CreateSelectFileDialog(
-    void* listener,
+    ui::SelectFileDialogListener* listener,
     std::unique_ptr<ui::SelectFilePolicy> policy) const {
-  return new SelectFileDialogLinuxGtk(
-      static_cast<ui::SelectFileDialog::Listener*>(listener), std::move(policy),
-      platform_.get());
+  return new SelectFileDialogLinuxGtk(listener, std::move(policy),
+                                      platform_.get());
 }
 
 ui::LinuxUi::WindowFrameAction GtkUi::GetWindowFrameAction(
@@ -682,69 +678,6 @@ ui::WindowFrameProvider* GtkUi::GetWindowFrameProvider(ui::FrameType type,
   return provider.get();
 }
 
-// Mapping from GDK dead keys to corresponding printable character.
-static struct {
-  guint gdk_key;
-  guint16 unicode;
-} kDeadKeyMapping[] = {
-    {GDK_KEY_dead_grave, 0x0060},      {GDK_KEY_dead_acute, 0x0027},
-    {GDK_KEY_dead_circumflex, 0x005e}, {GDK_KEY_dead_tilde, 0x007e},
-    {GDK_KEY_dead_diaeresis, 0x00a8},
-};
-
-base::flat_map<std::string, std::string> GtkUi::GetKeyboardLayoutMap() {
-  GdkDisplay* display = gdk_display_get_default();
-  GdkKeymap* keymap = nullptr;
-  if (!GtkCheckVersion(4)) {
-    keymap = gdk_keymap_get_for_display(display);
-    if (!keymap) {
-      return {};
-    }
-  }
-
-  auto layouts = std::make_unique<ui::DomKeyboardLayoutManager>();
-  auto map = base::flat_map<std::string, std::string>();
-
-  for (const ui::DomCode domcode : ui::kWritingSystemKeyDomCodes) {
-    guint16 keycode = ui::KeycodeConverter::DomCodeToNativeKeycode(domcode);
-    GdkKeymapKey* keys = nullptr;
-    guint* keyvals = nullptr;
-    gint n_entries = 0;
-
-    // The order of the layouts is based on the system default ordering in
-    // Keyboard Settings. The currently active layout does not affect this
-    // order.
-    const bool success =
-        GtkCheckVersion(4) ? gdk_display_map_keycode(display, keycode, &keys,
-                                                     &keyvals, &n_entries)
-                           : gdk_keymap_get_entries_for_keycode(
-                                 keymap, keycode, &keys, &keyvals, &n_entries);
-    if (success) {
-      for (gint i = 0; i < n_entries; ++i) {
-        // There are 4 entries per layout group, one each for shift level 0..3.
-        // We only care about the unshifted values (level = 0).
-        if (UNSAFE_TODO(keys[i]).level == 0) {
-          uint16_t unicode = gdk_keyval_to_unicode(UNSAFE_TODO(keyvals[i]));
-          if (unicode == 0) {
-            for (const auto& i_dead : kDeadKeyMapping) {
-              if (UNSAFE_TODO(keyvals[i]) == i_dead.gdk_key) {
-                unicode = i_dead.unicode;
-              }
-            }
-          }
-          if (unicode != 0) {
-            layouts->GetLayout(UNSAFE_TODO(keys[i]).group)
-                ->AddKeyMapping(domcode, unicode);
-          }
-        }
-      }
-    }
-    g_free(keys);
-    g_free(keyvals);
-  }
-  return layouts->GetFirstAsciiCapableLayout()->GetMap();
-}
-
 std::string GtkUi::GetCursorThemeName() {
   gchar* theme = nullptr;
   g_object_get(gtk_settings_get_default(), "gtk-cursor-theme-name", &theme,
@@ -777,21 +710,9 @@ int GtkUi::GetCursorThemeSize() {
 
 ui::TextEditCommand GtkUi::GetTextEditCommandForEvent(const ui::Event& event,
                                                       int text_flags) {
-  // Skip mapping arrow keys to edit commands for vertical text fields in a
-  // renderer.  Blink handles them.  See crbug.com/484651.
-  if (text_flags & ui::TEXT_INPUT_FLAG_VERTICAL) {
-    ui::KeyboardCode code = event.AsKeyEvent()->key_code();
-    if (code == ui::VKEY_LEFT || code == ui::VKEY_RIGHT ||
-        code == ui::VKEY_UP || code == ui::VKEY_DOWN) {
-      return ui::TextEditCommand::INVALID_COMMAND;
-    }
-  }
-
-  // Ensure that we have a keyboard handler.
   if (!key_bindings_handler_) {
-    key_bindings_handler_ = std::make_unique<GtkKeyBindingsHandler>();
+    key_bindings_handler_ = std::make_unique<ui::LinuxKeyBindingsHandler>();
   }
-
   return key_bindings_handler_->MatchEvent(event);
 }
 
@@ -845,6 +766,14 @@ void GtkUi::OnEnableAnimationsChanged(GtkSettings* settings,
 void GtkUi::OnPrimaryPasteChanged(GtkSettings* settings, GtkParamSpec* param) {
   primary_paste_observers().Notify(
       &ui::PrimaryPastePrefObserver::OnPrimaryPastePrefChanged);
+}
+
+void GtkUi::OnFontNameChanged(GtkSettings* settings, GtkParamSpec* param) {
+  // Callbacks reload the cached fonts first, so that observers of the native
+  // theme pick up the new font.
+  if (UpdateDefaultFont()) {
+    native_theme_->NotifyOnNativeThemeUpdated();
+  }
 }
 
 void GtkUi::OnGtkXftDpiChanged(GtkSettings* settings, GParamSpec* param) {
@@ -970,8 +899,12 @@ void GtkUi::UpdateDeviceScaleFactor() {
     device_scale_factor_observer_list().Notify(
         &ui::DeviceScaleFactorObserver::OnDeviceScaleFactorChanged);
   }
-  set_default_font_settings(std::nullopt);
   default_font_render_params_.reset();
+  // When the font scale isn't included in the device scale factor, it scales
+  // the default font instead, so a DPI change may change the default font.
+  if (UpdateDefaultFont()) {
+    native_theme_->NotifyOnNativeThemeUpdated();
+  }
   // On GTK4, the cursor theme size depends on the display scale factor.
   OnCursorThemeSizeChanged(gtk_settings_get_default(), nullptr);
 }

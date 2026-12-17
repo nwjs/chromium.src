@@ -4,12 +4,15 @@
 
 #include "components/signin/internal/identity_manager/primary_account_manager.h"
 
+#include <initializer_list>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
@@ -53,7 +56,24 @@ struct ExpectedAccessPoints {
   std::optional<AccessPoint> sync_opt_in = std::nullopt;
   std::optional<ProfileSignout> sign_out = std::nullopt;
   std::optional<ProfileSignout> turn_off_sync = std::nullopt;
+  std::optional<AccessPoint> account_switch_sign_in = std::nullopt;
+  std::optional<ProfileSignout> account_switch_sign_out = std::nullopt;
 };
+
+// Returns the expected histogram buckets for `samples`, each recorded once.
+// Missing samples are ignored, and duplicate samples are merged into a single
+// bucket.
+template <typename T>
+std::vector<Bucket> ToBuckets(std::initializer_list<std::optional<T>> samples) {
+  std::map<T, int> counts;
+  for (const std::optional<T>& sample : samples) {
+    if (sample.has_value()) {
+      ++counts[*sample];
+    }
+  }
+  return base::ToVector(
+      counts, [](const auto& p) { return Bucket(p.first, p.second); });
+}
 }  // namespace
 
 class PrimaryAccountManagerTest : public testing::Test,
@@ -98,34 +118,35 @@ class PrimaryAccountManagerTest : public testing::Test,
   }
 
   void CheckSigninMetrics(ExpectedAccessPoints access_points) {
-    std::vector<Bucket> expected_sign_in_buckets;
-    if (access_points.sign_in.has_value()) {
-      expected_sign_in_buckets.emplace_back(*access_points.sign_in, 1);
-    }
-    EXPECT_THAT(histogram_tester_.GetAllSamples("Signin.SignIn.Completed"),
-                ElementsAreArray(expected_sign_in_buckets));
+    EXPECT_THAT(
+        histogram_tester_.GetAllSamples("Signin.SignIn.Completed"),
+        ElementsAreArray(ToBuckets<AccessPoint>(
+            {access_points.sign_in, access_points.account_switch_sign_in})));
+    EXPECT_THAT(
+        histogram_tester_.GetAllSamples("Signin.SignIn.Completed2"),
+        ElementsAreArray(ToBuckets<AccessPoint>({access_points.sign_in})));
+    EXPECT_THAT(histogram_tester_.GetAllSamples("Signin.SignIn.AccountSwitch"),
+                ElementsAreArray(ToBuckets<AccessPoint>(
+                    {access_points.account_switch_sign_in})));
 
-    std::vector<Bucket> expected_sync_opt_in_buckets;
-    if (access_points.sync_opt_in.has_value()) {
-      expected_sync_opt_in_buckets.emplace_back(*access_points.sync_opt_in, 1);
-    }
-    EXPECT_THAT(histogram_tester_.GetAllSamples("Signin.SyncOptIn.Completed"),
-                ElementsAreArray(expected_sync_opt_in_buckets));
+    EXPECT_THAT(
+        histogram_tester_.GetAllSamples("Signin.SyncOptIn.Completed"),
+        ElementsAreArray(ToBuckets<AccessPoint>({access_points.sync_opt_in})));
 
-    std::vector<Bucket> expected_sign_out_buckets;
-    if (access_points.sign_out.has_value()) {
-      expected_sign_out_buckets.emplace_back(*access_points.sign_out, 1);
-    }
-    EXPECT_THAT(histogram_tester_.GetAllSamples("Signin.SignOut.Completed"),
-                ElementsAreArray(expected_sign_out_buckets));
+    EXPECT_THAT(
+        histogram_tester_.GetAllSamples("Signin.SignOut.Completed"),
+        ElementsAreArray(ToBuckets<ProfileSignout>(
+            {access_points.sign_out, access_points.account_switch_sign_out})));
+    EXPECT_THAT(
+        histogram_tester_.GetAllSamples("Signin.SignOut.Completed2"),
+        ElementsAreArray(ToBuckets<ProfileSignout>({access_points.sign_out})));
+    EXPECT_THAT(histogram_tester_.GetAllSamples("Signin.SignOut.AccountSwitch"),
+                ElementsAreArray(ToBuckets<ProfileSignout>(
+                    {access_points.account_switch_sign_out})));
 
-    std::vector<Bucket> expected_turn_off_sync_buckets;
-    if (access_points.turn_off_sync.has_value()) {
-      expected_turn_off_sync_buckets.emplace_back(*access_points.turn_off_sync,
-                                                  1);
-    }
     EXPECT_THAT(histogram_tester_.GetAllSamples("Signin.SyncTurnOff.Completed"),
-                ElementsAreArray(expected_turn_off_sync_buckets));
+                ElementsAreArray(
+                    ToBuckets<ProfileSignout>({access_points.turn_off_sync})));
   }
 
   void CheckInitializeAccountInfoStateHistogram(
@@ -506,7 +527,7 @@ TEST_F(PrimaryAccountManagerTest, UnconsentedSignOutWhileProhibited) {
 }
 
 #if BUILDFLAG(IS_IOS)
-// Tests `OnEndBatchOfPrimaryAccountChanges()` with
+// Tests `OnEndBatchOfPrimaryAccountChanges()` and account switch metrics with
 // `StartBatchOfPrimaryAccountChanges()`.
 TEST_F(PrimaryAccountManagerTest, BatchOfPrimaryAccountChanges) {
   CreatePrimaryAccountManager();
@@ -521,6 +542,7 @@ TEST_F(PrimaryAccountManagerTest, BatchOfPrimaryAccountChanges) {
   EXPECT_EQ(1, num_unconsented_account_changed_);
   EXPECT_EQ(1, num_end_batch_of_primary_account_changes_);
   EXPECT_FALSE(manager_->IsBatchOfPrimaryAccountChangesInProgress());
+  CheckSigninMetrics({.sign_in = AccessPoint::kStartPage});
 
   base::ScopedClosureRunner scoped_closure_runner =
       manager_->StartBatchOfPrimaryAccountChanges();
@@ -529,12 +551,19 @@ TEST_F(PrimaryAccountManagerTest, BatchOfPrimaryAccountChanges) {
   manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
   EXPECT_EQ(2, num_unconsented_account_changed_);
   EXPECT_EQ(1, num_end_batch_of_primary_account_changes_);
+  CheckSigninMetrics(
+      {.sign_in = AccessPoint::kStartPage,
+       .account_switch_sign_out = signin_metrics::ProfileSignout::kTest});
 
   manager_->SetPrimaryAccountInfo(
       account_tracker()->GetAccountInfo(account_id2).GetCoreAccountInfo(),
-      ConsentLevel::kSignin, AccessPoint::kStartPage);
+      ConsentLevel::kSignin, AccessPoint::kSettings);
   EXPECT_EQ(3, num_unconsented_account_changed_);
   EXPECT_EQ(1, num_end_batch_of_primary_account_changes_);
+  CheckSigninMetrics(
+      {.sign_in = AccessPoint::kStartPage,
+       .account_switch_sign_in = AccessPoint::kSettings,
+       .account_switch_sign_out = signin_metrics::ProfileSignout::kTest});
 
   scoped_closure_runner.RunAndReset();
   EXPECT_FALSE(manager_->IsBatchOfPrimaryAccountChangesInProgress());
@@ -544,6 +573,11 @@ TEST_F(PrimaryAccountManagerTest, BatchOfPrimaryAccountChanges) {
   manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
   EXPECT_EQ(4, num_unconsented_account_changed_);
   EXPECT_EQ(3, num_end_batch_of_primary_account_changes_);
+  CheckSigninMetrics(
+      {.sign_in = AccessPoint::kStartPage,
+       .sign_out = signin_metrics::ProfileSignout::kTest,
+       .account_switch_sign_in = AccessPoint::kSettings,
+       .account_switch_sign_out = signin_metrics::ProfileSignout::kTest});
 }
 #endif  // BUILDFLAG(IS_IOS)
 #endif
@@ -1103,97 +1137,6 @@ TEST_F(PrimaryAccountManagerTest, ExplicitSigninFollowedByWebSignin) {
   EXPECT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
 }
 
-TEST_F(PrimaryAccountManagerTest, AccountStoragePrefFeatureDisabled) {
-  base::test::ScopedFeatureList feature;
-  feature.InitAndDisableFeature(switches::kEnablePreferencesAccountStorage);
-  CreatePrimaryAccountManager();
-  // false by default.
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kPrefsThemesSearchEnginesAccountStorageEnabled));
-  // Signing in does not set the pref.
-  CoreAccountId account_id =
-      AddToAccountTracker(GaiaId("account_id"), "user@gmail.com");
-  manager_->SetPrimaryAccountInfo(
-      account_tracker()->GetAccountInfo(account_id).GetCoreAccountInfo(),
-      signin::ConsentLevel::kSignin,
-      signin_metrics::AccessPoint::kProfileMenuPrimaryButton);
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kPrefsThemesSearchEnginesAccountStorageEnabled));
-  manager_->SetPrimaryAccountInfo(
-      account_tracker()->GetAccountInfo(account_id).GetCoreAccountInfo(),
-      signin::ConsentLevel::kSync,
-      signin_metrics::AccessPoint::kProfileMenuPrimaryButton);
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kPrefsThemesSearchEnginesAccountStorageEnabled));
-}
-
-TEST_F(PrimaryAccountManagerTest, AccountStoragePrefExistingSyncUser) {
-  {
-    // Feature disabled.
-    base::test::ScopedFeatureList feature;
-    feature.InitAndDisableFeature(switches::kEnablePreferencesAccountStorage);
-    CreatePrimaryAccountManager();
-    CoreAccountId account_id =
-        AddToAccountTracker(GaiaId("account_id"), "user@gmail.com");
-    manager_->SetPrimaryAccountInfo(
-        account_tracker()->GetAccountInfo(account_id).GetCoreAccountInfo(),
-        signin::ConsentLevel::kSync,
-        signin_metrics::AccessPoint::kProfileMenuPrimaryButton);
-    ASSERT_FALSE(prefs()->GetBoolean(
-        prefs::kPrefsThemesSearchEnginesAccountStorageEnabled));
-    ShutDownManager();
-  }
-
-  {
-    // Restarting with kSync consent sets the preference.
-    base::test::ScopedFeatureList feature{
-        switches::kEnablePreferencesAccountStorage};
-    CreatePrimaryAccountManager();
-    ASSERT_TRUE(manager_->HasPrimaryAccount(signin::ConsentLevel::kSync));
-    EXPECT_TRUE(prefs()->GetBoolean(
-        prefs::kPrefsThemesSearchEnginesAccountStorageEnabled));
-  }
-}
-
-TEST_F(PrimaryAccountManagerTest, AccountStoragePrefRollback) {
-  base::test::ScopedFeatureList feature;
-  feature.InitAndDisableFeature(switches::kEnablePreferencesAccountStorage);
-
-  prefs()->SetBoolean(prefs::kPrefsThemesSearchEnginesAccountStorageEnabled,
-                      true);
-  CreatePrimaryAccountManager();
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kPrefsThemesSearchEnginesAccountStorageEnabled));
-}
-
-TEST_F(PrimaryAccountManagerTest, AccountStoragePrefNewUser) {
-  // New signin sets the prefs.
-  base::test::ScopedFeatureList feature{
-      switches::kEnablePreferencesAccountStorage};
-  CreatePrimaryAccountManager();
-  ASSERT_FALSE(manager_->HasPrimaryAccount(signin::ConsentLevel::kSignin));
-  // Pref is false by default.
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kPrefsThemesSearchEnginesAccountStorageEnabled));
-  CoreAccountId account_id =
-      AddToAccountTracker(GaiaId("account_id"), "user@gmail.com");
-  // Signing in sets the pref.
-  manager_->SetPrimaryAccountInfo(
-      account_tracker()->GetAccountInfo(account_id).GetCoreAccountInfo(),
-      signin::ConsentLevel::kSignin,
-      signin_metrics::AccessPoint::kProfileMenuPrimaryButton);
-  EXPECT_TRUE(prefs()->GetBoolean(
-      prefs::kPrefsThemesSearchEnginesAccountStorageEnabled));
-
-// ChromeOS does not support signing out.
-#if !BUILDFLAG(IS_CHROMEOS)
-  // Signout does not clear the pref.
-  manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
-  EXPECT_TRUE(prefs()->GetBoolean(
-      prefs::kPrefsThemesSearchEnginesAccountStorageEnabled));
-#endif  // !BUILDFLAG(IS_CHROMEOS)
-}
-
 // Explicit sign-in prefs for bookmarks and extensions are only used on Dice
 // platforms.
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
@@ -1239,13 +1182,9 @@ TEST_F(PrimaryAccountManagerTest,
 // TODO(crbug.com/475822503): Delete this test once Dice migration is complete.
 TEST_F(PrimaryAccountManagerTest,
        ExplicitSigninPrefsClearedWhenImplicitlySigningIn) {
-  base::test::ScopedFeatureList feature{
-      switches::kEnablePreferencesAccountStorage};
   GaiaId gaia_id("account_id");
   // Set prefs set during an explicit signin.
   prefs()->SetBoolean(prefs::kExplicitBrowserSignin, true);
-  prefs()->SetBoolean(prefs::kPrefsThemesSearchEnginesAccountStorageEnabled,
-                      true);
   SigninPrefs(*prefs()).SetExtensionsExplicitBrowserSignin(gaia_id, true);
   SigninPrefs(*prefs()).SetBookmarksExplicitBrowserSignin(gaia_id, true);
 
@@ -1260,9 +1199,7 @@ TEST_F(PrimaryAccountManagerTest,
   // The explicit signin pref should be cleared.
   EXPECT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
 
-  // Prefs, bookmarks and extensions explicit signin prefs should be cleared.
-  EXPECT_FALSE(prefs()->GetBoolean(
-      prefs::kPrefsThemesSearchEnginesAccountStorageEnabled));
+  // Bookmarks and extensions explicit signin prefs should be cleared.
   EXPECT_FALSE(
       SigninPrefs(*prefs()).GetExtensionsExplicitBrowserSignin(gaia_id));
   EXPECT_FALSE(

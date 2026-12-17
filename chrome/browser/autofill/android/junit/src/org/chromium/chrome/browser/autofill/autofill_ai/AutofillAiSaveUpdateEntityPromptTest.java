@@ -13,11 +13,10 @@ import static org.junit.Assert.assertNull;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
-
-import static org.chromium.chrome.browser.autofill.autofill_ai.AutofillAiSaveUpdateEntityPrompt.ENTITY_EDITOR_OPENED_HISTOGRAM;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import android.graphics.Paint;
+import android.graphics.drawable.Drawable;
 import android.text.SpannableString;
 import android.text.style.ClickableSpan;
 import android.view.Gravity;
@@ -27,6 +26,8 @@ import android.widget.TextView;
 
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
 
+import org.jni_zero.JniRawPtr;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -34,26 +35,18 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.autofill.PersonalDataManager;
-import org.chromium.chrome.browser.autofill.PersonalDataManagerFactory;
-import org.chromium.chrome.browser.autofill.editors.autofill_ai.EntityEditorCoordinator;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.components.autofill.autofill_ai.AutofillAiWalletNoticeFunnelEvents;
 import org.chromium.components.autofill.autofill_ai.EntityAttributeUpdateType;
-import org.chromium.components.autofill.autofill_ai.EntityInstance;
-import org.chromium.components.autofill.autofill_ai.RecordType;
 import org.chromium.components.autofill.autofill_ai.utils.TestUtils;
 import org.chromium.components.autofill.payments.LegalMessageLine;
-import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.ui.base.TestActivity;
 import org.chromium.ui.modaldialog.ModalDialogManager.ModalDialogType;
 import org.chromium.ui.modaldialog.ModalDialogProperties;
@@ -65,10 +58,7 @@ import java.util.List;
 
 /** Unit tests for {@link AutofillAiSaveUpdateEntityPrompt}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@EnableFeatures({
-    ChromeFeatureList.AUTOFILL_AI_EDIT_ENTITIES_FROM_SAVE_UPDATE_PROMPT,
-    ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA
-})
+@EnableFeatures({ChromeFeatureList.AUTOFILL_ENABLE_GRADIENT_GOOGLE_LOGOS})
 public class AutofillAiSaveUpdateEntityPromptTest {
     private static final long NATIVE_AUTOFILL_AI_SAVE_UPDATE_ENTITY_PROMPT_CONTROLLER = 100L;
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -78,17 +68,12 @@ public class AutofillAiSaveUpdateEntityPromptTest {
             new ActivityScenarioRule<>(TestActivity.class);
 
     @Mock private AutofillAiSaveUpdateEntityPromptController.Natives mPromptControllerJni;
-    @Mock private Profile mProfile;
-    @Mock private IdentityManager mIdentityManager;
-    @Mock private PersonalDataManager mPersonalDataManager;
-    @Mock private EntityEditorCoordinator mEntityEditor;
 
-    private final EntityInstance mEntity =
-            new EntityInstance.Builder(TestUtils.getVehicleEntityType())
-                    .setGuid("guid1")
-                    .setRecordType(RecordType.LOCAL)
-                    .build();
     private TestActivity mActivity;
+    private JniRawPtr<
+                    AutofillAiSaveUpdateEntityPromptController
+                            .NativeAutofillAiSaveUpdateEntityPromptController>
+            mNativeController;
     private AutofillAiSaveUpdateEntityPromptController mPromptController;
     private AutofillAiSaveUpdateEntityPrompt mPrompt;
     private FakeModalDialogManager mModalDialogManager;
@@ -96,17 +81,35 @@ public class AutofillAiSaveUpdateEntityPromptTest {
     @Before
     public void setUp() {
         mActivityScenarioRule.getScenario().onActivity(activity -> mActivity = activity);
-        IdentityServicesProvider.setIdentityManagerForTesting(mIdentityManager);
-        PersonalDataManagerFactory.setInstanceForTesting(mPersonalDataManager);
         AutofillAiSaveUpdateEntityPromptControllerJni.setInstanceForTesting(mPromptControllerJni);
-        mPromptController =
-                AutofillAiSaveUpdateEntityPromptController.create(
-                        NATIVE_AUTOFILL_AI_SAVE_UPDATE_ENTITY_PROMPT_CONTROLLER);
+        mNativeController =
+                JniRawPtr.createForTesting(NATIVE_AUTOFILL_AI_SAVE_UPDATE_ENTITY_PROMPT_CONTROLLER);
+        mPromptController = AutofillAiSaveUpdateEntityPromptController.create(mNativeController);
         mModalDialogManager = new FakeModalDialogManager(ModalDialogType.APP);
         mPrompt =
                 new AutofillAiSaveUpdateEntityPrompt(
-                        mPromptController, mModalDialogManager, mActivity, mProfile, mEntity);
-        mPrompt.setEntityEditorForTesting(mEntityEditor);
+                        mPromptController,
+                        mModalDialogManager,
+                        mActivity,
+                        /* showEquallyWeightedButtons= */ false);
+    }
+
+    @After
+    public void tearDown() {
+        mPromptController.onNativeDestroyed();
+    }
+
+    @Test
+    public void onNativeDestroyed_dropsSubsequentCalls() {
+        mPromptController.onNativeDestroyed();
+
+        mPromptController.onUserAccepted();
+        mPromptController.onUserDeclined();
+        mPromptController.onPromptDismissed();
+        mPromptController.onWalletLinkClicked();
+        mPromptController.onPrivacyPolicyLinkClicked();
+
+        verifyNoInteractions(mPromptControllerJni);
     }
 
     @Test
@@ -116,29 +119,8 @@ public class AutofillAiSaveUpdateEntityPromptTest {
 
         mModalDialogManager.clickPositiveButton();
         assertNull(mModalDialogManager.getShownDialogModel());
-        verify(mPromptControllerJni)
-                .onUserAccepted(eq(NATIVE_AUTOFILL_AI_SAVE_UPDATE_ENTITY_PROMPT_CONTROLLER));
-        verify(mPromptControllerJni)
-                .onPromptDismissed(eq(NATIVE_AUTOFILL_AI_SAVE_UPDATE_ENTITY_PROMPT_CONTROLLER));
-    }
-
-    @Test
-    public void userEdited() {
-        mPrompt.show();
-        assertNotNull(mModalDialogManager.getShownDialogModel());
-
-        EntityInstance editedEntity =
-                new EntityInstance.Builder(TestUtils.getVehicleEntityType())
-                        .setGuid("guid1")
-                        .setRecordType(RecordType.LOCAL)
-                        .build();
-        mPrompt.onDone(editedEntity, /* descriptionStringId= */ 0, /* acceptButtonStringId= */ 0);
-        verify(mPromptControllerJni)
-                .onUserEdited(
-                        eq(NATIVE_AUTOFILL_AI_SAVE_UPDATE_ENTITY_PROMPT_CONTROLLER),
-                        eq(editedEntity));
-        verify(mPromptControllerJni)
-                .onPromptDismissed(eq(NATIVE_AUTOFILL_AI_SAVE_UPDATE_ENTITY_PROMPT_CONTROLLER));
+        verify(mPromptControllerJni).onUserAccepted(eq(mNativeController));
+        verify(mPromptControllerJni).onPromptDismissed(eq(mNativeController));
     }
 
     @Test
@@ -148,25 +130,18 @@ public class AutofillAiSaveUpdateEntityPromptTest {
 
         mModalDialogManager.clickNegativeButton();
         assertNull(mModalDialogManager.getShownDialogModel());
-        verify(mPromptControllerJni)
-                .onUserDeclined(eq(NATIVE_AUTOFILL_AI_SAVE_UPDATE_ENTITY_PROMPT_CONTROLLER));
-        verify(mPromptControllerJni)
-                .onPromptDismissed(eq(NATIVE_AUTOFILL_AI_SAVE_UPDATE_ENTITY_PROMPT_CONTROLLER));
+        verify(mPromptControllerJni).onUserDeclined(eq(mNativeController));
+        verify(mPromptControllerJni).onPromptDismissed(eq(mNativeController));
     }
 
     @Test
     public void promptDismissed() {
-        HistogramWatcher histogram =
-                HistogramWatcher.newSingleRecordWatcher(ENTITY_EDITOR_OPENED_HISTOGRAM, false);
-
         mPrompt.show();
         assertNotNull(mModalDialogManager.getShownDialogModel());
 
         mPrompt.dismiss();
         assertNull(mModalDialogManager.getShownDialogModel());
-        verify(mPromptControllerJni)
-                .onPromptDismissed(eq(NATIVE_AUTOFILL_AI_SAVE_UPDATE_ENTITY_PROMPT_CONTROLLER));
-        histogram.assertExpected();
+        verify(mPromptControllerJni).onPromptDismissed(eq(mNativeController));
     }
 
     @Test
@@ -176,15 +151,17 @@ public class AutofillAiSaveUpdateEntityPromptTest {
 
         mPrompt.dismiss();
         assertNull(mModalDialogManager.getShownDialogModel());
-        verify(mPromptControllerJni, times(1))
-                .onPromptDismissed(eq(NATIVE_AUTOFILL_AI_SAVE_UPDATE_ENTITY_PROMPT_CONTROLLER));
+        verify(mPromptControllerJni, times(1)).onPromptDismissed(eq(mNativeController));
         // No dialog should be shown after dismiss.
         mPrompt.show();
         assertNull(mModalDialogManager.getShownDialogModel());
     }
 
     @Test
-    @DisableFeatures(ChromeFeatureList.AUTOFILL_AI_WALLET_PASS_BRANDING_2026)
+    @DisableFeatures({
+        ChromeFeatureList.AUTOFILL_AI_WALLET_PASS_BRANDING_2026,
+        ChromeFeatureList.AUTOFILL_ENABLE_GRADIENT_GOOGLE_LOGOS,
+    })
     public void dialogStrings() {
         mPrompt.setDialogDetails(
                 "title",
@@ -201,7 +178,11 @@ public class AutofillAiSaveUpdateEntityPromptTest {
         assertEquals(
                 "negative button text",
                 propertyModel.get(ModalDialogProperties.NEGATIVE_BUTTON_TEXT));
-        assertNotNull(propertyModel.get(ModalDialogProperties.TITLE_END_ICON));
+        Drawable titleEndIcon = propertyModel.get(ModalDialogProperties.TITLE_END_ICON);
+        assertNotNull(titleEndIcon);
+        assertEquals(
+                R.drawable.google_wallet_24dp,
+                Shadows.shadowOf(titleEndIcon).getCreatedFromResId());
         assertEquals(
                 Gravity.NO_GRAVITY,
                 propertyModel.get(ModalDialogProperties.TITLE_END_ICON_GRAVITY));
@@ -222,6 +203,55 @@ public class AutofillAiSaveUpdateEntityPromptTest {
         assertEquals(
                 Gravity.TOP,
                 propertyModel.get(ModalDialogProperties.TITLE_END_ICON_GRAVITY));
+    }
+
+    @Test
+    @EnableFeatures({
+        ChromeFeatureList.AUTOFILL_AI_WALLET_PASS_BRANDING_2026,
+        ChromeFeatureList.AUTOFILL_ENABLE_GRADIENT_GOOGLE_LOGOS,
+    })
+    public void dialogStrings_gradientGoogleLogosEnabled() {
+        mPrompt.setDialogDetails(
+                "title",
+                "positive button text",
+                "negative button text",
+                /* isWalletableEntity= */ true);
+        mPrompt.show();
+        PropertyModel propertyModel = mModalDialogManager.getShownDialogModel();
+
+        Drawable titleEndIcon = propertyModel.get(ModalDialogProperties.TITLE_END_ICON);
+        assertNotNull(titleEndIcon);
+        assertEquals(
+                R.drawable.googlewallet_icon_with_gradient,
+                Shadows.shadowOf(titleEndIcon).getCreatedFromResId());
+    }
+
+    /** Tests that the default button style is a filled primary and outlined secondary button. */
+    @Test
+    public void buttonStyles_default() {
+        mPrompt.show();
+        PropertyModel propertyModel = mModalDialogManager.getShownDialogModel();
+
+        assertEquals(
+                ModalDialogProperties.ButtonStyles.PRIMARY_FILLED_NEGATIVE_OUTLINE,
+                propertyModel.get(ModalDialogProperties.BUTTON_STYLES));
+    }
+
+    /** Tests that the buttons are both filled if equally-weighted buttons are required. */
+    @Test
+    public void buttonStyles_equallyWeighted() {
+        AutofillAiSaveUpdateEntityPrompt prompt =
+                new AutofillAiSaveUpdateEntityPrompt(
+                        mPromptController,
+                        mModalDialogManager,
+                        mActivity,
+                        /* showEquallyWeightedButtons= */ true);
+        prompt.show();
+        PropertyModel propertyModel = mModalDialogManager.getShownDialogModel();
+
+        assertEquals(
+                ModalDialogProperties.ButtonStyles.PRIMARY_FILLED_NEGATIVE_FILLED,
+                propertyModel.get(ModalDialogProperties.BUTTON_STYLES));
     }
 
     @Test
@@ -246,16 +276,9 @@ public class AutofillAiSaveUpdateEntityPromptTest {
 
     @Test
     public void walletNotice() {
-        String walletTitle =
-                RuntimeEnvironment.getApplication()
-                        .getString(R.string.autofill_google_wallet_title);
-        String email = "alexpark@gmail.com";
+        String walletTitle = mActivity.getString(R.string.autofill_google_wallet_title);
         String sourceNotice =
-                RuntimeEnvironment.getApplication()
-                        .getString(R.string.autofill_ai_save_entity_in_wallet_source_notice)
-                        .replace("$1", walletTitle)
-                        .replace("$2", walletTitle)
-                        .replace("$3", email);
+                TestUtils.getSaveWalletSourceNotice(walletTitle, "alexpark@gmail.com");
 
         mPrompt.setSourceNotice(sourceNotice, /* insertWalletLink= */ true);
         mPrompt.show();
@@ -272,8 +295,38 @@ public class AutofillAiSaveUpdateEntityPromptTest {
                 spannableString.getSpans(0, spannableString.length(), ClickableSpan.class);
         assertThat(spans.length, is(1));
         spans[0].onClick(sourceNoticeView);
-        verify(mPromptControllerJni)
-                .onWalletLinkClicked(eq(NATIVE_AUTOFILL_AI_SAVE_UPDATE_ENTITY_PROMPT_CONTROLLER));
+        verify(mPromptControllerJni).onWalletLinkClicked(eq(mNativeController));
+    }
+
+    // Tests that the private pass notice renders two clickable links.
+    @Test
+    public void walletPrivatePassNotice() {
+        String walletTitle = mActivity.getString(R.string.autofill_google_wallet_title);
+        String sourceNotice =
+                TestUtils.getPrivatePassSaveWalletSourceNotice(walletTitle, "alexpark@gmail.com");
+
+        mPrompt.setSourceNotice(sourceNotice, /* insertWalletLink= */ true);
+        mPrompt.show();
+
+        View dialogView = mPrompt.getDialogViewForTesting();
+        TextView sourceNoticeView = dialogView.findViewById(R.id.autofill_ai_entity_source_notice);
+        assertEquals(View.VISIBLE, sourceNoticeView.getVisibility());
+        assertEquals(
+                sourceNotice
+                        .replace("<link>", "")
+                        .replace("</link>", "")
+                        .replace("<privacy_link>", "")
+                        .replace("</privacy_link>", ""),
+                sourceNoticeView.getText().toString());
+
+        SpannableString spannableString = (SpannableString) sourceNoticeView.getText();
+        ClickableSpan[] spans =
+                spannableString.getSpans(0, spannableString.length(), ClickableSpan.class);
+        assertThat(spans.length, is(2));
+        spans[0].onClick(sourceNoticeView);
+        verify(mPromptControllerJni).onWalletLinkClicked(eq(mNativeController));
+        spans[1].onClick(sourceNoticeView);
+        verify(mPromptControllerJni).onPrivacyPolicyLinkClicked(eq(mNativeController));
     }
 
     @Test
@@ -383,12 +436,6 @@ public class AutofillAiSaveUpdateEntityPromptTest {
                 /* attributeNameAxLabel= */ null,
                 /* attributeValue= */ "12/12/2030",
                 /* oldAttributeValue= */ "");
-        // The edit button should be present only in the first attribute view.
-        assertEquals(
-                View.VISIBLE,
-                attributeList.getChildAt(0).findViewById(R.id.edit_button).getVisibility());
-        assertNull(attributeList.getChildAt(1).findViewById(R.id.edit_button));
-        assertNull(attributeList.getChildAt(2).findViewById(R.id.edit_button));
     }
 
     @Test
@@ -440,134 +487,6 @@ public class AutofillAiSaveUpdateEntityPromptTest {
                 /* attributeNameAxLabel= */ null,
                 /* attributeValue= */ "12/12/2030",
                 /* oldAttributeValue= */ "");
-        // The edit button should be present only in the first attribute view.
-        assertEquals(
-                View.VISIBLE,
-                attributeList.getChildAt(0).findViewById(R.id.edit_button).getVisibility());
-        assertNull(attributeList.getChildAt(1).findViewById(R.id.edit_button));
-        assertNull(attributeList.getChildAt(2).findViewById(R.id.edit_button));
-    }
-
-    @Test
-    @DisableFeatures(ChromeFeatureList.AUTOFILL_AI_EDIT_ENTITIES_FROM_SAVE_UPDATE_PROMPT)
-    public void editButtonNotVisibleWhenFeatureDisabled() {
-        // The metric should not be logged when the feature is disabled.
-        HistogramWatcher histogram =
-                HistogramWatcher.newBuilder()
-                        .expectNoRecords(ENTITY_EDITOR_OPENED_HISTOGRAM)
-                        .build();
-        final EntityAttributeUpdateDetails passportNumber =
-                new EntityAttributeUpdateDetails(
-                        /* attributeName= */ "Passport number",
-                        /* attributeValue= */ "AA1111",
-                        /* oldAttributeValue= */ "",
-                        /* updateType= */ EntityAttributeUpdateType.NEW_ENTITY_ATTRIBUTE_ADDED);
-        List<EntityAttributeUpdateDetails> updateDetailsList = List.of(passportNumber);
-
-        mPrompt.setEntityUpdateDetails(updateDetailsList, /* isUpdatePrompt= */ true);
-        mPrompt.show();
-
-        View dialogView = mPrompt.getDialogViewForTesting();
-        LinearLayout attributeList = dialogView.findViewById(R.id.autofill_ai_attribute_infos);
-        assertEquals(1, attributeList.getChildCount());
-
-        // Make sure the "New" badge is added to the added attributes.
-        assertAttributeNameAndValue(
-                /* attributeInfo= */ attributeList.getChildAt(0),
-                /* attributeName= */ "Passport number",
-                /* attributeNameAxLabel= */ "Passport number, new",
-                /* attributeValue= */ "AA1111  New",
-                /* oldAttributeValue= */ "");
-        // The edit button should not be shown if the feature is disabled.
-        assertNull(attributeList.getChildAt(0).findViewById(R.id.edit_button));
-
-        mPrompt.dismiss();
-        assertNull(mModalDialogManager.getShownDialogModel());
-        verify(mPromptControllerJni, times(1))
-                .onPromptDismissed(eq(NATIVE_AUTOFILL_AI_SAVE_UPDATE_ENTITY_PROMPT_CONTROLLER));
-
-        histogram.assertExpected();
-    }
-
-    @Test
-    public void clickEditButton() {
-        HistogramWatcher histogram =
-                HistogramWatcher.newSingleRecordWatcher(ENTITY_EDITOR_OPENED_HISTOGRAM, true);
-        final EntityAttributeUpdateDetails passportNumber =
-                new EntityAttributeUpdateDetails(
-                        /* attributeName= */ "Passport number",
-                        /* attributeValue= */ "AA1111",
-                        /* oldAttributeValue= */ "",
-                        /* updateType= */ EntityAttributeUpdateType.NEW_ENTITY_ATTRIBUTE_ADDED);
-        List<EntityAttributeUpdateDetails> updateDetailsList = List.of(passportNumber);
-
-        mPrompt.setEntityUpdateDetails(updateDetailsList, /* isUpdatePrompt= */ true);
-        mPrompt.show();
-
-        View dialogView = mPrompt.getDialogViewForTesting();
-        LinearLayout attributeList = dialogView.findViewById(R.id.autofill_ai_attribute_infos);
-        assertEquals(1, attributeList.getChildCount());
-
-        // Click the edit button and make sure the editor is shown.
-        attributeList.getChildAt(0).findViewById(R.id.edit_button).performClick();
-        verify(mEntityEditor).showEditorDialog();
-
-        // Simulate the user finishing the interaction with the editor.
-        EntityInstance updatedEntity =
-                new EntityInstance.Builder(TestUtils.getVehicleEntityType())
-                        .setGuid("")
-                        .setRecordType(RecordType.LOCAL)
-                        .build();
-        mPrompt.onDone(updatedEntity, /* descriptionStringId= */ 0, /* acceptButtonStringId= */ 0);
-
-        // Try to dismiss the prompt from the native side. The editor should not be dismissed when
-        // the exit animation is running.
-        when(mEntityEditor.isShowing()).thenReturn(true);
-        mPrompt.dismiss();
-        verify(mEntityEditor, times(0)).dismiss();
-
-        histogram.assertExpected();
-    }
-
-    @Test
-    public void openEditorTwice() {
-        final EntityAttributeUpdateDetails passportNumber =
-                new EntityAttributeUpdateDetails(
-                        /* attributeName= */ "Passport number",
-                        /* attributeValue= */ "AA1111",
-                        /* oldAttributeValue= */ "",
-                        /* updateType= */ EntityAttributeUpdateType.NEW_ENTITY_ATTRIBUTE_ADDED);
-        List<EntityAttributeUpdateDetails> updateDetailsList = List.of(passportNumber);
-
-        mPrompt.setEntityUpdateDetails(updateDetailsList, /* isUpdatePrompt= */ true);
-        mPrompt.show();
-
-        View dialogView = mPrompt.getDialogViewForTesting();
-        LinearLayout attributeList = dialogView.findViewById(R.id.autofill_ai_attribute_infos);
-        assertEquals(1, attributeList.getChildCount());
-
-        // Click the edit button and make sure the editor is shown.
-        attributeList.getChildAt(0).findViewById(R.id.edit_button).performClick();
-        verify(mEntityEditor).showEditorDialog();
-        when(mEntityEditor.isShowing()).thenReturn(true);
-
-        // Simulate the user finishing the interaction with the editor.
-        EntityInstance updatedEntity =
-                new EntityInstance.Builder(TestUtils.getVehicleEntityType())
-                        .setGuid("")
-                        .setRecordType(RecordType.LOCAL)
-                        .build();
-        mPrompt.onDone(updatedEntity, /* descriptionStringId= */ 0, /* acceptButtonStringId= */ 0);
-        when(mEntityEditor.isShowing()).thenReturn(false);
-
-        // Open the editor again and dismiss the prompt from native. The editor should be dismissed
-        // because it was shown again.
-        attributeList.getChildAt(0).findViewById(R.id.edit_button).performClick();
-        verify(mEntityEditor, times(2)).showEditorDialog();
-
-        when(mEntityEditor.isShowing()).thenReturn(true);
-        mPrompt.dismiss();
-        verify(mEntityEditor).dismiss();
     }
 
     private void assertAttributeNameAndValue(

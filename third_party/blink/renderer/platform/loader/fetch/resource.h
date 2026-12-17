@@ -77,8 +77,12 @@ PLATFORM_EXPORT BASE_DECLARE_FEATURE(
     kPreventExtensionResourceFetchAcrossIsolatedWorlds);
 PLATFORM_EXPORT BASE_DECLARE_FEATURE(
     kPreventCrossWorldServiceWorkerResourceReuse);
+PLATFORM_EXPORT BASE_DECLARE_FEATURE(kPreventAllCrossWorldForCspReuse);
+PLATFORM_EXPORT BASE_DECLARE_FEATURE(kPreventAllCrossTargetWorldReuse);
 PLATFORM_EXPORT BASE_DECLARE_FEATURE(
     kPreventDifferentSkipServiceWorkerResourceReuse);
+PLATFORM_EXPORT BASE_DECLARE_FEATURE(
+    kPreventDifferentSiteForCookiesResourceReuse);
 
 class BackgroundResponseProcessorFactory;
 class BlobDataHandle;
@@ -186,6 +190,9 @@ class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
 
     // Match fails because cross-`TargetWorld()` reuse is prevented.
     kPreventAllCrossTargetWorldReuse,
+
+    // Match fails due to different site-for-cookies values.
+    kSiteForCookiesDoesNotMatch,
   };
 
   Resource(const Resource&) = delete;
@@ -240,14 +247,8 @@ class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
 
   virtual void UpdateResourceInfoFromObservers() {}
 
-  // Returns two priorities:
-  // - `first` is the priority with the fix of https://crbug.com/1369823.
-  // - `second` is the priority without the fix, ignoring the priority from
-  //   ImageLoader.
-  virtual std::pair<std::optional<ResourcePriority>,
-                    std::optional<ResourcePriority>>
-  PriorityFromObservers() const {
-    return std::make_pair(std::nullopt, std::nullopt);
+  virtual std::optional<ResourcePriority> PriorityFromObservers() const {
+    return std::nullopt;
   }
 
   virtual bool IsAboveSpeculativeDecodeSizeThreshold() const { return false; }
@@ -288,6 +289,14 @@ class PLATFORM_EXPORT Resource : public GarbageCollected<Resource>,
   size_t DecodedSize() const { return decoded_size_; }
   size_t OverheadSize() const { return overhead_size_; }
   virtual size_t CodeCacheSize() const { return 0; }
+  // Called by ResourceLoader when starting an asynchronous network request.
+  // Returning false skips both the isolated code cache fetch and the WebUI
+  // bundled code cache fetch for the request. By default, skips code cache for
+  // DownloadToBlob requests (which network::ResourceRequest does not carry).
+  // Subclasses overriding this should also check the base implementation.
+  virtual bool ShouldFetchCodeCache() const {
+    return !GetResourceRequest().DownloadToBlob();
+  }
 
   bool IsLoaded() const { return status_ > ResourceStatus::kPending; }
 

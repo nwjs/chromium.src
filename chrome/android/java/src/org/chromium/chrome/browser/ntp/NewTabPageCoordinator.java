@@ -9,6 +9,7 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.app.Activity;
 import android.content.res.Resources;
+import android.graphics.Bitmap;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.text.Editable;
@@ -18,13 +19,15 @@ import android.view.View.OnLayoutChangeListener;
 import android.view.ViewGroup;
 import android.view.ViewStub;
 
+import androidx.annotation.ColorInt;
+import androidx.annotation.DrawableRes;
+import androidx.annotation.StringRes;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.ApplicationStatus;
 import org.chromium.base.Callback;
 import org.chromium.base.CallbackController;
 import org.chromium.base.DeviceInfo;
-import org.chromium.base.Log;
 import org.chromium.base.TimeUtils;
 import org.chromium.base.TraceEvent;
 import org.chromium.base.TriState;
@@ -43,11 +46,11 @@ import org.chromium.chrome.R;
 import org.chromium.chrome.browser.back_press.BackPressManager;
 import org.chromium.chrome.browser.composeplate.ComposeplateCoordinator;
 import org.chromium.chrome.browser.composeplate.ComposeplateMetricsUtils;
+import org.chromium.chrome.browser.composeplate.ComposeplateMetricsUtils.ComposeplateViewButtonType;
 import org.chromium.chrome.browser.composeplate.ComposeplateUtils;
 import org.chromium.chrome.browser.device_lock.DeviceLockActivityLauncherImpl;
 import org.chromium.chrome.browser.feed.FeedStreamViewResizerUtils;
 import org.chromium.chrome.browser.feed.FeedSurfaceScrollDelegate;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.lens.LensEntryPoint;
 import org.chromium.chrome.browser.lens.LensMetrics;
@@ -66,10 +69,14 @@ import org.chromium.chrome.browser.ntp.search.NtpSearchBox;
 import org.chromium.chrome.browser.ntp.search.NtpSearchBoxFactory;
 import org.chromium.chrome.browser.ntp.search.SearchBoxCoordinator;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager.HomepageStateListener;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinatorFactory;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
+import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
 import org.chromium.chrome.browser.ntp_customization.theme.NtpCustomizationPromoManager;
+import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThemeColorInfo;
+import org.chromium.chrome.browser.ntp_customization.theme.upload_image.BackgroundImageInfo;
 import org.chromium.chrome.browser.omnibox.SearchEngineService;
 import org.chromium.chrome.browser.omnibox.SearchEngineService.SearchEngineIconObserver;
 import org.chromium.chrome.browser.omnibox.SearchEngineService.SearchEngineNameObserver;
@@ -177,11 +184,11 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
     private final int mNtpSearchBoxTransitionStartOffset;
 
     private final int mNtpSearchBoxTopMarginWithoutLogo;
-    private final boolean mEnableLogs;
     private final int mSearchBoxMaxWidth;
     private final boolean mIsAim3pEntrypointEnabled;
     private final boolean mIsAiModeButtonRedirectEnabled;
     private final boolean mIsBesideMvtModuleEnabled;
+    private final @ActionChips int mMerchandisingChipsType;
 
     private @Nullable LogoCoordinator mLogoCoordinator;
     private @Nullable NtpSearchBox mNtpSearchBox;
@@ -260,6 +267,12 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
     private int mCurrentNtpFakeSearchBoxTransitionStartOffset;
 
     private int mTopInset;
+    private final boolean mSupportsEnableEdgeToEdgeOnTop;
+    // A flag to use light tint on toolbar and status bar icons. The light tint isn't applied on
+    // tablet mode.
+    private boolean mUseLightIconTint;
+    private @Nullable HomepageStateListener mHomepageStateListener;
+    private @Nullable NtpCustomizationConfigManager mNtpCustomizationConfigManager;
     private @Nullable OnLayoutChangeListener mOnLayoutChangeListener;
     private @Nullable NtpSigninPromoCoordinator mSigninPromoCoordinator;
 
@@ -331,6 +344,7 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
         mIsAiModeButtonRedirectEnabled = NewTabPageUtils.isAiModeButtonRedirectEnabled();
         mIsIncognitoModeEnabled = IncognitoUtils.isIncognitoModeEnabled(mProfile);
         mIsBesideMvtModuleEnabled = NewTabPageUtils.isBesideMvtModuleEnabled();
+        mMerchandisingChipsType = NewTabPageUtils.getMerchandisingChipsType();
 
         Resources resources = mActivity.getResources();
         mNtpSearchBoxTopMarginWithoutLogo =
@@ -338,8 +352,6 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
         mNtpSearchBoxTransitionStartOffset =
                 resources.getDimensionPixelSize(R.dimen.ntp_search_box_transition_start_offset);
         mSearchBoxMaxWidth = resources.getDimensionPixelSize(R.dimen.ntp_search_box_max_width);
-
-        mEnableLogs = ChromeFeatureList.sNewTabPageCustomizationV2EnableLogs.getValue();
 
         mModel = new PropertyModel(NewTabPageLayoutProperties.ALL_KEYS);
         PropertyModelChangeProcessor.create(
@@ -388,6 +400,19 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
                             provider.addObserver(mSideUiObserver);
                             updateUiConfigInsetForSideUi(provider.getCurrentSideUiSpecs());
                         }));
+
+        mSupportsEnableEdgeToEdgeOnTop =
+                NtpCustomizationUtils.supportsEnableEdgeToEdgeOnTop(mWindowAndroid, mIsLff);
+        // Initialize the NTP theme customization listener before setting up top inset observers so
+        // that NtpCustomizationConfigManager is initialized before observers query
+        // supportsEdgeToEdgeOnTop(). The listener to observe custom background changes is added in
+        // all form factors as long as NTP theme customization is enabled by policy.
+        if (NtpCustomizationUtils.isNtpThemeCustomizationEnabledByPolicy()) {
+            initHomepageStateListener();
+        }
+        if (mSupportsEnableEdgeToEdgeOnTop) {
+            initUseLightIconTint();
+        }
 
         NtpCustomizationPromoManager.maybeShowHomepageCustomizationSnackbarOnRecreate(
                 mActivity, mSnackbarManager, ApplicationStatus.getTaskId(mActivity));
@@ -616,16 +641,15 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
 
     /** Returns whether the AI Mode button can be shown on NTPs. */
     private boolean canShowAiModeButtonOnNtp() {
-        // Returning false here disables the entire composeplate row, hiding both the AI Mode
-        // and Incognito buttons.
+        // Returning false here disables the entire composeplate row, hiding all of its buttons.
         if (NewTabPageUtils.isComposeplateRemovedInAuroraV2()) return false;
 
-        // In the default layout (when not placed beside the MVT), the AI Mode button
-        // shares a row with the Incognito button. Consequently, it is hidden when
-        // Incognito mode is disabled. However, in the layout where the AI Mode section is
-        // positioned beside the MVT, the AI Mode button must remain visible even if Incognito mode
-        // is disabled.
-        if (!mIsBesideMvtModuleEnabled && !mIsIncognitoModeEnabled) {
+        // In the default layout (when not placed beside the MVT), the AI Mode button shares a row
+        // with the Incognito chip, unless the add image chip takes its place. Consequently, the
+        // row is hidden when Incognito mode is disabled and the Incognito chip would be part of
+        // it. However, in the layout where the AI Mode section is positioned beside the MVT, the
+        // AI Mode button must remain visible even if Incognito mode is disabled.
+        if (!mIsBesideMvtModuleEnabled && !mIsIncognitoModeEnabled && shouldShowIncognitoButton()) {
             return false;
         }
 
@@ -656,39 +680,10 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
         mComposeplateCoordinator =
                 new ComposeplateCoordinator(
                         composeplateView, mIsLff, assertNonNull(mUiConfig).getHorizontalInset());
-        mComposeplateCoordinator.setIncognitoClickListener(this::onIncognitoButtonClicked);
         // Don't log click metrics in this listener, since the mComposeplateCoordinator will
         // log.
         mComposeplateCoordinator.setComposeplateButtonClickListener(
                 this::onComposeplateButtonClicked);
-        @ActionChips int merchandisingChipType = NewTabPageUtils.getMerchandisingChipsType();
-        if (merchandisingChipType == ActionChips.CREATE_IMAGE
-                || merchandisingChipType == ActionChips.GALLERY) {
-            mComposeboxInputState = fetchComposeboxInputState();
-        }
-        @ActionChips int chipType = getOptionalButtonChipType(mComposeboxInputState);
-        if (chipType == NewTabPageUtils.ActionChips.CREATE_IMAGE) {
-            mComposeplateCoordinator.setOptionalButtonClickListener(
-                    this::onCreateButtonClicked, chipType);
-            mComposeplateCoordinator.setOptionalButtonIcon(
-                    InputStateUtils.resolveToolIconRes(
-                            mComposeboxInputState,
-                            ToolMode.TOOL_MODE_IMAGE_GEN,
-                            R.drawable.image_create_24dp));
-            mComposeplateCoordinator.setOptionalButtonText(
-                    mActivity.getString(R.string.ntp_action_chip_create_image));
-            mComposeplateCoordinator.setOptionalButtonContentDescription(
-                    mActivity.getString(R.string.ntp_action_chip_create_image_accessibility));
-        } else if (chipType == NewTabPageUtils.ActionChips.GALLERY) {
-            mComposeplateCoordinator.setOptionalButtonClickListener(
-                    this::onGalleryButtonClicked, chipType);
-            mComposeplateCoordinator.setOptionalButtonIcon(
-                    InputStateUtils.resolveInputIconRes(
-                            mComposeboxInputState,
-                            InputSource.INPUT_SOURCE_GALLERY,
-                            R.drawable.add_photo_alternate_24dp,
-                            /* shouldRecordFallback= */ false));
-        }
 
         updateComposeplateBackground();
 
@@ -699,7 +694,7 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
             onAiModeButtonIconChanged(mAiModeButtonIconSupplier.get());
         }
 
-        updateComposeplateOptionalButtonVisibility();
+        updateComposeplateButtons();
     }
 
     /**
@@ -756,7 +751,7 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
                 /* pastedText= */ null);
     }
 
-    private void onGalleryButtonClicked(View view) {
+    private void onAddImageButtonClicked(View view) {
         mManager.focusSearchBox(
                 /* beginVoiceSearch= */ false,
                 AutocompleteRequestType.AI_MODE,
@@ -938,6 +933,9 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
 
         // Load the logo after everything else is finished, since it's lower priority.
         if (mLogoCoordinator != null) mLogoCoordinator.loadSearchProviderLogoWithAnimation();
+        if (mNtpSearchBox != null) {
+            mNtpSearchBox.maybeStartHintAnimation();
+        }
     }
 
     /**
@@ -976,15 +974,10 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
         // visibility of Logo is handled by LogoCoordinator.
         setSearchBoxTextAppearance();
 
-        if (!mIsAim3pEntrypointEnabled) {
-            updateComposeplate(isSearchProviderIsGoogleChanged);
-        }
-
-        if (isSearchProviderIsGoogleChanged) {
-            // The optional button is only shown for Google, so update it even if the
-            // composeplate's visibility doesn't change.
-            updateComposeplateOptionalButtonVisibility();
-        }
+        // Whether the composeplate can be shown depends on whether the search provider is Google
+        // even when the third party AI Mode entry point is enabled, since the add image chip,
+        // which takes the place of the incognito chip, is only shown for Google.
+        updateComposeplate(isSearchProviderIsGoogleChanged);
 
         onUrlFocusAnimationChanged();
 
@@ -1012,9 +1005,11 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
             // If the composeplate view is enabled while mComposeplateCoordinator hasn't
             // been initialized yet, initialize it now.
             initializeComposeplate();
+        } else if (mCanShowComposeplateButton == TriState.TRUE) {
+            // The add image and create image chips are only shown for Google, so update the
+            // buttons even if the composeplate's visibility doesn't change.
+            updateComposeplateButtons();
         }
-
-        maybeUpdateAiModeButton();
 
         if (previousCanShowComposeplateButton != mCanShowComposeplateButton) {
             // When the AI mode button's visibility is changed, the height of search box might be
@@ -1041,11 +1036,16 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
         int previousCanShowComposeplateButton = mCanShowComposeplateButton;
         initializeComposeplateFlags(mProfile);
         if (previousCanShowComposeplateButton != TriState.TRUE
-                && mCanShowComposeplateButton == TriState.TRUE
-                && mComposeplateCoordinator == null) {
-            // If the composeplate view is enabled while mComposeplateCoordinator hasn't
-            // been initialized yet, initialize it now.
-            initializeComposeplate();
+                && mCanShowComposeplateButton == TriState.TRUE) {
+            if (mComposeplateCoordinator == null) {
+                // If the composeplate view is enabled while mComposeplateCoordinator hasn't
+                // been initialized yet, initialize it now.
+                initializeComposeplate();
+            } else {
+                // Updates the buttons in case #setSearchProviderInfo() ran while the
+                // composeplate was hidden (e.g., before Google's AiModeButtonUiConfig arrived).
+                updateComposeplateButtons();
+            }
         }
 
         maybeUpdateAiModeButton();
@@ -1061,12 +1061,15 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
 
     /**
      * Updates the icon and text for AI Mode button, if the third party AI Mode entry point is
-     * enabled, the button can be shown and the default search engine offers an AI Mode entry point.
+     * enabled and the default search engine offers an AI Mode entry point.
      */
     private void maybeUpdateAiModeButton() {
+        // The config is applied even while the AI Mode button is hidden. Whether the button can be
+        // shown also depends on the search provider info, which is updated separately, and the
+        // supplier doesn't notify observers of an unchanged config. An update dropped here
+        // wouldn't be sent again when the button is shown later, leaving stale strings.
         if (!mIsAim3pEntrypointEnabled
                 || mComposeplateCoordinator == null
-                || mCanShowComposeplateButton != TriState.TRUE
                 || !mSearchProviderInfoDelegate.hasAiModeEntryPoint()) {
             return;
         }
@@ -1365,38 +1368,147 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
     }
 
     /**
-     * Updates the visibility of the composeplate's optional button. It is visible only when the
-     * default search engine is Google and the action chip type is either create image or gallery.
-     * The composeplate's own visibility doesn't need to be checked, since hiding the composeplate
-     * also hides the optional button.
+     * Updates the chips shown on the composeplate's optional and trailing buttons. The trailing
+     * button is always visible. It shows the incognito chip, the add image chip when only the add
+     * image chip is shown, or the create image chip when both image chips are shown. The optional
+     * button is visible only when the create image chip is shown: it shows the create image chip
+     * before the incognito chip, or the add image chip before the create image chip.
      */
-    private void updateComposeplateOptionalButtonVisibility() {
+    private void updateComposeplateButtons() {
         if (mComposeplateCoordinator == null) return;
 
-        @ActionChips int chipType = getOptionalButtonChipType(mComposeboxInputState);
-        boolean isOptionalButtonVisible =
-                mSearchProviderInfoDelegate.getSearchProviderIsGoogle()
-                        && (chipType == NewTabPageUtils.ActionChips.CREATE_IMAGE
-                                || chipType == NewTabPageUtils.ActionChips.GALLERY);
-        mComposeplateCoordinator.setOptionalButtonVisibility(isOptionalButtonVisible);
+        boolean hasAddImageChip = hasAddImageChip(mMerchandisingChipsType);
+        boolean hasCreateImageChip = hasCreateImageChip(mMerchandisingChipsType);
+        // For a 3p DSE, canShowImageChips is false, so the incognito button is shown instead.
+        boolean canShowImageChips = canShowImageChips();
+        // Fetched lazily, and only for Google, since no Composebox session can be created with
+        // another default search engine.
+        if (mComposeboxInputState == null
+                && canShowImageChips
+                && (hasAddImageChip || hasCreateImageChip)) {
+            mComposeboxInputState = fetchComposeboxInputState();
+        }
+
+        boolean isAddImageChipVisible = hasAddImageChip && canShowImageChips;
+        boolean isCreateImageChipVisible =
+                hasCreateImageChip
+                        && canShowImageChips
+                        && isImageGenToolAllowed(mComposeboxInputState);
+        if (isAddImageChipVisible && isCreateImageChipVisible) {
+            setComposeplateButton(
+                    /* isTrailingButton= */ false, ComposeplateViewButtonType.ADD_IMAGE);
+            setComposeplateButton(
+                    /* isTrailingButton= */ true, ComposeplateViewButtonType.CREATE_IMAGE);
+        } else if (isCreateImageChipVisible) {
+            setComposeplateButton(
+                    /* isTrailingButton= */ false, ComposeplateViewButtonType.CREATE_IMAGE);
+            setComposeplateButton(
+                    /* isTrailingButton= */ true, ComposeplateViewButtonType.INCOGNITO);
+        } else {
+            // For a 3p DSE, isAddImageChipVisible is false, so the incognito button will replace
+            // the add image button.
+            setComposeplateButton(
+                    /* isTrailingButton= */ true,
+                    isAddImageChipVisible
+                            ? ComposeplateViewButtonType.ADD_IMAGE
+                            : ComposeplateViewButtonType.INCOGNITO);
+        }
+
+        mComposeplateCoordinator.setOptionalButtonVisibility(isCreateImageChipVisible);
     }
 
     /**
-     * Returns the {@link NewTabPageUtils.ActionChips} type to show on the composeplate's optional
-     * button. The create image and gallery chips fall back to the default chip on devices that
-     * don't support the fusebox, since both rely on it. The create image chip falls back to the
-     * gallery chip when image generation isn't an allowed tool for the current profile.
+     * Shows a chip on the composeplate's optional or trailing button, by setting the button's click
+     * listener, icon, text and content description.
+     *
+     * @param isTrailingButton Whether to show the chip on the trailing button, rather than on the
+     *     optional button.
+     * @param buttonType The {@link ComposeplateViewButtonType} of the chip to show.
      */
-    private static @ActionChips int getOptionalButtonChipType(@Nullable InputState inputState) {
-        @ActionChips int chipType = NewTabPageUtils.getMerchandisingChipsType();
-        if ((chipType == ActionChips.CREATE_IMAGE || chipType == ActionChips.GALLERY)
-                && !OmniboxCapabilities.isFuseboxSupportedDeviceType()) {
-            return ActionChips.DEFAULT;
+    private void setComposeplateButton(
+            boolean isTrailingButton, @ComposeplateViewButtonType int buttonType) {
+        View.OnClickListener clickListener;
+        @DrawableRes int iconResId;
+        @StringRes int textResId;
+        @StringRes int contentDescriptionResId;
+        switch (buttonType) {
+            case ComposeplateViewButtonType.INCOGNITO -> {
+                clickListener = this::onIncognitoButtonClicked;
+                iconResId = R.drawable.ic_incognito;
+                textResId = R.string.notification_category_incognito;
+                contentDescriptionResId = R.string.accessibility_new_incognito_tab_page;
+            }
+            case ComposeplateViewButtonType.CREATE_IMAGE -> {
+                clickListener = this::onCreateButtonClicked;
+                iconResId =
+                        InputStateUtils.resolveToolIconRes(
+                                mComposeboxInputState,
+                                ToolMode.TOOL_MODE_IMAGE_GEN,
+                                R.drawable.image_create_24dp);
+                textResId = R.string.ntp_action_chip_create_image;
+                contentDescriptionResId = R.string.ntp_action_chip_create_image_accessibility;
+            }
+            case ComposeplateViewButtonType.ADD_IMAGE -> {
+                clickListener = this::onAddImageButtonClicked;
+                iconResId =
+                        InputStateUtils.resolveInputIconRes(
+                                mComposeboxInputState,
+                                InputSource.INPUT_SOURCE_GALLERY,
+                                R.drawable.add_photo_alternate_24dp,
+                                /* shouldRecordFallback= */ false);
+                textResId = R.string.omnibox_navattach_add_images;
+                contentDescriptionResId = R.string.ntp_action_chip_add_image_accessibility;
+            }
+            default -> throw new IllegalArgumentException("Unsupported button type: " + buttonType);
         }
-        if (chipType == ActionChips.CREATE_IMAGE && !isImageGenToolAllowed(inputState)) {
-            return ActionChips.GALLERY;
+
+        ComposeplateCoordinator composeplateCoordinator = assumeNonNull(mComposeplateCoordinator);
+        String text = mActivity.getString(textResId);
+        String contentDescription = mActivity.getString(contentDescriptionResId);
+        if (isTrailingButton) {
+            composeplateCoordinator.setTrailingButtonClickListener(clickListener, buttonType);
+            composeplateCoordinator.setTrailingButtonIcon(iconResId);
+            composeplateCoordinator.setTrailingButtonText(text);
+            composeplateCoordinator.setTrailingButtonContentDescription(contentDescription);
+        } else {
+            composeplateCoordinator.setOptionalButtonClickListener(clickListener, buttonType);
+            composeplateCoordinator.setOptionalButtonIcon(iconResId);
+            composeplateCoordinator.setOptionalButtonText(text);
+            composeplateCoordinator.setOptionalButtonContentDescription(contentDescription);
         }
-        return chipType;
+    }
+
+    /**
+     * Returns whether the add image and create image chips can be shown on the composeplate, i.e.,
+     * the DSE is Google and the device supports the fusebox. The create image chip also requires
+     * image generation to be an allowed tool for the current profile, see {@link
+     * #isImageGenToolAllowed(InputState)}.
+     */
+    private boolean canShowImageChips() {
+        return mSearchProviderInfoDelegate.getSearchProviderIsGoogle()
+                && OmniboxCapabilities.isFuseboxSupportedDeviceType();
+    }
+
+    /**
+     * Returns whether the incognito chip should be shown on the composeplate. It is shown when: 1)
+     * the configured {@link ActionChips} doesn't include the add image chip (i.e., DEFAULT,
+     * INCOGNITO, or CREATE_IMAGE), or 2) the image chips cannot be shown (e.g., for a non-Google
+     * DSE or on a device that doesn't support the fusebox).
+     */
+    private boolean shouldShowIncognitoButton() {
+        return !hasAddImageChip(mMerchandisingChipsType) || !canShowImageChips();
+    }
+
+    /** Returns whether {@code chipType} includes the add image chip. */
+    private static boolean hasAddImageChip(@ActionChips int chipType) {
+        return chipType == ActionChips.ADD_IMAGE
+                || chipType == ActionChips.ADD_IMAGE_AND_CREATE_IMAGE;
+    }
+
+    /** Returns whether {@code chipType} includes the create image chip. */
+    private static boolean hasCreateImageChip(@ActionChips int chipType) {
+        return chipType == ActionChips.CREATE_IMAGE
+                || chipType == ActionChips.ADD_IMAGE_AND_CREATE_IMAGE;
     }
 
     /** Returns whether the image generation tool is allowed in {@code inputState}. */
@@ -1770,6 +1882,12 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
             mSideUiStateProvider = null;
         }
 
+        if (mNtpCustomizationConfigManager != null && mHomepageStateListener != null) {
+            mNtpCustomizationConfigManager.removeListener(mHomepageStateListener);
+            mHomepageStateListener = null;
+        }
+        mNtpCustomizationConfigManager = null;
+
         mModel.set(NewTabPageLayoutProperties.DELEGATE, null);
 
         mSearchBoxScrollListener = null;
@@ -1966,10 +2084,6 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
         // Top padding is applied to the NTP layout, ensuring all UI components remain in their
         // original positions after Status bar is hidden.
         mModel.set(NewTabPageLayoutProperties.TOP_INSET_PX, toolbarHeightNoShadow + mTopInset);
-
-        if (mEnableLogs) {
-            Log.i(TAG, "The top padding to add on the NTP is %d.", mTopInset);
-        }
     }
 
     /** Called when a customized background image is selected or deselected. */
@@ -2016,6 +2130,80 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
         }
         // If the background has been updated before and it should remain the same, returns false.
         return TriStateUtils.from(desiredState) != currentState;
+    }
+
+    private NtpCustomizationConfigManager getNtpCustomizationConfigManager() {
+        if (mNtpCustomizationConfigManager == null) {
+            mNtpCustomizationConfigManager = NtpCustomizationConfigManager.getInstance();
+        }
+        return mNtpCustomizationConfigManager;
+    }
+
+    // Called when NTP theme customization is enabled to add a HomepageStateListener.
+    private void initHomepageStateListener() {
+        mHomepageStateListener =
+                new HomepageStateListener() {
+                    @Override
+                    public void onBackgroundImageChanged(
+                            Bitmap originalBitmap,
+                            BackgroundImageInfo backgroundImageInfo,
+                            boolean fromInitialization,
+                            @NtpBackgroundType int oldType,
+                            @NtpBackgroundType int newType) {
+                        onBackgroundChangedImpl(/* applyWhiteBackgroundOnSearchBox= */ true);
+                    }
+
+                    @Override
+                    public void onBackgroundColorChanged(
+                            @Nullable NtpThemeColorInfo ntpThemeColorInfo,
+                            @ColorInt int backgroundColor,
+                            boolean fromInitialization,
+                            @NtpBackgroundType int oldType,
+                            @NtpBackgroundType int newType) {
+                        onBackgroundChangedImpl(/* applyWhiteBackgroundOnSearchBox= */ false);
+                    }
+
+                    @Override
+                    public void onBackgroundReset(@NtpBackgroundType int oldType) {
+                        onBackgroundChangedImpl(/* applyWhiteBackgroundOnSearchBox= */ false);
+                    }
+                };
+        getNtpCustomizationConfigManager()
+                .addListener(mHomepageStateListener, mActivity, /* skipNotify= */ false);
+    }
+
+    private void onBackgroundChangedImpl(boolean applyWhiteBackgroundOnSearchBox) {
+        if (!mIsLff) {
+            mUseLightIconTint = applyWhiteBackgroundOnSearchBox;
+        }
+        onCustomizedBackgroundChanged();
+    }
+
+    /** Initializes whether to use a light tint color on icons of toolbar and status bar. */
+    private void initUseLightIconTint() {
+        if (mIsLff) return;
+
+        @NtpBackgroundType int imageType = getNtpCustomizationConfigManager().getBackgroundType();
+        mUseLightIconTint =
+                imageType == NtpBackgroundType.IMAGE_FROM_DISK
+                        || imageType == NtpBackgroundType.THEME_COLLECTION;
+    }
+
+    /** Returns whether this NTP is eligible for top edge-to-edge customization. */
+    boolean supportsEnableEdgeToEdgeOnTop() {
+        return mSupportsEnableEdgeToEdgeOnTop;
+    }
+
+    /** Returns whether this NTP currently draws edge-to-edge into the top system bar area. */
+    boolean supportsEdgeToEdgeOnTop() {
+        return mSupportsEnableEdgeToEdgeOnTop
+                && getNtpCustomizationConfigManager().getBackgroundType()
+                        != NtpBackgroundType.DEFAULT;
+    }
+
+    /** Returns whether toolbar and status bar icons should use a light tint on this NTP. */
+    boolean useLightIconTint() {
+        return mUseLightIconTint;
     }
 
     /** Returns the top inset of the NTP. */

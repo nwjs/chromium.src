@@ -9,10 +9,6 @@ import static org.chromium.chrome.browser.ui.google_bottom_bar.BottomBarConfig.G
 import static org.chromium.chrome.browser.ui.google_bottom_bar.BottomBarConfig.GoogleBottomBarVariantLayoutType.NO_VARIANT;
 import static org.chromium.chrome.browser.ui.google_bottom_bar.BottomBarConfig.GoogleBottomBarVariantLayoutType.SINGLE_DECKER;
 import static org.chromium.chrome.browser.ui.google_bottom_bar.BottomBarConfig.GoogleBottomBarVariantLayoutType.SINGLE_DECKER_WITH_RIGHT_BUTTONS;
-import static org.chromium.chrome.browser.ui.google_bottom_bar.GoogleBottomBarLogger.GoogleBottomBarButtonEvent.SEARCHBOX_HOME;
-import static org.chromium.chrome.browser.ui.google_bottom_bar.GoogleBottomBarLogger.GoogleBottomBarButtonEvent.SEARCHBOX_LENS;
-import static org.chromium.chrome.browser.ui.google_bottom_bar.GoogleBottomBarLogger.GoogleBottomBarButtonEvent.SEARCHBOX_SEARCH;
-import static org.chromium.chrome.browser.ui.google_bottom_bar.GoogleBottomBarLogger.GoogleBottomBarButtonEvent.SEARCHBOX_VOICE_SEARCH;
 
 import android.app.Activity;
 import android.content.Context;
@@ -31,7 +27,6 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.google_bottom_bar.BottomBarConfig.ButtonConfig;
 import org.chromium.chrome.browser.ui.google_bottom_bar.BottomBarConfig.ButtonId;
 import org.chromium.chrome.browser.ui.google_bottom_bar.GoogleBottomBarLogger.GoogleBottomBarCreatedEvent;
-import org.chromium.chrome.browser.ui.google_bottom_bar.GoogleBottomBarLogger.GoogleBottomBarVariantCreatedEvent;
 import org.chromium.ui.base.ViewUtils;
 
 import java.util.function.Supplier;
@@ -113,22 +108,18 @@ public class GoogleBottomBarViewCreator {
         searchboxView
                 .findViewById(R.id.google_bottom_bar_searchbox_super_g_button)
                 .setOnClickListener(v -> mActionsHandler.onSearchboxHomeTap());
-        GoogleBottomBarLogger.logButtonShown(SEARCHBOX_HOME);
 
         searchboxView
                 .findViewById(R.id.google_bottom_bar_searchbox_hint_text_view)
                 .setOnClickListener(v -> mActionsHandler.onSearchboxHintTextTap());
-        GoogleBottomBarLogger.logButtonShown(SEARCHBOX_SEARCH);
 
         searchboxView
                 .findViewById(R.id.google_bottom_bar_searchbox_mic_button)
                 .setOnClickListener(v -> mActionsHandler.onSearchboxMicTap());
-        GoogleBottomBarLogger.logButtonShown(SEARCHBOX_VOICE_SEARCH);
 
         searchboxView
                 .findViewById(R.id.google_bottom_bar_searchbox_lens_button)
                 .setOnClickListener(v -> mActionsHandler.onSearchboxLensTap(v));
-        GoogleBottomBarLogger.logButtonShown(SEARCHBOX_LENS);
 
         return searchboxView;
     }
@@ -158,40 +149,22 @@ public class GoogleBottomBarViewCreator {
     }
 
     private ViewGroup getLayoutRoot() {
-        int rootLayoutId = 0;
-        switch (mConfig.getVariantLayoutType()) {
-            case NO_VARIANT -> {
-                GoogleBottomBarLogger.logVariantCreatedEvent(
-                        GoogleBottomBarVariantCreatedEvent.NO_VARIANT);
-                rootLayoutId = R.layout.bottom_bar_no_variant_root_layout;
-            }
-            case DOUBLE_DECKER -> {
-                GoogleBottomBarLogger.logVariantCreatedEvent(
-                        GoogleBottomBarVariantCreatedEvent.DOUBLE_DECKER);
-                rootLayoutId = R.layout.bottom_bar_double_decker_root_layout;
-            }
-            case SINGLE_DECKER -> {
-                GoogleBottomBarLogger.logVariantCreatedEvent(
-                        GoogleBottomBarVariantCreatedEvent.SINGLE_DECKER);
-                rootLayoutId = R.layout.bottom_bar_single_decker_root_layout;
-            }
-            case SINGLE_DECKER_WITH_RIGHT_BUTTONS -> {
-                GoogleBottomBarLogger.logVariantCreatedEvent(
-                        GoogleBottomBarVariantCreatedEvent.SINGLE_DECKER_WITH_RIGHT_BUTTONS);
-                rootLayoutId = R.layout.bottom_bar_single_decker_with_right_buttons_root_layout;
-            }
-            default -> {
-                GoogleBottomBarLogger.logVariantCreatedEvent(
-                        GoogleBottomBarVariantCreatedEvent.UNKNOWN_VARIANT);
-                GoogleBottomBarLogger.logVariantCreatedEvent(
-                        GoogleBottomBarVariantCreatedEvent.NO_VARIANT);
-                Log.e(
-                        TAG,
-                        "Unexpected variant layout type: %s. Fallback to no variant" + " layout.",
-                        mConfig.getVariantLayoutType());
-                rootLayoutId = R.layout.bottom_bar_no_variant_root_layout;
-            }
-        }
+        int rootLayoutId =
+                switch (mConfig.getVariantLayoutType()) {
+                    case NO_VARIANT -> R.layout.bottom_bar_no_variant_root_layout;
+                    case DOUBLE_DECKER -> R.layout.bottom_bar_double_decker_root_layout;
+                    case SINGLE_DECKER -> R.layout.bottom_bar_single_decker_root_layout;
+                    case SINGLE_DECKER_WITH_RIGHT_BUTTONS ->
+                            R.layout.bottom_bar_single_decker_with_right_buttons_root_layout;
+                    default -> {
+                        Log.e(
+                                TAG,
+                                "Unexpected variant layout type: %s. Fallback to no variant"
+                                        + " layout.",
+                                mConfig.getVariantLayoutType());
+                        yield R.layout.bottom_bar_no_variant_root_layout;
+                    }
+                };
         return (ViewGroup) LayoutInflater.from(mContext).inflate(rootLayoutId, /* root= */ null);
     }
 
@@ -225,17 +198,7 @@ public class GoogleBottomBarViewCreator {
         if (button == null) {
             return false;
         }
-        return updateButton(button, buttonConfig, /* isFirstTimeShown= */ false);
-    }
-
-    void logButtons() {
-        for (ButtonConfig buttonConfig : mConfig.getButtonList()) {
-            View button = mRootView.findViewById(buttonConfig.getId());
-            if (button != null) {
-                int buttonEvent = GoogleBottomBarLogger.getGoogleBottomBarButtonEvent(buttonConfig);
-                GoogleBottomBarLogger.logButtonShown(buttonEvent);
-            }
-        }
+        return updateButton(button, buttonConfig);
     }
 
     private @Nullable ButtonConfig findButtonConfig(@ButtonId int buttonId) {
@@ -287,18 +250,12 @@ public class GoogleBottomBarViewCreator {
         return (ViewGroup) rootView;
     }
 
-    private boolean updateButton(
-            ImageButton button, ButtonConfig buttonConfig, boolean isFirstTimeShown) {
+    private boolean updateButton(ImageButton button, ButtonConfig buttonConfig) {
         button.setId(buttonConfig.getId());
         button.setImageDrawable(buttonConfig.getIcon());
         button.setContentDescription(buttonConfig.getDescription());
         button.setOnClickListener(mActionsHandler.getClickListener(buttonConfig));
         button.setVisibility(View.VISIBLE);
-
-        if (!isFirstTimeShown) {
-            int buttonEvent = GoogleBottomBarLogger.getGoogleBottomBarButtonEvent(buttonConfig);
-            GoogleBottomBarLogger.logButtonUpdated(buttonEvent);
-        }
         return true;
     }
 
@@ -316,7 +273,7 @@ public class GoogleBottomBarViewCreator {
         } else {
             parent.addView(button);
         }
-        updateButton(button, buttonConfig, /* isFirstTimeShown= */ true);
+        updateButton(button, buttonConfig);
     }
 
     private LinearLayout getEvenButtonsLayout() {

@@ -775,12 +775,19 @@ UIImage* SendButtonImage(BOOL highlighted,
 
 - (void)setUIInputState:(ComposeboxUIInputState*)state {
   BOOL activeToolChanged = (_state.activeTool != state.activeTool);
+  // Attachments can change without the tool changing, e.g. when an image is
+  // attached in regular search.
+  BOOL hasAttachmentsChanged = (_state.hasAttachments != state.hasAttachments);
+  // A tool's hint depends on where its query goes, which can change without
+  // the tool changing.
+  BOOL fulfillmentChanged = (_state.willFulfillInAIM != state.willFulfillInAIM);
   BOOL uiConfigChanged = (_state.uiConfig != state.uiConfig);
 
   _state = state;
 
   // Trigger updates conditionally
-  if (activeToolChanged || uiConfigChanged) {
+  if (activeToolChanged || hasAttachmentsChanged || fulfillmentChanged ||
+      uiConfigChanged) {
     [self updatePlaceholderText];
   }
 
@@ -1114,14 +1121,23 @@ UIImage* SendButtonImage(BOOL highlighted,
     return;
   }
 
-  if (_state.activeTool == ComposeboxMode::kAIM ||
-      _state.activeTool == ComposeboxMode::kImageGeneration ||
-      _state.activeTool == ComposeboxMode::kCanvas ||
-      _state.activeTool == ComposeboxMode::kPTM) {
+  if ([self shouldStartGlow]) {
     // When turning on, ensure the glow is started. The view's state machine
     // will prevent it from restarting if it's already active.
     [_glowEffectView startGlow];
   }
+}
+
+/// Whether the glow starts for the active tool. With dynamic AIM fulfillment,
+/// it only starts when the query goes to AI Mode.
+- (BOOL)shouldStartGlow {
+  if (IsDynamicAimFulfillmentEnabled(_entrypoint)) {
+    return _state.willFulfillInAIM;
+  }
+  return _state.activeTool == ComposeboxMode::kAIM ||
+         _state.activeTool == ComposeboxMode::kImageGeneration ||
+         _state.activeTool == ComposeboxMode::kCanvas ||
+         _state.activeTool == ComposeboxMode::kPTM;
 }
 
 /// Responds to changes in the user interface style (e.g.: dark/light mode).
@@ -2106,7 +2122,7 @@ UIImage* SendButtonImage(BOOL highlighted,
   config.attributedTitle =
       [[NSAttributedString alloc] initWithString:title
                                       attributes:@{NSFontAttributeName : font}];
-  config.image = [_state.uiConfig iconForTool:ComposeboxMode::kPTM];
+  config.image = [_state.uiConfig chipIconForTool:ComposeboxMode::kPTM];
   NSDirectionalEdgeInsets insets = kModeIndicatorButtonInsets;
   if (hasTitle) {
     insets.trailing += kXButtonWidthInButton;

@@ -16,9 +16,12 @@
 #include "chrome/browser/search_engines/ai_mode_button_service_factory.h"
 #include "chrome/browser/search_engines/template_url_service_factory_test_util.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.h"
+#include "chrome/browser/ui/ui_features.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/lens/lens_features.h"
 #include "components/omnibox/browser/aim_eligibility_service_features.h"
 #include "components/omnibox/browser/omnibox_prefs.h"
 #include "components/omnibox/common/omnibox_features.h"
@@ -26,6 +29,7 @@
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/search_engines/test_ai_mode_button_service.h"
+#include "content/public/common/content_features.h"
 #include "content/public/test/browser_task_environment.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -109,6 +113,39 @@ TEST_F(OmniboxNextFeaturesTest, ComposeboxConfigEnabled_DefaultConfiguration) {
   EXPECT_EQ(placeholder_config.placeholders().size(), 6);
 
   histogram_tester.ExpectTotalCount(kConfigParamParseSuccessHistogram, 0);
+}
+
+// Tests that the image upload params from `kLensDesktopImageUploadParams` take
+// precedence over the default and fieldtrial configs when it is enabled.
+TEST_F(OmniboxNextFeaturesTest,
+       ComposeboxConfig_DesktopImageUploadParamsOverrideConfig) {
+  omnibox::NTPComposeboxConfig fieldtrial_config;
+  auto* fieldtrial_image_upload =
+      fieldtrial_config.mutable_composebox()->mutable_image_upload();
+  fieldtrial_image_upload->set_downscale_max_image_size(100);
+  fieldtrial_image_upload->set_downscale_max_image_width(10);
+  fieldtrial_image_upload->set_downscale_max_image_height(10);
+  fieldtrial_image_upload->set_image_compression_quality(50);
+
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeaturesAndParameters(
+      {{internal::kWebUIOmniboxAimPopup,
+        {{kConfigParam.name,
+          SerializeAndBase64EncodeProto(fieldtrial_config)}}},
+       {lens::features::kLensDesktopImageUploadParams,
+        {{"jpeg-quality", "80"},
+         {"max-area", "2000000"},
+         {"max-width", "1800"},
+         {"max-height", "1700"}}}},
+      /*disabled_features=*/{});
+
+  scoped_config_.Reset();
+
+  auto image_upload = scoped_config_.Get().config.composebox().image_upload();
+  EXPECT_EQ(image_upload.downscale_max_image_size(), 2000000);
+  EXPECT_EQ(image_upload.downscale_max_image_width(), 1800);
+  EXPECT_EQ(image_upload.downscale_max_image_height(), 1700);
+  EXPECT_EQ(image_upload.image_compression_quality(), 80);
 }
 
 // Tests the configuration when the feature is enabled with an
@@ -316,6 +353,38 @@ TEST(OmniboxNextHostUnboundedInLocationBarTest,
         {{"Omnibox_HostUnboundedInLocationBar", "true"}}}},
       {blink::features::kUnboundedElement});
   EXPECT_FALSE(ShouldHostUnboundedOmniboxInLocationBar());
+}
+
+// Only `LocationBarView` can host the full omnibox; with the WebUI location bar
+// the popup stays in `OmniboxPopupFullPresenter`.
+TEST(OmniboxNextHostUnboundedInLocationBarTest, DisabledWithWebUILocationBar) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeaturesAndParameters(
+      {{internal::kWebUIOmniboxFullPopup,
+        {{"Omnibox_HostUnboundedInLocationBar", "true"}}},
+       {blink::features::kUnboundedElement, {}},
+       {features::kInitialWebUI, {}},
+       {features::kWebUILocationBar, {}}},
+      {});
+  ASSERT_TRUE(features::IsWebUILocationBarEnabled());
+  EXPECT_FALSE(ShouldHostUnboundedOmniboxInLocationBar());
+  EXPECT_TRUE(ShouldDrawFullPopupShadowInWebUI());
+}
+
+// The WebUI location bar can be allowed for development.
+TEST(OmniboxNextHostUnboundedInLocationBarTest,
+     EnabledWithWebUILocationBarForDevelopment) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeaturesAndParameters(
+      {{internal::kWebUIOmniboxFullPopup,
+        {{"Omnibox_HostUnboundedInLocationBar", "true"},
+         {"Omnibox_HostUnboundedInWebUILocationBar", "true"}}},
+       {blink::features::kUnboundedElement, {}},
+       {features::kInitialWebUI, {}},
+       {features::kWebUILocationBar, {}}},
+      {});
+  ASSERT_TRUE(features::IsWebUILocationBarEnabled());
+  EXPECT_TRUE(ShouldHostUnboundedOmniboxInLocationBar());
 }
 
 class TestingAimEligibilityService : public ChromeAimEligibilityService {

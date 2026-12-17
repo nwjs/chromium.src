@@ -223,8 +223,7 @@ class TextureDeviceExerciser : public VirtualDeviceExerciser {
 
     auto ri_access = shared_image->BeginRasterAccess(
         ri, shared_image->creation_sync_token(), /*readonly=*/false);
-    ri->WritePixels(shared_image->mailbox(), 0, 0, GL_TEXTURE_2D,
-                    frame_bitmap.pixmap());
+    ri->WritePixels(shared_image->mailbox(), 0, 0, frame_bitmap.pixmap());
 
     ri_token = gpu::RasterScopedAccess::EndAccess(std::move(ri_access));
     int8_t* ri_token_data = ri_token.GetData();
@@ -274,7 +273,13 @@ class SharedMemoryDeviceExerciser : public VirtualDeviceExerciser,
     (*video_source)
         ->AddSharedMemoryVirtualDevice(
             info, std::move(producer),
-            virtual_device_.BindNewPipeAndPassReceiver());
+            virtual_device_.BindNewPipeAndPassReceiver(),
+            base::BindOnce([](video_capture::mojom::VideoSourceProvider::
+                                  AddVirtualDeviceResult result) {
+              EXPECT_EQ(video_capture::mojom::VideoSourceProvider::
+                            AddVirtualDeviceResult::kSuccess,
+                        result);
+            }));
   }
   gfx::Size GetVideoSize() override {
     return gfx::Size(kDummyFrameVisibleRect.width(),

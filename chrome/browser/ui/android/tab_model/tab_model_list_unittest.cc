@@ -12,6 +12,7 @@
 
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/raw_ptr.h"
 #include "base/test/bind.h"
 #include "chrome/browser/android/tab_android.h"
 #include "chrome/browser/flags/android/chrome_session_state.h"
@@ -107,8 +108,8 @@ struct RecordingObserver : public TabModelListObserver {
     }
   }
 
-  std::vector<TabModel*> added;
-  std::vector<TabModel*> removed;
+  std::vector<raw_ptr<TabModel>> added;
+  std::vector<raw_ptr<TabModel>> removed;
   base::RepeatingCallback<void(TabModel*)> on_added;
   base::RepeatingCallback<void(TabModel*)> on_removed;
 };
@@ -264,6 +265,81 @@ TEST_F(TabModelListTest, FindLiveTabContextWithIDIsScopedToProfile) {
             client.FindLiveTabContextWithID(otr_window_id));
 }
 
+TEST_F(TabModelListTest, FindLiveTabContextWithIDRequiresStandardTabbedModel) {
+  // Register non-tabbed, non-standard, and unassociated TabModels before any
+  // associated tabbed model so they would be visited first by
+  // TabModelList::ForEach fallback.
+  PopupCapturingTabModel auth_tab_model(
+      profile(), chrome::android::ActivityType::kAuthTab);
+  PopupCapturingTabModel custom_tab_model(
+      profile(), chrome::android::ActivityType::kCustomTab);
+  const SessionID custom_tab_window_id = SessionID::NewUnique();
+  custom_tab_model.SetSessionId(custom_tab_window_id);
+  PopupCapturingTabModel headless_model(profile(),
+                                        chrome::android::ActivityType::kTabbed,
+                                        TabModel::TabModelType::kHeadless);
+  const SessionID headless_window_id = SessionID::NewUnique();
+  headless_model.SetSessionId(headless_window_id);
+  PopupCapturingTabModel unassociated_tabbed_model(
+      profile(), chrome::android::ActivityType::kTabbed,
+      TabModel::TabModelType::kStandard);
+  ASSERT_FALSE(unassociated_tabbed_model.GetSessionId().is_valid());
+
+  const SessionID unknown_window_id = SessionID::NewUnique();
+
+  // Direct lookup (including invalid SessionID) and fallback must ignore
+  // non-tabbed, non-standard, and unassociated models.
+  EXPECT_EQ(nullptr, AndroidLiveTabContext::FindContextWithID(
+                         SessionID::InvalidValue(), profile()));
+  EXPECT_EQ(nullptr, AndroidLiveTabContext::FindContextWithID(
+                         custom_tab_window_id, profile()));
+  EXPECT_EQ(nullptr, AndroidLiveTabContext::FindContextWithID(
+                         headless_window_id, profile()));
+  EXPECT_EQ(nullptr, AndroidLiveTabContext::FindContextWithID(unknown_window_id,
+                                                              profile()));
+
+  // Once a standard tabbed model exists, fallback and invalid/non-tabbed
+  // lookups resolve to it instead of the earlier non-tabbed/headless models.
+  PopupCapturingTabModel tabbed_model(profile(),
+                                      chrome::android::ActivityType::kTabbed,
+                                      TabModel::TabModelType::kStandard);
+  const SessionID tabbed_window_id = SessionID::NewUnique();
+  tabbed_model.SetSessionId(tabbed_window_id);
+
+  EXPECT_EQ(
+      tabbed_model.GetLiveTabContext(),
+      AndroidLiveTabContext::FindContextWithID(tabbed_window_id, profile()));
+  EXPECT_EQ(tabbed_model.GetLiveTabContext(),
+            AndroidLiveTabContext::FindContextWithID(SessionID::InvalidValue(),
+                                                     profile()));
+  EXPECT_EQ(tabbed_model.GetLiveTabContext(),
+            AndroidLiveTabContext::FindContextWithID(custom_tab_window_id,
+                                                     profile()));
+  EXPECT_EQ(
+      tabbed_model.GetLiveTabContext(),
+      AndroidLiveTabContext::FindContextWithID(unknown_window_id, profile()));
+
+  // FindContextForWebContents enforces the same valid-SessionID and standard
+  // tabbed non-incognito requirements.
+  std::unique_ptr<content::WebContents> contents = CreateTestWebContents();
+  sessions::SessionTabHelper::CreateForWebContents(contents.get(),
+                                                   base::NullCallback());
+  std::unique_ptr<TabAndroid> tab = TabAndroid::CreateForTesting(
+      profile(), /*tab_id=*/101, std::move(contents));
+  ASSERT_FALSE(tab->GetWindowId().is_valid());
+  EXPECT_EQ(nullptr, AndroidLiveTabContext::FindContextForWebContents(
+                         tab->web_contents()));
+
+  tab->SetWindowSessionID(custom_tab_window_id);
+  EXPECT_EQ(nullptr, AndroidLiveTabContext::FindContextForWebContents(
+                         tab->web_contents()));
+
+  tab->SetWindowSessionID(tabbed_window_id);
+  EXPECT_EQ(
+      tabbed_model.GetLiveTabContext(),
+      AndroidLiveTabContext::FindContextForWebContents(tab->web_contents()));
+}
+
 TEST_F(TabModelListTest, ProfileKeyedAndGlobalIteration) {
   Profile* otr = profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
   std::unique_ptr<TestingProfile> other = TestingProfile::Builder().Build();
@@ -354,11 +430,12 @@ TEST_F(TabModelListTest, ProfileScopedAndGlobalObservers) {
     OwningTestTabModel otr_model(otr);
     OwningTestTabModel other_model(other.get());
 
-    EXPECT_EQ((std::vector<TabModel*>{&reg_model}), reg_obs.added);
-    EXPECT_EQ((std::vector<TabModel*>{&otr_model}), otr_obs.added);
-    EXPECT_EQ((std::vector<TabModel*>{&other_model}), other_obs.added);
-    EXPECT_EQ((std::vector<TabModel*>{&reg_model, &otr_model, &other_model}),
-              global_obs.added);
+    EXPECT_EQ((std::vector<raw_ptr<TabModel>>{&reg_model}), reg_obs.added);
+    EXPECT_EQ((std::vector<raw_ptr<TabModel>>{&otr_model}), otr_obs.added);
+    EXPECT_EQ((std::vector<raw_ptr<TabModel>>{&other_model}), other_obs.added);
+    EXPECT_EQ(
+        (std::vector<raw_ptr<TabModel>>{&reg_model, &otr_model, &other_model}),
+        global_obs.added);
   }
 
   EXPECT_EQ(1u, reg_obs.removed.size());
@@ -388,8 +465,8 @@ TEST_F(TabModelListTest, ObserverReentrantMutation) {
   {
     OwningTestTabModel m1(profile());
     OwningTestTabModel m2(profile());
-    EXPECT_EQ((std::vector<TabModel*>{&m1}), self_removing_obs.added);
-    EXPECT_EQ((std::vector<TabModel*>{&m1, &m2}), sibling_obs.added);
+    EXPECT_EQ((std::vector<raw_ptr<TabModel>>{&m1}), self_removing_obs.added);
+    EXPECT_EQ((std::vector<raw_ptr<TabModel>>{&m1, &m2}), sibling_obs.added);
   }
   TabModelList::RemoveObserver(&sibling_obs, profile());
 
@@ -437,7 +514,7 @@ TEST_F(TabModelListTest, ObserverReentrantMutation) {
   TestTabModel removed_first_obs_model(profile());
   TabModelList::AddTabModel(&removed_first_obs_model);
   EXPECT_TRUE(first_profile_obs.added.empty());
-  EXPECT_EQ((std::vector<TabModel*>{&removed_first_obs_model}),
+  EXPECT_EQ((std::vector<raw_ptr<TabModel>>{&removed_first_obs_model}),
             remaining_profile_obs.added);
 
   TabModelList::RemoveObserver(&remaining_profile_obs, profile());
@@ -445,7 +522,7 @@ TEST_F(TabModelListTest, ObserverReentrantMutation) {
   TabModelList::AddObserver(&remaining_profile_obs, profile());
   TabModelList::RemoveTabModel(&removed_first_obs_model);
   EXPECT_TRUE(first_profile_obs.removed.empty());
-  EXPECT_EQ((std::vector<TabModel*>{&removed_first_obs_model}),
+  EXPECT_EQ((std::vector<raw_ptr<TabModel>>{&removed_first_obs_model}),
             remaining_profile_obs.removed);
 
   TabModelList::RemoveObserver(&remaining_profile_obs, profile());
@@ -529,7 +606,7 @@ TEST_F(TabModelListTest, ProfileShutdownLifecycle) {
 
     TabModelList::RemoveTabModel(&model);
     EXPECT_EQ(nullptr, transient_profile);
-    EXPECT_EQ((std::vector<TabModel*>{&model}), first_obs.removed);
+    EXPECT_EQ((std::vector<raw_ptr<TabModel>>{&model}), first_obs.removed);
     EXPECT_TRUE(second_obs.removed.empty());
   }
 }
@@ -603,7 +680,8 @@ TEST(TabModelListPreUiThreadTest, GlobalObserverLifecycleAroundUiThreadInit) {
   TabModelList::AddTabModel(model_ptr);
 
   EXPECT_TRUE(removed_before_init_observer.added.empty());
-  EXPECT_EQ((std::vector<TabModel*>{model_ptr}), persistent_observer.added);
+  EXPECT_EQ((std::vector<raw_ptr<TabModel>>{model_ptr}),
+            persistent_observer.added);
 
   // Tear down `profile` and `BrowserTaskEnvironment` before destroying `model`
   // and removing `persistent_observer`, exercising post-`BrowserThread::UI`
@@ -616,6 +694,7 @@ TEST(TabModelListPreUiThreadTest, GlobalObserverLifecycleAroundUiThreadInit) {
   model.reset();
   TabModelList::RemoveGlobalObserver(&persistent_observer);
 
-  EXPECT_EQ((std::vector<TabModel*>{model_ptr}), persistent_observer.removed);
+  EXPECT_EQ((std::vector<raw_ptr<TabModel>>{model_ptr}),
+            persistent_observer.removed);
   EXPECT_TRUE(CollectAllModels().empty());
 }

@@ -40,9 +40,11 @@
 #include "cc/animation/keyframe_effect.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/renderer/core/animation/animation_effect.h"
+#include "third_party/blink/renderer/core/animation/compositing/specific_compositing_decision.h"
 #include "third_party/blink/renderer/core/animation/css/compositor_keyframe_color.h"
 #include "third_party/blink/renderer/core/animation/css/compositor_keyframe_double.h"
 #include "third_party/blink/renderer/core/animation/css/compositor_keyframe_filter_operations.h"
+#include "third_party/blink/renderer/core/animation/css/compositor_keyframe_invalid.h"
 #include "third_party/blink/renderer/core/animation/css/compositor_keyframe_transform.h"
 #include "third_party/blink/renderer/core/animation/css/compositor_keyframe_value.h"
 #include "third_party/blink/renderer/core/animation/element_animations.h"
@@ -51,6 +53,7 @@
 #include "third_party/blink/renderer/core/css/clip_path_paint_image_generator.h"
 #include "third_party/blink/renderer/core/css/properties/computed_style_utils.h"
 #include "third_party/blink/renderer/core/css/properties/longhands.h"
+#include "third_party/blink/renderer/core/css/resolver/cascade_filter.h"
 #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
@@ -59,6 +62,7 @@
 #include "third_party/blink/renderer/core/layout/layout_box_model_object.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_transformable_container.h"
+#include "third_party/blink/renderer/core/paint/compositing/compositing_reason_finder.h"
 #include "third_party/blink/renderer/core/paint/filter_effect_builder.h"
 #include "third_party/blink/renderer/core/paint/object_paint_properties.h"
 #include "third_party/blink/renderer/platform/animation/animation_translation_util.h"
@@ -67,6 +71,7 @@
 #include "third_party/blink/renderer/platform/graphics/platform_paint_worklet_layer_painter.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/transforms/transform_operations.h"
 #include "ui/gfx/animation/keyframe/animation_curve.h"
 #include "ui/gfx/animation/keyframe/keyframed_animation_curve.h"
 
@@ -195,8 +200,14 @@ bool CompositedAnimationRequiresProperties(const PropertyHandle& property,
     case CSSPropertyID::kRotate:
     case CSSPropertyID::kScale:
     case CSSPropertyID::kTranslate:
+      if (layout_object && layout_object->IsSVGChild()) {
+        return false;
+      }
+      [[fallthrough]];
     case CSSPropertyID::kTransform:
-      return !layout_object || layout_object->IsTransformApplicable();
+      return !layout_object ||
+             CompositingReasonFinder::
+                 ObjectTypeSupportsCompositedTransformAnimation(*layout_object);
     case CSSPropertyID::kOpacity:
     case CSSPropertyID::kBackdropFilter:
     case CSSPropertyID::kFilter:
@@ -218,6 +229,19 @@ bool IsPartOfSVGResource(const LayoutObject& layout_object) {
 }
 
 }  // namespace
+
+CompositorAnimations::FailureReasons
+CompositorAnimations::FromSpecificCompositingDecision(
+    SpecificCompositingDecision decision) {
+#define V(decision, disposition)                 \
+  case SpecificCompositingDecision::k##decision: \
+    return CompositorAnimations::k##disposition;
+  switch (decision) {
+    FOR_EACH_ADDITIONAL_COMPOSITING_REASON_WITH_DISPOSITION(V)
+  }
+#undef V
+  NOTREACHED();
+}
 
 CompositorElementIdNamespace
 CompositorAnimations::CompositorElementNamespaceForProperty(
@@ -262,7 +286,10 @@ CompositorAnimations::CheckCanStartEffectOnCompositor(
     double animation_playback_rate) {
   if (state.specific_reasons) {
     state.specific_reasons->ResetDetails(
-        {SpecificCompositingDecision::kUnsupportedPropertyName});
+        {SpecificCompositingDecision::kUnsupportedPropertyName,
+         /* via CompositorKeyframeValue */
+         SpecificCompositingDecision::kUnsupportedCustomPropertyType,
+         SpecificCompositingDecision::kAnimatedVariableHasOtherReference});
   }
   const auto& keyframe_effect = To<KeyframeEffectModelBase>(effect);
 
@@ -300,7 +327,12 @@ CompositorAnimations::CheckCanStartEffectOnCompositor(
   const ElementAnimations* element_animations =
       target_element.GetElementAnimations();
   DCHECK(element_animations);
+  const CascadeFilter filter = target_element.GetCascadeFilter();
   for (const auto& property : properties) {
+    if (!filter.Accepts(property.GetCSSProperty())) {
+      DefaultToUnsupportedProperty(state, property);
+    }
+
     const std::optional<AnimatedSourceProperty> tracked =
         GetAnimatedSourceProperty(property.GetCSSProperty().PropertyID());
     if (tracked &&
@@ -391,6 +423,15 @@ CompositorAnimations::CheckCanStartEffectOnCompositor(
       }
 
       bool property_not_supported = false;
+      const CompositorKeyframeValue* keyframe_value =
+          keyframe->GetCompositorKeyframeValue();
+
+      // Forward any conversion failures to the decision state.
+      if (keyframe_value && !keyframe_value->IsValid()) {
+        To<CompositorKeyframeInvalid>(keyframe_value)
+            ->AddToDecisionState(state);
+        continue;
+      }
 
       // FIXME: Determine candidacy based on the CSSValue instead of a snapshot
       // CompositorKeyframeValue.
@@ -403,9 +444,8 @@ CompositorAnimations::CheckCanStartEffectOnCompositor(
         case CSSPropertyID::kTransform:
           break;
         case CSSPropertyID::kFilter:
-          if (keyframe->GetCompositorKeyframeValue() &&
-              To<CompositorKeyframeFilterOperations>(
-                  keyframe->GetCompositorKeyframeValue())
+          if (keyframe_value &&
+              To<CompositorKeyframeFilterOperations>(keyframe_value)
                   ->Operations()
                   .HasFilterThatMovesPixels()) {
             state.disposition |= kFilterRelatedPropertyMayMovePixels;
@@ -429,10 +469,9 @@ CompositorAnimations::CheckCanStartEffectOnCompositor(
           // basis.
           break;
         case CSSPropertyID::kVariable: {
-          // Custom properties are supported only for certain property types,
-          // and only when a paint worklet is registered for that property.
-          const CompositorKeyframeValue* keyframe_value =
-              keyframe->GetCompositorKeyframeValue();
+          // Custom properties are supported only if there is a paint worklet
+          // registered for that property, and if the keyframe values are all of
+          // the same supported type.
           if (keyframe_value) {
             DCHECK(keyframe_value->IsDouble() || keyframe_value->IsColor());
             // If a custom property is not used by CSS Paint, then we should not
@@ -931,11 +970,16 @@ void AddKeyframeToCurve(gfx::KeyframedTransformAnimationCurve& curve,
                         Keyframe::PropertySpecificKeyframe* keyframe,
                         const CompositorKeyframeValue* value,
                         const TimingFunction& keyframe_timing_function,
-                        const gfx::SizeF& box_size) {
+                        const gfx::SizeF& box_size,
+                        float zoom_factor) {
+  const TransformOperations& operations =
+      To<CompositorKeyframeTransform>(value)->GetTransformOperations();
   gfx::TransformOperations ops;
-  ToGfxTransformOperations(
-      To<CompositorKeyframeTransform>(value)->GetTransformOperations(), &ops,
-      box_size);
+  if (zoom_factor != 1.0f) {
+    ToGfxTransformOperations(operations.Zoom(zoom_factor), &ops, box_size);
+  } else {
+    ToGfxTransformOperations(operations, &ops, box_size);
+  }
 
   std::unique_ptr<gfx::TransformKeyframe> transform_keyframe =
       gfx::TransformKeyframe::Create(base::Seconds(keyframe->Offset()), ops,
@@ -1049,11 +1093,24 @@ void CompositorAnimations::GetAnimationOnCompositor(
       case CSSPropertyID::kScale:
       case CSSPropertyID::kTranslate:
       case CSSPropertyID::kTransform: {
-        gfx::SizeF box_size(ComputedStyleUtils::ReferenceBoxForTransform(
-                                *target_element.GetLayoutObject())
-                                .size());
+        const LayoutObject& layout_object = *target_element.GetLayoutObject();
+        gfx::SizeF box_size(
+            ComputedStyleUtils::ReferenceBoxForTransform(layout_object).size());
+        // CSS transforms operate in zoomed pixels, while SVG child transform
+        // nodes operate in unzoomed SVG user units because zoom is applied at
+        // the SVG root (see TransformHelper::ComputeTransform3D()).
+        float zoom_factor = 1.0f;
+        if (RuntimeEnabledFeatures::
+                CompositeZoomedSVGTransformAnimationsEnabled() &&
+            layout_object.IsSVGChild()) {
+          const float effective_zoom = layout_object.Style().EffectiveZoom();
+          if (effective_zoom != 1.0f) {
+            zoom_factor = 1.0f / effective_zoom;
+            box_size.Scale(zoom_factor);
+          }
+        }
         auto transform_curve = gfx::KeyframedTransformAnimationCurve::Create();
-        AddKeyframesToCurve(*transform_curve, values, box_size);
+        AddKeyframesToCurve(*transform_curve, values, box_size, zoom_factor);
         transform_curve->SetTimingFunction(timing.timing_function->CloneToCC());
         transform_curve->set_scaled_duration(scale);
         curve = std::move(transform_curve);
@@ -1220,17 +1277,18 @@ CompositorAnimations::CheckCanStartTransformAnimationOnCompositorForSVG(
     const SVGElement& svg_element) {
   FailureReasons reasons = kNoFailure;
   if (const auto* layout_object = svg_element.GetLayoutObject()) {
-    if (layout_object->Style().EffectiveZoom() != 1) {
-      // TODO(crbug.com/1186312): Composited transform animation with non-1
-      // effective zoom is incorrectly scaled for now.
-      // TODO(crbug.com/1134775): If a foreignObject's effect zoom is not 1,
+    if (layout_object->Style().EffectiveZoom() != 1 &&
+        (!RuntimeEnabledFeatures::
+             CompositeZoomedSVGTransformAnimationsEnabled() ||
+         layout_object->IsSVGForeignObject())) {
+      // TODO(crbug.com/40151604): If a foreignObject's effective zoom is not 1,
       // its transform node contains an additional scale which would be removed
       // by composited animation.
       reasons |= kTransformRelatedPropertyCannotBeAcceleratedOnTarget;
     } else if (layout_object->IsSVGTransformableContainer() &&
                To<LayoutSVGTransformableContainer>(layout_object)
                    ->HasAdditionalTransform()) {
-      // TODO(crbug.com/1134775): Composited animation would replace the
+      // TODO(crbug.com/40151604): Composited animation would replace the
       // element's CSS transform and drop any extra transform post-multiplied
       // into LocalToSVGParentTransform() (e.g. the additional translation
       // from a <use> element's x/y attributes, or the viewBox/x/y transform

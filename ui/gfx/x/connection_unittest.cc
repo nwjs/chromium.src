@@ -4,6 +4,8 @@
 
 #include "ui/gfx/x/connection.h"
 
+#include <vector>
+
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
@@ -16,9 +18,11 @@
 #include "ui/gfx/x/event.h"
 #include "ui/gfx/x/event_observer.h"
 #include "ui/gfx/x/future.h"
+#include "ui/gfx/x/property_cache.h"
 #include "ui/gfx/x/shm.h"
 #include "ui/gfx/x/xkb.h"
 #include "ui/gfx/x/xproto.h"
+#include "ui/gfx/x/xproto_types.h"
 
 namespace x11 {
 
@@ -134,6 +138,56 @@ TEST(X11ConnectionTest, NewKeyboardNotifyUpdatesKeycodeRange) {
   EXPECT_EQ(GetKeysymsForRange(connection, min_keycode, max_keycode), keysyms);
 }
 
+TEST(X11ConnectionTest, XkbMapNotifyPreservesKeycodeRange) {
+  Connection connection;
+  ASSERT_TRUE(connection.Ready());
+
+  const KeyCode min_keycode = connection.setup().min_keycode;
+  const KeyCode max_keycode = connection.setup().max_keycode;
+  const auto keysyms = GetKeysymsForRange(connection, min_keycode, max_keycode);
+
+  connection.DispatchEvent(Event(false, Xkb::MapNotifyEvent{
+                                            .changed = Xkb::MapPart::KeySyms,
+                                            .minKeyCode = min_keycode,
+                                            .maxKeyCode = max_keycode,
+                                            .firstKeySym = min_keycode,
+                                            .nKeySyms = 1,
+                                        }));
+
+  ASSERT_EQ(connection.setup().min_keycode, min_keycode);
+  ASSERT_EQ(connection.setup().max_keycode, max_keycode);
+  EXPECT_EQ(GetKeysymsForRange(connection, min_keycode, max_keycode), keysyms);
+}
+
+// All XKB events share one event code and are told apart by `xkbType`.
+TEST(X11ConnectionTest, XkbEventsAreClassifiedByXkbType) {
+  Connection connection;
+  ASSERT_TRUE(connection.Ready());
+  if (!connection.xkb().present()) {
+    GTEST_SKIP() << "XKB not available";
+  }
+
+  auto make_xkb_event = [&](uint8_t xkb_type) {
+    // 32 bytes on the wire plus XCB's 4-byte `full_sequence`.
+    std::vector<uint8_t> bytes(36);
+    bytes[0] = connection.xkb().first_event();
+    bytes[1] = xkb_type;
+    return Event(ThrowAwaySizeRefCountedMemory::From(std::move(bytes)),
+                 &connection);
+  };
+
+  Event new_keyboard = make_xkb_event(Xkb::NewKeyboardNotifyEvent::opcode);
+  EXPECT_TRUE(new_keyboard.As<Xkb::NewKeyboardNotifyEvent>());
+
+  Event map = make_xkb_event(Xkb::MapNotifyEvent::opcode);
+  EXPECT_TRUE(map.As<Xkb::MapNotifyEvent>());
+  EXPECT_FALSE(map.As<Xkb::NewKeyboardNotifyEvent>());
+
+  Event state = make_xkb_event(Xkb::StateNotifyEvent::opcode);
+  EXPECT_TRUE(state.As<Xkb::StateNotifyEvent>());
+  EXPECT_FALSE(state.As<Xkb::NewKeyboardNotifyEvent>());
+}
+
 TEST(X11ConnectionTest, Request) {
   Connection connection;
   ASSERT_TRUE(connection.Ready());
@@ -177,8 +231,14 @@ TEST(X11ConnectionTest, Event) {
   EXPECT_FALSE(prop_future.Sync().error);
 
   connection.ReadResponses();
-  ASSERT_EQ(connection.events().size(), 1u);
-  auto* prop = connection.events().front().As<PropertyNotifyEvent>();
+  // Tests running in parallel on the same X server may cause unrelated events,
+  // e.g. MappingNotify after changing the keymap.
+  const PropertyNotifyEvent* prop = nullptr;
+  for (const auto& event : connection.events()) {
+    if ((prop = event.As<PropertyNotifyEvent>())) {
+      break;
+    }
+  }
   ASSERT_TRUE(prop);
   EXPECT_EQ(prop->atom, Atom::WM_NAME);
   EXPECT_EQ(prop->state, Property::NewValue);
@@ -340,6 +400,93 @@ TEST(X11ConnectionTest, WmSupportsEwmhSync) {
   EXPECT_FALSE(connection.GetWmName().empty());
   EXPECT_TRUE(
       connection.WmSupportsHint(connection.GetAtom("_NET_ACTIVE_WINDOW")));
+}
+
+TEST(X11ConnectionTest, WmPropertiesChangedCallback) {
+  Connection wm_conn;
+  ASSERT_TRUE(wm_conn.Ready());
+
+  // Use a dedicated window instead of `default_root()` so parallel test workers
+  // sharing Xvfb do not race on root-window EWMH properties.
+  const Window root = CreateWindow(&wm_conn);
+  const Window dummy_wm = CreateWindow(&wm_conn);
+  const Atom check_atom = wm_conn.GetAtom("_NET_SUPPORTING_WM_CHECK");
+  const Atom supported_atom = wm_conn.GetAtom("_NET_SUPPORTED");
+
+  {
+    Connection connection;
+    ASSERT_TRUE(connection.Ready());
+    connection.wm_props_.reset();
+    connection.root_props_ = std::make_unique<PropertyCache>(
+        &connection, root,
+        std::vector<Atom>{connection.GetAtom("_NET_SUPPORTING_WM_CHECK"),
+                          connection.GetAtom("_NET_SUPPORTED")},
+        base::BindRepeating(&Connection::OnRootPropertyChanged,
+                            connection.weak_factory_.GetWeakPtr()));
+
+    EXPECT_TRUE(connection.GetWmName().empty());
+    const Atom move_resize = connection.GetAtom("_NET_WM_MOVERESIZE");
+    EXPECT_FALSE(connection.WmSupportsHint(move_resize));
+
+    struct CallbackState {
+      int notifications = 0;
+      bool saw_wm = false;
+    };
+    auto state = base::MakeRefCounted<base::RefCountedData<CallbackState>>();
+    base::CallbackListSubscription subscription =
+        connection.RegisterWmPropertiesChangedCallback(base::BindRepeating(
+            [](base::WeakPtr<Connection> conn, Atom hint,
+               scoped_refptr<base::RefCountedData<CallbackState>> state) {
+              if (!conn) {
+                return;
+              }
+              ++state->data.notifications;
+              state->data.saw_wm = conn->GetWmName() == "GNOME Shell" &&
+                                   conn->WmSupportsHint(hint);
+            },
+            connection.weak_factory_.GetWeakPtr(), move_resize, state));
+    connection.Sync();
+    connection.DispatchAll();
+    state->data.notifications = 0;
+    EXPECT_FALSE(state->data.saw_wm);
+
+    wm_conn.SetProperty(dummy_wm, check_atom, Atom::WINDOW, dummy_wm);
+    wm_conn.SetStringProperty(dummy_wm, wm_conn.GetAtom("_NET_WM_NAME"),
+                              wm_conn.GetAtom("UTF8_STRING"), "GNOME Shell");
+    wm_conn.SetArrayProperty(
+        root, supported_atom, Atom::ATOM,
+        std::vector<Atom>{wm_conn.GetAtom("_NET_WM_MOVERESIZE")});
+    wm_conn.SetProperty(root, check_atom, Atom::WINDOW, dummy_wm);
+    wm_conn.Sync();
+
+    for (int i = 0; i < 8 && !state->data.saw_wm; ++i) {
+      connection.Sync();
+      connection.DispatchAll();
+    }
+
+    EXPECT_GE(state->data.notifications, 1);
+    EXPECT_TRUE(state->data.saw_wm);
+    EXPECT_EQ(connection.GetWmName(), "GNOME Shell");
+    EXPECT_TRUE(connection.WmSupportsHint(move_resize));
+
+    state->data.notifications = 0;
+    wm_conn.DeleteProperty(root, check_atom);
+    wm_conn.Sync();
+
+    for (int i = 0; i < 8 && state->data.saw_wm; ++i) {
+      connection.Sync();
+      connection.DispatchAll();
+    }
+
+    EXPECT_GE(state->data.notifications, 1);
+    EXPECT_FALSE(state->data.saw_wm);
+    EXPECT_TRUE(connection.GetWmName().empty());
+    EXPECT_FALSE(connection.WmSupportsHint(move_resize));
+  }
+
+  wm_conn.DestroyWindow({dummy_wm});
+  wm_conn.DestroyWindow({root});
+  wm_conn.Sync();
 }
 
 }  // namespace x11

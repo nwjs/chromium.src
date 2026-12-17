@@ -68,6 +68,7 @@ import org.chromium.chrome.browser.safe_browsing.settings.EnhancedProtectionSett
 import org.chromium.chrome.browser.safe_browsing.settings.SafeBrowsingSettingsFragment;
 import org.chromium.chrome.browser.safe_browsing.settings.StandardProtectionSettingsFragment;
 import org.chromium.chrome.browser.safety_hub.SafetyHubFragment;
+import org.chromium.chrome.browser.safety_hub.SafetyHubPasswordsFragment;
 import org.chromium.chrome.browser.safety_hub.SafetyHubPermissionsFragment;
 import org.chromium.chrome.browser.search_engines.settings.SearchEngineSettings;
 import org.chromium.chrome.browser.search_engines.settings.SiteSearchSettings;
@@ -85,6 +86,8 @@ import org.chromium.chrome.browser.toolbar.settings.AddressBarSettingsFragment.H
 import org.chromium.chrome.browser.tracing.settings.DeveloperSettings;
 import org.chromium.chrome.browser.tracing.settings.TracingCategoriesSettings;
 import org.chromium.chrome.browser.tracing.settings.TracingSettings;
+import org.chromium.chrome.browser.ttc.settings.TtcSettings;
+import org.chromium.chrome.browser.ttc.settings.TtcSettingsUtils;
 import org.chromium.chrome.browser.ui.vertical_tabs.VerticalTabUtils;
 import org.chromium.components.browser_ui.accessibility.AccessibilitySettings;
 import org.chromium.components.browser_ui.site_settings.AllSiteSettings;
@@ -319,6 +322,7 @@ public class SettingsFragmentRegistry {
 
         // Safety Check / Safety Hub
         registerMapping("/safetyCheck", SafetyHubFragment.class);
+        registerMapping("/safetyCheck/passwords", SafetyHubPasswordsFragment.class);
         registerMapping("/safetyCheck/permissions", SafetyHubPermissionsFragment.class);
 
         // Autofill & Passwords
@@ -355,7 +359,7 @@ public class SettingsFragmentRegistry {
 
         // On startup
         registerMapping("/onStartup", OnStartupSettingsFragment.class)
-                .availableWhen(profile -> MultiWindowUtils.isOnStartupSettingsUiEnabled());
+                .availableWhen(profile -> MultiWindowUtils.isOnStartupSettingsUiDesktopEnabled());
 
         // Appearance
         registerMapping("/appearance", AppearanceSettingsFragment.class);
@@ -482,6 +486,10 @@ public class SettingsFragmentRegistry {
         // Glic
         registerMapping("/ai/gemini", GlicSettings.class);
         registerMapping("/ai/gemini/permissions", GlicActorLoginPermissionsFragment.class);
+
+        // TTC
+        registerMapping("/ai/ttc", TtcSettings.class)
+                .availableWhen(TtcSettingsUtils::shouldShowSettingsPage);
 
         // Parameter translations mapping URL query string keys to Fragment
         // argument extra keys with appropriate type deserialization.
@@ -733,6 +741,7 @@ public class SettingsFragmentRegistry {
      * point at may have been deleted. Callers must honour the redirect instead of instantiating a
      * page, since the pages themselves respond to missing arguments by crashing.
      *
+     * @param url The chrome://settings URL to resolve.
      * @param profile the profile the page would be shown for, checked against {@link
      *     RouteSpec#availableWhen}.
      */

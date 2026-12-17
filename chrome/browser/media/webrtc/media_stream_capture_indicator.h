@@ -13,14 +13,15 @@
 #include "base/functional/function_ref.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
-#include "base/observer_list.h"
 #include "chrome/browser/media/webrtc/media_stream_ui.h"
 #include "chrome/browser/status_icons/status_icon_menu_model.h"
 #include "components/enterprise/buildflags/buildflags.h"
+#include "components/webrtc/media_capture_indicator.h"
 #include "content/public/browser/media_stream_request.h"
 #include "third_party/blink/public/common/mediastream/media_stream_request.h"
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
 #include "ui/gfx/native_ui_types.h"
+#include "url/origin.h"
 
 namespace content {
 class WebContents;
@@ -39,7 +40,8 @@ class StatusIcon;
 // Owned by MediaCaptureDevicesDispatcher, which is a singleton.
 class MediaStreamCaptureIndicator
     : public base::RefCountedThreadSafe<MediaStreamCaptureIndicator>,
-      public StatusIconMenuModel::Delegate {
+      public StatusIconMenuModel::Delegate,
+      public webrtc::MediaCaptureIndicator {
  public:
   enum MediaType {
     kUnknown = 0,
@@ -51,25 +53,6 @@ class MediaStreamCaptureIndicator
   // Maps blink::mojom::MediaStreamType to MediaType.
   static MediaType GetMediaType(blink::mojom::MediaStreamType type);
 
-  class Observer : public base::CheckedObserver {
-   public:
-    virtual void OnIsCapturingVideoChanged(content::WebContents* web_contents,
-                                           bool is_capturing_video) {}
-    virtual void OnIsCapturingAudioChanged(content::WebContents* web_contents,
-                                           bool is_capturing_audio) {}
-    virtual void OnIsBeingMirroredChanged(content::WebContents* web_contents,
-                                          bool is_being_mirrored) {}
-    virtual void OnIsCapturingTabChanged(content::WebContents* web_contents,
-                                         bool is_capturing_tab) {}
-    virtual void OnIsCapturingWindowChanged(content::WebContents* web_contents,
-                                            bool is_capturing_window) {}
-    virtual void OnIsCapturingDisplayChanged(content::WebContents* web_contents,
-                                             bool is_capturing_display) {}
-
-   protected:
-    ~Observer() override;
-  };
-
   MediaStreamCaptureIndicator();
 
   MediaStreamCaptureIndicator(const MediaStreamCaptureIndicator&) = delete;
@@ -79,12 +62,19 @@ class MediaStreamCaptureIndicator
   // Registers a new media stream for |web_contents| and returns an object used
   // by the content layer to notify about the state of the stream. Optionally,
   // |ui| is used to display custom UI while the stream is captured.
+  //
+  // |request_origin| is the origin on whose behalf the capture was requested.
+  // It is used, together with |media_id|, to enforce the same-origin tab
+  // capture policy for the lifetime of the stream. It differs from the origin
+  // of |web_contents|'s main frame when the request comes from a cross-origin
+  // subframe. It must be provided if |media_id| identifies a tab.
   std::unique_ptr<content::MediaStreamUI> RegisterMediaStream(
       content::WebContents* web_contents,
       const blink::mojom::StreamDevices& devices,
       std::unique_ptr<MediaStreamUI> ui = nullptr,
       const std::u16string application_title = std::u16string(),
-      std::optional<content::DesktopMediaID> media_id = std::nullopt);
+      std::optional<content::DesktopMediaID> media_id = std::nullopt,
+      std::optional<url::Origin> request_origin = std::nullopt);
 
   // Overrides from StatusIconMenuModel::Delegate implementation.
   void ExecuteCommand(int command_id, int event_flags) override;
@@ -93,11 +83,9 @@ class MediaStreamCaptureIndicator
   // microphone input).
   bool IsCapturingUserMedia(content::WebContents* web_contents) const;
 
-  // Returns true if |web_contents| is capturing video (e.g., webcam).
-  bool IsCapturingVideo(content::WebContents* web_contents) const;
-
-  // Returns true if |web_contents| is capturing audio (e.g., microphone).
-  bool IsCapturingAudio(content::WebContents* web_contents) const;
+  // webrtc::MediaCaptureIndicator:
+  bool IsCapturingVideo(content::WebContents* web_contents) const override;
+  bool IsCapturingAudio(content::WebContents* web_contents) const override;
 
   // Returns true if |web_contents| itself is being mirrored (e.g., a source of
   // media for remote broadcast).
@@ -116,11 +104,6 @@ class MediaStreamCaptureIndicator
   // |media_type| is underlying_type of MediaType.
   void StopMediaCapturing(content::WebContents* web_contents,
                           int media_type) const;
-
-  // Adds/Removes observers. Observers needs to be removed during the lifetime
-  // of this object.
-  void AddObserver(Observer* obs) { observers_.AddObserver(obs); }
-  void RemoveObserver(Observer* obs) { observers_.RemoveObserver(obs); }
 
 #if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
   static bool HasDataProtectionHandlerForTesting(
@@ -182,11 +165,8 @@ class MediaStreamCaptureIndicator
   // A vector which maps command IDs to their associated WebContents
   // instance. This is rebuilt each time the status tray icon context menu is
   // updated.
-  typedef std::vector<raw_ptr<content::WebContents, VectorExperimental>>
-      CommandTargets;
+  typedef std::vector<raw_ptr<content::WebContents>> CommandTargets;
   CommandTargets command_targets_;
-
-  base::ObserverList<Observer, /* check_empty =*/true> observers_;
 };
 
 #endif  // CHROME_BROWSER_MEDIA_WEBRTC_MEDIA_STREAM_CAPTURE_INDICATOR_H_

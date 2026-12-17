@@ -10,6 +10,7 @@
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
 #import "base/test/metrics/histogram_tester.h"
+#import "base/test/metrics/user_action_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/test/task_environment.h"
 #import "base/test/test_future.h"
@@ -46,6 +47,7 @@
 #import "components/password_manager/core/browser/mock_webauthn_credentials_delegate.h"
 #import "components/password_manager/core/browser/password_generation_frame_helper.h"
 #import "components/password_manager/core/browser/password_manager_interface.h"
+#import "components/password_manager/core/browser/password_manager_metrics_util.h"
 #import "components/password_manager/core/browser/password_string.h"
 #import "components/password_manager/core/browser/stub_password_manager_client.h"
 #import "components/password_manager/core/browser/stub_password_manager_driver.h"
@@ -121,7 +123,11 @@ namespace {
 
 using autofill::AutofillDriverIOS;
 using autofill::AutofillDriverIOSFactory;
+using autofill::FieldRendererId;
+using autofill::FormActivityParams;
 using autofill::FormData;
+using autofill::FormFieldData;
+using autofill::FormRendererId;
 using autofill::LocalFrameToken;
 using autofill::PasswordFormFillData;
 using autofill::RemoteFrameToken;
@@ -199,6 +205,39 @@ std::vector<PasskeyCredential> CreateCredential() {
                         PasskeyCredential::UserId(),
                         PasskeyCredential::Username("passkey_username")));
   return passkeys;
+}
+
+// Creates a `FormSuggestionProviderQuery` for testing.
+FormSuggestionProviderQuery* CreateFormSuggestionQuery(
+    FieldType field_type,
+    ActivityType activity_type,
+    NSString* frame_id,
+    NSString* form_name = @"form",
+    FormRendererId form_renderer_id = FormRendererId(0),
+    NSString* field_identifier = @"field",
+    FieldRendererId field_renderer_id = FieldRendererId(1)) {
+  return [[FormSuggestionProviderQuery alloc] initWithFormName:form_name
+                                                formRendererID:form_renderer_id
+                                               fieldIdentifier:field_identifier
+                                               fieldRendererID:field_renderer_id
+                                                     fieldType:field_type
+                                                          type:activity_type
+                                                    typedValue:@""
+                                                       frameID:frame_id
+                                                  onlyPassword:NO];
+}
+
+// Creates a `FormSuggestionProviderQuery` matching `field` in `form`.
+FormSuggestionProviderQuery* CreateFormSuggestionQuery(
+    const FormData& form,
+    const FormFieldData& field,
+    FieldType field_type,
+    ActivityType activity_type,
+    NSString* frame_id) {
+  return CreateFormSuggestionQuery(
+      field_type, activity_type, frame_id, SysUTF16ToNSString(form.name()),
+      form.renderer_id(), SysUTF16ToNSString(field.name()),
+      field.renderer_id());
 }
 
 }  // namespace
@@ -346,7 +385,8 @@ class SharedPasswordControllerTest : public PlatformTest {
             &web_state_);
     webauthn::IOSWebAuthnCredentialsDelegate* delegate =
         factory->GetDelegateForFrameId(SysNSStringToUTF8(kTestFrameID));
-    delegate->OnCredentialsReceived(CreateCredential(), "request-id");
+    delegate->OnCredentialsReceived(CreateCredential(), "request-id",
+                                    /*is_conditional=*/true);
   }
 
   web::ScopedTestingWebClient web_client_;
@@ -613,16 +653,8 @@ TEST_F(SharedPasswordControllerTest, NoFormsArePropagatedOnNonHTMLPageLoad) {
 // Tests that suggestions are reported as unavailable for nonpassword forms.
 TEST_F(SharedPasswordControllerTest,
        CheckNoSuggestionsAreAvailableForNonPasswordForm) {
-  FormSuggestionProviderQuery* form_query = [[FormSuggestionProviderQuery alloc]
-      initWithFormName:@"form"
-        formRendererID:autofill::FormRendererId(0)
-       fieldIdentifier:@"field"
-       fieldRendererID:autofill::FieldRendererId(1)
-             fieldType:FieldType::kText
-                  type:ActivityType::kFocus
-            typedValue:@""
-               frameID:kTestFrameID
-          onlyPassword:NO];
+  FormSuggestionProviderQuery* form_query = CreateFormSuggestionQuery(
+      FieldType::kText, ActivityType::kFocus, kTestFrameID);
 
   auto web_frame =
       web::FakeWebFrame::Create(SysNSStringToUTF8(kTestFrameID),
@@ -654,17 +686,9 @@ TEST_F(SharedPasswordControllerTest,
 
 // Tests that no suggestions are returned if PasswordSuggestionHelper has none.
 TEST_F(SharedPasswordControllerTest, ReturnsNoSuggestionsIfNoneAreAvailable) {
-  FormSuggestionProviderQuery* form_query = [[FormSuggestionProviderQuery alloc]
-      initWithFormName:@"form"
-        formRendererID:autofill::FormRendererId(0)
-       fieldIdentifier:@"field"
-       fieldRendererID:autofill::FieldRendererId(1)
-             fieldType:FieldType::kObfuscated  // Ensures this is a password
-                                               // form.
-                  type:ActivityType::kFocus
-            typedValue:@""
-               frameID:kTestFrameID
-          onlyPassword:NO];
+  // `FieldType::kObfuscated` ensures this is a password form.
+  FormSuggestionProviderQuery* form_query = CreateFormSuggestionQuery(
+      FieldType::kObfuscated, ActivityType::kFocus, kTestFrameID);
   const std::string web_frame_id = SysNSStringToUTF8(kTestFrameID);
   auto web_frame =
       web::FakeWebFrame::Create(web_frame_id,
@@ -696,17 +720,9 @@ TEST_F(SharedPasswordControllerTest, ReturnsNoSuggestionsIfNoneAreAvailable) {
 
 // Tests that no suggestions are returned if the frame was destroyed.
 TEST_F(SharedPasswordControllerTest, ReturnsNoSuggestionsIfFrameDestroyed) {
-  FormSuggestionProviderQuery* form_query = [[FormSuggestionProviderQuery alloc]
-      initWithFormName:@"form"
-        formRendererID:autofill::FormRendererId(0)
-       fieldIdentifier:@"field"
-       fieldRendererID:autofill::FieldRendererId(1)
-             fieldType:FieldType::kObfuscated  // Ensures this is a password
-                                               // form.
-                  type:ActivityType::kFocus
-            typedValue:@""
-               frameID:kTestFrameID
-          onlyPassword:NO];
+  // `FieldType::kObfuscated` ensures this is a password form.
+  FormSuggestionProviderQuery* form_query = CreateFormSuggestionQuery(
+      FieldType::kObfuscated, ActivityType::kFocus, kTestFrameID);
 
   const std::string frame_id = "";
 
@@ -725,17 +741,9 @@ TEST_F(SharedPasswordControllerTest, ReturnsNoSuggestionsIfFrameDestroyed) {
 
 // Tests that suggestions are returned if PasswordSuggestionHelper has some.
 TEST_F(SharedPasswordControllerTest, ReturnsSuggestionsIfAvailable) {
-  FormSuggestionProviderQuery* form_query = [[FormSuggestionProviderQuery alloc]
-      initWithFormName:@"form"
-        formRendererID:autofill::FormRendererId(0)
-       fieldIdentifier:@"field"
-       fieldRendererID:autofill::FieldRendererId(1)
-             fieldType:FieldType::kObfuscated  // Ensures this is a password
-                                               // form.
-                  type:ActivityType::kFocus
-            typedValue:@""
-               frameID:kTestFrameID
-          onlyPassword:NO];
+  // `FieldType::kObfuscated` ensures this is a password form.
+  FormSuggestionProviderQuery* form_query = CreateFormSuggestionQuery(
+      FieldType::kObfuscated, ActivityType::kFocus, kTestFrameID);
   FormSuggestion* suggestion = [FormSuggestion
              suggestionWithValue:@"value"
               displayDescription:@"display-description"
@@ -794,16 +802,8 @@ TEST_F(SharedPasswordControllerTest,
       acceptanceA11yAnnouncement:nil
                         metadata:{.is_single_username_form = true}];
 
-  FormSuggestionProviderQuery* form_query = [[FormSuggestionProviderQuery alloc]
-      initWithFormName:@"form"
-        formRendererID:autofill::FormRendererId(1)
-       fieldIdentifier:@"field"
-       fieldRendererID:autofill::FieldRendererId(2)
-             fieldType:FieldType::kObfuscated
-                  type:ActivityType::kFocus
-            typedValue:@""
-               frameID:kTestFrameID
-          onlyPassword:NO];
+  FormSuggestionProviderQuery* form_query = CreateFormSuggestionQuery(
+      FieldType::kObfuscated, ActivityType::kFocus, kTestFrameID);
 
   const std::string web_frame_id = SysNSStringToUTF8(kTestFrameID);
   auto web_frame =
@@ -851,17 +851,9 @@ TEST_F(SharedPasswordControllerTest,
 // eligible for generation.
 TEST_F(SharedPasswordControllerTest,
        ReturnsGenerateSuggestionIfFormIsEligibleForGeneration) {
-  FormSuggestionProviderQuery* form_query = [[FormSuggestionProviderQuery alloc]
-      initWithFormName:@"form"
-        formRendererID:autofill::FormRendererId(0)
-       fieldIdentifier:@"field"
-       fieldRendererID:autofill::FieldRendererId(1)
-             fieldType:FieldType::kObfuscated  // Ensures this is a password
-                                               // form.
-                  type:ActivityType::kFocus
-            typedValue:@""
-               frameID:kTestFrameID
-          onlyPassword:NO];
+  // `FieldType::kObfuscated` ensures this is a password form.
+  FormSuggestionProviderQuery* form_query = CreateFormSuggestionQuery(
+      FieldType::kObfuscated, ActivityType::kFocus, kTestFrameID);
 
   const std::string web_frame_id = SysNSStringToUTF8(kTestFrameID);
   auto web_frame =
@@ -1082,8 +1074,11 @@ TEST_F(SharedPasswordControllerTest, PresavesGeneratedPassword) {
 }
 
 // Tests that selecting a passkey suggestion invokes the
-// WebAuthnCredentialsDelegate.
+// `WebAuthnCredentialsDelegate` and logs dropdown selection metrics.
 TEST_F(SharedPasswordControllerTest, SelectPasskeySuggestion) {
+  base::HistogramTester histogram_tester;
+  base::UserActionTester user_action_tester;
+
   // Set up the frame.
   auto web_frame =
       web::FakeWebFrame::Create(SysNSStringToUTF8(kTestFrameID),
@@ -1109,6 +1104,68 @@ TEST_F(SharedPasswordControllerTest, SelectPasskeySuggestion) {
                            frameID:kTestFrameID
                  completionHandler:^{
                  }];
+
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.PasswordDropdownItemSelected",
+      password_manager::metrics_util::PasswordDropdownSelectedOption::kWebAuthn,
+      1);
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.ItemSelected.OffTheRecord", false, 1);
+  EXPECT_EQ(1, user_action_tester.GetActionCount(
+                   "PasswordManager.PasswordDropdownSelected.Passkey"));
+}
+
+// Tests that retrieving suggestions notifies the `WebAuthnCredentialsDelegate`
+// that autofill display has occurred so late-arriving conditional passkeys are
+// recorded accurately.
+TEST_F(SharedPasswordControllerTest,
+       RetrieveSuggestionsNotifiesPasskeyDisplay) {
+  base::HistogramTester histogram_tester;
+
+  const std::string web_frame_id = SysNSStringToUTF8(kTestFrameID);
+  auto web_frame =
+      web::FakeWebFrame::Create(web_frame_id,
+                                /*is_main_frame=*/true, GURL(kTestURL));
+  web::WebFrame* frame = web_frame.get();
+  AddWebFrame(std::move(web_frame));
+
+  FormSuggestionProviderQuery* form_query = [[FormSuggestionProviderQuery alloc]
+      initWithFormName:@"form"
+        formRendererID:autofill::FormRendererId(1)
+       fieldIdentifier:@"field"
+       fieldRendererID:autofill::FieldRendererId(2)
+             fieldType:FieldType::kObfuscated
+                  type:ActivityType::kFocus
+            typedValue:@""
+               frameID:kTestFrameID
+          onlyPassword:NO];
+
+  OCMExpect([suggestion_helper_ retrieveSuggestionsWithForm:form_query])
+      .andReturn(@[]);
+  OCMExpect([[suggestion_helper_ ignoringNonObjectArgs]
+      isPasswordFieldOnForm:form_query
+                   webFrame:frame]);
+  EXPECT_CALL(password_generation_helper_, IsGenerationEnabled(true))
+      .WillOnce(Return(false));
+
+  base::test::TestFuture<NSArray<FormSuggestion*>*, id<FormSuggestionProvider>>
+      future;
+  [controller_
+      retrieveSuggestionsForForm:form_query
+                        webState:&web_state_
+               completionHandler:base::CallbackToBlock(future.GetCallback())];
+  EXPECT_TRUE(future.Wait());
+
+  // Conditional passkeys arriving after autofill display should record true.
+  webauthn::IOSWebAuthnCredentialsDelegateFactory* factory =
+      webauthn::IOSWebAuthnCredentialsDelegateFactory::GetFactory(&web_state_);
+  webauthn::IOSWebAuthnCredentialsDelegate* delegate =
+      factory->GetDelegateForFrameId(web_frame_id);
+  delegate->OnCredentialsReceived(CreateCredential(), "request-id",
+                                  /*is_conditional=*/true);
+
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.PasskeysArrivedAfterAutofillDisplay", true, 1);
 }
 
 // Tests that selecting a password suggestion with auto submission set to true
@@ -1546,16 +1603,9 @@ TEST_F(SharedPasswordControllerTestWithRealSuggestionHelper,
 
   // Simulate user focusing the field in a form before the password store
   // response is received.
-  FormSuggestionProviderQuery* form_query = [[FormSuggestionProviderQuery alloc]
-      initWithFormName:SysUTF16ToNSString(form.name())
-        formRendererID:form.renderer_id()
-       fieldIdentifier:SysUTF16ToNSString(form.fields()[0].name())
-       fieldRendererID:form.fields()[0].renderer_id()
-             fieldType:FieldType::kText
-                  type:ActivityType::kFocus
-            typedValue:@""
-               frameID:kTestFrameID
-          onlyPassword:NO];
+  FormSuggestionProviderQuery* form_query =
+      CreateFormSuggestionQuery(form, form.fields()[0], FieldType::kText,
+                                ActivityType::kFocus, kTestFrameID);
 
   [[form_helper_ expect] findPasswordFormsInFrame:frame
                                 completionHandler:[OCMArg any]];
@@ -1617,16 +1667,8 @@ TEST_F(SharedPasswordControllerTestWithRealSuggestionHelper,
   // Simulate user focusing the field in a form before the password store
   // response is received.
   FormSuggestionProviderQuery* form_query1 =
-      [[FormSuggestionProviderQuery alloc]
-          initWithFormName:SysUTF16ToNSString(form.name())
-            formRendererID:form.renderer_id()
-           fieldIdentifier:SysUTF16ToNSString(form.fields()[0].name())
-           fieldRendererID:form.fields()[0].renderer_id()
-                 fieldType:FieldType::kText
-                      type:ActivityType::kFocus
-                typedValue:@""
-                   frameID:kTestFrameID
-              onlyPassword:NO];
+      CreateFormSuggestionQuery(form, form.fields()[0], FieldType::kText,
+                                ActivityType::kFocus, kTestFrameID);
 
   [[form_helper_ expect] findPasswordFormsInFrame:frame
                                 completionHandler:[OCMArg any]];
@@ -1645,16 +1687,8 @@ TEST_F(SharedPasswordControllerTestWithRealSuggestionHelper,
   // Simulate user focusing another field in a form before the password store
   // response is received.
   FormSuggestionProviderQuery* form_query2 =
-      [[FormSuggestionProviderQuery alloc]
-          initWithFormName:SysUTF16ToNSString(form.name())
-            formRendererID:form.renderer_id()
-           fieldIdentifier:SysUTF16ToNSString(form.fields()[1].name())
-           fieldRendererID:form.fields()[1].renderer_id()
-                 fieldType:FieldType::kObfuscated
-                      type:ActivityType::kFocus
-                typedValue:@""
-                   frameID:kTestFrameID
-              onlyPassword:NO];
+      CreateFormSuggestionQuery(form, form.fields()[1], FieldType::kObfuscated,
+                                ActivityType::kFocus, kTestFrameID);
 
   [[form_helper_ expect] findPasswordFormsInFrame:frame
                                 completionHandler:[OCMArg any]];
@@ -1724,16 +1758,8 @@ TEST_F(SharedPasswordControllerTestWithRealSuggestionHelper,
                                isMainFrame:frame->IsMainFrame()
                          forSecurityOrigin:frame->GetSecurityOrigin()];
 
-  FormSuggestionProviderQuery* form_query = [[FormSuggestionProviderQuery alloc]
-      initWithFormName:@"form"
-        formRendererID:autofill::FormRendererId(0)
-       fieldIdentifier:@"field"
-       fieldRendererID:autofill::FieldRendererId(1)
-             fieldType:FieldType::kObfuscated
-                  type:ActivityType::kFocus
-            typedValue:@""
-               frameID:kTestFrameID
-          onlyPassword:NO];
+  FormSuggestionProviderQuery* form_query = CreateFormSuggestionQuery(
+      FieldType::kObfuscated, ActivityType::kFocus, kTestFrameID);
 
   [controller_
       retrieveSuggestionsForForm:form_query
@@ -1851,16 +1877,8 @@ TEST_F(SharedPasswordControllerTest,
   ASSERT_TRUE(IsCrossOriginIframe(&web_state_, frame->IsMainFrame(),
                                   frame->GetSecurityOrigin()));
 
-  FormSuggestionProviderQuery* form_query = [[FormSuggestionProviderQuery alloc]
-      initWithFormName:@"form"
-        formRendererID:autofill::FormRendererId(0)
-       fieldIdentifier:@"field"
-       fieldRendererID:autofill::FieldRendererId(1)
-             fieldType:FieldType::kText
-                  type:ActivityType::kFocus
-            typedValue:@""
-               frameID:kTestFrameID
-          onlyPassword:NO];
+  FormSuggestionProviderQuery* form_query = CreateFormSuggestionQuery(
+      FieldType::kText, ActivityType::kFocus, kTestFrameID);
 
   id mock_completion_handler =
       [OCMArg checkWithBlock:^BOOL(void (^completionHandler)(BOOL)) {
@@ -1897,16 +1915,8 @@ TEST_F(SharedPasswordControllerTest,
   ASSERT_TRUE(IsCrossOriginIframe(&web_state_, frame->IsMainFrame(),
                                   frame->GetSecurityOrigin()));
 
-  FormSuggestionProviderQuery* form_query = [[FormSuggestionProviderQuery alloc]
-      initWithFormName:@"form"
-        formRendererID:autofill::FormRendererId(0)
-       fieldIdentifier:@"field"
-       fieldRendererID:autofill::FieldRendererId(1)
-             fieldType:FieldType::kText
-                  type:ActivityType::kFocus
-            typedValue:@""
-               frameID:kTestFrameID
-          onlyPassword:NO];
+  FormSuggestionProviderQuery* form_query = CreateFormSuggestionQuery(
+      FieldType::kText, ActivityType::kFocus, kTestFrameID);
 
   OCMExpect([suggestion_helper_ retrieveSuggestionsWithForm:form_query])
       .andReturn(@[]);
@@ -2121,16 +2131,9 @@ TEST_F(SharedPasswordControllerTestWithRealSuggestionHelper,
   AddWebFrame(std::move(web_frame));
 
   // Create a query.
-  FormSuggestionProviderQuery* query = [[FormSuggestionProviderQuery alloc]
-      initWithFormName:@"form"
-        formRendererID:autofill::FormRendererId(1)
-       fieldIdentifier:@"field"
-       fieldRendererID:autofill::FieldRendererId(2)
-             fieldType:FieldType::kText
-                  type:ActivityType::kFocus
-            typedValue:@""
-               frameID:base::SysUTF8ToNSString(frame_id)
-          onlyPassword:NO];
+  FormSuggestionProviderQuery* query =
+      CreateFormSuggestionQuery(FieldType::kText, ActivityType::kFocus,
+                                base::SysUTF8ToNSString(frame_id));
 
   // Expect extraction to be triggered again by
   // checkIfSuggestionsAvailableForForm.
@@ -2458,6 +2461,182 @@ TEST_F(SharedPasswordControllerTest,
   extracted_handler({CreateSignupForm()});
 
   EXPECT_TRUE(future.Wait());
+}
+
+// Tests that `checkIfSuggestionsAvailableForForm:...` synchronously returns
+// `NO` for `FieldType::kContentEditable` without querying
+// `suggestion_helper_` or updating user input state.
+TEST_F(SharedPasswordControllerTest,
+       CheckSuggestionsUnavailableForContentEditable) {
+  AddWebFrame(web::FakeWebFrame::Create(SysNSStringToUTF8(kTestFrameID),
+                                        /*is_main_frame=*/true,
+                                        GURL(kTestURL)));
+
+  for (ActivityType activity_type :
+       {ActivityType::kFocus, ActivityType::kInput}) {
+    FormSuggestionProviderQuery* form_query = CreateFormSuggestionQuery(
+        FieldType::kContentEditable, activity_type, kTestFrameID);
+
+    base::test::TestFuture<BOOL> future;
+    [controller_ checkIfSuggestionsAvailableForForm:form_query
+                                     hasUserGesture:YES
+                                           webState:&web_state_
+                                  completionHandler:base::CallbackToBlock(
+                                                        future.GetCallback())];
+    ASSERT_TRUE(future.IsReady());
+    EXPECT_FALSE(future.Get());
+  }
+}
+
+// Tests that `checkIfSuggestionsAvailableForForm:...` synchronously returns
+// `NO` for `FieldType::kContentEditable` without triggering password form
+// extraction through the real `PasswordSuggestionHelper`.
+TEST_F(SharedPasswordControllerTestWithRealSuggestionHelper,
+       CheckSuggestionsUnavailableForContentEditableSkipsExtraction) {
+  web_state_.SetContentIsHTML(true);
+  auto web_frame =
+      web::FakeWebFrame::Create(SysNSStringToUTF8(kTestFrameID),
+                                /*is_main_frame=*/true, GURL(kTestURL));
+  [[form_helper_ expect] findPasswordFormsInFrame:web_frame.get()
+                                completionHandler:[OCMArg any]];
+  AddWebFrame(std::move(web_frame));
+
+  FormSuggestionProviderQuery* form_query = CreateFormSuggestionQuery(
+      FieldType::kContentEditable, ActivityType::kFocus, kTestFrameID);
+
+  base::test::TestFuture<BOOL> future;
+  [controller_ checkIfSuggestionsAvailableForForm:form_query
+                                   hasUserGesture:YES
+                                         webState:&web_state_
+                                completionHandler:base::CallbackToBlock(
+                                                      future.GetCallback())];
+  ASSERT_TRUE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+}
+
+// Tests that `retrieveSuggestionsForForm:webState:completionHandler:`
+// synchronously returns no suggestions for `FieldType::kContentEditable`, even
+// when passkeys are available.
+TEST_F(SharedPasswordControllerTest,
+       RetrieveSuggestionsReturnsEmptyForContentEditable) {
+  SetupWebAuthnCredentialsDelegate();
+  AddWebFrame(web::FakeWebFrame::Create(SysNSStringToUTF8(kTestFrameID),
+                                        /*is_main_frame=*/true,
+                                        GURL(kTestURL)));
+
+  FormSuggestionProviderQuery* form_query = CreateFormSuggestionQuery(
+      FieldType::kContentEditable, ActivityType::kFocus, kTestFrameID);
+
+  base::test::TestFuture<NSArray<FormSuggestion*>*, id<FormSuggestionProvider>>
+      future;
+  [controller_
+      retrieveSuggestionsForForm:form_query
+                        webState:&web_state_
+               completionHandler:base::CallbackToBlock(future.GetCallback())];
+  ASSERT_TRUE(future.IsReady());
+  EXPECT_EQ(0UL, future.Get<0>().count);
+  EXPECT_EQ(controller_, future.Get<1>());
+}
+
+// Tests that `webState:didRegisterFormActivity:inFrame:` ignores
+// `FieldType::kContentEditable` without recording a focused field or submitted
+// driver.
+TEST_F(SharedPasswordControllerTest,
+       DidRegisterFormActivityIgnoresContentEditable) {
+  auto web_frame =
+      web::FakeWebFrame::Create(SysNSStringToUTF8(kTestFrameID),
+                                /*is_main_frame=*/true, GURL(kTestURL));
+  web::FakeWebFrame* frame = web_frame.get();
+  AddWebFrame(std::move(web_frame));
+
+  FormActivityParams params;
+  params.form_renderer_id = FormRendererId(0);
+  params.field_renderer_id = FieldRendererId(1);
+  params.field_type = FieldType::kContentEditable;
+  for (ActivityType activity_type :
+       {ActivityType::kFocus, ActivityType::kInput, ActivityType::kKeyUp,
+        ActivityType::kChange, ActivityType::kBlur}) {
+    params.type = activity_type;
+    [controller_ webState:&web_state_
+        didRegisterFormActivity:params
+                        inFrame:frame];
+  }
+
+  // Verify `_lastFocused*` was not populated (`form_helper_` and
+  // `password_manager_` are strict mocks, so `extractPasswordFormData:` or
+  // `SetGenerationElementAndTypeForForm` would fail if generation proceeded).
+  EXPECT_CALL(password_manager_, SetGenerationElementAndTypeForForm).Times(0);
+  [controller_ triggerPasswordGeneration];
+
+  // Verify `_lastSubmittedPasswordManagerDriver` was not populated.
+  web::FakeNavigationContext navigation_context;
+  navigation_context.SetHasCommitted(true);
+  navigation_context.SetIsSameDocument(false);
+  navigation_context.SetIsRendererInitiated(true);
+  EXPECT_CALL(password_manager_, DidNavigateMainFrame(true));
+  OCMExpect([suggestion_helper_ resetForNewPage]);
+  web_state_.OnNavigationFinished(&navigation_context);
+}
+
+// Tests that `webState:didRegisterFormActivity:inFrame:` on a
+// `FieldType::kContentEditable` element clears the previously focused form and
+// field identifiers so password generation is no longer triggered on them.
+TEST_F(SharedPasswordControllerTest,
+       DidRegisterFormActivityResetsFocusedFieldOnContentEditable) {
+  auto web_frame =
+      web::FakeWebFrame::Create(SysNSStringToUTF8(kTestFrameID),
+                                /*is_main_frame=*/true, GURL(kTestURL));
+  web::FakeWebFrame* frame = web_frame.get();
+  AddWebFrame(std::move(web_frame));
+
+  struct FocusCase {
+    FieldType focused_field_type;
+    ActivityType editable_activity;
+  };
+  const FocusCase cases[] = {
+      {FieldType::kObfuscated, ActivityType::kFocus},
+      {FieldType::kText, ActivityType::kFocus},
+      {FieldType::kText, ActivityType::kBlur},
+  };
+
+  FormActivityParams field_focus;
+  field_focus.form_renderer_id = FormRendererId(10);
+  field_focus.field_renderer_id = FieldRendererId(20);
+  field_focus.type = ActivityType::kFocus;
+
+  FormActivityParams editable_params;
+  editable_params.form_renderer_id = FormRendererId(30);
+  editable_params.field_renderer_id = FieldRendererId(40);
+  editable_params.field_type = FieldType::kContentEditable;
+
+  for (const FocusCase& test_case : cases) {
+    field_focus.field_type = test_case.focused_field_type;
+    [controller_ webState:&web_state_
+        didRegisterFormActivity:field_focus
+                        inFrame:frame];
+
+    // Confirm `_lastFocused*` is populated before the contenteditable event.
+    OCMExpect([form_helper_ extractPasswordFormData:FormRendererId(10)
+                                            inFrame:frame
+                                  completionHandler:[OCMArg any]]);
+    EXPECT_CALL(password_manager_,
+                SetGenerationElementAndTypeForForm(
+                    dummy_driver_.get(), FormRendererId(10),
+                    FieldRendererId(20), PasswordGenerationType::kManual));
+    [controller_ triggerPasswordGeneration];
+    EXPECT_OCMOCK_VERIFY(form_helper_);
+
+    // Register activity on a `FieldType::kContentEditable` element and verify
+    // the previously focused field is cleared (`form_helper_` and
+    // `password_manager_` are strict mocks, so a second extraction or
+    // generation call would fail).
+    editable_params.type = test_case.editable_activity;
+    [controller_ webState:&web_state_
+        didRegisterFormActivity:editable_params
+                        inFrame:frame];
+
+    [controller_ triggerPasswordGeneration];
+  }
 }
 
 // TODO(crbug.com/40701292): Finish unit testing the rest of the public API.

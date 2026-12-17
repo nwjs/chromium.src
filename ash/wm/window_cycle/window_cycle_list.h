@@ -36,7 +36,7 @@ using WindowCyclingDirection = WindowCycleController::WindowCyclingDirection;
 class ASH_EXPORT WindowCycleList : public aura::WindowObserver,
                                    public display::DisplayObserver {
  public:
-  using WindowList = std::vector<raw_ptr<aura::Window, VectorExperimental>>;
+  using WindowList = std::vector<raw_ptr<aura::Window, DanglingUntriaged>>;
 
   explicit WindowCycleList(const WindowList& windows);
   WindowCycleList(const WindowCycleList&) = delete;
@@ -104,6 +104,10 @@ class ASH_EXPORT WindowCycleList : public aura::WindowObserver,
   static void SetDisableInitialDelayForTesting(bool disabled);
 
   const WindowList& windows_for_testing() const { return windows_; }
+
+  const aura::Window* active_window_before_window_cycle() {
+    return active_window_before_window_cycle_;
+  }
 
  private:
   friend class ModeSelectionWindowCycleControllerTest;
@@ -176,7 +180,7 @@ class ASH_EXPORT WindowCycleList : public aura::WindowObserver,
   raw_ptr<WindowCycleView> cycle_view_ = nullptr;
 
   // The widget that hosts the window cycle UI.
-  raw_ptr<views::Widget> cycle_ui_widget_ = nullptr;
+  std::unique_ptr<views::Widget> cycle_ui_widget_;
 
   // The window list will dismiss if the display metrics change.
   display::ScopedDisplayObserver display_observer_{this};

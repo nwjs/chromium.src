@@ -9,4 +9,8 @@
  * #include=pdf-shared side-panel-shared
  * #css_wrapper_metadata_end */
 
-/* Intentionally empty, for now */
+ink-color-selector,
+signature-selector,
+signature-size-selector {
+  margin: 16px 0 32px;
+}

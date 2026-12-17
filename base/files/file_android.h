@@ -52,16 +52,15 @@ BASE_EXPORT expected<FilePath, File::Error> CreateAndroidDocument(
 // File reports created() == false; callers that created the document keep that
 // result from CreateAndroidDocument().
 BASE_EXPORT File OpenAndroidDocument(const FilePath& content_uri,
-                                     AndroidDocumentAccessMode access,
-                                     bool async = false);
+                                     AndroidDocumentAccessMode access);
 
 namespace files_internal {
 
 struct OpenAndroidFileResult {
   OpenAndroidFileResult(
-      base::FilePath content_uri,
+      FilePath content_uri,
       int fd,
-      base::android::ScopedJavaGlobalRef<jobject> java_parcel_file_descriptor,
+      android::ScopedJavaGlobalRef<jobject> java_parcel_file_descriptor,
       bool created);
 
   OpenAndroidFileResult(const OpenAndroidFileResult&) = delete;
@@ -72,21 +71,26 @@ struct OpenAndroidFileResult {
   ~OpenAndroidFileResult();
 
   // The content URI of the file that was opened.
-  base::FilePath content_uri;
+  FilePath content_uri;
   // The file descriptor. The caller gains ownership of it through the
   // `java_parcel_file_descriptor` below. When it is closed (in
   // `File::Close()`), the file descriptor is essentially closed.
   int fd;
   // The corresponding Java ParcelFileDescriptor object.
-  base::android::ScopedJavaGlobalRef<jobject> java_parcel_file_descriptor;
-  // Set to true if the file was created or truncated.
+  android::ScopedJavaGlobalRef<jobject> java_parcel_file_descriptor;
+  // Set to true for `File::FLAG_CREATE_ALWAYS`, matching the POSIX convention
+  // of reporting creation also when an existing file was truncated.
   bool created;
 };
 
-// Open an android file (i.e. content URI or a virtual document path) with given
-// File::Flag.
-base::expected<OpenAndroidFileResult, base::File::Error> OpenAndroidFile(
-    const base::FilePath& path,
+// Opens a content URI or SAF virtual document path for `base::File`. Supports
+// only `FLAG_OPEN | FLAG_READ`, `FLAG_CREATE_ALWAYS | FLAG_WRITE` and
+// `FLAG_CREATE_ALWAYS | FLAG_READ | FLAG_WRITE`; other dispositions fail with
+// `FILE_ERROR_INVALID_OPERATION` before any provider call. `FLAG_CREATE_ALWAYS`
+// on a missing SAF path creates the document once through
+// `CreateAndroidDocument()`.
+expected<OpenAndroidFileResult, File::Error> OpenAndroidFile(
+    const FilePath& path,
     uint32_t flags);
 
 }  // namespace files_internal

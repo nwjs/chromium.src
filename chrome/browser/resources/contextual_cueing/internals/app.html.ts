@@ -15,14 +15,41 @@ export function getHtml(this: ContextualCueingInternalsAppElement) {
     ${this.shownCues_.length === 0 ? html`
       <div class="empty-state">No cues shown yet.</div>
     ` : html`
-      ${this.shownCues_.map((cue, index) => html`
+      ${this.shownCues_.map((item, index) => html`
         <div class="cue-item">
           <div class="cue-details">
-            ${cue.cuj ? html`<div class="cue-field"><strong>CUJ:</strong> <span>${cue.cuj}</span></div>` : ''}
-            ${cue.anchoredMessageText ? html`<div class="cue-field"><strong>Message:</strong> <span>${cue.anchoredMessageText}</span></div>` : ''}
-            ${cue.actionText ? html`<div class="cue-field"><strong>Action:</strong> <span>${cue.actionText}</span></div>` : ''}
-            ${cue.url ? html`<div class="cue-field"><strong>URL:</strong> <a class="url-text" href="${cue.url}" target="_blank">${cue.url}</a></div>` : ''}
-            ${cue.prompt ? html`<div class="cue-field"><strong>Prompt:</strong> <span>${cue.prompt}</span></div>` : ''}
+            ${item.cuj ? html`
+              <div class="cue-field">
+                <strong>CUJ:</strong>
+                <span>${item.cuj}</span>
+              </div>
+            ` : ''}
+            ${item.anchoredMessageText ? html`
+              <div class="cue-field">
+                <strong>Message:</strong>
+                <span>${item.anchoredMessageText}</span>
+              </div>
+            ` : ''}
+            ${item.actionText ? html`
+              <div class="cue-field">
+                <strong>Action:</strong>
+                <span>${item.actionText}</span>
+              </div>
+            ` : ''}
+            ${item.url ? html`
+              <div class="cue-field">
+                <strong>URL:</strong>
+                <a class="url-text" href="${item.url}" target="_blank">
+                  ${item.url}
+                </a>
+              </div>
+            ` : ''}
+            ${item.prompt ? html`
+              <div class="cue-field">
+                <strong>Prompt:</strong>
+                <span>${item.prompt}</span>
+              </div>
+            ` : ''}
           </div>
           <cr-button data-index="${index}" @click="${this.onFeedbackClick_}">
             Give Feedback

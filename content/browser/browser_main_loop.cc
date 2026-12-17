@@ -13,6 +13,10 @@
 #include <utility>
 #include <vector>
 
+#if BUILDFLAG(IS_LINUX)
+#include <sys/resource.h>
+#endif
+
 #include "base/base_switches.h"
 #include "base/callback_list.h"
 #include "base/command_line.h"
@@ -27,6 +31,7 @@
 #include "base/metrics/field_trial.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/user_metrics.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/path_service.h"
 #include "base/pending_task.h"
 #include "base/power_monitor/power_monitor.h"
@@ -71,6 +76,7 @@
 #include "components/services/storage/dom_storage/storage_area_impl.h"
 #include "components/tracing/common/tracing_switches.h"
 #include "components/variations/fake_crash.h"
+#include "components/viz/common/features.h"
 #include "components/viz/host/compositing_mode_reporter_impl.h"
 #include "components/viz/host/gpu_host_impl.h"
 #include "components/viz/host/host_frame_sink_manager.h"
@@ -175,7 +181,7 @@
 #include "ui/gfx/switches.h"
 
 #if BUILDFLAG(ENABLE_VRP_FLAGS)
-#include "components/vrp_flags/vrp_flags.h"  // nogncheck
+#include "components/vrp_flags/vrp_flags.h"
 #endif
 
 #if defined(USE_AURA) || BUILDFLAG(IS_MAC)
@@ -197,6 +203,7 @@
 #include "content/browser/android/tracing_controller_android.h"
 #include "content/browser/font_unique_name_lookup/font_unique_name_lookup_android.h"
 #include "content/browser/memory_pressure/user_level_memory_pressure_signal_generator.h"
+#include "content/browser/renderer_host/compositor_dependencies_android.h"
 #include "content/browser/screen_orientation/screen_orientation_delegate_android.h"
 #include "media/base/android/media_drm_bridge_client.h"
 #include "ui/android/screen_android.h"
@@ -453,38 +460,31 @@ BASE_FEATURE(kPreReadIcuData, base::FEATURE_ENABLED_BY_DEFAULT);
 
 class BrowserResponsivenessWatcher : public base::responsiveness::Watcher {
  public:
-  BrowserResponsivenessWatcher() : Watcher(GetIOThreadTaskRunner({})) {}
-
- private:
+  BrowserResponsivenessWatcher()
+      : Watcher("Browser",
+                {.consume_secondary_sources = true,
+                 .register_first_idle_callback = false,
+                 .observe_application_status = true,
+                 .delegate = GetContentClient()
+                                 ->browser()
+                                 ->CreateResponsivenessCalculatorDelegate()}) {}
   ~BrowserResponsivenessWatcher() override = default;
 
-  std::unique_ptr<base::responsiveness::Calculator> CreateCalculator()
-      override {
-    return std::make_unique<base::responsiveness::Calculator>(
-        GetContentClient()
-            ->browser()
-            ->CreateResponsivenessCalculatorDelegate());
-  }
-
-  // Overrides `Watcher`'s UI-thread observer registration hook to also install
-  // `BrowserUINativeEventObserver` (which depends on `//ui` and `//content`, so
+ private:
+  // Overrides `Watcher::SetUp()` to also install `BrowserUINativeEventObserver`
+  // (which depends on `//ui` and `//content`, so
   // `base::responsiveness::Watcher` cannot own it directly) for native OS
   // events dispatched from the UI message pump.
-  void RegisterMessageLoopObserverUI() override {
-    Watcher::RegisterMessageLoopObserverUI();
+  void SetUp() override {
+    Watcher::SetUp();
     native_event_observer_ui_ =
         std::make_unique<responsiveness::BrowserUINativeEventObserver>(
             base::BindRepeating(
-                &BrowserResponsivenessWatcher::WillRunEventOnUIThread,
+                &BrowserResponsivenessWatcher::WillRunEventOnMainThread,
                 base::Unretained(this)),
             base::BindRepeating(
-                &BrowserResponsivenessWatcher::DidRunEventOnUIThread,
+                &BrowserResponsivenessWatcher::DidRunEventOnMainThread,
                 base::Unretained(this)));
-  }
-
-  void Destroy() override {
-    native_event_observer_ui_.reset();
-    Watcher::Destroy();
   }
 
   std::unique_ptr<responsiveness::BrowserUINativeEventObserver>
@@ -523,6 +523,31 @@ BrowserMainLoop* BrowserMainLoop::GetInstance() {
 media::AudioManager* BrowserMainLoop::GetAudioManager() {
   return g_current_browser_main_loop->audio_manager();
 }
+
+#if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
+    BUILDFLAG(IS_ANDROID)
+// static
+void BrowserMainLoop::IncreaseFdLimit() {
+  // Quite a few file descriptors are used for IPC as well as the disk cache,
+  // and the default limit on Apple is low (256), so bump it up.
+  //
+  // Same for Linux. The default varies per distro, but it is 1024 on Fedora.
+  // Low soft limits combined with liberal use of file descriptors means power
+  // users can easily hit this limit with many open tabs. See
+  // https://crbug.com/539567. On Linux, raise the soft limit all the way to
+  // the hard limit: running out of descriptors crashes the browser, and a
+  // high soft limit costs nothing until the descriptors are actually used.
+  // See https://crbug.com/436013925.
+#if BUILDFLAG(IS_LINUX)
+  struct rlimit limit;
+  if (getrlimit(RLIMIT_NOFILE, &limit) == 0) {
+    base::IncreaseFdLimitTo(base::saturated_cast<unsigned int>(limit.rlim_max));
+    return;
+  }
+#endif  // BUILDFLAG(IS_LINUX)
+  base::IncreaseFdLimitTo(8192);
+}
+#endif
 
 BrowserMainLoop::BrowserMainLoop(
     MainFunctionParams parameters,
@@ -626,14 +651,7 @@ int BrowserMainLoop::EarlyInitialization() {
 
 #if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
     BUILDFLAG(IS_ANDROID)
-  // We use quite a few file descriptors for our IPC as well as disk the disk
-  // cache, and the default limit on Apple is low (256), so bump it up.
-
-  // Same for Linux. The default various per distro, but it is 1024 on Fedora.
-  // Low soft limits combined with liberal use of file descriptors means power
-  // users can easily hit this limit with many open tabs. Bump up the limit to
-  // an arbitrarily high number. See https://crbug.com/539567
-  base::IncreaseFdLimitTo(8192);
+  IncreaseFdLimit();
 #endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) ||
         // BUILDFLAG(IS_ANDROID)
 
@@ -1182,8 +1200,7 @@ int BrowserMainLoop::PreMainMessageLoopRun() {
   // responsiveness::Watcher to catch jank induced by any unintentionally
   // blocking tasks.
   base::DisallowUnresponsiveTasks();
-  responsiveness_watcher_ =
-      base::MakeRefCounted<BrowserResponsivenessWatcher>();
+  responsiveness_watcher_ = std::make_unique<BrowserResponsivenessWatcher>();
   responsiveness_watcher_->SetUp();
   return result_code_;
 }
@@ -1486,14 +1503,29 @@ void BrowserMainLoop::PostCreateThreadsImpl() {
   bool always_uses_gpu = true;
   bool establish_gpu_channel = false;
 #if BUILDFLAG(IS_ANDROID)
-  // TODO(crbug.com/40396955): This should be set to |true|.
-  establish_gpu_channel = false;
   always_uses_gpu = ShouldStartGpuProcessOnBrowserStartup();
+  // Pre-establish the browser GPU channel and Viz FrameSinkManager connection
+  // during PostCreateThreadsImpl so cold-startup compositing does not serialize
+  // GPU/Viz setup behind SurfaceView creation. Require `always_uses_gpu` (false
+  // on WebView and background startups that defer GPU initialization) and honor
+  // --disable-gpu / --disable-gpu-early-init before querying the feature flag
+  // so ineligible startups do not enroll in the trial.
+  // TODO(crbug.com/587590886): Remove the feature gate once
+  // kAndroidEarlyGpuChannelAndCompositorPrewarm launches.
+  const bool prewarm_gpu_and_viz =
+      always_uses_gpu &&
+      !parsed_command_line_->HasSwitch(switches::kDisableGpu) &&
+      !parsed_command_line_->HasSwitch(switches::kDisableGpuEarlyInit) &&
+      base::FeatureList::IsEnabled(
+          ::features::kAndroidEarlyGpuChannelAndCompositorPrewarm);
+  establish_gpu_channel = prewarm_gpu_and_viz;
   BrowserGpuChannelHostFactory::Initialize(establish_gpu_channel);
+  if (prewarm_gpu_and_viz) {
+    CompositorDependenciesAndroid::Get().TryEstablishVizConnectionIfNeeded();
+  }
 #else
   establish_gpu_channel = true;
   if (parsed_command_line_->HasSwitch(switches::kDisableGpu) ||
-      parsed_command_line_->HasSwitch(switches::kDisableGpuCompositing) ||
       parsed_command_line_->HasSwitch(switches::kDisableGpuEarlyInit)) {
     establish_gpu_channel = always_uses_gpu = false;
   }

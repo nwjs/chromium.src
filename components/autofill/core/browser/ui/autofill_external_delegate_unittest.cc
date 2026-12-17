@@ -27,7 +27,6 @@
 #include "base/test/with_feature_override.h"
 #include "base/time/time.h"
 #include "base/uuid.h"
-#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/device_info.h"
@@ -53,10 +52,6 @@
 #include "components/autofill/core/browser/foundations/test_autofill_driver.h"
 #include "components/autofill/core/browser/foundations/test_browser_autofill_manager.h"
 #include "components/autofill/core/browser/foundations/with_test_autofill_client_driver_manager.h"
-#include "components/autofill/core/browser/integrators/at_memory/at_memory_query_service.h"
-#include "components/autofill/core/browser/integrators/at_memory/memory_data_type.h"
-#include "components/autofill/core/browser/integrators/at_memory/memory_search_result.h"
-#include "components/autofill/core/browser/integrators/at_memory/mock_at_memory_query_service.h"
 #include "components/autofill/core/browser/integrators/autofill_ai/metrics/autofill_ai_metrics.h"
 #include "components/autofill/core/browser/integrators/autofill_ai/metrics/personal_context_metrics.h"
 #include "components/autofill/core/browser/integrators/autofill_ai/mock_autofill_ai_manager.h"
@@ -135,6 +130,7 @@ using test::CreateAutofillSuggestion;
 using test::CreateTestAddressFormData;
 using test::GetPassportEntityInstance;
 using test::GetPassportEntityInstanceWithRandomGuid;
+using test::GetVehicleEntityInstanceWithRandomGuid;
 using test::MaskEntityInstance;
 using ::testing::_;
 using ::testing::AllOf;
@@ -155,7 +151,6 @@ using ::testing::Return;
 using ::testing::SaveArg;
 using ::testing::SizeIs;
 using ::testing::StartsWith;
-using ::testing::Values;
 using ::testing::VariantWith;
 using ::testing::WithParamInterface;
 
@@ -316,7 +311,6 @@ class MockAutofillClient : public TestAutofillClient {
               (SuggestionHidingReason, std::optional<FillingProduct>),
               (override));
   MOCK_METHOD(void, OpenGmailForOtps, (), (override));
-  MOCK_METHOD(void, OpenGeminiInSidebar, (const std::u16string&), (override));
   MOCK_METHOD(void, ShowAutofillSettings, (SuggestionType), (override));
   MOCK_METHOD(void,
               TriggerOneTimePasswordDismissalPersonalizationAndTrustSurvey,
@@ -327,10 +321,16 @@ class MockAutofillClient : public TestAutofillClient {
   GetPersonalContextEntityMetadataManager() override {
     return entity_metadata_manager_.get();
   }
+  void ResetPersonalContextEntityMetadataManager() {
+    entity_metadata_manager_.reset();
+  }
   MOCK_METHOD(IdentityCredentialDelegate*,
               GetIdentityCredentialDelegate,
               (),
               (override));
+  MockWalletPassAccessManager* GetWalletPassAccessManager() override {
+    return &wallet_pass_access_manager_;
+  }
   MOCK_METHOD(void,
               ShowAutofillAiFetchEntityFailureNotification,
               (),
@@ -339,13 +339,13 @@ class MockAutofillClient : public TestAutofillClient {
               ShowAutofillAiSuggestionRemovedNotification,
               (const EntityInstance&, base::OnceClosure),
               (override));
-
-  // `IsAutofillTypeBlockedByPolicy` is needed in the mock because it is called
-  // by `MayPerformAtMemoryAction` to evaluate enablement.
-  MOCK_METHOD(bool,
-              IsAutofillTypeBlockedByPolicy,
-              (const GURL&, AutofillClient::AutofillPolicyDataCategory),
-              (const, override));
+  MOCK_METHOD(void,
+              ShowAutofillAiAttributionVerification,
+              (const EntityInstance&,
+               const GURL&,
+               const gfx::RectF&,
+               AutofillAiVerificationDecisionCallback),
+              (override));
 
   MOCK_METHOD(std::unique_ptr<device_reauth::DeviceAuthenticator>,
               GetDeviceAuthenticator,
@@ -385,6 +385,7 @@ class MockAutofillClient : public TestAutofillClient {
 #endif
   std::unique_ptr<PersonalContextEntityMetadataManager>
       entity_metadata_manager_;
+  NiceMock<MockWalletPassAccessManager> wallet_pass_access_manager_;
 };
 
 class TestCreditCardAccessManager : public CreditCardAccessManager {
@@ -502,11 +503,6 @@ class AutofillExternalDelegateTest : public testing::Test,
                                          NiceMock<MockAutofillDriver>,
                                          NiceMock<MockBrowserAutofillManager>,
                                          MockPaymentsAutofillClient> {
- public:
-  AutofillExternalDelegateTest() {
-    scoped_feature_list_.InitWithFeatures({features::kAutofillAtMemory}, {});
-  }
-
  protected:
   void SetUp() override {
     InitAutofillClient();
@@ -538,7 +534,7 @@ class AutofillExternalDelegateTest : public testing::Test,
             /*pcontext_manager=*/nullptr,
             /*strike_database=*/nullptr,
             /*variation_country_code=*/GeoIpCountryCode("US")));
-    CreateAutofillDriver();
+    CreateAndActivateAutofillDriver();
   }
 
   void TearDown() override { DestroyAutofillClient(); }
@@ -625,49 +621,6 @@ class AutofillExternalDelegateTest : public testing::Test,
     webdata_helper().WaitUntilIdle();
   }
 
-  Matcher<const Suggestion&> HasMainText(const std::u16string& text) {
-    return testing::Field(&Suggestion::main_text,
-                          testing::Field(&Suggestion::Text::value, text));
-  }
-
-  Matcher<const Suggestion&> HasMinorText(const std::u16string& text) {
-    return testing::Field(
-        &Suggestion::minor_texts,
-        testing::ElementsAre(testing::Field(&Suggestion::Text::value, text)));
-  }
-
-  Matcher<const Suggestion&> HasLabel(const std::u16string& label) {
-    return testing::Field(
-        &Suggestion::labels,
-        testing::ElementsAre(testing::ElementsAre(
-            testing::Field(&Suggestion::Text::value, label))));
-  }
-
-  // Set up the mock AtMemoryQueryService to return the provided results
-  // for a specific query.
-  void SetupMockAtMemoryQueryService(const std::u16string& query,
-                                     MemorySearchResults results) {
-    auto mock_service =
-        std::make_unique<testing::NiceMock<MockAtMemoryQueryService>>();
-    EXPECT_CALL(*mock_service, Query(Eq(query), _, _, _))
-        .WillOnce(base::test::RunOnceCallback<3>(std::move(results)));
-    // Inject the mock service into the client.
-    autofill_client().set_at_memory_query_service(std::move(mock_service));
-  }
-
-  void StartAtMemorySession(
-      AutofillSuggestionTriggerSource trigger_source =
-          AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl) {
-    // Initialize the delegate's query form and field state.
-    IssueOnQuery(trigger_source);
-    // Assign a valid session ID to enable suggestion update callbacks.
-    ON_CALL(autofill_client(), GetSessionIdForCurrentAutofillSuggestions)
-        .WillByDefault(Return(AutofillClient::SuggestionUiSessionId(1)));
-    // Simulate that the popup is displayed to set up the session and its
-    // callbacks.
-    external_delegate().OnSuggestionsShown({}, /*metadata=*/{});
-  }
-
   Matcher<const FormGlobalId&> HasQueriedFormId() {
     return Eq(queried_form().global_id());
   }
@@ -699,27 +652,7 @@ class AutofillExternalDelegateTest : public testing::Test,
 
   void OnSuggestionsReturned(const FormFieldData& field,
                              const std::vector<Suggestion>& input_suggestions) {
-    external_delegate().OnSuggestionsReturned(field, input_suggestions,
-                                              /*prefilled_query=*/{});
-  }
-
-  FormData CreateTestFormWithBounds(
-      const gfx::RectF& bounds = gfx::RectF(0, 0, 100, 20)) {
-    test::FieldDescription field_desc = {
-        .role = NAME_FIRST,
-        .autocomplete_attribute = "given-name",
-    };
-
-    test::FormDescription form_desc;
-    form_desc.fields.push_back(field_desc);
-
-    FormData form = test::GetFormData(form_desc);
-    std::vector<FormFieldData> fields = form.ExtractFields();
-    if (!fields.empty()) {
-      fields[0].set_bounds(bounds);
-      form.set_fields(std::move(fields));
-    }
-    return form;
+    external_delegate().OnSuggestionsReturned(field, input_suggestions);
   }
 
   AutofillWebDataServiceTestHelper& webdata_helper() { return webdata_helper_; }
@@ -731,7 +664,6 @@ class AutofillExternalDelegateTest : public testing::Test,
   AutofillWebDataServiceTestHelper webdata_helper_{
       std::make_unique<EntityTable>()};
 
-  base::test::ScopedFeatureList scoped_feature_list_;
   std::unique_ptr<testing::NiceMock<
       personal_context::MockPersonalContextEligibilityService>>
       mock_personal_context_service_;
@@ -838,778 +770,6 @@ TEST_F(AutofillExternalDelegateTest, GetMainFillingProduct) {
   EXPECT_EQ(external_delegate().GetMainFillingProduct(),
             FillingProduct::kCreditCard);
 }
-
-// Test that accepting the Autocomplete AtMemory button triggers AtMemory
-// dialog.
-TEST_F(AutofillExternalDelegateTest, SelectAutocompleteAtMemoryButton) {
-  IssueOnQuery();
-  EXPECT_CALL(autofill_driver(),
-              RendererShouldTriggerSuggestions(
-                  queried_field().global_id(),
-                  AutofillSuggestionTriggerSource::kAtMemoryContextMenu));
-  external_delegate().DidAcceptSuggestion(
-      Suggestion(SuggestionType::kAutocompleteAtMemoryButton),
-      SuggestionPosition{.multi_index = {0}});
-}
-
-TEST_F(AutofillExternalDelegateTest, AtMemoryDoesNotHideOnEmptySuggestions) {
-  IssueOnQuery(AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl);
-
-  EXPECT_CALL(autofill_client(), HideSuggestions).Times(0);
-
-  // Return empty suggestions.
-  OnSuggestionsReturned(queried_field(), {});
-}
-
-// Tests that accepting the AtMemory search affordance suggestion does not
-// hide the popup.
-TEST_F(AutofillExternalDelegateTest,
-       AtMemorySearchAffordanceAcceptanceDoesNotHidePopup) {
-  IssueOnQuery(AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl);
-
-  EXPECT_CALL(autofill_client(), HideSuggestions).Times(0);
-
-  external_delegate().DidAcceptSuggestion(
-      Suggestion(u"some query", SuggestionType::kAtMemorySearchAffordance),
-      SuggestionPosition{.multi_index = {0}});
-}
-
-// Tests that accessibility annotator trigger source uses the caret anchor
-// type when valid caret bounds are available.
-TEST_F(AutofillExternalDelegateTest, AtMemoryUsesCaretAnchorWithValidCaret) {
-  gfx::RectF field_bounds(0, 0, 100, 20);
-  gfx::Rect caret_bounds(10, 10, 1, 1);
-  FormData form = CreateTestFormWithBounds(field_bounds);
-
-  IssueOnQuery(form, caret_bounds,
-               AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl);
-
-  const PopupAnchorType expected_anchor_type =
-#if BUILDFLAG(IS_ANDROID)
-      PopupAnchorType::kAtMemoryBottomSheet;
-#else
-      PopupAnchorType::kCaret;
-#endif
-
-  EXPECT_CALL(autofill_client(),
-              ShowAutofillSuggestions(
-                  AllOf(Field(&AutofillClient::PopupOpenArgs::element_bounds,
-                              gfx::RectF(caret_bounds)),
-                        Field(&AutofillClient::PopupOpenArgs::anchor_type,
-                              expected_anchor_type)),
-                  _));
-
-  OnSuggestionsReturned(
-      queried_field(),
-      {CreateAutofillSuggestion(SuggestionType::kAddressEntry, u"suggestion")});
-}
-
-// Tests that AtMemory trigger source uses the bottom sheet anchor type.
-TEST_F(AutofillExternalDelegateTest, AtMemoryUsesBottomSheetAnchor) {
-  gfx::RectF field_bounds(0, 0, 100, 20);
-  gfx::Rect empty_caret_bounds;
-  FormData form = CreateTestFormWithBounds(field_bounds);
-
-  IssueOnQuery(form, empty_caret_bounds,
-               AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl);
-
-  const PopupAnchorType expected_anchor_type =
-#if BUILDFLAG(IS_ANDROID)
-      PopupAnchorType::kAtMemoryBottomSheet;
-#else
-      PopupAnchorType::kField;
-#endif
-
-  EXPECT_CALL(autofill_client(),
-              ShowAutofillSuggestions(
-                  AllOf(Field(&AutofillClient::PopupOpenArgs::element_bounds,
-                              field_bounds),
-                        Field(&AutofillClient::PopupOpenArgs::anchor_type,
-                              expected_anchor_type)),
-                  _));
-
-  OnSuggestionsReturned(
-      queried_field(),
-      {CreateAutofillSuggestion(SuggestionType::kAddressEntry, u"suggestion")});
-}
-
-// Tests that accessibility annotator context menu trigger source uses the
-// caret anchor type.
-TEST_F(AutofillExternalDelegateTest, AtMemoryContextMenuUsesCaretAnchor) {
-  gfx::RectF field_bounds(0, 0, 100, 20);
-  gfx::Rect caret_bounds(10, 10, 1, 1);
-  FormData form = CreateTestFormWithBounds(field_bounds);
-
-  IssueOnQuery(form, caret_bounds,
-               AutofillSuggestionTriggerSource::kAtMemoryContextMenu);
-
-  const PopupAnchorType expected_anchor_type =
-#if BUILDFLAG(IS_ANDROID)
-      PopupAnchorType::kAtMemoryBottomSheet;
-#else
-      PopupAnchorType::kCaret;
-#endif
-
-  EXPECT_CALL(autofill_client(),
-              ShowAutofillSuggestions(
-                  AllOf(Field(&AutofillClient::PopupOpenArgs::element_bounds,
-                              gfx::RectF(caret_bounds)),
-                        Field(&AutofillClient::PopupOpenArgs::anchor_type,
-                              expected_anchor_type)),
-                  _));
-
-  OnSuggestionsReturned(
-      queried_field(),
-      {CreateAutofillSuggestion(SuggestionType::kAddressEntry, u"suggestion")});
-}
-
-TEST_F(AutofillExternalDelegateTest, AtMemoryPopupDisplayed_DoubleCtrl) {
-  base::HistogramTester histogram_tester;
-  StartAtMemorySession(AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl);
-  histogram_tester.ExpectUniqueSample(
-      "Autofill.AtMemory.SearchBarDisplayed",
-      AutofillMetrics::AtMemoryTriggerSource::kDoubleCtrl, 1);
-}
-
-TEST_F(AutofillExternalDelegateTest, AtMemoryPopupDisplayed_ContextMenu) {
-  base::HistogramTester histogram_tester;
-  StartAtMemorySession(AutofillSuggestionTriggerSource::kAtMemoryContextMenu);
-  histogram_tester.ExpectUniqueSample(
-      "Autofill.AtMemory.SearchBarDisplayed",
-      AutofillMetrics::AtMemoryTriggerSource::kContextMenu, 1);
-}
-
-TEST_F(AutofillExternalDelegateTest, AtMemoryMetricsRecorder_QuerySubmitted) {
-  base::HistogramTester histogram_tester;
-  StartAtMemorySession();
-
-  MemorySearchResults search_results(
-      MemorySearchStatus::kFinalResponseSuccess,
-      {MemorySearchResult(MemoryDataType::kAddressFull, u"Address",
-                          u"123 Main St")});
-  SetupMockAtMemoryQueryService(u"some query", std::move(search_results));
-
-  external_delegate().OnSearchSubmitted(u"some query");
-  external_delegate().OnSuggestionsHidden(SuggestionHidingReason::kTabGone);
-
-  histogram_tester.ExpectUniqueSample("Autofill.AtMemory.QuerySubmitted", true,
-                                      1);
-  histogram_tester.ExpectUniqueSample("Autofill.AtMemory.SuggestionAccepted",
-                                      false, 1);
-}
-
-TEST_F(AutofillExternalDelegateTest, AtMemoryMetricsRecorder_NoQuerySubmitted) {
-  base::HistogramTester histogram_tester;
-  StartAtMemorySession();
-
-  external_delegate().OnSuggestionsHidden(SuggestionHidingReason::kTabGone);
-
-  histogram_tester.ExpectUniqueSample("Autofill.AtMemory.QuerySubmitted", false,
-                                      1);
-  histogram_tester.ExpectTotalCount("Autofill.AtMemory.SuggestionAccepted", 0);
-}
-
-TEST_F(AutofillExternalDelegateTest,
-       AtMemoryMetricsRecorder_SuggestionAccepted_True) {
-  base::HistogramTester histogram_tester;
-  StartAtMemorySession();
-
-  MemorySearchResults search_results(
-      MemorySearchStatus::kFinalResponseSuccess,
-      {MemorySearchResult(MemoryDataType::kAddressFull, u"Address",
-                          u"123 Main St")});
-  SetupMockAtMemoryQueryService(u"some query", std::move(search_results));
-
-  external_delegate().OnSearchSubmitted(u"some query");
-
-  Suggestion suggestion(u"some result", SuggestionType::kAtMemorySearchResult);
-  suggestion.payload =
-      Suggestion::AtMemoryPayload(u"pasted text", MemoryDataType::kAddressFull);
-
-  external_delegate().DidAcceptSuggestion(
-      suggestion, SuggestionPosition{.multi_index = {0}});
-  external_delegate().OnSuggestionsHidden(SuggestionHidingReason::kTabGone);
-
-  histogram_tester.ExpectUniqueSample("Autofill.AtMemory.SuggestionAccepted",
-                                      true, 1);
-}
-
-// Tests that AtMemory search results from first-party sources include metadata
-// as child suggestions with source attribution in the flyout menu.
-TEST_F(AutofillExternalDelegateTest, AtMemoryFlyoutChildrenFirstPartySources) {
-  StartAtMemorySession();
-
-  std::vector<MemorySearchResult> entries;
-  MemorySearchResult entry(MemoryDataType::kUnknown, u"Shoe size", u"42");
-  entry.metadata_list.emplace_back(MemoryDataType::kUnknown, u"Store",
-                                   u"example.com");
-  entry.metadata_list.emplace_back(MemoryDataType::kNameFull, u"Name",
-                                   u"Marian Paździoch");
-  entry.sources.emplace_back(MemoryEntrySourceType::kGmail);
-  entries.push_back(std::move(entry));
-
-  MemorySearchResults search_results(MemorySearchStatus::kFinalResponseSuccess,
-                                     std::move(entries));
-
-  SetupMockAtMemoryQueryService(u"shoe size", std::move(search_results));
-
-  auto matcher = ElementsAre(
-      Field(&Suggestion::type, SuggestionType::kTitle),
-      AllOf(
-          HasMainText(u"42"),
-          Field(
-              &Suggestion::children,
-              ElementsAre(
-                  AllOf(HasMainText(u"example.com"), HasLabel(u"Store")),
-                  AllOf(HasMainText(u"Marian Paździoch"), HasLabel(u"Name")),
-                  Field(&Suggestion::type, SuggestionType::kSeparator),
-                  AllOf(
-                      HasMinorText(l10n_util::GetStringUTF16(
-                          IDS_AUTOFILL_AT_MEMORY_SOURCE_ATTRIBUTION_PERSONAL_INTELLIGENCE)),
-                      Field(&Suggestion::type,
-                            SuggestionType::kAtMemorySourceAttribution)),
-                  Field(&Suggestion::type, SuggestionType::kSeparator),
-                  Field(&Suggestion::type,
-                        SuggestionType::kManageEnhancedAutofill)))));
-
-  InSequence sequence;
-  // The first call notifies the UI that search has started and shows a fetching
-  // indicator. The second call provides the actual results.
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::type,
-                                    SuggestionType::kAtMemoryFetching)),
-                  _, _, _));
-  EXPECT_CALL(autofill_client(), UpdateAutofillSuggestions(matcher, _, _, _));
-
-  external_delegate().OnSearchSubmitted(u"shoe size");
-}
-
-// Tests that AtMemory search results from the Autofill source show a management
-// option in the flyout menu.
-TEST_F(AutofillExternalDelegateTest, AtMemoryFlyoutChildrenAutofillSource) {
-  StartAtMemorySession();
-
-  std::vector<MemorySearchResult> entries;
-  MemorySearchResult entry(MemoryDataType::kAddressFull, u"Address",
-                           u"1600 Amphitheatre Pkwy");
-  entry.metadata_list.emplace_back(MemoryDataType::kAddressCity, u"City",
-                                   u"Mountain View");
-  entry.metadata_list.emplace_back(MemoryDataType::kAddressState, u"State",
-                                   u"CA");
-  entry.sources.emplace_back(MemoryEntrySourceType::kAutofill);
-  entries.push_back(std::move(entry));
-
-  MemorySearchResults search_results(MemorySearchStatus::kFinalResponseSuccess,
-                                     std::move(entries));
-
-  SetupMockAtMemoryQueryService(u"addr", std::move(search_results));
-
-  auto matcher = ElementsAre(
-      Field(&Suggestion::type, SuggestionType::kTitle),
-      AllOf(HasMainText(u"1600 Amphitheatre Pkwy"),
-            Field(&Suggestion::children,
-                  ElementsAre(
-                      AllOf(HasMainText(u"Mountain View"), HasLabel(u"City")),
-                      AllOf(HasMainText(u"CA"), HasLabel(u"State")),
-                      Field(&Suggestion::type, SuggestionType::kSeparator),
-                      AllOf(HasMainText(l10n_util::GetStringUTF16(
-                                IDS_AUTOFILL_AT_MEMORY_MANAGE_CONTACT_INFO)),
-                            Field(&Suggestion::type,
-                                  SuggestionType::kManageAddress))))));
-
-  InSequence sequence;
-  // The first call notifies the UI that search has started and shows a fetching
-  // indicator. The second call provides the actual results.
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::type,
-                                    SuggestionType::kAtMemoryFetching)),
-                  _, _, _));
-  EXPECT_CALL(autofill_client(), UpdateAutofillSuggestions(matcher, _, _, _));
-
-  external_delegate().OnSearchSubmitted(u"addr");
-}
-
-// Tests that when a new search is triggered while a previous one is still
-// running, the current suggestions are cleared before showing the new search
-// results.
-TEST_F(AutofillExternalDelegateTest,
-       AtMemorySubsequentSearchClearsPreviousSuggestions) {
-  StartAtMemorySession();
-
-  std::vector<MemorySearchResult> entries1;
-  MemorySearchResult entry(MemoryDataType::kAddressFull, u"Address",
-                           u"1600 Amphitheatre Pkwy");
-  entries1.push_back(std::move(entry));
-
-  MemorySearchResults search_results1(MemorySearchStatus::kFinalResponseSuccess,
-                                      std::move(entries1));
-
-  auto mock_service =
-      std::make_unique<testing::NiceMock<MockAtMemoryQueryService>>();
-  MockAtMemoryQueryService* mock_service_ptr = mock_service.get();
-  autofill_client().set_at_memory_query_service(std::move(mock_service));
-
-  EXPECT_CALL(*mock_service_ptr, Query(std::u16string_view(u"addr"), _, _, _))
-      .WillOnce(base::test::RunOnceCallback<3>(std::move(search_results1)));
-
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::type,
-                                    SuggestionType::kAtMemoryFetching)),
-                  _, _, _));
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::type, SuggestionType::kTitle),
-                              Field(&Suggestion::type,
-                                    SuggestionType::kAtMemorySearchResult)),
-                  _, _, _));
-
-  external_delegate().OnSearchSubmitted(u"addr");
-
-  std::vector<Suggestion> suggestions1 = {Suggestion(
-      u"1600 Amphitheatre Pkwy", SuggestionType::kAtMemorySearchResult)};
-  ON_CALL(autofill_client(), GetAutofillSuggestions)
-      .WillByDefault(testing::Return(suggestions1));
-
-  // Second query. We use SaveArg to capture the callback and prevent it from
-  // running immediately.
-  base::RepeatingCallback<void(MemorySearchResults)> received_callback;
-  EXPECT_CALL(*mock_service_ptr, Query(std::u16string_view(u"addr2"), _, _, _))
-      .WillOnce(testing::SaveArg<3>(&received_callback));
-
-  // We expect that UpdateAutofillSuggestions IS called when the second search
-  // starts, which shows the fetching suggestion.
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::type,
-                                    SuggestionType::kAtMemoryFetching)),
-                  _, _, _));
-
-  external_delegate().OnSearchSubmitted(u"addr2");
-
-  // Verify that expectations are met before we proceed.
-  testing::Mock::VerifyAndClearExpectations(&autofill_client());
-
-  // Now simulate results arriving for the second query.
-  std::vector<MemorySearchResult> entries2;
-  entries2.emplace_back(MemoryDataType::kAddressFull, u"Address",
-                        u"1600 Amphitheatre Pkwy NW");
-  MemorySearchResults search_results2(MemorySearchStatus::kFinalResponseSuccess,
-                                      std::move(entries2));
-
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::type, SuggestionType::kTitle),
-                              Field(&Suggestion::type,
-                                    SuggestionType::kAtMemorySearchResult)),
-                  _, _, _));
-  received_callback.Run(std::move(search_results2));
-}
-
-// Tests that when a partial response is received, the controller continues
-// to accept subsequent responses for the same query.
-TEST_F(AutofillExternalDelegateTest, AtMemoryPartialResponseKeepsSearching) {
-  StartAtMemorySession();
-
-  auto mock_service =
-      std::make_unique<testing::NiceMock<MockAtMemoryQueryService>>();
-  MockAtMemoryQueryService* mock_service_ptr = mock_service.get();
-  autofill_client().set_at_memory_query_service(std::move(mock_service));
-
-  base::RepeatingCallback<void(MemorySearchResults)> received_callback;
-  EXPECT_CALL(*mock_service_ptr, Query(std::u16string_view(u"addr"), _, _, _))
-      .WillOnce(testing::SaveArg<3>(&received_callback));
-
-  // Trigger the search, which shows the fetching suggestion.
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::type,
-                                    SuggestionType::kAtMemoryFetching)),
-                  _, _, _));
-  external_delegate().OnSearchSubmitted(u"addr");
-
-  // Simulate first result arriving with kPartialResponseSuccess.
-  std::vector<MemorySearchResult> entries1;
-  entries1.emplace_back(MemoryDataType::kAddressFull, u"Address",
-                        u"1600 Amphitheatre Pkwy");
-  MemorySearchResults search_results1(
-      MemorySearchStatus::kPartialResponseSuccess, std::move(entries1));
-
-  // We expect that UpdateAutofillSuggestions IS called with these results.
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::type, SuggestionType::kTitle),
-                              Field(&Suggestion::type,
-                                    SuggestionType::kAtMemorySearchResult)),
-                  _, _, _));
-
-  received_callback.Run(std::move(search_results1));
-
-  // Verify expectations so far.
-  testing::Mock::VerifyAndClearExpectations(&autofill_client());
-
-  // Simulate second results arriving for the same query (e.g. final results).
-  std::vector<MemorySearchResult> entries2;
-  entries2.emplace_back(MemoryDataType::kAddressFull, u"Address",
-                        u"1600 Amphitheatre Pkwy NW");
-  MemorySearchResults search_results2(MemorySearchStatus::kFinalResponseSuccess,
-                                      std::move(entries2));
-
-  // We expect that UpdateAutofillSuggestions IS called AGAIN with the new
-  // results, because the previous response was only a partial success.
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::type, SuggestionType::kTitle),
-                              Field(&Suggestion::type,
-                                    SuggestionType::kAtMemorySearchResult)),
-                  _, _, _));
-
-  received_callback.Run(std::move(search_results2));
-}
-
-// Tests that when a non-partial response (e.g., final success) is received,
-// the controller stops accepting subsequent responses for the same query.
-TEST_F(AutofillExternalDelegateTest, AtMemoryFinalResponseStopsSearching) {
-  StartAtMemorySession();
-
-  auto mock_service =
-      std::make_unique<testing::NiceMock<MockAtMemoryQueryService>>();
-  MockAtMemoryQueryService* mock_service_ptr = mock_service.get();
-  autofill_client().set_at_memory_query_service(std::move(mock_service));
-
-  base::RepeatingCallback<void(MemorySearchResults)> received_callback;
-  EXPECT_CALL(*mock_service_ptr, Query(std::u16string_view(u"addr"), _, _, _))
-      .WillOnce(testing::SaveArg<3>(&received_callback));
-
-  // Trigger the search, which shows the fetching suggestion.
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::type,
-                                    SuggestionType::kAtMemoryFetching)),
-                  _, _, _));
-  external_delegate().OnSearchSubmitted(u"addr");
-
-  // Simulate first result arriving with kFinalResponseSuccess.
-  std::vector<MemorySearchResult> entries1;
-  entries1.emplace_back(MemoryDataType::kAddressFull, u"Address",
-                        u"1600 Amphitheatre Pkwy");
-  MemorySearchResults search_results1(MemorySearchStatus::kFinalResponseSuccess,
-                                      std::move(entries1));
-
-  // We expect that UpdateAutofillSuggestions IS called with these results.
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::type, SuggestionType::kTitle),
-                              Field(&Suggestion::type,
-                                    SuggestionType::kAtMemorySearchResult)),
-                  _, _, _));
-
-  received_callback.Run(std::move(search_results1));
-
-  // Verify expectations so far.
-  testing::Mock::VerifyAndClearExpectations(&autofill_client());
-
-  // Simulate second results arriving for the same query.
-  std::vector<MemorySearchResult> entries2;
-  entries2.emplace_back(MemoryDataType::kAddressFull, u"Address",
-                        u"1600 Amphitheatre Pkwy NW");
-  MemorySearchResults search_results2(MemorySearchStatus::kFinalResponseSuccess,
-                                      std::move(entries2));
-
-  // We expect that UpdateAutofillSuggestions is NOT called because the
-  // previous response was a final success and stopped the search.
-  EXPECT_CALL(autofill_client(), UpdateAutofillSuggestions).Times(0);
-
-  received_callback.Run(std::move(search_results2));
-}
-
-// Tests that if the user clears the filter, any late arriving responses from
-// previous queries are ignored.
-TEST_F(AutofillExternalDelegateTest,
-       AtMemoryLateResponseIgnoredIfFilterCleared) {
-  StartAtMemorySession();
-
-  auto mock_service =
-      std::make_unique<testing::NiceMock<MockAtMemoryQueryService>>();
-  MockAtMemoryQueryService* mock_service_ptr = mock_service.get();
-  autofill_client().set_at_memory_query_service(std::move(mock_service));
-
-  base::RepeatingCallback<void(MemorySearchResults)> received_callback;
-  EXPECT_CALL(*mock_service_ptr, Query(std::u16string_view(u"addr"), _, _, _))
-      .WillOnce(testing::SaveArg<3>(&received_callback));
-
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::type,
-                                    SuggestionType::kAtMemoryFetching)),
-                  _, _, _));
-  external_delegate().OnSearchSubmitted(u"addr");
-
-  // Now user clears the filter.
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(testing::IsEmpty(), _, _, _));
-  external_delegate().OnFilterChanged(u"");
-
-  // Now simulate late results arriving for the first query.
-  std::vector<MemorySearchResult> entries;
-  entries.emplace_back(MemoryDataType::kAddressFull, u"Address",
-                       u"1600 Amphitheatre Pkwy");
-  MemorySearchResults search_results(MemorySearchStatus::kFinalResponseSuccess,
-                                     std::move(entries));
-
-  // We expect that UpdateAutofillSuggestions is NOT called with these results.
-  EXPECT_CALL(autofill_client(), UpdateAutofillSuggestions).Times(0);
-
-  received_callback.Run(std::move(search_results));
-}
-
-// Tests that results from a stale query (interrupted by a new query) are
-// ignored and do not update the suggestions.
-TEST_F(AutofillExternalDelegateTest, AtMemoryStaleResponseIgnored) {
-  StartAtMemorySession();
-
-  auto mock_service =
-      std::make_unique<testing::NiceMock<MockAtMemoryQueryService>>();
-  MockAtMemoryQueryService* mock_service_ptr = mock_service.get();
-  autofill_client().set_at_memory_query_service(std::move(mock_service));
-
-  base::RepeatingCallback<void(MemorySearchResults)> received_callback1;
-  EXPECT_CALL(*mock_service_ptr, Query(std::u16string_view(u"addr1"), _, _, _))
-      .WillOnce(testing::SaveArg<3>(&received_callback1));
-
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::type,
-                                    SuggestionType::kAtMemoryFetching)),
-                  _, _, _));
-  external_delegate().OnSearchSubmitted(u"addr1");
-
-  // Trigger second search before first one completes.
-  base::RepeatingCallback<void(MemorySearchResults)> received_callback2;
-  EXPECT_CALL(*mock_service_ptr, Query(std::u16string_view(u"addr2"), _, _, _))
-      .WillOnce(testing::SaveArg<3>(&received_callback2));
-
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::type,
-                                    SuggestionType::kAtMemoryFetching)),
-                  _, _, _));
-
-  external_delegate().OnSearchSubmitted(u"addr2");
-
-  // Now simulate results arriving for the FIRST query.
-  std::vector<MemorySearchResult> entries1;
-  entries1.emplace_back(MemoryDataType::kAddressFull, u"Address",
-                        u"1600 Amphitheatre Pkwy");
-  MemorySearchResults search_results1(MemorySearchStatus::kFinalResponseSuccess,
-                                      std::move(entries1));
-
-  // We expect that UpdateAutofillSuggestions is NOT called with results from
-  // query 1.
-  EXPECT_CALL(autofill_client(), UpdateAutofillSuggestions).Times(0);
-
-  received_callback1.Run(std::move(search_results1));
-
-  // Verify expectations before we proceed.
-  testing::Mock::VerifyAndClearExpectations(&autofill_client());
-
-  // Now simulate results arriving for the SECOND query.
-  std::vector<MemorySearchResult> entries2;
-  entries2.emplace_back(MemoryDataType::kAddressFull, u"Address",
-                        u"1600 Amphitheatre Pkwy NW");
-  MemorySearchResults search_results2(MemorySearchStatus::kFinalResponseSuccess,
-                                      std::move(entries2));
-
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::type, SuggestionType::kTitle),
-                              Field(&Suggestion::type,
-                                    SuggestionType::kAtMemorySearchResult)),
-                  _, _, _));
-  received_callback2.Run(std::move(search_results2));
-}
-
-class AutofillExternalDelegateAutoSuggestInactivityTest
-    : public AutofillExternalDelegateTest,
-      public testing::WithParamInterface<bool> {
- public:
-  AutofillExternalDelegateAutoSuggestInactivityTest() {
-    feature_list_.InitWithFeatureState(
-        features::kAutofillNewSuggestionGeneration, GetParam());
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-INSTANTIATE_TEST_SUITE_P(All,
-                         AutofillExternalDelegateAutoSuggestInactivityTest,
-                         testing::Bool());
-
-// Test that selecting the AutoSuggest inactivity triggers the AtMemory dialog.
-TEST_P(AutofillExternalDelegateAutoSuggestInactivityTest,
-       SelectAutoSuggestInactivity) {
-  IssueOnQuery();
-  EXPECT_CALL(autofill_driver(),
-              RendererShouldTriggerSuggestions(
-                  queried_field().global_id(),
-                  AutofillSuggestionTriggerSource::kAtMemoryContextMenu));
-  external_delegate().DidAcceptSuggestion(
-      Suggestion(SuggestionType::kAtMemoryInactivityNudge),
-      SuggestionPosition{.multi_index = {0}});
-}
-
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-// Tests that when a remote query returns kUnsupportedQuery, the delegate shows
-// a specific suggestion offering to open Gemini.
-TEST_F(AutofillExternalDelegateTest, AtMemoryRemoteQuery_UnsupportedQuery) {
-  autofill_client().set_is_glic_enabled(true);
-  StartAtMemorySession();
-
-  SetupMockAtMemoryQueryService(u"shoe size",
-                                {MemorySearchStatus::kUnsupportedQuery, {}});
-
-  EXPECT_CALL(autofill_client(), UpdateAutofillSuggestions)
-      .WillOnce(testing::Return())
-      .WillOnce([this](const std::vector<Suggestion>& suggestions,
-                       FillingProduct product,
-                       AutofillSuggestionTriggerSource source,
-                       AutofillSuggestionsIgnoreFocusLoss ignore) {
-        EXPECT_THAT(
-            suggestions,
-            testing::ElementsAre(testing::AllOf(
-                HasMainText(l10n_util::GetStringUTF16(
-                    IDS_AUTOFILL_AT_MEMORY_UNSUPPORTED_QUERY_TITLE)),
-                HasLabel(l10n_util::GetStringUTF16(
-                    IDS_AUTOFILL_AT_MEMORY_UNSUPPORTED_QUERY_DESCRIPTION)),
-                testing::Field(&Suggestion::type,
-                               SuggestionType::kAtMemoryOpenGemini),
-                testing::Field(&Suggestion::icon, Suggestion::Icon::kSpark))));
-      });
-
-  external_delegate().OnSearchSubmitted(u"shoe size");
-}
-#endif
-
-// Tests that when a remote query returns no entries and status
-// kFinalResponseSuccess, the delegate shows a "No data" suggestion.
-TEST_F(AutofillExternalDelegateTest, AtMemoryRemoteQuery_NoData) {
-  StartAtMemorySession();
-
-  SetupMockAtMemoryQueryService(
-      u"shoe size", {MemorySearchStatus::kFinalResponseSuccess, {}});
-
-  EXPECT_CALL(autofill_client(), UpdateAutofillSuggestions)
-      .WillOnce(testing::Return())
-      .WillOnce([this](const std::vector<Suggestion>& suggestions,
-                       FillingProduct product,
-                       AutofillSuggestionTriggerSource source,
-                       AutofillSuggestionsIgnoreFocusLoss ignore) {
-        EXPECT_THAT(
-            suggestions,
-            testing::ElementsAre(testing::AllOf(
-                HasMainText(
-                    l10n_util::GetStringUTF16(IDS_AUTOFILL_AT_MEMORY_NO_DATA)),
-                testing::Field(&Suggestion::type,
-                               SuggestionType::kAtMemorySearchResult),
-                testing::Field(&Suggestion::icon, Suggestion::Icon::kSadTab),
-                testing::Field(
-                    &Suggestion::acceptability,
-                    Suggestion::Acceptability::kUnselectableAndUnacceptable))));
-      });
-
-  external_delegate().OnSearchSubmitted(u"shoe size");
-}
-
-TEST_F(AutofillExternalDelegateTest, AtMemoryRemoteQuery_NoConnection) {
-  StartAtMemorySession();
-
-  SetupMockAtMemoryQueryService(u"shoe size",
-                                {MemorySearchStatus::kNoConnectionFailure, {}});
-
-  EXPECT_CALL(autofill_client(), UpdateAutofillSuggestions)
-      .WillOnce(Return())
-      .WillOnce([this](const std::vector<Suggestion>& suggestions,
-                       FillingProduct product,
-                       AutofillSuggestionTriggerSource source,
-                       AutofillSuggestionsIgnoreFocusLoss ignore) {
-        EXPECT_THAT(
-            suggestions,
-            ElementsAre(AllOf(
-                HasMainText(u"shoe size"),
-                Field(&Suggestion::type, SuggestionType::kAtMemoryNoConnection),
-                Field(&Suggestion::labels,
-                      ElementsAre(ElementsAre(
-                          Suggestion::Text(l10n_util::GetStringUTF16(
-                              IDS_AUTOFILL_AT_MEMORY_NO_CONNECTION))))),
-                Field(&Suggestion::icon, Suggestion::Icon::kSadTab),
-                Field(
-                    &Suggestion::acceptability,
-                    Suggestion::Acceptability::kUnselectableAndUnacceptable))));
-      });
-
-  external_delegate().OnSearchSubmitted(u"shoe size");
-}
-
-class AutofillExternalDelegateAtMemoryGenericErrorTest
-    : public AutofillExternalDelegateTest,
-      public WithParamInterface<MemorySearchStatus> {};
-
-INSTANTIATE_TEST_SUITE_P(All,
-                         AutofillExternalDelegateAtMemoryGenericErrorTest,
-                         Values(MemorySearchStatus::kInferenceFailure,
-                                MemorySearchStatus::kInternalFailure));
-
-// Tests that when a remote query returns no entries and an internal or
-// inference failure status, the delegate shows a generic error suggestion.
-TEST_P(AutofillExternalDelegateAtMemoryGenericErrorTest,
-       AtMemoryRemoteQuery_GenericError) {
-  StartAtMemorySession();
-
-  SetupMockAtMemoryQueryService(u"shoe size", {GetParam(), {}});
-
-  EXPECT_CALL(autofill_client(), UpdateAutofillSuggestions)
-      .WillOnce(Return())
-      .WillOnce([this](const std::vector<Suggestion>& suggestions,
-                       FillingProduct product,
-                       AutofillSuggestionTriggerSource source,
-                       AutofillSuggestionsIgnoreFocusLoss ignore) {
-        EXPECT_THAT(
-            suggestions,
-            ElementsAre(AllOf(
-                HasMainText(l10n_util::GetStringUTF16(
-                    IDS_AUTOFILL_AT_MEMORY_GENERIC_ERROR)),
-                Field(&Suggestion::type, SuggestionType::kAtMemoryGenericError),
-                Field(&Suggestion::icon, Suggestion::Icon::kSadTab),
-                Field(
-                    &Suggestion::acceptability,
-                    Suggestion::Acceptability::kUnselectableAndUnacceptable))));
-      });
-
-  external_delegate().OnSearchSubmitted(u"shoe size");
-}
-
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-// Tests that when the "Open Gemini" suggestion is accepted, it triggers
-// opening Gemini in the sidebar.
-TEST_F(AutofillExternalDelegateTest, AtMemoryAcceptOpenGeminiSuggestion) {
-  IssueOnQuery();
-
-  Suggestion suggestion(SuggestionType::kAtMemoryOpenGemini);
-  suggestion.payload = Suggestion::OpenGeminiPayload(u"test prompt");
-
-  EXPECT_CALL(autofill_client(),
-              OpenGeminiInSidebar(std::u16string(u"test prompt")));
-  EXPECT_CALL(autofill_client(),
-              HideSuggestions(SuggestionHidingReason::kAcceptSuggestion,
-                              Eq(std::nullopt)));
-
-  external_delegate().DidAcceptSuggestion(
-      suggestion, SuggestionPosition{.multi_index = {0}});
-}
-#endif
 
 // Test that our external delegate called the virtual methods at the right time.
 TEST_F(AutofillExternalDelegateTest, TestExternalDelegateVirtualCalls) {
@@ -1866,7 +1026,7 @@ TEST_F(AutofillExternalDelegateTest,
 TEST_F(AutofillExternalDelegateTest,
        PersonalizationAndTrustSurvey_OtpDismissal) {
   base::test::ScopedFeatureList feature_list{
-      features::kAutofillPersonalizationAndTrustOneTimePasswordSurvey};
+      features::kAutofillPersonalizationAndTrustOneTimePasswordDismissedSurvey};
   IssueOnQuery();
 
   OnSuggestionsReturned(queried_field(),
@@ -1889,7 +1049,7 @@ TEST_F(AutofillExternalDelegateTest,
 TEST_F(AutofillExternalDelegateTest,
        PersonalizationAndTrustSurvey_NoDismissalSurvey_OnOtpFilling) {
   base::test::ScopedFeatureList feature_list{
-      features::kAutofillPersonalizationAndTrustOneTimePasswordSurvey};
+      features::kAutofillPersonalizationAndTrustOneTimePasswordDismissedSurvey};
   IssueOnQuery();
 
   OnSuggestionsReturned(queried_field(),
@@ -2339,25 +1499,6 @@ TEST_F(AutofillExternalDelegateTest, ExternalDelegateInvalidUniqueId) {
               HideSuggestions(SuggestionHidingReason::kAcceptSuggestion,
                               Eq(std::nullopt)));
   EXPECT_CALL(autofill_manager(), FillOrPreviewForm).Times(0);
-
-  external_delegate().DidAcceptSuggestion(
-      suggestion, SuggestionPosition{.multi_index = {0}});
-}
-
-// Tests that accepting a manage suggestion on Android keeps the bottom sheet
-// open if triggered from AtMemory.
-TEST_F(AutofillExternalDelegateTest,
-       ManageSuggestion_AtMemory_KeepsBottomSheetOpenOnAndroid) {
-  IssueOnQuery(AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl);
-  const Suggestion suggestion{SuggestionType::kManageAddress};
-
-  if constexpr (BUILDFLAG(IS_ANDROID)) {
-    EXPECT_CALL(autofill_client(), HideSuggestions).Times(0);
-  } else {
-    EXPECT_CALL(autofill_client(),
-                HideSuggestions(SuggestionHidingReason::kAcceptSuggestion,
-                                Eq(std::nullopt)));
-  }
 
   external_delegate().DidAcceptSuggestion(
       suggestion, SuggestionPosition{.multi_index = {0}});
@@ -3422,15 +2563,12 @@ class AutofillExternalDelegateWithWalletPrivatePassesTest
 
   void SetUp() override {
     AutofillExternalDelegateTest::SetUp();
-    autofill_client().set_wallet_pass_access_manager(
-        std::make_unique<MockWalletPassAccessManager>());
     prefs::SetAutofillAiReauthBeforeFillingEnabled(autofill_client().GetPrefs(),
                                                    false);
   }
 
   MockWalletPassAccessManager& wallet_manager() {
-    return static_cast<MockWalletPassAccessManager&>(
-        *autofill_client().GetWalletPassAccessManager());
+    return *autofill_client().GetWalletPassAccessManager();
   }
 
  private:
@@ -4603,6 +3741,478 @@ INSTANTIATE_TEST_SUITE_P(,
                          AutofillExternalDelegateWithAmbientAutofillTest,
                          testing::Bool());
 
+// Fixture for the in-context SPII attribution verification: Personal Context
+// entities are available, suppression is enabled and no reauth is required so
+// that `kFillAutofillAi` fills synchronously.
+class AutofillExternalDelegateAttributionVerificationTest
+    : public AutofillExternalDelegateTest {
+ public:
+  AutofillExternalDelegateAttributionVerificationTest() {
+    scoped_feature_list_.InitWithFeatures(
+        /*enabled_features=*/
+        {features::kAutofillAiWithDataSchema,
+         features::kAutofillAmbientAutofill,
+         features::kAutofillAmbientAutofillSuppression,
+         features::kAutofillAiSpiiVerification},
+        /*disabled_features=*/{features::kAutofillAiReauthRequired});
+  }
+
+  void SetUp() override {
+    AutofillExternalDelegateTest::SetUp();
+    personal_context_manager_ = std::make_unique<
+        NiceMock<MockAutofillAiPersonalContextAccessManager>>();
+    autofill_client().set_personal_context_access_manager(
+        personal_context_manager_.get());
+  }
+
+  void TearDown() override {
+    autofill_client().set_personal_context_access_manager(nullptr);
+    AutofillExternalDelegateTest::TearDown();
+  }
+
+  // Builds a Personal Context sources payload from `source_urls`.
+  static EntityInstance::PersonalContextRecordTypePayload
+  MakePayloadWithSources(std::vector<GURL> source_urls) {
+    using Payload = EntityInstance::PersonalContextRecordTypePayload;
+    Payload payload{.sources = {}};
+    for (GURL& url : source_urls) {
+      payload.sources.push_back(Payload::Source{
+          .url = std::move(url), .metadata = Payload::GmailSourceMetadata{}});
+    }
+    return payload;
+  }
+
+  // Makes a Personal Context passport with `source_urls` available, issues a
+  // query on a passport form and returns the passport.
+  EntityInstance AddPassportWithSources(std::vector<GURL> source_urls) {
+    EntityInstance passport = MakePassportWithSources(std::move(source_urls));
+    AddPassportAndIssueQuery(passport);
+    return passport;
+  }
+
+  // Returns a Personal Context passport citing `source_urls`.
+  EntityInstance MakePassportWithSources(std::vector<GURL> source_urls) {
+    return GetPassportEntityInstanceWithRandomGuid(
+        {.record_type = MakePayloadWithSources(std::move(source_urls))});
+  }
+
+  // Makes a Personal Context vehicle with `source_urls` available, issues a
+  // query on a vehicle form and returns the vehicle.
+  EntityInstance AddVehicleWithSources(std::vector<GURL> source_urls) {
+    EntityInstance vehicle = GetVehicleEntityInstanceWithRandomGuid(
+        {.record_type = MakePayloadWithSources(std::move(source_urls))});
+    autofill_client().GetEntityDataManager()->OnPrefetchContextComplete(
+        *personal_context_manager_, std::vector<EntityInstance>{vehicle});
+    IssueOnQuery({.fields = {{.role = VEHICLE_VIN}}});
+    return vehicle;
+  }
+
+  // Makes `passport` available and issues a query on a passport form.
+  void AddPassportAndIssueQuery(const EntityInstance& passport) {
+    autofill_client().GetEntityDataManager()->OnPrefetchContextComplete(
+        *personal_context_manager_, std::vector<EntityInstance>{passport});
+    IssueOnQuery({.fields = {{.role = PASSPORT_NUMBER}, {.role = NAME_FULL}}});
+  }
+
+  // Returns a `kFillAutofillAi` suggestion referencing `entity`.
+  Suggestion FillSuggestionFor(const EntityInstance& entity) {
+    Suggestion suggestion(SuggestionType::kFillAutofillAi);
+    suggestion.payload = Suggestion::AutofillAiPayload(entity.guid());
+    return suggestion;
+  }
+
+  // Accepts a `kFillAutofillAi` suggestion for `entity` at row 0.
+  void AcceptFillSuggestion(const EntityInstance& entity) {
+    external_delegate().DidAcceptSuggestion(FillSuggestionFor(entity),
+                                            {.multi_index = {0}});
+  }
+
+  // Accepts `entity` and returns the captured verification decision callback.
+  AutofillClient::AutofillAiVerificationDecisionCallback
+  AcceptAndCaptureDecisionCallback(const EntityInstance& entity) {
+    AutofillClient::AutofillAiVerificationDecisionCallback decision_cb;
+    EXPECT_CALL(autofill_client(), ShowAutofillAiAttributionVerification)
+        .WillOnce(MoveArg<3>(&decision_cb));
+    AcceptFillSuggestion(entity);
+    return decision_cb;
+  }
+
+  // Makes `masked_entity` available, accepts it, and returns the captured
+  // async unmask callback.
+  AutofillAiPersonalContextAccessManager::GetUnmaskedSpiiEntityCallback
+  AcceptMaskedAndCaptureFetch(const EntityInstance& masked_entity) {
+    AddPassportAndIssueQuery(masked_entity);
+    AutofillAiPersonalContextAccessManager::GetUnmaskedSpiiEntityCallback
+        fetched;
+    EXPECT_CALL(personal_context_manager(),
+                GetUnmaskedSpiiEntity(masked_entity.guid(), _))
+        .WillOnce(MoveArg<1>(&fetched));
+    AcceptFillSuggestion(masked_entity);
+    return fetched;
+  }
+
+  // Returns whether `entity` is currently marked as suppressed.
+  bool IsEntitySuppressed(const EntityInstance& entity) {
+    return autofill_client()
+        .GetPersonalContextEntityMetadataManager()
+        ->IsSuppressed(entity);
+  }
+
+  MockAutofillAiPersonalContextAccessManager& personal_context_manager() {
+    return *personal_context_manager_;
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+  std::unique_ptr<MockAutofillAiPersonalContextAccessManager>
+      personal_context_manager_;
+};
+
+// Tests that accepting a `kFillAutofillAi` suggestion whose entity cites an
+// HTTPS source fills the form, hides suggestions, and then asks the client to
+// show attribution verification with the filled entity and URL.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       AcceptFillShowsVerificationAfterFillingForm) {
+  base::HistogramTester histograms;
+  const GURL source_url("https://mail.google.com/mail/mu/0/#cv/Inbox/abc");
+  EntityInstance passport =
+      AddPassportWithSources({GURL("http://insecure.example"), source_url});
+
+  InSequence s;
+  EXPECT_CALL(autofill_manager(),
+              FillOrPreviewForm(mojom::ActionPersistence::kFill, _, _,
+                                FillingProduct::kAutofillAi,
+                                HasFillingPayload(passport), _, _, _));
+  EXPECT_CALL(autofill_client(),
+              HideSuggestions(SuggestionHidingReason::kAcceptSuggestion,
+                              Eq(FillingProduct::kAutofillAi)));
+  EXPECT_CALL(autofill_client(), ShowAutofillAiAttributionVerification(
+                                     Eq(passport), source_url, _, _));
+  AcceptFillSuggestion(passport);
+  histograms.ExpectUniqueSample("Autofill.Ai.SpiiVerification.Shown", true, 1);
+}
+
+// Tests that no verification is requested when the entity has no HTTPS source.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       AcceptFillWithoutHttpsSourceShowsNoVerification) {
+  base::HistogramTester histograms;
+  EntityInstance passport =
+      AddPassportWithSources({GURL("http://insecure.example")});
+
+  EXPECT_CALL(autofill_manager(), FillOrPreviewForm);
+  EXPECT_CALL(autofill_client(), ShowAutofillAiAttributionVerification)
+      .Times(0);
+  AcceptFillSuggestion(passport);
+  histograms.ExpectTotalCount("Autofill.Ai.SpiiVerification.Shown", 0);
+}
+
+// Tests that no verification is requested when the feature is disabled.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       AcceptFillWithFeatureDisabledShowsNoVerification) {
+  base::HistogramTester histograms;
+  base::test::ScopedFeatureList disabled;
+  disabled.InitAndDisableFeature(features::kAutofillAiSpiiVerification);
+  EntityInstance passport =
+      AddPassportWithSources({GURL("https://mail.google.com/")});
+
+  EXPECT_CALL(autofill_manager(), FillOrPreviewForm);
+  EXPECT_CALL(autofill_client(), ShowAutofillAiAttributionVerification)
+      .Times(0);
+  AcceptFillSuggestion(passport);
+  histograms.ExpectTotalCount("Autofill.Ai.SpiiVerification.Shown", 0);
+}
+
+// Tests that no verification is requested for a non-SPII entity.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       AcceptFillForNonSpiiShowsNoVerification) {
+  base::HistogramTester histograms;
+  EntityInstance vehicle =
+      AddVehicleWithSources({GURL("https://mail.google.com/")});
+
+  EXPECT_CALL(autofill_manager(), FillOrPreviewForm);
+  EXPECT_CALL(autofill_client(), ShowAutofillAiAttributionVerification)
+      .Times(0);
+  AcceptFillSuggestion(vehicle);
+  histograms.ExpectTotalCount("Autofill.Ai.SpiiVerification.Shown", 0);
+}
+
+// Tests that verification uses the most recent HTTPS source.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       AcceptFillShowsMostRecentSource) {
+  using Payload = EntityInstance::PersonalContextRecordTypePayload;
+  const GURL newer_url("https://photos.google.com/photo/123");
+  const base::Time now = base::Time::Now();
+  EntityInstance passport = GetPassportEntityInstanceWithRandomGuid(
+      {.record_type = Payload{
+           .sources = {
+               Payload::Source{.url = GURL("https://mail.google.com/older"),
+                               .metadata =
+                                   Payload::GmailSourceMetadata{
+                                       .timestamp = now - base::Days(2)}},
+               Payload::Source{
+                   .url = GURL("http://photos.google.com/insecure"),
+                   .metadata = Payload::PhotosSourceMetadata{.timestamp = now}},
+               Payload::Source{.url = newer_url,
+                               .metadata =
+                                   Payload::PhotosSourceMetadata{
+                                       .timestamp = now - base::Days(1)}},
+               Payload::Source{.url = GURL("https://mail.google.com/no-time"),
+                               .metadata = Payload::GmailSourceMetadata{}}}}});
+  AddPassportAndIssueQuery(passport);
+
+  EXPECT_CALL(autofill_client(),
+              ShowAutofillAiAttributionVerification(_, newer_url, _, _));
+  AcceptFillSuggestion(passport);
+}
+
+// Tests that verification uses the first HTTPS source in server order if no
+// source has a timestamp.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       AcceptFillWithoutTimestampsShowsFirstSource) {
+  const GURL first_url("https://photos.google.com/photo/123");
+  EntityInstance passport = AddPassportWithSources(
+      {first_url, GURL("https://mail.google.com/mail/#inbox/abc")});
+
+  EXPECT_CALL(autofill_client(),
+              ShowAutofillAiAttributionVerification(_, first_url, _, _));
+  AcceptFillSuggestion(passport);
+}
+
+// Tests that choosing Confirm keeps the fill and logs metrics.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       DecisionConfirmKeepsFill) {
+  base::HistogramTester histograms;
+  EntityInstance passport =
+      AddPassportWithSources({GURL("https://mail.google.com/")});
+  AutofillClient::AutofillAiVerificationDecisionCallback decision_cb =
+      AcceptAndCaptureDecisionCallback(passport);
+  ASSERT_FALSE(decision_cb.is_null());
+
+  EXPECT_CALL(autofill_manager(), UndoAutofill).Times(0);
+  std::move(decision_cb)
+      .Run(AutofillClient::AutofillAiVerificationDecision::kConfirm);
+  EXPECT_FALSE(IsEntitySuppressed(passport));
+  histograms.ExpectUniqueSample(
+      "Autofill.Ai.SpiiVerification.Decision",
+      AutofillClient::AutofillAiVerificationDecision::kConfirm, 1);
+}
+
+// Tests that dismissing the verification keeps the fill and logs metrics.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       DecisionDismissKeepsFill) {
+  base::HistogramTester histograms;
+  EntityInstance passport =
+      AddPassportWithSources({GURL("https://mail.google.com/")});
+  AutofillClient::AutofillAiVerificationDecisionCallback decision_cb =
+      AcceptAndCaptureDecisionCallback(passport);
+  ASSERT_FALSE(decision_cb.is_null());
+
+  EXPECT_CALL(autofill_manager(), UndoAutofill).Times(0);
+  std::move(decision_cb)
+      .Run(AutofillClient::AutofillAiVerificationDecision::kDismiss);
+  EXPECT_FALSE(IsEntitySuppressed(passport));
+  histograms.ExpectUniqueSample(
+      "Autofill.Ai.SpiiVerification.Decision",
+      AutofillClient::AutofillAiVerificationDecision::kDismiss, 1);
+}
+
+// Tests that choosing Undo undoes the fill without suppressing the entity.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       DecisionUndoClearsFilledFormWithoutSuppressing) {
+  base::HistogramTester histograms;
+  EntityInstance passport =
+      AddPassportWithSources({GURL("https://mail.google.com/")});
+  AutofillClient::AutofillAiVerificationDecisionCallback decision_cb =
+      AcceptAndCaptureDecisionCallback(passport);
+  ASSERT_FALSE(decision_cb.is_null());
+
+  EXPECT_CALL(autofill_manager(),
+              UndoAutofill(mojom::ActionPersistence::kFill, HasQueriedFormId(),
+                           IsQueriedFieldId()));
+  EXPECT_CALL(autofill_client(), ShowAutofillAiSuggestionRemovedNotification)
+      .Times(0);
+  std::move(decision_cb)
+      .Run(AutofillClient::AutofillAiVerificationDecision::kUndo);
+  EXPECT_FALSE(IsEntitySuppressed(passport));
+  histograms.ExpectUniqueSample(
+      "Autofill.Ai.SpiiVerification.Decision",
+      AutofillClient::AutofillAiVerificationDecision::kUndo, 1);
+}
+
+// Tests that choosing Hide undoes the fill and suppresses the entity.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       DecisionHideClearsFillAndSuppressesEntity) {
+  base::HistogramTester histograms;
+  EntityInstance passport =
+      AddPassportWithSources({GURL("https://mail.google.com/")});
+  AutofillClient::AutofillAiVerificationDecisionCallback decision_cb =
+      AcceptAndCaptureDecisionCallback(passport);
+  ASSERT_FALSE(decision_cb.is_null());
+
+  EXPECT_CALL(autofill_manager(),
+              UndoAutofill(mojom::ActionPersistence::kFill, HasQueriedFormId(),
+                           IsQueriedFieldId()));
+  EXPECT_CALL(autofill_client(),
+              ShowAutofillAiSuggestionRemovedNotification(Eq(passport), _));
+  std::move(decision_cb)
+      .Run(AutofillClient::AutofillAiVerificationDecision::kHide);
+  EXPECT_TRUE(IsEntitySuppressed(passport));
+  histograms.ExpectUniqueSample(
+      "Autofill.Ai.SpiiVerification.Decision",
+      AutofillClient::AutofillAiVerificationDecision::kHide, 1);
+}
+
+// Tests that choosing Hide when suppression is disabled only undoes the fill.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       DecisionHideWithSuppressionDisabledOnlyClearsFill) {
+  base::test::ScopedFeatureList disabled;
+  disabled.InitAndDisableFeature(features::kAutofillAmbientAutofillSuppression);
+  EntityInstance passport =
+      AddPassportWithSources({GURL("https://mail.google.com/")});
+  AutofillClient::AutofillAiVerificationDecisionCallback decision_cb =
+      AcceptAndCaptureDecisionCallback(passport);
+  ASSERT_FALSE(decision_cb.is_null());
+
+  EXPECT_CALL(autofill_manager(),
+              UndoAutofill(mojom::ActionPersistence::kFill, HasQueriedFormId(),
+                           IsQueriedFieldId()));
+  EXPECT_CALL(autofill_client(), ShowAutofillAiSuggestionRemovedNotification)
+      .Times(0);
+  std::move(decision_cb)
+      .Run(AutofillClient::AutofillAiVerificationDecision::kHide);
+  EXPECT_FALSE(IsEntitySuppressed(passport));
+}
+
+// Tests that choosing Hide when suppression manager is null only undoes the
+// fill.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       DecisionHideWithoutSuppressionManagerOnlyClearsFill) {
+  autofill_client().ResetPersonalContextEntityMetadataManager();
+  EntityInstance passport =
+      AddPassportWithSources({GURL("https://mail.google.com/")});
+  AutofillClient::AutofillAiVerificationDecisionCallback decision_cb =
+      AcceptAndCaptureDecisionCallback(passport);
+  ASSERT_FALSE(decision_cb.is_null());
+
+  EXPECT_CALL(autofill_manager(),
+              UndoAutofill(mojom::ActionPersistence::kFill, HasQueriedFormId(),
+                           IsQueriedFieldId()));
+  EXPECT_CALL(autofill_client(), ShowAutofillAiSuggestionRemovedNotification)
+      .Times(0);
+  std::move(decision_cb)
+      .Run(AutofillClient::AutofillAiVerificationDecision::kHide);
+}
+
+// Tests that choosing Hide when the entity is no longer in the
+// `EntityDataManager` still undoes the fill, but does not suppress the
+// entity.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       DecisionHideWhenEntityMissingFromDataManagerUndoesWithoutSuppressing) {
+  EntityInstance passport =
+      AddPassportWithSources({GURL("https://mail.google.com/")});
+  AutofillClient::AutofillAiVerificationDecisionCallback decision_cb =
+      AcceptAndCaptureDecisionCallback(passport);
+  ASSERT_FALSE(decision_cb.is_null());
+
+  autofill_client().GetEntityDataManager()->OnMaskedEntityTypeEvicted(
+      personal_context_manager(), passport.type());
+  EXPECT_CALL(autofill_manager(),
+              UndoAutofill(mojom::ActionPersistence::kFill, HasQueriedFormId(),
+                           IsQueriedFieldId()));
+  EXPECT_CALL(autofill_client(), ShowAutofillAiSuggestionRemovedNotification)
+      .Times(0);
+  std::move(decision_cb)
+      .Run(AutofillClient::AutofillAiVerificationDecision::kHide);
+  EXPECT_FALSE(IsEntitySuppressed(passport));
+}
+
+// Tests that running the decision callback after the delegate was destroyed
+// does not crash and does not undo the autofill.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       DecisionHideAfterDelegateDestroyedDoesNotUndo) {
+  EntityInstance passport =
+      AddPassportWithSources({GURL("https://mail.google.com/")});
+  AutofillClient::AutofillAiVerificationDecisionCallback decision_cb =
+      AcceptAndCaptureDecisionCallback(passport);
+  ASSERT_FALSE(decision_cb.is_null());
+
+  test_api(autofill_manager())
+      .SetExternalDelegate(
+          std::make_unique<TestExternalDelegate>(&autofill_manager()));
+  EXPECT_CALL(autofill_manager(), UndoAutofill).Times(0);
+  std::move(decision_cb)
+      .Run(AutofillClient::AutofillAiVerificationDecision::kHide);
+  EXPECT_FALSE(IsEntitySuppressed(passport));
+}
+
+// Tests that for an entity fetched asynchronously, the entity is filled,
+// suggestions are hidden, and verification is requested.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       AsyncFillShowsVerificationAfterFillingForm) {
+  const GURL source_url("https://mail.google.com/mail/mu/0/#cv/Inbox/abc");
+  EntityInstance full_passport = MakePassportWithSources({source_url});
+  EntityInstance masked_passport = MaskEntityInstance(full_passport);
+  AutofillAiPersonalContextAccessManager::GetUnmaskedSpiiEntityCallback
+      fetched = AcceptMaskedAndCaptureFetch(masked_passport);
+  ASSERT_FALSE(fetched.is_null());
+
+  InSequence s;
+  EXPECT_CALL(autofill_manager(),
+              FillOrPreviewForm(mojom::ActionPersistence::kFill, _, _,
+                                FillingProduct::kAutofillAi,
+                                HasFillingPayload(full_passport), _, _, _));
+  EXPECT_CALL(autofill_client(),
+              HideSuggestions(SuggestionHidingReason::kAcceptSuggestion,
+                              Eq(FillingProduct::kAutofillAi)));
+  EXPECT_CALL(autofill_client(), ShowAutofillAiAttributionVerification(
+                                     Eq(full_passport), source_url, _, _));
+  std::move(fetched).Run(full_passport);
+}
+
+// Tests that when fetching an entity fails asynchronously, a failure
+// notification is shown and no verification is requested.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       AsyncFetchFailureShowsFailureNotificationAndNoVerification) {
+  base::HistogramTester histograms;
+  EntityInstance full_passport =
+      MakePassportWithSources({GURL("https://mail.google.com/")});
+  EntityInstance masked_passport = MaskEntityInstance(full_passport);
+  AutofillAiPersonalContextAccessManager::GetUnmaskedSpiiEntityCallback
+      fetched = AcceptMaskedAndCaptureFetch(masked_passport);
+  ASSERT_FALSE(fetched.is_null());
+
+  EXPECT_CALL(autofill_manager(), FillOrPreviewForm).Times(0);
+  EXPECT_CALL(autofill_client(), ShowAutofillAiFetchEntityFailureNotification);
+  EXPECT_CALL(autofill_client(), ShowAutofillAiAttributionVerification)
+      .Times(0);
+  std::move(fetched).Run(std::nullopt);
+  histograms.ExpectTotalCount("Autofill.Ai.SpiiVerification.Shown", 0);
+}
+
+// Tests that the verification URL is captured from the accepted entity at
+// accept time, the entity is filled, suggestions are hidden, and
+// `ShowAutofillAiAttributionVerification()` is called with that URL even if
+// the fetched entity returned asynchronously has no sources.
+TEST_F(AutofillExternalDelegateAttributionVerificationTest,
+       AsyncFillUsesAcceptedEntityUrlWhenFetchedEntityHasNoSources) {
+  const GURL source_url("https://mail.google.com/mail/mu/0/#cv/Inbox/abc");
+  EntityInstance accepted_passport = MakePassportWithSources({source_url});
+  EntityInstance masked_passport = MaskEntityInstance(accepted_passport);
+  AutofillAiPersonalContextAccessManager::GetUnmaskedSpiiEntityCallback
+      fetched = AcceptMaskedAndCaptureFetch(masked_passport);
+  ASSERT_FALSE(fetched.is_null());
+
+  EntityInstance fetched_passport =
+      MakePassportWithSources({}).CopyWithNewEntityId(masked_passport.guid());
+  EXPECT_CALL(autofill_manager(),
+              FillOrPreviewForm(mojom::ActionPersistence::kFill, _, _,
+                                FillingProduct::kAutofillAi,
+                                HasFillingPayload(fetched_passport), _, _, _));
+  EXPECT_CALL(autofill_client(), ShowAutofillAiAttributionVerification(
+                                     Eq(fetched_passport), source_url, _, _));
+  std::move(fetched).Run(fetched_passport);
+}
+
 TEST_F(AutofillExternalDelegateTest,
        ComposeSuggestion_ComposeProactiveNudge_ForwardsCaretBoundsToClient) {
   const gfx::Rect caret_bounds = gfx::Rect(/*width=*/1, /*height=*/3);
@@ -5004,6 +4614,71 @@ TEST_F(AutofillExternalDelegateTest,
                                1);
 }
 
+// Tests that showing merged Address and Autocomplete suggestions reports
+// `kAutofillAvailable` for accessibility while still emitting Autocomplete
+// shown metrics.
+TEST_F(AutofillExternalDelegateTest,
+       AutocompleteShownWithAddress_MetricsAndA11yEmitted) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillLabelSensitiveAutocomplete);
+  base::HistogramTester histogram;
+  IssueOnQuery();
+
+  Suggestion autocomplete_suggestion(u"auto@example.com",
+                                     SuggestionType::kAutocompleteEntry);
+  autocomplete_suggestion.payload = AutocompleteSearchResultLabelSensitive(
+      u"auto@example.com", MatchingType::kName, /*query_name=*/u"email",
+      /*query_label=*/u"Email", /*count=*/1);
+  std::vector<Suggestion> suggestions = {
+      CreateAutofillSuggestion(SuggestionType::kAddressEntry,
+                               u"addr@example.com"),
+      Suggestion(SuggestionType::kSeparator), autocomplete_suggestion};
+
+  OnSuggestionsReturned(queried_field(), suggestions);
+  EXPECT_CALL(autofill_driver(),
+              RendererShouldSetSuggestionAvailability(
+                  queried_field().global_id(),
+                  mojom::AutofillSuggestionAvailability::kAutofillAvailable));
+  external_delegate().OnSuggestionsShown(suggestions, /*metadata=*/{});
+
+  histogram.ExpectBucketCount("Autocomplete.Events3",
+                              AutofillMetrics::AUTOCOMPLETE_SUGGESTIONS_SHOWN,
+                              1);
+  histogram.ExpectUniqueSample("Autocomplete.NameBasedSuggestions",
+                               AutofillMetrics::AUTOCOMPLETE_SUGGESTIONS_SHOWN,
+                               1);
+}
+
+// Tests that showing merged Address and Autocomplete suggestions still
+// suppresses Autocomplete shown metrics when triggered by typing.
+TEST_F(AutofillExternalDelegateTest,
+       AutocompleteShownWithAddress_TypingDoesNotEmitShownMetrics) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillLabelSensitiveAutocomplete);
+  base::HistogramTester histogram;
+  IssueOnQuery(AutofillSuggestionTriggerSource::kTextFieldValueChanged);
+
+  Suggestion autocomplete_suggestion(u"auto@example.com",
+                                     SuggestionType::kAutocompleteEntry);
+  autocomplete_suggestion.payload = AutocompleteSearchResultLabelSensitive(
+      u"auto@example.com", MatchingType::kName, /*query_name=*/u"email",
+      /*query_label=*/u"Email", /*count=*/1);
+  std::vector<Suggestion> suggestions = {
+      CreateAutofillSuggestion(SuggestionType::kAddressEntry,
+                               u"addr@example.com"),
+      Suggestion(SuggestionType::kSeparator), autocomplete_suggestion};
+
+  OnSuggestionsReturned(queried_field(), suggestions);
+  EXPECT_CALL(autofill_driver(),
+              RendererShouldSetSuggestionAvailability(
+                  queried_field().global_id(),
+                  mojom::AutofillSuggestionAvailability::kAutofillAvailable));
+  external_delegate().OnSuggestionsShown(suggestions, /*metadata=*/{});
+
+  histogram.ExpectTotalCount("Autocomplete.Events3", 0);
+  histogram.ExpectTotalCount("Autocomplete.NameBasedSuggestions", 0);
+}
+
 // Tests that accepting an autocomplete suggestion with a matching type emits to
 // the corresponding matching-type histogram.
 TEST_F(AutofillExternalDelegateTest,
@@ -5357,8 +5032,7 @@ TEST_F(AutofillExternalDelegateTest, RemoveSuggestion_ServerCard) {
 
 // Tests that showing the personal context notice records an impression for
 // AmbientAutofill.
-TEST_F(AutofillExternalDelegateTest,
-       OnSuggestionsShown_PersonalContextNotice_AmbientAutofill) {
+TEST_F(AutofillExternalDelegateTest, OnSuggestionsShown_PersonalContextNotice) {
   IssueOnQuery();
   ON_CALL(autofill_client(), GetSessionIdForCurrentAutofillSuggestions)
       .WillByDefault(Return(AutofillClient::SuggestionUiSessionId(1)));
@@ -5403,106 +5077,14 @@ TEST_F(AutofillExternalDelegateTest,
             2);
 }
 
-// Tests that showing the personal context notice records an impression for
-// AtMemory.
-TEST_F(AutofillExternalDelegateTest,
-       OnSuggestionsShown_PersonalContextNotice_AtMemory) {
-  IssueOnQuery(AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl);
-  ON_CALL(autofill_client(), GetSessionIdForCurrentAutofillSuggestions)
-      .WillByDefault(Return(AutofillClient::SuggestionUiSessionId(1)));
-  EXPECT_EQ(autofill_client()
-                .GetPersonalContextFirstRunService()
-                ->at_memory_notice_impressions(),
-            0);
-
-  external_delegate().OnSuggestionsShown(
-      std::vector<Suggestion>{
-          Suggestion(SuggestionType::kPersonalContextNotice)},
-      /*metadata=*/{});
-
-  EXPECT_EQ(autofill_client()
-                .GetPersonalContextFirstRunService()
-                ->at_memory_notice_impressions(),
-            1);
-
-  // Showing suggestions again in the same session should not increment.
-  external_delegate().OnSuggestionsShown(
-      std::vector<Suggestion>{
-          Suggestion(SuggestionType::kPersonalContextNotice)},
-      /*metadata=*/{});
-
-  EXPECT_EQ(autofill_client()
-                .GetPersonalContextFirstRunService()
-                ->at_memory_notice_impressions(),
-            1);
-
-  // Hiding and showing again should increment if we generate a new session ID.
-  external_delegate().OnSuggestionsHidden(SuggestionHidingReason::kTabGone);
-  ON_CALL(autofill_client(), GetSessionIdForCurrentAutofillSuggestions)
-      .WillByDefault(Return(AutofillClient::SuggestionUiSessionId(2)));
-  external_delegate().OnSuggestionsShown(
-      std::vector<Suggestion>{
-          Suggestion(SuggestionType::kPersonalContextNotice)},
-      /*metadata=*/{});
-
-  EXPECT_EQ(autofill_client()
-                .GetPersonalContextFirstRunService()
-                ->at_memory_notice_impressions(),
-            2);
-}
-
-// Tests that showing the AtMemory shortcut settings promo increments the
-// impression count pref.
-TEST_F(AutofillExternalDelegateTest,
-       OnSuggestionsShown_AtMemoryShortcutSettingsPromo) {
-  base::test::ScopedFeatureList feature_list{features::kAutofillAtMemory};
-  IssueOnQuery(AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl);
-  EXPECT_EQ(autofill_client().GetPrefs()->GetInteger(
-                prefs::kAutofillAtMemoryShortcutPromoImpressionCount),
-            0);
-
-  external_delegate().OnSuggestionsShown(
-      std::vector<Suggestion>{
-          Suggestion(SuggestionType::kAtMemoryShortcutSettingsPromo)},
-      /*metadata=*/{});
-
-  EXPECT_EQ(autofill_client().GetPrefs()->GetInteger(
-                prefs::kAutofillAtMemoryShortcutPromoImpressionCount),
-            1);
-}
-
 // Tests that the personal context notice is removed and the pref is updated for
 // ambient autofill.
-TEST_F(AutofillExternalDelegateTest,
-       RemoveSuggestion_PersonalContextNotice_AmbientAutofill) {
+TEST_F(AutofillExternalDelegateTest, RemoveSuggestion_PersonalContextNotice) {
   EXPECT_FALSE(autofill_client()
                    .GetPersonalContextFirstRunService()
                    ->is_ambient_autofill_notice_acknowledged());
   EXPECT_TRUE(external_delegate().RemoveSuggestion(
       Suggestion(SuggestionType::kPersonalContextNotice)));
-  EXPECT_TRUE(autofill_client()
-                  .GetPersonalContextFirstRunService()
-                  ->is_ambient_autofill_notice_acknowledged());
-  EXPECT_FALSE(autofill_client()
-                   .GetPersonalContextFirstRunService()
-                   ->is_at_memory_notice_acknowledged());
-}
-
-// Tests that the personal context notice is removed and the pref is updated for
-// AtMemory.
-TEST_F(AutofillExternalDelegateTest,
-       RemoveSuggestion_PersonalContextNotice_AtMemory) {
-  IssueOnQuery(AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl);
-  EXPECT_FALSE(autofill_client()
-                   .GetPersonalContextFirstRunService()
-                   ->is_at_memory_notice_acknowledged());
-  EXPECT_TRUE(external_delegate().RemoveSuggestion(
-      Suggestion(SuggestionType::kPersonalContextNotice)));
-  EXPECT_TRUE(autofill_client()
-                  .GetPersonalContextFirstRunService()
-                  ->is_at_memory_notice_acknowledged());
-  // Acknowledging the AtMemory notice also implicitly acknowledges the
-  // Ambient Autofill notice.
   EXPECT_TRUE(autofill_client()
                   .GetPersonalContextFirstRunService()
                   ->is_ambient_autofill_notice_acknowledged());
@@ -5609,220 +5191,6 @@ TEST_F(AutofillExternalDelegateTest, ShouldDiscardOutdatedSuggestions) {
 }
 #endif
 
-// Tests that AtMemory search results use the kReplaceSelectionForAtMemory
-// action.
-TEST_F(AutofillExternalDelegateTest, AtMemorySearchResult_UsesSpecialAction) {
-  StartAtMemorySession();
-  Suggestion suggestion(u"some result", SuggestionType::kAtMemorySearchResult);
-  suggestion.payload =
-      Suggestion::AtMemoryPayload(u"pasted text", MemoryDataType::kUnknown);
-
-  // 1. There is currently no Preview.
-  external_delegate().DidSelectSuggestion(suggestion);
-
-  // 2. Test Fill.
-  EXPECT_CALL(
-      autofill_manager(),
-      FillOrPreviewField(mojom::ActionPersistence::kFill,
-                         mojom::FieldActionType::kReplaceSelectionForAtMemory,
-                         _, _, std::u16string(u"pasted text"),
-                         FillingProduct::kAtMemory, _));
-  external_delegate().DidAcceptSuggestion(
-      suggestion, SuggestionPosition{.multi_index = {0}});
-}
-
-// Tests that when an AtMemory search result requires async fetching,
-// accepting the suggestion triggers a loading state UI update.
-TEST_P(AutofillExternalDelegateWithWalletPrivatePassesTest,
-       AtMemorySearchResult_Async_TriggersLoadingState) {
-  constexpr auto kPassportNumberType =
-      AttributeType(AttributeTypeName::kPassportNumber);
-
-  EntityInstance full_passport = GetPassportEntityInstance(
-      {.record_type = EntityInstance::RecordType::kServerWallet});
-  EntityInstance masked_passport = MaskEntityInstance(full_passport);
-  ASSERT_NE(
-      full_passport.attribute(kPassportNumberType)->GetCompleteRawInfo(),
-      masked_passport.attribute(kPassportNumberType)->GetCompleteRawInfo());
-  AddOrUpdateEntityInstance(masked_passport);
-
-  autofill_client().set_last_committed_primary_main_frame_url(
-      GURL("https://example.com"));
-  autofill_client().set_at_memory_query_service(
-      std::make_unique<NiceMock<MockAtMemoryQueryService>>());
-  StartAtMemorySession();
-
-  Suggestion suggestion(u"Passport", SuggestionType::kAtMemorySearchResult);
-  Suggestion::AtMemoryPayload at_memory_payload(
-      u"1234", MemoryDataType::kPassportNumber);
-  at_memory_payload.identifier = masked_passport.guid();
-  suggestion.payload = std::move(at_memory_payload);
-
-  std::vector<Suggestion> suggestions = {suggestion};
-  ON_CALL(autofill_client(), GetAutofillSuggestions)
-      .WillByDefault(Return(suggestions));
-
-  EXPECT_CALL(autofill_client(),
-              UpdateAutofillSuggestions(
-                  ElementsAre(Field(&Suggestion::is_loading,
-                                    Suggestion::IsLoading(true))),
-                  FillingProduct::kAtMemory,
-                  AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl,
-                  AutofillSuggestionsIgnoreFocusLoss(true)));
-
-  external_delegate().DidAcceptSuggestion(
-      suggestion, SuggestionPosition{.multi_index = {0}});
-}
-
-// Tests that accepting an AtMemory suggestion for an IBAN attempts to fetch the
-// value from the IbanAccessManager.
-TEST_F(AutofillExternalDelegateTest, AtMemorySearchResult_RevealsIban) {
-  IssueOnQuery(AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl);
-
-  Iban iban = test::GetLocalIban();
-  Suggestion suggestion(u"some result", SuggestionType::kAtMemorySearchResult);
-
-  Suggestion::AtMemoryPayload at_memory_payload(
-      iban.GetIdentifierStringForAutofillDisplay(), MemoryDataType::kIban);
-  at_memory_payload.identifier = Iban::Guid(iban.guid());
-  at_memory_payload.memory_data_type = MemoryDataType::kIban;
-  suggestion.payload = std::move(at_memory_payload);
-
-  EXPECT_CALL(*payments_autofill_client().GetIbanAccessManager(), FetchValue)
-      .WillOnce([iban](const Suggestion::Payload& payload,
-                       IbanAccessManager::OnIbanFetchedCallback callback) {
-        std::move(callback).Run(iban.value());
-      });
-
-  EXPECT_CALL(
-      autofill_manager(),
-      FillOrPreviewField(mojom::ActionPersistence::kFill,
-                         mojom::FieldActionType::kReplaceSelectionForAtMemory,
-                         _, _, iban.value(), FillingProduct::kAtMemory, _));
-
-  external_delegate().DidAcceptSuggestion(
-      suggestion, SuggestionPosition{.multi_index = {0}});
-}
-
-// Tests that accepting an AtMemory suggestion for a Credit Card attempts to
-// fetch the value from the CreditCardAccessManager.
-TEST_F(AutofillExternalDelegateTest, AtMemorySearchResult_RevealsCreditCard) {
-  IssueOnQuery(AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl);
-
-  CreditCard card = test::GetCreditCard();
-  pdm().payments_data_manager().AddCreditCard(card);
-
-  Suggestion suggestion(u"some result", SuggestionType::kAtMemorySearchResult);
-
-  Suggestion::AtMemoryPayload at_memory_payload(
-      u"some text", MemoryDataType::kCreditCardNumber);
-  at_memory_payload.identifier = card.guid();
-  at_memory_payload.memory_data_type = MemoryDataType::kCreditCardNumber;
-  suggestion.payload = std::move(at_memory_payload);
-
-  TestCreditCardAccessManager* access_manager =
-      static_cast<TestCreditCardAccessManager*>(
-          autofill_manager().GetCreditCardAccessManager());
-
-  EXPECT_CALL(*access_manager, FetchCreditCard)
-      .WillOnce(
-          [card](
-              const CreditCard* passed_card, bool require_user_confirmation,
-              CreditCardAccessManager::OnCreditCardFetchedCallback callback) {
-            std::move(callback).Run(card);
-          });
-
-  EXPECT_CALL(
-      autofill_manager(),
-      FillOrPreviewField(mojom::ActionPersistence::kFill,
-                         mojom::FieldActionType::kReplaceSelectionForAtMemory,
-                         _, _, card.number(), FillingProduct::kAtMemory, _));
-
-  external_delegate().DidAcceptSuggestion(
-      suggestion, SuggestionPosition{.multi_index = {0}});
-}
-
-// Tests that accepting an AtMemory suggestion for an AutofillAI SPII attempts
-// to fetch the value from the AutofillAiAccessManager.
-TEST_F(AutofillExternalDelegateTest, AtMemorySearchResult_RevealsAutofillAi) {
-  base::test::ScopedFeatureList scoped_feature_list{
-      features::kAutofillAiWithDataSchema};
-
-  EntityInstance passport = GetPassportEntityInstance();
-  AddOrUpdateEntityInstance(passport);
-
-  IssueOnQuery(AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl,
-               PASSPORT_NUMBER, "passport");
-
-  Suggestion suggestion(u"some result", SuggestionType::kAtMemorySearchResult);
-
-  Suggestion::AtMemoryPayload at_memory_payload(
-      u"some text", MemoryDataType::kPassportNumber);
-  at_memory_payload.identifier = passport.guid();
-  at_memory_payload.memory_data_type = MemoryDataType::kPassportNumber;
-  suggestion.payload = std::move(at_memory_payload);
-
-  base::optional_ref<const AttributeInstance> passport_attribute =
-      passport.attribute(AttributeType(AttributeTypeName::kPassportNumber));
-  ASSERT_TRUE(passport_attribute.has_value());
-
-  EXPECT_CALL(
-      autofill_manager(),
-      FillOrPreviewField(mojom::ActionPersistence::kFill,
-                         mojom::FieldActionType::kReplaceSelectionForAtMemory,
-                         _, _, passport_attribute->GetCompleteRawInfo(),
-                         FillingProduct::kAtMemory, _));
-
-  external_delegate().DidAcceptSuggestion(
-      suggestion, SuggestionPosition{.multi_index = {0}});
-}
-
-// Tests that accepting an AtMemory suggestion for a masked server AutofillAI
-// private pass successfully initiates the server unmasking flow and fills the
-// unmasked value.
-TEST_P(AutofillExternalDelegateWithWalletPrivatePassesTest,
-       AtMemorySearchResult_RevealsPrivatePassAutofillAi) {
-  constexpr auto kPassportNumberType =
-      AttributeType(AttributeTypeName::kPassportNumber);
-
-  EntityInstance full_passport = GetPassportEntityInstance(
-      {.record_type = EntityInstance::RecordType::kServerWallet});
-  EntityInstance masked_passport = MaskEntityInstance(full_passport);
-  ASSERT_NE(
-      full_passport.attribute(kPassportNumberType)->GetCompleteRawInfo(),
-      masked_passport.attribute(kPassportNumberType)->GetCompleteRawInfo());
-  AddOrUpdateEntityInstance(masked_passport);
-
-  IssueOnQuery(AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl,
-               PASSPORT_NUMBER, "passport");
-
-  Suggestion suggestion(u"some result", SuggestionType::kAtMemorySearchResult);
-
-  Suggestion::AtMemoryPayload at_memory_payload(
-      u"some text", MemoryDataType::kPassportNumber);
-  at_memory_payload.identifier = masked_passport.guid();
-  at_memory_payload.memory_data_type = MemoryDataType::kPassportNumber;
-  suggestion.payload = std::move(at_memory_payload);
-
-  base::optional_ref<const AttributeInstance> passport_attribute =
-      full_passport.attribute(kPassportNumberType);
-  ASSERT_TRUE(passport_attribute.has_value());
-
-  EXPECT_CALL(wallet_manager(),
-              GetUnmaskedWalletEntityInstance(masked_passport.guid(), _))
-      .WillOnce(RunOnceCallback<1>(full_passport));
-
-  EXPECT_CALL(
-      autofill_manager(),
-      FillOrPreviewField(mojom::ActionPersistence::kFill,
-                         mojom::FieldActionType::kReplaceSelectionForAtMemory,
-                         _, _, passport_attribute->GetCompleteRawInfo(),
-                         FillingProduct::kAtMemory, _));
-
-  external_delegate().DidAcceptSuggestion(
-      suggestion, SuggestionPosition{.multi_index = {0}});
-}
-
 INSTANTIATE_TEST_SUITE_P(,
                          AutofillExternalDelegateWithWalletPrivatePassesTest,
                          testing::Bool());
@@ -5895,6 +5263,18 @@ TEST_F(AutofillExternalDelegateTest,
   unfocusable_field.set_is_focusable(false);
   OnSuggestionsReturned(unfocusable_field,
                         {Suggestion(SuggestionType::kAddressEntry)});
+}
+
+// Regression test verifying that showing a standalone
+// `kPendingStateTrustedVaultError` suggestion does not trip the non-password
+// `CHECK` in `OnSuggestionsShown`.
+TEST_F(AutofillExternalDelegateTest,
+       OnSuggestionsShown_StandaloneTrustedVaultErrorDoesNotCrash) {
+  IssueOnQuery();
+  std::vector<Suggestion> suggestions = {
+      Suggestion(SuggestionType::kPendingStateTrustedVaultError)};
+  OnSuggestionsReturned(queried_field(), suggestions);
+  external_delegate().OnSuggestionsShown(suggestions, /*metadata=*/{});
 }
 
 }  // namespace

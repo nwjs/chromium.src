@@ -29,6 +29,7 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+
 import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.Token;
@@ -59,6 +60,7 @@ import org.chromium.components.signin.test.util.TestAccounts;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 
 import java.util.Collections;
@@ -69,8 +71,10 @@ import java.util.List;
 public class TabModelRemoverUnitTest {
     private static final String COLLABORATION_ID = "collaboration";
     private static final String TAB_GROUP_TITLE = "My Title";
-    private static final LocalTabGroupId TAB_GROUP_1 = new LocalTabGroupId(new Token(1L, 2L));
-    private static final LocalTabGroupId TAB_GROUP_2 = new LocalTabGroupId(new Token(2L, 3L));
+    private static final LocalTabGroupId TAB_GROUP_1 =
+            new LocalTabGroupId(TabGroupId.fromRawToken(new Token(1L, 2L)));
+    private static final LocalTabGroupId TAB_GROUP_2 =
+            new LocalTabGroupId(TabGroupId.fromRawToken(new Token(2L, 3L)));
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -122,7 +126,7 @@ public class TabModelRemoverUnitTest {
         when(mTabModel.isIncognitoBranded()).thenReturn(false);
         when(mTabModel.containsTabGroup(TAB_GROUP_1.tabGroupId)).thenReturn(true);
         when(mTabModel.containsTabGroup(TAB_GROUP_2.tabGroupId)).thenReturn(true);
-        when(mTabModel.getTabGroupTitle(any(Token.class))).thenReturn(TAB_GROUP_TITLE);
+        when(mTabModel.getTabGroupTitle(any(TabGroupId.class))).thenReturn(TAB_GROUP_TITLE);
 
         doAnswer(
                         invocation -> {
@@ -135,9 +139,7 @@ public class TabModelRemoverUnitTest {
 
         mTabModelRemover =
                 new TabModelRemover(
-                        ContextUtils.getApplicationContext(),
-                        mModalDialogManager,
-                        () -> mTabModel);
+                        ContextUtils.getApplicationContext(), mModalDialogManager, () -> mTabModel);
         mHandlerInOrder = inOrder(mHandler);
 
         mSavedTabGroup1 = new SavedTabGroup();

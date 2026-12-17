@@ -3,7 +3,6 @@
 // found in the LICENSE file.
 
 // clang-format off
-import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 import type {SettingsSecurityPageElement} from 'chrome://settings/lazy_load.js';
 import {ContentSetting, ContentSettingsTypes, DefaultSettingSource, SiteSettingsBrowserProxyImpl} from 'chrome://settings/lazy_load.js';
 import {HttpsFirstModeSetting, SafeBrowsingSetting} from 'chrome://settings/lazy_load.js';
@@ -233,7 +232,6 @@ suite('Main', function() {
     prefService.setPrefValue(
         'generated.https_first_mode_enabled',
         HttpsFirstModeSetting.ENABLED_BALANCED);
-    flush();
 
     await eventToPromise('transitionend', collapse);
 
@@ -393,7 +391,6 @@ suite('FlagsDisabled', function() {
       enableSecurityKeysSubpage: false,
       enableHashPrefixRealTimeLookups: false,
       enableHttpsFirstModeNewSettings: false,
-      extendedReportingRemovePrefDependency: false,
       hashPrefixRealTimeLookupsSamplePing: false,
     });
     resetRouterForTesting();
@@ -515,113 +512,6 @@ suite('FlagsDisabled', function() {
     assertTrue(isChildVisible(page, '#secureDnsSettingOld'));
   });
   // </if>
-
-  // TODO(crbug.com/349439367): Remove the test once
-  // kExtendedReportingRemovePrefDependency is fully launched.
-  test('LogSafeBrowsingExtendedToggle', async function() {
-    const safeBrowsingReportingToggle =
-        page.shadowRoot.querySelector<SettingsToggleButtonElement>(
-            '#safeBrowsingReportingToggle');
-    assertTrue(!!safeBrowsingReportingToggle);
-    page.$.safeBrowsingStandard.click();
-    flush();
-
-    safeBrowsingReportingToggle.click();
-    const result =
-        await testMetricsBrowserProxy.whenCalled('recordSettingsPageHistogram');
-    assertEquals(PrivacyElementInteractions.IMPROVE_SECURITY, result);
-  });
-
-  // TODO(crbug.com/349439367): Remove the test once
-  // kExtendedReportingRemovePrefDependency is fully launched.
-  test('safeBrowsingReportingToggle', async () => {
-    page.$.safeBrowsingStandard.click();
-    await microtasksFinished();
-    assertEquals(
-        SafeBrowsingSetting.STANDARD,
-        prefService.getPref('generated.safe_browsing').value);
-
-    const safeBrowsingReportingToggle =
-        page.shadowRoot.querySelector<SettingsToggleButtonElement>(
-            '#safeBrowsingReportingToggle');
-    assertTrue(!!safeBrowsingReportingToggle);
-    assertFalse(safeBrowsingReportingToggle.disabled);
-    assertTrue(safeBrowsingReportingToggle.checked);
-
-    // This could also be set to disabled, anything other than standard.
-    page.$.safeBrowsingEnhanced.click();
-    await microtasksFinished();
-    assertEquals(
-        SafeBrowsingSetting.ENHANCED,
-        prefService.getPref('generated.safe_browsing').value);
-    flush();
-    assertTrue(safeBrowsingReportingToggle.disabled);
-    assertTrue(safeBrowsingReportingToggle.checked);
-    assertTrue(
-        prefService.getPref<boolean>('safebrowsing.scout_reporting_enabled')
-            .value);
-
-    page.$.safeBrowsingStandard.click();
-    await microtasksFinished();
-    assertEquals(
-        SafeBrowsingSetting.STANDARD,
-        prefService.getPref('generated.safe_browsing').value);
-    flush();
-    assertFalse(safeBrowsingReportingToggle.disabled);
-    assertTrue(safeBrowsingReportingToggle.checked);
-  });
-
-  // TODO(crbug.com/349439367): Remove the test once
-  // kExtendedReportingRemovePrefDependency is fully launched.
-  test('noControlSafeBrowsingReportingInEnhanced', async () => {
-    const safeBrowsingReportingToggle =
-        page.shadowRoot.querySelector<SettingsToggleButtonElement>(
-            '#safeBrowsingReportingToggle');
-    assertTrue(!!safeBrowsingReportingToggle);
-    page.$.safeBrowsingStandard.click();
-    assertFalse(safeBrowsingReportingToggle.disabled);
-    page.$.safeBrowsingEnhanced.click();
-    await eventToPromise('change', page.$.safeBrowsingRadioGroup);
-
-    assertTrue(safeBrowsingReportingToggle.disabled);
-  });
-
-  // TODO(crbug.com/349439367): Remove the test once
-  // kExtendedReportingRemovePrefDependency is fully launched.
-  test('noControlSafeBrowsingReportingInDisabled', async function() {
-    const safeBrowsingReportingToggle =
-        page.shadowRoot.querySelector<SettingsToggleButtonElement>(
-            '#safeBrowsingReportingToggle');
-    assertTrue(!!safeBrowsingReportingToggle);
-    page.$.safeBrowsingStandard.click();
-    await microtasksFinished();
-
-    assertFalse(safeBrowsingReportingToggle.disabled);
-    page.$.safeBrowsingDisabled.click();
-    await microtasksFinished();
-
-    // Previously selected option must remain opened.
-    assertTrue(page.$.safeBrowsingStandard.expanded);
-
-    await clickConfirmOnDisableSafebrowsingDialog(page);
-
-    assertTrue(safeBrowsingReportingToggle.disabled);
-  });
-
-  // TODO(crbug.com/349439367): Remove the test once
-  // kExtendedReportingRemovePrefDependency is fully launched.
-  test(
-      'safeBrowsingReportingToggleVisibleWhenExtendedReportingNotDeprecated',
-      async function() {
-        // The safeBrowsingReportingToggle should be visible if the extended
-        // reporting deprecation flag is not enabled.
-        page.$.safeBrowsingStandard.click();
-        flush();
-
-        await microtasksFinished();
-        assertTrue(page.$.safeBrowsingStandard.expanded);
-        assertTrue(isChildVisible(page, '#safeBrowsingReportingToggle'));
-      });
 });
 
 // Separate test suites for tests specifically related to Safe Browsing controls.
@@ -1013,7 +903,6 @@ suite('SafeBrowsingMetrics', function() {
         'recordSafeBrowsingInteractionHistogram');
     testMetricsBrowserProxy.resetResolver('recordAction');
     page.$.safeBrowsingEnhanced.$.expandButton.click();
-    flush();
     const [enhancedExpandedResult, enhancedExpandedAction] = await Promise.all([
       testMetricsBrowserProxy.whenCalled(
           'recordSafeBrowsingInteractionHistogram'),
@@ -1031,7 +920,6 @@ suite('SafeBrowsingMetrics', function() {
         'recordSafeBrowsingInteractionHistogram');
     testMetricsBrowserProxy.resetResolver('recordAction');
     page.$.safeBrowsingStandard.$.expandButton.click();
-    flush();
     const [standardExpandedResult, standardExpandedAction] = await Promise.all([
       testMetricsBrowserProxy.whenCalled(
           'recordSafeBrowsingInteractionHistogram'),
@@ -1067,7 +955,6 @@ suite('SafeBrowsingMetrics', function() {
     testMetricsBrowserProxy.resetResolver('recordAction');
     page.shadowRoot.querySelector(
                        'settings-simple-confirmation-dialog')!.$.cancel.click();
-    flush();
     const [disableDeniedResult, disableDeniedAction] = await Promise.all([
       testMetricsBrowserProxy.whenCalled(
           'recordSafeBrowsingInteractionHistogram'),
@@ -1090,7 +977,6 @@ suite('SafeBrowsingMetrics', function() {
     testMetricsBrowserProxy.resetResolver('recordAction');
     page.shadowRoot.querySelector('settings-simple-confirmation-dialog')!.$
         .confirm.click();
-    flush();
     const [disableConfirmedResult, disableConfirmedAction] = await Promise.all([
       testMetricsBrowserProxy.whenCalled(
           'recordSafeBrowsingInteractionHistogram'),
@@ -1244,7 +1130,7 @@ suite('SafeBrowsingLabelsAndToggles', function() {
       key: 'generated.safe_browsing',
       enforcement: chrome.settingsPrivate.Enforcement.ENFORCED,
     }]);
-    flush();
+    await microtasksFinished();
 
     const learnMoreLink = page.shadowRoot.querySelector<HTMLElement>(
         '#enhancedProtectionLearnMoreLink');
@@ -1320,27 +1206,6 @@ suite('SafeBrowsingLabelsAndToggles', function() {
         loadTimeData.overrideValues({
           extendedReportingRemovePrefDependency: true,
           hashPrefixRealTimeLookupsSamplePing: false,
-        });
-        resetRouterForTesting();
-
-        await resetPage();
-        page.$.safeBrowsingStandard.click();
-
-        await microtasksFinished();
-        assertTrue(page.$.safeBrowsingStandard.expanded);
-
-        assertTrue(isChildVisible(page, '#safeBrowsingReportingToggle'));
-      });
-
-  test(
-      'SafeBrowsingReportingToggleVisibleWhenExtendedReportingNotDeprecatedAndHprtSampled',
-      async function() {
-        // The safeBrowsingReportingToggle should be visible if the extended
-        // reporting deprecation flag is disabled and HPRT sampled lookup flag
-        // is enabled.
-        loadTimeData.overrideValues({
-          extendedReportingRemovePrefDependency: false,
-          hashPrefixRealTimeLookupsSamplePing: true,
         });
         resetRouterForTesting();
 
@@ -1438,7 +1303,6 @@ async function clickCancelOnDisableSafebrowsingDialog(
   assertTrue(!!confirmationDialog);
   const closePromise = eventToPromise('close', confirmationDialog);
   confirmationDialog.$.cancel.click();
-  flush();
   await closePromise;
   await microtasksFinished();
 }
@@ -1450,7 +1314,6 @@ async function clickConfirmOnDisableSafebrowsingDialog(
   assertTrue(!!confirmationDialog);
   const closePromise = eventToPromise('close', confirmationDialog);
   confirmationDialog.$.confirm.click();
-  flush();
   await closePromise;
   await microtasksFinished();
 }

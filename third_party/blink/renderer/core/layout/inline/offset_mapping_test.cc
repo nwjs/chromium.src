@@ -7,6 +7,7 @@
 #include "testing/gtest/include/gtest/gtest-death-test.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/renderer/core/dom/first_letter_pseudo_element.h"
+#include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/editing/ephemeral_range.h"
 #include "third_party/blink/renderer/core/editing/position.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_node.h"
@@ -44,7 +45,7 @@ bool operator==(const OffsetMappingUnit& unit, const OffsetMappingUnit& other) {
 void PrintTo(const OffsetMappingUnit& unit, std::ostream* ostream) {
   static const std::array<const char*, 3> kTypeNames = {"Identity", "Collapsed",
                                                         "Expanded"};
-  *ostream << "{" << kTypeNames[static_cast<unsigned>(unit.GetType())] << " "
+  *ostream << "{" << kTypeNames[std::to_underlying(unit.GetType())] << " "
            << unit.GetLayoutObject() << " dom=" << unit.DOMStart() << "-"
            << unit.DOMEnd() << " tc=" << unit.TextContentStart() << "-"
            << unit.TextContentEnd() << "}";
@@ -95,31 +96,26 @@ class OffsetMappingTest : public RenderingTest {
       if (!node.IsTextNode())
         continue;
 
-      Vector<unsigned> collapsed_indexes;
+      Vector<DomOffset> collapsed_indexes;
       for (const auto& unit : mapping.GetMappingUnitsForDOMRange(
                EphemeralRange::RangeOfContents(node))) {
         if (!unit.IsCollapsed()) {
           continue;
         }
-        for (unsigned i = unit.DOMStart(); i < unit.DOMEnd(); ++i)
+        for (DomOffset i = unit.DOMStart(); i < unit.DOMEnd(); ++i) {
           collapsed_indexes.push_back(i);
+        }
       }
 
       result.Append('{');
-      bool first = true;
-      for (unsigned index : collapsed_indexes) {
-        if (!first)
-          result.Append(", ");
-        result.AppendNumber(index);
-        first = false;
-      }
+      result.AppendRange(collapsed_indexes, ", ");
       result.Append('}');
     }
     return result.ToString();
   }
 
   HeapVector<OffsetMappingUnit> GetFirstLast(const std::string& caret_text) {
-    const unsigned offset = static_cast<unsigned>(caret_text.find('|'));
+    const wtf_size_t offset = static_cast<wtf_size_t>(caret_text.find('|'));
     return {*GetOffsetMapping().GetFirstMappingUnit(offset),
             *GetOffsetMapping().GetLastMappingUnit(offset)};
   }
@@ -143,11 +139,7 @@ class OffsetMappingTest : public RenderingTest {
   String TestCollapsing(Vector<String> text) {
     StringBuilder html;
     html.Append("<div id=t>");
-    for (unsigned i = 0; i < text.size(); ++i) {
-      if (i)
-        html.Append("<!---->");
-      html.Append(text[i]);
-    }
+    html.AppendRange(text, "<!---->");
     html.Append("</div>");
     SetupHtml("t", html.ToString());
     return GetCollapsedIndexes();
@@ -178,7 +170,8 @@ class OffsetMappingTest : public RenderingTest {
     return GetOffsetMapping().GetMappingUnitForPosition(position);
   }
 
-  std::optional<unsigned> GetTextContentOffset(const Position& position) const {
+  std::optional<IfcOffset> GetTextContentOffset(
+      const Position& position) const {
     return GetOffsetMapping().GetTextContentOffset(position);
   }
 
@@ -198,11 +191,11 @@ class OffsetMappingTest : public RenderingTest {
     return GetOffsetMapping().IsAfterNonCollapsedContent(position);
   }
 
-  Position GetFirstPosition(unsigned offset) const {
+  Position GetFirstPosition(IfcOffset offset) const {
     return GetOffsetMapping().GetFirstPosition(offset);
   }
 
-  Position GetLastPosition(unsigned offset) const {
+  Position GetLastPosition(IfcOffset offset) const {
     return GetOffsetMapping().GetLastPosition(offset);
   }
 
@@ -1541,6 +1534,64 @@ TEST_F(OffsetMappingTest, LayoutObjectConverter) {
   EXPECT_EQ(converter2.TextContentOffset(0), 8u);
   EXPECT_EQ(converter2.TextContentOffset(3), 11u);
   EXPECT_DEATH_IF_SUPPORTED(converter2.TextContentOffset(4), "");
+}
+
+// Regression test for crbug.com/591079666.
+TEST_F(OffsetMappingTest, AtomicInlinePseudoElement) {
+  SetupHtml("t", R"HTML(
+    <style>
+      #t::before { content: ''; display: inline-block; width: 10px; height: 10px; }
+      #g::before { content: 'x'; }
+      #t::after { content: ''; display: inline-block; width: 10px; height: 10px; }
+    </style>
+    <div id=t>ab<span id=ib style="display:inline-block;width:10px;height:10px"></span><i id=g></i></div>)HTML");
+
+  const Element* container = GetElementById("t");
+  ASSERT_TRUE(container);
+  const Node* text = container->firstChild();
+  ASSERT_TRUE(text);
+  const Element* inline_block = GetElementById("ib");
+  ASSERT_TRUE(inline_block);
+  const PseudoElement* before_pseudo =
+      container->GetPseudoElement(kPseudoIdBefore);
+  const PseudoElement* after_pseudo =
+      container->GetPseudoElement(kPseudoIdAfter);
+  ASSERT_TRUE(before_pseudo);
+  ASSERT_TRUE(after_pseudo);
+  ASSERT_TRUE(before_pseudo->GetLayoutObject());
+  ASSERT_TRUE(after_pseudo->GetLayoutObject());
+  auto& before_layout = *before_pseudo->GetLayoutObject();
+  auto& after_layout = *after_pseudo->GetLayoutObject();
+
+  const OffsetMapping& result = GetOffsetMapping();
+  // Text content: [0:1] ::before, [1:3] "ab", [3:4] span#ib,
+  // [4:5] #g::before "x", [5:6] ::after.
+  ASSERT_EQ(5u, result.GetUnits().size());
+  EXPECT_EQ(nullptr, result.GetUnits()[0].AssociatedNode());
+  EXPECT_EQ(text, result.GetUnits()[1].AssociatedNode());
+  EXPECT_EQ(inline_block, result.GetUnits()[2].AssociatedNode());
+  EXPECT_EQ(nullptr, result.GetUnits()[3].AssociatedNode());
+  EXPECT_EQ(nullptr, result.GetUnits()[4].AssociatedNode());
+
+  EXPECT_FALSE(result.GetRanges().Contains(before_pseudo));
+  EXPECT_FALSE(result.GetRanges().Contains(after_pseudo));
+  EXPECT_TRUE(result.GetRanges().Contains(text));
+  EXPECT_TRUE(result.GetRanges().Contains(inline_block));
+  EXPECT_EQ(1u, result.GetMappingUnitsForLayoutObject(before_layout).size());
+  EXPECT_EQ(1u, result.GetMappingUnitsForLayoutObject(after_layout).size());
+
+  EXPECT_EQ(Position(), GetFirstPosition(0));
+  EXPECT_EQ(Position(), GetLastPosition(0));
+  EXPECT_EQ(Position(text, 0), GetFirstPosition(1));
+  EXPECT_EQ(Position(text, 0), GetLastPosition(1));
+  EXPECT_EQ(Position(text, 2), GetFirstPosition(3));
+  EXPECT_EQ(Position::BeforeNode(*inline_block), GetLastPosition(3));
+  EXPECT_EQ(Position::AfterNode(*inline_block), GetFirstPosition(4));
+  EXPECT_EQ(Position::AfterNode(*inline_block), GetLastPosition(4));
+  EXPECT_EQ(Position(), GetFirstPosition(5));
+  EXPECT_EQ(Position(), GetLastPosition(5));
+  EXPECT_EQ(Position(), GetFirstPosition(6));
+  EXPECT_EQ(Position(), GetLastPosition(6));
 }
 
 }  // namespace blink

@@ -54,8 +54,9 @@ class GpuMemoryBufferHandleSharedState {
     DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
     if (!d3d11_device_ || FAILED(d3d11_device_->GetDeviceRemovedReason())) {
-      // Reset device if it was removed.
+      // Reset device and cached staging texture if device was removed.
       d3d11_device_ = nullptr;
+      staging_texture_ = nullptr;
       // Use same adapter as ANGLE device.
       auto angle_d3d11_device = gl::QueryD3D11DeviceObjectFromANGLE();
       if (!angle_d3d11_device) {
@@ -109,14 +110,16 @@ class GpuMemoryBufferHandleSharedState {
     return d3d11_device_;
   }
 
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> staging_texture() {
+  Microsoft::WRL::ComPtr<ID3D11Texture2D>& staging_texture() {
+    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
     return staging_texture_;
   }
 
  private:
   Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device_
       GUARDED_BY_CONTEXT(thread_checker_);
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> staging_texture_;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> staging_texture_
+      GUARDED_BY_CONTEXT(thread_checker_);
   THREAD_CHECKER(thread_checker_);
 };
 
@@ -129,7 +132,7 @@ Microsoft::WRL::ComPtr<ID3D11Device> GetD3D11DeviceForGMBHandles() {
   return GetGpuMemoryBufferHandleSharedState()->GetOrCreateD3D11Device();
 }
 
-Microsoft::WRL::ComPtr<ID3D11Texture2D> GetStagingTextureForGMBHandleCopies() {
+Microsoft::WRL::ComPtr<ID3D11Texture2D>& GetStagingTextureForGMBHandleCopies() {
   return GetGpuMemoryBufferHandleSharedState()->staging_texture();
 }
 
@@ -202,6 +205,53 @@ bool DCompTextureIsSupported(const D3D11_TEXTURE2D_DESC& desc) {
              (D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE);
 }
 
+DXGI_FORMAT GetPackedYuvAliasedFormat(DXGI_FORMAT format) {
+  switch (format) {
+    case DXGI_FORMAT_Y210:
+      return DXGI_FORMAT_R16G16B16A16_UNORM;
+    default:
+      return DXGI_FORMAT_UNKNOWN;
+  }
+}
+
+// Returns whether an SRV with the aliased format can actually be created on a
+// packed YUV (Y210) texture.
+bool SupportsPackedYuvSampling(ID3D11Device* device, DXGI_FORMAT format) {
+  const DXGI_FORMAT aliased_format = GetPackedYuvAliasedFormat(format);
+  if (aliased_format == DXGI_FORMAT_UNKNOWN) {
+    return false;
+  }
+  UINT format_support = 0;
+  constexpr auto kRequiredUsage =
+      D3D11_FORMAT_SUPPORT_TEXTURE2D | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE;
+  if (FAILED(device->CheckFormatSupport(format, &format_support)) ||
+      (format_support & kRequiredUsage) != kRequiredUsage) {
+    return false;
+  }
+  D3D11_TEXTURE2D_DESC desc = {4,
+                               4,
+                               1,
+                               1,
+                               format,
+                               {1, 0},
+                               D3D11_USAGE_DEFAULT,
+                               D3D11_BIND_SHADER_RESOURCE,
+                               0,
+                               0};
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+  if (FAILED(device->CreateTexture2D(&desc, nullptr, &texture))) {
+    return false;
+  }
+  D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
+  srv_desc.Format = aliased_format;
+  srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+  srv_desc.Texture2D.MostDetailedMip = 0;
+  srv_desc.Texture2D.MipLevels = 1;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+  return SUCCEEDED(
+      device->CreateShaderResourceView(texture.Get(), &srv_desc, &srv));
+}
+
 // Formats supported by CreateSharedImage(GMB).
 DXGI_FORMAT GetDXGIFormatForGMB(viz::SharedImageFormat format) {
   if (format == viz::SinglePlaneFormat::kRGBA_8888) {
@@ -214,6 +264,8 @@ DXGI_FORMAT GetDXGIFormatForGMB(viz::SharedImageFormat format) {
     return DXGI_FORMAT_NV12;
   } else if (format == viz::MultiPlaneFormat::kP010) {
     return DXGI_FORMAT_P010;
+  } else if (format == viz::SinglePlaneFormat::kY210) {
+    return DXGI_FORMAT_Y210;
   }
 
   return DXGI_FORMAT_UNKNOWN;
@@ -266,6 +318,7 @@ D3DImageBackingFactory::D3DImageBackingFactory(
       angle_d3d11_device_(gl::QueryD3D11DeviceObjectFromANGLE()),
       gl_format_caps_(gl_format_caps),
       use_update_subresource1_(!workarounds.disable_d3d11_update_subresource1),
+      workarounds_(workarounds),
       enable_webnn_only_d3d_factory_(enable_webnn_only_d3d_factory) {
   CHECK(angle_d3d11_device_ || enable_webnn_only_d3d_factory)
       << "D3DImageBackingFactory requires a D3D11 device.";
@@ -285,6 +338,9 @@ D3DImageBackingFactory::D3DImageBackingFactory(
     has_required_format_support =
         (format_support & kRequiredUsage) == kRequiredUsage;
     d3d11_supports_p010_ = SUCCEEDED(hr) && has_required_format_support;
+
+    d3d11_supports_y210_ =
+        SupportsPackedYuvSampling(d3d11_device_.Get(), DXGI_FORMAT_Y210);
 
     D3D_FEATURE_LEVEL feature_level = d3d11_device_->GetFeatureLevel();
     if (feature_level < D3D_FEATURE_LEVEL_9_3) {
@@ -383,18 +439,23 @@ gfx::GpuMemoryBufferHandle D3DImageBackingFactory::CreateGpuMemoryBufferHandle(
          usage == gfx::BufferUsage::SCANOUT_CPU_READ_WRITE)
       << "Incorrect usage, usage=" << gfx::BufferUsageToString(usage);
 
-  D3D11_TEXTURE2D_DESC desc = {
-      static_cast<UINT>(size.width()),
-      static_cast<UINT>(size.height()),
-      1,
-      1,
-      dxgi_format,
-      {1, 0},
-      D3D11_USAGE_DEFAULT,
-      D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
-      0,
-      D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
-          D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX};
+  // Packed YUV formats cannot be bound as render targets.
+  UINT bind_flags = D3D11_BIND_SHADER_RESOURCE;
+  if (dxgi_format != DXGI_FORMAT_Y210) {
+    bind_flags |= D3D11_BIND_RENDER_TARGET;
+  }
+
+  D3D11_TEXTURE2D_DESC desc = {static_cast<UINT>(size.width()),
+                               static_cast<UINT>(size.height()),
+                               1,
+                               1,
+                               dxgi_format,
+                               {1, 0},
+                               D3D11_USAGE_DEFAULT,
+                               bind_flags,
+                               0,
+                               D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
+                                   D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX};
 
   Microsoft::WRL::ComPtr<ID3D11Texture2D> d3d11_texture;
 
@@ -437,7 +498,7 @@ bool D3DImageBackingFactory::CopyNativeBufferToSharedMemoryAsync(
   return CopyDXGIBufferToShMem(buffer_handle.dxgi_handle().buffer_handle(),
                                mapping.GetMemoryAsSpan<uint8_t>(),
                                d3d11_device.Get(),
-                               &GetStagingTextureForGMBHandleCopies());
+                               GetStagingTextureForGMBHandleCopies());
 }
 
 // static
@@ -671,7 +732,7 @@ std::unique_ptr<SharedImageBacking> D3DImageBackingFactory::CreateSharedImage(
   }
 
   // D3D11/Texture-based paths below do not yet support thread-safe access.
-  DCHECK(!is_thread_safe);
+  CHECK(!is_thread_safe);
 
   // Without D3D11, we cannot do shared images. This will happen if we're
   // running with Vulkan, D3D12, D3D9, GL or with the non-passthrough command
@@ -695,7 +756,11 @@ std::unique_ptr<SharedImageBacking> D3DImageBackingFactory::CreateSharedImage(
   desc.SampleDesc.Count = 1;
   desc.SampleDesc.Quality = 0;
   desc.Usage = D3D11_USAGE_DEFAULT;
-  desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+  // Packed YUV formats cannot be bound as render targets.
+  desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  if (dxgi_format != DXGI_FORMAT_Y210) {
+    desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
+  }
   desc.CPUAccessFlags = 0;
   desc.MiscFlags = 0;
 
@@ -756,9 +821,11 @@ std::unique_ptr<SharedImageBacking> D3DImageBackingFactory::CreateSharedImage(
       return nullptr;
     }
 
-    initial_data.pSysMem = pixel_data.data();
-    initial_data.SysMemPitch = format.BytesPerPixel() * size.width();
-    initial_data.SysMemSlicePitch = 0;
+    if (!workarounds_.dont_use_d3d11_initial_data) {
+      initial_data.pSysMem = pixel_data.data();
+      initial_data.SysMemPitch = format.BytesPerPixel() * size.width();
+      initial_data.SysMemSlicePitch = 0;
+    }
   }
 
   Microsoft::WRL::ComPtr<ID3D11Texture2D> d3d11_texture;
@@ -768,6 +835,15 @@ std::unique_ptr<SharedImageBacking> D3DImageBackingFactory::CreateSharedImage(
     LOG(ERROR) << "CreateTexture2D failed with size " << size.ToString()
                << " error " << std::hex << hr;
     return nullptr;
+  }
+
+  if (!pixel_data.empty() && workarounds_.dont_use_d3d11_initial_data) {
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3d11_context;
+    d3d11_device_->GetImmediateContext(&d3d11_context);
+    d3d11_context->UpdateSubresource(
+        d3d11_texture.Get(), 0, nullptr, pixel_data.data(),
+        static_cast<UINT>(format.BytesPerPixel() * size.width()),
+        static_cast<UINT>(format.EstimatedSizeInBytes(size)));
   }
 
   std::string debug_label = "D3DSharedImage_" + si_info.debug_label;
@@ -1101,30 +1177,113 @@ bool D3DImageBackingFactory::IsSupported(SharedImageUsageSet usage,
                                          gfx::GpuMemoryBufferType gmb_type,
                                          GrContextType gr_context_type,
                                          base::span<const uint8_t> pixel_data) {
-  constexpr auto kAllowedWebNNUsages =
-      gpu::SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR |
-      gpu::SHARED_IMAGE_USAGE_WEBGPU_SHARED_BUFFER |
-      gpu::SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR_READ |
-      gpu::SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR_WRITE |
-      gpu::SHARED_IMAGE_USAGE_WEBGPU_READ |
-      gpu::SHARED_IMAGE_USAGE_WEBGPU_WRITE;
+  const bool is_concurrent_read_write =
+      usage.Has(gpu::SHARED_IMAGE_USAGE_CONCURRENT_READ_WRITE);
+  const bool is_webgpu_shared_buffer =
+      usage.Has(gpu::SHARED_IMAGE_USAGE_WEBGPU_SHARED_BUFFER);
 
-  // If this factory was created to support WebNN, reject any usage that isn't
-  // allowed by WebNN.
-  if (enable_webnn_only_d3d_factory_) {
-    return kAllowedWebNNUsages.HasAll(usage);
+  // Only D3D12 shared buffers (`CreateSharedBufferD3D12`) support thread-safe
+  // access; D3D11 2D textures, GMBs, and swap chains do not.
+  const bool supports_thread_safe = is_webgpu_shared_buffer &&
+                                    gmb_type == gfx::EMPTY_BUFFER &&
+                                    !is_concurrent_read_write;
+  if (thread_safe && !supports_thread_safe) {
+    return false;
+  }
+
+  // WebNN tensors must always be buffer-backed.
+  if (usage.Has(gpu::SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR) &&
+      !is_webgpu_shared_buffer) {
+    return false;
+  }
+
+  // WebNN-only factory can only create WebNN tensors.
+  if (enable_webnn_only_d3d_factory_ &&
+      !usage.Has(gpu::SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR)) {
+    return false;
+  }
+
+  if (is_webgpu_shared_buffer) {
+    if (is_concurrent_read_write || gmb_type != gfx::EMPTY_BUFFER ||
+        !pixel_data.empty() || (!d3d11_device_ && !d3d12_device_) ||
+        format == viz::SinglePlaneFormat::kY210) {
+      return false;
+    }
+
+    // If the SharedImage can be used as a WebGPU buffer, that means it's
+    // readable and writable and must have those usages.
+    if (!usage.HasAll(gpu::SHARED_IMAGE_USAGE_WEBGPU_READ |
+                      gpu::SHARED_IMAGE_USAGE_WEBGPU_WRITE)) {
+      return false;
+    }
+
+    // If this buffer is for WebNN, only allow usages that WebNN supports.
+    // We allow height > 1 because the factory flattens it to a 1D D3D buffer.
+    if (usage.Has(gpu::SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR)) {
+      if (!format.is_single_plane() || format.IsCompressed()) {
+        return false;
+      }
+      constexpr auto kAllowedWebNNUsages =
+          gpu::SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR |
+          gpu::SHARED_IMAGE_USAGE_WEBGPU_SHARED_BUFFER |
+          gpu::SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR_READ |
+          gpu::SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR_WRITE |
+          gpu::SHARED_IMAGE_USAGE_WEBGPU_READ |
+          gpu::SHARED_IMAGE_USAGE_WEBGPU_WRITE;
+      return kAllowedWebNNUsages.HasAll(usage);
+    }
+
+    // Standard WebGPU buffers must be 1D (height of 1).
+    if (size.height() != 1) {
+      return false;
+    }
+
+    return true;
   }
 
   if (!pixel_data.empty() && !IsFormatSupportedForInitialData(format)) {
     return false;
   }
 
+  if (format == viz::SinglePlaneFormat::kY210) {
+    // Y210 is currently "sample-only". Skia YUV sampling and the
+    // video decode / encode paths are supported; GPU writes and WebGPU usage
+    // are not. Checked before the early returns below.
+    constexpr auto kUnsupportedUsages =
+        gpu::SHARED_IMAGE_USAGE_GLES2_WRITE |
+        gpu::SHARED_IMAGE_USAGE_RASTER_WRITE |
+        gpu::SHARED_IMAGE_USAGE_DISPLAY_WRITE |
+        gpu::SHARED_IMAGE_USAGE_CONCURRENT_READ_WRITE |
+        gpu::SHARED_IMAGE_USAGE_WEBGPU_READ |
+        gpu::SHARED_IMAGE_USAGE_WEBGPU_WRITE;
+    if (usage.HasAny(kUnsupportedUsages)) {
+      return false;
+    }
+    if (!d3d11_supports_y210_) {
+      LOG(ERROR) << "D3D device does not support " << format.ToString()
+                 << " texture creation";
+      return false;
+    }
+    // The packed 4:2:2 layout stores two pixels per texel pair, so Y210
+    // requires an even width.
+    if (size.width() % 2 != 0) {
+      LOG(ERROR) << "Y210 requires an even width, provided size="
+                 << size.ToString();
+      return false;
+    }
+    if (size.width() > max_2d_texture_dim_supported_ ||
+        size.height() > max_2d_texture_dim_supported_) {
+      LOG(ERROR)
+          << "Provided size=" << size.ToString()
+          << "is not supported by d3d device, with max supported dimensions="
+          << max_2d_texture_dim_supported_;
+      return false;
+    }
+  }
+
   const bool is_scanout = usage.Has(gpu::SHARED_IMAGE_USAGE_SCANOUT);
   const bool is_video_decode = usage.Has(gpu::SHARED_IMAGE_USAGE_VIDEO_DECODE);
-  const bool is_concurrent_read_write =
-      usage.Has(gpu::SHARED_IMAGE_USAGE_CONCURRENT_READ_WRITE);
-  const bool is_buffer =
-      usage.Has(gpu::SHARED_IMAGE_USAGE_WEBGPU_SHARED_BUFFER);
+
   if (is_scanout) {
     if (is_video_decode || gmb_type == gfx::DXGI_SHARED_HANDLE ||
         is_concurrent_read_write) {
@@ -1138,30 +1297,9 @@ bool D3DImageBackingFactory::IsSupported(SharedImageUsageSet usage,
     }
   }
 
-  if (is_buffer) {
-    // If the SharedImage can be used as a WebGPU buffer, that means it's
-    // readable and writable and must have those usages.
-    if (!usage.HasAll(gpu::SHARED_IMAGE_USAGE_WEBGPU_READ |
-                      gpu::SHARED_IMAGE_USAGE_WEBGPU_WRITE)) {
-      return false;
-    }
-
-    // If this buffer is for WebNN, only allow usages that WebNN supports.
-    // We allow height > 1 because the factory flattens it to a 1D D3D buffer.
-    if (usage.Has(gpu::SHARED_IMAGE_USAGE_WEBNN_SHARED_TENSOR)) {
-      return kAllowedWebNNUsages.HasAll(usage);
-    }
-
-    // Standard WebGPU buffers must be 1D (height of 1).
-    if (size.height() != 1) {
-      return false;
-    }
-
-    return true;
-  }
-
   if (gmb_type == gfx::EMPTY_BUFFER) {
-    if (ToDXGIFormat(format) == DXGI_FORMAT_UNKNOWN && !is_buffer) {
+    if (ToDXGIFormat(format) == DXGI_FORMAT_UNKNOWN &&
+        !is_webgpu_shared_buffer) {
       return false;
     }
   } else if (gmb_type == gfx::DXGI_SHARED_HANDLE) {

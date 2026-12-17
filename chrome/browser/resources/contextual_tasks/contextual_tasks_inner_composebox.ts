@@ -39,7 +39,7 @@ import {getCss} from './contextual_tasks_inner_composebox.css.js';
 import {getHtml} from './contextual_tasks_inner_composebox.html.js';
 
 // Debounce interval for the ResizeObserver callbacks that fire
-// `composebox-resize`
+// `composebox-resize` and `carousel-resize`.
 const RESIZE_EVENT_DEBOUNCE_TIMEOUT_MS = 20;
 
 // Inner-element contract the `contextual-tasks-composebox` wrapper invokes on
@@ -69,7 +69,6 @@ export interface ContextualTasksInnerComposeboxInterface {
   showLensButton: boolean;
   showVoiceSearch: boolean;
   readonly updateComplete: Promise<boolean>;
-  usePecApi: boolean;
 
   clearAllInputs(
       querySubmitted: boolean, shouldBlockAutoSuggestedTabs: boolean): void;
@@ -166,6 +165,7 @@ export class
   private searchboxHandler_: SearchboxPageHandlerRemote;
   private eventTracker_: EventTracker = new EventTracker();
   private resizeObservers_: ResizeObserver[] = [];
+  private carouselResizeObserver_: ResizeObserver|null = null;
   private readonly smartTabSharingSupported_: boolean =
       loadTimeData.getBoolean('composeboxSmartTabSharingSupported');
 
@@ -231,7 +231,8 @@ export class
                 this.updateAutoSuggestedTabContext_.bind(this)));
     this.focusInput();
     // firstUpdated() runs only once, so restore the observers on reconnect (
-    // the shadow DOM persists); the initial setup happens in firstUpdated().
+    // the shadow DOM persists); the initial setup happens in firstUpdated(),
+    // or in updated() for the carousel observer.
     if (this.hasUpdated) {
       this.syncResizeObservers_();
     }
@@ -245,16 +246,15 @@ export class
 
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
+    if (changedProperties.has('inputState') && this.inputState) {
+      this.dispatchEvent(new CustomEvent('input-state-changed', {
+        detail: {inputState: this.inputState},
+      }));
+    }
+
     if (changedProperties.has('inputPlaceholderOverride') ||
         changedProperties.has('enableFileHint')) {
       this.updateInputPlaceholder();
-    }
-
-    if (!this.hasUpdated) {
-      // The mixin default reads the all-surfaces coherence key; Contextual
-      // Tasks must use the cobrowsing-specific key.
-      this.voiceSearchCoherenceEnabled = loadTimeData.getBoolean(
-          'voiceSearchCoherenceCobrowsingComposeboxEnabled');
     }
   }
 
@@ -267,16 +267,37 @@ export class
 
   override updated(changedProperties: PropertyValues<this>) {
     super.updated(changedProperties);
-    if (changedProperties.has('result') ||
+    if (changedProperties.has('attachedContext')) {
+      this.dispatchEvent(new CustomEvent('on-context-files-changed'));
+    }
+    if (changedProperties.has('input') || changedProperties.has('result') ||
         changedProperties.has('showDropdown')) {
       // Fires `show-suggestion-activity-link`; the wrapper owns the link UI.
-      this.shouldShowSuggestionActivityLink();
+      this.fire(
+          'show-suggestion-activity-link',
+          this.shouldShowSuggestionActivityLink());
+    }
+    if (changedProperties.has('canSubmitFilesAndInput')) {
+      this.dispatchEvent(new CustomEvent('can-submit-files-and-input-changed', {
+        detail: {canSubmitFilesAndInput: this.canSubmitFilesAndInput},
+      }));
+    }
+    if (changedProperties.has('showFileCarousel')) {
+      this.syncCarouselResizeObserver_();
     }
   }
 
   override computeVoiceSearchCoherenceEnabled(): boolean {
     return loadTimeData.getBoolean(
         'voiceSearchCoherenceCobrowsingComposeboxEnabled');
+  }
+
+  override onVoiceSearchButtonClick() {
+    if (loadTimeData.getBoolean('isSystemVoiceSearchEnabled')) {
+      this.getPageHandler().startPlatformVoiceRecognition();
+      return;
+    }
+    super.onVoiceSearchButtonClick();
   }
 
   private setupResizeObservers_() {
@@ -301,6 +322,7 @@ export class
       observer.disconnect();
     }
     this.resizeObservers_ = [];
+    this.tearDownCarouselResizeObserver_();
   }
 
   private syncResizeObservers_() {
@@ -309,6 +331,30 @@ export class
       return;
     }
     this.setupResizeObservers_();
+    this.syncCarouselResizeObserver_();
+  }
+
+  private tearDownCarouselResizeObserver_() {
+    this.carouselResizeObserver_?.disconnect();
+    this.carouselResizeObserver_ = null;
+  }
+
+  private syncCarouselResizeObserver_() {
+    this.tearDownCarouselResizeObserver_();
+    const carousel =
+        this.shadowRoot?.querySelector<ComposeboxFileCarouselElement>(
+            '#carousel');
+    if (!this.isConnected || !carousel) {
+      return;
+    }
+    const observer = new ResizeObserver(debounceEnd(() => {
+      if (this.carouselResizeObserver_ !== observer) {
+        return;
+      }
+      this.fire('carousel-resize', {height: carousel.clientHeight});
+    }, RESIZE_EVENT_DEBOUNCE_TIMEOUT_MS));
+    this.carouselResizeObserver_ = observer;
+    observer.observe(carousel);
   }
 
   override onAutocompleteResultChanged(result: AutocompleteResult) {

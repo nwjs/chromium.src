@@ -56,7 +56,6 @@
 #include "third_party/blink/public/mojom/picture_in_picture_window_options/picture_in_picture_window_options.mojom.h"
 #include "third_party/perfetto/include/perfetto/tracing/traced_value_forward.h"
 #include "third_party/skia/include/core/SkColor.h"
-#include "ui/accessibility/ax_enums.mojom-forward.h"
 #include "ui/accessibility/ax_node_id_forward.h"
 #include "ui/accessibility/platform/inspect/ax_api_type.h"
 #include "ui/color/color_provider_key.h"
@@ -88,6 +87,7 @@ struct RendererPreferences;
 }  // namespace blink
 
 namespace cc {
+struct BrowserControlsAnimationParams;
 struct BrowserControlsOffsetTagModifications;
 }  // namespace cc
 
@@ -130,6 +130,7 @@ class FrameEvictionOptOutClient;
 class GuestPageHolder;
 class NavigationController;
 class NavigationEntry;
+class NavigationUIData;
 class Page;
 class PrefetchHandle;
 class PreloadPipelineInfo;
@@ -199,8 +200,8 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
     // features never collide.
     int32_t feature_id = 0;
 
-    // When true, documents in this WebContents are never controlled by a
-    // service worker.
+    // When true, documents and dedicated workers in this WebContents are never
+    // controlled by a service worker.
     bool disallow_service_worker_control = false;
 
     // When true, frames in this WebContents may not create or connect to
@@ -373,6 +374,17 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
 
     // See PrivilegedParams. Unset for ordinary WebContents.
     std::optional<PrivilegedParams> privileged_params;
+
+    // True if the WebContents is for the initial WebUI, i.e. the WebUI that
+    // renders the browser's own UI (see
+    // `ContentBrowserClient::IsInitialWebUIURL()`). A navigation is treated as
+    // an initial WebUI navigation (see
+    // `NavigationHandle::IsInitialWebUINavigation()`) only if it targets an
+    // initial WebUI URL in such a WebContents. In any other WebContents (e.g. a
+    // tab), a navigation to an initial WebUI URL is a regular navigation.
+    // Tests that create a WebContents to exercise initial WebUI navigations
+    // must set this as well.
+    bool is_for_initial_webui = false;
   };
 
   // Token that causes input to be blocked on this WebContents for at least as
@@ -645,25 +657,17 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   enum class AXTreeSnapshotPolicy { kAll, kSameOriginDirectDescendants };
 
   // Request a one-time snapshot of the accessibility tree without changing the
-  // accessibility mode. See RenderFrame::CreateAXTreeSnapshotter for
-  // definitions of |ax_mode|, and AXTreeSnapshotter::Snapshot for definitions
-  // of |max_nodes| and |timeout|. |policy| is used directly in
-  // WebContentsImpl::RequestAXTreeSnapshot; its meaning is explained in the
-  // AXTreeSnapshotPolicy definition above.
+  // accessibility mode. |ax_mode| determines which fields of AXNodeData are
+  // populated. |max_nodes| and |timeout| specify soft limits on the number of
+  // nodes and time spent snapshotting per frame (0 for no limit). |policy| is
+  // used directly in WebContentsImpl::RequestAXTreeSnapshot; its meaning is
+  // explained in the AXTreeSnapshotPolicy definition above.
   using AXTreeSnapshotCallback = base::OnceCallback<void(ui::AXTreeUpdate&)>;
   virtual void RequestAXTreeSnapshot(AXTreeSnapshotCallback callback,
                                      ui::AXMode ax_mode,
                                      size_t max_nodes,
                                      base::TimeDelta timeout,
                                      AXTreeSnapshotPolicy policy) = 0;
-
-  // Request a one-time snapshot of the accessibility tree, without going
-  // through the renderer process. This method constructs the tree based on the
-  // current AXTree's in the browser-side RenderFrameHosts. This will only work
-  // if an accessibility mode is already enabled. Unlike RequestAXTreeSnapshot,
-  // the AXMode is not an input; rather, the AXMode that was used to construct
-  // the existing tree must be used.
-  virtual ui::AXTreeUpdate RequestAXTreeSnapshotWithinBrowserProcess() = 0;
 
   // Causes the current page to be closed, including running its onunload event
   // handler.
@@ -756,11 +760,6 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   virtual std::string DumpAccessibilityTree(
       ui::AXApiType::Type api_type,
       std::vector<ui::AXPropertyFilter> property_filters) = 0;
-
-  // Applies a fix to an AXTree from an AXTreeFixing service.
-  virtual void ApplyAXTreeFixingResult(ui::AXTreeID tree_id,
-                                       ui::AXNodeID node_id,
-                                       ax::mojom::Role role) = 0;
 
   // A callback that takes a string which contains accessibility event
   // information.
@@ -943,6 +942,17 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // calls to IncrementCapturerCount().
   virtual bool IsBeingVisiblyCaptured() = 0;
 
+  // Tells this WebContents's renderers that they are visible, so the page and
+  // its view keep rendering and producing compositor frames even while
+  // GetVisibility() is OCCLUDED or HIDDEN, for the lifetime of the returned
+  // ScopedClosureRunner. Use it only for short periods, such as waiting for
+  // the first paint of a page whose window opened occluded; callers should
+  // not hold it indefinitely. Unlike IncrementCapturerCount(), this does not
+  // change GetVisibility(), IsBeingCaptured(), or the last active time.
+  // Nested calls are allowed; once all returned runners have run or been
+  // destroyed, the renderers get the current GetVisibility() state again.
+  [[nodiscard]] virtual base::ScopedClosureRunner KeepPageVisible() = 0;
+
 #if BUILDFLAG(IS_MAC) && BUILDFLAG(USE_EXTERNAL_POPUP_MENU)
   // Temporarily forbids this WebContents from using external popup menus for
   // the lifetime of the returned ScopedClosureRunner. Nested calls are allowed.
@@ -984,6 +994,11 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // Whether the tab is in the process of being destroyed.
   virtual bool IsBeingDestroyed() = 0;
 
+  // Returns true if an unresponsive renderer should be ignored for this
+  // WebContents (e.g. while a debugger is attached or while awaiting a
+  // blocking browser-side policy check such as clipboard paste confirmation).
+  virtual bool ShouldIgnoreUnresponsiveRenderer() = 0;
+
   // Returns true if this WebContents was created with PrivilegedParams, i.e. it
   // is a privileged-contents host (see PrivilegedParams). Immutable for the
   // lifetime of the WebContents. Unlike RenderProcessHost::IsPrivileged(), this
@@ -991,6 +1006,11 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // whether a browser-initiated main-frame navigation request should be exempt
   // from the extensions webRequest/DNR APIs.
   virtual bool IsPrivileged() = 0;
+
+  // Keeps the primary main frame renderer process of a hidden WebContents
+  // running at foreground scheduling priority across main-frame process
+  // transitions while keeping the WebContents hidden.
+  virtual void BoostBackgroundExecution() = 0;
 
   // Convenience method for notifying the delegate of a navigation state
   // change.
@@ -1789,6 +1809,13 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
       const std::optional<cc::BrowserControlsOffsetTagModifications>&
           offset_tag_modifications) = 0;
 
+  // Starts an animation of the browser controls visible heights in the
+  // renderer of the primary page. See cc::BrowserControlsAnimationParams for
+  // the target heights, duration and easing curve. Does nothing if the primary
+  // main frame's renderer isn't live. ControlsInBrowser must be enabled.
+  virtual void StartBrowserControlsAnimation(
+      const cc::BrowserControlsAnimationParams& params) = 0;
+
   // Indicates that the primary main frame should collect draggable regions set
   // using the app-region CSS property.
   virtual void SetSupportsDraggableRegions(bool supports_draggable_regions) = 0;
@@ -1876,6 +1903,13 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   // `prerender_navigation_handle_callback` allows embedders to attach their own
   // NavigationHandleUserData when prerender starts, and the user data can be
   // used for identifying the types of embedder for metrics logging.
+  // `navigation_ui_data` allows embedders to pass upfront `NavigationUIData` to
+  // the initial prerender navigation; `PopulateFromNavigationHandle()` will be
+  // invoked on it when the prerender navigation starts.
+  //
+  // TODO(https://crbug.com/500965884): Check if
+  // `prerender_navigation_handle_callback` can be consolidated or cleaned up
+  // now that `navigation_ui_data` can be passed upfront.
   virtual std::unique_ptr<PrerenderHandle> StartPrerendering(
       const GURL& prerendering_url,
       PreloadingTriggerType trigger_type,
@@ -1893,7 +1927,8 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
           url_match_predicate,
       base::RepeatingCallback<void(NavigationHandle&)>
           prerender_navigation_handle_callback,
-      bool allow_reuse) = 0;
+      bool allow_reuse,
+      std::unique_ptr<NavigationUIData> navigation_ui_data) = 0;
 
   // Cancels all prerendering hosted on this WebContents.
   virtual void CancelAllPrerendering() = 0;

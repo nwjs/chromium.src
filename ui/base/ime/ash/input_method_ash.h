@@ -115,12 +115,17 @@ class COMPONENT_EXPORT(UI_BASE_IME_ASH) InputMethodAsh
   // Representings a pending SetCompositionRange operation.
   struct PendingSetCompositionRange {
     PendingSetCompositionRange(const gfx::Range& range,
-                               const std::vector<ui::ImeTextSpan>& text_spans);
+                               const std::vector<ui::ImeTextSpan>& text_spans,
+                               bool after_pending_commit = false);
     PendingSetCompositionRange(const PendingSetCompositionRange& other);
     ~PendingSetCompositionRange();
 
     gfx::Range range;
     std::vector<ui::ImeTextSpan> text_spans;
+    // True when `SetComposingRange()` was called after `pending_commit_` was
+    // already queued for the current key event, meaning `range` is expressed in
+    // post-commit coordinates rather than against the pre-commit selection.
+    bool after_pending_commit = false;
   };
 
   // Representings a pending CommitText operation.
@@ -190,6 +195,11 @@ class COMPONENT_EXPORT(UI_BASE_IME_ASH) InputMethodAsh
   void OnKeyEventCallbackDropped();
 
   bool IsPasswordOrNoneInputFieldFocused();
+
+  // Returns true if `client` is still alive and remains the focused
+  // TextInputClient.
+  bool IsTextInputClientValid(
+      const base::WeakPtr<ui::TextInputClient>& client) const;
 
   // Returns true if there is at least one physical key event currently being
   // handled by the IME engine.

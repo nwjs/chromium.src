@@ -3,7 +3,6 @@
 // found in the LICENSE file.
 
 #include "base/strings/stringprintf.h"
-#include "base/test/scoped_feature_list.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/search_engines/template_url_service_test_util.h"
 #include "chrome/browser/sync/test/integration/committed_all_nudged_changes_checker.h"
@@ -11,14 +10,12 @@
 #include "chrome/browser/sync/test/integration/search_engines_helper.h"
 #include "chrome/browser/sync/test/integration/sync_service_impl_harness.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
-#include "chrome/browser/sync/test/integration/updated_progress_marker_checker.h"
 #include "chrome/test/base/search_test_utils.h"
 #include "components/search_engines/search_engines_switches.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_data.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/signin/public/base/signin_pref_names.h"
-#include "components/signin/public/base/signin_switches.h"
 #include "components/sync/base/features.h"
 #include "components/sync/engine/loopback_server/loopback_server_entity.h"
 #include "components/sync/engine/loopback_server/persistent_unique_client_entity.h"
@@ -28,6 +25,7 @@
 #include "content/public/test/browser_test.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #if BUILDFLAG(IS_ANDROID)
+#include "base/test/scoped_feature_list.h"
 #include "ui/base/device_form_factor.h"
 #endif
 
@@ -88,14 +86,10 @@ class SingleClientSearchEnginesSyncTest
  public:
   SingleClientSearchEnginesSyncTest()
       : SingleClientSearchEnginesSyncTestBase(SINGLE_CLIENT) {
-    std::vector<base::test::FeatureRef> enabled_features;
 #if BUILDFLAG(IS_ANDROID)
-    enabled_features.push_back(syncer::kSyncSearchEnginesAndroidLFF);
+    scoped_feature_list_.InitAndEnableFeature(
+        syncer::kSyncSearchEnginesAndroidLFF);
 #endif
-    if (GetSetupSyncMode() == SyncTest::SetupSyncMode::kSyncTransportOnly) {
-      enabled_features.push_back(switches::kEnablePreferencesAccountStorage);
-    }
-    scoped_feature_list_.InitWithFeatures(enabled_features, {});
   }
   ~SingleClientSearchEnginesSyncTest() override = default;
 
@@ -114,8 +108,10 @@ class SingleClientSearchEnginesSyncTest
         /*prepopulate_id=*/100));
   }
 
+#if BUILDFLAG(IS_ANDROID)
  private:
   base::test::ScopedFeatureList scoped_feature_list_;
+#endif
 };
 
 INSTANTIATE_TEST_SUITE_P(,
@@ -127,9 +123,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientSearchEnginesSyncTest, Sanity) {
   ASSERT_TRUE(SetupSync());
   search_engines_helper::AddSearchEngine(/*profile_index=*/0,
                                          /*keyword=*/"test0");
-  ASSERT_TRUE(UpdatedProgressMarkerChecker(GetSyncService(0)).Wait());
-  EXPECT_TRUE(search_engines_helper::HasSearchEngineInFakeServer(
-      "test0", GetFakeServer()));
+  EXPECT_TRUE(
+      search_engines_helper::FakeServerHasSearchEngineChecker("test0").Wait());
 }
 
 IN_PROC_BROWSER_TEST_P(SingleClientSearchEnginesSyncTest,
@@ -155,7 +150,6 @@ IN_PROC_BROWSER_TEST_P(SingleClientSearchEnginesSyncTest,
       /*guid=*/"guid3", base::Time::FromTimeT(5))));
 
   ASSERT_TRUE(SetupSync());
-  ASSERT_TRUE(UpdatedProgressMarkerChecker(GetSyncService(0)).Wait());
 
   EXPECT_TRUE(HasSearchEngine(/*profile_index=*/0, "key1"));
   TemplateURL* guid1 = service->GetTemplateURLForGUID("guid1");
@@ -331,7 +325,6 @@ IN_PROC_BROWSER_TEST_P(SingleClientSearchEnginesSyncTest,
   search_engines_helper::AddSearchEngine(/*profile_index=*/0, "key1");
 
   ASSERT_TRUE(SetupSync());
-  ASSERT_TRUE(UpdatedProgressMarkerChecker(GetSyncService(0)).Wait());
 
   EXPECT_FALSE(search_engines_helper::HasSearchEngineInFakeServer(
       "key1", GetFakeServer()));

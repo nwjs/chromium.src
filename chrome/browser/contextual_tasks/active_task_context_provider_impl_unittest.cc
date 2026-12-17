@@ -8,12 +8,14 @@
 #include <set>
 #include <vector>
 
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/observer_list.h"
 #include "base/run_loop.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/mock_callback.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/uuid.h"
 #include "build/build_config.h"
@@ -29,6 +31,7 @@
 #include "chrome/browser/tab_list/tab_list_interface_observer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
+#include "chrome/browser/ui/tabs/page_context_eligibility_helper.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/contextual_search/mock_contextual_search_session_handle.h"
 #include "components/contextual_tasks/public/context_decoration_params.h"
@@ -37,6 +40,8 @@
 #include "components/contextual_tasks/public/features.h"
 #include "components/contextual_tasks/public/mock_contextual_tasks_service.h"
 #include "components/omnibox/common/composebox_features.h"
+#include "components/optimization_guide/content/browser/page_context_eligibility.h"
+#include "components/optimization_guide/content/browser/page_context_eligibility_observer.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/sessions/core/session_id.h"
 #include "components/tab_groups/tab_group_visual_data.h"
@@ -509,17 +514,17 @@ TEST_F(ActiveTaskContextProviderImplTest, LocalTabUnderlines) {
   // Add a tab and expect `onContextTabsChanged` to be called once.
   std::set<tabs::TabHandle> expected_tabs = {tab1->GetHandle()};
   EXPECT_CALL(observer_, OnContextTabsChanged(expected_tabs)).Times(1);
-  provider_->AddLocalTabUnderline(tab1->GetHandle());
+  provider_->AddLocalTabUnderline(tab1->GetHandle(), tab1->GetContents());
 
   // Add another tab and expect `onContextTabsChanged` to be called again.
   expected_tabs = {tab1->GetHandle(), tab2->GetHandle()};
   EXPECT_CALL(observer_, OnContextTabsChanged(expected_tabs)).Times(1);
-  provider_->AddLocalTabUnderline(tab2->GetHandle());
+  provider_->AddLocalTabUnderline(tab2->GetHandle(), tab1->GetContents());
 
   // Remove one tab and expect `onContextTabsChanged` to be called again.
   expected_tabs = {tab2->GetHandle()};
   EXPECT_CALL(observer_, OnContextTabsChanged(expected_tabs)).Times(1);
-  provider_->RemoveLocalTabUnderline(tab1->GetHandle());
+  provider_->RemoveLocalTabUnderline(tab1->GetHandle(), tab1->GetContents());
 
   // Clear all local underlines and expect that `onContextTabsChanged` to be
   // called again.
@@ -546,7 +551,7 @@ TEST_F(ActiveTaskContextProviderImplTest,
   // Add local tab underline and expect `onContextTabsChanged` to be called.
   std::set<tabs::TabHandle> expected_tabs = {tab->GetHandle()};
   EXPECT_CALL(observer_, OnContextTabsChanged(expected_tabs)).Times(1);
-  provider_->AddLocalTabUnderline(tab->GetHandle());
+  provider_->AddLocalTabUnderline(tab->GetHandle(), tab->GetContents());
 
   // Simulate active tab change, which should trigger `onContextTabsChanged`.
   EXPECT_CALL(observer_, OnContextTabsChanged(expected_tabs)).Times(1);
@@ -583,7 +588,7 @@ TEST_F(ActiveTaskContextProviderImplTest,
   // Add `tab2` as local tab underline for active `tab1`.
   std::set<tabs::TabHandle> expected_tabs = {tab2->GetHandle()};
   EXPECT_CALL(observer_, OnContextTabsChanged(expected_tabs)).Times(1);
-  provider_->AddLocalTabUnderline(tab2->GetHandle());
+  provider_->AddLocalTabUnderline(tab2->GetHandle(), tab1->GetContents());
 
   // Simulate active tab switch to `tab2`. Should have no tab underlines.
   EXPECT_CALL(*tab_list_, GetActiveTab()).WillRepeatedly(Return(tab2));
@@ -625,7 +630,7 @@ TEST_F(ActiveTaskContextProviderImplTest,
   // Add local tab underline while `tab1` is active.
   std::set<tabs::TabHandle> expected_tabs = {tab2->GetHandle()};
   EXPECT_CALL(observer_, OnContextTabsChanged(expected_tabs)).Times(1);
-  provider_->AddLocalTabUnderline(tab2->GetHandle());
+  provider_->AddLocalTabUnderline(tab2->GetHandle(), tab1->GetContents());
 
   // Simulate active tab switch to `tab2`.
   EXPECT_CALL(*tab_list_, GetActiveTab()).WillRepeatedly(Return(tab2));
@@ -720,7 +725,7 @@ TEST_F(ActiveTaskContextProviderImplTest,
 
   // Add a local tab underline (as `CaptureAndUploadTabContext` does) and
   // refresh backend context.
-  provider_->AddLocalTabUnderline(tab1->GetHandle());
+  provider_->AddLocalTabUnderline(tab1->GetHandle(), tab1->GetContents());
   std::set<tabs::TabHandle> expected_tabs = {tab1->GetHandle()};
   EXPECT_CALL(observer_, OnContextTabsChanged(expected_tabs))
       .Times(testing::AtLeast(1));
@@ -781,7 +786,7 @@ TEST_F(ActiveTaskContextProviderImplTest,
   EXPECT_CALL(*tab_list_, GetTab(0)).WillRepeatedly(Return(tab1));
   EXPECT_CALL(*tab_list_, GetActiveTab()).WillRepeatedly(Return(tab1));
 
-  provider_->AddLocalTabUnderline(tab1->GetHandle());
+  provider_->AddLocalTabUnderline(tab1->GetHandle(), tab1->GetContents());
   std::set<tabs::TabHandle> expected_tabs = {tab1->GetHandle()};
   EXPECT_CALL(observer_, OnContextTabsChanged(expected_tabs))
       .Times(testing::AtLeast(1));
@@ -797,6 +802,32 @@ TEST_F(ActiveTaskContextProviderImplTest,
   }
   EXPECT_TRUE(dummy_handle_.GetTabContextState().restored.empty());
 }
+
+namespace {
+
+class FakePageContextEligibilityHelper
+    : public tabs::PageContextEligibilityHelper {
+ public:
+  FakePageContextEligibilityHelper(
+      tabs::TabInterface& tab,
+      optimization_guide::PageContextEligibilityStatus status)
+      : tabs::PageContextEligibilityHelper(tab), status_(status) {}
+
+  optimization_guide::PageContextEligibilityStatus IsPageContextEligible()
+      const override {
+    return status_;
+  }
+
+  optimization_guide::PageContextEligibilityStatus
+  GetLastKnownPageContextEligibility() const override {
+    return status_;
+  }
+
+ private:
+  optimization_guide::PageContextEligibilityStatus status_;
+};
+
+}  // namespace
 
 TEST_F(ActiveTaskContextProviderImplTest,
        UpdateTabPickerVisibilityOnTabLifecycleEvents) {
@@ -884,6 +915,9 @@ TEST_F(ActiveTaskContextProviderImplTest,
 
   // `OnTabAdded` with an eligible tab injects `TAB_PICKER` (`true`).
   tabs::TabInterface* eligible_tab = CreateMockTab();
+  FakePageContextEligibilityHelper eligibility_helper(
+      *eligible_tab,
+      optimization_guide::PageContextEligibilityStatus::kEligible);
   content::WebContentsTester::For(eligible_tab->GetContents())
       ->NavigateAndCommit(GURL("https://example.com/1"));
   open_tabs.push_back(eligible_tab);
@@ -940,6 +974,387 @@ TEST_F(ActiveTaskContextProviderImplTest,
               testing::ElementsAre(true, false, true, false));
   webui::SetBrowserWindowInterface(panel_contents.get(), nullptr);
 #endif
+}
+
+namespace {
+
+bool g_provider_test_is_eligible = false;
+bool g_provider_test_conditional_on_meta_tags = false;
+
+bool ProviderTestIsPageContextEligible(
+    const std::string& /*host*/,
+    const std::string& /*path*/,
+    const std::vector<optimization_guide::FrameMetadata>& /*metadata*/) {
+  return g_provider_test_is_eligible;
+}
+
+bool ProviderTestIsPageContextEligibleWithAccount(
+    const std::string& /*host*/,
+    const std::string& /*path*/,
+    const std::string& /*account*/,
+    const std::vector<optimization_guide::FrameMetadata>& /*metadata*/) {
+  return g_provider_test_is_eligible;
+}
+
+bool ProviderTestShouldReextractPageContext(
+    const std::string& /*host*/,
+    const std::string& /*path*/,
+    const std::vector<std::string>& /*updated_meta_tags*/) {
+  return false;
+}
+
+optimization_guide::PageEligibilityResult ProviderTestCheckPageEligibility(
+    const std::vector<optimization_guide::FrameUrl>& /*frames*/) {
+  if (g_provider_test_conditional_on_meta_tags) {
+    static constexpr std::string_view kMetaTagNames[] = {"sensitivity"};
+    return optimization_guide::PageEligibilityResult{
+        .status = optimization_guide::PageEligibility::kConditionalOnMetaTags,
+        .meta_tag_names_affecting_eligibility = {
+            .data = kMetaTagNames, .size = std::size(kMetaTagNames)}};
+  }
+  return optimization_guide::PageEligibilityResult{
+      .status = g_provider_test_is_eligible
+                    ? optimization_guide::PageEligibility::kEligible
+                    : optimization_guide::PageEligibility::kIneligible,
+      .meta_tag_names_affecting_eligibility = {.data = nullptr, .size = 0}};
+}
+
+constexpr optimization_guide::PageContextEligibilityAPI kProviderTestApi = {
+    .IsPageContextEligible = &ProviderTestIsPageContextEligible,
+    .IsPageContextEligibleWithAccount =
+        &ProviderTestIsPageContextEligibleWithAccount,
+    .ShouldReextractPageContext = &ProviderTestShouldReextractPageContext,
+    .GetMetaTagNamesAffectingEligibility = nullptr,
+    .CheckPageEligibility = &ProviderTestCheckPageEligibility,
+};
+
+}  // namespace
+
+TEST_F(ActiveTaskContextProviderImplTest,
+       UpdateTabPickerVisibilityAndExtensionFramesOnEligibilityChanges) {
+  g_provider_test_is_eligible = false;
+  g_provider_test_conditional_on_meta_tags = false;
+  optimization_guide::PageContextEligibility test_eligibility(
+      &kProviderTestApi);
+  optimization_guide::PageContextEligibility::SetForTesting(&test_eligibility);
+
+  EXPECT_CALL(*contextual_tasks_panel_controller_,
+              GetSessionHandleForActiveTabOrPanel())
+      .WillRepeatedly(Return(std::make_pair(std::nullopt, nullptr)));
+
+  tabs::TabInterface* aim_tab = CreateMockTab();
+  content::WebContentsTester::For(aim_tab->GetContents())
+      ->NavigateAndCommit(GURL("https://www.google.com/search?udm=50"));
+
+  tabs::TabInterface* target_tab = CreateMockTab();
+  ON_CALL(*static_cast<tabs::MockTabInterface*>(target_tab), GetProfile())
+      .WillByDefault(Return(profile_.get()));
+  content::WebContentsTester::For(target_tab->GetContents())
+      ->NavigateAndCommit(GURL("https://restricted.example.com/1"));
+
+  // Construct `PageContextEligibilityHelper` before `GetAsync()` runs so the
+  // tab initially has `kUnknown` status when added to `tab_list_`.
+  auto eligibility_helper =
+      std::make_unique<tabs::PageContextEligibilityHelper>(*target_tab);
+  std::vector<tabs::TabInterface*> open_tabs = {aim_tab, target_tab};
+  std::vector<bool> aim_tab_picker_states;
+  int extension_frame_updates = 0;
+  const int handler_tag = 0;
+  ContextualTasksWebContentsUserData* aim_tab_user_data = nullptr;
+  base::ScopedClosureRunner cleanup(base::BindLambdaForTesting([&]() {
+    if (aim_tab_user_data) {
+      aim_tab_user_data->UnregisterExtensionFrame(&handler_tag);
+      aim_tab_user_data->SetSearchMessageDispatcherForTesting(
+          base::NullCallback());
+    }
+    testing::Mock::VerifyAndClearExpectations(tab_list_.get());
+    eligibility_helper.reset();
+    g_provider_test_conditional_on_meta_tags = false;
+    optimization_guide::PageContextEligibility::SetForTesting(nullptr);
+  }));
+
+  ASSERT_EQ(eligibility_helper->IsPageContextEligible(),
+            optimization_guide::PageContextEligibilityStatus::kUnknown);
+
+  ON_CALL(*tab_list_, GetAllTabs())
+      .WillByDefault(testing::ReturnPointee(&open_tabs));
+  ON_CALL(*tab_list_, GetTabCount()).WillByDefault([&]() {
+    return static_cast<int>(open_tabs.size());
+  });
+  ON_CALL(*tab_list_, GetTab(_)).WillByDefault([&](int index) {
+    return open_tabs[index];
+  });
+  for (auto& observer : tab_list_observers_) {
+    observer.OnTabAdded(*tab_list_, aim_tab, 0);
+    observer.OnTabAdded(*tab_list_, target_tab, 1);
+  }
+
+  aim_tab_user_data =
+      ContextualTasksWebContentsUserData::GetOrCreateForWebContents(
+          aim_tab->GetContents());
+  aim_tab_user_data->SetSearchMessageDispatcherForTesting(
+      base::BindLambdaForTesting([&](const lens::ClientToSearchMessage& msg) {
+        if (msg.has_inject_chrome_input() &&
+            msg.inject_chrome_input().input_type() ==
+                lens::ClientToSearchMessage::InjectChromeInput::TAB_PICKER) {
+          aim_tab_picker_states.push_back(
+              msg.inject_chrome_input().is_active());
+        }
+      }));
+
+  aim_tab_user_data->RegisterExtensionFrame(&handler_tag);
+  aim_tab_user_data->UpdateExtensionFrameBound(
+      &handler_tag, /*is_page_bound=*/true, base::DoNothing(),
+      base::BindLambdaForTesting([&]() { ++extension_frame_updates; }));
+
+  // `target_tab` has never resolved, so `OnHandshakeComplete()` doesn't inject
+  // `TAB_PICKER`.
+  aim_tab_user_data->OnHandshakeComplete();
+  EXPECT_TRUE(aim_tab_picker_states.empty());
+
+  // Resolving to `kNotEligible` keeps the tab out of the picker, so neither
+  // `TAB_PICKER` nor bound extension frames are updated.
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return eligibility_helper->IsPageContextEligible() ==
+           optimization_guide::PageContextEligibilityStatus::kNotEligible;
+  }));
+  EXPECT_TRUE(aim_tab_picker_states.empty());
+  EXPECT_EQ(extension_frame_updates, 0);
+
+  // Navigating to an eligible page shows `TAB_PICKER` (`true`) and notifies
+  // bound extension frames once the new page resolves to `kEligible`.
+  g_provider_test_is_eligible = true;
+  const GURL eligible_url("https://example.com/eligible");
+  content::WebContentsTester::For(target_tab->GetContents())
+      ->NavigateAndCommit(eligible_url);
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return eligibility_helper->IsPageContextEligible() ==
+               optimization_guide::PageContextEligibilityStatus::kEligible &&
+           extension_frame_updates == 1;
+  }));
+  EXPECT_THAT(aim_tab_picker_states, testing::ElementsAre(true));
+
+  // Reloading keeps the last known `kEligible` result through transient
+  // `kUnknown` states, so `TAB_PICKER` doesn't flash on either a synchronous
+  // URL-only reload or a conditional `<meta>`-tag page awaiting metadata.
+  content::WebContentsTester::For(target_tab->GetContents())
+      ->NavigateAndCommit(eligible_url);
+  EXPECT_EQ(eligibility_helper->IsPageContextEligible(),
+            optimization_guide::PageContextEligibilityStatus::kEligible);
+  EXPECT_THAT(aim_tab_picker_states, testing::ElementsAre(true));
+  EXPECT_EQ(extension_frame_updates, 1);
+
+  g_provider_test_conditional_on_meta_tags = true;
+  content::WebContentsTester::For(target_tab->GetContents())
+      ->NavigateAndCommit(GURL("https://example.com/conditional"));
+  EXPECT_EQ(eligibility_helper->IsPageContextEligible(),
+            optimization_guide::PageContextEligibilityStatus::kUnknown);
+  EXPECT_EQ(eligibility_helper->GetLastKnownPageContextEligibility(),
+            optimization_guide::PageContextEligibilityStatus::kEligible);
+  EXPECT_THAT(aim_tab_picker_states, testing::ElementsAre(true));
+  EXPECT_EQ(extension_frame_updates, 1);
+
+  // Navigating to an ineligible page hides `TAB_PICKER` (`false`) and notifies
+  // bound extension frames once the new page resolves to `kNotEligible`.
+  g_provider_test_conditional_on_meta_tags = false;
+  g_provider_test_is_eligible = false;
+  content::WebContentsTester::For(target_tab->GetContents())
+      ->NavigateAndCommit(GURL("https://restricted.example.com/2"));
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return eligibility_helper->IsPageContextEligible() ==
+               optimization_guide::PageContextEligibilityStatus::kNotEligible &&
+           extension_frame_updates == 2;
+  }));
+  EXPECT_THAT(aim_tab_picker_states, testing::ElementsAre(true, false));
+}
+
+// Verifies that side-panel-owned local tab underlines are only emitted while
+// the Contextual Tasks side panel is open (so replacing it with another side
+// panel such as Gemini hides them immediately) and are restored when the
+// Contextual Tasks side panel re-opens, without affecting tab-owned local
+// underlines (e.g. NTP realbox / omnibox popup).
+TEST_F(ActiveTaskContextProviderImplTest,
+       SidePanelLocalTabUnderlinesHideWhenPanelReplacedAndRestoreOnReopen) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(omnibox::kContextManagementInComposebox);
+
+  std::set<tabs::TabHandle> last_underlines;
+  ON_CALL(observer_, OnContextTabsChanged(_))
+      .WillByDefault([&](const std::set<tabs::TabHandle>& tabs) {
+        last_underlines = tabs;
+      });
+
+  tabs::TabInterface* tab1 = CreateMockTab();
+  tabs::TabInterface* tab2 = CreateMockTab();
+  tabs::TabInterface* tab3 = CreateMockTab();
+  content::WebContentsTester::For(tab1->GetContents())
+      ->NavigateAndCommit(GURL("https://example.com/1"));
+  content::WebContentsTester::For(tab2->GetContents())
+      ->NavigateAndCommit(GURL("https://example.com/2"));
+  content::WebContentsTester::For(tab3->GetContents())
+      ->NavigateAndCommit(GURL("https://example.com/3"));
+
+  std::unique_ptr<content::WebContents> panel_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_.get(),
+                                                        nullptr);
+
+  ON_CALL(*tab_list_, GetTabCount()).WillByDefault(Return(3));
+  ON_CALL(*tab_list_, GetTab(0)).WillByDefault(Return(tab1));
+  ON_CALL(*tab_list_, GetTab(1)).WillByDefault(Return(tab2));
+  ON_CALL(*tab_list_, GetTab(2)).WillByDefault(Return(tab3));
+  ON_CALL(*tab_list_, GetActiveTab()).WillByDefault(Return(tab1));
+
+  ON_CALL(*contextual_tasks_panel_controller_,
+          GetSessionHandleForActiveTabOrPanel())
+      .WillByDefault(Return(std::make_pair(std::nullopt, nullptr)));
+  ON_CALL(*contextual_tasks_panel_controller_, GetActiveWebContents())
+      .WillByDefault(Return(panel_contents.get()));
+  ON_CALL(*contextual_tasks_panel_controller_, IsPanelOpenForContextualTask())
+      .WillByDefault(Return(true));
+
+  for (auto& observer : tab_list_observers_) {
+    observer.OnActiveTabChanged(*tab_list_, tab1);
+  }
+
+  // Passing a null `source_web_contents` is a no-op.
+  provider_->AddLocalTabUnderline(tab1->GetHandle(),
+                                  /*source_web_contents=*/nullptr);
+  EXPECT_TRUE(last_underlines.empty());
+
+  // Attach `tab1` and `tab2` from the open Contextual Tasks side panel.
+  provider_->AddLocalTabUnderline(tab1->GetHandle(), panel_contents.get());
+  provider_->AddLocalTabUnderline(tab2->GetHandle(), panel_contents.get());
+  EXPECT_EQ(last_underlines,
+            (std::set<tabs::TabHandle>{tab1->GetHandle(), tab2->GetHandle()}));
+
+  // Removing a tab-owned underline (e.g. from NTP realbox or omnibox) must NOT
+  // drop the side panel's underline for `tab1`.
+  provider_->RemoveLocalTabUnderline(tab1->GetHandle(), tab3->GetContents());
+  EXPECT_EQ(last_underlines,
+            (std::set<tabs::TabHandle>{tab1->GetHandle(), tab2->GetHandle()}));
+
+  // Switching to an unattached tab (`tab3`) and navigating `tab3` to a non-AIM
+  // page must NOT erase the cached side-panel local underlines for `{tab1,
+  // tab2}`.
+  ON_CALL(*tab_list_, GetActiveTab()).WillByDefault(Return(tab3));
+  for (auto& observer : tab_list_observers_) {
+    observer.OnActiveTabChanged(*tab_list_, tab3);
+  }
+  content::WebContentsTester::For(tab3->GetContents())
+      ->NavigateAndCommit(GURL("https://example.com/3-other"));
+  ON_CALL(*tab_list_, GetActiveTab()).WillByDefault(Return(tab1));
+  for (auto& observer : tab_list_observers_) {
+    observer.OnActiveTabChanged(*tab_list_, tab1);
+  }
+  EXPECT_EQ(last_underlines,
+            (std::set<tabs::TabHandle>{tab1->GetHandle(), tab2->GetHandle()}));
+
+  // Simulate replacing the Contextual Tasks side panel with Gemini (the cached
+  // `panel_contents` remains alive, while `IsPanelOpenForContextualTask()`
+  // becomes `false`). Side-panel underlines must stop being emitted.
+  ON_CALL(*contextual_tasks_panel_controller_, IsPanelOpenForContextualTask())
+      .WillByDefault(Return(false));
+  provider_->RefreshContext();
+  EXPECT_TRUE(last_underlines.empty());
+
+  // Tab-owned local underlines (e.g. NTP realbox / omnibox popup on `tab3`)
+  // still work while the side panel is closed.
+  ON_CALL(*tab_list_, GetActiveTab()).WillByDefault(Return(tab3));
+  provider_->AddLocalTabUnderline(tab3->GetHandle(), tab3->GetContents());
+  EXPECT_EQ(last_underlines, (std::set<tabs::TabHandle>{tab3->GetHandle()}));
+  provider_->RemoveLocalTabUnderline(tab3->GetHandle(), tab3->GetContents());
+  EXPECT_TRUE(last_underlines.empty());
+
+  // Re-opening the Contextual Tasks side panel on `tab1` restores its cached
+  // side-panel local underlines `{tab1, tab2}`.
+  ON_CALL(*tab_list_, GetActiveTab()).WillByDefault(Return(tab1));
+  ON_CALL(*contextual_tasks_panel_controller_, IsPanelOpenForContextualTask())
+      .WillByDefault(Return(true));
+  provider_->RefreshContext();
+  EXPECT_EQ(last_underlines,
+            (std::set<tabs::TabHandle>{tab1->GetHandle(), tab2->GetHandle()}));
+
+  ON_CALL(*contextual_tasks_panel_controller_, GetActiveWebContents())
+      .WillByDefault(Return(nullptr));
+  panel_contents.reset();
+}
+
+// Verifies per-panel WebContents isolation and cleanup on explicit removal,
+// tab navigation/closure, and panel WebContents destruction.
+TEST_F(ActiveTaskContextProviderImplTest,
+       SidePanelLocalTabUnderlinesIsolatedPerPanelAndCleanedUp) {
+  std::set<tabs::TabHandle> last_underlines;
+  ON_CALL(observer_, OnContextTabsChanged(_))
+      .WillByDefault([&](const std::set<tabs::TabHandle>& tabs) {
+        last_underlines = tabs;
+      });
+
+  tabs::TabInterface* tab1 = CreateMockTab();
+  tabs::TabInterface* tab2 = CreateMockTab();
+  tabs::TabInterface* tab3 = CreateMockTab();
+  content::WebContentsTester::For(tab1->GetContents())
+      ->NavigateAndCommit(GURL("https://example.com/1"));
+  content::WebContentsTester::For(tab2->GetContents())
+      ->NavigateAndCommit(GURL("https://example.com/2"));
+  content::WebContentsTester::For(tab3->GetContents())
+      ->NavigateAndCommit(GURL("https://example.com/3"));
+
+  std::unique_ptr<content::WebContents> panel1 =
+      content::WebContentsTester::CreateTestWebContents(profile_.get(),
+                                                        nullptr);
+  std::unique_ptr<content::WebContents> panel2 =
+      content::WebContentsTester::CreateTestWebContents(profile_.get(),
+                                                        nullptr);
+
+  ON_CALL(*tab_list_, GetTabCount()).WillByDefault(Return(3));
+  ON_CALL(*tab_list_, GetTab(0)).WillByDefault(Return(tab1));
+  ON_CALL(*tab_list_, GetTab(1)).WillByDefault(Return(tab2));
+  ON_CALL(*tab_list_, GetTab(2)).WillByDefault(Return(tab3));
+  ON_CALL(*tab_list_, GetActiveTab()).WillByDefault(Return(tab1));
+  ON_CALL(*contextual_tasks_panel_controller_,
+          GetSessionHandleForActiveTabOrPanel())
+      .WillByDefault(Return(std::make_pair(std::nullopt, nullptr)));
+  ON_CALL(*contextual_tasks_panel_controller_, IsPanelOpenForContextualTask())
+      .WillByDefault(Return(true));
+  ON_CALL(*contextual_tasks_panel_controller_, GetPanelWebContentsList())
+      .WillByDefault(Return(
+          std::vector<content::WebContents*>{panel1.get(), panel2.get()}));
+  ON_CALL(*contextual_tasks_panel_controller_, GetActiveWebContents())
+      .WillByDefault(Return(panel1.get()));
+
+  provider_->AddLocalTabUnderline(tab1->GetHandle(), panel1.get());
+  provider_->AddLocalTabUnderline(tab2->GetHandle(), panel1.get());
+  provider_->AddLocalTabUnderline(tab3->GetHandle(), panel2.get());
+  EXPECT_EQ(last_underlines,
+            (std::set<tabs::TabHandle>{tab1->GetHandle(), tab2->GetHandle()}));
+
+  // Switching the active panel WebContents to `panel2` emits only `panel2`'s
+  // underlines.
+  ON_CALL(*contextual_tasks_panel_controller_, GetActiveWebContents())
+      .WillByDefault(Return(panel2.get()));
+  provider_->RefreshContext();
+  EXPECT_EQ(last_underlines, (std::set<tabs::TabHandle>{tab3->GetHandle()}));
+
+  // Navigating `tab2` away removes `tab2` from `panel1`'s underlines.
+  ON_CALL(*contextual_tasks_panel_controller_, GetActiveWebContents())
+      .WillByDefault(Return(panel1.get()));
+  content::WebContentsTester::For(tab2->GetContents())
+      ->NavigateAndCommit(GURL("https://example.com/2-navigated"));
+  EXPECT_EQ(last_underlines, (std::set<tabs::TabHandle>{tab1->GetHandle()}));
+
+  // Explicit removal from `panel2` does not remove `tab1` from `panel1`.
+  provider_->RemoveLocalTabUnderline(tab1->GetHandle(), panel2.get());
+  EXPECT_EQ(last_underlines, (std::set<tabs::TabHandle>{tab1->GetHandle()}));
+
+  // Destroying `panel1` cleans up its underlines and notifies observers.
+  ON_CALL(*contextual_tasks_panel_controller_, GetPanelWebContentsList())
+      .WillByDefault(Return(std::vector<content::WebContents*>{}));
+  ON_CALL(*contextual_tasks_panel_controller_, GetActiveWebContents())
+      .WillByDefault(Return(nullptr));
+  panel1.reset();
+  EXPECT_TRUE(last_underlines.empty());
+
+  panel2.reset();
 }
 
 }  // namespace contextual_tasks

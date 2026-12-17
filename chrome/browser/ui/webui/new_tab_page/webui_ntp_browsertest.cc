@@ -7,9 +7,11 @@
 #include <vector>
 
 #include "base/stl_util.h"
+#include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/preloading/scoped_prewarm_feature_list.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/search/search.h"
 #include "chrome/browser/tab_list/constants.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/common/webui_url_constants.h"
@@ -17,7 +19,6 @@
 #include "chrome/test/base/platform_browser_test.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/render_process_host.h"
-#include "content/public/browser/security_principal.h"
 #include "content/public/browser/spare_render_process_host_manager.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/child_process_id.h"
@@ -25,18 +26,31 @@
 #include "content/public/test/browser_test_utils.h"
 #include "net/dns/mock_host_resolver.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "url/gurl.h"
 
 #if BUILDFLAG(IS_ANDROID)
-#include "base/test/scoped_feature_list.h"
 #include "content/public/common/content_features.h"
 #else
+#include "base/functional/callback_helpers.h"
+#include "base/memory_coordinator/memory_limit.h"
 #include "base/test/mock_callback.h"
 #include "base/test/run_until.h"
 #include "chrome/browser/new_tab_page/prefs/ntp_pref_names.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/common/chrome_features.h"
 #include "components/prefs/pref_service.h"
+#include "components/search/ntp_features.h"
+#include "content/public/test/memory_coordinator_browsertest_util.h"
+#include "content/public/test/no_renderer_crashes_assertion.h"
+#include "content/public/test/test_utils.h"
+#include "ui/webui/buildflags.h"
+#if BUILDFLAG(ENABLE_WEBUI_GENERATE_CODE_CACHE)
+#include "base/test/metrics/histogram_tester.h"
+#include "components/metrics/content/subprocess_metrics_provider.h"
+#include "content/public/common/content_features.h"
+#endif  // BUILDFLAG(ENABLE_WEBUI_GENERATE_CODE_CACHE)
 #endif  // BUILDFLAG(IS_ANDROID)
 
 namespace {
@@ -92,8 +106,6 @@ std::set<content::ChildProcessId> LiveRenderProcessHostIds() {
   }
   return result;
 }
-
-}  // namespace
 
 class WebUiNtpBrowserTest : public PlatformBrowserTest {
  public:
@@ -154,11 +166,10 @@ IN_PROC_BROWSER_TEST_F(WebUiNtpBrowserTest, VerifySiteInstance) {
   ASSERT_TRUE(content::NavigateToURL(web_contents, ntp_url));
   ASSERT_EQ(ntp_url, web_contents->GetLastCommittedURL());
 
-  const GURL& webui_ntp_url = chrome::ChromeUINewTabPageURLAsGURL();
-  ASSERT_EQ(webui_ntp_url, web_contents->GetPrimaryMainFrame()
-                               ->GetSiteInstance()
-                               ->GetSecurityPrincipal()
-                               .GetDeprecatedSiteURL());
+  ASSERT_TRUE(
+      search::IsNewTabPageSecurityPrincipal(web_contents->GetPrimaryMainFrame()
+                                                ->GetSiteInstance()
+                                                ->GetSecurityPrincipal()));
 }
 
 // Verify that the WebUI NTP uses process-per-site.
@@ -184,9 +195,24 @@ IN_PROC_BROWSER_TEST_F(WebUiNtpBrowserTest, ProcessPerSite) {
   }
 }
 
+class WebUiNtpSpareRendererBrowserTest : public WebUiNtpBrowserTest {
+#if !BUILDFLAG(IS_ANDROID)
+ public:
+  WebUiNtpSpareRendererBrowserTest() {
+    // Bundled V8 code caching disallows V8 flag overrides, bypassing warm spare
+    // renderers; disable it here to test spare reuse when caching is off.
+    feature_list_.InitAndDisableFeature(
+        features::kWebUIBundledCodeCacheForNewTabPage);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+#endif
+};
+
 // Verify that the WebUI NTP uses an available spare process and does not
 // discard it as in https://crbug.com/40699271.
-IN_PROC_BROWSER_TEST_F(WebUiNtpBrowserTest, SpareRenderer) {
+IN_PROC_BROWSER_TEST_F(WebUiNtpSpareRendererBrowserTest, SpareRenderer) {
 #if BUILDFLAG(IS_ANDROID)
   // Android does not keep a spare renderer around by default, so create one.
   content::SpareRenderProcessHostManager::Get().WarmupSpare(GetProfile());
@@ -338,3 +364,273 @@ IN_PROC_BROWSER_TEST_F(WebUiNtpEnterpriseShortcutsBrowserTest,
       [&] { return content::EvalJs(web_contents, js_check).ExtractBool(); }));
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
+
+#if !BUILDFLAG(IS_ANDROID)
+class WebUiNtpKeepAliveBrowserTest : public WebUiNtpBrowserTest {
+ public:
+  explicit WebUiNtpKeepAliveBrowserTest(bool enable = true) {
+    // Disable the OneGoogleBar iframe so its cross-site
+    // `chrome-untrusted://new-tab-page` subframe does not consume the spare
+    // renderer.
+    keep_alive_feature_list_.InitWithFeatureStates({
+        {ntp_features::kKeepNtpRendererAlive, enable},
+        {ntp_features::kNtpOneGoogleBar, false},
+    });
+  }
+
+ private:
+  base::test::ScopedFeatureList keep_alive_feature_list_;
+};
+
+class WebUiNtpKeepAliveDisabledBrowserTest
+    : public WebUiNtpKeepAliveBrowserTest {
+ public:
+  WebUiNtpKeepAliveDisabledBrowserTest()
+      : WebUiNtpKeepAliveBrowserTest(/*enable=*/false) {}
+};
+
+IN_PROC_BROWSER_TEST_F(WebUiNtpKeepAliveDisabledBrowserTest,
+                       DoesNotKeepAliveWhenDisabled) {
+  content::WebContents* tab = chrome_test_utils::GetActiveWebContents(this);
+  ASSERT_TRUE(content::NavigateToURL(tab, chrome::ChromeUINewTabURLAsGURL()));
+  content::RenderProcessHost* ntp_rph =
+      tab->GetPrimaryMainFrame()->GetProcess();
+  EXPECT_EQ(ntp_rph->GetPendingReuseRefCountForTesting(), 0);
+
+  content::RenderProcessHostWatcher exit_watcher(
+      ntp_rph, content::RenderProcessHostWatcher::WATCH_FOR_HOST_DESTRUCTION);
+  ASSERT_TRUE(content::NavigateToURL(
+      tab, embedded_test_server()->GetURL("a.com", "/title1.html")));
+  exit_watcher.Wait();
+}
+
+IN_PROC_BROWSER_TEST_F(WebUiNtpKeepAliveBrowserTest,
+                       ReuseWarmProcessAcrossTabsAndWindows) {
+  content::WebContents* tab = chrome_test_utils::GetActiveWebContents(this);
+  ASSERT_TRUE(content::NavigateToURL(tab, chrome::ChromeUINewTabURLAsGURL()));
+  ExpectIsWebUiNtp(tab);
+  content::RenderProcessHost* ntp_rph =
+      tab->GetPrimaryMainFrame()->GetProcess();
+  const content::ChildProcessId ntp_id = ntp_rph->GetID();
+  EXPECT_EQ(ntp_rph->GetPendingReuseRefCountForTesting(), 1);
+
+  // Navigating away keeps the NTP renderer alive with zero frames and does not
+  // pin the destination site's renderer.
+  content::RenderFrameDeletedObserver ntp_rfh_deleted(
+      tab->GetPrimaryMainFrame());
+  ASSERT_TRUE(content::NavigateToURL(
+      tab, embedded_test_server()->GetURL("a.com", "/title1.html")));
+  ntp_rfh_deleted.WaitUntilDeleted();
+  content::RenderProcessHost* host = content::RenderProcessHost::FromID(ntp_id);
+  ASSERT_NE(host, nullptr);
+  EXPECT_TRUE(host->IsInitializedAndNotDead());
+  EXPECT_EQ(host->GetRenderFrameHostCount(), 0);
+  EXPECT_EQ(host->GetPendingReuseRefCountForTesting(), 1);
+  EXPECT_EQ(tab->GetPrimaryMainFrame()
+                ->GetProcess()
+                ->GetPendingReuseRefCountForTesting(),
+            0);
+
+  // Opening a new NTP tab reuses the warm process without consuming the spare.
+  content::SpareRenderProcessHostManager::Get().WarmupSpare(GetProfile());
+  const std::vector<content::ChildProcessId> spare_ids =
+      content::SpareRenderProcessHostManager::Get().GetSpareIds();
+  ASSERT_FALSE(spare_ids.empty());
+  content::WebContents* ntp2 = OpenNewTabPage();
+  ASSERT_TRUE(ntp2);
+  ExpectIsWebUiNtp(ntp2);
+  EXPECT_EQ(ntp2->GetPrimaryMainFrame()->GetProcess()->GetID(), ntp_id);
+  EXPECT_EQ(host->GetPendingReuseRefCountForTesting(), 1);
+  EXPECT_EQ(content::SpareRenderProcessHostManager::Get().GetSpareIds(),
+            spare_ids);
+
+  // Closing the NTP tab leaves the process warm with zero frames, and opening
+  // an NTP in a new browser window reuses it.
+  content::RenderFrameDeletedObserver ntp2_rfh_deleted(
+      ntp2->GetPrimaryMainFrame());
+  browser()->GetTabStripModel()->CloseWebContentsAt(
+      browser()->GetTabStripModel()->GetIndexOfWebContents(ntp2),
+      TabCloseTypes::CLOSE_NONE);
+  ntp2_rfh_deleted.WaitUntilDeleted();
+  EXPECT_EQ(host->GetRenderFrameHostCount(), 0);
+  EXPECT_EQ(host->GetPendingReuseRefCountForTesting(), 1);
+
+  BrowserWindowInterface* window2 = CreateBrowser(GetProfile());
+  content::WebContents* window2_tab =
+      TabListInterface::From(window2)->GetActiveTab()->GetContents();
+  ASSERT_TRUE(
+      content::NavigateToURL(window2_tab, chrome::ChromeUINewTabURLAsGURL()));
+  ExpectIsWebUiNtp(window2_tab);
+  EXPECT_EQ(window2_tab->GetPrimaryMainFrame()->GetProcess()->GetID(), ntp_id);
+}
+
+IN_PROC_BROWSER_TEST_F(WebUiNtpKeepAliveBrowserTest,
+                       ReleaseIdleProcessOnMemoryPressureAndRepinFreshHost) {
+  content::WebContents* tab = chrome_test_utils::GetActiveWebContents(this);
+  ASSERT_TRUE(content::NavigateToURL(tab, chrome::ChromeUINewTabURLAsGURL()));
+  content::RenderProcessHost* initial_rph =
+      tab->GetPrimaryMainFrame()->GetProcess();
+  const content::ChildProcessId initial_id = initial_rph->GetID();
+  ASSERT_EQ(initial_rph->GetPendingReuseRefCountForTesting(), 1);
+
+  // Navigate away so the pinned NTP process is idle with zero frames.
+  content::RenderFrameDeletedObserver initial_rfh_deleted(
+      tab->GetPrimaryMainFrame());
+  ASSERT_TRUE(content::NavigateToURL(
+      tab, embedded_test_server()->GetURL("a.com", "/title1.html")));
+  initial_rfh_deleted.WaitUntilDeleted();
+  ASSERT_EQ(initial_rph->GetRenderFrameHostCount(), 0);
+
+  // Moderate pressure releases the pin and destroys the idle NTP process.
+  content::RenderProcessHostWatcher destroy_watcher(
+      initial_rph,
+      content::RenderProcessHostWatcher::WATCH_FOR_HOST_DESTRUCTION);
+  content::test::ScopedMemoryLimitOverride memory_limit("NtpRendererKeepAlive");
+  memory_limit.SetLimit(base::MemoryLimit::ModeratePressureThreshold());
+  memory_limit.NotifyReleaseMemory();
+  destroy_watcher.Wait();
+  EXPECT_EQ(content::RenderProcessHost::FromID(initial_id), nullptr);
+
+  // Loading an NTP while still under pressure does not pin the new host.
+  ASSERT_TRUE(content::NavigateToURL(tab, chrome::ChromeUINewTabURLAsGURL()));
+  EXPECT_EQ(tab->GetPrimaryMainFrame()
+                ->GetProcess()
+                ->GetPendingReuseRefCountForTesting(),
+            0);
+
+  // Clearing pressure allows the next NTP load to lazily pin the fresh host.
+  memory_limit.ClearLimit();
+  ASSERT_TRUE(content::NavigateToURL(tab, chrome::ChromeUINewTabURLAsGURL()));
+  content::RenderProcessHost* repinned_rph =
+      tab->GetPrimaryMainFrame()->GetProcess();
+  EXPECT_NE(repinned_rph->GetID(), initial_id);
+  EXPECT_EQ(repinned_rph->GetPendingReuseRefCountForTesting(), 1);
+}
+
+IN_PROC_BROWSER_TEST_F(WebUiNtpKeepAliveBrowserTest,
+                       ReleaseOnCrashAndReacquireOnReload) {
+  content::WebContents* tab = chrome_test_utils::GetActiveWebContents(this);
+  ASSERT_TRUE(content::NavigateToURL(tab, chrome::ChromeUINewTabURLAsGURL()));
+  content::RenderProcessHost* ntp_rph =
+      tab->GetPrimaryMainFrame()->GetProcess();
+  ASSERT_EQ(ntp_rph->GetPendingReuseRefCountForTesting(), 1);
+
+  {
+    content::ScopedAllowRendererCrashes allow_crashes(ntp_rph);
+    content::CrashTab(tab);
+  }
+  EXPECT_EQ(ntp_rph->GetPendingReuseRefCountForTesting(), 0);
+
+  ASSERT_TRUE(content::NavigateToURL(tab, chrome::ChromeUINewTabURLAsGURL()));
+  EXPECT_EQ(tab->GetPrimaryMainFrame()
+                ->GetProcess()
+                ->GetPendingReuseRefCountForTesting(),
+            1);
+}
+
+IN_PROC_BROWSER_TEST_F(WebUiNtpKeepAliveBrowserTest,
+                       UnpinsWhenProcessLimitReached) {
+  base::ScopedClosureRunner reset_limit(base::BindOnce(
+      &content::RenderProcessHost::SetMaxRendererProcessCount, 0u));
+
+  content::WebContents* tab = chrome_test_utils::GetActiveWebContents(this);
+  ASSERT_TRUE(content::NavigateToURL(tab, chrome::ChromeUINewTabURLAsGURL()));
+  content::RenderProcessHost* ntp_rph =
+      tab->GetPrimaryMainFrame()->GetProcess();
+  ASSERT_EQ(ntp_rph->GetPendingReuseRefCountForTesting(), 1);
+
+  // Lowering the max renderer count to 1 puts the browser at the process limit,
+  // so the next NTP commit releases the keep-alive rather than retaining an
+  // idle slot at the limit.
+  content::RenderProcessHost::SetMaxRendererProcessCount(1);
+  ASSERT_TRUE(content::RenderProcessHost::IsProcessLimitReached());
+  ASSERT_TRUE(content::NavigateToURL(tab, chrome::ChromeUINewTabURLAsGURL()));
+  EXPECT_EQ(tab->GetPrimaryMainFrame()
+                ->GetProcess()
+                ->GetPendingReuseRefCountForTesting(),
+            0);
+}
+
+#if BUILDFLAG(ENABLE_WEBUI_GENERATE_CODE_CACHE)
+struct BundledCodeCacheTestParams {
+  const char* test_suffix;
+  bool code_cache_enabled;
+  bool lazy_load_composebox;
+};
+
+class WebUiNtpBundledCodeCacheBrowserTest
+    : public WebUiNtpBrowserTest,
+      public testing::WithParamInterface<BundledCodeCacheTestParams> {
+ public:
+  WebUiNtpBundledCodeCacheBrowserTest() {
+    // Disable `kInitialWebUI` so async TopChrome InitialWebUI loads at browser
+    // startup do not record into the code-cache histograms asserted below.
+    scoped_feature_list_.InitWithFeatureStates({
+        {features::kInitialWebUI, false},
+        {features::kWebUIBundledCodeCache, true},
+        {features::kWebUIBundledCodeCacheForNewTabPage,
+         GetParam().code_cache_enabled},
+        {ntp_features::kNtpLazyLoadComposebox, GetParam().lazy_load_composebox},
+    });
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_P(WebUiNtpBundledCodeCacheBrowserTest,
+                       SuccessfullyLoadsCodeCache) {
+  static constexpr char kDidReceiveCachedCodeHistogram[] =
+      "Blink.ResourceRequest.WebUIBundledCodeCacheFetcher.DidReceiveCachedCode";
+  static constexpr char kConsumeCacheHistogram[] =
+      "Blink.ResourceRequest.WebUIBundledCachedMetadataHandler.ConsumeCache";
+
+  auto fetch_histograms = [] {
+    content::FetchHistogramsFromChildProcesses();
+    metrics::SubprocessMetricsProvider::MergeHistogramDeltasForTesting();
+  };
+  // Count only the samples recorded by the navigation below.
+  fetch_histograms();
+  base::HistogramTester histogram_tester;
+  content::WebContents* web_contents =
+      chrome_test_utils::GetActiveWebContents(this);
+  ASSERT_TRUE(content::NavigateToURL(web_contents,
+                                     chrome::ChromeUINewTabPageURLAsGURL()));
+  ExpectIsWebUiNtp(web_contents);
+  // Wait for deferred `lazy_load.js` execution so all 3 NTP chunks are tested.
+  ASSERT_TRUE(content::ExecJs(
+      web_contents, "customElements.whenDefined('ntp-lens-upload-dialog');"));
+  fetch_histograms();
+
+  // V8 rejects a cache built from different source than the served bundle,
+  // e.g. on a lazy/eager mismatch or a build-time $i18n{} replacement.
+  histogram_tester.ExpectBucketCount(kDidReceiveCachedCodeHistogram, false, 0);
+  histogram_tester.ExpectBucketCount(kConsumeCacheHistogram, false, 0);
+  if (GetParam().code_cache_enabled) {
+    EXPECT_GE(
+        histogram_tester.GetBucketCount(kDidReceiveCachedCodeHistogram, true),
+        4);
+    EXPECT_GE(histogram_tester.GetBucketCount(kConsumeCacheHistogram, true), 4);
+  } else {
+    histogram_tester.ExpectTotalCount(kDidReceiveCachedCodeHistogram, 0);
+    histogram_tester.ExpectTotalCount(kConsumeCacheHistogram, 0);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    WebUiNtpBundledCodeCacheBrowserTest,
+    testing::Values(
+        BundledCodeCacheTestParams{"NtpCodeCacheEnabled_LazyLoadComposebox",
+                                   true, true},
+        BundledCodeCacheTestParams{"NtpCodeCacheEnabled_EagerComposebox", true,
+                                   false},
+        BundledCodeCacheTestParams{"NtpCodeCacheDisabled_EagerComposebox",
+                                   false, false}),
+    [](const testing::TestParamInfo<BundledCodeCacheTestParams>& info) {
+      return info.param.test_suffix;
+    });
+#endif  // BUILDFLAG(ENABLE_WEBUI_GENERATE_CODE_CACHE)
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+}  // namespace

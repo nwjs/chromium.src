@@ -14,7 +14,6 @@ import org.chromium.base.Log;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
-import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask.NativeBrowserWindowInterface;
 import org.chromium.ui.mojom.WindowShowState;
 
 import java.util.Locale;
@@ -84,8 +83,8 @@ final class BrowserWindowCreatorBridge {
         }
 
         var profile = createParams.getProfile();
-        boolean isIncognito = profile.isIncognitoBranded();
-        // If incognito mode is disabled, it is disallowed to create an incognito window.
-        return !isIncognito || IncognitoUtils.isIncognitoModeEnabled(profile);
+        boolean isOffTheRecord = profile.isOffTheRecord();
+        // If incognito mode is disabled, it is disallowed to create an off-the-record window.
+        return !isOffTheRecord || IncognitoUtils.isIncognitoModeEnabled(profile);
     }
 }

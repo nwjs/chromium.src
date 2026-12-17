@@ -25,6 +25,7 @@ import org.chromium.chrome.browser.tabmodel.TabGroupMergeNotificationType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -110,7 +111,7 @@ public class RecentlyClosedBridge implements RecentlyClosedTabManager {
                     tabsToMerge, tab, TabGroupMergeNotificationType.NOTIFY_IF_NOT_NEW_GROUP);
         }
 
-        Token tabGroupId = tab.getTabGroupId();
+        TabGroupId tabGroupId = tab.getTabGroupId();
         assert tabGroupId != null;
         tabModel.setTabGroupColor(tabGroupId, color);
 

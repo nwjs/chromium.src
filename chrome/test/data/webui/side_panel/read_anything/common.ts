@@ -4,9 +4,9 @@
 import type {CrActionMenuElement} from '//resources/cr_elements/cr_action_menu/cr_action_menu.js';
 import type {CrLazyRenderLitElement} from '//resources/cr_elements/cr_lazy_render/cr_lazy_render_lit.js';
 import type {AppElement} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
-import {AudioBrowserProxyImpl, BrowserProxy, ContentBrowserProxyImpl, ContentController, LineFocusController, MetricsBrowserProxyImpl, NodeStore, playFromSelectionTimeout, ReadAloudHighlighter, ReadAloudNode, ReadAloudNodeStore, ReadAnythingLogger, SelectionController, setInstance, SpeechBrowserProxyImpl, SpeechController, TextSegmenter, ToolbarEvent, VisualBrowserProxyImpl, VoiceLanguageController, VoiceNotificationManager, WordBoundaries} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+import {AudioBrowserProxyImpl, BlockSelectionHighlighter, BrowserProxy, ContentBrowserProxyImpl, ContentController, LineFocusController, MetricsBrowserProxyImpl, NodeStore, playFromSelectionTimeout, ReadAloudHighlighter, ReadAloudNode, ReadAloudNodeStore, ReadAnythingLogger, SelectionController, setInstance, SpeechBrowserProxyImpl, SpeechController, TextSegmenter, ToolbarEvent, VisualBrowserProxyImpl, VoiceLanguageController, VoiceNotificationManager, WordBoundaries} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 import type {Segment} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
-import {assertEquals, assertStringContains, assertStringExcludes, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
+import {assertEquals, assertNotEquals, assertStringContains, assertStringExcludes, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
 import {MockTimer} from 'chrome-untrusted://webui-test/mock_timer.js';
 import {microtasksFinished} from 'chrome-untrusted://webui-test/test_util.js';
 
@@ -14,12 +14,13 @@ import {TestAudioBrowserProxy} from './test_audio_browser_proxy.js';
 import {TestColorUpdaterBrowserProxy} from './test_color_updater_browser_proxy.js';
 import {TestContentBrowserProxy} from './test_content_browser_proxy.js';
 import {TestMetricsBrowserProxy} from './test_metrics_browser_proxy.js';
-import {TestReadAloudModelBrowserProxy} from './test_read_aloud_browser_proxy.js';
+import {TestReadAloudModel} from './test_read_aloud_model.js';
 import {TestSpeechBrowserProxy} from './test_speech_browser_proxy.js';
 import {TestVisualBrowserProxy} from './test_visual_browser_proxy.js';
 
 export interface TestSetupResult {
   audioBrowserProxy: TestAudioBrowserProxy;
+  blockSelectionHighlighter: BlockSelectionHighlighter;
   browserProxy: TestColorUpdaterBrowserProxy;
   contentBrowserProxy: TestContentBrowserProxy;
   contentController: ContentController;
@@ -29,7 +30,7 @@ export interface TestSetupResult {
   metrics: TestMetricsBrowserProxy;
   nodeStore: NodeStore;
   notificationManager: VoiceNotificationManager;
-  readAloudModel: TestReadAloudModelBrowserProxy;
+  readAloudModel: TestReadAloudModel;
   readAloudNodeStore: ReadAloudNodeStore;
   selectionController: SelectionController;
   speech: TestSpeechBrowserProxy;
@@ -46,17 +47,30 @@ export interface AppTestSetupResult extends TestSetupResult {
 
 export interface AppTestFlags {
   readAnythingImprovedUiEnabled?: boolean;
-  // Uses the real ReadAloud model instead of TestReadAloudModelBrowserProxy.
+  // Uses the real ReadAloud model instead of TestReadAloudModel.
   // Only for integration tests that need text segmented from the DOM.
   useRealReadAloudModel?: boolean;
 }
 
+// Saved so stubAnimationFrame() doesn't leak into later tests.
+const originalRequestAnimationFrame = window.requestAnimationFrame;
+
+// Clearing the DOM doesn't remove listeners on document, so
+// setupTestEnvironment() aborts this to remove ones from earlier tests.
+let documentListenerController = new AbortController();
+
 // Initializes all singletons, mocks, and controllers in their strict
 // dependency order without creating an AppElement.
 export function setupTestEnvironment(flags?: AppTestFlags): TestSetupResult {
-  // Clearing the DOM must always be done first.
+  // Remove listeners from earlier tests first, so none of them can run while
+  // the DOM is cleared.
+  documentListenerController.abort();
+  documentListenerController = new AbortController();
+
+  // Clearing the DOM must be done before anything else is set up.
   document.body.innerHTML = window.trustedTypes!.emptyHTML;
   window.scrollTo(0, 0);
+  window.requestAnimationFrame = originalRequestAnimationFrame;
 
   // Browser Proxies: no dependencies.
   const browserProxy = new TestColorUpdaterBrowserProxy();
@@ -77,11 +91,13 @@ export function setupTestEnvironment(flags?: AppTestFlags): TestSetupResult {
   // These depend on browser proxies only.
   const metrics = mockMetrics();
   const logger = ReadAnythingLogger.getInstance();
-  const readAloudModel = new TestReadAloudModelBrowserProxy();
+  const readAloudModel = new TestReadAloudModel();
   // A null instance makes getReadAloudModel() lazily create the real model.
   setInstance(flags?.useRealReadAloudModel ? null : readAloudModel);
   const nodeStore = new NodeStore();
   NodeStore.setInstance(nodeStore);
+  const blockSelectionHighlighter = new BlockSelectionHighlighter();
+  BlockSelectionHighlighter.setInstance(blockSelectionHighlighter);
   const readAloudNodeStore = new ReadAloudNodeStore();
   ReadAloudNodeStore.setInstance(readAloudNodeStore);
   const notificationManager = new VoiceNotificationManager();
@@ -113,6 +129,7 @@ export function setupTestEnvironment(flags?: AppTestFlags): TestSetupResult {
 
   return {
     audioBrowserProxy,
+    blockSelectionHighlighter,
     browserProxy,
     contentBrowserProxy,
     contentController,
@@ -165,6 +182,12 @@ export function mockMetrics(): TestMetricsBrowserProxy {
 export function emitEvent(
     app: AppElement, name: string, options?: CustomEventInit): void {
   app.$.toolbar.dispatchEvent(new CustomEvent(name, options));
+}
+
+// Adds a document listener that the next setupTestEnvironment() call removes.
+export function addDocumentListener(type: string, listener: EventListener) {
+  document.addEventListener(
+      type, listener, {signal: documentListenerController.signal});
 }
 
 // Runs the requestAnimationFrame callback immediately
@@ -250,8 +273,7 @@ export function createSpeechSynthesisVoice(
       overrides || {});
 }
 
-export function setContent(
-    text: string, model: TestReadAloudModelBrowserProxy): Node {
+export function setContent(text: string, model: TestReadAloudModel): Node {
   const id = 2;
   const node = document.createTextNode(text);
   NodeStore.getInstance().setDomNode(node, id);
@@ -262,6 +284,36 @@ export function setContent(
     model.setCurrentTextContent(text);
   }
   return node;
+}
+
+// Stores a new <p> element in the NodeStore for each of the given ids.
+export function setDomNodes(axNodeIds: number[]): Node[] {
+  return axNodeIds.map(id => {
+    const element = document.createElement('p');
+    NodeStore.getInstance().setDomNode(element, id);
+    return element;
+  });
+}
+
+// Plays or pauses speech for a new <p> with the given text. If a model is
+// given, also sets the text as the current content.
+export function onPlayPauseToggle(
+    text: string, model?: TestReadAloudModel): HTMLElement {
+  if (model) {
+    setContent(text, model);
+  }
+  const element = document.createElement('p');
+  element.textContent = text;
+  SpeechController.getInstance().onPlayPauseToggle(element);
+  return element;
+}
+
+// Returns the trimmed text of the speak call at `callIndex`, which must be
+// the latest call.
+export function getSpokenText(
+    speech: TestSpeechBrowserProxy, callIndex = 0): string {
+  assertEquals(callIndex + 1, speech.getCallCount('speak'));
+  return speech.getArgs('speak')[callIndex].text.trim();
 }
 
 function getInnerHtml(axNodeId: number): string {
@@ -280,6 +332,48 @@ export function assertHtmlContains(partialHtml: string, axNodeId: number) {
 
 export function assertHtmlExcludes(partialHtml: string, axNodeId: number) {
   assertStringExcludes(getInnerHtml(axNodeId), partialHtml);
+}
+
+// Compares font names, ignoring case, quotes, and surrounding whitespace.
+export function assertFontsEqual(actual: string, expected: string): void {
+  assertEquals(
+      expected.trim().toLowerCase().replaceAll('"', ''),
+      actual.trim().toLowerCase().replaceAll('"', ''));
+}
+
+export function getLineFocusPadding(app: AppElement): number {
+  const val = app.style.getPropertyValue('--line-focus-padding');
+  return val ? parseInt(val) : 0;
+}
+
+// Styles a line focus test container so each text line is 40px tall.
+export function applyContainerStyles(container: HTMLElement): void {
+  container.style.whiteSpace = 'pre';
+  container.style.width = 'max-content';
+  container.style.margin = '0';
+  container.style.fontSize = '20px';
+  container.style.lineHeight = '2';
+}
+
+// Adds a styled <p> with 3 lines of text to the page for line focus tests.
+export function createShortContainer(): HTMLElement {
+  const container = document.createElement('p');
+  container.innerText =
+      'I\'ve heard it said\nThat people come into our lives\nfor a reason.\n';
+  applyContainerStyles(container);
+  document.body.appendChild(container);
+  return container;
+}
+
+// Builds a single-word Segment[] at the word's location in `line`.
+export function createWordSegment(
+    node: ReadAloudNode, line: string, word: string): Segment[] {
+  const text = node.getText();
+  const lineOffset = text.indexOf(line);
+  assertNotEquals(-1, lineOffset);
+  const wordOffset = line.indexOf(word);
+  assertNotEquals(-1, wordOffset);
+  return [{node, start: lineOffset + wordOffset, length: word.length}];
 }
 
 export function setWindowSize(height: number, width: number) {

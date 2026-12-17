@@ -656,21 +656,6 @@ TEST_F(DevicePolicyDecoderTest,
           device_user_initiated_flex_system_firmware_updates_enabled_value));
 }
 
-TEST_F(DevicePolicyDecoderTest, DeviceSystemAecEnabled) {
-  em::ChromeDeviceSettingsProto device_policy;
-
-  DecodeUnsetDevicePolicyTestHelper(device_policy,
-                                    key::kDeviceSystemAecEnabled);
-
-  base::Value device_system_aec_enabled_value(true);
-  device_policy.mutable_device_system_aec_enabled()
-      ->set_device_system_aec_enabled(
-          device_system_aec_enabled_value.GetBool());
-
-  DecodeDevicePolicyTestHelper(device_policy, key::kDeviceSystemAecEnabled,
-                               std::move(device_system_aec_enabled_value));
-}
-
 TEST_F(DevicePolicyDecoderTest,
        DecodeDeviceLocalAccountsWithoutEphemeralModeField) {
   em::ChromeDeviceSettingsProto device_policy;
@@ -1068,6 +1053,16 @@ TEST_F(DevicePolicyDecoderTest, DeviceMaxUserProfiles) {
                                base::Value(5));
 }
 
+TEST_F(DevicePolicyDecoderTest, DeviceOsMigrationTargetDate) {
+  em::ChromeDeviceSettingsProto device_policy;
+  DecodeUnsetDevicePolicyTestHelper(device_policy,
+                                    key::kDeviceOsMigrationTargetDate);
+
+  device_policy.mutable_deviceosmigrationtargetdate()->set_value(1735689600);
+  DecodeDevicePolicyTestHelper(device_policy, key::kDeviceOsMigrationTargetDate,
+                               base::Value(1735689600));
+}
+
 TEST_F(DevicePolicyDecoderTest, DeviceMetricsReportingEnabled) {
   em::ChromeDeviceSettingsProto device_policy;
 
@@ -1114,6 +1109,112 @@ TEST_F(DevicePolicyDecoderTest, DeviceMetricsReportingEnabled) {
                                     base::Value(true), nullptr);
     EXPECT_TRUE(entry->Equals(expected_entry));
   }
+}
+
+TEST_F(DevicePolicyDecoderTest,
+       DecodeDeviceSystemNetworkRequestsAutoSelectCertificateForUrls) {
+  constexpr char kValidRulesJson[] = R"([
+    {
+      "pattern": "https://proxy.example.com",
+      "filter": {
+        "ISSUER": {
+          "CN": "Test CA"
+        }
+      }
+    }
+  ])";
+
+  em::ChromeDeviceSettingsProto device_policy;
+  DecodeUnsetDevicePolicyTestHelper(
+      device_policy,
+      key::kDeviceSystemNetworkRequestsAutoSelectCertificateForUrls);
+
+  auto decoding_result = DecodeJsonStringAndNormalize(
+      kValidRulesJson,
+      key::kDeviceSystemNetworkRequestsAutoSelectCertificateForUrls);
+  ASSERT_TRUE(decoding_result.has_value());
+  base::Value expected_rules(decoding_result->decoded_json.Clone());
+
+  device_policy
+      .mutable_devicesystemnetworkrequestsautoselectcertificateforurls()
+      ->set_value(kValidRulesJson);
+
+  DecodeDevicePolicyTestHelper(
+      device_policy,
+      key::kDeviceSystemNetworkRequestsAutoSelectCertificateForUrls,
+      std::move(expected_rules));
+}
+
+TEST_F(DevicePolicyDecoderTest,
+       DecodeDeviceSystemNetworkRequestsAutoSelectCertificateForUrlsError) {
+  em::ChromeDeviceSettingsProto device_policy;
+  device_policy
+      .mutable_devicesystemnetworkrequestsautoselectcertificateforurls()
+      ->set_value(kInvalidJson);
+
+  PolicyBundle bundle;
+  PolicyMap& policies = bundle.Get(PolicyNamespace(POLICY_DOMAIN_CHROME, ""));
+
+  base::WeakPtr<ExternalDataManager> external_data_manager;
+  DecodeDevicePolicy(device_policy, external_data_manager, &policies);
+
+  const PolicyMap::Entry* entry = policies.Get(
+      key::kDeviceSystemNetworkRequestsAutoSelectCertificateForUrls);
+  ASSERT_NE(entry, nullptr);
+  EXPECT_TRUE(entry->HasMessage(PolicyMap::MessageType::kError));
+  EXPECT_TRUE(base::StartsWith(
+      entry->GetLocalizedMessages(PolicyMap::MessageType::kError,
+                                  PolicyMap::Entry::L10nLookupFunction()),
+      kInvalidJsonParsingErrorPrefix));
+}
+
+TEST_F(
+    DevicePolicyDecoderTest,
+    DecodeDeviceSystemNetworkRequestsAutoSelectCertificateForUrlsDropsInvalidEntry) {
+  constexpr char kMixedRulesJson[] = R"([
+    {
+      "pattern": "https://proxy.example.com",
+      "filter": {
+        "ISSUER": {
+          "CN": "Test CA"
+        }
+      }
+    },
+    {
+      "pattern": "https://missing-filter.example.com"
+    }
+  ])";
+  constexpr char kExpectedValidRulesJson[] = R"([
+    {
+      "pattern": "https://proxy.example.com",
+      "filter": {
+        "ISSUER": {
+          "CN": "Test CA"
+        }
+      }
+    }
+  ])";
+
+  em::ChromeDeviceSettingsProto device_policy;
+  device_policy
+      .mutable_devicesystemnetworkrequestsautoselectcertificateforurls()
+      ->set_value(kMixedRulesJson);
+
+  PolicyBundle bundle;
+  PolicyMap& policies = bundle.Get(PolicyNamespace(POLICY_DOMAIN_CHROME, ""));
+  DecodeDevicePolicy(device_policy, /*external_data_manager=*/nullptr,
+                     &policies);
+
+  const PolicyMap::Entry* entry = policies.Get(
+      key::kDeviceSystemNetworkRequestsAutoSelectCertificateForUrls);
+  ASSERT_NE(entry, nullptr);
+  ASSERT_TRUE(entry->value_unsafe());
+  auto expected = DecodeJsonStringAndNormalize(
+      kExpectedValidRulesJson,
+      key::kDeviceSystemNetworkRequestsAutoSelectCertificateForUrls);
+  ASSERT_TRUE(expected.has_value());
+  EXPECT_EQ(*entry->value_unsafe(), expected->decoded_json);
+  EXPECT_TRUE(entry->HasMessage(PolicyMap::MessageType::kError));
 }
 
 }  // namespace policy

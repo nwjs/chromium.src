@@ -29,6 +29,7 @@
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
 #include "components/autofill/core/browser/foundations/autofill_driver.h"
+#include "components/autofill/core/browser/foundations/autofill_manager.h"
 #include "components/autofill/core/browser/foundations/browser_autofill_manager.h"
 #include "components/autofill/core/browser/integrators/one_time_tokens/form_cache_query_util.h"
 #include "components/autofill/core/browser/integrators/one_time_tokens/otp_field_detector.h"
@@ -627,17 +628,17 @@ void OtpManagerImpl::OnOneTimeTokenReceived(
         base::BindOnce(
             [](base::OnceCallback<void(OneTimeTokensPhishGuardVerdict)>
                    show_suggestions,
-               base::TimeTicks start_time, bool is_phishing_site) {
+               base::TimeTicks start_time,
+               OneTimeTokensPhishGuardVerdict verdict) {
+              CHECK(verdict != OneTimeTokensPhishGuardVerdict::kUnknown &&
+                    verdict != OneTimeTokensPhishGuardVerdict::kTimedOut);
               if (show_suggestions.IsCancelled()) {
                 return;
               }
               base::UmaHistogramTimes(
                   "Autofill.OneTimeTokens.PhishGuard.Latency",
                   base::TimeTicks::Now() - start_time);
-              std::move(show_suggestions)
-                  .Run(is_phishing_site
-                           ? OneTimeTokensPhishGuardVerdict::kPhishing
-                           : OneTimeTokensPhishGuardVerdict::kNotPhishing);
+              std::move(show_suggestions).Run(verdict);
             },
             std::move(show_suggestions), start_time));
   } else {
@@ -696,6 +697,11 @@ void OtpManagerImpl::MaybeShowOtpSuggestionsForSms(
         << LoggingScope::kOneTimeTokens << LogMessage::kSuggestionSuppressed
         << "Reason: PhishGuard verdict is phishing.";
     suggestions.clear();
+  } else if (verdict == OneTimeTokensPhishGuardVerdict::kCheckFailed) {
+    LOG_AF(owner_->client().GetCurrentLogManager())
+        << LoggingScope::kOneTimeTokens << LogMessage::kSuggestionSuppressed
+        << "Reason: PhishGuard check failed.";
+    suggestions.clear();
   } else if (!suggestions.empty()) {
     LOG_AF(owner_->client().GetCurrentLogManager())
         << LoggingScope::kOneTimeTokens
@@ -740,6 +746,10 @@ void OtpManagerImpl::MaybeShowOtpSuggestionsForGmail(
       LOG_AF(owner_->client().GetCurrentLogManager())
           << LoggingScope::kOneTimeTokens << LogMessage::kSuggestionSuppressed
           << "Reason: PhishGuard verdict is phishing.";
+    } else if (verdict == OneTimeTokensPhishGuardVerdict::kCheckFailed) {
+      LOG_AF(owner_->client().GetCurrentLogManager())
+          << LoggingScope::kOneTimeTokens << LogMessage::kSuggestionSuppressed
+          << "Reason: PhishGuard check failed.";
     } else if (!IsActiveNonEmbeddedDriver(owner_->driver())) {
       LOG_AF(owner_->client().GetCurrentLogManager())
           << LoggingScope::kOneTimeTokens << LogMessage::kSuggestionSuppressed
@@ -764,6 +774,12 @@ void OtpManagerImpl::MaybeShowOtpSuggestionsForGmail(
     LOG_AF(owner_->client().GetCurrentLogManager())
         << LoggingScope::kOneTimeTokens << LogMessage::kSuggestionSuppressed
         << "Reason: PhishGuard verdict is phishing.";
+    return;
+  }
+  if (verdict == OneTimeTokensPhishGuardVerdict::kCheckFailed) {
+    LOG_AF(owner_->client().GetCurrentLogManager())
+        << LoggingScope::kOneTimeTokens << LogMessage::kSuggestionSuppressed
+        << "Reason: PhishGuard check failed.";
     return;
   }
 
@@ -822,7 +838,7 @@ const AutofillField* OtpManagerImpl::GetTargetOtpField() const {
 }
 
 bool OtpManagerImpl::IsOtpDeliveryBlocked() {
-  return owner_->client().DocumentUsedWebOTP();
+  return owner_->DocumentUsedWebOtp();
 }
 
 bool OtpManagerImpl::IsOtpFieldDetected() const {

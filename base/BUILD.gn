@@ -84,9 +84,12 @@ declare_args() {
   # for 32-bit architecture.
   ios_stack_profiler_enabled = true
 
-  # Set to true to enable icu4x transliterator
+  # Set to true to enable icu4x transliterator (not built in Cronet).
   enable_rust_translit = false
 }
+
+assert(!enable_rust_translit || !is_cronet_build,
+       "enable_rust_translit is not supported in Cronet builds")
 
 # Mutex priority inheritance is disabled by default due to security
 # vulnerabilities in older versions of Linux kernel and glibc. However,
@@ -228,6 +231,7 @@ source_set("asan_raw_ptr_service") {
       ":tracing_buildflags",
       "//base/allocator/partition_allocator/src/partition_alloc",
       "//build:blink_buildflags",
+      "//build/rust/crubit:annotations",
       "//third_party/abseil-cpp:absl",
       "//third_party/perfetto:libperfetto",
     ]
@@ -441,10 +445,6 @@ component("base") {
     "memory/free_deleter.h",
     "memory/index_pointer.h",
     "memory/memory_pressure_level.h",
-    "memory/memory_pressure_listener.cc",
-    "memory/memory_pressure_listener.h",
-    "memory/memory_pressure_listener_registry.cc",
-    "memory/memory_pressure_listener_registry.h",
     "memory/page_size.h",
     "memory/platform_shared_memory_handle.cc",
     "memory/platform_shared_memory_handle.h",
@@ -623,8 +623,6 @@ component("base") {
     "power_monitor/power_monitor.h",
     "power_monitor/power_monitor_device_source.cc",
     "power_monitor/power_monitor_device_source.h",
-    "power_monitor/power_monitor_features.cc",
-    "power_monitor/power_monitor_features.h",
     "power_monitor/power_monitor_source.cc",
     "power_monitor/power_monitor_source.h",
     "power_monitor/power_observer.h",
@@ -871,6 +869,8 @@ component("base") {
     "task/sequence_manager/work_queue_sets.h",
     "task/sequence_manager/work_tracker.cc",
     "task/sequence_manager/work_tracker.h",
+    "task/sequenced_rust_ffi.cc",
+    "task/sequenced_rust_ffi.h",
     "task/sequenced_task_runner.cc",
     "task/sequenced_task_runner.h",
     "task/sequenced_task_runner_helpers.h",
@@ -1185,7 +1185,11 @@ component("base") {
   deps += [ "//third_party/zlib" ]
 
   deps += [
+    # TODO(https://crbug.com/495537792): Remove direct dependency on
+    # `logging/rust_logger` after moving
+    # `.../rust_logger/print_rust_log_ffi.cc` to its own, separate target.
     "logging/rust_logger",
+    "logging/rust_logger:cpp_api",
     "//third_party/rust/serde_json_lenient/v0_2/wrapper",
   ]
 
@@ -1232,6 +1236,10 @@ component("base") {
   # Base provides conversions between CXX types and base types (e.g.
   # std::string_view).
   public_deps += [ "//build/rust:cxx_cppdeps" ]
+
+  # Public headers (e.g. `memory/weak_ptr.h`) use Crubit annotations (e.g.
+  # `CRUBIT_NEVER_BITWISE_RELOCATABLE`).
+  public_deps += [ "//build/rust/crubit:annotations" ]
 
   # Needed for <atomic> if using newer C++ library than sysroot, except if
   # building inside the cros_sdk environment - use host_toolchain as a
@@ -1311,7 +1319,6 @@ component("base") {
       "android/memory_pressure_listener_android.cc",
       "android/memory_pressure_listener_android.h",
       "android/memory_purge_manager_android.cc",
-      "android/memory_purge_manager_android.h",
       "android/path_service_android.cc",
       "android/path_utils.cc",
       "android/path_utils.h",
@@ -1482,8 +1489,6 @@ component("base") {
       "android/jni_array.h",
       "android/jni_bytebuffer.cc",
       "android/jni_bytebuffer.h",
-      "android/jni_registrar.cc",
-      "android/jni_registrar.h",
       "android/jni_string.cc",
       "android/jni_string.h",
       "android/jni_utils.cc",
@@ -1906,6 +1911,8 @@ component("base") {
       "memory/platform_shared_memory_mapper_win.cc",
       "memory/platform_shared_memory_region_win.cc",
       "memory/protected_memory_win.cc",
+      "message_loop/message_pump_for_io_event_win.cc",
+      "message_loop/message_pump_for_io_event_win.h",
       "message_loop/message_pump_win.cc",
       "message_loop/message_pump_win.h",
       "moving_window.h",
@@ -2251,6 +2258,8 @@ component("base") {
       "mac/scoped_mach_msg_destroy.h",
       "mac/scoped_sending_event.h",
       "mac/scoped_sending_event.mm",
+      "mac/workgroup.cc",
+      "mac/workgroup.h",
       "message_loop/message_pump_kqueue.cc",
       "message_loop/message_pump_kqueue.h",
       "power_monitor/battery_level_provider_mac.mm",
@@ -2436,8 +2445,10 @@ component("base") {
       "process/set_process_title_linux.h",
       "system/sys_info_linux.cc",
     ]
-    if (!is_cronet_build) {
-      # These dependencies are not required on Android.
+    if (!is_cronet_for_aosp_build) {
+      # Excluded for AOSP Cronet exports so host tools built in Soong do not
+      # pull in symbolize/xdg_user_dirs, while kept for Chromium-built Cronet
+      # host tools (e.g. tld_cleanup) that link base_paths_posix.cc.
       sources += [
         "nix/mime_util_xdg.cc",
         "nix/mime_util_xdg.h",
@@ -2559,6 +2570,7 @@ component("base") {
     "trace_event/log_message.h",
     "trace_event/malloc_dump_provider.cc",
     "trace_event/malloc_dump_provider.h",
+    "trace_event/malloc_dump_provider_internal.h",
     "trace_event/measured_memory_dump_provider_info.cc",
     "trace_event/measured_memory_dump_provider_info.h",
     "trace_event/memory_allocator_dump.cc",
@@ -2651,6 +2663,20 @@ component("base") {
     ]
   }
 
+  if (is_win) {
+    sources += [ "trace_event/malloc_dump_provider_win.cc" ]
+  } else if (is_apple) {
+    sources += [ "trace_event/malloc_dump_provider_apple.cc" ]
+  } else if (is_fuchsia) {
+    sources += [ "trace_event/malloc_dump_provider_fuchsia.cc" ]
+  } else {
+    sources += [ "trace_event/malloc_dump_provider_mallinfo.cc" ]
+  }
+
+  if (use_partition_alloc) {
+    sources += [ "trace_event/malloc_dump_provider_partition_alloc.cc" ]
+  }
+
   if (use_partition_alloc_as_malloc) {
     sources += [
       "trace_event/address_space_dump_provider.cc",
@@ -2700,10 +2726,13 @@ group("base_rust") {
   public_deps = [
     ":callback",
     ":command_line",
+    ":dump_without_crashing",
     ":feature",
     ":file_path",
     ":histogram",
+    ":location",
     ":run_loop",
+    ":sequenced",
     ":sequenced_task_runner",
     ":unguessable_token",
   ]
@@ -2825,6 +2854,26 @@ rust_static_library("command_line") {
   ]
 }
 
+source_set("dump_without_crashing_shim") {
+  sources = [
+    "debug/dump_without_crashing_rust_shim.cc",
+    "debug/dump_without_crashing_rust_shim.h",
+  ]
+  deps = [ "//base" ]
+}
+
+rust_static_library("dump_without_crashing") {
+  sources = [ "debug/dump_without_crashing.rs" ]
+  crate_root = "debug/dump_without_crashing.rs"
+  cxx_bindings = [ "debug/dump_without_crashing.rs" ]
+  allow_unsafe = true
+  deps = [
+    ":dump_without_crashing_shim",
+    ":location",
+    "//base",
+  ]
+}
+
 rust_static_library("feature") {
   sources = [ "feature.rs" ]
   crate_root = "feature.rs"
@@ -2856,6 +2905,14 @@ rust_static_library("unguessable_token") {
     "//base",
     "//third_party/rust/subtle/v2:lib",
   ]
+}
+
+rust_static_library("location") {
+  sources = [ "location.rs" ]
+  crate_root = "location.rs"
+  cxx_bindings = [ "location.rs" ]
+  allow_unsafe = true
+  deps = [ "//base" ]
 }
 
 rust_static_library("histogram") {
@@ -2890,6 +2947,17 @@ source_set("histogram_shim") {
     "//base",
     "//third_party/rust/cxx/v1:lib",
   ]
+}
+
+rust_static_library("sequenced") {
+  sources = [
+    "task/sequenced.rs",
+    "task/thread_lock.rs",
+  ]
+  crate_root = "task/sequenced.rs"
+  cxx_bindings = [ "task/thread_lock.rs" ]
+  allow_unsafe = true
+  deps = [ "//base" ]
 }
 
 rust_static_library("sequenced_task_runner") {
@@ -2960,21 +3028,29 @@ rust_static_library("base_rust_unittests") {
   sources = [
     "base_rust_unittests.rs",
     "command_line_unittest.rs",
+    "debug/dump_without_crashing_unittest.rs",
     "files/file_path_unittest.rs",
+    "location_unittest.rs",
     "metrics/histogram_unittest.rs",
     "task/sequenced_task_runner_unittest.rs",
+    "task/thread_lock_unittest.rs",
   ]
   crate_root = "base_rust_unittests.rs"
   deps = [
     ":command_line",
+    ":dump_without_crashing",
     ":file_path",
     ":histogram",
+    ":location",
     ":scoped_refptr",
+    ":sequenced",
     ":sequenced_task_runner",
     ":sequenced_task_runner_test_bridge",
+    "//base/test:dump_without_crashing_tester",
     "//base/test:histogram_tester",
     "//base/test:task_environment",
     "//testing/rust_gtest_interop",
+    "//third_party/rust/static_assertions/v1:lib",
   ]
 }
 
@@ -3262,7 +3338,6 @@ if (enable_rust_translit) {
     crate_root = "i18n/transliterator.rs"
     sources = [
       "i18n/translit/custom_transliterator.rs",
-      "i18n/translit/mod.rs",
       "i18n/transliterator.rs",
     ]
     cxx_bindings = [ "i18n/transliterator.rs" ]
@@ -3272,8 +3347,6 @@ if (enable_rust_translit) {
       "//third_party/rust/icu_experimental/v0_7:lib",
       "//third_party/rust/icu_locale_core/v2:lib",
       "//third_party/rust/icu_normalizer/v2:lib",
-      "//third_party/rust/icu_properties/v2:lib",
-      "//third_party/rust/icu_provider/v2:lib",
     ]
   }
 }
@@ -3317,8 +3390,8 @@ component("i18n") {
     "i18n/string_search.h",
     "i18n/time_formatting.cc",
     "i18n/time_formatting.h",
-    "i18n/transliterator.cc",
-    "i18n/transliterator.h",
+    "i18n/unicode_string_util.cc",
+    "i18n/unicode_string_util.h",
     "i18n/unicodestring.h",
     "i18n/utf8_validator_tables.cc",
     "i18n/utf8_validator_tables.h",
@@ -3335,13 +3408,19 @@ component("i18n") {
     "//third_party/icu",
   ]
   deps = [
-    ":i18n_transliterator",
     "//base/i18n/internal:canonical_language_tags",
     "//build:chromecast_buildflags",
   ]
 
-  if (enable_rust_translit) {
-    deps += [ ":i18n_transliterator_ffi" ]
+  if (!is_cronet_build) {
+    sources += [
+      "i18n/transliterator.cc",
+      "i18n/transliterator.h",
+    ]
+    deps += [ ":i18n_transliterator" ]
+    if (enable_rust_translit) {
+      deps += [ ":i18n_transliterator_ffi" ]
+    }
   }
   if (!is_debug) {
     configs -= [ "//build/config/compiler:default_optimization" ]
@@ -3932,7 +4011,7 @@ test("base_unittests") {
     "i18n/string_search_unittest.cc",
     "i18n/time_formatting_unittest.cc",
     "i18n/timezone_unittest.cc",
-    "i18n/transliterator_unittest.cc",
+    "i18n/unicode_string_util_unittest.cc",
     "json/json_reader_unittest.cc",
     "json/json_value_converter_unittest.cc",
     "json/json_value_serializer_unittest.cc",
@@ -3944,8 +4023,8 @@ test("base_unittests") {
     "macros/is_empty_unittest.cc",
     "memory/aligned_memory_unittest.cc",
     "memory/available_memory_monitor_unittest.cc",
+    "memory/discardable_memory_allocator_unittest.cc",
     "memory/discardable_shared_memory_unittest.cc",
-    "memory/memory_pressure_listener_unittest.cc",
     "memory/platform_shared_memory_region_unittest.cc",
     "memory/protected_memory_unittest.cc",
     "memory/ptr_util_unittest.cc",
@@ -4237,7 +4316,10 @@ test("base_unittests") {
     # location_unittest.cc fails gn check for tracing-shimmed Cronet builds.
     # Cronet buildbot do not run base_unittests, so exclusing this test
     # instead of adding a nogncheck is preferred (crbug.com/1400235).
-    sources += [ "location_unittest.cc" ]
+    sources += [
+      "i18n/transliterator_unittest.cc",
+      "location_unittest.cc",
+    ]
   }
 
   if (!(current_cpu == "riscv64" || current_cpu == "loong64" ||
@@ -4305,6 +4387,10 @@ test("base_unittests") {
     # TODO(crbug.com/40158212): Move partition_alloc tests into its repository.
     "allocator/partition_allocator/src/partition_alloc:test_support",
   ]
+
+  if (!is_cronet_build) {
+    deps += [ ":i18n_transliterator" ]
+  }
 
   # TODO(https://crbug.com/532647976): Add test coverage to ChromeOS and Fuchsia
   # after fixing linking errors found by
@@ -4498,6 +4584,7 @@ test("base_unittests") {
       "files/scoped_file_linux_unittest.cc",
       "nix/mime_util_xdg_unittest.cc",
       "process/set_process_title_linux_unittest.cc",
+      "test/launcher/test_launcher_fork_server_unittest.cc",
       "version_info/nix/version_extra_utils_unittest.cc",
     ]
 
@@ -4596,6 +4683,7 @@ test("base_unittests") {
       "android/scudo_purge_coordinator_unittest.cc",
       "android/sys_utils_unittest.cc",
       "android/token_android_unittest.cc",
+      "android/trace_event_binding_unittest.cc",
       "android/unguessable_token_android_unittest.cc",
     ]
 
@@ -4656,6 +4744,7 @@ test("base_unittests") {
       "mac/pasteboard_changed_observation_unittest.mm",
       "mac/process_requirement_unittest.cc",
       "mac/scoped_sending_event_unittest.mm",
+      "mac/workgroup_unittest.cc",
       "message_loop/message_pump_apple_unittest.mm",
       "power_monitor/thermal_state_observer_mac_unittest.mm",
       "process/memory_unittest_mac.h",
@@ -5479,6 +5568,7 @@ if (is_android) {
     srcjar_deps = [ ":bundle_utils_jni" ]
     sources = [ "android/java/src/org/chromium/base/BundleUtils.java" ]
     deps = [
+      ":build_info_java",
       ":log_java",
       ":metrics_java",
       ":resetters_java",
@@ -6065,6 +6155,7 @@ if (is_android) {
       "android/java/src/org/chromium/base/shared_preferences/KnownPreferenceKeyRegistries.java",
       "android/java/src/org/chromium/base/shared_preferences/PreferenceKeyChecker.java",
       "android/java/src/org/chromium/base/shared_preferences/PreferenceKeyRegistry.java",
+      "android/java/src/org/chromium/base/shared_preferences/SharedPreferenceObserver.java",
       "android/java/src/org/chromium/base/shared_preferences/SharedPreferencesManager.java",
       "android/java/src/org/chromium/base/shared_preferences/StrictPreferenceKeyChecker.java",
     ]
@@ -6394,6 +6485,7 @@ if (is_android) {
 
   robolectric_library("base_junit_test_support") {
     sources = [
+      "test/android/junit/src/org/chromium/base/memory_coordinator/TestMemoryConsumerRegistry.java",
       "test/android/junit/src/org/chromium/base/test/BaseJvmTestRunner.java",
       "test/android/junit/src/org/chromium/base/test/BaseRobolectricAndroidConfigurer.java",
       "test/android/junit/src/org/chromium/base/test/BaseRobolectricTestListener.java",
@@ -6525,6 +6617,7 @@ if (is_android) {
       ":base_shared_preferences_java",
       ":content_uri_utils_java",
       ":features_java",
+      ":file_error_java",
       ":flagged_apis_java",
       ":jni_callbacks_junit_tests_java",
       ":location_junit_tests",
@@ -6595,6 +6688,7 @@ if (is_android) {
     sources = [
       "test/android/java/src/org/chromium/base/InputHintCheckerTestUtil.java",
       "test/android/java/src/org/chromium/base/JniAndroidTestUtils.java",
+      "test/android/java/src/org/chromium/base/TraceEventNativeTestSupport.java",
     ]
   }
 
@@ -6615,6 +6709,7 @@ if (is_android) {
       "test/android/java/src/org/chromium/base/InputHintCheckerTestUtil.java",
       "test/android/java/src/org/chromium/base/JavaHandlerThreadHelpers.java",
       "test/android/java/src/org/chromium/base/JniAndroidTestUtils.java",
+      "test/android/java/src/org/chromium/base/TraceEventNativeTestSupport.java",
     ]
   }
 }  # is_android
@@ -6777,7 +6872,10 @@ fuzzer_test("time_fuzzer") {
 
 fuzzer_test("utf_string_conversions_fuzzer") {
   sources = [ "strings/utf_string_conversions_fuzzer.cc" ]
-  deps = [ "//base" ]
+  deps = [
+    "//base",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
+  ]
 }
 
 fuzzer_test("pickle_fuzzer") {

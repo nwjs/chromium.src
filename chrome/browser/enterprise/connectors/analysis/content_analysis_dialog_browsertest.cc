@@ -38,8 +38,10 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "ui/accessibility/ax_node_data.h"
+#include "ui/base/clipboard/clipboard_format_type.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/views/accessibility/view_accessibility.h"
@@ -50,6 +52,8 @@
 #include "ui/views/test/ax_event_counter.h"
 #include "ui/views/test/views_test_utils.h"
 #include "ui/web_dialogs/test/test_web_dialog_delegate.h"
+#include "url/gurl.h"
+#include "url/url_constants.h"
 
 namespace enterprise_connectors {
 
@@ -819,8 +823,8 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDialogWarningBrowserTest, Test) {
   SetQuitClosure(run_loop.QuitClosure());
 
   ContentAnalysisDelegate::Data data;
-  data.text.emplace_back(text());
-  data.text.emplace_back(text());
+  data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), text());
+  data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), text());
   CreateFilesForTest({"foo.doc", "bar.doc"}, {"file", "content"}, &data);
   ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
       browser()->GetProfile(), GURL(kTestUrl), &data,
@@ -878,7 +882,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDialogAppearanceBrowserTest, Test) {
   if (file_scan() && access_point() != DeepScanAccessPoint::PRINT) {
     CreateFilesForTest({"foo.doc"}, {"content"}, &data);
   } else {
-    data.text.emplace_back(text());
+    data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), text());
   }
   ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
       browser()->GetProfile(), GURL(kTestUrl), &data,
@@ -939,7 +943,7 @@ IN_PROC_BROWSER_TEST_P(ContentAnalysisDialogCustomMessageBrowserTest, Test) {
   if (file_scan() && access_point() != DeepScanAccessPoint::PRINT) {
     CreateFilesForTest({"foo.doc"}, {"content"}, &data);
   } else {
-    data.text.emplace_back(text());
+    data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), text());
   }
   ASSERT_TRUE(ContentAnalysisDelegate::IsEnabled(
       browser()->GetProfile(), GURL(kTestUrl), &data,
@@ -1092,7 +1096,6 @@ class ContentAnalysisDialogPlainTests : public InProcessBrowserTest {
 };
 
 IN_PROC_BROWSER_TEST_F(ContentAnalysisDialogPlainTests, TestCustomMessage) {
-
   std::unique_ptr<MockCustomMessageDelegate> delegate =
       std::make_unique<MockCustomMessageDelegate>(
           u"Test", GURL("https://www.example.com"));
@@ -1106,7 +1109,6 @@ IN_PROC_BROWSER_TEST_F(ContentAnalysisDialogPlainTests, TestCustomMessage) {
 }
 
 IN_PROC_BROWSER_TEST_F(ContentAnalysisDialogPlainTests, TestCustomRuleMessage) {
-
   std::unique_ptr<MockCustomMessageDelegate> delegate =
       std::make_unique<MockCustomMessageDelegate>(
           u"Test", std::vector{std::pair{gfx::Range(0, 3),
@@ -1122,7 +1124,6 @@ IN_PROC_BROWSER_TEST_F(ContentAnalysisDialogPlainTests, TestCustomRuleMessage) {
 
 IN_PROC_BROWSER_TEST_F(ContentAnalysisDialogPlainTests,
                        TestBypassJustification) {
-
   std::unique_ptr<MockDelegate> delegate = std::make_unique<MockDelegate>();
   delegate->SetBypassRequiresJustification(true);
   auto* controller = CreateContentAnalysisDialog(
@@ -1138,7 +1139,6 @@ IN_PROC_BROWSER_TEST_F(ContentAnalysisDialogPlainTests,
 
 IN_PROC_BROWSER_TEST_F(ContentAnalysisDialogPlainTests,
                        TestBypassJustificationTooLongDisablesBypassButton) {
-
   std::unique_ptr<MockDelegate> delegate = std::make_unique<MockDelegate>();
   delegate->SetBypassRequiresJustification(true);
   auto* controller = CreateContentAnalysisDialog(
@@ -1629,13 +1629,44 @@ IN_PROC_BROWSER_TEST_F(ContentAnalysisDialogDownloadObserverTest,
   dtor_run_loop.Run();
 }
 
+// Regression test: the controller must delete itself if its WebContents is
+// destroyed while the scan is pending and before the delayed dialog is shown.
+IN_PROC_BROWSER_TEST_F(ContentAnalysisDialogDownloadObserverTest,
+                       WebContentsDestroyedBeforeDialogShown) {
+  ContentAnalysisDialogController::SetShowDialogDelayForTesting(base::Hours(1));
+  download::MockDownloadItem mock_download_item;
+  content::WebContents* contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+
+  new ContentAnalysisDialogController(
+      std::make_unique<ContentAnalysisDownloadsDelegate>(
+          u"", u"", GURL(), true,
+          /* open_file_callback */ base::DoNothing(),
+          /* discard_callback */ base::DoNothing(), &mock_download_item,
+          ContentAnalysisResponse::Result::TriggeredRule::CustomRuleMessage(),
+          u""),
+      true, contents, DeepScanAccessPoint::DOWNLOAD, /* file_count */ 1,
+      FinalContentAnalysisResult::SUCCESS);
+
+  EXPECT_TRUE(ctor_called_);
+
+  base::RunLoop dtor_run_loop;
+  dtor_called_closure_ = dtor_run_loop.QuitClosure();
+
+  // Add a tab to keep the browser alive, then close the scanned one.
+  ASSERT_TRUE(
+      AddTabAtIndex(0, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED));
+  contents->Close();
+  dtor_run_loop.Run();
+}
+
 using ContentAnalysisDialogCopyJustificationBrowserTest =
     test::DeepScanningBrowserTestBase;
 
 IN_PROC_BROWSER_TEST_F(ContentAnalysisDialogCopyJustificationBrowserTest,
                        ShowJustificationDialogAndCancel) {
   enterprise_connectors::ContentAnalysisDelegate::Data data;
-  data.text.emplace_back("copy text");
+  data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), "copy text");
   data.settings.tags["dlp"].requires_justification = true;
   class TestDelegate
       : public enterprise_connectors::test::FakeContentAnalysisDelegate {
@@ -1685,7 +1716,7 @@ IN_PROC_BROWSER_TEST_F(ContentAnalysisDialogCopyJustificationBrowserTest,
 IN_PROC_BROWSER_TEST_F(ContentAnalysisDialogCopyJustificationBrowserTest,
                        ShowJustificationDialogAndTriggerAccept) {
   enterprise_connectors::ContentAnalysisDelegate::Data data;
-  data.text.emplace_back("copy text");
+  data.text.emplace_back(ui::ClipboardFormatType::PlainTextType(), "copy text");
   data.settings.tags["dlp"].requires_justification = true;
 
   class TestDelegate

@@ -7,6 +7,7 @@
 
 #import <vector>
 
+#import "base/memory/raw_ptr.h"
 #import "base/observer_list.h"
 #import "ios/chrome/browser/shared/model/browser/browser_user_data.h"
 
@@ -23,10 +24,13 @@ class TabsDependencyInstallerManager
  public:
   ~TabsDependencyInstallerManager() override;
 
-  // Adds an installer to the list of installers.
+  // Adds an installer to the list of installers and calls `OnWebStateInserted`
+  // for all currently installed WebStates.
   void AddInstaller(TabsDependencyInstaller* installer);
 
-  // Removes an installer from the list of installers.
+  // Removes an installer from the list of installers and calls
+  // `OnWebStateRemoved` for all currently installed WebStates. No-op if
+  // `installer` is not registered.
   void RemoveInstaller(TabsDependencyInstaller* installer);
 
   // The following methods are for WebStates that are not part of a
@@ -48,7 +52,7 @@ class TabsDependencyInstallerManager
   explicit TabsDependencyInstallerManager(Browser* browser);
 
   base::ObserverList<TabsDependencyInstaller, true> installers_;
-  std::vector<web::WebState*> installed_web_states_;
+  std::vector<raw_ptr<web::WebState>> installed_web_states_;
 };
 
 #endif  // IOS_CHROME_BROWSER_TABS_MODEL_TABS_DEPENDENCY_INSTALLER_MANAGER_H_

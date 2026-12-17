@@ -107,7 +107,6 @@ class PermissionController;
 class PermissionControllerDelegate;
 class PlatformNotificationService;
 class PushMessagingService;
-class ReduceAcceptLanguageControllerDelegate;
 class ResourceContext;
 class SSLHostStateDelegate;
 class SharedCorsOriginAccessList;
@@ -223,6 +222,7 @@ class CONTENT_EXPORT BrowserContext : public base::SupportsUserData {
   // head is determined. Returns `PrefetchHandle` to control prefetch resources.
   // This can be null when it can't add `PrefetchContainer` to
   // `PrefetchService`.
+  // Must not be called when `ShutdownStarted()` is `true`.
   [[nodiscard]] std::unique_ptr<content::PrefetchHandle>
   StartBrowserPrefetchRequest(
       const GURL& url,
@@ -239,18 +239,21 @@ class CONTENT_EXPORT BrowserContext : public base::SupportsUserData {
       bool should_bypass_http_cache);
 
   // Adds a `PrefetchContainer` from a `PrePrefetchHandle` and starts prefetch.
+  // Must not be called when `ShutdownStarted()` is `true`.
   [[nodiscard]] std::unique_ptr<content::PrefetchHandle>
   StartPrefetchFromPrePrefetch(
       std::unique_ptr<content::PrePrefetchHandle> pre_prefetch_handle);
 
   // Updates the "Accept Language" header that the prefetch service delegate
   // will use.
+  // Must not be called when `ShutdownStarted()` is `true`.
   void UpdatePrefetchServiceDelegateAcceptLanguageHeader(
       std::string accept_language_header);
 
   // Returns `true` if a new prefetch request with `url` and
   // `no_vary_search_hint` has a duplicate in the prefetch cache and thus the
   // caller can choose not to start the prefetch request.
+  // Must not be called when `ShutdownStarted()` is `true`.
   //
   // Note: This is currently used for WebView initiated prefetches
   // so consideration should be taken if updating the
@@ -489,11 +492,6 @@ class CONTENT_EXPORT BrowserContext : public base::SupportsUserData {
   // Note: if you want to check a permission status, you probably need
   // BrowserContext::GetPermissionController() instead.
   virtual PermissionControllerDelegate* GetPermissionControllerDelegate() = 0;
-
-  // Returns the ReduceAcceptLanguageControllerDelegate associated with that
-  // context if any, nullptr otherwise.
-  virtual ReduceAcceptLanguageControllerDelegate*
-  GetReduceAcceptLanguageControllerDelegate() = 0;
 
   // Returns the ClientHintsControllerDelegate associated with that context if
   // any, nullptr otherwise.

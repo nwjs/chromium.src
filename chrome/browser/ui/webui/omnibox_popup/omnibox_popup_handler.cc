@@ -10,12 +10,8 @@
 
 #include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/strings/escape.h"
-#include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/trace_event/trace_event.h"
-#include "build/branding_buildflags.h"
-#include "build/buildflag.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/history_clusters/history_clusters_tab_helper.h"
 #include "chrome/browser/profiles/profile.h"
@@ -31,6 +27,7 @@
 #include "chrome/browser/ui/views/omnibox/omnibox_placeholder_util.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.h"
+#include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_utils.h"
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_dogfood_feedback.h"
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_web_contents_helper.h"
 #include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
@@ -40,7 +37,6 @@
 #include "components/omnibox/browser/omnibox_popup_selection.h"
 #include "components/omnibox/browser/omnibox_text_util.h"
 #include "components/omnibox/browser/suggest_template_info_mojo_utils.h"
-#include "components/search/search.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/tabs/public/tab_interface.h"
@@ -53,7 +49,6 @@
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_type.h"
 #include "ui/base/models/menu_model.h"
-#include "ui/base/ui_base_features.h"
 #include "ui/color/color_provider.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/views/widget/widget.h"
@@ -170,15 +165,22 @@ void OmniboxPopupHandler::OnInputCleared(uint32_t sequence_number) {
   latest_selection_ = gfx::Range(0, 0);
   show_full_url_ = false;
   if (controller_ && controller_->edit_model()) {
-    controller_->edit_model()->SetUserText(std::u16string());
+    OmniboxEditModel* model = controller_->edit_model();
+    const bool was_user_input_in_progress = model->user_input_in_progress();
     // TODO(b/504668292): Vet if this setting of `SetWindowTextAndCaretPos` can
     // be removed. Right now `FullWebUIOmniboxInteractiveTest.ClearAndSwitchTab`
     // relies on this, since it checks if the Views Omnibox has the same string
     // as the WebUI Omnibox, but it might not be needed in production.
-    if (controller_->edit_model()->view()) {
-      controller_->edit_model()->view()->SetWindowTextAndCaretPos(
+    if (auto* view = model->view()) {
+      view->SetWindowTextAndCaretPos(
           /*text=*/std::u16string(), /*caret_pos=*/0, /*update_popup=*/false,
           /*notify_text_changed=*/false);
+    }
+    model->SetUserText(std::u16string());
+    // Rerun autocomplete on empty text for typed input (matching Views); keep
+    // zero-prefix suggestions when clearing permanent text.
+    if (was_user_input_in_progress) {
+      model->StartAutocomplete(/*prevent_inline_autocomplete=*/true);
     }
   }
 }
@@ -244,6 +246,30 @@ void OmniboxPopupHandler::OnPaste(const std::string& text,
   }
 }
 
+void OmniboxPopupHandler::OnAcceptAdditionalText(const std::string& text,
+                                                 uint32_t sequence_number) {
+  if (sequence_number < current_sequence_number_) {
+    return;
+  }
+  const std::u16string u16_text = base::UTF8ToUTF16(text);
+  latest_selection_ = gfx::Range(u16_text.length());
+  show_full_url_ = false;
+
+  if (controller_ && controller_->edit_model()) {
+    // The WebUI already checked that the additional text should be accepted,
+    // so don't use `OmniboxEditModel::AcceptAdditionalText()`, whose checks
+    // read this model's selection and inline autocompletion, which can lag
+    // behind the WebUI's.
+    OmniboxEditModel* model = controller_->edit_model();
+    model->SetUserTextKeepingMatches(u16_text);
+    if (OmniboxView* view = model->view()) {
+      view->SetWindowTextAndCaretPos(u16_text, u16_text.length(),
+                                     /*update_popup=*/false,
+                                     /*notify_text_changed=*/false);
+    }
+  }
+}
+
 void OmniboxPopupHandler::RequestInputState() {
   NotifyDefaultSearchProviderChanged();
   auto* edit_model = controller_ ? controller_->edit_model() : nullptr;
@@ -272,7 +298,8 @@ void OmniboxPopupHandler::SetInputState(
     bool show_full_url,
     omnibox_popup::mojom::MatchesUpdate matches_update,
     searchbox::mojom::InputKeywordModelPtr keyword_model,
-    bool is_tab_switch) {
+    bool is_tab_switch,
+    omnibox_popup::mojom::LatencyJourneyPtr latency_journey) {
   current_sequence_number_++;
   TRACE_EVENT("omnibox", "OmniboxPopupHandler::SetInputState",
               "sequence_number", current_sequence_number_, "is_focused",
@@ -353,6 +380,12 @@ void OmniboxPopupHandler::SetInputState(
       state->tab_id = tab->GetHandle().raw_value();
     }
   }
+  if (latency_journey) {
+    TRACE_EVENT_INSTANT("omnibox",
+                        "OmniboxPopupHandler::SetInputState:LatencyJourney",
+                        "histogram", latency_journey->histogram_name);
+  }
+  state->latency_journey = std::move(latency_journey);
   page_->SetInputState(std::move(state));
 }
 
@@ -393,41 +426,6 @@ void OmniboxPopupHandler::OnInputMethodDestroyed(
 void OmniboxPopupHandler::OnInputLocaleChanged() {
   page_->SetPrefersUrlInput(
       PrefersUrlInput(input_method_observation_.GetSource()));
-}
-
-std::string GetDefaultSearchProviderIcon(
-    const TemplateURLService* template_url_service,
-    bool is_dark_mode) {
-  std::string default_icon_path =
-      features::IsRoundedIconsEnabled()
-          ? "//resources/cr_components/searchbox/icons/search_cr23.svg"
-          : "//resources/cr_components/searchbox/icons/search_cr23_old.svg";
-  if (template_url_service) {
-    bool is_google = false;
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-    is_google = search::DefaultSearchProviderIsGoogle(template_url_service);
-#endif
-    if (is_google) {
-      // In dark mode, match steady-state omnibox
-      // (`OmniboxEditModel::GetSuperGIcon()`) by using the monochrome Super G
-      // icon rather than the 4-color gradient icon.
-      default_icon_path =
-          is_dark_mode
-              ? "//resources/cr_components/searchbox/icons/google_g_cr23.svg"
-              : "//resources/cr_components/searchbox/icons/"
-                "google_g_gradient.svg";
-    } else if (const auto* default_provider =
-                   template_url_service->GetDefaultSearchProvider();
-               default_provider &&
-               !default_provider->favicon_url().is_empty()) {
-      default_icon_path = base::StrCat(
-          {"chrome://favicon2/?iconUrl=",
-           base::EscapeQueryParamValue(default_provider->favicon_url().spec(),
-                                       /*use_plus=*/false),
-           "&size=16&scaleFactor=1x&forceEmptyDefaultFavicon=1"});
-    }
-  }
-  return default_icon_path;
 }
 
 void OmniboxPopupHandler::NotifyDefaultSearchProviderChanged() {

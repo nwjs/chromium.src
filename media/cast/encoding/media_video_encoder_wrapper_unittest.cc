@@ -101,6 +101,9 @@ class MediaVideoEncoderWrapperTest : public TestWithCastEnvironment {
     sii_ = base::MakeRefCounted<gpu::TestSharedImageInterface>();
     mock_gpu_factories_ =
         std::make_unique<MockGpuVideoAcceleratorFactories>(sii_.get());
+    // By default, the GPU's supported encode profiles are already known.
+    ON_CALL(*mock_gpu_factories_, IsEncoderSupportKnown())
+        .WillByDefault(testing::Return(true));
 
     EXPECT_CALL(status_change_cb_, Run(STATUS_INITIALIZED))
         .Times(testing::AtLeast(1));
@@ -254,7 +257,8 @@ TEST_F(MediaVideoEncoderWrapperTest, InitializeEncoderAndSendFrame) {
   EXPECT_EQ(encoded_frame->reference_time, frame_info.reference_time);
   EXPECT_EQ(encoded_frame->is_key_frame, true);
   EXPECT_EQ(encoded_frame->frame_id, FrameId::first());
-  EXPECT_GE(encoded_frame->lossiness, 0.0f);
+  ASSERT_TRUE(encoded_frame->lossiness.has_value());
+  EXPECT_GE(*encoded_frame->lossiness, 0.0);
 }
 
 // Test that the encoder is tuned for screen content, since mirroring always
@@ -277,6 +281,37 @@ TEST_F(MediaVideoEncoderWrapperTest, TunesVp9HardwareEncoderForScreenContent) {
   config_.use_hardware_encoder = true;
   RecreateEncoder();
   EXPECT_EQ(GetInitialContentHint(), media::VideoEncoder::ContentHint::Screen);
+}
+
+TEST_F(MediaVideoEncoderWrapperTest, ConfiguresAnnexBForH264AndHevc) {
+  for (const VideoCodec codec : {VideoCodec::kH264, VideoCodec::kHEVC}) {
+    config_.video_codec_params->codec = codec;
+    config_.use_hardware_encoder = true;
+    RecreateEncoder();
+
+    media::VideoEncoder::Options initialized_options;
+    EXPECT_CALL(*mock_encoder_, Initialize(_, _, _, _, _))
+        .WillOnce([&](VideoCodecProfile profile,
+                      const media::VideoEncoder::Options& options,
+                      media::VideoEncoder::EncoderInfoCB info,
+                      media::VideoEncoder::OutputCB output,
+                      media::VideoEncoder::EncoderStatusCB done) {
+          initialized_options = options;
+          std::move(info).Run(VideoEncoderInfo());
+          std::move(done).Run(EncoderStatus::Codes::kOk);
+          output_cb_ = output;
+        });
+    EXPECT_CALL(*mock_encoder_, DisablePostedCallbacks());
+
+    const FrameInfo frame_info = CreateFrameInfo(FrameType::kKey);
+    ExpectVideoFrameEncoded(frame_info);
+    EXPECT_NE(EncodeVideoFrame(frame_info), nullptr);
+
+    EXPECT_EQ(initialized_options.avc.produce_annexb,
+              codec == VideoCodec::kH264);
+    EXPECT_EQ(initialized_options.hevc.produce_annexb,
+              codec == VideoCodec::kHEVC);
+  }
 }
 
 TEST_F(MediaVideoEncoderWrapperTest, SendsIntermediateFramesAfterKeyFrames) {
@@ -347,17 +382,17 @@ TEST_F(MediaVideoEncoderWrapperTest, CanSetBitRate) {
   const FrameInfo second_frame_info = CreateFrameInfo(FrameType::kIntermediate);
   ExpectVideoFrameEncoded(second_frame_info);
 
-  EXPECT_CALL(*mock_encoder_, Flush(_))
-      .WillOnce([](media::VideoEncoder::EncoderStatusCB done) {
-        std::move(done).Run(EncoderStatus::Codes::kOk);
-      });
+  EXPECT_CALL(*mock_encoder_, Flush(_)).Times(0);
 
+  media::VideoEncoder::Options expected_options = GetOptions();
+  expected_options.bitrate = Bitrate::ConstantBitrate(kNewBitRate);
   base::OnceClosure quit_closure;
-  EXPECT_CALL(*mock_encoder_, ChangeOptions(_, _, _))
+  EXPECT_CALL(*mock_encoder_,
+              ChangeOptions(OptionsAreEqual(expected_options), _, _))
       .WillOnce([&](const media::VideoEncoder::Options& options,
-                    media::VideoEncoder::OutputCB output,
+                    media::VideoEncoder::OutputCB output_cb,
                     media::VideoEncoder::EncoderStatusCB done_cb) {
-        EXPECT_EQ(options.bitrate, Bitrate::ConstantBitrate(kNewBitRate));
+        EXPECT_TRUE(output_cb.is_null());
         std::move(done_cb).Run(EncoderStatus::Codes::kOk);
         std::move(quit_closure).Run();
       });
@@ -366,17 +401,100 @@ TEST_F(MediaVideoEncoderWrapperTest, CanSetBitRate) {
 
   quit_closure = QuitClosure();
   encoder_->SetBitRate(kNewBitRate);
+  // Setting the same bitrate again is a no-op.
+  encoder_->SetBitRate(kNewBitRate);
   RunUntilQuit();
 
-  // At this point, we should have posted the task to run
-  // MediaVideoEncoderWrapper::OnOptionsUpdated, but it is waiting in the task
-  // queue. Make sure we run the task before encoding a video frame.
   GetMainThreadTaskRunner()->PostTask(FROM_HERE, QuitClosure());
   RunUntilQuit();
 
-  // Don't encode the second frame until we have completely updated
-  // options.
   EXPECT_NE(EncodeVideoFrame(second_frame_info), nullptr);
+}
+
+// The media::VideoEncoder contract forbids calling Encode() or ChangeOptions()
+// before Initialize() reports completion. Frames and bitrate changes that
+// arrive earlier must wait, then run in order.
+TEST_F(MediaVideoEncoderWrapperTest, WaitsForInitializeBeforeUsingEncoder) {
+  constexpr uint32_t kNewBitRate = 1234567;
+  bool initialized = false;
+  media::VideoEncoder::EncoderStatusCB initialize_done_cb;
+  EXPECT_CALL(*mock_encoder_, Initialize(kProfile, _, _, _, _))
+      .WillOnce([&](VideoCodecProfile profile,
+                    const media::VideoEncoder::Options& options,
+                    media::VideoEncoder::EncoderInfoCB info,
+                    media::VideoEncoder::OutputCB output,
+                    media::VideoEncoder::EncoderStatusCB done) {
+        std::move(info).Run(VideoEncoderInfo());
+        output_cb_ = output;
+        initialize_done_cb = std::move(done);
+      });
+  EXPECT_CALL(*mock_encoder_, DisablePostedCallbacks());
+
+  testing::InSequence sequence;
+  const FrameInfo frame_info = CreateFrameInfo(FrameType::kKey);
+  ExpectVideoFrameEncoded(frame_info);
+  EXPECT_CALL(*mock_encoder_, ChangeOptions(_, _, _))
+      .WillOnce([&](const media::VideoEncoder::Options& options,
+                    media::VideoEncoder::OutputCB output,
+                    media::VideoEncoder::EncoderStatusCB done_cb) {
+        EXPECT_TRUE(initialized);
+        EXPECT_EQ(options.bitrate, Bitrate::ConstantBitrate(kNewBitRate));
+        std::move(done_cb).Run(EncoderStatus::Codes::kOk);
+      });
+
+  std::unique_ptr<SenderEncodedFrame> encoded_frame;
+  EXPECT_TRUE(encoder_->EncodeVideoFrame(
+      CreateVideoFrame(frame_info), frame_info.reference_time,
+      base::BindLambdaForTesting(
+          [&](std::unique_ptr<SenderEncodedFrame> frame) {
+            EXPECT_TRUE(initialized);
+            encoded_frame = std::move(frame);
+          })));
+  RunUntilIdle();
+  encoder_->SetBitRate(kNewBitRate);
+  RunUntilIdle();
+  ASSERT_TRUE(initialize_done_cb);
+  EXPECT_EQ(encoded_frame, nullptr);
+
+  initialized = true;
+  std::move(initialize_done_cb).Run(EncoderStatus::Codes::kOk);
+  RunUntilIdle();
+  EXPECT_NE(encoded_frame, nullptr);
+}
+
+// The GPU reports its supported encode profiles asynchronously. A hardware
+// encoder must not be initialized until they are known, or it fails with an
+// unsupported profile error and Cast falls back to software encoding.
+TEST_F(MediaVideoEncoderWrapperTest, HardwareEncoderWaitsForEncoderSupport) {
+  config_.use_hardware_encoder = true;
+  RecreateEncoder();
+
+  base::OnceClosure encoder_support_known_cb;
+  EXPECT_CALL(*mock_gpu_factories_, IsEncoderSupportKnown())
+      .WillRepeatedly(testing::Return(false));
+  EXPECT_CALL(*mock_gpu_factories_, NotifyEncoderSupportKnown(_))
+      .WillOnce([&](base::OnceClosure cb) {
+        encoder_support_known_cb = std::move(cb);
+      });
+  EXPECT_CALL(*mock_encoder_, Initialize(_, _, _, _, _)).Times(0);
+
+  const FrameInfo frame_info = CreateFrameInfo(FrameType::kKey);
+  std::unique_ptr<SenderEncodedFrame> encoded_frame;
+  EXPECT_TRUE(encoder_->EncodeVideoFrame(
+      CreateVideoFrame(frame_info), frame_info.reference_time,
+      base::BindLambdaForTesting(
+          [&](std::unique_ptr<SenderEncodedFrame> frame) {
+            encoded_frame = std::move(frame);
+          })));
+  RunUntilIdle();
+  ASSERT_TRUE(encoder_support_known_cb);
+  testing::Mock::VerifyAndClearExpectations(mock_encoder_);
+
+  ExpectEncoderInitialized();
+  ExpectVideoFrameEncoded(frame_info);
+  std::move(encoder_support_known_cb).Run();
+  RunUntilIdle();
+  EXPECT_NE(encoded_frame, nullptr);
 }
 
 // Test that we still call `frame_encoded_callback` even if the backing encoder
@@ -460,19 +578,16 @@ TEST_F(MediaVideoEncoderWrapperTest, CanHandleMultiplePendingUpdates) {
   const FrameInfo second_frame_info = CreateFrameInfo(FrameType::kIntermediate);
   ExpectVideoFrameEncoded(second_frame_info);
 
-  EXPECT_CALL(*mock_encoder_, Flush(_))
-      .Times(3)
-      .WillRepeatedly([](media::VideoEncoder::EncoderStatusCB done) {
-        std::move(done).Run(EncoderStatus::Codes::kOk);
-      });
+  EXPECT_CALL(*mock_encoder_, Flush(_)).Times(0);
 
   base::RunLoop run_loop;
   auto quit_closure = run_loop.QuitClosure();
   EXPECT_CALL(*mock_encoder_, ChangeOptions(_, _, _))
       .Times(3)
       .WillRepeatedly([&](const media::VideoEncoder::Options& options,
-                          media::VideoEncoder::OutputCB output,
+                          media::VideoEncoder::OutputCB output_cb,
                           media::VideoEncoder::EncoderStatusCB done_cb) {
+        EXPECT_TRUE(output_cb.is_null());
         if (options.bitrate == Bitrate::ConstantBitrate(kNewBitRate3)) {
           std::move(quit_closure).Run();
         }
@@ -486,9 +601,6 @@ TEST_F(MediaVideoEncoderWrapperTest, CanHandleMultiplePendingUpdates) {
   encoder_->SetBitRate(kNewBitRate3);
   run_loop.Run();
 
-  // At this point, we should have posted the tasks to run
-  // MediaVideoEncoderWrapper::OnOptionsUpdated, but they are waiting in the
-  // task queue. Make sure we run the tasks before encoding a video frame.
   GetMainThreadTaskRunner()->PostTask(FROM_HERE, QuitClosure());
   RunUntilQuit();
   GetMainThreadTaskRunner()->PostTask(FROM_HERE, QuitClosure());
@@ -496,8 +608,6 @@ TEST_F(MediaVideoEncoderWrapperTest, CanHandleMultiplePendingUpdates) {
   GetMainThreadTaskRunner()->PostTask(FROM_HERE, QuitClosure());
   RunUntilQuit();
 
-  // Don't encode the second frame until we have completely updated
-  // options.
   EXPECT_NE(EncodeVideoFrame(second_frame_info), nullptr);
 }
 
@@ -830,7 +940,8 @@ TEST_F(MediaVideoEncoderWrapperTest, UsesEncoderQpForLossinessWhenAvailable) {
 
   const auto encoded_key_frame = EncodeVideoFrame(key_frame_info);
   ASSERT_NE(encoded_key_frame, nullptr);
-  EXPECT_DOUBLE_EQ(encoded_key_frame->lossiness,
+  ASSERT_TRUE(encoded_key_frame->lossiness.has_value());
+  EXPECT_DOUBLE_EQ(*encoded_key_frame->lossiness,
                    bitrate_utilization * kKeyFrameQp);
 
   // Subsequent frames bypass FrameComplexityEstimator (which would return 0.0
@@ -838,7 +949,8 @@ TEST_F(MediaVideoEncoderWrapperTest, UsesEncoderQpForLossinessWhenAvailable) {
   // `output.qp`.
   const auto encoded_delta_frame = EncodeVideoFrame(delta_frame_info);
   ASSERT_NE(encoded_delta_frame, nullptr);
-  EXPECT_DOUBLE_EQ(encoded_delta_frame->lossiness,
+  ASSERT_TRUE(encoded_delta_frame->lossiness.has_value());
+  EXPECT_DOUBLE_EQ(*encoded_delta_frame->lossiness,
                    bitrate_utilization * kDeltaFrameQp);
 }
 
@@ -946,7 +1058,8 @@ TEST_F(MediaVideoEncoderWrapperTest, EncodesNv12VideoFrame) {
   EXPECT_TRUE(encoded_frame->is_key_frame);
 }
 
-TEST_F(MediaVideoEncoderWrapperTest, QueuesFramesWhileBitRateUpdateIsPending) {
+TEST_F(MediaVideoEncoderWrapperTest,
+       EncodesFramesWithoutFlushingOnBitRateChange) {
   ExpectEncoderInitialized();
 
   const FrameInfo frame_info_1 = CreateFrameInfo(FrameType::kKey);
@@ -959,88 +1072,32 @@ TEST_F(MediaVideoEncoderWrapperTest, QueuesFramesWhileBitRateUpdateIsPending) {
   const FrameInfo frame_info_3 = CreateFrameInfo(FrameType::kIntermediate);
 
   constexpr uint32_t kNewBitRate = 25000000;
+  media::VideoEncoder::Options expected_options = GetOptions();
+  expected_options.bitrate = Bitrate::ConstantBitrate(kNewBitRate);
   media::VideoEncoder::EncoderStatusCB change_options_done_cb;
-  base::RunLoop change_options_called_loop;
 
-  EXPECT_CALL(*mock_encoder_, Flush(_))
-      .WillOnce([](media::VideoEncoder::EncoderStatusCB done) {
-        std::move(done).Run(EncoderStatus::Codes::kOk);
-      });
-
-  EXPECT_CALL(*mock_encoder_, ChangeOptions(_, _, _))
+  EXPECT_CALL(*mock_encoder_, Flush(_)).Times(0);
+  EXPECT_CALL(*mock_encoder_,
+              ChangeOptions(OptionsAreEqual(expected_options), _, _))
       .WillOnce([&](const media::VideoEncoder::Options& options,
-                    media::VideoEncoder::OutputCB output,
+                    media::VideoEncoder::OutputCB output_cb,
                     media::VideoEncoder::EncoderStatusCB done_cb) {
-        EXPECT_EQ(options.bitrate, Bitrate::ConstantBitrate(kNewBitRate));
+        EXPECT_TRUE(output_cb.is_null());
         change_options_done_cb = std::move(done_cb);
-        change_options_called_loop.Quit();
       });
 
-  bool options_updated = false;
-  EXPECT_CALL(*mock_encoder_, Encode(FrameInfosAreEqual(frame_info_2), _, _))
-      .WillOnce([&, frame_info_2](
-                    scoped_refptr<VideoFrame> frame,
-                    const media::VideoEncoder::EncodeOptions& options,
-                    media::VideoEncoder::EncoderStatusCB done) {
-        EXPECT_TRUE(options_updated);
-        std::move(done).Run(EncoderStatus::Codes::kOk);
-        if (output_cb_) {
-          VideoEncoderOutput output;
-          output.key_frame = false;
-          output.timestamp = frame_info_2.reference_time - base::TimeTicks();
-          output.data = base::HeapArray<uint8_t>::WithSize(100);
-          output_cb_.Run(std::move(output), std::nullopt);
-        }
-      });
-
-  EXPECT_CALL(*mock_encoder_, Encode(FrameInfosAreEqual(frame_info_3), _, _))
-      .WillOnce([&, frame_info_3](
-                    scoped_refptr<VideoFrame> frame,
-                    const media::VideoEncoder::EncodeOptions& options,
-                    media::VideoEncoder::EncoderStatusCB done) {
-        EXPECT_TRUE(options_updated);
-        std::move(done).Run(EncoderStatus::Codes::kOk);
-        if (output_cb_) {
-          VideoEncoderOutput output;
-          output.key_frame = false;
-          output.timestamp = frame_info_3.reference_time - base::TimeTicks();
-          output.data = base::HeapArray<uint8_t>::WithSize(100);
-          output_cb_.Run(std::move(output), std::nullopt);
-        }
-      });
+  ExpectVideoFrameEncoded(frame_info_2);
+  ExpectVideoFrameEncoded(frame_info_3);
 
   encoder_->SetBitRate(kNewBitRate);
 
-  std::unique_ptr<SenderEncodedFrame> encoded_frame_2;
-  std::unique_ptr<SenderEncodedFrame> encoded_frame_3;
-  base::RunLoop encode_2_loop;
-  base::RunLoop encode_3_loop;
+  // Frames submitted after SetBitRate() are encoded immediately without waiting
+  // for a flush or for ChangeOptions() to finish.
+  const auto encoded_frame_2 = EncodeVideoFrame(frame_info_2);
+  const auto encoded_frame_3 = EncodeVideoFrame(frame_info_3);
 
-  auto video_frame_2 = CreateVideoFrame(frame_info_2);
-  EXPECT_TRUE(encoder_->EncodeVideoFrame(
-      video_frame_2, frame_info_2.reference_time,
-      base::BindLambdaForTesting(
-          [&](std::unique_ptr<SenderEncodedFrame> frame) {
-            encoded_frame_2 = std::move(frame);
-            encode_2_loop.Quit();
-          })));
-
-  auto video_frame_3 = CreateVideoFrame(frame_info_3);
-  EXPECT_TRUE(encoder_->EncodeVideoFrame(
-      video_frame_3, frame_info_3.reference_time,
-      base::BindLambdaForTesting(
-          [&](std::unique_ptr<SenderEncodedFrame> frame) {
-            encoded_frame_3 = std::move(frame);
-            encode_3_loop.Quit();
-          })));
-
-  change_options_called_loop.Run();
-
-  options_updated = true;
+  ASSERT_TRUE(change_options_done_cb);
   std::move(change_options_done_cb).Run(EncoderStatus::Codes::kOk);
-
-  encode_2_loop.Run();
-  encode_3_loop.Run();
 
   ASSERT_NE(encoded_frame_2, nullptr);
   EXPECT_EQ(encoded_frame_2->frame_id, FrameId::first() + 1);
@@ -1049,6 +1106,147 @@ TEST_F(MediaVideoEncoderWrapperTest, QueuesFramesWhileBitRateUpdateIsPending) {
   ASSERT_NE(encoded_frame_3, nullptr);
   EXPECT_EQ(encoded_frame_3->frame_id, FrameId::first() + 2);
   EXPECT_EQ(encoded_frame_3->referenced_frame_id, FrameId::first() + 1);
+}
+
+TEST_F(MediaVideoEncoderWrapperTest, SetsFramerateOptionOnlyForHardware) {
+  config_.max_frame_rate = 60.0;
+
+  for (const bool use_hardware : {false, true}) {
+    config_.use_hardware_encoder = use_hardware;
+    RecreateEncoder();
+
+    std::optional<double> initialized_framerate;
+    EXPECT_CALL(*mock_encoder_, Initialize(_, _, _, _, _))
+        .WillOnce([&](VideoCodecProfile profile,
+                      const media::VideoEncoder::Options& options,
+                      media::VideoEncoder::EncoderInfoCB info,
+                      media::VideoEncoder::OutputCB output,
+                      media::VideoEncoder::EncoderStatusCB done) {
+          initialized_framerate = options.framerate;
+          std::move(info).Run(VideoEncoderInfo());
+          std::move(done).Run(EncoderStatus::Codes::kOk);
+          output_cb_ = output;
+        });
+    EXPECT_CALL(*mock_encoder_, DisablePostedCallbacks());
+
+    const FrameInfo frame_info = CreateFrameInfo(FrameType::kKey);
+    ExpectVideoFrameEncoded(frame_info);
+    EXPECT_NE(EncodeVideoFrame(frame_info), nullptr);
+
+    if (use_hardware) {
+      EXPECT_EQ(initialized_framerate, 60.0);
+    } else {
+      EXPECT_EQ(initialized_framerate, std::nullopt);
+    }
+  }
+}
+
+TEST_F(MediaVideoEncoderWrapperTest,
+       SetMaxFrameRateReconstructsHardwareEncoderAndForcesKeyFrame) {
+  config_.use_hardware_encoder = true;
+  config_.max_frame_rate = 60.0;
+  RecreateEncoder();
+
+  std::optional<double> first_framerate;
+  EXPECT_CALL(*mock_encoder_, Initialize(_, _, _, _, _))
+      .WillOnce([&](VideoCodecProfile profile,
+                    const media::VideoEncoder::Options& options,
+                    media::VideoEncoder::EncoderInfoCB info,
+                    media::VideoEncoder::OutputCB output,
+                    media::VideoEncoder::EncoderStatusCB done) {
+        first_framerate = options.framerate;
+        std::move(info).Run(VideoEncoderInfo());
+        std::move(done).Run(EncoderStatus::Codes::kOk);
+        output_cb_ = output;
+      });
+  EXPECT_CALL(*mock_encoder_, DisablePostedCallbacks());
+
+  const FrameInfo frame_1 = CreateFrameInfo(FrameType::kKey);
+  ExpectVideoFrameEncoded(frame_1);
+  EXPECT_NE(EncodeVideoFrame(frame_1), nullptr);
+  EXPECT_EQ(first_framerate, 60.0);
+
+  // Lowering the frame rate must reconstruct the hardware encoder with
+  // options.framerate = 30 and force the next frame to be a key frame.
+  std::optional<double> second_framerate;
+  base::RunLoop reinit_loop;
+  EXPECT_CALL(*mock_encoder_, Initialize(_, _, _, _, _))
+      .WillOnce([&](VideoCodecProfile profile,
+                    const media::VideoEncoder::Options& options,
+                    media::VideoEncoder::EncoderInfoCB info,
+                    media::VideoEncoder::OutputCB output,
+                    media::VideoEncoder::EncoderStatusCB done) {
+        second_framerate = options.framerate;
+        std::move(info).Run(VideoEncoderInfo());
+        std::move(done).Run(EncoderStatus::Codes::kOk);
+        output_cb_ = output;
+        reinit_loop.Quit();
+      });
+  EXPECT_CALL(*mock_encoder_, DisablePostedCallbacks());
+
+  encoder_->SetMaxFrameRate(30.0);
+  reinit_loop.Run();
+  EXPECT_EQ(second_framerate, 30.0);
+
+  AdvanceClock(base::Milliseconds(33));
+  const FrameInfo frame_2 = CreateFrameInfo(FrameType::kKey);
+  ExpectVideoFrameEncoded(frame_2);
+  const auto encoded_frame_2 = EncodeVideoFrame(frame_2);
+  ASSERT_NE(encoded_frame_2, nullptr);
+  EXPECT_TRUE(encoded_frame_2->is_key_frame);
+}
+
+TEST_F(MediaVideoEncoderWrapperTest,
+       SetMaxFrameRateResetsRecordedErrorStatusOnReconstruct) {
+  config_.use_hardware_encoder = true;
+  config_.max_frame_rate = 60.0;
+  RecreateEncoder();
+
+  EXPECT_CALL(*mock_encoder_, Initialize(_, _, _, _, _))
+      .WillOnce([](VideoCodecProfile profile,
+                   const media::VideoEncoder::Options& options,
+                   media::VideoEncoder::EncoderInfoCB info,
+                   media::VideoEncoder::OutputCB output,
+                   media::VideoEncoder::EncoderStatusCB done) {
+        EXPECT_EQ(options.framerate, 60.0);
+        std::move(done).Run(EncoderStatus::Codes::kEncoderInitializationError);
+      });
+  EXPECT_CALL(*mock_encoder_, DisablePostedCallbacks());
+
+  const FrameInfo frame_1 = CreateFrameInfo(FrameType::kKey);
+  EXPECT_CALL(*mock_encoder_, Encode(_, _, _))
+      .WillOnce([](scoped_refptr<VideoFrame> frame,
+                   const media::VideoEncoder::EncodeOptions& options,
+                   media::VideoEncoder::EncoderStatusCB done) {
+        std::move(done).Run(EncoderStatus::Codes::kEncoderInitializationError);
+      });
+
+  base::RunLoop first_error_loop;
+  EXPECT_CALL(status_change_cb_, Run(STATUS_CODEC_INIT_FAILED))
+      .WillOnce([&](OperationalStatus) { first_error_loop.Quit(); });
+
+  EXPECT_EQ(EncodeVideoFrame(frame_1), nullptr);
+  first_error_loop.Run();
+
+  // Reconstructing at 30 FPS must clear the previous status so an identical
+  // error at 30 FPS is still delivered to the status callback.
+  EXPECT_CALL(*mock_encoder_, Initialize(_, _, _, _, _))
+      .WillOnce([](VideoCodecProfile profile,
+                   const media::VideoEncoder::Options& options,
+                   media::VideoEncoder::EncoderInfoCB info,
+                   media::VideoEncoder::OutputCB output,
+                   media::VideoEncoder::EncoderStatusCB done) {
+        EXPECT_EQ(options.framerate, 30.0);
+        std::move(done).Run(EncoderStatus::Codes::kEncoderInitializationError);
+      });
+  EXPECT_CALL(*mock_encoder_, DisablePostedCallbacks());
+
+  base::RunLoop second_error_loop;
+  EXPECT_CALL(status_change_cb_, Run(STATUS_CODEC_INIT_FAILED))
+      .WillOnce([&](OperationalStatus) { second_error_loop.Quit(); });
+
+  encoder_->SetMaxFrameRate(30.0);
+  second_error_loop.Run();
 }
 
 }  // namespace media::cast

@@ -5,7 +5,9 @@
 #include "ui/ozone/platform/wayland/host/wayland_popup.h"
 
 #include <optional>
+#include <utility>
 
+#include "base/check.h"
 #include "base/logging.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/utf_string_conversions.h"
@@ -21,10 +23,28 @@
 #include "ui/ozone/platform/wayland/host/wayland_output.h"
 #include "ui/ozone/platform/wayland/host/wayland_output_manager.h"
 #include "ui/ozone/platform/wayland/host/wayland_subsurface.h"
+#include "ui/ozone/platform/wayland/host/wayland_toplevel_window.h"
+#include "ui/ozone/platform/wayland/host/wayland_window_manager.h"
 #include "ui/ozone/platform/wayland/host/xdg_popup.h"
 #include "ui/ozone/platform/wayland/host/xdg_surface.h"
 
 namespace ui {
+
+namespace {
+
+// Returns true if `a` and `b` overlap or share part of an edge. Compositors
+// such as Mutter dismiss a popup whose surface does neither with its parent's.
+bool OverlapsOrIsAdjacent(const gfx::Rect& a, const gfx::Rect& b) {
+  if (a.Intersects(b)) {
+    return true;
+  }
+  const bool overlap_x = a.x() < b.right() && b.x() < a.right();
+  const bool overlap_y = a.y() < b.bottom() && b.y() < a.bottom();
+  return ((a.x() == b.right() || a.right() == b.x()) && overlap_y) ||
+         ((a.y() == b.bottom() || a.bottom() == b.y()) && overlap_x);
+}
+
+}  // namespace
 
 WaylandPopup::WaylandPopup(PlatformWindowDelegate* delegate,
                            WaylandConnection* connection,
@@ -47,6 +67,8 @@ WaylandPopup::~WaylandPopup() {
 
 bool WaylandPopup::CreateShellPopup() {
   CHECK(parent_window() && !xdg_popup_, base::NotFatalUntil::M163);
+
+  MaybeReparentMenu();
 
   // Use `xdg_parent_window` and do appropriate origin transformations when
   // sending requests through Wayland.
@@ -85,22 +107,8 @@ bool WaylandPopup::CreateShellPopup() {
       .anchor = delegate()->GetOwnedWindowAnchorAndRectInDIP(),
   };
   if (params.anchor.has_value()) {
-    // The anchor rectangle must be relative to the window geometry, rather
-    // than the root surface origin. See https://crbug.com/1292486.
-    gfx::Rect anchor_rect(
-        wl::TranslateBoundsToParentCoordinates(
-            params.anchor->anchor_rect, xdg_parent_window->GetBoundsInDIP()) -
-        xdg_parent_window->GetWindowGeometryOffsetInDIP());
-
-    // Convert `anchor_rect` to Wayland coordinates space.
-    anchor_rect = gfx::ScaleToEnclosingRectIgnoringError(anchor_rect, ui_scale);
-
-    // If size is empty, set 1x1.
-    if (anchor_rect.size().IsEmpty()) {
-      anchor_rect.set_size({1, 1});
-    }
-
-    params.anchor->anchor_rect = anchor_rect;
+    params.anchor->anchor_rect =
+        TranslateAnchorRect(params.anchor->anchor_rect);
   }
 
   // Certain Wayland compositors (E.g. Mutter) expects wl_surface to have no
@@ -123,6 +131,44 @@ bool WaylandPopup::CreateShellPopup() {
 
   parent_window()->set_child_popup(this);
   return true;
+}
+
+void WaylandPopup::MaybeReparentMenu() {
+  // A menu can be requested as a child of a menu while it is placed over a
+  // descendant of that menu instead, e.g. a context menu opened from an empty
+  // nested submenu (crbug.com/414635394). If it neither overlaps nor touches
+  // its requested parent, use the deepest open descendant menu that it does
+  // overlap or touch as the parent.
+  if (type() != PlatformWindowType::kMenu) {
+    return;
+  }
+  WaylandWindow* const parent = GetXdgParentWindow();
+  const gfx::Rect bounds = GetBoundsInDIP();
+  if (!parent || OverlapsOrIsAdjacent(bounds, parent->GetBoundsInDIP())) {
+    return;
+  }
+  WaylandWindow* new_parent = nullptr;
+  for (WaylandWindow* current = parent; current;) {
+    WaylandWindow* child = nullptr;
+    for (WaylandWindow* window :
+         connection()->window_manager()->GetAllWindows()) {
+      if (window != this && window->AsWaylandPopup() &&
+          window->type() == PlatformWindowType::kMenu && window->IsVisible() &&
+          window->GetXdgParentWindow() == current) {
+        child = window;
+        break;
+      }
+    }
+    if (child && OverlapsOrIsAdjacent(bounds, child->GetBoundsInDIP())) {
+      new_parent = child;
+    }
+    current = child;
+  }
+  if (!new_parent) {
+    return;
+  }
+  requested_parent_ = parent_window()->AsWeakPtr();
+  set_parent_window(new_parent);
 }
 
 void WaylandPopup::Show(bool inactive) {
@@ -183,6 +229,12 @@ void WaylandPopup::Hide() {
   }
   xdg_popup_.reset();
 
+  // Restore the requested parent so that the next Show() starts from it.
+  if (requested_parent_) {
+    set_parent_window(requested_parent_.get());
+    requested_parent_.reset();
+  }
+
   WaylandWindow::Hide();
   // Mutter compositor crashes if we don't reset subsurfaces when hiding.
   if (WaylandWindow::primary_subsurface()) {
@@ -190,6 +242,13 @@ void WaylandPopup::Hide() {
   }
 
   ClearInFlightRequestsSerial();
+  if (auto* root = GetRootParentWindow()->AsWaylandToplevelWindow();
+      root && root->IsInBubbleAncestry(this)) {
+    root->SetActiveBubble(nullptr);
+    if (!weak_this) {
+      return;
+    }
+  }
 
   connection()->Flush();
 }
@@ -227,11 +286,21 @@ void WaylandPopup::SetBoundsInDIP(const gfx::Rect& bounds_dip) {
     // won't make Wayland compositor apply these new bounds.
     schedule_redraw_ = old_bounds_dip.origin() != GetBoundsInDIP().origin();
 
+    const gfx::Rect scaled_bounds(
+        gfx::ScaleToEnclosingRectIgnoringError(bounds_dip_in_parent,
+                                               applied_state().ui_scale)
+            .origin(),
+        applied_state().geometry_size_dip);
+    auto anchor = delegate()->GetOwnedWindowAnchorAndRectInDIP();
+    if (anchor.has_value()) {
+      anchor->anchor_rect = TranslateAnchorRect(anchor->anchor_rect);
+    }
+
     // If ShellPopup doesn't support repositioning, the popup will be recreated
     // with new geometry applied. Availability of methods to move/resize popup
     // surfaces purely depends on a protocol. See implementations of ShellPopup
     // for more details.
-    if (!xdg_popup_->SetBounds(bounds_dip_in_parent)) {
+    if (!xdg_popup_->SetBounds(scaled_bounds, std::move(anchor))) {
       // Always force redraw for recreated objects.
       schedule_redraw_ = true;
       // This will also close all the children windows...
@@ -240,6 +309,29 @@ void WaylandPopup::SetBoundsInDIP(const gfx::Rect& bounds_dip) {
       GetTopMostChildWindow()->Show(false);
     }
   }
+}
+
+gfx::Rect WaylandPopup::TranslateAnchorRect(const gfx::Rect& anchor_rect_dip) {
+  auto* xdg_parent_window = GetXdgParentWindow();
+  CHECK(xdg_parent_window);
+
+  // The anchor rectangle must be relative to the window geometry, rather
+  // than the root surface origin. See https://crbug.com/1292486.
+  gfx::Rect anchor_rect(
+      wl::TranslateBoundsToParentCoordinates(
+          anchor_rect_dip, xdg_parent_window->GetBoundsInDIP()) -
+      xdg_parent_window->GetWindowGeometryOffsetInDIP());
+
+  // Convert `anchor_rect` to Wayland coordinates space.
+  anchor_rect = gfx::ScaleToEnclosingRectIgnoringError(
+      anchor_rect, applied_state().ui_scale);
+
+  // If size is empty, set 1x1.
+  if (anchor_rect.size().IsEmpty()) {
+    anchor_rect.set_size({1, 1});
+  }
+
+  return anchor_rect;
 }
 
 void WaylandPopup::HandlePopupConfigure(const gfx::Rect& geometry_dip) {
@@ -306,7 +398,13 @@ void WaylandPopup::OnSequencePoint(int64_t seq) {
     return;
   }
 
+  // `ProcessSequencePoint()` may call `OnStateUpdate()`, which may destroy
+  // `this`.
+  auto weak_this = AsWeakPtr();
   ProcessSequencePoint(seq);
+  if (!weak_this) {
+    return;
+  }
   MaybeApplyLatestStateRequest(/*force=*/false);
 }
 

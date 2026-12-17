@@ -110,7 +110,6 @@
 #include "url/url_util.h"
 
 #if !BUILDFLAG(IS_IOS)
-#include "components/omnibox/browser/actions/history_clusters_action.h"
 #include "components/omnibox/browser/geolocation_header_service.h"
 #include "components/omnibox/browser/history_cluster_provider.h"
 #include "components/open_from_clipboard/clipboard_recent_content_generic.h"
@@ -605,6 +604,34 @@ AutocompleteController::~AutocompleteController() {
   // notifying observers or using `kClobbered` to clear provider caches and
   // state, since the observers and providers are being destroyed too.
   Stop(AutocompleteStopReason::kInteraction);
+  // Later providers in `providers_` (such as `CalculatorProvider` and
+  // `HistoryClusterProvider`) hold `raw_ptr`s to earlier providers (such as
+  // `SearchProvider`, `HistoryURLProvider`, and `HistoryQuickProvider`), so
+  // `providers_` must be destroyed in LIFO order. Because `providers_` is
+  // declared before the `*_provider_` raw_ptr members and `internal_result_` /
+  // `published_result_` (whose matches also hold `raw_ptr`s to providers),
+  // destroying `providers_` here before member destruction requires clearing
+  // those references first to avoid dangling `raw_ptr`s.
+  bookmark_provider_ = nullptr;
+  history_quick_provider_ = nullptr;
+  document_provider_ = nullptr;
+  history_url_provider_ = nullptr;
+  keyword_provider_ = nullptr;
+  unscoped_extension_provider_ = nullptr;
+  search_provider_ = nullptr;
+  zero_suggest_provider_ = nullptr;
+  on_device_head_provider_ = nullptr;
+  clipboard_provider_ = nullptr;
+  voice_suggest_provider_ = nullptr;
+  open_tab_provider_ = nullptr;
+  tab_group_provider_ = nullptr;
+  featured_search_provider_ = nullptr;
+  contextual_search_provider_ = nullptr;
+  internal_result_.Reset();
+  published_result_.Reset();
+  while (!providers_.empty()) {
+    providers_.pop_back();
+  }
 }
 
 void AutocompleteController::AddObserver(Observer* observer) {
@@ -1193,13 +1220,26 @@ bool AutocompleteController::ShouldRunProvider(
 
 #if BUILDFLAG(IS_ANDROID)
   if (omnibox::IsAndroidHubOrTabSearch(input_.current_page_classification())) {
-    return provider->type() == AutocompleteProvider::Type::kSearch ||
-           provider->type() == AutocompleteProvider::Type::kOpenTab ||
-           provider->type() == AutocompleteProvider::Type::kBookmark ||
-           provider->type() == AutocompleteProvider::Type::kHistoryQuick ||
-           (provider->type() ==
-                AutocompleteProvider::Type::kRecentlyClosedTabs &&
-            omnibox::IsAndroidTabSearch(input_.current_page_classification()));
+    // When recent tabs are enabled for the Tab Search overlay, they replace
+    // history suggestions; otherwise a history match for the same URL competes
+    // with the recently closed tab match during deduplication. Recently closed
+    // tabs are unavailable in incognito, so history remains there.
+    const bool tab_search_recent_tabs =
+        omnibox::IsAndroidTabSearch(input_.current_page_classification()) &&
+        !provider_client_->IsOffTheRecord() &&
+        base::FeatureList::IsEnabled(omnibox::kAndroidTabSearchRecentTabs);
+    switch (provider->type()) {
+      case AutocompleteProvider::Type::kSearch:
+      case AutocompleteProvider::Type::kOpenTab:
+      case AutocompleteProvider::Type::kBookmark:
+        return true;
+      case AutocompleteProvider::Type::kHistoryQuick:
+        return !tab_search_recent_tabs;
+      case AutocompleteProvider::Type::kRecentlyClosedTabs:
+        return tab_search_recent_tabs;
+      default:
+        return false;
+    }
   }
 #endif
 
@@ -1789,8 +1829,6 @@ void AutocompleteController::PostProcessMatches() {
   // rich autocompleted.
   const auto top_match_rich_autocompletion_type =
       TopMatchRichAutocompletionType(internal_result_);
-  triggered_feature_service_->RichAutocompletionTypeTriggered(
-      top_match_rich_autocompletion_type);
   if (top_match_rich_autocompletion_type !=
       AutocompleteMatch::RichAutocompletionType::kNone) {
     triggered_feature_service_->FeatureTriggered(
@@ -2917,7 +2955,6 @@ void AutocompleteController::MaybeRemoveCompanyEntityImages(
     return;
   }
 
-  bool image_ablated = false;
   if (!history_domain.empty()) {
     for (auto it = iter; it != result->matches_.end(); it++) {
       // Do not attempt to change image to search loupe if not an entity
@@ -2929,11 +2966,9 @@ void AutocompleteController::MaybeRemoveCompanyEntityImages(
       if (history_domain == GetDomain(*it)) {
         it->image_url = GURL();
         it->image_dominant_color.clear();
-        image_ablated = true;
       }
     }
   }
-  base::UmaHistogramBoolean("Omnibox.CompanyEntityImageAblated", image_ablated);
 }
 
 void AutocompleteController::MaybeCleanSuggestionsForKeywordMode(

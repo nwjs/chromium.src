@@ -21,6 +21,7 @@ include_rules = [
   "+remoting/signaling",
   "+remoting/tools",
   "+sandbox/linux",
+  "+sandbox/mac",
   # //remoting uses device::PowerSaveBlocker directly. See crbug.com/689423
   "+services/device/public",
   "+services/device/wake_lock/power_save_blocker",
@@ -51,7 +52,7 @@ specific_include_rules = {
   ".*wayland.*\\.(h|cc)": [
     "+third_party/wayland-protocols",
   ],
-  "it2me_desktop_environment*": [
+  "it2me_desktop_environment.*": [
     "+components/user_manager"
   ],
 }

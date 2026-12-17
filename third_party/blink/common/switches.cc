@@ -12,11 +12,6 @@ namespace switches {
 // involving a command line switch.
 const char kAllowPreCommitInput[] = "allow-pre-commit-input";
 
-// Minimum time interval (in milliseconds) at which async touchmove events
-// during scroll will be skipped during rAF signal when throttling is active.
-const char kAsyncTouchMoveThrottleTimeMs[] =
-    "async-touch-move-throttle-time-ms";
-
 // Set blink settings. Format is <name>[=<value],<name>[=<value>],...
 // The names are declared in Settings.json5. For boolean type, use "true",
 // "false", or omit '=<value>' part to set to true. For enum type, use the int
@@ -173,18 +168,8 @@ const char kTouchTextSelectionStrategy[] = "touch-selection-strategy";
 const char kTouchTextSelectionStrategy_Character[] = "character";
 const char kTouchTextSelectionStrategy_Direction[] = "direction";
 
-// Override mechanism for preserving the old non-standard behavior of CSS zoom.
-const char kDisableStandardizedBrowserZoom[] =
-    "disable-standardized-browser-zoom";
-
 // Specifies the flags passed to JS engine.
 const char kJavaScriptFlags[] = "js-flags";
-
-// Used to communicate managed policy for WebAudioBypassOutputBuffering.  This
-// feature is typically controlled by a RuntimeEnabledFeature, but requires an
-// enterprise policy override.
-const char kWebAudioBypassOutputBufferingOptOut[] =
-    "web-audio-bypass-output-buffering-opt-out";
 
 const char kDisableBackForwardCacheForWebSockets[] =
     "disable-back-forward-cache-for-web-sockets";

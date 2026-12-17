@@ -99,7 +99,7 @@ class FuseboxAttachmentDetailsFetcher extends AsyncTask<Boolean> {
 
     @Override
     protected Boolean doInBackground() {
-        Long size;
+        Long size = null;
         try (Cursor cursor =
                 mContentResolver.query(
                         mUri,
@@ -109,6 +109,9 @@ class FuseboxAttachmentDetailsFetcher extends AsyncTask<Boolean> {
                         /* sortOrder= */ null)) {
             mTitle = fetchTitle(cursor);
             size = fetchSize(cursor);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Failed to query attachment metadata", e);
+            mTitle = fetchTitle(null);
         }
 
         mMimeType = fetchMimeType();
@@ -135,7 +138,9 @@ class FuseboxAttachmentDetailsFetcher extends AsyncTask<Boolean> {
         mData = fetchData(mMimeType, size);
         if (mData == null) return false;
 
-        mThumbnail = fetchThumbnail(mData, mMimeType);
+        if (MimeTypeUtils.getTypeFromMimeType(mMimeType) == MimeTypeUtils.Type.IMAGE) {
+            mThumbnail = fetchThumbnail(mData);
+        }
 
         return true;
     }
@@ -162,10 +167,10 @@ class FuseboxAttachmentDetailsFetcher extends AsyncTask<Boolean> {
                                             mTitle, mMimeType, mData, mStartTime, mButtonType);
                     case MimeTypeUtils.Type.PDF ->
                             FuseboxAttachment.forPdf(
-                                    mThumbnail, mTitle, mMimeType, mData, mStartTime, mButtonType);
+                                    mTitle, mMimeType, mData, mStartTime, mButtonType);
                     default ->
                             FuseboxAttachment.forFile(
-                                    mThumbnail, mTitle, mMimeType, mData, mStartTime, mButtonType);
+                                    mTitle, mMimeType, mData, mStartTime, mButtonType);
                 };
 
         mCallback.onResult(attachment);
@@ -195,7 +200,14 @@ class FuseboxAttachmentDetailsFetcher extends AsyncTask<Boolean> {
     }
 
     private @Nullable String fetchMimeType() {
-        return mContentResolver.getType(mUri);
+        try {
+            return mContentResolver.getType(mUri);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Failed to query attachment mime type", e);
+            FuseboxMetrics.recordAttachmentReadResult(
+                    FuseboxAttachmentReadResult.PROVIDER_ERROR, MimeTypeUtils.Type.UNKNOWN);
+            return null;
+        }
     }
 
     private @Nullable Long fetchSize(@Nullable Cursor cursor) {
@@ -333,6 +345,10 @@ class FuseboxAttachmentDetailsFetcher extends AsyncTask<Boolean> {
                 Log.w(TAG, "Failed to read attachment data", e);
                 if (best != null && best.length > 0) break;
                 return new ReadOutcome(null, FuseboxAttachmentReadResult.OOM);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Provider failed while reading attachment data", e);
+                if (best != null && best.length > 0) break;
+                return new ReadOutcome(null, FuseboxAttachmentReadResult.PROVIDER_ERROR);
             }
 
             if (data != null && (best == null || data.length > best.length)) {
@@ -442,7 +458,7 @@ class FuseboxAttachmentDetailsFetcher extends AsyncTask<Boolean> {
         };
     }
 
-    private @Nullable Drawable fetchThumbnail(byte[] data, String mimeType) {
+    private @Nullable Drawable fetchThumbnail(byte[] data) {
         Drawable thumbnail = null;
         try {
             thumbnail =
@@ -452,16 +468,13 @@ class FuseboxAttachmentDetailsFetcher extends AsyncTask<Boolean> {
                                     mUri,
                                     new Size(
                                             THUMBNAIL_BITMAP_EDGE_SIZE, THUMBNAIL_BITMAP_EDGE_SIZE),
-                                    null));
-        } catch (IOException e) {
+                                    /* signal= */ null));
+        } catch (IOException | RuntimeException e) {
             // Ignore.
         }
 
         // If the thumbnail is still null, try to generate it directly from the loaded image data.
-        if (MimeTypeUtils.getTypeFromMimeType(mimeType) == MimeTypeUtils.Type.IMAGE
-                && thumbnail == null
-                && data != null
-                && data.length > 0) {
+        if (thumbnail == null && data.length > 0) {
             ImageDimensions dims = getBitmapDimensionsFromBytes(data);
 
             // Downsample the image to save memory. The downsampled image size should be no

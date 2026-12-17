@@ -97,7 +97,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ChildProcess.Launched.UtilityProcessHash"
-    enum="UtilityProcessNameHash" expires_after="2027-03-21">
+    enum="UtilityProcessNameHash" expires_after="2027-05-23">
   <owner>wfh@chromium.org</owner>
   <summary>
     Count of child utility process launches, bucketed by the hash of their
@@ -172,16 +172,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="ChildProcess.ProcessLifetime.Utility" units="ms"
-    expires_after="2025-05-11">
-  <owner>olivierli@chromium.org</owner>
-  <owner>fdoray@chromium.org</owner>
-  <summary>
-    The time elapsed between the creation and destruction of a utility process.
-    Recorded when the process is recorded as destroyed in PerformanceManager.
-  </summary>
-</histogram>
-
 <histogram name="CrashExitCodes.Extension" enum="CrashExitCodes"
     expires_after="never">
 <!-- expires-never: Critical stability metrics. go/chrome-stability-metrics -->
@@ -207,10 +197,20 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Crashpad.AnrUpload.Skipped" enum="AnrSkippedReason"
-    expires_after="2024-06-30">
+    expires_after="2027-05-16">
   <owner>smaier@google.com</owner>
   <owner>crashpad-dev@chromium.org</owner>
-  <summary>The reason that an ANR upload was skipped.</summary>
+  <summary>
+    The outcome of preparing an ANR report for upload. Recorded when Chrome
+    processes the ANRs it reads from Android's ApplicationExitInfo: either the
+    reason an ANR was skipped, or &quot;Not Skipped&quot; when the report was
+    written out for upload. &quot;Missing Version&quot; means the process exited
+    before Chrome stored its version in the process state summary, which happens
+    for ANRs early in startup.
+
+    Warning: this histogram was expired from 2024-06-30 to 2026-11-16; data may
+    be missing.
+  </summary>
 </histogram>
 
 <histogram name="Crashpad.CrashReportPending" enum="CrashpadReportPending"
@@ -400,7 +400,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Stability.Android.ProcessedRealMinidumps"
-    enum="AndroidProcessedMinidumps" expires_after="2027-03-22">
+    enum="AndroidProcessedMinidumps" expires_after="2027-05-23">
   <owner>wnwen@chromium.org</owner>
   <owner>src/components/minidump_uploader/OWNERS</owner>
   <summary>
@@ -412,7 +412,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Stability.Android.RendererCrash" enum="Boolean"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>wnwen@chromium.org</owner>
   <summary>
     Counts renderer crashes including OOMs. Android only. Mirrors old stability
@@ -567,7 +567,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Stability.ChildFrameCrash.TabMarkedForReload"
-    enum="BooleanMarkedForReload" expires_after="2026-12-27">
+    enum="BooleanMarkedForReload" expires_after="2027-12-27">
   <owner>alexmos@chromium.org</owner>
   <owner>boliu@chromium.org</owner>
   <summary>
@@ -757,7 +757,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Stability.iOS.TabCountBefore{Event}" units="tabs"
-    expires_after="2026-11-29">
+    expires_after="2027-11-29">
   <owner>justincohen@chromium.org</owner>
   <owner>bling-fundamentals@google.com</owner>
   <summary>

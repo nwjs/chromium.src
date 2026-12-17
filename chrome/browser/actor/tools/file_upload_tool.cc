@@ -11,6 +11,7 @@
 #include <variant>
 
 #include "base/barrier_callback.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -19,7 +20,9 @@
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/time/time.h"
+#include "base/types/expected.h"
 #include "chrome/browser/actor/actor_surface.h"
+#include "chrome/browser/actor/actor_tab_data.h"
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/browser/actor/tools/click_tool_request.h"
 #include "chrome/browser/actor/tools/file_picker_interceptor.h"
@@ -30,11 +33,14 @@
 #include "chrome/browser/actor/tools/validate_url_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/actor/action_result.h"
+#include "chrome/common/actor/actor_constants.h"
+#include "chrome/common/chrome_features.h"
 #include "components/actor/core/actor_features.h"
 #include "components/actor/core/aggregated_journal.h"
 #include "components/actor/core/journal_details_builder.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/optimization_guide/content/browser/page_content_proto_util.h"
+#include "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
@@ -49,6 +55,8 @@
 #include "services/network/public/mojom/fetch_api.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "storage/browser/file_system/in_memory_file_registry.h"
+#include "ui/gfx/geometry/point.h"
+#include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
 
@@ -129,30 +137,18 @@ std::string DisplayNameForSource(const FileUploadSource& source) {
   }
 }
 
-// Returns the frame whose document holds `target`, which is the only document
-// the staged files are handed to, or null if there is none.
-content::RenderFrameHost* FindTargetFrame(
-    content::WebContents& web_contents,
-    ActorSurfaceHandle actor_surface_handle,
-    const PageTarget& target) {
-  if (const DomNode* node = std::get_if<DomNode>(&target)) {
-    return optimization_guide::GetRenderFrameForDocumentIdentifier(
-        web_contents, node->document_identifier);
-  }
-  // Coordinates are resolved to the local root under the point, which is where
-  // the click is sent. A file input in a same-process subframe is therefore
-  // not matched, and its file chooser request takes the regular path.
-  return FindTargetLocalRootFrame(actor_surface_handle, target);
+const optimization_guide::proto::AnnotatedPageContent* GetLastObservation(
+    ActorSurface& surface) {
+  ActorTabData* tab_data = surface.GetActorTabData();
+  return tab_data ? tab_data->GetLastObservedPageContent() : nullptr;
 }
 
 // Upper bound on the size of a single staged file. Since the contents are held
 // in browser process memory, this also bounds how much memory one upload can
-// use. DownloadToString refuses to be given a limit above its bounded string
-// size, so the configured value is a ceiling rather than a guarantee.
+// use.
 size_t MaxFileSize() {
-  return std::min(base::checked_cast<size_t>(std::max(
-                      0, kGlicActorFileUploadToolMaxFileSizeBytes.Get())),
-                  network::SimpleURLLoader::kMaxBoundedStringDownloadSize);
+  return base::checked_cast<size_t>(
+      std::max(0, kGlicActorFileUploadToolMaxFileSizeBytes.Get()));
 }
 
 mojom::ActionResultPtr OnValidatedAllUrls(
@@ -166,7 +162,7 @@ mojom::ActionResultPtr OnValidatedAllUrls(
   return MakeOkResult(/*requires_page_stabilization=*/false);
 }
 
-void RunValidationCallback(ToolCallback callback,
+void RunValidationCallback(DeprecatedToolCallback callback,
                            std::vector<mojom::ActionResultPtr> results) {
   PostResponseTask(std::move(callback), OnValidatedAllUrls(std::move(results)));
 }
@@ -191,7 +187,7 @@ FileUploadTool::FileUploadTool(TaskId task_id,
 
 FileUploadTool::~FileUploadTool() = default;
 
-void FileUploadTool::Validate(ToolCallback callback) {
+void FileUploadTool::Validate(DeprecatedToolCallback callback) {
   if (!base::FeatureList::IsEnabled(kGlicActorFileUploadTool)) {
     PostResponseTask(std::move(callback),
                      MakeResult(mojom::ActionResultCode::kToolUnknown,
@@ -209,6 +205,20 @@ void FileUploadTool::Validate(ToolCallback callback) {
     return;
   }
 
+  // Only files on the credentialed hosts, i.e. files the user uploaded to
+  // Gemini, may be uploaded.
+  if (base::FeatureList::IsEnabled(
+          kGlicActorFileUploadToolCredentialedHostsOnly) &&
+      !std::ranges::all_of(files_, &IsCredentialedHost,
+                           &FileUploadSource::url)) {
+    PostResponseTask(
+        std::move(callback),
+        MakeResult(mojom::ActionResultCode::kFileUploadUnauthorizedFile,
+                   /*requires_page_stabilization=*/false,
+                   "The file URL is not on an allowed host."));
+    return;
+  }
+
   // Each URL the browser is asked to fetch is subject to the same checks as a
   // navigation destination.
   base::RepeatingCallback<void(mojom::ActionResultPtr)> per_url_callback =
@@ -222,28 +232,132 @@ void FileUploadTool::Validate(ToolCallback callback) {
   }
 }
 
-mojom::ActionResultPtr FileUploadTool::TimeOfUseValidation(
-    const optimization_guide::proto::AnnotatedPageContent* last_observation) {
-  if (!actor_surface_handle_.Get()) {
-    return MakeResult(mojom::ActionResultCode::kTabWentAway,
-                      /*requires_page_stabilization=*/false, "Tab went away");
+base::expected<content::RenderFrameHost*, mojom::ActionResultPtr>
+FileUploadTool::ResolveDomNodeTargetFrame(
+    const DomNode& node,
+    content::WebContents* web_contents,
+    const optimization_guide::proto::AnnotatedPageContent* last_observation)
+    const {
+  if (node.node_id == kRootElementDomNodeId) {
+    return base::unexpected(
+        MakeResult(mojom::ActionResultCode::kArgumentsInvalid,
+                   /*requires_page_stabilization=*/false,
+                   "This action requires a non-root DOM node target."));
   }
-
-  // The click that opens the file chooser is validated by the click tool
-  // itself; here only check that the target still resolves in the most recent
-  // observation, so a stale node id fails before any file is downloaded.
-  if (last_observation && std::holds_alternative<DomNode>(target_) &&
+  if (last_observation &&
       !FindLastObservedNodeForActionTarget(last_observation, target_,
                                            actor_surface_handle_)) {
-    return MakeResult(mojom::ActionResultCode::kInvalidDomNodeId,
-                      /*requires_page_stabilization=*/false,
-                      "The target was not found in the last observation.");
+    return base::unexpected(
+        MakeResult(mojom::ActionResultCode::kInvalidDomNodeId,
+                   /*requires_page_stabilization=*/false,
+                   "The target was not found in the last observation."));
+  }
+  if (!web_contents) {
+    return base::ok<content::RenderFrameHost*>(nullptr);
+  }
+  content::RenderFrameHost* target_frame =
+      optimization_guide::GetRenderFrameForDocumentIdentifier(
+          *web_contents, node.document_identifier);
+  if (!target_frame || !target_frame->IsActive()) {
+    return base::unexpected(
+        MakeResult(mojom::ActionResultCode::kFrameWentAway,
+                   /*requires_page_stabilization=*/false,
+                   "The frame holding the target went away."));
+  }
+  return target_frame;
+}
+
+base::expected<content::RenderFrameHost*, mojom::ActionResultPtr>
+FileUploadTool::ResolveCoordinateTargetFrame(
+    const gfx::Point& point,
+    content::WebContents* web_contents,
+    const optimization_guide::proto::AnnotatedPageContent* last_observation)
+    const {
+  const bool has_actionable_observation =
+      last_observation &&
+      last_observation->mode() ==
+          optimization_guide::proto::
+              ANNOTATED_PAGE_CONTENT_MODE_ACTIONABLE_ELEMENTS;
+  if (!has_actionable_observation &&
+      base::FeatureList::IsEnabled(features::kGlicActorToctouValidation)) {
+    return base::unexpected(MakeResult(
+        mojom::ActionResultCode::kFrameLocationChangedSinceObservation,
+        /*requires_page_stabilization=*/false,
+        "No prior actionable observation available for TOCTOU validation"));
+  }
+  if (!web_contents) {
+    return base::ok<content::RenderFrameHost*>(nullptr);
+  }
+  if (!gfx::Rect(web_contents->GetSize()).Contains(point)) {
+    return base::unexpected(
+        MakeResult(mojom::ActionResultCode::kCoordinatesOutOfBounds,
+                   /*requires_page_stabilization=*/false));
   }
 
+  content::RenderFrameHost* const local_root =
+      FindTargetLocalRootFrame(actor_surface_handle_, target_);
+  if (!local_root) {
+    return base::unexpected(
+        MakeResult(mojom::ActionResultCode::kFrameWentAway,
+                   /*requires_page_stabilization=*/false,
+                   "The frame holding the target went away."));
+  }
+
+  std::optional<optimization_guide::TargetNodeInfo> observed_target_node_info =
+      FindLastObservedNodeForActionTarget(last_observation, target_,
+                                          actor_surface_handle_);
+  if (has_actionable_observation &&
+      !ValidateTargetFrameCandidate(target_, local_root, *web_contents,
+                                    observed_target_node_info)) {
+    return base::unexpected(MakeResult(
+        mojom::ActionResultCode::kFrameLocationChangedSinceObservation,
+        /*requires_page_stabilization=*/false));
+  }
+
+  return &GetMostSpecificTargetFrame(target_, *local_root, *web_contents,
+                                     observed_target_node_info);
+}
+
+base::expected<content::RenderFrameHost*, mojom::ActionResultPtr>
+FileUploadTool::ResolveAndValidateTargetFrame(
+    const optimization_guide::proto::AnnotatedPageContent* last_observation)
+    const {
+  ActorSurface* const actor_surface = actor_surface_handle_.Get();
+  if (!actor_surface) {
+    return base::unexpected(MakeResult(mojom::ActionResultCode::kTabWentAway,
+                                       /*requires_page_stabilization=*/false,
+                                       "Tab went away"));
+  }
+
+  content::WebContents* const web_contents = actor_surface->GetWebContents();
+  return std::holds_alternative<DomNode>(target_)
+             ? ResolveDomNodeTargetFrame(std::get<DomNode>(target_),
+                                         web_contents, last_observation)
+             : ResolveCoordinateTargetFrame(std::get<gfx::Point>(target_),
+                                            web_contents, last_observation);
+}
+
+void FileUploadTool::RecordValidatedTargetFrame(
+    content::RenderFrameHost& target_frame) {
+  target_document_ = target_frame.GetWeakDocumentPtr();
+  tool_delegate().OnActionTargetFrameResolved(target_frame);
+}
+
+mojom::ActionResultPtr FileUploadTool::TimeOfUseValidation(
+    const optimization_guide::proto::AnnotatedPageContent* last_observation) {
+  base::expected<content::RenderFrameHost*, mojom::ActionResultPtr>
+      target_frame = ResolveAndValidateTargetFrame(last_observation);
+  if (!target_frame.has_value()) {
+    return std::move(target_frame).error();
+  }
+
+  if (*target_frame) {
+    RecordValidatedTargetFrame(**target_frame);
+  }
   return MakeOkResult(/*requires_page_stabilization=*/false);
 }
 
-void FileUploadTool::Invoke(ToolCallback callback) {
+void FileUploadTool::Invoke(DeprecatedToolCallback callback) {
   CHECK(!invoke_callback_);
 
   ActorSurface* const actor_surface = actor_surface_handle_.Get();
@@ -253,6 +367,19 @@ void FileUploadTool::Invoke(ToolCallback callback) {
         MakeResult(mojom::ActionResultCode::kTabWentAway,
                    /*requires_page_stabilization=*/false, "Tab went away"));
     return;
+  }
+
+  if (!target_document_.has_value()) {
+    base::expected<content::RenderFrameHost*, mojom::ActionResultPtr>
+        target_frame =
+            ResolveAndValidateTargetFrame(GetLastObservation(*actor_surface));
+    if (!target_frame.has_value()) {
+      PostResponseTask(std::move(callback), std::move(target_frame).error());
+      return;
+    }
+    if (*target_frame) {
+      RecordValidatedTargetFrame(**target_frame);
+    }
   }
 
   invoke_callback_ = std::move(callback);
@@ -302,6 +429,8 @@ void FileUploadTool::StartDownloads() {
       resource_request->site_for_cookies =
           net::SiteForCookies::FromUrl(files_[i].url);
     } else {
+      // Only reachable when kGlicActorFileUploadToolCredentialedHostsOnly is
+      // disabled, as Validate() rejects files on any other host otherwise.
       resource_request->credentials_mode =
           network::mojom::CredentialsMode::kOmit;
     }
@@ -309,14 +438,37 @@ void FileUploadTool::StartDownloads() {
     std::unique_ptr<network::SimpleURLLoader> loader =
         network::SimpleURLLoader::Create(std::move(resource_request),
                                          kTrafficAnnotation);
+    // The loader does not limit the size of the body, so OnDownloadProgress()
+    // cancels the download once it exceeds `max_file_size`. Progress is
+    // reported asynchronously, so slightly more may be received first.
+    loader->SetOnDownloadProgressCallback(
+        base::BindRepeating(&FileUploadTool::OnDownloadProgress,
+                            weak_ptr_factory_.GetWeakPtr(), i, max_file_size));
     // Destroying the loader cancels the request and the callback is not run,
     // so `this` cannot be used after destruction.
-    loader->DownloadToString(url_loader_factory.get(),
-                             base::BindOnce(&FileUploadTool::OnDownloadComplete,
-                                            weak_ptr_factory_.GetWeakPtr(), i),
-                             max_file_size);
+    loader->DownloadToStringOfUnboundedSizeUntilCrashAndDie(
+        url_loader_factory.get(),
+        base::BindOnce(&FileUploadTool::OnDownloadComplete,
+                       weak_ptr_factory_.GetWeakPtr(), i));
     loaders_.push_back(std::move(loader));
   }
+}
+
+void FileUploadTool::OnDownloadProgress(size_t index,
+                                        size_t max_file_size,
+                                        uint64_t current) {
+  if (current <= max_file_size) {
+    return;
+  }
+
+  journal().Log(JournalURL(), task_id(), "FileUploadTool::DownloadFailed",
+                JournalDetailsBuilder()
+                    .Add("file_index", static_cast<int>(index))
+                    .Add("credentialed", IsCredentialedHost(files_[index].url))
+                    .Add("max_file_size", max_file_size)
+                    .AddError("The file exceeds the maximum size.")
+                    .Build());
+  OnDownloadFailed();
 }
 
 void FileUploadTool::OnDownloadComplete(size_t index,
@@ -325,12 +477,8 @@ void FileUploadTool::OnDownloadComplete(size_t index,
   CHECK_LT(index, loaders_.size());
   CHECK_GT(pending_downloads_, 0u);
 
-  const network::SimpleURLLoader& loader = *loaders_[index];
-
-  if (body) {
-    downloaded_contents_[index] = std::move(body);
-  } else {
-    download_failed_ = true;
+  if (!body) {
+    const network::SimpleURLLoader& loader = *loaders_[index];
     const network::mojom::URLResponseHead* response = loader.ResponseInfo();
     journal().Log(
         JournalURL(), task_id(), "FileUploadTool::DownloadFailed",
@@ -342,8 +490,11 @@ void FileUploadTool::OnDownloadComplete(size_t index,
                                     ? response->headers->response_code()
                                     : 0)
             .Build());
+    OnDownloadFailed();
+    return;
   }
 
+  downloaded_contents_[index] = std::move(body);
   if (--pending_downloads_ > 0) {
     return;
   }
@@ -352,13 +503,17 @@ void FileUploadTool::OnDownloadComplete(size_t index,
   OnAllDownloadsComplete();
 }
 
-void FileUploadTool::OnAllDownloadsComplete() {
-  if (download_failed_) {
-    FailInvoke(mojom::ActionResultCode::kFileUploadDownloadFailed,
-               "Failed to download one or more files.");
-    return;
-  }
+void FileUploadTool::OnDownloadFailed() {
+  // Destroying the loaders cancels their downloads without running their
+  // callbacks. SimpleURLLoader allows this from within one of its own
+  // callbacks, which is where this is called from.
+  loaders_.clear();
+  downloaded_contents_.clear();
+  FailInvoke(mojom::ActionResultCode::kFileUploadDownloadFailed,
+             "Failed to download one or more files.");
+}
 
+void FileUploadTool::OnAllDownloadsComplete() {
   std::vector<PendingFile> pending;
   pending.reserve(files_.size());
   for (size_t i = 0; i < files_.size(); ++i) {
@@ -380,11 +535,36 @@ void FileUploadTool::StageFilesAndClick(std::vector<PendingFile> files) {
     return;
   }
 
-  content::RenderFrameHost* const target_frame = FindTargetFrame(
-      *actor_surface->GetWebContents(), actor_surface_handle_, target_);
+  // Re-validate the target document after the asynchronous download phase so
+  // frame navigations or coordinate layout shifts during download cannot divert
+  // staged files to a different frame.
+  content::RenderFrameHost* const pre_download_frame =
+      target_document_.has_value()
+          ? target_document_->AsRenderFrameHostIfValid()
+          : nullptr;
+  if (target_document_.has_value() && !pre_download_frame) {
+    FailInvoke(mojom::ActionResultCode::kFrameWentAway,
+               "The frame holding the target went away.");
+    return;
+  }
+
+  base::expected<content::RenderFrameHost*, mojom::ActionResultPtr>
+      resolved_frame =
+          ResolveAndValidateTargetFrame(GetLastObservation(*actor_surface));
+  if (!resolved_frame.has_value()) {
+    FailInvoke(resolved_frame.error()->code, resolved_frame.error()->message);
+    return;
+  }
+
+  content::RenderFrameHost* const target_frame = *resolved_frame;
   if (!target_frame) {
     FailInvoke(mojom::ActionResultCode::kFrameWentAway,
                "The frame holding the target went away.");
+    return;
+  }
+  if (target_document_.has_value() && target_frame != pre_download_frame) {
+    FailInvoke(mojom::ActionResultCode::kFrameLocationChangedSinceObservation,
+               "The frame at the target changed during file download.");
     return;
   }
 
@@ -407,7 +587,9 @@ void FileUploadTool::StageFilesAndClick(std::vector<PendingFile> files) {
   }
 
   FilePickerInterceptor::Install(*target_frame, std::move(staged_files),
-                                 kGlicActorFileUploadToolTimeout.Get());
+                                 kGlicActorFileUploadToolTimeout.Get(),
+                                 tool_delegate().GetActionSequenceDelegate(),
+                                 task_id(), journal().GetWeakPtr());
 
   // Clicking the target is what makes the page open its file chooser, which
   // the interceptor installed above then answers.
@@ -479,8 +661,9 @@ FileUploadTool::GetObservationDelayer(
       *rfh, task_id(), journal(), std::move(page_stability_config));
 }
 
-void FileUploadTool::UpdateTaskBeforeInvoke(ActorTask& task,
-                                            ToolCallback callback) const {
+void FileUploadTool::UpdateTaskBeforeInvoke(
+    ActorTask& task,
+    DeprecatedToolCallback callback) const {
   task.AddActorSurface(actor_surface_handle_, /*stop_task_on_detach=*/true,
                        std::move(callback));
 }

@@ -2,12 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'chrome://webui-toolbar.top-chrome/lazy_load.js';
+import 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 import {assertEquals, assertFalse, assertGE, assertLE, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
-import type {ReadonlyOmniboxElement} from 'chrome://webui-toolbar.top-chrome/lazy_load.js';
-import {BrowserProxyImpl, OmniboxTextColor} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+import {BrowserProxyImpl, OmniboxTextColor, TrackedElementManager} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+import type {ReadonlyOmniboxElement} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 import {TestToolbarBrowserProxy} from './test_toolbar_browser_proxy.js';
 import type {TestToolbarUiHandler} from './test_toolbar_browser_proxy.js';
@@ -278,6 +278,7 @@ suite('ReadonlyOmnibox', function() {
     let placeHolderStyle = getComputedStyle(input, '::placeholder');
     assertEquals('rgb(0, 255, 255)', placeHolderStyle.color);
     assertEquals('Search your Default Search Engine', input.placeholder);
+    assertEquals('visible', placeHolderStyle.visibility);
 
     omnibox.browserOmniboxState = {
       ...initialState,
@@ -292,6 +293,18 @@ suite('ReadonlyOmnibox', function() {
     placeHolderStyle = getComputedStyle(getTextInput(), '::placeholder');
     assertEquals('rgb(0, 0, 255)', placeHolderStyle.color);
     assertEquals('Some other placeholder hint', input.placeholder);
+    assertEquals('visible', placeHolderStyle.visibility);
+  });
+
+  test('Null placeholder means empty', async () => {
+    omnibox.browserOmniboxState = {
+      ...initialState,
+      textPieces: [],
+      placeholder: null,
+    };
+    const input = getTextInput();
+    await microtasksFinished();
+    assertEquals('', input.placeholder);
   });
 
   test('RTL mode handling', async () => {
@@ -1746,4 +1759,49 @@ suite('ReadonlyOmnibox', function() {
 
         assertEquals(0, uiHandler.getCallCount('onOmniboxAction'));
       });
+
+  test('RetracksElementOnReconnect', async () => {
+    omnibox.remove();
+    const startTrackingCalls: Array<[HTMLElement, string]> = [];
+    const stopTrackingCalls: HTMLElement[] = [];
+    TrackedElementManager.setInstance({
+      startTracking: (element: HTMLElement, nativeId: string) => {
+        startTrackingCalls.push([element, nativeId]);
+      },
+      stopTracking: (element: HTMLElement) => {
+        stopTrackingCalls.push(element);
+      },
+      notifyElementActivated: () => {},
+    } as unknown as TrackedElementManager);
+
+    let el: HTMLElement|null = null;
+    try {
+      const created = document.createElement('readonly-omnibox');
+      el = created;
+      document.body.appendChild(created);
+      await created.updateComplete;
+
+      assertEquals(1, startTrackingCalls.length);
+      assertEquals(created.$.textInput, startTrackingCalls[0]![0]);
+      assertEquals('kOmniboxElementId', startTrackingCalls[0]![1]);
+      assertEquals(0, stopTrackingCalls.length);
+
+      created.remove();
+      assertEquals(1, stopTrackingCalls.length);
+      assertEquals(created.$.textInput, stopTrackingCalls[0]);
+
+      document.body.appendChild(created);
+      await created.updateComplete;
+
+      assertEquals(2, startTrackingCalls.length);
+      assertEquals(created.$.textInput, startTrackingCalls[1]![0]);
+      assertEquals('kOmniboxElementId', startTrackingCalls[1]![1]);
+
+      created.remove();
+      assertEquals(2, stopTrackingCalls.length);
+    } finally {
+      el?.remove();
+      TrackedElementManager.setInstance(undefined);
+    }
+  });
 });

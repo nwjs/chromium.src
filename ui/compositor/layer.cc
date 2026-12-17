@@ -74,7 +74,9 @@ void CheckSnapped(float snapped_position) {
   // uncommon device scale factor is applied.
   const float kEplison = 0.003f;
   float diff = std::abs(snapped_position - std::round(snapped_position));
-  CHECK_LT(diff, kEplison, base::NotFatalUntil::M163);
+  // TODO(crbug.com/581966881): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK_LT(diff, kEplison);
 }
 #endif
 
@@ -1094,7 +1096,7 @@ void Layer::CompleteAllAnimations() {
 
 void Layer::StackChildrenAtBottom(
     const std::vector<Layer*>& new_leading_children) {
-  std::vector<raw_ptr<Layer, VectorExperimental>> new_children_order;
+  std::vector<raw_ptr<Layer, DanglingUntriaged>> new_children_order;
   new_children_order.reserve(children_.size());
 
   cc::LayerList new_cc_children_order;
@@ -1108,7 +1110,7 @@ void Layer::StackChildrenAtBottom(
     new_cc_children_order.emplace_back(leading_child->cc_layer_.get());
   }
 
-  base::flat_set<raw_ptr<Layer, VectorExperimental>> reordered_children(
+  base::flat_set<raw_ptr<Layer, DanglingUntriaged>> reordered_children(
       new_children_order);
 
   for (Layer* child : children_) {

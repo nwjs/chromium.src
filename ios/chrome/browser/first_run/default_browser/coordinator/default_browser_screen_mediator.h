@@ -9,11 +9,17 @@
 
 class AuthenticationService;
 class ChromeAccountManagerService;
+class TemplateURLService;
 
 namespace segmentation_platform {
 class DeviceSwitcherResultDispatcher;
 }  // namespace segmentation_platform
 
+namespace syncer {
+class SyncService;
+}  // namespace syncer
+
+@protocol DefaultBrowserAndroidSwitcherScreenConsumer;
 @protocol DefaultBrowserScreenConsumer;
 @class DefaultBrowserScreenMediator;
 
@@ -33,6 +39,10 @@ class DeviceSwitcherResultDispatcher;
 
 // Main consumer for this mediator.
 @property(nonatomic, weak) id<DefaultBrowserScreenConsumer> consumer;
+// Consumer for the Android Switcher promo, set only when that promo is shown.
+// Must be set before the view is loaded.
+@property(nonatomic, weak) id<DefaultBrowserAndroidSwitcherScreenConsumer>
+    androidSwitcherConsumer;
 // Delegate notified once promo evaluation finishes.
 @property(nonatomic, weak) id<DefaultBrowserScreenMediatorDelegate> delegate;
 // Contains the user choice for UMA reporting. This value is set to the default
@@ -44,14 +54,17 @@ class DeviceSwitcherResultDispatcher;
 @property(nonatomic, assign) BOOL UMALinkWasTapped;
 
 // Designated initializer with `authenticationService`, `accountManagerService`,
-// and segmentation `dispatcher`.
+// `syncService`, segmentation `dispatcher`, `templateURLService` (used to
+// determine Lens availability), and `firstRun`.
 - (instancetype)
      initWithAuthenticationService:(AuthenticationService*)authenticationService
              accountManagerService:
                  (ChromeAccountManagerService*)accountManagerService
+                       syncService:(syncer::SyncService*)syncService
     deviceSwitcherResultDispatcher:
         (segmentation_platform::DeviceSwitcherResultDispatcher*)dispatcher
-    NS_DESIGNATED_INITIALIZER;
+                templateURLService:(TemplateURLService*)templateURLService
+                          firstRun:(BOOL)firstRun NS_DESIGNATED_INITIALIZER;
 
 - (instancetype)init NS_UNAVAILABLE;
 

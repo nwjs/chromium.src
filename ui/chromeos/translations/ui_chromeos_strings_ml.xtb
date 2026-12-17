@@ -78,6 +78,7 @@
 <translation id="1620510694547887537">ക്യാമറ</translation>
 <translation id="162175252992296058">യുഎസ് അന്താരാഷ്ട്ര കീബോർഡ് ഉള്ള പോർച്ചുഗീസ്</translation>
 <translation id="1629521517399325891">നെറ്റ്‍വർക്ക് പരിശോധിച്ചുറപ്പിക്കലിന് ഉപയോക്തൃ സർട്ടിഫിക്കറ്റ് ലഭ്യമല്ല.</translation>
+<translation id="1639239467298939599">ലോഡുചെയ്യുന്നു</translation>
 <translation id="1641780993263690097">ചൈനീസ് പിൻയിൻ</translation>
 <translation id="164969095109328410">Chrome ഉപകരണം</translation>
 <translation id="1661207570040737402">പങ്കിട്ട ഡ്രൈവിന്റെ Google Workspace സ്റ്റോറേജ് മുഴുവൻ നിങ്ങൾ ഉപയോഗിച്ചു.</translation>
@@ -240,6 +241,7 @@
 <translation id="2819519502129272135">ഫയൽ സമന്വയിപ്പിക്കൽ ഓഫാക്കി</translation>
 <translation id="2820957248982571256">സ്‌കാൻ ചെയ്യുന്നു...</translation>
 <translation id="2830077785865012357">ചൈനീസ് സുയിൻ</translation>
+<translation id="2838379631617906747">ഇൻസ്‌റ്റാളുചെയ്യുന്നു</translation>
 <translation id="2843806747483486897">ഡിഫോൾട്ട് മാറ്റുക...</translation>
 <translation id="2873951654529031587">ട്രാഷ്</translation>
 <translation id="2887314858867008269">യുഎസ് കോൾമാക്ക്</translation>
@@ -558,7 +560,6 @@
 <translation id="5305688511332277257">ഒന്നും ഇന്‍സ്റ്റാള്‍ ചെയ്തിട്ടില്ല</translation>
 <translation id="5317780077021120954">സംരക്ഷിക്കുക</translation>
 <translation id="5318819489018851358">Linux-മായി പങ്കിടുക</translation>
-<translation id="5330145655348521461">ഈ ഫയലുകൾ മറ്റൊരു ഡെസ്‌ക്‌ടോപ്പിലാണ് തുറന്നിരിക്കുന്നത്. അത് കാണാൻ <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />) എന്നതിലേക്ക് നീക്കുക.</translation>
 <translation id="5330512191124428349">വിവരം സ്വീകരിക്കുക</translation>
 <translation id="535792325654997756">വ്യക്തിയും പൂച്ചകളും</translation>
 <translation id="5358764674931277">ഫ്രെയിം എണ്ണം</translation>
@@ -699,7 +700,6 @@
 <translation id="636254897931573416">ഡൊമെയ്ന്‍ സഫിക്സ് പൊരുത്തത്തിന്റെ മൂല്യം അസാധുവാണ്</translation>
 <translation id="6364301859968397756">സ്ഥാപനത്തിന്റെ സ്റ്റോറേജ് നിറഞ്ഞു</translation>
 <translation id="6367976544441405720">വാൻ</translation>
-<translation id="637062427944097960">ഈ ഫയൽ മറ്റൊരു ഡെസ്‌ക്‌ടോപ്പിലാണ് തുറന്നിരിക്കുന്നത്. അത് കാണാൻ <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />) എന്നതിലേക്ക് നീക്കുക.</translation>
 <translation id="6394388407447716302">വായന മാത്രം</translation>
 <translation id="6395575651121294044"><ph name="NUMBER_OF_FILES" /> ഇനങ്ങൾ</translation>
 <translation id="6407769893376380348"><ph name="FILE_NAME" /> എൻക്രിപ്റ്റ് ചെയ്തിരിക്കുന്നതിനാൽ അത് നീക്കാനായില്ല.</translation>
@@ -1021,6 +1021,7 @@
 <translation id="8639391553632924850"><ph name="INPUT_LABEL" /> - പോർട്ട്</translation>
 <translation id="8656407365183407932">നിങ്ങളുടെ ഓഫ്‌ലൈൻ ഫയലുകൾ നീക്കം ചെയ്യേണ്ടി വന്നു</translation>
 <translation id="8656768832129462377">പരിശോധിക്കരുത്</translation>
+<translation id="8662978096466608964">Chrome-ന് വാൾപേപ്പർ സജ്ജമാക്കാൻ കഴിയില്ല.</translation>
 <translation id="8688591111840995413">പാസ്‌വേഡ് മോശമാണ്</translation>
 <translation id="8698464937041809063">Google ഡ്രോയിംഗ്</translation>
 <translation id="8698877009525468705">ഈ ഫയൽ രഹസ്യാത്മകവും അഡ്‌മിൻ നയം അനുസരിച്ചുള്ള നിയന്ത്രണങ്ങൾക്ക് വിധേയവുമാണ്.</translation>

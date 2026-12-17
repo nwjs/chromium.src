@@ -29,6 +29,20 @@ chromium-metrics-reviews@google.com.
   <summary>Specified DevTools action has been taken.</summary>
 </histogram>
 
+<histogram name="DevTools.AiAssistance.OptIn" enum="DevToolsAiAssistanceOptIn"
+    expires_after="2027-11-01">
+  <owner>jacktfranklin@google.com</owner>
+  <owner>victorporof@google.com</owner>
+  <component>1633102</component>
+  <summary>
+    Records the UI path (Settings toggle vs. inline first-prompt consent dialog)
+    through which a user opts in to DevTools AI Assistance. Recorded each time a
+    user enables AI Assistance from a disabled state in Settings or by
+    confirming the first-prompt consent dialog. This is a strictly categorical
+    counter and logs no prompt text or inspected page identifiers.
+  </summary>
+</histogram>
+
 <histogram name="DevTools.AiClient.RequestResult{Surface}"
     enum="DevToolsAiClientRequestResult" expires_after="2027-11-01">
   <owner>jacktfranklin@google.com</owner>
@@ -54,16 +68,6 @@ chromium-metrics-reviews@google.com.
     <variant name=".ConversationSummary" summary="Conversation summary"/>
     <variant name=".PerformanceAnnotations" summary="Performance annotations"/>
   </token>
-</histogram>
-
-<histogram name="DevTools.AidaResponseTime" units="ms"
-    expires_after="2024-07-21">
-  <owner>yangguo@google.com</owner>
-  <owner>danilsomsikov@google.com</owner>
-  <component>1633102</component>
-  <summary>
-    Measures the time until a full response from AIDA backend is received.
-  </summary>
 </histogram>
 
 <histogram name="DevTools.BlockedByPolicy" enum="DeveloperToolsAvailability"
@@ -94,13 +98,16 @@ chromium-metrics-reviews@google.com.
     Recorded together with DevTools.BlockedByPolicy, i.e. each time the
     &quot;Your organization has blocked the use of DevTools on this page&quot;
     dialog is shown. The bucket is the specific check that blocked DevTools for
-    the tab: the DeveloperToolsAvailability policy being set to Disallowed, the
-    URL-based DeveloperToolsAvailabilityAllowlist/Blocklist policies, the tab
+    the tab or, for a blocked view-source load, for the page being viewed: the
+    DeveloperToolsAvailability policy being set to Disallowed, the URL-based
+    DeveloperToolsAvailabilityAllowlist/Blocklist policies, the context
     belonging to a restricted extension or web app while the policy has its
     default value, or the DevTools UI being unavailable for the profile. Blocks
     reported for a component extension or for the URL lists while the policy has
-    its default value are the ones to investigate when the volume rises. Desktop
-    only.
+    its default value are the ones to investigate when the volume rises. Before
+    M160, blocked view-source loads were often recorded as &quot;Not blocked
+    (unexpected)&quot;, because the reason was recomputed from the tab showing
+    the dialog instead of the page being viewed. Desktop only.
   </summary>
 </histogram>
 
@@ -321,7 +328,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.FrontendLocation" enum="DevToolsFrontendLocation"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>dsv@chromium.org</owner>
   <owner>chrome-devtools@google.com</owner>
   <summary>
@@ -543,7 +550,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.NetworkPanelResponsePreviewOpened"
-    enum="DevToolsMediaType" expires_after="2026-12-20">
+    enum="DevToolsMediaType" expires_after="M170">
   <owner>bmeurer@google.com</owner>
   <owner>szuend@google.com</owner>
   <summary>
@@ -642,7 +649,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="DevTools.RemoteDebugging.ConnectionPermission"
     enum="DevToolsRemoteDebuggingConnectionPermission"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>alexrudenko@google.com</owner>
   <owner>hablich@google.com</owner>
   <summary>
@@ -651,7 +658,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.RemoteDebugging.ServerAction"
-    enum="DevToolsRemoteDebuggingServerAction" expires_after="2027-03-07">
+    enum="DevToolsRemoteDebuggingServerAction" expires_after="2027-05-09">
   <owner>alexrudenko@google.com</owner>
   <owner>hablich@google.com</owner>
   <summary>
@@ -671,7 +678,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.SourcesPanelFileDebugged" enum="DevToolsMediaType"
-    expires_after="M160">
+    expires_after="M170">
   <owner>bmeurer@google.com</owner>
   <owner>szuend@google.com</owner>
   <component>1456920</component>
@@ -683,7 +690,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.SourcesPanelFileOpened" enum="DevToolsMediaType"
-    expires_after="M160">
+    expires_after="M170">
   <owner>bmeurer@google.com</owner>
   <owner>szuend@google.com</owner>
   <component>1456920</component>

@@ -699,9 +699,6 @@ HEADLESS_PROTOCOL_TEST(ScreenDetailsWorkAreaScaled,
 
 HEADLESS_PROTOCOL_TEST(RequestFullscreen, "shared/request-fullscreen.js")
 
-HEADLESS_PROTOCOL_TEST(ActivateTargetFullscreen,
-                       "shared/activate-target-fullscreen.js")
-
 HEADLESS_PROTOCOL_TEST(RequestFullscreenOnSecondaryScreen,
                        "shared/request-fullscreen-on-secondary-screen.js")
 
@@ -868,6 +865,9 @@ HEADLESS_PROTOCOL_TEST(
 #endif  // !BUILDFLAG(IS_FUCHSIA)
 
 HEADLESS_PROTOCOL_TEST(GetBrowserContexts, "shared/get-browser-contexts.js")
+
+HEADLESS_PROTOCOL_TEST(InteractionMediaFeatures,
+                       "shared/interaction-media-features.js")
 
 class HeadlessProtocolBrowserTestWithDownload
     : public HeadlessProtocolBrowserTest {

@@ -9,16 +9,22 @@
 #include <string>
 
 #include "base/check_deref.h"
+#include "base/containers/span.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/scoped_observation.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "base/types/pass_key.h"
 #include "chrome/browser/ttc/app/public/audio_controller.h"
 #include "chrome/browser/ttc/app/public/audio_envelope.h"
 #include "chrome/browser/ttc/core/actor_task_holder.h"
+#include "chrome/browser/ttc/core/buildflags.h"
+#include "chrome/browser/ttc/core/hotl/hotl_manager.h"
 #include "chrome/browser/ttc/core/session_controller.h"
+#include "chrome/browser/ttc/core/session_end_condition_detector.h"
 #include "chrome/browser/ttc/core/session_journal_impl.h"
 #include "chrome/browser/ttc/core/session_view_delegate.h"
 #include "chrome/browser/ttc/core/states.h"
@@ -30,14 +36,24 @@
 #include "components/ttc/app/public/conversation.h"
 
 namespace content {
+class Page;
 class WebContents;
 }  // namespace content
 
+namespace gfx {
+class Point;
+}  // namespace gfx
+
 namespace ttc {
 
+class PointerInputObserver;
+class PointerTracker;
 class SessionInactivityDetector;
 class SessionView;
+class SpeakerVolumeWarningDetector;
+class TtcDebugSession;
 class TtcKeyedService;
+class TtcToolCallTracer;
 
 class SessionControllerImpl : public SessionController,
                               public SessionViewDelegate,
@@ -63,10 +79,12 @@ class SessionControllerImpl : public SessionController,
   SessionJournalImpl& GetJournal() override;
   DebugSink* GetDebugSink() override;
   void SetSessionLifecycle(SessionLifecycle lifecycle) override;
-  void ProcessToolCall(const ToolRequest& tool_request,
-                       ToolResponseCallback tool_response_callback) override;
+  void SetSessionId(const std::string& session_id) override;
+  void ProcessToolCallBatch(std::vector<PendingToolCall> tool_calls) override;
   std::vector<ToolDefinition> GetToolDefinitions() override;
   void UserAudioLevelUpdate(float audio_level) override;
+  void OnMicCaptureChanged(bool capturing) override;
+  void OnSystemMicMuteChanged(bool muted, bool at_stream_start) override;
   void OnModelTurnStarted() override;
   void OnModelTurnComplete() override;
   void OnModelInterrupted() override;
@@ -77,8 +95,12 @@ class SessionControllerImpl : public SessionController,
 
   // SessionViewDelegate implementation:
   BrowserWindowInterface* GetBrowserWindowInterface() override;
+  bool SetMicMuted(bool muted) override;
   bool IsMicMuted() const override;
   Speaker GetSpeaker() const override;
+  bool CanSaveDebugTrace() const override;
+  void SaveDebugTrace() override;
+  void AnswerHotlConfirmationAsync(bool approved) override;
 
   // VoiceFocusedContentsTracker::Observer implementation:
   void OnVoiceFocusedContentsChanged(
@@ -94,19 +116,49 @@ class SessionControllerImpl : public SessionController,
   // session. Must be called before acting.
   void EnsureActorTaskCreated();
 
-  // Mutes or unmutes the user's microphone. While muted, no audio is captured
-  // or sent to the model. Only a live session can be muted, and it goes live
-  // unmuted. Returns whether the state changed: false unless the session is
-  // live, or if the microphone already was in that state. Observers are
-  // notified of changes.
-  bool SetMicMuted(bool muted);
+  // Tells observers where the get_pointer tool reported the user to be
+  // pointing. See Observer::OnPointerLocationsReported().
+  void NotifyPointerLocationsReported(base::span<const gfx::Point> points);
+
+  // Notifies observers of Human-on-the-Loop (HOTL) confirmation prompts.
+  void NotifyHotlConfirmationRequested(base::PassKey<HotlManager>,
+                                       const HotlConfirmationArgs& args);
+  void NotifyHotlConfirmationEnded(base::PassKey<HotlManager>);
+
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+  // Traces tool calls for the TTC debug tools. Null unless they're enabled.
+  TtcToolCallTracer* tool_call_tracer() { return tool_call_tracer_.get(); }
+#endif  // BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
 
   SessionView& session_view() { return CHECK_DEREF(session_view_.get()); }
   Conversation& conversation() { return CHECK_DEREF(conversation_.get()); }
+  HotlManager& hotl_manager() { return hotl_manager_; }
+  TtcPageContextMonitor* page_context_monitor_for_testing() {
+    return page_context_monitor_.get();
+  }
+
+  // Where the pointer has been over the voice-focused contents, for the
+  // get_pointer tool. Null unless kTtcGetPointer is enabled.
+  PointerTracker* pointer_tracker() { return pointer_tracker_.get(); }
+
+  // When the user's latest turn began: the last time they started speaking or
+  // sent text, or when the session started if they have not yet.
+  base::TimeTicks user_turn_start() const { return user_turn_start_; }
 
  private:
-  void OnPageContextFetched(const PageContextResult& result);
+  // Sends the context `result` fetched for `page`, the primary page of the
+  // voice-focused contents, to the conversation.
+  void OnPageContextFetched(content::Page& page,
+                            const PageContextResult& result);
   void OnInactivityTimeout();
+  void OnSessionEndConditionDetected(
+      SessionEndConditionDetector::Reason reason);
+  void NotifySpeakerVolumeWarning(SpeakerVolumeWarning warning);
+
+  // Notifies observers of the tool call completion and returns the response to
+  // forward it to the chained callback.
+  ToolResponse NotifyToolExecutionCompleted(const ToolRequest& tool_request,
+                                            ToolResponse response);
 
   // Passes the transcripts of the current exchange on to observers.
   void NotifyTranscriptsUpdated();
@@ -127,18 +179,52 @@ class SessionControllerImpl : public SessionController,
 
   ActorTaskHolder actor_task_holder_;
   SessionJournalImpl journal_;
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+  // The TTC debug tools' record of this session, which TtcDebugToolsService
+  // owns and keeps for review after the session ends. Null unless the tools
+  // are enabled. The service outlives this object (TtcKeyedServiceFactory
+  // depends on its factory) and keeps the record at least until it's ended
+  // here.
+  raw_ptr<TtcDebugSession> debug_session_;
+  // Traces tool calls into `debug_session_`; null when it is. Declared after
+  // `actor_task_holder_`, which it asks for the session's actor task.
+  std::unique_ptr<TtcToolCallTracer> tool_call_tracer_;
+#endif  // BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
   ToolController tool_controller_;
-  std::unique_ptr<TtcPageContextMonitor> page_context_monitor_;
+
+  // Both null unless kTtcGetPointer is enabled; the observer also while there
+  // are no voice-focused contents. The observer refers to the tracker, so it
+  // is declared after it.
+  std::unique_ptr<PointerTracker> pointer_tracker_;
+  std::unique_ptr<PointerInputObserver> pointer_input_observer_;
+  base::TimeTicks user_turn_start_ = base::TimeTicks::Now();
 
   SessionLifecycle session_lifecycle_ = SessionLifecycle::kInitializing;
   Speaker speaker_ = Speaker::kIdle;
+
+  // Whether the user muted the microphone in TTC, as opposed to the OS or
+  // hardware muting it (see `OnSystemMicMuteChanged()`). Sessions go live
+  // unmuted.
+  bool app_mic_muted_ = false;
 
   base::ObserverList<SessionController::Observer> observers_;
 
   // The transcripts of the current exchange.
   TranscriptTracker transcript_tracker_;
 
+  // Declared after `conversation_` and `journal_` so any active HotlValidator
+  // clears its audio sink and ends its journal entry before they are destroyed.
+  HotlManager hotl_manager_;
+
+  // Declared after `observers_` because they hold `ScopedObservation`s on
+  // `this` whose destructors call `RemoveObserver()`, accessing `observers_`.
+  std::unique_ptr<TtcPageContextMonitor> page_context_monitor_;
   std::unique_ptr<SessionInactivityDetector> inactivity_detector_;
+  std::unique_ptr<SessionEndConditionDetector> session_end_condition_detector_;
+  // Created when the session goes live if kTtcSpeakerVolumeWarning is enabled
+  // on a platform that can read the output volume.
+  std::unique_ptr<SpeakerVolumeWarningDetector>
+      speaker_volume_warning_detector_;
 
   base::WeakPtrFactory<SessionControllerImpl> weak_ptr_factory_{this};
 };

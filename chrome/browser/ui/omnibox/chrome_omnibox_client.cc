@@ -355,17 +355,15 @@ bool ChromeOmniboxClient::
                      std::make_unique<PendingNavigationGuard>(
                          std::move(callback), *location_bar_, web_contents));
 
-  controller->ShowConfirmationDialog(
-      *web_contents,
-      base::BindOnce(
-          [](base::OnceCallback<void(ExtensionControlledDialogResult)>
-                 client_callback,
-             std::optional<SettingsOverriddenDialogController::DialogResult>
-                 result) {
-            std::move(client_callback)
-                .Run(SettingDialogResultToExtensionDialogResult(result));
-          },
-          std::move(guarded_callback)));
+  controller->ShowConfirmationDialog(base::BindOnce(
+      [](base::OnceCallback<void(ExtensionControlledDialogResult)>
+             client_callback,
+         std::optional<SettingsOverriddenDialogController::DialogResult>
+             result) {
+        std::move(client_callback)
+            .Run(SettingDialogResultToExtensionDialogResult(result));
+      },
+      std::move(guarded_callback)));
 
   return true;
 #else
@@ -881,11 +879,6 @@ void ChromeOmniboxClient::OnURLOpenedFromOmnibox(OmniboxLog* log) {
   // PrerenderManager.
   content::WebContents* web_contents = location_bar_->GetWebContents();
   if (web_contents) {
-    if (SearchPrefetchService* search_prefetch_service =
-            SearchPrefetchServiceFactory::GetForProfile(profile_)) {
-      search_prefetch_service->OnURLOpenedFromOmnibox(log);
-    }
-
     auto* prerender_manager = PrerenderManager::FromWebContents(web_contents);
     if (!prerender_manager ||
         !prerender_manager->HasSearchResultPagePrerendered()) {

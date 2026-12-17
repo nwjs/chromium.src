@@ -52,6 +52,7 @@ import org.chromium.components.data_sharing.member_role.MemberRole;
 import org.chromium.components.tab_group_sync.EitherId.EitherGroupId;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 
 import java.util.List;
@@ -85,8 +86,10 @@ public class TabUiUtilsUnitTest {
         List<Tab> tabsToClose = List.of(mTab);
 
         when(mTabModel.getTabRemover()).thenReturn(mTabRemover);
-        when(mTabModel.getTabsInGroup(TAB_GROUP_ID)).thenReturn(tabsToClose);
-        when(mTabModel.containsTabGroup(TAB_GROUP_ID)).thenReturn(true);
+        when(mTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID)))
+                .thenReturn(tabsToClose);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID)))
+                .thenReturn(true);
     }
 
     @Test
@@ -147,7 +150,8 @@ public class TabUiUtilsUnitTest {
         verify(mTabRemover)
                 .closeTabs(
                         eq(
-                                TabClosureParams.forCloseTabGroup(mTabModel, TAB_GROUP_ID)
+                                TabClosureParams.forCloseTabGroup(
+                                                mTabModel, TabGroupId.fromRawToken(TAB_GROUP_ID))
                                         .hideTabGroups(hideTabGroups)
                                         .allowUndo(true)
                                         .tabClosingSource(TabClosingSource.TABLET_TAB_STRIP)
@@ -198,7 +202,8 @@ public class TabUiUtilsUnitTest {
         verify(mTabRemover)
                 .closeTabs(
                         eq(
-                                TabClosureParams.forCloseTabGroup(mTabModel, TAB_GROUP_ID)
+                                TabClosureParams.forCloseTabGroup(
+                                                mTabModel, TabGroupId.fromRawToken(TAB_GROUP_ID))
                                         .hideTabGroups(hideTabGroups)
                                         .allowUndo(true)
                                         .tabClosingSource(TabClosingSource.TABLET_TAB_STRIP)
@@ -289,48 +294,59 @@ public class TabUiUtilsUnitTest {
 
     @Test
     public void testUpdateTabGroupColor() {
-        when(mTabModel.containsTabGroup(TAB_GROUP_ID)).thenReturn(true);
-        when(mTabModel.getTabGroupColor(TAB_GROUP_ID)).thenReturn(TabGroupColorId.BLUE);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID)))
+                .thenReturn(true);
+        when(mTabModel.getTabGroupColor(TabGroupId.fromRawToken(TAB_GROUP_ID)))
+                .thenReturn(TabGroupColorId.BLUE);
         TabUiUtils.updateTabGroupColor(mTabModel, TAB_GROUP_ID, TabGroupColorId.RED);
-        verify(mTabModel).setTabGroupColor(TAB_GROUP_ID, TabGroupColorId.RED);
+        verify(mTabModel)
+                .setTabGroupColor(TabGroupId.fromRawToken(TAB_GROUP_ID), TabGroupColorId.RED);
 
         TabUiUtils.updateTabGroupColor(mTabModel, TAB_GROUP_ID, TabGroupColorId.BLUE);
-        verify(mTabModel, never()).setTabGroupColor(TAB_GROUP_ID, TabGroupColorId.BLUE);
+        verify(mTabModel, never())
+                .setTabGroupColor(TabGroupId.fromRawToken(TAB_GROUP_ID), TabGroupColorId.BLUE);
 
-        when(mTabModel.containsTabGroup(TAB_GROUP_ID)).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID)))
+                .thenReturn(false);
         TabUiUtils.updateTabGroupColor(mTabModel, TAB_GROUP_ID, TabGroupColorId.YELLOW);
-        verify(mTabModel, never()).setTabGroupColor(TAB_GROUP_ID, TabGroupColorId.YELLOW);
+        verify(mTabModel, never())
+                .setTabGroupColor(TabGroupId.fromRawToken(TAB_GROUP_ID), TabGroupColorId.YELLOW);
     }
 
     @Test
     public void testUpdateTabGroupTitle() {
-        when(mTabModel.containsTabGroup(TAB_GROUP_ID)).thenReturn(true);
-        when(mTabModel.getTabGroupTitle(TAB_GROUP_ID)).thenReturn("B");
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID)))
+                .thenReturn(true);
+        when(mTabModel.getTabGroupTitle(TabGroupId.fromRawToken(TAB_GROUP_ID))).thenReturn("B");
         TabUiUtils.updateTabGroupTitle(mTabModel, TAB_GROUP_ID, "A");
-        verify(mTabModel).setTabGroupTitle(TAB_GROUP_ID, "A");
+        verify(mTabModel).setTabGroupTitle(TabGroupId.fromRawToken(TAB_GROUP_ID), "A");
 
         TabUiUtils.updateTabGroupTitle(mTabModel, TAB_GROUP_ID, "B");
-        verify(mTabModel, never()).setTabGroupTitle(TAB_GROUP_ID, "B");
+        verify(mTabModel, never()).setTabGroupTitle(TabGroupId.fromRawToken(TAB_GROUP_ID), "B");
 
-        when(mTabModel.containsTabGroup(TAB_GROUP_ID)).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID)))
+                .thenReturn(false);
         TabUiUtils.updateTabGroupTitle(mTabModel, TAB_GROUP_ID, "C");
-        verify(mTabModel, never()).setTabGroupTitle(TAB_GROUP_ID, "C");
+        verify(mTabModel, never()).setTabGroupTitle(TabGroupId.fromRawToken(TAB_GROUP_ID), "C");
 
-        when(mTabModel.containsTabGroup(TAB_GROUP_ID)).thenReturn(true);
-        when(mTabModel.getTabGroupTitle(TAB_GROUP_ID)).thenReturn("A");
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID)))
+                .thenReturn(true);
+        when(mTabModel.getTabGroupTitle(TabGroupId.fromRawToken(TAB_GROUP_ID))).thenReturn("A");
         TabUiUtils.updateTabGroupTitle(mTabModel, TAB_GROUP_ID, UNSET_TAB_GROUP_TITLE);
-        verify(mTabModel).setTabGroupTitle(TAB_GROUP_ID, UNSET_TAB_GROUP_TITLE);
+        verify(mTabModel)
+                .setTabGroupTitle(TabGroupId.fromRawToken(TAB_GROUP_ID), UNSET_TAB_GROUP_TITLE);
     }
 
     @Test
     public void testReorderTabGroup() {
-        when(mTabModel.getTabsInGroup(TAB_GROUP_ID)).thenReturn(List.of(mTab, mTab2));
+        when(mTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID)))
+                .thenReturn(List.of(mTab, mTab2));
         when(mTabModel.indexOf(mTab)).thenReturn(0);
         when(mTabModel.indexOf(mTab2)).thenReturn(1);
         when(mTabModel.getTabAt(2)).thenReturn(mTab3);
 
         assertTrue(TabUiUtils.reorderTabGroup(mTabModel, TAB_GROUP_ID, /* toPrevious= */ false));
-        verify(mTabModel).moveGroupToIndex(TAB_GROUP_ID, 2);
+        verify(mTabModel).moveGroupToIndex(TabGroupId.fromRawToken(TAB_GROUP_ID), 2);
 
         // Null model or unknown group returns false.
         assertFalse(
@@ -343,11 +359,13 @@ public class TabUiUtilsUnitTest {
 
     @Test
     public void testReorderTabGroup_PastAnotherTabGroup() {
-        when(mTab2.getTabGroupId()).thenReturn(TAB_GROUP_ID);
-        when(mTab3.getTabGroupId()).thenReturn(TAB_GROUP_ID_2);
-        when(mTab4.getTabGroupId()).thenReturn(TAB_GROUP_ID_2);
-        when(mTabModel.getTabsInGroup(TAB_GROUP_ID)).thenReturn(List.of(mTab, mTab2));
-        when(mTabModel.getTabsInGroup(TAB_GROUP_ID_2)).thenReturn(List.of(mTab3, mTab4));
+        when(mTab2.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID));
+        when(mTab3.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID_2));
+        when(mTab4.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID_2));
+        when(mTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID)))
+                .thenReturn(List.of(mTab, mTab2));
+        when(mTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID_2)))
+                .thenReturn(List.of(mTab3, mTab4));
         when(mTabModel.indexOf(mTab)).thenReturn(0);
         when(mTabModel.indexOf(mTab2)).thenReturn(1);
         when(mTabModel.indexOf(mTab3)).thenReturn(2);
@@ -356,10 +374,10 @@ public class TabUiUtilsUnitTest {
         when(mTabModel.getTabAt(2)).thenReturn(mTab3);
 
         assertTrue(TabUiUtils.reorderTabGroup(mTabModel, TAB_GROUP_ID, /* toPrevious= */ false));
-        verify(mTabModel).moveGroupToIndex(TAB_GROUP_ID, 3);
+        verify(mTabModel).moveGroupToIndex(TabGroupId.fromRawToken(TAB_GROUP_ID), 3);
 
         assertTrue(TabUiUtils.reorderTabGroup(mTabModel, TAB_GROUP_ID_2, /* toPrevious= */ true));
-        verify(mTabModel).moveGroupToIndex(TAB_GROUP_ID_2, 0);
+        verify(mTabModel).moveGroupToIndex(TabGroupId.fromRawToken(TAB_GROUP_ID_2), 0);
     }
 
     @Test
@@ -382,7 +400,8 @@ public class TabUiUtilsUnitTest {
                 CollaborationServiceShareOrManageEntryPoint.DIALOG_TOOLBAR_BUTTON);
         verifyNoInteractions(mDataSharingTabManager);
 
-        when(mTabModel.containsTabGroup(TAB_GROUP_ID_2)).thenReturn(false);
+        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID_2)))
+                .thenReturn(false);
         TabUiUtils.startShareTabGroupFlow(
                 mTabModel,
                 mDataSharingTabManager,
@@ -400,7 +419,10 @@ public class TabUiUtilsUnitTest {
                 CollaborationServiceShareOrManageEntryPoint.DIALOG_TOOLBAR_BUTTON);
         verify(mDataSharingTabManager)
                 .createOrManageFlow(
-                        eq(EitherGroupId.createLocalId(new LocalTabGroupId(TAB_GROUP_ID))),
+                        eq(
+                                EitherGroupId.createLocalId(
+                                        new LocalTabGroupId(
+                                                TabGroupId.fromRawToken(TAB_GROUP_ID)))),
                         eq(CollaborationServiceShareOrManageEntryPoint.DIALOG_TOOLBAR_BUTTON),
                         any());
     }

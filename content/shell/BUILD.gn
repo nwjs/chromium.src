@@ -213,8 +213,6 @@ static_library("content_shell_lib") {
     "browser/shell_speech_recognition_manager_delegate.h",
     "browser/shell_web_contents_view_delegate.h",
     "browser/shell_web_contents_view_delegate_creator.h",
-    "common/main_frame_counter_test_impl.cc",
-    "common/main_frame_counter_test_impl.h",
     "common/power_monitor_test_impl.cc",
     "common/power_monitor_test_impl.h",
     "common/shell_content_client.cc",
@@ -312,6 +310,7 @@ static_library("content_shell_lib") {
     ":android_shell_descriptors",
 
     # content_shell_lib also exposes all public content APIs.
+    ":protocol_sources",
     "//content/public/app",
     "//content/public/browser",
     "//content/public/child",
@@ -323,7 +322,6 @@ static_library("content_shell_lib") {
   ]
   deps = [
     ":content_browsertests_mojom",
-    ":protocol_sources",
     ":resources",
     ":rust_test_mojom",
     ":rust_test_mojom_js",
@@ -354,7 +352,6 @@ static_library("content_shell_lib") {
     "//components/variations/service",
     "//components/web_cache/renderer",
     "//content:content_resources",
-    "//content/common:main_frame_counter",
     "//content/public/common",
     "//content/test:content_test_mojo_bindings",
     "//content/test:test_support",
@@ -874,14 +871,12 @@ if (is_mac) {
   content_shell_framework_name = "$content_shell_product_name Framework"
   content_shell_helper_name = "$content_shell_product_name Helper"
 
-  content_shell_mac_helpers = content_mac_helpers + content_mac_aperitif_helpers
-
   bundle_data("content_shell_framework_helpers") {
     testonly = true
     sources = [ "$root_out_dir/chrome_crashpad_handler" ]
     outputs = [ "{{bundle_contents_dir}}/Helpers/{{source_file_part}}" ]
     public_deps = [ "//components/crash/core/app:chrome_crashpad_handler" ]
-    foreach(helper_params, content_shell_mac_helpers) {
+    foreach(helper_params, content_mac_helpers) {
       sources += [
         "$root_out_dir/${content_shell_helper_name}${helper_params[2]}.app",
       ]
@@ -1028,7 +1023,7 @@ if (is_mac) {
     }
   }
 
-  foreach(helper_params, content_shell_mac_helpers) {
+  foreach(helper_params, content_mac_helpers) {
     _helper_target = helper_params[0]
     _helper_bundle_id = helper_params[1]
     _helper_suffix = helper_params[2]
@@ -1092,7 +1087,6 @@ if (is_mac) {
 mojom("content_browsertests_mojom") {
   generate_legacy_js = false
   sources = [
-    "common/main_frame_counter_test.mojom",
     "common/memory_coordinator/memory_coordinator_test.mojom",
     "common/power_monitor_test.mojom",
     "common/render_frame_test_helper.mojom",

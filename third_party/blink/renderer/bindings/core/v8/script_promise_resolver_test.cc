@@ -427,7 +427,7 @@ TEST_F(ScriptPromiseResolverBaseTest,
             isolate,
             [](const v8::FunctionCallbackInfo<v8::Value>& info) {
               static_cast<std::unique_ptr<DummyPageHolder>*>(
-                  info.DataV2().As<v8::External>()->Value(
+                  info.Data().As<v8::External>()->Value(
                       v8::kExternalPointerTypeTagDefault))
                   ->reset();
               info.GetReturnValue().Set(1);

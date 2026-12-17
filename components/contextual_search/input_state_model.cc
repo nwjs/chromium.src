@@ -26,13 +26,17 @@
 #include "components/signin/public/base/signin_buildflags.h"
 #include "net/base/url_util.h"
 #include "third_party/omnibox_proto/input_type.pb.h"
+#include "third_party/omnibox_proto/model_mode.pb.h"
 #include "third_party/omnibox_proto/rule_set.pb.h"
 #include "third_party/omnibox_proto/tool_config.pb.h"
+#include "third_party/omnibox_proto/tool_mode.pb.h"
 #include "url/gurl.h"
 
 namespace contextual_search {
 
+using omnibox::ModelKey;
 using omnibox::SearchboxConfig;
+using omnibox::ToolKey;
 
 namespace {
 
@@ -140,15 +144,15 @@ void MaybePopulateDriveInputTypeRule(omnibox::SearchboxConfig* config) {
 constexpr char kUdmParamKey[] = "udm";
 constexpr char kNemParamKey[] = "nem";
 
-std::optional<omnibox::ModelMode> GetActiveModelFromUrl(
+std::optional<omnibox::ModelKey> GetActiveModelFromUrl(
     const GURL& active_url,
     const std::vector<omnibox::ModelConfig>& model_configs,
-    const std::vector<omnibox::ModelMode>& allowed_models) {
+    const std::vector<omnibox::ModelKey>& allowed_models) {
   if (!active_url.is_valid() || !active_url.has_query()) {
     return std::nullopt;
   }
 
-  std::optional<omnibox::ModelMode> best_model = std::nullopt;
+  std::optional<omnibox::ModelKey> best_model = std::nullopt;
   size_t max_matched_params = 0;
 
   for (const auto& model_config : model_configs) {
@@ -182,15 +186,15 @@ std::optional<omnibox::ModelMode> GetActiveModelFromUrl(
   return best_model;
 }
 
-std::optional<omnibox::ToolMode> GetActiveToolFromUrl(
+std::optional<omnibox::ToolKey> GetActiveToolFromUrl(
     const GURL& active_url,
     const std::vector<omnibox::ToolConfig>& tool_configs,
-    const std::vector<omnibox::ToolMode>& allowed_tools) {
+    const std::vector<omnibox::ToolKey>& allowed_tools) {
   if (!active_url.is_valid() || !active_url.has_query()) {
     return std::nullopt;
   }
 
-  std::optional<omnibox::ToolMode> best_tool = std::nullopt;
+  std::optional<omnibox::ToolKey> best_tool = std::nullopt;
   size_t max_matched_params = 0;
   // `GetAdditionalQueryParams()` drops a tool's `udm` when a model sets `nem`.
   const bool url_has_nem =
@@ -384,7 +388,6 @@ void InputStateModel::SetIdentityState(
       browser_identity_matches_aim_identity;
 
   UpdateHintText();
-  RebuildAllowedInputTypes();
   UpdateDisabledState();
   NotifySubscribers();
 }
@@ -409,9 +412,7 @@ bool InputStateModel::UpdateConfig(const SearchboxConfig& config) {
   }
 
   UpdateDisabledState();
-  RebuildAllowedInputTypes();
-
-  subscribers_.Notify(state_);
+  NotifySubscribers();
   return true;
 }
 
@@ -448,7 +449,7 @@ InputStateModel::InputStateModel(
   lens_crop_ = new_input_state_model.lens_crop_;
   lens_crop_sequence_ = new_input_state_model.lens_crop_sequence_;
   // The copy goes to the next surface (e.g. AI Mode follow-ups) and doesn't
-  // keep the opt-in, so reset `will_fulfill_in_aim`.
+  // keep dynamic AIM fulfillment enabled, so reset `will_fulfill_in_aim`.
   RecomputeRouting();
 }
 
@@ -463,10 +464,10 @@ bool InputStateModel::IsConfigPopulated(
 }
 
 // static
-std::vector<ToolMode> InputStateModel::GetAllowedTools(
+std::vector<ToolKey> InputStateModel::GetAllowedTools(
     const omnibox::SearchboxConfig& config,
     bool is_off_the_record) {
-  std::vector<ToolMode> allowed_tools;
+  std::vector<ToolKey> allowed_tools;
   allowed_tools.reserve(config.tool_configs().size());
   for (const auto& tool_config : config.tool_configs()) {
     if (tool_config.hide_from_menu()) {
@@ -505,17 +506,9 @@ std::vector<omnibox::InputType> InputStateModel::GetCurrentInputTypes(
       input_types.push_back(omnibox::InputType::INPUT_TYPE_DRIVE);
       continue;
     }
-    switch (file_info.mime_type) {
-      case lens::MimeType::kImage:
-        input_types.push_back(omnibox::InputType::INPUT_TYPE_LENS_IMAGE);
-        break;
-      case lens::MimeType::kPdf:
-        input_types.push_back(omnibox::InputType::INPUT_TYPE_LENS_FILE);
-        break;
-      default:
-        input_types.push_back(omnibox::InputType::INPUT_TYPE_UNSPECIFIED);
-        break;
-    }
+    input_types.push_back(file_info.mime_type == lens::MimeType::kImage
+                              ? omnibox::InputType::INPUT_TYPE_LENS_IMAGE
+                              : omnibox::InputType::INPUT_TYPE_LENS_FILE);
     // LINT.ThenChange(//components/contextual_search/input_state_model_routing.cc:CountAttachments)
   }
   input_types.insert(input_types.end(), num_pending_tabs,
@@ -551,7 +544,7 @@ std::vector<omnibox::InputType> InputStateModel::GetEffectiveInputTypes()
         is_browser_tab_allowed = false;
       }
     }
-    const ModelMode rules_model = GetModelForRules();
+    const ModelKey rules_model = GetModelForRules();
     if (rules_model != omnibox::ModelMode::MODEL_MODE_UNSPECIFIED) {
       const omnibox::ModelRule* rule = GetModelRule(rules_model);
       if (!rule || (!rule->allow_all_input_types() &&
@@ -602,7 +595,7 @@ void InputStateModel::NotifySubscribers() {
   subscribers_.Notify(state_);
 }
 
-void InputStateModel::SetActiveTool(ToolMode tool) {
+void InputStateModel::SetActiveTool(ToolKey tool) {
   if (tool != state_.active_tool) {
     user_modified_tool_in_thread_ = true;
   }
@@ -612,7 +605,7 @@ void InputStateModel::SetActiveTool(ToolMode tool) {
   UpdateSelectedState(tool, state_.active_model);
 }
 
-void InputStateModel::SetActiveModel(ModelMode model) {
+void InputStateModel::SetActiveModel(ModelKey model) {
   if (dynamic_aim_fulfillment_enabled_) {
     // The page doesn't auto-select a model in this mode, so a model set by the
     // page (e.g. from the model menu) means AI Mode, and clearing it (e.g. on
@@ -641,7 +634,7 @@ void InputStateModel::UpdateStateFromUrl(const GURL& url) {
     user_modified_tool_in_thread_ = false;
   }
 
-  ToolMode new_tool = state_.active_tool;
+  ToolKey new_tool = state_.active_tool;
 
   // If the user has modified the tool in the thread, do not use tool from URL
   // params until user changes the thread, as that will dirty the tool state
@@ -649,12 +642,12 @@ void InputStateModel::UpdateStateFromUrl(const GURL& url) {
   if (matched_tool.has_value() && !user_modified_tool_in_thread_) {
     new_tool = *matched_tool;
   } else if (thread_changed) {
-    new_tool = ToolMode::TOOL_MODE_UNSPECIFIED;
+    new_tool = omnibox::kUnspecifiedToolKey;
   }
 
   auto matched_model =
       GetActiveModelFromUrl(url, state_.model_configs, state_.allowed_models);
-  ModelMode new_model = matched_model.value_or(state_.active_model);
+  ModelKey new_model = matched_model.value_or(state_.active_model);
 
   state_.is_canvas_query_submitted =
       (new_tool == omnibox::ToolMode::TOOL_MODE_CANVAS);
@@ -685,7 +678,7 @@ void InputStateModel::OnContextChanged() {
 }
 
 void InputStateModel::SetPermanentlyDisabledTools(
-    const std::vector<ToolMode>& tools) {
+    const std::vector<ToolKey>& tools) {
   permanently_disabled_tools_ = tools;
   UpdateDisabledState();
   NotifySubscribers();
@@ -715,7 +708,7 @@ void InputStateModel::TogglePermanentlyDisabledInputType(InputType input_type,
   }
 }
 
-void InputStateModel::UpdateSelectedState(ToolMode tool, ModelMode model) {
+void InputStateModel::UpdateSelectedState(ToolKey tool, ModelKey model) {
   state_.active_model = model;
   state_.image_gen_upload_active = false;
 
@@ -786,7 +779,7 @@ bool InputStateModel::IsSearchContentSharingEnabled() const {
              contextual_search::SearchContentSharingSettingsValue::kEnabled);
 }
 
-const omnibox::ModelRule* InputStateModel::GetModelRule(ModelMode model) const {
+const omnibox::ModelRule* InputStateModel::GetModelRule(ModelKey model) const {
   auto it = std::find_if(state_.model_configs.begin(),
                          state_.model_configs.end(), [&](const auto& config) {
                            return config.model() == model && config.has_rule();
@@ -798,7 +791,7 @@ const omnibox::ModelRule* InputStateModel::GetModelRule(ModelMode model) const {
   return nullptr;
 }
 
-ModelMode InputStateModel::GetModelForRules() const {
+ModelKey InputStateModel::GetModelForRules() const {
   if (dynamic_aim_fulfillment_enabled_ &&
       state_.active_model == omnibox::ModelMode::MODEL_MODE_UNSPECIFIED) {
     return state_.GetDefaultModel();
@@ -806,7 +799,7 @@ ModelMode InputStateModel::GetModelForRules() const {
   return state_.active_model;
 }
 
-const omnibox::ToolRule* InputStateModel::GetToolRule(ToolMode tool) const {
+const omnibox::ToolRule* InputStateModel::GetToolRule(ToolKey tool) const {
   auto it = std::find_if(state_.tool_configs.begin(), state_.tool_configs.end(),
                          [&](const auto& config) {
                            return config.tool() == tool && config.has_rule();
@@ -825,7 +818,7 @@ void InputStateModel::UpdateDisabledTools() {
   // - Incompatible with the current inputs.
   state_.disabled_tools.clear();
   state_.disabled_tools.reserve(state_.allowed_tools.size());
-  const ModelMode rules_model = GetModelForRules();
+  const ModelKey rules_model = GetModelForRules();
   const omnibox::ModelRule* model_rule = GetModelRule(rules_model);
   const auto effective_inputs = GetEffectiveInputTypes();
   for (const auto& tool : state_.allowed_tools) {
@@ -910,7 +903,7 @@ void InputStateModel::UpdateDisabledInputTypes() {
     current_input_counts[input_type]++;
   }
 
-  const ModelMode rules_model = GetModelForRules();
+  const ModelKey rules_model = GetModelForRules();
   const omnibox::ModelRule* model_rule = GetModelRule(rules_model);
   const omnibox::ToolRule* active_tool_rule = GetToolRule(state_.active_tool);
 
@@ -964,6 +957,19 @@ void InputStateModel::EnableDynamicAimFulfillment() {
   NotifySubscribers();
 }
 
+void InputStateModel::SetServerSrpInputMode(
+    std::optional<SrpInputMode> server_srp_input_mode) {
+  if (server_srp_input_mode_ == server_srp_input_mode) {
+    return;
+  }
+  server_srp_input_mode_ = server_srp_input_mode;
+  if (!dynamic_aim_fulfillment_enabled_) {
+    return;
+  }
+  UpdateDisabledState();
+  NotifySubscribers();
+}
+
 void InputStateModel::EnterAimMode() {
   aim_mode_active_ = true;
   UpdateDisabledState();
@@ -973,19 +979,12 @@ void InputStateModel::EnterAimMode() {
 void InputStateModel::RecomputeRouting() {
   if (!dynamic_aim_fulfillment_enabled_) {
     state_.will_fulfill_in_aim = true;
+    fulfillment_url_params_.clear();
     return;
   }
-  std::vector<FileInfo> file_infos;
-  size_t pending_tabs = 0;
-  if (session_handle_) {
-    file_infos = session_handle_->GetUploadedContextFileInfos();
-    pending_tabs =
-        GetPendingTabContextCount(*session_handle_, file_infos.size());
-  }
   const FulfillmentDecision decision = ComputeFulfillment(
-      state_, aim_mode_active_, CountAttachments(file_infos, pending_tabs),
-      EligibleAttachmentsForMode(SrpInputModeFromFeatureParams()),
-      has_valid_config_);
+      state_, aim_mode_active_, GetAttachmentCounts(),
+      EligibleAttachmentsForMode(GetSrpInputMode()), has_valid_config_);
   state_.will_fulfill_in_aim = decision.will_fulfill_in_aim;
   // Going to AIM enters AI Mode, unless it's only because no config has
   // arrived yet.
@@ -993,6 +992,33 @@ void InputStateModel::RecomputeRouting() {
     aim_mode_active_ = true;
   }
   state_.active_model = decision.model;
+  fulfillment_url_params_ = decision.url_params;
+}
+
+bool InputStateModel::CanAttachmentsGoToSrp() const {
+  // Without dynamic AIM fulfillment, every composition goes to AIM.
+  if (!dynamic_aim_fulfillment_enabled_) {
+    return false;
+  }
+  return AttachmentsCanGoToSrp(GetAttachmentCounts(),
+                               EligibleAttachmentsForMode(GetSrpInputMode()));
+}
+
+AttachmentCounts InputStateModel::GetAttachmentCounts() const {
+  if (!session_handle_) {
+    return AttachmentCounts();
+  }
+  const std::vector<FileInfo> file_infos =
+      session_handle_->GetUploadedContextFileInfos();
+  return CountAttachments(file_infos, GetPendingTabContextCount(
+                                          *session_handle_, file_infos.size()));
+}
+
+SrpInputMode InputStateModel::GetSrpInputMode() const {
+  return omnibox::kDynamicAimFulfillmentUseServerInputRules.Get() &&
+                 server_srp_input_mode_.has_value()
+             ? *server_srp_input_mode_
+             : SrpInputModeFromFeatureParams();
 }
 
 void InputStateModel::UpdateHintText() {
@@ -1095,6 +1121,16 @@ std::map<std::string, std::string> InputStateModel::GetAdditionalQueryParams() {
 
 const InputState& InputStateModel::GetInputState() const {
   return state_;
+}
+
+FulfillmentDecision InputStateModel::GetFulfillmentDecision() {
+  FulfillmentDecision decision;
+  decision.will_fulfill_in_aim = state_.will_fulfill_in_aim;
+  decision.model = state_.active_model;
+  decision.url_params = dynamic_aim_fulfillment_enabled_
+                            ? fulfillment_url_params_
+                            : GetAdditionalQueryParams();
+  return decision;
 }
 
 void InputStateModel::SetLensCrop(const std::string& data_uri) {

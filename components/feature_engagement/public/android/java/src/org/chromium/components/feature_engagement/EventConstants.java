@@ -154,9 +154,6 @@ public final class EventConstants {
     /** The pinned homepage tile in MV tiles was clicked. */
     public static final String HOMEPAGE_TILE_CLICKED = "homepage_tile_clicked";
 
-    /** User has tapped on Identity Disc. */
-    public static final String IDENTITY_DISC_USED = "identity_disc_used";
-
     /** The user tapped the Incognito indicator. */
     public static final String INCOGNITO_INDICATOR_CLOSE_ALL_WINDOWS_USED =
             "incognito_indicator_close_all_windows_used";
@@ -174,9 +171,6 @@ public final class EventConstants {
     /** The keyboard accessory was used to fill account name and email data into a form. */
     public static final String KEYBOARD_ACCESSORY_ACCOUNT_NAME_EMAIL_AUTOFILLED =
             "account_name_email_create_suggestion_feature_used";
-
-    /** The keyboard accessory At Memory feature was used. */
-    public static final String KEYBOARD_ACCESSORY_AT_MEMORY_USED = "autofill_at_memory_iph_used";
 
     /** The keyboard accessory Autofill AI SPII disclaimer was used. */
     public static final String KEYBOARD_ACCESSORY_AUTOFILL_AI_SPII_DISCLAIMER_USED =
@@ -253,12 +247,19 @@ public final class EventConstants {
     /** Appearance settings page opened. */
     public static final String SETTINGS_APPEARANCE_OPENED = "settings_appearance_opened";
 
+    /** On startup settings page opened. */
+    public static final String SETTINGS_ON_STARTUP_OPENED = "settings_on_startup_opened";
+
     /** Screenshot events */
     public static final String SHARE_SCREENSHOT_SELECTED = "share_screenshot_clicked";
 
     /** The option to track the price of a product was selected from the main menu. */
     public static final String SHOPPING_LIST_PRICE_TRACK_FROM_MENU =
             "shopping_list_track_price_from_menu";
+
+    /** The option to track the price of a product was selected from the toolbar button. */
+    public static final String SHOPPING_LIST_PRICE_TRACK_FROM_TOOLBAR =
+            "shopping_list_track_price_from_toolbar";
 
     /** The user clicked the site controls item in the app menu. */
     public static final String SITE_CONTROLS_MENU_ITEM_CLICKED = "site_controls_menu_item_clicked";

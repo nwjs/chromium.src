@@ -53,7 +53,6 @@ static_library("camera_app") {
     "//chrome/browser/ui/webui/ash/system_web_dialog",
     "//chrome/browser/web_applications",
     "//chrome/browser/web_applications/mojom:mojom_web_apps_enum",
-    "//chrome/common:constants",
     "//chromeos/ash/components/browser_context_helper",
     "//chromeos/ash/components/browser_delegate",
     "//chromeos/ash/experiences/camera:camera_save_handler",
@@ -66,6 +65,7 @@ static_library("camera_app") {
     "//components/services/app_service",
     "//components/session_manager/core",
     "//components/version_info",
+    "//components/webrtc:media_capture_dispatcher",
     "//content/public/common",
     "//extensions/common",
     "//services/screen_ai/public/mojom",
@@ -89,7 +89,9 @@ source_set("browser_tests") {
 
   deps = [
     "//chrome/browser/ash/system_web_apps/test_support:test_support_ui",
-    "//chrome/test:test_support_ui",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/test/base:ui_test_utils",
     "//content/public/browser",
     "//content/test:test_support",
   ]

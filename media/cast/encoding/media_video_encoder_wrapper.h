@@ -6,6 +6,7 @@
 #define MEDIA_CAST_ENCODING_MEDIA_VIDEO_ENCODER_WRAPPER_H_
 
 #include <memory>
+#include <vector>
 
 #include "base/containers/queue.h"
 #include "base/task/sequenced_task_runner.h"
@@ -47,6 +48,7 @@ class MediaVideoEncoderWrapper final : public media::cast::VideoEncoder {
                         base::TimeTicks reference_time,
                         FrameEncodedCallback frame_encoded_callback) final;
   void SetBitRate(uint32_t new_bit_rate) final;
+  void SetMaxFrameRate(double max_frame_rate) final;
   void GenerateKeyFrame() final;
 
   // media::VideoEncoder callbacks.
@@ -113,6 +115,15 @@ class MediaVideoEncoderWrapper final : public media::cast::VideoEncoder {
   // can then construct the encoder.
   void ConstructEncoder();
 
+  // Calls `encoder_->Initialize()` for `encoder_version`. For hardware
+  // encoders this runs only after `gpu_factories_` knows which profiles the
+  // GPU supports, since the encoder cannot pick a profile before then.
+  void InitializeEncoder(int encoder_version);
+
+  // Called when `encoder_->Initialize()` completes. Runs the encoder calls
+  // that were queued while the encoder was initializing.
+  void OnEncoderInitialized(int encoder_version, EncoderStatus status);
+
   // Debounced reconstruction helper.
   void ReconstructEncoderForNewSize(const gfx::Size& new_size);
 
@@ -142,14 +153,6 @@ class MediaVideoEncoderWrapper final : public media::cast::VideoEncoder {
                           base::TimeDelta frame_duration,
                           double complexity) const;
 
-  // Posts a task to update the encoder options, such as whether a key frame
-  // is requested.
-  void UpdateEncoderOptions();
-  void OnFlushDoneForOptionsUpdate(int encoder_version,
-                                   media::VideoEncoder::Options options,
-                                   EncoderStatus status);
-  void OnOptionsUpdated(int encoder_version, EncoderStatus status);
-
   // We currently manage the threads used for interacting with the encoder
   // manually. Hardware encoding demands posting to the "accelerator thread"
   // which is the same as the dedicated VIDEO thread. Software encoding makes no
@@ -161,6 +164,11 @@ class MediaVideoEncoderWrapper final : public media::cast::VideoEncoder {
   // method is used to ensure we invoke the encoder method on the correct
   // thread. Any usage of `encoder_` should be wrapped in this method.
   void CallEncoderOnCorrectThread(base::OnceClosure closure);
+
+  // The media::VideoEncoder contract forbids any other encoder call before
+  // Initialize() reports completion. Queues `closure` while the encoder is
+  // initializing, and otherwise calls CallEncoderOnCorrectThread().
+  void CallEncoderWhenInitialized(base::OnceClosure closure);
 
   // Called every time a frame encode request is completed. The encoder only
   // calls OnEncodedFrame() if the frame encoding was completed, however
@@ -194,7 +202,7 @@ class MediaVideoEncoderWrapper final : public media::cast::VideoEncoder {
   // The target frame duration, used for calculating encoder utilization. This
   // is based on the maximum frame rate that the encoder is expected to encode
   // at, instead of the video frame metadata.
-  const base::TimeDelta target_frame_duration_;
+  base::TimeDelta target_frame_duration_;
 
   // Last recorded encoder status. Used to ensure we do not call
   // `status_change_cb_` repeatedly with the same value, since the
@@ -208,11 +216,6 @@ class MediaVideoEncoderWrapper final : public media::cast::VideoEncoder {
 
   // These options are for the entire encoder.
   media::VideoEncoder::Options options_;
-
-  // The number of options updates currently in flight. While > 0, frames that
-  // finish complexity estimation are queued in `pending_encodes_` and encoded
-  // once all pending updates complete.
-  int num_pending_updates_ = 0;
 
   // These options are intended to be per frame.
   media::VideoEncoder::EncodeOptions encode_options_;
@@ -245,8 +248,12 @@ class MediaVideoEncoderWrapper final : public media::cast::VideoEncoder {
   // `frame_complexity_estimator_` and use the encoder's real QP.
   bool encoder_reports_qp_ = false;
 
-  // Pending encodes to be run when options are updated.
-  std::vector<base::OnceClosure> pending_encodes_;
+  // True from the time a new encoder is constructed until its Initialize()
+  // call completes.
+  bool encoder_initializing_ = false;
+
+  // Encoder calls, in order, that were made while `encoder_initializing_`.
+  std::vector<base::OnceClosure> pending_encoder_calls_;
 
   // Timer to debounce encoder reconstruction during active resizing.
   base::OneShotTimer resize_debounce_timer_;

@@ -12,6 +12,7 @@
 #include "components/viz/common/quads/compositor_frame.h"
 #include "components/viz/common/quads/texture_draw_quad.h"
 #include "components/viz/common/resources/release_callback.h"
+#include "gpu/command_buffer/client/shared_image_interface.h"
 #include "services/viz/public/mojom/compositing/frame_timing_details.mojom-blink.h"
 #include "services/viz/public/mojom/hit_test/hit_test_region_list.mojom-blink.h"
 #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
@@ -19,7 +20,6 @@
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/web_graphics_context_3d_provider.h"
 #include "third_party/blink/renderer/platform/graphics/begin_frame_provider.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/exported_canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/offscreen_canvas_placeholder.h"
@@ -73,7 +73,7 @@ CanvasResourceDispatcher::CanvasResourceDispatcher(
 CanvasResourceDispatcher::~CanvasResourceDispatcher() = default;
 
 void CanvasResourceDispatcher::DispatchFrame(
-    scoped_refptr<ExportedCanvasResource>&& exported_resource,
+    scoped_refptr<ExportedCanvasResource> exported_resource,
     const gfx::Rect& damage_rect,
     bool is_opaque) {
   TRACE_EVENT0("blink", "CanvasResourceDispatcher::DispatchFrame");
@@ -93,7 +93,7 @@ void CanvasResourceDispatcher::DispatchFrame(
 }
 
 void CanvasResourceDispatcher::PrepareFrame(
-    scoped_refptr<ExportedCanvasResource>&& exported_resource,
+    scoped_refptr<ExportedCanvasResource> exported_resource,
     const gfx::Rect& damage_rect,
     bool is_opaque,
     viz::CompositorFrame* frame) {
@@ -267,7 +267,18 @@ void CanvasResourceDispatcher::OnBeginFrame(
   // We usually never get to BeginFrame if we are on RAF mode. But it could
   // still happen that begin frame gets requested and we don't have a frame
   // anymore, so we shouldn't let the compositor wait.
-  if (Client() && Client()->BeginFrame()) {
+  bool submitted_frame = false;
+  if (CanvasResourceDispatcherClient* client = Client()) {
+    base::WeakPtr<CanvasResourceDispatcher> weak_this =
+        weak_ptr_factory_.GetWeakPtr();
+    submitted_frame = client->BeginFrame();
+    if (!weak_this) {
+      // `BeginFrame()` may synchronously destroy `this` (e.g., on context
+      // loss).
+      return;
+    }
+  }
+  if (submitted_frame) {
     last_begin_frame_time_ = begin_frame_args.frame_time;
   } else {
     sink_->DidNotProduceFrame(current_begin_frame_ack_);
@@ -286,9 +297,15 @@ void CanvasResourceDispatcher::OnFakeFrameTimer(TimerBase* timer) {
 
   // Since this is a synthetic OBF, create a manual ack to go with it.
   current_begin_frame_ack_ = viz::BeginFrameAck::CreateManualAckWithDamage();
+  base::WeakPtr<CanvasResourceDispatcher> weak_this =
+      weak_ptr_factory_.GetWeakPtr();
   // It doesn't matter if this succeeds or fails, because viz didn't ask for a
   // frame from us.
   Client()->BeginFrame();
+  if (!weak_this) {
+    // `BeginFrame()` may synchronously destroy `this` (e.g., on context loss).
+    return;
+  }
   current_begin_frame_ack_.frame_id.sequence_number =
       viz::BeginFrameArgs::kInvalidFrameNumber;
 }

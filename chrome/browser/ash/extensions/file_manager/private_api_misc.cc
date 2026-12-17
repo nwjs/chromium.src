@@ -14,8 +14,6 @@
 #include "ash/constants/ash_extension_constants.h"
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
-#include "ash/multi_user/multi_user_window_manager.h"
-#include "ash/shell.h"
 #include "ash/webui/settings/public/constants/routes_util.h"
 #include "base/check_deref.h"
 #include "base/command_line.h"
@@ -47,6 +45,7 @@
 #include "chrome/browser/ash/fileapi/recent_file.h"
 #include "chrome/browser/ash/fileapi/recent_model.h"
 #include "chrome/browser/ash/fileapi/recent_model_factory.h"
+#include "chrome/browser/ash/fusebox/fusebox_server.h"
 #include "chrome/browser/ash/guest_os/guest_os_session_tracker_factory.h"
 #include "chrome/browser/ash/guest_os/guest_os_share_path.h"
 #include "chrome/browser/ash/guest_os/guest_os_share_path_factory.h"
@@ -83,8 +82,6 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/page_zoom.h"
 #include "extensions/browser/api/file_handlers/mime_util.h"
-#include "extensions/browser/app_window/app_window.h"
-#include "extensions/browser/app_window/app_window_registry.h"
 #include "storage/common/file_system/file_system_types.h"
 #include "storage/common/file_system/file_system_util.h"
 #include "ui/base/webui/web_ui_util.h"
@@ -108,14 +105,6 @@ constexpr base::TimeDelta kMountCrostiniSlowOperationThreshold =
 constexpr base::TimeDelta kMountCrostiniVerySlowOperationThreshold =
     base::Seconds(30);
 
-// Obtains the current app window.
-AppWindow* GetCurrentAppWindow(ExtensionFunction* function) {
-  content::WebContents* const contents = function->GetSenderWebContents();
-  return contents ? AppWindowRegistry::Get(function->browser_context())
-                        ->GetAppWindowForWebContents(contents)
-                  : nullptr;
-}
-
 std::vector<ProfileInfo> GetLoggedInProfileInfoList() {
   CHECK(user_manager::UserManager::IsInitialized(), base::NotFatalUntil::M160);
   const std::vector<Profile*>& profiles =
@@ -138,8 +127,7 @@ std::vector<ProfileInfo> GetLoggedInProfileInfoList() {
 
     // Make a ProfileInfo.
     ProfileInfo profile_info;
-    profile_info.profile_id =
-        multi_user_util::GetAccountIdFromProfile(profile).GetUserEmail();
+    profile_info.profile_id = user->GetAccountId().GetUserEmail();
     profile_info.display_name = base::UTF16ToUTF8(user->GetDisplayName());
     // TODO(hirono): Remove the property from the profile_info.
     profile_info.is_current_profile = true;
@@ -205,17 +193,19 @@ bool ConvertURLsToProvidedInfo(
   return true;
 }
 
-bool IsAllowedSource(storage::FileSystemType type,
-                     fmp::SourceRestriction restriction) {
+base::FilePath ResolveRecentFilePath(const storage::FileSystemURL& url,
+                                     fmp::SourceRestriction restriction) {
   switch (restriction) {
     case fmp::SourceRestriction::kNone:
       NOTREACHED();
 
     case fmp::SourceRestriction::kAnySource:
-      return true;
+      return url.path();
 
     case fmp::SourceRestriction::kNativeSource:
-      return type == storage::kFileSystemTypeLocal;
+      return url.TypeImpliesPathIsReal()
+                 ? url.path()
+                 : fusebox::Server::SubstituteFuseboxFilePath(url);
   }
 }
 
@@ -294,7 +284,7 @@ std::optional<std::string> GetSkyVaultMigrationStartTime(
   }
 
   const std::optional<base::Time> start_time =
-      policy::local_user_files::GetMigrationStartTime(profile);
+      policy::local_user_files::GetMigrationStartTime(*profile->GetPrefs());
   if (!start_time.has_value()) {
     LOG(ERROR) << "Could not retrieve SkyVault Migration Start time";
     return std::nullopt;
@@ -429,22 +419,6 @@ ExtensionFunction::ResponseAction FileManagerPrivateZoomFunction::Run() {
 ExtensionFunction::ResponseAction FileManagerPrivateGetProfilesFunction::Run() {
   fmp::ProfilesResponse response;
   response.profiles = GetLoggedInProfileInfoList();
-
-  // Obtains the display profile ID.
-  AppWindow* const app_window = GetCurrentAppWindow(this);
-  auto* const window_manager = ash::Shell::Get()->multi_user_window_manager();
-  const AccountId current_profile_id = multi_user_util::GetAccountIdFromProfile(
-      Profile::FromBrowserContext(browser_context()));
-  const AccountId display_profile_id =
-      window_manager && app_window ? window_manager->GetUserPresentingWindow(
-                                         app_window->GetNativeWindow())
-                                   : EmptyAccountId();
-
-  response.current_profile_id = current_profile_id.GetUserEmail();
-  response.displayed_profile_id = display_profile_id.is_valid()
-                                      ? display_profile_id.GetUserEmail()
-                                      : current_profile_id.GetUserEmail();
-
   return RespondNow(WithArguments(response.ToValue()));
 }
 
@@ -1053,12 +1027,15 @@ void FileManagerPrivateInternalGetRecentFilesFunction::OnGetRecentFiles(
   Profile* profile = Profile::FromBrowserContext(browser_context());
   file_manager::util::FileDefinitionList file_definition_list;
   for (const auto& file : files) {
-    // Filter out files from non-allowed sources.
-    // We do this filtering here rather than in RecentModel so that the set of
-    // files returned with some restriction is a subset of what would be
-    // returned without restriction. Anyway, the maximum number of files
-    // returned from RecentModel is large enough.
-    if (!IsAllowedSource(file.url().type(), restriction)) {
+    // Filter out or map files from non-native sources when kNativeSource is
+    // requested. RecentModel intentionally scans only the non-FuseBox (FSF)
+    // mounts to avoid duplicate entries, so remap FSF URLs to their FuseBox
+    // (FWF) counterparts when native paths are required.
+    // We do this here rather than in RecentModel so that the set of files
+    // returned with some restriction is a subset of what would be returned
+    // without restriction.
+    base::FilePath path = ResolveRecentFilePath(file.url(), restriction);
+    if (path.empty()) {
       continue;
     }
 
@@ -1066,8 +1043,7 @@ void FileManagerPrivateInternalGetRecentFilesFunction::OnGetRecentFiles(
     // Recent file system only lists regular files, not directories.
     file_definition.is_directory = false;
     if (file_manager::util::ConvertAbsoluteFilePathToRelativeFileSystemPath(
-            profile, source_url(), file.url().path(),
-            &file_definition.virtual_path)) {
+            profile, source_url(), path, &file_definition.virtual_path)) {
       file_definition_list.emplace_back(std::move(file_definition));
     }
   }

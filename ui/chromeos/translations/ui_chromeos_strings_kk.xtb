@@ -78,6 +78,7 @@
 <translation id="1620510694547887537">Камера</translation>
 <translation id="162175252992296058">Португал (АҚШ), халықаралық пернетақтасымен</translation>
 <translation id="1629521517399325891">Желі аутентификациясы үшін пайдаланушы сертификаты қолжетімді емес.</translation>
+<translation id="1639239467298939599">Жүктеліп жатыр</translation>
 <translation id="1641780993263690097">Қытай (пиньинь)</translation>
 <translation id="164969095109328410">Chrome құрылғысы</translation>
 <translation id="1661207570040737402">Ортақ дискінің Google Workspace жадын толық пайдаландыңыз.</translation>
@@ -240,6 +241,7 @@
 <translation id="2819519502129272135">Файлды синхрондау өшірулі</translation>
 <translation id="2820957248982571256">Іздеуде...</translation>
 <translation id="2830077785865012357">Қытай (чжуинь)</translation>
+<translation id="2838379631617906747">Орнатылуда</translation>
 <translation id="2843806747483486897">Әдепкі параметрді өзгерту…</translation>
 <translation id="2873951654529031587">Себет</translation>
 <translation id="2887314858867008269">АҚШ (Colemak)</translation>
@@ -558,7 +560,6 @@
 <translation id="5305688511332277257">Ешбірі орнатылмаған</translation>
 <translation id="5317780077021120954">Сақтау</translation>
 <translation id="5318819489018851358">Linux арқылы бөлісу</translation>
-<translation id="5330145655348521461">Бұл файлдар басқа жұмыс үстелінде ашылды. Оны көру үшін <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />) мекенжайына жылжытыңыз.</translation>
 <translation id="5330512191124428349">Ақпарат алу</translation>
 <translation id="535792325654997756">Мысықтары бар адам</translation>
 <translation id="5358764674931277">Кадр жиілігі</translation>
@@ -699,7 +700,6 @@
 <translation id="636254897931573416">Домен суффиксі сәйкестігінің мәні жарамсыз.</translation>
 <translation id="6364301859968397756">Ұйым жады толы.</translation>
 <translation id="6367976544441405720">Фургон</translation>
-<translation id="637062427944097960">Бұл файл басқа жұмыс үстелінде ашылды. Оны көру үшін <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />) мекенжайына өтіңіз.</translation>
 <translation id="6394388407447716302">Тек оқуға арналған</translation>
 <translation id="6395575651121294044"><ph name="NUMBER_OF_FILES" /> элемент</translation>
 <translation id="6407769893376380348"><ph name="FILE_NAME" /> файлын жылжыту мүмкін болмады, себебі ол шифрланған.</translation>
@@ -1021,6 +1021,7 @@
 <translation id="8639391553632924850"><ph name="INPUT_LABEL" /> – ұяшық</translation>
 <translation id="8656407365183407932">Офлайн файлдарыңыз өшірілуі керек</translation>
 <translation id="8656768832129462377">Тексермеу</translation>
+<translation id="8662978096466608964">Chrome тұсқағазды орната алмайды.</translation>
 <translation id="8688591111840995413">Құпия сөз дұрыс емес</translation>
 <translation id="8698464937041809063">Google суреті</translation>
 <translation id="8698877009525468705">Бұл файл құпия және әкімші саясатымен шектеледі.</translation>

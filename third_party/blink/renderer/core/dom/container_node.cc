@@ -23,8 +23,8 @@
 
 #include "third_party/blink/renderer/core/dom/container_node.h"
 
-#include <algorithm>
 
+#include "base/compiler_specific.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_get_html_options.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_sethtmlunsafeoptions_trustedhtmlparseroptions.h"
 #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
@@ -33,9 +33,11 @@
 #include "third_party/blink/renderer/core/css/selector_query.h"
 #include "third_party/blink/renderer/core/css/style_change_reason.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
+#include "third_party/blink/renderer/core/dom/active_template_mutation_scope.h"
 #include "third_party/blink/renderer/core/dom/child_frame_disconnector.h"
 #include "third_party/blink/renderer/core/dom/child_list_mutation_scope.h"
 #include "third_party/blink/renderer/core/dom/class_collection.h"
+#include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/element_traversal.h"
 #include "third_party/blink/renderer/core/dom/events/event_dispatch_forbidden_scope.h"
@@ -53,6 +55,7 @@
 #include "third_party/blink/renderer/core/dom/node_traversal.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
+#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_in_progress_scope.h"
 #include "third_party/blink/renderer/core/dom/static_node_list.h"
 #include "third_party/blink/renderer/core/dom/whitespace_attacher.h"
 #include "third_party/blink/renderer/core/editing/serializers/serialization.h"
@@ -69,6 +72,7 @@
 #include "third_party/blink/renderer/core/html/html_document.h"
 #include "third_party/blink/renderer/core/html/html_frame_owner_element.h"
 #include "third_party/blink/renderer/core/html/html_html_element.h"
+#include "third_party/blink/renderer/core/html/html_slot_element.h"
 #include "third_party/blink/renderer/core/html/html_stream.h"
 #include "third_party/blink/renderer/core/html/html_tag_collection.h"
 #include "third_party/blink/renderer/core/html/html_template_element.h"
@@ -100,66 +104,72 @@ namespace blink {
 
 namespace {
 
-// This class is helpful to detect necessity of
-// RecheckNodeInsertionStructuralPrereq() after removeChild*() inside
-// InsertBefore(), AppendChild(), and ReplaceChild().
-//
-// After removeChild*(), we can detect necessity of
-// RecheckNodeInsertionStructuralPrereq() by
-//  - DOM tree version of |node_document_| was increased by at most one.
-//  - If |node| and |parent| are in different documents, Document for
-//    |parent| must not be changed.
+// Detects whether synchronous events (e.g. `blur`, `unload`) dispatched during
+// child removal inside InsertBefore(), AppendChild(), AppendChildren(), or
+// ReplaceChild() mutated any DOM tree, requiring
+// RecheckNodeInsertionStructuralPrereq().
 class DOMTreeMutationDetector {
   STACK_ALLOCATED();
 
  public:
-  DOMTreeMutationDetector(const Node& node, const Node& parent)
-      : node_(&node),
-        node_document_(&node.GetDocument()),
-        parent_document_(&parent.GetDocument()),
-        parent_(&parent),
-        original_node_document_version_(node_document_->DomTreeVersion()),
-        original_parent_document_version_(parent_document_->DomTreeVersion()) {}
+  DOMTreeMutationDetector()
+      : original_global_tree_version_(Document::GlobalTreeVersion()) {}
 
-  bool NeedsRecheck() {
-    if (node_document_ != node_->GetDocument()) {
-      return false;
-    }
-    if (node_document_->DomTreeVersion() > original_node_document_version_ + 1)
-      return false;
-    if (parent_document_ != parent_->GetDocument())
-      return false;
-    if (node_document_ == parent_document_)
-      return true;
-    return parent_document_->DomTreeVersion() ==
-           original_parent_document_version_;
+  bool NeedsRecheck() const {
+    return Document::GlobalTreeVersion() > original_global_tree_version_ + 1;
   }
 
  private:
-  const Node* const node_;
-  Document* const node_document_;
-  Document* const parent_document_;
-  const Node* const parent_;
-  const uint64_t original_node_document_version_;
-  const uint64_t original_parent_document_version_;
+  const uint64_t original_global_tree_version_;
 };
+
+// Out-of-line so the virtual call does not bloat or increase register pressure
+// in hot callers like EnsurePreInsertionValidity().
+NOINLINE void CheckNotPseudoElementSlow(const Node& node) {
+  CHECK(!node.IsPseudoElement());
+}
+
+ALWAYS_INLINE void CheckNotPseudoElement(const Node& node) {
+  // PseudoElement inherits directly from Element without setting HTML, SVG,
+  // or MathML namespace flags, so non-elements and styled elements cannot be
+  // pseudo-elements.
+  if (node.IsElementNode() && !node.IsStyledElement()) [[unlikely]] {
+    CheckNotPseudoElementSlow(node);
+  }
+}
+
+// Returns true if `child` (whose parentNode() is already known to be non-null)
+// is actually linked in its parent's child list. Every node in a
+// ContainerNode's child list has a non-null PreviousSiblingCircular()
+// (firstChild()->previous_ points to lastChild()), whereas PseudoElements set
+// parentNode() to their originating element without being in the child list.
+ALWAYS_INLINE bool IsInParentChildList(const Node& child) {
+  DCHECK(child.parentNode());
+  return child.PreviousSiblingCircular() != nullptr;
+}
 
 inline bool CheckReferenceChildParent(const Node& parent,
                                       const Node* next,
                                       const Node* old_child,
                                       ExceptionState& exception_state) {
-  if (next && next->parentNode() != &parent) {
-    exception_state.ThrowDOMException(DOMExceptionCode::kNotFoundError,
-                                      "The node before which the new node is "
-                                      "to be inserted is not a child of this "
-                                      "node.");
-    return false;
+  if (next) {
+    if (next->parentNode() != &parent) {
+      exception_state.ThrowDOMException(DOMExceptionCode::kNotFoundError,
+                                        "The node before which the new node is "
+                                        "to be inserted is not a child of this "
+                                        "node.");
+      return false;
+    }
+    CHECK(IsInParentChildList(*next));
   }
-  if (old_child && old_child->parentNode() != &parent) {
-    exception_state.ThrowDOMException(
-        DOMExceptionCode::kNotFoundError,
-        "The node to be replaced is not a child of this node.");
-    return false;
+  if (old_child) {
+    if (old_child->parentNode() != &parent) {
+      exception_state.ThrowDOMException(
+          DOMExceptionCode::kNotFoundError,
+          "The node to be replaced is not a child of this node.");
+      return false;
+    }
+    CHECK(IsInParentChildList(*old_child));
   }
   return true;
 }
@@ -261,8 +271,10 @@ bool ContainerNode::EnsurePreInsertionValidity(
   CHECK_NE(!new_child, !new_children);
 
   // Use common case fast path if possible.
-  if (new_child && (new_child->IsElementNode() || new_child->IsTextNode()) &&
-      IsElementNode()) {
+  // IsStyledElement() also excludes PseudoElements, which fall through to the
+  // CHECKs below.
+  if (new_child && (new_child->IsStyledElement() || new_child->IsTextNode()) &&
+      IsStyledElement()) {
     DCHECK(ChildTypeAllowed(new_child->getNodeType()));
     // 2. If node is a host-including inclusive ancestor of parent, throw a
     // HierarchyRequestError.
@@ -276,11 +288,12 @@ bool ContainerNode::EnsurePreInsertionValidity(
 
   // This should never happen, but also protect release builds from tree
   // corruption.
+  CheckNotPseudoElement(*this);
   if (new_child) {
-    CHECK(!new_child->IsPseudoElement());
+    CheckNotPseudoElement(*new_child);
   } else {
     for (const Node* child : *new_children) {
-      CHECK(!child->IsPseudoElement());
+      CheckNotPseudoElement(*child);
     }
   }
 
@@ -435,14 +448,25 @@ void ContainerNode::DidInsertNodeVector(
   Node* unchanged_previous =
       targets.size() > 0 ? targets[0]->previousSibling() : nullptr;
   for (const auto& target_node : targets) {
+    // ChildrenChanged() for an earlier target can run script (e.g. when `this`
+    // is a <script> element) that moves a later target elsewhere. Notifying
+    // `this` about a node that is no longer its child would clobber state that
+    // the node's new parent has set up.
+    if (target_node->parentNode() != this) {
+      continue;
+    }
     ChildrenChanged(ChildrenChange::ForInsertion(
         *target_node, unchanged_previous, next, ChildrenChangeSource::kAPI));
     SoftNavigationHeuristics::InsertedNode(target_node,
                                            /*container_node=*/this);
   }
-  for (const auto& descendant : post_insertion_notification_targets) {
-    if (descendant->isConnected())
-      descendant->DidNotifySubtreeInsertionsToDocument();
+  if (!post_insertion_notification_targets.empty()) {
+    ActiveTemplateMutationScope::SuspendScope suspend_template_scope;
+    for (const auto& descendant : post_insertion_notification_targets) {
+      if (descendant->isConnected()) {
+        descendant->DidNotifySubtreeInsertionsToDocument();
+      }
+    }
   }
 }
 
@@ -497,12 +521,12 @@ void ContainerNode::InsertBefore(const VectorOf<Node>& new_children,
       ref_child = new_child->nextSibling();
     }
 
-    DOMTreeMutationDetector detector(*new_child, *this);
+    DOMTreeMutationDetector detector;
     new_child->remove(exception_state);
     if (exception_state.HadException()) {
       return;
     }
-    if (!detector.NeedsRecheck() &&
+    if (detector.NeedsRecheck() &&
         !RecheckNodeInsertionStructuralPrereq(new_children, ref_child,
                                               exception_state)) {
       return;
@@ -550,11 +574,11 @@ Node* ContainerNode::InsertBefore(Node* new_child,
 
   // 4. Adopt node into parent’s node document.
   NodeVector targets;
-  DOMTreeMutationDetector detector(*new_child, *this);
+  DOMTreeMutationDetector detector;
   if (!CollectChildrenAndRemoveFromOldParent(*new_child, targets,
                                              exception_state))
     return new_child;
-  if (!detector.NeedsRecheck()) {
+  if (detector.NeedsRecheck()) {
     if (!RecheckNodeInsertionStructuralPrereq(targets, ref_child,
                                               exception_state))
       return new_child;
@@ -581,8 +605,13 @@ void ContainerNode::InsertBeforeCommon(Node& next_child, Node& new_child) {
   DCHECK(EventDispatchForbiddenScope::IsEventDispatchForbidden());
 #endif
   DCHECK(ScriptForbiddenScope::IsScriptForbidden());
+  // Every child insertion and removal goes through InsertBeforeCommon(),
+  // AppendChildCommon(), or RemoveBetween(). None may happen during slot
+  // assignment recalc (rule R2 in slot_assignment.h).
+  SlotAssignmentRecalcInProgressScope::CheckNotActive(
+      SlotAssignmentInvariant::kNoDOMMutation);
   // Use insertBefore if you need to handle reparenting.
-  DCHECK(!new_child.parentNode());
+  CHECK(!new_child.parentNode());
   DCHECK(!new_child.HasNextSibling());
   DCHECK(!new_child.HasPreviousSibling());
   DCHECK(!new_child.IsShadowRoot());
@@ -615,6 +644,10 @@ void ContainerNode::AppendChildCommon(Node& child) {
   DCHECK(EventDispatchForbiddenScope::IsEventDispatchForbidden());
 #endif
   DCHECK(ScriptForbiddenScope::IsScriptForbidden());
+  // See InsertBeforeCommon().
+  SlotAssignmentRecalcInProgressScope::CheckNotActive(
+      SlotAssignmentInvariant::kNoDOMMutation);
+  CHECK(!child.parentNode());
 
   child.SetParentNode(this);
   if (lastChild()) {
@@ -716,12 +749,12 @@ void ContainerNode::ReplaceChild(const VectorOf<Node>& new_children,
     // Though the following CollectChildrenAndRemoveFromOldParent() also calls
     // RemoveChild(), we'd like to call RemoveChild() here to make a separated
     // MutationRecord.
-    DOMTreeMutationDetector detector(*new_child, *this);
+    DOMTreeMutationDetector detector;
     new_child->remove(exception_state);
     if (exception_state.HadException()) {
       return;
     }
-    if (!detector.NeedsRecheck()) {
+    if (detector.NeedsRecheck()) {
       needs_recheck = true;
     }
   }
@@ -739,22 +772,12 @@ void ContainerNode::ReplaceChild(const VectorOf<Node>& new_children,
     //    1. Set removedNodes to a list solely containing child.
     //    2. Remove child from its parent with the suppress observers flag set.
     if (ContainerNode* old_child_parent = old_child->parentNode()) {
-      DOMTreeMutationDetector detector(*old_child, *this);
+      DOMTreeMutationDetector detector;
       old_child_parent->RemoveChild(old_child, exception_state);
       if (exception_state.HadException()) {
         return;
       }
-      if (!detector.NeedsRecheck()) {
-        needs_recheck = true;
-      }
-      // The detector above only watches this node's document. Synchronous
-      // event handlers run during the removal (e.g. `blur`) could have
-      // inserted one of `new_children` into a different document, so a
-      // recheck is needed if any of them is not in this document.
-      if (!needs_recheck &&
-          std::ranges::any_of(new_children, [this](const Node* child) {
-            return child->GetDocument() != GetDocument();
-          })) {
+      if (detector.NeedsRecheck()) {
         needs_recheck = true;
       }
     }
@@ -814,12 +837,13 @@ Node* ContainerNode::ReplaceChild(Node* new_child,
   // RemoveChild(), we'd like to call RemoveChild() here to make a separated
   // MutationRecord.
   if (ContainerNode* new_child_parent = new_child->parentNode()) {
-    DOMTreeMutationDetector detector(*new_child, *this);
+    DOMTreeMutationDetector detector;
     new_child_parent->RemoveChild(new_child, exception_state);
     if (exception_state.HadException())
       return nullptr;
-    if (!detector.NeedsRecheck())
+    if (detector.NeedsRecheck()) {
       needs_recheck = true;
+    }
   }
 
   NodeVector targets;
@@ -836,23 +860,24 @@ Node* ContainerNode::ReplaceChild(Node* new_child,
     //    1. Set removedNodes to a list solely containing child.
     //    2. Remove child from its parent with the suppress observers flag set.
     if (ContainerNode* old_child_parent = old_child->parentNode()) {
-      DOMTreeMutationDetector detector(*old_child, *this);
+      DOMTreeMutationDetector detector;
       old_child_parent->RemoveChild(old_child, exception_state);
       if (exception_state.HadException())
         return nullptr;
-      if (!detector.NeedsRecheck())
+      if (detector.NeedsRecheck()) {
         needs_recheck = true;
+      }
     }
 
     SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
 
     // 13. Let nodes be node’s children if node is a DocumentFragment node, and
     // a list containing solely node otherwise.
-    DOMTreeMutationDetector detector(*new_child, *this);
+    DOMTreeMutationDetector detector;
     if (!CollectChildrenAndRemoveFromOldParent(*new_child, targets,
                                                exception_state))
       return old_child;
-    if (!detector.NeedsRecheck() || needs_recheck) {
+    if (detector.NeedsRecheck() || needs_recheck) {
       if (!RecheckNodeInsertionStructuralPrereq(targets, next, exception_state))
         return old_child;
     }
@@ -987,36 +1012,29 @@ static bool ShouldMergeCombinedTextAfterRemoval(const Node& old_child) {
   return false;
 }
 
-Node* ContainerNode::RemoveChild(Node* old_child,
-                                 ExceptionState& exception_state) {
-  // NotFoundError: Raised if oldChild is not a child of this node.
-  // FIXME: We should never really get PseudoElements in here, but editing will
-  // sometimes attempt to remove them still. We should fix that and enable this
-  // DCHECK.  DCHECK(!oldChild->isPseudoElement())
-  if (!old_child || old_child->parentNode() != this ||
-      old_child->IsPseudoElement()) {
-    exception_state.ThrowDOMException(
-        DOMExceptionCode::kNotFoundError,
-        "The node to be removed is not a child of this node.");
-    return nullptr;
-  }
+bool ContainerNode::RemoveChildInternal(Node& old_child,
+                                        ChildrenChangeSource change_source,
+                                        ExceptionState* exception_state) {
+  // Reject generated PseudoElements (which set parentNode() to their
+  // originating element without being linked in its child list).
+  CHECK(IsInParentChildList(old_child));
 
-  Node* child = old_child;
-
-  GetDocument().RemoveFocusedElementOfSubtree(*child);
+  GetDocument().RemoveFocusedElementOfSubtree(old_child);
 
   // Events fired when blurring currently focused node might have moved this
   // child into a different parent.
-  if (child->parentNode() != this) {
-    exception_state.ThrowDOMException(
-        DOMExceptionCode::kNotFoundError,
-        "The node to be removed is no longer a "
-        "child of this node. Perhaps it was moved "
-        "in a 'blur' event handler?");
-    return nullptr;
+  if (old_child.parentNode() != this) {
+    if (exception_state) {
+      exception_state->ThrowDOMException(
+          DOMExceptionCode::kNotFoundError,
+          "The node to be removed is no longer a "
+          "child of this node. Perhaps it was moved "
+          "in a 'blur' event handler?");
+    }
+    return false;
   }
 
-  WillRemoveChild(*child);
+  WillRemoveChild(old_child);
 
   // TODO(crbug.com/927646): |WillRemoveChild()| may dispatch events that set
   // focus to a node that will be detached, leaving behind a detached focused
@@ -1024,35 +1042,50 @@ Node* ContainerNode::RemoveChild(Node* old_child,
 
   // Synchronous events like `blur` might have moved this child into a
   // different parent.
-  if (child->parentNode() != this) {
-    exception_state.ThrowDOMException(
-        DOMExceptionCode::kNotFoundError,
-        "The node to be removed is no longer a child of this node. Perhaps it "
-        "was moved in response to a mutation?");
-    return nullptr;
+  if (old_child.parentNode() != this) {
+    if (exception_state) {
+      exception_state->ThrowDOMException(
+          DOMExceptionCode::kNotFoundError,
+          "The node to be removed is no longer a child of this node. Perhaps "
+          "it was moved in response to a mutation?");
+    }
+    return false;
   }
 
   if (!GetForceReattachLayoutTree() &&
-      ShouldMergeCombinedTextAfterRemoval(*child)) [[unlikely]] {
+      ShouldMergeCombinedTextAfterRemoval(old_child)) [[unlikely]] {
     SetForceReattachLayoutTree();
   }
 
+  TreeOrderedMap::RemoveScope tree_remove_scope;
+  StyleEngine& engine = GetDocument().GetStyleEngine();
+  StyleEngine::DetachLayoutTreeScope detach_scope(engine);
+  Node* prev = old_child.previousSibling();
+  Node* next = old_child.nextSibling();
   {
-    TreeOrderedMap::RemoveScope tree_remove_scope;
-    StyleEngine& engine = GetDocument().GetStyleEngine();
-    StyleEngine::DetachLayoutTreeScope detach_scope(engine);
-    Node* prev = child->previousSibling();
-    Node* next = child->nextSibling();
-    {
-      SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
-      StyleEngine::DOMRemovalScope style_scope(engine);
-      RemoveBetween(prev, next, *child);
-      NotifyNodeRemoved(*child);
-    }
-    ChildrenChanged(ChildrenChange::ForRemoval(*child, prev, next,
-                                               ChildrenChangeSource::kAPI));
+    StyleEngine::DOMRemovalScope style_scope(engine);
+    RemoveBetween(prev, next, old_child);
+    NotifyNodeRemoved(old_child);
   }
-  return child;
+  ChildrenChanged(
+      ChildrenChange::ForRemoval(old_child, prev, next, change_source));
+  return true;
+}
+
+Node* ContainerNode::RemoveChild(Node* old_child,
+                                 ExceptionState& exception_state) {
+  // NotFoundError: Raised if oldChild is not a child of this node.
+  if (!old_child || old_child->parentNode() != this) {
+    exception_state.ThrowDOMException(
+        DOMExceptionCode::kNotFoundError,
+        "The node to be removed is not a child of this node.");
+    return nullptr;
+  }
+  if (!RemoveChildInternal(*old_child, ChildrenChangeSource::kAPI,
+                           &exception_state)) {
+    return nullptr;
+  }
+  return old_child;
 }
 
 Node* ContainerNode::RemoveChild(Node* old_child) {
@@ -1063,12 +1096,27 @@ void ContainerNode::RemoveBetween(Node* previous_child,
                                   Node* next_child,
                                   Node& old_child) {
   EventDispatchForbiddenScope assert_no_event_dispatch;
+  // See InsertBeforeCommon().
+  SlotAssignmentRecalcInProgressScope::CheckNotActive(
+      SlotAssignmentInvariant::kNoDOMMutation);
 
   DCHECK_EQ(old_child.parentNode(), this);
 
-  if (InActiveDocument() &&
-      !GetDocument().StatePreservingAtomicMoveInProgress()) {
-    old_child.DetachLayoutTree();
+  if (InActiveDocument()) {
+    if (!GetDocument().StatePreservingAtomicMoveInProgress()) {
+      old_child.DetachLayoutTree();
+    } else if (IsInShadowTree() &&
+               GetDocument().StatePreservingAtomicMoveBetweenTrees() &&
+               ContainingShadowRoot()->HasSlotAssignment()) {
+      // Moving a <slot> between trees leaves its assigned nodes in the host's
+      // light tree without a layout parent once the <slot> is no longer in this
+      // shadow tree, so detach their layout trees before removal.
+      for (HTMLSlotElement* slot =
+               Traversal<HTMLSlotElement>::InclusiveFirstWithin(old_child);
+           slot; slot = Traversal<HTMLSlotElement>::Next(*slot, &old_child)) {
+        slot->DetachAssignedNodesLayoutTree();
+      }
+    }
   }
 
   if (next_child)
@@ -1091,35 +1139,9 @@ void ContainerNode::RemoveBetween(Node* previous_child,
 void ContainerNode::ParserRemoveChild(Node& old_child) {
   DCHECK_EQ(old_child.parentNode(), this);
   DCHECK(!old_child.IsDocumentFragment());
-
-  // This may cause arbitrary Javascript execution via onunload handlers.
   CHECK(!GetDocument().StatePreservingAtomicMoveInProgress());
-  if (old_child.ConnectedSubframeCount()) {
-    ChildFrameDisconnector(
-        old_child, ChildFrameDisconnector::DisconnectReason::kDisconnectSelf)
-        .Disconnect();
-  }
-  if (old_child.parentNode() != this)
-    return;
-
-  ChildListMutationScope(*this).WillRemoveChild(old_child);
-  old_child.NotifyMutationObserversNodeWillDetach();
-
-  probe::WillRemoveDOMNode(&old_child);
-
-  TreeOrderedMap::RemoveScope tree_remove_scope;
-  StyleEngine& engine = GetDocument().GetStyleEngine();
-  StyleEngine::DetachLayoutTreeScope detach_scope(engine);
-
-  Node* prev = old_child.previousSibling();
-  Node* next = old_child.nextSibling();
-  {
-    StyleEngine::DOMRemovalScope style_scope(engine);
-    RemoveBetween(prev, next, old_child);
-    NotifyNodeRemoved(old_child);
-  }
-  ChildrenChanged(ChildrenChange::ForRemoval(old_child, prev, next,
-                                             ChildrenChangeSource::kParser));
+  RemoveChildInternal(old_child, ChildrenChangeSource::kParser,
+                      /*exception_state=*/nullptr);
 }
 
 // This differs from other remove functions because it forcibly removes all the
@@ -1155,7 +1177,6 @@ void ContainerNode::RemoveChildren() {
     StyleEngine::DetachLayoutTreeScope detach_scope(engine);
     bool has_element_child = false;
     {
-      SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
       StyleEngine::DOMRemovalScope style_scope(engine);
       EventDispatchForbiddenScope assert_no_event_dispatch;
       ScriptForbiddenScope forbid_script;
@@ -1194,12 +1215,12 @@ void ContainerNode::AppendChildren(const VectorOf<Node>& new_children,
     // If there's exactly one child then Node::ConvertNodeUnionsIntoNodes
     // didn't remove it from the old parent.
     Node* new_child = new_children[0];
-    DOMTreeMutationDetector detector(*new_child, *this);
+    DOMTreeMutationDetector detector;
     new_child->remove(exception_state);
     if (exception_state.HadException()) {
       return;
     }
-    if (!detector.NeedsRecheck() &&
+    if (detector.NeedsRecheck() &&
         !RecheckNodeInsertionStructuralPrereq(new_children, nullptr,
                                               exception_state)) {
       return;
@@ -1228,11 +1249,11 @@ Node* ContainerNode::AppendChild(Node* new_child,
   }
 
   NodeVector targets;
-  DOMTreeMutationDetector detector(*new_child, *this);
+  DOMTreeMutationDetector detector;
   if (!CollectChildrenAndRemoveFromOldParent(*new_child, targets,
                                              exception_state))
     return new_child;
-  if (!detector.NeedsRecheck()) {
+  if (detector.NeedsRecheck()) {
     if (!RecheckNodeInsertionStructuralPrereq(targets, nullptr,
                                               exception_state))
       return new_child;
@@ -1392,9 +1413,13 @@ void ContainerNode::NotifyNodeInserted(Node& root,
   ChildrenChanged(ChildrenChange::ForInsertion(root, root.previousSibling(),
                                                root.nextSibling(), source));
 
-  for (const auto& target_node : post_insertion_notification_targets) {
-    if (target_node->isConnected())
-      target_node->DidNotifySubtreeInsertionsToDocument();
+  if (!post_insertion_notification_targets.empty()) {
+    ActiveTemplateMutationScope::SuspendScope suspend_template_scope;
+    for (const auto& target_node : post_insertion_notification_targets) {
+      if (target_node->isConnected()) {
+        target_node->DidNotifySubtreeInsertionsToDocument();
+      }
+    }
   }
 }
 
@@ -1474,7 +1499,8 @@ void ContainerNode::AttachLayoutTree(AttachContext& context) {
 void ContainerNode::DetachLayoutTree(bool performing_reattach) {
   for (Node* child = firstChild(); child; child = child->nextSibling())
     child->DetachLayoutTree(performing_reattach);
-  Node::DetachLayoutTree(performing_reattach);
+  Node::DetachLayoutTree(performing_reattach,
+                         /*dom_children_already_detached=*/true);
 }
 
 void ContainerNode::ChildrenChanged(const ChildrenChange& change) {

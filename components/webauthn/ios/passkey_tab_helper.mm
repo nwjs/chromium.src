@@ -17,13 +17,14 @@
 #import "base/metrics/histogram_functions.h"
 #import "base/notreached.h"
 #import "base/strings/utf_string_conversions.h"
+#import "base/types/optional_ref.h"
 #import "base/uuid.h"
 #import "components/cbor/writer.h"
 #import "components/password_manager/core/browser/passkey_credential.h"
 #import "components/password_manager/core/browser/password_manager_metrics_util.h"
 #import "components/password_manager/core/browser/password_store/password_store_interface.h"
+#import "components/trusted_vault/trusted_vault_key_and_version.h"
 #import "components/webauthn/core/browser/client_data_json.h"
-#import "components/webauthn/core/browser/common_utils.h"
 #import "components/webauthn/core/browser/device_authorization/device_authorization_features.h"
 #import "components/webauthn/core/browser/device_authorization/device_authorization_types.h"
 #import "components/webauthn/core/browser/passkey_change_quota_tracker.h"
@@ -50,6 +51,23 @@ namespace {
 
 constexpr char kWebAuthenticationIOSContentAreaEventHistogram[] =
     "WebAuthentication.IOS.ContentAreaEvent";
+constexpr char kWebAuthenticationIOSContentAreaEventModalHistogram[] =
+    "WebAuthentication.IOS.ContentAreaEvent.Modal";
+constexpr char kWebAuthenticationIOSContentAreaEventConditionalHistogram[] =
+    "WebAuthentication.IOS.ContentAreaEvent.Conditional";
+
+std::optional<PasskeyRequestMediation> MediationFromRequestType(
+    PasskeyRequestParams::RequestType type) {
+  switch (type) {
+    case PasskeyRequestParams::RequestType::kModal:
+      return PasskeyRequestMediation::kModal;
+    case PasskeyRequestParams::RequestType::kConditionalGet:
+    case PasskeyRequestParams::RequestType::kConditionalCreate:
+      return PasskeyRequestMediation::kConditional;
+    case PasskeyRequestParams::RequestType::kUnknown:
+      return std::nullopt;
+  }
+}
 
 // Time threshold within which a password must have been used to be eligible for
 // automatic passkey upgrade.
@@ -63,36 +81,9 @@ std::string GetDomainAndRegistryOrHost(std::string_view host) {
   return domain.empty() ? std::string(host) : domain;
 }
 
-class [[maybe_unused, nodiscard]] ScopedAllowPasskeyCreationInfobar {
- public:
-  ScopedAllowPasskeyCreationInfobar(IOSPasskeyClient* client)
-      : client_(client) {
-    client_->AllowPasskeyCreationInfobar(true);
-  }
-  ~ScopedAllowPasskeyCreationInfobar() {
-    client_->AllowPasskeyCreationInfobar(false);
-  }
-
- private:
-  raw_ptr<IOSPasskeyClient> client_;
-};
-
 // Converts an std::string to a byte vector.
 std::vector<uint8_t> ToByteVector(const std::string& str) {
   return std::vector<uint8_t>(str.begin(), str.end());
-}
-
-// Returns the bytes of the key in `keys` with `version`, or `std::nullopt` if
-// there is no such key.
-std::optional<base::span<const uint8_t>> FindDeviceAuthorizationKeyWithVersion(
-    const DeviceAuthorizationKeys& keys,
-    int32_t version) {
-  const auto key =
-      std::ranges::find(keys.keys(), version, &DeviceAuthorizationKey::version);
-  if (key == keys.keys().end()) {
-    return std::nullopt;
-  }
-  return base::as_byte_span(key->key());
 }
 
 // Utility function to create a passkey and an attestation object from the
@@ -101,19 +92,18 @@ std::optional<base::span<const uint8_t>> FindDeviceAuthorizationKeyWithVersion(
 std::pair<sync_pb::WebauthnCredentialSpecifics,
           PasskeyJavaScriptFeature::AttestationData>
 CreatePasskeyAndAttestationObject(
-    const SharedKey& trusted_vault_key,
+    const trusted_vault::TrustedVaultKeyAndVersion& trusted_vault_key,
+    base::optional_ref<const DeviceAuthorizationKey> device_authorization_key,
     std::string client_data_json,
     std::string_view rp_id,
     const PasskeyModel::UserEntity& user_entity,
     const passkey_model_utils::ExtensionInputData& extension_input_data,
     bool did_complete_uv) {
   passkey_model_utils::ExtensionOutputData extension_output_data;
-  // TODO(crbug.com/434939433): Pass the device authorization key.
   auto [passkey, public_key_spki_der] =
       passkey_model_utils::GeneratePasskeyAndEncryptSecrets(
-          rp_id, user_entity, trusted_vault_key,
-          /*trusted_vault_key_version=*/0,
-          /*device_authorization_key=*/std::nullopt, extension_input_data,
+          rp_id, user_entity, trusted_vault_key.key, trusted_vault_key.version,
+          device_authorization_key, extension_input_data,
           &extension_output_data);
 
   device::AttestationObject attestation_object =
@@ -132,7 +122,7 @@ CreatePasskeyAndAttestationObject(
 // Utility function to create an assertion object from the provided parameters.
 // TODO(crbug.com/460485333): Merge this code with PerformPasskeyAssertion.
 std::optional<PasskeyJavaScriptFeature::AssertionData> CreateAssertionObject(
-    const SharedKey& trusted_vault_key,
+    const trusted_vault::TrustedVaultKeyAndVersion& trusted_vault_key,
     base::span<const uint8_t> device_authorization_key,
     const sync_pb::WebauthnCredentialSpecifics& passkey,
     std::string client_data_json,
@@ -142,7 +132,7 @@ std::optional<PasskeyJavaScriptFeature::AssertionData> CreateAssertionObject(
   // Fetch secrets from passkey if possible.
   sync_pb::WebauthnCredentialSpecifics_Encrypted credential_secrets;
   if (!passkey_model_utils::DecryptWebauthnCredentialSpecificsData(
-          trusted_vault_key, device_authorization_key, passkey,
+          trusted_vault_key.key, device_authorization_key, passkey,
           &credential_secrets)) {
     return std::nullopt;
   }
@@ -198,18 +188,90 @@ std::optional<sync_pb::WebauthnCredentialSpecifics> FindPasskey(
   return *it;
 }
 
+// Returns all unhidden, unshadowed passkeys for `rp_id`.
+std::vector<sync_pb::WebauthnCredentialSpecifics> GetVisiblePasskeys(
+    const PasskeyModel& passkey_model,
+    std::string_view rp_id) {
+  std::vector<sync_pb::WebauthnCredentialSpecifics> passkeys =
+      passkey_model.GetPasskeys(rp_id,
+                                PasskeyModel::ShadowedCredentials::kExclude);
+  std::erase_if(passkeys,
+                [](const sync_pb::WebauthnCredentialSpecifics& passkey) {
+                  return passkey.hidden();
+                });
+  return passkeys;
+}
+
 }  // namespace
 
 PasskeyTabHelper::~PasskeyTabHelper() = default;
 
 void PasskeyTabHelper::LogEvent(
-    WebAuthenticationIOSContentAreaEvent event_type) {
+    WebAuthenticationIOSContentAreaEvent event_type,
+    std::optional<PasskeyRequestMediation> mediation) {
   base::UmaHistogramEnumeration(kWebAuthenticationIOSContentAreaEventHistogram,
                                 event_type);
+  if (!mediation.has_value()) {
+    return;
+  }
+  switch (*mediation) {
+    case PasskeyRequestMediation::kModal:
+      base::UmaHistogramEnumeration(
+          kWebAuthenticationIOSContentAreaEventModalHistogram, event_type);
+      break;
+    case PasskeyRequestMediation::kConditional:
+      base::UmaHistogramEnumeration(
+          kWebAuthenticationIOSContentAreaEventConditionalHistogram,
+          event_type);
+      break;
+  }
 }
 
 void PasskeyTabHelper::HandleCancelRequestEvent(
     webauthn::IOSPasskeyClient::RequestInfo request_info) {
+  if (request_info.request_id.empty()) {
+    return;
+  }
+
+  const std::string request_id = request_info.request_id;
+
+  loaders_.erase(request_id);
+  // `PendingRequest` is not assignable due to const members in
+  // `PasskeyRequestParams`, so `std::erase_if` cannot be used here.
+  auto remove_matching_requests =
+      [&request_id](std::vector<PendingRequest>& requests) {
+        std::vector<PendingRequest> remaining;
+        remaining.reserve(requests.size());
+        for (PendingRequest& request : requests) {
+          bool matches = std::visit(
+              [&request_id](const auto& params) {
+                return params.RequestId() == request_id;
+              },
+              request);
+          if (!matches) {
+            remaining.push_back(std::move(request));
+          }
+        }
+        requests.swap(remaining);
+      };
+  remove_matching_requests(requests_waiting_for_passkey_model_);
+  for (auto it = requests_waiting_for_web_frame_.begin();
+       it != requests_waiting_for_web_frame_.end();) {
+    remove_matching_requests(it->second);
+    if (it->second.empty()) {
+      requests_waiting_for_web_frame_.erase(it++);
+    } else {
+      ++it;
+    }
+  }
+
+  ClearAssertionDelegateCredentials(request_id);
+  assertion_requests_.erase(request_id);
+  registration_requests_.erase(request_id);
+
+  // Notify the client only after removing internal request state so that
+  // synchronous dismissal (which may call `RejectPendingRequest()`) sees the
+  // request as already cancelled.
   client_->CancelPasskeyRequest(std::move(request_info));
 }
 
@@ -308,18 +370,23 @@ void PasskeyTabHelper::OnWebAuthnCredentialsDelegateResolved(
           GetFilteredPasskeys(params));
 
   const std::string& passkey_request_id = params.RequestId();
-  // Send available passkeys to the WebAuthnCredentialsDelegate.
-  delegate->OnCredentialsReceived(std::move(filtered_passkeys),
-                                  passkey_request_id);
-
-  // Open the suggestion bottom sheet. The delegate's suggestions will be
-  // presented in it and will be selectable by the user.
-  IOSPasskeyClient::RequestInfo request_info = params.RequestInfo();
   PasskeyRequestParams::RequestType request_type = params.Type();
   CHECK(request_type == PasskeyRequestParams::RequestType::kConditionalGet ||
         request_type == PasskeyRequestParams::RequestType::kModal);
 
+  // Send available passkeys to the WebAuthnCredentialsDelegate.
+  delegate->OnCredentialsReceived(
+      std::move(filtered_passkeys), passkey_request_id,
+      /*is_conditional=*/request_type ==
+          PasskeyRequestParams::RequestType::kConditionalGet);
+
+  // Open the suggestion bottom sheet. The delegate's suggestions will be
+  // presented in it and will be selectable by the user.
+  IOSPasskeyClient::RequestInfo request_info = params.RequestInfo();
+
   assertion_requests_.emplace(passkey_request_id, std::move(params));
+  assertion_request_delegates_.emplace(passkey_request_id,
+                                       delegate->GetWeakPtr());
   if (request_type == PasskeyRequestParams::RequestType::kModal) {
     // On modal requests, show the passkey suggestion bottom sheet. On
     // conditional requests, the credential bottom sheet will be opened by the
@@ -648,10 +715,11 @@ bool PasskeyTabHelper::HasCredential(const std::string& rp_id,
   if (!passkey_model_->IsReady()) {
     return false;
   }
-  return passkey_model_
-      ->GetPasskey(rp_id, credential_id,
-                   webauthn::PasskeyModel::ShadowedCredentials::kExclude)
-      .has_value();
+  std::optional<sync_pb::WebauthnCredentialSpecifics> passkey =
+      passkey_model_->GetPasskey(
+          rp_id, credential_id,
+          webauthn::PasskeyModel::ShadowedCredentials::kExclude);
+  return passkey.has_value() && !passkey->hidden();
 }
 
 PasskeyTabHelper::PasskeyTabHelper(
@@ -718,10 +786,8 @@ bool PasskeyTabHelper::HasExcludedPasskey(
     return false;
   }
 
-  std::vector<sync_pb::WebauthnCredentialSpecifics> passkeys =
-      passkey_model_->GetPasskeys(params.RpId(),
-                                  PasskeyModel::ShadowedCredentials::kExclude);
-  for (const auto& passkey : passkeys) {
+  for (const sync_pb::WebauthnCredentialSpecifics& passkey :
+       GetVisiblePasskeys(*passkey_model_, params.RpId())) {
     if (exclude_credentials.contains(ToByteVector(passkey.credential_id()))) {
       return true;
     }
@@ -733,38 +799,39 @@ std::vector<sync_pb::WebauthnCredentialSpecifics>
 PasskeyTabHelper::GetFilteredPasskeys(
     const AssertionRequestParams& params) const {
   std::vector<sync_pb::WebauthnCredentialSpecifics> passkeys =
-      passkey_model_->GetPasskeys(params.RpId(),
-                                  PasskeyModel::ShadowedCredentials::kExclude);
+      GetVisiblePasskeys(*passkey_model_, params.RpId());
   if (passkeys.empty()) {
     return passkeys;
   }
 
   // If the allowed credentials array is empty, then the relying party accepts
-  // any passkey credential.
+  // any unhidden passkey credential.
   std::set<std::vector<uint8_t>> allow_credentials =
       params.GetAllowCredentialIds();
   if (allow_credentials.empty()) {
     return passkeys;
   }
 
-  std::erase_if(passkeys, [&](sync_pb::WebauthnCredentialSpecifics cred) {
-    return !allow_credentials.contains(ToByteVector(cred.credential_id()));
-  });
+  std::erase_if(
+      passkeys, [&](const sync_pb::WebauthnCredentialSpecifics& cred) {
+        return !allow_credentials.contains(ToByteVector(cred.credential_id()));
+      });
 
   return passkeys;
 }
 
 void PasskeyTabHelper::AddNewPasskey(
     sync_pb::WebauthnCredentialSpecifics& passkey) {
-  ScopedAllowPasskeyCreationInfobar scopedAllowPasskeyCreationInfobar(
-      client_.get());
   CHECK(passkey_model_utils::IsGpmPasskeyValid(passkey));
   passkey_model_->CreatePasskey(passkey);
+  client_->ShowPasskeyCreationInfobar(passkey);
 }
 
 std::optional<AssertionRequestParams>
 PasskeyTabHelper::ExtractParamsFromAssertionRequestsMap(
     std::string request_id) {
+  assertion_request_delegates_.erase(request_id);
+
   // Get parameters and remove the entry from the map.
   auto params_handle = assertion_requests_.extract(request_id);
   if (params_handle) {
@@ -822,14 +889,24 @@ void PasskeyTabHelper::StartPasskeyCreation(std::string request_id,
        frame_hierarchy.is_cross_origin_iframe},
       /*payment_json=*/std::nullopt);
 
-  PasskeyUserVerificationStatus status =
-      DetermineUserVerificationStatus(params, did_complete_uv);
+  if (base::FeatureList::IsEnabled(
+          features::kDeviceAuthorizationPasskeyEncryption)) {
+    CHECK(base::FeatureList::IsEnabled(
+        features::kDeviceAuthorizationPasskeyDecryption));
+    // TODO(crbug.com/434939433): Allow embedded ReAuth for modal creation once
+    // the creation bottom sheet is dismissed before fetching keys.
+    client_->FetchDeviceAuthorizationKeys(
+        /*allow_reauth=*/false,
+        base::BindOnce(
+            &PasskeyTabHelper::OnDeviceAuthorizationKeysFetchedForCreation,
+            this->AsWeakPtr(), std::move(params), std::move(client_data_json),
+            did_complete_uv));
+    return;
+  }
 
-  client_->FetchTrustedVaultKeys(
-      ReauthenticatePurpose::kEncrypt, status,
-      base::BindOnce(&PasskeyTabHelper::CompletePasskeyCreation,
-                     this->AsWeakPtr(), std::move(params),
-                     std::move(client_data_json)));
+  FetchTrustedVaultKeysForCreation(
+      std::move(params), std::move(client_data_json),
+      /*device_authorization_keys=*/{}, did_complete_uv);
 }
 
 std::optional<std::pair<std::string, PasskeyRequestParams::RequestType>>
@@ -842,6 +919,7 @@ PasskeyTabHelper::ExtractRequestInfo(const std::string& request_id) {
                             optional_params->Type());
     }
   } else if (assertion_requests_.contains(request_id)) {
+    ClearAssertionDelegateCredentials(request_id);
     std::optional<AssertionRequestParams> optional_params =
         ExtractParamsFromAssertionRequestsMap(request_id);
     if (optional_params.has_value()) {
@@ -851,6 +929,20 @@ PasskeyTabHelper::ExtractRequestInfo(const std::string& request_id) {
   }
 
   return std::nullopt;
+}
+
+void PasskeyTabHelper::ClearAssertionDelegateCredentials(
+    const std::string& request_id) {
+  auto it = assertion_request_delegates_.find(request_id);
+  if (it == assertion_request_delegates_.end()) {
+    return;
+  }
+  base::WeakPtr<IOSWebAuthnCredentialsDelegate> delegate =
+      std::move(it->second);
+  assertion_request_delegates_.erase(it);
+  if (delegate) {
+    delegate->ClearCredentialsForRequest(request_id);
+  }
 }
 
 void PasskeyTabHelper::RejectPendingRequest(const std::string& request_id) {
@@ -983,18 +1075,60 @@ PasskeyUserVerificationStatus PasskeyTabHelper::DetermineUserVerificationStatus(
   return PasskeyUserVerificationStatus::kNotRequired;
 }
 
-void PasskeyTabHelper::CompletePasskeyCreation(RegistrationRequestParams params,
-                                               std::string client_data_json,
-                                               SharedKeyList shared_key_list,
-                                               bool did_complete_uv) {
+void PasskeyTabHelper::OnDeviceAuthorizationKeysFetchedForCreation(
+    RegistrationRequestParams params,
+    std::string client_data_json,
+    bool did_complete_uv,
+    DeviceAuthFetchResult result) {
+  web::WebFrame* web_frame = GetWebFrame(params.FrameId());
+  if (!web_frame) {
+    return;
+  }
+
+  const DeviceAuthorizationKeys* keys = result.keys();
+  if (!keys || keys->keys().empty()) {
+    DeferToRendererForFrame(web_frame, params.RequestId(), params.Type());
+    return;
+  }
+
+  FetchTrustedVaultKeysForCreation(
+      std::move(params), std::move(client_data_json), *keys, did_complete_uv);
+}
+
+void PasskeyTabHelper::FetchTrustedVaultKeysForCreation(
+    RegistrationRequestParams params,
+    std::string client_data_json,
+    DeviceAuthorizationKeys device_authorization_keys,
+    bool did_complete_uv) {
+  PasskeyUserVerificationStatus status =
+      DetermineUserVerificationStatus(params, did_complete_uv);
+  const bool allow_ui =
+      params.Type() != PasskeyRequestParams::RequestType::kConditionalCreate;
+
+  client_->FetchTrustedVaultKeys(
+      ReauthenticatePurpose::kEncrypt, status, allow_ui,
+      base::BindOnce(&PasskeyTabHelper::CompletePasskeyCreation,
+                     this->AsWeakPtr(), std::move(params),
+                     std::move(client_data_json),
+                     std::move(device_authorization_keys)));
+}
+
+void PasskeyTabHelper::CompletePasskeyCreation(
+    RegistrationRequestParams params,
+    std::string client_data_json,
+    DeviceAuthorizationKeys device_authorization_keys,
+    std::vector<trusted_vault::TrustedVaultKeyAndVersion> trusted_vault_keys,
+    bool did_complete_uv) {
   web::WebFrame* web_frame = GetWebFrame(params.FrameId());
   if (!web_frame) {
     return;
   }
 
   // `hw_protected` security domain currently supports a single secret.
+  // TODO(crbug.com/588274186): Support multiple keys and pick the one with the
+  // highest version instead of checking `size() != 1` and taking index `0`.
   const std::string& passkey_request_id = params.RequestId();
-  if (shared_key_list.size() != 1) {
+  if (trusted_vault_keys.size() != 1) {
     DeferToRendererForFrame(web_frame, passkey_request_id, params.Type());
     return;
   }
@@ -1003,8 +1137,11 @@ void PasskeyTabHelper::CompletePasskeyCreation(RegistrationRequestParams params,
   passkey_model_utils::ExtensionInputData extension_input_data =
       params.ExtensionInputForCreation();
   auto [passkey, attestation_data] = CreatePasskeyAndAttestationObject(
-      shared_key_list[0], std::move(client_data_json), params.RpId(),
-      params.UserEntity(), extension_input_data, did_complete_uv);
+      trusted_vault_keys[0],
+      passkey_model_utils::FindLatestDeviceAuthorizationKey(
+          device_authorization_keys),
+      std::move(client_data_json), params.RpId(), params.UserEntity(),
+      extension_input_data, did_complete_uv);
 
   if (!webauthn::passkey_model_utils::IsPasskeyValid(passkey)) {
     DeferToRendererForFrame(web_frame, passkey_request_id, params.Type());
@@ -1012,7 +1149,6 @@ void PasskeyTabHelper::CompletePasskeyCreation(RegistrationRequestParams params,
   }
 
   // Add passkey to the passkey model and present the confirmation infobar.
-  // TODO(crbug.com/460485333): Wait until success message from TypeScript code?
   AddNewPasskey(passkey);
 
   // Resolve the PublicKeyCredential promise.
@@ -1020,6 +1156,8 @@ void PasskeyTabHelper::CompletePasskeyCreation(RegistrationRequestParams params,
   PasskeyJavaScriptFeature::GetInstance()->ResolveAttestationRequest(
       web_frame, passkey_request_id, credential_id,
       std::move(attestation_data));
+  LogEvent(WebAuthenticationIOSContentAreaEvent::kCreateResolvedGpm,
+           MediationFromRequestType(params.Type()));
 
   // Notify the client that the passkey creation process has completed.
   if (params.Type() == PasskeyRequestParams::RequestType::kModal) {
@@ -1062,10 +1200,12 @@ void PasskeyTabHelper::StartPasskeyAssertion(std::string request_id,
   if (passkey->has_security_domain_encrypted() &&
       base::FeatureList::IsEnabled(
           features::kDeviceAuthorizationPasskeyDecryption)) {
-    client_->FetchDeviceAuthorizationKeys(base::BindOnce(
-        &PasskeyTabHelper::OnDeviceAuthorizationKeysFetched, this->AsWeakPtr(),
-        std::move(params), std::move(*passkey), std::move(client_data_json),
-        did_complete_uv));
+    client_->FetchDeviceAuthorizationKeys(
+        /*allow_reauth=*/true,
+        base::BindOnce(
+            &PasskeyTabHelper::OnDeviceAuthorizationKeysFetchedForAssertion,
+            this->AsWeakPtr(), std::move(params), std::move(*passkey),
+            std::move(client_data_json), did_complete_uv));
     return;
   }
 
@@ -1074,7 +1214,7 @@ void PasskeyTabHelper::StartPasskeyAssertion(std::string request_id,
       /*device_authorization_keys=*/{}, did_complete_uv);
 }
 
-void PasskeyTabHelper::OnDeviceAuthorizationKeysFetched(
+void PasskeyTabHelper::OnDeviceAuthorizationKeysFetchedForAssertion(
     AssertionRequestParams params,
     sync_pb::WebauthnCredentialSpecifics passkey,
     std::string client_data_json,
@@ -1086,7 +1226,7 @@ void PasskeyTabHelper::OnDeviceAuthorizationKeysFetched(
   }
 
   const DeviceAuthorizationKeys* keys = result.keys();
-  if (!keys) {
+  if (!keys || keys->keys().empty()) {
     DeferToRendererForFrame(web_frame, params.RequestId(), params.Type());
     return;
   }
@@ -1106,7 +1246,7 @@ void PasskeyTabHelper::FetchTrustedVaultKeysForAssertion(
       DetermineUserVerificationStatus(params, did_complete_uv);
 
   client_->FetchTrustedVaultKeys(
-      ReauthenticatePurpose::kDecrypt, status,
+      ReauthenticatePurpose::kDecrypt, status, /*allow_ui=*/true,
       base::BindOnce(&PasskeyTabHelper::CompletePasskeyAssertion,
                      this->AsWeakPtr(), std::move(params), std::move(passkey),
                      std::move(client_data_json),
@@ -1118,7 +1258,7 @@ void PasskeyTabHelper::CompletePasskeyAssertion(
     sync_pb::WebauthnCredentialSpecifics passkey,
     std::string client_data_json,
     DeviceAuthorizationKeys device_authorization_keys,
-    SharedKeyList shared_key_list,
+    std::vector<trusted_vault::TrustedVaultKeyAndVersion> trusted_vault_keys,
     bool did_complete_uv) {
   web::WebFrame* web_frame = GetWebFrame(params.FrameId());
   if (!web_frame) {
@@ -1126,8 +1266,11 @@ void PasskeyTabHelper::CompletePasskeyAssertion(
   }
 
   // `hw_protected` security domain currently supports a single secret.
+  // TODO(crbug.com/588274186): Support multiple keys (matching
+  // `passkey.key_version()` or trying keys until decryption succeeds) instead
+  // of checking `size() != 1` and taking index `0`.
   const std::string& passkey_request_id = params.RequestId();
-  if (shared_key_list.size() != 1) {
+  if (trusted_vault_keys.size() != 1) {
     DeferToRendererForFrame(web_frame, passkey_request_id, params.Type());
     return;
   }
@@ -1135,7 +1278,7 @@ void PasskeyTabHelper::CompletePasskeyAssertion(
   base::span<const uint8_t> device_authorization_key;
   if (passkey.has_security_domain_encrypted()) {
     const std::optional<base::span<const uint8_t>> key =
-        FindDeviceAuthorizationKeyWithVersion(
+        passkey_model_utils::FindDeviceAuthorizationKeyWithVersion(
             device_authorization_keys,
             passkey.device_authorization_key_version());
     if (!key.has_value()) {
@@ -1150,19 +1293,19 @@ void PasskeyTabHelper::CompletePasskeyAssertion(
   passkey_model_utils::ExtensionInputData extension_input_data =
       params.ExtensionInputForCredential(ToByteVector(credential_id));
   std::optional<PasskeyJavaScriptFeature::AssertionData> assertion_data =
-      CreateAssertionObject(shared_key_list[0], device_authorization_key,
+      CreateAssertionObject(trusted_vault_keys[0], device_authorization_key,
                             passkey, std::move(client_data_json), params.RpId(),
                             extension_input_data, did_complete_uv);
 
-  // TODO(crbug.com/460485333): Update the passkey's last used time to
-  // base::Time::Now().ToDeltaSinceWindowsEpoch().InMicroseconds().
-  // TODO(crbug.com/460485333): Wait until success message from TypeScript code?
-
   if (assertion_data.has_value()) {
+    passkey_model_->UpdatePasskeyTimestamp(credential_id, base::Time::Now());
+
     // Resolve the PublicKeyCredential promise.
     PasskeyJavaScriptFeature::GetInstance()->ResolveAssertionRequest(
         web_frame, passkey_request_id, credential_id,
         std::move(*assertion_data));
+    LogEvent(WebAuthenticationIOSContentAreaEvent::kGetResolvedGpm,
+             MediationFromRequestType(params.Type()));
     password_manager::metrics_util::RecordBrowserAssistedLogin(
         password_manager::metrics_util::BrowserAssistedLoginType::
             kPasskeyStoredInGPM);
@@ -1220,7 +1363,8 @@ void PasskeyTabHelper::MaybeShowInterstitialAndRegister(
     RegistrationRequestParams params) {
   if (web_state_->GetBrowserState()->IsOffTheRecord()) {
     CHECK_EQ(params.Type(), PasskeyRequestParams::RequestType::kModal);
-    LogEvent(WebAuthenticationIOSContentAreaEvent::kIncognitoInterstitialShown);
+    LogEvent(WebAuthenticationIOSContentAreaEvent::kIncognitoInterstitialShown,
+             PasskeyRequestMediation::kModal);
     client_->ShowInterstitial(
         base::BindOnce(&PasskeyTabHelper::OnInterstitialDecision,
                        weak_factory_.GetWeakPtr(), std::move(params)));

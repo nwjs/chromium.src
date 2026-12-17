@@ -23,6 +23,7 @@
 #include "base/cancelable_callback.h"
 #include "base/check.h"
 #include "base/check_deref.h"
+#include "base/containers/unique_ptr_adapters.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
@@ -38,7 +39,6 @@
 #include "base/strings/stringprintf.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/values.h"
-#include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/launch_utils.h"
 #include "chrome/browser/ash/drive/drive_integration_service.h"
 #include "chrome/browser/ash/drive/drive_integration_service_factory.h"
@@ -70,6 +70,7 @@
 #include "components/lens/lens_metadata.mojom-shared.h"
 #include "components/lens/lens_overlay_mime_type.h"
 #include "components/lens/lens_overlay_permission_utils.h"
+#include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/search/search.h"
 #include "components/search_engines/template_url_service.h"
@@ -203,7 +204,7 @@ ScreenshotArea ConvertToScreenshotArea(const aura::Window* window,
 }
 
 bool IsScreenCaptureDisabledByPolicy(PrefService& local_state) {
-  return local_state.GetBoolean(ash::chrome_prefs::kDisableScreenshots);
+  return local_state.GetBoolean(policy::policy_prefs::kDisableScreenshots);
 }
 
 void CaptureFileFinalized(

@@ -5,6 +5,8 @@
 package org.chromium.chrome.browser.tab_group_sync;
 
 import org.chromium.base.CallbackController;
+import org.chromium.base.supplier.OneshotSupplier;
+import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.build.annotations.MonotonicNonNull;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
@@ -75,6 +77,8 @@ public final class TabGroupSyncControllerImpl
     private final TabCreationDelegate mTabCreationDelegate;
     private final LocalTabGroupMutationHelper mLocalMutationHelper;
     private final RemoteTabGroupMutationHelper mRemoteMutationHelper;
+    private final OneshotSupplierImpl<Boolean> mStartupSyncInitializedSupplier =
+            new OneshotSupplierImpl<>();
     private @MonotonicNonNull TabGroupSyncLocalObserver mLocalObserver;
     private @MonotonicNonNull TabGroupSyncRemoteObserver mRemoteObserver;
     private @MonotonicNonNull StartupHelper mStartupHelper;
@@ -137,26 +141,38 @@ public final class TabGroupSyncControllerImpl
 
     @Override
     public void destroy() {
+        mSyncBackendInitialized = false;
+        mTabGroupSyncService.removeObserver(mSyncInitObserver);
         mCallbackController.destroy();
         if (mLocalObserver != null) mLocalObserver.destroy();
         if (mRemoteObserver != null) mRemoteObserver.destroy();
     }
 
     @Override
-    public void openTabGroup(String syncId) {
-        // It's possible that the sync backend isn't initialized but we get a request to open tab
-        // group from the revisit surface. In that case, simply ignore the request.
-        if (!mSyncBackendInitialized) return;
+    public boolean openTabGroup(String syncId, @OpeningSource int openingSource) {
+        // Ignore requests before the sync backend finishes initializing or after destroy.
+        if (!mSyncBackendInitialized) return false;
 
-        // Skip groups that are open in another window, or have been deleted.
+        // Skip groups that are missing, empty, or already open in a window.
         SavedTabGroup savedTabGroup = mTabGroupSyncService.getGroup(syncId);
-        if (savedTabGroup == null || savedTabGroup.localId != null) return;
+        if (savedTabGroup == null
+                || savedTabGroup.localId != null
+                || savedTabGroup.savedTabs.isEmpty()) {
+            return false;
+        }
 
         assert mLocalObserver != null;
 
+        boolean wasObserving = mLocalObserver.isObserving();
         mLocalObserver.enableObservers(false);
-        mLocalMutationHelper.createNewTabGroup(savedTabGroup, OpeningSource.OPENED_FROM_REVISIT_UI);
-        mLocalObserver.enableObservers(true);
+        mLocalMutationHelper.createNewTabGroup(savedTabGroup, openingSource);
+        mLocalObserver.enableObservers(wasObserving);
+        return true;
+    }
+
+    @Override
+    public OneshotSupplier<Boolean> getStartupSyncInitializedSupplier() {
+        return mStartupSyncInitializedSupplier;
     }
 
     private void onTabStateInitialized() {
@@ -194,5 +210,6 @@ public final class TabGroupSyncControllerImpl
 
         mStartupHelper.initializeTabGroupSync();
         mLocalObserver.enableObservers(true);
+        mStartupSyncInitializedSupplier.set(true);
     }
 }

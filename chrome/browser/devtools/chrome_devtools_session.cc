@@ -98,6 +98,8 @@ ChromeDevToolsSession::ChromeDevToolsSession(
           dispatcher(), agent_host->GetWebContents());
     }
   }
+  // Keep in sync with
+  // `ChromeDevToolsSessionAndroid::ChromeDevToolsSessionAndroid()`.
   if (IsDomainAvailableToUntrustedClient<ExtensionsHandler>() ||
       channel->GetClient()->IsTrusted()) {
     extensions_handler_ = std::make_unique<ExtensionsHandler>(
@@ -113,7 +115,7 @@ ChromeDevToolsSession::ChromeDevToolsSession(
       channel->GetClient()->IsTrusted()) {
     target_handler_ = std::make_unique<TargetHandler>(
         dispatcher(), channel->GetClient()->IsTrusted(),
-        channel->GetClient()->MayReadLocalFiles());
+        channel->GetClient()->MayReadLocalFiles(), channel);
   }
   if (IsDomainAvailableToUntrustedClient<BrowserHandler>() ||
       channel->GetClient()->IsTrusted()) {

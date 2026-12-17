@@ -33,6 +33,7 @@
 #include <utility>
 
 #include "base/gtest_prod_util.h"
+#include "base/memory/values_equivalent.h"
 #include "third_party/blink/public/mojom/input/input_handler.mojom-blink.h"
 #include "third_party/blink/public/mojom/render_accessibility.mojom-blink.h"
 #include "third_party/blink/public/web/web_ax_enums.h"
@@ -260,14 +261,19 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   // tree traversal is safe and there are no slot assignments pending.
   // To remove only included nodes, use RemoveIncludedSubtree(), which can be
   // called at any time.
-  // If |remove_root|, remove the root of the subtree, otherwise only
+  // If `remove_root`, remove the root of the subtree, otherwise only
   // descendants are removed.
-  // If |notify_parent|, call ChildrenChanged() on the parent.
-  // If |only_layout_objects|, will only remove nodes in the subtree that
-  // corresponded with an AXLayoutObject (useful for subtrees that lose layout).
+  // If `notify_parent`, call `ChildrenChanged()` on the parent.
+  // If `dom_children_already_removed` is true, skip the recursive DOM child
+  // traversal (for example, when `ContainerNode::DetachLayoutTree` has already
+  // detached all DOM children in post-order).
   void RemoveSubtree(const Node*) override;
   void RemoveSubtree(const Node*, bool remove_root) override;
   void RemoveSubtree(const Node*, bool remove_root, bool notify_parent);
+  void RemoveSubtree(const Node*,
+                     bool remove_root,
+                     bool notify_parent,
+                     bool dom_children_already_removed) override;
 
   // Remove the cached subtree of included AXObjects. If |remove_root| is false,
   // then only descendants will be removed. To remove unincluded AXObjects as
@@ -311,8 +317,6 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
     AXObjectCacheImpl& cache_;
     bool was_in_cached_attribute_values_update_;
   };
-
-  const Element* RootAXEditableElement(const Node*) override;
 
   // Called when aspects of the style (e.g. color, alignment) change.
   void StyleChanged(const LayoutObject*,
@@ -624,12 +628,12 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   // Sends the location changes over mojo to the browser process.
   void SerializeLocationChanges();
 
-  // This method is used to fulfill AXTreeSnapshotter requests.
+  // This method is used to fulfill accessibility tree snapshot requests.
   void SerializeEntireTreeAndDispose(
       size_t max_nodes,
       base::TimeDelta timeout,
       ui::AXTreeUpdate*,
-      std::set<ui::AXSerializationErrorFlag>* out_error) override;
+      ui::AXSerializationErrorFlagSet* out_error) override;
 
   // Marks an object as dirty to be serialized in the next serialization.
   // If |subtree| is true, the entire subtree is dirty.
@@ -948,6 +952,7 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   // Helper to remove the object from the cache.
   // Most callers should be using Remove(AXObject) instead.
   void Remove(AXID, bool notify_parent);
+  void RemoveNodeWithAXID(Node* node, AXID axid, bool notify_parent);
   // Helper to clean up any references to the AXObject's AXID.
   void RemoveReferencesToAXID(AXID);
 
@@ -957,6 +962,7 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   void RemoveSubtreeInternal(const Node*,
                              bool remove_root,
                              bool notify_parent,
+                             bool dom_children_already_removed,
                              HashSet<AXID>& removing_subtree_axids);
 
   HeapMojoRemote<mojom::blink::RenderAccessibilityHost>&
@@ -1167,7 +1173,6 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   AXID AssociateAXID(AXObject*, AXID use_axid = 0);
 
   void TextChanged(Node*);
-  bool NodeIsTextControl(const Node*);
   AXObject* NearestExistingAncestor(Node*);
 
   Settings* GetSettings();
@@ -1235,8 +1240,6 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   void SetMaxPendingUpdatesForTesting(wtf_size_t max_pending_updates) {
     max_pending_updates_ = max_pending_updates;
   }
-
-  void UpdateNumTreeUpdatesQueuedBeforeLayoutHistogram();
 
   // Invalidates the bounding boxes of fixed or sticky positioned objects which
   // should be updated when the scroll offset is changed. Like
@@ -1352,7 +1355,7 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   };
 
   RadioButtonGroup* GetCachedRadioButtonGroup(HTMLInputElement* radio_button);
-  void RemoveFromRadioButtonGroupCache(AXID id);
+  void RemoveFromRadioButtonGroupCache(AXObject* obj);
   RadioButtonGroup* ComputeAndCacheRadioButtonGroup(
       HTMLInputElement* radio_button,
       AXObject* ax_object);
@@ -1394,13 +1397,51 @@ class MODULES_EXPORT AXObjectCacheImpl : public AXObjectCacheBase {
   AXID current_menu_list_axid_ = 0;
 
   // Known locations and sizes of bounding boxes that are known to have been
-  // serialized as well as their scroll offsets.
+  // serialized as well as their scroll offsets. Unpacks `ui::AXRelativeBounds`
+  // fields inline so that `cached_bounding_boxes_` can zero-initialize empty
+  // buckets with `kEmptyValueIsZero = true` instead of invoking out-of-line
+  // `ui::AXRelativeBounds` constructors for every empty bucket, and can update
+  // existing entries in-place.
   struct CachedLocationChange {
-    ui::AXRelativeBounds bounds;
-    int scroll_x;
-    int scroll_y;
+    AXID offset_container_id = ui::AXNodeData::kInvalidAXID;
+    gfx::RectF bounds;
+    std::unique_ptr<gfx::Transform> transform;
+    int scroll_x = 0;
+    int scroll_y = 0;
+
+    void Set(const ui::AXRelativeBounds& new_bounds,
+             int new_scroll_x,
+             int new_scroll_y) {
+      offset_container_id = new_bounds.offset_container_id;
+      bounds = new_bounds.bounds;
+      if (new_bounds.transform) [[unlikely]] {
+        if (transform) {
+          *transform = *new_bounds.transform;
+        } else {
+          transform = std::make_unique<gfx::Transform>(*new_bounds.transform);
+        }
+      } else {
+        transform.reset();
+      }
+      scroll_x = new_scroll_x;
+      scroll_y = new_scroll_y;
+    }
+
+    bool BoundsEquals(const ui::AXRelativeBounds& other) const {
+      return offset_container_id == other.offset_container_id &&
+             bounds == other.bounds &&
+             base::ValuesEquivalent(transform, other.transform);
+    }
   };
-  HashMap<AXID, CachedLocationChange> cached_bounding_boxes_;
+  struct CachedLocationChangeHashTraits
+      : GenericHashTraits<CachedLocationChange> {
+    static constexpr bool kEmptyValueIsZero = true;
+  };
+  HashMap<AXID,
+          CachedLocationChange,
+          HashTraits<AXID>,
+          CachedLocationChangeHashTraits>
+      cached_bounding_boxes_;
 
   // The list of node IDs whose position is fixed or sticky.
   HashSet<AXID> fixed_or_sticky_node_ids_;

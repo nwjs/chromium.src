@@ -16,7 +16,6 @@ include_rules = [
   "+chrome/browser/ash/policy/core",
   "+chrome/browser/profiles",
   "+chrome/browser/ui/ash/login",
-  "+chrome/browser/ui/ash/multi_user",
   "+chrome/test/base",
 ]
 
@@ -25,15 +24,9 @@ specific_include_rules = {
   "arc_management_transition_notification_unittest\\.cc": [
     "+chrome/app/vector_icons",
   ],
-  "arc_boot_error_notification\\.cc": [
-    "+chrome/grit",
-  ],
-
-  "arc_management_transition_notification\\.cc": [
-    "+chrome/grit",
-  ],
 
   "arc_provision_notification_service\\.cc": [
+    "+chrome/browser/browser_process.h",
     "+chrome/grit",
   ],
 }

@@ -48,6 +48,20 @@ public class EntityDataManager implements Destroyable {
         void onEntityInstancesChanged();
     }
 
+    /** Wallet source notice text (with XML link tags) and shown string resource IDs. */
+    public static final class WalletSourceNotice {
+        public final String text;
+        public final int[] stringIds;
+
+        @CalledByNative
+        public WalletSourceNotice(
+                @JniType("std::u16string") String text,
+                @JniType("std::vector<int32_t>") int[] stringIds) {
+            this.text = text;
+            this.stringIds = stringIds;
+        }
+    }
+
     private final List<EntityDataManagerObserver> mDataObservers = new ArrayList<>();
     private long mNativeEntityDataManagerAndroid;
 
@@ -99,7 +113,7 @@ public class EntityDataManager implements Destroyable {
     /** Saves or update an entity with an optional legal message token. */
     public void addOrUpdateEntityInstance(
             EntityInstance entity,
-            int descriptionStringId,
+            int[] descriptionStringIds,
             int acceptButtonStringId,
             byte @Nullable [] legalMessageToken,
             Runnable onLocalSaveFallback) {
@@ -108,7 +122,7 @@ public class EntityDataManager implements Destroyable {
                 .addOrUpdateEntityInstance(
                         mNativeEntityDataManagerAndroid,
                         entity,
-                        descriptionStringId,
+                        descriptionStringIds,
                         acceptButtonStringId,
                         legalMessageToken,
                         onLocalSaveFallback);
@@ -330,6 +344,23 @@ public class EntityDataManager implements Destroyable {
                 .isEligibleForWalletNotice(mNativeEntityDataManagerAndroid, entityType, recordType);
     }
 
+    /**
+     * Returns the Wallet source notice text (with XML link tags) and shown string resource IDs when
+     * saving an entity of `entityType` for `accountEmail`.
+     */
+    public static WalletSourceNotice getWalletSaveEntityNotice(
+            @EntityTypeName int entityType, String accountEmail) {
+        ThreadUtils.assertOnUiThread();
+        return EntityDataManagerJni.get().getWalletSaveEntityNotice(entityType, accountEmail);
+    }
+
+    /** Returns whether equally weighted buttons must be shown in the editor for `entityType`. */
+    public boolean mustShowEquallyWeightedButtons(@EntityTypeName int entityType) {
+        ThreadUtils.assertOnUiThread();
+        return EntityDataManagerJni.get()
+                .mustShowEquallyWeightedButtons(mNativeEntityDataManagerAndroid, entityType);
+    }
+
     public boolean isPersonalContextPreferenceVisible() {
         ThreadUtils.assertOnUiThread();
         return EntityDataManagerJni.get()
@@ -399,6 +430,12 @@ public class EntityDataManager implements Destroyable {
                 @EntityTypeName int entityType,
                 @RecordType int recordType);
 
+        WalletSourceNotice getWalletSaveEntityNotice(
+                @EntityTypeName int entityType, @JniType("std::u16string") String accountEmail);
+
+        boolean mustShowEquallyWeightedButtons(
+                long nativeEntityDataManagerAndroid, @EntityTypeName int entityType);
+
         boolean isPersonalContextPreferenceVisible(long nativeEntityDataManagerAndroid);
 
         boolean isPersonalContextEnabled(long nativeEntityDataManagerAndroid);
@@ -421,7 +458,7 @@ public class EntityDataManager implements Destroyable {
         void addOrUpdateEntityInstance(
                 long nativeEntityDataManagerAndroid,
                 EntityInstance entity,
-                int descriptionStringId,
+                @JniType("std::vector<int32_t>") int[] descriptionStringIds,
                 int acceptButtonStringId,
                 byte @Nullable [] legalMessageToken,
                 @JniType("base::OnceClosure") Runnable onLocalSaveFallback);

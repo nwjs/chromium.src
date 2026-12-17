@@ -155,7 +155,7 @@ source_set("impl") {
     deps += [
       "//ash/public/cpp",
       "//chromeos/ash/components/browser_context_helper",
-      "//chromeos/strings:strings_grit",
+      "//chromeos/resources:strings",
       "//components/user_manager",
       "//ui/message_center",
     ]
@@ -397,7 +397,9 @@ source_set("browser_tests") {
     deps += [
       "//chrome/browser/ui:browser_init_state",
       "//chrome/browser/ui/views/frame:browser_view_header",
+      "//chrome/browser/ui/views/page_action:page_action_test_support",
       "//chrome/browser/ui/window_feature_controller",
+      "//chrome/browser/web_applications/app_service",
     ]
   }
 
@@ -419,6 +421,7 @@ source_set("browser_tests") {
       "//chrome/browser/web_applications",
       "//chrome/common:chrome_features",
       "//chrome/services/mac_notifications/public/mojom",
+      "//chrome/test/permissions",
       "//components/content_settings/browser",
       "//components/content_settings/core/browser",
       "//components/content_settings/core/common",

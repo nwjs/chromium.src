@@ -10,11 +10,14 @@ import org.jni_zero.CalledByNative;
 import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
+import org.chromium.base.Callback;
 import org.chromium.base.ObserverList;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.ThreadUtils;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 
 import java.util.List;
 
@@ -93,7 +96,14 @@ public class ProfileManager {
      *
      * <p>Note: The function name uses the "last used" terminology for consistency with
      * profile_manager.cc which supports multiple regular profiles.
+     *
+     * @deprecated There is no single regular profile once Chrome supports multiple profiles. Use
+     *     the profile that owns the caller instead: Activities use their {@link ProfileProvider}
+     *     ({@code getProfileProviderSupplier()}), per-profile singletons use {@link
+     *     ProfileKeyedMap}, JNI bridges take the {@link Profile} as a parameter and background
+     *     tasks resolve their profile token with {@link ProfileResolver}.
      */
+    @Deprecated
     public static Profile getLastUsedRegularProfile() {
         ThreadUtils.assertOnUiThread();
         if (!sInitialized) {
@@ -105,9 +115,38 @@ public class ProfileManager {
         return (Profile) ProfileManagerJni.get().getLastUsedRegularProfile();
     }
 
+    /**
+     * Returns the base name of the profile that Chrome is expected to start with, as last recorded
+     * by native, so that it can be used before native is initialized. Returns null if native hasn't
+     * recorded one yet.
+     *
+     * <p>Native records the profile it starts with, and, with AndroidMultiprofile, the profile it
+     * will start with whenever the last used profile changes, e.g. when a profile is activated.
+     * This is only a hint for the profile that native will start with: until native starts, it may
+     * be stale, e.g. after a crash or a flag change. Callers must check it against the profile
+     * native starts with.
+     */
+    public static @Nullable String getLastUsedProfileBaseName() {
+        return ChromeSharedPreferences.getInstance()
+                .readString(ChromePreferenceKeys.PROFILES_LAST_USED_PROFILE_BASE_NAME, null);
+    }
+
     /** Return the fully loaded and initialized Profiles (excluding off the record Profiles). */
     public static List<Profile> getLoadedProfiles() {
         return ProfileManagerJni.get().getLoadedProfiles();
+    }
+
+    /**
+     * Asynchronously creates a new profile in the next available multiprofile directory. Must only
+     * be called if {@code kAndroidMultiprofile} is enabled.
+     *
+     * @param name The name of the new profile. Must not be empty.
+     * @param initializedCallback Called when profile initialization is done, with the created
+     *     {@link Profile} or null if creation failed.
+     */
+    public static void createMultiProfileAsync(
+            String name, Callback<@Nullable Profile> initializedCallback) {
+        ProfileManagerJni.get().createMultiProfileAsync(name, initializedCallback);
     }
 
     public static void onProfileActivated(Profile profile) {
@@ -154,5 +193,10 @@ public class ProfileManager {
 
         @JniType("std::vector<Profile*>")
         List<Profile> getLoadedProfiles();
+
+        void createMultiProfileAsync(
+                @JniType("std::u16string") String name,
+                @JniType("base::OnceCallback<void(Profile*)>")
+                        Callback<@Nullable Profile> initializedCallback);
     }
 }

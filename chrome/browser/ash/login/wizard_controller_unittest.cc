@@ -14,13 +14,16 @@
 #include "ash/shell.h"
 #include "ash/test/ash_test_helper.h"
 #include "ash/wm/tablet_mode/tablet_mode_controller.h"
+#include "base/check.h"
 #include "base/check_deref.h"
+#include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/i18n/language_tag.h"
 #include "base/metrics/user_metrics.h"
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_chromeos_version_info.h"
+#include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
@@ -517,6 +520,13 @@ class WizardControllerTest : public WizardControllerTestBase {
         TestingBrowserProcess::GetGlobal()
             ->GetFeatures()
             ->application_locale_storage(),
+        /*metrics_service_getter=*/
+        base::BindRepeating([]() {
+          metrics::MetricsService* metrics_service =
+              TestingBrowserProcess::GetGlobal()->metrics_service();
+          CHECK(metrics_service);
+          return metrics_service;
+        }),
         TestingBrowserProcess::GetGlobal()
             ->platform_part()
             ->browser_policy_connector_ash(),
@@ -545,6 +555,9 @@ class WizardControllerTest : public WizardControllerTestBase {
             ->device_restriction_schedule_controller(),
         multi_user_sign_in_policy_controller_.get(),
         TestingBrowserProcess::GetGlobal()->platform_part()->GetSystemClock(),
+        TestingBrowserProcess::GetGlobal()
+            ->platform_part()
+            ->GetTimezoneResolverManager(),
         fake_login_display_host_->GetWizardContext());
     wizard_controller_ = wizard_controller.get();
     fake_login_display_host_->SetWizardController(std::move(wizard_controller));
@@ -577,7 +590,8 @@ class WizardControllerTest : public WizardControllerTestBase {
   void SetOobeConfiguration(const std::string& config) {
     static_cast<FakeOobeConfigurationClient*>(OobeConfigurationClient::Get())
         ->SetConfiguration(config);
-    OobeConfiguration::Get()->CheckConfiguration();
+    OobeConfiguration::Get()->CheckConfiguration(
+        /*is_device_registered=*/false);
   }
 
   template <typename... Args>

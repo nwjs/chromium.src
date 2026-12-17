@@ -58,6 +58,7 @@ class Canvas;
 struct DecoratedText;
 class Font;
 class PointF;
+class StringSlicer;
 
 namespace internal {
 
@@ -84,6 +85,11 @@ class COMPONENT_EXPORT(GFX) SkiaTextRenderer {
   virtual void DrawPosText(const SkPoint* pos,
                            const uint16_t* glyphs,
                            size_t glyph_count);
+  // Limits drawing to the horizontal range [`left`, `right`) until the
+  // matching Restore(). A missing bound leaves that side unclipped.
+  void SaveAndClipHorizontally(std::optional<SkScalar> left,
+                               std::optional<SkScalar> right);
+  void Restore();
   void DrawUnderline(int x, int y, int width, SkScalar thickness_factor = 1.0);
   void DrawStrike(int x, int y, int width, SkScalar thickness_factor);
 
@@ -627,7 +633,15 @@ class COMPONENT_EXPORT(GFX) RenderText {
   // Rect can't have a negative width.)
   virtual RangeF GetCursorSpan(const Range& text_range) = 0;
 
+  // Returns the current drawing offset relative to `display_rect()`, updating
+  // cached bounds and offset if needed.
   const Vector2d& GetUpdatedDisplayOffset();
+
+  // Shifts where the text is drawn relative to `display_rect()` (e.g. negative
+  // x scrolls left-aligned text left to reveal overflowing text on the right).
+  // Clamped so no empty gap is introduced on any side (0 if the text fits).
+  // Non-zero y offset requires `ALIGN_TOP`. The `int` overload updates only
+  // the x offset.
   void SetDisplayOffset(int horizontal_offset);
   void SetDisplayOffset(Vector2d offset);
 
@@ -901,6 +915,23 @@ class COMPONENT_EXPORT(GFX) RenderText {
   // Prevents breaking glyphs based on font support. This should only be set in
   // test environments.
   bool ignore_missing_glyph_breaks_for_test_ = false;
+
+  // Builds a candidate elided string from `text` by slicing via `slicer` to at
+  // most `max_retained_length` UTF-16 code units (excluding the ellipsis), then
+  // appending the ellipsis and any required BiDi directional mark for
+  // `ELIDE_TAIL`.
+  static std::u16string BuildElidedText(
+      std::u16string_view text,
+      const StringSlicer& slicer,
+      size_t max_retained_length,
+      ElideBehavior behavior,
+      base::i18n::TextDirection text_direction);
+
+  // Shapes and measures `candidate_text` on `candidate_render_text` while
+  // preserving this instance's styles without breaking multi-codepoint
+  // graphemes.
+  float MeasureElidedCandidate(RenderText* candidate_render_text,
+                               std::u16string_view candidate_text) const;
 
  private:
   friend class test::RenderTextTestApi;

@@ -16,6 +16,7 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "chrome/browser/speech/speech_audio_level_observer.h"
 #include "chrome/browser/ui/views/permissions/permission_prompt_observer.h"
 #include "components/contextual_search/contextual_search_types.h"
 #include "components/contextual_search/pref_names.h"
@@ -76,6 +77,7 @@ class Size;
 class SearchboxHandler : public searchbox::mojom::PageHandler,
                          public AutocompleteController::Observer,
                          public PermissionPromptObserver::Observer,
+                         public speech::SpeechAudioLevelObserver::Observer,
                          public TemplateURLServiceObserver {
  public:
   // LINT.IfChange(OmniboxWebUIMatchActivationStatus)
@@ -188,6 +190,9 @@ class SearchboxHandler : public searchbox::mojom::PageHandler,
   // PermissionPromptObserver::Observer:
   void OnPermissionPromptChanged(bool is_showing,
                                  const gfx::Size& prompt_size) override;
+
+  // speech::SpeechAudioLevelObserver::Observer:
+  void OnSpeechAudioLevelChanged(float level) override;
 
   // TemplateURLServiceObserver:
   void OnTemplateURLServiceChanged() override;
@@ -411,7 +416,7 @@ class SearchboxHandler : public searchbox::mojom::PageHandler,
       bookmarks::BookmarkModel* bookmark_model,
       const omnibox::GroupConfigMap& suggestion_groups_map,
       const TemplateURLService* turl_service) const;
-  virtual bool ShouldShowFirstContextualDescription() const;
+  virtual bool ShouldShowFirstContextualSecondaryText() const;
   virtual bool SupportsKeywordMode() const;
   virtual void OverrideIconPaths(
       const AutocompleteMatch& match,

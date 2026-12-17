@@ -158,7 +158,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Accessibility.Android.CaretBrowsing.Enabled"
-    enum="BooleanEnabled" expires_after="2027-03-07">
+    enum="BooleanEnabled" expires_after="2027-05-09">
   <owner>lokeric@google.com</owner>
   <owner>mschillaci@google.com</owner>
   <owner>chrome-a11y-core@google.com</owner>
@@ -166,7 +166,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Accessibility.Android.CaretBrowsing.SelectedAction"
-    enum="AccessibilityCaretBrowsingAction" expires_after="2027-03-07">
+    enum="AccessibilityCaretBrowsingAction" expires_after="2027-05-09">
   <owner>lokeric@google.com</owner>
   <owner>mschillaci@google.com</owner>
   <owner>chrome-a11y-core@google.com</owner>
@@ -1461,7 +1461,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Accessibility.CrosSelectToSpeak.TtsEngineUsed"
-    enum="CrosSelectToSpeakTtsEngineUsed" expires_after="2027-03-21">
+    enum="CrosSelectToSpeakTtsEngineUsed" expires_after="2027-05-23">
   <owner>ajitnarayanan@google.com</owner>
   <owner>chrome-a11y-core@google.com</owner>
   <summary>
@@ -1780,7 +1780,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.DisabledAfterHide" enum="BooleanHit"
-    expires_after="2026-12-06">
+    expires_after="2027-12-06">
   <owner>grt@chromium.org</owner>
   <owner>lucasradaelli@google.com</owner>
   <summary>
@@ -1874,23 +1874,6 @@ recorded in the same way, even if they fit the naming pattern. -->
     is first used. This is tracked only one per instance, and is recorded as the
     accessibility code is enable.
   </summary>
-</histogram>
-
-<histogram name="Accessibility.EventProcessingTime3{Variation}" units="ms"
-    expires_after="2026-12-06">
-  <owner>grt@chromium.org</owner>
-  <owner>lucasradaelli@google.com</owner>
-  <summary>
-    The round-trip time to send a set of accessibility mode flags from the
-    browser process to a renderer and receive and process the first set of
-    updates and events. Recorded once each time the browser process receives the
-    first set of updates and events from a renderer following {Variation} call
-    to RenderAccessibility::SetMode.
-  </summary>
-  <token key="Variation">
-    <variant name=".First" summary="the very first"/>
-    <variant name=".NotFirst" summary="all but the first"/>
-  </token>
 </histogram>
 
 <histogram name="Accessibility.ExperimentalModeFlag.FormControls"
@@ -1988,9 +1971,10 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ImageLabels.PageLanguage" enum="LanguageName"
-    expires_after="2027-09-14">
+    expires_after="2027-11-23">
   <owner>katie@chromium.org</owner>
   <owner>dtseng@chromium.org</owner>
+  <owner>rhalavati@chromium.org</owner>
   <owner>chrome-a11y-core@google.com</owner>
   <summary>
     The language of a web page where image labels were requested, as detected by
@@ -1999,9 +1983,10 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ImageLabels.RequestLanguage" enum="LanguageName"
-    expires_after="2027-06-01">
+    expires_after="2027-11-23">
   <owner>katie@chromium.org</owner>
   <owner>dtseng@chromium.org</owner>
+  <owner>rhalavati@chromium.org</owner>
   <owner>chrome-a11y-core@google.com</owner>
   <summary>
     The language that was requested for image descriptions, based on the page
@@ -2011,15 +1996,18 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ImageLabels.{Result}By{Dimension}"
-    units="pixels" expires_after="2027-06-01">
+    units="pixels" expires_after="2027-11-23">
   <owner>dtseng@chromium.org</owner>
+  <owner>rhalavati@chromium.org</owner>
   <owner>mschillaci@google.com</owner>
   <owner>chrome-a11y-core@google.com</owner>
   <summary>
     Counts the number of images that got a certain result from automatic image
-    labeling (empty, error, or success), as a function of the function of one of
-    the image's dimensions - either the min or the max dimension. Warning: this
-    histogram was expired from 2026-02-01 to 2026-04-22, data might be missing.
+    labeling (empty, error, or success), as a function of one of the image's
+    dimensions - either the min or the max dimension. Prior to M160, Empty was
+    never recorded; responses whose annotations were all blank or filtered out
+    were recorded under Success. Warning: this histogram was expired from
+    2026-02-01 to 2026-04-22, data might be missing.
   </summary>
   <token key="Result">
     <variant name="Empty"/>
@@ -2033,15 +2021,17 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ImageLabels.{Result}By{Length}"
-    units="characters" expires_after="2027-06-01">
+    units="characters" expires_after="2027-11-23">
   <owner>dtseng@chromium.org</owner>
+  <owner>rhalavati@chromium.org</owner>
   <owner>mschillaci@google.com</owner>
   <owner>chrome-a11y-core@google.com</owner>
   <summary>
     Counts the number of images that got a certain result from automatic image
-    labeling (empty, error, or success), as a function of the function of the
-    length of the characters in the image's name - either the original name, or
-    the name after removing stopwords.
+    labeling (empty, error, or success), as a function of the length of the
+    characters in the image's name - either the original name, or the name after
+    removing stopwords. Prior to M160, Empty was never recorded; responses whose
+    annotations were all blank or filtered out were recorded under Success.
   </summary>
   <token key="Result">
     <variant name="Empty"/>
@@ -2398,7 +2388,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.LiveTranslate.OnDeviceTranslation.ErrorReason"
-    enum="OnDeviceTranslationErrorReason" expires_after="2027-03-07">
+    enum="OnDeviceTranslationErrorReason" expires_after="2027-05-09">
   <owner>danft@google.com</owner>
   <owner>chrome-a11y-core@google.com</owner>
   <summary>
@@ -2528,19 +2518,22 @@ recorded in the same way, even if they fit the naming pattern. -->
   </summary>
 </histogram>
 
-<histogram name="Accessibility.PDF.Heuristic.BuildPageTreeTime" units="ms"
-    expires_after="2027-05-01">
+<histogram name="Accessibility.PDF.Heuristic.BuildPageTreeTime2"
+    units="microseconds" expires_after="2027-05-20">
   <owner>kristislee@google.com</owner>
   <owner>chrome-a11y-core@google.com</owner>
   <owner>komo-eng@google.com</owner>
   <summary>
-    Records the time taken to build the accessibility page tree using heuristic
-    algorithms. Logged once per PDF page.
+    Records the total time taken to prepare page layout data and build a PDF
+    page's accessibility tree in heuristic mode (excluding tagged PDFs built
+    from a structure tree). Logged once per heuristic PDF page.
+
+    Note: This metric is only recorded on clients with high-resolution clocks.
   </summary>
 </histogram>
 
 <histogram name="Accessibility.PDF.IsPDFTagged" enum="BooleanExists"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>dtseng@chromium.org</owner>
   <owner>kyungjunlee@google.com</owner>
   <owner>chrome-a11y-core@google.com</owner>
@@ -2685,6 +2678,61 @@ recorded in the same way, even if they fit the naming pattern. -->
   </summary>
 </histogram>
 
+<histogram name="Accessibility.PdfHeuristics.TableCountPerPage" units="tables"
+    expires_after="2027-08-01">
+  <owner>kristislee@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records the number of heuristically detected tables on a page of an untagged
+    PDF document, including pages with no tables. Pages with no text aren't
+    recorded. Recorded once per page when the page's accessibility tree is
+    built.
+  </summary>
+</histogram>
+
+<histogram name="Accessibility.PdfHeuristics.TableMaxCellLength"
+    units="characters" expires_after="2027-08-01">
+  <owner>kristislee@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records the number of characters in the longest cell of a heuristically
+    detected table in an untagged PDF document. High values suggest a paragraph
+    was pulled into a cell. Recorded once per table when the page's
+    accessibility tree is built.
+  </summary>
+</histogram>
+
+<histogram name="Accessibility.PdfHeuristics.TablePopulatedCellPercentage"
+    units="%" expires_after="2027-08-01">
+  <owner>kristislee@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records the percentage of cells with text in a heuristically detected table
+    in an untagged PDF document. Grids with fewer than 50% populated cells
+    aren't detected as tables, so values are always 50 or more. Recorded once
+    per table when the page's accessibility tree is built.
+  </summary>
+</histogram>
+
+<histogram name="Accessibility.PdfHeuristics.Table{Dimension}Count"
+    units="count" expires_after="2027-08-01">
+  <owner>kristislee@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records the number of {Dimension} in a heuristically detected table in an
+    untagged PDF document. Recorded once per table when the page's accessibility
+    tree is built.
+  </summary>
+  <token key="Dimension">
+    <variant name="Column" summary="columns"/>
+    <variant name="Row" summary="rows"/>
+  </token>
+</histogram>
+
 <histogram name="Accessibility.PdfHeuristics.{Depth}{ListType}ListItemCount"
     units="items" expires_after="2027-08-01">
   <owner>kristislee@google.com</owner>
@@ -2721,6 +2769,23 @@ recorded in the same way, even if they fit the naming pattern. -->
   <token key="Role">
     <variant name="Footer" summary="footer"/>
     <variant name="Header" summary="header"/>
+  </token>
+</histogram>
+
+<histogram name="Accessibility.PdfHeuristics.{TableType}TableCandidateOutcome"
+    enum="PdfAccessibilityTableCandidateOutcome" expires_after="2027-08-01">
+  <owner>kristislee@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records whether a candidate {TableType} in an untagged PDF was kept as a
+    table, or else the first check that rejected it. Recorded once per candidate
+    when the page's accessibility tree is built.
+  </summary>
+  <token key="TableType">
+    <variant name="Grid"
+        summary="grid table (connected horizontal and vertical ruling lines
+                 forming at least 2x2 cells)"/>
   </token>
 </histogram>
 
@@ -3272,6 +3337,40 @@ recorded in the same way, even if they fit the naming pattern. -->
   </token>
 </histogram>
 
+<histogram name="Accessibility.ReadAnything.AiPlayback.FeedbackSentiment"
+    enum="ReadAnythingAiPlaybackFeedbackSentiment" expires_after="2027-06-01">
+  <owner>srdzzz@google.com</owner>
+  <owner>read-aloud-tiger-team@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records the overall user sentiment rating (Positive or Negative) submitted
+    for AI Playback in Reading Mode or Android Read Aloud, once per accepted
+    submission. A submission is accepted, and recorded here, only if it targets
+    the active Overview playback's WebContents after an overview script has
+    loaded, the UserFeedbackAllowed policy permits feedback, and the playback is
+    under its per-playback report cap; otherwise it is dropped and nothing is
+    recorded. The None bucket is never recorded.
+  </summary>
+</histogram>
+
+<histogram name="Accessibility.ReadAnything.AiPlayback.NegativeFeedbackReason"
+    enum="ReadAnythingAiPlaybackNegativeFeedbackReason"
+    expires_after="2027-06-01">
+  <owner>srdzzz@google.com</owner>
+  <owner>read-aloud-tiger-team@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records each distinct negative feedback reason the user selected when
+    submitting a thumbs-down rating for AI Playback in Reading Mode or Android
+    Read Aloud, under the same acceptance conditions as
+    Accessibility.ReadAnything.AiPlayback.FeedbackSentiment. Recorded only for
+    negative sentiment; reasons are de-duplicated, so a submission contributes
+    at most one sample per reason (at most 6 samples).
+  </summary>
+</histogram>
+
 <histogram name="Accessibility.ReadAnything.AudioStartTime.{Result}" units="ms"
     expires_after="2027-04-11">
   <owner>kristislee@google.com</owner>
@@ -3302,7 +3401,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 <histogram
     name="Accessibility.ReadAnything.DistillationQuality.EvaluationStatus"
     enum="ReadAnythingDistillationQualityEvaluationStatus"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>alfredohiguera@google.com</owner>
   <owner>chrome-a11y-core@google.com</owner>
   <summary>
@@ -3315,7 +3414,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ReadAnything.DistillationQuality.{Metric}"
-    units="%" expires_after="2027-03-07">
+    units="%" expires_after="2027-05-09">
   <owner>alfredohiguera@google.com</owner>
   <owner>chrome-irm-devs@google.com</owner>
   <summary>
@@ -3335,7 +3434,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ReadAnything.DistillationScheme"
-    enum="ReadAnythingDistillationScheme" expires_after="2027-03-07">
+    enum="ReadAnythingDistillationScheme" expires_after="2027-05-09">
   <owner>davidsegovia@google.com</owner>
   <owner>ammedina@google.com</owner>
   <owner>chrome-a11y-core@google.com</owner>
@@ -3346,7 +3445,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ReadAnything.DistillationStatusAfterOmnibox"
-    enum="ReadAnythingDistillationStatus" expires_after="2027-03-07">
+    enum="ReadAnythingDistillationStatus" expires_after="2027-05-09">
   <owner>kristislee@google.com</owner>
   <owner>komo-eng@google.com</owner>
   <summary>
@@ -3454,7 +3553,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ReadAnything.HiddenBeforeShown"
-    enum="BooleanYesNo" expires_after="2027-03-07">
+    enum="BooleanYesNo" expires_after="2027-05-09">
   <owner>gusmartin@google.com</owner>
   <owner>chrome-irm-devs@google.com</owner>
   <summary>
@@ -3485,7 +3584,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ReadAnything.LineFocusKeyboardToggle"
-    enum="Boolean" expires_after="2027-03-07">
+    enum="Boolean" expires_after="2027-05-09">
   <owner>kristislee@google.com</owner>
   <owner>komo-eng@google.com</owner>
   <summary>
@@ -3501,7 +3600,9 @@ recorded in the same way, even if they fit the naming pattern. -->
   <summary>
     Records the length of time the user spends in Reading mode with line focus
     on. This is measured from when line focus is enabled to when the user
-    disables line focus, changes pages, or hides Reading mode.
+    disables line focus, changes pages, or hides Reading mode. Note: starting in
+    M160, switching between the side panel and full-page view no longer ends the
+    session.
   </summary>
 </histogram>
 
@@ -3511,7 +3612,8 @@ recorded in the same way, even if they fit the naming pattern. -->
   <owner>komo-eng@google.com</owner>
   <summary>
     Records the total distance moved with line focus in a session, either via
-    mouse movement or via scroll.
+    mouse movement or via scroll. Note: starting in M160, switching between the
+    side panel and full-page view no longer ends the session.
   </summary>
   <token key="Type">
     <variant name="Mouse" summary="total mouse movement"/>
@@ -3526,6 +3628,8 @@ recorded in the same way, even if they fit the naming pattern. -->
   <summary>
     Records the total number of lines highlighted or underlined with line focus
     in a session, either via keyboard arrow keys or with Read aloud speech.
+    Note: starting in M160, switching between the side panel and full-page view
+    no longer ends the session.
   </summary>
   <token key="Type">
     <variant name="Keyboard" summary="total line changes by keyboard"/>
@@ -3552,12 +3656,14 @@ recorded in the same way, even if they fit the naming pattern. -->
   <summary>
     Records whether audio playback successfully started within 5 seconds after
     the user selected the &quot;Listen to this page&quot; context menu item and
-    sustained continuous playback for at least 2 seconds.
+    sustained continuous playback for at least 2 seconds. Note: starting in
+    M160, switching between the side panel and full-page view no longer records
+    a pending request as failed.
   </summary>
 </histogram>
 
 <histogram name="Accessibility.ReadAnything.MainPanelSelectionOnOpen"
-    enum="Boolean" expires_after="2027-03-07">
+    enum="Boolean" expires_after="2027-05-09">
   <owner>gusmartin@google.com</owner>
   <owner>chrome-irm-devs@google.com</owner>
   <summary>
@@ -3636,7 +3742,10 @@ recorded in the same way, even if they fit the naming pattern. -->
   <summary>
     Measures the duration a user spent reading a {PageType} page in {ViewMode}
     view mode. Logged when the page is changed, or the panel is closed or
-    destroyed.
+    destroyed. Note: starting in M160, switching between the side panel and
+    full-page view modes while shown logs the elapsed duration for the previous
+    view mode and continues timing in the new view mode, instead of stopping
+    until the next distillation.
   </summary>
   <token key="PageType">
     <variant name="Pdf" summary="PDF"/>
@@ -3738,7 +3847,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ReadAnything.ReadabilityMapping.SuccessRate"
-    units="%" expires_after="2027-03-07">
+    units="%" expires_after="2027-05-09">
   <owner>gusmartin@google.com</owner>
   <owner>chrome-irm-devs@google.com</owner>
   <summary>
@@ -3750,7 +3859,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 
 <histogram
     name="Accessibility.ReadAnything.ReadabilityMapping.{Step}.ExecutionTime"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>gusmartin@google.com</owner>
   <owner>chrome-irm-devs@google.com</owner>
   <summary>
@@ -3793,7 +3902,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ReadAnything.ReadAloud.PlaybackContext"
-    enum="ReadAnythingPlaybackContext" expires_after="2027-03-07">
+    enum="ReadAnythingPlaybackContext" expires_after="2027-05-09">
   <owner>ericchao@google.com</owner>
   <owner>ammedina@google.com</owner>
   <owner>chrome-a11y-core@google.com</owner>
@@ -3821,7 +3930,9 @@ recorded in the same way, even if they fit the naming pattern. -->
   <summary>
     Records which kind of voice the user is using to read aloud text in the Read
     Anything panel. This is recorded when speech stops, either from user action
-    or when speech completes, to avoid blocking speech.
+    or when speech completes, to avoid blocking speech. Note: starting in M160,
+    switching between the side panel and full-page view no longer stops speech
+    without recording this.
   </summary>
 </histogram>
 
@@ -3832,7 +3943,11 @@ recorded in the same way, even if they fit the naming pattern. -->
   <summary>
     Records how often the user changes the voice for reading aloud in reading
     mode from one langauge to another. This excludes automatic voice language
-    changes done directly from reading mode.
+    changes done directly from reading mode. Note: starting in M160, a
+    backgrounded side panel tab no longer records an extra sample (usually 0)
+    when it closes or navigates before Reading mode is shown again, and
+    switching between the side panel and full-page view no longer splits a
+    session into two samples.
   </summary>
 </histogram>
 
@@ -3852,6 +3967,10 @@ recorded in the same way, even if they fit the naming pattern. -->
   <owner>komo-eng@google.com</owner>
   <summary>
     Records the count per session of the number of Read Aloud {Action} actions.
+    Note: starting in M160, a backgrounded side panel tab no longer records an
+    extra sample (usually 0) when it closes or navigates before Reading mode is
+    shown again, and switching between the side panel and full-page view no
+    longer splits a session into two samples.
   </summary>
   <token key="Action">
     <variant name="NextButton" summary="next granularity"/>
@@ -3893,7 +4012,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ReadAnything.SettingsAction"
-    enum="ReadAnythingSettingsAction" expires_after="2027-03-01">
+    enum="ReadAnythingSettingsAction" expires_after="2027-05-23">
   <owner>alfredohiguera@google.com</owner>
   <owner>chrome-a11y-core@google.com</owner>
   <summary>
@@ -3914,7 +4033,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ReadAnything.ShownDurationMax1Day" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>gusmartin@google.com</owner>
   <owner>chrome-irm-devs@google.com</owner>
   <summary>
@@ -3930,7 +4049,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ReadAnything.ShowTriggered"
-    enum="ReadAnythingOpenTrigger" expires_after="2027-03-07">
+    enum="ReadAnythingOpenTrigger" expires_after="2027-05-09">
   <owner>gusmartin@google.com</owner>
   <owner>chrome-irm-devs@google.com</owner>
   <summary>
@@ -3940,7 +4059,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ReadAnything.SidePanelTriggeredByEmptyState"
-    enum="ReadAnythingOpenTrigger" expires_after="2027-03-07">
+    enum="ReadAnythingOpenTrigger" expires_after="2027-05-09">
   <owner>martinglopez@google.com</owner>
   <owner>chrome-irm-devs@google.com</owner>
   <summary>
@@ -3967,7 +4086,10 @@ recorded in the same way, even if they fit the naming pattern. -->
   <summary>
     Records the length of time of a speech playback session from play to pause
     or from play to speech stopped, either due to reaching the end of content or
-    an error. Recorded for a {PageType} in {ViewMode}.
+    an error. Recorded for a {PageType} in {ViewMode}. Note: starting in M160,
+    switching between the side panel and full-page view no longer stops speech
+    without recording this. A session that continues past a switch is recorded
+    for the view mode where it stops.
   </summary>
   <token key="PageType">
     <variant name="Pdf" summary="PDF document"/>
@@ -3992,11 +4114,16 @@ recorded in the same way, even if they fit the naming pattern. -->
                  speech stopped, either due to reaching the end of content or
                  an error. To not disrupt any active experiments, this metric
                  will remain, but in a few milestones the team will evaluate
-                 if the .PerPage variant can replace this entirely."/>
+                 if the .PerPage variant can replace this entirely. Note:
+                 starting in M160, switching between the side panel and
+                 full-page view no longer stops speech without recording
+                 this."/>
     <variant name=".PerPage"
         summary="cumulatively for a single page, from when content is loaded
                  until the page changes or the panel is closed. Only recorded
-                 if speech was played on the page."/>
+                 if speech was played on the page. Note: starting in M160, a
+                 switch between the side panel and full-page view no longer
+                 records it early, which left out the speech still playing."/>
   </token>
 </histogram>
 
@@ -4004,7 +4131,11 @@ recorded in the same way, even if they fit the naming pattern. -->
     enum="ReadAnythingSpeechStopSource" expires_after="2027-04-11">
   <owner>kristislee@google.com</owner>
   <owner>komo-eng@google.com</owner>
-  <summary>Records when speech stops and why.</summary>
+  <summary>
+    Records when speech stops and why. Note: starting in M160, switching between
+    the side panel and full-page view no longer stops speech without recording a
+    stop source.
+  </summary>
 </histogram>
 
 <histogram
@@ -4030,8 +4161,13 @@ recorded in the same way, even if they fit the naming pattern. -->
     {Event}.
   </summary>
   <token key="Event">
-    <variant name="AXTreeReady"
-        summary="the AXTree is ready in the Read Anything App model"/>
+    <variant name="AXTreeReady2"
+        summary="the AXTree is ready in the Read Anything App model. Not
+                 recorded for trees whose accessibility updates were queued
+                 while update processing was paused (e.g. while Reading Mode
+                 wasn't shown), or that were ready before they became active,
+                 since those samples measure the wait. Replaced AXTreeReady
+                 in M160"/>
     <variant name="RenderedTextBlocks"
         summary="the WebUI finishes layout and renders the distilled text
                  content in the viewport"/>
@@ -4103,7 +4239,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.ReadAnything.WordsDistilled{Type}" units="words"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>lwinston@google.com</owner>
   <owner>kristislee@google.com</owner>
   <owner>martinglopez@google.com</owner>
@@ -4145,6 +4281,11 @@ recorded in the same way, even if they fit the naming pattern. -->
     the voice does not support word boundaries, especially for languages that
     don't separate words with whitespace. WordsSeen currently works only for
     languages that separate words with whitespace.
+
+    Note: starting in M160, a backgrounded side panel tab no longer records an
+    extra sample (usually 0) when it closes or navigates before Reading mode is
+    shown again, and switching between the side panel and full-page view no
+    longer splits a session into two samples.
   </summary>
   <token key="Action">
     <variant name="Heard" summary="heard via Read aloud"/>
@@ -4190,7 +4331,9 @@ recorded in the same way, even if they fit the naming pattern. -->
                  the corresponding AXTree is distilled."/>
     <variant name="ReadAloud."
         summary="which language the user is using to read aloud text in the
-                 Read Anything panel."/>
+                 Read Anything panel. Note: starting in M160, switching
+                 between the side panel and full-page view no longer stops
+                 speech without recording this."/>
   </token>
 </histogram>
 
@@ -4736,7 +4879,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.WinAPIs.UIAutomation" enum="BooleanEnabled"
-    expires_after="2026-12-06">
+    expires_after="2027-05-23">
   <owner>lucasradaelli@google.com</owner>
   <owner>almaher@microsoft.com</owner>
   <owner>janewman@microsoft.com</owner>

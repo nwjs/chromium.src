@@ -5,6 +5,8 @@
 
 #import <Foundation/Foundation.h>
 
+#import <optional>
+
 #import "base/memory/raw_ptr.h"
 #import "base/test/bind.h"
 #import "base/test/gmock_callback_support.h"
@@ -68,11 +70,11 @@ void LoadUrlWithTransition(web::WebState* web_state,
   navigation_manager->LoadURLWithParams(params);
 }
 
-std::unique_ptr<KeyedService> MakeMockAffiliationService(ProfileIOS* profile) {
+std::unique_ptr<KeyedService> MakeMockAffiliationService(ProfileIOS& profile) {
   auto mock_service =
       std::make_unique<NiceMock<affiliations::MockAffiliationService>>();
   ON_CALL(*mock_service, FetchChangePasswordURL)
-      .WillByDefault(base::test::RunOnceCallback<1>(GURL()));
+      .WillByDefault(base::test::RunOnceCallback<1>(std::nullopt));
   return mock_service;
 }
 
@@ -92,7 +94,7 @@ class WellKnownChangePasswordTabHelperTest : public PlatformTest {
 
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(IOSChromeAffiliationServiceFactory::GetInstance(),
-                              base::BindRepeating(&MakeMockAffiliationService));
+                              base::BindOnce(&MakeMockAffiliationService));
     builder.SetSharedURLLoaderFactory(
         test_url_loader_factory_.GetSafeWeakWrapper());
     profile_ = std::move(builder).Build();
@@ -139,7 +141,9 @@ class WellKnownChangePasswordTabHelperTest : public PlatformTest {
   void SetChangePasswordURLForAffiliationService(
       const GURL& change_password_url) {
     EXPECT_CALL(*affiliation_service_, FetchChangePasswordURL)
-        .WillOnce(base::test::RunOnceCallback<1>(change_password_url));
+        .WillOnce(base::test::RunOnceCallback<1>(
+            affiliations::AffiliationService::ChangePasswordUrlMatch(
+                change_password_url)));
   }
 
   // Maps a path to a ServerResponse config object.

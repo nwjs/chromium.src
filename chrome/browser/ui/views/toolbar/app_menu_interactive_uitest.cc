@@ -10,64 +10,101 @@
 #include <vector>
 
 #include "base/check.h"
-#include "base/command_line.h"
+#include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/bind.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
+#include "build/build_config.h"
 #include "build/buildflag.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/session_sync_service_factory.h"
+#include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/location_bar/location_bar.h"
+#include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/recent_tabs_builder.h"
 #include "chrome/browser/ui/tabs/recent_tabs_builder_test_helper.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toolbar/app_menu_model.h"
 #include "chrome/browser/ui/toolbar/bookmark_sub_menu_model.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/views/app_menu/action_app_menu.h"
 #include "chrome/browser/ui/views/app_menu/app_menu_search_bar_view.h"
+#include "chrome/browser/ui/views/find_bar_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
+#include "chrome/browser/ui/views/toolbar/app_menu_control.h"
 #include "chrome/browser/ui/views/toolbar/browser_app_menu_button.h"
+#include "chrome/browser/ui/views/toolbar/webui_test_utils.h"
 #include "chrome/grit/generated_resources.h"
+#include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_model_observer.h"
+#include "components/bookmarks/browser/bookmark_node.h"
 #include "components/bookmarks/common/bookmark_pref_names.h"
 #include "components/bookmarks/test/bookmark_test_helpers.h"
+#include "components/history/core/test/history_service_test_util.h"
+#include "components/keyed_service/core/service_access_type.h"
 #include "components/prefs/pref_service.h"
+#include "components/signin/public/base/consent_level.h"
+#include "components/signin/public/identity_manager/identity_test_utils.h"
+#include "components/sync/base/client_tag_hash.h"
+#include "components/sync/base/data_type.h"
 #include "components/sync/base/features.h"
+#include "components/sync/engine/commit_and_get_updates_types.h"
 #include "components/sync/engine/data_type_activation_response.h"
 #include "components/sync/model/data_type_activation_request.h"
 #include "components/sync/model/data_type_controller_delegate.h"
+#include "components/sync/protocol/data_type_state.pb.h"
+#include "components/sync/protocol/entity_data.h"
+#include "components/sync/protocol/session_specifics.pb.h"
+#include "components/sync/protocol/sync_enums.pb.h"
 #include "components/sync/test/mock_commit_queue.h"
 #include "components/sync_device_info/device_info.h"
+#include "components/sync_sessions/session_store.h"
 #include "components/sync_sessions/session_sync_service.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/actions/action_id.h"
+#include "ui/base/clipboard/clipboard.h"
+#include "ui/base/clipboard/clipboard_buffer.h"
+#include "ui/base/clipboard/scoped_clipboard_writer.h"
+#include "ui/base/clipboard/test/clipboard_test_util.h"
+#include "ui/base/interaction/polling_state_observer.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/ozone_buildflags.h"
 #include "ui/base/test/ui_controls.h"
-#include "ui/base/ui_base_switches.h"
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/events/types/event_type.h"
 #include "ui/gfx/geometry/point.h"
+#include "ui/views/controls/menu/menu_controller.h"
 #include "ui/views/controls/menu/menu_delegate.h"
 #include "ui/views/controls/menu/menu_item_view.h"
+#include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/controls/menu/submenu_view.h"
 #include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/interaction/interaction_test_util_views.h"
 #include "ui/views/test/widget_test.h"
 #include "ui/views/view_utils.h"
+#include "ui/views/widget/widget.h"
 
 namespace {
 
@@ -98,6 +135,34 @@ auto NameMenuItemWithTitle(std::string_view name, std::u16string title) {
         return nullptr;
       }));
 }
+
+std::u16string ReadClipboardText() {
+  return ui::clipboard_test_util::ReadText(ui::Clipboard::GetForCurrentThread(),
+                                           ui::ClipboardBuffer::kCopyPaste,
+                                           /*data_dst=*/nullptr);
+}
+
+void WriteClipboardText(std::u16string_view text) {
+  ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste).WriteText(text);
+}
+
+std::u16string ReadOmniboxText(BrowserWindowInterface* browser) {
+  BrowserView* const browser_view =
+      BrowserView::GetBrowserViewForBrowser(browser);
+  LocationBar* const location_bar =
+      browser_view ? browser_view->GetLocationBar() : nullptr;
+  OmniboxView* const omnibox_view =
+      location_bar ? location_bar->GetOmniboxView() : nullptr;
+  CHECK(omnibox_view);
+  return omnibox_view->GetText();
+}
+
+DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(
+    ui::test::PollingStateObserver<std::u16string>,
+    kClipboardText);
+DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(
+    ui::test::PollingStateObserver<std::u16string>,
+    kOmniboxText);
 
 }  // namespace
 
@@ -287,19 +352,9 @@ class AppMenuSearchInteractiveTest : public InteractiveBrowserTest {
   }
   ~AppMenuSearchInteractiveTest() override = default;
 
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    InteractiveBrowserTest::SetUpCommandLine(command_line);
-#if BUILDFLAG(IS_LINUX)
-    // On Linux with GTK4, GtkIMMulticontext re-injects unhandled non-printable
-    // keys onto an offscreen dummy GtkWindow when a TextInputClient is focused.
-    // Disable the GTK IME module so synthetic X11 key events route through
-    // InputMethodAuraLinux synchronously.
-    command_line->AppendSwitch(switches::kDisableGtkIme);
-#endif
-  }
-
  private:
   base::test::ScopedFeatureList scoped_feature_list_;
+  content::BrowserTestClipboardScope clipboard_scope_;
 };
 
 IN_PROC_BROWSER_TEST_F(AppMenuSearchInteractiveTest, SearchBarKeyEventRouting) {
@@ -325,21 +380,295 @@ IN_PROC_BROWSER_TEST_F(AppMenuSearchInteractiveTest, SearchBarKeyEventRouting) {
                         &views::Textfield::GetText, u"do"),
       CheckViewProperty(AppMenuSearchBarView::kSearchFieldElementId,
                         &views::View::HasFocus, true),
-      WaitForShow(AppMenuSearchBarView::kBackButtonElementId),
       WaitForHide(AppMenuModel::kMoreToolsMenuItem),
-      // Pressing Escape clears the search query while keeping search results
-      // and the back button visible without closing the menu.
+      // The leading icon stays the search icon while results are shown.
+      CheckViewProperty(AppMenuSearchBarView::kSearchIconElementId,
+                        &views::View::GetVisible, true),
+      // Pressing Escape clears the search query and restores the normal menu
+      // without closing it.
       SendKeyPress(kBrowserViewElementId, ui::VKEY_ESCAPE, ui::EF_NONE),
       CheckViewProperty(AppMenuSearchBarView::kSearchFieldElementId,
                         &views::Textfield::GetText, u""),
       CheckViewProperty(AppMenuSearchBarView::kSearchFieldElementId,
                         &views::View::HasFocus, true),
-      WaitForShow(AppMenuSearchBarView::kBackButtonElementId),
-      // Pressing the back button restores the normal menu and search icon.
-      PressButton(AppMenuSearchBarView::kBackButtonElementId),
-      WaitForShow(AppMenuSearchBarView::kSearchIconElementId),
-      WaitForShow(AppMenuModel::kMoreToolsMenuItem));
+      WaitForShow(AppMenuModel::kMoreToolsMenuItem),
+      CheckViewProperty(AppMenuSearchBarView::kSearchIconElementId,
+                        &views::View::GetVisible, true));
 }
+
+// A Copy row in the search results acts on the omnibox selection, like the row
+// in the "Find and edit" submenu.
+IN_PROC_BROWSER_TEST_F(AppMenuSearchInteractiveTest,
+                       CopySearchResultActsOnOmniboxSelection) {
+  static constexpr char kCopyResult[] = "copy_result";
+  WriteClipboardText(u"stale clipboard");
+  RunTestSequence(
+      ActivateSurface(kBrowserViewElementId), Check([this]() {
+        const testing::AssertionResult result =
+            FocusOmniboxAndSelectText(browser(), u"omnibox text");
+        EXPECT_TRUE(result);
+        return static_cast<bool>(result);
+      }),
+      MoveMouseTo(kToolbarBackButtonElementId),
+      PressButton(kToolbarAppMenuButtonElementId),
+      WaitForShow(AppMenuSearchBarView::kSearchFieldElementId),
+      WaitForShow(AppMenuModel::kMoreToolsMenuItem),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_DOWN, ui::EF_NONE),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_C, ui::EF_NONE),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_O, ui::EF_NONE),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_P, ui::EF_NONE),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_Y, ui::EF_NONE),
+      WaitForHide(AppMenuModel::kMoreToolsMenuItem),
+      NameViewRelative(
+          AppMenuSearchBarView::kSearchFieldElementId, kCopyResult,
+          [](views::View* search_field) -> views::View* {
+            for (views::View* view = search_field; view;
+                 view = view->parent()) {
+              if (auto* const item =
+                      views::AsViewClass<views::MenuItemView>(view)) {
+                return item->GetRootMenuItem()->GetMenuItemByID(
+                    actions::kActionCopy);
+              }
+            }
+            return nullptr;
+          }),
+      SelectMenuItem(kCopyResult),
+      WaitForHide(AppMenuSearchBarView::kSearchFieldElementId),
+      // When the omnibox is hosted in WebUI, the renderer writes to the
+      // clipboard asynchronously.
+      PollStateUntil(kClipboardText, base::BindRepeating(&ReadClipboardText),
+                     std::u16string(u"omnibox text")),
+      CheckResult([this]() { return ReadOmniboxText(browser()); },
+                  u"omnibox text"));
+}
+
+#if BUILDFLAG(IS_MAC)
+IN_PROC_BROWSER_TEST_F(AppMenuSearchInteractiveTest,
+                       NewTabAcceleratorClosesMenuWhenSearchFieldUnfocused) {
+  ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser()));
+  RunTestSequence(
+      MoveMouseTo(kToolbarBackButtonElementId),
+      PressButton(kToolbarAppMenuButtonElementId),
+      WaitForShow(AppMenuSearchBarView::kSearchFieldElementId),
+      CheckViewProperty(AppMenuSearchBarView::kSearchFieldElementId,
+                        &views::View::HasFocus, false),
+      CheckResult([this]() { return browser()->tab_strip_model()->count(); },
+                  1),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_T, ui::EF_COMMAND_DOWN),
+      WaitForHide(AppMenuSearchBarView::kSearchFieldElementId),
+      CheckResult([this]() { return browser()->tab_strip_model()->count(); },
+                  2));
+}
+
+IN_PROC_BROWSER_TEST_F(AppMenuSearchInteractiveTest,
+                       NewTabAcceleratorClosesMenuWhenSearchFieldFocused) {
+  ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser()));
+  RunTestSequence(
+      MoveMouseTo(kToolbarBackButtonElementId),
+      PressButton(kToolbarAppMenuButtonElementId),
+      WaitForShow(AppMenuSearchBarView::kSearchFieldElementId),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_DOWN, ui::EF_NONE),
+      CheckViewProperty(AppMenuSearchBarView::kSearchFieldElementId,
+                        &views::View::HasFocus, true),
+      CheckResult([this]() { return browser()->tab_strip_model()->count(); },
+                  1),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_T, ui::EF_COMMAND_DOWN),
+      CheckResult([this]() { return browser()->tab_strip_model()->count(); },
+                  2),
+      WaitForHide(AppMenuSearchBarView::kSearchFieldElementId));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    AppMenuSearchInteractiveTest,
+    FindAcceleratorClosesMenuAndFocusesFindBarWhenSearchFieldFocused) {
+  ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser()));
+  RunTestSequence(
+      MoveMouseTo(kToolbarBackButtonElementId),
+      PressButton(kToolbarAppMenuButtonElementId),
+      WaitForShow(AppMenuSearchBarView::kSearchFieldElementId),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_DOWN, ui::EF_NONE),
+      CheckViewProperty(AppMenuSearchBarView::kSearchFieldElementId,
+                        &views::View::HasFocus, true),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_F, ui::EF_COMMAND_DOWN),
+      WaitForShow(FindBarView::kTextField),
+      CheckViewProperty(FindBarView::kTextField, &views::View::HasFocus, true),
+      WaitForHide(AppMenuSearchBarView::kSearchFieldElementId),
+      WithView(FindBarView::kTextField,
+               [](views::Textfield* field) { field->SetText(u""); }),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_A, ui::EF_NONE),
+      CheckViewProperty(FindBarView::kTextField, &views::Textfield::GetText,
+                        u"a"));
+}
+
+IN_PROC_BROWSER_TEST_F(AppMenuSearchInteractiveTest,
+                       EditingShortcutsKeepMenuOpenWhenSearchFieldFocused) {
+  ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser()));
+  RunTestSequence(
+      MoveMouseTo(kToolbarBackButtonElementId),
+      PressButton(kToolbarAppMenuButtonElementId),
+      WaitForShow(AppMenuSearchBarView::kSearchFieldElementId),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_DOWN, ui::EF_NONE),
+      CheckViewProperty(AppMenuSearchBarView::kSearchFieldElementId,
+                        &views::View::HasFocus, true),
+      // With no selection, Copy is disabled on the Textfield and falls through
+      // to the Edit menu selector without closing the menu.
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_C, ui::EF_COMMAND_DOWN),
+      EnsurePresent(AppMenuSearchBarView::kSearchFieldElementId),
+      CheckViewProperty(AppMenuSearchBarView::kSearchFieldElementId,
+                        &views::View::HasFocus, true),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_D, ui::EF_NONE),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_O, ui::EF_NONE),
+      CheckViewProperty(AppMenuSearchBarView::kSearchFieldElementId,
+                        &views::Textfield::GetText, u"do"),
+      CheckViewProperty(AppMenuSearchBarView::kSearchFieldElementId,
+                        &views::Textfield::GetSelectedText, u""),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_A, ui::EF_COMMAND_DOWN),
+      EnsurePresent(AppMenuSearchBarView::kSearchFieldElementId),
+      CheckViewProperty(AppMenuSearchBarView::kSearchFieldElementId,
+                        &views::View::HasFocus, true),
+      CheckViewProperty(AppMenuSearchBarView::kSearchFieldElementId,
+                        &views::Textfield::GetSelectedText, u"do"),
+      SendKeyPress(kBrowserViewElementId, ui::VKEY_N, ui::EF_NONE),
+      EnsurePresent(AppMenuSearchBarView::kSearchFieldElementId),
+      CheckViewProperty(AppMenuSearchBarView::kSearchFieldElementId,
+                        &views::View::HasFocus, true),
+      CheckViewProperty(AppMenuSearchBarView::kSearchFieldElementId,
+                        &views::Textfield::GetText, u"n"));
+}
+#endif  // BUILDFLAG(IS_MAC)
+
+// Chooses Cut, Copy and Paste from the "Find and edit" submenu. They act on
+// whatever had focus in the browser window when the menu opened. The parameter
+// is whether the menu has a search bar, which clears that focus while the menu
+// is open.
+class AppMenuEditCommandInteractiveTest
+    : public InteractiveBrowserTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  AppMenuEditCommandInteractiveTest() {
+    scoped_feature_list_.InitWithFeatureStates(
+        {{features::kAppMenuGlowUp, true},
+         {features::kChroMenuSearch, GetParam()}});
+  }
+  ~AppMenuEditCommandInteractiveTest() override = default;
+
+  // Focuses the omnibox with `text` in it, all selected.
+  auto SelectOmniboxText(std::u16string text) {
+    return Steps(ActivateSurface(kBrowserViewElementId), Check([this, text]() {
+                   const testing::AssertionResult result =
+                       FocusOmniboxAndSelectText(browser(), text);
+                   EXPECT_TRUE(result);
+                   return static_cast<bool>(result);
+                 }));
+  }
+
+  // Opens the app menu and chooses `command` from "Find and edit" (or from
+  // "Find, edit, and more tools" when kChroMenuSearch is enabled).
+  auto ChooseEditCommand(actions::ActionId command) {
+    static constexpr char kSubmenuItem[] = "edit_submenu_item";
+    static constexpr char kCommandItem[] = "edit_command_item";
+    return Steps(
+        PressButton(kToolbarAppMenuButtonElementId),
+        WaitForShow(AppMenuModel::kMoreToolsMenuItem),
+        NameViewRelative(
+            AppMenuModel::kMoreToolsMenuItem, kSubmenuItem,
+            [](views::MenuItemView* item) {
+              return GetParam() ? item
+                                : item->GetRootMenuItem()->GetMenuItemByID(
+                                      kActionFindAndEditSubmenu);
+            }),
+        // Small displays scroll the menu when the search header is present; on
+        // Mac, SelectMenuItem clicks with the mouse without scrolling first.
+        ScrollIntoView(kSubmenuItem), SelectMenuItem(kSubmenuItem),
+        // Searches the submenu only: rows without an action in the top-level
+        // menu have command id 0, the same as kActionCut.
+        NameViewRelative(kSubmenuItem, kCommandItem,
+                         [command](views::MenuItemView* item) {
+                           return item->GetMenuItemByID(command);
+                         }),
+        SelectMenuItem(kCommandItem),
+        WaitForHide(AppMenuModel::kMoreToolsMenuItem));
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+  content::BrowserTestClipboardScope clipboard_scope_;
+};
+
+IN_PROC_BROWSER_TEST_P(AppMenuEditCommandInteractiveTest,
+                       CopyActsOnOmniboxSelection) {
+  WriteClipboardText(u"stale clipboard");
+  RunTestSequence(
+      SelectOmniboxText(u"omnibox text"),
+      ChooseEditCommand(actions::kActionCopy),
+      PollStateUntil(kClipboardText, base::BindRepeating(&ReadClipboardText),
+                     std::u16string(u"omnibox text")),
+      CheckResult([this]() { return ReadOmniboxText(browser()); },
+                  u"omnibox text"));
+}
+
+IN_PROC_BROWSER_TEST_P(AppMenuEditCommandInteractiveTest,
+                       CutActsOnOmniboxSelection) {
+  WriteClipboardText(u"stale clipboard");
+  RunTestSequence(
+      SelectOmniboxText(u"omnibox text"),
+      ChooseEditCommand(actions::kActionCut),
+      PollStateUntil(kClipboardText, base::BindRepeating(&ReadClipboardText),
+                     std::u16string(u"omnibox text")),
+      PollStateUntil(kOmniboxText,
+                     base::BindRepeating(&ReadOmniboxText, browser()),
+                     std::u16string()));
+}
+
+IN_PROC_BROWSER_TEST_P(AppMenuEditCommandInteractiveTest,
+                       PasteReplacesOmniboxSelection) {
+  WriteClipboardText(u"clipboard text");
+  RunTestSequence(
+      SelectOmniboxText(u"omnibox text"),
+      ChooseEditCommand(actions::kActionPaste),
+      // The omnibox reads the clipboard asynchronously.
+      PollStateUntil(kOmniboxText,
+                     base::BindRepeating(&ReadOmniboxText, browser()),
+                     std::u16string(u"clipboard text")));
+
+  // Pasting into the Omnibox starts autocomplete, including an asynchronous
+  // HistoryURLProvider query on the history backend. Flush the backend so the
+  // query's reply (HistoryURLProvider::QueryComplete) runs before the test
+  // ends; otherwise it can be dropped at shutdown, leaking its params with a
+  // dangling pointer to the provider (crbug.com/586636894).
+  history::BlockUntilHistoryProcessesPendingRequests(
+      HistoryServiceFactory::GetForProfile(browser()->GetProfile(),
+                                           ServiceAccessType::EXPLICIT_ACCESS));
+}
+
+IN_PROC_BROWSER_TEST_P(AppMenuEditCommandInteractiveTest,
+                       CopyActsOnPageSelection) {
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kTabId);
+  WriteClipboardText(u"stale clipboard");
+  RunTestSequence(
+      // The omnibox has a selection of its own from before the page took
+      // focus. The command must still go to the page.
+      SelectOmniboxText(u"omnibox text"), InstrumentTab(kTabId),
+      FocusWebContents(kTabId),
+      ExecuteJs(kTabId,
+                "() => {"
+                "  document.body.innerHTML = `<input value='page text'>`;"
+                "  const field = document.querySelector('input');"
+                "  field.focus();"
+                "  field.select();"
+                "}"),
+      ChooseEditCommand(actions::kActionCopy),
+      // The renderer writes to the clipboard asynchronously.
+      PollStateUntil(kClipboardText, base::BindRepeating(&ReadClipboardText),
+                     std::u16string(u"page text")));
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         AppMenuEditCommandInteractiveTest,
+                         testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "WithSearch" : "WithoutSearch";
+                         });
 
 // Classic app menu; `AppMenuOtherDeviceTabsGlowUpInteractiveTest` covers
 // kAppMenuGlowUp.
@@ -348,8 +677,11 @@ class AppMenuOtherDeviceTabsInteractiveTest : public InteractiveBrowserTest {
   AppMenuOtherDeviceTabsInteractiveTest()
       : AppMenuOtherDeviceTabsInteractiveTest(/*glow_up=*/false) {}
 
-  void SetUpOnMainThread() override {
-    InteractiveBrowserTest::SetUpOnMainThread();
+  // Signs in and starts session sync so foreign sessions can be injected.
+  void SignInAndStartSessionSync() {
+    signin::MakePrimaryAccountAvailable(
+        IdentityManagerFactory::GetForProfile(browser()->GetProfile()),
+        "test@gmail.com", signin::ConsentLevel::kSignin);
     sync_sessions::SessionSyncService* session_sync_service =
         SessionSyncServiceFactory::GetForProfile(browser()->GetProfile());
     syncer::DataTypeActivationRequest activation_request;
@@ -368,6 +700,9 @@ class AppMenuOtherDeviceTabsInteractiveTest : public InteractiveBrowserTest {
   // The first one always overflows; with 4 devices, the others are just above,
   // at and below the cap of 3.
   void SyncDevices(int num_devices) {
+    if (!sync_processor_) {
+      SignInAndStartSessionSync();
+    }
     struct Device {
       std::string_view name;
       syncer::DeviceInfo::FormFactor form_factor;
@@ -395,6 +730,55 @@ class AppMenuOtherDeviceTabsInteractiveTest : public InteractiveBrowserTest {
     helper.ExportToSessionSync(sync_processor_.get());
   }
 
+  // Syncs Laptop (12 tabs) followed by an older Tablet with 0 open tabs.
+  void SyncLaptopAndEmptyTablet() {
+    SyncDevices(1);
+    const base::Time tablet_time = base::Time::Now() - base::Minutes(100);
+    sync_pb::SessionSpecifics specifics;
+    specifics.set_session_tag("tablet_session_tag");
+    sync_pb::SessionHeader* header = specifics.mutable_header();
+    header->set_device_type(sync_pb::SyncEnums_DeviceType_TYPE_CROS);
+    header->set_device_form_factor(
+        sync_pb::SyncEnums_DeviceFormFactor_DEVICE_FORM_FACTOR_TABLET);
+    header->set_client_name("Tablet");
+
+    syncer::EntityData entity;
+    *entity.specifics.mutable_session() = specifics;
+    entity.creation_time = tablet_time;
+    entity.modification_time = tablet_time;
+    entity.client_tag_hash = syncer::ClientTagHash::FromUnhashed(
+        syncer::SESSIONS, sync_sessions::SessionStore::GetClientTag(specifics));
+    entity.id = entity.client_tag_hash.value();
+
+    syncer::UpdateResponseData update;
+    update.entity = std::move(entity);
+    update.response_version = 1;
+    syncer::UpdateResponseDataList updates;
+    updates.push_back(std::move(update));
+
+    sync_pb::DataTypeState data_type_state;
+    data_type_state.set_initial_sync_state(
+        sync_pb::DataTypeState_InitialSyncState_INITIAL_SYNC_DONE);
+    sync_processor_->OnUpdateReceived(data_type_state, std::move(updates),
+                                      /*gc_directive=*/std::nullopt);
+    base::RunLoop().RunUntilIdle();
+  }
+
+  // Opens the top-level app menu while signed out, verifies "Other device
+  // tabs" is absent, and screenshots the menu.
+  auto ShowAppMenuSignedOutAndScreenshot() {
+    return Steps(
+        MoveMouseTo(kToolbarAppMenuButtonElementId),
+        PressButton(kToolbarAppMenuButtonElementId),
+        WaitForShow(AppMenuModel::kHistoryMenuItem),
+        WaitForShow(AppMenuModel::kDownloadsMenuItem),
+        EnsureNotPresent(AppMenuModel::kOtherDeviceTabsMenuItem),
+        SetOnIncompatibleAction(OnIncompatibleAction::kIgnoreAndContinue,
+                                kSkipPixelTestsReason),
+        ScreenshotSurface(AppMenuModel::kHistoryMenuItem, "app_menu_signed_out",
+                          kSignedOutBaselineCl));
+  }
+
   // Opens the submenu, where the laptop shows `max_inline_tabs` of its tabs
   // inline above its flyout row.
   auto ShowSubmenu(int max_inline_tabs) {
@@ -410,12 +794,44 @@ class AppMenuOtherDeviceTabsInteractiveTest : public InteractiveBrowserTest {
   }
 
   // Like ShowSubmenu(), then takes a screenshot of the submenu.
-  auto ShowSubmenuAndScreenshot(int max_inline_tabs) {
+  auto ShowSubmenuAndScreenshot(int max_inline_tabs,
+                                std::string_view baseline_cl = kBaselineCl) {
     return Steps(
         ShowSubmenu(max_inline_tabs),
         SetOnIncompatibleAction(OnIncompatibleAction::kIgnoreAndContinue,
                                 kSkipPixelTestsReason),
-        ScreenshotSurface(kFlyoutRow, "other_device_tabs_menu", kBaselineCl));
+        ScreenshotSurface(kFlyoutRow, "other_device_tabs_menu",
+                          std::string(baseline_cl)));
+  }
+
+  // Opens the submenu for Laptop (5 inline tabs + flyout) + empty Tablet,
+  // screenshots the submenu, and verifies the empty-state title row.
+  auto ShowSubmenuWithEmptyDeviceAndScreenshot() {
+    return Steps(
+        ShowSubmenuAndScreenshot(/*max_inline_tabs=*/5, "8796148"),
+        NameMenuItemWithTitle(
+            kEmptyStateRow, l10n_util::GetStringFUTF16(
+                                IDS_OTHER_DEVICE_TABS_NO_OPEN_TABS, u"Tablet")),
+        CheckView(kEmptyStateRow, [](views::MenuItemView* item) {
+          if (item->GetType() != views::MenuItemView::Type::kTitle ||
+              item->GetEnabled()) {
+            return false;
+          }
+          const std::u16string flyout_title = l10n_util::GetPluralStringFUTF16(
+              IDS_OTHER_DEVICE_TABS_SEE_MORE_TABS, kNumLaptopTabs - 5);
+          for (views::View* child : item->parent()->children()) {
+            if (auto* menu_item =
+                    views::AsViewClass<views::MenuItemView>(child)) {
+              if (menu_item->title() == flyout_title) {
+                return true;
+              }
+              if (menu_item == item) {
+                return false;
+              }
+            }
+          }
+          return false;
+        }));
   }
 
   // From the open submenu, opens the last tab of the laptop's flyout after
@@ -453,12 +869,14 @@ class AppMenuOtherDeviceTabsInteractiveTest : public InteractiveBrowserTest {
 
  protected:
   static constexpr int kNumLaptopTabs = 12;
+  static constexpr char kEmptyStateRow[] = "empty_state_row";
   static constexpr char kFlyoutRow[] = "flyout_row";
   static constexpr char kFlyoutTab[] = "flyout_tab";
   static constexpr char16_t kLastTab[] = u"Tab 11";
   static constexpr char kSkipPixelTestsReason[] =
       "Should only run in pixel_tests.";
   static constexpr char kBaselineCl[] = "8712703";
+  static constexpr char kSignedOutBaselineCl[] = "8795809";
   // Unlike keyboard input, opens submenus without later selecting their first
   // item, which keeps screenshots stable.
   static constexpr auto kMouse =
@@ -498,6 +916,17 @@ IN_PROC_BROWSER_TEST_F(AppMenuOtherDeviceTabsInteractiveTest,
                        ShowSubmenuWithFourDevices) {
   SyncDevices(4);
   RunTestSequence(ShowSubmenuAndScreenshot(/*max_inline_tabs=*/3));
+}
+
+IN_PROC_BROWSER_TEST_F(AppMenuOtherDeviceTabsInteractiveTest,
+                       ShowSubmenuWithEmptyDevice) {
+  SyncLaptopAndEmptyTablet();
+  RunTestSequence(ShowSubmenuWithEmptyDeviceAndScreenshot());
+}
+
+IN_PROC_BROWSER_TEST_F(AppMenuOtherDeviceTabsInteractiveTest,
+                       HidesMenuItemWhenSignedOut) {
+  RunTestSequence(ShowAppMenuSignedOutAndScreenshot());
 }
 
 // Like inline tabs, a Ctrl/Cmd-clicked flyout tab opens without closing the
@@ -551,3 +980,144 @@ IN_PROC_BROWSER_TEST_F(AppMenuOtherDeviceTabsGlowUpInteractiveTest,
   SyncDevices(4);
   RunTestSequence(ShowSubmenuAndScreenshot(/*max_inline_tabs=*/3));
 }
+
+IN_PROC_BROWSER_TEST_F(AppMenuOtherDeviceTabsGlowUpInteractiveTest,
+                       ShowSubmenuWithEmptyDevice) {
+  SyncLaptopAndEmptyTablet();
+  RunTestSequence(ShowSubmenuWithEmptyDeviceAndScreenshot());
+}
+
+IN_PROC_BROWSER_TEST_F(AppMenuOtherDeviceTabsGlowUpInteractiveTest,
+                       HidesMenuItemWhenSignedOut) {
+  RunTestSequence(ShowAppMenuSignedOutAndScreenshot());
+}
+
+namespace {
+
+void MiddleClickMenuItem(views::MenuItemView* item) {
+  views::MenuItemView* parent_menu = item->GetParentMenuItem();
+  ASSERT_TRUE(parent_menu);
+  views::SubmenuView* submenu = parent_menu->GetSubmenu();
+  ASSERT_TRUE(submenu);
+  views::Widget* menu_widget = submenu->GetWidget();
+  ASSERT_TRUE(menu_widget);
+  menu_widget->LayoutRootViewIfNecessary();
+  item->ScrollViewToVisible();
+
+  const gfx::Point point_in_screen = item->GetBoundsInScreen().CenterPoint();
+  gfx::Point point_in_menu = point_in_screen;
+  views::View::ConvertPointFromScreen(menu_widget->GetRootView(),
+                                      &point_in_menu);
+
+  ui::MouseEvent press_event(ui::EventType::kMousePressed, point_in_menu,
+                             point_in_screen, base::TimeTicks::Now(),
+                             ui::EF_MIDDLE_MOUSE_BUTTON,
+                             ui::EF_MIDDLE_MOUSE_BUTTON);
+  menu_widget->OnMouseEvent(&press_event);
+
+  ui::MouseEvent release_event(ui::EventType::kMouseReleased, point_in_menu,
+                               point_in_screen, base::TimeTicks::Now(),
+                               ui::EF_MIDDLE_MOUSE_BUTTON,
+                               ui::EF_MIDDLE_MOUSE_BUTTON);
+  menu_widget->OnMouseEvent(&release_event);
+}
+
+class ActionAppMenuInteractiveTest : public InteractiveBrowserTest {
+ public:
+  ActionAppMenuInteractiveTest() {
+    scoped_feature_list_.InitAndEnableFeature(features::kAppMenuGlowUp);
+  }
+  ~ActionAppMenuInteractiveTest() override = default;
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+// This test runs in interactive_ui_tests because it keeps the open menu popup
+// alive across navigation RunLoops, where concurrent browser_tests windows can
+// steal focus/capture on Windows and dismiss the menu.
+IN_PROC_BROWSER_TEST_F(
+    ActionAppMenuInteractiveTest,
+    MiddleClickBookmarkOpensInNewBackgroundTabWithoutClosingMenu) {
+  const GURL url_a("about:blank#a");
+  const GURL url_c1("about:blank#c1");
+  const GURL url_c2("about:blank#c2");
+
+  bookmarks::BookmarkModel* model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->GetProfile());
+  bookmarks::test::WaitForBookmarkModelToLoad(model);
+  const bookmarks::BookmarkNode* bb_node = model->bookmark_bar_node();
+  model->AddURL(bb_node, 0, u"Bookmark A", url_a);
+  const bookmarks::BookmarkNode* folder_c =
+      model->AddFolder(bb_node, 1, u"Folder C");
+  model->AddURL(folder_c, 0, u"Child 1", url_c1);
+  model->AddURL(folder_c, 1, u"Child 2", url_c2);
+
+  ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser()));
+  views::MenuController::TurnOffMenuSelectionHoldForTest();
+
+  AppMenuControl* menu_control =
+      BrowserView::GetBrowserViewForBrowser(browser())
+          ->toolbar_button_provider()
+          ->GetAppMenuControl();
+  ASSERT_TRUE(menu_control);
+  menu_control->ShowMenuWithFlags(views::MenuRunner::NO_FLAGS);
+  ASSERT_TRUE(menu_control->IsMenuShowing());
+
+  ActionAppMenu* action_menu = menu_control->GetActionAppMenuForTesting();
+  ASSERT_TRUE(action_menu);
+  views::MenuItemView* root = action_menu->root_menu_item_for_testing();
+  ASSERT_TRUE(root);
+  views::MenuItemView* bookmarks_item =
+      root->GetMenuItemByID(kActionBookmarksSubmenu);
+  ASSERT_TRUE(bookmarks_item);
+
+  bookmarks_item->GetMenuController()->SelectItemAndOpenSubmenu(bookmarks_item);
+  ASSERT_TRUE(bookmarks_item->GetSubmenu()->IsShowing());
+
+  views::MenuItemView* item_a =
+      FindMenuItemWithTitle(bookmarks_item->GetSubmenu(), u"Bookmark A");
+  views::MenuItemView* item_folder_c =
+      FindMenuItemWithTitle(bookmarks_item->GetSubmenu(), u"Folder C");
+  ASSERT_TRUE(item_a);
+  ASSERT_TRUE(item_folder_c);
+
+  TabStripModel* tab_strip_model = browser()->GetTabStripModel();
+  ASSERT_EQ(tab_strip_model->count(), 1);
+  ASSERT_EQ(tab_strip_model->active_index(), 0);
+
+  // Middle-clicking a bookmark opens it in a new background tab and keeps the
+  // menu open.
+  {
+    content::TestNavigationObserver nav_observer(url_a);
+    nav_observer.StartWatchingNewWebContents();
+    MiddleClickMenuItem(item_a);
+    nav_observer.Wait();
+  }
+  EXPECT_TRUE(menu_control->IsMenuShowing());
+  ASSERT_EQ(tab_strip_model->count(), 2);
+  EXPECT_EQ(tab_strip_model->active_index(), 0);
+  EXPECT_EQ(tab_strip_model->GetWebContentsAt(1)->GetLastCommittedURL(), url_a);
+
+  // Middle-clicking a bookmark folder closes the menu and opens all bookmarks
+  // in the folder in new background tabs.
+  {
+    content::TestNavigationObserver nav_observer_c1(url_c1);
+    content::TestNavigationObserver nav_observer_c2(url_c2);
+    nav_observer_c1.StartWatchingNewWebContents();
+    nav_observer_c2.StartWatchingNewWebContents();
+    MiddleClickMenuItem(item_folder_c);
+    ASSERT_TRUE(
+        base::test::RunUntil([&]() { return !menu_control->IsMenuShowing(); }));
+    nav_observer_c1.Wait();
+    nav_observer_c2.Wait();
+  }
+  ASSERT_EQ(tab_strip_model->count(), 4);
+  EXPECT_EQ(tab_strip_model->active_index(), 0);
+  EXPECT_EQ(tab_strip_model->GetWebContentsAt(2)->GetLastCommittedURL(),
+            url_c1);
+  EXPECT_EQ(tab_strip_model->GetWebContentsAt(3)->GetLastCommittedURL(),
+            url_c2);
+}
+
+}  // namespace

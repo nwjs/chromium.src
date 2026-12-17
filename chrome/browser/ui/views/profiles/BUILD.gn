@@ -338,23 +338,33 @@ if (toolkit_views) {
       "//chrome/browser/subscription_eligibility",
       "//chrome/browser/sync:factories",
       "//chrome/browser/themes",
+      "//chrome/browser/ui:browser_element_identifiers",
       "//chrome/browser/ui:browser_window_header",
       "//chrome/browser/ui:layout_constants",
+      "//chrome/browser/ui:toolbar_controller_util",
       "//chrome/browser/ui:ui_features",
       "//chrome/browser/ui/browser_window",
+      "//chrome/browser/ui/interaction",
       "//chrome/browser/ui/profiles",
       "//chrome/browser/ui/signin",
       "//chrome/browser/ui/toolbar",
       "//chrome/browser/ui/views/frame:browser_view_header",
       "//chrome/browser/ui/views/toolbar",
       "//chrome/browser/ui/views/toolbar:test_support",
+      "//chrome/browser/ui/views/web_apps/frame_toolbar:test_support",
+      "//chrome/browser/ui/views/web_apps/frame_toolbar:web_app_frame_toolbar_view",
+      "//chrome/browser/ui/views/web_apps/frame_toolbar:web_app_toolbar_button_container",
       "//chrome/browser/ui/waap:manager",
+      "//chrome/browser/web_applications",
+      "//chrome/browser/web_applications:web_applications_test_support",
       "//chrome/browser/webauthn",
       "//chrome/common",
       "//chrome/test:test_support",
+      "//chrome/test/base:chrome_test_scoped_utils",
       "//chrome/test/base:profile_lifecycle_test_utils",
       "//chrome/test/base:testing_browser_process",
       "//chrome/test/user_education",
+      "//components/enterprise/isolated_mode:test_support",
       "//components/feature_engagement/public:feature_constants",
       "//components/keep_alive_registry",
       "//components/keyed_service/content",
@@ -372,6 +382,7 @@ if (toolkit_views) {
       "//components/user_education/common",
       "//components/user_education/views",
       "//components/user_manager",
+      "//components/webapps/common",
       "//content/public/browser",
       "//content/public/common",
       "//content/test:test_support",
@@ -380,7 +391,11 @@ if (toolkit_views) {
       "//skia",
       "//testing/gtest",
       "//ui/base",
+      "//ui/base/interaction",
       "//ui/gfx",
+      "//ui/views",
+      "//ui/views:test_support",
+      "//url",
     ]
 
     if (is_chromeos) {
@@ -509,6 +524,7 @@ if (is_win || is_mac || is_linux) {
       "//chrome/browser/ui/profiles",
       "//components/keep_alive_registry",
       "//components/user_education/common",
+      "//components/web_modal",
       "//ui/base/metadata",
       "//ui/views",
       "//ui/views/controls/webview",
@@ -550,12 +566,12 @@ if (is_win || is_mac || is_linux) {
       "//components/signin/public/base:signin_switches",
       "//components/signin/public/identity_manager",
       "//components/startup_metric_utils",
-      "//components/web_modal",
       "//content/public/browser",
       "//content/public/common",
       "//google_apis",
       "//ui/base",
       "//ui/base:types",
+      "//ui/gfx/geometry",
       "//url",
     ]
 
@@ -637,6 +653,7 @@ if (is_win || is_mac || is_linux) {
       "//chrome/browser/ui/signin",
       "//chrome/browser/ui/toolbar",
       "//chrome/browser/ui/views/frame:toolbar_button_provider",
+      "//chrome/browser/ui/webui/signin:signin_utils",
       "//components/sync/service",
     ]
   }
@@ -663,6 +680,7 @@ if (toolkit_views) {
       "//components/signin/public/base",
       "//content/test:test_support",
       "//ui/base",
+      "//ui/gfx:gfx_switches",
       "//ui/gfx:test_support",
     ]
   }
@@ -678,7 +696,6 @@ if (toolkit_views) {
     public_deps = [ "//testing/gtest" ]
 
     deps = [
-      "//base",
       "//content/public/browser",
       "//content/test:test_support",
     ]
@@ -686,26 +703,50 @@ if (toolkit_views) {
 }
 
 if (enable_dice_support) {
+  source_set("account_switching_bubble_views") {
+    sources = [ "account_switching_bubble_views.cc" ]
+    deps = [
+      "//base",
+      "//chrome/app:branded_strings",
+      "//chrome/app:generated_resources",
+      "//chrome/browser/signin",
+      "//chrome/browser/ui/signin",
+      "//chrome/browser/ui/views/toolbar",
+      "//components/signin/public/base",
+      "//components/signin/public/base:signin_switches",
+      "//components/signin/public/identity_manager",
+      "//google_apis",
+      "//ui/base",
+      "//ui/views",
+    ]
+  }
+
   source_set("cross_device_signin_qr_bubble_views") {
     sources = [ "cross_device_signin_qr_bubble_views.cc" ]
     deps = [
       ":avatar_toolbar_button",
       "//base",
-      "//chrome/app:branded_strings",
       "//chrome/app:generated_resources",
       "//chrome/browser/profiles:profile",
       "//chrome/browser/signin",
+      "//chrome/browser/ui:browser_actions",
       "//chrome/browser/ui:browser_element_identifiers",
+      "//chrome/browser/ui/actions:actions_headers",
       "//chrome/browser/ui/browser_window",
       "//chrome/browser/ui/signin",
+      "//chrome/browser/ui/views:bubble_anchor_util_views",
       "//chrome/browser/ui/views/frame:browser_view_header",
+      "//chrome/browser/ui/views/frame:toolbar_button_provider",
       "//chrome/browser/ui/views/toolbar",
       "//chrome/common:constants",
       "//components/input",
       "//components/signin/public/identity_manager",
+      "//components/tabs:public",
       "//content/public/browser",
       "//skia",
+      "//ui/actions",
       "//ui/base",
+      "//ui/base/interaction",
       "//ui/gfx",
       "//ui/gfx/geometry",
       "//ui/views",
@@ -730,6 +771,7 @@ if (enable_dice_support) {
       "//ui/base:features",
       "//ui/color",
       "//ui/compositor",
+      "//ui/events",
     ]
   }
 }
@@ -803,8 +845,22 @@ source_set("unit_tests") {
   }
 
   if (enable_dice_support) {
-    sources += [ "dice_web_signin_interception_bubble_view_unittest.cc" ]
-    deps += [ ":dice_web_signin_interception_bubble_view" ]
+    sources += [
+      "dice_web_signin_interception_bubble_view_unittest.cc",
+      "profile_picker_toolbar_unittest.cc",
+    ]
+    deps += [
+      ":dice_web_signin_interception_bubble_view",
+      ":profile_picker_toolbar",
+      "//base",
+      "//base/test:test_support",
+      "//chrome/test/views",
+      "//ui/base/interaction",
+      "//ui/events",
+      "//ui/events:test_support",
+      "//ui/views",
+      "//ui/views:test_support",
+    ]
   }
 }
 
@@ -843,6 +899,7 @@ if (is_win || is_mac || is_linux) {
       "//chrome/browser/ui/startup:test_support_ui",
       "//chrome/browser/ui/views/frame:browser_view_header",
       "//chrome/browser/ui/views/profiles/feature_showcase:metrics",
+      "//chrome/browser/ui/views/toolbar:test_support",
       "//chrome/browser/ui/webui/intro",
       "//chrome/browser/ui/webui/signin:signin_ui_error",
       "//chrome/browser/ui/webui/whats_new",
@@ -852,6 +909,7 @@ if (is_win || is_mac || is_linux) {
       "//services/audio/public/cpp",
       "//testing/gmock",
       "//testing/gtest",
+      "//ui/gfx:gfx_switches",
     ]
   }
 }
@@ -1129,7 +1187,6 @@ if (enable_dice_support) {
       "//chrome/browser/themes",
       "//chrome/browser/ui/browser_window",
       "//chrome/browser/ui/profiles",
-      "//chrome/browser/ui/webui/intro",
       "//chrome/common:constants",
       "//ui/base:types",
     ]
@@ -1190,6 +1247,7 @@ if (enable_dice_support) {
       "//chrome/browser/enterprise",
       "//chrome/browser/metrics",
       "//chrome/browser/profiles:profile",
+      "//chrome/browser/profiles/keep_alive",
       "//chrome/browser/search_engine_choice",
       "//chrome/browser/signin",
       "//chrome/browser/themes",
@@ -1202,10 +1260,12 @@ if (enable_dice_support) {
       "//chrome/browser/ui/toolbar",
       "//chrome/browser/ui/views/frame:browser_view_header",
       "//chrome/browser/ui/webui/signin",
+      "//chrome/browser/ui/webui/signin:profile",
       "//chrome/browser/ui/webui/signin:signin_ui_error",
       "//chrome/common:constants",
       "//components/prefs",
       "//components/signin/public/base",
+      "//content/public/browser",
       "//net",
     ]
   }
@@ -1268,6 +1328,7 @@ if (enable_dice_support) {
       "//content/public/browser",
       "//google_apis",
       "//ui/base",
+      "//ui/gfx/animation",
       "//ui/views",
     ]
     if (is_win) {
@@ -1325,8 +1386,14 @@ source_set("browser_tests") {
       ":signin_view_controller_delegate_views",
       "//chrome/browser/profiles/batch_upload:test_support",
       "//chrome/browser/sync/test/integration:sync_integration_test_support",
+      "//chrome/browser/ui/views/toolbar:test_support",
+      "//chrome/browser/ui/web_applications:test_support",
+      "//chrome/browser/ui/web_applications/test:test_support_ui",
       "//chrome/browser/ui/webui/signin/signout_confirmation",
       "//chrome/browser/ui/webui/signin/signout_confirmation:test_support",
+      "//chrome/browser/web_applications:web_applications_test_support",
+      "//chrome/test/base:chrome_test_scoped_utils",
+      "//components/enterprise/isolated_mode:test_support",
       "//components/signin/core/browser:test_support",
       "//components/subscription_eligibility:tier_names",
       "//components/sync_bookmarks",
@@ -1337,6 +1404,7 @@ source_set("browser_tests") {
   if (is_win || is_mac || is_linux) {
     sources += [
       "device_signals_disclaimer_browsertest.cc",
+      "managed_user_profile_notice_state_dialog_browsertest.cc",
       "profile_picker_glic_flow_controller_browsertest.cc",
       "profile_picker_sign_in_provider_browsertest.cc",
       "profile_picker_utils_browsertest.cc",
@@ -1352,11 +1420,13 @@ source_set("browser_tests") {
       ":profile_picker_view_test_utils",
       ":profile_picker_web_contents_host",
       "//chrome/browser:chrome_browser_main",
+      "//chrome/browser/lifetime",
       "//chrome/browser/new_tab_page/chrome_colors:selected_colors_info",
       "//chrome/browser/policy:test_support",
       "//chrome/browser/sync:factories",
       "//chrome/browser/ui:browser_window_header",
       "//chrome/browser/ui/browser_active_state_manager",
+      "//chrome/browser/ui/browser_window:create_browser_window",
       "//chrome/browser/ui/hats:test_support",
       "//chrome/browser/ui/signin",
       "//chrome/browser/ui/startup",
@@ -1367,7 +1437,13 @@ source_set("browser_tests") {
       "//chrome/test/base:profile_lifecycle_test_utils",
       "//chrome/test/base:testing_browser_process",
       "//chrome/test/user_education",
+      "//components/constrained_window",
+      "//components/web_modal",
+      "//ui/base",
       "//ui/base:ozone_buildflags",
+      "//ui/gfx",
+      "//ui/gfx/geometry",
+      "//ui/views:test_support",
     ]
     if (use_ozone) {
       deps += [ "//ui/ozone" ]
@@ -1387,12 +1463,18 @@ source_set("browser_tests") {
   }
 
   if (enable_dice_support) {
-    sources += [ "cross_device_signin_qr_bubble_ui_browsertest.cc" ]
+    sources += [
+      "account_switching_bubble_browsertest.cc",
+      "cross_device_signin_qr_bubble_ui_browsertest.cc",
+    ]
     deps += [
       ":dice_web_signin_interception_bubble_view",
       ":profile_management_step_controller",
+      ":profile_menu_coordinator",
       ":profile_picker_glic_flow_controller",
       ":profile_picker_reauth_provider",
+      "//chrome/app:branded_strings",
+      "//ui/events:test_support",
     ]
     if (is_win || is_linux) {
       sources += [

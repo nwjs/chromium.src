@@ -23,7 +23,6 @@ static_library("recorder_app") {
   deps = [
     "//ash/constants",
     "//base:i18n",
-    "//chrome/browser:browser_process",
     "//chrome/browser/ash/system_web_apps/apps",
     "//chrome/browser/consent_auditor",
     "//chrome/browser/feedback",
@@ -36,7 +35,7 @@ static_library("recorder_app") {
     "//chromeos/ash/components/media_device_salt:media_device_salt_service_provider",
     "//chromeos/ash/components/signin:identity_manager_provider",
     "//chromeos/ash/experiences/system_web_apps/types",
-    "//chromeos/strings",
+    "//chromeos/resources:strings",
     "//components/application_locale_storage",
     "//components/consent_auditor",
     "//components/feedback",

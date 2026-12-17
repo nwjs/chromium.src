@@ -225,6 +225,10 @@ class SyncServiceImpl : public SyncService,
 
   // SyncUserSettingsImpl::Delegate implementation.
   bool IsCustomPassphraseAllowed() const override;
+  bool IsTrustedVaultPassphraseAllowed() const override;
+  void IsTrustedVaultEnrollmentPossible(
+      base::OnceCallback<void(bool)> callback) override;
+  void EnrollInTrustedVault(base::OnceCallback<void(bool)> callback) override;
   SyncPrefs::SyncAccountState GetSyncAccountStateForPrefs() const override;
   CoreAccountInfo GetSyncAccountInfoForPrefs() const override;
   void OnSyncClientDisabledByPolicyChanged() override;
@@ -386,8 +390,7 @@ class SyncServiceImpl : public SyncService,
   void TryStart();
 
   // The actual synchronous implementation of TryStart().
-  void TryStartImpl(base::TimeTicks try_start_time,
-                    scoped_refptr<os_crypt_async::Encryptor> encryptor);
+  void TryStartImpl(scoped_refptr<os_crypt_async::Encryptor> encryptor);
 
   // Whether sync has been authenticated with an account ID.
   bool IsSignedIn() const;
@@ -430,6 +433,10 @@ class SyncServiceImpl : public SyncService,
       DataTypeSet types,
       base::OnceCallback<void(std::map<DataType, LocalDataDescription>)>
           callback);
+
+  // Returns whether local Sync transport, passphrase, and account capability
+  // prerequisites for Trusted Vault enrollment are met.
+  bool SatisfiesLocalTrustedVaultEnrollmentPrerequisites() const;
 
   // This profile's SyncClient.
   const std::unique_ptr<SyncClient> sync_client_;

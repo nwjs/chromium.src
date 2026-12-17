@@ -76,11 +76,6 @@ chromium-metrics-reviews@google.com.
   <int value="4" label="Not QUIC, destination different from origin"/>
 </enum>
 
-<enum name="BooleanBroken">
-  <int value="0" label="Not Broken"/>
-  <int value="1" label="Broken"/>
-</enum>
-
 <enum name="BooleanCoalesced">
   <int value="0" label="not coalesced"/>
   <int value="1" label="coalesced"/>
@@ -109,15 +104,6 @@ chromium-metrics-reviews@google.com.
 <enum name="BooleanTooMany">
   <int value="0" label="Correct"/>
   <int value="1" label="Too many"/>
-</enum>
-
-<enum name="BrokenAlternateProtocolLocation">
-  <int value="0" label="HTTP_STREAM_FACTORY_JOB"/>
-  <int value="1" label="QUIC_SESSION_POOL"/>
-  <int value="2" label="HTTP_STREAM_FACTORY_JOB_ALT"/>
-  <int value="3" label="HTTP_STREAM_FACTORY_JOB_MAIN"/>
-  <int value="4" label="QUIC_HTTP_STREAM"/>
-  <int value="5" label="HTTP_NETWORK_TRANSACTION"/>
 </enum>
 
 <enum name="CacheAccessStatus">
@@ -831,6 +817,19 @@ historical analysis. -->
 
 <!-- LINT.ThenChange(//net/dns/host_resolver_manager_job.h:DnsJobKeptAliveResult) -->
 
+<!-- LINT.IfChange(DnsUsedAnswerFreshnessStatus) -->
+
+<enum name="DnsUsedAnswerFreshnessStatus">
+  <int value="0" label="Fresh from network"/>
+  <int value="1" label="Valid (non-expired) from HostCache"/>
+  <int value="2" label="Expired in HostCache, confirmed by fresh DNS"/>
+  <int value="3" label="Expired in HostCache, finished before fresh DNS"/>
+  <int value="4" label="Expired in HostCache, used after fresh DNS failed"/>
+  <int value="5" label="Expired in HostCache, diverged from fresh DNS"/>
+</enum>
+
+<!-- LINT.ThenChange(//net/dns/host_cache.h:DnsUsedAnswerFreshnessStatus) -->
+
 <enum name="DohServerAutoupgradeStatus">
   <int value="0" label="SuccessWithNoPriorFailures"/>
   <int value="1" label="SuccessWithSomePriorFailures"/>
@@ -1251,6 +1250,20 @@ historical analysis. -->
 
 <!-- LINT.ThenChange(//services/network/accept_ch_frame_interceptor.h:NeedsObserverCheckReason) -->
 
+<!-- LINT.IfChange(NegotiateCnameValidationResult) -->
+
+<enum name="NegotiateCnameValidationResult">
+  <int value="0" label="Same host"/>
+  <int value="1" label="Allowed different host"/>
+  <int value="2" label="Allowed with clamped delegation"/>
+  <int value="3" label="Allowed Windows dotless intranet"/>
+  <int value="4" label="Invalid canonical host"/>
+  <int value="5" label="Missing preferences"/>
+  <int value="6" label="Disallowed by server allowlist"/>
+</enum>
+
+<!-- LINT.ThenChange(//net/http/http_auth_handler_negotiate.h:NegotiateCnameValidationResult) -->
+
 <enum name="NegotiatedHttpDatagramVersion">
   <int value="0" label="Not supported"/>
   <int value="1" label="draft-04"/>
@@ -1261,6 +1274,22 @@ historical analysis. -->
   <int value="0" label="draft-02"/>
   <int value="1" label="draft-07"/>
 </enum>
+
+<!-- LINT.IfChange(NegotiateTargetHostValidationResult) -->
+
+<enum name="NegotiateTargetHostValidationResult">
+  <int value="0" label="Same host"/>
+  <int value="1" label="Allowed different host"/>
+  <int value="2" label="Principal query failed"/>
+  <int value="3" label="Non-HTTP service principal"/>
+  <int value="4" label="Unparsable host"/>
+  <int value="5" label="Missing preferences"/>
+  <int value="6" label="Disallowed by server allowlist"/>
+  <int value="7" label="Disallowed by delegate allowlist"/>
+  <int value="8" label="Allowed with clamped delegation"/>
+</enum>
+
+<!-- LINT.ThenChange(//net/http/http_auth_handler_negotiate.h:NegotiateTargetHostValidationResult) -->
 
 <enum name="NetCertificateNameNormalization">
   <int value="0" label="Error parsing certificate chain"/>
@@ -2850,6 +2879,15 @@ Called by update_net_trust_anchors.py.-->
   <int value="36" label="WorkerScriptLoader (Proxy)"/>
 </enum>
 
+<!-- LINT.IfChange(OptimisticDnsSslConnectionOutcome) -->
+
+<enum name="OptimisticDnsSslConnectionOutcome">
+  <int value="0" label="Succeeded over stale DNS"/>
+  <int value="1" label="Failed over stale DNS and retried with fresh DNS"/>
+</enum>
+
+<!-- LINT.ThenChange(//net/dns/host_cache.h:OptimisticDnsSslConnectionOutcome) -->
+
 <enum name="PathValidationReason">
   <int value="0" label="Reason unknown"/>
   <int value="1" label="Multi port"/>
@@ -3444,6 +3482,16 @@ Called by update_net_trust_anchors.py.-->
 
 <!-- LINT.ThenChange(//net/quic/quic_socket_config_step.h:QuicSocketConfigStep) -->
 
+<!-- LINT.IfChange(QuicStartupLocalAddressCheck) -->
+
+<enum name="QuicStartupLocalAddressCheck">
+  <int value="0" label="No persisted address"/>
+  <int value="1" label="Match"/>
+  <int value="2" label="Mismatch"/>
+</enum>
+
+<!-- LINT.ThenChange(//net/quic/quic_session_pool.h:QuicStartupLocalAddressCheck) -->
+
 <enum name="QuicTransportErrorCodes">
   <int value="0" label="NO_ERROR"/>
   <int value="1" label="INTERNAL_ERROR"/>
@@ -3566,17 +3614,6 @@ Called by update_net_trust_anchors.py.-->
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/net/stub_resolver_config_reader.h:SecureDnsModeDetailsForHistogram) -->
-
-<!-- LINT.IfChange(SetSocketOptionGroResult) -->
-
-<enum name="SetSocketOptionGroResult">
-  <int value="0" label="Success"/>
-  <int value="1"
-      label="Unsupported Kernel Fallback (ENOPROTOOPT, EOPNOTSUPP, or ENOPKG)"/>
-  <int value="2" label="Other Error"/>
-</enum>
-
-<!-- LINT.ThenChange(//net/socket/udp_socket_posix.h:SetSocketOptionGroResult) -->
 
 <!-- LINT.IfChange(SharedDictionaryHeaderValidationFailureReason) -->
 
@@ -3850,6 +3887,34 @@ Called by update_net_trust_anchors.py.-->
 
 <!-- LINT.ThenChange(//net/disk_cache/sql/sql_shared_cache_index_database.h:SqlSharedCacheIndexDatabaseResult) -->
 
+<!-- LINT.IfChange(SSLClientCertSignResult) -->
+
+<enum name="SSLClientCertSignResult">
+  <int value="0" label="Success"/>
+  <int value="1" label="Failed"/>
+  <int value="2" label="Empty signature"/>
+</enum>
+
+<!-- LINT.ThenChange(//net/socket/ssl_client_socket_impl.h:SSLClientCertSignResult) -->
+
+<!-- LINT.IfChange(SSLConnectJobOutcome) -->
+
+<enum name="SSLConnectJobOutcome">
+  <int value="0" label="Succeeded on initial attempt"/>
+  <int value="1" label="Succeeded after stale DNS retry"/>
+  <int value="2" label="Succeeded after legacy crypto retry"/>
+  <int value="3" label="Succeeded after ECH retry"/>
+  <int value="4" label="Failed before TCP attempt"/>
+  <int value="5" label="Failed during TCP connect"/>
+  <int value="6" label="Failed during SSL handshake"/>
+  <int value="7" label="Canceled at host resolution for HTTP/2 IP pooling"/>
+  <int value="8" label="Canceled during DNS resolution"/>
+  <int value="9" label="Canceled during TCP connect"/>
+  <int value="10" label="Canceled during SSL handshake"/>
+</enum>
+
+<!-- LINT.ThenChange(//net/socket/ssl_connect_job.h:SSLConnectJobOutcome) -->
+
 <enum name="SSLECHResult">
   <summary>The result of a TLS connection that offered ECH</summary>
   <int value="0" label="The connection succeeded on the initial connection"/>
@@ -3956,6 +4021,18 @@ Called by update_net_trust_anchors.py.-->
 </enum>
 
 <!-- LINT.ThenChange(//net/socket/stream_socket_close_reason.h:StreamSocketCloseReason) -->
+
+<!-- LINT.IfChange(TcpConnectJobSuccessSource) -->
+
+<enum name="TcpConnectJobSuccessSource">
+  <int value="0" label="Initial connector, first attempt"/>
+  <int value="1" label="Initial connector, later attempt"/>
+  <int value="2" label="Slow timer connector"/>
+  <int value="3" label="Stale DNS connector"/>
+  <int value="4" label="Promoted or fresh-validated stale DNS"/>
+</enum>
+
+<!-- LINT.ThenChange(//net/socket/tcp_connect_job.h:TcpConnectJobSuccessSource) -->
 
 <enum name="TrafficAnnotationUniqueIdHash">
   <int value="29693511" label="loading_predictor_preconnect"/>

@@ -14,6 +14,7 @@
 #include "base/check_op.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
+#include "base/i18n/language_tag.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/utf_string_conversions.h"
@@ -187,11 +188,12 @@ std::u16string GetPhoneNumberValueForInput(
 
 // Returns the appropriate `profile` value based on `field_type` to fill
 // into the input `field`.
-std::u16string GetValueForProfileForInput(const AutofillProfile& profile,
-                                          const std::string& app_locale,
-                                          FieldType field_type,
-                                          const AutofillField& field,
-                                          std::string* failure_to_fill) {
+std::u16string GetValueForProfileForInput(
+    const AutofillProfile& profile,
+    const base::i18n::LanguageTag& app_locale,
+    FieldType field_type,
+    const AutofillField& field,
+    std::string* failure_to_fill) {
   if (field_type == ADDRESS_HOME_COUNTRY) {
     const std::u16string country_code =
         profile.GetRawInfo(ADDRESS_HOME_COUNTRY);
@@ -230,7 +232,7 @@ std::u16string GetValueForProfileForInput(const AutofillProfile& profile,
 std::optional<SelectOption> GetOptionForProfileSelectControl(
     const AutofillProfile& profile,
     const std::u16string& value,
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     base::span<const SelectOption> field_options,
     FieldType field_type,
     AddressNormalizer* address_normalizer,
@@ -258,7 +260,7 @@ std::optional<SelectOption> GetOptionForProfileSelectControl(
 
 FillingValueAndType GetFillingValueAndTypeForProfile(
     const AutofillProfile& profile,
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     FieldType field_type,
     const AutofillField& field,
     AddressNormalizer* address_normalizer,

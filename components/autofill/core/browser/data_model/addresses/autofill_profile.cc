@@ -318,7 +318,7 @@ base::android::ScopedJavaLocalRef<jobject> AutofillProfile::CreateJavaObject()
 AutofillProfile AutofillProfile::CreateFromJavaObject(
     const base::android::JavaRef<jobject>& jprofile,
     const AutofillProfile* existing_profile,
-    std::string_view app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   JNIEnv* env = base::android::AttachCurrentThread();
   AutofillProfile profile =
       CreateStarterProfile(jprofile, env, existing_profile);
@@ -373,9 +373,10 @@ bool AutofillProfile::HasGreaterRankingThan(const AutofillProfile* other,
       other->usage_history_information_, comparison_time);
 }
 
-void AutofillProfile::GetMatchingTypes(std::u16string_view text,
-                                       std::string_view app_locale,
-                                       FieldTypeSet* matching_types) const {
+void AutofillProfile::GetMatchingTypes(
+    std::u16string_view text,
+    const base::i18n::LanguageTag& app_locale,
+    FieldTypeSet* matching_types) const {
   FieldTypeSet matching_types_in_this_profile;
   for (const auto* form_group : FormGroups()) {
     form_group->GetMatchingTypes(text, app_locale,
@@ -446,7 +447,7 @@ FieldTypeSet AutofillProfile::GetUserVisibleTypes() const {
   return visible_types;
 }
 
-bool AutofillProfile::IsEmpty(std::string_view app_locale) const {
+bool AutofillProfile::IsEmpty(const base::i18n::LanguageTag& app_locale) const {
   FieldTypeSet types;
   GetNonEmptyTypes(app_locale, &types);
   return types.empty();
@@ -467,6 +468,7 @@ int AutofillProfile::Compare(const AutofillProfile& profile) const {
                                 COMPANY_NAME,
                                 ADDRESS_HOME_STREET_ADDRESS,
                                 ADDRESS_HOME_DEPENDENT_LOCALITY,
+                                ADDRESS_HOME_DEPENDENT_SUB_LOCALITY,
                                 ADDRESS_HOME_CITY,
                                 ADDRESS_HOME_STATE,
                                 ADDRESS_HOME_ZIP,
@@ -495,7 +497,7 @@ int AutofillProfile::Compare(const AutofillProfile& profile) const {
 
   // When adding field types, ensure that they don't need to be added here and
   // update the last checked value.
-  static_assert(FieldType::MAX_VALID_FIELD_TYPE == 220,
+  static_assert(FieldType::MAX_VALID_FIELD_TYPE == 221,
                 "New field type needs to be reviewed for inclusion in the "
                 "profile comparison logic.");
 
@@ -570,7 +572,7 @@ bool AutofillProfile::IsSubsetOfForFieldSet(
     return false;
   }
 
-  const std::string& app_locale = comparator.app_locale();
+  const base::i18n::LanguageTag& app_locale = comparator.app_locale();
   const AddressComponent& address = GetAddress().GetRoot();
   const AddressComponent& other_address = profile.GetAddress().GetRoot();
 
@@ -713,7 +715,7 @@ void AutofillProfile::OverwriteDataFromForLegacySync(
 
 AutofillProfile::ProfileMergeResult AutofillProfile::MergeDataFrom(
     const AutofillProfile& profile,
-    std::string_view app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   using enum ProfileMergeResult;
   // TODO(crbug.com/453945181) Move this CHECK to a more suitable place.
   CHECK(record_type() != RecordType::kAccountNameEmail ||
@@ -876,7 +878,7 @@ AutofillProfile::DefaultDistinguishingFieldsForLabels() {
 // static
 std::vector<std::u16string> AutofillProfile::CreateDifferentiatingLabels(
     base::span<const AutofillProfile* const> profiles,
-    std::string_view app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   const size_t kMinimalFieldsShown = 2;
   return CreateInferredLabels(profiles, /*suggested_fields=*/std::nullopt,
                               /*excluded_fields=*/{}, kMinimalFieldsShown,
@@ -889,7 +891,7 @@ std::vector<std::u16string> AutofillProfile::CreateInferredLabels(
     const std::optional<FieldTypeSet> suggested_fields,
     FieldTypeSet excluded_fields,
     size_t minimal_fields_shown,
-    std::string_view app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   std::vector<FieldType> fields_to_use;
   std::vector<FieldType> suggested_fields_types =
       suggested_fields
@@ -931,7 +933,7 @@ std::vector<std::u16string> AutofillProfile::CreateInferredLabels(
 std::u16string AutofillProfile::ConstructInferredLabel(
     base::span<const FieldType> included_fields,
     size_t num_fields_to_use,
-    std::string_view app_locale) const {
+    const base::i18n::LanguageTag& app_locale) const {
   // TODO(estade): use libaddressinput?
   std::u16string separator =
       l10n_util::GetStringUTF16(IDS_AUTOFILL_ADDRESS_SUMMARY_SEPARATOR);
@@ -1037,8 +1039,9 @@ VerificationStatus AutofillProfile::GetVerificationStatus(
   return form_group->GetVerificationStatus(type);
 }
 
-std::u16string AutofillProfile::GetInfo(FieldType type,
-                                        std::string_view app_locale) const {
+std::u16string AutofillProfile::GetInfo(
+    FieldType type,
+    const base::i18n::LanguageTag& app_locale) const {
   const FormGroup* form_group = FormGroupForType(type);
   if (!form_group) {
     return std::u16string();
@@ -1046,10 +1049,11 @@ std::u16string AutofillProfile::GetInfo(FieldType type,
   return form_group->GetInfo(type, app_locale);
 }
 
-bool AutofillProfile::SetInfoWithVerificationStatus(FieldType type,
-                                                    std::u16string_view value,
-                                                    std::string_view app_locale,
-                                                    VerificationStatus status) {
+bool AutofillProfile::SetInfoWithVerificationStatus(
+    FieldType type,
+    std::u16string_view value,
+    const base::i18n::LanguageTag& app_locale,
+    VerificationStatus status) {
   FormGroup* form_group = MutableFormGroupForType(type);
   if (!form_group) {
     return false;
@@ -1075,7 +1079,7 @@ void AutofillProfile::CreateInferredLabelsHelper(
     const std::list<size_t>& indices,
     const std::vector<FieldType>& field_types,
     size_t num_fields_to_include,
-    std::string_view app_locale,
+    const base::i18n::LanguageTag& app_locale,
     std::vector<std::u16string>& labels) {
   // For efficiency, we first construct a map of fields to their text values and
   // each value's frequency.
@@ -1266,11 +1270,11 @@ FieldTypeSet AutofillProfile::FindInaccessibleProfileValues() const {
   FieldTypeSet inaccessible_fields;
   // Consider only AddressFields which are invisible in the settings for some
   // countries.
-  for (const AddressField& adress_field :
+  for (const AddressField& address_field :
        {AddressField::ADMIN_AREA, AddressField::LOCALITY,
         AddressField::DEPENDENT_LOCALITY, AddressField::POSTAL_CODE,
         AddressField::SORTING_CODE}) {
-    FieldType field_type = i18n::TypeForField(adress_field);
+    FieldType field_type = i18n::TypeForField(address_field);
     CHECK_EQ(GroupTypeOfFieldType(field_type), FieldTypeGroup::kAddress);
     if (HasRawInfo(field_type) &&
         !GetAddress().IsAddressFieldSettingAccessible(field_type)) {

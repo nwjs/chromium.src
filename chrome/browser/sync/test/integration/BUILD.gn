@@ -17,6 +17,7 @@ testonly = true
 source_set("sync_integration_tests_impl") {
   configs += [ "//build/config:precompiled_headers" ]
   defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+  public_deps = []
   deps = [
     ":sync_integration_test_support",
     "//chrome/browser:browser_features",
@@ -33,6 +34,7 @@ source_set("sync_integration_tests_impl") {
     "//chrome/browser/reading_list",
     "//chrome/browser/search_engines",
     "//chrome/browser/signin",
+    "//chrome/browser/skills",
     "//chrome/browser/subscription_eligibility",
     "//chrome/browser/sync",
     "//chrome/browser/tab_group_sync:factories",
@@ -59,6 +61,7 @@ source_set("sync_integration_tests_impl") {
     "//components/saved_tab_groups/test_support",
     "//components/search_engines",
     "//components/skills:features",
+    "//components/skills/public",
     "//components/sync:test_support",
     "//components/sync_bookmarks",
     "//components/sync_device_info:test_support",
@@ -88,6 +91,7 @@ source_set("sync_integration_tests_impl") {
     "single_client_reading_list_sync_test.cc",
     "single_client_search_engines_sync_test.cc",
     "single_client_shared_tab_group_data_sync_test.cc",
+    "single_client_skills_sync_test.cc",
     "single_client_standalone_transport_sync_test.cc",
     "single_client_sync_invalidations_test.cc",
     "single_client_tab_context_sync_test.cc",
@@ -163,7 +167,6 @@ source_set("sync_integration_tests_impl") {
       "single_client_send_tab_to_self_sync_test.cc",
       "single_client_sessions_sync_test.cc",
       "single_client_sharing_message_sync_test.cc",
-      "single_client_skills_sync_test.cc",
       "single_client_themes_sync_test.cc",
       "single_client_user_consents_sync_test.cc",
       "single_client_user_events_sync_test.cc",
@@ -257,6 +260,7 @@ source_set("sync_integration_tests_impl") {
       ]
     }
 
+    public_deps += [ "//chrome/browser/ui/views/web_apps:test_support" ]
     deps += [
       "//chrome:packed_resources",
       "//chrome:resources",
@@ -274,7 +278,6 @@ source_set("sync_integration_tests_impl") {
       "//chrome/browser/send_tab_to_self",
       "//chrome/browser/send_tab_to_self:impl",
       "//chrome/browser/sharing",
-      "//chrome/browser/skills",
       "//chrome/browser/themes",
       "//chrome/browser/ui:browser_commands",
       "//chrome/browser/ui:browser_tabstrip",
@@ -286,6 +289,7 @@ source_set("sync_integration_tests_impl") {
       "//chrome/browser/ui/views/send_tab_to_self",
       "//chrome/browser/ui/views/toolbar",
       "//chrome/browser/ui/web_applications",
+      "//chrome/browser/ui/web_applications/test:test_support_ui",
       "//chrome/browser/web_applications:features",
       "//chrome/browser/web_applications:web_applications_test_support",
       "//chrome/browser/webdata_services",
@@ -303,7 +307,6 @@ source_set("sync_integration_tests_impl") {
       "//components/saved_tab_groups/internal:tab_group_sync_bridge",
       "//components/send_tab_to_self",
       "//components/send_tab_to_self:test_support",
-      "//components/skills/public",
       "//components/spellcheck/common",
       "//components/sync",
       "//components/trusted_vault",
@@ -358,6 +361,7 @@ source_set("sync_integration_tests_impl") {
         "two_client_workspace_desk_sync_test.cc",
       ]
       deps += [
+        "//ash/strings",
         "//chrome/browser/ash/app_list",
         "//chrome/browser/ash/app_list/arc",
         "//chrome/browser/ash/app_list/test:test_support",
@@ -415,8 +419,6 @@ source_set("sync_integration_test_support") {
   sources = [
     "autofill_helper.cc",
     "autofill_helper.h",
-    "await_match_status_change_checker.cc",
-    "await_match_status_change_checker.h",
     "bookmarks_helper.cc",
     "bookmarks_helper.h",
     "committed_all_nudged_changes_checker.cc",
@@ -431,8 +433,6 @@ source_set("sync_integration_test_support") {
     "exponential_backoff_helper.h",
     "fake_server_match_status_checker.cc",
     "fake_server_match_status_checker.h",
-    "fake_sync_gcm_driver_for_instance_id.cc",
-    "fake_sync_gcm_driver_for_instance_id.h",
     "history_helper.cc",
     "history_helper.h",
     "invalidations/invalidations_status_checker.cc",
@@ -482,8 +482,8 @@ source_set("sync_integration_test_support") {
     "sync_test_account.h",
     "sync_test_tab_utils.cc",
     "sync_test_tab_utils.h",
-    "updated_progress_marker_checker.cc",
-    "updated_progress_marker_checker.h",
+    "trigger_refresh_checker.cc",
+    "trigger_refresh_checker.h",
     "wallet_helper.cc",
     "wallet_helper.h",
   ]
@@ -491,6 +491,7 @@ source_set("sync_integration_test_support") {
   public_deps = [
     "//chrome/browser/favicon",
     "//chrome/test:test_support",
+    "//chrome/test/base:platform_browser_test",
     "//components/autofill/content/browser",
   ]
 
@@ -500,7 +501,6 @@ source_set("sync_integration_test_support") {
     "//chrome/browser:main_extra_parts",
     "//chrome/browser/autofill",
     "//chrome/browser/bookmarks",
-    "//chrome/browser/gcm",
     "//chrome/browser/history",
     "//chrome/browser/net",
     "//chrome/browser/password_manager/factories",

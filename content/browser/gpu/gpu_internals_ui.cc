@@ -130,6 +130,10 @@ base::ListValue GetBasicGpuInfo(const gpu::GPUInfo& gpu_info,
       base::Value(gpu_info.passthrough_cmd_decoder)));
   basic_info.Append(
       display::BuildGpuInfoEntry("Sandboxed", base::Value(gpu_info.sandboxed)));
+#if BUILDFLAG(IS_ANDROID)
+  basic_info.Append(display::BuildGpuInfoEntry(
+      "Android isolated", base::Value(gpu_info.android_isolated)));
+#endif
   basic_info.Append(
       display::BuildGpuInfoEntry("GPU0", GPUDeviceToString(gpu_info.gpu)));
   for (size_t i = 0; i < gpu_info.secondary_gpus.size(); ++i) {
@@ -291,18 +295,6 @@ base::DictValue GetGpuInfo() {
 #endif
 
   return info;
-}
-
-base::ListValue CompositorInfo() {
-  base::ListValue compositor_info;
-
-  compositor_info.Append(display::BuildGpuInfoEntry(
-      "Tile Update Mode",
-      IsZeroCopyUploadEnabled() ? "Zero-copy" : "One-copy"));
-
-  compositor_info.Append(display::BuildGpuInfoEntry(
-      "Partial Raster", IsPartialRasterEnabled() ? "Enabled" : "Disabled"));
-  return compositor_info;
 }
 
 base::ListValue GetDisplayInfo() {
@@ -824,7 +816,6 @@ base::DictValue GpuMessageHandler::GetGpuInfoDict() {
                        std::move(gpu_info_for_hardware_gpu_val));
     }
   }
-  gpu_info_val.Set("compositorInfo", CompositorInfo());
   gpu_info_val.Set("displayInfo", GetDisplayInfo());
   gpu_info_val.Set("videoAcceleratorsInfo", GetVideoAcceleratorsInfo());
   gpu_info_val.Set("ANGLEFeatures", GetANGLEFeatures());

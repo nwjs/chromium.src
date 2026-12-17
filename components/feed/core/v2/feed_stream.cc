@@ -225,7 +225,7 @@ FeedStream::Stream& FeedStream::GetStream(const StreamType& stream_type) {
   FeedStream::Stream& new_stream =
       streams_.emplace(stream_type, stream_type).first->second;
   new_stream.surface_updater = std::make_unique<SurfaceUpdater>(
-      metrics_reporter_, &global_datastore_slice_, &new_stream.surfaces);
+      &global_datastore_slice_, &new_stream.surfaces);
   new_stream.surfaces.AddObserver(new_stream.surface_updater.get());
   return new_stream;
 }
@@ -275,6 +275,13 @@ feedwire::DiscoverLaunchResult FeedStream::TriggerStreamLoad(
 }
 
 void FeedStream::InitializeComplete(WaitForStoreInitializeTask::Result result) {
+  if (result.cleared_for_account_mismatch) {
+    has_stored_data_.SetValue(false);
+    persistent_key_value_store_->ClearAll(base::DoNothing());
+    ClearClientDataPrefs();
+    delegate_->ClearAll();
+  }
+
   metadata_ = *std::move(result.startup_data.metadata);
   delegate_->SetFeedLaunchCuiMetadata(metadata_.feed_launch_cui_metadata());
   for (const feedstore::StreamData& stream_data :
@@ -351,9 +358,6 @@ void FeedStream::StreamLoadComplete(LoadStreamTask::Result result) {
   result_summary.load_from_store_status = result.load_from_store_status;
   result_summary.final_status = result.final_status;
   result_summary.is_initial_load = result.load_type == LoadType::kInitialLoad;
-  result_summary.loaded_new_content_from_network =
-      result.loaded_new_content_from_network;
-  result_summary.stored_content_age = result.stored_content_age;
   result_summary.stream_metadata = stream_metadata;
 
   metrics_reporter_->OnLoadStream(stream.type, result_summary, content_stats,
@@ -1299,10 +1303,8 @@ void FeedStream::ClearAll() {
 }
 
 void FeedStream::FinishClearAll() {
-  // Clear any experiments stored.
   has_stored_data_.SetValue(false);
-  feed::prefs::SetExperiments({}, *profile_prefs_);
-  feed::prefs::ClearClientInstanceId(*profile_prefs_);
+  ClearClientDataPrefs();
   SetMetadata(
       feedstore::MakeMetadata(delegate_->GetAccountInfo().gaia.ToString()));
 
@@ -1317,6 +1319,13 @@ void FeedStream::FinishClearAll() {
       TriggerStreamLoad(item.second.type);
     }
   }
+}
+
+void FeedStream::ClearClientDataPrefs() {
+  feed::prefs::SetExperiments({}, *profile_prefs_);
+  feed::prefs::ClearClientInstanceId(*profile_prefs_);
+  info_card_tracker_.ClearAllStates();
+  privacy_notice_card_tracker_.Clear();
 }
 
 ImageFetchId FeedStream::FetchImage(
@@ -1484,9 +1493,6 @@ void FeedStream::ReportFeedViewed(SurfaceId surface_id) {
   stream->surfaces.FeedViewed(surface_id);
 }
 
-void FeedStream::ReportPageLoaded(SurfaceId /*surface_id*/) {
-  metrics_reporter_->PageLoaded();
-}
 void FeedStream::ReportStreamScrolled(SurfaceId surface_id, int distance_dp) {
   FeedStreamSurface* surface = FindSurface(surface_id);
   if (!surface) {

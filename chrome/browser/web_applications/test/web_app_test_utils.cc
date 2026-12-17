@@ -38,6 +38,7 @@
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/to_string.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
@@ -54,6 +55,7 @@
 #include "chrome/browser/web_applications/model/display_override.h"
 #include "chrome/browser/web_applications/model/integrity_block_data.h"
 #include "chrome/browser/web_applications/model/isolation_data.h"
+#include "chrome/browser/web_applications/model/management_data.h"
 #include "chrome/browser/web_applications/model/migration_behavior.h"
 #include "chrome/browser/web_applications/model/migration_source.h"
 #include "chrome/browser/web_applications/model/pending_migration_info.h"
@@ -422,6 +424,35 @@ std::vector<blink::Manifest::ImageResource> CreateRandomHomeTabIcons(
   return icons;
 }
 
+std::vector<liburlpattern::Part> CreateRandomUrlPatternParts(
+    RandomHelper& random) {
+  std::vector<liburlpattern::Part> parts;
+  for (int j = random.next_uint(4) + 1; j >= 0; --j) {
+    liburlpattern::Part part;
+
+    std::vector<liburlpattern::PartType> part_types = {
+        liburlpattern::PartType::kFixed, liburlpattern::PartType::kFullWildcard,
+        liburlpattern::PartType::kSegmentWildcard};
+    std::vector<liburlpattern::Modifier> modifiers = {
+        liburlpattern::Modifier::kZeroOrMore,
+        liburlpattern::Modifier::kOptional, liburlpattern::Modifier::kOneOrMore,
+        liburlpattern::Modifier::kNone};
+    part.type = part_types[random.next_uint(part_types.size())];
+    part.value = "value" + base::NumberToString(j);
+    if (part.type == liburlpattern::PartType::kFullWildcard ||
+        part.type == liburlpattern::PartType::kSegmentWildcard) {
+      part.prefix = "prefix" + base::NumberToString(j);
+      part.name = "name" + base::NumberToString(j);
+      part.suffix = "suffix" + base::NumberToString(j);
+    }
+
+    part.modifier = modifiers[random.next_uint(modifiers.size())];
+
+    parts.push_back(std::move(part));
+  }
+  return parts;
+}
+
 std::vector<blink::SafeUrlPattern> CreateRandomUrlPatterns(
     RandomHelper& random) {
   std::vector<blink::SafeUrlPattern> url_patterns;
@@ -429,30 +460,31 @@ std::vector<blink::SafeUrlPattern> CreateRandomUrlPatterns(
   for (int i = random.next_uint(4) + 1; i >= 0; --i) {
     blink::SafeUrlPattern url_pattern;
 
-    for (int j = random.next_uint(4) + 1; j >= 0; --j) {
-      liburlpattern::Part part;
-
-      std::vector<liburlpattern::PartType> part_types = {
-          liburlpattern::PartType::kFixed,
-          liburlpattern::PartType::kFullWildcard,
-          liburlpattern::PartType::kSegmentWildcard};
-      std::vector<liburlpattern::Modifier> modifiers = {
-          liburlpattern::Modifier::kZeroOrMore,
-          liburlpattern::Modifier::kOptional,
-          liburlpattern::Modifier::kOneOrMore, liburlpattern::Modifier::kNone};
-      part.type = part_types[random.next_uint(part_types.size())];
-      part.value = "value" + base::NumberToString(j);
-      if (part.type == liburlpattern::PartType::kFullWildcard ||
-          part.type == liburlpattern::PartType::kSegmentWildcard) {
-        part.prefix = "prefix" + base::NumberToString(j);
-        part.name = "name" + base::NumberToString(j);
-        part.suffix = "suffix" + base::NumberToString(j);
-      }
-
-      part.modifier = modifiers[random.next_uint(modifiers.size())];
-
-      url_pattern.pathname.push_back(std::move(part));
+    if (random.next_bool()) {
+      url_pattern.protocol = CreateRandomUrlPatternParts(random);
     }
+    if (random.next_bool()) {
+      url_pattern.username = CreateRandomUrlPatternParts(random);
+    }
+    if (random.next_bool()) {
+      url_pattern.password = CreateRandomUrlPatternParts(random);
+    }
+    if (random.next_bool()) {
+      url_pattern.hostname = CreateRandomUrlPatternParts(random);
+    }
+    if (random.next_bool()) {
+      url_pattern.port = CreateRandomUrlPatternParts(random);
+    }
+    if (random.next_bool()) {
+      url_pattern.pathname = CreateRandomUrlPatternParts(random);
+    }
+    if (random.next_bool()) {
+      url_pattern.search = CreateRandomUrlPatternParts(random);
+    }
+    if (random.next_bool()) {
+      url_pattern.hash = CreateRandomUrlPatternParts(random);
+    }
+    url_pattern.options.ignore_case = random.next_bool();
 
     url_patterns.push_back(std::move(url_pattern));
   }
@@ -1069,37 +1101,30 @@ std::unique_ptr<WebApp> CreateRandomWebApp(
     app->SetWebAppChromeOsData(std::move(chromeos_data));
   }
 
-  WebApp::ExternalConfigMap management_to_external_config;
   for (WebAppManagement::Type type : management_types) {
-    if (type == WebAppManagement::kSync ||
-        type == WebAppManagement::kUserInstalled ||
-        WebAppManagement::IsIwaType(type)) {
+    if (!kSourcesWithInstallUrls.Has(type)) {
       continue;
     }
-    base::flat_set<GURL> install_urls;
-    base::flat_set<std::string> additional_policy_ids;
-    WebApp::ExternalManagementConfig config;
     if (random.next_bool()) {
-      install_urls.emplace(
-          params.base_url.Resolve("installer1_" + seed_str + "/"));
+      app->AddInstallUrl(
+          type, params.base_url.Resolve("installer1_" + seed_str + "/"));
     }
     if (random.next_bool()) {
-      install_urls.emplace(
-          params.base_url.Resolve("installer2_" + seed_str + "/"));
+      app->AddInstallUrl(
+          type, params.base_url.Resolve("installer2_" + seed_str + "/"));
     }
-    if (random.next_bool()) {
-      additional_policy_ids.emplace("policy_id_1_" + seed_str);
+    if (kSourcesWithAdditionalPolicyIds.Has(type)) {
+      if (random.next_bool()) {
+        app->AddAdditionalPolicyId("policy_id_1_" + seed_str);
+      }
+      if (random.next_bool()) {
+        app->AddAdditionalPolicyId("policy_id_2_" + seed_str);
+      }
     }
-    if (random.next_bool()) {
-      additional_policy_ids.emplace("policy_id_2_" + seed_str);
+    if (kSourcesWithPlaceholder.Has(type)) {
+      app->SetIsPlaceholder(type, random.next_bool());
     }
-    config.is_placeholder = random.next_bool();
-    config.install_urls = std::move(install_urls);
-    config.additional_policy_ids = std::move(additional_policy_ids);
-    management_to_external_config.insert_or_assign(type, std::move(config));
   }
-
-  app->SetWebAppManagementExternalConfigMap(management_to_external_config);
 
   app->SetAppSizeInBytes(random.next_uint());
   app->SetDataSizeInBytes(random.next_uint());
@@ -1430,8 +1455,10 @@ void AddInstallUrlData(PrefService* pref_service,
   DCHECK(app_to_update);
 
   // Adding external app data (source and URL) to web_app DB.
-  app_to_update->AddInstallURLToManagementExternalConfigMap(
-      ConvertExternalInstallSourceToSource(source), url);
+  WebAppManagement::Type management_type =
+      ConvertExternalInstallSourceToSource(source);
+  app_to_update->AddSource(management_type);
+  app_to_update->AddInstallUrl(management_type, url);
 }
 
 void AddInstallUrlAndPlaceholderData(PrefService* pref_service,
@@ -1445,8 +1472,15 @@ void AddInstallUrlAndPlaceholderData(PrefService* pref_service,
   DCHECK(app_to_update);
 
   // Adding install_url, source and placeholder information to the web_app DB.
-  app_to_update->AddExternalSourceInformation(
-      ConvertExternalInstallSourceToSource(source), url, is_placeholder);
+  WebAppManagement::Type management_type =
+      ConvertExternalInstallSourceToSource(source);
+  app_to_update->AddSource(management_type);
+  app_to_update->AddInstallUrl(management_type, url);
+  CHECK(!is_placeholder || kSourcesWithPlaceholder.Has(management_type))
+      << base::ToString(management_type);
+  if (kSourcesWithPlaceholder.Has(management_type)) {
+    app_to_update->SetIsPlaceholder(management_type, is_placeholder);
+  }
 }
 
 void SynchronizeOsIntegration(Profile* profile,

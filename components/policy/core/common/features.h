@@ -26,19 +26,16 @@ POLICY_EXPORT BASE_DECLARE_FEATURE(
 // Enables the addition of new security fields for SecOps.
 POLICY_EXPORT BASE_DECLARE_FEATURE(kEnhancedSecurityEventFields);
 
-// Returns true if `kEnhancedSecurityEventFields` is enabled and supported on
-// the current platform. On Windows 11 24H2+, this returns false due to hangs
-// during synchronous WLAN API queries.
-// TODO(crbug.com/577109904): Re-enable once network name query is asynchronous.
-POLICY_EXPORT bool IsEnhancedSecurityEventFieldsEnabled();
-
 // Controls if we can use the cec flag in PolicyData.
 POLICY_EXPORT BASE_DECLARE_FEATURE(kUseCECFlagInPolicyData);
 
-// When enabled, increases the maximum cloud policy cache size limit read from
-// disk (for both user and machine level caches) from 1 MB to 2 MB to
-// accommodate large enterprise policy sets.
-POLICY_EXPORT BASE_DECLARE_FEATURE(kUserPolicyCacheSizeLimit2MB);
+// Controls the maximum size of a user cloud policy cache that is read from
+// disk. When enabled, the limit is `kUserPolicyCacheSizeLimitMb` MiB (20 by
+// default, never less than 2). When disabled, user policy caches larger than
+// 2 MiB fail to load. Machine level policy caches are read before the
+// FeatureList is initialized, so they always use a 20 MiB limit.
+POLICY_EXPORT BASE_DECLARE_FEATURE(kUserPolicyCacheSizeLimit);
+POLICY_EXPORT extern const base::FeatureParam<int> kUserPolicyCacheSizeLimitMb;
 
 #if BUILDFLAG(IS_ANDROID)
 // Enables policy initialization for signed-in users in new entry points.
@@ -73,14 +70,6 @@ POLICY_EXPORT BASE_DECLARE_FEATURE(kEnableExtensionInstallPolicyFetching);
 // Note: Only has an effect on Mac and Windows where ShouldHonorPolicies()
 // performs platform-specific checks.
 POLICY_EXPORT BASE_DECLARE_FEATURE(kUseManagementServiceForSensitivePolicies);
-
-// When enabled, AzureActiveDirectoryDeviceStatusProvider only returns
-// CLOUD_DOMAIN for device-joined Azure AD accounts. When disabled (kill
-// switch), it falls back to the behavior of AzureActiveDirectoryStatusProvider,
-// returning CLOUD_DOMAIN for all Azure AD joined accounts (including
-// workplace-joined).
-POLICY_EXPORT BASE_DECLARE_FEATURE(
-    kFilterSensitivePoliciesOnWorkplaceJoinedDevices);
 
 // Modifies behavior of policies utilizing URLBlocklistManager.
 // When enabled, bypasses the wildcard "*" in the blocklist for internal

@@ -17,6 +17,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
@@ -24,10 +25,12 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/hit_test.h"
 #include "ui/base/interaction/element_test_util.h"
+#include "ui/base/interaction/element_tracker.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/base/ui_base_features.h"
+#include "ui/color/color_provider_key.h"
 #include "ui/compositor/compositor.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_type.h"
@@ -35,6 +38,8 @@
 #include "ui/display/screen.h"
 #include "ui/display/test/test_screen.h"
 #include "ui/events/event_utils.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/vector2d.h"
 #include "ui/views/animation/ink_drop.h"
 #include "ui/views/animation/test/ink_drop_host_test_api.h"
 #include "ui/views/animation/test/test_ink_drop.h"
@@ -45,6 +50,7 @@
 #include "ui/views/controls/styled_label.h"
 #include "ui/views/interaction/element_highlighter_views.h"
 #include "ui/views/interaction/element_tracker_views.h"
+#include "ui/views/interaction/view_subregion_anchor.h"
 #include "ui/views/layout/box_layout_view.h"
 #include "ui/views/style/platform_style.h"
 #include "ui/views/test/ax_event_counter.h"
@@ -211,6 +217,38 @@ class BubbleDialogDelegateViewTest : public ViewsTestBase {
     widget->Init(std::move(params));
     widget->Show();
     return widget;
+  }
+
+  // Changes the theme of `widget` so that its theme observers are notified. One
+  // of the two color modes always differs from the current one, so this works
+  // whether or not theme changes that keep the same color provider key are
+  // skipped.
+  static void ChangeWidgetTheme(Widget* widget) {
+    class ThemeChangedObserver : public WidgetObserver {
+     public:
+      explicit ThemeChangedObserver(Widget* widget) {
+        observation_.Observe(widget);
+      }
+
+      bool theme_changed() const { return theme_changed_; }
+
+      // WidgetObserver:
+      void OnWidgetThemeChanged(Widget* widget) override {
+        theme_changed_ = true;
+      }
+
+     private:
+      bool theme_changed_ = false;
+      base::ScopedObservation<Widget, WidgetObserver> observation_{this};
+    };
+
+    ThemeChangedObserver observer(widget);
+    for (const auto color_mode : {ui::ColorProviderKey::ColorMode::kDark,
+                                  ui::ColorProviderKey::ColorMode::kLight}) {
+      widget->SetColorModeOverride(color_mode);
+      widget->ThemeChanged();
+    }
+    EXPECT_TRUE(observer.theme_changed());
   }
 
  private:
@@ -1456,6 +1494,152 @@ TEST_F(BubbleDialogDelegateViewTest,
   bubble_widget->CloseNow();
 }
 
+namespace {
+
+DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kNonViewsAnchorElementId);
+
+// Fixture for testing bubbles anchored to a non-Views `ui::TrackedElement` when
+// anchor screen bounds change.
+class BubbleDialogDelegateViewNonViewsAnchorBoundsTest
+    : public BubbleDialogDelegateViewTest {
+ public:
+  BubbleDialogDelegateViewNonViewsAnchorBoundsTest() = default;
+  BubbleDialogDelegateViewNonViewsAnchorBoundsTest(
+      const BubbleDialogDelegateViewNonViewsAnchorBoundsTest&) = delete;
+  BubbleDialogDelegateViewNonViewsAnchorBoundsTest& operator=(
+      const BubbleDialogDelegateViewNonViewsAnchorBoundsTest&) = delete;
+  ~BubbleDialogDelegateViewNonViewsAnchorBoundsTest() override = default;
+
+  // BubbleDialogDelegateViewTest:
+  void SetUp() override {
+    BubbleDialogDelegateViewTest::SetUp();
+    anchor_widget_ = CreateTestWidget(Widget::InitParams::CLIENT_OWNS_WIDGET,
+                                      Widget::InitParams::TYPE_WINDOW);
+    anchor_ = std::make_unique<ui::test::TestElement>(
+        kNonViewsAnchorElementId,
+        ElementTrackerViews::GetContextForWidget(anchor_widget_.get()));
+    anchor_->SetScreenBounds(kInitialAnchorBounds);
+    anchor_->SetNativeView(anchor_widget_->GetNativeView());
+    anchor_->Show();
+
+    bubble_delegate_ =
+        new TestBubbleDialogDelegateView(views::BubbleAnchor(anchor_.get()));
+    bubble_delegate_->set_close_on_deactivate(/*close=*/false);
+    bubble_widget_ = BubbleDialogDelegateView::CreateBubble(bubble_delegate_);
+    bubble_widget_->Show();
+    initial_bubble_bounds_ = bubble_widget_->GetWindowBoundsInScreen();
+  }
+
+  void TearDown() override {
+    if (bubble_widget_) {
+      Widget* const widget = bubble_widget_.ExtractAsDangling();
+      bubble_delegate_ = nullptr;
+      widget->CloseNow();
+    }
+    anchor_.reset();
+    anchor_widget_.reset();
+    BubbleDialogDelegateViewTest::TearDown();
+  }
+
+ protected:
+  static constexpr gfx::Rect kInitialAnchorBounds{/*x=*/100, /*y=*/150,
+                                                  /*width=*/50, /*height=*/60};
+  static constexpr gfx::Vector2d kMoveOffset{/*x=*/40, /*y=*/30};
+
+  // Updates `element` to `bounds` and emits `kAnchorBoundsChangedEvent`.
+  void NotifyAnchorBoundsChanged(ui::test::TestElement* element,
+                                 const gfx::Rect& bounds) {
+    element->SetScreenBounds(bounds);
+    ui::ElementTracker::GetFrameworkDelegate()->NotifyCustomEvent(
+        element, ViewSubregionAnchor::kAnchorBoundsChangedEvent);
+  }
+
+  // Hides and destroys `anchor_` while keeping the bubble open.
+  void DestroyAnchor() {
+    anchor_->Hide();
+    anchor_.reset();
+  }
+
+  // Returns the non-Views tracked anchor element.
+  ui::test::TestElement* anchor() { return anchor_.get(); }
+
+  // Returns the open test bubble delegate.
+  TestBubbleDialogDelegateView* bubble_delegate() { return bubble_delegate_; }
+
+  // Returns the open test bubble widget.
+  Widget* bubble_widget() { return bubble_widget_; }
+
+  // Returns the bubble widget's screen bounds immediately after `Show()`.
+  const gfx::Rect& initial_bubble_bounds() const {
+    return initial_bubble_bounds_;
+  }
+
+ private:
+  // Host widget providing the native view and `ElementContext` for `anchor_`.
+  std::unique_ptr<Widget> anchor_widget_;
+  // Non-Views tracked element used as the bubble's anchor.
+  std::unique_ptr<ui::test::TestElement> anchor_;
+  // Delegate owned by `bubble_widget_`.
+  raw_ptr<TestBubbleDialogDelegateView> bubble_delegate_ = nullptr;
+  // Open bubble widget anchored to `anchor_`.
+  raw_ptr<Widget> bubble_widget_ = nullptr;
+  // Screen bounds of `bubble_widget_` before any anchor movement.
+  gfx::Rect initial_bubble_bounds_;
+};
+
+}  // namespace
+
+// Tests that `kAnchorBoundsChangedEvent` on a non-Views `TrackedElement`
+// repositions an open bubble to the updated screen bounds.
+TEST_F(BubbleDialogDelegateViewNonViewsAnchorBoundsTest,
+       AnchorBoundsChangedMovesBubble) {
+  // Move the anchor element and notify `ElementTracker`; the bubble widget
+  // should reposition by the exact same delta.
+  const gfx::Rect moved_bounds = kInitialAnchorBounds + kMoveOffset;
+  NotifyAnchorBoundsChanged(anchor(), moved_bounds);
+
+  EXPECT_EQ(moved_bounds, bubble_delegate()->GetAnchorRect());
+  EXPECT_EQ(initial_bubble_bounds() + kMoveOffset,
+            bubble_widget()->GetWindowBoundsInScreen());
+}
+
+// Tests that `kAnchorBoundsChangedEvent` from an unrelated `TrackedElement` in
+// the same `ElementContext` is ignored.
+TEST_F(BubbleDialogDelegateViewNonViewsAnchorBoundsTest,
+       IgnoresAnchorBoundsChangedFromOtherElement) {
+  // Events on a different element in the same context should be ignored.
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOtherElementId);
+  ui::test::TestElement other_element(kOtherElementId, anchor()->context());
+  other_element.SetScreenBounds(
+      gfx::Rect(/*x=*/300, /*y=*/300, /*width=*/50, /*height=*/60));
+  other_element.Show();
+
+  NotifyAnchorBoundsChanged(
+      &other_element,
+      gfx::Rect(/*x=*/340, /*y=*/330, /*width=*/50, /*height=*/60));
+
+  EXPECT_EQ(kInitialAnchorBounds, bubble_delegate()->GetAnchorRect());
+  EXPECT_EQ(initial_bubble_bounds(),
+            bubble_widget()->GetWindowBoundsInScreen());
+}
+
+// Tests that `kAnchorBoundsChangedEvent` updates the cached fallback bounds
+// even when the element is immediately hidden and destroyed.
+TEST_F(BubbleDialogDelegateViewNonViewsAnchorBoundsTest,
+       CachesUpdatedBoundsBeforeAnchorDestroyed) {
+  // Move, fire `kAnchorBoundsChangedEvent`, and immediately hide/destroy
+  // without an intervening `GetAnchorRect()` call; cached bounds must reflect
+  // the latest event.
+  const gfx::Rect moved_bounds = kInitialAnchorBounds + kMoveOffset;
+  NotifyAnchorBoundsChanged(anchor(), moved_bounds);
+  DestroyAnchor();
+
+  EXPECT_TRUE(bubble_delegate()->GetAnchor().IsNull());
+  EXPECT_EQ(moved_bounds, bubble_delegate()->GetAnchorRect());
+  EXPECT_EQ(initial_bubble_bounds() + kMoveOffset,
+            bubble_widget()->GetWindowBoundsInScreen());
+}
+
 // Anchoring Tests -------------------------------------------------------------
 
 class AnchorTestBubbleDialogDelegateView : public BubbleDialogDelegateView {
@@ -2326,6 +2510,47 @@ TEST_F(BubbleDialogDelegateViewTest, AcceptDragDrop) {
   EXPECT_TRUE(bubble_delegate->accept_drag_drop());
   bubble_delegate->set_accept_drag_drop(false);
   EXPECT_FALSE(bubble_delegate->accept_drag_drop());
+}
+
+// The anchor widget is observed as soon as the anchor is set, which is before
+// the bubble's own widget is created. A theme change of the anchor widget in
+// that window must not be forwarded to a null widget.
+TEST_F(BubbleDialogDelegateViewTest,
+       AnchorWidgetThemeChangeBeforeBubbleWidgetIsCreated) {
+  std::unique_ptr<Widget> anchor_widget = CreateTestWidget(
+      Widget::InitParams::CLIENT_OWNS_WIDGET, Widget::InitParams::TYPE_WINDOW);
+  BubbleDialogDelegate delegate(BubbleAnchor(anchor_widget->GetContentsView()),
+                                BubbleBorder::Arrow::TOP_LEFT);
+  ASSERT_EQ(anchor_widget.get(), delegate.anchor_widget());
+  ASSERT_EQ(nullptr, delegate.GetWidget());
+
+  ChangeWidgetTheme(anchor_widget.get());
+
+  EXPECT_EQ(anchor_widget.get(), delegate.anchor_widget());
+}
+
+// A delegate that is not owned by its widget outlives it, and keeps observing
+// the anchor widget until the delegate itself is destroyed. A theme change of
+// the anchor widget in that window must not be forwarded to a null widget.
+TEST_F(BubbleDialogDelegateViewTest,
+       AnchorWidgetThemeChangeAfterBubbleWidgetIsDestroyed) {
+  std::unique_ptr<Widget> anchor_widget = CreateTestWidget(
+      Widget::InitParams::CLIENT_OWNS_WIDGET, Widget::InitParams::TYPE_WINDOW);
+  auto delegate = std::make_unique<BubbleDialogDelegate>(
+      BubbleAnchor(anchor_widget->GetContentsView()),
+      BubbleBorder::Arrow::TOP_LEFT);
+  delegate->SetContentsView(std::make_unique<View>());
+  std::unique_ptr<Widget> bubble_widget =
+      BubbleDialogDelegate::CreateBubble(delegate.get());
+  ASSERT_EQ(bubble_widget.get(), delegate->GetWidget());
+
+  bubble_widget.reset();
+  ASSERT_EQ(nullptr, delegate->GetWidget());
+  ASSERT_EQ(anchor_widget.get(), delegate->anchor_widget());
+
+  ChangeWidgetTheme(anchor_widget.get());
+
+  EXPECT_EQ(anchor_widget.get(), delegate->anchor_widget());
 }
 
 }  // namespace views

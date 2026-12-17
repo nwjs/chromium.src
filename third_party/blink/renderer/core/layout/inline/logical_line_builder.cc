@@ -21,6 +21,8 @@
 #include "third_party/blink/renderer/core/layout/inline/text_fit_scale.h"
 #include "third_party/blink/renderer/core/layout/layout_text_combine.h"
 #include "third_party/blink/renderer/core/layout/logical_box_fragment.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/stable_sort.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/text/bidi_paragraph.h"
 
 namespace blink {
@@ -166,7 +168,7 @@ void LogicalLineBuilder::CreateLine(LineInfo* line_info,
   box_states_->OnEndPlaceItems(constraint_space_, line_box, baseline_type_);
 
   if (has_line_clamp_ellipsis) {
-    DCHECK(RuntimeEnabledFeatures::CSSLineClampLineBreakingEllipsisEnabled());
+    DCHECK(RuntimeEnabledFeatures::CSSLineClampEnabled());
     const auto& ellipsis_data = *main_line_helper->GetLineClampEllipsis();
     const ShapeResultView* shape_result_view =
         ShapeResultView::Create(ellipsis_data.shape_result);
@@ -330,7 +332,8 @@ InlineBoxState* LogicalLineBuilder::HandleItemResults(
       if (item_result.positioned_float) {
         if (!item_result.positioned_float->break_before_token) {
           line_box->AddChild(LogicalLineItem::PositionedFloat(
-              item, item_result.positioned_float));
+              item, item_result.positioned_float,
+              constraint_space_.GetWritingDirection()));
         }
       } else {
         line_box->AddChild(
@@ -498,8 +501,10 @@ InlineBoxState* LogicalLineBuilder::PlaceAtomicInline(
     // See "text-combine-justify.html".
     const LayoutUnit inline_offset =
         box->margins.inline_start + item_result->spacing_before;
+    const PhysicalBoxStrut margins = box->margins.ConvertToPhysical(
+        {constraint_space_.GetWritingMode(), TextDirection::kLtr});
     line_box->AddChild(std::move(item_result->layout_result),
-                       LogicalOffset{inline_offset, box->text_top},
+                       LogicalOffset{inline_offset, box->text_top}, margins,
                        item_result->inline_size, /* children_count */ 0,
                        item.BidiLevel());
   }
@@ -526,8 +531,10 @@ void LogicalLineBuilder::PlaceLayoutResult(InlineItemResult* item_result,
   }
 
   LayoutUnit line_top = item_result->margins.line_over - metrics.ascent;
+  const PhysicalBoxStrut margins = item_result->margins.ConvertToPhysical(
+      {constraint_space_.GetWritingMode(), TextDirection::kLtr});
   line_box->AddChild(std::move(item_result->layout_result),
-                     LogicalOffset{inline_offset, line_top},
+                     LogicalOffset{inline_offset, line_top}, margins,
                      item_result->inline_size, /* children_count */ 0,
                      item.BidiLevel());
 }
@@ -546,9 +553,11 @@ void LogicalLineBuilder::PlaceInitialLetterBox(const InlineItem& item,
   // Note: `item.Style()` which holds style of `<::first-letter>` should not be
   // include in `InlineBoxState::font_metrics` and `metrics`, because they
   // don't affect baseline of surrounding text.
+  const PhysicalBoxStrut margins = item_result->margins.ConvertToPhysical(
+      {constraint_space_.GetWritingMode(), TextDirection::kLtr});
   line_box->AddChild(
       std::move(item_result->layout_result),
-      LogicalOffset{item_result->margins.inline_start, LayoutUnit()},
+      LogicalOffset{item_result->margins.inline_start, LayoutUnit()}, margins,
       item_result->inline_size, /* children_count */ 0, item.BidiLevel());
 }
 
@@ -669,6 +678,9 @@ void LogicalLineBuilder::PlaceRubyAnnotation(
   }
   annotation_builder.CreateLine(&annotation_line, line_items,
                                 /* main_line_helper */ nullptr);
+  if (RuntimeEnabledFeatures::RubyDeferFloatsEnabled()) {
+    has_floating_items_ |= annotation_builder.HasFloatingItems();
+  }
   ApplyLeftAndRightExpansion(insets.first, insets.second,
                              base::span(*line_items));
 
@@ -783,12 +795,10 @@ void LogicalLineBuilder::BidiReorder(
               .subspan(column->start_index, column->size));
     }
     // The order is important for RubyBlockPositionCalculator::HandleRubyLine().
-    std::stable_sort(
-        column_list.begin(), column_list.end(),
-        [](const auto& column1, const auto& column2) {
-          int32_t diff = column2->start_index - column1->start_index;
-          return diff != 0 ? (diff > 0) : (column1->size > column2->size);
-        });
+    StableSort(column_list, [](const auto& column1, const auto& column2) {
+      int32_t diff = column2->start_index - column1->start_index;
+      return diff != 0 ? (diff > 0) : (column1->size > column2->size);
+    });
   }
 }
 

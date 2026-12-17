@@ -27,8 +27,10 @@
 #include <memory>
 
 #include "base/memory/raw_ptr.h"
+#include "build/branding_buildflags.h"
 #include "chrome/common/buildflags.h"
 #include "extensions/buildflags/buildflags.h"
+#include "services/on_device_model/public/cpp/buildflags.h"
 #include "ui/base/unowned_user_data/user_data_factory.h"
 
 class ActorBorderViewController;
@@ -74,6 +76,7 @@ class DataSharingBubbleController;
 class DesktopBrowserWindowCapabilities;
 class DevtoolsUIController;
 class EmbedderBrowserWindowFeatures;
+class ExclusiveAccessContext;
 class ExclusiveAccessManager;
 class ExtensionInstalledWatcher;
 class ExtensionKeybindingRegistryViews;
@@ -90,6 +93,7 @@ class InstantController;
 class IOSPromoController;
 class LocationBarModel;
 class MemorySaverOptInIPHController;
+class OmniboxLatencyTracker;
 class ProfileMenuCoordinator;
 class OrganizerPanelController;
 class ReadingListSidePanelCoordinator;
@@ -101,10 +105,12 @@ class SharingWindowController;
 class SidePanelRegistry;
 class SidePanelUI;
 class SigninViewController;
+class SplitViewCujController;
 class SplitViewIphController;
 class TabDragServiceFeature;
 class TabGroupFocusIphController;
 class TabListBridge;
+class TabStripFocusAnnouncer;
 
 namespace send_tab_to_self {
 class SendTabToSelfIphController;
@@ -113,12 +119,12 @@ class TabMenuModelDelegate;
 class TabStripModel;
 class TabStripServiceFeature;
 class TabsFromOtherDevicesSidePanelCoordinator;
+class ToastController;
 class ToastService;
 class TranslateController;
 class UnloadController;
 class UpgradeNotificationController;
 class VerticalTabIphController;
-class WebUIBrowserExclusiveAccessContext;
 class WebUIBrowserSidePanelUI;
 class WindowFeatureController;
 class WindowMetadataController;
@@ -143,6 +149,10 @@ class OverscrollPrefManager;
 
 #if BUILDFLAG(ENABLE_EXTENSIONS) && (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC))
 class DefaultSearchExtensionControlledController;
+#endif
+
+#if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
+class AIPageActionController;
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -188,6 +198,7 @@ class ExtensionSidePanelManager;
 namespace glic {
 class GlicIphController;
 class GlicSplitButtonController;
+class SelectionToolbarController;
 }  // namespace glic
 
 namespace lens {
@@ -373,6 +384,8 @@ class BrowserWindowFeatures {
   std::unique_ptr<DesktopBrowserWindowCapabilities>
       desktop_browser_window_capabilities_;
 
+  // The context must outlive the manager, which borrows it.
+  std::unique_ptr<ExclusiveAccessContext> exclusive_access_context_;
   std::unique_ptr<ExclusiveAccessManager> exclusive_access_manager_;
   std::unique_ptr<ExtensionInstalledWatcher> extension_installed_watcher_;
 
@@ -393,6 +406,8 @@ class BrowserWindowFeatures {
   std::unique_ptr<FindBarOwner> find_bar_owner_;
   std::unique_ptr<BrowserWindowFullscreenController> fullscreen_controller_;
   std::unique_ptr<glic::GlicIphController> glic_iph_controller_;
+  std::unique_ptr<glic::SelectionToolbarController>
+      glic_selection_toolbar_controller_;
   std::unique_ptr<glic::GlicSplitButtonController>
       glic_split_button_controller_;
   std::unique_ptr<HistoryClustersSidePanelCoordinator>
@@ -438,6 +453,7 @@ class BrowserWindowFeatures {
   std::unique_ptr<SharingWindowController> sharing_window_controller_;
   std::unique_ptr<SidePanelRegistry> side_panel_registry_;
   std::unique_ptr<SigninViewController> signin_view_controller_;
+  std::unique_ptr<SplitViewCujController> split_view_cuj_controller_;
   std::unique_ptr<SplitViewIphController> split_view_iph_controller_;
   std::unique_ptr<BrowserSyncedWindowDelegate> synced_window_delegate_;
   std::unique_ptr<TabDragServiceFeature> tab_drag_service_feature_;
@@ -454,6 +470,8 @@ class BrowserWindowFeatures {
   std::unique_ptr<TabsFromOtherDevicesSidePanelCoordinator>
       tabs_from_other_devices_side_panel_coordinator_;
   std::unique_ptr<ToastService> toast_service_;
+  // Must be destroyed before toast_service_, which owns its registry.
+  std::unique_ptr<ToastController> toast_controller_;
   std::unique_ptr<TranslateController> translate_bubble_controller_;
   std::unique_ptr<ttc::EntrypointController> ttc_entrypoint_controller_;
   std::unique_ptr<UpgradeNotificationController>
@@ -462,6 +480,7 @@ class BrowserWindowFeatures {
   std::unique_ptr<send_tab_to_self::SendTabToSelfIphController>
       send_tab_to_self_iph_controller_;
   std::unique_ptr<TabGroupFocusIphController> tab_group_focus_iph_controller_;
+  std::unique_ptr<TabStripFocusAnnouncer> tab_strip_focus_announcer_;
   std::unique_ptr<VerticalTabIphController> vertical_tab_iph_controller_;
   std::unique_ptr<tabs::VerticalTabStripStateController>
       vertical_tab_strip_state_controller_;
@@ -497,6 +516,7 @@ class BrowserWindowFeatures {
       memory_saver_opt_in_iph_controller_;
   std::unique_ptr<new_tab_footer::NewTabFooterController>
       new_tab_footer_controller_;
+  std::unique_ptr<OmniboxLatencyTracker> omnibox_latency_tracker_;
   std::unique_ptr<omnibox::OmniboxPopupCloser> omnibox_popup_closer_;
   std::unique_ptr<ScrimViewController> scrim_view_controller_;
   std::unique_ptr<tab_groups::SharedTabGroupFeedbackController>
@@ -508,8 +528,6 @@ class BrowserWindowFeatures {
       split_tab_highlight_controller_;
 
   // Members owned only when a WebUIBrowserWindow is used.
-  std::unique_ptr<WebUIBrowserExclusiveAccessContext>
-      webui_browser_exclusive_access_context_;
   std::unique_ptr<WebUIBrowserSidePanelUI> webui_browser_side_panel_ui_;
 
   // Platform-specific members.
@@ -557,6 +575,10 @@ class BrowserWindowFeatures {
       default_search_extension_controlled_controller_;
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+
+#if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
+  std::unique_ptr<AIPageActionController> ai_page_action_controller_;
+#endif
 
   // Non-owning references.
   // TODO(crbug.com/423956131): Remove this.

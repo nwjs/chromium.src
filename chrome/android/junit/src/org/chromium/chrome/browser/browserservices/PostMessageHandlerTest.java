@@ -22,6 +22,7 @@ import android.os.Bundle;
 import androidx.browser.customtabs.CustomTabsService;
 import androidx.browser.customtabs.PostMessageBackend;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -48,6 +49,8 @@ import org.chromium.content_public.browser.RenderFrameHost;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.WebContentsObserver;
 import org.chromium.mojo_base.mojom.UnguessableToken;
+import org.chromium.net.GURLUtils;
+import org.chromium.net.GURLUtilsJni;
 import org.chromium.url.GURL;
 
 /** Unit tests for {@link PostMessageHandler}. */
@@ -75,6 +78,7 @@ public class PostMessageHandlerTest {
     @Mock private MessagePort mSecondLocalPort;
     @Mock private MessagePort mSecondRemotePort;
     @Captor private ArgumentCaptor<WebContentsObserver> mObserverCaptor;
+    @Mock private GURLUtils.Natives mGURLUtilsJni;
 
     private PostMessageHandler mHandler;
 
@@ -94,7 +98,14 @@ public class PostMessageHandlerTest {
                 .thenReturn(new MessagePort[] {mSecondLocalPort, mSecondRemotePort});
         lenient().when(mNavigation.hasCommitted()).thenReturn(true);
         lenient().when(mNavigation.isSameDocument()).thenReturn(false);
+        GURLUtilsJni.setInstanceForTesting(mGURLUtilsJni);
+        lenient().when(mGURLUtilsJni.getOrigin(any())).thenReturn("https://www.example.com");
         mHandler = new PostMessageHandler(mPostMessageBackend);
+    }
+
+    @After
+    public void tearDown() {
+        GURLUtilsJni.setInstanceForTesting(null);
     }
 
     @Test
@@ -399,7 +410,7 @@ public class PostMessageHandlerTest {
     public void testMessageCallbackSendsOriginInBundle() {
         MessageCallback callback = initializeAndCaptureMessageCallback();
 
-        callback.onMessage(new MessagePayload("test_message"), null, "https://www.example.com");
+        callback.onMessage(new MessagePayload("test_message"), null);
 
         ArgumentCaptor<Bundle> bundleCaptor = ArgumentCaptor.forClass(Bundle.class);
         verify(mPostMessageBackend).onPostMessage(eq("test_message"), bundleCaptor.capture());
@@ -409,47 +420,84 @@ public class PostMessageHandlerTest {
     }
 
     @Test
-    public void testMessageCallbackWithCrossOriginSenderOrigin() {
+    public void testMessageCallbackUsesOriginCapturedAtChannelCreation() {
         MessageCallback callback = initializeAndCaptureMessageCallback();
 
-        callback.onMessage(new MessagePayload("test_message"), null, "https://evil.example.com");
+        // The document navigates away after the channel was created. A message already queued on
+        // the UI task runner must still be attributed to the document that sent it, not to
+        // whatever happens to be committed by the time it is delivered. These stubs are lenient
+        // precisely because the handler must no longer consult them.
+        lenient()
+                .when(mMainFrame.getLastCommittedURL())
+                .thenReturn(new GURL("https://other.example.com/p"));
+        lenient().when(mGURLUtilsJni.getOrigin(any())).thenReturn("https://other.example.com");
+
+        callback.onMessage(new MessagePayload("test_message"), null);
 
         ArgumentCaptor<Bundle> bundleCaptor = ArgumentCaptor.forClass(Bundle.class);
         verify(mPostMessageBackend).onPostMessage(eq("test_message"), bundleCaptor.capture());
-        Bundle bundle = bundleCaptor.getValue();
-        assertNotNull(bundle);
-        assertEquals("https://evil.example.com", bundle.getString(POST_MESSAGE_ORIGIN));
+        assertEquals(
+                "https://www.example.com", bundleCaptor.getValue().getString(POST_MESSAGE_ORIGIN));
     }
 
     @Test
-    public void testMessageCallbackWithNullSenderOriginSendsNullBundle() {
+    public void testMessageCallbackWithEmptyOriginSendsNullBundle() {
+        when(mGURLUtilsJni.getOrigin(any())).thenReturn("");
         MessageCallback callback = initializeAndCaptureMessageCallback();
 
-        callback.onMessage(new MessagePayload("test_message"), null, null);
+        callback.onMessage(new MessagePayload("test_message"), null);
 
         verify(mPostMessageBackend).onPostMessage("test_message", null);
     }
 
     @Test
-    public void testMessageCallbackWithEmptySenderOriginSendsNullBundle() {
-        MessageCallback callback = initializeAndCaptureMessageCallback();
+    public void testMessageCallbackWithNullMainFrameUrlSendsNullBundle() {
+        when(mMainFrame.getLastCommittedURL()).thenReturn(null);
+        MessageCallback callback = initializeAndCaptureMessageCallback(/* targetUri= */ null);
 
-        callback.onMessage(new MessagePayload("test_message"), null, "");
+        callback.onMessage(new MessagePayload("test_message"), null);
 
         verify(mPostMessageBackend).onPostMessage("test_message", null);
     }
 
     @Test
-    public void testMessageCallbackWithOpaqueSenderOrigin() {
-        MessageCallback callback = initializeAndCaptureMessageCallback();
+    public void testMessageCallbackWithEmptyMainFrameUrlSendsNullBundle() {
+        when(mMainFrame.getLastCommittedURL()).thenReturn(GURL.emptyGURL());
+        MessageCallback callback = initializeAndCaptureMessageCallback(/* targetUri= */ null);
 
-        callback.onMessage(new MessagePayload("test_message"), null, "null");
+        callback.onMessage(new MessagePayload("test_message"), null);
 
-        ArgumentCaptor<Bundle> bundleCaptor = ArgumentCaptor.forClass(Bundle.class);
-        verify(mPostMessageBackend).onPostMessage(eq("test_message"), bundleCaptor.capture());
-        Bundle bundle = bundleCaptor.getValue();
-        assertNotNull(bundle);
-        assertEquals("null", bundle.getString(POST_MESSAGE_ORIGIN));
+        verify(mPostMessageBackend).onPostMessage("test_message", null);
+    }
+
+    @Test
+    public void testMessageCallbackWithInvalidMainFrameUrlSendsNullBundle() {
+        when(mMainFrame.getLastCommittedURL()).thenReturn(new GURL("invalid url"));
+        MessageCallback callback = initializeAndCaptureMessageCallback(/* targetUri= */ null);
+
+        callback.onMessage(new MessagePayload("test_message"), null);
+
+        verify(mPostMessageBackend).onPostMessage("test_message", null);
+    }
+
+    @Test
+    public void testMessageCallbackWithNullMainFrameSendsNullBundle() {
+        when(mWebContents.getMainFrame()).thenReturn(null);
+        MessageCallback callback = initializeAndCaptureMessageCallback(/* targetUri= */ null);
+
+        callback.onMessage(new MessagePayload("test_message"), null);
+
+        verify(mPostMessageBackend).onPostMessage("test_message", null);
+    }
+
+    @Test
+    public void testMessageCallbackWithOpaqueMainFrameOriginSendsNullBundle() {
+        when(mMainFrame.getLastCommittedOrigin()).thenReturn(createOpaqueOrigin());
+        MessageCallback callback = initializeAndCaptureMessageCallback(/* targetUri= */ null);
+
+        callback.onMessage(new MessagePayload("test_message"), null);
+
+        verify(mPostMessageBackend).onPostMessage("test_message", null);
     }
 
     @Test
@@ -457,7 +505,7 @@ public class PostMessageHandlerTest {
         MessageCallback callback = initializeAndCaptureMessageCallback();
         when(mFirstLocalPort.isTransferred()).thenReturn(true);
 
-        callback.onMessage(new MessagePayload("test_message"), null, "https://www.example.com");
+        callback.onMessage(new MessagePayload("test_message"), null);
 
         verify(mPostMessageBackend, never()).onPostMessage(any(), any());
     }
@@ -467,7 +515,7 @@ public class PostMessageHandlerTest {
         MessageCallback callback = initializeAndCaptureMessageCallback();
         when(mWebContents.isDestroyed()).thenReturn(true);
 
-        callback.onMessage(new MessagePayload("test_message"), null, "https://www.example.com");
+        callback.onMessage(new MessagePayload("test_message"), null);
 
         verify(mPostMessageBackend, never()).onPostMessage(any(), any());
     }
@@ -477,7 +525,7 @@ public class PostMessageHandlerTest {
         MessageCallback callback = initializeAndCaptureMessageCallback();
         mHandler.reset(null);
 
-        callback.onMessage(new MessagePayload("test_message"), null, "https://www.example.com");
+        callback.onMessage(new MessagePayload("test_message"), null);
 
         verify(mPostMessageBackend, never()).onPostMessage(any(), any());
     }
@@ -699,6 +747,61 @@ public class PostMessageHandlerTest {
         assertEquals(
                 CustomTabsService.RESULT_FAILURE_MESSAGING_ERROR,
                 mHandler.postMessageFromClientApp("message after render process gone"));
+    }
+
+    @Test
+    public void testSetPostMessageBackendDisconnectsOldChannelAndPreservesWebContents() {
+        resetAndFinishInitialNavigation();
+        mHandler.initializeWithPostMessageUri(SOURCE_URI, TARGET_URI);
+        verify(mPostMessageBackend).onNotifyMessageChannelReady(null);
+
+        PostMessageBackend newBackend = mock(PostMessageBackend.class);
+        mHandler.setPostMessageBackend(newBackend);
+
+        verify(mFirstLocalPort).close();
+        verify(mPostMessageBackend).onDisconnectChannel(any());
+        assertEquals(mWebContents, mHandler.getWebContentsForTesting());
+        assertNull(mHandler.getPostMessageUriForTesting());
+        assertNull(mHandler.getPostMessageTargetUriForTesting());
+        assertEquals(newBackend, mHandler.getPostMessageBackendForTesting());
+
+        mHandler.initializeWithPostMessageUri(SOURCE_URI, TARGET_URI);
+        ArgumentCaptor<MessageCallback> secondCallbackCaptor =
+                ArgumentCaptor.forClass(MessageCallback.class);
+        verify(mSecondLocalPort).setMessageCallback(secondCallbackCaptor.capture(), any());
+        verify(newBackend).onNotifyMessageChannelReady(null);
+
+        secondCallbackCaptor.getValue().onMessage(new MessagePayload("hello_reattached"), null);
+        verify(newBackend).onPostMessage(eq("hello_reattached"), any(Bundle.class));
+        verify(mPostMessageBackend, never()).onPostMessage(any(), any());
+    }
+
+    @Test
+    public void testSetPostMessageBackendFromBackgroundThreadDefersFieldMutationToUiThread()
+            throws Exception {
+        resetAndFinishInitialNavigation();
+        mHandler.initializeWithPostMessageUri(SOURCE_URI, TARGET_URI);
+        verify(mPostMessageBackend).onNotifyMessageChannelReady(null);
+
+        PostMessageBackend newBackend = mock(PostMessageBackend.class);
+        Thread binderThread = new Thread(() -> mHandler.setPostMessageBackend(newBackend));
+        binderThread.start();
+        binderThread.join();
+
+        // Field updates and channel teardown must wait for the UI thread rather than racing on the
+        // calling Binder thread.
+        assertEquals(mPostMessageBackend, mHandler.getPostMessageBackendForTesting());
+        assertEquals(SOURCE_URI, mHandler.getPostMessageUriForTesting());
+        assertEquals(TARGET_URI, mHandler.getPostMessageTargetUriForTesting());
+        verify(mFirstLocalPort, never()).close();
+
+        ShadowLooper.runUiThreadTasks();
+
+        verify(mFirstLocalPort).close();
+        verify(mPostMessageBackend).onDisconnectChannel(any());
+        assertEquals(newBackend, mHandler.getPostMessageBackendForTesting());
+        assertNull(mHandler.getPostMessageUriForTesting());
+        assertNull(mHandler.getPostMessageTargetUriForTesting());
     }
 
     /** Builds an opaque {@link org.chromium.url.Origin}, as a sandboxed frame would have. */

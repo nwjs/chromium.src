@@ -26,6 +26,7 @@
 
 #include "third_party/blink/renderer/core/dom/tree_scope.h"
 
+#include "base/no_destructor.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_observable_array_css_style_sheet.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_throw_dom_exception.h"
 #include "third_party/blink/renderer/core/animation/document_animations.h"
@@ -40,6 +41,7 @@
 #include "third_party/blink/renderer/core/dom/events/event_path.h"
 #include "third_party/blink/renderer/core/dom/focusable.h"
 #include "third_party/blink/renderer/core/dom/id_target_observer_registry.h"
+#include "third_party/blink/renderer/core/dom/patch_marker_map.h"
 #include "third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/scroll_marker_pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
@@ -134,12 +136,12 @@ Element* TreeScope::getElementById(const AtomicString& element_id) const {
 const HeapVector<Member<Element>>& TreeScope::GetAllElementsById(
     const AtomicString& element_id) const {
   using Holder = DisallowNewWrapper<HeapVector<Member<Element>>>;
-  DEFINE_STATIC_LOCAL(Persistent<Holder>, empty_holder,
-                      (MakeGarbageCollected<Holder>()));
+  static base::NoDestructor<Persistent<Holder>> empty_holder(
+      MakeGarbageCollected<Holder>());
   if (element_id.empty())
-    return empty_holder->Value();
+    return (*empty_holder)->Value();
   if (!elements_by_id_)
-    return empty_holder->Value();
+    return (*empty_holder)->Value();
   return elements_by_id_->GetAllElementsById(element_id, *this);
 }
 
@@ -163,6 +165,22 @@ void TreeScope::RemoveElementById(const AtomicString& element_id,
   if (id_target_observer_registry_) {
     id_target_observer_registry_->NotifyObservers(element_id);
   }
+}
+
+void TreeScope::AddPatchMarker(ProcessingInstruction& marker) {
+  if (!patch_markers_by_name_) {
+    patch_markers_by_name_ = MakeGarbageCollected<PatchMarkerMap>();
+  }
+  patch_markers_by_name_->Add(marker);
+}
+
+ProcessingInstruction* TreeScope::FindPatchMarker(
+    const AtomicString& name,
+    const ContainerNode& scope) const {
+  if (!patch_markers_by_name_) {
+    return nullptr;
+  }
+  return patch_markers_by_name_->FindFirstWithin(name, scope);
 }
 
 Node* TreeScope::AncestorInThisScope(Node* node) const {
@@ -589,24 +607,15 @@ Element* TreeScope::FindAnchorWithName(const String& name) {
   // TODO(crbug.com/369219144): Should this be Traversal<HTMLAnchorElementBase>?
   for (HTMLAnchorElement& anchor :
        Traversal<HTMLAnchorElement>::StartsAfter(RootNode())) {
-    if (RootNode().GetDocument().InQuirksMode()) {
-      // Quirks mode: Try case-sensitive matching first to align with Firefox
-      // and Safari, but fall back to case-insensitive for legacy compat.
-      // Count usage to measure impact before removing fallback.
-      // See https://crbug.com/40829784
-      if (anchor.GetName() == name) {
-        UseCounter::Count(RootNode().GetDocument(),
-                          WebFeature::kAnchorCaseSensitiveMatch);
-        return &anchor;
-      } else if (DeprecatedEqualIgnoringCase(anchor.GetName(), name)) {
-        UseCounter::Count(RootNode().GetDocument(),
-                          WebFeature::kAnchorCaseInsensitiveMatch);
-        return &anchor;
-      }
-    } else {
-      // Strict mode, names need to match exactly.
-      if (anchor.GetName() == name)
-        return &anchor;
+    if (anchor.GetName() == name) {
+      return &anchor;
+    }
+    // When the flag is disabled, fall back to case-insensitive matching in
+    // quirks mode for legacy compat. See https://crbug.com/40829784.
+    if (!RuntimeEnabledFeatures::CaseSensitiveAnchorMatchingEnabled() &&
+        RootNode().GetDocument().InQuirksMode() &&
+        DeprecatedEqualIgnoringCase(anchor.GetName(), name)) {
+      return &anchor;
     }
   }
   return nullptr;
@@ -618,11 +627,14 @@ Node* TreeScope::FindAnchor(const String& fragment) {
   // 1. Let fragment be the document's URL's fragment.
 
   // 2. If fragment is "", top of the document.
-  // TODO(1117212) Move empty check to here.
+  if (fragment.empty()) {
+    return &GetDocument();
+  }
 
   // 3. Try the raw fragment (for HTML documents; skip it for `svgView()`).
   // TODO(1117212) Remove this 'raw' check, or make it actually 'raw'
-  if (!GetDocument().IsSVGDocument()) {
+  const bool is_svg_document = GetDocument().IsSVGDocument();
+  if (!is_svg_document) {
     anchor = FindAnchorWithName(fragment);
     if (anchor)
       return anchor;
@@ -632,13 +644,15 @@ Node* TreeScope::FindAnchor(const String& fragment) {
   // 5. Let decodedFragment be the UTF-8 decode without BOM of fragmentBytes.
   String name = DecodeUrlEscapeSequences(fragment, DecodeUrlMode::kUtf8);
   // 6. Try decodedFragment.
-  anchor = FindAnchorWithName(name);
-  if (anchor)
-    return anchor;
+  if (is_svg_document || name != fragment) {
+    anchor = FindAnchorWithName(name);
+    if (anchor) {
+      return anchor;
+    }
+  }
 
   // 7. If decodedFragment is "top", top of the document.
-  // TODO(1117212) Move the IsEmpty check to step 2.
-  if (fragment.empty() || EqualIgnoringAsciiCase(name, "top")) {
+  if (EqualIgnoringAsciiCase(name, "top")) {
     anchor = &GetDocument();
   }
 
@@ -928,6 +942,7 @@ void TreeScope::Trace(Visitor* visitor) const {
   visitor->Trace(selection_);
   visitor->Trace(elements_by_id_);
   visitor->Trace(image_maps_by_name_);
+  visitor->Trace(patch_markers_by_name_);
   visitor->Trace(scoped_style_resolver_);
   visitor->Trace(radio_button_group_scope_);
   visitor->Trace(svg_tree_scoped_resources_);

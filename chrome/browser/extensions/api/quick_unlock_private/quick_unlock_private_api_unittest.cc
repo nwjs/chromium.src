@@ -23,16 +23,18 @@
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
 #include "base/test/bind.h"
-#include "base/test/metrics/histogram_tester.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "chrome/browser/ash/login/quick_unlock/auth_token.h"
 #include "chrome/browser/ash/login/quick_unlock/pin_backend.h"
 #include "chrome/browser/ash/login/quick_unlock/pin_storage_prefs.h"
+#include "chrome/browser/ash/login/quick_unlock/quick_unlock_factory.h"
+#include "chrome/browser/ash/login/quick_unlock/quick_unlock_storage.h"
 #include "chrome/browser/ash/login/quick_unlock/quick_unlock_utils.h"
 #include "chrome/browser/ash/login/smart_lock/smart_lock_service.h"
 #include "chrome/browser/ash/login/smart_lock/smart_lock_service_factory.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
+#include "chrome/browser/ash/login/users/profile_user_manager_controller.h"
+#include "chrome/browser/ash/login/users/scoped_account_id_annotator.h"
 #include "chrome/browser/extensions/extension_api_unittest.h"
 #include "chrome/browser/prefs/browser_prefs.h"
 #include "chrome/test/base/testing_browser_process.h"
@@ -203,19 +205,12 @@ class QuickUnlockPrivateUnitTest
     // Manually call InitializeExtensionService() instead of calling
     // ExtensionApiUnittest::SetUp().
     ExtensionServiceTestBase::SetUp();
-    ExtensionServiceInitParams params;
-    params.testing_factories = GetTestingFactories();
-    InitializeExtensionService(std::move(params));
-    set_extension(ExtensionBuilder("Test").Build());
 
-    // Retrieve the TestingPrefServiceSyncable that was automatically created.
-    test_pref_service_ = testing_pref_service();
-
-    // Migrate logic from the old CreateProfile method.
     AccountId auth_account_id =
         AccountId::FromUserEmailGaiaId(kTestUserEmail, GaiaId("gaia"));
 
-    // Ensure the primary user exists by explicitly logging them in.
+    // Ensure the primary user exists and annotate the profile created by
+    // `InitializeExtensionService()` so `BrowserContextHelper` resolves it.
     auto* user_manager = user_manager::UserManager::Get();
     ASSERT_TRUE(
         user_manager::TestHelper(user_manager).AddRegularUser(auth_account_id));
@@ -223,11 +218,20 @@ class QuickUnlockPrivateUnitTest
         auth_account_id,
         user_manager::TestHelper::GetFakeUsernameHash(auth_account_id),
         /*new_user=*/false, /*has_active_session=*/false);
+    profile_user_manager_controller_ =
+        std::make_unique<ash::ProfileUserManagerController>(
+            testing_profile_manager()->profile_manager(), user_manager);
+    {
+      ash::ScopedAccountIdAnnotator annotator(
+          testing_profile_manager()->profile_manager(), auth_account_id);
+      ExtensionServiceInitParams params;
+      params.testing_factories = GetTestingFactories();
+      InitializeExtensionService(std::move(params));
+    }
+    set_extension(ExtensionBuilder("Test").Build());
 
-    // Setup the primary user mapping.
-    ash::ProfileHelper::Get()->SetUserToProfileMappingForTesting(
-        user_manager->FindUser(auth_account_id), profile());
-    ash::ProfileHelper::SetAlwaysReturnPrimaryUserForTesting(true);
+    // Retrieve the TestingPrefServiceSyncable that was automatically created.
+    test_pref_service_ = testing_pref_service();
 
     // Generate an auth token.
     auth_token_user_context_.SetAccountId(auth_account_id);
@@ -279,6 +283,7 @@ class QuickUnlockPrivateUnitTest
     test_pref_service_ = nullptr;
 
     ExtensionApiUnittest::TearDown();
+    profile_user_manager_controller_.reset();
 
     ash::SystemSaltGetter::Shutdown();
     ash::UserDataAuthClient::Shutdown();
@@ -551,25 +556,6 @@ class QuickUnlockPrivateUnitTest
         .SetUserPinLength(account_id, 0);
   }
 
-  bool IsBackfillNeeded() {
-    const AccountId account_id = AccountId::FromUserEmail(kTestUserEmail);
-    return user_manager::KnownUser(
-               TestingBrowserProcess::GetGlobal()->local_state())
-        .PinAutosubmitIsBackfillNeeded(account_id);
-  }
-
-  void SetBackfillNotNeeded() {
-    const AccountId account_id = AccountId::FromUserEmail(kTestUserEmail);
-    user_manager::KnownUser(TestingBrowserProcess::GetGlobal()->local_state())
-        .PinAutosubmitSetBackfillNotNeeded(account_id);
-  }
-
-  void SetBackfillNeededForTests() {
-    const AccountId account_id = AccountId::FromUserEmail(kTestUserEmail);
-    user_manager::KnownUser(TestingBrowserProcess::GetGlobal()->local_state())
-        .PinAutosubmitSetBackfillNeededForTests(account_id);
-  }
-
   void OnUpdateUserPods() {
     const AccountId account_id = AccountId::FromUserEmail(kTestUserEmail);
     ash::quick_unlock::PinBackend::GetInstance()->GetExposedPinLength(
@@ -578,23 +564,6 @@ class QuickUnlockPrivateUnitTest
 
   void SetPin(const std::string& pin) {
     RunSetModes(QuickUnlockModeList{QuickUnlockMode::kPin}, {pin});
-  }
-
-  void SetPinForBackfillTests(const std::string& pin) {
-    // No PIN set. By default IsBackfillNeeded should return true.
-    ASSERT_EQ(IsBackfillNeeded(), true);
-
-    // Set PIN. Backfill must be marked as 'not needed' internally by the API.
-    SetPin(pin);
-    ASSERT_EQ(IsBackfillNeeded(), false);
-    ASSERT_EQ(HasUserValueForPinAutosubmitPref(), false);
-
-    // Set 'backfill needed' and clear the exposed length to simulate a PIN that
-    // was set before the PIN auto submit feature existed.
-    SetBackfillNeededForTests();
-    ClearExposedPinLength();
-    ASSERT_EQ(IsBackfillNeeded(), true);
-    ASSERT_EQ(GetExposedPinLength(), 0);
   }
 
   void ClearPin() { RunSetModes(QuickUnlockModeList{}, CredentialList{}); }
@@ -666,6 +635,8 @@ class QuickUnlockPrivateUnitTest
   }
 
   std::unique_ptr<session_manager::SessionManager> session_manager_;
+  std::unique_ptr<ash::ProfileUserManagerController>
+      profile_user_manager_controller_;
   std::unique_ptr<ash::AuthPartsImpl> auth_parts_;
   QuickUnlockPrivateSetModesFunction::ModesChangedEventHandler
       modes_changed_handler_;
@@ -803,6 +774,27 @@ TEST_P(QuickUnlockPrivateUnitTest, VerifyAuthenticationAgainstPIN) {
   EXPECT_FALSE(TryAuthenticate("000000"));
   EXPECT_TRUE(TryAuthenticate("111111"));
   EXPECT_FALSE(TryAuthenticate("000000"));
+}
+
+// Setting a cryptohome-based PIN removes a PIN that was previously set with
+// the prefs-based backend, so that the new PIN is the one used to authenticate.
+TEST_P(QuickUnlockPrivateUnitTest, SetCryptohomePinRemovesPrefsPin) {
+  if (GetParam() != TestType::kCryptohome) {
+    GTEST_SKIP() << "Only relevant when cryptohome-based PIN is supported.";
+  }
+
+  ash::quick_unlock::PinStoragePrefs* pin_storage_prefs =
+      ash::quick_unlock::QuickUnlockFactory::GetForProfile(profile())
+          ->pin_storage_prefs();
+  pin_storage_prefs->SetPin("111111");
+  ASSERT_TRUE(pin_storage_prefs->IsPinSet());
+
+  RunSetModes(QuickUnlockModeList{QuickUnlockMode::kPin}, {"222222"});
+
+  EXPECT_FALSE(pin_storage_prefs->IsPinSet());
+  EXPECT_TRUE(IsPinSetInBackend());
+  EXPECT_FALSE(TryAuthenticate("111111"));
+  EXPECT_TRUE(TryAuthenticate("222222"));
 }
 
 // Verifies that the number of modes and the number of passwords given must be
@@ -1053,64 +1045,20 @@ TEST_P(QuickUnlockPrivateUnitTest, PinAutosubmitClearLengthOnUiUpdate) {
   EXPECT_EQ(GetExposedPinLength(), 0);
 }
 
-// Tests that the backfill operation sets a user value for the auto submit pref
-// for users who have set a PIN in a version of Chrome OS that did not support
-// auto submit.
-TEST_P(QuickUnlockPrivateUnitTest, PinAutosubmitBackfillDefaultPinLength) {
-  base::HistogramTester histogram_tester;
-  SetPinForBackfillTests("123456");
+// If the exposed PIN length is unknown (e.g. it was lost from local state), a
+// successful authentication attempt exposes the actual PIN length without
+// changing the user's auto submit preference.
+TEST_P(QuickUnlockPrivateUnitTest, PinAutosubmitRestoreLengthOnAuthSuccess) {
+  SetPin("1234567");
+  EXPECT_EQ(GetExposedPinLength(), 7);
+  ClearExposedPinLength();
+  EXPECT_EQ(GetExposedPinLength(), 0);
 
-  // A successful authentication attempt will backfill the user value.
-  EXPECT_TRUE(TryAuthenticate("123456"));
-  EXPECT_EQ(GetExposedPinLength(), 6);
-  EXPECT_TRUE(HasUserValueForPinAutosubmitPref());
-  EXPECT_TRUE(GetAutosubmitPrefVal());
-  EXPECT_FALSE(IsBackfillNeeded());
-
-  histogram_tester.ExpectUniqueSample(
-      "Ash.Login.PinAutosubmit.Backfill",
-      ash::quick_unlock::PinBackend::BackfillEvent::kEnabled, 1);
-}
-
-// No backfill operation if the PIN is longer than 6 digits.
-TEST_P(QuickUnlockPrivateUnitTest, PinAutosubmitBackfillNonDefaultPinLength) {
-  base::HistogramTester histogram_tester;
-
-  SetPinForBackfillTests("1234567");
-
-  // A successful authentication attempt will backfill the user value to false.
+  // Authenticate with the correct pin. The actual length is exposed.
   EXPECT_TRUE(TryAuthenticate("1234567"));
-  EXPECT_EQ(GetExposedPinLength(), 0);
-  EXPECT_TRUE(HasUserValueForPinAutosubmitPref());
-  EXPECT_FALSE(GetAutosubmitPrefVal());
-  EXPECT_FALSE(IsBackfillNeeded());
-
-  histogram_tester.ExpectUniqueSample(
-      "Ash.Login.PinAutosubmit.Backfill",
-      ash::quick_unlock::PinBackend::BackfillEvent::kDisabledDueToPinLength, 1);
-}
-
-// Tests that the backfill operation sets a user value for the auto submit pref
-// to false for enterprise users even with a default length of 6.
-TEST_P(QuickUnlockPrivateUnitTest, PinAutosubmitBackfillEnterprise) {
-  base::HistogramTester histogram_tester;
-
-  // Enterprise users have auto submit disabled by default.
-  test_pref_service_->SetManagedPref(ash::prefs::kPinUnlockAutosubmitEnabled,
-                                     std::make_unique<base::Value>(false));
-
-  SetPinForBackfillTests("123456");
-
-  // A successful authentication attempt will backfill the user value to false.
-  EXPECT_TRUE(TryAuthenticate("123456"));
-  EXPECT_EQ(GetExposedPinLength(), 0);
-  EXPECT_TRUE(HasUserValueForPinAutosubmitPref());
-  EXPECT_FALSE(GetAutosubmitPrefVal());
-  EXPECT_FALSE(IsBackfillNeeded());
-
-  histogram_tester.ExpectUniqueSample(
-      "Ash.Login.PinAutosubmit.Backfill",
-      ash::quick_unlock::PinBackend::BackfillEvent::kDisabledDueToPolicy, 1);
+  EXPECT_EQ(GetExposedPinLength(), 7);
+  EXPECT_FALSE(HasUserValueForPinAutosubmitPref());
+  EXPECT_TRUE(GetAutosubmitPrefVal());
 }
 
 INSTANTIATE_TEST_SUITE_P(StorageProviders,

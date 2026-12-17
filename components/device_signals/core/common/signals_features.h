@@ -6,6 +6,7 @@
 #define COMPONENTS_DEVICE_SIGNALS_CORE_COMMON_SIGNALS_FEATURES_H_
 
 #include "base/feature_list.h"
+#include "build/build_config.h"
 
 namespace enterprise_signals::features {
 
@@ -17,7 +18,12 @@ BASE_DECLARE_FEATURE(kDetectedAgentSignalCollectionEnabled);
 BASE_DECLARE_FEATURE(kPolicyDataCollectionEnabled);
 BASE_DECLARE_FEATURE(kCertificateCollectionEnabled);
 BASE_DECLARE_FEATURE(kContentBindingVersioningEnabled);
+#if BUILDFLAG(IS_WIN)
+BASE_DECLARE_FEATURE(kReportAppBoundEncryptionState);
+BASE_DECLARE_FEATURE(kDeviceTrustAppBoundEncryptionStateSignal);
+#endif  // BUILDFLAG(IS_WIN)
 BASE_DECLARE_FEATURE(kContentBindingVersioningEnabledIOS);
+BASE_DECLARE_FEATURE(kChromeOsDeviceAttestationEnabled);
 
 // Returns true if additional device signals reporting for browser-level Chrome
 // reports has been enabled.
@@ -31,8 +37,18 @@ bool IsPolicyDataCollectionEnabled();
 bool IsCertificateCollectionEnabled();
 // Returns true if content binding versioning feature has been enabled.
 bool IsContentBindingVersioningEnabled();
+#if BUILDFLAG(IS_WIN)
+// Returns true if App-Bound Encryption state reporting has been enabled.
+bool IsReportAppBoundEncryptionStateEnabled();
+// Returns true if including App-Bound Encryption state in Device Trust signals
+// has been enabled.
+bool IsDeviceTrustAppBoundEncryptionStateSignalEnabled();
+#endif  // BUILDFLAG(IS_WIN)
 // Returns true if content binding versioning feature has been enabled on iOS.
 bool IsContentBindingVersioningEnabledIOS();
+// Returns true if hardware-backed device attestation of signals reports has
+// been enabled on ChromeOS.
+bool IsChromeOsDeviceAttestationEnabled();
 
 // Feature flag for supporting the new private SecureConnect functions in
 // unaffiliated contexts via the consent flow.

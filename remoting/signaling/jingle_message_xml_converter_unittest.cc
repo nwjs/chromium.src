@@ -212,6 +212,16 @@ TEST(JingleMessageXmlConverterTest, Attachment_RoundTrip) {
   std::unique_ptr<XmlElement> xml = AttachmentToXml(attachment);
   ASSERT_TRUE(xml);
 
+  const XmlElement* attrs_el =
+      xml->FirstNamed(QName("google:remoting", "host-attributes"));
+  ASSERT_TRUE(attrs_el);
+  EXPECT_EQ(attrs_el->BodyText(), "attr1,attr2");
+
+  const XmlElement* config_el =
+      xml->FirstNamed(QName("google:remoting", "host-configuration"));
+  ASSERT_TRUE(config_el);
+  EXPECT_EQ(config_el->BodyText(), "key1:val1,key2:val2");
+
   Attachment parsed_attachment;
   EXPECT_TRUE(AttachmentFromXml(xml.get(), &parsed_attachment));
 
@@ -220,8 +230,122 @@ TEST(JingleMessageXmlConverterTest, Attachment_RoundTrip) {
               testing::ElementsAre("attr1", "attr2"));
 
   ASSERT_TRUE(parsed_attachment.host_config);
+  EXPECT_EQ(parsed_attachment.host_config->settings.size(), 2u);
   EXPECT_EQ(parsed_attachment.host_config->settings["key1"], "val1");
   EXPECT_EQ(parsed_attachment.host_config->settings["key2"], "val2");
+}
+
+TEST(JingleMessageXmlConverterTest,
+     AttachmentFromXml_AttributeAndChildElementFormats) {
+  constexpr char kXml[] =
+      "<attachments xmlns='google:remoting'>"
+      "  <host-attributes xmlns='google:remoting'>"
+      "    <attribute>Debug-Build</attribute>"
+      "    <attribute> HWEncoder </attribute>"
+      "    <attribute>Invalid,WithComma</attribute>"
+      "  </host-attributes>"
+      "  <host-configuration xmlns='google:remoting'"
+      "      xmlns:gr='google:remoting'"
+      "      Av1-Encoder-Speed='11'"
+      "      Enable-Privacy-Overlay-Alpha='true'"
+      "      InvalidComma='a,b'"
+      "      InvalidColon='a:b' />"
+      "</attachments>";
+
+  std::unique_ptr<XmlElement> xml(XmlElement::ForStr(kXml));
+  ASSERT_TRUE(xml);
+
+  Attachment parsed_attachment;
+  ASSERT_TRUE(AttachmentFromXml(xml.get(), &parsed_attachment));
+
+  ASSERT_TRUE(parsed_attachment.host_attributes);
+  EXPECT_THAT(parsed_attachment.host_attributes->attribute,
+              testing::ElementsAre("Debug-Build", "HWEncoder"));
+
+  ASSERT_TRUE(parsed_attachment.host_config);
+  EXPECT_EQ(parsed_attachment.host_config->settings.size(), 2u);
+  EXPECT_EQ(parsed_attachment.host_config->settings["Av1-Encoder-Speed"], "11");
+  EXPECT_EQ(
+      parsed_attachment.host_config->settings["Enable-Privacy-Overlay-Alpha"],
+      "true");
+}
+
+TEST(JingleMessageXmlConverterTest,
+     AttachmentFromXml_BodyTextWhitespaceAndMalformedPair) {
+  constexpr char kXml[] =
+      "<attachments xmlns='google:remoting'>"
+      "  <host-attributes>Debug-Build, HWEncoder , , </host-attributes>"
+      "  <host-configuration>"
+      "    Enable-Privacy-Overlay-Alpha : true , k2 : v2 , "
+      "    MalformedWithoutColon, DoubleColon::Value, :EmptyKey"
+      "  </host-configuration>"
+      "</attachments>";
+
+  std::unique_ptr<XmlElement> xml(XmlElement::ForStr(kXml));
+  ASSERT_TRUE(xml);
+
+  Attachment parsed_attachment;
+  ASSERT_TRUE(AttachmentFromXml(xml.get(), &parsed_attachment));
+
+  ASSERT_TRUE(parsed_attachment.host_attributes);
+  EXPECT_THAT(parsed_attachment.host_attributes->attribute,
+              testing::ElementsAre("Debug-Build", "HWEncoder"));
+
+  ASSERT_TRUE(parsed_attachment.host_config);
+  EXPECT_EQ(parsed_attachment.host_config->settings.size(), 2u);
+  EXPECT_EQ(
+      parsed_attachment.host_config->settings["Enable-Privacy-Overlay-Alpha"],
+      "true");
+  EXPECT_EQ(parsed_attachment.host_config->settings["k2"], "v2");
+}
+
+TEST(JingleMessageXmlConverterTest,
+     AttachmentFromXml_StructuredFormsTakePrecedenceOverBodyText) {
+  constexpr char kXml[] =
+      "<attachments xmlns='google:remoting'>"
+      "  <host-attributes>"
+      "    <attribute>ChildAttr</attribute>"
+      "    IgnoredBodyAttr1,IgnoredBodyAttr2"
+      "  </host-attributes>"
+      "  <host-configuration AttrKey='AttrVal'>"
+      "    IgnoredBodyKey:IgnoredBodyVal"
+      "  </host-configuration>"
+      "</attachments>";
+
+  std::unique_ptr<XmlElement> xml(XmlElement::ForStr(kXml));
+  ASSERT_TRUE(xml);
+
+  Attachment parsed_attachment;
+  ASSERT_TRUE(AttachmentFromXml(xml.get(), &parsed_attachment));
+
+  ASSERT_TRUE(parsed_attachment.host_attributes);
+  EXPECT_THAT(parsed_attachment.host_attributes->attribute,
+              testing::ElementsAre("ChildAttr"));
+
+  ASSERT_TRUE(parsed_attachment.host_config);
+  EXPECT_EQ(parsed_attachment.host_config->settings.size(), 1u);
+  EXPECT_EQ(parsed_attachment.host_config->settings["AttrKey"], "AttrVal");
+}
+
+TEST(JingleMessageXmlConverterTest,
+     AttachmentFromXml_EmptyTagsProduceSetAttachments) {
+  constexpr char kXml[] =
+      "<attachments xmlns='google:remoting'>"
+      "  <host-attributes/>"
+      "  <host-configuration/>"
+      "</attachments>";
+
+  std::unique_ptr<XmlElement> xml(XmlElement::ForStr(kXml));
+  ASSERT_TRUE(xml);
+
+  Attachment parsed_attachment;
+  ASSERT_TRUE(AttachmentFromXml(xml.get(), &parsed_attachment));
+
+  ASSERT_TRUE(parsed_attachment.host_attributes);
+  EXPECT_TRUE(parsed_attachment.host_attributes->attribute.empty());
+
+  ASSERT_TRUE(parsed_attachment.host_config);
+  EXPECT_TRUE(parsed_attachment.host_config->settings.empty());
 }
 
 TEST(JingleMessageXmlConverterTest, JingleAuthentication_RoundTrip) {
@@ -265,6 +389,88 @@ TEST(JingleMessageXmlConverterTest, JingleAuthentication_RoundTrip) {
   EXPECT_EQ(parsed_auth.pairing_error, "pairing_error");
   EXPECT_EQ(parsed_auth.test_id, "test_id");
   EXPECT_EQ(parsed_auth.test_key, auth.test_key);
+}
+
+TEST(JingleMessageXmlConverterTest,
+     JingleAuthentication_PairingFailedEmptyErrorUsesFallback) {
+  // Missing error attribute (<pairing-failed/>) must still populate a non-empty
+  // pairing_error so PairingAuthenticatorBase::HasErrorMessage triggers PIN
+  // fallback.
+  {
+    auto jingle_tag = std::make_unique<XmlElement>(
+        QName("urn:xmpp:jingle:1", "jingle"), true);
+    auto auth_tag = std::make_unique<XmlElement>(
+        QName("google:remoting", "authentication"), true);
+    auth_tag->AddElement(
+        new XmlElement(QName("google:remoting", "pairing-failed")));
+    jingle_tag->AddElement(auth_tag.release());
+
+    SessionInfo parsed_info;
+    ASSERT_TRUE(SessionInfoFromXml(jingle_tag.get(), &parsed_info));
+    ASSERT_TRUE(parsed_info.authentication.has_value());
+    EXPECT_EQ(parsed_info.authentication->pairing_error,
+              JingleAuthentication::kDefaultPairingError);
+  }
+
+  // Explicit empty error="" attribute must also normalize to "unknown".
+  {
+    auto jingle_tag = std::make_unique<XmlElement>(
+        QName("urn:xmpp:jingle:1", "jingle"), true);
+    auto auth_tag = std::make_unique<XmlElement>(
+        QName("google:remoting", "authentication"), true);
+    auto pairing_failed_tag = std::make_unique<XmlElement>(
+        QName("google:remoting", "pairing-failed"));
+    pairing_failed_tag->SetAttr(QName("", "error"), "");
+    auth_tag->AddElement(pairing_failed_tag.release());
+    jingle_tag->AddElement(auth_tag.release());
+
+    SessionInfo parsed_info;
+    ASSERT_TRUE(SessionInfoFromXml(jingle_tag.get(), &parsed_info));
+    ASSERT_TRUE(parsed_info.authentication.has_value());
+    EXPECT_EQ(parsed_info.authentication->pairing_error,
+              JingleAuthentication::kDefaultPairingError);
+  }
+
+  // Also verify empty/missing error normalization through session-accept
+  // (JingleMessageFromXml -> ParseInitiateOrAccept -> ContentDescription).
+  for (bool set_empty_attr : {false, true}) {
+    JingleMessage base_msg = CreateBaseJingleMessage();
+    JingleAuthentication auth;
+    auth.method = AuthenticationMethod::PAIRED_SPAKE2_CURVE25519;
+    auth.spake_message = {1, 2, 3};
+    base_msg.description = std::make_unique<ContentDescription>(auth);
+    SessionAccept accept;
+    accept.authentication = auth;
+    base_msg.SetPayload(std::move(accept));
+
+    std::unique_ptr<XmlElement> iq = JingleMessageToXml(base_msg);
+    ASSERT_TRUE(iq);
+    XmlElement* auth_el =
+        iq->FirstNamed(QName("urn:xmpp:jingle:1", "jingle"))
+            ->FirstNamed(QName("urn:xmpp:jingle:1", "content"))
+            ->FirstNamed(QName("google:remoting", "description"))
+            ->FirstNamed(QName("google:remoting", "authentication"));
+    ASSERT_TRUE(auth_el);
+    auto pairing_failed_tag = std::make_unique<XmlElement>(
+        QName("google:remoting", "pairing-failed"));
+    if (set_empty_attr) {
+      pairing_failed_tag->SetAttr(QName("", "error"), "");
+    }
+    auth_el->AddElement(pairing_failed_tag.release());
+
+    JingleMessage parsed_msg;
+    std::string error;
+    ASSERT_TRUE(JingleMessageFromXml(iq.get(), &parsed_msg, &error)) << error;
+    ASSERT_TRUE(parsed_msg.description);
+    EXPECT_EQ(parsed_msg.description->authentication().pairing_error,
+              JingleAuthentication::kDefaultPairingError);
+    const auto* parsed_accept =
+        std::get_if<SessionAccept>(&parsed_msg.payload());
+    ASSERT_TRUE(parsed_accept);
+    ASSERT_TRUE(parsed_accept->authentication.has_value());
+    EXPECT_EQ(parsed_accept->authentication->pairing_error,
+              JingleAuthentication::kDefaultPairingError);
+  }
 }
 
 TEST(JingleMessageXmlConverterTest, SessionInfo_Authentication_RoundTrip) {

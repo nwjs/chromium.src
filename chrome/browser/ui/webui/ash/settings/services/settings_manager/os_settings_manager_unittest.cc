@@ -4,12 +4,18 @@
 
 #include "chrome/browser/ui/webui/ash/settings/services/settings_manager/os_settings_manager.h"
 
+#include <memory>
 #include <optional>
+#include <string>
 
 #include "ash/constants/ash_features.h"
 #include "ash/webui/settings/public/constants/routes.mojom.h"
+#include "base/check.h"
 #include "base/command_line.h"
+#include "base/files/file_path.h"
+#include "base/functional/bind.h"
 #include "base/metrics/histogram_base.h"
+#include "base/metrics/user_metrics.h"
 #include "base/test/metrics/histogram_enum_reader.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/ash/app_list/arc/arc_app_list_prefs_factory.h"
@@ -20,6 +26,7 @@
 #include "chrome/browser/ash/multidevice_setup/multidevice_setup_client_factory.h"
 #include "chrome/browser/ash/phonehub/phone_hub_manager_factory.h"
 #include "chrome/browser/ash/printing/cups_printers_manager_factory.h"
+#include "chrome/browser/ash/system/timezone_resolver_manager.h"
 #include "chrome/browser/browser_process_platform_part.h"
 #include "chrome/browser/global_features.h"
 #include "chrome/browser/nearby_sharing/nearby_sharing_service_factory.h"
@@ -33,6 +40,7 @@
 #include "chrome/test/base/testing_browser_process.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/dbus/userdataauth/userdataauth_client.h"
+#include "chromeos/ash/components/geolocation/system_location_provider.h"
 #include "chromeos/ash/components/local_search_service/public/cpp/local_search_service_proxy.h"
 #include "chromeos/ash/components/local_search_service/public/cpp/local_search_service_proxy_factory.h"
 #include "chromeos/ash/components/local_search_service/search_metrics_reporter.h"
@@ -42,7 +50,12 @@
 #include "chromeos/ash/experiences/arc/test/arc_util_test_support.h"
 #include "components/account_id/account_id.h"
 #include "components/account_id/account_id_literal.h"
+#include "components/metrics/metrics_service.h"
+#include "components/metrics/metrics_state_manager.h"
+#include "components/metrics/test/test_enabled_state_provider.h"
+#include "components/metrics/test/test_metrics_service_client.h"
 #include "components/prefs/testing_pref_service.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/session_manager/test/user_session_test_environment.h"
 #include "content/public/test/browser_task_environment.h"
 #include "google_apis/gaia/gaia_id.h"
@@ -84,6 +97,18 @@ class OsSettingsManagerTest : public testing::Test {
     TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(
         test_url_loader_factory_.GetSafeWeakWrapper());
 
+    // Needed for OsSettingsManager.
+    base::SetRecordActionTaskRunner(
+        task_environment_.GetMainThreadTaskRunner());
+    metrics_state_manager_ = metrics::MetricsStateManager::Create(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        &enabled_state_provider_, std::wstring(), base::FilePath());
+    metrics_service_ = std::make_unique<metrics::MetricsService>(
+        metrics_state_manager_.get(), &metrics_service_client_,
+        TestingBrowserProcess::GetGlobal()->local_state());
+    TestingBrowserProcess::GetGlobal()->SetMetricsService(
+        metrics_service_.get());
+
     // Log in user to ensure ARC PlayStore can be enabled.
     auto* browser_process = TestingBrowserProcess::GetGlobal();
     user_session_test_environment_ =
@@ -91,6 +116,17 @@ class OsSettingsManagerTest : public testing::Test {
             browser_process->local_state(),
             std::make_unique<test::ChromeUserSessionTestEnvironmentDelegate>(
                 browser_process));
+
+    // TODO(crbug.com/489930598): Define a TestLocationProvider and pass it
+    // here instead of nullptr.
+    SystemLocationProvider::Initialize(nullptr);
+    timezone_resolver_manager_ =
+        std::make_unique<system::TimeZoneResolverManager>(
+            browser_process->local_state(),
+            browser_process->shared_url_loader_factory(),
+            SystemLocationProvider::GetInstance(),
+            session_manager::SessionManager::Get());
+
     ASSERT_TRUE(user_session_test_environment_->AddRegularUser(kAccountId));
     user_session_test_environment_->LogIn(kAccountId);
     Profile* profile = Profile::FromBrowserContext(
@@ -119,9 +155,17 @@ class OsSettingsManagerTest : public testing::Test {
         TestingBrowserProcess::GetGlobal()
             ->GetFeatures()
             ->application_locale_storage(),
+        /*metrics_service_getter=*/
+        base::BindRepeating([]() {
+          ::metrics::MetricsService* metrics_service =
+              TestingBrowserProcess::GetGlobal()->metrics_service();
+          CHECK(metrics_service);
+          return metrics_service;
+        }),
         TestingBrowserProcess::GetGlobal()
             ->platform_part()
             ->browser_policy_connector_ash(),
+        timezone_resolver_manager_.get(),
         TestingBrowserProcess::GetGlobal()->shared_url_loader_factory(),
         profile, local_search_service_proxy_.get(),
         multidevice_setup::MultiDeviceSetupClientFactory::GetForProfile(
@@ -138,12 +182,25 @@ class OsSettingsManagerTest : public testing::Test {
   void TearDown() override {
     manager_.reset();
     graduation_manager_.reset();
+    // `timezone_resolver_manager_` observes the SessionManager owned by
+    // `user_session_test_environment_` and the global SystemLocationProvider,
+    // so it must be destroyed before both.
+    timezone_resolver_manager_.reset();
+    SystemLocationProvider::DestroyForTesting();
     user_session_test_environment_.reset();
+    TestingBrowserProcess::GetGlobal()->SetMetricsService(nullptr);
+    metrics_service_.reset();
+    metrics_state_manager_.reset();
     TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(nullptr);
   }
 
   content::BrowserTaskEnvironment task_environment_;
   network::TestURLLoaderFactory test_url_loader_factory_;
+  metrics::TestEnabledStateProvider enabled_state_provider_{/*consent=*/false,
+                                                            /*enabled=*/false};
+  metrics::TestMetricsServiceClient metrics_service_client_;
+  std::unique_ptr<metrics::MetricsStateManager> metrics_state_manager_;
+  std::unique_ptr<metrics::MetricsService> metrics_service_;
   TestingPrefServiceSimple pref_service_;
   // Declared before `user_session_test_environment_` so that it outlives the
   // profiles and their keyed services.
@@ -152,6 +209,7 @@ class OsSettingsManagerTest : public testing::Test {
       input_method_manager_;
   std::unique_ptr<test::UserSessionTestEnvironment>
       user_session_test_environment_;
+  std::unique_ptr<system::TimeZoneResolverManager> timezone_resolver_manager_;
   std::unique_ptr<local_search_service::LocalSearchServiceProxy>
       local_search_service_proxy_ =
           std::make_unique<local_search_service::LocalSearchServiceProxy>(

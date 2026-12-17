@@ -193,6 +193,7 @@ public class AutocompleteInput implements UserData {
     private TextSelection mSelection;
     private @RefineActionUsage int mRefineActionUsage;
     private boolean mSuggestionsListScrolled;
+    private boolean mFuseboxPopupUsed;
     private @OmniboxFocusReason int mFocusReason;
     private @ModelMode int mModelMode;
 
@@ -253,6 +254,7 @@ public class AutocompleteInput implements UserData {
         mSelection = other.mSelection; // Copied.
         mRefineActionUsage = other.mRefineActionUsage;
         mSuggestionsListScrolled = other.mSuggestionsListScrolled;
+        mFuseboxPopupUsed = other.mFuseboxPopupUsed;
         mFocusReason = other.mFocusReason;
         mModelMode = other.mModelMode;
         mUserText.set(other.mUserText.get());
@@ -274,9 +276,12 @@ public class AutocompleteInput implements UserData {
                     PageClassification.NTP_OMNIBOX_COMPOSEBOX;
             case PageClassification.SEARCH_RESULT_PAGE_NO_SEARCH_TERM_REPLACEMENT ->
                     PageClassification.SRP_OMNIBOX_COMPOSEBOX;
-            case PageClassification.OTHER, PageClassification.ANDROID_SHORTCUTS_WIDGET ->
+            case PageClassification.BLANK,
+                    PageClassification.HOME_PAGE,
+                    PageClassification.OTHER,
+                    PageClassification.ANDROID_SHORTCUTS_WIDGET ->
                     PageClassification.OTHER_OMNIBOX_COMPOSEBOX;
-            // LINT.ThenChange(/chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/fusebox/FuseboxCoordinator.java:FuseboxSupportedPageClassifications)
+            // LINT.ThenChange(//components/omnibox/browser/android/java/src/org/chromium/components/omnibox/PageClassificationUtils.java:FuseboxSupportedPageClassifications)
             default -> {
                 // TODO(crbug.com/474808407): address the issue with top resumed activity change and
                 // remove condition, making assertion live again.
@@ -631,15 +636,6 @@ public class AutocompleteInput implements UserData {
                         || TextUtils.equals(mUserText.get(), mInitialUserText));
     }
 
-    /** Returns whether current context enables suggestions caching. */
-    public boolean isInCacheableContext() {
-        if (!OmniboxFeatures.sServeJavaCachedZeroSuggest.isEnabled()) return false;
-        if (!isInZeroPrefixContext()) return false;
-
-        return mPageClassification == PageClassification.ANDROID_SEARCH_WIDGET
-                || mPageClassification == PageClassification.ANDROID_SHORTCUTS_WIDGET;
-    }
-
     public void setHasAttachments(boolean hasAttachments) {
         mHasAttachments = hasAttachments;
     }
@@ -696,6 +692,7 @@ public class AutocompleteInput implements UserData {
         mInitialPreviewMatchUrl = null;
         mUrlFocusTime = 0;
         mSuggestionsListScrolled = false;
+        mFuseboxPopupUsed = false;
         mAutocompleteStateSupplier.set(AutocompleteState.ENABLED);
         mDisplayStateSupplier.set(DisplayState.WEBSITE);
 
@@ -717,6 +714,16 @@ public class AutocompleteInput implements UserData {
 
     public void setSuggestionsListScrolled() {
         mSuggestionsListScrolled = true;
+    }
+
+    /** Returns whether the Fusebox popup menu was opened during this session. */
+    public boolean isFuseboxPopupUsed() {
+        return mFuseboxPopupUsed;
+    }
+
+    /** Marks that the Fusebox popup menu was opened during this session. */
+    public void setFuseboxPopupUsed() {
+        mFuseboxPopupUsed = true;
     }
 
     /**

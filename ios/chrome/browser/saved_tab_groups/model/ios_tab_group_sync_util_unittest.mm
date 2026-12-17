@@ -42,11 +42,6 @@ namespace utils {
 
 namespace {
 
-// Creates a MockTabGroupSyncService.
-std::unique_ptr<KeyedService> CreateMockSyncService(ProfileIOS* profile) {
-  return std::make_unique<::testing::NiceMock<MockTabGroupSyncService>>();
-}
-
 // Returns the tab ID for the web state at `index` in `browser`.
 web::WebStateID GetTabIDForWebStateAt(int index, Browser* browser) {
   web::WebState* web_state = browser->GetWebStateList()->GetWebStateAt(index);
@@ -61,7 +56,8 @@ class TabGroupSyncUtilTest : public PlatformTest {
     TestProfileIOS::Builder test_profile_builder;
     test_profile_builder.AddTestingFactory(
         TabGroupSyncServiceFactory::GetInstance(),
-        base::BindRepeating(&CreateMockSyncService));
+        base::BindOnce(
+            &std::make_unique<::testing::NiceMock<MockTabGroupSyncService>>));
     test_profile_builder.AddTestingFactory(
         SessionRestorationServiceFactory::GetInstance(),
         TestSessionRestorationService::GetTestingFactory());
@@ -152,7 +148,8 @@ TEST_F(TabGroupSyncUtilTest, TestMoveTabGroupOneTabAcrossRegularBrowsers) {
 
 // Tests that a tab group with multiple tabs is moved from one regular browser
 // to another browser.
-TEST_F(TabGroupSyncUtilTest, TestMoveTabGroupMutipleTabsAcrossRegularBrowsers) {
+TEST_F(TabGroupSyncUtilTest,
+       TestMoveTabGroupMultipleTabsAcrossRegularBrowsers) {
   WebStateList* web_state_list = browser_->GetWebStateList();
   WebStateList* other_web_state_list = other_browser_->GetWebStateList();
 

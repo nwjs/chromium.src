@@ -8,6 +8,7 @@
 #include <string>
 
 #include "base/strings/string_number_conversions.h"
+#include "base/time/time.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager_test_api.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
@@ -86,8 +87,10 @@ MockCreditCardAccessManager::MockCreditCardAccessManager(
 
 MockCreditCardAccessManager::~MockCreditCardAccessManager() = default;
 
-MockAutofillDriver::MockAutofillDriver(TestAutofillClient* client)
-    : TestAutofillDriver(client) {
+MockAutofillDriver::MockAutofillDriver(
+    TestAutofillClient* client,
+    base::PassKey<TestAutofillDriverFactory> pass_key)
+    : TestAutofillDriver(client, pass_key) {
   ON_CALL(*this, ApplyFormAction)
       .WillByDefault(
           [this](mojom::FormActionType action_type,
@@ -138,7 +141,7 @@ void AutofillMetricsBaseTest::InitAutofillClient() {
 void AutofillMetricsBaseTest::SetUpHelper() {
   // Advance the mock clock to a fixed, arbitrary, somewhat recent date.
   base::Time year2020;
-  ASSERT_TRUE(base::Time::FromString("01/01/20", &year2020));
+  ASSERT_TRUE(base::Time::FromUTCString("01/01/20", &year2020));
   task_environment_.FastForwardBy(year2020 - base::Time::Now());
 
   std::unique_ptr<ValuablesTable> valuables_table =
@@ -170,8 +173,7 @@ void AutofillMetricsBaseTest::SetUpHelper() {
   payments_autofill_client().set_autofill_offer_manager(
       std::make_unique<AutofillOfferManager>(&paydm()));
 
-  CreateAutofillDriver();
-  autofill_driver().SetLocalFrameToken(test::MakeLocalFrameToken());
+  CreateAndActivateAutofillDriver();
 
 #if !BUILDFLAG(IS_IOS)
   test_api(*autofill_manager().GetCreditCardAccessManager())
@@ -287,6 +289,7 @@ void AutofillMetricsBaseTest::OnDidGetRealPan(
           ? payments::PaymentsAutofillClient::PaymentsRpcCardType::kVirtualCard
           : payments::PaymentsAutofillClient::PaymentsRpcCardType::kServerCard;
   full_card_request->OnDidGetRealPan(result, response.with_real_pan(real_pan));
+  test_api(autofill_manager()).RunPendingPostFillTasks();
 }
 
 void AutofillMetricsBaseTest::OnDidGetRealPanWithNonHttpOkResponse() {

@@ -76,7 +76,6 @@ class MockToolbarButtonProvider : public ToolbarButtonProvider {
               (override));
   MOCK_METHOD(ToolbarButton*, GetBackButton, (), (override));
   MOCK_METHOD(ReloadControl*, GetReloadButton, (), (override));
-  MOCK_METHOD(ToolbarButton*, GetDownloadButton, (), (override));
   MOCK_METHOD(WebUIToolbarWebView*,
               GetWebUIToolbarViewForTesting,
               (),
@@ -88,6 +87,7 @@ class MockAvatarToolbarButton : public AvatarToolbarButtonInterface {
   MOCK_METHOD(bool, IsMouseHovered, (), (const, override));
   MOCK_METHOD(bool, HasFocus, (), (const, override));
   MOCK_METHOD(views::DialogDelegate*, GetDialogDelegate, (), (override));
+  MOCK_METHOD(void, RunWhenVisible, (WhenVisibleCallback), (override));
   MOCK_METHOD(void, ButtonPressed, (bool), (override));
   MOCK_METHOD(base::ScopedClosureRunner,
               SetExplicitButtonState,

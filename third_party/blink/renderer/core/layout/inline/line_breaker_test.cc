@@ -6,6 +6,7 @@
 
 #include <array>
 
+#include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
 #include "third_party/blink/renderer/core/layout/base_layout_algorithm_test.h"
 #include "third_party/blink/renderer/core/layout/box_fragment_builder.h"
@@ -20,8 +21,8 @@
 #include "third_party/blink/renderer/core/layout/positioned_float.h"
 #include "third_party/blink/renderer/core/layout/unpositioned_float.h"
 #include "third_party/blink/renderer/platform/fonts/shaping/shape_result_view.h"
-#include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
+#include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 
 namespace blink {
 
@@ -46,7 +47,7 @@ class LineBreakerTest : public RenderingTest {
   }
 
   // Break lines using the specified available width.
-  Vector<std::pair<String, unsigned>> BreakLines(
+  Vector<std::pair<String, wtf_size_t>> BreakLines(
       InlineNode node,
       LayoutUnit available_width,
       void (*callback)(const LineBreaker&, const LineInfo&) = nullptr,
@@ -55,7 +56,7 @@ class LineBreakerTest : public RenderingTest {
     node.PrepareLayoutIfNeeded();
     ConstraintSpace space = ConstraintSpaceForAvailableSize(available_width);
     const InlineBreakToken* break_token = nullptr;
-    Vector<std::pair<String, unsigned>> lines;
+    Vector<std::pair<String, wtf_size_t>> lines;
     trailing_whitespaces_.resize(0);
     ExclusionSpace exclusion_space;
     LeadingFloats leading_floats;
@@ -135,6 +136,49 @@ class LineBreakerTest : public RenderingTest {
         .sizes;
   }
 
+  // Break lines, and returns the text of each line. Ruby bases are included,
+  // but ruby annotations are not.
+  Vector<String> BreakLinesWithRubyBase(InlineNode node,
+                                        LayoutUnit available_width) {
+    node.PrepareLayoutIfNeeded();
+    ConstraintSpace space = ConstraintSpaceForAvailableSize(available_width);
+    const InlineBreakToken* break_token = nullptr;
+    Vector<String> lines;
+    ExclusionSpace exclusion_space;
+    LeadingFloats leading_floats;
+    LineLayoutOpportunity line_opportunity(available_width);
+    LineInfo line_info;
+    do {
+      LineBreaker line_breaker(node, LineBreakerMode::kContent, space,
+                               line_opportunity, leading_floats, break_token,
+                               /* column_spanner_path */ nullptr, nullptr,
+                               &exclusion_space);
+      line_breaker.NextLine(&line_info);
+      if (line_info.Results().empty()) {
+        break;
+      }
+      break_token = line_info.GetBreakToken();
+      lines.push_back(ToStringWithRubyBase(line_info.Results(), node));
+    } while (break_token);
+    return lines;
+  }
+
+  static String ToStringWithRubyBase(const InlineItemResults& results,
+                                     InlineNode node) {
+    StringBuilder builder;
+    const String& text = node.ItemsData(false).text_content;
+    for (const auto& item_result : results) {
+      if (item_result.IsRubyColumn()) {
+        builder.Append(ToStringWithRubyBase(
+            item_result.ruby_column->base_line.Results(), node));
+      } else if (item_result.item->Type() == InlineItem::kText) {
+        builder.Append(
+            StringView(text, item_result.StartOffset(), item_result.Length()));
+      }
+    }
+    return builder.ToString();
+  }
+
   Vector<LineBreaker::WhitespaceState> trailing_whitespaces_;
   LayoutUnit first_hang_width_;
 };
@@ -180,7 +224,7 @@ TEST_F(LineBreakerTest, SingleNode) {
     <div id=container>123 456 789</div>
   )HTML");
 
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(80));
   EXPECT_EQ(2u, lines.size());
   EXPECT_EQ("123 456", lines[0].first);
@@ -206,7 +250,7 @@ TEST_F(LineBreakerTest, TextCombineCloseTag) {
       "<div id=container>"
       "abc<tcy style='white-space:pre'>XYZ</tcy>def");
 
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(30));
   EXPECT_EQ(1u, lines.size());
   // |LineBreaker::auto_wrap_| doesn't care about CSS "white-space" property
@@ -230,7 +274,7 @@ TEST_F(LineBreakerTest, TextCombineBreak) {
       "tcy { text-combine-upright: all }");
   InlineNode node = CreateInlineNode("<div id=container>abc<tcy>-</tcy>def");
 
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(30));
   EXPECT_EQ(2u, lines.size());
   // LineBreaker attempts to break line for "abc-def".
@@ -248,7 +292,7 @@ TEST_F(LineBreakerTest, TextCombineNoBreak) {
       "tcy { text-combine-upright: all }");
   InlineNode node = CreateInlineNode("<div id=container>abc<tcy>XYZ</tcy>def");
 
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(30));
   EXPECT_EQ(1u, lines.size());
   // LineBreaker attempts to break line for "abcXYZdef".
@@ -265,7 +309,7 @@ TEST_F(LineBreakerTest, TextCombineNoBreakWithSpace) {
       "tcy { text-combine-upright: all }");
   InlineNode node = CreateInlineNode("<div id=container>abc<tcy>X Z</tcy>def");
 
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(30));
   EXPECT_EQ(1u, lines.size());
   // LineBreaker checks whether can break after "Z" in "abcX Zdef".
@@ -285,7 +329,7 @@ TEST_F(LineBreakerTest, OverflowWord) {
   )HTML");
 
   // The first line overflows, but the last line does not.
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(40));
   EXPECT_EQ(2u, lines.size());
   EXPECT_EQ("12345", lines[0].first);
@@ -313,7 +357,7 @@ TEST_F(LineBreakerTest, OverflowTab) {
     <div id=container>12345&#9;&#9;678</div>
   )HTML");
 
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(100));
   EXPECT_EQ(2u, lines.size());
   EXPECT_EQ("12345\t\t", lines[0].first);
@@ -336,7 +380,7 @@ TEST_F(LineBreakerTest, OverflowTabBreakWord) {
     <div id=container>12345&#9;&#9;678</div>
   )HTML");
 
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(100));
   EXPECT_EQ(2u, lines.size());
   EXPECT_EQ("12345\t\t", lines[0].first);
@@ -360,7 +404,7 @@ TEST_F(LineBreakerTest, OverflowAtomicInline) {
     <div id=container>12345<span></span>678</div>
   )HTML");
 
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(80));
   EXPECT_EQ(2u, lines.size());
   EXPECT_EQ(String(u"12345\uFFFC"), lines[0].first);
@@ -403,7 +447,7 @@ TEST_F(LineBreakerTest, OverflowMargin) {
   // While "123 456" can fit in a line, "456" has a right margin that cannot
   // fit. Since "456" and its right margin is not breakable, "456" should be on
   // the next line.
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(80));
   EXPECT_EQ(3u, lines.size());
   EXPECT_EQ("123", lines[0].first);
@@ -435,7 +479,7 @@ TEST_F(LineBreakerTest, OverflowAfterSpacesAcrossElements) {
     <div id=container><span>12345 </span> 1234567890123</div>
   )HTML");
 
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(100));
   EXPECT_EQ(3u, lines.size());
   EXPECT_EQ("12345  ", lines[0].first);
@@ -456,7 +500,7 @@ TEST_F(LineBreakerTest, WrapLastWord) {
     <div id=container>AAA AAA AAA <span>BB</span> CC</div>
   )HTML");
 
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(100));
   EXPECT_EQ(2u, lines.size());
   EXPECT_EQ("AAA AAA", lines[0].first);
@@ -476,7 +520,7 @@ TEST_F(LineBreakerTest, WrapLetterSpacing) {
     <div id=container>Star Wars</div>
   )HTML");
 
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(100));
   EXPECT_EQ(2u, lines.size());
   EXPECT_EQ("Star", lines[0].first);
@@ -497,7 +541,7 @@ TEST_F(LineBreakerTest, BoundaryInWord) {
 
   // The element boundary within "456789" should not cause a break.
   // Since "789" does not fit, it should go to the next line along with "456".
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(80));
   EXPECT_EQ(3u, lines.size());
   EXPECT_EQ("123", lines[0].first);
@@ -525,7 +569,7 @@ TEST_F(LineBreakerTest, BoundaryInFirstWord) {
     <div id=container><span>123</span>456 789</div>
   )HTML");
 
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(80));
   EXPECT_EQ(2u, lines.size());
   EXPECT_EQ("123456", lines[0].first);
@@ -561,7 +605,7 @@ TEST_F(LineBreakerTest, IdeographicTrailingSpaces) {
 
   // The ideographic spaces overflows the line at 60px but fully fits at 90px.
   for (LayoutUnit width : {LayoutUnit(60), LayoutUnit(90)}) {
-    Vector<std::pair<String, unsigned>> lines = BreakLines(node, width);
+    Vector<std::pair<String, wtf_size_t>> lines = BreakLines(node, width);
     EXPECT_EQ(2u, lines.size());
     EXPECT_EQ(expectedLine, lines[0].first);
     EXPECT_EQ(expectedLine, lines[1].first);
@@ -645,7 +689,7 @@ TEST_P(WhitespaceStateTest, WhitespaceState) {
 struct TrailingSpaceWidthTestData {
   const char* html;
   const char* white_space;
-  unsigned hanging_space_width;
+  wtf_size_t hanging_space_width;
 } trailing_space_width_test_data[] = {{" ", "pre", 0},
                                       {"   ", "pre", 0},
                                       {"1 ", "pre", 0},
@@ -779,7 +823,7 @@ TEST_F(LineBreakerTest, SplitTextZero) {
       ->splitText(0, ASSERT_NO_EXCEPTION);
   UpdateAllLifecyclePhasesForTest();
 
-  Vector<std::pair<String, unsigned>> lines;
+  Vector<std::pair<String, wtf_size_t>> lines;
   lines = BreakLines(node, LayoutUnit(100));
   EXPECT_EQ(2u, lines.size());
   EXPECT_EQ("0123456789", lines[0].first);
@@ -919,8 +963,8 @@ TEST_F(LineBreakerTest, SplitTextIntoSegementsCrash) {
   BreakLines(
       node, LayoutUnit::Max(),
       [](const LineBreaker& line_breaker, const LineInfo& line_info) {
-        Vector<unsigned> text_results_indices;
-        for (unsigned i = 0; i < line_info.Results().size(); ++i) {
+        Vector<wtf_size_t> text_results_indices;
+        for (wtf_size_t i = 0; i < line_info.Results().size(); ++i) {
           if (line_info.Results()[i].item->Type() == InlineItem::kText) {
             text_results_indices.push_back(i);
           }
@@ -1244,6 +1288,135 @@ TEST_F(LineBreakerTest, MinMaxWithEmptyRubyBase) {
 <ruby><rt><wbr>++P}A[X9e+52FuYyMsuADbOcYXMu73ci73uDMfYQsD</ruby></div>)HTML");
   ComputeMinMaxSizes(node);
   // Pass if no CHECK failure.
+}
+
+// crbug.com/580840306: A ruby that doesn't fit should wrap at the preceding
+// space before `overflow-wrap` breaks it.
+TEST_F(LineBreakerTest, RubyOverflowWrapWrapsAtSpace) {
+  LoadAhem();
+  for (const char* overflow_wrap : {"break-word", "anywhere"}) {
+    SCOPED_TRACE(overflow_wrap);
+    InlineNode node = CreateInlineNode(
+        String("<div id=container style='font: 20px/1 Ahem; overflow-wrap: ") +
+        overflow_wrap +
+        "'>ab <ruby>cdefgh<rt>x</rt></ruby> <ruby>ijklmn<rt>y</rt></ruby>"
+        "</div>");
+    EXPECT_THAT(BreakLinesWithRubyBase(node, LayoutUnit(140)),
+                testing::ElementsAre("ab", "cdefgh", "ijklmn"));
+  }
+}
+
+TEST_F(LineBreakerTest, RubyOverflowWrapWordBreakBreakWord) {
+  LoadAhem();
+  InlineNode node = CreateInlineNode(
+      "<div id=container style='font: 20px/1 Ahem; word-break: break-word'>"
+      "ab <ruby>cdefgh<rt>x</rt></ruby></div>");
+  EXPECT_THAT(BreakLinesWithRubyBase(node, LayoutUnit(140)),
+              testing::ElementsAre("ab", "cdefgh"));
+}
+
+// A ruby wider than the line should still be broken by `overflow-wrap`.
+TEST_F(LineBreakerTest, RubyOverflowWrapBreaksWideRuby) {
+  LoadAhem();
+  InlineNode node = CreateInlineNode(
+      "<div id=container style='font: 20px/1 Ahem; overflow-wrap: break-word'>"
+      "<ruby>abcdefghij<rt>x</rt></ruby></div>");
+  EXPECT_THAT(BreakLinesWithRubyBase(node, LayoutUnit(100)),
+              testing::ElementsAre("abcde", "fghij"));
+
+  node = CreateInlineNode(
+      "<div id=container style='font: 20px/1 Ahem; overflow-wrap: break-word'>"
+      "ab <ruby>cdefghijkl<rt>x</rt></ruby></div>");
+  EXPECT_THAT(BreakLinesWithRubyBase(node, LayoutUnit(100)),
+              testing::ElementsAre("ab", "cdefg", "hijkl"));
+
+  // `overflow-wrap` only inside the ruby base.
+  node = CreateInlineNode(
+      "<div id=container style='font: 20px/1 Ahem'><ruby><span "
+      "style='overflow-wrap: anywhere'>abcdefghij</span><rt>x</rt></ruby>"
+      "</div>");
+  EXPECT_THAT(BreakLinesWithRubyBase(node, LayoutUnit(100)),
+              testing::ElementsAre("abcde", "fghij"));
+}
+
+// A ruby base with a space should break at the space before `overflow-wrap`
+// breaks it.
+TEST_F(LineBreakerTest, RubyOverflowWrapBreaksAtSpaceInBase) {
+  LoadAhem();
+  InlineNode node = CreateInlineNode(
+      "<div id=container style='font: 20px/1 Ahem; overflow-wrap: break-word'>"
+      "<ruby>abc defghi<rt>x</rt></ruby></div>");
+  EXPECT_THAT(BreakLinesWithRubyBase(node, LayoutUnit(120)),
+              testing::ElementsAre("abc", "defghi"));
+}
+
+TEST_F(LineBreakerTest, RubyOverflowWrapNested) {
+  LoadAhem();
+  InlineNode node = CreateInlineNode(
+      "<div id=container style='font: 20px/1 Ahem; overflow-wrap: break-word'>"
+      "ab <ruby>cd<ruby>efgh<rt>x</rt></ruby>ij<rt>y</rt></ruby></div>");
+  EXPECT_THAT(BreakLinesWithRubyBase(node, LayoutUnit(160)),
+              testing::ElementsAre("ab", "cdefghij"));
+}
+
+// `overflow-wrap: normal` on the ruby overrides the container.
+TEST_F(LineBreakerTest, RubyOverflowWrapNormalOnRuby) {
+  LoadAhem();
+  InlineNode node = CreateInlineNode(
+      "<div id=container style='font: 20px/1 Ahem; overflow-wrap: break-word'>"
+      "ab <ruby style='overflow-wrap: normal'>cdefghij<rt>x</rt></ruby></div>");
+  EXPECT_THAT(BreakLinesWithRubyBase(node, LayoutUnit(100)),
+              testing::ElementsAre("ab", "cdefghij"));
+}
+
+// `overflow-wrap: break-word` on the ruby takes effect.
+TEST_F(LineBreakerTest, RubyOverflowWrapBreakWordOnRuby) {
+  LoadAhem();
+  InlineNode node = CreateInlineNode(
+      "<div id=container style='font: 20px/1 Ahem'>"
+      "ab <ruby style='overflow-wrap: break-word'>cdefghij<rt>x</rt></ruby>"
+      "</div>");
+  EXPECT_THAT(BreakLinesWithRubyBase(node, LayoutUnit(100)),
+              testing::ElementsAre("ab", "cdefg", "hij"));
+}
+
+// `white-space: normal` on the ruby allows wrapping inside the ruby base in a
+// `white-space: nowrap` container.
+TEST_F(LineBreakerTest, RubyWhiteSpaceNormalOnRuby) {
+  LoadAhem();
+  InlineNode node = CreateInlineNode(
+      "<div id=container style='font: 20px/1 Ahem; white-space: nowrap'>"
+      "<ruby style='white-space: normal'>abc defghi<rt>x</rt></ruby></div>");
+  EXPECT_THAT(BreakLinesWithRubyBase(node, LayoutUnit(120)),
+              testing::ElementsAre("abc", "defghi"));
+}
+
+// `white-space: nowrap` on the ruby prevents wrapping inside the ruby base.
+TEST_F(LineBreakerTest, RubyWhiteSpaceNowrapOnRuby) {
+  LoadAhem();
+  InlineNode node = CreateInlineNode(
+      "<div id=container style='font: 20px/1 Ahem'>"
+      "<ruby style='white-space: nowrap'>abc defghi<rt>x</rt></ruby></div>");
+  EXPECT_THAT(BreakLinesWithRubyBase(node, LayoutUnit(120)),
+              testing::ElementsAre("abc defghi"));
+}
+
+TEST_F(LineBreakerTest, RubyOverflowWrapAnywhereMinContent) {
+  LoadAhem();
+  const char* html =
+      "<div id=container style='font: 20px/1 Ahem; overflow-wrap: anywhere'>"
+      "ab <ruby>cdefgh<rt>x</rt></ruby></div>";
+  LayoutUnit min_size_without_defer;
+  {
+    ScopedRubyOverflowWrapDeferToOuterLineForTest scoped_feature(false);
+    min_size_without_defer =
+        ComputeMinMaxSizes(CreateInlineNode(html)).min_size;
+  }
+  ScopedRubyOverflowWrapDeferToOuterLineForTest scoped_feature(true);
+  const LayoutUnit min_size =
+      ComputeMinMaxSizes(CreateInlineNode(html)).min_size;
+  EXPECT_EQ(min_size, min_size_without_defer);
+  EXPECT_EQ(min_size, LayoutUnit(20));
 }
 
 struct CanBreakInsideTestData {

@@ -1,0 +1,101 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+assert(is_mac)
+
+source_set("profile_registry") {
+  sources = [
+    "profile_registry_keychain_store_mac.h",
+    "profile_registry_keychain_store_mac.mm",
+    "profile_registry_service.cc",
+    "profile_registry_service.h",
+    "profile_registry_service_factory.cc",
+    "profile_registry_service_factory.h",
+  ]
+
+  public_deps = [
+    "//base",
+    "//chrome/browser/profiles:profile",
+    "//chrome/common:version_header",
+    "//components/keyed_service/core",
+    "//components/signin/public/identity_manager",
+    "//components/sync_device_info",
+  ]
+
+  deps = [
+    "//chrome/browser:browser_process",
+    "//chrome/browser/browser_actuator/local_actuation:names",
+    "//chrome/browser/browser_actuator/local_actuation:service_name",
+    "//chrome/browser/profiles:profile_manager",
+    "//chrome/browser/profiles:profile_util",
+    "//chrome/browser/signin",
+    "//chrome/browser/sync:factories",
+    "//chrome/common:constants",
+    "//components/browser_actuator/public:feature_list",
+    "//components/browser_actuator/public/profile_registry",
+    "//components/browser_actuator/public/profile_registry/proto",
+    "//components/prefs",
+    "//components/signin/public/base",
+    "//content/public/browser",
+    "//crypto",
+    "//google_apis",
+  ]
+
+  frameworks = [
+    "Foundation.framework",
+    "Security.framework",
+  ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+
+  sources = [
+    "profile_registry_keychain_store_mac_unittest.mm",
+    "profile_registry_service_factory_unittest.cc",
+    "profile_registry_service_unittest.mm",
+  ]
+
+  deps = [
+    ":profile_registry",
+    "//base",
+    "//base/test:test_support",
+    "//chrome/browser/browser_actuator/local_actuation:names",
+    "//chrome/browser/browser_actuator/local_actuation:service_name",
+    "//chrome/browser/prefs",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/profiles:profile_manager",
+    "//chrome/browser/profiles:profile_util",
+    "//chrome/browser/signin",
+    "//chrome/browser/signin:identity_test_support",
+    "//chrome/browser/sync:factories",
+    "//chrome/common:constants",
+    "//chrome/test:test_support",
+    "//chrome/test/base:testing_browser_process",
+    "//components/browser_actuator/public:feature_list",
+    "//components/browser_actuator/public/profile_registry",
+    "//components/browser_actuator/public/profile_registry/proto",
+    "//components/keyed_service/core",
+    "//components/signin/public/base",
+    "//components/signin/public/identity_manager",
+    "//components/signin/public/identity_manager:test_support",
+    "//components/sync:test_support",
+    "//components/sync/base",
+    "//components/sync/model",
+    "//components/sync_device_info",
+    "//components/sync_device_info:test_support",
+    "//components/sync_preferences:test_support",
+    "//content/public/browser",
+    "//content/test:test_support",
+    "//crypto:test_support",
+    "//google_apis",
+    "//testing/gmock",
+    "//testing/gtest",
+  ]
+
+  frameworks = [
+    "Foundation.framework",
+    "Security.framework",
+  ]
+}

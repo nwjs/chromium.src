@@ -14,14 +14,15 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "base/test/gtest_util.h"
-#include "base/values.h"
 #include "base/version.h"
 #include "chrome/updater/branded_constants.h"
 #include "chrome/updater/test/http_request.h"
+#include "chrome/updater/test/json_matchers.h"
 #include "chrome/updater/update_service.h"
 #include "chrome/updater/updater_branding.h"
 #include "chrome/updater/updater_scope.h"
 #include "chrome/updater/util/util.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
 
@@ -244,55 +245,61 @@ TEST(RequestMatcherTest, GetTargetURLMatcherWithPort) {
   EXPECT_TRUE(FailsWithMessage(matcher, request, "Request header [Host"));
 }
 
-TEST(RequestMatcherTest, GetContentMatcher) {
-  Matcher matcher = GetContentMatcher({"first.*token", "second-[0-9]+"});
-
-  HttpRequest request;
-  EXPECT_FALSE(matcher.Run(request));
-
-  request.decoded_content = "prefix FIRST_abc_TOKEN middle SECOND-99 suffix";
-  EXPECT_TRUE(matcher.Run(request));
-
-  request.decoded_content = "SECOND-99 before FIRST_abc_TOKEN";
-  EXPECT_FALSE(matcher.Run(request));
-
-  request.decoded_content = "only FIRST_abc_TOKEN present";
-  EXPECT_FALSE(matcher.Run(request));
-}
-
 TEST(RequestMatcherTest, GetJSONContentMatcher) {
-  Matcher matcher = GetJSONContentMatcher(base::DictValue().Set(
-      "request",
-      base::DictValue()
-          .Set("protocol", "4.0")
-          .Set("apps", base::ListValue().Append(
-                           base::DictValue().Set("appid", "{app-1}")))));
+  Matcher matcher = GetJSONContentMatcher(
+      json::HasApp("{app-1}", json::HasKey("version", "1.0")));
 
+  // The failure messages describe the expected content.
+  static constexpr char kExpected[] =
+      R"(a JSON dict that has app "{app-1}" that has key "version" that is )"
+      R"(equal to "1.0")";
   HttpRequest request;
-  EXPECT_TRUE(FailsWithMessage(matcher, request, "Could not parse"));
+  EXPECT_TRUE(FailsWithMessage(matcher, request, "is not a JSON dict"));
+  EXPECT_TRUE(FailsWithMessage(matcher, request, kExpected));
 
   request.decoded_content = "not valid json";
-  EXPECT_TRUE(FailsWithMessage(matcher, request, "Could not parse"));
+  EXPECT_TRUE(FailsWithMessage(matcher, request, "is not a JSON dict"));
 
-  request.decoded_content = R"({
-    "request": {
-      "protocol": "4.0",
-      "extra": true,
-      "apps": [
-        {"appid": "{other}"},
-        {"appid": "{APP-1}", "version": "1.0"}
-      ]
-    }
-  })";
+  request.decoded_content = R"({"request": {}})";
+  EXPECT_TRUE(FailsWithMessage(matcher, request, ".request.apps: is missing"));
+
+  request.decoded_content =
+      R"({"request": {"apps": [{"appid": "{app-1}", "version": "2.0"}]}})";
+  request.has_content = true;
+  EXPECT_TRUE(FailsWithMessage(
+      matcher, request,
+      R"(Request JSON content mismatch: .request.apps[0].version: is "2.0")"));
+  EXPECT_TRUE(FailsWithMessage(matcher, request, kExpected));
+  EXPECT_TRUE(FailsWithMessage(
+      matcher, request,
+      R"(Request content: {"request": {"apps": [{"appid": "{app-1}")"));
+
+  request.decoded_content =
+      R"({"request": {"apps": [{"appid": "{APP-1}", "version": "1.0"}]}})";
+  EXPECT_TRUE(matcher.Run(request));
+}
+
+TEST(RequestMatcherTest, GetJSONContentMatcherRenamesProtocolV3Names) {
+  Matcher matcher = GetJSONContentMatcher(testing::AllOf(
+      json::UpdateRequest(json::HasKey(
+          "updaters",
+          json::IsList(testing::Contains(json::HasKey("name", "x"))))),
+      json::HasApp("{app-1}", json::HasEvent(json::HasKey("eventtype", 3)))));
+
+  HttpRequest request;
+  request.decoded_content = R"({"request": {
+    "protocol": "3.1",
+    "updater": [{"name": "x"}],
+    "app": [{"appid": "{app-1}", "event": [{"eventtype": 3}]}]
+  }})";
   EXPECT_TRUE(matcher.Run(request));
 
-  request.decoded_content = R"({
-    "request": {
-      "protocol": "3.1",
-      "apps": [{"appid": "{app-1}"}]
-    }
-  })";
-  EXPECT_TRUE(FailsWithMessage(matcher, request, "Expected JSON subset"));
+  request.decoded_content = R"({"request": {
+    "protocol": "4.0",
+    "updaters": [{"name": "x"}],
+    "apps": [{"appid": "{app-1}", "events": [{"eventtype": 3}]}]
+  }})";
+  EXPECT_TRUE(matcher.Run(request));
 }
 
 TEST(RequestMatcherTest, GetScopeMatcher) {
@@ -325,7 +332,8 @@ TEST(RequestMatcherTest, GetAppPriorityMatcher) {
       GetAppPriorityMatcher("app1", UpdateService::Priority::kForeground);
   Matcher bg_matcher =
       GetAppPriorityMatcher("app1", UpdateService::Priority::kBackground);
-  static constexpr char kAppMismatch[] = "Request does not match app_id [app1]";
+  // The failure messages describe the expected app.
+  static constexpr char kAppMismatch[] = R"(app "app1")";
 
   HttpRequest request;
   EXPECT_TRUE(FailsWithMessage(fg_matcher, request, kAppMismatch));
@@ -407,10 +415,10 @@ TEST(RequestMatcherTest, GetUpdaterEnableUpdatesMatcher) {
   Matcher matcher = GetUpdaterEnableUpdatesMatcher();
 
   HttpRequest request;
-  EXPECT_TRUE(FailsWithMessage(matcher, request, "Could not parse"));
+  EXPECT_TRUE(FailsWithMessage(matcher, request, "is not a JSON dict"));
 
   request.decoded_content = R"({"request": {}})";
-  EXPECT_TRUE(FailsWithMessage(matcher, request, "No `request.apps`"));
+  EXPECT_TRUE(FailsWithMessage(matcher, request, ".request.apps: is missing"));
 
   request.decoded_content = R"({"request": {"apps": [{}]}})";
   EXPECT_TRUE(matcher.Run(request));
@@ -420,7 +428,8 @@ TEST(RequestMatcherTest, GetUpdaterEnableUpdatesMatcher) {
                     R"(", "updatecheck": {"updatedisabled": false}}]}})"});
   EXPECT_TRUE(matcher.Run(request));
 
-  static constexpr char kUpdateDisabled[] = "Update is wrongfully disabled";
+  static constexpr char kUpdateDisabled[] =
+      ".request.apps[0].updatecheck.updatedisabled: is true";
   request.decoded_content =
       base::StrCat({R"({"request": {"apps": [{"appid": ")", kUpdaterAppId,
                     R"(", "updatecheck": {"updatedisabled": true}}]}})"});
@@ -582,7 +591,6 @@ TEST(RequestMatcherTest, GetMultipartContentMatcherMatchesPartHeaders) {
 TEST(RequestMatcherTest, InvalidRegexes) {
   EXPECT_CHECK_DEATH(std::ignore = GetPathMatcher("("));
   EXPECT_CHECK_DEATH(std::ignore = GetHeaderMatcher({{"X-Custom", "("}}));
-  EXPECT_CHECK_DEATH(std::ignore = GetContentMatcher({"valid", "("}));
   EXPECT_CHECK_DEATH(std::ignore = GetMultipartContentMatcher(
                          {FormExpectations("a", {"valid", "("})}));
 }

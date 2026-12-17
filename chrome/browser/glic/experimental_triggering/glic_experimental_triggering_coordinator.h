@@ -75,6 +75,14 @@ class GlicExperimentalTriggeringCoordinator
                                const std::string& context_id) override;
   void OnBackgroundSetupFailed(const std::string& context_id) override;
 
+  // Returns the current live device readiness and capabilities for Glic
+  // experimental triggering.
+  DeviceCapabilities GetDeviceCapabilities() const;
+
+  // Returns the local Glic experimental triggering protocol version, if
+  // available.
+  std::optional<int> GetExperimentalTriggeringVersion() const;
+
   size_t GetUpdatesHandlerMapSizeForTesting() const {
     return context_id_to_updates_handler_map_.size();
   }
@@ -95,6 +103,15 @@ class GlicExperimentalTriggeringCoordinator
 
   struct PendingMessageData;
 
+  // Returns true if an eligible browser window exists for `profile_` or if one
+  // can be automatically opened/prepared when an actuation request arrives.
+  bool HasOrCanOpenBrowserWindow() const;
+
+  // Returns true if the device opt-in UI can currently be displayed if
+  // requested (e.g. Chrome is in the foreground on Android and a suitable web
+  // contents exists or can be created).
+  bool CanShowOptInUi() const;
+
   std::optional<ExperimentalTriggeringResponse> ProcessValidatedProtoMessage(
       const std::string& context_id,
       const components_sharing_message::GlicExperimentalTriggering& proto,
@@ -111,6 +128,19 @@ class GlicExperimentalTriggeringCoordinator
       const std::string& error_message);
   void CancelAllPendingMessages();
   void OnUpdatesHandlerCleanup(const std::string& context_id);
+  // Rejects a request that OnProtoMessage() refuses before it reaches a
+  // handler, and sends the FAILED reply through `response_callback`. If a
+  // handler is live for `context_id`, the reply takes that handler's next
+  // sender sequence number, so that the server does not drop it as stale, and
+  // the handler's session ends too.
+  void RejectBeforeHandler(
+      const std::string& context_id,
+      const components_sharing_message::GlicExperimentalTriggering& proto,
+      ScopedIncomingMessageResultLogger& result_logger,
+      GlicExperimentalTriggeringIncomingMessageResult result,
+      const std::string& error_message,
+      GlicExperimentalTriggeringResponseCallback response_callback,
+      std::map<std::string, std::string> task_update_metadata = {});
 
   // Returns true if an active updates handler exists for `context_id`.
   bool HasUpdatesHandler(std::string_view context_id) const {
@@ -119,6 +149,7 @@ class GlicExperimentalTriggeringCoordinator
   }
 
   const raw_ptr<Profile> profile_;
+  const base::WeakPtr<actor::ActorKeyedService> actor_service_;
   std::map<std::string,
            std::unique_ptr<ExperimentalTriggeringUpdatesHandler>,
            std::less<>>

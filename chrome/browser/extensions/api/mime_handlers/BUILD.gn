@@ -28,12 +28,13 @@ source_set("browser_tests") {
     "//chrome/browser/plugins",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/sessions",
+    "//chrome/browser/sessions:test_support",
     "//chrome/browser/ui:browser_commands",
     "//chrome/common:constants",
-    "//chrome/test:test_support",
+    "//chrome/test/base:chrome_test_utils",
+    "//chrome/test/base:ui_test_utils",
     "//components/content_settings/core/browser",
     "//components/content_settings/core/common",
-    "//components/javascript_dialogs",
     "//components/sessions:session_id",
     "//components/version_info:channel",
     "//content/public/browser",
@@ -45,6 +46,7 @@ source_set("browser_tests") {
     "//extensions/common",
     "//mojo/public/cpp/bindings",
     "//net:test_support",
+    "//pdf:buildflags",
     "//services/network/public/cpp:web_platform",
     "//services/network/public/mojom",
     "//testing/gmock",
@@ -52,10 +54,6 @@ source_set("browser_tests") {
 
   if (enable_pdf) {
     sources += [ "mime_handler_fallback_browsertest.cc" ]
-    deps += [
-      "//chrome/browser/pdf:pdf_extension_test_utils",
-      "//extensions/browser/mime_handler",
-      "//pdf:features",
-    ]
+    deps += [ "//chrome/browser/pdf:pdf_extension_test_utils" ]
   }
 }

@@ -17,9 +17,13 @@
 #include "components/sync/protocol/sync_enums.pb.h"
 #include "google_apis/gaia/gaia_id.h"
 
+class AccountInfo;
 class PrefRegistrySimple;
+class PrefService;
 
 namespace signin {
+
+class IdentityManager;
 
 // Represents the quartile tier classification of sync data count relative to
 // thresholds.
@@ -94,15 +98,29 @@ class AccountPreviewDataService : public KeyedService {
   virtual std::optional<AccountPreviewPreference>
   GetPreferredAccountForSwitching() const = 0;
 
-  // Computes the preview preference for a single account specified by
-  // `gaia_id`. If data is already cached or the account is invalid/tokens
-  // unloaded, `callback` is invoked synchronously with the result. Otherwise, a
-  // network fetch is started and `callback` is invoked asynchronously upon
-  // completion.
+  // Retrieves the preview preference for a single account specified by
+  // `gaia_id`. If data is already cached in memory or stored in prefs (as the
+  // preferred signin or switching account), or if sign-in is disallowed/the
+  // feature is disabled/the account is invalid/tokens are
+  // unloaded/rate-limited, `callback` is invoked synchronously with the result.
+  // Otherwise, attaches to an ongoing fetch if one exists or starts a new
+  // network fetch (without computing preferred/switching accounts), and invokes
+  // `callback` asynchronously upon completion.
   virtual void GetPreviewPreferenceForAccount(
       const GaiaId& gaia_id,
       base::OnceCallback<void(std::optional<AccountPreviewPreference>)>
           callback) = 0;
+
+  // Retrieves the preview data (including exact counts per data type and device
+  // previews) for a single account specified by `gaia_id`. If data is already
+  // cached or sign-in is disallowed/the account is invalid/tokens are
+  // unloaded/rate-limited, `callback` is invoked synchronously with the result.
+  // Otherwise, attaches to an ongoing fetch if one exists or starts a new
+  // network fetch (without computing preferred/switching accounts), and invokes
+  // `callback` asynchronously upon completion.
+  virtual void GetPreviewDataForAccount(
+      const GaiaId& gaia_id,
+      base::OnceCallback<void(std::optional<AccountPreviewData>)> callback) = 0;
 
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
   // Asynchronous version of `GetPreferredAccountForSignin()`, which returns the
@@ -136,6 +154,19 @@ class AccountPreviewDataService : public KeyedService {
       const std::optional<std::string>& email) = 0;
 #endif
 };
+
+// Returns candidate accounts ordered for display (as in
+// `signin::GetOrderedAccountsForDisplay(&identity_manager, local_state)`),
+// promoting `account_preview_data_service->GetPreferredAccountForSignin()` to
+// the front when `identity_manager` has no primary account.
+// `account_preview_data_service` and `local_state` may be null.
+// TODO(crbug.com/570417844): Move this helper to a dedicated account-list
+// utility file in `components/signin/core/browser/` alongside
+// `GetSingleAccountForPromos()`.
+std::vector<AccountInfo> GetOrderedAccountsForDisplay(
+    const IdentityManager& identity_manager,
+    const AccountPreviewDataService* account_preview_data_service,
+    const PrefService* local_state);
 
 }  // namespace signin
 

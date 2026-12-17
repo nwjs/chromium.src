@@ -4,6 +4,8 @@
 
 #import <string_view>
 
+#import "base/i18n/language_tag.h"
+#import "base/i18n/tag_converters.h"
 #import "base/notreached.h"
 #import "base/strings/sys_string_conversions.h"
 #import "components/autofill/core/browser/test_utils/autofill_test_util.h"
@@ -12,10 +14,10 @@
 #import "components/webauthn/ios/features.h"
 #import "ios/chrome/browser/autofill/manual_fill/public/manual_fill_constants.h"
 #import "ios/chrome/browser/autofill/manual_fill/test/manual_fill_matchers.h"
-#import "ios/chrome/browser/autofill/ui_bundled/autofill_app_interface.h"
+#import "ios/chrome/browser/autofill/test/autofill_app_interface.h"
 #import "ios/chrome/browser/device_reauth/test/reauthentication_app_interface.h"
 #import "ios/chrome/browser/passwords/bottom_sheet/test/credential_suggestion_bottom_sheet_app_interface.h"
-#import "ios/chrome/browser/settings/ui_bundled/password/password_manager_ui_features.h"
+#import "ios/chrome/browser/settings/password/public/password_manager_ui_features.h"
 #import "ios/chrome/common/ui/elements/form_input_accessory_view.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/earl_grey/chrome_actions.h"
@@ -180,9 +182,6 @@ void LoadForm(EmbeddedTestServer* test_server, ManualFillDataType data_type) {
       form_url = kAddressFormURL;
       form_text = "Profile form";
       break;
-    case ManualFillDataType::kAtMemory:
-      // TODO(crbug.com/522326512): Support kAtMemory.
-      NOTREACHED();
     case ManualFillDataType::kOther:
       form_url = kMultiFieldFormURL;
       form_text = "hello!";
@@ -228,7 +227,9 @@ void MakeSurePaymentMethodSuggestionsAreVisible() {
   // bottom sheet.
   autofill::CreditCard card = autofill::test::GetCreditCard();
   NSString* cc_text = base::SysUTF16ToNSString(card.GetInfo(
-      autofill::CREDIT_CARD_NAME_FULL, l10n_util::GetLocaleOverride()));
+      autofill::CREDIT_CARD_NAME_FULL,
+      base::i18n::GetLanguageTagFromString(l10n_util::GetLocaleOverride())
+          .value_or(base::i18n::GetKnownLanguageTag("und"))));
   if ([ChromeEarlGrey isIPadIdiom]) {
     // On iPad, the suggestion text is an attributed string containing the
     // obfuscated credit card on the 2nd line.

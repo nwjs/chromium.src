@@ -7,6 +7,7 @@ import("//chrome/browser/buildflags.gni")
 import("//chrome/common/features.gni")
 import("//components/compose/features.gni")
 import("//components/enterprise/buildflags/buildflags.gni")
+import("//components/on_device_translation/buildflags/features.gni")
 import("//components/safe_browsing/buildflags.gni")
 import("//content/browser/devtools/features.gni")
 import("//pdf/features.gni")
@@ -25,6 +26,7 @@ group("resources") {
     "glic/experimental_opt_in:resources",
     "saved_tab_groups_unsupported:resources",
     "segmentation_internals:resources",
+    "//components/browser_apis/tab_strip/resources",
     "//components/enterprise/connectors/resources",
   ]
 
@@ -66,13 +68,11 @@ group("resources") {
       "actor_overlay:resources",
       "app_service_internals:resources",
       "autofill_ml_internals:resources",
-      "bookmarks:resources",
       "certificate_manager:resources",
       "content_settings:resources",
       "contextual_cueing/internals:resources",
       "craft:resources",
       "data_sharing:resources",
-      "downloads:resources",
       "drive_picker_host:resources",
       "drive_picker_host/untrusted:resources",
       "feedback:resources",
@@ -120,6 +120,8 @@ group("resources") {
         "media_router/cast_feedback:resources",
       ]
     }
+  } else {
+    public_deps += [ "tabstrip_ntb:resources" ]
   }
 
   if (is_chromeos) {
@@ -163,7 +165,6 @@ group("resources") {
       "app_home:resources",
       "app_settings:resources",
       "browser_switch:resources",
-      "on_device_translation_internals:resources",
       "signin/history_sync_optin:resources",
       "updater:resources",
     ]
@@ -216,16 +217,16 @@ group("resources") {
     public_deps += [ "certificate_viewer:resources" ]
   }
 
+  if (enable_webui_bookmarks) {
+    public_deps += [ "bookmarks:resources" ]
+  }
+
+  if (enable_webui_downloads) {
+    public_deps += [ "downloads:resources" ]
+  }
+
   if (enable_webui_history) {
     public_deps += [ "history:resources" ]
-  }
-
-  if (enable_webui_tabstrip_ntb) {
-    public_deps += [ "tabstrip_ntb:resources" ]
-  }
-
-  if (!is_android || enable_webui_tabstrip_ntb) {
-    public_deps += [ "//components/browser_apis/tab_strip/resources" ]
   }
 
   if (enable_compose) {
@@ -236,7 +237,7 @@ group("resources") {
     public_deps += [ "watermark:resources" ]
   }
 
-  if (safe_browsing_mode == 1) {
+  if (safe_browsing_mode != 0) {
     public_deps += [ "reset_password:resources" ]
   }
 }
@@ -251,6 +252,12 @@ if (enable_webui_generate_code_cache) {
       "side_panel/tabs_from_other_devices:code_cache_resources",
       "webui_toolbar:code_cache_resources",
     ]
+    if (enable_webui_ntp) {
+      public_deps += [
+        "new_tab_page:code_cache_resources",
+        "new_tab_page:eager_code_cache_resources",
+      ]
+    }
   }
 }
 
@@ -391,6 +398,9 @@ if (!is_android) {
         "office_web_app_resources.pak",
       ]
       output_dir = "$root_gen_dir/chrome"
+
+      # TODO(crbug.com/584115494): Remove once grit() adds this dependency.
+      public_deps = [ "//ui/base:webui_resource_path" ]
     }
   }
 
@@ -508,6 +518,10 @@ group("dev_ui_resources") {
     public_deps += [ "//chrome/browser/resources/sandbox_internals:resources" ]
   }
 
+  if (enable_on_device_translation && !is_chromeos) {
+    public_deps += [ "on_device_translation_internals:resources" ]
+  }
+
   if (enable_session_service) {
     public_deps += [ "tab_strip_internals:resources" ]
   }
@@ -594,6 +608,11 @@ repack("dev_ui_paks") {
 
   if (is_android || is_linux || is_chromeos || is_win) {
     sources += [ "$root_gen_dir/chrome/sandbox_internals_resources.pak" ]
+  }
+
+  if (enable_on_device_translation && !is_chromeos) {
+    sources +=
+        [ "$root_gen_dir/chrome/on_device_translation_internals_resources.pak" ]
   }
 
   if (enable_session_service) {

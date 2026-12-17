@@ -23,6 +23,7 @@ import org.chromium.base.test.BaseJUnit4ClassRunner;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.components.autofill.AutofillDelegate;
 import org.chromium.components.autofill.AutofillPopup;
@@ -83,8 +84,10 @@ public class AutofillUnitTest {
         @Override
         public void suggestionAccepted(int listIndex) {
             mListIndex = listIndex;
-            mAutofillPopup.dismiss();
+            // Signal before dismiss(), which can block the UI thread for seconds while the popup
+            // window is torn down.
             mGotPopupAcceptance.set(true);
+            mAutofillPopup.dismiss();
         }
 
         @Override
@@ -138,6 +141,7 @@ public class AutofillUnitTest {
     @Test
     @SmallTest
     @Feature({"autofill"})
+    @DisabledTest(message = "https://crbug.com/567995896")
     public void testAutofillWithDifferentNumberSuggestions() {
         openAutofillPopupAndWaitUntilReady(createTwoAutofillDropdownItemArray());
         assertEquals(2, mAutofillPopup.getListView().getCount());

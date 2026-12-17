@@ -152,10 +152,10 @@ source_set("webrtc") {
     "//chrome/browser/media/prefs",
     "//chrome/browser/permissions/system",
     "//chrome/browser/picture_in_picture",
+    "//chrome/browser/policy",
     "//chrome/browser/policy:policy_util",
     "//chrome/browser/profiles:profile_manager",
     "//chrome/browser/profiles:profile_util",
-    "//chrome/browser/safe_browsing",
     "//chrome/browser/status_icons",
     "//chrome/browser/ui:screen_capture_notification_ui",
     "//chrome/browser/ui:simple_message_box_headers",
@@ -244,7 +244,6 @@ source_set("webrtc") {
       "//chrome/browser/controlled_frame:media_access_handler",
       "//chrome/browser/ui:browser_window_header",
       "//chrome/browser/ui/tabs:tab_strip",
-      "//chrome/browser/ui/views/frame:browser_view_header",
       "//chrome/browser/ui/web_applications",
       "//extensions/browser",
       "//extensions/browser/kiosk",
@@ -303,6 +302,21 @@ source_set("webrtc") {
     deps += [ "//components/remote_cocoa/browser" ]
   }
 
+  if (is_linux && use_dbus) {
+    sources += [
+      "camera_portal_focus_notifier_linux.cc",
+      "camera_portal_focus_notifier_linux.h",
+    ]
+    public_deps += [
+      "//chrome/browser/ui/browser_window",
+      "//ui/views",
+    ]
+    deps += [
+      "//media/capture:capture_switches",
+      "//ui/base",
+    ]
+  }
+
   if (is_linux && use_ozone) {
     sources += [ "window_icon_util_ozone.cc" ]
     deps += [ "//ui/ozone" ]
@@ -326,19 +340,20 @@ source_set("webrtc") {
       "multi_capture/multi_capture_usage_indicator_service_factory.h",
       "window_icon_util_chromeos.cc",
     ]
+    public_deps += [
+      "//chrome/browser/notifications",
+      "//components/session_manager/core",
+    ]
     deps += [
       "//ash",
       "//ash/public/cpp",
+      "//ash/strings",
       "//chrome/browser/ash/arc/screen_capture",
       "//chrome/browser/ash/notifications",
       "//chrome/browser/ash/policy/handlers",
-      "//chrome/browser/ash/policy/uploading",
       "//chrome/browser/ash/profiles",
-      "//chrome/browser/ash/system_web_apps/apps/camera_app",
       "//chrome/browser/ash/system_web_apps/apps/recorder_app",
       "//chrome/browser/chromeos/policy/dlp",
-      "//chrome/browser/ui/ash/keyboard",
-      "//chrome/browser/ui/ash/media_client",
       "//chrome/browser/ui/views/web_apps/isolated_web_apps:multi_capture_notification_details_view",
       "//chrome/browser/web_applications",
       "//chromeos/ash/components/browser_context_helper",
@@ -349,10 +364,6 @@ source_set("webrtc") {
     allow_circular_includes_from = [
       "//chrome/browser/ash/policy/handlers",
       "//chrome/browser/ash/arc/screen_capture",
-      "//chrome/browser/ash/policy/uploading",
-      "//chrome/browser/ui/ash/keyboard",
-      "//chrome/browser/ui/ash/media_client",
-      "//chrome/browser/ash/system_web_apps/apps/camera_app",
       "//chrome/browser/ash/system_web_apps/apps/recorder_app",
     ]
   }
@@ -374,7 +385,7 @@ source_set("webrtc") {
   defines = [ "ZLIB_CONST" ]
 
   if (toolkit_views) {
-    deps += [ "//chrome/browser/ui/views/frame:browser_widget" ]
+    deps += [ "//ui/views" ]
   }
 }
 
@@ -438,6 +449,7 @@ if (!is_android) {
       "media_stream_focus_delegate_browsertest.cc",
       "same_origin_observer_browsertest.cc",
       "sub_capture_browsertest.cc",
+      "tab_capture_performancetest.cc",
       "tab_desktop_media_list_browsertest.cc",
       "webrtc_apprtc_browsertest.cc",
       "webrtc_browsertest_perf_unittest.cc",
@@ -445,6 +457,7 @@ if (!is_android) {
       "webrtc_disable_encryption_flag_browsertest.cc",
       "webrtc_getdisplaymedia_browsertest.cc",
       "webrtc_internals_integration_browsertest.cc",
+      "webrtc_ip_handling_browsertest.cc",
       "webrtc_pan_tilt_zoom_browsertest.cc",
       "webrtc_stats_perf_browsertest.cc",
       "webrtc_video_display_perf_browsertest.cc",
@@ -470,14 +483,20 @@ if (!is_android) {
       "//chrome/browser/ui/apps",
       "//chrome/browser/ui/tab_sharing",
       "//chrome/browser/ui/tabs:tab_strip",
+      "//chrome/browser/ui/web_applications:test_support",
+      "//chrome/browser/ui/web_applications/test:test_support_ui",
       "//chrome/browser/web_applications:web_applications_test_support",
       "//chrome/browser/web_applications/isolated_web_apps/test:test_support",
       "//chrome/test/base:tracing",
+      "//components/content_settings/core/common:pref_names",
       "//components/infobars/content",
       "//components/permissions:test_support",
       "//content/test:test_support",
+      "//gpu/config",
       "//net:test_support",
       "//testing/gtest",
+      "//testing/perf",
+      "//third_party/zlib/google:compression_utils",
     ]
 
     if (is_chromeos) {
@@ -536,6 +555,7 @@ source_set("unit_tests") {
     "//base/test:test_support",
     "//chrome/browser/content_settings:content_settings_factory",
     "//chrome/browser/media/prefs",
+    "//chrome/browser/picture_in_picture",
     "//chrome/browser/prefs",
     "//chrome/common",
     "//chrome/test:test_support",
@@ -571,6 +591,25 @@ source_set("unit_tests") {
     ]
   }
 
+  if (is_linux && use_dbus) {
+    sources += [ "camera_portal_focus_notifier_linux_unittest.cc" ]
+    deps += [
+      "//chrome/browser/ui/browser_window",
+      "//chrome/browser/ui/browser_window/test:test_support",
+      "//chrome/test/views",
+      "//media/capture:capture_switches",
+      "//testing/gmock",
+      "//ui/base",
+      "//ui/base/mojom:ui_base_types",
+      "//ui/gfx/geometry",
+      "//ui/views",
+    ]
+    if (rtc_use_pipewire) {
+      configs +=
+          [ "//third_party/webrtc/modules/desktop_capture:pipewire_config" ]
+    }
+  }
+
   # These media/webrtc unit tests are desktop-only (!is_android);
   # test_stats_dictionary additionally lives in the desktop-only browser-test
   # base.
@@ -600,6 +639,7 @@ source_set("unit_tests") {
     deps += [
       ":test_support",
       ":webrtc_browser_tests_base",
+      "//chrome/browser/ui/web_applications/test:test_support_ui",
       "//chrome/browser/ui/webui/top_chrome",
       "//chrome/browser/web_applications:web_app_test",
       "//chrome/browser/web_applications:web_applications_test_support",
@@ -657,8 +697,6 @@ if (!is_android && !is_chromeos_device) {
       "//chrome/browser/profiles:profile",
       "//chrome/browser/ui:browser_tabstrip",
       "//chrome/browser/ui/tabs:tab_strip",
-      "//chrome/browser/ui/views/frame:browser_view_header",
-      "//chrome/browser/ui/views/frame:browser_widget",
       "//chrome/common",
       "//chrome/test:test_support",
       "//chrome/test/base:test_switches",
@@ -675,6 +713,7 @@ if (!is_android && !is_chromeos_device) {
       "//services/network/public/mojom",
       "//testing/gtest",
       "//ui/gl",
+      "//ui/views",
     ]
 
     if (use_ozone) {

@@ -25,36 +25,13 @@
 // Autofill popup and keyboard accessory images.
 // We use Android's |VectorDrawableCompat| for the following images that are
 // displayed using |DropdownAdapter|.
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_AMEX_OLD, R.drawable.amex_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_AMEX, R.drawable.amex_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_AMEX_NEW, R.drawable.amex_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_DINERS_OLD, R.drawable.diners_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_DINERS, R.drawable.diners_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_DISCOVER_OLD, R.drawable.discover_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_DISCOVER, R.drawable.discover_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_ELO_OLD, R.drawable.elo_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_ELO, R.drawable.elo_card)
 LINK_RESOURCE_ID(IDR_AUTOFILL_CC_GENERIC_OLD, R.drawable.ic_credit_card_black)
 LINK_RESOURCE_ID(IDR_AUTOFILL_CC_GENERIC, R.drawable.ic_credit_card_black)
 LINK_RESOURCE_ID(IDR_AUTOFILL_CC_GENERIC_PRIMARY_OLD,
                  R.drawable.ic_credit_card_primary)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_GENERIC_PRIMARY,
-                 R.drawable.ic_credit_card_primary)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_JCB_OLD, R.drawable.jcb_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_JCB, R.drawable.jcb_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_MASTERCARD_OLD, R.drawable.mc_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_MASTERCARD, R.drawable.mc_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_MIR_OLD, R.drawable.mir_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_MIR, R.drawable.mir_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_TROY_OLD, R.drawable.troy_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_TROY, R.drawable.troy_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_UNIONPAY_OLD, R.drawable.unionpay_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_UNIONPAY, R.drawable.unionpay_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_VERVE_OLD, R.drawable.verve_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_VERVE, R.drawable.verve_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_VISA_OLD, R.drawable.visa_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_CC_VISA, R.drawable.visa_card)
 LINK_RESOURCE_ID(IDR_AUTOFILL_GOOGLE_PAY, R.drawable.google_pay)
+LINK_RESOURCE_ID(IDR_AUTOFILL_GOOGLE_PAY_WITH_GRADIENT,
+                 R.drawable.googlepay_with_gradient)
 LINK_RESOURCE_ID(IDR_AUTOFILL_GOOGLE_PAY_PILL, R.drawable.googlepay_pill)
 LINK_RESOURCE_ID(IDR_AUTOFILL_GOOGLE_PAY_PILL_WITH_GRADIENT,
                  R.drawable.googlepay_pill_with_gradient)
@@ -68,9 +45,6 @@ LINK_RESOURCE_ID(IDR_AUTOFILL_METADATA_BNPL_GENERIC,
                  R.drawable.bnpl_icon_generic)
 LINK_RESOURCE_ID(IDR_AUTOFILL_METADATA_BNPL_GENERIC_OLD,
                  R.drawable.bnpl_icon_generic)
-LINK_RESOURCE_ID(IDR_AUTOFILL_METADATA_CC_AMEX_OLD,
-                 R.drawable.amex_metadata_card)
-LINK_RESOURCE_ID(IDR_AUTOFILL_METADATA_CC_AMEX, R.drawable.amex_metadata_card)
 LINK_RESOURCE_ID(IDR_AUTOFILL_METADATA_CC_AMEX_NEW, R.drawable.amex_metadata_card_new)
 LINK_RESOURCE_ID(IDR_AUTOFILL_METADATA_CC_CAPITALONE,
                  R.drawable.capitalone_metadata_card)
@@ -168,7 +142,5 @@ DECLARE_RESOURCE_ID(IDR_ANDROID_AUTOFILL_WALLET, R.drawable.google_wallet_24dp)
 DECLARE_RESOURCE_ID(IDR_ANDROID_AUTOFILL_EMAIL,
                     R.drawable.ic_outline_email_24dp)
 
-// AtMemory search icon.
-DECLARE_RESOURCE_ID(IDR_ANDROID_AUTOFILL_SEARCH_SPARK, R.drawable.search_spark)
 DECLARE_RESOURCE_ID(IDR_ANDROID_AUTOFILL_SAD_TAB, R.drawable.autofill_sad_tab)
 DECLARE_RESOURCE_ID(IDR_ANDROID_AUTOFILL_SETTINGS, R.drawable.ic_chrome)

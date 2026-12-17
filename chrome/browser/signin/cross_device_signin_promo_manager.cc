@@ -11,10 +11,13 @@
 #include <utility>
 
 #include "base/callback_list.h"
+#include "base/check.h"
+#include "base/containers/enum_set.h"
 #include "base/feature_list.h"
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/not_fatal_until.h"
 #include "base/notreached.h"
 #include "base/numerics/clamped_math.h"
 #include "base/strings/escape.h"
@@ -46,34 +49,15 @@
 
 namespace {
 
-// These query parameter names are used to track installs on iOS and Android.
-constexpr std::string_view kCrossDevicePromoIOSCampaignQueryParam =
-    "ios-campaign";
-constexpr std::string_view kCrossDevicePromoAndroidCampaignQueryParam =
-    "android-campaign";
-
-// Campaign values for cross-device sign-in QR code bubble entry points.
-constexpr std::string_view kCrossDeviceProfileMenuCampaign =
-    "XDeviceProfileMenu";
-constexpr std::string_view kCrossDeviceHistoryPageCampaign =
-    "XDeviceHistoryPage";
-constexpr std::string_view kCrossDeviceSendTabToSelfCampaign =
-    "XDeviceSendTabToSelf";
-// TODO(crbug.com/579407047): Update with the final campaign value.
-constexpr std::string_view kCrossDeviceForeignTabsCampaign =
-    "XDeviceForeignTabs";
-// TODO(crbug.com/571014322): Update with the final What's New campaign value.
-constexpr std::string_view kCrossDeviceWhatsNewCampaign = "XDeviceWhatsNew";
-
-// Limits for the dismissible promo.
+// Per-surface impression limit for dismissible promos.
 constexpr int kMaxShownCount = 5;
-constexpr base::TimeDelta kDismissiblePromoCooldownPeriod = base::Days(7);
 
-struct CrossDeviceSigninPromoData {
-  int shown_count = 0;
-  base::Time last_dismissed_time;
-  bool shown_after_dismissal = false;
-};
+using CrossDevicePromoSurface = SigninPrefs::CrossDevicePromoSurface;
+using CrossDevicePromoState = SigninPrefs::CrossDevicePromoState;
+using CrossDevicePromoSurfaces =
+    base::EnumSet<CrossDevicePromoSurface,
+                  CrossDevicePromoSurface::kHistory,
+                  CrossDevicePromoSurface::kMaxValue>;
 
 std::string_view GetEntryPointHistogramSuffix(
     CrossDeviceSigninPromoEntryPoint entry_point) {
@@ -89,6 +73,10 @@ std::string_view GetEntryPointHistogramSuffix(
       return "ProfileMenu";
     case CrossDeviceSigninPromoEntryPoint::kSendTabToSelf:
       return "SendTabToSelf";
+    case CrossDeviceSigninPromoEntryPoint::kBookmarkSave:
+      return "BookmarkSave";
+    case CrossDeviceSigninPromoEntryPoint::kPasswordSave:
+      return "PasswordSave";
   }
   // LINT.ThenChange(//tools/metrics/histograms/metadata/signin/histograms.xml:CrossDeviceSigninPromoEntryPointVariant)
 }
@@ -114,90 +102,115 @@ GaiaId GetPrimaryAccountGaiaId(Profile* profile) {
   return gaia_id;
 }
 
-// Returns empty/defaulted data if the sub-dictionary is not set yet.
-CrossDeviceSigninPromoData ReadDismissiblePromoData(
-    Profile* profile,
-    CrossDeviceSigninPromoEntryPoint entry_point) {
-  GaiaId gaia_id = GetPrimaryAccountGaiaId(profile);
-  SigninPrefs signin_prefs(*profile->GetPrefs());
-  switch (entry_point) {
-    case CrossDeviceSigninPromoEntryPoint::kHistoryPage:
-      return {
-          .shown_count =
-              signin_prefs.GetCrossDeviceHistoryPromoShownCount(gaia_id),
-          .last_dismissed_time =
-              signin_prefs.GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id)
-                  .value_or(base::Time()),
-          .shown_after_dismissal =
-              signin_prefs.GetCrossDeviceHistoryPromoShownAfterDismissal(
-                  gaia_id),
-      };
-    case CrossDeviceSigninPromoEntryPoint::kWhatsNewPage:
-    case CrossDeviceSigninPromoEntryPoint::kProfileMenu:
-    case CrossDeviceSigninPromoEntryPoint::kSendTabToSelf:
-    case CrossDeviceSigninPromoEntryPoint::kForeignTabs:
-      NOTREACHED() << "Entry point does not have any promo data";
-  }
-}
-
-void WriteDismissiblePromoData(Profile* profile,
-                               CrossDeviceSigninPromoEntryPoint entry_point,
-                               const CrossDeviceSigninPromoData& data) {
-  GaiaId gaia_id = GetPrimaryAccountGaiaId(profile);
-  SigninPrefs signin_prefs(*profile->GetPrefs());
-  switch (entry_point) {
-    case CrossDeviceSigninPromoEntryPoint::kHistoryPage:
-      signin_prefs.SetCrossDeviceHistoryPromoShownCount(gaia_id,
-                                                        data.shown_count);
-      signin_prefs.SetCrossDeviceHistoryPromoShownAfterDismissal(
-          gaia_id, data.shown_after_dismissal);
-      if (!data.last_dismissed_time.is_null()) {
-        signin_prefs.SetCrossDeviceHistoryPromoLastDismissedTime(
-            gaia_id, data.last_dismissed_time);
-      } else {
-        signin_prefs.ClearCrossDeviceHistoryPromoLastDismissedTime(gaia_id);
-      }
-      return;
-    case CrossDeviceSigninPromoEntryPoint::kWhatsNewPage:
-    case CrossDeviceSigninPromoEntryPoint::kProfileMenu:
-    case CrossDeviceSigninPromoEntryPoint::kSendTabToSelf:
-    case CrossDeviceSigninPromoEntryPoint::kForeignTabs:
-      NOTREACHED() << "Entry point does not have any promo data";
-  }
-}
-
 // Returns std::nullopt for non-dismissible promo entry points.
-std::optional<CrossDeviceSigninPromoData> GetPromoDataForDismissibleEntryPoint(
-    Profile* profile,
+std::optional<CrossDevicePromoSurface> GetPromoSurfaceForEntryPoint(
     CrossDeviceSigninPromoEntryPoint entry_point) {
   switch (entry_point) {
     case CrossDeviceSigninPromoEntryPoint::kHistoryPage:
-      return ReadDismissiblePromoData(profile, entry_point);
+      return CrossDevicePromoSurface::kHistory;
     case CrossDeviceSigninPromoEntryPoint::kWhatsNewPage:
     case CrossDeviceSigninPromoEntryPoint::kProfileMenu:
     case CrossDeviceSigninPromoEntryPoint::kSendTabToSelf:
     case CrossDeviceSigninPromoEntryPoint::kForeignTabs:
       return std::nullopt;
+    case CrossDeviceSigninPromoEntryPoint::kBookmarkSave:
+      return CrossDevicePromoSurface::kBookmarkSave;
+    case CrossDeviceSigninPromoEntryPoint::kPasswordSave:
+      return CrossDevicePromoSurface::kPasswordSave;
   }
 }
 
-// Checks the frequency caps for a dismissible promo:
-// - Promo can be shown at most 5 times.
-// - Promo can be shown at most once after dismissal.
-// - Cooldown period of 7 days after dismissal.
+void WriteDismissiblePromoData(Profile* profile,
+                               CrossDeviceSigninPromoEntryPoint entry_point,
+                               const CrossDevicePromoState& data) {
+  std::optional<CrossDevicePromoSurface> surface =
+      GetPromoSurfaceForEntryPoint(entry_point);
+  if (!surface.has_value()) {
+    NOTREACHED() << "Entry point does not have any promo data";
+  }
+  SigninPrefs(*profile->GetPrefs())
+      .SetCrossDevicePromoState(GetPrimaryAccountGaiaId(profile), *surface,
+                                data);
+}
+
+// Returns std::nullopt for non-dismissible promo entry points, and
+// empty/defaulted data if the promo state is not set yet.
+std::optional<CrossDevicePromoState> GetPromoDataForDismissibleEntryPoint(
+    Profile* profile,
+    CrossDeviceSigninPromoEntryPoint entry_point) {
+  std::optional<CrossDevicePromoSurface> surface =
+      GetPromoSurfaceForEntryPoint(entry_point);
+  if (!surface.has_value()) {
+    return std::nullopt;
+  }
+  return SigninPrefs(*profile->GetPrefs())
+      .GetCrossDevicePromoState(GetPrimaryAccountGaiaId(profile), *surface);
+}
+
+// Returns whether an explicit dismissal on any surface started the cooldown
+// shared by all surfaces, and that cooldown is still active.
+bool IsDismissiblePromoCooldownActive(const SigninPrefs& signin_prefs,
+                                      const GaiaId& gaia_id) {
+  static constexpr base::TimeDelta kDismissiblePromoCooldownPeriod =
+      base::Days(7);
+  std::optional<base::Time> last_dismissed_time;
+  for (CrossDevicePromoSurface surface : CrossDevicePromoSurfaces::All()) {
+    const CrossDevicePromoState state =
+        signin_prefs.GetCrossDevicePromoState(gaia_id, surface);
+    if (state.last_dismissed_time.has_value()) {
+      last_dismissed_time = std::max(last_dismissed_time.value_or(base::Time()),
+                                     *state.last_dismissed_time);
+    }
+  }
+  return last_dismissed_time.has_value() &&
+         base::Time::Now() <
+             *last_dismissed_time + kDismissiblePromoCooldownPeriod;
+}
+
+// Checks the frequency caps for the dismissible promo on `surface`:
+// - Each surface can be shown at most 5 times, and all surfaces at most 6
+//   times in total.
+// - Each surface is suppressed after 2 explicit dismissals, and all surfaces
+//   after 4 explicit dismissals in total.
+// - Cooldown period of 7 days across all surfaces after an explicit dismissal.
 // Records no metrics.
 CrossDeviceSigninPromoShouldShowResult CheckDismissiblePromoLimits(
-    const CrossDeviceSigninPromoData& data) {
-  if (data.shown_count >= kMaxShownCount) {
+    Profile* profile,
+    CrossDevicePromoSurface surface) {
+  static constexpr int kMaxTotalShownCount = 6;
+  static constexpr int kMaxDismissedCount = 2;
+  static constexpr int kMaxTotalDismissedCount = 4;
+
+  const GaiaId gaia_id = GetPrimaryAccountGaiaId(profile);
+  SigninPrefs signin_prefs(*profile->GetPrefs());
+  const CrossDevicePromoState state =
+      signin_prefs.GetCrossDevicePromoState(gaia_id, surface);
+
+  int total_shown_count = 0;
+  int total_dismissed_count = 0;
+  for (CrossDevicePromoSurface other_surface :
+       CrossDevicePromoSurfaces::All()) {
+    const CrossDevicePromoState other_state =
+        signin_prefs.GetCrossDevicePromoState(gaia_id, other_surface);
+    total_shown_count =
+        base::ClampAdd(total_shown_count, other_state.shown_count);
+    total_dismissed_count =
+        base::ClampAdd(total_dismissed_count, other_state.dismissed_count);
+  }
+
+  if (total_dismissed_count >= kMaxTotalDismissedCount) {
+    return CrossDeviceSigninPromoShouldShowResult::kGlobalDismissalLimitReached;
+  }
+  if (state.shown_count >= kMaxShownCount) {
     return CrossDeviceSigninPromoShouldShowResult::kShownLimitReached;
   }
-  if (data.shown_after_dismissal) {
-    return CrossDeviceSigninPromoShouldShowResult::
-        kAlreadyShownAfterDismissalLimitReached;
+  if (total_shown_count >= kMaxTotalShownCount) {
+    return CrossDeviceSigninPromoShouldShowResult::kGlobalShownLimitReached;
   }
-  if (!data.last_dismissed_time.is_null() &&
-      base::Time::Now() <
-          data.last_dismissed_time + kDismissiblePromoCooldownPeriod) {
+  if (state.dismissed_count >= kMaxDismissedCount) {
+    return CrossDeviceSigninPromoShouldShowResult::kDismissalLimitReached;
+  }
+  if (IsDismissiblePromoCooldownActive(signin_prefs, gaia_id)) {
     return CrossDeviceSigninPromoShouldShowResult::kCooldownActive;
   }
   return CrossDeviceSigninPromoShouldShowResult::kCanShow;
@@ -231,44 +244,50 @@ bool HasMobileDevice(Profile* profile) {
       });
 }
 
-bool IsHistorySyncEnabled(Profile* profile) {
+bool IsSyncTypeEnabled(Profile* profile, syncer::UserSelectableType type) {
   syncer::SyncService* sync_service =
       SyncServiceFactory::GetForProfile(profile);
   if (!sync_service) {
     return false;
   }
-  return sync_service->GetUserSettings()->GetSelectedTypes().Has(
-      syncer::UserSelectableType::kHistory);
-}
-
-bool IsTabSyncEnabled(Profile* profile) {
-  syncer::SyncService* sync_service =
-      SyncServiceFactory::GetForProfile(profile);
-  if (!sync_service) {
-    return false;
-  }
-  return sync_service->GetUserSettings()->GetSelectedTypes().Has(
-      syncer::UserSelectableType::kTabs);
+  return sync_service->GetUserSettings()->GetSelectedTypes().Has(type);
 }
 
 std::string_view GetCrossDevicePromoCampaign(
     CrossDeviceSigninPromoEntryPoint entry_point) {
   switch (entry_point) {
     case CrossDeviceSigninPromoEntryPoint::kProfileMenu:
-      return kCrossDeviceProfileMenuCampaign;
+      return "XDeviceProfileMenu";
     case CrossDeviceSigninPromoEntryPoint::kHistoryPage:
-      return kCrossDeviceHistoryPageCampaign;
+      return "XDeviceHistoryPage";
     case CrossDeviceSigninPromoEntryPoint::kSendTabToSelf:
-      return kCrossDeviceSendTabToSelfCampaign;
+      return "XDeviceSendTabToSelf";
     case CrossDeviceSigninPromoEntryPoint::kWhatsNewPage:
-      return kCrossDeviceWhatsNewCampaign;
+      // TODO(crbug.com/571014322): Update with the final What's New campaign
+      // value.
+      return "XDeviceWhatsNew";
     case CrossDeviceSigninPromoEntryPoint::kForeignTabs:
-      return kCrossDeviceForeignTabsCampaign;
+      // TODO(crbug.com/579407047): Update with the final campaign value.
+      return "XDeviceForeignTabs";
+    case CrossDeviceSigninPromoEntryPoint::kBookmarkSave:
+      // TODO(crbug.com/564793759): Update with the final bookmark save campaign
+      // value once registered.
+      return "XDeviceBookmarkSave";
+    case CrossDeviceSigninPromoEntryPoint::kPasswordSave:
+      // TODO(crbug.com/564793759): Update with the final password save campaign
+      // value once registered.
+      return "XDevicePasswordSave";
   }
 }
 
 GURL GetCrossDeviceSigninQrCodeUrl(CrossDeviceSigninPromoEntryPoint entry_point,
                                    const std::string& email) {
+  // These query parameter names are used to track installs on iOS and Android.
+  static constexpr char kCrossDevicePromoIOSCampaignQueryParam[] =
+      "ios-campaign";
+  static constexpr char kCrossDevicePromoAndroidCampaignQueryParam[] =
+      "android-campaign";
+
   std::string_view campaign = GetCrossDevicePromoCampaign(entry_point);
   std::string base_url_str = switches::kCrossDeviceSigninFromDesktopUrl.Get();
   std::string url_str = base::ReplaceStringPlaceholders(
@@ -301,6 +320,10 @@ bool ShouldReplaceExistingBubble(CrossDeviceSigninPromoEntryPoint entry_point) {
     case CrossDeviceSigninPromoEntryPoint::kHistoryPage:
       // Promo cards disable their CTA while a bubble is open, so a click here
       // only races with the state update and must not steal the bubble.
+      return false;
+    case CrossDeviceSigninPromoEntryPoint::kBookmarkSave:
+    case CrossDeviceSigninPromoEntryPoint::kPasswordSave:
+      // Post-save promos must not steal an already open bubble.
       return false;
   }
   NOTREACHED();
@@ -344,12 +367,18 @@ class QrBubbleState : public base::SupportsUserData::Data {
     // Disarm the replaced bubble's `OnBubbleClosed()` before closing its
     // widget.
     active_bubble_weak_factory_.InvalidateWeakPtrs();
-    base::OnceClosure on_closed =
-        base::BindOnce(&QrBubbleState::OnBubbleClosed,
-                       active_bubble_weak_factory_.GetWeakPtr());
-    if (closing_callback) {
-      on_closed = std::move(on_closed).Then(std::move(closing_callback));
-    }
+    base::WeakPtr<QrBubbleState> weak_this =
+        active_bubble_weak_factory_.GetWeakPtr();
+    base::OnceClosure on_closed = base::BindOnce(
+        [](base::WeakPtr<QrBubbleState> state, base::OnceClosure callback) {
+          if (state) {
+            state->OnBubbleClosed();
+          }
+          if (callback) {
+            std::move(callback).Run();
+          }
+        },
+        weak_this, std::move(closing_callback));
 
     if (auto previous_controller =
             std::exchange(open_controller_, std::move(controller))) {
@@ -373,29 +402,56 @@ class QrBubbleState : public base::SupportsUserData::Data {
   base::WeakPtrFactory<QrBubbleState> active_bubble_weak_factory_{this};
 };
 
-bool IsFeatureEnabledForEntryPoint(
+// Returns whether the promo at `entry_point` is blocked when the account
+// already has a phone.
+bool ShouldCheckForMobileDevice(CrossDeviceSigninPromoEntryPoint entry_point) {
+  switch (entry_point) {
+    case CrossDeviceSigninPromoEntryPoint::kProfileMenu:
+    case CrossDeviceSigninPromoEntryPoint::kHistoryPage:
+    case CrossDeviceSigninPromoEntryPoint::kForeignTabs:
+    case CrossDeviceSigninPromoEntryPoint::kBookmarkSave:
+    case CrossDeviceSigninPromoEntryPoint::kPasswordSave:
+      return true;
+    case CrossDeviceSigninPromoEntryPoint::kSendTabToSelf:
+      // Send Tab To Self is only triggered when there is no valid target
+      // device, which already accounts for devices: a phone can be listed in
+      // the device info without being a valid target (e.g. inactive), and the
+      // promo must still be offered in that case.
+      return false;
+    case CrossDeviceSigninPromoEntryPoint::kWhatsNewPage:
+      // The What's New page always shows a QR code when the user asks for one,
+      // so signed-in users get the account-bound one even if they already have
+      // a phone (e.g. to set up a new one).
+      return false;
+  }
+  NOTREACHED();
+}
+
+// Returns the sync selectable type required for `entry_point`, or std::nullopt
+// for entry points that are not dependent on a specific data type.
+std::optional<syncer::UserSelectableType> GetRequiredSyncTypeForEntryPoint(
     CrossDeviceSigninPromoEntryPoint entry_point) {
-  if (!base::FeatureList::IsEnabled(switches::kCrossDeviceSigninFromDesktop)) {
-    return false;
+  switch (entry_point) {
+    case CrossDeviceSigninPromoEntryPoint::kHistoryPage:
+      return syncer::UserSelectableType::kHistory;
+    case CrossDeviceSigninPromoEntryPoint::kForeignTabs:
+      return syncer::UserSelectableType::kTabs;
+    case CrossDeviceSigninPromoEntryPoint::kBookmarkSave:
+      return syncer::UserSelectableType::kBookmarks;
+    case CrossDeviceSigninPromoEntryPoint::kPasswordSave:
+      return syncer::UserSelectableType::kPasswords;
+    case CrossDeviceSigninPromoEntryPoint::kWhatsNewPage:
+    case CrossDeviceSigninPromoEntryPoint::kProfileMenu:
+    case CrossDeviceSigninPromoEntryPoint::kSendTabToSelf:
+      return std::nullopt;
   }
-  if (entry_point == CrossDeviceSigninPromoEntryPoint::kWhatsNewPage &&
-      (!base::FeatureList::IsEnabled(
-           switches::kCrossDeviceSigninFromDesktopFollowup) ||
-       !switches::kCrossDeviceSigninFromDesktopWhatsNew.Get())) {
-    return false;
-  }
-  if (entry_point == CrossDeviceSigninPromoEntryPoint::kForeignTabs &&
-      !base::FeatureList::IsEnabled(
-          switches::kCrossDeviceSigninFromDesktopFollowup)) {
-    return false;
-  }
-  return true;
+  NOTREACHED();
 }
 
 // Checks the user's state for the promo at `entry_point`, ignoring the
 // frequency caps: returns `kCanShow` if signed in with no error, without a
-// synced mobile device and with the required data types enabled, or the reason
-// it is not. Records no metrics.
+// synced mobile device (where applicable) and with the required data types
+// enabled, or the reason it is not. Records no metrics.
 CrossDeviceSigninPromoShouldShowResult CheckPromoPrerequisites(
     CrossDeviceSigninPromoEntryPoint entry_point,
     Profile* profile) {
@@ -404,42 +460,137 @@ CrossDeviceSigninPromoShouldShowResult CheckPromoPrerequisites(
   if (!profile->IsRegularProfile()) {
     return CrossDeviceSigninPromoShouldShowResult::kProfileTypeNotEligible;
   }
-  // 1. General eligibility: Signed in with no errors, and (except for What's
-  // New) has NO mobile device.
+  // 1. General eligibility: Signed in with no errors, and (where applicable)
+  // has NO mobile device.
   if (!IsUserSignedInWithNoError(profile)) {
     return CrossDeviceSigninPromoShouldShowResult::kNotSignedIn;
   }
-  // The What's New page always shows a QR code when the user asks for one, so
-  // signed-in users get the account-bound one even if they already have a
-  // phone (e.g. to set up a new one).
-  if (entry_point != CrossDeviceSigninPromoEntryPoint::kWhatsNewPage &&
-      HasMobileDevice(profile)) {
+  if (ShouldCheckForMobileDevice(entry_point) && HasMobileDevice(profile)) {
     return CrossDeviceSigninPromoShouldShowResult::kHasMobileDevice;
   }
 
-  // 2. Data-type eligibility check.
-  switch (entry_point) {
-    case CrossDeviceSigninPromoEntryPoint::kHistoryPage:
-      if (!IsHistorySyncEnabled(profile)) {
-        return CrossDeviceSigninPromoShouldShowResult::kDataTypeNotEnabled;
-      }
-      break;
-    case CrossDeviceSigninPromoEntryPoint::kForeignTabs:
-      if (!IsTabSyncEnabled(profile)) {
-        return CrossDeviceSigninPromoShouldShowResult::kDataTypeNotEnabled;
-      }
-      break;
-    case CrossDeviceSigninPromoEntryPoint::kWhatsNewPage:
-    case CrossDeviceSigninPromoEntryPoint::kProfileMenu:
-    case CrossDeviceSigninPromoEntryPoint::kSendTabToSelf:
-      // Entry points without data-type constraints.
-      break;
+  // 2. Data-type eligibility check. Entry points without a data-type
+  // requirement return `std::nullopt` and are unaffected.
+  if (std::optional<syncer::UserSelectableType> required_sync_type =
+          GetRequiredSyncTypeForEntryPoint(entry_point);
+      required_sync_type.has_value() &&
+      !IsSyncTypeEnabled(profile, *required_sync_type)) {
+    return CrossDeviceSigninPromoShouldShowResult::kDataTypeNotEnabled;
   }
 
   return CrossDeviceSigninPromoShouldShowResult::kCanShow;
 }
 
+CrossDeviceSigninPromoShouldShowResult EvaluateCrossDeviceSigninPromo(
+    CrossDeviceSigninPromoEntryPoint entry_point,
+    Profile* profile) {
+  CrossDeviceSigninPromoShouldShowResult result =
+      CheckPromoPrerequisites(entry_point, profile);
+  if (result == CrossDeviceSigninPromoShouldShowResult::kCanShow) {
+    // Dismissible limit checking - only for dismissible entry points.
+    if (std::optional<CrossDevicePromoSurface> surface =
+            GetPromoSurfaceForEntryPoint(entry_point)) {
+      result = CheckDismissiblePromoLimits(profile, *surface);
+    }
+  }
+  return result;
+}
+
+bool OpenSigninToPhoneQrCodeBubbleInternal(
+    BrowserWindowInterface* browser_window,
+    CrossDeviceSigninPromoEntryPoint entry_point,
+    base::OnceClosure promo_will_show_callback,
+    base::OnceClosure closing_callback,
+    base::OnceClosure explicit_dismissal_callback) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
+  CHECK(base::FeatureList::IsEnabled(switches::kCrossDeviceSigninFromDesktop));
+  if (!browser_window) {
+    return false;
+  }
+  Profile* profile = browser_window->GetProfile();
+  if (!profile) {
+    return false;
+  }
+  QrBubbleState* state = QrBubbleState::Get(profile);
+  if (state->is_open() && !ShouldReplaceExistingBubble(entry_point)) {
+    return false;
+  }
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(profile);
+  if (!identity_manager) {
+    return false;
+  }
+  CoreAccountInfo primary_account_info =
+      identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
+  if (primary_account_info.IsEmpty() || primary_account_info.email.empty()) {
+    return false;
+  }
+
+  if (promo_will_show_callback) {
+    std::move(promo_will_show_callback).Run();
+  }
+  base::UmaHistogramEnumeration(
+      "Signin.CrossDeviceSigninPromo.OpenedQrCodeBubble", entry_point);
+  GURL qr_code_url =
+      GetCrossDeviceSigninQrCodeUrl(entry_point, primary_account_info.email);
+  SigninViewController* controller = SigninViewController::From(browser_window);
+  base::OnceClosure on_closed =
+      state->OnBubbleOpening(controller ? controller->AsWeakPtr() : nullptr,
+                             std::move(closing_callback));
+  signin_ui_util::ShowCrossDeviceSigninQrBubble(
+      browser_window, std::move(qr_code_url), std::move(on_closed), entry_point,
+      std::move(explicit_dismissal_callback));
+  return true;
+}
+
 }  // namespace
+
+bool IsCrossDeviceSigninPromoEntryPointEnabled(
+    CrossDeviceSigninPromoEntryPoint entry_point) {
+  if (!base::FeatureList::IsEnabled(switches::kCrossDeviceSigninFromDesktop)) {
+    return false;
+  }
+  switch (entry_point) {
+    case CrossDeviceSigninPromoEntryPoint::kProfileMenu:
+    case CrossDeviceSigninPromoEntryPoint::kHistoryPage:
+      return true;
+    case CrossDeviceSigninPromoEntryPoint::kWhatsNewPage:
+      return base::FeatureList::IsEnabled(
+                 switches::kCrossDeviceSigninFromDesktopFollowup) &&
+             switches::kCrossDeviceSigninFromDesktopWhatsNew.Get();
+    case CrossDeviceSigninPromoEntryPoint::kSendTabToSelf:
+    case CrossDeviceSigninPromoEntryPoint::kForeignTabs:
+      return base::FeatureList::IsEnabled(
+          switches::kCrossDeviceSigninFromDesktopFollowup);
+    case CrossDeviceSigninPromoEntryPoint::kBookmarkSave:
+      return base::FeatureList::IsEnabled(
+                 switches::kCrossDeviceSigninFromDesktopFollowup) &&
+             switches::kCrossDeviceSigninFromDesktopBookmarkSave.Get();
+    case CrossDeviceSigninPromoEntryPoint::kPasswordSave:
+      return base::FeatureList::IsEnabled(
+                 switches::kCrossDeviceSigninFromDesktopFollowup) &&
+             switches::kCrossDeviceSigninFromDesktopPasswordSave.Get();
+  }
+  NOTREACHED();
+}
+
+bool CanShowCrossDeviceSigninQrPromo(
+    CrossDeviceSigninPromoEntryPoint entry_point,
+    Profile* profile,
+    bool record_metrics) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK(profile);
+  if (IsCrossDeviceSigninPromoBubbleOpen(profile) &&
+      !ShouldReplaceExistingBubble(entry_point)) {
+    return false;
+  }
+  if (record_metrics) {
+    return ShouldStartShowingCrossDeviceSigninPromo(entry_point, profile);
+  }
+  return IsCrossDeviceSigninPromoEntryPointEnabled(entry_point) &&
+         EvaluateCrossDeviceSigninPromo(entry_point, profile) ==
+             CrossDeviceSigninPromoShouldShowResult::kCanShow;
+}
 
 bool ShouldStartShowingCrossDeviceSigninPromo(
     CrossDeviceSigninPromoEntryPoint entry_point,
@@ -448,7 +599,7 @@ bool ShouldStartShowingCrossDeviceSigninPromo(
   // arms can be compared on the same trigger. Evaluating it has no side
   // effects.
   const bool is_entry_point_enabled =
-      IsFeatureEnabledForEntryPoint(entry_point);
+      IsCrossDeviceSigninPromoEntryPointEnabled(entry_point);
   if (!is_entry_point_enabled &&
       !base::FeatureList::IsEnabled(
           switches::kCrossDeviceSigninPromoEligibilityLogging)) {
@@ -456,14 +607,7 @@ bool ShouldStartShowingCrossDeviceSigninPromo(
   }
 
   CrossDeviceSigninPromoShouldShowResult result =
-      CheckPromoPrerequisites(entry_point, profile);
-  if (result == CrossDeviceSigninPromoShouldShowResult::kCanShow) {
-    // 3. Dismissible limit checking - only for dismissible entry points.
-    if (std::optional<CrossDeviceSigninPromoData> data =
-            GetPromoDataForDismissibleEntryPoint(profile, entry_point)) {
-      result = CheckDismissiblePromoLimits(*data);
-    }
-  }
+      EvaluateCrossDeviceSigninPromo(entry_point, profile);
 
   RecordShouldShowResult(entry_point, result);
   return is_entry_point_enabled &&
@@ -473,14 +617,14 @@ bool ShouldStartShowingCrossDeviceSigninPromo(
 bool ShouldKeepShowingCrossDeviceSigninPromo(
     CrossDeviceSigninPromoEntryPoint entry_point,
     Profile* profile) {
-  return IsFeatureEnabledForEntryPoint(entry_point) &&
+  return IsCrossDeviceSigninPromoEntryPointEnabled(entry_point) &&
          CheckPromoPrerequisites(entry_point, profile) ==
              CrossDeviceSigninPromoShouldShowResult::kCanShow;
 }
 
 void OnCrossDeviceSigninPromoShown(CrossDeviceSigninPromoEntryPoint entry_point,
                                    Profile* profile) {
-  std::optional<CrossDeviceSigninPromoData> data =
+  std::optional<CrossDevicePromoState> data =
       GetPromoDataForDismissibleEntryPoint(profile, entry_point);
   if (!data.has_value()) {
     NOTREACHED() << "Shown tracking should not be called for "
@@ -488,9 +632,6 @@ void OnCrossDeviceSigninPromoShown(CrossDeviceSigninPromoEntryPoint entry_point,
   }
 
   data->shown_count = base::ClampAdd(data->shown_count, 1);
-  if (!data->last_dismissed_time.is_null()) {
-    data->shown_after_dismissal = true;
-  }
   WriteDismissiblePromoData(profile, entry_point, *data);
 
   base::UmaHistogramExactLinear(
@@ -502,13 +643,21 @@ void OnCrossDeviceSigninPromoShown(CrossDeviceSigninPromoEntryPoint entry_point,
 void OnCrossDeviceSigninPromoDismissed(
     CrossDeviceSigninPromoEntryPoint entry_point,
     Profile* profile) {
-  std::optional<CrossDeviceSigninPromoData> data =
+  std::optional<CrossDevicePromoState> data =
       GetPromoDataForDismissibleEntryPoint(profile, entry_point);
   if (!data.has_value()) {
     NOTREACHED() << "Dismissal tracking should not be called for "
                     "non-dismissible entry point";
   }
 
+  // Dismissals during the cooldown started on any surface count once, and do
+  // not extend the cooldown. This can happen for promos shown before the
+  // cooldown started, e.g. a History page promo card loaded in another tab.
+  if (IsDismissiblePromoCooldownActive(SigninPrefs(*profile->GetPrefs()),
+                                       GetPrimaryAccountGaiaId(profile))) {
+    return;
+  }
+  data->dismissed_count = base::ClampAdd(data->dismissed_count, 1);
   data->last_dismissed_time = base::Time::Now();
   WriteDismissiblePromoData(profile, entry_point, *data);
 
@@ -518,44 +667,73 @@ void OnCrossDeviceSigninPromoDismissed(
       data->shown_count, kMaxShownCount + 1);
 }
 
-void OpenSigninToPhoneQrCodeBubble(BrowserWindowInterface* browser_window,
-                                   CrossDeviceSigninPromoEntryPoint entry_point,
-                                   base::OnceClosure closing_callback) {
+bool MaybeShowCrossDeviceSigninQrPromo(
+    BrowserWindowInterface* browser_window,
+    CrossDeviceSigninPromoEntryPoint entry_point,
+    base::OnceClosure promo_will_show_callback,
+    base::OnceClosure promo_closed_callback) {
   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
-  CHECK(base::FeatureList::IsEnabled(switches::kCrossDeviceSigninFromDesktop));
+  CHECK(GetPromoSurfaceForEntryPoint(entry_point).has_value());
   if (!browser_window) {
-    return;
+    return false;
   }
   Profile* profile = browser_window->GetProfile();
   if (!profile) {
-    return;
+    return false;
   }
-  QrBubbleState* state = QrBubbleState::Get(profile);
-  if (state->is_open() && !ShouldReplaceExistingBubble(entry_point)) {
-    return;
-  }
-  signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(profile);
-  if (!identity_manager) {
-    return;
-  }
-  CoreAccountInfo primary_account_info =
-      identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
-  if (primary_account_info.IsEmpty() || primary_account_info.email.empty()) {
-    return;
+  if (!CanShowCrossDeviceSigninQrPromo(entry_point, profile)) {
+    return false;
   }
 
-  base::UmaHistogramEnumeration(
-      "Signin.CrossDeviceSigninPromo.OpenedQrCodeBubble", entry_point);
-  GURL qr_code_url =
-      GetCrossDeviceSigninQrCodeUrl(entry_point, primary_account_info.email);
-  SigninViewController* controller = SigninViewController::From(browser_window);
-  base::OnceClosure on_closed =
-      state->OnBubbleOpening(controller ? controller->AsWeakPtr() : nullptr,
-                             std::move(closing_callback));
-  signin_ui_util::ShowCrossDeviceSigninQrBubble(
-      browser_window, std::move(qr_code_url), std::move(on_closed),
-      entry_point);
+  base::OnceClosure will_show_and_record = base::BindOnce(
+      [](base::OnceClosure promo_will_show_callback,
+         CrossDeviceSigninPromoEntryPoint entry_point, Profile* profile) {
+        if (promo_will_show_callback) {
+          std::move(promo_will_show_callback).Run();
+        }
+        OnCrossDeviceSigninPromoShown(entry_point, profile);
+      },
+      std::move(promo_will_show_callback), entry_point, profile);
+
+  // The closing callback runs once when this bubble closes for any reason,
+  // including its replacement by another QR code bubble and failing to create
+  // it, so `promo_closed_callback` runs at most once too.
+  // `explicit_dismissal_callback` only runs when the user explicitly closes
+  // the bubble (close button or Escape key).
+  return OpenSigninToPhoneQrCodeBubbleInternal(
+      browser_window, entry_point, std::move(will_show_and_record),
+      std::move(promo_closed_callback),
+      base::BindOnce(
+          [](base::WeakPtr<Profile> weak_profile,
+             CrossDeviceSigninPromoEntryPoint entry_point) {
+            if (weak_profile && ShouldKeepShowingCrossDeviceSigninPromo(
+                                    entry_point, weak_profile.get())) {
+              OnCrossDeviceSigninPromoDismissed(entry_point,
+                                                weak_profile.get());
+            }
+          },
+          profile->GetWeakPtr(), entry_point));
+}
+
+void OpenSigninToPhoneQrCodeBubble(BrowserWindowInterface* browser_window,
+                                   CrossDeviceSigninPromoEntryPoint entry_point,
+                                   base::OnceClosure closing_callback) {
+  OpenSigninToPhoneQrCodeBubbleInternal(
+      browser_window, entry_point,
+      /*promo_will_show_callback=*/base::OnceClosure(),
+      std::move(closing_callback),
+      /*explicit_dismissal_callback=*/base::OnceClosure());
+}
+
+void CloseCrossDeviceSigninQrBubble(BrowserWindowInterface* browser_window) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!browser_window) {
+    return;
+  }
+  if (SigninViewController* controller =
+          SigninViewController::From(browser_window)) {
+    controller->CloseCrossDeviceSigninQrBubble();
+  }
 }
 
 bool IsCrossDeviceSigninPromoBubbleOpen(Profile* profile) {
@@ -572,4 +750,9 @@ RegisterCrossDeviceSigninPromoBubbleStateCallback(
   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   CHECK(profile);
   return QrBubbleState::Get(profile)->AddObserver(std::move(callback));
+}
+
+std::string_view GetEntryPointHistogramSuffixForTesting(
+    CrossDeviceSigninPromoEntryPoint entry_point) {
+  return GetEntryPointHistogramSuffix(entry_point);
 }

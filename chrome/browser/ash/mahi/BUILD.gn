@@ -49,7 +49,7 @@ static_library("mahi") {
     "//chromeos/ash/experiences/settings_ui",
     "//chromeos/components/magic_boost/public/cpp",
     "//chromeos/components/mahi/public/cpp",
-    "//chromeos/strings:strings_grit",
+    "//chromeos/resources:strings",
     "//components/account_id",
     "//components/feedback",
     "//components/history/core/browser",
@@ -146,6 +146,7 @@ source_set("browser_tests") {
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/views/mahi",
     "//chrome/test:test_support",
+    "//chrome/test/base:chrome_test_utils",
     "//chromeos/components/magic_boost/public/cpp",
     "//chromeos/components/mahi/public/cpp",
     "//chromeos/components/quick_answers/public/cpp",
@@ -172,6 +173,8 @@ static_library("test_util") {
     "mahi_ui_browser_test_base.h",
   ]
 
+  public_deps = [ "//content/test:test_support" ]
+
   deps = [
     ":mahi",
     "//ash:test_support",
@@ -182,7 +185,7 @@ static_library("test_util") {
     "//chrome/browser/manta",
     "//chrome/browser/manta:impl",
     "//chrome/browser/ui/views/mahi",
-    "//chrome/test:test_support_ui",
+    "//chrome/test/base:ui_test_utils",
     "//chromeos/ash/components/browser_context_helper",
     "//chromeos/ash/components/signin:identity_manager_provider",
     "//chromeos/ash/experiences/settings_ui",

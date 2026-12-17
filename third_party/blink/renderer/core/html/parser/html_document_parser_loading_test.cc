@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "base/no_destructor.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -18,10 +19,9 @@ namespace blink {
 
 namespace {
 const Vector<char>& TestImage() {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(
-      const Vector<char>, test_image,
-      (*test::ReadFromFile(test::CoreTestDataPath("white-1x1.png"))));
-  return test_image;
+  static const base::NoDestructor<Vector<char>> test_image(
+      *test::ReadFromFile(test::CoreTestDataPath("white-1x1.png")));
+  return *test_image;
 }
 }  // namespace
 
@@ -96,7 +96,7 @@ TEST_P(HTMLDocumentParserLoadingTest,
     <script src="deferred-script.js" defer></script>
   )HTML");
   // Next, chop up the StringBuilder into realistic chunks.
-  String s = sb.ToString();
+  StringView s(sb);
   int testing_phase = 0;
   ASSERT_GT(s.length(), 1u);
   for (unsigned i = 0; i < s.length(); i += kPumpSize) {

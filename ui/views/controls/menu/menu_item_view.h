@@ -26,6 +26,7 @@
 #include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/range/range.h"
 #include "ui/strings/grit/ui_strings.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/menu/menu_config.h"
@@ -336,10 +337,32 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   void SetTitle(const std::u16string& title);
   const std::u16string& title() const { return title_; }
 
+  // Sets/Gets the `[start, end)` character ranges in `title_` to render in
+  // bold. Invalid, empty, reversed, or out-of-bounds ranges are ignored.
+  // Calling `SetTitle()` with a different title clears the highlight ranges.
+  void SetHighlightRanges(std::vector<gfx::Range> highlight_ranges);
+  const std::vector<gfx::Range>& highlight_ranges() const {
+    return highlight_ranges_;
+  }
+
   // Sets/Gets the secondary title. When not empty, they are shown in the line
   // below the title.
   void SetSecondaryTitle(const std::u16string& secondary_title);
   const std::u16string& secondary_title() const { return secondary_title_; }
+
+  void set_secondary_title_vertical_spacing(int spacing) {
+    secondary_title_vertical_spacing_ = spacing;
+    invalidate_dimensions();
+  }
+
+  // Sets the horizontal spacing between the icon area and this item's label,
+  // in place of the menu's default. Other items in the menu are unaffected, so
+  // this item's label no longer lines up with theirs.
+  void SetIconLabelSpacing(std::optional<int> icon_label_spacing);
+  std::optional<int> GetIconLabelSpacing() const { return icon_label_spacing_; }
+
+  // Returns the total height of the title and optional secondary title.
+  int GetLabelTextHeight() const;
 
   // Sets the minor text.
   void SetMinorText(const std::u16string& minor_text);
@@ -436,6 +459,10 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
 
   // Returns the earliest horizontal position where content may appear.
   int GetContentStart() const;
+
+  // Returns the menu's default horizontal spacing between the icon area and
+  // the labels.
+  int GetDefaultIconLabelSpacing() const;
 
   // Returns the trailing horizontal padding after content.
   int GetTrailingPadding() const;
@@ -596,6 +623,7 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
 
   // Returns the font list and font color to use for menu text.
   const gfx::FontList GetFontList() const;
+  const gfx::FontList GetSecondaryFontList() const;
   const std::optional<SkColor> GetMenuLabelColor() const;
 
   // Ensures the submenu has an empty menu item iff it needs one, then updates
@@ -617,6 +645,13 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   void PaintBackground(gfx::Canvas* canvas,
                        PaintMode mode,
                        bool paint_as_selected);
+
+  // Paints the title text, bolding `highlight_ranges_` if non-empty.
+  void PaintTitle(gfx::Canvas* canvas,
+                  const gfx::FontList& font_list,
+                  SkColor color,
+                  const gfx::Rect& bounds,
+                  int flags);
 
   // Paints the right-side icon and text.
   void PaintMinorIconAndText(gfx::Canvas* canvas, SkColor color);
@@ -660,6 +695,10 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   // Get the horizontal position at which to draw the menu item's label.
   int GetLabelStartForThisItem() const;
 
+  // Returns how much further this item's label starts than the menu's shared
+  // label start, because of `icon_label_spacing_`.
+  int GetExtraIconLabelSpacing() const;
+
   // Used by MenuController to cache the menu position in use by the
   // active menu.
   MenuPosition actual_menu_position() const { return actual_menu_position_; }
@@ -687,6 +726,9 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   // Updates any state that may changed based on the selection state.
   void UpdateSelectionBasedState(bool should_paint_as_selected);
 
+  // Reapplies selection and enabled-state colors when attached to a widget.
+  void RefreshSelectionBasedState();
+
   // Returns true if the MenuItemView should be painted as selected.
   bool ShouldPaintAsSelected(PaintMode mode) const;
 
@@ -699,8 +741,13 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   // could interact with model state.
   bool IsScheduledForDeletion() const;
 
-  // Calculates the X coordinate of the icon.
+  // Calculates the X and Y coordinates of the icon.
   int CalculateIconX(const ImageView* icon_view) const;
+  int CalculateIconY(const gfx::Rect& row, int icon_height) const;
+
+  // Calculates the Y coordinate of the top of the title. `row` is this item's
+  // bounds without the background's padding.
+  int CalculateTitleY(const gfx::Rect& row) const;
 
   void SetForegroundColorId(std::optional<ui::ColorId> foreground_color_id) {
     foreground_color_id_ = foreground_color_id;
@@ -778,6 +825,7 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   ui::ElementIdentifier submenu_id_;
 
   std::u16string title_;
+  std::vector<gfx::Range> highlight_ranges_;
   std::u16string secondary_title_;
   std::u16string minor_text_;
   bool minor_text_is_url_ = false;
@@ -803,7 +851,7 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   mutable MenuItemDimensions dimensions_;
 
   // Removed items to be deleted in ChildrenChanged().
-  std::vector<raw_ptr<View, VectorExperimental>> removed_items_;
+  std::vector<raw_ptr<View, DanglingUntriaged>> removed_items_;
 
   std::optional<int> vertical_margin_;
 
@@ -859,7 +907,7 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   // before `icon_view_` is set. This means NonIconChildViewsCount() may return
   // the wrong thing. In this case
   // `update_selection_based_state_in_view_herarchy_changed_` is set to false
-  // and SetIconView() explicitly calls UpdateSelectionBasedStateIfChanged().
+  // and SetIconView() explicitly calls RefreshSelectionBasedState().
   bool update_selection_based_state_in_view_herarchy_changed_ = true;
 
   std::optional<ui::ColorId> foreground_color_id_;
@@ -868,6 +916,8 @@ class VIEWS_EXPORT MenuItemView : public View, public LayoutDelegate {
   std::optional<ui::ColorId> submenu_arrow_color_id_;
   std::optional<int> top_margin_;
   std::optional<int> bottom_margin_;
+  std::optional<int> icon_label_spacing_;
+  int secondary_title_vertical_spacing_ = 0;
 
   base::CallbackListSubscription visible_changed_callback_;
   base::CallbackListSubscription enabled_changed_callback_;
@@ -885,6 +935,11 @@ VIEWS_EXPORT extern const ui::ClassProperty<MenuItemView*>* const
 // Property set on a child views::Button inside a container MenuItemView to
 // specify its mnemonic character for keyboard selection in MenuController.
 VIEWS_EXPORT extern const ui::ClassProperty<char16_t>* const kMenuMnemonicKey;
+
+// Property set on child views::button inside a container MenuItemView to
+// specify its prefix text for keyboard search in MenuController
+VIEWS_EXPORT extern const ui::ClassProperty<std::u16string*>* const
+    kMenuPrefixTextKey;
 
 class VIEWS_EXPORT MenuItemActionViewInterface
     : public BaseActionViewInterface {

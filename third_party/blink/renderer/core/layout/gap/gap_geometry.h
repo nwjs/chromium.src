@@ -21,6 +21,8 @@
 namespace blink {
 
 class ComputedStyle;
+template <typename T>
+class GapDataList;
 class PhysicalBoxFragment;
 
 // This bitmask indicates whether an intersection is blocked due to the presence
@@ -61,6 +63,10 @@ using CrossGaps = Vector<CrossGap>;
 // Gap geometry is used to determine gap locations for the purpose of painting
 // gap decorations.
 //
+// Grid-lanes also uses artificial cross gaps for item visibility and spanner
+// clearance, not paintable gutters. See the GridLanesGapGeometry class comment
+// in grid_lanes_gap_geometry.h for details.
+//
 // See third_party/blink/renderer/core/layout/gap/README.md for more.
 class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
  public:
@@ -100,6 +106,8 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
   struct GapIndexRange {
     wtf_size_t start;
     wtf_size_t count;
+
+    bool operator==(const GapIndexRange&) const = default;
   };
 
   void Trace(Visitor* visitor) const {}
@@ -114,11 +122,6 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
     LayoutUnit inline_end;
     LayoutUnit block_start;
     LayoutUnit block_end;
-
-    LayoutUnit InlineOutsetThickness() const {
-      return inline_start + inline_end;
-    }
-    LayoutUnit BlockOutsetThickness() const { return block_start + block_end; }
   };
 
   // Computes the physical bounding rect for gap decorations ink overflow.
@@ -132,14 +135,26 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
       LayoutUnit block_thickness,
       const GapDecorationInkOutsets& outsets) const;
 
-  // Returns the gap size perpendicular to a rule running in `direction`
-  // (the "crossing" gap for that rule). Used as the percentage basis for
-  // junction gap-decoration insets.
-  //
-  // For flex containers, per-line cross gap sizes can differ due to content
-  // distribution; this returns the maximum across all lines as a conservative
-  // bound (for ink overflow computation).
-  LayoutUnit GetCrossingGapSize(GridTrackSizingDirection direction) const;
+  // Returns a conservative upper bound on `GetMaxInsetWidth` for rule insets
+  // in `direction`, including distributed crossing gaps and flex or grid-lanes
+  // overlap windows. Used for ink overflow computation.
+  LayoutUnit MaxInsetWidthBound(GridTrackSizingDirection direction) const;
+
+  // Returns true if a rule endpoint can be an interior cap. An interior cap is
+  // a dangling endpoint whose crossing rule segment is removed by
+  // `rule-visibility-items: between`. Only grid and multicol have them.
+  bool CanHaveInteriorCaps() const {
+    return container_type_ == ContainerType::kGrid ||
+           container_type_ == ContainerType::kMultiColumn;
+  }
+
+  // Returns the only nonzero percentage basis that a cap inset in `direction`
+  // can have: the width of the crossing gutter at an interior cap. All other
+  // caps have a basis of 0. Returns 0 if the container cannot have interior
+  // caps.
+  LayoutUnit MaxCapInsetWidthBound(GridTrackSizingDirection direction) const {
+    return CanHaveInteriorCaps() ? MaxInsetWidthBound(direction) : LayoutUnit();
+  }
 
   ContainerType GetContainerType() const { return container_type_; }
 
@@ -175,6 +190,7 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
       CHECK_EQ(container_type_, ContainerType::kMultiColumn);
       ++spanner_main_gap_count_;
     }
+    UpdateGapBounds(offset, main_direction_);
     main_gaps_.emplace_back(offset, type);
     return main_gaps_.back();
   }
@@ -182,13 +198,15 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
   CrossGap& AddCrossGap(LogicalOffset offset,
                         CrossGap::Type type = CrossGap::Type::kGutter) {
     cross_gaps_.emplace_back(offset, type);
+    UpdateCrossGapBounds(cross_gaps_.back());
     return cross_gaps_.back();
   }
 
   CrossGap& AddCrossGap(LogicalOffset offset,
                         CrossGap::EdgeIntersectionState state) {
-    cross_gaps_.emplace_back(offset, state);
-    return cross_gaps_.back();
+    CrossGap& gap = AddCrossGap(offset);
+    gap.SetEdgeIntersectionState(state);
+    return gap;
   }
 
   void RemoveLastMainGap() {
@@ -198,6 +216,7 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
       --spanner_main_gap_count_;
     }
     main_gaps_.pop_back();
+    RecomputeGapBounds();
   }
 
   MainGap& MainGapAt(wtf_size_t index) {
@@ -217,17 +236,18 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
 
   wtf_size_t MainGapCount() const { return main_gaps_.size(); }
   wtf_size_t CrossGapCount() const { return cross_gaps_.size(); }
+  wtf_size_t GapCount(GridTrackSizingDirection direction) const {
+    return IsMainDirection(direction) ? MainGapCount() : CrossGapCount();
+  }
 
   // Returns whether the gap at `gap_index` in `direction` can be painted.
-  // `gap_index` is an index into this fragment's gaps. Spanner main gaps
-  // cannot be painted. They are only used to generate the intersections of
-  // `CrossGap`s.
+  // `gap_index` is an index into this fragment's gaps. Spanner main gaps and
+  // artificial cross gaps only generate intersections, and cannot be painted.
   bool IsPaintableGap(GridTrackSizingDirection direction,
                       wtf_size_t gap_index) const;
 
   // Returns the number of gaps in `direction` in this fragment that can be
-  // painted. Spanner main gaps are not included because they do not consume
-  // decoration values.
+  // painted. Artificial boundaries do not consume decoration values.
   wtf_size_t PaintableGapCount(GridTrackSizingDirection direction) const;
 
   // Returns the total gap slot count that layout stored for the gaps in
@@ -290,6 +310,8 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
                                              wtf_size_t gap_slot_count) const;
 
   void SetMainDirection(GridTrackSizingDirection direction) {
+    CHECK(direction == main_direction_ ||
+          (main_gaps_.empty() && cross_gaps_.empty()));
     main_direction_ = direction;
   }
 
@@ -304,6 +326,13 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
   bool AreGapsOwned(GridTrackSizingDirection direction) const {
     return !IsMainDirection(direction) && CrossGapsHaveOwners();
   }
+
+  // Advances `owner_index` to the flex line or grid lane that owns
+  // `cross_gap_index`. Call with cross gap indices in increasing order.
+  // `MainGapCount()` identifies the trailing grid lane or the flex
+  // content-end sentinel.
+  void AdvanceCrossGapOwnerCursor(wtf_size_t cross_gap_index,
+                                  wtf_size_t& owner_index) const;
 
   const Vector<MainGap>& GetMainGaps() const { return main_gaps_; }
 
@@ -331,11 +360,13 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
   // `cross_gap_owner_index` is the forward-only cursor identifying the owner of
   // the cross gap being processed: the flex line (main gap) for flex, or the
   // lane for grid-lanes.
+  // `rule_visibility` selects item boundaries and empty-space data for
+  // grid-lanes main gaps.
   void GenerateIntersectionListForGap(
       GridTrackSizingDirection direction,
       wtf_size_t gap_index,
       std::optional<wtf_size_t> cross_gap_owner_index,
-      bool needs_empty_segment_states,
+      RuleVisibilityItems rule_visibility,
       Vector<GapIntersection>& intersections) const;
 
   // Determines whether the intersection at `intersection_index` within
@@ -368,18 +399,20 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
                          RuleVisibilityItems cross_rule_visibility,
                          const Vector<GapIntersection>& intersections) const;
 
+  // Resolves the cross-direction rule widths by geometric gap index.
+  Vector<int> ResolveCrossDecorationWidths(
+      GridTrackSizingDirection cross_direction,
+      const GapDataList<int>& cross_rule_widths) const;
+
   // Returns the cross-direction decoration width at the given intersection,
   // used by `overlap-join` to determine how far the decoration should extend.
-  // Cap intersections have no crossing decoration, so they return 0.
-  // `is_cap_intersection` indicates whether the intersection is a cap (at a
-  // container edge or a dangling interior endpoint with no visible crossing
-  // decoration; https://github.com/w3c/csswg-drafts/issues/13697).
+  // Must not be called for cap intersections, which have no crossing
+  // decoration (https://github.com/w3c/csswg-drafts/issues/13697).
   LayoutUnit GetCrossDecorationWidthForIntersection(
       wtf_size_t gap_index,
       wtf_size_t intersection_index,
       bool is_main_gap,
       const Vector<GapIntersection>& intersections,
-      bool is_cap_intersection,
       const Vector<int>& cross_decoration_widths) const;
 
   // Returns the base width used to resolve percentage inset values at the
@@ -495,7 +528,9 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
         content_inline_end_(other.content_inline_end_),
         content_block_start_(new_content_block_start),
         content_block_end_(new_content_block_end),
-        main_direction_(other.main_direction_) {}
+        main_direction_(other.main_direction_) {
+    RecomputeGapBounds();
+  }
 
   // Fills `intersections` for a grid or multicol main gap.
   // Kept in the base class because both containers have identical behavior.
@@ -534,10 +569,12 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
 
   // Fills `intersections` for a main gap at `gap_index`, between the
   // container content start and content end. The intersections with cross
-  // gaps are container-specific.
+  // gaps are container-specific. `rule_visibility` selects grid-lanes item
+  // endpoints and actual occupancy.
   virtual void GenerateMainIntersectionList(
       GridTrackSizingDirection direction,
       wtf_size_t gap_index,
+      RuleVisibilityItems rule_visibility,
       GapSegmentStateCursor& cursor,
       Vector<GapIntersection>& intersections) const = 0;
 
@@ -563,10 +600,18 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
   // have no owner.
   virtual bool CrossGapsHaveOwners() const { return false; }
 
+  // Returns an owner's range among paintable cross gaps, excluding artificial
+  // boundaries. Without artificial gaps this matches the geometry range.
+  virtual GapIndexRange PaintableCrossGapRangeForOwner(
+      wtf_size_t owner_index) const {
+    return CrossGapRangeForOwner(owner_index);
+  }
+
   // Marks which segments of the main gap at `gap_index` are next to empty
   // space.
   virtual void MarkEmptySegments(GridTrackSizingDirection direction,
                                  wtf_size_t gap_index,
+                                 RuleVisibilityItems rule_visibility,
                                  Vector<GapIntersection>& intersections) const {
   }
 
@@ -585,7 +630,30 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
     return std::nullopt;
   }
 
+  virtual Vector<int> ResolveCrossDecorationWidthsForDirection(
+      GridTrackSizingDirection cross_direction,
+      const GapDataList<int>& cross_rule_widths) const;
+
+  // Returns the widest cross decoration at the main gap intersection at
+  // `intersection_index`, or `std::nullopt` if the intersection's cross
+  // decoration width comes from `cross_decoration_widths` by index. For an
+  // overlap window, the result covers the whole window.
+  virtual std::optional<LayoutUnit> CrossDecorationWidthAtMainGapIntersection(
+      wtf_size_t main_gap_index,
+      wtf_size_t intersection_index,
+      const Vector<GapIntersection>& intersections,
+      const Vector<int>& cross_decoration_widths) const {
+    return std::nullopt;
+  }
+
   static wtf_size_t CountSpannerMainGaps(const MainGaps& main_gaps);
+
+  void UpdateGapBounds(LayoutUnit offset, GridTrackSizingDirection direction);
+  void UpdateCrossGapBounds(const CrossGap& gap);
+
+  // Rebuilds cached bounds after removing a gap or replacing main gaps with
+  // fragment-relative gaps. These changes can invalidate the stored extrema.
+  void RecomputeGapBounds();
 
   // Returns whether a cross-gap intersection is adjacent to a synthetic main
   // gap that represents a spanner boundary.
@@ -620,7 +688,7 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
   // `IsPaintableGap`).
   void BuildMainIntersectionList(GridTrackSizingDirection direction,
                                  wtf_size_t gap_index,
-                                 bool needs_empty_segment_states,
+                                 RuleVisibilityItems rule_visibility,
                                  Vector<GapIntersection>& intersections) const;
 
   // Fills `intersections` for a cross gap at `gap_index`. For grid containers,
@@ -656,6 +724,11 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
 
   MainGaps main_gaps_;
   CrossGaps cross_gaps_;
+
+  // Bounds of gap offsets used by paint, including spanner endpoints, separate
+  // from the content endpoints. Empty axes must not expand the content bounds.
+  LogicalOffset min_gap_offset_{LayoutUnit::Max(), LayoutUnit::Max()};
+  LogicalOffset max_gap_offset_{LayoutUnit::Min(), LayoutUnit::Min()};
 
   // Number of main gaps created for spanner boundaries. Only multicol creates
   // these gaps. They are not painted and do not consume decoration values.

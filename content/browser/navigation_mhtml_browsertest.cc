@@ -1481,7 +1481,6 @@ class MhtmlBlob : public blink::mojom::Blob {
                                std::nullopt);
     client_->OnComplete(network::URLLoaderCompletionStatus(net::OK));
   }
-  void ReadSideData(ReadSideDataCallback) override { NOTREACHED(); }
   void CaptureSnapshot(CaptureSnapshotCallback callback) override {
     std::move(callback).Run(0, std::nullopt);
   }

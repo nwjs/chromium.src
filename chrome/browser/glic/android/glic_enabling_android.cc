@@ -40,14 +40,15 @@ bool JNI_GlicEnabling_IsEnabledAndConsentForProfile(JNIEnv* env,
                                                     Profile* profile) {
   return GlicEnabling::IsEnabledAndConsentForProfile(profile);
 }
-bool JNI_GlicEnabling_WasPreviouslyNotAllowed(JNIEnv* env, Profile* profile) {
-  return GlicEnabling::WasPreviouslyNotAllowed(profile);
-}
 bool JNI_GlicEnabling_ShouldShowSettingsPage(JNIEnv* env, Profile* profile) {
   return GlicEnabling::ShouldShowSettingsPage(profile);
 }
 bool JNI_GlicEnabling_IsReadyForProfile(JNIEnv* env, Profile* profile) {
   return GlicEnabling::IsReadyForProfile(profile);
+}
+bool JNI_GlicEnabling_IsShareImageEnabledForProfile(JNIEnv* env,
+                                                    Profile* profile) {
+  return GlicEnabling::IsShareImageEnabledForProfile(profile);
 }
 bool JNI_GlicEnabling_ShouldShowWebActuationToggle(JNIEnv* env,
                                                    Profile* profile) {

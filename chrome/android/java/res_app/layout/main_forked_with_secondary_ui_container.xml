@@ -172,15 +172,27 @@ TODO(http://crbug.com/485940935): Delete this.
             android:layout_width="match_parent"
             android:layout_height="wrap_content" />
 
-        <!-- Must stay after control_container_stub so the Actor handoff button can straddle the
-             line of death, and before bottom_app_bar_container_stub so the overlay does not cover
-             the bottom bar, tab switcher, messages, or bottom sheet. -->
+        <!-- Must stay after control_container_stub, and before bottom_app_bar_container_stub so
+             the overlay does not cover the bottom bar, tab switcher, messages, or bottom sheet. -->
         <ViewStub
             android:id="@+id/actor_overlay_stub"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:inflatedId="@+id/actor_overlay"
             android:layout="@layout/actor_overlay" />
+
+        <!-- The window's floating pills, e.g. auto browse's "Take over task" button, see
+             FloatingPillLayer. Must stay after control_container_stub and actor_overlay_stub so the
+             pills can straddle the line of death and stay usable over the Actor overlay, and before
+             bottom_app_bar_container_stub so they do not cover the bottom bar, tab switcher, messages,
+             or bottom sheet. -->
+        <ViewStub
+            android:id="@+id/floating_pill_container_stub"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|center_horizontal"
+            android:inflatedId="@+id/floating_pill_container"
+            android:layout="@layout/floating_pill_container" />
 
         <ViewStub
             android:id="@+id/bottom_app_bar_container_stub"
@@ -196,6 +208,13 @@ TODO(http://crbug.com/485940935): Delete this.
             android:layout_height="wrap_content"
             android:inflatedId="@+id/tab_hover_card_holder"
             android:layout="@layout/tab_hover_card_holder" />
+
+        <ViewStub
+            android:id="@+id/tab_group_hover_card_holder_stub"
+            android:layout_width="@dimen/tab_hover_card_width"
+            android:layout_height="wrap_content"
+            android:inflatedId="@+id/tab_group_hover_card_holder"
+            android:layout="@layout/tab_group_hover_card_holder" />
 
         <ViewStub
             android:id="@+id/vertical_tab_hover_card_holder_stub"
@@ -267,6 +286,20 @@ TODO(http://crbug.com/485940935): Delete this.
                 android:inflatedId="@+id/side_ui_right_anchor_container"
                 android:layout="@layout/side_ui_anchor_container"
                 app:layout_constraintRight_toRightOf="parent"
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_constraintBottom_toBottomOf="parent" />
+
+            <!-- Hosts the Side UI resize handles above both anchor containers,
+                so they can receive touch and hover events over both the Side UI
+                and the web contents, while staying behind Views such as the
+                GTS. -->
+            <ViewStub
+                android:id="@+id/side_ui_resize_handle_container_stub"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:inflatedId="@+id/side_ui_resize_handle_container"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintEnd_toEndOf="parent"
                 app:layout_constraintTop_toTopOf="parent"
                 app:layout_constraintBottom_toBottomOf="parent" />
 

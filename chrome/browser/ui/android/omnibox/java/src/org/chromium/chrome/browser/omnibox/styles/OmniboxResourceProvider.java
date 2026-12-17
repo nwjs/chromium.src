@@ -28,6 +28,7 @@ import androidx.annotation.IntDef;
 import androidx.annotation.Px;
 import androidx.annotation.StringRes;
 import androidx.annotation.StyleRes;
+import androidx.core.graphics.drawable.DrawableCompat;
 
 import com.google.android.material.color.MaterialColors;
 
@@ -46,6 +47,7 @@ import org.chromium.components.browser_ui.styles.ChromeColors;
 import org.chromium.components.browser_ui.styles.IncognitoColors;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.browser_ui.util.DrawableUtils;
+import org.chromium.components.omnibox.FormattedStringProtoIntDef.ColorType;
 import org.chromium.components.omnibox.OmniboxCapabilities;
 import org.chromium.components.omnibox.OmniboxFeatures;
 import org.chromium.ui.base.DeviceFormFactor;
@@ -224,6 +226,33 @@ public class OmniboxResourceProvider implements ComponentCallbacks2 {
         return (T) mCache.getDrawable(res);
     }
 
+    /**
+     * Resolves a {@link ColorStateList} resource using the instance context and cache.
+     *
+     * @param res Color resource ID to retrieve.
+     * @return Resolved {@link ColorStateList}.
+     */
+    public ColorStateList getColorStateList(@ColorRes int res) {
+        return mCache.getColorStateList(res);
+    }
+
+    /**
+     * Resolves a drawable resource and applies the specified tint using cached resources.
+     *
+     * @param res Drawable resource ID to retrieve.
+     * @param tintRes Color resource ID for the tint, or {@code 0} for no tint.
+     * @return Resolved (and optionally tinted) {@link Drawable}.
+     */
+    public Drawable getTintedDrawable(@DrawableRes int res, @ColorRes int tintRes) {
+        Drawable drawable = getDrawable(res);
+        if (tintRes == 0) {
+            return drawable;
+        }
+        drawable = DrawableCompat.wrap(drawable).mutate();
+        DrawableCompat.setTintList(drawable, getColorStateList(tintRes));
+        return drawable;
+    }
+
     /** Resolves a string resource and expands positional arguments. */
     public String getString(@StringRes int res, CharSequence... args) {
         return formatStringArgs(mCache.getString(res), args);
@@ -324,6 +353,19 @@ public class OmniboxResourceProvider implements ComponentCallbacks2 {
         return isIncognito()
                 ? mCache.getColor(R.color.suggestion_url_color_incognito)
                 : SemanticColorUtils.getDefaultTextColorLink(mContext);
+    }
+
+    /**
+     * Returns the suggestion text color for {@code colorType}. HINT_TEXT and ACTION_HIGH get the
+     * secondary and URL text colors. Every other type, including QUERY_TEXT, gets the primary text
+     * color.
+     */
+    public @ColorInt int colorTypeToSuggestionTextColor(@ColorType int colorType) {
+        return switch (colorType) {
+            case ColorType.COLOR_SUGGEST_HINT_TEXT -> getSuggestionSecondaryTextColor();
+            case ColorType.COLOR_SUGGEST_ACTION_HIGH -> getSuggestionUrlTextColor();
+            default -> getSuggestionPrimaryTextColor();
+        };
     }
 
     /** Get status separator color. */
@@ -655,11 +697,28 @@ public class OmniboxResourceProvider implements ComponentCallbacks2 {
     }
 
     /**
+     * Resolves the on-primary color, for content drawn on the vivid primary color: the navigate
+     * (send) button's icon, and the activation chip's text and icon in AI Mode.
+     */
+    public @ColorInt int getColorOnPrimary() {
+        return IncognitoColors.getColorOnPrimary(mContext, isIncognito());
+    }
+
+    /**
      * Resolves the vivid color used for the border of the tool chip when used as a hint to enter AI
-     * Mode, as well as the background of the send button.
+     * Mode, as well as the background of the send button and of the activation chip in AI Mode.
      */
     public @ColorInt int getColorPrimary() {
         return IncognitoColors.getColorPrimary(mContext, isIncognito());
+    }
+
+    /**
+     * Resolves the primary color with an on-primary hover layer blended in. Used for the activation
+     * chip while hovered in AI Mode.
+     */
+    public @ColorInt int getColorPrimaryHovered() {
+        float alpha = mCache.getFloat(R.dimen.activation_chip_activated_hover_alpha);
+        return ColorUtils.overlayColor(getColorPrimary(), getColorOnPrimary(), alpha);
     }
 
     /** Resolves the icon tint to be used for secondary image gen icons, not the banana. */
@@ -747,11 +806,6 @@ public class OmniboxResourceProvider implements ComponentCallbacks2 {
     /** Resolves the divider line color for the popup. */
     public @ColorInt int getPopupDividerLineColor() {
         return IncognitoColors.getDividerLineBgColor(mContext, isIncognito());
-    }
-
-    /** Resolves the icon tint for the plus button on top of the vivid send button. */
-    public @ColorInt int getSendIconContrastColor() {
-        return IncognitoColors.getColorOnPrimary(mContext, isIncognito());
     }
 
     /** Resolves the text appearance for the active tool button. */
@@ -1045,7 +1099,7 @@ public class OmniboxResourceProvider implements ComponentCallbacks2 {
         return mCache;
     }
 
-    SparseArray<ConstantState> getDrawableCacheForTesting() {
+    public SparseArray<ConstantState> getDrawableCacheForTesting() {
         return mCache.getDrawableCacheForTesting();
     }
 }

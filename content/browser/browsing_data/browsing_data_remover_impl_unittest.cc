@@ -34,6 +34,7 @@
 #include "base/test/test_future.h"
 #include "base/threading/sequence_bound.h"
 #include "base/time/time.h"
+#include "base/unguessable_token.h"
 #include "content/browser/btm/btm_service_impl.h"
 #include "content/browser/btm/btm_storage.h"
 #include "content/browser/btm/btm_test_utils.h"
@@ -71,6 +72,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
+#include "third_party/blink/public/mojom/storage_key/ancestor_chain_bit.mojom.h"
 #include "url/origin.h"
 
 using base::test::RunOnceClosure;
@@ -430,11 +432,12 @@ class BrowsingDataRemoverImplTest : public testing::Test {
       const base::Time& delete_begin,
       const base::Time& delete_end,
       uint64_t remove_mask,
-      std::unique_ptr<BrowsingDataFilterBuilder> filter_builder) {
+      std::unique_ptr<BrowsingDataFilterBuilder> filter_builder,
+      uint64_t origin_type_mask =
+          BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB) {
     BrowsingDataRemoverCompletionObserver completion_observer(remover_);
     remover_->RemoveWithFilterAndReply(
-        delete_begin, delete_end, remove_mask,
-        BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB,
+        delete_begin, delete_end, remove_mask, origin_type_mask,
         std::move(filter_builder), &completion_observer);
     completion_observer.BlockUntilCompletion();
 
@@ -1387,6 +1390,110 @@ TEST_F(BrowsingDataRemoverImplTest, RemoveDeviceBoundSessions) {
             StoragePartition::REMOVE_DATA_MASK_DEVICE_BOUND_SESSIONS);
 }
 
+TEST_F(BrowsingDataRemoverImplTest,
+       IfProtectedWebOnlyDontDeleteDeviceBoundSessions) {
+  BlockUntilOriginDataRemoved(
+      base::Time(), base::Time::Max(),
+      BrowsingDataRemover::DATA_TYPE_LOCAL_STORAGE |
+          BrowsingDataRemover::DATA_TYPE_DEVICE_BOUND_SESSIONS,
+      BrowsingDataFilterBuilder::Create(
+          BrowsingDataFilterBuilder::Mode::kPreserve),
+      BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB);
+
+  StoragePartitionRemovalData removal_data = GetStoragePartitionRemovalData();
+  EXPECT_EQ(removal_data.remove_mask,
+            StoragePartition::REMOVE_DATA_MASK_LOCAL_STORAGE);
+}
+
+TEST_F(BrowsingDataRemoverImplTest,
+       IfPartitionedCookiesOnlyDontDeleteDeviceBoundSessions) {
+  std::unique_ptr<BrowsingDataFilterBuilder> builder(
+      BrowsingDataFilterBuilder::Create(
+          BrowsingDataFilterBuilder::Mode::kDelete));
+  builder->AddRegisterableDomain("host1.com");
+  builder->SetPartitionedCookiesOnly(true);
+
+  BlockUntilOriginDataRemoved(
+      base::Time(), base::Time::Max(),
+      BrowsingDataRemover::DATA_TYPE_COOKIES |
+          BrowsingDataRemover::DATA_TYPE_DEVICE_BOUND_SESSIONS,
+      std::move(builder));
+
+  StoragePartitionRemovalData removal_data = GetStoragePartitionRemovalData();
+  EXPECT_EQ(removal_data.remove_mask &
+                StoragePartition::REMOVE_DATA_MASK_DEVICE_BOUND_SESSIONS,
+            0u);
+}
+
+TEST_F(BrowsingDataRemoverImplTest,
+       DeleteDeviceBoundSessionsForFirstPartyStorageKey) {
+  const url::Origin kOrigin = url::Origin::Create(GURL("https://host1.com"));
+  std::unique_ptr<BrowsingDataFilterBuilder> builder(
+      BrowsingDataFilterBuilder::Create(
+          BrowsingDataFilterBuilder::Mode::kDelete));
+  builder->AddOrigin(kOrigin);
+  builder->SetStorageKey(blink::StorageKey::CreateFirstParty(kOrigin));
+
+  BlockUntilOriginDataRemoved(
+      base::Time(), base::Time::Max(),
+      BrowsingDataRemover::DATA_TYPE_DOM_STORAGE |
+          BrowsingDataRemover::DATA_TYPE_DEVICE_BOUND_SESSIONS,
+      std::move(builder));
+
+  StoragePartitionRemovalData removal_data = GetStoragePartitionRemovalData();
+  EXPECT_EQ(removal_data.remove_mask &
+                StoragePartition::REMOVE_DATA_MASK_DEVICE_BOUND_SESSIONS,
+            StoragePartition::REMOVE_DATA_MASK_DEVICE_BOUND_SESSIONS);
+}
+
+TEST_F(BrowsingDataRemoverImplTest,
+       IfThirdPartyStorageKeyDontDeleteDeviceBoundSessions) {
+  const url::Origin kOrigin = url::Origin::Create(GURL("https://host1.com"));
+  const url::Origin kTopLevelOrigin =
+      url::Origin::Create(GURL("https://host2.com"));
+
+  {
+    std::unique_ptr<BrowsingDataFilterBuilder> builder(
+        BrowsingDataFilterBuilder::Create(
+            BrowsingDataFilterBuilder::Mode::kDelete));
+    builder->AddOrigin(kOrigin);
+    builder->SetStorageKey(
+        blink::StorageKey::Create(kOrigin, net::SchemefulSite(kTopLevelOrigin),
+                                  blink::mojom::AncestorChainBit::kCrossSite));
+
+    BlockUntilOriginDataRemoved(
+        base::Time(), base::Time::Max(),
+        BrowsingDataRemover::DATA_TYPE_DOM_STORAGE |
+            BrowsingDataRemover::DATA_TYPE_DEVICE_BOUND_SESSIONS,
+        std::move(builder));
+
+    StoragePartitionRemovalData removal_data = GetStoragePartitionRemovalData();
+    EXPECT_EQ(removal_data.remove_mask &
+                  StoragePartition::REMOVE_DATA_MASK_DEVICE_BOUND_SESSIONS,
+              0u);
+  }
+
+  {
+    std::unique_ptr<BrowsingDataFilterBuilder> builder(
+        BrowsingDataFilterBuilder::Create(
+            BrowsingDataFilterBuilder::Mode::kDelete));
+    builder->AddOrigin(kOrigin);
+    builder->SetStorageKey(blink::StorageKey::CreateWithNonce(
+        kOrigin, base::UnguessableToken::Create()));
+
+    BlockUntilOriginDataRemoved(
+        base::Time(), base::Time::Max(),
+        BrowsingDataRemover::DATA_TYPE_DOM_STORAGE |
+            BrowsingDataRemover::DATA_TYPE_DEVICE_BOUND_SESSIONS,
+        std::move(builder));
+
+    StoragePartitionRemovalData removal_data = GetStoragePartitionRemovalData();
+    EXPECT_EQ(removal_data.remove_mask &
+                  StoragePartition::REMOVE_DATA_MASK_DEVICE_BOUND_SESSIONS,
+              0u);
+  }
+}
+
 class MultipleTasksObserver {
  public:
   // A simple implementation of BrowsingDataRemover::Observer.
@@ -1416,7 +1523,7 @@ class MultipleTasksObserver {
 
   void ClearLastCalledTarget() { last_called_targets_.clear(); }
 
-  const std::vector<raw_ptr<BrowsingDataRemover::Observer, VectorExperimental>>
+  const std::vector<raw_ptr<BrowsingDataRemover::Observer, DanglingUntriaged>>
   GetLastCalledTargets() {
     return last_called_targets_;
   }
@@ -1427,7 +1534,7 @@ class MultipleTasksObserver {
  private:
   Target target_a_;
   Target target_b_;
-  std::vector<raw_ptr<BrowsingDataRemover::Observer, VectorExperimental>>
+  std::vector<raw_ptr<BrowsingDataRemover::Observer, DanglingUntriaged>>
       last_called_targets_;
 };
 

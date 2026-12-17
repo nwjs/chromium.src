@@ -8,8 +8,10 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <string_view>
 #include <utility>
 
+#include "base/callback_list.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/functional/callback.h"
@@ -27,6 +29,7 @@
 #include "ui/views/controls/menu/menu_delegate.h"
 
 class ActionAppMenuManager;
+class AppMenuContextMenuDelegate;
 class AppMenuFocusController;
 class AppMenuSearchBarView;
 class BrowserWindowInterface;
@@ -77,10 +80,14 @@ class ActionAppMenu : public views::MenuDelegate,
   void ExecuteCommand(int id, int mouse_event_flags) override;
   bool ShouldExecuteCommandWithoutClosingMenu(int id,
                                               const ui::Event& e) override;
+  bool IsTriggerableEvent(views::MenuItemView* menu,
+                          const ui::Event& e) override;
   void OnMenuClosed(views::MenuItemView* menu) override;
   void WillShowMenu(views::MenuItemView* menu) override;
+  void WillHideMenu(views::MenuItemView* menu) override;
   bool IsItemChecked(int id) const override;
   const gfx::FontList* GetLabelFontList(int id) const override;
+  const gfx::FontList* GetSecondaryLabelFontList(int id) const override;
   std::optional<SkColor> GetLabelColor(int id) const override;
   int GetMaxWidthForMenu(views::MenuItemView* menu) override;
   bool GetDropFormats(views::MenuItemView* menu,
@@ -96,6 +103,10 @@ class ActionAppMenu : public views::MenuDelegate,
       views::MenuItemView* menu,
       DropPosition position,
       const ui::DropTargetEvent& event) override;
+  bool ShowContextMenu(views::MenuItemView* source,
+                       int id,
+                       const gfx::Point& p,
+                       ui::mojom::MenuSourceType source_type) override;
   bool CanDrag(views::MenuItemView* menu) override;
   void WriteDragData(views::MenuItemView* sender,
                      ui::OSExchangeData* data) override;
@@ -104,10 +115,9 @@ class ActionAppMenu : public views::MenuDelegate,
   bool ShouldDragActivateChildButtons() const override;
 
   // AppMenuSearchController::Delegate:
-  void ShowSearchResults(
-      actions::ActionItem* results,
-      std::unique_ptr<actions::ActionItem> old_results) override;
-  void RestoreMenu(std::unique_ptr<actions::ActionItem> old_results) override;
+  void ShowSearchResults(actions::ActionItem* results) override;
+  void RestoreMenu() override;
+  void OpenSettingsSearch(std::u16string_view query) override;
 
   views::MenuItemView* root_menu_item_for_testing() { return root_; }
   AppMenuSearchBarView* search_bar_for_testing() { return search_bar_; }
@@ -126,19 +136,6 @@ class ActionAppMenu : public views::MenuDelegate,
   void ClearItemsBelowSearchBarForTesting();
 
  private:
-  // Defers OnMenuClosed() teardown while mutating menu items in place so
-  // suspended population frames do not read destroyed action items.
-  class ScopedCloseGuard {
-   public:
-    explicit ScopedCloseGuard(ActionAppMenu* menu);
-    ScopedCloseGuard(const ScopedCloseGuard&) = delete;
-    ScopedCloseGuard& operator=(const ScopedCloseGuard&) = delete;
-    ~ScopedCloseGuard();
-
-   private:
-    const raw_ptr<ActionAppMenu> menu_;
-  };
-
   void RunMenu(views::Widget* parent,
                views::MenuButtonController* host,
                const gfx::Rect& anchor_screen_bounds,
@@ -146,11 +143,20 @@ class ActionAppMenu : public views::MenuDelegate,
                ui::mojom::MenuSourceType source_type);
   actions::BaseAction* GetActionForMenuItem(views::MenuItemView* menu) const;
   views::MenuItemView* GetMenuItemForAction(actions::BaseAction* action) const;
+  AppMenuContextMenuDelegate* GetContextMenuDelegate(
+      actions::BaseAction* action);
   AppMenuDragAndDropDelegate* GetDragAndDropDelegate(
       actions::BaseAction* action) const;
   void RemoveSubmenuActionsFromMap(views::MenuItemView* parent_menu_item);
 
+  // Runs a command from a custom row button. Repeatable actions (zoom in/out)
+  // run with the menu kept open; others, such as fullscreen, close the menu
+  // first and run once it has closed.
+  void DispatchMenuCommand(actions::ActionId action_id, int mouse_event_flags);
+
   void CancelAndEvaluate(actions::ActionId action_id, int mouse_event_flags);
+
+  void NotifySearchResultClicked();
 
   // Pins the root menu to its current width: the submenu's minimum preferred
   // width is the floor and GetMaxWidthForMenu() is the ceiling while the
@@ -189,6 +195,7 @@ class ActionAppMenu : public views::MenuDelegate,
 
   void PopulateSearchBar(views::MenuItemView* view_parent,
                          actions::ActionItem* search_action_item);
+  void OnSearchQueryChanged();
   void PopulateHeader(views::MenuItemView* view_parent,
                       actions::BaseAction* header_base_action);
   void PopulateFooter(views::MenuItemView* view_parent,
@@ -226,8 +233,15 @@ class ActionAppMenu : public views::MenuDelegate,
   // The search bar view in the menu, if kChroMenuSearch is enabled.
   raw_ptr<AppMenuSearchBarView> search_bar_ = nullptr;
 
+  // Owner widget hosting the menu, retained for custom events emitted after
+  // MenuRunner destroys the menu host widget.
+  base::WeakPtr<views::Widget> owner_widget_;
+
   // Runs the searches for search_bar_. Created along with the search bar.
   std::unique_ptr<AppMenuSearchController> search_controller_;
+
+  // Subscription to notify `metrics_` on the first search query input.
+  base::CallbackListSubscription search_query_changed_subscription_;
 
   // Manages owner browser focus/IME state and search bar focus retention while
   // the menu is open.
@@ -236,6 +250,7 @@ class ActionAppMenu : public views::MenuDelegate,
   // The states associated with the populated app menu.
   bool has_notification_header_ = false;
   bool showing_search_results_ = false;
+  bool search_focused_on_close_ = false;
   size_t section_header_count_ = 0;
 
   struct ActionExecutionParams {
@@ -253,15 +268,6 @@ class ActionAppMenu : public views::MenuDelegate,
   ActionAppMenuMetrics metrics_;
 
   int next_id_ = COMMAND_ID_FIRST_UNBOUNDED;
-
-  int close_guard_depth_ = 0;
-  bool close_deferred_ = false;
-
-  // The previous search results, kept alive while rebuilding so that row
-  // removals do not invalidate items before new rows are populated, and owned
-  // here so OnMenuClosed() deletes them before ActionAppMenuManager deletes
-  // the underlying ActionItems.
-  std::unique_ptr<actions::ActionItem> old_search_results_;
 
   base::WeakPtrFactory<ActionAppMenu> weak_ptr_factory_{this};
 };

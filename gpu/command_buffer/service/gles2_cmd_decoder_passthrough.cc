@@ -5,6 +5,7 @@
 #include "gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -12,6 +13,7 @@
 
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
+#include "base/containers/flat_map.h"
 #include "base/containers/span.h"
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
@@ -20,11 +22,14 @@
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/no_destructor.h"
 #include "base/notimplemented.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_view_util.h"
+#include "base/synchronization/lock.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/thread_annotations.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
 #include "gpu/command_buffer/service/command_buffer_service.h"
@@ -409,6 +414,58 @@ void RequestExtensions(gl::GLApi* api,
   }
 }
 
+// Maps opaque per-decoder tokens to live GLES2DecoderPassthroughImpl instances.
+// ANGLE ignores callback-clearing calls once a context is marked lost, and
+// MarkContextLost() / Destroy() may run when the context is not current, while
+// external references (such as SharedImage holders) can keep the underlying
+// GLContext alive past decoder teardown. Unregistering the token ensures late
+// ANGLE callbacks safely become no-ops.
+class PassthroughCallbackRegistry {
+ public:
+  static PassthroughCallbackRegistry& Get() {
+    static base::NoDestructor<PassthroughCallbackRegistry> instance;
+    return *instance;
+  }
+
+  PassthroughCallbackRegistry() = default;
+  PassthroughCallbackRegistry(const PassthroughCallbackRegistry&) = delete;
+  PassthroughCallbackRegistry& operator=(const PassthroughCallbackRegistry&) =
+      delete;
+
+  uintptr_t Register(GLES2DecoderPassthroughImpl* decoder) {
+    base::AutoLock auto_lock(lock_);
+    do {
+      ++next_id_;
+    } while (next_id_ == 0u || decoders_.contains(next_id_));
+    decoders_.emplace(next_id_, decoder);
+    return next_id_;
+  }
+
+  void Unregister(uintptr_t id) {
+    if (id == 0u) {
+      return;
+    }
+    base::AutoLock auto_lock(lock_);
+    decoders_.erase(id);
+  }
+
+  GLES2DecoderPassthroughImpl* Lookup(const void* user_param) {
+    uintptr_t id = reinterpret_cast<uintptr_t>(user_param);
+    if (id == 0u) {
+      return nullptr;
+    }
+    base::AutoLock auto_lock(lock_);
+    auto it = decoders_.find(id);
+    return it != decoders_.end() ? it->second.get() : nullptr;
+  }
+
+ private:
+  base::Lock lock_;
+  uintptr_t next_id_ GUARDED_BY(lock_) = 0u;
+  base::flat_map<uintptr_t, raw_ptr<GLES2DecoderPassthroughImpl>> decoders_
+      GUARDED_BY(lock_);
+};
+
 void GL_APIENTRY PassthroughGLDebugMessageCallback(GLenum source,
                                                    GLenum type,
                                                    GLuint id,
@@ -416,9 +473,11 @@ void GL_APIENTRY PassthroughGLDebugMessageCallback(GLenum source,
                                                    GLsizei length,
                                                    const GLchar* message,
                                                    const GLvoid* user_param) {
-  DCHECK(user_param != nullptr);
   GLES2DecoderPassthroughImpl* command_decoder =
-      static_cast<GLES2DecoderPassthroughImpl*>(const_cast<void*>(user_param));
+      PassthroughCallbackRegistry::Get().Lookup(user_param);
+  if (!command_decoder) {
+    return;
+  }
   command_decoder->OnDebugMessage(source, type, id, severity, length, message);
   LogGLDebugMessage(source, type, id, severity, length, message,
                     command_decoder->GetLogger());
@@ -452,9 +511,11 @@ PassthroughGLBlobCacheGetCallback(const void* key,
                                   void* value,
                                   GLsizeiptr value_size,
                                   const void* user_param) {
-  DCHECK(user_param != nullptr);
   GLES2DecoderPassthroughImpl* command_decoder =
-      static_cast<GLES2DecoderPassthroughImpl*>(const_cast<void*>(user_param));
+      PassthroughCallbackRegistry::Get().Lookup(user_param);
+  if (!command_decoder) {
+    return 0;
+  }
   return command_decoder->BlobCacheGet(key, key_size, value, value_size);
 }
 
@@ -463,9 +524,11 @@ void GL_APIENTRY PassthroughGLBlobCacheSetCallback(const void* key,
                                                    const void* value,
                                                    GLsizeiptr value_size,
                                                    const void* user_param) {
-  DCHECK(user_param != nullptr);
   GLES2DecoderPassthroughImpl* command_decoder =
-      static_cast<GLES2DecoderPassthroughImpl*>(const_cast<void*>(user_param));
+      PassthroughCallbackRegistry::Get().Lookup(user_param);
+  if (!command_decoder) {
+    return;
+  }
   command_decoder->BlobCacheSet(key, key_size, value, value_size);
 }
 
@@ -504,7 +567,8 @@ void UpdateBoundTexturePassthroughSize(gl::GLApi* api,
 void ReturnProgramInfoData(DecoderClient* client,
                            const std::vector<uint8_t>& info,
                            GLES2ReturnDataType type,
-                           uint32_t program) {
+                           uint32_t program,
+                           uint32_t link_count) {
   // Limit the data size in order not to block the IO threads too long.
   // https://docs.google.com/document/d/1qEfU0lAkeZ8lU06qtxv7ENGxRxExxztXu1LhIDNGqtU/edit?disco=AAAACksORlU
   constexpr static size_t kMaxDataSize = 8 * 1024 * 1024;
@@ -517,6 +581,7 @@ void ReturnProgramInfoData(DecoderClient* client,
       reinterpret_cast<cmds::GLES2ReturnProgramInfo*>(return_data.data()));
   return_program_info->return_data_header.return_data_type = type;
   return_program_info->program_client_id = program;
+  return_program_info->link_count = link_count;
   UNSAFE_TODO(memcpy(return_program_info->deserialized_buffer, info.data(),
                      info.size()));
   client->HandleReturnData(
@@ -680,6 +745,7 @@ void PassthroughResources::Destroy(gl::GLApi* api,
   texture_object_map.Clear();
   texture_shared_image_map.clear();
   shared_image_client_ids_by_service_id.clear();
+  program_link_count_map.clear();
 }
 
 void PassthroughResources::AddSharedImage(GLuint client_id,
@@ -794,6 +860,12 @@ void PassthroughResources::SharedImageData::EnsureClear(
     }
     impl->FlushErrors();
     return;
+  }
+
+  if (!representation_->usage().Has(SHARED_IMAGE_USAGE_GLES2_WRITE)) {
+    // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
+    // trigger this violation before permanently restricting it.
+    base::debug::DumpWithoutCrashing();
   }
 
   bool all_layers_cleared = true;
@@ -1076,7 +1148,10 @@ GLES2DecoderPassthroughImpl::GLES2DecoderPassthroughImpl(
   DCHECK(group);
 }
 
-GLES2DecoderPassthroughImpl::~GLES2DecoderPassthroughImpl() = default;
+GLES2DecoderPassthroughImpl::~GLES2DecoderPassthroughImpl() {
+  PassthroughCallbackRegistry::Get().Unregister(
+      std::exchange(decoder_id_for_callbacks_, 0u));
+}
 
 GLES2Decoder::Error GLES2DecoderPassthroughImpl::DoCommands(
     unsigned int num_commands,
@@ -1232,12 +1307,18 @@ gpu::ContextResult GLES2DecoderPassthroughImpl::Initialize(
   surface_ = surface;
   offscreen_ = offscreen;
 
+  PassthroughCallbackRegistry::Get().Unregister(
+      std::exchange(decoder_id_for_callbacks_, 0u));
+  decoder_id_for_callbacks_ = PassthroughCallbackRegistry::Get().Register(this);
+  const void* callback_user_param =
+      reinterpret_cast<const void*>(decoder_id_for_callbacks_);
+
   // For WebGL contexts, log GL errors so they appear in devtools. Otherwise
   // only enable debug logging if requested.
   bool log_non_errors =
       group_->gpu_preferences().enable_gpu_driver_debug_logging;
   InitializeGLDebugLogging(log_non_errors, PassthroughGLDebugMessageCallback,
-                           this);
+                           callback_user_param);
 
   // Create GPU Tracer for timing values.
   gpu_tracer_ = std::make_unique<GPUTracer>(this);
@@ -1322,7 +1403,8 @@ gpu::ContextResult GLES2DecoderPassthroughImpl::Initialize(
 
   if (feature_info_->feature_flags().angle_blob_cache) {
     api()->glBlobCacheCallbacksANGLEFn(PassthroughGLBlobCacheSetCallback,
-                                       PassthroughGLBlobCacheGetCallback, this);
+                                       PassthroughGLBlobCacheGetCallback,
+                                       callback_user_param);
   }
 
   resources_ = group_->passthrough_resources();
@@ -1413,17 +1495,6 @@ gpu::ContextResult GLES2DecoderPassthroughImpl::Initialize(
     api()->glDisableFn(GL_TEXTURE_RECTANGLE_ANGLE);
 #endif
 
-  // TEMPORARY: Set primitive restart to enabled by default for WebGL2. Clear
-  // errors afterwards so that when this state is initialized and validated in
-  // ANGLE, it will not generate errors during command buffer initialization.
-  if (feature_info_->context_type() == CONTEXT_TYPE_WEBGL2) {
-    // If WebGL 2, the PRIMITIVE_RESTART_FIXED_INDEX should be always enabled.
-    // See the section <Primitive Restart is Always Enabled> in WebGL 2 spec:
-    // https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.1.4
-    api()->glEnableFn(GL_PRIMITIVE_RESTART_FIXED_INDEX);
-    CheckErrorCallbackState();
-  }
-
   // Deprecation warning for SwiftShader WebGL fallback
   if (feature_info_->IsWebGLContext() &&
       gl::GetANGLEImplementation() == gl::ANGLEImplementation::kSwiftShader &&
@@ -1444,6 +1515,8 @@ gpu::ContextResult GLES2DecoderPassthroughImpl::Initialize(
 
 void GLES2DecoderPassthroughImpl::Destroy(bool have_context) {
   idle_trim_cb_.Cancel();
+  PassthroughCallbackRegistry::Get().Unregister(
+      std::exchange(decoder_id_for_callbacks_, 0u));
 
   if (have_context && feature_info_->feature_flags().angle_blob_cache) {
     api()->glBlobCacheCallbacksANGLEFn(nullptr, nullptr, nullptr);
@@ -1913,35 +1986,34 @@ bool GLES2DecoderPassthroughImpl::WasContextLostByRobustnessExtension() const {
 void GLES2DecoderPassthroughImpl::MarkContextLost(
     error::ContextLostReason reason) {
   idle_trim_cb_.Cancel();
+  PassthroughCallbackRegistry::Get().Unregister(
+      std::exchange(decoder_id_for_callbacks_, 0u));
 
   // Only lose the context once.
   if (WasContextLost()) {
     return;
   }
 
-  bool have_context = context_ && context_->IsCurrent(nullptr);
-  if (have_context) {
-    for (auto& bound_texture_type : bound_textures_) {
-      for (auto& bound_texture : bound_texture_type) {
-        if (bound_texture.texture) {
-          bound_texture.texture->MarkContextLost();
-        }
+  for (auto& bound_texture_type : bound_textures_) {
+    for (auto& bound_texture : bound_texture_type) {
+      if (bound_texture.texture) {
+        bound_texture.texture->MarkContextLost();
       }
     }
+  }
 
-    if (resources_) {
-      resources_->MarkContextLost();
-    }
+  if (resources_) {
+    resources_->MarkContextLost();
+  }
 
-    // SECURITY: crbug.com/500187083 and crbug.com/517018374.
-    // Unconditionally clear per-context callbacks that hold a raw
-    // `this` pointer if the context IsCurrent before it gets lost, to
-    // prevent UAF when Destroy(have_context=false) skips them.
-    if (api()) {
-      api()->glDebugMessageCallbackKHRFn(nullptr, nullptr);
-      if (feature_info_ && feature_info_->feature_flags().angle_blob_cache) {
-        api()->glBlobCacheCallbacksANGLEFn(nullptr, nullptr, nullptr);
-      }
+  // Clear per-context callbacks on a best-effort basis when the context is
+  // current. If ANGLE has already marked the context lost or the context is
+  // not current, `PassthroughCallbackRegistry` unregistration above ensures
+  // any subsequent callbacks are ignored.
+  if (IsDecoderContextCurrent() && api()) {
+    api()->glDebugMessageCallbackKHRFn(nullptr, nullptr);
+    if (feature_info_ && feature_info_->feature_flags().angle_blob_cache) {
+      api()->glBlobCacheCallbacksANGLEFn(nullptr, nullptr, nullptr);
     }
   }
 
@@ -2529,7 +2601,9 @@ void GLES2DecoderPassthroughImpl::BuildRequestableExtensionString() {
 
 PassthroughProgramCache*
 GLES2DecoderPassthroughImpl::get_passthrough_program_cache() const {
-  return static_cast<PassthroughProgramCache*>(group_->get_program_cache());
+  return group_ ? static_cast<PassthroughProgramCache*>(
+                      group_->get_program_cache())
+                : nullptr;
 }
 
 error::Error GLES2DecoderPassthroughImpl::ProcessQueries(bool did_finish) {
@@ -2589,9 +2663,20 @@ error::Error GLES2DecoderPassthroughImpl::ProcessQueries(bool did_finish) {
         result = PopError();
         break;
 
-      case GL_PROGRAM_COMPLETION_QUERY_CHROMIUM:
+      case GL_PROGRAM_COMPLETION_QUERY_CHROMIUM: {
         GLint status;
-        if (!api()->glIsProgramFn(query.program_service_id)) {
+        GLuint current_program_service_id = 0u;
+        auto link_count_it =
+            resources_->program_link_count_map.find(query.program_client_id);
+        const bool is_valid_current_link =
+            query.program_service_id != 0u &&
+            resources_->program_id_map.GetServiceID(
+                query.program_client_id, &current_program_service_id) &&
+            current_program_service_id == query.program_service_id &&
+            link_count_it != resources_->program_link_count_map.end() &&
+            link_count_it->second == query.program_link_count &&
+            api()->glIsProgramFn(query.program_service_id);
+        if (!is_valid_current_link) {
           status = GL_TRUE;
         } else {
           api()->glGetProgramivFn(query.program_service_id,
@@ -2610,6 +2695,8 @@ error::Error GLES2DecoderPassthroughImpl::ProcessQueries(bool did_finish) {
             program_completion_query_deferred = true;
           }
           result = 0;
+        } else if (!is_valid_current_link) {
+          result = 0;
         } else {
           GLint link_status = 0;
           api()->glGetProgramivFn(query.program_service_id, GL_LINK_STATUS,
@@ -2618,9 +2705,8 @@ error::Error GLES2DecoderPassthroughImpl::ProcessQueries(bool did_finish) {
 
           // Send back all program information as early as possible to be cached
           // at the client side.
-          GLuint program_client_id = 0u;
-          GetClientID(&resources_->program_id_map, query.program_service_id,
-                      &program_client_id);
+          GLuint program_client_id = query.program_client_id;
+          uint32_t program_link_count = query.program_link_count;
 
           // TODO(jie.a.chen@intel.com): Merge the all return data into 1 IPC
           // message if it becomes a concern.
@@ -2630,7 +2716,7 @@ error::Error GLES2DecoderPassthroughImpl::ProcessQueries(bool did_finish) {
           if (error == error::kNoError) {
             ReturnProgramInfoData(client(), program_info,
                                   GLES2ReturnDataType::kES2ProgramInfo,
-                                  program_client_id);
+                                  program_client_id, program_link_count);
           }
 
           if (feature_info_->IsWebGL2OrES3OrHigherContext()) {
@@ -2640,7 +2726,7 @@ error::Error GLES2DecoderPassthroughImpl::ProcessQueries(bool did_finish) {
             if (error == error::kNoError) {
               ReturnProgramInfoData(client(), uniform_blocks,
                                     GLES2ReturnDataType::kES3UniformBlocks,
-                                    program_client_id);
+                                    program_client_id, program_link_count);
             }
 
             std::vector<uint8_t> transform_feedback_varyings;
@@ -2650,7 +2736,7 @@ error::Error GLES2DecoderPassthroughImpl::ProcessQueries(bool did_finish) {
               ReturnProgramInfoData(
                   client(), transform_feedback_varyings,
                   GLES2ReturnDataType::kES3TransformFeedbackVaryings,
-                  program_client_id);
+                  program_client_id, program_link_count);
             }
 
             std::vector<uint8_t> uniforms;
@@ -2658,11 +2744,12 @@ error::Error GLES2DecoderPassthroughImpl::ProcessQueries(bool did_finish) {
             if (error == error::kNoError) {
               ReturnProgramInfoData(client(), uniforms,
                                     GLES2ReturnDataType::kES3Uniforms,
-                                    program_client_id);
+                                    program_client_id, program_link_count);
             }
           }
         }
         break;
+      }
 
       default:
         DCHECK(!IsEmulatedQueryTarget(query.target));
@@ -3240,23 +3327,58 @@ bool GLES2DecoderPassthroughImpl::CheckSharedImageAttachment(
     GLenum attachment,
     GLuint texture_client_id,
     const char* function_name) {
-  // Invalid attachment points are left for GL to reject.
-  const bool is_depth_or_stencil = attachment == GL_DEPTH_ATTACHMENT ||
-                                   attachment == GL_STENCIL_ATTACHMENT ||
-                                   attachment == GL_DEPTH_STENCIL_ATTACHMENT;
-  if (!is_depth_or_stencil || texture_client_id == 0 ||
-      !base::FeatureList::IsEnabled(
-          kRestrictSharedImageAttachmentsToColorAttachments)) {
+  if (texture_client_id == 0) {
     return true;
   }
   // Every import of a shared image has its own entry, so checking the client
   // id also covers aliased imports.
-  if (resources_->texture_shared_image_map.contains(texture_client_id)) {
-    InsertError(GL_INVALID_OPERATION,
-                base::StrCat({function_name,
-                              ": shared image textures can only be attached to "
-                              "color attachments"}));
-    return false;
+  auto it = resources_->texture_shared_image_map.find(texture_client_id);
+  if (it == resources_->texture_shared_image_map.end()) {
+    return true;
+  }
+
+  // Invalid attachment points are left for GL to reject.
+  const bool is_depth_or_stencil = attachment == GL_DEPTH_ATTACHMENT ||
+                                   attachment == GL_STENCIL_ATTACHMENT ||
+                                   attachment == GL_DEPTH_STENCIL_ATTACHMENT;
+  if (is_depth_or_stencil) {
+    if (base::FeatureList::IsEnabled(
+            kRestrictSharedImageAttachmentsToColorAttachments)) {
+      InsertError(GL_INVALID_OPERATION,
+                  base::StrCat({function_name,
+                                ": shared image textures can only be attached "
+                                "to color attachments"}));
+      return false;
+    }
+    return true;
+  }
+
+  const bool is_color =
+      attachment >= GL_COLOR_ATTACHMENT0 && attachment <= GL_COLOR_ATTACHMENT31;
+  if (is_color && !it->second.representation()->usage().Has(
+                      SHARED_IMAGE_USAGE_GLES2_WRITE)) {
+    // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
+    // trigger this violation before permanently restricting it.
+    base::debug::DumpWithoutCrashing();
+  }
+  return true;
+}
+
+bool GLES2DecoderPassthroughImpl::CheckSharedImageTextureWriteUsage(
+    GLuint texture_client_id,
+    const char* function_name) {
+  if (texture_client_id == 0) {
+    return true;
+  }
+  auto it = resources_->texture_shared_image_map.find(texture_client_id);
+  if (it == resources_->texture_shared_image_map.end()) {
+    return true;
+  }
+  if (!it->second.representation()->usage().Has(
+          SHARED_IMAGE_USAGE_GLES2_WRITE)) {
+    // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
+    // trigger this violation before permanently restricting it.
+    base::debug::DumpWithoutCrashing();
   }
   return true;
 }

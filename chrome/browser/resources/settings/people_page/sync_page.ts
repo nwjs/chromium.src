@@ -27,7 +27,7 @@ import './sync_account_control.js';
 import type {CrDialogElement} from '//resources/cr_elements/cr_dialog/cr_dialog.js';
 import type {CrInputElement} from '//resources/cr_elements/cr_input/cr_input.js';
 import {WebUiListenerMixinLit} from '//resources/cr_elements/web_ui_listener_mixin_lit.js';
-import {assert, assertNotReached} from '//resources/js/assert.js';
+import {assert, assertNotReachedCase} from '//resources/js/assert.js';
 import {focusWithoutInk} from '//resources/js/focus_without_ink.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
@@ -127,8 +127,6 @@ export class SettingsSyncPageElement extends SettingsSyncPageElementBase {
 
       existingPassphraseLabel_: {type: String},
 
-      mayShowLinkedGoogleServicesSetting_: {type: Boolean},
-
       personalizationCollapseExpanded_: {type: Boolean},
     };
   }
@@ -146,7 +144,7 @@ export class SettingsSyncPageElement extends SettingsSyncPageElementBase {
   private accessor signedIn_: boolean = true;
   protected accessor syncDisabledByAdmin_: boolean = false;
   protected accessor syncSectionDisabled_: boolean = false;
-  protected accessor mayShowLinkedGoogleServicesSetting_: boolean =
+  protected readonly mayShowLinkedGoogleServicesSetting_: boolean =
       loadTimeData.getBoolean('mayShowLinkedGoogleServicesSetting');
   protected accessor personalizationCollapseExpanded_: boolean = false;
 
@@ -352,8 +350,7 @@ export class SettingsSyncPageElement extends SettingsSyncPageElementBase {
   // </if>
 
   private shouldShowSyncPage_(): boolean {
-    return !loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos') ||
-        this.syncStatus_.signedInState === undefined ||
+    return this.syncStatus_.signedInState === undefined ||
         this.syncStatus_.signedInState === SignedInState.SYNCING;
   }
 
@@ -625,7 +622,7 @@ export class SettingsSyncPageElement extends SettingsSyncPageElementBase {
         }
         return;
       default:
-        assertNotReached();
+        assertNotReachedCase(pageStatus);
     }
   }
 
@@ -654,6 +651,7 @@ export class SettingsSyncPageElement extends SettingsSyncPageElementBase {
     router.navigateTo(router.getRoutes().SYNC_ADVANCED);
   }
 
+  // <if expr="not is_chromeos">
   /**
    * @param e The event passed from settings-sync-account-control.
    */
@@ -670,12 +668,13 @@ export class SettingsSyncPageElement extends SettingsSyncPageElementBase {
     const router = Router.getInstance();
     router.navigateTo(router.getRoutes().BASIC);
   }
+  // </if>
 
   /**
    * Focuses the passphrase input element if it is available and the page is
    * visible.
    */
-  protected async focusPassphraseInput_() {
+  private async focusPassphraseInput_() {
     const passphraseInput = this.shadowRoot.querySelector<CrInputElement>(
         '#existingPassphraseInput');
     const router = Router.getInstance();

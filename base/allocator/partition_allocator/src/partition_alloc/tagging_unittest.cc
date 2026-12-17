@@ -4,6 +4,7 @@
 
 #include "partition_alloc/tagging.h"
 
+#include <concepts>
 #include <cstdint>
 
 #include "partition_alloc/build_config.h"
@@ -50,100 +51,117 @@ TEST(PartitionAllocMemoryTaggingTest, TagMemoryRangeIncrementSafe) {
   FreePages(buffer, PageAllocationGranularity());
 }
 
-#if PA_BUILDFLAG(PA_ARCH_CPU_64_BITS)
-// Size / alignment constraints are only enforced on 64-bit architectures.
-TEST(PartitionAllocMemoryTaggingTest, TagMemoryRangeBadSz) {
+#if PA_BUILDFLAG(PA_ARCH_CPU_64_BITS) && defined(GTEST_HAS_DEATH_TEST) && \
+    (PA_BUILDFLAG(HAS_MEMORY_TAGGING) || PA_BUILDFLAG(DCHECKS_ARE_ON))
+// Size / alignment constraints are enforced on 64-bit architectures via CHECK
+// on MTE hardware and DCHECK in no-op stubs.
+TEST(PartitionAllocMemoryTaggingDeathTest, TagMemoryRangeBadSz) {
+#if !PA_BUILDFLAG(DCHECKS_ARE_ON)
   base::CPU cpu;
+  if (!cpu.has_mte()) {
+    GTEST_SKIP();
+  }
+#endif
   uintptr_t buffer =
       AllocPages(PageAllocationGranularity(), PageAllocationGranularity(),
                  PageAccessibilityConfiguration(
                      PageAccessibilityConfiguration::kReadWriteTagged),
                  PageTag::kChromium);
   EXPECT_TRUE(buffer);
-  void* bufferp =
-      TagMemoryRangeRandomly(buffer, 4 * kMemTagGranuleSize - 1, 0u);
-  if (cpu.has_mte()) {
-    EXPECT_FALSE(bufferp);
-  }
+  EXPECT_DEATH_IF_SUPPORTED(
+      TagMemoryRangeRandomly(buffer, 4 * kMemTagGranuleSize - 1, 0u), "");
   FreePages(buffer, PageAllocationGranularity());
 }
 
-TEST(PartitionAllocMemoryTaggingTest, TagMemoryRangeRandomlyNoSz) {
+TEST(PartitionAllocMemoryTaggingDeathTest, TagMemoryRangeRandomlyNoSz) {
+#if !PA_BUILDFLAG(DCHECKS_ARE_ON)
   base::CPU cpu;
+  if (!cpu.has_mte()) {
+    GTEST_SKIP();
+  }
+#endif
   uintptr_t buffer =
       AllocPages(PageAllocationGranularity(), PageAllocationGranularity(),
                  PageAccessibilityConfiguration(
                      PageAccessibilityConfiguration::kReadWriteTagged),
                  PageTag::kChromium);
   EXPECT_TRUE(buffer);
-  void* bufferp = TagMemoryRangeRandomly(buffer, 0, 0u);
-  if (cpu.has_mte()) {
-    EXPECT_FALSE(bufferp);
-  }
+  EXPECT_DEATH_IF_SUPPORTED(TagMemoryRangeRandomly(buffer, 0, 0u), "");
   FreePages(buffer, PageAllocationGranularity());
 }
 
-TEST(PartitionAllocMemoryTaggingTest, TagMemoryRangeRandomlyBadAlign) {
+TEST(PartitionAllocMemoryTaggingDeathTest, TagMemoryRangeRandomlyBadAlign) {
+#if !PA_BUILDFLAG(DCHECKS_ARE_ON)
   base::CPU cpu;
+  if (!cpu.has_mte()) {
+    GTEST_SKIP();
+  }
+#endif
   uintptr_t buffer =
       AllocPages(PageAllocationGranularity(), PageAllocationGranularity(),
                  PageAccessibilityConfiguration(
                      PageAccessibilityConfiguration::kReadWriteTagged),
                  PageTag::kChromium);
   EXPECT_TRUE(buffer);
-  void* bufferp =
-      TagMemoryRangeRandomly(buffer - 1, 4 * kMemTagGranuleSize, 0u);
-  if (cpu.has_mte()) {
-    EXPECT_FALSE(bufferp);
-  }
+  EXPECT_DEATH_IF_SUPPORTED(
+      TagMemoryRangeRandomly(buffer - 1, 4 * kMemTagGranuleSize, 0u), "");
   FreePages(buffer, PageAllocationGranularity());
 }
 
-TEST(PartitionAllocMemoryTaggingTest, TagMemoryRangeIncrementBadSz) {
+TEST(PartitionAllocMemoryTaggingDeathTest, TagMemoryRangeIncrementBadSz) {
+#if !PA_BUILDFLAG(DCHECKS_ARE_ON)
   base::CPU cpu;
+  if (!cpu.has_mte()) {
+    GTEST_SKIP();
+  }
+#endif
   uintptr_t buffer =
       AllocPages(PageAllocationGranularity(), PageAllocationGranularity(),
                  PageAccessibilityConfiguration(
                      PageAccessibilityConfiguration::kReadWriteTagged),
                  PageTag::kChromium);
   EXPECT_TRUE(buffer);
-  void* bufferp = TagMemoryRangeIncrement(buffer, 4 * kMemTagGranuleSize - 1);
-  if (cpu.has_mte()) {
-    EXPECT_FALSE(bufferp);
-  }
+  EXPECT_DEATH_IF_SUPPORTED(
+      TagMemoryRangeIncrement(buffer, 4 * kMemTagGranuleSize - 1), "");
   FreePages(buffer, PageAllocationGranularity());
 }
 
-TEST(PartitionAllocMemoryTaggingTest, TagMemoryRangeIncrementNoSz) {
+TEST(PartitionAllocMemoryTaggingDeathTest, TagMemoryRangeIncrementNoSz) {
+#if !PA_BUILDFLAG(DCHECKS_ARE_ON)
   base::CPU cpu;
+  if (!cpu.has_mte()) {
+    GTEST_SKIP();
+  }
+#endif
   uintptr_t buffer =
       AllocPages(PageAllocationGranularity(), PageAllocationGranularity(),
                  PageAccessibilityConfiguration(
                      PageAccessibilityConfiguration::kReadWriteTagged),
                  PageTag::kChromium);
   EXPECT_TRUE(buffer);
-  void* bufferp = TagMemoryRangeIncrement(buffer, 0);
-  if (cpu.has_mte()) {
-    EXPECT_FALSE(bufferp);
-  }
+  EXPECT_DEATH_IF_SUPPORTED(TagMemoryRangeIncrement(buffer, 0), "");
   FreePages(buffer, PageAllocationGranularity());
 }
 
-TEST(PartitionAllocMemoryTaggingTest, TagMemoryRangeIncrementBadAlign) {
+TEST(PartitionAllocMemoryTaggingDeathTest, TagMemoryRangeIncrementBadAlign) {
+#if !PA_BUILDFLAG(DCHECKS_ARE_ON)
   base::CPU cpu;
+  if (!cpu.has_mte()) {
+    GTEST_SKIP();
+  }
+#endif
   uintptr_t buffer =
       AllocPages(PageAllocationGranularity(), PageAllocationGranularity(),
                  PageAccessibilityConfiguration(
                      PageAccessibilityConfiguration::kReadWriteTagged),
                  PageTag::kChromium);
   EXPECT_TRUE(buffer);
-  void* bufferp = TagMemoryRangeIncrement(buffer - 1, 4 * kMemTagGranuleSize);
-  if (cpu.has_mte()) {
-    EXPECT_FALSE(bufferp);
-  }
+  EXPECT_DEATH_IF_SUPPORTED(
+      TagMemoryRangeIncrement(buffer - 1, 4 * kMemTagGranuleSize), "");
   FreePages(buffer, PageAllocationGranularity());
 }
-#endif  // PA_BUILDFLAG(PA_ARCH_CPU_64_BITS)
+#endif  // PA_BUILDFLAG(PA_ARCH_CPU_64_BITS) && defined(GTEST_HAS_DEATH_TEST) &&
+        // (PA_BUILDFLAG(HAS_MEMORY_TAGGING) || PA_BUILDFLAG(DCHECKS_ARE_ON))
 
 #if PA_BUILDFLAG(HAS_MEMORY_TAGGING)
 #if PA_BUILDFLAG(IS_ANDROID)
@@ -215,5 +233,69 @@ TEST(PartitionAllocMemoryTaggingTest, ChangeMemoryTaggingModeForCurrentThread) {
   ChangeMemoryTaggingModeForCurrentThread(original_mode);
 }
 #endif  // PA_BUILDFLAG(HAS_MEMORY_TAGGING)
+
+template <typename T>
+concept ImplicitlyFromUintptr = std::convertible_to<uintptr_t, T>;
+
+template <typename T>
+concept ImplicitlyToUintptr = std::convertible_to<T, uintptr_t>;
+
+static_assert(!ImplicitlyFromUintptr<tagging::UntaggedAddr>);
+static_assert(!ImplicitlyToUintptr<tagging::UntaggedAddr>);
+static_assert(!std::equality_comparable_with<tagging::UntaggedAddr, uintptr_t>);
+
+TEST(PartitionAllocMemoryTaggingTest, StripTagAndUntagPtrAcceptSentinels) {
+  EXPECT_EQ(tagging::StripTag(nullptr).value(), 0u);
+  EXPECT_EQ(UntagPtr(nullptr), 0u);
+
+  // `StripTag()` and `UntagPtr()` must be total across arbitrary pointer-shaped
+  // values, including `-1` sentinels and poison patterns with non-zero top
+  // bytes (`raw_ptr.md`).
+  void* minus_one = reinterpret_cast<void*>(static_cast<uintptr_t>(-1));
+  const auto stripped_minus_one = tagging::StripTag(minus_one);
+  EXPECT_EQ(UntagPtr(minus_one), stripped_minus_one.value());
+#if PA_BUILDFLAG(HAS_MEMORY_TAGGING)
+  EXPECT_EQ(stripped_minus_one.value(),
+            static_cast<uintptr_t>(-1) & ~tagging::kTopByteMask);
+#else
+  EXPECT_EQ(stripped_minus_one.value(), static_cast<uintptr_t>(-1));
+#endif
+}
+
+#if PA_BUILDFLAG(PA_ARCH_CPU_64_BITS)
+TEST(PartitionAllocMemoryTaggingTest, UntaggedAddrAndTagSpec) {
+  using MteSpec = tagging::MteTagSpec;
+  using AltSpec = tagging::TagSpec<44, 4>;
+
+  constexpr uintptr_t kBase = 0x0000123456780000ULL;
+  const auto untagged =
+      tagging::BasicUntaggedAddr<MteSpec>::FromUntaggedValue(kBase);
+  EXPECT_TRUE(static_cast<bool>(untagged));
+  EXPECT_EQ(untagged.value(), kBase);
+  EXPECT_EQ((untagged + 0x20u) - untagged, 0x20);
+  EXPECT_LT(untagged, untagged + 0x10u);
+
+  // Wraparound arithmetic for OOB bounds checks must not DCHECK.
+  const auto underflowed = untagged - (uintptr_t{512} << 30);
+  EXPECT_NE(underflowed, untagged);
+
+  auto* tagged_ptr = untagged.WithTag<uint8_t>(0x0c);
+  const auto tagged_raw = reinterpret_cast<uintptr_t>(tagged_ptr);
+  EXPECT_EQ(MteSpec::Extract(tagged_raw), 0x0cu);
+  EXPECT_EQ(MteSpec::Strip(tagged_raw), kBase);
+  EXPECT_EQ(tagging::StripTag<MteSpec>(tagged_ptr), untagged);
+
+  // Verify `TagSpec` also supports non-top-byte tag positions (e.g. bits
+  // [47:44]).
+  constexpr uintptr_t kAltBase = 0x0000012345670000ULL;
+  const auto alt_untagged =
+      tagging::BasicUntaggedAddr<AltSpec>::FromUntaggedValue(kAltBase);
+  const auto alt_tagged =
+      reinterpret_cast<uintptr_t>(alt_untagged.WithTag(0x09));
+  EXPECT_EQ(AltSpec::Extract(alt_tagged), 0x09u);
+  EXPECT_EQ(AltSpec::Strip(alt_tagged), kAltBase);
+  EXPECT_EQ(tagging::StripTag<AltSpec>(alt_tagged), alt_untagged);
+}
+#endif  // PA_BUILDFLAG(PA_ARCH_CPU_64_BITS)
 
 }  // namespace partition_alloc::internal

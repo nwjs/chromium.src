@@ -11,12 +11,12 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tab_modal_confirm_dialog.h"
+#include "chrome/browser/ui/tab_ui_helper.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/javascript_dialogs/app_modal_dialog_manager.h"
 #include "components/javascript_dialogs/tab_modal_dialog_manager.h"
 #include "components/javascript_dialogs/tab_modal_dialog_view.h"
 #include "components/navigation_metrics/navigation_metrics.h"
-#include "components/safe_browsing/buildflags.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/navigation_handle.h"
@@ -25,10 +25,6 @@
 #include "services/metrics/public/cpp/ukm_recorder.h"
 #include "ui/gfx/text_elider.h"
 
-#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-#include "chrome/browser/safe_browsing/interstitials/user_interaction_observer.h"
-#endif
-
 JavaScriptTabModalDialogManagerDelegateDesktop::
     JavaScriptTabModalDialogManagerDelegateDesktop(
         content::WebContents* web_contents)
@@ -36,25 +32,14 @@ JavaScriptTabModalDialogManagerDelegateDesktop::
 
 JavaScriptTabModalDialogManagerDelegateDesktop::
     ~JavaScriptTabModalDialogManagerDelegateDesktop() {
-  CHECK(!tab_strip_model_being_observed_, base::NotFatalUntil::M162);
+  // TODO(crbug.com/590606248): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!tab_strip_model_being_observed_);
 }
 
 void JavaScriptTabModalDialogManagerDelegateDesktop::WillRunDialog() {
   browser_collection_observer_.Observe(ProfileBrowserCollection::GetForProfile(
       Profile::FromBrowserContext(web_contents_->GetBrowserContext())));
-
-#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-  // SafeBrowsing Delayed Warnings experiment can delay some SafeBrowsing
-  // warnings until user interaction. If the current page has a delayed warning,
-  // it'll have a user interaction observer attached. Show the warning
-  // immediately in that case.
-  safe_browsing::SafeBrowsingUserInteractionObserver* observer =
-      safe_browsing::SafeBrowsingUserInteractionObserver::FromWebContents(
-          web_contents_);
-  if (observer) {
-    observer->OnJavaScriptDialog();
-  }
-#endif
 }
 
 void JavaScriptTabModalDialogManagerDelegateDesktop::DidCloseDialog() {
@@ -77,7 +62,7 @@ void JavaScriptTabModalDialogManagerDelegateDesktop::SetTabNeedsAttention(
   }
 
   TabStripModel* tab_strip_model = browser->GetTabStripModel();
-  SetTabNeedsAttentionImpl(attention, tab_strip_model, web_contents_);
+  SetTabNeedsAttentionImpl(attention, tab_strip_model, tab);
 }
 
 bool JavaScriptTabModalDialogManagerDelegateDesktop::IsWebContentsForemost() {
@@ -141,7 +126,9 @@ void JavaScriptTabModalDialogManagerDelegateDesktop::OnTabStripModelChanged(
       // At this point, this WebContents is no longer in the tabstrip. The usual
       // teardown will not be able to turn off the attention indicator, so that
       // must be done here.
-      SetTabNeedsAttentionImpl(false, tab_strip_model, replace->new_contents);
+      SetTabNeedsAttentionImpl(
+          false, tab_strip_model,
+          tabs::TabInterface::GetFromContents(replace->new_contents));
 
       javascript_dialogs::TabModalDialogManager::FromWebContents(web_contents_)
           ->CloseDialogWithReason(javascript_dialogs::TabModalDialogManager::
@@ -173,8 +160,8 @@ void JavaScriptTabModalDialogManagerDelegateDesktop::OnTabStripModelChanged(
 void JavaScriptTabModalDialogManagerDelegateDesktop::SetTabNeedsAttentionImpl(
     bool attention,
     TabStripModel* tab_strip_model,
-    content::WebContents* web_contents) {
-  tab_strip_model->SetTabNeedsAttention(web_contents, attention);
+    tabs::TabInterface* tab) {
+  TabUIHelper::From(tab)->SetNeedsAttention(attention);
   if (attention) {
     tab_strip_model->AddObserver(this);
     tab_strip_model_being_observed_ = tab_strip_model;

@@ -5,6 +5,7 @@
 #include "ash/display/cursor_window_controller.h"
 
 #include <cmath>
+#include <optional>
 #include <utility>
 
 #include "ash/accessibility/accessibility_controller.h"
@@ -27,7 +28,6 @@
 #include "ui/aura/window.h"
 #include "ui/aura/window_tree_host.h"
 #include "ui/base/cursor/cursor.h"
-#include "ui/base/cursor/cursor_size.h"
 #include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
 #include "ui/base/resource/mock_resource_bundle_delegate.h"
 #include "ui/base/resource/resource_bundle.h"
@@ -191,6 +191,41 @@ TEST_F(CursorWindowControllerTest, MoveToDifferentDisplay) {
   EXPECT_EQ(50, cursor_bounds.y() + hot_point.y());
 }
 
+// Verifies that moving an enlarged cursor from a display that fits the hardware
+// cursor plane onto a display that requires software cursor compositing
+// attaches the composited cursor to the target display.
+TEST_F(CursorWindowControllerTest, SwitchToCompositingAcrossDisplays) {
+  UpdateDisplay("640x400*2,640x400");
+  SetCursorCompositionEnabled(false);
+
+  const int64_t primary_id = GetPrimaryDisplay().id();
+  const int64_t secondary_id = GetSecondaryDisplay().id();
+
+  display::ManagedDisplayInfo primary_info =
+      display_manager()->GetDisplayInfo(primary_id);
+  primary_info.set_maximum_cursor_size({64, 64});
+  display::ManagedDisplayInfo secondary_info =
+      display_manager()->GetDisplayInfo(secondary_id);
+  secondary_info.set_maximum_cursor_size({256, 256});
+  display_manager()->OnNativeDisplaysChanged({primary_info, secondary_info});
+
+  // On the secondary display (256 DIP hardware plane), the 64 DIP large cursor
+  // stays on the hardware cursor plane.
+  ui::test::EventGenerator* generator = GetEventGenerator();
+  generator->MoveMouseTo({400, 100});
+  Shell::Get()->accessibility_controller()->large_cursor().SetEnabled(true);
+  ASSERT_FALSE(cursor_window_controller()->is_cursor_compositing_enabled());
+
+  // Moving back to the primary display (32 DIP hardware plane) enables cursor
+  // compositing and must attach the cursor widget to the primary root window.
+  generator->MoveMouseTo({100, 100});
+  EXPECT_TRUE(cursor_window_controller()->is_cursor_compositing_enabled());
+  EXPECT_EQ(primary_id, GetCursorDisplayId());
+  aura::Window* primary_root = Shell::GetRootWindowForDisplayId(primary_id);
+  ASSERT_TRUE(GetCursorHostWindow());
+  EXPECT_TRUE(primary_root->Contains(GetCursorHostWindow()));
+}
+
 // Make sure that composition cursor inherits the visibility state.
 TEST_F(CursorWindowControllerTest, VisibilityTest) {
   ASSERT_TRUE(GetCursorHostWindow());
@@ -296,10 +331,10 @@ TEST_F(CursorWindowControllerTest, DSF) {
           display::Screen::Get()->GetPrimaryDisplay().device_scale_factor();
 
       for (const int large_cursor_size_in_dip : {0, 32, 64, 128}) {
-        cursor_manager->SetCursorSize(large_cursor_size_in_dip == 0
-                                          ? ui::CursorSize::kNormal
-                                          : ui::CursorSize::kLarge);
-        Shell::Get()->SetLargeCursorSizeInDip(large_cursor_size_in_dip);
+        cursor_manager->SetCustomCursorSize(
+            large_cursor_size_in_dip == 0
+                ? std::nullopt
+                : std::make_optional(large_cursor_size_in_dip));
 
         // Default cursor.
         cursor_test(CursorType::kPointer, large_cursor_size_in_dip);
@@ -346,25 +381,22 @@ TEST_F(CursorWindowControllerTest, ShouldEnableCursorCompositing) {
   prefs->SetBoolean(prefs::kDockedMagnifierEnabled, false);
   EXPECT_FALSE(cursor_window_controller()->is_cursor_compositing_enabled());
 
-  // Enable large cursor, cursor compositing should be enabled only if
-  // the target large cursor size is larger than current display's maximum
-  // cursor size.
+  // Set a custom cursor size. Cursor compositing should be enabled only if the
+  // target custom cursor size exceeds the current display's maximum cursor
+  // size.
+  const int max_cursor_height =
+      static_cast<int>(display_maximum_cursor_size_in_dip.height());
+  ::wm::CursorManager* cursor_manager = Shell::Get()->cursor_manager();
   cursor_window_controller()->SetDisplay(display);
-  prefs->SetBoolean(prefs::kAccessibilityLargeCursorEnabled, true);
-  prefs->SetInteger(prefs::kAccessibilityLargeCursorDipSize,
-                    display_maximum_cursor_size_in_dip.height() + 1);
+  cursor_manager->SetCustomCursorSize(max_cursor_height + 1);
+  Shell::Get()->UpdateCursorCompositingEnabled();
   EXPECT_TRUE(cursor_window_controller()->is_cursor_compositing_enabled());
 
-  // Disable large cursor, cursor compositing should be disabled.
-  prefs->SetBoolean(prefs::kAccessibilityLargeCursorEnabled, false);
+  cursor_manager->SetCustomCursorSize(std::nullopt);
+  Shell::Get()->UpdateCursorCompositingEnabled();
   EXPECT_FALSE(cursor_window_controller()->is_cursor_compositing_enabled());
 
-  // Re-enable large cursor, since large cursor size is smaller than display's
-  // maximum cursor size, cursor should use hardware compositing instead of
-  // software compositing.
-  prefs->SetBoolean(prefs::kAccessibilityLargeCursorEnabled, true);
-  prefs->SetInteger(prefs::kAccessibilityLargeCursorDipSize,
-                    display_maximum_cursor_size_in_dip.height() - 1);
+  cursor_manager->SetCustomCursorSize(max_cursor_height);
   cursor_window_controller()->SetDisplay(display);
   Shell::Get()->UpdateCursorCompositingEnabled();
   EXPECT_FALSE(cursor_window_controller()->is_cursor_compositing_enabled());

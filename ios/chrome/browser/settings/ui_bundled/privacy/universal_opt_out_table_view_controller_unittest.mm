@@ -41,18 +41,22 @@ namespace {
 class UniversalOptOutTableViewControllerTest
     : public LegacyChromeTableViewControllerTest {
  protected:
+  // LegacyChromeTableViewControllerTest:
   void SetUp() override {
     LegacyChromeTableViewControllerTest::SetUp();
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         ExtensionServiceFactory::GetInstance(),
-        base::BindRepeating(
-            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
-              return std::make_unique<FakeExtensionService>();
-            }));
+        base::BindOnce(&std::make_unique<FakeExtensionService>));
     profile_ = std::move(builder).Build();
     profile_->GetPrefs()->SetBoolean(
         universal_optout::prefs::kUniversalOptOutEnabled, false);
+  }
+
+  void TearDown() override {
+    [base::apple::ObjCCastStrict<UniversalOptOutTableViewController>(
+        controller()) settingsWillBeDismissed];
+    LegacyChromeTableViewControllerTest::TearDown();
   }
 
   LegacyChromeTableViewController* InstantiateController() override {

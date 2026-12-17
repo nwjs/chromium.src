@@ -176,8 +176,9 @@ class COMPONENT_EXPORT(AX_PLATFORM) BrowserAccessibilityManager
   bool CanFireEvents() const override;
 
   // Returns false for generated events that should not be exposed for this
-  // accessibility tree source.
-  bool ShouldFireGeneratedEvent(AXEventGenerator::Event event_type) const;
+  // accessibility tree source or platform.
+  virtual bool ShouldFireGeneratedEvent(
+      AXEventGenerator::Event event_type) const;
 
   // Return a pointer to the root of the tree.
   BrowserAccessibility* GetBrowserAccessibilityRoot() const;
@@ -648,6 +649,8 @@ class COMPONENT_EXPORT(AX_PLATFORM) BrowserAccessibilityManager
 #endif  // DCHECK_IS_ON()
 
  private:
+  void ResetParentComputedHypertext();
+
   void BuildAXTreeHitTestCacheInternal(
       const BrowserAccessibility* node,
       std::vector<const BrowserAccessibility*>* storage);

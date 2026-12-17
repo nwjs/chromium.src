@@ -7,12 +7,19 @@ source_set("common") {
     "future_browser_features.h",
     "glic_navigation.cc",
     "glic_navigation.h",
+    "glic_relaunch.cc",
+    "glic_relaunch.h",
     "glic_tab_observer.cc",
     "glic_tab_observer.h",
+    "glic_tab_util.cc",
+    "glic_tab_util.h",
   ]
 
+  public_deps = [ "//base" ]
+
   deps = [
-    "//base",
+    "//chrome/browser/lifetime",
+    "//chrome/browser/tab_list",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/navigator",
     "//components/tabs:public",
@@ -36,6 +43,7 @@ source_set("common") {
       "glic_tab_observer_impl.h",
     ]
     deps += [
+      "//chrome/browser/ui:tab_ui_helper",
       "//chrome/browser/ui/tabs",
       "//chrome/browser/ui/tabs:tab_strip",
       "//content/public/browser",
@@ -57,7 +65,6 @@ source_set("browser_tests") {
     "//chrome/browser/tab_list",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/browser_window:create_browser_window",
-    "//chrome/test:test_support",
     "//chrome/test/base:chrome_test_utils",
     "//components/tabs:public",
     "//content/test:test_support",

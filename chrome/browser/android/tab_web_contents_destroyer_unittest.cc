@@ -8,12 +8,16 @@
 #include <utility>
 
 #include "base/functional/callback_helpers.h"
+#include "base/test/bind.h"
 #include "base/test/task_environment.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+#include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_android.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/javascript_dialogs/tab_modal_dialog_manager.h"
+#include "components/tabs/public/async_web_contents_destroyer_data.h"
 #include "content/public/browser/javascript_dialog_manager.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_frame_host.h"
@@ -26,6 +30,8 @@
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/test_utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/mediastream/media_stream_request.h"
+#include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
 #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
@@ -78,6 +84,7 @@ TEST_F(TabWebContentsDestroyerTest, UnresponsiveRendererClosePageTimeout) {
 
   TabWebContentsDestroyer::DestroyWebContents(std::move(web_contents));
   EXPECT_FALSE(watcher.IsDestroyed());
+  EXPECT_TRUE(AsyncWebContentsDestroyerData::WillBeDestroyed(raw_web_contents));
 
   // 250ms is within the 500ms RenderFrameHostImpl unload timeout.
   task_environment()->FastForwardBy(base::Milliseconds(250));
@@ -98,6 +105,7 @@ TEST_F(TabWebContentsDestroyerTest, FallbackTimerExpiration) {
 
   TabWebContentsDestroyer::DestroyWebContents(std::move(web_contents));
   EXPECT_FALSE(watcher.IsDestroyed());
+  EXPECT_TRUE(AsyncWebContentsDestroyerData::WillBeDestroyed(raw_web_contents));
 
   // Disconnect the delegate so TabWebContentsDestroyer does not receive
   // CloseContents() from RenderFrameHostImpl's 500ms timeout. This isolates
@@ -123,6 +131,7 @@ TEST_F(TabWebContentsDestroyerTest, CloseContentsTriggersDeferredDestruction) {
 
   TabWebContentsDestroyer::DestroyWebContents(std::move(web_contents));
   EXPECT_FALSE(watcher.IsDestroyed());
+  EXPECT_TRUE(AsyncWebContentsDestroyerData::WillBeDestroyed(raw_web_contents));
 
   // Renderer responds to ClosePage or triggers window closure via
   // CloseContents.
@@ -167,6 +176,7 @@ TEST_F(TabWebContentsDestroyerTest, RenderProcessCrash) {
 
   TabWebContentsDestroyer::DestroyWebContents(std::move(web_contents));
   EXPECT_FALSE(watcher.IsDestroyed());
+  EXPECT_TRUE(AsyncWebContentsDestroyerData::WillBeDestroyed(raw_web_contents));
 
   // Simulating render process crash should immediately trigger
   // PrimaryMainFrameRenderProcessGone.
@@ -188,6 +198,7 @@ TEST_F(TabWebContentsDestroyerTest, ProfileDestruction) {
 
   TabWebContentsDestroyer::DestroyWebContents(std::move(web_contents));
   EXPECT_FALSE(watcher.IsDestroyed());
+  EXPECT_TRUE(AsyncWebContentsDestroyerData::WillBeDestroyed(raw_web_contents));
 
   // Destroying the observed profile should immediately destroy the WebContents.
   profile()->DestroyOffTheRecordProfile(otr_profile);
@@ -303,4 +314,94 @@ TEST_F(TabWebContentsDestroyerTest, WindowCreationSuppression) {
   task_environment()->FastForwardBy(base::Seconds(2));
 }
 
+TEST_F(TabWebContentsDestroyerTest, ActiveInstanceCountForTesting) {
+  EXPECT_EQ(0, TabWebContentsDestroyer::GetActiveInstanceCountForTesting());
+
+  TabWebContentsDestroyer::DestroyWebContents(nullptr);
+  EXPECT_EQ(0, TabWebContentsDestroyer::GetActiveInstanceCountForTesting());
+
+  std::unique_ptr<content::WebContents> web_contents_1 =
+      CreateTestWebContents();
+  content::WebContents* raw_web_contents_1 = web_contents_1.get();
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      raw_web_contents_1, GURL("https://example.com"));
+  content::WebContentsDestroyedWatcher watcher_1(raw_web_contents_1);
+
+  std::unique_ptr<content::WebContents> web_contents_2 =
+      CreateTestWebContents();
+  content::WebContents* raw_web_contents_2 = web_contents_2.get();
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      raw_web_contents_2, GURL("https://example.com"));
+  content::WebContentsDestroyedWatcher watcher_2(raw_web_contents_2);
+
+  TabWebContentsDestroyer::DestroyWebContents(std::move(web_contents_1));
+  EXPECT_EQ(1, TabWebContentsDestroyer::GetActiveInstanceCountForTesting());
+
+  TabWebContentsDestroyer::DestroyWebContents(std::move(web_contents_2));
+  EXPECT_EQ(2, TabWebContentsDestroyer::GetActiveInstanceCountForTesting());
+
+  raw_web_contents_1->GetDelegate()->CloseContents(raw_web_contents_1);
+  watcher_1.Wait();
+  EXPECT_TRUE(watcher_1.IsDestroyed());
+  EXPECT_FALSE(watcher_2.IsDestroyed());
+  EXPECT_EQ(1, TabWebContentsDestroyer::GetActiveInstanceCountForTesting());
+
+  task_environment()->FastForwardBy(base::Seconds(2));
+  EXPECT_TRUE(watcher_2.IsDestroyed());
+  EXPECT_EQ(0, TabWebContentsDestroyer::GetActiveInstanceCountForTesting());
+}
+
+TEST_F(TabWebContentsDestroyerTest, StopsActiveAndPendingMediaCapture) {
+  std::unique_ptr<content::WebContents> web_contents = CreateTestWebContents();
+  content::WebContents* raw_web_contents = web_contents.get();
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      raw_web_contents, GURL("https://example.com"));
+  content::WebContentsDestroyedWatcher watcher(raw_web_contents);
+
+  scoped_refptr<MediaStreamCaptureIndicator> indicator =
+      MediaCaptureDevicesDispatcher::GetInstance()
+          ->GetMediaStreamCaptureIndicator();
+
+  blink::mojom::StreamDevices audio_devices;
+  audio_devices.audio_device = blink::MediaStreamDevice(
+      blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE, "mic", "Mic");
+  std::unique_ptr<content::MediaStreamUI> active_ui =
+      indicator->RegisterMediaStream(raw_web_contents, audio_devices);
+  bool active_stopped = false;
+  active_ui->OnStarted(base::BindLambdaForTesting([&]() {
+                         active_stopped = true;
+                         active_ui.reset();
+                       }),
+                       content::MediaStreamUI::SourceCallback(),
+                       /*label=*/std::string(), /*screen_capture_ids=*/{},
+                       content::MediaStreamUI::StateChangeCallback());
+  ASSERT_TRUE(indicator->IsCapturingAudio(raw_web_contents));
+
+  blink::mojom::StreamDevices video_devices;
+  video_devices.video_device = blink::MediaStreamDevice(
+      blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE, "cam", "Cam");
+  std::unique_ptr<content::MediaStreamUI> pending_ui =
+      indicator->RegisterMediaStream(raw_web_contents, video_devices);
+
+  TabWebContentsDestroyer::DestroyWebContents(std::move(web_contents));
+  EXPECT_FALSE(watcher.IsDestroyed());
+  EXPECT_TRUE(AsyncWebContentsDestroyerData::WillBeDestroyed(raw_web_contents));
+  EXPECT_TRUE(active_stopped);
+  EXPECT_FALSE(indicator->IsCapturingAudio(raw_web_contents));
+
+  bool pending_stopped = false;
+  pending_ui->OnStarted(base::BindLambdaForTesting([&]() {
+                          pending_stopped = true;
+                          pending_ui.reset();
+                        }),
+                        content::MediaStreamUI::SourceCallback(),
+                        /*label=*/std::string(), /*screen_capture_ids=*/{},
+                        content::MediaStreamUI::StateChangeCallback());
+  task_environment()->RunUntilIdle();
+  EXPECT_TRUE(pending_stopped);
+  EXPECT_FALSE(indicator->IsCapturingVideo(raw_web_contents));
+
+  task_environment()->FastForwardBy(base::Seconds(2));
+  EXPECT_TRUE(watcher.IsDestroyed());
+}
 }  // namespace tabs

@@ -304,7 +304,7 @@ TEST_F(BookmarkNodeDataTest, MultipleNodes) {
   const BookmarkNode* url_node = model()->AddURL(folder, 0, title, url);
 
   // Write the nodes to the clipboard.
-  std::vector<raw_ptr<const BookmarkNode, VectorExperimental>> nodes;
+  std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes;
   nodes.push_back(folder);
   nodes.push_back(url_node);
   BookmarkNodeData drag_data(nodes);
@@ -332,7 +332,7 @@ TEST_F(BookmarkNodeDataTest, MultipleNodes) {
   EXPECT_EQ(0u, read_url.children.size());
 
   // And make sure we get the node back.
-  std::vector<raw_ptr<const BookmarkNode, VectorExperimental>> read_nodes =
+  std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> read_nodes =
       read_data.GetNodes(model(), GetProfilePath());
   ASSERT_EQ(2u, read_nodes.size());
   EXPECT_TRUE(read_nodes[0] == folder);
@@ -372,7 +372,7 @@ TEST_F(BookmarkNodeDataTest, MAYBE_WriteToClipboardMultipleURLs) {
   const std::u16string title2(u"blah2");
   const BookmarkNode* url_node = model()->AddURL(root, 0, title, url);
   const BookmarkNode* url_node2 = model()->AddURL(root, 1, title2, url2);
-  std::vector<raw_ptr<const BookmarkNode, VectorExperimental>> nodes;
+  std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes;
   nodes.push_back(url_node);
   nodes.push_back(url_node2);
 
@@ -403,7 +403,7 @@ TEST_F(BookmarkNodeDataTest, MAYBE_WriteToClipboardEmptyFolder) {
   BookmarkNodeData data;
   const BookmarkNode* root = model()->bookmark_bar_node();
   const BookmarkNode* folder = model()->AddFolder(root, 0, u"g1");
-  std::vector<raw_ptr<const BookmarkNode, VectorExperimental>> nodes;
+  std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes;
   nodes.push_back(folder);
 
   data.ReadFromVector(nodes);
@@ -431,7 +431,7 @@ TEST_F(BookmarkNodeDataTest, MAYBE_WriteToClipboardFolderWithChildren) {
   GURL url(GURL("http://foo.com"));
   const std::u16string title(u"blah");
   model()->AddURL(folder, 0, title, url);
-  std::vector<raw_ptr<const BookmarkNode, VectorExperimental>> nodes;
+  std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes;
   nodes.push_back(folder);
 
   data.ReadFromVector(nodes);
@@ -457,7 +457,7 @@ TEST_F(BookmarkNodeDataTest, MAYBE_WriteToClipboardFolderAndURL) {
   const BookmarkNode* root = model()->bookmark_bar_node();
   const BookmarkNode* url_node = model()->AddURL(root, 0, title, url);
   const BookmarkNode* folder = model()->AddFolder(root, 0, u"g1");
-  std::vector<raw_ptr<const BookmarkNode, VectorExperimental>> nodes;
+  std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes;
   nodes.push_back(url_node);
   nodes.push_back(folder);
 
@@ -743,6 +743,34 @@ TEST_F(BookmarkNodeDataTest, ReadFromClipboard_FallbackPreservesProfilePath) {
 
   // If the profile path was preserved, this should be true.
   EXPECT_TRUE(read_data->IsFromProfilePath(GetProfilePath()));
+}
+
+TEST_F(BookmarkNodeDataTest, ReadFromClipboard_MultipleURLs) {
+  const std::vector<ui::ClipboardUrlInfo> urls = {
+      {.url = GURL("https://a.example.com/"), .title = u"Page A"},
+      {.url = GURL("file:///tmp/local"), .title = u"Local File"},
+      {.url = GURL("javascript:alert(1)"), .title = u"Script"},
+      {.url = GURL("http://b.example.com/"), .title = u"Page B"},
+  };
+  {
+    ui::ScopedClipboardWriter scw(ui::ClipboardBuffer::kCopyPaste);
+    scw.WriteURLs(urls);
+  }
+
+  base::test::TestFuture<std::unique_ptr<BookmarkNodeData>> future;
+  BookmarkNodeData::ReadFromClipboard(ui::ClipboardBuffer::kCopyPaste,
+                                      future.GetCallback());
+
+  std::unique_ptr<BookmarkNodeData> read_data = future.Take();
+  ASSERT_TRUE(read_data);
+  EXPECT_TRUE(read_data->is_valid());
+  ASSERT_EQ(2u, read_data->size());
+  EXPECT_TRUE(read_data->elements[0].is_url);
+  EXPECT_EQ(urls[0].url, read_data->elements[0].url);
+  EXPECT_EQ(urls[0].title, read_data->elements[0].title);
+  EXPECT_TRUE(read_data->elements[1].is_url);
+  EXPECT_EQ(urls[3].url, read_data->elements[1].url);
+  EXPECT_EQ(urls[3].title, read_data->elements[1].title);
 }
 #endif
 

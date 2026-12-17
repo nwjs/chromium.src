@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -29,6 +30,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/cancelable_task_tracker.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/gtest_util.h"
@@ -138,6 +140,7 @@
 #include "components/content_settings/core/common/content_settings_utils.h"
 #include "components/content_settings/core/test/content_settings_test_utils.h"
 #include "components/critical_actions/core/browser/critical_action_service.h"
+#include "components/critical_actions/core/browser/critical_action_types.h"
 #include "components/critical_actions/core/browser/features.h"
 #include "components/custom_handlers/protocol_handler.h"
 #include "components/custom_handlers/protocol_handler_registry.h"
@@ -146,6 +149,7 @@
 #include "components/domain_reliability/monitor.h"
 #include "components/favicon/core/favicon_service.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/history_types.h"
 #include "components/history/core/common/pref_names.h"
 #include "components/language/core/browser/url_language_histogram.h"
 #include "components/media_device_salt/media_device_salt_service.h"
@@ -169,8 +173,7 @@
 #include "components/permissions/request_type.h"
 #include "components/permissions/resolvers/content_setting_permission_resolver.h"
 #include "components/prefs/scoped_user_pref_update.h"
-#include "components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.h"
-#include "components/privacy_sandbox/privacy_sandbox_attestations/scoped_privacy_sandbox_attestations.h"
+#include "components/prefs/testing_pref_store.h"
 #include "components/privacy_sandbox/privacy_sandbox_settings.h"
 #include "components/privacy_sandbox/privacy_sandbox_test_util.h"
 #include "components/private_verification_tokens/common/private_verification_tokens_database.h"
@@ -185,6 +188,7 @@
 #include "components/skills/mocks/mock_skills_service.h"
 #include "components/strike_database/strike_database.h"
 #include "components/sync/test/test_sync_service.h"
+#include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "components/ukm/test_ukm_recorder.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
@@ -258,7 +262,6 @@
 #include "components/search/ntp_features.h"
 #include "components/services/storage/public/mojom/local_storage_control.mojom.h"
 #include "components/services/storage/public/mojom/storage_usage_info.mojom.h"
-#include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "content/public/browser/host_zoom_map.h"
 #include "third_party/blink/public/mojom/dom_storage/storage_area.mojom.h"
 #endif  // BUILDFLAG(IS_ANDROID)
@@ -301,8 +304,6 @@
 #endif  // BUILDFLAG(ENABLE_PLUGINS)
 
 #if BUILDFLAG(ENABLE_REPORTING)
-#include <optional>
-
 #include "base/containers/flat_map.h"
 #include "base/unguessable_token.h"
 #include "net/network_error_logging/network_error_logging_service.h"
@@ -546,6 +547,19 @@ class RemoveHistoryTester {
                               ui::PAGE_TRANSITION_LINK, history::SOURCE_BROWSED,
                               history::VisitResponseCodeCategory::kNot404,
                               false);
+  }
+
+  history::VisitID AddHistoryAndGetVisitId(const GURL& url, base::Time time) {
+    AddHistory(url, time);
+    base::test::TestFuture<history::QueryURLAndVisitsResult> future;
+    base::CancelableTaskTracker tracker;
+    history_service_->QueryURLAndVisits(
+        url, history::VisitQuery404sPolicy::kInclude404s, future.GetCallback(),
+        &tracker);
+    const history::QueryURLAndVisitsResult& result = future.Get();
+    EXPECT_TRUE(result.success);
+    EXPECT_FALSE(result.visits.empty());
+    return result.visits.back().visit_id;
   }
 
  private:
@@ -1009,7 +1023,7 @@ class MockReportingService : public net::ReportingService {
 
   net::ReportingContext* GetContextForTesting() const override { NOTREACHED(); }
 
-  std::vector<raw_ptr<const net::ReportingReport, VectorExperimental>>
+  std::vector<raw_ptr<const net::ReportingReport, DanglingUntriaged>>
   GetReports() const override {
     NOTREACHED();
   }
@@ -1845,43 +1859,113 @@ TEST_F(ChromeBrowsingDataRemoverDelegateTest, RemoveHistoryForever) {
   EXPECT_FALSE(tester.HistoryContainsURL(kOrigin1));
 }
 
-TEST_F(ChromeBrowsingDataRemoverDelegateTest, ClearCriticalActionsHistory) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(
-      critical_actions::features::kCriticalActionHistory);
+class ChromeBrowsingDataRemoverDelegateCriticalActionsTest
+    : public ChromeBrowsingDataRemoverDelegateTest {
+ public:
+  ChromeBrowsingDataRemoverDelegateCriticalActionsTest() {
+    feature_list_.InitAndEnableFeature(
+        critical_actions::features::kCriticalActionHistory);
+  }
 
-  critical_actions::CriticalActionService* critical_action_service =
-      critical_actions::CriticalActionFactory::GetForProfile(GetProfile());
-  ASSERT_NE(critical_action_service, nullptr);
+ protected:
+  std::string AddCriticalAction(
+      base::Time timestamp,
+      history::VisitID visit_id = history::kInvalidVisitID) {
+    critical_actions::CriticalActionService& service = CHECK_DEREF(
+        critical_actions::CriticalActionFactory::GetForProfile(GetProfile()));
+    critical_actions::CriticalActionEntry entry;
+    entry.critical_action_id =
+        base::Uuid::GenerateRandomV4().AsLowercaseString();
+    entry.timestamp = timestamp;
+    entry.visit_id = visit_id;
+    entry.action_type = critical_actions::ActionType::kFormFill;
+    service.AddCriticalAction(entry);
+    return entry.critical_action_id;
+  }
 
-  base::Time time = base::Time::Now() - base::Hours(1);
-  critical_actions::CriticalActionEntry entry;
-  entry.critical_action_id = base::Uuid::GenerateRandomV4().AsLowercaseString();
-  entry.timestamp = time;
-  entry.action_type = critical_actions::ActionType::kFormFill;
-  critical_action_service->AddCriticalAction(entry);
-
-  // Verify the entry has been successfully added to the database.
-  {
+  bool HasCriticalAction(std::string_view id) {
+    critical_actions::CriticalActionService& service = CHECK_DEREF(
+        critical_actions::CriticalActionFactory::GetForProfile(GetProfile()));
     base::test::TestFuture<std::optional<critical_actions::CriticalActionEntry>>
         get_future;
-    critical_action_service->GetCriticalAction(entry.critical_action_id,
-                                               get_future.GetCallback());
-    ASSERT_TRUE(get_future.Get().has_value());
+    service.GetCriticalAction(id, get_future.GetCallback());
+    return get_future.Get().has_value();
   }
+};
+
+TEST_F(ChromeBrowsingDataRemoverDelegateCriticalActionsTest,
+       ClearCriticalActionsHistory) {
+  const std::string action_id =
+      AddCriticalAction(base::Time::Now() - base::Hours(1));
+  ASSERT_TRUE(HasCriticalAction(action_id));
 
   // Trigger browsing data removal for history.
   BlockUntilBrowsingDataRemoved(base::Time(), base::Time::Max(),
                                 constants::DATA_TYPE_HISTORY, false);
 
-  // Verify the entry has been deleted from the database.
-  {
-    base::test::TestFuture<std::optional<critical_actions::CriticalActionEntry>>
-        get_future;
-    critical_action_service->GetCriticalAction(entry.critical_action_id,
-                                               get_future.GetCallback());
-    EXPECT_FALSE(get_future.Get().has_value());
-  }
+  EXPECT_FALSE(HasCriticalAction(action_id));
+}
+
+TEST_F(ChromeBrowsingDataRemoverDelegateCriticalActionsTest,
+       ClearCriticalActionsHistoryPartialTimeRange) {
+  RemoveHistoryTester tester;
+  ASSERT_TRUE(tester.Init(GetProfile()));
+
+  const base::Time now = base::Time::Now();
+  const base::Time delete_begin = now - base::Hours(1);
+  const base::Time delete_end = now - base::Minutes(10);
+  const base::Time time_before_range = now - base::Hours(2);
+  const base::Time time_in_range = now - base::Minutes(30);
+  const base::Time time_after_range = now - base::Minutes(5);
+
+  const GURL kKeptUrl("http://host1.com:1");
+  const GURL kDeletedUrl("http://host2.com:1");
+  const history::VisitID kept_visit_id =
+      tester.AddHistoryAndGetVisitId(kKeptUrl, time_before_range);
+  const history::VisitID deleted_visit_id =
+      tester.AddHistoryAndGetVisitId(kDeletedUrl, time_in_range);
+
+  // 1. Exactly at delete_begin on an unremoved visit: deleted by time range
+  //    (delete_begin is inclusive).
+  const std::string action_at_delete_begin =
+      AddCriticalAction(delete_begin, kept_visit_id);
+  // 2. Inside (delete_begin, delete_end) on an unremoved visit: deleted by
+  //    time range.
+  const std::string action_in_range =
+      AddCriticalAction(time_in_range, kept_visit_id);
+  // 3. Timestamp after delete_end, but linked to a visit inside
+  //    [delete_begin, delete_end): deleted via deleted_visit_ids.
+  const std::string action_deleted_visit_after_range =
+      AddCriticalAction(time_after_range, deleted_visit_id);
+  // 4. Before delete_begin on an unremoved visit: preserved.
+  const std::string action_kept_before_range =
+      AddCriticalAction(time_before_range, kept_visit_id);
+  // 5. Exactly at delete_end on an unremoved visit: preserved (delete_end is
+  //    exclusive).
+  const std::string action_kept_at_delete_end =
+      AddCriticalAction(delete_end, kept_visit_id);
+  // 6. After delete_end on an unremoved visit: preserved.
+  const std::string action_kept_after_range =
+      AddCriticalAction(time_after_range, kept_visit_id);
+
+  ASSERT_TRUE(HasCriticalAction(action_at_delete_begin));
+  ASSERT_TRUE(HasCriticalAction(action_in_range));
+  ASSERT_TRUE(HasCriticalAction(action_deleted_visit_after_range));
+  ASSERT_TRUE(HasCriticalAction(action_kept_before_range));
+  ASSERT_TRUE(HasCriticalAction(action_kept_at_delete_end));
+  ASSERT_TRUE(HasCriticalAction(action_kept_after_range));
+
+  BlockUntilBrowsingDataRemoved(delete_begin, delete_end,
+                                constants::DATA_TYPE_HISTORY, false);
+
+  EXPECT_FALSE(tester.HistoryContainsURL(kDeletedUrl));
+  EXPECT_TRUE(tester.HistoryContainsURL(kKeptUrl));
+  EXPECT_FALSE(HasCriticalAction(action_at_delete_begin));
+  EXPECT_FALSE(HasCriticalAction(action_in_range));
+  EXPECT_FALSE(HasCriticalAction(action_deleted_visit_after_range));
+  EXPECT_TRUE(HasCriticalAction(action_kept_before_range));
+  EXPECT_TRUE(HasCriticalAction(action_kept_at_delete_end));
+  EXPECT_TRUE(HasCriticalAction(action_kept_after_range));
 }
 
 TEST_F(ChromeBrowsingDataRemoverDelegateTest, ClearFindBarLastSearchText) {
@@ -2450,7 +2534,7 @@ TEST_F(ChromeBrowsingDataRemoverDelegateTest, DeleteTabs) {
   ::testing::NiceMock<MockTabModel> tab_model(GetProfile());
   TabModelList::AddTabModel(&tab_model);
 
-  ASSERT_EQ(1u, TabModelList::models().size());
+  ASSERT_TRUE(TabModelList::Contains(&tab_model));
 
   base::Time two_hours_ago = base::Time::Now() - base::Hours(2);
 
@@ -2478,7 +2562,8 @@ TEST_F(ChromeBrowsingDataRemoverDelegateTest,
   ::testing::NiceMock<MockTabModel> archived_tab_model(GetProfile());
   TabModelList::SetArchivedTabModel(&archived_tab_model);
 
-  ASSERT_EQ(1u, TabModelList::models().size());
+  ASSERT_TRUE(TabModelList::Contains(&tab_model));
+  ASSERT_FALSE(TabModelList::Contains(&archived_tab_model));
 
   base::Time two_hours_ago = base::Time::Now() - base::Hours(2);
 
@@ -3171,6 +3256,37 @@ TEST_F(ChromeBrowsingDataRemoverDelegateTest,
   EXPECT_EQ(ContentSettingsPattern::FromURLNoWildcard(kOrigin3),
             host_settings[2].primary_pattern)
       << host_settings[2].primary_pattern.ToString();
+}
+
+// Tests that clearing site usage data also clears the language pairs that
+// each origin initialized with the Translator API, on every platform.
+TEST_F(ChromeBrowsingDataRemoverDelegateTest, ClearsInitializedTranslations) {
+  // This test relies on async loading to complete. RunUntilIdle() should be
+  // removed and an explicit wait should be added.
+  task_environment()->RunUntilIdle();
+
+  const GURL kOrigin("https://host1.com");
+  auto* map = HostContentSettingsMapFactory::GetForProfile(GetProfile());
+  map->SetWebsiteSettingDefaultScope(
+      kOrigin, GURL(), ContentSettingsType::INITIALIZED_TRANSLATIONS,
+      base::Value(base::DictValue().Set("en,es", true)));
+  ASSERT_FALSE(
+      map->GetWebsiteSetting(kOrigin, GURL(),
+                             ContentSettingsType::INITIALIZED_TRANSLATIONS)
+          .is_none());
+
+  ASSERT_FALSE(
+      GetProfile()->GetTestingPrefService()->user_prefs_store()->committed());
+
+  BlockUntilBrowsingDataRemoved(base::Time(), base::Time::Max(),
+                                constants::DATA_TYPE_SITE_USAGE_DATA, false);
+
+  EXPECT_TRUE(
+      map->GetWebsiteSetting(kOrigin, GURL(),
+                             ContentSettingsType::INITIALIZED_TRANSLATIONS)
+          .is_none());
+  EXPECT_TRUE(
+      GetProfile()->GetTestingPrefService()->user_prefs_store()->committed());
 }
 
 TEST_F(ChromeBrowsingDataRemoverDelegateTest, RemoveContentSettings) {
@@ -4879,204 +4995,6 @@ TEST_F(ChromeBrowsingDataRemoverDelegateMediaDeviceSaltTest,
   EXPECT_EQ(GetSalt(StorageKey1()), salt1);
   EXPECT_EQ(GetSalt(StorageKey2()), salt2);
   EXPECT_EQ(GetSalt(StorageKey3()), salt3);
-}
-
-// Constants for ChromeBrowsingDataRemoverDelegateRelatedWebsiteSetsTest.
-namespace {
-constexpr char kPrimaryUrl[] = "https://subdomain.example.com:112";
-constexpr char kSecondaryUrl[] = "https://subidubi.testsite.com:55";
-constexpr char kUnrelatedPrimaryUrl[] = "https://dontdeleteme.com";
-constexpr char kUnrelatedSecondaryUrl[] = "https://keepthis.com";
-
-enum class FilterOrigins {
-  kByPrimaryUrl,
-  kBySecondaryUrl,
-  kByBothUrls,
-};
-
-// Expected setting for the default grant.
-const ContentSettingPatternSource kExpectedSettingDefault(
-    ContentSettingsPattern::Wildcard(),
-    ContentSettingsPattern::Wildcard(),
-    content_settings::ContentSettingToValue(CONTENT_SETTING_ASK),
-    content_settings::ProviderType::kDefaultProvider,
-    /*incognito=*/false);
-}  // namespace
-
-class ChromeBrowsingDataRemoverDelegateRelatedWebsiteSetsTest
-    : public ChromeBrowsingDataRemoverDelegateTest,
-      public testing::WithParamInterface<
-          std::tuple<bool,  // IsDecidedByRelatedWebsiteSets.
-                     ContentSettingsType,
-                     FilterOrigins>> {
- public:
-  bool IsDecidedByRelatedWebsiteSets() const { return std::get<0>(GetParam()); }
-  ContentSettingsType GetContentSettingsType() const {
-    return std::get<1>(GetParam());
-  }
-  FilterOrigins GetFilterOrigin() const { return std::get<2>(GetParam()); }
-
-  content_settings::ContentSettingConstraints GetConstraints() {
-    content_settings::ContentSettingConstraints constraints;
-    constraints.set_session_model(
-        content_settings::mojom::SessionModel::DURABLE);
-    constraints.set_decided_by_related_website_sets(
-        IsDecidedByRelatedWebsiteSets());
-    return constraints;
-  }
-
-  content_settings::RuleMetaData GetMetadata() {
-    content_settings::RuleMetaData metadata;
-    metadata.SetFromConstraints(GetConstraints());
-    metadata.set_last_modified(base::Time::Now());
-    return metadata;
-  }
-
-  void RemoveRelatedWebsiteSetsPermissionsData() {
-    std::unique_ptr<BrowsingDataFilterBuilder> filter_builder(
-        BrowsingDataFilterBuilder::Create(
-            BrowsingDataFilterBuilder::Mode::kDelete));
-
-    switch (GetFilterOrigin()) {
-      case FilterOrigins::kByPrimaryUrl:
-        filter_builder->AddOrigin(url::Origin::Create(GURL(kPrimaryUrl)));
-        break;
-      case FilterOrigins::kBySecondaryUrl:
-        filter_builder->AddOrigin(url::Origin::Create(GURL(kSecondaryUrl)));
-        break;
-      case FilterOrigins::kByBothUrls:
-        filter_builder->AddOrigin(url::Origin::Create(GURL(kPrimaryUrl)));
-        filter_builder->AddOrigin(url::Origin::Create(GURL(kSecondaryUrl)));
-        break;
-    }
-
-    BlockUntilOriginDataRemoved(base::Time(), base::Time::Max(),
-                                content::BrowsingDataRemover::
-                                    DATA_TYPE_RELATED_WEBSITE_SETS_PERMISSIONS,
-                                std::move(filter_builder));
-  }
-
-  ContentSettingPatternSource GetExpectedSetting() {
-    return GetExpectedSetting(kPrimaryUrl, kSecondaryUrl);
-  }
-
-  ContentSettingPatternSource GetExpectedUnrelatedSetting() {
-    return GetExpectedSetting(kUnrelatedPrimaryUrl, kUnrelatedSecondaryUrl);
-  }
-
- private:
-  ContentSettingPatternSource GetExpectedSetting(
-      std::string_view primaryUrl,
-      std::string_view secondaryUrl) {
-    CHECK_EQ(GetContentSettingsType(), ContentSettingsType::STORAGE_ACCESS);
-    return ContentSettingPatternSource(
-        ContentSettingsPattern::FromURLToSchemefulSitePattern(
-            GURL(primaryUrl)),  // e.g. https://[*.]example.com
-        ContentSettingsPattern::FromURLToSchemefulSitePattern(
-            GURL(secondaryUrl)),  // e.g. https://[*.]testsite.com
-        content_settings::ContentSettingToValue(CONTENT_SETTING_ALLOW),
-        content_settings::ProviderType::kPrefProvider, /*incognito=*/false,
-        GetMetadata());
-  }
-};
-
-// Test that the DATA_TYPE_RELATED_WEBSITE_SETS_PERMISSIONS mask removes
-// permissions if those permissions were granted to the relevant sites and were
-// granted via Related Website Sets.
-TEST_P(ChromeBrowsingDataRemoverDelegateRelatedWebsiteSetsTest,
-       RemoveRelatedWebsiteSetsPermissions) {
-  HostContentSettingsMap* settings_map =
-      HostContentSettingsMapFactory::GetForProfile(GetProfile());
-
-  // Check that there are only default grants.
-  ASSERT_THAT(settings_map->GetSettingsForOneType(GetContentSettingsType()),
-              UnorderedElementsAre(kExpectedSettingDefault));
-
-  // Set grants.
-  settings_map->SetContentSettingDefaultScope(
-      GURL(kPrimaryUrl), GURL(kSecondaryUrl), GetContentSettingsType(),
-      CONTENT_SETTING_ALLOW, GetConstraints());
-  settings_map->SetContentSettingDefaultScope(
-      GURL(kUnrelatedPrimaryUrl), GURL(kUnrelatedSecondaryUrl),
-      GetContentSettingsType(), CONTENT_SETTING_ALLOW, GetConstraints());
-
-  // Check that the grants were set.
-  ASSERT_THAT(
-      settings_map->GetSettingsForOneType(GetContentSettingsType()),
-      UnorderedElementsAre(kExpectedSettingDefault, GetExpectedSetting(),
-                           GetExpectedUnrelatedSetting()));
-
-  RemoveRelatedWebsiteSetsPermissionsData();
-
-  if (IsDecidedByRelatedWebsiteSets()) {
-    // Check that there's only the default and unrelated grants left.
-    EXPECT_THAT(settings_map->GetSettingsForOneType(GetContentSettingsType()),
-                UnorderedElementsAre(kExpectedSettingDefault,
-                                     GetExpectedUnrelatedSetting()));
-  } else {
-    // Check that none of the grants have been deleted.
-    EXPECT_THAT(
-        settings_map->GetSettingsForOneType(GetContentSettingsType()),
-        UnorderedElementsAre(kExpectedSettingDefault, GetExpectedSetting(),
-                             GetExpectedUnrelatedSetting()));
-  }
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    ChromeBrowsingDataRemoverDelegateRelatedWebsiteSetsTest,
-    testing::Combine(testing::Bool(),  // IsDecidedByRelatedWebsiteSets.
-                     testing::Values(ContentSettingsType::STORAGE_ACCESS),
-                     testing::Values(FilterOrigins::kByPrimaryUrl,
-                                     FilterOrigins::kBySecondaryUrl,
-                                     FilterOrigins::kByBothUrls)));
-
-// Regression test for https://crbug.com/502363986.
-TEST_F(ChromeBrowsingDataRemoverDelegateTest,
-       RWSRevocationIncludesSubdomainKeyedRSAForGrants) {
-  HostContentSettingsMap* settings_map =
-      HostContentSettingsMapFactory::GetForProfile(GetProfile());
-
-  // a.test & b.test are assumed to be in an RWS together, but b.test will be
-  // removed from the set and have its data cleared.
-  const GURL kTopLevel("https://a.test");
-  const GURL kRequestedSubdomain("https://accounts.b.test");
-
-  content_settings::ContentSettingConstraints rws_constraints;
-  rws_constraints.set_lifetime(base::Days(30));
-  rws_constraints.set_decided_by_related_website_sets(true);
-  settings_map->SetContentSettingCustomScope(
-      ContentSettingsPattern::FromURLNoWildcard(kRequestedSubdomain),
-      ContentSettingsPattern::FromURLToSchemefulSitePattern(kTopLevel),
-      ContentSettingsType::STORAGE_ACCESS, CONTENT_SETTING_ALLOW,
-      rws_constraints);
-
-  // 1 wildcard setting, plus 1 specific setting.
-  ASSERT_EQ(
-      settings_map->GetSettingsForOneType(ContentSettingsType::STORAGE_ACCESS)
-          .size(),
-      2u);
-
-  std::unique_ptr<BrowsingDataFilterBuilder> filter_builder(
-      BrowsingDataFilterBuilder::Create(
-          BrowsingDataFilterBuilder::Mode::kDelete));
-  // RWS data clearing is site-based.
-  filter_builder->AddOrigin(
-      url::Origin::Create(net::SchemefulSite(kRequestedSubdomain).GetURL()));
-
-  BlockUntilOriginDataRemoved(
-      base::Time(), base::Time::Max(),
-      content::BrowsingDataRemover::DATA_TYPE_RELATED_WEBSITE_SETS_PERMISSIONS,
-      std::move(filter_builder));
-
-  EXPECT_EQ(
-      settings_map->GetSettingsForOneType(ContentSettingsType::STORAGE_ACCESS)
-          .size(),
-      1u);
-  EXPECT_EQ(
-      settings_map->GetContentSetting(kRequestedSubdomain, kTopLevel,
-                                      ContentSettingsType::STORAGE_ACCESS),
-      CONTENT_SETTING_ASK);
 }
 
 class ChromeBrowsingDataRemoverDelegatePrivateVerificationTokensTest

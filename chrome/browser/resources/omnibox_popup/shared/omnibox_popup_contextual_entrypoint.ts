@@ -67,8 +67,6 @@ export class OmniboxPopupContextualEntrypointElement extends
       currentTabForChip_: {type: Object},
       isCurrentTabChipShown_: {type: Boolean},
       applyContextButtonBackground_: {type: Boolean},
-      usePecApi_: {type: Boolean},
-      isOblongShape_: {type: Boolean},
     };
   }
 
@@ -87,9 +85,7 @@ export class OmniboxPopupContextualEntrypointElement extends
   protected accessor currentTabForChip_: TabInfo|null = null;
   protected accessor isCurrentTabChipShown_: boolean = false;
   protected accessor applyContextButtonBackground_: boolean = false;
-  protected accessor usePecApi_: boolean =
-      loadTimeData.getBoolean('contextualMenuUsePecApi');
-  protected accessor isOblongShape_: boolean =
+  protected readonly isOblongShape_: boolean =
       loadTimeData.getBoolean('contextButtonShapeIsOblong');
 
   private isComposeboxChipEnabled_: boolean =
@@ -318,7 +314,7 @@ export class OmniboxPopupContextualEntrypointElement extends
     this.searchboxBrowserProxy_.handler.openLensSearch();
   }
 
-  protected async refreshCurrentTabForChip_() {
+  private async refreshCurrentTabForChip_() {
     // TODO (b/537859769) - Replace getRecentTabs with a dedicated handler for
     // current tab chip.
     const {tabs} = await this.searchboxBrowserProxy_.handler.getRecentTabs();
@@ -340,10 +336,9 @@ export class OmniboxPopupContextualEntrypointElement extends
     }
   }
 
-  protected computeShowCurrentTabChip_() {
-    const browserTabsAllowedByPecApi = !this.usePecApi_ ||
-        (!!this.inputState &&
-         this.inputState.allowedInputTypes.includes(InputType.kBrowserTab));
+  private computeShowCurrentTabChip_() {
+    const browserTabsAllowedByPecApi = !!this.inputState &&
+        this.inputState.allowedInputTypes.includes(InputType.kBrowserTab);
     return this.isCurrentTabChipEnabled_ && !!this.currentTabForChip_ &&
         browserTabsAllowedByPecApi;
   }

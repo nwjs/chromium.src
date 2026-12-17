@@ -89,6 +89,20 @@ export class OrganizerListElement extends CrLitElement {
         this.shadowRoot.querySelectorAll('organizer-list-section'));
   }
 
+  async waitForSectionsLoaded(): Promise<void> {
+    await this.updateComplete;
+    await Promise.allSettled(
+        this.getSections_().map(section => section.waitForLoadComplete()));
+    await this.updateComplete;
+  }
+
+  async reloadSections(): Promise<void> {
+    await this.updateComplete;
+    await Promise.allSettled(
+        this.getSections_().map(section => section.reload()));
+    await this.updateComplete;
+  }
+
   getVisibleSections(): OrganizerListSectionElement[] {
     return this.getSections_().filter(s => !s.hidden);
   }

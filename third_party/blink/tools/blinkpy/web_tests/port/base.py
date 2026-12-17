@@ -43,7 +43,7 @@ import tempfile
 import time
 from collections import defaultdict
 from copy import deepcopy
-from datetime import datetime  # noqa: F401
+from datetime import datetime
 from typing import (
     ByteString,
     Collection,
@@ -58,7 +58,7 @@ from typing import (
     get_args,
 )
 
-from urllib.parse import urljoin
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from blinkpy.common import exit_codes
 from blinkpy.common import find_files
@@ -2373,6 +2373,11 @@ class Port(object):
         return self.results_directory()
 
     def inspector_build_directory(self):
+        merged_dir = self.build_path(
+            'gen', 'third_party', 'devtools', 'front_end'
+        )
+        if self._filesystem.exists(merged_dir):
+            return merged_dir
         return self.build_path(
             'gen', 'third_party', 'devtools-frontend', 'src', 'front_end'
         )
@@ -2540,6 +2545,14 @@ class Port(object):
     def is_wpt_test(test):
         """Whether a test is considered a web-platform-tests test."""
         return Port.WPT_REGEX.match(test)
+
+    @staticmethod
+    def is_wpt_websocket_h3_test(test):
+        match = Port.WPT_REGEX.match(test)
+        if not match:
+            return False
+        url = urlsplit(match.group(2))
+        return 'websocket-h3' in parse_qs(url.query).get('wpt_flags', [])
 
     @staticmethod
     def is_wpt_idlharness_test(test_file):
@@ -3216,6 +3229,8 @@ class Port(object):
 
 
 class VirtualTestSuite(object):
+    EXPIRATION_DATE_FORMATS = ('%b %d, %Y', '%B %d, %Y')
+
     def __init__(
         self,
         prefix=None,
@@ -3256,6 +3271,17 @@ class VirtualTestSuite(object):
         if ENABLE_THREADED_COMPOSITING_FLAG in self.args:
             self.args.remove(ENABLE_THREADED_COMPOSITING_FLAG)
             self.args.append(ENABLE_THREADED_COMPOSITING_FLAG)
+
+    def parse_expiration_date(self) -> Optional[datetime]:
+        """Returns the parsed expiration date, or None if never/missing/invalid."""
+        if not isinstance(self.expires, str) or self.expires == 'never':
+            return None
+        for date_format in self.EXPIRATION_DATE_FORMATS:
+            try:
+                return datetime.strptime(self.expires, date_format)
+            except ValueError:
+                continue
+        return None
 
     def __repr__(self):
         return "VirtualTestSuite('%s', %s, %s, %s)" % (

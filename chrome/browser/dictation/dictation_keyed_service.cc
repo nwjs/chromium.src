@@ -5,13 +5,14 @@
 #include "chrome/browser/dictation/dictation_keyed_service.h"
 
 #include <optional>
+#include <utility>
 
 #include "base/check.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
-#include "chrome/browser/dictation/application_registration_delegate.h"
 #include "chrome/browser/dictation/connector_component_extension.h"
 #include "chrome/browser/dictation/dictation_keyed_service_factory.h"
+#include "chrome/browser/dictation/dom_target.h"
 #include "chrome/browser/dictation/features.h"
 #include "chrome/browser/dictation/listener_stream_provider.h"
 #include "chrome/browser/dictation/logging.h"
@@ -19,6 +20,7 @@
 #include "chrome/browser/dictation/onboarding_manager.h"
 #include "chrome/browser/dictation/session_controller.h"
 #include "chrome/browser/dictation/session_state.h"
+#include "chrome/browser/dictation/session_ui.h"
 #include "chrome/browser/dictation/session_ui_impl.h"
 #include "chrome/browser/dictation/target.h"
 #include "chrome/browser/glic/host/guest_util.h"
@@ -30,6 +32,7 @@
 #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
+#include "chrome/browser/voice/hotkeys/application_hotkey_registration_delegate.h"
 #include "chrome/common/pref_names.h"
 #include "components/feature_engagement/public/event_constants.h"
 #include "components/feature_engagement/public/feature_constants.h"
@@ -115,79 +118,6 @@ std::optional<TargetDetails> GetFocusedEditableTarget(
       global_id, editable_level == content::EditableLevel::kRichlyEditable);
 }
 
-tabs::TabInterface* GetActiveTabFromGlic(content::WebContents* web_contents) {
-  if (!glic::IsGlicGuest(web_contents)) {
-    return nullptr;
-  }
-
-  content::WebContents* outermost_web_contents =
-      web_contents->GetOutermostWebContents();
-  gfx::NativeWindow native_window =
-      outermost_web_contents->GetTopLevelNativeWindow();
-  BrowserWindowInterface* browser =
-      GlobalBrowserCollection::GetInstance()->FindBrowserWithWindow(
-          native_window);
-  return browser ? browser->GetActiveTabInterface() : nullptr;
-}
-
-tabs::TabInterface* GetTabFromTargetId(
-    const content::GlobalDOMNodeId& target_id) {
-  content::RenderFrameHost* rfh = target_id.document.AsRenderFrameHostIfValid();
-  if (!rfh) {
-    return nullptr;
-  }
-
-  content::WebContents* web_contents =
-      content::WebContents::FromRenderFrameHost(rfh);
-  if (!web_contents) {
-    return nullptr;
-  }
-
-  // Use normal tab lookup first
-  if (auto* tab = tabs::TabInterface::MaybeGetFromContents(web_contents)) {
-    return tab;
-  }
-
-  // Check if `web_contents` is a WebUI embedded in a tab (e.g. Glic selection
-  // overlay).
-  if (tabs::TabInterface* embedding_tab =
-          webui::GetTabInterface(web_contents)) {
-    return embedding_tab;
-  }
-
-  // If the Glic side panel is being targeted, then associate the session with
-  // the active tab of the window.
-  if (tabs::TabInterface* tab = GetActiveTabFromGlic(web_contents)) {
-    return tab;
-  }
-
-  return nullptr;
-}
-
-std::optional<DictationUrlCategory> GetUrlCategoryFromTargetId(
-    const content::GlobalDOMNodeId& target_id) {
-  content::RenderFrameHost* rfh = target_id.document.AsRenderFrameHostIfValid();
-  if (!rfh) {
-    return std::nullopt;
-  }
-
-  content::WebContents* web_contents =
-      content::WebContents::FromRenderFrameHost(rfh);
-  if (!web_contents) {
-    return std::nullopt;
-  }
-
-  if (glic::IsGlicGuest(web_contents) || glic::IsGlicWebUI(web_contents)) {
-    return DictationUrlCategory::kGlic;
-  }
-
-  if (content::HasWebUIScheme(rfh->GetLastCommittedURL())) {
-    return DictationUrlCategory::kWebUI;
-  }
-
-  return DictationUrlCategory::kWeb;
-}
-
 }  // namespace
 
 // static
@@ -261,7 +191,7 @@ void DictationKeyedService::BindWakeLockProvider(
 
 bool DictationKeyedService::ConsumeShowReviewingPageStatus() const {
   return reviewing_page_status_ui_controller_.ConsumeShowReviewingPageStatus(
-      GetActiveDictationTab());
+      session_ ? session_->tab_.get() : nullptr);
 }
 
 void DictationKeyedService::SetReviewingPageStatusEnabledForTesting(
@@ -278,7 +208,7 @@ DictationKeyedService::AddDictationTabChangedCallback(
 }
 
 tabs::TabInterface* DictationKeyedService::GetActiveDictationTab() const {
-  return session_ ? session_->tab_.get() : nullptr;
+  return HasTabIndicator() ? session_->tab_.get() : nullptr;
 }
 
 base::CallbackListSubscription DictationKeyedService::AddSessionEndedCallback(
@@ -288,21 +218,22 @@ base::CallbackListSubscription DictationKeyedService::AddSessionEndedCallback(
 }
 
 void DictationKeyedService::StartSession(tabs::TabInterface& tab,
-                                         const TargetDetails& target_details,
+                                         std::unique_ptr<Target> target,
                                          DictationSessionEntryPoint entry_point,
                                          base::TimeTicks trigger_time) {
   CHECK(IsEnabledAndReady());
   CHECK(!session_);
+  CHECK(target);
 
-  if (onboarding_manager_.ShowOnboardingIfNeeded(tab, target_details,
-                                                 entry_point)) {
-    // If onboarding is shown, it will call DidCompleteOnboarding if needed.
+  if (onboarding_manager_.NeedsOnboarding()) {
+    onboarding_manager_.ShowOnboarding(tab, std::move(target), entry_point);
+    // If onboarding is shown, it will call DidCompleteOnboarding if completed.
     return;
   }
 
   RecordDictationSessionStartSource(entry_point);
   if (std::optional<DictationUrlCategory> url_category =
-          GetUrlCategoryFromTargetId(target_details.target_id)) {
+          target->GetUrlCategory()) {
     RecordDictationSessionUrlCategory(*url_category);
   }
 
@@ -314,37 +245,46 @@ void DictationKeyedService::StartSession(tabs::TabInterface& tab,
       session_->controller_.AddSessionStateChangedCallback(
           base::BindRepeating(&DictationKeyedService::OnSessionStateChanged,
                               base::Unretained(this)));
-  dictation_tab_changed_callbacks_.Notify(&tab);
-
   session_->controller_.ResetUi();
+  if (HasTabIndicator()) {
+    dictation_tab_changed_callbacks_.Notify(&tab);
+  }
 
   session_->controller_.StartDictationStream(
-      target_details, DictationStreamStartTrigger::kSessionStart, trigger_time);
+      std::move(target), DictationStreamStartTrigger::kSessionStart,
+      trigger_time);
 }
 
 void DictationKeyedService::DidCompleteOnboarding(
     tabs::TabInterface& tab,
-    const TargetDetails& target_details,
+    std::unique_ptr<Target> target,
     DictationSessionEntryPoint entry_point) {
-  if (!IsEnabledAndReady()) {
+  if (!IsEnabledAndReady() || !target) {
     return;
   }
   UpdateHotkeyManager();
-  StartSession(tab, target_details, entry_point, base::TimeTicks::Now());
+  StartSession(tab, std::move(target), entry_point, base::TimeTicks::Now());
 }
 
 void DictationKeyedService::StartSessionForTesting(  // IN-TEST
     tabs::TabInterface& tab,
     const TargetDetails& target_details,
     DictationSessionEntryPoint entry_point) {
-  StartSession(tab, target_details, entry_point, base::TimeTicks::Now());
+  auto target = std::make_unique<DomTarget>(target_details);
+  if (tabs::TabInterface* host_tab = target->GetHostTab()) {
+    CHECK_EQ(host_tab, &tab);
+  }
+  StartSession(tab, std::move(target), entry_point, base::TimeTicks::Now());
 }
 
 void DictationKeyedService::EndSession() {
   CHECK(session_);
   CHECK_EQ(session_->controller_.GetState(), dictation::SessionState::kEnded);
+  const bool had_tab_indicator = HasTabIndicator();
   session_.reset();
-  dictation_tab_changed_callbacks_.Notify(nullptr);
+  if (had_tab_indicator) {
+    dictation_tab_changed_callbacks_.Notify(nullptr);
+  }
 }
 
 void DictationKeyedService::EndActiveSession() {
@@ -382,19 +322,24 @@ bool DictationKeyedService::ShouldShowContextMenuItem() const {
   return IsEnabledAndReady();
 }
 
+bool DictationKeyedService::ShouldShowSettingsPage() const {
+  return IsEnabledAndReady() && HasCompletedOnboarding();
+}
+
 void DictationKeyedService::TriggerSession(
-    const TargetDetails& target_details,
+    std::unique_ptr<Target> target,
     DictationSessionEntryPoint entry_point) {
+  CHECK(target);
   const base::TimeTicks trigger_time = base::TimeTicks::Now();
 
-  tabs::TabInterface* tab = GetTabFromTargetId(target_details.target_id);
+  tabs::TabInterface* tab = target->GetHostTab();
   if (!tab) {
     return;
   }
 
   if (!session_) {
     VT_LOG(profile_) << "Starting new session";
-    StartSession(*tab, target_details, entry_point, trigger_time);
+    StartSession(*tab, std::move(target), entry_point, trigger_time);
   } else {
     // Always stop existing stream before starting a new one.
     if (session_->controller_.attached_stream_provider()) {
@@ -407,9 +352,14 @@ void DictationKeyedService::TriggerSession(
 
     if (tab_changed) {
       VT_LOG(profile_) << "Moving session to new tab: " << tab;
+      const bool had_tab_indicator = HasTabIndicator();
       session_->tab_ = tab->GetWeakPtr();
       session_->controller_.ResetUi();
-      dictation_tab_changed_callbacks_.Notify(tab);
+      if (HasTabIndicator()) {
+        dictation_tab_changed_callbacks_.Notify(tab);
+      } else if (had_tab_indicator) {
+        dictation_tab_changed_callbacks_.Notify(nullptr);
+      }
     }
 
     VT_LOG(profile_) << "Starting in existing session";
@@ -422,7 +372,7 @@ void DictationKeyedService::TriggerSession(
         trigger = DictationStreamStartTrigger::kHotkeyToggleExistingSession;
         break;
     }
-    session_->controller_.StartDictationStream(target_details, trigger,
+    session_->controller_.StartDictationStream(std::move(target), trigger,
                                                trigger_time);
   }
 }
@@ -434,24 +384,32 @@ void DictationKeyedService::ContextMenuHandler(
     return;
   }
 
-  TriggerSession(target_details, DictationSessionEntryPoint::kContextMenu);
+  TriggerSession(std::make_unique<DomTarget>(target_details),
+                 DictationSessionEntryPoint::kContextMenu);
 }
 
 void DictationKeyedService::ToggleHotkeyHandler() {
+  HandleHotkeyPressed();
+}
+
+bool DictationKeyedService::PressAndHoldHotkeyHandler() {
+  return HandleHotkeyPressed();
+}
+
+bool DictationKeyedService::HandleHotkeyPressed() {
   CHECK(IsEnabledAndReady(), base::NotFatalUntil::M155);
 
-  CHECK(profile_->GetPrefs()->GetBoolean(
-      prefs::kPrefDictationOnboardingCompleted));
+  CHECK(HasCompletedOnboarding());
 
   BrowserWindowInterface* active_browser =
       GlobalBrowserCollection::GetInstance()->GetLastActiveBrowser();
   if (!active_browser || active_browser->GetProfile() != profile_) {
-    return;
+    return false;
   }
 
   tabs::TabInterface* active_tab = active_browser->GetActiveTabInterface();
   if (!active_tab) {
-    return;
+    return false;
   }
 
   std::optional<TargetDetails> target_details =
@@ -467,15 +425,17 @@ void DictationKeyedService::ToggleHotkeyHandler() {
     if (same_tab || !target_details) {
       session_->controller_.EndDictationStream(
           DictationStreamEndTrigger::kHotkeyToggle);
-      return;
+      return false;
     }
   }
 
   if (!target_details) {
-    return;
+    return false;
   }
 
-  TriggerSession(*target_details, DictationSessionEntryPoint::kHotkeyToggle);
+  TriggerSession(std::make_unique<DomTarget>(*target_details),
+                 DictationSessionEntryPoint::kHotkeyToggle);
+  return true;
 }
 
 bool DictationKeyedService::IsEnabledAndReady() const {
@@ -486,6 +446,11 @@ bool DictationKeyedService::IsEnabledAndReady() const {
 
 optimization_guide::PageContextEligibilityStatus
 DictationKeyedService::CheckOptimizationGuideHint(const GURL& url) const {
+  // Optimization Guide does not fetch hints for non-HTTP(S) URLs, so WebUI
+  // pages will never have a cached DICTATION_ELIGIBLE hint.
+  if (content::HasWebUIScheme(url)) {
+    return optimization_guide::PageContextEligibilityStatus::kEligible;
+  }
   if (!optimization_guide_decider_) {
     return optimization_guide::PageContextEligibilityStatus::kNotEligible;
   }
@@ -526,17 +491,29 @@ void DictationKeyedService::DidInstallConnector() {
 }
 
 void DictationKeyedService::UpdateHotkeyManager() {
-  bool onboarding_completed = profile_->GetPrefs()->GetBoolean(
-      prefs::kPrefDictationOnboardingCompleted);
-
-  if (!IsEnabledAndReady() || !onboarding_completed) {
+  if (!IsEnabledAndReady() || !HasCompletedOnboarding()) {
     hotkey_manager_.reset();
   } else if (!hotkey_manager_) {
+    const bool should_register_hotkey =
+        session_ && session_->controller_.ui() &&
+        session_->controller_.ui()->ShouldRegisterGlobalHotkey();
     hotkey_manager_ = std::make_unique<HotkeyManager>(
-        profile_, std::make_unique<ApplicationRegistrationDelegate>(),
-        /*is_listening=*/session_ &&
+        profile_,
+        std::make_unique<voice::ApplicationHotkeyRegistrationDelegate>(
+            *profile_),
+        /*is_listening=*/should_register_hotkey &&
             IsListeningState(session_->controller_.GetState()));
   }
+}
+
+bool DictationKeyedService::HasCompletedOnboarding() const {
+  return profile_->GetPrefs()->GetBoolean(
+      prefs::kPrefDictationOnboardingCompleted);
+}
+
+bool DictationKeyedService::HasTabIndicator() const {
+  return session_ && session_->controller_.ui() &&
+         session_->controller_.ui()->ShouldShowTabIndicator();
 }
 
 bool DictationKeyedService::IsDisabledByPolicy() const {
@@ -560,14 +537,17 @@ void DictationKeyedService::OnSessionStateChanged(
     dictation::SessionState state) {
   CHECK(session_);
   if (hotkey_manager_) {
-    hotkey_manager_->OnSessionStateChanged(state);
+    const bool should_register_hotkey =
+        session_->controller_.ui() &&
+        session_->controller_.ui()->ShouldRegisterGlobalHotkey();
+    hotkey_manager_->OnSessionStateChanged(
+        should_register_hotkey ? state : dictation::SessionState::kInactive);
   }
   if (state == dictation::SessionState::kEnded) {
-    // The session is still alive, so its target is available.
-    const std::optional<TargetDetails>& target_details =
-        session_->controller_.last_used_target_details();
-    if (target_details) {
-      session_ended_callbacks_.Notify(target_details->target_id);
+    // The session is still alive, so its target ID is available.
+    if (const std::optional<content::GlobalDOMNodeId>& target_id =
+            session_->controller_.last_used_target_id()) {
+      session_ended_callbacks_.Notify(*target_id);
     }
   }
 }

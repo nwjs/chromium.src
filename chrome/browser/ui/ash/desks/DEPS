@@ -7,13 +7,11 @@ include_rules = [
   "+chrome/browser/ash/floating_workspace",
   "+chrome/browser/ash/login/login_manager_test.h",
   "+chrome/browser/ash/login/test",
-  "+chrome/browser/ash/login/users",
   "+chrome/browser/ash/profiles",
   "+chrome/browser/ash/system_web_apps/system_web_app_manager.h",
   "+chrome/browser/chromeos/extensions/wm",
   "+chrome/browser/profiles",
   "+chrome/browser/ui/ash/login",
-  "+chrome/browser/ui/ash/multi_user",
   "+chrome/browser/ui/ash/shelf",
   "+chrome/browser/ui/ash/system_web_apps",
   "+chrome/browser/ui/browser_window/public/browser_window_interface.h",
@@ -34,9 +32,13 @@ specific_include_rules = {
   "chrome_saved_desk_delegate_unittest\\.cc": [
     "+chrome/browser/ash/browser_delegate/browser_controller_impl.h",
   ],
+  "desks_templates_app_launch_handler\\.cc": [
+    "+chrome/browser/ui/waap/window_creation.h",
+  ],
   "desks_client_browsertest\\.cc": [
     "+chrome/browser/policy/policy_test_utils.h",
     "+chrome/browser/prefs",
+    "+chrome/browser/ui/ash/multi_user",
     "+chrome/browser/ui/tabs/tab_strip_model.h",
   ],
   ".*_browsertest\\.cc": [

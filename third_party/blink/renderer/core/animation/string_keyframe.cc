@@ -6,6 +6,7 @@
 
 #include "third_party/blink/renderer/bindings/core/v8/v8_object_builder.h"
 #include "third_party/blink/renderer/core/animation/animation_input_helpers.h"
+#include "third_party/blink/renderer/core/animation/css/compositor_keyframe_invalid.h"
 #include "third_party/blink/renderer/core/animation/css/css_animations.h"
 #include "third_party/blink/renderer/core/animation/keyframe.h"
 #include "third_party/blink/renderer/core/animation/property_handle.h"
@@ -15,6 +16,7 @@
 #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
 #include "third_party/blink/renderer/core/style_property_shorthand.h"
 #include "third_party/blink/renderer/core/svg/svg_element.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/stable_sort.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 
 namespace blink {
@@ -248,8 +250,7 @@ void StringKeyframe::EnsureCssPropertyMap() const {
   }
 
   if (requires_sorting) {
-    std::stable_sort(resolvers.begin(), resolvers.end(),
-                     PropertyResolver::HasLowerPriority);
+    StableSort(resolvers, PropertyResolver::HasLowerPriority);
   }
 
   for (const auto& resolver : resolvers) {
@@ -278,6 +279,11 @@ bool StringKeyframe::CSSPropertySpecificKeyframe::
       StyleResolver::CreateCompositorKeyframeValueSnapshot(
           element, base_style, parent_style, property, value_.Get(), offset_);
   return true;
+}
+
+void StringKeyframe::CSSPropertySpecificKeyframe::SetInvalidCompositorKeyframe(
+    CompositorKeyframeInvalid& invalid) const {
+  compositor_keyframe_value_cache_ = &invalid;
 }
 
 bool StringKeyframe::CSSPropertySpecificKeyframe::IsRevert() const {

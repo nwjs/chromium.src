@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include <memory>
+#include <string>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -10,6 +11,7 @@
 #include "base/memory/ref_counted_memory.h"
 #include "base/metrics/statistics_recorder.h"
 #include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -28,7 +30,6 @@
 #include "chrome/browser/sync/test/integration/single_client_status_change_checker.h"
 #include "chrome/browser/sync/test/integration/sync_service_impl_harness.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
-#include "chrome/browser/sync/test/integration/updated_progress_marker_checker.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/bookmarks/browser/url_and_title.h"
@@ -707,7 +708,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
              bookmarks_helper::FROM_SYNC);
 
   ASSERT_TRUE(
-      UpdatedProgressMarkerChecker(GetSyncService(kSingleProfileIndex)).Wait());
+      CommittedAllNudgedChangesChecker(GetSyncService(kSingleProfileIndex))
+          .Wait());
 
   scoped_refptr<base::RefCountedMemory> original_favicon_bytes =
       original_favicon.As1xPNGBytes();
@@ -719,6 +721,14 @@ IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
   // Check that the data was not mutated from the original.
   EXPECT_TRUE(original_favicon_bytes.get());
   EXPECT_TRUE(original_favicon_bytes->Equals(final_favicon_bytes));
+
+  const std::vector<sync_pb::SyncEntity> server_bookmarks =
+      GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS);
+  ASSERT_EQ(1u, server_bookmarks.size());
+  EXPECT_EQ(server_bookmarks.front().specifics().bookmark().favicon(),
+            std::string(base::as_string_view(*original_favicon_bytes)));
+  EXPECT_EQ(server_bookmarks.front().specifics().bookmark().icon_url(),
+            icon_url.spec());
 }
 
 // Test that a client deletes favicons from sync when they have been removed
@@ -733,14 +743,24 @@ IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest, DeleteFaviconFromSync) {
   SetFavicon(0, bookmark, icon_url, CreateFavicon(SK_ColorWHITE),
              bookmarks_helper::FROM_UI);
   ASSERT_TRUE(
-      UpdatedProgressMarkerChecker(GetSyncService(kSingleProfileIndex)).Wait());
+      CommittedAllNudgedChangesChecker(GetSyncService(kSingleProfileIndex))
+          .Wait());
+  ASSERT_EQ(
+      1u, GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS).size());
+  EXPECT_TRUE(GetFakeServer()
+                  ->GetSyncEntitiesByDataType(syncer::BOOKMARKS)
+                  .front()
+                  .specifics()
+                  .bookmark()
+                  .has_favicon());
 
   // Simulate receiving a favicon deletion from sync.
   DeleteFaviconMappings(kSingleProfileIndex, bookmark,
                         bookmarks_helper::FROM_SYNC);
 
   ASSERT_TRUE(
-      UpdatedProgressMarkerChecker(GetSyncService(kSingleProfileIndex)).Wait());
+      CommittedAllNudgedChangesChecker(GetSyncService(kSingleProfileIndex))
+          .Wait());
   ASSERT_THAT(
       GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())->children(),
       ElementsAre(IsUrlBookmark(u"title", page_url)));
@@ -748,6 +768,20 @@ IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest, DeleteFaviconFromSync) {
   CheckHasNoFavicon(kSingleProfileIndex, page_url);
   EXPECT_TRUE(
       GetBookmarkModel(kSingleProfileIndex)->GetFavicon(bookmark).IsEmpty());
+  ASSERT_EQ(
+      1u, GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS).size());
+  EXPECT_FALSE(GetFakeServer()
+                   ->GetSyncEntitiesByDataType(syncer::BOOKMARKS)
+                   .front()
+                   .specifics()
+                   .bookmark()
+                   .has_favicon());
+  EXPECT_FALSE(GetFakeServer()
+                   ->GetSyncEntitiesByDataType(syncer::BOOKMARKS)
+                   .front()
+                   .specifics()
+                   .bookmark()
+                   .has_icon_url());
 }
 
 IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest, OneFolderRemovedEvent) {
@@ -1367,12 +1401,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
 
   ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitSyncTransportActive());
 
-  // After restart, the last sync cycle snapshot should be empty.
-  // Once a sync request happened (e.g. by a poll), that snapshot is populated.
-  // We use the following checker to simply wait for an non-empty snapshot.
-  GetSyncService(0)->TriggerRefresh(
-      syncer::SyncService::TriggerRefreshSource::kUnknown, {syncer::BOOKMARKS});
-  EXPECT_TRUE(UpdatedProgressMarkerChecker(GetSyncService(0)).Wait());
+  EXPECT_TRUE(GetClient(kSingleProfileIndex)
+                  ->TriggerRefreshAndWait({syncer::BOOKMARKS}));
   ASSERT_EQ(1u, GetBookmarkBarNode(kSingleProfileIndex, GetStoreType())
                     ->children()
                     .size());
@@ -1579,7 +1609,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
   // bookmarks actually don't change. The only change is the version of the
   // entity.
   ASSERT_TRUE(
-      UpdatedProgressMarkerChecker(GetSyncService(kSingleProfileIndex)).Wait());
+      CommittedAllNudgedChangesChecker(GetSyncService(kSingleProfileIndex))
+          .Wait());
 
   // Check that the bookmark was committed again.
   const std::vector<sync_pb::SyncEntity> server_bookmarks_after =
@@ -2069,7 +2100,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
 
   // Wait until the local bookmark gets committed.
   ASSERT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
-                  {{kTitle, /*url=*/GURL()}},
+                  GetFakeServer(), {{kTitle, /*url=*/GURL()}},
                   /*cryptographer=*/nullptr)
                   .Wait());
 
@@ -2101,9 +2132,10 @@ IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
 
   ASSERT_TRUE(BookmarkFaviconLoadedChecker(0, GURL(kBookmarkPageUrl)).Wait());
   ASSERT_TRUE(
-      UpdatedProgressMarkerChecker(GetSyncService(kSingleProfileIndex)).Wait());
+      CommittedAllNudgedChangesChecker(GetSyncService(kSingleProfileIndex))
+          .Wait());
   ASSERT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
-                  {{title, GURL(kBookmarkPageUrl)}},
+                  GetFakeServer(), {{title, GURL(kBookmarkPageUrl)}},
                   /*cryptographer=*/nullptr)
                   .Wait());
 
@@ -2136,14 +2168,15 @@ IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
 
   // Ensure that the new title eventually makes it to the server.
   ASSERT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
-                  {{new_title, url}},
+                  GetFakeServer(), {{new_title, url}},
                   /*cryptographer=*/nullptr)
                   .Wait());
 
   // Last commit should initiate favicon loading.
   ASSERT_TRUE(BookmarkFaviconLoadedChecker(kSingleProfileIndex, url).Wait());
   ASSERT_TRUE(
-      UpdatedProgressMarkerChecker(GetSyncService(kSingleProfileIndex)).Wait());
+      CommittedAllNudgedChangesChecker(GetSyncService(kSingleProfileIndex))
+          .Wait());
   const std::vector<sync_pb::SyncEntity> server_bookmarks =
       GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS);
   ASSERT_EQ(1u, server_bookmarks.size());
@@ -2238,7 +2271,7 @@ IN_PROC_BROWSER_TEST_P(
 
   ASSERT_TRUE(SetupSync());
   ASSERT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
-                  {{title, /*url=*/GURL()}},
+                  GetFakeServer(), {{title, /*url=*/GURL()}},
                   /*cryptographer=*/nullptr)
                   .Wait());
 }
@@ -3035,7 +3068,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
               model->bookmark_bar_node(),
               /*index=*/1);
   EXPECT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
-                  {}, /*cryptographer=*/nullptr)
+                  GetFakeServer(), {}, /*cryptographer=*/nullptr)
                   .Wait());
   EXPECT_THAT(model->account_bookmark_bar_node()->children(), IsEmpty());
   EXPECT_THAT(model->bookmark_bar_node()->children(),
@@ -3047,6 +3080,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
               model->account_bookmark_bar_node(),
               /*index=*/0);
   EXPECT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
+                  GetFakeServer(),
                   {{kInitiallyLocalTitle, GURL()},
                    {kInitiallyLocalNestedBookmarkTitle,
                     kInitiallyLocalNestedBookmarkUrl}},
@@ -3184,7 +3218,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
       ->TriggerLocalDataMigration({syncer::BOOKMARKS});
 
   EXPECT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
-                  {{kTitle1, kUrl1}, {kTitle2, kUrl2}},
+                  GetFakeServer(), {{kTitle1, kUrl1}, {kTitle2, kUrl2}},
                   /*cryptographer=*/nullptr)
                   .Wait());
   EXPECT_THAT(model->account_bookmark_bar_node()->children(),
@@ -3240,7 +3274,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
           {{syncer::BOOKMARKS, {bookmark1->id()}}});
 
   EXPECT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
-                  {{kTitle1, kUrl1}},
+                  GetFakeServer(), {{kTitle1, kUrl1}},
                   /*cryptographer=*/nullptr)
                   .Wait());
   EXPECT_THAT(model->account_bookmark_bar_node()->children(),
@@ -3434,6 +3468,7 @@ IN_PROC_BROWSER_TEST_F(
 
   ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTheFeature));
   ASSERT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
+                  GetFakeServer(),
                   {{kTitle1, /*url=*/GURL()}, {kTitle2, /*url=*/GURL()}},
                   /*cryptographer=*/nullptr)
                   .Wait());
@@ -3595,6 +3630,7 @@ IN_PROC_BROWSER_TEST_F(
 
   ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTheFeature));
   ASSERT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
+                  GetFakeServer(),
                   {{kSocialTitle, GURL()},
                    {kTwitterTitle, kTwitterUrl},
                    {kLinkedInTitle, kLinkedInUrl},

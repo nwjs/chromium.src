@@ -73,19 +73,11 @@ include_rules = [
 
 specific_include_rules = {
   # TODO(b/565320394): Remove once decoupled from chrome_java
-  "ArchivedTabsAutoDeletePromoCoordinator.*\\.java": [
-    "+chrome/android/java/src/org/chromium/chrome/browser/tab/TabArchiveSettings.java",
-  ],
-  "ArchivedTabsAutoDeletePromoManager.*\\.java": [
-    "+chrome/android/java/src/org/chromium/chrome/browser/tab/TabArchiveSettings.java",
-  ],
   "ArchivedTabsDialogCoordinator.*\\.java": [
     "+chrome/android/java/src/org/chromium/chrome/browser/app/tabmodel/ArchivedTabModelOrchestrator.java",
-    "+chrome/android/java/src/org/chromium/chrome/browser/tab/TabArchiveSettings.java",
   ],
   "ArchivedTabsMessageService.*\\.java": [
     "+chrome/android/java/src/org/chromium/chrome/browser/app/tabmodel/ArchivedTabModelOrchestrator.java",
-    "+chrome/android/java/src/org/chromium/chrome/browser/tab/TabArchiveSettings.java",
   ],
   "GroupWindowChecker.*\\.java": [
     "+chrome/android/java/src/org/chromium/chrome/browser/app/tabwindow/TabWindowManagerSingleton.java",
@@ -96,11 +88,7 @@ specific_include_rules = {
   "IncognitoTabSwitcherPane.*\\.java": [
     "+chrome/android/java/src/org/chromium/chrome/browser/compositor/CompositorViewHolder.java",
   ],
-  "TabArchive.*\\.java": [
-    "+chrome/android/java/src/org/chromium/chrome/browser/tab/TabArchiveSettings.java",
-  ],
   "TabDragHandlerBase.*\\.java": [
-    "+chrome/android/java/src/org/chromium/chrome/browser/app/tabwindow/TabWindowManagerSingleton.java",
     "+chrome/android/java/src/org/chromium/chrome/browser/dragdrop/ChromeDragDropUtils.java",
     "+chrome/android/java/src/org/chromium/chrome/browser/dragdrop/ChromeDropDataAndroid.java",
     "+chrome/android/java/src/org/chromium/chrome/browser/dragdrop/ChromeMultiTabDropDataAndroid.java",
@@ -119,12 +107,6 @@ specific_include_rules = {
   ],
   "TabGroupList(BottomSheet)?Coordinator\\.java": [
     "+chrome/android/java/src/org/chromium/chrome/browser/tab/TabFavicon.java",
-  ],
-  "TabGroupSuggestionMessageService\\.java": [
-    "+chrome/android/java/src/org/chromium/chrome/browser/app/tabwindow/TabWindowManagerSingleton.java",
-  ],
-  "TabGroupUiOneshotSupplier.*\\.java": [
-    "+chrome/android/java/src/org/chromium/chrome/browser/ActivityTabProvider.java",
   ],
   "TabGroupUiUtils.*\\.java": [
     "+chrome/android/java/src/org/chromium/chrome/browser/IntentHandler.java",
@@ -174,9 +156,6 @@ specific_include_rules = {
   "TabSwitcherDragHandler.*\\.java": [
     "+chrome/android/java/src/org/chromium/chrome/browser/dragdrop/ChromeDropDataAndroid.java",
   ],
-  "TabSwitcherGroupSuggestionServiceFactory\\.java": [
-    "+chrome/android/java/src/org/chromium/chrome/browser/app/tabwindow/TabWindowManagerSingleton.java",
-  ],
   "TabSwitcherMessageManager.*\\.java": [
     "+chrome/android/java/src/org/chromium/chrome/browser/app/tabmodel/ArchivedTabModelOrchestrator.java",
   ],
@@ -192,9 +171,6 @@ specific_include_rules = {
   "TabVerticalViewBinder\\.java": [
     "+chrome/android/java/src/org/chromium/chrome/browser/tab/TabUtils.java",
   ],
-  "TabsSettings.*\\.java": [
-    "+chrome/android/java/src/org/chromium/chrome/browser/tab/TabArchiveSettings.java",
-  ],
   "VerticalExternalViewDragDropReorderStrategy.*\\.java": [
     "+chrome/android/java/src/org/chromium/chrome/browser/dragdrop/ChromeTabDropDataAndroid.java",
     "+chrome/android/java/src/org/chromium/chrome/browser/dragdrop/ChromeTabGroupDropDataAndroid.java",
@@ -203,7 +179,6 @@ specific_include_rules = {
     "+chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/TabStripContextMenuCoordinator.java",
   ],
   "VerticalTabListCoordinator.*\\.java": [
-    "+chrome/android/java/src/org/chromium/chrome/browser/app/tabwindow/TabWindowManagerSingleton.java",
     "+chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/TabContextMenuCoordinator.java",
     "+chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/TabGroupContextMenuCoordinator.java",
     "+chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/TabStripContextMenuCoordinator.java",
@@ -215,7 +190,6 @@ specific_include_rules = {
     "+chrome/android/java/src/org/chromium/chrome/browser/dragdrop/ChromeTabDropDataAndroid.java",
     "+chrome/android/java/src/org/chromium/chrome/browser/dragdrop/ChromeTabGroupDropDataAndroid.java",
     "+chrome/android/java/src/org/chromium/chrome/browser/tab/TabFavicon.java",
-    "+chrome/android/java/src/org/chromium/chrome/browser/tabmodel/NextTabSelectionUtil.java",
   ],
 
   # TODO(b/565320394): Test-only dependencies
@@ -281,10 +255,8 @@ specific_include_rules = {
     "+chrome/browser/ui/android/searchactivityutils",
   ],
   "TabSearchOverlayTest\\.java": [
-    "+chrome/android/java/src/org/chromium/chrome/browser/history/BrowsingHistoryBridge.java",
-    "+chrome/android/java/src/org/chromium/chrome/browser/history/HistoryItem.java",
-    "+chrome/android/java/src/org/chromium/chrome/browser/history/HistoryProvider.java",
     "+chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java",
+    "+chrome/browser/history/java",
   ],
   "TabSwitcherDragHandlerUnitTest\\.java": [
     "+chrome/android/java/src/org/chromium/chrome/browser/dragdrop/ChromeTabDropDataAndroid.java",
@@ -298,7 +270,6 @@ specific_include_rules = {
     "+chrome/browser/ui/android/night_mode",
   ],
   "TabSwitcherMessageManagerUnitTest\\.java": [
-    "+chrome/android/java/src/org/chromium/chrome/browser/tab/TabArchiveSettings.java",
     "+chrome/browser/device_reauth/android",
   ],
   "TabSwitcherMultiWindowTest\\.java": [
@@ -306,18 +277,15 @@ specific_include_rules = {
   ],
   "TabSwitcherPaneCoordinatorFactoryUnitTest\\.java": [
     "+chrome/android/java/src/org/chromium/chrome/browser/app/tabmodel/ArchivedTabModelOrchestrator.java",
-    "+chrome/android/java/src/org/chromium/chrome/browser/tab/TabArchiveSettings.java",
   ],
-  "TabSwitcherPaneUnitTest\\.java": [
-    "+chrome/android/java/src/org/chromium/chrome/browser/tab/TabArchiveSettings.java",
+  "TabSwitcherPaneCoordinatorUnitTest\\.java": [
+    "+components/visited_url_ranking/public/url_grouping",
   ],
   "TabSwitcherSearchRenderTest\\.java": [
     "+chrome/browser/ui/android/night_mode",
   ],
   "TabSwitcherSearchTest\\.java": [
-    "+chrome/android/java/src/org/chromium/chrome/browser/history/BrowsingHistoryBridge.java",
-    "+chrome/android/java/src/org/chromium/chrome/browser/history/HistoryItem.java",
-    "+chrome/android/java/src/org/chromium/chrome/browser/history/HistoryProvider.java",
+    "+chrome/browser/history/java",
   ],
   "TabSwitcherTabletTest\\.java": [
     "+chrome/android/java/src/org/chromium/chrome/browser/compositor/layouts/Layout.java",

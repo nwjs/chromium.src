@@ -11,7 +11,9 @@
 #include <vector>
 
 #include "base/callback_list.h"
+#include "base/functional/callback.h"
 #include "base/functional/callback_forward.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/types/pass_key.h"
 #include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
@@ -35,20 +37,26 @@ class TabCollectionNode {
   enum class Type { TABSTRIP, PINNED, UNPINNED, GROUP, SPLIT, TAB };
   // LINT.ThenChange(components/tabs/public/tab_collection.h:TYPE)
 
+  enum class RemoveChildReason {
+    kClosed,
+    kMoved,
+    kDetached,
+  };
+
   // Helper type for creating CustomAddChildViewCallbacks with
   // base::BindRepeating.
-  typedef views::View* (views::View::*CustomAddChildView)(
-      std::unique_ptr<views::View>);
-  typedef base::RepeatingCallback<views::View*(std::unique_ptr<views::View>)>
-      CustomAddChildViewCallback;
-  typedef base::RepeatingCallback<void(views::View* view_to_remove)>
-      CustomRemoveChildViewCallback;
-  typedef base::RepeatingCallback<void(std::unique_ptr<views::View>,
-                                       const gfx::Rect&)>
-      CustomAttachChildViewCallback;
-  typedef base::RepeatingCallback<std::unique_ptr<views::View>(views::View*)>
-      CustomDetachChildViewCallback;
-  typedef std::vector<std::unique_ptr<TabCollectionNode>> NodeChildren;
+  using CustomAddChildView =
+      views::View* (views::View::*)(std::unique_ptr<views::View>);
+  using CustomAddChildViewCallback =
+      base::RepeatingCallback<views::View*(std::unique_ptr<views::View>)>;
+  using CustomRemoveChildViewCallback =
+      base::RepeatingCallback<void(views::View* view_to_remove)>;
+  using CustomAttachChildViewCallback =
+      base::RepeatingCallback<void(std::unique_ptr<views::View>,
+                                   const gfx::Rect&)>;
+  using CustomDetachChildViewCallback =
+      base::RepeatingCallback<std::unique_ptr<views::View>(views::View*)>;
+  using NodeChildren = std::vector<std::unique_ptr<TabCollectionNode>>;
 
   explicit TabCollectionNode(tabs::ConstChildPtr node_data,
                              TabStripOrientation orientation);
@@ -60,14 +68,12 @@ class TabCollectionNode {
   std::unique_ptr<views::View> Initialize();
 
   // Deinitializes all the child nodes in a recursive manner.
-  void Deinitialize();
+  virtual void Deinitialize();
 
-  // Gets the collection under this subtree that has the associated handle.
-  // Returns nullptr if no such node exists.
-  TabCollectionNode* GetNodeForHandle(
-      const tabs::TabCollectionNodeHandle& handle);
-  const TabCollectionNode* GetNodeForHandle(
-      const tabs::TabCollectionNodeHandle& handle) const;
+  // Returns whether this node or a node under it has the associated handle.
+  // Nodes are looked up by handle on the root, see
+  // RootTabCollectionNode::GetNodeForHandle().
+  bool Contains(const tabs::TabCollectionNodeHandle& handle) const;
   TabCollectionNode* GetParentNodeForHandle(
       const tabs::TabCollectionNodeHandle& handle);
   const TabCollectionNode* GetParentNodeForHandle(
@@ -80,15 +86,21 @@ class TabCollectionNode {
   // Creates a new child and adds it at model_index. If `perform_initialization`
   // is true, then the entire subtree of the node data will be constructed as
   // well, if not, then only the view for the child is constructed and added.
+  // `on_node_created` runs with the new node once it and its subtree exist and
+  // before its view is added to the view hierarchy.
   void AddNewChild(base::PassKey<TabCollectionNode> pass_key,
                    tabs::ConstChildPtr node_data,
                    size_t model_index,
-                   bool perform_initialization);
+                   bool perform_initialization,
+                   base::OnceCallback<void(TabCollectionNode*)>
+                       on_node_created = base::DoNothing());
 
-  // Removes the child and removes and destroys the view.
+  // Removes the child and removes and destroys the view. If `remove_for_detach`
+  // is true, the view is removed directly from `node_view_` rather than via
+  // `remove_child_from_node_`.
   void RemoveChild(base::PassKey<TabCollectionNode> pass_key,
                    const tabs::TabCollectionNodeHandle& handle,
-                   bool perform_deinitialization);
+                   RemoveChildReason remove_reason);
 
   // Moves the node to the new index within the same parent. Also updates the
   // z-order of the moved child to the highest to ensure it shows over other
@@ -214,6 +226,10 @@ class TabCollectionNode {
   // Adds `child_node` to `children_`.
   void AddChildNode(std::unique_ptr<TabCollectionNode> child_node,
                     size_t model_index);
+
+  // Removes `child_it` from `children_`.
+  void RemoveChildNode(NodeChildren::iterator child_it,
+                       RemoveChildReason remove_reason);
 
   // Creates node_view_, then returns the unique_ptr to the view.
   std::unique_ptr<views::View> CreateAndSetView();

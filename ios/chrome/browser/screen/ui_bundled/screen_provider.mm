@@ -4,36 +4,59 @@
 
 #import "ios/chrome/browser/screen/ui_bundled/screen_provider.h"
 
-#import "base/check.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
+#import <cstddef>
+#import <utility>
+#import <vector>
 
-@interface ScreenProvider ()
+@implementation ScreenProvider {
+  size_t _index;
+  std::vector<ScreenType> _screens;
+}
 
-// Index in the array of screens currently shown.
-@property(nonatomic, assign) NSInteger index;
+#pragma mark - Properties
 
-// Array of screens to display to the user.
-@property(nonatomic, strong) NSArray* screens;
+- (std::vector<ScreenType>)userFacingScreens {
+  std::vector<ScreenType> userFacingScreens;
+  for (ScreenType screen : _screens) {
+    if (screen == ScreenType::kStepsCompleted) {
+      break;
+    }
+    userFacingScreens.push_back(screen);
+  }
+  return userFacingScreens;
+}
 
-@end
-
-@implementation ScreenProvider
+#pragma mark - Public
 
 - (ScreenType)nextScreenType {
-  DCHECK(self.screens);
-  if (self.index + 1 >= static_cast<NSInteger>(self.screens.count)) {
-    return kStepsCompleted;
+  if (_index >= _screens.size()) {
+    return ScreenType::kStepsCompleted;
   }
-  return static_cast<ScreenType>([self.screens[++self.index] integerValue]);
+  return _screens[_index++];
+}
+
+- (BOOL)setNextScreenType:(ScreenType)screenType {
+  if (screenType == ScreenType::kStepsCompleted) {
+    return NO;
+  }
+  for (size_t i = _index; i < _screens.size(); ++i) {
+    if (_screens[i] == ScreenType::kStepsCompleted) {
+      break;
+    }
+    if (_screens[i] == screenType) {
+      _index = i;
+      return YES;
+    }
+  }
+  return NO;
 }
 
 #pragma mark - Private
 
-- (instancetype)initWithScreens:(NSArray*)screens {
+- (instancetype)initWithScreens:(std::vector<ScreenType>)screens {
   self = [super init];
   if (self) {
-    _screens = screens;
-    _index = -1;
+    _screens = std::move(screens);
   }
   return self;
 }

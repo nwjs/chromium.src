@@ -4,6 +4,7 @@
 
 #include "ui/base/ime/character_composer.h"
 
+#include <algorithm>
 #include <optional>
 #include <string>
 
@@ -32,6 +33,43 @@ bool CheckCharacterComposeTable(
   return kTreeComposeChecker.CheckSequence(compose_sequence,
                                            composed_character) !=
          ui::ComposeChecker::CheckSequenceResult::NO_MATCH;
+}
+
+// Checks for Dead<acute> followed by c/C, which composes c with cedilla in
+// the pt_BR Compose table and with GTK's "cedilla" input method.
+bool CheckCedillaSequence(
+    const ui::CharacterComposer::ComposeBuffer& compose_sequence,
+    uint32_t* composed_character) {
+  constexpr uint32_t kCombiningAcute = 0x0301;
+  if (compose_sequence.size() != 2 ||
+      compose_sequence[0] !=
+          ui::DomKey::DeadKeyFromCombiningCharacter(kCombiningAcute) ||
+      !compose_sequence[1].IsCharacter()) {
+    return false;
+  }
+  switch (compose_sequence[1].ToCharacter()) {
+    case 'c':
+      *composed_character = 0x00E7;
+      return true;
+    case 'C':
+      *composed_character = 0x00C7;
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Looks up `key` in `table`, sorted by key, and returns the matching value, if
+// any.
+std::optional<uint16_t> FindInTable(
+    base::span<const ui::TreeComposeChecker::TreeEntry> table,
+    uint16_t key) {
+  auto it = std::ranges::lower_bound(table, key, {},
+                                     &ui::TreeComposeChecker::TreeEntry::key);
+  if (it == table.end() || it->key != key) {
+    return std::nullopt;
+  }
+  return it->value;
 }
 
 // Converts |character| to UTF16 string.
@@ -110,6 +148,16 @@ void CharacterComposer::Reset() {
   composition_mode_ = KEY_SEQUENCE_MODE;
 }
 
+// static
+bool CharacterComposer::IsHexModeStartKey(const ui::KeyEvent& event) {
+  // Other modifiers like Alt are ignored.  When CapsLock is on, the key is
+  // Ctrl+Shift+u (not U), so it does not start hex mode.
+  return event.key_code() == VKEY_U &&
+         (event.flags() &
+          (EF_SHIFT_DOWN | EF_CONTROL_DOWN | EF_CAPS_LOCK_ON)) ==
+             (EF_SHIFT_DOWN | EF_CONTROL_DOWN);
+}
+
 bool CharacterComposer::FilterKeyPress(const ui::KeyEvent& event) {
   if (event.type() != EventType::kKeyPressed &&
       event.type() != EventType::kKeyReleased) {
@@ -124,11 +172,7 @@ bool CharacterComposer::FilterKeyPress(const ui::KeyEvent& event) {
   preedit_string_.clear();
 
   // When the user presses Ctrl+Shift+U, maybe switch to HEX_MODE.
-  // We don't care about other modifiers like Alt.  When CapsLock is on, we do
-  // nothing because what we receive is Ctrl+Shift+u (not U).
-  if (event.key_code() == VKEY_U &&
-      (event.flags() & (EF_SHIFT_DOWN | EF_CONTROL_DOWN | EF_CAPS_LOCK_ON)) ==
-          (EF_SHIFT_DOWN | EF_CONTROL_DOWN)) {
+  if (IsHexModeStartKey(event)) {
     if (composition_mode_ == KEY_SEQUENCE_MODE && compose_buffer_.empty()) {
       // There is no ongoing composition.  Let's switch to HEX_MODE.
       composition_mode_ = HEX_MODE;
@@ -154,7 +198,9 @@ bool CharacterComposer::FilterKeyPressSequenceMode(const KeyEvent& event) {
 
   // Check compose table.
   uint32_t composed_character_utf32 = 0;
-  if (CheckCharacterComposeTable(compose_buffer_, &composed_character_utf32)) {
+  if ((dead_acute_c_produces_cedilla_ &&
+       CheckCedillaSequence(compose_buffer_, &composed_character_utf32)) ||
+      CheckCharacterComposeTable(compose_buffer_, &composed_character_utf32)) {
     // Key press is recognized as a part of composition.
     if (composed_character_utf32 != 0) {
       // We get a composed character.
@@ -303,8 +349,8 @@ ComposeChecker::CheckSequenceResult TreeComposeChecker::CheckSequence(
     // character tables.
     int32_t character = -1;
     if (keystroke.IsDeadKey() || keystroke.IsComposeKey()) {
-      tree_index += 2 * data_->tree[tree_index] + 1;  // internal unicode table
-      tree_index += 2 * data_->tree[tree_index] + 1;  // leaf unicode table
+      auto [internal_size, leaf_size] = data_->tree[tree_index];
+      tree_index += 1 + internal_size + leaf_size;  // unicode tables
       // The generate_character_composer_data.py script assigns 0 to the Compose
       // key.
       character = keystroke.IsComposeKey()
@@ -317,48 +363,25 @@ ComposeChecker::CheckSequenceResult TreeComposeChecker::CheckSequence(
       return CheckSequenceResult::NO_MATCH;
 
     // Check the internal subtree table.
-    uint16_t result = 0;
-    uint16_t entries = data_->tree[tree_index++];
-    if (entries &&
-        Find(tree_index, entries, static_cast<uint16_t>(character), &result)) {
-      tree_index = result;
+    auto [internal_size, leaf_size] = data_->tree[tree_index++];
+    if (std::optional<uint16_t> subtree_index =
+            FindInTable(data_->tree.subspan(tree_index, internal_size),
+                        static_cast<uint16_t>(character))) {
+      tree_index = *subtree_index;
       continue;
     }
 
     // Skip over the internal subtree table and check the leaf table.
-    tree_index += 2 * entries;
-    entries = data_->tree[tree_index++];
-    if (entries &&
-        Find(tree_index, entries, static_cast<uint16_t>(character), &result)) {
-      *composed_character = result;
+    tree_index += internal_size;
+    if (std::optional<uint16_t> leaf_character =
+            FindInTable(data_->tree.subspan(tree_index, leaf_size),
+                        static_cast<uint16_t>(character))) {
+      *composed_character = *leaf_character;
       return CheckSequenceResult::FULL_MATCH;
     }
     return CheckSequenceResult::NO_MATCH;
   }
   return CheckSequenceResult::PREFIX_MATCH;
-}
-
-bool TreeComposeChecker::Find(uint16_t index,
-                              uint16_t size,
-                              uint16_t key,
-                              uint16_t* value) const {
-  struct TableEntry {
-    uint16_t key;
-    uint16_t value;
-    bool operator<(const TableEntry& other) const {
-      return this->key < other.key;
-    }
-  };
-  const TableEntry* a =
-      reinterpret_cast<const TableEntry*>(&data_->tree[index]);
-  const TableEntry* z = UNSAFE_TODO(a + size);
-  const TableEntry target = {key, 0};
-  const TableEntry* it = std::lower_bound(a, z, target);
-  if ((it != z) && (it->key == key)) {
-    *value = it->value;
-    return true;
-  }
-  return false;
 }
 
 }  // namespace ui

@@ -5,6 +5,8 @@
 #include "chrome/browser/ttc/core/ttc_keyed_service.h"
 
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
@@ -26,6 +28,7 @@
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/ttc/app/public/conversation.h"
 #include "components/ttc/app/public/error_codes.h"
+#include "components/ttc/app/public/page_context_types.h"
 #include "components/ttc/app/public/tool_types.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/test/browser_task_environment.h"
@@ -51,13 +54,10 @@ class FakeConversation : public Conversation {
     }
   }
   void SendTextInput(const std::string& text) override {}
-  void SendContextUpdate(
-      const GURL& url,
-      const std::string& title,
-      const optimization_guide::proto::AnnotatedPageContent& apc) override {}
+  void SendContextUpdate(PageContextUpdate update) override {}
   void OnPageContextInvalidated() override {}
   void SetMicMuted(bool muted) override {}
-  bool IsMicMuted() const override { return false; }
+  void SetHotlAudioSink(HotlAudioSinkCallback sink) override {}
   SessionJournal& GetJournal() override {
     return session_controller_->GetJournal();
   }
@@ -216,7 +216,9 @@ TEST_F(TtcKeyedServiceUnitTest, TabToolWithoutTrackedContentsFails) {
   base::test::TestFuture<ToolResponse> future;
   ToolRequest tool_request;
   tool_request.name = "reload_page";
-  controller->ProcessToolCall(tool_request, future.GetCallback());
+  std::vector<PendingToolCall> batch;
+  batch.emplace_back(std::move(tool_request), future.GetCallback());
+  controller->ProcessToolCallBatch(std::move(batch));
 
   ToolResponse response = future.Take();
   ASSERT_FALSE(response.Ok());

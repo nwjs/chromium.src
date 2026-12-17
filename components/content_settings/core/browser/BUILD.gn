@@ -15,6 +15,7 @@ static_library("browser") {
     "content_settings_info.h",
     "content_settings_observable_provider.cc",
     "content_settings_observable_provider.h",
+    "content_settings_observer.cc",
     "content_settings_observer.h",
     "content_settings_origin_value_map.cc",
     "content_settings_origin_value_map.h",
@@ -77,17 +78,9 @@ static_library("browser") {
     deps += [
       "//components/policy:generated",
       "//components/policy/core/browser",
-      "//components/privacy_sandbox:privacy_sandbox_prefs",
       "//services/device/public/cpp:device_features",
     ]
   }
-
-  # TODO(crbug.com/40145057): remove deprecated RWS and this include.
-  # Allow access to /components/privacy_sandbox/privacy_sandbox_prefs.h
-  # from /chrome/browser/ui/page_info/page_info_unittest.cc
-  # for PageInfoRelatedWebsiteSetsTest tests.
-  # TODO(crbug.com/40145057): remove deprecated RWS and this include.
-  public_deps += [ "//components/privacy_sandbox:privacy_sandbox_prefs" ]
 }
 
 source_set("cookie_settings") {
@@ -96,7 +89,7 @@ source_set("cookie_settings") {
     "cookie_settings.h",
   ]
 
-  if (!is_ios) {
+  if (!is_ios && !is_fuchsia) {
     sources += [
       "cookie_settings_policy_handler.cc",
       "cookie_settings_policy_handler.h",
@@ -122,6 +115,8 @@ source_set("cookie_settings") {
 source_set("unit_tests") {
   testonly = true
   sources = [
+    "content_settings_observable_provider_unittest.cc",
+    "content_settings_policy_provider_unittest.cc",
     "content_settings_pref_provider_unittest.cc",
     "content_settings_pref_unittest.cc",
     "content_settings_registry_unittest.cc",
@@ -158,7 +153,7 @@ source_set("unit_tests") {
   if (use_blink) {
     # Policies haven't been updated for iOS yet since blink
     # support is only a prototype.
-    if (!is_ios) {
+    if (!is_ios && !is_fuchsia) {
       sources += [ "cookie_settings_policy_handler_unittest.cc" ]
     }
 

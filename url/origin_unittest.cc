@@ -7,7 +7,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <type_traits>
+
+#include "base/base64.h"
 #include "base/memory/raw_ptr.h"
+#include "base/pickle.h"
 #include "base/test/scoped_feature_list.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -72,6 +76,10 @@ class OriginTest : public ::testing::Test {
   Origin::Nonce CreateNonce(base::UnguessableToken nonce) {
     return Origin::Nonce(nonce);
   }
+
+  // `Origin::Nonce` is annotated with `CRUBIT_UNSAFE_BITWISE_RELOCATABLE`,
+  // which relies on its (implicitly declared) destructor staying trivial.
+  static_assert(std::is_trivially_destructible_v<Origin::Nonce>);
 
   const base::UnguessableToken* GetNonce(const Origin& origin) {
     return origin.GetNonceForSerialization();
@@ -737,6 +745,12 @@ TEST_F(OriginTest, DeserializeInvalid) {
   EXPECT_EQ(std::nullopt, Deserialize("0123456789"));
   EXPECT_EQ(std::nullopt, Deserialize("https://a.com"));
   EXPECT_EQ(std::nullopt, Deserialize("https://192.168.1.1"));
+
+  // A non-opaque origin needs a valid tuple. "data:,foo" is a valid URL, but it
+  // doesn't have a valid tuple.
+  base::Pickle pickle;
+  pickle.WriteString("data:,foo");
+  EXPECT_EQ(std::nullopt, Deserialize(base::Base64Encode(pickle.AsBytes())));
 }
 
 TEST_F(OriginTest, SerializeTBDNonce) {
@@ -820,6 +834,21 @@ TEST_F(OriginTest, IsSameOriginWith) {
   EXPECT_FALSE(foo_origin.IsSameOriginWith(GURL("about:blank")));
   EXPECT_FALSE(foo_origin.IsSameOriginWith(GURL()));  // Invalid GURL.
   EXPECT_TRUE(foo_origin.IsSameOriginWith(GURL("blob:https://foo.com/guid")));
+
+  // `file:` origins preserve their host in the tuple, even though they all
+  // serialize as "file://".
+  GURL local_file_url("file:///etc/passwd");
+  GURL remote_file_url("file://example.com/etc/passwd");
+  url::Origin local_file_origin = url::Origin::Create(local_file_url);
+  url::Origin remote_file_origin = url::Origin::Create(remote_file_url);
+  EXPECT_EQ("", local_file_origin.host());
+  EXPECT_EQ("example.com", remote_file_origin.host());
+  EXPECT_EQ("file://", local_file_origin.Serialize());
+  EXPECT_EQ("file://", remote_file_origin.Serialize());
+  EXPECT_TRUE(local_file_origin.IsSameOriginWith(local_file_url));
+  EXPECT_TRUE(remote_file_origin.IsSameOriginWith(remote_file_url));
+  EXPECT_FALSE(local_file_origin.IsSameOriginWith(remote_file_origin));
+  EXPECT_FALSE(local_file_origin.IsSameOriginWith(remote_file_url));
 }
 
 TEST_F(OriginTest, IsSameOriginLocalNonStandardScheme) {

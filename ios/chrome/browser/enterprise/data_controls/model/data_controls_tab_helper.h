@@ -24,7 +24,6 @@
 #import "url/gurl.h"
 
 @protocol SnackbarCommands;
-@protocol BrowserCommands;
 
 namespace enterprise_connectors {
 struct RequestHandlerResult;
@@ -96,9 +95,6 @@ class DataControlsTabHelper
   // Sets the snackbar handler.
   void SetSnackbarHandler(id<SnackbarCommands> snackbar_handler);
 
-  // Sets the browser handler.
-  void SetBrowserHandler(id<BrowserCommands> browser_handler);
-
   // Called after the clipboard has been read from.
   void DidFinishClipboardRead();
 
@@ -127,13 +123,15 @@ class DataControlsTabHelper
     kIdle,
     // Waiting for users to make a decision from Warning Dialog.
     kDisplayingWarningDialog,
-    // Waiting for scan result from WebProtect.
+    // Reading the pasteboard content or waiting for the scan result from
+    // WebProtect.
     kWaitingScanDecision,
     // Displaying the spinner, this means that we are still waiting for scan
     // decision.
     kDisplayingSpinner,
-    // User initiated a new copy action while waiting for the scan result for
-    // the paste, making the paste event stale.
+    // The paste was invalidated (pasteboard changed, tab hidden, navigation, or
+    // spinner interrupted) before the scan finished. The current paste will be
+    // blocked when the in-flight pasteboard read or scan completes.
     kPasteEventStale,
   };
 
@@ -259,9 +257,6 @@ class DataControlsTabHelper
 
   // The snackbar command handler.
   __weak id<SnackbarCommands> snackbar_handler_ = nil;
-
-  // The browser command handler.
-  __weak id<BrowserCommands> browser_handler_ = nil;
 
   // The handler for pasteboard content analysis.
   std::unique_ptr<enterprise_connectors::PasteboardContentHandlerIOS>

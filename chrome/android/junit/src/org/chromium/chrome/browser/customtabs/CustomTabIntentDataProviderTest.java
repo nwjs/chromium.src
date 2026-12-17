@@ -70,10 +70,12 @@ import org.robolectric.Robolectric;
 import org.robolectric.annotation.Config;
 
 import org.chromium.base.IntentUtils;
+import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.supplier.SupplierUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.blink.mojom.DisplayMode;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.IntentHandler;
@@ -121,6 +123,279 @@ public class CustomTabIntentDataProviderTest {
                 new ContextThemeWrapper(
                         ApplicationProvider.getApplicationContext(),
                         R.style.Theme_BrowserUI_DayNight);
+    }
+
+    @Test
+    public void testInternalExtras_extractedAndPreservedAcrossRecreation() {
+        Bundle internalExtras = new Bundle();
+        internalExtras.putString("internal_key", "internal_value");
+        CustomTabsConnection connection = mock(CustomTabsConnection.class);
+        when(connection.extractInternalExtras(any())).thenReturn(internalExtras);
+        CustomTabsConnection.setInstanceForTesting(connection);
+
+        Intent regularIntent = new CustomTabsIntent.Builder().build().intent;
+        CustomTabIntentDataProvider regularOriginal =
+                new CustomTabIntentDataProvider(regularIntent, mContext, COLOR_SCHEME_LIGHT);
+        assertNotNull(regularOriginal.getInternalExtras());
+        assertEquals(
+                "internal_value", regularOriginal.getInternalExtras().getString("internal_key"));
+
+        Intent incognitoIntent = new CustomTabsIntent.Builder().build().intent;
+        IncognitoCustomTabIntentDataProvider incognitoOriginal =
+                new IncognitoCustomTabIntentDataProvider(
+                        incognitoIntent, mContext, COLOR_SCHEME_LIGHT);
+        assertNotNull(incognitoOriginal.getInternalExtras());
+        assertEquals(
+                "internal_value", incognitoOriginal.getInternalExtras().getString("internal_key"));
+
+        Intent authIntent = new AuthTabIntent.Builder().build().intent;
+        AuthTabIntentDataProvider authOriginal =
+                new AuthTabIntentDataProvider(authIntent, mContext, COLOR_SCHEME_LIGHT);
+        assertNotNull(authOriginal.getInternalExtras());
+        assertEquals("internal_value", authOriginal.getInternalExtras().getString("internal_key"));
+
+        Mockito.verify(connection).extractInternalExtras(regularIntent);
+        Mockito.verify(connection).extractInternalExtras(incognitoIntent);
+        Mockito.verify(connection).extractInternalExtras(authIntent);
+
+        Mockito.clearInvocations(connection);
+
+        CustomTabIntentDataHolder regularRestoredHolder =
+                roundTripHolder(regularOriginal.getCustomTabIntentDataHolder());
+        CustomTabIntentDataHolder incognitoRestoredHolder =
+                roundTripHolder(incognitoOriginal.getCustomTabIntentDataHolder());
+        CustomTabIntentDataHolder authRestoredHolder =
+                roundTripHolder(authOriginal.getCustomTabIntentDataHolder());
+
+        CustomTabIntentDataProvider regularRestored =
+                new CustomTabIntentDataProvider(
+                        new Intent(), mContext, COLOR_SCHEME_LIGHT, regularRestoredHolder);
+        IncognitoCustomTabIntentDataProvider incognitoRestored =
+                new IncognitoCustomTabIntentDataProvider(
+                        new Intent(), mContext, COLOR_SCHEME_LIGHT, incognitoRestoredHolder);
+        AuthTabIntentDataProvider authRestored =
+                new AuthTabIntentDataProvider(
+                        new Intent(), mContext, COLOR_SCHEME_LIGHT, authRestoredHolder);
+
+        assertNotNull(regularRestored.getInternalExtras());
+        assertEquals(
+                "internal_value", regularRestored.getInternalExtras().getString("internal_key"));
+        assertNotNull(incognitoRestored.getInternalExtras());
+        assertEquals(
+                "internal_value", incognitoRestored.getInternalExtras().getString("internal_key"));
+        assertNotNull(authRestored.getInternalExtras());
+        assertEquals("internal_value", authRestored.getInternalExtras().getString("internal_key"));
+        Mockito.verify(connection, never()).extractInternalExtras(any());
+    }
+
+    private static CustomTabIntentDataHolder roundTripHolder(CustomTabIntentDataHolder holder) {
+        Parcel parcel = Parcel.obtain();
+        try {
+            holder.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            return CustomTabIntentDataHolder.CREATOR.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
+        }
+    }
+
+    @Test
+    public void testReconstructFromSavedDataHolder_newPersistedExtrasAndUmaGating() {
+        PendingIntent timeoutPi =
+                PendingIntent.getBroadcast(
+                        mContext,
+                        11,
+                        new Intent("cct_timeout"),
+                        IntentUtils.getPendingIntentMutabilityFlag(true));
+        Intent intent = new CustomTabsIntent.Builder().build().intent;
+        intent.setData(Uri.parse("https://www.example.com/regular"));
+        setIsTrustedCustomTab(intent);
+        intent.putExtra(CustomTabsIntent.EXTRA_COLOR_SCHEME, COLOR_SCHEME_DARK);
+        intent.putExtra(CustomTabActivityTimeoutHandler.EXTRA_TIMEOUT_MINUTES, 15);
+        intent.putExtra(CustomTabActivityTimeoutHandler.EXTRA_TIMEOUT_PENDING_INTENT, timeoutPi);
+        intent.putExtra(CustomTabResumeManager.EXTRA_EMBEDDER_TAB_ID, "embedder-tab-123");
+        intent.putExtra(CustomTabResumeManager.EXTRA_RESTORE_TAB, true);
+        intent.putExtra(CustomTabResumeManager.EXTRA_MAX_RESUMPTION_TABS, 12);
+        intent.putExtra(CustomTabResumeManager.EXTRA_RESUMPTION_TAB_TTL_MS, 86_400_000L);
+        intent.putExtra(IntentHandler.EXTRA_FEDCM_ID, 77);
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TRANSLUCENT_BACKGROUND, 0x99112233);
+
+        int countBeforeLaunch =
+                RecordHistogram.getHistogramTotalCountForTesting(
+                        CustomTabsFeatureUsage.CUSTOM_TABS_FEATURE_USAGE_HISTOGRAM);
+        CustomTabIntentDataProvider originalProvider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_DARK);
+        int countAfterLaunch =
+                RecordHistogram.getHistogramTotalCountForTesting(
+                        CustomTabsFeatureUsage.CUSTOM_TABS_FEATURE_USAGE_HISTOGRAM);
+        assertTrue(
+                "Expected CustomTabs.FeatureUsage samples on initial launch",
+                countAfterLaunch > countBeforeLaunch);
+
+        CustomTabIntentDataHolder holder = originalProvider.getCustomTabIntentDataHolder();
+        assertNotNull(holder);
+        assertEquals(COLOR_SCHEME_DARK, holder.mColorScheme);
+        assertEquals(Integer.valueOf(15), originalProvider.getTimeoutMinutes());
+        assertEquals(timeoutPi, originalProvider.getTimeoutPendingIntent());
+        assertEquals("embedder-tab-123", originalProvider.getEmbedderTabId());
+        assertTrue(originalProvider.isRestoreTabRequested());
+        assertEquals(Integer.valueOf(12), originalProvider.getMaxResumptionTabs());
+        assertEquals(Long.valueOf(86_400_000L), originalProvider.getResumptionTabTtlMs());
+        assertEquals(Integer.valueOf(77), originalProvider.getFedCmId());
+        assertTrue(originalProvider.hasTranslucentBackgroundColor());
+
+        Parcel parcel = Parcel.obtain();
+        CustomTabIntentDataHolder restoredHolder;
+        try {
+            holder.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            restoredHolder = CustomTabIntentDataHolder.CREATOR.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
+        }
+
+        HistogramWatcher noUmaOnRestore =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(CustomTabsFeatureUsage.CUSTOM_TABS_FEATURE_USAGE_HISTOGRAM)
+                        .build();
+        CustomTabIntentDataProvider restoredProvider =
+                new CustomTabIntentDataProvider(
+                        new Intent(), mContext, COLOR_SCHEME_DARK, restoredHolder);
+        noUmaOnRestore.assertExpected();
+
+        assertEquals(
+                COLOR_SCHEME_DARK, restoredProvider.getCustomTabIntentDataHolder().mColorScheme);
+        assertEquals(Integer.valueOf(15), restoredProvider.getTimeoutMinutes());
+        assertEquals(timeoutPi, restoredProvider.getTimeoutPendingIntent());
+        assertEquals("embedder-tab-123", restoredProvider.getEmbedderTabId());
+        assertTrue(restoredProvider.isRestoreTabRequested());
+        assertEquals(Integer.valueOf(12), restoredProvider.getMaxResumptionTabs());
+        assertEquals(Long.valueOf(86_400_000L), restoredProvider.getResumptionTabTtlMs());
+        assertEquals(Integer.valueOf(77), restoredProvider.getFedCmId());
+        assertTrue(restoredProvider.hasTranslucentBackgroundColor());
+
+        CustomTabIntentDataProvider defaultProvider =
+                new CustomTabIntentDataProvider(new Intent(), mContext, COLOR_SCHEME_LIGHT);
+        assertEquals(
+                CustomTabsIntent.COLOR_SCHEME_SYSTEM,
+                defaultProvider.getCustomTabIntentDataHolder().mColorScheme);
+        assertNull(defaultProvider.getTimeoutMinutes());
+        assertNull(defaultProvider.getTimeoutPendingIntent());
+        assertNull(defaultProvider.getEmbedderTabId());
+        assertFalse(defaultProvider.isRestoreTabRequested());
+        assertNull(defaultProvider.getMaxResumptionTabs());
+        assertNull(defaultProvider.getResumptionTabTtlMs());
+        assertNull(defaultProvider.getFedCmId());
+        assertFalse(defaultProvider.hasTranslucentBackgroundColor());
+    }
+
+    @Test
+    public void testEphemeralCct_ignoresResumptionExtras() {
+        Intent intent = new CustomTabsIntent.Builder().build().intent;
+        intent.putExtra(CustomTabsIntent.EXTRA_ENABLE_EPHEMERAL_BROWSING, true);
+        intent.putExtra(CustomTabResumeManager.EXTRA_EMBEDDER_TAB_ID, "ephemeral-tab-id");
+        intent.putExtra(CustomTabResumeManager.EXTRA_RESTORE_TAB, true);
+        intent.putExtra(CustomTabResumeManager.EXTRA_MAX_RESUMPTION_TABS, 10);
+        intent.putExtra(CustomTabResumeManager.EXTRA_RESUMPTION_TAB_TTL_MS, 60_000L);
+
+        CustomTabIntentDataProvider provider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        assertEquals(CustomTabProfileType.EPHEMERAL, provider.getCustomTabMode());
+        assertNull(provider.getEmbedderTabId());
+        assertFalse(provider.isRestoreTabRequested());
+        assertNull(provider.getMaxResumptionTabs());
+        assertNull(provider.getResumptionTabTtlMs());
+
+        Parcel parcel = Parcel.obtain();
+        CustomTabIntentDataHolder restoredHolder;
+        try {
+            provider.getCustomTabIntentDataHolder().writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            restoredHolder = CustomTabIntentDataHolder.CREATOR.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
+        }
+
+        CustomTabIntentDataProvider restoredProvider =
+                new CustomTabIntentDataProvider(
+                        new Intent(), mContext, COLOR_SCHEME_LIGHT, restoredHolder);
+        assertNull(restoredProvider.getEmbedderTabId());
+        assertFalse(restoredProvider.isRestoreTabRequested());
+        assertNull(restoredProvider.getMaxResumptionTabs());
+        assertNull(restoredProvider.getResumptionTabTtlMs());
+    }
+
+    @Test
+    public void testIncognitoReconstructFromSavedDataHolder_timeoutColorSchemeAndUmaGating() {
+        PendingIntent timeoutPi =
+                PendingIntent.getBroadcast(
+                        mContext,
+                        12,
+                        new Intent("incognito_timeout"),
+                        IntentUtils.getPendingIntentMutabilityFlag(true));
+        Intent intent = new CustomTabsIntent.Builder().build().intent;
+        intent.setData(Uri.parse("https://www.example.com/incognito"));
+        IncognitoCustomTabIntentDataProvider.addIncognitoExtrasForChromeFeatures(
+                intent, BrowserServicesIntentDataProvider.IncognitoCctCallerId.READ_LATER);
+        intent.setPackage(mContext.getPackageName());
+        IntentUtils.addTrustedIntentExtras(intent);
+        intent.putExtra(CustomTabsIntent.EXTRA_COLOR_SCHEME, COLOR_SCHEME_DARK);
+        intent.putExtra(CustomTabActivityTimeoutHandler.EXTRA_TIMEOUT_MINUTES, 25);
+        intent.putExtra(CustomTabActivityTimeoutHandler.EXTRA_TIMEOUT_PENDING_INTENT, timeoutPi);
+        intent.putExtra(CustomTabResumeManager.EXTRA_EMBEDDER_TAB_ID, "incognito-tab-id");
+        intent.putExtra(CustomTabResumeManager.EXTRA_RESTORE_TAB, true);
+        intent.putExtra(CustomTabResumeManager.EXTRA_MAX_RESUMPTION_TABS, 5);
+        intent.putExtra(CustomTabResumeManager.EXTRA_RESUMPTION_TAB_TTL_MS, 30_000L);
+
+        int countBeforeLaunch =
+                RecordHistogram.getHistogramTotalCountForTesting(
+                        CustomTabsFeatureUsage.CUSTOM_TABS_FEATURE_USAGE_HISTOGRAM);
+        IncognitoCustomTabIntentDataProvider originalProvider =
+                new IncognitoCustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_DARK);
+        int countAfterLaunch =
+                RecordHistogram.getHistogramTotalCountForTesting(
+                        CustomTabsFeatureUsage.CUSTOM_TABS_FEATURE_USAGE_HISTOGRAM);
+        assertTrue(
+                "Expected CustomTabs.FeatureUsage samples on initial incognito launch",
+                countAfterLaunch > countBeforeLaunch);
+
+        CustomTabIntentDataHolder holder = originalProvider.getCustomTabIntentDataHolder();
+        assertNotNull(holder);
+        assertEquals(COLOR_SCHEME_DARK, holder.mColorScheme);
+        assertEquals(Integer.valueOf(25), originalProvider.getTimeoutMinutes());
+        assertEquals(timeoutPi, originalProvider.getTimeoutPendingIntent());
+        assertNull(originalProvider.getEmbedderTabId());
+        assertFalse(originalProvider.isRestoreTabRequested());
+        assertNull(originalProvider.getMaxResumptionTabs());
+        assertNull(originalProvider.getResumptionTabTtlMs());
+
+        Parcel parcel = Parcel.obtain();
+        CustomTabIntentDataHolder restoredHolder;
+        try {
+            holder.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            restoredHolder = CustomTabIntentDataHolder.CREATOR.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
+        }
+
+        HistogramWatcher noUmaOnRestore =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(CustomTabsFeatureUsage.CUSTOM_TABS_FEATURE_USAGE_HISTOGRAM)
+                        .build();
+        IncognitoCustomTabIntentDataProvider restoredProvider =
+                new IncognitoCustomTabIntentDataProvider(
+                        new Intent(), mContext, COLOR_SCHEME_DARK, restoredHolder);
+        noUmaOnRestore.assertExpected();
+
+        assertEquals(
+                COLOR_SCHEME_DARK, restoredProvider.getCustomTabIntentDataHolder().mColorScheme);
+        assertEquals(Integer.valueOf(25), restoredProvider.getTimeoutMinutes());
+        assertEquals(timeoutPi, restoredProvider.getTimeoutPendingIntent());
+        assertNull(restoredProvider.getEmbedderTabId());
+        assertFalse(restoredProvider.isRestoreTabRequested());
+        assertNull(restoredProvider.getMaxResumptionTabs());
+        assertNull(restoredProvider.getResumptionTabTtlMs());
     }
 
     @Test
@@ -1978,7 +2253,6 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.CCT_CONTEXTUAL_MENU_ITEMS)
     public void testGetCustomConentActions_noneDefined() {
         Intent intent = new CustomTabsIntent.Builder().build().intent;
 
@@ -1988,7 +2262,6 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.CCT_CONTEXTUAL_MENU_ITEMS)
     public void testGetCustomContentActions_returnsListOfCustomContentAction_whenDefined() {
         int id = 1;
         String label = "Pin Image";
@@ -2392,13 +2665,20 @@ public class CustomTabIntentDataProviderTest {
                         eq(tabProvider), eq(dataProvider), eq(outboundIntent), eq(viewId));
     }
 
+    private Intent createTabbedCctIntent() {
+        Intent intent = new Intent();
+        intent.putExtra(IntentHandler.EXTRA_CALLING_ACTIVITY_PACKAGE, PACKAGE);
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ACCOUNT_ID, "account_1");
+        return intent;
+    }
+
     @Test
     @DisableFeatures({
         ChromeFeatureList.TABBED_CCT_IF_ALLOWED_BY_EMBEDDER,
         ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER
     })
     public void isTabbedCctEnabled_bothFlagsDisabled_returnsFalse() {
-        Intent intent = new Intent();
+        Intent intent = createTabbedCctIntent();
         intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ALLOWED_BY_EMBEDDER, true);
         intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, true);
         CustomTabIntentDataProvider provider =
@@ -2410,18 +2690,19 @@ public class CustomTabIntentDataProviderTest {
     @EnableFeatures(ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER)
     @DisableFeatures(ChromeFeatureList.TABBED_CCT_IF_ALLOWED_BY_EMBEDDER)
     public void isTabbedCctEnabled_embedderFlagEnabled_intentExtraEnabled_returnsTrue() {
-        Intent intent = new Intent();
+        Intent intent = createTabbedCctIntent();
         intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, true);
         CustomTabIntentDataProvider provider =
                 new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
         assertTrue(provider.isTabbedCctEnabled());
+        assertEquals("account_1", provider.getTabbedCctAccountId());
     }
 
     @Test
     @EnableFeatures(ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER)
     @DisableFeatures(ChromeFeatureList.TABBED_CCT_IF_ALLOWED_BY_EMBEDDER)
     public void isTabbedCctEnabled_embedderFlagEnabled_intentExtraDisabled_returnsFalse() {
-        Intent intent = new Intent();
+        Intent intent = createTabbedCctIntent();
         intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ALLOWED_BY_EMBEDDER, true);
         intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, false);
         CustomTabIntentDataProvider provider =
@@ -2433,7 +2714,7 @@ public class CustomTabIntentDataProviderTest {
     @EnableFeatures(ChromeFeatureList.TABBED_CCT_IF_ALLOWED_BY_EMBEDDER)
     @DisableFeatures(ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER)
     public void isTabbedCctEnabled_chromeFlagEnabled_intentExtraEnabled_returnsTrue() {
-        Intent intent = new Intent();
+        Intent intent = createTabbedCctIntent();
         intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ALLOWED_BY_EMBEDDER, true);
         CustomTabIntentDataProvider provider =
                 new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
@@ -2444,7 +2725,7 @@ public class CustomTabIntentDataProviderTest {
     @EnableFeatures(ChromeFeatureList.TABBED_CCT_IF_ALLOWED_BY_EMBEDDER)
     @DisableFeatures(ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER)
     public void isTabbedCctEnabled_chromeFlagEnabled_intentExtraDisabled_returnsFalse() {
-        Intent intent = new Intent();
+        Intent intent = createTabbedCctIntent();
         intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ALLOWED_BY_EMBEDDER, false);
         intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, true);
         CustomTabIntentDataProvider provider =
@@ -2458,7 +2739,7 @@ public class CustomTabIntentDataProviderTest {
         ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER
     })
     public void isTabbedCctEnabled_bothFlagsEnabled_eitherExtraEnabled_returnsTrue() {
-        Intent intent = new Intent();
+        Intent intent = createTabbedCctIntent();
         intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ALLOWED_BY_EMBEDDER, false);
         intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, true);
         CustomTabIntentDataProvider provider =
@@ -2472,12 +2753,99 @@ public class CustomTabIntentDataProviderTest {
         ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER
     })
     public void isTabbedCctEnabled_bothFlagsEnabled_bothExtrasDisabled_returnsFalse() {
-        Intent intent = new Intent();
+        Intent intent = createTabbedCctIntent();
         intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ALLOWED_BY_EMBEDDER, false);
         intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, false);
         CustomTabIntentDataProvider provider =
                 new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
         assertFalse(provider.isTabbedCctEnabled());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER)
+    public void isTabbedCctEnabled_missingAccountIdStillReturnsTrue_missingPackageReturnsFalse() {
+        Intent missingAccountIntent = new Intent();
+        missingAccountIntent.putExtra(IntentHandler.EXTRA_CALLING_ACTIVITY_PACKAGE, PACKAGE);
+        missingAccountIntent.putExtra(
+                CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, true);
+        CustomTabIntentDataProvider providerWithoutAccount =
+                new CustomTabIntentDataProvider(missingAccountIntent, mContext, COLOR_SCHEME_LIGHT);
+        assertTrue(providerWithoutAccount.isTabbedCctEnabled());
+        assertNull(providerWithoutAccount.getTabbedCctAccountId());
+
+        Intent missingPackageIntent = new Intent();
+        missingPackageIntent.putExtra(
+                CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ACCOUNT_ID, "account_1");
+        missingPackageIntent.putExtra(
+                CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, true);
+        CustomTabIntentDataProvider providerWithoutPackage =
+                new CustomTabIntentDataProvider(missingPackageIntent, mContext, COLOR_SCHEME_LIGHT);
+        assertFalse(providerWithoutPackage.isTabbedCctEnabled());
+    }
+
+    @Test
+    @EnableFeatures({
+        ChromeFeatureList.TABBED_CCT_IF_ALLOWED_BY_EMBEDDER,
+        ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER
+    })
+    public void isTabbedCctEnabled_disableAppTabRetentionExtra_returnsFalse() {
+        Intent intent = createTabbedCctIntent();
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ALLOWED_BY_EMBEDDER, true);
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, true);
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_DISABLE_APP_TAB_RETENTION, true);
+        CustomTabIntentDataProvider provider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        assertFalse(provider.isTabbedCctEnabled());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER)
+    public void isTabbedCctEnabled_partialCustomTab_returnsFalse() {
+        Intent intent = createTabbedCctIntent();
+        setIsTrustedCustomTab(intent);
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, true);
+        intent.putExtra(CustomTabsIntent.EXTRA_INITIAL_ACTIVITY_HEIGHT_PX, 400);
+        CustomTabIntentDataProvider provider =
+                new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
+        assertTrue(provider.isPartialCustomTab());
+        assertFalse(provider.isTabbedCctEnabled());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.TABBED_CCT_IF_ENABLED_BY_EMBEDDER)
+    public void shouldOpenTabSwitcherOnLaunch_gatedByTabbedCctEligibilityAndSurvivesParcel() {
+        Intent enabledIntent = createTabbedCctIntent();
+        enabledIntent.putExtra(
+                CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, true);
+        enabledIntent.putExtra(
+                CustomTabIntentDataProvider.EXTRA_TABBED_CCT_OPEN_TAB_SWITCHER, true);
+        CustomTabIntentDataProvider provider =
+                new CustomTabIntentDataProvider(enabledIntent, mContext, COLOR_SCHEME_LIGHT);
+        assertTrue(provider.shouldOpenTabSwitcherOnLaunch());
+
+        Parcel parcel = Parcel.obtain();
+        CustomTabIntentDataHolder restoredHolder;
+        try {
+            provider.getCustomTabIntentDataHolder().writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            restoredHolder = CustomTabIntentDataHolder.CREATOR.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
+        }
+        CustomTabIntentDataProvider restoredProvider =
+                new CustomTabIntentDataProvider(
+                        new Intent(), mContext, COLOR_SCHEME_LIGHT, restoredHolder);
+        assertTrue(restoredProvider.shouldOpenTabSwitcherOnLaunch());
+
+        Intent optedOutIntent = createTabbedCctIntent();
+        optedOutIntent.putExtra(
+                CustomTabIntentDataProvider.EXTRA_TABBED_CCT_ENABLED_BY_EMBEDDER, true);
+        optedOutIntent.putExtra(
+                CustomTabIntentDataProvider.EXTRA_TABBED_CCT_OPEN_TAB_SWITCHER, true);
+        optedOutIntent.putExtra(CustomTabIntentDataProvider.EXTRA_DISABLE_APP_TAB_RETENTION, true);
+        CustomTabIntentDataProvider optedOutProvider =
+                new CustomTabIntentDataProvider(optedOutIntent, mContext, COLOR_SCHEME_LIGHT);
+        assertFalse(optedOutProvider.shouldOpenTabSwitcherOnLaunch());
     }
 
     private int getOibStateForType(int type) {
@@ -2538,6 +2906,7 @@ public class CustomTabIntentDataProviderTest {
     }
 
     @Test
+    @EnableFeatures(ChromeFeatureList.CCT_OPEN_IN_BROWSER_BUTTON_IF_ALLOWED_BY_EMBEDDER)
     public void testReconstructFromSavedDataHolder() {
         CustomTabColorSchemeParams light =
                 new CustomTabColorSchemeParams.Builder()
@@ -2557,6 +2926,25 @@ public class CustomTabIntentDataProviderTest {
                         1,
                         new Intent("action"),
                         IntentUtils.getPendingIntentMutabilityFlag(true));
+        PendingIntent menuPi1 =
+                PendingIntent.getBroadcast(
+                        mContext,
+                        2,
+                        new Intent("menu_1"),
+                        IntentUtils.getPendingIntentMutabilityFlag(true));
+        PendingIntent menuPi2 =
+                PendingIntent.getBroadcast(
+                        mContext,
+                        3,
+                        new Intent("menu_2"),
+                        IntentUtils.getPendingIntentMutabilityFlag(true));
+        CustomContentAction customAction =
+                new CustomContentAction.Builder(
+                                9,
+                                "Custom Action",
+                                menuPi1,
+                                CustomTabsIntent.CONTENT_TARGET_TYPE_LINK)
+                        .build();
 
         Intent intent =
                 new CustomTabsIntent.Builder()
@@ -2564,15 +2952,34 @@ public class CustomTabIntentDataProviderTest {
                         .setColorSchemeParams(COLOR_SCHEME_DARK, dark)
                         .setActionButton(
                                 iconFittingToolbar, "action", actionPi, /* shouldTint= */ true)
+                        .addMenuItem("Menu 1", menuPi1)
+                        .addMenuItem("Menu 2", menuPi2)
+                        .addCustomContentAction(customAction)
+                        .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
                         .build()
                         .intent;
+        intent.setData(Uri.parse("https://www.example.com/cct"));
         setIsTrustedCustomTab(intent);
         intent.putExtra(CustomTabsIntent.EXTRA_ENABLE_EPHEMERAL_BROWSING, true);
         intent.putExtra(
                 CustomTabsIntent.EXTRA_TITLE_VISIBILITY_STATE, CustomTabsIntent.SHOW_PAGE_TITLE);
         intent.putExtra(CustomTabsIntent.EXTRA_ENABLE_URLBAR_HIDING, false);
         intent.putExtra(CustomTabsIntent.EXTRA_INITIAL_ACTIVITY_HEIGHT_PX, 300);
+        intent.putExtra(CustomTabsIntent.EXTRA_DEFAULT_SHARE_MENU_ITEM, true);
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_OPEN_IN_BROWSER_BUTTON_ALLOWED, true);
         intent.putExtra(CustomTabIntentDataProvider.EXTRA_INITIAL_BACKGROUND_COLOR, 0xFF123456);
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_TRANSLUCENT_BACKGROUND, 0x99112233);
+        intent.putExtra(
+                CustomTabIntentDataProvider.EXTRA_TWA_DISCLOSURE_UI,
+                BrowserServicesIntentDataProvider.TwaDisclosureUi.V1_INFOBAR);
+        intent.putExtra(
+                CustomTabsIntent.EXTRA_CLOSE_BUTTON_POSITION,
+                CustomTabsIntent.CLOSE_BUTTON_POSITION_END);
+        intent.putExtra(CustomTabsIntent.EXTRA_ACTIVITY_SIDE_SHEET_ENABLE_MAXIMIZATION, true);
+        intent.putExtra(
+                CustomTabsIntent.EXTRA_ACTIVITY_SIDE_SHEET_POSITION,
+                CustomTabsIntent.ACTIVITY_SIDE_SHEET_POSITION_START);
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_ANDROID_BROWSER_HELPER_VERSION, 77);
 
         CustomTabIntentDataProvider originalProvider =
                 new CustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
@@ -2635,6 +3042,14 @@ public class CustomTabIntentDataProviderTest {
                 originalProvider.getColorProvider().getInitialBackgroundColor(),
                 restoredLight.getColorProvider().getInitialBackgroundColor());
 
+        // Share state, share menu item, menu entries, and OIB-allowed.
+        assertEquals(CustomTabsIntent.SHARE_STATE_OFF, restoredLight.getShareButtonState());
+        assertTrue(restoredLight.shouldShowShareMenuItem());
+        assertEquals(List.of("Menu 1", "Menu 2"), restoredLight.getMenuTitles());
+        assertTrue(restoredHolder.mOpenInBrowserButtonAllowed);
+        assertEquals(CustomTabsIntent.SHARE_STATE_OFF, restoredHolder.mShareState);
+        assertTrue(restoredHolder.mDefaultShareMenuItem);
+
         // Custom buttons.
         assertEquals(1, originalProvider.getAllCustomButtons().size());
         assertEquals(
@@ -2656,7 +3071,52 @@ public class CustomTabIntentDataProviderTest {
         assertEquals(
                 originalProvider.getCustomButtonsOnToolbar().size(),
                 restoredLight.getCustomButtonsOnToolbar().size());
+        assertEquals(2, restoredLight.getCustomButtonsOnToolbar().size());
+        assertEquals(
+                ButtonType.CCT_OPEN_IN_BROWSER_BUTTON,
+                restoredLight.getCustomButtonsOnToolbar().get(1).getType());
         assertTrue(restoredHolder.mCustomButtonParams.get(0) instanceof CustomButtonParamsImpl);
+        assertEquals("https://www.example.com/cct", restoredLight.getUrlToLoad());
+        assertEquals(
+                originalProvider.getTranslucentBackgroundColor(mContext),
+                restoredLight.getTranslucentBackgroundColor(mContext));
+        assertEquals(
+                BrowserServicesIntentDataProvider.TwaDisclosureUi.V1_INFOBAR,
+                restoredLight.getTwaDisclosureUi());
+        assertEquals(
+                CustomTabsIntent.CLOSE_BUTTON_POSITION_END, restoredLight.getCloseButtonPosition());
+        assertTrue(restoredLight.showSideSheetMaximizeButton());
+        assertEquals(
+                CustomTabsIntent.ACTIVITY_SIDE_SHEET_POSITION_START,
+                restoredLight.getSideSheetPosition());
+        assertEquals(1, restoredLight.getCustomContentActions().size());
+        assertEquals(9, restoredLight.getCustomContentActions().get(0).getId());
+        assertEquals(77, restoredLight.getAndroidBrowserHelperVersion());
+
+        // Verify regular/popup CCT fields masked by ephemeral mode above.
+        Intent popupIntent = new CustomTabsIntent.Builder().build().intent;
+        setIsTrustedCustomTab(popupIntent);
+        popupIntent.putExtra(CustomTabIntentDataProvider.EXTRA_UI_TYPE, CustomTabsUiType.POPUP);
+        popupIntent.putExtra(IntentHandler.EXTRA_LAUNCHED_FROM_PACKAGE, "com.example.identity");
+        popupIntent.putExtra(
+                EXTRA_REQUESTED_WINDOW_FEATURES, new WindowFeatures(1, 2, 300, 400).toBundle());
+        CustomTabIntentDataProvider popupProvider =
+                new CustomTabIntentDataProvider(popupIntent, mContext, COLOR_SCHEME_LIGHT);
+        Parcel popupParcel = Parcel.obtain();
+        CustomTabIntentDataHolder restoredPopupHolder;
+        try {
+            popupProvider.getCustomTabIntentDataHolder().writeToParcel(popupParcel, 0);
+            popupParcel.setDataPosition(0);
+            restoredPopupHolder = CustomTabIntentDataHolder.CREATOR.createFromParcel(popupParcel);
+        } finally {
+            popupParcel.recycle();
+        }
+        CustomTabIntentDataProvider restoredPopup =
+                new CustomTabIntentDataProvider(
+                        new Intent(), mContext, COLOR_SCHEME_LIGHT, restoredPopupHolder);
+        assertEquals("com.example.identity", restoredPopup.getClientPackageNameIdentitySharing());
+        assertEquals(
+                new WindowFeatures(1, 2, 300, 400), restoredPopup.getRequestedWindowFeatures());
     }
 
     @Test
@@ -2776,10 +3236,17 @@ public class CustomTabIntentDataProviderTest {
     @Test
     public void testReconstructIncognitoFromSavedDataHolder() {
         Intent intent = new CustomTabsIntent.Builder().build().intent;
-        setIsTrustedCustomTab(intent);
-        intent.putExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_TAB, true);
+        intent.setData(Uri.parse("https://www.example.com/incognito"));
+        IncognitoCustomTabIntentDataProvider.addIncognitoExtrasForChromeFeatures(
+                intent, BrowserServicesIntentDataProvider.IncognitoCctCallerId.READ_LATER);
+        intent.setPackage(mContext.getPackageName());
+        IntentUtils.addTrustedIntentExtras(intent);
+        intent.putExtra(CustomTabIntentDataProvider.EXTRA_UI_TYPE, CustomTabsUiType.POPUP);
+        intent.putExtra(
+                EXTRA_REQUESTED_WINDOW_FEATURES, new WindowFeatures(5, 10, 200, 300).toBundle());
         intent.putExtra(
                 CustomTabsIntent.EXTRA_TITLE_VISIBILITY_STATE, CustomTabsIntent.SHOW_PAGE_TITLE);
+        intent.putExtra(CustomTabsIntent.EXTRA_DEFAULT_SHARE_MENU_ITEM, true);
 
         IncognitoCustomTabIntentDataProvider originalProvider =
                 new IncognitoCustomTabIntentDataProvider(intent, mContext, COLOR_SCHEME_LIGHT);
@@ -2807,5 +3274,14 @@ public class CustomTabIntentDataProviderTest {
         assertEquals(
                 originalProvider.getTitleVisibilityState(),
                 restoredProvider.getTitleVisibilityState());
+        assertTrue(originalProvider.shouldShowShareMenuItem());
+        assertTrue(restoredProvider.shouldShowShareMenuItem());
+        assertTrue(restoredHolder.mDefaultShareMenuItem);
+        assertEquals("https://www.example.com/incognito", restoredProvider.getUrlToLoad());
+        assertEquals(
+                BrowserServicesIntentDataProvider.IncognitoCctCallerId.READ_LATER,
+                restoredProvider.getFeatureIdForMetricsCollection());
+        assertEquals(
+                new WindowFeatures(5, 10, 200, 300), restoredProvider.getRequestedWindowFeatures());
     }
 }

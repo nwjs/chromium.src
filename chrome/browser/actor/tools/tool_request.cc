@@ -8,6 +8,7 @@
 
 #include "base/notimplemented.h"
 #include "chrome/browser/actor/actor_surface.h"
+#include "chrome/browser/actor/execution_engine_dispatcher.h"
 #include "chrome/browser/actor/tools/registry/tool_definition.h"
 #include "chrome/browser/actor/tools/tool.h"
 #include "content/public/browser/web_contents.h"
@@ -31,6 +32,10 @@ std::optional<ToolDefinition> ToolRequest::GetToolDefinition() {
   return std::nullopt;
 }
 
+const PageToolRequest* ToolRequest::AsPageToolRequest() const {
+  return nullptr;
+}
+
 bool ToolRequest::IsFollowup() const {
   return is_followup_;
 }
@@ -43,10 +48,6 @@ bool ToolRequest::IsTabScoped() const {
   return !GetActorSurfaceHandle().is_null();
 }
 
-bool ToolRequest::AddsTabToObservationSet() const {
-  return IsTabScoped();
-}
-
 GURL ToolRequest::GetURLForJournal() const {
   return GURL::EmptyGURL();
 }
@@ -57,6 +58,13 @@ ActorSurfaceHandle ToolRequest::GetActorSurfaceHandle() const {
 
 std::string ToolRequest::JournalEvent() const {
   return std::string(Name());
+}
+
+// Defaults to true because most tools interact with a WebContents.
+// Override to return false if the tool does not use a WebContents,
+// or can run on a crashed tab.
+bool ToolRequest::ActsOnWebContents() const {
+  return true;
 }
 
 bool ToolRequest::RequiresUrlCheckInCurrentTab() const {
@@ -88,6 +96,11 @@ void ToolRequest::SetSkipObservationDelay(bool skip_observation_delay) {
 
 bool ToolRequest::RequiresOpeningWebContents() const {
   return false;
+}
+
+std::unique_ptr<ExecutionEngineDispatcher> ToolRequest::CreateDispatcher()
+    const {
+  return nullptr;
 }
 
 TabToolRequest::TabToolRequest(ActorSurfaceHandle actor_surface_handle)

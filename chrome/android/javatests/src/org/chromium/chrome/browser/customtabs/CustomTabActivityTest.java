@@ -10,13 +10,11 @@ import static androidx.browser.customtabs.CustomTabsIntent.EXTRA_INITIAL_ACTIVIT
 import static androidx.browser.customtabs.CustomTabsIntent.EXTRA_INITIAL_ACTIVITY_WIDTH_PX;
 import static androidx.browser.customtabs.CustomTabsIntent.SHARE_STATE_ON;
 import static androidx.test.espresso.matcher.ViewMatchers.assertThat;
-import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.platform.app.InstrumentationRegistry.getInstrumentation;
 
 import static com.google.common.truth.Truth.assertThat;
 
-import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
@@ -30,10 +28,10 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
 import static org.chromium.chrome.browser.customtabs.CustomTabsTestUtils.createTestBitmap;
 import static org.chromium.chrome.test.util.ChromeTabUtils.getTabCountOnUiThread;
 import static org.chromium.components.content_settings.PrefNames.COOKIE_CONTROLS_MODE;
-import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
 
 import android.app.Activity;
 import android.app.Instrumentation;
@@ -180,6 +178,7 @@ import org.chromium.chrome.test.OverrideContextWrapperTestRule;
 import org.chromium.chrome.test.transit.CctTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
+import org.chromium.chrome.test.transit.page.CctPageStation;
 import org.chromium.chrome.test.transit.page.ReferrerCondition;
 import org.chromium.chrome.test.util.ActivityTestUtils;
 import org.chromium.chrome.test.util.ChromeTabUtils;
@@ -412,7 +411,7 @@ public class CustomTabActivityTest {
                         ApplicationProvider.getApplicationContext(),
                         0,
                         new Intent(),
-                        IntentUtils.getPendingIntentMutabilityFlag(true));
+                        IntentUtils.getPendingIntentMutabilityFlag(false));
 
         bundle.putInt(CustomTabsIntent.KEY_ID, sIdToIncrement++);
         bundle.putString(CustomTabsIntent.KEY_DESCRIPTION, description);
@@ -863,7 +862,6 @@ public class CustomTabActivityTest {
 
     @Test
     @SmallTest
-    @DisabledTest(message = "https://crbug.com/382122726")
     public void testBottomBar_withTint() {
         final int numItems = 3;
         final Bitmap expectedIcon = createTestBitmap(48, 24);
@@ -1065,7 +1063,6 @@ public class CustomTabActivityTest {
 
     @Test
     @SmallTest
-    @DisabledTest(message = "https://crbug.com/40828831")
     public void testLoadNewUrlWithSession() throws Exception {
         final Context context = ApplicationProvider.getApplicationContext();
         final Intent intent =
@@ -1087,26 +1084,10 @@ public class CustomTabActivityTest {
                             ChromeTabUtils.getUrlStringOnUiThread(getActivity().getActivityTab()),
                             is(mTestPage));
                 });
+        intent.setData(Uri.parse(mTestPage2));
         Assert.assertTrue(
                 "CustomTabContentHandler can't handle intent with same session",
-                ThreadUtils.runOnUiThreadBlocking(
-                        () -> {
-                            intent.setData(Uri.parse(mTestPage2));
-                            return SessionDataHolder.getInstance().handleIntent(intent);
-                        }));
-        final Tab tab = getActivity().getActivityTab();
-        final CallbackHelper pageLoadFinishedHelper = new CallbackHelper();
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    tab.addObserver(
-                            new TabObserver() {
-                                @Override
-                                public void onPageLoadFinished(Tab tab, GURL url) {
-                                    pageLoadFinishedHelper.notifyCalled();
-                                }
-                            });
-                });
-        pageLoadFinishedHelper.waitForCallback(0);
+                handleIntentAndWaitForPageLoad(getActivity().getActivityTab(), intent));
         CriteriaHelper.pollInstrumentationThread(
                 () -> {
                     Criteria.checkThat(
@@ -1144,7 +1125,7 @@ public class CustomTabActivityTest {
                                         }
                                     });
                 });
-        DOMUtils.clickNode(mCustomTabActivityTestRule.getWebContents(), "new_window");
+        DOMUtils.clickNodeWithJavaScript(mCustomTabActivityTestRule.getWebContents(), "new_window");
 
         openTabHelper.waitForCallback(0, 1);
         assertEquals(
@@ -2138,11 +2119,9 @@ public class CustomTabActivityTest {
     public void testHistoryNoSpeculation() throws Exception {
         Context context = getInstrumentation().getTargetContext().getApplicationContext();
         Intent intent = CustomTabsIntentTestUtils.createMinimalCustomTabIntent(context, mTestPage);
-        mCustomTabActivityTestRule.startCustomTabActivityWithIntent(intent);
-        final Tab tab = mCustomTabActivityTestRule.getActivity().getActivityTab();
-        ThreadUtils.runOnUiThreadBlocking(
-                (Runnable) () -> tab.loadUrl(new LoadUrlParams(mTestPage2)));
-        ChromeTabUtils.waitForTabPageLoaded(tab, mTestPage2);
+        CctPageStation page = mCustomTabActivityTestRule.startCustomTabActivityWithIntent(intent);
+        page = page.loadPageProgrammatically(mTestPage2);
+        final Tab tab = page.getTab();
 
         Assert.assertTrue(tab.canGoBack());
         Assert.assertFalse(tab.canGoForward());
@@ -2315,17 +2294,7 @@ public class CustomTabActivityTest {
         connection.newSession(token.getToken());
         setCanUseHiddenTabForSession(token, true);
         Assert.assertTrue(connection.mayLaunchUrl(token.getToken(), Uri.parse(url), null, null));
-        CriteriaHelper.pollUiThread(
-                () -> {
-                    Criteria.checkThat(
-                            connection.getHiddenTabForTesting(), Matchers.notNullValue());
-                });
-        Tab hiddenTab =
-                ThreadUtils.runOnUiThreadBlocking(
-                        () -> {
-                            return connection.getHiddenTabForTesting();
-                        });
-        ChromeTabUtils.waitForTabPageLoaded(hiddenTab, url);
+        CustomTabsTestUtils.ensureCompletedSpeculationForUrl(url);
         String actualHeader = webServer.getLastRequest("/ok.html").headerValue("X-CCT-Client-Data");
         assertEquals(expectedHeader, actualHeader);
         webServer.shutdown();
@@ -2450,7 +2419,7 @@ public class CustomTabActivityTest {
             return;
         }
 
-        onViewWaiting(allOf(withId(R.id.custom_tabs_sidepanel_maximize), isDisplayed()));
+        waitForView(withId(R.id.custom_tabs_sidepanel_maximize));
         View toolbarView = mCustomTabActivityTestRule.getActivity().findViewById(R.id.toolbar);
         CustomTabToolbar toolbar = (CustomTabToolbar) toolbarView;
         ImageButton maximizeButton = toolbar.getMaximizeButtonForTest();
@@ -2466,7 +2435,7 @@ public class CustomTabActivityTest {
         assertEquals("The window should be max width", maxWidth, attrs.width);
 
         ThreadUtils.runOnUiThreadBlocking((Runnable) maximizeButton::performClick);
-        onViewWaiting(allOf(withId(R.id.custom_tabs_sidepanel_maximize), isDisplayed()));
+        waitForView(withId(R.id.custom_tabs_sidepanel_maximize));
 
         CriteriaHelper.pollInstrumentationThread(
                 () ->
@@ -2620,17 +2589,7 @@ public class CustomTabActivityTest {
             setCanUseHiddenTabForSession(token, true);
             Assert.assertTrue(
                     connection.mayLaunchUrl(token.getToken(), Uri.parse(url), null, null));
-            CriteriaHelper.pollUiThread(
-                    () -> {
-                        Criteria.checkThat(
-                                connection.getHiddenTabForTesting(), Matchers.notNullValue());
-                    });
-            Tab hiddenTab =
-                    ThreadUtils.runOnUiThreadBlocking(
-                            () -> {
-                                return connection.getHiddenTabForTesting();
-                            });
-            ChromeTabUtils.waitForTabPageLoaded(hiddenTab, url);
+            CustomTabsTestUtils.ensureCompletedSpeculationForUrl(url);
         } else {
             mCustomTabActivityTestRule.startCustomTabActivityWithIntent(intent);
         }
@@ -2849,6 +2808,28 @@ public class CustomTabActivityTest {
         return token;
     }
 
+    private boolean handleIntentAndWaitForPageLoad(Tab tab, Intent intent) throws TimeoutException {
+        CallbackHelper helper = new CallbackHelper();
+        TabObserver observer =
+                new TabObserver() {
+                    @Override
+                    public void onPageLoadFinished(Tab t, GURL url) {
+                        t.removeObserver(this);
+                        helper.notifyCalled();
+                    }
+                };
+        boolean handled =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            tab.addObserver(observer);
+                            if (SessionDataHolder.getInstance().handleIntent(intent)) return true;
+                            tab.removeObserver(observer);
+                            return false;
+                        });
+        if (handled) helper.waitForCallback(0);
+        return handled;
+    }
+
     private SessionHolder warmUpAndLaunchUrlWithSession() throws Exception {
         return warmUpAndLaunchUrlWithSession(
                 CustomTabsIntentTestUtils.createMinimalCustomTabIntent(
@@ -2894,16 +2875,22 @@ public class CustomTabActivityTest {
 
     private static List<HistoryItem> getHistory(Tab tab) throws TimeoutException {
         final TestBrowsingHistoryObserver historyObserver = new TestBrowsingHistoryObserver();
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    Profile profile = Profile.fromWebContents(tab.getWebContents());
-                    BrowsingHistoryBridge historyService = new BrowsingHistoryBridge(profile);
-                    historyService.setObserver(historyObserver);
-                    String historyQueryFilter = "";
-                    historyService.queryHistory(historyQueryFilter);
-                });
-        historyObserver.getQueryCallback().waitForCallback(0);
-        return historyObserver.getHistoryQueryResults();
+        BrowsingHistoryBridge historyService =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            Profile profile = Profile.fromWebContents(tab.getWebContents());
+                            BrowsingHistoryBridge service = new BrowsingHistoryBridge(profile);
+                            service.setObserver(historyObserver);
+                            String historyQueryFilter = "";
+                            service.queryHistory(historyQueryFilter);
+                            return service;
+                        });
+        try {
+            historyObserver.getQueryCallback().waitForCallback(0);
+            return historyObserver.getHistoryQueryResults();
+        } finally {
+            ThreadUtils.runOnUiThreadBlocking(historyService::destroy);
+        }
     }
 
     private void assertLastLaunchedClientAppRecorded(
@@ -2949,12 +2936,9 @@ public class CustomTabActivityTest {
     public void testBackPressNavigationFailure() {
         Context context = getInstrumentation().getTargetContext().getApplicationContext();
         Intent intent = CustomTabsIntentTestUtils.createMinimalCustomTabIntent(context, mTestPage);
-        mCustomTabActivityTestRule.startCustomTabActivityWithIntent(intent);
-        final Tab tab = getActivity().getActivityTab();
-
-        ThreadUtils.runOnUiThreadBlocking(
-                (Runnable) () -> tab.loadUrl(new LoadUrlParams(mTestPage2)));
-        ChromeTabUtils.waitForTabPageLoaded(tab, mTestPage2);
+        mCustomTabActivityTestRule
+                .startCustomTabActivityWithIntent(intent)
+                .loadPageProgrammatically(mTestPage2);
 
         BackPressHandler navigationHandler =
                 getActivity()
@@ -3196,12 +3180,12 @@ public class CustomTabActivityTest {
         assertEquals(
                 mTestPage,
                 ChromeTabUtils.getUrlStringOnUiThread(recreatedActivity.getActivityTab()));
-        onViewWaiting(withId(R.id.toolbar))
+        waitForView(withId(R.id.toolbar))
                 .check(
                         (view, e) -> {
                             ColorDrawable toolbarBg = (ColorDrawable) view.getBackground();
                             assertEquals(Color.BLUE, toolbarBg.getColor());
                         });
-        onViewWaiting(withId(R.id.title_bar));
+        waitForView(withId(R.id.title_bar));
     }
 }

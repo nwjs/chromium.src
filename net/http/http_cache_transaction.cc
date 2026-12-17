@@ -50,7 +50,7 @@
 #include "net/base/load_flags.h"
 #include "net/base/load_timing_info.h"
 #include "net/base/net_errors.h"
-#include "net/base/task/task_runner.h"
+#include "net/base/scheduler/task_runner.h"
 #include "net/base/trace_constants.h"
 #include "net/base/transport_info.h"
 #include "net/base/upload_data_stream.h"
@@ -327,6 +327,7 @@ int HttpCache::Transaction::Read(IOBuffer* buf,
   read_buf_len_ = buf_len;
   int rv = TransitionToReadingState();
   if (rv != OK || next_state_ == STATE_NONE) {
+    read_buf_ = nullptr;
     return rv;
   }
 
@@ -335,6 +336,8 @@ int HttpCache::Transaction::Read(IOBuffer* buf,
   if (rv == ERR_IO_PENDING) {
     DCHECK(callback_.is_null());
     callback_ = std::move(callback);
+  } else {
+    read_buf_ = nullptr;
   }
   return rv;
 }
@@ -2228,6 +2231,9 @@ int HttpCache::Transaction::DoUpdateCachedResponse() {
   response_.network_accessed = new_response_->network_accessed;
   response_.unused_since_prefetch = new_response_->unused_since_prefetch;
   response_.restricted_prefetch = new_response_->restricted_prefetch;
+  const bool became_credentialed = !response_.was_fetched_with_credentials &&
+                                   request_->may_include_credentials;
+  response_.was_fetched_with_credentials |= request_->may_include_credentials;
   response_.ssl_info = new_response_->ssl_info;
   response_.dns_aliases = new_response_->dns_aliases;
 
@@ -2236,7 +2242,12 @@ int HttpCache::Transaction::DoUpdateCachedResponse() {
   // Update the data with the new/updated request headers.
   response_.vary_data.Init(request_->extra_headers, *response_.headers);
 
-  if (UpdateAndReportCacheability(*response_.headers)) {
+  // Once reading has started, response metadata cannot be rewritten to disk
+  // (see below). A false->true flip only happens for a credentialed request
+  // (which is already allowed to see the data), so doom the entry to stop
+  // future anonymous requests from reading it while disk metadata says false.
+  if (UpdateAndReportCacheability(*response_.headers) ||
+      (reading_ && became_credentialed)) {
     if (!entry_->IsDoomed()) {
       int ret = cache_->DoomEntry(cache_key_, nullptr);
       DCHECK_EQ(OK, ret);
@@ -2441,7 +2452,7 @@ int HttpCache::Transaction::DoPartialHeadersReceived() {
 int HttpCache::Transaction::DoHeadersPhaseCannotProceed(int result) {
   // If its the Start state machine and it cannot proceed due to a cache
   // failure, restart this transaction.
-  DCHECK(!reading_);
+  CHECK(!reading_);
 
   entry_.reset();
   new_entry_.reset();
@@ -3124,6 +3135,14 @@ int HttpCache::Transaction::BeginCacheValidation() {
         UpdateCacheEntryStatus(CacheEntryStatus::ENTRY_CANT_CONDITIONALIZE);
       }
       if (partial_) {
+        if (reading_) {
+          // Response headers were already returned to the caller, so do not
+          // restart the partial request or open another cache entry.
+          DoomPartialEntry(/*delete_object=*/true);
+          mode_ = NONE;
+          TransitionToState(STATE_NONE);
+          return ERR_CACHE_READ_FAILURE;
+        }
         return DoRestartPartialRequest();
       }
       if (IsUsingURLFromNoVarySearchCache()) {
@@ -3172,6 +3191,7 @@ int HttpCache::Transaction::BeginPartialCacheValidation() {
 // This should only be called once per request.
 int HttpCache::Transaction::ValidateEntryHeadersAndContinue() {
   DCHECK_EQ(mode_, READ_WRITE);
+  CHECK(!reading_);
 
   if (!partial_->UpdateFromStoredHeaders(response_.headers.get(),
                                          entry_->GetEntry(), truncated_,
@@ -3261,6 +3281,7 @@ ValidationType HttpCache::Transaction::RequiresValidation() {
   //  - make sure we have a matching request method
   //  - watch out for cached responses that depend on authentication
 
+  vary_mismatch_ = false;
   if (response_.vary_data.is_valid() &&
       !response_.vary_data.MatchesRequest(request_->extra_headers,
                                           *response_.headers.get())) {
@@ -3887,7 +3908,7 @@ int HttpCache::Transaction::OnCacheReadError(int result, bool restart) {
   }
 
   if (restart) {
-    DCHECK(!reading_);
+    CHECK(!reading_);
     DCHECK(!network_trans_.get());
 
     // Since we are going to add this to a new entry, not recording histograms
@@ -3976,10 +3997,9 @@ int HttpCache::Transaction::DoPartialCacheReadCompleted(int result) {
 
 int HttpCache::Transaction::DoRestartPartialRequest() {
   // The stored data cannot be used. Get rid of it and restart this request.
+  CHECK(!reading_);
   net_log_.AddEvent(NetLogEventType::HTTP_CACHE_RESTART_PARTIAL_REQUEST);
 
-  // WRITE + Doom + STATE_INIT_ENTRY == STATE_CREATE_ENTRY (without an attempt
-  // to Doom the entry again).
   ResetPartialState(!range_requested_);
 
   CHECK(!IsUsingURLFromNoVarySearchCache());
@@ -3987,7 +4007,10 @@ int HttpCache::Transaction::DoRestartPartialRequest() {
   // Change mode to WRITE after ResetPartialState as that may have changed the
   // mode to NONE.
   mode_ = WRITE;
-  TransitionToState(STATE_CREATE_ENTRY);
+
+  // ResetPartialState got rid of our entry, but it might not actually be *the*
+  // active entry if something newer is operating on our cache key.
+  TransitionToState(STATE_INIT_ENTRY);
   return OK;
 }
 
@@ -4082,6 +4105,7 @@ void HttpCache::Transaction::SetResponse(const HttpResponseInfo& response) {
   if (response_.headers) {
     DCHECK(request_);
     response_.vary_data.Init(request_->extra_headers, *response_.headers);
+    response_.was_fetched_with_credentials = request_->may_include_credentials;
   }
 
   // Clear zstd decompression state unconditionally. This covers:

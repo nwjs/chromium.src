@@ -6,6 +6,7 @@
 
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
+#include "build/build_config.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
@@ -31,6 +32,10 @@
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/unowned_user_data/unowned_user_data_host.h"
 #include "ui/gfx/geometry/rect_f.h"
+
+#if BUILDFLAG(IS_CHROMEOS)
+#include "chromeos/ash/components/network/network_handler_test_helper.h"
+#endif
 
 using ::testing::Return;
 using ::testing::ReturnRef;
@@ -70,7 +75,7 @@ class LensSearchControllerTest : public testing::Test {
          {lens::features::kLensOverlayNonBlockingPrivacyNotice, {}},
          {lens::features::kLensOverlayNonBlockingPrivacyNoticeForImageSearch,
           {}}},
-        {lens::features::kLensSidePanelUnification});
+        {});
     TestingProfile::Builder profile_builder;
     profile_builder.AddTestingFactory(
         TemplateURLServiceFactory::GetInstance(),
@@ -119,6 +124,11 @@ class LensSearchControllerTest : public testing::Test {
 
  protected:
   content::BrowserTaskEnvironment task_environment_;
+#if BUILDFLAG(IS_CHROMEOS)
+  // Identity delegation reads the profile's cookie manager, which needs the
+  // NetworkHandler on ChromeOS.
+  ash::NetworkHandlerTestHelper network_handler_test_helper_;
+#endif
   content::RenderViewHostTestEnabler rvh_test_enabler_;
   base::test::ScopedFeatureList feature_list_;
   FakeVariationsClient fake_variations_client_;
@@ -186,6 +196,23 @@ TEST_F(LensSearchControllerTest, LensOverlayControllerFromTabInterface) {
   ON_CALL(tab_without_lens, GetUnownedUserDataHost())
       .WillByDefault(ReturnRef(empty_user_data_host));
   EXPECT_EQ(LensOverlayController::From(&tab_without_lens), nullptr);
+}
+
+TEST_F(LensSearchControllerTest, OpenLensOverlay_NotifiesWillOpenCallbacks) {
+  int call_count = 0;
+  base::CallbackListSubscription subscription =
+      controller_->RegisterWillOpenCallback(
+          base::BindRepeating([](int* count) { ++(*count); }, &call_count));
+
+  ON_CALL(mock_tab_interface_, IsActivated()).WillByDefault(Return(false));
+  controller_->OpenLensOverlay(lens::LensOverlayInvocationSource::kToolbar);
+  EXPECT_EQ(call_count, 0);
+  EXPECT_TRUE(controller_->IsOff());
+
+  ON_CALL(mock_tab_interface_, IsActivated()).WillByDefault(Return(true));
+  controller_->OpenLensOverlay(lens::LensOverlayInvocationSource::kToolbar);
+  EXPECT_EQ(call_count, 1);
+  EXPECT_FALSE(controller_->IsOff());
 }
 
 TEST_F(LensSearchControllerTest,

@@ -6,16 +6,11 @@ chrome/app/actor_strings.grdp
 chrome/app/app_management_strings.grdp
 chrome/app/bookmarks_strings.grdp
 chrome/app/certificate_manager.grdp
-chrome/app/chromeos_shared_strings.grdp
-chrome/app/chromeos_strings.grdp
 chrome/app/extensions_strings.grdp
 chrome/app/glic_strings.grdp
 chrome/app/gmc_strings.grdp
 chrome/app/media_live_preview_strings.grdp
 chrome/app/media_router_strings.grdp
-chrome/app/nearby_share_strings.grdp
-chrome/app/os_settings_search_tag_strings.grdp
-chrome/app/os_settings_strings.grdp
 chrome/app/password_manager_ui_strings.grdp
 chrome/app/printing_strings.grdp
 chrome/app/profiles_strings.grdp
@@ -103,7 +98,6 @@ chrome/app/resources/generated_resources_zu.xtb
 chrome/app/settings_search_tag_strings.grdp
 chrome/app/settings_strings.grdp
 chrome/app/shared_settings_strings.grdp
-chrome/app/sharesheet_strings.grdp
 chrome/app/shortcut_input_strings.grdp
 chrome/app/skills_strings.grdp
 chrome/app/support_tool_strings.grdp

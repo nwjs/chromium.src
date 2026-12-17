@@ -243,7 +243,7 @@ bool PasswordManagerClient::IsActorTaskActive() {
 
 void PasswordManagerClient::OnPasswordFilled(PasswordManagerDriver* driver) {}
 
-bool PasswordManagerClient::IsChromeSigninPage() const {
+bool PasswordManagerClient::IsPageEligibleForInlineQrCodeSignin() const {
   return false;
 }
 
@@ -253,5 +253,7 @@ ActionableError PasswordManagerClient::GetActionableError() const {
 
 void PasswordManagerClient::StartTrustedVaultKeyRetrieval(
     trusted_vault::TrustedVaultUserActionTriggerForUMA /*trigger*/) {}
+
+void PasswordManagerClient::StartSyncPassphraseDecryption() {}
 
 }  // namespace password_manager

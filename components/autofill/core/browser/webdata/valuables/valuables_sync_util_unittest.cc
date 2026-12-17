@@ -85,6 +85,44 @@ TEST(LoyaltyCardSyncUtilTest, CreateAutofillLoyaltyCardFromSpecifics) {
                                    TestLoyaltyCardSpecifics(kId1)));
 }
 
+// Tests that a valid Wallet pass view URL is converted in both directions.
+TEST(LoyaltyCardSyncUtilTest, PassViewUrl_RoundTrip) {
+  const GURL kPassViewUrl("https://pay.google.com/gp/v/valuable/1");
+  sync_pb::AutofillValuableSpecifics specifics = TestLoyaltyCardSpecifics(kId1);
+  specifics.set_pass_view_url(kPassViewUrl.spec());
+
+  LoyaltyCard card = CreateAutofillLoyaltyCardFromSpecifics(specifics);
+  EXPECT_EQ(card.pass_view_url(), kPassViewUrl);
+  EXPECT_EQ(CreateSpecificsFromLoyaltyCard(card, /*base_specifics=*/{})
+                .pass_view_url(),
+            kPassViewUrl.spec());
+}
+
+// Tests that invalid or non-Google pass view URLs are dropped without
+// rejecting the loyalty card.
+TEST(LoyaltyCardSyncUtilTest, PassViewUrl_InvalidUrlsAreDropped) {
+  for (const char* url : {"not a url", "http://pay.google.com/gp/v/valuable/1",
+                          "https://example.com/pass"}) {
+    SCOPED_TRACE(url);
+    sync_pb::AutofillValuableSpecifics specifics =
+        TestLoyaltyCardSpecifics(kId1);
+    specifics.set_pass_view_url(url);
+    LoyaltyCard card = CreateAutofillLoyaltyCardFromSpecifics(specifics);
+    EXPECT_TRUE(card.pass_view_url().is_empty());
+    EXPECT_EQ(card, TestLoyaltyCard());
+  }
+}
+
+// Tests that a pass view URL from `base_specifics` is cleared if the loyalty
+// card has none, so that invalid URLs do not stay around.
+TEST(LoyaltyCardSyncUtilTest, PassViewUrl_OverwritesBaseSpecifics) {
+  sync_pb::AutofillValuableSpecifics base_specifics;
+  base_specifics.set_pass_view_url("https://example.com/pass");
+  EXPECT_EQ(CreateSpecificsFromLoyaltyCard(TestLoyaltyCard(), base_specifics)
+                .pass_view_url(),
+            "");
+}
+
 TEST(LoyaltyCardSyncUtilTest, TrimAutofillValuableSpecificsDataForCaching) {
   EXPECT_EQ(TrimAutofillValuableSpecificsDataForCaching(
                 TestLoyaltyCardSpecifics(kId1))
@@ -187,6 +225,7 @@ TEST(OfferSyncUtilTest, CreateOfferDataFromValuableSpecifics) {
   EXPECT_EQ("50% off your next purchase",
             offer.GetDisplayStrings().value_prop_text);
   EXPECT_EQ("50% off", offer.GetOfferShortTitle());
+  EXPECT_EQ("Safeway", offer.issuer_name());
   EXPECT_EQ(GURL("https://safeway.com/offer-details"),
             offer.GetOfferDetailsUrl());
   EXPECT_THAT(offer.GetMerchantOrigins(),
@@ -228,6 +267,7 @@ TEST(OfferSyncUtilTest, CreateSpecificsFromOfferData) {
   EXPECT_EQ("https://safeway.com/offer-details", specifics.pass_view_url());
   EXPECT_EQ("SAFEWAY50", specifics.offer().offer_code());
   EXPECT_EQ("50% off", specifics.offer().offer_short_title());
+  EXPECT_EQ("Safeway", specifics.offer().issuer_name());
   EXPECT_EQ("50% off your next purchase", specifics.offer().description());
   EXPECT_EQ(123456789, specifics.offer().expiration_time_unix_epoch_micros());
   EXPECT_EQ(12345678, specifics.offer().issue_time_unix_epoch_micros());

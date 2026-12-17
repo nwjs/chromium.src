@@ -78,6 +78,7 @@
 <translation id="1620510694547887537">Cameră</translation>
 <translation id="162175252992296058">Portugheză cu tastatură S.U.A. internațională</translation>
 <translation id="1629521517399325891">Certificatul de utilizator nu este disponibil pentru autentificarea în rețea.</translation>
+<translation id="1639239467298939599">Se încarcă</translation>
 <translation id="1641780993263690097">Chineză Pinyin</translation>
 <translation id="164969095109328410">Dispozitiv Chrome</translation>
 <translation id="1661207570040737402">Ai folosit tot spațiul de stocare Drive în comun din Google Workspace.</translation>
@@ -240,6 +241,7 @@
 <translation id="2819519502129272135">Sincronizarea fișierelor este dezactivată</translation>
 <translation id="2820957248982571256">Se scanează...</translation>
 <translation id="2830077785865012357">Chineză Zhuyin</translation>
+<translation id="2838379631617906747">Se instalează</translation>
 <translation id="2843806747483486897">Schimbați valoarea prestabilită...</translation>
 <translation id="2873951654529031587">Coș de gunoi</translation>
 <translation id="2887314858867008269">SUA Colemak</translation>
@@ -558,7 +560,6 @@
 <translation id="5305688511332277257">Niciunul instalat</translation>
 <translation id="5317780077021120954">Salvează</translation>
 <translation id="5318819489018851358">Trimite cu Linux</translation>
-<translation id="5330145655348521461">Aceste fișiere au fost deschise pe alt desktop. Pentru a le vedea, treceți la <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />).</translation>
 <translation id="5330512191124428349">Obține informații</translation>
 <translation id="535792325654997756">Persoană cu pisici</translation>
 <translation id="5358764674931277">Rata de cadre</translation>
@@ -699,7 +700,6 @@
 <translation id="636254897931573416">Valoare nevalidă a potrivirii sufixului de domeniu</translation>
 <translation id="6364301859968397756">Spațiul de stocare al organizației este plin</translation>
 <translation id="6367976544441405720">Camionetă</translation>
-<translation id="637062427944097960">Acest fișier a fost deschis pe alt desktop. Pentru a-l vedea, treceți la <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />).</translation>
 <translation id="6394388407447716302">Numai în citire</translation>
 <translation id="6395575651121294044"><ph name="NUMBER_OF_FILES" /> elemente</translation>
 <translation id="6407769893376380348">Fișierul <ph name="FILE_NAME" /> nu a putut fi mutat deoarece este criptat.</translation>
@@ -1021,6 +1021,7 @@
 <translation id="8639391553632924850"><ph name="INPUT_LABEL" /> – port</translation>
 <translation id="8656407365183407932">Fișierele offline trebuiau eliminate</translation>
 <translation id="8656768832129462377">Nu verifica</translation>
+<translation id="8662978096466608964">Chrome nu poate seta imaginea de fundal.</translation>
 <translation id="8688591111840995413">Parolă greșită</translation>
 <translation id="8698464937041809063">Desen Google</translation>
 <translation id="8698877009525468705">Fișierul este confidențial și se supune restricțiilor impuse de politica implementată de administrator.</translation>

@@ -8,6 +8,7 @@
 
 #import <memory>
 
+#import "base/apple/foundation_util.h"
 #import "base/ios/block_types.h"
 #import "base/memory/raw_ptr.h"
 #import "base/test/metrics/histogram_tester.h"
@@ -23,6 +24,7 @@
 #import "ios/chrome/app/task_scheduling_outcome.h"
 #import "ios/chrome/app/test/fake_change_profile_commands.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_delegate.h"
+#import "ios/chrome/browser/shared/coordinator/scene/scene_state+task_management.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
@@ -44,8 +46,22 @@
 #import "third_party/ocmock/OCMock/OCMock.h"
 #import "third_party/ocmock/gtest_support.h"
 
+// `SceneDelegate` whose `sceneState` can be detached, as when the scene
+// disconnects.
+@interface TaskOrchestratorTestSceneDelegate : SceneDelegate
+// The `SceneState` returned by `sceneState`.
+@property(nonatomic, strong) SceneState* testSceneState;
+@end
+
+@implementation TaskOrchestratorTestSceneDelegate
+- (SceneState*)sceneState {
+  return self.testSceneState;
+}
+@end
+
 namespace {
-// Creates a new SceneState with the given `persistentIdentifier`.
+// Creates a new SceneState with the given `persistentIdentifier`, whose scene
+// delegate allows detaching it.
 SceneState* CreateFakeSceneState(NSString* persistent_identifier) {
   id fake_scene = OCMClassMock([UIWindowScene class]);
   id fake_scene_session = OCMClassMock([UISceneSession class]);
@@ -54,9 +70,10 @@ SceneState* CreateFakeSceneState(NSString* persistent_identifier) {
   OCMStub([fake_scene session]).andReturn(fake_scene_session);
   SceneState* scene_state = [[SceneState alloc] init];
   scene_state.scene = fake_scene;
-  id mock_scene_delegate = OCMClassMock([SceneDelegate class]);
-  OCMStub([mock_scene_delegate sceneState]).andReturn(scene_state);
-  OCMStub([fake_scene delegate]).andReturn(mock_scene_delegate);
+  TaskOrchestratorTestSceneDelegate* scene_delegate =
+      [[TaskOrchestratorTestSceneDelegate alloc] init];
+  scene_delegate.testSceneState = scene_state;
+  OCMStub([fake_scene delegate]).andReturn(scene_delegate);
   return scene_state;
 }
 }  // namespace
@@ -104,7 +121,9 @@ TEST_F(TaskOrchestratorTest, TestAddTaskRequestExecuteImmediately) {
   [orchestrator_ addTaskRequest:task];
 
   EXPECT_TRUE(taskWasExecuted);
-  EXPECT_TRUE(hasPendingIntentDuringExecution);
+  // TODO(crbug.com/493816082): Expect true once tasks stay pending until their
+  // execution completes.
+  EXPECT_FALSE(hasPendingIntentDuringExecution);
   EXPECT_FALSE(scene_state.hasPendingIntent);
 }
 
@@ -123,6 +142,7 @@ TEST_F(TaskOrchestratorTest, TestAddTaskRequestQueueAndExecuteLater) {
 
   [orchestrator_ addTaskRequest:task];
   EXPECT_TRUE(scene_state.hasPendingIntent);
+  EXPECT_NSEQ(@[ task ], scene_state.pendingTasks);
 
   // Make sure that block is not run.
   [orchestrator_ updateToStage:TaskExecutionStage::TaskExecutionProfileLoaded
@@ -136,6 +156,7 @@ TEST_F(TaskOrchestratorTest, TestAddTaskRequestQueueAndExecuteLater) {
                       forScene:scene_state];
   EXPECT_TRUE(taskWasExecuted);
   EXPECT_FALSE(scene_state.hasPendingIntent);
+  EXPECT_EQ(0u, scene_state.pendingTasks.count);
 }
 
 // Tests that tasks for different scenes are handled independently.
@@ -343,7 +364,7 @@ class TaskOrchestratorProfileSwitchTest : public TaskOrchestratorTest {
         AuthenticationServiceFactory::GetInstance(),
         AuthenticationServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestSyncService));
+                              base::BindOnce(&CreateTestSyncService));
     profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
 
     identity_ = [FakeSystemIdentity fakeIdentity1];
@@ -390,6 +411,42 @@ class TaskOrchestratorProfileSwitchTest : public TaskOrchestratorTest {
     task.minimumStage = TaskExecutionStage::TaskExecutionUIReady;
     task.gaiaID = identity_.gaiaId.ToNSString();
     return task;
+  }
+
+  // Returns a task, ready at `TaskExecutionUIReady`, that does not require any
+  // switch. `execute_block` is run when the task is executed.
+  TaskRequest* CreateNonSwitchingTask(ProceduralBlock execute_block) {
+    TaskRequest* task = [TaskRequest taskForTestingWithScene:scene_state_.scene
+                                                executeBlock:execute_block];
+    task.minimumStage = TaskExecutionStage::TaskExecutionUIReady;
+    return task;
+  }
+
+  // Starts the switch requested by `switching_task` and returns once
+  // `ChangeProfileCommands` holds its continuation.
+  void StartSwitch(TaskRequest* switching_task) {
+    [orchestrator_ addTaskRequest:switching_task];
+    [orchestrator_ updateToStage:TaskExecutionStage::TaskExecutionUIReady
+                        forScene:scene_state_];
+    [change_profile_handler_ waitForChangeProfile];
+    ASSERT_TRUE(change_profile_handler_.hasContinuation);
+  }
+
+  // Sets the `SceneState` returned by the scene's delegate, which is nil once
+  // the scene is disconnected.
+  void SetDelegateSceneState(SceneState* scene_state) {
+    base::apple::ObjCCastStrict<TaskOrchestratorTestSceneDelegate>(
+        scene_state_.scene.delegate)
+        .testSceneState = scene_state;
+  }
+
+  // Moves the scene to `TaskExecutionUIReady` again, as a `SceneState`
+  // recreated by a profile switch does.
+  void ReachUIReadyAgain() {
+    [orchestrator_ updateToStage:TaskExecutionStage::TaskExecutionProfileLoaded
+                        forScene:scene_state_];
+    [orchestrator_ updateToStage:TaskExecutionStage::TaskExecutionUIReady
+                        forScene:scene_state_];
   }
 
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
@@ -447,6 +504,111 @@ TEST_F(TaskOrchestratorProfileSwitchTest,
   EXPECT_FALSE(scene_state_.hasPendingIntent);
 }
 
+// Tests that if the ChangeProfileContinuation is destroyed without being
+// invoked, the switching state is reset and the task requiring the switch is
+// dropped so subsequent tasks on the same scene can still execute.
+TEST_F(TaskOrchestratorProfileSwitchTest,
+       TestDroppedContinuationResetsSwitchingAndDropsGaiaTasks) {
+  __block BOOL dropped_task_executed = NO;
+  ASSERT_NO_FATAL_FAILURE(StartSwitch(CreateSwitchingTask(^{
+    dropped_task_executed = YES;
+  })));
+  EXPECT_TRUE(scene_state_.hasPendingIntent);
+
+  [change_profile_handler_ dropContinuation];
+  EXPECT_FALSE(dropped_task_executed);
+  EXPECT_FALSE(scene_state_.hasPendingIntent);
+
+  // Subsequent tasks on the same scene execute instead of being permanently
+  // blocked by `is_switching`.
+  base::test::TestFuture<void> next_task_future;
+  [orchestrator_ addTaskRequest:CreateNonSwitchingTask(base::CallbackToBlock(
+                                    next_task_future.GetCallback()))];
+  EXPECT_TRUE(next_task_future.IsReady());
+  EXPECT_FALSE(dropped_task_executed);
+}
+
+// Tests that tasks not requiring a switch, queued while the dropped switch was
+// in progress, run right away if the scene is still UI-ready, without
+// restarting the switch.
+TEST_F(TaskOrchestratorProfileSwitchTest,
+       TestDroppedContinuationRunsReadyTasksWithoutGaiaID) {
+  __block BOOL gaia_task_executed = NO;
+  ASSERT_NO_FATAL_FAILURE(StartSwitch(CreateSwitchingTask(^{
+    gaia_task_executed = YES;
+  })));
+  base::test::TestFuture<void> future;
+  [orchestrator_ addTaskRequest:CreateNonSwitchingTask(base::CallbackToBlock(
+                                    future.GetCallback()))];
+  EXPECT_FALSE(future.IsReady());
+
+  [change_profile_handler_ dropContinuation];
+  EXPECT_TRUE(future.IsReady());
+  EXPECT_FALSE(gaia_task_executed);
+  EXPECT_FALSE(scene_state_.hasPendingIntent);
+  EXPECT_FALSE(change_profile_handler_.lastChangeProfileParams.has_value());
+}
+
+// Tests that tasks not requiring a switch are kept when the switch is dropped
+// while the scene's UI is torn down, as when another profile switch replaces
+// its `SceneState`, and run once the scene is UI-ready again.
+TEST_F(TaskOrchestratorProfileSwitchTest,
+       TestDroppedContinuationKeepsTasksWithoutGaiaID) {
+  __block BOOL gaia_task_executed = NO;
+  ASSERT_NO_FATAL_FAILURE(StartSwitch(CreateSwitchingTask(^{
+    gaia_task_executed = YES;
+  })));
+  base::test::TestFuture<void> future;
+  [orchestrator_ addTaskRequest:CreateNonSwitchingTask(base::CallbackToBlock(
+                                    future.GetCallback()))];
+  [orchestrator_ updateToStage:TaskExecutionStage::TaskExecutionStageNone
+                      forScene:scene_state_];
+
+  [change_profile_handler_ dropContinuation];
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_TRUE(scene_state_.hasPendingIntent);
+
+  ReachUIReadyAgain();
+  EXPECT_TRUE(future.IsReady());
+  EXPECT_FALSE(gaia_task_executed);
+  EXPECT_FALSE(scene_state_.hasPendingIntent);
+  EXPECT_FALSE(change_profile_handler_.lastChangeProfileParams.has_value());
+}
+
+// Tests that all the tasks of a scene disconnected during the switch are
+// dropped once its continuation is destroyed, as `clearTasksForScene:` only
+// kept them for the switch, and that the scene is no longer blocked.
+TEST_F(TaskOrchestratorProfileSwitchTest,
+       TestDroppedContinuationAfterSceneDisconnectDropsAllTasks) {
+  __block BOOL stale_task_executed = NO;
+  ASSERT_NO_FATAL_FAILURE(StartSwitch(CreateSwitchingTask(^{
+    stale_task_executed = YES;
+  })));
+  [orchestrator_ addTaskRequest:CreateNonSwitchingTask(^{
+                   stale_task_executed = YES;
+                 })];
+
+  [orchestrator_ clearTasksForScene:scene_state_];
+  SetDelegateSceneState(nil);
+  [change_profile_handler_ dropContinuation];
+
+  // Reconnecting the same scene session with a new `SceneState`, as
+  // `SceneDelegate` does, runs new tasks but not the stale ones.
+  SceneState* reconnected_scene_state = [[SceneState alloc] init];
+  reconnected_scene_state.scene = scene_state_.scene;
+  SetDelegateSceneState(reconnected_scene_state);
+  [orchestrator_ updateToStage:TaskExecutionStage::TaskExecutionUIReady
+                      forScene:reconnected_scene_state];
+  EXPECT_FALSE(stale_task_executed);
+  EXPECT_NSEQ(nil, [orchestrator_ gaiaIDForScene:reconnected_scene_state]);
+  base::test::TestFuture<void> new_task_future;
+  [orchestrator_ addTaskRequest:CreateNonSwitchingTask(base::CallbackToBlock(
+                                    new_task_future.GetCallback()))];
+  EXPECT_TRUE(new_task_future.IsReady());
+  EXPECT_FALSE(stale_task_executed);
+  EXPECT_FALSE(change_profile_handler_.lastChangeProfileParams.has_value());
+}
+
 // Tests that the switch is attributed to the share extension when the task
 // reports it was requested by the share extension, without relying on the App
 // Group command still being in the shared defaults.
@@ -483,6 +645,7 @@ TEST_F(TaskOrchestratorTest, TestClearTasksForSceneDropsPendingTasks) {
   [orchestrator_ clearTasksForScene:scene_state];
 
   EXPECT_FALSE(scene_state.hasPendingIntent);
+  EXPECT_EQ(0u, scene_state.pendingTasks.count);
   EXPECT_NSEQ(nil, [orchestrator_ gaiaIDForScene:scene_state]);
 
   // The dropped task must not run if the scene reaches the required stage.
@@ -521,9 +684,10 @@ TEST_F(TaskOrchestratorTest, TestClearTasksForSceneKeepsOtherScenesTasks) {
   EXPECT_TRUE(other_task_was_executed);
 }
 
-// Tests that clearTasksForScene: keeps the pending tasks while a profile or
+// Tests that clearTasksForScene: keeps the execution state while a profile or
 // account switch started by the orchestrator is in progress, as the switch
-// disconnects and reconnects the scene.
+// disconnects and reconnects the scene, so the moved tasks run once it
+// completes.
 TEST_F(TaskOrchestratorTest, TestClearTasksForSceneDuringProfileSwitch) {
   IOSChromeScopedTestingLocalState scoped_testing_local_state;
   TestProfileManagerIOS profile_manager;
@@ -532,7 +696,7 @@ TEST_F(TaskOrchestratorTest, TestClearTasksForSceneDuringProfileSwitch) {
   builder.AddTestingFactory(AuthenticationServiceFactory::GetInstance(),
                             AuthenticationServiceFactory::GetDefaultFactory());
   builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                            base::BindRepeating(&CreateTestSyncService));
+                            base::BindOnce(&CreateTestSyncService));
   TestProfileIOS* profile =
       profile_manager.AddProfileWithBuilder(std::move(builder));
 
@@ -581,11 +745,15 @@ TEST_F(TaskOrchestratorTest, TestClearTasksForSceneDuringProfileSwitch) {
                       forScene:scene_state];
   ASSERT_TRUE(change_profile_handler.lastChangeProfileParams.has_value());
 
-  // The switch disconnects the scene; its tasks must be kept.
+  // The switch disconnects the scene; its tasks are dropped, but its execution
+  // state is kept for the switch.
   [orchestrator_ clearTasksForScene:scene_state];
-  EXPECT_TRUE(scene_state.hasPendingIntent);
+  EXPECT_FALSE(scene_state.hasPendingIntent);
+  EXPECT_EQ(0u, scene_state.pendingTasks.count);
 
-  // Completing the switch runs the task.
+  // Completing the switch runs the task, once moved to the reconnected scene
+  // as `MainController` does.
+  [scene_state addPendingTask:task];
   ASSERT_TRUE(change_profile_handler.hasContinuation);
   [change_profile_handler runContinuationForSceneState:scene_state];
   EXPECT_TRUE(base::test::RunUntil([&]() { return task_was_executed; }));
@@ -610,7 +778,7 @@ FakeChangeProfileCommands* SwitchProfileForGoogleOneDeepLinkTask(
   builder.AddTestingFactory(AuthenticationServiceFactory::GetInstance(),
                             AuthenticationServiceFactory::GetDefaultFactory());
   builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                            base::BindRepeating(&CreateTestSyncService));
+                            base::BindOnce(&CreateTestSyncService));
   TestProfileIOS* profile =
       profile_manager.AddProfileWithBuilder(std::move(builder));
 

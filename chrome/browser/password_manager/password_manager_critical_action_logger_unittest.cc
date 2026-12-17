@@ -5,7 +5,9 @@
 #include "chrome/browser/password_manager/password_manager_critical_action_logger.h"
 
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 
 #include "base/files/scoped_temp_dir.h"
 #include "base/memory/raw_ptr.h"
@@ -17,10 +19,12 @@
 #include "chrome/browser/actor/actor_keyed_service_fake.h"
 #include "chrome/browser/actor/actor_surface_registry.h"
 #include "chrome/browser/actor/actor_task.h"
+#include "chrome/browser/actor/actor_task_options.h"
 #include "chrome/browser/critical_actions/critical_action_factory.h"
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
 #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
+#include "components/actor/core/task_source_info.h"
 #include "components/critical_actions/core/browser/critical_action_service.h"
 #include "components/critical_actions/core/browser/critical_action_types.h"
 #include "components/critical_actions/core/browser/features.h"
@@ -142,11 +146,16 @@ class PasswordManagerCriticalActionLoggerTest
     return nav_id;
   }
 
-  actor::TaskId StartActorTask() {
+  actor::TaskId StartActorTask(
+      const actor::TaskSourceInfo& source_info =
+          actor::TaskSourceInfo(actor::TaskSourceInfo::Client::kGlic,
+                                "conversation-123"),
+      actor::ActorTaskOptions options = {}) {
     auto* actor_service = static_cast<actor::ActorKeyedServiceFake*>(
         actor::ActorKeyedService::Get(profile()));
     actor_service->GetSurfaceRegistry().OnTabCreated(mock_tab_);
-    actor::TaskId task_id = actor_service->CreateTaskForTesting();
+    actor::TaskId task_id =
+        actor_service->CreateTaskForTesting(source_info, std::move(options));
     actor_service->GetTask(task_id)->AddTab(
         mock_tab_.GetHandle(), /*stop_task_on_detach=*/true, base::DoNothing());
     return task_id;
@@ -227,6 +236,37 @@ TEST_F(PasswordManagerCriticalActionLoggerTest,
       critical_actions::ActionType::kGooglePasswordManager,
       password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
           web_contents()->GetPrimaryMainFrame()));
+}
+
+TEST_F(PasswordManagerCriticalActionLoggerTest,
+       DoesNotLogCriticalActionForUnsupportedTaskSource) {
+  StartActorTask(actor::TaskSourceInfo(
+      actor::TaskSourceInfo::Client::kExperimentalActor, std::nullopt));
+
+  EXPECT_CALL(*mock_service(), AddCriticalActionWithNavigationId).Times(0);
+
+  logger()->MaybeLogCriticalAction(
+      critical_actions::ActionType::kGooglePasswordManager,
+      password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
+          web_contents()->GetPrimaryMainFrame()));
+}
+
+TEST_F(PasswordManagerCriticalActionLoggerTest,
+       DoesNotLogCriticalActionWhenSkipHistoryRecordingIsTrue) {
+  actor::ActorTaskOptions options;
+  options.skip_history_recording = true;
+  StartActorTask(actor::TaskSourceInfo(actor::TaskSourceInfo::Client::kGlic,
+                                       "conversation-123"),
+                 std::move(options));
+
+  EXPECT_CALL(*mock_service(), AddCriticalActionWithNavigationId).Times(0);
+
+  logger()->MaybeLogCriticalAction(
+      critical_actions::ActionType::kGooglePasswordManager,
+      password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
+          web_contents()->GetPrimaryMainFrame()));
+  logger()->MaybeLogCriticalAction(
+      critical_actions::ActionType::kFederatedLogin);
 }
 
 TEST_F(PasswordManagerCriticalActionLoggerTest,
@@ -355,8 +395,6 @@ TEST_F(PasswordManagerCriticalActionLoggerTest,
   // Create a popup WebContents with web_contents as its opener.
   std::unique_ptr<content::WebContents> popup_web_contents =
       CreateWebContentsWithClient();
-  ChromePasswordManagerClient* popup_client =
-      ChromePasswordManagerClient::FromWebContents(popup_web_contents.get());
   content::WebContentsTester::For(popup_web_contents.get())
       ->SetOpener(web_contents.get());
 
@@ -366,7 +404,8 @@ TEST_F(PasswordManagerCriticalActionLoggerTest,
       .WillOnce(testing::DoAll(SaveArg<0>(&recorded_entry),
                                SaveArg<1>(&recorded_nav_id)));
 
-  popup_client->OnNonFedCmFederatedLogin();
+  ChromePasswordManagerClient::NotifyNonFedCmFederatedLogin(
+      popup_web_contents.get());
 
   EXPECT_EQ(recorded_nav_id, expected_nav_id);
   EXPECT_EQ(recorded_entry.action_type,

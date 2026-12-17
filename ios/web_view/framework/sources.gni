@@ -56,6 +56,7 @@ ios_web_view_public_headers = [
   "//ios/web_view/public/cwv_translation_language.h",
   "//ios/web_view/public/cwv_translation_language_detection_details.h",
   "//ios/web_view/public/cwv_translation_policy.h",
+  "//ios/web_view/public/cwv_trusted_vault_key.h",
   "//ios/web_view/public/cwv_trusted_vault_observer.h",
   "//ios/web_view/public/cwv_trusted_vault_provider.h",
   "//ios/web_view/public/cwv_trusted_vault_utils.h",
@@ -246,6 +247,7 @@ ios_web_view_sources = [
   "//ios/web_view/internal/signin/web_view_signin_client_factory.mm",
   "//ios/web_view/internal/sync/cwv_sync_controller.mm",
   "//ios/web_view/internal/sync/cwv_sync_controller_internal.h",
+  "//ios/web_view/internal/sync/cwv_trusted_vault_key.mm",
   "//ios/web_view/internal/sync/cwv_trusted_vault_observer.mm",
   "//ios/web_view/internal/sync/cwv_trusted_vault_observer_internal.h",
   "//ios/web_view/internal/sync/cwv_trusted_vault_utils.mm",
@@ -311,6 +313,7 @@ ios_web_view_sources = [
 
 ios_web_view_deps = [
   "//base",
+  "//base/i18n:language_tag",
   "//components/activity_reporter",
   "//components/affiliations/core/browser:affiliations",
   "//components/autofill/core/browser",
@@ -425,7 +428,6 @@ ios_web_view_deps = [
   "//ios/web/public/web_view_only",
   "//ios/web/public/webui",
   "//ios/web/web_state/ui:wk_web_view_configuration_provider_header",
-  "//ios/web/webui",
   "//ios/web_view/internal/js_messaging:cwv_messaging_js",
   "//ios/web_view/resources",
   "//net",

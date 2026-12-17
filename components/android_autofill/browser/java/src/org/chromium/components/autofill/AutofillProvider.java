@@ -42,7 +42,6 @@ import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.WebContentsAccessibility;
 import org.chromium.ui.base.ViewAndroidDelegate;
 import org.chromium.ui.base.WindowAndroid;
-import org.chromium.ui.display.DisplayAndroid;
 
 import java.lang.ref.WeakReference;
 
@@ -113,15 +112,17 @@ public class AutofillProvider {
     }
 
     /**
-     * This method ensures that a new context will reinitialize the autofill framework to use the
-     * changed context. WebViews should always be created with an activity context which remains
-     * constant. Therefore, this method should be called exactly once and with a valid context. On
-     * Chrome, the context may change with the attachment of the tab to the window and temporarily,
-     * there may be no context.
+     * Reinitializes the autofill framework to use the new context and resets any active session.
+     * The context may change both on Chrome (as a tab attaches to or detaches from a window) and on
+     * WebView (when WebView content is reparented to another WebView or Activity, or when a {@link
+     * android.content.MutableContextWrapper}'s base context changes), and may temporarily be null.
      *
-     * @param context a {@link WeakReference} to an activity {@link Context} or null.
+     * @param context a {@link WeakReference} to a {@link Context} or null.
      */
     public void switchToContext(WeakReference<Context> context) {
+        if (mNativeAutofillProvider != 0) {
+            AutofillProviderJni.get().onSessionEndedByContextSwitch(mNativeAutofillProvider);
+        }
         reset();
         mContextRef = assumeNonNull(context);
         if (mAutofillUMA != null) mAutofillUMA.recordSession();
@@ -869,7 +870,13 @@ public class AutofillProvider {
 
     private int getToolbarOffset() {
         return mWebContents != null
-                ? RenderCoordinates.fromWebContents(mWebContents).getContentOffsetYPixInt()
+                ? RenderCoordinates.fromWebContents(mWebContents).getContentOffsetTopPixInt()
+                : 0;
+    }
+
+    private int getBottomToolbarOffset() {
+        return mWebContents != null
+                ? RenderCoordinates.fromWebContents(mWebContents).getContentOffsetBottomPixInt()
                 : 0;
     }
 
@@ -888,21 +895,24 @@ public class AutofillProvider {
      */
     private Rect getContainerVisibleScreenBounds() {
         Rect rect = new Rect();
-        if (mContainerView.getGlobalVisibleRect(rect)) {
-            int[] windowLocation = new int[2];
-            mContainerView.getLocationInWindow(windowLocation);
-            int[] screenLocation = new int[2];
-            mContainerView.getLocationOnScreen(screenLocation);
-            int offsetX = screenLocation[0] - windowLocation[0];
-            int offsetY = screenLocation[1] - windowLocation[1];
-            // Translate the rect from window coordinates to screen coordinates.
-            rect.offset(offsetX, offsetY);
-            // In Chrome, the omnibox toolbar sits on top of `mContainerView`, obscuring the top
-            // content. We must add the toolbar offset to `rect.top` to exclude this obscured area
-            // from the visible bounds. We cannot use `getWebContentScreenLocation()` to translate
-            // the whole rect because that would incorrectly offset rect.bottom (which is not
-            // obscured by the top toolbar).
-            rect.top += getToolbarOffset();
+        if (!mContainerView.getGlobalVisibleRect(rect)) {
+            return new Rect();
+        }
+        int[] windowLocation = new int[2];
+        mContainerView.getLocationInWindow(windowLocation);
+        int[] screenLocation = new int[2];
+        mContainerView.getLocationOnScreen(screenLocation);
+        int offsetX = screenLocation[0] - windowLocation[0];
+        int offsetY = screenLocation[1] - windowLocation[1];
+        // Translate the rect from window coordinates to screen coordinates.
+        rect.offset(offsetX, offsetY);
+        // Browser controls (e.g. top/bottom omnibox toolbars in Chrome) sit on top of
+        // `mContainerView`, obscuring its top and/or bottom edges. Exclude both obscured areas
+        // from the visible bounds.
+        rect.top += getToolbarOffset();
+        rect.bottom -= getBottomToolbarOffset();
+        if (rect.isEmpty()) {
+            return new Rect();
         }
         return rect;
     }
@@ -911,24 +921,35 @@ public class AutofillProvider {
      * Clamps the given absolute bounds to the visible screen bounds of the container view.
      *
      * <p>Calculates the intersection of {@code absBounds} with the visible area of {@code
-     * mContainerView}. If the bounds are entirely outside the visible area, returns {@code null}.
+     * mContainerView}. If {@code absBounds} is empty or lies entirely outside the visible area,
+     * returns {@code null}.
      *
      * <p>This method returns new coordinates and does not mutate the input.
      *
      * @param absBounds the absolute bounds in screen coordinates to clamp.
-     * @return coordinates representing the clamped bounds, or {@code null} if the bounds do not
-     *     intersect with the container's visible area.
+     * @return coordinates representing the clamped bounds, or {@code null} if the bounds are empty
+     *     or do not intersect with the container's visible area.
      */
     private @Nullable Rect clampToVisibleBounds(Rect absBounds) {
-        Rect visibleBounds = getContainerVisibleScreenBounds();
         if (absBounds.isEmpty()) {
-            return visibleBounds.contains(absBounds.left, absBounds.top)
-                    ? new Rect(absBounds)
-                    : null;
+            return null;
+        }
+        Rect visibleBounds = getContainerVisibleScreenBounds();
+        if (visibleBounds.isEmpty()) {
+            return null;
         }
 
         Rect clampedBounds = new Rect(absBounds);
         return clampedBounds.intersect(visibleBounds) ? clampedBounds : null;
+    }
+
+    private float getDipScale() {
+        WindowAndroid windowAndroid =
+                mWebContents != null ? mWebContents.getTopLevelNativeWindow() : null;
+        if (windowAndroid != null) {
+            return windowAndroid.getDisplay().getDipScale();
+        }
+        return mContainerView.getResources().getDisplayMetrics().density;
     }
 
     /**
@@ -945,9 +966,7 @@ public class AutofillProvider {
     Rect transformToWindowBounds(RectF rect) {
         // Convert bounds to device pixel.
         // Refer to crbug.com/1085294 for the reason for the Y offset.
-        WindowAndroid windowAndroid = mWebContents.getTopLevelNativeWindow();
-        DisplayAndroid displayAndroid = windowAndroid.getDisplay();
-        float dipScale = displayAndroid.getDipScale();
+        float dipScale = getDipScale();
         RectF bounds = new RectF(rect);
         Matrix matrix = new Matrix();
         matrix.setScale(dipScale, dipScale);
@@ -966,9 +985,7 @@ public class AutofillProvider {
      */
     @VisibleForTesting
     public void transformFormFieldToContainViewCoordinates(FormData formData) {
-        WindowAndroid windowAndroid = mWebContents.getTopLevelNativeWindow();
-        DisplayAndroid displayAndroid = windowAndroid.getDisplay();
-        float dipScale = displayAndroid.getDipScale();
+        float dipScale = getDipScale();
         Matrix matrix = new Matrix();
         matrix.setScale(dipScale, dipScale);
         matrix.postTranslate(mContainerView.getScrollX(), mContainerView.getScrollY());
@@ -1063,5 +1080,7 @@ public class AutofillProvider {
         void onDidShowSuggestions(long nativeAndroidAutofillProviderBridgeImpl);
 
         void onTriggerPasskeyRequest(long nativeAndroidAutofillProviderBridgeImpl);
+
+        void onSessionEndedByContextSwitch(long nativeAndroidAutofillProviderBridgeImpl);
     }
 }

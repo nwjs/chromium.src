@@ -18,7 +18,6 @@
 #import "build/branding_buildflags.h"
 #import "components/autofill/core/common/autofill_switches.h"
 #import "components/password_manager/core/common/password_manager_features.h"
-#import "components/segmentation_platform/public/constants.h"
 #import "components/variations/variations_associated_data.h"
 #import "components/version_info/channel.h"
 #import "ios/chrome/browser/flags/chrome_switches.h"
@@ -52,8 +51,6 @@ NSString* const kForceExperienceForDeviceSwitcherExperimentalSettings =
 // transitive `//ios/web` dependencies are disallowed.
 constexpr std::string_view kForcedDeviceSwitcherAndroidPhoneSegment =
     "AndroidPhone";
-NSString* const kForceExperienceForShopperExperimentalSettings =
-    @"ForceExperienceForShopper";
 NSString* const kSafetyCheckUpdateChromeStateOverride =
     @"SafetyCheckUpdateChromeStateOverride";
 NSString* const kSafetyCheckPasswordStateOverride =
@@ -86,14 +83,6 @@ NSString* const kAsyncStartupOverrideResponse = @"AsyncStartupOverrideResponse";
 NSString* const kLensResultPanelGwsURL = @"LensResultPanelGwsURL";
 NSString* const kCobrowseGwsURL = @"CobrowseGwsURL";
 NSString* const kForceDisableAIMEligibility = @"ForceDisableAIMEligibility";
-NSString* const kForceDisableCreateImagesEligibility =
-    @"ForceDisableCreateImagesEligibility";
-NSString* const kForceDisableCanvasEligibility =
-    @"ForceDisableCanvasEligibility";
-NSString* const kForceDisableDeepSearchEligibility =
-    @"ForceDisableDeepSearchEligibility";
-NSString* const kForceDisablePdfUploadEligibility =
-    @"ForceDisablePdfUploadEligibility";
 NSString* const kShowCatalogItems = @"ShowCatalogItems";
 NSString* const kForceMultiProfileForcedMigrationDone =
     @"ForceMultiProfileForcedMigrationDone";
@@ -312,24 +301,6 @@ std::optional<bool> IsForcedDeviceSwitcherAndroidPhone() {
   return forced_segment == kForcedDeviceSwitcherAndroidPhoneSegment;
 }
 
-std::string GetSegmentForForcedShopperExperience() {
-  // Checks iOS Experimental Settings.
-  std::string segment =
-      [[NSUserDefaults standardUserDefaults]
-          boolForKey:kForceExperienceForShopperExperimentalSettings]
-          ? segmentation_platform::kShoppingUserUmaName
-          : segmentation_platform::kLegacyNegativeLabel;
-  if (segment.empty()) {
-    // Checks command line flag.
-    base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
-    if (command_line->HasSwitch(switches::kForceShopperExperience)) {
-      segment =
-          command_line->GetSwitchValueNative(switches::kForceShopperExperience);
-    }
-  }
-  return segment;
-}
-
 bool SimulatePostDeviceRestore() {
   return [[NSUserDefaults standardUserDefaults]
       boolForKey:kSimulatePostDeviceRestore];
@@ -419,26 +390,6 @@ NSString* GetCobrowseGwsURL() {
 bool ShouldForceDisableComposeboxAIM() {
   return [[NSUserDefaults standardUserDefaults]
       boolForKey:kForceDisableAIMEligibility];
-}
-
-bool ShouldForceDisableComposeboxCreateImages() {
-  return [[NSUserDefaults standardUserDefaults]
-      boolForKey:kForceDisableCreateImagesEligibility];
-}
-
-bool ShouldForceDisableComposeboxCanvas() {
-  return [[NSUserDefaults standardUserDefaults]
-      boolForKey:kForceDisableCanvasEligibility];
-}
-
-bool ShouldForceDisableComposeboxDeepSearch() {
-  return [[NSUserDefaults standardUserDefaults]
-      boolForKey:kForceDisableDeepSearchEligibility];
-}
-
-bool ShouldForceDisableComposeboxPdfUpload() {
-  return [[NSUserDefaults standardUserDefaults]
-      boolForKey:kForceDisablePdfUploadEligibility];
 }
 
 bool ShouldShowCatalogItems() {

@@ -19,7 +19,6 @@ import pathlib
 import re
 import shutil
 import sys
-import textwrap
 from xml.etree import ElementTree
 import zipfile
 
@@ -192,10 +191,6 @@ def _ParseArgs(args):
     output_opts.add_argument(
         '--r-text-out', help='Path to store the generated R.txt file.'
     )
-    output_opts.add_argument(
-        '--proguard-file', help='Path to proguard.txt generated file.'
-    )
-    output_opts.add_argument('--use-r8-resource-shrinking', action='store_true')
     output_opts.add_argument(
         '--emit-ids-out', help='Path to file produced by aapt2 --emit-ids.'
     )
@@ -594,14 +589,8 @@ def _PackageApk(options, build):
 
     for j in options.include_resources:
         link_command += ['-I', j]
-    if options.proguard_file and not options.use_r8_resource_shrinking:
-        link_command += ['--proguard', build.proguard_path]
-        link_command += ['--proguard-minimal-keep-rules']
     if options.emit_ids_out:
         link_command += ['--emit-ids', build.emit_ids_path]
-
-    # Note: only one of --proto-format, --shared-lib or --app-as-shared-lib
-    #       can be used with recent versions of aapt2.
 
     if options.package_id:
         link_command += [
@@ -637,9 +626,15 @@ def _PackageApk(options, build):
 
     link_command += partials
 
-    # We always create a binary arsc file first, then convert to proto, so flags
-    # such as --shared-lib can be supported.
-    link_command += ['-o', build.arsc_path]
+    if options.arsc_path:
+        link_command += ['-o', build.arsc_path]
+        if options.proto_path:
+            link_command += ['--proto-output', build.proto_path]
+    else:
+        link_command += ['--proto-format', '-o', build.proto_path]
+    if options.proto_path:
+        # Omit source file paths from resources.pb to save size and time.
+        link_command += ['--exclude-sources']
 
     # aapt2 link can be slow, so run it and do some work in the meantime.
     def before_join():
@@ -661,35 +656,6 @@ def _PackageApk(options, build):
     )
 
     logging.debug('Finished: aapt2 link')
-
-    if options.proguard_file:
-        with open(build.proguard_path, 'a', encoding='utf-8') as proguard_file:
-            if options.app_as_shared_lib:
-                # Make sure the R class associated with the manifest package does not have
-                # its onResourcesLoaded method obfuscated or removed, so that the framework
-                # can call it in the case where the APK is being loaded as a library.
-                keep_rule = '''
-                      -keep,allowoptimization class {package}.R {{
-                        public static void onResourcesLoaded(int);
-                      }}
-                      '''.format(package=desired_manifest_package_name)
-                proguard_file.write(textwrap.dedent(keep_rule))
-
-    if options.proto_path:
-        logging.debug('Running aapt2 convert')
-        build_utils.CheckOutput(
-            [
-                options.aapt2_path,
-                'convert',
-                '-Othroughput',
-                '--output-format',
-                'proto',
-                '-o',
-                build.proto_path,
-                build.arsc_path,
-            ],
-            env=resource_utils.Aapt2Env(),
-        )
 
     # Sanity check that the created resources have the expected package ID.
     logging.debug('Performing sanity check')
@@ -743,7 +709,6 @@ def _WriteOutputs(options, build):
         (options.r_text_out, build.r_txt_path),
         (options.arsc_path, build.arsc_path),
         (options.proto_path, build.proto_path),
-        (options.proguard_file, build.proguard_path),
         (options.emit_ids_out, build.emit_ids_path),
         (options.info_path, build.info_path),
     ]

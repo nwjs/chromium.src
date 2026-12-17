@@ -7,12 +7,12 @@
 #include <memory>
 
 #include "base/android/android_info.h"
+#include "base/android/device_info.h"
 #include "base/check_is_test.h"
+#include "base/functional/bind.h"
 #include "base/time/default_tick_clock.h"
 #include "base/trace_event/trace_event.h"
-#include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/actor/actor_surface_tab_helper.h"
-#include "chrome/browser/actor/actor_tab_data.h"
 #include "chrome/browser/actor/android/ui/actor_ui_tab_controller_android.h"
 #include "chrome/browser/android/media_state_observer.h"
 #include "chrome/browser/android/oom_intervention/oom_intervention_tab_helper.h"
@@ -32,7 +32,6 @@
 #include "chrome/browser/content_settings/request_desktop_site_web_contents_observer_android.h"
 #include "chrome/browser/content_settings/sound_content_setting_observer.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_tab_visit_tracker.h"
-#include "chrome/browser/enterprise/data_protection/data_protection_features.h"
 #include "chrome/browser/enterprise/data_protection/data_protection_navigation_controller.h"
 #include "chrome/browser/enterprise/net/enterprise_proxy_error_service_factory.h"
 #include "chrome/browser/enterprise/net/enterprise_proxy_tab_helper_delegate.h"
@@ -60,7 +59,6 @@
 #include "chrome/browser/history/top_sites_factory.h"
 #include "chrome/browser/history_clusters/history_clusters_tab_helper.h"
 #include "chrome/browser/loader/from_gws_navigation_and_keep_alive_request_observer.h"
-#include "chrome/browser/login_detection/login_detection_tab_helper.h"
 #include "chrome/browser/lookalikes/safety_tip_web_contents_observer.h"
 #include "chrome/browser/media/media_engagement_service.h"
 #include "chrome/browser/navigation_predictor/navigation_predictor_preconnect_client.h"
@@ -80,7 +78,6 @@
 #include "chrome/browser/page_info/page_info_features.h"
 #include "chrome/browser/page_load_metrics/page_load_metrics_initialize.h"
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
-#include "chrome/browser/payments/web_payments_observer.h"
 #include "chrome/browser/permissions/one_time_permissions_tracker_helper.h"
 #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
 #include "chrome/browser/plugins/plugin_observer_android.h"
@@ -89,6 +86,7 @@
 #include "chrome/browser/preloading/new_tab_page_preload/new_tab_page_preload_pipeline_manager.h"
 #include "chrome/browser/preloading/prefetch/no_state_prefetch/no_state_prefetch_manager_factory.h"
 #include "chrome/browser/preloading/prefetch/no_state_prefetch/no_state_prefetch_tab_helper.h"
+#include "chrome/browser/preloading/prerender/prewarm_tab_helper.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_key.h"
 #include "chrome/browser/resource_coordinator/tab_helper.h"
@@ -148,19 +146,20 @@
 #include "components/download/content/factory/navigation_monitor_factory.h"
 #include "components/download/content/public/download_navigation_observer.h"
 #include "components/enterprise/browser/reporting/reporting_features.h"
-#include "components/enterprise/data_protection/features.h"
 #include "components/enterprise/net/content/enterprise_proxy_tab_helper.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/history/content/browser/web_contents_top_sites_observer.h"
 #include "components/history/core/browser/top_sites.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/javascript_dialogs/tab_modal_dialog_manager.h"
+#include "components/login_detection/login_detection_tab_helper.h"
 #include "components/metrics/content/metrics_services_web_contents_observer.h"
 #include "components/metrics_services_manager/metrics_services_manager.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/page_content_annotations/content/annotate_page_content_request.h"
 #include "components/page_content_annotations/content/page_content_annotations_web_contents_observer.h"
 #include "components/page_content_annotations/core/page_content_extraction_types.h"
+#include "components/payments/content/web_payments_observer.h"
 #include "components/payments/core/features.h"
 #include "components/performance_manager/embedder/performance_manager_registry.h"
 #include "components/performance_manager/public/performance_manager.h"
@@ -235,21 +234,6 @@ std::optional<int64_t> GetPageContentAnnotationsTabId(
   return std::nullopt;
 }
 
-// The data protection controller drives all per-navigation enterprise data
-// protection work on Android: screenshot restrictions and tab title reporting
-// for URL filtering events. It is only useful for managed profiles, and only
-// when at least one of the features it powers is enabled.
-bool ShouldCreateDataProtectionController(Profile* profile) {
-  if (!enterprise_util::IsBrowserManaged(profile)) {
-    return false;
-  }
-  return base::FeatureList::IsEnabled(
-             enterprise_data_protection::
-                 kEnableAndroidEnterpriseScreenshotProtection) ||
-         base::FeatureList::IsEnabled(
-             enterprise_data_protection::kEnterpriseTabTitleReporting);
-}
-
 }  // namespace
 
 TabFeatures::TabFeatures(content::WebContents* web_contents, Profile* profile) {
@@ -320,6 +304,8 @@ TabFeatures::TabFeatures(content::WebContents* web_contents, Profile* profile) {
       GetUserDataFactory().CreateInstance<NewTabPagePreloadPipelineManager>(
           *tab, *tab, web_contents);
 
+  prewarm_tab_helper_ = PrewarmTabHelper::MaybeCreate(*tab, web_contents);
+
   if (base::FeatureList::IsEnabled(
           security_interstitials::features::kHttpsFirstDialogUi)) {
     ask_before_http_dialog_controller_ =
@@ -363,19 +349,15 @@ TabFeatures::TabFeatures(content::WebContents* web_contents, Profile* profile) {
   }
 
   if (base::FeatureList::IsEnabled(features::kGlicActor)) {
-    actor_tab_data_ =
-        GetUserDataFactory().CreateInstance<actor::ActorTabData>(*tab, tab);
     actor_surface_tab_helper_ =
         GetUserDataFactory().CreateInstance<actor::ActorSurfaceTabHelper>(*tab,
                                                                           *tab);
   }
 
-  auto* actor_service = actor::ActorKeyedService::Get(profile);
-  if (glic::GlicEnabling::IsProfileEligible(profile) && actor_service) {
+  if (actor::ui::ActorUiTabControllerAndroid::ShouldCreateForProfile(profile)) {
     actor_ui_tab_controller_ =
         GetUserDataFactory()
-            .CreateInstance<actor::ui::ActorUiTabControllerAndroid>(
-                *tab, *tab, actor_service);
+            .CreateInstance<actor::ui::ActorUiTabControllerAndroid>(*tab, *tab);
   }
 
   if (base::FeatureList::IsEnabled(contextual_tasks::kContextualTasksContext)) {
@@ -389,7 +371,10 @@ TabFeatures::TabFeatures(content::WebContents* web_contents, Profile* profile) {
       GetUserDataFactory().CreateInstance<lens::TabContextualizationController>(
           *tab, tab);
 
-  if (ShouldCreateDataProtectionController(profile)) {
+  // The data protection controller drives all per-navigation enterprise data
+  // protection work on Android: screenshot restrictions and tab title reporting
+  // for URL filtering events. It is only useful for managed profiles.
+  if (enterprise_util::IsBrowserManaged(profile)) {
     data_protection_tab_controller_ =
         GetUserDataFactory()
             .CreateInstance<
@@ -414,15 +399,11 @@ TabFeatures::TabFeatures(content::WebContents* web_contents, Profile* profile) {
 
   glic_web_drag_observer_ = std::make_unique<glic::GlicWebDragObserver>(*tab);
 
-  bool use_glic_side_panel = false;
-  if (base::FeatureList::IsEnabled(features::kGlicAndroidSidePanel) &&
-      AndroidSidePanelEnabledFn::IsEnabled()) {
-    const ui::DeviceFormFactor form_factor = ui::GetDeviceFormFactor();
-    use_glic_side_panel =
-        form_factor == ui::DEVICE_FORM_FACTOR_DESKTOP ||
-        (form_factor == ui::DEVICE_FORM_FACTOR_TABLET &&
-         base::FeatureList::IsEnabled(features::kGlicAndroidTablet));
-  }
+  const bool use_glic_side_panel =
+      base::FeatureList::IsEnabled(features::kGlicAndroidSidePanel) &&
+      AndroidSidePanelEnabledFn::IsEnabled() &&
+      glic::GlicGlobalEnabling::IsAndroidSidePanelFormFactor(
+          ui::GetDeviceFormFactor(), base::android::device_info::is_foldable());
   if (use_glic_side_panel) {
     glic_side_panel_coordinator_ =
         GetUserDataFactory()
@@ -800,7 +781,9 @@ TabFeatures::TabFeatures(content::WebContents* web_contents, Profile* profile) {
   HttpsOnlyModeTabHelper::CreateForWebContents(web_contents);
 
   login_detection::LoginDetectionTabHelper::MaybeCreateForWebContents(
-      web_contents);
+      web_contents,
+      base::BindRepeating(
+          &ChromePasswordManagerClient::NotifyNonFedCmFederatedLogin));
 
   if (!profile->IsOffTheRecord()) {
     HistoryClustersTabHelper::CreateForWebContents(

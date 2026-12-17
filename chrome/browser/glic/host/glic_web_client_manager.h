@@ -5,19 +5,23 @@
 #ifndef CHROME_BROWSER_GLIC_HOST_GLIC_WEB_CLIENT_MANAGER_H_
 #define CHROME_BROWSER_GLIC_HOST_GLIC_WEB_CLIENT_MANAGER_H_
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 
+#include "base/containers/flat_set.h"
 #include "base/feature_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "base/process/kill.h"
+#include "chrome/browser/glic/glic_enums.h"
 #include "chrome/browser/glic/host/glic.mojom-forward.h"
 #include "chrome/browser/glic/host/glic_web_client_access.h"
 #include "chrome/browser/glic/host/glic_webui.mojom.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
+#include "url/gurl.h"
 
 namespace content {
 class RenderFrameHost;
@@ -42,9 +46,43 @@ enum class GlicWebClientLifecycleEvent {
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:GlicWebClientLifecycleEvent)
 
+// Tracks in-flight cross-document primary-main-frame navigations on an observed
+// `WebContents`, updating `HasInFlightNavigation()` before subclass hooks run.
+class PrimaryMainFrameNavigationTracker : public content::WebContentsObserver {
+ public:
+  PrimaryMainFrameNavigationTracker(const PrimaryMainFrameNavigationTracker&) =
+      delete;
+  PrimaryMainFrameNavigationTracker& operator=(
+      const PrimaryMainFrameNavigationTracker&) = delete;
+
+  bool HasInFlightNavigation() const { return !in_flight_ids_.empty(); }
+
+ protected:
+  PrimaryMainFrameNavigationTracker();
+  ~PrimaryMainFrameNavigationTracker() override;
+
+  void ObservePrimaryContents(content::WebContents* web_contents);
+
+  virtual void OnPrimaryNavigationStarted(
+      content::NavigationHandle* navigation_handle) {}
+  virtual void OnPrimaryNavigationFinished(
+      content::NavigationHandle* navigation_handle) {}
+  virtual void OnPrimaryRenderProcessGone(base::TerminationStatus status) {}
+
+ private:
+  static bool IsTracked(const content::NavigationHandle* navigation_handle);
+
+  // content::WebContentsObserver:
+  void DidStartNavigation(content::NavigationHandle* navigation_handle) final;
+  void DidFinishNavigation(content::NavigationHandle* navigation_handle) final;
+  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) final;
+
+  base::flat_set<int64_t> in_flight_ids_;
+};
+
 // Manages the Glic web client and observes the guest frame (WebContents).
 // Owned by GlicUI.
-class GlicWebClientManager : public content::WebContentsObserver {
+class GlicWebClientManager : public PrimaryMainFrameNavigationTracker {
  public:
   // Interface to the owner of GlicWebClientManager. Note, the owner will differ
   // depending on whether `GlicKeyedService::IsNoWebviewEnabled()` is true.
@@ -73,6 +111,13 @@ class GlicWebClientManager : public content::WebContentsObserver {
   GlicWebClientManager();
   ~GlicWebClientManager() override;
 
+  // Maps a guest renderer `base::TerminationStatus` to the corresponding
+  // `ClientLoadErrorReason` (or `mojom::ClientLoadErrorReason` wire value).
+  static ClientLoadErrorReason ReasonForGuestProcessGone(
+      base::TerminationStatus status);
+  static mojom::ClientLoadErrorReason MojoReasonForGuestProcessGone(
+      base::TerminationStatus status);
+
   GlicWebClientManager(const GlicWebClientManager&) = delete;
   GlicWebClientManager& operator=(const GlicWebClientManager&) = delete;
 
@@ -81,13 +126,23 @@ class GlicWebClientManager : public content::WebContentsObserver {
   void AttachGuestContents(content::WebContents* guest_contents);
   void AttachToHost(Host* host);
 
+  // Returns the most specific load-timeout reason matching the guest's current
+  // navigation and document-load progress.
+  ClientLoadErrorReason ReasonForClientLoadTimeout() const;
+
   // Sets whether the guest WebContents is currently shown in the panel, used
-  // to know when an actionable guest is on screen.
+  // to know when an actionable or submittable guest is on screen.
   void SetGuestMounted(bool mounted);
 
   // Called when a guest navigation is cancelled before it commits. `page_type`
-  // says why: kDisabledByAdmin or kOriginBlocked.
-  void OnGuestNavigationBlocked(mojom::GuestPageType page_type);
+  // says why: kDisabledByAdmin, kSignInRequired, or kOriginBlocked.
+  void OnGuestNavigationBlocked(int64_t navigation_id,
+                                mojom::GuestPageType page_type,
+                                const GURL& blocked_url = GURL());
+
+  // Bounds consecutive canonicalization rewrites until a client connects to
+  // prevent redirect loops.
+  bool TryConsumeGuestCanonicalizationBudget();
 
   content::RenderFrameHost* GetGuestMainFrame() const;
   content::WebContents* web_client_contents() const;
@@ -97,6 +152,10 @@ class GlicWebClientManager : public content::WebContentsObserver {
   bool guest_main_page_loaded() const { return guest_main_page_loaded_; }
 
   GlicWebClientAccess* web_client_access() const { return web_client_; }
+  bool HasActiveOrPendingWebClient() const {
+    return web_client_owned_ != nullptr ||
+           pending_web_client_receiver_.is_valid();
+  }
   bool has_pending_web_client_receiver_for_testing() const {
     return pending_web_client_receiver_.is_valid();
   }
@@ -114,19 +173,30 @@ class GlicWebClientManager : public content::WebContentsObserver {
   }
 
   // content::WebContentsObserver:
-  void DidStartNavigation(
-      content::NavigationHandle* navigation_handle) override;
-  void DidFinishNavigation(
-      content::NavigationHandle* navigation_handle) override;
   void DocumentOnLoadCompletedInPrimaryMainFrame() override;
-  void PrimaryMainFrameRenderProcessGone(
-      base::TerminationStatus status) override;
 
  private:
   class GuestPresentationTracker;
   class Metrics;
 
+  enum class GuestLoadStage {
+    kNotStarted,
+    kNavigationInProgress,
+    kNavigationNotCommitted,
+    kCommittedNonRegularOrDisallowed,
+    kCommittedRegularBeforeOnload,
+    kCommittedRegularAfterOnload,
+  };
+
+  // PrimaryMainFrameNavigationTracker:
+  void OnPrimaryNavigationStarted(
+      content::NavigationHandle* navigation_handle) override;
+  void OnPrimaryNavigationFinished(
+      content::NavigationHandle* navigation_handle) override;
+  void OnPrimaryRenderProcessGone(base::TerminationStatus status) override;
+
   void OnWebClientStateChanged(mojom::WebClientState state);
+  void MaybeMarkGuestMainPageLoaded();
 
   std::unique_ptr<Metrics> metrics_;
   std::unique_ptr<GuestPresentationTracker> guest_presentation_tracker_;
@@ -145,12 +215,13 @@ class GlicWebClientManager : public content::WebContentsObserver {
 
   // Whether the guest frame has completed at least one navigation commit.
   bool has_navigation_committed_ = false;
-  // Whether the current primary main frame navigation has already been handled
-  // as blocked, avoiding duplicate notifications when multiple throttles or
-  // observers detect the same blocked navigation.
-  bool current_navigation_blocked_ = false;
+  // Primary-main-frame navigations that have already been handled as blocked,
+  // avoiding duplicate notifications when multiple throttles or observers
+  // detect the same blocked navigation.
+  base::flat_set<int64_t> blocked_navigation_ids_;
+  int consecutive_guest_canonicalizations_ = 0;
+  GuestLoadStage guest_load_stage_ = GuestLoadStage::kNotStarted;
   std::optional<mojom::GuestPageType> last_committed_page_type_;
-  bool last_committed_is_api_allowed_ = false;
   bool guest_main_page_loaded_ = false;
 
   mojo::PendingReceiver<glic::mojom::WebClientHandler>

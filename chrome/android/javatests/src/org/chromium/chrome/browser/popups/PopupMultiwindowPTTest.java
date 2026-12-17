@@ -37,8 +37,9 @@ import org.chromium.base.DeviceInfo;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.transit.Condition;
 import org.chromium.base.test.transit.ConditionStatus;
+import org.chromium.base.test.transit.Outcome;
 import org.chromium.base.test.transit.TransitAsserts;
-import org.chromium.base.test.util.DisableIf;
+import org.chromium.base.test.transit.TripBuilder;
 import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
@@ -75,7 +76,8 @@ import java.util.function.Supplier;
 @DoNotBatch(reason = "Safer to not batch as we are using multiple Android tasks")
 @EnableFeatures(BlinkFeatures.ANDROID_DESKTOP_WEB_PREFS_LARGE_DISPLAYS)
 @Restriction(DeviceRestriction.RESTRICTION_TYPE_NON_AUTO)
-@DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/577194295
+// If individual tests are flaky, please disable them specifically rather than disabling the whole
+// suite.
 public class PopupMultiwindowPTTest {
     @Rule
     public FreshCtaTransitTestRule mCtaTestRule =
@@ -209,7 +211,7 @@ public class PopupMultiwindowPTTest {
                         mCtaTestRule.getActivityTestRule(), mEntryPage);
 
         final CctPageStation popup =
-                page.clickOpenPopup().inNewTask().arriveAt(SIMPLE_POPUP_BUILDER.build());
+                page.clickOpenPopup().reach(SIMPLE_POPUP_BUILDER.inNewWindow());
 
         // Assert that no tab has been created in lieu of a window
         assertEquals(
@@ -281,7 +283,7 @@ public class PopupMultiwindowPTTest {
                         mCtaTestRule.getActivityTestRule(), mEntryPage);
 
         final CctPageStation popup =
-                page.clickOpenPopup().inNewTask().arriveAt(SIMPLE_POPUP_BUILDER.build());
+                page.clickOpenPopup().reach(SIMPLE_POPUP_BUILDER.inNewWindow());
 
         watcher.assertExpected();
 
@@ -366,11 +368,15 @@ public class PopupMultiwindowPTTest {
         // Opens a pop-up with features 'left=100, top=100, width=300, height=300'. These dimensions
         // are duplicated in popup_launcher.html.
         final CctPageStation popup = SIMPLE_POPUP_BUILDER.build();
-        popup.declareEnterCondition(new WindowPositionCondition(popup, 100, 100));
-        popup.declareEnterCondition(new WebApiWindowPositionCondition(popup, 100, 100));
-        popup.declareEnterCondition(new ViewportSizeCondition(popup, 300, 300));
-        popup.declareEnterCondition(new WebApiViewportSizeCondition(popup, 300, 300));
-        page.clickOpenPopupWithBounds().inNewTask().arriveAt(popup);
+        page.clickOpenPopupWithBounds()
+                .reach(
+                        Outcome.enter(popup)
+                                .inNewTask()
+                                .andWaitFor(
+                                        new WindowPositionCondition(popup, 100, 100),
+                                        new WebApiWindowPositionCondition(popup, 100, 100),
+                                        new ViewportSizeCondition(popup, 300, 300),
+                                        new WebApiViewportSizeCondition(popup, 300, 300)));
 
         TransitAsserts.assertFinalDestinations(page, popup);
     }
@@ -400,11 +406,15 @@ public class PopupMultiwindowPTTest {
         // Opens a pop-up with features 'left=50, top=60, width=100, height=100'. These dimensions
         // are duplicated in popup_launcher.html.
         final CctPageStation popup = SIMPLE_POPUP_BUILDER.build();
-        popup.declareEnterCondition(new WindowPositionCondition(popup, 50, 60));
-        popup.declareEnterCondition(new WebApiWindowPositionCondition(popup, 50, 60));
-        popup.declareEnterCondition(new WindowSizeCondition(popup, 220, 220));
-        popup.declareEnterCondition(new WebApiWindowSizeCondition(popup, 220, 220));
-        page.clickOpenPopupWithSmallBounds().inNewTask().arriveAt(popup);
+        page.clickOpenPopupWithSmallBounds()
+                .reach(
+                        Outcome.enter(popup)
+                                .inNewTask()
+                                .andWaitFor(
+                                        new WindowPositionCondition(popup, 50, 60),
+                                        new WebApiWindowPositionCondition(popup, 50, 60),
+                                        new WindowSizeCondition(popup, 220, 220),
+                                        new WebApiWindowSizeCondition(popup, 220, 220)));
 
         TransitAsserts.assertFinalDestinations(page, popup);
     }
@@ -436,11 +446,15 @@ public class PopupMultiwindowPTTest {
         // Opens a pop-up with features 'left=50, top=60, width=386, height=220'. These dimensions
         // are duplicated in popup_launcher.html.
         final CctPageStation popup = SIMPLE_POPUP_BUILDER.build();
-        popup.declareEnterCondition(new WindowPositionCondition(popup, 50, 60));
-        popup.declareEnterCondition(new WebApiWindowPositionCondition(popup, 50, 60));
-        popup.declareEnterCondition(new ViewportSizeCondition(popup, 386, 220));
-        popup.declareEnterCondition(new WebApiViewportSizeCondition(popup, 386, 220));
-        page.clickOpenPopupWithMinUserResizableWidth().inNewTask().arriveAt(popup);
+        page.clickOpenPopupWithMinUserResizableWidth()
+                .reach(
+                        Outcome.enter(popup)
+                                .inNewTask()
+                                .andWaitFor(
+                                        new WindowPositionCondition(popup, 50, 60),
+                                        new WebApiWindowPositionCondition(popup, 50, 60),
+                                        new ViewportSizeCondition(popup, 386, 220),
+                                        new WebApiViewportSizeCondition(popup, 386, 220)));
 
         TransitAsserts.assertFinalDestinations(page, popup);
     }
@@ -456,12 +470,9 @@ public class PopupMultiwindowPTTest {
                 PopupLauncherPageStation.loadInCurrentTab(
                         mCtaTestRule.getActivityTestRule(), mEntryPage);
 
-        final CctPageStation popup =
-                page.clickOpenPopup().inNewTask().arriveAt(SIMPLE_POPUP_BUILDER.build());
+        final CctPageStation popup = SIMPLE_POPUP_BUILDER.build();
+        openPopupAndRefocusOpener(page, page.clickOpenPopup(), popup);
 
-        page.bringWindowToFront();
-
-        popup.getActivityElement().expectActivityDestroyed();
         page.clickClosePopup().withContext(popup).reachLastStop();
 
         TransitAsserts.assertFinalDestinations(page);
@@ -478,10 +489,8 @@ public class PopupMultiwindowPTTest {
                 PopupLauncherPageStation.loadInCurrentTab(
                         mCtaTestRule.getActivityTestRule(), mEntryPage);
 
-        final CctPageStation popup =
-                page.clickOpenPopup().inNewTask().arriveAt(SIMPLE_POPUP_BUILDER.build());
-
-        page.bringWindowToFront();
+        final CctPageStation popup = SIMPLE_POPUP_BUILDER.build();
+        openPopupAndRefocusOpener(page, page.clickOpenPopup(), popup);
 
         final CctPageStation focusedPopup = CctPageStation.newBuilder().initFrom(popup).build();
         focusedPopup.declareEnterCondition(
@@ -509,9 +518,7 @@ public class PopupMultiwindowPTTest {
         popup.declareEnterCondition(new WebApiWindowPositionCondition(popup, 100, 100));
         popup.declareEnterCondition(new ViewportSizeCondition(popup, 300, 300));
         popup.declareEnterCondition(new WebApiViewportSizeCondition(popup, 300, 300));
-        page.clickOpenPopupWithBounds().inNewTask().arriveAt(popup);
-
-        page.bringWindowToFront();
+        openPopupAndRefocusOpener(page, page.clickOpenPopupWithBounds(), popup);
 
         final CctPageStation movedPopup = CctPageStation.newBuilder().initFrom(popup).build();
         movedPopup.declareEnterCondition(new WindowPositionCondition(movedPopup, 75, 75));
@@ -541,9 +548,7 @@ public class PopupMultiwindowPTTest {
         popup.declareEnterCondition(new WebApiWindowPositionCondition(popup, 100, 100));
         popup.declareEnterCondition(new ViewportSizeCondition(popup, 300, 300));
         popup.declareEnterCondition(new WebApiViewportSizeCondition(popup, 300, 300));
-        page.clickOpenPopupWithBounds().inNewTask().arriveAt(popup);
-
-        page.bringWindowToFront();
+        openPopupAndRefocusOpener(page, page.clickOpenPopupWithBounds(), popup);
 
         final CctPageStation movedPopup = CctPageStation.newBuilder().initFrom(popup).build();
         movedPopup.declareEnterCondition(new WindowPositionCondition(movedPopup, 130, 80));
@@ -573,9 +578,7 @@ public class PopupMultiwindowPTTest {
         popup.declareEnterCondition(new WebApiWindowPositionCondition(popup, 100, 100));
         popup.declareEnterCondition(new ViewportSizeCondition(popup, 300, 300));
         popup.declareEnterCondition(new WebApiViewportSizeCondition(popup, 300, 300));
-        page.clickOpenPopupWithBounds().inNewTask().arriveAt(popup);
-
-        page.bringWindowToFront();
+        openPopupAndRefocusOpener(page, page.clickOpenPopupWithBounds(), popup);
 
         final CctPageStation resizedPopup = CctPageStation.newBuilder().initFrom(popup).build();
         resizedPopup.declareEnterCondition(new WindowPositionCondition(resizedPopup, 100, 100));
@@ -616,9 +619,7 @@ public class PopupMultiwindowPTTest {
         popup.declareEnterCondition(new WebApiWindowPositionCondition(popup, 100, 100));
         popup.declareEnterCondition(new ViewportSizeCondition(popup, 300, 300));
         popup.declareEnterCondition(new WebApiViewportSizeCondition(popup, 300, 300));
-        page.clickOpenPopupWithBounds().inNewTask().arriveAt(popup);
-
-        page.bringWindowToFront();
+        openPopupAndRefocusOpener(page, page.clickOpenPopupWithBounds(), popup);
 
         final CctPageStation resizedPopup = CctPageStation.newBuilder().initFrom(popup).build();
         resizedPopup.declareEnterCondition(new WindowPositionCondition(resizedPopup, 100, 100));
@@ -655,9 +656,7 @@ public class PopupMultiwindowPTTest {
         popup.declareEnterCondition(new WebApiWindowPositionCondition(popup, 100, 100));
         popup.declareEnterCondition(new ViewportSizeCondition(popup, 300, 300));
         popup.declareEnterCondition(new WebApiViewportSizeCondition(popup, 300, 300));
-        page.clickOpenPopupWithBounds().inNewTask().arriveAt(popup);
-
-        page.bringWindowToFront();
+        openPopupAndRefocusOpener(page, page.clickOpenPopupWithBounds(), popup);
 
         // Resizes the pop-up by (-15, 35). These deltas are duplicated in popup_launcher.html.
         final Rect initialWindowBoundsDp =
@@ -688,6 +687,28 @@ public class PopupMultiwindowPTTest {
 
     private static void forceUnflaggedLaunchPath() {
         PopupCreatorImpl.setSetMovableTaskRequiredForPopupsForTesting(false);
+    }
+
+    /**
+     * Opens {@code popup} in a new task, waits for window focus to move to it, then brings {@code
+     * opener} back to the front so the test can keep interacting with it.
+     *
+     * <p>In desktop windowing the opener stays RESUMED after the popup opens, so the popup's
+     * lifecycle and page Conditions say nothing about which window has focus. Without waiting for
+     * focus to move, the opener may still report window focus, and {@link
+     * org.chromium.base.test.transit.Station#bringWindowToFront()} would find its Condition already
+     * fulfilled before running its trigger.
+     */
+    private static void openPopupAndRefocusOpener(
+            PopupLauncherPageStation opener, TripBuilder openPopupTo, CctPageStation popup) {
+        openPopupTo.reach(
+                Outcome.enter(popup)
+                        .inNewTask()
+                        .andWaitFor(
+                                new ActivityFocusedCondition<>(popup.getActivityElement()),
+                                new ActivityNotFocusedCondition<>(opener.getActivityElement())));
+
+        opener.bringWindowToFront();
     }
 
     private static void assertPopupHasOpener(CctPageStation popup) throws TimeoutException {
@@ -909,6 +930,29 @@ public class PopupMultiwindowPTTest {
         @Override
         public String buildDescription() {
             return "Activity window is focused";
+        }
+    }
+
+    private static class ActivityNotFocusedCondition<ActivityT extends Activity> extends Condition {
+        private final Supplier<ActivityT> mActivitySupplier;
+
+        private ActivityNotFocusedCondition(Supplier<ActivityT> activitySupplier) {
+            super(/* isRunOnUiThread= */ true);
+            mActivitySupplier = dependOnSupplier(activitySupplier, "Activity");
+        }
+
+        @Override
+        protected ConditionStatus checkWithSuppliers() {
+            if (mActivitySupplier.get().getWindow().getDecorView().hasWindowFocus()) {
+                return notFulfilled("Activity window is focused");
+            }
+
+            return fulfilled("Activity window is not focused");
+        }
+
+        @Override
+        public String buildDescription() {
+            return "Activity window is not focused";
         }
     }
 

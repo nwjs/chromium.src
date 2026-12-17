@@ -171,6 +171,10 @@ TEST_F(LocationBarSteadyViewTest,
   UIWindow* window = [[UIWindow alloc] initWithWindowScene:GetWindowScene()];
   view_.translatesAutoresizingMaskIntoConstraints = YES;
   view_.frame = CGRectMake(20, 40, 300, 44);
+  // Force LTR to test the LTR branch of
+  // `-[LocationBarSteadyButton accessibilityFrame]` regardless of device
+  // locale.
+  view_.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
   [window addSubview:view_];
   [view_ setTrailingButtonHidden:NO];
   [view_ enableTrailingButton:YES];
@@ -246,13 +250,11 @@ TEST_F(LocationBarSteadyViewTest,
               NSStringFromCGRect(expected_rtl_frame));
 }
 
-// Tests that the incognito badge stays outside the Proactive Suggestions
-// Framework container and tap overlay.
-TEST_F(LocationBarSteadyViewTest,
-       IncognitoBadgeOutsideProactiveSuggestionsContainer) {
+// Tests that the incognito badge stays outside the unified badges container and
+// tap overlay.
+TEST_F(LocationBarSteadyViewTest, IncognitoBadgeOutsideBadgesContainer) {
   base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitWithFeatures(
-      {kPageActionMenu, kProactiveSuggestionsFramework}, {kChromeNextIa});
+  scoped_feature_list.InitWithFeatures({kPageActionMenu}, {kChromeNextIa});
 
   LocationBarBadgesContainerView* container =
       [[LocationBarBadgesContainerView alloc] init];
@@ -281,4 +283,35 @@ TEST_F(LocationBarSteadyViewTest,
   [container updateForFullscreenAlpha:1.0];
   EXPECT_EQ(1.0, container.badgeView.superview.alpha);
   EXPECT_EQ(2u, container.accessibilityElements.count);
+}
+
+// Tests that setting `locationBarBadgeView` configures the badge view on
+// `badgesContainerView` and preserves the initial view across subsequent calls.
+TEST_F(LocationBarSteadyViewTest,
+       SetsLocationBarBadgeViewWhenNotAlreadyConfigured) {
+  UIView* test_badge_view = [[UIView alloc] init];
+  [view_ setLocationBarBadgeView:test_badge_view];
+  EXPECT_EQ(test_badge_view,
+            view_.badgesContainerView.contextualPanelEntrypointView);
+
+  // Subsequent injections should not overwrite the configured badge view.
+  UIView* second_badge_view = [[UIView alloc] init];
+  [view_ setLocationBarBadgeView:second_badge_view];
+  EXPECT_EQ(test_badge_view,
+            view_.badgesContainerView.contextualPanelEntrypointView);
+}
+
+// Tests that `setLocationBarBadgeView:` does not overwrite an existing
+// `contextualPanelEntrypointView` on `badgesContainerView`.
+TEST_F(LocationBarSteadyViewTest,
+       PreservesContextualPanelEntryPointViewWhenLocationBarBadgeViewSet) {
+  UIView* entrypoint_view = [[UIView alloc] init];
+  [view_ setContextualPanelEntrypointView:entrypoint_view];
+  EXPECT_EQ(entrypoint_view,
+            view_.badgesContainerView.contextualPanelEntrypointView);
+
+  UIView* badge_view = [[UIView alloc] init];
+  [view_ setLocationBarBadgeView:badge_view];
+  EXPECT_EQ(entrypoint_view,
+            view_.badgesContainerView.contextualPanelEntrypointView);
 }

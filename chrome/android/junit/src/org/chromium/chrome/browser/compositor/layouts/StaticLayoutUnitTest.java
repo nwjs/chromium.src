@@ -39,18 +39,24 @@ import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.CallbackUtils;
 import org.chromium.base.UserDataHost;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsOffsetTagsInfo;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
 import org.chromium.chrome.browser.compositor.layouts.components.LayoutTab;
 import org.chromium.chrome.browser.compositor.scene_layer.StaticTabSceneLayer;
+import org.chromium.chrome.browser.compositor.scene_layer.StaticTabSceneLayerJni;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.layouts.animation.CompositorAnimationHandler;
+import org.chromium.chrome.browser.layouts.scene_layer.SceneLayer;
+import org.chromium.chrome.browser.layouts.scene_layer.SceneLayerJni;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.tab.TabSelectionType;
@@ -58,7 +64,6 @@ import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
-import org.chromium.chrome.browser.theme.ToolbarThemeColorProvider;
 import org.chromium.chrome.browser.ui.native_page.NativePage;
 import org.chromium.content_public.browser.RenderWidgetHostView;
 import org.chromium.content_public.browser.WebContents;
@@ -82,10 +87,6 @@ public class StaticLayoutUnitTest {
     private static final String TAB2_URL = JUnitTestGURLs.URL_2.getSpec();
 
     private static final int BACKGROUND_COLOR = Color.WHITE;
-    private static final int TOOLBAR_BACKGROUND_COLOR = Color.BLUE;
-    private static final int TEXT_BOX_BACKGROUND_COLOR = Color.BLACK;
-    private static final int WIDTH = 9;
-    private static final int HEIGHT = 16;
 
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock private Context mContext;
@@ -93,7 +94,6 @@ public class StaticLayoutUnitTest {
     @Mock private DisplayMetrics mDisplayMetrics;
     @Mock private LayoutUpdateHost mUpdateHost;
     @Mock private LayoutRenderHost mRenderHost;
-    @Mock private LayoutManagerHost mViewHost;
     @Mock StaticTabSceneLayer mStaticTabSceneLayer;
 
     @Mock private TabContentManager mTabContentManager;
@@ -109,7 +109,6 @@ public class StaticLayoutUnitTest {
             mBrowserControlsStateProviderObserverCaptor;
 
     private final UserDataHost mUserDataHost = new UserDataHost();
-    @Mock private ToolbarThemeColorProvider mToolbarThemeColorProvider;
 
     private Tab mTab1;
     private Tab mTab2;
@@ -160,8 +159,6 @@ public class StaticLayoutUnitTest {
                 .when(mBrowserControlsStateProvider)
                 .addObserver(mBrowserControlsStateProviderObserverCaptor.capture());
         doNothing().when(mTabContentManager).updateVisibleIds(any(), anyInt());
-        doReturn(WIDTH).when(mViewHost).getWidth();
-        doReturn(HEIGHT).when(mViewHost).getHeight();
         doReturn(mCompositorAnimationHandler).when(mUpdateHost).getAnimationHandler();
         mNeedsOffsetTagsSupplier = ObservableSuppliers.createNonNull(true);
         mStaticLayout =
@@ -169,22 +166,16 @@ public class StaticLayoutUnitTest {
                         mContext,
                         mUpdateHost,
                         mRenderHost,
-                        mViewHost,
                         mFrameRequestSupplier,
                         CallbackUtils.emptyRunnable(),
                         mTabModelSelector,
                         mTabContentManager,
                         mBrowserControlsStateProvider,
-                        () -> mToolbarThemeColorProvider,
                         mStaticTabSceneLayer,
                         mNeedsOffsetTagsSupplier);
         mModel = mStaticLayout.getModelForTesting();
+        assertEquals(Color.TRANSPARENT, mModel.get(LayoutTab.BACKGROUND_COLOR));
         mStaticLayout.setIsActive(true);
-
-        doReturn(TOOLBAR_BACKGROUND_COLOR)
-                .when(mToolbarThemeColorProvider)
-                .getToolbarBackgroundColor(any());
-        mStaticLayout.setTextBoxBackgroundColorForTesting(TEXT_BOX_BACKGROUND_COLOR);
 
         initAndAssertAllDependencies();
 
@@ -197,7 +188,6 @@ public class StaticLayoutUnitTest {
     @After
     public void tearDown() {
         CompositorAnimationHandler.setTestingMode(false);
-        mStaticLayout.setTextBoxBackgroundColorForTesting(null);
         mStaticLayout.destroy();
     }
 
@@ -214,15 +204,8 @@ public class StaticLayoutUnitTest {
     private void initAndAssertAllProperties() {
         assertEquals(mTab1, mTabModelSelector.getCurrentTab());
         assertEquals(TAB1_ID, mModel.get(LayoutTab.TAB_ID));
-        assertEquals(WIDTH, mModel.get(LayoutTab.ORIGINAL_CONTENT_WIDTH_IN_DP), 0);
-        assertEquals(HEIGHT, mModel.get(LayoutTab.ORIGINAL_CONTENT_HEIGHT_IN_DP), 0);
-        assertEquals(WIDTH, mModel.get(LayoutTab.MAX_CONTENT_WIDTH), 0);
-        assertEquals(HEIGHT, mModel.get(LayoutTab.MAX_CONTENT_HEIGHT), 0);
         assertEquals(BACKGROUND_COLOR, mModel.get(LayoutTab.BACKGROUND_COLOR));
-        assertEquals(TOOLBAR_BACKGROUND_COLOR, mModel.get(LayoutTab.TOOLBAR_BACKGROUND_COLOR));
-        assertEquals(TEXT_BOX_BACKGROUND_COLOR, mModel.get(LayoutTab.TEXT_BOX_BACKGROUND_COLOR));
 
-        assertFalse(mModel.get(LayoutTab.IS_INCOGNITO));
         assertTrue(mModel.get(LayoutTab.CAN_USE_LIVE_TEXTURE));
     }
 
@@ -239,7 +222,6 @@ public class StaticLayoutUnitTest {
         doReturn(BACKGROUND_COLOR).when(tab).getBackgroundColor();
         doReturn(webContents).when(tab).getWebContents();
         doReturn(true).when(tab).isInitialized();
-        doReturn(TOOLBAR_BACKGROUND_COLOR).when(tab).getThemeColor();
         when(tab.getUserDataHost()).thenReturn(mUserDataHost);
         return tab;
     }
@@ -272,6 +254,42 @@ public class StaticLayoutUnitTest {
                 .getValue()
                 .onControlsOffsetChanged(0, 0, false, 0, 0, false, false, false);
         assertEquals(height, (int) mModel.get(LayoutTab.CONTENT_OFFSET_Y));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.CONTROLS_IN_BROWSER)
+    public void testOnControlsOffsetChanged_controlsInBrowser_requestNewFrameUsesTopHeight() {
+        final int offset = 10;
+        final int height = 150;
+        doReturn(offset).when(mBrowserControlsStateProvider).getContentOffset();
+        doReturn(height).when(mBrowserControlsStateProvider).getTopControlsHeight();
+
+        // The content OffsetTag applies the controls offset, so the browser must not apply it too.
+        mBrowserControlsStateProviderObserverCaptor
+                .getValue()
+                .onControlsOffsetChanged(0, 0, false, 0, 0, false, true, false);
+        assertEquals(height, (int) mModel.get(LayoutTab.CONTENT_OFFSET_Y));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.CONTROLS_IN_BROWSER)
+    public void testOnControlsOffsetChanged_controlsInBrowser_visibilityForcedUsesContentOffset() {
+        final int offset = 10;
+        final int height = 150;
+        doReturn(offset).when(mBrowserControlsStateProvider).getContentOffset();
+        doReturn(height).when(mBrowserControlsStateProvider).getTopControlsHeight();
+
+        // Forced visibility removes the OffsetTags, so the browser positions the content.
+        mBrowserControlsStateProviderObserverCaptor
+                .getValue()
+                .onControlsOffsetChanged(0, 0, false, 0, 0, false, false, true);
+        assertEquals(offset, (int) mModel.get(LayoutTab.CONTENT_OFFSET_Y));
+        mModel.set(LayoutTab.CONTENT_OFFSET_Y, 0);
+
+        mBrowserControlsStateProviderObserverCaptor
+                .getValue()
+                .onControlsOffsetChanged(0, 0, false, 0, 0, false, true, true);
+        assertEquals(offset, (int) mModel.get(LayoutTab.CONTENT_OFFSET_Y));
     }
 
     @Test
@@ -361,8 +379,7 @@ public class StaticLayoutUnitTest {
 
         assertEquals(mTab2.getId(), mModel.get(LayoutTab.TAB_ID));
         assertFalse(mModel.get(LayoutTab.CAN_USE_LIVE_TEXTURE));
-        verify(mTabContentManager)
-                .updateVisibleIds(eq(Collections.singletonList(TAB2_ID)), eq(TAB2_ID));
+        verify(mTabContentManager).updateVisibleIds(eq(Collections.emptyList()), eq(TAB2_ID));
     }
 
     @Test
@@ -395,6 +412,72 @@ public class StaticLayoutUnitTest {
     }
 
     @Test
+    public void testTabOnUrlUpdated_NativeAndWebUiTransition() {
+        // Transition active tab from regular/WebUI URL to chrome-native:// URL.
+        doReturn(new GURL("chrome-native://bookmarks/")).when(mTab1).getUrl();
+        mTabObserverCaptor.getValue().onUrlUpdated(mTab1);
+        assertFalse(mModel.get(LayoutTab.CAN_USE_LIVE_TEXTURE));
+        verify(mTabContentManager).updateVisibleIds(eq(Collections.emptyList()), eq(TAB1_ID));
+
+        reset(mTabContentManager);
+
+        // Transition back to chrome:// WebUI URL.
+        doReturn(new GURL("chrome://bookmarks/")).when(mTab1).getUrl();
+        mTabObserverCaptor.getValue().onUrlUpdated(mTab1);
+        assertTrue(mModel.get(LayoutTab.CAN_USE_LIVE_TEXTURE));
+        verify(mTabContentManager).updateVisibleIds(eq(Collections.emptyList()), eq(TAB1_ID));
+    }
+
+    @Test
+    public void testTabOnUrlUpdated_IsNativePageToggle() {
+        // Toggle isNativePage() on a chrome:// URL (without changing URL scheme).
+        doReturn(new GURL("chrome://bookmarks/")).when(mTab1).getUrl();
+        doReturn(true).when(mTab1).isNativePage();
+        NativePage nativePage = mock(NativePage.class);
+        doReturn(BACKGROUND_COLOR).when(nativePage).getBackgroundColor();
+        doReturn(nativePage).when(mTab1).getNativePage();
+        mTabObserverCaptor.getValue().onUrlUpdated(mTab1);
+        assertFalse(mModel.get(LayoutTab.CAN_USE_LIVE_TEXTURE));
+        verify(mTabContentManager).updateVisibleIds(eq(Collections.emptyList()), eq(TAB1_ID));
+
+        reset(mTabContentManager);
+
+        doReturn(false).when(mTab1).isNativePage();
+        doReturn(null).when(mTab1).getNativePage();
+        mTabObserverCaptor.getValue().onUrlUpdated(mTab1);
+        assertTrue(mModel.get(LayoutTab.CAN_USE_LIVE_TEXTURE));
+        verify(mTabContentManager).updateVisibleIds(eq(Collections.emptyList()), eq(TAB1_ID));
+    }
+
+    @Test
+    public void testTabOnUrlUpdated_NoOpWhenLiveTextureUnchanged() {
+        doReturn(new GURL(TAB2_URL)).when(mTab1).getUrl();
+        mTabObserverCaptor.getValue().onUrlUpdated(mTab1);
+        assertTrue(mModel.get(LayoutTab.CAN_USE_LIVE_TEXTURE));
+        verify(mTabContentManager, never()).updateVisibleIds(any(), anyInt());
+    }
+
+    @Test
+    public void testTabOnUrlUpdated_NoOpForNonActiveTab() {
+        // mTab1 is active; updating mTab2's URL across scheme boundaries must not affect mModel.
+        doReturn(new GURL("chrome-native://bookmarks/")).when(mTab2).getUrl();
+        mTabObserverCaptor.getValue().onUrlUpdated(mTab2);
+        assertTrue(mModel.get(LayoutTab.CAN_USE_LIVE_TEXTURE));
+        verify(mTabContentManager, never()).updateVisibleIds(any(), anyInt());
+    }
+
+    @Test
+    public void testTabOnUrlUpdated_NoOpWhenHiddenInvalidTabId() {
+        mStaticLayout.doneHiding();
+        assertEquals(Tab.INVALID_TAB_ID, mModel.get(LayoutTab.TAB_ID));
+
+        doReturn(new GURL("chrome-native://bookmarks/")).when(mTab1).getUrl();
+        mTabObserverCaptor.getValue().onUrlUpdated(mTab1);
+        assertTrue(mModel.get(LayoutTab.CAN_USE_LIVE_TEXTURE));
+        verify(mTabContentManager, never()).updateVisibleIds(any(), anyInt());
+    }
+
+    @Test
     public void testTabOnBackgroundColorChanged() {
         mModel.set(LayoutTab.BACKGROUND_COLOR, Color.WHITE);
 
@@ -406,24 +489,14 @@ public class StaticLayoutUnitTest {
     }
 
     @Test
-    public void testUpdateLayout() {
-        mModel.set(LayoutTab.RENDER_X, 0.0f);
-        mModel.set(LayoutTab.RENDER_Y, 0.0f);
-        mModel.set(LayoutTab.X, 1.0f);
-        mModel.set(LayoutTab.Y, 1.0f);
+    public void testDestroy_RemovesObservers() {
+        assertTrue(mNeedsOffsetTagsSupplier.hasObservers());
 
-        mStaticLayout.updateLayout(System.currentTimeMillis(), 1000);
+        mStaticLayout.destroy();
 
-        assertEquals(1.0f, mModel.get(LayoutTab.RENDER_X), 0);
-        assertEquals(1.0f, mModel.get(LayoutTab.RENDER_Y), 0);
-
-        mModel.set(LayoutTab.X, 0.3f);
-        mModel.set(LayoutTab.Y, 0.3f);
-
-        mStaticLayout.updateLayout(System.currentTimeMillis(), 1000);
-
-        assertEquals(0.0f, mModel.get(LayoutTab.RENDER_X), 0);
-        assertEquals(0.0f, mModel.get(LayoutTab.RENDER_Y), 0);
+        verify(mBrowserControlsStateProvider)
+                .removeObserver(mBrowserControlsStateProviderObserverCaptor.getValue());
+        assertFalse(mNeedsOffsetTagsSupplier.hasObservers());
     }
 
     @Test
@@ -556,5 +629,69 @@ public class StaticLayoutUnitTest {
                 contentOffsetX,
                 mModel.get(LayoutTab.CONTENT_OFFSET_X),
                 0);
+    }
+
+    @Test
+    public void testBackgroundColorResetOnDoneHidingAndTabRemoval() {
+        mModel.set(LayoutTab.BACKGROUND_COLOR, Color.WHITE);
+
+        mStaticLayout.doneHiding();
+        assertEquals(Tab.INVALID_TAB_ID, mModel.get(LayoutTab.TAB_ID));
+        assertEquals(Color.TRANSPARENT, mModel.get(LayoutTab.BACKGROUND_COLOR));
+
+        // Reset via onDestroyed.
+        mStaticLayout.show(0, false);
+        assertEquals(BACKGROUND_COLOR, mModel.get(LayoutTab.BACKGROUND_COLOR));
+        mTabObserverCaptor.getAllValues().get(0).onDestroyed(mTab1);
+        assertEquals(Tab.INVALID_TAB_ID, mModel.get(LayoutTab.TAB_ID));
+        assertEquals(Color.TRANSPARENT, mModel.get(LayoutTab.BACKGROUND_COLOR));
+
+        // Reset via onTabUnregistered.
+        mStaticLayout.show(0, false);
+        assertEquals(BACKGROUND_COLOR, mModel.get(LayoutTab.BACKGROUND_COLOR));
+        ShadowLooper.idleMainLooper();
+        mTabModelObserverCaptor.getAllValues().get(1).tabRemoved(mTab1);
+        assertEquals(Tab.INVALID_TAB_ID, mModel.get(LayoutTab.TAB_ID));
+        assertEquals(Color.TRANSPARENT, mModel.get(LayoutTab.BACKGROUND_COLOR));
+    }
+
+    @Test
+    public void testConstructor_DisablesStaticLayer() {
+        SceneLayer.Natives sceneLayerJni = mock(SceneLayer.Natives.class);
+        StaticTabSceneLayer.Natives staticTabSceneLayerJni =
+                mock(StaticTabSceneLayer.Natives.class);
+        SceneLayerJni.setInstanceForTesting(sceneLayerJni);
+        StaticTabSceneLayerJni.setInstanceForTesting(staticTabSceneLayerJni);
+        final SceneLayer[] capturedLayer = new SceneLayer[1];
+        doAnswer(
+                        invocation -> {
+                            capturedLayer[0] = (SceneLayer) invocation.getArguments()[0];
+                            capturedLayer[0].setNativePtr(1L);
+                            return 1L;
+                        })
+                .when(staticTabSceneLayerJni)
+                .init(any(), eq(false));
+        doAnswer(
+                        invocation -> {
+                            capturedLayer[0].setNativePtr(0L);
+                            return null;
+                        })
+                .when(sceneLayerJni)
+                .destroy(1L);
+
+        StaticLayout layout =
+                new StaticLayout(
+                        mContext,
+                        mUpdateHost,
+                        mRenderHost,
+                        mFrameRequestSupplier,
+                        CallbackUtils.emptyRunnable(),
+                        mTabModelSelector,
+                        mTabContentManager,
+                        mBrowserControlsStateProvider,
+                        mNeedsOffsetTagsSupplier);
+        verify(staticTabSceneLayerJni).init(any(), eq(false));
+        assertTrue(layout.getSceneLayer() instanceof StaticTabSceneLayer);
+        layout.destroy();
     }
 }

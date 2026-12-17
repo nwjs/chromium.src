@@ -17,6 +17,7 @@
 #include "chrome/browser/new_tab_page/modules/v2/calendar/outlook_calendar.mojom.h"
 #include "chrome/browser/new_tab_page/modules/v2/most_relevant_tab_resumption/most_relevant_tab_resumption.mojom.h"
 #include "chrome/browser/new_tab_page/modules/v2/tab_groups/tab_groups.mojom.h"
+#include "chrome/browser/new_tab_page/modules/widget_platform/widget_platform.mojom.h"
 #include "chrome/browser/ui/webui/customize_buttons/customize_buttons.mojom.h"
 #include "chrome/browser/ui/webui/new_tab_page/action_chips/action_chips.mojom.h"
 #include "chrome/browser/ui/webui/new_tab_page/new_tab_page.mojom.h"
@@ -39,6 +40,7 @@
 #include "ui/webui/resources/js/browser_command/browser_command.mojom.h"
 
 #if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/launchpad/mojom/launchpad.mojom.h"  // nogncheck
 #include "chrome/browser/ui/webui/new_tab_page/ntp_promo/ntp_promo.mojom.h"  // nogncheck
 #include "components/user_education/webui/help_bubble_handler.h"  // nogncheck
 #endif
@@ -50,8 +52,6 @@
 class GURL;
 class NewTabPageMojoHandlers;
 class NtpCustomBackgroundService;
-class PrefRegistrySimple;
-class PrefService;
 class Profile;
 
 namespace base {
@@ -61,6 +61,7 @@ class RefCountedMemory;
 namespace content {
 class BrowserContext;
 class NavigationHandle;
+class Page;
 class WebUI;
 }  // namespace content
 
@@ -86,18 +87,14 @@ class NewTabPageUI : public ui::MojoWebUIController,
 
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kRealboxContextualEntrypointElementId);
 
-  static void RegisterProfilePrefs(PrefRegistrySimple* registry);
-  static void ResetProfilePrefs(PrefService* prefs);
-  static bool IsManagedProfile(Profile* profile);
   static scoped_refptr<base::RefCountedMemory> GetFaviconResourceBytes(
       ui::ResourceScaleFactor scale_factor);
 
   void BindInterface(
       mojo::PendingReceiver<new_tab_page::mojom::PageHandlerFactory>
           pending_receiver);
-  void BindInterface(
-      mojo::PendingReceiver<searchbox::mojom::PageHandlerFactory>
-          pending_receiver);
+  void BindInterface(mojo::PendingReceiver<searchbox::mojom::PageHandlerFactory>
+                         pending_receiver);
   void BindInterface(
       mojo::PendingReceiver<browser_command::mojom::CommandHandlerFactory>
           pending_receiver);
@@ -133,6 +130,8 @@ class NewTabPageUI : public ui::MojoWebUIController,
       mojo::PendingReceiver<help_bubble::mojom::HelpBubbleHandlerFactory>
           pending_receiver);
 #if !BUILDFLAG(IS_ANDROID)
+  void BindInterface(mojo::PendingReceiver<launchpad::mojom::PageHandlerFactory>
+                         pending_receiver);
   void BindInterface(mojo::PendingReceiver<ntp::tab_groups::mojom::PageHandler>
                          pending_page_handler);
   void BindInterface(
@@ -147,6 +146,9 @@ class NewTabPageUI : public ui::MojoWebUIController,
 #endif  // !BUILDFLAG(IS_ANDROID)
   void BindInterface(
       mojo::PendingReceiver<action_chips::mojom::ActionChipsHandlerFactory>
+          pending_receiver);
+  void BindInterface(
+      mojo::PendingReceiver<ntp::widget_platform::mojom::PageHandlerFactory>
           pending_receiver);
 
   void ConnectToParentDocument(
@@ -164,6 +166,7 @@ class NewTabPageUI : public ui::MojoWebUIController,
   void DidStartNavigation(
       content::NavigationHandle* navigation_handle) override;
   void OnColorProviderChanged() override;
+  void PrimaryPageChanged(content::Page& page) override;
 
   // Called when the NTP (re)loads. Sets mutable load time data.
   void OnLoad();

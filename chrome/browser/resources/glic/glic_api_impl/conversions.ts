@@ -10,6 +10,7 @@
 // * Optional types in Mojo use null, but optional types in the public API use
 //   undefined.
 
+import {assert} from '//resources/js/assert.js';
 import type {BigBuffer} from '//resources/mojo/mojo/public/mojom/base/big_buffer.mojom-webui.js';
 import type {ProtoWrapper} from '//resources/mojo/mojo/public/mojom/base/proto_wrapper.mojom-webui.js';
 import type {Time, TimeDelta} from '//resources/mojo/mojo/public/mojom/base/time.mojom-webui.js';
@@ -20,14 +21,20 @@ import type {Url} from '//resources/mojo/url/mojom/url.mojom-webui.js';
 
 import type {PageMetadata as PageMetadataMojo} from '../ai_page_content_metadata.mojom-webui.js';
 import {enumFromClient, enumToClient} from '../enum_conversions.js';
-import type {                                                                //
-             AdditionalContext as AdditionalContextMojo,                     //
-             AdditionalContextPart as AdditionalContextPartMojo,             //
-             AnnotatedPageData as AnnotatedPageDataMojo,                     //
-             CaptureRegionResult as CaptureRegionResultMojo,                 //
-             ConversationInfo as ConversationInfoMojo,                       //
-             CounterAbuseVerdict as CounterAbuseVerdictMojo,                 //
-             CreateTabOptions as CreateTabOptionsMojo,                       //
+import type {                                                      //
+             ActionFirstSuggestions as ActionFirstSuggestionsMojo, //
+             ActuationLocalityState as ActuationLocalityStateMojo, //
+             AdditionalContext as AdditionalContextMojo,           //
+             AdditionalContextPart as AdditionalContextPartMojo,   //
+             AnnotatedPageData as AnnotatedPageDataMojo,           //
+             CaptureRegionResult as CaptureRegionResultMojo,       //
+             ConversationInfo as ConversationInfoMojo,             //
+             CounterAbuseVerdict as CounterAbuseVerdictMojo,       //
+             CreateTabOptions as CreateTabOptionsMojo,             //
+             DataTransferActionsBlockedNotice as DataTransferActionsBlockedNoticeMojo, //
+             DriveFileSelection as DriveFileSelectionMojo,                   //
+             DrivePickerOptions as DrivePickerOptionsMojo,                   //
+             DrivePickerResult as DrivePickerResultMojo,                     //
              FileUploadPolicyState as FileUploadPolicyStateMojo,             //
              FocusedTabData as FocusedTabDataMojo,                           //
              GetPinCandidatesOptions as GetPinCandidatesOptionsMojo,         //
@@ -63,6 +70,8 @@ import {                                                             //
   WebClientMode as WebClientModeMojo,                                //
 } from '../glic.mojom-webui.js';
 import type {                                                   //
+             ActionFirstSuggestions,                            //
+             ActuationLocalityState,                            //
              AdditionalContext,                                 //
              AdditionalContextPart,                             //
              AnnotatedPageData,                                 //
@@ -70,6 +79,10 @@ import type {                                                   //
              ConversationInfo,                                  //
              CounterAbuseVerdict,                               //
              CreateTabOptions,                                  //
+             DataTransferActionsBlockedNotice,                  //
+             DriveFileSelection,                                //
+             DrivePickerOptions,                                //
+             DrivePickerResult,                                 //
              FileUploadPolicyState as FileUploadPolicyStateApi, //
              FocusedTabData,                                    //
              GetPinCandidatesOptions,                           //
@@ -100,6 +113,7 @@ import type {                                                   //
              ZssConfig,                                         //
 } from '../glic_api/glic_api.js';
 import {                           //
+  ActuationLocality,               //
   DEFAULT_INNER_TEXT_BYTES_LIMIT,  //
   DEFAULT_PDF_SIZE_LIMIT,          //
   MicrophoneStatus,                //
@@ -255,6 +269,15 @@ export function optionalFromClient<T>(value: T|undefined) {
     return null;
   }
   return value;
+}
+
+export function numberToClient(value: bigint|number): number;
+export function numberToClient(value: bigint|number|null): number|undefined;
+export function numberToClient(value: bigint|number|null): number|undefined {
+  if (value === null) {
+    return undefined;
+  }
+  return Number(value);
 }
 
 export function urlToClient(url: Url): string;
@@ -843,4 +866,67 @@ export function imageBytesResultToClient(result: ImageBytesResultMojo):
 export function fileUploadPolicyStateToClient(state: FileUploadPolicyStateMojo):
     FileUploadPolicyStateApi {
   return enumToClient(state);
+}
+
+export function dataTransferActionsBlockedNoticeToClient(
+    notice: DataTransferActionsBlockedNoticeMojo):
+    DataTransferActionsBlockedNotice {
+  return {
+    action: enumToClient(notice.action),
+    reason: enumToClient(notice.reason),
+  };
+}
+
+export function driveFileSelectionToClient(selection: DriveFileSelectionMojo):
+    DriveFileSelection {
+  return {
+    id: selection.id,
+    title: selection.title,
+    mimeType: selection.mimeType,
+    sizeBytes: numberToClient(selection.sizeBytes),
+    resourceKey: optionalToClient(selection.resourceKey),
+    videoDurationSec: optionalToClient(selection.videoDurationSec),
+  };
+}
+
+export function drivePickerResultToClient(result: DrivePickerResultMojo):
+    DrivePickerResult {
+  if (result.files !== undefined) {
+    return {files: result.files.map(driveFileSelectionToClient)};
+  }
+  assert(result.errorReason !== undefined);
+  return {errorReason: enumToClient(result.errorReason)};
+}
+
+export function drivePickerOptionsFromClient(
+    options: DrivePickerOptions|undefined): DrivePickerOptionsMojo {
+  return {
+    accountId: options?.accountId ?? '',
+  };
+}
+
+export function actionFirstSuggestionsToClient(
+    suggestions: ActionFirstSuggestionsMojo|null): ActionFirstSuggestions|
+    undefined {
+  if (!suggestions) {
+    return undefined;
+  }
+  return replaceProperties(suggestions, {
+    tabId: idToClient(suggestions.tabId),
+  });
+}
+
+export function actuationLocalityStateToClient(
+    state: ActuationLocalityStateMojo): ActuationLocalityState {
+  if (state.localTab) {
+    return {
+      locality: state.localTab.isAdjacent ? ActuationLocality.ADJACENT_TAB :
+                                            ActuationLocality.OTHER_LOCAL_TAB,
+      actuationTabId: idToClient(state.localTab.tabId),
+    };
+  }
+  if (!state.notLocal) {
+    console.error('Invalid ActuationLocalityStateMojo');
+  }
+  return {locality: ActuationLocality.NOT_LOCAL};
 }

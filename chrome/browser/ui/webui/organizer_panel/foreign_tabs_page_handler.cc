@@ -10,37 +10,36 @@
 #include <vector>
 
 #include "base/check.h"
-#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_restore.h"
-#include "chrome/browser/signin/cross_device_signin_promo_manager.h"
 #include "chrome/browser/sync/session_sync_service_factory.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/organizer/organizer_panel_controller.h"
+#include "chrome/browser/ui/webui/organizer_panel/organizer_panel_handler_utils.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
 #include "components/sessions/core/session_id.h"
 #include "components/sessions/core/session_types.h"
 #include "components/signin/public/base/signin_buildflags.h"
-#include "components/signin/public/base/signin_switches.h"
 #include "components/sync_sessions/open_tabs_ui_delegate.h"
 #include "components/sync_sessions/session_sync_service.h"
 #include "components/sync_sessions/synced_session.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
-#include "ui/base/l10n/time_format.h"
 #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "url/gurl.h"
 
-namespace {
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+#include "base/feature_list.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "chrome/browser/signin/cross_device_signin_promo_manager.h"
+#include "components/signin/public/base/signin_switches.h"
+#endif
 
-std::string GetLastActiveElapsedText(const base::Time& last_active_time) {
-  const base::TimeDelta elapsed =
-      std::max(base::TimeDelta(), base::Time::Now() - last_active_time);
-  return base::UTF16ToUTF8(ui::TimeFormat::Simple(
-      ui::TimeFormat::FORMAT_ELAPSED, ui::TimeFormat::LENGTH_SHORT, elapsed));
-}
+namespace {
 
 base::Time GetTabTimestamp(const sessions::SessionTab& tab) {
   if (!tab.timestamp.is_null()) {
@@ -62,6 +61,15 @@ ForeignTabsPageHandler::ForeignTabsPageHandler(
       web_contents_(web_contents),
       profile_(Profile::FromBrowserContext(web_contents->GetBrowserContext())) {
   CHECK(profile_);
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+  browser_window_changed_subscription_ =
+      webui::RegisterBrowserWindowInterfaceChanged(
+          web_contents_,
+          base::BindRepeating(
+              &ForeignTabsPageHandler::OnBrowserWindowInterfaceChanged,
+              base::Unretained(this)));
+  OnBrowserWindowInterfaceChanged();
+#endif
 }
 
 ForeignTabsPageHandler::~ForeignTabsPageHandler() = default;
@@ -99,6 +107,9 @@ void ForeignTabsPageHandler::OpenTab(const std::string& session_tag,
       !session_tab || session_tab->navigations.empty()) {
     return;
   }
+  if (auto* controller = OrganizerPanelController::From(browser)) {
+    controller->SetCloseAction(OrganizerPanelCloseAction::kOpenCrossDeviceTab);
+  }
   SessionRestore::RestoreForeignSessionTab(
       source_web_contents, *session_tab,
       ui::mojom::WindowOpenDisposition::kNewForegroundTab);
@@ -111,16 +122,20 @@ void ForeignTabsPageHandler::GetForeignTabs(GetForeignTabsCallback callback) {
       SessionSyncServiceFactory::GetInstance()->GetForProfile(profile_);
   // This will be null if sync of the tab sync datatype are disabled.
   if (!session_sync_service) {
-    std::move(callback).Run(std::move(result));
+    std::move(callback).Run(std::move(result),
+                            CanShowCrossDeviceSignInPromo(/*has_tabs=*/false));
     return;
   }
 
   sync_sessions::OpenTabsUIDelegate* open_tabs =
       session_sync_service->GetOpenTabsUIDelegate();
-  std::vector<raw_ptr<const sync_sessions::SyncedSession, VectorExperimental>>
+  std::vector<raw_ptr<const sync_sessions::SyncedSession, DanglingUntriaged>>
       sessions;
-  if (!open_tabs || !open_tabs->GetAllForeignSessions(&sessions)) {
-    std::move(callback).Run(std::move(result));
+  if (!open_tabs || !open_tabs->GetAllForeignSessions(
+                        &sessions, sync_sessions::OpenTabsUIDelegate::
+                                       ForeignSessionFilter::kPresentable)) {
+    std::move(callback).Run(std::move(result),
+                            CanShowCrossDeviceSignInPromo(/*has_tabs=*/false));
     return;
   }
 
@@ -166,21 +181,22 @@ void ForeignTabsPageHandler::GetForeignTabs(GetForeignTabsCallback callback) {
     }
     tab_mojom->title = title;
     tab_mojom->url = current_navigation.virtual_url();
-    base::Time timestamp = GetTabTimestamp(*session_tab);
-    if (!timestamp.is_null()) {
-      tab_mojom->last_active_elapsed_text = GetLastActiveElapsedText(timestamp);
-    }
+    tab_mojom->last_active_elapsed_text =
+        organizer_panel::GetLastActiveElapsedText(
+            GetTabTimestamp(*session_tab));
     tab_mojom->device_name = data.device_name;
 
     result.push_back(std::move(tab_mojom));
   }
 
-  std::move(callback).Run(std::move(result));
+  const bool can_show_promo = CanShowCrossDeviceSignInPromo(!result.empty());
+  std::move(callback).Run(std::move(result), can_show_promo);
 }
 
 void ForeignTabsPageHandler::ShowCrossDeviceSignInPromo() {
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  if (!base::FeatureList::IsEnabled(
+  if (!base::FeatureList::IsEnabled(switches::kCrossDeviceSigninFromDesktop) ||
+      !base::FeatureList::IsEnabled(
           switches::kCrossDeviceSigninFromDesktopFollowup)) {
     return;
   }
@@ -189,8 +205,59 @@ void ForeignTabsPageHandler::ShowCrossDeviceSignInPromo() {
   if (!browser) {
     return;
   }
+  if (auto* controller = OrganizerPanelController::From(browser)) {
+    controller->SetCloseAction(
+        OrganizerPanelCloseAction::kOpenCrossDevicePromo);
+  }
   OpenSigninToPhoneQrCodeBubble(browser,
                                 CrossDeviceSigninPromoEntryPoint::kForeignTabs,
                                 base::DoNothing());
 #endif
 }
+
+bool ForeignTabsPageHandler::CanShowCrossDeviceSignInPromo(bool has_tabs) {
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+  if (has_tabs || !is_panel_visible_) {
+    return false;
+  }
+  if (!can_show_cross_device_sign_in_promo_.has_value()) {
+    can_show_cross_device_sign_in_promo_ =
+        ShouldStartShowingCrossDeviceSigninPromo(
+            CrossDeviceSigninPromoEntryPoint::kForeignTabs, profile_);
+  }
+  return *can_show_cross_device_sign_in_promo_;
+#else
+  return false;
+#endif
+}
+
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+void ForeignTabsPageHandler::OnBrowserWindowInterfaceChanged() {
+  organizer_panel_subscription_ = {};
+  OnOrganizerPanelStateChanged(nullptr);
+  BrowserWindowInterface* browser =
+      webui::GetBrowserWindowInterface(web_contents_);
+  if (!browser) {
+    return;
+  }
+  if (auto* panel_controller = OrganizerPanelController::From(browser)) {
+    OnOrganizerPanelStateChanged(panel_controller);
+    organizer_panel_subscription_ =
+        panel_controller->RegisterOnStateChanged(base::BindRepeating(
+            &ForeignTabsPageHandler::OnOrganizerPanelStateChanged,
+            base::Unretained(this)));
+  }
+}
+
+void ForeignTabsPageHandler::OnOrganizerPanelStateChanged(
+    OrganizerPanelController* controller) {
+  const bool is_visible = controller && controller->IsOrganizerPanelVisible();
+  if (is_visible == is_panel_visible_) {
+    return;
+  }
+  is_panel_visible_ = is_visible;
+  if (!is_panel_visible_) {
+    can_show_cross_device_sign_in_promo_.reset();
+  }
+}
+#endif

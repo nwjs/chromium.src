@@ -16,7 +16,6 @@
 #include "base/feature_list.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
-#include "base/memory/memory_pressure_listener_registry.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/metrics_hashes.h"
@@ -62,7 +61,9 @@
 #include "content/browser/preloading/prerender/prerender_metrics.h"
 #include "content/browser/preloading/prerender/prerender_no_vary_search_hint_commit_deferring_condition.h"
 #include "content/browser/preloading/speculation_rules/speculation_rules_util.h"
+#include "content/browser/renderer_host/browsing_context_state.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
+#include "content/browser/renderer_host/media/audio_output_authorization_handler.h"
 #include "content/browser/renderer_host/navigation_request.h"
 #include "content/browser/renderer_host/navigation_throttle_runner.h"
 #include "content/browser/renderer_host/navigation_type.h"
@@ -93,6 +94,7 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/browsing_data_remover_test_util.h"
+#include "content/public/test/commit_message_delayer.h"
 #include "content/public/test/content_browser_test.h"
 #include "content/public/test/content_browser_test_content_browser_client.h"
 #include "content/public/test/content_browser_test_utils.h"
@@ -119,6 +121,7 @@
 #include "content/test/content_browser_test_utils_internal.h"
 #include "content/test/mock_commit_deferring_condition.h"
 #include "content/test/render_document_feature.h"
+#include "media/base/media_switches.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "mojo/public/cpp/bindings/remote_set.h"
 #include "mojo/public/cpp/system/functions.h"
@@ -141,8 +144,10 @@
 #include "third_party/blink/public/common/navigation/preloading_headers.h"
 #include "third_party/blink/public/mojom/browser_interface_broker.mojom.h"
 #include "third_party/blink/public/mojom/frame/frame.mojom.h"
+#include "third_party/blink/public/mojom/frame/frame_replication_state.mojom.h"
 #include "third_party/blink/public/mojom/frame/fullscreen.mojom.h"
 #include "third_party/blink/public/mojom/page/display_cutout.mojom.h"
+#include "third_party/blink/public/mojom/security_context/insecure_request_policy.mojom.h"
 #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/color/color_id.h"
 #include "ui/events/base_event_utils.h"
@@ -153,6 +158,11 @@
 
 #if BUILDFLAG(IS_MAC)
 #include "base/mac/mac_util.h"
+#endif
+
+#if !BUILDFLAG(IS_ANDROID)
+#include "base/memory/memory_pressure_level.h"
+#include "base/memory_coordinator/scoped_memory_pressure_level_override.h"
 #endif
 
 using ::testing::Exactly;
@@ -511,7 +521,8 @@ class PrerenderBrowserTest : public ContentBrowserTest,
         preloading_attempt,
         /*url_match_predicate=*/{},
         /*prerender_navigation_handle_callback=*/{},
-        /*allow_reuse=*/false);
+        /*allow_reuse=*/false,
+        /*navigation_ui_data=*/nullptr);
   }
 
   bool AddTestUtilJS(RenderFrameHost* host) {
@@ -6729,6 +6740,126 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, MainFrameFragmentNavigation) {
   EXPECT_EQ(GetRequestCount(prerendering_url), 1);
 }
 
+// Regression test for https://crbug.com/537548152. When a main-frame
+// cross-document navigation N1 in a prerendered page is pending commit (moved
+// out of FrameTreeNode::navigation_request_ into the speculative RFH) and a
+// second cross-document navigation N2 (e.g. location.replace from page or
+// extension content script) starts before N1's commit IPC is processed,
+// PrerenderHost must cancel prerendering rather than hitting
+// CHECK(!is_ready_for_activation_) in DidFinishNavigation.
+IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest,
+                       OverlappingMainFrameNavigationsCancelPrerender) {
+  const GURL initial_url = GetUrl("/empty.html");
+  const GURL prerendering_url = GetUrl("/empty.html?prerender");
+  const GURL nav1_url = GetUrl("/empty.html?nav1");
+  const GURL nav2_url = GetUrl("/empty.html?nav2");
+
+  ASSERT_TRUE(NavigateToURL(shell(), initial_url));
+
+  PrerenderHostId host_id = AddPrerender(prerendering_url);
+  ASSERT_TRUE(host_id);
+  RenderFrameHostImpl* initial_prerender_rfh =
+      GetPrerenderedMainFrameHost(host_id);
+  ASSERT_TRUE(initial_prerender_rfh);
+
+  test::PrerenderHostObserver host_observer(*web_contents_impl(), host_id);
+  TestNavigationManager nav2_manager(web_contents(), nav2_url);
+
+  // Pause N1 right when its DidCommitProvisionalLoad IPC arrives at the
+  // browser (while N1 is pending commit in speculative_render_frame_host_ and
+  // frame_tree_node->navigation_request() is nullptr), and start a second
+  // cross-document main-frame navigation N2 before N1 finishes.
+  CommitMessageDelayer nav1_commit_delayer(
+      web_contents(), nav1_url,
+      base::BindLambdaForTesting([&](RenderFrameHost* committing_rfh) {
+        if (ShouldCreateNewHostForAllFrames()) {
+          EXPECT_NE(committing_rfh, initial_prerender_rfh);
+        }
+        PrerenderHost* prerender_host = web_contents_impl()
+                                            ->GetPrerenderHostRegistry()
+                                            ->FindNonReservedHostById(host_id);
+        ASSERT_TRUE(prerender_host);
+        prerender_host->GetNavigationController().LoadURL(
+            nav2_url, Referrer(), ui::PAGE_TRANSITION_LINK, std::string());
+      }));
+
+  NavigatePrerenderedPage(host_id, nav1_url);
+  nav1_commit_delayer.Wait();
+
+  ASSERT_TRUE(nav2_manager.WaitForNavigationFinished());
+  EXPECT_FALSE(nav2_manager.was_committed());
+  host_observer.WaitForDestroyed();
+  EXPECT_FALSE(host_observer.was_activated());
+  ExpectFinalStatusForSpeculationRule(
+      PrerenderFinalStatus::kUnexpectedMainFrameNavigation);
+}
+
+// Verifies that if overlapping main-frame navigations cancel a prerender while
+// a primary-page activation is deferred on PrerenderCommitDeferringCondition,
+// the activation cleanly falls back to a regular navigation.
+IN_PROC_BROWSER_TEST_F(
+    PrerenderBrowserTest,
+    OverlappingMainFrameNavigationsDuringDeferredActivation) {
+  const GURL initial_url = GetUrl("/empty.html");
+  const GURL prerendering_url = GetUrl("/empty.html?prerender");
+  const GURL nav1_url = GetUrl("/empty.html?nav1");
+  const GURL nav2_url = GetUrl("/empty.html?nav2");
+
+  ASSERT_TRUE(NavigateToURL(shell(), initial_url));
+
+  PrerenderHostId host_id = AddPrerender(prerendering_url);
+  ASSERT_TRUE(host_id);
+  RenderFrameHostImpl* initial_prerender_rfh =
+      GetPrerenderedMainFrameHost(host_id);
+  ASSERT_TRUE(initial_prerender_rfh);
+
+  test::PrerenderHostObserver host_observer(*web_contents_impl(), host_id);
+
+  // Start an activation navigation and pause it before CommitDeferringCondition
+  // checks complete.
+  TestActivationManager activation_observer(shell()->web_contents(),
+                                            prerendering_url);
+  ASSERT_TRUE(ExecJs(web_contents()->GetPrimaryMainFrame(),
+                     JsReplace("location = $1", prerendering_url)));
+  ASSERT_TRUE(activation_observer.WaitForBeforeChecks());
+
+  TestNavigationManager nav2_manager(web_contents(), nav2_url);
+  CommitMessageDelayer nav1_commit_delayer(
+      web_contents(), nav1_url,
+      base::BindLambdaForTesting([&](RenderFrameHost* committing_rfh) {
+        if (ShouldCreateNewHostForAllFrames()) {
+          EXPECT_NE(committing_rfh, initial_prerender_rfh);
+        }
+        PrerenderHost* prerender_host = web_contents_impl()
+                                            ->GetPrerenderHostRegistry()
+                                            ->FindNonReservedHostById(host_id);
+        ASSERT_TRUE(prerender_host);
+        prerender_host->GetNavigationController().LoadURL(
+            nav2_url, Referrer(), ui::PAGE_TRANSITION_LINK, std::string());
+      }));
+
+  // Start N1 in the prerendered page and wait for its response so
+  // PrerenderCommitDeferringCondition is guaranteed to defer on the ongoing
+  // navigation when activation resumes.
+  TestNavigationManager nav1_manager(web_contents(), nav1_url);
+  NavigatePrerenderedPage(host_id, nav1_url);
+  ASSERT_TRUE(nav1_manager.WaitForResponse());
+  activation_observer.ResumeActivation();
+  nav1_manager.ResumeNavigation();
+  nav1_commit_delayer.Wait();
+
+  ASSERT_TRUE(nav2_manager.WaitForNavigationFinished());
+  EXPECT_FALSE(nav2_manager.was_committed());
+  host_observer.WaitForDestroyed();
+  activation_observer.WaitForNavigationFinished();
+
+  EXPECT_FALSE(activation_observer.was_activated());
+  EXPECT_TRUE(activation_observer.was_successful());
+  EXPECT_EQ(web_contents()->GetLastCommittedURL(), prerendering_url);
+  ExpectFinalStatusForSpeculationRule(
+      PrerenderFinalStatus::kUnexpectedMainFrameNavigation);
+}
+
 // Regression test for https://crbug.com/553918186. Activating a prerendered
 // page while it has an ongoing Navigation API navigation that was intercepted
 // with a still-pending handler must not drop that navigation, and the
@@ -7250,6 +7381,152 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, CancelOnMoveWindowTo) {
       DisallowActivationReasonId::kWindowPlacement, 1);
 }
 
+class PrerenderAudioOutputBrowserTest : public PrerenderBrowserTest {
+ public:
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    PrerenderBrowserTest::SetUpCommandLine(command_line);
+    command_line->AppendSwitch(switches::kDisableAudioOutput);
+    command_line->AppendSwitchASCII(
+        switches::kAutoplayPolicy,
+        switches::autoplay::kNoUserGestureRequiredPolicy);
+  }
+
+ protected:
+  static constexpr std::string_view kStartWebAudioScript = R"(
+    window.audioCtx = new AudioContext();
+    const osc = window.audioCtx.createOscillator();
+    osc.connect(window.audioCtx.destination);
+    osc.start();
+    window.audioCtx.state;
+  )";
+
+ private:
+  base::test::ScopedFeatureList feature_list_{
+      kDisallowAudioOutputDuringPrerendering};
+};
+
+// Tests that a prerendered page creating a WebAudio AudioContext defers audio
+// playback during prerendering and becomes audible upon activation once
+// RenderFrameHostImpl::RendererWillActivateForPrerendering() releases the audio
+// output stream restriction.
+IN_PROC_BROWSER_TEST_F(PrerenderAudioOutputBrowserTest,
+                       AudioContextPlaysAfterActivation) {
+  const GURL initial_url = GetUrl("/empty.html");
+  const GURL prerendering_url = GetUrl("/title1.html");
+  ASSERT_TRUE(NavigateToURL(shell(), initial_url));
+
+  PrerenderHostId host_id = AddPrerender(prerendering_url);
+  test::PrerenderHostObserver host_observer(*web_contents_impl(), host_id);
+  RenderFrameHostImpl* prerender_main_frame =
+      GetPrerenderedMainFrameHost(host_id);
+
+  EXPECT_EQ("suspended", EvalJs(prerender_main_frame, kStartWebAudioScript,
+                                EvalJsOptions::EXECUTE_SCRIPT_NO_USER_GESTURE));
+  EXPECT_FALSE(web_contents()->IsCurrentlyAudible());
+  EXPECT_TRUE(HasHostForUrl(prerendering_url));
+
+  NavigatePrimaryPage(prerendering_url);
+  EXPECT_TRUE(host_observer.was_activated());
+  EXPECT_TRUE(base::test::RunUntil(
+      [&]() { return web_contents()->IsCurrentlyAudible(); }));
+  EXPECT_EQ("running", EvalJs(web_contents(), "window.audioCtx.state;"));
+}
+
+// Tests that a child iframe in a prerendered page creating a WebAudio
+// AudioContext defers audio playback during prerendering and becomes audible
+// upon activation once RendererWillActivateForPrerendering() releases the
+// per-frame restriction.
+IN_PROC_BROWSER_TEST_F(PrerenderAudioOutputBrowserTest,
+                       SubframeAudioContextPlaysAfterActivation) {
+  const GURL initial_url = GetUrl("/empty.html");
+  const GURL prerendering_url = GetUrl("/page_with_iframe.html");
+  ASSERT_TRUE(NavigateToURL(shell(), initial_url));
+
+  PrerenderHostId host_id = AddPrerender(prerendering_url);
+  test::PrerenderHostObserver host_observer(*web_contents_impl(), host_id);
+  RenderFrameHostImpl* prerender_main_frame =
+      GetPrerenderedMainFrameHost(host_id);
+  RenderFrameHost* child_frame = ChildFrameAt(prerender_main_frame, 0);
+  ASSERT_TRUE(child_frame);
+
+  EXPECT_EQ("suspended", EvalJs(child_frame, kStartWebAudioScript,
+                                EvalJsOptions::EXECUTE_SCRIPT_NO_USER_GESTURE));
+  EXPECT_FALSE(web_contents()->IsCurrentlyAudible());
+  EXPECT_TRUE(HasHostForUrl(prerendering_url));
+
+  NavigatePrimaryPage(prerendering_url);
+  EXPECT_TRUE(host_observer.was_activated());
+  EXPECT_TRUE(base::test::RunUntil(
+      [&]() { return web_contents()->IsCurrentlyAudible(); }));
+  EXPECT_EQ("running", EvalJs(child_frame, "window.audioCtx.state;"));
+}
+
+// Tests that requesting an audio output stream while prerendering cancels
+// prerendering with kAudioOutput.
+IN_PROC_BROWSER_TEST_F(PrerenderAudioOutputBrowserTest,
+                       CancelOnAudioOutputStreamDuringPrerendering) {
+  const GURL initial_url = GetUrl("/empty.html");
+  const GURL prerendering_url = GetUrl("/title1.html");
+  ASSERT_TRUE(NavigateToURL(shell(), initial_url));
+
+  PrerenderHostId host_id = AddPrerender(prerendering_url);
+  test::PrerenderHostObserver host_observer(*web_contents_impl(), host_id);
+  RenderFrameHostImpl* prerender_main_frame =
+      GetPrerenderedMainFrameHost(host_id);
+
+  // Unlike HTMLMediaElement URL loads and WebAudio, playing a live audio
+  // MediaStream via srcObject is not deferred by Blink during prerendering and
+  // attempts to acquire an audio output stream immediately.
+  constexpr std::string_view kPlayMediaStreamAudioScript = R"(
+    (async () => {
+      const generator = new MediaStreamTrackGenerator({kind: 'audio'});
+      window.audio = new Audio();
+      window.audio.srcObject = new MediaStream([generator]);
+      await window.audio.play();
+      const writer = generator.writable.getWriter();
+      await writer.write(new AudioData({
+        format: 'f32',
+        sampleRate: 48000,
+        numberOfFrames: 480,
+        numberOfChannels: 1,
+        timestamp: 0,
+        data: new Float32Array(480),
+      }));
+    })();
+  )";
+  ExecuteScriptAsyncWithoutUserGesture(prerender_main_frame,
+                                       kPlayMediaStreamAudioScript);
+
+  host_observer.WaitForDestroyed();
+  EXPECT_FALSE(host_observer.was_activated());
+  EXPECT_FALSE(HasHostForUrl(prerendering_url));
+  ExpectFinalStatusForSpeculationRule(PrerenderFinalStatus::kAudioOutput);
+}
+
+// Tests that constructing an AudioContext with a non-default sinkId while
+// prerendering rejects device authorization and cancels prerendering with
+// kAudioOutput.
+IN_PROC_BROWSER_TEST_F(PrerenderAudioOutputBrowserTest,
+                       CancelOnNonDefaultAudioContextSinkIdDuringPrerendering) {
+  const GURL initial_url = GetUrl("/empty.html");
+  const GURL prerendering_url = GetUrl("/title1.html");
+  ASSERT_TRUE(NavigateToURL(shell(), initial_url));
+
+  PrerenderHostId host_id = AddPrerender(prerendering_url);
+  test::PrerenderHostObserver host_observer(*web_contents_impl(), host_id);
+  RenderFrameHostImpl* prerender_main_frame =
+      GetPrerenderedMainFrameHost(host_id);
+
+  ExecuteScriptAsyncWithoutUserGesture(
+      prerender_main_frame,
+      "new AudioContext({sinkId: 'non-default-sink-id'});");
+
+  host_observer.WaitForDestroyed();
+  EXPECT_FALSE(host_observer.was_activated());
+  EXPECT_FALSE(HasHostForUrl(prerendering_url));
+  ExpectFinalStatusForSpeculationRule(PrerenderFinalStatus::kAudioOutput);
+}
+
 // Tests that prerendering cannot request the browser to create a popup widget.
 IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, NoPopupWidget) {
   const GURL initial_url = GetUrl("/empty.html");
@@ -7562,7 +7839,7 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest,
 
   // Set up the error handler for bad mojo messages.
   std::string bad_message_error;
-  mojo::SetDefaultProcessErrorHandler(
+  mojo::ScopedDefaultProcessErrorHandlerForTesting error_handler(
       base::BindLambdaForTesting([&](const std::string& error) {
         EXPECT_FALSE(error.empty());
         EXPECT_TRUE(bad_message_error.empty());
@@ -9891,17 +10168,10 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest,
       PrerenderFinalStatus::kActivated, 1);
 }
 
-#if BUILDFLAG(IS_FUCHSIA)
-#define MAYBE_PreloadingTriggeringOutcomeForPendingPrerender \
-  DISABLED_PreloadingTriggeringOutcomeForPendingPrerender
-#else
-#define MAYBE_PreloadingTriggeringOutcomeForPendingPrerender \
-  PreloadingTriggeringOutcomeForPendingPrerender
-#endif
 // Test that a pending prerender should have the
 // `PreloadingTriggeringOutcome::kTriggeredButPending`.
 IN_PROC_BROWSER_TEST_P(PrerenderBrowserTestFallbackEnabledDisabled,
-                       MAYBE_PreloadingTriggeringOutcomeForPendingPrerender) {
+                       PreloadingTriggeringOutcomeForPendingPrerender) {
   net::test_server::ControllableHttpResponse response1(
       embedded_test_server(), "/empty.html?prerender1");
   ASSERT_TRUE(embedded_test_server()->Start());
@@ -12158,12 +12428,12 @@ IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
 }
 
 // Regression test for crbug.com/568719351:
-// Verifies that if a BackForwardCache restore navigation triggers prerender
-// activation checks in NavigationRequest::BeginNavigation(), and cancelling a
-// matching prerender synchronously starts a queued pending prerender whose
-// navigation evicts the BFCached page being restored (synchronously destroying
-// the primary main frame's NavigationRequest), BeginNavigation() does not
-// access `this` after it is destroyed.
+// Verifies that when a BackForwardCache restore navigation triggers prerender
+// activation checks in NavigationRequest::BeginNavigation(), cancelling a
+// matching prerender does not synchronously start a queued pending prerender
+// inside BeginNavigation(). Instead, the queued prerender starts asynchronously
+// in a posted task after BeginNavigation() returns, and if that evicts the
+// BFCached page being restored, the navigation restarts and completes cleanly.
 IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
                        EvictBackForwardCacheDuringPrerenderActivationCheck) {
   net::test_server::ControllableHttpResponse response1(
@@ -12195,31 +12465,38 @@ IN_PROC_BROWSER_TEST_F(PrerenderBackForwardCacheBrowserTest,
   registry_observer.WaitForTrigger(prerender2_url);
 
   // 3. When `prerender2_url` starts its initial navigation (triggered
-  // synchronously when `prerender1_url` is cancelled during
+  // asynchronously in a posted task after `prerender1_url` is cancelled during
   // `FindPotentialHostToActivate()`), evict `initial_rfh` from BFCache (e.g.
   // simulating ServiceWorker activation evicting BFCached controllees). This
-  // synchronously calls `RestartBackForwardCachedNavigationAsync()` and
-  // destroys the in-flight BFCache restore `NavigationRequest`.
+  // calls `RestartBackForwardCachedNavigationAsync()` and destroys the
+  // in-flight BFCache restore `NavigationRequest`.
+  bool prerender2_started = false;
   bool evicted_during_prerender2_start = false;
   base::RunLoop primary_page_changed_loop;
   testing::NiceMock<MockWebContentsObserver> observer(web_contents());
   ON_CALL(observer, DidStartNavigation(testing::_))
       .WillByDefault([&](NavigationHandle* navigation_handle) {
-        if (navigation_handle->GetURL() == prerender2_url &&
-            initial_rfh->IsInBackForwardCache()) {
-          evicted_during_prerender2_start = true;
-          initial_rfh->EvictFromBackForwardCacheWithReason(
-              BackForwardCacheMetrics::NotRestoredReason::
-                  kServiceWorkerVersionActivation);
+        if (navigation_handle->GetURL() == prerender2_url) {
+          prerender2_started = true;
+          if (initial_rfh->IsInBackForwardCache()) {
+            evicted_during_prerender2_start = true;
+            initial_rfh->EvictFromBackForwardCacheWithReason(
+                BackForwardCacheMetrics::NotRestoredReason::
+                    kServiceWorkerVersionActivation);
+          }
         }
       });
   ON_CALL(observer, PrimaryPageChanged(testing::_))
       .WillByDefault([&](Page&) { primary_page_changed_loop.Quit(); });
 
-  // 4. Navigate back to `initial_url`. The BFCache restore navigation is
-  // restarted as a normal navigation and should complete without crashing.
+  // 4. Navigate back to `initial_url`. `prerender2_url` should not start
+  // synchronously inside `BeginNavigation()`; it starts in a posted task after
+  // `GoBackOrForward()` returns. Whether that task runs before or after the
+  // BFCache restore commits depends on task ordering, so only check that the
+  // navigation completes without crashing.
   shell()->GoBackOrForward(-1);
-  EXPECT_TRUE(evicted_during_prerender2_start);
+  EXPECT_FALSE(prerender2_started);
+  EXPECT_FALSE(evicted_during_prerender2_start);
   primary_page_changed_loop.Run();
   EXPECT_EQ(web_contents()->GetLastCommittedURL(), initial_url);
 }
@@ -13535,8 +13812,8 @@ IN_PROC_BROWSER_TEST_F(MultiplePrerendersBrowserTest,
   ASSERT_TRUE(NavigateToURL(shell(), initial_url));
 
   // Emulate moderate-level memory pressure state.
-  base::MemoryPressureListenerRegistry::SimulatePressureNotification(
-      base::MEMORY_PRESSURE_LEVEL_MODERATE);
+  base::ScopedMemoryPressureLevelOverride memory_pressure_level_override;
+  memory_pressure_level_override.SetLevel(base::MEMORY_PRESSURE_LEVEL_MODERATE);
 
   // Triggering prerendering should not be canceled due to the moderate level
   // memory pressure.
@@ -13557,8 +13834,8 @@ IN_PROC_BROWSER_TEST_F(MultiplePrerendersBrowserTest,
   ASSERT_TRUE(NavigateToURL(shell(), initial_url));
 
   // Emulate critical-level memory pressure state.
-  base::MemoryPressureListenerRegistry::SimulatePressureNotification(
-      base::MEMORY_PRESSURE_LEVEL_CRITICAL);
+  base::ScopedMemoryPressureLevelOverride memory_pressure_level_override;
+  memory_pressure_level_override.SetLevel(base::MEMORY_PRESSURE_LEVEL_CRITICAL);
 
   // Triggering prerendering should be canceled due to the critical level memory
   // pressure.
@@ -13590,10 +13867,10 @@ IN_PROC_BROWSER_TEST_F(MultiplePrerendersBrowserTest,
     AddPrerender(prerender_url);
   }
 
-  // Emulate moderate-level memory pressure event. This shouldn't cancel
+  // Emulate moderate-level memory pressure state. This shouldn't cancel
   // prerendering.
-  base::MemoryPressureListener::NotifyMemoryPressure(
-      base::MEMORY_PRESSURE_LEVEL_MODERATE);
+  base::ScopedMemoryPressureLevelOverride memory_pressure_level_override;
+  memory_pressure_level_override.SetLevel(base::MEMORY_PRESSURE_LEVEL_MODERATE);
 
   // Run the message loop to give a chance to unexpectedly cancel prerendering
   // due to some bug.
@@ -13624,10 +13901,10 @@ IN_PROC_BROWSER_TEST_F(MultiplePrerendersBrowserTest,
         *web_contents(), host_id));
   }
 
-  // Emulate critical-level memory pressure event. This should cancel
+  // Emulate critical-level memory pressure state. This should cancel
   // prerendering.
-  base::MemoryPressureListener::NotifyMemoryPressure(
-      base::MEMORY_PRESSURE_LEVEL_CRITICAL);
+  base::ScopedMemoryPressureLevelOverride memory_pressure_level_override;
+  memory_pressure_level_override.SetLevel(base::MEMORY_PRESSURE_LEVEL_CRITICAL);
   for (auto& observer : observers) {
     observer->WaitForDestroyed();
   }
@@ -14374,7 +14651,8 @@ PrerenderEmbedderTriggeredCrossOriginRedirectionPage(
               /*planned_max_preloading_type=*/PreloadingType::kPrerender),
           /*preloading_attempt=*/nullptr, /*url_match_predicate=*/{},
           /*prerender_navigation_handle_callback=*/{},
-          /*allow_reuse=*/false);
+          /*allow_reuse=*/false,
+          /*navigation_ui_data=*/nullptr);
   EXPECT_TRUE(prerender_handle);
   test::PrerenderTestHelper::WaitForPrerenderLoadCompletion(web_contents,
                                                             prerendering_url);
@@ -14479,7 +14757,7 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, TriggeredPrerenderUkm) {
 
   // PrerenderPageLoad:TriggeredPrerender is recorded for the initiator page
   // load.
-  const std::vector<raw_ptr<const ukm::mojom::UkmEntry, VectorExperimental>>
+  const std::vector<raw_ptr<const ukm::mojom::UkmEntry, DanglingUntriaged>>
       entries = ukm_recorder.GetEntriesByName(
           ukm::builders::PrerenderPageLoad::kEntryName);
   ASSERT_EQ(1u, entries.size());
@@ -14857,6 +15135,69 @@ IN_PROC_BROWSER_TEST_F(PrerenderBrowserTest, VerifyPrerenderProcessVisibility) {
   // Expect the change in the ChildProcessLauncherPriority to increase priority.
   EXPECT_NE(prerender_process_host->GetPriority(),
             base::Process::Priority::kBestEffort);
+}
+
+class PrerenderSameDocumentOriginInvariantsBrowserTest
+    : public PrerenderBrowserTest {
+ public:
+  PrerenderSameDocumentOriginInvariantsBrowserTest() {
+    feature_list_.InitWithFeatures(
+        {features::kEnforceSameDocumentOriginInvariants,
+         blink::features::kTreatMhtmlInitialDocumentLoadsAsCrossDocument},
+        {});
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(PrerenderSameDocumentOriginInvariantsBrowserTest,
+                       ActivatePageWithDynamicInsecureNavigationsSet) {
+  const GURL initial_url = GetUrl("/empty.html");
+  const GURL prerendering_url = GetUrl("/title1.html");
+  ASSERT_TRUE(NavigateToURL(shell(), initial_url));
+
+  PrerenderHostId host_id = AddPrerender(prerendering_url);
+  RenderFrameHostImpl* prerender_rfh = GetPrerenderedMainFrameHost(host_id);
+  ASSERT_TRUE(prerender_rfh->browsing_context_state()
+                  ->current_replication_state()
+                  .insecure_navigations_set.empty());
+
+  // Change the set after commit, without a same-document navigation that would
+  // refresh the saved commit parameters.
+  ASSERT_TRUE(ExecJs(prerender_rfh, R"(
+    const meta = document.createElement('meta');
+    meta.httpEquiv = 'Content-Security-Policy';
+    meta.content = 'upgrade-insecure-requests';
+    document.head.appendChild(meta);
+  )"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !prerender_rfh->browsing_context_state()
+                ->current_replication_state()
+                .insecure_navigations_set.empty();
+  }));
+  const auto expected_set = prerender_rfh->browsing_context_state()
+                                ->current_replication_state()
+                                .insecure_navigations_set;
+
+  test::PrerenderHostObserver host_observer(*web_contents(), prerendering_url);
+  NavigatePrimaryPage(prerendering_url);
+  ASSERT_TRUE(host_observer.was_activated());
+  ASSERT_EQ(prerender_rfh, current_frame_host());
+  ASSERT_EQ(expected_set, prerender_rfh->browsing_context_state()
+                              ->current_replication_state()
+                              .insecure_navigations_set);
+  EXPECT_EQ(blink::mojom::InsecureRequestPolicy::kUpgradeInsecureRequests,
+            prerender_rfh->browsing_context_state()
+                ->current_replication_state()
+                .insecure_request_policy);
+
+  TestNavigationObserver same_document_navigation(web_contents());
+  ASSERT_TRUE(ExecJs(prerender_rfh, "history.pushState({}, '', '#same-doc')"));
+  same_document_navigation.Wait();
+  EXPECT_EQ(prerendering_url.Resolve("#same-doc"),
+            prerender_rfh->GetLastCommittedURL());
+  EXPECT_TRUE(prerender_rfh->IsRenderFrameLive());
 }
 
 class PrerenderSpecificRequestHeadersBrowserTest : public PrerenderBrowserTest {

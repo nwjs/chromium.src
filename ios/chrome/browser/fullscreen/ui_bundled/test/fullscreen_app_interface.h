@@ -7,6 +7,9 @@
 
 #import <UIKit/UIKit.h>
 
+@protocol GREYAction;
+typedef NS_ENUM(NSInteger, GREYDirection);
+
 // FullscreenAppInterface contains the app-side implementation for helpers.
 // These helpers are compiled into the app binary and can be called from either
 // app or test code.
@@ -23,6 +26,20 @@
 
 // Returns whether the active web view is scrolled to the bottom.
 + (BOOL)isScrolledToBottom;
+
+// Simulates a status bar tap by querying `-scrollViewShouldScrollToTop:` on the
+// active web view's scroll view delegate and returns whether the scroll view
+// should scroll to the top.
++ (BOOL)shouldScrollToTopOnStatusBarTap;
+
+// Returns the y-origin of the secondary toolbar in window coordinates, or 0 if
+// unavailable.
++ (CGFloat)secondaryToolbarTopInWindow;
+
+// Returns an action that drags in `direction` for `amount` points and holds
+// stationary before release to eliminate `UIScrollView` deceleration momentum.
++ (id<GREYAction>)dragWithoutDecelerationInDirection:(GREYDirection)direction
+                                              amount:(CGFloat)amount;
 
 @end
 

@@ -4,6 +4,7 @@
 
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
+#include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/devtools/devtools_window_testing.h"
 #include "chrome/browser/glic/glic_selection_observer.h"
@@ -14,12 +15,15 @@
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
 #include "chrome/browser/glic/public/provider_features.h"
 #include "chrome/browser/glic/selection/selection_overlay_controller.h"
+#include "chrome/browser/glic/selection/selection_overlay_invocation_helper.h"
 #include "chrome/browser/glic/service/glic_instance_impl.h"
 #include "chrome/browser/glic/test_support/glic_browser_test.h"
+#include "chrome/browser/glic/test_support/scoped_glic_provider_override.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu_browsertest_util.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu_test_util.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/search_engines/template_url_service_test_util.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
@@ -33,6 +37,7 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/search_engines/search_engines_pref_names.h"
 #include "components/search_engines/template_url_service.h"
+#include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "printing/buildflags/buildflags.h"
@@ -769,6 +774,101 @@ IN_PROC_BROWSER_TEST_F(GlicTextSelectionContextMenuBrowserTest,
                                        u"line1 line2 line3  line4"));
 }
 
+IN_PROC_BROWSER_TEST_F(GlicTextSelectionContextMenuBrowserTest,
+                       GlicInvokeTracksSelectedTextAndFrame) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetSimpleTestUrl()));
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  auto* selection_observer =
+      GlicSelectionObserver::From(browser()->tab_strip_model()->GetActiveTab());
+  ASSERT_TRUE(selection_observer);
+  EXPECT_EQ(selection_observer->GetSelectedFrame(), nullptr);
+
+  content::ContextMenuParams params;
+  params.page_url = web_contents->GetVisibleURL();
+  params.selection_text = u"   valid text   ";
+  auto menu = std::make_unique<TestRenderViewContextMenu>(
+      *web_contents->GetPrimaryMainFrame(), params);
+  menu->Init();
+  ASSERT_TRUE(menu->IsItemPresent(IDC_CONTENT_CONTEXT_GLIC));
+
+  menu->ExecuteCommand(IDC_CONTENT_CONTEXT_GLIC, /*event_flags=*/0);
+  EXPECT_EQ(selection_observer->GetSelectedText(), u"valid text");
+  EXPECT_EQ(selection_observer->GetSelectedFrame(),
+            web_contents->GetPrimaryMainFrame());
+  EXPECT_TRUE(selection_observer->has_sent_selection_context());
+  ASSERT_OK(WaitForGlicOpen());
+}
+
+class GlicTextSelectionContextMenuGeicBrowserTest
+    : public GlicContextMenuBrowserTestBase {
+ public:
+  GlicTextSelectionContextMenuGeicBrowserTest()
+      : provider_override_(GlicProvider::kGeminiEnterprise) {
+    feature_list_.InitWithFeatures(
+        {features::kGlicTextSelectionContextMenu, features::kGlicContextMenu},
+        {});
+  }
+
+ protected:
+  ScopedGlicProviderOverride provider_override_;
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(GlicTextSelectionContextMenuGeicBrowserTest,
+                       GlicItemUsesPageLabelForTextSelectionInGeic) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetSimpleTestUrl()));
+
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  content::ContextMenuParams params;
+  params.page_url = web_contents->GetVisibleURL();
+  params.selection_text = u"   valid text   ";
+
+  auto menu = std::make_unique<TestRenderViewContextMenu>(
+      *web_contents->GetPrimaryMainFrame(), params);
+  menu->Init();
+
+  EXPECT_TRUE(menu->IsItemPresent(IDC_CONTENT_CONTEXT_GLIC));
+  auto glic_index = menu->GetMenuModelAndItemIndex(IDC_CONTENT_CONTEXT_GLIC);
+  ASSERT_TRUE(glic_index.has_value());
+  EXPECT_EQ(
+      glic_index->first->GetLabelAt(glic_index->second),
+      l10n_util::GetStringUTF16(IDS_GLIC_BUTTON_ENTRYPOINT_ASK_GEMINI_LABEL));
+}
+
+class GlicTextSelectionContextMenuGeicWithoutContextMenuBrowserTest
+    : public GlicContextMenuBrowserTestBase {
+ public:
+  GlicTextSelectionContextMenuGeicWithoutContextMenuBrowserTest()
+      : provider_override_(GlicProvider::kGeminiEnterprise) {
+    feature_list_.InitWithFeatures({features::kGlicTextSelectionContextMenu},
+                                   {features::kGlicContextMenu});
+  }
+
+ protected:
+  ScopedGlicProviderOverride provider_override_;
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(
+    GlicTextSelectionContextMenuGeicWithoutContextMenuBrowserTest,
+    GlicItemAbsentForTextSelectionInGeic) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetSimpleTestUrl()));
+
+  content::WebContents* web_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  content::ContextMenuParams params;
+  params.page_url = web_contents->GetVisibleURL();
+  params.selection_text = u"   valid text   ";
+
+  auto menu = std::make_unique<TestRenderViewContextMenu>(
+      *web_contents->GetPrimaryMainFrame(), params);
+  menu->Init();
+
+  EXPECT_FALSE(menu->IsItemPresent(IDC_CONTENT_CONTEXT_GLIC));
+}
+
 class GlicTextSelectionContextMenuAutoSubmitBrowserTest
     : public GlicContextMenuBrowserTestBase {
  public:
@@ -776,7 +876,7 @@ class GlicTextSelectionContextMenuAutoSubmitBrowserTest
     feature_list_.InitWithFeaturesAndParameters(
         /*enabled_features=*/
         {{features::kGlicTextSelectionContextMenu,
-          {{features::kGlicTextSelectionContextMenuAutoSubmit.name, "true"}}}},
+          {{features::kGlicTextSelectionContextMenuAutoSubmitParam, "true"}}}},
         // kGlicContextMenu is disabled so the item can only come from the
         // text selection entry point, which shows it on its own (see
         // GlicEnabling::IsContextualMenuItemEnabled()).
@@ -1156,7 +1256,8 @@ class GlicSmartSuggestionContextMenuBrowserTest
     feature_list_.InitWithFeatures(
         /*enabled_features=*/{features::kGlic, features::kGlicContextMenu,
                               features::kGlicSuggestionContextMenu,
-                              features::kGlicSelectionOverlayPromptBox},
+                              features::kGlicSelectionOverlayPromptBox,
+                              features::kGlicShowForSignedOut},
         /*disabled_features=*/{features::kGlicSelectionPrompt});
   }
 
@@ -1204,13 +1305,26 @@ IN_PROC_BROWSER_TEST_F(GlicSmartSuggestionContextMenuBrowserTest,
         const app = document.querySelector('selection-overlay-app');
         const overlay =
             app?.shadowRoot?.querySelector('glic-selection-overlay');
-        return !!app?.screenshot_ && !!overlay &&
-               !overlay.hideHandles && !overlay.disableMultiSelect;
+        return !!app?.getScreenshotForTesting() && !!overlay &&
+               !overlay.hideHandles && !overlay.skipIntroAnimation;
       })();
     )")
         .ExtractBool();
   }));
 }
+
+#if !BUILDFLAG(IS_CHROMEOS)
+// Signing out of the primary account is not supported on ChromeOS.
+IN_PROC_BROWSER_TEST_F(GlicSmartSuggestionContextMenuBrowserTest,
+                       ItemHiddenWhenSignedOut) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetSimpleTestUrl()));
+  signin::ClearPrimaryAccount(
+      IdentityManagerFactory::GetForProfile(browser()->GetProfile()));
+
+  auto menu = CreateContextMenu();
+  EXPECT_FALSE(menu->IsItemPresent(IDC_CONTENT_CONTEXT_GLIC_SMART_SUGGESTION));
+}
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 
 IN_PROC_BROWSER_TEST_F(GlicSmartSuggestionContextMenuBrowserTest,
                        ExecWithTextSelectionPreselectsRegionAndSetsOptions) {
@@ -1252,9 +1366,8 @@ IN_PROC_BROWSER_TEST_F(GlicSmartSuggestionContextMenuBrowserTest,
         const app = document.querySelector('selection-overlay-app');
         const overlay =
             app?.shadowRoot?.querySelector('glic-selection-overlay');
-        return !!app?.screenshot_ && !!overlay &&
-               overlay.hideHandles && overlay.disableMultiSelect &&
-               overlay.skipIntroAnimation;
+        return !!app?.getScreenshotForTesting() && !!overlay &&
+               overlay.hideHandles && overlay.skipIntroAnimation;
       })();
     )")
         .ExtractBool();
@@ -1305,15 +1418,14 @@ IN_PROC_BROWSER_TEST_F(GlicSmartSuggestionContextMenuBrowserTest,
         const overlay =
             app?.shadowRoot?.querySelector('glic-selection-overlay');
         const sel = overlay?.activeSelection;
-        if (!app?.screenshot_ || !overlay || !sel) {
+        if (!app?.getScreenshotForTesting() || !overlay || !sel) {
           return false;
         }
         const expectedLeft = 20 / $1;
         const expectedTop = 30 / $2;
         const expectedWidth = 100 / $1;
         const expectedHeight = 80 / $2;
-        return !overlay.hideHandles && overlay.disableMultiSelect &&
-               overlay.skipIntroAnimation &&
+        return !overlay.hideHandles && overlay.skipIntroAnimation &&
                Math.abs(sel.left - expectedLeft) < 0.01 &&
                Math.abs(sel.top - expectedTop) < 0.01 &&
                Math.abs(sel.width - expectedWidth) < 0.01 &&
@@ -1390,6 +1502,11 @@ IN_PROC_BROWSER_TEST_F(GlicSmartSuggestionContextMenuBrowserTest,
       GlicSelectionObserver::From(browser()->tab_strip_model()->GetActiveTab());
   ASSERT_TRUE(selection_observer);
   EXPECT_EQ(selection_observer->GetSelectedText(), u"selected text");
+  EXPECT_EQ(selection_observer->GetSelectedFrame(),
+            browser()
+                ->tab_strip_model()
+                ->GetActiveWebContents()
+                ->GetPrimaryMainFrame());
 
   // Password fields with a selection should not show the item.
   content::ContextMenuParams password_params;
@@ -1399,6 +1516,60 @@ IN_PROC_BROWSER_TEST_F(GlicSmartSuggestionContextMenuBrowserTest,
       blink::mojom::FormControlType::kInputPassword;
   EXPECT_FALSE(CreateContextMenuWithParams(password_params)
                    ->IsItemPresent(IDC_CONTENT_CONTEXT_GLIC_SMART_SUGGESTION));
+}
+
+IN_PROC_BROWSER_TEST_F(GlicSmartSuggestionContextMenuBrowserTest,
+                       ContextMenuSelectionPreservesBoundsForSubsequentInvoke) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetSimpleTestUrl()));
+  tabs::TabInterface* tab = browser()->tab_strip_model()->GetActiveTab();
+  ASSERT_TRUE(tab);
+  content::WebContents* web_contents = tab->GetContents();
+  auto* controller =
+      SelectionOverlayController::FromTabWebContents(web_contents);
+  ASSERT_TRUE(controller);
+  auto* selection_observer = GlicSelectionObserver::From(tab);
+  ASSERT_TRUE(selection_observer);
+
+  // Select text inside an <input>: Blink reports selection bounds to
+  // WebContents, while GlicSelectionObserver ignores automatic editable
+  // selections until the user explicitly invokes the context menu.
+  web_contents->Focus();
+  ASSERT_TRUE(content::ExecJs(web_contents, R"(
+    const input = document.createElement('input');
+    input.value = 'pressure';
+    document.body.appendChild(input);
+    input.focus();
+    input.select();
+  )"));
+  content::WaitForCopyableViewInWebContents(web_contents);
+  ASSERT_TRUE(base::test::RunUntil([web_contents]() {
+    std::optional<gfx::Rect> bounds = web_contents->GetTextSelectionBounds(
+        web_contents->GetPrimaryMainFrame());
+    return bounds.has_value() && !bounds->IsEmpty();
+  }));
+  EXPECT_FALSE(selection_observer->GetCurrentSelectionBounds().has_value());
+
+  content::ContextMenuParams params;
+  params.selection_text = u"pressure";
+  params.is_editable = true;
+  params.form_control_type = blink::mojom::FormControlType::kInputText;
+  auto menu = CreateContextMenuWithParams(params);
+  ASSERT_TRUE(menu->IsItemPresent(IDC_CONTENT_CONTEXT_GLIC_SMART_SUGGESTION));
+  menu->ExecuteCommand(IDC_CONTENT_CONTEXT_GLIC_SMART_SUGGESTION,
+                       /*event_flags=*/0);
+  ASSERT_OK(RunUntilEqual([controller]() { return controller->state(); },
+                          SelectionOverlayController::State::kOverlay,
+                          "Timed out waiting for the selection overlay."));
+
+  // Dismiss the context-menu overlay (matching user clicking Cancel) and invoke
+  // from the toolbar button: the observer must still resolve selection bounds.
+  controller->Close();
+  EXPECT_EQ(controller->state(), SelectionOverlayController::State::kOff);
+  EXPECT_TRUE(selection_observer->GetCurrentSelectionBounds().has_value());
+
+  InvokeSelectionOverlay(*tab, ::selection::EntryPoint::kToolbarButton);
+  EXPECT_EQ(controller->GetSelectedRegionCount(), 1u);
+  controller->Close();
 }
 
 IN_PROC_BROWSER_TEST_F(GlicSmartSuggestionContextMenuBrowserTest,
@@ -1555,15 +1726,14 @@ IN_PROC_BROWSER_TEST_F(GlicSmartSuggestionContextMenuBrowserTest,
         const overlay =
             app?.shadowRoot?.querySelector('glic-selection-overlay');
         const sel = overlay?.activeSelection;
-        if (!app?.screenshot_ || !overlay || !sel) {
+        if (!app?.getScreenshotForTesting() || !overlay || !sel) {
           return false;
         }
         const expectedLeft = 20 / $1;
         const expectedTop = 30 / $2;
         const expectedWidth = 100 / $1;
         const expectedHeight = 80 / $2;
-        return !overlay.hideHandles && overlay.disableMultiSelect &&
-               overlay.skipIntroAnimation &&
+        return !overlay.hideHandles && overlay.skipIntroAnimation &&
                Math.abs(sel.left - expectedLeft) < 0.01 &&
                Math.abs(sel.top - expectedTop) < 0.01 &&
                Math.abs(sel.width - expectedWidth) < 0.01 &&
@@ -1615,15 +1785,14 @@ IN_PROC_BROWSER_TEST_F(GlicSmartSuggestionContextMenuBrowserTest,
         const overlay =
             app?.shadowRoot?.querySelector('glic-selection-overlay');
         const sel = overlay?.activeSelection;
-        if (!app?.screenshot_ || !overlay || !sel) {
+        if (!app?.getScreenshotForTesting() || !overlay || !sel) {
           return false;
         }
         const expectedLeft = 20 / $1;
         const expectedTop = 30 / $2;
         const expectedWidth = 100 / $1;
         const expectedHeight = 40 / $2;
-        return !overlay.hideHandles && overlay.disableMultiSelect &&
-               overlay.skipIntroAnimation &&
+        return !overlay.hideHandles && overlay.skipIntroAnimation &&
                Math.abs(sel.left - expectedLeft) < 0.01 &&
                Math.abs(sel.top - expectedTop) < 0.01 &&
                Math.abs(sel.width - expectedWidth) < 0.01 &&
@@ -1633,6 +1802,30 @@ IN_PROC_BROWSER_TEST_F(GlicSmartSuggestionContextMenuBrowserTest,
                                view_bounds.width(), view_bounds.height()))
         .ExtractBool();
   }));
+}
+
+class GlicSmartSuggestionContextMenuGeicBrowserTest
+    : public GlicSmartSuggestionContextMenuBrowserTest {
+ private:
+  ScopedGlicProviderOverride provider_override_{
+      GlicProvider::kGeminiEnterprise};
+};
+
+// Gemini Enterprise doesn't support the Smart Suggestions context menu item,
+// so it isn't offered for pages or text selections even with the flags on.
+IN_PROC_BROWSER_TEST_F(GlicSmartSuggestionContextMenuGeicBrowserTest,
+                       ItemAbsent) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetSimpleTestUrl()));
+
+  auto page_menu = CreateContextMenu();
+  EXPECT_FALSE(
+      page_menu->IsItemPresent(IDC_CONTENT_CONTEXT_GLIC_SMART_SUGGESTION));
+
+  content::ContextMenuParams params;
+  params.selection_text = u"valid text";
+  auto selection_menu = CreateContextMenuWithParams(params);
+  EXPECT_FALSE(
+      selection_menu->IsItemPresent(IDC_CONTENT_CONTEXT_GLIC_SMART_SUGGESTION));
 }
 
 class GlicSelectionPromptContextMenuBrowserTest

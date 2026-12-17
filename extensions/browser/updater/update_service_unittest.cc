@@ -27,6 +27,7 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "components/crx_file/id_util.h"
+#include "components/update_client/cancellation.h"
 #include "components/update_client/crx_update_item.h"
 #include "components/update_client/update_client.h"
 #include "content/public/test/browser_task_environment.h"
@@ -37,6 +38,7 @@
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extensions_test.h"
+#include "extensions/browser/install/crx_install_error.h"
 #include "extensions/browser/mock_extension_system.h"
 #include "extensions/browser/test_extensions_browser_client.h"
 #include "extensions/browser/updater/extension_downloader.h"
@@ -134,7 +136,9 @@ class FakeUpdateClient : public update_client::UpdateClient {
 
   void Stop() override {}
 
-  bool Cancel(const std::string& id) override { return false; }
+  bool Cancel(const std::string& id, update_client::CancelMode mode) override {
+    return false;
+  }
 
   void SendPing(const update_client::CrxComponent& crx_component,
                 PingParams ping_params,
@@ -184,9 +188,8 @@ class FakeUpdateClient : public update_client::UpdateClient {
   void ChangeUpdateState(UpdateRequest& request,
                          update_client::ComponentState state) {
     for (const std::string& id : request.extension_ids) {
-      update_client::CrxUpdateItem item;
-      item.id = id;
-      item.state = state;
+      update_client::CrxUpdateItem item = {
+          .state = state, .id = id, .next_version = base::Version("2.0")};
 
       std::map<std::string, std::string> custom_attributes;
       if (is_malware_update_item_) {
@@ -201,8 +204,6 @@ class FakeUpdateClient : public update_client::UpdateClient {
       if (!custom_attributes.empty()) {
         item.custom_updatecheck_data = custom_attributes;
       }
-
-      item.next_version = base::Version("2.0");
 
       request.state_change_callback.Run(item);
     }
@@ -223,7 +224,7 @@ class FakeUpdateClient : public update_client::UpdateClient {
 
   std::vector<std::optional<update_client::CrxComponent>> data_;
   std::vector<UninstallPing> uninstall_pings_;
-  std::vector<raw_ptr<Observer, VectorExperimental>> observers_;
+  std::vector<raw_ptr<Observer>> observers_;
 
   base::RepeatingClosure delay_update_;
   bool is_malware_update_item_ = false;
@@ -445,9 +446,9 @@ class UpdateServiceTest : public ExtensionsTest {
 
     ExtensionRegistry::Get(browser_context())->AddEnabled(extension1);
 
-    ExtensionUpdateCheckParams update_check_params;
-    update_check_params.update_info[extension1->id()] = ExtensionUpdateData();
-    update_check_params.install_immediately = install_immediately;
+    ExtensionUpdateCheckParams update_check_params = {
+        .update_info = {{extension1->id(), ExtensionUpdateData()}},
+        .install_immediately = install_immediately};
 
     // Start an update check and verify that the UpdateClient was sent the right
     // data.
@@ -600,8 +601,8 @@ TEST_F(UpdateServiceTest, CheckOmahaMalwareAttributes) {
 
   update_client()->set_is_malware_update_item();
 
-  ExtensionUpdateCheckParams update_check_params;
-  update_check_params.update_info[extension_id] = ExtensionUpdateData();
+  ExtensionUpdateCheckParams update_check_params = {
+      .update_info = {{extension_id, ExtensionUpdateData()}}};
 
   bool executed = false;
   bool found_update = false;
@@ -633,8 +634,8 @@ TEST_F(UpdateServiceTest, CheckOmahaAllowlistAttributes) {
 
   update_client()->set_allowlist_state(extensions::ALLOWLIST_ALLOWLISTED);
 
-  ExtensionUpdateCheckParams update_check_params;
-  update_check_params.update_info[extension_id] = ExtensionUpdateData();
+  ExtensionUpdateCheckParams update_check_params = {
+      .update_info = {{extension_id, ExtensionUpdateData()}}};
 
   bool executed = false;
   bool found_update = false;
@@ -658,9 +659,8 @@ TEST_F(UpdateServiceTest, CheckNoOmahaAttributes) {
       ExtensionBuilder("1").SetVersion("1.2").SetID(extension_id).Build();
   EXPECT_TRUE(registry->AddDisabled(extension1));
 
-
-  ExtensionUpdateCheckParams update_check_params;
-  update_check_params.update_info[extension_id] = ExtensionUpdateData();
+  ExtensionUpdateCheckParams update_check_params = {
+      .update_info = {{extension_id, ExtensionUpdateData()}}};
 
   bool found_update = false;
   bool executed = false;
@@ -684,14 +684,13 @@ TEST_F(UpdateServiceTest, CheckNoOmahaAttributes) {
 
 TEST_F(UpdateServiceTest, InProgressUpdate_Successful) {
   base::HistogramTester histogram_tester;
-  ExtensionUpdateCheckParams update_check_params;
-
-  // Extensions with empty IDs will be ignored.
-  update_check_params.update_info["A"] = ExtensionUpdateData();
-  update_check_params.update_info["B"] = ExtensionUpdateData();
-  update_check_params.update_info["C"] = ExtensionUpdateData();
-  update_check_params.update_info["D"] = ExtensionUpdateData();
-  update_check_params.update_info["E"] = ExtensionUpdateData();
+  ExtensionUpdateCheckParams update_check_params = {
+      // Extensions with empty IDs will be ignored.
+      .update_info = {{"A", ExtensionUpdateData()},
+                      {"B", ExtensionUpdateData()},
+                      {"C", ExtensionUpdateData()},
+                      {"D", ExtensionUpdateData()},
+                      {"E", ExtensionUpdateData()}}};
 
   bool found_update = false;
   bool executed = false;
@@ -711,12 +710,13 @@ TEST_F(UpdateServiceTest, InProgressUpdate_Successful) {
 // lead to incorrect behaviour: corrupted extension won't be reinstalled.
 TEST_F(UpdateServiceTest, InProgressUpdate_DuplicateWithDifferentData) {
   base::HistogramTester histogram_tester;
-  ExtensionUpdateCheckParams uc1, uc2;
-  uc1.update_info["A"] = ExtensionUpdateData();
+  ExtensionUpdateCheckParams uc1 = {
+      .update_info = {{"A", ExtensionUpdateData()}}};
 
-  uc2.update_info["A"] = ExtensionUpdateData();
-  uc2.update_info["A"].install_source = "reinstall";
-  uc2.update_info["A"].is_corrupt_reinstall = true;
+  ExtensionUpdateCheckParams uc2 = {
+      .update_info = {
+          {"A",
+           {.install_source = "reinstall", .is_corrupt_reinstall = true}}}};
 
   bool found_update1 = false;
   bool executed1 = false;
@@ -756,14 +756,14 @@ TEST_F(UpdateServiceTest, InProgressUpdate_DuplicateWithDifferentData) {
 TEST_F(UpdateServiceTest, InProgressUpdate_NonOverlapped) {
   // 2 non-overallped update requests.
   base::HistogramTester histogram_tester;
-  ExtensionUpdateCheckParams uc1, uc2;
+  ExtensionUpdateCheckParams uc1 = {
+      .update_info = {{"A", ExtensionUpdateData()},
+                      {"B", ExtensionUpdateData()},
+                      {"C", ExtensionUpdateData()}}};
 
-  uc1.update_info["A"] = ExtensionUpdateData();
-  uc1.update_info["B"] = ExtensionUpdateData();
-  uc1.update_info["C"] = ExtensionUpdateData();
-
-  uc2.update_info["D"] = ExtensionUpdateData();
-  uc2.update_info["E"] = ExtensionUpdateData();
+  ExtensionUpdateCheckParams uc2 = {
+      .update_info = {{"D", ExtensionUpdateData()},
+                      {"E", ExtensionUpdateData()}}};
 
   bool found_update1 = false;
   bool executed1 = false;

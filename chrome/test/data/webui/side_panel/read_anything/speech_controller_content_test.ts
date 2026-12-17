@@ -6,9 +6,9 @@ import {playFromSelectionTimeout, ReadAloudNode} from 'chrome-untrusted://read-a
 import {assertEquals, assertFalse, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
 import {MockTimer} from 'chrome-untrusted://webui-test/mock_timer.js';
 
-import {createSpeechSynthesisVoice, setContent, setupAppTestEnvironment, stubAnimationFrame} from './common.js';
+import {createSpeechSynthesisVoice, onPlayPauseToggle, setContent, setDomNodes, setupAppTestEnvironment, stubAnimationFrame} from './common.js';
 import type {TestAudioBrowserProxy} from './test_audio_browser_proxy.js';
-import type {TestReadAloudModelBrowserProxy} from './test_read_aloud_browser_proxy.js';
+import type {TestReadAloudModel} from './test_read_aloud_model.js';
 import type {TestSpeechBrowserProxy} from './test_speech_browser_proxy.js';
 
 suite('SpeechController', () => {
@@ -19,18 +19,12 @@ suite('SpeechController', () => {
   let nodeStore: NodeStore;
   let highlighter: ReadAloudHighlighter;
   let selectionController: SelectionController;
-  let readAloudModel: TestReadAloudModelBrowserProxy;
+  let readAloudModel: TestReadAloudModel;
   let app: AppElement;
   let isSpeechActiveChanged: boolean;
   let audioCurrentlyPlayingChanged: boolean;
   let onPlayingFromSelection: boolean;
   let onWordBoundary: boolean;
-
-  function onPlayPauseToggle(text: string) {
-    const element = document.createElement('p');
-    element.textContent = text;
-    speechController.onPlayPauseToggle(element);
-  }
 
   // Wraps the content in a container element, like the app's content
   // container that's passed to onPlayPauseToggle().
@@ -38,16 +32,6 @@ suite('SpeechController', () => {
     const container = document.createElement('div');
     container.appendChild(setContent(text, readAloudModel));
     return container;
-  }
-
-  function setDomNodes(axNodeIds: number[]): Node[] {
-    const nodes: Node[] = [];
-    axNodeIds.forEach(id => {
-      const element = document.createElement('p');
-      nodeStore.setDomNode(element, id);
-      nodes.push(element);
-    });
-    return nodes;
   }
 
   const speechListener = {
@@ -90,11 +74,15 @@ suite('SpeechController', () => {
     speech.reset();
     onWordBoundary = false;
     isSpeechActiveChanged = false;
+    audioCurrentlyPlayingChanged = false;
     onPlayingFromSelection = false;
   });
 
   suite('initializeSpeechTree', () => {
-    stubAnimationFrame();
+    setup(() => {
+      stubAnimationFrame();
+    });
+
     let initializedNode: Node|undefined;
     function mockInit() {
       readAloudModel.init = (node) => {

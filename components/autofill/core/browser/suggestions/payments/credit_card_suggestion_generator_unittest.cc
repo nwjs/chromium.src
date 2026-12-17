@@ -7,10 +7,12 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
 #include "base/containers/span.h"
+#include "base/i18n/language_tag.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
@@ -240,8 +242,12 @@ Suggestion GenerateVirtualCardSuggestionFromCreditCardSuggestion(
     FieldType field_type = UNKNOWN_TYPE) {
   Suggestion virtual_card_suggestion = suggestion;
   virtual_card_suggestion.type = SuggestionType::kVirtualCreditCardEntry;
+
+#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
   const std::u16string& virtual_card_label = l10n_util::GetStringUTF16(
       IDS_AUTOFILL_VIRTUAL_CARD_SUGGESTION_OPTION_VALUE);
+#endif
+
 #if BUILDFLAG(IS_IOS)
   virtual_card_suggestion.minor_texts = {};
   virtual_card_suggestion.minor_texts.emplace_back(
@@ -416,7 +422,7 @@ class CreditCardSuggestionGeneratorTest
     mock_payments_autofill_client_ = mock_payments_autofill_client.get();
     autofill_client().set_payments_autofill_client(
         std::move(mock_payments_autofill_client));
-    CreateAutofillDriver();
+    CreateAndActivateAutofillDriver();
     credit_card_form_event_logger_ =
         std::make_unique<NiceMock<MockCreditCardFormEventLogger>>(
             &autofill_manager());
@@ -508,7 +514,9 @@ class CreditCardSuggestionGeneratorTest
     return autofill_manager().GetAmountExtractionManager();
   }
 
-  const std::string& app_locale() { return payments_data().app_locale(); }
+  const base::i18n::LanguageTag& app_locale() {
+    return payments_data().app_locale();
+  }
 
   void SetCreditCardUploadEnabledForTest(bool credit_card_upload_enabled) {
     autofill_client().set_is_credit_card_upload_enabled(
@@ -1881,9 +1889,10 @@ TEST_F(CreditCardSuggestionGeneratorBnplTest,
       payments::BnplIssuerEligibilityForPage::
           kNotEligibleAmountExtractionErrorUnsupportedCurrency);
 
-  std::vector<Suggestion> suggestions =
-      GetSuggestionsForBnpl({issuer_context}, /*app_locale=*/"en-US",
-                            /*is_card_number_field_empty=*/true);
+  std::vector<Suggestion> suggestions = GetSuggestionsForBnpl(
+      {issuer_context},
+      /*app_locale=*/base::i18n::GetKnownLanguageTag("en-US"),
+      /*is_card_number_field_empty=*/true);
 
   ASSERT_EQ(suggestions.size(), 1U);
   EXPECT_EQ(suggestions[0].acceptability,
@@ -4912,7 +4921,7 @@ TEST_P(SuggestionIphBubbleTest,
        CreateCreditCardSuggestion_CardInfoRetrievalSuggestion) {
   CreditCard server_card = CreateServerCard();
   std::string kIssuerId = {"paypay"};
-  std::vector<std::u16string> kDiplayName = {u"PayPay"};
+  std::vector<std::u16string> kDisplayName = {u"PayPay"};
   server_card.set_issuer_id(kIssuerId);
   server_card.set_card_info_retrieval_enrollment_state(
       card_info_retrieval_enrollment_state());
@@ -4929,7 +4938,7 @@ TEST_P(SuggestionIphBubbleTest,
   EXPECT_EQ(
       card_info_retrieval_enrollment_state() ==
           CreditCard::CardInfoRetrievalEnrollmentState::kRetrievalEnrolled,
-      card_number_field_suggestion.iph_metadata.iph_params == kDiplayName);
+      card_number_field_suggestion.iph_metadata.iph_params == kDisplayName);
 
 #if BUILDFLAG(IS_ANDROID)
   std::u16string expected_description =
@@ -5043,7 +5052,7 @@ TEST_P(DownstreamCardAwarenessIphTest, WithExternallySavedCard) {
 
   FormBundle form_bundle =
       GetFormWithTypes({.fields = {{.role = CREDIT_CARD_NUMBER}}});
-  const std::vector<Suggestion> suggestions = GetSuggestionsForCreditCards(
+  GetSuggestionsForCreditCards(
       form_bundle.form, *form_bundle.form_structure, form_bundle.trigger_field,
       *form_bundle.trigger_autofill_field, autofill_client(),
       /*four_digit_combinations_in_dom=*/{},
@@ -5069,7 +5078,7 @@ TEST_P(DownstreamCardAwarenessIphTest, WithNeverUsedCard) {
 
   FormBundle form_bundle =
       GetFormWithTypes({.fields = {{.role = CREDIT_CARD_NUMBER}}});
-  const std::vector<Suggestion> suggestions = GetSuggestionsForCreditCards(
+  GetSuggestionsForCreditCards(
       form_bundle.form, *form_bundle.form_structure, form_bundle.trigger_field,
       *form_bundle.trigger_autofill_field, autofill_client(),
       /*four_digit_combinations_in_dom=*/{},

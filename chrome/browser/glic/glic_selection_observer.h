@@ -10,16 +10,12 @@
 #include <string>
 
 #include "base/callback_list.h"
-#include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
-#include "base/time/time.h"
-#include "base/timer/timer.h"
 #include "chrome/browser/glic/browser_ui/glic_selection_widget_controller_delegate.h"
-#include "chrome/browser/glic/host/host.h"
+#include "chrome/browser/glic/public/glic_side_panel_coordinator.h"
 #include "chrome/browser/glic/selection/shake_trigger.h"
-#include "components/optimization_guide/content/browser/page_context_eligibility_observer.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
@@ -35,17 +31,10 @@ namespace tabs {
 class TabInterface;
 }  // namespace tabs
 
-class BrowserWindowInterface;
-
-namespace optimization_guide {
-class PageContextEligibilityObserver;
-class PageContextEligibility;
-}  // namespace optimization_guide
-
 namespace glic {
 
-class GlicKeyedService;
 class GlicSelectionWidgetController;
+class SelectionContextSender;
 
 class GlicSelectionObserver
     : public content::WebContentsObserver,
@@ -81,19 +70,16 @@ class GlicSelectionObserver
   std::optional<gfx::Rect> GetCurrentSelectionBounds() const override;
   const std::u16string& GetSelectedText() const override;
 
-  // Notifies the observer that text selection context was sent to the Glic
-  // panel from the context menu entry point.
-  void UpdateSelectionStateFromContextMenu(const std::u16string& selected_text);
+  // Tracks `selected_text` from `render_frame_host` for a context menu
+  // invocation. Pass `SelectionSource::kContextMenu` when the caller already
+  // sent the selection to the panel, or `SelectionSource::kAutomatic` to send
+  // it when the panel is open.
+  void UpdateSelectionStateFromContextMenu(
+      content::RenderFrameHost* render_frame_host,
+      const std::u16string& selected_text,
+      SelectionSource source);
 
-  // Notifies the observer that the smart suggestion context menu was invoked
-  // on `selected_text`, ensuring the selection is tracked (and sent to the
-  // panel when open) even for selections in editable fields.
-  void UpdateSelectionStateFromSmartSuggestionContextMenu(
-      const std::u16string& selected_text);
-
-  bool has_sent_selection_context() const {
-    return has_sent_selection_context_;
-  }
+  bool has_sent_selection_context() const;
 
   // Dismisses the selection UI.
   // Virtual for testing.
@@ -132,51 +118,40 @@ class GlicSelectionObserver
   // Virtual for testing.
   virtual bool IsInlineCueEnabled() const;
 
-  // Returns true if Glic panel is showing for the current browser.
-  // Virtual for testing.
-  virtual bool IsPanelShowing(tabs::TabInterface* tab_interface,
-                              BrowserWindowInterface* bwi);
-
-  // Sends the selection context to the Glic panel.
-  // Virtual for testing.
-  virtual void SendAdditionalContextToPanel(
-      tabs::TabInterface* tab_interface,
-      const std::u16string& selected_text);
-
   // Shows the selection widget.
   // Virtual for testing.
   virtual void ShowSelectionAffordance(const std::u16string& selected_text);
 
-  // Called when the page context eligibility changes.
+  // Closes the selection widget, if any.
   // Virtual for testing.
-  virtual void OnPageContextEligibilityChanged(
-      optimization_guide::PageContextEligibilityStatus status);
-
-  bool IsPageContextEligible() const;
-
-  ::optimization_guide::PageContextEligibilityObserver* page_context_tracker() {
-    return page_context_tracker_.get();
-  }
+  virtual void CloseSelectionAffordance();
 
  private:
   friend class GlicSelectionObserverTest;
 
   void ProcessPendingSelection();
   void ResetPendingSelection();
+  void ResetFollowUpSelection();
   void ProcessInputEvent(std::unique_ptr<blink::WebInputEvent> event);
 
   void OnGlobalPanelShowHide();
-
-  void CreatePageContextEligibilityAPI(std::string account);
-  void OnPageContextEligibilityAPILoaded(
-      std::string account,
-      optimization_guide::PageContextEligibility* page_context_eligibility);
+  void EnsureSidePanelStateSubscription();
+  void OnSidePanelStateChanged(GlicSidePanelCoordinator::State state);
+  SelectionContextSender* GetSelectionContextSender() const;
 
   void ResetSelectionState();
   bool IsQuickAnswersEligible() const;
 
-  raw_ptr<GlicKeyedService> glic_keyed_service_;
+  // Set in the constructor when the tab already has a sender: `TabFeatures`
+  // creates the sender before the observer and destroys it after. Null when
+  // the observer is re-created for a discard (the new contents isn't tied to
+  // the tab yet) and in tests that attach a sender later; those look it up on
+  // use.
+  raw_ptr<SelectionContextSender> selection_context_sender_ = nullptr;
   base::CallbackListSubscription panel_state_subscription_;
+  base::CallbackListSubscription side_panel_state_subscription_;
+  GlicSidePanelCoordinator::State last_side_panel_state_ =
+      GlicSidePanelCoordinator::State::kClosed;
   std::u16string last_selected_text_;
   gfx::Size last_web_contents_size_;
 
@@ -193,20 +168,18 @@ class GlicSelectionObserver
   bool is_key_selection_ = false;
   int bounds_retry_count_ = 0;
 
-  // True if the selection context was sent to the Glic panel, so we know to
-  // clear it if the selection becomes empty while the panel remains open.
-  bool has_sent_selection_context_ = false;
   // True during active user selection (mouse drag or key hold) to defer UI
   // updates until the input event completes.
   bool is_selecting_ = false;
+
+  // The latest selection, and the last one counted as a wiggle follow-up.
+  std::optional<size_t> follow_up_selection_hash_;
+  std::optional<size_t> counted_follow_up_selection_hash_;
 
   std::unique_ptr<ShakeTrigger> shake_trigger_;
 
   std::unique_ptr<GlicSelectionWidgetController> widget_controller_;
 
-  base::CallbackListSubscription page_context_eligibility_subscription_;
-  std::unique_ptr<::optimization_guide::PageContextEligibilityObserver>
-      page_context_tracker_;
   std::unique_ptr<ui::ScopedUnownedUserData<GlicSelectionObserver>>
       scoped_unowned_user_data_;
   base::WeakPtrFactory<GlicSelectionObserver> weak_ptr_factory_{this};

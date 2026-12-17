@@ -15,9 +15,11 @@
 #include <vector>
 
 #include "base/compiler_specific.h"
+#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/observer_list.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
@@ -30,8 +32,6 @@
 #include "google_apis/gcm/engine/gcm_store.h"
 #include "google_apis/gcm/engine/gservices_settings.h"
 #include "google_apis/gcm/engine/mcs_client.h"
-#include "google_apis/gcm/engine/registration_request.h"
-#include "google_apis/gcm/engine/unregistration_request.h"
 #include "google_apis/gcm/protocol/android_checkin.pb.h"
 #include "google_apis/gcm/protocol/checkin.pb.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
@@ -59,6 +59,7 @@ namespace gcm {
 class CheckinRequest;
 class ConnectionFactory;
 class GCMClientImplTest;
+class GCMRegistrationManagerImpl;
 
 // Implements the GCM Client. It is used to coordinate MCS Client (communication
 // with MCS) and other pieces of GCM infrastructure like Registration and
@@ -66,7 +67,8 @@ class GCMClientImplTest;
 // applications that send and receive messages.
 class GCMClientImpl : public GCMClient,
                       public GCMStatsRecorder::Delegate,
-                      public ConnectionFactory::ConnectionListener {
+                      public ConnectionFactory::ConnectionListener,
+                      public MCSClient::Delegate {
  public:
   // State representation of the GCMClient.
   // Any change made to this enum should have corresponding change in the
@@ -105,14 +107,17 @@ class GCMClientImpl : public GCMClient,
           get_socket_factory_callback,
       const scoped_refptr<network::SharedURLLoaderFactory>& url_loader_factory,
       network::NetworkConnectionTracker* network_connection_tracker,
-      std::unique_ptr<Encryptor> encryptor,
-      GCMClient::Delegate* delegate) override;
+      std::unique_ptr<Encryptor> encryptor) override;
+  void AddObserver(Observer* observer) override;
+  void RemoveObserver(Observer* observer) override;
   void Start(StartMode start_mode) override;
   void Stop() override;
-  void Register(scoped_refptr<RegistrationInfo> registration_info) override;
+  void Register(
+      scoped_refptr<GCMRegistrationInfo> gcm_registration_info) override;
   bool ValidateRegistration(scoped_refptr<RegistrationInfo> registration_info,
                             const std::string& registration_id) override;
-  void Unregister(scoped_refptr<RegistrationInfo> registration_info) override;
+  void Unregister(
+      scoped_refptr<GCMRegistrationInfo> gcm_registration_info) override;
   void Send(const std::string& app_id,
             const std::string& receiver_id,
             const OutgoingMessage& message) override;
@@ -128,6 +133,11 @@ class GCMClientImpl : public GCMClient,
   void GetInstanceIDData(const std::string& app_id,
                          std::string* instance_id,
                          std::string* extra_data) override;
+  void GetToken(scoped_refptr<InstanceIDTokenInfo> token_info,
+                GetTokenCallback callback) override;
+  void DeleteToken(scoped_refptr<InstanceIDTokenInfo> token_info,
+                   DeleteTokenCallback callback) override;
+  void WaitForInitialConnectionReady(base::OnceClosure callback) override;
 
   // GCMStatsRecorder::Delegate implemenation.
   void OnActivityRecorded() override;
@@ -137,53 +147,21 @@ class GCMClientImpl : public GCMClient,
                    const net::IPEndPoint& ip_endpoint) override;
   void OnDisconnected() override;
 
+  // MCSClient::Delegate implementation.
+  void OnMessageReceivedFromMCS(const MCSMessage& message) override;
+  void OnMessageSentToMCS(const std::string& app_id,
+                          const std::string& message_id,
+                          MCSClient::MessageSendStatus status) override;
+
  private:
-  // Reasons for resetting the GCM Store.
-  // Note: this enum is recorded into a histogram. Do not change enum value
-  // or order.
-  enum ResetReason {
-    LOAD_FAILURE,      // GCM store failed to load, but the store exists.
-    CHECKIN_REJECTED,  // Checkin was rejected by server.
-
-    RESET_REASON_COUNT,
-  };
-
-  // Collection of pending registration requests. Keys are RegistrationInfo
-  // instance, while values are pending registration requests to obtain a
-  // registration ID for requesting application.
-  using PendingRegistrationRequests =
-      std::map<scoped_refptr<RegistrationInfo>,
-               std::unique_ptr<RegistrationRequest>,
-               RegistrationInfoComparer>;
-
-  // Collection of pending unregistration requests. Keys are RegistrationInfo
-  // instance, while values are pending unregistration requests to disable the
-  // registration ID currently assigned to the application.
-  using PendingUnregistrationRequests =
-      std::map<scoped_refptr<RegistrationInfo>,
-               std::unique_ptr<UnregistrationRequest>,
-               RegistrationInfoComparer>;
-
   friend class GCMClientImplTest;
-  friend class GCMClientInstanceIDTest;
 
   // Returns text representation of the enum State.
   std::string GetStateString() const;
 
-  // Callbacks for the MCSClient.
-  // Receives messages and dispatches them to relevant user delegates.
-  void OnMessageReceivedFromMCS(const gcm::MCSMessage& message);
-  // Receives status updates and errors for sent messages.
-  void OnMessageSentToMCS(const std::string& app_id,
-                          const std::string& message_id,
-                          MCSClient::MessageSendStatus status);
-
   // Runs after GCM Store load is done to trigger continuation of the
   // initialization.
   void OnLoadCompleted(std::unique_ptr<GCMStore::LoadResult> result);
-  // Removes deprecated data (such as obsolete registrations) from `result` and
-  // the persistent store.
-  void RemoveDeprecatedData(GCMStore::LoadResult& result);
   // Starts the GCM.
   void StartGCM();
   // Initializes mcs_client_, which handles the connection to MCS.
@@ -221,50 +199,40 @@ class GCMClientImpl : public GCMClient,
   // Callback for persisting device credentials in the |gcm_store_|.
   void SetDeviceCredentialsCallback(bool success);
 
-  // Callback for persisting registration info in the |gcm_store_|.
-  void UpdateRegistrationCallback(bool success);
-
-  // Callback for store operation where result does not matter.
-  void IgnoreWriteResultCallback(const std::string& operation_suffix_for_uma,
-                                 bool success);
-
   // Callback for destroying the GCM store.
   void DestroyStoreCallback(bool success);
 
   // Callback for resetting the GCM store. The store will be reloaded.
   void ResetStoreCallback(bool success);
 
-  // Completes the registration request.
-  void OnRegisterCompleted(scoped_refptr<RegistrationInfo> registration_info,
-                           RegistrationRequest::Status status,
-                           const std::string& registration_id);
+  // Notifies observers that a legacy GCM registration request has finished.
+  void OnRegisterFinished(
+      scoped_refptr<GCMRegistrationInfo> gcm_registration_info,
+      const std::string& registration_id,
+      Result result);
 
-  // Completes the unregistration request.
-  void OnUnregisterCompleted(scoped_refptr<RegistrationInfo> registration_info,
-                             UnregistrationRequest::Status status);
+  // Notifies observers that an `Unregister()` call has finished.
+  void NotifyUnregisterFinished(
+      scoped_refptr<GCMRegistrationInfo> gcm_registration_info,
+      Result result);
 
-  // Completes the GCM store destroy request.
-  void OnGCMStoreDestroyed(bool success);
-
-  // Handles incoming data message and dispatches it the delegate of this class.
+  // Handles incoming data message and dispatches it to observers of this class.
   void HandleIncomingMessage(const gcm::MCSMessage& message);
 
-  // Fires OnMessageReceived event on the delegate of this class, based on the
+  // Fires OnMessageReceived event on observers of this class, based on the
   // details in |data_message_stanza| and |message_data|.
   void HandleIncomingDataMessage(
       const std::string& app_id,
-      bool was_subtype,
       const mcs_proto::DataMessageStanza& data_message_stanza,
       MessageData& message_data);
 
-  // Fires OnMessagesDeleted event on the delegate of this class, based on the
-  // details in |data_message_stanza| and |message_data|.
+  // Fires OnMessagesDeleted event on observers of this class, based on the
+  // details in `data_message_stanza`.
   void HandleIncomingDeletedMessages(
       const std::string& app_id,
-      const mcs_proto::DataMessageStanza& data_message_stanza,
-      MessageData& message_data);
+      const mcs_proto::DataMessageStanza& data_message_stanza);
 
-  // Fires OnMessageSendError event on the delegate of this class, based on the
+  // Fires OnMessageSendError event on observers of this class, based on the
   // details in |data_message_stanza| and |message_data|.
   void HandleIncomingSendError(
       const std::string& app_id,
@@ -289,7 +257,7 @@ class GCMClientImpl : public GCMClient,
   // State of the GCM Client Implementation.
   State state_;
 
-  raw_ptr<GCMClient::Delegate> delegate_;
+  base::ObserverList<Observer, /*check_empty=*/true> observers_;
 
   // Flag to indicate if the GCM should be delay started until it is actually
   // used in either of the following cases:
@@ -310,6 +278,11 @@ class GCMClientImpl : public GCMClient,
   // Persistent data store for keeping device credentials, messages and user to
   // serial number mappings.
   std::unique_ptr<GCMStore> gcm_store_;
+
+  // Manages registrations and Instance ID data. Must be declared after
+  // `gcm_store_`, `clock_`, and `recorder_` so they outlive it.
+  // TODO(b/545115204): Move ownership to `GCMDriverDesktop::IOWorker`.
+  std::unique_ptr<GCMRegistrationManagerImpl> registration_manager_;
 
   // Data loaded from the GCM store.
   std::unique_ptr<GCMStore::LoadResult> load_result_;
@@ -335,26 +308,11 @@ class GCMClientImpl : public GCMClient,
 
   std::unique_ptr<CheckinRequest> checkin_request_;
 
-  // Cached registration info.
-  RegistrationInfoMap registrations_;
-
-  // Currently pending registration requests. GCMClientImpl owns the
-  // RegistrationRequests.
-  PendingRegistrationRequests pending_registration_requests_;
-
-  // Currently pending unregistration requests. GCMClientImpl owns the
-  // UnregistrationRequests.
-  PendingUnregistrationRequests pending_unregistration_requests_;
-
   // G-services settings that were provided by MCS.
   GServicesSettings gservices_settings_;
 
   // Time of the last successful checkin.
   base::Time last_checkin_time_;
-
-  // Cached instance ID data, key is app ID and value is pair of instance ID
-  // and extra data.
-  std::map<std::string, std::pair<std::string, std::string>> instance_id_data_;
 
   // Factory for creating references when scheduling periodic checkin.
   base::WeakPtrFactory<GCMClientImpl> periodic_checkin_ptr_factory_{this};

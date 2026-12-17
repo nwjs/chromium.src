@@ -110,8 +110,16 @@ class IndigoPageActionController : public tabs::ContentsObservingTabFeature,
   // Shows the toolbar using the latest tracked bounds, if available.
   void ShowToolbar();
 
+  // Recomputes `tracked_bounds_` from the latest compositor tracked-element
+  // rects and active image replacements, updating the toolbar if shown.
+  void RefreshTrackedBounds();
+
   void SetTrackedBoundsForTesting(const std::optional<gfx::Rect>& bounds) {
+    last_tracked_element_rects_.reset();
     tracked_bounds_ = bounds;
+  }
+  const std::optional<gfx::Rect>& tracked_bounds_for_testing() const {
+    return tracked_bounds_;
   }
 
   // Shows a toast notification informing the user that an error has occurred.
@@ -309,6 +317,11 @@ class IndigoPageActionController : public tabs::ContentsObservingTabFeature,
   void MaybeShowContextMenuSnoozeIph();
   void AbortContextMenuSnoozeIph();
 
+  // Records the snooze IPH state for an entry point click by a user who hasn't
+  // onboarded, at most once per page. Call before the IPH is closed for
+  // feature use.
+  void MaybeRecordSnoozeIphStateOnFirstUse();
+
   // `page_action_controller_` is owned by the same `TabFeatures` that owns
   // `this`. Since `page_action_controller_` is initialized before `this` and
   // destroyed after, it is safe to hold as a `raw_ref`.
@@ -347,8 +360,16 @@ class IndigoPageActionController : public tabs::ContentsObservingTabFeature,
   std::optional<IndigoTransformationTriggerSource>
       last_non_retry_trigger_source_;
 
-  // The latest tracked bounds of the primary image, in DIPs.
+  // The latest bounds of the toolbar's anchor (the primary image or a visible
+  // copy of it), in DIPs.
   std::optional<gfx::Rect> tracked_bounds_;
+
+  // The latest tracked-element rects reported by the main frame's
+  // `RenderWidgetHost`, retained so `RefreshTrackedBounds()` can resolve the
+  // toolbar anchor if `OnTrackedElementRectsChanged()` arrived before
+  // `ReplacementFrameAttached()` recorded the tracked-element token.
+  std::optional<viz::TrackedElementRects> last_tracked_element_rects_;
+  float last_device_scale_factor_ = 1.0f;
 
   // Timer to delay the invocation of IndigoAgent after Glic is invoked and the
   // side panel is opened, to allow for the page to stabilize.
@@ -364,7 +385,8 @@ class IndigoPageActionController : public tabs::ContentsObservingTabFeature,
 
   void RegisterObserverWithHost(content::RenderWidgetHost* host);
   void UnregisterObserverFromHost(content::RenderWidgetHost* host);
-  void ClearTrackedBoundsAndHideToolbar();
+  // Stores `bounds` and pushes them to the toolbar if they changed.
+  void SetTrackedBounds(const std::optional<gfx::Rect>& bounds);
   void ResolvePendingEligibilityCallbacks(bool eligible);
   void OnEligibilityTimeout();
 
@@ -391,6 +413,10 @@ class IndigoPageActionController : public tabs::ContentsObservingTabFeature,
   // True if `Indigo.PageAction.TriggerSource` has already been recorded on the
   // current page load, whether for a contextual cue or the context menu.
   bool trigger_source_recorded_on_current_page_ = false;
+
+  // True if `Indigo.PageAction.SnoozeIphStateOnFirstUse` has already been
+  // recorded on the current page load.
+  bool snooze_iph_state_recorded_on_current_page_ = false;
 
   // When the current page appeared to the user.
   std::optional<base::TimeTicks> page_appeared_time_;

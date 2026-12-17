@@ -67,6 +67,7 @@ build_webui_tests("build") {
     "file_system_site_list_test.ts",
     "focus_list_container_test.ts",
     "security/fingerprint_progress_arc_test.ts",
+    "geic_assistant_switcher_test.ts",
     "geic_subpage_test.ts",
     "general_page_index_test.ts",
     "geolocation_page_test.ts",
@@ -77,6 +78,7 @@ build_webui_tests("build") {
     "gmail_otp_disclaimer_dialog_test.ts",
     "google_services_page_test.ts",
     "help_page_test.ts",
+    "home_page_index_test.ts",
     "home_url_input_test.ts",
     "identity_docs_page_test.ts",
     "inline_cue_menu_page_test.ts",
@@ -86,6 +88,7 @@ build_webui_tests("build") {
     "media_picker_test.ts",
     "notifications_page_test.ts",
     "offer_writing_help_page_test.ts",
+    "offers_and_loyalty_cards_page_test.ts",
     "omnibox_everywhere_section_test.ts",
     "on_startup_page_test.ts",
     "other_google_data_dialog_test.ts",
@@ -107,6 +110,7 @@ build_webui_tests("build") {
     "performance_page_index_test.ts",
     "performance_page_test.ts",
     "personalization_options_test.ts",
+    "pref_key_observer_mixin_lit_test.ts",
     "pref_service_test.ts",
     "pref_service_observer_mixin_test.ts",
     "pref_service_observer_mixin_lit_test.ts",
@@ -146,8 +150,6 @@ build_webui_tests("build") {
     "search_settings_test.ts",
     "searchable_view_container_mixin_test.ts",
     "searchable_view_container_mixin_lit_test.ts",
-    "security/secure_dns_interactive_test.ts",
-    "security/secure_dns_test.ts",
     "security/security_keys_bio_enrollment_test.ts",
     "security/security_keys_credential_management_test.ts",
     "security/security_keys_reset_dialog_test.ts",
@@ -219,6 +221,7 @@ build_webui_tests("build") {
     "test_profile_info_browser_proxy.ts",
     "test_reset_browser_proxy.ts",
     "test_safety_hub_browser_proxy.ts",
+    "test_saved_info_handler_proxy.ts",
     "test_search_engines_browser_proxy.ts",
     "test_search_manager.ts",
     "test_security_keys_browser_proxy.ts",
@@ -252,6 +255,8 @@ build_webui_tests("build") {
       "metrics_reporting_test.ts",
       "people_page_manage_profile_test.ts",
       "relaunch_confirmation_dialog_test.ts",
+      "security/secure_dns_interactive_test.ts",
+      "security/secure_dns_test.ts",
       "spell_check_page_metrics_test_browser.ts",
       "spell_check_page_test.ts",
       "system_page_test.ts",
@@ -270,7 +275,9 @@ build_webui_tests("build") {
   if (is_chrome_branded) {
     files += [
       "ai_page_official_test.ts",
+      "on_device_ai_page_entry_test.ts",
       "on_device_ai_page_test.ts",
+      "on_device_ai_page_test_util.ts",
       "test_on_device_ai_browser_proxy.ts",
     ]
   }
@@ -288,10 +295,7 @@ build_webui_tests("build") {
   }
 
   if (is_win || is_mac || is_linux) {
-    files += [
-      "a11y_page_test.ts",
-      "ax_annotations_section_test.ts",
-    ]
+    files += [ "a11y_page_test.ts" ]
   }
 
   ts_path_mappings = [

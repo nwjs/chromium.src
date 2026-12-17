@@ -43,7 +43,7 @@ class IOSChromeMetricsServiceClientTest : public PlatformTest {
       : enabled_state_provider_(/*consent=*/false, /*enabled=*/false) {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestSyncService));
+                              base::BindOnce(&CreateTestSyncService));
     builder.AddTestingFactory(ios::HistoryServiceFactory::GetInstance(),
                               ios::HistoryServiceFactory::GetDefaultFactory());
     profile_manager_.AddProfileWithBuilder(std::move(builder));
@@ -167,7 +167,7 @@ TEST_F(IOSChromeMetricsServiceClientTest,
 
   // The number of providers registered in
   // IOSChromeMetricsServiceClient::RegisterMetricsServiceProviders().
-  const size_t expected_providers = 6;
+  const size_t expected_providers = 5;
 
   EXPECT_EQ(expected_providers,
             ukmService->metrics_providers_.GetProviders().size());

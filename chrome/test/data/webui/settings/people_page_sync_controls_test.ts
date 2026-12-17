@@ -249,7 +249,6 @@ suite('SyncControlsTest', function() {
   // </if>
 });
 
-// <if expr="is_chromeos">
 suite('SyncControlsSubpageTest', function() {
   let syncControls: SettingsSyncControlsElement;
   let browserProxy: TestSyncBrowserProxy;
@@ -258,7 +257,6 @@ suite('SyncControlsSubpageTest', function() {
     browserProxy = new TestSyncBrowserProxy();
     SyncBrowserProxyImpl.setInstance(browserProxy);
 
-    loadTimeData.overrideValues({replaceSyncPromosWithSignInPromos: false});
     resetRouterForTesting();
 
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
@@ -279,6 +277,10 @@ suite('SyncControlsSubpageTest', function() {
     assertEquals(router.getRoutes().SYNC_ADVANCED, router.getCurrentRoute());
   });
 
+  teardown(function() {
+    resetRouterForTesting();
+  });
+
   test('SignedOut', async function() {
     syncControls.syncStatus = {
       disabled: false,
@@ -288,7 +290,7 @@ suite('SyncControlsSubpageTest', function() {
     };
     await microtasksFinished();
     const router = Router.getInstance();
-    assertEquals(router.getRoutes().SYNC.path, router.getCurrentRoute().path);
+    assertEquals(routes.ACCOUNT, router.getCurrentRoute());
   });
 
   test('PassphraseError', async function() {
@@ -300,8 +302,7 @@ suite('SyncControlsSubpageTest', function() {
     };
     await microtasksFinished();
     const router = Router.getInstance();
-    assertEquals(
-        router.getRoutes().SYNC_ADVANCED.path, router.getCurrentRoute().path);
+    assertEquals(router.getRoutes().SYNC_ADVANCED, router.getCurrentRoute());
   });
 
   test('SyncPaused', async function() {
@@ -313,29 +314,23 @@ suite('SyncControlsSubpageTest', function() {
     };
     await microtasksFinished();
     const router = Router.getInstance();
-    assertEquals(router.getRoutes().SYNC.path, router.getCurrentRoute().path);
+    assertEquals(routes.ACCOUNT, router.getCurrentRoute());
   });
 
-  test(
-      'NavigateToAccountSettingsWhenReplacingWithSigninPromoAndNotSyncing',
-      async function() {
-        loadTimeData.overrideValues({replaceSyncPromosWithSignInPromos: true});
-        resetRouterForTesting();
-        const router = Router.getInstance();
-        router.navigateTo(routes.SYNC_ADVANCED);
+  test('NavigateToAccountSettingsWhenNotSyncing', async function() {
+    const router = Router.getInstance();
 
-        syncControls.syncStatus = {
-          disabled: false,
-          hasError: false,
-          signedInState: SignedInState.SIGNED_IN,
-          statusAction: StatusAction.NO_ACTION,
-        };
-        await microtasksFinished();
+    syncControls.syncStatus = {
+      disabled: false,
+      hasError: false,
+      signedInState: SignedInState.SIGNED_IN,
+      statusAction: StatusAction.NO_ACTION,
+    };
+    await microtasksFinished();
 
-        assertEquals(routes.ACCOUNT, router.getCurrentRoute());
-      });
+    assertEquals(routes.ACCOUNT, router.getCurrentRoute());
+  });
 });
-// </if>
 
 suite('SyncControlsAccountSettingsTest', function() {
   let syncControls: SettingsSyncControlsElement;
@@ -357,12 +352,7 @@ suite('SyncControlsAccountSettingsTest', function() {
     pluralStringProxy = new TestPluralStringProxy();
     PluralStringProxyImpl.setInstance(pluralStringProxy);
 
-    // <if expr="is_chromeos">
-    loadTimeData.overrideValues({replaceSyncPromosWithSignInPromos: true});
-    // </if>
-    // <if expr="not is_chromeos">
-    loadTimeData.overrideValues({unoPhase2FollowUp: true});
-    // </if>
+    loadTimeData.overrideValues({showBatchUploadPromo: true});
     resetRouterForTesting();
 
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
@@ -832,7 +822,7 @@ suite('SyncControlsAccountSettingsTest', function() {
     const localDataCount = 5;
     await setupPrefs();
 
-    pluralStringProxy.text += ' <a id="openBatchUploadLink">link</a>';
+    pluralStringProxy.text += ' <a href="#" id="openBatchUploadLink">link</a>';
 
     // Notify the UI that there are multiple items to be uploaded and wait for
     // the batch upload promo to show.
@@ -862,6 +852,78 @@ suite('SyncControlsAccountSettingsTest', function() {
     // Make sure the call to open the batch upload dialog is executed.
     assertEquals(
         1, batchUploadPromoHandler.getCallCount('onBatchUploadPromoClicked'));
+  });
+
+  test('BatchUploadPromoNotInitializedOffAccountRoute', async () => {
+    const localDataCount = 5;
+    batchUploadPromoHandler.setBatchUploadPromoLocalDataCount(localDataCount);
+    batchUploadPromoHandler.reset();
+
+    const router = Router.getInstance();
+    router.navigateTo(routes.PEOPLE);
+
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    syncControls = document.createElement('settings-sync-controls');
+    document.body.appendChild(syncControls);
+    syncControls.syncStatus = {
+      signedInState: SignedInState.SIGNED_IN,
+      statusAction: StatusAction.NO_ACTION,
+    };
+    await setupPrefs();
+    await microtasksFinished();
+
+    assertEquals(
+        0,
+        batchUploadPromoHandler.getCallCount(
+            'getBatchUploadPromoLocalDataCount'));
+    assertFalse(isChildVisible(syncControls, '#batchUploadPromo'));
+
+    // Navigating to the account settings page initializes the promo.
+    router.navigateTo(routes.ACCOUNT);
+    await batchUploadPromoHandler.whenCalled(
+        'getBatchUploadPromoLocalDataCount');
+    const pluralStringArgs =
+        await pluralStringProxy.whenCalled('getPluralString');
+    await microtasksFinished();
+
+    assertEquals(
+        1,
+        batchUploadPromoHandler.getCallCount(
+            'getBatchUploadPromoLocalDataCount'));
+    assertEquals(localDataCount, pluralStringArgs.itemCount);
+    assertTrue(isChildVisible(syncControls, '#batchUploadPromo'));
+
+    // Navigating away and back to the account settings page does not
+    // re-initialize the promo.
+    router.navigateTo(routes.PEOPLE);
+    await microtasksFinished();
+    router.navigateTo(routes.ACCOUNT);
+    await microtasksFinished();
+    assertEquals(
+        1,
+        batchUploadPromoHandler.getCallCount(
+            'getBatchUploadPromoLocalDataCount'));
+  });
+
+  test('BatchUploadPromoNotInitializedWhenDisabled', async () => {
+    loadTimeData.overrideValues({showBatchUploadPromo: false});
+    batchUploadPromoHandler.reset();
+
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    syncControls = document.createElement('settings-sync-controls');
+    document.body.appendChild(syncControls);
+    syncControls.syncStatus = {
+      signedInState: SignedInState.SIGNED_IN,
+      statusAction: StatusAction.NO_ACTION,
+    };
+    await setupPrefs();
+    await microtasksFinished();
+
+    assertEquals(
+        0,
+        batchUploadPromoHandler.getCallCount(
+            'getBatchUploadPromoLocalDataCount'));
+    assertFalse(isChildVisible(syncControls, '#batchUploadPromo'));
   });
 });
 

@@ -48,6 +48,8 @@ import android.view.View.OnDragListener;
 import android.view.ViewGroup.MarginLayoutParams;
 import android.widget.FrameLayout;
 
+import androidx.core.view.WindowInsetsAnimationCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.test.core.app.ApplicationProvider;
 
 import org.jni_zero.JniUniquePtr;
@@ -138,10 +140,7 @@ import java.util.List;
 
 /** Unit tests for {@link CompositorViewHolder}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@DisableFeatures({
-    ChromeFeatureList.FULLSCREEN_INSETS_API_MIGRATION,
-    ChromeFeatureList.FULLSCREEN_INSETS_API_MIGRATION_ON_AUTOMOTIVE
-})
+@DisableFeatures(ChromeFeatureList.FULLSCREEN_INSETS_API_MIGRATION)
 public class CompositorViewHolderUnitTest {
     // Subclass needed to stub getWindowVisibleDisplayFrame(), set initial dimensions without
     // triggering onSizeChanged(), and forward post() to the main looper when detached.
@@ -190,9 +189,13 @@ public class CompositorViewHolderUnitTest {
     // Subclass needed to return mock DragAndDropPermissions.
     public static class DropTestActivity extends Activity {
         final List<DragAndDropPermissions> mPermissions = new ArrayList<>();
+        boolean mGrantPermissions = true;
+        boolean mThrowSecurityException;
 
         @Override
-        public DragAndDropPermissions requestDragAndDropPermissions(DragEvent event) {
+        public @Nullable DragAndDropPermissions requestDragAndDropPermissions(DragEvent event) {
+            if (mThrowSecurityException) throw new SecurityException("Source cannot grant");
+            if (!mGrantPermissions) return null;
             DragAndDropPermissions permissions = mock(DragAndDropPermissions.class);
             mPermissions.add(permissions);
             return permissions;
@@ -218,6 +221,8 @@ public class CompositorViewHolderUnitTest {
     private static final int KEYBOARD_HEIGHT = 741;
     private static final int VIEWPORT_WIDTH = 1080;
     private static final int VIEWPORT_HEIGHT = 941;
+    private static final int TOP_CONTROLS_HEIGHT = 100;
+    private static final int NAVIGATION_BAR_HEIGHT = 63;
 
     private static final int SIDE_UI_START_WIDTH = 60;
     private static final int SIDE_UI_END_WIDTH = 70;
@@ -288,6 +293,12 @@ public class CompositorViewHolderUnitTest {
     @Mock private EventForwarder mEventForwarder;
 
     @Captor private ArgumentCaptor<TabObserver> mTabObserverCaptor;
+
+    @Captor
+    private ArgumentCaptor<InsetObserver.WindowInsetsAnimationListener>
+            mWindowInsetsAnimationListenerCaptor;
+
+    private WindowInsetsAnimationCompat mKeyboardAnimation;
 
     private final ActivityTabProvider mActivityTabProvider = new ActivityTabProvider();
     private Activity mActivity;
@@ -389,6 +400,7 @@ public class CompositorViewHolderUnitTest {
         mCompositorViewHolder.setCompositorViewForTesting(mCompositorView);
         mCompositorViewHolder.setBrowserControlsManager(mBrowserControlsManager);
         mCompositorViewHolder.setApplicationViewportInsetSupplier(mViewportInsets);
+        mCompositorViewHolder.setInsetObserver(mInsetObserver);
         mCompositorViewHolder.onFinishNativeInitialization(
                 mTabModelSelector, null, ObservableSuppliers.alwaysZero());
         mCompositorViewHolder.setSideUiStateProviderSupplier(mSideUiStateProviderSupplier);
@@ -506,6 +518,9 @@ public class CompositorViewHolderUnitTest {
         assertTrue(
                 "Browser controls aren't fully hidden.",
                 BrowserControlsUtils.areBrowserControlsOffScreen(mBrowserControlsManager));
+        // Setting the height while the controls were shown already resized the view once; count
+        // resizes from the hidden state only.
+        clearInvocations(mCompositorViewJni);
 
         // Simulate the browser issuing a "show browser controls" signal to the renderer.
         mCompositorViewHolder.onWillShowBrowserControls(/* viewTransitionOptIn= */ false);
@@ -548,6 +563,9 @@ public class CompositorViewHolderUnitTest {
         assertTrue(
                 "Browser controls aren't fully hidden.",
                 BrowserControlsUtils.areBrowserControlsOffScreen(mBrowserControlsManager));
+        // Setting the height while the controls were shown already resized the view once; count
+        // resizes from the hidden state only.
+        clearInvocations(mCompositorViewJni);
 
         // Simulate the browser issuing a "show browser controls" signal to the renderer.
         mCompositorViewHolder.onWillShowBrowserControls(/* viewTransitionOptIn= */ false);
@@ -620,6 +638,9 @@ public class CompositorViewHolderUnitTest {
         assertTrue(
                 "Browser controls aren't fully hidden.",
                 BrowserControlsUtils.areBrowserControlsOffScreen(mBrowserControlsManager));
+        // Setting the height while the controls were shown already resized the view once; count
+        // resizes from the hidden state only.
+        clearInvocations(mCompositorViewJni);
 
         // Simulate the browser issuing a "show browser controls" signal to the renderer.
         mCompositorViewHolder.onWillShowBrowserControls(/* viewTransitionOptIn= */ false);
@@ -644,10 +665,7 @@ public class CompositorViewHolderUnitTest {
     }
 
     @Test
-    @EnableFeatures({
-        ChromeFeatureList.FULLSCREEN_INSETS_API_MIGRATION,
-        ChromeFeatureList.FULLSCREEN_INSETS_API_MIGRATION_ON_AUTOMOTIVE
-    })
+    @EnableFeatures(ChromeFeatureList.FULLSCREEN_INSETS_API_MIGRATION)
     public void testHandleSystemUiVisibilityChangesWithUpdatedFullscreenApis() {
         when(mWindowAndroid.getActivity()).thenReturn(new WeakReference<>(mActivity));
 
@@ -956,6 +974,7 @@ public class CompositorViewHolderUnitTest {
         mCompositorViewHolder.updateWebContentsSize(mTab);
         reset(mWebContents);
 
+        startKeyboardAnimation();
         when(mMockKeyboard.isKeyboardObscuring(any())).thenReturn(true);
         when(mMockKeyboard.calculateTotalKeyboardHeight(any())).thenReturn(KEYBOARD_HEIGHT);
 
@@ -998,6 +1017,7 @@ public class CompositorViewHolderUnitTest {
 
         // Layout race during dismiss: view height shrinks while the inset supplier still reads 0
         // and the IME animation is in progress.
+        startKeyboardAnimation();
         when(mMockKeyboard.isKeyboardObscuring(any())).thenReturn(true);
         when(mMockKeyboard.calculateTotalKeyboardHeight(any())).thenReturn(24);
         mCompositorViewHolder.setHeightForTesting(intermediateViewportHeight);
@@ -1036,6 +1056,171 @@ public class CompositorViewHolderUnitTest {
         mCompositorViewHolder.updateWebContentsSize(mTab);
 
         verify(mWebContents, atLeast(1)).setSize(VIEWPORT_WIDTH, VIEWPORT_HEIGHT + KEYBOARD_HEIGHT);
+    }
+
+    // WebContents sizing while the keyboard shows in the default RESIZES_VISUAL mode. The height is
+    // held while a keyboard insets animation runs and then computed from live values, which the
+    // renderer's browser controls state and the visual viewport depend on. See
+    // https://crbug.com/565837684.
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.VIRTUAL_KEYBOARD_LIVE_HEIGHT_ONCE_SETTLED)
+    public void testWebContentResizeForControlsWhileKeyboardShowing() {
+        startWithBrowserControls(/* bottomControlsHeight= */ 0);
+        startKeyboardAnimation();
+        showKeyboard(/* navigationBarHeight= */ 0);
+        endKeyboardAnimation();
+        clearInvocations(mWebContents, mCompositorViewJni);
+
+        // Once the keyboard has settled, the controls resize the WebContents right away, in step
+        // with the renderer being told whether they shrink it.
+        setBrowserControlsShown(false);
+        verify(mWebContents, atLeastOnce()).setSize(VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
+        verify(mWebContents, never())
+                .setSize(VIEWPORT_WIDTH, VIEWPORT_HEIGHT - TOP_CONTROLS_HEIGHT);
+        verify(mCompositorViewJni).onControlsResizeViewChanged(any(), any(), eq(false));
+        clearInvocations(mWebContents, mCompositorViewJni);
+
+        setBrowserControlsShown(true);
+        verify(mWebContents, atLeastOnce())
+                .setSize(VIEWPORT_WIDTH, VIEWPORT_HEIGHT - TOP_CONTROLS_HEIGHT);
+        verify(mWebContents, never()).setSize(VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
+        verify(mCompositorViewJni).onControlsResizeViewChanged(any(), any(), eq(true));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.VIRTUAL_KEYBOARD_LIVE_HEIGHT_ONCE_SETTLED)
+    public void testWebContentResizeForControlsShowingWhileKeyboardShows() {
+        startWithBrowserControls(/* bottomControlsHeight= */ 0);
+        setBrowserControlsShown(false);
+        clearInvocations(mWebContents);
+
+        // Focusing an editable node shows the keyboard and locks the controls shown, so they come
+        // back while the keyboard is animating in. The last settled height is held meanwhile.
+        startKeyboardAnimation();
+        showKeyboard(/* navigationBarHeight= */ 0);
+        setBrowserControlsShown(true);
+        ArgumentCaptor<Integer> heightCaptor = ArgumentCaptor.forClass(Integer.class);
+        verify(mWebContents, atLeastOnce()).setSize(eq(VIEWPORT_WIDTH), heightCaptor.capture());
+        for (int height : heightCaptor.getAllValues()) {
+            assertEquals(VIEWPORT_HEIGHT, height);
+        }
+        clearInvocations(mWebContents);
+
+        endKeyboardAnimation();
+        verify(mWebContents).setSize(VIEWPORT_WIDTH, VIEWPORT_HEIGHT - TOP_CONTROLS_HEIGHT);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.VIRTUAL_KEYBOARD_LIVE_HEIGHT_ONCE_SETTLED)
+    public void testWebContentResizeAfterKeyboardSettles_edgeToEdge() {
+        // The bottom chin covers the navigation bar and scrolls away with the other controls.
+        startWithBrowserControls(NAVIGATION_BAR_HEIGHT);
+        setBrowserControlsShown(false);
+
+        // The chin hides while the keyboard is showing, and the focus lock brings the top controls
+        // back.
+        startKeyboardAnimation();
+        when(mMockKeyboard.isKeyboardObscuring(any())).thenReturn(true);
+        mBrowserControlsManager.setBottomControlsHeight(0, /* bottomControlsMinHeight= */ 0);
+        showKeyboard(NAVIGATION_BAR_HEIGHT);
+        setBrowserControlsShown(true);
+        clearInvocations(mWebContents);
+        endKeyboardAnimation();
+
+        // The visual viewport, which is the WebContents minus the keyboard inset, ends where the
+        // keyboard starts.
+        verify(mWebContents)
+                .setSize(
+                        VIEWPORT_WIDTH,
+                        VIEWPORT_HEIGHT - TOP_CONTROLS_HEIGHT - NAVIGATION_BAR_HEIGHT);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.VIRTUAL_KEYBOARD_LIVE_HEIGHT_ONCE_SETTLED)
+    public void testWebContentResizeAfterKeyboardSettles_bottomControlsHiddenByKeyboard() {
+        // A bottom toolbar and the chin.
+        final int bottomControlsHeight = 60 + NAVIGATION_BAR_HEIGHT;
+        startWithBrowserControls(bottomControlsHeight);
+        verify(mWebContents, atLeastOnce())
+                .setSize(
+                        VIEWPORT_WIDTH,
+                        VIEWPORT_HEIGHT - TOP_CONTROLS_HEIGHT - bottomControlsHeight);
+
+        // The bottom controls hide while the keyboard is showing.
+        startKeyboardAnimation();
+        when(mMockKeyboard.isKeyboardObscuring(any())).thenReturn(true);
+        mBrowserControlsManager.setBottomControlsHeight(0, /* bottomControlsMinHeight= */ 0);
+        showKeyboard(NAVIGATION_BAR_HEIGHT);
+        clearInvocations(mWebContents);
+        endKeyboardAnimation();
+
+        // The WebContents takes the space the bottom controls left under the keyboard, so the
+        // visual viewport still ends where the keyboard starts.
+        verify(mWebContents)
+                .setSize(
+                        VIEWPORT_WIDTH,
+                        VIEWPORT_HEIGHT - TOP_CONTROLS_HEIGHT - NAVIGATION_BAR_HEIGHT);
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.VIRTUAL_KEYBOARD_LIVE_HEIGHT_ONCE_SETTLED)
+    public void testWebContentResizeAfterKeyboardSettles_withKillSwitch_usesLegacySizing() {
+        // The keyboard animation listener is only added with the flag enabled.
+        verify(mInsetObserver, never()).addWindowInsetsAnimationListener(any());
+
+        startWithBrowserControls(/* bottomControlsHeight= */ 0);
+        setBrowserControlsShown(false);
+        showKeyboard(/* navigationBarHeight= */ 0);
+        setBrowserControlsShown(true);
+        clearInvocations(mWebContents);
+        mCompositorViewHolder.updateWebContentsSize(mTab);
+
+        // The legacy behavior keeps the height from before the keyboard showed.
+        verify(mWebContents).setSize(VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.VIRTUAL_KEYBOARD_LIVE_HEIGHT_ONCE_SETTLED)
+    public void testWebContentResizeAfterKeyboardSettles_insetWithoutViewResizeIsNotApplied() {
+        startWithBrowserControls(/* bottomControlsHeight= */ 0);
+        clearInvocations(mWebContents);
+
+        // The keyboard inset arrives, but the keyboard doesn't shrink the view.
+        startKeyboardAnimation();
+        when(mMockKeyboard.isKeyboardObscuring(any())).thenReturn(true);
+        mKeyboardInsetSupplier.set(KEYBOARD_HEIGHT);
+        mCompositorViewHolder.updateWebContentsSize(mTab);
+        endKeyboardAnimation();
+
+        // The WebContents isn't outset by the keyboard height to counter a resize that never
+        // happened.
+        verify(mWebContents, atLeastOnce())
+                .setSize(VIEWPORT_WIDTH, VIEWPORT_HEIGHT - TOP_CONTROLS_HEIGHT);
+        verify(mWebContents, never())
+                .setSize(VIEWPORT_WIDTH, VIEWPORT_HEIGHT - TOP_CONTROLS_HEIGHT + KEYBOARD_HEIGHT);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.VIRTUAL_KEYBOARD_LIVE_HEIGHT_ONCE_SETTLED)
+    public void testWebContentResizeAfterKeyboardSettles_insetAfterViewResizeIsApplied() {
+        startWithBrowserControls(/* bottomControlsHeight= */ 0);
+
+        // Android layout shrinks the view before the keyboard inset arrives, so the inset is
+        // deferred, waiting for a resize that already happened.
+        startKeyboardAnimation();
+        when(mMockKeyboard.isKeyboardObscuring(any())).thenReturn(true);
+        mCompositorViewHolder.setHeightForTesting(VIEWPORT_HEIGHT - KEYBOARD_HEIGHT);
+        mCompositorViewHolder.updateWebContentsSize(mTab);
+        mKeyboardInsetSupplier.set(KEYBOARD_HEIGHT);
+        clearInvocations(mWebContents);
+        endKeyboardAnimation();
+
+        // Once the animation ends, the inset is applied, so the keyboard doesn't shrink the
+        // WebContents.
+        verify(mWebContents).setSize(VIEWPORT_WIDTH, VIEWPORT_HEIGHT - TOP_CONTROLS_HEIGHT);
+        verify(mWebContents, never())
+                .setSize(VIEWPORT_WIDTH, VIEWPORT_HEIGHT - TOP_CONTROLS_HEIGHT - KEYBOARD_HEIGHT);
     }
 
     @Test
@@ -1535,6 +1720,43 @@ public class CompositorViewHolderUnitTest {
     }
 
     @Test
+    public void testAccessibilityNode_negativeBoundsClampedToMinSize() {
+        mContext.getResources().getDisplayMetrics().density = 1.0f;
+
+        var virtualView = mock(VirtualView.class);
+        RectF dpRect = new RectF(50f, 30f, 40f, 20f);
+        doAnswer(
+                        invocation -> {
+                            ((RectF) invocation.getArgument(0)).set(dpRect);
+                            return null;
+                        })
+                .when(virtualView)
+                .getTouchTarget(any(RectF.class));
+        when(virtualView.getAccessibilityDescription()).thenReturn("test-node");
+        doAnswer(
+                        invocation -> {
+                            List<VirtualView> list = invocation.getArgument(0);
+                            list.add(virtualView);
+                            return null;
+                        })
+                .when(mLayoutManager)
+                .getVirtualViews(anyList());
+
+        mCompositorViewHolder.onAccessibilityModeChanged(true);
+        assertNotNull(mCompositorViewHolder.mAccessibilityView);
+
+        mCompositorViewHolder.mAccessibilityView.createAccessibilityNodeInfo();
+        var accessibilityProvider =
+                mCompositorViewHolder.mAccessibilityView.getAccessibilityNodeProvider();
+        assertNotNull(accessibilityProvider);
+        var nodeInfo = accessibilityProvider.createAccessibilityNodeInfo(0);
+        Rect actualRect = new Rect();
+        nodeInfo.getBoundsInScreen(actualRect);
+        Rect expectedRect = new Rect(50, 30, 51, 31);
+        assertEquals(expectedRect, actualRect);
+    }
+
+    @Test
     @EnableFeatures(ChromeFeatureList.ENABLE_ANDROID_SIDE_PANEL)
     public void testSetSideUiStateProviderSupplier() {
         mSideUiStateProviderSupplier.set(mSideUiStateProvider);
@@ -1981,12 +2203,7 @@ public class CompositorViewHolderUnitTest {
         when(layoutBgTab.getView()).thenReturn(layoutBgContentView);
         when(layoutBgWebContents.isBeingCaptured()).thenReturn(false);
         Layout activeLayout = mock(Layout.class);
-        LayoutTab layoutTab =
-                new LayoutTab(
-                        layoutBgTab.getId(),
-                        /* isIncognito= */ false,
-                        VIEWPORT_WIDTH,
-                        VIEWPORT_HEIGHT);
+        LayoutTab layoutTab = new LayoutTab(layoutBgTab.getId(), VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
         when(mLayoutManager.getActiveLayout()).thenReturn(activeLayout);
         when(activeLayout.getLayoutTabsToRender()).thenReturn(new LayoutTab[] {null, layoutTab});
 
@@ -2203,6 +2420,7 @@ public class CompositorViewHolderUnitTest {
     public void testDropPermissions_heldUntilShutDown() {
         DropTestActivity activity = Robolectric.buildActivity(DropTestActivity.class).get();
         when(mWindowAndroid.getActivity()).thenReturn(new WeakReference<>(activity));
+        when(mWebContents.getEventForwarder()).thenReturn(mEventForwarder);
         mCompositorViewHolder.onNativeLibraryReady(
                 mWindowAndroid, /* tabContentManager= */ null, mPrefService);
         mCompositorViewHolder.onContentChanged();
@@ -2244,6 +2462,49 @@ public class CompositorViewHolderUnitTest {
         for (DragAndDropPermissions permissions : activity.mPermissions) {
             verify(permissions).release();
         }
+    }
+
+    @Test
+    public void testDropPermissions_passedToEventForwarder() {
+        DropTestActivity activity = Robolectric.buildActivity(DropTestActivity.class).get();
+        when(mWindowAndroid.getActivity()).thenReturn(new WeakReference<>(activity));
+        when(mWebContents.getEventForwarder()).thenReturn(mEventForwarder);
+        mCompositorViewHolder.onNativeLibraryReady(
+                mWindowAndroid, /* tabContentManager= */ null, mPrefService);
+        mCompositorViewHolder.onContentChanged();
+        ClipData clipData =
+                new ClipData(
+                        "file",
+                        new String[] {"image/png"},
+                        new ClipData.Item(Uri.parse("content://media/image1.png")));
+
+        // A drop that granted permissions allows the EventForwarder to use its URIs.
+        dispatchDrop(clipData);
+        verify(mEventForwarder).setDropUriPermissionsGranted(true);
+
+        // A drop without permissions does not.
+        activity.mGrantPermissions = false;
+        dispatchDrop(clipData);
+        verify(mEventForwarder).setDropUriPermissionsGranted(false);
+    }
+
+    @Test
+    public void testDropPermissions_securityExceptionTreatedAsNotGranted() {
+        DropTestActivity activity = Robolectric.buildActivity(DropTestActivity.class).get();
+        activity.mThrowSecurityException = true;
+        when(mWindowAndroid.getActivity()).thenReturn(new WeakReference<>(activity));
+        when(mWebContents.getEventForwarder()).thenReturn(mEventForwarder);
+        mCompositorViewHolder.onNativeLibraryReady(
+                mWindowAndroid, /* tabContentManager= */ null, mPrefService);
+        mCompositorViewHolder.onContentChanged();
+
+        // A drag source asking to grant URIs it cannot access must not crash.
+        dispatchDrop(
+                new ClipData(
+                        "file",
+                        new String[] {"image/png"},
+                        new ClipData.Item(Uri.parse("content://media/image1.png"))));
+        verify(mEventForwarder).setDropUriPermissionsGranted(false);
     }
 
     private void dispatchDrop(ClipData clipData) {
@@ -2316,5 +2577,65 @@ public class CompositorViewHolderUnitTest {
         assertEquals(SIDE_UI_END_WIDTH, layoutParams.rightMargin);
         assertEquals(0f, customView.getTranslationX(), /* delta= */ 0f);
         return customView;
+    }
+
+    // Helpers for the keyboard and browser controls tests ---
+
+    private void startWithBrowserControls(int bottomControlsHeight) {
+        mCompositorViewHolder.setWidthForTesting(VIEWPORT_WIDTH);
+        mCompositorViewHolder.setHeightForTesting(VIEWPORT_HEIGHT);
+        mBrowserControlsManager.setTopControlsHeight(
+                TOP_CONTROLS_HEIGHT, /* topControlsMinHeight= */ 0);
+        mBrowserControlsManager.setBottomControlsHeight(
+                bottomControlsHeight, /* bottomControlsMinHeight= */ 0);
+        setBrowserControlsShown(true);
+    }
+
+    private void setBrowserControlsShown(boolean shown) {
+        int bottomControlsHeight = mBrowserControlsManager.getBottomControlsHeight();
+        mBrowserControlsManager
+                .getTabControlsObserverForTesting()
+                .onBrowserControlsOffsetChanged(
+                        mTab,
+                        /* topControlsOffsetY= */ shown ? 0 : -TOP_CONTROLS_HEIGHT,
+                        /* bottomControlsOffsetY= */ shown ? 0 : bottomControlsHeight,
+                        /* contentOffsetY= */ shown ? TOP_CONTROLS_HEIGHT : 0,
+                        /* topControlsMinHeightOffsetY= */ 0,
+                        /* bottomControlsMinHeightOffsetY= */ 0);
+    }
+
+    /**
+     * Shows the keyboard, with the keyboard inset arriving before Android layout shrinks the view.
+     * When drawing edge-to-edge, the view is padded by the whole IME inset, which includes the
+     * navigation bar, while the keyboard inset doesn't include it.
+     */
+    private void showKeyboard(int navigationBarHeight) {
+        when(mMockKeyboard.isKeyboardObscuring(any())).thenReturn(true);
+        mKeyboardInsetSupplier.set(KEYBOARD_HEIGHT);
+        mCompositorViewHolder.setHeightForTesting(
+                VIEWPORT_HEIGHT - KEYBOARD_HEIGHT - navigationBarHeight);
+        mCompositorViewHolder.updateWebContentsSize(mTab);
+    }
+
+    /**
+     * Starts the insets animation that the keyboard shows or hides with. Does nothing unless
+     * VirtualKeyboardLiveHeightOnceSettled is enabled, as the listener is only registered then.
+     */
+    private void startKeyboardAnimation() {
+        if (!ChromeFeatureList.sVirtualKeyboardLiveHeightOnceSettled.isEnabled()) return;
+        mKeyboardAnimation =
+                new WindowInsetsAnimationCompat(WindowInsetsCompat.Type.ime(), null, 250);
+        getKeyboardAnimationListener().onPrepare(mKeyboardAnimation);
+    }
+
+    private void endKeyboardAnimation() {
+        if (!ChromeFeatureList.sVirtualKeyboardLiveHeightOnceSettled.isEnabled()) return;
+        getKeyboardAnimationListener().onEnd(mKeyboardAnimation);
+    }
+
+    private InsetObserver.WindowInsetsAnimationListener getKeyboardAnimationListener() {
+        verify(mInsetObserver)
+                .addWindowInsetsAnimationListener(mWindowInsetsAnimationListenerCaptor.capture());
+        return mWindowInsetsAnimationListenerCaptor.getValue();
     }
 }

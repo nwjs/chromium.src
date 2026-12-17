@@ -234,7 +234,7 @@
             }
           },
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
-          "shards": 27
+          "shards": 24
         },
         "test": "browser_tests",
         "test_id_prefix": "ninja://chrome/test:browser_tests/"
@@ -759,7 +759,7 @@
             }
           },
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
-          "shards": 18
+          "shards": 15
         },
         "test": "interactive_ui_tests",
         "test_id_prefix": "ninja://chrome/test:interactive_ui_tests/"
@@ -1592,7 +1592,7 @@
             }
           },
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
-          "shards": 4
+          "shards": 3
         },
         "test": "blink_web_tests",
         "test_id_prefix": "ninja://:blink_web_tests/"
@@ -1733,6 +1733,7 @@
         "args": [
           "--test-launcher-filter-file=../../third_party/blink/web_tests/TestLists/chrome.filter"
         ],
+        "enable_rts_filtering": true,
         "isolate_profile_data": true,
         "merge": {
           "args": [
@@ -1847,7 +1848,7 @@
         "merge": {
           "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
         },
-        "module_name": "//third_party/devtools-frontend/src/test/api:devtools_api_tests",
+        "module_name": "//:devtools_api_tests",
         "module_scheme": "mocha",
         "name": "devtools_api_tests",
         "resultdb": {
@@ -1861,7 +1862,7 @@
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com"
         },
         "test": "devtools_api_tests",
-        "test_id_prefix": "ninja://third_party/devtools-frontend/src/test/api:devtools_api_tests/"
+        "test_id_prefix": "ninja://:devtools_api_tests/"
       },
       {
         "experiment_percentage": 1,
@@ -1869,7 +1870,7 @@
         "merge": {
           "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
         },
-        "module_name": "//third_party/devtools-frontend/src/test/e2e:devtools_e2e_tests",
+        "module_name": "//:devtools_e2e_tests",
         "module_scheme": "mocha",
         "name": "devtools_e2e_tests",
         "resultdb": {
@@ -1884,7 +1885,7 @@
           "shards": 8
         },
         "test": "devtools_e2e_tests",
-        "test_id_prefix": "ninja://third_party/devtools-frontend/src/test/e2e:devtools_e2e_tests/"
+        "test_id_prefix": "ninja://:devtools_e2e_tests/"
       },
       {
         "experiment_percentage": 1,
@@ -1892,7 +1893,7 @@
         "merge": {
           "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
         },
-        "module_name": "//third_party/devtools-frontend/src/test/unit:devtools_node_unit_tests",
+        "module_name": "//:devtools_node_unit_tests",
         "module_scheme": "mocha",
         "name": "devtools_node_unit_tests",
         "resultdb": {
@@ -1906,7 +1907,7 @@
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com"
         },
         "test": "devtools_node_unit_tests",
-        "test_id_prefix": "ninja://third_party/devtools-frontend/src/test/unit:devtools_node_unit_tests/"
+        "test_id_prefix": "ninja://:devtools_node_unit_tests/"
       },
       {
         "experiment_percentage": 1,
@@ -1914,7 +1915,7 @@
         "merge": {
           "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
         },
-        "module_name": "//third_party/devtools-frontend/src/test/unit:devtools_unit_tests",
+        "module_name": "//:devtools_unit_tests",
         "module_scheme": "mocha",
         "name": "devtools_unit_tests",
         "resultdb": {
@@ -1929,7 +1930,7 @@
           "shards": 4
         },
         "test": "devtools_unit_tests",
-        "test_id_prefix": "ninja://third_party/devtools-frontend/src/test/unit:devtools_unit_tests/"
+        "test_id_prefix": "ninja://:devtools_unit_tests/"
       },
       {
         "isolate_profile_data": true,
@@ -2070,7 +2071,7 @@
             }
           },
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
-          "shards": 11
+          "shards": 10
         },
         "test": "headless_shell_wpt",
         "test_id_prefix": "ninja://:headless_shell_wpt/"
@@ -2432,6 +2433,14 @@
       {
         "experiment_percentage": 10,
         "isolate_profile_data": true,
+        "location_filters": [
+          "third_party/chromium-bidi/.+",
+          "chrome/test/chromedriver/.+",
+          "content/browser/devtools/.+",
+          "chrome/browser/devtools/.+",
+          "third_party/blink/public/devtools_protocol/.+",
+          "third_party/blink/renderer/core/inspector/.+"
+        ],
         "merge": {
           "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
         },
@@ -2503,6 +2512,74 @@
         },
         "test": "chrome_wpt_tests",
         "test_id_prefix": "ninja://:chrome_wpt_tests/"
+      },
+      {
+        "args": [
+          "--enable-websocket-h3",
+          "--flag-specific=websocket-h3",
+          "--num-retries=3",
+          "external/wpt/websockets",
+          "--write-run-histories-to=${ISOLATED_OUTDIR}/run_histories.json"
+        ],
+        "ci_only": true,
+        "experiment_percentage": 100,
+        "isolate_profile_data": true,
+        "merge": {
+          "args": [
+            "--verbose"
+          ],
+          "script": "//third_party/blink/tools/merge_web_test_results.py"
+        },
+        "module_name": "//:blink_wpt_tests",
+        "module_scheme": "webtest",
+        "name": "websocket_h3_content_shell_wpt_tests",
+        "resultdb": {
+          "enable": true,
+          "has_native_resultdb_integration": true
+        },
+        "results_handler": "layout tests",
+        "swarming": {
+          "dimensions": {
+            "os": "Ubuntu-22.04"
+          },
+          "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com"
+        },
+        "test": "blink_wpt_tests",
+        "test_id_prefix": "ninja://:blink_wpt_tests/"
+      },
+      {
+        "args": [
+          "--enable-websocket-h3",
+          "--flag-specific=websocket-h3",
+          "--no-virtual-tests",
+          "--inverted-test-launcher-filter-file=../../third_party/blink/web_tests/TestLists/content_shell.filter",
+          "external/wpt/websockets"
+        ],
+        "ci_only": true,
+        "experiment_percentage": 100,
+        "isolate_profile_data": true,
+        "merge": {
+          "args": [
+            "--verbose"
+          ],
+          "script": "//third_party/blink/tools/merge_web_test_results.py"
+        },
+        "module_name": "//:headless_shell_wpt",
+        "module_scheme": "webtest",
+        "name": "websocket_h3_headless_shell_wpt_tests",
+        "resultdb": {
+          "enable": true,
+          "has_native_resultdb_integration": true
+        },
+        "results_handler": "layout tests",
+        "swarming": {
+          "dimensions": {
+            "os": "Ubuntu-22.04"
+          },
+          "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com"
+        },
+        "test": "headless_shell_wpt",
+        "test_id_prefix": "ninja://:headless_shell_wpt/"
       },
       {
         "isolate_profile_data": true,

@@ -15,6 +15,7 @@ mojom("mojo_bindings") {
   ]
   public_deps = [
     "//components/tab_groups/public/mojom:mojo_bindings",
+    "//mojo/public/mojom/base",
     "//ui/gfx/geometry/mojom",
     "//url/mojom:url_mojom_gurl",
   ]
@@ -25,6 +26,8 @@ source_set("organizer_panel") {
   sources = [
     "foreign_tabs_page_handler.cc",
     "foreign_tabs_page_handler.h",
+    "organizer_panel_handler_utils.cc",
+    "organizer_panel_handler_utils.h",
     "organizer_panel_page_handler.cc",
     "organizer_panel_page_handler.h",
     "organizer_panel_ui.cc",
@@ -51,7 +54,6 @@ source_set("organizer_panel") {
     "//chrome/browser/sync",
     "//chrome/browser/tab_group_sync:factories",
     "//chrome/browser/ui:browser_command_controller",
-    "//chrome/browser/ui:ui_features",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:features",
     "//chrome/browser/ui/tabs:tab_strip",
@@ -61,6 +63,7 @@ source_set("organizer_panel") {
     "//chrome/browser/ui/views/tabs/organizer",
     "//chrome/browser/ui/webui:favicon_source",
     "//chrome/browser/ui/webui:theme_source",
+    "//chrome/browser/ui/webui:webui_load_timer",
     "//chrome/browser/ui/webui:webui_util",
     "//chrome/browser/ui/webui/metrics_reporter",
     "//chrome/browser/ui/webui/tab_search",
@@ -68,14 +71,38 @@ source_set("organizer_panel") {
     "//components/favicon_base",
     "//components/prefs",
     "//components/saved_tab_groups/public",
-    "//components/signin/public/base:signin_buildflags",
-    "//components/strings:components_strings",
+    "//components/signin/public/base",
     "//components/sync_sessions",
     "//components/tab_groups",
     "//components/tabs:public",
     "//ui/base",
     "//ui/views",
     "//ui/webui",
+  ]
+}
+
+source_set("test_support") {
+  testonly = true
+  defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+  sources = [
+    "tab_groups_organizer_page_handler_test_support.cc",
+    "tab_groups_organizer_page_handler_test_support.h",
+  ]
+  public_deps = [
+    ":mojo_bindings",
+    "//base",
+    "//chrome/test:test_support",
+    "//mojo/public/cpp/bindings",
+  ]
+  deps = [
+    "//chrome/browser/collaboration/messaging",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/tab_group_sync:factories",
+    "//chrome/browser/ui/tabs/saved_tab_groups:test_support",
+    "//components/collaboration/public",
+    "//components/keyed_service/content",
+    "//components/saved_tab_groups/public",
+    "//testing/gtest",
   ]
 }
 
@@ -91,32 +118,65 @@ source_set("browser_tests") {
   deps = [
     ":mojo_bindings",
     ":organizer_panel",
+    ":test_support",
     "//base/test:test_support",
-    "//chrome/browser/collaboration/messaging",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/signin",
     "//chrome/browser/sync",
-    "//chrome/browser/tab_group_sync:factories",
     "//chrome/browser/ui:ui_features",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_group",
     "//chrome/browser/ui/tabs/organizer",
-    "//chrome/browser/ui/views/bookmarks/saved_tab_groups",
     "//chrome/browser/ui/views/tabs/organizer",
+    "//chrome/browser/ui/webui/top_chrome",
+    "//chrome/browser/ui/webui/top_chrome:test_support",
     "//chrome/common",
     "//chrome/test:test_support",
-    "//components/collaboration/public",
-    "//components/keyed_service/content",
+    "//components/metrics:content",
     "//components/prefs",
     "//components/saved_tab_groups/public",
     "//components/signin/public/base",
     "//components/signin/public/identity_manager:test_support",
+    "//components/sync:test_support",
+    "//components/sync_device_info",
+    "//components/sync_device_info:test_support",
     "//components/sync_sessions",
     "//components/sync_sessions:test_support",
     "//components/tab_groups",
     "//content/test:test_support",
     "//mojo/public/cpp/bindings",
     "//testing/gtest",
+    "//ui/base/mojom:ui_base_types",
+    "//ui/gfx/geometry",
+    "//url",
+  ]
+}
+
+source_set("interactive_ui_tests") {
+  testonly = true
+  defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+  sources = [ "tab_groups_organizer_page_handler_interactive_uitest.cc" ]
+  deps = [
+    ":mojo_bindings",
+    ":organizer_panel",
+    ":test_support",
+    "//base/test:test_support",
+    "//chrome/browser/ui:ui_features",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs:tab_group",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/tabs/organizer",
+    "//chrome/browser/ui/tabs/saved_tab_groups",
+    "//chrome/browser/ui/views/bookmarks/saved_tab_groups",
+    "//chrome/test:test_support",
+    "//components/saved_tab_groups/public",
+    "//components/tab_groups",
+    "//content/test:test_support",
+    "//mojo/public/cpp/bindings",
+    "//testing/gtest",
+    "//ui/base",
+    "//ui/base/interaction",
+    "//ui/gfx/geometry",
     "//url",
   ]
 }

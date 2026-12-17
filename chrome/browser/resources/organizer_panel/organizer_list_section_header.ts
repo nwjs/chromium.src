@@ -16,7 +16,7 @@ import type {CrIconButtonElement} from '//resources/cr_elements/cr_icon_button/c
 import {MouseHoverableMixinLit} from '//resources/cr_elements/mouse_hoverable_mixin_lit.js';
 import {FocusOutlineManager} from '//resources/js/focus_outline_manager.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
-import {isRTL} from '//resources/js/util.js';
+import {hasKeyModifiers, isRTL} from '//resources/js/util.js';
 import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 
@@ -80,9 +80,11 @@ export class OrganizerListSectionHeaderElement extends
         type: Boolean,
         reflect: true,
       },
+      noAnimation: {
+        type: Boolean,
+      },
       showAll: {
         type: Boolean,
-        notify: true,
         reflect: true,
       },
       title: {
@@ -94,6 +96,7 @@ export class OrganizerListSectionHeaderElement extends
   accessor disabled: boolean = false;
   accessor expanded: boolean = false;
   protected accessor menuOpen_: boolean = false;
+  accessor noAnimation: boolean = false;
   accessor showAll: boolean = false;
   override accessor title: string = '';
 
@@ -110,8 +113,19 @@ export class OrganizerListSectionHeaderElement extends
     if (changedProperties.has('disabled')) {
       if (this.disabled) {
         this.setAttribute('tabindex', '0');
+        this.setAttribute(
+            'aria-description',
+            loadTimeData.getString('sectionNavigationHint'));
       } else {
         this.removeAttribute('tabindex');
+        this.removeAttribute('aria-description');
+      }
+    }
+    if (changedProperties.has('disabled') || changedProperties.has('title')) {
+      if (this.disabled && this.title) {
+        this.setAttribute('aria-label', this.title);
+      } else {
+        this.removeAttribute('aria-label');
       }
     }
   }
@@ -132,32 +146,40 @@ export class OrganizerListSectionHeaderElement extends
     return this.expanded && !this.disabled;
   }
 
+  protected getExpandButtonAriaDescription_(): string|null {
+    return this.expanded && !this.disabled ?
+        loadTimeData.getString('sectionNavigationHint') :
+        null;
+  }
+
   protected getMenuAriaLabel_(): string {
     return this.title ? loadTimeData.getStringF('sectionOptions', this.title) :
                         loadTimeData.getString('options');
   }
 
   protected onExpandButtonKeydown_(e: KeyboardEvent) {
-    const isRtl = isRTL();
-    const forwardKey = isRtl ? 'ArrowLeft' : 'ArrowRight';
-    const backwardKey = isRtl ? 'ArrowRight' : 'ArrowLeft';
+    if (!hasKeyModifiers(e)) {
+      const isRtl = isRTL();
+      const forwardKey = isRtl ? 'ArrowLeft' : 'ArrowRight';
+      const backwardKey = isRtl ? 'ArrowRight' : 'ArrowLeft';
 
-    if (e.key === forwardKey) {
-      if (!this.disabled && !this.expanded) {
-        this.setExpandedFromUser_(true);
-        e.preventDefault();
-        e.stopPropagation();
+      if (e.key === forwardKey) {
+        if (!this.disabled && !this.expanded) {
+          this.setExpandedFromUser_(true);
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
       }
-      return;
-    }
 
-    if (e.key === backwardKey) {
-      if (!this.disabled && this.expanded) {
-        this.setExpandedFromUser_(false);
-        e.preventDefault();
-        e.stopPropagation();
+      if (e.key === backwardKey) {
+        if (!this.disabled && this.expanded) {
+          this.setExpandedFromUser_(false);
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
       }
-      return;
     }
 
     if (e.key === 'Tab') {
@@ -204,6 +226,7 @@ export class OrganizerListSectionHeaderElement extends
 
   protected onMenuButtonClick_(e: Event) {
     e.stopPropagation();
+    chrome.metricsPrivate.recordUserAction('OrganizerPanel.OpenSectionMenu');
     this.$.menu.showAt(this.$.menuButton, {
       anchorAlignmentY: AnchorAlignment.AFTER_END,
       noOffset: true,
@@ -216,13 +239,11 @@ export class OrganizerListSectionHeaderElement extends
 
   protected onShowSomeClick_() {
     this.$.menu.close();
-    this.showAll = false;
     this.fire('menu-action', {option: OrganizerSectionMenuOption.SHOW_SOME});
   }
 
   protected onShowAllClick_() {
     this.$.menu.close();
-    this.showAll = true;
     this.fire('menu-action', {option: OrganizerSectionMenuOption.SHOW_ALL});
   }
 }

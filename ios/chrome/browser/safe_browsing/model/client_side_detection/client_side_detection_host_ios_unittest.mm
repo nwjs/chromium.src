@@ -23,8 +23,8 @@
 #import "base/values.h"
 #import "components/optimization_guide/core/delivery/optimization_guide_model_provider.h"
 #import "components/optimization_guide/proto/features/common_quality_data.pb.h"
+#import "components/safe_browsing/core/browser/client_side_detection/intelligent_scan_delegate/intelligent_scan_delegate.h"
 #import "components/safe_browsing/core/browser/db/test_database_manager.h"
-#import "components/safe_browsing/core/browser/intelligent_scan_delegate.h"
 #import "components/safe_browsing/core/browser/verdict_cache_manager.h"
 #import "components/safe_browsing/core/common/client_side_detection_enums.h"
 #import "components/safe_browsing/core/common/features.h"
@@ -34,7 +34,7 @@
 #import "components/safe_browsing/core/common/safebrowsing_switches.h"
 #import "components/safe_browsing/core/common/threat_enums.h"
 #import "components/safe_browsing/core/common/visual_utils.h"
-#import "components/safe_browsing/ios/browser/client_side_detection_feature_cache.h"
+#import "components/safe_browsing/ios/browser/client_side_detection/client_side_detection_feature_cache.h"
 #import "components/safe_browsing/ios/browser/safe_browsing_url_allow_list.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "ios/chrome/browser/history/model/history_service_factory.h"
@@ -208,8 +208,8 @@ class MockPhishingImageEmbedder : public safe_browsing::PhishingImageEmbedder {
 };
 
 std::unique_ptr<KeyedService> BuildMockClientSideDetectionService(
-    ProfileIOS* profile) {
-  return std::make_unique<MockClientSideDetectionService>(profile->GetPrefs(),
+    ProfileIOS& profile) {
+  return std::make_unique<MockClientSideDetectionService>(profile.GetPrefs(),
                                                           nullptr);
 }
 
@@ -227,12 +227,11 @@ class ClientSideDetectionHostIOSTest : public PlatformTest {
   ClientSideDetectionHostIOSTest()
       : profile_([]() {
           TestProfileIOS::Builder builder;
-          builder.AddTestingFactory(
-              SyncServiceFactory::GetInstance(),
-              base::BindRepeating(&CreateTestSyncService));
+          builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
+                                    base::BindOnce(&CreateTestSyncService));
           builder.AddTestingFactory(
               ClientSideDetectionServiceFactory::GetInstance(),
-              base::BindRepeating(&BuildMockClientSideDetectionService));
+              base::BindOnce(&BuildMockClientSideDetectionService));
           return std::move(builder).Build();
         }()),
         mock_service_(profile_->GetPrefs(), &test_opt_guide_) {
@@ -754,7 +753,7 @@ TEST_F(ClientSideDetectionHostIOSTest, OffTheRecordPreventsHostCreation) {
   TestProfileIOS::Builder builder;
   builder.AddTestingFactory(
       ClientSideDetectionServiceFactory::GetInstance(),
-      base::BindRepeating(&BuildMockClientSideDetectionService));
+      base::BindOnce(&BuildMockClientSideDetectionService));
   std::unique_ptr<TestProfileIOS> original_profile = std::move(builder).Build();
   ProfileIOS* otr_profile = original_profile->GetOffTheRecordProfile();
 

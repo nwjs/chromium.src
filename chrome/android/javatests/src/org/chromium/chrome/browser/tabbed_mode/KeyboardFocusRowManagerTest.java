@@ -44,10 +44,9 @@ import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.TabObscuringHandler;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.OverrideContextWrapperTestRule;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
-import org.chromium.chrome.test.transit.ReusedCtaTransitTestRule;
-import org.chromium.chrome.test.transit.page.WebPageStation;
-import org.chromium.chrome.test.util.ChromeTabUtils;
+import org.chromium.chrome.test.transit.page.CtaPageStation;
 import org.chromium.components.bookmarks.BookmarkBarVisibilityState;
 import org.chromium.components.messages.DismissReason;
 import org.chromium.components.messages.MessageBannerProperties;
@@ -71,8 +70,8 @@ import java.util.concurrent.TimeoutException;
 public class KeyboardFocusRowManagerTest {
 
     @Rule
-    public ReusedCtaTransitTestRule<WebPageStation> mActivityTestRule =
-            ChromeTransitTestRules.blankPageStartReusedActivityRule();
+    public AutoResetCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.fastAutoResetCtaActivityRule();
 
     @Rule
     public OverrideContextWrapperTestRule mOverrideContextRule =
@@ -80,7 +79,7 @@ public class KeyboardFocusRowManagerTest {
 
     @Rule public MockitoRule mockito = MockitoJUnit.rule(); // todo delete if not needed
 
-    private WebPageStation mPage;
+    private CtaPageStation mPage;
     private ChromeTabbedActivity mActivity;
     private KeyboardFocusRowManager mKeyboardFocusRowManager;
     private TabbedRootUiCoordinator mTabbedRootUiCoordinator;
@@ -92,7 +91,7 @@ public class KeyboardFocusRowManagerTest {
 
     @Before
     public void setUp() {
-        mPage = mActivityTestRule.start();
+        mPage = mActivityTestRule.startOnBlankPage();
         mActivity = mPage.getActivity();
         mTabbedRootUiCoordinator =
                 (TabbedRootUiCoordinator) mActivity.getRootUiCoordinatorForTesting();
@@ -138,7 +137,7 @@ public class KeyboardFocusRowManagerTest {
 
         // Switch a 3rd time.
         switchRow();
-        assertOnNone();
+        assertOnContentPane();
     }
 
     @Test
@@ -155,7 +154,7 @@ public class KeyboardFocusRowManagerTest {
 
         // Switch a 2nd time.
         switchRow();
-        assertOnNone();
+        assertOnContentPane();
     }
 
     @Test
@@ -182,7 +181,7 @@ public class KeyboardFocusRowManagerTest {
 
         // Switch a 4th time.
         switchRow();
-        assertOnNone();
+        assertOnContentPane();
     }
 
     @Test
@@ -215,7 +214,7 @@ public class KeyboardFocusRowManagerTest {
 
         // Switch a 4th time.
         switchRow();
-        assertOnNone();
+        assertOnContentPane();
 
         // Clean up and close the side panel.
         ThreadUtils.runOnUiThreadBlocking(
@@ -258,7 +257,7 @@ public class KeyboardFocusRowManagerTest {
 
         // Switch a 5th time.
         switchRow();
-        assertOnNone();
+        assertOnContentPane();
 
         // Clean up and close the side panel.
         ThreadUtils.runOnUiThreadBlocking(
@@ -294,7 +293,7 @@ public class KeyboardFocusRowManagerTest {
 
         // Switch a 4th time.
         switchRow();
-        assertOnNone();
+        assertOnContentPane();
     }
 
     @Test
@@ -321,7 +320,7 @@ public class KeyboardFocusRowManagerTest {
 
         // Now switch and make sure we appropriately switch given our new cycle position.
         switchRow();
-        assertOnNone();
+        assertOnContentPane();
     }
 
     @Test
@@ -346,9 +345,9 @@ public class KeyboardFocusRowManagerTest {
         switchRow();
         assertOnTabStrip();
 
-        // Switch a 4th time -> NONE.
+        // Switch a 4th time -> CONTENT_PANE.
         switchRow();
-        assertOnNone();
+        assertOnContentPane();
 
         // Clean up message.
         dismissMessage(model);
@@ -368,9 +367,9 @@ public class KeyboardFocusRowManagerTest {
         switchRow();
         assertOnMessage();
 
-        // Switch in reverse back to NONE.
+        // Switch in reverse back to CONTENT_PANE.
         switchRowBackward();
-        assertOnNone();
+        assertOnContentPane();
 
         // Clean up message.
         dismissMessage(model);
@@ -397,7 +396,7 @@ public class KeyboardFocusRowManagerTest {
 
         // Switch a 2nd time.
         switchRow();
-        assertOnNone();
+        assertOnContentPane();
 
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
@@ -421,7 +420,7 @@ public class KeyboardFocusRowManagerTest {
                     // Assert we haven't moved focus.
                     assertEquals(
                             "Expected no keyboard focus row switch if top controls are hidden",
-                            KeyboardFocusRow.NONE,
+                            KeyboardFocusRow.CONTENT_PANE,
                             mKeyboardFocusRowManager.getKeyboardFocusRowForTesting());
 
                     // Clean up.
@@ -472,7 +471,7 @@ public class KeyboardFocusRowManagerTest {
         // Try to switch focus rows.
         switchRow();
         // Assert we haven't moved focus.
-        assertOnNone();
+        assertOnContentPane();
 
         // Clean up.
         ThreadUtils.runOnUiThreadBlocking(() -> modalDialogManager.dismissAllDialogs(UNKNOWN));
@@ -481,8 +480,7 @@ public class KeyboardFocusRowManagerTest {
     // Helper methods for readability
 
     private void openNewTabAndFocusContent() {
-        ChromeTabUtils.newTabFromMenu(
-                InstrumentationRegistry.getInstrumentation(), mActivity, false, true);
+        mPage = mPage.openNewTabFast();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mActivity
@@ -556,13 +554,13 @@ public class KeyboardFocusRowManagerTest {
                                 mKeyboardFocusRowManager.getKeyboardFocusRowForTesting()));
     }
 
-    private void assertOnNone() {
+    private void assertOnContentPane() {
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
                         assertEquals(
-                                "Expected focus to be on none after invocation of keyboard focus"
-                                        + " row switch",
-                                KeyboardFocusRow.NONE,
+                                "Expected focus to be on content pane after invocation of keyboard"
+                                        + " focus row switch",
+                                KeyboardFocusRow.CONTENT_PANE,
                                 mKeyboardFocusRowManager.getKeyboardFocusRowForTesting()));
     }
 

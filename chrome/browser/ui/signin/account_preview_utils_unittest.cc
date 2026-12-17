@@ -5,6 +5,7 @@
 #include "chrome/browser/ui/signin/account_preview_utils.h"
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <tuple>
 
@@ -1315,6 +1316,7 @@ TEST(AccountPreviewUtilsTest,
             l10n_util::GetStringFUTF8(
                 IDS_ACCOUNT_PREVIEW_PROFILE_SEPARATION_SUBTITLE_EXTENSIONS,
                 u"Elisa", u"bob.beckett@gmail.com"));
+
 #else
   std::u16string device_str =
       l10n_util::GetStringUTF16(IDS_ACCOUNT_PREVIEW_DEVICE_COMPUTER);
@@ -1349,6 +1351,48 @@ TEST(AccountPreviewUtilsTest,
   EXPECT_EQ(GetAccountPreviewProfileSeparationSubtitle(
                 "Elisa", "bob.beckett@gmail.com", pref),
             std::nullopt);
+}
+
+TEST(AccountPreviewUtilsTest, AccountSwitchingDeviceLabel) {
+  AccountPreviewDataService::AccountPreviewPreference pref;
+  EXPECT_EQ(GetAccountPreviewAccountSwitchingDeviceLabel(pref), std::nullopt);
+
+  pref.other_device_info.form_factor =
+      sync_pb::SyncEnums_DeviceFormFactor_DEVICE_FORM_FACTOR_PHONE;
+  EXPECT_EQ(GetAccountPreviewAccountSwitchingDeviceLabel(pref),
+            l10n_util::GetStringFUTF16(
+                IDS_ACCOUNT_SWITCHING_BUBBLE_ON_DEVICE,
+                l10n_util::GetStringUTF16(IDS_ACCOUNT_PREVIEW_DEVICE_PHONE)));
+
+  pref.other_device_info.form_factor =
+      sync_pb::SyncEnums_DeviceFormFactor_DEVICE_FORM_FACTOR_TABLET;
+  EXPECT_EQ(GetAccountPreviewAccountSwitchingDeviceLabel(pref),
+            l10n_util::GetStringFUTF16(
+                IDS_ACCOUNT_SWITCHING_BUBBLE_ON_DEVICE,
+                l10n_util::GetStringUTF16(IDS_ACCOUNT_PREVIEW_DEVICE_TABLET)));
+
+  pref.other_device_info.form_factor =
+      sync_pb::SyncEnums_DeviceFormFactor_DEVICE_FORM_FACTOR_DESKTOP;
+  EXPECT_EQ(
+      GetAccountPreviewAccountSwitchingDeviceLabel(pref),
+      l10n_util::GetStringFUTF16(
+          IDS_ACCOUNT_SWITCHING_BUBBLE_ON_DEVICE,
+          l10n_util::GetStringUTF16(IDS_ACCOUNT_PREVIEW_DEVICE_COMPUTER)));
+}
+
+TEST(AccountPreviewUtilsTest, AccountSwitchingProfileMenuButtonLabel) {
+  EXPECT_EQ(
+      GetAccountSwitchingProfileMenuButtonLabel("elisa.g.beckett@gmail.com"),
+      l10n_util::GetStringFUTF16(IDS_PROFILE_MENU_SWITCH_ACCOUNT_BUTTON_LABEL,
+                                 u"elisa.g.beckett@gmail.com"));
+  EXPECT_EQ(
+      GetAccountSwitchingProfileMenuButtonLabel(
+          "élisa.superlong.email@gmail.com"),
+      l10n_util::GetStringFUTF16(IDS_PROFILE_MENU_SWITCH_ACCOUNT_BUTTON_LABEL,
+                                 u"élisa.superlong.email@gmail.com"));
+  EXPECT_EQ(GetAccountSwitchingProfileMenuButtonLabel(""),
+            l10n_util::GetStringFUTF16(
+                IDS_PROFILE_MENU_SWITCH_ACCOUNT_BUTTON_LABEL, u""));
 }
 
 }  // namespace signin

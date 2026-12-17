@@ -4,8 +4,6 @@
 
 package org.chromium.chrome.browser.firstrun;
 
-import static androidx.annotation.VisibleForTesting.PRIVATE;
-
 import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
 
@@ -17,7 +15,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.LayoutInflater;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -25,7 +22,6 @@ import androidx.annotation.CallSuper;
 import androidx.annotation.ColorInt;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.StringRes;
-import androidx.annotation.VisibleForTesting;
 import androidx.viewpager2.widget.ViewPager2;
 
 import org.chromium.base.ActivityState;
@@ -215,10 +211,6 @@ public class FirstRunActivity extends FirstRunActivityBase
 
     private static boolean sIsAnimationDisabled;
 
-    /** Prevents Tapjacking on T-. See crbug.com/40063907 */
-    private static final boolean sPreventTouches =
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU;
-
     private boolean mPostNativeAndPolicyPagesCreated;
 
     /** Use {@link Promise#isFulfilled()} to verify whether the native has been initialized. */
@@ -273,9 +265,6 @@ public class FirstRunActivity extends FirstRunActivityBase
 
     @Override
     public void onSaveInstanceState(Bundle outState) {
-        // TODO(crbug.com/534388538): Resume the FRE where the user left off, including the
-        // carousel card. Returning from the launcher creates a new activity, so this bundle is
-        // dropped and progress has to be persisted outside the activity.
         if (ChromeFeatureList.sDefaultBrowserPromoFre.isEnabled()) {
             // Called by Android right before the First Run Activity is destroyed (toggle dark mode,
             // etc.). Before activity recreation, store which page the user was looking at.
@@ -426,9 +415,7 @@ public class FirstRunActivity extends FirstRunActivityBase
                             () ->
                                     FirstRunUtils.shouldShowSafetyFrePromoCarousel()
                                             && mSafetyPromoFirstRunState.hasSelectedItem()));
-            // TODO(crbug.com/543028748): Introduce and log a dedicated MobileFreProgress state for
-            // the carousel page instead of reusing SAFETY_PROMO_SHOWN.
-            mFreProgressStates.add(MobileFreProgress.SAFETY_PROMO_SHOWN);
+            mFreProgressStates.add(MobileFreProgress.SAFETY_PROMO_CAROUSEL_SHOWN);
         }
 
         if (mPagerAdapter != null) {
@@ -682,6 +669,7 @@ public class FirstRunActivity extends FirstRunActivityBase
 
         if (!mPostNativeAndPolicyPagesCreated && areNativeAndPoliciesInitialized()) {
             createPostNativeAndPoliciesPageSequence();
+            if (maybeResumeFromPersistedPage()) return;
         }
 
         if (areNativeAndPoliciesInitialized()) {
@@ -706,7 +694,16 @@ public class FirstRunActivity extends FirstRunActivityBase
 
         mFirstRunFlowSequencer.updateFirstRunProperties(assumeNonNull(mFreProperties));
 
-        int position = mPager.getCurrentItem() + 1;
+        return jumpToFirstPageToShowFrom(mPager.getCurrentItem() + 1, smoothScroll);
+    }
+
+    /**
+     * Jumps to the first page at or after {@code position} that should be shown, or completes the
+     * FRE if there is none.
+     *
+     * @return Whether a page was shown.
+     */
+    private boolean jumpToFirstPageToShowFrom(int position, boolean smoothScroll) {
         while (position < mPagerAdapter.getItemCount() && !mPages.get(position).shouldShow()) {
             ++position;
         }
@@ -779,20 +776,6 @@ public class FirstRunActivity extends FirstRunActivityBase
             setCurrentItemForPager(position, true);
         }
         return BackPressResult.SUCCESS;
-    }
-
-    @Override
-    public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (sPreventTouches && shouldPreventTouch()) {
-            // Discard the events which may be trickling down from an overlay activity above.
-            return true;
-        }
-        return super.dispatchTouchEvent(ev);
-    }
-
-    @VisibleForTesting(otherwise = PRIVATE)
-    boolean shouldPreventTouch() {
-        return ApplicationStatus.getStateForActivity(this) != ActivityState.RESUMED;
     }
 
     // FirstRunPageDelegate:
@@ -938,6 +921,10 @@ public class FirstRunActivity extends FirstRunActivityBase
             return false;
         }
 
+        // Persisted regardless of whether resuming is enabled, so that it is always in sync with
+        // the skip welcome page state above.
+        FirstRunStatus.setResumePage(mFreProgressStates.get(position));
+
         int oldPosition = mPager.getCurrentItem();
 
         // Set A11y focus if possible. See https://crbug.com/40699257 for more context.
@@ -962,6 +949,9 @@ public class FirstRunActivity extends FirstRunActivityBase
             // Use linear interpolation to enable custom interpolators usage of various properties.
             mAnimator = ValueAnimator.ofFloat(0f, 1f);
             mAnimator.setInterpolator(Interpolators.LINEAR_INTERPOLATOR);
+            // Number of pages to drag across, which is more than 1 when skipping pages, e.g. from
+            // History Sync to the Safety Promo when the Default Browser Promo is skipped.
+            int pageCount = Math.abs(position - oldPosition);
 
             class UpdateListener implements ValueAnimator.AnimatorUpdateListener {
                 /** Previous animated value to calculate fake drag delta for transitions. */
@@ -973,7 +963,7 @@ public class FirstRunActivity extends FirstRunActivityBase
                     // Get the up-to-date width, which is subject to user change, e.g., by
                     // orientation changes or window resize.
                     int width = mPager.getWidth();
-                    int animatedValue = Math.round(frac * width);
+                    int animatedValue = Math.round(frac * width * pageCount);
                     float deltaPx = dragSign * (animatedValue - mPrevAnimatedValue);
                     mPager.fakeDragBy(deltaPx);
                     mPrevAnimatedValue = animatedValue;
@@ -992,16 +982,7 @@ public class FirstRunActivity extends FirstRunActivityBase
                         @Override
                         public void onAnimationEnd(Animator animation) {
                             mPager.endFakeDrag();
-                            if (ChromeFeatureList.sDefaultBrowserPromoFre.isEnabled()
-                                    && mPager.getCurrentItem() != position) {
-                                // When the user stays signed out, we jump from index 0 (sign-in
-                                // page) to index 2 (promo page) and skip index 1 (History sync).
-                                // Fake dragging seems to fail in multipage jumps, so we manually
-                                // jump to the target position.
-                                mPager.setCurrentItem(position, false);
-                            }
                             mAnimator = null;
-                            // No need to call `mPager.setCurrentItem(position, false)`.
                         }
 
                         @Override
@@ -1028,6 +1009,28 @@ public class FirstRunActivity extends FirstRunActivityBase
     private void skipPagesIfNecessary() {
         while (!mPages.get(mPager.getCurrentItem()).shouldShow()
                 && advanceToNextPageInternal(false)) {}
+    }
+
+    /**
+     * Jumps to the page the user last reached when the activity is created, e.g. after Chrome was
+     * reopened from the launcher, the process was killed, or the theme changed.
+     *
+     * @return Whether resuming was attempted, in which case no pages need to be skipped.
+     */
+    private boolean maybeResumeFromPersistedPage() {
+        // Resuming is only enabled with the Safety promo pages, which come after History Sync and
+        // the Default Browser Promo.
+        if (!FirstRunUtils.shouldShowSafetyFrePromo()) return false;
+
+        mSafetyPromoFirstRunState.maybeRestoreSelectedItem();
+        int targetIndex = mFreProgressStates.indexOf(FirstRunStatus.getResumePage());
+        if (targetIndex <= mPager.getCurrentItem()) return false;
+
+        // The persisted page might not be shown anymore (e.g. the Default Browser Promo after the
+        // role manager dialog was shown), so move on to the first page that should be shown, or
+        // complete the FRE if there is none.
+        jumpToFirstPageToShowFrom(targetIndex, /* smoothScroll= */ false);
+        return true;
     }
 
     @Override

@@ -117,10 +117,6 @@ BASE_DECLARE_FEATURE(kIosCleanupHangingPasswordFormExtractionRequests);
 // milliseconds before the form extraction request times out.
 extern const base::FeatureParam<int>
     kIosPasswordFormExtractionRequestsTimeoutMs;
-
-// Enables password generation bottom sheet to be displayed (on iOS) when a user
-// is signed-in and taps on a new password field.
-BASE_DECLARE_FEATURE(kIOSProactivePasswordGenerationBottomSheet);
 #endif  // BUILDFLAG(IS_IOS)
 
 // Marks all submitted credentials as leaked, useful for testing of a password
@@ -129,6 +125,11 @@ BASE_DECLARE_FEATURE(kMarkAllCredentialsAsLeaked);
 
 // Enables OTP phishing checks.
 BASE_DECLARE_FEATURE(kOtpPhishGuard);
+
+// Blocks filling on pages that ran subresources with certificate errors or
+// user-allowed mixed content. Kill switch. TODO(crbug.com/568445849): Remove in
+// M163.
+BASE_DECLARE_FEATURE(kPasswordBlockInsecureContent);
 
 // PasswordManagerClient::IsFillingEnabled returns `false` for opaque origins.
 // Intended as a kill-switch.
@@ -171,6 +172,10 @@ BASE_DECLARE_FEATURE(kPasswordManagerLogToTerminal);
 // readiness metrics.
 BASE_DECLARE_FEATURE(kPasswordManagerOnDeviceEncryptionMetricsReporter);
 
+// Killswitch for recording PasswordManager.OnDeviceEncryptionTimeToUnlock.*
+// metrics.
+BASE_DECLARE_FEATURE(kPasswordManagerOnDeviceEncryptionTimeToUnlockMetrics);
+
 // Performs additional security checks wrt. the triggering frame before adding
 // the "Select password" entry to the context menu.
 BASE_DECLARE_FEATURE(kPasswordManualFallbackSecurityChecks);
@@ -187,6 +192,10 @@ inline constexpr int kMinGmsVersionForInFlowZuulRecovery = 263600000;
 extern const base::FeatureParam<int>
     kPasswordSaveInContextErrorResolutionMinGmsVersion;
 #endif
+
+// When enabled, the user can resolve custom passphrase errors in context during
+// a password save flow. Only has an effect on desktop.
+BASE_DECLARE_FEATURE(kPasswordSaveInContextPassphraseErrorResolution);
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
     BUILDFLAG(IS_CHROMEOS)
@@ -230,13 +239,15 @@ BASE_DECLARE_FEATURE(kSkipChromeReauthForCredMan);
 // manager
 BASE_DECLARE_FEATURE(kSkipUndecryptablePasswords);
 
+#if BUILDFLAG(IS_ANDROID)
+// When enabled, the Touch To Fill sheet names the site by the frame's origin
+// instead of its URL.
+// Kill switch. TODO(crbug.com/585368181): Remove in M163.
+BASE_DECLARE_FEATURE(kTouchToFillSheetShowsFrameOrigin);
+#endif  // BUILDFLAG(IS_ANDROID)
+
 // Starts passwords resync when undecryptable passwords are detected.
 BASE_DECLARE_FEATURE(kTriggerPasswordResyncWhenUndecryptablePasswordsDetected);
-
-// Killswitch: When enabled, unifies the leak checkup dialog variations into a
-// single checkup dialog and removes the check for whether the credential was
-// saved on the current site.
-BASE_DECLARE_FEATURE(kUnifiedPasswordLeakDialog);
 
 // Controls rollout of storing `PasswordString` password values encrypted in
 // memory via `crypto::ProcessBoundU16String`. When disabled, `PasswordString`
@@ -245,6 +256,13 @@ BASE_DECLARE_FEATURE(kUnifiedPasswordLeakDialog);
 // construction time.
 // TODO(crbug.com/513276101): Remove flag after rollout completes
 BASE_DECLARE_FEATURE(kUseProcessBoundPasswordString);
+
+// When enabled, CSV password imports are parsed by the memory-safe Rust parser
+// (`//components/password_manager/core/browser/import/rust`) instead of the
+// C++ one. Kill switch.
+// TODO(crbug.com/590020637): Remove the C++ parser and this flag once the Rust
+// parser has launched.
+BASE_DECLARE_FEATURE(kUseRustCsvPasswordParser);
 
 // All features parameters in alphabetical order.
 

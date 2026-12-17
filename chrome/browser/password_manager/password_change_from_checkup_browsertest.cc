@@ -8,7 +8,6 @@
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
-#include "base/test/gmock_callback_support.h"
 #include "base/test/mock_callback.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
@@ -17,7 +16,6 @@
 #include "chrome/browser/actor/actor_keyed_service_factory.h"
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/browser/actor/actor_test_util.h"
-#include "chrome/browser/affiliations/affiliation_service_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/glic/glic_profile_manager.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
@@ -25,6 +23,7 @@
 #include "chrome/browser/glic/test_support/glic_test_environment.h"
 #include "chrome/browser/optimization_guide/mock_optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
+#include "chrome/browser/password_manager/chrome_password_manager_client.h"
 #include "chrome/browser/password_manager/password_change/features.h"
 #include "chrome/browser/password_manager/password_change/glic_password_change_actuator.h"
 #include "chrome/browser/password_manager/password_change/password_change_from_checkup_delegate.h"
@@ -35,7 +34,6 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/actor/action_result.h"
 #include "components/actor/core/actor_features.h"
-#include "components/affiliations/core/browser/mock_affiliation_service.h"
 #include "components/autofill/core/common/autofill_debug_features.h"
 #include "components/autofill/core/common/autofill_test_util.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
@@ -43,6 +41,9 @@
 #include "components/optimization_guide/proto/model_quality_service.pb.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_form_cache.h"
+#include "components/password_manager/core/browser/password_form_manager.h"
+#include "components/password_manager/core/browser/password_manager_interface.h"
 #include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/stored_credential.h"
 #include "components/password_manager/core/browser/password_string.h"
@@ -72,16 +73,6 @@ std::unique_ptr<KeyedService> CreateMockOptimizationGuideService(
       testing::NiceMock<MockOptimizationGuideKeyedService>>();
 }
 
-std::unique_ptr<KeyedService> CreateTestAffiliationService(
-    content::BrowserContext* context) {
-  auto affiliation_service = std::make_unique<
-      testing::NiceMock<affiliations::MockAffiliationService>>();
-  ON_CALL(*affiliation_service, GetAffiliationsAndBranding)
-      .WillByDefault(base::test::RunOnceCallbackRepeatedly<1>(
-          affiliations::AffiliatedFacets(), true));
-  return affiliation_service;
-}
-
 }  // namespace
 
 class PasswordChangeFromCheckupDelegateBrowserTest
@@ -96,8 +87,6 @@ class PasswordChangeFromCheckupDelegateBrowserTest
 
   void SetUpBrowserContextKeyedServices(
       content::BrowserContext* context) override {
-    AffiliationServiceFactory::GetInstance()->SetTestingFactory(
-        context, base::BindRepeating(&CreateTestAffiliationService));
     OptimizationGuideKeyedServiceFactory::GetInstance()->SetTestingFactory(
         context, base::BindRepeating(&CreateMockOptimizationGuideService));
   }
@@ -201,6 +190,20 @@ IN_PROC_BROWSER_TEST_F(PasswordChangeFromCheckupDelegateBrowserTest,
   auto* actuator = static_cast<GlicPasswordChangeActuator*>(
       delegate->get_actuator_for_testing());
   ASSERT_TRUE(actuator);
+
+  ChromePasswordManagerClient* client =
+      ChromePasswordManagerClient::FromWebContents(
+          actuator->GetExecutorWebContents());
+  ASSERT_TRUE(client);
+  password_manager::PasswordFormCache* form_cache =
+      client->GetPasswordManager()->GetPasswordFormCache();
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return !form_cache->GetFormManagers().empty() &&
+           form_cache->GetFormManagers()[0]->GetParsedObservedForm() != nullptr;
+  }));
+  ASSERT_TRUE(
+      actuator->GetOrGenerateNewPassword(form_cache->GetFormManagers()[0].get())
+          .has_value());
 
   auto update = glic::mojom::ExperimentalTriggeringUpdate::New();
   update->data = "PASSWORD_CHANGE_FINISHED_SUCCESSFULLY";

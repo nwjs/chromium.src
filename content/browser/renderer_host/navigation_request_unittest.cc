@@ -12,6 +12,7 @@
 #include "base/functional/bind.h"
 #include "base/i18n/number_formatting.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "content/browser/embedder_isolation_info.h"
@@ -42,6 +43,8 @@
 #include "content/test/test_render_frame_host.h"
 #include "content/test/test_web_contents.h"
 #include "net/base/features.h"
+#include "net/base/load_flags.h"
+#include "net/cookies/cookie_util.h"
 #include "net/disk_cache/buildflags.h"
 #include "net/ssl/ssl_connection_status_flags.h"
 #include "services/network/public/cpp/content_security_policy/content_security_policy.h"
@@ -54,6 +57,7 @@
 #include "third_party/blink/public/common/origin_trials/scoped_test_origin_trial_policy.h"
 #include "third_party/blink/public/common/runtime_feature_state/runtime_feature_state_context.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom.h"
+#include "third_party/blink/public/mojom/loader/transferrable_url_loader.mojom.h"
 #include "url/url_constants.h"
 
 namespace content {
@@ -441,6 +445,50 @@ TEST_F(NavigationRequestTest, SimpleDataCheckNoRedirect) {
   navigation->ReadyToCommit();
   EXPECT_EQ(net::HttpConnectionInfo::kQUIC_35,
             navigation->GetNavigationHandle()->GetConnectionInfo());
+}
+
+namespace {
+
+class NoStatePrefetchBrowserClient : public TestContentBrowserClient {
+ public:
+  bool IsNoStatePrefetch(WebContents* web_contents) override { return true; }
+};
+
+}  // namespace
+
+// Tests that navigations are only marked as prefetches in NoStatePrefetch
+// WebContents.
+TEST_F(NavigationRequestTest, PrefetchLoadFlag) {
+  const GURL kUrl("http://chromium.org");
+
+  for (bool no_state_prefetch : {false, true}) {
+    SCOPED_TRACE(no_state_prefetch);
+    NoStatePrefetchBrowserClient browser_client;
+    std::optional<ScopedContentBrowserClientSetting> setting;
+    if (no_state_prefetch) {
+      setting.emplace(&browser_client);
+    }
+
+    auto renderer_initiated =
+        NavigationSimulatorImpl::CreateRendererInitiated(kUrl, main_rfh());
+    renderer_initiated->Start();
+    EXPECT_EQ(
+        no_state_prefetch,
+        !!(NavigationRequest::From(renderer_initiated->GetNavigationHandle())
+               ->begin_params()
+               .load_flags &
+           net::LOAD_PREFETCH));
+
+    auto browser_initiated =
+        NavigationSimulatorImpl::CreateBrowserInitiated(kUrl, contents());
+    browser_initiated->Start();
+    EXPECT_EQ(
+        no_state_prefetch,
+        !!(NavigationRequest::From(browser_initiated->GetNavigationHandle())
+               ->begin_params()
+               .load_flags &
+           net::LOAD_PREFETCH));
+  }
 }
 
 TEST_F(NavigationRequestTest, SimpleDataChecksFailure) {
@@ -1484,6 +1532,73 @@ TEST_F(NavigationRequestWithoutSubframeErrorPageIsolationTest,
   }
 }
 
+TEST_F(
+    NavigationRequestWithoutSubframeErrorPageIsolationTest,
+    DontSanitizeRedirectsForCommitErrorPageInCurrentProcessSameOriginNewRFH) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeaturesAndParameters(
+      /*enabled_features=*/
+      {{features::kSanitizeFailedSubframeNavigationUrls, {}},
+       {features::kSanitizeLocationHeadersDuringNavigation, {}},
+       {features::kRenderDocument, {{"level", "all-frames"}}}},
+      /*disabled_features=*/{});
+
+  // Commit an initial page and a same-origin subframe document so that a
+  // subsequent failed navigation under RenderDocument selects a new
+  // RenderFrameHost in `ErrorPageProcess::kCurrentProcess` whose own
+  // `GetLastCommittedOrigin()` is still opaque before commit.
+  NavigationSimulator::NavigateAndCommitFromDocument(GURL("https://c.com/"),
+                                                     main_test_rfh());
+  auto* child_frame = static_cast<TestRenderFrameHost*>(
+      content::RenderFrameHostTester::For(main_rfh())->AppendChild("child"));
+  child_frame = static_cast<TestRenderFrameHost*>(
+      NavigationSimulator::NavigateAndCommitFromDocument(
+          GURL("https://c.com/initial"), child_frame));
+  ASSERT_TRUE(child_frame->has_committed_any_navigation());
+
+  const GURL start_url("https://b.com/start?param=1");
+  const GURL final_url("https://c.com/path?param=2");
+  std::unique_ptr<NavigationSimulator> navigation =
+      NavigationSimulator::CreateRendererInitiated(start_url, child_frame);
+  navigation->Start();
+
+  auto headers =
+      base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 302 Found");
+  headers->SetHeader("Location", "https://c.com/path?param=2");
+  navigation->SetRedirectHeaders(headers);
+
+  navigation->Redirect(final_url);
+  navigation->Fail(net::ERR_BLOCKED_BY_CLIENT);
+
+  NavigationRequest* request =
+      NavigationRequest::From(navigation->GetNavigationHandle());
+  ASSERT_EQ(ErrorPageProcess::kCurrentProcess,
+            request->ComputeErrorPageProcess());
+  ASSERT_NE(child_frame, request->GetRenderFrameHost());
+  ASSERT_EQ(child_frame->GetProcess(),
+            request->GetRenderFrameHost()->GetProcess());
+  ASSERT_TRUE(request->GetRenderFrameHost()->GetLastCommittedOrigin().opaque());
+
+  // Even though the error page commits in a new RenderFrameHost that has not
+  // committed any navigation yet, the frame's current origin in the receiving
+  // process is `https://c.com`, so same-origin redirect URLs and Location
+  // headers should NOT be stripped to origin.
+  EXPECT_EQ(final_url, request->common_params().url);
+  ASSERT_EQ(1u, request->commit_params().redirect_params.size());
+  EXPECT_EQ(final_url,
+            request->commit_params().redirect_params[0]->redirect_info.new_url);
+  ASSERT_EQ(1u, request->commit_params().redirects.size());
+  EXPECT_EQ(GURL("https://b.com/"), request->commit_params().redirects[0]);
+
+  size_t iter = 0;
+  std::optional<std::string_view> location =
+      request->commit_params()
+          .redirect_params[0]
+          ->response_head->headers->EnumerateHeader(&iter, "Location");
+  ASSERT_TRUE(location.has_value());
+  EXPECT_EQ("https://c.com/path?param=2", location.value());
+}
+
 // Test that when a subframe navigation with multiple redirects (same-origin to
 // each other, but cross-origin to the main page) is blocked and commits an
 // error page in the initiator's process, all redirect URLs are reduced to
@@ -2485,5 +2600,55 @@ TEST_F(
   request->set_isolation_info_for_testing(original_isolation_info);
 }
 #endif  // ENABLE_DISK_CACHE_SQL_BACKEND
+
+TEST_F(NavigationRequestTest,
+       StripsRequestCookiesOnRedirectAndBeforeRendererCommit) {
+  const GURL kInitialUrl("https://a.com/start");
+  const GURL kFinalUrl("https://b.com/final");
+  const net::cookie_util::ParsedRequestCookies kRedirectCookies = {
+      {"redirect_cookie", "1"}};
+  const net::cookie_util::ParsedRequestCookies kFinalCookies = {
+      {"final_cookie", "2"}};
+
+  auto navigation =
+      NavigationSimulatorImpl::CreateRendererInitiated(kInitialUrl, main_rfh());
+  bool is_redirect_response = true;
+  navigation->set_response_postprocess_hook(base::BindLambdaForTesting(
+      [&is_redirect_response, &kRedirectCookies,
+       &kFinalCookies](network::mojom::URLResponseHead& response) {
+        response.request_cookies =
+            is_redirect_response ? kRedirectCookies : kFinalCookies;
+      }));
+
+  navigation->Start();
+  navigation->Redirect(kFinalUrl);
+
+  NavigationRequest* request =
+      NavigationRequest::From(navigation->GetNavigationHandle());
+  ASSERT_EQ(request->commit_params().redirect_params.size(), 1u);
+  ASSERT_TRUE(request->commit_params().redirect_params[0]->response_head);
+  EXPECT_TRUE(request->commit_params()
+                  .redirect_params[0]
+                  ->response_head->request_cookies.empty());
+
+  auto override_loader = blink::mojom::TransferrableURLLoader::New();
+  override_loader->head = network::mojom::URLResponseHead::New();
+  override_loader->head->request_cookies = {{"override_cookie", "3"}};
+  request->RegisterSubresourceOverride(std::move(override_loader));
+
+  is_redirect_response = false;
+  navigation->ReadyToCommit();
+
+  // `NavigationRequest::OnResponseStarted()` moves the final response's
+  // `request_cookies` into browser-only `NavigationRequest::request_cookies()`
+  // and clears `URLResponseHead::request_cookies` immediately, and
+  // `CommitNavigation()` enforces `CHECK`s across `response_head`,
+  // `redirect_params`, and `subresource_overrides_`.
+  EXPECT_EQ(request->request_cookies(), kFinalCookies);
+  ASSERT_TRUE(request->response());
+  EXPECT_TRUE(request->response()->request_cookies.empty());
+
+  navigation->Commit();
+}
 
 }  // namespace content

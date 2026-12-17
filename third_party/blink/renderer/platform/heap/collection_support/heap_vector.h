@@ -235,15 +235,18 @@ struct VectorTraits<HeapVector<T, 0>> : VectorTraitsBase<HeapVector<T, 0>> {
 };
 
 template <typename T, wtf_size_t inlineCapacity>
+  requires(inlineCapacity > 0)
 struct VectorTraits<HeapVector<T, inlineCapacity>>
     : VectorTraitsBase<HeapVector<T, inlineCapacity>> {
   STATIC_ONLY(VectorTraits);
-  static const bool kNeedsDestruction = VectorTraits<T>::kNeedsDestruction;
-  static const bool kCanInitializeWithMemset =
-      VectorTraits<T>::kCanInitializeWithMemset;
+  // Vectors with inline buffers store an interior `buffer_` pointer into
+  // `inline_buffer_`, so they must run constructors/destructors and cannot be
+  // initialized with memset or moved with memcpy.
+  static const bool kNeedsDestruction = true;
+  static const bool kCanInitializeWithMemset = false;
   static const bool kCanClearUnusedSlotsWithMemset =
       VectorTraits<T>::kCanClearUnusedSlotsWithMemset;
-  static const bool kCanMoveWithMemcpy = VectorTraits<T>::kCanMoveWithMemcpy;
+  static const bool kCanMoveWithMemcpy = false;
 };
 
 }  // namespace blink

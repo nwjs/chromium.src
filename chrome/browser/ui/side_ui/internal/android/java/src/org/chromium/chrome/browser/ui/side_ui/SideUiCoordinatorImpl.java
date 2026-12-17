@@ -19,6 +19,7 @@ import android.view.ViewGroup;
 import android.view.ViewGroup.MarginLayoutParams;
 import android.view.ViewParent;
 import android.view.ViewStub;
+import android.widget.FrameLayout;
 
 import androidx.annotation.Px;
 import androidx.annotation.VisibleForTesting;
@@ -76,6 +77,7 @@ final class SideUiCoordinatorImpl
     private final FullscreenManager mFullscreenManager;
 
     private final ViewGroup mAnchorContainerParent;
+    private final FrameLayout mResizeHandleContainer;
 
     private final CallbackController mCallbackController = new CallbackController();
     private @Nullable LayoutStateProvider mLayoutStateProvider;
@@ -153,6 +155,8 @@ final class SideUiCoordinatorImpl
      *     containers.
      * @param leftAnchorContainerStub The {@link ViewStub} for the left-anchored container.
      * @param rightAnchorContainerStub The {@link ViewStub} for the right-anchored container.
+     * @param resizeHandleContainerStub The {@link ViewStub} for the container hosting the resize
+     *     handles.
      * @param tabModelSelector The {@link TabModelSelector} to query tabs.
      */
     /* package */ SideUiCoordinatorImpl(
@@ -165,6 +169,7 @@ final class SideUiCoordinatorImpl
             ViewGroup anchorContainerParent,
             ViewStub leftAnchorContainerStub,
             ViewStub rightAnchorContainerStub,
+            ViewStub resizeHandleContainerStub,
             TabModelSelector tabModelSelector) {
         mParentActivity = parentActivity;
         mActivityLifecycleDispatcher = activityLifecycleDispatcher;
@@ -179,8 +184,11 @@ final class SideUiCoordinatorImpl
 
         ViewGroup leftAnchorContainer = (ViewGroup) leftAnchorContainerStub.inflate();
         ViewGroup rightAnchorContainer = (ViewGroup) rightAnchorContainerStub.inflate();
+        resizeHandleContainerStub.setLayoutResource(R.layout.side_ui_resize_handle_container);
+        mResizeHandleContainer = (FrameLayout) resizeHandleContainerStub.inflate();
         assert mAnchorContainerParent == leftAnchorContainer.getParent();
         assert mAnchorContainerParent == rightAnchorContainer.getParent();
+        assert mAnchorContainerParent == mResizeHandleContainer.getParent();
         mAnchorContainers.put(AnchorSide.LEFT, leftAnchorContainer);
         mAnchorContainers.put(AnchorSide.RIGHT, rightAnchorContainer);
         mCurrentSideUiSpecs =
@@ -223,14 +231,19 @@ final class SideUiCoordinatorImpl
         mSideUiContainers.sort((c1, c2) -> c1.getSideUiId() - c2.getSideUiId());
 
         @AnchorSide int anchorSide = sideUiContainer.getAnchorSide();
-        mResizeHandlers.put(
-                anchorSide,
+        ViewGroup anchorContainer = assumeNonNull(mAnchorContainers.get(anchorSide));
+        var resizeHandler =
                 new SideUiResizeHandler(
                         mParentActivity,
-                        assumeNonNull(mAnchorContainers.get(anchorSide)),
-                        mAnchorContainerParent,
+                        anchorContainer,
+                        mResizeHandleContainer,
                         sideUiContainer,
-                        /* sideUiCoordinator= */ this));
+                        /* sideUiCoordinator= */ this);
+        resizeHandler.setContainerRenderedWidth(
+                getCurrentSideUiSpecsInternal().getRenderedWidth(anchorSide));
+        resizeHandler.setContainerTopMargin(
+                ((MarginLayoutParams) anchorContainer.getLayoutParams()).topMargin);
+        mResizeHandlers.put(anchorSide, resizeHandler);
     }
 
     @Override
@@ -314,6 +327,9 @@ final class SideUiCoordinatorImpl
         }
         mCallbackController.destroy();
         mSideUiContainers.clear();
+        for (SideUiResizeHandler resizeHandler : mResizeHandlers.values()) {
+            resizeHandler.destroyHandleView();
+        }
         mResizeHandlers.clear();
         mPausedSideUiSizes.clear();
         mCurrentSideUiSpecs = new SideUiSpecs(Map.of());
@@ -413,6 +429,7 @@ final class SideUiCoordinatorImpl
                 container.setVisibility(visibility);
             }
         }
+        updateResizeHandles();
     }
 
     ///////////////////////////////////////////////////////////////////////////////////////////////
@@ -548,6 +565,21 @@ final class SideUiCoordinatorImpl
         for (SideUiResizeHandler resizeHandler : mResizeHandlers.values()) {
             resizeHandler.onUiUpdateCompleted();
         }
+    }
+
+    private void setRenderedWidth(SideUiContainer sideUiContainer, @Px int renderedWidth) {
+        sideUiContainer.setRenderedWidth(renderedWidth);
+        SideUiResizeHandler resizeHandler = mResizeHandlers.get(sideUiContainer.getAnchorSide());
+        if (resizeHandler != null) resizeHandler.setContainerRenderedWidth(renderedWidth);
+    }
+
+    private void setTopMargin(@AnchorSide int side, @Px int topMargin) {
+        ViewGroup anchorContainer = assumeNonNull(mAnchorContainers.get(side));
+        var layoutParams = (MarginLayoutParams) anchorContainer.getLayoutParams();
+        layoutParams.topMargin = topMargin;
+        anchorContainer.setLayoutParams(layoutParams);
+        SideUiResizeHandler resizeHandler = mResizeHandlers.get(side);
+        if (resizeHandler != null) resizeHandler.setContainerTopMargin(topMargin);
     }
 
     private boolean hasConflictingAnchorSides(SideUiContainer sideUiContainer) {
@@ -709,40 +741,48 @@ final class SideUiCoordinatorImpl
      */
     private SideUiShowability determineSideUiShowability(
             @Px int windowWidth, @Px int minWebContentsWidth, boolean isFullscreen) {
-        int availableWidth = windowWidth - minWebContentsWidth;
+        @Px int availableWidth = Math.max(windowWidth - minWebContentsWidth, 0);
         Set<@SideUiId Integer> showableSideUiIds = new ArraySet<>();
         Set<@SideUiId Integer> unShowableSideUiIds = new ArraySet<>();
 
         @Nullable Tab currentTab = mTabModelSelector.getCurrentTab();
 
         for (var container : getSideUiContainersInLayoutOrder()) {
+            @SideUiId int id = container.getSideUiId();
             // A paused container keeps the size it had when it was paused, so it's showable iff it
             // is showing, even without a tab.
-            @Nullable SideUiSize pausedSize = mPausedSideUiSizes.get(container.getSideUiId());
-            int showableReservedWidth;
+            @Nullable SideUiSize pausedSize = mPausedSideUiSizes.get(id);
+
+            // Paused container
             if (pausedSize != null) {
-                showableReservedWidth = pausedSize.mReservedWidth;
-            } else {
-                showableReservedWidth =
-                        currentTab != null
-                                ? container.determineShowableSize(
-                                                availableWidth, windowWidth, isFullscreen)
-                                        .mReservedWidth
-                                : 0;
-            }
-            if (showableReservedWidth > 0) {
-                showableSideUiIds.add(container.getSideUiId());
-            } else {
-                unShowableSideUiIds.add(container.getSideUiId());
+                if (pausedSize.mReservedWidth > 0) {
+                    showableSideUiIds.add(id);
+                    availableWidth = Math.max(availableWidth - pausedSize.mReservedWidth, 0);
+                } else {
+                    unShowableSideUiIds.add(id);
+                }
+                continue;
             }
 
-            // If a SideUiContainer is showable and has content to show, or is paused while showing,
-            // it will be shown. Therefore, we should subtract the showable width from the available
-            // width.
-            if (showableReservedWidth > 0
-                    && (pausedSize != null
-                            || (currentTab != null && container.hasContentToShow(currentTab)))) {
-                availableWidth = Math.max(availableWidth - showableReservedWidth, 0);
+            if (currentTab == null) {
+                unShowableSideUiIds.add(id);
+                continue;
+            }
+
+            // "Normal" (not paused) container
+            @Px
+            @Nullable Integer minWidth = container.determineMinWidth(isFullscreen);
+            assert minWidth == null || minWidth >= 0;
+            if (minWidth != null && minWidth <= availableWidth) {
+                showableSideUiIds.add(id);
+
+                // Subtract only minimum width so lower-priority containers stay showable when
+                // higher-priority ones can shrink.
+                if (container.hasContentToShow(currentTab)) {
+                    availableWidth -= minWidth;
+                }
+            } else {
+                unShowableSideUiIds.add(id);
             }
         }
 
@@ -778,7 +818,7 @@ final class SideUiCoordinatorImpl
             @Px int minWebContentsWidth,
             boolean isFullscreen,
             @Nullable Tab tab) {
-        int availableWidth = windowWidth - minWebContentsWidth;
+        @Px int availableWidth = Math.max(windowWidth - minWebContentsWidth, 0);
         Map<@AnchorSide Integer, SideUiSize> sideUiSpecs = new ArrayMap<>(); // anchorSide -> spec
 
         // Initialize the specs from the current anchorContainers.
@@ -786,18 +826,47 @@ final class SideUiCoordinatorImpl
             sideUiSpecs.put(side, new SideUiSize(0, HeightType.NOT_APPLICABLE));
         }
 
-        for (var container : getSideUiContainersInLayoutOrder()) {
+        List<SideUiContainer> containers = getSideUiContainersInLayoutOrder();
+        Map<@SideUiId Integer, Integer> allocatedMinWidths = new ArrayMap<>();
+
+        // Pass 1: Reserve minimum (or paused) widths in layout order.
+        for (var container : containers) {
+            @SideUiId int id = container.getSideUiId();
             // A paused container keeps the size it had when it was paused, even without a tab.
-            @Nullable SideUiSize newSideUiSize = mPausedSideUiSizes.get(container.getSideUiId());
-            if (newSideUiSize == null) {
-                newSideUiSize =
-                        tab != null && container.hasContentToShow(tab)
-                                ? container.determineShowableSize(
-                                        availableWidth, windowWidth, isFullscreen)
-                                : new SideUiSize(0, HeightType.NOT_APPLICABLE);
+            @Nullable SideUiSize pausedSize = mPausedSideUiSizes.get(id);
+            if (pausedSize != null) {
+                sideUiSpecs.put(container.getAnchorSide(), pausedSize);
+                availableWidth = Math.max(availableWidth - pausedSize.mReservedWidth, 0);
+                continue;
             }
+            if (tab == null || !container.hasContentToShow(tab)) {
+                continue;
+            }
+            @Px
+            @Nullable Integer minWidth = container.determineMinWidth(isFullscreen);
+            assert minWidth == null || minWidth >= 0;
+            if (minWidth == null || minWidth > availableWidth) {
+                // TODO(crbug.com/559336138): Move Vertical Tabs' auto-hidden/collapse state updates
+                // out of determineShowableSize() and remove this call.
+                container.determineShowableSize(/* availableWidth= */ 0, windowWidth, isFullscreen);
+                continue;
+            }
+            allocatedMinWidths.put(id, minWidth);
+            availableWidth -= minWidth;
+        }
+
+        // Pass 2: Allocate preferred sizes from reserved minimum plus remaining width.
+        for (var container : containers) {
+            @Px Integer minWidth = allocatedMinWidths.get(container.getSideUiId());
+            if (minWidth == null) {
+                continue;
+            }
+            SideUiSize newSideUiSize =
+                    container.determineShowableSize(
+                            minWidth + availableWidth, windowWidth, isFullscreen);
             sideUiSpecs.put(container.getAnchorSide(), newSideUiSize);
-            availableWidth = Math.max(availableWidth - newSideUiSize.mReservedWidth, 0);
+            availableWidth =
+                    Math.max(availableWidth - (newSideUiSize.mReservedWidth - minWidth), 0);
         }
         return new SideUiSpecs(sideUiSpecs);
     }
@@ -854,11 +923,11 @@ final class SideUiCoordinatorImpl
             transitionSet.addTransition(
                     SideUiContainerTransition.createContainerTransition(
                             anchorContainer, side, oldRenderedWidth, newRenderedWidth));
-            // Move the resize handle along with the container's inner edge on resize. Showing and
-            // hiding slide the whole anchor container, which already moves the handle.
+            // Created after createContainerTransition, which sets any starting offscreen
+            // translation on anchorContainer.
             SideUiResizeHandler resizeHandler = mResizeHandlers.get(side);
-            if (resizeHandler != null && oldRenderedWidth > 0 && newRenderedWidth > 0) {
-                Transition handleTransition = resizeHandler.createResizeTransition();
+            if (resizeHandler != null) {
+                Transition handleTransition = resizeHandler.createTransition();
                 if (handleTransition != null) transitionSet.addTransition(handleTransition);
             }
         }
@@ -927,10 +996,7 @@ final class SideUiCoordinatorImpl
                             && uiUpdateSpecs.mNewSpecs.getHeightType(side)
                                     != HeightType.NOT_APPLICABLE);
             willUpdateBothWidthHeight |= (willUpdateWidth && willUpdateHeight);
-            ViewGroup anchorContainer = assumeNonNull(mAnchorContainers.get(side));
-            var layoutParams = (MarginLayoutParams) anchorContainer.getLayoutParams();
-            layoutParams.topMargin = topMargin;
-            anchorContainer.setLayoutParams(layoutParams);
+            setTopMargin(side, topMargin);
         }
 
         if (transitionSet != null && !willUpdateBothWidthHeight) {
@@ -961,7 +1027,7 @@ final class SideUiCoordinatorImpl
             // For resize, we set it after beginDelayedTransition.
             // For hide, it's set after the transition ends.
             if (newRenderedWidth != 0 && oldRenderedWidth == 0) {
-                sideUiContainer.setRenderedWidth(newRenderedWidth);
+                setRenderedWidth(sideUiContainer, newRenderedWidth);
             }
         }
 
@@ -981,7 +1047,7 @@ final class SideUiCoordinatorImpl
                                     assumeNonNull(getSideUiContainerBySide(anchorSide));
                             if (newReservedWidth == 0) {
                                 detachSideUiContainerView(sideUiContainer);
-                                sideUiContainer.setRenderedWidth(0);
+                                setRenderedWidth(sideUiContainer, 0);
                             }
                         }
 
@@ -1017,6 +1083,14 @@ final class SideUiCoordinatorImpl
                     anchorSide,
                     oldRenderedWidth,
                     newRenderedWidth);
+            // triggerContainerTransition updates resize width directly; hide (0) is deferred to
+            // onTransitionEndCallback so the handle slides out from its current edge.
+            if (newRenderedWidth > 0) {
+                SideUiResizeHandler resizeHandler = mResizeHandlers.get(anchorSide);
+                if (resizeHandler != null) {
+                    resizeHandler.setContainerRenderedWidth(newRenderedWidth);
+                }
+            }
         }
 
         mSideUiObserverNotifier.notifySideUiSpecsChangeStarted(
@@ -1044,7 +1118,7 @@ final class SideUiCoordinatorImpl
             } else {
                 detachSideUiContainerView(sideUiContainer);
             }
-            sideUiContainer.setRenderedWidth(entry.getValue().mRenderedWidth);
+            setRenderedWidth(sideUiContainer, entry.getValue().mRenderedWidth);
         }
 
         // Trigger a synchronous measure and layout pass to apply the new SideUiSpecs to the layout
@@ -1147,14 +1221,11 @@ final class SideUiCoordinatorImpl
                 : "SideUiContainer was attached to an unknown group.";
 
         anchorContainer.removeView(sideUiContainerView);
-
-        // The resize handle is only meaningful while the container is attached, and the assert
-        // below requires the anchor container to be empty.
-        SideUiResizeHandler resizeHandler = mResizeHandlers.get(sideUiContainer.getAnchorSide());
-        if (resizeHandler != null) resizeHandler.destroyHandleView();
-
         assert anchorContainer.getChildCount() == 0;
         anchorContainer.setVisibility(View.GONE);
+
+        SideUiResizeHandler resizeHandler = mResizeHandlers.get(sideUiContainer.getAnchorSide());
+        if (resizeHandler != null) resizeHandler.onContainerViewDetached();
     }
 
     private void updateBrowserControlsVisibility(SideUiSpecs newSideUiSpecs) {

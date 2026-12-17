@@ -117,7 +117,8 @@ ChildProcessLauncher::ChildProcessLauncher(
     scoped_refptr<base::RefCountedData<base::ReadOnlySharedMemoryRegion>>
         tracing_config_memory_region,
     scoped_refptr<base::RefCountedData<base::UnsafeSharedMemoryRegion>>
-        tracing_output_memory_region)
+        tracing_output_memory_region,
+    base::ReadOnlySharedMemoryRegion renderer_process_security_state_region)
     : client_(client),
       starting_(true),
 #if defined(ADDRESS_SANITIZER) || defined(LEAK_SANITIZER) ||  \
@@ -146,7 +147,8 @@ ChildProcessLauncher::ChildProcessLauncher(
       std::move(mojo_invitation), process_error_callback, std::move(file_data),
       std::move(histogram_memory_region),
       std::move(tracing_config_memory_region),
-      std::move(tracing_output_memory_region));
+      std::move(tracing_output_memory_region),
+      std::move(renderer_process_security_state_region));
   helper_->StartLaunchOnClientThread();
 }
 
@@ -183,6 +185,8 @@ void ChildProcessLauncher::SetProcessPriority(
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 void ChildProcessLauncher::Notify(ChildProcessLauncherHelper::Process process,
+                                  base::TimeTicks launch_begin_time,
+                                  base::TimeTicks launch_complete_time,
 #if BUILDFLAG(IS_WIN)
                                   DWORD last_error,
 #endif
@@ -197,7 +201,8 @@ void ChildProcessLauncher::Notify(ChildProcessLauncherHelper::Process process,
   process_ = std::move(process);
 
   if (process_.process.IsValid()) {
-    process_start_time_ = base::TimeTicks::Now();
+    launch_begin_time_ = launch_begin_time;
+    launch_complete_time_ = launch_complete_time;
 
 #if BUILDFLAG(IS_MAC)
     // On mac, the task port is required to change the priority of the child
@@ -268,7 +273,9 @@ bool ChildProcessLauncher::IsStarting() {
 
 const base::Process& ChildProcessLauncher::GetProcess() const {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
-  CHECK(!starting_, base::NotFatalUntil::M160);
+  // TODO(crbug.com/582211833): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!starting_);
   return process_.process;
 }
 
@@ -337,6 +344,11 @@ bool ChildProcessLauncher::TerminateProcess(const base::Process& process,
 base::android::ChildBindingState
 ChildProcessLauncher::GetEffectiveChildBindingState() {
   return helper_->GetEffectiveChildBindingState();
+}
+
+bool ChildProcessLauncher::HasIsolatedUid() const {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+  return helper_->HasIsolatedUid();
 }
 
 void ChildProcessLauncher::DumpProcessStack() {

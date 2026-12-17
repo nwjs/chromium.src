@@ -8,6 +8,7 @@ NSString* const kPrimaryToolbarViewIdentifier =
     @"kPrimaryToolbarViewIdentifier";
 NSString* const kSecondaryToolbarViewIdentifier =
     @"kSecondaryToolbarViewIdentifier";
+NSString* const kVerticalSidebarIdentifier = @"VerticalSidebarIdentifier";
 NSString* const kToolbarBackButtonIdentifier = @"kToolbarBackButtonIdentifier";
 NSString* const kToolbarForwardButtonIdentifier =
     @"kToolbarForwardButtonIdentifier";
@@ -24,6 +25,8 @@ NSString* const kToolbarOmniboxButtonIdentifier =
     @"kToolbarOmniboxButtonIdentifier";
 NSString* const kToolbarAssistantButtonIdentifier =
     @"kToolbarAssistantButtonIdentifier";
+NSString* const kToolbarOpenNewTabButtonIdentifier =
+    @"ToolbarOpenNewTabButtonIdentifier";
 
 constexpr CGFloat kToolbarPromoBannerHeight = 50;
 

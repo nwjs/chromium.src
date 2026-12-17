@@ -4,13 +4,18 @@
 
 #include "chrome/browser/dictation/listener_stream_provider.h"
 
+#include <algorithm>
+#include <optional>
 #include <ostream>
+#include <string>
+#include <vector>
 
 #include "base/check.h"
 #include "base/dcheck_is_on.h"
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/state_transitions.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/dictation/dictation_context_fetcher.h"
 #include "chrome/browser/dictation/dictation_keyed_service.h"
@@ -20,9 +25,15 @@
 #include "chrome/browser/dictation/stream_provider_delegate.h"
 #include "chrome/browser/dictation/target.h"
 #include "chrome/common/extensions/api/dictation_private.h"
+#include "chrome/common/extensions/extension_constants.h"
 #include "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #include "content/public/browser/browser_context.h"
 #include "extensions/browser/event_router.h"
+#include "extensions/browser/extension_registry.h"
+#include "extensions/common/extension.h"
+#include "extensions/common/extension_id.h"
+#include "extensions/common/mojom/api_permission_id.mojom.h"
+#include "extensions/common/permissions/permissions_data.h"
 
 namespace dictation {
 
@@ -44,6 +55,16 @@ extensions::api::dictation_private::DictationContext ConvertToApiContext(
   api_context.inner_text = std::move(result.inner_text);
   api_context.editable_content = std::move(result.editable_content);
   return api_context;
+}
+
+std::optional<std::string> GetSecondaryRoutingKey() {
+  std::string secondary_routing_key;
+  base::TrimWhitespaceASCII(kSecondaryRoutingKey.Get(), base::TRIM_ALL,
+                            &secondary_routing_key);
+  if (secondary_routing_key.empty()) {
+    return std::nullopt;
+  }
+  return secondary_routing_key;
 }
 
 const char* ToString(StreamProvider::StreamState state) {
@@ -83,6 +104,46 @@ void DCheckStreamStateTransition(StreamProvider::StreamState old_state,
 #endif  // DCHECK_IS_ON()
 }
 
+// Returns the ID of the extension that should receive dictationPrivate events.
+// Since the stream is stateful, only one dictation implementation can handle a
+// stream. If any enabled extension other than the Dictation Connector component
+// extension has access to the dictationPrivate API, returns that extension's
+// ID. Otherwise returns the component extension's ID.
+extensions::ExtensionId GetTargetExtensionId(
+    content::BrowserContext* browser_context) {
+  CHECK(browser_context);
+  const extensions::ExtensionRegistry* registry =
+      extensions::ExtensionRegistry::Get(browser_context);
+  CHECK(registry);
+
+  std::vector<extensions::ExtensionId> candidates;
+  for (const auto& extension : registry->enabled_extensions()) {
+    if (extension->id() != extension_misc::kDictationConnectorExtensionId &&
+        extension->permissions_data()->HasAPIPermission(
+            extensions::mojom::APIPermissionID::kDictationPrivate)) {
+      candidates.push_back(extension->id());
+    }
+  }
+
+  if (candidates.empty()) {
+    return extension_misc::kDictationConnectorExtensionId;
+  }
+
+  if (candidates.size() == 1) {
+    VT_LOG(browser_context) << "Dictation test implementation found";
+    return candidates.front();
+  }
+
+  // It is unlikely that multiple test implementations would be installed, but
+  // if there are, select one deterministically by extension ID.
+  const extensions::ExtensionId& selected =
+      *std::ranges::min_element(candidates);
+  VT_LOG(browser_context)
+      << "Multiple dictation test implementations found; selecting "
+      << selected;
+  return selected;
+}
+
 }  // namespace
 
 ListenerStreamProvider::ListenerStreamProvider(
@@ -92,16 +153,16 @@ ListenerStreamProvider::ListenerStreamProvider(
 
 ListenerStreamProvider::~ListenerStreamProvider() {
   RecordExitMetric(DictationStreamEndTrigger::kDestructor);
+  // No-op if an outcome was already recorded or the stream never transcribed.
+  RecordTextOutcome(/*committed=*/false);
   VT_LOG(browser_context_) << "Stream(" << stream_id_ << ") destroyed";
   if (stream_id_) {
     GetMultiplexer().UnregisterStreamProvider(stream_id_);
   }
 }
 
-void ListenerStreamProvider::BindToTargetAndConnect(
-    std::unique_ptr<Target> target) {
-  CHECK(target);
-  target_ = std::move(target);
+void ListenerStreamProvider::BindToTargetAndConnect(Target& target) {
+  target_ = &target;
 
   // TODO(b/531048253): Ensure `target` still points to a valid Document.
 
@@ -111,25 +172,35 @@ void ListenerStreamProvider::BindToTargetAndConnect(
 
   VT_LOG(browser_context_) << "Stream(" << stream_id_ << ")::" << __func__;
 
-  context_fetcher_ = std::make_unique<DictationContextFetcher>();
+  context_fetcher_ = target_->CreateContextFetcher();
+  if (!context_fetcher_) {
+    StartStream(std::nullopt);
+    return;
+  }
+
   if (kSendContextAsync.Get()) {
     StartStream(std::nullopt);
     context_fetcher_->Fetch(
-        *target_,
         base::BindOnce(&ListenerStreamProvider::OnAsyncContextCaptured,
                        weak_ptr_factory_.GetWeakPtr()));
   } else {
     context_fetcher_->Fetch(
-        *target_,
         base::BindOnce(&ListenerStreamProvider::OnStartContextCaptured,
                        weak_ptr_factory_.GetWeakPtr()));
   }
+}
+
+void ListenerStreamProvider::DetachTarget() {
+  context_fetcher_.reset();
+  target_ = nullptr;
 }
 
 void ListenerStreamProvider::StartStream(
     std::optional<DictationContext> result) {
   extensions::api::dictation_private::StartStreamDetails details;
   details.stream_id = stream_id_.value();
+
+  target_extension_id_ = GetTargetExtensionId(browser_context_);
 
   VT_LOG(browser_context_) << "Stream(" << stream_id_ << ")::" << __func__;
 
@@ -140,6 +211,7 @@ void ListenerStreamProvider::StartStream(
   extensions::api::dictation_private::StartStreamFlags flags;
   flags.eval_mode = kDictationEvalMode.Get();
   flags.web_speech_api_backend = kWebSpeechApiBackend.Get();
+  flags.secondary_routing_key = GetSecondaryRoutingKey();
   details.flags = std::move(flags);
 
   auto event_args = base::MakeRefCounted<extensions::EventArgs>(
@@ -151,7 +223,7 @@ void ListenerStreamProvider::StartStream(
 
   needs_end_stream_ = true;
   extensions::EventRouter::Get(browser_context_)
-      ->BroadcastEvent(std::move(event));
+      ->DispatchEventToExtension(target_extension_id_, std::move(event));
 }
 
 void ListenerStreamProvider::OnStartContextCaptured(DictationContext result) {
@@ -161,6 +233,7 @@ void ListenerStreamProvider::OnStartContextCaptured(DictationContext result) {
 
 void ListenerStreamProvider::ForwardSelectedTextToTarget(
     const DictationContext& context) {
+  CHECK(target_);
   if (context.editable_content) {
     target_->SetSelectedText(base::UTF8ToUTF16(*context.editable_content));
   }
@@ -168,6 +241,7 @@ void ListenerStreamProvider::ForwardSelectedTextToTarget(
 
 void ListenerStreamProvider::OnAsyncContextCaptured(DictationContext result) {
   CHECK(stream_id_);
+  CHECK(!target_extension_id_.empty());
   ForwardSelectedTextToTarget(result);
 
   extensions::api::dictation_private::ContextUpdateDetails details;
@@ -182,7 +256,7 @@ void ListenerStreamProvider::OnAsyncContextCaptured(DictationContext result) {
       std::move(event_args), browser_context_);
 
   extensions::EventRouter::Get(browser_context_)
-      ->BroadcastEvent(std::move(event));
+      ->DispatchEventToExtension(target_extension_id_, std::move(event));
 }
 
 void ListenerStreamProvider::Stop(DictationStreamEndTrigger trigger) {
@@ -198,6 +272,8 @@ void ListenerStreamProvider::Stop(DictationStreamEndTrigger trigger) {
     return;
   }
 
+  CHECK(!target_extension_id_.empty());
+
   extensions::api::dictation_private::EndStreamDetails details;
   details.stream_id = stream_id_.value();
 
@@ -210,7 +286,7 @@ void ListenerStreamProvider::Stop(DictationStreamEndTrigger trigger) {
 
   needs_end_stream_ = false;
   extensions::EventRouter::Get(browser_context_)
-      ->BroadcastEvent(std::move(event));
+      ->DispatchEventToExtension(target_extension_id_, std::move(event));
 }
 
 void ListenerStreamProvider::OnTranscriptionUpdated(const std::string& data,
@@ -223,7 +299,9 @@ void ListenerStreamProvider::OnTranscriptionUpdated(const std::string& data,
   // TODO(b/531048253): Observe changes to the target and end the stream if the
   // element is no longer valid.
 
-  target_->SetComposition(base::UTF8ToUTF16(data), is_final);
+  if (target_) {
+    target_->SetComposition(base::UTF8ToUTF16(data), is_final);
+  }
 }
 
 void ListenerStreamProvider::OnStreamStateChanged(StreamState state,
@@ -232,19 +310,28 @@ void ListenerStreamProvider::OnStreamStateChanged(StreamState state,
     RecordExitMetric(DictationStreamEndTrigger::kSpeechComplete);
     VT_LOG(browser_context_) << "Stream(" << stream_id_ << ")::" << __func__
                              << " Complete pending commit";
-    target_->CommitComposition(
-        base::UTF8ToUTF16(latest_transcription_),
-        base::BindOnce(&ListenerStreamProvider::OnPendingInsertionsComplete,
-                       weak_ptr_factory_.GetWeakPtr()));
-    // Once the extension informs us that the steam is complete, we need to wait
-    // for our target to finish inserting text, before marking this stream
-    // provider complete. Otherwise this provider would be deleted while having
-    // uncommitted text.
+    if (target_) {
+      target_->CommitComposition(
+          base::UTF8ToUTF16(latest_transcription_),
+          base::BindOnce(&ListenerStreamProvider::OnPendingInsertionsComplete,
+                         weak_ptr_factory_.GetWeakPtr()));
+      // Once the extension informs us that the stream is complete, we need to
+      // wait for our target to finish inserting text, before marking this
+      // stream provider complete. Otherwise this provider would be deleted
+      // while having uncommitted text.
+      return;
+    }
+    OnPendingInsertionsComplete();
     return;
   }
 
   if (state == StreamState::kFailed) {
     RecordExitMetric(DictationStreamEndTrigger::kSpeechError);
+    RecordTextOutcome(/*committed=*/false);
+  }
+
+  if (state == StreamState::kTranscribing) {
+    has_started_transcribing_ = true;
   }
 
   VT_LOG(browser_context_) << "Stream(" << stream_id_ << ")::" << __func__
@@ -261,6 +348,8 @@ void ListenerStreamProvider::OnPendingInsertionsComplete() {
   VT_LOG(browser_context_) << "Stream(" << stream_id_ << ")::" << __func__
                            << " " << state_ << " --> "
                            << StreamState::kComplete;
+
+  RecordTextOutcome(/*committed=*/!latest_transcription_.empty());
 
   DCheckStreamStateTransition(state_, StreamState::kComplete);
   StreamState old_state = state_;
@@ -284,7 +373,9 @@ void ListenerStreamProvider::RecordExitMetric(
   switch (trigger) {
     case DictationStreamEndTrigger::kDoneButton:
     case DictationStreamEndTrigger::kEscapeKey:
+    case DictationStreamEndTrigger::kEnterKey:
     case DictationStreamEndTrigger::kHotkeyToggle:
+    case DictationStreamEndTrigger::kHotkeyHoldReleased:
       status = DictationStreamExitStatus::kUserDone;
       break;
     case DictationStreamEndTrigger::kCancelButton:
@@ -295,6 +386,7 @@ void ListenerStreamProvider::RecordExitMetric(
     case DictationStreamEndTrigger::kUserTyping:
     case DictationStreamEndTrigger::kNewSessionTriggered:
     case DictationStreamEndTrigger::kShutdown:
+    case DictationStreamEndTrigger::kHotkeyHoldAbort:
       status = DictationStreamExitStatus::kAutoDone;
       break;
     case DictationStreamEndTrigger::kDestructor:
@@ -308,6 +400,19 @@ void ListenerStreamProvider::RecordExitMetric(
   }
 
   RecordDictationStreamExitStatus(status);
+}
+
+void ListenerStreamProvider::RecordTextOutcome(bool committed) {
+  if (!has_started_transcribing_ || has_recorded_text_outcome_) {
+    return;
+  }
+  has_recorded_text_outcome_ = true;
+
+  if (committed) {
+    RecordDictationTextCommitted();
+  } else {
+    RecordDictationTextNone();
+  }
 }
 
 const std::string&

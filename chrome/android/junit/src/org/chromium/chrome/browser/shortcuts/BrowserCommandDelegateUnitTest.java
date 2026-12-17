@@ -16,6 +16,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import android.view.View;
+
+import androidx.activity.ComponentDialog;
+
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -24,8 +28,11 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
+import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeCommandIds;
 import org.chromium.chrome.browser.feedback.FeedbackPolicyManager;
@@ -37,10 +44,26 @@ import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.components.browser_ui.widget.MenuOrKeyboardActionController;
+import org.chromium.ui.modaldialog.DialogDismissalCause;
+import org.chromium.ui.modaldialog.ModalDialogManager;
+import org.chromium.ui.modaldialog.ModalDialogManager.ModalDialogType;
+import org.chromium.ui.modaldialog.ModalDialogProperties;
+import org.chromium.ui.modelutil.PropertyModel;
 
 /** Unit tests for {@link BrowserCommandDelegate}. */
 @RunWith(BaseRobolectricTestRunner.class)
 public class BrowserCommandDelegateUnitTest {
+    private static class NoOpPresenter extends ModalDialogManager.Presenter {
+        @Override
+        protected void addDialogView(
+                PropertyModel model,
+                @Nullable Callback<ComponentDialog> onDialogCreatedCallback,
+                @Nullable Callback<View> onDialogShownCallback) {}
+
+        @Override
+        protected void removeDialogView(@Nullable PropertyModel model) {}
+    }
+
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Mock private MenuOrKeyboardActionController mController;
@@ -49,9 +72,12 @@ public class BrowserCommandDelegateUnitTest {
     @Mock private Profile mProfile;
     @Mock private IncognitoUtils.Natives mIncognitoUtilsJniMock;
     @Mock private FeedbackPolicyManager mFeedbackPolicyManager;
+    @Mock private ModalDialogProperties.Controller mDialogController;
 
-    private boolean mIsUiInitialized = true;
     private boolean mIsCurrentTabVisible = true;
+    private boolean mIsFullscreen;
+    private ModalDialogManager mModalDialogManager;
+    private PropertyModel mDialogModel;
     private BrowserCommandDelegate mTabbedDelegate;
     private BrowserCommandDelegate mCustomTabDelegate;
 
@@ -66,33 +92,29 @@ public class BrowserCommandDelegateUnitTest {
         FeedbackPolicyManager.setInstanceForTesting(mFeedbackPolicyManager);
         when(mFeedbackPolicyManager.isUserFeedbackAllowed()).thenReturn(true);
 
+        mModalDialogManager = new ModalDialogManager(new NoOpPresenter(), ModalDialogType.APP);
+        mModalDialogManager.registerPresenter(new NoOpPresenter(), ModalDialogType.TAB);
+        mDialogModel =
+                new PropertyModel.Builder(ModalDialogProperties.ALL_KEYS)
+                        .with(ModalDialogProperties.CONTROLLER, mDialogController)
+                        .build();
+
         mTabbedDelegate =
                 new BrowserCommandDelegate(
-                        () -> mIsUiInitialized,
                         () -> mIsCurrentTabVisible,
-                        /* isFullscreenSupplier= */ () -> false,
+                        () -> mIsFullscreen,
                         /* tabbedBrowserCommandsSupported= */ true,
                         () -> mTabModelSelector,
+                        () -> mModalDialogManager,
                         mController);
         mCustomTabDelegate =
                 new BrowserCommandDelegate(
-                        () -> mIsUiInitialized,
                         () -> mIsCurrentTabVisible,
-                        /* isFullscreenSupplier= */ () -> false,
+                        () -> mIsFullscreen,
                         /* tabbedBrowserCommandsSupported= */ false,
                         () -> mTabModelSelector,
+                        () -> mModalDialogManager,
                         mController);
-    }
-
-    @Test
-    public void testUiNotInitialized_DisablesAllCommands() {
-        mIsUiInitialized = false;
-
-        // Arbitrarily chosen command to verify that no command is enabled or executed before UI
-        // initialization completes.
-        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.SHOW_APP_MENU));
-        assertFalse(mTabbedDelegate.executeCommand(ChromeCommandIds.SHOW_APP_MENU));
-        verify(mController, never()).onMenuOrKeyboardAction(anyInt(), anyBoolean());
     }
 
     @Test
@@ -182,15 +204,57 @@ public class BrowserCommandDelegateUnitTest {
     }
 
     @Test
+    public void testAppModalDialog_DisablesAllCommandsAndRestoresOnDismiss() {
+        mModalDialogManager.showDialog(mDialogModel, ModalDialogType.APP);
+        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.CLOSE_FIND_OR_STOP));
+        assertFalse(mTabbedDelegate.executeCommand(ChromeCommandIds.NEW_TAB));
+        verify(mController, never()).onMenuOrKeyboardAction(anyInt(), anyBoolean());
+
+        mModalDialogManager.dismissAllDialogs(DialogDismissalCause.UNKNOWN);
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.CLOSE_FIND_OR_STOP));
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.NEW_TAB));
+    }
+
+    @Test
+    public void testTabModalDialog_BlocksMenuFindAndPrint_KeepsOtherCommands() {
+        mModalDialogManager.showDialog(mDialogModel, ModalDialogType.TAB);
+        for (int blockedCommand :
+                new int[] {
+                    ChromeCommandIds.FIND,
+                    ChromeCommandIds.FIND_NEXT,
+                    ChromeCommandIds.FIND_PREVIOUS,
+                    ChromeCommandIds.PRINT,
+                    ChromeCommandIds.SHOW_APP_MENU,
+                    ChromeCommandIds.FOCUS_MENU_BAR
+                }) {
+            assertFalse(mTabbedDelegate.isCommandEnabled(blockedCommand));
+        }
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.CLOSE_FIND_OR_STOP));
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.NEW_TAB));
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FOCUS_LOCATION));
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.SAVE_PAGE));
+
+        // After dismissal, ModalDialogManager.getCurrentType() retains ModalDialogType.TAB;
+        // verify isShowing() is checked first so blocked commands re-enable.
+        mModalDialogManager.dismissAllDialogs(DialogDismissalCause.UNKNOWN);
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.SHOW_APP_MENU));
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FIND));
+    }
+
+    @Test
     public void testFocusPaneCommands() {
         assertTrue(mTabbedDelegate.executeCommand(ChromeCommandIds.FOCUS_NEXT_PANE));
         verify(mController).onMenuOrKeyboardAction(eq(R.id.switch_keyboard_focus_row), eq(false));
         assertTrue(mTabbedDelegate.executeCommand(ChromeCommandIds.FOCUS_PREVIOUS_PANE));
         verify(mController)
                 .onMenuOrKeyboardAction(eq(R.id.switch_keyboard_focus_row_reverse), eq(false));
+        assertTrue(mTabbedDelegate.executeCommand(ChromeCommandIds.FOCUS_WEB_CONTENTS_PANE));
+        verify(mController).onMenuOrKeyboardAction(eq(R.id.focus_web_contents_pane), eq(false));
 
         int[] paneCommands = {
-            ChromeCommandIds.FOCUS_NEXT_PANE, ChromeCommandIds.FOCUS_PREVIOUS_PANE
+            ChromeCommandIds.FOCUS_NEXT_PANE,
+            ChromeCommandIds.FOCUS_PREVIOUS_PANE,
+            ChromeCommandIds.FOCUS_WEB_CONTENTS_PANE
         };
         for (int command : paneCommands) {
             assertFalse(mCustomTabDelegate.isCommandEnabled(command));
@@ -199,5 +263,63 @@ public class BrowserCommandDelegateUnitTest {
         for (int command : paneCommands) {
             assertFalse(mTabbedDelegate.isCommandEnabled(command));
         }
+    }
+
+    @Test
+    public void testFullscreen_DisablesTopChromeCommands_KeepsTabAndPageCommands() {
+        mIsFullscreen = true;
+
+        // One representative command per fullscreen-disabled category:
+        assertFalse(mTabbedDelegate.executeCommand(ChromeCommandIds.SHOW_APP_MENU));
+        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FEEDBACK));
+        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.SHOW_BOOKMARK_BAR));
+        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FOCUS_LOCATION));
+        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FOCUS_MENU_BAR));
+        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FOCUS_TOOLBAR));
+        verify(mController, never()).onMenuOrKeyboardAction(anyInt(), anyBoolean());
+
+        // Representative window, tab, and page commands remain enabled:
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.CLOSE_FIND_OR_STOP));
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.NEW_TAB));
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.TAB_SEARCH));
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FIND));
+
+        mIsFullscreen = false;
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.SHOW_APP_MENU));
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FOCUS_LOCATION));
+    }
+
+    @Test
+    public void testToggleVerticalTabsCollapse() {
+        assertTrue(mTabbedDelegate.executeCommand(ChromeCommandIds.TOGGLE_VERTICAL_TABS_COLLAPSE));
+        verify(mController)
+                .onMenuOrKeyboardAction(eq(R.id.toggle_vertical_tabs_collapse), eq(false));
+
+        assertFalse(
+                mCustomTabDelegate.isCommandEnabled(
+                        ChromeCommandIds.TOGGLE_VERTICAL_TABS_COLLAPSE));
+        mIsCurrentTabVisible = false;
+        assertFalse(
+                mTabbedDelegate.isCommandEnabled(ChromeCommandIds.TOGGLE_VERTICAL_TABS_COLLAPSE));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_ZOOM_IMMERSIVE)
+    public void testFullscreen_EnabledWhenFeatureOnAndTabVisible() {
+        assertTrue(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FULLSCREEN));
+        assertTrue(mTabbedDelegate.executeCommand(ChromeCommandIds.FULLSCREEN));
+        verify(mController).onMenuOrKeyboardAction(eq(R.id.fullscreen_button), eq(false));
+
+        assertFalse(mCustomTabDelegate.isCommandEnabled(ChromeCommandIds.FULLSCREEN));
+        mIsCurrentTabVisible = false;
+        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FULLSCREEN));
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.ANDROID_ZOOM_IMMERSIVE)
+    public void testFullscreen_DisabledWhenFeatureOff() {
+        assertFalse(mTabbedDelegate.isCommandEnabled(ChromeCommandIds.FULLSCREEN));
+        assertFalse(mTabbedDelegate.executeCommand(ChromeCommandIds.FULLSCREEN));
+        verify(mController, never()).onMenuOrKeyboardAction(anyInt(), anyBoolean());
     }
 }

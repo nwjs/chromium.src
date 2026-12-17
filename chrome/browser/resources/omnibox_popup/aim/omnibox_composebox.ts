@@ -89,7 +89,6 @@ export class OmniboxComposeboxElement extends ComposeboxEmbedderMixin
       disableCaretColorAnimation: {type: Boolean, reflect: true},
       energyEffectEnabled: {type: Boolean, reflect: true},
       showMenuOnClick: {type: Boolean},
-      usePecApi: {type: Boolean, reflect: true},
       contextManagementInComposeboxEnabled: {type: Boolean, reflect: true},
       smartComposeEnabled: {type: Boolean, reflect: true},
       submitButtonIconType: {type: String},
@@ -124,6 +123,10 @@ export class OmniboxComposeboxElement extends ComposeboxEmbedderMixin
         type: Boolean,
         reflect: true,
       },
+      isGoogleChromeBranded_: {
+        type: Boolean,
+        reflect: true,
+      },
     };
   }
 
@@ -141,8 +144,6 @@ export class OmniboxComposeboxElement extends ComposeboxEmbedderMixin
   override accessor energyEffectEnabled: boolean =
       loadTimeData.getBoolean('energyEffectEnabled');
   override accessor showMenuOnClick: boolean = false;
-  override accessor usePecApi: boolean =
-      loadTimeData.getBoolean('contextualMenuUsePecApi');
   override accessor contextManagementInComposeboxEnabled: boolean =
       loadTimeData.getBoolean('contextManagementInComposeboxEnabled');
   override accessor smartComposeEnabled: boolean =
@@ -180,6 +181,8 @@ export class OmniboxComposeboxElement extends ComposeboxEmbedderMixin
   // When true, this element paints the popup's background, rounded corners and
   // drop shadow instead of the Views frame.
   accessor webuiShadowEnabled: boolean = false;
+  protected accessor isGoogleChromeBranded_: boolean =
+      loadTimeData.getBoolean('isGoogleChromeBranded');
 
   protected onLensSearchClick_(e: Event) {
     e.stopPropagation();
@@ -289,6 +292,19 @@ export class OmniboxComposeboxElement extends ComposeboxEmbedderMixin
       this.searchboxLayoutMode = this.computeSearchboxLayoutMode_();
       this.isAimButtonShown_ = this.persistentAimButtonEnabled_ &&
           this.searchboxLayoutMode === 'TallBottomContext';
+    }
+
+    // With dynamic AIM fulfillment the composebox can switch to AI Mode while
+    // the popup is open, which is when the inner glow first becomes visible.
+    // The glow that was armed when the popup opened may be gone by then (e.g.
+    // after a file was dropped), so replay it. `undefined` is the previous
+    // value on the first update, which is not a switch.
+    if (changedPrivateProperties.get('willFulfillInAim') === false &&
+        this.willFulfillInAim && !this.submitting &&
+        (this.animationState === GlowAnimationState.NONE ||
+         this.animationState === GlowAnimationState.EXPANDING)) {
+      this.animationState = GlowAnimationState.NONE;
+      this.expandGlowOnNextFrame_();
     }
   }
 
@@ -477,6 +493,10 @@ export class OmniboxComposeboxElement extends ComposeboxEmbedderMixin
     }
   }
 
+  // When metadata arrives, hydrates the context metadata (input, file/tab
+  // attachments, tool/model modes) handed off from the browser here. Upload
+  // statuses arrive separately via `onContextualInputStatusChanged()`; this is
+  // purely for updating metadata or logging errors.
   addSearchContext(context: SearchContext|null) {
     if (context) {
       if (context.input.length > 0) {
@@ -525,15 +545,23 @@ export class OmniboxComposeboxElement extends ComposeboxEmbedderMixin
     // be re-trigered. Resetting it to NONE forces the animation related styles
     // to reset before switching to EXPANDING.
     this.animationState = GlowAnimationState.NONE;
-    // Wait for the style change for NONE to commit. This ensures the browser
-    // detects a state change when we switch to EXPANDING.
 
     // If the composebox is not submittable, trigger the animation.
     if (!this.submitEnabled) {
-      requestAnimationFrame(() => {
-        this.animationState = GlowAnimationState.EXPANDING;
-      });
+      this.expandGlowOnNextFrame_();
     }
+  }
+
+  // Starts the expanding glow once the style change for NONE has committed, so
+  // that the browser detects a state change and restarts the CSS animations.
+  // Does nothing if another glow (e.g. dragging or submitting) started in the
+  // meantime.
+  private expandGlowOnNextFrame_() {
+    requestAnimationFrame(() => {
+      if (this.animationState === GlowAnimationState.NONE) {
+        this.animationState = GlowAnimationState.EXPANDING;
+      }
+    });
   }
 
   isExpanded(): boolean {
@@ -556,6 +584,9 @@ export class OmniboxComposeboxElement extends ComposeboxEmbedderMixin
       }
     }
 
+    // `fileAttachment` from `addSearchContext()` already carries the file's
+    // metadata, so create the `ComposeboxFile` chip unless an early async
+    // upload status already reported a terminal failure.
     const pendingStatus = this.takeEarlyUploadStatus_(fileAttachment.uuid);
     if (pendingStatus === null) {
       return;
@@ -566,7 +597,6 @@ export class OmniboxComposeboxElement extends ComposeboxEmbedderMixin
         pendingStatus, {
           dataUrl: fileAttachment.imageDataUrl ?? null,
           iconUrl: fileAttachment.iconUrl,
-          thumbnailUrl: fileAttachment.thumbnailUrl ?? null,
           supportsUnimodal: true,
         });
     this.onFileContextAdded(composeboxFile);
@@ -581,6 +611,9 @@ export class OmniboxComposeboxElement extends ComposeboxEmbedderMixin
     const earlyStatus = this.earlyTerminalUploads.get(uuid);
     this.earlyTerminalUploads.delete(uuid);
     if (earlyStatus === undefined) {
+      // Having no early status only means `onContextualInputStatusChanged()`
+      // updates have not arrived yet (not that upload/file data is missing),
+      // so return `kNotUploaded` to create `ComposeboxFile`.
       return ContextUploadStatus.kNotUploaded;
     }
     if (!isContextUploadStatusTerminal(earlyStatus)) {

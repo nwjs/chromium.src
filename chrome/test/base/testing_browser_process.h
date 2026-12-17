@@ -43,6 +43,10 @@ class TestingBrowserProcessPlatformPart;
 class TestingPrefServiceSimple;
 class TestingProfileManager;
 
+namespace component_updater {
+class ComponentUpdateService;
+}  // namespace component_updater
+
 #if !BUILDFLAG(IS_CHROMEOS)
 namespace activity_reporter {
 class ActivityReporter;
@@ -245,15 +249,17 @@ class TestingBrowserProcess
   void SetNotificationUIManager(
       std::unique_ptr<NotificationUIManager> notification_ui_manager);
 #endif
+  void SetNotificationPlatformBridge(
+      std::unique_ptr<NotificationPlatformBridge> notification_platform_bridge);
   void SetSystemNotificationHelper(
       std::unique_ptr<SystemNotificationHelper> system_notification_helper);
   void SetShuttingDown(bool is_shutting_down);
   TestingBrowserProcessPlatformPart* GetTestPlatformPart();
   void SetStatusTray(std::unique_ptr<StatusTray> status_tray);
-#if !BUILDFLAG(IS_ANDROID)
   void SetComponentUpdater(
       std::unique_ptr<component_updater::ComponentUpdateService>
           component_updater);
+#if !BUILDFLAG(IS_ANDROID)
   void SetSpeechRecognitionSmallExpertModelInstaller(
       std::unique_ptr<speech::SpeechRecognitionSmallExpertModelInstaller>
           installer);
@@ -398,10 +404,10 @@ class TestingBrowserProcess
 #if !BUILDFLAG(IS_CHROMEOS)
   std::unique_ptr<activity_reporter::ActivityReporter> activity_reporter_;
 #endif  // !BUILDFLAG(IS_CHROMEOS)
+  std::unique_ptr<component_updater::ComponentUpdateService> component_updater_;
 #if !BUILDFLAG(IS_ANDROID)
   std::unique_ptr<HidSystemTrayIcon> hid_system_tray_icon_;
   std::unique_ptr<UsbSystemTrayIcon> usb_system_tray_icon_;
-  std::unique_ptr<component_updater::ComponentUpdateService> component_updater_;
   std::unique_ptr<speech::SpeechRecognitionSmallExpertModelInstaller>
       speech_recognition_small_expert_model_installer_;
   BuildState build_state_;

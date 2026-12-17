@@ -5,6 +5,7 @@
 #include "components/facilitated_payments/core/browser/pix_manager.h"
 
 #include <algorithm>
+#include <string>
 #include <utility>
 
 #include "base/check.h"
@@ -29,9 +30,6 @@ namespace {
 static constexpr base::TimeDelta kProgressScreenDismissDelay = base::Seconds(2);
 static constexpr FacilitatedPaymentsType kPaymentsType =
     FacilitatedPaymentsType::kPix;
-// Experiment and control IDs for iframe.
-constexpr int64_t kIframeExperimentId = 3397365;
-constexpr int64_t kIframeControlId = 3397366;
 
 bool IsValidPixCode(PixCodeRustValidationResult validation_result) {
   switch (validation_result) {
@@ -96,15 +94,6 @@ void PixManager::OnPixCodeCopiedToClipboard(
   pix_code_copied_timestamp_ = base::TimeTicks::Now();
   ukm_source_id_ = ukm_source_id;
   LogPixCodeCopied(ukm_source_id_, pix_code_is_in_iframe_);
-  // TODO(crbug.com/479520609): Stop populating experiment IDs once backend
-  // experiment is fully enabled without the integrator trigger.
-  if (base::FeatureList::IsEnabled(kEnableIframeForPix)) {
-    initiate_payment_request_details_->chrome_experiment_ids_.push_back(
-        kIframeExperimentId);
-  } else {
-    initiate_payment_request_details_->chrome_experiment_ids_.push_back(
-        kIframeControlId);
-  }
   // If the copy event happened inside an iframe, check whether the iframe URL
   // is allowlisted. Otherwise, check whether the main frame URL is allowlisted.
   if (pix_code_is_in_iframe_) {
@@ -175,9 +164,7 @@ std::optional<PixFlowExitedReason> PixManager::GetExitedReasonForIframe(
 
 void PixManager::OnValidPixCode(std::string pix_code,
                                 PixCodeRustValidationResult validation_result) {
-  if (validation_result == PixCodeRustValidationResult::kStatic &&
-      !base::FeatureList::IsEnabled(
-          payments::facilitated::kEnableStaticQrCodeForPix)) {
+  if (validation_result == PixCodeRustValidationResult::kStatic) {
     // Pix code is static and not supported.
     LogPixFlowExitedReason(PixFlowExitedReason::kStaticCode);
     return;
@@ -325,7 +312,8 @@ void PixManager::SendInitiatePaymentRequest() {
         std::move(initiate_payment_request_details_),
         base::BindOnce(&PixManager::OnInitiatePaymentResponseReceived,
                        weak_ptr_factory_.GetWeakPtr(), base::TimeTicks::Now()),
-        client_->GetPaymentsDataManager()->app_locale());
+        std::string(
+            client_->GetPaymentsDataManager()->app_locale().tag_string()));
   }
 }
 

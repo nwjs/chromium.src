@@ -38,10 +38,8 @@ bool IsUsEnglishEngine(const std::string& engine_id) {
   return engine_id == "xkb:us::eng";
 }
 
-bool IsFstEngine(const std::string& engine_id) {
-  return base::StartsWith(engine_id, "xkb:", base::CompareCase::SENSITIVE) ||
-         base::StartsWith(engine_id, "experimental_",
-                          base::CompareCase::SENSITIVE);
+bool HasXkbPrefix(const std::string& engine_id) {
+  return base::StartsWith(engine_id, "xkb:", base::CompareCase::SENSITIVE);
 }
 
 bool IsJapaneseEngine(const std::string& engine_id) {
@@ -149,8 +147,6 @@ mojom::LatinSettingsPtr CreateLatinSettings(
   auto settings = mojom::LatinSettings::New();
   auto autocorrect_pref = GetPhysicalKeyboardAutocorrectPref(prefs, engine_id);
   settings->autocorrect =
-      base::StartsWith(engine_id, "experimental_",
-                       base::CompareCase::SENSITIVE) ||
       base::FeatureList::IsEnabled(features::kAutocorrectParamsTuning) ||
       autocorrect_pref == AutocorrectPreference::kEnabled;
   settings->predictive_writing =
@@ -344,7 +340,7 @@ mojom::InputMethodSettingsPtr CreateSettingsFromPrefs(
   const base::DictValue& input_method_specific_pref =
       ime_prefs_ptr == nullptr ? default_dict : *ime_prefs_ptr;
 
-  if (IsFstEngine(engine_id)) {
+  if (HasXkbPrefix(engine_id)) {
     return mojom::InputMethodSettings::NewLatinSettings(
         CreateLatinSettings(input_method_specific_pref, prefs, engine_id));
   }

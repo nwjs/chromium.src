@@ -17,10 +17,9 @@
 #include "chrome/browser/extensions/extension_url_overrides_registrar.h"
 #include "chrome/browser/extensions/external_provider_manager.h"
 #include "chrome/browser/extensions/test_extension_system.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_profile.h"
 #include "chrome/common/webui_url_constants.h"
-#include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
-#include "chrome/test/base/testing_profile_manager.h"
 #include "components/favicon_base/favicon_callback.h"
 #include "components/favicon_base/favicon_types.h"
 #include "content/public/test/browser_task_environment.h"
@@ -223,6 +222,173 @@ TEST_F(ExtensionWebUITest, ExtensionURLOverride) {
   EXPECT_EQ(kBookmarksUrl, changed_url);
 }
 
+#if BUILDFLAG(IS_CHROMEOS)
+// The "keyboard" and "activationmessage" overrides are only available on
+// ChromeOS, and only to component extensions there.
+TEST_F(ExtensionWebUITest, NonComponentCannotOverrideKeyboard) {
+  const char kOverrideResource[] = "1.html";
+  auto manifest =
+      base::DictValue()
+          .Set(manifest_keys::kName, "ext")
+          .Set(manifest_keys::kVersion, "0.1")
+          .Set(manifest_keys::kManifestVersion, 2)
+          .Set(api::chrome_url_overrides::ManifestKeys::kChromeUrlOverrides,
+               base::DictValue().Set("keyboard", kOverrideResource));
+  scoped_refptr<const Extension> extension(
+      ExtensionBuilder()
+          .SetManifest(std::move(manifest))
+          .SetLocation(ManifestLocation::kUnpacked)
+          .SetID("abcdefghijabcdefghijabcdefghijaa")
+          .Build());
+  EXPECT_TRUE(URLOverrides::GetChromeURLOverrides(extension.get()).empty());
+  registrar()->AddExtension(extension.get());
+
+  GURL keyboard_url("chrome://keyboard");
+  GURL changed_url = keyboard_url;
+  EXPECT_FALSE(ExtensionUrlOverrides::HandleChromeURLOverride(&changed_url,
+                                                              profile_.get()));
+  EXPECT_EQ(keyboard_url, changed_url);
+}
+
+TEST_F(ExtensionWebUITest, NonComponentCannotOverrideActivationMessage) {
+  const char kOverrideResource[] = "1.html";
+  auto manifest =
+      base::DictValue()
+          .Set(manifest_keys::kName, "ext")
+          .Set(manifest_keys::kVersion, "0.1")
+          .Set(manifest_keys::kManifestVersion, 2)
+          .Set(api::chrome_url_overrides::ManifestKeys::kChromeUrlOverrides,
+               base::DictValue().Set("activationmessage", kOverrideResource));
+  scoped_refptr<const Extension> extension(
+      ExtensionBuilder()
+          .SetManifest(std::move(manifest))
+          .SetLocation(ManifestLocation::kUnpacked)
+          .SetID("abcdefghijabcdefghijabcdefghijaa")
+          .Build());
+  EXPECT_TRUE(URLOverrides::GetChromeURLOverrides(extension.get()).empty());
+  registrar()->AddExtension(extension.get());
+
+  GURL activation_url("chrome://activationmessage");
+  GURL changed_url = activation_url;
+  EXPECT_FALSE(ExtensionUrlOverrides::HandleChromeURLOverride(&changed_url,
+                                                              profile_.get()));
+  EXPECT_EQ(activation_url, changed_url);
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
+TEST_F(ExtensionWebUITest, ComponentKeyboardOverride) {
+  const char kOverrideResource[] = "1.html";
+  auto manifest =
+      base::DictValue()
+          .Set(manifest_keys::kName, "keyboard_app")
+          .Set(manifest_keys::kVersion, "0.1")
+          .Set(manifest_keys::kManifestVersion, 2)
+          .Set(api::chrome_url_overrides::ManifestKeys::kChromeUrlOverrides,
+               base::DictValue().Set("keyboard", kOverrideResource));
+  scoped_refptr<const Extension> extension(
+      ExtensionBuilder()
+          .SetManifest(std::move(manifest))
+          .SetLocation(ManifestLocation::kComponent)
+          .SetID("bbabcdefghijabcdefghijabcdefghij")
+          .Build());
+#if BUILDFLAG(IS_CHROMEOS)
+  EXPECT_FALSE(URLOverrides::GetChromeURLOverrides(extension.get()).empty());
+  registrar()->AddComponentExtension(extension.get());
+
+  GURL keyboard_url("chrome://keyboard");
+  GURL changed_url = keyboard_url;
+  EXPECT_TRUE(ExtensionUrlOverrides::HandleChromeURLOverride(&changed_url,
+                                                             profile_.get()));
+  EXPECT_EQ(extension->GetResourceURL(kOverrideResource), changed_url);
+#else
+  EXPECT_TRUE(URLOverrides::GetChromeURLOverrides(extension.get()).empty());
+#endif
+}
+
+// Tests that an override entry left in prefs for a page the extension no
+// longer declares an override for (e.g. registered by an older browser version
+// that allowed a non-component extension to override chrome://keyboard) is
+// not honored, and is removed on startup validation.
+TEST_F(ExtensionWebUITest, StaleOverrideEntryIsIgnoredAndRemoved) {
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder()
+          .SetManifest(base::DictValue()
+                           .Set(manifest_keys::kName, "ext")
+                           .Set(manifest_keys::kVersion, "0.1")
+                           .Set(manifest_keys::kManifestVersion, 2)
+                           .Set(api::chrome_url_overrides::ManifestKeys::
+                                    kChromeUrlOverrides,
+                                base::DictValue()
+                                    .Set("bookmarks", "bookmarks.html")
+                                    .Set("keyboard", "keyboard.html")))
+          .SetLocation(ManifestLocation::kInternal)
+          .SetID("abcdefghijabcdefghijabcdefghijaa")
+          .Build();
+  const URLOverrides::URLOverrideMap& overrides =
+      URLOverrides::GetChromeURLOverrides(extension.get());
+  EXPECT_TRUE(overrides.contains("bookmarks"));
+  EXPECT_FALSE(overrides.contains("keyboard"));
+
+  const GURL kKeyboardOverrideUrl = extension->GetResourceURL("keyboard.html");
+  const GURL kBookmarksOverrideUrl =
+      extension->GetResourceURL("bookmarks.html");
+
+  // Simulate active entries registered by an older browser version.
+  PrefService* prefs = profile_->GetPrefs();
+  {
+    ScopedDictPrefUpdate update(prefs,
+                                ExtensionUrlOverrides::kExtensionURLOverrides);
+    update->Set("keyboard", base::ListValue().Append(
+                                base::DictValue()
+                                    .Set("entry", kKeyboardOverrideUrl.spec())
+                                    .Set("active", true)));
+    update->Set("bookmarks", base::ListValue().Append(
+                                 base::DictValue()
+                                     .Set("entry", kBookmarksOverrideUrl.spec())
+                                     .Set("active", true)));
+  }
+
+  registrar()->AddExtension(extension.get());
+
+  // The stale keyboard entry must not be honored.
+  const GURL kKeyboardUrl("chrome://keyboard/");
+  GURL changed_url = kKeyboardUrl;
+  EXPECT_FALSE(ExtensionUrlOverrides::HandleChromeURLOverride(&changed_url,
+                                                              profile_.get()));
+  EXPECT_EQ(kKeyboardUrl, changed_url);
+  EXPECT_FALSE(ExtensionUrlOverrides::GetExtensionControllingURL(
+      kKeyboardUrl, profile_.get()));
+  EXPECT_EQ(0u, ExtensionUrlOverrides::GetNumberOfExtensionsOverridingURL(
+                    kKeyboardUrl, profile_.get()));
+
+  // The override that the extension still declares keeps working.
+  const GURL kBookmarksUrl(chrome::kChromeUIBookmarksURL);
+  changed_url = kBookmarksUrl;
+  EXPECT_TRUE(ExtensionUrlOverrides::HandleChromeURLOverride(&changed_url,
+                                                             profile_.get()));
+  EXPECT_EQ(kBookmarksOverrideUrl, changed_url);
+
+  // Startup validation (in response to ExtensionSystem::ready()) removes the
+  // stale entry, and keeps the valid one.
+  static_cast<TestExtensionSystem*>(ExtensionSystem::Get(profile_.get()))
+      ->SetReady();
+  base::RunLoop().RunUntilIdle();
+
+  const base::DictValue& pref_overrides =
+      prefs->GetDict(ExtensionUrlOverrides::kExtensionURLOverrides);
+  const base::ListValue* keyboard_overrides =
+      pref_overrides.FindList("keyboard");
+  ASSERT_TRUE(keyboard_overrides);
+  EXPECT_TRUE(keyboard_overrides->empty());
+  const base::ListValue* bookmarks_overrides =
+      pref_overrides.FindList("bookmarks");
+  ASSERT_TRUE(bookmarks_overrides);
+  ASSERT_EQ(1u, bookmarks_overrides->size());
+  EXPECT_EQ(
+      kBookmarksOverrideUrl.spec(),
+      CHECK_DEREF((*bookmarks_overrides)[0].GetDict().FindString("entry")));
+}
+
 TEST_F(ExtensionWebUITest, OverrideRegistrarObserver) {
   TestOverrideRegistrarObserver observer;
   ExtensionUrlOverridesRegistrar* override_registrar =
@@ -402,16 +568,12 @@ TEST_F(ExtensionWebUITest, TestNumExtensionsOverridingURL) {
                     ntp_url, profile_.get()));
 }
 
-// ChromeOS and Android don't have the System Profile.
-// TODO(crbug.com/531575122): Run this test with TopChromeWebUIProfile so that
-// it also covers ChromeOS.
-#if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
-// Overrides are ignored for profiles with extensions disabled (e.g., System
-// Profile).
-TEST_F(ExtensionWebUITest, OverridesIgnoredWhenExtensionsDisabled) {
-  TestingProfileManager profile_manager(TestingBrowserProcess::GetGlobal());
-  ASSERT_TRUE(profile_manager.SetUp());
-  TestingProfile* system_profile = profile_manager.CreateSystemProfile();
+// The overrides pref isn't read for profiles with extensions disabled (e.g.,
+// TopChromeWebUIProfile).
+TEST_F(ExtensionWebUITest, HandlersSkipPrefWhenExtensionsDisabled) {
+  webui::ScopedTopChromeWebUIProfileForTesting scoped_top_chrome_webui_profile;
+  Profile* top_chrome_webui_profile = webui::GetTopChromeWebUIProfile();
+  ASSERT_TRUE(top_chrome_webui_profile);
 
   const char kOverrideResource[] = "1.html";
   scoped_refptr<const Extension> extension =
@@ -423,7 +585,7 @@ TEST_F(ExtensionWebUITest, OverridesIgnoredWhenExtensionsDisabled) {
   const GURL kBookmarksUrl(chrome::kChromeUIBookmarksURL);
   const GURL kOverrideUrl = extension->GetResourceURL(kOverrideResource);
 
-  // The regular profile applies the override in both directions.
+  // The regular profile applies the override in both directions and counts it.
   registrar()->AddExtension(extension.get());
   GURL url = kBookmarksUrl;
   EXPECT_TRUE(
@@ -432,23 +594,23 @@ TEST_F(ExtensionWebUITest, OverridesIgnoredWhenExtensionsDisabled) {
   EXPECT_TRUE(ExtensionUrlOverrides::HandleChromeURLOverrideReverse(
       &url, profile_.get()));
   EXPECT_EQ(kBookmarksUrl, url);
+  EXPECT_EQ(1u, ExtensionUrlOverrides::GetNumberOfExtensionsOverridingURL(
+                    kBookmarksUrl, profile_.get()));
 
-  // Extensions are disabled for the System Profile, so it can't have overrides
-  // in practice. Add the override directly to check that the handlers would
-  // ignore it even if it did. With no override, they would return false even
-  // without the extensions-disabled check.
-  ExtensionUrlOverrides::RegisterOrActivateChromeURLOverrides(
-      system_profile, URLOverrides::GetChromeURLOverrides(extension.get()));
+  // Extensions are disabled for TopChromeWebUIProfile, and it doesn't register
+  // the overrides pref. The handlers should return false / 0 without reading
+  // the pref, since reading an unregistered pref crashes.
   url = kBookmarksUrl;
-  EXPECT_FALSE(
-      ExtensionUrlOverrides::HandleChromeURLOverride(&url, system_profile));
+  EXPECT_FALSE(ExtensionUrlOverrides::HandleChromeURLOverride(
+      &url, top_chrome_webui_profile));
   EXPECT_EQ(kBookmarksUrl, url);
   url = kOverrideUrl;
   EXPECT_FALSE(ExtensionUrlOverrides::HandleChromeURLOverrideReverse(
-      &url, system_profile));
+      &url, top_chrome_webui_profile));
   EXPECT_EQ(kOverrideUrl, url);
+  EXPECT_EQ(0u, ExtensionUrlOverrides::GetNumberOfExtensionsOverridingURL(
+                    kBookmarksUrl, top_chrome_webui_profile));
 }
-#endif  // !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
 
 class ExtensionWebUIOverrideURLTest : public ExtensionServiceTestWithInstall {
  public:

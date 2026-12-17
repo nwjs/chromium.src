@@ -9,6 +9,7 @@
 
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/default_browser/default_browser_setter.h"
 #include "url/gurl.h"
@@ -21,9 +22,6 @@ enum class DefaultBrowserPromptSurface {
   kModalDialogWithSettingsIllustration = 2,
   kModalDialogWithoutSettingsIllustration = 3,
 };
-
-// Returns whether the default browser framework feature flag is enabled.
-bool IsDefaultBrowserFrameworkEnabled();
 
 // Returns whether the default browser changed os notification feature flag is
 // enabled.
@@ -44,18 +42,22 @@ bool IsDefaultBrowserModalSticky();
 // Returns whether the visual guided setter docking feature flag is enabled.
 bool IsVisualGuidedSetterDockingEnabled();
 
+// Returns whether the Windows default browser monitor should watch parent
+// UrlAssociations keys with trailing-edge debouncing.
+bool IsDefaultBrowserMonitorUrlAssociationsEnabled();
+
 // Returns the UI surface to use for Default Browser Prompt. Defaults to Infobar
 // when the `kDefaultBrowserPromptSurfaces` feature is disabled.
 DefaultBrowserPromptSurface GetDefaultBrowserPromptSurface();
 
 // Returns the type of setter to use for the Default Browser interaction. It
-// will default to `kShellIntegration` when the feature is disabled.
+// will default to `kShellIntegration` when the feature is disabled, or when the
+// selected setter is not supported on this platform (the guided setters are
+// Windows 11 only).
 DefaultBrowserSetterType GetDefaultBrowserSetterType();
 
 // Returns the URL for the visual guided setter.
 GURL GetDefaultBrowserVisualGuideURL();
-
-BASE_DECLARE_FEATURE(kDefaultBrowserFramework);
 
 // Enables the default browser prompt surfaces (e.g. invalidation, reprompt).
 BASE_DECLARE_FEATURE(kDefaultBrowserPromptSurfaces);
@@ -80,7 +82,6 @@ BASE_DECLARE_FEATURE(kPerformDefaultBrowserCheckValidations);
 
 // Enables the framework to show Os Notification when Chrome is no longer the
 // default browser.
-// NOTE: This flag expect that `kDefaultBrowserFramework` is enabled first.
 BASE_DECLARE_FEATURE(kDefaultBrowserChangedOsNotification);
 
 // Enables the framework to support multiple setter. When disabled, the setter
@@ -98,11 +99,19 @@ BASE_DECLARE_FEATURE_PARAM(DefaultBrowserSetterType,
 #if BUILDFLAG(IS_WIN)
 // Parameter for the URL used by the visual guided setter.
 BASE_DECLARE_FEATURE_PARAM(std::string, kDefaultBrowserVisualGuideUrlParam);
+#endif
 
 // Parameter for the maximum amount of time we should wait for the Settings
 // window.
 BASE_DECLARE_FEATURE_PARAM(base::TimeDelta, kFindSettingsTimeout);
-#endif
+
+// Enables watching parent UrlAssociations registry keys on Windows with
+// trailing-edge debouncing.
+BASE_DECLARE_FEATURE(kDefaultBrowserMonitorUrlAssociations);
+
+// Trailing-edge debounce delay for coalescing bursts of registry writes under
+// UrlAssociations before notifying default browser monitor observers.
+BASE_DECLARE_FEATURE_PARAM(base::TimeDelta, kMonitorDebounceDelay);
 
 }  // namespace default_browser
 

@@ -4,6 +4,10 @@
 
 #import "ios/chrome/browser/shared/coordinator/default_browser_promo/non_modal_default_browser_promo_scheduler_scene_agent.h"
 
+#import <memory>
+#import <utility>
+
+#import "base/feature_list.h"
 #import "base/functional/callback_helpers.h"
 #import "base/ios/ios_util.h"
 #import "base/memory/raw_ptr.h"
@@ -21,7 +25,6 @@
 #import "ios/chrome/browser/default_browser/model/utils_test_support.h"
 #import "ios/chrome/browser/default_browser/promo/non_modal/public/default_browser_promo_non_modal_commands.h"
 #import "ios/chrome/browser/default_browser/promo/non_modal/public/default_browser_promo_non_modal_metrics_util.h"
-#import "ios/chrome/browser/default_browser/promo/public/features.h"
 #import "ios/chrome/browser/feature_engagement/model/event_exporter.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/infobars/model/infobar_ios.h"
@@ -33,7 +36,9 @@
 #import "ios/chrome/browser/overlays/model/public/overlay_request_queue.h"
 #import "ios/chrome/browser/overlays/model/test/fake_overlay_presentation_context.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/incognito_state.h"
 #import "ios/chrome/browser/shared/coordinator/scene/test/fake_scene_state.h"
+#import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
@@ -47,6 +52,8 @@
 #import "ios/web/public/test/fakes/fake_navigation_manager.h"
 #import "ios/web/public/test/fakes/fake_web_state.h"
 #import "ios/web/public/test/web_task_environment.h"
+#import "ios/web/public/web_state_observer.h"
+#import "testing/gmock/include/gmock/gmock.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
@@ -54,11 +61,6 @@
 #import "third_party/ocmock/gtest_support.h"
 
 namespace {
-
-std::unique_ptr<KeyedService> BuildFeatureEngagementMockTracker(
-    ProfileIOS* profile) {
-  return std::make_unique<feature_engagement::test::MockTracker>();
-}
 
 class NonModalDefaultBrowserPromoSchedulerSceneAgentTest : public PlatformTest {
  protected:
@@ -68,7 +70,8 @@ class NonModalDefaultBrowserPromoSchedulerSceneAgentTest : public PlatformTest {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         feature_engagement::TrackerFactory::GetInstance(),
-        base::BindRepeating(&BuildFeatureEngagementMockTracker));
+        base::BindOnce(
+            &std::make_unique<feature_engagement::test::MockTracker>));
     profile_ = std::move(builder).Build();
 
     mock_tracker_ = static_cast<feature_engagement::test::MockTracker*>(
@@ -141,6 +144,47 @@ class NonModalDefaultBrowserPromoSchedulerSceneAgentTest : public PlatformTest {
 
   base::RepeatingCallback<void(bool)> BoolArgumentQuitClosure() {
     return base::IgnoreArgs<bool>(run_loop_.QuitClosure());
+  }
+
+  // Stubs `mock_tracker_` so that `feature` passes the eligibility checks.
+  void AllowPromoFeatureEligibility(const base::Feature& feature) {
+    EXPECT_CALL(*mock_tracker_, WouldTriggerHelpUI(testing::Ref(feature)))
+        .WillRepeatedly(testing::Return(true));
+  }
+
+  // Stubs `mock_tracker_` to allow `feature` to trigger.
+  void AllowPromoFeature(const base::Feature& feature) {
+    AllowPromoFeatureEligibility(feature);
+    EXPECT_CALL(*mock_tracker_, ShouldTriggerHelpUI(testing::Ref(feature)))
+        .WillRepeatedly(testing::Return(true));
+  }
+
+  // Allows `feature` to pass eligibility checks but expects it never to be
+  // triggered (i.e. the promo is cancelled before it would show).
+  void ExpectPromoFeatureNeverTriggers(const base::Feature& feature) {
+    AllowPromoFeatureEligibility(feature);
+    EXPECT_CALL(*mock_tracker_, ShouldTriggerHelpUI(testing::Ref(feature)))
+        .Times(0);
+  }
+
+  // Inserts a new `FakeWebState` into the `WebStateList` and returns it.
+  web::FakeWebState* InsertNewWebState(bool activate) {
+    auto web_state = std::make_unique<web::FakeWebState>();
+    web::FakeWebState* raw_web_state = web_state.get();
+    WebStateList::InsertionParams params =
+        WebStateList::InsertionParams::Automatic();
+    if (activate) {
+      params = params.Activate();
+    }
+    browser()->GetWebStateList()->InsertWebState(std::move(web_state), params);
+    return raw_web_state;
+  }
+
+  // Simulates a successful page load on `web_state`.
+  void SimulatePageLoad(web::FakeWebState* web_state) {
+    web_state->SetLoading(true);
+    web_state->OnPageLoaded(web::PageLoadCompletionStatus::SUCCESS);
+    web_state->SetLoading(false);
   }
 
   web::WebTaskEnvironment task_env_{
@@ -231,6 +275,151 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   [promo_commands_handler_ verify];
 }
 
+// Tests that when the app is entered via a first party scheme and the link
+// opens in a new, activated tab, the promo shows after that tab loads.
+TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
+       FirstPartySchemeInNewTabShowsPromo) {
+  AllowPromoFeature(
+      feature_engagement::kIPHiOSPromoNonModalAppSwitcherDefaultBrowserFeature);
+
+  [scheduler_ logUserEnteredAppViaFirstPartyScheme];
+
+  // The link opens in a new tab, which becomes active.
+  web::FakeWebState* new_web_state = InsertNewWebState(/*activate=*/true);
+  SimulatePageLoad(new_web_state);
+
+  [[promo_commands_handler_ expect]
+      showDefaultBrowserNonModalPromoWithReason:
+          NonModalDefaultBrowserPromoReason::PromoReasonAppSwitcher];
+  task_env_.FastForwardBy(base::Seconds(3));
+  EXPECT_OCMOCK_VERIFY(promo_commands_handler_);
+}
+
+// Tests that when the app is entered via a first party scheme with an empty
+// `WebStateList` and the link opens in a new, activated tab, the promo shows
+// after that tab loads.
+TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
+       FirstPartySchemeInNewTabWhenWebStateListEmptyShowsPromo) {
+  browser()->GetWebStateList()->CloseWebStateAt(
+      0, WebStateList::ClosingReason::kDefault);
+  ASSERT_TRUE(browser()->GetWebStateList()->empty());
+  AllowPromoFeature(
+      feature_engagement::kIPHiOSPromoNonModalAppSwitcherDefaultBrowserFeature);
+
+  [scheduler_ logUserEnteredAppViaFirstPartyScheme];
+
+  web::FakeWebState* new_web_state = InsertNewWebState(/*activate=*/true);
+  SimulatePageLoad(new_web_state);
+
+  [[promo_commands_handler_ expect]
+      showDefaultBrowserNonModalPromoWithReason:
+          NonModalDefaultBrowserPromoReason::PromoReasonAppSwitcher];
+  task_env_.FastForwardBy(base::Seconds(3));
+  EXPECT_OCMOCK_VERIFY(promo_commands_handler_);
+}
+
+// Tests that when the app is entered via a first party scheme and a tab is
+// inserted in the background, the scheduler keeps listening to the active tab
+// rather than retargeting to the background tab.
+TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
+       FirstPartySchemeBackgroundNewTabDoesNotRetargetPromo) {
+  AllowPromoFeature(
+      feature_engagement::kIPHiOSPromoNonModalAppSwitcherDefaultBrowserFeature);
+
+  [scheduler_ logUserEnteredAppViaFirstPartyScheme];
+
+  // Inserting a background tab leaves the initial active tab as the target.
+  InsertNewWebState(/*activate=*/false);
+  SimulatePageLoad(test_web_state());
+
+  [[promo_commands_handler_ expect]
+      showDefaultBrowserNonModalPromoWithReason:
+          NonModalDefaultBrowserPromoReason::PromoReasonAppSwitcher];
+  task_env_.FastForwardBy(base::Seconds(3));
+  EXPECT_OCMOCK_VERIFY(promo_commands_handler_);
+}
+
+// Tests that retargeting to an inserted active tab happens at most once per
+// first party scheme entry, so opening a second active tab before page load
+// cancels the promo.
+TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
+       FirstPartySchemeSecondNewTabCancelsPromo) {
+  ExpectPromoFeatureNeverTriggers(
+      feature_engagement::kIPHiOSPromoNonModalAppSwitcherDefaultBrowserFeature);
+
+  [scheduler_ logUserEnteredAppViaFirstPartyScheme];
+
+  // The external link opens in a first new active tab, then the user opens a
+  // second active tab before the first finishes loading.
+  InsertNewWebState(/*activate=*/true);
+  web::FakeWebState* second_web_state = InsertNewWebState(/*activate=*/true);
+  SimulatePageLoad(second_web_state);
+
+  // The strict mock fails if `showDefaultBrowserNonModalPromoWithReason:` is
+  // called.
+  task_env_.FastForwardBy(base::Seconds(3));
+}
+
+// Tests that once the initial tab finishes loading, closing the sole tab and
+// inserting a new active tab cancels the pending promo instead of re-arming it.
+TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
+       FirstPartySchemeNewTabAfterPageLoadCancelsPendingPromo) {
+  ExpectPromoFeatureNeverTriggers(
+      feature_engagement::kIPHiOSPromoNonModalAppSwitcherDefaultBrowserFeature);
+
+  [scheduler_ logUserEnteredAppViaFirstPartyScheme];
+  SimulatePageLoad(test_web_state());
+
+  browser()->GetWebStateList()->CloseWebStateAt(
+      0, WebStateList::ClosingReason::kDefault);
+  web::FakeWebState* new_web_state = InsertNewWebState(/*activate=*/true);
+  SimulatePageLoad(new_web_state);
+
+  // The strict mock fails if `showDefaultBrowserNonModalPromoWithReason:` is
+  // called.
+  task_env_.FastForwardBy(base::Seconds(3));
+}
+
+// Tests that retargeting is only allowed for the first insertion after a first
+// party scheme entry, so a background insertion followed by a new active tab
+// cancels the promo instead of retargeting to the unrelated tab.
+TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
+       FirstPartySchemeBackgroundThenActiveNewTabCancelsPromo) {
+  ExpectPromoFeatureNeverTriggers(
+      feature_engagement::kIPHiOSPromoNonModalAppSwitcherDefaultBrowserFeature);
+
+  [scheduler_ logUserEnteredAppViaFirstPartyScheme];
+
+  InsertNewWebState(/*activate=*/false);
+  web::FakeWebState* new_web_state = InsertNewWebState(/*activate=*/true);
+  SimulatePageLoad(new_web_state);
+
+  // The strict mock fails if `showDefaultBrowserNonModalPromoWithReason:` is
+  // called.
+  task_env_.FastForwardBy(base::Seconds(3));
+}
+
+// Tests that when the link opens in Incognito, a later unrelated new active tab
+// in the main `WebStateList` cancels the promo instead of retargeting.
+TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
+       FirstPartySchemeIncognitoThenNewTabCancelsPromo) {
+  ExpectPromoFeatureNeverTriggers(
+      feature_engagement::kIPHiOSPromoNonModalAppSwitcherDefaultBrowserFeature);
+
+  [scheduler_ logUserEnteredAppViaFirstPartyScheme];
+
+  // The link opens in Incognito, then the user returns to regular mode and
+  // opens a new tab.
+  scene_state_.incognitoState.incognitoContentVisible = YES;
+  scene_state_.incognitoState.incognitoContentVisible = NO;
+  web::FakeWebState* new_web_state = InsertNewWebState(/*activate=*/true);
+  SimulatePageLoad(new_web_state);
+
+  // The strict mock fails if `showDefaultBrowserNonModalPromoWithReason:` is
+  // called.
+  task_env_.FastForwardBy(base::Seconds(3));
+}
+
 // Tests that the completed share event triggers the promo.
 TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
        TestShareCompletedShowsPromo) {
@@ -260,6 +449,95 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
   task_env_.FastForwardBy(base::Seconds(1));
 
   [promo_commands_handler_ verify];
+}
+
+// Tests that if the promo can't be shown when the show timer fires, the pending
+// state is cleared, so a later trigger can show the promo.
+TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
+       FailedShowAttemptDoesNotBlockFuturePromos) {
+  AllowPromoFeatureEligibility(
+      feature_engagement::kIPHiOSPromoNonModalShareDefaultBrowserFeature);
+  EXPECT_CALL(
+      *mock_tracker_,
+      ShouldTriggerHelpUI(testing::Ref(
+          feature_engagement::kIPHiOSPromoNonModalShareDefaultBrowserFeature)))
+      .WillOnce(testing::Return(false))
+      .WillRepeatedly(testing::Return(true));
+
+  // The first attempt is rejected by the tracker when the timer fires. The
+  // strict mock fails if the promo is shown.
+  [scheduler_ logUserFinishedActivityFlow];
+  task_env_.FastForwardBy(base::Seconds(1));
+
+  // A later trigger shows the promo.
+  [scheduler_ logUserFinishedActivityFlow];
+  [[promo_commands_handler_ expect]
+      showDefaultBrowserNonModalPromoWithReason:
+          NonModalDefaultBrowserPromoReason::PromoReasonShare];
+  task_env_.FastForwardBy(base::Seconds(1));
+  EXPECT_OCMOCK_VERIFY(promo_commands_handler_);
+}
+
+// Tests that if the promo becomes ineligible before the show timer fires, the
+// pending state is cleared, so a later trigger can show the promo.
+TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
+       PromoBecomingIneligibleBeforeTimerFiresDoesNotBlockFuturePromos) {
+  // Eligibility is checked several times while scheduling, so it is toggled
+  // around the pending timer rather than stubbed per call.
+  bool eligible = true;
+  EXPECT_CALL(
+      *mock_tracker_,
+      WouldTriggerHelpUI(testing::Ref(
+          feature_engagement::kIPHiOSPromoNonModalShareDefaultBrowserFeature)))
+      .WillRepeatedly(testing::ReturnPointee(&eligible));
+  EXPECT_CALL(
+      *mock_tracker_,
+      ShouldTriggerHelpUI(testing::Ref(
+          feature_engagement::kIPHiOSPromoNonModalShareDefaultBrowserFeature)))
+      .WillRepeatedly(testing::Return(true));
+
+  // Eligible when scheduled, ineligible when the timer fires.
+  [scheduler_ logUserFinishedActivityFlow];
+  eligible = false;
+  task_env_.FastForwardBy(base::Seconds(1));
+  eligible = true;
+
+  // A later trigger shows the promo.
+  [scheduler_ logUserFinishedActivityFlow];
+  [[promo_commands_handler_ expect]
+      showDefaultBrowserNonModalPromoWithReason:
+          NonModalDefaultBrowserPromoReason::PromoReasonShare];
+  task_env_.FastForwardBy(base::Seconds(1));
+  EXPECT_OCMOCK_VERIFY(promo_commands_handler_);
+}
+
+// Tests that if the promo can't be shown when the show timer fires,
+// backgrounding the app afterwards doesn't record a cancel.
+TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
+       FailedShowAttemptDoesNotRecordBackgroundCancel) {
+  AllowPromoFeatureEligibility(
+      feature_engagement::kIPHiOSPromoNonModalShareDefaultBrowserFeature);
+  EXPECT_CALL(
+      *mock_tracker_,
+      ShouldTriggerHelpUI(testing::Ref(
+          feature_engagement::kIPHiOSPromoNonModalShareDefaultBrowserFeature)))
+      .WillRepeatedly(testing::Return(false));
+
+  base::HistogramTester histogram_tester;
+  [scheduler_ logUserFinishedActivityFlow];
+  task_env_.FastForwardBy(base::Seconds(1));
+
+  [[promo_commands_handler_ expect]
+      dismissDefaultBrowserNonModalPromoAnimated:NO];
+  [scheduler_ sceneState:nil
+      transitionedToActivationLevel:SceneActivationLevelBackground];
+  EXPECT_OCMOCK_VERIFY(promo_commands_handler_);
+
+  histogram_tester.ExpectBucketCount("IOS.DefaultBrowserPromo.NonModal.Share",
+                                     NonModalPromoAction::kBackgroundCancel, 0);
+  histogram_tester.ExpectBucketCount(
+      "IOS.DefaultBrowserPromo.NonModal.FirstImpression",
+      NonModalPromoAction::kBackgroundCancel, 0);
 }
 
 // Tests that the promo dismisses automatically after the dismissal time and
@@ -334,23 +612,16 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
 
   [promo_commands_handler_ verify];
 
-  if (IsDefaultBrowserPictureInPictureEnabled()) {
+  if (IsDefaultAppsDestinationAvailable()) {
     [[pip_commands_handler_ expect]
         showPictureInPictureWithConfig:[OCMArg any]];
   } else {
     NSURL* url = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
-    if (@available(iOS 18.3, *)) {
-      if (IsDefaultAppsDestinationAvailable() &&
-          IsUseDefaultAppsDestinationForPromosEnabled()) {
-        url = [NSURL URLWithString:
-                         UIApplicationOpenDefaultApplicationsSettingsURLString];
-      }
-    }
     [[application_ expect] openURL:url options:{} completionHandler:nil];
   }
   [scheduler_ logUserPerformedPromoAction];
 
-  if (IsDefaultBrowserPictureInPictureEnabled()) {
+  if (IsDefaultAppsDestinationAvailable()) {
     [pip_commands_handler_ verify];
   } else {
     [application_ verify];
@@ -411,7 +682,7 @@ TEST_F(NonModalDefaultBrowserPromoSchedulerSceneAgentTest,
 
   [promo_commands_handler_ verify];
 
-  if (IsDefaultBrowserPictureInPictureEnabled()) {
+  if (IsDefaultAppsDestinationAvailable()) {
     OCMStub(
         [pip_commands_handler_ showPictureInPictureWithConfig:[OCMArg any]]);
   }

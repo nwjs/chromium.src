@@ -9,8 +9,8 @@
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/remote.h"
 
-// Base class used by SafeMediaMetadataParser and SafeAudioVideoChecker to
-// retrieve a mojo::Remote<MediaParser>.
+// Base class used by SafeMediaMetadataParser to retrieve a
+// mojo::Remote<MediaParser>.
 class MediaParserProvider {
  public:
   MediaParserProvider();
@@ -19,6 +19,10 @@ class MediaParserProvider {
   MediaParserProvider& operator=(const MediaParserProvider&) = delete;
 
   virtual ~MediaParserProvider();
+
+  // Uses this parser on the next retrieval instead of launching a service.
+  void SetMediaParserForTesting(
+      mojo::PendingRemote<chrome::mojom::MediaParser> parser);
 
  protected:
   // Acquires the remote MediaParser interface asynchronously from a new
@@ -46,6 +50,7 @@ class MediaParserProvider {
   void OnMediaParserCreatedImpl(
       mojo::PendingRemote<chrome::mojom::MediaParser> remote_media_parser);
 
+  mojo::PendingRemote<chrome::mojom::MediaParser> media_parser_for_testing_;
   mojo::Remote<chrome::mojom::MediaParserFactory> remote_media_parser_factory_;
   mojo::Remote<chrome::mojom::MediaParser> remote_media_parser_;
 };

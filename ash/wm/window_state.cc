@@ -45,6 +45,7 @@
 #include "base/check_is_test.h"
 #include "base/check_op.h"
 #include "base/containers/fixed_flat_map.h"
+#include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/notimplemented.h"
@@ -65,8 +66,10 @@
 #include "ui/compositor/animation_throughput_reporter.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animator.h"
+#include "ui/compositor/layer_owner.h"
 #include "ui/compositor/layer_tree_owner.h"
 #include "ui/compositor/scoped_layer_animation_settings.h"
+#include "ui/decoration/decoration.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
@@ -75,6 +78,7 @@
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
 #include "ui/wm/core/coordinate_conversion.h"
+#include "ui/wm/core/decoration_controller.h"
 #include "ui/wm/core/ime_util_chromeos.h"
 #include "ui/wm/core/window_util.h"
 
@@ -838,7 +842,8 @@ void WindowState::OnRevertDrag(const gfx::PointF& location) {
 }
 
 void WindowState::OnActivationLost() {
-  if (IsPip()) {
+  const PipParams* pip_params = window_->GetProperty(kPipParamsKey);
+  if (IsPip() && (!pip_params || !pip_params->activatable)) {
     views::Widget::GetWidgetForNativeWindow(window_)
         ->widget_delegate()
         ->SetCanActivate(false);
@@ -1112,7 +1117,8 @@ void WindowState::SetBoundsDirect(const gfx::Rect& bounds_in_parent) {
     // of the screen, which makes the snap fraction logic fail. Ensure to snap
     // it again.
     if (IsPip() && !is_dragged() &&
-        !Shell::Get()->pip_controller()->is_tucked()) {
+        !Shell::Get()->pip_controller()->is_tucked() &&
+        PipPositioner::IsAutoLayout(this)) {
       wm::ConvertRectToScreen(window_->GetRootWindow(), &actual_new_bounds);
       actual_new_bounds = CollisionDetectionUtils::GetRestingPosition(
           display, actual_new_bounds,
@@ -1168,6 +1174,7 @@ void WindowState::SetBoundsDirectAnimated(
     }
     ui::Layer* layer = window_->layer();
     ui::ScopedLayerAnimationSettings slide_settings(layer->GetAnimator());
+    slide_settings.AddObserver(CreateDecorationHidingObserver(window_));
     std::optional<ui::AnimationThroughputReporter> reporter;
     // Intentionally record the same `histogram_name` even if a different
     // animation scheme is used behind the scenes.
@@ -1231,8 +1238,19 @@ void WindowState::SetBoundsDirectAnimated(
   // cleaned up after the animation completes.
   // Specify |set_bounds| to true here to keep the old bounds in the child
   // windows of |window|.
+  // The decoration (e.g. shadow) is not copied to the old layers, because it
+  // may already have been updated for the new state. It stays in the new layer
+  // and is hidden during the animation.
   std::unique_ptr<ui::LayerTreeOwner> old_layer_owner =
-      wm::RecreateLayers(window_);
+      wm::RecreateLayersWithClosure(
+          window_,
+          base::BindRepeating(
+              [](ui::LayerOwner* decoration,
+                 ui::LayerOwner* owner) -> std::unique_ptr<ui::Layer> {
+                return owner == decoration ? nullptr : owner->RecreateLayer();
+              },
+              base::Unretained(static_cast<ui::LayerOwner*>(
+                  wm::DecorationController::GetDecorationForWindow(window_)))));
 
   // Resize the window to the new size, which will force a layout and paint.
   SetBoundsDirect(target_bounds);
@@ -1256,9 +1274,13 @@ void WindowState::OnPrePipStateChange(WindowStateType old_window_state_type) {
     // widget may not exit in some unit tests.
     // TODO(oshima): Fix unit tests and add DCHECK.
     if (widget) {
-      widget->widget_delegate()->SetCanActivate(false);
-      if (widget->IsActive())
-        widget->Deactivate();
+      const PipParams* pip_params = window_->GetProperty(kPipParamsKey);
+      if (!pip_params || !pip_params->activatable) {
+        widget->widget_delegate()->SetCanActivate(false);
+        if (widget->IsActive()) {
+          widget->Deactivate();
+        }
+      }
       Shell::Get()->focus_cycler()->AddWidget(widget);
     }
     wm::SetWindowVisibilityAnimationType(
@@ -1547,9 +1569,6 @@ void WindowState::OnWindowDestroying(aura::Window* window) {
 
   MaybeRecordPartialDuration();
 
-  auto* widget = views::Widget::GetWidgetForNativeWindow(window);
-  if (widget)
-    Shell::Get()->focus_cycler()->RemoveWidget(widget);
   if (delegate_) {
     delegate_->OnWindowDestroying();
   }
@@ -1589,7 +1608,8 @@ void WindowState::OnWindowVisibilityChanged(aura::Window* window,
       // updated when it transitions from minimized to PiP. In this case, snap
       // fraction is updated in
       // `ClientControlledShellSurface::OnPostWidgetCommit`.
-      if (!PipPositioner::HasSnapFraction(this) && !IsArcWindow(window)) {
+      if (!PipPositioner::HasSnapFraction(this) && !IsArcWindow(window) &&
+          PipPositioner::IsAutoLayout(this)) {
         PipPositioner::SaveSnapFraction(this, window_->GetBoundsInScreen());
       }
       Shell::Get()->pip_controller()->SetPipWindow(window);

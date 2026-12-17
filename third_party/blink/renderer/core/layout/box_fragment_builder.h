@@ -153,7 +153,11 @@ class CORE_EXPORT BoxFragmentBuilder final : public FragmentBuilder {
   }
 
   const BlockBreakToken* PreviousBreakToken() const {
-    return To<BlockBreakToken>(previous_break_token_);
+    const auto* break_token = To<BlockBreakToken>(previous_break_token_);
+    // There should be no break tokens if the node is display-locked, since that
+    // makes it monolithic.
+    DCHECK(!break_token || !Node().ChildLayoutBlockedByDisplayLock());
+    return break_token;
   }
 
   // Use the block-size setters/getters further down instead of the inherited
@@ -374,12 +378,9 @@ class CORE_EXPORT BoxFragmentBuilder final : public FragmentBuilder {
   void AddResult(
       const LayoutResult&,
       const LogicalOffset,
-      std::optional<BoxStrut> margins,
+      std::optional<BoxStrut> margins = std::nullopt,
       std::optional<PhysicalBoxStrut> relative_insets = std::nullopt,
       const OofInlineContainer<LogicalOffset>* inline_container = nullptr);
-  // AddResult() with the default margin computation.
-  void AddResult(const LayoutResult& child_layout_result,
-                 const LogicalOffset offset);
 
   // Add a child fragment and propagate info from it. Called by AddResult().
   // Other callers should call AddResult() instead of this when possible, since
@@ -387,6 +388,7 @@ class CORE_EXPORT BoxFragmentBuilder final : public FragmentBuilder {
   void AddChild(
       const PhysicalFragment&,
       const LogicalOffset&,
+      std::optional<BoxStrut> margins = std::nullopt,
       const MarginStrut* margin_strut = nullptr,
       bool is_self_collapsing = false,
       std::optional<PhysicalBoxStrut> relative_insets = std::nullopt,

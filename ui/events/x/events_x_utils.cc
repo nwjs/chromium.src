@@ -193,9 +193,14 @@ int GetEventFlagsForButton(int button) {
       return ui::EF_MIDDLE_MOUSE_BUTTON;
     case 3:
       return ui::EF_RIGHT_MOUSE_BUTTON;
+    // X buttons 8 and 9 come from BTN_SIDE and BTN_EXTRA; 10 and 11 come from
+    // BTN_FORWARD and BTN_BACK with the evdev and libinput drivers. Map them
+    // the same way the Wayland backend maps those evdev codes.
     case 8:
+    case 11:
       return ui::EF_BACK_MOUSE_BUTTON;
     case 9:
+    case 10:
       return ui::EF_FORWARD_MOUSE_BUTTON;
     default:
       return 0;
@@ -353,6 +358,9 @@ base::TimeTicks TimeTicksFromXEvent(const x11::Event& xev) {
     }
     return TimeTicksFromXEventTime(device->time);
   }
+  if (auto* pinch = xev.As<x11::Input::GesturePinchEvent>()) {
+    return TimeTicksFromXEventTime(pinch->time);
+  }
   NOTREACHED();
 }
 
@@ -379,6 +387,16 @@ EventType EventTypeFromXEvent(const x11::Event& xev) {
   if (auto* key = xev.As<x11::KeyEvent>()) {
     return key->opcode == x11::KeyEvent::Press ? EventType::kKeyPressed
                                                : EventType::kKeyReleased;
+  }
+  if (auto* pinch = xev.As<x11::Input::GesturePinchEvent>()) {
+    switch (pinch->opcode) {
+      case x11::Input::GesturePinchEvent::Begin:
+        return EventType::kGesturePinchBegin;
+      case x11::Input::GesturePinchEvent::Update:
+        return EventType::kGesturePinchUpdate;
+      case x11::Input::GesturePinchEvent::End:
+        return EventType::kGesturePinchEnd;
+    }
   }
   TouchFactory* touch_factory = TouchFactory::GetInstance();
   auto* xievent = xev.As<x11::Input::DeviceEvent>();
@@ -571,6 +589,9 @@ int EventFlagsFromXEvent(const x11::Event& xev) {
       }
     }
   }
+  if (auto* pinch = xev.As<x11::Input::GesturePinchEvent>()) {
+    return GetEventFlagsFromXState(pinch->mods.effective);
+  }
   return 0;
 }
 
@@ -604,6 +625,10 @@ gfx::Point EventLocationFromXEvent(const x11::Event& xev) {
 #endif  // BUILDFLAG(IS_CHROMEOS)
     return gfx::Point(static_cast<int>(x), static_cast<int>(y));
   }
+  if (auto* pinch = xev.As<x11::Input::GesturePinchEvent>()) {
+    return gfx::Point(Fp1616ToDouble(pinch->event_x),
+                      Fp1616ToDouble(pinch->event_y));
+  }
   return gfx::Point();
 }
 
@@ -621,6 +646,10 @@ gfx::Point EventSystemLocationFromXEvent(const x11::Event& xev) {
   if (auto* xievent = xev.As<x11::Input::DeviceEvent>()) {
     return gfx::Point(Fp1616ToDouble(xievent->root_x),
                       Fp1616ToDouble(xievent->root_y));
+  }
+  if (auto* pinch = xev.As<x11::Input::GesturePinchEvent>()) {
+    return gfx::Point(Fp1616ToDouble(pinch->root_x),
+                      Fp1616ToDouble(pinch->root_y));
   }
   return gfx::Point();
 }
@@ -712,7 +741,10 @@ PointerDetails GetStylusPointerDetailsFromXEvent(const x11::Event& xev) {
     // default: empty details with kMouse
     return PointerDetails(EventPointerType::kMouse);
   }
-  PointerDetails p(EventPointerType::kPen);
+  PointerDetails p(
+      ui::DeviceDataManagerX11::GetInstance()->IsEraserXInputEvent(xev)
+          ? EventPointerType::kEraser
+          : EventPointerType::kPen);
   // NOTE: id is not set here
   p.force = GetStylusForceFromXEvent(xev);
   p.tilt_x = GetStylusTiltXFromXEvent(xev);

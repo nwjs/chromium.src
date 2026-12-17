@@ -7,28 +7,42 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/containers/flat_set.h"
+#include "base/json/json_writer.h"
+#include "base/run_loop.h"
+#include "base/strings/strcat.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "content/browser/declarative_performance_observer/declarative_performance_observer_coordinator.h"
 #include "content/browser/declarative_performance_observer/declarative_performance_observer_store.h"
+#include "content/browser/preloading/prerender/prerender_host.h"
+#include "content/browser/preloading/prerender/prerender_host_registry.h"
 #include "content/browser/storage_partition_impl.h"
+#include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/content_browser_client.h"
+#include "content/public/browser/navigation_throttle_registry.h"
 #include "content/public/browser/storage_partition_config.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/test/mock_navigation_handle.h"
 #include "content/public/test/mock_render_process_host.h"
 #include "content/public/test/navigation_simulator.h"
+#include "content/public/test/prerender_test_util.h"
+#include "content/public/test/test_navigation_throttle.h"
+#include "content/public/test/test_navigation_throttle_inserter.h"
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/test_storage_partition.h"
 #include "content/public/test/test_utils.h"
+#include "content/public/test/web_contents_tester.h"
 #include "content/test/storage_partition_test_helpers.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "mojo/public/cpp/test_support/test_utils.h"
 #include "net/base/net_errors.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/test/test_network_context.h"
@@ -139,6 +153,16 @@ class TestNetworkContext : public network::TestNetworkContext {
   base::OnceClosure quit_closure_;
 };
 
+// The store runs its work on a background DB sequence. Round-trips one
+// operation through it so that any previously posted read or write, and its
+// reply, have completed.
+void FlushStore(DeclarativePerformanceObserverStore* store,
+                const url::Origin& origin) {
+  base::RunLoop barrier;
+  store->SetEarlyFailurePolicy(origin, true, barrier.QuitClosure());
+  barrier.Run();
+}
+
 class DeclarativePerformanceObserverTest : public RenderViewHostTestHarness {
  public:
   DeclarativePerformanceObserverTest() {
@@ -154,10 +178,14 @@ class DeclarativePerformanceObserverTest : public RenderViewHostTestHarness {
   }
 
   void CreateObserver(NavigationHandle* navigation_handle) {
-    DeclarativePerformanceObserver::CreateForCurrentDocument(main_rfh(),
+    CreateObserverFor(main_rfh(), navigation_handle);
+  }
+
+  void CreateObserverFor(RenderFrameHost* rfh,
+                         NavigationHandle* navigation_handle) {
+    DeclarativePerformanceObserver::CreateForCurrentDocument(rfh,
                                                              navigation_handle);
-    auto* observer =
-        DeclarativePerformanceObserver::GetForCurrentDocument(main_rfh());
+    auto* observer = DeclarativePerformanceObserver::GetForCurrentDocument(rfh);
     if (observer) {
       observer->SetStoragePartitionForTesting(&storage_partition_);
     }
@@ -230,14 +258,17 @@ TEST_F(DeclarativePerformanceObserverTest, RecordsVisibilityStateOnCommit) {
   EXPECT_EQ(*(endEntry->FindString("name")), "session-end-event");
 }
 
-TEST_F(DeclarativePerformanceObserverTest, ObservesVisibilityFlips) {
+// Verifies that the first transition to `Visibility::HIDDEN` immediately
+// dispatches the single session report and ignores subsequent visibility
+// transitions and marks.
+TEST_F(DeclarativePerformanceObserverTest, FlushesOnceOnFirstVisibilityHidden) {
   const GURL kPageURL("https://example.com/index.html");
   const std::string kEndpoint("telemetry");
 
   auto policy = network::mojom::DeclarativePerformanceObserverPolicy::New();
   policy->reporting_endpoint = kEndpoint;
-  policy->entry_types.push_back(
-      network::mojom::PerformanceEntryType::kVisibilityState);
+  policy->entry_types = {network::mojom::PerformanceEntryType::kVisibilityState,
+                         network::mojom::PerformanceEntryType::kMark};
 
   MockNavigationHandle navigation_handle(kPageURL, main_rfh());
   navigation_handle.set_has_committed(true);
@@ -252,38 +283,34 @@ TEST_F(DeclarativePerformanceObserverTest, ObservesVisibilityFlips) {
       DeclarativePerformanceObserver::GetForCurrentDocument(main_rfh());
   ASSERT_TRUE(observer);
 
-  observer->OnVisibilityChanged(Visibility::HIDDEN);
-  observer->OnVisibilityChanged(Visibility::VISIBLE);
+  auto make_mark = [](const char* name) {
+    std::vector<blink::mojom::DeclarativePerformanceEntryPtr> entries;
+    entries.push_back(blink::mojom::DeclarativePerformanceEntry::NewMark(
+        blink::mojom::DeclarativePerformanceMark::New(
+            name, base::Milliseconds(120), std::nullopt)));
+    return entries;
+  };
 
-  // Trigger unload to flush metrics
-  DeclarativePerformanceObserver::DeleteForCurrentDocument(main_rfh());
+  observer->DidObservePerformanceEntries(make_mark("load_mark"));
+  observer->OnVisibilityChanged(Visibility::HIDDEN);
 
   ASSERT_EQ(network_context_.reports().size(), 1u);
+  ASSERT_EQ(network_context_.send_reports_for_source_calls().size(), 1u);
 
-  const auto& report = network_context_.reports()[0];
-  const base::ListValue* entries = report.body.FindList("entries");
+  const base::ListValue* entries =
+      network_context_.reports()[0].body.FindList("entries");
   ASSERT_TRUE(entries);
   ASSERT_EQ(entries->size(), 4u);
+  EXPECT_EQ(*(*entries)[0].GetDict().FindString("name"), "visible");
+  EXPECT_EQ(*(*entries)[1].GetDict().FindString("name"), "load_mark");
+  EXPECT_EQ(*(*entries)[2].GetDict().FindString("name"), "hidden");
+  EXPECT_EQ(*(*entries)[3].GetDict().FindString("entryType"), "session-end");
 
-  const base::Value& entry0_val = (*entries)[0];
-  const base::DictValue* entry0 = entry0_val.GetIfDict();
-  ASSERT_TRUE(entry0);
-  EXPECT_EQ(*(entry0->FindString("name")), "visible");
-
-  const base::Value& entry1_val = (*entries)[1];
-  const base::DictValue* entry1 = entry1_val.GetIfDict();
-  ASSERT_TRUE(entry1);
-  EXPECT_EQ(*(entry1->FindString("name")), "hidden");
-
-  const base::Value& entry2_val = (*entries)[2];
-  const base::DictValue* entry2 = entry2_val.GetIfDict();
-  ASSERT_TRUE(entry2);
-  EXPECT_EQ(*(entry2->FindString("name")), "visible");
-
-  const base::Value& entry3_val = (*entries)[3];
-  const base::DictValue* entry3 = entry3_val.GetIfDict();
-  ASSERT_TRUE(entry3);
-  EXPECT_EQ(*(entry3->FindString("entryType")), "session-end");
+  observer->OnVisibilityChanged(Visibility::VISIBLE);
+  observer->DidObservePerformanceEntries(make_mark("post_hidden_mark"));
+  observer->OnVisibilityChanged(Visibility::HIDDEN);
+  DeclarativePerformanceObserver::DeleteForCurrentDocument(main_rfh());
+  EXPECT_EQ(network_context_.reports().size(), 1u);
 }
 
 TEST_F(DeclarativePerformanceObserverTest, RecordsNavigationTiming) {
@@ -600,6 +627,87 @@ TEST_F(DeclarativePerformanceObserverTest, RecordsPerformanceMarks) {
   EXPECT_EQ(*(detail->GetDict().FindString("key")), "value");
 }
 
+// Verifies that entries whose `TimeDelta` timestamps saturated to
+// `TimeDelta::Max()` or `TimeDelta::Min()` (e.g. `performance.mark` with
+// `startTime` above `int64_t` max microseconds) are omitted without
+// reporting a bad Mojo message, while valid entries in the same batch are
+// preserved.
+TEST_F(DeclarativePerformanceObserverTest, SkipsEntriesWithSaturatedTimeDelta) {
+  const GURL kPageURL("https://example.com/index.html");
+
+  auto policy = network::mojom::DeclarativePerformanceObserverPolicy::New();
+  policy->reporting_endpoint = "telemetry";
+  policy->entry_types = {
+      network::mojom::PerformanceEntryType::kMark,
+      network::mojom::PerformanceEntryType::kLargestContentfulPaint};
+
+  MockNavigationHandle navigation_handle(kPageURL, main_rfh());
+  navigation_handle.set_has_committed(true);
+  navigation_handle.set_is_in_primary_main_frame(true);
+  ON_CALL(navigation_handle, GetDeclarativePerformanceObserverPolicy())
+      .WillByDefault(testing::Return(policy.get()));
+  CreateObserver(&navigation_handle);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+  mojo::Remote<blink::mojom::DeclarativePerformanceObserverHost>
+      observer_remote;
+  DeclarativePerformanceObserver::Bind(
+      main_rfh(), observer_remote.BindNewPipeAndPassReceiver());
+
+  std::vector<blink::mojom::DeclarativePerformanceEntryPtr> entries;
+  entries.push_back(blink::mojom::DeclarativePerformanceEntry::NewMark(
+      blink::mojom::DeclarativePerformanceMark::New(
+          "saturated_max_mark", base::Milliseconds(1e16), std::nullopt)));
+  entries.push_back(blink::mojom::DeclarativePerformanceEntry::NewMark(
+      blink::mojom::DeclarativePerformanceMark::New(
+          "saturated_min_mark", base::TimeDelta::Min(), std::nullopt)));
+  entries.push_back(blink::mojom::DeclarativePerformanceEntry::NewMark(
+      blink::mojom::DeclarativePerformanceMark::New(
+          "valid_mark", base::Milliseconds(120), std::nullopt)));
+  entries.push_back(blink::mojom::DeclarativePerformanceEntry::NewLcp(
+      blink::mojom::DeclarativeLargestContentfulPaint::New(
+          base::TimeDelta::Max(), 450, base::Milliseconds(150),
+          base::Milliseconds(120), "bad-start", "https://example.com/a.png",
+          "IMG")));
+  entries.push_back(blink::mojom::DeclarativePerformanceEntry::NewLcp(
+      blink::mojom::DeclarativeLargestContentfulPaint::New(
+          base::Milliseconds(150), 450, base::TimeDelta::Max(),
+          base::Milliseconds(120), "bad-render", "https://example.com/b.png",
+          "IMG")));
+  entries.push_back(blink::mojom::DeclarativePerformanceEntry::NewLcp(
+      blink::mojom::DeclarativeLargestContentfulPaint::New(
+          base::Milliseconds(150), 450, base::Milliseconds(150),
+          base::TimeDelta::Min(), "bad-load", "https://example.com/c.png",
+          "IMG")));
+  entries.push_back(blink::mojom::DeclarativePerformanceEntry::NewLcp(
+      blink::mojom::DeclarativeLargestContentfulPaint::New(
+          base::Milliseconds(150), 450, base::Milliseconds(150),
+          base::Milliseconds(120), "valid-hero", "https://example.com/hero.png",
+          "IMG")));
+
+  observer_remote->DidObservePerformanceEntries(std::move(entries));
+  observer_remote.FlushForTesting();
+  EXPECT_FALSE(bad_message_observer.got_bad_message());
+
+  DeclarativePerformanceObserver::DeleteForCurrentDocument(main_rfh());
+
+  ASSERT_EQ(network_context_.reports().size(), 1u);
+  const base::ListValue* report_entries =
+      network_context_.reports()[0].body.FindList("entries");
+  ASSERT_TRUE(report_entries);
+  ASSERT_EQ(report_entries->size(), 2u);
+
+  const base::DictValue& mark_entry = (*report_entries)[0].GetDict();
+  EXPECT_EQ(*mark_entry.FindString("entryType"), "mark");
+  EXPECT_EQ(*mark_entry.FindString("name"), "valid_mark");
+  EXPECT_EQ(mark_entry.FindDouble("startTime"), 120.0);
+
+  const base::DictValue& lcp_entry = (*report_entries)[1].GetDict();
+  EXPECT_EQ(*lcp_entry.FindString("entryType"), "largest-contentful-paint");
+  EXPECT_EQ(*lcp_entry.FindString("id"), "valid-hero");
+  EXPECT_EQ(lcp_entry.FindDouble("startTime"), 150.0);
+}
+
 TEST_F(DeclarativePerformanceObserverTest, RecordsLargestContentfulPaint) {
   const GURL kPageURL("https://example.com/index.html");
   const std::string kEndpoint("telemetry");
@@ -801,6 +909,164 @@ TEST_F(DeclarativePerformanceObserverTest, RecordsPrerenderActivation) {
   EXPECT_EQ(*(nav_entry->FindDouble("activationStart")), 123.0);
 }
 
+class DeclarativePerformanceObserverPrerenderTest
+    : public DeclarativePerformanceObserverTest {
+ protected:
+  // Stores one early failure report for `url`'s origin, then starts and commits
+  // a prerender for `url`. Returns the prerendered main frame.
+  RenderFrameHost* SeedEarlyFailureAndCommitPrerender(const GURL& url) {
+    const url::Origin origin = url::Origin::Create(url);
+    auto* partition =
+        static_cast<StoragePartitionImpl*>(main_rfh()->GetStoragePartition());
+    auto* store = partition->GetDeclarativePerformanceObserverStore();
+    store->SetEarlyFailurePolicy(origin, true);
+
+    NavigationHandleTiming failure_timing;
+    testing::NiceMock<MockNavigationHandle> failed_handle(url, main_rfh());
+    ON_CALL(failed_handle, GetNavigationHandleTiming())
+        .WillByDefault(testing::ReturnRef(failure_timing));
+    DeclarativePerformanceObserver::RecordEarlyNavigationFailure(&failed_handle,
+                                                                 partition);
+    FlushStore(store, origin);
+
+    return WebContentsTester::For(web_contents())
+        ->AddPrerenderAndCommitNavigation(url);
+  }
+
+  // Attaches an observer opted in to early failure capture to `rfh`, as the
+  // commit of `url` in a prerendered main frame would.
+  void CreatePrerenderObserver(RenderFrameHost* rfh, const GURL& url) {
+    auto policy = network::mojom::DeclarativePerformanceObserverPolicy::New();
+    policy->reporting_endpoint = "telemetry";
+    policy->capture_early_failures = true;
+    policy->entry_types.push_back(
+        network::mojom::PerformanceEntryType::kNavigation);
+
+    NavigationHandleTiming timing;
+    testing::NiceMock<MockNavigationHandle> navigation_handle(url, rfh);
+    navigation_handle.set_has_committed(true);
+    ON_CALL(navigation_handle, GetDeclarativePerformanceObserverPolicy())
+        .WillByDefault(testing::Return(policy.get()));
+    ON_CALL(navigation_handle, GetNavigationHandleTiming())
+        .WillByDefault(testing::ReturnRef(timing));
+    ON_CALL(navigation_handle, IsInPrerenderedMainFrame())
+        .WillByDefault(testing::Return(true));
+    CreateObserverFor(rfh, &navigation_handle);
+  }
+
+ private:
+  test::ScopedPrerenderFeatureList prerender_feature_list_;
+};
+
+TEST_F(DeclarativePerformanceObserverPrerenderTest,
+       SkipsReportForDiscardedPrerender) {
+  const GURL kInitialURL("https://example.com/index.html");
+  const GURL kPrerenderURL("https://example.com/prerender.html");
+
+  test::ScopedPrerenderWebContentsDelegate delegate(*web_contents());
+  WebContentsTester::For(web_contents())->NavigateAndCommit(kInitialURL);
+
+  RenderFrameHost* prerender_rfh =
+      WebContentsTester::For(web_contents())
+          ->AddPrerenderAndCommitNavigation(kPrerenderURL);
+  ASSERT_TRUE(prerender_rfh);
+  ASSERT_EQ(prerender_rfh->GetLifecycleState(),
+            RenderFrameHost::LifecycleState::kPrerendering);
+
+  auto policy = network::mojom::DeclarativePerformanceObserverPolicy::New();
+  policy->reporting_endpoint = "telemetry";
+  policy->entry_types.push_back(
+      network::mojom::PerformanceEntryType::kNavigation);
+
+  MockNavigationHandle navigation_handle(kPrerenderURL, prerender_rfh);
+  navigation_handle.set_has_committed(true);
+  ON_CALL(navigation_handle, GetDeclarativePerformanceObserverPolicy())
+      .WillByDefault(testing::Return(policy.get()));
+  NavigationHandleTiming timing;
+  ON_CALL(navigation_handle, GetNavigationHandleTiming())
+      .WillByDefault(testing::ReturnRef(timing));
+  CreateObserverFor(prerender_rfh, &navigation_handle);
+
+  auto* registry =
+      static_cast<WebContentsImpl*>(web_contents())->GetPrerenderHostRegistry();
+  PrerenderHost* host = registry->FindHostByUrlForTesting(kPrerenderURL);
+  ASSERT_TRUE(host);
+  // PrerenderHostRegistry erases the host from its map synchronously but
+  // destroys the PrerenderHost, and with it the RenderFrameHost, on a later
+  // task. The flush under test runs from RenderFrameDeleted, so wait for that
+  // rather than for the registry lookup to start failing.
+  RenderFrameDeletedObserver deleted_observer(prerender_rfh);
+  registry->CancelHost(host->prerender_host_id(),
+                       PrerenderFinalStatus::kDestroyed);
+  ASSERT_TRUE(deleted_observer.WaitUntilDeleted());
+
+  EXPECT_TRUE(network_context_.reports().empty());
+}
+
+TEST_F(DeclarativePerformanceObserverPrerenderTest,
+       DoesNotDrainEarlyFailureStoreWhilePrerendering) {
+  const GURL kInitialURL("https://example.com/index.html");
+  const GURL kPrerenderURL("https://example.com/prerender.html");
+
+  test::ScopedPrerenderWebContentsDelegate delegate(*web_contents());
+  WebContentsTester::For(web_contents())->NavigateAndCommit(kInitialURL);
+
+  RenderFrameHost* prerender_rfh =
+      SeedEarlyFailureAndCommitPrerender(kPrerenderURL);
+  ASSERT_TRUE(prerender_rfh);
+  ASSERT_EQ(prerender_rfh->GetLifecycleState(),
+            RenderFrameHost::LifecycleState::kPrerendering);
+
+  CreatePrerenderObserver(prerender_rfh, kPrerenderURL);
+
+  auto* partition =
+      static_cast<StoragePartitionImpl*>(main_rfh()->GetStoragePartition());
+  FlushStore(partition->GetDeclarativePerformanceObserverStore(),
+             url::Origin::Create(kPrerenderURL));
+
+  EXPECT_TRUE(network_context_.reports().empty());
+}
+
+TEST_F(DeclarativePerformanceObserverPrerenderTest,
+       SendsDeferredEarlyFailureReportsOnPrerenderActivation) {
+  const GURL kInitialURL("https://example.com/index.html");
+  const GURL kPrerenderURL("https://example.com/prerender.html");
+  const url::Origin kPrerenderOrigin = url::Origin::Create(kPrerenderURL);
+
+  test::ScopedPrerenderWebContentsDelegate delegate(*web_contents());
+  WebContentsTester::For(web_contents())->NavigateAndCommit(kInitialURL);
+
+  RenderFrameHost* prerender_rfh =
+      SeedEarlyFailureAndCommitPrerender(kPrerenderURL);
+  ASSERT_TRUE(prerender_rfh);
+  CreatePrerenderObserver(prerender_rfh, kPrerenderURL);
+
+  auto* partition =
+      static_cast<StoragePartitionImpl*>(main_rfh()->GetStoragePartition());
+  auto* store = partition->GetDeclarativePerformanceObserverStore();
+
+  // Precondition: the stored report is still deferred at this point. Without
+  // it the assertion below would hold even if nothing happened on activation.
+  FlushStore(store, kPrerenderOrigin);
+  ASSERT_TRUE(network_context_.reports().empty());
+
+  WebContentsTester::For(web_contents())
+      ->ActivatePrerenderedPage(kPrerenderURL);
+
+  FlushStore(store, kPrerenderOrigin);
+
+  ASSERT_EQ(network_context_.reports().size(), 1u);
+  const base::ListValue* entries =
+      network_context_.reports()[0].body.FindList("entries");
+  ASSERT_TRUE(entries);
+  ASSERT_EQ(entries->size(), 1u);
+  const base::DictValue* entry = (*entries)[0].GetIfDict();
+  ASSERT_TRUE(entry);
+  EXPECT_EQ(*(entry->FindString("entryType")), "navigation");
+  EXPECT_EQ(*(entry->FindString("name")), kPrerenderOrigin.GetURL().spec());
+  EXPECT_EQ(entry->Find("error"), nullptr);
+}
+
 TEST_F(DeclarativePerformanceObserverTest,
        RecordsEarlyFailureAsSeparateReportOnOptIn) {
   const GURL kPageURL("https://example.com/index.html");
@@ -816,8 +1082,8 @@ TEST_F(DeclarativePerformanceObserverTest,
   testing::NiceMock<MockNavigationHandle> failed_handle(kPageURL, main_rfh());
   ON_CALL(failed_handle, GetNavigationHandleTiming())
       .WillByDefault(testing::ReturnRef(default_timing));
-  DeclarativePerformanceObserver::RecordEarlyNavigationFailure(
-      &failed_handle, partition, net::ERR_CONNECTION_REFUSED);
+  DeclarativePerformanceObserver::RecordEarlyNavigationFailure(&failed_handle,
+                                                               partition);
 
   base::RunLoop barrier;
   partition->GetDeclarativePerformanceObserverStore()->SetEarlyFailurePolicy(
@@ -871,9 +1137,8 @@ TEST_F(DeclarativePerformanceObserverTest,
   const base::DictValue* failure_nav_entry = failure_entry_val.GetIfDict();
   ASSERT_TRUE(failure_nav_entry);
   EXPECT_EQ(*(failure_nav_entry->FindString("entryType")), "navigation");
-  const base::DictValue* error_dict = failure_nav_entry->FindDict("error");
-  ASSERT_TRUE(error_dict);
-  EXPECT_EQ(*(error_dict->FindString("netError")), "ERR_CONNECTION_REFUSED");
+  EXPECT_EQ(*(failure_nav_entry->FindString("name")), kOrigin.GetURL().spec());
+  EXPECT_EQ(failure_nav_entry->Find("error"), nullptr);
 
   // Second report: Main document session timing (visibility-state and
   // session-end)
@@ -883,6 +1148,81 @@ TEST_F(DeclarativePerformanceObserverTest,
   const base::ListValue* main_entries = main_report.body.FindList("entries");
   ASSERT_TRUE(main_entries);
   ASSERT_EQ(main_entries->size(), 2u);
+}
+
+// Verifies that pre-header early failure entries omit the non-standard `error`
+// key and leave DNS/connect/SSL milestones at 0 even if
+// `NavigationHandleTiming` holds timestamps (for example from a prior redirect
+// hop).
+TEST_F(DeclarativePerformanceObserverTest,
+       RecordsEarlyFailureWithZeroNetworkTimingsAndNoErrorKey) {
+  const GURL kPageURL("https://example.com/path?q=1");
+  const url::Origin kOrigin = url::Origin::Create(kPageURL);
+  auto* partition =
+      static_cast<StoragePartitionImpl*>(main_rfh()->GetStoragePartition());
+  ASSERT_TRUE(partition);
+  auto* store = partition->GetDeclarativePerformanceObserverStore();
+  store->SetEarlyFailurePolicy(kOrigin, true);
+
+  const base::TimeTicks nav_start =
+      base::TimeTicks::Now() - base::Milliseconds(100);
+
+  // Populate complete DNS/connect/SSL timings on the handle to confirm
+  // `RecordEarlyNavigationFailure` ignores them rather than reporting a prior
+  // hop's timings for a failed request.
+  NavigationHandleTiming prior_hop_timing;
+  prior_hop_timing.first_request_domain_lookup_start_time =
+      nav_start + base::Milliseconds(1);
+  prior_hop_timing.first_request_domain_lookup_end_time =
+      nav_start + base::Milliseconds(2);
+  prior_hop_timing.final_request_domain_lookup_start_time =
+      nav_start + base::Milliseconds(10);
+  prior_hop_timing.final_request_domain_lookup_end_time =
+      nav_start + base::Milliseconds(25);
+  prior_hop_timing.final_request_connect_start_time =
+      nav_start + base::Milliseconds(30);
+  prior_hop_timing.final_request_connect_end_time =
+      nav_start + base::Milliseconds(40);
+  prior_hop_timing.final_request_ssl_start_time =
+      nav_start + base::Milliseconds(35);
+
+  testing::NiceMock<MockNavigationHandle> handle(kPageURL, main_rfh());
+  ON_CALL(handle, NavigationStart()).WillByDefault(testing::Return(nav_start));
+  ON_CALL(handle, GetNavigationHandleTiming())
+      .WillByDefault(testing::ReturnRef(prior_hop_timing));
+  DeclarativePerformanceObserver::RecordEarlyNavigationFailure(&handle,
+                                                               partition);
+
+  FlushStore(store, kOrigin);
+
+  base::ListValue reports;
+  base::RunLoop take_loop;
+  store->TakeEarlyFailureReports(
+      kOrigin, base::BindOnce(
+                   [](base::ListValue* out, base::OnceClosure quit,
+                      base::ListValue res) {
+                     *out = std::move(res);
+                     std::move(quit).Run();
+                   },
+                   &reports, take_loop.QuitClosure()));
+  take_loop.Run();
+
+  ASSERT_EQ(reports.size(), 1u);
+
+  const base::DictValue* entry = reports[0].GetIfDict();
+  ASSERT_TRUE(entry);
+  EXPECT_EQ(*(entry->FindString("name")), kOrigin.GetURL().spec());
+  EXPECT_EQ(*(entry->FindString("entryType")), "navigation");
+  EXPECT_EQ(entry->Find("error"), nullptr);
+  EXPECT_GE(*(entry->FindDouble("duration")), 100.0);
+  EXPECT_DOUBLE_EQ(*(entry->FindDouble("requestStart")), 0.0);
+  EXPECT_DOUBLE_EQ(*(entry->FindDouble("responseStart")), 0.0);
+  EXPECT_DOUBLE_EQ(*(entry->FindDouble("domainLookupStart")), 0.0);
+  EXPECT_DOUBLE_EQ(*(entry->FindDouble("domainLookupEnd")), 0.0);
+  EXPECT_DOUBLE_EQ(*(entry->FindDouble("connectStart")), 0.0);
+  EXPECT_DOUBLE_EQ(*(entry->FindDouble("connectEnd")), 0.0);
+  EXPECT_DOUBLE_EQ(*(entry->FindDouble("secureConnectionStart")), 0.0);
+  EXPECT_DOUBLE_EQ(*(entry->FindDouble("activationStart")), 0.0);
 }
 
 TEST_F(DeclarativePerformanceObserverTest, Enforces640KBFIFOQuota) {
@@ -906,8 +1246,8 @@ TEST_F(DeclarativePerformanceObserverTest, Enforces640KBFIFOQuota) {
   ON_CALL(sample_handle, GetNavigationHandleTiming())
       .WillByDefault(testing::ReturnRef(default_timing));
   for (int i = 0; i < 20; ++i) {
-    DeclarativePerformanceObserver::RecordEarlyNavigationFailure(
-        &sample_handle, partition, net::ERR_CONNECTION_REFUSED);
+    DeclarativePerformanceObserver::RecordEarlyNavigationFailure(&sample_handle,
+                                                                 partition);
   }
 
   base::RunLoop barrier;
@@ -926,8 +1266,17 @@ TEST_F(DeclarativePerformanceObserverTest, Enforces640KBFIFOQuota) {
                    },
                    &reports, run_loop2.QuitClosure()));
   run_loop2.Run();
-  EXPECT_GE(reports.size(), 10u);
-  EXPECT_LE(reports.size(), 13u);
+  // The 4096-byte quota must retain recent entries without exceeding the cap
+  // while evicting older entries from the 20 recorded failures.
+  EXPECT_GT(reports.size(), 0u);
+  EXPECT_LT(reports.size(), 20u);
+  size_t total_bytes = 0;
+  for (const base::Value& report : reports) {
+    std::optional<std::string> json = base::WriteJson(report);
+    ASSERT_TRUE(json.has_value());
+    total_bytes += json->size();
+  }
+  EXPECT_LE(total_bytes, 4096u);
 }
 
 TEST_F(DeclarativePerformanceObserverTest,
@@ -1267,8 +1616,8 @@ TEST_F(DeclarativePerformanceObserverTest,
       .WillByDefault(testing::ReturnRef(default_timing));
 
   // Try to record early failure.
-  DeclarativePerformanceObserver::RecordEarlyNavigationFailure(
-      &failed_handle, partition, net::ERR_CONNECTION_REFUSED);
+  DeclarativePerformanceObserver::RecordEarlyNavigationFailure(&failed_handle,
+                                                               partition);
 
   // Take reports to verify no reports were saved.
   base::RunLoop run_loop;
@@ -1816,6 +2165,119 @@ TEST_F(DeclarativePerformanceObserverTest,
   EXPECT_EQ(network_context_.dropped_reports_due_to_expired_source(), 0u);
   ASSERT_EQ(network_context_.reports().size(), 1u);
   EXPECT_EQ(network_context_.reports()[0].type, "performance-observer");
+}
+
+// Verifies through `NavigationRequest` that post-header abort flushing:
+// 1) skips renderer-only entry types (`mark`), opaque commit origins via
+//    `GetOriginToCommit()` (`CSP: sandbox`), and throttle cancellations
+//    (`CANCELING` / `WILL_FAIL_REQUEST`), and
+// 2) immediately queues the session report (`navigation`, `visibility-state`,
+//    and `session-end`) without `capture-early-failures` and expires the
+//    transient reporting source on eligible pre-commit aborts.
+TEST_F(DeclarativePerformanceObserverTest,
+       FlushesAbortedPostHeaderNavigationForEligibleOriginsOnly) {
+  const GURL kAbortedURL("https://user:pass@example.com/page?q=1#section");
+  const GURL kSanitizedURL("https://example.com/page?q=1");
+  web_contents()->WasShown();
+
+  auto* storage_partition =
+      static_cast<StoragePartitionImpl*>(main_rfh()->GetStoragePartition());
+  mojo::Receiver<network::mojom::NetworkContext> network_context_receiver(
+      &network_context_);
+  storage_partition->SetNetworkContextForTesting(
+      network_context_receiver.BindNewPipeAndPassRemote());
+
+  auto make_headers = [](std::string_view entry_types, bool sandbox = false) {
+    auto headers =
+        base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK");
+    headers->AddHeader("Reporting-Endpoints",
+                       "telemetry_sink=\"https://example.com/report\"");
+    headers->AddHeader(
+        "Performance-Observer",
+        base::StrCat(
+            {"report-to=\"telemetry_sink\", entry-types=(", entry_types, ")"}));
+    if (sandbox) {
+      headers->AddHeader("Content-Security-Policy", "sandbox");
+    }
+    return headers;
+  };
+
+  // 1. Renderer-only entry types (`mark`) produce no browser-side entries.
+  {
+    auto sim = NavigationSimulator::CreateBrowserInitiated(kAbortedURL,
+                                                           web_contents());
+    sim->Start();
+    sim->SetResponseHeaders(make_headers("\"mark\""));
+    sim->AbortCommit();
+    storage_partition->FlushNetworkInterfaceForTesting();
+    EXPECT_TRUE(network_context_.reports().empty());
+  }
+
+  // 2. Opaque commit origin (`CSP: sandbox`) aborted before commit: no report.
+  {
+    auto sim = NavigationSimulator::CreateBrowserInitiated(kAbortedURL,
+                                                           web_contents());
+    sim->Start();
+    sim->SetResponseHeaders(
+        make_headers("\"navigation\" \"visibility-state\"", /*sandbox=*/true));
+    sim->AbortCommit();
+    storage_partition->FlushNetworkInterfaceForTesting();
+    EXPECT_TRUE(network_context_.reports().empty());
+  }
+
+  // 3. Throttle `CANCEL` in `WillProcessResponse` (`CANCELING` /
+  // `WILL_FAIL_REQUEST`): no report.
+  {
+    TestNavigationThrottleInserter inserter(
+        web_contents(),
+        base::BindRepeating([](NavigationThrottleRegistry& registry) {
+          auto throttle = std::make_unique<TestNavigationThrottle>(registry);
+          throttle->SetResponse(TestNavigationThrottle::WILL_PROCESS_RESPONSE,
+                                TestNavigationThrottle::SYNCHRONOUS,
+                                NavigationThrottle::CANCEL);
+          registry.AddThrottle(std::move(throttle));
+        }));
+    auto sim = NavigationSimulator::CreateBrowserInitiated(kAbortedURL,
+                                                           web_contents());
+    sim->Start();
+    sim->SetResponseHeaders(
+        make_headers("\"navigation\" \"visibility-state\""));
+    sim->ReadyToCommit();
+    storage_partition->FlushNetworkInterfaceForTesting();
+    EXPECT_TRUE(network_context_.reports().empty());
+  }
+
+  // 4. Eligible secure non-opaque navigation aborted before commit: flushes
+  // immediately without `capture-early-failures` and expires the source.
+  {
+    auto sim = NavigationSimulator::CreateBrowserInitiated(kAbortedURL,
+                                                           web_contents());
+    sim->Start();
+    sim->SetResponseHeaders(
+        make_headers("\"navigation\" \"visibility-state\""));
+    sim->AbortCommit();
+    storage_partition->FlushNetworkInterfaceForTesting();
+  }
+
+  ASSERT_EQ(network_context_.reports().size(), 1u);
+  EXPECT_EQ(network_context_.dropped_reports_due_to_expired_source(), 0u);
+  const auto& report = network_context_.reports()[0];
+  EXPECT_EQ(report.type, "performance-observer");
+  EXPECT_EQ(report.group, "telemetry_sink");
+  EXPECT_EQ(report.url, kSanitizedURL);
+  ASSERT_TRUE(report.reporting_source.has_value());
+  EXPECT_TRUE(
+      network_context_.expired_sources().contains(*report.reporting_source));
+
+  const base::ListValue* entries = report.body.FindList("entries");
+  ASSERT_TRUE(entries);
+  ASSERT_EQ(entries->size(), 3u);
+  EXPECT_EQ(*(*entries)[0].GetDict().FindString("entryType"), "navigation");
+  EXPECT_EQ(*(*entries)[0].GetDict().FindString("name"), kSanitizedURL.spec());
+  EXPECT_EQ(*(*entries)[1].GetDict().FindString("entryType"),
+            "visibility-state");
+  EXPECT_EQ(*(*entries)[1].GetDict().FindString("name"), "visible");
+  EXPECT_EQ(*(*entries)[2].GetDict().FindString("entryType"), "session-end");
 }
 
 }  // namespace

@@ -28,7 +28,12 @@ import static org.chromium.chrome.browser.touch_to_fill.TouchToFillPasswordManag
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.TextUtils;
+import android.text.style.StyleSpan;
 
 import androidx.annotation.Px;
 import androidx.appcompat.content.res.AppCompatResources;
@@ -60,8 +65,7 @@ import org.chromium.components.embedder_support.util.Origin;
 import org.chromium.components.favicon.LargeIconBridge;
 import org.chromium.components.favicon.LargeIconBridge.LargeIconCallback;
 import org.chromium.components.image_fetcher.ImageFetcher;
-import org.chromium.components.url_formatter.SchemeDisplay;
-import org.chromium.components.url_formatter.UrlFormatter;
+import org.chromium.net.NetworkTrafficAnnotationTag;
 import org.chromium.ui.modelutil.ListModel;
 import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
 import org.chromium.ui.modelutil.PropertyModel;
@@ -79,6 +83,48 @@ import java.util.Set;
  */
 @NullMarked
 class TouchToFillPasswordManagerMediator {
+    private static final NetworkTrafficAnnotationTag TRAFFIC_ANNOTATION =
+            NetworkTrafficAnnotationTag.createComplete(
+                    "shared_password_android_avatars",
+                    """
+                    semantics {
+                        sender: "Shared password notification"
+                        description:
+                            "Downloads sender profile images for the notification about "
+                            "received passwords in the password-selection sheet."
+                        trigger:
+                            "The password-selection sheet displays received credentials whose "
+                            "sharing notification has not yet been shown."
+                        data:
+                            "Sender profile image URLs stored with the received credentials. "
+                            "Passwords and usernames are not sent by this image request."
+                        destination: GOOGLE_OWNED_SERVICE
+                        user_data { type: SENSITIVE_URL }
+                        internal { contacts { owners: "chrome/browser/touch_to_fill/password_manager/android/OWNERS" } }
+                        last_reviewed: "2026-11-17"
+                    }
+                    policy {
+                        cookies_allowed: NO
+                        setting:
+                            "There is no separate password-sharing or avatar setting. Users "
+                            "can stop receiving new shared passwords by turning off password "
+                            "synchronization or signing out. Avatar requests can still use "
+                            "credentials received previously."
+                        chrome_policy { SyncDisabled { SyncDisabled: true } }
+                        chrome_policy {
+                            SyncTypesListDisabled {
+                                SyncTypesListDisabled: { entries: "passwords" }
+                            }
+                        }
+                        chrome_policy {
+                            PasswordSharingEnabled {
+                                policy_options { mode: MANDATORY }
+                                PasswordSharingEnabled: false
+                            }
+                        }
+                    }
+                    """);
+
     static final String UMA_TOUCH_TO_FILL_DISMISSAL_REASON =
             "PasswordManager.TouchToFill.DismissalReason";
     static final String UMA_TOUCH_TO_FILL_CREDENTIAL_INDEX =
@@ -113,6 +159,7 @@ class TouchToFillPasswordManagerMediator {
 
     void showCredentials(
             GURL url,
+            String displayOrigin,
             boolean isOriginSecure,
             List<CredentialBase> credentials,
             boolean showMorePasskeys,
@@ -133,7 +180,11 @@ class TouchToFillPasswordManagerMediator {
                         .with(TITLE, getTitle(credentials))
                         .with(
                                 SUBTITLE,
-                                getSubtitle(url, isOriginSecure, triggerSubmission, credentials))
+                                getSubtitle(
+                                        displayOrigin,
+                                        isOriginSecure,
+                                        triggerSubmission,
+                                        credentials))
                         // TODO(crbug.com/40278443): Use the TTF resource provider instead
                         // and use a 32dp icon.
                         .with(
@@ -260,25 +311,35 @@ class TouchToFillPasswordManagerMediator {
         return mContext.getString(R.string.touch_to_fill_sheet_uniform_title);
     }
 
-    private String getSubtitle(
-            GURL url,
+    private CharSequence getSubtitle(
+            String displayOrigin,
             boolean isOriginSecure,
             boolean triggerSubmission,
             List<CredentialBase> credentials) {
         assert mContext != null;
-        String formattedUrl =
-                UrlFormatter.formatUrlForSecurityDisplay(url, SchemeDisplay.OMIT_HTTP_AND_HTTPS);
         List<Credential> sharedCredentials = getSharedPasswordsThatRequireNotification(credentials);
         if (sharedCredentials.size() == 1) {
-            return mContext.getString(
-                    R.string.touch_to_fill_sheet_shared_passwords_one_password_subtitle,
-                    "<b>" + sharedCredentials.get(0).getSenderName() + "</b>",
-                    formattedUrl);
+            SpannableString senderName =
+                    new SpannableString(sharedCredentials.get(0).getSenderName());
+            senderName.setSpan(
+                    new StyleSpan(Typeface.BOLD),
+                    0,
+                    senderName.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            // Unlike getString(), expandTemplate() keeps the span of the
+            // sender name.
+            return TextUtils.expandTemplate(
+                    mContext.getString(
+                            R.string.touch_to_fill_sheet_shared_passwords_one_password_subtitle,
+                            "^1",
+                            "^2"),
+                    senderName,
+                    displayOrigin);
         }
         if (sharedCredentials.size() > 1) {
             return mContext.getString(
                     R.string.touch_to_fill_sheet_shared_passwords_multiple_passwords_subtitle,
-                    formattedUrl);
+                    displayOrigin);
         }
 
         if (triggerSubmission) {
@@ -286,12 +347,12 @@ class TouchToFillPasswordManagerMediator {
                     isOriginSecure
                             ? R.string.touch_to_fill_sheet_subtitle_submission
                             : R.string.touch_to_fill_sheet_subtitle_insecure_submission,
-                    formattedUrl);
+                    displayOrigin);
         } else {
             return isOriginSecure
-                    ? formattedUrl
+                    ? displayOrigin
                     : mContext.getString(
-                            R.string.touch_to_fill_sheet_subtitle_not_secure, formattedUrl);
+                            R.string.touch_to_fill_sheet_subtitle_not_secure, displayOrigin);
         }
     }
 
@@ -530,7 +591,9 @@ class TouchToFillPasswordManagerMediator {
             for (GURL url : mUrls) {
                 mImageFetcher.fetchImage(
                         ImageFetcher.Params.create(
-                                url, ImageFetcher.PASSWORD_BOTTOM_SHEET_CLIENT_NAME),
+                                url,
+                                ImageFetcher.PASSWORD_BOTTOM_SHEET_CLIENT_NAME,
+                                TRAFFIC_ANNOTATION),
                         this::onImageFetched);
             }
         }

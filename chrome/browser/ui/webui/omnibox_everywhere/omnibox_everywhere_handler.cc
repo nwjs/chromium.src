@@ -25,11 +25,13 @@
 #include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere_service.h"
 #include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_omnibox_client.h"
+#include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_utils.h"
 #include "chrome/browser/ui/webui/metrics_reporter/metrics_reporter.h"
 #include "chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_hotkey_bubble_view.h"
 #include "chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
 #include "chrome/common/webui_url_constants.h"
+#include "chrome/grit/generated_resources.h"
 #include "components/omnibox/browser/aim_eligibility_service.h"
 #include "components/omnibox/browser/omnibox_pref_names.h"
 #include "components/omnibox/browser/searchbox.mojom-shared.h"
@@ -105,8 +107,8 @@ class OmniboxEverywhereClient : public ContextualOmniboxClient {
   // web_contents_->OpenURL(...) directly on the WebContents, which for
   // Omnibox Everywhere is the standalone popup widget. Omnibox Everywhere
   // routes all navigations to the browser window and dismisses the popup via
-  // OmniboxEverywhereService::OpenUrl, so we intentionally override and bypass
-  // the base class navigation.
+  // OmniboxEverywhereService::OpenQueryUrl, so we intentionally override and
+  // bypass the base class navigation.
   void OnAutocompleteAccept(
       const GURL& destination_url,
       TemplateURLRef::PostContent* post_content,
@@ -120,14 +122,14 @@ class OmniboxEverywhereClient : public ContextualOmniboxClient {
       const AutocompleteMatch& match,
       const AutocompleteMatch& alternative_nav_match) override {
     if (service_) {
-      service_->OpenUrl(destination_url, disposition, transition);
+      service_->OpenQueryUrl(destination_url, disposition, transition);
     }
   }
 
   void OpenUrl(GURL gurl,
                ui::mojom::WindowOpenDisposition disposition) override {
     if (service_) {
-      service_->OpenUrl(gurl, disposition, ui::PAGE_TRANSITION_GENERATED);
+      service_->OpenQueryUrl(gurl, disposition, ui::PAGE_TRANSITION_GENERATED);
     }
   }
 
@@ -189,6 +191,8 @@ OmniboxEverywhereHandler::OmniboxEverywhereHandler(
         &g_browser_process->profile_manager()->GetProfileAttributesStorage());
   }
   PushFreState();
+  PushSearchEngineInfo();
+  PushProfileInfo();
 
   // Explicitly initialize the `InputStateModel` for the standalone Omnibox
   // Everywhere searchbox. This ensures that dynamic context menu items and
@@ -233,23 +237,27 @@ void OmniboxEverywhereHandler::OnDriveUploadClicked(
 void OmniboxEverywhereHandler::StartScreenshare(
     bool prefer_entire_screen,
     StartScreenshareCallback callback) {
-  if (!service_ ||
-      !omnibox_everywhere::prefs::IsScreenshotDisclosureAccepted(profile_)) {
-    std::move(callback).Run(std::nullopt);
-    return;
+  if (auto* omnibox_everywhere_ui =
+          OmniboxContextMenuController::GetOmniboxEverywhereUI(web_contents_)) {
+    omnibox_everywhere_ui->ExecuteScreenshotOption(
+        prefer_entire_screen ? OmniboxEverywhereUI::kScreenshotEntireScreen
+                             : OmniboxEverywhereUI::kScreenshotWindow,
+        screenshare_controller_ ? screenshare_controller_->GetWeakPtr()
+                                : nullptr);
   }
-  ContextualSearchboxHandler::StartScreenshare(prefer_entire_screen,
-                                               std::move(callback));
+  std::move(callback).Run(std::nullopt);
 }
 
 void OmniboxEverywhereHandler::CaptureRegionScreenshot(
     CaptureRegionScreenshotCallback callback) {
-  if (!service_ ||
-      !omnibox_everywhere::prefs::IsScreenshotDisclosureAccepted(profile_)) {
-    std::move(callback).Run(std::nullopt);
-    return;
+  if (auto* omnibox_everywhere_ui =
+          OmniboxContextMenuController::GetOmniboxEverywhereUI(web_contents_)) {
+    omnibox_everywhere_ui->ExecuteScreenshotOption(
+        OmniboxEverywhereUI::kScreenshotRegion,
+        screenshare_controller_ ? screenshare_controller_->GetWeakPtr()
+                                : nullptr);
   }
-  ContextualSearchboxHandler::CaptureRegionScreenshot(std::move(callback));
+  std::move(callback).Run(std::nullopt);
 }
 
 void OmniboxEverywhereHandler::CleanupDrivePicker() {
@@ -341,19 +349,34 @@ void OmniboxEverywhereHandler::OnAiModeEligibilityOrPrefChanged() {
   }
 }
 
+void OmniboxEverywhereHandler::ProcessContextAndOpenUrl(
+    GURL url,
+    const ui::mojom::WindowOpenDisposition disposition) {
+  ContextualSearchboxHandler::ProcessContextAndOpenUrl(
+      std::move(url),
+      OmniboxEverywhereService::ShouldOpenQueryInNewWindow(disposition)
+          ? ui::mojom::WindowOpenDisposition::kNewWindow
+          : disposition);
+}
+
 void OmniboxEverywhereHandler::OpenUrl(
     GURL url,
     const ui::mojom::WindowOpenDisposition disposition,
     base::OnceCallback<void(content::NavigationHandle&)>
         navigation_handle_callback) {
   if (service_) {
-    service_->OpenUrl(url, disposition, ui::PAGE_TRANSITION_GENERATED,
-                      std::move(navigation_handle_callback));
+    service_->OpenQueryUrl(url, disposition, ui::PAGE_TRANSITION_GENERATED,
+                           std::move(navigation_handle_callback));
   }
 }
 
 bool OmniboxEverywhereHandler::SupportsKeywordMode() const {
   return true;
+}
+
+void OmniboxEverywhereHandler::OnTemplateURLServiceChanged() {
+  ContextualSearchboxHandler::OnTemplateURLServiceChanged();
+  PushSearchEngineInfo();
 }
 
 void OmniboxEverywhereHandler::DismissFre(searchbox::mojom::FreStage stage) {
@@ -513,6 +536,33 @@ void OmniboxEverywhereHandler::PushProfileInfo() {
   page()->UpdateProfileInfo(GURL(profile_avatar_url),
                             base::UTF16ToUTF8(display_name),
                             base::UTF16ToUTF8(entry->GetUserName()));
+}
+
+// static
+searchbox::mojom::SearchEngineInfoPtr
+OmniboxEverywhereHandler::GetSearchEngineInfo(
+    const TemplateURLService* template_url_service) {
+  const TemplateURL* default_provider =
+      template_url_service ? template_url_service->GetDefaultSearchProvider()
+                           : nullptr;
+  if (!default_provider) {
+    return nullptr;
+  }
+  auto info = searchbox::mojom::SearchEngineInfo::New();
+  info->placeholder_text = l10n_util::GetStringFUTF8(
+      IDS_OMNIBOX_PLACEHOLDER_TEXT, default_provider->short_name());
+  info->icon_path = GetDefaultSearchProviderIcon(template_url_service,
+                                                 /*is_dark_mode=*/false);
+  info->dark_mode_icon_path =
+      GetDefaultSearchProviderIcon(template_url_service, /*is_dark_mode=*/true);
+  return info;
+}
+
+void OmniboxEverywhereHandler::PushSearchEngineInfo() {
+  if (!page_.is_bound()) {
+    return;
+  }
+  page()->SetSearchEngineInfo(GetSearchEngineInfo(GetTemplateURLService()));
 }
 
 void OmniboxEverywhereHandler::AddFileContextToPage(

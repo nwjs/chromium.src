@@ -32,8 +32,11 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -50,7 +53,10 @@ import android.view.View;
 import android.widget.TextView;
 
 import androidx.annotation.Nullable;
+import androidx.fragment.app.FragmentManager;
+import androidx.lifecycle.Lifecycle;
 import androidx.preference.Preference;
+import androidx.preference.PreferenceScreen;
 import androidx.test.espresso.contrib.RecyclerViewActions;
 import androidx.test.espresso.intent.Intents;
 import androidx.test.filters.LargeTest;
@@ -108,6 +114,7 @@ import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.safety_hub.SafetyHubFragment;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
 import org.chromium.chrome.browser.search_engines.settings.SearchEngineSettings;
+import org.chromium.chrome.browser.settings.startup.OnStartupSettingsFragment;
 import org.chromium.chrome.browser.signin.SigninAndHistorySyncActivityLauncherImpl;
 import org.chromium.chrome.browser.signin.services.DisplayableProfileData;
 import org.chromium.chrome.browser.subscription_eligibility.SubscriptionEligibilityService;
@@ -120,6 +127,9 @@ import org.chromium.chrome.browser.sync.settings.SignInPreference;
 import org.chromium.chrome.browser.tasks.tab_management.TabsSettings;
 import org.chromium.chrome.browser.toolbar.settings.AddressBarSettingsFragment;
 import org.chromium.chrome.browser.tracing.settings.DeveloperSettings;
+import org.chromium.chrome.browser.ttc.TtcKeyedService;
+import org.chromium.chrome.browser.ttc.TtcKeyedServiceFactory;
+import org.chromium.chrome.browser.ttc.settings.TtcSettings;
 import org.chromium.chrome.browser.ui.default_browser_promo.DefaultBrowserPromoUtils;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConfig;
@@ -129,12 +139,19 @@ import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncCoor
 import org.chromium.chrome.browser.ui.signin.SigninAndHistorySyncActivityLauncher;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncConfig;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
+import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.util.ChromeRenderTestRule;
 import org.chromium.chrome.test.util.browser.signin.SigninTestRule;
 import org.chromium.components.browser_ui.accessibility.AccessibilitySettings;
 import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
 import org.chromium.components.browser_ui.site_settings.SiteSettings;
+import org.chromium.components.browser_ui.styles.NewLabelUtils;
+import org.chromium.components.feature_engagement.EventConstants;
+import org.chromium.components.feature_engagement.FeatureConstants;
+import org.chromium.components.feature_engagement.FeatureProperties;
 import org.chromium.components.feature_engagement.Tracker;
+import org.chromium.components.feature_engagement.UiFormat;
 import org.chromium.components.policy.test.annotations.Policies;
 import org.chromium.components.search_engines.TemplateUrl;
 import org.chromium.components.search_engines.TemplateUrlService;
@@ -148,6 +165,8 @@ import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.test.util.GmsCoreVersionRestriction;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Test for {@link MainSettings}. Main purpose is to have a quick confidence check on the xml. */
@@ -170,6 +189,9 @@ public class MainSettingsFragmentTest {
 
     private final SyncTestRule mSyncTestRule = new SyncTestRule();
 
+    private final AutoResetCtaTransitTestRule mCtaTestRule =
+            ChromeTransitTestRules.fastAutoResetCtaActivityRule();
+
     private final SettingsTestRule<MainSettings> mSettingsTestRule =
             new SettingsTestRule<>(MainSettings.class);
 
@@ -179,7 +201,10 @@ public class MainSettingsFragmentTest {
 
     @Rule
     public final RuleChain mRuleChain =
-            RuleChain.outerRule(mSyncTestRule).around(mHomepageTestRule).around(mSettingsTestRule);
+            RuleChain.outerRule(mSyncTestRule)
+                    .around(mCtaTestRule)
+                    .around(mHomepageTestRule)
+                    .around(mSettingsTestRule);
 
     @Rule
     public ChromeRenderTestRule mRenderTestRule =
@@ -208,6 +233,8 @@ public class MainSettingsFragmentTest {
 
     @Before
     public void setup() {
+        Intents.init();
+        mCtaTestRule.startOnBlankPage();
         // ObservableSupplier needs a Looper.
         if (Looper.myLooper() == null) {
             Looper.prepare();
@@ -217,7 +244,9 @@ public class MainSettingsFragmentTest {
         SigninAndHistorySyncActivityLauncherImpl.setLauncherForTest(
                 mSigninAndHistorySyncActivityLauncher);
         DeveloperSettings.setIsEnabledForTests(true);
-        Intents.init();
+
+        // Keep render tests consistent by suppressing "new" labels.
+        TrackerFactory.setTrackerForTests(mTestTracker);
 
         when(mSigninAndHistorySyncActivityLauncher
                         .createBottomSheetSigninCoordinatorAndObserveAddAccountResult(
@@ -258,8 +287,8 @@ public class MainSettingsFragmentTest {
     /** Test for the "Account" section. */
     @Test
     @SmallTest
+    @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
     public void testStartup() {
-        FeatureOverrides.disable(ChromeFeatureList.ANDROID_BOTTOM_BAR);
         startSettings();
 
         // For non-signed-in users, the section contains the generic header.
@@ -316,7 +345,7 @@ public class MainSettingsFragmentTest {
     @Test
     @SmallTest
     @EnableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION)
-    public void testSettingsIaReorganization_dropsHeadersAndGroupsRowsBySection() {
+    public void testSettingsIaReorganization_dropsHeadersAndGroupsRows() {
         startSettings();
 
         // The category headers are removed from the screen.
@@ -326,15 +355,173 @@ public class MainSettingsFragmentTest {
         Assert.assertNull(mMainSettings.findPreference(MainSettings.PREF_BASICS_SECTION));
         Assert.assertNull(mMainSettings.findPreference(ADVANCED_SECTION));
 
-        // Each row reports the header it used to sit under as its section id.
+        // Each row reports its top-level group as its section id.
         assertSectionId(
-                MainSettings.PREF_ACCOUNT_AND_GOOGLE_SERVICES_SECTION,
-                MainSettings.PREF_GOOGLE_SERVICES);
-        assertSectionId(MainSettings.PREF_BASICS_SECTION, MainSettings.PREF_SEARCH_ENGINE);
-        assertSectionId(MainSettings.PREF_BASICS_SECTION, "privacy");
-        assertSectionId(MainSettings.PREF_BASICS_SECTION, MainSettings.PREF_AUTOFILL_AND_PASSWORDS);
-        assertSectionId(ADVANCED_SECTION, MainSettings.PREF_DOWNLOADS);
-        assertSectionId(ADVANCED_SECTION, "about_chrome");
+                SettingsIaArmHelper.GROUP_USER_AND_ACCOUNT, MainSettings.PREF_GOOGLE_SERVICES);
+        assertSectionId(SettingsIaArmHelper.GROUP_SAFETY_AND_PROTECTION, MainSettings.PREF_PRIVACY);
+        assertSectionId(
+                SettingsIaArmHelper.GROUP_SAFETY_AND_PROTECTION,
+                MainSettings.PREF_AUTOFILL_AND_PASSWORDS);
+        assertSectionId(SettingsIaArmHelper.GROUP_PERSONALIZATION, MainSettings.PREF_SEARCH_ENGINE);
+        assertSectionId(SettingsIaArmHelper.GROUP_PERSONALIZATION, MainSettings.PREF_APPEARANCE);
+        assertSectionId(SettingsIaArmHelper.GROUP_SUPPORT, MainSettings.PREF_DOWNLOADS);
+        assertSectionId(SettingsIaArmHelper.GROUP_SUPPORT, MainSettings.PREF_ABOUT_CHROME);
+
+        // The visible rows besides the promo card and search header follow the group layout
+        // exactly. Rows that this configuration hides are skipped.
+        List<String> expected = new ArrayList<>();
+        for (SettingsIaArmHelper.Group group : SettingsIaArmHelper.getGroups()) {
+            for (String key : group.keys) {
+                Preference pref = mMainSettings.findPreference(key);
+                if (pref != null && pref.isVisible()) expected.add(key);
+            }
+        }
+        Assert.assertEquals(expected, getVisibleGroupedKeysInOrder());
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION)
+    public void testSettingsIaReorganization_readdedRowKeepsGroupAndOrder() {
+        startSettings();
+        List<String> before = getVisibleGroupedKeysInOrder();
+        Assert.assertTrue(before.contains(MainSettings.PREF_DEVELOPER));
+
+        // Remove the developer row, then add it back.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    DeveloperSettings.setIsEnabledForTests(false);
+                    mMainSettings.onSignInAllowedChanged();
+                });
+        Assert.assertNull(mMainSettings.findPreference(MainSettings.PREF_DEVELOPER));
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    DeveloperSettings.setIsEnabledForTests(true);
+                    mMainSettings.onSignInAllowedChanged();
+                });
+
+        assertSectionId(SettingsIaArmHelper.GROUP_SUPPORT, MainSettings.PREF_DEVELOPER);
+        Assert.assertEquals(before, getVisibleGroupedKeysInOrder());
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION)
+    public void testSettingsIaReorganization_rowsHaveSummaries() {
+        startSettings();
+
+        Assert.assertEquals(
+                mMainSettings.getString(R.string.prefs_summary_privacy),
+                mMainSettings.findPreference(MainSettings.PREF_PRIVACY).getSummary().toString());
+        Assert.assertEquals(
+                mMainSettings.getString(R.string.prefs_summary_languages),
+                mMainSettings.findPreference(MainSettings.PREF_LANGUAGES).getSummary().toString());
+        Assert.assertNull(mMainSettings.findPreference(MainSettings.PREF_DOWNLOADS).getSummary());
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION)
+    public void testSettingsIaReorganization_valueSummariesAreKept() {
+        Mockito.doReturn(true).when(mMockTemplateUrlService).isLoaded();
+        configureMockSearchEngine();
+
+        startSettings();
+
+        Assert.assertEquals(
+                SEARCH_ENGINE_SHORT_NAME,
+                mMainSettings
+                        .findPreference(MainSettings.PREF_SEARCH_ENGINE)
+                        .getSummary()
+                        .toString());
+        // The homepage row isn't shown on every device, e.g. when it moves into appearance.
+        Preference homepage = mMainSettings.findPreference(MainSettings.PREF_HOMEPAGE);
+        if (homepage != null) {
+            Assert.assertEquals(
+                    mMainSettings.getString(R.string.text_on), homepage.getSummary().toString());
+        }
+    }
+
+    @Test
+    @SmallTest
+    @DisableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION)
+    public void testSettingsIaReorganizationDisabled_noRowSummaries() {
+        startSettings();
+
+        Assert.assertNull(mMainSettings.findPreference(MainSettings.PREF_PRIVACY).getSummary());
+        Assert.assertNull(mMainSettings.findPreference(MainSettings.PREF_LANGUAGES).getSummary());
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION + ":arm/direction_1")
+    public void testSettingsIaReorganization_direction1NestsSiteSettingsAndSafetyCheck() {
+        startSettings();
+
+        Assert.assertNull(mMainSettings.findPreference(MainSettings.PREF_CONTENT_SETTINGS));
+        Assert.assertNull(mMainSettings.findPreference(MainSettings.PREF_SAFETY_HUB));
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION + ":arm/direction_2")
+    public void testSettingsIaReorganization_direction2NestsSafetyCheck() {
+        startSettings();
+
+        assertSectionId(
+                SettingsIaArmHelper.GROUP_SAFETY_AND_PROTECTION,
+                MainSettings.PREF_CONTENT_SETTINGS);
+        Assert.assertNull(mMainSettings.findPreference(MainSettings.PREF_SAFETY_HUB));
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION + ":arm/direction_3")
+    public void testSettingsIaReorganization_direction3KeepsSiteSettingsAndSafetyCheck() {
+        startSettings();
+
+        assertSectionId(
+                SettingsIaArmHelper.GROUP_SAFETY_AND_PROTECTION,
+                MainSettings.PREF_CONTENT_SETTINGS);
+        if (!DeviceInfo.isAutomotive()) {
+            assertSectionId(
+                    SettingsIaArmHelper.GROUP_SAFETY_AND_PROTECTION, MainSettings.PREF_SAFETY_HUB);
+        }
+    }
+
+    @Test
+    @SmallTest
+    @DisableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION)
+    public void testSettingsIaReorganizationDisabled_keepsHeadersAndNoGroups() {
+        startSettings();
+
+        Assert.assertNotNull(mMainSettings.findPreference(MainSettings.PREF_BASICS_SECTION));
+        Assert.assertNotNull(mMainSettings.findPreference(ADVANCED_SECTION));
+        Assert.assertNull(
+                mMainSettings.getSectionId(
+                        mMainSettings.findPreference(MainSettings.PREF_SEARCH_ENGINE)));
+    }
+
+    /** Returns the keys of the visible rows other than the promo card and search header. */
+    private List<String> getVisibleGroupedKeysInOrder() {
+        List<Preference> prefs = new ArrayList<>();
+        PreferenceScreen screen = mMainSettings.getPreferenceScreen();
+        for (int i = 0; i < screen.getPreferenceCount(); ++i) {
+            Preference pref = screen.getPreference(i);
+            String key = pref.getKey();
+            if (!pref.isVisible()
+                    || MainSettings.PREF_SETTINGS_PROMO_CARD.equals(key)
+                    || MainSettings.PREF_SEARCH_HEADER.equals(key)) {
+                continue;
+            }
+            Assert.assertNotNull(
+                    "Row should be in a group: " + key, mMainSettings.getSectionId(pref));
+            prefs.add(pref);
+        }
+        prefs.sort((a, b) -> Integer.compare(a.getOrder(), b.getOrder()));
+        List<String> keys = new ArrayList<>();
+        for (Preference pref : prefs) keys.add(pref.getKey());
+        return keys;
     }
 
     private void assertSectionId(String expectedSectionId, String key) {
@@ -369,11 +556,8 @@ public class MainSettingsFragmentTest {
     @Test
     @LargeTest
     @Feature({"Sync"})
+    @Restriction(DeviceFormFactor.PHONE_OR_TABLET)
     public void testPressingSignOut() {
-        FeatureOverrides.newBuilder()
-                .disable(SigninFeatures.SIGN_OUT_OF_CHROME)
-                .disable(SigninFeatures.SIGN_OUT_DELETES_BROWSING_DATA)
-                .apply();
         CoreAccountInfo accountInfo = mSyncTestRule.setUpAccountAndSignInForTesting();
 
         startSettings();
@@ -409,10 +593,6 @@ public class MainSettingsFragmentTest {
     @Feature({"Sync"})
     @Restriction(DeviceFormFactor.DESKTOP)
     public void testPressingSignOut_desktopSignOut() {
-        FeatureOverrides.newBuilder()
-                .enable(SigninFeatures.SIGN_OUT_OF_CHROME)
-                .enable(SigninFeatures.SIGN_OUT_DELETES_BROWSING_DATA)
-                .apply();
         CoreAccountInfo accountInfo = mSyncTestRule.setUpAccountAndSignInForTesting();
 
         startSettings();
@@ -448,11 +628,8 @@ public class MainSettingsFragmentTest {
     @LargeTest
     @Feature({"Sync"})
     @Policies.Add(@Policies.Item(key = "SyncDisabled", string = "true"))
+    @Restriction(DeviceFormFactor.PHONE_OR_TABLET)
     public void testPressingSignOutSyncDisabled() {
-        FeatureOverrides.newBuilder()
-                .disable(SigninFeatures.SIGN_OUT_OF_CHROME)
-                .disable(SigninFeatures.SIGN_OUT_DELETES_BROWSING_DATA)
-                .apply();
         CoreAccountInfo accountInfo = mSyncTestRule.setUpAccountAndSignInWithoutWaitingForTesting();
 
         startSettings();
@@ -490,10 +667,6 @@ public class MainSettingsFragmentTest {
     @Policies.Add(@Policies.Item(key = "SyncDisabled", string = "true"))
     @Restriction(DeviceFormFactor.DESKTOP)
     public void testPressingSignOutSyncDisabled_desktopSignOut() {
-        FeatureOverrides.newBuilder()
-                .enable(SigninFeatures.SIGN_OUT_OF_CHROME)
-                .enable(SigninFeatures.SIGN_OUT_DELETES_BROWSING_DATA)
-                .apply();
         CoreAccountInfo accountInfo = mSyncTestRule.setUpAccountAndSignInWithoutWaitingForTesting();
 
         startSettings();
@@ -611,6 +784,26 @@ public class MainSettingsFragmentTest {
 
         assertSettingsExists(MainSettings.PREF_SIGN_IN, ManageSyncSettings.class);
         onView(allOf(withId(R.id.alert_icon), isDisplayed())).check(matches(isDisplayed()));
+    }
+
+    @Test
+    @SmallTest
+    @DisableFeatures({
+        SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS,
+        SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS_PART2,
+    })
+    public void testSigninRowUpdatesOnAccountRemoval_legacy() {
+        verifySigninRowUpdatesOnAccountRemoval();
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures({
+        SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS,
+        SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS_PART2,
+    })
+    public void testSigninRowUpdatesOnAccountRemoval() {
+        verifySigninRowUpdatesOnAccountRemoval();
     }
 
     // Tests that the account row shows the AI tier ring for an eligible account.
@@ -861,8 +1054,8 @@ public class MainSettingsFragmentTest {
 
     @Test
     @SmallTest
+    @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
     public void testHomepageOff() {
-        FeatureOverrides.disable(ChromeFeatureList.ANDROID_BOTTOM_BAR);
         mHomepageTestRule.disableHomepageForTest();
         startSettings();
 
@@ -880,8 +1073,8 @@ public class MainSettingsFragmentTest {
      */
     @Test
     @SmallTest
+    @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
     public void testHomepageSummaryUpdatesOnHomepageStateChange() {
-        FeatureOverrides.disable(ChromeFeatureList.ANDROID_BOTTOM_BAR);
         // Start with the homepage enabled.
         mHomepageTestRule.useDefaultHomepageForTest();
         startSettings();
@@ -915,12 +1108,12 @@ public class MainSettingsFragmentTest {
 
     @Test
     @SmallTest
+    @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
     public void testHomeButtonRemovalEnabled() {
         FeatureOverrides.newBuilder()
                 .enable(ChromeFeatureList.HOME_BUTTON_REMOVAL)
                 .param("remove_home_button_everywhere", true)
                 .param("set_default_to_false_on_homepage_on_desktop", false)
-                .disable(ChromeFeatureList.ANDROID_BOTTOM_BAR)
                 .apply();
         startSettings();
 
@@ -946,11 +1139,11 @@ public class MainSettingsFragmentTest {
 
     @Test
     @SmallTest
+    @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
     public void testHomeButtonRemovalDisabled() {
         FeatureOverrides.newBuilder()
                 .enable(ChromeFeatureList.HOME_BUTTON_REMOVAL)
                 .param("remove_home_button_everywhere", false)
-                .disable(ChromeFeatureList.ANDROID_BOTTOM_BAR)
                 .apply();
         startSettings();
 
@@ -1081,6 +1274,41 @@ public class MainSettingsFragmentTest {
 
     @Test
     @SmallTest
+    public void testTtcSettingsShownWhenTtcIsAvailable() {
+        FeatureOverrides.enable(ChromeFeatureList.TTC);
+        TtcKeyedService service = Mockito.mock(TtcKeyedService.class);
+        when(service.isEnabled()).thenReturn(true);
+        TtcKeyedServiceFactory.setForTesting(service);
+
+        startSettings();
+
+        assertSettingsExists(MainSettings.PREF_TTC, TtcSettings.class);
+
+        updateSearchIndex();
+        verify(mSearchIndexDataMock, never())
+                .removeEntry(
+                        MainSettings.SEARCH_INDEX_DATA_PROVIDER.getUniqueId(MainSettings.PREF_TTC));
+    }
+
+    @Test
+    @SmallTest
+    public void testTtcSettingsHiddenWhenTtcIsUnavailable() {
+        FeatureOverrides.disable(ChromeFeatureList.TTC);
+
+        startSettings();
+
+        Assert.assertNull(
+                "TTC settings should be hidden when TTC can't be used",
+                mMainSettings.findPreference(MainSettings.PREF_TTC));
+
+        updateSearchIndex();
+        verify(mSearchIndexDataMock)
+                .removeEntry(
+                        MainSettings.SEARCH_INDEX_DATA_PROVIDER.getUniqueId(MainSettings.PREF_TTC));
+    }
+
+    @Test
+    @SmallTest
     public void testNotificationSettings_launchesInNewTask() {
         Assume.assumeTrue(supportNotificationSettings());
         startSettings();
@@ -1110,8 +1338,8 @@ public class MainSettingsFragmentTest {
 
     @Test
     @SmallTest
+    @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
     public void testAndroidAddressBarFlagOn() {
-        FeatureOverrides.disable(ChromeFeatureList.ANDROID_BOTTOM_BAR);
         startSettings();
         // This setting should only appear for certain devices, even if the flag is enabled. Since
         // this is an instrumentation test there's not a good way to fake or force device
@@ -1139,9 +1367,9 @@ public class MainSettingsFragmentTest {
     @Test
     @SmallTest
     @Restriction(DeviceFormFactor.PHONE)
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
     public void testToolbarSettingsMovedToAppearance() {
         Assume.assumeFalse(DeviceInfo.isAutomotive());
-        FeatureOverrides.enable(ChromeFeatureList.ANDROID_BOTTOM_BAR);
         startSettings();
 
         Assert.assertNull(mMainSettings.findPreference(MainSettings.PREF_ADDRESS_BAR));
@@ -1168,12 +1396,10 @@ public class MainSettingsFragmentTest {
     @Test
     @SmallTest
     @Restriction(DeviceFormFactor.PHONE)
+    @EnableFeatures(
+            ChromeFeatureList.ANDROID_BOTTOM_BAR + ":move_toolbar_settings_to_appearance/false")
     public void testToolbarSettingsNotMovedToAppearanceWhenParamOff() {
         Assume.assumeFalse(DeviceInfo.isAutomotive());
-        FeatureOverrides.newBuilder()
-                .enable(ChromeFeatureList.ANDROID_BOTTOM_BAR)
-                .param("move_toolbar_settings_to_appearance", false)
-                .apply();
         startSettings();
 
         assertSettingsExists(MainSettings.PREF_ADDRESS_BAR, AddressBarSettingsFragment.class);
@@ -1200,7 +1426,6 @@ public class MainSettingsFragmentTest {
     @Test
     @SmallTest
     public void testDefaultBrowserPromoCard() throws InterruptedException {
-        FeatureOverrides.enable(ChromeFeatureList.DEFAULT_BROWSER_PROMO_ANDROID2);
         when(mTestTracker.shouldTriggerHelpUi(any())).thenReturn(true);
         TrackerFactory.setTrackerForTests(mTestTracker);
         when(mMockDefaultBrowserPromoUtils.shouldShowNonRoleManagerPromo(any())).thenReturn(true);
@@ -1208,8 +1433,7 @@ public class MainSettingsFragmentTest {
 
         startSettings();
         Preference preference = mMainSettings.findPreference(MainSettings.PREF_SETTINGS_PROMO_CARD);
-        Assert.assertNotNull(
-                "Settings promo preference exist when feature flag is enabled", preference);
+        Assert.assertNotNull("Settings promo preference should exist", preference);
     }
 
     @Test
@@ -1320,10 +1544,147 @@ public class MainSettingsFragmentTest {
         histogramWatcher.assertExpected();
     }
 
+    @Test
+    @SmallTest
+    public void testOnStartupPreference_newLabel() {
+        DeviceInfo.setIsDesktopForTesting(true);
+        when(mTestTracker.isInitialized()).thenReturn(true);
+
+        // Simulate the Feature Engagement Tracker declining to trigger the "New" label.
+        when(mTestTracker.shouldTriggerHelpUi(
+                        eq(FeatureConstants.ON_STARTUP_SETTINGS_NEW_LABEL),
+                        any(FeatureProperties.class)))
+                .thenReturn(false);
+        startSettings();
+
+        // Verify that the preference renders without the "New" label and does not call dismissed.
+        Preference onStartupPref =
+                assertSettingsExists(MainSettings.PREF_ON_STARTUP, OnStartupSettingsFragment.class);
+        String titleWithoutNewLabel = mMainSettings.getString(R.string.on_startup_title);
+        assertEquals(titleWithoutNewLabel, onStartupPref.getTitle().toString());
+        verify(mTestTracker, never()).dismissed(FeatureConstants.ON_STARTUP_SETTINGS_NEW_LABEL);
+
+        // Simulate the Feature Engagement Tracker triggering the inline promo "New" label on the
+        // initial visit and declining on the next resume cycle once the impression cap is reached.
+        mSettingsTestRule.finishActivity();
+        clearInvocations(mTestTracker);
+        when(mTestTracker.isInitialized()).thenReturn(true);
+        when(mTestTracker.shouldTriggerHelpUi(
+                        eq(FeatureConstants.ON_STARTUP_SETTINGS_NEW_LABEL),
+                        argThat(props -> props.getFormat() == UiFormat.INLINE_PROMO)))
+                .thenReturn(true, false);
+        startSettings();
+
+        // Verify that the "New" badge is appended, dismissed() is called immediately, and FET
+        // evaluation happens only once while the fragment stays started.
+        String titleWithNewLabel =
+                NewLabelUtils.withBadge(
+                                mMainSettings.getContext(),
+                                mMainSettings.getString(
+                                        R.string.prefs_new_label, titleWithoutNewLabel))
+                        .toString();
+        Preference clickablePref = mMainSettings.findPreference(MainSettings.PREF_ON_STARTUP);
+        assertEquals(titleWithNewLabel, clickablePref.getTitle().toString());
+        verify(mTestTracker).dismissed(FeatureConstants.ON_STARTUP_SETTINGS_NEW_LABEL);
+        verify(mTestTracker, times(1))
+                .shouldTriggerHelpUi(eq(FeatureConstants.ON_STARTUP_SETTINGS_NEW_LABEL), any());
+        verify(mTestTracker, never()).notifyEvent(EventConstants.SETTINGS_ON_STARTUP_OPENED);
+
+        // Simulate a minimize/resume cycle (onStop -> onStart) and verify FET is re-queried and
+        // clears the "New" badge once it stops triggering.
+        stopAndResumeMainSettings();
+        verify(mTestTracker, times(2))
+                .shouldTriggerHelpUi(eq(FeatureConstants.ON_STARTUP_SETTINGS_NEW_LABEL), any());
+        assertEquals(titleWithoutNewLabel, clickablePref.getTitle().toString());
+
+        // Re-enable FET triggering across a resume cycle, then navigate to
+        // OnStartupSettingsFragment in the detail pane (as Settings Search does) and verify the
+        // badge clears immediately.
+        when(mTestTracker.shouldTriggerHelpUi(
+                        eq(FeatureConstants.ON_STARTUP_SETTINGS_NEW_LABEL),
+                        argThat(props -> props.getFormat() == UiFormat.INLINE_PROMO)))
+                .thenReturn(true);
+        stopAndResumeMainSettings();
+        assertEquals(titleWithNewLabel, clickablePref.getTitle().toString());
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    FragmentManager fm = mMainSettings.getParentFragmentManager();
+                    fm.beginTransaction()
+                            .replace(R.id.preferences_detail, new OnStartupSettingsFragment())
+                            .addToBackStack(MainSettings.RESULT_BACKSTACK)
+                            .commit();
+                    fm.executePendingTransactions();
+                });
+        verify(mTestTracker).notifyEvent(EventConstants.SETTINGS_ON_STARTUP_OPENED);
+        assertEquals(titleWithoutNewLabel, clickablePref.getTitle().toString());
+
+        // Pop the detail fragment, resume with the badge active, click the preference row directly,
+        // and verify the used event fires once via OnStartupSettingsFragment#onStart and the badge
+        // clears in-place.
+        clearInvocations(mTestTracker);
+        when(mTestTracker.isInitialized()).thenReturn(true);
+        when(mTestTracker.shouldTriggerHelpUi(
+                        eq(FeatureConstants.ON_STARTUP_SETTINGS_NEW_LABEL),
+                        argThat(props -> props.getFormat() == UiFormat.INLINE_PROMO)))
+                .thenReturn(true);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> mMainSettings.getParentFragmentManager().popBackStackImmediate());
+        stopAndResumeMainSettings();
+        assertEquals(titleWithNewLabel, clickablePref.getTitle().toString());
+        ThreadUtils.runOnUiThreadBlocking(clickablePref::performClick);
+        verify(mTestTracker).notifyEvent(EventConstants.SETTINGS_ON_STARTUP_OPENED);
+        assertEquals(titleWithoutNewLabel, clickablePref.getTitle().toString());
+    }
+
+    /** Runs the main settings search index update for dynamic rows on mSearchIndexDataMock. */
+    private void updateSearchIndex() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        MainSettings.SEARCH_INDEX_DATA_PROVIDER.updateDynamicPreferences(
+                                mSettingsTestRule.getActivity(),
+                                mSearchIndexDataMock,
+                                mMainSettings.getProfile()));
+    }
+
     private void startSettings() {
         mSettingsTestRule.startSettingsActivity();
         mMainSettings = mSettingsTestRule.getFragment();
         Assert.assertNotNull("SettingsActivity failed to launch.", mMainSettings);
+    }
+
+    private void verifySigninRowUpdatesOnAccountRemoval() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> SyncServiceFactory.setInstanceForTesting(new FakeSyncServiceImpl()));
+        mSyncTestRule.getSigninTestRule().addAccountThenSignin(TestAccounts.ACCOUNT1);
+        startSettings();
+
+        SignInPreference signInPreference = mMainSettings.findPreference(MainSettings.PREF_SIGN_IN);
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(
+                            signInPreference.getTitle().toString(),
+                            Matchers.is(TestAccounts.ACCOUNT1.getFullName()));
+                    Criteria.checkThat(
+                            signInPreference.getSummary().toString(),
+                            Matchers.is(TestAccounts.ACCOUNT1.getEmail()));
+                    Criteria.checkThat(
+                            signInPreference.getFragment(),
+                            Matchers.is(ManageSyncSettings.class.getName()));
+                });
+
+        mSyncTestRule.getSigninTestRule().removeAccount(TestAccounts.ACCOUNT1.getId());
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(
+                            signInPreference.getTitle().toString(),
+                            Matchers.is(mMainSettings.getString(R.string.signin_settings_title)));
+                    Criteria.checkThat(
+                            signInPreference.getSummary().toString(),
+                            Matchers.is(
+                                    mMainSettings.getString(R.string.signin_settings_subtitle)));
+                    Criteria.checkThat(signInPreference.getFragment(), Matchers.nullValue());
+                });
     }
 
     /** Makes the primary account eligible for the AI tier ring. */
@@ -1418,5 +1779,18 @@ public class MainSettingsFragmentTest {
     private boolean supportNotificationSettings() {
         return PackageManagerUtils.canResolveActivity(
                 new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS));
+    }
+
+    private void stopAndResumeMainSettings() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    FragmentManager fm = mMainSettings.getParentFragmentManager();
+                    fm.beginTransaction()
+                            .setMaxLifecycle(mMainSettings, Lifecycle.State.CREATED)
+                            .commitNow();
+                    fm.beginTransaction()
+                            .setMaxLifecycle(mMainSettings, Lifecycle.State.RESUMED)
+                            .commitNow();
+                });
     }
 }

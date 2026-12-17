@@ -76,10 +76,10 @@ import java.lang.annotation.RetentionPolicy;
     FeatureConstants.GENERIC_ALWAYS_TRIGGER_HELP_UI_FEATURE,
     FeatureConstants.GESTURE_USER_EDUCATION,
     FeatureConstants.GLIC_PROMO_ANDROID_FEATURE,
-    FeatureConstants.IDENTITY_DISC_FEATURE,
     FeatureConstants.INSTANCE_SWITCHER,
     FeatureConstants.INTERRUPTIVE_IPH_COOLDOWN_GROUP,
     FeatureConstants.IPH_EXTENSIONS_MANAGE_APP_MENU_FEATURE,
+    FeatureConstants.IPH_EXTENSIONS_MANAGE_SITE_ACCESS_TUTORIAL,
     FeatureConstants.IPH_EXTENSIONS_MANAGE_TOOLBAR_FEATURE,
     FeatureConstants.IPH_EXTENSIONS_PINNED_BY_DEFAULT_FEATURE,
     FeatureConstants.IPH_INCOGNITO_INDICATOR_CLOSE_ALL_WINDOWS,
@@ -90,7 +90,6 @@ import java.lang.annotation.RetentionPolicy;
     FeatureConstants.IPH_TAB_TEARING_XR,
     FeatureConstants.IPH_TOUCH_TO_SEARCH_CALLOUT,
     FeatureConstants.KEYBOARD_ACCESSORY_ACCOUNT_NAME_EMAIL_SUGGESTION_FEATURE,
-    FeatureConstants.KEYBOARD_ACCESSORY_AT_MEMORY_FEATURE,
     FeatureConstants.KEYBOARD_ACCESSORY_AUTOFILL_AI_SPII_DISCLAIMER_FEATURE,
     FeatureConstants.KEYBOARD_ACCESSORY_AUTOFILL_AI_VALUABLES_FEATURE,
     FeatureConstants.KEYBOARD_ACCESSORY_ENABLE_LOYALTY_CARDS_FEATURE,
@@ -106,6 +105,8 @@ import java.lang.annotation.RetentionPolicy;
     FeatureConstants.NEW_TAB_PAGE_THEME_CUSTOMIZATION_FEATURE,
     FeatureConstants.NEW_TAB_PAGE_THEME_CUSTOMIZATION_MAGIC_STACK_FEATURE,
     FeatureConstants.NOTIFICATION_PERMISSION_PROMO_FEATURE,
+    FeatureConstants.NTP_FUSEBOX_ANIMATION_FEATURE,
+    FeatureConstants.ON_STARTUP_SETTINGS_NEW_LABEL,
     FeatureConstants.PAGE_INFO_FEATURE,
     FeatureConstants.PAGE_INFO_STORE_INFO_FEATURE,
     FeatureConstants.PAGE_SUMMARY_PDF_MENU_FEATURE,
@@ -303,12 +304,6 @@ public @interface FeatureConstants {
     String GLIC_PROMO_ANDROID_FEATURE = "IPH_GlicPromoAndroid";
 
     /**
-     * An IPH feature prompting user to tap on identity disc to navigate to "Sync and Google
-     * services" preferences.
-     */
-    String IDENTITY_DISC_FEATURE = "IPH_IdentityDisc";
-
-    /**
      * An IPH feature prompting user that app menu has a menu for managing multiple Chrome windows
      * with instance switcher.
      */
@@ -322,6 +317,12 @@ public @interface FeatureConstants {
      * their extensions in the app menu.
      */
     String IPH_EXTENSIONS_MANAGE_APP_MENU_FEATURE = "IPH_ExtensionsManageAppMenu";
+
+    /**
+     * An IPH feature that informs users how to manage site access for a newly installed extension
+     * whose permissions are withheld on click.
+     */
+    String IPH_EXTENSIONS_MANAGE_SITE_ACCESS_TUTORIAL = "IPH_ExtensionsManageSiteAccessTutorial";
 
     /**
      * An IPH feature that shows after the first extension is installed to inform users to manage
@@ -358,8 +359,6 @@ public @interface FeatureConstants {
 
     String KEYBOARD_ACCESSORY_ACCOUNT_NAME_EMAIL_SUGGESTION_FEATURE =
             "IPH_AutofillAccountNameEmailSuggestion";
-
-    String KEYBOARD_ACCESSORY_AT_MEMORY_FEATURE = "IPH_AutofillAtMemory";
 
     String KEYBOARD_ACCESSORY_AUTOFILL_AI_SPII_DISCLAIMER_FEATURE =
             "IPH_AutofillAmbientAutofillSpiiDisclaimer";
@@ -401,6 +400,11 @@ public @interface FeatureConstants {
             "IPH_NewTabPageThemeCustomizationMagicStack";
 
     String NOTIFICATION_PERMISSION_PROMO_FEATURE = "IPH_NotificationPermissionPromo";
+
+    /** An IPH feature to animate the NTP search box (+) button and hint text. */
+    String NTP_FUSEBOX_ANIMATION_FEATURE = "IPH_NtpFuseboxAnimation";
+
+    String ON_STARTUP_SETTINGS_NEW_LABEL = "IPH_OnStartupSettingsNewLabel";
 
     /** An IPH feature to inform about changing permissions in PageInfo. */
     String PAGE_INFO_FEATURE = "IPH_PageInfo";

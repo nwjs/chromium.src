@@ -500,8 +500,8 @@ public class NtpThemeSyncHistoryCoordinator {
     private void buildDefaultForThemeCollectionData(
             NtpBackgroundDataThemeCollection themeCollectionData) {
         String fileHashId =
-                NtpCustomizationUtils.getFileName(
-                        themeCollectionData.getCustomBackgroundInfo().backgroundUrl.getPath());
+                NtpCustomizationUtils.getFileIdHashFromUrl(
+                        themeCollectionData.getCustomBackgroundInfo().backgroundUrl);
         BackgroundImageInfo backgroundImageInfo =
                 NtpCustomizationUtils.getDefaultBackgroundImageInfo(
                         mContext, assumeNonNull(themeCollectionData.getBitmap()));
@@ -517,7 +517,7 @@ public class NtpThemeSyncHistoryCoordinator {
      * @return True if the activity should be recreated, false otherwise.
      */
     private boolean shouldRecreateActivity(NtpBackgroundDataBase backgroundData) {
-        return !backgroundData.hasSameThemeAndColor(mInitiallySelectedNtpBackgroundData);
+        return !backgroundData.isIdentical(mInitiallySelectedNtpBackgroundData);
     }
 
     /** Cleans up resources and references when the coordinator is destroyed. */

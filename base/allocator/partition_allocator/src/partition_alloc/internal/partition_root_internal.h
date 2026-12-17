@@ -296,11 +296,6 @@ PA_ALWAYS_INLINE bool PartitionRoot::brp_enabled() const {
 #endif  // PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT) ||
         // PA_BUILDFLAG(USE_ASAN_BACKUP_REF_PTR)
 
-PA_ALWAYS_INLINE StraightenLargerSlotSpanFreeListsMode
-PartitionRoot::GetStraightenLargerSlotSpanFreeListsMode() {
-  return straighten_larger_slot_span_free_lists_;
-}
-
 #if PA_CONFIG(MOVE_METADATA_OUT_OF_GIGACAGE)
 PA_ALWAYS_INLINE std::ptrdiff_t PartitionRoot::MetadataOffset() const {
   return settings_.metadata_offset_;
@@ -410,7 +405,7 @@ PartitionRoot::AllocFromBucket(Bucket* bucket,
     PA_DCHECK(!slot_span->CanStoreRawSize());
     PA_DCHECK(!slot_span->bucket->is_direct_mapped());
 
-    void* entry = slot_span->PopForAlloc(bucket->slot_size);
+    void* entry = slot_span->PopForAlloc(bucket->slot_size, this);
 
     PA_DCHECK(SlotStart::Unchecked(entry).Untag() == slot_start);
 
@@ -1703,31 +1698,10 @@ PartitionRoot::GetAdjustedSizeForAlignment(size_t alignment,
     // Handle cases such as size = 16, alignment = 64.
     // Wastes memory when a large alignment is requested with a small size, but
     // this is hard to avoid, and should not be too common.
-    if (raw_size < alignment) [[unlikely]] {
-      raw_size = alignment;
-    } else {
-      if (settings_.use_tighter_aligned_alloc_bound) {
-        raw_size = internal::base::bits::AlignUp(raw_size, alignment);
-      } else {
-        // PartitionAlloc only guarantees alignment for power-of-two sized
-        // allocations. To make sure this applies here, round up the allocation
-        // size.
-        raw_size = static_cast<size_t>(1) << (int{sizeof(size_t) * 8} -
-                                              std::countl_zero(raw_size - 1));
-        PA_DCHECK(std::has_single_bit(raw_size));
-      }
-    }
+    raw_size = internal::base::bits::AlignUp(raw_size, alignment);
     PA_DCHECK(raw_size % alignment == 0);
     // Adjust back, because AllocInternalNoHooks/Alloc will adjust it again.
     adjusted_size = AdjustSizeForExtrasSubtract(raw_size);
-    // TODO(crbug.com/491627887): Remove this metric once we've confirmed the
-    // impact.
-    //
-    // Note: raw_size is always >= requested_size depending on the size
-    // of Extras.
-    size_t wasted_bytes = raw_size - requested_size;
-    total_aligned_alloc_wasted_bytes_.fetch_add(wasted_bytes,
-                                                std::memory_order_relaxed);
   }
   return adjusted_size;
 }
@@ -1814,6 +1788,7 @@ PA_ALWAYS_INLINE void* PartitionRoot::ReallocInPlaceOrMove(
   constexpr bool no_hooks = ContainsFlags(alloc_flags, AllocFlags::kNoHooks);
   bool overridden = false;
   size_t old_usable_size = 0;
+  PartitionRoot* old_root = nullptr;
   if (!no_hooks && PartitionAllocHooks::IsReallocOverrideHookEnabled())
       [[unlikely]] {
     overridden = PartitionAllocHooks::ReallocOverrideHookIfEnabled(
@@ -1825,7 +1800,7 @@ PA_ALWAYS_INLINE void* PartitionRoot::ReallocInPlaceOrMove(
     // |ptr| may have been allocated in another root.
     SlotSpanMetadata* slot_span =
         SlotSpanMetadata::FromSlotStart(SlotStart::Unchecked(ptr).Untag());
-    auto* old_root = PartitionRoot::FromSlotSpanMetadata(slot_span);
+    old_root = PartitionRoot::FromSlotSpanMetadata(slot_span);
     bool success = false;
     bool tried_in_place_for_direct_map = false;
     {
@@ -1878,7 +1853,9 @@ PA_ALWAYS_INLINE void* PartitionRoot::ReallocInPlaceOrMove(
 #endif  // !PA_BUILDFLAG(MEMORY_TOOL_REPLACES_ALLOCATOR)
 
   // This realloc cannot be resized in-place. Sadness.
-  void* ret = AllocForRealloc<alloc_flags>(this, new_size, type_name);
+  PartitionRoot* target_root =
+      (old_root && old_root->settings_.intended_leak) ? old_root : this;
+  void* ret = AllocForRealloc<alloc_flags>(target_root, new_size, type_name);
   if (!ret) {
     return nullptr;
   }

@@ -19,6 +19,7 @@
 #include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
 #include "chrome/browser/ui/side_panel/mock_side_panel_ui.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry.h"
+#include "chrome/browser/ui/side_panel/side_panel_enums.h"
 #include "chrome/browser/ui/side_panel/side_panel_registry.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
 #include "chrome/test/base/testing_profile.h"
@@ -29,6 +30,8 @@
 #include "services/network/test/test_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
@@ -108,6 +111,33 @@ class ContextualTasksPanelHostDesktopTest : public ChromeViewsTestBase {
   NiceMock<MockSidePanelUI> mock_side_panel_ui_{unowned_user_data_host_};
   std::unique_ptr<ContextualTasksPanelHostDesktop> panel_host_;
 };
+
+TEST_F(ContextualTasksPanelHostDesktopTest,
+       RegistersToolbarHeightEntryByDefault) {
+  auto* entry = side_panel_registry_->GetEntryForKey(
+      SidePanelEntry::Key(SidePanelEntry::Id::kContextualTasks));
+  ASSERT_NE(entry, nullptr);
+  EXPECT_EQ(entry->type(), SidePanelType::kToolbar);
+}
+
+TEST_F(ContextualTasksPanelHostDesktopTest,
+       RegistersContentHeightEntryWhenFlagEnabled) {
+  base::test::ScopedFeatureList feature_list(
+      kContextualTasksSidePanelContentHeight);
+
+  // Re-create the registry and host so entry registration observes the flag.
+  panel_host_.reset();
+  side_panel_registry_.reset();
+  side_panel_registry_ =
+      std::make_unique<SidePanelRegistry>(browser_window_.get());
+  panel_host_ =
+      std::make_unique<ContextualTasksPanelHostDesktop>(browser_window_.get());
+
+  auto* entry = side_panel_registry_->GetEntryForKey(
+      SidePanelEntry::Key(SidePanelEntry::Id::kContextualTasks));
+  ASSERT_NE(entry, nullptr);
+  EXPECT_EQ(entry->type(), SidePanelType::kContent);
+}
 
 TEST_F(ContextualTasksPanelHostDesktopTest, ShowCallsSidePanelUI) {
   NiceMock<MockContextualTasksPanelHostObserver> observer;
@@ -218,6 +248,20 @@ TEST_F(ContextualTasksPanelHostDesktopTest, NotifyObserversOnEntryHidden) {
       .Times(1);
 
   panel_host_->OnEntryHidden(nullptr);
+}
+
+TEST_F(ContextualTasksPanelHostDesktopTest,
+       NotifyObserversOnEntryHideCancelled) {
+  NiceMock<MockContextualTasksPanelHostObserver> observer;
+  panel_host_->AddObserver(&observer);
+
+  EXPECT_CALL(observer,
+              OnSurfaceStateChanged(
+                  ContextualTasksPanelHost::SurfaceState::kVisible,
+                  ContextualTasksPanelHost::StateChangeReason::kUserAction))
+      .Times(1);
+
+  panel_host_->OnEntryHideCancelled(nullptr);
 }
 
 TEST_F(ContextualTasksPanelHostDesktopTest,
@@ -391,6 +435,46 @@ TEST_F(ContextualTasksPanelHostDesktopTest,
     EXPECT_EQ(counter.GetCount(ax::mojom::Event::kAlert), 1);
   }
 #endif
+
+  widget.reset();
+}
+
+TEST_F(ContextualTasksPanelHostDesktopTest,
+       GetContentViewportSizeReturnsEmptyWithoutWidgetOrBrowserView) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(kContextualTasksSidePanelRearchitecture);
+
+  EXPECT_EQ(panel_host_->GetContentViewportSize(), gfx::Size());
+
+  std::unique_ptr<views::View> view =
+      panel_host_->CreateSidePanelView(*side_panel_registry_);
+  EXPECT_EQ(panel_host_->GetContentViewportSize(), gfx::Size());
+}
+
+TEST_F(ContextualTasksPanelHostDesktopTest,
+       GetContentViewportSizeReturnsLaidOutContentSize) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(kContextualTasksSidePanelRearchitecture);
+
+  std::unique_ptr<views::Widget> widget =
+      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+  widget->SetBounds(gfx::Rect(0, 0, 440, 700));
+  std::unique_ptr<views::View> view =
+      panel_host_->CreateSidePanelView(*side_panel_registry_);
+  views::View* container =
+      widget->SetContentsView(std::make_unique<views::View>());
+  views::View* panel_view = container->AddChildView(std::move(view));
+  panel_view->SetBoundsRect(gfx::Rect(0, 0, 440, 700));
+  widget->LayoutRootViewIfNecessary();
+
+  EXPECT_EQ(panel_host_->GetContentViewportSize(),
+            gfx::Size(440, 700 - ContextualTasksWebView::kToolbarHeight));
+
+  // Detaching the view off-widget (e.g. when cached in `SidePanelEntry`) drops
+  // the laid-out view size so callers fall back to live window metrics.
+  std::unique_ptr<views::View> detached_view =
+      container->RemoveChildViewT(panel_view);
+  EXPECT_EQ(panel_host_->GetContentViewportSize(), gfx::Size());
 
   widget.reset();
 }

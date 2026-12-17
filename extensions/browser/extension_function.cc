@@ -10,10 +10,13 @@
 #include <utility>
 
 #include "base/check.h"
+#include "base/check_op.h"
+#include "base/containers/span.h"
 #include "base/dcheck_is_on.h"
 #include "base/debug/crash_logging.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/singleton.h"
@@ -21,6 +24,7 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/metrics/user_metrics.h"
 #include "base/no_destructor.h"
+#include "base/strings/string_view_util.h"
 #include "base/synchronization/lock.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/threading/thread_checker.h"
@@ -49,7 +53,10 @@
 #include "extensions/common/constants.h"
 #include "extensions/common/extension_api.h"
 #include "extensions/common/extension_features.h"
+#include "extensions/common/mojom/extra_response_data.mojom.h"
 #include "extensions/common/mojom/renderer.mojom.h"
+#include "extensions/common/mojom/response_wrapper.mojom.h"
+#include "third_party/blink/public/mojom/blob/serialized_blob.mojom.h"
 #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_object.mojom-forward.h"
 
@@ -428,8 +435,9 @@ ExtensionFunction::~ExtensionFunction() {
   if (!response_callback_.is_null()) {
     constexpr char kShouldCallMojoCallback[] = "Ignored did_respond()";
     std::move(response_callback_)
-        .Run(ResponseType::kFailed, base::ListValue(), kShouldCallMojoCallback,
-             nullptr);
+        .Run(ResponseType::kFailed,
+             extensions::mojom::ResponseWrapper::NewList(base::ListValue()),
+             kShouldCallMojoCallback, nullptr);
   }
 #endif  // DCHECK_IS_ON()
 }
@@ -654,6 +662,18 @@ ExtensionFunction::ResponseValue ExtensionFunction::ArgumentList(
   return CreateArgumentListResponse(std::move(results));
 }
 
+ExtensionFunction::ResponseValue ExtensionFunction::JsonArgument(
+    mojo_base::BigBuffer json) {
+  CHECK_NE(json.storage_type(),
+           mojo_base::BigBuffer::StorageType::kInvalidBuffer);
+  CHECK_GT(json.size(), 0u);
+  CHECK(!results_) << "Function " << name() << " already has results set.";
+  CHECK(!results_json_) << "Function " << name()
+                        << " already has a JSON argument.";
+  results_json_ = std::move(json);
+  return ResponseValue(true, PassKey());
+}
+
 ExtensionFunction::ResponseValue ExtensionFunction::Error(std::string error) {
   return CreateErrorResponseValue(std::move(error));
 }
@@ -724,6 +744,20 @@ void ExtensionFunction::ReportInspectorIssue(
   render_frame_host_->ReportInspectorIssue(std::move(info));
 }
 
+void ExtensionFunction::SetBlobArgs(
+    std::vector<mojo::PendingRemote<blink::mojom::Blob>> blob_args) {
+  DCHECK(blob_args_.empty());
+  blob_args_ = std::move(blob_args);
+}
+
+mojo::PendingRemote<blink::mojom::Blob> ExtensionFunction::TakeBlobArg(
+    int index) {
+  if (index < 0 || static_cast<size_t>(index) >= blob_args_.size()) {
+    return {};
+  }
+  return std::move(blob_args_[index]);
+}
+
 void ExtensionFunction::SetTransferredBlobs(
     std::vector<blink::mojom::SerializedBlobPtr> blobs) {
   DCHECK(transferred_blobs_.empty());  // Should only be called once.
@@ -752,19 +786,32 @@ void ExtensionFunction::SendResponseImpl(bool success) {
     response = ResponseType::kBadMessage;
     LOG(ERROR) << "Bad extension message " << name_;
   }
-  response_type_ = std::make_unique<ResponseType>(response);
+  response_type_ = response;
 
   // If results were never set, we send an empty argument list.
   if (!results_) {
     results_.emplace();
   }
 
-  base::ListValue results;
-  if (preserve_results_for_testing_) {
+  extensions::mojom::ResponseWrapperPtr response_wrapper;
+  if (results_json_) {
+    CHECK(results_->empty());
+    if (preserve_results_for_testing_) {
+      // Allow GetResultListForTest() to return the JSON argument.
+      results_->Append(base::JSONReader::Read(
+                           base::as_string_view(base::span(*results_json_)),
+                           base::JSON_PARSE_RFC)
+                           .value());
+    }
+    response_wrapper =
+        extensions::mojom::ResponseWrapper::NewJson(std::move(*results_json_));
+  } else if (preserve_results_for_testing_) {
     // Keep |results_| untouched.
-    results = results_->Clone();
+    response_wrapper =
+        extensions::mojom::ResponseWrapper::NewList(results_->Clone());
   } else {
-    results = std::move(*results_);
+    response_wrapper =
+        extensions::mojom::ResponseWrapper::NewList(std::move(*results_));
   }
 
   extensions::mojom::ExtraResponseDataPtr extra_data;
@@ -773,7 +820,8 @@ void ExtensionFunction::SendResponseImpl(bool success) {
         std::move(transferred_blobs_));
   }
   std::move(response_callback_)
-      .Run(response, std::move(results), GetError(), std::move(extra_data));
+      .Run(response, std::move(response_wrapper), GetError(),
+           std::move(extra_data));
   LogUma(success, timer_.Elapsed(), histogram_value_);
 
   OnResponded();
@@ -819,6 +867,7 @@ ExtensionFunction::ResponseValue ExtensionFunction::CreateBadMessageResponse() {
 
 void ExtensionFunction::SetFunctionResults(base::ListValue results) {
   DCHECK(!results_) << "Function " << name() << " already has results set.";
+  CHECK(!results_json_) << "Function " << name() << " has a JSON argument.";
   results_ = std::move(results);
 }
 

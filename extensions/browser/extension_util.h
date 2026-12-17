@@ -6,14 +6,12 @@
 #define EXTENSIONS_BROWSER_EXTENSION_UTIL_H_
 
 #include <string>
-#include <vector>
 
-#include "content/public/browser/render_process_host.h"
 #include "content/public/common/child_process_id.h"
-#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension_id.h"
 #include "extensions/common/manifest.h"
-#include "url/gurl.h"
+
+class GURL;
 
 namespace base {
 class FilePath;
@@ -25,11 +23,12 @@ class ImageSkia;
 
 namespace content {
 class BrowserContext;
+class RenderFrameHost;
+class RenderProcessHost;
 class ServiceWorkerContext;
 class SiteInstance;
 class StoragePartition;
 class StoragePartitionConfig;
-class RenderFrameHost;
 class WebContents;
 }  // namespace content
 
@@ -66,6 +65,14 @@ bool IsIncognitoEnabledForSync(const ExtensionId& extension_id,
 // Returns true if `extension` must remain enabled in Enterprise Isolated Mode.
 bool MustRemainIsolatedModeEnabled(const Extension* extension,
                                    content::BrowserContext* context);
+
+// Returns the stored Enterprise Isolated Mode enabled preference for
+// `extension_id`, or the default enabled state if the preference is unset.
+//
+// IMPORTANT: you probably want to use `IsIncognitoEnabled` instead of this
+// method, as this only checks the preference and its default value.
+bool IsIsolatedModePrefEnabled(const ExtensionId& extension_id,
+                               content::BrowserContext* context);
 
 // Returns true if `extension` can see events and data from another sub-profile
 // (incognito to original profile, or vice versa).

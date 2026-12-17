@@ -149,22 +149,11 @@ void CallEncodeVideoFrame(
 
 // Must be called on the ENCODER thread, which resolves to VIDEO for hardware
 // encoding, and MAIN for software encoding.
-//
-// NOTE: since this call depends on a successful flush, `flush_result` is
-// checked before the encoder is accessed.
 void CallChangeOptions(media::VideoEncoder& encoder,
-                       media::VideoEncoder::Options options,
-                       media::VideoEncoder::OutputCB output_cb,
+                       const media::VideoEncoder::Options& options,
                        media::VideoEncoder::EncoderStatusCB done_cb) {
-  encoder.ChangeOptions(std::move(options), std::move(output_cb),
+  encoder.ChangeOptions(options, media::VideoEncoder::OutputCB(),
                         std::move(done_cb));
-}
-
-// Must be called on the ENCODER thread, which resolves to VIDEO for hardware
-// encoding, and MAIN for software encoding.
-void CallFlush(media::VideoEncoder& encoder,
-               media::VideoEncoder::EncoderStatusCB done_cb) {
-  encoder.Flush(std::move(done_cb));
 }
 
 // TODO(crbug.com/282984511): just use EncoderStatus directly once we remove
@@ -219,6 +208,13 @@ MediaVideoEncoderWrapper::MediaVideoEncoderWrapper(
   encode_options_.key_frame = true;
   options_.bitrate = Bitrate::ConstantBitrate(
       base::checked_cast<uint32_t>(video_config.start_bitrate));
+  // Hardware encoders rely on `options_.framerate` for level selection and
+  // rate control (otherwise VideoEncodeAcceleratorAdapter defaults to 30 FPS).
+  // Leave it unset for software encoders so VpxVideoEncoder continues using
+  // per-frame durations for variable-frame-rate capture.
+  if (is_hardware_encoder_) {
+    options_.framerate = video_config.max_frame_rate;
+  }
 
   // Mirroring captures tabs, windows, and screens, so tune the encoder for
   // screen content. This enables screen content tuning in software encoders
@@ -233,10 +229,13 @@ MediaVideoEncoderWrapper::MediaVideoEncoderWrapper(
     options_.content_hint = media::VideoEncoder::ContentHint::Screen;
   }
 
-  // NOTE: the H264 encoder can produce either AVC or annexb formatted frames.
-  // Annexb is better supported by Cast receivers.
+  // NOTE: H.264 and HEVC encoders can produce either length-prefixed
+  // (AVC/HEVC) or Annex-B formatted frames. Cast receivers expect Annex-B
+  // bitstreams with in-band parameter sets.
   if (codec_ == media::VideoCodec::kH264) {
     options_.avc.produce_annexb = true;
+  } else if (codec_ == media::VideoCodec::kHEVC) {
+    options_.hevc.produce_annexb = true;
   }
 
   // NOTE: since we don't actually know the frame size until the first
@@ -354,29 +353,57 @@ void MediaVideoEncoderWrapper::EnqueueFrameForEncode(
   }
   last_frame_timestamp_ = video_frame->timestamp();
 
-  auto encode_task = base::BindOnce(
+  CallEncoderWhenInitialized(base::BindOnce(
       &CallEncodeVideoFrame, std::ref(*encoder_), std::move(video_frame),
       encode_options,
       CreateCallback(&MediaVideoEncoderWrapper::OnFrameEncodeDone,
-                     encoder_version, reference_time));
-
-  if (num_pending_updates_ > 0) {
-    pending_encodes_.push_back(std::move(encode_task));
-  } else {
-    CallEncoderOnCorrectThread(std::move(encode_task));
-  }
+                     encoder_version, reference_time)));
 }
 
 // Inform the encoder about the new target bit rate.
 void MediaVideoEncoderWrapper::SetBitRate(uint32_t new_bit_rate) {
   CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
-  options_.bitrate = Bitrate::ConstantBitrate(new_bit_rate);
+  const Bitrate bitrate = Bitrate::ConstantBitrate(new_bit_rate);
+  if (options_.bitrate == bitrate) {
+    return;
+  }
+  options_.bitrate = bitrate;
 
   // If this method is called before the encoder_ is constructed, the bitrate
   // will be set as part of construction.
   if (encoder_) {
-    // If we have an encoder, we need to update its options.
-    UpdateEncoderOptions();
+    CallEncoderWhenInitialized(base::BindOnce(
+        &CallChangeOptions, std::ref(*encoder_), options_,
+        CreateCallback(&MediaVideoEncoderWrapper::OnEncoderStatus,
+                       encoder_version_)));
+  }
+}
+
+void MediaVideoEncoderWrapper::SetMaxFrameRate(double max_frame_rate) {
+  CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
+  CHECK_GT(max_frame_rate, 0.0);
+
+  target_frame_duration_ = base::Seconds(1) / max_frame_rate;
+  if (!is_hardware_encoder_ || options_.framerate == max_frame_rate) {
+    return;
+  }
+
+  options_.framerate = max_frame_rate;
+  encode_options_.key_frame = true;
+
+  if (resize_debounce_timer_.IsRunning()) {
+    resize_debounce_timer_.Stop();
+    if (target_resize_size_) {
+      options_.frame_size = *target_resize_size_;
+      target_resize_size_.reset();
+    }
+  }
+
+  // If the encoder has already been constructed for a known frame size,
+  // reconstruct it immediately at the new frame rate. Otherwise the first
+  // frame will construct it with the updated `options_.framerate`.
+  if (!options_.frame_size.IsEmpty()) {
+    ConstructEncoder();
   }
 }
 
@@ -434,10 +461,10 @@ void MediaVideoEncoderWrapper::OnEncodedFrame(
     encoder_reports_qp_ = false;
   }
 
-  encoded_frame->lossiness =
-      complexity ? ComputeLossiness(output.data.size(), metadata.frame_duration,
-                                    *complexity)
-                 : 0.0f;
+  if (complexity) {
+    encoded_frame->lossiness = ComputeLossiness(
+        output.data.size(), metadata.frame_duration, *complexity);
+  }
 
   encoded_frame->capture_begin_time = metadata.capture_begin_time;
   encoded_frame->capture_end_time = metadata.capture_end_time;
@@ -575,10 +602,13 @@ void MediaVideoEncoderWrapper::ConstructEncoder() {
   CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
   encoder_version_++;
   encoder_reports_qp_ = false;
+  last_recorded_status_.reset();
 
-  // Clear any pending encodes and options updates meant for the old encoder.
-  pending_encodes_.clear();
-  num_pending_updates_ = 0;
+  // Calls queued for the old encoder must not run, since they reference it.
+  // The new encoder is initialized with the current `options_`, and frames
+  // queued for the old encoder are reported as dropped below.
+  pending_encoder_calls_.clear();
+  encoder_initializing_ = true;
 
   // Clear metadata and run callbacks with nullptr for any frames that were
   // in-flight to the old encoder, as the old encoder will be deleted and will
@@ -607,14 +637,58 @@ void MediaVideoEncoderWrapper::ConstructEncoder() {
   metrics_provider_->Initialize(profile, options_.frame_size,
                                 is_hardware_encoder_);
 
+  // The hardware encoder picks its profile from the GPU's supported profiles,
+  // which arrive asynchronously after `gpu_factories_` is created. The first
+  // frame often arrives before that, so wait instead of failing with an
+  // unsupported profile error and falling back to software encoding.
+  if (is_hardware_encoder_ && gpu_factories_ &&
+      !gpu_factories_->IsEncoderSupportKnown()) {
+    gpu_factories_->NotifyEncoderSupportKnown(
+        base::BindOnce(&MediaVideoEncoderWrapper::InitializeEncoder,
+                       weak_factory_.GetWeakPtr(), encoder_version_));
+    return;
+  }
+  InitializeEncoder(encoder_version_);
+}
+
+void MediaVideoEncoderWrapper::InitializeEncoder(int encoder_version) {
+  CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
+  if (encoder_version != encoder_version_) {
+    return;
+  }
+  CHECK(encoder_);
+
   CallEncoderOnCorrectThread(base::BindOnce(
-      &CallInitializeEncoder, std::ref(*encoder_), profile, options_,
+      &CallInitializeEncoder, std::ref(*encoder_),
+      encoding_support::ToProfile(codec_), options_,
       CreateCallback(&MediaVideoEncoderWrapper::OnEncoderInfo,
                      encoder_version_),
       CreateCallback(&MediaVideoEncoderWrapper::OnEncodedFrame,
                      encoder_version_),
-      CreateCallback(&MediaVideoEncoderWrapper::OnEncoderStatus,
+      CreateCallback(&MediaVideoEncoderWrapper::OnEncoderInitialized,
                      encoder_version_)));
+}
+
+void MediaVideoEncoderWrapper::OnEncoderInitialized(int encoder_version,
+                                                    EncoderStatus status) {
+  CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
+  if (encoder_version != encoder_version_) {
+    return;
+  }
+  encoder_initializing_ = false;
+
+  // Run queued calls even if initialization failed, so that each queued frame
+  // reports an error and its callback runs.
+  std::vector<base::OnceClosure> pending_calls =
+      std::move(pending_encoder_calls_);
+  pending_encoder_calls_.clear();
+  for (auto& call : pending_calls) {
+    CallEncoderOnCorrectThread(std::move(call));
+  }
+
+  // Running the status change callback may delete `this`, so this should be
+  // done last.
+  OnEncoderStatus(encoder_version, status);
 }
 
 void MediaVideoEncoderWrapper::SetEncoder(
@@ -640,41 +714,6 @@ base::TimeDelta MediaVideoEncoderWrapper::GetFrameDuration(
   return std::clamp(duration, min_duration, max_duration);
 }
 
-// The VideoEncoder API requires you to Flush() and wait before calling
-// ChangeOptions(). This results in this annoying set of nested callbacks.
-void MediaVideoEncoderWrapper::UpdateEncoderOptions() {
-  CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
-  num_pending_updates_++;
-
-  auto flush_done_callback =
-      CreateCallback(&MediaVideoEncoderWrapper::OnFlushDoneForOptionsUpdate,
-                     encoder_version_, options_);
-  CallEncoderOnCorrectThread(base::BindOnce(&CallFlush, std::ref(*encoder_),
-                                            std::move(flush_done_callback)));
-}
-
-void MediaVideoEncoderWrapper::OnFlushDoneForOptionsUpdate(
-    int encoder_version,
-    media::VideoEncoder::Options options,
-    EncoderStatus status) {
-  CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
-  if (encoder_version != encoder_version_) {
-    return;
-  }
-
-  if (!status.is_ok()) {
-    OnOptionsUpdated(encoder_version, status);
-    return;
-  }
-
-  CallEncoderOnCorrectThread(base::BindOnce(
-      &CallChangeOptions, std::ref(*encoder_), std::move(options),
-      CreateCallback(&MediaVideoEncoderWrapper::OnEncodedFrame,
-                     encoder_version),
-      CreateCallback(&MediaVideoEncoderWrapper::OnOptionsUpdated,
-                     encoder_version)));
-}
-
 void MediaVideoEncoderWrapper::CallEncoderOnCorrectThread(
     base::OnceClosure closure) {
   CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
@@ -689,6 +728,16 @@ void MediaVideoEncoderWrapper::CallEncoderOnCorrectThread(
     cast_environment_->PostTask(CastEnvironment::ThreadId::kVideo, FROM_HERE,
                                 std::move(closure));
   }
+}
+
+void MediaVideoEncoderWrapper::CallEncoderWhenInitialized(
+    base::OnceClosure closure) {
+  CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
+  if (encoder_initializing_) {
+    pending_encoder_calls_.push_back(std::move(closure));
+    return;
+  }
+  CallEncoderOnCorrectThread(std::move(closure));
 }
 
 void MediaVideoEncoderWrapper::OnFrameEncodeDone(int encoder_version,
@@ -711,26 +760,6 @@ void MediaVideoEncoderWrapper::OnFrameEncodeDone(int encoder_version,
   recent_metadata_.pop();
 
   std::move(callback).Run(nullptr);
-
-  OnEncoderStatus(encoder_version, status);
-}
-
-void MediaVideoEncoderWrapper::OnOptionsUpdated(int encoder_version,
-                                                EncoderStatus status) {
-  CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
-  if (encoder_version != encoder_version_) {
-    return;
-  }
-  --num_pending_updates_;
-
-  if (num_pending_updates_ == 0) {
-    std::vector<base::OnceClosure> pending_encodes =
-        std::move(pending_encodes_);
-    pending_encodes_.clear();
-    for (auto& task : pending_encodes) {
-      CallEncoderOnCorrectThread(std::move(task));
-    }
-  }
 
   OnEncoderStatus(encoder_version, status);
 }

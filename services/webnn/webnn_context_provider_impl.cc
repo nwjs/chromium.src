@@ -5,6 +5,7 @@
 #include "services/webnn/webnn_context_provider_impl.h"
 
 #include <memory>
+#include <string_view>
 #include <utility>
 
 #include "base/byte_size.h"
@@ -16,6 +17,7 @@
 #include "base/strings/stringprintf.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
+#include "gpu/command_buffer/service/gpu_task_priority.h"
 #include "gpu/command_buffer/service/scheduler.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_manager.h"
 #include "gpu/config/gpu_feature_type.h"
@@ -25,9 +27,11 @@
 #include "services/webnn/error.h"
 #include "services/webnn/gpu_task_scheduler.h"
 #include "services/webnn/public/cpp/context_properties.h"
+#include "services/webnn/public/cpp/webnn_features.h"
 #include "services/webnn/public/cpp/webnn_trace.h"
 #include "services/webnn/public/mojom/features.mojom.h"
 #include "services/webnn/public/mojom/webnn_context_provider.mojom.h"
+#include "services/webnn/public/mojom/webnn_device.mojom.h"
 #include "services/webnn/public/mojom/webnn_error.mojom.h"
 #include "services/webnn/public/mojom/webnn_service_introspection.mojom-forward.h"
 #include "services/webnn/webnn_context_impl.h"
@@ -74,6 +78,18 @@
 namespace webnn {
 
 namespace {
+
+// Uses the same strings as `WebNNExecutionProviderDetails::hardware_type`.
+std::string_view DeviceToIntrospectionString(mojom::Device device) {
+  switch (device) {
+    case mojom::Device::kCpu:
+      return "CPU";
+    case mojom::Device::kGpu:
+      return "GPU";
+    case mojom::Device::kNpu:
+      return "NPU";
+  }
+}
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(WEBNN_USE_LITERT)
 // Whether to use mojo data pipe for transferring tensor data between processes.
@@ -141,10 +157,9 @@ void RecordDeviceType(const mojom::Device device) {
 // Returns true if the request described by `options` should be served by the
 // renderer-process (in-process) TFLite/LiteRT backend instead of the
 // GPU-process backend. For `kGpu` device requests, the GPU process attempts
-// execution first using the LiteRT WebGPU accelerator
-// (`libLiteRtWebGpuAccelerator`, which is preloaded during
-// `PreSandboxWebNNInitialization()`). If no GPU accelerator is available or if
-// the request is for `kCpu` / `kNpu`, it falls back to the renderer-process
+// execution first using the LiteRT WebGPU accelerator unless
+// `kWebNNLiteRTGpuInRenderer` is enabled. If no GPU accelerator is available or
+// if the request is for `kCpu` / `kNpu`, it falls back to the renderer-process
 // (in-process) TFLite/LiteRT backend.
 bool ShouldUseInProcessTflite(const mojom::CreateContextOptions& options) {
   if (options.device == mojom::Device::kGpu &&
@@ -198,25 +213,24 @@ WebNNContextProviderImpl::WebNNContextProviderImpl(
   CHECK(webnn_browser_host_.is_bound());
 
 #if defined(ADDRESS_SANITIZER)
-  LOG(ERROR) << "WebMachineLearningNeuralNetwork is an unsafe feature.";
-  base::debug::AsanService::GetInstance()->AddErrorCallback(
-      AsanUnsafeFeatureWarning);
+  if (IsWebNNUnsafe()) {
+    LOG(ERROR) << "WebMachineLearningNeuralNetwork is an unsafe feature.";
+    base::debug::AsanService::GetInstance()->AddErrorCallback(
+        AsanUnsafeFeatureWarning);
+  }
 #endif
 }
 
 WebNNContextProviderImpl::~WebNNContextProviderImpl() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
-  // Destroy all GPU sequences on the main thread.
-  // gpu::Scheduler will DCHECK if any sequences remain alive at destruction.
-  for (const auto& [context_handle, sequence_id] : sequences_) {
-    scheduler_->DestroySequence(sequence_id);
+  for (auto& context_impl : context_impls_) {
+    if (context_impl->owning_task_runner() == main_thread_task_runner_ &&
+        context_impl->gpu_task_scheduler()) {
+      context_impl->gpu_task_scheduler()->DestroySequence();
+    }
   }
-
-  // Sequences for contexts which failed to be created and dropped the posted
-  // reply must also be destroyed.
-  for (const gpu::SequenceId sequence_id : pending_sequences_) {
-    scheduler_->DestroySequence(sequence_id);
-  }
+  context_impls_.clear();
+  worker_thread_.reset();
 }
 
 std::unique_ptr<WebNNContextProviderImpl> WebNNContextProviderImpl::Create(
@@ -246,6 +260,13 @@ void WebNNContextProviderImpl::SetDisconnectHandlerForTesting(  // IN-TEST
     base::RepeatingClosure handler) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
   provider_receivers_.set_disconnect_handler(std::move(handler));
+}
+
+void WebNNContextProviderImpl::FlushForTesting() {  // IN-TEST
+  DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
+  if (worker_thread_) {
+    worker_thread_->FlushForTesting();  // IN-TEST
+  }
 }
 
 size_t WebNNContextProviderImpl::GetContextCountForTesting() const {
@@ -283,6 +304,8 @@ WebNNContextProviderImpl::PopulateContextsDetailsForIntrospection() {
     auto details = mojom::WebNNContextIntrospectionDetails::New();
     details->context_id = context_impl->tracing_id();
     details->context_backend = context_impl->GetBackendName();
+    details->requested_device_type =
+        DeviceToIntrospectionString(context_impl->options().device);
     details->execution_providers = context_impl->GetExecutionProvidersInfo();
     contexts_details.push_back(std::move(details));
   }
@@ -352,15 +375,6 @@ void WebNNContextProviderImpl::RemoveWebNNContextImpl(
   UpdateWebNNServiceIntrospection();
 }
 
-void WebNNContextProviderImpl::DestroyAndRemoveGpuSequence(
-    const blink::WebNNContextToken& handle) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
-  auto sequence_it = sequences_.find(handle);
-  CHECK(sequence_it != sequences_.end());
-  scheduler_->DestroySequence(sequence_it->second);
-  sequences_.erase(sequence_it);
-}
-
 #if BUILDFLAG(IS_WIN)
 void WebNNContextProviderImpl::DestroyAllContextsAndKillGpuProcess() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
@@ -427,22 +441,23 @@ void WebNNContextProviderImpl::CreateWebNNContext(
 
   // Task runner used to create the context on gpu sequence.
   // Backends that support multi-threading can use a separate task runner.
-  scoped_refptr<base::SingleThreadTaskRunner> owning_task_runner =
-      use_main_thread ? main_thread_task_runner_
-                      : base::ThreadPool::CreateSingleThreadTaskRunner(
-                            {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
-                             base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN});
-
-  // Each context gets a GPU sequence that must be destroyed on the GPU main
-  // thread. See `sequences_` and `pending_sequences_` comments in the header
-  // for the full sequence lifecycle.
-  const gpu::SequenceId sequence_id = scheduler_->CreateSequence(
-      gpu::SchedulingPriority::kNormal, owning_task_runner,
-      gpu::CommandBufferNamespace::WEBNN_CONTEXT_INTERFACE, command_buffer_id);
+  scoped_refptr<base::SingleThreadTaskRunner> owning_task_runner;
+  if (use_main_thread) {
+    owning_task_runner = main_thread_task_runner_;
+  } else {
+    if (!worker_thread_) {
+      worker_thread_ = std::make_unique<base::Thread>("WebNNWorkerThread");
+      base::Thread::Options thread_options;
+      thread_options.sequence_manager_settings =
+          gpu::CreateGpuSequenceManagerSettings();
+      CHECK(worker_thread_->StartWithOptions(std::move(thread_options)));
+    }
+    owning_task_runner = worker_thread_->task_runner();
+  }
 
   auto gpu_task_scheduler = std::make_unique<GpuTaskScheduler>(
-      *scheduler_, command_buffer_id, sequence_id,
-      gpu::CommandBufferNamespace::WEBNN_CONTEXT_INTERFACE);
+      *scheduler_, command_buffer_id,
+      gpu::CommandBufferNamespace::WEBNN_CONTEXT_INTERFACE, owning_task_runner);
 
   scoped_refptr<gpu::MemoryTracker> memory_tracker =
       base::MakeRefCounted<gpu::MemoryTracker>(
@@ -458,11 +473,8 @@ void WebNNContextProviderImpl::CreateWebNNContext(
             memory_tracker, owning_task_runner, shared_image_manager_,
             main_thread_task_runner_, std::move(callback)));
     CHECK(inserted);
-    sequences_.emplace((*it)->handle(), sequence_id);
     return;
   }
-
-  pending_sequences_.insert(sequence_id);
 
   RecordDeviceType(options->device);
 
@@ -523,7 +535,7 @@ void WebNNContextProviderImpl::CreateWebNNContext(
             AsWeakPtr(), std::move(scoped_trace), options.Clone(),
             std::move(gpu_task_scheduler), owning_task_runner,
             std::move(callback), params.is_incognito, memory_tracker,
-            sequence_id, command_buffer_id, std::move(compiler_context_remote),
+            command_buffer_id, std::move(compiler_context_remote),
             std::move(model_loader_receiver), std::move(compiler_host_remote));
         webnn_browser_host_->RequestCompilerContext(
             std::move(options),
@@ -549,7 +561,7 @@ void WebNNContextProviderImpl::CreateWebNNContext(
           base::BindOnce(&WebNNContextProviderImpl::OnCreateWebNNContextImpl,
                          AsWeakPtr(), std::move(callback), std::move(remote),
                          mojo::ScopedDataPipeProducerHandle(),
-                         mojo::ScopedDataPipeConsumerHandle(), sequence_id,
+                         mojo::ScopedDataPipeConsumerHandle(),
                          command_buffer_id,
                          /*compiler_context_remote=*/mojo::NullRemote()));
       return;
@@ -560,7 +572,7 @@ void WebNNContextProviderImpl::CreateWebNNContext(
   FallbackToTFLite(std::move(scoped_trace), std::move(options),
                    std::move(gpu_task_scheduler), std::move(owning_task_runner),
                    std::move(callback), params.is_incognito,
-                   std::move(memory_tracker), sequence_id, command_buffer_id);
+                   std::move(memory_tracker), command_buffer_id);
 }
 
 void WebNNContextProviderImpl::OnCreateWebNNContextImpl(
@@ -568,17 +580,12 @@ void WebNNContextProviderImpl::OnCreateWebNNContextImpl(
     mojo::PendingRemote<::webnn::mojom::WebNNContext> remote,
     mojo::ScopedDataPipeProducerHandle write_tensor_producer,
     mojo::ScopedDataPipeConsumerHandle read_tensor_consumer,
-    gpu::SequenceId sequence_id,
     gpu::CommandBufferId command_buffer_id,
     mojo::PendingRemote<mojom::WebNNCompilerContext> compiler_context_remote,
     WebNNContextImplPtr context_impl) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
-  // Remove from the pending set now that the reply has arrived.
-  // This is a no-op for synchronous callers that never inserted.
-  pending_sequences_.erase(sequence_id);
 
   if (!context_impl) {
-    scheduler_->DestroySequence(sequence_id);
     WebNNContextImpl::RecordContextBackendUma(
         WebNNContextImpl::ContextBackendUma::kNotSupported);
     // TODO(crbug.com/40206287): Supporting WebNN on the platform.
@@ -592,7 +599,6 @@ void WebNNContextProviderImpl::OnCreateWebNNContextImpl(
   ContextProperties context_properties = context_impl->properties();
   const blink::WebNNContextToken& context_handle = context_impl->handle();
 
-  sequences_.emplace(context_handle, sequence_id);
   context_impls_.emplace(std::move(context_impl));
 
   UpdateWebNNServiceIntrospection();
@@ -614,7 +620,6 @@ void WebNNContextProviderImpl::FallbackToTFLite(
     CreateWebNNContextCallback callback,
     bool is_incognito,
     scoped_refptr<gpu::MemoryTracker> memory_tracker,
-    gpu::SequenceId sequence_id,
     gpu::CommandBufferId command_buffer_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
 
@@ -628,8 +633,7 @@ void WebNNContextProviderImpl::FallbackToTFLite(
 
 #if BUILDFLAG(WEBNN_USE_LITERT)
   // Attempt to create a LiteRT GPU context (`ContextImplLiteRt`) in the GPU
-  // process using the WebGPU accelerator preloaded prior to sandbox lockdown
-  // (`PreSandboxWebNNInitialization()`). If context creation fails or is not
+  // process using the WebGPU accelerator. If context creation fails or is not
   // supported, returning `kNotSupportedError` from `OnCreateWebNNContextImpl`
   // lets the renderer's `ML::createContext` fallback path create the in-process
   // LiteRT context instead.
@@ -642,7 +646,7 @@ void WebNNContextProviderImpl::FallbackToTFLite(
   OnCreateWebNNContextImpl(
       std::move(callback), mojo::PendingRemote<mojom::WebNNContext>(),
       mojo::ScopedDataPipeProducerHandle(),
-      mojo::ScopedDataPipeConsumerHandle(), sequence_id, command_buffer_id,
+      mojo::ScopedDataPipeConsumerHandle(), command_buffer_id,
       /*compiler_context_remote=*/mojo::NullRemote(), std::move(context_impl));
 #endif  // BUILDFLAG(WEBNN_USE_LITERT)
 }
@@ -661,7 +665,6 @@ void WebNNContextProviderImpl::CreateLiteRtContext(
     CreateWebNNContextCallback callback,
     bool is_incognito,
     scoped_refptr<gpu::MemoryTracker> memory_tracker) {
-  const gpu::SequenceId sequence_id = gpu_task_scheduler->sequence_id();
   const gpu::CommandBufferId command_buffer_id =
       gpu_task_scheduler->command_buffer_id();
   mojo::PendingRemote<mojom::WebNNContext> remote;
@@ -679,8 +682,7 @@ void WebNNContextProviderImpl::CreateLiteRtContext(
       base::BindOnce(&WebNNContextProviderImpl::OnCreateWebNNContextImpl,
                      AsWeakPtr(), std::move(callback), std::move(remote),
                      std::move(pipes.write_producer),
-                     std::move(pipes.read_consumer), sequence_id,
-                     command_buffer_id,
+                     std::move(pipes.read_consumer), command_buffer_id,
                      /*compiler_context_remote=*/mojo::NullRemote()));
 }
 #endif  // BUILDFLAG(WEBNN_USE_LITERT)
@@ -724,7 +726,6 @@ void WebNNContextProviderImpl::OnOrtEnvCreated(
     scoped_refptr<gpu::MemoryTracker> memory_tracker,
     base::expected<scoped_refptr<ort::Environment>, std::string>
         env_creation_results) {
-  const gpu::SequenceId sequence_id = gpu_task_scheduler->sequence_id();
   const gpu::CommandBufferId command_buffer_id =
       gpu_task_scheduler->command_buffer_id();
   if (!env_creation_results.has_value()) {
@@ -747,8 +748,11 @@ void WebNNContextProviderImpl::OnOrtEnvCreated(
         scoped_trace.AddStep("RequestWebNNCompilerContext");
 
         // Compute the context properties so the compiler context can be
-        // requested before the dispatch context is created.
-        const EpWorkarounds ep_workarounds = env->GetEpWorkarounds(device_type);
+        // requested before the dispatch context is created. The workarounds
+        // must come from the compile target rather than the EPs the online
+        // path would select, and match `DispatchContextImplOrt::Create()`.
+        const EpWorkarounds ep_workarounds =
+            GetEpWorkaroundsForEp(selected_device->ep_name);
         ContextProperties properties =
             ort::ContextImplOrt::GetContextProperties(
                 ep_workarounds.resample2d_limit_to_nchw);
@@ -783,7 +787,7 @@ void WebNNContextProviderImpl::OnOrtEnvCreated(
             std::move(callback), is_incognito, std::move(memory_tracker),
             std::move(env), *selected_device,
             std::move(compiler_context_remote),
-            std::move(model_loader_receiver), sequence_id, command_buffer_id,
+            std::move(model_loader_receiver), command_buffer_id,
             std::move(compiler_host_remote));
 
         webnn_browser_host_->RequestCompilerContext(
@@ -822,8 +826,7 @@ void WebNNContextProviderImpl::OnOrtEnvCreated(
             base::BindOnce(&WebNNContextProviderImpl::OnCreateWebNNContextImpl,
                            AsWeakPtr(), std::move(callback), std::move(remote),
                            std::move(pipes.write_producer),
-                           std::move(pipes.read_consumer), sequence_id,
-                           command_buffer_id,
+                           std::move(pipes.read_consumer), command_buffer_id,
                            /*compiler_context_remote=*/mojo::NullRemote()));
         return;
       }
@@ -833,7 +836,7 @@ void WebNNContextProviderImpl::OnOrtEnvCreated(
   FallbackToTFLite(std::move(scoped_trace), std::move(options),
                    std::move(gpu_task_scheduler), std::move(task_runner),
                    std::move(callback), is_incognito, std::move(memory_tracker),
-                   sequence_id, command_buffer_id);
+                   command_buffer_id);
 }
 
 void WebNNContextProviderImpl::OnCompilerContextRequested(
@@ -848,7 +851,6 @@ void WebNNContextProviderImpl::OnCompilerContextRequested(
     EpDeviceInfo target_device,
     mojo::PendingRemote<mojom::WebNNCompilerContext> compiler_context_remote,
     mojo::PendingReceiver<mojom::WebNNModelLoader> model_loader_receiver,
-    gpu::SequenceId sequence_id,
     gpu::CommandBufferId command_buffer_id,
     mojo::PendingRemote<mojom::WebNNCompilerHost> compiler_host_remote,
     bool success) {
@@ -861,7 +863,7 @@ void WebNNContextProviderImpl::OnCompilerContextRequested(
     FallbackToTFLite(std::move(scoped_trace), std::move(options),
                      std::move(gpu_task_scheduler), std::move(task_runner),
                      std::move(callback), is_incognito,
-                     std::move(memory_tracker), sequence_id, command_buffer_id);
+                     std::move(memory_tracker), command_buffer_id);
     return;
   }
   VLOG(1) << "[WebNN] Compiler context ready on ["
@@ -886,8 +888,8 @@ void WebNNContextProviderImpl::OnCompilerContextRequested(
       base::BindOnce(&WebNNContextProviderImpl::OnDispatchContextCreated,
                      AsWeakPtr(), std::move(scoped_trace), std::move(callback),
                      std::move(remote), std::move(pipes.write_producer),
-                     std::move(pipes.read_consumer), sequence_id,
-                     command_buffer_id, std::move(compiler_context_remote)));
+                     std::move(pipes.read_consumer), command_buffer_id,
+                     std::move(compiler_context_remote)));
 }
 
 void WebNNContextProviderImpl::OnDispatchContextCreated(
@@ -896,7 +898,6 @@ void WebNNContextProviderImpl::OnDispatchContextCreated(
     mojo::PendingRemote<mojom::WebNNContext> remote,
     mojo::ScopedDataPipeProducerHandle write_tensor_producer,
     mojo::ScopedDataPipeConsumerHandle read_tensor_consumer,
-    gpu::SequenceId sequence_id,
     gpu::CommandBufferId command_buffer_id,
     mojo::PendingRemote<mojom::WebNNCompilerContext> compiler_context_remote,
     WebNNContextImplPtr context_impl) {
@@ -904,9 +905,6 @@ void WebNNContextProviderImpl::OnDispatchContextCreated(
   scoped_trace.AddStep("OnDispatchContextCreated");
 
   CHECK(context_impl);
-
-  pending_sequences_.erase(sequence_id);
-  sequences_.emplace(context_impl->handle(), sequence_id);
 
   auto context_success = mojom::CreateContextSuccess::New(
       std::move(remote), std::move(compiler_context_remote),
@@ -1006,7 +1004,6 @@ void WebNNContextProviderImpl::OnCoreMLCompilerContextRequested(
     CreateWebNNContextCallback callback,
     bool is_incognito,
     scoped_refptr<gpu::MemoryTracker> memory_tracker,
-    gpu::SequenceId sequence_id,
     gpu::CommandBufferId command_buffer_id,
     mojo::PendingRemote<mojom::WebNNCompilerContext> compiler_context_remote,
     mojo::PendingReceiver<mojom::WebNNModelLoader> model_loader_receiver,
@@ -1020,7 +1017,7 @@ void WebNNContextProviderImpl::OnCoreMLCompilerContextRequested(
     FallbackToTFLite(std::move(scoped_trace), std::move(options),
                      std::move(gpu_task_scheduler), std::move(task_runner),
                      std::move(callback), is_incognito,
-                     std::move(memory_tracker), sequence_id, command_buffer_id);
+                     std::move(memory_tracker), command_buffer_id);
     return;
   }
 
@@ -1038,8 +1035,8 @@ void WebNNContextProviderImpl::OnCoreMLCompilerContextRequested(
       base::BindOnce(&WebNNContextProviderImpl::OnCreateWebNNContextImpl,
                      AsWeakPtr(), std::move(callback), std::move(remote),
                      mojo::ScopedDataPipeProducerHandle(),
-                     mojo::ScopedDataPipeConsumerHandle(), sequence_id,
-                     command_buffer_id, std::move(compiler_context_remote)));
+                     mojo::ScopedDataPipeConsumerHandle(), command_buffer_id,
+                     std::move(compiler_context_remote)));
 }
 #endif  // BUILDFLAG(IS_APPLE)
 

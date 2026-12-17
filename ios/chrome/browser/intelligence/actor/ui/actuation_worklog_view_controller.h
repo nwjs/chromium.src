@@ -18,13 +18,17 @@
 // Delegate protocol for ActuationWorklogViewController events.
 @protocol ActuationWorklogViewControllerDelegate <NSObject>
 
-// Called when the worklog view controller's fitting height changes.
-- (void)worklogViewController:(ActuationWorklogViewController*)viewController
-              didChangeHeight:(CGFloat)height;
+// Called when the fitting heights of `viewController` may have changed.
+- (void)worklogViewControllerDidChangeHeight:
+    (ActuationWorklogViewController*)viewController;
 
 @end
 
-// View controller displaying the actuation worklog in the Helios sheet.
+// View controller displaying the actuation header and, in compact mode, the
+// current step. Its content is laid out from the top of its view, whose height
+// (see `-heightForDisplayMode:`) and visibility are set by the host.
+// TODO(crbug.com/583897274): Only display the compact worklog once the host
+// owns the header.
 @interface ActuationWorklogViewController
     : UIViewController <ActuationWorklogConsumer,
                         ActuationWorklogItemViewDelegate>
@@ -46,10 +50,6 @@
 // Returns the fitting height of the worklog when presented in `mode`,
 // regardless of the currently active `displayMode`.
 - (CGFloat)heightForDisplayMode:(ActuationWorklogDisplayMode)mode;
-
-// Calculates the current fitting height and reports it to `delegate`. Use this
-// when `delegate` may have ignored a previous report.
-- (void)notifyHeightDidChange;
 
 // Designated initializer.
 - (instancetype)init NS_DESIGNATED_INITIALIZER;

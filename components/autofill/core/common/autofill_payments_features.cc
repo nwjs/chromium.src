@@ -137,26 +137,6 @@ BASE_FEATURE(kAutofillEnableBuyNowPayLaterUpdatedSuggestionSecondLineString,
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
         // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
 
-// When enabled, card benefits offered by American Express will be shown in
-// Payments Autofill UI.
-BASE_FEATURE(kAutofillEnableCardBenefitsForAmericanExpress,
-#if BUILDFLAG(IS_IOS)
-             base::FEATURE_DISABLED_BY_DEFAULT);
-#else
-             base::FEATURE_ENABLED_BY_DEFAULT);
-#endif
-
-// When enabled, card benefits offered by BMO will be shown in Payments Autofill
-// UI.
-BASE_FEATURE(kAutofillEnableCardBenefitsForBmo,
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
-             base::FEATURE_ENABLED_BY_DEFAULT);
-#else
-             base::FEATURE_DISABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
-        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
-
 // When enabled, Chrome will show metadata along with other card information
 // when the virtual card is presented to users.
 BASE_FEATURE(kAutofillEnableCardBenefitsSync,
@@ -190,17 +170,6 @@ BASE_FEATURE(kAutofillEnableCvcStorageAndFillingStandaloneFormEnhancement,
 // blocklist.
 BASE_FEATURE(kAutofillEnableFlatRateCardBenefitsBlocklist,
              base::FEATURE_ENABLED_BY_DEFAULT);
-
-// When enabled, flat rate card benefits sourced from Curinos will be shown in
-// Payments Autofill UI.
-BASE_FEATURE(kAutofillEnableFlatRateCardBenefitsFromCurinos,
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
-             base::FEATURE_ENABLED_BY_DEFAULT);
-#else
-             base::FEATURE_DISABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
-        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
 
 // When enabled, server card retrieval will begin with a risk-based check
 // instead of jumping straight to CVC or biometric auth.
@@ -261,12 +230,12 @@ const base::FeatureParam<int> kAutofillEnableResurrectingPaymentsUsersTreatment{
 BASE_FEATURE(kAutofillEnableScanCardOptionWhenNoCardsSaved,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-#if BUILDFLAG(IS_ANDROID)
-// When enabled, show Pix settings as a separate preference menu item instead of
-// bundling them together with the non-card payment preference menu item.
-BASE_FEATURE(kAutofillEnableSeparatePixPreferenceItem,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_ANDROID)
+// When enabled, server card retrieval follows the mandatory re-authentication
+// setting stored on the Payments server: FIDO authentication is mandated when
+// the setting is on, and FIDO enrollment is mandated on capable devices when
+// the setting has not been chosen yet.
+BASE_FEATURE(kAutofillEnableServerControlledMandatoryReauth,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // When enabled, travel category and merchant benefits sourced from Curinos will
 // be shown in Autofill.
@@ -285,14 +254,6 @@ BASE_FEATURE(kAutofillEnableVcn3dsAuthentication,
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
         // BUILDFLAG(IS_CHROMEOS)
 
-// When enabled, the Virtual Card enrollment bottom sheet uses the Java
-// payments data manager and associated image fetcher to retrieve the cached
-// card art images (when available on Android). When not enabled, the native
-// payments data manager and associated image fetcher are used, where the image
-// is not cached.
-BASE_FEATURE(kAutofillEnableVirtualCardJavaPaymentsDataManager,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 // When enabled, certain strings and logos referencing Google Account, Google
 // Payments, and Google Pay will instead reference Google Wallet.
 BASE_FEATURE(kAutofillEnableWalletBranding, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -305,12 +266,24 @@ BASE_FEATURE(kAutofillEnableWalletBrandingV2,
 // When enabled, direct offers synced via Google Wallet will be available for
 // autofill into merchant promo code fields during checkout.
 BASE_FEATURE(kAutofillEnableWalletDirectOffers,
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+    BUILDFLAG(IS_CHROMEOS)
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#else
              base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+        // BUILDFLAG(IS_CHROMEOS)
 
 // When enabled, an offer notification bubble will be shown for wallet
 // direct offers if any are available for the current merchant page.
 BASE_FEATURE(kAutofillEnableWalletDirectOffersNotificationBubble,
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+    BUILDFLAG(IS_CHROMEOS)
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#else
              base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+        // BUILDFLAG(IS_CHROMEOS)
 
 // When enabled, offers from the user's Gmail are synced via Google Wallet in
 // addition to direct offers.
@@ -321,6 +294,13 @@ BASE_FEATURE(kAutofillEnableWalletGmailOffers,
 // form submission if higher-priority Autofill features (such as mandatory
 // re-auth, VCN, or card save) do not take precedence.
 BASE_FEATURE(kAutofillEnableWalletReminderNotice,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// When enabled, the virtual card enrollment strike database is checked when
+// deciding whether to offer downstream virtual card enrollment. This allows
+// other post-submission flows (e.g., cardholder name update or CVC save) to be
+// offered as a fallback when virtual card enrollment is blocked by strikes.
+BASE_FEATURE(kAutofillFixVcnStrikeDatabaseFallback,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 #if BUILDFLAG(IS_IOS)
@@ -379,6 +359,13 @@ BASE_FEATURE(kAutofillSkipSaveCardForTabModalPopup,
 // When enabled, eWallet accounts are synced from the Google Payments servers
 // and displayed on the payment methods settings page.
 BASE_FEATURE(kAutofillSyncEwalletAccounts, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Kill switch for binding the Touch To Fill payment method target to the form
+// and field for which the sheet was shown. When disabled, selections fill the
+// most recently queried form and field instead.
+// TODO(crbug.com/584778198): Clean up after M163 branch.
+BASE_FEATURE(kAutofillTouchToFillPaymentsBindTargetFieldIds,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_ANDROID)
 
 // Controls offering credit card upload to Google Payments. Cannot ever be

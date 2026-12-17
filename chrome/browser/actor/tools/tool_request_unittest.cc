@@ -20,11 +20,14 @@
 #include "chrome/browser/actor/tools/drag_and_release_tool_request.h"
 #include "chrome/browser/actor/tools/file_upload_tool_request.h"
 #include "chrome/browser/actor/tools/find_and_highlight_tool_request.h"
+#include "chrome/browser/actor/tools/get_pointer/get_pointer_tool_request.h"
+#include "chrome/browser/actor/tools/get_screenshot_tool_request.h"
 #include "chrome/browser/actor/tools/history_tool_request.h"
 #include "chrome/browser/actor/tools/media_control_tool_request.h"
 #include "chrome/browser/actor/tools/move_mouse_tool_request.h"
 #include "chrome/browser/actor/tools/navigate_tool_request.h"
 #include "chrome/browser/actor/tools/one_time_token/attempt_otp_filling_tool_request.h"
+#include "chrome/browser/actor/tools/open_url_tool_request.h"
 #include "chrome/browser/actor/tools/page_tool_request.h"
 #include "chrome/browser/actor/tools/password_manager/attempt_login/attempt_login_tool_request.h"
 #include "chrome/browser/actor/tools/password_manager/change_password/change_password_tool_request.h"
@@ -34,6 +37,7 @@
 #include "chrome/browser/actor/tools/scroll_tool_request.h"
 #include "chrome/browser/actor/tools/select_tool_request.h"
 #include "chrome/browser/actor/tools/site_based_search_tool_request.h"
+#include "chrome/browser/actor/tools/tab_management_tool_request.h"
 #include "chrome/browser/actor/tools/tool.h"
 #include "chrome/browser/actor/tools/translate_page_tool_request.h"
 #include "chrome/browser/actor/tools/type_tool_request.h"
@@ -142,6 +146,9 @@ TEST_F(ToolRequestTest, SubclassSurfaceConstructorsStoreTarget) {
       FileUploadToolRequest(actor_surface_handle_, target, /*files=*/{}));
   expect_targets_surface(
       FindAndHighlightToolRequest(actor_surface_handle_, "query"));
+  expect_targets_surface(GetPointerToolRequest(
+      actor_surface_handle_, /*locations=*/{}, GetPointerResultOptions()));
+  expect_targets_surface(GetScreenshotToolRequest(actor_surface_handle_));
   expect_targets_surface(HistoryBackToolRequest(actor_surface_handle_));
   expect_targets_surface(HistoryForwardToolRequest(actor_surface_handle_));
   expect_targets_surface(ReloadPageToolRequest(actor_surface_handle_));
@@ -172,8 +179,8 @@ TEST_F(ToolRequestTest, SubclassSurfaceConstructorsStoreTarget) {
                                            /*distance=*/10));
   expect_targets_surface(
       SelectToolRequest(actor_surface_handle_, target, "value"));
-  expect_targets_surface(SiteBasedSearchToolRequest(actor_surface_handle_,
-                                                    "query", "document_id"));
+  expect_targets_surface(SiteBasedSearchToolRequest(
+      actor_surface_handle_, GURL("https://example.com"), "query"));
 #if !BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
   expect_targets_surface(ActivateTabToolRequest(actor_surface_handle_));
   expect_targets_surface(CloseTabToolRequest(actor_surface_handle_));
@@ -227,6 +234,40 @@ TEST_F(ToolRequestTest, NavigateRequestInNewTabAllowsNullSurface) {
   EXPECT_TRUE(request.GetActorSurfaceHandle().is_null());
   EXPECT_TRUE(request.GetActorSurfaceForValidation().is_null());
   EXPECT_FALSE(request.RequiresUrlCheckInCurrentTab());
+}
+
+TEST_F(ToolRequestTest, ActsOnWebContents) {
+  TestToolRequest base_request;
+  EXPECT_TRUE(base_request.ActsOnWebContents());
+
+  const PageTarget target(gfx::Point(1, 2));
+  ClickToolRequest click_request(actor_surface_handle_, target,
+                                 mojom::ClickType::kLeft,
+                                 mojom::ClickCount::kSingle);
+  EXPECT_TRUE(click_request.ActsOnWebContents());
+
+  std::vector<std::unique_ptr<ToolRequest>> non_web_contents_tools;
+  non_web_contents_tools.push_back(
+      std::make_unique<ReloadPageToolRequest>(actor_surface_handle_));
+  non_web_contents_tools.push_back(
+      std::make_unique<HistoryBackToolRequest>(actor_surface_handle_));
+  non_web_contents_tools.push_back(
+      std::make_unique<HistoryForwardToolRequest>(actor_surface_handle_));
+  non_web_contents_tools.push_back(std::make_unique<NavigateToolRequest>(
+      actor_surface_handle_, GURL("https://example.com")));
+  non_web_contents_tools.push_back(std::make_unique<OpenUrlToolRequest>(
+      actor_surface_handle_, GURL("https://example.com"),
+      /*open_in_new_tab=*/false));
+#if !BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)
+  non_web_contents_tools.push_back(
+      std::make_unique<ActivateTabToolRequest>(actor_surface_handle_));
+  non_web_contents_tools.push_back(
+      std::make_unique<CloseTabToolRequest>(actor_surface_handle_));
+#endif
+
+  for (const auto& tool : non_web_contents_tools) {
+    EXPECT_FALSE(tool->ActsOnWebContents()) << tool->Name();
+  }
 }
 
 }  // namespace

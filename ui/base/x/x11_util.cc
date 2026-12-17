@@ -239,7 +239,9 @@ int CoalescePendingMotionEvents(const x11::Event& x11_event,
   return num_coalesced;
 }
 
-void SetUseOSWindowFrame(x11::Window window, bool use_os_window_frame) {
+void SetMotifWmHints(x11::Window window,
+                     bool use_os_window_frame,
+                     bool can_maximize) {
   // This data structure represents additional hints that we send to the window
   // manager and has a direct lineage back to Motif, which defined this de facto
   // standard. We define this struct to match the wire-format (32-bit fields)
@@ -257,6 +259,18 @@ void SetUseOSWindowFrame(x11::Window window, bool use_os_window_frame) {
   // attention to the value of |decorations|.
   motif_hints.flags = (1u << 1);
   motif_hints.decorations = use_os_window_frame ? 1 : 0;
+  if (!can_maximize) {
+    // List the allowed functions explicitly, omitting maximize, so that window
+    // managers don't offer maximizing or edge tiling for the window.
+    constexpr uint32_t kMwmHintsFunctions = 1u << 0;
+    constexpr uint32_t kMwmFuncResize = 1u << 1;
+    constexpr uint32_t kMwmFuncMove = 1u << 2;
+    constexpr uint32_t kMwmFuncMinimize = 1u << 3;
+    constexpr uint32_t kMwmFuncClose = 1u << 5;
+    motif_hints.flags |= kMwmHintsFunctions;
+    motif_hints.functions =
+        kMwmFuncResize | kMwmFuncMove | kMwmFuncMinimize | kMwmFuncClose;
+  }
 
   std::vector<uint32_t> hints(sizeof(MotifWmHints) / sizeof(uint32_t));
   base::as_writable_byte_span(hints).copy_from(
@@ -349,7 +363,8 @@ void DoWMMoveResize(x11::Connection* connection,
                     x11::Window root_window,
                     x11::Window window,
                     const gfx::Point& location_px,
-                    int direction) {
+                    int direction,
+                    uint32_t button) {
   // This handler is usually sent when the window has the implicit grab.  We
   // need to dump it because what we're about to do is tell the window manager
   // that it's now responsible for moving the window around; it immediately
@@ -360,7 +375,7 @@ void DoWMMoveResize(x11::Connection* connection,
                     connection->GetAtom("_NET_WM_MOVERESIZE"),
                     {static_cast<uint32_t>(location_px.x()),
                      static_cast<uint32_t>(location_px.y()),
-                     static_cast<uint32_t>(direction), 0, 0});
+                     static_cast<uint32_t>(direction), button, 0});
 }
 
 bool HasWMSpecProperty(const base::flat_set<x11::Atom>& properties,
@@ -560,36 +575,6 @@ UMALinuxWindowManager GetWindowManagerUMA() {
       return UMALinuxWindowManager::kXmonad;
   }
   NOTREACHED();
-}
-
-bool IsX11WindowFullScreen(x11::Window window) {
-  // If _NET_WM_STATE_FULLSCREEN is in _NET_SUPPORTED, use the presence or
-  // absence of _NET_WM_STATE_FULLSCREEN in _NET_WM_STATE to determine
-  // whether we're fullscreen.
-  auto* connection = x11::Connection::Get();
-  x11::Atom fullscreen_atom = connection->GetAtom("_NET_WM_STATE_FULLSCREEN");
-  if (connection->WmSupportsHint(fullscreen_atom)) {
-    std::vector<x11::Atom> atom_properties;
-    if (connection->GetArrayProperty(
-            window, connection->GetAtom("_NET_WM_STATE"), &atom_properties)) {
-      return std::ranges::contains(atom_properties, fullscreen_atom);
-    }
-  }
-
-  gfx::Rect window_rect;
-  if (auto geometry = connection->GetGeometry(window).Sync()) {
-    window_rect =
-        gfx::Rect(geometry->x, geometry->y, geometry->width, geometry->height);
-  } else {
-    return false;
-  }
-
-  // TODO(thomasanderson): We should use
-  // display::Screen::GetDisplayNearestWindow() instead of using the
-  // connection screen size, which encompasses all displays.
-  int width = connection->default_screen().width_in_pixels;
-  int height = connection->default_screen().height_in_pixels;
-  return window_rect.size() == gfx::Size(width, height);
 }
 
 bool SuspendX11ScreenSaver(bool suspend) {

@@ -29,6 +29,7 @@
 #include "chrome/browser/themes/test/theme_service_changed_waiter.h"
 #include "chrome/browser/themes/theme_properties.h"
 #include "chrome/browser/themes/theme_service_factory.h"
+#include "chrome/browser/themes/theme_service_observer.h"
 #include "chrome/browser/themes/theme_service_test_utils.h"
 #include "chrome/browser/themes/theme_syncable_service.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
@@ -65,9 +66,11 @@
 #include "ui/native_theme/native_theme_observer.h"
 
 #if BUILDFLAG(IS_LINUX)
+#include "chrome/browser/themes/chrome_linux_ui_getter.h"
+#include "chrome/browser/themes/theme_service_aura_linux.h"
+#include "ui/linux/fake_linux_ui.h"
 #include "ui/linux/linux_ui.h"
 #include "ui/linux/linux_ui_factory.h"
-#include "ui/linux/linux_ui_getter.h"
 #include "ui/ozone/public/ozone_platform.h"
 #endif
 
@@ -113,7 +116,7 @@ class ThemeScoper {
 };
 
 #if BUILDFLAG(IS_LINUX)
-class LinuxUiGetterImpl : public ui::LinuxUiGetter {
+class LinuxUiGetterImpl : public ChromeLinuxUiGetter {
  public:
   explicit LinuxUiGetterImpl(bool use_system_theme)
       : linux_ui_theme_(use_system_theme ? ui::GetDefaultLinuxUiTheme()
@@ -123,7 +126,7 @@ class LinuxUiGetterImpl : public ui::LinuxUiGetter {
   ui::LinuxUiTheme* GetForWindow(aura::Window* window) override {
     return linux_ui_theme_;
   }
-  ui::LinuxUiTheme* GetForProfile(Profile* profile) override {
+  ui::LinuxUiTheme* GetForProfile(const Profile* profile) override {
     return linux_ui_theme_;
   }
 
@@ -756,15 +759,11 @@ TEST_P(ColorProviderTest, OmniboxContrast) {
   for (const ui::ColorId* ids : contrasting_ids) {
     check_sufficient_contrast(ids[0], UNSAFE_TODO(ids[1]));
   }
-#if !BUILDFLAG(USE_GTK)
-  // TODO(crbug.com/40847971): GTK does not have a sufficiently
-  // high-contrast selected row color to pass this test.
   if (GetPreferredContrast() == ui::NativeTheme::PreferredContrast::kMore) {
     check_sufficient_contrast(kColorOmniboxResultsBackgroundSelected,
                               kColorOmniboxResultsBackground,
                               color_utils::kMinimumVisibleContrastRatio);
   }
-#endif
 }
 
 // Regression test for crbug.com/571161438: with a Linux system theme (e.g.
@@ -1292,6 +1291,99 @@ TEST_P(ThemeServiceTest, IsolatedProfile_GetColorProviderKey) {
   EXPECT_EQ(key.custom_theme, nullptr);
 }
 
+TEST_P(ThemeServiceTest, PolicyAndIncognitoPrecedence_GetColorProviderKey) {
+  ui::ColorProviderKey base_key;
+  base_key.user_color = SK_ColorMAGENTA;
+  base_key.user_color_source = ui::ColorProviderKey::UserColorSource::kAccent;
+  base_key.scheme_variant = ui::ColorProviderKey::SchemeVariant::kVibrant;
+
+  theme_service()->SetIsGrayscale(true);
+  theme_service()->SetBrowserColorVariant(
+      ui::mojom::BrowserColorVariant::kVibrant);
+  EXPECT_FALSE(theme_service()->UsingDeviceTheme());
+
+  ui::ColorProviderKey grayscale_key = GetColorProviderKey(base_key, profile());
+  EXPECT_EQ(grayscale_key.user_color_source,
+            ui::ColorProviderKey::UserColorSource::kGrayscale);
+  EXPECT_FALSE(grayscale_key.scheme_variant.has_value());
+
+  theme_service()->UseDeviceTheme(true);
+  constexpr bool kSupportsDeviceTheme =
+      BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID);
+  EXPECT_EQ(theme_service()->UsingDeviceTheme(), kSupportsDeviceTheme);
+  if (kSupportsDeviceTheme) {
+    ui::ColorProviderKey transparent_base_key = base_key;
+    transparent_base_key.user_color = SK_ColorTRANSPARENT;
+    EXPECT_FALSE(GetColorProviderKey(transparent_base_key, profile())
+                     .user_color.has_value());
+  }
+
+  // Managed policy theme overrides device theme, grayscale, and scheme variant,
+  // and prevents `UseDeviceTheme()` from mutating the underlying pref.
+  testing_profile()->GetTestingPrefService()->SetManagedPref(
+      themes::kPolicyThemeColor,
+      std::make_unique<base::Value>(static_cast<int>(SK_ColorRED)));
+  EXPECT_FALSE(theme_service()->UsingDeviceTheme());
+  theme_service()->UseDeviceTheme(false);
+
+  ui::ColorProviderKey policy_key = GetColorProviderKey(base_key, profile());
+  EXPECT_EQ(policy_key.user_color, SK_ColorRED);
+  EXPECT_EQ(policy_key.user_color_source,
+            ui::ColorProviderKey::UserColorSource::kAccent);
+  EXPECT_FALSE(policy_key.scheme_variant.has_value());
+  EXPECT_NE(policy_key.custom_theme, nullptr);
+
+  // Incognito profile overrides policy, user color, and scheme variant.
+  Profile* otr_profile =
+      profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  ui::ColorProviderKey otr_key = GetColorProviderKey(base_key, otr_profile);
+  EXPECT_EQ(otr_key.color_mode, ui::ColorProviderKey::ColorMode::kDark);
+  EXPECT_FALSE(otr_key.user_color.has_value());
+  EXPECT_EQ(otr_key.user_color_source,
+            ui::ColorProviderKey::UserColorSource::kGrayscale);
+  EXPECT_FALSE(otr_key.scheme_variant.has_value());
+  EXPECT_EQ(otr_key.custom_theme, nullptr);
+
+  // Non-Incognito-branded OTR profiles still inherit the parent profile's
+  // policy theme and provider rather than Incognito dark grayscale.
+  Profile* non_incognito_otr = profile()->GetOffTheRecordProfile(
+      Profile::OTRProfileID::CreateUniqueForTesting(),
+      /*create_if_needed=*/true);
+  EXPECT_EQ(GetColorProviderKey(base_key, non_incognito_otr).user_color,
+            SK_ColorRED);
+  EXPECT_NE(&ThemeService::GetThemeProviderForProfile(otr_profile),
+            &ThemeService::GetThemeProviderForProfile(profile()));
+  EXPECT_EQ(&ThemeService::GetThemeProviderForProfile(non_incognito_otr),
+            &ThemeService::GetThemeProviderForProfile(profile()));
+
+  class CountingObserver : public ThemeServiceObserver {
+   public:
+    explicit CountingObserver(ThemeService* service) {
+      observation_.Observe(service);
+    }
+    void OnThemeChanged() override { ++count_; }
+    int count() const { return count_; }
+
+   private:
+    int count_ = 0;
+    base::ScopedObservation<ThemeService, ThemeServiceObserver> observation_{
+        this};
+  };
+
+  CountingObserver observer(theme_service());
+  testing_profile()->GetTestingPrefService()->RemoveManagedPref(
+      themes::kPolicyThemeColor);
+  EXPECT_EQ(observer.count(), 1);
+  EXPECT_FALSE(theme_service()->UsingPolicyTheme());
+  EXPECT_FALSE(theme_service()->UsingAutogeneratedTheme());
+  EXPECT_TRUE(theme_service()->UsingDefaultTheme());
+  EXPECT_EQ(theme_service()->GetThemeSupplier(), nullptr);
+  EXPECT_EQ(theme_service()->UsingDeviceTheme(), kSupportsDeviceTheme);
+  EXPECT_TRUE(theme_service()->GetIsGrayscale());
+  EXPECT_EQ(theme_service()->GetBrowserColorVariant(),
+            ui::mojom::BrowserColorVariant::kVibrant);
+}
+
 TEST_P(ThemeServiceTest, InitWithNonDefaultPrefs) {
   testing_profile()->GetTestingPrefService()->SetManagedPref(
       themes::kPolicyThemeColor,
@@ -1303,9 +1395,11 @@ TEST_P(ThemeServiceTest, InitWithNonDefaultPrefs) {
       prefs::kBrowserColorVariant,
       static_cast<int>(ui::mojom::BrowserColorVariant::kTonalSpot));
   pref_service()->SetBoolean(prefs::kGrayscaleThemeEnabled, true);
+  pref_service()->SetString(prefs::kCurrentThemeID,
+                            ThemeService::kUserColorThemeID);
   pref_service()->SetInteger(prefs::kUserColor, SK_ColorGREEN);
   pref_service()->SetInteger(prefs::kAutogeneratedThemeColor, SK_ColorBLUE);
-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
   pref_service()->SetBoolean(prefs::kBrowserFollowsSystemThemeColors, true);
 #endif
 
@@ -1321,9 +1415,18 @@ TEST_P(ThemeServiceTest, InitWithNonDefaultPrefs) {
   EXPECT_TRUE(service.GetIsGrayscale());
   EXPECT_EQ(service.GetUserColor(), SK_ColorGREEN);
   EXPECT_EQ(service.GetAutogeneratedThemeColor(), SK_ColorBLUE);
-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
-  EXPECT_TRUE(service.UsingDeviceTheme());
-#endif
+  // Managed policy theme suppresses `UsingDeviceTheme()` while active, without
+  // overwriting the underlying `kBrowserFollowsSystemThemeColors` preference.
+  EXPECT_FALSE(service.UsingDeviceTheme());
+
+  testing_profile()->GetTestingPrefService()->RemoveManagedPref(
+      themes::kPolicyThemeColor);
+  EXPECT_FALSE(service.UsingPolicyTheme());
+  EXPECT_FALSE(service.UsingAutogeneratedTheme());
+  EXPECT_EQ(service.GetThemeSupplier(), nullptr);
+  constexpr bool kSupportsDeviceTheme =
+      BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID);
+  EXPECT_EQ(service.UsingDeviceTheme(), kSupportsDeviceTheme);
 
   service.Shutdown();
 }
@@ -1338,6 +1441,83 @@ TEST(LinuxUiFactoryTest, GetDefaultLinuxUiWithoutTaskRunner) {
   (void)ui::GetDefaultLinuxUi();
   // The return value may be null or non-null depending on environment, but must
   // not crash.
+}
+
+TEST(LinuxUiFactoryTest, GetDefaultAndForProfile) {
+  class TestChromeLinuxUiGetter : public ChromeLinuxUiGetter {
+   public:
+    TestChromeLinuxUiGetter(ui::LinuxUiTheme* default_theme,
+                            ui::LinuxUiTheme* profile_theme)
+        : default_theme_(default_theme), profile_theme_(profile_theme) {}
+    ~TestChromeLinuxUiGetter() override = default;
+
+    ui::LinuxUiTheme* GetForWindow(aura::Window* window) override {
+      return default_theme_;
+    }
+    ui::LinuxUiTheme* GetForProfile(const Profile* profile) override {
+      return profile ? profile_theme_.get() : default_theme_.get();
+    }
+
+   private:
+    raw_ptr<ui::LinuxUiTheme> default_theme_;
+    raw_ptr<ui::LinuxUiTheme> profile_theme_;
+  };
+
+  class TestPlainLinuxUiGetter : public ui::LinuxUiGetter {
+   public:
+    explicit TestPlainLinuxUiGetter(ui::LinuxUiTheme* theme) : theme_(theme) {}
+    ~TestPlainLinuxUiGetter() override = default;
+
+    ui::LinuxUiTheme* GetForWindow(aura::Window* window) override {
+      return theme_;
+    }
+
+   private:
+    raw_ptr<ui::LinuxUiTheme> theme_;
+  };
+
+  content::BrowserTaskEnvironment task_environment;
+  TestingProfile profile;
+  ui::FakeLinuxUi default_linux_ui;
+  ui::FakeLinuxUi profile_linux_ui;
+
+  EXPECT_EQ(ui::LinuxUiTheme::GetDefault(), nullptr);
+  EXPECT_EQ(ThemeServiceAuraLinux::GetLinuxUiThemeForProfile(&profile),
+            nullptr);
+
+  {
+    TestChromeLinuxUiGetter getter(&default_linux_ui, &profile_linux_ui);
+    EXPECT_EQ(ui::LinuxUiTheme::GetDefault(), &default_linux_ui);
+    EXPECT_EQ(ThemeServiceAuraLinux::GetLinuxUiThemeForProfile(&profile),
+              &profile_linux_ui);
+    EXPECT_EQ(ThemeServiceAuraLinux::GetLinuxUiThemeForProfile(nullptr),
+              &default_linux_ui);
+
+    // Overriding with a plain ui::LinuxUiGetter disables profile lookups.
+    {
+      TestPlainLinuxUiGetter plain_getter(&default_linux_ui);
+      EXPECT_EQ(ChromeLinuxUiGetter::instance(), nullptr);
+      EXPECT_EQ(ui::LinuxUiTheme::GetDefault(), &default_linux_ui);
+      EXPECT_EQ(ThemeServiceAuraLinux::GetLinuxUiThemeForProfile(&profile),
+                nullptr);
+    }
+
+    // Restoring `getter` re-enables profile lookups, and clearing the base
+    // LinuxUiGetter instance disables them again.
+    ui::LinuxUiGetter::set_instance(&getter);
+    EXPECT_EQ(ChromeLinuxUiGetter::instance(), &getter);
+    EXPECT_EQ(ThemeServiceAuraLinux::GetLinuxUiThemeForProfile(&profile),
+              &profile_linux_ui);
+
+    ui::LinuxUiGetter::set_instance(nullptr);
+    EXPECT_EQ(ChromeLinuxUiGetter::instance(), nullptr);
+    EXPECT_EQ(ui::LinuxUiTheme::GetDefault(), nullptr);
+    EXPECT_EQ(ThemeServiceAuraLinux::GetLinuxUiThemeForProfile(&profile),
+              nullptr);
+  }
+
+  EXPECT_EQ(ChromeLinuxUiGetter::instance(), nullptr);
+  EXPECT_EQ(ui::LinuxUiGetter::instance(), nullptr);
 }
 #endif
 

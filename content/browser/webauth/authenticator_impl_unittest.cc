@@ -310,11 +310,9 @@ TEST_F(AuthenticatorImplTest, ClientDataJSONSerialization) {
     ASSERT_TRUE(parsed->is_dict());
     EXPECT_EQ(*parsed->GetDict().FindString(type_key), expected_type);
     EXPECT_EQ(*parsed->GetDict().FindString("origin"), test.origin.Serialize());
-    std::string expected_challenge;
-    base::Base64UrlEncode(test.challenge,
-                          base::Base64UrlEncodePolicy::OMIT_PADDING,
-                          &expected_challenge);
-    EXPECT_EQ(*parsed->GetDict().FindString("challenge"), expected_challenge);
+    EXPECT_EQ(*parsed->GetDict().FindString("challenge"),
+              base::Base64UrlEncode(test.challenge,
+                                    base::Base64UrlEncodePolicy::OMIT_PADDING));
     EXPECT_EQ(*parsed->GetDict().FindBool("crossOrigin"), test.is_cross_origin);
     if (test.is_cross_origin) {
       EXPECT_EQ(*parsed->GetDict().FindString("topOrigin"),
@@ -854,7 +852,7 @@ TEST_F(AuthenticatorImplTest, OversizedCredentialId) {
     device::PublicKeyCredentialDescriptor credential;
     credential.credential_type = device::CredentialType::kPublicKey;
     credential.id.resize(size);
-    credential.transports.emplace(
+    credential.transports.Put(
         device::FidoTransportProtocol::kUsbHumanInterfaceDevice);
 
     const bool should_be_valid = size < 256;
@@ -889,8 +887,8 @@ TEST_F(AuthenticatorImplTest, NoSilentAuthenticationForCable) {
       virtual_device_factory_->SetTransport(
           device::FidoTransportProtocol::kHybrid);
       for (auto& cred : options->allow_credentials) {
-        cred.transports.clear();
-        cred.transports.emplace(device::FidoTransportProtocol::kHybrid);
+        cred.transports.Clear();
+        cred.transports.Put(device::FidoTransportProtocol::kHybrid);
       }
     }
 
@@ -1571,6 +1569,40 @@ TEST_F(AuthenticatorContentBrowserClientTest,
   // mediation timeout fires.
   EXPECT_EQ(AuthenticatorGetCredential(std::move(options)).status,
             AuthenticatorStatus::IMMEDIATE_NOT_FOUND);
+}
+
+TEST_F(AuthenticatorContentBrowserClientTest,
+       GetPasswordOnlyCredentialCrossOriginIframeRejected) {
+  NavigateAndCommit(GURL(kTestOrigin1));
+  network::ParsedPermissionsPolicy policy(1);
+  policy[0].feature =
+      network::mojom::PermissionsPolicyFeature::kPublicKeyCredentialsGet;
+  policy[0].matches_all_origins = true;
+  RenderFrameHost* child = RenderFrameHostTester::For(main_rfh())
+                               ->AppendChildWithPolicy("child", policy);
+  child = NavigationSimulator::NavigateAndCommitFromDocument(
+      GURL("https://other.example.com"), child);
+
+  mojo::Remote<blink::mojom::Authenticator> authenticator;
+  static_cast<RenderFrameHostImpl*>(child)->GetWebAuthenticationService(
+      authenticator.BindNewPipeAndPassReceiver());
+  base::test::TestFuture<void> mojo_error_future;
+  SetMojoErrorHandler(base::BindLambdaForTesting([&](const std::string& error) {
+    EXPECT_EQ(error,
+              "Password-only credentials cannot be requested from a "
+              "cross-origin iframe.");
+    mojo_error_future.SetValue();
+  }));
+
+  auto options = GetCredentialOptions::New();
+  options->mediation = blink::mojom::Mediation::IMMEDIATE;
+  options->password = true;
+  base::test::TestFuture<blink::mojom::GetCredentialResponsePtr> future;
+  authenticator->GetCredential(std::move(options), future.GetCallback());
+  EXPECT_TRUE(mojo_error_future.Wait());
+  ASSERT_TRUE(future.Get()->is_get_assertion_response());
+  EXPECT_EQ(future.Get()->get_get_assertion_response()->status,
+            AuthenticatorStatus::NOT_ALLOWED_ERROR);
 }
 
 TEST_F(AuthenticatorContentBrowserClientTest, TestGetAssertionCancel) {

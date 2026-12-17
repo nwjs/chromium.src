@@ -9,6 +9,7 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 import android.graphics.Bitmap;
 
 import org.jni_zero.CalledByNative;
+import org.jni_zero.JniUniquePtr;
 
 import org.chromium.base.UnownedUserDataKey;
 import org.chromium.build.annotations.NullMarked;
@@ -73,8 +74,9 @@ public class PwaBottomSheetControllerProvider {
      * @param description The app description.
      */
     @CalledByNative
-    private static void showPwaBottomSheetInstaller(
-            long nativePwaBottomSheetController,
+    static void showPwaBottomSheetInstaller(
+            JniUniquePtr<PwaBottomSheetController.NativePwaBottomSheetController>
+                    nativePwaBottomSheetController,
             WebContents webContents,
             Bitmap icon,
             boolean isAdaptiveIcon,
@@ -82,7 +84,10 @@ public class PwaBottomSheetControllerProvider {
             String origin,
             String description) {
         PwaBottomSheetController controller = fromWebContents(webContents);
-        if (controller == null) return;
+        if (controller == null) {
+            nativePwaBottomSheetController.destroy();
+            return;
+        }
         controller.requestBottomSheetInstaller(
                 nativePwaBottomSheetController,
                 assumeNonNull(webContents.getTopLevelNativeWindow()),
@@ -102,19 +107,19 @@ public class PwaBottomSheetControllerProvider {
     @CalledByNative
     private static void expandPwaBottomSheetInstaller(WebContents webContents) {
         PwaBottomSheetController controller = fromWebContents(webContents);
-        if (controller == null) return;
+        if (controller == null || !controller.hasCurrentBottomSheetFor(webContents)) return;
         controller.expandBottomSheetInstaller();
     }
 
     /**
-     * Returns whether the PWA Bottom Sheet Installer UI sheet exists and is visible.
+     * Returns whether the PWA Bottom Sheet Installer UI sheet exists and is active.
      *
      * @param webContents The WebContents the UI is associated with.
      */
     @CalledByNative
     private static boolean doesBottomSheetExist(WebContents webContents) {
         PwaBottomSheetController controller = fromWebContents(webContents);
-        return (controller != null && controller.isBottomSheetVisible());
+        return (controller != null && controller.hasCurrentBottomSheetFor(webContents));
     }
 
     /**
@@ -128,7 +133,7 @@ public class PwaBottomSheetControllerProvider {
     private static void updateState(
             WebContents webContents, @WebappInstallSource int installSource, boolean expandSheet) {
         PwaBottomSheetController controller = fromWebContents(webContents);
-        if (controller == null) return;
+        if (controller == null || !controller.hasCurrentBottomSheetFor(webContents)) return;
         controller.updateInstallSource(installSource);
         if (expandSheet) controller.expandBottomSheetInstaller();
     }

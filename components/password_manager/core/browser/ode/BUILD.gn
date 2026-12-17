@@ -10,6 +10,8 @@ if (is_android) {
 
 source_set("ode") {
   sources = [
+    "caching_security_domain_checker.cc",
+    "caching_security_domain_checker.h",
     "on_device_encryption_data_type_specific_metrics_reporter.cc",
     "on_device_encryption_data_type_specific_metrics_reporter.h",
     "on_device_encryption_metrics_reporter.cc",
@@ -32,11 +34,14 @@ source_set("ode") {
   ]
 
   deps = [
+    "//components/password_manager/core/browser/features:password_features",
     "//components/password_manager/core/common",
     "//components/sync/base",
   ]
 
-  if (!is_android) {
+  if (is_android) {
+    deps += [ ":jni_headers" ]
+  } else {
     sources += [
       "passkey_on_device_encryption_state_tracker.cc",
       "passkey_on_device_encryption_state_tracker.h",
@@ -95,8 +100,10 @@ source_set("unit_tests") {
   deps = [
     ":ode",
     "//base/test:test_support",
+    "//components/password_manager/core/browser/features:password_features",
     "//components/password_manager/core/common",
     "//components/prefs:test_support",
+    "//components/signin/public/identity_manager:test_support",
     "//components/sync:test_support",
     "//components/trusted_vault:test_support",
     "//testing/gmock",

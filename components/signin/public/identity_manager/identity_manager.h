@@ -58,7 +58,7 @@ class PrefRegistrySimple;
 class AccountFetcherService;
 class AccountTrackerService;
 class GaiaCookieManagerService;
-class NewTabPageUI;
+class NewTabPageIdentityManagerAccess;
 
 namespace signin {
 
@@ -191,14 +191,22 @@ class IdentityManager : public KeyedService,
   void RemoveObserver(Observer* observer);
 
 #if BUILDFLAG(IS_IOS)
-  // Whether a batch of primary account changes is in progress. See
+  // Returns whether a batch of primary account changes is in progress.
+  // Note: Primary account change batching is intended to be used for account
+  // switching only (a sign-out followed by a sign-in to a different account),
+  // and metrics recording relies on this assumption.
+  // See `StartBatchOfPrimaryAccountChanges()` and
   // `OnEndBatchOfPrimaryAccountChanges()`.
   bool IsBatchOfPrimaryAccountChangesInProgress() const;
 
-  // Starts a batch of primary account changes (e.g. when switching from one
-  // primary account to another). `OnEndBatchOfPrimaryAccountChanges()` is not
-  // sent on `OnPrimaryAccountChanged()` while the batch is running, and is sent
-  // when the returned `ScopedClosureRunner` is destructed.
+  // Starts a batch of primary account changes.
+  // `OnEndBatchOfPrimaryAccountChanges()` is not sent on
+  // `OnPrimaryAccountChanged()` while the batch is running, and is sent when
+  // the returned `ScopedClosureRunner` is destructed.
+  // Note: This method is intended to be used for account switching only (a
+  // sign-out followed by a sign-in to a different account). Metrics recording
+  // relies on this assumption, so do not use it for other purposes without
+  // updating metrics recording (e.g. by passing a batching reason).
   // See `OnEndBatchOfPrimaryAccountChanges()`.
   base::ScopedClosureRunner StartBatchOfPrimaryAccountChanges();
 #endif  // BUILDFLAG(IS_IOS)
@@ -554,12 +562,6 @@ class IdentityManager : public KeyedService,
   // Provide the reference on the java IdentityMutator.
   base::android::ScopedJavaLocalRef<jobject> GetIdentityMutatorJavaObject();
 
-  // This method refreshes the AccountInfo associated with |account_id| when
-  // the existing account info is stale. Otherwise it's a no-op.
-  // This method triggers an OnExtendedAccountInfoUpdated() callback if the
-  // info was successfully fetched.
-  void RefreshAccountInfoIfStale(const CoreAccountId& account_id);
-
   // Overloads for calls from java:
   bool HasPrimaryAccount(JNIEnv* env) const;
 
@@ -577,10 +579,6 @@ class IdentityManager : public KeyedService,
   FindExtendedAccountInfoByEmailAddress(
       JNIEnv* env,
       const base::android::JavaRef<jstring>& j_email) const;
-
-  // Refreshes all accounts with refresh tokens if they are stale. See
-  // RefreshAccountInfoIfStale(const CoreAccountId&).
-  void RefreshAccountInfoIfStale(JNIEnv* env);
 
   // Returns true if the browser allows the primary account to be cleared.
   bool IsClearPrimaryAccountAllowed(JNIEnv* env) const;
@@ -706,14 +704,15 @@ class IdentityManager : public KeyedService,
   FRIEND_TEST_ALL_PREFIXES(IdentityManagerTest,
                            CallbackSentOnAccountsCookieDeletedByUserAction);
   FRIEND_TEST_ALL_PREFIXES(IdentityManagerTest, OnNetworkInitialized);
-  FRIEND_TEST_ALL_PREFIXES(IdentityManagerTest, RefreshAccountInfoIfStale);
+  FRIEND_TEST_ALL_PREFIXES(IdentityManagerTest,
+                           AccountInfoFetchedWhenRefreshTokenAvailable);
   FRIEND_TEST_ALL_PREFIXES(IdentityManagerTest, FindExtendedPrimaryAccountInfo);
   FRIEND_TEST_ALL_PREFIXES(IdentityManagerTest, BatchOfPrimaryAccountChanges);
 
-  // Both classes only call FindExtendedPrimaryAccountInfo().
+  // Only calls FindExtendedPrimaryAccountInfo(), from new_tab_page_util.cc.
   // TODO(crbug.com/40183609): Delete once the private calls have been
   // removed.
-  friend class ::NewTabPageUI;
+  friend class ::NewTabPageIdentityManagerAccess;
 
   // Returns the extended account info for the primary account. This function
   // does not require tokens to be loaded.

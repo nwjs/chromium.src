@@ -10,6 +10,7 @@
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/browser/actor/tools/observation_delay_controller.h"
 #include "chrome/browser/actor/tools/tool_callbacks.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
@@ -29,6 +30,7 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/waap/window_creation.h"
 #include "url/url_constants.h"
 #endif
 
@@ -87,7 +89,7 @@ WindowManagementTool::WindowManagementTool(Action action,
 
 WindowManagementTool::~WindowManagementTool() = default;
 
-void WindowManagementTool::Validate(ToolCallback callback) {
+void WindowManagementTool::Validate(DeprecatedToolCallback callback) {
   switch (action_) {
     case Action::kCreate:
       break;
@@ -115,7 +117,7 @@ void WindowManagementTool::Validate(ToolCallback callback) {
   std::move(callback).Run(MakeOkResult());
 }
 
-void WindowManagementTool::Invoke(ToolCallback callback) {
+void WindowManagementTool::Invoke(DeprecatedToolCallback callback) {
   // The callback is invoked from observing changes to the
   // BrowserWindowInterface instance.
   callback_ = std::move(callback);
@@ -134,7 +136,10 @@ void WindowManagementTool::Invoke(ToolCallback callback) {
           base::BindOnce(&WindowManagementTool::OnBrowserWindowCreated,
                          weak_ptr_factory_.GetWeakPtr()));
 #else
-      BrowserWindowInterface* browser = CreateBrowserWindow(std::move(params));
+      BrowserWindowInterface* browser =
+          waap::CreateBrowserWindowAndRecordCreationSource(
+              std::move(params),
+              waap::NewWindowCreationSource::kNewEmptyWindow);
       content::WebContents* web_contents =
           chrome::AddAndReturnTabAt(browser, GURL(url::kAboutBlankURL),
                                     /*index=*/-1, /*foreground=*/true);
@@ -259,8 +264,9 @@ WindowManagementTool::GetObservationDelayer(
   return nullptr;
 }
 
-void WindowManagementTool::UpdateTaskBeforeInvoke(ActorTask& task,
-                                                  ToolCallback callback) const {
+void WindowManagementTool::UpdateTaskBeforeInvoke(
+    ActorTask& task,
+    DeprecatedToolCallback callback) const {
   if (action_ == Action::kClose) {
     // If closing a window, ensure all acting tabs in this window are removed
     // from the acting set. In particular, this ensures the task isn't stopped
@@ -277,16 +283,19 @@ void WindowManagementTool::UpdateTaskBeforeInvoke(ActorTask& task,
   std::move(callback).Run(MakeOkResult());
 }
 
-void WindowManagementTool::UpdateTaskAfterInvoke(ActorTask& task,
-                                                 mojom::ActionResultPtr result,
-                                                 ToolCallback callback) const {
+void WindowManagementTool::UpdateTaskAfterInvoke(
+    ActorTask& task,
+    ToolResult result,
+    ToolResultCallback callback) const {
   // TODO(crbug.com/420669167): Avoid adding the new window's tab if the task
   // already has an actor surface (tab or headless). This limitation can be
   // removed once acting on multiple surfaces is supported.
   if (action_ == Action::kCreate && task.GetActorSurfaces().empty()) {
     CHECK(!created_actor_surface_handle_.is_null());
     task.AddActorSurface(created_actor_surface_handle_,
-                         /*stop_task_on_detach=*/true, std::move(callback));
+                         /*stop_task_on_detach=*/true,
+                         base::BindOnce(&ToolResult::FromDeprecatedActionResult)
+                             .Then(std::move(callback)));
   } else {
     std::move(callback).Run(std::move(result));
   }

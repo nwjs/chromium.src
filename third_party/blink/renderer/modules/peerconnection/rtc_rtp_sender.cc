@@ -4,9 +4,6 @@
 
 #include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_sender.h"
 
-#include <inttypes.h>
-
-#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -35,6 +32,7 @@
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_value.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_degradation_preference.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_encoding_complexity.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_encoding_options.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_insertable_streams.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_priority_type.h"
@@ -47,6 +45,7 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_header_extension_capability.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_header_extension_parameters.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_send_parameters.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_rtp_transceiver_direction.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_rtc_set_parameter_options.h"
 #include "third_party/blink/renderer/core/dom/events/event.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
@@ -70,6 +69,7 @@
 #include "third_party/blink/renderer/modules/peerconnection/rtc_encoded_video_underlying_source.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_error_util.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.h"
+#include "third_party/blink/renderer/modules/peerconnection/rtc_rtp_transceiver.h"
 #include "third_party/blink/renderer/modules/peerconnection/rtc_stats_report.h"
 #include "third_party/blink/renderer/modules/peerconnection/web_rtc_stats_report_callback_resolver.h"
 #include "third_party/blink/renderer/platform/bindings/exception_code.h"
@@ -88,6 +88,7 @@
 #include "third_party/blink/renderer/platform/peerconnection/rtc_rtp_sender_platform.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_stats.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_void_request.h"
+#include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
@@ -265,22 +266,29 @@ WebRtcScalabilityMode ScalabilityModeStringToUMAMode(
 
 class ReplaceTrackRequest : public RTCVoidRequest {
  public:
-  ReplaceTrackRequest(RTCRtpSender* sender,
+  ReplaceTrackRequest(RTCPeerConnection* pc,
+                      RTCRtpSender* sender,
                       MediaStreamTrack* with_track,
                       ScriptPromiseResolver<IDLUndefined>* resolver)
-      : sender_(sender), with_track_(with_track), resolver_(resolver) {}
+      : pc_(pc), sender_(sender), with_track_(with_track), resolver_(resolver) {
+    // replaceTrack() is a chained operation.
+    pc_->NoteChainedOperationStarted();
+  }
   ~ReplaceTrackRequest() override {}
 
   void RequestSucceeded() override {
+    pc_->NoteChainedOperationSettled();
     sender_->SetTrack(with_track_);
     resolver_->Resolve();
   }
 
   void RequestFailed(const webrtc::RTCError& error) override {
+    pc_->NoteChainedOperationSettled();
     RejectPromiseFromRTCError(error, resolver_);
   }
 
   void Trace(Visitor* visitor) const override {
+    visitor->Trace(pc_);
     visitor->Trace(sender_);
     visitor->Trace(with_track_);
     visitor->Trace(resolver_);
@@ -288,6 +296,7 @@ class ReplaceTrackRequest : public RTCVoidRequest {
   }
 
  private:
+  Member<RTCPeerConnection> pc_;
   Member<RTCRtpSender> sender_;
   Member<MediaStreamTrack> with_track_;
   Member<ScriptPromiseResolver<IDLUndefined>> resolver_;
@@ -489,6 +498,40 @@ webrtc::Priority PriorityToEnum(V8RTCPriorityType::Enum priority) {
   NOTREACHED();
 }
 
+V8RTCEncodingComplexity::Enum EncodingComplexityFromEnum(
+    webrtc::VideoCodecComplexity complexity) {
+  switch (complexity) {
+    case webrtc::VideoCodecComplexity::kComplexityLow:
+      return V8RTCEncodingComplexity::Enum::kLow;
+    case webrtc::VideoCodecComplexity::kComplexityNormal:
+      return V8RTCEncodingComplexity::Enum::kNormal;
+    case webrtc::VideoCodecComplexity::kComplexityHigh:
+      return V8RTCEncodingComplexity::Enum::kHigh;
+    case webrtc::VideoCodecComplexity::kComplexityHigher:
+      return V8RTCEncodingComplexity::Enum::kVeryHigh;
+    case webrtc::VideoCodecComplexity::kComplexityMax:
+      return V8RTCEncodingComplexity::Enum::kMaximum;
+  }
+  NOTREACHED();
+}
+
+webrtc::VideoCodecComplexity EncodingComplexityToEnum(
+    V8RTCEncodingComplexity::Enum complexity) {
+  switch (complexity) {
+    case V8RTCEncodingComplexity::Enum::kLow:
+      return webrtc::VideoCodecComplexity::kComplexityLow;
+    case V8RTCEncodingComplexity::Enum::kNormal:
+      return webrtc::VideoCodecComplexity::kComplexityNormal;
+    case V8RTCEncodingComplexity::Enum::kHigh:
+      return webrtc::VideoCodecComplexity::kComplexityHigh;
+    case V8RTCEncodingComplexity::Enum::kVeryHigh:
+      return webrtc::VideoCodecComplexity::kComplexityHigher;
+    case V8RTCEncodingComplexity::Enum::kMaximum:
+      return webrtc::VideoCodecComplexity::kComplexityMax;
+  }
+  NOTREACHED();
+}
+
 std::tuple<Vector<webrtc::RtpEncodingParameters>,
            std::optional<webrtc::DegradationPreference>>
 ToRtpParameters(ExecutionContext* context,
@@ -620,6 +663,10 @@ webrtc::RtpEncodingParameters ToRtpEncodingParameters(
       WebRtcScalabilityMode scalability_mode =
           ScalabilityModeStringToUMAMode(*webrtc_encoding.scalability_mode);
       UMA_HISTOGRAM_ENUMERATION("WebRtcScalabilityMode", scalability_mode);
+    }
+    if (encoding->hasEncodingComplexity()) {
+      webrtc_encoding.encoding_complexity =
+          EncodingComplexityToEnum(encoding->encodingComplexity().AsEnum());
     }
   } else if (kind == "audio") {
     webrtc_encoding.adaptive_ptime = encoding->adaptivePtime();
@@ -755,8 +802,8 @@ ScriptPromise<IDLUndefined> RTCRtpSender::replaceTrack(
     pc_->RegisterTrack(with_track);
     component = with_track->Component();
   }
-  ReplaceTrackRequest* request =
-      MakeGarbageCollected<ReplaceTrackRequest>(this, with_track, resolver);
+  ReplaceTrackRequest* request = MakeGarbageCollected<ReplaceTrackRequest>(
+      pc_, this, with_track, resolver);
   sender_->ReplaceTrack(component, request);
   return promise;
 }
@@ -834,6 +881,10 @@ RTCRtpSendParameters* RTCRtpSender::getParameters() {
       if (webrtc_encoding.scalability_mode) {
         encoding->setScalabilityMode(
             String(webrtc_encoding.scalability_mode.value()));
+      }
+      if (webrtc_encoding.encoding_complexity) {
+        encoding->setEncodingComplexity(
+            EncodingComplexityFromEnum(*webrtc_encoding.encoding_complexity));
       }
     } else if (kind_ == "audio") {
       encoding->setAdaptivePtime(webrtc_encoding.adaptive_ptime);
@@ -1173,14 +1224,17 @@ void RTCRtpSender::SetAudioUnderlyingSource(
     // no reason to continue.
     return;
   }
+  TransformerCallback callback =
+      new_underlying_source->CreateTransformerCallback();
   {
     base::AutoLock locker(audio_underlying_source_lock_);
     audio_from_encoder_underlying_source_->OnSourceTransferStarted();
     audio_from_encoder_underlying_source_ = new_underlying_source;
-    encoded_audio_transformer_->SetTransformerCallback(CrossThreadBindRepeating(
-        &RTCEncodedAudioUnderlyingSource::OnFrameFromSource,
-        audio_from_encoder_underlying_source_));
   }
+  // Safe outside `audio_underlying_source_lock_`: transfer runs at most once,
+  // ContextDestroyed() does not touch the transformer, and the broker has its
+  // own lock.
+  encoded_audio_transformer_->SetTransformerCallback(std::move(callback));
 
   encoded_audio_transformer_->SetSourceTaskRunner(
       std::move(new_source_task_runner));
@@ -1205,6 +1259,7 @@ RTCInsertableStreams* RTCRtpSender::CreateEncodedAudioStreams(
 
   encoded_streams_ = RTCInsertableStreams::Create();
 
+  TransformerCallback callback;
   {
     base::AutoLock locker(audio_underlying_source_lock_);
     DCHECK(!audio_from_encoder_underlying_source_);
@@ -1233,11 +1288,10 @@ RTCInsertableStreams* RTCRtpSender::CreateEncodedAudioStreams(
                 std::move(set_underlying_source),
                 std::move(disconnect_callback)));
     encoded_streams_->setReadable(readable_stream);
-
-    encoded_audio_transformer_->SetTransformerCallback(CrossThreadBindRepeating(
-        &RTCEncodedAudioUnderlyingSource::OnFrameFromSource,
-        audio_from_encoder_underlying_source_));
+    callback =
+        audio_from_encoder_underlying_source_->CreateTransformerCallback();
   }
+  encoded_audio_transformer_->SetTransformerCallback(std::move(callback));
 
   WritableStream* writable_stream;
   {
@@ -1276,14 +1330,17 @@ void RTCRtpSender::SetVideoUnderlyingSource(
     // no reason to continue.
     return;
   }
+  RTCEncodedVideoStreamTransformer::TransformerCallback callback =
+      new_underlying_source->CreateTransformerCallback();
   {
     base::AutoLock locker(video_underlying_source_lock_);
     video_from_encoder_underlying_source_->OnSourceTransferStarted();
     video_from_encoder_underlying_source_ = new_underlying_source;
-    encoded_video_transformer_->SetTransformerCallback(CrossThreadBindRepeating(
-        &RTCEncodedVideoUnderlyingSource::OnFrameFromSource,
-        video_from_encoder_underlying_source_));
   }
+  // Safe outside `video_underlying_source_lock_`: transfer runs at most once,
+  // ContextDestroyed() does not touch the transformer, and the broker has its
+  // own lock.
+  encoded_video_transformer_->SetTransformerCallback(std::move(callback));
 
   encoded_video_transformer_->SetSourceTaskRunner(
       std::move(new_source_task_runner));
@@ -1368,6 +1425,7 @@ RTCInsertableStreams* RTCRtpSender::CreateEncodedVideoStreams(
 
   encoded_streams_ = RTCInsertableStreams::Create();
 
+  RTCEncodedVideoStreamTransformer::TransformerCallback callback;
   {
     base::AutoLock locker(video_underlying_source_lock_);
     DCHECK(!video_from_encoder_underlying_source_);
@@ -1396,11 +1454,10 @@ RTCInsertableStreams* RTCRtpSender::CreateEncodedVideoStreams(
                 std::move(set_underlying_source),
                 std::move(disconnect_callback)));
     encoded_streams_->setReadable(readable_stream);
-
-    encoded_video_transformer_->SetTransformerCallback(CrossThreadBindRepeating(
-        &RTCEncodedVideoUnderlyingSource::OnFrameFromSource,
-        video_from_encoder_underlying_source_));
+    callback =
+        video_from_encoder_underlying_source_->CreateTransformerCallback();
   }
+  encoded_video_transformer_->SetTransformerCallback(std::move(callback));
 
   WritableStream* writable_stream;
   {
@@ -1481,7 +1538,7 @@ void RTCRtpSender::setTransform(RTCRtpScriptTransform* transform,
     StopShortCircuiting();
   }
   transform_ = transform;
-  transform_->Attach();
+  transform_->AttachToSender(this);
   if (kind_ == "audio") {
     transform_->CreateAudioUnderlyingSourceAndSink(
         CrossThreadBindOnce(
@@ -1498,10 +1555,99 @@ void RTCRtpSender::setTransform(RTCRtpScriptTransform* transform,
       encoded_video_transformer_);
 }
 
+void OnKeyFrameLayersSelected(
+    scoped_refptr<base::SingleThreadTaskRunner> transformer_task_runner,
+    CrossThreadOnceFunction<
+        void(const RTCRtpScriptTransform::GenerateKeyFrameRequestResult,
+             Vector<String>)> callback,
+    Vector<String> selected_rids) {
+  auto result =
+      selected_rids.empty()
+          ? RTCRtpScriptTransform::GenerateKeyFrameRequestResult::kNotFound
+          : RTCRtpScriptTransform::GenerateKeyFrameRequestResult::kSuccess;
+  PostCrossThreadTask(*transformer_task_runner, FROM_HERE,
+                      CrossThreadBindOnce(std::move(callback), result,
+                                          std::move(selected_rids)));
+}
+
+void OnKeyFrameEncoderError(
+    scoped_refptr<base::SingleThreadTaskRunner> transformer_task_runner,
+    CrossThreadOnceFunction<
+        void(const RTCRtpScriptTransform::GenerateKeyFrameRequestResult)>
+        cancel_callback,
+    webrtc::RTCError error) {
+  auto error_result =
+      error.type() == webrtc::RTCErrorType::INVALID_PARAMETER
+          ? RTCRtpScriptTransform::GenerateKeyFrameRequestResult::kNotFound
+          : RTCRtpScriptTransform::GenerateKeyFrameRequestResult::kInvalidState;
+  PostCrossThreadTask(
+      *transformer_task_runner, FROM_HERE,
+      CrossThreadBindOnce(std::move(cancel_callback), error_result));
+}
+
+void RTCRtpSender::GenerateKeyFrame(
+    const String& rid,
+    scoped_refptr<base::SingleThreadTaskRunner> transformer_task_runner,
+    CrossThreadOnceFunction<
+        void(const RTCRtpScriptTransform::GenerateKeyFrameRequestResult,
+             Vector<String>)> callback,
+    CrossThreadOnceFunction<
+        void(const RTCRtpScriptTransform::GenerateKeyFrameRequestResult)>
+        cancel_callback) {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  if (kind_ != "video") {
+    PostCrossThreadTask(
+        *transformer_task_runner, FROM_HERE,
+        CrossThreadBindOnce(
+            std::move(callback),
+            RTCRtpScriptTransform::GenerateKeyFrameRequestResult::kInvalidState,
+            Vector<String>()));
+    return;
+  }
+  // Spec: layers that are not active, or whose track has ended, are removed;
+  // if none remain the promise rejects with NotFoundError. A closed connection
+  // or stopped transceiver can never resume sending, so the promise stays
+  // pending permanently without registering against incoming frames. A
+  // non-sending direction or null track keeps the request pending so it can
+  // resolve if sending resumes.
+  if (track_ && track_->Ended()) {
+    PostCrossThreadTask(
+        *transformer_task_runner, FROM_HERE,
+        CrossThreadBindOnce(
+            std::move(callback),
+            RTCRtpScriptTransform::GenerateKeyFrameRequestResult::kNotFound,
+            Vector<String>()));
+    return;
+  }
+  const bool pc_closed = pc_ && pc_->IsClosed();
+  const bool transceiver_stopped = transceiver_ && transceiver_->stopped();
+  if (pc_closed || transceiver_stopped) {
+    PostCrossThreadTask(
+        *transformer_task_runner, FROM_HERE,
+        CrossThreadBindOnce(std::move(callback),
+                            RTCRtpScriptTransform::
+                                GenerateKeyFrameRequestResult::kClosedOrStopped,
+                            Vector<String>()));
+    return;
+  }
+
+  // Active-layer selection and encoder triggering run in a single async hop on
+  // the WebRTC signaling thread (no blocking call on the main thread, and no
+  // gating on cached `transceiver_->currentDirection()`, which may lag behind
+  // pending SLD/SRD — WebRTC treats non-sending senders as a no-op).
+  // `OnKeyFrameLayersSelected` runs before WebRTC's `GenerateKeyFrame()`,
+  // posting `callback` to `transformer_task_runner` ahead of any resulting key
+  // frame delivered via `OnFrameFromSource`.
+  sender_->GenerateKeyFrame(
+      rid,
+      CrossThreadBindOnce(&OnKeyFrameLayersSelected, transformer_task_runner,
+                          std::move(callback)),
+      CrossThreadBindOnce(&OnKeyFrameEncoderError, transformer_task_runner,
+                          std::move(cancel_callback)));
+}
+
 void RTCRtpSender::LogMessage(const std::string& message) {
-  blink::WebRtcLogMessage(
-      base::StringPrintf("RtpSndr::%s [this=0x%" PRIXPTR "]", message.c_str(),
-                         reinterpret_cast<uintptr_t>(this)));
+  blink::WebRtcLogMessage(base::StringPrintf("RtpSndr::%s", message.c_str()));
 }
 
 }  // namespace blink

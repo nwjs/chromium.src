@@ -5,9 +5,12 @@
 // cc_file_path: chrome/browser/glic/host/glic_api_browsertest.cc
 
 import {                             //
+  ActuationLocality,                 //
   ActuationTarget,                   //
   CancelActionsResult,               //
   ClientCapabilities,                //
+  DataTransferAction,                //
+  DataTransferActionsBlockedReason,  //
   ExperimentalTriggeringUpdateType,  //
   FileUploadPolicyState,             //
   FormFactor,                        //
@@ -20,31 +23,35 @@ import {                             //
   ResponseStopCause,                 //
   SbThreatType,                      //
   ScreenshotEncryptionScheme,        //
+  ScriptToolRejectionReason,         //
   ScrollToErrorReason,               //
   TooltipImpressionType,             //
   WebClientMode,                     //
   WebUseCounter,                     //
 } from '/glic/glic_api/glic_api.js';
-import type {                               //
-             AdditionalContext,             //
-             CounterAbuseVerdict,           //
-             ExperimentalTriggeringUpdate,  //
-             FocusedTabData,                //
-             GetPinCandidatesOptions,       //
-             GlicBrowserHost,               //
-             GlicWebClient,                 //
-             InvokeOptions,                 //
-             Observable,                    //
-             Observable2,                   //
-             OpenPanelInfo,                 //
-             PageMetadata,                  //
-             PanelOpeningData,              //
-             PanelState,                    //
-             ScrollToError,                 //
-             TabContextResult,              //
-             TabData,                       //
-             UserConfirmationDialogRequest, //
-             UserProfileInfo,               //
+import type {                                  //
+             ActuationLocalityState,           //
+             AdditionalContext,                //
+             CounterAbuseVerdict,              //
+             DataTransferActionsBlockedNotice, //
+             ExperimentalTriggeringUpdate,     //
+             FocusedTabData,                   //
+             GetPinCandidatesOptions,          //
+             GlicBrowserHost,                  //
+             GlicWebClient,                    //
+             InvokeOptions,                    //
+             Observable,                       //
+             Observable2,                      //
+             OpenPanelInfo,                    //
+             PageMetadata,                     //
+             PanelOpeningData,                 //
+             PanelState,                       //
+             ScriptToolRejection,              //
+             ScrollToError,                    //
+             TabContextResult,                 //
+             TabData,                          //
+             UserConfirmationDialogRequest,    //
+             UserProfileInfo,                  //
 } from '/glic/glic_api/glic_api.js';
 import type {GlicBrowserHostImpl} from '/glic/glic_api_impl/glic_api_client.js';
 import {Subject} from '/glic/observable.js';
@@ -998,6 +1005,72 @@ class ApiTests extends ApiTestFixtureBase {
     assertEquals(metaTag.name, 'author');
     assertEquals(metaTag.content, 'George');
   }
+
+  // Returns the focused tab's innerText and decoded annotated page content,
+  // after checking that the context is for the focused tab.
+  async getFocusedTabTextContext():
+      Promise<{innerText: string, annotatedPageContent: string}> {
+    assertDefined(this.host.getFocusedTabStateV2);
+    assertDefined(this.host.getContextFromFocusedTab);
+    assertDefined(this.host.setTabContextPermissionState);
+    await this.host.setTabContextPermissionState(true);
+    const focus =
+        await observeSequence(this.host.getFocusedTabStateV2()).next();
+    const focusedTab = checkDefined(focus.hasFocus?.tabData);
+
+    const result = await this.host.getContextFromFocusedTab({
+      innerText: true,
+      annotatedPageContent: true,
+    });
+    assertEquals(focusedTab.tabId, result.tabData.tabId);
+    assertEquals(focusedTab.url, result.tabData.url);
+    const annotatedPageData = checkDefined(result.annotatedPageData);
+    const annotatedPageContent =
+        await new Response(annotatedPageData.annotatedPageContent).text();
+    return {
+      innerText:
+          checkDefined(checkDefined(result.webPageData).mainDocument.innerText),
+      annotatedPageContent,
+    };
+  }
+
+  async testGetContextFromFocusedTabWithModalDialog() {
+    const {innerText, annotatedPageContent} =
+        await this.getFocusedTabTextContext();
+    // The modal dialog makes the rest of the page inert, but the background
+    // text is still extracted.
+    for (const text of ['Background report text', 'Modal dialog text']) {
+      assertTrue(
+          innerText.includes(text),
+          `innerText should include '${text}', got: ${innerText}`);
+      assertTrue(
+          annotatedPageContent.includes(text),
+          `annotatedPageContent should include '${text}'`);
+    }
+  }
+
+  async testGetContextFromFocusedTabWithTable() {
+    const {innerText, annotatedPageContent} =
+        await this.getFocusedTabTextContext();
+    // innerText separates cells with tabs and rows with newlines.
+    for (const row
+             of ['Region\tTarget\tActual', 'Europe\t1250.5\t1078.25',
+                 'Latin America\t640.75\t525.4']) {
+      assertTrue(
+          innerText.includes(row),
+          `innerText should include row '${row}', got: ${
+              JSON.stringify(innerText)}`);
+    }
+    // Annotated page content is a serialized proto, so this only checks that
+    // the cell strings are in it.
+    for (const cell
+             of ['Region', 'Europe', '1078.25', 'Latin America', '525.4']) {
+      assertTrue(
+          annotatedPageContent.includes(cell),
+          `annotatedPageContent should include cell '${cell}'`);
+    }
+  }
+
   async testPinTabsFailsWhenIncognitoWindow() {
     assertDefined(this.host.pinTabs);
     assertDefined(this.host.getPinnedTabs);
@@ -1401,23 +1474,24 @@ class ApiTests extends ApiTestFixtureBase {
     assertDefined(this.host.getPanelState);
     assertDefined(this.host.detachPanel);
     assertDefined(this.host.canAttachPanel);
-    const isGeic = Boolean((this.initData as any)?.isGeic);
+    const pinOnBindEnabled = Boolean(this.initData?.pinOnBindEnabled);
     const link = document.createElement('a');
     link.setAttribute('href', 'https://www.chromium.org');
     link.setAttribute('target', '_blank');
     document.body.appendChild(link);
     link.click();
-    if (isGeic) {
-      // In GEiC, the opened tab is daisy-chained (bound) but not auto-pinned.
+    if (pinOnBindEnabled) {
+      // The opened tab should be pinned.
+      await observeSequence(this.host.getPinnedTabs())
+          .waitFor(tabs => tabs.length === 2);
+    } else {
+      // When pin-on-bind is disabled, the opened tab is daisy-chained (bound)
+      // but not auto-pinned.
       await observeSequence(this.host.getFocusedTabStateV2())
           .waitFor(
               state => state.hasNoFocus?.tabFocusCandidateData?.url ===
                   'https://www.chromium.org/');
       assertEquals(1, this.host.getPinnedTabs().getCurrentValue()?.length);
-    } else {
-      // The opened tab should be pinned.
-      await observeSequence(this.host.getPinnedTabs())
-          .waitFor(tabs => tabs.length === 2);
     }
 
     // Detach panel
@@ -1676,23 +1750,24 @@ class ApiTests extends ApiTestFixtureBase {
   async testCreateTabByClickingOnLinkDaisyChains() {
     assertDefined(this.host.getFocusedTabStateV2);
     assertDefined(this.host.getPinnedTabs);
-    const isGeic = Boolean((this.initData as any)?.isGeic);
+    const pinOnBindEnabled = Boolean(this.initData?.pinOnBindEnabled);
     const link = document.createElement('a');
     link.setAttribute('href', 'https://www.chromium.org');
     link.setAttribute('target', '_blank');
     document.body.appendChild(link);
     link.click();
-    if (isGeic) {
-      // In GEiC, the opened tab is daisy-chained (bound) but not auto-pinned.
+    if (pinOnBindEnabled) {
+      // The opened tab should be pinned.
+      await observeSequence(this.host.getPinnedTabs())
+          .waitFor(tabs => tabs.length === 2);
+    } else {
+      // When pin-on-bind is disabled, the opened tab is daisy-chained (bound)
+      // but not auto-pinned.
       await observeSequence(this.host.getFocusedTabStateV2())
           .waitFor(
               state => state.hasNoFocus?.tabFocusCandidateData?.url ===
                   'https://www.chromium.org/');
       assertEquals(1, this.host.getPinnedTabs().getCurrentValue()?.length);
-    } else {
-      // The opened tab should be pinned.
-      await observeSequence(this.host.getPinnedTabs())
-          .waitFor(tabs => tabs.length === 2);
     }
   }
 
@@ -1864,6 +1939,55 @@ class ApiTests extends ApiTestFixtureBase {
   }
 
   /**
+   * Verifies that unsubscribing from getPageMetadata clears the cached metadata
+   * so re-subscribing after a navigation does not replay stale metadata from
+   * the previous page.
+   */
+  async testGetPageMetadataResubscribeAfterNavigation() {
+    assertDefined(this.host.getPageMetadata);
+    assertDefined(this.host.getFocusedTabStateV2);
+
+    const focus =
+        await observeSequence(this.host.getFocusedTabStateV2()).next();
+    const tabId = checkDefined(focus.hasFocus?.tabData.tabId);
+
+    const metadataObservable =
+        this.host.getPageMetadata(tabId, ['author', 'description']);
+    assertDefined(metadataObservable);
+    const metadataSequence1 = observeSequence(metadataObservable);
+
+    // Initial page has author="George".
+    const metadata1: PageMetadata = await metadataSequence1.next();
+    assertEquals(1, metadata1.frameMetadata.length);
+    const authorTag =
+        metadata1.frameMetadata[0]!.metaTags.find(tag => tag.name === 'author');
+    assertDefined(authorTag);
+    assertEquals('George', authorTag.content);
+
+    // Unsubscribe and verify the stored value is cleared immediately.
+    metadataSequence1.unsubscribe();
+    assertTrue(metadataObservable.getCurrentValue() === undefined);
+
+    // Navigate while unsubscribed to a page with no meta tags.
+    assertTrue(
+        await this.browser.navigateTab(tabId, this.getUrl('/title1.html')));
+
+    // Re-requesting the observable for the same tab returns the cached
+    // instance without a stale stored value, and subscribing emits the new
+    // page's metadata first rather than replaying 'George'.
+    const metadataObservable2 =
+        this.host.getPageMetadata(tabId, ['author', 'description']);
+    assertTrue(metadataObservable === metadataObservable2);
+    assertTrue(metadataObservable2.getCurrentValue() === undefined);
+
+    const metadataSequence2 = observeSequence(metadataObservable2);
+    const metadata2: PageMetadata = await metadataSequence2.next();
+    assertEquals(1, metadata2.frameMetadata.length);
+    assertEquals(0, metadata2.frameMetadata[0]!.metaTags.length);
+    metadataSequence2.unsubscribe();
+  }
+
+  /**
    * Verifies that metadata updates are still received after a tab's
    * WebContents has been discarded and recreated.
    */
@@ -2009,6 +2133,43 @@ class ApiTests extends ApiTestFixtureBase {
     await additionalContextPromise;
   }
 
+  async testDataTransferActionsBlockedNotices() {
+    assertDefined(this.host.getDataTransferActionsBlockedNotices);
+    const notices: DataTransferActionsBlockedNotice[] = [];
+    this.host.getDataTransferActionsBlockedNotices().subscribe(notice => {
+      notices.push(notice);
+    });
+    await this.advanceToNextStep();
+    await runUntil(() => notices.length === 3);
+    assertEquals(notices[0]!.action, DataTransferAction.PASTE);
+    assertEquals(
+        notices[0]!.reason,
+        DataTransferActionsBlockedReason.INELIGIBLE_PAGE_CONTEXT);
+    assertEquals(notices[1]!.action, DataTransferAction.PASTE);
+    assertEquals(
+        notices[1]!.reason, DataTransferActionsBlockedReason.CROSS_PROFILE);
+    assertEquals(notices[2]!.action, DataTransferAction.DROP);
+    assertEquals(
+        notices[2]!.reason,
+        DataTransferActionsBlockedReason.UNSUPPORTED_OR_EXPIRED_SOURCE);
+
+    // Late subscribers must not replay already-emitted notices, and only
+    // receive subsequent live emissions.
+    const lateNotices: DataTransferActionsBlockedNotice[] = [];
+    this.host.getDataTransferActionsBlockedNotices().subscribe(notice => {
+      lateNotices.push(notice);
+    });
+    assertEquals(lateNotices.length, 0);
+
+    await this.advanceToNextStep();
+    await runUntil(() => lateNotices.length === 1);
+    assertEquals(notices.length, 4);
+    assertEquals(lateNotices[0]!.action, DataTransferAction.DROP);
+    assertEquals(
+        lateNotices[0]!.reason,
+        DataTransferActionsBlockedReason.INELIGIBLE_PAGE_CONTEXT);
+  }
+
   async testCancelActions() {
     assertDefined(this.host.cancelActions);
     // Task with id 12345 does not exist.
@@ -2129,6 +2290,51 @@ class ApiTests extends ApiTestFixtureBase {
 
   async testProcessCounterAbuseVerdictIsUndefinedWhenFeatureDisabled() {
     assertTrue(this.host.processCounterAbuseVerdict === undefined);
+  }
+
+  async testReportScriptToolRejections() {
+    assertDefined(this.host.reportScriptToolRejections);
+    const rejections: ScriptToolRejection[] = [
+      {
+        reason: ScriptToolRejectionReason.SECURITY,
+        documents: [
+          {
+            tabId: '1',
+            documentId: '00112233445566778899AABBCCDDEEFF',
+            toolNames: ['bookFlight', 'cancelOrder'],
+          },
+        ],
+      },
+      {
+        reason: ScriptToolRejectionReason.THROTTLING,
+        documents: [],
+      },
+      {
+        reason: ScriptToolRejectionReason.QUALITY,
+        documents: [
+          {
+            tabId: 'invalid-tab-id',
+            documentId: '112233445566778899AABBCCDDEEFF00',
+            toolNames: ['searchCatalog'],
+          },
+        ],
+      },
+      {
+        reason: ScriptToolRejectionReason.SCAN_PENDING,
+        documents: [
+          {
+            documentId: '2233445566778899AABBCCDDEEFF0011',
+            toolNames: ['checkStatus'],
+          },
+        ],
+      },
+      {
+        reason: ScriptToolRejectionReason.UNSPECIFIED,
+        documents: [],
+      },
+    ];
+    this.host.reportScriptToolRejections(rejections);
+    this.host.reportScriptToolRejections([]);
   }
 
   async testScrollToFindsText() {
@@ -3020,6 +3226,44 @@ class ApiTests extends ApiTestFixtureBase {
     assertEquals(null, storage.getItem('k2'));
     assertEquals(null, storage.getItem('external_key'));
   }
+
+  async testSetGuestUrlQueryParam() {
+    assertDefined(this.host.setGuestUrlQueryParam);
+    const params = new URLSearchParams(window.location.search);
+
+    if (this.testParams === 'set') {
+      assertEquals(null, params.get('forced_rollout_stage'));
+      await this.host.setGuestUrlQueryParam('forced_rollout_stage', 'dogfood');
+    } else if (this.testParams === 'verify_and_clear') {
+      assertEquals('dogfood', params.get('forced_rollout_stage'));
+      await this.host.setGuestUrlQueryParam('forced_rollout_stage', null);
+    } else if (this.testParams === 'verify_cleared') {
+      assertEquals(null, params.get('forced_rollout_stage'));
+    } else {
+      assertTrue(false, 'Unexpected testParams');
+    }
+  }
+
+  async testActionFirstSuggestionsUndefinedWhenFeatureDisabled() {
+    assertUndefined(this.host.getActionFirstSuggestions);
+  }
+
+  async testGetActionFirstSuggestions() {
+    assertDefined(this.host.getActionFirstSuggestions);
+    const observable = this.host.getActionFirstSuggestions();
+    // Subscribing makes Chrome send the current value, which is undefined.
+    const first = observeSequence(observable);
+    assertUndefined(await first.next());
+    // A second subscriber shares the subscription.
+    const second = observeSequence(observable);
+    assertUndefined(await second.next());
+
+    // Once everyone unsubscribes, a new subscriber waits for a fresh value.
+    first.unsubscribe();
+    second.unsubscribe();
+    const third = observeSequence(observable);
+    assertUndefined(await third.next());
+  }
 }
 
 class DaisyChainApiTests extends ApiTestFixtureBase {
@@ -3571,6 +3815,64 @@ class DesktopOnlyApiTests extends ApiTests {
     assertDefined(this.host.resizeWindow);
     assertDefined(this.testParams);
     await this.host.resizeWindow(this.testParams.width, this.testParams.height);
+  }
+
+  async testGetActuationLocalityState() {
+    assertDefined(this.host.getActuationLocalityState);
+    assertDefined(this.host.activateTab);
+    assertDefined(this.host.detachPanel);
+    const params = this.testParams as {tabAId: string, tabBId: string};
+
+    const localitySeq = observeSequence<ActuationLocalityState>(
+        this.host.getActuationLocalityState());
+    try {
+      // Step 0: Before RegisterConversation, locality is NOT_LOCAL even when an
+      // ActorTask is running on tab A.
+      const initial = await localitySeq.next();
+      assertEquals(initial.locality, ActuationLocality.NOT_LOCAL);
+      assertUndefined(initial.actuationTabId);
+
+      // Step 1: C++ registers "conv-locality" on the instance; task1 on
+      // unpinned tab A matches -> ADJACENT_TAB + tabAId.
+      await this.advanceToNextStep();
+      const adjacent = await localitySeq.next();
+      assertEquals(adjacent.locality, ActuationLocality.ADJACENT_TAB);
+      assertEquals(adjacent.actuationTabId, params.tabAId);
+
+      // Step 2: C++ switches active tab to tab B -> OTHER_LOCAL_TAB.
+      await this.advanceToNextStep();
+      const otherTab = await localitySeq.next();
+      assertEquals(otherTab.locality, ActuationLocality.OTHER_LOCAL_TAB);
+      assertEquals(otherTab.actuationTabId, params.tabAId);
+
+      // Calling activateTab(actuationTabId) restores ADJACENT_TAB.
+      assertDefined(otherTab.actuationTabId);
+      this.host.activateTab(otherTab.actuationTabId);
+      const reActivated = await localitySeq.next();
+      assertEquals(reActivated.locality, ActuationLocality.ADJACENT_TAB);
+      assertEquals(reActivated.actuationTabId, params.tabAId);
+
+      // Detaching into Floaty emits OTHER_LOCAL_TAB.
+      this.host.detachPanel();
+      const floaty = await localitySeq.next();
+      assertEquals(floaty.locality, ActuationLocality.OTHER_LOCAL_TAB);
+      assertEquals(floaty.actuationTabId, params.tabAId);
+
+      // Step 3: C++ starts task2 for the same conversation on tab B while task1
+      // is still paused on tab A; locality updates to tab B.
+      await this.advanceToNextStep();
+      const replaced = await localitySeq.next();
+      assertEquals(replaced.locality, ActuationLocality.OTHER_LOCAL_TAB);
+      assertEquals(replaced.actuationTabId, params.tabBId);
+
+      // Step 4: C++ stops task1 and closes tab B -> NOT_LOCAL.
+      await this.advanceToNextStep();
+      const closed = await localitySeq.next();
+      assertEquals(closed.locality, ActuationLocality.NOT_LOCAL);
+      assertUndefined(closed.actuationTabId);
+    } finally {
+      localitySeq.unsubscribe();
+    }
   }
 }
 

@@ -448,7 +448,7 @@ The video license is [libaom LICENSE].
 
 #### av1-svc-L2T2.ivf
 AV1 data that has spatial and temporal layers.
-This is the same as av1-1-b8-22-svc-L2T2.ivf in [libaom test vectors].
+This is the same as av1-1-b8-22-svc-L2T2-2.ivf in [libaom test vectors].
 The video license is [libaom LICENSE].
 
 #### av1-show_existing_frame.ivf
@@ -1923,6 +1923,14 @@ ffmpeg -f lavfi -i "sine=frequency=500:sample_rate=48000" -t 5 -c:v libvpx a500h
 ffmpeg -i red.webm -i green.webm -i blue.webm -i a300hz.webm -i a500hz.webm -map 0 -map 1 -map 2 -map 3 -map 4  multitrack-3video-2audio.webm
 ```
 
+#### multitrack-2audio.webm
+
+The two audio tracks of `multitrack-3video-2audio.webm`, without the video
+tracks. Generated using:
+```
+ffmpeg -i multitrack-3video-2audio.webm -map 0:a -c copy multitrack-2audio.webm
+```
+
 ### Spherical metadata WebM files
 
 #### bear-spherical-metadata.webm
@@ -2091,3 +2099,6 @@ mp4fragment spherical.mp4 spherical_frag.mp4
 
 #### trun_overflow.mp4
 Fragmented MP4 whose trun sample count exceeds index entries, from https://crbug.com/573128234.
+
+#### eme_player.html
+Encrypted Media Extensions browser test harness page used by `EncryptedMediaTest`, `MseEncryptedMediaTest`, `ECKEncryptedMediaTest`, and `EncryptedMediaVisibilityRatioReportTest`.

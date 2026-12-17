@@ -6,14 +6,12 @@ include_rules = [
   # Files residing in certain directories (e.g., //chrome/browser) are listed
   # individually. Other dependencies within //chrome are listed on a per-
   # directory basis. See //tools/chromeos/gen_deps.sh for details.
-  "+chrome/browser/apps/app_service",
   "+chrome/browser/ash/login/users",
   "+chrome/browser/ash/policy/core",
   "+chrome/browser/ash/profiles",
   "+chrome/browser/ash/settings",
   "+chrome/browser/browser_process.h",
   "+chrome/browser/local_discovery",
-  "+chrome/browser/policy",
   "+chrome/browser/printing",
   "+chrome/browser/profiles",
   "+chrome/browser/ui/ash/system_web_apps",
@@ -29,6 +27,8 @@ specific_include_rules = {
     "+chrome/browser/sync/data_type_store_service_factory.h",
   ],
   ".*test(_.*)?\\.(cc|h)": [
+    "+chrome/browser/apps/app_service",
+    "+chrome/browser/ash/login/test/chrome_user_session_test_environment_delegate.h",
     "+chrome/browser/ash/system_web_apps/test_support",
     "+chrome/browser/global_features.h",
     "+chrome/browser/web_applications/test",
@@ -36,6 +36,10 @@ specific_include_rules = {
   ],
   "cups_printers_manager_factory\\.cc": [
     "+chrome/browser/global_features.h",
+    "+chrome/browser/policy/profile_policy_connector.h",
+  ],
+  "enterprise_printers_provider_unittest\\.cc": [
+    "+chrome/browser/policy/profile_policy_connector.h",
   ],
   "(server_printers_fetcher|server_printers_provider_unittest)\\.cc": [
     # IPP protocol; it is needed for communication with print servers.

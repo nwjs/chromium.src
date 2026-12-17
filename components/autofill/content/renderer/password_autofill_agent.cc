@@ -39,16 +39,17 @@
 #include "build/build_config.h"
 #include "components/autofill/content/common/mojom/autofill_driver.mojom.h"
 #include "components/autofill/content/renderer/form_autofill_util.h"
+#include "components/autofill/content/renderer/html_based_username_detector.h"
 #include "components/autofill/content/renderer/password_form_conversion_util.h"
 #include "components/autofill/content/renderer/password_generation_agent.h"
 #include "components/autofill/content/renderer/prefilled_values_detector.h"
 #include "components/autofill/content/renderer/renderer_save_password_progress_logger.h"
 #include "components/autofill/content/renderer/suggestion_properties.h"
 #include "components/autofill/content/renderer/synchronous_form_cache.h"
+#include "components/autofill/content/renderer/timing.h"
 #include "components/autofill/core/common/aliases.h"
 #include "components/autofill/core/common/autofill_constants.h"
 #include "components/autofill/core/common/autofill_debug_features.h"
-#include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_regexes.h"
 #include "components/autofill/core/common/autofill_util.h"
 #include "components/autofill/core/common/form_data.h"
@@ -61,7 +62,6 @@
 #include "components/password_manager/core/common/password_manager_features.h"
 #include "components/password_manager/core/common/password_manager_util.h"
 #include "components/safe_browsing/buildflags.h"
-#include "components/signin/public/base/signin_buildflags.h"
 #include "content/public/renderer/render_frame.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "services/service_manager/public/cpp/interface_provider.h"
@@ -427,11 +427,12 @@ bool IsInCrossOriginIframeOrEmbeddedFrame(const WebInputElement& element) {
 }
 
 void AnnotateFieldWithParsingResult(
+    const WebDocument& document,
     FieldRendererId renderer_id,
     std::string_view password_managers_annotation) {
   if (renderer_id.is_null())
     return;
-  auto element = GetFormControlByRendererId(renderer_id);
+  auto element = GetFormControlByRendererId(document, renderer_id);
   if (!element) {
     return;
   }
@@ -630,23 +631,6 @@ PasswordAutofillAgent::FocusStateNotifier::GetFocusedFieldInfo(
     return {GetFieldType(form_control_element),
             form_util::GetFieldRendererId(form_control_element)};
   }
-  // Contenteditable focus notifications are only needed on Android to show
-  // the Keyboard Accessory via `ManualFillingController` and
-  // `ChromePasswordManagerClient::FocusedInputChanged`.
-  // On Desktop, contenteditable focus and suggestions are driven entirely by
-  // `AutofillAgent`.
-#if BUILDFLAG(IS_ANDROID)
-  if (base::FeatureList::IsEnabled(
-          features::kAutofillAtMemorySupportContenteditableOnAndroid) &&
-      element && element.IsContentEditable()) {
-    if (std::optional<FormData> form =
-            form_util::FindFormForContentEditable(element)) {
-      CHECK_EQ(form->fields().size(), 1u);
-      return {mojom::FocusedFieldType::kContenteditableField,
-              form->fields().front().renderer_id()};
-    }
-  }
-#endif
   return {mojom::FocusedFieldType::kUnknown, FieldRendererId()};
 }
 
@@ -755,7 +739,8 @@ void PasswordAutofillAgent::PasswordValueGatekeeper::RegisterElement(
   }
 }
 
-void PasswordAutofillAgent::PasswordValueGatekeeper::OnUserGesture() {
+void PasswordAutofillAgent::PasswordValueGatekeeper::OnUserGesture(
+    const WebDocument& document) {
   if (was_user_gesture_seen_) {
     return;
   }
@@ -764,7 +749,8 @@ void PasswordAutofillAgent::PasswordValueGatekeeper::OnUserGesture() {
   // mutate `element_ids_`.
   for (FieldRendererId element : std::exchange(element_ids_, {})) {
     if (WebInputElement input_element =
-            GetFormControlByRendererId(element).DynamicTo<WebInputElement>()) {
+            GetFormControlByRendererId(document, element)
+                .DynamicTo<WebInputElement>()) {
       ShowValue(input_element);
     }
   }
@@ -777,9 +763,14 @@ void PasswordAutofillAgent::PasswordValueGatekeeper::Reset() {
 
 void PasswordAutofillAgent::PasswordValueGatekeeper::ShowValue(
     WebInputElement element) {
-  if (element && !element.SuggestedValue().IsEmpty()) {
-    element.SetAutofillValue(element.SuggestedValue());
+  if (!element || element.SuggestedValue().IsEmpty() ||
+      element.GetAutofillState() != WebAutofillState::kAutofilled) {
+    // If the element does not have WebAutofillState::kAutofilled, the suggested
+    // value may be a previewed value (e.g., a credit card number), rather than
+    // a username or password that has been made inaccessible to JavaScript.
+    return;
   }
+  element.SetAutofillValue(element.SuggestedValue());
   // WARNING: SetAutofillValue can trigger JS that detaches the frame.
   // Do not add code here that assumes the frame is still valid without
   // checking.
@@ -907,10 +898,11 @@ void PasswordAutofillAgent::FillPasswordSuggestionById(
   if (!last_queried_element()) {
     return;
   }
+  WebDocument document = GetDocument();
   FillUsernameAndPasswordElements(
-      GetFormControlByRendererId(username_element_id)
+      GetFormControlByRendererId(document, username_element_id)
           .DynamicTo<WebInputElement>(),
-      GetFormControlByRendererId(password_element_id)
+      GetFormControlByRendererId(document, password_element_id)
           .DynamicTo<WebInputElement>(),
       username, password, suggestion_source);
 }
@@ -985,8 +977,9 @@ void PasswordAutofillAgent::FillIntoFocusedField(
 
 void PasswordAutofillAgent::PreviewField(FieldRendererId field_id,
                                          const std::u16string& value) {
-  WebInputElement input = form_util::GetFormControlByRendererId(field_id)
-                              .DynamicTo<WebInputElement>();
+  WebInputElement input =
+      form_util::GetFormControlByRendererId(GetDocument(), field_id)
+          .DynamicTo<WebInputElement>();
   if (!input || !IsElementEditable(input)) {
     return;
   }
@@ -1001,7 +994,7 @@ void PasswordAutofillAgent::FillField(
     FieldPropertiesMask field_properties,
     base::OnceCallback<void(bool)> success_callback) {
   WebFormControlElement form_control =
-      form_util::GetFormControlByRendererId(field_id);
+      form_util::GetFormControlByRendererId(GetDocument(), field_id);
   WebInputElement input_element = form_control.DynamicTo<WebInputElement>();
   if (!input_element || input_element.IsReadOnly()) {
     std::move(success_callback).Run(false);
@@ -1032,7 +1025,7 @@ void PasswordAutofillAgent::FillChangePasswordForm(
       std::make_pair(confirm_password_element_id, new_password)};
   for (const auto& task : filling_tasks) {
     WebFormControlElement form_control =
-        form_util::GetFormControlByRendererId(task.first);
+        form_util::GetFormControlByRendererId(GetDocument(), task.first);
     WebInputElement input_element = form_control.DynamicTo<WebInputElement>();
     if (!input_element) {
       continue;
@@ -1137,10 +1130,11 @@ void PasswordAutofillAgent::PreviewPasswordSuggestionById(
   if (!last_queried_element()) {
     return;
   }
+  WebDocument document = GetDocument();
   PreviewUsernameAndPasswordElements(
-      GetFormControlByRendererId(username_element_id)
+      GetFormControlByRendererId(document, username_element_id)
           .DynamicTo<WebInputElement>(),
-      GetFormControlByRendererId(password_element_id)
+      GetFormControlByRendererId(document, password_element_id)
           .DynamicTo<WebInputElement>(),
       username, password);
 }
@@ -1167,9 +1161,13 @@ void PasswordAutofillAgent::PreviewUsernameAndPasswordElements(
 }
 
 void PasswordAutofillAgent::ClearPreviewedForm() {
-  for (const PreviewInfo& preview_info : previewed_elements_) {
+  WebDocument document = GetDocument();
+  // Exchange `previewed_elements_` because `SetSuggestedValue()` can
+  // synchronously dispatch DOM events that mutate `previewed_elements_`.
+  for (const PreviewInfo& preview_info :
+       std::exchange(previewed_elements_, {})) {
     WebInputElement element =
-        form_util::GetFormControlByRendererId(preview_info.field_id)
+        form_util::GetFormControlByRendererId(document, preview_info.field_id)
             .DynamicTo<WebInputElement>();
     if (!element) {
       continue;
@@ -1177,7 +1175,6 @@ void PasswordAutofillAgent::ClearPreviewedForm() {
     element.SetSuggestedValue(WebString());
     element.SetAutofillState(preview_info.autofill_state);
   }
-  previewed_elements_.clear();
 }
 
 std::optional<PasswordSuggestionRequest>
@@ -1195,14 +1192,13 @@ PasswordAutofillAgent::CreateSuggestionRequest(
   // the caller who needs it anyways for autofill requests.
   std::optional<form_util::FormAndField> form_and_field =
       form_util::FindFormAndFieldForFormControlElement(
-          user_input, [&](const WebDocument& document, FormRendererId form_id) {
+          GetDocument(), user_input,
+          [&](const WebDocument& document, FormRendererId form_id) {
             return form_cache.GetOrExtractForm(
                 form_id, [&](FormRendererId form_id) {
-                  return form_util::ExtractFormData(
-                      document, form_id, field_data_manager(),
-                      autofill_agent_->GetCallTimerState(
-                          CallTimerState::CallSite::kShowSuggestionPopup),
-                      autofill_agent_->button_titles_cache());
+                  return autofill_agent_->ExtractFormData(
+                      document, form_id,
+                      CallTimerState::CallSite::kShowSuggestionPopup);
                 });
           });
   if (!form_and_field) {
@@ -1275,8 +1271,9 @@ bool PasswordAutofillAgent::FindPasswordInfoForElement(
         }
         iter = last_supplied_password_info_iter_;
       } else {
-        *username_element = GetFormControlByRendererId(password_iter->second)
-                                .DynamicTo<WebInputElement>();
+        *username_element =
+            GetFormControlByRendererId(GetDocument(), password_iter->second)
+                .DynamicTo<WebInputElement>();
       }
     }
 
@@ -1302,7 +1299,8 @@ bool PasswordAutofillAgent::FindPasswordInfoForElement(
   *password_info = &iter->second;
   if (password_element->IsNull()) {
     if (WebInputElement password_input =
-            GetFormControlByRendererId((*password_info)->password_field_id)
+            GetFormControlByRendererId(GetDocument(),
+                                       (*password_info)->password_field_id)
                 .DynamicTo<WebInputElement>()) {
       *password_element = password_input;
     }
@@ -1394,16 +1392,16 @@ void PasswordAutofillAgent::OnDynamicFormsSeen(
 void PasswordAutofillAgent::UserGestureObserved() {
   autofilled_elements_cache_.clear();
 
-  gatekeeper_.OnUserGesture();
+  gatekeeper_.OnUserGesture(GetDocument());
 }
 
 void PasswordAutofillAgent::AnnotateFormsAndFieldsWithSignatures(
     std::vector<WebFormElement>& forms,
     const SynchronousFormCache& form_cache) {
-  if (!unsafe_render_frame()) {
+  WebDocument document = GetDocument();
+  if (!document) {
     return;
   }
-  WebDocument document = unsafe_render_frame()->GetWebFrame()->GetDocument();
   for (const WebFormElement& form : forms) {
     std::optional<FormData> form_data =
         GetFormData(GetFormRendererId(form), form_cache);
@@ -1427,13 +1425,14 @@ void PasswordAutofillAgent::AnnotateFormsAndFieldsWithSignatures(
   std::optional<FormData> form_data = GetFormData(FormRendererId(), form_cache);
   std::string form_signature;
   std::string alternative_form_signature;
-  if (form_data && unsafe_render_frame()) {
-    // GetFormSignatureAsString() may require the FormData::url.
-    form_data->set_url(
-        unsafe_render_frame()->GetWebFrame()->GetDocument().Url());
-    form_signature = GetFormSignatureAsString(*form_data);
-    alternative_form_signature =
-        GetAlternativeFormSignatureAsString(*form_data);
+  if (form_data) {
+    if (WebDocument current_document = GetDocument()) {
+      // GetFormSignatureAsString() may require the FormData::url.
+      form_data->set_url(current_document.Url());
+      form_signature = GetFormSignatureAsString(*form_data);
+      alternative_form_signature =
+          GetAlternativeFormSignatureAsString(*form_data);
+    }
   }
   AnnotateFieldsWithSignatures(
       form_util::GetOwnedAutofillableFormControls(document, WebFormElement()),
@@ -1592,6 +1591,11 @@ void PasswordAutofillAgent::DidFinishLoad() {
   // which of the loaded frames are actually visible to the user.  This also
   // triggers the "Save password?" infobar if the user just submitted a password
   // form.
+  // TODO(crbug.com/581337039): Without a populated `SynchronousFormCache`,
+  // `SendPasswordForms()` extracts every visible form individually. When a
+  // custom form control script is loaded, `AutofillAgent::ExtractFormData()`
+  // runs the document-wide detection script on every call instead of once per
+  // page.
   SendPasswordForms(/*only_visible=*/true, /*form_cache=*/{});
 }
 
@@ -1698,29 +1702,30 @@ void PasswordAutofillAgent::SetLoggingState(bool active) {
 
 void PasswordAutofillAgent::AnnotateFieldsWithParsingResult(
     const ParsingResult& parsing_result) {
-  AnnotateFieldWithParsingResult(parsing_result.username_renderer_id,
+  WebDocument document = GetDocument();
+  AnnotateFieldWithParsingResult(document, parsing_result.username_renderer_id,
                                  "username_element");
-  AnnotateFieldWithParsingResult(parsing_result.password_renderer_id,
+  AnnotateFieldWithParsingResult(document, parsing_result.password_renderer_id,
                                  "password_element");
-  AnnotateFieldWithParsingResult(parsing_result.new_password_renderer_id,
+  AnnotateFieldWithParsingResult(document,
+                                 parsing_result.new_password_renderer_id,
                                  "new_password_element");
-  AnnotateFieldWithParsingResult(parsing_result.confirm_password_renderer_id,
+  AnnotateFieldWithParsingResult(document,
+                                 parsing_result.confirm_password_renderer_id,
                                  "confirmation_password_element");
 }
 
 void PasswordAutofillAgent::InformNoSavedCredentials(
     bool should_show_popup_without_passwords) {
   autofilled_elements_cache_.clear();
-
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
   should_show_popup_without_passwords_ = should_show_popup_without_passwords;
-#endif
 
   // Clear the actual field values.
+  WebDocument document = GetDocument();
   std::vector<WebFormControlElement> elements;
   elements.reserve(all_autofilled_elements_.size());
   for (FieldRendererId id : all_autofilled_elements_) {
-    elements.push_back(form_util::GetFormControlByRendererId(id));
+    elements.push_back(form_util::GetFormControlByRendererId(document, id));
   }
 
   for (WebFormControlElement element : elements) {
@@ -1743,7 +1748,7 @@ void PasswordAutofillAgent::CheckViewAreaVisible(
     FieldRendererId field_id,
     CheckViewAreaVisibleCallback callback) {
   WebFormControlElement element =
-      form_util::GetFormControlByRendererId(field_id);
+      form_util::GetFormControlByRendererId(GetDocument(), field_id);
   if (!element) {
     std::move(callback).Run(false);
     return;
@@ -1758,7 +1763,7 @@ void PasswordAutofillAgent::CheckViewAreaVisible(
 void PasswordAutofillAgent::TriggerFormSubmission() {
   // Find the last interacted element to simulate an enter keystroke at.
   WebFormControlElement form_control =
-      GetFormControlByRendererId(field_renderer_id_to_submit_);
+      GetFormControlByRendererId(GetDocument(), field_renderer_id_to_submit_);
   if (!form_control) {
     // The target field doesn't exist anymore. Don't try to submit it.
     return;
@@ -1775,23 +1780,30 @@ std::optional<FormData> PasswordAutofillAgent::GetFormData(
     FormRendererId form_id,
     const SynchronousFormCache& form_cache) {
   // The element's frame might have been detached in the meantime (see
-  // http://crbug.com/585363, comments 5 and 6), in which case `frame` will
+  // http://crbug.com/585363, comments 5 and 6), in which case `document` will
   // be null. This was hardly caused by form submission (unless the user is
   // supernaturally quick), so it is OK to drop the ball here.
-  content::RenderFrame* frame = unsafe_render_frame();
-  if (!frame) {
+  WebDocument document = GetDocument();
+  if (!document) {
     return std::nullopt;
   }
-  WebLocalFrame* web_frame = frame->GetWebFrame();
-  if (!web_frame) {
+  std::optional<FormData> form_data =
+      form_cache.GetOrExtractForm(form_id, [&](FormRendererId form_id) {
+        return autofill_agent_->ExtractFormData(
+            document, form_id, CallTimerState::CallSite::kGetFormData);
+      });
+  if (!form_data) {
     return std::nullopt;
   }
-  return CreateFormData(web_frame->GetDocument(), form_id, field_data_manager(),
-                        &username_detector_cache_,
-                        autofill_agent_->button_titles_cache(),
-                        autofill_agent_->GetCallTimerState(
-                            CallTimerState::CallSite::kGetFormData),
-                        form_cache);
+  if (WebFormElement web_form =
+          form_util::GetFormByRendererId(document, form_id)) {
+    form_data->set_is_gaia_with_skip_save_password_form(
+        IsGaiaWithSkipSavePasswordForm(web_form) ||
+        IsGaiaReauthenticationForm(web_form));
+  }
+  form_data->set_username_predictions(GetPredictionsFieldBasedOnHtmlAttributes(
+      *form_data, &username_detector_cache_));
+  return form_data;
 }
 
 void PasswordAutofillAgent::InformAboutFormClearing(
@@ -1962,6 +1974,7 @@ void PasswordAutofillAgent::CleanupOnDocumentShutdown() {
   field_renderer_id_to_submit_ = FieldRendererId();
   suggestion_banned_fields_.clear();
   times_received_fill_data_.clear();
+  should_show_popup_without_passwords_ = false;
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
   page_passwords_analyser_.Reset();
 #endif
@@ -2137,7 +2150,7 @@ void PasswordAutofillAgent::FireHostSubmitEvent(
 
 void PasswordAutofillAgent::OnFormSubmitted(const FormData& submitted_form) {
   const WebFormElement form_element =
-      GetFormByRendererId(submitted_form.renderer_id());
+      GetFormByRendererId(GetDocument(), submitted_form.renderer_id());
   if (!form_element) {
     return;
   }
@@ -2182,12 +2195,8 @@ void PasswordAutofillAgent::HidePopup() {
 
 bool PasswordAutofillAgent::CanShowPopupWithoutPasswords(
     const WebInputElement& password_element) const {
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
   return password_element && IsElementEditable(password_element) &&
          should_show_popup_without_passwords_;
-#else
-  return false;
-#endif
 }
 
 mojom::PasswordManagerDriver* PasswordAutofillAgent::unsafe_driver() {
@@ -2208,6 +2217,12 @@ mojom::PasswordManagerDriver* PasswordAutofillAgent::unsafe_driver() {
   return password_manager_driver_.get();
 }
 
+WebDocument PasswordAutofillAgent::GetDocument() const {
+  return unsafe_render_frame() && unsafe_render_frame()->GetWebFrame()
+             ? unsafe_render_frame()->GetWebFrame()->GetDocument()
+             : WebDocument();
+}
+
 std::pair<WebInputElement, WebInputElement>
 PasswordAutofillAgent::FindUsernamePasswordElements(
     const PasswordFormFillData& form_data) {
@@ -2224,10 +2239,11 @@ PasswordAutofillAgent::FindUsernamePasswordElements(
   if (is_username_present)
     element_ids.push_back(username_renderer_id);
 
+  WebDocument document = GetDocument();
   std::vector<WebFormControlElement> elements;
   elements.reserve(element_ids.size());
   for (FieldRendererId id : element_ids) {
-    elements.push_back(form_util::GetFormControlByRendererId(id));
+    elements.push_back(form_util::GetFormControlByRendererId(document, id));
   }
 
   // Set password element.
@@ -2367,6 +2383,7 @@ void PasswordAutofillAgent::TryFixAutofilledForm(
     // state if JavaScript modifies the field's value.
     if (*cached_value != control_element.SuggestedValue()) {
       control_element.SetSuggestedValue(*cached_value);
+      control_element.SetAutofillState(WebAutofillState::kAutofilled);
     }
   }
 }
@@ -2406,12 +2423,9 @@ bool PasswordAutofillAgent::IsPasswordFieldFilledByUser(
 void PasswordAutofillAgent::NotifyPasswordManagerAboutClearedForm(
     const WebFormElement& cleared_form) {
   CHECK(cleared_form);
-  if (std::optional<FormData> form_data = form_util::ExtractFormData(
+  if (std::optional<FormData> form_data = autofill_agent_->ExtractFormData(
           cleared_form.GetDocument(), GetFormRendererId(cleared_form),
-          field_data_manager(),
-          autofill_agent_->GetCallTimerState(
-              CallTimerState::CallSite::kNotifyPasswordManagerAboutClearedForm),
-          autofill_agent_->button_titles_cache())) {
+          CallTimerState::CallSite::kNotifyPasswordManagerAboutClearedForm)) {
     if (auto* driver = unsafe_driver()) {
       driver->PasswordFormCleared(*form_data);
     }

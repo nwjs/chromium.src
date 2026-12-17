@@ -18,7 +18,6 @@
 #include "chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt.h"
 #include "chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt_manager.h"
 #include "chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt_prefs.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/web_ui.h"
@@ -60,11 +59,6 @@ void DefaultBrowserHandler::RegisterMessages() {
       base::BindRepeating(&DefaultBrowserHandler::RequestDefaultBrowserState,
                           base::Unretained(this)));
   web_ui()->RegisterMessageCallback(
-      "requestUserValueStringsFeatureState",
-      base::BindRepeating(
-          &DefaultBrowserHandler::HandleRequestUserValueStringsFeatureState,
-          base::Unretained(this)));
-  web_ui()->RegisterMessageCallback(
       "setAsDefaultBrowser",
       base::BindRepeating(&DefaultBrowserHandler::SetAsDefaultBrowser,
                           base::Unretained(this)));
@@ -79,8 +73,9 @@ void DefaultBrowserHandler::OnJavascriptAllowed() {
                           base::Unretained(this)));
 
   default_browser_controller_ =
-      default_browser::DefaultBrowserManager::CreateControllerFor(
-          default_browser::DefaultBrowserEntrypointType::kSettingsPage);
+      default_browser::DefaultBrowserManager::From(g_browser_process)
+          ->CreateControllerFor(
+              default_browser::DefaultBrowserEntrypointType::kSettingsPage);
   CHECK(default_browser_controller_);
 
   default_browser_controller_->OnShown();
@@ -111,17 +106,6 @@ void DefaultBrowserHandler::RequestDefaultBrowserState(
                          weak_ptr_factory_.GetWeakPtr(), callback_id));
 }
 
-void DefaultBrowserHandler::HandleRequestUserValueStringsFeatureState(
-    const base::ListValue& args) {
-  AllowJavascript();
-
-  CHECK_EQ(args.size(), 1U);
-  auto& callback_id = args[0].GetString();
-
-  bool is_enabled =
-      base::FeatureList::IsEnabled(features::kUserValueDefaultBrowserStrings);
-  ResolveJavascriptCallback(callback_id, base::Value(is_enabled));
-}
 void DefaultBrowserHandler::SetAsDefaultBrowser(const base::ListValue& args) {
   CHECK(!DefaultBrowserIsDisabledByPolicy());
   AllowJavascript();

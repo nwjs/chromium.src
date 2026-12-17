@@ -7,8 +7,8 @@
 #import "base/ios/ios_util.h"
 #import "ios/chrome/browser/bookmarks/test/bookmark_earl_grey.h"
 #import "ios/chrome/browser/device_reauth/test/reauthentication_app_interface.h"
+#import "ios/chrome/browser/settings/password/public/passwords_table_view_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_settings/password_settings_constants.h"
-#import "ios/chrome/browser/settings/ui_bundled/password/passwords_table_view_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_root_table_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_table_view_controller_constants.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
@@ -397,6 +397,24 @@
                             chrome_test_util::ToolsMenuButton()];
       }
     }
+
+    // Also verify EarlGrey's interface-orientation rotation API while unfolded.
+    GREYAssertTrue(
+        [EarlGrey
+            rotateInterfaceToOrientation:UIInterfaceOrientationLandscapeLeft
+                                   error:nil],
+        @"Failed to rotate unfolded Duo to landscape interface.");
+    GREYAssertTrue(
+        UIInterfaceOrientationIsLandscape(
+            [ChromeEarlGrey interfaceOrientation]),
+        @"Expected landscape interface orientation after EarlGrey rotation.");
+    GREYAssertTrue(
+        [EarlGrey rotateInterfaceToOrientation:UIInterfaceOrientationPortrait
+                                         error:nil],
+        @"Failed to rotate unfolded Duo to portrait interface.");
+    GREYAssertTrue(
+        UIInterfaceOrientationIsPortrait([ChromeEarlGrey interfaceOrientation]),
+        @"Expected portrait interface orientation after EarlGrey rotation.");
   }
 }
 

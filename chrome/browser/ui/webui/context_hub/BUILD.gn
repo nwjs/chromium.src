@@ -8,6 +8,7 @@ mojom("mojo_bindings") {
   sources = [ "context_hub.mojom" ]
   webui_module_path = "/"
   public_deps = [
+    "//chrome/browser/launchpad/mojom:mojo_bindings",
     "//mojo/public/mojom/base",
     "//skia/public/mojom",
     "//url/mojom:url_mojom_gurl",
@@ -30,6 +31,10 @@ mojom("mojo_bindings") {
         {
           mojom = "browser.context_hub.mojom.ChromeHistoryEntry"
           cpp = "::context_hub::ChromeHistoryEntry"
+        },
+        {
+          mojom = "browser.context_hub.mojom.SearchQuery"
+          cpp = "::context_hub::SearchQuery"
         },
         {
           mojom = "browser.context_hub.mojom.SourceReference"
@@ -101,6 +106,7 @@ source_set("context_hub_page_handler") {
   public_deps = [
     ":mojo_bindings",
     "//base",
+    "//chrome/browser/launchpad",
     "//content/public/browser",
     "//mojo/public/cpp/bindings",
     "//ui/webui",
@@ -130,10 +136,12 @@ source_set("context_hub_page_handler") {
       "context_hub_tab_provider_desktop.cc",
       "context_hub_tab_provider_desktop.h",
     ]
+    public_deps += [ "//chrome/browser/context_hub/record_replay" ]
     deps += [
       "//base:i18n",
       "//chrome/browser/context_hub:memory_banks_shortcut",
       "//chrome/browser/glic",
+      "//chrome/browser/skills",
       "//chrome/browser/tab_group_sync:factories",
       "//chrome/browser/ui:browser_commands",
       "//chrome/browser/ui:browser_tabstrip",
@@ -166,6 +174,7 @@ source_set("context_hub") {
 
   deps = [
     "//chrome/browser/context_hub:features",
+    "//chrome/browser/launchpad",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/resources/context_hub:resources",
     "//chrome/common",
@@ -191,6 +200,7 @@ source_set("unit_tests") {
     "//chrome/browser/context_hub",
     "//chrome/browser/favicon",
     "//chrome/browser/history",
+    "//chrome/browser/launchpad",
     "//chrome/browser/optimization_guide:test_support",
     "//chrome/browser/personal_context",
     "//chrome/browser/tab_group_sync:factories",
@@ -200,6 +210,9 @@ source_set("unit_tests") {
     "//components/favicon_base",
     "//components/history/core/browser",
     "//components/history/core/test",
+    "//components/optimization_guide/core",
+    "//components/optimization_guide/proto:optimization_guide_proto",
+    "//components/passage_embeddings/core:test_support",
     "//components/personal_context/core:test_support",
     "//components/personal_context/proto:personal_context_proto",
     "//components/saved_tab_groups/test_support",
@@ -217,11 +230,16 @@ source_set("unit_tests") {
     sources += [ "context_hub_tab_provider_desktop_unittest.cc" ]
     deps += [
       "//chrome/browser/context_hub:memory_banks_shortcut",
+      "//chrome/browser/context_hub/record_replay",
       "//chrome/browser/glic",
       "//chrome/browser/glic/test_support",
+      "//chrome/browser/speech",
       "//chrome/browser/ui:browser_manager_service",
       "//chrome/browser/ui:test_support",
       "//chrome/browser/ui/tabs:test_support",
+      "//components/prefs",
+      "//components/skills:features",
+      "//components/skills/public",
       "//components/tabs:test_support",
       "//ui/base",
       "//ui/base:test_support",

@@ -158,6 +158,7 @@ declare global {
         ORDER_DATE,
         ORDER_MERCHANT_NAME,
         SHIPMENT_TRACKING_NUMBER,
+        ADDRESS_HOME_DEPENDENT_SUB_LOCALITY,
       }
 
       export enum AddressRecordType {
@@ -312,6 +313,7 @@ declare global {
         storedInWallet?: boolean;
         isReadOnly?: boolean;
         contextToken?: string;
+        consentStringNames?: string[];
       }
 
       export interface EntityInstanceWithLabels {
@@ -330,6 +332,22 @@ declare global {
         displayName?: string;
         imageSrc?: string;
         imageSrcDark?: string;
+      }
+
+      export interface LoyaltyCardEntry {
+        id: string;
+        merchantName: string;
+        loyaltyCardNumber: string;
+        walletUrl: string;
+      }
+
+      export interface WalletDirectOfferEntry {
+        offerId: string;
+        issuerName?: string;
+        shortTitle?: string;
+        promoCode?: string;
+        expirationDate?: string;
+        offerDetailsUrl?: string;
       }
 
       export function getAccountInfo(): Promise<AccountInfo|undefined>;
@@ -352,6 +370,9 @@ declare global {
       export function removeVirtualCard(cardId: string): void;
       export function getPayOverTimeIssuerList():
           Promise<PayOverTimeIssuerEntry[]>;
+      export function getLoyaltyCardList(): Promise<LoyaltyCardEntry[]>;
+      export function getWalletDirectOfferList():
+          Promise<WalletDirectOfferEntry[]>;
       export function authenticateUserAndFlipMandatoryAuthToggle(): void;
       export function authenticateUserBeforeViewingEntityData():
           Promise<boolean>;
@@ -388,6 +409,8 @@ declare global {
            accountInfo?: AccountInfo) => void>;
       export const onEntityInstancesChanged: ChromeEvent<
           (entityInstancesWithLabels: EntityInstanceWithLabels[]) => void>;
+      export const onLoyaltyCardsChanged:
+          ChromeEvent<(loyaltyCards: LoyaltyCardEntry[]) => void>;
     }
   }
 }

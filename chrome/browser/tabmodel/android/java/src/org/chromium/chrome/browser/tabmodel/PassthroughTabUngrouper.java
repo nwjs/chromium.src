@@ -6,12 +6,12 @@ package org.chromium.chrome.browser.tabmodel;
 
 import androidx.annotation.VisibleForTesting;
 
-import org.chromium.base.Token;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModelActionListener.DialogType;
 import org.chromium.components.browser_ui.widget.ActionConfirmationResult;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.List;
 import java.util.function.Function;
@@ -44,7 +44,7 @@ public class PassthroughTabUngrouper implements TabUngrouper {
 
     @Override
     public void ungroupTabGroup(
-            Token tabGroupId,
+            TabGroupId tabGroupId,
             boolean trailing,
             boolean allowDialog,
             @Nullable TabModelActionListener listener) {
@@ -58,7 +58,7 @@ public class PassthroughTabUngrouper implements TabUngrouper {
             Function<TabModel, List<Tab>> tabsFetcher,
             boolean trailing,
             @Nullable TabModelActionListener listener,
-            @Nullable Token tabGroupId) {
+            @Nullable TabGroupId tabGroupId) {
         TabModelInternal tabModel = getTabModelInternal();
         @Nullable List<Tab> tabs = tabsFetcher.apply(tabModel);
         if (tabs == null || tabs.isEmpty()) return;
@@ -82,8 +82,8 @@ public class PassthroughTabUngrouper implements TabUngrouper {
         }
     }
 
-    static List<Tab> getTabsToUngroup(TabModel tabModel, Token token) {
-        return tabModel.getTabsInGroup(token);
+    static List<Tab> getTabsToUngroup(TabModel tabModel, TabGroupId tabGroupId) {
+        return tabModel.getTabsInGroup(tabGroupId);
     }
 
     private TabModelInternal getTabModelInternal() {

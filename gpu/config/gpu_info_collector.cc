@@ -14,6 +14,7 @@
 
 #include "base/base_paths.h"
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
@@ -25,6 +26,8 @@
 #include "base/strings/string_util.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
+#include "gpu/config/gpu_driver_bug_workaround_type.h"
+#include "gpu/config/gpu_finch_features.h"
 #include "gpu/config/gpu_switches.h"
 #include "gpu/config/webgpu_blocklist_impl.h"
 #include "skia/buildflags.h"
@@ -64,6 +67,9 @@
 #include "third_party/dawn/include/dawn/native/OpenGLBackend.h"  // nogncheck
 #include "third_party/dawn/include/dawn/webgpu.h"                // nogncheck
 #include "third_party/dawn/include/dawn/webgpu_cpp.h"            // nogncheck
+#if BUILDFLAG(IS_WIN)
+#include "third_party/dawn/include/dawn/native/D3DBackend.h"  // nogncheck
+#endif
 #endif
 
 namespace {
@@ -260,6 +266,8 @@ void GetDawnTogglesForWebGPU(
   // Disallows usage of SPIR-V by default for security (we only ensure that WGSL
   // is secure).
   force_enabled_toggles->push_back("disallow_spirv");
+  // Keep Dawn's OpenGL/OpenGLES context current only during Dawn calls.
+  force_enabled_toggles->push_back("gl_make_current_during_use_only");
   // Allows usage of unsafe WebGPU features when `--enable-unsafe-webgpu` is
   // specified.
   if (enable_unsafe_webgpu) {
@@ -312,22 +320,79 @@ void GetDawnTogglesForSkiaGraphite(
 }
 #endif  // BUILDFLAG(SKIA_USE_DAWN)
 
-void ReportWebGPUAdapterMetrics(dawn::native::Instance* instance) {
+bool IsMicrosoftWarp(const wgpu::AdapterInfo& info) {
+  constexpr uint32_t kMicrosoftVendorId = 0x1414;
+  constexpr uint32_t kWarpDeviceId = 0x8c;
+  return info.vendorID == kMicrosoftVendorId && info.deviceID == kWarpDeviceId;
+}
+
+// LINT.IfChange(WebGPUReachTier)
+enum class WebGPUReachTier {
+  // Core (D3D12, Metal, Vulkan) works today.
+  kCoreHardwareSupported = 0,
+  // Blocked by policy/settings (e.g. AAPM https://crbug.com/467747648 or
+  // --disable-gpu), not hardware.
+  kCoreDisabledByPolicy = 1,
+  // Linux only: usable Vulkan adapter with Vulkan interop off
+  // (https://crbug.com/40218893, https://crbug.com/442791440), and no OpenGLES
+  // Compat adapter on ANGLE (see kLinuxVulkanInteropAndCompatAvailable).
+  kLinuxVulkanInteropAvailable = 2,
+
+  // Compatibility Mode (OpenGLES) works today.
+  kCompatHardwareSupported = 3,
+  // Blocked by policy/settings (e.g. AAPM https://crbug.com/467747648 or
+  // --disable-gpu), not hardware.
+  kCompatDisabledByPolicy = 4,
+  // Needs Dawn OpenGLES on native GLES without ANGLE
+  // (https://crbug.com/576008842) or OpenGLES Compat on ChromeOS/Linux.
+  kOpenGLESCompatAvailable = 5,
+
+  // Needs WebGPU Compatibility Mode on D3D11 (https://crbug.com/41479539).
+  kD3D11HardwareAvailable = 6,
+  // Needs SharedTextureMemory / external image compositor interop
+  // (e.g. ChromeOS DMA-buf/sync FD, https://crbug.com/330385376).
+  kHardwareMissingExternalTextureSupport = 7,
+  // Needs driver/device qualification to relax webgpu_blocklist_impl.cc
+  // (e.g. Android https://crbug.com/40643150, Win https://crbug.com/446254136).
+  kHardwareBlocklisted = 8,
+  // Needs CPU adapter qualification on Microsoft WARP
+  // (https://crbug.com/40057808).
+  kSoftwareWarpAvailable = 9,
+  // No hardware or WARP adapter (e.g. GLES 2.0/3.0 only, or SwiftShader).
+  kNone = 10,
+  // Windows only: the active adapter LUID couldn't be read. It comes from
+  // ANGLE's D3D11 device, so this happens when ANGLE isn't on D3D11. WebGPU
+  // needs the same LUID to pick an adapter, so it has none on these devices.
+  kActiveAdapterUnknown = 11,
+  // Linux only: usable Vulkan adapter with Vulkan interop off, and an
+  // OpenGLES Compat adapter on ANGLE is also available.
+  kLinuxVulkanInteropAndCompatAvailable = 12,
+
+  kMaxValue = kLinuxVulkanInteropAndCompatAvailable,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/gpu/enums.xml:WebGPUReachTier)
+
+void RecordWebGPUReachTier(WebGPUReachTier tier) {
+  base::UmaHistogramEnumeration("GPU.WebGPU.ReachTier", tier);
+
+  const gl::GLImplementationParts gl_impl = gl::GetGLImplementationParts();
+  if (gl_impl.gl == gl::kGLImplementationDisabled ||
+      gl_impl.gl == gl::kGLImplementationNone) {
+    base::UmaHistogramEnumeration("GPU.WebGPU.ReachTier.WebGLUnavailable",
+                                  tier);
+  } else if (gl::IsSoftwareGLImplementation(gl_impl)) {
+    base::UmaHistogramEnumeration("GPU.WebGPU.ReachTier.WebGLSoftware", tier);
+  } else {
+    base::UmaHistogramEnumeration("GPU.WebGPU.ReachTier.WebGLHardware", tier);
+  }
+}
+
+void ReportWebGPUAdapterMetrics(
+    base::span<dawn::native::Adapter> core_adapters) {
   WGPULimits max_limits{};
   wgpu::AdapterType adapter_type = wgpu::AdapterType::Unknown;
 
-  wgpu::RequestAdapterOptions adapter_options = {};
-  // Search for the backend used for core WebGPU.
-#if BUILDFLAG(IS_WIN)
-  adapter_options.backendType = wgpu::BackendType::D3D12;
-#elif BUILDFLAG(IS_MAC)
-  adapter_options.backendType = wgpu::BackendType::Metal;
-#else
-  adapter_options.backendType = wgpu::BackendType::Vulkan;
-#endif
-
-  for (dawn::native::Adapter& nativeAdapter :
-       instance->EnumerateAdapters(&adapter_options)) {
+  for (dawn::native::Adapter& nativeAdapter : core_adapters) {
     nativeAdapter.SetUseTieredLimits(false);
     wgpu::Adapter adapter = wgpu::Adapter(nativeAdapter.Get());
     wgpu::AdapterInfo info;
@@ -357,27 +422,50 @@ void ReportWebGPUAdapterMetrics(dawn::native::Instance* instance) {
     std::string adapter_string = adapter_type == wgpu::AdapterType::DiscreteGPU
                                      ? "Discrete"
                                      : "Integrated";
-    base::UmaHistogramMemoryLargeMB(
-        "GPU.WebGPU.MaxStorageBufferBindingSize." + adapter_string,
-        max_limits.maxStorageBufferBindingSize / (1024 * 1024));
     base::UmaHistogramCounts100000(
         "GPU.WebGPU.MaxTextureDimension2D." + adapter_string,
         max_limits.maxTextureDimension2D);
   }
 }
 
-void ReportWebGPUSupportMetrics(dawn::native::Instance* instance) {
-  static BASE_FEATURE(kCollectWebGPUSupportMetrics,
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
-                      base::FEATURE_DISABLED_BY_DEFAULT);
+// WebGPU on OpenGLES is only supported via ANGLE (see WebGPUDecoderImpl),
+// because Dawn's GL backend does not carry ANGLE's driver workarounds
+// (e.g. PowerVR surfaceless eglMakeCurrent crash, https://crbug.com/590145667).
+bool CanProbeDawnOpenGLES() {
+#if BUILDFLAG(DAWN_ENABLE_BACKEND_OPENGLES)
+  return gl::GetGLImplementation() == gl::kGLImplementationEGLANGLE;
 #else
-                      base::FEATURE_ENABLED_BY_DEFAULT);
+  return false;
 #endif
+}
+
+std::vector<dawn::native::Adapter> EnumerateAdapters(
+    dawn::native::Instance* instance,
+    const gpu::GpuFeatureInfo& gpu_feature_info,
+    const wgpu::RequestAdapterOptions& options) {
+  // BackendType::Undefined probes all backends (including Vulkan, the only Core
+  // backend on Linux/ChromeOS).
+  if ((options.backendType == wgpu::BackendType::Vulkan ||
+       options.backendType == wgpu::BackendType::Undefined) &&
+      gpu_feature_info.IsWorkaroundEnabled(
+          gpu::DISABLE_DAWN_VULKAN_ADAPTER_ENUMERATION)) {
+    return {};
+  }
+  return instance->EnumerateAdapters(&options);
+}
+
+void ReportWebGPUSupportMetrics(dawn::native::Instance* instance,
+                                const gpu::GpuPreferences& gpu_preferences,
+                                const gpu::GpuFeatureInfo& gpu_feature_info,
+                                const wgpu::ChainedStruct* chained_toggles) {
+  static BASE_FEATURE(kCollectWebGPUSupportMetrics,
+                      base::FEATURE_ENABLED_BY_DEFAULT);
   if (!base::FeatureList::IsEnabled(kCollectWebGPUSupportMetrics)) {
     return;
   }
   // Note: These enum values should not change and should match those in
-  // //tools/metrics/histograms/enums.xml
+  // //tools/metrics/histograms/metadata/gpu/enums.xml
+  // LINT.IfChange(WebGPUSupport)
   enum class WebGPUSupport {
     kNone = 0,
     kCoreNone_CompatBlocklisted = 1,
@@ -388,13 +476,35 @@ void ReportWebGPUSupportMetrics(dawn::native::Instance* instance) {
     kCoreSupported = 6,
     kMaxValue = kCoreSupported,
   };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/gpu/enums.xml:WebGPUSupport)
 
   bool has_core_blocklisted_adapter = false;
   bool has_core_adapter = false;
+  bool has_core_usable_adapter = false;
   bool has_compat_blocklisted_adapter = false;
   bool has_compat_adapter = false;
+  bool has_d3d11_hw_adapter = false;
+  bool has_d3d11_blocklisted_adapter = false;
+  bool has_warp_adapter = false;
+  WebGPUBlocklistReason blocklist_reason = WebGPUBlocklistReason::None;
 
   wgpu::RequestAdapterOptions adapter_options = {};
+  adapter_options.nextInChain = chained_toggles;
+#if BUILDFLAG(IS_WIN)
+  // Only probe the GPU that Chrome is already using. Enumerating all D3D12
+  // adapters wakes sleeping secondary GPUs on hybrid laptops and can hang the
+  // GPU process at startup (https://crbug.com/40073612).
+  dawn::native::d3d::RequestAdapterOptionsLUID adapter_options_luid = {};
+  if (!gpu::GetActiveAdapterLuid(&adapter_options_luid.adapterLUID)) {
+    UMA_HISTOGRAM_ENUMERATION("GPU.WebGPU.Support", WebGPUSupport::kNone);
+    RecordWebGPUReachTier(WebGPUReachTier::kActiveAdapterUnknown);
+    ReportWebGPUAdapterMetrics({});
+    return;
+  }
+  adapter_options_luid.nextInChain = adapter_options.nextInChain;
+  adapter_options.nextInChain = &adapter_options_luid;
+#endif
+
   // Search for the backend used for core WebGPU.
 #if BUILDFLAG(IS_WIN)
   adapter_options.backendType = wgpu::BackendType::D3D12;
@@ -404,58 +514,102 @@ void ReportWebGPUSupportMetrics(dawn::native::Instance* instance) {
   adapter_options.backendType = wgpu::BackendType::Vulkan;
 #endif
   // Check core adapters.
-  for (const dawn::native::Adapter& native_adapter :
-       instance->EnumerateAdapters(&adapter_options)) {
+  std::vector<dawn::native::Adapter> core_adapters =
+      EnumerateAdapters(instance, gpu_feature_info, adapter_options);
+  for (const dawn::native::Adapter& native_adapter : core_adapters) {
     wgpu::Adapter adapter(native_adapter.Get());
     wgpu::AdapterInfo info = {};
     adapter.GetInfo(&info);
 
     switch (info.adapterType) {
       case wgpu::AdapterType::CPU:
-        // Skip CPU adapters.
+        has_warp_adapter |= IsMicrosoftWarp(info);
         break;
       default:
-        if (gpu::IsWebGPUAdapterBlocklisted(adapter).blocked) {
+        if (auto blocklist = gpu::IsWebGPUAdapterBlocklisted(adapter);
+            blocklist.blocked) {
           has_core_blocklisted_adapter = true;
+          blocklist_reason |= blocklist.reason_flags;
         } else {
           has_core_adapter = true;
+          has_core_usable_adapter |=
+              gpu::WebGPUAdapterSupportsExternalTextures(native_adapter);
         }
     }
   }
 
-#if BUILDFLAG(DAWN_ENABLE_BACKEND_OPENGLES)
-  // Check for compat adapters on GLES.
-  adapter_options.backendType = wgpu::BackendType::OpenGLES;
-  adapter_options.featureLevel = wgpu::FeatureLevel::Compatibility;
+#if BUILDFLAG(IS_LINUX)
+  const bool core_enabled =
+      gpu_preferences.gr_context_type == gpu::GrContextType::kVulkan ||
+      gpu_preferences.gr_context_type == gpu::GrContextType::kGraphiteDawn ||
+      gpu_preferences.enable_webgpu_on_vk_via_gl_interop;
+#else
+  const bool core_enabled = true;
+#endif
 
-  dawn::native::opengl::RequestAdapterOptionsGetGLProc
-      adapter_options_get_gl_proc = {};
-  adapter_options_get_gl_proc.getProc = gl::GetGLProcAddress;
-  gl::GLDisplayEGL* gl_display = gl::GLSurfaceEGL::GetGLDisplayEGL();
-  if (gl_display) {
-    adapter_options_get_gl_proc.display = gl_display->GetDisplay();
-  } else {
-    adapter_options_get_gl_proc.display = EGL_NO_DISPLAY;
+#if BUILDFLAG(IS_WIN)
+  if (!has_core_adapter) {
+    adapter_options.backendType = wgpu::BackendType::D3D11;
+    adapter_options.featureLevel = wgpu::FeatureLevel::Compatibility;
+    for (const dawn::native::Adapter& native_adapter :
+         EnumerateAdapters(instance, gpu_feature_info, adapter_options)) {
+      wgpu::Adapter adapter(native_adapter.Get());
+      wgpu::AdapterInfo info = {};
+      adapter.GetInfo(&info);
+
+      if (info.adapterType == wgpu::AdapterType::CPU) {
+        has_warp_adapter |= IsMicrosoftWarp(info);
+      } else if (auto blocklist = gpu::IsWebGPUAdapterBlocklisted(
+                     adapter, {.ignores = WebGPUBlocklistReason::D3D11});
+                 blocklist.blocked) {
+        has_d3d11_blocklisted_adapter = true;
+        blocklist_reason |=
+            blocklist.reason_flags & ~WebGPUBlocklistReason::D3D11;
+      } else {
+        has_d3d11_hw_adapter = true;
+      }
+    }
   }
-  adapter_options_get_gl_proc.nextInChain = adapter_options.nextInChain;
-  adapter_options.nextInChain = &adapter_options_get_gl_proc;
+#elif BUILDFLAG(DAWN_ENABLE_BACKEND_OPENGLES)
+  // Core backends always take precedence in WebGPUSupport, so only probe
+  // OpenGLES compatibility mode when no usable Core adapter was found, or
+  // when Core is turned off (Linux without Vulkan interop) to measure whether
+  // Compat could be used instead.
+  if ((!has_core_usable_adapter || !core_enabled) && CanProbeDawnOpenGLES()) {
+    adapter_options.backendType = wgpu::BackendType::OpenGLES;
+    adapter_options.featureLevel = wgpu::FeatureLevel::Compatibility;
 
-  for (const dawn::native::Adapter& native_adapter :
-       instance->EnumerateAdapters(&adapter_options)) {
-    wgpu::Adapter adapter(native_adapter.Get());
-    wgpu::AdapterInfo info = {};
-    adapter.GetInfo(&info);
+    dawn::native::opengl::RequestAdapterOptionsGetGLProc
+        adapter_options_get_gl_proc = {};
+    adapter_options_get_gl_proc.getProc = gl::GetGLProcAddress;
+    gl::GLDisplayEGL* gl_display = gl::GLSurfaceEGL::GetGLDisplayEGL();
+    if (gl_display) {
+      adapter_options_get_gl_proc.display = gl_display->GetDisplay();
+    } else {
+      adapter_options_get_gl_proc.display = EGL_NO_DISPLAY;
+    }
+    adapter_options_get_gl_proc.nextInChain = adapter_options.nextInChain;
+    adapter_options.nextInChain = &adapter_options_get_gl_proc;
 
-    switch (info.adapterType) {
-      case wgpu::AdapterType::CPU:
-        // Skip CPU adapters.
-        break;
-      default:
-        if (gpu::IsWebGPUAdapterBlocklisted(adapter).blocked) {
-          has_compat_blocklisted_adapter = true;
-        } else {
-          has_compat_adapter = true;
-        }
+    for (const dawn::native::Adapter& native_adapter :
+         EnumerateAdapters(instance, gpu_feature_info, adapter_options)) {
+      wgpu::Adapter adapter(native_adapter.Get());
+      wgpu::AdapterInfo info = {};
+      adapter.GetInfo(&info);
+
+      switch (info.adapterType) {
+        case wgpu::AdapterType::CPU:
+          // Skip CPU adapters.
+          break;
+        default:
+          if (auto blocklist = gpu::IsWebGPUAdapterBlocklisted(adapter);
+              blocklist.blocked) {
+            has_compat_blocklisted_adapter = true;
+            blocklist_reason |= blocklist.reason_flags;
+          } else {
+            has_compat_adapter = true;
+          }
+      }
     }
   }
 #endif
@@ -482,7 +636,63 @@ void ReportWebGPUSupportMetrics(dawn::native::Instance* instance) {
   }
 
   UMA_HISTOGRAM_ENUMERATION("GPU.WebGPU.Support", tier);
-  ReportWebGPUAdapterMetrics(instance);
+  ReportWebGPUAdapterMetrics(core_adapters);
+
+  const gl::GLImplementationParts gl_impl = gl::GetGLImplementationParts();
+  const bool hardware_gl_enabled =
+      gl_impl.gl != gl::kGLImplementationDisabled &&
+      gl_impl.gl != gl::kGLImplementationNone &&
+      !gl::IsSoftwareGLImplementation(gl_impl);
+  const bool webgpu_allowed =
+      hardware_gl_enabled && gpu_preferences.enable_webgpu &&
+      base::FeatureList::IsEnabled(features::kWebGPUService);
+#if BUILDFLAG(IS_ANDROID)
+  const bool compat_enabled =
+      gl::GetGLImplementation() == gl::kGLImplementationEGLANGLE &&
+      base::FeatureList::IsEnabled(features::kWebGPUCompatibilityMode) &&
+      base::FeatureList::IsEnabled(features::kWebGPUAndroidOpenGLES);
+#else
+  const bool compat_enabled = false;
+#endif
+
+  if (has_core_usable_adapter) {
+    if (!core_enabled) {
+      if (has_compat_adapter) {
+        RecordWebGPUReachTier(
+            WebGPUReachTier::kLinuxVulkanInteropAndCompatAvailable);
+      } else {
+        RecordWebGPUReachTier(WebGPUReachTier::kLinuxVulkanInteropAvailable);
+      }
+    } else if (!webgpu_allowed) {
+      RecordWebGPUReachTier(WebGPUReachTier::kCoreDisabledByPolicy);
+    } else {
+      RecordWebGPUReachTier(WebGPUReachTier::kCoreHardwareSupported);
+    }
+  } else if (has_compat_adapter) {
+    if (!compat_enabled) {
+      RecordWebGPUReachTier(WebGPUReachTier::kOpenGLESCompatAvailable);
+    } else if (!webgpu_allowed) {
+      RecordWebGPUReachTier(WebGPUReachTier::kCompatDisabledByPolicy);
+    } else {
+      RecordWebGPUReachTier(WebGPUReachTier::kCompatHardwareSupported);
+    }
+  } else if (has_core_adapter) {
+    // Checked before D3D11: a non-blocklisted D3D12 adapter that lacks
+    // external texture support needs interop work, not a D3D11 backend.
+    RecordWebGPUReachTier(
+        WebGPUReachTier::kHardwareMissingExternalTextureSupport);
+  } else if (has_d3d11_hw_adapter) {
+    RecordWebGPUReachTier(WebGPUReachTier::kD3D11HardwareAvailable);
+  } else if (has_core_blocklisted_adapter || has_compat_blocklisted_adapter ||
+             has_d3d11_blocklisted_adapter) {
+    RecordWebGPUReachTier(WebGPUReachTier::kHardwareBlocklisted);
+    base::UmaHistogramSparse("GPU.WebGPU.BlocklistReason",
+                             static_cast<int>(blocklist_reason));
+  } else if (has_warp_adapter) {
+    RecordWebGPUReachTier(WebGPUReachTier::kSoftwareWarpAvailable);
+  } else {
+    RecordWebGPUReachTier(WebGPUReachTier::kNone);
+  }
 }
 #endif  // BUILDFLAG(USE_DAWN)
 
@@ -892,6 +1102,7 @@ bool CollectGpuExtraInfo(gfx::GpuExtraInfo* gpu_extra_info,
 
 // TODO(crbug.com/351564777): should be UNSAFE_BUFFER_USAGE
 void CollectDawnInfo(const gpu::GpuPreferences& gpu_preferences,
+                     const gpu::GpuFeatureInfo& gpu_feature_info,
                      bool collect_metrics,
                      std::vector<std::string>* dawn_info_list) {
   TRACE_EVENT("gpu,startup", "gpu_info_collector::CollectDawnInfo");
@@ -953,8 +1164,33 @@ void CollectDawnInfo(const gpu::GpuPreferences& gpu_preferences,
 
   auto instance = std::make_unique<dawn::native::Instance>(
       reinterpret_cast<const WGPUInstanceDescriptor*>(&instance_desc));
+
+#if BUILDFLAG(DAWN_ENABLE_BACKEND_OPENGLES)
+  gl::GLDisplayEGL* gl_display = gl::GLSurfaceEGL::GetGLDisplayEGL();
+  EGLDisplay display = gl_display ? gl_display->GetDisplay() : EGL_NO_DISPLAY;
+  EGLSurface drawSurface = nullptr;
+  EGLSurface readSurface = nullptr;
+  EGLContext context = nullptr;
+  if (gl::GetGLImplementation() != gl::kGLImplementationDisabled) {
+    drawSurface = eglGetCurrentSurface(EGL_DRAW);
+    readSurface = eglGetCurrentSurface(EGL_READ);
+    context = eglGetCurrentContext();
+  }
+
+  // Dawn WebGPU API calls, such as `adapter.CreateDevice()` or OpenGLES adapter
+  // discovery in `ReportWebGPUSupportMetrics`, may change the `EGLContext`.
+  // Restore the context on return from this function (including the
+  // `collect_metrics` early return below, see https://crbug.com/355661612).
+  absl::Cleanup on_return = [display, drawSurface, readSurface, context] {
+    if (gl::GetGLImplementation() != gl::kGLImplementationDisabled) {
+      eglMakeCurrent(display, drawSurface, readSurface, context);
+    }
+  };
+#endif
+
   if (collect_metrics) {
-    ReportWebGPUSupportMetrics(instance.get());
+    ReportWebGPUSupportMetrics(instance.get(), gpu_preferences,
+                               gpu_feature_info, &dawn_toggles);
     return;
   }
 
@@ -966,27 +1202,9 @@ void CollectDawnInfo(const gpu::GpuPreferences& gpu_preferences,
   dawn::native::opengl::RequestAdapterOptionsGetGLProc
       adapter_options_get_gl_proc = {};
   adapter_options_get_gl_proc.getProc = gl::GetGLProcAddress;
-  gl::GLDisplayEGL* gl_display = gl::GLSurfaceEGL::GetGLDisplayEGL();
-  EGLDisplay display = gl_display ? gl_display->GetDisplay() : EGL_NO_DISPLAY;
   adapter_options_get_gl_proc.display = display;
   adapter_options_get_gl_proc.nextInChain = adapter_options.nextInChain;
   adapter_options.nextInChain = &adapter_options_get_gl_proc;
-  EGLSurface drawSurface = nullptr;
-  EGLSurface readSurface = nullptr;
-  EGLContext context = nullptr;
-  if (gl::GetGLImplementation() != gl::kGLImplementationDisabled) {
-    drawSurface = eglGetCurrentSurface(EGL_DRAW);
-    readSurface = eglGetCurrentSurface(EGL_READ);
-    context = eglGetCurrentContext();
-  }
-
-  // Dawn WebGPU API calls, such as adapter.CreateDevice(), may change the
-  // EGLContext. Restore the context on return from this function.
-  absl::Cleanup on_return = [display, drawSurface, readSurface, context] {
-    if (gl::GetGLImplementation() != gl::kGLImplementationDisabled) {
-      eglMakeCurrent(display, drawSurface, readSurface, context);
-    }
-  };
 #endif
 
   // Compatibility feature level is only relevant for backends that cannot
@@ -998,24 +1216,29 @@ void CollectDawnInfo(const gpu::GpuPreferences& gpu_preferences,
     wgpu::FeatureLevel feature_level;
     wgpu::BackendType backend_type;
   };
-  const AdapterQuery kQueries[] = {
-      {wgpu::FeatureLevel::Core, wgpu::BackendType::Undefined},
-#if BUILDFLAG(DAWN_ENABLE_BACKEND_OPENGLES)
-      {wgpu::FeatureLevel::Compatibility, wgpu::BackendType::OpenGLES},
-#endif
+  std::vector<AdapterQuery> queries = {
 #if BUILDFLAG(IS_WIN)
+      {wgpu::FeatureLevel::Core, wgpu::BackendType::D3D12},
       {wgpu::FeatureLevel::Compatibility, wgpu::BackendType::D3D11},
 #endif
+#if BUILDFLAG(IS_APPLE)
+      {wgpu::FeatureLevel::Core, wgpu::BackendType::Metal},
+#endif
+      {wgpu::FeatureLevel::Core, wgpu::BackendType::Vulkan},
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC)
       {wgpu::FeatureLevel::Compatibility, wgpu::BackendType::OpenGL},
 #endif
   };
+  if (CanProbeDawnOpenGLES()) {
+    queries.emplace_back(wgpu::FeatureLevel::Compatibility,
+                         wgpu::BackendType::OpenGLES);
+  }
 
-  for (const auto& query : kQueries) {
+  for (const auto& query : queries) {
     adapter_options.featureLevel = query.feature_level;
     adapter_options.backendType = query.backend_type;
-    std::vector<dawn::native::Adapter> adapters = instance->EnumerateAdapters(
-        reinterpret_cast<const WGPURequestAdapterOptions*>(&adapter_options));
+    std::vector<dawn::native::Adapter> adapters =
+        EnumerateAdapters(instance.get(), gpu_feature_info, adapter_options);
     for (dawn::native::Adapter& native_adapter : adapters) {
       wgpu::Adapter adapter(native_adapter.Get());
       wgpu::AdapterInfo info = {};
@@ -1114,6 +1337,32 @@ void CollectDawnInfo(const gpu::GpuPreferences& gpu_preferences,
       }
     }
   }
+#endif  // BUILDFLAG(USE_DAWN)
+}
+
+bool WebGPUAdapterSupportsExternalTextures(
+    const dawn::native::Adapter& native_adapter) {
+#if BUILDFLAG(USE_DAWN)
+  wgpu::Adapter adapter(native_adapter.Get());
+#if BUILDFLAG(IS_CHROMEOS)
+  return adapter.HasFeature(wgpu::FeatureName::SharedTextureMemoryDmaBuf) &&
+         adapter.HasFeature(wgpu::FeatureName::SharedFenceSyncFD) &&
+         native_adapter.SupportsExternalImages();
+#elif BUILDFLAG(IS_APPLE)
+  return adapter.HasFeature(wgpu::FeatureName::SharedTextureMemoryIOSurface);
+#elif BUILDFLAG(IS_ANDROID)
+  wgpu::AdapterInfo info = {};
+  adapter.GetInfo(&info);
+  if (info.backendType == wgpu::BackendType::OpenGLES) {
+    return native_adapter.SupportsExternalImages();
+  }
+  return adapter.HasFeature(
+      wgpu::FeatureName::SharedTextureMemoryAHardwareBuffer);
+#else
+  return native_adapter.SupportsExternalImages();
+#endif
+#else
+  return false;
 #endif  // BUILDFLAG(USE_DAWN)
 }
 

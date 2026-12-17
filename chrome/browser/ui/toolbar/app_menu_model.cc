@@ -85,6 +85,7 @@
 #include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/other_device_tabs_sub_menu_model.h"
 #include "chrome/browser/ui/tabs/recent_tabs_sub_menu_model.h"
+#include "chrome/browser/ui/tabs/remote_tabs_menu_util.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_metrics.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
@@ -109,6 +110,7 @@
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
 #include "chrome/browser/web_applications/web_app_tab_helper.h"
+#include "chrome/browser/webauthn/passkey_unlock_error_strings.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_paths.h"
@@ -118,6 +120,7 @@
 #include "chrome/grit/generated_resources.h"
 #include "chrome/grit/theme_resources.h"
 #include "components/autofill/core/common/autofill_features.h"
+#include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/bookmarks/common/bookmark_bar_visibility_state.h"
 #include "components/bookmarks/common/bookmark_pref_names.h"
 #include "components/contextual_tasks/public/features.h"
@@ -140,7 +143,6 @@
 #include "components/skills/features.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/subscription_eligibility/ai_subscription_tier_names.h"
-#include "components/sync/base/features.h"
 #include "components/sync/service/sync_service.h"
 #include "components/user_education/common/feature_promo/feature_promo_controller.h"
 #include "components/vector_icons/vector_icons.h"
@@ -224,11 +226,16 @@ DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kPasswordManagerMenuItem);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kContactInfoMenuItem);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kIdentityDocsMenuItem);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kTravelMenuItem);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel,
+                                      kOffersAndLoyaltyCardsMenuItem);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kShowLensOverlay);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel,
                                       kAskGoogleAboutThisPageItem);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel,
                                       kContextualTasksSubmenuItem);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kFindAndEditMenuItem);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kCutMenuItem);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kPasteMenuItem);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kSaveAndShareMenuItem);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kCastTitleItem);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kInstallAppItem);
@@ -301,6 +308,7 @@ struct SigninSectionInfo {
   std::u16string title;
   int command_id = 0;
   int button_string_id = 0;
+  std::u16string button_text;
   raw_ptr<const gfx::VectorIcon> icon = nullptr;
   bool has_actionable_error = false;
   std::optional<signin_metrics::PromoAction> signin_promo_action;
@@ -397,9 +405,14 @@ SigninSectionInfo ComputeSigninSectionInfo(Profile* profile) {
           // error UI in the menu.
           return info;
         case syncer::SyncService::UserActionableError::kPasskeysLocked:
-          // TODO(crbug.com/470338958): Show passkey unlock error UI in the app
-          // menu.
-          return info;
+          info.command_id = IDC_SHOW_PASSKEY_UNLOCK;
+          info.button_text = webauthn::GetPasskeyErrorProfileMenuButtonLabel();
+          info.has_actionable_error = true;
+          info.icon =
+              &(features::IsRoundedIconsEnabled()
+                    ? vector_icons::kAccountCircleOffIcon
+                    : vector_icons::kAccountCircleOffChromeRefreshOldIcon);
+          break;
       }
       CHECK_NE(info.command_id, 0);
       return info;
@@ -677,8 +690,15 @@ bool ProfileSubMenuModel::BuildSigninSection(const SigninSectionInfo& info) {
 
   if (info.command_id != 0) {
     CHECK(info.icon);
-    AddItemWithStringIdAndVectorIcon(this, info.command_id,
-                                     info.button_string_id, *info.icon);
+    if (!info.button_text.empty()) {
+      AddItemWithIcon(info.command_id, info.button_text,
+                      ui::ImageModel::FromVectorIcon(
+                          *info.icon, ui::kColorMenuIcon,
+                          ui::SimpleMenuModel::kDefaultIconSize));
+    } else {
+      AddItemWithStringIdAndVectorIcon(this, info.command_id,
+                                       info.button_string_id, *info.icon);
+    }
     if (info.signin_promo_action.has_value()) {
       signin_metrics::LogSignInOffered(signin_metrics::AccessPoint::kMenu,
                                        *info.signin_promo_action);
@@ -782,6 +802,15 @@ PasswordsAndAutofillSubMenuModel::PasswordsAndAutofillSubMenuModel(
                                         : vector_icons::kTripOldIcon);
   SetElementIdentifierAt(GetIndexOfCommandId(IDC_SHOW_TRAVEL).value(),
                          AppMenuModel::kTravelMenuItem);
+  if (base::FeatureList::IsEnabled(
+          autofill::features::kAutofillEnableOffersAndLoyaltyCardsSettings)) {
+    AddItemWithStringIdAndVectorIcon(
+        this, IDC_SHOW_OFFERS_AND_LOYALTY_CARDS,
+        IDS_OFFERS_AND_LOYALTY_CARDS_SUBMENU_OPTION, vector_icons::kSellIcon);
+    SetElementIdentifierAt(
+        GetIndexOfCommandId(IDC_SHOW_OFFERS_AND_LOYALTY_CARDS).value(),
+        AppMenuModel::kOffersAndLoyaltyCardsMenuItem);
+  }
 }
 
 class FindAndEditSubMenuModel : public ui::SimpleMenuModel {
@@ -810,6 +839,10 @@ FindAndEditSubMenuModel::FindAndEditSubMenuModel(
                                    features::IsRoundedIconsEnabled()
                                        ? kContentPasteIcon
                                        : kPasteMenuOldIcon);
+  SetElementIdentifierAt(GetIndexOfCommandId(IDC_CUT).value(),
+                         AppMenuModel::kCutMenuItem);
+  SetElementIdentifierAt(GetIndexOfCommandId(IDC_PASTE).value(),
+                         AppMenuModel::kPasteMenuItem);
 }
 
 class SaveAndShareSubMenuModel : public ui::SimpleMenuModel {
@@ -1486,13 +1519,6 @@ void AppMenuModel::LogMenuMetrics(int command_id) {
       }
       LogMenuAction(MENU_ACTION_RECENT_TAB);
       break;
-    case IDC_RECENT_TABS_LOGIN_FOR_DEVICE_TABS:
-      if (!uma_action_recorded_) {
-        base::UmaHistogramMediumTimes(
-            "WrenchMenu.TimeToAction.LoginForDeviceTabs", delta);
-      }
-      LogMenuAction(MENU_ACTION_RECENT_TABS_LOGIN_FOR_DEVICE_TABS);
-      break;
     case IDC_RECENT_TABS_SEE_DEVICE_TABS:
       if (!uma_action_recorded_) {
         base::UmaHistogramMediumTimes("WrenchMenu.TimeToAction.SeeDeviceTabs",
@@ -1740,9 +1766,6 @@ void AppMenuModel::LogMenuMetrics(int command_id) {
                                       delta);
       }
       LogMenuAction(MENU_ACTION_SHOW_DOWNLOADS);
-      base::UmaHistogramEnumeration(
-          "Download.OpenDownloadsFromMenu.PerProfileType",
-          profile_metrics::GetBrowserProfileType(browser_->GetProfile()));
       break;
     case IDC_OPTIONS:
       if (!uma_action_recorded_) {
@@ -1888,6 +1911,13 @@ void AppMenuModel::LogMenuMetrics(int command_id) {
       }
       LogMenuAction(MENU_SHOW_SIGNIN_WHEN_PAUSED);
       break;
+    case IDC_SHOW_PASSKEY_UNLOCK:
+      if (!uma_action_recorded_) {
+        base::UmaHistogramMediumTimes(
+            "WrenchMenu.TimeToAction.ShowPasskeyUnlock", delta);
+      }
+      LogMenuAction(MENU_ACTION_SHOW_PASSKEY_UNLOCK);
+      break;
     case IDC_OPEN_GUEST_PROFILE:
       if (!uma_action_recorded_) {
         base::UmaHistogramMediumTimes(
@@ -1962,6 +1992,13 @@ void AppMenuModel::LogMenuMetrics(int command_id) {
                                       delta);
       }
       LogMenuAction(MENU_ACTION_SHOW_TRAVEL);
+      break;
+    case IDC_SHOW_OFFERS_AND_LOYALTY_CARDS:
+      if (!uma_action_recorded_) {
+        base::UmaHistogramMediumTimes(
+            "WrenchMenu.TimeToAction.ShowOffersAndLoyaltyCards", delta);
+      }
+      LogMenuAction(MENU_ACTION_SHOW_OFFERS_AND_LOYALTY_CARDS);
       break;
     case IDC_PERFORMANCE:
       if (!uma_action_recorded_) {
@@ -2076,7 +2113,10 @@ bool AppMenuModel::IsCommandIdEnabled(int command_id) const {
           browser_->GetProfile(),
           IncognitoModePrefs::IncognitoModeType::kStandard);
     case kOtherDeviceTabsMenuPlaceholder:
-      return base::FeatureList::IsEnabled(syncer::kCrossDeviceTabsInAppMenu);
+      // Gate dynamically as well since profile/sync state may change while
+      // the menu model is cached.
+      return remote_tabs_menu_util::ShouldShowOtherDeviceTabsMenuItem(
+          browser_->GetProfile());
     default:
       return chrome::IsCommandEnabled(browser_, command_id);
   }
@@ -2246,7 +2286,10 @@ void AppMenuModel::Build() {
         GetIndexOfCommandId(kRecentTabsMenuPlaceholder).value(),
         kHistoryMenuItem);
 
-    if (base::FeatureList::IsEnabled(syncer::kCrossDeviceTabsInAppMenu)) {
+    // Omit the entry at build time when ineligible so it is hidden rather than
+    // shown disabled.
+    if (remote_tabs_menu_util::ShouldShowOtherDeviceTabsMenuItem(
+            browser_->GetProfile())) {
       sub_menus_.push_back(std::make_unique<OtherDeviceTabsSubMenuModel>(
           browser_, base::BindRepeating(&AppMenuModel::LogMenuMetrics,
                                         base::Unretained(this))));
@@ -2555,6 +2598,9 @@ void AppMenuModel::CreateFindAndEditSubMenu() {
       this, kFindAndEditMenuPlaceholder, IDS_FIND_AND_EDIT_MENU,
       sub_menus_.back().get(),
       features::IsRoundedIconsEnabled() ? kFindInPageIcon : kSearchMenuOldIcon);
+  SetElementIdentifierAt(
+      GetIndexOfCommandId(kFindAndEditMenuPlaceholder).value(),
+      kFindAndEditMenuItem);
 }
 
 void AppMenuModel::CreateZoomMenu() {

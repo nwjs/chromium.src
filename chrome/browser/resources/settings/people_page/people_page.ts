@@ -78,23 +78,6 @@ export class SettingsPeoplePageElement extends SettingsPeoplePageElementBase {
   static override get properties() {
     return {
       // <if expr="not is_chromeos">
-      /**
-       * This flag is used to conditionally show a set of new sign-in UIs to the
-       * profiles that have been migrated to be consistent with the web
-       * sign-ins.
-       * TODO(tangltom): In the future when all profiles are completely
-       * migrated, this should be removed, and UIs hidden behind it should
-       * become default.
-       */
-      signinAllowed_: {type: Boolean},
-
-      /**
-       * This property stores whether the profile is a Dasherless profiles,
-       * which is associated with a non-Dasher account. Some UIs related to
-       * sign in and sync service will be different because they are not
-       * available for these profiles.
-       */
-      isDasherlessProfile_: {type: Boolean},
 
       /**
        * Stored accounts to the system, supplied by SyncBrowserProxy.
@@ -132,8 +115,6 @@ export class SettingsPeoplePageElement extends SettingsPeoplePageElementBase {
       primaryAccountEmail_: {type: String},
       primaryAccountIconUrl_: {type: String},
 
-      replaceSyncPromosWithSignInPromos_: {type: Boolean},
-
       // <if expr="not is_chromeos">
       shouldShowGoogleAccount_: {type: Boolean},
       showImportDataDialog_: {type: Boolean},
@@ -143,9 +124,23 @@ export class SettingsPeoplePageElement extends SettingsPeoplePageElementBase {
   }
 
   // <if expr="not is_chromeos">
-  protected accessor signinAllowed_: boolean =
+  /**
+   * This flag is used to conditionally show a set of new sign-in UIs to the
+   * profiles that have been migrated to be consistent with the web
+   * sign-ins.
+   * TODO(tangltom): In the future when all profiles are completely
+   * migrated, this should be removed, and UIs hidden behind it should
+   * become default.
+   */
+  protected readonly signinAllowed_: boolean =
       loadTimeData.getBoolean('signinAllowed');
-  protected accessor isDasherlessProfile_: boolean =
+  /**
+   * This property stores whether the profile is a Dasherless profiles,
+   * which is associated with a non-Dasher account. Some UIs related to
+   * sign in and sync service will be different because they are not
+   * available for these profiles.
+   */
+  protected readonly isDasherlessProfile_: boolean =
       loadTimeData.getBoolean('isDasherlessProfile');
   // </if>
   accessor syncStatus: SyncStatus|null = null;
@@ -154,8 +149,6 @@ export class SettingsPeoplePageElement extends SettingsPeoplePageElementBase {
   protected accessor isProfileActionable_: boolean =
       !isChromeOS || loadTimeData.getBoolean('isAccountManagerEnabled');
   protected accessor profileName_: string = '';
-  private accessor replaceSyncPromosWithSignInPromos_: boolean =
-      loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos');
   protected accessor primaryAccountName_: string = '';
   private accessor primaryAccountEmail_: string = '';
   protected accessor primaryAccountIconUrl_: string = '';
@@ -338,7 +331,7 @@ export class SettingsPeoplePageElement extends SettingsPeoplePageElementBase {
   }
 
   protected shouldLinkToAccountSettingsPage_(): boolean {
-    return this.replaceSyncPromosWithSignInPromos_ && !!this.syncStatus &&
+    return !!this.syncStatus &&
         this.syncStatus.signedInState === SignedInState.SIGNED_IN;
   }
 
@@ -378,7 +371,6 @@ export class SettingsPeoplePageElement extends SettingsPeoplePageElementBase {
     this.primaryAccountEmail_ = accounts[0].email;
     this.primaryAccountIconUrl_ = accounts[0].avatarImage!;
   }
-  // </if>
 
   /**
    * Open URL for managing your Google Account.
@@ -388,6 +380,7 @@ export class SettingsPeoplePageElement extends SettingsPeoplePageElementBase {
         loadTimeData.getString('googleAccountUrl'));
     chrome.metricsPrivate.recordUserAction('ManageGoogleAccount_Clicked');
   }
+  // </if>
 
   /**
    * @return A CSS image-set for multiple scale factors.
@@ -412,12 +405,6 @@ export class SettingsPeoplePageElement extends SettingsPeoplePageElementBase {
     }
     // </if>
     return '';
-  }
-
-  protected shouldHideSyncSetupLinkRow_() {
-    return this.replaceSyncPromosWithSignInPromos_ &&
-        (!this.syncStatus ||
-         this.syncStatus.signedInState !== SignedInState.SYNCING);
   }
 
   protected getAccountRowSubtitle_(): string {
@@ -468,6 +455,9 @@ export class SettingsPeoplePageElement extends SettingsPeoplePageElementBase {
       'manageProfile',
       // </if>
     ];
+    if (loadTimeData.getBoolean('enableDeviceTabVisibilitySettings')) {
+      ids.push('deviceTabVisibility');
+    }
     assert(ids.includes(childViewId));
 
     let triggerId: string|null = null;
@@ -477,11 +467,13 @@ export class SettingsPeoplePageElement extends SettingsPeoplePageElementBase {
         triggerId = 'sync-setup';
         break;
       case 'account':
-        assert(loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos'));
+        triggerId = 'account-subpage-row';
+        break;
+      case 'deviceTabVisibility':
+        assert(loadTimeData.getBoolean('enableDeviceTabVisibilitySettings'));
         triggerId = 'account-subpage-row';
         break;
       case 'googleServices':
-        assert(loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos'));
         triggerId = 'google-services';
         break;
       // <if expr="not is_chromeos">

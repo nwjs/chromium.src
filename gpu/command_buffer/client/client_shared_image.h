@@ -81,6 +81,7 @@ class GpuChannelSharedImageInterface;
 class MappableBuffer;
 class InterfaceBase;
 class RasterScopedAccess;
+class SharedImageFenceHelper;
 struct SharedImageInfo;
 class SharedImageInterfaceHolder;
 class SharedImageTexture;
@@ -103,25 +104,36 @@ class GPU_COMMAND_BUFFER_CLIENT_EXPORT SharedImageExportResult {
   // Used in FrameSinkResourceManager to facilitate creating a dummy
   // ReturnedResource for callback clearing.
   static SharedImageExportResult CreateEmptyResult() {
-    return SharedImageExportResult(SyncToken());
-  }
-
-  static SharedImageExportResult CreateForTesting(const SyncToken& sync_token) {
-    return SharedImageExportResult(sync_token);
+    return SharedImageExportResult();
   }
 
   static SharedImageExportResult CreateForTesting(
-      std::vector<SyncToken> sync_tokens) {
-    return SharedImageExportResult(std::move(sync_tokens));
+      const SyncToken& read_sync_token) {
+    return SharedImageExportResult(
+        /*write_sync_token=*/SyncToken(),
+        read_sync_token.HasData() ? std::vector<SyncToken>{read_sync_token}
+                                  : std::vector<SyncToken>{});
+  }
+
+  static SharedImageExportResult CreateForTesting(
+      const SyncToken& write_sync_token,
+      std::vector<SyncToken> read_sync_tokens) {
+    return SharedImageExportResult(write_sync_token,
+                                   std::move(read_sync_tokens));
   }
 
   // The two IsEqualForTesting methods allow easy SyncToken comparison without
   // unpacking SharedImageExportResult.
   bool IsEqualForTesting(const SyncToken& sync_token) const {
-    return sync_tokens_.size() == 1 && sync_tokens_[0] == sync_token;
+    if (!sync_token.HasData()) {
+      return !HasData();
+    }
+    return !write_sync_token_.HasData() && read_sync_tokens_.size() == 1 &&
+           read_sync_tokens_[0] == sync_token;
   }
   bool IsEqualForTesting(const SharedImageExportResult& other_result) const {
-    return sync_tokens_ == other_result.sync_tokens_;
+    return write_sync_token_ == other_result.write_sync_token_ &&
+           read_sync_tokens_ == other_result.read_sync_tokens_;
   }
 
   bool HasData() const;
@@ -135,10 +147,11 @@ class GPU_COMMAND_BUFFER_CLIENT_EXPORT SharedImageExportResult {
   friend struct mojo::StructTraits<gpu::mojom::SharedImageExportResultDataView,
                                    SharedImageExportResult>;
 
-  explicit SharedImageExportResult(const SyncToken& sync_token);
-  explicit SharedImageExportResult(std::vector<SyncToken> sync_tokens);
+  SharedImageExportResult(const SyncToken& write_sync_token,
+                          std::vector<SyncToken> read_sync_tokens);
 
-  std::vector<SyncToken> sync_tokens_;
+  SyncToken write_sync_token_;
+  std::vector<SyncToken> read_sync_tokens_;
 };
 
 // Wrapper around Mailbox and metadata for efficient sharing between threads
@@ -285,10 +298,21 @@ class GPU_COMMAND_BUFFER_CLIENT_EXPORT ClientSharedImage
   static scoped_refptr<ClientSharedImage> ImportUnowned(
       ExportedSharedImage exported_shared_image);
 
+  // Waits on `sync_tokens` (or, when the UseAutomaticSyncTokenManagement
+  // feature is enabled, on the SyncTokens tracked for `shared_images`) on
+  // `fence_helper`'s GLES2Interface, then provides `callback` with a GPU fence
+  // that signals once the GPU has finished all writes to `shared_images`
+  // ordered before those SyncTokens, from any API. This includes writes made
+  // outside the GLES2Interface's GPU context (e.g. by WebGPU), which a fence
+  // created on that context alone wouldn't cover, so a reader that waits on the
+  // fence can read the shared images directly, without a SharedImage access of
+  // its own. Each shared image must have SHARED_IMAGE_USAGE_GLES2_READ. Pass
+  // the same `fence_helper` for every frame, so that each shared image's GL
+  // texture is created only once.
   static void CreateGpuFenceForSyncTokens(
       std::vector<scoped_refptr<ClientSharedImage>> shared_images,
       std::vector<SyncToken> sync_tokens,
-      gles2::GLES2Interface* gl,
+      SharedImageFenceHelper* fence_helper,
       ContextSupport* context_support,
       base::OnceCallback<void(std::unique_ptr<gfx::GpuFence>)> callback);
 
@@ -362,6 +386,10 @@ class GPU_COMMAND_BUFFER_CLIENT_EXPORT ClientSharedImage
   // the processing of the signal. Returns a SyncToken that the caller can use
   // to ensure that any future service-side accesses to this SharedImage are
   // sequenced with respect to this call being processed.
+  // When the UseAutomaticSyncTokenManagement feature is enabled, `sync_token`
+  // is ignored (as the caller must have already ensured prior accesses
+  // completed before updating the backing out-of-band), and an empty SyncToken
+  // is returned since the SyncToken for this call is tracked internally.
   gpu::SyncToken BackingWasExternallyUpdated(const gpu::SyncToken& sync_token);
 
   // Similar to the function above, except that this overloaded version accepts
@@ -372,17 +400,17 @@ class GPU_COMMAND_BUFFER_CLIENT_EXPORT ClientSharedImage
   // Updates the GpuMemoryBuffer associated with this SharedImage after
   // waiting on the appropriate SyncToken(s). When the
   // UseAutomaticSyncTokenManagement feature is enabled, this function waits on
-  // all tracked SyncTokens for this SharedImage, ignoring `sync_token`. When
-  // the feature is disabled, it waits on `sync_token` if valid.
+  // the tracked write SyncToken for this SharedImage, ignoring `sync_token`.
+  // When the feature is disabled, it waits on `sync_token` if valid.
   void CopyToGpuMemoryBuffer(const SyncToken& sync_token);
 
   // Updates the GpuMemoryBuffer associated with this SharedImage after
   // waiting on the appropriate SyncToken(s). When the
   // UseAutomaticSyncTokenManagement feature is enabled, this function waits on
-  // all tracked SyncTokens for this SharedImage, ignoring `sync_token`. When
-  // the feature is disabled, it waits on `sync_token` if valid. The `callback`
-  // is run denoting if the copy was successful and the GpuMemoryBuffer is ready
-  // to be mapped by the client.
+  // the tracked write SyncToken for this SharedImage, ignoring `sync_token`.
+  // When the feature is disabled, it waits on `sync_token` if valid. The
+  // `callback` is run denoting if the copy was successful and the
+  // GpuMemoryBuffer is ready to be mapped by the client.
   void CopyToGpuMemoryBufferAsync(const SyncToken& sync_token,
                                   base::OnceCallback<void(bool)> callback);
 
@@ -477,7 +505,8 @@ class GPU_COMMAND_BUFFER_CLIENT_EXPORT ClientSharedImage
   SharedImageExportResult EndImport(const std::vector<SyncToken>& sync_tokens);
 
   // Unpack the SharedImageExportResult.
-  // This version expects an empty or a single-SyncToken export result.
+  // This version expects an empty or a single-SyncToken export result in manual
+  // mode.
   SyncToken EndExport(SharedImageExportResult&& result);
   std::vector<SyncToken> EndExportAsVector(SharedImageExportResult&& result);
 
@@ -560,28 +589,40 @@ class GPU_COMMAND_BUFFER_CLIENT_EXPORT ClientSharedImage
       base::UnsafeSharedMemoryRegion memory_region,
       base::OnceCallback<void(bool)> callback);
 
-  // Collect all SyncTokens stored in the internal map.
-  std::vector<SyncToken> CollectSyncTokensLocked()
+  // Collect SyncTokens stored internally. When `readonly` is true, only
+  // `write_sync_token_` is collected; otherwise, both `read_sync_token_map_`
+  // and `write_sync_token_` are collected.
+  std::vector<SyncToken> CollectSyncTokensLocked(bool readonly)
       EXCLUSIVE_LOCKS_REQUIRED(lock_);
-  std::vector<SyncToken> CollectSyncTokens();
+  std::vector<SyncToken> CollectSyncTokens(bool readonly);
 
-  void WaitSyncTokenInternal(InterfaceBase* ib, const SyncToken& sync_token);
+  // Wait on the input sync_token (in the manual SyncToken mode) or on the
+  // internal SyncTokens as returned by `CollectSyncTokens(readonly)` (in the
+  // automatic SyncToken mode).
+  void WaitSyncTokenInternal(InterfaceBase* ib,
+                             const SyncToken& sync_token,
+                             bool readonly);
   static void WaitSyncTokensInternal(
       std::vector<scoped_refptr<ClientSharedImage>> shared_images,
       std::vector<SyncToken> sync_tokens,
       InterfaceBase* ib);
 
-  // Helper function for `StoreSyncTokenInternal` and
-  // `StoreSyncTokenVectorInternal`; Must be called while holding `lock_`.
-  void StoreSyncTokenLocked(const SyncToken& sync_token)
+  // Helper function for storing SyncTokens; must be called while holding
+  // `lock_`.
+  void StoreSyncTokenLocked(const SyncToken& sync_token, bool readonly)
       EXCLUSIVE_LOCKS_REQUIRED(lock_);
-  SyncToken StoreSyncTokenInternal(const SyncToken& sync_token);
-  std::vector<SyncToken> StoreSyncTokenVectorInternal(
-      const std::vector<SyncToken>& sync_tokens);
+  SyncToken StoreSyncTokenInternal(const SyncToken& sync_token, bool readonly);
+  SharedImageExportResult PackExportResultInternal();
+  void EndExportInternal(SharedImageExportResult&& result);
 
-  SyncToken GenSyncTokenInternal(InterfaceBase* ib);
+  SyncToken GenSyncTokenInternal(InterfaceBase* ib, bool readonly);
 
-  // Verify SyncTokens in-place in `sync_token_map_` and collect them.
+  // Verify SyncTokens in-place in `read_sync_token_map_` and
+  // `write_sync_token_`. Must be called while holding `lock_`.
+  void VerifySyncTokensLocked() EXCLUSIVE_LOCKS_REQUIRED(lock_);
+
+  // Verify SyncTokens in-place in `read_sync_token_map_` and
+  // `write_sync_token_`, and collect them.
   std::vector<SyncToken> VerifyAndCollectSyncTokens();
 
   void RunOnTaskRunner(MappableBuffer::CopyNativeBufferToShMemCallback callback,
@@ -605,9 +646,15 @@ class GPU_COMMAND_BUFFER_CLIENT_EXPORT ClientSharedImage
   SyncToken creation_sync_token_;
   SyncToken destruction_sync_token_;
 
-  // Every SyncToken stored in this map is guaranteed to be non-empty, as
-  // enforced by StoreSyncTokenLocked().
-  base::flat_map<SyncPointClientId, SyncToken> sync_token_map_;
+  // Every SyncToken stored in `read_sync_token_map_` is guaranteed to be
+  // non-empty, as enforced by StoreSyncTokenLocked().
+  base::flat_map<SyncPointClientId, SyncToken> read_sync_token_map_
+      GUARDED_BY(lock_);
+  SyncToken write_sync_token_ GUARDED_BY(lock_);
+  // True if a write SyncToken has been stored on this ClientSharedImage
+  // instance. Used by PackExportResultInternal() so read-only importers return
+  // an empty `write_sync_token_`.
+  bool was_write_sync_token_updated_ GUARDED_BY(lock_) = false;
 
   std::unique_ptr<MappableBuffer> mappable_buffer_;
   std::optional<gfx::BufferUsage> buffer_usage_;
@@ -688,7 +735,8 @@ struct GPU_COMMAND_BUFFER_CLIENT_EXPORT ExportedSharedImage {
   ExportedSharedImage(const Mailbox& mailbox,
                       const SharedImageMetadata& metadata,
                       const SyncToken& creation_sync_token,
-                      const std::vector<SyncToken>& managed_sync_tokens,
+                      const SyncToken& write_sync_token,
+                      const std::vector<SyncToken>& read_sync_tokens,
                       std::string debug_label,
                       std::optional<gfx::GpuMemoryBufferHandle> buffer_handle,
                       std::optional<gfx::BufferUsage> buffer_usage,
@@ -698,7 +746,8 @@ struct GPU_COMMAND_BUFFER_CLIENT_EXPORT ExportedSharedImage {
   Mailbox mailbox_;
   SharedImageMetadata metadata_;
   SyncToken creation_sync_token_;
-  std::vector<SyncToken> managed_sync_tokens_;
+  SyncToken write_sync_token_;
+  std::vector<SyncToken> read_sync_tokens_;
   std::string debug_label_;
   std::optional<gfx::GpuMemoryBufferHandle> buffer_handle_;
   std::optional<gfx::BufferUsage> buffer_usage_;
@@ -756,6 +805,38 @@ class GPU_COMMAND_BUFFER_CLIENT_EXPORT SharedImageTexture {
   const raw_ptr<gpu::ClientSharedImage> shared_image_;
   unsigned int id_ = 0;
   bool has_active_access_ = false;
+};
+
+// The state that ClientSharedImage::CreateGpuFenceForSyncTokens() keeps across
+// frames for one GLES2Interface: a SharedImageTexture for each shared image it
+// fences, so that shared images fenced every frame (e.g. WebXR swapchain
+// images) get their texture, and its service-side representation, only once.
+// Holds a reference to each shared image until nothing else references it.
+// Must be destroyed before `gl`; when its context is lost, destroy the helper
+// along with the context.
+class GPU_COMMAND_BUFFER_CLIENT_EXPORT SharedImageFenceHelper {
+ public:
+  explicit SharedImageFenceHelper(gles2::GLES2Interface* gl);
+  SharedImageFenceHelper(const SharedImageFenceHelper&) = delete;
+  SharedImageFenceHelper& operator=(const SharedImageFenceHelper&) = delete;
+  ~SharedImageFenceHelper();
+
+ private:
+  friend class ClientSharedImage;
+
+  gles2::GLES2Interface* gl() const { return gl_; }
+
+  // Returns the texture for `shared_image`, creating it on first use.
+  SharedImageTexture& GetTexture(
+      const scoped_refptr<ClientSharedImage>& shared_image);
+
+  // Deletes the textures of shared images that only this helper references.
+  void DeleteUnusedTextures();
+
+  const raw_ptr<gles2::GLES2Interface> gl_;
+  base::flat_map<scoped_refptr<ClientSharedImage>,
+                 std::unique_ptr<SharedImageTexture>>
+      textures_;
 };
 
 class GPU_COMMAND_BUFFER_CLIENT_EXPORT RasterScopedAccess {

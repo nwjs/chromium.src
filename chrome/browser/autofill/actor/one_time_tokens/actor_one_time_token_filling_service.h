@@ -84,8 +84,12 @@ class ActorOneTimeTokenFillingService {
   // Called once before filling starts.
   // `web_contents`: The WebContents where the login filling attempt is
   //     happening. May be null, in which case this is a no-op.
-  // `origin`: The request origin of the credential being filled. This
-  //     parameter is pass-through and stored directly in `ActorLoginContext`.
+  // `origin`: The request origin (primary main frame) of the credential being
+  //     filled. This parameter is pass-through and stored directly in
+  //     `ActorLoginContext`.
+  // `login_form_origin`: The origin of the frame where password filling is
+  //     occurring. Stored directly in `ActorLoginContext` to verify subsequent
+  //     OTP frame origins.
   // `should_use_strong_matching`: Whether strong matching (exact origin match
   //     or strong affiliations) is required when verifying if subsequent OTP
   //     forms belong to this flow. This parameter is pass-through and stored
@@ -94,14 +98,15 @@ class ActorOneTimeTokenFillingService {
   //     filling will occur. Passed as `int` rather than `FrameTreeNodeId`
   //     because these IDs are extracted in `components/password_manager`,
   //     which cannot depend on `content::FrameTreeNodeId`. Unlike the prior
-  //     parameters (`origin` and `should_use_strong_matching`), frames are
-  //     actively tracked by observing navigations in this class and do not rely
-  //     on the prior parameters. Note that navigation counting for these frames
-  //     does not take into account whether a frame's origin changes across
-  //     navigations.
+  //     parameters (`origin`, `login_form_origin`, and
+  //     `should_use_strong_matching`), frames are actively tracked by observing
+  //     navigations in this class and do not rely on the prior parameters. Note
+  //     that navigation counting for these frames does not take into account
+  //     whether a frame's origin changes across navigations.
   virtual void OnPasswordFillingStarted(
       content::WebContents* web_contents,
       const url::Origin& origin,
+      const url::Origin& login_form_origin,
       bool should_use_strong_matching,
       base::span<const int> global_frame_ids) = 0;
 
@@ -112,12 +117,26 @@ class ActorOneTimeTokenFillingService {
   // ensures that OTP tracking is only used once per actor login attempt.
   virtual std::optional<ActorLoginContext> ConsumeLoginContext() = 0;
 
-  // Returns the origin of the active login context, if any.
+  // Returns the main-frame origin of the active login context, if any.
   virtual std::optional<url::Origin> GetLoginContextOrigin() const = 0;
+
+  // Returns the filled login form origin of the active login context, if any.
+  virtual std::optional<url::Origin> GetLoginContextFormOrigin() const = 0;
 
   // Returns whether strong matching should be used for the active login
   // context, or false if no active login context exists.
   virtual bool GetLoginContextShouldUseStrongMatching() const = 0;
+
+  // Holds a retrieved OTP value and the sender address of the email it came
+  // from (or empty if unavailable, e.g. for mock OTPs).
+  struct RetrievedOtp {
+    std::string value;
+    std::string sender_address;
+  };
+
+  using RetrieveOtpCallback = base::OnceCallback<void(
+      base::expected<RetrievedOtp,
+                     one_time_tokens::OneTimeTokenRetrievalError>)>;
 
   // Asynchronously retrieves an OTP for the profile associated with
   // `web_contents`. `predicted_otp_type` is the OTP type the model predicted
@@ -125,18 +144,15 @@ class ActorOneTimeTokenFillingService {
   // domain matches `otp_frame_origin` via the Public Suffix List are accepted
   // in addition to exact, `www.` subdomain, and affiliated matches.
   //
-  // The `callback` will be invoked with the retrieved OTP string, or an empty
-  // string if retrieval fails or no OTP is available.
-  virtual void RetrieveOtp(
-      content::WebContents* web_contents,
-      const url::Origin& otp_frame_origin,
-      const std::vector<FieldGlobalId>& trigger_field_ids,
-      bool allow_psl_matching,
-      PredictedOtpType predicted_otp_type,
-      base::OnceCallback<
-          void(base::expected<std::string,
-                              one_time_tokens::OneTimeTokenRetrievalError>)>
-          callback) = 0;
+  // The `callback` will be invoked with the retrieved OTP and its sender
+  // address (when available), or an error if retrieval fails or no OTP is
+  // available.
+  virtual void RetrieveOtp(content::WebContents* web_contents,
+                           const url::Origin& otp_frame_origin,
+                           const std::vector<FieldGlobalId>& trigger_field_ids,
+                           bool allow_psl_matching,
+                           PredictedOtpType predicted_otp_type,
+                           RetrieveOtpCallback callback) = 0;
 
   // Asynchronously fills the `otp` into the field(s) identified by
   // `trigger_field_ids` in the given `web_contents`.

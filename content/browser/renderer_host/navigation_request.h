@@ -72,6 +72,7 @@
 #include "mojo/public/cpp/system/data_pipe.h"
 #include "mojo/public/cpp/system/simple_watcher.h"
 #include "net/base/isolation_info.h"
+#include "net/cookies/cookie_util.h"
 #include "net/dns/public/resolve_error_info.h"
 #include "net/http/http_connection_info.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
@@ -135,6 +136,7 @@ class PrerenderHostRegistry;
 class RenderFrameHostCSPContext;
 class ServiceWorkerClient;
 class ServiceWorkerMainResourceHandle;
+class StoragePartitionImpl;
 class SubframeHistoryNavigationThrottle;
 
 enum class ErrorPageProcess;
@@ -686,6 +688,10 @@ class CONTENT_EXPORT NavigationRequest
     return response_head_.get();
   }
 
+  const net::cookie_util::ParsedRequestCookies& request_cookies() const {
+    return request_cookies_;
+  }
+
   const mojo::DataPipeConsumerHandle& response_body() {
     CHECK_EQ(state_, WILL_PROCESS_RESPONSE);
     return response_body_.get();
@@ -1121,7 +1127,16 @@ class CONTENT_EXPORT NavigationRequest
   TakeDeviceBoundSessionAccessObservers();
 
   // Returns the coop status information relevant to the current navigation.
-  CrossOriginOpenerPolicyStatus& coop_status() { return coop_status_; }
+  CrossOriginOpenerPolicyStatus& coop_status() { return *coop_status_; }
+
+  // Returns whether this is a new renderer-initiated navigation whose initial
+  // URL was supplied by a live document same-origin with `origin` (excluding
+  // history, restore, reload, and browser-initiated navigations, which obtain
+  // their URL from session history or the browser). Best-effort: may return
+  // false for some same-origin navigations (e.g. if the initiator document is
+  // gone), which is safe for reporting. Used by COEP and COOP reporting to
+  // avoid disclosing cross-origin URLs a document did not supply.
+  bool IsNewRendererInitiatedNavigationFromOrigin(const url::Origin& origin);
 
   // Returns true if this is a NavigationRequest represents a WebView
   // loadDataWithBaseUrl navigation.
@@ -1891,6 +1906,12 @@ class CONTENT_EXPORT NavigationRequest
     network_restrictions_id_ = network_restrictions_id;
   }
 
+  // Registers `allowlists` for `network_restrictions_id_` in the target
+  // RenderFrameHost's StoragePartitionImpl and records the partition so the
+  // restrictions are cleared if this navigation fails or never commits.
+  void RegisterNetworkRestrictions(network::ConnectionAllowlists allowlists,
+                                   base::OnceClosure on_complete);
+
   bool HasResumeAfterDeferredCommitListener() const {
     return resume_after_deferred_commit_listener_.is_valid();
   }
@@ -2110,11 +2131,6 @@ class CONTENT_EXPORT NavigationRequest
   // origin and to record that they should remain default-isolated in their
   // existing BrowsingInstances.
   void MaybeRegisterExistingOriginAsHavingDefaultIsolation(const GURL& url);
-
-  // Returns whether the ad exclusion from origin-keyed processes can apply. If
-  // not, no navigation is an excluded ad.
-  bool IsAdExclusionFromOriginKeyedProcessesEnabled(
-      BrowserContext* browser_context);
 
   // Uses the current inputs to calculate if this navigation is an ad that must
   // get a site-keyed process when origin-keyed processes are turned on by
@@ -3241,9 +3257,6 @@ class CONTENT_EXPORT NavigationRequest
   // The time OnResponseStarted() was called.
   base::TimeTicks receive_response_time_;
 
-  // The time this navigation was ready to commit.
-  base::TimeTicks ready_to_commit_time_;
-
   // The first `fetchStart` time. This is different from the
   // `first_request_start_time` in `NavigationHandleTiming` since the
   // `first_fetch_start_time_` is the first time when the browser is
@@ -3450,8 +3463,10 @@ class CONTENT_EXPORT NavigationRequest
   std::unique_ptr<viz::PeakGpuMemoryTracker> loading_mem_tracker_;
 
   // Structure tracking the effects of the CrossOriginOpenerPolicy on this
-  // navigation.
-  CrossOriginOpenerPolicyStatus coop_status_{this};
+  // navigation. Constructed in the NavigationRequest constructor body once
+  // `initiator_document_token_` and `commit_params_->is_browser_initiated`
+  // have been finalized.
+  std::optional<CrossOriginOpenerPolicyStatus> coop_status_;
 
 #if !BUILDFLAG(IS_ANDROID)
   bool is_safe_to_delete_ = true;
@@ -3934,6 +3949,15 @@ class CONTENT_EXPORT NavigationRequest
   base::UnguessableToken network_restrictions_id_ =
       network::GetNoOpNetworkRestrictionsId();
 
+  // Tracks the StoragePartitionImpl where `network_restrictions_id_` was
+  // registered prior to commit so restrictions are cleared if the navigation
+  // fails or never commits.
+  // TODO(crbug.com/580435305): Wrap `network_restrictions_id_` and
+  // `WeakPtr<StoragePartitionImpl>` in a ref-counted RAII handle that clears
+  // registered restrictions on destruction, shared across NavigationRequest,
+  // DocumentAssociatedData, and worker hosts.
+  base::WeakPtr<StoragePartitionImpl> network_restrictions_storage_partition_;
+
   // Connection-Allowlist feature: set to true when this navigation is blocked
   // because the initiator's Connection-Allowlist disallows the destination URL
   // (see IsAllowedByConnectionAllowlist()). Exposed via
@@ -4005,6 +4029,12 @@ class CONTENT_EXPORT NavigationRequest
   // The resolved and validated full URL for the activation beacon.
   GURL activation_beacon_url_;
 
+  // Browser-only snapshot of cookies sent on the final navigation request when
+  // `TrustedParams::include_request_cookies_with_response` was enabled by a
+  // preloading loader, extracted and cleared from `response_head_` in
+  // `OnResponseStarted()` before `response_head_` can be cloned or forwarded.
+  net::cookie_util::ParsedRequestCookies request_cookies_;
+
   // A record of the state of the document that initiated the navigation. Null
   // for browser intiiated navigations.
   scoped_refptr<InitiatorNavigationState> initiator_navigation_state_;
@@ -4018,6 +4048,15 @@ class CONTENT_EXPORT NavigationRequest
   // Set to true if an early navigation failure has already been recorded
   // for this navigation, preventing duplicate recordings in the destructor.
   bool early_navigation_failure_recorded_ = false;
+
+  // Cryptographic non-opaque origin computed via `GetOriginToCommit()` at
+  // `WillProcessResponse()` when a primary main-frame navigation carries an
+  // active `DeclarativePerformanceObserver` policy. Remains `std::nullopt`
+  // before `WillProcessResponse()` or when the response will not commit a
+  // secure non-opaque document (e.g., 204/downloads, page activations, or
+  // sandboxed/PDF/MHTML opaque origins), allowing `~NavigationRequest()` to
+  // flush post-header aborts after `net_error_` becomes `net::ERR_ABORTED`.
+  std::optional<url::Origin> declarative_performance_observer_origin_;
 
   // A token that will be used to retrieve the InitiatorNavigationState of the
   // document created by this navigation at commit time (if any). Note that this

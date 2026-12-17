@@ -1,6 +1,7 @@
 include_rules = [
   # keep-sorted start
   "+components/collaboration/public",
+  "+components/trusted_vault/trusted_vault_client.h",
   "+components/trusted_vault/trusted_vault_server_constants.h",
   "+ios/chrome/browser/app_bar/ui",
   "+ios/chrome/browser/app_launcher/model",
@@ -161,7 +162,6 @@ include_rules = [
   "+ios/chrome/browser/translate/model/chrome_ios_translate_client.h",
   "+ios/chrome/browser/unit_conversion/ui_bundled/unit_conversion_coordinator.h",
   "+ios/chrome/browser/url_loading/model",
-  "+ios/chrome/browser/view_source/model/view_source_browser_agent.h",
   "+ios/chrome/browser/voice/model/voice_search_navigations_tab_helper.h",
   "+ios/chrome/browser/voice/ui_bundled",
   "+ios/chrome/browser/web/model",
@@ -172,3 +172,14 @@ include_rules = [
   "+ios/chrome/browser/window_activities/model/window_activity_helpers.h",
   # keep-sorted end
 ]
+
+specific_include_rules = {
+  ".*test\\.mm": [
+    # keep-sorted start
+    "+components/collaboration/test_support",
+    "+components/data_sharing/public/group_data.h",
+    "+components/saved_tab_groups/public/saved_tab_group.h",
+    "+components/saved_tab_groups/test_support",
+    # keep-sorted end
+  ],
+}

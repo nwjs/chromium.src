@@ -40,12 +40,12 @@ mojom::OnNodeMovedEventPtr ToEvent(
 
 mojom::OnDataChangedEventPtr ToEvent(
     const tabs_api::TabStripModelAdapter& adapter,
-    tabs::TabInterface* tab,
+    tabs::TabHandle handle,
     TabChangeType change_type);
 
 mojom::OnDataChangedEventPtr ToBlockedStateChangedEvent(
     const tabs_api::TabStripModelAdapter& adapter,
-    tabs::TabInterface* tab);
+    tabs::TabHandle handle);
 
 mojom::OnDataChangedEventPtr ToEvent(
     const TabGroupChange& tab_group_change,

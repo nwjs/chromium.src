@@ -12,10 +12,12 @@
 #include "base/callback_list.h"
 #include "base/check_deref.h"
 #include "base/command_line.h"
+#include "base/feature_list.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
 #include "base/path_service.h"
 #include "base/strings/escape.h"
@@ -52,7 +54,10 @@
 #include "chrome/browser/extensions/component_loader.h"
 #include "chrome/browser/infobars/infobar_features.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/signin/chrome_signin_client_factory.h"
+#include "chrome/browser/signin/chrome_signin_client_test_util.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
+#include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
@@ -89,6 +94,7 @@
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/chrome_switches.h"
+#include "chrome/common/url_constants.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -132,12 +138,14 @@
 #include "content/public/test/url_loader_interceptor.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension_features.h"
+#include "google_apis/gaia/gaia_urls.h"
 #include "net/base/net_errors.h"
 #include "net/base/url_util.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
+#include "services/network/test/test_url_loader_factory.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/lens_server_proto/aim_communication.pb.h"
 #include "third_party/lens_server_proto/aim_query.pb.h"
@@ -164,6 +172,7 @@
 #include "ui/views/controls/styled_label.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/interaction/interaction_test_util_views.h"
+#include "ui/views/widget/widget.h"
 #include "ui/views/window/dialog_delegate.h"
 
 using testing::_;
@@ -2445,18 +2454,6 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksInteractiveUiTest,
       // the tab.
       ForceClickAddContextEntrypoint(kSidePanelWebContentsId),
       ForceClickMenuButton(kSidePanelWebContentsId, 0),
-
-      // Verify the dropdown menu has enableMultiTabSelection_ set to true.
-      CheckJsResult(
-          kSidePanelWebContentsId,
-          "() => { "
-          "const app = document.querySelector('contextual-tasks-app');"
-          "const cb = "
-          "app?.shadowRoot?.querySelector('#composebox')?.shadowRoot?."
-          "querySelector('#composebox');"
-          "const entry = cb?.shadowRoot?.querySelector('#contextEntrypoint'); "
-          "const m = entry?.shadowRoot?.querySelector('#menu'); "
-          "return m?.enableMultiTabSelection_ === true; }"),
 
       // Verify the composebox files list successfully drops to 0.
       CheckJsResult(
@@ -4832,6 +4829,16 @@ class ContextualTasksEphemeralToolbarInteractiveUiTest
                                                 GetDefaultDisabledFeatures());
   }
 
+  void SetUpOnMainThread() override {
+    ContextualTasksInteractiveUiTest::SetUpOnMainThread();
+    // Keep the browser window wide enough so the unhighlighted ephemeral
+    // Contextual Tasks button does not overflow after the side panel closes.
+    ui_test_utils::SetAndWaitForBounds(*browser(), gfx::Rect(0, 0, 1280, 800));
+    BrowserView::GetBrowserViewForBrowser(browser())
+        ->GetWidget()
+        ->LayoutRootViewIfNecessary();
+  }
+
   std::optional<base::Uuid> GetTaskIdForActiveTab() {
     content::WebContents* const web_contents =
         browser()->tab_strip_model()->GetActiveWebContents();
@@ -5722,6 +5729,126 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksSidePanelRearchToolbarInteractiveUiTest,
 //  (2) User types a query into the Lens Overlay Contextual Searchbox and
 //      presses Enter to submit.
 //  (3) The Contextual Tasks side panel opens on an AI Mode page.
+//  (4) User clicks the toolbar overflow menu button.
+//  (5) User clicks the Thread History item in the overflow menu.
+//  (6) The overflow menu closes and the browser posts an `OpenThreadsView`
+//      message to the AI Mode page in the side panel.
+IN_PROC_BROWSER_TEST_P(ContextualTasksSidePanelRearchToolbarInteractiveUiTest,
+                       OverflowMenuThreadHistoryOpensThreadsView) {
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSidePanelContentWebContentsId);
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSidePanelToolbarWebContentsId);
+  DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(ui::test::PollingStateObserver<int>,
+                                      kOpenThreadsViewCount);
+
+  const DeepQuery kToolbarTitle{
+      "contextual-tasks-toolbar-app",
+      "#toolbar",
+      ".top-toolbar-title",
+  };
+  const DeepQuery kOverflowMenuButton{
+      "contextual-tasks-toolbar-app",
+      "#toolbar",
+      "#overflowMenuButton",
+  };
+  const DeepQuery kOverflowMenu{
+      "contextual-tasks-toolbar-app",
+      "#toolbar",
+      "contextual-tasks-overflow-menu",
+  };
+  const std::string thread_history_label = l10n_util::GetStringUTF8(
+      IDS_CONTEXTUAL_TASKS_SIDE_PANEL_HISTORY_TOOL_TIP);
+
+  // Counts the `OpenThreadsView` messages posted to the side panel AI page. It
+  // is ref-counted so that the dispatcher stays valid after the test body.
+  auto open_threads_view_count =
+      base::MakeRefCounted<base::RefCountedData<int>>(0);
+
+  RunTestSequence(
+      // Steps 1-3: Open the Contextual Tasks side panel on an AI page from a
+      // Contextual Searchbox query, and wait for the AI page to load.
+      SubmitContextualSearchboxQueryToOpenSidePanel(
+          kOverlayId, "hello world",
+          GURL("https://www.google.com/search?q=hello+world&udm=50")),
+      NameViewRelative(kContextualTasksSidePanelWebViewElementId,
+                       "SidePanelContentWebViewName",
+                       [](ContextualTasksWebView* web_view) -> views::View* {
+                         return web_view->content_web_view();
+                       }),
+      InstrumentNonTabWebView(kSidePanelContentWebContentsId,
+                              "SidePanelContentWebViewName"),
+      WaitForWebContentsReady(kSidePanelContentWebContentsId),
+
+      // Record the search messages posted to the AI page, and complete the
+      // search channel handshake that the AI page performs in production, so
+      // that messages are dispatched to the page instead of queued.
+      Do([this, open_threads_view_count]() {
+        content::WebContents* panel_contents =
+            ContextualTasksPanelController::From(browser())
+                ->GetActiveWebContents();
+        ASSERT_TRUE(panel_contents);
+        auto* user_data =
+            ContextualTasksWebContentsUserData::FromWebContents(panel_contents);
+        ASSERT_TRUE(user_data);
+        user_data->SetSearchMessageDispatcherForTesting(
+            base::BindLambdaForTesting(
+                [open_threads_view_count](
+                    const lens::ClientToSearchMessage& message) {
+                  if (message.has_open_threads_view()) {
+                    ++open_threads_view_count->data;
+                  }
+                }));
+        user_data->OnHandshakeComplete();
+      }),
+      PollState(kOpenThreadsViewCount,
+                [open_threads_view_count]() {
+                  return open_threads_view_count->data;
+                }),
+      WaitForState(kOpenThreadsViewCount, 0),
+
+      // Step 4: Wait for the toolbar to show the AI page's thread title, then
+      // open the toolbar overflow menu and wait for the Thread History item.
+      InstrumentSidePanelToolbar(kSidePanelToolbarWebContentsId),
+      WaitForElementExists(kSidePanelToolbarWebContentsId, kToolbarTitle),
+      WaitForJsResultAt(kSidePanelToolbarWebContentsId, kToolbarTitle,
+                        "el => el.textContent.trim()",
+                        std::string("hello world")),
+      WaitForElementVisible(kSidePanelToolbarWebContentsId,
+                            kOverflowMenuButton),
+      ClickButton(kSidePanelToolbarWebContentsId, kOverflowMenuButton),
+      WaitForElementExists(kSidePanelToolbarWebContentsId, kOverflowMenu),
+      WaitForJsResultAt(
+          kSidePanelToolbarWebContentsId, kOverflowMenu,
+          content::JsReplace(
+              "el => Boolean(el.shadowRoot.querySelector('#menu')?.open && "
+              "Array.from(el.shadowRoot.querySelectorAll("
+              "'button.dropdown-item')).some(b => !b.hidden && "
+              "b.textContent.trim() === $1))",
+              thread_history_label),
+          true),
+
+      // Step 5: Click the Thread History item.
+      ExecuteJsAt(
+          kSidePanelToolbarWebContentsId, kOverflowMenu,
+          content::JsReplace("el => Array.from(el.shadowRoot.querySelectorAll("
+                             "'button.dropdown-item')).find(b => "
+                             "b.textContent.trim() === $1).click()",
+                             thread_history_label)),
+
+      // Step 6: Verify the overflow menu closes and the browser posts exactly
+      // one `OpenThreadsView` message to the AI page.
+      WaitForJsResultAt(kSidePanelToolbarWebContentsId, kOverflowMenu,
+                        "el => !el.shadowRoot.querySelector('#menu').open",
+                        true),
+      WaitForState(kOpenThreadsViewCount, 1),
+      StopObservingState(kOpenThreadsViewCount));
+}
+
+// This tests the following CUJ:
+//  (1) User opens Lens Overlay from the 3-dot App Menu on a web page.
+//  (2) User types a query into the Lens Overlay Contextual Searchbox and
+//      presses Enter to submit.
+//  (3) The Contextual Tasks side panel opens on an AI Mode page.
 //  (4) User clicks the Super G logo button in the side panel toolbar.
 //  (5) The Page Info bubble opens anchored to the Super G button inside the
 //      side panel with a TOP_LEFT arrow.
@@ -6222,6 +6349,273 @@ INSTANTIATE_TEST_SUITE_P(All,
                                          UserVariation::kSignedOut,
                                          UserVariation::kIncognito),
                          &UserVariationToString);
+
+// Signs the signed-out user in to Google on the web, without signing in to
+// Chrome, so the rearchitecture side panel toolbar shows the profile indicator
+// for the web account.
+class ContextualTasksSidePanelRearchToolbarProfileIndicatorInteractiveUiTest
+    : public ContextualTasksSidePanelRearchToolbarInteractiveUiTest {
+ public:
+  void SetUpBrowserContextKeyedServices(
+      content::BrowserContext* context) override {
+    ContextualTasksSidePanelRearchToolbarInteractiveUiTest::
+        SetUpBrowserContextKeyedServices(context);
+    if (GetUserVariation() == UserVariation::kSignedOut) {
+      ChromeSigninClientFactory::GetInstance()->SetTestingFactory(
+          context, base::BindRepeating(&BuildChromeSigninClientWithURLLoader,
+                                       &test_url_loader_factory_));
+    }
+  }
+
+  void SetUpOnMainThread() override {
+    ContextualTasksSidePanelRearchToolbarInteractiveUiTest::SetUpOnMainThread();
+    if (GetUserVariation() != UserVariation::kSignedOut) {
+      return;
+    }
+    // The base fixture only creates the identity adaptor for `kSignedIn`, and
+    // resets it in `TearDownOnMainThread()`.
+    identity_test_env_adaptor_ =
+        std::make_unique<IdentityTestEnvironmentProfileAdaptor>(
+            browser()->GetProfile());
+    identity_test_env()->SetTestURLLoaderFactory(&test_url_loader_factory_);
+    identity_test_env()->SetCookieAccounts(
+        {{.email = kWebAccountEmail,
+          .gaia_id = signin::GetTestGaiaIdForEmail(kWebAccountEmail)}});
+  }
+
+ protected:
+  static constexpr char kWebAccountEmail[] = "web-user@gmail.com";
+
+ private:
+  network::TestURLLoaderFactory test_url_loader_factory_;
+};
+
+// This tests the following CUJ:
+//  (1) User opens Lens Overlay from the 3-dot App Menu on a web page.
+//  (2) User types a query into the Lens Overlay Contextual Searchbox and
+//      presses Enter to submit.
+//  (3) The Contextual Tasks side panel opens on an AI Mode page, and its
+//      toolbar shows the Google Account profile indicator.
+//  (4) User hovers over the profile indicator.
+//  (5) The profile tooltip opens and shows the account email.
+//  (6) User clicks the profile indicator.
+//  (7) The tooltip closes and the account menu opens with the account email.
+//  (8) User clicks the Manage Google Account item in the account menu.
+//  (9) The Google Account page opens in a new foreground tab, which does not
+//      show the side panel.
+// (10) User switches back to the original tab, and the side panel shows
+//      again.
+IN_PROC_BROWSER_TEST_P(
+    ContextualTasksSidePanelRearchToolbarProfileIndicatorInteractiveUiTest,
+    ToolbarProfileIndicatorTooltipAndAccountMenu) {
+  SkipIfSignedIn(
+      "The profile indicator only shows when the user is signed in to Google "
+      "on the web but not to Chrome.");
+  SkipIfIncognito(
+      "The Incognito profile indicator reads Gaia cookies from the "
+      "off-the-record network context and needs a separate fake "
+      "ListAccounts setup, which this test does not cover.");
+
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSidePanelToolbarWebContentsId);
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kManageAccountTab);
+
+  const DeepQuery kProfileIndicator{
+      "contextual-tasks-toolbar-app",
+      "#toolbar",
+      "#profileIndicator",
+  };
+  const DeepQuery kProfileTooltip{
+      "contextual-tasks-toolbar-app",
+      "#toolbar",
+      "#profileTooltip",
+  };
+  const DeepQuery kAccountMenu{
+      "contextual-tasks-toolbar-app",
+      "#toolbar",
+      "contextual-tasks-account-menu",
+  };
+  const DeepQuery kManageAccountButton{
+      "contextual-tasks-toolbar-app",
+      "#toolbar",
+      "contextual-tasks-account-menu",
+      "#manageAccountButton",
+  };
+  const GURL kAimUrl("https://www.google.com/search?q=hello+world&udm=50");
+  const GURL kManageAccountUrl(chrome::kGoogleAccountURL);
+
+  RunTestSequence(
+      // Steps 1-3: Open the Contextual Tasks side panel on an AI page from a
+      // Contextual Searchbox query, then wait for the profile indicator in the
+      // rearchitecture toolbar.
+      SubmitContextualSearchboxQueryToOpenSidePanel(kOverlayId, "hello world",
+                                                    kAimUrl),
+      InstrumentSidePanelToolbar(kSidePanelToolbarWebContentsId),
+      CheckResult([this]() { return browser()->tab_strip_model()->count(); },
+                  1),
+      WaitForElementVisible(kSidePanelToolbarWebContentsId, kProfileIndicator),
+
+      // Steps 4-5: Hover over the profile indicator and wait for the tooltip
+      // to open with the web account email.
+      ExecuteJsAt(kSidePanelToolbarWebContentsId, kProfileIndicator,
+                  "el => el.dispatchEvent(new PointerEvent('pointerenter'))"),
+      WaitForJsResultAt(
+          kSidePanelToolbarWebContentsId, kProfileTooltip,
+          content::JsReplace("el => el.isOpen && el.shadowRoot.querySelector("
+                             "'#tooltip').textContent.includes($1)",
+                             kWebAccountEmail),
+          true),
+
+      // Steps 6-7: Click the profile indicator. The tooltip closes and the
+      // account menu opens with the web account email.
+      ClickButton(kSidePanelToolbarWebContentsId, kProfileIndicator),
+      WaitForJsResultAt(kSidePanelToolbarWebContentsId, kProfileTooltip,
+                        "el => !el.isOpen", true),
+      WaitForElementExists(kSidePanelToolbarWebContentsId, kAccountMenu),
+      WaitForJsResultAt(
+          kSidePanelToolbarWebContentsId, kAccountMenu,
+          content::JsReplace(
+              "el => Boolean(el.shadowRoot.querySelector('#menu')?.open && "
+              "el.shadowRoot.querySelector('#accountInfo')?.textContent"
+              ".trim() === $1 && "
+              "el.shadowRoot.querySelector('#manageAccountButton'))",
+              kWebAccountEmail),
+          true),
+
+      // Step 8: Click the Manage Google Account item. Instrument the next tab
+      // first so the new tab is tracked as soon as it is added. The click is
+      // fire-and-forget because the new foreground tab hides the side panel
+      // toolbar before the script result returns.
+      InstrumentNextTab(kManageAccountTab),
+      ExecuteJsAt(kSidePanelToolbarWebContentsId, kManageAccountButton,
+                  "el => el.click()", ExecuteJsMode::kFireAndForget),
+
+      // Step 9: The Google Account page opens in a new foreground tab, which
+      // does not show the side panel.
+      WaitForWebContentsNavigation(kManageAccountTab, kManageAccountUrl),
+      CheckResult([this]() { return browser()->tab_strip_model()->count(); },
+                  2),
+      CheckResult(
+          [this]() { return browser()->tab_strip_model()->active_index(); }, 1),
+      WaitForHide(kContextualTasksSidePanelWebViewElementId),
+
+      // Step 10: Switch back to the original tab, where the side panel shows
+      // again.
+      SelectTab(kTabStripElementId, 0),
+      WaitForShow(kContextualTasksSidePanelWebViewElementId));
+}
+
+// This tests the following CUJ:
+//  (1) User opens Lens Overlay from the 3-dot App Menu on a web page.
+//  (2) User types a query into the Lens Overlay Contextual Searchbox and
+//      presses Enter to submit.
+//  (3) The Contextual Tasks side panel opens on an AI Mode page, and its
+//      toolbar shows the Google Account profile indicator.
+//  (4) User clicks the profile indicator.
+//  (5) The account menu opens with the account email and a Sign out item for
+//      the single signed-in account.
+//  (6) User clicks the Sign out item in the account menu.
+//  (7) The Google sign-out page opens in a new foreground tab, which does not
+//      show the side panel.
+//  (8) User switches back to the original tab, and the side panel shows
+//      again.
+IN_PROC_BROWSER_TEST_P(
+    ContextualTasksSidePanelRearchToolbarProfileIndicatorInteractiveUiTest,
+    ToolbarProfileIndicatorAccountMenuSignOut) {
+  SkipIfSignedIn(
+      "The profile indicator only shows when the user is signed in to Google "
+      "on the web but not to Chrome.");
+  SkipIfIncognito(
+      "The Incognito profile indicator reads Gaia cookies from the "
+      "off-the-record network context and needs a separate fake "
+      "ListAccounts setup, which this test does not cover.");
+
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSidePanelToolbarWebContentsId);
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSignOutTab);
+
+  const DeepQuery kProfileIndicator{
+      "contextual-tasks-toolbar-app",
+      "#toolbar",
+      "#profileIndicator",
+  };
+  const DeepQuery kAccountMenu{
+      "contextual-tasks-toolbar-app",
+      "#toolbar",
+      "contextual-tasks-account-menu",
+  };
+  const DeepQuery kSignOutButton{
+      "contextual-tasks-toolbar-app",
+      "#toolbar",
+      "contextual-tasks-account-menu",
+      "#signOutButton",
+  };
+  const GURL kAimUrl("https://www.google.com/search?q=hello+world&udm=50");
+  const GURL kSignOutUrl(GaiaUrls::GetInstance()->service_logout_url());
+  // With one account in the cookie jar, the menu offers to sign out of that
+  // account only.
+  const std::string sign_out_label = l10n_util::GetStringUTF8(
+      base::FeatureList::IsEnabled(
+          kContextualTasksAccountMenuGoogleComSignOutLabel)
+          ? IDS_CONTEXTUAL_TASKS_ACCOUNT_MENU_SIGN_OUT_OF_GOOGLE_COM
+          : IDS_CONTEXTUAL_TASKS_ACCOUNT_MENU_SIGN_OUT);
+
+  RunTestSequence(
+      // Steps 1-3: Open the Contextual Tasks side panel on an AI page from a
+      // Contextual Searchbox query, then wait for the profile indicator in the
+      // rearchitecture toolbar.
+      SubmitContextualSearchboxQueryToOpenSidePanel(kOverlayId, "hello world",
+                                                    kAimUrl),
+      InstrumentSidePanelToolbar(kSidePanelToolbarWebContentsId),
+      CheckResult([this]() { return browser()->tab_strip_model()->count(); },
+                  1),
+      WaitForElementVisible(kSidePanelToolbarWebContentsId, kProfileIndicator),
+
+      // Steps 4-5: Click the profile indicator and wait for the account menu to
+      // open with the web account email and the single-account Sign out item.
+      ClickButton(kSidePanelToolbarWebContentsId, kProfileIndicator),
+      WaitForElementExists(kSidePanelToolbarWebContentsId, kAccountMenu),
+      WaitForJsResultAt(
+          kSidePanelToolbarWebContentsId, kAccountMenu,
+          content::JsReplace(
+              "el => Boolean(el.shadowRoot.querySelector('#menu')?.open && "
+              "el.shadowRoot.querySelector('#accountInfo')?.textContent"
+              ".trim() === $1 && "
+              "el.shadowRoot.querySelector('#signOutButton')?.textContent"
+              ".trim() === $2)",
+              kWebAccountEmail, sign_out_label),
+          true),
+
+      // Step 6: Click the Sign out item. Instrument the next tab first so the
+      // new tab is tracked as soon as it is added. The click is
+      // fire-and-forget because the new foreground tab hides the side panel
+      // toolbar before the script result returns.
+      InstrumentNextTab(kSignOutTab),
+      ExecuteJsAt(kSidePanelToolbarWebContentsId, kSignOutButton,
+                  "el => el.click()", ExecuteJsMode::kFireAndForget),
+
+      // Step 7: The Google sign-out page opens in a new foreground tab, which
+      // does not show the side panel.
+      WaitForWebContentsNavigation(kSignOutTab, kSignOutUrl),
+      CheckResult([this]() { return browser()->tab_strip_model()->count(); },
+                  2),
+      CheckResult(
+          [this]() { return browser()->tab_strip_model()->active_index(); }, 1),
+      WaitForHide(kContextualTasksSidePanelWebViewElementId),
+
+      // Step 8: Switch back to the original tab, where the side panel shows
+      // again.
+      SelectTab(kTabStripElementId, 0),
+      WaitForShow(kContextualTasksSidePanelWebViewElementId));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    ContextualTasksSidePanelRearchToolbarProfileIndicatorInteractiveUiTest,
+    testing::Values(UserVariation::kSignedIn,
+                    UserVariation::kSignedOut,
+                    UserVariation::kIncognito),
+    &UserVariationToString);
 
 // Enables the Pin / Unpin item in the rearchitecture side panel toolbar's
 // overflow menu, as the `ContextualTasks_EphemeralPinning_Desktop` field trial

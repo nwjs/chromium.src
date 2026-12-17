@@ -659,6 +659,22 @@ struct NetworkContextParams {
   // do not have an associated `URLLoaderFactory`.
   pending_remote<URLLoaderNetworkServiceObserver>?
       device_bound_sessions_network_observer;
+
+  // Optional default observer used for URLLoaders created by this
+  // NetworkContext's URLLoaderFactories when the factory (and individual
+  // ResourceRequest) does not specify its own
+  // `URLLoaderNetworkServiceObserver`, before falling back to the global
+  // `NetworkService` default observer. Receives all
+  // URLLoaderNetworkServiceObserver calls for such loaders instead of the
+  // NetworkService default; implementations must respond to every callback and
+  // must outlive the NetworkContext.
+  //
+  // Note: This also applies to internal factories created by `NetworkContext`
+  // itself (e.g. `CertNetFetcherURLLoader`, prefetch), so callers should not
+  // attach an auto-approving observer to a context that also serves
+  // less-trusted factories.
+  pending_remote<URLLoaderNetworkServiceObserver>?
+      default_url_loader_network_observer;
 };
 
 struct NetworkConditions {
@@ -1010,6 +1026,22 @@ struct URLLoaderFactoryParams {
   // will target. If absent, the default network is instead used. Represents a
   //net::handles::NetworkHandle. See URLRequestContext::CreateRequest.
   int64? target_network;
+
+  // Whether the context using this factory could potentially be allowed to
+  // receive unpartitioned storage access (e.g., not sandboxed without
+  // allow-storage-access-by-user-activation, not credentialless, not nested in
+  // a fenced frame, non-opaque origin, non-nonced StorageKey, and secure
+  // context). When false, requests with a non-kNone `storage_access_api_status`
+  // are rejected and Storage Access Headers are disabled.
+  bool is_storage_access_potentially_allowed = true;
+
+  // If set, the DevTools network conditions of this throttling profile apply
+  // to all requests of this factory, and
+  // `ResourceRequest::throttling_profile_id` is ignored. The browser sets this
+  // for contexts whose DevTools target owns the network conditions of their
+  // requests (e.g. dedicated workers), so that the conditions don't depend on
+  // a token that the renderer sets.
+  mojo_base.mojom.UnguessableToken? devtools_throttling_profile_id;
 };
 
 struct IdAndAllowlistedPatterns {
@@ -1098,6 +1130,12 @@ interface NetworkContext {
   // authoritative cookie context that the renderer cannot compute (e.g., a
   // frame whose effective top frame for storage partitioning differs from
   // the actual top frame).
+  //
+  // |is_storage_access_potentially_allowed| indicates whether the execution
+  // context could potentially be allowed to use the Storage Access API. If
+  // false, the RestrictedCookieManager rejects any calls with a non-kNone
+  // |storage_access_api_status| via mojo::ReportBadMessage() and will not
+  // apply Storage Access API cookie setting overrides.
   GetRestrictedCookieManager(
       pending_receiver<RestrictedCookieManager> restricted_cookie_manager,
       RestrictedCookieManagerRole role,
@@ -1106,6 +1144,7 @@ interface NetworkContext {
       CookieSettingOverrides cookie_setting_overrides,
       CookieSettingOverrides devtools_cookie_setting_overrides,
       bool prefer_bound_cookie_context,
+      bool is_storage_access_potentially_allowed,
       pending_remote<CookieAccessObserver>? cookie_observer);
 
   // Binds a RestrictedDeviceBoundSessionManager for one Document. `origin` is
@@ -1334,6 +1373,10 @@ interface NetworkContext {
   // with session-only cookie policy.
   ClearSharedDictionarySessionOnlyData() => ();
 
+  // Clears device bound sessions for sites configured with session-only cookie
+  // policy.
+  ClearDeviceBoundSessionsSessionOnlyData() => ();
+
   // Registers a `SharedHttpCacheClientFactory` remote for `key` to enable the
   // Renderer-Accessible HTTP Cache. Transient `NetworkIsolationKey`s are
   // ignored.
@@ -1442,16 +1485,30 @@ interface NetworkContext {
 
   // Configures network conditions for the specified throttling profile.
   // The throttling will be applied only to requests that have matching
-  // throttling_profile_id.
+  // throttling_profile_id. With the SocketLayerNetworkThrottling feature,
+  // requests only apply the conditions' offline emulation, and callers apply
+  // their latency and throughputs with SetSocketLayerNetworkConditions instead.
+  // P2P sockets apply all of the conditions either way.
   SetNetworkConditions(mojo_base.mojom.UnguessableToken throttling_profile_id,
                        mojo_base.mojom.UnguessableToken throttling_client_id,
                        array<MatchedNetworkConditions> conditions);
 
-  // Applies network delay at the socket layer. Unlike SetNetworkConditions
-  // (which throttles at the URLLoader level), this creates or updates an
-  // isolated throttling session for a specific throttling profile (DevTools
-  // session). Requests carrying this throttling_profile_id will use an isolated
-  // HttpNetworkSession with socket-level delay instead of the primary session.
+  // Applies network delay at the socket layer, for the
+  // SocketLayerNetworkThrottling feature (see SetNetworkConditions). Unlike
+  // SetNetworkConditions, this creates or updates an isolated throttling
+  // session for a throttling profile (e.g. a frame) and client (e.g. a
+  // DevTools session). Requests carrying this throttling_profile_id will use
+  // an isolated HttpNetworkSession with socket-level delay instead of the
+  // primary session.
+  //
+  // As with SetNetworkConditions, each client of a profile has its own
+  // conditions, which other clients' calls don't replace or clear. Requests
+  // use those of the profile's client with the lowest `client_order`, which
+  // callers derive from the order clients first set conditions in, so that it
+  // survives moving conditions to another profile or network context.
+  // Conditions that don't throttle (with no latency, and no positive
+  // throughput) need no isolated session: while they come first, requests use
+  // the primary session.
   //
   // `latency` is the simulated round-trip time applied at the socket layer.
   // Unlike the legacy NetworkConditions latency (a one-time delay injected
@@ -1470,15 +1527,20 @@ interface NetworkContext {
   // under their captured conditions.
   SetSocketLayerNetworkConditions(
       mojo_base.mojom.UnguessableToken throttling_profile_id,
+      mojo_base.mojom.UnguessableToken throttling_client_id,
+      uint64 client_order,
       mojo_base.mojom.TimeDelta latency,
       double download_throughput_bytes_per_second,
       double upload_throughput_bytes_per_second);
 
-  // Removes the isolated throttling session for a throttling profile.
-  // In-flight requests finish under their captured conditions; requests
-  // started afterwards use the primary, unthrottled session.
+  // Removes the socket-layer conditions of a throttling profile's client, and
+  // their isolated throttling session, if any. In-flight requests finish under
+  // their captured conditions; requests started afterwards use the conditions
+  // of the profile's next client, if any, or else the primary, unthrottled
+  // session.
   ClearSocketLayerNetworkConditions(
-      mojo_base.mojom.UnguessableToken throttling_profile_id);
+      mojo_base.mojom.UnguessableToken throttling_profile_id,
+      mojo_base.mojom.UnguessableToken throttling_client_id);
 
   // Updates the Accept-Language header to be used for requests.
   SetAcceptLanguage(string new_accept_language);

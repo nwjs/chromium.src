@@ -5,160 +5,90 @@
 #ifndef CHROME_BROWSER_DICTATION_TARGET_H_
 #define CHROME_BROWSER_DICTATION_TARGET_H_
 
+#include <memory>
 #include <optional>
 #include <string>
-#include <string_view>
-#include <utility>
-#include <vector>
 
 #include "base/functional/callback.h"
-#include "base/memory/weak_ptr.h"
+#include "chrome/browser/dictation/metrics.h"
 #include "content/public/browser/global_dom_node_id.h"
-#include "mojo/public/cpp/bindings/remote.h"
-#include "third_party/blink/public/mojom/dictation/dictation_agent.mojom.h"
-#include "ui/base/ime/ime_text_span.h"
-#include "ui/gfx/range/range.h"
 
-namespace content {
-struct FocusedNodeDetails;
-class RenderFrameHost;
-class RenderWidgetHost;
-}  // namespace content
+namespace tabs {
+class TabInterface;
+}  // namespace tabs
 
 namespace dictation {
 
-// Details about an element used to construct a `Target`.
-struct TargetDetails {
-  TargetDetails();
-  TargetDetails(const content::GlobalDOMNodeId& target_id,
-                bool richly_editable);
+class DictationContextFetcher;
+enum class DictationStreamEndTrigger;
+class DomTarget;
 
-  // Additional constructor for testing.
-  explicit TargetDetails(const content::GlobalDOMNodeId& target_id);
-
-  TargetDetails(const TargetDetails&);
-  TargetDetails& operator=(const TargetDetails&);
-  TargetDetails(TargetDetails&&);
-  TargetDetails& operator=(TargetDetails&&);
-  ~TargetDetails();
-
-  content::GlobalDOMNodeId target_id;
-  bool richly_editable = false;
-};
-
-// Represents a dictation target into which transcriptions will be written.
+// Represents a dictation target into which transcriptions will be written,
+// along with metadata and lifecycle/input hooks for the target's host surface.
 class Target {
  public:
-  Target();
-  explicit Target(const TargetDetails& target_details);
-  virtual ~Target();
+  // Handles lifecycle and user-input requests from the target surface.
+  class Delegate {
+   public:
+    virtual ~Delegate() = default;
 
-  // Returns the RenderFrameHost associated with this target, or nullptr if it
-  // no longer exists.
-  content::RenderFrameHost* GetRenderFrameHost() const;
+    // Called when user interaction on the target surface should end the active
+    // stream (e.g. pressing Escape, Enter, typing text, or changing focus).
+    virtual void OnTargetRequestEndStream(
+        DictationStreamEndTrigger trigger) = 0;
 
-  const content::GlobalDOMNodeId& global_dom_node_id() const {
-    return target_details_.target_id;
-  }
+    // Called when user interaction on the target surface should end the whole
+    // session (e.g. pressing Escape when no stream is active).
+    virtual void OnTargetRequestEndSession(
+        DictationStreamEndTrigger trigger) = 0;
 
-  bool richly_editable() const { return target_details_.richly_editable; }
-
-  // Called when focus changes in the page.
-  void OnFocusChanged(const content::FocusedNodeDetails& details);
-
-  // Sets the composition text in the target.
-  void SetComposition(const std::u16string& text, bool is_final);
-
-  // Commits the text in the target.
-  void CommitComposition(const std::u16string& text,
-                         base::OnceClosure on_commit_complete);
-
-  // Returns the DictationAgent in the target's document, connecting to it if
-  // needed. Returns nullptr if the target's document is gone.
-  blink::mojom::DictationAgent* GetDictationAgent();
-
-  // Sets the text that was selected in the target when dictation started.
-  void SetSelectedText(std::u16string selected_text) {
-    selected_text_ = std::move(selected_text);
-  }
-
- protected:
-  virtual void SetExternallySourcedComposition(
-      const std::u16string& text,
-      const std::vector<ui::ImeTextSpan>& spans,
-      const gfx::Range& replacement_range,
-      base::OnceCallback<void(const gfx::Range&)> on_complete);
-  virtual void CommitExternallySourcedComposition(
-      const std::u16string& text,
-      const gfx::Range& replacement_range,
-      base::OnceClosure on_complete);
-  virtual void PasteIntoNode(const std::u16string& text);
-  virtual std::optional<std::u16string_view> GetTextPrecedingSelection();
-
- private:
-  // The stream may produce multiple updates while the last composition we sent
-  // to the renderer is in progress. We sequence our calls to the renderer so
-  // that we only have one in progress at a time. This avoids sending parameters
-  // to the renderer that are based on stale information. Only one operation is
-  // queued. If multiple updates from the stream come in while waiting for the
-  // renderer, the most recent one supersedes the previous ones.
-  struct QueuedOperation {
-    enum class Type {
-      kSetPartialComposition,
-      kSetFinalComposition,
-      kCommitComposition,
-    };
-
-    Type type;
-    // The text to compose/commit.
-    std::u16string text;
-    // To be called when a commit completes.
-    base::OnceClosure on_commit_complete;
+    // Called when the underlying target surface is invalidated (e.g. navigated
+    // away, crashed, or destroyed).
+    virtual void OnTargetInvalidated() = 0;
   };
 
-  // These execute methods perform the actions associated with the public
-  // SetComposition and CommitComposition methods, after the action has been
-  // sequenced.
-  void ExecuteSetComposition(const std::u16string& text,
-                             bool is_final,
-                             base::OnceClosure operation_complete);
-  void ExecuteCommitComposition(const std::u16string& text,
-                                base::OnceClosure operation_complete);
-  // Dispatches the given operation based on its type.
-  void ExecuteOperation(QueuedOperation op);
-  // Called when SetExternallySourcedComposition completes.
-  void OnSetCompositionComplete(base::OnceClosure operation_complete,
-                                const gfx::Range& composition_range);
-  // Called when the currently executing operations completes.
-  void OnOperationComplete(base::OnceClosure on_commit_complete);
+  virtual ~Target() = default;
 
-  // Formats transcription text for insertion into the target element.
-  std::u16string FormatTextForInsertion(const std::u16string& text);
+  // Sets the composition text in the target.
+  virtual void SetComposition(const std::u16string& text, bool is_final) = 0;
 
-  content::RenderWidgetHost* GetRenderWidgetHost() const;
+  // Commits the text in the target, invoking `on_commit_complete`
+  // asynchronously once committed.
+  virtual void CommitComposition(const std::u16string& text,
+                                 base::OnceClosure on_commit_complete) = 0;
 
-  TargetDetails target_details_;
-  std::u16string last_sent_composition_;
-  // The range of the last composition (or text immediately committed by the
-  // page) reported by the renderer. Passed as the replacement range on
-  // subsequent composition updates and commits in case the active IME
-  // composition was lost.
-  gfx::Range last_composition_range_ = gfx::Range::InvalidRange();
-  bool has_lost_focus_during_composition_ = false;
-  bool paste_fallback_required_ = false;
+  // Returns the host tab associated with this target, or nullptr if unavailable
+  // or no longer attached to a tab.
+  virtual tabs::TabInterface* GetHostTab() const = 0;
 
-  std::optional<std::u16string> preceding_text_;
-  // The text selected in the target when dictation started. See
-  // `SetSelectedText()`.
-  std::u16string selected_text_;
+  // Returns the URL category metric for this target, or nullopt if unavailable.
+  virtual std::optional<DictationUrlCategory> GetUrlCategory() const;
 
-  bool is_waiting_on_operation_completion_ = false;
-  std::optional<QueuedOperation> queued_operation_;
+  // Creates a context fetcher for this target, or returns nullptr if page
+  // context should not be fetched. The returned fetcher borrows `this` and
+  // must be destroyed before `this`. Defaults to nullptr.
+  virtual std::unique_ptr<DictationContextFetcher> CreateContextFetcher();
 
-  // Connection to the DictationAgent in the target's document. Bound lazily.
-  mojo::Remote<blink::mojom::DictationAgent> dictation_agent_;
+  // Sets the text that was selected in the target when dictation started, for
+  // potential transcription formatting adjustments if relevant for the target.
+  virtual void SetSelectedText(std::u16string selected_text);
 
-  base::WeakPtrFactory<Target> weak_factory_{this};
+  // Returns the DOM node ID backing this target, or nullopt for non-DOM
+  // targets.
+  virtual std::optional<content::GlobalDOMNodeId> GetGlobalDOMNodeId() const;
+
+  // Sets (or clears, if nullptr) the delegate notified of target lifecycle and
+  // user-input events.
+  virtual void SetDelegate(Delegate* delegate);
+
+  // Notifies the target whether a dictation stream is currently active on it
+  // (e.g. controlling whether stream-scoped key interception such as Enter is
+  // enabled).
+  virtual void SetStreamActive(bool active);
+
+  // Returns `this` if backed by a DOM element, otherwise nullptr.
+  virtual DomTarget* AsDomTarget();
+  virtual const DomTarget* AsDomTarget() const;
 };
 
 }  // namespace dictation

@@ -15,7 +15,6 @@ include_rules = [
   "+ios/chrome/browser/default_browser/model/features.h",
   "+ios/chrome/browser/default_browser/model/utils.h",
   "+ios/chrome/browser/default_browser/model/utils_test_support.h",
-  "+ios/chrome/browser/default_browser/promo/public/features.h",
   "+ios/chrome/browser/feature_engagement/model/tracker_factory.h",
   "+ios/chrome/browser/find_in_page/model/find_tab_helper.h",
   "+ios/chrome/browser/home_customization/model",
@@ -79,3 +78,11 @@ include_rules = [
   "+ios/chrome/browser/window_activities/model/window_activity_helpers.h",
   # keep-sorted end
 ]
+
+specific_include_rules = {
+  "^overflow_menu_mediator.mm": [
+    # keep-sorted start
+    "+ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h",
+    # keep-sorted end
+  ],
+}

@@ -15,6 +15,7 @@
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/not_fatal_until.h"
 #include "base/notreached.h"
 #include "base/time/time.h"
 #include "components/signin/public/base/account_consistency_method.h"
@@ -65,6 +66,7 @@ class AndroidAccessTokenFetcher : public OAuth2AccessTokenFetcher {
              const std::string& client_secret,
              const std::vector<std::string>& scopes) override;
   void CancelRequest() override;
+  Latencies GetLatencies() const override;
 
   // Handles an access token response.
   void OnAccessTokenResponse(const GoogleServiceAuthError& error,
@@ -112,6 +114,11 @@ void AndroidAccessTokenFetcher::Start(const std::string& client_id,
 
 void AndroidAccessTokenFetcher::CancelRequest() {
   request_was_cancelled_ = true;
+}
+
+OAuth2AccessTokenFetcher::Latencies AndroidAccessTokenFetcher::GetLatencies()
+    const {
+  return {};
 }
 
 void AndroidAccessTokenFetcher::OnAccessTokenResponse(
@@ -296,6 +303,9 @@ void ProfileOAuth2TokenServiceDelegateAndroid::UpdateAccountList(
   // FireRefreshToken* methods.
   SetAccounts(curr_ids);
 
+  // Note: `AccountFetcherService` refreshes stale account info in response to
+  // these notifications (or to `FireRefreshTokensLoaded()` below on the first
+  // load).
   for (const CoreAccountId& refreshed_id : refreshed_ids) {
     FireRefreshTokenAvailable(refreshed_id);
   }
@@ -350,6 +360,12 @@ void ProfileOAuth2TokenServiceDelegateAndroid::FireRefreshTokensLoaded() {
   set_load_credentials_state(
       signin::LoadCredentialsState::LOAD_CREDENTIALS_FINISHED_WITH_SUCCESS);
   ProfileOAuth2TokenServiceDelegate::FireRefreshTokensLoaded();
+}
+
+void ProfileOAuth2TokenServiceDelegateAndroid::RevokeCredentialsInternal(
+    const CoreAccountId& account_id) {
+  // Revoking credentials on Android is not allowed.
+  NOTREACHED(base::NotFatalUntil::M163);
 }
 
 void ProfileOAuth2TokenServiceDelegateAndroid::RevokeAllCredentialsInternal(

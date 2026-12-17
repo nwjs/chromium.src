@@ -20,8 +20,7 @@ export function getHtml(this: OmniboxEverywhereAppElement) {
         @composebox-submit="${this.onComposeboxSubmit_}"
         @open-voice-search="${this.onOpenVoiceSearch_}"
         .inVoiceSearchMode="${this.showVoiceSearchOverlay_}"
-        .showVoiceSearch="${true}" .usePecApi="${this.usePecApi_}"
-        .isOblongShape="${this.isOblongShape_}"
+        .showVoiceSearch="${true}" .isOblongShape="${this.isOblongShape_}"
         .contextManagementInComposeboxEnabled="${
             this.contextManagementInComposeboxEnabled_}">
     </omnibox-everywhere-composebox>
@@ -31,7 +30,8 @@ export function getHtml(this: OmniboxEverywhereAppElement) {
         @open-voice-search="${this.onOpenVoiceSearch_}"
         .inVoiceSearchMode="${this.showVoiceSearchOverlay_}"
         .contextManagementInComposeboxEnabled="${
-            this.contextManagementInComposeboxEnabled_}">
+            this.contextManagementInComposeboxEnabled_}"
+        .searchEngineInfo="${this.searchEngineInfo_}">
     </omnibox-everywhere-omnibox>
   `}
   ${this.mostVisitedEnabled_ ? html`

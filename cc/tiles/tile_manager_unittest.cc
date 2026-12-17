@@ -17,11 +17,7 @@
 #include "base/run_loop.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
-#include "base/test/scoped_feature_list.h"
-#include "base/test/task_environment.h"
-#include "base/test/test_mock_time_task_runner.h"
 #include "base/test/test_simple_task_runner.h"
-#include "base/time/time_override.h"
 #include "base/trace_event/process_memory_dump.h"
 #include "cc/base/features.h"
 #include "cc/layers/recording_source.h"
@@ -72,13 +68,15 @@ using testing::StrictMock;
 namespace cc {
 namespace {
 
-DrawImage DrawImageForDecoding(const PaintImage& paint_image,
-                               const TargetColorParams& color_params) {
-  return DrawImage(paint_image,
-                   /*use_dark_mode=*/false,
-                   SkIRect::MakeWH(paint_image.width(), paint_image.height()),
-                   PaintFlags::FilterQuality::kNone, SkM44(),
-                   PaintImage::kDefaultFrameIndex, color_params);
+DrawImageWithTarget DrawImageForDecoding(
+    const PaintImage& paint_image,
+    const TargetColorParams& color_params) {
+  return DrawImageWithTarget(
+      paint_image,
+      /*use_dark_mode=*/false,
+      SkIRect::MakeWH(paint_image.width(), paint_image.height()),
+      PaintFlags::FilterQuality::kNone, SkM44(), PaintImage::kDefaultFrameIndex,
+      color_params);
 }
 
 // A version of simple task runner that lets the user control if all tasks
@@ -2977,157 +2975,6 @@ TEST_F(TileManagerReadyToDrawTest, TilePrioritiesUpdated) {
   EXPECT_TRUE(found_one_prepaint_to_required_transition);
 }
 
-TEST_F(TileManagerReadyToDrawTest, PrepaintTilesAreDroppedWhenIdle) {
-  auto count_prepaint_tiles = [](const std::vector<Tile*>& tiles) {
-    int count = 0;
-    for (auto* tile : tiles) {
-      if (tile->draw_info().has_resource() && tile->is_prepaint()) {
-        count++;
-      }
-    }
-    return count;
-  };
-
-  base::test::ScopedFeatureList scoped_feature_list{
-      features::kReclaimPrepaintTilesWhenIdle};
-
-  auto task_runner = base::MakeRefCounted<base::TestMockTimeTaskRunner>();
-  host_impl()->tile_manager()->SetOverridesForTesting(
-      task_runner, task_runner->GetMockTickClock());
-
-  gfx::Size very_small(1, 1);
-  host_impl()->active_tree()->SetDeviceViewportRect(gfx::Rect(very_small));
-
-  gfx::Size layer_bounds(1000, 1000);
-  SetupDefaultTrees(layer_bounds);
-
-  base::RunLoop run_loop;
-  host_impl()->tile_manager()->PrepareTiles(host_impl()->global_tile_state());
-  EXPECT_CALL(MockHostImpl(), NotifyAllTileTasksCompleted())
-      .WillOnce([&run_loop]() { run_loop.Quit(); });
-  run_loop.Run();
-
-  int prepaint_tiles =
-      count_prepaint_tiles(host_impl()->tile_manager()->AllTilesForTesting());
-  EXPECT_GT(prepaint_tiles, 0);
-  EXPECT_TRUE(task_runner->HasPendingTask());
-
-  // Too soon.
-  task_runner->FastForwardBy(TileManager::kDelayBeforeTimeReclaim / 2);
-  prepaint_tiles =
-      count_prepaint_tiles(host_impl()->tile_manager()->AllTilesForTesting());
-  EXPECT_GT(prepaint_tiles, 0);
-  EXPECT_TRUE(task_runner->HasPendingTask());
-
-  task_runner->FastForwardBy(TileManager::kDelayBeforeTimeReclaim / 2);
-
-  // Prepaint tiles are dropped.
-  prepaint_tiles =
-      count_prepaint_tiles(host_impl()->tile_manager()->AllTilesForTesting());
-  EXPECT_EQ(prepaint_tiles, 0);
-  // Don't repost a task.
-  EXPECT_FALSE(task_runner->HasPendingTask());
-  host_impl()->tile_manager()->SetOverridesForTesting(nullptr, nullptr);
-}
-
-TEST_F(TileManagerReadyToDrawTest, PrepaintTilesAreNotDropped) {
-  auto count_prepaint_tiles = [](const std::vector<Tile*>& tiles) {
-    int count = 0;
-    for (auto* tile : tiles) {
-      if (tile->draw_info().has_resource() && tile->is_prepaint()) {
-        count++;
-      }
-    }
-    return count;
-  };
-
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(
-      features::kReclaimPrepaintTilesWhenIdle);
-
-  auto task_runner = base::MakeRefCounted<base::TestMockTimeTaskRunner>();
-  host_impl()->tile_manager()->SetOverridesForTesting(
-      task_runner, task_runner->GetMockTickClock());
-
-  gfx::Size very_small(1, 1);
-  host_impl()->active_tree()->SetDeviceViewportRect(gfx::Rect(very_small));
-
-  gfx::Size layer_bounds(1000, 1000);
-  SetupDefaultTrees(layer_bounds);
-
-  base::RunLoop run_loop;
-  host_impl()->tile_manager()->PrepareTiles(host_impl()->global_tile_state());
-  EXPECT_CALL(MockHostImpl(), NotifyAllTileTasksCompleted())
-      .WillOnce([&run_loop]() { run_loop.Quit(); });
-  run_loop.Run();
-
-  int before_prepaint_tiles =
-      count_prepaint_tiles(host_impl()->tile_manager()->AllTilesForTesting());
-  ASSERT_GT(before_prepaint_tiles, 0);
-
-  // No release task.
-  EXPECT_FALSE(task_runner->HasPendingTask());
-  host_impl()->tile_manager()->SetOverridesForTesting(nullptr, nullptr);
-}
-
-TEST_F(TileManagerReadyToDrawTest, PrepaintTilesContinuousIdleTime) {
-  auto count_prepaint_tiles = [](const std::vector<Tile*>& tiles) {
-    int count = 0;
-    for (auto* tile : tiles) {
-      if (tile->draw_info().has_resource() && tile->is_prepaint()) {
-        count++;
-      }
-    }
-    return count;
-  };
-
-  auto prepare_tiles = [this]() {
-    base::RunLoop run_loop;
-    host_impl()->tile_manager()->PrepareTiles(host_impl()->global_tile_state());
-    EXPECT_CALL(MockHostImpl(), NotifyAllTileTasksCompleted())
-        .WillOnce([&run_loop]() { run_loop.Quit(); });
-    run_loop.Run();
-  };
-
-  base::test::ScopedFeatureList scoped_feature_list{
-      features::kReclaimPrepaintTilesWhenIdle};
-
-  auto task_runner = base::MakeRefCounted<base::TestMockTimeTaskRunner>();
-  host_impl()->tile_manager()->SetOverridesForTesting(
-      task_runner, task_runner->GetMockTickClock());
-
-  gfx::Size very_small(1, 1);
-  host_impl()->active_tree()->SetDeviceViewportRect(gfx::Rect(very_small));
-
-  gfx::Size layer_bounds(1000, 1000);
-  SetupDefaultTrees(layer_bounds);
-
-  prepare_tiles();
-  int before_prepaint_tiles =
-      count_prepaint_tiles(host_impl()->tile_manager()->AllTilesForTesting());
-  ASSERT_GT(before_prepaint_tiles, 0);
-
-  EXPECT_TRUE(task_runner->HasPendingTask());
-  // Not enough continuous idle time.
-  task_runner->FastForwardBy(TileManager::kDelayBeforeTimeReclaim / 2);
-  prepare_tiles();
-  task_runner->FastForwardBy(TileManager::kDelayBeforeTimeReclaim / 2);
-  // A task has been re-posted.
-  EXPECT_TRUE(task_runner->HasPendingTask());
-
-  int after_prepaint_tiles =
-      count_prepaint_tiles(host_impl()->tile_manager()->AllTilesForTesting());
-  EXPECT_EQ(after_prepaint_tiles, before_prepaint_tiles);
-
-  task_runner->FastForwardBy(TileManager::kDelayBeforeTimeReclaim / 2);
-  EXPECT_EQ(0, count_prepaint_tiles(
-                   host_impl()->tile_manager()->AllTilesForTesting()));
-  // No task is posted when there is nothing to do.
-  EXPECT_FALSE(task_runner->HasPendingTask());
-
-  host_impl()->tile_manager()->SetOverridesForTesting(nullptr, nullptr);
-}
-
 void UpdateVisibleRect(FakePictureLayerImpl* layer,
                        const gfx::Rect visible_rect) {
   PictureLayerTilingSet* tiling_set = layer->tilings();
@@ -4172,7 +4019,6 @@ class HdrImageTileManagerTest : public CheckerImagingTileManagerTest {
     bitmap.allocPixels(info);
     PaintImage hdr_image = PaintImageBuilder::WithDefault()
                                .set_id(PaintImage::kInvalidId)
-                               .set_is_high_bit_depth(true)
                                .set_image(SkImages::RasterFromBitmap(bitmap),
                                           PaintImage::GetNextContentId())
                                .TakePaintImage();
@@ -4304,226 +4150,6 @@ TEST_F(TileManagerCheckRasterQueriesTest,
   host_impl()->tile_manager()->PrepareTiles(host_impl()->global_tile_state());
   EXPECT_TRUE(host_impl()->tile_manager()->HasScheduledTileTasksForTesting());
   run_loop.Run();
-}
-
-class TileManagerTileReclaimTest : public TileManagerTest {
- public:
-  void SetUp() override {
-    TileManagerTest::SetUp();
-    task_runner_ = base::MakeRefCounted<base::TestMockTimeTaskRunner>();
-    host_impl()->tile_manager()->SetOverridesForTesting(
-        task_runner_, task_runner_->GetMockTickClock());
-
-    host_impl()->AdvanceToNextFrame(base::Milliseconds(1));
-    gfx::Size layer_bounds(1000, 1000);
-    SetupDefaultTrees(layer_bounds);
-
-    // Create a pending child layer.
-    scoped_refptr<FakeRasterSource> pending_raster_source =
-        FakeRasterSource::CreateFilled(layer_bounds);
-    auto* pending_child = AddLayer<FakePictureLayerImpl>(
-        host_impl()->pending_tree(), pending_raster_source);
-    pending_child->SetDrawsContent(true);
-    CopyProperties(pending_layer(), pending_child);
-  }
-
-  void TearDown() override {
-    ASSERT_FALSE(task_runner()->HasPendingTask());
-    host_impl()->tile_manager()->SetOverridesForTesting(nullptr, nullptr);
-    TileManagerTest::TearDown();
-  }
-
-  scoped_refptr<base::TestMockTimeTaskRunner> task_runner() const {
-    return task_runner_;
-  }
-
-  void MakeFrame(GlobalStateThatImpactsTilePriority global_tile_state) {
-    host_impl()->AdvanceToNextFrame(base::Milliseconds(1));
-    UpdateDrawProperties(host_impl()->active_tree());
-    UpdateDrawProperties(host_impl()->pending_tree());
-
-    base::RunLoop run_loop;
-    EXPECT_CALL(MockHostImpl(), NotifyAllTileTasksCompleted())
-        .WillOnce([&run_loop]() { run_loop.Quit(); });
-    host_impl()->tile_manager()->PrepareTiles(global_tile_state);
-    run_loop.Run();
-  }
-
- private:
-  scoped_refptr<base::TestMockTimeTaskRunner> task_runner_;
-};
-
-TEST_F(TileManagerTileReclaimTest, ReclaimOldPrepainTilesSimple) {
-  base::test::ScopedFeatureList scoped_feature_list{
-      features::kReclaimOldPrepaintTiles};
-
-  // Set a small viewport, so we have soon and eventually tiles.
-  gfx::Rect viewport{100, 100, 100, 100};
-
-  GlobalStateThatImpactsTilePriority global_tile_state =
-      host_impl()->global_tile_state();
-  ASSERT_EQ(global_tile_state.memory_limit_policy,
-            TileMemoryLimitPolicy::ALLOW_ANYTHING);
-  host_impl()->active_tree()->SetDeviceViewportRect(viewport);
-  MakeFrame(global_tile_state);
-
-  auto eviction_queue = host_impl()->BuildEvictionQueue();
-  bool has_eventually_tiles = false;
-  size_t tiles_count_before = 0;
-  for (; !eviction_queue->IsEmpty(); eviction_queue->Pop()) {
-    const auto& tile = eviction_queue->Top();
-    has_eventually_tiles |=
-        tile.priority().priority_bin == TilePriority::EVENTUALLY &&
-        tile.tile()->draw_info().IsReadyToDraw();
-    // Tiles are initially marked as "used".
-    EXPECT_TRUE(tile.tile()->used());
-    tiles_count_before++;
-  }
-  ASSERT_TRUE(has_eventually_tiles);
-
-  task_runner()->FastForwardBy(TileManager::GetTrimPrepaintTilesDelay());
-
-  // Since the policy is still ALLOW_ANYTHING, no changes.
-  eviction_queue = host_impl()->BuildEvictionQueue();
-  size_t tiles_count_after = 0;
-  for (; !eviction_queue->IsEmpty(); eviction_queue->Pop()) {
-    const auto& tile = eviction_queue->Top();
-    has_eventually_tiles |=
-        tile.priority().priority_bin == TilePriority::EVENTUALLY &&
-        tile.tile()->draw_info().IsReadyToDraw();
-    EXPECT_TRUE(tile.tile()->used());
-    tiles_count_after++;
-  }
-  EXPECT_EQ(tiles_count_after, tiles_count_before);
-
-  // No progress can be made, do not repost a task.
-  EXPECT_FALSE(task_runner()->HasPendingTask());
-
-  // Change to a policy where EVENTUALLY tiles can be reclaimed.
-  global_tile_state.memory_limit_policy =
-      TileMemoryLimitPolicy::ALLOW_PREPAINT_ONLY;
-  host_impl()->active_tree()->SetDeviceViewportRect(viewport);
-  MakeFrame(global_tile_state);
-  EXPECT_TRUE(task_runner()->HasPendingTask());
-
-  task_runner()->FastForwardBy(TileManager::GetTrimPrepaintTilesDelay());
-
-  tiles_count_after = 0;
-  eviction_queue = host_impl()->BuildEvictionQueue();
-  for (; !eviction_queue->IsEmpty(); eviction_queue->Pop()) {
-    const auto& tile = eviction_queue->Top();
-    if (tile.priority().priority_bin == TilePriority::EVENTUALLY) {
-      EXPECT_FALSE(tile.tile()->used());
-    } else {
-      EXPECT_TRUE(tile.tile()->used());
-    }
-    tiles_count_after++;
-  }
-  EXPECT_EQ(tiles_count_after, tiles_count_before);
-
-  // A task is re-posted, since we can make progress (some tiles became "old").
-  EXPECT_TRUE(task_runner()->HasPendingTask());
-  task_runner()->FastForwardBy(TileManager::GetTrimPrepaintTilesDelay());
-
-  // All the EVENTUALLY tiles are gone.
-  tiles_count_after = 0;
-  eviction_queue = host_impl()->BuildEvictionQueue();
-  for (; !eviction_queue->IsEmpty(); eviction_queue->Pop()) {
-    const auto& tile = eviction_queue->Top();
-    EXPECT_NE(tile.priority().priority_bin, TilePriority::EVENTUALLY);
-    tiles_count_after++;
-  }
-  EXPECT_LT(tiles_count_after, tiles_count_before);
-
-  // And there is nothing left to do.
-  EXPECT_FALSE(task_runner()->HasPendingTask());
-}
-
-TEST_F(TileManagerTileReclaimTest, ReclaimOldPrepainTilesOldYoungTiles) {
-  base::test::ScopedFeatureList scoped_feature_list{
-      features::kReclaimOldPrepaintTiles};
-
-  // Set a small viewport, so we have soon and eventually tiles.
-  gfx::Rect viewport{100, 100, 100, 100};
-
-  GlobalStateThatImpactsTilePriority global_tile_state =
-      host_impl()->global_tile_state();
-  host_impl()->active_tree()->SetDeviceViewportRect(viewport);
-  MakeFrame(global_tile_state);
-
-  auto eviction_queue = host_impl()->BuildEvictionQueue();
-  bool has_eventually_tiles = false;
-  size_t tiles_count_before = 0;
-  for (; !eviction_queue->IsEmpty(); eviction_queue->Pop()) {
-    const auto& tile = eviction_queue->Top();
-    has_eventually_tiles |=
-        tile.priority().priority_bin == TilePriority::EVENTUALLY &&
-        tile.tile()->draw_info().IsReadyToDraw();
-    // Tiles are initially marked as "used".
-    EXPECT_TRUE(tile.tile()->used());
-    tiles_count_before++;
-  }
-  ASSERT_TRUE(has_eventually_tiles);
-
-  global_tile_state.memory_limit_policy =
-      TileMemoryLimitPolicy::ALLOW_PREPAINT_ONLY;
-  host_impl()->active_tree()->SetDeviceViewportRect(viewport);
-  MakeFrame(global_tile_state);
-  EXPECT_TRUE(task_runner()->HasPendingTask());
-
-  task_runner()->FastForwardBy(TileManager::GetTrimPrepaintTilesDelay());
-
-  size_t tiles_count_after = 0;
-  Tile* first_eventually_tile = nullptr;
-  eviction_queue = host_impl()->BuildEvictionQueue();
-  for (; !eviction_queue->IsEmpty(); eviction_queue->Pop()) {
-    const auto& tile = eviction_queue->Top();
-    if (tile.priority().priority_bin == TilePriority::EVENTUALLY) {
-      EXPECT_FALSE(tile.tile()->used());
-      if (!first_eventually_tile) {
-        first_eventually_tile = tile.tile();
-      }
-    } else {
-      EXPECT_TRUE(tile.tile()->used());
-    }
-    tiles_count_after++;
-  }
-  EXPECT_EQ(tiles_count_after, tiles_count_before);
-  // A task is re-posted, since we can make progress (some tiles became "old").
-  EXPECT_TRUE(task_runner()->HasPendingTask());
-
-  // Pretend that the tile was used in the meantime.
-  first_eventually_tile->mark_used();
-
-  task_runner()->FastForwardBy(TileManager::GetTrimPrepaintTilesDelay());
-
-  // The tile is there, it's the only remaining EVENTUALLY one.
-  tiles_count_after = 0;
-  bool has_found_tile = false;
-  eviction_queue = host_impl()->BuildEvictionQueue();
-  for (; !eviction_queue->IsEmpty(); eviction_queue->Pop()) {
-    const auto& tile = eviction_queue->Top();
-    EXPECT_TRUE(tile.priority().priority_bin != TilePriority::EVENTUALLY ||
-                tile.tile() == first_eventually_tile);
-    has_found_tile |= tile.tile() == first_eventually_tile;
-    tiles_count_after++;
-  }
-  EXPECT_LT(tiles_count_after, tiles_count_before);
-  EXPECT_TRUE(has_found_tile);
-  EXPECT_FALSE(first_eventually_tile->used());
-
-  // Progress can be made
-  EXPECT_TRUE(task_runner()->HasPendingTask());
-  task_runner()->FastForwardBy(TileManager::GetTrimPrepaintTilesDelay());
-
-  // The tile is not there anymore.
-  eviction_queue = host_impl()->BuildEvictionQueue();
-  for (; !eviction_queue->IsEmpty(); eviction_queue->Pop()) {
-    const auto& tile = eviction_queue->Top();
-    EXPECT_NE(tile.tile(), first_eventually_tile);
-  }
-  // No progress can be made, do not repost a task.
-  EXPECT_FALSE(task_runner()->HasPendingTask());
 }
 
 }  // namespace

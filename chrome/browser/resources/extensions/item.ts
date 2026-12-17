@@ -164,11 +164,9 @@ export class ExtensionsItemElement extends ExtensionsItemElementBase {
       // bindings.
       data: {type: Object},
 
-
       // First inspectable view after sorting.
       firstInspectView_: {type: Object},
       enableToggleTooltipPosition_: {type: String},
-      webuiRoundedIconsEnabled_: {type: Boolean},
     };
   }
 
@@ -179,8 +177,8 @@ export class ExtensionsItemElement extends ExtensionsItemElementBase {
       createDummyExtensionInfo();
   private accessor firstInspectView_: chrome.developerPrivate.ExtensionView|
       undefined;
-  protected accessor enableToggleTooltipPosition_ = TooltipPosition.LEFT;
-  protected accessor webuiRoundedIconsEnabled_: boolean =
+  private accessor enableToggleTooltipPosition_ = TooltipPosition.LEFT;
+  protected readonly webuiRoundedIconsEnabled_: boolean =
       loadTimeData.getBoolean('webuiRoundedIconsEnabled');
 
   override willUpdate(changedProperties: PropertyValues<this>) {
@@ -191,7 +189,8 @@ export class ExtensionsItemElement extends ExtensionsItemElementBase {
     }
   }
 
-  override firstUpdated() {
+  override firstUpdated(changedProperties: PropertyValues<this>) {
+    super.firstUpdated(changedProperties);
     this.enableToggleTooltipPosition_ =
         isRTL() ? TooltipPosition.RIGHT : TooltipPosition.LEFT;
   }
@@ -318,7 +317,6 @@ export class ExtensionsItemElement extends ExtensionsItemElementBase {
   protected showRepairButton_(): boolean {
     return getEnableControl(this.data) === EnableControl.REPAIR;
   }
-
 
   /** @return Whether the enable toggle should be shown. */
   protected showEnableToggle_(): boolean {

@@ -113,6 +113,7 @@ class TestAsrResponseHolder
   // mojom::AsrStreamResponder:
   void OnResponse(
       std::vector<mojom::SpeechRecognitionResultPtr> results) override;
+  void OnComplete() override;
 
   void WaitForFirstResponse() {
     wait_for_response_ = true;
@@ -124,6 +125,29 @@ class TestAsrResponseHolder
  private:
   std::vector<std::string> responses_;
   bool wait_for_response_;
+};
+
+// Helper to wait for context processing to complete. This is only used by
+// downstream clients, but is defined upstream to avoid downstream mojom
+// dependencies.
+class TestContextClient : public mojom::ContextClient {
+ public:
+  TestContextClient();
+  ~TestContextClient() override;
+
+  mojo::PendingRemote<mojom::ContextClient> BindRemote();
+
+  // Spins a RunLoop until OnComplete() is called and returns the number of
+  // tokens processed.
+  int WaitForCompletion();
+
+  // mojom::ContextClient:
+  void OnComplete(uint32_t tokens_processed) override;
+
+ private:
+  base::RunLoop run_loop_;
+  mojo::Receiver<mojom::ContextClient> receiver_{this};
+  int tokens_processed_ = 0;
 };
 
 }  // namespace on_device_model

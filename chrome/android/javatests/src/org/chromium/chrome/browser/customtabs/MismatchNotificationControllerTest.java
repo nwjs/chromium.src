@@ -6,7 +6,6 @@ package org.chromium.chrome.browser.customtabs;
 
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
-import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
@@ -20,6 +19,11 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import static org.chromium.base.test.transit.RootSpec.anyRoot;
+import static org.chromium.base.test.transit.ViewElement.rootSpecOption;
+import static org.chromium.base.test.transit.ViewFinder.waitForNoView;
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
+
 import android.content.Context;
 import android.view.ViewGroup;
 
@@ -28,15 +32,22 @@ import androidx.test.filters.MediumTest;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.RuleChain;
+import org.junit.rules.TestRule;
 import org.junit.runner.RunWith;
+import org.junit.runners.model.Statement;
 
+import org.chromium.base.FeatureOverrides;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.params.ParameterAnnotations.ClassParameter;
+import org.chromium.base.test.params.ParameterAnnotations.UseRunnerDelegate;
+import org.chromium.base.test.params.ParameterSet;
+import org.chromium.base.test.params.ParameterizedRunner;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.R;
@@ -49,7 +60,7 @@ import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.signin.SigninAndHistorySyncActivityLauncherImpl;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
-import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
+import org.chromium.chrome.test.ChromeJUnit4RunnerDelegate;
 import org.chromium.chrome.test.util.browser.signin.SigninTestRule;
 import org.chromium.chrome.test.util.browser.signin.SigninTestUtil;
 import org.chromium.components.messages.DismissReason;
@@ -61,28 +72,61 @@ import org.chromium.components.messages.MessageStateHandler;
 import org.chromium.components.messages.MessagesTestHelper;
 import org.chromium.components.signin.SigninFeatures;
 import org.chromium.components.signin.test.util.TestAccounts;
-import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modelutil.PropertyModel;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeoutException;
 
-/** Tests for the {@link MismatchNotificationController} */
-@RunWith(ChromeJUnit4ClassRunner.class)
+/**
+ * Tests for the {@link MismatchNotificationController}.
+ *
+ * <p>TODO(crbug.com/493130564): Revert to regular runner after
+ * MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS_PART2 launch.
+ */
+@RunWith(ParameterizedRunner.class)
+@UseRunnerDelegate(ChromeJUnit4RunnerDelegate.class)
 @CommandLineFlags.Add(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE)
 // TODO(http://crbug.com/495529795): Enable side panel and fix this test.
 @DisableFeatures({ChromeFeatureList.ENABLE_ANDROID_SIDE_PANEL})
 @Batch(Batch.PER_CLASS)
 @EnableFeatures(SigninFeatures.ENABLE_ACTIVITYLESS_SIGNIN_ALL_ENTRY_POINT)
 public class MismatchNotificationControllerTest {
+    @ClassParameter
+    private static final List<ParameterSet> sClassParameters =
+            Arrays.asList(
+                    new ParameterSet().value(false).name("withAccountManagerFacadeSource"),
+                    new ParameterSet().value(true).name("withIdentityManagerSource"));
+
     private static final String TEST_URL = "https://www.google.com";
 
+    private final boolean mIsIdentityManagerSourceOfAccounts;
+
+    private final TestRule mFeatureOverridesRule =
+            (base, description) ->
+                    new Statement() {
+                        @Override
+                        public void evaluate() throws Throwable {
+                            FeatureOverrides.overrideFlag(
+                                    SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS_PART2,
+                                    mIsIdentityManagerSourceOfAccounts);
+                            base.evaluate();
+                        }
+                    };
+
+    private final SigninTestRule mSigninTestRule = SigninTestRule.createWithCleanups();
+
     @Rule(order = 0)
-    public final SigninTestRule mSigninTestRule = SigninTestRule.createWithCleanups();
+    public final RuleChain mRuleChain =
+            RuleChain.outerRule(mFeatureOverridesRule).around(mSigninTestRule);
 
     @Rule(order = 1)
     public final CustomTabActivityTestRule mActivityTestRule = new CustomTabActivityTestRule();
+
+    public MismatchNotificationControllerTest(boolean isIdentityManagerSourceOfAccounts) {
+        mIsIdentityManagerSourceOfAccounts = isIdentityManagerSourceOfAccounts;
+    }
 
     private MismatchNotificationController mMismatchNotificationController;
     private MismatchNotificationChecker mMismatchNotificationChecker;
@@ -146,7 +190,6 @@ public class MismatchNotificationControllerTest {
     @Test
     @MediumTest
     @DisableFeatures(SigninFeatures.ENABLE_ACTIVITYLESS_SIGNIN_ALL_ENTRY_POINT)
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // TODO(crbug.com/570552795): Re-enable.
     public void testSignedOutMessagePrimaryButton_legacy() {
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
@@ -166,31 +209,35 @@ public class MismatchNotificationControllerTest {
     }
 
     private void startAndVerifySigninFlow() {
-        // Click the primary button.
-        onView(withText(R.string.custom_tabs_signed_out_message_button)).perform(click());
+        // Click the primary button to initiate the sign-in flow.
+        waitForView(withText(R.string.custom_tabs_signed_out_message_button)).click();
 
         // Verify that the message was dismissed.
-        onView(withText(R.string.custom_tabs_signed_out_message_subtitle)).check(doesNotExist());
+        waitForNoView(withText(R.string.custom_tabs_signed_out_message_subtitle));
 
-        // Verify that the bottom sheet is displayed
-        onView(
-                        allOf(
-                                withId(R.id.account_picker_header_title),
-                                withParent(withId(R.id.account_picker_state_collapsed))))
-                .check(matches(isDisplayed()));
-        onView(
-                        allOf(
-                                withId(R.id.account_picker_header_subtitle),
-                                withParent(withId(R.id.account_picker_state_collapsed))))
-                .check(matches(isDisplayed()));
-        onView(withText(TestAccounts.ACCOUNT1.getFullName())).check(matches(isDisplayed()));
+        // Verify that the bottom sheet is displayed. Use RootSpec.anyRoot() because
+        // launching SigninAndHistorySyncActivity over CustomTabActivity in Android Desktop
+        // freeform multi-window can leave the underlying or transitioning window unfocused,
+        // causing Espresso's RootViewPicker to time out with RootViewWithoutFocusException.
+        waitForView(
+                allOf(
+                        withId(R.id.account_picker_header_title),
+                        withParent(withId(R.id.account_picker_state_collapsed))),
+                rootSpecOption(anyRoot()));
+        waitForView(
+                allOf(
+                        withId(R.id.account_picker_header_subtitle),
+                        withParent(withId(R.id.account_picker_state_collapsed))),
+                rootSpecOption(anyRoot()));
+        waitForView(withText(TestAccounts.ACCOUNT1.getFullName()), rootSpecOption(anyRoot()));
 
         // Accept sign in
-        onView(
+        waitForView(
                         allOf(
                                 withId(R.id.account_picker_continue_as_button),
-                                withParent(withId(R.id.account_picker_state_collapsed))))
-                .perform(click());
+                                withParent(withId(R.id.account_picker_state_collapsed))),
+                        rootSpecOption(anyRoot()))
+                .click();
 
         mSigninTestRule.completeDeviceLockIfOnAutomotive();
 
@@ -218,7 +265,7 @@ public class MismatchNotificationControllerTest {
         SigninTestUtil.signin(TestAccounts.ACCOUNT1);
 
         // Verify that the message was dismissed.
-        onView(withText(R.string.custom_tabs_signed_out_message_subtitle)).check(doesNotExist());
+        waitForNoView(withText(R.string.custom_tabs_signed_out_message_subtitle));
     }
 
     @Test
@@ -233,11 +280,17 @@ public class MismatchNotificationControllerTest {
         onView(withText(R.string.custom_tabs_signed_out_message_subtitle))
                 .check(matches(isDisplayed()));
 
+        // Adding and removing a different account should not dismiss the message.
+        mSigninTestRule.addAccount(TestAccounts.ACCOUNT2);
+        mSigninTestRule.removeAccount(TestAccounts.ACCOUNT2.getId());
+        onView(withText(R.string.custom_tabs_signed_out_message_subtitle))
+                .check(matches(isDisplayed()));
+
         // Remove the account.
         mSigninTestRule.removeAccount(TestAccounts.ACCOUNT1.getId());
 
         // Verify that the message was dismissed.
-        onView(withText(R.string.custom_tabs_signed_out_message_subtitle)).check(doesNotExist());
+        waitForNoView(withText(R.string.custom_tabs_signed_out_message_subtitle));
 
         assertEquals(
                 "Account switch should result in TIMED_OUT",
@@ -282,7 +335,7 @@ public class MismatchNotificationControllerTest {
                 mActivityTestRule.getActivity().findViewById(R.id.message_container);
         CriteriaHelper.pollUiThread(
                 () -> Criteria.checkThat(messageContainer.getChildCount(), is(0)));
-        onView(withText(titleRes)).check(doesNotExist());
+        waitForNoView(withText(titleRes));
 
         assertEquals(
                 "Swiping away should result in DISMISSED",

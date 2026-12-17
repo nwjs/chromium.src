@@ -14,6 +14,7 @@
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/run_loop.h"
 #include "base/strings/stringprintf.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
@@ -162,7 +163,8 @@ void ArcAppTest::PreProfileSetUp() {
   arc_session_manager_ = arc::CreateTestArcSessionManager(
       std::make_unique<arc::ArcSessionRunner>(
           base::BindRepeating(arc::FakeArcSession::Create)),
-      arc_dlc_installer_.get());
+      arc_dlc_installer_.get(),
+      /*android_management_checker_factory=*/base::NullCallback());
   DCHECK(arc::ArcSessionManager::Get());
   arc::ArcSessionManager::SetUiEnabledForTesting(false);
 
@@ -263,7 +265,8 @@ void ArcAppTest::PostProfileSetUp(Profile* profile) {
 
     arc_play_store_enabled_preference_handler_ =
         std::make_unique<arc::ArcPlayStoreEnabledPreferenceHandler>(
-            profile_, arc_session_manager_.get(),
+            TestingBrowserProcess::GetGlobal()->local_state(), profile_,
+            arc_session_manager_.get(),
             ConsentAuditorFactory::GetForProfile(profile_));
     arc_play_store_enabled_preference_handler_->Start();
   }
@@ -535,6 +538,11 @@ void ArcAppTest::CreateUserAndLogin() {
       AccountId::FromUserEmailGaiaId(profile_user_name, GaiaId("1234567890")));
   CHECK(user_manager::TestHelper(user_manager::UserManager::Get())
             .AddRegularUser(account_id));
+  // Additional users need to be registered before any user logs in.
+  for (const auto& additional_account_id : additional_account_ids_) {
+    CHECK(user_manager::TestHelper(user_manager::UserManager::Get())
+              .AddRegularUser(additional_account_id));
+  }
   CHECK_DEREF(session_manager::SessionManager::Get())
       .CreateSession(account_id,
                      user_manager::TestHelper::GetFakeUsernameHash(account_id),
@@ -571,4 +579,10 @@ bool ArcAppTest::FindPackage(const std::string& package_name) {
 
 void ArcAppTest::SetUserEmail(const std::string& email) {
   user_email_ = email;
+}
+
+void ArcAppTest::AddAdditionalUser(const AccountId& account_id) {
+  CHECK_EQ(user_manager_mode_, UserManagerMode::kCreate);
+  CHECK(!is_pre_profile_setup_called_);
+  additional_account_ids_.push_back(account_id);
 }

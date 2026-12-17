@@ -4,8 +4,17 @@
 
 #import "ios/chrome/browser/intelligence/features/features.h"
 
+#import <memory>
+#import <optional>
+#import <string_view>
+#import <utility>
+
+#import "base/feature_list.h"
+#import "base/i18n/language_tag.h"
+#import "base/i18n/tag_converters.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/test/task_environment.h"
+#import "base/time/time.h"
 #import "components/application_locale_storage/application_locale_storage.h"
 #import "ios/chrome/app/background_task/features.h"
 #import "ios/chrome/browser/intelligence/actor/tools/utils/actor_tool_utils.h"
@@ -15,11 +24,51 @@
 #import "ios/chrome/test/testing_application_context.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/platform_test.h"
+#import "ui/base/device_form_factor.h"
+
+namespace {
+
+// Returns true when running on a form factor where Gemini Actor is unsupported
+// (tablet or iPhone Duo).
+bool IsUnsupportedGeminiActorFormFactor() {
+  return ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET ||
+         IsDuoDevice();
+}
+
+}  // namespace
 
 class ActorFeaturesTest : public PlatformTest {
  protected:
+  void TearDown() override {
+    if (original_locale_.has_value()) {
+      TestingApplicationContext::GetGlobal()
+          ->GetApplicationLocaleStorage()
+          ->SetTag(*original_locale_);
+    }
+    PlatformTest::TearDown();
+  }
+
+  // Configures `base::FeatureList`'s startup variation country and the
+  // application locale, restoring the original locale in `TearDown()`.
+  void SetVariationCountryAndLocale(std::string_view country,
+                                    base::i18n::LanguageTag locale) {
+    auto feature_list = std::make_unique<base::FeatureList>();
+    feature_list->SetVariationCountry(country);
+    variation_country_feature_list_.InitWithFeatureList(
+        std::move(feature_list));
+
+    ApplicationLocaleStorage* locale_storage =
+        TestingApplicationContext::GetGlobal()->GetApplicationLocaleStorage();
+    if (!original_locale_.has_value()) {
+      original_locale_ = locale_storage->GetTag();
+    }
+    locale_storage->SetTag(locale);
+  }
+
+  base::test::ScopedFeatureList variation_country_feature_list_;
   base::test::TaskEnvironment task_environment_;
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
+  std::optional<base::i18n::LanguageTag> original_locale_;
 };
 
 TEST_F(ActorFeaturesTest, IsActorEnabledDefault) {
@@ -108,34 +157,92 @@ TEST_F(ActorFeaturesTest, IsPageActionMenuEnabled_KillSwitchEnabled) {
   EXPECT_FALSE(IsPageActionMenuEnabled());
 }
 
+// Tests that `IsPageActionMenuEnabled()` returns true for a launched variation
+// country and launched application locale.
 TEST_F(ActorFeaturesTest, IsPageActionMenuEnabled_EnabledLocale) {
-  IOSChromeScopedTestingVariationsService scoped_variations_service;
-  scoped_variations_service.Get()->OverrideStoredPermanentCountry("ca");
-
-  ApplicationLocaleStorage* locale_storage =
-      TestingApplicationContext::GetGlobal()->GetApplicationLocaleStorage();
-  std::string original_locale(locale_storage->GetTag().tag_string());
-  locale_storage->Set("zh_TW");
-
+  SetVariationCountryAndLocale("ca", base::i18n::GetKnownLanguageTag("zh-TW"));
   EXPECT_TRUE(IsPageActionMenuEnabled());
-
-  // Restore locale.
-  locale_storage->Set(original_locale);
 }
 
+// Tests that `IsPageActionMenuEnabled()` returns false for a launched variation
+// country when the application locale is unlaunched.
 TEST_F(ActorFeaturesTest, IsPageActionMenuEnabled_DisabledLocale) {
-  IOSChromeScopedTestingVariationsService scoped_variations_service;
-  scoped_variations_service.Get()->OverrideStoredPermanentCountry("us");
+  SetVariationCountryAndLocale(
+      "us", base::i18n::GetLanguageTagFromString("xx-XX").value());
+  EXPECT_FALSE(IsPageActionMenuEnabled());
+}
 
-  ApplicationLocaleStorage* locale_storage =
-      TestingApplicationContext::GetGlobal()->GetApplicationLocaleStorage();
-  std::string original_locale(locale_storage->GetTag().tag_string());
-  locale_storage->Set("xx-XX");
+// Tests that `IsPageActionMenuEnabled()` returns false for an unlaunched
+// variation country even when the application locale is launched.
+TEST_F(ActorFeaturesTest, IsPageActionMenuEnabled_UnlaunchedCountry) {
+  SetVariationCountryAndLocale("fr", base::i18n::GetKnownLanguageTag("en-US"));
+  EXPECT_FALSE(IsPageActionMenuEnabled());
+}
+
+// Tests that explicitly disabling `kPageActionMenu` overrides default
+// enablement for a launched variation country and locale.
+TEST_F(ActorFeaturesTest,
+       IsPageActionMenuEnabled_ExplicitDisableOverridesLaunchedCountry) {
+  SetVariationCountryAndLocale("us", base::i18n::GetKnownLanguageTag("en-US"));
+  ASSERT_TRUE(IsPageActionMenuEnabled());
+
+  base::test::ScopedFeatureList override_feature_list;
+  override_feature_list.InitAndDisableFeature(kPageActionMenu);
 
   EXPECT_FALSE(IsPageActionMenuEnabled());
+}
 
-  // Restore locale.
-  locale_storage->Set(original_locale);
+// Tests that explicitly enabling `kPageActionMenu` overrides both an unlaunched
+// variation country and an unlaunched application locale.
+TEST_F(ActorFeaturesTest,
+       IsPageActionMenuEnabled_ExplicitEnableOverridesUnlaunchedCountryLocale) {
+  SetVariationCountryAndLocale(
+      "fr", base::i18n::GetLanguageTagFromString("xx-XX").value());
+  ASSERT_FALSE(IsPageActionMenuEnabled());
+
+  base::test::ScopedFeatureList override_feature_list;
+  override_feature_list.InitAndEnableFeature(kPageActionMenu);
+
+  EXPECT_TRUE(IsPageActionMenuEnabled());
+}
+
+// Tests that enabling `kGeminiKillSwitch` disables `IsPageActionMenuEnabled()`
+// even for a launched variation country and locale.
+TEST_F(ActorFeaturesTest,
+       IsPageActionMenuEnabled_KillSwitchOverridesLaunchedCountry) {
+  SetVariationCountryAndLocale("us", base::i18n::GetKnownLanguageTag("en-US"));
+  ASSERT_TRUE(IsPageActionMenuEnabled());
+
+  base::test::ScopedFeatureList kill_switch_feature_list;
+  kill_switch_feature_list.InitAndEnableFeature(kGeminiKillSwitch);
+
+  EXPECT_FALSE(IsPageActionMenuEnabled());
+}
+
+// Tests that when no variation country is known at startup, a mid-session
+// `VariationsService` update to a launched country does not flip
+// `IsPageActionMenuEnabled()` to true.
+TEST_F(ActorFeaturesTest,
+       IsPageActionMenuEnabled_MidSessionCountryUpdateDoesNotEnable) {
+  SetVariationCountryAndLocale("", base::i18n::GetKnownLanguageTag("en-US"));
+  ASSERT_FALSE(IsPageActionMenuEnabled());
+
+  IOSChromeScopedTestingVariationsService scoped_variations_service;
+  scoped_variations_service.Get()->OverrideStoredPermanentCountry("us");
+  EXPECT_FALSE(IsPageActionMenuEnabled());
+}
+
+// Tests that when a launched variation country is known at startup, a
+// mid-session `VariationsService` update to an unlaunched country does not flip
+// `IsPageActionMenuEnabled()` to false.
+TEST_F(ActorFeaturesTest,
+       IsPageActionMenuEnabled_MidSessionCountryUpdateDoesNotDisable) {
+  SetVariationCountryAndLocale("us", base::i18n::GetKnownLanguageTag("en-US"));
+  ASSERT_TRUE(IsPageActionMenuEnabled());
+
+  IOSChromeScopedTestingVariationsService scoped_variations_service;
+  scoped_variations_service.Get()->OverrideStoredPermanentCountry("fr");
+  EXPECT_TRUE(IsPageActionMenuEnabled());
 }
 
 // Test that zero-state suggestions are disabled by default when PageActionMenu
@@ -178,12 +285,10 @@ TEST_F(ActorFeaturesTest, IsGeminiLuminousEnabled_FeatureFlagDisabled) {
 }
 
 TEST_F(ActorFeaturesTest, GeminiFREExperimentVariants) {
-  // Enabled by default with Lightweight Convenience.
+  // Enabled by default with Lightweight.
   EXPECT_TRUE(IsGeminiFREExperimentEnabled());
   EXPECT_FALSE(IsGeminiVisualRichFREEnabled());
   EXPECT_TRUE(IsGeminiLightweightFREEnabled());
-  EXPECT_EQ(GetGeminiLightweightFREVariant(),
-            GeminiLightweightFREVariant::kConvenience);
 
   // Explicitly disabled.
   {
@@ -194,15 +299,13 @@ TEST_F(ActorFeaturesTest, GeminiFREExperimentVariants) {
     EXPECT_FALSE(IsGeminiLightweightFREEnabled());
   }
 
-  // Enabled with no parameters defaults to Lightweight Convenience.
+  // Enabled with no parameters defaults to Lightweight.
   {
     base::test::ScopedFeatureList scoped_feature_list;
     scoped_feature_list.InitAndEnableFeature(kGeminiFREExperiment);
     EXPECT_TRUE(IsGeminiFREExperimentEnabled());
     EXPECT_FALSE(IsGeminiVisualRichFREEnabled());
     EXPECT_TRUE(IsGeminiLightweightFREEnabled());
-    EXPECT_EQ(GetGeminiLightweightFREVariant(),
-              GeminiLightweightFREVariant::kConvenience);
   }
 
   // Enabled with explicit "visual-rich" parameter.
@@ -228,38 +331,18 @@ TEST_F(ActorFeaturesTest, GeminiFREExperimentVariants) {
     EXPECT_TRUE(IsGeminiFREExperimentEnabled());
     EXPECT_FALSE(IsGeminiVisualRichFREEnabled());
     EXPECT_TRUE(IsGeminiLightweightFREEnabled());
-    EXPECT_EQ(GetGeminiLightweightFREVariant(),
-              GeminiLightweightFREVariant::kConvenience);
   }
 
-  // Enabled with "lightweight-page-sharing" parameter.
+  // Enabled with an unrecognized/legacy parameter defaults to Lightweight.
   {
     base::test::ScopedFeatureList scoped_feature_list;
     base::FieldTrialParams params;
-    params[kGeminiFREExperimentParam] =
-        kGeminiFREExperimentParamLightweightPageSharing;
+    params[kGeminiFREExperimentParam] = "unknown-variant";
     scoped_feature_list.InitAndEnableFeatureWithParameters(kGeminiFREExperiment,
                                                            params);
     EXPECT_TRUE(IsGeminiFREExperimentEnabled());
     EXPECT_FALSE(IsGeminiVisualRichFREEnabled());
     EXPECT_TRUE(IsGeminiLightweightFREEnabled());
-    EXPECT_EQ(GetGeminiLightweightFREVariant(),
-              GeminiLightweightFREVariant::kPageSharing);
-  }
-
-  // Enabled with "lightweight-diverse" parameter.
-  {
-    base::test::ScopedFeatureList scoped_feature_list;
-    base::FieldTrialParams params;
-    params[kGeminiFREExperimentParam] =
-        kGeminiFREExperimentParamLightweightDiverse;
-    scoped_feature_list.InitAndEnableFeatureWithParameters(kGeminiFREExperiment,
-                                                           params);
-    EXPECT_TRUE(IsGeminiFREExperimentEnabled());
-    EXPECT_FALSE(IsGeminiVisualRichFREEnabled());
-    EXPECT_TRUE(IsGeminiLightweightFREEnabled());
-    EXPECT_EQ(GetGeminiLightweightFREVariant(),
-              GeminiLightweightFREVariant::kDiverse);
   }
 }
 
@@ -299,8 +382,22 @@ TEST_F(ActorFeaturesTest, IsGeminiExperimentalGuidedOnboardingEnabled) {
   }
 }
 
-// Tests Gemini Actor backgrounding when Gemini Actor and its prerequisites are
-// enabled with default parameter values (which defaults to true).
+// Tests that Gemini Actor is enabled on non-Duo iPhones and disabled on iPad
+// and iPhone Duo when all flags are on.
+TEST_F(ActorFeaturesTest, GeminiActorEnabledOnlyOnNonDuoPhone) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {kPageActionMenu, kActorTools, kGeminiActor}, {});
+
+  if (IsUnsupportedGeminiActorFormFactor()) {
+    EXPECT_FALSE(IsGeminiActorEnabled());
+  } else {
+    EXPECT_TRUE(IsGeminiActorEnabled());
+  }
+}
+
+// Tests that Gemini Actor backgrounding follows the continued-processing flag
+// on non-Duo iPhones and is disabled on iPad and iPhone Duo.
 TEST_F(ActorFeaturesTest, TestGeminiActorBackgroundingEnabled) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeatures(
@@ -308,8 +405,12 @@ TEST_F(ActorFeaturesTest, TestGeminiActorBackgroundingEnabled) {
        kEnableBackgroundContinuedProcessing},
       {});
 
-  EXPECT_EQ(IsBackgroundContinuedProcessingEnabled(),
-            IsGeminiActorBackgroundingEnabled());
+  if (IsUnsupportedGeminiActorFormFactor()) {
+    EXPECT_FALSE(IsGeminiActorBackgroundingEnabled());
+  } else {
+    EXPECT_EQ(IsBackgroundContinuedProcessingEnabled(),
+              IsGeminiActorBackgroundingEnabled());
+  }
 }
 
 // Tests that Gemini Actor backgrounding returns false when explicitly disabled
@@ -417,4 +518,237 @@ TEST_F(ActorFeaturesTest,
        kEnableGeminiLiveInBottomSheet},
       {kGeminiLive});
   EXPECT_FALSE(IsGeminiLiveEnabled());
+}
+
+// Tests that `IsActorBackgroundedSceneRenderingModeEnabled()` is false by
+// default, even when `kActorTools` is enabled.
+TEST_F(ActorFeaturesTest, BackgroundedSceneRenderingModeDisabledByDefault) {
+  EXPECT_FALSE(IsActorBackgroundedSceneRenderingModeEnabled());
+
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kActorTools);
+  EXPECT_FALSE(IsActorBackgroundedSceneRenderingModeEnabled());
+}
+
+// Tests that `IsActorBackgroundedSceneRenderingModeEnabled()` returns false
+// when `kActorBackgroundedSceneRenderingMode` is enabled without `kActorTools`.
+TEST_F(ActorFeaturesTest, BackgroundedSceneRenderingModeRequiresActorTools) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures({kActorBackgroundedSceneRenderingMode},
+                                       {kActorTools});
+  EXPECT_FALSE(IsActorBackgroundedSceneRenderingModeEnabled());
+}
+
+// Tests that `IsActorBackgroundedSceneRenderingModeEnabled()` returns true when
+// `kActorTools` and `kActorBackgroundedSceneRenderingMode` are enabled, even
+// when `kPageActionMenu`, `kGeminiActor`, and
+// `kEnableBackgroundContinuedProcessing` are disabled.
+TEST_F(ActorFeaturesTest,
+       BackgroundedSceneRenderingModeIgnoresProviderSpecificFlags) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {kActorTools, kActorBackgroundedSceneRenderingMode},
+      {kPageActionMenu, kGeminiActor, kEnableBackgroundContinuedProcessing});
+  EXPECT_TRUE(IsActorBackgroundedSceneRenderingModeEnabled());
+}
+
+// Tests that the feature parameters of `kActorBackgroundedSceneRenderingMode`
+// use their expected defaults and parse configured overrides when enabled.
+TEST_F(ActorFeaturesTest, BackgroundedSceneRenderingModeParamsAreParsed) {
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitWithFeatures(
+        {kActorTools, kActorBackgroundedSceneRenderingMode}, {});
+
+    EXPECT_TRUE(IsActorBackgroundedSceneBackgroundRenderingEnabled());
+    EXPECT_TRUE(IsActorBackgroundedSceneCustomSnapshotEnabled());
+    EXPECT_EQ(base::Seconds(90),
+              GetActorBackgroundedSceneRenderingModeRefreshInterval());
+    EXPECT_FALSE(IsActorBackgroundedSceneRenderingModeActiveInForeground());
+    EXPECT_EQ("", GetActorBackgroundedSceneRenderingModeBlockedIOSVersions());
+  }
+
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitWithFeaturesAndParameters(
+        {{kActorTools, {}},
+         {kActorBackgroundedSceneRenderingMode,
+          {{"background_rendering_enabled", "false"},
+           {"custom_snapshot_enabled", "false"},
+           {"refresh_interval", "30s"},
+           {"active_in_foreground", "true"},
+           {"blocked_ios_versions", "27.0.1,27.1"}}}},
+        {});
+
+    EXPECT_FALSE(IsActorBackgroundedSceneBackgroundRenderingEnabled());
+    EXPECT_FALSE(IsActorBackgroundedSceneCustomSnapshotEnabled());
+    EXPECT_EQ(base::Seconds(30),
+              GetActorBackgroundedSceneRenderingModeRefreshInterval());
+    EXPECT_TRUE(IsActorBackgroundedSceneRenderingModeActiveInForeground());
+    EXPECT_EQ("27.0.1,27.1",
+              GetActorBackgroundedSceneRenderingModeBlockedIOSVersions());
+  }
+}
+
+// Tests that `kActorBackgroundedSceneBackgroundRenderingEnabledParam` and
+// `kActorBackgroundedSceneCustomSnapshotEnabledParam` can be disabled
+// independently.
+TEST_F(ActorFeaturesTest,
+       BackgroundedSceneRenderingModeSwitchesAreIndependent) {
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitWithFeaturesAndParameters(
+        {{kActorTools, {}},
+         {kActorBackgroundedSceneRenderingMode,
+          {{kActorBackgroundedSceneBackgroundRenderingEnabledParam, "false"}}}},
+        {});
+
+    EXPECT_FALSE(IsActorBackgroundedSceneBackgroundRenderingEnabled());
+    EXPECT_TRUE(IsActorBackgroundedSceneCustomSnapshotEnabled());
+  }
+
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitWithFeaturesAndParameters(
+        {{kActorTools, {}},
+         {kActorBackgroundedSceneRenderingMode,
+          {{kActorBackgroundedSceneCustomSnapshotEnabledParam, "false"}}}},
+        {});
+
+    EXPECT_TRUE(IsActorBackgroundedSceneBackgroundRenderingEnabled());
+    EXPECT_FALSE(IsActorBackgroundedSceneCustomSnapshotEnabled());
+  }
+}
+
+// Tests that all parameter getters of `kActorBackgroundedSceneRenderingMode`
+// return disabled/empty defaults when the feature is off or when `kActorTools`
+// is disabled.
+TEST_F(ActorFeaturesTest,
+       BackgroundedSceneRenderingModeParamGettersDisabledWhenFeatureOff) {
+  EXPECT_FALSE(IsActorBackgroundedSceneBackgroundRenderingEnabled());
+  EXPECT_FALSE(IsActorBackgroundedSceneCustomSnapshotEnabled());
+  EXPECT_EQ(base::TimeDelta(),
+            GetActorBackgroundedSceneRenderingModeRefreshInterval());
+  EXPECT_FALSE(IsActorBackgroundedSceneRenderingModeActiveInForeground());
+  EXPECT_EQ("", GetActorBackgroundedSceneRenderingModeBlockedIOSVersions());
+
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitWithFeaturesAndParameters(
+        {{kActorBackgroundedSceneRenderingMode,
+          {{"background_rendering_enabled", "true"},
+           {"custom_snapshot_enabled", "true"},
+           {"refresh_interval", "30s"},
+           {"active_in_foreground", "true"},
+           {"blocked_ios_versions", "27.0.1,27.1"}}}},
+        {kActorTools});
+
+    EXPECT_FALSE(IsActorBackgroundedSceneBackgroundRenderingEnabled());
+    EXPECT_FALSE(IsActorBackgroundedSceneCustomSnapshotEnabled());
+    EXPECT_EQ(base::TimeDelta(),
+              GetActorBackgroundedSceneRenderingModeRefreshInterval());
+    EXPECT_FALSE(IsActorBackgroundedSceneRenderingModeActiveInForeground());
+    EXPECT_EQ("", GetActorBackgroundedSceneRenderingModeBlockedIOSVersions());
+  }
+
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitWithFeatures(
+        {kActorTools}, {kActorBackgroundedSceneRenderingMode});
+
+    EXPECT_FALSE(IsActorBackgroundedSceneBackgroundRenderingEnabled());
+    EXPECT_FALSE(IsActorBackgroundedSceneCustomSnapshotEnabled());
+    EXPECT_EQ(base::TimeDelta(),
+              GetActorBackgroundedSceneRenderingModeRefreshInterval());
+    EXPECT_FALSE(IsActorBackgroundedSceneRenderingModeActiveInForeground());
+    EXPECT_EQ("", GetActorBackgroundedSceneRenderingModeBlockedIOSVersions());
+  }
+}
+
+// Tests that `GetIOSGeminiBottomSheetInitialInputPlateFocus()` returns
+// `kNever` when `kIOSGeminiBottomSheetMigration` is disabled even when
+// `kAssistantContainer` is enabled.
+TEST_F(ActorFeaturesTest,
+       GetIOSGeminiBottomSheetInitialInputPlateFocus_FeatureDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures({kAssistantContainer},
+                                       {kIOSGeminiBottomSheetMigration});
+  EXPECT_EQ(GeminiBottomSheetInitialInputPlateFocus::kNever,
+            GetIOSGeminiBottomSheetInitialInputPlateFocus());
+}
+
+// Tests that `GetIOSGeminiBottomSheetInitialInputPlateFocus()` returns
+// `kNever` when explicitly configured with the `never` param.
+TEST_F(ActorFeaturesTest, GetIOSGeminiBottomSheetInitialInputPlateFocus_Never) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeaturesAndParameters(
+      {{kAssistantContainer, {}},
+       {kIOSGeminiBottomSheetMigration,
+        {{kIOSGeminiBottomSheetMigrationInitialInputPlateFocusParam,
+          kIOSGeminiBottomSheetMigrationInitialInputPlateFocusNever}}}},
+      {});
+  EXPECT_EQ(GeminiBottomSheetInitialInputPlateFocus::kNever,
+            GetIOSGeminiBottomSheetInitialInputPlateFocus());
+}
+
+// Tests that `GetIOSGeminiBottomSheetInitialInputPlateFocus()` returns
+// `kAlways` when configured with the `always` param.
+TEST_F(ActorFeaturesTest,
+       GetIOSGeminiBottomSheetInitialInputPlateFocus_Always) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeaturesAndParameters(
+      {{kAssistantContainer, {}},
+       {kIOSGeminiBottomSheetMigration,
+        {{kIOSGeminiBottomSheetMigrationInitialInputPlateFocusParam,
+          kIOSGeminiBottomSheetMigrationInitialInputPlateFocusAlways}}}},
+      {});
+  EXPECT_EQ(GeminiBottomSheetInitialInputPlateFocus::kAlways,
+            GetIOSGeminiBottomSheetInitialInputPlateFocus());
+}
+
+// Tests that `GetIOSGeminiBottomSheetInitialInputPlateFocus()` returns
+// `kWithConversation` when configured with the `with_conversation` param.
+TEST_F(ActorFeaturesTest,
+       GetIOSGeminiBottomSheetInitialInputPlateFocus_WithConversation) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  const char* const mode =
+      kIOSGeminiBottomSheetMigrationInitialInputPlateFocusWithConversation;
+  scoped_feature_list.InitWithFeaturesAndParameters(
+      {{kAssistantContainer, {}},
+       {kIOSGeminiBottomSheetMigration,
+        {{kIOSGeminiBottomSheetMigrationInitialInputPlateFocusParam, mode}}}},
+      {});
+  EXPECT_EQ(GeminiBottomSheetInitialInputPlateFocus::kWithConversation,
+            GetIOSGeminiBottomSheetInitialInputPlateFocus());
+}
+
+// Tests that `GetIOSGeminiBottomSheetInitialInputPlateFocus()` returns
+// `kZeroStateOnly` when configured with the `zero_state_only` param.
+TEST_F(ActorFeaturesTest,
+       GetIOSGeminiBottomSheetInitialInputPlateFocus_ZeroStateOnly) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  const char* const mode =
+      kIOSGeminiBottomSheetMigrationInitialInputPlateFocusZeroStateOnly;
+  scoped_feature_list.InitWithFeaturesAndParameters(
+      {{kAssistantContainer, {}},
+       {kIOSGeminiBottomSheetMigration,
+        {{kIOSGeminiBottomSheetMigrationInitialInputPlateFocusParam, mode}}}},
+      {});
+  EXPECT_EQ(GeminiBottomSheetInitialInputPlateFocus::kZeroStateOnly,
+            GetIOSGeminiBottomSheetInitialInputPlateFocus());
+}
+
+// Tests that `GetIOSGeminiBottomSheetInitialInputPlateFocus()` falls back to
+// `kNever` for an unrecognized param value.
+TEST_F(ActorFeaturesTest,
+       GetIOSGeminiBottomSheetInitialInputPlateFocus_InvalidParamFallback) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeaturesAndParameters(
+      {{kAssistantContainer, {}},
+       {kIOSGeminiBottomSheetMigration,
+        {{kIOSGeminiBottomSheetMigrationInitialInputPlateFocusParam,
+          "unrecognized_mode"}}}},
+      {});
+  EXPECT_EQ(GeminiBottomSheetInitialInputPlateFocus::kNever,
+            GetIOSGeminiBottomSheetInitialInputPlateFocus());
 }

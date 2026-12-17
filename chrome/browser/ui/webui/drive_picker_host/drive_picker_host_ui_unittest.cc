@@ -7,6 +7,9 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
+#include "chrome/browser/glic/public/glic_provider.h"
+#include "chrome/browser/glic/public/provider_features.h"
+#include "chrome/browser/glic/test_support/scoped_glic_provider_override.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
 #include "chrome/browser/ui/webui/drive_picker_host/untrusted/drive_picker_host_untrusted_ui.h"
@@ -32,6 +35,8 @@
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "mojo/public/cpp/test_support/fake_message_dispatch_context.h"
+#include "mojo/public/cpp/test_support/test_utils.h"
 #include "net/base/net_errors.h"
 #include "net/http/http_response_headers.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -92,6 +97,7 @@ class MockResultHandler
               OnError,
               (drive_picker_host::mojom::DrivePickerError),
               (override));
+  MOCK_METHOD(void, OnPickerLoaded, (), (override));
 
  private:
   mojo::Receiver<drive_picker_host::mojom::DrivePickerResultHandler> receiver_{
@@ -247,16 +253,105 @@ class DrivePickerHostUITest : public testing::Test {
 
 TEST_F(DrivePickerHostUITest, IsWebUIEnabled_FeatureEnabled) {
   DrivePickerHostUIConfig config;
-  feature_list_.InitAndEnableFeature(
-      omnibox::kComposeboxDriveContextMenuOption);
+  feature_list_.InitWithFeatures({omnibox::kComposeboxDriveContextMenuOption},
+                                 {features::kGlicDrivePicker});
+  EXPECT_TRUE(DrivePickerHostUIConfig::IsEnabled(profile()));
   EXPECT_TRUE(config.IsWebUIEnabled(profile()));
 }
 
 TEST_F(DrivePickerHostUITest, IsWebUIEnabled_FeatureDisabled) {
   DrivePickerHostUIConfig config;
-  feature_list_.InitAndDisableFeature(
-      omnibox::kComposeboxDriveContextMenuOption);
+  feature_list_.InitWithFeatures(
+      {},
+      {omnibox::kComposeboxDriveContextMenuOption, features::kGlicDrivePicker});
+  EXPECT_FALSE(DrivePickerHostUIConfig::IsEnabled(profile()));
   EXPECT_FALSE(config.IsWebUIEnabled(profile()));
+}
+
+TEST_F(DrivePickerHostUITest, IsWebUIEnabled_GlicFeatureEnabled) {
+  DrivePickerHostUIConfig config;
+  feature_list_.InitWithFeatures({features::kGlicDrivePicker},
+                                 {omnibox::kComposeboxDriveContextMenuOption});
+  EXPECT_TRUE(DrivePickerHostUIConfig::IsEnabled(profile()));
+  EXPECT_TRUE(config.IsWebUIEnabled(profile()));
+}
+
+// Gemini Enterprise doesn't support the Glic Drive picker, so the WebUI stays
+// disabled unless AI Mode's Drive picker is enabled.
+TEST_F(DrivePickerHostUITest, IsWebUIEnabled_V2ScopeDisabled) {
+  DrivePickerHostUIConfig config;
+  feature_list_.InitWithFeatures({features::kGlicDrivePicker},
+                                 {omnibox::kComposeboxDriveContextMenuOption,
+                                  omnibox::kDrivePickerV2Scope});
+  EXPECT_FALSE(DrivePickerHostUIConfig::IsEnabled(profile()));
+  EXPECT_FALSE(config.IsWebUIEnabled(profile()));
+}
+
+TEST_F(DrivePickerHostUITest, IsWebUIEnabled_GlicFeatureEnabledIncognito) {
+  DrivePickerHostUIConfig config;
+  feature_list_.InitWithFeatures({features::kGlicDrivePicker},
+                                 {omnibox::kComposeboxDriveContextMenuOption});
+  Profile* incognito_profile =
+      profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  EXPECT_FALSE(DrivePickerHostUIConfig::IsEnabled(incognito_profile));
+  EXPECT_FALSE(config.IsWebUIEnabled(incognito_profile));
+}
+
+TEST_F(DrivePickerHostUITest,
+       IsWebUIEnabled_ComposeboxFeatureEnabledIncognito) {
+  DrivePickerHostUIConfig config;
+  feature_list_.InitWithFeatures({omnibox::kComposeboxDriveContextMenuOption},
+                                 {features::kGlicDrivePicker});
+  Profile* incognito_profile =
+      profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  EXPECT_FALSE(DrivePickerHostUIConfig::IsEnabled(incognito_profile));
+  EXPECT_FALSE(config.IsWebUIEnabled(incognito_profile));
+}
+
+class DrivePickerHostUIGeminiEnterpriseTest : public DrivePickerHostUITest {
+ private:
+  glic::ScopedGlicProviderOverride provider_override_{
+      glic::GlicProvider::kGeminiEnterprise};
+};
+
+TEST_F(DrivePickerHostUIGeminiEnterpriseTest,
+       IsWebUIEnabled_GlicFeatureEnabled) {
+  DrivePickerHostUIConfig config;
+  feature_list_.InitWithFeatures(
+      {features::kGlicDrivePicker, omnibox::kDrivePickerV2Scope},
+      {omnibox::kComposeboxDriveContextMenuOption});
+  EXPECT_FALSE(DrivePickerHostUIConfig::IsEnabled(profile()));
+  EXPECT_FALSE(config.IsWebUIEnabled(profile()));
+}
+
+TEST_F(DrivePickerHostUIGeminiEnterpriseTest,
+       IsWebUIEnabled_ComposeboxFeatureEnabled) {
+  DrivePickerHostUIConfig config;
+  feature_list_.InitWithFeatures({omnibox::kComposeboxDriveContextMenuOption},
+                                 {features::kGlicDrivePicker});
+  EXPECT_TRUE(DrivePickerHostUIConfig::IsEnabled(profile()));
+  EXPECT_TRUE(config.IsWebUIEnabled(profile()));
+}
+
+TEST_F(DrivePickerHostUIGeminiEnterpriseTest,
+       BindInterfaceReportsBadMessageWhenDisabled) {
+  feature_list_.InitWithFeatures(
+      {features::kGlicDrivePicker, omnibox::kDrivePickerV2Scope},
+      {omnibox::kComposeboxDriveContextMenuOption});
+  content::TestWebUI test_web_ui;
+  test_web_ui.set_web_contents(web_contents());
+  DrivePickerHostUI controller(&test_web_ui);
+
+  mojo::Remote<drive_picker_host::mojom::DrivePickerHostHandler> handler;
+  mojo::test::BadMessageObserver bad_message_observer;
+  {
+    mojo::FakeMessageDispatchContext fake_dispatch_context;
+    controller.BindInterface(handler.BindNewPipeAndPassReceiver());
+  }
+  EXPECT_EQ(bad_message_observer.WaitForBadMessage(),
+            "The Drive picker host is disabled.");
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(handler.is_connected());
 }
 
 TEST_F(DrivePickerHostUITest, TriggerDrivePickerHostForwardsToUntrusted) {
@@ -286,6 +381,8 @@ TEST_F(DrivePickerHostUITest, TriggerDrivePickerHostForwardsToUntrusted) {
                   drive_picker_host::mojom::DrivePickerResultHandler>,
               drive_picker_host_untrusted::mojom::DrivePickerKeysPtr keys) {
             EXPECT_EQ(keys->oauth_token, kAccessToken);
+            EXPECT_FALSE(keys->is_glic);
+            EXPECT_FALSE(keys->app_id.empty());
             run_loop.Quit();
           });
   controller.TriggerDrivePickerHost(std::move(request));
@@ -294,6 +391,102 @@ TEST_F(DrivePickerHostUITest, TriggerDrivePickerHostForwardsToUntrusted) {
       kAccessToken, base::Time::Now() + base::Hours(1));
 
   run_loop.Run();
+}
+
+TEST_F(DrivePickerHostUITest, TriggerDrivePickerHostForwardsGlic) {
+  feature_list_.InitAndEnableFeature(features::kGlicDrivePicker);
+
+  identity_test_env()->MakePrimaryAccountAvailable(
+      kEmail, signin::ConsentLevel::kSignin);
+
+  content::TestWebUI test_web_ui;
+  test_web_ui.set_web_contents(web_contents());
+  DrivePickerHostUI controller(&test_web_ui);
+
+  MockDrivePickerBridge mock_bridge;
+  controller.SetBridge(mock_bridge.BindAndGetRemote());
+
+  MockResultHandler result_handler;
+  auto request = std::make_unique<drive_picker_host::DrivePickerHostRequest>(
+      drive_picker_host::DrivePickerHostRequest::RequestType::kPickerUi,
+      result_handler.BindAndGetRemote());
+  request->set_style(drive_picker_host::DrivePickerHostRequest::Style::kGlic);
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(mock_bridge, ShowDrivePicker(testing::_, testing::_))
+      .WillOnce(
+          [&run_loop](
+              mojo::PendingRemote<
+                  drive_picker_host::mojom::DrivePickerResultHandler>,
+              drive_picker_host_untrusted::mojom::DrivePickerKeysPtr keys) {
+            EXPECT_EQ(keys->oauth_token, kAccessToken);
+            EXPECT_TRUE(keys->is_glic);
+            EXPECT_TRUE(keys->app_id.empty());
+            run_loop.Quit();
+          });
+  controller.TriggerDrivePickerHost(std::move(request));
+
+  identity_test_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithToken(
+      kAccessToken, base::Time::Now() + base::Hours(1));
+
+  run_loop.Run();
+}
+
+TEST_F(DrivePickerHostUITest,
+       ConcurrentRequestWhileTokenFetchInFlightPreservesIsGlic) {
+  feature_list_.InitAndEnableFeature(features::kGlicDrivePicker);
+
+  identity_test_env()->MakePrimaryAccountAvailable(
+      kEmail, signin::ConsentLevel::kSignin);
+
+  content::TestWebUI test_web_ui;
+  test_web_ui.set_web_contents(web_contents());
+  DrivePickerHostUI controller(&test_web_ui);
+
+  MockDrivePickerBridge mock_bridge;
+  controller.SetBridge(mock_bridge.BindAndGetRemote());
+
+  MockResultHandler glic_result_handler;
+  auto glic_request =
+      std::make_unique<drive_picker_host::DrivePickerHostRequest>(
+          drive_picker_host::DrivePickerHostRequest::RequestType::kPickerUi,
+          glic_result_handler.BindAndGetRemote());
+  glic_request->set_style(
+      drive_picker_host::DrivePickerHostRequest::Style::kGlic);
+  controller.TriggerDrivePickerHost(std::move(glic_request));
+
+  // While the first request's token fetch is in flight, a second non-Glic
+  // request arrives and is rejected with kTokenFetchFailure without clobbering
+  // the in-flight Glic request's `is_glic` state.
+  MockResultHandler second_result_handler;
+  base::RunLoop second_error_loop;
+  EXPECT_CALL(
+      second_result_handler,
+      OnError(drive_picker_host::mojom::DrivePickerError::kTokenFetchFailure))
+      .WillOnce([&second_error_loop]() { second_error_loop.Quit(); });
+  auto second_request =
+      std::make_unique<drive_picker_host::DrivePickerHostRequest>(
+          drive_picker_host::DrivePickerHostRequest::RequestType::kPickerUi,
+          second_result_handler.BindAndGetRemote());
+  controller.TriggerDrivePickerHost(std::move(second_request));
+  second_error_loop.Run();
+
+  base::RunLoop show_loop;
+  EXPECT_CALL(mock_bridge, ShowDrivePicker(testing::_, testing::_))
+      .WillOnce(
+          [&show_loop](
+              mojo::PendingRemote<
+                  drive_picker_host::mojom::DrivePickerResultHandler>,
+              drive_picker_host_untrusted::mojom::DrivePickerKeysPtr keys) {
+            EXPECT_EQ(keys->oauth_token, kAccessToken);
+            EXPECT_TRUE(keys->is_glic);
+            EXPECT_TRUE(keys->app_id.empty());
+            show_loop.Quit();
+          });
+
+  identity_test_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithToken(
+      kAccessToken, base::Time::Now() + base::Hours(1));
+  show_loop.Run();
 }
 
 TEST_F(DrivePickerHostUITest, TriggerDrivePickerHostQueuesUntilBridgeBound) {
@@ -328,6 +521,48 @@ TEST_F(DrivePickerHostUITest, TriggerDrivePickerHostQueuesUntilBridgeBound) {
                   drive_picker_host::mojom::DrivePickerResultHandler>,
               drive_picker_host_untrusted::mojom::DrivePickerKeysPtr keys) {
             EXPECT_EQ(keys->oauth_token, kAccessToken);
+            EXPECT_FALSE(keys->is_glic);
+            EXPECT_FALSE(keys->app_id.empty());
+            run_loop.Quit();
+          });
+
+  identity_test_env()->WaitForAccessTokenRequestIfNecessaryAndRespondWithToken(
+      kAccessToken, base::Time::Now() + base::Hours(1));
+
+  run_loop.Run();
+}
+
+TEST_F(DrivePickerHostUITest,
+       TriggerDrivePickerHostQueuesGlicUntilBridgeBound) {
+  feature_list_.InitAndEnableFeature(features::kGlicDrivePicker);
+
+  identity_test_env()->MakePrimaryAccountAvailable(
+      kEmail, signin::ConsentLevel::kSignin);
+
+  content::TestWebUI test_web_ui;
+  test_web_ui.set_web_contents(web_contents());
+  DrivePickerHostUI controller(&test_web_ui);
+
+  MockResultHandler result_handler;
+  auto request = std::make_unique<drive_picker_host::DrivePickerHostRequest>(
+      drive_picker_host::DrivePickerHostRequest::RequestType::kPickerUi,
+      result_handler.BindAndGetRemote());
+  request->set_style(drive_picker_host::DrivePickerHostRequest::Style::kGlic);
+  controller.TriggerDrivePickerHost(std::move(request));
+
+  MockDrivePickerBridge mock_bridge;
+  controller.SetBridge(mock_bridge.BindAndGetRemote());
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(mock_bridge, ShowDrivePicker(testing::_, testing::_))
+      .WillOnce(
+          [&run_loop](
+              mojo::PendingRemote<
+                  drive_picker_host::mojom::DrivePickerResultHandler>,
+              drive_picker_host_untrusted::mojom::DrivePickerKeysPtr keys) {
+            EXPECT_EQ(keys->oauth_token, kAccessToken);
+            EXPECT_TRUE(keys->is_glic);
+            EXPECT_TRUE(keys->app_id.empty());
             run_loop.Quit();
           });
 

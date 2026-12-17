@@ -5,8 +5,6 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_CANVAS_OFFSCREENCANVAS2D_OFFSCREEN_CANVAS_RENDERING_CONTEXT_2D_H_
 #define THIRD_PARTY_BLINK_RENDERER_MODULES_CANVAS_OFFSCREENCANVAS2D_OFFSCREEN_CANVAS_RENDERING_CONTEXT_2D_H_
 
-#include <memory>
-
 #include "base/notreached.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_context_creation_attributes_core.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h"
@@ -15,8 +13,6 @@
 #include "third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.h"
 #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
 #include "third_party/blink/renderer/platform/graphics/canvas_2d_color_params.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_2d_resource_provider.h"
-#include "third_party/blink/renderer/platform/graphics/flush_for_image_listener.h"
 #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
 
 namespace blink {
@@ -76,31 +72,11 @@ class MODULES_EXPORT OffscreenCanvasRenderingContext2D final
   }
 
   // BaseRenderingContext2D implementation
-  int Width() const final;
-  int Height() const final;
-
   bool CanCreateBacking() final;
-
-  // Offscreen canvas doesn't have any notion of image orientation.
-  RespectImageOrientationEnum RespectImageOrientation() const final {
-    return kRespectImageOrientation;
-  }
-
-  Color GetCurrentColor() const final;
 
   MemoryManagedPaintCanvas* GetOrCreatePaintCanvas() final;
 
-  void WillDraw(const gfx::Rect& dirty_rect,
-                CanvasPerformanceMonitor::DrawType) final;
-
   sk_sp<PaintFilter> StateGetFilter() final;
-
-  bool HasAlpha() const final { return CreationAttributes().alpha; }
-  bool IsDesynchronized() const final {
-    return CreationAttributes().desynchronized;
-  }
-  void Dispose() override;
-  void LoseContext(LostContextMode) override;
 
   ImageBitmap* TransferToImageBitmap(ScriptState* script_state,
                                      ExceptionState& exception_state) final;
@@ -110,14 +86,8 @@ class MODULES_EXPORT OffscreenCanvasRenderingContext2D final
   scoped_refptr<ExportedCanvasResource> GetResourceForPushFrame(
       bool& should_call_push_frame) override;
 
-  CanvasRenderingContextHost* GetCanvasRenderingContextHost() const override;
-  ExecutionContext* GetTopExecutionContext() const override;
-
-  std::optional<cc::PaintRecord> FlushCanvas(FlushReason) override;
-
  protected:
   OffscreenCanvas* HostAsOffscreenCanvas() const final;
-  UniqueFontSelector* GetFontSelector() const final;
 
   bool WritePixels(const SkImageInfo& orig_info,
                    const void* pixels,
@@ -129,6 +99,7 @@ class MODULES_EXPORT OffscreenCanvasRenderingContext2D final
 
  private:
   void FinalizeFrame(FlushReason) final;
+  void ScheduleContextLostEvent() final;
 
   scoped_refptr<ExportedCanvasResource> ProduceCanvasResource(FlushReason);
 

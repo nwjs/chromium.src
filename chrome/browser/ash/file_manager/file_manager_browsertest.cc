@@ -53,6 +53,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/download_test_observer.h"
+#include "pdf/buildflags.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
@@ -274,7 +275,7 @@ IN_PROC_BROWSER_TEST_F(QuickOfficeForceFileDownloadEnabledBrowserTest,
   EXPECT_EQ(1u,
             download_observer->NumDownloadsSeenInState(DownloadItem::COMPLETE));
 
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> downloads;
   download_manager->GetAllDownloads(&downloads);
   ASSERT_EQ(1u, downloads.size());
 
@@ -595,14 +596,11 @@ WRAPPED_INSTANTIATE_TEST_SUITE_P(
         TestCase("openQuickViewVideo"),
         TestCase("openQuickViewVideoOnDrive"),
 #if BUILDFLAG(ENABLE_PDF)
-        TestCase("openQuickViewPdf").SetEnableOopifPdf(false),
-        TestCase("openQuickViewPdf").SetEnableOopifPdf(true),
-        TestCase("openQuickViewPdfPopup").SetEnableOopifPdf(false),
-        TestCase("openQuickViewPdfPopup").SetEnableOopifPdf(true),
+        TestCase("openQuickViewPdf"),
+        TestCase("openQuickViewPdfPopup"),
 #if !defined(ADDRESS_SANITIZER) || !defined(NDEBUG)
         // TODO(http://crbug.com/40818544): Flaky on ASan non-DEBUG.
-        TestCase("openQuickViewPdfPreviewsDisabled").SetEnableOopifPdf(false),
-        TestCase("openQuickViewPdfPreviewsDisabled").SetEnableOopifPdf(true),
+        TestCase("openQuickViewPdfPreviewsDisabled"),
 #endif  // !defined(ADDRESS_SANITIZER) || !defined(NDEBUG)
 #endif  // BUILDFLAG(ENABLE_PDF)
         TestCase("openQuickViewKeyboardUpDownChangesView"),
@@ -678,12 +676,11 @@ WRAPPED_INSTANTIATE_TEST_SUITE_P(
         TestCase("directoryTreeExpandFolderOnDelayExpansionVolume"),
         TestCase("directoryTreeExpandAndSelectedOnDragMove"),
         TestCase("directoryTreeClickDriveRootWhenMyDriveIsActive"),
-#if !defined(ADDRESS_SANITIZER) && !defined(MEMORY_SANITIZER) && defined(NDEBUG)
         // TODO(crbug.com/339374326): Flaking on
-        // "Linux Chromium OS ASan LSan Tests (1)" and on several dbg bots.
+        // "Linux Chromium OS ASan LSan Tests (1)", on several dbg bots, and on
+        // linux-chromeos-rel (TIMEOUT / EXCESSIVE_OUTPUT in waitUntilSelected).
         // TODO(crbug.com/577912018): Failing on "Linux ChromiumOS MSan Tests".
-        TestCase("directoryTreeHideExpandIconWhenLastSubFolderIsRemoved"),
-#endif
+        // TestCase("directoryTreeHideExpandIconWhenLastSubFolderIsRemoved"),
         TestCase("directoryTreeKeepDriveOrderAfterReconnected")));
 
 WRAPPED_INSTANTIATE_TEST_SUITE_P(

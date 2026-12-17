@@ -103,8 +103,6 @@ void MaybeDismissNotification() {
     config.features_disabled.push_back(kIOSReactivationNotifications);
   }
 
-  config.features_disabled.push_back(kIOSOneTimeDefaultBrowserNotification);
-
   return config;
 }
 
@@ -190,7 +188,7 @@ void MaybeDismissNotification() {
 }
 
 // Tests triggering and interacting with each of the Tips notifications.
-- (void)FLAKY_testTriggerNotifications {
+- (void)testTriggerNotifications {
   [SigninEarlGrey addFakeIdentity:[FakeSystemIdentity fakeIdentity1]];
   [ChromeEarlGreyUI waitForAppToIdle];
 

@@ -43,6 +43,7 @@
 #include "base/containers/flat_map.h"
 #include "base/feature_list.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/no_destructor.h"
 #include "base/strings/string_view_util.h"
 #include "net/http/http_content_disposition.h"
 #include "net/http/http_no_vary_search_data.h"
@@ -410,17 +411,9 @@ blink::ParsedHeadersPtr ConvertToBlink(const ParsedHeadersPtr& in) {
       in->client_hints_ignored_due_to_clear_site_data_header, in->xfo,
       ConvertToBlink(in->link_headers), ConvertToBlink(in->timing_allow_origin),
       ConvertToBlink(in->supports_loading_mode),
-      in->reporting_endpoints.has_value()
-          ? std::make_optional(ConvertToBlink(in->reporting_endpoints.value()))
-          : std::nullopt,
+      ConvertToBlink(in->reporting_endpoints),
       in->cookie_indices.has_value()
           ? std::make_optional(ConvertToBlink(in->cookie_indices.value()))
-          : std::nullopt,
-      in->avail_language.has_value()
-          ? std::make_optional(ConvertToBlink(in->avail_language.value()))
-          : std::nullopt,
-      in->content_language.has_value()
-          ? std::make_optional(ConvertToBlink(in->content_language.value()))
           : std::nullopt,
       ConvertToBlink(in->no_vary_search_with_parse_error),
       in->allow_cross_origin_event_reporting,
@@ -442,12 +435,11 @@ const Vector<AtomicString>& ReplaceHeaders() {
   // The list of response headers that we do not copy from the original
   // response when generating a ResourceResponse for a MIME payload.
   // Note: this is called only on the main thread.
-  DEFINE_STATIC_LOCAL(
-      Vector<AtomicString>, headers,
-      ({http_names::kLowerContentType, http_names::kLowerContentLength,
-        http_names::kLowerContentDisposition, http_names::kLowerContentRange,
-        http_names::kLowerRange, http_names::kLowerSetCookie}));
-  return headers;
+  static base::NoDestructor<Vector<AtomicString>> headers(
+      {http_names::kLowerContentType, http_names::kLowerContentLength,
+       http_names::kLowerContentDisposition, http_names::kLowerContentRange,
+       http_names::kLowerRange, http_names::kLowerSetCookie});
+  return *headers;
 }
 
 bool IsWhitespace(UChar chr) {

@@ -6,7 +6,7 @@ import {LineFocusCursorMoveMode, LineFocusLineStyleMode, LineFocusModel, LineFoc
 import type {LineFocusMoveMode, MoveModeDelegate, NodeStore, SpeechController} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 import {assertDeepEquals, assertEquals, assertFalse, assertGT, assertLT, assertNotEquals, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
 
-import {setupTestEnvironment} from './common.js';
+import {applyContainerStyles, createShortContainer, createWordSegment, setupTestEnvironment} from './common.js';
 import type {TestMetricsBrowserProxy} from './test_metrics_browser_proxy.js';
 import type {TestVisualBrowserProxy} from './test_visual_browser_proxy.js';
 
@@ -17,6 +17,7 @@ suite('LineFocusMoveMode', () => {
   let delegate: MoveModeDelegate;
   let notifiedContentPositionChange: boolean;
   let notifiedVisualPositionChange: boolean;
+  let scrollCallCount: number;
   let scrollDiffReceived: number;
   let instantScrollReceived: boolean|undefined;
   let bufferValReceived: boolean|undefined;
@@ -33,23 +34,6 @@ suite('LineFocusMoveMode', () => {
 
   function getSpeechLines(): number {
     return metricsBrowserProxy.getCallCount('incrementLineFocusSpeechLines');
-  }
-
-  function applyContainerStyles(container: HTMLElement): void {
-    container.style.whiteSpace = 'pre';
-    container.style.width = 'max-content';
-    container.style.margin = '0';
-    container.style.fontSize = '20px';
-    container.style.lineHeight = '2';
-  }
-
-  function createShortContainer(): HTMLElement {
-    const container = document.createElement('p');
-    container.innerText =
-        'I\'ve heard it said\nThat people come into our lives\nfor a reason.\n';
-    applyContainerStyles(container);
-    document.body.appendChild(container);
-    return container;
   }
 
   function createSuperscriptContainer(): HTMLElement {
@@ -102,8 +86,32 @@ suite('LineFocusMoveMode', () => {
     return {scroller, container};
   }
 
+  function createScrollableContainer(
+      heightPx: number = 400, paddingTopPx: number = 500,
+      paddingBottomPx: number = 500,
+      container: HTMLElement = createShortContainer()):
+      {scroller: HTMLElement, container: HTMLElement} {
+    const scroller = document.createElement('div');
+    scroller.className = 'sp-scroller';
+    scroller.style.overflowY = 'auto';
+    scroller.style.height = `${heightPx}px`;
+    container.style.paddingTop = `${paddingTopPx}px`;
+    container.style.paddingBottom = `${paddingBottomPx}px`;
+    scroller.appendChild(container);
+    document.body.appendChild(scroller);
+    return {scroller, container};
+  }
+
   function getTextBoundsTops(): number[] {
     return model.getTextBounds().map(rect => rect.top);
+  }
+
+  // Swaps in placeholder bounds, which onScrollEnd() keeps if it skips
+  // re-measuring the real lines.
+  function assertScrollEndSkipsRemeasure(mode: LineFocusMoveMode): void {
+    model.setTextBounds([new DOMRect(0, 500, 10, 10)]);
+    mode.onScrollEnd(0);
+    assertDeepEquals([500], getTextBoundsTops());
   }
 
   setup(() => {
@@ -122,6 +130,7 @@ suite('LineFocusMoveMode', () => {
     instantScrollReceived = undefined;
     notifiedContentPositionChange = false;
     notifiedVisualPositionChange = false;
+    scrollCallCount = 0;
     scrollDiffReceived = 0;
     bufferValReceived = undefined;
     delegate = {
@@ -132,6 +141,7 @@ suite('LineFocusMoveMode', () => {
         notifiedVisualPositionChange = true;
       },
       notifyScroll(diff, instant) {
+        scrollCallCount++;
         scrollDiffReceived = diff;
         instantScrollReceived = instant;
       },
@@ -367,6 +377,167 @@ suite('LineFocusMoveMode', () => {
           1, metricsBrowserProxy.getCallCount('incrementLineFocusSpeechLines'));
     });
 
+    function setupScrollableStaticMode(
+        textContainer: HTMLElement = createShortContainer()):
+        {scroller: HTMLElement, container: HTMLElement} {
+      const {scroller, container} =
+          createScrollableContainer(400, 500, 500, textContainer);
+      nodeStore.setDomNode(container, 1);
+      mode.onActivated(container, 400);
+      mode.onScrollEnd(0);
+      scrollCallCount = 0;
+      mockLinesCounters();
+      return {scroller, container};
+    }
+
+    test(
+        'onWordBoundary deduplicates in-flight smooth scroll on same line',
+        () => {
+          const {scroller, container} = setupScrollableStaticMode();
+          const node = ReadAloudNode.create(container);
+          const word1 = createWordSegment(node, 'I\'ve heard it said', 'I\'ve');
+          const word2 = createWordSegment(node, 'I\'ve heard it said', 'heard');
+
+          mode.onWordBoundary(word1);
+          assertEquals(1, scrollCallCount);
+          assertEquals(1, getSpeechLines());
+          assertTrue(model.getInitiatedScroll());
+
+          // Simulate an in-progress smooth scroll before scrollend fires.
+          scroller.scrollTop = 100;
+          mode.onScroll();
+          mode.onWordBoundary(word2);
+
+          assertEquals(1, scrollCallCount);
+          assertEquals(1, getSpeechLines());
+        });
+
+    test(
+        'onWordBoundary scrolls when speech moves to a new line mid-scroll',
+        () => {
+          const {scroller, container} = setupScrollableStaticMode();
+          const node = ReadAloudNode.create(container);
+          const line1Word =
+              createWordSegment(node, 'I\'ve heard it said', 'I\'ve');
+          const line2Word1 = createWordSegment(
+              node, 'That people come into our lives', 'people');
+          const line2Word2 = createWordSegment(
+              node, 'That people come into our lives', 'come');
+
+          mode.onWordBoundary(line1Word);
+          assertEquals(1, scrollCallCount);
+          assertEquals(1, getSpeechLines());
+
+          scroller.scrollTop = 100;
+          mode.onScroll();
+          mode.onWordBoundary(line2Word1);
+
+          assertEquals(2, scrollCallCount);
+          assertEquals(2, getSpeechLines());
+          assertTrue(model.getInitiatedScroll());
+
+          // Subsequent words on the new line deduplicate against its target.
+          mode.onWordBoundary(line2Word2);
+          assertEquals(2, scrollCallCount);
+          assertEquals(2, getSpeechLines());
+        });
+
+    test('onWordBoundary deduplicates superscript on the same line', () => {
+      const container = document.createElement('p');
+      applyContainerStyles(container);
+      const before = document.createTextNode('I\'ve heard');
+      const sup = document.createElement('sup');
+      sup.textContent = '12';
+      const after = document.createTextNode(
+          ' it said\nThat people come into our lives\nfor a reason.\n');
+      container.append(before, sup, after);
+      document.body.appendChild(container);
+      const {scroller} = setupScrollableStaticMode(container);
+      // The superscript sits more than the 2px tolerance above the line, but
+      // snaps to the same line, so it doesn't restart the scroll.
+      const beforeRange = document.createRange();
+      beforeRange.selectNodeContents(before);
+      assertGT(
+          beforeRange.getBoundingClientRect().top -
+              sup.getBoundingClientRect().top,
+          2);
+
+      mode.onWordBoundary(
+          [{node: ReadAloudNode.create(before), start: 0, length: 4}]);
+      assertEquals(1, scrollCallCount);
+      assertEquals(1, getSpeechLines());
+
+      scroller.scrollTop = 100;
+      mode.onScroll();
+      mode.onWordBoundary(
+          [{node: ReadAloudNode.create(sup.firstChild!), start: 0, length: 2}]);
+      mode.onWordBoundary(
+          [{node: ReadAloudNode.create(after), start: 4, length: 4}]);
+      assertEquals(1, scrollCallCount);
+      assertEquals(1, getSpeechLines());
+    });
+
+    test('onWordBoundary resets deduplication target on scrollend', () => {
+      const {scroller, container} = setupScrollableStaticMode();
+      const node = ReadAloudNode.create(container);
+      const word1 = createWordSegment(node, 'I\'ve heard it said', 'I\'ve');
+      const word2 = createWordSegment(node, 'I\'ve heard it said', 'heard');
+
+      mode.onWordBoundary(word1);
+      assertEquals(1, scrollCallCount);
+      assertEquals(1, getSpeechLines());
+
+      // Finish scrolling short of the target so the line remains off-center.
+      scroller.scrollTop = 100;
+      mode.onScroll();
+      mode.onScrollEnd(100);
+
+      mode.onWordBoundary(word2);
+      assertEquals(2, scrollCallCount);
+      assertEquals(2, getSpeechLines());
+    });
+
+    test(
+        'onWordBoundary resets deduplication target on text locations change',
+        () => {
+          const {container} = setupScrollableStaticMode();
+          const node = ReadAloudNode.create(container);
+          const word1 = createWordSegment(node, 'I\'ve heard it said', 'I\'ve');
+          const word2 = createWordSegment(node, 'I\'ve heard it said', 'heard');
+
+          mode.onWordBoundary(word1);
+          assertEquals(1, scrollCallCount);
+          assertEquals(1, getSpeechLines());
+          assertTrue(model.getInitiatedScroll());
+
+          mode.onTextLocationsChange(container, 400);
+
+          mode.onWordBoundary(word2);
+          assertEquals(2, scrollCallCount);
+          assertEquals(2, getSpeechLines());
+        });
+
+    test(
+        'onWordBoundary does not deduplicate after snapToNextLine scroll',
+        () => {
+          const {container} = setupScrollableStaticMode();
+          const node = ReadAloudNode.create(container);
+          const word1 = createWordSegment(node, 'I\'ve heard it said', 'I\'ve');
+          const word2 = createWordSegment(node, 'I\'ve heard it said', 'heard');
+
+          mode.onWordBoundary(word1);
+          assertEquals(1, scrollCallCount);
+          assertEquals(1, getSpeechLines());
+
+          assertTrue(mode.snapToNextLine(/*isForward=*/ true));
+          assertEquals(2, scrollCallCount);
+          assertTrue(model.getInitiatedScroll());
+
+          mode.onWordBoundary(word2);
+          assertEquals(3, scrollCallCount);
+          assertEquals(2, getSpeechLines());
+        });
+
     test('onMouseMove does nothing', () => {
       mode.onMouseMove(101);
       assertFalse(notifiedContentPositionChange);
@@ -518,16 +689,55 @@ suite('LineFocusMoveMode', () => {
           40, metricsBrowserProxy.getArgs('addLineFocusScrollDistance')[0]);
     });
 
-    test('onScrollEnd re-measures text bounds', () => {
-      const container = createShortContainer();
-      mode.onTextLocationsChange(container, defaultHeight);
-      model.setTextBounds([new DOMRect(0, 500, 10, 10)]);
+    test(
+        'onScrollEnd skips remeasurement and shifts bounds when dimensions ' +
+            'unchanged',
+        () => {
+          const {scroller, container} = createScrollableContainer();
+          mode.onActivated(container, 400);
+          // Swap in placeholder bounds so the test can tell what happened: a
+          // re-measure would replace them with the real lines, while shifting
+          // only moves them by the scroll.
+          model.setTextBounds([new DOMRect(0, 500, 10, 10)]);
 
-      mode.onScrollEnd(0);
+          scroller.scrollTop = 50;
+          mode.onScrollEnd(50);
 
-      assertGT(model.getTextBounds().length, 0);
-      assertNotEquals(500, model.getTextBounds()[0]!.top);
-    });
+          assertDeepEquals([450], getTextBoundsTops());
+        });
+
+    test(
+        'onScrollEnd remeasures text bounds when container height changes',
+        () => {
+          const {container} = createScrollableContainer();
+          mode.onTextLocationsChange(container, 400);
+          assertEquals(3, model.getTextBounds().length);
+
+          container.appendChild(document.createTextNode('Another line\n'));
+          mode.onScrollEnd(0);
+          assertEquals(4, model.getTextBounds().length);
+
+          // A later scrollend at the new height doesn't re-measure.
+          assertScrollEndSkipsRemeasure(mode);
+        });
+
+    test(
+        'onScrollEnd remeasures text bounds when container width changes',
+        () => {
+          const {container} = createScrollableContainer();
+          mode.onTextLocationsChange(container, 400);
+          const initialHeight = container.offsetHeight;
+          model.setTextBounds([new DOMRect(0, 500, 10, 10)]);
+
+          container.style.width = `${container.offsetWidth + 100}px`;
+          assertEquals(initialHeight, container.offsetHeight);
+          mode.onScrollEnd(0);
+          assertEquals(3, model.getTextBounds().length);
+          assertNotEquals(500, model.getTextBounds()[0]!.top);
+
+          // A later scrollend at the new width doesn't re-measure.
+          assertScrollEndSkipsRemeasure(mode);
+        });
 
     test('onScrollEnd ignores pending scroll buffer adjustment', () => {
       const {scroller, container} = createScrolledContainer();
@@ -768,6 +978,62 @@ suite('LineFocusMoveMode', () => {
       assertFalse(model.getInitiatedScroll());
       assertEquals(45, model.getLastScrollTop());
     });
+
+    test(
+        'onActivated from static clamps focal point to single line title',
+        () => {
+          const container = document.createElement('p');
+          container.innerText = 'Single line title';
+          applyContainerStyles(container);
+          container.style.paddingTop = '200px';
+          document.body.appendChild(container);
+          model.setSessionActive(true);
+          model.setCurrentLineIndex(null);
+          model.setFocalPoint(500);
+          delegate.notifyScrollBuffer = (buffer) => {
+            container.style.paddingTop = buffer ? '200px' : '0px';
+          };
+
+          mode.onActivated(container, defaultHeight);
+
+          assertEquals(
+              styleMode.getFocalPointForRect(model.getTextBounds()[0]!),
+              model.getFocalPoint());
+        });
+
+    test('onActivated clamps window focal point to last full window', () => {
+      const container = createShortContainer();
+      model.setSessionActive(true);
+      model.setCurrentLineIndex(null);
+      model.setFocalPoint(500);
+
+      createWindowMode().onActivated(container, defaultHeight);
+
+      // The 3-line window covers all 3 lines, so it centers on them.
+      const bounds = model.getTextBounds();
+      assertEquals(3, bounds.length);
+      assertEquals(
+          (bounds[0]!.top + bounds[2]!.bottom) / 2, model.getFocalPoint());
+    });
+
+    test(
+        'onActivated clamps snapped index when switching to underline on ' +
+            'single line',
+        () => {
+          const container = document.createElement('p');
+          container.innerText = 'Single line title';
+          applyContainerStyles(container);
+          document.body.appendChild(container);
+          model.setSessionActive(true);
+          model.setCurrentLineIndex(1);
+
+          mode.onActivated(container, defaultHeight);
+
+          assertEquals(0, model.getCurrentLineIndex());
+          assertEquals(
+              styleMode.getFocalPointForRect(model.getTextBounds()[0]!),
+              model.getFocalPoint());
+        });
 
     test('onActivated notifies delegate of no scroll buffer', () => {
       const container = createShortContainer();
@@ -1010,6 +1276,53 @@ suite('LineFocusMoveMode', () => {
           assertGT(scrollDiffReceived, 0);
           assertEquals(
               preScrollLineBottom - scrollDiffReceived, model.getFocalPoint());
+        });
+
+    test(
+        'onWordBoundary deduplicates same-line word before scrollend after ' +
+            'instant scroll',
+        () => {
+          const lines =
+              Array.from({length: 10}, (_, i) => `Line ${i} first second`);
+          const container = document.createElement('p');
+          applyContainerStyles(container);
+          container.textContent = lines.join('\n');
+          const {scroller} = createScrollableContainer(100, 0, 200, container);
+          nodeStore.setDomNode(container, 1);
+          // Simulate a partial instant scroll so line 5 stays off-screen until
+          // scrollend, checking the line's position is saved before the
+          // instant scroll moves scrollTop.
+          delegate.notifyScroll = (diff, instant) => {
+            scrollCallCount++;
+            if (instant) {
+              scroller.scrollTop += Math.trunc(diff / 2);
+            }
+          };
+
+          mode.onActivated(container, 100);
+          mode.onMouseMove(10);
+          speechController.isSpeechActive = () => true;
+          scrollCallCount = 0;
+          mockLinesCounters();
+
+          const node = ReadAloudNode.create(container);
+          const line5Word1 = createWordSegment(node, lines[5]!, 'first');
+          const line5Word2 = createWordSegment(node, lines[5]!, 'second');
+
+          mode.onWordBoundary(line5Word1);
+          assertEquals(1, scrollCallCount);
+          assertGT(scroller.scrollTop, 0);
+          assertGT(model.getTextBounds()[5]!.bottom, model.getMaxY());
+          assertEquals(1, getSpeechLines());
+
+          // Advance scrollTop without scrollend so line 5 moves on screen but
+          // stays off-screen.
+          scroller.scrollTop += 10;
+          notifiedContentPositionChange = false;
+          mode.onWordBoundary(line5Word2);
+          assertEquals(1, scrollCallCount);
+          assertEquals(1, getSpeechLines());
+          assertFalse(notifiedContentPositionChange);
         });
 
     test('onMouseMove adds mouse distance', () => {
@@ -1422,6 +1735,37 @@ suite('LineFocusMoveMode', () => {
           mode.onScrollEnd(100);
 
           assertTrue(notifiedVisualPositionChange);
+        });
+
+    test(
+        'onScrollEnd skips remeasurement when container dimensions unchanged',
+        () => {
+          const {scroller, container} = createScrollableContainer();
+          mode.onActivated(container, 400);
+          // Swap in placeholder bounds so the test can tell what happened: a
+          // re-measure would replace them with the real lines, while shifting
+          // only moves them by the scroll.
+          model.setTextBounds([new DOMRect(0, 500, 10, 10)]);
+
+          scroller.scrollTop = 40;
+          mode.onScrollEnd(40);
+
+          assertDeepEquals([460], getTextBoundsTops());
+        });
+
+    test(
+        'onScrollEnd remeasures text bounds when container dimensions change',
+        () => {
+          const {container} = createScrollableContainer();
+          mode.onActivated(container, 400);
+          assertEquals(3, model.getTextBounds().length);
+
+          container.appendChild(document.createTextNode('Another line\n'));
+          mode.onScrollEnd(0);
+          assertEquals(4, model.getTextBounds().length);
+
+          // A later scrollend at the new height doesn't re-measure.
+          assertScrollEndSkipsRemeasure(mode);
         });
 
     test('snapToNextLine moves by line', () => {

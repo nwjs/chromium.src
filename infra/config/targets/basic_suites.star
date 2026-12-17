@@ -48,8 +48,21 @@ targets.legacy_basic_suite(
 targets.legacy_basic_suite(
     name = "chrome_android_finch_smoke_tests",
     tests = {
-        "variations_android_smoke_tests": targets.legacy_test_config(),
-        "variations_webview_smoke_tests": targets.legacy_test_config(),
+        "variations_android_desktop_smoke_tests": targets.legacy_test_config(
+            mixins = [
+                "17-desktop-x64-emulator",
+            ],
+        ),
+        "variations_android_smoke_tests": targets.legacy_test_config(
+            mixins = [
+                "11-x86-emulator",
+            ],
+        ),
+        "variations_webview_smoke_tests": targets.legacy_test_config(
+            mixins = [
+                "11-x86-emulator",
+            ],
+        ),
     },
 )
 
@@ -1457,6 +1470,20 @@ targets.legacy_basic_suite(
 )
 
 targets.legacy_basic_suite(
+    name = "litert_conversation_e2e_tests_gpu_suite",
+    tests = {
+        "litert_conversation_e2e_tests_gpu": targets.legacy_test_config(),
+    },
+)
+
+targets.legacy_basic_suite(
+    name = "litert_conversation_e2e_tests_cpu_suite",
+    tests = {
+        "litert_conversation_e2e_tests_cpu": targets.legacy_test_config(),
+    },
+)
+
+targets.legacy_basic_suite(
     name = "litert_lm_advanced_main_legacy_tests_cpu_suite",
     tests = {
         "litert_lm_advanced_main_legacy_tests_cpu": targets.legacy_test_config(),
@@ -1470,24 +1497,11 @@ targets.legacy_basic_suite(
     },
 )
 
-targets.legacy_basic_suite(
-    name = "openscreen_chromium_gtests",
-    tests = {
-        "cast_unittests": targets.legacy_test_config(),
-        "components_unittests": targets.legacy_test_config(
-            swarming = targets.swarming(
-                shards = 2,
-            ),
-        ),
-        "media_unittests": targets.legacy_test_config(),
-        "openscreen_unittests": targets.legacy_test_config(),
-    },
-)
-
 _CHROME_AI_WPT_TEST_CONFIG = targets.legacy_test_config(
     mixins = [
         "has_native_resultdb_integration",
         "blink_tests_write_run_histories",
+        "chrome_ai_wpt_component_cache",
     ],
     # Hardcoded '--child-processes=1' to enforce sequential execution by default
     # and prevent timeouts. The slower x64 builders are sharded to 8 shards
@@ -1511,6 +1525,7 @@ _CHROME_AI_WPT_GPU_HIGH_TIER_TEST_CONFIG = targets.legacy_test_config(
     mixins = [
         "has_native_resultdb_integration",
         "blink_tests_write_run_histories",
+        "chrome_ai_wpt_component_cache",
     ],
     # Hardcoded '--child-processes=1' to enforce sequential execution by default
     # and prevent timeouts. The slower x64 builders are sharded to 8 shards
@@ -1731,6 +1746,11 @@ targets.legacy_basic_suite(
                 # Ensure that the platform-specific backends are disabled so
                 # that TFLite is used.
                 "--additional-driver-flag=--disable-features=WebNNCoreML,WebNNDirectML,WebNNOnnxRuntime",
+                # Enable Vulkan and prefer the discrete GPU so Dawn WebGPU
+                # exposes the hardware NVIDIA Vulkan adapter on Linux X11 for
+                # in-renderer LiteRT GPU execution.
+                "--additional-driver-flag=--enable-features=Vulkan",
+                "--additional-driver-flag=--use-webgpu-power-preference=default-high-performance",
                 "--ignore-default-expectations",
                 "--additional-expectations=../../third_party/blink/web_tests/OptimizationGuideExpectations",
                 "--test-launcher-filter-file=../../third_party/blink/web_tests/TestLists/optimization_guide.filter",

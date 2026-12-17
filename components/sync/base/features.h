@@ -7,6 +7,7 @@
 
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
+#include "build/build_config.h"
 
 namespace syncer {
 
@@ -36,8 +37,10 @@ BASE_DECLARE_FEATURE(kSyncGeminiThread);
 // Enables syncing of Encrypted Tab Context across devices.
 BASE_DECLARE_FEATURE(kSyncEncryptedTabContext);
 
+#if BUILDFLAG(IS_IOS)
 // Enables syncing of themes across iOS devices.
 BASE_DECLARE_FEATURE(kSyncThemesIos);
+#endif  // BUILDFLAG(IS_IOS)
 
 // Enables syncing of New Tab Page customization themes on Android.
 BASE_DECLARE_FEATURE(kNewTabPageCustomizationThemeSync);
@@ -52,7 +55,7 @@ BASE_DECLARE_FEATURE(kSyncNotebook);
 BASE_DECLARE_FEATURE(kSyncJourney);
 
 // Enables syncing entity suppression records for Autofill AI.
-BASE_DECLARE_FEATURE(kSyncAutofillEntitySuppression);
+BASE_DECLARE_FEATURE_WITH_COUNTRY_RESTRICTIONS(kSyncAutofillEntitySuppression);
 
 #if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_IOS)
 // Flag that controls Uno fast-follow features which are:
@@ -77,11 +80,6 @@ BASE_DECLARE_FEATURE(kSyncEnableContactInfoDataTypeForCustomPassphraseUsers);
 bool IsContactInfoDataTypeForCustomPassphraseUsersEnabled();
 
 BASE_DECLARE_FEATURE(kSyncEnableContactInfoDataTypeForDasherUsers);
-
-// Returns true if replacing sync promos with sign-in promos is enabled.
-// Always returns true on all platforms.
-// TODO(crbug.com/40067025): Remove this function and clean up callers.
-bool IsReplaceSyncPromosWithSignInPromosEnabled();
 
 // AutofillAi is launched globally on desktop, but restricted to certain
 // countries on mobile.
@@ -195,6 +193,10 @@ BASE_DECLARE_FEATURE(kCrossDeviceTabsInAppMenu);
 
 // If enabled, tracks metrics about the user's storage of data on other devices.
 BASE_DECLARE_FEATURE(kSyncRecordDeviceStatisticsMetrics);
+
+// If enabled, adds random jitter to the scheduled time for recording device
+// statistics metrics.
+BASE_DECLARE_FEATURE(kSyncRecordDeviceStatisticsMetricsJitter);
 
 }  // namespace syncer
 

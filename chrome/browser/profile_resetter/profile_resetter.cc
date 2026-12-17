@@ -25,6 +25,7 @@
 #include "chrome/browser/file_system_access/file_system_access_permission_context_factory.h"
 #include "chrome/browser/google/google_brand.h"
 #include "chrome/browser/net/system_network_context_manager.h"
+#include "chrome/browser/new_tab_page/prefs/ntp_prefs.h"
 #include "chrome/browser/profile_resetter/brandcode_config_fetcher.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search/background/ntp_custom_background_service.h"
@@ -33,7 +34,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.h"
+#include "chrome/browser/ui/webui/cr_components/most_visited/most_visited_pref_observer.h"
 #include "chrome/common/pref_names.h"
 #include "components/browsing_data/content/browsing_data_helper.h"
 #include "components/content_settings/core/browser/content_settings_info.h"
@@ -45,8 +46,6 @@
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/search_engines/enterprise/enterprise_search_manager.h"
-#include "components/search_engines/search_engines_pref_names.h"
-#include "components/search_engines/template_url_prepopulate_data.h"
 #include "components/search_engines/template_url_service.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -150,7 +149,9 @@ void ProfileResetter::ResetSettings(
       master_settings = config_fetcher_->GetSettings();
       config_fetcher_.reset();
     } else {
-      CHECK(brandcode_.empty(), base::NotFatalUntil::M163);
+      // TODO(crbug.com/580636758): CHECK-exclusion: Convert to a
+      // CHECK once we are confident it won't be triggered.
+      DCHECK(brandcode_.empty());
     }
 
     // If failed to fetch BrandcodedDefaultSettings or this is an organic
@@ -255,16 +256,6 @@ void ProfileResetter::ResetDefaultSearchEngine() {
   if (template_url_service_->loaded()) {
     PrefService* prefs = profile_->GetPrefs();
     CHECK(prefs, base::NotFatalUntil::M163);
-    TemplateURLPrepopulateData::ClearPrepopulatedEnginesInPrefs(
-        profile_->GetPrefs());
-    std::optional<base::ListValue> search_engines(
-        master_settings_->GetSearchProviderOverrides());
-    if (search_engines.has_value()) {
-      // This Chrome distribution channel provides a custom search engine. We
-      // must reset to it.
-      prefs->SetList(prefs::kSearchProviderOverrides,
-                     std::move(search_engines).value());
-    }
 
     template_url_service_->RepairPrepopulatedSearchEngines();
     template_url_service_->RepairStarterPackEngines();
@@ -446,7 +437,8 @@ void ProfileResetter::ResetShortcuts() {
 
 void ProfileResetter::ResetNtpCustomizations() {
   NtpCustomBackgroundService::ResetProfilePrefs(profile_);
-  NewTabPageUI::ResetProfilePrefs(profile_->GetPrefs());
+  MostVisitedPrefObserver::ResetProfilePrefs(profile_->GetPrefs());
+  ntp_prefs::ResetProfilePrefs(profile_->GetPrefs());
   MarkAsDone(NTP_CUSTOMIZATIONS);
 }
 

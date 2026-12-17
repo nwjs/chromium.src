@@ -65,29 +65,36 @@ TreeViewExample::~TreeViewExample() {
 void TreeViewExample::CreateExampleView(View* container) {
   // Add some sample data.
   ui::TreeModelNode* colors_node =
-      model_.GetRoot()->Add(std::make_unique<ui::TreeModelNode>(
-                                GetStringUTF16(IDS_TREE_VIEW_COLOR_NODE_LABEL)),
-                            0);
-  colors_node->Add(std::make_unique<ui::TreeModelNode>(
-                       GetStringUTF16(IDS_TREE_VIEW_COLOR_RED_LABEL)),
-                   0);
-  colors_node->Add(std::make_unique<ui::TreeModelNode>(
-                       GetStringUTF16(IDS_TREE_VIEW_COLOR_GREEN_LABEL)),
-                   1);
-  colors_node->Add(std::make_unique<ui::TreeModelNode>(
-                       GetStringUTF16(IDS_TREE_VIEW_COLOR_BLUE_LABEL)),
-                   2);
+      model_.Add(model_.GetRoot(),
+                 std::make_unique<ui::TreeModelNode>(
+                     GetStringUTF16(IDS_TREE_VIEW_COLOR_NODE_LABEL)),
+                 0);
+  model_.Add(colors_node,
+             std::make_unique<ui::TreeModelNode>(
+                 GetStringUTF16(IDS_TREE_VIEW_COLOR_RED_LABEL)),
+             0);
+  model_.Add(colors_node,
+             std::make_unique<ui::TreeModelNode>(
+                 GetStringUTF16(IDS_TREE_VIEW_COLOR_GREEN_LABEL)),
+             1);
+  model_.Add(colors_node,
+             std::make_unique<ui::TreeModelNode>(
+                 GetStringUTF16(IDS_TREE_VIEW_COLOR_BLUE_LABEL)),
+             2);
 
   ui::TreeModelNode* sheep_node =
-      model_.GetRoot()->Add(std::make_unique<ui::TreeModelNode>(
-                                GetStringUTF16(IDS_TREE_VIEW_SHEEP_NODE_LABEL)),
-                            0);
-  sheep_node->Add(std::make_unique<ui::TreeModelNode>(
-                      GetStringUTF16(IDS_TREE_VIEW_SHEEP1_LABEL)),
-                  0);
-  sheep_node->Add(std::make_unique<ui::TreeModelNode>(
-                      GetStringUTF16(IDS_TREE_VIEW_SHEEP2_LABEL)),
-                  1);
+      model_.Add(model_.GetRoot(),
+                 std::make_unique<ui::TreeModelNode>(
+                     GetStringUTF16(IDS_TREE_VIEW_SHEEP_NODE_LABEL)),
+                 0);
+  model_.Add(sheep_node,
+             std::make_unique<ui::TreeModelNode>(
+                 GetStringUTF16(IDS_TREE_VIEW_SHEEP1_LABEL)),
+             0);
+  model_.Add(sheep_node,
+             std::make_unique<ui::TreeModelNode>(
+                 GetStringUTF16(IDS_TREE_VIEW_SHEEP2_LABEL)),
+             1);
 
   auto tree_view = std::make_unique<TreeView>();
   tree_view->set_context_menu_controller(this);
@@ -156,7 +163,7 @@ void TreeViewExample::RemoveSelectedNode() {
   ui::TreeModelNode* selected_node = tree_view_->GetSelectedNode();
   CHECK(selected_node, base::NotFatalUntil::M163);
   CHECK_NE(model_.GetRoot(), selected_node, base::NotFatalUntil::M163);
-  model_.Remove(selected_node->parent(), selected_node);
+  model_.Remove(selected_node);
 }
 
 void TreeViewExample::SetSelectedNodeTitle() {
@@ -220,7 +227,7 @@ void TreeViewExample::ExecuteCommand(int command_id, int event_flags) {
       tree_view_->StartEditing(selected_node);
       break;
     case ID_REMOVE:
-      model_.Remove(selected_node->parent(), selected_node);
+      model_.Remove(selected_node);
       break;
     case ID_ADD:
       AddNewNode();

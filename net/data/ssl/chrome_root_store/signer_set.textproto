@@ -1,7 +1,7 @@
 timestamp: {
-  seconds: 1793289600
+  seconds: 1794949200
 }
-version: "3.0.0"
+version: "5.0.0"
 compatibility_version: 1
 operators: {
   name: "mtcs.dev Test CA Operator"
@@ -23,19 +23,23 @@ operators: {
   name: "DigiCert, Inc."
   email: "plants.labs@digicert.com"
 }
+operators: {
+  name: "Sectigo"
+  email: "mtcops@sectigo.com"
+}
 issuers: {
-  friendly_name: "mtcs.dev Test CA 1"
-  base_id: "11129.11.99.1"
+  friendly_name: "mtcs.dev Test CA 2"
+  base_id: "11129.11.99.3"
   state_history: {
     state: STATE_USABLE
     state_start: {
-      seconds: 1783375200
+      seconds: 1794448800
     }
   }
   operator_history: {
     name: "mtcs.dev Test CA Operator"
     operator_start: {
-      seconds: 1783375200
+      seconds: 1794448800
     }
   }
   base_url: "https://ca1.test.mtcs.dev"
@@ -44,10 +48,10 @@ issuers: {
   max_cert_lifetime: {
     seconds: 604800
   }
-  key_sha256: "2bd288b3912f358a79a5adeaf96b5df984edcf02e01b21613efd0f1864cfc72d"
+  key_sha256: "7bbfaa42246a53c5ef3371bda4bf980258584467bf914967365c52795481030a"
   min_log_number: 1
   signature_algorithm: SIGNATURE_ALGORITHM_ML_DSA44
-  spec_version: SPEC_VERSION_DRAFT05
+  spec_version: SPEC_VERSION_DRAFT07
 }
 issuers: {
   friendly_name: "TrustAsia Test CA 3"
@@ -130,25 +134,52 @@ issuers: {
   signature_algorithm: SIGNATURE_ALGORITHM_ML_DSA44
   spec_version: SPEC_VERSION_DRAFT07
 }
-mirrors: {
-  friendly_name: "mtcs.dev Test Mirror 1"
-  base_id: "11129.11.99.2"
+issuers: {
+  friendly_name: "Sectigo Test CA 1"
+  base_id: "6449.5.2.1.1"
   state_history: {
     state: STATE_USABLE
     state_start: {
-      seconds: 1783375200
+      seconds: 1794949200
+    }
+  }
+  operator_history: {
+    name: "Sectigo"
+    operator_start: {
+      seconds: 1794949200
+    }
+  }
+  base_url: "https://loga.mon.mtclabs.sectigo.com"
+  type: SIGNER_TYPE_ISSUER
+  realm: REALM_UNTRUSTED_VALIDATION_ONLY
+  max_cert_lifetime: {
+    seconds: 4060800
+  }
+  key_sha256: "ca34422881aff6404eb41588f6e06bcf5c2bf4e175012972e6fe224015f942e1"
+  crs_root_id: 115
+  min_log_number: 1
+  signature_algorithm: SIGNATURE_ALGORITHM_ML_DSA44
+  spec_version: SPEC_VERSION_DRAFT07
+}
+mirrors: {
+  friendly_name: "mtcs.dev Test Mirror 2"
+  base_id: "11129.11.99.4"
+  state_history: {
+    state: STATE_USABLE
+    state_start: {
+      seconds: 1794448800
     }
   }
   operator_history: {
     name: "mtcs.dev Test Mirror Operator"
     operator_start: {
-      seconds: 1783375200
+      seconds: 1794448800
     }
   }
   base_url: "https://mirror1.test.mtcs.dev/mirror"
   type: SIGNER_TYPE_MIRROR
   realm: REALM_UNTRUSTED_VALIDATION_ONLY
-  key_sha256: "4f0be97b157bae43f89d88afded1b5182b7774f112161cc73def7438afb37ea4"
+  key_sha256: "2074c3292751cd41e2358bc62570baba9c52e786a3561fbfe6aafc48c45fdf8b"
   signature_algorithm: SIGNATURE_ALGORITHM_ML_DSA44
   submission_prefix: "https://mirror1.test.mtcs.dev"
 }
@@ -217,4 +248,26 @@ mirrors: {
   key_sha256: "ce0c09cb2049bb2e1495526023158e57839df8fbce04ceabd9694480700eaa58"
   signature_algorithm: SIGNATURE_ALGORITHM_ML_DSA44
   submission_prefix: "https://phase2.mtc.digicert.dev/plants/mirror"
+}
+mirrors: {
+  friendly_name: "Sectigo Test Mirror 1"
+  base_id: "6449.5.2.2.1"
+  state_history: {
+    state: STATE_USABLE
+    state_start: {
+      seconds: 1794949200
+    }
+  }
+  operator_history: {
+    name: "Sectigo"
+    operator_start: {
+      seconds: 1794949200
+    }
+  }
+  base_url: "https://mirrora.mon.mtclabs.sectigo.com"
+  type: SIGNER_TYPE_MIRROR
+  realm: REALM_UNTRUSTED_VALIDATION_ONLY
+  key_sha256: "bb42401284016e3b2f7775eeae53e84b19033db4c9194411d8d90674667b599e"
+  signature_algorithm: SIGNATURE_ALGORITHM_ML_DSA44
+  submission_prefix: "https://mirrora.sub.mtclabs.sectigo.com"
 }

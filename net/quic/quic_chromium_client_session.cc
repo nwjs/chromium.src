@@ -10,6 +10,7 @@
 #include <string_view>
 #include <utility>
 
+#include "base/check.h"
 #include "base/check_deref.h"
 #include "base/compiler_specific.h"
 #include "base/containers/flat_set.h"
@@ -96,6 +97,9 @@ BASE_FEATURE(kQuicMigrationIgnoreDisconnectSignalDuringProbing,
 BASE_FEATURE(kQuicRegisterConnectionClosePayload,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
+BASE_FEATURE(kQuicRetryPreStreamRequestsOnHttp3GoAway,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 }  // namespace features
 
 namespace {
@@ -103,6 +107,25 @@ namespace {
 base::OnceClosure& MidMigrationCallbackForTesting() {
   static base::NoDestructor<base::OnceClosure> callback;
   return *callback;
+}
+
+bool IsNetworkMigrationCause(QuicMigrationAttemptCause cause) {
+  switch (cause) {
+    case QuicMigrationAttemptCause::kUnknown:
+    case QuicMigrationAttemptCause::kChangePortOnPathDegrading:
+    case QuicMigrationAttemptCause::kOnServerPreferredAddressAvailable:
+    case QuicMigrationAttemptCause::kMultiPortPath:
+      return false;
+    case QuicMigrationAttemptCause::kOnNetworkDisconnected:
+    case QuicMigrationAttemptCause::kOnWriteError:
+    case QuicMigrationAttemptCause::kOnNetworkMadeDefault:
+    case QuicMigrationAttemptCause::kOnMigrateBackToDefaultNetwork:
+    case QuicMigrationAttemptCause::kChangeNetworkOnPathDegrading:
+    case QuicMigrationAttemptCause::kNewNetworkConnectedPostPathDegrading:
+    case QuicMigrationAttemptCause::kWaitForNewNetworkPostNetworkDisconnected:
+    case QuicMigrationAttemptCause::kWaitForNewNetworkPostWriteError:
+      return true;
+  }
 }
 
 // IPv6 packets have an additional 20 bytes of overhead than IPv4 packets.
@@ -364,7 +387,6 @@ base::DictValue NetLogQuicClientSessionParams(
     int cert_verify_flags,
     bool require_confirmation,
     base::span<const uint8_t> ech_config_list,
-    const std::vector<std::vector<uint8_t>>& server_trust_anchor_ids,
     const quic::QuicSSLConfig& ssl_config) {
   auto dict =
       base::DictValue()
@@ -391,10 +413,6 @@ base::DictValue NetLogQuicClientSessionParams(
   }
   if (!ech_config_list.empty()) {
     dict.Set("ech_config_list", NetLogBinaryValue(ech_config_list));
-  }
-  if (!server_trust_anchor_ids.empty()) {
-    dict.Set("trust_anchor_ids_from_dns",
-             x509_util::TrustAnchorIDsToString(server_trust_anchor_ids));
   }
   if (ssl_config.trust_anchor_ids.has_value()) {
     dict.Set(
@@ -555,7 +573,8 @@ QuicChromiumClientSession::Handle::Handle(
       server_id_(session_->server_id()),
       quic_version_(session->connection()->version()),
       initial_migration_information_(session->migration_info()),
-      last_migration_information_(session->migration_info()) {
+      last_migration_information_(session->migration_info()),
+      session_creation_initiator_(session->session_creation_initiator()) {
   DCHECK(session_);
   session_->AddHandle(this);
 }
@@ -580,6 +599,8 @@ void QuicChromiumClientSession::Handle::OnSessionClosed(
     bool quic_connection_migration_successful,
     LoadTimingInfo::ConnectTiming connect_timing,
     bool was_ever_used,
+    bool was_ever_used_to_create_streams,
+    bool http3_goaway_received,
     const ConnectionMigrationInformation& migration_info) {
   session_ = nullptr;
   port_migration_detected_ = port_migration_detected;
@@ -591,6 +612,8 @@ void QuicChromiumClientSession::Handle::OnSessionClosed(
   quic_version_ = quic_version;
   connect_timing_ = connect_timing;
   was_ever_used_ = was_ever_used;
+  was_ever_used_to_create_streams_ = was_ever_used_to_create_streams;
+  was_http3_goaway_received_ = http3_goaway_received;
   last_migration_information_ = migration_info;
 }
 
@@ -665,6 +688,10 @@ int QuicChromiumClientSession::Handle::RequestStream(
     const NetworkTrafficAnnotationTag& traffic_annotation) {
   DCHECK(!stream_request_);
 
+  if (Http3GoAwayReceived()) {
+    return ERR_QUIC_GOAWAY_REQUEST_CAN_BE_RETRIED;
+  }
+
   if (!session_ || session_->going_away_) {
     return ERR_CONNECTION_CLOSED;
   }
@@ -690,7 +717,8 @@ QuicChromiumClientSession::Handle::ReleaseStream() {
 int QuicChromiumClientSession::Handle::WaitForHandshakeConfirmation(
     CompletionOnceCallback callback) {
   if (!session_) {
-    return ERR_CONNECTION_CLOSED;
+    return was_http3_goaway_received_ ? ERR_QUIC_GOAWAY_REQUEST_CAN_BE_RETRIED
+                                      : ERR_CONNECTION_CLOSED;
   }
 
   return session_->WaitForHandshakeConfirmation(std::move(callback));
@@ -704,7 +732,8 @@ void QuicChromiumClientSession::Handle::CancelRequest(StreamRequest* request) {
 
 int QuicChromiumClientSession::Handle::TryCreateStream(StreamRequest* request) {
   if (!session_) {
-    return ERR_CONNECTION_CLOSED;
+    return was_http3_goaway_received_ ? ERR_QUIC_GOAWAY_REQUEST_CAN_BE_RETRIED
+                                      : ERR_CONNECTION_CLOSED;
   }
 
   return session_->TryCreateStream(request);
@@ -736,6 +765,22 @@ bool QuicChromiumClientSession::Handle::WasEverUsed() const {
   }
 
   return session_->WasConnectionEverUsed();
+}
+
+bool QuicChromiumClientSession::Handle::WasEverUsedToCreateStreams() const {
+  if (!session_) {
+    return was_ever_used_to_create_streams_;
+  }
+
+  return session_->was_ever_used_to_create_streams();
+}
+
+bool QuicChromiumClientSession::Handle::Http3GoAwayReceived() const {
+  if (!session_) {
+    return was_http3_goaway_received_;
+  }
+
+  return session_->http3_goaway_received();
 }
 
 const base::flat_set<std::string>&
@@ -814,6 +859,14 @@ void QuicChromiumClientSession::StreamRequest::OnRequestCompleteSuccess(
 
 void QuicChromiumClientSession::StreamRequest::OnRequestCompleteFailure(
     int rv) {
+#if BUILDFLAG(ENABLE_WEBSOCKETS)
+  if (for_websockets_) {
+    // TODO(crbug.com/40210995): Notify `start_websocket_callback_` on GOAWAY /
+    // session close so pending WebSocket handshakes fail promptly instead of
+    // waiting for the handshake timeout.
+    return;
+  }
+#endif  // BUILDFLAG(ENABLE_WEBSOCKETS)
   DCHECK_EQ(STATE_REQUEST_STREAM_COMPLETE, next_state_);
   // This method is called even when the request completes synchronously.
   if (callback_) {
@@ -1149,12 +1202,10 @@ QuicChromiumClientSession::QuicChromiumClientSession(
       path_validation_writer_delegate_(this, task_runner_),
       ech_config_list_(metadata.ech_config_list),
       ech_mode_(GetEchModeForHost(ssl_config_service, session_key_.host())),
-      trust_anchor_ids_(metadata.trust_anchor_ids),
       allow_server_preferred_address_(allow_server_preferred_address),
       session_creation_initiator_(session_creation_initiator),
       quic_connection_reuse_details_(quic_connection_reuse_details) {
   default_network_ = default_network;
-  auto* socket_raw = socket.get();
   packet_readers_.push_back(std::make_unique<QuicChromiumPacketReader>(
       std::move(socket), clock, this, yield_after_packets, yield_after_duration,
       net_log_));
@@ -1172,15 +1223,13 @@ QuicChromiumClientSession::QuicChromiumClientSession(
         net_log, &session_key_, connection_id(),
         connection->client_connection_id(), supported_versions(),
         cert_verify_flags, require_confirmation_, ech_config_list_,
-        trust_anchor_ids_, GetSSLConfig());
+        GetSSLConfig());
   });
   // Associate the owned NetLog with the parent NetLog.
   net_log.AddEventReferencingSource(NetLogEventType::QUIC_SESSION_CREATED,
                                     net_log_.source());
 
-  IPEndPoint address;
-  if (socket_raw && socket_raw->GetLocalAddress(&address) == OK &&
-      address.GetFamily() == ADDRESS_FAMILY_IPV6) {
+  if (connection->peer_address().host().IsIPv6()) {
     connection->SetMaxPacketLength(connection->max_packet_length() -
                                    kAdditionalOverheadForIPv6);
   }
@@ -1193,6 +1242,14 @@ QuicChromiumClientSession::QuicChromiumClientSession(
   if (!retransmittable_on_wire_timeout.IsZero()) {
     connection->set_initial_retransmittable_on_wire_timeout(
         retransmittable_on_wire_timeout);
+  }
+  if (base::FeatureList::IsEnabled(features::kQuicDefaultPragueCubic) &&
+      connection->sent_packet_manager()
+              .GetSendAlgorithm()
+              ->GetCongestionControlType() == quic::kCubicBytes) {
+    // This occurs before Initialize() and SetFromConfig() so that client
+    // connection options can override it.
+    connection->sent_packet_manager().SetSendAlgorithm(quic::kPragueCubic);
   }
 }
 
@@ -1303,6 +1360,14 @@ size_t QuicChromiumClientSession::WriteHeadersOnHeadersStream(
 
 void QuicChromiumClientSession::OnHttp3GoAway(uint64_t id) {
   quic::QuicSpdySession::OnHttp3GoAway(id);
+  if (!connection()->connected()) {
+    return;
+  }
+  const bool retry_pre_stream_requests = base::FeatureList::IsEnabled(
+      features::kQuicRetryPreStreamRequestsOnHttp3GoAway);
+  if (retry_pre_stream_requests) {
+    http3_goaway_received_ = true;
+  }
   NotifyFactoryOfSessionGoingAway();
 
   PerformActionOnActiveStreams([id](quic::QuicStream* stream) {
@@ -1312,6 +1377,11 @@ void QuicChromiumClientSession::OnHttp3GoAway(uint64_t id) {
     }
     return true;
   });
+
+  if (retry_pre_stream_requests) {
+    CancelAllRequests(ERR_QUIC_GOAWAY_REQUEST_CAN_BE_RETRIED);
+    NotifyRequestsOfConfirmation(ERR_QUIC_GOAWAY_REQUEST_CAN_BE_RETRIED);
+  }
 }
 
 void QuicChromiumClientSession::OnAcceptChFrameReceivedViaAlps(
@@ -1373,7 +1443,8 @@ void QuicChromiumClientSession::AddHandle(Handle* handle) {
         connection()->version(), ERR_UNEXPECTED, error(), source_,
         port_migration_detected_, quic_connection_migration_attempted_,
         quic_connection_migration_successful_, GetConnectTiming(),
-        WasConnectionEverUsed(), migration_info_);
+        WasConnectionEverUsed(), was_ever_used_to_create_streams(),
+        http3_goaway_received_, migration_info_);
     return;
   }
 
@@ -1418,6 +1489,10 @@ int QuicChromiumClientSession::WaitForHandshakeConfirmation(
     return ERR_CONNECTION_CLOSED;
   }
 
+  if (http3_goaway_received_) {
+    return ERR_QUIC_GOAWAY_REQUEST_CAN_BE_RETRIED;
+  }
+
   if (OneRttKeysAvailable()) {
     return OK;
   }
@@ -1427,14 +1502,14 @@ int QuicChromiumClientSession::WaitForHandshakeConfirmation(
 }
 
 int QuicChromiumClientSession::TryCreateStream(StreamRequest* request) {
-  if (goaway_received()) {
-    DVLOG(1) << "Going away.";
-    return ERR_CONNECTION_CLOSED;
-  }
-
   if (!connection()->connected()) {
     DVLOG(1) << "Already closed.";
     return ERR_CONNECTION_CLOSED;
+  }
+
+  if (http3_goaway_received_) {
+    DVLOG(1) << "Going away.";
+    return ERR_QUIC_GOAWAY_REQUEST_CAN_BE_RETRIED;
   }
 
   if (going_away_) {
@@ -2354,6 +2429,8 @@ void QuicChromiumClientSession::OnConnectionClosed(
   CHECK(socket_found_in_writer);
   DCHECK(!HasActiveRequestStreams());
   CloseAllHandles(ERR_UNEXPECTED);
+  UMA_HISTOGRAM_COUNTS_1000("Net.QuicSession.AbortedPendingStreamRequests",
+                            stream_requests_.size());
   CancelAllRequests(ERR_CONNECTION_CLOSED);
   NotifyRequestsOfConfirmation(ERR_CONNECTION_CLOSED);
   NotifyFactoryOfSessionClosedLater();
@@ -2970,6 +3047,12 @@ void QuicChromiumClientSession::OnNetworkDisconnectedV2(
       disconnected_network, peer_address(),
       ProbingCancellationReason::kNetworkDisconnected,
       /*superseded_cause=*/std::nullopt);
+  if (fallback_ipv4_peer_address_.has_value()) {
+    MaybeCancelSpecificInFlightProbe(
+        disconnected_network, *fallback_ipv4_peer_address_,
+        ProbingCancellationReason::kNetworkDisconnected,
+        /*superseded_cause=*/std::nullopt);
+  }
 
   if (disconnected_network == default_network_) {
     DVLOG(1) << "Default network: " << default_network_ << " is disconnected.";
@@ -3143,6 +3226,11 @@ void QuicChromiumClientSession::MigrateNetworkImmediately(
     MaybeCancelSpecificInFlightProbe(network, peer_address(),
                                      ProbingCancellationReason::kSuperseded,
                                      migration_cause);
+    if (fallback_ipv4_peer_address_.has_value()) {
+      MaybeCancelSpecificInFlightProbe(network, *fallback_ipv4_peer_address_,
+                                       ProbingCancellationReason::kSuperseded,
+                                       migration_cause);
+    }
   }
   pending_migrate_network_immediately_ = true;
   MaybeMigrateWithoutProbing(
@@ -3251,6 +3339,16 @@ void QuicChromiumClientSession::OnForwardProgressMadeAfterPathDegrading() {
   }
 }
 
+void QuicChromiumClientSession::OnPacketDecrypted(quic::EncryptionLevel level) {
+  quic::QuicSpdyClientSessionBase::OnPacketDecrypted(level);
+  // Initial keys are derived from the connection ID, so only packets decrypted
+  // with handshake or 1-RTT keys are authenticated.
+  if (level == quic::ENCRYPTION_HANDSHAKE ||
+      level == quic::ENCRYPTION_FORWARD_SECURE) {
+    packet_decrypted_in_current_datagram_ = true;
+  }
+}
+
 void QuicChromiumClientSession::SendRetireConnectionId(
     uint64_t sequence_number) {
   RegisterQuicConnectionClosePayload();
@@ -3298,14 +3396,6 @@ static std::vector<std::vector<uint8_t>> ServerTrustAnchorIDs(SSL* ssl) {
       // to peer_trust_anchors_len bytes. See
       // https://commondatastorage.googleapis.com/chromium-boringssl-docs/ssl.h.html#Trust-Anchor-Identifiers
       UNSAFE_BUFFERS(base::span(peer_trust_anchors, peer_trust_anchors_len)));
-}
-
-// Generates histogram names for histograms that have variants split by
-// session resumption.
-static std::string HistogramNameForResumptionVariant(std::string_view prefix,
-                                                     bool is_resumption) {
-  return base::StrCat(
-      {prefix, is_resumption ? ".Resumption" : ".NewConnection"});
 }
 
 void QuicChromiumClientSession::OnProofVerifyDetailsAvailable(
@@ -3395,14 +3485,12 @@ void QuicChromiumClientSession::CloseAllHandles(int net_error) {
         connection()->version(), net_error, error(), source_,
         port_migration_detected_, quic_connection_migration_attempted_,
         quic_connection_migration_successful_, GetConnectTiming(),
-        WasConnectionEverUsed(), migration_info_);
+        WasConnectionEverUsed(), was_ever_used_to_create_streams(),
+        http3_goaway_received_, migration_info_);
   }
 }
 
 void QuicChromiumClientSession::CancelAllRequests(int net_error) {
-  UMA_HISTOGRAM_COUNTS_1000("Net.QuicSession.AbortedPendingStreamRequests",
-                            stream_requests_.size());
-
   while (!stream_requests_.empty()) {
     StreamRequest* request = stream_requests_.front();
     stream_requests_.pop_front();
@@ -3690,10 +3778,16 @@ void QuicChromiumClientSession::StartProbing(
     const quic::QuicSocketAddress& peer_address,
     ProbingCallback probing_callback) {
   // Check if probing manager is probing the same path.
+  // TODO(crbug.com/580868331): Restructure probe tracking. This currently
+  // treats any IPv6 probe on `network` as a duplicate of an in-flight IPv4
+  // fallback probe, regardless of its migration cause or peer address.
   auto* existing_context = static_cast<QuicChromiumPathValidationContext*>(
       connection()->GetPathValidationContext());
   if (existing_context && existing_context->network() == network &&
-      existing_context->peer_address() == peer_address) {
+      (existing_context->peer_address() == peer_address ||
+       (peer_address.host().IsIPv6() &&
+        fallback_ipv4_peer_address_.has_value() &&
+        existing_context->peer_address() == *fallback_ipv4_peer_address_))) {
     task_runner_->PostTask(FROM_HERE,
                            base::BindOnce(std::move(probing_callback),
                                           ProbingResult::DISABLED_BY_CONFIG));
@@ -3738,6 +3832,12 @@ void QuicChromiumClientSession::FinishStartProbing(
     std::optional<QuicSocketConfigStep> error_step) {
   if (rv != OK) {
     CHECK(error_step.has_value());
+    if (CanFallbackToIpv4OnConnectError(*context, rv, *error_step)) {
+      StartProbing(CreateV6ToV4FallbackContext(std::move(context),
+                                               *fallback_ipv4_peer_address_),
+                   std::move(probing_callback));
+      return;
+    }
     context->SetSocketConfigFailure(*error_step, rv);
     LogMigrationFailure(connection_id(), "Socket configuration failed");
     task_runner_->PostTask(FROM_HERE,
@@ -3745,6 +3845,10 @@ void QuicChromiumClientSession::FinishStartProbing(
                                           ProbingResult::INTERNAL_ERROR));
 
     return;
+  }
+
+  if (context->is_v6_to_v4_fallback()) {
+    connection()->AddKnownServerAddress(context->target_peer_address());
   }
 
   QuicMigrationAttemptCause cause = context->cause();
@@ -4171,10 +4275,25 @@ bool QuicChromiumClientSession::OnPacket(
     const quic::QuicReceivedPacket& packet,
     const quic::QuicSocketAddress& local_address,
     const quic::QuicSocketAddress& peer_address) {
+  const bool is_from_default_reader =
+      packet_readers_.back()->TakeIsDispatchingPacket();
+  packet_decrypted_in_current_datagram_ = false;
   ProcessUdpPacket(local_address, peer_address, packet);
   if (!connection()->connected()) {
     NotifyFactoryOfSessionClosedLater();
     return false;
+  }
+  // With emulated connect, the pool learns its local address from datagrams
+  // that were authenticated and arrived on the session's default socket. Each
+  // session only reports when its own local address changes (or the pool has
+  // none), so that concurrent sessions with different local addresses don't
+  // repeatedly overwrite each other.
+  if (is_from_default_reader && packet_decrypted_in_current_datagram_ &&
+      ShouldUpdateSessionPoolLocalAddress() &&
+      (local_address != last_reported_local_address_ ||
+       !session_pool_->has_local_address())) {
+    last_reported_local_address_ = local_address;
+    session_pool_->OnDatagramReceived(local_address);
   }
   return true;
 }
@@ -4210,6 +4329,30 @@ void QuicChromiumClientSession::NotifyFactoryOfSessionClosed() {
   }
 }
 
+bool QuicChromiumClientSession::ShouldUpdateSessionPoolLocalAddress() const {
+  // Only sessions that are known to be using the pool's current network may
+  // update the pool's local address. A session whose socket was created before
+  // the most recent IP address change, or (where network handles are
+  // supported) whose current network is not the default network, may be bound
+  // to an old network. A session with a target network is bound to that
+  // network, which may not be the default network, and GetCurrentNetwork()
+  // doesn't reflect that because such sessions never migrate.
+  //
+  // Proxied sessions never update the local address, because their datagrams
+  // arrive over the proxy stream rather than a socket bound to the current
+  // network. Note that if QUIC proxy support ever ships, a proxied session
+  // carried over a session from before a network change can still call
+  // set_has_quic_ever_worked_on_current_network(true), as it could before
+  // emulated connect.
+  return session_pool_ && session_pool_->emulated_connect_for_quic() &&
+         session_key_.proxy_chain().is_direct() &&
+         session_key_.target_network() == handles::kInvalidNetworkHandle &&
+         OneRttKeysAvailable() && !going_away_ &&
+         ip_address_change_generation_ ==
+             session_pool_->ip_address_change_count() &&
+         GetCurrentNetwork() == default_network_;
+}
+
 void QuicChromiumClientSession::OnCryptoHandshakeComplete() {
   if (session_pool_) {
     session_pool_->set_has_quic_ever_worked_on_current_network(true);
@@ -4223,7 +4366,6 @@ void QuicChromiumClientSession::OnCryptoHandshakeComplete() {
       connect_timing_.connect_end - connect_timing_.connect_start;
   UMA_HISTOGRAM_TIMES("Net.QuicSession.HandshakeConfirmedTime",
                       handshake_confirmed_time);
-  const bool is_resumption = SSL_session_reused(crypto_stream_->GetSsl());
 
   if (SSL_server_sent_requested_padding(crypto_stream_->GetSsl())) {
     UMA_HISTOGRAM_TIMES("Net.QuicSession.HandshakeConfirmedTime.ServerPadding",
@@ -4253,20 +4395,6 @@ void QuicChromiumClientSession::OnCryptoHandshakeComplete() {
   if (!ech_config_list_.empty()) {
     UMA_HISTOGRAM_TIMES("Net.QuicSession.HandshakeConfirmedTime.ECH",
                         handshake_confirmed_time);
-  }
-
-  // Also record the handshake time when Trust Anchor IDs was advertised in DNS.
-  // The Trust Anchor IDs experiment does not change DNS behavior, so this
-  // measures the same servers in both experiment and control groups.
-  if (!trust_anchor_ids_.empty()) {
-    base::UmaHistogramTimes(
-        "Net.QuicSession.HandshakeConfirmedTime.TrustAnchorIDs",
-        handshake_confirmed_time);
-    base::UmaHistogramTimes(
-        HistogramNameForResumptionVariant(
-            "Net.QuicSession.HandshakeConfirmedTime.TrustAnchorIDs",
-            is_resumption),
-        handshake_confirmed_time);
   }
 
   // Track how long it has taken to finish handshake after we have finished
@@ -4412,6 +4540,65 @@ void QuicChromiumClientSession::MigrateWithoutProbing(
                                            session_key_.socket_tag());
 }
 
+std::unique_ptr<QuicMigrationAttemptContext>
+QuicChromiumClientSession::CreateV6ToV4FallbackContext(
+    std::unique_ptr<QuicMigrationAttemptContext> ipv6_context,
+    const quic::QuicSocketAddress& fallback_ipv4_peer_address) {
+  CHECK(session_pool_);
+  // Create socket on `ipv6_context->target_network()`.
+  // TODO(crbug.com/518753285): Once we no longer bindToNetwork via
+  // `ConnectAndConfigureSocket`, bind the socket via this `CreateSocket` call,
+  // by passing in `ipv6_context->target_network()` instead of
+  // `handles::kInvalidNetworkHandle`.
+  std::unique_ptr<DatagramClientSocket> socket = session_pool_->CreateSocket(
+      handles::kInvalidNetworkHandle, net_log_.net_log(), net_log_.source());
+  DatagramClientSocket* socket_ptr = socket.get();
+  return QuicMigrationAttemptContext::CreateV6ToV4Fallback(
+      std::move(ipv6_context), fallback_ipv4_peer_address,
+      std::make_unique<QuicChromiumPacketReader>(
+          std::move(socket), clock_, this, yield_after_packets_,
+          yield_after_duration_, net_log_),
+      std::make_unique<QuicChromiumPacketWriter>(socket_ptr, task_runner_));
+}
+
+void QuicChromiumClientSession::set_fallback_ipv4_peer_address(
+    const quic::QuicSocketAddress& ipv4_peer_address) {
+  if (!base::FeatureList::IsEnabled(features::kEnableQuicV6ToV4Migration)) {
+    return;
+  }
+  CHECK(ipv4_peer_address.host().IsIPv4());
+  fallback_ipv4_peer_address_ = ipv4_peer_address;
+}
+
+bool QuicChromiumClientSession::CanFallbackToIpv4OnConnectError(
+    const QuicMigrationAttemptContext& context,
+    int rv,
+    QuicSocketConfigStep error_step) const {
+  if (!base::FeatureList::IsEnabled(features::kEnableQuicV6ToV4Migration) ||
+      context.is_v6_to_v4_fallback()) {
+    return false;
+  }
+
+  const bool is_candidate_error =
+      IsNetworkMigrationCause(context.cause()) &&
+      context.target_peer_address().host().IsIPv6() &&
+      error_step == QuicSocketConfigStep::kConnect &&
+      rv == ERR_ADDRESS_UNREACHABLE;
+  if (!is_candidate_error) {
+    return false;
+  }
+
+  const bool is_safe_fallback_address =
+      fallback_ipv4_peer_address_.has_value() &&
+      (!ToIPAddress(peer_address().host()).IsPubliclyRoutable() ||
+       ToIPAddress(fallback_ipv4_peer_address_->host()).IsPubliclyRoutable());
+
+  base::UmaHistogramBoolean(
+      "Net.Quic.Migration.Attempt.V6ToV4Fallback.CanFallback",
+      is_safe_fallback_address);
+  return is_safe_fallback_address;
+}
+
 void QuicChromiumClientSession::FinishMigrateWithoutProbing(
     std::unique_ptr<QuicMigrationAttemptContext> migration_context,
     bool close_session_on_error,
@@ -4420,6 +4607,20 @@ void QuicChromiumClientSession::FinishMigrateWithoutProbing(
     std::optional<QuicSocketConfigStep> error_step) {
   if (rv != OK) {
     CHECK(error_step.has_value());
+    if (CanFallbackToIpv4OnConnectError(*migration_context, rv, *error_step)) {
+      // Unlike a regular non-probing migration, the fallback also changes the
+      // peer address, to the DNS-resolved IPv4 address, which has not been
+      // validated via PATH_CHALLENGE/PATH_RESPONSE. This is an intentional
+      // interim trade-off: non-probing migration only happens when the current
+      // path is unusable, so probing first would only delay recovery. Once
+      // draft-munizaga-quic-alternative-server-address is supported, the
+      // server-advertised address should be used instead.
+      MigrateWithoutProbing(
+          CreateV6ToV4FallbackContext(std::move(migration_context),
+                                      *fallback_ipv4_peer_address_),
+          close_session_on_error, std::move(callback));
+      return;
+    }
     migration_context->SetSocketConfigFailure(*error_step, rv);
     LogMigrationFailure(connection_id(), "Socket configuration failed");
     static_cast<QuicChromiumPacketWriter*>(connection()->writer())
@@ -4443,6 +4644,9 @@ void QuicChromiumClientSession::FinishMigrateWithoutProbing(
       ->set_delegate(nullptr);
   migration_context->writer()->set_delegate(this);
 
+  // Unlike when probing, an IPv6-to-IPv4 fallback does not need
+  // AddKnownServerAddress() here: CommitMigration() makes the IPv4 address the
+  // default peer address, so its packets are accepted.
   if (!CommitMigration(std::move(migration_context))) {
     task_runner_->PostTask(
         FROM_HERE,

@@ -9,7 +9,6 @@ android_library("java") {
     "java/src/org/chromium/chrome/browser/theme/AdjustedTopUiThemeColorProvider.java",
     "java/src/org/chromium/chrome/browser/theme/BottomUiThemeColorProvider.java",
     "java/src/org/chromium/chrome/browser/theme/ThemeColorProvider.java",
-    "java/src/org/chromium/chrome/browser/theme/ThemeModuleUtils.java",
     "java/src/org/chromium/chrome/browser/theme/ThemeUtils.java",
     "java/src/org/chromium/chrome/browser/theme/ToolbarThemeColorProvider.java",
     "java/src/org/chromium/chrome/browser/theme/TopUiThemeColorProvider.java",
@@ -20,7 +19,6 @@ android_library("java") {
     ":java_resources",
     "//base:base_java",
     "//chrome/browser/browser_controls/android:java",
-    "//chrome/browser/flags:java",
     "//chrome/browser/ntp_customization:public_java",
     "//chrome/browser/tab:java",
     "//chrome/browser/tabmodel:java",
@@ -39,7 +37,10 @@ android_library("java") {
 }
 
 android_resources("java_resources") {
-  sources = [ "java/res/values/colors.xml" ]
+  sources = [
+    "java/res/drawable/chrome_logo_24dp.xml",
+    "java/res/values/colors.xml",
+  ]
   deps = [
     "//chrome/browser/tab_ui/android:java_resources",
     "//components/browser_ui/strings/android:browser_ui_strings_grd",

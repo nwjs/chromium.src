@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/i18n/language_tag.h"
 #include "build/build_config.h"
 #include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/geo/autofill_country.h"
@@ -28,7 +29,7 @@ CountryComboboxModel::~CountryComboboxModel() = default;
 
 void CountryComboboxModel::SetCountries(
     const GeoIpCountryCode& geo_ip_country_code,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   countries_.clear();
 
   // Insert the default country at the top as well as in the ordered list.

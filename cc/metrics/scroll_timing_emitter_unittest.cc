@@ -279,6 +279,48 @@ TEST_F(ScrollTimingEmitterTest, InertialMovementExtendsEndTime) {
               }));
 }
 
+// An impl-only scroll animation keeps moving the target after the update that
+// created it, so its ticks extend the end time. Ticks of another scroller do
+// not.
+TEST_F(ScrollTimingEmitterTest, AnimatedMovementOfTheTargetExtendsEndTime) {
+  emitter_.ProcessTimeline(
+      CreateTimeline(
+          1, DamagingFrame{.presentation_ts = MillisecondsTicks(40)},
+          {Stage{ScrollStart{}}, Stage{CreateUpdatesStage(kScrollId)}}),
+      CreateEvents(CreateUpdate(1, MillisecondsTicks(20), {kScroller})));
+
+  emitter_.ProcessAnimatedScrollMovement({kScroller}, MillisecondsTicks(56));
+  emitter_.ProcessAnimatedScrollMovement({kOtherScroller},
+                                         MillisecondsTicks(72));
+
+  emitter_.ProcessTimeline(
+      CreateTimeline(2, NonDamagingFrame{}, {Stage{ScrollEnd{}}}),
+      /*events_metrics=*/{});
+
+  EXPECT_THAT(emitter_.TakeCompletedScrollTimingInfos(),
+              ElementsAre(ScrollTimingInfo{
+                  .start_time = kScrollBeginGenerated,
+                  .end_time = MillisecondsTicks(56),
+                  .input_type = ui::ScrollInputType::kTouchscreen,
+                  .element_id = kScroller,
+              }));
+}
+
+TEST_F(ScrollTimingEmitterTest,
+       DroppedAnimatedMovementOfTheTargetCanExtendActiveSegment) {
+  EXPECT_FALSE(emitter_.CanAnimatedMovementExtendActiveSegment({kScroller}));
+
+  emitter_.ProcessTimeline(
+      CreateTimeline(
+          1, DamagingFrame{.presentation_ts = MillisecondsTicks(40)},
+          {Stage{ScrollStart{}}, Stage{CreateUpdatesStage(kScrollId)}}),
+      CreateEvents(CreateUpdate(1, MillisecondsTicks(20), {kScroller})));
+
+  EXPECT_TRUE(emitter_.CanAnimatedMovementExtendActiveSegment({kScroller}));
+  EXPECT_FALSE(
+      emitter_.CanAnimatedMovementExtendActiveSegment({kOtherScroller}));
+}
+
 TEST_F(ScrollTimingEmitterTest, NextScrollStartFinalizesPreviousSegment) {
   emitter_.ProcessTimeline(
       CreateTimeline(
@@ -360,25 +402,37 @@ TEST_F(ScrollTimingEmitterTest,
                       std::move(other_scroll_updates))));
 }
 
-TEST_F(ScrollTimingEmitterTest, UnsupportedInputTypesProduceNoRecord) {
-  for (ui::ScrollInputType input_type :
-       {ui::ScrollInputType::kScrollbar, ui::ScrollInputType::kAutoscroll}) {
-    emitter_.ProcessTimeline(
-        CreateTimeline(
-            1, DamagingFrame{.presentation_ts = MillisecondsTicks(40)},
-            {Stage{ScrollStart{}}, Stage{CreateUpdatesStage(kScrollId)}}),
-        CreateEvents(CreateUpdate(1, MillisecondsTicks(20), {kScroller},
-                                  kScrollId, kScrollBeginGenerated,
-                                  input_type)));
+class ScrollTimingEmitterInputTypeTest
+    : public ScrollTimingEmitterTest,
+      public testing::WithParamInterface<ui::ScrollInputType> {};
 
-    emitter_.ProcessTimeline(
-        CreateTimeline(2, NonDamagingFrame{}, {Stage{ScrollEnd{}}}),
-        /*events_metrics=*/{});
+TEST_P(ScrollTimingEmitterInputTypeTest, RecordCarriesInputType) {
+  emitter_.ProcessTimeline(
+      CreateTimeline(
+          1, DamagingFrame{.presentation_ts = MillisecondsTicks(40)},
+          {Stage{ScrollStart{}}, Stage{CreateUpdatesStage(kScrollId)}}),
+      CreateEvents(CreateUpdate(1, MillisecondsTicks(20), {kScroller},
+                                kScrollId, kScrollBeginGenerated, GetParam())));
 
-    EXPECT_THAT(emitter_.TakeCompletedScrollTimingInfos(), IsEmpty())
-        << "input type " << static_cast<int>(input_type);
-  }
+  emitter_.ProcessTimeline(
+      CreateTimeline(2, NonDamagingFrame{}, {Stage{ScrollEnd{}}}),
+      /*events_metrics=*/{});
+
+  EXPECT_THAT(emitter_.TakeCompletedScrollTimingInfos(),
+              ElementsAre(ScrollTimingInfo{
+                  .start_time = kScrollBeginGenerated,
+                  .end_time = MillisecondsTicks(40),
+                  .input_type = GetParam(),
+                  .element_id = kScroller,
+              }));
 }
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         ScrollTimingEmitterInputTypeTest,
+                         testing::Values(ui::ScrollInputType::kTouchscreen,
+                                         ui::ScrollInputType::kWheel,
+                                         ui::ScrollInputType::kAutoscroll,
+                                         ui::ScrollInputType::kScrollbar));
 
 TEST_F(ScrollTimingEmitterTest, NullScrollBeginTimestampProducesNoRecord) {
   emitter_.ProcessTimeline(

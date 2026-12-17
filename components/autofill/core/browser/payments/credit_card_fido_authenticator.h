@@ -66,10 +66,36 @@ class CreditCardFidoAuthenticator
     kOptOutFlow,
     // Authorization of a new card.
     kFollowupAfterCvcAuthFlow,
+    // Enrollment into FIDO authentication by the request that unmasks a card.
+    kEnrollmentDuringUnmaskFlow,
   };
   // The response of FIDO authentication, including necessary information needed
   // by the subclasses.
   struct FidoAuthenticationResponse {
+    // The type of failure when FIDO authentication fails.
+    enum class FailureType {
+      // Default value. Used when authentication succeeded, or when the FIDO
+      // authentication failed before unmasking the card for a reason that no
+      // other value covers, e.g. because the user cancelled the WebAuthn
+      // prompt or the browser ended it.
+      kUnknown = 0,
+      // The card could not be looked up due to card auth declined or failed.
+      kVerificationDeclined = 1,
+      // The request failed due to transient failures when retrieving virtual
+      // card information.
+      kVirtualCardRetrievalTransientFailure = 2,
+      // The request failed due to permanent failures when retrieving virtual
+      // card information.
+      kVirtualCardRetrievalPermanentFailure = 3,
+      // The request failed for technical reasons, such as a closing page or
+      // lack of network connection.
+      kGenericFailure = 4,
+      // The WebAuthn prompt failed because the authenticator of this device
+      // cannot handle the request, e.g. because user verification is not
+      // set up on the device. Trying again will not help.
+      kUnrecoverableAuthenticatorError = 5,
+    };
+
     // Whether the authentication was successful.
     bool did_succeed = false;
     // The fetched credit card if the authentication was successful. Can be
@@ -77,9 +103,8 @@ class CreditCardFidoAuthenticator
     raw_ptr<const CreditCard> card = nullptr;
     // The CVC of the fetched credit card. Can be empty string.
     std::u16string cvc;
-    // The type of the failure of the full card request.
-    payments::FullCardRequest::FailureType failure_type =
-        payments::FullCardRequest::UNKNOWN;
+    // The type of failure when FIDO authentication fails.
+    FailureType failure_type = FailureType::kUnknown;
   };
   class Requester {
    public:
@@ -105,6 +130,23 @@ class CreditCardFidoAuthenticator
       base::DictValue request_options,
       std::optional<std::string> context_token = std::nullopt);
 
+  // Invokes the enrollment during unmask flow: the WebAuthn response is sent
+  // with the request that unmasks `card`, so that a single request both enrolls
+  // this device into FIDO authentication and responds to `requester` with the
+  // full pan. A new credential is created from `creation_options`.
+  void EnrollAndAuthenticateWithCreationOptions(
+      CreditCard card,
+      base::WeakPtr<Requester> requester,
+      base::DictValue creation_options);
+
+  // Same as EnrollAndAuthenticateWithCreationOptions(), except that
+  // `request_options` are signed with a credential that already exists on this
+  // device instead of creating a new one.
+  void EnrollAndAuthenticateWithRequestOptions(
+      CreditCard card,
+      base::WeakPtr<Requester> requester,
+      base::DictValue request_options);
+
   // Invokes Registration flow. Sends credentials created from
   // |creation_options| along with the |card_authorization_token| to Payments in
   // order to enroll the user and authorize the corresponding card.
@@ -122,6 +164,13 @@ class CreditCardFidoAuthenticator
   // Opts the user out.
   virtual void OptOut();
 
+  // Asks the Payments server to stop mandating FIDO authentication for this
+  // device, which also makes it forget the cards verified on this device. This
+  // is the fix path when FIDO authentication is mandated but failed in a way
+  // that the authenticator of this device may never get past. No user
+  // verification is involved.
+  void ForceDisableMandatoryReauth();
+
   // Invokes callback with true if user has a verifying platform authenticator.
   // e.g. Touch/Face ID, Windows Hello, Android fingerprint, etc., is available
   // and enabled. Otherwise invokes callback with false.
@@ -134,6 +183,11 @@ class CreditCardFidoAuthenticator
   // local pref.
   UserOptInIntention GetUserOptInIntention(
       payments::UnmaskDetails& unmask_details);
+
+  // Makes the local pref follow `user_is_opted_in`, the opt-in state that the
+  // Payments server reported. Used when the server is authoritative, i.e. when
+  // a mismatch with the local pref does not express an intention of the user.
+  void SetUserOptInStatusFromServer(bool user_is_opted_in);
 
   // Cancel the ongoing verification process. Used to reset states in this class
   // and in the FullCardRequest if any.
@@ -158,6 +212,9 @@ class CreditCardFidoAuthenticator
   // Returns true if `request_options` contains a challenge and has a non-empty
   // list of keys that each have a Credential ID.
   bool IsValidRequestOptions(const base::DictValue& request_options);
+
+  // Returns true if `creation_options` contains a challenge.
+  bool IsValidCreationOptions(const base::DictValue& creation_options);
 
  private:
   friend class CreditCardAccessManagerTestBase;
@@ -207,6 +264,12 @@ class CreditCardFidoAuthenticator
       payments::PaymentsAutofillClient::PaymentsRpcResult result,
       payments::OptChangeResponseDetails& response);
 
+  // Keeps the user preference in sync with the server after the request of
+  // ForceDisableMandatoryReauth().
+  void OnDidForceDisableMandatoryReauth(
+      payments::PaymentsAutofillClient::PaymentsRpcResult result,
+      payments::OptChangeResponseDetails& response);
+
   // payments::FullCardRequest::ResultDelegate:
   void OnFullCardRequestSucceeded(
       const payments::FullCardRequest& full_card_request,
@@ -238,9 +301,6 @@ class CreditCardFidoAuthenticator
       blink::mojom::MakeCredentialAuthenticatorResponsePtr
           attestation_response);
 
-  // Returns true if |request_options| contains a challenge.
-  bool IsValidCreationOptions(const base::DictValue& creation_options);
-
   // Logs the result of a WebAuthn prompt.
   void LogWebauthnResult(blink::mojom::AuthenticatorStatus status);
 
@@ -250,7 +310,12 @@ class CreditCardFidoAuthenticator
   // Helper functions to handle the GetAssertion result.
   void HandleGetAssertionSuccess(
       blink::mojom::GetAssertionAuthenticatorResponsePtr assertion_response);
-  void HandleGetAssertionFailure();
+  void HandleGetAssertionFailure(blink::mojom::AuthenticatorStatus status);
+
+  // Sends `fido_authenticator_response`, the WebAuthn response of the
+  // enrollment during unmask flow, with the request that unmasks `card_`.
+  void GetFullCardViaFidoEnrollment(
+      base::DictValue fido_authenticator_response);
 
   // Gets or creates Authenticator pointer to facilitate WebAuthn.
   webauthn::InternalAuthenticator* authenticator();

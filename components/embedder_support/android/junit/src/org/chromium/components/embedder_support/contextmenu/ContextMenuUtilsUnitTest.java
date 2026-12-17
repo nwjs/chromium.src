@@ -22,6 +22,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.URLUtil;
 
+import org.jni_zero.JniUniquePtr;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -84,7 +85,7 @@ public class ContextMenuUtilsUnitTest {
     public void testGetHeaderInfo_noCustomItemPresent() {
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.IMAGE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -123,7 +124,7 @@ public class ContextMenuUtilsUnitTest {
     public void testGetHeaderInfo_customItemPresent_notImage() {
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.VIDEO,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -167,7 +168,7 @@ public class ContextMenuUtilsUnitTest {
     public void testGetHeaderInfo_customItemPresent_isImageLink() {
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.IMAGE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -206,7 +207,7 @@ public class ContextMenuUtilsUnitTest {
     public void testGetHeaderInfo_customItemPresent_isImageNotAnchor() {
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.IMAGE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -245,7 +246,7 @@ public class ContextMenuUtilsUnitTest {
     public void getAltText_hasAltTextText() {
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.IMAGE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -271,7 +272,7 @@ public class ContextMenuUtilsUnitTest {
     public void getAltText_noAltTextTextHasLinkText() {
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.IMAGE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -297,7 +298,7 @@ public class ContextMenuUtilsUnitTest {
     public void getAltText_noAltTextTextOrLinkText() {
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.IMAGE,
                         0,
@@ -324,7 +325,7 @@ public class ContextMenuUtilsUnitTest {
     public void getAltText_noShareParams() {
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -428,7 +429,7 @@ public class ContextMenuUtilsUnitTest {
     public void isMouseOrHighlightPopup_mouse() {
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -456,7 +457,7 @@ public class ContextMenuUtilsUnitTest {
     public void isMouseOrHighlightPopup_highlight() {
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -484,7 +485,7 @@ public class ContextMenuUtilsUnitTest {
     public void isMouseOrHighlightPopup_neither() {
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -530,7 +531,7 @@ public class ContextMenuUtilsUnitTest {
 
     private ContextMenuParams createKeyboardContextMenuParams() {
         return new ContextMenuParams(
-                0,
+                null,
                 mMenuModelBridge,
                 ContextMenuDataMediaType.NONE,
                 ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -586,7 +587,7 @@ public class ContextMenuUtilsUnitTest {
 
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -687,7 +688,7 @@ public class ContextMenuUtilsUnitTest {
 
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -780,11 +781,14 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testContextMenuParamsDestroy() {
+        JniUniquePtr<ContextMenuParams.NativeContextMenuParams> nativePtr =
+                mock(JniUniquePtr.class);
         AdditionalNavigationParams unusedParams = mock(AdditionalNavigationParams.class);
         ContextMenuParams menuParamsUnused =
                 new ContextMenuParams(
-                        0,
+                        nativePtr,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -803,12 +807,13 @@ public class ContextMenuUtilsUnitTest {
                         /* openedFromInterestFor= */ false,
                         unusedParams);
         menuParamsUnused.destroy();
+        verify(nativePtr).destroy();
         verify(unusedParams).destroy();
 
         AdditionalNavigationParams takenParams = mock(AdditionalNavigationParams.class);
         ContextMenuParams menuParamsTaken =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -830,5 +835,229 @@ public class ContextMenuUtilsUnitTest {
         Assert.assertNull(menuParamsTaken.takeAdditionalNavigationParams());
         menuParamsTaken.destroy();
         verify(takenParams, never()).destroy();
+    }
+
+    @Test
+    public void testGetContextMenuTypeForHistogram_canvas() {
+        ContextMenuParams bareCanvasParams =
+                new ContextMenuParams(
+                        null,
+                        mMenuModelBridge,
+                        ContextMenuDataMediaType.CANVAS,
+                        ContextMenuDataMediaFlags.MEDIA_NONE,
+                        sPageGUrl,
+                        GURL.emptyGURL(),
+                        "",
+                        GURL.emptyGURL(),
+                        GURL.emptyGURL(),
+                        ALT_TEXT,
+                        null,
+                        false,
+                        0,
+                        0,
+                        MenuSourceType.MOUSE,
+                        false,
+                        /* openedFromInterestFor= */ false,
+                        /* additionalNavigationParams= */ null);
+        assertEquals("Image", ContextMenuUtils.getContextMenuTypeForHistogram(bareCanvasParams));
+    }
+
+    @Test
+    public void testGetContextMenuTypeForHistogram_canvasLink() {
+        ContextMenuParams linkedCanvasParams =
+                new ContextMenuParams(
+                        null,
+                        mMenuModelBridge,
+                        ContextMenuDataMediaType.CANVAS,
+                        ContextMenuDataMediaFlags.MEDIA_NONE,
+                        sPageGUrl,
+                        sLinkGUrl,
+                        sLinkText,
+                        GURL.emptyGURL(),
+                        GURL.emptyGURL(),
+                        ALT_TEXT,
+                        null,
+                        false,
+                        0,
+                        0,
+                        MenuSourceType.MOUSE,
+                        false,
+                        /* openedFromInterestFor= */ false,
+                        /* additionalNavigationParams= */ null);
+        assertEquals(
+                "ImageLink", ContextMenuUtils.getContextMenuTypeForHistogram(linkedCanvasParams));
+    }
+
+    @Test
+    public void testGetContextMenuTypeForHistogram_video() {
+        ContextMenuParams bareVideoParams =
+                createParamsForHistogramTest(
+                        ContextMenuDataMediaType.VIDEO,
+                        GURL.emptyGURL(),
+                        /* openedFromHighlight= */ false,
+                        /* openedFromInterestFor= */ false);
+        assertEquals("Video", ContextMenuUtils.getContextMenuTypeForHistogram(bareVideoParams));
+
+        ContextMenuParams linkedVideoParams =
+                createParamsForHistogramTest(
+                        ContextMenuDataMediaType.VIDEO,
+                        sLinkGUrl,
+                        /* openedFromHighlight= */ false,
+                        /* openedFromInterestFor= */ false);
+        assertEquals("Video", ContextMenuUtils.getContextMenuTypeForHistogram(linkedVideoParams));
+    }
+
+    @Test
+    public void testGetContextMenuTypeForHistogram_image() {
+        ContextMenuParams bareImageParams =
+                createParamsForHistogramTest(
+                        ContextMenuDataMediaType.IMAGE,
+                        GURL.emptyGURL(),
+                        /* openedFromHighlight= */ false,
+                        /* openedFromInterestFor= */ false);
+        assertEquals("Image", ContextMenuUtils.getContextMenuTypeForHistogram(bareImageParams));
+    }
+
+    @Test
+    public void testGetContextMenuTypeForHistogram_imageLink() {
+        ContextMenuParams linkedImageParams =
+                createParamsForHistogramTest(
+                        ContextMenuDataMediaType.IMAGE,
+                        sLinkGUrl,
+                        /* openedFromHighlight= */ false,
+                        /* openedFromInterestFor= */ false);
+        assertEquals(
+                "ImageLink", ContextMenuUtils.getContextMenuTypeForHistogram(linkedImageParams));
+    }
+
+    @Test
+    public void testGetContextMenuTypeForHistogram_sharedHighlightingInteraction() {
+        ContextMenuParams highlightParams =
+                createParamsForHistogramTest(
+                        ContextMenuDataMediaType.NONE,
+                        GURL.emptyGURL(),
+                        /* openedFromHighlight= */ true,
+                        /* openedFromInterestFor= */ false);
+        assertEquals(
+                "SharedHighlightingInteraction",
+                ContextMenuUtils.getContextMenuTypeForHistogram(highlightParams));
+    }
+
+    @Test
+    public void testGetContextMenuTypeForHistogram_page() {
+        ContextMenuParams pageParams =
+                createParamsForHistogramTest(
+                        ContextMenuDataMediaType.NONE,
+                        GURL.emptyGURL(),
+                        /* openedFromHighlight= */ false,
+                        /* openedFromInterestFor= */ false);
+        assertEquals("Page", ContextMenuUtils.getContextMenuTypeForHistogram(pageParams));
+
+        ContextMenuParams interestForPageParams =
+                createParamsForHistogramTest(
+                        ContextMenuDataMediaType.NONE,
+                        GURL.emptyGURL(),
+                        /* openedFromHighlight= */ false,
+                        /* openedFromInterestFor= */ true);
+        assertEquals(
+                "Page", ContextMenuUtils.getContextMenuTypeForHistogram(interestForPageParams));
+    }
+
+    @Test
+    public void testGetContextMenuTypeForHistogram_link() {
+        ContextMenuParams linkParams =
+                createParamsForHistogramTest(
+                        ContextMenuDataMediaType.NONE,
+                        sLinkGUrl,
+                        /* openedFromHighlight= */ false,
+                        /* openedFromInterestFor= */ false);
+        assertEquals("Link", ContextMenuUtils.getContextMenuTypeForHistogram(linkParams));
+
+        ContextMenuParams linkedAudioParams =
+                createParamsForHistogramTest(
+                        ContextMenuDataMediaType.AUDIO,
+                        sLinkGUrl,
+                        /* openedFromHighlight= */ false,
+                        /* openedFromInterestFor= */ false);
+        assertEquals("Link", ContextMenuUtils.getContextMenuTypeForHistogram(linkedAudioParams));
+
+        ContextMenuParams linkedPluginParams =
+                createParamsForHistogramTest(
+                        ContextMenuDataMediaType.PLUGIN,
+                        sLinkGUrl,
+                        /* openedFromHighlight= */ false,
+                        /* openedFromInterestFor= */ false);
+        assertEquals("Link", ContextMenuUtils.getContextMenuTypeForHistogram(linkedPluginParams));
+
+        ContextMenuParams linkedFileParams =
+                createParamsForHistogramTest(
+                        ContextMenuDataMediaType.FILE,
+                        sLinkGUrl,
+                        /* openedFromHighlight= */ false,
+                        /* openedFromInterestFor= */ false);
+        assertEquals("Link", ContextMenuUtils.getContextMenuTypeForHistogram(linkedFileParams));
+
+        ContextMenuParams interestForLinkParams =
+                createParamsForHistogramTest(
+                        ContextMenuDataMediaType.NONE,
+                        sLinkGUrl,
+                        /* openedFromHighlight= */ false,
+                        /* openedFromInterestFor= */ true);
+        assertEquals(
+                "Link", ContextMenuUtils.getContextMenuTypeForHistogram(interestForLinkParams));
+    }
+
+    @Test
+    public void testGetContextMenuTypeForHistogram_other() {
+        ContextMenuParams unlinkedAudioParams =
+                createParamsForHistogramTest(
+                        ContextMenuDataMediaType.AUDIO,
+                        GURL.emptyGURL(),
+                        /* openedFromHighlight= */ false,
+                        /* openedFromInterestFor= */ false);
+        assertEquals("Other", ContextMenuUtils.getContextMenuTypeForHistogram(unlinkedAudioParams));
+
+        ContextMenuParams unlinkedPluginParams =
+                createParamsForHistogramTest(
+                        ContextMenuDataMediaType.PLUGIN,
+                        GURL.emptyGURL(),
+                        /* openedFromHighlight= */ false,
+                        /* openedFromInterestFor= */ false);
+        assertEquals(
+                "Other", ContextMenuUtils.getContextMenuTypeForHistogram(unlinkedPluginParams));
+
+        ContextMenuParams unlinkedFileParams =
+                createParamsForHistogramTest(
+                        ContextMenuDataMediaType.FILE,
+                        GURL.emptyGURL(),
+                        /* openedFromHighlight= */ false,
+                        /* openedFromInterestFor= */ false);
+        assertEquals("Other", ContextMenuUtils.getContextMenuTypeForHistogram(unlinkedFileParams));
+    }
+
+    private ContextMenuParams createParamsForHistogramTest(
+            @ContextMenuDataMediaType int mediaType,
+            GURL linkUrl,
+            boolean openedFromHighlight,
+            boolean openedFromInterestFor) {
+        return new ContextMenuParams(
+                /* nativePtr= */ null,
+                mMenuModelBridge,
+                mediaType,
+                ContextMenuDataMediaFlags.MEDIA_NONE,
+                sPageGUrl,
+                linkUrl,
+                linkUrl.isEmpty() ? "" : sLinkText,
+                GURL.emptyGURL(),
+                GURL.emptyGURL(),
+                ALT_TEXT,
+                /* referrer= */ null,
+                /* canSaveMedia= */ false,
+                /* triggeringTouchXDp= */ 0,
+                /* triggeringTouchYDp= */ 0,
+                MenuSourceType.MOUSE,
+                openedFromHighlight,
+                openedFromInterestFor,
+                /* additionalNavigationParams= */ null);
     }
 }

@@ -26,6 +26,10 @@
 
 namespace ui {
 
+namespace test {
+class DeviceDataManagerX11Test;
+}  // namespace test
+
 // CrOS touchpad metrics gesture types
 enum GestureMetricsType {
   kGestureMetricsTypeNoisyGround = 0,
@@ -161,6 +165,9 @@ class EVENTS_DEVICES_X11_EXPORT DeviceDataManagerX11
   // Check if the event comes from stylus devices.
   bool IsStylusXInputEvent(const x11::Event& xev) const;
 
+  // Check if the event comes from the eraser end of a stylus.
+  bool IsEraserXInputEvent(const x11::Event& xev) const;
+
   // Check if the event comes from touchpad devices.
   bool IsTouchpadXInputEvent(const x11::Event& xev) const;
 
@@ -212,6 +219,12 @@ class EVENTS_DEVICES_X11_EXPORT DeviceDataManagerX11
   // pointing at other windows. If kAllDevices is specified, all devices are
   // invalidated.
   void InvalidateScrollClasses(x11::Input::DeviceId device_id);
+
+  // Updates stored scroll class positions for `device_id` from the valuator
+  // classes in `classes`.
+  void UpdateScrollClassValuators(
+      x11::Input::DeviceId device_id,
+      const std::vector<x11::Input::DeviceClass>& classes);
 
   // Extract data from a fling event. User must first verify the event type
   // with IsFlingEvent. Pointers shouldn't be NULL.
@@ -290,6 +303,8 @@ class EVENTS_DEVICES_X11_EXPORT DeviceDataManagerX11
       const std::vector<KeyboardDevice>& devices) override;
 
  private:
+  friend class test::DeviceDataManagerX11Test;
+
   // Information about scroll valuators
   struct ScrollInfo {
     struct AxisInfo {
@@ -326,6 +341,11 @@ class EVENTS_DEVICES_X11_EXPORT DeviceDataManagerX11
                                   double min_value,
                                   double max_value);
 
+  void UpdateDeviceListFromLists(
+      x11::Connection* connection,
+      const std::vector<x11::Input::DeviceInfo>& dev_list,
+      const std::vector<x11::Input::XIDeviceInfo>& info_list);
+
   // Updates a device based on a Valuator class info.
   DataType UpdateValuatorClassDevice(
       const x11::Input::DeviceClass::Valuator& valuator_class_info,
@@ -355,6 +375,7 @@ class EVENTS_DEVICES_X11_EXPORT DeviceDataManagerX11
   base::flat_set<x11::Input::DeviceId> cmt_devices_;
   base::flat_set<x11::Input::DeviceId> touchpads_;
   base::flat_set<x11::Input::DeviceId> stylus_;
+  base::flat_set<x11::Input::DeviceId> erasers_;
 
   // List of the master pointer devices.
   std::vector<x11::Input::DeviceId> master_pointers_;

@@ -262,6 +262,7 @@ chromium-metrics-reviews@google.com.
   <int value="4" label="IOException while reading"/>
   <int value="5" label="OutOfMemoryError while reading"/>
   <int value="6" label="Bytes read but not decodable by platform decoder"/>
+  <int value="7" label="ContentProvider failure"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/fusebox/FuseboxMetrics.java:FuseboxAttachmentReadResult) -->
@@ -353,14 +354,6 @@ chromium-metrics-reviews@google.com.
   <int value="7" label="GROUP_VISITED_DOC_RELATED"/>
 </enum>
 
-<enum name="HistoryClusterKeywordType">
-  <int value="0" label="Unknown"/>
-  <int value="1" label="EntityCategory"/>
-  <int value="2" label="EntityAlias"/>
-  <int value="3" label="Entity"/>
-  <int value="4" label="SearchTerms"/>
-</enum>
-
 <!-- LINT.IfChange(MigrationMatch) -->
 
 <enum name="MigrationMatch">
@@ -386,6 +379,17 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/fusebox/FuseboxMetrics.java:MobileFuseboxDriveDocumentType) -->
+
+<!-- LINT.IfChange(MobileFuseboxDrivePermissionDeniedReason) -->
+
+<enum name="MobileFuseboxDrivePermissionDeniedReason">
+  <int value="0" label="Account restricted"/>
+  <int value="1" label="Consent page not shown"/>
+  <int value="2" label="Consent page failed after shown"/>
+  <int value="3" label="User closed consent page after shown"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/fusebox/FuseboxMetrics.java:MobileFuseboxDrivePermissionDeniedReason) -->
 
 <!-- LINT.IfChange(MobileFuseboxPickerOutcome) -->
 
@@ -445,6 +449,7 @@ chromium-metrics-reviews@google.com.
   <int value="1" label="Status tray / menu bar icon"/>
   <int value="2" label="Profile picker"/>
   <int value="3" label="Shortcut"/>
+  <int value="4" label="New Tab Page promo"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_controller.h:OmniboxEverywhereInvocationSource) -->
@@ -826,6 +831,20 @@ chromium-metrics-reviews@google.com.
   </int>
 </enum>
 
+<!-- LINT.IfChange(SuggestDeletionUrlThirdPartyStatus) -->
+
+<enum name="SuggestDeletionUrlThirdPartyStatus">
+  <summary>
+    Validation status of a non-empty suggestion deletion URL supplied by a
+    third-party (non-Google) search engine.
+  </summary>
+  <int value="0" label="Same-origin HTTP(S)"/>
+  <int value="1" label="Cross-origin HTTP(S)"/>
+  <int value="2" label="Invalid or non-HTTP(S)"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/omnibox/browser/base_search_provider.h:SuggestDeletionUrlThirdPartyStatus) -->
+
 <enum name="SuggestionPedalType">
   <summary>
     Type of pedal shown or selected in the omnibox suggestion list.
@@ -895,7 +914,9 @@ chromium-metrics-reviews@google.com.
   <int value="1" label="Aborted: User canceled"/>
   <int value="2" label="Aborted: Navigated away"/>
   <int value="3" label="Aborted: Permission denied"/>
-  <int value="4" label="Refused: Account consent declined"/>
+  <int value="4"
+      label="(Obsolete) Refused: Account consent declined. Deprecated as of
+             11/2026."/>
   <int value="5" label="Refused: Account mismatch"/>
   <int value="6" label="Refused: Error"/>
   <int value="7" label="Refused: Other or missing reason"/>
@@ -943,6 +964,16 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(//ui/webui/resources/cr_components/composebox/composebox_voice_search.ts:VoiceSearchError) -->
+
+<!-- LINT.IfChange(VoiceSearchIntentLaunchResult) -->
+
+<enum name="VoiceSearchIntentLaunchResult">
+  <int value="0" label="Success"/>
+  <int value="1" label="Failed (no activity or start failure)"/>
+  <int value="2" label="SecurityException"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/voice/VoiceRecognitionIntentHandler.java:VoiceSearchIntentLaunchResult) -->
 
 <!-- LINT.IfChange(VoiceSearchQuerySource) -->
 

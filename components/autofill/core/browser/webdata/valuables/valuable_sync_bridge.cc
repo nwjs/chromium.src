@@ -79,6 +79,33 @@ constexpr bool IsLoyaltyCardSyncEnabled() {
 #endif
 }
 
+// Tests whether `specifics` has an empty or valid Wallet management URL and
+// logs the validation status to UMA. `valuable_type` is the metrics name of
+// the valuable's type (e.g. "LoyaltyCard" or "Passport").
+bool HasEmptyOrValidManagementUrl(
+    const sync_pb::AutofillValuableSpecifics& specifics,
+    std::string_view valuable_type) {
+  const auto status =
+      specifics.pass_view_url().empty()
+          ? AutofillAiWalletManagementUrlSyncStatus::kMissingOrEmpty
+      : IsValidWalletManagementUrl(GURL(specifics.pass_view_url()))
+          ? AutofillAiWalletManagementUrlSyncStatus::kValid
+          : AutofillAiWalletManagementUrlSyncStatus::kInvalid;
+  constexpr char kHistogramPrefix[] =
+      "Autofill.ValuableSync.ManagementUrlStatus";
+  base::UmaHistogramEnumeration(kHistogramPrefix, status);
+  base::UmaHistogramEnumeration(
+      base::StrCat({kHistogramPrefix, ".", valuable_type}), status);
+
+  if (!base::FeatureList::IsEnabled(
+          features::kAutofillAiWalletServerProvidedDeepLink)) {
+    // Tolerate invalid management URLs if the feature is not enabled.
+    return true;
+  }
+
+  return status != AutofillAiWalletManagementUrlSyncStatus::kInvalid;
+}
+
 // Tests if the valuable `specifics` are valid and can be converted into an
 // Autofill class instance using `CreateAutofillLoyaltyCardFromSpecifics()`.
 bool AreAutofillLoyaltyCardSpecificsValid(
@@ -93,7 +120,8 @@ bool AreAutofillLoyaltyCardSpecificsValid(
   return !specifics.id().empty() && specifics.has_loyalty_card() &&
          !specifics.loyalty_card().loyalty_card_number().empty() &&
          !specifics.loyalty_card().merchant_name().empty() &&
-         HasEmptyOrValidProgramLogo(specifics);
+         HasEmptyOrValidProgramLogo(specifics) &&
+         HasEmptyOrValidManagementUrl(specifics, "LoyaltyCard");
 }
 
 // Tests if the valuable `specifics` are valid and can be converted into an
@@ -109,37 +137,9 @@ bool AreAutofillOfferSpecificsValid(
                             return !domain.empty() && GURL(domain).is_valid();
                           });
   return !specifics.id().empty() && !offer.offer_code().empty() &&
-         !offer.offer_short_title().empty() &&
+         !offer.offer_short_title().empty() && !offer.issuer_name().empty() &&
          offer.expiration_time_unix_epoch_micros() > 0 &&
          GURL(specifics.pass_view_url()).is_valid() && has_valid_issuer_domains;
-}
-
-// Tests whether `specifics` has an empty or valid Wallet management URL and
-// logs the validation status to UMA.
-bool HasEmptyOrValidManagementUrl(
-    const sync_pb::AutofillValuableSpecifics& specifics,
-    EntityType entity_type) {
-  const auto status =
-      specifics.pass_view_url().empty()
-          ? AutofillAiWalletManagementUrlSyncStatus::kMissingOrEmpty
-      : IsValidWalletManagementUrl(GURL(specifics.pass_view_url()))
-          ? AutofillAiWalletManagementUrlSyncStatus::kValid
-          : AutofillAiWalletManagementUrlSyncStatus::kInvalid;
-  constexpr std::string_view kHistogramPrefix =
-      "Autofill.Ai.ValuableSync.ManagementUrlStatus";
-  base::UmaHistogramEnumeration(kHistogramPrefix, status);
-  base::UmaHistogramEnumeration(
-      base::StrCat(
-          {kHistogramPrefix, ".", EntityTypeToMetricsString(entity_type)}),
-      status);
-
-  if (!base::FeatureList::IsEnabled(
-          features::kAutofillAiWalletServerProvidedDeepLink)) {
-    // Tolerate invalid management URLs if the feature is not enabled.
-    return true;
-  }
-
-  return status != AutofillAiWalletManagementUrlSyncStatus::kInvalid;
 }
 
 // Tests whether the `EntityInstance` represented by the `specifics` meets the
@@ -157,8 +157,8 @@ bool AreAutofillAiSpecificsValid(
       base::StrCat({"Autofill.Ai.ImportConstraintsMet.WalletSync.",
                     EntityTypeToMetricsString(entity->type())}),
       meets_import_constraints);
-  const bool has_valid_management_url =
-      HasEmptyOrValidManagementUrl(specifics, entity->type());
+  const bool has_valid_management_url = HasEmptyOrValidManagementUrl(
+      specifics, EntityTypeToMetricsString(entity->type()));
   return meets_import_constraints && has_valid_management_url;
 }
 
@@ -201,7 +201,8 @@ std::optional<std::string> GetLegalMessageToken(
   return entity_table.GetLegalMessageToken(guid);
 }
 
-bool IsSyncWalletDirectOffersEnabled(std::string_view app_locale) {
+bool IsSyncWalletDirectOffersEnabled(
+    const base::i18n::LanguageTag& app_locale) {
   if (!base::FeatureList::IsEnabled(
           features::kAutofillEnableWalletDirectOffers)) {
     return false;
@@ -211,8 +212,9 @@ bool IsSyncWalletDirectOffersEnabled(std::string_view app_locale) {
               kAutofillDisableWalletDirectOffersLocaleCountryCheckForTesting)) {
     return true;
   }
-  return app_locale == "en-US" || app_locale == "en-CA" ||
-         app_locale == "en-GB";
+  return app_locale == base::i18n::GetKnownLanguageTag("en-US") ||
+         app_locale == base::i18n::GetKnownLanguageTag("en-CA") ||
+         app_locale == base::i18n::GetKnownLanguageTag("en-GB");
 }
 
 // Returns if the entity `change` should be uploaded to AUTOFILL_VALUABLE.
@@ -302,7 +304,7 @@ LoyaltyCard CreateLoyaltyCardFromSpecificsAndLoadMetadata(
 
 ValuableSyncBridge::ValuableSyncBridge(
     std::unique_ptr<syncer::DataTypeLocalChangeProcessor> change_processor,
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     AutofillWebDataBackend* backend)
     : DataTypeSyncBridge(std::move(change_processor)),
       app_locale_(app_locale),
@@ -328,7 +330,7 @@ ValuableSyncBridge::~ValuableSyncBridge() = default;
 
 // static
 void ValuableSyncBridge::CreateForWebDataServiceAndBackend(
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     AutofillWebDataBackend* web_data_backend,
     AutofillWebDataService* web_data_service) {
   web_data_service->GetDBUserData().SetUserData(

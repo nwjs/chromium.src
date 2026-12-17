@@ -20,6 +20,7 @@
 #include "base/containers/flat_set.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
+#include "base/i18n/language_tag.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -257,7 +258,7 @@ void FindAndSetPossibleCvcFieldTypes(
 // value.
 FieldTypeSet GetAvailableAutofillAiFieldTypes(
     base::span<const EntityInstance> entities,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   CHECK(base::FeatureList::IsEnabled(features::kAutofillAiWithDataSchema));
   FieldTypeSet types;
   for (const EntityInstance& entity : entities) {
@@ -369,7 +370,7 @@ void AddPossibleAutofillAiTypesForMaskedValue(
 // string to `PossibleTypes::format`.
 void AddPossibleAutofillAiTypes(base::span<const EntityInstance> entities,
                                 std::u16string_view value_u16,
-                                const std::string& app_locale,
+                                const base::i18n::LanguageTag& app_locale,
                                 PossibleTypes& pt) {
   CHECK(base::FeatureList::IsEnabled(features::kAutofillAiWithDataSchema));
 
@@ -415,7 +416,7 @@ void AddPossibleAutofillAiTypes(base::span<const EntityInstance> entities,
 
 void FindAndSetPossibleDateFieldTypesAndFormatStrings(
     base::span<const EntityInstance> entities,
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     base::span<const std::unique_ptr<AutofillField>> fields,
     base::span<PossibleTypes> possible_types) {
   base::flat_set<std::pair<data_util::Date, PossibleTypes*>> dates =
@@ -482,7 +483,7 @@ PossibleTypes GetPossibleTypes(
     base::span<const EntityInstance> entities,
     base::span<const LoyaltyCard> loyalty_cards,
     const std::set<FieldGlobalId> fields_that_match_state,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   const std::u16string_view value_u16 =
       base::TrimWhitespace(field.value_for_import(), base::TRIM_ALL);
 
@@ -547,8 +548,7 @@ PossibleTypes::~PossibleTypes() = default;
 
 std::set<FieldGlobalId> PreProcessStateMatchingTypes(
     base::span<const AutofillProfile*> profiles,
-    base::span<const std::unique_ptr<AutofillField>> fields,
-    const std::string& app_locale) {
+    base::span<const std::unique_ptr<AutofillField>> fields) {
   std::set<FieldGlobalId> fields_that_match_state;
   for (const auto* profile : profiles) {
     std::optional<AlternativeStateNameMap::CanonicalStateName>
@@ -590,7 +590,7 @@ std::vector<PossibleTypes> DeterminePossibleFieldTypesForUpload(
     const std::set<FieldGlobalId>& fields_that_match_state,
     std::u16string_view last_unlocked_credit_card_cvc,
     base::span<const OneTimeToken> recent_otps,
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     base::span<const std::unique_ptr<AutofillField>> fields) {
   SCOPED_UMA_HISTOGRAM_TIMER(
       "Autofill.Timing.DeterminePossibleFieldTypesForUpload");
@@ -640,7 +640,7 @@ FieldTypeSet DetermineAvailableFieldTypes(
     base::span<const LoyaltyCard> loyalty_cards,
     std::u16string_view last_unlocked_credit_card_cvc,
     base::span<const OneTimeToken> recent_otps,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   FieldTypeSet types;
   for (const AutofillProfile& profile : profiles) {
     profile.GetNonEmptyTypes(app_locale, &types);

@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 
+#include "base/callback_list.h"
 #include "build/build_config.h"
 #include "build/config/linux/dbus/buildflags.h"
 #include "chrome/browser/ui/views/chrome_browser_main_extra_parts_views.h"
@@ -18,8 +19,9 @@
 #include "printing/printing_context_linux.h"
 #endif
 
+class ChromeLinuxUiGetter;
+
 namespace ui {
-class LinuxUiGetter;
 #if BUILDFLAG(USE_DBUS)
 class PortalSettingsLinux;
 #endif
@@ -51,7 +53,8 @@ class ChromeBrowserMainExtraPartsViewsLinux
 
   std::optional<display::ScopedDisplayObserver> display_observer_;
 
-  std::unique_ptr<ui::LinuxUiGetter> linux_ui_getter_;
+  std::unique_ptr<ChromeLinuxUiGetter> linux_ui_getter_;
+  base::CallbackListSubscription default_font_changed_subscription_;
 #if BUILDFLAG(USE_DBUS)
   std::unique_ptr<ui::PortalSettingsLinux> portal_settings_;
 #endif

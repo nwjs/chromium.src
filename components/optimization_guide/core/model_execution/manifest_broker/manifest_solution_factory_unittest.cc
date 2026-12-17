@@ -3,14 +3,18 @@
 // found in the LICENSE file.
 
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/files/file_path.h"
-#include "base/task/current_thread.h"
+#include "base/memory/weak_ptr.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
+#include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "base/version.h"
 #include "components/optimization_guide/core/model_execution/configs/manifest_builder.h"
@@ -29,6 +33,9 @@
 #include "components/optimization_guide/proto/features/compose.pb.h"
 #include "components/optimization_guide/proto/features/example_for_testing.pb.h"
 #include "components/optimization_guide/proto/manifest.pb.h"
+#include "mojo/public/cpp/base/proto_wrapper.h"
+#include "mojo/public/cpp/bindings/remote.h"
+#include "mojo/public/cpp/test_support/test_utils.h"
 #include "services/on_device_model/public/cpp/features.h"
 #include "services/on_device_model/public/cpp/test_support/fake_service.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -157,10 +164,13 @@ TEST_F(ManifestSolutionFactoryTest, ExecuteTestGpuCacheFeature) {
               proto::BaseModelRecipe::PERFORMANCE_HINT_FASTEST_INFERENCE,
               /* supported_ranks= */ {},
               /* max_tokens= */ 100),
-          FakeBaseModelAsset::Content{.cache_weight = 1015,
-                                      .encoder_cache_weight = 1016,
-                                      .adapter_cache_weight = 1017,
-                                      .shader_cache_data = "0xcafebabe"},
+          FakeBaseModelAsset::Content{
+              .cache_weight = 1015,
+              .encoder_cache_weight = 1016,
+              .adapter_cache_weight = 1017,
+              .mtp_drafter_cache_weight = 1018,
+              .shader_cache_data = "0xcafebabe",
+              .mtp_drafter_shader_cache_data = "0xdeadbeef"},
           "1.0.0.1")
       .AddUnsafeSolution("test", "gpu_model_A")
       .Finish();
@@ -186,6 +196,115 @@ TEST_F(ManifestSolutionFactoryTest, ExecuteTestGpuCacheFeature) {
        "Cache weight: 1015"
        "Encoder cache weight: 1016"
        "Adapter cache weight: 1017"
+       "Shader cache data: 0xcafebabe"
+       "hello max:1024"
+       "TopK: 64, Temp: 1");
+  EXPECT_EQ(*response.value(), expected_response);
+}
+
+// Test that MTP drafter weight and program caches are plumbed when speculative
+// decoding is enabled.
+TEST_F(ManifestSolutionFactoryTest, ExecuteTestGpuMtpDrafterCacheFeature) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {on_device_model::features::kOnDeviceModelGpuProgramCache,
+       on_device_model::features::kOnDeviceModelGpuWeightCache,
+       on_device_model::features::kOnDeviceModelSpeculativeDecoding},
+      {});
+  ScenarioBuilder(fake_.component_state())
+      .AddBaseModel(
+          "gpu_model_A",
+          BaseModelRecipeArgs(
+              proto::BaseModelRecipe::BACKEND_TYPE_GPU,
+              proto::BaseModelRecipe::PERFORMANCE_HINT_FASTEST_INFERENCE,
+              /* supported_ranks= */ {},
+              /* max_tokens= */ 100),
+          FakeBaseModelAsset::Content{
+              .cache_weight = 1015,
+              .encoder_cache_weight = 1016,
+              .adapter_cache_weight = 1017,
+              .mtp_drafter_cache_weight = 1018,
+              .shader_cache_data = "0xcafebabe",
+              .mtp_drafter_shader_cache_data = "0xdeadbeef"},
+          "1.0.0.1")
+      .AddUnsafeSolution("test", "gpu_model_A")
+      .Finish();
+  fake_.Startup();
+  base::test::TestFuture<ModelBrokerClient::CreateSessionResult> session_future;
+  fake_.client().CreateSession(mojom::OnDeviceFeature::kTest,
+                               SessionConfigParams{},
+                               session_future.GetCallback());
+
+  auto session = session_future.Take();
+  ASSERT_TRUE(session);
+
+  proto::ExampleForTestingRequest request;
+  request.set_string_value("hello");
+
+  ResponseHolder response;
+  session->ExecuteModel(request, response.GetStreamingCallback());
+
+  EXPECT_TRUE(response.GetFinalStatus());
+
+  std::string expected_response =
+      ("Fastest inference"
+       "Cache weight: 1015"
+       "Encoder cache weight: 1016"
+       "Adapter cache weight: 1017"
+       "Shader cache data: 0xcafebabe"
+       "MTP drafter cache weight: 1018"
+       "MTP drafter shader cache data: 0xdeadbeef"
+       "hello max:1024"
+       "TopK: 64, Temp: 1");
+  EXPECT_EQ(*response.value(), expected_response);
+}
+
+// Test that weight caches written by the CPU backend are invalidated before
+// they are used by the GPU backend, while the program cache is kept.
+TEST_F(ManifestSolutionFactoryTest, InvalidatesWeightCachesOnBackendChange) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {on_device_model::features::kOnDeviceModelGpuProgramCache,
+       on_device_model::features::kOnDeviceModelGpuWeightCache},
+      {});
+  ScenarioBuilder(fake_.component_state())
+      .AddBaseModel(
+          "gpu_model_A",
+          BaseModelRecipeArgs(
+              proto::BaseModelRecipe::BACKEND_TYPE_GPU,
+              proto::BaseModelRecipe::PERFORMANCE_HINT_FASTEST_INFERENCE,
+              /* supported_ranks= */ {},
+              /* max_tokens= */ 100),
+          FakeBaseModelAsset::Content{
+              .cache_weight = 1015,
+              .encoder_cache_weight = 1016,
+              .adapter_cache_weight = 1017,
+              .shader_cache_data = "0xcafebabe",
+              .weight_cache_fingerprint = GetWeightCacheFingerprint(
+                  proto::BaseModelRecipe::BACKEND_TYPE_CPU)},
+          "1.0.0.1")
+      .AddUnsafeSolution("test", "gpu_model_A")
+      .Finish();
+  fake_.Startup();
+  base::test::TestFuture<ModelBrokerClient::CreateSessionResult> session_future;
+  fake_.client().CreateSession(mojom::OnDeviceFeature::kTest,
+                               SessionConfigParams{},
+                               session_future.GetCallback());
+
+  auto session = session_future.Take();
+  ASSERT_TRUE(session);
+
+  proto::ExampleForTestingRequest request;
+  request.set_string_value("hello");
+
+  ResponseHolder response;
+  session->ExecuteModel(request, response.GetStreamingCallback());
+
+  EXPECT_TRUE(response.GetFinalStatus());
+
+  // The weight caches are truncated, so no cache weights are reported.
+  std::string expected_response =
+      ("Fastest inference"
        "Shader cache data: 0xcafebabe"
        "hello max:1024"
        "TopK: 64, Temp: 1");
@@ -505,6 +624,148 @@ TEST_F(ManifestSolutionFactoryTest,
                 .client()
                 ->base_model(),
             OnDeviceBaseModel::kSpeechRecognitionSmallExpert);
+}
+
+TEST_F(ManifestSolutionFactoryTest, CreateDecisionSession) {
+  ScenarioBuilder(fake_.component_state())
+      .AddBaseModel(
+          "laya_en_wint8_component",
+          BaseModelRecipeArgs(
+              proto::BaseModelRecipe::BACKEND_TYPE_GPU,
+              proto::BaseModelRecipe::PERFORMANCE_HINT_HIGHEST_QUALITY, {}, 100,
+              {proto::BaseModelRecipe::MODEL_INTERFACE_DECISION}))
+      .AddUnsafeSolution("laya_en_wint8", "laya_en_wint8_component")
+      .Finish();
+  fake_.Startup();
+
+  fake_.client().RequestAssetsFor("laya_en_wint8");
+  base::test::TestFuture<base::WeakPtr<ModelClient>> client_future;
+  fake_.client()
+      .GetSubscriber("laya_en_wint8")
+      .WaitForClient(client_future.GetCallback());
+  base::WeakPtr<ModelClient> client = client_future.Take();
+  ASSERT_TRUE(client);
+  EXPECT_EQ(client->base_model(), OnDeviceBaseModel::kLayaEnWint8);
+
+  auto query = on_device_model::mojom::DecisionQuery::New();
+  auto question = on_device_model::mojom::DecisionQuestion::New();
+  question->id = "urgent";
+  question->prompt = "Is it urgent?";
+  question->type = on_device_model::mojom::DecisionQuestionType::kBoolean;
+  question->options.push_back(
+      on_device_model::mojom::DecisionOption::New("true", ""));
+  question->options.push_back(
+      on_device_model::mojom::DecisionOption::New("false", ""));
+  query->questions.push_back(std::move(question));
+
+  mojo::Remote<on_device_model::mojom::DecisionSession> decision_session;
+  client->solution().CreateDecisionSession(
+      std::move(query), decision_session.BindNewPipeAndPassReceiver());
+
+  base::test::TestFuture<std::optional<
+      std::vector<on_device_model::mojom::DecisionQuestionResultPtr>>>
+      decide_future;
+  decision_session->Decide("true", decide_future.GetCallback());
+  auto results = decide_future.Take();
+  ASSERT_TRUE(results.has_value());
+  ASSERT_EQ(results->size(), 1u);
+  ASSERT_EQ((*results)[0]->probabilities.size(), 2u);
+  EXPECT_FLOAT_EQ((*results)[0]->probabilities[0], 0.8f);
+  EXPECT_FLOAT_EQ((*results)[0]->probabilities[1], 0.2f);
+}
+
+TEST_F(ManifestSolutionFactoryTest, CreateSessionRejectsDecisionOnlyInterface) {
+  ScenarioBuilder(fake_.component_state())
+      .AddBaseModel(
+          "laya_en_wint8_component",
+          BaseModelRecipeArgs(
+              proto::BaseModelRecipe::BACKEND_TYPE_GPU,
+              proto::BaseModelRecipe::PERFORMANCE_HINT_HIGHEST_QUALITY, {}, 100,
+              {proto::BaseModelRecipe::MODEL_INTERFACE_DECISION}))
+      .AddUnsafeSolution("laya_en_wint8", "laya_en_wint8_component")
+      .Finish();
+  fake_.Startup();
+
+  fake_.client().RequestAssetsFor("laya_en_wint8");
+  base::test::TestFuture<base::WeakPtr<ModelClient>> client_future;
+  fake_.client()
+      .GetSubscriber("laya_en_wint8")
+      .WaitForClient(client_future.GetCallback());
+  base::WeakPtr<ModelClient> client = client_future.Take();
+  ASSERT_TRUE(client);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+  mojo::Remote<on_device_model::mojom::Session> session;
+  client->solution().CreateSession(
+      session.BindNewPipeAndPassReceiver(),
+      on_device_model::mojom::SessionParams::New());
+  EXPECT_EQ(bad_message_observer.WaitForBadMessage(),
+            "Model recipe laya_en_wint8_component_recipe does not support the "
+            "language interface");
+  session.FlushForTesting();
+  EXPECT_FALSE(session.is_connected());
+  EXPECT_FALSE(fake_.launcher().is_service_running());
+}
+
+TEST_F(ManifestSolutionFactoryTest,
+       CreateDecisionSessionRejectsLanguageOnlyInterface) {
+  ScenarioBuilder(fake_.component_state())
+      .AddBaseModel(
+          "model_A",
+          BaseModelRecipeArgs(
+              proto::BaseModelRecipe::BACKEND_TYPE_GPU,
+              proto::BaseModelRecipe::PERFORMANCE_HINT_HIGHEST_QUALITY, {}, 100,
+              {proto::BaseModelRecipe::MODEL_INTERFACE_LANGUAGE}))
+      .AddUnsafeSolution("test", "model_A")
+      .Finish();
+  fake_.Startup();
+
+  fake_.client().RequestAssetsFor("test");
+  base::test::TestFuture<base::WeakPtr<ModelClient>> client_future;
+  fake_.client().GetSubscriber("test").WaitForClient(
+      client_future.GetCallback());
+  base::WeakPtr<ModelClient> client = client_future.Take();
+  ASSERT_TRUE(client);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+  mojo::Remote<on_device_model::mojom::DecisionSession> decision_session;
+  client->solution().CreateDecisionSession(
+      on_device_model::mojom::DecisionQuery::New(),
+      decision_session.BindNewPipeAndPassReceiver());
+  EXPECT_EQ(
+      bad_message_observer.WaitForBadMessage(),
+      "Model recipe model_A_recipe does not support the decision interface");
+  decision_session.FlushForTesting();
+  EXPECT_FALSE(decision_session.is_connected());
+  EXPECT_FALSE(fake_.launcher().is_service_running());
+}
+
+TEST_F(ManifestSolutionFactoryTest,
+       CreateDecisionSessionRejectsDefaultEmptyInterfaces) {
+  ScenarioBuilder(fake_.component_state())
+      .AddBaseModel("model_A")
+      .AddUnsafeSolution("test", "model_A")
+      .Finish();
+  fake_.Startup();
+
+  fake_.client().RequestAssetsFor("test");
+  base::test::TestFuture<base::WeakPtr<ModelClient>> client_future;
+  fake_.client().GetSubscriber("test").WaitForClient(
+      client_future.GetCallback());
+  base::WeakPtr<ModelClient> client = client_future.Take();
+  ASSERT_TRUE(client);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+  mojo::Remote<on_device_model::mojom::DecisionSession> decision_session;
+  client->solution().CreateDecisionSession(
+      on_device_model::mojom::DecisionQuery::New(),
+      decision_session.BindNewPipeAndPassReceiver());
+  EXPECT_EQ(
+      bad_message_observer.WaitForBadMessage(),
+      "Model recipe model_A_recipe does not support the decision interface");
+  decision_session.FlushForTesting();
+  EXPECT_FALSE(decision_session.is_connected());
+  EXPECT_FALSE(fake_.launcher().is_service_running());
 }
 
 }  // namespace optimization_guide

@@ -19,6 +19,7 @@
 #import "components/actor/public/mojom/actor_types.mojom.h"
 #import "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #import "components/ttc/app/public/error_codes.h"
+#import "components/ttc/app/public/test_utils.h"
 #import "components/ttc/app/test_utils.h"
 #import "components/ttc/app/ttc_backend.h"
 #import "ios/chrome/browser/ai_prototyping/ttc/model/audio/ttc_audio_controller.h"
@@ -650,12 +651,13 @@ TEST_F(TtcSessionControllerTest,
   EXPECT_TRUE(HasActivePageContextMonitor(controller));
 
   EXPECT_CALL(*mock_backend_ptr,
-              SendContextUpdate(first_url, "First Tab", testing::_))
+              SendContextUpdate(ttc::SharedContextIs(
+                  ttc::TabContextIs(first_url, "First Tab"))))
       .Times(1);
   SimulateMonitorExtraction(controller, first_url, "First Tab");
 
-  EXPECT_CALL(*mock_backend_ptr,
-              SendContextUpdate(GURL(), std::string(), testing::_))
+  EXPECT_CALL(*mock_backend_ptr, SendContextUpdate(ttc::SharedContextIs(
+                                     ttc::TabContextIs(GURL(), std::string()))))
       .Times(1);
   CloseAllWebStates(*browser.GetWebStateList(),
                     WebStateList::ClosingReason::kDefault);
@@ -696,7 +698,8 @@ TEST_F(TtcSessionControllerTest,
   EXPECT_EQ(controller.GetVoiceFocusedWebState(), first_tab_ptr);
 
   EXPECT_CALL(*mock_backend_ptr,
-              SendContextUpdate(first_url, "First Tab", testing::_))
+              SendContextUpdate(ttc::SharedContextIs(
+                  ttc::TabContextIs(first_url, "First Tab"))))
       .Times(1);
   SimulateMonitorExtraction(controller, first_url, "First Tab");
 
@@ -709,7 +712,8 @@ TEST_F(TtcSessionControllerTest,
   EXPECT_EQ(controller.GetVoiceFocusedWebState(), second_tab_ptr);
 
   EXPECT_CALL(*mock_backend_ptr,
-              SendContextUpdate(second_url, "Second Tab", testing::_))
+              SendContextUpdate(ttc::SharedContextIs(
+                  ttc::TabContextIs(second_url, "Second Tab"))))
       .Times(1);
   SimulateMonitorExtraction(controller, second_url, "Second Tab");
 
@@ -721,7 +725,8 @@ TEST_F(TtcSessionControllerTest,
         return apc.ByteSizeLong() == 0;
       });
   EXPECT_CALL(*mock_backend_ptr,
-              SendContextUpdate(second_url, "Second Tab", is_empty_apc))
+              SendContextUpdate(ttc::SharedContextIs(
+                  ttc::TabContextIs(second_url, "Second Tab"), is_empty_apc)))
       .Times(2);
   controller.OnPageContextFetched(
       base::unexpected(PageContextWrapperError::kGenericError));
@@ -736,9 +741,11 @@ TEST_F(TtcSessionControllerTest,
         PageContextWrapperError::kPageUnsafeError,
         PageContextWrapperError::kForceDetachError}) {
     SCOPED_TRACE(static_cast<int>(error));
-    EXPECT_CALL(*mock_backend_ptr,
-                SendContextUpdate(GURL("https://example.com/"), std::string(),
-                                  is_empty_apc))
+    EXPECT_CALL(
+        *mock_backend_ptr,
+        SendContextUpdate(ttc::SharedContextIs(
+            ttc::TabContextIs(GURL("https://example.com/"), std::string()),
+            is_empty_apc)))
         .Times(1);
     controller.OnPageContextFetched(base::unexpected(error));
   }
@@ -752,14 +759,16 @@ TEST_F(TtcSessionControllerTest,
   fallback_context->set_title("Fallback Title");
   fallback_context->mutable_annotated_page_content();
   EXPECT_CALL(*mock_backend_ptr,
-              SendContextUpdate(fallback_url, "Fallback Title", testing::_))
+              SendContextUpdate(ttc::SharedContextIs(
+                  ttc::TabContextIs(fallback_url, "Fallback Title"))))
       .Times(1);
   controller.OnPageContextFetched(base::ok(std::move(fallback_context)));
 
   // Closing all tabs clears the controller's focused `WebState` and sends an
   // empty context update to clear stale page context in the backend.
   EXPECT_CALL(*mock_backend_ptr,
-              SendContextUpdate(GURL(), std::string(), is_empty_apc))
+              SendContextUpdate(ttc::SharedContextIs(
+                  ttc::TabContextIs(GURL(), std::string()), is_empty_apc)))
       .Times(1);
   CloseAllWebStates(*browser.GetWebStateList(),
                     WebStateList::ClosingReason::kDefault);

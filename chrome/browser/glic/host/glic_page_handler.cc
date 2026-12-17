@@ -23,7 +23,7 @@
 #include "chrome/browser/glic/glic_profile_manager.h"
 #include "chrome/browser/glic/host/auth_controller.h"
 #include "chrome/browser/glic/host/glic.mojom.h"
-#include "chrome/browser/glic/host/glic_provider_change_relaunch.h"
+#include "chrome/browser/glic/host/glic_assistant_switcher.h"
 #include "chrome/browser/glic/host/glic_web_client_access.h"
 #include "chrome/browser/glic/host/glic_web_client_handler.h"
 #include "chrome/browser/glic/host/glic_webui_contents_manager.h"
@@ -38,23 +38,15 @@
 #include "chrome/browser/glic/service/metrics/glic_instance_metrics.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
-#include "components/guest_view/browser/guest_view_base.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
-#include "extensions/buildflags/buildflags.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/geometry/size.h"
 #include "url/gurl.h"
-
-#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-#include "extensions/browser/guest_view/web_view/web_view_guest.h"
-#else
-#include "components/guest_view/browser/slim_web_view/slim_web_view_guest.h"  // nogncheck
-#endif
 
 namespace glic {
 
@@ -90,6 +82,8 @@ ClientLoadErrorReason ToClientLoadErrorReason(
     case mojom::ClientLoadErrorReason::kClientError:
       return ClientLoadErrorReason::kClientError;
     case mojom::ClientLoadErrorReason::kClientLoadTimeout:
+      // Stage-specific kClientLoadTimeout* values (23..26) are browser-only and
+      // reported only by GlicNoWebviewContentsManager.
       return ClientLoadErrorReason::kClientLoadTimeout;
     case mojom::ClientLoadErrorReason::kWarmedTimeout:
       return ClientLoadErrorReason::kWarmedTimeout;
@@ -99,6 +93,22 @@ ClientLoadErrorReason ToClientLoadErrorReason(
       return ClientLoadErrorReason::kGuestApiNotAllowed;
     case mojom::ClientLoadErrorReason::kPendingProviderChange:
       return ClientLoadErrorReason::kPendingProviderChange;
+    case mojom::ClientLoadErrorReason::kGuestHttpClientError:
+      return ClientLoadErrorReason::kGuestHttpClientError;
+    case mojom::ClientLoadErrorReason::kGuestHttpServerError:
+      return ClientLoadErrorReason::kGuestHttpServerError;
+    case mojom::ClientLoadErrorReason::kGuestProcessCrashed:
+      return ClientLoadErrorReason::kGuestProcessCrashed;
+    case mojom::ClientLoadErrorReason::kGuestProcessKilled:
+      return ClientLoadErrorReason::kGuestProcessKilled;
+    case mojom::ClientLoadErrorReason::kGuestProcessOom:
+      return ClientLoadErrorReason::kGuestProcessOom;
+    case mojom::ClientLoadErrorReason::kGuestProcessLaunchFailed:
+      return ClientLoadErrorReason::kGuestProcessLaunchFailed;
+    case mojom::ClientLoadErrorReason::kGuestProcessIntegrityFailure:
+      return ClientLoadErrorReason::kGuestProcessIntegrityFailure;
+    case mojom::ClientLoadErrorReason::kProviderSwitchNotice:
+      return ClientLoadErrorReason::kProviderSwitchNotice;
   }
 }
 // LINT.ThenChange(//chrome/browser/glic/glic_enums.h:ClientLoadErrorReason)
@@ -126,6 +136,21 @@ GlicPageHandler::GlicPageHandler(
           GetContentsManagerForWebContents(webui_contents_))) {
     contents_manager->WebUIPageHandlerAdded(this);
   }
+  // Decided once per instance, when its host is created. GEiC requires
+  // NoWebview, so this WebUI only hosts Gemini-latched profiles and the only
+  // possible pending change is Gemini to GEiC. Sent before the panel and
+  // profile ready states, so a profile error the page reached before attaching
+  // (e.g. while warmed) isn't reported once the panel shows.
+  if (host_->pending_provider_change() != GlicProviderChange::kNone) {
+    CHECK_EQ(host_->pending_provider_change(),
+             GlicProviderChange::kGeminiToGeic);
+    page_->ShowPendingProviderChange();
+  } else if (host_->provider_switch_notice() != GlicProviderChange::kNone) {
+    // For the same reason, the only possible notice is GEiC to Gemini.
+    CHECK_EQ(host_->provider_switch_notice(),
+             GlicProviderChange::kGeicToGemini);
+    page_->ShowProviderSwitchNotice();
+  }
   subscriptions_.push_back(
       host_->instance().GetPanelState().AddObserverAndNotify(
           base::BindRepeating(&GlicPageHandler::PanelStateChanged,
@@ -135,15 +160,6 @@ GlicPageHandler::GlicPageHandler(
           base::BindRepeating(&GlicPageHandler::UpdateProfileReadyState,
                               base::Unretained(this))));
   UpdateProfileReadyState();
-
-  // Decided once per instance, when its host is created. GEiC requires
-  // NoWebview, so this WebUI only hosts Gemini-latched profiles and the only
-  // possible pending change is Gemini to GEiC.
-  if (host_->pending_provider_change() != GlicProviderChange::kNone) {
-    CHECK_EQ(host_->pending_provider_change(),
-             GlicProviderChange::kGeminiToGeic);
-    page_->ShowPendingProviderChange();
-  }
 }
 
 GlicPageHandler::~GlicPageHandler() {
@@ -405,6 +421,14 @@ void GlicPageHandler::SignInAndClosePanel() {
 
 void GlicPageHandler::RelaunchForProviderChange() {
   MaybeRelaunchForProviderChange(Profile::FromBrowserContext(browser_context_));
+}
+
+void GlicPageHandler::AcknowledgeProviderSwitchNotice() {
+  host().AcknowledgeProviderSwitchNotice();
+}
+
+void GlicPageHandler::HideProviderSwitchNotice() {
+  page_->HideProviderSwitchNotice();
 }
 
 void GlicPageHandler::ResizeWidget(const gfx::Size& size,

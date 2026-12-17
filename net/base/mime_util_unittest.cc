@@ -50,6 +50,8 @@ TEST(MimeUtilTest, GetWellKnownMimeTypeFromExtension) {
       {FILE_PATH_LITERAL("mkv"), "video/matroska"},
       {FILE_PATH_LITERAL("mka"), "audio/matroska"},
       {FILE_PATH_LITERAL("md"), "text/markdown"},
+      {FILE_PATH_LITERAL("xml"), "text/xml"},
+      {FILE_PATH_LITERAL("xsl"), "text/xml"},
       {FILE_PATH_LITERAL("not an extension / for sure"), nullptr},
       {containsNullByte, nullptr}};
 
@@ -128,6 +130,7 @@ TEST(MimeUtilTest, ExtensionTest) {
            "text/x-markdown",  // System override for iOS.
 #endif
        }},
+      {FILE_PATH_LITERAL("xml"), {"text/xml"}},
       {FILE_PATH_LITERAL("not an extension / for sure"), {}},
       {containsNullByte, {}}};
 
@@ -526,7 +529,7 @@ INSTANTIATE_TEST_SUITE_P(
                     // OWSes are trimmed.
                     " text/html   ",
                     "\ttext/html \t",
-                    "text/html ; charset=iso-8859-1"
+                    "text/html ; charset=iso-8859-1",
                     // Non-standard multiple type/subtype listing using a comma
                     // as a separator is accepted.
                     "text/html,text/plain",
@@ -589,6 +592,9 @@ TEST(MimeUtilTest, TestGetExtensionsForMimeType) {
     bool no_matches;
   } tests[] = {
       {"text/plain", 2, "txt"},
+      // Hardcoded, since the Linux, ChromeOS, Android, and Fuchsia platform
+      // lookups are stubs.
+      {"application/xml", 1, "xml"},
       {"text/pl", 0, nullptr, true},
       {"*", 0, nullptr},
       {"", 0, nullptr, true},

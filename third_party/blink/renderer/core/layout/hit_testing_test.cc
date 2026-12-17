@@ -11,6 +11,8 @@
 #include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
 #include "third_party/blink/renderer/core/editing/position_with_affinity.h"
 #include "third_party/blink/renderer/core/editing/text_affinity.h"
+#include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/input/event_handler.h"
 #include "third_party/blink/renderer/core/layout/hit_test_location.h"
 #include "third_party/blink/renderer/core/layout/hit_test_request.h"
@@ -161,7 +163,7 @@ TEST_F(HitTestingTest, HitTestWithCallback) {
   const PhysicalRect& hit_rect =
       VisualRectInDocument(*target->GetLayoutObject());
   HitTestRequest::HitTestRequestType hit_type =
-      HitTestRequest::kIgnorePointerEventsNone | HitTestRequest::kReadOnly |
+      HitTestRequest::kIgnorePointerEvents | HitTestRequest::kReadOnly |
       HitTestRequest::kIgnoreClipping |
       HitTestRequest::kIgnoreZeroOpacityObjects |
       HitTestRequest::kHitTestVisualOverflow | HitTestRequest::kListBased |
@@ -273,7 +275,7 @@ TEST_F(HitTestingTest, OcclusionHitTestWithBorderShapeStrokeMode) {
   auto normalHitTest = [&](const Element* el) {
     HitTestLocation location(VisualRectInDocument(*el->GetLayoutObject()));
     uint32_t hit_type =
-        HitTestRequest::kIgnorePointerEventsNone | HitTestRequest::kReadOnly |
+        HitTestRequest::kIgnorePointerEvents | HitTestRequest::kReadOnly |
         HitTestRequest::kIgnoreClipping |
         HitTestRequest::kIgnoreZeroOpacityObjects |
         HitTestRequest::kHitTestVisualOverflow | HitTestRequest::kListBased |
@@ -341,7 +343,7 @@ TEST_F(HitTestingTest, OcclusionHitTestWithBorderShapeFillMode) {
   auto normalHitTest = [&](const Element* el) {
     HitTestLocation location(VisualRectInDocument(*el->GetLayoutObject()));
     uint32_t hit_type =
-        HitTestRequest::kIgnorePointerEventsNone | HitTestRequest::kReadOnly |
+        HitTestRequest::kIgnorePointerEvents | HitTestRequest::kReadOnly |
         HitTestRequest::kIgnoreClipping |
         HitTestRequest::kIgnoreZeroOpacityObjects |
         HitTestRequest::kHitTestVisualOverflow | HitTestRequest::kListBased |
@@ -604,6 +606,501 @@ TEST_F(SVGChild3DTransformHitTest, ContainerUnderSVGRootPerspective) {
   EXPECT_EQ(rect, HitNode(65, 65));
   EXPECT_NE(rect, HitNode(55, 100));
   EXPECT_NE(rect, HitNode(144, 144));
+}
+
+TEST_F(HitTestingTest, SvgHitTestIgnorePointerEvents) {
+  SetBodyInnerHTML(R"HTML(
+    <svg>
+      <g pointer-events="bounding-box">
+        <rect width="100" height="100" visibility="hidden"
+              pointer-events="auto"/>
+        <rect width="100" height="100" fill="url(#nonexistent)"
+              pointer-events="auto"/>
+        <rect width="100" height="100" fill="url(#nonexistent) blue"
+              pointer-events="auto"/>
+        <rect width="100" height="100" pointer-events="stroke"/>
+      </g>
+      <text x="50" y="50" text-anchor="middle" font-size="25"
+            pointer-events="none">
+         <tspan pointer-events="bounding-box">MMMM</tspan>
+      </text>
+    </svg>
+  )HTML");
+
+  Element* svg_root = GetDocument().body()->firstElementChild();
+  ASSERT_TRUE(svg_root);
+  Element* group = svg_root->firstElementChild();
+  ASSERT_TRUE(group);
+  Element* hidden_rect = group->firstElementChild();
+  ASSERT_TRUE(hidden_rect);
+  Element* unpainted_rect = hidden_rect->nextElementSibling();
+  ASSERT_TRUE(unpainted_rect);
+  Element* fallback_paint_rect = unpainted_rect->nextElementSibling();
+  ASSERT_TRUE(fallback_paint_rect);
+  Element* rect = fallback_paint_rect->nextElementSibling();
+  ASSERT_TRUE(rect);
+  Element* text = group->nextElementSibling();
+  ASSERT_TRUE(text);
+  Element* tspan = text->firstElementChild();
+  ASSERT_TRUE(tspan->firstChild());
+
+  LocalFrame* frame = GetDocument().GetFrame();
+  ASSERT_FALSE(frame->View()->NeedsLayout());
+  const PhysicalRect& rect_bounds =
+      VisualRectInDocument(*rect->GetLayoutObject());
+  HitTestRequest::HitTestRequestType hit_type =
+      HitTestRequest::kIgnorePointerEvents | HitTestRequest::kReadOnly |
+      HitTestRequest::kListBased | HitTestRequest::kPenetratingList |
+      HitTestRequest::kAvoidCache;
+  HitTestLocation location(rect_bounds.Center());
+  HitTestResult result =
+      frame->GetEventHandler().HitTestResultAtLocation(location, hit_type);
+
+  EXPECT_FALSE(result.ListBasedTestResult().Contains(group));
+  EXPECT_FALSE(result.ListBasedTestResult().Contains(hidden_rect));
+  EXPECT_FALSE(result.ListBasedTestResult().Contains(unpainted_rect));
+  EXPECT_TRUE(result.ListBasedTestResult().Contains(fallback_paint_rect));
+  EXPECT_TRUE(result.ListBasedTestResult().Contains(rect));
+  EXPECT_FALSE(result.ListBasedTestResult().Contains(text));
+  EXPECT_FALSE(result.ListBasedTestResult().Contains(tspan));
+  EXPECT_TRUE(result.ListBasedTestResult().Contains(tspan->firstChild()));
+}
+
+TEST_F(HitTestingTest, FirstLineBoxDecorationOcclusion) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { margin: 0; }
+      #target {
+        position: absolute;
+        left: 20px;
+        top: 40px;
+        width: 100px;
+        height: 40px;
+      }
+      #occluder {
+        position: absolute;
+        left: 0;
+        top: 120px;
+        width: 300px;
+        line-height: 2px;
+        z-index: 10;
+      }
+      #occluder::first-line {
+        font-size: 200px;
+        line-height: 2px;
+        background-color: #000000;
+      }
+    </style>
+    <div id="target"></div>
+    <div id="occluder"><span style="display:inline-block;width:300px;height:2px;vertical-align:top"></span></div>
+  )HTML");
+
+  Element* target = GetElementById("target");
+  Element* occluder = GetElementById("occluder");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(occluder);
+
+  // Overflowing ::first-line background covers #target in occlusion
+  // hit-testing, while ordinary pointer hit-testing keeps testing the line box
+  // bounds (`fragment.Size()`).
+  EXPECT_EQ(HitTestForOcclusion(*target).InnerNode(), occluder);
+  EXPECT_EQ(GetDocument().ElementFromPoint(60, 60), target);
+
+  // Clipping overflow on #occluder clips the ::first-line background to the
+  // 2px box so #target is not occluded.
+  occluder->SetInlineStyleProperty(CSSPropertyID::kOverflow, "hidden");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(HitTestForOcclusion(*target).InnerNode(), target);
+
+  occluder->RemoveInlineStyleProperty(CSSPropertyID::kOverflow);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(HitTestForOcclusion(*target).InnerNode(), occluder);
+
+  // Disabling the killswitch on a fresh layout restores pre-patch behavior.
+  ScopedFirstLineBoxDecorationInkOverflowForTest disabled_feature(false);
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { margin: 0; }
+      #target {
+        position: absolute;
+        left: 20px;
+        top: 40px;
+        width: 100px;
+        height: 40px;
+      }
+      #occluder {
+        position: absolute;
+        left: 0;
+        top: 120px;
+        width: 300px;
+        line-height: 2px;
+        z-index: 10;
+      }
+      #occluder::first-line {
+        font-size: 200px;
+        line-height: 2px;
+        background-color: #000000;
+      }
+    </style>
+    <div id="target"></div>
+    <div id="occluder"><span style="display:inline-block;width:300px;height:2px;vertical-align:top"></span></div>
+  )HTML");
+  target = GetElementById("target");
+  ASSERT_TRUE(target);
+  EXPECT_EQ(HitTestForOcclusion(*target).InnerNode(), target);
+}
+
+TEST_F(HitTestingTest, FirstLineBoxDecorationVariantsAndEdgeCases) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { margin: 0; }
+      #target-vertical {
+        position: absolute;
+        left: 40px;
+        top: 20px;
+        width: 40px;
+        height: 100px;
+      }
+      #occluder-vertical {
+        position: absolute;
+        writing-mode: vertical-rl;
+        left: 120px;
+        top: 0;
+        height: 200px;
+        line-height: 2px;
+        z-index: 10;
+      }
+      #occluder-vertical::first-line {
+        font-size: 200px;
+        line-height: 2px;
+        background: #000000;
+      }
+      #target-ib {
+        position: absolute;
+        left: 280px;
+        top: 20px;
+        width: 60px;
+        height: 20px;
+      }
+      #occluder-ib {
+        display: inline-block;
+        position: absolute;
+        left: 260px;
+        top: 120px;
+        width: 120px;
+        line-height: 2px;
+        z-index: 10;
+      }
+      #occluder-ib::first-line {
+        font-size: 200px;
+        line-height: 2px;
+        background: #000000;
+      }
+      #tall-hidden {
+        position: absolute;
+        left: 260px;
+        top: 0;
+        width: 120px;
+        line-height: 160px;
+        visibility: hidden;
+        z-index: 20;
+      }
+      #tall-hidden::first-line {
+        visibility: visible;
+        font-size: 10px;
+        background: #000000;
+      }
+      #target-zero-width {
+        position: absolute;
+        left: 460px;
+        top: 40px;
+        width: 40px;
+        height: 30px;
+      }
+      #occluder-zero-width {
+        position: absolute;
+        left: 440px;
+        top: 100px;
+        width: 0;
+        line-height: 2px;
+        z-index: 10;
+      }
+      #occluder-zero-width::first-line {
+        font-size: 20px;
+        line-height: 2px;
+        box-shadow: 40px -50px 0 40px #000000;
+      }
+      #occluder-with-float {
+        position: absolute;
+        left: 0;
+        top: 320px;
+        width: 180px;
+        line-height: 2px;
+      }
+      #occluder-with-float::first-line {
+        font-size: 200px;
+        line-height: 2px;
+        background: #000000;
+      }
+      #float-target {
+        float: left;
+        margin-top: -60px;
+        width: 60px;
+        height: 30px;
+      }
+      #bii-target {
+        position: absolute;
+        left: 220px;
+        top: 260px;
+        width: 60px;
+        height: 30px;
+      }
+      #occluder-bii {
+        position: absolute;
+        left: 200px;
+        top: 320px;
+        width: 150px;
+        line-height: 2px;
+        z-index: 10;
+      }
+      #occluder-bii::first-line {
+        font-size: 200px;
+        line-height: 2px;
+        background: #000000;
+      }
+      #anon-target {
+        position: absolute;
+        left: 420px;
+        top: 260px;
+        width: 60px;
+        height: 30px;
+      }
+      #occluder-anon {
+        position: absolute;
+        left: 400px;
+        top: 320px;
+        width: 150px;
+        line-height: 2px;
+        visibility: hidden;
+        z-index: 10;
+      }
+      #occluder-anon::first-line {
+        visibility: visible;
+        font-size: 200px;
+        line-height: 2px;
+        background: #000000;
+      }
+      #filter-target {
+        position: absolute;
+        left: 600px;
+        top: 20px;
+        width: 60px;
+        height: 30px;
+      }
+      #filter-occluder {
+        position: absolute;
+        left: 580px;
+        top: 160px;
+        width: 120px;
+        line-height: 2px;
+        visibility: hidden;
+        filter: drop-shadow(0 -120px 0 #000000);
+        z-index: 10;
+      }
+      #filter-occluder::first-line {
+        visibility: visible;
+        font-size: 40px;
+        line-height: 2px;
+        background: #000000;
+      }
+    </style>
+    <div id="target-vertical"></div>
+    <div id="occluder-vertical"><span style="display:inline-block;width:2px;height:200px"></span></div>
+    <div id="target-ib"></div>
+    <div id="occluder-ib"><span style="display:inline-block;width:120px;height:2px;vertical-align:top"></span></div>
+    <div id="tall-hidden"><span style="display:inline-block;width:120px;height:0;visibility:visible"></span></div>
+    <div id="target-zero-width"></div>
+    <div id="occluder-zero-width"><span style="display:inline-block;width:0;height:2px;vertical-align:top"></span></div>
+    <div id="occluder-with-float"><span style="display:inline-block;width:180px;height:2px;vertical-align:top"></span><div id="float-target"></div></div>
+    <div id="bii-target"></div>
+    <div id="occluder-bii"><span><div style="height:2px"></div></span></div>
+    <div id="anon-target"></div>
+    <div id="occluder-anon"><span style="display:inline-block;width:150px;height:2px;vertical-align:top;visibility:visible"></span><div></div></div>
+    <div id="filter-target"></div>
+    <div id="filter-occluder"><span style="display:inline-block;width:120px;height:2px;vertical-align:top;visibility:visible"></span></div>
+  )HTML");
+
+  // Vertical writing mode.
+  Element* target_vertical = GetElementById("target-vertical");
+  Element* occluder_vertical = GetElementById("occluder-vertical");
+  EXPECT_EQ(HitTestForOcclusion(*target_vertical).InnerNode(),
+            occluder_vertical);
+
+  // Atomic inline (`display: inline-block`) occluder, and negative check that
+  // #tall-hidden's unpainted 160px `visibility: hidden` half-leading at y=25
+  // does not falsely occlude.
+  Element* target_ib = GetElementById("target-ib");
+  Element* occluder_ib = GetElementById("occluder-ib");
+  EXPECT_EQ(HitTestForOcclusion(*target_ib).InnerNode(), occluder_ib);
+
+  occluder_ib->SetInlineStyleProperty(CSSPropertyID::kDisplay, "none");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(HitTestForOcclusion(*target_ib).InnerNode(), target_ib);
+
+  // Zero-width line box with spread `box-shadow` occludes #target-zero-width.
+  Element* target_zero_width = GetElementById("target-zero-width");
+  Element* occluder_zero_width = GetElementById("occluder-zero-width");
+  EXPECT_EQ(HitTestForOcclusion(*target_zero_width).InnerNode(),
+            occluder_zero_width);
+
+  // Painted ::first-line background in PaintPhase::kForeground occludes
+  // floating descendants in PaintPhase::kFloat.
+  Element* occluder_with_float = GetElementById("occluder-with-float");
+  Element* float_target = GetElementById("float-target");
+  EXPECT_EQ(HitTestForOcclusion(*float_target).InnerNode(),
+            occluder_with_float);
+
+  // Block-in-inline first line with ::first-line background occludes targets.
+  Element* bii_target = GetElementById("bii-target");
+  Element* occluder_bii = GetElementById("occluder-bii");
+  EXPECT_EQ(HitTestForOcclusion(*bii_target).InnerNode(), occluder_bii);
+
+  // Anonymous LayoutBlockFlow inheriting parent ::first-line resolves its
+  // enclosing element node for occlusion and list-based occlusion callbacks.
+  Element* anon_target = GetElementById("anon-target");
+  Element* occluder_anon = GetElementById("occluder-anon");
+  EXPECT_EQ(HitTestForOcclusion(*anon_target).InnerNode(), occluder_anon);
+  auto* stopper = MakeGarbageCollected<HitNodeCallbackStopper>(occluder_anon);
+  HitNodeCb hit_node_cb;
+  EXPECT_CALL(hit_node_cb, Run(_, _, _, _))
+      .WillRepeatedly(
+          testing::Invoke(stopper, &HitNodeCallbackStopper::StopAtNode));
+  HitTestResult list_result =
+      anon_target->GetLayoutObject()->HitTestForOcclusion(
+          VisualRectInDocument(*anon_target->GetLayoutObject()),
+          hit_node_cb.Get());
+  EXPECT_TRUE(stopper->DidStopHitTesting());
+  EXPECT_TRUE(list_result.ListBasedTestResult().Contains(occluder_anon));
+
+  // CSS drop-shadow filter on a `visibility: hidden` container expands visible
+  // ::first-line occlusion bounds.
+  Element* filter_target = GetElementById("filter-target");
+  Element* filter_occluder = GetElementById("filter-occluder");
+  EXPECT_EQ(HitTestForOcclusion(*filter_target).InnerNode(), filter_occluder);
+}
+
+TEST_F(HitTestingTest, DynamicFirstLineInvalidation) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { margin: 0; }
+      #target {
+        position: absolute;
+        left: 20px;
+        top: 40px;
+        width: 100px;
+        height: 40px;
+      }
+      #occluder {
+        position: absolute;
+        left: 0;
+        top: 120px;
+        width: 300px;
+        line-height: 2px;
+        z-index: 10;
+        --first-line-bg: #000000;
+        --first-line-shadow: none;
+      }
+      #occluder::first-line {
+        font-size: 200px;
+        line-height: 2px;
+        background-color: var(--first-line-bg);
+        box-shadow: var(--first-line-shadow);
+      }
+      #nested-target {
+        position: absolute;
+        left: 340px;
+        top: 40px;
+        width: 80px;
+        height: 30px;
+      }
+      #outer {
+        position: absolute;
+        left: 320px;
+        top: 120px;
+        width: 200px;
+        z-index: 10;
+        --outer-shadow: none;
+      }
+      #outer::first-line {
+        font-size: 200px;
+        line-height: 2px;
+        background-color: inherit;
+        box-shadow: var(--outer-shadow);
+      }
+      #inner {
+        line-height: 2px;
+        background-color: transparent;
+      }
+    </style>
+    <div id="target"></div>
+    <div id="occluder"><span style="display:inline-block;width:300px;height:2px;vertical-align:top"></span></div>
+    <div id="nested-target"></div>
+    <div id="outer">
+      <div style="position:absolute"></div>
+      <div id="inner"><span style="display:inline-block;width:200px;height:2px;vertical-align:top"></span></div>
+    </div>
+  )HTML");
+
+  Element* target = GetElementById("target");
+  Element* occluder = GetElementById("occluder");
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(occluder);
+  EXPECT_EQ(HitTestForOcclusion(*target).InnerNode(), occluder);
+
+  // Dynamic paint-only ::first-line mutation: clearing background without
+  // layout removes occlusion.
+  occluder->setAttribute(html_names::kStyleAttr,
+                         AtomicString("--first-line-bg: transparent"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(HitTestForOcclusion(*target).InnerNode(), target);
+
+  // Dynamic ::first-line box-shadow with transparent background occludes
+  // #target in visual-overflow hit-testing while keeping pointer events on
+  // #target.
+  occluder->setAttribute(
+      html_names::kStyleAttr,
+      AtomicString("--first-line-bg: transparent; "
+                   "--first-line-shadow: 0 -60px 0 30px #000000"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(HitTestForOcclusion(*target).InnerNode(), occluder);
+  EXPECT_EQ(GetDocument().ElementFromPoint(60, 60), target);
+
+  Element* nested_target = GetElementById("nested-target");
+  Element* outer = GetElementById("outer");
+  Element* inner = GetElementById("inner");
+  ASSERT_TRUE(nested_target);
+  ASSERT_TRUE(outer);
+  ASSERT_TRUE(inner);
+  EXPECT_EQ(HitTestForOcclusion(*nested_target).InnerNode(), nested_target);
+
+  // Exercise getComputedStyle(inner, "::first-line") (IsEnsuredInDisplayNone)
+  // followed by mutating #inner's inherited background-color.
+  GetDocument().domWindow()->getComputedStyle(inner,
+                                              AtomicString("::first-line"));
+  inner->SetInlineStyleProperty(CSSPropertyID::kBackgroundColor, "#000000");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(HitTestForOcclusion(*nested_target).InnerNode(), inner);
+
+  inner->SetInlineStyleProperty(CSSPropertyID::kBackgroundColor, "transparent");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(HitTestForOcclusion(*nested_target).InnerNode(), nested_target);
+
+  // Mutating #outer's custom property past a leading out-of-flow sibling
+  // invalidates #inner's ::first-line visual overflow.
+  outer->setAttribute(html_names::kStyleAttr,
+                      AtomicString("--outer-shadow: 0 -60px 0 30px #000000;"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(HitTestForOcclusion(*nested_target).InnerNode(), inner);
 }
 
 }  // namespace blink

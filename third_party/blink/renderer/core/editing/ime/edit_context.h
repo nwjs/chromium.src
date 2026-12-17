@@ -48,6 +48,7 @@ class CORE_EXPORT EditContext final : public EventTarget,
   DEFINE_ATTRIBUTE_EVENT_LISTENER(characterboundsupdate, kCharacterboundsupdate)
   DEFINE_ATTRIBUTE_EVENT_LISTENER(compositionstart, kCompositionstart)
   DEFINE_ATTRIBUTE_EVENT_LISTENER(compositionend, kCompositionend)
+  DEFINE_ATTRIBUTE_EVENT_LISTENER(contextrequest, kContextrequest)
 
   // Public APIs for an EditContext (called from JS).
 
@@ -94,6 +95,12 @@ class CORE_EXPORT EditContext final : public EventTarget,
                   const String& new_text,
                   ExceptionState& exception_state);
 
+  // Marks the EditContext's text and selection state as stale/dirty without
+  // serializing or pushing new text immediately. If an IME composition is
+  // currently active, it is canceled cleanly. Subsequent browser/IME reads or
+  // edits will fire a `contextrequest` event on demand.
+  void invalidate();
+
   // Get elements that are associated with this EditContext.
   const HeapVector<Member<HTMLElement>>& attachedElements();
 
@@ -114,6 +121,17 @@ class CORE_EXPORT EditContext final : public EventTarget,
   const HeapVector<Member<DOMRect>> characterBounds();
 
   // Internal APIs (called from Blink).
+
+  // Returns whether `invalidate()` has marked the context dirty and fresh
+  // context has not yet been pulled via `CleanContextIfNeeded()`.
+  bool IsContextDirtyForTesting() const { return is_context_dirty_; }
+
+  // If `is_context_dirty_` is true and `EditContextOnDemand` is enabled,
+  // synchronously dispatches a single `contextrequest` event so the web
+  // application can populate fresh text and selection before an IME or browser
+  // operation reads or mutates the EditContext buffer. Coalesces re-entrant
+  // calls while a `contextrequest` dispatch is already in progress.
+  void CleanContextIfNeeded();
 
   // EventTarget overrides
   const AtomicString& InterfaceName() const override;
@@ -206,6 +224,9 @@ class CORE_EXPORT EditContext final : public EventTarget,
   // Extends the current selection range and removes the
   // characters from the buffer.
   void ExtendSelectionAndDelete(int before, int after);
+  // Extends the current selection range and replaces the characters from the
+  // buffer with `text`.
+  void ExtendSelectionAndReplace(int before, int after, const WebString& text);
   // Delete `before` characters preceding the current `selection_start_` and
   // `after` characters following the current `selection_end_`.
   void DeleteSurroundingText(int before, int after);
@@ -214,13 +235,13 @@ class CORE_EXPORT EditContext final : public EventTarget,
   // lengths are supplied in code points, not in UTF-16 code unit or in glyphs.
   void DeleteSurroundingTextInCodePoints(int before, int after);
 
-  // Change the selection range.
-  // Optionally dispatch TextInputEvent to notify the
-  // page that the selection has changed.
-  void SetSelection(int start,
-                    int end,
-                    bool sync_selection = true,
-                    bool dispatch_text_update_event = false);
+  // Updates the selection from an external IME command (e.g.
+  // `WebLocalFrameImpl::SetEditableSelectionOffsets`). When
+  // `EditContextOnDemand` is enabled, pulls fresh context if dirty (bailing out
+  // if the incoming offsets were computed against a dirty buffer) and clamps
+  // `start` and `end` to `text_.length()` before updating selection and
+  // dispatching `textupdate`.
+  void SetSelectionFromIME(int start, int end);
 
   // Sets rect_in_viewport to the surrounding rect, in physical pixels,
   // for the character range specified by `location` and `length`.
@@ -236,6 +257,13 @@ class CORE_EXPORT EditContext final : public EventTarget,
  private:
   InputMethodController& GetInputMethodController() const;
 
+  bool CommitTextInternal(const WebString& text,
+                          const std::vector<ui::ImeTextSpan>& ime_text_spans,
+                          const WebRange& replacement_range,
+                          int relative_caret_position);
+  bool InsertTextInternal(const WebString& text);
+  void EnsureSelectionWithinTextBoundsInternal();
+
   // Called when `control_bounds_` or `selection_bounds_` change. If this is
   // the active EditContext, schedules a main frame so that
   // WidgetBase::UpdateTextInputState() runs (from DidBeginMainFrame()) and
@@ -246,6 +274,8 @@ class CORE_EXPORT EditContext final : public EventTarget,
   void ScheduleTextInputStateUpdateIfActive();
 
   void DeleteCurrentSelection();
+  void DeleteSurroundingTextInternal(int before, int after);
+  void SetSelection(int start, int end, bool sync_selection = true);
 
   // Events fired to JS.
   // Fires compositionstart event to JS whenever user starts a composition.
@@ -254,6 +284,10 @@ class CORE_EXPORT EditContext final : public EventTarget,
   // Fires compositionend event to JS whenever composition is terminated by the
   // user.
   void DispatchCompositionEndEvent(const String& text);
+
+  // Dispatches a 'beforeinput' event for an IME edit that is about to be
+  // applied. Returns false if the edit must not be applied.
+  bool DispatchBeforeInputEventForInsertion(const String& text);
 
   // The textformatupdate event is fired when the input method desires a
   // specific region to be styled in a certain fashion, limited to the style
@@ -341,6 +375,21 @@ class CORE_EXPORT EditContext final : public EventTarget,
   // when editContext associations are changed during compositionend or
   // textformatupdate event dispatch.
   bool finish_composing_in_progress_ = false;
+  // Guards against re-entrant `CancelComposition()` when `invalidate()` is
+  // called from synchronous `textupdate`, `textformatupdate`, or
+  // `compositionend` listeners while `OnCancelComposition()`, `CommitText()`,
+  // or `FinishComposingText()` is already ending the composition.
+  bool is_ending_composition_ = false;
+  // Tracks whether `invalidate()` has marked the context dirty and awaiting a
+  // lazy `contextrequest` update.
+  bool is_context_dirty_ = false;
+  // Guards against re-entrant `CleanContextIfNeeded()` dispatches when a
+  // `contextrequest` listener triggers nested operations.
+  bool is_dispatching_context_request_ = false;
+  // Tracks whether `invalidate()` was called during an in-flight
+  // `contextrequest` dispatch, keeping `is_context_dirty_` set after the
+  // dispatch returns.
+  bool invalidated_during_context_request_ = false;
 
   // Elements that are associated with this EditContext.
   HeapVector<Member<HTMLElement>> attached_elements_;

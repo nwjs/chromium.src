@@ -120,17 +120,8 @@ chromium-metrics-reviews@google.com.
       summary="when web extensions were loaded at startup"/>
 </variants>
 
-<histogram name="Startup.AfterStartupTaskCount" units="units"
-    expires_after="2025-10-26">
-  <owner>michaeln@chromium.org</owner>
-  <summary>
-    The number of after-startup tasks that were queued prior to startup
-    completion and deferred until that time.
-  </summary>
-</histogram>
-
 <histogram name="Startup.AfterStartupTaskDelayedUntilTime" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>michaeln@chromium.org</owner>
   <improvement direction="LOWER_IS_BETTER"/>
   <summary>
@@ -140,7 +131,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Startup.Android.BrowserProcessCreationReason"
-    enum="ProcessCreationReason" expires_after="2027-03-07">
+    enum="ProcessCreationReason" expires_after="2027-05-09">
   <owner>mthiesse@chromium.org</owner>
   <owner>pasko@chromium.org</owner>
   <summary>
@@ -614,7 +605,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Startup.Android.FirstDrawCompletedTime" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>hanxi@chromium.org</owner>
   <owner>wychen@chromium.org</owner>
   <summary>
@@ -628,7 +619,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Startup.Android.GURLEnsureMainDexInitialized" units="ms"
-    expires_after="2027-03-14">
+    expires_after="2027-05-16">
   <owner>mthiesse@chromium.org</owner>
   <owner>yfriedman@chromium.org</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -688,7 +679,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Startup.Android.MainIntentIsColdStart" enum="Boolean"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>nafisabedin@google.com</owner>
   <owner>yfriedman@chromium.org</owner>
   <summary>
@@ -724,7 +715,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Startup.Android.StartComponent" enum="ProcessCreationReason"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>nafisabedin@google.com</owner>
   <owner>mthiesse@chromium.org</owner>
   <summary>
@@ -746,7 +737,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Startup.Android.Warm.MainIntentTimeToFirstDraw" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>nafisabedin@google.com</owner>
   <owner>mthiesse@chromium.org</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -767,7 +758,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Startup.BrowserMainRunnerImplInitializeLongTime" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>robliao@chromium.org</owner>
   <improvement direction="LOWER_IS_BETTER"/>
   <summary>
@@ -1606,7 +1597,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Startup.GPU.LoadTime.ProcessCreationToGpuInitialized"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>spvm@chromium.org</owner>
   <owner>etienneb@chromium.org</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -1784,16 +1775,6 @@ chromium-metrics-reviews@google.com.
     screen. Fixed in M129.
 
     {StartupTemperature}
-  </summary>
-</histogram>
-
-<histogram name="Startup.LoadTime.RecordedProcessCreation" enum="Boolean"
-    expires_after="2024-12-30">
-  <owner>spvm@chromium.org</owner>
-  <owner>fdoray@chromium.org</owner>
-  <summary>
-    Whether Process::Current().CreationTime() was able to acquire the process
-    startup time. Recorded once per process startup, as early as possible.
   </summary>
 </histogram>
 

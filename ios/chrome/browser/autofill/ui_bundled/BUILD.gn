@@ -13,12 +13,14 @@ source_set("coordinator") {
     ":bridges",
     ":ui",
     "//base",
+    "//base/i18n:language_tag",
     "//components/account_settings",
     "//components/application_locale_storage",
     "//components/autofill/core/browser",
     "//components/autofill/core/common",
     "//components/autofill/ios/browser",
     "//components/autofill/ios/browser:util",
+    "//components/autofill/ios/common",
     "//components/autofill/ios/form_util",
     "//components/browser_sync",
     "//components/infobars/core",
@@ -34,13 +36,13 @@ source_set("coordinator") {
     "//components/personal_context/first_run",
     "//components/prefs",
     "//components/security_state/ios",
+    "//components/signin/public/identity_manager",
     "//components/strings",
     "//components/subscription_eligibility",
     "//components/translate/core/browser",
     "//components/variations/service",
     "//google_apis",
     "//ios/chrome/browser/affiliations/model",
-    "//ios/chrome/browser/autofill/atmemory/model",
     "//ios/chrome/browser/autofill/autofill_ai/error_dialog/coordinator",
     "//ios/chrome/browser/autofill/autofill_ai/error_dialog/model",
     "//ios/chrome/browser/autofill/bnpl/ui",
@@ -59,6 +61,7 @@ source_set("coordinator") {
     "//ios/chrome/browser/history/model",
     "//ios/chrome/browser/infobars/model",
     "//ios/chrome/browser/intelligence/actor/model:tab_helper",
+    "//ios/chrome/browser/intelligence/actor/public:actor_control_state",
     "//ios/chrome/browser/intelligence/bwg/utils:availability",
     "//ios/chrome/browser/intelligence/bwg/utils:prefs",
     "//ios/chrome/browser/intelligence/proto_wrappers",
@@ -159,7 +162,6 @@ source_set("eg2_tests") {
     "save_profile_egtest.mm",
   ]
   deps = [
-    ":eg_test_support+eg2",
     "//base",
     "//base/test:test_support",
     "//build:branding_buildflags",
@@ -172,6 +174,7 @@ source_set("eg2_tests") {
     "//components/sync/base:features",
     "//ios/chrome/app/strings",
     "//ios/chrome/browser/authentication/test:eg_test_support+eg2",
+    "//ios/chrome/browser/autofill/test:eg_test_support+eg2",
     "//ios/chrome/browser/autofill/ui_bundled/address_editor:constants",
     "//ios/chrome/browser/autofill/ui_bundled/bottom_sheet:constants",
     "//ios/chrome/browser/badges/ui_bundled:public",
@@ -180,6 +183,7 @@ source_set("eg2_tests") {
     "//ios/chrome/browser/infobars/ui_bundled/modals:public",
     "//ios/chrome/browser/intelligence/features",
     "//ios/chrome/browser/metrics/model:eg_test_support+eg2",
+    "//ios/chrome/browser/shared/ui/util:accessibility_util",
     "//ios/chrome/browser/signin/model:fake_system_identity",
     "//ios/chrome/test:eg_test_support+eg2",
     "//ios/chrome/test/earl_grey:eg_test_support+eg2",
@@ -190,59 +194,9 @@ source_set("eg2_tests") {
     "//testing/gtest",
     "//ui/base",
     "//ui/strings:ui_strings_grit",
+    "//url",
   ]
   frameworks = [ "UIKit.framework" ]
-}
-
-source_set("eg_app_support+eg2") {
-  configs += [ "//build/config/ios:xctest_config" ]
-  testonly = true
-  sources = [
-    "autofill_app_interface.h",
-    "autofill_app_interface.mm",
-  ]
-  deps = [
-    ":coordinator",
-    "//base",
-    "//base/test:test_support",
-    "//components/application_locale_storage",
-    "//components/autofill/core/browser",
-    "//components/autofill/core/browser:test_support",
-    "//components/autofill/ios/browser",
-    "//components/autofill/ios/browser:test_support",
-    "//components/autofill/ios/common",
-    "//components/password_manager/core/browser",
-    "//ios/chrome/browser/autofill/model",
-    "//ios/chrome/browser/passwords/model",
-    "//ios/chrome/browser/shared/model/application_context",
-    "//ios/chrome/browser/shared/model/browser",
-    "//ios/chrome/browser/shared/model/profile",
-    "//ios/chrome/browser/shared/public/commands",
-    "//ios/chrome/test/app:test_support",
-    "//ios/public/provider/chrome/browser/risk_data:risk_data_api",
-    "//ios/web/public",
-    "//ios/web/public/js_messaging",
-    "//net:test_support",
-    "//services/network:test_support",
-  ]
-}
-
-source_set("eg_test_support+eg2") {
-  configs += [ "//build/config/ios:xctest_config" ]
-  testonly = true
-  sources = [
-    "autofill_app_interface.h",
-    "autofill_app_interface_stub.mm",
-    "autofill_egtest_util.h",
-    "autofill_egtest_util.mm",
-  ]
-  deps = [
-    "//base",
-    "//base/test:test_support",
-    "//ios/chrome/test/earl_grey:eg_test_support+eg2",
-    "//ios/testing/earl_grey:eg_test_support+eg2",
-    "//ios/web/public/test:element_selector",
-  ]
 }
 
 source_set("unit_tests") {
@@ -261,10 +215,12 @@ source_set("unit_tests") {
     "//components/autofill/core/browser:test_support",
     "//components/autofill/ios/browser",
     "//components/autofill/ios/browser:test_support",
+    "//components/autofill/ios/browser:util",
     "//components/autofill/ios/common",
     "//components/optimization_guide/proto:optimization_guide_proto",
     "//components/personal_context/core:test_support",
     "//components/prefs:test_support",
+    "//components/signin/public/identity_manager:test_support",
     "//components/strings:components_strings_grit",
     "//ios/chrome/app/strings:ios_strings_grit",
     "//ios/chrome/browser/affiliations/model",
@@ -283,6 +239,7 @@ source_set("unit_tests") {
     "//ios/chrome/browser/infobars/model:public",
     "//ios/chrome/browser/infobars/model/overlays/browser_agent/interaction_handlers/test",
     "//ios/chrome/browser/intelligence/actor/model:tab_helper",
+    "//ios/chrome/browser/intelligence/actor/public:actor_control_state",
     "//ios/chrome/browser/intelligence/bwg/model:gemini_service_factory",
     "//ios/chrome/browser/intelligence/bwg/model:test_support",
     "//ios/chrome/browser/intelligence/bwg/utils:prefs",
@@ -298,6 +255,13 @@ source_set("unit_tests") {
     "//ios/chrome/browser/shared/ui/list_model",
     "//ios/chrome/browser/shared/ui/table_view:test_support",
     "//ios/chrome/browser/shared/ui/util",
+    "//ios/chrome/browser/signin/model",
+    "//ios/chrome/browser/signin/model:authentication_service",
+    "//ios/chrome/browser/signin/model:authentication_service_factory",
+    "//ios/chrome/browser/signin/model:fake_system_identity",
+    "//ios/chrome/browser/signin/model:fake_system_identity_manager",
+    "//ios/chrome/browser/sync/model",
+    "//ios/chrome/browser/sync/model:test_support",
     "//ios/chrome/browser/web/model:web_internal",
     "//ios/chrome/browser/webdata_services/model",
     "//ios/chrome/common/ui/colors",

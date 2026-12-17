@@ -21,6 +21,7 @@
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
+#include "base/functional/function_ref.h"
 #include "base/json/values_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -571,11 +572,6 @@ GenerateBlockPaths(bool should_normalize_file_path) {
       // crbug.com/571913154, crbug.com/572269631, and crbug.com/577352729.
       BlockPath::CreateSuffix(FILE_PATH_LITERAL(".git"),
                               BlockType::kBlockWrite),
-      // Block write access to */.mvn, which holds Maven project and JVM
-      // configuration (such as jvm.config, maven.config, and extensions.xml),
-      // see crbug.com/578500839.
-      BlockPath::CreateSuffix(FILE_PATH_LITERAL(".mvn"),
-                              BlockType::kBlockWrite),
 #if BUILDFLAG(IS_WIN)
       // Some Windows specific directories to block, basically all apps, the
       // operating system itself, as well as configuration data for apps.
@@ -751,6 +747,14 @@ GenerateBlockPaths(bool should_normalize_file_path) {
   }
 
   return block_path_rules;
+}
+
+// Match case aliases conservatively when revoking grants, as for removals.
+// This may also revoke a distinct case-variant path on a case-sensitive volume.
+bool IsSamePathIgnoreCase(const base::FilePath& first,
+                          const base::FilePath& second) {
+  return std::ranges::equal(first.GetComponents(), second.GetComponents(),
+                            base::FilePath::CompareEqualIgnoreCase);
 }
 
 // Returns true if `child_components` is the same as or a descendant of
@@ -936,7 +940,9 @@ bool ShouldBlockAccessToPath(
     ChromeFileSystemAccessPermissionContext::BlockPathRules block_path_rules,
     base::FilePath profile_path) {
   CHECK(!path.empty(), base::NotFatalUntil::M161);
-  CHECK(path.IsAbsolute(), base::NotFatalUntil::M161);
+  // TODO(crbug.com/582185934): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(path.IsAbsolute());
 
   path = NormalizeFilePathForBlocklist(path, should_normalize_file_path);
   profile_path =
@@ -1637,67 +1643,46 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
   // Updates the in-memory permission grant for the `new_path` in the `grants`
   // map using the same grant from the `old_path`, and removes the grant entry
   // for the `old_path`.
-  // If `allow_overwrite` is true, this will replace any pre-existing grant at
-  // `new_path`.
+  // If `allow_overwrite` is true, revoke existing destination grants using
+  // case-insensitive path matching, except the source grant on case-only moves.
   static void UpdateGrantPath(
-      std::map<base::FilePath, raw_ptr<PermissionGrantImpl, CtnExperimental>>&
-          grants,
+      std::map<base::FilePath, raw_ptr<PermissionGrantImpl>>& grants,
       const content::PathInfo& old_path,
       const content::PathInfo& new_path,
       bool allow_overwrite) {
     CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
-    auto old_path_it =
-        std::ranges::find_if(grants, [&old_path](const auto& entry) {
-          return entry.first == old_path.path;
-        });
+    auto old_path_it = grants.find(old_path.path);
+    scoped_refptr<PermissionGrantImpl> grant_to_move =
+        old_path_it == grants.end() ? nullptr : old_path_it->second.get();
 
-    if (old_path_it == grants.end()) {
-      // There must be an entry for an ancestor of this entry. Nothing to do
-      // here.
-      //
+    if (allow_overwrite) {
+      // Revoke every spelling of the destination, even if the source grant is
+      // inherited from an ancestor. Keep the source itself for case-only moves.
+      // Hold the removed grants alive and finish iterating before notifying
+      // observers, which can release other grants in the map.
+      std::vector<scoped_refptr<PermissionGrantImpl>> grants_to_revoke;
+      std::erase_if(grants, [&](const auto& entry) {
+        const auto& [path, grant] = entry;
+        if (grant.get() != grant_to_move.get() &&
+            IsSamePathIgnoreCase(path, new_path.path)) {
+          grants_to_revoke.emplace_back(grant.get());
+          return true;
+        }
+        return false;
+      });
+      for (const auto& grant : grants_to_revoke) {
+        grant->SetStatus(
+            PermissionStatus::DENIED,
+            // NotifyEntryMoved handles persisted destination grants separately.
+            PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
+      }
+    }
+
+    if (!grant_to_move) {
+      // There must be an entry for an ancestor of this entry. Nothing to move.
       // TODO(crbug.com/40245144): Consolidate superfluous child grants
       // to support directory moves.
       return;
-    }
-
-    scoped_refptr<PermissionGrantImpl> grant_to_move =
-        old_path_it->second.get();
-
-    if (allow_overwrite) {
-      // Check for a collision at the new path. If a different grant already
-      // exists at the destination, its status must be set to DENIED before it
-      // is replaced in the `grants` map.
-      //
-      // This prevents a DCHECK failure in `PermissionGrantDestroyed()` that can
-      // occur depending on object destruction order. Consider this scenario:
-      //   1. `grant1` (for `handle1`) exists for `path1`.
-      //   2. `handle2` (with `grant2`) is moved to `path1`.
-      //   3. The `grants` map entry for `path1` is updated to point to
-      //   `grant2`,
-      //      orphaning `grant1`. `grant1` is now untracked but still `GRANTED`.
-      //   4. If `handle2` is destroyed first, the map entry for `path1` is
-      //   removed.
-      //   5. When `handle1` is later destroyed, `PermissionGrantDestroyed()` is
-      //      called for `grant1`. It fails a DCHECK because the grant is not in
-      //      the map and its status is `GRANTED` instead of the expected
-      //      `DENIED`.
-      //
-      // By setting the orphaned grant's status to DENIED here, the DCHECK will
-      // pass regardless of destruction order.
-      auto new_path_it = grants.find(new_path.path);
-      if (new_path_it != grants.end() &&
-          new_path_it->second.get() != grant_to_move.get()) {
-        // A different grant exists at the destination. Revoke it before it gets
-        // orphaned.
-        scoped_refptr<PermissionGrantImpl> grant_to_revoke =
-            new_path_it->second.get();
-        grants.erase(new_path_it);
-        grant_to_revoke->SetStatus(
-            PermissionStatus::DENIED,
-            // Only update the in-memory permission, as the persistent
-            // permission should be updated by the call site.
-            PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
-      }
     }
 
     // `insert_or_assign` is used when overwriting is allowed, as it will
@@ -1713,6 +1698,50 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
     }
 
     grant_to_move->SetPath(new_path);
+  }
+
+  // Calls `update` on the grant at `path` in `grants`, if present, and returns
+  // whether it called `update`.
+  static bool UpdateGrant(
+      std::map<base::FilePath, raw_ptr<PermissionGrantImpl>>& grants,
+      const base::FilePath& path,
+      base::FunctionRef<void(const base::FilePath&, PermissionGrantImpl&)>
+          update) {
+    auto it = grants.find(path);
+    if (it == grants.end() || !it->second) {
+      return false;
+    }
+    // Keep the grant alive while `update` runs, since an observer may
+    // release its last reference.
+    scoped_refptr<PermissionGrantImpl> grant(it->second.get());
+    update(path, *grant);
+    return true;
+  }
+
+  // Calls `update` on each grant in `grants` whose path satisfies `predicate`,
+  // and returns whether it called `update`. `update` may notify observers, and
+  // an observer may release or replace any grant, which erases its entry from
+  // `grants`. So this collects the matching paths first and looks each one up
+  // again, instead of holding an iterator into `grants` across `update`.
+  // Looking up by path also skips a replaced grant, which must stay `DENIED`.
+  static bool UpdateGrants(
+      std::map<base::FilePath, raw_ptr<PermissionGrantImpl>>& grants,
+      base::FunctionRef<bool(const base::FilePath&)> predicate,
+      base::FunctionRef<void(const base::FilePath&, PermissionGrantImpl&)>
+          update) {
+    std::vector<base::FilePath> paths;
+    for (const auto& [path, grant] : grants) {
+      if (grant && predicate(path)) {
+        paths.push_back(path);
+      }
+    }
+    bool updated = false;
+    for (const base::FilePath& path : paths) {
+      if (UpdateGrant(grants, path, update)) {
+        updated = true;
+      }
+    }
+    return updated;
   }
 
   // Downgrades the in-memory read permission grant. This is different from
@@ -1922,20 +1951,6 @@ class ChromeFileSystemAccessPermissionContext::PermissionGrantImpl
 
     path_info_ = new_path;
 
-    if (context_ && base::FeatureList::IsEnabled(
-                        features::kFileSystemAccessPersistentPermissions)) {
-      const std::unique_ptr<Object> object = context_->GetGrantedObject(
-          origin_, PathAsPermissionKey(path_info_.path));
-      if (object) {
-        base::DictValue new_object = object->value.Clone();
-        new_object.Set(kPermissionPathKey,
-                       base::FilePathToValue(new_path.path));
-        new_object.Set(kPermissionDisplayNameKey, new_path.display_name);
-        context_->UpdateObjectPermission(origin_, object->value,
-                                         std::move(new_object));
-      }
-    }
-
     // May destroy `this`.
     NotifyPermissionStatusChanged();
   }
@@ -2009,10 +2024,8 @@ struct ChromeFileSystemAccessPermissionContext::OriginState {
   // Raw pointers, owned collectively by all the handles that reference this
   // grant. When last reference goes away this state is cleared as well by
   // PermissionGrantDestroyed().
-  std::map<base::FilePath, raw_ptr<PermissionGrantImpl, CtnExperimental>>
-      read_grants;
-  std::map<base::FilePath, raw_ptr<PermissionGrantImpl, CtnExperimental>>
-      write_grants;
+  std::map<base::FilePath, raw_ptr<PermissionGrantImpl>> read_grants;
+  std::map<base::FilePath, raw_ptr<PermissionGrantImpl>> write_grants;
 
   // Stores paths whose read grants have been downgraded to ASK after a
   // remove() call and are eligible for restoration.
@@ -2129,52 +2142,43 @@ bool ChromeFileSystemAccessPermissionContext::RevokeActiveGrants(
   if (origin_it != active_permissions_map_.end()) {
     OriginState& origin_state = origin_it->second;
 
+    auto revoke = [](const base::FilePath&, PermissionGrantImpl& grant) {
+      grant.SetStatus(
+          PermissionStatus::ASK,
+          PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
+    };
     if (file_path.empty()) {
       if (!origin_state.downgraded_read_paths.empty()) {
         origin_state.downgraded_read_paths.clear();
         grant_revoked = true;
       }
+      auto all = [](const base::FilePath&) { return true; };
+      if (PermissionGrantImpl::UpdateGrants(origin_state.read_grants, all,
+                                            revoke)) {
+        grant_revoked = true;
+      }
+      if (PermissionGrantImpl::UpdateGrants(origin_state.write_grants, all,
+                                            revoke)) {
+        grant_revoked = true;
+      }
+      // Only update `persisted_grant_status` if the state has not already been
+      // set via tab backgrounding.
+      if (origin_state.persisted_grant_status !=
+          PersistedGrantStatus::kBackgrounded) {
+        origin_state.persisted_grant_status = PersistedGrantStatus::kLoaded;
+      }
     } else {
       if (origin_state.downgraded_read_paths.erase(file_path)) {
         grant_revoked = true;
       }
-    }
-
-    for (auto grant_iter = origin_state.read_grants.begin(),
-              grant_end = origin_state.read_grants.end();
-         grant_iter != grant_end;) {
-      // The grant may be removed from `read_grants`, so increase the iterator
-      // before continuing.
-      auto& grant = *(grant_iter++);
-      if (file_path.empty() || grant.first == file_path) {
-        if (grant.second) {
-          grant.second->SetStatus(
-              PermissionStatus::ASK,
-              PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
-          grant_revoked = true;
-        }
+      if (PermissionGrantImpl::UpdateGrant(origin_state.read_grants, file_path,
+                                           revoke)) {
+        grant_revoked = true;
       }
-    }
-    for (auto grant_iter = origin_state.write_grants.begin(),
-              grant_end = origin_state.write_grants.end();
-         grant_iter != grant_end;) {
-      // The grant may be removed from `write_grants`, so increase the iterator
-      // before continuing.
-      auto& grant = *(grant_iter++);
-      if (file_path.empty() || grant.first == file_path) {
-        if (grant.second) {
-          grant.second->SetStatus(
-              PermissionStatus::ASK,
-              PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
-          grant_revoked = true;
-        }
+      if (PermissionGrantImpl::UpdateGrant(origin_state.write_grants, file_path,
+                                           revoke)) {
+        grant_revoked = true;
       }
-    }
-    // Only update `persisted_grant_status` if the state has not already been
-    // set via tab backgrounding.
-    if (file_path.empty() && origin_state.persisted_grant_status !=
-                                 PersistedGrantStatus::kBackgrounded) {
-      origin_state.persisted_grant_status = PersistedGrantStatus::kLoaded;
     }
   }
   return grant_revoked;
@@ -2195,26 +2199,14 @@ void ChromeFileSystemAccessPermissionContext::RevokeAllActiveGrants() {
       origin_state.persisted_grant_status = PersistedGrantStatus::kLoaded;
     }
 
-    for (auto grant_iter = origin_state.read_grants.begin(),
-              grant_end = origin_state.read_grants.end();
-         grant_iter != grant_end;) {
-      // The grant may be removed from `read_grants`, so increase the iterator
-      // before continuing.
-      auto& [_, grant] = *(grant_iter++);
-      grant->SetStatus(
+    auto all = [](const base::FilePath&) { return true; };
+    auto revoke = [](const base::FilePath&, PermissionGrantImpl& grant) {
+      grant.SetStatus(
           PermissionStatus::ASK,
           PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
-    }
-    for (auto grant_iter = origin_state.write_grants.begin(),
-              grant_end = origin_state.write_grants.end();
-         grant_iter != grant_end;) {
-      // The grant may be removed from `write_grants`, so increase the iterator
-      // before continuing.
-      auto& [_, grant] = *(grant_iter++);
-      grant->SetStatus(
-          PermissionStatus::ASK,
-          PersistedPermissionOptions::kDoNotUpdatePersistedPermission);
-    }
+    };
+    PermissionGrantImpl::UpdateGrants(origin_state.read_grants, all, revoke);
+    PermissionGrantImpl::UpdateGrants(origin_state.write_grants, all, revoke);
   }
 }
 
@@ -2573,8 +2565,10 @@ ContentSetting
 ChromeFileSystemAccessPermissionContext::GetReadGuardContentSetting(
     const url::Origin& origin) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (content::GetContentClient()->browser()->IsNWOrigin(origin, browser_context_))
+  if (content::GetContentClient()->browser()->IsNWOrigin(origin,
+                                                        browser_context_)) {
     return CONTENT_SETTING_ALLOW;
+  }
   return GetGuardContentSetting(*content_settings_, origin,
                                 ContentSettingsType::FILE_SYSTEM_READ_GUARD);
 }
@@ -2583,8 +2577,10 @@ ContentSetting
 ChromeFileSystemAccessPermissionContext::GetWriteGuardContentSetting(
     const url::Origin& origin) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (content::GetContentClient()->browser()->IsNWOrigin(origin, browser_context_))
+  if (content::GetContentClient()->browser()->IsNWOrigin(origin,
+                                                        browser_context_)) {
     return CONTENT_SETTING_ALLOW;
+  }
   return GetGuardContentSetting(*content_settings_, origin,
                                 ContentSettingsType::FILE_SYSTEM_WRITE_GUARD);
 }
@@ -2706,10 +2702,10 @@ void ChromeFileSystemAccessPermissionContext::CheckPathsAgainstEnterprisePolicy(
   }
 
   // CreateForFilesInWebContents() only handles real OS files. Any kExternal
-  // entries that failed to resolve will be ignored by the scanner and
-  // reconciled based on the policy's default action (fail-open or fail-closed).
-  // TODO(crbug.com/535207208): Add a test to validate that unscannedFileEvent
-  // is reported for these unresolved files.
+  // entries that failed to resolve can't be opened by the scanner, so they are
+  // reported as unscanned and reconciled based on the policy's default action
+  // (fail-open or fail-closed). See
+  // ContentAnalysisDelegateUnresolvedFileBrowserTest.
   enterprise_connectors::ContentAnalysisDelegate::CreateForFilesInWebContents(
       web_contents, std::move(data),
       base::BindOnce(
@@ -3184,6 +3180,24 @@ void ChromeFileSystemAccessPermissionContext::NotifyEntryMoved(
       features::kFileSystemAccessMoveWithOverwrite);
 
   bool updated = false;
+  if (allow_overwrite &&
+      base::FeatureList::IsEnabled(
+          features::kFileSystemAccessPersistentPermissions)) {
+    // A destination grant can outlive all its handles. Revoke persisted aliases
+    // even without a persisted source grant, before notifying active grants.
+    // Preserve the source object so it can be migrated for a case-only move.
+    for (const auto& object :
+         ObjectPermissionContextBase::GetGrantedObjects(origin)) {
+      std::optional<base::FilePath> path =
+          base::ValueToFilePath(object->value.Find(kPermissionPathKey));
+      if (path && *path != old_path.path &&
+          IsSamePathIgnoreCase(*path, new_path.path)) {
+        RevokeObjectPermission(origin, object->value);
+        updated = true;
+      }
+    }
+  }
+
   bool old_path_was_downgraded = false;
   auto it = active_permissions_map_.find(origin);
   if (it != active_permissions_map_.end()) {
@@ -3193,12 +3207,20 @@ void ChromeFileSystemAccessPermissionContext::NotifyEntryMoved(
     PermissionGrantImpl::UpdateGrantPath(it->second.read_grants, old_path,
                                          new_path, allow_overwrite);
     if (base::FeatureList::IsEnabled(
-            blink::features::kFileSystemAccessRevokeReadOnRemove) &&
-        it->second.downgraded_read_paths.erase(old_path.path)) {
-      // The downgraded read grant moved along with the entry; carry the
-      // downgraded state to `new_path` so a later write there can restore it.
-      it->second.downgraded_read_paths.insert(new_path.path);
-      old_path_was_downgraded = true;
+            blink::features::kFileSystemAccessRevokeReadOnRemove)) {
+      auto& downgraded_paths = it->second.downgraded_read_paths;
+      // Save the source state before clearing destination aliases, including
+      // when this is a case-only rename.
+      old_path_was_downgraded = downgraded_paths.erase(old_path.path) != 0;
+      if (allow_overwrite) {
+        std::erase_if(downgraded_paths, [&](const base::FilePath& path) {
+          return IsSamePathIgnoreCase(path, new_path.path);
+        });
+      }
+      if (old_path_was_downgraded) {
+        // Carry only the moved entry's state, so a later write can restore it.
+        downgraded_paths.insert(new_path.path);
+      }
     }
     updated = true;
   }
@@ -3209,14 +3231,6 @@ void ChromeFileSystemAccessPermissionContext::NotifyEntryMoved(
     const std::unique_ptr<Object> object =
         GetGrantedObject(origin, PathAsPermissionKey(old_path.path));
     if (object) {
-      if (allow_overwrite) {
-        // Revoke any pre-existing permission at the destination first. This is
-        // a no-op if no permission exists. Otherwise this will notify
-        // permission observers twice: once for revocation and once for update.
-        const std::string new_key(PathAsPermissionKey(new_path.path));
-        RevokeObjectPermission(origin, new_key);
-      }
-
       base::DictValue new_object = object->value.Clone();
       new_object.Set(kPermissionPathKey, base::FilePathToValue(new_path.path));
       new_object.Set(kPermissionDisplayNameKey, new_path.display_name);
@@ -3267,18 +3281,13 @@ void ChromeFileSystemAccessPermissionContext::NotifyEntryRemoved(
     updated = true;
 
     // Revoke active read grants for the removed entry and its descendants.
-    for (auto grant_iter = origin_state.read_grants.begin(),
-              grant_end = origin_state.read_grants.end();
-         grant_iter != grant_end;) {
-      // The grant may be removed from `read_grants`, so increase the iterator
-      // before continuing.
-      auto& [grant_path, grant] = *(grant_iter++);
-      if (!is_path_or_descendant(grant_path)) {
-        continue;
-      }
-      origin_state.downgraded_read_paths.insert(grant_path);
-      grant->DowngradeActiveReadGrant();
-    }
+    PermissionGrantImpl::UpdateGrants(
+        origin_state.read_grants, is_path_or_descendant,
+        [&origin_state](const base::FilePath& grant_path,
+                        PermissionGrantImpl& grant) {
+          origin_state.downgraded_read_paths.insert(grant_path);
+          grant.DowngradeActiveReadGrant();
+        });
   }
 
   if (base::FeatureList::IsEnabled(

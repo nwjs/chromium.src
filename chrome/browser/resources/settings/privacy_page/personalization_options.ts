@@ -39,10 +39,8 @@ import type {ChromeSigninUserChoiceInfo, SyncBrowserProxy, SyncStatus} from '/sh
 import {ChromeSigninUserChoice, SignedInState, StatusAction, SyncBrowserProxyImpl} from '/shared/settings/people_page/sync_browser_proxy.js';
 import {PrefService} from '/shared/settings/prefs2/pref_service.js';
 import {PrefServiceObserverMixinLit} from '/shared/settings/prefs2/pref_service_observer_mixin_lit.js';
-import type {MetricsReporting, PrivacyPageBrowserProxy} from '/shared/settings/privacy_page/privacy_page_browser_proxy.js';
-import {PrivacyPageBrowserProxyImpl} from '/shared/settings/privacy_page/privacy_page_browser_proxy.js';
 import {HelpBubbleMixinLit} from 'chrome://resources/cr_components/help_bubble/help_bubble_mixin_lit.js';
-// <if expr="is_chromeos">
+// <if expr="_google_chrome and is_chromeos">
 import {OpenWindowProxyImpl} from 'chrome://resources/js/open_window_proxy.js';
 
 // </if>
@@ -56,6 +54,8 @@ import {RelaunchMixinLit, RestartType} from '../relaunch_mixin_lit.js';
 
 import {getCss} from './personalization_options.css.js';
 import {getHtml} from './personalization_options.html.js';
+import type {MetricsReporting, PrivacyPageBrowserProxy} from './privacy_page_browser_proxy.js';
+import {PrivacyPageBrowserProxyImpl} from './privacy_page_browser_proxy.js';
 
 export interface SettingsPersonalizationOptionsElement {
   $: {
@@ -101,18 +101,10 @@ export class SettingsPersonalizationOptionsElement extends
       showRestart_: {type: Boolean},
       // </if>
 
-      showSearchAggregatorSuggest_: {type: Boolean},
-
       showSignoutDialog_: {type: Boolean},
-
-      // <if expr="_google_chrome">
-      shouldUseMetricsConsentRestructure_: {type: Boolean},
-      // </if>
 
       // <if expr="not is_chromeos">
       syncFirstSetupInProgress_: {type: Boolean},
-
-      signinAvailable_: {type: Boolean},
 
       chromeSigninUserChoiceInfo_: {type: Object},
       // </if>
@@ -128,19 +120,19 @@ export class SettingsPersonalizationOptionsElement extends
   protected accessor showRestart_: boolean = false;
   // </if>
 
-  protected accessor showSearchAggregatorSuggest_: boolean =
+  protected readonly showSearchAggregatorSuggest_: boolean =
       loadTimeData.getBoolean('showSearchAggregatorSuggest');
 
   protected accessor showSignoutDialog_: boolean = false;
   // <if expr="_google_chrome">
-  protected accessor shouldUseMetricsConsentRestructure_: boolean =
+  protected readonly shouldUseMetricsConsentRestructure_: boolean =
       loadTimeData.getBoolean('shouldUseMetricsConsentRestructure');
   // </if>
 
   // <if expr="not is_chromeos">
   protected accessor syncFirstSetupInProgress_: boolean = false;
 
-  protected accessor signinAvailable_: boolean =
+  protected readonly signinAvailable_: boolean =
       loadTimeData.getBoolean('signinAvailable');
 
   protected accessor chromeSigninUserChoiceInfo_: ChromeSigninUserChoiceInfo|
@@ -206,11 +198,8 @@ export class SettingsPersonalizationOptionsElement extends
       return false;
     }
     // Only show the toggle when the user signed in.
-    if (loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos') &&
-        this.syncStatus.signedInState === SignedInState.SIGNED_IN) {
-      return true;
-    }
-    return this.syncStatus.signedInState === SignedInState.SYNCING;
+    return this.syncStatus.signedInState === SignedInState.SIGNED_IN ||
+        this.syncStatus.signedInState === SignedInState.SYNCING;
   }
 
   protected getPriceEmailNotificationsPrefDesc_(): string {
@@ -247,15 +236,8 @@ export class SettingsPersonalizationOptionsElement extends
     return (pageVisibility.privacy as PrivacyPageVisibility).searchPrediction;
   }
 
-  // <if expr="is_chromeos">
-  protected onMetricsReportingLinkClick_() {
-    // TODO(wesokuhara) Deep link directly to metrics toggle via settingId.
-    OpenWindowProxyImpl.getInstance().openUrl(
-        loadTimeData.getString('osSettingsPrivacyHubSubpageUrl'));
-  }
-  // </if>
-
   // <if expr="_google_chrome">
+  // <if expr="not is_chromeos">
   protected onUseSpellingServiceSettingsBooleanControlChange_(event: Event) {
     // If turning on using the spelling service, automatically turn on
     // spellcheck so that the spelling service can run.
@@ -265,7 +247,6 @@ export class SettingsPersonalizationOptionsElement extends
     }
   }
 
-  // <if expr="not is_chromeos">
   protected showSpellCheckControlToggle_(): boolean {
     return !!this.spellCheckDictionariesPref_ &&
         this.spellCheckDictionariesPref_.value.length > 0;
@@ -273,6 +254,12 @@ export class SettingsPersonalizationOptionsElement extends
   // </if><!-- not chromeos -->
 
   // <if expr="is_chromeos">
+  protected onMetricsReportingLinkClick_() {
+    // TODO(wesokuhara) Deep link directly to metrics toggle via settingId.
+    OpenWindowProxyImpl.getInstance().openUrl(
+        loadTimeData.getString('osSettingsPrivacyHubSubpageUrl'));
+  }
+
   protected showSpellCheckControlLink_(): boolean {
     return !!this.spellCheckDictionariesPref_ &&
         this.spellCheckDictionariesPref_.value.length > 0;

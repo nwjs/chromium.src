@@ -35,7 +35,6 @@
 #import "components/infobars/core/infobar_manager.h"
 #import "components/password_manager/core/common/password_manager_features.h"
 #import "components/prefs/pref_service.h"
-#import "components/profile_metrics/browser_profile_type.h"
 #import "components/safe_browsing/core/common/features.h"
 #import "components/segmentation_platform/embedder/home_modules/tips_manager/constants.h"
 #import "components/segmentation_platform/embedder/home_modules/tips_manager/signal_constants.h"
@@ -44,15 +43,11 @@
 #import "components/signin/public/base/signin_metrics.h"
 #import "components/signin/public/base/signin_switches.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
-#import "components/sync/service/sync_service.h"
 #import "components/translate/core/browser/translate_manager.h"
-#import "components/trusted_vault/trusted_vault_server_constants.h"
 #import "ios/chrome/browser/app_bar/ui/app_bar_constants.h"
 #import "ios/chrome/browser/app_launcher/model/app_launcher_tab_helper_browser_presentation_provider.h"
 #import "ios/chrome/browser/app_store_rating/model/features.h"
 #import "ios/chrome/browser/authentication/signin/reauth/coordinator/signin_reauth_coordinator.h"
-#import "ios/chrome/browser/authentication/trusted_vault_reauthentication/coordinator/trusted_vault_reauthentication_coordinator.h"
-#import "ios/chrome/browser/authentication/trusted_vault_reauthentication/coordinator/trusted_vault_reauthentication_coordinator_delegate.h"
 #import "ios/chrome/browser/authentication/ui_bundled/continuation.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_coordinator.h"
@@ -98,12 +93,10 @@
 #import "ios/chrome/browser/default_browser/promo/non_modal/coordinator/default_promo_non_modal_presentation_delegate.h"
 #import "ios/chrome/browser/default_browser/promo/non_modal/public/default_browser_promo_non_modal_commands.h"
 #import "ios/chrome/browser/download/coordinator/ar_quick_look_coordinator.h"
-#import "ios/chrome/browser/download/coordinator/auto_deletion/auto_deletion_coordinator.h"
 #import "ios/chrome/browser/download/coordinator/download_manager_coordinator.h"
 #import "ios/chrome/browser/download/coordinator/safari_download_coordinator.h"
 #import "ios/chrome/browser/download/coordinator/vcard_coordinator.h"
 #import "ios/chrome/browser/download/model/download_directory_util.h"
-#import "ios/chrome/browser/download/model/external_app_util.h"
 #import "ios/chrome/browser/download/model/pass_kit_tab_helper.h"
 #import "ios/chrome/browser/download/ui/features.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
@@ -146,9 +139,6 @@
 #import "ios/chrome/browser/print/coordinator/print_coordinator.h"
 #import "ios/chrome/browser/print/coordinator/print_coordinator_impl.h"
 #import "ios/chrome/browser/promos_manager/coordinator/promos_manager_ui_handler.h"
-#import "ios/chrome/browser/push_notification/coordinator/notifications_opt_in_coordinator.h"
-#import "ios/chrome/browser/push_notification/coordinator/notifications_opt_in_coordinator_delegate.h"
-#import "ios/chrome/browser/push_notification/model/constants.h"
 #import "ios/chrome/browser/qr_scanner/coordinator/qr_scanner_legacy_coordinator.h"
 #import "ios/chrome/browser/reader_mode/coordinator/reader_mode_blur_overlay_coordinator.h"
 #import "ios/chrome/browser/reader_mode/coordinator/reader_mode_coordinator.h"
@@ -167,8 +157,6 @@
 #import "ios/chrome/browser/saved_tab_groups/model/tab_group_service.h"
 #import "ios/chrome/browser/saved_tab_groups/model/tab_group_service_factory.h"
 #import "ios/chrome/browser/saved_tab_groups/model/tab_group_sync_service_factory.h"
-#import "ios/chrome/browser/settings/autofill/payments/coordinator/autofill_add_credit_card_coordinator.h"
-#import "ios/chrome/browser/settings/autofill/payments/coordinator/autofill_add_credit_card_coordinator_delegate.h"
 #import "ios/chrome/browser/settings/clear_browsing_data/coordinator/quick_delete_coordinator.h"
 #import "ios/chrome/browser/shared/coordinator/alert/repost_form_coordinator.h"
 #import "ios/chrome/browser/shared/coordinator/alert/repost_form_coordinator_delegate.h"
@@ -182,11 +170,8 @@
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
-#import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
 #import "ios/chrome/browser/shared/model/web_state_list/tab_group.h"
 #import "ios/chrome/browser/shared/model/web_state_list/tab_utils.h"
-#import "ios/chrome/browser/shared/public/commands/auto_deletion_commands.h"
-#import "ios/chrome/browser/shared/public/commands/autofill_commands.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/contextual_sheet_commands.h"
@@ -217,6 +202,7 @@
 #import "ios/chrome/browser/shared/public/commands/synced_set_up_commands.h"
 #import "ios/chrome/browser/shared/public/commands/text_zoom_commands.h"
 #import "ios/chrome/browser/shared/public/commands/toolbar_commands.h"
+#import "ios/chrome/browser/shared/public/commands/voice_search_commands.h"
 #import "ios/chrome/browser/shared/public/commands/whats_new_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/elements/activity_overlay_coordinator.h"
@@ -242,7 +228,6 @@
 #import "ios/chrome/browser/snapshots/model/web_state_snapshot_info.h"
 #import "ios/chrome/browser/spotlight_debugger/ui_bundled/spotlight_debugger_coordinator.h"
 #import "ios/chrome/browser/sync/model/sync_error_browser_agent.h"
-#import "ios/chrome/browser/sync/model/sync_service_factory.h"
 #import "ios/chrome/browser/tab_insertion/model/tab_insertion_browser_agent.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_group_action_type.h"
 #import "ios/chrome/browser/tabs/model/tab_title_util.h"
@@ -260,7 +245,6 @@
 #import "ios/chrome/browser/url_loading/model/url_loading_browser_agent.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_notifier_browser_agent.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_params.h"
-#import "ios/chrome/browser/view_source/model/view_source_browser_agent.h"
 #import "ios/chrome/browser/voice/model/voice_search_navigations_tab_helper.h"
 #import "ios/chrome/browser/voice/ui_bundled/text_to_speech_playback_controller.h"
 #import "ios/chrome/browser/voice/ui_bundled/text_to_speech_playback_controller_factory.h"
@@ -283,7 +267,6 @@
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/public/provider/chrome/browser/fullscreen/fullscreen_api.h"
 #import "ios/public/provider/chrome/browser/signin/choice_api.h"
-#import "ios/public/provider/chrome/browser/text_zoom/text_zoom_api.h"
 #import "ios/public/provider/chrome/browser/voice_search/voice_search_api.h"
 #import "ios/public/provider/chrome/browser/voice_search/voice_search_controller.h"
 #import "ios/public/provider/chrome/browser/voice_search/voice_search_coordinator_delegate.h"
@@ -305,8 +288,6 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
 
 @interface BrowserCoordinator () <
     AppLauncherTabHelperBrowserPresentationProvider,
-    AutoDeletionCommands,
-    AutofillAddCreditCardCoordinatorDelegate,
     AutofillSettingsNavigator,
     BrowserCoordinatorCommands,
     BubblePresenterDelegate,
@@ -316,7 +297,6 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
     FindInPageCommands,
     NetExportTabHelperDelegate,
     NewTabPageCommands,
-    NotificationsOptInCoordinatorDelegate,
     OverscrollActionsControllerDelegate,
     PasswordControllerDelegate,
     PrerenderBrowserAgentDelegate,
@@ -332,10 +312,9 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
     SigninReauthCoordinatorDelegate,
     SnackbarCoordinatorDelegate,
     SnapshotGeneratorDelegate,
-    SyncPresenterCommands,
     TextZoomCommands,
-    TrustedVaultReauthenticationCoordinatorDelegate,
     URLLoadingDelegate,
+    VoiceSearchCommands,
     VoiceSearchCoordinatorDelegate,
     WebNavigationNTPDelegate,
     WebUsageEnablerBrowserAgentObserving>
@@ -376,10 +355,6 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
 // the user from interacting with the browser view.
 @property(nonatomic, strong)
     ActivityOverlayCoordinator* activityOverlayCoordinator;
-
-// Coordinator to add new credit card.
-@property(nonatomic, strong)
-    AutofillAddCreditCardCoordinator* addCreditCardCoordinator;
 
 // Presents a QLPreviewController in order to display USDZ format 3D models.
 @property(nonatomic, strong) ARQuickLookCoordinator* ARQuickLookCoordinator;
@@ -513,19 +488,11 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
   EnhancedSafeBrowsingPromoCoordinator* _enhancedSafeBrowsingPromoCoordinator;
   PriceTrackingPromoCoordinator* _priceTrackingPromoCoordinator;
   TabGroupsPromoCoordinator* _tabGroupsPromoCoordinator;
-  AutoDeletionCoordinator* _autoDeletionCoordinator;
   SigninReauthCoordinator* _reauthCoordinator;
   SyncPresenterCompletionCallback _reauthCoordinatorCompletion;
-  TrustedVaultReauthenticationCoordinator*
-      _trustedVaultReauthenticationCoordinator;
-  SyncPresenterCompletionCallback
-      _trustedVaultReauthenticationCoordinatorCompletion;
 
   // The coordinator for the Search What You See promo.
   SearchWhatYouSeePromoCoordinator* _searchWhatYouSeePromoCoordinator;
-
-  // The coordinator for the notifications opt-in screen.
-  NotificationsOptInCoordinator* _notificationsOptInCoordinator;
 }
 
 #pragma mark - SnackbarCoordinatorDelegate
@@ -829,17 +796,6 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
   }
 }
 
-- (void)stopTrustedVaultReauthentication {
-  [_trustedVaultReauthenticationCoordinator stop];
-  _trustedVaultReauthenticationCoordinator.delegate = nil;
-  _trustedVaultReauthenticationCoordinator = nil;
-
-  if (_trustedVaultReauthenticationCoordinatorCompletion) {
-    _trustedVaultReauthenticationCoordinatorCompletion();
-    _trustedVaultReauthenticationCoordinatorCompletion = nil;
-  }
-}
-
 // The Lens UI takes the necessary steps before being backgrounded.
 - (void)updateLensUIForBackground {
   web::WebState* activeWebState = self.activeWebState;
@@ -862,12 +818,6 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
 - (BOOL)shouldAllowOverscrollActions {
   return !_toolbarAccessoryPresenter.presenting &&
          !IsRegularXRegularSizeClass(self.viewController);
-}
-
-- (void)stopAutofillAddCreditCardCoordinator {
-  [self.addCreditCardCoordinator stop];
-  self.addCreditCardCoordinator.delegate = nil;
-  self.addCreditCardCoordinator = nil;
 }
 
 - (void)stopRepostFormCoordinator {
@@ -945,9 +895,6 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
   [self.contextMenuProvider stop];
   self.contextMenuProvider = nil;
 
-  // TODO(crbug.com/40256480): Remove when BVC will no longer handle commands.
-  [self.dispatcher stopDispatchingToTarget:_viewController];
-
   // Stop layout coordinator first to follow the reverse order of start calls.
   [_browserLayoutCoordinator stop];
   _browserLayoutCoordinator = nil;
@@ -972,15 +919,14 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
   // starting any child coordinator, otherwise they won't be able to resolve
   // handlers.
   NSArray<Protocol*>* protocols = @[
-    @protocol(AutoDeletionCommands),
     @protocol(BrowserCoordinatorCommands),
     @protocol(DefaultBrowserPromoNonModalCommands),
     @protocol(FindInPageCommands),
     @protocol(ReaderModeCommands),
     @protocol(NewTabPageCommands),
     @protocol(PrimaryAccountReauthCommands),
-    @protocol(SyncPresenterCommands),
     @protocol(TextZoomCommands),
+    @protocol(VoiceSearchCommands),
   ];
 
   for (Protocol* protocol in protocols) {
@@ -1009,6 +955,10 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
       HandlerForProtocol(_dispatcher, BrowserCoordinatorCommands);
   _keyCommandsProvider.quickDeleteHandler =
       HandlerForProtocol(_dispatcher, QuickDeleteCommands);
+  _keyCommandsProvider.voiceSearchHandler =
+      HandlerForProtocol(_dispatcher, VoiceSearchCommands);
+  _keyCommandsProvider.downloadListHandler =
+      HandlerForProtocol(_dispatcher, DownloadListCommands);
 
   // TODO(crbug.com/40937114): This can't use HandlerForProtocol because
   // dispatch for BookmarksCommands is set up when the tab grid coordinator
@@ -1206,8 +1156,6 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
   _NTPCoordinator.baseViewController = viewController;
   _bubblePresenterCoordinator.baseViewController = viewController;
 
-  [_dispatcher startDispatchingToTarget:viewController
-                            forProtocol:@protocol(BrowserCommands)];
   viewController.layoutState = self.browser->GetSceneState().layoutState;
   viewController.lensOverlayStateNotifier =
       self.browser->GetSceneState().lensOverlayStateNotifier;
@@ -1436,8 +1384,6 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
 
   [self hideTextZoomUI];
 
-  [self stopAutofillAddCreditCardCoordinator];
-
   [self.nonModalPromoCoordinator stop];
   self.nonModalPromoCoordinator = nil;
 
@@ -1453,11 +1399,8 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
   [self dismissLensPromo];
   [self dismissEnhancedSafeBrowsingPromo];
   [self dismissPriceTrackingPromo];
-  [self dismissAutoDeletionActionSheet];
-  [self stopTrustedVaultReauthentication];
   [self dismissSearchWhatYouSeePromo];
   [self dismissTabGroupsPromo];
-  [self dismissNotificationsOptIn];
   [self hideComposeboxImmediately:YES completion:nil];
   [self dismissMultimodalActionsMenu];
   [self stopVoiceSearchCoordinator];
@@ -1572,26 +1515,6 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
       FROM_HERE, std::move(animationCompletion));
 }
 
-#pragma mark - AutoDeletionCommands
-
-- (void)presentAutoDeletionActionSheet {
-  // Do not present the action sheet if it is already being presented or the
-  // DownloadManagerCoordinator is null.
-  if (_autoDeletionCoordinator || !self.downloadManagerCoordinator) {
-    return;
-  }
-
-  _autoDeletionCoordinator = [[AutoDeletionCoordinator alloc]
-      initWithBaseViewController:self.downloadManagerCoordinator.viewController
-                         browser:self.browser];
-  [_autoDeletionCoordinator start];
-}
-
-- (void)dismissAutoDeletionActionSheet {
-  [_autoDeletionCoordinator stop];
-  _autoDeletionCoordinator = nil;
-}
-
 #pragma mark - BrowserCoordinatorCommands
 
 - (void)printTabWithBaseViewController:(UIViewController*)baseViewController {
@@ -1628,26 +1551,6 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
 - (void)showBookmarksManager {
   [IntentDonationHelper donateIntent:IntentType::kOpenBookmarks];
   [_bookmarksCoordinator presentBookmarks];
-}
-
-- (void)showDownloadsFolder {
-  if (IsDownloadListEnabled()) {
-    [HandlerForProtocol(self.dispatcher, DownloadListCommands)
-        showDownloadList];
-    return;
-  }
-  NSURL* URL = GetFilesAppUrl();
-  if (!URL) {
-    return;
-  }
-
-  [[UIApplication sharedApplication] openURL:URL
-                                     options:@{}
-                           completionHandler:nil];
-
-  base::UmaHistogramEnumeration(
-      "Download.OpenDownloads.PerProfileType",
-      profile_metrics::GetBrowserProfileType(self.profile));
 }
 
 - (void)showRecentTabs {
@@ -1732,28 +1635,6 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
       self));
 }
 
-- (void)showAddCreditCard {
-  self.addCreditCardCoordinator = [[AutofillAddCreditCardCoordinator alloc]
-      initWithBaseViewController:self.viewController
-                         browser:self.browser];
-  self.addCreditCardCoordinator.delegate = self;
-  [self.addCreditCardCoordinator start];
-}
-
-#if !defined(NDEBUG)
-- (void)viewSource {
-  ViewSourceBrowserAgent* viewSourceAgent =
-      ViewSourceBrowserAgent::FromBrowser(self.browser);
-  viewSourceAgent->ViewSourceForActiveWebState();
-}
-#endif  // !defined(NDEBUG)
-
-- (void)focusFakebox {
-  if ([self isNTPActiveForCurrentWebState]) {
-    [_NTPCoordinator focusFakebox];
-  }
-}
-
 // TODO(crbug.com/40806293): Refactor this command away, and add a mediator to
 // observe the active web state closing and push updates into the BVC for UI
 // work.
@@ -1815,64 +1696,6 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
       initWithBaseViewController:self.viewController
                          browser:self.browser];
   [self.spotlightDebuggerCoordinator start];
-}
-
-- (void)preloadVoiceSearch {
-  if (IsVoiceSearchEvolutionPhase1Enabled()) {
-    return;
-  }
-  // Preload VoiceSearchController and views and view controllers needed
-  // for voice search.
-  [_voiceSearchController prepareToAppear];
-}
-
-- (void)startVoiceSearch {
-  id<SceneCommands> sceneHandler =
-      HandlerForProtocol(self.browser->GetCommandDispatcher(), SceneCommands);
-  [sceneHandler stopAllVoiceSearch];
-
-  if (!IsVoiceSearchEvolutionPhase1Enabled()) {
-    [_viewController startVoiceSearch];
-    return;
-  }
-
-  [IntentDonationHelper donateIntent:IntentType::kOpenVoiceSearch];
-
-  // Voice Search shouldn't be covered by other UI. The composebox is dismissed
-  // asynchronously, so wait for it before presenting Voice Search.
-  [self closeFindInPage];
-  __weak __typeof(self) weakSelf = self;
-  [self hideComposeboxImmediately:NO
-                       completion:^{
-                         [weakSelf startVoiceSearchCoordinator];
-                       }];
-}
-
-- (void)stopVoiceSearch {
-  if (IsVoiceSearchEvolutionPhase1Enabled()) {
-    // TODO(crbug.com/571184218): Stop spoken result playback.
-    [self stopVoiceSearchCoordinator];
-    return;
-  }
-
-  if (!_voiceSearchController.audioPlaying) {
-    return;
-  }
-
-  // Calling showVoiceSearch stops TTS audio if it is playing.
-  [_viewController startVoiceSearch];
-}
-
-- (void)legacyDismissCardUnmaskAuthentication {
-  // TODO(crbug.com/543382844): Remove this.
-  [HandlerForProtocol(self.dispatcher, AutofillCommands)
-      dismissCardUnmaskAuthentication];
-}
-
-- (void)legacyDismissVirtualCardEnrollmentBottomSheet {
-  // TODO(crbug.com/543382844): Remove this.
-  [HandlerForProtocol(self.dispatcher, AutofillCommands)
-      dismissVirtualCardEnrollmentBottomSheet];
 }
 
 - (void)showOmniboxPositionChoice {
@@ -1958,67 +1781,6 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
   _tabGroupsPromoCoordinator = nil;
 }
 
-- (void)showNotificationsOptInFromAccessPoint:
-            (NotificationOptInAccessPoint)accessPoint
-                           baseViewController:
-                               (UIViewController*)baseViewController {
-  [_notificationsOptInCoordinator stop];
-
-  _notificationsOptInCoordinator = [[NotificationsOptInCoordinator alloc]
-      initWithBaseViewController:baseViewController
-                         browser:self.browser];
-  _notificationsOptInCoordinator.accessPoint = accessPoint;
-  _notificationsOptInCoordinator.delegate = self;
-
-  [_notificationsOptInCoordinator start];
-}
-
-- (void)dismissNotificationsOptIn {
-  [_notificationsOptInCoordinator stop];
-  _notificationsOptInCoordinator = nil;
-}
-
-- (void)forceFullscreenMode:(FullscreenModeTransitionTrigger)trigger {
-  if (IsFullscreenRefactoringEnabled()) {
-    // TODO(crbug.com/500414020): Implement force fullscreen in refactored code.
-    // For now, we will simply enter Fullscreen.
-    [HandlerForProtocol(_dispatcher, FullscreenCommands)
-        enterFullscreenWithTrigger:FullscreenModeTransitionTrigger::
-                                       kForcedByCode
-                          animated:YES];
-    return;
-  }
-  _fullscreenController->EnterForceFullscreenMode(
-      /*insets_update_enabled=*/true, trigger);
-}
-
-- (void)showAddAccountWithAccessPoint:(signin_metrics::AccessPoint)accessPoint
-                       prefilledEmail:(NSString*)email {
-  if (_signinCoordinator.viewWillPersist ||
-      _reauthCoordinator.viewWillPersist) {
-    return;
-  }
-  [self stopSigninCoordinator];
-  [self stopReauthCoordinator];
-  SigninContextStyle contextStyle = SigninContextStyle::kDefault;
-  _signinCoordinator = [SigninCoordinator
-      addAccountCoordinatorWithBaseViewController:self.viewController
-                                          browser:signin::GetRegularBrowser(
-                                                      self.browser)
-                                     contextStyle:contextStyle
-                                      accessPoint:accessPoint
-                                   prefilledEmail:email
-                             continuationProvider:
-                                 DoNothingContinuationProvider()];
-  __weak __typeof(self) weakSelf = self;
-  _signinCoordinator.signinCompletion =
-      ^(SigninCoordinator* coordinator,
-        SigninCoordinatorResultOrIdentity result) {
-        [weakSelf signinCoordinatorCompletionWithCoordinator:coordinator];
-      };
-  [_signinCoordinator start];
-}
-
 - (void)dismissMultimodalActionsMenu {
   [_composeboxCoordinator hideComposeboxMenu];
   [_omniboxCommandsHandler dismissOmniboxMultimodalActionsMenu];
@@ -2083,11 +1845,10 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
 
   [self dismissLensPromo];
   [self dismissEnhancedSafeBrowsingPromo];
-  [self dismissAutoDeletionActionSheet];
+  [self.downloadManagerCoordinator clearPresentedState];
   [self dismissSearchWhatYouSeePromo];
   [self dismissPriceTrackingPromo];
   [self dismissTabGroupsPromo];
-  [self dismissNotificationsOptIn];
 
   [self cancelCollaborationFlows];
   [self.NTPCoordinator clearPresentedState];
@@ -2105,6 +1866,54 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
       clearPresentedStateWithCompletion:completion
                          dismissOmnibox:dismissOmnibox
          dismissPresentedViewController:dismissPresentedViewController];
+}
+
+#pragma mark - VoiceSearchCommands
+
+- (void)preloadVoiceSearch {
+  if (IsVoiceSearchEvolutionPhase1Enabled()) {
+    return;
+  }
+  // Preload VoiceSearchController and views and view controllers needed
+  // for voice search.
+  [_voiceSearchController prepareToAppear];
+}
+
+- (void)startVoiceSearch {
+  id<SceneCommands> sceneHandler =
+      HandlerForProtocol(self.browser->GetCommandDispatcher(), SceneCommands);
+  [sceneHandler stopAllVoiceSearch];
+
+  if (!IsVoiceSearchEvolutionPhase1Enabled()) {
+    [_viewController startVoiceSearch];
+    return;
+  }
+
+  [IntentDonationHelper donateIntent:IntentType::kOpenVoiceSearch];
+
+  // Voice Search shouldn't be covered by other UI. The composebox is dismissed
+  // asynchronously, so wait for it before presenting Voice Search.
+  [self closeFindInPage];
+  __weak __typeof(self) weakSelf = self;
+  [self hideComposeboxImmediately:NO
+                       completion:^{
+                         [weakSelf startVoiceSearchCoordinator];
+                       }];
+}
+
+- (void)stopVoiceSearch {
+  if (IsVoiceSearchEvolutionPhase1Enabled()) {
+    // TODO(crbug.com/571184218): Stop spoken result playback.
+    [self stopVoiceSearchCoordinator];
+    return;
+  }
+
+  if (!_voiceSearchController.audioPlaying) {
+    return;
+  }
+
+  // Calling showVoiceSearch stops TTS audio if it is playing.
+  [_viewController startVoiceSearch];
 }
 
 #pragma mark - Voice Search helpers
@@ -2289,7 +2098,9 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
     // currently focused. The mode is force to avoid the bottom Omnibox
     // appearing above the find in page collapsed toolbar when scrolling.
     if (!IsFullscreenRefactoringEnabled()) {
-      [self forceFullscreenMode:FullscreenModeTransitionTrigger::kForcedByCode];
+      _fullscreenController->EnterForceFullscreenMode(
+          /*insets_update_enabled=*/true,
+          FullscreenModeTransitionTrigger::kForcedByCode);
     }
     helper->SetFindUIActive(true);
   }
@@ -2377,7 +2188,7 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
 - (void)closeTextZoom {
   web::WebState* activeWebState = self.activeWebState;
   if (activeWebState) {
-    if (ios::provider::IsTextZoomEnabled()) {
+    if (FontSizeTabHelper::IsTextZoomEnabled()) {
       FontSizeTabHelper* fontSizeTabHelper =
           FontSizeTabHelper::FromWebState(activeWebState);
       fontSizeTabHelper->SetTextZoomUIActive(false);
@@ -2573,6 +2384,33 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
 
 #pragma mark - PrimaryAccountReauthCommands
 
+- (void)showAddAccountWithAccessPoint:(signin_metrics::AccessPoint)accessPoint
+                       prefilledEmail:(NSString*)email {
+  if (_signinCoordinator.viewWillPersist ||
+      _reauthCoordinator.viewWillPersist) {
+    return;
+  }
+  [self stopSigninCoordinator];
+  [self stopReauthCoordinator];
+  SigninContextStyle contextStyle = SigninContextStyle::kDefault;
+  _signinCoordinator = [SigninCoordinator
+      addAccountCoordinatorWithBaseViewController:self.viewController
+                                          browser:signin::GetRegularBrowser(
+                                                      self.browser)
+                                     contextStyle:contextStyle
+                                      accessPoint:accessPoint
+                                   prefilledEmail:email
+                             continuationProvider:
+                                 DoNothingContinuationProvider()];
+  __weak __typeof(self) weakSelf = self;
+  _signinCoordinator.signinCompletion =
+      ^(SigninCoordinator* coordinator,
+        SigninCoordinatorResultOrIdentity result) {
+        [weakSelf signinCoordinatorCompletionWithCoordinator:coordinator];
+      };
+  [_signinCoordinator start];
+}
+
 - (void)showPrimaryAccountReauthWithAccessPoint:
             (signin_metrics::AccessPoint)accessPoint
                               reauthAccessPoint:
@@ -2648,96 +2486,6 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
         }
       };
   [_signinCoordinator start];
-}
-
-#pragma mark - SyncPresenterCommands
-
-- (void)showSyncPassphraseSettings {
-  [self showSyncPassphraseSettingsWithDismissalCompletion:nil];
-}
-
-- (void)showSyncPassphraseSettingsWithDismissalCompletion:
-    (SyncPresenterCompletionCallback)completion {
-  [HandlerForProtocol(self.dispatcher, SettingsCommands)
-      showSyncPassphraseSettingsFromViewController:self.viewController
-                                        completion:completion];
-}
-
-- (void)showGoogleServicesSettings {
-  [HandlerForProtocol(self.dispatcher, SettingsCommands)
-      showGoogleServicesSettingsFromViewController:self.viewController];
-}
-
-- (void)showAccountSettings {
-  [HandlerForProtocol(self.dispatcher, SettingsCommands)
-      showAccountsSettingsFromViewController:self.viewController
-                        skipIfUINotAvailable:NO];
-}
-
-- (void)showTrustedVaultReauthForFetchKeysWithTrigger:
-            (trusted_vault::TrustedVaultUserActionTriggerForUMA)trigger
-                                           completion:
-                                               (SyncPresenterCompletionCallback)
-                                                   completion {
-  [self
-      showTrustedVaultReauthWithTrigger:trigger
-                                 intent:SigninTrustedVaultDialogIntentFetchKeys
-                             completion:completion];
-}
-
-- (void)
-    showTrustedVaultReauthForDegradedRecoverabilityWithTrigger:
-        (trusted_vault::TrustedVaultUserActionTriggerForUMA)trigger
-                                                    completion:
-                                                        (SyncPresenterCompletionCallback)
-                                                            completion {
-  SigninTrustedVaultDialogIntent intent =
-      SigninTrustedVaultDialogIntentDegradedRecoverability;
-  [self showTrustedVaultReauthWithTrigger:trigger
-                                   intent:intent
-                               completion:completion];
-}
-
-- (void)showBookmarksLimitExceededHelp {
-  syncer::SyncService* syncService =
-      SyncServiceFactory::GetForProfile(self.browser->GetProfile());
-  if (syncService) {
-    syncService->AcknowledgeBookmarksLimitExceededError(
-        syncer::SyncService::BookmarksLimitExceededHelpClickedSource::
-            kSyncErrorMessage);
-  }
-  GURL helpUrl(kBookmarksLimitExceededHelpCenter);
-  OpenNewTabCommand* command =
-      [OpenNewTabCommand commandWithURLFromChrome:helpUrl
-                                      inIncognito:self.isOffTheRecord];
-  command.appendTo = OpenPosition::kCurrentTab;
-  id<SceneCommands> handler =
-      HandlerForProtocol(self.dispatcher, SceneCommands);
-  [handler closePresentedViewsAndOpenURL:command];
-}
-
-#pragma mark - SyncPresenterCommands helper
-
-- (void)showTrustedVaultReauthWithTrigger:
-            (trusted_vault::TrustedVaultUserActionTriggerForUMA)trigger
-                                   intent:(SigninTrustedVaultDialogIntent)intent
-                               completion:
-                                   (SyncPresenterCompletionCallback)completion {
-  if (_trustedVaultReauthenticationCoordinator) {
-    // This can occur in case of double-tap.
-    return;
-  }
-  _trustedVaultReauthenticationCoordinator =
-      [[TrustedVaultReauthenticationCoordinator alloc]
-          initWithBaseViewController:self.viewController
-                             browser:self.browser
-                              intent:intent
-                    securityDomainID:trusted_vault::SecurityDomainId::
-                                         kChromeSync
-                             trigger:trigger];
-  _trustedVaultReauthenticationCoordinator.delegate = self;
-  _trustedVaultReauthenticationCoordinatorCompletion = completion;
-  [_trustedVaultReauthenticationCoordinator start];
 }
 
 #pragma mark - ReSigninPresenter
@@ -3242,14 +2990,6 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
   [self stopRecentTabsCoordinator];
 }
 
-#pragma mark - AutofillAddCreditCardCoordinatorDelegate
-
-- (void)autofillAddCreditCardCoordinatorWantsToBeStopped:
-    (AutofillAddCreditCardCoordinator*)coordinator {
-  CHECK_EQ(coordinator, self.addCreditCardCoordinator);
-  [self stopAutofillAddCreditCardCoordinator];
-}
-
 #pragma mark - AppLauncherTabHelperBrowserPresentationProvider
 
 - (BOOL)isBrowserPresentingUI {
@@ -3264,27 +3004,11 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
                     ->IsWebUsageEnabled();
 }
 
-#pragma mark - NotificationsOptInCoordinatorDelegate
-
-- (void)notificationsOptInScreenDidFinish:
-    (NotificationsOptInCoordinator*)coordinator {
-  CHECK_EQ(coordinator, _notificationsOptInCoordinator);
-  [self dismissNotificationsOptIn];
-}
-
 #pragma mark - SigninReauthCoordinatorDelegate
 
 - (void)reauthFinishedWithResult:(ReauthResult)result
                           gaiaID:(const GaiaId*)gaiaID {
   [self stopReauthCoordinator];
-}
-
-#pragma mark - TrustedVaultReauthenticationCoordinatorDelegate
-
-- (void)trustedVaultReauthenticationCoordinatorWantsToBeStopped:
-    (TrustedVaultReauthenticationCoordinator*)coordinator {
-  CHECK_EQ(coordinator, _trustedVaultReauthenticationCoordinator);
-  [self stopTrustedVaultReauthentication];
 }
 
 #pragma mark - VoiceSearchCoordinatorDelegate
@@ -3297,7 +3021,7 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
     VoiceSearchNavigationTabHelper::FromWebState(activeWebState)
         ->WillLoadVoiceSearchResult();
   }
-  _urlLoadingBrowserAgent->LoadURLForQuery(query);
+  _urlLoadingBrowserAgent->LoadURLForQuery(query, /*is_voice_search=*/true);
 }
 
 - (void)voiceSearchCoordinator:(ChromeCoordinator*)coordinator
@@ -3313,6 +3037,13 @@ constexpr CGFloat kSnackbarFloatingBottomMargin = 10.0;
 - (void)voiceSearchCoordinatorDidFinish:(ChromeCoordinator*)coordinator {
   CHECK_EQ(coordinator, _voiceSearchCoordinator);
   [self stopVoiceSearchCoordinator];
+}
+
+- (void)voiceSearchCoordinatorDidRequestRetry:(ChromeCoordinator*)coordinator {
+  if (!self.started) {
+    return;
+  }
+  [self startVoiceSearch];
 }
 
 @end

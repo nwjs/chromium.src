@@ -38,7 +38,9 @@
 #include "components/autofill/core/browser/foundations/with_test_autofill_client_driver_manager.h"
 #include "components/autofill/core/browser/metrics/form_events/form_events.h"
 #include "components/autofill/core/browser/metrics/payments/better_auth_metrics.h"
+#include "components/autofill/core/browser/payments/full_card_request.h"
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
+#include "components/autofill/core/browser/payments/payments_request_details.h"
 #include "components/autofill/core/browser/payments/payments_service_url.h"
 #include "components/autofill/core/browser/payments/test_authentication_requester.h"
 #include "components/autofill/core/browser/payments/test_credit_card_fido_authenticator.h"
@@ -104,8 +106,7 @@ class CreditCardFidoAuthenticatorTest
   void SetUp() override {
     InitAutofillClient();
 
-    CreateAutofillDriver();
-    autofill_driver().SetAuthenticator(new TestInternalAuthenticator());
+    CreateAndActivateAutofillDriver();
 
     payments_autofill_client().set_payments_network_interface(
         std::make_unique<payments::TestPaymentsNetworkInterface>(
@@ -184,6 +185,21 @@ class CreditCardFidoAuthenticatorTest
         result, response.with_real_pan(real_pan));
   }
 
+  // Returns the details of the pending request that unmasks the card.
+  const payments::UnmaskRequestDetails* GetUnmaskRequestDetails() {
+    CHECK(fido_authenticator().full_card_request_);
+    return fido_authenticator()
+        .full_card_request_->GetUnmaskRequestDetailsForTesting();
+  }
+
+  // Returns whether the creation of a credential was requested from the
+  // platform authenticator.
+  bool MakeCredentialCalled() {
+    return static_cast<TestInternalAuthenticator*>(
+               fido_authenticator().authenticator())
+        ->make_credential_called();
+  }
+
   // Mocks an OptChange response from the PaymentsNetworkInterface.
   void OptChange(payments::PaymentsAutofillClient::PaymentsRpcResult result,
                  bool user_is_opted_in,
@@ -202,6 +218,16 @@ class CreditCardFidoAuthenticatorTest
     fido_authenticator().OnDidGetOptChangeResult(result, response);
   }
 
+  // Mock WebAuthn prompts that end with the error `status`.
+  void FailGetAssertion(blink::mojom::AuthenticatorStatus status) {
+    fido_authenticator().OnDidGetAssertion(status, nullptr,
+                                           /*dom_exception_details=*/nullptr);
+  }
+  void FailMakeCredential(blink::mojom::AuthenticatorStatus status) {
+    fido_authenticator().OnDidMakeCredential(status, nullptr,
+                                             /*dom_exception_details=*/nullptr);
+  }
+
   void SetUserOptInPreference(bool user_is_opted_in) {
     prefs::SetCreditCardFIDOAuthEnabled(autofill_client().GetPrefs(),
                                         user_is_opted_in);
@@ -215,6 +241,10 @@ class CreditCardFidoAuthenticatorTest
   }
   TestPersonalDataManager& personal_data_manager() {
     return autofill_client().GetPersonalDataManager();
+  }
+  payments::TestPaymentsNetworkInterface& payments_network_interface() {
+    return static_cast<payments::TestPaymentsNetworkInterface&>(
+        *payments_autofill_client().GetPaymentsNetworkInterface());
   }
   TestAuthenticationRequester& requester() { return requester_; }
 
@@ -424,9 +454,9 @@ TEST_F(CreditCardFidoAuthenticatorTest,
              "", /*is_virtual_card=*/true);
 
   EXPECT_FALSE((*requester().did_succeed()));
-  EXPECT_EQ(
-      requester().failure_type(),
-      payments::FullCardRequest::VIRTUAL_CARD_RETRIEVAL_PERMANENT_FAILURE);
+  EXPECT_EQ(requester().failure_type(),
+            CreditCardFidoAuthenticator::FidoAuthenticationResponse::
+                FailureType::kVirtualCardRetrievalPermanentFailure);
 }
 
 TEST_F(CreditCardFidoAuthenticatorTest, AuthenticateCard_Success) {
@@ -447,6 +477,347 @@ TEST_F(CreditCardFidoAuthenticatorTest, AuthenticateCard_Success) {
 
   EXPECT_TRUE((*requester().did_succeed()));
   EXPECT_EQ(requester().number(), kTestNumber16);
+}
+
+TEST_F(CreditCardFidoAuthenticatorTest,
+       EnrollAndAuthenticateWithCreationOptions_BadCreationOptions) {
+  CreditCard card = CreateServerCard(kTestGUID, kTestNumber);
+
+  fido_authenticator().EnrollAndAuthenticateWithCreationOptions(
+      card, requester().GetWeakPtr(),
+      GetTestCreationOptions(/*challenge=*/"", kTestRelyingPartyId));
+
+  EXPECT_EQ(fido_authenticator().current_flow(),
+            CreditCardFidoAuthenticator::Flow::kNoneFlow);
+  ASSERT_TRUE(requester().did_succeed().has_value());
+  EXPECT_FALSE(*requester().did_succeed());
+}
+
+// Ensures the requester is told when the WebAuthn prompt that creates the
+// credential fails, and that the failure is not treated like a failed opt-in.
+TEST_F(CreditCardFidoAuthenticatorTest,
+       EnrollAndAuthenticateWithCreationOptions_UserVerificationFailed) {
+  CreditCard card = CreateServerCard(kTestGUID, kTestNumber);
+
+  fido_authenticator().EnrollAndAuthenticateWithCreationOptions(
+      card, requester().GetWeakPtr(),
+      GetTestCreationOptions(kTestChallenge, kTestRelyingPartyId));
+  EXPECT_EQ(fido_authenticator().current_flow(),
+            CreditCardFidoAuthenticator::Flow::kEnrollmentDuringUnmaskFlow);
+
+  TestCreditCardFidoAuthenticator::MakeCredential(&fido_authenticator(),
+                                                  /*did_succeed=*/false);
+
+  EXPECT_EQ(fido_authenticator().current_flow(),
+            CreditCardFidoAuthenticator::Flow::kNoneFlow);
+  ASSERT_TRUE(requester().did_succeed().has_value());
+  EXPECT_FALSE(*requester().did_succeed());
+  EXPECT_FALSE(fido_authenticator().IsUserOptedIn());
+  EXPECT_EQ(fido_authenticator()
+                .GetOrCreateFidoAuthenticationStrikeDatabase()
+                ->GetStrikes(),
+            0);
+}
+
+// Ensures the attestation of the new credential is sent with the request that
+// unmasks the card, and that the device is not considered enrolled if the
+// server declines that request.
+TEST_F(CreditCardFidoAuthenticatorTest,
+       EnrollAndAuthenticateWithCreationOptions_PaymentsResponseError) {
+  CreditCard card = CreateServerCard(kTestGUID, kTestNumber);
+
+  fido_authenticator().EnrollAndAuthenticateWithCreationOptions(
+      card, requester().GetWeakPtr(),
+      GetTestCreationOptions(kTestChallenge, kTestRelyingPartyId));
+  TestCreditCardFidoAuthenticator::MakeCredential(&fido_authenticator(),
+                                                  /*did_succeed=*/true);
+
+  const payments::UnmaskRequestDetails* request = GetUnmaskRequestDetails();
+  ASSERT_TRUE(request);
+  ASSERT_TRUE(request->fido_authenticator_response.has_value());
+  EXPECT_TRUE(
+      request->fido_authenticator_response->contains("fido_attestation_info"));
+  EXPECT_FALSE(request->fido_assertion_info.has_value());
+
+  GetRealPan(
+      payments::PaymentsAutofillClient::PaymentsRpcResult::kPermanentFailure,
+      "");
+
+  EXPECT_EQ(fido_authenticator().current_flow(),
+            CreditCardFidoAuthenticator::Flow::kNoneFlow);
+  ASSERT_TRUE(requester().did_succeed().has_value());
+  EXPECT_FALSE(*requester().did_succeed());
+  EXPECT_EQ(requester().failure_type(),
+            CreditCardFidoAuthenticator::FidoAuthenticationResponse::
+                FailureType::kVerificationDeclined);
+  EXPECT_FALSE(fido_authenticator().IsUserOptedIn());
+}
+
+// Ensures a successful enrollment during unmask returns the card and records
+// that the user is now opted in to FIDO authentication.
+TEST_F(CreditCardFidoAuthenticatorTest,
+       EnrollAndAuthenticateWithCreationOptions_Success) {
+  CreditCard card = CreateServerCard(kTestGUID, kTestNumber);
+  ASSERT_FALSE(fido_authenticator().IsUserOptedIn());
+
+  fido_authenticator().EnrollAndAuthenticateWithCreationOptions(
+      card, requester().GetWeakPtr(),
+      GetTestCreationOptions(kTestChallenge, kTestRelyingPartyId));
+  TestCreditCardFidoAuthenticator::MakeCredential(&fido_authenticator(),
+                                                  /*did_succeed=*/true);
+  GetRealPan(payments::PaymentsAutofillClient::PaymentsRpcResult::kSuccess,
+             kTestNumber);
+
+  EXPECT_EQ(fido_authenticator().current_flow(),
+            CreditCardFidoAuthenticator::Flow::kNoneFlow);
+  ASSERT_TRUE(requester().did_succeed().has_value());
+  EXPECT_TRUE(*requester().did_succeed());
+  EXPECT_EQ(requester().number(), kTestNumber16);
+  EXPECT_TRUE(fido_authenticator().IsUserOptedIn());
+}
+
+#if !BUILDFLAG(IS_ANDROID)
+// On desktop, creating a credential for an opt-in requires that the WebAuthn
+// offer dialog is still showing. The enrollment during unmask flow has no such
+// dialog and must not depend on one.
+TEST_F(CreditCardFidoAuthenticatorTest,
+       EnrollAndAuthenticateWithCreationOptions_NoWebauthnDialogRequired) {
+  CreditCard card = CreateServerCard(kTestGUID, kTestNumber);
+  payments_autofill_client().set_is_webauthn_dialog_showing(false);
+
+  fido_authenticator().EnrollAndAuthenticateWithCreationOptions(
+      card, requester().GetWeakPtr(),
+      GetTestCreationOptions(kTestChallenge, kTestRelyingPartyId));
+
+  // The credential is being created, and the requester waits for the result.
+  EXPECT_TRUE(MakeCredentialCalled());
+  EXPECT_EQ(fido_authenticator().current_flow(),
+            CreditCardFidoAuthenticator::Flow::kEnrollmentDuringUnmaskFlow);
+  EXPECT_FALSE(requester().did_succeed().has_value());
+}
+
+// Ensures a credential is still not created for an opt-in whose WebAuthn offer
+// dialog was closed in the meantime.
+TEST_F(CreditCardFidoAuthenticatorTest, Register_WebauthnOfferDialogClosed) {
+  payments_autofill_client().set_is_webauthn_dialog_showing(false);
+
+  fido_authenticator().Register(
+      kTestAuthToken,
+      GetTestCreationOptions(kTestChallenge, kTestRelyingPartyId));
+
+  EXPECT_FALSE(MakeCredentialCalled());
+  EXPECT_EQ(fido_authenticator().current_flow(),
+            CreditCardFidoAuthenticator::Flow::kNoneFlow);
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+TEST_F(CreditCardFidoAuthenticatorTest,
+       EnrollAndAuthenticateWithRequestOptions_BadRequestOptions) {
+  CreditCard card = CreateServerCard(kTestGUID, kTestNumber);
+
+  fido_authenticator().EnrollAndAuthenticateWithRequestOptions(
+      card, requester().GetWeakPtr(), base::DictValue());
+
+  EXPECT_EQ(fido_authenticator().current_flow(),
+            CreditCardFidoAuthenticator::Flow::kNoneFlow);
+  ASSERT_TRUE(requester().did_succeed().has_value());
+  EXPECT_FALSE(*requester().did_succeed());
+}
+
+TEST_F(CreditCardFidoAuthenticatorTest,
+       EnrollAndAuthenticateWithRequestOptions_UserVerificationFailed) {
+  CreditCard card = CreateServerCard(kTestGUID, kTestNumber);
+
+  fido_authenticator().EnrollAndAuthenticateWithRequestOptions(
+      card, requester().GetWeakPtr(),
+      GetTestRequestOptions(kTestChallenge, kTestRelyingPartyId,
+                            kTestCredentialId));
+  EXPECT_EQ(fido_authenticator().current_flow(),
+            CreditCardFidoAuthenticator::Flow::kEnrollmentDuringUnmaskFlow);
+
+  TestCreditCardFidoAuthenticator::GetAssertion(&fido_authenticator(),
+                                                /*did_succeed=*/false);
+
+  EXPECT_EQ(fido_authenticator().current_flow(),
+            CreditCardFidoAuthenticator::Flow::kNoneFlow);
+  ASSERT_TRUE(requester().did_succeed().has_value());
+  EXPECT_FALSE(*requester().did_succeed());
+  EXPECT_FALSE(fido_authenticator().IsUserOptedIn());
+}
+
+// Ensures that an assertion signed with an existing credential enrolls the
+// device as well: it is sent as the FIDO authenticator response of the request
+// that unmasks the card rather than as a plain FIDO assertion, which would
+// only authenticate.
+TEST_F(CreditCardFidoAuthenticatorTest,
+       EnrollAndAuthenticateWithRequestOptions_Success) {
+  CreditCard card = CreateServerCard(kTestGUID, kTestNumber);
+  ASSERT_FALSE(fido_authenticator().IsUserOptedIn());
+
+  fido_authenticator().EnrollAndAuthenticateWithRequestOptions(
+      card, requester().GetWeakPtr(),
+      GetTestRequestOptions(kTestChallenge, kTestRelyingPartyId,
+                            kTestCredentialId));
+  TestCreditCardFidoAuthenticator::GetAssertion(&fido_authenticator(),
+                                                /*did_succeed=*/true);
+
+  const payments::UnmaskRequestDetails* request = GetUnmaskRequestDetails();
+  ASSERT_TRUE(request);
+  ASSERT_TRUE(request->fido_authenticator_response.has_value());
+  EXPECT_TRUE(
+      request->fido_authenticator_response->contains("fido_assertion_info"));
+  EXPECT_FALSE(request->fido_assertion_info.has_value());
+
+  GetRealPan(payments::PaymentsAutofillClient::PaymentsRpcResult::kSuccess,
+             kTestNumber);
+
+  EXPECT_EQ(fido_authenticator().current_flow(),
+            CreditCardFidoAuthenticator::Flow::kNoneFlow);
+  ASSERT_TRUE(requester().did_succeed().has_value());
+  EXPECT_TRUE(*requester().did_succeed());
+  EXPECT_EQ(requester().number(), kTestNumber16);
+  EXPECT_TRUE(fido_authenticator().IsUserOptedIn());
+}
+
+// Ensures the result of the WebAuthn prompt that creates the credential of an
+// enrollment during unmask is logged for that flow.
+TEST_F(CreditCardFidoAuthenticatorTest,
+       EnrollAndAuthenticateWithCreationOptions_LogsWebauthnResult) {
+  base::HistogramTester histogram_tester;
+  CreditCard card = CreateServerCard(kTestGUID, kTestNumber);
+  fido_authenticator().EnrollAndAuthenticateWithCreationOptions(
+      card, requester().GetWeakPtr(),
+      GetTestCreationOptions(kTestChallenge, kTestRelyingPartyId));
+
+  TestCreditCardFidoAuthenticator::MakeCredential(&fido_authenticator(),
+                                                  /*did_succeed=*/true);
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.BetterAuth.WebauthnResult.EnrollmentDuringUnmask",
+      autofill_metrics::WebauthnResultMetric::kSuccess, 1);
+}
+
+// Ensures the result of the WebAuthn prompt of an enrollment during unmask
+// that signs with an existing credential is logged for that flow, and not as
+// the result of an authentication.
+TEST_F(CreditCardFidoAuthenticatorTest,
+       EnrollAndAuthenticateWithRequestOptions_LogsWebauthnResult) {
+  base::HistogramTester histogram_tester;
+  CreditCard card = CreateServerCard(kTestGUID, kTestNumber);
+  fido_authenticator().EnrollAndAuthenticateWithRequestOptions(
+      card, requester().GetWeakPtr(),
+      GetTestRequestOptions(kTestChallenge, kTestRelyingPartyId,
+                            kTestCredentialId));
+
+  TestCreditCardFidoAuthenticator::GetAssertion(&fido_authenticator(),
+                                                /*did_succeed=*/false);
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.BetterAuth.WebauthnResult.EnrollmentDuringUnmask",
+      autofill_metrics::WebauthnResultMetric::kNotAllowedError, 1);
+  histogram_tester.ExpectTotalCount(
+      "Autofill.BetterAuth.WebauthnResult.ImmediateAuthentication", 0);
+}
+
+using FidoFailureType =
+    CreditCardFidoAuthenticator::FidoAuthenticationResponse::FailureType;
+
+// A WebAuthn error, and the failure that the requester of an authentication is
+// expected to be told when the WebAuthn prompt ends with that error.
+using WebauthnErrorTestCase =
+    std::tuple<blink::mojom::AuthenticatorStatus, FidoFailureType>;
+
+class CreditCardFidoAuthenticatorWebauthnErrorTest
+    : public CreditCardFidoAuthenticatorTest,
+      public testing::WithParamInterface<WebauthnErrorTestCase> {
+ protected:
+  blink::mojom::AuthenticatorStatus status() const {
+    return std::get<0>(GetParam());
+  }
+  FidoFailureType expected_failure_type() const {
+    return std::get<1>(GetParam());
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    CreditCardFidoAuthenticatorWebauthnErrorTest,
+    testing::Values(
+        // Treated as a cancellation: most often the user cancelled the prompt
+        // or did not pass the user verification, though the authenticator may
+        // also not have the credential.
+        WebauthnErrorTestCase(
+            blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR,
+            FidoFailureType::kUnknown),
+        // The browser did not let the authenticator handle the request.
+        WebauthnErrorTestCase(blink::mojom::AuthenticatorStatus::ABORT_ERROR,
+                              FidoFailureType::kUnknown),
+        WebauthnErrorTestCase(
+            blink::mojom::AuthenticatorStatus::PENDING_REQUEST,
+            FidoFailureType::kUnknown),
+        WebauthnErrorTestCase(blink::mojom::AuthenticatorStatus::NOT_FOCUSED,
+                              FidoFailureType::kUnknown),
+        // The authenticator could not handle the request.
+        WebauthnErrorTestCase(
+            blink::mojom::AuthenticatorStatus::UNKNOWN_ERROR,
+            FidoFailureType::kUnrecoverableAuthenticatorError),
+        WebauthnErrorTestCase(
+            blink::mojom::AuthenticatorStatus::CREDENTIAL_EXCLUDED,
+            FidoFailureType::kUnrecoverableAuthenticatorError),
+        WebauthnErrorTestCase(
+            blink::mojom::AuthenticatorStatus::USER_VERIFICATION_UNSUPPORTED,
+            FidoFailureType::kUnrecoverableAuthenticatorError),
+        WebauthnErrorTestCase(
+            blink::mojom::AuthenticatorStatus::NOT_IMPLEMENTED,
+            FidoFailureType::kUnrecoverableAuthenticatorError)));
+
+// Ensures the requester of an authentication is told how its WebAuthn prompt
+// failed: like a cancellation, or in a way that trying again cannot fix.
+TEST_P(CreditCardFidoAuthenticatorWebauthnErrorTest, AuthenticateCard) {
+  CreditCard card = CreateServerCard(kTestGUID, kTestNumber);
+  fido_authenticator().Authenticate(
+      card, requester().GetWeakPtr(),
+      GetTestRequestOptions(kTestChallenge, kTestRelyingPartyId,
+                            kTestCredentialId));
+
+  FailGetAssertion(status());
+
+  ASSERT_TRUE(requester().did_succeed().has_value());
+  EXPECT_FALSE(*requester().did_succeed());
+  EXPECT_EQ(requester().failure_type(), expected_failure_type());
+}
+
+// Ensures the same holds for the WebAuthn prompt that creates the credential
+// of an enrollment during unmask.
+TEST_P(CreditCardFidoAuthenticatorWebauthnErrorTest,
+       EnrollAndAuthenticateWithCreationOptions) {
+  CreditCard card = CreateServerCard(kTestGUID, kTestNumber);
+  fido_authenticator().EnrollAndAuthenticateWithCreationOptions(
+      card, requester().GetWeakPtr(),
+      GetTestCreationOptions(kTestChallenge, kTestRelyingPartyId));
+
+  FailMakeCredential(status());
+
+  ASSERT_TRUE(requester().did_succeed().has_value());
+  EXPECT_FALSE(*requester().did_succeed());
+  EXPECT_EQ(requester().failure_type(), expected_failure_type());
+}
+
+// Ensures the same holds for the WebAuthn prompt of an enrollment during
+// unmask that signs with an existing credential.
+TEST_P(CreditCardFidoAuthenticatorWebauthnErrorTest,
+       EnrollAndAuthenticateWithRequestOptions) {
+  CreditCard card = CreateServerCard(kTestGUID, kTestNumber);
+  fido_authenticator().EnrollAndAuthenticateWithRequestOptions(
+      card, requester().GetWeakPtr(),
+      GetTestRequestOptions(kTestChallenge, kTestRelyingPartyId,
+                            kTestCredentialId));
+
+  FailGetAssertion(status());
+
+  ASSERT_TRUE(requester().did_succeed().has_value());
+  EXPECT_FALSE(*requester().did_succeed());
+  EXPECT_EQ(requester().failure_type(), expected_failure_type());
 }
 
 TEST_F(CreditCardFidoAuthenticatorTest, OptIn_PaymentsResponseError) {
@@ -667,6 +1038,75 @@ TEST_F(CreditCardFidoAuthenticatorTest, OptOut_Success) {
   OptChange(payments::PaymentsAutofillClient::PaymentsRpcResult::kSuccess,
             /*user_is_opted_in=*/false);
   EXPECT_FALSE(fido_authenticator().IsUserOptedIn());
+}
+
+// Ensures the server is asked to stop mandating FIDO authentication for this
+// device with a request of its own, which carries no WebAuthn response.
+TEST_F(CreditCardFidoAuthenticatorTest,
+       ForceDisableMandatoryReauth_SendsRequest) {
+  fido_authenticator().ForceDisableMandatoryReauth();
+
+  const std::optional<payments::OptChangeRequestDetails>& request =
+      payments_network_interface().opt_change_request();
+  ASSERT_TRUE(request.has_value());
+  EXPECT_EQ(
+      request->reason,
+      payments::OptChangeRequestDetails::Reason::kForceDisableMandatoryReauth);
+  EXPECT_FALSE(request->fido_authenticator_response.has_value());
+  EXPECT_TRUE(request->card_authorization_token.empty());
+  EXPECT_EQ(fido_authenticator().current_flow(),
+            CreditCardFidoAuthenticator::Flow::kNoneFlow);
+}
+
+// Ensures the user is no longer considered opted in once the server confirmed
+// that it stopped mandating FIDO authentication for this device.
+TEST_F(CreditCardFidoAuthenticatorTest, ForceDisableMandatoryReauth_Success) {
+  SetUserOptInPreference(true);
+  fido_authenticator().ForceDisableMandatoryReauth();
+
+  payments::OptChangeResponseDetails response;
+  response.user_is_opted_in = false;
+  payments_network_interface().RespondToOptChange(
+      payments::PaymentsAutofillClient::PaymentsRpcResult::kSuccess, response);
+
+  EXPECT_FALSE(fido_authenticator().IsUserOptedIn());
+}
+
+// Ensures the user stays opted in if the request failed, as the server then
+// keeps mandating FIDO authentication for this device.
+TEST_F(CreditCardFidoAuthenticatorTest,
+       ForceDisableMandatoryReauth_PaymentsResponseError) {
+  SetUserOptInPreference(true);
+  fido_authenticator().ForceDisableMandatoryReauth();
+
+  payments_network_interface().RespondToOptChange(
+      payments::PaymentsAutofillClient::PaymentsRpcResult::kNetworkError,
+      payments::OptChangeResponseDetails());
+
+  EXPECT_TRUE(fido_authenticator().IsUserOptedIn());
+}
+
+// Ensures the response is handled when another flow has started by the time it
+// arrives, and that it leaves that flow alone.
+TEST_F(CreditCardFidoAuthenticatorTest,
+       ForceDisableMandatoryReauth_ResponseDuringAnotherFlow) {
+  SetUserOptInPreference(true);
+  fido_authenticator().ForceDisableMandatoryReauth();
+  CreditCard card = CreateServerCard(kTestGUID, kTestNumber);
+  fido_authenticator().Authenticate(
+      card, requester().GetWeakPtr(),
+      GetTestRequestOptions(kTestChallenge, kTestRelyingPartyId,
+                            kTestCredentialId));
+
+  payments::OptChangeResponseDetails response;
+  response.user_is_opted_in = false;
+  payments_network_interface().RespondToOptChange(
+      payments::PaymentsAutofillClient::PaymentsRpcResult::kSuccess, response);
+
+  EXPECT_FALSE(fido_authenticator().IsUserOptedIn());
+  EXPECT_EQ(fido_authenticator().current_flow(),
+            CreditCardFidoAuthenticator::Flow::kAuthenticationFlow);
+  EXPECT_FALSE(requester().did_succeed().has_value());
 }
 
 }  // namespace autofill

@@ -7,6 +7,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "base/feature_list.h"
 #include "base/time/time.h"
@@ -20,6 +21,10 @@
 #include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 #include "url/gurl.h"
 #include "url/origin.h"
+
+namespace base {
+class TickClock;
+}
 
 namespace content {
 class BrowserContext;
@@ -62,9 +67,29 @@ GlicWebClientManager* GetWebClientManagerForWebContents(
 // Returns the URL/origin from where the guest web client will be loaded from.
 GURL GetGuestURL(content::BrowserContext* browser_context);
 url::Origin GetGuestOrigin(content::BrowserContext* browser_context);
+
+// Appends or replaces the stored guest URL query parameters for
+// `browser_context` on `url`.
+GURL ApplyGuestUrlQueryParams(content::BrowserContext* browser_context,
+                              GURL url);
+
+// Sets or removes (when `value` is nullopt) a query parameter to append to
+// future Glic/GEiC guest URL loads for `browser_context`.
+void SetGuestUrlQueryParam(content::BrowserContext* browser_context,
+                           std::string_view key,
+                           std::optional<std::string_view> value);
+
+// Parses `query_params` as a URL query string and replaces the stored guest URL
+// query parameters for `browser_context`.
+void SetGuestUrlQueryParamsFromString(content::BrowserContext* browser_context,
+                                      std::string_view query_params);
 std::string GetGlicAllowedOrigins();
 bool IsOriginAllowedGlicApi(const url::Origin& origin,
                             content::BrowserContext* browser_context);
+// Returns true if `origin` is the HTTPS Workforce Identity (BYOID) Auth Portal
+// origin paired with `browser_context`'s guest URL.
+bool IsPairedWorkforceAuthOrigin(const url::Origin& origin,
+                                 content::BrowserContext* browser_context);
 bool IsGuestOriginAllowed(const url::Origin& origin,
                           content::BrowserContext* browser_context);
 bool IsAdminBlockedUrl(const GURL& url);
@@ -85,9 +110,10 @@ content::StoragePartitionConfig GetGlicStoragePartitionConfig(
 // `guest_url`.
 GURL MaybeApplyPresetGuestUrl(GURL guest_url);
 
-// Returns an updated guest URL that includes a language parameter, set to the
-// browser's UI language. If the parameter is already present, its current value
-// will not be changed.
+// Returns an updated guest URL that includes a language parameter (`hl`).
+// Preserves an existing `hl` parameter on `guest_url` (e.g. from a guest URL
+// override); otherwise appends `prefs::kGlicUiLocaleOverride` from local state
+// when non-empty, or Chrome's application locale.
 GURL GetLocalizedGuestURL(const GURL& guest_url);
 
 // Returns true if `web_contents` contains the Glic WebUI application.
@@ -160,12 +186,6 @@ void PopulateGlobalClientInitialState(mojom::WebClientInitialState* state,
 // Returns the Glic zoom factor calculated from the zoom level pref.
 double GetZoomFactor(PrefService* pref_service);
 
-// Evaluates the copy-time page context eligibility for `source`. Returns
-// `std::nullopt` if paste eligibility checks are disabled or `source` does not
-// correspond to a tab frame.
-std::optional<bool> GetClipboardCopyEligibility(
-    const content::ClipboardEndpoint& source);
-
 // Stages `is_eligible` to be bound to the next clipboard sequence number
 // produced by an upcoming copy, or clears any pending staged eligibility when
 // `is_eligible` is `std::nullopt`. When `clear_at_end_of_task` is true, any
@@ -179,11 +199,6 @@ void StageClipboardCopyEligibility(std::optional<bool> is_eligible,
 // Returns true if copy eligibility is currently staged awaiting a clipboard
 // write.
 bool HasPendingClipboardCopyEligibilityForTesting();
-
-// Directly binds `is_eligible` to `seqno` and clears any pending staged copy
-// eligibility.
-void SetClipboardEligibilityForSeqno(ui::ClipboardSequenceNumberToken seqno,
-                                     bool is_eligible);
 
 // Called before the OS clipboard writes the sequence number. Checks and stashes
 // the eligibility for the upcoming copy event.
@@ -208,6 +223,10 @@ void SetClipboardEligibilitySeqnoForTesting(
 // Resets cached and pending clipboard eligibility state for tests.
 void ResetClipboardEligibilityMonitorForTesting();
 
+// Sets a custom tick clock for blocked-paste notice burst deduplication for
+// testing. Passing nullptr restores the default base::TimeTicks::Now().
+void SetBlockedPasteNoticeClockForTesting(const base::TickClock* clock);
+
 // Returns true if pasting data into Glic is allowed by policy (based on the
 // source tab's page context eligibility).
 bool IsClipboardPasteAllowed(const content::ClipboardEndpoint& source,
@@ -215,9 +234,10 @@ bool IsClipboardPasteAllowed(const content::ClipboardEndpoint& source,
                              const ui::ClipboardMetadata& metadata);
 
 // Returns true if pasting into Glic must be blocked because `metadata.seqno`
-// came from a blocked or still-scanning enterprise copy, or from a
-// Chrome-only copy whose source `BrowserContext` is gone. Surfaces a
-// paste-block dialog over Glic unless a copy scan is still in flight.
+// came from a blocked or still-scanning enterprise copy, from a Chrome-only
+// copy whose source `BrowserContext` is gone, or from a copy kept in a profile
+// other than Glic's. Surfaces a paste-block dialog over Glic unless a copy scan
+// is still in flight.
 bool MaybeBlockPasteForRestrictedCopy(
     const content::ClipboardEndpoint& source,
     const content::ClipboardEndpoint& destination,

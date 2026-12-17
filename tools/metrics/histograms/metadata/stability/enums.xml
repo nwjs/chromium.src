@@ -501,7 +501,8 @@ Called by update_bad_message_reasons.py.-->
   <int value="323" label="MDDH_SET_PREFERRED_SINK_ID_WITHOUT_FEATURE"/>
   <int value="324" label="MH_MULTIPLE_MIDI_SESSIONS"/>
   <int value="325" label="RFHI_INVALID_NET_ERROR_CODE"/>
-  <int value="326" label="MSDH_RESTRICT_OWN_AUDIO_IS_SET_WHEN_UNSUPPORTED"/>
+  <int value="326"
+      label="OBSOLETE_MSDH_RESTRICT_OWN_AUDIO_IS_SET_WHEN_UNSUPPORTED"/>
   <int value="327" label="RFH_SAME_DOC_INSECURE_REQUEST_POLICY_CHANGE"/>
   <int value="328" label="RFH_SAME_DOC_INSECURE_NAV_SET_CHANGE"/>
   <int value="329" label="RFH_ORIGIN_TO_COMMIT_MISMATCH"/>
@@ -598,6 +599,8 @@ Called by update_bad_message_reasons.py.-->
   <int value="410" label="RFH_DEVICE_BOUND_SESSION_JS_API_NOT_AVAILABLE"/>
   <int value="411" label="RFHI_BEGIN_NAVIGATION_DISALLOWED_QUALIFIER"/>
   <int value="412" label="RFHI_WEBMCP_INVALID_TOOL_CONTINUATION"/>
+  <int value="413"
+      label="BIBI_BIND_WEBOTP_SERVICE_BLOCKED_BY_PERMISSIONS_POLICY"/>
   <int value="414" label="RFHI_WEBMCP_INVALID_INVOCATION_ID"/>
 </enum>
 
@@ -623,7 +626,7 @@ Called by update_bad_message_reasons.py.-->
   <int value="15" label="EMF_INVALID_EXTENSION_ID_FOR_EXTENSION_SOURCE"/>
   <int value="16" label="EMF_INVALID_EXTENSION_ID_FOR_CONTENT_SCRIPT"/>
   <int value="17" label="EMF_INVALID_EXTENSION_ID_FOR_WORKER_CONTEXT"/>
-  <int value="18" label="EMF_INVALID_PORT_CONTEXT"/>
+  <int value="18" label="DEPRECATED_EMF_INVALID_PORT_CONTEXT"/>
   <int value="19" label="AWCI_INVALID_CALL_FROM_NOT_PRIMARY_MAIN_FRAME"/>
   <int value="20" label="EFD_INVALID_EXTENSION_ID_FOR_PROCESS"/>
   <int value="21" label="DEPRECATED_EMF_INVALID_EXTENSION_ID_FOR_TAB_MSG"/>

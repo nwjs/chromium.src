@@ -4,12 +4,11 @@
 
 import 'chrome://settings/settings.js';
 
-import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
-import {convertDateToWindowsEpoch, ExceptionAddDialogTabs, MAX_TAB_DISCARD_EXCEPTION_RULE_LENGTH, MemorySaverModeExceptionListAction, PerformanceBrowserProxyImpl, PerformanceMetricsProxyImpl, PrefsBrowserProxy, PrefService, TAB_DISCARD_EXCEPTIONS_OVERFLOW_SIZE, TAB_DISCARD_EXCEPTIONS_PREF} from 'chrome://settings/settings.js';
+import {convertDateToWindowsEpoch, ExceptionAddDialogTabs, loadTimeData, MAX_TAB_DISCARD_EXCEPTION_RULE_LENGTH, MemorySaverModeExceptionListAction, PerformanceBrowserProxyImpl, PerformanceMetricsProxyImpl, PrefsBrowserProxy, PrefService, TAB_DISCARD_EXCEPTIONS_OVERFLOW_SIZE, TAB_DISCARD_EXCEPTIONS_PREF} from 'chrome://settings/settings.js';
 import type {ExceptionEditDialogElement, ExceptionTabbedAddDialogElement} from 'chrome://settings/settings.js';
 import {assertDeepEquals, assertEquals, assertFalse, assertLT, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
-import {microtasksFinished} from 'chrome://webui-test/test_util.js';
+import {isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
 import {TestPerformanceBrowserProxy} from './test_performance_browser_proxy.js';
 import {TestPerformanceMetricsProxy} from './test_performance_metrics_proxy.js';
@@ -27,6 +26,9 @@ suite('TabDiscardExceptionsDialog', function() {
   const VALID_RULE = 'baz';
 
   setup(async function() {
+    loadTimeData.overrideValues({settingsRefresh2026: ''});
+    document.documentElement.toggleAttribute('settings-refresh-2026', false);
+
     performanceBrowserProxy = new TestPerformanceBrowserProxy();
     performanceBrowserProxy.setValidationResults({
       [EXISTING_RULE]: true,
@@ -53,17 +55,11 @@ suite('TabDiscardExceptionsDialog', function() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
   });
 
-  function setupDialog(
-      dialog: ExceptionTabbedAddDialogElement|ExceptionEditDialogElement) {
-    document.body.appendChild(dialog);
-    flush();
-  }
-
   async function setupTabbedAddDialog():
       Promise<ExceptionTabbedAddDialogElement> {
     const addDialog: ExceptionTabbedAddDialogElement =
         document.createElement('tab-discard-exception-tabbed-add-dialog');
-    setupDialog(addDialog);
+    document.body.appendChild(addDialog);
     await performanceBrowserProxy.whenCalled('getCurrentOpenSites');
     performanceBrowserProxy.resetResolver('getCurrentOpenSites');
     await microtasksFinished();
@@ -73,7 +69,7 @@ suite('TabDiscardExceptionsDialog', function() {
   async function setupEditDialog(): Promise<ExceptionEditDialogElement> {
     const editDialog: ExceptionEditDialogElement =
         document.createElement('tab-discard-exception-edit-dialog');
-    setupDialog(editDialog);
+    document.body.appendChild(editDialog);
     editDialog.setRuleToEditForTesting(EXISTING_RULE);
     await microtasksFinished();
     return editDialog;
@@ -91,6 +87,7 @@ suite('TabDiscardExceptionsDialog', function() {
           'validateTabDiscardExceptionRule');
       assertEquals(trimmedRule, validatedRule);
     }
+    await microtasksFinished();
   }
 
   async function testValidation() {
@@ -118,8 +115,30 @@ suite('TabDiscardExceptionsDialog', function() {
     assertEquals(ExceptionAddDialogTabs.MANUAL, dialog.$.tabs.selected);
     assertFalse(dialog.$.input.$.input.invalid);
     assertTrue(dialog.$.actionButton.disabled);
+    assertFalse(dialog.$.input.$.input.classList.contains('stroked'));
+    assertTrue(dialog.$.cancelButton.classList.contains('cancel-button'));
+    assertFalse(dialog.$.cancelButton.classList.contains('tonal-button'));
+    assertTrue(isVisible(dialog.$.input.$.input.$.error));
 
     await testValidation();
+  });
+
+  test('ExceptionTabbedAddDialogSettingsRefresh2026', async function() {
+    loadTimeData.overrideValues({settingsRefresh2026: 'settings-refresh-2026'});
+    document.documentElement.toggleAttribute('settings-refresh-2026', true);
+    dialog = await setupTabbedAddDialog();
+    assertTrue(dialog.$.input.$.input.classList.contains('stroked'));
+    assertTrue(dialog.$.cancelButton.classList.contains('cancel-button'));
+    assertTrue(dialog.$.cancelButton.classList.contains('tonal-button'));
+    assertFalse(isVisible(dialog.$.input.$.input.$.error));
+
+    await assertUserInputValidated(INVALID_RULE);
+    assertTrue(dialog.$.input.$.input.invalid);
+    assertTrue(isVisible(dialog.$.input.$.input.$.error));
+
+    await assertUserInputValidated(VALID_RULE);
+    assertFalse(dialog.$.input.$.input.invalid);
+    assertFalse(isVisible(dialog.$.input.$.input.$.error));
   });
 
   test('ExceptionListEditDialogState', async function() {
@@ -127,13 +146,34 @@ suite('TabDiscardExceptionsDialog', function() {
     assertTrue(dialog.$.dialog.open);
     assertFalse(dialog.$.input.$.input.invalid);
     assertFalse(dialog.$.actionButton.disabled);
+    assertFalse(dialog.$.input.$.input.classList.contains('stroked'));
+    assertTrue(dialog.$.cancelButton.classList.contains('cancel-button'));
+    assertFalse(dialog.$.cancelButton.classList.contains('tonal-button'));
+    assertTrue(isVisible(dialog.$.input.$.input.$.error));
 
     await testValidation();
   });
 
+  test('ExceptionEditDialogSettingsRefresh2026', async function() {
+    loadTimeData.overrideValues({settingsRefresh2026: 'settings-refresh-2026'});
+    document.documentElement.toggleAttribute('settings-refresh-2026', true);
+    dialog = await setupEditDialog();
+    assertTrue(dialog.$.input.$.input.classList.contains('stroked'));
+    assertTrue(dialog.$.cancelButton.classList.contains('cancel-button'));
+    assertTrue(dialog.$.cancelButton.classList.contains('tonal-button'));
+    assertFalse(isVisible(dialog.$.input.$.input.$.error));
+
+    await assertUserInputValidated(INVALID_RULE);
+    assertTrue(dialog.$.input.$.input.invalid);
+    assertTrue(isVisible(dialog.$.input.$.input.$.error));
+
+    await assertUserInputValidated(VALID_RULE);
+    assertFalse(dialog.$.input.$.input.invalid);
+    assertFalse(isVisible(dialog.$.input.$.input.$.error));
+  });
+
   function assertCancel() {
     dialog.$.cancelButton.click();
-    flush();
 
     assertFalse(dialog.$.dialog.open);
     assertDeepEquals(
@@ -158,7 +198,6 @@ suite('TabDiscardExceptionsDialog', function() {
 
   function assertSubmit(expectedRules: string[]) {
     dialog.$.actionButton.click();
-    flush();
 
     assertFalse(dialog.$.dialog.open);
     assertDeepEquals(
@@ -298,8 +337,7 @@ suite('TabDiscardExceptionsDialog', function() {
     return flushTasks();
   }
 
-  // Flaky on all OSes. TODO(crbug.com/356848453): Fix and enable the test.
-  test.skip('testExceptionTabbedAddDialogSwitchTabs', async function() {
+  test('testExceptionTabbedAddDialogSwitchTabs', async function() {
     performanceBrowserProxy.setCurrentOpenSites([VALID_RULE]);
     dialog = await setupTabbedAddDialog();
     await microtasksFinished();
@@ -315,18 +353,16 @@ suite('TabDiscardExceptionsDialog', function() {
 
     checkbox.click();
     await microtasksFinished();
-    switchAddDialogTab(dialog, ExceptionAddDialogTabs.MANUAL);
+    await switchAddDialogTab(dialog, ExceptionAddDialogTabs.MANUAL);
     await assertUserInputValidated(VALID_RULE);
     assertFalse(dialog.$.actionButton.disabled);
     await switchAddDialogTab(dialog, ExceptionAddDialogTabs.CURRENT_SITES);
     assertTrue(dialog.$.actionButton.disabled);
-    switchAddDialogTab(dialog, ExceptionAddDialogTabs.MANUAL);
-    await performanceBrowserProxy.whenCalled('validateTabDiscardExceptionRule');
+    await switchAddDialogTab(dialog, ExceptionAddDialogTabs.MANUAL);
     assertFalse(dialog.$.actionButton.disabled);
   });
 
-  // Flaky on all OSes. TODO(charlesmeng): Fix and enable the test.
-  test.skip('testExceptionTabbedAddDialogLiveUpdate', async function() {
+  test('testExceptionTabbedAddDialogLiveUpdate', async function() {
     const UPDATE_INTERVAL_MS = 3;
     const INITIAL_SITE = 'siteA';
     const CHANGED_SITE = 'siteB';
@@ -342,11 +378,11 @@ suite('TabDiscardExceptionsDialog', function() {
     assertRulesListEquals(dialog, [INITIAL_SITE]);
     performanceBrowserProxy.setCurrentOpenSites([CHANGED_SITE]);
     await new Promise((resolve) => setTimeout(resolve, UPDATE_INTERVAL_MS));
+    await microtasksFinished();
     assertRulesListEquals(dialog, [CHANGED_SITE]);
 
     // after switching to the manual tab, list should no longer update
-    switchAddDialogTab(dialog, ExceptionAddDialogTabs.MANUAL);
-    await performanceBrowserProxy.whenCalled('getCurrentOpenSites');
+    await switchAddDialogTab(dialog, ExceptionAddDialogTabs.MANUAL);
     assertFalse(dialog.$.list.getIsUpdatingForTesting());
     await new Promise((resolve) => setTimeout(resolve, UPDATE_INTERVAL_MS));
     performanceBrowserProxy.setCurrentOpenSites([CHANGED_SITE_SWITCH_TAB]);
@@ -354,19 +390,19 @@ suite('TabDiscardExceptionsDialog', function() {
 
     // after switching back to the list tab, list should start updating again
     performanceBrowserProxy.resetResolver('getCurrentOpenSites');
-    switchAddDialogTab(dialog, ExceptionAddDialogTabs.CURRENT_SITES);
+    await switchAddDialogTab(dialog, ExceptionAddDialogTabs.CURRENT_SITES);
     await performanceBrowserProxy.whenCalled('getCurrentOpenSites');
     await microtasksFinished();
     assertTrue(dialog.$.list.getIsUpdatingForTesting());
     await new Promise((resolve) => setTimeout(resolve, UPDATE_INTERVAL_MS));
+    await microtasksFinished();
     assertRulesListEquals(dialog, [CHANGED_SITE_SWITCH_TAB]);
 
     // after document is hidden, list should no longer update
     Object.defineProperty(
         document, 'visibilityState', {value: 'hidden', writable: true});
-    performanceBrowserProxy.resetResolver('getCurrentOpenSites');
     document.dispatchEvent(new Event('visibilitychange'));
-    await performanceBrowserProxy.whenCalled('getCurrentOpenSites');
+    await microtasksFinished();
     assertFalse(dialog.$.list.getIsUpdatingForTesting());
     await new Promise((resolve) => setTimeout(resolve, UPDATE_INTERVAL_MS));
     performanceBrowserProxy.setCurrentOpenSites([CHANGED_SITE_DOCUMENT_HIDDEN]);
@@ -381,6 +417,7 @@ suite('TabDiscardExceptionsDialog', function() {
     await microtasksFinished();
     assertTrue(dialog.$.list.getIsUpdatingForTesting());
     await new Promise((resolve) => setTimeout(resolve, UPDATE_INTERVAL_MS));
+    await microtasksFinished();
     assertRulesListEquals(dialog, [CHANGED_SITE_DOCUMENT_HIDDEN]);
   });
 });

@@ -20,6 +20,7 @@ static_assert(BUILDFLAG(ENABLE_PDF), "ENABLE_PDF not set to true");
 namespace chrome_pdf::features {
 
 BASE_DECLARE_FEATURE(kPdfBrotliDecode);
+BASE_DECLARE_FEATURE(kPdfEnableFontations);
 BASE_DECLARE_FEATURE(kPdfGetSaveDataInBlocks);
 BASE_DECLARE_FEATURE(kPdfIncrementalLoading);
 BASE_DECLARE_FEATURE(kPdfOopif);
@@ -52,10 +53,6 @@ extern const base::FeatureParam<std::string>
 extern const base::FeatureParam<std::string>
     kPdfSaveToDriveSurveyEnterpriseTriggerId;
 #endif  // BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
-
-// Sets whether the OOPIF PDF policy enables the OOPIF PDF viewer. Otherwise,
-// GuestView PDF viewer will be used. The policy is enabled by default.
-void SetIsOopifPdfPolicyEnabled(bool is_oopif_pdf_policy_enabled);
 
 // Returns whether the OOPIF PDF viewer should be used, otherwise the GuestView
 // PDF viewer should be used.

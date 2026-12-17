@@ -1042,9 +1042,6 @@ interface CSSRGB : CSSColorValue
     setter b
     setter g
     setter r
-interface CSSResultRule : CSSGroupingRule
-    attribute @@toStringTag
-    method constructor
 interface CSSRotate : CSSTransformComponent
     attribute @@toStringTag
     getter angle
@@ -2484,6 +2481,7 @@ interface EditContext : EventTarget
     getter oncharacterboundsupdate
     getter oncompositionend
     getter oncompositionstart
+    getter oncontextrequest
     getter ontextformatupdate
     getter ontextupdate
     getter selectionEnd
@@ -2492,6 +2490,7 @@ interface EditContext : EventTarget
     method attachedElements
     method characterBounds
     method constructor
+    method invalidate
     method updateCharacterBounds
     method updateControlBounds
     method updateSelection
@@ -2500,6 +2499,7 @@ interface EditContext : EventTarget
     setter oncharacterboundsupdate
     setter oncompositionend
     setter oncompositionstart
+    setter oncontextrequest
     setter ontextformatupdate
     setter ontextupdate
 interface Element : Node
@@ -2570,8 +2570,6 @@ interface Element : Node
     getter clientWidth
     getter computedName
     getter computedRole
-    getter containerTiming
-    getter containerTimingIgnore
     getter currentCSSZoom
     getter customElementRegistry
     getter elementTiming
@@ -2748,8 +2746,6 @@ interface Element : Node
     setter ariaValueText
     setter classList
     setter className
-    setter containerTiming
-    setter containerTimingIgnore
     setter elementTiming
     setter headingOffset
     setter headingReset
@@ -3485,6 +3481,8 @@ interface GPUSubgroupMatrixConfig
     getter M
     getter N
     getter componentType
+    getter maxSubgroupSize
+    getter minSubgroupSize
     getter resultComponentType
     method constructor
 interface GPUSupportedFeatures
@@ -4055,6 +4053,8 @@ interface HTMLElement : Element
     getter autocapitalize
     getter autocorrect
     getter autofocus
+    getter containerTiming
+    getter containerTimingIgnore
     getter contentEditable
     getter dataset
     getter dir
@@ -4212,6 +4212,8 @@ interface HTMLElement : Element
     setter autocapitalize
     setter autocorrect
     setter autofocus
+    setter containerTiming
+    setter containerTimingIgnore
     setter contentEditable
     setter dir
     setter draggable
@@ -4673,6 +4675,7 @@ interface HTMLInputElement : HTMLElement
     getter checked
     getter colorSpace
     getter defaultChecked
+    getter defaultIndeterminate
     getter defaultValue
     getter dirName
     getter disabled
@@ -4737,6 +4740,7 @@ interface HTMLInputElement : HTMLElement
     setter checked
     setter colorSpace
     setter defaultChecked
+    setter defaultIndeterminate
     setter defaultValue
     setter dirName
     setter disabled
@@ -6124,6 +6128,7 @@ interface LanguageModel : EventTarget
     getter contextWindow
     getter oncontextoverflow
     getter samplingMode
+    getter thinkingEffort
     method append
     method clone
     method constructor
@@ -6953,6 +6958,8 @@ interface MutationObserver
     method takeRecords
 interface MutationRecord
     attribute @@toStringTag
+    getter activeTemplateAttributes
+    getter activeTemplateStatus
     getter addedNodes
     getter attributeName
     getter attributeNamespace
@@ -8386,7 +8393,6 @@ interface RTCPeerConnection : EventTarget
     method close
     method constructor
     method createAnswer
-    method createDTMFSender
     method createDataChannel
     method createOffer
     method getConfiguration
@@ -10125,6 +10131,7 @@ interface SemanticEmbedder
     static method params
     attribute @@toStringTag
     getter embeddingSpace
+    getter maxInputTokens
     method constructor
     method destroy
     method embed
@@ -10834,8 +10841,8 @@ interface Tool
     getter name
     getter origin
     getter outputSchema
+    getter source
     getter title
-    getter window
     method constructor
 interface ToolActivatedEvent : Event
     attribute @@toStringTag
@@ -13166,6 +13173,7 @@ interface XRFrame
     attribute @@toStringTag
     getter detectedMeshes
     getter detectedPlanes
+    getter predictedDisplayTime
     getter session
     getter trackedAnchors
     method constructor
@@ -13227,6 +13235,7 @@ interface XRInputSource
     getter hand
     getter handedness
     getter profiles
+    getter skipRendering
     getter targetRayMode
     getter targetRaySpace
     method constructor
@@ -13591,7 +13600,6 @@ interface webkitRTCPeerConnection : EventTarget
     method close
     method constructor
     method createAnswer
-    method createDTMFSender
     method createDataChannel
     method createOffer
     method getConfiguration

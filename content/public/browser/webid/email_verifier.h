@@ -10,6 +10,7 @@
 #include "base/time/time.h"
 #include "content/public/browser/render_frame_host.h"
 #include "third_party/blink/public/mojom/webid/email_verification_request.mojom-shared.h"
+#include "ui/gfx/image/image.h"
 #include "url/origin.h"
 
 namespace content::webid {
@@ -40,6 +41,12 @@ class EmailVerifier : public base::SupportsUserData::Data {
     // The signing algorithms supported by the issuer.
     std::vector<std::string> signing_alg_values_supported;
 
+    // The issuer's logo, if any.
+    gfx::Image brand_icon;
+
+    // The URL of `brand_icon`. Empty if `brand_icon` is empty.
+    GURL brand_icon_url;
+
     bool operator==(const Result& other) const = default;
   };
 
@@ -51,6 +58,9 @@ class EmailVerifier : public base::SupportsUserData::Data {
       blink::mojom::EmailVerificationRequestResult status,
       base::TimeDelta verify_duration)>;
 
+  // Destroying `this` cancels any in-flight `CheckIfVerifiable()` and
+  // `Verify()` requests; their callbacks are not invoked after `this` is
+  // destroyed.
   ~EmailVerifier() override = default;
 
   // Phase 1: Pre-Prompt Validation
@@ -63,9 +73,9 @@ class EmailVerifier : public base::SupportsUserData::Data {
   // Embedders MUST call this before showing a permission prompt to ensure
   // the browser only requests permission for flows it is confident it can
   // fulfill.
-  // `on_dns_resolved_callback` is invoked immediately after DNS TXT record
-  // lookup confirms the domain supports EVP, before well-known and account
-  // metadata fetches begin.
+  // `on_dns_resolved_callback` may be null; if non-null, it is invoked
+  // immediately after DNS TXT record lookup confirms the domain supports EVP,
+  // before well-known and account metadata fetches begin.
   // `is_verifiable_duration` measures the elapsed time from when
   // `CheckIfVerifiable()` was initiated until discovery completed or failed.
   using IsVerifiableCallback = base::OnceCallback<void(

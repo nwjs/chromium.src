@@ -29,6 +29,7 @@
 #include "chrome/updater/registration_data.h"
 #include "chrome/updater/test/integration_test_commands.h"
 #include "chrome/updater/test/integration_tests_impl.h"
+#include "chrome/updater/test/json_matchers.h"
 #include "chrome/updater/update_service.h"
 #include "chrome/updater/updater_scope.h"
 #include "chrome/updater/util/util.h"
@@ -120,7 +121,6 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
                             const std::string& child_window_text_to_find,
                             const bool always_launch_cmd,
                             const bool verify_app_logo_loaded,
-                            const bool expect_success,
                             const bool wait_for_the_installer,
                             const int expected_exit_code,
                             const base::ListValue& additional_switches,
@@ -133,7 +133,6 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
          Param("child_window_text_to_find", child_window_text_to_find),
          Param("always_launch_cmd", BoolToString(always_launch_cmd)),
          Param("verify_app_logo_loaded", BoolToString(verify_app_logo_loaded)),
-         Param("expect_success", BoolToString(expect_success)),
          Param("wait_for_the_installer", BoolToString(wait_for_the_installer)),
          Param("expected_exit_code", base::NumberToString(expected_exit_code)),
          Param("additional_switches",
@@ -203,15 +202,17 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
   }
 
   void ExpectPing(ScopedServer& test_server,
+                  const std::string& app_id,
                   int event_type,
                   std::optional<GURL> target_url) const override {
-    updater::test::ExpectPing(updater_scope_, test_server, event_type,
+    updater::test::ExpectPing(updater_scope_, test_server, app_id, event_type,
                               target_url);
   }
 
   void ExpectInstallSource(ScopedServer& test_server,
+                           const std::string& app_id,
                            const std::string& install_source) const override {
-    updater::test::ExpectInstallSource(updater_scope_, test_server,
+    updater::test::ExpectInstallSource(updater_scope_, test_server, app_id,
                                        install_source);
   }
 
@@ -254,12 +255,12 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
                             bool do_fault_injection,
                             bool skip_download,
                             const base::Version& updater_version,
-                            const std::string& event_regex,
+                            std::optional<json::ValueMatcher> ping_app_matcher,
                             bool use_xz) const override {
     updater::test::ExpectUpdateSequence(
         updater_scope_, test_server, app_id, install_data_index, priority,
         from_version, to_version, do_fault_injection, skip_download,
-        updater_version, event_regex, use_xz);
+        updater_version, std::move(ping_app_matcher), use_xz);
   }
 
   void ExpectUpdateSequenceBadHash(
@@ -274,20 +275,21 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
         from_version, to_version);
   }
 
-  void ExpectInstallSequence(ScopedServer& test_server,
-                             const std::string& app_id,
-                             const std::string& install_data_index,
-                             UpdateService::Priority priority,
-                             const base::Version& from_version,
-                             const base::Version& to_version,
-                             bool do_fault_injection,
-                             bool skip_download,
-                             const base::Version& updater_version,
-                             const std::string& event_regex) const override {
+  void ExpectInstallSequence(
+      ScopedServer& test_server,
+      const std::string& app_id,
+      const std::string& install_data_index,
+      UpdateService::Priority priority,
+      const base::Version& from_version,
+      const base::Version& to_version,
+      bool do_fault_injection,
+      bool skip_download,
+      const base::Version& updater_version,
+      std::optional<json::ValueMatcher> ping_app_matcher) const override {
     updater::test::ExpectInstallSequence(
         updater_scope_, test_server, app_id, install_data_index, priority,
         from_version, to_version, do_fault_injection, skip_download,
-        updater_version, event_regex);
+        updater_version, std::move(ping_app_matcher));
   }
 
   void ExpectEnterpriseCompanionAppOTAInstallSequence(
@@ -609,6 +611,14 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
                {Param("bundle_path", bundle_path.AsUTF8Unsafe())});
   }
 
+  void QuarantineWakePlist() const override {
+    RunCommand("quarantine_wake_plist");
+  }
+
+  void ExpectWakeJobLoaded() const override {
+    RunCommand("expect_wake_job_loaded");
+  }
+
   void ExpectKSAdminFetchTag(
       bool elevate,
       const std::string& product_id,
@@ -696,8 +706,7 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
                                  const std::string& platform,
                                  const std::string& installer_text,
                                  const bool always_launch_cmd,
-                                 const int expected_exit_code,
-                                 bool expect_success) override {
+                                 const int expected_exit_code) override {
     RunCommand(
         "run_mock_offline_meta_install",
         {
@@ -711,7 +720,6 @@ class IntegrationTestCommandsSystem : public IntegrationTestCommands {
             Param("installer_text", installer_text),
             Param("always_launch_cmd", BoolToString(always_launch_cmd)),
             Param("expected_exit_code", base::ToString(expected_exit_code)),
-            Param("expect_success", BoolToString(expect_success)),
         });
   }
 

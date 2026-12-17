@@ -171,7 +171,8 @@ void FakeLocalFrameHost::FocusedElementChanged(
 
 void FakeLocalFrameHost::TextSelectionChanged(const String& text,
                                               uint32_t offset,
-                                              const gfx::Range& range) {}
+                                              const gfx::Range& range,
+                                              bool has_selection) {}
 void FakeLocalFrameHost::ShowPopupMenu(
     mojo::PendingRemote<mojom::blink::PopupMenuClient> popup_client,
     const gfx::Rect& bounds,
@@ -290,5 +291,9 @@ void FakeLocalFrameHost::SuppressXSLTDeprecationBanner() {}
 void FakeLocalFrameHost::DidHaveFormEdit() {}
 
 void FakeLocalFrameHost::DidHaveUserEdit() {}
+
+void FakeLocalFrameHost::DidOpenDocumentInputStream(const KURL& url) {}
+
+void FakeLocalFrameHost::DidCommitDocumentReplacement() {}
 
 }  // namespace blink

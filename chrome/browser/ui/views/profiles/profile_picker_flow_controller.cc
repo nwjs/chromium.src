@@ -4,12 +4,18 @@
 
 #include "chrome/browser/ui/views/profiles/profile_picker_flow_controller.h"
 
+#include <memory>
 #include <string>
+#include <utility>
 #include <variant>
 
+#include "base/check_deref.h"
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/location.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/trace_event/trace_event.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/enterprise/signin/profile_management_disclaimer_service.h"
@@ -17,7 +23,11 @@
 #include "chrome/browser/enterprise/signin/signals_disclaimer_metrics.h"
 #include "chrome/browser/metrics/first_web_contents_profiler_base.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
+#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
+#include "chrome/browser/profiles/nuke_profile_directory_utils.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profile_window.h"
@@ -51,12 +61,17 @@
 #include "chrome/browser/ui/views/profiles/profile_picker_web_contents_host.h"
 #include "chrome/browser/ui/webui/signin/managed_user_profile_notice_ui.h"
 #include "chrome/browser/ui/webui/signin/profile_picker_handler.h"
+#include "chrome/browser/ui/webui/signin/profile_picker_ui.h"
 #include "chrome/browser/ui/webui/signin/signin_ui_error.h"
+#include "chrome/browser/ui/webui/signin/signin_url_utils.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/branded_strings.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/base/signin_switches.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_ui.h"
 #include "net/base/url_util.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
@@ -124,7 +139,8 @@ void ShowCustomizationBubble(std::optional<SkColor> new_profile_color,
         ->ShowOnSyncFailedOrDefaultTheme(new_profile_color.value());
   } else {
     // For non syncing users, simply show the bubble.
-    SigninViewController::From(browser)->ShowModalProfileCustomizationDialog();
+    SigninViewController::From(browser)->ShowModalProfileCustomizationDialog(
+        ProfileCustomizationStyle::kSignedInProfileCreation);
   }
 }
 
@@ -311,16 +327,16 @@ std::unique_ptr<ProfileManagementStepController> CreateReauthtep(
     Profile* profile,
     base::OnceCallback<void(bool, const ForceSigninUIError&)>
         on_reauth_completed) {
-  ProfileAttributesEntry* entry =
-      g_browser_process->profile_manager()
-          ->GetProfileAttributesStorage()
-          .GetProfileAttributesWithPath(profile->GetPath());
+  ProfileAttributesEntry& entry =
+      CHECK_DEREF(g_browser_process->profile_manager()
+                      ->GetProfileAttributesStorage()
+                      .GetProfileAttributesWithPath(profile->GetPath()));
 
   return std::make_unique<ReauthFlowStepController>(
       host,
       std::make_unique<ProfilePickerReauthProvider>(
-          host, profile, entry->GetGAIAId(),
-          base::UTF16ToUTF8(entry->GetUserName()),
+          host, profile, entry.GetGAIAId(),
+          base::UTF16ToUTF8(entry.GetUserName()),
           std::move(on_reauth_completed)),
       profile);
 }
@@ -448,7 +464,7 @@ void ShowLocalProfileCustomization(
   }
 
   SigninViewController::From(browser)->ShowModalProfileCustomizationDialog(
-      /*is_local_profile_creation=*/true);
+      ProfileCustomizationStyle::kSignedOutProfileCreation);
 }
 
 void MaybeOpenPageInBrowser(BrowserWindowInterface* browser,
@@ -476,6 +492,19 @@ void MaybeOpenPageInBrowser(BrowserWindowInterface* browser,
   } else {
     ShowSingletonTabOverwritingNTP(browser, target_page_url);
   }
+}
+
+// Returns true if `profile` has been marked for deletion or removed from
+// `ProfileAttributesStorage`. Guest profiles are excluded because they do not
+// have a `ProfileAttributesEntry`.
+bool IsProfileDeletedOrMissing(Profile* profile) {
+  if (profile->IsGuestSession()) {
+    return false;
+  }
+  return IsProfileDirectoryMarkedForDeletion(profile->GetPath()) ||
+         !g_browser_process->profile_manager()
+              ->GetProfileAttributesStorage()
+              .GetProfileAttributesWithPath(profile->GetPath());
 }
 
 }  // namespace
@@ -518,7 +547,11 @@ void ProfilePickerFlowController::Init() {
 void ProfilePickerFlowController::SwitchToSignIn(
     ProfilePicker::ProfileInfo profile_info,
     StepSwitchFinishedCallback switch_finished_callback) {
-  DCHECK_EQ(Step::kProfilePicker, current_step());
+  // The picker WebUI remains visible while an async step switch (such as
+  // loading Gaia) is in progress, so ignore duplicate sign-in requests.
+  if (current_step() != Step::kProfilePicker || HasFlowExited()) {
+    return;
+  }
 
   base::FilePath profile_path;
   // Split the variant information from `profile_info`.
@@ -542,7 +575,9 @@ void ProfilePickerFlowController::SwitchToReauth(
     Profile* profile,
     StepSwitchFinishedCallback switch_finished_callback,
     base::OnceCallback<void(const ForceSigninUIError&)> on_error_callback) {
-  DCHECK_EQ(Step::kProfilePicker, current_step());
+  if (current_step() != Step::kProfilePicker || HasFlowExited()) {
+    return;
+  }
 
   // if the step was already initialized, unregister to make sure the new
   // reauth is properly initialised and the current reauth step is cleaned.
@@ -606,9 +641,12 @@ void ProfilePickerFlowController::OnProfilePickerStepShownReauthError(
 }
 
 void ProfilePickerFlowController::CancelSigninFlow() {
-  // Triggered from either entreprise welcome or profile switch screens.
-  DCHECK(current_step() == Step::kPostSignInFlow ||
-         current_step() == Step::kAccountSelection);
+  // Triggered from either enterprise welcome or profile switch screens.
+  if ((current_step() != Step::kPostSignInFlow &&
+       current_step() != Step::kAccountSelection) ||
+      HasFlowExited()) {
+    return;
+  }
 
   switch (entry_point_) {
     case ProfilePicker::EntryPoint::kAppMenuProfileSubMenuManageProfiles:
@@ -640,6 +678,43 @@ void ProfilePickerFlowController::CancelSigninFlow() {
       NOTREACHED() << "CancelSigninFlow() is not reachable from "
                       "this entry point";
   }
+}
+
+void ProfilePickerFlowController::ConfirmProfileSwitchToLockedProfile(
+    const base::FilePath& profile_path) {
+  if (current_step() != Step::kAccountSelection || HasFlowExited()) {
+    return;
+  }
+  // Re-register `Step::kProfilePicker` at the root main-view URL before
+  // resetting. Entry points such as `kProfileMenuAddNewProfile` register
+  // `Step::kProfilePicker` with `chrome://profile-picker/new-profile`, whereas
+  // the locked-profile reauth/error-dialog flow requires the main picker view.
+  RegisterStep(Step::kProfilePicker,
+               ProfileManagementStepController::CreateForProfilePickerApp(
+                   host(), GURL(chrome::kChromeUIProfilePickerUrl)));
+  Reset(StepSwitchFinishedCallback(base::BindOnce(
+      &ProfilePickerFlowController::OnResetForLockedProfileSwitch,
+      weak_ptr_factory_.GetWeakPtr(), profile_path)));
+}
+
+void ProfilePickerFlowController::OnResetForLockedProfileSwitch(
+    const base::FilePath& profile_path,
+    bool switch_step_success) {
+  if (!switch_step_success) {
+    return;
+  }
+  content::NavigationController& controller =
+      host()->GetPickerContents()->GetController();
+  if (controller.CanPruneAllButLastCommitted()) {
+    controller.PruneAllButLastCommitted();
+  }
+  ProfilePickerUI* web_ui = host()
+                                ->GetPickerContents()
+                                ->GetWebUI()
+                                ->GetController()
+                                ->GetAs<ProfilePickerUI>();
+  CHECK(web_ui);
+  web_ui->TryLaunchLockedProfileWhenInitialized(profile_path);
 }
 
 std::u16string ProfilePickerFlowController::GetFallbackAccessibleWindowTitle()
@@ -683,6 +758,17 @@ ProfilePickerFlowController::CreatePostSignInAdapter(
 void ProfilePickerFlowController::SwitchToSignedOutPostIdentityFlow(
     Profile* profile) {
   CHECK(profile);
+  if (current_step() != Step::kProfilePicker || HasFlowExited()) {
+    // Delete the unused ephemeral profile created for this aborted flow.
+    if (auto keep_alive = ScopedProfileKeepAlive::TryAcquire(
+            profile, ProfileKeepAliveOrigin::kProfileDeletionProcess)) {
+      g_browser_process->profile_manager()
+          ->GetDeleteProfileHelper()
+          .ScheduleEphemeralProfileForDeletion(profile->GetPath(),
+                                               std::move(keep_alive));
+    }
+    return;
+  }
   created_profile_ = profile->GetWeakPtr();
   CreateSignedOutFlowWebContents(created_profile_.get());
 
@@ -891,7 +977,7 @@ void ProfilePickerFlowController::OnProfileLoadedForPicking(
         pick_profile_complete_callback,
     Profile* profile) {
   CHECK(pick_profile_complete_callback);
-  if (!profile) {
+  if (!profile || IsProfileDeletedOrMissing(profile)) {
     std::move(pick_profile_complete_callback).Run(nullptr);
     return;
   }
@@ -900,15 +986,31 @@ void ProfilePickerFlowController::OnProfileLoadedForPicking(
       ProfileManagementDisclaimerServiceFactory::GetForProfile(profile);
   if (disclaimer_service &&
       disclaimer_service->IsDeviceSignalsDisclaimerRequired(nullptr)) {
+    if ((current_step() != Step::kProfilePicker &&
+         current_step() != Step::kAccountSelection) ||
+        HasFlowExited()) {
+      std::move(pick_profile_complete_callback).Run(nullptr);
+      return;
+    }
+
+    std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive =
+        ScopedProfileKeepAlive::TryAcquire(
+            profile, ProfileKeepAliveOrigin::kProfileCreationFlow);
+    if (!profile_keep_alive) {
+      std::move(pick_profile_complete_callback).Run(nullptr);
+      return;
+    }
+
     // Cleanup the step controller if already initialized.
     if (IsStepInitialized(Step::kDeviceSignalsDisclaimer)) {
       UnregisterStep(Step::kDeviceSignalsDisclaimer);
     }
 
+    signals_disclaimer_result_recorded_ = false;
     RegisterStep(
         Step::kDeviceSignalsDisclaimer,
         ProfileManagementStepController::CreateForDeviceSignalsDisclaimer(
-            host(), profile,
+            host(), std::move(profile_keep_alive),
             base::BindOnce(
                 &ProfilePickerFlowController::OnDeviceSignalsDisclaimerResult,
                 weak_ptr_factory_.GetWeakPtr(), profile, open_command_line_urls,
@@ -932,6 +1034,16 @@ void ProfilePickerFlowController::OnDeviceSignalsDisclaimerResult(
   signals_disclaimer_result_recorded_ = true;
   switch (result) {
     case signin::DeviceSignalsDisclaimerResult::kAccepted:
+      if (IsProfileDeletedOrMissing(profile)) {
+        base::UmaHistogramEnumeration(
+            kEnterpriseSignalsDisclaimerProfilePickerResult,
+            EnterpriseSignalsDisclaimerProfilePickerResult::
+                kDismissedWithoutExplicitUserAction);
+        ExitDeviceSignalsDisclaimerStep(
+            std::move(pick_profile_complete_callback));
+        break;
+      }
+
       base::UmaHistogramEnumeration(
           kEnterpriseSignalsDisclaimerProfilePickerResult,
           EnterpriseSignalsDisclaimerProfilePickerResult::kAccepted);
@@ -948,11 +1060,8 @@ void ProfilePickerFlowController::OnDeviceSignalsDisclaimerResult(
           kEnterpriseSignalsDisclaimerProfilePickerResult,
           EnterpriseSignalsDisclaimerProfilePickerResult::kDeclined);
 
-      SwitchToStep(Step::kProfilePicker, /*reset_state=*/true);
-      UnregisterStep(Step::kDeviceSignalsDisclaimer);
-      if (pick_profile_complete_callback) {
-        std::move(pick_profile_complete_callback).Run(nullptr);
-      }
+      ExitDeviceSignalsDisclaimerStep(
+          std::move(pick_profile_complete_callback));
       break;
     case signin::DeviceSignalsDisclaimerResult::kDismissed:
       base::UmaHistogramEnumeration(
@@ -960,13 +1069,29 @@ void ProfilePickerFlowController::OnDeviceSignalsDisclaimerResult(
           EnterpriseSignalsDisclaimerProfilePickerResult::
               kDismissedWithoutExplicitUserAction);
 
-      // kDismissed is caused by the destruction of WebUI.
-      // However it will not be trigger if `this` is destroyed because `this`
-      // owns the webcontents hosting the dialog, so by the time WebUI is
-      // destroyed the WeakPtr will already have been invalidated.
-      if (pick_profile_complete_callback) {
-        std::move(pick_profile_complete_callback).Run(nullptr);
-      }
+      // `kDismissed` is triggered when the profile is removed while the
+      // disclaimer is active, or when the WebUI is destroyed while `this` is
+      // still alive (destroying `this` invalidates the WeakPtr first). Post
+      // step teardown so `UnregisterStep()` never destroys `WebContents`
+      // re-entrantly from `~ManagedUserProfileNoticeHandler()`.
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(
+              &ProfilePickerFlowController::ExitDeviceSignalsDisclaimerStep,
+              weak_ptr_factory_.GetWeakPtr(),
+              std::move(pick_profile_complete_callback)));
       break;
+  }
+}
+
+void ProfilePickerFlowController::ExitDeviceSignalsDisclaimerStep(
+    base::OnceCallback<void(BrowserWindowInterface*)>
+        pick_profile_complete_callback) {
+  if (current_step() == Step::kDeviceSignalsDisclaimer) {
+    SwitchToStep(Step::kProfilePicker, /*reset_state=*/true);
+    UnregisterStep(Step::kDeviceSignalsDisclaimer);
+  }
+  if (pick_profile_complete_callback) {
+    std::move(pick_profile_complete_callback).Run(nullptr);
   }
 }

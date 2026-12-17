@@ -25,6 +25,10 @@
 #include "components/viz/common/features.h"
 #include "components/viz/common/frame_sinks/delay_based_time_source.h"
 
+#if BUILDFLAG(IS_MAC)
+#include "ui/display/types/display_constants.h"
+#endif
+
 namespace viz {
 
 namespace {
@@ -221,23 +225,6 @@ void BeginFrameSource::RecordBeginFrameSourceAccuracy(base::TimeDelta delta) {
         /*min=*/base::Microseconds(100),
         /*max=*/base::Milliseconds(33), /*bucket_count=*/30);
   }
-
-  total_delta_ += delta.magnitude();
-  frames_since_last_recording_++;
-
-  // Emit the histogram every 3600 frames.
-  constexpr int kFramesToEmitHistogram = 3600;
-  if (frames_since_last_recording_ < kFramesToEmitHistogram) {
-    return;
-  }
-
-  UMA_HISTOGRAM_CUSTOM_MICROSECONDS_TIMES(
-      "Viz.BeginFrameSource.Accuracy.AverageDelta2",
-      total_delta_ / kFramesToEmitHistogram,
-      /*min=*/base::Microseconds(100),
-      /*max=*/base::Milliseconds(33), /*bucket_count=*/30);
-  frames_since_last_recording_ = 0;
-  total_delta_ = base::TimeDelta();
 }
 #endif
 
@@ -348,7 +335,7 @@ void BackToBackBeginFrameSource::OnTimerTick() {
   // This must happen after getting the LastTickTime() from the time source.
   time_source_->SetActive(false);
 
-  base::flat_set<raw_ptr<BeginFrameObserver, CtnExperimental>>
+  base::flat_set<raw_ptr<BeginFrameObserver, DanglingUntriaged>>
       pending_observers;
   pending_observers.swap(pending_begin_frame_observers_);
   DCHECK(!pending_observers.empty());
@@ -478,7 +465,7 @@ void DelayBasedBeginFrameSource::OnTimerTick() {
   }
 
   IssueBeginFrameToInputClient(last_begin_frame_args_);
-  base::flat_set<raw_ptr<BeginFrameObserver, CtnExperimental>> observers(
+  base::flat_set<raw_ptr<BeginFrameObserver, DanglingUntriaged>> observers(
       observers_);
   for (BeginFrameObserver* obs : observers) {
     IssueBeginFrameToObserver(obs, last_begin_frame_args_);
@@ -584,7 +571,7 @@ void ExternalBeginFrameSource::OnSetBeginFrameSourcePaused(bool paused) {
   if (paused_ == paused)
     return;
   paused_ = paused;
-  base::flat_set<raw_ptr<BeginFrameObserver, CtnExperimental>> observers(
+  base::flat_set<raw_ptr<BeginFrameObserver, DanglingUntriaged>> observers(
       observers_);
   for (BeginFrameObserver* obs : observers) {
     obs->OnBeginFrameSourcePausedChanged(paused_);
@@ -631,7 +618,7 @@ void ExternalBeginFrameSource::OnBeginFrame(const BeginFrameArgs& args) {
   last_begin_frame_args_ = args;
 
   IssueBeginFrameToInputClient(args);
-  base::flat_set<raw_ptr<BeginFrameObserver, CtnExperimental>> observers(
+  base::flat_set<raw_ptr<BeginFrameObserver, DanglingUntriaged>> observers(
       observers_);
 
   for (BeginFrameObserver* obs : observers) {
@@ -662,5 +649,12 @@ base::flat_set<base::TimeDelta>
 ExternalBeginFrameSource::GetSupportedFrameIntervals(base::TimeDelta interval) {
   return GetDefaultSupportedFrameIntervals(interval);
 }
+
+#if BUILDFLAG(IS_MAC)
+int64_t ExternalBeginFrameSource::display_id() const {
+  return display::kInvalidDisplayId;
+}
+
+#endif
 
 }  // namespace viz

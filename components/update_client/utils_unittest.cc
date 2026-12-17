@@ -6,6 +6,8 @@
 
 #include <stdint.h>
 
+#include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -14,11 +16,11 @@
 #include "base/containers/to_vector.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
-#include "base/files/scoped_temp_dir.h"
 #include "base/path_service.h"
 #include "base/process/launch.h"
 #include "base/process/process.h"
 #include "base/strings/strcat.h"
+#include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/update_client/test_utils.h"
@@ -48,6 +50,22 @@ constexpr base::FilePath::CharType kTestDownloadFilename[] =
     FILE_PATH_LITERAL("test_file.txt");
 constexpr char kTestDownloadContent[] = "Hello, World!";
 }  // namespace
+
+TEST(UpdateClientUtils, ElapsedMillisecondsSince) {
+  base::test::TaskEnvironment task_environment{
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME};
+  const base::TimeTicks start = base::TimeTicks::Now();
+  EXPECT_EQ(ElapsedMillisecondsSince(start), 0u);
+  task_environment.AdvanceClock(base::Microseconds(1999));
+  EXPECT_EQ(ElapsedMillisecondsSince(start), 1u);
+  task_environment.AdvanceClock(base::Seconds(2));
+  EXPECT_EQ(ElapsedMillisecondsSince(start), 2001u);
+  EXPECT_EQ(ElapsedMillisecondsSince(base::TimeTicks::Now() + base::Hours(1)),
+            0u);
+  EXPECT_EQ(ElapsedMillisecondsSince(base::TimeTicks::Max()), 0u);
+  EXPECT_EQ(ElapsedMillisecondsSince(base::TimeTicks::Min()),
+            static_cast<uint64_t>(std::numeric_limits<int64_t>::max()));
+}
 
 TEST(UpdateClientUtils, VerifyFileHash256) {
   EXPECT_TRUE(VerifyFileHash256(
@@ -102,11 +120,8 @@ TEST(UpdateClientUtils, GetCrxComponentId) {
       0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
       0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
   };
-  CrxComponent component;
-  component.pk_hash = base::ToVector(kHash);
-
   EXPECT_EQ(std::string("abcdefghijklmnopabcdefghijklmnop"),
-            GetCrxComponentID(component));
+            GetCrxComponentID({.pk_hash = base::ToVector(kHash)}));
 }
 
 TEST(UpdateClientUtils, GetCrxIdFromPublicKeyHash) {
@@ -200,7 +215,7 @@ TEST(UpdateClientUtils, RemoveUnsecureUrls) {
 }
 
 TEST(UpdateClientUtils, GetArchitecture) {
-  const std::string arch = GetArchitecture();
+  [[maybe_unused]] const std::string arch = GetArchitecture();
 
 #if BUILDFLAG(IS_WIN)
   EXPECT_TRUE(arch == kArchIntel || arch == kArchAmd64 || arch == kArchArm64)
@@ -289,6 +304,17 @@ TEST(UpdateClientUtils, RetainsRecentDownloads) {
   EXPECT_TRUE(base::DirectoryExists(download_dir_path));
   ASSERT_TRUE(
       RetryFileOperation(&base::DeletePathRecursively, download_dir_path));
+}
+
+TEST(UpdateClientUtils, GetTempDirectory) {
+  std::optional<base::FilePath> temp_dir = GetTempDirectory();
+  ASSERT_TRUE(temp_dir.has_value());
+  EXPECT_TRUE(base::DirectoryExists(*temp_dir));
+
+  base::FilePath created_dir;
+  ASSERT_TRUE(CreateTempDirectory(kTestDirPrefix, &created_dir));
+  EXPECT_EQ(created_dir.DirName(), *temp_dir);
+  ASSERT_TRUE(RetryFileOperation(&base::DeletePathRecursively, created_dir));
 }
 
 struct UpdateClientUtilsUTF8StringTypeTestCase {

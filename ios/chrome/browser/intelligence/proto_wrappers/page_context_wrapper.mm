@@ -6,6 +6,8 @@
 
 #import <Foundation/Foundation.h>
 
+#import <cmath>
+#import <cstdint>
 #import <memory>
 #import <optional>
 #import <string>
@@ -22,6 +24,7 @@
 #import "base/logging.h"
 #import "base/memory/weak_ptr.h"
 #import "base/not_fatal_until.h"
+#import "base/numerics/safe_conversions.h"
 #import "base/strings/string_util.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
@@ -105,6 +108,13 @@ constexpr const char kLinkTextDictKey[] = "linkText";
 
 // The key for the remote frame token.
 constexpr const char kRemoteFrameTokenKey[] = "remoteToken";
+
+// The current version of `AnnotatedPageContent` produced by Chrome.
+// LINT.IfChange(AnnotatedPageContentVersion)
+constexpr optimization_guide::proto::AnnotatedPageContentVersion
+    kAnnotatedPageContentVersion = optimization_guide::proto::
+        AnnotatedPageContentVersion::ANNOTATED_PAGE_CONTENT_VERSION_1_0;
+// LINT.ThenChange(//components/optimization_guide/core/optimization_guide_proto_util.h:AnnotatedPageContentVersion)
 
 // The JavaScript to be executed on each WebState's WebFrames, which retrieves
 // the innerText of the document body, and recursively traverses through
@@ -732,9 +742,7 @@ const NSUInteger kMaxPDFByteLimit = 64 * 1024 * 1024;
   // Create the root node of the APC tree and its first root ContentNode.
   _rootAPCNode =
       std::make_unique<optimization_guide::proto::AnnotatedPageContent>();
-  _rootAPCNode->set_version(
-      optimization_guide::proto::AnnotatedPageContentVersion::
-          ANNOTATED_PAGE_CONTENT_VERSION_1_0);
+  _rootAPCNode->set_version(kAnnotatedPageContentVersion);
   if (_config->use_rich_extraction_with_actionable()) {
     _rootAPCNode->set_mode(optimization_guide::proto::AnnotatedPageContentMode::
                                ANNOTATED_PAGE_CONTENT_MODE_ACTIONABLE_ELEMENTS);
@@ -1100,6 +1108,8 @@ const NSUInteger kMaxPDFByteLimit = 64 * 1024 * 1024;
   }
 }
 
+// Applies form-control redactions to `image`, updates `screenshot_info`, and
+// encodes the PNG into `_pageContext`. Assumes `image` is non-nil.
 - (void)applyRedactionsAndEncodeScreenshot:(UIImage*)image {
   if (_pageContext && _pageContext->has_annotated_page_content()) {
     _grafter.CollectFormControlRedactionBoxesFromTree(
@@ -1110,33 +1120,45 @@ const NSUInteger kMaxPDFByteLimit = 64 * 1024 * 1024;
   // coordinates by zoomScale so that they align 1:1 with the pixels in the
   // screenshot bitmap captured from WKWebView.
   CGFloat zoomScale = 1.0;
-  if (_webState && _webState->GetWebViewProxy() &&
-      _webState->GetWebViewProxy().scrollViewProxy) {
-    zoomScale = _webState->GetWebViewProxy().scrollViewProxy.zoomScale;
+  CRWWebViewScrollViewProxy* scrollViewProxy =
+      _webState ? _webState->GetWebViewProxy().scrollViewProxy : nil;
+  if (scrollViewProxy) {
+    const CGFloat proxyZoomScale = scrollViewProxy.zoomScale;
+    const BOOL isValidZoomScale =
+        std::isfinite(proxyZoomScale) && proxyZoomScale > 0;
+    if (isValidZoomScale) {
+      zoomScale = proxyZoomScale;
+    }
   }
 
-  if (_pageContext && _pageContext->has_annotated_page_content() &&
-      _pageContext->annotated_page_content()
-          .gemini_in_chrome_page_metadata()
-          .has_screenshot_info()) {
-    auto* screenshot_info = _pageContext->mutable_annotated_page_content()
-                                ->mutable_gemini_in_chrome_page_metadata()
-                                ->mutable_screenshot_info();
+  const BOOL hasScreenshotInfo = _pageContext &&
+                                 _pageContext->has_annotated_page_content() &&
+                                 _pageContext->annotated_page_content()
+                                     .gemini_in_chrome_page_metadata()
+                                     .has_screenshot_info();
+  if (hasScreenshotInfo) {
+    optimization_guide::proto::ScreenshotInfo* screenshotInfo =
+        _pageContext->mutable_annotated_page_content()
+            ->mutable_gemini_in_chrome_page_metadata()
+            ->mutable_screenshot_info();
     // Centralize screenshot_size to match the captured screenshot image size.
-    screenshot_info->mutable_screenshot_size()->set_width(
-        static_cast<int32_t>(image.size.width));
-    screenshot_info->mutable_screenshot_size()->set_height(
-        static_cast<int32_t>(image.size.height));
+    screenshotInfo->mutable_screenshot_size()->set_width(
+        base::saturated_cast<int32_t>(image.size.width));
+    screenshotInfo->mutable_screenshot_size()->set_height(
+        base::saturated_cast<int32_t>(image.size.height));
 
     // Scale iframe bounding boxes by zoomScale to align with the screenshot
     // image.
-    if (zoomScale != 1.0 && zoomScale > 0) {
-      for (auto& info : *screenshot_info->mutable_iframe_info()) {
-        auto* box = info.mutable_bounding_box();
-        box->set_x(static_cast<int32_t>(box->x() * zoomScale));
-        box->set_y(static_cast<int32_t>(box->y() * zoomScale));
-        box->set_width(static_cast<int32_t>(box->width() * zoomScale));
-        box->set_height(static_cast<int32_t>(box->height() * zoomScale));
+    if (zoomScale != 1.0) {
+      for (optimization_guide::proto::IframeInfo& info :
+           *screenshotInfo->mutable_iframe_info()) {
+        optimization_guide::proto::BoundingRect* box =
+            info.mutable_bounding_box();
+        box->set_x(base::saturated_cast<int32_t>(box->x() * zoomScale));
+        box->set_y(base::saturated_cast<int32_t>(box->y() * zoomScale));
+        box->set_width(base::saturated_cast<int32_t>(box->width() * zoomScale));
+        box->set_height(
+            base::saturated_cast<int32_t>(box->height() * zoomScale));
       }
     }
   }
@@ -1258,6 +1280,10 @@ const NSUInteger kMaxPDFByteLimit = 64 * 1024 * 1024;
     _focusedFrameInfos.push_back(std::move(info));
   }
 }
+
+// If a corresponding Blink APC change needs to be done as a follow-up, please
+// add a TODO and/or file a bug to track the work.
+// LINT.IfChange(ConvertAIPageContentToProto)
 
 // Helper to populate the Rich Extraction content for both the main frame and
 // iframes.
@@ -1388,6 +1414,7 @@ const NSUInteger kMaxPDFByteLimit = 64 * 1024 * 1024;
     }
   }
 }
+// LINT.ThenChange(//components/optimization_guide/content/browser/page_content_proto_util.cc:ConvertAIPageContentToProto)
 
 // Helper to populate the main frame's content for light extraction.
 - (void)populateMainFrameForLightExtractionWithValue:

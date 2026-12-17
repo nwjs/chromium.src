@@ -13,6 +13,7 @@
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/public/cpp/app_list/app_list_types.h"
+#include "base/check_deref.h"
 #include "base/compiler_specific.h"
 #include "base/containers/to_vector.h"
 #include "base/memory/raw_ptr.h"
@@ -20,6 +21,11 @@
 #include "base/test/bind.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
+#include "chrome/browser/apps/app_service/app_service_proxy.h"
+#include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
+#include "chrome/browser/ash/app_list/search/app_search_data_source.h"
+#include "chrome/browser/ash/app_list/search/app_search_provider.h"
+#include "chrome/browser/ash/app_list/search/app_zero_state_provider.h"
 #include "chrome/browser/ash/app_list/search/chrome_search_result.h"
 #include "chrome/browser/ash/app_list/search/common/types_util.h"
 #include "chrome/browser/ash/app_list/search/ranking/launch_data.h"
@@ -32,18 +38,29 @@
 #include "chrome/browser/ash/app_list/search/types.h"
 #include "chrome/browser/ash/app_list/test/fake_app_list_model_updater.h"
 #include "chrome/browser/ash/app_list/test/test_app_list_controller_delegate.h"
+#include "chrome/browser/ash/login/test/chrome_user_session_test_environment_delegate.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/test/base/testing_browser_process.h"
-#include "chrome/test/base/testing_profile.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
+#include "components/account_id/account_id.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "components/services/app_service/public/cpp/app_types.h"
+#include "components/services/app_service/public/cpp/stub_icon_loader.h"
+#include "components/session_manager/test/user_session_test_environment.h"
 #include "content/public/test/browser_task_environment.h"
+#include "google_apis/gaia/gaia_id.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/display/test/test_screen.h"
+#include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/image/image_skia_rep.h"
 
 namespace app_list::test {
 
 namespace {
+
+constexpr char kEmail[] = "test@example.com";
 
 using testing::ElementsAreArray;
 using testing::UnorderedElementsAreArray;
@@ -79,6 +96,62 @@ class FakeObserver : public SearchController::Observer {
   bool results_added_ = false;
 };
 
+class DeferredPlaceholderIconLoader : public apps::IconLoader {
+ public:
+  DeferredPlaceholderIconLoader() = default;
+  DeferredPlaceholderIconLoader(const DeferredPlaceholderIconLoader&) = delete;
+  DeferredPlaceholderIconLoader& operator=(
+      const DeferredPlaceholderIconLoader&) = delete;
+  ~DeferredPlaceholderIconLoader() override = default;
+
+  std::optional<apps::IconKey> GetIconKey(const std::string& id) override {
+    auto icon_key = std::make_optional<apps::IconKey>();
+    icon_key->update_version = 1;
+    return icon_key;
+  }
+
+  std::unique_ptr<Releaser> LoadIconFromIconKey(
+      const std::string& id,
+      const apps::IconKey& icon_key,
+      apps::IconType icon_type,
+      int32_t size_hint_in_dip,
+      bool allow_placeholder_icon,
+      apps::LoadIconCallback callback) override {
+    ++num_load_calls_;
+    if (allow_placeholder_icon) {
+      auto icon_value = std::make_unique<apps::IconValue>();
+      icon_value->icon_type = icon_type;
+      icon_value->uncompressed =
+          gfx::ImageSkia(gfx::ImageSkiaRep({1, 1}, 1.0f));
+      icon_value->is_placeholder_icon = true;
+      std::move(callback).Run(std::move(icon_value));
+      return nullptr;
+    }
+
+    pending_callback_ = std::move(callback);
+    pending_icon_type_ = icon_type;
+    return nullptr;
+  }
+
+  // Completes the pending non-placeholder load, if any.
+  void CompletePendingLoad() {
+    if (!pending_callback_) {
+      return;
+    }
+    auto icon_value = std::make_unique<apps::IconValue>();
+    icon_value->icon_type = pending_icon_type_;
+    icon_value->uncompressed = gfx::ImageSkia(gfx::ImageSkiaRep({1, 1}, 1.0f));
+    std::move(pending_callback_).Run(std::move(icon_value));
+  }
+
+  int num_load_calls() const { return num_load_calls_; }
+
+ private:
+  int num_load_calls_ = 0;
+  apps::IconType pending_icon_type_ = apps::IconType::kUnknown;
+  apps::LoadIconCallback pending_callback_;
+};
+
 }  // namespace
 
 class SearchControllerTest : public testing::Test {
@@ -90,20 +163,52 @@ class SearchControllerTest : public testing::Test {
   ~SearchControllerTest() override = default;
 
   void SetUp() override {
+    user_session_test_environment_ = std::make_unique<
+        ash::test::UserSessionTestEnvironment>(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        std::make_unique<ash::test::ChromeUserSessionTestEnvironmentDelegate>(
+            TestingBrowserProcess::GetGlobal()));
+
+    AccountId account_id =
+        AccountId::FromUserEmailGaiaId(kEmail, GaiaId("123456"));
+    ASSERT_TRUE(user_session_test_environment_->AddRegularUser(account_id));
+    user_session_test_environment_->LogIn(account_id);
+
+    profile_ = Profile::FromBrowserContext(
+        ash::BrowserContextHelper::Get()->GetBrowserContextByAccountId(
+            account_id));
+    ASSERT_TRUE(profile_);
+
+    model_updater_ = std::make_unique<FakeAppListModelUpdater>(
+        profile_, /*order_delegate=*/nullptr);
+
     search_controller_ = std::make_unique<SearchController>(
         TestingBrowserProcess::GetGlobal()->local_state(),
-        /*model_updater=*/&model_updater_,
+        /*model_updater=*/model_updater_.get(),
         /*list_controller=*/&list_controller_,
-        /*notifier=*/nullptr, &profile_);
+        /*notifier=*/nullptr, profile_);
     search_controller_->Initialize();
 
-    auto ranker_manager = std::make_unique<TestRankerManager>(&profile_);
+    auto ranker_manager = std::make_unique<TestRankerManager>(&user());
     ranker_manager_ = ranker_manager.get();
     search_controller_->set_ranker_manager_for_test(std::move(ranker_manager));
   }
 
+  void TearDown() override {
+    search_controller_.reset();
+    model_updater_.reset();
+    profile_ = nullptr;
+    user_session_test_environment_.reset();
+    testing::Test::TearDown();
+  }
+
+  user_manager::User& user() {
+    return CHECK_DEREF(
+        ash::BrowserContextHelper::Get()->GetUserByBrowserContext(profile_));
+  }
+
   void ExpectIdOrder(std::vector<std::string> expected_ids) {
-    const auto& actual_results = model_updater_.search_results();
+    const auto& actual_results = model_updater_->search_results();
     EXPECT_EQ(actual_results.size(), expected_ids.size());
     EXPECT_THAT(base::ToVector(actual_results, &ChromeSearchResult::id),
                 ElementsAreArray(expected_ids));
@@ -165,8 +270,14 @@ class SearchControllerTest : public testing::Test {
 
   display::test::TestScreen test_screen_{/*create_dispay=*/true,
                                          /*register_screen=*/true};
-  TestingProfile profile_;
-  FakeAppListModelUpdater model_updater_{&profile_, /*order_delegate=*/nullptr};
+  std::unique_ptr<ash::test::UserSessionTestEnvironment>
+      user_session_test_environment_;
+  // TODO(crbug.com/569954060): Replace with a stored user_manager::User*
+  // (returned by user_session_test_environment_->AddRegularUser()) now
+  // that this test's User is no longer derived from `profile_` via a
+  // reverse lookup.
+  raw_ptr<Profile> profile_ = nullptr;
+  std::unique_ptr<FakeAppListModelUpdater> model_updater_;
   std::unique_ptr<SearchController> search_controller_;
   ::test::TestAppListControllerDelegate list_controller_{};
   // Owned by |search_controller_|.
@@ -693,7 +804,7 @@ TEST_F(SearchControllerTest, ZeroStateResultsGetTimedOut) {
 TEST_F(SearchControllerTest, ContinueRanksDriveAboveLocal) {
   // Use the full ranking stack.
   search_controller_->set_ranker_manager_for_test(
-      std::make_unique<RankerManager>(&profile_));
+      std::make_unique<RankerManager>(&user()));
 
   auto drive_provider = std::make_unique<TestSearchProvider>(
       Result::kZeroStateDrive, base::Seconds(0));
@@ -722,7 +833,7 @@ TEST_F(SearchControllerTest, ContinueRanksDriveAboveLocal) {
 TEST_F(SearchControllerTest, ContinueRanksAdminTemplateAboveHelpAppAndDrive) {
   // Use the full ranking stack.
   search_controller_->set_ranker_manager_for_test(
-      std::make_unique<RankerManager>(&profile_));
+      std::make_unique<RankerManager>(&user()));
 
   auto desks_admin_template = std::make_unique<TestSearchProvider>(
       Result::kDesksAdminTemplate, base::Seconds(0));
@@ -902,7 +1013,7 @@ TEST_F(SearchControllerTest, ProviderIsFilteredWithSearchControl) {
   ASSERT_EQ(provider_ptrs.size(), 8u);
 
   ScopedDictPrefUpdate pref_update(
-      profile_.GetPrefs(), ash::prefs::kLauncherSearchCategoryControlStatus);
+      profile_->GetPrefs(), ash::prefs::kLauncherSearchCategoryControlStatus);
 
   const auto toggleable_categories =
       search_controller_->GetToggleableCategories();
@@ -966,10 +1077,159 @@ TEST_F(SearchControllerTest, InitializeProvidersOnLauncherOpen) {
   search_controller_->AppListViewChanging(/*is_visible=*/true);
   EXPECT_EQ(provider_ptr->initialize_count(), 1);
 
+  // Subsequent queries should not re-initialize providers.
+  search_controller_->StartSearch(u"test");
+  EXPECT_EQ(provider_ptr->initialize_count(), 1);
+
   // Closing and reopening the launcher should not re-initialize providers.
   search_controller_->AppListViewChanging(/*is_visible=*/false);
   search_controller_->AppListViewChanging(/*is_visible=*/true);
   EXPECT_EQ(provider_ptr->initialize_count(), 1);
+}
+
+// Verifies that starting a search initializes providers even if
+// AppListViewChanging(true) did not fire (e.g. in tablet mode after a profile
+// switch or session restart).
+TEST_F(SearchControllerTest, InitializeProvidersOnStartSearch) {
+  auto provider = std::make_unique<TestSearchProvider>(Result::kHelpApp,
+                                                       base::Milliseconds(0));
+  auto* provider_ptr = provider.get();
+  search_controller_->AddProvider(std::move(provider));
+
+  EXPECT_EQ(provider_ptr->initialize_count(), 0);
+
+  search_controller_->StartSearch(u"test");
+  EXPECT_EQ(provider_ptr->initialize_count(), 1);
+
+  search_controller_->StartSearch(u"again");
+  search_controller_->AppListViewChanging(/*is_visible=*/true);
+  EXPECT_EQ(provider_ptr->initialize_count(), 1);
+}
+
+TEST_F(SearchControllerTest, SweepsAppSearchIconCache) {
+  apps::AppServiceProxy* proxy =
+      apps::AppServiceProxyFactory::GetForProfile(profile_);
+  ASSERT_NE(proxy, nullptr);
+
+  apps::StubIconLoader stub_icon_loader;
+  apps::IconLoader* old_icon_loader =
+      proxy->OverrideInnerIconLoaderForTesting(&stub_icon_loader);
+
+  constexpr char kTestAppId[] = "test_app_id";
+  stub_icon_loader.update_version_by_app_id_[kTestAppId] = 1;
+
+  base::test::TestFuture<void> app_updates_future;
+  base::CallbackListSubscription subscription =
+      search_controller_->GetAppSearchDataSource()->SubscribeToAppUpdates(
+          app_updates_future.GetRepeatingCallback());
+
+  std::vector<apps::AppPtr> apps;
+  auto app = std::make_unique<apps::App>(apps::AppType::kChromeApp, kTestAppId);
+  app->readiness = apps::Readiness::kReady;
+  app->name = "Test App";
+  app->recommendable = true;
+  app->show_in_launcher = true;
+  app->show_in_search = true;
+  app->searchable = true;
+  apps.push_back(std::move(app));
+  proxy->OnApps(std::move(apps), apps::AppType::kChromeApp,
+                /*should_notify_initialized=*/false);
+  EXPECT_TRUE(app_updates_future.Wait());
+
+  search_controller_->AddProvider(std::make_unique<AppZeroStateProvider>(
+      search_controller_->GetAppSearchDataSource()));
+  search_controller_->AddProvider(std::make_unique<AppSearchProvider>(
+      search_controller_->GetAppSearchDataSource()));
+
+  // Zero-state app recommendations use AppListModel icons in RecentAppsView and
+  // should not load or pin icons in AppSearchDataSource's cache.
+  base::test::TestFuture<void> zero_state_future;
+  search_controller_->StartZeroState(zero_state_future.GetCallback(),
+                                     base::Seconds(1));
+  EXPECT_TRUE(zero_state_future.Wait());
+  EXPECT_EQ(stub_icon_loader.NumLoadIconFromIconKeyCalls(), 0);
+
+  // First matching query loads the icon into AppSearchDataSource's cache.
+  search_controller_->StartSearch(u"Test");
+  EXPECT_EQ(stub_icon_loader.NumLoadIconFromIconKeyCalls(), 1);
+
+  // Typing a non-matching query and re-typing a matching query during the same
+  // search session hits the cache without reloading.
+  search_controller_->StartSearch(u"zzzz");
+  search_controller_->StartSearch(u"Test");
+  EXPECT_EQ(stub_icon_loader.NumLoadIconFromIconKeyCalls(), 1);
+
+  // Clearing the search sweeps cached icons (without being pinned by zero-state
+  // recommendations), so the next matching query reloads the icon.
+  search_controller_->ClearSearch();
+  search_controller_->StartSearch(u"Test");
+  EXPECT_EQ(stub_icon_loader.NumLoadIconFromIconKeyCalls(), 2);
+
+  // Closing the launcher while a matching query is still active also sweeps the
+  // cache immediately, so reopening and searching reloads the icon.
+  search_controller_->AppListViewChanging(/*is_visible=*/false);
+  search_controller_->StartSearch(u"Test");
+  EXPECT_EQ(stub_icon_loader.NumLoadIconFromIconKeyCalls(), 3);
+
+  proxy->OverrideInnerIconLoaderForTesting(old_icon_loader);
+}
+
+TEST_F(SearchControllerTest, SweepsAppSearchIconCacheAfterAsyncIconLoad) {
+  apps::AppServiceProxy* proxy =
+      apps::AppServiceProxyFactory::GetForProfile(profile_);
+  ASSERT_NE(proxy, nullptr);
+
+  DeferredPlaceholderIconLoader icon_loader;
+  apps::IconLoader* old_icon_loader =
+      proxy->OverrideInnerIconLoaderForTesting(&icon_loader);
+
+  constexpr char kTestAppId[] = "test_app_id";
+  base::test::TestFuture<void> app_updates_future;
+  base::CallbackListSubscription subscription =
+      search_controller_->GetAppSearchDataSource()->SubscribeToAppUpdates(
+          app_updates_future.GetRepeatingCallback());
+
+  std::vector<apps::AppPtr> apps;
+  auto app = std::make_unique<apps::App>(apps::AppType::kChromeApp, kTestAppId);
+  app->readiness = apps::Readiness::kReady;
+  app->name = "Test App";
+  app->show_in_search = true;
+  app->searchable = true;
+  apps.push_back(std::move(app));
+  proxy->OnApps(std::move(apps), apps::AppType::kChromeApp,
+                /*should_notify_initialized=*/false);
+  EXPECT_TRUE(app_updates_future.Wait());
+
+  search_controller_->AddProvider(std::make_unique<AppSearchProvider>(
+      search_controller_->GetAppSearchDataSource()));
+
+  // First query gets a synchronous placeholder (call 1) and starts an async
+  // non-placeholder load (call 2).
+  search_controller_->StartSearch(u"Test");
+  EXPECT_EQ(icon_loader.num_load_calls(), 2);
+
+  // Results do not hold icon releasers, so sweeping while the async load is in
+  // flight discards the cache entry. The icon just loaded is not cached, and
+  // the next query reloads it.
+  search_controller_->GetAppSearchDataSource()->SweepIconCache();
+  icon_loader.CompletePendingLoad();
+  search_controller_->StartSearch(u"Test");
+  EXPECT_EQ(icon_loader.num_load_calls(), 4);
+
+  // Without a sweep, the completed load is cached and the next query hits the
+  // cache.
+  icon_loader.CompletePendingLoad();
+  search_controller_->StartSearch(u"Test");
+  EXPECT_EQ(icon_loader.num_load_calls(), 4);
+
+  // Closing the launcher while the result is still alive sweeps the cached
+  // icon, and the next query reloads it.
+  search_controller_->AppListViewChanging(/*is_visible=*/false);
+  search_controller_->StartSearch(u"Test");
+  EXPECT_EQ(icon_loader.num_load_calls(), 6);
+
+  icon_loader.CompletePendingLoad();
+  proxy->OverrideInnerIconLoaderForTesting(old_icon_loader);
 }
 
 }  // namespace app_list::test

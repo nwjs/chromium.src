@@ -6,6 +6,7 @@ package org.chromium.chrome.browser.customtabs.content;
 
 import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
+import static org.chromium.chrome.browser.customtabs.content.CustomTabActivityNavigationController.FinishReason.OPEN_IN_BROWSER;
 import static org.chromium.chrome.browser.customtabs.content.CustomTabActivityNavigationController.FinishReason.OTHER;
 import static org.chromium.chrome.browser.customtabs.content.CustomTabActivityNavigationController.FinishReason.REPARENTING;
 import static org.chromium.chrome.browser.customtabs.content.CustomTabActivityNavigationController.FinishReason.USER_NAVIGATION;
@@ -19,15 +20,18 @@ import android.os.Bundle;
 import android.provider.Browser;
 import android.text.TextUtils;
 
+import androidx.annotation.ChecksSdkIntAtLeast;
 import androidx.annotation.IntDef;
 import androidx.core.app.ActivityOptionsCompat;
 
+import org.chromium.base.Callback;
 import org.chromium.base.CallbackUtils;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.IntentUtils;
 import org.chromium.base.Log;
 import org.chromium.base.PackageManagerUtils;
 import org.chromium.base.ResettersForTesting;
+import org.chromium.base.TimeUtils;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.supplier.NonNullObservableSupplier;
@@ -50,10 +54,13 @@ import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.init.ChromeBrowserInitializer;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.lifecycle.StartStopWithNativeObserver;
+import org.chromium.chrome.browser.media.MediaCaptureDevicesDispatcherAndroid;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.preloading.PreloadingDataBridge;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tabmodel.TabModel;
+import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.util.DefaultBrowserInfo;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.browser_ui.widget.gesture.OnSystemNavigationObserver;
@@ -169,6 +176,7 @@ public class CustomTabActivityNavigationController
             };
 
     /** Whether the feature of predictive back gesture is supported. */
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.BAKLAVA)
     public static boolean supportsPredictiveBackGesture() {
         return (sVersionForTesting == null ? Build.VERSION.SDK_INT : sVersionForTesting)
                 >= Build.VERSION_CODES.BAKLAVA;
@@ -328,6 +336,9 @@ public class CustomTabActivityNavigationController
 
     /** Handles close button navigation. */
     public void navigateOnClose() {
+        if (ChromeFeatureList.sCctCloseLogging.isEnabled()) {
+            Log.i(TAG, "CCT close button clicked at %d", TimeUtils.uptimeMillis());
+        }
         mIsHandlingUserNavigation = true;
         mCloseButtonNavigator.navigateOnClose(this::finish);
         mIsHandlingUserNavigation = false;
@@ -471,6 +482,18 @@ public class CustomTabActivityNavigationController
         mIsFinishing = true;
         mFinishReason = reason;
 
+        if (reason != REPARENTING) {
+            blockAndStopMediaCapture();
+        }
+
+        if (ChromeFeatureList.sCctCloseLogging.isEnabled()) {
+            Log.i(
+                    TAG,
+                    "CCT CustomTabActivityNavigationController#finish (reason=%d) at %d",
+                    reason,
+                    TimeUtils.uptimeMillis());
+        }
+
         RecordHistogram.recordEnumeratedHistogram(
                 HISTOGRAM_FINISH_REASON, mFinishReason, FinishReason.NUM_TYPES);
 
@@ -483,6 +506,31 @@ public class CustomTabActivityNavigationController
 
         if (mFinishHandler != null) {
             mFinishHandler.onFinish(reason, warmupOnFinish);
+        }
+    }
+
+    private void blockAndStopMediaCapture() {
+        forEachTab(
+                tab -> {
+                    WebContents webContents = tab.getWebContents();
+                    MediaCaptureDevicesDispatcherAndroid.setMediaCaptureBlocked(webContents, true);
+                    MediaCaptureDevicesDispatcherAndroid.notifyStopped(webContents);
+                });
+    }
+
+    private void forEachTab(Callback<Tab> action) {
+        Tab currentTab = mTabProvider.getTab();
+        if (currentTab != null) {
+            action.onResult(currentTab);
+        }
+        TabModelSelector selector = mTabController.getTabModelSelectorIfInitialized();
+        if (selector == null) return;
+        for (TabModel model : selector.getModels()) {
+            for (Tab tab : model) {
+                if (tab != currentTab) {
+                    action.onResult(tab);
+                }
+            }
         }
     }
 
@@ -509,15 +557,40 @@ public class CustomTabActivityNavigationController
     @Override
     public void onStartWithNative() {
         mIsFinishing = false;
+        forEachTab(
+                tab ->
+                        MediaCaptureDevicesDispatcherAndroid.setMediaCaptureBlocked(
+                                tab.getWebContents(), false));
     }
 
     @Override
     public void onStopWithNative() {
+        if (ChromeFeatureList.sCctCloseLogging.isEnabled()) {
+            Log.i(
+                    TAG,
+                    "CCT #onStopWithNative (activity finishing: %s) at %d",
+                    mActivity.isFinishing(),
+                    TimeUtils.uptimeMillis());
+        }
         if (mIsFinishing) {
-            mTabController.closeAndForgetTab();
+            if (shouldRetainTabsOnFinish()) {
+                mTabController.retainTabsOnFinish();
+            } else {
+                mTabController.closeAndForgetTab();
+            }
         } else {
+            if (mActivity.isFinishing()) {
+                blockAndStopMediaCapture();
+            }
             mTabController.saveState();
         }
+    }
+
+    private boolean shouldRetainTabsOnFinish() {
+        if (mFinishReason == REPARENTING || mFinishReason == OPEN_IN_BROWSER) {
+            return false;
+        }
+        return mIntentDataProvider.isTabbedCctEnabled();
     }
 
     @Override

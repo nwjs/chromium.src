@@ -21,6 +21,7 @@ source_set("features") {
     "//ios/chrome/browser/shared/model/application_context",
     "//ios/chrome/browser/shared/public/features",
     "//ios/chrome/browser/tabs/model/inactive_tabs:features",
+    "//ui/base",
   ]
 }
 
@@ -29,6 +30,7 @@ source_set("unit_tests") {
   sources = [ "features_unittest.mm" ]
   deps = [
     ":features",
+    "//base/i18n:language_tag",
     "//base/test:test_support",
     "//components/application_locale_storage",
     "//ios/chrome/app/background_task:features",
@@ -36,5 +38,6 @@ source_set("unit_tests") {
     "//ios/chrome/browser/shared/public/features",
     "//ios/chrome/test:test_support",
     "//testing/gtest",
+    "//ui/base",
   ]
 }

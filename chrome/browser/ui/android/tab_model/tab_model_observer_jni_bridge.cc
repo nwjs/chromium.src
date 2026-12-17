@@ -14,7 +14,12 @@
 #include "chrome/browser/ui/android/tab_model/tab_model.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_jni_bridge.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_observer.h"
+#include "components/split_tabs/android/split_tab_id_jni_conversion.h"
+#include "components/split_tabs/android/split_tab_visual_data_jni_conversion.h"
+#include "components/split_tabs/split_tab_id.h"
+#include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tab_groups/tab_group_id.h"
+#include "third_party/jni_zero/jni_zero.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "chrome/android/chrome_jni_headers/TabModelObserverJniBridge_jni.h"
@@ -30,7 +35,7 @@ TabModelObserverJniBridge::TabModelObserverJniBridge(
   // Create the Java object. This immediately adds it as an observer on the
   // corresponding TabModel.
   java_object_.Reset(Java_TabModelObserverJniBridge_create(
-      env, reinterpret_cast<uintptr_t>(this), java_tab_model));
+      env, jni_zero::MakeRaw(this), java_tab_model));
 }
 
 TabModelObserverJniBridge::~TabModelObserverJniBridge() {
@@ -59,13 +64,6 @@ void TabModelObserverJniBridge::WillCloseTabs(
     for (auto& observer : interface_observers_) {
       observer.OnAllTabsAreClosing(*tab_model_);
     }
-  }
-}
-
-void TabModelObserverJniBridge::WillCloseTab(TabAndroid* tab) {
-  CHECK(tab);
-  for (auto& observer : model_observers_) {
-    observer.WillCloseTab(tab);
   }
 }
 
@@ -199,15 +197,6 @@ void TabModelObserverJniBridge::AllTabsClosureCommitted() {
   }
 }
 
-void TabModelObserverJniBridge::AllTabsAreClosing() {
-  for (auto& observer : model_observers_) {
-    observer.AllTabsAreClosing();
-  }
-  for (auto& observer : interface_observers_) {
-    observer.OnAllTabsAreClosing(*tab_model_);
-  }
-}
-
 void TabModelObserverJniBridge::TabRemoved(TabAndroid* tab) {
   CHECK(tab);
   for (auto& observer : model_observers_) {
@@ -248,6 +237,23 @@ void TabModelObserverJniBridge::OnTabGroupVisualsChanged(base::Token group_id) {
   CHECK(!tab_group_id.is_empty());
   for (auto& observer : model_observers_) {
     observer.OnTabGroupVisualsChanged(tab_group_id);
+  }
+}
+
+void TabModelObserverJniBridge::OnSplitTabAdded(
+    const split_tabs::SplitTabId& split_id,
+    const std::vector<tabs::TabInterface*>& tabs,
+    const split_tabs::SplitTabVisualData& visual_data) {
+  for (auto& observer : interface_observers_) {
+    observer.OnSplitTabAdded(*tab_model_, split_id, tabs, visual_data);
+  }
+}
+
+void TabModelObserverJniBridge::OnSplitTabRemoved(
+    const split_tabs::SplitTabId& split_id,
+    const std::vector<tabs::TabInterface*>& tabs) {
+  for (auto& observer : interface_observers_) {
+    observer.OnSplitTabRemoved(*tab_model_, split_id, tabs);
   }
 }
 

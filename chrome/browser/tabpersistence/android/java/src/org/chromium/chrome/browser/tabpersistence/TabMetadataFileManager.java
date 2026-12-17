@@ -10,20 +10,26 @@ import androidx.annotation.VisibleForTesting;
 import androidx.core.util.AtomicFile;
 
 import org.chromium.base.Log;
+import org.chromium.base.StreamUtil;
 import org.chromium.base.TriState;
 import org.chromium.base.TriStateUtils;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.tab.TabId;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /** Saves and restores tab metadata to and from files. */
@@ -190,8 +196,9 @@ public class TabMetadataFileManager {
      *
      * @param metadataFile File to save TabModel data into.
      * @param metadata TabModel data in copied types.
+     * @return Whether the metadata file was written successfully.
      */
-    public static void saveListToFile(File metadataFile, TabModelSelectorMetadata metadata) {
+    public static boolean saveListToFile(File metadataFile, TabModelSelectorMetadata metadata) {
         synchronized (SAVE_LIST_LOCK) {
             AtomicFile file = new AtomicFile(metadataFile);
             FileOutputStream output = null;
@@ -228,9 +235,11 @@ public class TabMetadataFileManager {
 
                 stream.flush();
                 file.finishWrite(output);
-
+                return true;
             } catch (IOException e) {
+                Log.e(TAG, "Failed to write metadata file: %s", metadataFile.getName(), e);
                 if (output != null) file.failWrite(output);
+                return false;
             }
         }
     }
@@ -281,5 +290,45 @@ public class TabMetadataFileManager {
         return fileName.startsWith(SAVED_METADATA_FILE_PREFIX)
                 && !fileName.endsWith(".new")
                 && !fileName.endsWith(".bak");
+    }
+
+    /**
+     * Reads a saved metadata file and populates {@code regularTabs} with its non-Incognito {@code
+     * (id, url)} entries. Duplicate IDs are moved to their latest position in insertion order.
+     *
+     * <p>Entries are buffered until the entire file is read successfully, so {@code regularTabs} is
+     * left unmodified if reading fails partway through.
+     *
+     * @param metadataFile The metadata file to read.
+     * @param regularTabs Insertion-ordered map populated with regular {@code (tabId, url)} entries.
+     * @return {@code true} if the file was read successfully, or {@code false} on error.
+     */
+    public static boolean readRegularTabsFromMetadataFile(
+            File metadataFile, LinkedHashMap<@TabId Integer, String> regularTabs) {
+        LinkedHashMap<@TabId Integer, String> parsedTabs = new LinkedHashMap<>();
+        DataInputStream stream = null;
+        try {
+            stream =
+                    new DataInputStream(new BufferedInputStream(new FileInputStream(metadataFile)));
+            readSavedMetadataFile(
+                    stream,
+                    (_, id, url, isIncognito, _, _) -> {
+                        if (isIncognito != TriState.TRUE) {
+                            parsedTabs.remove(id);
+                            parsedTabs.put(id, url);
+                        }
+                    },
+                    /* tabIds= */ null);
+        } catch (Exception e) {
+            Log.e(TAG, "Unable to read metadata file %s", metadataFile.getName(), e);
+            return false;
+        } finally {
+            StreamUtil.closeQuietly(stream);
+        }
+        for (Map.Entry<@TabId Integer, String> entry : parsedTabs.entrySet()) {
+            regularTabs.remove(entry.getKey());
+            regularTabs.put(entry.getKey(), entry.getValue());
+        }
+        return true;
     }
 }

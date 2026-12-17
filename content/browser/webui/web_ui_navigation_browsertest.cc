@@ -2,10 +2,19 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <algorithm>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
 #include "base/command_line.h"
+#include "base/functional/bind.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
+#include "base/synchronization/waitable_event.h"
+#include "base/test/test_timeouts.h"
 #include "build/build_config.h"
 #include "content/browser/process_lock.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
@@ -14,10 +23,14 @@
 #include "content/browser/site_info.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/common/frame.mojom.h"
+#include "content/public/browser/child_process_launcher_utils.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/security_principal.h"
+#include "content/public/browser/spare_render_process_host_manager.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/webui_config_map.h"
 #include "content/public/common/bindings_policy.h"
+#include "content/public/common/child_process_id.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/common/url_constants.h"
 #include "content/public/test/browser_test.h"
@@ -68,6 +81,10 @@ bool DoesURLRequireDedicatedProcess(const IsolationContext& isolation_context,
   return SiteInfo::CreateForTesting(isolation_context, url)
       .RequiresDedicatedProcess(isolation_context);
 }
+
+// Process lock host shared by the `TestWebUIConfig`s registered in the
+// `SharedProcessLock*` tests below.
+constexpr std::string_view kSharedProcessLockHost = "web-ui";
 
 }  // namespace
 
@@ -753,12 +770,18 @@ void OpenUrlViaClickTarget(const ToRenderFrameHost& adapter, const GURL& url) {
                                   url.spec() + "\");"));
 }
 
-// Verify that two WebUIs with a shared domain have different SiteInstance
-// and BrowsingInstance even when the WebUI is opened from the other WebUI. Even
-// though they share a domain, their hosts are different, so they have different
-// WebUI types which triggers a BrowsingInstance swap.
+// Verify that two WebUIs with a shared process lock host reuse the same
+// renderer process while still having different SiteInstance and
+// BrowsingInstance even when the WebUI is opened from the other WebUI. Even
+// though they share a process lock host, their hosts are different, so they
+// have different WebUI types which triggers a BrowsingInstance swap.
 IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest,
-                       SharedDomainDifferentSiteInstanceNavigation) {
+                       SharedProcessLockDifferentSiteInstanceNavigation) {
+  ScopedWebUIConfigRegistration foo_config_registration(
+      std::make_unique<TestWebUIConfig>("foo.web-ui", kSharedProcessLockHost));
+  ScopedWebUIConfigRegistration bar_config_registration(
+      std::make_unique<TestWebUIConfig>("bar.web-ui", kSharedProcessLockHost));
+
   GURL url1(
       "chrome://foo.web-ui/title1.html?bindings=" +
       base::NumberToString(
@@ -774,6 +797,10 @@ IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest,
       shell()->web_contents()->GetPrimaryMainFrame()->GetProcess()->GetID()));
   SiteInstance* site_instance1 = shell()->web_contents()->GetSiteInstance();
   ChildProcessId process1_id = site_instance1->GetProcess()->GetID();
+  EXPECT_EQ(GURL("chrome://web-ui/"),
+            static_cast<SiteInstanceImpl*>(site_instance1)
+                ->GetSiteInfo()
+                .GetProcessLockURL());
 
   // Visit the second WebUI page with bindings. Even though the navigation
   // itself doesn't intend to swap BrowsingInstances, we still swap them due to
@@ -783,22 +810,32 @@ IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest,
       shell()->web_contents()->GetPrimaryMainFrame()->GetProcess()->GetID()));
   SiteInstance* site_instance2 = shell()->web_contents()->GetSiteInstance();
   ChildProcessId process2_id = site_instance2->GetProcess()->GetID();
+  EXPECT_EQ(GURL("chrome://web-ui/"),
+            static_cast<SiteInstanceImpl*>(site_instance2)
+                ->GetSiteInfo()
+                .GetProcessLockURL());
 
-  // The 2nd WebUI page should swap to a different process, SiteInstance,
-  // and BrowsingInstance.
-  EXPECT_NE(process1_id, process2_id);
+  // The 2nd WebUI page should reuse the shared process while swapping to a
+  // different SiteInstance, SiteInstanceGroup, and BrowsingInstance.
+  EXPECT_EQ(process1_id, process2_id);
   EXPECT_NE(site_instance2, site_instance1);
   EXPECT_NE(static_cast<SiteInstanceImpl*>(site_instance2)->group(),
             static_cast<SiteInstanceImpl*>(site_instance1)->group());
   EXPECT_FALSE(site_instance2->IsRelatedSiteInstance(site_instance1));
 }
 
-// Verify that two WebUIs with a shared domain have different SiteInstance
-// and BrowsingInstance even when the WebUI is opened from the other WebUI. Even
-// though they share a domain, their hosts are different, so they have different
-// WebUI types which triggers a BrowsingInstance swap.
+// Verify that two WebUIs with a shared process lock host reuse the same
+// renderer process while still having different SiteInstance and
+// BrowsingInstance even when the WebUI is opened from the other WebUI in a new
+// tab. Even though they share a process lock host, their hosts are different,
+// so they have different WebUI types which triggers a BrowsingInstance swap.
 IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest,
-                       SharedDomainDifferentSiteInstanceUrlClick) {
+                       SharedProcessLockDifferentSiteInstanceUrlClick) {
+  ScopedWebUIConfigRegistration foo_config_registration(
+      std::make_unique<TestWebUIConfig>("foo.web-ui", kSharedProcessLockHost));
+  ScopedWebUIConfigRegistration bar_config_registration(
+      std::make_unique<TestWebUIConfig>("bar.web-ui", kSharedProcessLockHost));
+
   GURL url1(
       "chrome://foo.web-ui/title1.html?bindings=" +
       base::NumberToString(
@@ -814,6 +851,10 @@ IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest,
       shell()->web_contents()->GetPrimaryMainFrame()->GetProcess()->GetID()));
   SiteInstance* site_instance1 = shell()->web_contents()->GetSiteInstance();
   ChildProcessId process1_id = site_instance1->GetProcess()->GetID();
+  EXPECT_EQ(GURL("chrome://web-ui/"),
+            static_cast<SiteInstanceImpl*>(site_instance1)
+                ->GetSiteInfo()
+                .GetProcessLockURL());
 
   // Open a new tab.
   TestNavigationObserver nav_observer(nullptr);
@@ -826,10 +867,14 @@ IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest,
       static_cast<WebContentsImpl*>(new_shell->web_contents());
   SiteInstance* site_instance2 = new_web_contents->GetSiteInstance();
   ChildProcessId process2_id = site_instance2->GetProcess()->GetID();
+  EXPECT_EQ(GURL("chrome://web-ui/"),
+            static_cast<SiteInstanceImpl*>(site_instance2)
+                ->GetSiteInfo()
+                .GetProcessLockURL());
 
-  // The 2nd WebUI page should swap to a different process, SiteInstance,
-  // and BrowsingInstance.
-  EXPECT_NE(process1_id, process2_id);
+  // The 2nd WebUI page should reuse the shared process while swapping to a
+  // different SiteInstance, SiteInstanceGroup, and BrowsingInstance.
+  EXPECT_EQ(process1_id, process2_id);
   EXPECT_NE(site_instance2, site_instance1);
   EXPECT_NE(static_cast<SiteInstanceImpl*>(site_instance2)->group(),
             static_cast<SiteInstanceImpl*>(site_instance1)->group());
@@ -849,6 +894,162 @@ IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest,
   EXPECT_NE(new_web_contents->GetSiteInstance(), site_instance1);
   EXPECT_EQ(BindingsPolicySet({BindingsPolicyValue::kWebUi}),
             new_web_contents->GetPrimaryMainFrame()->GetEnabledBindings());
+}
+
+// Verify that two instances of a WebUI whose WebUIConfig does not specify a
+// process lock host do not share a renderer process, even though both are
+// locked to the same URL.
+IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest,
+                       NoProcessLockHostDoesNotShareProcess) {
+  ScopedWebUIConfigRegistration config_registration(
+      std::make_unique<TestWebUIConfig>("foo.web-ui"));
+
+  GURL url(
+      "chrome://foo.web-ui/title1.html?bindings=" +
+      base::NumberToString(
+          BindingsPolicySet({BindingsPolicyValue::kWebUi}).ToEnumBitmask()));
+
+  // Visit the WebUI page in two windows.
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+  Shell* new_shell = CreateBrowser();
+  EXPECT_TRUE(NavigateToURL(new_shell, url));
+
+  auto* site_instance1 = static_cast<SiteInstanceImpl*>(
+      shell()->web_contents()->GetSiteInstance());
+  auto* site_instance2 = static_cast<SiteInstanceImpl*>(
+      new_shell->web_contents()->GetSiteInstance());
+
+  // Without a process lock host, each instance is locked to the WebUI's own
+  // URL.
+  EXPECT_EQ(GURL("chrome://foo.web-ui/"),
+            site_instance1->GetSiteInfo().GetProcessLockURL());
+  EXPECT_EQ(GURL("chrome://foo.web-ui/"),
+            site_instance2->GetSiteInfo().GetProcessLockURL());
+
+  // The two instances should not share a process.
+  EXPECT_NE(site_instance1->GetProcess()->GetID(),
+            site_instance2->GetProcess()->GetID());
+}
+
+// Verify that two WebUIs whose WebUIConfigs specify different process lock
+// hosts do not share a renderer process.
+IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest,
+                       DifferentProcessLockHostsDoNotShareProcess) {
+  ScopedWebUIConfigRegistration foo_config_registration(
+      std::make_unique<TestWebUIConfig>("foo.web-ui-a", "web-ui-a"));
+  ScopedWebUIConfigRegistration bar_config_registration(
+      std::make_unique<TestWebUIConfig>("bar.web-ui-b", "web-ui-b"));
+
+  GURL url1(
+      "chrome://foo.web-ui-a/title1.html?bindings=" +
+      base::NumberToString(
+          BindingsPolicySet({BindingsPolicyValue::kWebUi}).ToEnumBitmask()));
+  GURL url2(
+      "chrome://bar.web-ui-b/title1.html?bindings=" +
+      base::NumberToString(
+          BindingsPolicySet({BindingsPolicyValue::kWebUi}).ToEnumBitmask()));
+
+  // Visit the two WebUI pages in separate windows.
+  EXPECT_TRUE(NavigateToURL(shell(), url1));
+  Shell* new_shell = CreateBrowser();
+  EXPECT_TRUE(NavigateToURL(new_shell, url2));
+
+  auto* site_instance1 = static_cast<SiteInstanceImpl*>(
+      shell()->web_contents()->GetSiteInstance());
+  auto* site_instance2 = static_cast<SiteInstanceImpl*>(
+      new_shell->web_contents()->GetSiteInstance());
+
+  // Each WebUI is locked to its own process lock host.
+  EXPECT_EQ(GURL("chrome://web-ui-a/"),
+            site_instance1->GetSiteInfo().GetProcessLockURL());
+  EXPECT_EQ(GURL("chrome://web-ui-b/"),
+            site_instance2->GetSiteInfo().GetProcessLockURL());
+
+  // The two WebUIs should not share a process.
+  EXPECT_NE(site_instance1->GetProcess()->GetID(),
+            site_instance2->GetProcess()->GetID());
+}
+
+// Verify that, for WebUIs with a shared process lock host, the embedder is
+// asked about V8 feature flag overrides with the WebUI's site URL rather than
+// the shared process lock URL, and that these WebUIs still share a renderer
+// process.
+IN_PROC_BROWSER_TEST_F(WebUINavigationBrowserTest,
+                       SharedProcessLockPassesSiteURLToEmbedder) {
+  // A ContentBrowserClient that returns true only for the site URLs of the
+  // WebUIs registered below, and false for their shared process lock URL.
+  class SiteURLContentBrowserClient
+      : public ContentBrowserTestContentBrowserClient {
+   public:
+    // ContentBrowserTestContentBrowserClient:
+    bool DisallowV8FeatureFlagOverridesForSite(const GURL& site_url) override {
+      return IsWebUISiteURL(site_url);
+    }
+
+   private:
+    static bool IsWebUISiteURL(const GURL& url) {
+      return url == GURL("chrome://foo.web-ui/") ||
+             url == GURL("chrome://bar.web-ui/");
+    }
+  };
+  SiteURLContentBrowserClient browser_client;
+
+  ScopedWebUIConfigRegistration foo_config_registration(
+      std::make_unique<TestWebUIConfig>("foo.web-ui", kSharedProcessLockHost));
+  ScopedWebUIConfigRegistration bar_config_registration(
+      std::make_unique<TestWebUIConfig>("bar.web-ui", kSharedProcessLockHost));
+
+  GURL url1(
+      "chrome://foo.web-ui/title1.html?bindings=" +
+      base::NumberToString(
+          BindingsPolicySet({BindingsPolicyValue::kWebUi}).ToEnumBitmask()));
+  GURL url2(
+      "chrome://bar.web-ui/title1.html?bindings=" +
+      base::NumberToString(
+          BindingsPolicySet({BindingsPolicyValue::kWebUi}).ToEnumBitmask()));
+
+  // Warm up a spare renderer process. It is not created with the embedder's
+  // answer for a WebUI site URL, so the WebUIs below must not use it.
+  auto& spare_manager = SpareRenderProcessHostManager::Get();
+  spare_manager.WarmupSpare(shell()->web_contents()->GetBrowserContext());
+  const std::vector<ChildProcessId> spare_ids = spare_manager.GetSpareIds();
+  ASSERT_FALSE(spare_ids.empty());
+
+  // Visit the first WebUI page. Its site URL differs from its process lock
+  // URL.
+  EXPECT_TRUE(NavigateToURL(shell(), url1));
+  auto* site_instance1 = static_cast<SiteInstanceImpl*>(
+      shell()->web_contents()->GetSiteInstance());
+  EXPECT_EQ(GURL("chrome://foo.web-ui/"),
+            site_instance1->GetSiteInfo().site_url());
+  EXPECT_EQ(GURL("chrome://web-ui/"),
+            site_instance1->GetSiteInfo().GetProcessLockURL());
+
+  // The process is created with the embedder's answer for the site URL, and
+  // is not the spare.
+  RenderProcessHost* process1 = site_instance1->GetProcess();
+  EXPECT_TRUE(process1->DisallowV8FeatureFlagOverrides());
+  EXPECT_FALSE(std::ranges::contains(spare_ids, process1->GetID()));
+
+  // Visit the second WebUI page in a new window. It reuses the process of the
+  // first WebUI, since the embedder's answer for its site URL matches.
+  Shell* new_shell = CreateBrowser();
+  EXPECT_TRUE(NavigateToURL(new_shell, url2));
+  auto* site_instance2 = static_cast<SiteInstanceImpl*>(
+      new_shell->web_contents()->GetSiteInstance());
+  EXPECT_EQ(GURL("chrome://bar.web-ui/"),
+            site_instance2->GetSiteInfo().site_url());
+  EXPECT_EQ(process1, site_instance2->GetProcess());
+
+  // The process launcher thread may read state from `browser_client`, so wait
+  // for its pending tasks before `browser_client` goes out of scope.
+  base::WaitableEvent launcher_thread_done(
+      base::WaitableEvent::ResetPolicy::MANUAL,
+      base::WaitableEvent::InitialState::NOT_SIGNALED);
+  GetProcessLauncherTaskRunner()->PostTask(
+      FROM_HERE, base::BindOnce(&base::WaitableEvent::Signal,
+                                base::Unretained(&launcher_thread_done)));
+  ASSERT_TRUE(launcher_thread_done.TimedWait(TestTimeouts::action_timeout()));
 }
 
 // Used to test browser-side checks by disabling some renderer-side checks.

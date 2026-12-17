@@ -167,6 +167,18 @@ enum ActionResultCode {
   // different profile than the active task.
   kActionTargetCrossProfile = 52,
 
+  // 53 and 54 are used by result codes that are defined outside of Chromium.
+  // Do not reuse them.
+
+  // The tab is already controlled by another task (active or paused).
+  kTabOwnedByAnotherTask = 55,
+
+  // The action made the page open a file chooser, e.g. by clicking an
+  // `<input type=file>`. The native file picker was suppressed, since it cannot
+  // be operated by the actor; files should be uploaded with the file upload
+  // tool instead.
+  kFilePickerBlocked = 56,
+
   // Please see the comment above about adding new values.
 
   ///////////////////////////////////////////////////////////////////////
@@ -348,8 +360,8 @@ enum ActionResultCode {
   // The page changed before the credential selected by the user was filled.
   kLoginPageChangedDuringSelection = 905,
 
-  // The task is in a background tab and filling requires device reauth. The
-  // user needs to focus that tab first.
+  // Filling requires device reauth, but the task's page isn't focused, e.g.
+  // it's in a background tab or is a headless page.
   kLoginDeviceReauthRequired = 906,
 
   // The screen-lock-based authentication attempt failed (likely the user
@@ -654,6 +666,12 @@ enum ActionResultCode {
   // The target document is not the tab's main frame document. ExecuteJs only
   // runs in the main frame.
   kExecuteJsTargetNotMainFrame = 2303,
+
+  // An actor tool filled credentials, a one-time password, payment details, or
+  // personal information into the target document, or into another document
+  // that its script could access. ExecuteJs is blocked until those documents
+  // are navigated away.
+  kExecuteJsDocumentTainted = 2304,
 
   // Please see the comment above about adding new values.
 };

@@ -14,6 +14,7 @@
 
 #include "base/check.h"
 #include "base/check_op.h"
+#include "base/i18n/language_tag.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
@@ -35,7 +36,7 @@ namespace {
 // code. If the `profile` does not have a country code associated with it, falls
 // back to the country code corresponding to the `app_locale`.
 std::string GetRegion(const AutofillProfile& profile,
-                      std::string_view app_locale) {
+                      const base::i18n::LanguageTag& app_locale) {
   std::u16string country_code = profile.GetRawInfo(ADDRESS_HOME_COUNTRY);
   if (!country_code.empty())
     return base::UTF16ToASCII(country_code);
@@ -117,7 +118,7 @@ void PhoneNumber::SetRawInfoWithVerificationStatus(FieldType type,
 }
 
 void PhoneNumber::GetMatchingTypes(std::u16string_view text,
-                                   std::string_view app_locale,
+                                   const base::i18n::LanguageTag& app_locale,
                                    FieldTypeSet* matching_types) const {
   // Strip the common phone number non numerical characters before calling the
   // base matching type function. For example, the `text` "(514) 121-1523"
@@ -180,8 +181,9 @@ void PhoneNumber::GetMatchingTypes(std::u16string_view text,
 //   (650)2345678 -> 6502345678
 //   1-800-FLOWERS -> 18003569377
 // If the phone cannot be normalized, returns the stored value verbatim.
-std::u16string PhoneNumber::GetInfo(FieldType type,
-                                    std::string_view app_locale) const {
+std::u16string PhoneNumber::GetInfo(
+    FieldType type,
+    const base::i18n::LanguageTag& app_locale) const {
   UpdateCacheIfNeeded(app_locale);
 
   // When the phone number autofill has stored cannot be normalized, it
@@ -292,10 +294,11 @@ std::u16string PhoneNumber::GetInfo(FieldType type,
   }
 }
 
-bool PhoneNumber::SetInfoWithVerificationStatus(FieldType type,
-                                                std::u16string_view value,
-                                                std::string_view app_locale,
-                                                VerificationStatus status) {
+bool PhoneNumber::SetInfoWithVerificationStatus(
+    FieldType type,
+    std::u16string_view value,
+    const base::i18n::LanguageTag& app_locale,
+    VerificationStatus status) {
   SetRawInfoWithVerificationStatus(type, value, status);
 
   if (number_.empty()) {
@@ -320,7 +323,8 @@ VerificationStatus PhoneNumber::GetVerificationStatus(FieldType type) const {
   return VerificationStatus::kNoStatus;
 }
 
-void PhoneNumber::UpdateCacheIfNeeded(std::string_view app_locale) const {
+void PhoneNumber::UpdateCacheIfNeeded(
+    const base::i18n::LanguageTag& app_locale) const {
   std::string region = GetRegion(*profile_, app_locale);
   // To enable filling of country calling codes for nationally formatted
   // numbers, infer it from the `profile_`'s country information while parsing
@@ -445,7 +449,7 @@ std::optional<std::u16string> PhoneNumber::PhoneCombineHelper::GetRegionCode()
 // static
 bool PhoneNumber::ImportPhoneNumberToProfile(
     const PhoneNumber::PhoneCombineHelper& combined_phone,
-    std::string_view app_locale,
+    const base::i18n::LanguageTag& app_locale,
     AutofillProfile& profile) {
   // If the phone number only consists of a single component, the
   // `PhoneCombineHelper` won't try to parse it. This happens during `SetInfo()`

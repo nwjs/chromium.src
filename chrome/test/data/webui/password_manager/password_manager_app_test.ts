@@ -5,13 +5,13 @@
 import 'chrome://password-manager/password_manager.js';
 
 import type {PasswordManagerAppElement, TrustedVaultErrorDialogElement} from 'chrome://password-manager/password_manager.js';
-import {OpenWindowProxyImpl, Page, PasswordManagerActionableError, PasswordManagerImpl, PrefsBrowserProxy, PrefService, Router, UrlParam} from 'chrome://password-manager/password_manager.js';
+import {OpenWindowProxyImpl, Page, PasswordManagerActionableError, PasswordManagerImpl, PrefsBrowserProxy, PrefService, Router, TrustedVaultUnlockDialogAction, TrustedVaultUnlockDialogSource, UrlParam} from 'chrome://password-manager/password_manager.js';
 import {COLORS_CSS_SELECTOR} from 'chrome://resources/cr_components/color_change_listener/colors_css_updater.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
-import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
+import {fakeMetricsPrivate} from 'chrome://webui-test/metrics_test_support.js';
 import {TestOpenWindowProxy} from 'chrome://webui-test/test_open_window_proxy.js';
-import {eventToPromise, isVisible} from 'chrome://webui-test/test_util.js';
+import {eventToPromise, isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
 import {TestPasswordManagerProxy} from './test_password_manager_proxy.js';
 import {TestPrefsBrowserProxy} from './test_prefs_browser_proxy.js';
@@ -37,7 +37,7 @@ suite('PasswordManagerAppTest', function() {
     app = document.createElement('password-manager-app');
     document.body.appendChild(app);
     app.setNarrowForTesting(false);
-    return flushTasks();
+    return microtasksFinished();
   });
 
   test('check layout', function() {
@@ -64,25 +64,22 @@ suite('PasswordManagerAppTest', function() {
         'test', app.$.toolbar.$.mainToolbar.getSearchField().getValue());
   });
 
-  [Page.PASSWORDS, Page.CHECKUP, Page.SETTINGS].forEach(
-      page => test(`Clicking ${page} in the sidebar`, async () => {
-        const element =
-            app.$.sidebar.shadowRoot.querySelector<HTMLElement>(`#${page}`)!;
-        element.click();
-        await app.$.sidebar.$.menu.updateComplete;
-        const ironItem =
-            app.$.sidebar.shadowRoot.querySelector<HTMLElement>(`#${page}`)!;
-        assertTrue(ironItem.classList.contains('selected'));
-        if (page === Page.CHECKUP) {
-          assertEquals(
-              'true',
-              String(Router.getInstance().currentRoute.queryParameters.get(
-                  UrlParam.START_CHECK)));
-        }
-      }));
+  for (const page of [Page.PASSWORDS, Page.CHECKUP, Page.SETTINGS] as const) {
+    test(`Clicking ${page} in the sidebar`, async () => {
+      app.$.sidebar.$[page].click();
+      await app.$.sidebar.$.menu.updateComplete;
+      assertTrue(app.$.sidebar.$[page].classList.contains('selected'));
+      if (page === Page.CHECKUP) {
+        assertEquals(
+            'true',
+            String(Router.getInstance().currentRoute.queryParameters.get(
+                UrlParam.START_CHECK)));
+      }
+    });
+  }
 
   test('app drawer', async () => {
-    assertEquals(null, app.shadowRoot!.querySelector('#drawerSidebar'));
+    assertEquals(null, app.shadowRoot.querySelector('#drawerSidebar'));
     assertFalse(app.$.drawer.open);
 
     const drawerOpened = eventToPromise('cr-drawer-opened', app.$.drawer);
@@ -91,7 +88,7 @@ suite('PasswordManagerAppTest', function() {
 
     // Validate that dialog is open and menu is shown so it will animate.
     assertTrue(app.$.drawer.open);
-    assertTrue(!!app.shadowRoot!.querySelector('#drawerSidebar'));
+    assertTrue(!!app.shadowRoot.querySelector('#drawerSidebar'));
 
     const drawerClosed = eventToPromise('close', app.$.drawer);
     app.$.drawer.cancel();
@@ -100,13 +97,13 @@ suite('PasswordManagerAppTest', function() {
     // Drawer is closed, but menu is still stamped so
     // its contents remain visible as the drawer slides
     // out.
-    assertTrue(!!app.shadowRoot!.querySelector('#drawerSidebar'));
+    assertTrue(!!app.shadowRoot.querySelector('#drawerSidebar'));
   });
 
   test('drawer hides when enough space', async () => {
     app.setNarrowForTesting(true);
 
-    assertEquals(null, app.shadowRoot!.querySelector('#drawerSidebar'));
+    assertEquals(null, app.shadowRoot.querySelector('#drawerSidebar'));
     assertFalse(app.$.drawer.open);
 
     const drawerOpened = eventToPromise('cr-drawer-opened', app.$.drawer);
@@ -115,7 +112,7 @@ suite('PasswordManagerAppTest', function() {
 
     // Validate that dialog is open and menu is shown so it will animate.
     assertTrue(app.$.drawer.open);
-    assertTrue(!!app.shadowRoot!.querySelector('#drawerSidebar'));
+    assertTrue(!!app.shadowRoot.querySelector('#drawerSidebar'));
 
     const drawerClosed = eventToPromise('close', app.$.drawer);
     app.setNarrowForTesting(false);
@@ -124,7 +121,7 @@ suite('PasswordManagerAppTest', function() {
     // Drawer is closed, but menu is still stamped so
     // its contents remain visible as the drawer slides
     // out.
-    assertTrue(!!app.shadowRoot!.querySelector('#drawerSidebar'));
+    assertTrue(!!app.shadowRoot.querySelector('#drawerSidebar'));
   });
 
   test('Search navigates to Passwords and updates URL parameters', function() {
@@ -144,10 +141,7 @@ suite('PasswordManagerAppTest', function() {
   });
 
   test('Test help button', async function() {
-    const button =
-        app.$.toolbar.shadowRoot.querySelector<HTMLElement>('#helpButton');
-    assertTrue(!!button);
-    button.click();
+    app.$.toolbar.$.helpButton.click();
     const url = await openWindowProxy.whenCalled('openUrl');
     assertEquals(url, loadTimeData.getString('passwordManagerLearnMoreURL'));
   });
@@ -161,22 +155,21 @@ suite('PasswordManagerAppTest', function() {
     });
     Router.getInstance().navigateTo(Page.PASSWORD_DETAILS, group);
 
-    await flushTasks();
+    await microtasksFinished();
 
     assertFalse(app.$.toast.open);
     const detailsSection =
-        app.shadowRoot!.querySelector('password-details-section');
+        app.shadowRoot.querySelector('password-details-section');
     assertTrue(!!detailsSection);
 
     detailsSection.fire('password-removed', {
       removedFromStores: chrome.passwordsPrivate.PasswordStoreSet.DEVICE,
     });
+    await microtasksFinished();
 
     assertTrue(app.$.toast.open);
-    const undoButton = app.shadowRoot!.querySelector<HTMLElement>('#undo');
-    assertTrue(!!undoButton);
-    assertFalse(undoButton.hidden);
-    undoButton.click();
+    assertFalse(app.$.undo.hidden);
+    app.$.undo.click();
 
     await passwordManager.whenCalled('undoRemoveSavedPasswordOrException');
   });
@@ -190,21 +183,20 @@ suite('PasswordManagerAppTest', function() {
     });
     Router.getInstance().navigateTo(Page.PASSWORD_DETAILS, group);
 
-    await flushTasks();
+    await microtasksFinished();
 
     assertFalse(app.$.toast.open);
     const detailsSection =
-        app.shadowRoot!.querySelector('password-details-section');
+        app.shadowRoot.querySelector('password-details-section');
     assertTrue(!!detailsSection);
 
     detailsSection.fire('passkey-removed');
+    await microtasksFinished();
 
     assertTrue(app.$.toast.open);
 
     // The undo button should be hidden for passkeys.
-    const undoButton = app.shadowRoot!.querySelector<HTMLElement>('#undo');
-    assertTrue(!!undoButton);
-    assertTrue(undoButton.hidden);
+    assertTrue(app.$.undo.hidden);
   });
 
   // TODO(crbug.com/408513732): Re-enable this test once the flakiness is fixed.
@@ -218,25 +210,21 @@ suite('PasswordManagerAppTest', function() {
     });
     Router.getInstance().navigateTo(Page.PASSWORD_DETAILS, group);
 
-    await flushTasks();
+    await microtasksFinished();
 
     assertFalse(app.$.toast.open);
     const detailsSection =
-        app.shadowRoot!.querySelector('password-details-section');
+        app.shadowRoot.querySelector('password-details-section');
     assertTrue(!!detailsSection);
-    await flushTasks();
+    await microtasksFinished();
     detailsSection.fire('passwords-moved', {
       accountEmail: testEmail,
       numberOfPasswords: 1,
     });
-    await flushTasks();
+    await microtasksFinished();
     assertTrue(app.$.toast.open);
-    const button = app.shadowRoot!.querySelector<HTMLElement>('#undo');
-    assertTrue(!!button);
-    assertFalse(isVisible(button));
-    assertTrue(app.$.toast.querySelector<HTMLElement>(
-                              '#toast-message')!.textContent.trim()
-                   .includes(testEmail));
+    assertFalse(isVisible(app.$.undo));
+    assertTrue(app.$.toastMessage.textContent.trim().includes(testEmail));
   });
 
   test('Only one toast is visible', async () => {
@@ -249,18 +237,18 @@ suite('PasswordManagerAppTest', function() {
     Router.getInstance().navigateTo(Page.PASSWORD_DETAILS, group);
     const VALUE_COPIED_TOAST_LABEL = 'Username copied!';
 
-    await flushTasks();
+    await microtasksFinished();
 
     assertFalse(app.$.toast.open);
     const detailsSection =
-        app.shadowRoot!.querySelector('password-details-section');
+        app.shadowRoot.querySelector('password-details-section');
     assertTrue(!!detailsSection);
 
     // Copy password.
     detailsSection.fire('value-copied', {
       toastMessage: 'Password copied!',
     });
-    await flushTasks();
+    await microtasksFinished();
     assertTrue(app.$.toast.open);
 
     // Copy username.
@@ -268,16 +256,13 @@ suite('PasswordManagerAppTest', function() {
       toastMessage: VALUE_COPIED_TOAST_LABEL,
     });
 
-    await flushTasks();
-    assertEquals(app.shadowRoot!.querySelectorAll('cr-toast').length, 1);
+    await microtasksFinished();
+    assertEquals(app.shadowRoot.querySelectorAll('cr-toast').length, 1);
     assertTrue(app.$.toast.open);
 
-    const button = app.shadowRoot!.querySelector<HTMLElement>('#undo');
-    assertTrue(!!button);
-    assertFalse(isVisible(button));
-    assertTrue(app.$.toast.querySelector<HTMLElement>(
-                              '#toast-message')!.textContent.trim()
-                   .includes(VALUE_COPIED_TOAST_LABEL));
+    assertFalse(isVisible(app.$.undo));
+    assertTrue(app.$.toastMessage.textContent.trim().includes(
+        VALUE_COPIED_TOAST_LABEL));
   });
 
   // TODO(crbug.com/331450809): This test is flaky.
@@ -291,24 +276,17 @@ suite('PasswordManagerAppTest', function() {
     });
     Router.getInstance().navigateTo(Page.SETTINGS, group);
 
-    await flushTasks();
+    await microtasksFinished();
 
     assertFalse(app.$.toast.open);
-    const settingsSection = app.shadowRoot!.querySelector('settings-section');
-    assertTrue(!!settingsSection);
-    await flushTasks();
-    settingsSection.fire('passwords-moved', {
+    app.$.settings.fire('passwords-moved', {
       accountEmail: testEmail,
       numberOfPasswords: 1,
     });
-    await flushTasks();
+    await microtasksFinished();
     assertTrue(app.$.toast.open);
-    const button = app.shadowRoot!.querySelector<HTMLElement>('#undo');
-    assertTrue(!!button);
-    assertFalse(isVisible(button));
-    assertTrue(app.$.toast.querySelector<HTMLElement>(
-                              '#toast-message')!.textContent.trim()
-                   .includes(testEmail));
+    assertFalse(isVisible(app.$.undo));
+    assertTrue(app.$.toastMessage.textContent.trim().includes(testEmail));
   });
 
   // TODO(crbug.com/331450809): This test is flaky.
@@ -322,55 +300,42 @@ suite('PasswordManagerAppTest', function() {
     });
     Router.getInstance().navigateTo(Page.PASSWORDS, group);
 
-    await flushTasks();
+    await microtasksFinished();
 
     assertFalse(app.$.toast.open);
-    const passwordsSection = app.shadowRoot!.querySelector('passwords-section');
-    assertTrue(!!passwordsSection);
 
-    passwordsSection.fire('passwords-moved', {
+    app.$.passwords.fire('passwords-moved', {
       accountEmail: testEmail,
       numberOfPasswords: 1,
     });
-    await flushTasks();
+    await microtasksFinished();
     assertTrue(app.$.toast.open);
-    const button = app.shadowRoot!.querySelector<HTMLElement>('#undo');
-    assertTrue(!!button);
-    assertFalse(isVisible(button));
-    assertTrue(app.$.toast.querySelector<HTMLElement>(
-                              '#toast-message')!.textContent.trim()
-                   .includes(testEmail));
+    assertFalse(isVisible(app.$.undo));
+    assertTrue(app.$.toastMessage.textContent.trim().includes(testEmail));
   });
 
   // TODO(crbug.com/408513732): Re-enable this test once the flakiness is fixed.
   test.skip('import can be triggered from empty state', async function() {
     // This is done to avoid flakiness.
     Router.getInstance().navigateTo(Page.PASSWORDS);
-    await flushTasks();
+    await microtasksFinished();
 
     assertEquals(Page.PASSWORDS, Router.getInstance().currentRoute.page);
 
-    const passwordsSection = app.shadowRoot!.querySelector('passwords-section');
-    assertTrue(!!passwordsSection);
-    const importLink = passwordsSection.$.importPasswords.querySelector('a');
+    const importLink = app.$.passwords.$.importPasswords.querySelector('a');
     assertTrue(!!importLink);
 
     // Should redirect ot Settings page.
     importLink.click();
-    await flushTasks();
+    await microtasksFinished();
 
     assertEquals(Page.SETTINGS, Router.getInstance().currentRoute.page);
-    const settingsSection = app.shadowRoot!.querySelector('settings-section');
-    assertTrue(!!settingsSection);
-    await flushTasks();
 
     const importer =
-        settingsSection.shadowRoot.querySelector('passwords-importer');
+        app.$.settings.shadowRoot.querySelector('passwords-importer');
     assertTrue(!!importer);
 
-    const spinner = importer.shadowRoot.querySelector('.spinner');
-    assertTrue(!!spinner);
-    assertTrue(isVisible(spinner));
+    assertTrue(isVisible(importer.$.spinner));
   });
 
   test(
@@ -384,23 +349,23 @@ suite('PasswordManagerAppTest', function() {
   test('change password page', async function() {
     // Simulate direct navigation.
     Router.getInstance().navigateTo(Page.PASSWORD_CHANGE);
-    await flushTasks();
+    await microtasksFinished();
 
     const passwordsSection =
-        app.shadowRoot!.querySelector('password-change-details');
+        app.shadowRoot.querySelector('password-change-details');
     assertTrue(!!passwordsSection);
     passwordsSection?.$.back.click();
-    await flushTasks();
+    await microtasksFinished();
 
     assertEquals(Page.SETTINGS, Router.getInstance().currentRoute.page);
   });
 
   test('opens trusted vault error dialog when locked', async function() {
     app.actionableError = PasswordManagerActionableError.kTrustedVaultKeyNeeded;
-    await flushTasks();
+    await microtasksFinished();
 
     const errorDialog =
-        app.shadowRoot!.querySelector<TrustedVaultErrorDialogElement>(
+        app.shadowRoot.querySelector<TrustedVaultErrorDialogElement>(
             'trusted-vault-error-dialog');
     assertTrue(!!errorDialog);
     assertTrue(errorDialog.$.dialog.open);
@@ -412,34 +377,141 @@ suite('PasswordManagerAppTest', function() {
         loadTimeData.overrideValues({enableTrustedVaultUnlock: false});
         app.actionableError =
             PasswordManagerActionableError.kTrustedVaultKeyNeeded;
-        await flushTasks();
+        await microtasksFinished();
 
         assertFalse(
-            !!app.shadowRoot!.querySelector('trusted-vault-error-dialog'));
+            !!app.shadowRoot.querySelector('trusted-vault-error-dialog'));
       });
 
   test(
       'does not open trusted vault error dialog for different actionable error',
       async function() {
         app.actionableError = PasswordManagerActionableError.kNoError;
-        await flushTasks();
+        await microtasksFinished();
 
         assertFalse(
-            !!app.shadowRoot!.querySelector('trusted-vault-error-dialog'));
+            !!app.shadowRoot.querySelector('trusted-vault-error-dialog'));
       });
 
   test('opens unlock dialog on show event', async function() {
-    app.dispatchEvent(new CustomEvent('show-trusted-vault-error-dialog', {
-      bubbles: true,
-      composed: true,
-    }));
-    await flushTasks();
+    app.fire('show-trusted-vault-error-dialog', {
+      source: TrustedVaultUnlockDialogSource.ADD_PASSWORD,
+    });
+    await microtasksFinished();
 
     const errorDialog =
-        app.shadowRoot!.querySelector<TrustedVaultErrorDialogElement>(
+        app.shadowRoot.querySelector<TrustedVaultErrorDialogElement>(
             'trusted-vault-error-dialog');
     assertTrue(!!errorDialog);
     assertTrue(errorDialog.$.dialog.open);
+    assertEquals(
+        TrustedVaultUnlockDialogSource.ADD_PASSWORD, errorDialog.source);
+  });
+
+  [TrustedVaultUnlockDialogSource.ADD_PASSWORD,
+   TrustedVaultUnlockDialogSource.IMPORT,
+  ].forEach(source => {
+    test(
+        `records shown with source ${source} from show event`,
+        async function() {
+          const metrics = fakeMetricsPrivate();
+          app.fire('show-trusted-vault-error-dialog', {source});
+          await microtasksFinished();
+
+          const prefix = 'PasswordManager.TrustedVaultUnlockDialog.Action.';
+          assertEquals(
+              1,
+              metrics.count(
+                  prefix + source, TrustedVaultUnlockDialogAction.SHOWN));
+          assertEquals(
+              0,
+              metrics.count(
+                  prefix + TrustedVaultUnlockDialogSource.AUTO_ON_LOAD));
+        });
+  });
+
+  test('records shown with AutoOnLoad source when locked', async function() {
+    const metrics = fakeMetricsPrivate();
+    app.actionableError = PasswordManagerActionableError.kTrustedVaultKeyNeeded;
+    await microtasksFinished();
+
+    const errorDialog =
+        app.shadowRoot.querySelector<TrustedVaultErrorDialogElement>(
+            'trusted-vault-error-dialog');
+    assertTrue(!!errorDialog);
+    assertEquals(
+        TrustedVaultUnlockDialogSource.AUTO_ON_LOAD, errorDialog.source);
+    assertEquals(
+        1,
+        metrics.count(
+            'PasswordManager.TrustedVaultUnlockDialog.Action.AutoOnLoad',
+            TrustedVaultUnlockDialogAction.SHOWN));
+  });
+
+  test(
+      'keeps source of already shown dialog on subsequent show event',
+      async function() {
+        const metrics = fakeMetricsPrivate();
+        app.actionableError =
+            PasswordManagerActionableError.kTrustedVaultKeyNeeded;
+        await microtasksFinished();
+
+        app.fire('show-trusted-vault-error-dialog', {
+          source: TrustedVaultUnlockDialogSource.IMPORT,
+        });
+        await microtasksFinished();
+
+        const errorDialog =
+            app.shadowRoot.querySelector<TrustedVaultErrorDialogElement>(
+                'trusted-vault-error-dialog');
+        assertTrue(!!errorDialog);
+        assertEquals(
+            TrustedVaultUnlockDialogSource.AUTO_ON_LOAD, errorDialog.source);
+        assertEquals(
+            1,
+            metrics.count(
+                'PasswordManager.TrustedVaultUnlockDialog.Action.AutoOnLoad',
+                TrustedVaultUnlockDialogAction.SHOWN));
+        assertEquals(
+            0,
+            metrics.count(
+                'PasswordManager.TrustedVaultUnlockDialog.Action.Import'));
+      });
+
+  test('uses new source when dialog is reopened', async function() {
+    const metrics = fakeMetricsPrivate();
+    app.actionableError = PasswordManagerActionableError.kTrustedVaultKeyNeeded;
+    await microtasksFinished();
+
+    let errorDialog =
+        app.shadowRoot.querySelector<TrustedVaultErrorDialogElement>(
+            'trusted-vault-error-dialog');
+    assertTrue(!!errorDialog);
+    const whenClosed = eventToPromise('close', errorDialog);
+    errorDialog.$.cancelButton.click();
+    await whenClosed;
+    await microtasksFinished();
+    assertFalse(!!app.shadowRoot.querySelector('trusted-vault-error-dialog'));
+
+    app.fire('show-trusted-vault-error-dialog', {
+      source: TrustedVaultUnlockDialogSource.IMPORT,
+    });
+    await microtasksFinished();
+
+    errorDialog = app.shadowRoot.querySelector<TrustedVaultErrorDialogElement>(
+        'trusted-vault-error-dialog');
+    assertTrue(!!errorDialog);
+    assertEquals(TrustedVaultUnlockDialogSource.IMPORT, errorDialog.source);
+    assertEquals(
+        1,
+        metrics.count(
+            'PasswordManager.TrustedVaultUnlockDialog.Action.AutoOnLoad',
+            TrustedVaultUnlockDialogAction.DISMISSED));
+    assertEquals(
+        1,
+        metrics.count(
+            'PasswordManager.TrustedVaultUnlockDialog.Action.Import',
+            TrustedVaultUnlockDialogAction.SHOWN));
   });
 });
 
@@ -464,7 +536,7 @@ suite('WebuiRefresh2026', function() {
   function createApp() {
     app = document.createElement('password-manager-app');
     document.body.appendChild(app);
-    return flushTasks();
+    return microtasksFinished();
   }
 
   test('Enabled', async () => {

@@ -68,6 +68,10 @@
 #include "ui/views/widget/desktop_aura/desktop_window_tree_host_linux.h"
 #endif
 
+#if BUILDFLAG(IS_CHROMEOS)
+#include "chrome/browser/chromeos/policy/dlp/dlp_content_tab_helper.h"
+#endif
+
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 #include "chrome/browser/extensions/chrome_extension_web_contents_observer.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
@@ -259,8 +263,15 @@ class DocumentPipHostTest : public ChromeViewsTestBase {
 
   content::WebContents* opener() { return opener_web_contents_.get(); }
 
+  views::View* GetContentsView(DocumentPipHost* host) {
+    return static_cast<DocumentPipWidgetDelegate*>(
+               host->GetWidget()->widget_delegate())
+        ->GetDocumentPipContentsView();
+  }
+
   // Creates a DocumentPipHost attached to the opener with a PiP widget open.
-  DocumentPipHost* CreateHostAndOpenPipWindow() {
+  DocumentPipHost* CreateHostAndOpenPipWindow(
+      DocumentPipShowMode show_mode = DocumentPipShowMode::kActivate) {
     DocumentPipHost::CreateForWebContents(opener());
     auto* host = DocumentPipHost::FromWebContents(opener());
     auto child =
@@ -275,8 +286,9 @@ class DocumentPipHostTest : public ChromeViewsTestBase {
         ->CalculateInitialPictureInPictureWindowBounds(
             MakeDefaultPipOptions(),
             display::Screen::Get()->GetPrimaryDisplay());
-    host->CreateAndShowPipWindow(std::move(child), MakeDefaultPipOptions(),
-                                 MakeDefaultInitialBounds());
+    EXPECT_TRUE(
+        host->CreateAndShowPipWindow(std::move(child), MakeDefaultPipOptions(),
+                                     MakeDefaultInitialBounds(), show_mode));
     return host;
   }
 
@@ -330,6 +342,19 @@ TEST_F(DocumentPipHostTest, AttachesRecentlyAudibleHelperToChildWebContents) {
   audible_helper->SetRecentlyAudibleForTesting();
   EXPECT_TRUE(audible_helper->WasRecentlyAudible());
 }
+
+#if BUILDFLAG(IS_CHROMEOS)
+TEST_F(DocumentPipHostTest, AttachesDlpContentTabHelperToChildWebContents) {
+  auto ignore_dlp_rules_manager =
+      policy::DlpContentTabHelper::IgnoreDlpRulesManagerForTesting();
+
+  DocumentPipHost* host = CreateHostAndOpenPipWindow();
+  ASSERT_TRUE(host);
+
+  EXPECT_NE(nullptr, policy::DlpContentTabHelper::FromWebContents(
+                         host->GetChildWebContents()));
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 namespace {
@@ -453,7 +478,7 @@ TEST_F(DocumentPipHostTest, ExtensionWindowSerializationScrubsTabMetadata) {
   auto value = controller->CreateWindowValueForExtension(
       nullptr, WindowController::kDontPopulateTabs, context);
   EXPECT_EQ(controller->GetWindowId(), value.FindInt("id"));
-  EXPECT_EQ("popup", *value.FindString("type"));
+  EXPECT_EQ("normal", *value.FindString("type"));
   EXPECT_EQ("normal", *value.FindString("state"));
   EXPECT_EQ(false, value.FindBool("incognito"));
   EXPECT_EQ(true, value.FindBool("alwaysOnTop"));
@@ -508,10 +533,10 @@ TEST_F(DocumentPipHostTest, ExtensionWindowVisibilityAndOptionsWithoutBrowser) {
   using extensions::WindowController;
   EXPECT_TRUE(
       controller->MatchesFilter(WindowController::GetFilterFromWindowTypes(
-          {extensions::api::windows::WindowType::kPopup})));
+          {extensions::api::windows::WindowType::kNormal})));
   EXPECT_FALSE(
       controller->MatchesFilter(WindowController::GetFilterFromWindowTypes(
-          {extensions::api::windows::WindowType::kNormal})));
+          {extensions::api::windows::WindowType::kPopup})));
 }
 
 TEST_F(DocumentPipHostTest,
@@ -521,16 +546,101 @@ TEST_F(DocumentPipHostTest,
   auto* controller = FindExtensionWindow(host->GetSessionId().id());
   ASSERT_TRUE(controller);
   observer.bounds_changed = 0;
+
+  // Initial bounds are seeded when the controller is created, so a redundant
+  // callback with unchanged bounds does not emit a duplicate notification.
+  host->OnWidgetBoundsChanged(host->GetWidget(),
+                              host->GetWidget()->GetWindowBoundsInScreen());
+  EXPECT_EQ(0, observer.bounds_changed);
+
   const gfx::Rect bounds(45, 55, 450, 350);
   controller->window()->SetBounds(bounds);
   EXPECT_EQ(bounds, controller->window()->GetBounds());
-  EXPECT_GT(observer.bounds_changed, 0);
+  EXPECT_EQ(1, observer.bounds_changed);
+
+  // Duplicate bounds updates are suppressed.
+  host->GetWidget()->SetBounds(bounds);
+  host->OnWidgetBoundsChanged(host->GetWidget(), bounds);
+  EXPECT_EQ(1, observer.bounds_changed);
 
   // Native activation delivery varies by platform; drive both host callbacks.
   observer.focus_changes.clear();
   host->OnWidgetActivationChanged(host->GetWidget(), false);
   host->OnWidgetActivationChanged(host->GetWidget(), true);
   EXPECT_EQ((std::vector<bool>{false, true}), observer.focus_changes);
+}
+
+TEST_F(DocumentPipHostTest, ExtensionWindowCoalescesUserBoundsChanges) {
+  PipExtensionWindowObserver observer;
+  auto* host = CreateHostAndOpenPipWindow();
+  views::Widget* widget = host->GetWidget();
+  ASSERT_TRUE(widget);
+  ASSERT_TRUE(FindExtensionWindow(host->GetSessionId().id()));
+  observer.bounds_changed = 0;
+
+  TestModalDialogHostObserver modal_observer;
+  host->AddObserver(&modal_observer);
+
+  // During an interactive user move/resize, extension bounds notifications are
+  // suppressed while modal dialog repositioning still updates live.
+  widget->OnNativeWidgetBeginUserBoundsChange();
+  const gfx::Rect step1_bounds(50, 60, 420, 310);
+  const gfx::Rect step2_bounds(70, 80, 460, 340);
+  widget->SetBounds(step1_bounds);
+  EXPECT_EQ(0, observer.bounds_changed);
+  const int modal_updates_after_step1 =
+      modal_observer.on_position_requires_update_count();
+  EXPECT_GT(modal_updates_after_step1, 0);
+
+  widget->SetBounds(step2_bounds);
+  EXPECT_EQ(0, observer.bounds_changed);
+  EXPECT_GT(modal_observer.on_position_requires_update_count(),
+            modal_updates_after_step1);
+
+  widget->OnNativeWidgetEndUserBoundsChange();
+  EXPECT_EQ(1, observer.bounds_changed);
+  EXPECT_EQ(step2_bounds, widget->GetWindowBoundsInScreen());
+
+  // A user drag that returns to the starting bounds before ending does not emit
+  // a redundant notification.
+  widget->OnNativeWidgetBeginUserBoundsChange();
+  widget->SetBounds(step1_bounds);
+  widget->SetBounds(step2_bounds);
+  EXPECT_EQ(1, observer.bounds_changed);
+  widget->OnNativeWidgetEndUserBoundsChange();
+  EXPECT_EQ(1, observer.bounds_changed);
+
+  host->RemoveObserver(&modal_observer);
+}
+
+TEST_F(DocumentPipHostTest,
+       ExtensionWindowCloseMidUserBoundsChangeResetsStateForReopen) {
+  PipExtensionWindowObserver observer;
+  auto* host = CreateHostAndOpenPipWindow();
+  views::Widget* widget = host->GetWidget();
+  ASSERT_TRUE(widget);
+  observer.bounds_changed = 0;
+
+  // Begin an interactive user bounds change and close the window without ending
+  // the drag loop.
+  widget->OnNativeWidgetBeginUserBoundsChange();
+  widget->SetBounds(gfx::Rect(60, 70, 430, 320));
+  EXPECT_EQ(0, observer.bounds_changed);
+  host->Close();
+  ASSERT_EQ(nullptr, host->GetWidget());
+
+  // Late begin/end callbacks when no widget is open must be safe no-ops.
+  host->OnWindowBeginUserBoundsChange();
+  host->OnWindowEndUserBoundsChange();
+  EXPECT_EQ(0, observer.bounds_changed);
+
+  // Reopening a new PiP window on the same host must start with clean bounds
+  // tracking state so subsequent programmatic bounds changes notify normally.
+  EXPECT_EQ(host, CreateHostAndOpenPipWindow());
+  observer.bounds_changed = 0;
+  const gfx::Rect reopened_bounds(85, 95, 470, 360);
+  host->GetWidget()->SetBounds(reopened_bounds);
+  EXPECT_EQ(1, observer.bounds_changed);
 }
 
 TEST_F(DocumentPipHostTest, ExtensionWindowControllerUsesHostWidget) {
@@ -875,7 +985,8 @@ TEST_F(DocumentPipHostTest, ReopenAfterClose) {
   auto new_child =
       content::WebContentsTester::CreateTestWebContents(&profile_, nullptr);
   host->CreateAndShowPipWindow(std::move(new_child), MakeDefaultPipOptions(),
-                               MakeDefaultInitialBounds());
+                               MakeDefaultInitialBounds(),
+                               DocumentPipShowMode::kActivate);
 
   EXPECT_TRUE(host->GetWidget());
   EXPECT_TRUE(host->GetChildWebContents());
@@ -1156,6 +1267,28 @@ TEST_F(DocumentPipHostTest, OpenPipWindowFocusesContents) {
   if (!host->GetWidget()->IsActive()) {
     host->OnWidgetActivationChanged(host->GetWidget(), /*active=*/true);
   }
+  EXPECT_TRUE(contents_view->HasFocus() ||
+              contents_view->Contains(
+                  host->GetWidget()->GetFocusManager()->GetFocusedView()) ||
+              contents_view->Contains(
+                  host->GetWidget()->GetFocusManager()->GetStoredFocusView()));
+}
+
+// A window opened inactive (e.g. by Auto PiP) must not focus its contents until
+// it is activated; the first activation afterwards restores focus as usual.
+TEST_F(DocumentPipHostTest, OpenPipWindowInactiveDoesNotFocusContents) {
+  DocumentPipHost* host =
+      CreateHostAndOpenPipWindow(DocumentPipShowMode::kInactive);
+  ASSERT_TRUE(host);
+
+  auto* contents_view = GetContentsView(host);
+  ASSERT_TRUE(contents_view);
+  EXPECT_FALSE(host->GetWidget()->IsActive());
+  EXPECT_FALSE(contents_view->HasFocus());
+
+  host->OnWidgetActivationChanged(host->GetWidget(), /*active=*/true);
+  // Whether the focus manager reports the view as focused or only as stored
+  // depends on whether the platform activates the test widget synchronously.
   EXPECT_TRUE(contents_view->HasFocus() ||
               contents_view->Contains(
                   host->GetWidget()->GetFocusManager()->GetFocusedView()) ||
@@ -1847,8 +1980,9 @@ TEST_F(DocumentPipHostTest, CreateAndShowPipWindow_NoOpWhileAlreadyOpen) {
   auto second_child =
       content::WebContentsTester::CreateTestWebContents(&profile_, nullptr);
   content::WebContentsDestroyedWatcher second_child_watcher(second_child.get());
-  host->CreateAndShowPipWindow(std::move(second_child), MakeDefaultPipOptions(),
-                               MakeDefaultInitialBounds());
+  EXPECT_FALSE(host->CreateAndShowPipWindow(
+      std::move(second_child), MakeDefaultPipOptions(),
+      MakeDefaultInitialBounds(), DocumentPipShowMode::kActivate));
 
   // The existing widget/child are unchanged, and the second child was
   // dropped.

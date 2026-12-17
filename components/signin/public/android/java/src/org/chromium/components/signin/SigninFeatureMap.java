@@ -34,24 +34,8 @@ public final class SigninFeatureMap extends FeatureMap {
                     SigninFeatures.MIGRATE_ACCOUNT_MANAGER_DELEGATE,
                     /* defaultValue= */ false,
                     /* defaultValueInTests= */ true);
-    public static final CachedFlag sProfileDiscOnAllPages =
-            new CachedFlag(
-                    sInstance,
-                    SigninFeatures.PROFILE_DISC_ON_ALL_PAGES,
-                    /* defaultValue= */ true,
-                    /* defaultValueInTests= */ true);
-    public static final CachedFlag sSigninLevelUpButton =
-            new CachedFlag(
-                    sInstance,
-                    SigninFeatures.SIGNIN_LEVEL_UP_BUTTON,
-                    /* defaultValue= */ true,
-                    /* defaultValueInTests= */ true);
     public static final List<CachedFlag> sCachedFlags =
-            List.of(
-                    sFullscreenSigninMediatorStateMachine,
-                    sMigrateAccountManagerDelegate,
-                    sProfileDiscOnAllPages,
-                    sSigninLevelUpButton);
+            List.of(sFullscreenSigninMediatorStateMachine, sMigrateAccountManagerDelegate);
 
     /**
      * Returns whether the activityless sign-in is enabled for all entry points.
@@ -64,20 +48,27 @@ public final class SigninFeatureMap extends FeatureMap {
     }
 
     /**
-     * Returns whether the AI tier ring is enabled on the settings account surfaces: the Main
-     * Settings account row and the Account page card. Their layouts and avatar sizes depend on it.
+     * Returns whether the AI tier ring follow-up is enabled, which shows the ring on the settings
+     * account surfaces: the Main Settings account row and the Account page card, and on the
+     * identity card of the toolbar account menu. Their layouts and avatar sizes depend on it.
      *
      * <p>Needs both {@link SigninFeatures#ENABLE_AI_SUBSCRIPTION_AVATAR_RING} and {@link
      * SigninFeatures#AI_SUBSCRIPTION_AVATAR_RING_FOLLOWUP}.
      */
-    public boolean isAiTierRingInSettingsEnabled() {
+    public boolean isAiTierRingFollowupEnabled() {
         return isEnabledInNative(SigninFeatures.ENABLE_AI_SUBSCRIPTION_AVATAR_RING)
                 && isEnabledInNative(SigninFeatures.AI_SUBSCRIPTION_AVATAR_RING_FOLLOWUP);
     }
 
     /**
-     * @return the singleton SigninFeatureMap.
+     * Returns whether the avatar of the Account page gets an edit badge and opens the Google
+     * Account profile picture picker when tapped.
      */
+    public boolean isGaiaAndAvatarCustomizationEnabled() {
+        return isEnabledInNative(SigninFeatures.GAIA_AND_AVATAR_CUSTOMIZATION);
+    }
+
+    /** Returns the singleton SigninFeatureMap. */
     public static SigninFeatureMap getInstance() {
         return sInstance;
     }

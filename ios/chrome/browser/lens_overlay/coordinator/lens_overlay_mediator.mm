@@ -78,7 +78,7 @@ typedef NS_ENUM(NSUInteger, LensOverlayFilterState) {
   base::WeakPtr<WebStateList> _webStateList;
   // Bridge for observing WebStateList events.
   std::unique_ptr<WebStateListObserverBridge> _webStateListObserverBridge;
-  // The web state associated with the Lens Overlay invokation.
+  // The web state associated with the Lens Overlay invocation.
   base::WeakPtr<web::WebState> _associatedWebState;
 }
 
@@ -512,9 +512,9 @@ typedef NS_ENUM(NSUInteger, LensOverlayFilterState) {
     return;
   }
 
-  std::string encodedString;
-  Base64UrlEncode(base::apple::NSDataToSpan(result.suggestSignals),
-                  base::Base64UrlEncodePolicy::INCLUDE_PADDING, &encodedString);
+  std::string encodedString =
+      base::Base64UrlEncode(base::apple::NSDataToSpan(result.suggestSignals),
+                            base::Base64UrlEncodePolicy::INCLUDE_PADDING);
 
   if (!encodedString.empty()) {
     lens::proto::LensOverlaySuggestInputs response;

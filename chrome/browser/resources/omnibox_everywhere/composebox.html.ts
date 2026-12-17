@@ -91,23 +91,74 @@ ${this.errorMessage ? html`
                 part="context-menu-and-tools"
                 @mousedown="${this.onContextMenuContainerMousedown}"
                 @click="${this.onContextMenuContainerClick}">
-              ${hasAllowedInputs(this.inputState, this.usePecApi) ? html`
-                <cr-composebox-contextual-entrypoint-button
-                    id="contextEntrypoint" part="composebox-entrypoint"
-                    exportparts="context-menu-entrypoint-icon,
-                                     entrypoint-button"
-                    class="upload-button no-overlap"
-                    .inputState="${this.inputState}"
-                    .sharedTabs="${this.getSharedTabs()}"
-                    .restoredTabs="${this.aimThreadRestoredTabs}"
-                    .smartTabSharingActive="${this.smartTabSharingActive}"
-                    .energyEffectAnimationEnabled="${
-                        this.energyEffectAnimationEnabled}"
-                    ?show-context-menu-description="${
-                        this.showContextMenuDescription}"
-                    @context-menu-entrypoint-click="${
-                        this.onContextMenuEntrypointClick_}">
-                </cr-composebox-contextual-entrypoint-button>
+              ${hasAllowedInputs(this.inputState) ? html`
+                ${this.omniboxEverywhereUnboundedEnabled ? html`
+                  <cr-composebox-contextual-entrypoint-and-menu
+                      id="contextEntrypoint" part="composebox-entrypoint"
+                      exportparts="context-menu-entrypoint-icon,
+                                   entrypoint-button"
+                      class="upload-button no-overlap"
+                      .inputState="${this.inputState}"
+                      .smartTabSharingActive="${this.smartTabSharingActive}"
+                      .smartTabSharingVisible="${this.smartTabSharingVisible}"
+                      .shareTabsFlyoutOpen="${this.shareTabsFlyoutOpen}"
+                      .contextManagementInComposeboxEnabled="${
+                          this.contextManagementInComposeboxEnabled}"
+                      .composeboxContextMenuTooltipsEnabled="${
+                          this.composeboxContextMenuTooltipsEnabled}"
+                      .searchboxLayoutMode="${this.searchboxLayoutMode}"
+                      .tabSuggestions="${this.tabSuggestions}"
+                      .tabSuggestionsState="${this.tabSuggestionsState}"
+                      .recentTabId="${this.recentTabId}"
+                      .hasImageFiles="${this.hasImageFiles()}"
+                      .selectedTabIds="${this.addedTabsIds}"
+                      .aimThreadRestoredTabs="${this.aimThreadRestoredTabs}"
+                      .fileNum="${this.attachedContext.size}"
+                      .nonTabFileNum="${this.getNonTabFileNum()}"
+                      .sharedTabs="${this.getSharedTabs()}"
+                      .energyEffectAnimationEnabled="${
+                          this.energyEffectAnimationEnabled}"
+                      .unboundedMenuEnabled="${true}"
+                      ?show-context-menu-description="${
+                          this.showContextMenuDescription}"
+                      @add-tab-context="${this.onAddTabContext}"
+                      @delete-tab-context="${this.onDeleteTabContext}"
+                      @tool-click="${this.onToolClick}"
+                      @model-click="${this.onModelClick}"
+                      @get-tab-preview="${this.onGetTabPreview}"
+                      @wait-for-tab-load="${this.onWaitForTabLoad}"
+                      @context-menu-entrypoint-click="${
+                          this.onContextMenuEntrypointClick_}"
+                      @context-menu-closed="${this.onContextMenuClosed}"
+                      @context-menu-opened="${this.onContextMenuOpened}"
+                      @open-image-upload="${this.onOpenImageUpload_}"
+                      @open-file-upload="${this.onOpenFileUpload_}"
+                      @open-drive-upload="${this.onOpenDriveUpload_}"
+                      @smart-tab-sharing-active-changed="${
+                          this.onSmartTabSharingActiveChanged}"
+                      @share-tabs-flyout-open-changed="${
+                          this.onShareTabsFlyoutOpenChanged}"
+                      @request-tab-suggestions-load="${
+                          this.onRequestTabSuggestionsLoad}">
+                  </cr-composebox-contextual-entrypoint-and-menu>
+                ` : html`
+                  <cr-composebox-contextual-entrypoint-button
+                      id="contextEntrypoint" part="composebox-entrypoint"
+                      exportparts="context-menu-entrypoint-icon,
+                                   entrypoint-button"
+                      class="upload-button no-overlap"
+                      .inputState="${this.inputState}"
+                      .sharedTabs="${this.getSharedTabs()}"
+                      .restoredTabs="${this.aimThreadRestoredTabs}"
+                      .smartTabSharingActive="${this.smartTabSharingActive}"
+                      .energyEffectAnimationEnabled="${
+                          this.energyEffectAnimationEnabled}"
+                      ?show-context-menu-description="${
+                          this.showContextMenuDescription}"
+                      @context-menu-entrypoint-click="${
+                          this.onContextMenuEntrypointClick_}">
+                  </cr-composebox-contextual-entrypoint-button>
+                `}
               ` : ''}
               ${this.inToolMode ? html`
                 <cr-composebox-tool-chip exportparts="tool-chip-label"
@@ -134,9 +185,42 @@ ${this.errorMessage ? html`
               <button id="lensSearchButton" class="searchbox-icon-button"
                   @pointerdown="${this.onLensSearchPointerdown_}"
                   @pointercancel="${this.onLensSearchPointercancel_}"
-                  @click="${this.onLensSearchClick_}"
+                  @click="${this.onLensSearchClick_}" aria-haspopup="menu"
+                  aria-expanded="${this.isScreenshotMenuOpen}"
                   title="${this.i18n('lensSearchButtonLabel')}">
               </button>
+              ${this.omniboxEverywhereUnboundedEnabled ? html`
+                <cr-action-menu id="screenshotMenu" role-description="menu"
+                    accessibility-label="${this.i18n('shareScreenshotLabel')}"
+                    @close="${this.onScreenshotMenuClose_}">
+                  <div class="menu-title">
+                    ${this.i18n('shareScreenshotLabel')}
+                  </div>
+                  <button id="screenshotFullscreen" class="dropdown-item"
+                      role="menuitem"
+                      ?disabled="${!this.isScreenshotCommandEnabled_()}"
+                      @click="${this.onScreenshotEntireScreenClick_}">
+                    <span class="icon entire-screen"></span>
+                    <span>
+                      ${this.i18n('screenshotEntireScreenLabel')}
+                    </span>
+                  </button>
+                  <button id="screenshotWindow" class="dropdown-item"
+                      role="menuitem"
+                      ?disabled="${!this.isScreenshotCommandEnabled_()}"
+                      @click="${this.onScreenshotWindowClick_}">
+                    <span class="icon window"></span>
+                    <span>${this.i18n('screenshotWindowLabel')}</span>
+                  </button>
+                  <button id="screenshotRegion" class="dropdown-item"
+                      role="menuitem"
+                      ?disabled="${!this.isScreenshotCommandEnabled_()}"
+                      @click="${this.onScreenshotRegionClick_}">
+                    <span class="icon region"></span>
+                    <span>${this.i18n('screenshotRegionLabel')}</span>
+                  </button>
+                </cr-action-menu>
+              ` : ''}
             </div>
             ${this.shouldShowSubmitButton() ? html`
               <cr-composebox-submit

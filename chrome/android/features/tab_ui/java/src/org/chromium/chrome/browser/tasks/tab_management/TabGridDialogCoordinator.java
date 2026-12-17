@@ -63,6 +63,8 @@ import org.chromium.chrome.browser.tasks.tab_management.color_picker.TabGroupCol
 import org.chromium.chrome.browser.tasks.tab_management.color_picker.TabGroupColorPickerCoordinator;
 import org.chromium.chrome.browser.tasks.tab_management.color_picker.TabGroupColorPickerCoordinator.TabGroupColorPickerLayoutType;
 import org.chromium.chrome.browser.tasks.tab_management.color_picker.TabGroupColorPickerType;
+import org.chromium.chrome.browser.tasks.tab_management.data_provider.FlatTabListDataProvider;
+import org.chromium.chrome.browser.tasks.tab_management.data_provider.TabListDataProvider;
 import org.chromium.chrome.browser.tasks.tab_management.labels.TabLabeller;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.tab_ui.R;
@@ -73,6 +75,8 @@ import org.chromium.components.collaboration.CollaborationService;
 import org.chromium.components.collaboration.ServiceStatus;
 import org.chromium.components.data_sharing.DataSharingService;
 import org.chromium.components.tab_groups.TabGroupColorPickerUtils;
+import org.chromium.components.tab_groups.TabGroupId;
+import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modelutil.LayoutViewBuilder;
 import org.chromium.ui.modelutil.PropertyModel;
@@ -108,12 +112,14 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
             ObservableSuppliers.createNonNull(false);
     private final SettableNullableObservableSupplier<Token> mCurrentTabGroupId =
             ObservableSuppliers.createNullable();
+    private final @Nullable TabListDataProvider mDataProvider;
     private final TabContentManager mTabContentManager;
     private final @Nullable SnackbarManager mSnackbarManager;
     private final TabGridDialogView mDialogView;
     private final Callback<@Nullable View> mAttachViewCallback;
 
     private @Nullable TabListEditorCoordinator mTabListEditorCoordinator;
+    private @Nullable TabListDataProvider mTabListEditorDataProvider;
     private @Nullable TabGroupColorPickerCoordinator mTabGroupColorPickerCoordinator;
     private @Nullable SharedImageTilesCoordinator mSharedImageTilesCoordinator;
     private @Nullable AnchoredPopupWindow mColorIconPopupWindow;
@@ -121,6 +127,7 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
 
     TabGridDialogCoordinator(
             Activity activity,
+            WindowAndroid windowAndroid,
             BrowserControlsStateProvider browserControlsStateProvider,
             BottomSheetController bottomSheetController,
             DataSharingTabManager dataSharingTabManager,
@@ -215,6 +222,7 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
             mMediator =
                     new TabGridDialogMediator(
                             activity,
+                            windowAndroid,
                             this,
                             mModel,
                             currentTabModelSupplier,
@@ -230,6 +238,8 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
                             desktopWindowStateManager,
                             tabBookmarkerSupplier,
                             shareDelegateSupplier);
+
+            mDataProvider = createDataProvider();
 
             // TODO(crbug.com/40662311) : Remove the inline mode logic here, make the constructor to
             // take in a mode parameter instead.
@@ -261,7 +271,8 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
                             /* tabSwitcherDragHandler= */ null,
                             /* undoBarExplicitTrigger= */ null,
                             mSnackbarManager,
-                            TabListEditorCoordinator.UNLIMITED_SELECTION);
+                            TabListEditorCoordinator.UNLIMITED_SELECTION,
+                            /* dataProvider= */ mDataProvider);
             mTabListCoordinator.setOnLongPressTabItemEventListener(mMediator);
             mTabListCoordinator.registerItemType(
                     UiType.COLLABORATION_ACTIVITY_MESSAGE,
@@ -352,6 +363,8 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
                             + " finishing.";
 
             ViewGroup container = mDialogView.findViewById(R.id.dialog_container_view);
+            // A separate instance from the dialog's, since the editor stops it on hide.
+            mTabListEditorDataProvider = createDataProvider();
             mTabListEditorCoordinator =
                     new TabListEditorCoordinator(
                             mActivity,
@@ -374,10 +387,30 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
                             /* itemPickerSelectionHandler= */ null,
                             /* undoBarExplicitTrigger= */ null,
                             /* componentId= */ null,
-                            TabListEditorCoordinator.UNLIMITED_SELECTION);
+                            TabListEditorCoordinator.UNLIMITED_SELECTION,
+                            mTabListEditorDataProvider);
         }
 
         return mTabListEditorCoordinator.getController();
+    }
+
+    /**
+     * Creates a provider that shows only the tabs in the group the dialog has open, or null when
+     * the flag is off. The filter reads mCurrentTabGroupId on each call.
+     */
+    private @Nullable TabListDataProvider createDataProvider() {
+        if (!TabUiFeatureUtilities.isTabUiDataVirtualizationEnabled(TabListLayoutType.FLAT)) {
+            return null;
+        }
+        return new FlatTabListDataProvider(
+                TabListDataProvider.createSingleModelListSupplier(mCurrentTabModelSupplier),
+                /* highlightTabModelSupplier= */ null,
+                tab -> {
+                    Token id = mCurrentTabGroupId.get();
+                    return id != null && id.equals(TabGroupId.toOptionalToken(tab.getTabGroupId()));
+                },
+                /* comparator= */ null,
+                /* supportsMultipleModels= */ false);
     }
 
     private View.OnClickListener getColorIconClickListener() {
@@ -457,9 +490,16 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
         mAttachViewCallback.onResult(null);
         mTabListCoordinator.onDestroy();
         mMediator.destroy();
+        // After the coordinator and mediator, so the mediator's observer is detached first.
+        if (mDataProvider != null) {
+            mDataProvider.destroy();
+        }
         mModelChangeProcessor.destroy();
         if (mTabListEditorCoordinator != null) {
             mTabListEditorCoordinator.destroy();
+        }
+        if (mTabListEditorDataProvider != null) {
+            mTabListEditorDataProvider.destroy();
         }
 
         if (mColorIconPopupWindow != null) {
@@ -507,6 +547,11 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
     @Override
     public void resetWithListOfTabs(@Nullable List<Tab> tabs) {
         mAttachViewCallback.onResult(mDialogView);
+        // Set before the list reset so the data provider's filter sees the new group.
+        mCurrentTabGroupId.set(
+                tabs == null || tabs.isEmpty()
+                        ? null
+                        : TabGroupId.toOptionalToken(tabs.get(0).getTabGroupId()));
         mTabListCoordinator.resetWithListOfTabs(
                 tabs, /* tabGroupSyncIds= */ null, /* quickMode= */ false);
         boolean startedToShow = mMediator.onReset(tabs);
@@ -520,13 +565,10 @@ public class TabGridDialogCoordinator implements TabGridDialogMediator.DialogCon
             throttleUndoBar();
         } else {
             mAttachViewCallback.onResult(null);
+            mCurrentTabGroupId.set(null);
         }
         mTabListOnScrollListener.postUpdate(mTabListCoordinator.getContainerView());
 
-        mCurrentTabGroupId.set(
-                !startedToShow || tabs == null || tabs.isEmpty()
-                        ? null
-                        : tabs.get(0).getTabGroupId());
         if (mTabLabeller != null) {
             mTabLabeller.showAll();
         }

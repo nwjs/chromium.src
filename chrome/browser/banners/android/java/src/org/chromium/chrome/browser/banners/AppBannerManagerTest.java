@@ -16,7 +16,6 @@ import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.view.View;
-import android.widget.ImageView;
 import android.widget.TextView;
 
 import androidx.test.core.app.ApplicationProvider;
@@ -63,8 +62,7 @@ import org.chromium.chrome.test.ChromeActivityTestRule;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
-import org.chromium.chrome.test.transit.page.WebPageStation;
-import org.chromium.chrome.test.util.ChromeTabUtils;
+import org.chromium.chrome.test.transit.page.CtaPageStation;
 import org.chromium.chrome.test.util.browser.TabLoadObserver;
 import org.chromium.chrome.test.util.browser.TabTitleObserver;
 import org.chromium.chrome.test.util.browser.webapps.WebappTestPage;
@@ -77,6 +75,7 @@ import org.chromium.components.webapps.bottomsheet.PwaInstallBottomSheetView;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.test.NativeLibraryTestUtils;
+import org.chromium.content_public.browser.test.util.JavaScriptUtils;
 import org.chromium.content_public.browser.test.util.TouchCommon;
 import org.chromium.content_public.common.ContentUrlConstants;
 import org.chromium.net.test.EmbeddedTestServer;
@@ -118,6 +117,10 @@ public class AppBannerManagerTest {
 
     private static final String NATIVE_ICON_PATH = "/chrome/test/data/banners/launcher-icon-4x.png";
 
+    private static final String BAD_NATIVE_ICON_PATH = "/chrome/test/data/banners/bad_icon.png";
+
+    private static final String WEB_APP_MANIFEST = "/chrome/test/data/banners/manifest.json";
+
     private static final String NATIVE_APP_TITLE = "Mock app title";
 
     private static final String NATIVE_APP_INSTALL_TEXT = "Install this";
@@ -133,7 +136,7 @@ public class AppBannerManagerTest {
     private static final String INSTALL_PATH_HISTOGRAM_NAME = "WebApk.Install.PathToInstall";
 
     private static final String EXPECTED_DIALOG_TITLE = "Install app";
-    private WebPageStation mPage;
+    private CtaPageStation mPage;
 
     private class MockAppDetailsDelegate extends AppDetailsDelegate {
         private Observer mObserver;
@@ -141,6 +144,7 @@ public class AppBannerManagerTest {
         private int mNumRetrieved;
         private Intent mInstallIntent;
         private String mReferrer;
+        private String mIconPath = NATIVE_ICON_PATH;
 
         @Override
         public void getAppDetailsAsynchronously(
@@ -153,7 +157,7 @@ public class AppBannerManagerTest {
             mAppData = new AppData(url, packageName);
             mAppData.setPackageInfo(
                     NATIVE_APP_TITLE,
-                    mTestServer.getURL(NATIVE_ICON_PATH),
+                    mTestServer.getURL(mIconPath),
                     4.5f,
                     NATIVE_APP_INSTALL_TEXT,
                     null,
@@ -402,6 +406,64 @@ public class AppBannerManagerTest {
                             activity.getModalDialogManager().getCurrentDialogForTest();
                     model.get(ModalDialogProperties.CONTROLLER).onClick(model, buttonType);
                 });
+    }
+
+    private void clickBottomSheetHandlebar() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    View handlebar =
+                            mTabbedActivityTestRule
+                                    .getActivity()
+                                    .findViewById(
+                                            org.chromium.components.browser_ui.bottomsheet.R.id
+                                                    .handlebar);
+                    Assert.assertNotNull(
+                            "Expected bottom sheet handlebar view to exist.", handlebar);
+                    TouchCommon.singleClickView(handlebar);
+                });
+    }
+
+    /**
+     * Loads a page with a Play app manifest, then changes the manifest link of the same page to a
+     * web app manifest. This restarts the banner pipeline on the loaded page. The web app run must
+     * not use the native app data of the first run (b/586955348).
+     */
+    private void changeManifestFromNativeAppToWebApp(int expectedNativeRunState) throws Exception {
+        ChromeActivityTestRule<? extends ChromeActivity> rule =
+                mTabbedActivityTestRule.getActivityTestRule();
+        rule.loadUrlInNewTab(ContentUrlConstants.ABOUT_BLANK_DISPLAY_URL);
+        navigateToUrlAndWaitForBannerManager(
+                rule,
+                WebappTestPage.getTestUrlWithManifest(mTestServer, NATIVE_APP_MANIFEST_WITH_ID));
+        waitUntilAppDetailsRetrieved(rule, 1);
+        Tab tab = rule.getActivityTab();
+        waitForAppBannerPipelineStatus(tab, expectedNativeRunState);
+        checkPromotabilityStatus(rule, false);
+
+        JavaScriptUtils.executeJavaScriptAndWaitForResult(
+                tab.getWebContents(), "changeManifestUrl('" + WEB_APP_MANIFEST + "')");
+
+        // Wait until the web app run gets the reply to beforeinstallprompt. The reply makes the
+        // ambient badge params, which crashed when stale native app data was used.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    AppBannerManager manager = getAppBannerManager(tab.getWebContents());
+                    Criteria.checkThat(
+                            AppBannerManager.isProbablyPromotable(tab.getWebContents()),
+                            Matchers.is(true));
+                    Criteria.checkThat(
+                            manager.getPipelineStatusForTesting(),
+                            Matchers.is(AppBannerManagerState.PENDING_PROMPT));
+                    Criteria.checkThat(manager.isRunningForTesting(), Matchers.is(false));
+                });
+        // The reply made a new ambient badge manager, so `MaybeShowAmbientBadge()` ran.
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        Assert.assertNotEquals(
+                                AmbientBadgeState.INACTIVE,
+                                getAppBannerManager(tab.getWebContents())
+                                        .getBadgeStatusForTesting()));
+        Assert.assertEquals(1, mDetailsDelegate.mNumRetrieved);
     }
 
     @Test
@@ -682,6 +744,49 @@ public class AppBannerManagerTest {
     }
 
     @Test
+    @MediumTest
+    @Feature({"AppBanners"})
+    public void testManifestChangeFromNativeAppToWebApp() throws Exception {
+        changeManifestFromNativeAppToWebApp(AppBannerManagerState.PENDING_PROMPT);
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"AppBanners"})
+    public void testManifestChangeFromNativeAppWithBadIconToWebApp() throws Exception {
+        // The native app check fails because the Play app icon is not valid.
+        mDetailsDelegate.mIconPath = BAD_NATIVE_ICON_PATH;
+        changeManifestFromNativeAppToWebApp(AppBannerManagerState.COMPLETE);
+    }
+
+    /**
+     * Loads a page with a web app manifest, then changes the manifest link of the same page to a
+     * Play app manifest. The web app must not stay promotable after the native app check passes
+     * (b/586955348).
+     */
+    @Test
+    @MediumTest
+    @Feature({"AppBanners"})
+    public void testManifestChangeFromWebAppToNativeApp() throws Exception {
+        ChromeActivityTestRule<? extends ChromeActivity> rule =
+                mTabbedActivityTestRule.getActivityTestRule();
+        rule.loadUrlInNewTab(ContentUrlConstants.ABOUT_BLANK_DISPLAY_URL);
+        navigateToUrlAndWaitForBannerManager(
+                rule, WebappTestPage.getTestUrlWithManifest(mTestServer, WEB_APP_MANIFEST));
+        Tab tab = rule.getActivityTab();
+        waitForAppBannerPipelineStatus(tab, AppBannerManagerState.PENDING_PROMPT);
+        waitUntilPromotableStatus(rule, true);
+        Assert.assertEquals(0, mDetailsDelegate.mNumRetrieved);
+
+        JavaScriptUtils.executeJavaScriptAndWaitForResult(
+                tab.getWebContents(), "changeManifestUrl('" + NATIVE_APP_MANIFEST_WITH_ID + "')");
+
+        waitUntilAppDetailsRetrieved(rule, 1);
+        waitForAppBannerPipelineStatus(tab, AppBannerManagerState.PENDING_PROMPT);
+        waitUntilPromotableStatus(rule, false);
+    }
+
+    @Test
     @SmallTest
     @Feature({"AppBanners"})
     public void testBottomSheet() throws Exception {
@@ -694,11 +799,7 @@ public class AppBannerManagerTest {
         View content = mBottomSheetController.getCurrentSheetContent().getContentView();
 
         // Expand the bottom sheet via drag handle.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    ImageView dragHandle = content.findViewById(R.id.drag_handlebar);
-                    TouchCommon.singleClickView(dragHandle);
-                });
+        clickBottomSheetHandlebar();
 
         waitUntilBottomSheetStatus(BottomSheetController.SheetState.FULL);
 
@@ -717,11 +818,7 @@ public class AppBannerManagerTest {
                 description.getText());
 
         // Collapse the bottom sheet.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    ImageView dragHandle = content.findViewById(R.id.drag_handlebar);
-                    TouchCommon.singleClickView(dragHandle);
-                });
+        clickBottomSheetHandlebar();
 
         waitUntilBottomSheetStatus(BottomSheetController.SheetState.PEEK);
 
@@ -854,23 +951,9 @@ public class AppBannerManagerTest {
                         WEB_APP_MANIFEST_FOR_BOTTOM_SHEET_INSTALL,
                         "call_stashed_prompt_on_click");
 
-        mTabbedActivityTestRule.loadUrl(ContentUrlConstants.ABOUT_BLANK_DISPLAY_URL);
-
-        // Create an extra tab so that there is a background tab.
-        ChromeTabUtils.newTabFromMenu(
-                InstrumentationRegistry.getInstrumentation(),
-                mTabbedActivityTestRule.getActivity(),
-                /* incognito= */ false,
-                /* waitForNtpLoad= */ true);
-
-        Tab backgroundTab =
-                ThreadUtils.runOnUiThreadBlocking(
-                        () ->
-                                mTabbedActivityTestRule
-                                        .getActivity()
-                                        .getCurrentTabModel()
-                                        .getTabAt(0));
-        Assert.assertTrue(backgroundTab != null);
+        // Create an extra tab so that the starting about:blank tab is in the background.
+        Tab backgroundTab = mPage.getTab();
+        mPage = mPage.openNewTabFast();
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {

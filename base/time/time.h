@@ -99,8 +99,6 @@
 #endif
 
 #if BUILDFLAG(IS_WIN)
-#include <string>
-
 #include "base/win/windows_types.h"
 
 namespace ABI {
@@ -116,7 +114,6 @@ struct TimeSpan;
 namespace base {
 
 #if BUILDFLAG(IS_WIN)
-class CommandLine;
 class PlatformThreadHandle;
 #endif
 class TimeDelta;
@@ -220,6 +217,11 @@ class BASE_EXPORT TimeDelta {
 #if BUILDFLAG(IS_FUCHSIA)
   zx_duration_t ToZxDuration() const;
 #endif
+#if BUILDFLAG(IS_APPLE)
+  // Converts a finite, non-negative TimeDelta to Mach time ticks; CHECKs on
+  // negative, infinite, or overflowing values.
+  uint64_t ToMachTime() const;
+#endif  // BUILDFLAG(IS_APPLE)
 #if BUILDFLAG(IS_WIN)
   ABI::Windows::Foundation::DateTime ToWinrtDateTime() const;
   ABI::Windows::Foundation::TimeSpan ToWinrtTimeSpan() const;
@@ -1247,22 +1249,13 @@ class BASE_EXPORT TimeTicks : public time_internal::TimeBase<TimeTicks> {
   // value has the same origin as Now(). Do NOT attempt to use this if
   // IsHighResolution() returns false.
   static TimeTicks FromQPCValue(LONGLONG qpc_value);
-
-  // If this device doesn't have an invariant TSC, it may be added to the
-  // client-side trial to try to use QPC anyway. This function returns true for
-  // all devices in the trial (which is all the devices without an invariant
-  // TSC), and populates `trial_name` and `group_name` for them. `group_name`
-  // can be "Enabled" and "Control", as well as "Excluded" for devices where
-  // QueryPerformanceFrequency returns 0 (which shouldn't happen, but the
-  // assertion to validate this is new).
-  static bool GetHighResolutionTimeTicksFieldTrial(std::string* trial_name,
-                                                   std::string* group_name);
-
-  static void MaybeAddHighResolutionTimeTicksSwitch(CommandLine* command_line);
 #endif
 
 #if BUILDFLAG(IS_APPLE)
   static TimeTicks FromMachAbsoluteTime(uint64_t mach_absolute_time);
+  // Converts a finite, non-negative TimeTicks value to a `mach_absolute_time()`
+  // tick count; CHECKs on negative, infinite, or overflowing values.
+  uint64_t ToMachAbsoluteTime() const;
 
   // Sets the current Mach timebase to `timebase`. Returns the old timebase.
   static mach_timebase_info_data_t SetMachTimebaseInfoForTesting(

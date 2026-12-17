@@ -135,6 +135,8 @@ std::unique_ptr<AddressComponent> BuildTreeNode(
       return std::make_unique<CountryCodeNode>(std::move(children));
     case ADDRESS_HOME_DEPENDENT_LOCALITY:
       return std::make_unique<DependentLocalityNode>(std::move(children));
+    case ADDRESS_HOME_DEPENDENT_SUB_LOCALITY:
+      return std::make_unique<DependentSubLocalityNode>(std::move(children));
     case ADDRESS_HOME_FLOOR:
       return std::make_unique<FloorNode>(std::move(children));
     case ADDRESS_HOME_HOUSE_NUMBER:
@@ -483,6 +485,11 @@ bool IsTypeEnabledForCountry(FieldType field_type,
 
 bool IsCustomHierarchyAvailableForCountry(AddressCountryCode country_code) {
   if (country_code->empty() || country_code == kLegacyHierarchyCountryCode) {
+    return false;
+  }
+
+  if (country_code == AddressCountryCode("CO") &&
+      !base::FeatureList::IsEnabled(features::kAutofillUseCOAddressModel)) {
     return false;
   }
 

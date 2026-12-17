@@ -88,14 +88,14 @@ using Step = AuthenticatorRequestDialogModel::Step;
 using UIPresentation =
     content::AuthenticatorRequestClientDelegate::UIPresentation;
 
-const base::flat_set<AuthenticatorTransport> kAllTransports = {
+constexpr device::FidoTransportProtocolSet kAllTransports = {
     AuthenticatorTransport::kUsbHumanInterfaceDevice,
     AuthenticatorTransport::kNearFieldCommunication,
     AuthenticatorTransport::kInternal,
     AuthenticatorTransport::kHybrid,
 };
 
-const base::flat_set<AuthenticatorTransport> kAllTransportsWithoutCable = {
+constexpr device::FidoTransportProtocolSet kAllTransportsWithoutCable = {
     AuthenticatorTransport::kUsbHumanInterfaceDevice,
     AuthenticatorTransport::kNearFieldCommunication,
     AuthenticatorTransport::kInternal,
@@ -244,8 +244,8 @@ std::string_view TransportAvailabilityParamToString(
   }
 }
 
-template <typename T, std::string_view (*F)(T)>
-std::string SetToString(base::flat_set<T> s) {
+template <typename T, std::string_view (*F)(T), typename Set>
+std::string SetToString(const Set& s) {
   return base::JoinString(base::ToVector(s, F), ", ");
 }
 
@@ -349,7 +349,7 @@ void UpdateModelBeforeStartFlow(AuthenticatorRequestDialogModel* model,
       tai.attestation_conveyance_preference;
   model->ble_adapter_is_powered =
       tai.ble_status == device::FidoRequestHandlerBase::BleStatus::kOn;
-  model->show_security_key_on_qr_sheet = tai.available_transports.contains(
+  model->show_security_key_on_qr_sheet = tai.available_transports.Has(
       device::FidoTransportProtocol::kUsbHumanInterfaceDevice);
   model->is_off_the_record = is_off_the_record;
   model->platform_has_biometrics = tai.platform_has_biometrics;
@@ -497,7 +497,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, Mechanisms) {
   struct Test {
     int line_num;
     RequestType request_type;
-    base::flat_set<AuthenticatorTransport> transports;
+    device::FidoTransportProtocolSet transports;
     base::flat_set<TransportAvailabilityParam> params;
     std::vector<AuthenticatorRequestDialogModel::Mechanism::Type>
         expected_mechanisms;
@@ -1154,7 +1154,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, Mechanisms) {
     controller.SetAccountPreselectedCallback(base::BindRepeating(
         [](device::DiscoverableCredentialMetadata cred) {}));
 
-    if (test.transports.contains(device::FidoTransportProtocol::kHybrid)) {
+    if (test.transports.Has(device::FidoTransportProtocol::kHybrid)) {
       controller.set_cable_transport_info("fido:/1234");
     }
 
@@ -1216,7 +1216,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, WinCancel) {
           device::AttestationConveyancePreference::kNone;
       tai.has_win_native_api_authenticator = true;
       tai.win_native_ui_shows_resident_credential_notice = true;
-      tai.available_transports.insert(device::FidoTransportProtocol::kHybrid);
+      tai.available_transports.Put(device::FidoTransportProtocol::kHybrid);
       tai.resident_key_requirement =
           is_passkey_request ? device::ResidentKeyRequirement::kRequired
                              : device::ResidentKeyRequirement::kDiscouraged;
@@ -1279,7 +1279,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
   tai.request_type = device::FidoRequestType::kGetAssertion;
   tai.has_win_native_api_authenticator = true;
   tai.has_empty_allow_list = false;
-  tai.available_transports.insert(device::FidoTransportProtocol::kHybrid);
+  tai.available_transports.Put(device::FidoTransportProtocol::kHybrid);
   tai.ble_status = BleStatus::kOn;
   tai.recognized_credentials = {kWinCred1};
   tai.has_platform_authenticator_credential = device::FidoRequestHandlerBase::
@@ -1397,7 +1397,7 @@ TEST_F(AuthenticatorRequestDialogControllerTest, GpmDisabledForCreate) {
     model->gpm_create_available_but_disabled_by_policy = true;
     TransportAvailabilityInfo transports_info;
     if (security_keys_available) {
-      transports_info.available_transports.insert(
+      transports_info.available_transports.Put(
           device::FidoTransportProtocol::kUsbHumanInterfaceDevice);
     }
     transports_info.attestation_conveyance_preference =
@@ -2918,10 +2918,16 @@ TEST_F(AuthenticatorRequestDialogControllerTest,
 
 #endif  // BUILDFLAG(IS_MAC)
 
-TEST_F(AuthenticatorRequestDialogControllerTest, PopulatePasswordsWithOrigin) {
+class AuthenticatorRequestDialogControllerPopulatePasswordsTest
+    : public AuthenticatorRequestDialogControllerTest,
+      public testing::WithParamInterface<UIPresentation> {};
+
+TEST_P(AuthenticatorRequestDialogControllerPopulatePasswordsTest,
+       PopulatePasswordsWithOrigin) {
   auto model =
       base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
   AuthenticatorRequestDialogController controller(model.get(), main_rfh());
+  controller.SetUIPresentation(GetParam());
 
   // Setup TransportAvailabilityInfo
   device::FidoRequestHandlerBase::TransportAvailabilityInfo tai;
@@ -2947,13 +2953,21 @@ TEST_F(AuthenticatorRequestDialogControllerTest, PopulatePasswordsWithOrigin) {
   psl_match->match_type = affiliations::MatchType::kPSL;
   passwords.push_back(std::move(psl_match));
 
+  // 3. Affiliated Match
+  auto affiliated_match = std::make_unique<password_manager::PasswordForm>();
+  affiliated_match->username_value = u"user_affiliated";
+  affiliated_match->url = GURL("https://affiliated.example.org/login");
+  affiliated_match->signon_realm = "https://affiliated.example.org/";
+  affiliated_match->match_type = affiliations::MatchType::kAffiliated;
+  passwords.push_back(std::move(affiliated_match));
+
   // Start Flow
   model->relying_party_id = "example.com";
   UpdateModelBeforeStartFlow(model.get(), tai, /*is_off_the_record=*/false);
   controller.StartFlow(std::move(tai), std::move(passwords));
 
   // Verify Mechanisms
-  ASSERT_EQ(model->mechanisms.size(), 2u);
+  ASSERT_EQ(model->mechanisms.size(), 3u);
 
   // Helper to find mechanism by username
   auto find_mechanism = [&](const std::u16string& username)
@@ -2981,12 +2995,80 @@ TEST_F(AuthenticatorRequestDialogControllerTest, PopulatePasswordsWithOrigin) {
   ASSERT_TRUE(mech_exact);
   EXPECT_FALSE(get_origin(mech_exact).has_value());
 
-  // 2. PSL Match: Origin should be "https://sub.example.com/"
+  // 2. PSL Match: Origin should be "sub.example.com"
   const auto* mech_psl = find_mechanism(u"user_psl");
   ASSERT_TRUE(mech_psl);
   auto origin_psl = get_origin(mech_psl);
   EXPECT_TRUE(origin_psl.has_value());
   EXPECT_EQ(origin_psl.value(), u"sub.example.com");
+
+  // 3. Affiliated Match: Origin should be "affiliated.example.org"
+  const auto* mech_affiliated = find_mechanism(u"user_affiliated");
+  ASSERT_TRUE(mech_affiliated);
+  auto origin_affiliated = get_origin(mech_affiliated);
+  EXPECT_TRUE(origin_affiliated.has_value());
+  EXPECT_EQ(origin_affiliated.value(), u"affiliated.example.org");
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    AuthenticatorRequestDialogControllerPopulatePasswordsTest,
+    testing::Values(UIPresentation::kModal,
+                    UIPresentation::kModalImmediate,
+                    UIPresentation::kAmbient),
+    [](const testing::TestParamInfo<UIPresentation>& info) {
+      switch (info.param) {
+        case UIPresentation::kModal:
+          return "Modal";
+        case UIPresentation::kModalImmediate:
+          return "ModalImmediate";
+        case UIPresentation::kAmbient:
+          return "Ambient";
+        case UIPresentation::kAutofill:
+        case UIPresentation::kPasskeyUpgrade:
+        case UIPresentation::kDisabled:
+          NOTREACHED();
+      }
+    });
+
+TEST_F(AuthenticatorRequestDialogControllerTest, PopulatePasswordsDescription) {
+  struct TestCase {
+    UIPresentation presentation;
+    int expected_description_id;
+  };
+  const TestCase kTestCases[] = {
+      {UIPresentation::kAmbient, IDS_WEBAUTHN_SOURCE_GOOGLE_PASSWORD_MANAGER},
+      {UIPresentation::kModalImmediate,
+       IDS_PASSWORD_MANAGER_PASSWORD_FROM_GOOGLE_PASSWORD_MANAGER},
+  };
+
+  for (const auto& test_case : kTestCases) {
+    SCOPED_TRACE(static_cast<int>(test_case.presentation));
+    auto model =
+        base::MakeRefCounted<AuthenticatorRequestDialogModel>(main_rfh());
+    AuthenticatorRequestDialogController controller(model.get(), main_rfh());
+    controller.SetUIPresentation(test_case.presentation);
+
+    TransportAvailabilityInfo tai;
+    tai.request_type = device::FidoRequestType::kGetAssertion;
+    tai.available_transports = {};
+
+    std::vector<std::unique_ptr<password_manager::PasswordForm>> passwords;
+    auto form = std::make_unique<password_manager::PasswordForm>();
+    form->username_value = u"user@example.com";
+    form->url = GURL("https://example.com/login");
+    form->signon_realm = "https://example.com/";
+    form->match_type = affiliations::MatchType::kExact;
+    passwords.push_back(std::move(form));
+
+    model->relying_party_id = "example.com";
+    UpdateModelBeforeStartFlow(model.get(), tai, /*is_off_the_record=*/false);
+    controller.StartFlow(std::move(tai), std::move(passwords));
+
+    ASSERT_EQ(model->mechanisms.size(), 1u);
+    EXPECT_EQ(model->mechanisms[0].description,
+              l10n_util::GetStringUTF16(test_case.expected_description_id));
+  }
 }
 
 TEST(WebAuthnUiHelpersTest, GetProviderIcon) {

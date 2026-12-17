@@ -19,6 +19,10 @@
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/features.h"
 
+#if BUILDFLAG(USE_BLINK)
+#include "services/device/public/cpp/device_features.h"
+#endif  // BUILDFLAG(USE_BLINK)
+
 namespace content_settings {
 
 namespace {
@@ -151,7 +155,8 @@ void ContentSettingsRegistry::Init() {
            {CONTENT_SETTING_ALLOW, CONTENT_SETTING_BLOCK, CONTENT_SETTING_ASK},
            WebsiteSettingsInfo::TOP_ORIGIN_ONLY_SCOPE,
            WebsiteSettingsRegistry::DESKTOP |
-               WebsiteSettingsRegistry::PLATFORM_ANDROID,
+               WebsiteSettingsRegistry::PLATFORM_ANDROID |
+               WebsiteSettingsRegistry::PLATFORM_IOS,
            ContentSettingsInfo::INHERIT_IF_LESS_PERMISSIVE,
            PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_ORIGINS_ONLY);
 
@@ -338,7 +343,16 @@ void ContentSettingsRegistry::Init() {
   // TODO(crbug.com/40602007): Update this to "SECURE_ONLY" once
   // DeviceOrientationEvents and DeviceMotionEvents are only fired in secure
   // contexts.
-  Register(ContentSettingsType::SENSORS, "sensors", CONTENT_SETTING_ALLOW,
+  ContentSetting sensors_initial_default = CONTENT_SETTING_ALLOW;
+#if BUILDFLAG(USE_BLINK)
+  // "Ask" is only a valid sensors setting under the Allow/Ask/Block model.
+  if (base::FeatureList::IsEnabled(
+          ::features::kSensorsAllowAskBlockPermissionModel) &&
+      base::FeatureList::IsEnabled(::features::kSensorsAskByDefault)) {
+    sensors_initial_default = CONTENT_SETTING_ASK;
+  }
+#endif  // BUILDFLAG(USE_BLINK)
+  Register(ContentSettingsType::SENSORS, "sensors", sensors_initial_default,
            WebsiteSettingsInfo::UNSYNCABLE, /*allowlisted_primary_schemes=*/{},
            /*valid_settings=*/
            {CONTENT_SETTING_ALLOW, CONTENT_SETTING_BLOCK, CONTENT_SETTING_ASK},
@@ -819,6 +833,18 @@ void ContentSettingsRegistry::Init() {
            WebsiteSettingsRegistry::DESKTOP,
            ContentSettingsInfo::INHERIT_IN_INCOGNITO,
            PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_AND_INSECURE_ORIGINS);
+
+  // TODO(crbug.com/506062130): Register on Android once supported there.
+  Register(ContentSettingsType::PUBLIC_KEY_CREDENTIALS_REMOTE_CLIENT_DATA_JSON,
+           "publickey-credentials-remote-client-data-json",
+           CONTENT_SETTING_BLOCK, WebsiteSettingsInfo::UNSYNCABLE,
+           /*allowlisted_primary_schemes=*/{},
+           /*valid_settings=*/
+           {CONTENT_SETTING_ALLOW, CONTENT_SETTING_BLOCK},
+           WebsiteSettingsInfo::REQUESTING_ORIGIN_ONLY_SCOPE,
+           WebsiteSettingsRegistry::DESKTOP,
+           ContentSettingsInfo::INHERIT_IF_LESS_PERMISSIVE,
+           PermissionSettingsInfo::EXCEPTIONS_ON_SECURE_ORIGINS_ONLY);
 }
 
 void ContentSettingsRegistry::Register(

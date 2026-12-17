@@ -180,6 +180,8 @@ bool ParseBinaryListAccountsData(const std::string& data,
     listed_account.verified =
         !account.has_is_verified() || account.is_verified();
     listed_account.raw_email = account.display_email();
+    listed_account.display_name = account.display_name();
+    listed_account.photo_url = account.photo_url();
     if (accounts) {
       accounts->push_back(std::move(listed_account));
     }
@@ -227,10 +229,8 @@ std::string CreateBoundOAuthToken(const GaiaId& gaia_id,
     return std::string();
   }
 
-  std::string base64_encoded;
-  base::Base64UrlEncode(serialized, base::Base64UrlEncodePolicy::OMIT_PADDING,
-                        &base64_encoded);
-  return base64_encoded;
+  return base::Base64UrlEncode(serialized,
+                               base::Base64UrlEncodePolicy::OMIT_PADDING);
 }
 
 std::string CreateMultiOAuthHeader(
@@ -246,11 +246,8 @@ std::string CreateMultiOAuthHeader(
     header.mutable_account_requests()->Add(std::move(request));
   }
 
-  std::string base64_encoded_header;
-  base::Base64UrlEncode(header.SerializeAsString(),
-                        base::Base64UrlEncodePolicy::OMIT_PADDING,
-                        &base64_encoded_header);
-  return base64_encoded_header;
+  return base::Base64UrlEncode(header.SerializeAsString(),
+                               base::Base64UrlEncodePolicy::OMIT_PADDING);
 }
 
 GoogleServiceAuthError::InvalidGaiaCredentialsReason

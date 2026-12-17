@@ -19,7 +19,6 @@
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/numerics/safe_conversions.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
@@ -120,11 +119,12 @@ static base::TimeDelta ExtractStartTime(AVStream* stream) {
     start_time = ConvertFromTimeBase(stream->time_base, stream->start_time);
 
   // Next try to use the first DTS value, for codecs where we know PTS == DTS
-  // (excludes all H26x codecs). The start time must be returned in PTS.
+  // (excludes all H26x codecs and AV2). The start time must be returned in PTS.
   if (av_stream_get_first_dts(stream) != kNoFFmpegTimestamp &&
       stream->codecpar->codec_id != AV_CODEC_ID_HEVC &&
       stream->codecpar->codec_id != AV_CODEC_ID_H264 &&
-      stream->codecpar->codec_id != AV_CODEC_ID_MPEG4) {
+      stream->codecpar->codec_id != AV_CODEC_ID_MPEG4 &&
+      stream->codecpar->codec_id != AV_CODEC_ID_AV2) {
     const base::TimeDelta first_pts =
         ConvertFromTimeBase(stream->time_base, av_stream_get_first_dts(stream));
     if (first_pts < start_time)
@@ -1554,7 +1554,7 @@ void FFmpegDemuxer::OnFindStreamInfoDone(int result) {
       media_track = media_tracks->AddAudioTrack(
           audio_config, stream_enabled, track_id, MediaTrack::Kind("main"),
           track_label, track_language);
-      media_track->set_id(MediaTrack::Id(base::NumberToString(track_id)));
+      media_track->set_id(MediaTrack::IntegralId(track_id));
       DCHECK(track_id_to_demux_stream_map_.find(media_track->track_id()) ==
              track_id_to_demux_stream_map_.end());
       track_id_to_demux_stream_map_[media_track->track_id()] =
@@ -1568,7 +1568,7 @@ void FFmpegDemuxer::OnFindStreamInfoDone(int result) {
       media_track = media_tracks->AddVideoTrack(
           video_config, stream_enabled, track_id, MediaTrack::Kind("main"),
           track_label, track_language);
-      media_track->set_id(MediaTrack::Id(base::NumberToString(track_id)));
+      media_track->set_id(MediaTrack::IntegralId(track_id));
       DCHECK(track_id_to_demux_stream_map_.find(media_track->track_id()) ==
              track_id_to_demux_stream_map_.end());
       track_id_to_demux_stream_map_[media_track->track_id()] =

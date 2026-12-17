@@ -7,9 +7,11 @@
 
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "base/component_export.h"
 #include "base/memory/weak_ptr.h"
+#include "base/scoped_environment_variable_override.h"
 #include "printing/buildflags/buildflags.h"
 #include "ui/color/color_provider.h"
 #include "ui/color/color_provider_key.h"
@@ -20,6 +22,10 @@
 #if BUILDFLAG(ENABLE_PRINTING)
 #include "printing/printing_context_linux.h"  // nogncheck
 #endif
+
+namespace ui {
+class LinuxKeyBindingsHandler;
+}
 
 namespace qt {
 
@@ -42,14 +48,13 @@ class QtUi : public ui::LinuxUiAndTheme, QtInterface::Delegate {
   gfx::Image GetIconForContentType(const std::string& content_type,
                                    int size,
                                    float scale) const override;
-  base::flat_map<std::string, std::string> GetKeyboardLayoutMap() override;
 #if BUILDFLAG(ENABLE_PRINTING)
   std::unique_ptr<printing::PrintDialogLinuxInterface> CreatePrintDialog(
       printing::PrintingContextLinux* context) override;
   gfx::Size GetPdfPaperSize(printing::PrintingContextLinux* context) override;
 #endif
   ui::SelectFileDialog* CreateSelectFileDialog(
-      void* listener,
+      ui::SelectFileDialogListener* listener,
       std::unique_ptr<ui::SelectFilePolicy> policy) const override;
   std::string GetCursorThemeName() override;
   int GetCursorThemeSize() override;
@@ -118,6 +123,7 @@ class QtUi : public ui::LinuxUiAndTheme, QtInterface::Delegate {
 
   std::unique_ptr<OsSettingsProviderQt> os_settings_provider_;
   std::unique_ptr<NativeThemeQt> native_theme_;
+  std::unique_ptr<ui::LinuxKeyBindingsHandler> key_bindings_handler_;
 
   std::optional<SkColor> accent_color_;
 
@@ -126,9 +132,18 @@ class QtUi : public ui::LinuxUiAndTheme, QtInterface::Delegate {
   base::WeakPtrFactory<QtUi> weak_factory_{this};
 };
 
-// This should be the only symbol exported from this component.
+// This should be the only symbol exported from this component, besides the
+// testing function below.
 COMPONENT_EXPORT(QT)
 std::unique_ptr<ui::LinuxUiAndTheme> CreateQtUi(ui::LinuxUi* fallback_linux_ui);
+
+// Overrides environment variables, while the returned objects are alive, so
+// that QT doesn't load a GTK version that collides with GTK in the browser.
+// `gtk_loaded` blocks GTK2, and `prevent_gtk3` also blocks GTK3. Exposed for
+// testing.
+COMPONENT_EXPORT(QT)
+std::vector<std::unique_ptr<base::ScopedEnvironmentVariableOverride>>
+GetGtkQtCollisionPreventionOverrides(bool gtk_loaded, bool prevent_gtk3);
 
 }  // namespace qt
 

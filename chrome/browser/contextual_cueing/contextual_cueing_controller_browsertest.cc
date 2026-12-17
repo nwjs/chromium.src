@@ -5,7 +5,10 @@
 #include "chrome/browser/contextual_cueing/contextual_cueing_controller.h"
 
 #include <memory>
+#include <utility>
+#include <vector>
 
+#include "base/callback_list.h"
 #include "base/functional/bind.h"
 #include "base/metrics/metrics_hashes.h"
 #include "base/run_loop.h"
@@ -143,11 +146,18 @@ class TestInfoBarDelegate : public ConfirmInfoBarDelegate {
 class FakePageCategoryClassifierBridge
     : public page_content_annotations::PageCategoryClassifierBridge {
  public:
-  void SetDemandActive(bool active) override { demand_active_ = active; }
-  bool demand_active() const { return demand_active_; }
+  base::CallbackListSubscription Subscribe(
+      ClassificationCallback callback) override {
+    return callbacks_.Add(std::move(callback));
+  }
+  bool demand_active() const { return !callbacks_.empty(); }
 
  private:
-  bool demand_active_ = false;
+  base::RepeatingCallbackList<void(
+      const GURL&,
+      ukm::SourceId,
+      const std::vector<page_content_annotations::Category>&)>
+      callbacks_;
 };
 
 class ContextualCueingControllerBrowserTestBase : public SigninBrowserTestBase,
@@ -227,8 +237,13 @@ class ContextualCueingControllerBrowserTestBase : public SigninBrowserTestBase,
 
   void RegisterTestCueTargetForTab(tabs::TabInterface* tab) {
     auto test_cue_target = std::make_unique<TestCueTarget>();
+    test_cue_target->eligible = default_target_eligible_;
     ContextualCueingController::From(tab)->RegisterCueTarget(
         CueTargetType::kGlic, std::move(test_cue_target));
+  }
+
+  void set_default_target_eligible(bool eligible) {
+    default_target_eligible_ = eligible;
   }
 
   MockBrowserUserEducationInterface* mock_user_education_interface() {
@@ -268,26 +283,6 @@ class ContextualCueingControllerBrowserTestBase : public SigninBrowserTestBase,
         static_cast<int64_t>(expected_decision));
   }
 
-  void SimulateFilterPassed(
-      const GURL& url = GURL("https://www.activetab.com/abc")) {
-    content::WebContents* active_web_contents =
-        browser()->GetTabStripModel()->GetActiveWebContents();
-    ASSERT_TRUE(active_web_contents);
-    contextual_cueing_controller()->OnPageContentAnnotated(
-        page_content_annotations::HistoryVisit(
-            active_web_contents->GetController()
-                .GetLastCommittedEntry()
-                ->GetTimestamp(),
-            url),
-        page_content_annotations::PageContentAnnotationsResult::
-            CreateCategoryResults({
-                page_content_annotations::Category(
-                    page_content_annotations::CategoryType::kEducation, 0.9),
-                page_content_annotations::Category(
-                    page_content_annotations::CategoryType::kShopping, 0.2),
-            }));
-  }
-
   page_actions::PageActionController* GetPageActionController() {
     return page_actions::PageActionController::From(
         browser()->GetActiveTabInterface());
@@ -320,6 +315,7 @@ class ContextualCueingControllerBrowserTestBase : public SigninBrowserTestBase,
   }
 
  private:
+  bool default_target_eligible_ = true;
   ui::UserDataFactory::ScopedOverride user_ed_override_;
 };
 
@@ -346,9 +342,9 @@ class ContextualCueingControllerBrowserTest
         {{kContextualCueingV2,
           {{"ContextualCueingV2DiscardShoppingPdfs", "true"},
            {"ContextualCueingV2TabListVisibility", "always"},
-           {"ContextualCueingV2EnablePrivateInsightsLogging", "true"}}}},
-        /*disabled_features=*/{kContextualCueingV2EnforceAgeRestriction,
-                               kContextualCueingV2MultiSource});
+           {"ContextualCueingV2EnablePrivateInsightsLogging", "true"}}},
+         {kContextualCueingV2AllowOverridingUcbScoring, {}}},
+        /*disabled_features=*/{kContextualCueingV2EnforceAgeRestriction});
   }
 };
 
@@ -360,20 +356,23 @@ class ContextualCueingControllerTabListNeverTest
         {{kContextualCueingV2,
           {{"ContextualCueingV2DiscardShoppingPdfs", "true"},
            {"ContextualCueingV2TabListVisibility", "never"}}}},
-        /*disabled_features=*/{kContextualCueingV2EnforceAgeRestriction,
-                               kContextualCueingV2MultiSource});
+        /*disabled_features=*/{kContextualCueingV2EnforceAgeRestriction});
   }
 };
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerTabListNeverTest,
                        TabListNotShownWithMultipleTabs) {
+  cue_target()->eligible = false;
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(),
                                            GURL("https://www.example.com/1")));
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   content::WebContents* background_contents =
       browser()->GetTabStripModel()->GetWebContentsAt(0);
@@ -407,10 +406,11 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerTabListNeverTest,
   page_action_controller->AddObserver(kActionAnchoredContextualCue,
                                       observation);
 
-  SeedExecutionResult(response);
-  SimulateFilterPassed();
-
   base::HistogramTester histogram_tester;
+  cue_target()->eligible = true;
+  SeedExecutionResult(response);
+  contextual_cueing_controller()->EvaluateCues();
+
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -428,18 +428,17 @@ class ContextualCueingControllerTabListOnlyIfMultipleTest
         {{kContextualCueingV2,
           {{"ContextualCueingV2DiscardShoppingPdfs", "true"},
            {"ContextualCueingV2TabListVisibility", "only-if-multiple"}}}},
-        /*disabled_features=*/{kContextualCueingV2EnforceAgeRestriction,
-                               kContextualCueingV2MultiSource});
+        /*disabled_features=*/{kContextualCueingV2EnforceAgeRestriction});
   }
 };
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerTabListOnlyIfMultipleTest,
                        TabListNotShownWithSingleTab) {
+  base::HistogramTester histogram_tester;
+  SeedExecutionResult(MakeCompleteResponse());
+
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
       browser(), GURL("https://www.activetab.com/abc")));
-
-  optimization_guide::proto::ContextualCueingResponse response =
-      MakeCompleteResponse();
 
   page_actions::PageActionController* page_action_controller =
       GetPageActionController();
@@ -462,10 +461,6 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerTabListOnlyIfMultipleTest,
   page_action_controller->AddObserver(kActionAnchoredContextualCue,
                                       observation);
 
-  SeedExecutionResult(response);
-  SimulateFilterPassed();
-
-  base::HistogramTester histogram_tester;
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -477,13 +472,17 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerTabListOnlyIfMultipleTest,
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerTabListOnlyIfMultipleTest,
                        TabListShownWithMultipleTabs) {
+  cue_target()->eligible = false;
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(),
                                            GURL("https://www.example.com/1")));
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   content::WebContents* background_contents =
       browser()->GetTabStripModel()->GetWebContentsAt(0);
@@ -526,12 +525,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerTabListOnlyIfMultipleTest,
   page_action_controller->AddObserver(kActionAnchoredContextualCue,
                                       observation);
 
+  base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
 
+  cue_target()->eligible = true;
   SeedExecutionResult(response);
-  SimulateFilterPassed();
+  contextual_cueing_controller()->EvaluateCues();
 
-  base::HistogramTester histogram_tester;
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -555,13 +555,17 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerTabListOnlyIfMultipleTest,
 IN_PROC_BROWSER_TEST_F(
     ContextualCueingControllerTabListOnlyIfMultipleTest,
     RemoveTabIncludedInActiveMultiTabCueStopsShowingCueOnActiveTab) {
+  cue_target()->eligible = false;
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(),
                                            GURL("https://www.example.com/1")));
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   content::WebContents* background_contents =
       browser()->GetTabStripModel()->GetWebContentsAt(0);
@@ -589,10 +593,11 @@ IN_PROC_BROWSER_TEST_F(
   tab2->set_tab_id(active_tab_id.id());
   tab2->set_url("https://www.activetab.com/abc");
 
-  SeedExecutionResult(response);
-  SimulateFilterPassed();
-
   base::HistogramTester histogram_tester;
+  cue_target()->eligible = true;
+  SeedExecutionResult(response);
+  contextual_cueing_controller()->EvaluateCues();
+
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -618,13 +623,17 @@ IN_PROC_BROWSER_TEST_F(
 IN_PROC_BROWSER_TEST_F(
     ContextualCueingControllerTabListOnlyIfMultipleTest,
     UrlChangeOnBackgroundTabForMultiTabCueStopsShowingCueOnActiveTab) {
+  cue_target()->eligible = false;
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(),
                                            GURL("https://www.example.com/1")));
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   content::WebContents* background_contents =
       browser()->GetTabStripModel()->GetWebContentsAt(0);
@@ -652,10 +661,11 @@ IN_PROC_BROWSER_TEST_F(
   tab2->set_tab_id(active_tab_id.id());
   tab2->set_url("https://www.activetab.com/abc");
 
-  SeedExecutionResult(response);
-  SimulateFilterPassed();
-
   base::HistogramTester histogram_tester;
+  cue_target()->eligible = true;
+  SeedExecutionResult(response);
+  contextual_cueing_controller()->EvaluateCues();
+
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -682,78 +692,8 @@ IN_PROC_BROWSER_TEST_F(
   }));
 }
 
-IN_PROC_BROWSER_TEST_F(
-    ContextualCueingControllerBrowserTest,
-    ShouldNotRecordDecisionIfReturnedCategoryClassificationNotForActiveTab) {
-  base::HistogramTester histogram_tester;
-  ukm::TestAutoSetUkmRecorder ukm_recorder;
-
-  // Have browser navigate to a valid URL.
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(
-      browser(), GURL("https://www.example.com/abc")));
-
-  // Navigate to different page.
-  ASSERT_TRUE(
-      ui_test_utils::NavigateToURL(browser(), GURL("https://www.other.com")));
-
-  // URL won't match whatever navigated since it does not match the active
-  // tab.
-  contextual_cueing_controller()->OnPageContentAnnotated(
-      page_content_annotations::HistoryVisit(
-          base::Time::Now(), GURL("https://www.example.com/abc")),
-      page_content_annotations::PageContentAnnotationsResult::
-          CreateCategoryResults({
-              page_content_annotations::Category(
-                  page_content_annotations::CategoryType::kEducation, 0.9),
-              page_content_annotations::Category(
-                  page_content_annotations::CategoryType::kShopping, 0.4),
-          }));
-
-  histogram_tester.ExpectTotalCount("ContextualCueing.V2.Decision", 0);
-  EXPECT_TRUE(ukm_recorder
-                  .GetEntriesByName(
-                      ukm::builders::ContextualCueing_CueShown::kEntryName)
-                  .empty());
-}
-
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
-                       FailedCategoryClassification) {
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(
-      browser(), GURL("https://www.example.com/abc")));
-
-  base::HistogramTester histogram_tester;
-  ukm::TestAutoSetUkmRecorder ukm_recorder;
-
-  content::WebContents* active_web_contents =
-      browser()->GetTabStripModel()->GetActiveWebContents();
-  ASSERT_TRUE(active_web_contents);
-  cue_target()->page_eligible = false;
-  contextual_cueing_controller()->OnPageContentAnnotated(
-      page_content_annotations::HistoryVisit(
-          active_web_contents->GetController()
-              .GetLastCommittedEntry()
-              ->GetTimestamp(),
-          GURL("https://www.example.com/abc")),
-      page_content_annotations::PageContentAnnotationsResult::
-          CreateCategoryResults({
-              page_content_annotations::Category(
-                  page_content_annotations::CategoryType::kEducation, 0.4),
-              page_content_annotations::Category(
-                  page_content_annotations::CategoryType::kShopping, 0.2),
-          }));
-
-  histogram_tester.ExpectUniqueSample(
-      "ContextualCueing.V2.Decision",
-      ContextualCueingDecision::kFailedCategoryClassification, 1);
-  VerifyProactiveCueDecision(
-      ukm_recorder, ContextualCueingDecision::kFailedCategoryClassification);
-}
-
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        PassesFilterButModelExecutionFailed) {
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(
-      browser(), GURL("https://www.example.com/abc")));
-
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
 
@@ -762,22 +702,9 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
       optimization_guide::proto::Any(), /*execution_info=*/nullptr);
   SeedExecutionResult(std::move(result));
 
-  content::WebContents* active_web_contents =
-      browser()->GetTabStripModel()->GetActiveWebContents();
-  ASSERT_TRUE(active_web_contents);
-  contextual_cueing_controller()->OnPageContentAnnotated(
-      page_content_annotations::HistoryVisit(
-          active_web_contents->GetController()
-              .GetLastCommittedEntry()
-              ->GetTimestamp(),
-          GURL("https://www.example.com/abc")),
-      page_content_annotations::PageContentAnnotationsResult::
-          CreateCategoryResults({
-              page_content_annotations::Category(
-                  page_content_annotations::CategoryType::kEducation, 0.9),
-              page_content_annotations::Category(
-                  page_content_annotations::CategoryType::kShopping, 0.2),
-          }));
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL("https://www.example.com/abc")));
+
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -808,10 +735,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
 
   // Navigate to a new eligible tab to be in the foreground (current active
   // tab).
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.example.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   ukm::TestAutoSetUkmRecorder ukm_recorder;
   base::HistogramTester histogram_tester;
@@ -835,6 +765,7 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   auto* invalid_tab = cue->mutable_anchored_message_cue()->add_tabs_to_show();
   invalid_tab->set_tab_id(9999);
 
+  cue_target()->eligible = true;
   SeedExecutionResult(response);
 
   class TestObserver : public page_actions::PageActionModelObserver {
@@ -853,19 +784,7 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   GetPageActionController()->AddObserver(kActionAnchoredContextualCue,
                                          observation);
 
-  contextual_cueing_controller()->OnPageContentAnnotated(
-      page_content_annotations::HistoryVisit(
-          active_web_contents->GetController()
-              .GetLastCommittedEntry()
-              ->GetTimestamp(),
-          GURL("https://www.example.com/abc")),
-      page_content_annotations::PageContentAnnotationsResult::
-          CreateCategoryResults({
-              page_content_annotations::Category(
-                  page_content_annotations::CategoryType::kEducation, 0.9),
-              page_content_annotations::Category(
-                  page_content_annotations::CategoryType::kShopping, 0.2),
-          }));
+  contextual_cueing_controller()->EvaluateCues();
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -931,16 +850,15 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
 
+  auto response = MakeCompleteResponse();
+  response.mutable_contextual_cues(0)->clear_anchored_message_cue();
+  SeedExecutionResult(std::move(response));
+
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
 
-  auto response = MakeCompleteResponse();
-  response.mutable_contextual_cues(0)->clear_anchored_message_cue();
-  SeedExecutionResult(std::move(response));
-
-  SimulateFilterPassed();
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -956,16 +874,15 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
 
+  auto response = MakeCompleteResponse();
+  response.mutable_contextual_cues(0)->clear_gemini_in_chrome_surface();
+  SeedExecutionResult(std::move(response));
+
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
 
-  auto response = MakeCompleteResponse();
-  response.mutable_contextual_cues(0)->clear_gemini_in_chrome_surface();
-  SeedExecutionResult(std::move(response));
-
-  SimulateFilterPassed();
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -980,21 +897,23 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest, Ineligible) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
 
+  cue_target()->eligible = false;
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
-  cue_target()->eligible = false;
-  SimulateFilterPassed();
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
   histogram_tester.ExpectUniqueSample(
       "ContextualCueing.V2.Decision",
-      ContextualCueingDecision::kNoEligibleCueSurfaces, 1);
-  VerifyProactiveCueDecision(ukm_recorder,
-                             ContextualCueingDecision::kNoEligibleCueSurfaces);
+      ContextualCueingDecision::kTargetFeatureNotEligible, 1);
+  VerifyProactiveCueDecision(
+      ukm_recorder, ContextualCueingDecision::kTargetFeatureNotEligible);
 }
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest, ShowCueAndClick) {
@@ -1010,11 +929,6 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest, ShowCueAndClick) {
   CHECK(page_action_controller);
   page_actions::PageActionObserver observer(kActionAnchoredContextualCue);
   observer.RegisterAsPageActionObserver(*page_action_controller);
-
-  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
-      browser(), GURL("https://www.activetab.com/abc"),
-      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
-      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
 
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -1032,7 +946,9 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest, ShowCueAndClick) {
       .Times(1);
 
   SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL("https://www.activetab.com/abc")));
+
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -1097,14 +1013,17 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
       << "Contextual cueing anchored message not implemented for Android";
 #endif
 
+  // Make kGlic ineligible before navigating so initial load doesn't trigger
+  // model execution.
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
-  // Make kGlic ineligible for the page and register a kContextualSearch
-  // target that is eligible for the page.
-  cue_target()->page_eligible = false;
+  // Register a kContextualSearch target that is eligible for the page.
   class TestContextualSearchCueTarget : public TestCueTarget {
    public:
     CueActionData CueActionDataFromResponse(
@@ -1138,7 +1057,7 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
 
   base::HistogramTester histogram_tester;
   SeedExecutionResult(response);
-  SimulateFilterPassed();
+  contextual_cueing_controller()->EvaluateCues();
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -1166,17 +1085,6 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
 
   ASSERT_FALSE(cue_target()->HasClickData());
 
-  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
-      browser(), GURL("https://www.activetab.com/abc"),
-      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
-      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
-
-  page_actions::PageActionController* page_action_controller =
-      GetPageActionController();
-  CHECK(page_action_controller);
-  page_actions::PageActionObserver observer(kActionAnchoredContextualCue);
-  observer.RegisterAsPageActionObserver(*page_action_controller);
-
   cue_target()->is_persistent = true;
 
   base::HistogramTester histogram_tester;
@@ -1195,7 +1103,15 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
       .Times(1);
 
   SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL("https://www.activetab.com/abc")));
+
+  page_actions::PageActionController* page_action_controller =
+      GetPageActionController();
+  CHECK(page_action_controller);
+  page_actions::PageActionObserver observer(kActionAnchoredContextualCue);
+  observer.RegisterAsPageActionObserver(*page_action_controller);
+
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -1258,10 +1174,12 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
 
   ASSERT_FALSE(cue_target()->HasClickData());
 
-  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
-      browser(), GURL("https://www.activetab.com/abc"),
-      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
-      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  base::HistogramTester histogram_tester;
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+
+  SeedExecutionResult(MakeCompleteResponse());
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL("https://www.activetab.com/abc")));
 
   page_actions::PageActionController* page_action_controller =
       GetPageActionController();
@@ -1269,11 +1187,6 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   page_actions::PageActionObserver observer(kActionAnchoredContextualCue);
   observer.RegisterAsPageActionObserver(*page_action_controller);
 
-  base::HistogramTester histogram_tester;
-  ukm::TestAutoSetUkmRecorder ukm_recorder;
-
-  SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -1318,10 +1231,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
       << "Contextual cueing anchored message not implemented for Android";
 #endif
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   page_actions::PageActionController* page_action_controller =
       GetPageActionController();
@@ -1351,8 +1267,9 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   base::HistogramTester histogram_tester;
 
   // 2. Trigger the cue.
+  cue_target()->eligible = true;
   SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
+  contextual_cueing_controller()->EvaluateCues();
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -1379,10 +1296,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
       << "Contextual cueing anchored message not implemented for Android";
 #endif
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   page_actions::PageActionController* page_action_controller =
       GetPageActionController();
@@ -1412,8 +1332,9 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   base::HistogramTester histogram_tester;
 
   // 2. Trigger the cue.
+  cue_target()->eligible = true;
   SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
+  contextual_cueing_controller()->EvaluateCues();
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -1533,10 +1454,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMockOptGuideBrowserTest,
   GTEST_SKIP()
       << "Contextual cueing anchored message not implemented for Android";
 #else
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   tabs::TabInterface* tab_1 = browser()->GetActiveTabInterface();
   page_actions::PageActionController* tab_1_page_action_controller =
@@ -1577,15 +1501,19 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMockOptGuideBrowserTest,
 
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
   ASSERT_TRUE(
       base::test::RunUntil([&]() { return !saved_callback.is_null(); }));
 
-  // Open new tab in foreground right away.
+  // Open new tab in foreground right away (with target ineligible so it
+  // doesn't trigger a second model execution).
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.example.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
 
   // Run the saved callback with the response while tab 1 is inactive.
   auto response = MakeCompleteResponse();
@@ -1599,10 +1527,16 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMockOptGuideBrowserTest,
            nullptr);
 
   optimization_guide::RetryForHistogramUntilCountReached(
-      &histogram_tester, "ContextualCueing.V2.Decision", 1);
-  histogram_tester.ExpectUniqueSample("ContextualCueing.V2.Decision",
-                                      ContextualCueingDecision::kSuccess, 1);
-  VerifyProactiveCueDecision(ukm_recorder, ContextualCueingDecision::kSuccess);
+      &histogram_tester, "ContextualCueing.V2.Decision", 2);
+  histogram_tester.ExpectBucketCount("ContextualCueing.V2.Decision",
+                                     ContextualCueingDecision::kSuccess, 1);
+  auto entries = ukm_recorder.GetEntriesByName(
+      ukm::builders::ContextualCueing_CueShown::kEntryName);
+  ASSERT_EQ(2u, entries.size());
+  ukm_recorder.ExpectEntryMetric(
+      entries[1].get(),
+      ukm::builders::ContextualCueing_CueShown::kProactiveCueDecisionName,
+      static_cast<int64_t>(ContextualCueingDecision::kSuccess));
 
   // Switch back to Tab 1.
   browser()->GetTabStripModel()->ActivateTabAt(
@@ -1627,10 +1561,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMockOptGuideBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMockOptGuideBrowserTest,
                        TabNavigatedAwayAfterModelExecution) {
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   optimization_guide::OptimizationGuideModelExecutionResultCallback
       saved_callback;
@@ -1649,12 +1586,14 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMockOptGuideBrowserTest,
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
 
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
   ASSERT_TRUE(
       base::test::RunUntil([&]() { return !saved_callback.is_null(); }));
 
   // Navigate the tab away to a different URL before model execution response
   // arrives.
+  cue_target()->eligible = false;
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
       browser(), GURL("https://www.example.com/def")));
 
@@ -1670,26 +1609,35 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMockOptGuideBrowserTest,
            nullptr);
 
   optimization_guide::RetryForHistogramUntilCountReached(
-      &histogram_tester, "ContextualCueing.V2.Decision", 1);
-  histogram_tester.ExpectUniqueSample(
+      &histogram_tester, "ContextualCueing.V2.Decision", 2);
+  histogram_tester.ExpectBucketCount(
       "ContextualCueing.V2.Decision",
       ContextualCueingDecision::kNoLongerActiveTabAfterModelExecution, 1);
-  VerifyProactiveCueDecision(
-      ukm_recorder,
-      ContextualCueingDecision::kNoLongerActiveTabAfterModelExecution);
+  auto entries = ukm_recorder.GetEntriesByName(
+      ukm::builders::ContextualCueing_CueShown::kEntryName);
+  ASSERT_EQ(2u, entries.size());
+  ukm_recorder.ExpectEntryMetric(
+      entries[1].get(),
+      ukm::builders::ContextualCueing_CueShown::kProactiveCueDecisionName,
+      static_cast<int64_t>(
+          ContextualCueingDecision::kNoLongerActiveTabAfterModelExecution));
 }
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        FeaturePromoActive) {
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
   SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   // Simulate feature promo showing.
   EXPECT_CALL(*mock_user_education_interface(), IsAnyFeaturePromoActive())
@@ -1710,10 +1658,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   GTEST_SKIP()
       << "Contextual cueing anchored message not implemented for Android";
 #else
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -1726,9 +1677,11 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   // Show an anchored message using another action ID.
   page_action_controller->ShowAnchoredMessage(
       kActionSidePanelShowReadAnything,
-      {.priority = page_actions::PageActionPriorityCategory::kQuietUtility});
+      page_actions::AnchoredMessageConfig(
+          page_actions::PageActionPriorityCategory::kQuietUtility));
 
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -1752,10 +1705,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -1767,7 +1723,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
       split_tabs::SplitTabCreatedSource::kToolbarButton);
   ASSERT_TRUE(browser()->GetTabStripModel()->GetActiveTab()->IsSplit());
 
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -1781,16 +1738,20 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest, HistorySyncOff) {
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
   EnableHistorySync(false);
   SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -1811,15 +1772,19 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
         ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
   }
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   SeedExecutionResult(MakeCompleteResponse());
 
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -1844,11 +1809,9 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
     ukm::TestAutoSetUkmRecorder ukm_recorder;
 
     // Navigate to a valid URL.
+    SeedExecutionResult(MakeCompleteResponse());
     ASSERT_TRUE(ui_test_utils::NavigateToURL(
         browser(), GURL("https://www.activetab.com/abc")));
-
-    SeedExecutionResult(MakeCompleteResponse());
-    SimulateFilterPassed();
 
     optimization_guide::RetryForHistogramUntilCountReached(
         &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -1871,18 +1834,16 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
       return !observer.GetCurrentPageActionState().anchored_message_showing;
     }));
 
-    SimulateFilterPassed(GURL("https://www.activetab.com/def"));
-
     optimization_guide::RetryForHistogramUntilCountReached(
         &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
-    // Should not be shown.
+    // Should not be shown: in multi-source, loud-only targets are filtered
+    // out when quiet-loads backoff restricts intrusiveness to quiet.
     histogram_tester.ExpectUniqueSample(
         "ContextualCueing.V2.Decision",
-        ContextualCueingDecision::kNotEnoughPageLoadsSinceLastCue, 1);
+        ContextualCueingDecision::kTargetFeatureNotEligible, 1);
     VerifyProactiveCueDecision(
-        ukm_recorder,
-        ContextualCueingDecision::kNotEnoughPageLoadsSinceLastCue);
+        ukm_recorder, ContextualCueingDecision::kTargetFeatureNotEligible);
   }
 }
 
@@ -1894,7 +1855,6 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   // Simulate a new page load.
   GURL non_http_url("chrome://settings");
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), non_http_url));
-  SimulateFilterPassed(non_http_url);
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -1915,7 +1875,6 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   // Simulate a new page load.
   GURL search_url("https://www.google.com/search?q=test");
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), search_url));
-  SimulateFilterPassed(search_url);
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -1936,7 +1895,6 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   // Simulate a new page load.
   GURL search_url("https://duckduckgo.com/?q=test");
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), search_url));
-  SimulateFilterPassed(search_url);
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -1957,7 +1915,6 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   // Simulate a new page load.
   GURL homepage_url("https://activetab.com/");
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), homepage_url));
-  SimulateFilterPassed(homepage_url);
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -1978,7 +1935,6 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   // Simulate a new page load.
   GURL homepage_url("https://activetab.com/us/en");
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), homepage_url));
-  SimulateFilterPassed(homepage_url);
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -1993,10 +1949,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        CueNotShowingBecauseSidePanelOpen) {
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -2011,7 +1970,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
         SidePanelEntryKey(SidePanelEntryId::kBookmarks));
   }));
 
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -2030,10 +1990,12 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
       << "Contextual cueing anchored message not implemented for Android";
 #endif
 
-  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
-      browser(), GURL("https://www.activetab.com/abc"),
-      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
-      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  base::HistogramTester histogram_tester;
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+
+  SeedExecutionResult(MakeCompleteResponse());
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL("https://www.activetab.com/abc")));
 
   page_actions::PageActionController* page_action_controller =
       GetPageActionController();
@@ -2041,11 +2003,6 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   page_actions::PageActionObserver observer(kActionAnchoredContextualCue);
   observer.RegisterAsPageActionObserver(*page_action_controller);
 
-  base::HistogramTester histogram_tester;
-  ukm::TestAutoSetUkmRecorder ukm_recorder;
-
-  SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -2076,10 +2033,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
       << "Contextual cueing anchored message not implemented for Android";
 #endif
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   cue_target()->is_persistent = true;
 
@@ -2093,7 +2053,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   ukm::TestAutoSetUkmRecorder ukm_recorder;
 
   SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -2123,10 +2084,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        CueNotShowingBecauseInfobarVisible) {
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -2142,7 +2106,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
       std::make_unique<TestInfoBarDelegate>()));
   ASSERT_FALSE(infobar_manager->infobars().empty());
 
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -2155,10 +2120,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest, UserOptedOut) {
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   PrefService* prefs = browser()->GetProfile()->GetPrefs();
   prefs->SetInteger(
@@ -2170,7 +2138,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest, UserOptedOut) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
   SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -2183,10 +2152,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest, UserOptedOut) {
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        DisabledByEnterprisePolicy) {
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   PrefService* prefs = browser()->GetProfile()->GetPrefs();
   prefs->SetInteger(
@@ -2197,7 +2169,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
   SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -2216,10 +2189,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
 #endif
 
   // Navigate to an eligible URL.
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   page_actions::PageActionController* page_action_controller =
       GetPageActionController();
@@ -2230,7 +2206,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   // Show the cue.
   base::HistogramTester histogram_tester;
   SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -2273,7 +2250,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   // Show cue on page 2.
   base::HistogramTester histogram_tester;
   SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -2294,10 +2272,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        RecordsShownCueCUJHistogram) {
   // 1. Navigate to a valid eligible URL
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -2308,7 +2289,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   SeedExecutionResult(std::move(response));
 
   // 3. Trigger the cue execution flow
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   // 4. Wait for the flow to successfully finish
   optimization_guide::RetryForHistogramUntilCountReached(
@@ -2328,10 +2310,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        RecordsCueInteractionWithCUJHistogram) {
   // 1. Navigate to a valid eligible URL
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -2342,7 +2327,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   SeedExecutionResult(std::move(response));
 
   // 3. Trigger the cue execution flow
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   // 4. Wait for the flow to successfully finish
   optimization_guide::RetryForHistogramUntilCountReached(
@@ -2402,7 +2388,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   SeedExecutionResult(std::move(response));
 
   // 3. Trigger the cue execution flow.
-  SimulateFilterPassed(pdf_url);
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   // 4. Wait for the flow to successfully finish.
   optimization_guide::RetryForHistogramUntilCountReached(
@@ -2441,10 +2428,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        RecordsFallbackToTargetNameWhenCUJEmpty) {
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   base::HistogramTester histogram_tester;
 
@@ -2452,7 +2442,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   response.mutable_contextual_cues(0)->clear_suggested_cuj();
   SeedExecutionResult(std::move(response));
 
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -2474,7 +2465,7 @@ class ContextualCueingControllerBrowserTestWithAgeRestriction
   void InitializeFeatureList() override {
     scoped_feature_list_.InitWithFeatures(
         {kContextualCueingV2, kContextualCueingV2EnforceAgeRestriction},
-        /*disabled_features=*/{kContextualCueingV2MultiSource});
+        /*disabled_features=*/{});
   }
 
   void SetUserRestriction(bool is_restricted) {
@@ -2490,15 +2481,19 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTestWithAgeRestriction,
                        AgeRestrictionEnforced) {
   SetUserRestriction(/*is_restricted=*/true);
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
   SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -2513,15 +2508,19 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTestWithAgeRestriction,
                        AgeRestrictionPasses) {
   SetUserRestriction(/*is_restricted=*/false);
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
   SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -2539,8 +2538,7 @@ class ContextualCueingControllerShowInSplitViewBrowserTest
           {{"ContextualCueingV2DiscardShoppingPdfs", "true"},
            {"ContextualCueingV2TabListVisibility", "always"},
            {"ContextualCueingV2ShouldShowCueInSplitView", "true"}}}},
-        /*disabled_features=*/{kContextualCueingV2EnforceAgeRestriction,
-                               kContextualCueingV2MultiSource});
+        /*disabled_features=*/{kContextualCueingV2EnforceAgeRestriction});
   }
 };
 
@@ -2555,10 +2553,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerShowInSplitViewBrowserTest,
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -2570,7 +2571,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerShowInSplitViewBrowserTest,
       split_tabs::SplitTabCreatedSource::kToolbarButton);
   ASSERT_TRUE(browser()->GetTabStripModel()->GetActiveTab()->IsSplit());
 
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -2583,10 +2585,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerShowInSplitViewBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        RecordsCueInteractionDismissed) {
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -2606,7 +2611,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   response.mutable_contextual_cues(0)->set_suggested_cuj("test_cuj_string");
   SeedExecutionResult(response);
 
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -2646,10 +2652,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        NotifiesTargetOfSuggestionsSettingsOpened) {
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
   // Opening the settings page activates another tab, so keep this tab's target.
   TestCueTarget* target = cue_target();
   ASSERT_TRUE(target);
@@ -2667,10 +2676,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        RecordsCueInteractionEditPrompt) {
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -2679,7 +2691,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   response.mutable_contextual_cues(0)->set_suggested_cuj("test_cuj_string");
   SeedExecutionResult(response);
 
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
 
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
@@ -2712,10 +2725,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
 
   ASSERT_FALSE(cue_target()->HasClickData());
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   page_actions::PageActionController* first_controller =
       GetPageActionController();
@@ -2727,7 +2743,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
   ukm::TestAutoSetUkmRecorder ukm_recorder;
 
   SeedExecutionResult(MakeCompleteResponse());
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
   optimization_guide::RetryForHistogramUntilCountReached(
       &histogram_tester, "ContextualCueing.V2.Decision", 1);
 
@@ -2785,22 +2802,7 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
       [&]() { return !second_observer.GetCurrentPageActionState().showing; }));
 }
 
-class ContextualCueingControllerMultiSourceBrowserTest
-    : public ContextualCueingControllerBrowserTestBase {
- public:
-  void InitializeFeatureList() override {
-    scoped_feature_list_.InitWithFeaturesAndParameters(
-        {{kContextualCueingV2,
-          {{"ContextualCueingV2DiscardShoppingPdfs", "true"},
-           {"ContextualCueingV2TabListVisibility", "always"},
-           {"ContextualCueingV2EnablePrivateInsightsLogging", "true"}}},
-         {kContextualCueingV2MultiSource, {}},
-         {kContextualCueingV2AllowOverridingUcbScoring, {}}},
-        /*disabled_features=*/{kContextualCueingV2EnforceAgeRestriction});
-  }
-};
-
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
+IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        HistorySyncOff_LocalGeneratorSucceeds) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -2825,7 +2827,7 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
   VerifyProactiveCueDecision(ukm_recorder, ContextualCueingDecision::kSuccess);
 }
 
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
+IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        HistorySyncOff_ModelExecutionTargetBlocked) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -2848,7 +2850,7 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
                              ContextualCueingDecision::kHistorySyncOff);
 }
 
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
+IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        Navigation_EvaluatesCuesWithEarlySignals) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -2871,7 +2873,7 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
   VerifyProactiveCueDecision(ukm_recorder, ContextualCueingDecision::kSuccess);
 }
 
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
+IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        TabActivation_DoesNotTriggerEvaluation) {
   base::HistogramTester histogram_tester;
 
@@ -2912,7 +2914,7 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
   histogram_tester.ExpectTotalCount("ContextualCueing.V2.Decision", 2);
 }
 
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
+IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        SameDocumentNavigation_TriggersEvaluation) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -2996,7 +2998,7 @@ class TargetRegisteringObserver : public TabStripModelObserver {
   raw_ptr<TabStripModel> tab_strip_model_;
 };
 
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
+IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        InactiveTab_EvaluatesQuietCuesButNotLoudCues) {
   base::HistogramTester histogram_tester;
 
@@ -3057,7 +3059,7 @@ class AsyncTestCueTarget : public TestCueTarget {
 };
 
 IN_PROC_BROWSER_TEST_F(
-    ContextualCueingControllerMultiSourceBrowserTest,
+    ContextualCueingControllerBrowserTest,
     TabDeactivatedDuringEligibilityChecks_FiltersOutLoudOnlyTargetsAndEvaluatesQuiet) {
   base::HistogramTester histogram_tester;
 
@@ -3109,7 +3111,7 @@ IN_PROC_BROWSER_TEST_F(
                                      ContextualCueingDecision::kSuccess, 1);
 }
 
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
+IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        MultiSourceOverridesUcbScoring) {
   base::HistogramTester histogram_tester;
 
@@ -3139,7 +3141,7 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
               override_target_ptr->anchored_message_shown_priority.has_value());
 }
 
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
+IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        EvaluateCueForTarget_OnlyEvaluatesThatTarget) {
   base::HistogramTester histogram_tester;
 
@@ -3189,7 +3191,7 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
                             kProactiveCueLatencyAfterPageLoadName));
 }
 
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
+IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        EvaluateCueForTarget_DoesNotReplaceExistingCueChip) {
   base::HistogramTester histogram_tester;
 
@@ -3235,27 +3237,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
   EXPECT_TRUE(cue_observer.GetCurrentPageActionState().showing);
 }
 
-class ContextualCueingControllerMultiSourceWithAgeRestrictionBrowserTest
-    : public ContextualCueingControllerBrowserTestBase {
- public:
-  void InitializeFeatureList() override {
-    scoped_feature_list_.InitWithFeatures(
-        {kContextualCueingV2, kContextualCueingV2MultiSource,
-         kContextualCueingV2EnforceAgeRestriction},
-        /*disabled_features=*/{});
-  }
-
-  void SetUserRestriction(bool is_restricted) {
-    auto account_info = identity_test_env()->MakePrimaryAccountAvailable(
-        "user@gmail.com", signin::ConsentLevel::kSignin);
-    AccountCapabilitiesTestMutator mutator(&account_info);
-    mutator.set_can_use_model_execution_features(!is_restricted);
-    identity_test_env()->UpdateAccountInfoForAccount(account_info);
-  }
-};
-
 IN_PROC_BROWSER_TEST_F(
-    ContextualCueingControllerMultiSourceWithAgeRestrictionBrowserTest,
+    ContextualCueingControllerBrowserTestWithAgeRestriction,
     AgeRestriction_LocalGeneratorSucceeds) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -3281,7 +3264,7 @@ IN_PROC_BROWSER_TEST_F(
 }
 
 IN_PROC_BROWSER_TEST_F(
-    ContextualCueingControllerMultiSourceWithAgeRestrictionBrowserTest,
+    ContextualCueingControllerBrowserTestWithAgeRestriction,
     AgeRestriction_ModelExecutionTargetBlocked) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
@@ -3304,7 +3287,7 @@ IN_PROC_BROWSER_TEST_F(
                              ContextualCueingDecision::kAgeRestrictionEnforced);
 }
 
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
+IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        QuietCueFallbackWhenLoudCapsExceeded) {
   auto* service =
       ContextualCueingServiceFactory::GetForProfile(browser()->GetProfile());
@@ -3359,7 +3342,7 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
   EXPECT_FALSE(observer.anchored_message_showing_);
 }
 
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
+IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        MESOnlyTargetBlockedWhenCapsExceeded) {
   auto* service =
       ContextualCueingServiceFactory::GetForProfile(browser()->GetProfile());
@@ -3404,7 +3387,7 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
   EXPECT_FALSE(observer.visible_);
 }
 
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
+IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        DowngradesToQuietOnDismiss) {
   cue_target()->eligible = false;
   auto target = std::make_unique<TestCueTarget>();
@@ -3470,7 +3453,7 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
   EXPECT_TRUE(observer.anchored_message_showing_);
 }
 
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
+IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        HideCueForTargetOnlyHidesMatchingTarget) {
   cue_target()->eligible = false;
   auto target = std::make_unique<TestCueTarget>();
@@ -3508,7 +3491,7 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
   EXPECT_FALSE(observer.GetCurrentPageActionState().chip_showing);
 }
 
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMultiSourceBrowserTest,
+IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
                        QuietCueAllowedAfterDismissal) {
   auto* service =
       ContextualCueingServiceFactory::GetForProfile(browser()->GetProfile());
@@ -3584,10 +3567,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
           browser()->GetProfile(), base::BindRepeating(&BuildMockHatsService)));
   ASSERT_TRUE(mock_hats_service);
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   PrefService* prefs = browser()->GetProfile()->GetPrefs();
   EXPECT_FALSE(prefs::HasDismissSurveyBeenShown(
@@ -3686,10 +3672,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
           browser()->GetProfile(), base::BindRepeating(&BuildMockHatsService)));
   ASSERT_TRUE(mock_hats_service);
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   PrefService* prefs = browser()->GetProfile()->GetPrefs();
   EXPECT_FALSE(prefs::HasDismissSurveyBeenShown(
@@ -3737,10 +3726,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
           browser()->GetProfile(), base::BindRepeating(&BuildMockHatsService)));
   ASSERT_TRUE(mock_hats_service);
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   PrefService* prefs = browser()->GetProfile()->GetPrefs();
   auto response = MakeCompleteResponse();
@@ -3796,10 +3788,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
           browser()->GetProfile(), base::BindRepeating(&BuildMockHatsService)));
   ASSERT_TRUE(mock_hats_service);
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   EXPECT_CALL(*mock_hats_service,
               LaunchSurveyForWebContents(testing::_, testing::_, testing::_,
@@ -3833,51 +3828,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
       /*action=*/{}, /*cue_id=*/"fake_id_4");
 }
 
-IN_PROC_BROWSER_TEST_F(ContextualCueingControllerBrowserTest,
-                       CategoryClassifierObservation_TogglesWithHistorySync) {
-  FakePageCategoryClassifierBridge* bridge =
-      AttachFakeCategoryClassifierBridge();
-  EXPECT_TRUE(bridge->demand_active());
-  EXPECT_TRUE(
-      GetTestSyncService()->HasObserver(contextual_cueing_controller()));
-  glic::GlicCueTabState* tab_state =
-      glic::GlicCueTabState::From(browser()->GetActiveTabInterface());
-  ASSERT_TRUE(tab_state);
-  EXPECT_FALSE(GetTestSyncService()->HasObserver(tab_state));
-  contextual_search::ContextualSearchCueTabState* cs_tab_state =
-      contextual_search::ContextualSearchCueTabState::From(
-          browser()->GetActiveTabInterface());
-  ASSERT_TRUE(cs_tab_state);
-  EXPECT_FALSE(GetTestSyncService()->HasObserver(cs_tab_state));
-
-  // Open a second tab and verify closing it keeps demand active while the
-  // first tab remains open with History Sync enabled.
-  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
-      browser(), GURL("https://www.example.com/tab2"),
-      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
-      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
-  EXPECT_TRUE(bridge->demand_active());
-  browser()->GetTabStripModel()->CloseWebContentsAt(1,
-                                                    TabCloseTypes::CLOSE_NONE);
-  EXPECT_TRUE(bridge->demand_active());
-
-  EnableHistorySync(false);
-  EXPECT_FALSE(bridge->demand_active());
-
-  EnableHistorySync(true);
-  EXPECT_TRUE(bridge->demand_active());
-
-  contextual_cueing_controller()->OnSyncShutdown(GetTestSyncService());
-  EXPECT_FALSE(bridge->demand_active());
-  EXPECT_FALSE(
-      GetTestSyncService()->HasObserver(contextual_cueing_controller()));
-
-  EnableHistorySync(true);
-  EXPECT_FALSE(bridge->demand_active());
-}
-
 IN_PROC_BROWSER_TEST_F(
-    ContextualCueingControllerMultiSourceBrowserTest,
+    ContextualCueingControllerBrowserTest,
     CategoryClassifierObservation_DisabledInControllerAndGatedInTabState) {
   FakePageCategoryClassifierBridge* bridge =
       AttachFakeCategoryClassifierBridge();
@@ -3889,12 +3841,9 @@ IN_PROC_BROWSER_TEST_F(
           browser()->GetActiveTabInterface());
   ASSERT_TRUE(cs_tab_state);
 
-  // With V2MultiSource and History Sync enabled, GlicCueTabState and
-  // ContextualSearchCueTabState observe SyncService and kCategoryClassifier,
-  // while ContextualCueingController observes neither.
+  // With History Sync enabled, GlicCueTabState and
+  // ContextualSearchCueTabState observe SyncService and kCategoryClassifier.
   EXPECT_TRUE(bridge->demand_active());
-  EXPECT_FALSE(
-      GetTestSyncService()->HasObserver(contextual_cueing_controller()));
   EXPECT_TRUE(GetTestSyncService()->HasObserver(tab_state));
   EXPECT_TRUE(GetTestSyncService()->HasObserver(cs_tab_state));
 
@@ -3904,8 +3853,6 @@ IN_PROC_BROWSER_TEST_F(
       browser(), GURL("https://www.example.com/tab2"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
-  EXPECT_FALSE(
-      GetTestSyncService()->HasObserver(contextual_cueing_controller()));
   EXPECT_TRUE(bridge->demand_active());
   browser()->GetTabStripModel()->CloseWebContentsAt(1,
                                                     TabCloseTypes::CLOSE_NONE);
@@ -3918,8 +3865,7 @@ IN_PROC_BROWSER_TEST_F(
 
   // Detach GlicCueTabState and ContextualSearchCueTabState to isolate
   // ContextualCueingController and verify that ContextualCueingController
-  // does not register for kCategoryClassifier when
-  // kContextualCueingV2MultiSource is enabled, even with History Sync on.
+  // does not register for kCategoryClassifier, even with History Sync on.
   tab_state->SetAnnotationServiceForTesting(nullptr);
   cs_tab_state->SetAnnotationServiceForTesting(nullptr);
 
@@ -3929,10 +3875,13 @@ IN_PROC_BROWSER_TEST_F(
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMockOptGuideBrowserTest,
                        HistoricalTabsDisabledByDefault) {
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   history::HistoryService* history_service =
       HistoryServiceFactory::GetForProfile(browser()->GetProfile(),
@@ -3960,7 +3909,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerMockOptGuideBrowserTest,
           });
 
   base::HistogramTester histogram_tester;
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
   ASSERT_TRUE(
       base::test::RunUntil([&]() { return captured_request.has_value(); }));
 
@@ -3979,8 +3929,7 @@ class ContextualCueingControllerHistoricalTabsBrowserTest
            {"ContextualCueingV2TabListVisibility", "always"},
            {"ContextualCueingV2EnablePrivateInsightsLogging", "true"},
            {"ContextualCueingV2MaxNumHistoricalTabs", "5"}}}},
-        /*disabled_features=*/{kContextualCueingV2EnforceAgeRestriction,
-                               kContextualCueingV2MultiSource});
+        /*disabled_features=*/{kContextualCueingV2EnforceAgeRestriction});
   }
 };
 
@@ -3991,10 +3940,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerHistoricalTabsBrowserTest,
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
 
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   history::HistoryService* history_service =
       HistoryServiceFactory::GetForProfile(browser()->GetProfile(),
@@ -4078,7 +4030,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerHistoricalTabsBrowserTest,
           });
 
   base::HistogramTester histogram_tester;
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
   ASSERT_TRUE(
       base::test::RunUntil([&]() { return captured_request.has_value(); }));
 
@@ -4104,10 +4057,13 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerHistoricalTabsBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(ContextualCueingControllerHistoricalTabsBrowserTest,
                        MaxHistoricalTabsRespected) {
+  set_default_target_eligible(false);
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL("https://www.activetab.com/abc"),
       ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  set_default_target_eligible(true);
+  base::RunLoop().RunUntilIdle();
 
   history::HistoryService* history_service =
       HistoryServiceFactory::GetForProfile(browser()->GetProfile(),
@@ -4142,7 +4098,8 @@ IN_PROC_BROWSER_TEST_F(ContextualCueingControllerHistoricalTabsBrowserTest,
           });
 
   base::HistogramTester histogram_tester;
-  SimulateFilterPassed();
+  cue_target()->eligible = true;
+  contextual_cueing_controller()->EvaluateCues();
   ASSERT_TRUE(
       base::test::RunUntil([&]() { return captured_request.has_value(); }));
 

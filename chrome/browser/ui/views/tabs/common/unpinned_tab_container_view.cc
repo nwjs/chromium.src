@@ -5,6 +5,7 @@
 #include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h"
 
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "base/check_op.h"
@@ -16,6 +17,7 @@
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/views/animations/focus_mode_animations.h"
 #include "chrome/browser/ui/views/tabs/common/dragged_tabs_container.h"
+#include "chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.h"
 #include "chrome/browser/ui/views/tabs/common/split_tab_view.h"
 #include "chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.h"
 #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
@@ -33,7 +35,9 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/animation/tween.h"
+#include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/scoped_canvas.h"
 #include "ui/views/controls/scroll_view.h"
 #include "ui/views/layout/layout_types.h"
 #include "ui/views/layout/normalized_geometry.h"
@@ -166,6 +170,7 @@ UnpinnedTabContainerView::UnpinnedTabContainerView(
                                         TabCollectionAnimatingLayoutManager>(
           CreateUnpinnedTabContainerViewLayout(orientation_),
           /*delegate=*/*this,
+          *collection_node_->GetController(),
           collection_node->GetController()->animation_coordinator(),
           /*animation_axis=*/
           orientation_ == TabStripOrientation::kHorizontal
@@ -214,6 +219,54 @@ UnpinnedTabContainerView::UnpinnedTabContainerView(
 
 UnpinnedTabContainerView::~UnpinnedTabContainerView() = default;
 
+void UnpinnedTabContainerView::Layout(PassKey) {
+  LayoutSuperclass<TabCollectionZOrderManager>(this);
+  if (orientation_ != TabStripOrientation::kHorizontal) {
+    return;
+  }
+  // A group header's separators depend on the slot following the group, which
+  // can change without the group itself changing, e.g. while a tab is dragged
+  // between two groups. Repaint them whenever the children are laid out.
+  for (views::View* child : children()) {
+    if (auto* group_view = views::AsViewClass<TabGroupView>(child)) {
+      group_view->SchedulePaintSeparators();
+    }
+  }
+}
+
+void UnpinnedTabContainerView::OnPaint(gfx::Canvas* canvas) {
+  TabCollectionZOrderManager::OnPaint(canvas);
+  if (orientation_ != TabStripOrientation::kHorizontal) {
+    return;
+  }
+  // Group headers' separators extend past the group's bounds, so they are
+  // painted here, which lets TabGroupView keep clipping its children to its
+  // bounds.
+  for (views::View* child : children()) {
+    auto* group_view = views::AsViewClass<TabGroupView>(child);
+    if (!group_view || !group_view->GetVisible()) {
+      continue;
+    }
+    const TabStyle::SeparatorOpacities opacities =
+        group_view->GetSeparatorOpacities();
+    if (!opacities.left && !opacities.right) {
+      continue;
+    }
+    gfx::Rect reference_bounds = group_view->GetSeparatorReferenceBounds();
+    reference_bounds.Offset(
+        group_view->GetMirroredPosition().OffsetFromOrigin());
+    gfx::ScopedCanvas scoped_canvas(canvas);
+    canvas->Translate(reference_bounds.OffsetFromOrigin());
+    HorizontalTabStyleViews::PaintSeparators(canvas, this, reference_bounds,
+                                             opacities,
+                                             /*stroke_thickness=*/0);
+  }
+}
+
+gfx::Rect UnpinnedTabContainerView::TakeScheduledPaintRectForTesting() {
+  return std::exchange(scheduled_paint_rect_for_testing_, gfx::Rect());
+}
+
 base::CallbackListSubscription
 UnpinnedTabContainerView::RegisterLeadingEdgePaintScheduledCallback(
     base::RepeatingClosure callback) {
@@ -223,6 +276,7 @@ UnpinnedTabContainerView::RegisterLeadingEdgePaintScheduledCallback(
 
 void UnpinnedTabContainerView::OnDidSchedulePaint(const gfx::Rect& rect) {
   TabCollectionZOrderManager::OnDidSchedulePaint(rect);
+  scheduled_paint_rect_for_testing_.Union(rect);
   if (!leading_edge_paint_scheduled_callbacks_.empty() &&
       GetMirroredRect(
           gfx::Rect(0, 0, TabStyle::Get()->GetTabOverlap(), height()))
@@ -329,7 +383,8 @@ UnpinnedTabContainerView::GetLinkDropIndex(const gfx::Point& loc_in_container) {
     auto* view = child_node->view();
     CHECK(view);
     if (is_horizontal) {
-      if (loc_in_container.x() >= view->bounds().right()) {
+      const int logical_x = GetMirroredXInView(loc_in_container.x());
+      if (logical_x >= view->bounds().right()) {
         continue;
       }
     } else {
@@ -345,7 +400,7 @@ UnpinnedTabContainerView::GetLinkDropIndex(const gfx::Point& loc_in_container) {
             this, group_view, loc_in_container);
         const bool is_leading =
             is_horizontal
-                ? loc_in_group.x() <
+                ? group_view->GetMirroredXInView(loc_in_group.x()) <
                       group_view->group_header()->bounds().CenterPoint().x()
                 : loc_in_group.y() <
                       group_view->group_header()->bounds().CenterPoint().y();
@@ -366,7 +421,9 @@ UnpinnedTabContainerView::GetLinkDropIndex(const gfx::Point& loc_in_container) {
     // consider this drag as a before/after rather than over.
     constexpr double kDragOverMargins = 0.2;
     std::optional<DragPositionHint> hint;
-    const int child_coord = is_horizontal ? loc_in_child.x() : loc_in_child.y();
+    const int child_coord = is_horizontal
+                                ? view->GetMirroredXInView(loc_in_child.x())
+                                : loc_in_child.y();
     const int child_size = is_horizontal ? view->width() : view->height();
     if (child_coord < child_size * kDragOverMargins) {
       hint = DragPositionHint::kBefore;
@@ -390,21 +447,6 @@ UnpinnedTabContainerView::GetLinkDropIndex(const gfx::Point& loc_in_container) {
                                                   std::nullopt);
 }
 
-bool UnpinnedTabContainerView::IsDragging() const {
-  if (!collection_node_ || !collection_node_->GetController()) {
-    return false;
-  }
-  return GetDragHandler().IsDragging();
-}
-
-bool UnpinnedTabContainerView::IsViewDragging(
-    const views::View& child_view) const {
-  if (!collection_node_ || !collection_node_->GetController()) {
-    return false;
-  }
-  return GetDragHandler().IsViewDragging(child_view);
-}
-
 bool UnpinnedTabContainerView::ShouldAnimateOpacityForAddAndRemove(
     const views::View& child_view) const {
   if (orientation_ == TabStripOrientation::kHorizontal) {
@@ -417,13 +459,6 @@ bool UnpinnedTabContainerView::ShouldAnimateOpacityForAddAndRemove(
 bool UnpinnedTabContainerView::ShouldSnapToTarget(
     const views::View& child_view) const {
   return views::IsViewClass<SplitTabView>(&child_view);
-}
-
-bool UnpinnedTabContainerView::ShouldAnimateLayout() {
-  if (!collection_node_) {
-    return false;
-  }
-  return collection_node_->GetController()->ShouldAnimateLayout();
 }
 
 gfx::Size UnpinnedTabContainerView::GetTargetPreferredSize() const {
@@ -558,7 +593,8 @@ DraggedTabsContainer& UnpinnedTabContainerView::GetTabDragTarget(
   const views::ProposedLayout& target_layout = layout_manager_->target_layout();
   const bool is_horizontal = orientation_ == TabStripOrientation::kHorizontal;
   for (const views::ChildLayout& layout : target_layout.child_layouts) {
-    if (!layout.visible || IsViewDragging(*layout.child_view)) {
+    if (!layout.visible ||
+        GetDragHandler().IsViewDragging(*layout.child_view)) {
       continue;
     }
     auto* group_view = views::AsViewClass<TabGroupView>(layout.child_view);

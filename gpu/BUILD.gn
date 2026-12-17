@@ -99,6 +99,8 @@ static_library("test_support") {
     "command_buffer/service/test_helper.h",
     "ipc/raster_in_process_context.cc",
     "ipc/raster_in_process_context.h",
+    "ipc/service/gpu_channel_test_common.cc",
+    "ipc/service/gpu_channel_test_common.h",
     "ipc/webgpu_in_process_context.cc",
     "ipc/webgpu_in_process_context.h",
   ]
@@ -128,6 +130,7 @@ static_library("test_support") {
     "//ui/gfx:test_support",
     "//ui/gl:gl_unittest_utils",
     "//ui/gl:test_support",
+    "//ui/gl/init",
   ]
 
   if (is_fuchsia) {
@@ -284,6 +287,8 @@ test("gl_tests") {
     sources += [
       "command_buffer/service/webgpu_decoder_unittest.cc",
       "command_buffer/tests/shared_image_gl_backing_produce_dawn_unittest.cc",
+      "command_buffer/tests/webgpu_mailbox_test_utils.cc",
+      "command_buffer/tests/webgpu_mailbox_test_utils.h",
       "command_buffer/tests/webgpu_mailbox_unittest.cc",
       "command_buffer/tests/webgpu_test.cc",
       "command_buffer/tests/webgpu_test.h",
@@ -522,9 +527,8 @@ test("gpu_unittests") {
     "ipc/common/mojom_traits_unittest.cc",
     "ipc/host/gpu_disk_cache_unittest.cc",
     "ipc/host/shader_cache_metrics_unittest.cc",
-    "ipc/service/gpu_channel_test_common.cc",
-    "ipc/service/gpu_channel_test_common.h",
     "ipc/service/gpu_watchdog_thread_unittest.cc",
+    "ipc/service/shared_image_stub_validation_unittest.cc",
   ]
 
   if (enable_validating_command_decoder) {
@@ -618,7 +622,10 @@ test("gpu_unittests") {
   }
 
   if (skia_use_dawn) {
-    sources += [ "command_buffer/service/graphite_shared_context_unittest.cc" ]
+    sources += [
+      "command_buffer/service/dawn_context_provider_unittest.cc",
+      "command_buffer/service/graphite_shared_context_unittest.cc",
+    ]
 
     if (is_win) {
       sources += [ "ipc/service/dawn_texture_solid_color_pool_unittest.cc" ]
@@ -704,6 +711,21 @@ test("gpu_unittests") {
 
   if (is_apple) {
     deps += [ "//ui/accelerated_widget_mac" ]
+  }
+
+  if (is_fuchsia) {
+    # TODO(crbug.com/42050042): Some of these tests use SwiftShader,
+    # which requires ambient VMEX.
+    test_runner_shard = "//build/config/fuchsia/test/elf_test_ambient_exec_runner.shard.test-cml"
+
+    additional_manifest_fragments = [
+      "//build/config/fuchsia/test/fonts.shard.test-cml",
+
+      # TODO(crbug.com/40055105): Investigate removing the requirement
+      # for VmexResource.
+      "//build/config/fuchsia/test/mark_vmo_executable.shard.test-cml",
+      "//third_party/fuchsia-sdk/sdk/pkg/vulkan/client.shard.cml",
+    ]
   }
 
   if (enable_vulkan) {
@@ -949,11 +971,7 @@ if (is_linux || is_chromeos) {
 # create/destroy/reuse-mailbox sequences (IOSurface-backing UAF family). No
 # pre-existing fuzzer covers this surface.
 mojolpm_fuzzer_test("shared_image_stub_mojolpm_fuzzer") {
-  sources = [
-    "ipc/service/gpu_channel_test_common.cc",
-    "ipc/service/gpu_channel_test_common.h",
-    "ipc/service/shared_image_stub_mojolpm_fuzzer.cc",
-  ]
+  sources = [ "ipc/service/shared_image_stub_mojolpm_fuzzer.cc" ]
 
   proto_source = "ipc/service/shared_image_stub_mojolpm_fuzzer.proto"
 

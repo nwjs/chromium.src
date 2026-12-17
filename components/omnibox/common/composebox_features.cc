@@ -37,15 +37,18 @@ BASE_FEATURE(kComposeboxPersistentAimButtonWithX,
              base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kDynamicAimFulfillmentRealbox, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kDynamicAimFulfillmentOmnibox, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kDynamicAimFulfillmentAndroidOmnibox,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kDynamicAimFulfillment, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kComposeboxRealboxOutsideClick, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kSuggestRequestSendsMultifileCgiParam,
              base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kComposeboxUnselectMatchOnTabExit,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kComposeboxPersonalizedHintText,
              base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kComposeboxImageFileSizeLimit, base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kComposeboxContextMenuTooltips, base::FEATURE_ENABLED_BY_DEFAULT);
 
 const base::FeatureParam<int> kComposeboxImageMaxSizeBytes(
     &kComposeboxImageFileSizeLimit,
@@ -66,11 +69,6 @@ const base::FeatureParam<bool>
         &kContextManagementInComposebox,
         "enable_tab_deselection",
         IS_IOS);
-
-const base::FeatureParam<bool> kContextManagementInComposeboxTooltips(
-    &kContextManagementInComposebox,
-    "enable_context_menu_tooltips",
-    true);
 
 const base::FeatureParam<bool> kContextManagementInComposeboxSingleTabMenuItem(
     &kContextManagementInComposebox,
@@ -101,7 +99,7 @@ const base::FeatureParam<std::string> kDynamicAimFulfillmentSrpInputMode(
 const base::FeatureParam<bool> kDynamicAimFulfillmentUseServerInputRules(
     &kDynamicAimFulfillment,
     "use_server_input_rules",
-    false);
+    true);
 
 bool IsDynamicAimFulfillmentEnabledForRealbox() {
   return base::FeatureList::IsEnabled(kDynamicAimFulfillment) &&
@@ -113,14 +111,18 @@ bool IsDynamicAimFulfillmentEnabledForOmnibox() {
          base::FeatureList::IsEnabled(kDynamicAimFulfillmentOmnibox);
 }
 
+bool IsDynamicAimFulfillmentEnabledForAndroidOmnibox() {
+  return base::FeatureList::IsEnabled(kDynamicAimFulfillment) &&
+         base::FeatureList::IsEnabled(kDynamicAimFulfillmentAndroidOmnibox);
+}
+
 bool IsTabDeselectionInComposeboxEnabled() {
   return base::FeatureList::IsEnabled(kContextManagementInComposebox) &&
          kContextManagementInComposeboxEnableTabDeselection.Get();
 }
 
 bool IsContextMenuTooltipsInComposeboxEnabled() {
-  return base::FeatureList::IsEnabled(kContextManagementInComposebox) &&
-         kContextManagementInComposeboxTooltips.Get();
+  return base::FeatureList::IsEnabled(kComposeboxContextMenuTooltips);
 }
 
 bool IsSingleTabMenuItemInComposeboxEnabled() {

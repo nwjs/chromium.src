@@ -37,7 +37,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Function;
 
 /** This class provides methods to access content URI schemes. */
 @JNINamespace("base")
@@ -50,6 +53,16 @@ public abstract class ContentUriUtils {
     private static final String PATH_CREATE_CHILD_DOCUMENT = "create-child-document";
     private static final String PATH_MIME_TYPE = "mime-type";
     private static final String PATH_DISPLAY_NAME = "display-name";
+    private static final List<Function<Uri, @Nullable String>> URI_COMPONENT_GETTERS =
+            Arrays.asList(
+                    Uri::getAuthority,
+                    Uri::getEncodedAuthority,
+                    Uri::getPath,
+                    Uri::getEncodedPath,
+                    Uri::getQuery,
+                    Uri::getEncodedQuery,
+                    Uri::getFragment,
+                    Uri::getEncodedFragment);
 
     static class OpenResult {
         public final @FileError int status;
@@ -77,26 +90,17 @@ public abstract class ContentUriUtils {
     private ContentUriUtils() {}
 
     /**
-     * Opens the content URI for the specified mode, and returns the file descriptor to the caller.
-     * The caller is responsible for closing the file descriptor.
+     * Opens the content URI with {@code mode}. The caller is responsible for closing the returned
+     * {@link ParcelFileDescriptor}.
      *
      * @param uriString the content URI to open
      * @param mode the mode to open. Allows all values from ParcelFileDescriptor#parseMode(): ("r",
      *     "w", "wt", "wa", "rw" or "rwt"), but disallows "w" which has been the source of android
      *     security issues.
-     * @return file descriptor upon success, or -1 otherwise.
-     */
-    @CalledByNative
-    public static @Nullable ParcelFileDescriptor openContentUri(
-            @JniType("std::string") String uriString, @JniType("std::string") String mode) {
-        AssetFileDescriptor afd = getAssetFileDescriptor(uriString, mode);
-        return afd != null ? afd.getParcelFileDescriptor() : null;
-    }
-
-    /**
-     * Same as {@link #openContentUri} but reports why the open failed. Modes other than "r" on
-     * MIME-converted virtual documents fail with FILE_ERROR_INVALID_OPERATION rather than silently
-     * returning a read-only descriptor.
+     * @return an {@link OpenResult} containing the opened {@link ParcelFileDescriptor} on success
+     *     or the error code explaining why the open failed (for example, {@code
+     *     FILE_ERROR_INVALID_OPERATION} when {@code mode} is "w" or is not "r" on a MIME-converted
+     *     virtual document)
      */
     @CalledByNative
     static OpenResult openContentUriWithStatus(
@@ -138,7 +142,7 @@ public abstract class ContentUriUtils {
     public static boolean contentUriExists(@JniType("std::string") String uriString) {
         AssetFileDescriptor asf = null;
         try {
-            asf = getAssetFileDescriptor(uriString, "r");
+            asf = getAssetFileDescriptor(uriString);
             if (asf != null) {
                 return true;
             }
@@ -211,7 +215,7 @@ public abstract class ContentUriUtils {
                 queryUri = uri;
             } else {
                 // If URI is not a documents URI, then try to get size from AFD.
-                AssetFileDescriptor afd = getAssetFileDescriptor(uriString, "r");
+                AssetFileDescriptor afd = getAssetFileDescriptor(uriString);
                 if (afd != null) {
                     ContentUriUtilsJni.get()
                             .addFileInfoToVector(
@@ -302,37 +306,37 @@ public abstract class ContentUriUtils {
      * Retrieve the MIME type for the content URI.
      *
      * @param uriString the content URI to look up.
-     * @return MIME type or null if the input params are empty or invalid.
+     * @return MIME type or null if the input params are empty or invalid, or the content cannot be
+     *     read.
      */
     @CalledByNative
     public static @Nullable @JniType("std::string") String getMimeType(
             @JniType("std::string") String uriString) {
         ContentResolver resolver = ContextUtils.getApplicationContext().getContentResolver();
         Uri uri = Uri.parse(uriString);
-        if (isVirtualDocument(uri)) {
-            String[] streamTypes = resolver.getStreamTypes(uri, "*/*");
-            return (streamTypes != null && streamTypes.length > 0) ? streamTypes[0] : null;
+        try {
+            if (isVirtualDocument(uri)) {
+                String[] streamTypes = resolver.getStreamTypes(uri, "*/*");
+                return (streamTypes != null && streamTypes.length > 0) ? streamTypes[0] : null;
+            }
+            return resolver.getType(uri);
+        } catch (Exception e) {
+            // The provider can throw, e.g. a SecurityException for a document that this app has
+            // no permission to read. An exception that reaches native code is fatal.
+            Log.w(TAG, "Cannot get MIME type of content uri: %s", uriString, e);
+            return null;
         }
-        return resolver.getType(uri);
     }
 
     /**
-     * Helper method to open a content URI and returns the ParcelFileDescriptor.
+     * Opens a content URI for reading and returns its {@link AssetFileDescriptor}.
      *
      * @param uriString the content URI to open.
-     * @param mode the mode to open. Allows all values from ParcelFileDescriptor#parseMode(): ("r",
-     *     "w", "wt", "wa", "rw" or "rwt"), but disallows "w" which has been the source of android
-     *     security issues.
-     * @return AssetFileDescriptor of the content URI, or NULL if the file does not exist.
+     * @return AssetFileDescriptor of the content URI, or null if the file cannot be opened.
      */
-    private static @Nullable AssetFileDescriptor getAssetFileDescriptor(
-            String uriString, String mode) {
-        if ("w".equals(mode)) {
-            Log.e(TAG, "Cannot open files with mode 'w'");
-            return null;
-        }
+    private static @Nullable AssetFileDescriptor getAssetFileDescriptor(String uriString) {
         try {
-            return openAssetFileDescriptor(Uri.parse(uriString), mode);
+            return openAssetFileDescriptor(Uri.parse(uriString), "r");
         } catch (Exception e) {
             Log.w(TAG, "Cannot open content uri: %s", uriString, e);
         }
@@ -345,6 +349,10 @@ public abstract class ContentUriUtils {
      */
     private static @Nullable AssetFileDescriptor openAssetFileDescriptor(Uri uri, String mode)
             throws FileNotFoundException {
+        if ("w".equals(mode)) {
+            Log.e(TAG, "Cannot open files with mode 'w'");
+            throw new IllegalArgumentException("Cannot open files with mode 'w'");
+        }
         ContentResolver resolver = ContextUtils.getApplicationContext().getContentResolver();
         AssetFileDescriptor afd = null;
         if (isVirtualDocument(uri)) {
@@ -789,31 +797,53 @@ public abstract class ContentUriUtils {
         }
     }
 
+    private static boolean hasConsistentComponents(Uri uri) {
+        Uri reparsedUri = Uri.parse(uri.toString());
+        String reparsedEncodedPath = reparsedUri.getEncodedPath();
+        if (uri.isOpaque() != reparsedUri.isOpaque()
+                || !Objects.equals(uri.getScheme(), reparsedUri.getScheme())
+                || (reparsedUri.getAuthority() != null
+                        && !TextUtils.isEmpty(reparsedEncodedPath)
+                        && !reparsedEncodedPath.startsWith("/"))) {
+            return false;
+        }
+        for (Function<Uri, @Nullable String> getter : URI_COMPONENT_GETTERS) {
+            if (!Objects.toString(getter.apply(uri), "")
+                    .equals(Objects.toString(getter.apply(reparsedUri), ""))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * Resolves the owner of the ContentProvider that serves the content URI.
      *
      * @param uri The content URI to resolve.
-     * @return The {@link ContentUriOwner} of the URI's provider.
+     * @return The {@link ContentUriOwner} of the URI's provider, or {@link
+     *     ContentUriOwner#NON_EXPORTED_FROM_CURRENT_APP} if the URI object's components do not
+     *     match its parsed string representation.
      */
-    public static @ContentUriOwner int resolveContentUriOwner(Uri uri) {
+    public static @ContentUriOwner int resolveContentUriOwner(@Nullable Uri uri) {
+        if (uri == null) return ContentUriOwner.UNRESOLVED;
         try {
-            String authority = uri.getAuthority();
-            String reparsedAuthority = Uri.parse(uri.toString()).getAuthority();
-            if (TextUtils.isEmpty(authority) && TextUtils.isEmpty(reparsedAuthority)) {
-                return ContentUriOwner.UNRESOLVED;
-            }
-            // Callers may check the Uri object but then use only its string form. On Android Q, a
-            // Uri unparcelled from another app can have independent encoded and decoded
-            // authorities, and an OpaqueUri reports a null authority even when its string form
-            // includes one. Treat any mismatch as an attack and return the most restrictive owner.
-            if (TextUtils.isEmpty(authority) || !authority.equals(reparsedAuthority)) {
+            // Callers may check the Uri object (or pass it to checkUriPermission) and then use
+            // only its string form. On Android Q-T, a Uri unparcelled from another app can have
+            // inconsistent object and string components, and a backslash authority delimiter or
+            // OpaqueUri can also cause the object view and string form to diverge. Treat any
+            // component mismatch as an attack and return the most restrictive owner.
+            if (!hasConsistentComponents(uri)) {
                 return ContentUriOwner.NON_EXPORTED_FROM_CURRENT_APP;
             }
+
+            String authority = uri.getAuthority();
+            if (authority == null) return ContentUriOwner.UNRESOLVED;
 
             // Preserve existing behavior for user-qualified authorities: discard the user prefix
             // and resolve the bare authority for the context's user. This does not identify the
             // provider in the user named by the URI.
             authority = authority.substring(authority.lastIndexOf('@') + 1);
+            if (authority.isEmpty()) return ContentUriOwner.UNRESOLVED;
 
             PackageManager pm = ContextUtils.getApplicationContext().getPackageManager();
             ProviderInfo info = pm.resolveContentProvider(authority, 0);

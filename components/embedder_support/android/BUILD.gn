@@ -153,19 +153,6 @@ static_library("context_menu") {
 }
 
 if (current_toolchain == default_toolchain) {
-  android_library("browser_context_java") {
-    sources = [
-      "java/src/org/chromium/components/embedder_support/browser_context/PartitionResolver.java",
-      "java/src/org/chromium/components/embedder_support/browser_context/PartitionResolverSupplier.java",
-    ]
-    deps = [
-      ":simple_factory_key_java",
-      "//base:base_java",
-      "//content/public/android:content_full_java",
-      "//third_party/androidx:androidx_annotation_annotation_java",
-    ]
-  }
-
   android_library("simple_factory_key_java") {
     sources = [ "java/src/org/chromium/components/embedder_support/simple_factory_key/SimpleFactoryKeyHandle.java" ]
     deps = [ "//third_party/jni_zero:jni_zero_java" ]
@@ -272,7 +259,6 @@ if (current_toolchain == default_toolchain) {
       "java/res/drawable-hdpi/color_picker_advanced_select_handle.png",
       "java/res/drawable-mdpi/color_picker_advanced_select_handle.png",
       "java/res/drawable-xhdpi/color_picker_advanced_select_handle.png",
-      "java/res/drawable/color_button_background.xml",
       "java/res/drawable/color_picker_border.xml",
       "java/res/drawable/ic_content_copy.xml",
       "java/res/drawable/ic_link.xml",
@@ -358,10 +344,12 @@ if (current_toolchain == default_toolchain) {
   }
 
   android_library("selection_java") {
+    resources_package = "org.chromium.components.embedder_support.selection"
     sources = [ "java/src/org/chromium/components/embedder_support/selection/DefaultSelectionDropdownMenuDelegate.java" ]
     deps = [
       "//build/android:build_java",
       "//content/public/android:content_java",
+      "//ui/android:ui_java_resources",
       "//ui/android:ui_no_recycler_view_java",
     ]
   }
@@ -394,6 +382,7 @@ if (current_toolchain == default_toolchain) {
     sources = [
       "junit/src/org/chromium/components/embedder_support/contextmenu/ContextMenuParamsUnitTest.java",
       "junit/src/org/chromium/components/embedder_support/contextmenu/ContextMenuUtilsUnitTest.java",
+      "junit/src/org/chromium/components/embedder_support/delegate/HtmlColorPickerBridgeUnitTest.java",
       "junit/src/org/chromium/components/embedder_support/util/ExtensionUrlUtilUnitTest.java",
       "junit/src/org/chromium/components/embedder_support/util/OriginTest.java",
       "junit/src/org/chromium/components/embedder_support/view/ContentViewTest.java",
@@ -401,6 +390,8 @@ if (current_toolchain == default_toolchain) {
     deps = [
       ":content_view_java",
       ":util_java",
+      ":web_contents_delegate_java",
+      ":web_contents_delegate_jni_java",
       "//base:base_java",
       "//base:base_java_test_support",
       "//base:base_junit_test_support",
@@ -413,6 +404,7 @@ if (current_toolchain == default_toolchain) {
       "//third_party/androidx:androidx_test_runner_java",
       "//third_party/blink/public:blink_headers_java",
       "//third_party/blink/public/common:common_java",
+      "//third_party/jni_zero:jni_zero_java",
       "//third_party/junit",
       "//ui/android:ui_java",
       "//ui/android:ui_java_test_support",

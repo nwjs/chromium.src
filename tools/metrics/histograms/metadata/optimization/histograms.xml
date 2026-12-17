@@ -50,8 +50,6 @@ chromium-metrics-reviews@google.com.
   <variant name="SummarizerSmallExpert"
       summary="Summarizer Small Expert base model"/>
   <variant name="Unknown" summary="Unknown base model"/>
-  <variant name="V3Nano"
-      summary="General nano V3 served by the single model component"/>
   <variant name="V3NanoCpu" summary="Nano V3 with CPU backend"/>
   <variant name="V3NanoGpu" summary="Nano V3 with GPU backend"/>
 </variants>
@@ -666,6 +664,9 @@ chromium-metrics-reviews@google.com.
   <variant name="WalletablePassDetectionTransitTicketAllowlist"
       summary="This optimization provides information about whether a URL is
                eligible for walletable transit ticket pass detection."/>
+  <variant name="WebPaymentsTelemetryAllowlist"
+      summary="This optimization provides information about merchant hosts on
+               which Web Payments checkout telemetry should run."/>
 </variants>
 
 <variants name="PageContentAnnotationsStorageType">
@@ -735,7 +736,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="OptimizationGuide.AIPageContent.ActiveRequestCount"
-    units="requests" expires_after="2027-03-21">
+    units="requests" expires_after="2027-05-23">
   <owner>alexmt@chromium.org</owner>
   <owner>khushalsagar@chromium.org</owner>
   <summary>
@@ -844,7 +845,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="OptimizationGuide.AIPageContent.RendererLatency.{FrameType}"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>khushalsagar@chromium.org</owner>
   <owner>abigailbklein@google.com</owner>
   <summary>
@@ -898,7 +899,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="OptimizationGuide.AIPageContent.TotalLatency" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>khushalsagar@chromium.org</owner>
   <owner>abigailbklein@google.com</owner>
   <summary>
@@ -911,7 +912,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="OptimizationGuide.AIPageContent.TotalLatency.{AIPageContentMode}.{CriticalPath}"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>khushalsagar@chromium.org</owner>
   <owner>abigailbklein@google.com</owner>
   <owner>gklassen@chromium.org</owner>
@@ -924,7 +925,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="OptimizationGuide.AnnotatedPageContent.ComputeMetricsLatency"
-    units="microseconds" expires_after="2027-03-07">
+    units="microseconds" expires_after="2027-05-09">
   <owner>khushalsagar@chromium.org</owner>
   <owner>abigailbklein@google.com</owner>
   <summary>
@@ -970,7 +971,7 @@ chromium-metrics-reviews@google.com.
 <!-- LINT.IfChange(APCTotalWordCount) -->
 
 <histogram name="OptimizationGuide.AnnotatedPageContent.TotalWordCount"
-    units="words" expires_after="2027-03-07">
+    units="words" expires_after="2027-05-09">
   <owner>khushalsagar@chromium.org</owner>
   <owner>abigailbklein@google.com</owner>
   <summary>
@@ -1216,6 +1217,21 @@ chromium-metrics-reviews@google.com.
     successfully received.
   </summary>
   <token key="ModelExecutionFeature" variants="ModelExecutionFeature"/>
+</histogram>
+
+<histogram name="OptimizationGuide.ModelExecution.AndroidManifestLoadResult"
+    enum="OptimizationGuideAndroidManifestLoadResult"
+    expires_after="2027-05-02">
+  <owner>holte@chromium.org</owner>
+  <owner>wittman@chromium.org</owner>
+  <owner>feich@microsoft.com</owner>
+  <summary>
+    Records the result of each completed Android component config load when
+    kAndroidModelConfigComponentLoading is enabled and the provider reports an
+    installed directory, including at startup and after updates. Success means
+    the config was read, parsed, and specifies the expected model execution
+    feature.
+  </summary>
 </histogram>
 
 <histogram
@@ -1470,47 +1486,6 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram
-    name="OptimizationGuide.ModelExecution.OnDeviceModelInstallCriteria.{Event}.{Criteria}"
-    enum="Boolean" expires_after="2027-04-14">
-  <owner>holte@chromium.org</owner>
-  <owner>wittman@chromium.org</owner>
-  <summary>
-    Records evaluation of various criteria required for on-device model
-    installation. {Event}
-  </summary>
-  <token key="Criteria">
-    <variant name="All" summary="All criteria have been met"/>
-    <variant name="DeviceCapability"
-        summary="The device is capable of running an on-device model"/>
-    <variant name="DiskSpace"
-        summary="There is sufficient disk space to install"/>
-    <variant name="EnabledByEnterprisePolicy"
-        summary="model installation is enabled by enterprise policy"/>
-    <variant name="EnabledByFeature"
-        summary="model installation is enabled by feature"/>
-    <variant name="EnabledByUserSetting"
-        summary="model installation is enabled by user setting"/>
-    <variant name="FeatureUse"
-        summary="There has been recent feature use that could benefit from an
-                 on-device model"/>
-    <variant name="IsBackground"
-        summary="The install mode is background (as opposed to on-demand)"/>
-  </token>
-  <token key="Event">
-    <variant name="AtAttemptedUse"
-        summary="Recorded when a feature is being used that could benefit
-                 from the on-device model."/>
-    <variant name="AtRegistration"
-        summary="Recorded once shortly after startup, regardless of whether
-                 the on-device model is currently installed."/>
-    <variant name="InitialInstall"
-        summary="Recorded when the model is first eligible for install. This
-                 is not recorded for users who have already installed the
-                 model."/>
-  </token>
-</histogram>
-
-<histogram
     name="OptimizationGuide.ModelExecution.OnDeviceModelInstalledAtRegistrationTime.{BaseModel}"
     enum="Boolean" expires_after="2027-04-14">
   <owner>holte@chromium.org</owner>
@@ -1519,6 +1494,26 @@ chromium-metrics-reviews@google.com.
     Records whether the on-device model is fully installed. Recorded when the
     on-device model installer is registered. This happens at most once per
     restart, when the device becomes eligible for on-device execution.
+  </summary>
+  <token key="BaseModel" variants="BaseModel"/>
+</histogram>
+
+<histogram
+    name="OptimizationGuide.ModelExecution.OnDeviceModelOnDemandUpdateResult.{BaseModel}"
+    enum="UpdateClientErrors" expires_after="2027-04-18">
+  <owner>zekunjiang@google.com</owner>
+  <owner>wittman@chromium.org</owner>
+  <summary>
+    Records the update_client::Error reported asynchronously to the
+    OnDemandUpdater::OnDemandUpdate() completion callback (or by delegate
+    pre-checks before calling OnDemandUpdate()) for {BaseModel}. Recorded when
+    an on-demand update request initiated by ManifestAssetManager finishes or is
+    rejected pre-flight (e.g. NONE, UPDATE_IN_PROGRESS, UPDATE_DISABLED, or
+    RETRY_LATER). Note that NONE only indicates that the update task completed
+    without a pre-flight or update-check error; per-component download, unpack,
+    or install failures during the task still report NONE here and are recorded
+    in OnDeviceModelUpdateAttemptOutcome.{BaseModel} instead. Requests that are
+    superseded or invalidated before completion are not recorded.
   </summary>
   <token key="BaseModel" variants="BaseModel"/>
 </histogram>
@@ -1536,6 +1531,20 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram
+    name="OptimizationGuide.ModelExecution.OnDeviceModelRegistrationMode.{BaseModel}"
+    enum="OnDeviceModelRegistrationMode" expires_after="2027-04-19">
+  <owner>zekunjiang@google.com</owner>
+  <owner>wittman@chromium.org</owner>
+  <summary>
+    Records how ManifestAssetManager initiates or schedules downloading for a
+    registered {BaseModel} component (e.g. immediate vs. deferred). Recorded
+    once when a model is registered and requires download and again if an
+    existing registration is promoted to foreground on-demand download.
+  </summary>
+  <token key="BaseModel" variants="BaseModel"/>
+</histogram>
+
+<histogram
     name="OptimizationGuide.ModelExecution.OnDeviceModelUninstallReason.{BaseModel}"
     enum="OnDeviceModelUninstallReason" expires_after="2027-04-18">
   <owner>zekunjiang@google.com</owner>
@@ -1544,6 +1553,48 @@ chromium-metrics-reviews@google.com.
     Records the reason of uninstalling the on-device model. Recorded once an
     on-device base model is uninstalled.
   </summary>
+  <token key="BaseModel" variants="BaseModel"/>
+</histogram>
+
+<histogram
+    name="OptimizationGuide.ModelExecution.OnDeviceModelUpdateAttemptOutcome.{BaseModel}"
+    enum="OnDeviceModelUpdateAttemptOutcome" expires_after="2027-04-18">
+  <owner>zekunjiang@google.com</owner>
+  <owner>wittman@chromium.org</owner>
+  <summary>
+    Records the outcome of a component update attempt for {BaseModel}. Recorded
+    each time a base model component registered by ManifestAssetManager reaches
+    a terminal state (updated, already-up-to-date, or update error).
+  </summary>
+  <token key="BaseModel" variants="BaseModel"/>
+</histogram>
+
+<histogram
+    name="OptimizationGuide.ModelExecution.OnDeviceModelUpdateErrorCode.{ErrorCategory}.{BaseModel}"
+    units="error_code" expires_after="2027-04-18">
+  <owner>zekunjiang@google.com</owner>
+  <owner>wittman@chromium.org</owner>
+  <summary>
+    Records the error_code from component updater when an on-device base model
+    component update attempt fails for {BaseModel} in category {ErrorCategory}.
+    Recorded each time a base model component registered by ManifestAssetManager
+    reaches an error state during update. Values correspond to the
+    category-specific enums in components/update_client/update_client_errors.h
+    (plus negative net::Error and HTTP status codes for Download and
+    UpdateCheck, and Windows HRESULT codes for Download).
+  </summary>
+<!-- LINT.IfChange(OnDeviceModelUpdateErrorCategory) -->
+
+  <token key="ErrorCategory">
+    <variant name="Download" summary="Download error"/>
+    <variant name="Install" summary="Install error"/>
+    <variant name="Installer" summary="Installer error"/>
+    <variant name="Service" summary="Service error"/>
+    <variant name="Unpack" summary="Unpack error"/>
+    <variant name="UpdateCheck" summary="Update check error"/>
+  </token>
+<!-- LINT.ThenChange(//components/optimization_guide/core/model_execution/manifest_broker/manifest_asset_manager.cc:OnDeviceModelUpdateErrorCategory) -->
+
   <token key="BaseModel" variants="BaseModel"/>
 </histogram>
 
@@ -1962,6 +2013,30 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram
+    name="OptimizationGuide.OnDeviceModel.ManifestBrokerInitLatency.{ManifestType}"
+    units="ms" expires_after="2027-04-14">
+  <owner>holte@chromium.org</owner>
+  <owner>wittman@chromium.org</owner>
+  <summary>
+    Records the elapsed time from `ManifestBrokerState` construction to initial
+    `BrokerInit` completion for {ManifestType}. Active manifests define
+    reachable on-device model assets for the device category, whereas uninstall
+    manifests have zero reachable assets (either an uninstall sentinel or a
+    parsed manifest with no assets for the device category). Recorded at most
+    once per `ManifestBrokerState` lifetime when the initial
+    `ManifestSolutionFactory` finishes loading its asset states and solution
+    configs (subsequent manifest reloads do not emit). Not recorded if the
+    browser shuts down before initial `BrokerInit` completes; compare against
+    `OptimizationGuide.OnDeviceModel.ManifestBrokerInstantiated` for total
+    broker instantiations.
+  </summary>
+  <token key="ManifestType">
+    <variant name="ActiveManifest" summary="an active manifest"/>
+    <variant name="UninstallManifest" summary="an uninstall manifest"/>
+  </token>
+</histogram>
+
 <histogram name="OptimizationGuide.OnDeviceModel.ManifestBrokerInstantiated"
     enum="Boolean" expires_after="2027-04-14">
   <owner>zekunjiang@google.com</owner>
@@ -1983,6 +2058,30 @@ chromium-metrics-reviews@google.com.
     Records the on-device model when it is newly installed. Recorded once when
     the model becomes ready from a new base model download, i.e. does not log on
     browser restart if the model was installed prior to the restart.
+  </summary>
+</histogram>
+
+<histogram name="OptimizationGuide.OnDeviceModel.StagingFreeDiskSpace"
+    units="MB" expires_after="2027-05-20">
+  <owner>zekunjiang@google.com</owner>
+  <owner>wittman@chromium.org</owner>
+  <summary>
+    Records the amount of free disk space (in MiB) in the component updater
+    staging directory. Recorded once on startup when `ManifestMonitor`
+    initializes.
+  </summary>
+</histogram>
+
+<histogram
+    name="OptimizationGuide.OnDeviceModel.StagingFreeDiskSpaceAtDemandedInstall"
+    units="MB" expires_after="2027-05-20">
+  <owner>zekunjiang@google.com</owner>
+  <owner>wittman@chromium.org</owner>
+  <summary>
+    Records the amount of free disk space (in MiB) in the component updater
+    staging directory when a non-installed general-purpose foundational model
+    component finishes registration and satisfies all install criteria (other
+    than staging directory space).
   </summary>
 </histogram>
 
@@ -2050,7 +2149,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="OptimizationGuide.PageContentAnnotations.CategoryClassifier.EducationScore"
-    units="%" expires_after="2027-03-21">
+    units="%" expires_after="2027-05-23">
   <owner>zekunjiang@google.com</owner>
   <owner>chrome-intelligence-core@google.com</owner>
   <summary>
@@ -2061,7 +2160,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="OptimizationGuide.PageContentAnnotations.CategoryClassifier.ShoppingScore"
-    units="%" expires_after="2027-03-21">
+    units="%" expires_after="2027-05-23">
   <owner>zekunjiang@google.com</owner>
   <owner>chrome-intelligence-core@google.com</owner>
   <summary>
@@ -2444,7 +2543,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="OptimizationGuide.PageContentExtraction.AutomaticOnLoad.ExtractionLatency"
-    units="ms" expires_after="2027-03-21">
+    units="ms" expires_after="2027-05-23">
   <owner>alexmt@chromium.org</owner>
   <owner>chrome-intelligence-core@google.com</owner>
   <summary>
@@ -2516,7 +2615,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="OptimizationGuide.PageContentExtraction.NavigationToReadyLatency.{NavigationType}"
-    units="ms" expires_after="2027-03-14">
+    units="ms" expires_after="2027-05-16">
   <owner>linnan@chromium.org</owner>
   <owner>chrome-intelligence-core@google.com</owner>
   <summary>
@@ -2537,8 +2636,9 @@ chromium-metrics-reviews@google.com.
   <owner>alexmt@chromium.org</owner>
   <owner>chrome-intelligence-core@google.com</owner>
   <summary>
-    Records the number of active observers for page content extraction during a
-    cross-document navigation. Recorded once per cross-document navigation.
+    Records the number of active observers and subscribers for page content
+    extraction during a cross-document navigation. Recorded once per
+    cross-document navigation.
   </summary>
 </histogram>
 
@@ -2784,6 +2884,18 @@ chromium-metrics-reviews@google.com.
   <summary>
     Records the time taken inside PageContentStore to fetch and decrypt the page
     context for a tab on the background thread.
+  </summary>
+</histogram>
+
+<histogram name="OptimizationGuide.PageContentStore.SqliteMemoryUsage"
+    units="KB" expires_after="2027-06-01">
+  <owner>alexmt@chromium.org</owner>
+  <owner>chrome-intelligence-core@google.com</owner>
+  <summary>
+    Records the approximate SQLite memory usage (page cache, schema, and
+    prepared statements, in KiB via sql::Database::GetMemoryUsage()) for
+    PageContentStore on the background thread immediately after each successful
+    write commit in AddPageContent().
   </summary>
 </histogram>
 

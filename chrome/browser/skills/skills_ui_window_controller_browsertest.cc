@@ -10,6 +10,7 @@
 #include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/glic/public/glic_invoke_options.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
+#include "chrome/browser/skills/skills_service_factory.h"
 #include "chrome/browser/skills/skills_ui_tab_controller.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
@@ -20,7 +21,6 @@
 #include "chrome/browser/ui/toasts/toast_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/webui/constrained_web_dialog_ui.h"
-#include "chrome/browser/ui/webui/skills/skills_dialog_view.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -40,10 +40,15 @@
 #include "ui/events/base_event_utils.h"
 #include "ui/views/controls/button/label_button.h"
 #include "ui/views/controls/button/md_text_button.h"
+#include "ui/views/controls/webview/webview.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/test/button_test_api.h"
 
 namespace skills {
+
+constexpr char kClickSaveScript[] =
+    "document.querySelector('skills-dialog-app').shadowRoot"
+    ".querySelector('#saveButton').click();";
 
 class SkillsUiWindowControllerBrowserTest : public InProcessBrowserTest {
  public:
@@ -90,7 +95,7 @@ class SkillsUiWindowControllerBrowserTest : public InProcessBrowserTest {
             browser_view->GetWidget());
 
     auto* view = views::ElementTrackerViews::GetInstance()->GetUniqueView(
-        SkillsDialogView::kSkillsDialogElementId, context);
+        SkillsUiTabController::kSkillsDialogElementId, context);
 
     if (!view) {
       return nullptr;
@@ -282,8 +287,7 @@ IN_PROC_BROWSER_TEST_F(SkillsUiWindowControllerBrowserTest,
     for (let i = 0; i < 50; i++) {
       const btn = root.querySelector('#saveButton');
       if (btn && !btn.disabled) {
-          setTimeout(() => btn.click(), 0);
-          return 'CLICKED';
+        return 'READY';
       }
 
       // Fill inputs if found & empty
@@ -310,7 +314,11 @@ IN_PROC_BROWSER_TEST_F(SkillsUiWindowControllerBrowserTest,
   })();
 )";
 
-  EXPECT_EQ("CLICKED", content::EvalJs(web_contents, kSaveScript));
+  ASSERT_EQ("READY", content::EvalJs(web_contents, kSaveScript));
+
+  // Click without waiting for a reply: saving closes the dialog and destroys
+  // its WebContents, which can happen before an EvalJs() reply arrives.
+  content::ExecuteScriptAsync(web_contents, kClickSaveScript);
 
   // Wait for the C++ backend to process the save and close the dialog.
   ASSERT_TRUE(close_future.Wait());
@@ -384,8 +392,7 @@ IN_PROC_BROWSER_TEST_F(SkillsUiWindowControllerBrowserTest,
     for (let i = 0; i < 50; i++) {
       const btn = root.querySelector('#saveButton');
       if (btn && !btn.disabled) {
-          setTimeout(() => btn.click(), 0);
-          return 'CLICKED';
+        return 'READY';
       }
 
       // Fill inputs if found & empty
@@ -412,7 +419,11 @@ IN_PROC_BROWSER_TEST_F(SkillsUiWindowControllerBrowserTest,
   })();
 )";
 
-  EXPECT_EQ("CLICKED", content::EvalJs(web_contents, kSaveScript));
+  ASSERT_EQ("READY", content::EvalJs(web_contents, kSaveScript));
+
+  // Click without waiting for a reply: saving closes the dialog and destroys
+  // its WebContents, which can happen before an EvalJs() reply arrives.
+  content::ExecuteScriptAsync(web_contents, kClickSaveScript);
 
   // Wait for the C++ backend to process the save and close the dialog.
   ASSERT_TRUE(close_future.Wait());

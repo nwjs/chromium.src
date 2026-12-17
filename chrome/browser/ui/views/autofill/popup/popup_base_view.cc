@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ui/views/autofill/popup/popup_base_view.h"
 
+#include <algorithm>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -35,6 +36,7 @@
 #include "ui/color/color_id.h"
 #include "ui/display/screen.h"
 #include "ui/events/base_event_utils.h"
+#include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/gfx/scrollbar_size.h"
 #include "ui/views/accessibility/view_accessibility.h"
@@ -47,6 +49,12 @@
 
 #if DCHECK_IS_ON()
 #include "base/containers/fixed_flat_set.h"
+#endif
+
+#if defined(USE_AURA)
+#include "base/functional/bind.h"
+#include "chrome/browser/ui/views/autofill/popup/html_form_popup_observer.h"
+#include "ui/aura/env.h"
 #endif
 
 namespace autofill {
@@ -326,13 +334,29 @@ bool PopupBaseView::DoShow() {
     return false;
   }
 
-  if (GetWebContents()) {
-    custom_cursor_suppressor_.Start(
-        /*max_dimension_dips=*/kMaximumAllowedCustomCursorDimension + 1);
-  } else {
+  if (!GetWebContents()) {
     // `delegate_` is already gone and `WebContents` is destroying itself.
     return false;
   }
+
+  custom_cursor_suppressor_.Start(
+      /*max_dimension_dips=*/kMaximumAllowedCustomCursorDimension + 1);
+  // On macOS (non-Aura), `PopupBaseView::Widget` uses
+  // `ui::ZOrderLevel::kSecuritySurface`, which already stacks above renderer
+  // popups (`NSPopUpMenuWindowLevel`).
+#if defined(USE_AURA)
+  if (!html_form_popup_observer_ &&
+      base::FeatureList::IsEnabled(
+          features::kAutofillPopupDisallowSimultaneousHtmlFormPopup)) {
+    // `base::Unretained(this)` is safe because `this` owns
+    // `html_form_popup_observer_`, which cancels pending tasks on
+    // destruction.
+    html_form_popup_observer_ = std::make_unique<HtmlFormPopupObserver>(
+        *GetWebContents(),
+        base::BindRepeating(&PopupBaseView::OnHtmlFormPopupShown,
+                            base::Unretained(this)));
+  }
+#endif
 
   GetWidget()->Show();
 
@@ -353,6 +377,10 @@ void PopupBaseView::DoHide() {
     }
     is_hiding_ = true;
   }
+
+#if defined(USE_AURA)
+  html_form_popup_observer_.reset();
+#endif
 
   if (is_ax_menu_start_event_fired_) {
     // Fire menu end event.
@@ -392,6 +420,23 @@ void PopupBaseView::DoHide() {
   RemoveWidgetObservers();
 
   if (GetWidget()) {
+#if defined(USE_AURA)
+    // Pause Aura's `WindowOcclusionTracker` until the next task so `Close()`
+    // cannot synchronously trigger occlusion recomputation and destroy callers
+    // up the stack (crbug.com/591913148).
+    // TODO(crbug.com/592511776): Remove once visibility-triggered reloads are
+    // asynchronous.
+    if (base::FeatureList::IsEnabled(
+            features::kAutofillPopupPauseOcclusionOnHide)) {
+      aura::Env::GetInstance()->PauseWindowOcclusionTracking();
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce([] {
+            if (aura::Env::HasInstance()) {
+              aura::Env::GetInstance()->UnpauseWindowOcclusionTracking();
+            }
+          }));
+    }
+#endif
     // Don't call CloseNow() because some of the functions higher up the stack
     // assume the the widget is still valid after this point.
     // http://crbug.com/40312043
@@ -444,8 +489,7 @@ void PopupBaseView::NotifyAXSelection(views::View& selected_view) {
        "PopupSeparatorView", "PopupWarningView", "PopupBaseView",
        "PasswordGenerationPopupViewViews::GeneratedPasswordBox", "PopupRowView",
        "PopupRowWithButtonView", "PopupRowContentView", "MdTextButton",
-       "PopupBnplFootnoteView", "PopupFooterWithLinkView", "PopupNoticeView",
-       "LinkFragment"});
+       "PopupBnplFootnoteView", "PopupNoticeView", "LinkFragment"});
   DCHECK(kDerivedClasses.contains(selected_view.GetClassName()))
       << "If you add a new derived class from AutofillPopupRowView, add it "
          "here and to onSelection(evt) in "
@@ -493,6 +537,9 @@ void PopupBaseView::RemoveWidgetObservers() {
     widget->RemoveObserver(this);
   }
   focus_observation_.Reset();
+#if defined(USE_AURA)
+  html_form_popup_observer_.reset();
+#endif
 }
 
 void PopupBaseView::UpdateClipPath() {
@@ -532,9 +579,29 @@ gfx::Rect PopupBaseView::GetTopWindowBounds() const {
   return gfx::Rect();
 }
 
+gfx::Rect PopupBaseView::GetVisibleContentAreaBounds() const {
+  return IntersectWithDisplayBounds(GetWebContents(), GetContentAreaBounds());
+}
+
+gfx::Rect PopupBaseView::GetMaxPopupBounds() const {
+  const gfx::Rect content_area_bounds = GetContentAreaBounds();
+  if (!PopupMayExceedContentAreaBounds(GetWebContents())) {
+    return IntersectWithDisplayBounds(GetWebContents(), content_area_bounds);
+  }
+  // TODO(crbug.com/40799454): Once popups can render outside the main window on
+  // Linux, use the screen bounds.
+  gfx::Rect max_bounds_for_popup = GetTopWindowBounds();
+  // Prevent the popup from extending above the top of the `WebContents` into
+  // the browser's top chrome (toolbar/omnibox and tab strip).
+  max_bounds_for_popup.Inset(gfx::Insets::TLBR(
+      std::max(0, content_area_bounds.y() - max_bounds_for_popup.y()), 0, 0,
+      0));
+  return IntersectWithDisplayBounds(GetWebContents(), max_bounds_for_popup);
+}
+
 gfx::Rect PopupBaseView::GetOptimalPositionAndPlaceArrowOnPopup(
     const gfx::Rect& element_bounds,
-    const gfx::Rect& visible_content_area_bounds,
+    const gfx::Rect& max_bounds_for_popup,
     const gfx::Size& preferred_size,
     base::span<const views::BubbleArrowSide> preferred_popup_sides) {
   views::BubbleBorder* border = static_cast<views::BubbleBorder*>(
@@ -545,7 +612,7 @@ gfx::Rect PopupBaseView::GetOptimalPositionAndPlaceArrowOnPopup(
 
   // Deduce the arrow and the position.
   views::BubbleBorder::Arrow arrow = GetOptimalPopupPlacement(
-      /*visible_content_area_bounds=*/visible_content_area_bounds,
+      /*max_bounds_for_popup=*/max_bounds_for_popup,
       /*element_bounds=*/element_bounds,
       /*popup_preferred_size=*/preferred_size,
       /*right_to_left=*/delegate_->GetElementTextDirection() ==
@@ -568,7 +635,7 @@ gfx::Rect PopupBaseView::GetOptimalPositionAndPlaceArrowOnPopup(
     border->set_arrow(arrow);
     border->AddArrowToBubbleCornerAndPointTowardsAnchor(
         element_bounds, popup_bounds,
-        visible_content_area_bounds.y() - kMaxPopupWebContentsTopYOverflow);
+        max_bounds_for_popup.y() - kMaxPopupWebContentsTopYOverflow);
   }
 
   return popup_bounds;
@@ -576,18 +643,8 @@ gfx::Rect PopupBaseView::GetOptimalPositionAndPlaceArrowOnPopup(
 
 bool PopupBaseView::DoUpdateBoundsAndRedrawPopup() {
   gfx::Size preferred_size = GetPreferredSize();
-  const gfx::Rect content_area_bounds = GetContentAreaBounds();
-  // TODO(crbug.com/40799454) Once popups can render outside the main window on
-  // Linux, use the screen bounds.
-  const gfx::Rect top_window_bounds = GetTopWindowBounds();
-  const gfx::Rect& max_bounds_for_popup =
-      PopupMayExceedContentAreaBounds(GetWebContents()) ? top_window_bounds
-                                                        : content_area_bounds;
-
-  // Intersect with the current monitor's work area to avoid showing popups
-  // outside the screen.
-  gfx::Rect visible_content_area_bounds =
-      IntersectWithDisplayBounds(GetWebContents(), max_bounds_for_popup);
+  const gfx::Rect visible_content_area_bounds = GetVisibleContentAreaBounds();
+  const gfx::Rect max_bounds_for_popup = GetMaxPopupBounds();
 
   gfx::Rect element_bounds = gfx::ToEnclosingRect(delegate_->element_bounds());
 
@@ -617,24 +674,18 @@ bool PopupBaseView::DoUpdateBoundsAndRedrawPopup() {
   // That function checks whether the popup element has enough place to render
   // either to the top of the focused element or to the bottom of the focused
   // element.
-  if (!CanShowDropdownHere(item_height, visible_content_area_bounds,
-                           element_bounds)) {
+  if (!CanShowDropdownHere(item_height, max_bounds_for_popup, element_bounds)) {
     HideController(SuggestionHidingReason::kInsufficientSpace);
     return false;
   }
 
   gfx::Rect popup_bounds = GetOptimalPositionAndPlaceArrowOnPopup(
-      element_bounds, visible_content_area_bounds, preferred_size,
+      element_bounds, max_bounds_for_popup, preferred_size,
       kDefaultPreferredPopupSides);
 
-  if (OverlapsWithAnotherPrompt(popup_bounds)) {
-    HideController(SuggestionHidingReason::kOverlappingWithAnotherPrompt);
-    return false;
-  }
-
-  if (BoundsOverlapWithPictureInPictureWindow(popup_bounds)) {
-    HideController(
-        SuggestionHidingReason::kOverlappingWithPictureInPictureWindow);
+  if (std::optional<SuggestionHidingReason> hiding_reason =
+          GetOverlappingPromptHidingReason(popup_bounds)) {
+    HideController(*hiding_reason);
     return false;
   }
 
@@ -648,29 +699,48 @@ bool PopupBaseView::DoUpdateBoundsAndRedrawPopup() {
   return true;
 }
 
-bool PopupBaseView::OverlapsWithAnotherPrompt(
+std::optional<SuggestionHidingReason>
+PopupBaseView::GetOverlappingPromptHidingReason(
     const gfx::Rect& popup_bounds) const {
-  content::WebContents* web_contents = GetWebContents();
-  if (!web_contents) {
-    return false;
+  if (content::WebContents* web_contents = GetWebContents()) {
+    if (BoundsOverlapWithAnyOpenPrompt(popup_bounds, web_contents)) {
+      return SuggestionHidingReason::kOverlappingWithAnotherPrompt;
+    }
+    // On Windows, due to platform-specific implementation details, the previous
+    // check isn't reliable, and fails to detect open prompts. Since the most
+    // critical bubble is the permission bubble, we check for that specifically.
+    if (BoundsOverlapWithOpenPermissionsPrompt(popup_bounds, web_contents)) {
+      return SuggestionHidingReason::kOverlappingWithAnotherPrompt;
+    }
+    const bool blocked_by_html_form_popup =
+        base::FeatureList::IsEnabled(
+            features::kAutofillPopupDisallowSimultaneousHtmlFormPopup)
+            ? HasOpenHtmlFormPopup(web_contents)
+            : BoundsOverlapWithHtmlFormPopup(popup_bounds, web_contents);
+    if (blocked_by_html_form_popup) {
+      return SuggestionHidingReason::kOverlappingWithHtmlFormPopup;
+    }
   }
 
-  if (BoundsOverlapWithAnyOpenPrompt(popup_bounds, web_contents)) {
-    return true;
-  }
-  // On Windows, due to platform-specific implementation details, the previous
-  // check isn't reliable, and fails to detect open prompts. Since the most
-  // critical bubble is the permission bubble, we check for that specifically.
-  if (BoundsOverlapWithOpenPermissionsPrompt(popup_bounds, web_contents)) {
-    return true;
+  // The PiP surface is given the most preference while rendering. So, the
+  // autofill popup should not be shown when the picture in picture window
+  // hides the autofill form behind it.
+  // For more details on how this can happen, see crbug.com/40060742.
+  if (BoundsOverlapWithPictureInPictureWindow(popup_bounds)) {
+    return SuggestionHidingReason::kOverlappingWithPictureInPictureWindow;
   }
 
-  if (BoundsOverlapWithHtmlFormPopup(popup_bounds, web_contents)) {
-    return true;
-  }
-
-  return false;
+  return std::nullopt;
 }
+
+#if defined(USE_AURA)
+void PopupBaseView::OnHtmlFormPopupShown() {
+  if (is_hiding_ || !delegate_ || !GetWidget() || GetWidget()->IsClosed()) {
+    return;
+  }
+  HideController(SuggestionHidingReason::kHtmlFormPopupOpened);
+}
+#endif
 
 void PopupBaseView::OnNativeFocusChanged(gfx::NativeView focused_now) {
   // TODO(crbug.com/330303918): The focus change is triggered sometimes

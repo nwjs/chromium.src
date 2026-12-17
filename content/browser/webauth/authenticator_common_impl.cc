@@ -17,8 +17,10 @@
 #include <vector>
 
 #include "base/barrier_callback.h"
+#include "base/base64url.h"
 #include "base/check.h"
 #include "base/check_op.h"
+#include "base/containers/enum_set.h"
 #include "base/containers/flat_set.h"
 #include "base/containers/span.h"
 #include "base/containers/to_vector.h"
@@ -37,14 +39,12 @@
 #include "base/metrics/user_metrics_action.h"
 #include "base/notimplemented.h"
 #include "base/notreached.h"
-#include "base/stl_util.h"
 #include "base/strings/string_view_util.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "build/build_config.h"
 #include "components/device_event_log/device_event_log.h"
-#include "components/webauthn/core/browser/common_utils.h"
 #include "components/webauthn/core/browser/remote_validation.h"
 #include "components/webauthn/core/browser/webauthn_security_utils.h"
 #include "components/webauthn/json/value_conversions.h"
@@ -54,6 +54,7 @@
 #include "content/browser/webauth/authenticator_impl.h"
 #include "content/browser/webauth/authenticator_request_outcome_enums.h"
 #include "content/browser/webauth/client_data_json.h"
+#include "content/browser/webauth/is_uvpaa.h"
 #include "content/browser/webauth/virtual_authenticator.h"
 #include "content/browser/webauth/virtual_authenticator_manager_impl.h"
 #include "content/browser/webauth/virtual_fido_discovery_factory.h"
@@ -119,10 +120,6 @@
 #include "device/fido/win/authenticator.h"
 #include "device/fido/win/util.h"
 #include "device/fido/win/webauthn_api.h"
-#endif
-
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN)
-#include "content/browser/webauth/is_uvpaa.h"
 #endif
 
 namespace content {
@@ -253,7 +250,7 @@ device::CtapGetAssertionRequest CreateCtapGetAssertionRequest(
 // |out_transports|. Returns true if any transports were added.
 bool AddTransportsFromCertificate(
     base::span<const uint8_t> der_cert,
-    base::flat_set<device::FidoTransportProtocol>* out_transports) {
+    device::FidoTransportProtocolSet* out_transports) {
   // See
   // https://fidoalliance.org/specs/fido-u2f-v1.2-ps-20170411/fido-u2f-authenticator-transports-extension-v1.2-ps-20170411.html#fido-u2f-certificate-transports-extension
   static constexpr std::array<uint8_t, 11> kTransportTypesOID = {
@@ -294,7 +291,7 @@ bool AddTransportsFromCertificate(
   bool ret = false;
   for (const auto& mapping : kTransportMapping) {
     if (transport_bits->AssertsBit(mapping.bit_index)) {
-      out_transports->insert(mapping.transport);
+      out_transports->Put(mapping.transport);
       ret |= true;
     }
   }
@@ -333,37 +330,37 @@ bool UsesDiscoverableCreds(const device::CtapGetAssertionRequest& request) {
 // a FidoRequestHandler for a WebAuthn request. This determines for which
 // transports the request handler will attempt to obtain FidoDiscovery
 // instances.
-base::flat_set<device::FidoTransportProtocol> GetWebAuthnTransports(
+device::FidoTransportProtocolSet GetWebAuthnTransports(
     RenderFrameHost* render_frame_host,
     device::FidoDiscoveryFactory* discovery_factory,
     bool uses_discoverable_creds,
     std::optional<bool> is_uvpaa_override,
     bool is_immediate_mediation = false) {
-  base::flat_set<device::FidoTransportProtocol> transports;
+  device::FidoTransportProtocolSet transports;
   if (!is_immediate_mediation) {
-    transports.insert(device::FidoTransportProtocol::kUsbHumanInterfaceDevice);
-    transports.insert(device::FidoTransportProtocol::kHybrid);
+    transports.Put(device::FidoTransportProtocol::kUsbHumanInterfaceDevice);
+    transports.Put(device::FidoTransportProtocol::kHybrid);
   }
 
   // Only instantiate platform discovery if the embedder hasn't chosen to
   // override IsUserVerifyingPlatformAuthenticatorAvailable() to be false.
   // Chrome disables platform authenticators in Guest modes this way.
   if (is_uvpaa_override.value_or(true)) {
-    transports.insert(device::FidoTransportProtocol::kInternal);
+    transports.Put(device::FidoTransportProtocol::kInternal);
   }
 
   if (discovery_factory->IsTestOverride()) {
     if (!is_immediate_mediation) {
       // The desktop implementation does not support BLE or NFC, but we emulate
       // them if the testing API is enabled.
-      transports.insert(device::FidoTransportProtocol::kBluetoothLowEnergy);
-      transports.insert(device::FidoTransportProtocol::kNearFieldCommunication);
-      transports.insert(device::FidoTransportProtocol::kSmartCard);
+      transports.Put(device::FidoTransportProtocol::kBluetoothLowEnergy);
+      transports.Put(device::FidoTransportProtocol::kNearFieldCommunication);
+      transports.Put(device::FidoTransportProtocol::kSmartCard);
     }
 
     // Ensure virtual platform authenticators can be instantiated even if they
     // are not-user-verifying, i.e. IsUVPAA() returns false.
-    transports.insert(device::FidoTransportProtocol::kInternal);
+    transports.Put(device::FidoTransportProtocol::kInternal);
   }
   return transports;
 }
@@ -757,9 +754,9 @@ void DeleteVirtualAuthenticatorCreds(
   }
 }
 
-base::flat_set<device::FidoTransportProtocol> GetTransportsAllowedByRP(
+device::FidoTransportProtocolSet GetTransportsAllowedByRP(
     const device::CtapGetAssertionRequest& request) {
-  const base::flat_set<device::FidoTransportProtocol> kAllTransports = {
+  static constexpr device::FidoTransportProtocolSet kAllTransports = {
       device::FidoTransportProtocol::kInternal,
       device::FidoTransportProtocol::kNearFieldCommunication,
       device::FidoTransportProtocol::kUsbHumanInterfaceDevice,
@@ -773,13 +770,12 @@ base::flat_set<device::FidoTransportProtocol> GetTransportsAllowedByRP(
     return kAllTransports;
   }
 
-  base::flat_set<device::FidoTransportProtocol> transports;
+  device::FidoTransportProtocolSet transports;
   for (const auto& credential : allowed_list) {
     if (credential.transports.empty()) {
       return kAllTransports;
     }
-    transports.insert(credential.transports.begin(),
-                      credential.transports.end());
+    transports.PutAll(credential.transports);
   }
 
   return transports;
@@ -976,10 +972,9 @@ void AuthenticatorCommonImpl::StartMakeCredentialRequest(
 
   make_credential_options->allow_skipping_pin_touch = allow_skipping_pin_touch;
 
-  base::flat_set<device::FidoTransportProtocol> transports =
-      GetWebAuthnTransports(GetRenderFrameHost(), discovery_factory(),
-                            UsesDiscoverableCreds(*make_credential_options),
-                            is_uvpaa_override_);
+  device::FidoTransportProtocolSet transports = GetWebAuthnTransports(
+      GetRenderFrameHost(), discovery_factory(),
+      UsesDiscoverableCreds(*make_credential_options), is_uvpaa_override_);
 
   auto platform_discoveries =
       discovery_factory()->IsTestOverride()
@@ -1031,16 +1026,14 @@ void AuthenticatorCommonImpl::StartGetAssertionRequest(
       &std::get<device::CtapGetAssertionOptions>(req_state_->request_options);
   bool is_immediate_mediation =
       req_state_->mediation_.value_or(Mediation::MODAL) == Mediation::IMMEDIATE;
-  base::flat_set<device::FidoTransportProtocol> transports =
-      base::STLSetIntersection<base::flat_set<device::FidoTransportProtocol>>(
-          GetWebAuthnTransports(
-              GetRenderFrameHost(), discovery_factory(),
-              UsesDiscoverableCreds(*ctap_get_assertion_request),
-              is_uvpaa_override_, is_immediate_mediation),
-          GetTransportsAllowedByRP(*ctap_get_assertion_request));
+  device::FidoTransportProtocolSet transports = base::Intersection(
+      GetWebAuthnTransports(GetRenderFrameHost(), discovery_factory(),
+                            UsesDiscoverableCreds(*ctap_get_assertion_request),
+                            is_uvpaa_override_, is_immediate_mediation),
+      GetTransportsAllowedByRP(*ctap_get_assertion_request));
   bool discover_enclave =
       browser_passkeys_available_ &&
-      transports.contains(device::FidoTransportProtocol::kInternal);
+      transports.Has(device::FidoTransportProtocol::kInternal);
   req_state_->request_delegate->ConfigureDiscoveries(
       req_state_->caller_origin, req_state_->relying_party_id, RequestSource(),
       device::FidoRequestType::kGetAssertion,
@@ -1059,9 +1052,9 @@ void AuthenticatorCommonImpl::StartGetAssertionRequest(
           ? std::vector<std::unique_ptr<device::FidoDiscoveryBase>>()
           : req_state_->request_delegate->CreatePlatformDiscoveries();
   auto request_handler = std::make_unique<device::GetAssertionRequestHandler>(
-      discovery_factory(), std::move(platform_discoveries),
-      std::move(transports), *ctap_get_assertion_request,
-      *ctap_get_assertion_options, allow_skipping_pin_touch,
+      discovery_factory(), std::move(platform_discoveries), transports,
+      *ctap_get_assertion_request, *ctap_get_assertion_options,
+      allow_skipping_pin_touch,
       base::BindOnce(&AuthenticatorCommonImpl::OnSignResponse,
                      weak_factory_.GetWeakPtr()));
   auto cancel_ui_timeout_callback =
@@ -1841,6 +1834,15 @@ void AuthenticatorCommonImpl::GetPasswordOnlyCredential(
     CompleteGetAssertionRequest(status);
     return;
   }
+  if (is_cross_origin_iframe) {
+    mojo::ReportBadMessage(
+        "Password-only credentials cannot be requested from a cross-origin "
+        "iframe.");
+    req_state_->request_outcome = GetAssertionOutcome::kSecurityError;
+    CompleteGetAssertionRequest(
+        blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR);
+    return;
+  }
 
   if (base::FeatureList::IsEnabled(device::kWebAuthnActorCheck) &&
       GetContentClient()->browser()->ShouldDisallowCredentialRequest(
@@ -2102,7 +2104,7 @@ void AuthenticatorCommonImpl::ContinueGetAssertionAfterRpIdCheck(
       requested_types |=
           static_cast<int>(blink::mojom::CredentialTypeFlags::kPublicKey);
     }
-    if (options->password) {
+    if (options->password && !is_cross_origin_iframe) {
       requested_types |=
           static_cast<int>(blink::mojom::CredentialTypeFlags::kPassword);
     }
@@ -2353,14 +2355,8 @@ void AuthenticatorCommonImpl::ContinueIsUvpaaAfterOverrideCheck(
               return available;
             }).Then(std::move(callback));
 
-#if BUILDFLAG(IS_MAC)
   IsUVPlatformAuthenticatorAvailable(GetBrowserContext(),
                                      std::move(uma_decorated_callback));
-#elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
-  IsUVPlatformAuthenticatorAvailable(std::move(uma_decorated_callback));
-#else
-  std::move(uma_decorated_callback).Run(false);
-#endif
 }
 
 void AuthenticatorCommonImpl::IsConditionalMediationAvailable(
@@ -2744,20 +2740,20 @@ void AuthenticatorCommonImpl::OnRegisterResponse(
       RequestSource(), device::FidoRequestType::kMakeCredential,
       authenticator->GetType());
 
-  base::flat_set<device::FidoTransportProtocol> transports;
+  device::FidoTransportProtocolSet transports;
   std::optional<device::FidoTransportProtocol> authenticator_transport =
       authenticator->AuthenticatorTransport();
   if (authenticator_transport) {
-    transports.emplace(*authenticator_transport);
+    transports.Put(*authenticator_transport);
   } else if (response_data->transports) {
     // On platforms where we delegate handling different transports to the OS,
     // use the list of transports reported by the credential instead.
     transports = *response_data->transports;
   }
   bool is_transport_used_internal =
-      transports.contains(device::FidoTransportProtocol::kInternal);
+      transports.Has(device::FidoTransportProtocol::kInternal);
   bool is_transport_used_cable =
-      transports.contains(device::FidoTransportProtocol::kHybrid);
+      transports.Has(device::FidoTransportProtocol::kHybrid);
 
   const auto attestation =
       std::get<device::CtapMakeCredentialRequest>(req_state_->ctap_request)
@@ -3153,7 +3149,8 @@ AuthenticatorCommonImpl::CreateMakeCredentialResponse(
   common_info->client_data_json.assign(req_state_->client_data_json.begin(),
                                        req_state_->client_data_json.end());
   common_info->raw_id = response_data.attestation_object.GetCredentialId();
-  common_info->id = webauthn::Base64UrlEncodeOmitPadding(common_info->raw_id);
+  common_info->id = base::Base64UrlEncode(
+      common_info->raw_id, base::Base64UrlEncodePolicy::OMIT_PADDING);
 
   response->authenticator_attachment =
       response_data.transport_used
@@ -3161,17 +3158,16 @@ AuthenticatorCommonImpl::CreateMakeCredentialResponse(
                 *response_data.transport_used)
           : device::AuthenticatorAttachment::kAny;
 
-  base::flat_set<device::FidoTransportProtocol> transports;
+  device::FidoTransportProtocolSet transports;
   // transports_authoritative tracks whether the contents of `transports` are
   // considered to be sufficient complete to report back to the website.
   bool transports_authoritative = false;
 
   if (response_data.transport_used) {
-    transports.insert(*response_data.transport_used);
+    transports.Put(*response_data.transport_used);
   }
   if (response_data.transports) {
-    transports.insert(response_data.transports->begin(),
-                      response_data.transports->end());
+    transports.PutAll(*response_data.transports);
     transports_authoritative = true;
   }
   // Also include any transports from the attestation certificate.
@@ -3188,15 +3184,15 @@ AuthenticatorCommonImpl::CreateMakeCredentialResponse(
     // Windows doesn't provide transport data, but can provide the transport
     // used. If the transport was hybrid then we assume that ['hybrid',
     // 'internal'] is a reasonable set of transports.
-    transports.insert(device::FidoTransportProtocol::kHybrid);
-    transports.insert(device::FidoTransportProtocol::kInternal);
+    transports.Put(device::FidoTransportProtocol::kHybrid);
+    transports.Put(device::FidoTransportProtocol::kInternal);
     transports_authoritative = true;
   }
 
   // The order of transports doesn't matter because Blink will sort the
   // resulting strings before returning them.
   if (transports_authoritative) {
-    response->transports.assign(transports.begin(), transports.end());
+    response->transports = base::ToVector(transports);
   }
 
   switch (attestation_erasure) {
@@ -3366,7 +3362,8 @@ AuthenticatorCommonImpl::CreateGetAssertionResponse(
   common_info->client_data_json.assign(req_state_->client_data_json.begin(),
                                        req_state_->client_data_json.end());
   common_info->raw_id = response_data.credential->id;
-  common_info->id = webauthn::Base64UrlEncodeOmitPadding(common_info->raw_id);
+  common_info->id = base::Base64UrlEncode(
+      common_info->raw_id, base::Base64UrlEncodePolicy::OMIT_PADDING);
   response->info = std::move(common_info);
   response->info->authenticator_data =
       response_data.authenticator_data.SerializeToByteArray();

@@ -23,9 +23,6 @@
 #include "base/process/process.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
-#include "base/task/task_traits.h"
-#include "base/task/thread_pool.h"
-#include "base/threading/sequence_bound.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/values.h"
@@ -39,14 +36,12 @@
 #include "remoting/base/auto_thread.h"
 #include "remoting/base/auto_thread_task_runner.h"
 #include "remoting/base/branding.h"
-#include "remoting/base/crash/crash_reporting_breakpad.h"
 #include "remoting/base/logging.h"
 #include "remoting/base/scoped_sc_handle_win.h"
 #include "remoting/host/base/host_exit_codes.h"
 #include "remoting/host/base/screen_resolution.h"
 #include "remoting/host/base/switches.h"
 #include "remoting/host/chromoting_host_services_server.h"
-#include "remoting/host/crash/minidump_handler.h"
 #include "remoting/host/desktop_session_win.h"
 #include "remoting/host/host_config.h"
 #include "remoting/host/host_main.h"
@@ -54,7 +49,6 @@
 #include "remoting/host/mojom/chromoting_host_services.mojom.h"
 #include "remoting/host/mojom/remoting_host.mojom.h"
 #include "remoting/host/pairing_registry_delegate_win.h"
-#include "remoting/host/usage_stats_consent.h"
 #include "remoting/host/win/etw_trace_consumer.h"
 #include "remoting/host/win/host_event_file_logger.h"
 #include "remoting/host/win/host_event_windows_event_logger.h"
@@ -135,10 +129,6 @@ class DaemonProcessWin : public DaemonProcess,
   // via the registry.
   void ConfigureHostLogging();
 
-  // If the user has consented to crash reporting, this method will start a
-  // BreakpadServer instance to handle crashes from the network process.
-  void ConfigureCrashReporting();
-
   // If configured in the registry, enables the PeerConnection process.
   void ConfigurePeerConnectionProcess();
 
@@ -178,8 +168,6 @@ class DaemonProcessWin : public DaemonProcess,
   base::win::RegKey pairing_registry_unprivileged_key_;
 
   std::unique_ptr<EtwTraceConsumer> etw_trace_consumer_;
-
-  base::SequenceBound<MinidumpHandler> minidump_handler_;
 
   std::optional<bool> use_peer_connection_process_;
 
@@ -243,7 +231,7 @@ std::unique_ptr<DesktopSession> DaemonProcessWin::DoCreateDesktopSession(
     const mojom::DesktopSessionOptions& options) {
   DCHECK(caller_task_runner()->BelongsToCurrentThread());
 
-  if (options.is_curtained) {
+  if (options.curtain_required) {
     return DesktopSessionWin::CreateForVirtualTerminal(
         caller_task_runner(), io_task_runner(), this, terminal_id, options);
   } else {
@@ -311,9 +299,6 @@ std::unique_ptr<DaemonProcess> DaemonProcess::Create(
 
   // Configure host logging first so we can capture subsequent events.
   daemon_process->ConfigureHostLogging();
-
-  // Initialize crash reporting before the network process is launched.
-  daemon_process->ConfigureCrashReporting();
 
   // Check registry to see if the PeerConnection process should be enabled.
   daemon_process->ConfigurePeerConnectionProcess();
@@ -458,15 +443,6 @@ void DaemonProcessWin::BindSessionServices(
   } else {
     LOG(WARNING) << "No desktop session found for Windows session ID "
                  << peer_session_id;
-  }
-}
-
-void DaemonProcessWin::ConfigureCrashReporting() {
-  if (IsUsageStatsAllowed()) {
-    InitializeOopCrashServer();
-
-    minidump_handler_.emplace(base::ThreadPool::CreateSingleThreadTaskRunner(
-        {base::MayBlock(), base::TaskPriority::BEST_EFFORT}));
   }
 }
 
@@ -616,6 +592,11 @@ void DaemonProcessWin::InitializeUpdatePendingEvent() {
     PLOG(ERROR) << "Failed to create " << kHostUpdatePendingEventName;
     return;
   }
+  // A signal that predates this process is stale: the service configuration
+  // already points at the updated binaries. Without this reset, a lingering
+  // handle to a signaled event would stop the new instance with
+  // kRestartForUpdateExitCode and restart the service in a loop.
+  ::ResetEvent(update_pending_event_.Get());
 
   if (!update_pending_watcher_.StartWatchingOnce(update_pending_event_.Get(),
                                                  this)) {
@@ -637,6 +618,8 @@ void DaemonProcessWin::Stop(int exit_code) {
 }
 
 void DaemonProcessWin::OnSessionCountChanged(size_t session_count) {
+  // TODO(crbug.com/551615326): Add unit tests for the update stop paths in
+  // DaemonProcessWin and the restart reporting in HostService.
   DCHECK(caller_task_runner()->BelongsToCurrentThread());
 
   if (session_active_event_.is_valid()) {
@@ -650,7 +633,7 @@ void DaemonProcessWin::OnSessionCountChanged(size_t session_count) {
   if (session_count == 0 && update_pending_ && !stopping_) {
     HOST_LOG
         << "All desktop sessions closed with update pending; stopping host.";
-    Stop(kSuccessExitCode);
+    Stop(kRestartForUpdateExitCode);
   }
 }
 
@@ -667,7 +650,7 @@ void DaemonProcessWin::OnObjectSignaled(HANDLE object) {
 
   if (desktop_sessions().empty()) {
     HOST_LOG << "No active desktop sessions; stopping host for update.";
-    Stop(kSuccessExitCode);
+    Stop(kRestartForUpdateExitCode);
   } else {
     HOST_LOG << "Active desktop sessions present; starting 24h grace timer.";
     update_pending_timer_.Start(
@@ -687,13 +670,22 @@ void DaemonProcessWin::OnUpdatePendingTimeout() {
   for (const auto& [id, _] : desktop_sessions()) {
     session_ids.push_back(id);
   }
+  // Prevent OnSessionCountChanged() from calling Stop() when the last session
+  // is closed below. Stop() runs the stopped callback, which destroys `this`,
+  // so it must only be called once, after the loop. Previously the last
+  // CloseDesktopSessionWithError() re-entered Stop() and the trailing Stop()
+  // then ran on a freed object.
+  update_pending_ = false;
   for (int id : session_ids) {
     CloseDesktopSessionWithError(id, protocol::ErrorCode::SOFTWARE_UPGRADED,
                                  "Host restarting for pending update.",
                                  FROM_HERE);
   }
 
-  Stop(kSuccessExitCode);
+  // The service control manager restarts the service after the 60 second
+  // recovery delay configured by the installer, so clients cannot reconnect
+  // during that window.
+  Stop(kRestartForUpdateExitCode);
 }
 
 }  // namespace remoting

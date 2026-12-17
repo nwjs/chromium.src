@@ -69,6 +69,7 @@ class AddressBubblesController
 
   // BubbleControllerBase:
   void OnBubbleDiscarded() override {}
+  bool CanBeReshown() const override;
   BubbleType GetBubbleType() const override;
   base::WeakPtr<BubbleControllerBase> GetBubbleControllerBaseWeakPtr() override;
 
@@ -77,9 +78,7 @@ class AddressBubblesController
  protected:
   // AutofillBubbleControllerBase:
   void WebContentsDestroyed() override;
-  void DoShowBubble() override;
 #if !BUILDFLAG(IS_ANDROID)
-  std::optional<actions::ActionId> GetActionIdForPageAction() override;
   std::optional<std::u16string> GetPageActionTooltipText() override;
 #endif  // !BUILDFLAG(IS_ANDROID)
 
@@ -91,6 +90,9 @@ class AddressBubblesController
 
   explicit AddressBubblesController(content::WebContents* web_contents);
   friend class content::WebContentsUserData<AddressBubblesController>;
+
+  // AutofillBubbleControllerBase:
+  AutofillBubbleBase* DoShowBubble() override;
 
   // TODO(crbug.com/325440757): Remove `profile` and `original_profile`, put
   // them in specific bubble controllers.
@@ -146,8 +148,6 @@ class AddressBubblesController
   ShowBubbleViewCallback show_bubble_view_callback_;
 
   std::u16string page_action_icon_tooltip_;
-
-  std::string app_locale_;
 
   base::WeakPtrFactory<AddressBubblesController> weak_ptr_factory_{this};
 

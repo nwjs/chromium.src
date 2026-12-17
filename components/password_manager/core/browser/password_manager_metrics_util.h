@@ -117,12 +117,11 @@ enum class LeakDialogType {
   kCheckup = 0,
   // The user is asked to change the password for the current site.
   kChange = 1,
-  // The user is asked to visit the Password Checkup and change the password for
-  // the current site.
-  kCheckupAndChange = 2,
+  // This value has been deprecated as part of unifying leak dialogs.
+  // kCheckupAndChange = 2,
   // This value has been deprecated as part of APC removal.
   // kChangeAutomatically = 3,
-  kMaxValue = kCheckupAndChange,
+  kMaxValue = kChange,
 };
 
 // Enum recording the dismissal reason of the data breach dialog which is shown
@@ -222,6 +221,30 @@ enum class CredentialManagerGetResult {
   // kNoneAutofillAssistant = 10,
   kMaxValue = kNoneIncognito,
 };
+
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// Metric: "PasswordManager.CredentialManager.FederatedCredentialGet".
+//
+// LINT.IfChange(CredentialManagerFederatedCredentialGet)
+enum class CredentialManagerFederatedCredentialGet {
+  // `navigator.credentials.get()` was called with non-empty `federations` and
+  // passed early-return checks to query the password store.
+  kRequested = 0,
+  // The account chooser was shown with at least one `FederatedCredential`.
+  kAccountChooserShown = 1,
+  // A `FederatedCredential` was returned via auto sign-in.
+  kReturnedViaAutoSignIn = 2,
+  // A `FederatedCredential` was returned via the account chooser (after
+  // device reauth succeeded, if required).
+  kReturnedViaAccountChooser = 3,
+  // The user selected a `FederatedCredential` in the account chooser and
+  // device reauth was requested, but reauth failed or filling became disabled
+  // before the credential could be returned.
+  kReauthFailed = 4,
+  kMaxValue = kReauthFailed,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/password/enums.xml:CredentialManagerFederatedCredentialGet)
 
 // These values are persisted to logs. Entries should not be renumbered and
 // numeric values should never be reused.
@@ -413,7 +436,9 @@ enum class GenerationDialogChoice {
 
 // These values are persisted to logs. Entries should not be renumbered and
 // numeric values should never be reused.
-// Metric: "PasswordManager.SaveWithTrustedVaultError.Outcome"
+// Metrics:
+// - "PasswordManager.SaveWithTrustedVaultError.Outcome"
+// - "PasswordManager.SaveWithCustomPassphraseError.Outcome"
 //
 // LINT.IfChange(SaveWithTrustedVaultErrorOutcome)
 enum class SaveWithTrustedVaultErrorOutcome {
@@ -717,6 +742,11 @@ void LogSaveUIDismissalReason(
 void LogSaveWithTrustedVaultErrorOutcome(
     SaveWithTrustedVaultErrorOutcome outcome);
 
+// Log the outcome of saving a password when saving is blocked by a custom
+// passphrase error (logged on desktop).
+void LogSaveWithCustomPassphraseErrorOutcome(
+    SaveWithTrustedVaultErrorOutcome outcome);
+
 // Log the |reason| a user dismissed the update password bubble.
 void LogUpdateUIDismissalReason(UIDismissalReason reason);
 
@@ -741,6 +771,10 @@ void LogAutoSigninPromoUserAction(AutoSigninPromoUserAction action);
 // Log the result of navigator.credentials.get.
 void LogCredentialManagerGetResult(CredentialManagerGetResult result,
                                    CredentialMediationRequirement mediation);
+
+// Logs legacy `FederatedCredential` get lifecycle events in Credential Manager.
+void LogCredentialManagerFederatedCredentialGet(
+    CredentialManagerFederatedCredentialGet event);
 
 // Log the password reuse.
 void LogPasswordReuse(int saved_passwords,

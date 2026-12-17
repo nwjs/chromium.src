@@ -16,7 +16,6 @@ import static androidx.test.espresso.intent.matcher.IntentMatchers.hasExtraWithK
 import static androidx.test.espresso.intent.matcher.IntentMatchers.hasPackage;
 import static androidx.test.espresso.matcher.ViewMatchers.Visibility.GONE;
 import static androidx.test.espresso.matcher.ViewMatchers.Visibility.VISIBLE;
-import static androidx.test.espresso.matcher.ViewMatchers.isCompletelyDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withEffectiveVisibility;
@@ -27,10 +26,9 @@ import static com.google.common.truth.Truth.assertThat;
 
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.anyOf;
-import static org.hamcrest.Matchers.greaterThan;
-import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -45,10 +43,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import static org.chromium.base.test.transit.MoreViewMatchers.isDescendantOf;
+import static org.chromium.base.test.transit.ViewElement.displayingAtLeastOption;
 import static org.chromium.base.test.transit.ViewFinder.waitForView;
 import static org.chromium.ui.test.util.MockitoHelper.doCallback;
 import static org.chromium.ui.test.util.ViewUtils.clickOnClickableSpan;
-import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
 
 import android.app.Activity;
 import android.app.Instrumentation;
@@ -61,11 +59,6 @@ import androidx.annotation.IdRes;
 import androidx.annotation.Nullable;
 import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.test.espresso.Espresso;
-import androidx.test.espresso.ViewAction;
-import androidx.test.espresso.ViewInteraction;
-import androidx.test.espresso.action.GeneralSwipeAction;
-import androidx.test.espresso.action.Press;
-import androidx.test.espresso.action.Swipe;
 import androidx.test.espresso.intent.rule.IntentsRule;
 import androidx.test.filters.LargeTest;
 import androidx.test.filters.MediumTest;
@@ -87,9 +80,14 @@ import org.mockito.quality.Strictness;
 
 import org.chromium.base.Callback;
 import org.chromium.base.DeviceInfo;
+import org.chromium.base.FeatureOverrides;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.params.ParameterAnnotations.ClassParameter;
+import org.chromium.base.test.params.ParameterAnnotations.UseRunnerDelegate;
+import org.chromium.base.test.params.ParameterSet;
+import org.chromium.base.test.params.ParameterizedRunner;
+import org.chromium.base.test.transit.ViewPresence;
 import org.chromium.base.test.util.Batch;
-import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features.DisableFeatures;
@@ -99,13 +97,15 @@ import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+import org.chromium.chrome.browser.profiles.FakeProfileAttributesStorage;
+import org.chromium.chrome.browser.profiles.ProfileAttributesStorage;
 import org.chromium.chrome.browser.signin.services.AccountPreviewDataService;
 import org.chromium.chrome.browser.signin.services.AccountPreviewPreference;
 import org.chromium.chrome.browser.signin.services.SigninFlowTimestampsLogger.FlowVariant;
 import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.browser.signin.services.SigninPreferencesManager;
 import org.chromium.chrome.browser.ui.signin.R;
-import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
+import org.chromium.chrome.test.ChromeJUnit4RunnerDelegate;
 import org.chromium.chrome.test.OverrideContextWrapperTestRule;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
@@ -120,6 +120,7 @@ import org.chromium.components.signin.SigninFeatures;
 import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.metrics.AccountConsistencyPromoAction;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
+import org.chromium.components.signin.metrics.SigninFunnelEvent;
 import org.chromium.components.signin.metrics.SignoutReason;
 import org.chromium.components.signin.test.util.FakeAccountManagerFacade;
 import org.chromium.components.signin.test.util.FakeIdentityManager;
@@ -127,18 +128,33 @@ import org.chromium.components.signin.test.util.SigninMatchers;
 import org.chromium.components.signin.test.util.TestAccounts;
 import org.chromium.components.sync.DataType;
 import org.chromium.components.sync.protocol.SyncEnums;
+import org.chromium.content_public.browser.test.util.TouchCommon;
 import org.chromium.google_apis.gaia.CoreAccountId;
 import org.chromium.ui.base.DeviceFormFactor;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
-/** Tests account picker bottom sheet of the web signin flow. */
-@RunWith(ChromeJUnit4ClassRunner.class)
+/**
+ * Tests account picker bottom sheet of the web signin flow.
+ *
+ * <p>TODO(crbug.com/493130564): Revert to regular runner after
+ * MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS_PART2 launch.
+ */
+@RunWith(ParameterizedRunner.class)
+@UseRunnerDelegate(ChromeJUnit4RunnerDelegate.class)
 @EnableFeatures(SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS)
 @Batch(Batch.PER_CLASS)
 @Restriction(DeviceFormFactor.PHONE)
 public class AccountPickerBottomSheetTest {
+    @ClassParameter
+    private static final List<ParameterSet> sClassParameters =
+            Arrays.asList(
+                    new ParameterSet().value(false).name("withAccountManagerFacadeSource"),
+                    new ParameterSet().value(true).name("withIdentityManagerSource"));
 
     private static final String DOMAIN1 = "Domain1";
 
@@ -190,16 +206,28 @@ public class AccountPickerBottomSheetTest {
 
     @Captor private ArgumentCaptor<Callback<Boolean>> mUpdateCredentialsSuccessCallbackCaptor;
 
+    private final boolean mIsIdentityManagerSourceOfAccounts;
     private final AtomicReference<Boolean> mIsNextSigninSuccessful = new AtomicReference<>(true);
     private WebPageStation mPage;
+    private FakeProfileAttributesStorage mProfileAttributesStorage;
     private AccountPickerBottomSheetCoordinator mCoordinator;
     private SigninTestUtil.CustomDeviceLockActivityLauncher mDeviceLockActivityLauncher;
     private boolean mIsAccountManaged;
     private @SigninAccessPoint int mSigninAccessPoint;
 
+    public AccountPickerBottomSheetTest(boolean isIdentityManagerSourceOfAccounts) {
+        mIsIdentityManagerSourceOfAccounts = isIdentityManagerSourceOfAccounts;
+    }
+
     @Before
     public void setUp() {
+        FeatureOverrides.overrideFlag(
+                SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS_PART2,
+                mIsIdentityManagerSourceOfAccounts);
         mPage = mActivityTestRule.startOnBlankPage();
+        mProfileAttributesStorage =
+                ThreadUtils.runOnUiThreadBlocking(FakeProfileAttributesStorage::new);
+        ProfileAttributesStorage.setInstanceForTesting(mProfileAttributesStorage);
         mAutoTestRule.setIsAutomotive(false);
         mSigninAccessPoint = SigninAccessPoint.WEB_SIGNIN;
         mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
@@ -257,6 +285,95 @@ public class AccountPickerBottomSheetTest {
 
         checkCollapsedAccountListForWebSignin(TestAccounts.ACCOUNT1);
         accountConsistencyHistogram.assertExpected();
+    }
+
+    @Test
+    @MediumTest
+    public void testCollapsedSheetPromoShownAndContinueAsClicked() {
+        var funnelWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecords(
+                                "Signin.SigninFunnel.WebSignin",
+                                SigninFunnelEvent.BOTTOM_SHEET_SHOWN_WITH_ACCOUNT,
+                                SigninFunnelEvent.SIGNIN_BUTTON_CLICKED)
+                        .build();
+
+        buildAndShowBottomSheet(AccountPickerLaunchMode.DEFAULT);
+        clickContinueButtonAndCheckSignInInProgressSheet();
+
+        funnelWatcher.assertExpected();
+    }
+
+    @Test
+    @MediumTest
+    public void testCollapsedSheetPromoShownAndDismissClicked() {
+        var funnelWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecords(
+                                "Signin.SigninFunnel.WebSignin",
+                                SigninFunnelEvent.BOTTOM_SHEET_SHOWN_WITH_ACCOUNT,
+                                SigninFunnelEvent.SIGNIN_DECLINED_BUTTON_CLICKED)
+                        .build();
+
+        buildAndShowBottomSheet(AccountPickerLaunchMode.DEFAULT);
+        waitForView(withText(R.string.signin_account_picker_dismiss_button)).click();
+
+        funnelWatcher.assertExpected();
+    }
+
+    @Test
+    @MediumTest
+    public void testCollapsedSheetPromoShownAndChooseOtherAccountClicked() {
+        var funnelWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecords(
+                                "Signin.SigninFunnel.WebSignin",
+                                SigninFunnelEvent.BOTTOM_SHEET_SHOWN_WITH_ACCOUNT,
+                                SigninFunnelEvent.CHOOSE_OTHER_ACCOUNT_CLICKED,
+                                SigninFunnelEvent.ACCOUNT_PICKER_SHOWN)
+                        .build();
+
+        buildAndShowCollapsedThenExpandedBottomSheet();
+
+        funnelWatcher.assertExpected();
+    }
+
+    @Test
+    @MediumTest
+    public void testZeroAccountSheetPromoShownAndAddAccountClicked() {
+        var funnelWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecords(
+                                "Signin.SigninFunnel.WebSignin",
+                                SigninFunnelEvent.BOTTOM_SHEET_SHOWN_NO_ACCOUNT,
+                                SigninFunnelEvent.ADD_ACCOUNT_CLICKED)
+                        .build();
+
+        mAccountManagerTestRule.removeAllAccounts();
+        buildAndShowZeroAccountBottomSheet();
+        checkZeroAccountBottomSheet();
+        waitForView(withText(R.string.signin_add_account_to_device)).click();
+
+        funnelWatcher.assertExpected();
+    }
+
+    @Test
+    @MediumTest
+    public void testZeroAccountSheetThenAccountAppearsLogsBottomSheetShownOnce() {
+        var funnelWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                "Signin.SigninFunnel.WebSignin",
+                                SigninFunnelEvent.BOTTOM_SHEET_SHOWN_NO_ACCOUNT)
+                        .build();
+
+        mAccountManagerTestRule.removeAllAccounts();
+        buildAndShowZeroAccountBottomSheet();
+        checkZeroAccountBottomSheet();
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
+        checkCollapsedAccountListForWebSignin(TestAccounts.ACCOUNT1);
+
+        funnelWatcher.assertExpected();
     }
 
     @Test
@@ -439,13 +556,11 @@ public class AccountPickerBottomSheetTest {
     public void testExpandedSheetAfterCollapsedSheet() {
         buildAndShowCollapsedThenExpandedBottomSheet();
 
-        onVisibleView(SigninMatchers.withFormattedEmailText(TestAccounts.ACCOUNT1.getEmail()))
-                .check(matches(isDisplayed()));
-        onVisibleView(withText(TestAccounts.ACCOUNT1.getFullName())).check(matches(isDisplayed()));
+        waitForView(SigninMatchers.withFormattedEmailText(TestAccounts.ACCOUNT1.getEmail()));
+        waitForView(withText(TestAccounts.ACCOUNT1.getFullName()));
         onView(SigninMatchers.withFormattedEmailText(TestAccounts.TEST_ACCOUNT_NO_NAME.getEmail()))
                 .check(matches(isDisplayed()));
-        onVisibleView(withText(R.string.signin_add_account_to_device))
-                .check(matches(isDisplayed()));
+        waitForView(withText(R.string.signin_add_account_to_device));
         onView(withId(R.id.account_picker_selected_account)).check(matches(not(isDisplayed())));
         onView(withId(R.id.account_picker_dismiss_button)).check(matches(not(isDisplayed())));
     }
@@ -458,16 +573,13 @@ public class AccountPickerBottomSheetTest {
 
         buildAndShowCollapsedThenExandedBottomSheetForAccount(TestAccounts.ACCOUNT2);
 
-        onVisibleView(SigninMatchers.withFormattedEmailText(TestAccounts.ACCOUNT1.getEmail()))
-                .check(matches(isDisplayed()));
-        onVisibleView(withText(TestAccounts.ACCOUNT1.getFullName())).check(matches(isDisplayed()));
-        onVisibleView(SigninMatchers.withFormattedEmailText(TestAccounts.ACCOUNT2.getEmail()))
-                .check(matches(isDisplayed()));
-        onVisibleView(withText(TestAccounts.ACCOUNT2.getFullName())).check(matches(isDisplayed()));
+        waitForView(SigninMatchers.withFormattedEmailText(TestAccounts.ACCOUNT1.getEmail()));
+        waitForView(withText(TestAccounts.ACCOUNT1.getFullName()));
+        waitForView(SigninMatchers.withFormattedEmailText(TestAccounts.ACCOUNT2.getEmail()));
+        waitForView(withText(TestAccounts.ACCOUNT2.getFullName()));
         onView(SigninMatchers.withFormattedEmailText(TestAccounts.TEST_ACCOUNT_NO_NAME.getEmail()))
                 .check(matches(isDisplayed()));
-        onVisibleView(withText(R.string.signin_add_account_to_device))
-                .check(matches(isDisplayed()));
+        waitForView(withText(R.string.signin_add_account_to_device));
         onView(withId(R.id.account_picker_selected_account)).check(matches(not(isDisplayed())));
         onView(withId(R.id.account_picker_dismiss_button)).check(matches(not(isDisplayed())));
     }
@@ -477,13 +589,11 @@ public class AccountPickerBottomSheetTest {
     public void testExpandedSheetAtLaunch() {
         buildAndShowBottomSheet(AccountPickerLaunchMode.CHOOSE_ACCOUNT);
 
-        onVisibleView(SigninMatchers.withFormattedEmailText(TestAccounts.ACCOUNT1.getEmail()))
-                .check(matches(isDisplayed()));
-        onVisibleView(withText(TestAccounts.ACCOUNT1.getFullName())).check(matches(isDisplayed()));
+        waitForView(SigninMatchers.withFormattedEmailText(TestAccounts.ACCOUNT1.getEmail()));
+        waitForView(withText(TestAccounts.ACCOUNT1.getFullName()));
         onView(SigninMatchers.withFormattedEmailText(TestAccounts.TEST_ACCOUNT_NO_NAME.getEmail()))
                 .check(matches(isDisplayed()));
-        onVisibleView(withText(R.string.signin_add_account_to_device))
-                .check(matches(isDisplayed()));
+        waitForView(withText(R.string.signin_add_account_to_device));
         onView(withId(R.id.account_picker_selected_account)).check(matches(not(isDisplayed())));
         onView(withId(R.id.account_picker_dismiss_button)).check(matches(not(isDisplayed())));
     }
@@ -628,7 +738,7 @@ public class AccountPickerBottomSheetTest {
         Assert.assertTrue(controller.isSheetOpen());
         Assert.assertEquals(5, mFakeIdentityManager.getObserverCount());
 
-        onViewWaiting(withText(R.string.signin_account_picker_dismiss_button)).perform(click());
+        waitForView(withText(R.string.signin_account_picker_dismiss_button)).click();
 
         Assert.assertFalse(controller.isSheetOpen());
         verify(mAccountPickerDelegateMock).onSignInCancel();
@@ -661,7 +771,7 @@ public class AccountPickerBottomSheetTest {
         Assert.assertTrue(controller.isSheetOpen());
         Assert.assertEquals(5, mFakeIdentityManager.getObserverCount());
 
-        onVisibleView(withText(R.string.cancel)).perform(click());
+        waitForView(withId(R.id.account_picker_dismiss_button), withText(R.string.cancel)).click();
 
         Assert.assertFalse(controller.isSheetOpen());
         verify(mAccountPickerDelegateMock).onSignInCancel();
@@ -672,6 +782,87 @@ public class AccountPickerBottomSheetTest {
                 1,
                 SigninPreferencesManager.getInstance()
                         .getWebSigninAccountPickerActiveDismissalCount());
+    }
+
+    @Test
+    @LargeTest
+    public void testExpandedSheetAtLaunch_addAccount_logsFunnelEvents() {
+        mSigninAccessPoint = SigninAccessPoint.BOOKMARK_MANAGER;
+        var funnelHistogram =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecords(
+                                "Signin.SigninFunnel.BookmarkManager",
+                                SigninFunnelEvent.ACCOUNT_PICKER_SHOWN,
+                                SigninFunnelEvent.ACCOUNT_PICKER_ADD_ACCOUNT_CLICKED)
+                        .build();
+        buildAndShowBottomSheet(AccountPickerLaunchMode.CHOOSE_ACCOUNT);
+        addAccountAndSignin(TestAccounts.ACCOUNT2);
+
+        View bottomSheetView = mCoordinator.getBottomSheetViewForTesting();
+        waitForBottomSheetView(withId(R.id.account_picker_signin_spinner_view));
+        assertSignInProceeded(bottomSheetView);
+        funnelHistogram.assertExpected();
+    }
+
+    @Test
+    @MediumTest
+    public void testExpandedSheetAtLaunch_backPress_logsFunnelEvents() {
+        mSigninAccessPoint = SigninAccessPoint.BOOKMARK_MANAGER;
+        var funnelHistogram =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecords(
+                                "Signin.SigninFunnel.BookmarkManager",
+                                SigninFunnelEvent.ACCOUNT_PICKER_SHOWN,
+                                SigninFunnelEvent.ACCOUNT_PICKER_DISMISSED)
+                        .build();
+        buildAndShowBottomSheet(AccountPickerLaunchMode.CHOOSE_ACCOUNT);
+        waitForBottomSheetView(withId(R.id.account_picker_state_expanded));
+
+        Espresso.pressBack();
+
+        Assert.assertFalse(getBottomSheetController().isSheetOpen());
+        funnelHistogram.assertExpected();
+    }
+
+    @Test
+    @MediumTest
+    public void testExpandedSheetAtLaunch_swipeDown_logsFunnelEvents() {
+        mSigninAccessPoint = SigninAccessPoint.BOOKMARK_MANAGER;
+        var funnelHistogram =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecords(
+                                "Signin.SigninFunnel.BookmarkManager",
+                                SigninFunnelEvent.ACCOUNT_PICKER_SHOWN,
+                                SigninFunnelEvent.ACCOUNT_PICKER_DISMISSED)
+                        .build();
+        buildAndShowBottomSheet(AccountPickerLaunchMode.CHOOSE_ACCOUNT);
+        waitForBottomSheetView(withId(R.id.account_picker_state_expanded));
+
+        waitForView(withId(R.id.account_picker_state_expanded)).performViewAction(swipeDown());
+
+        Assert.assertFalse(getBottomSheetController().isSheetOpen());
+        funnelHistogram.assertExpected();
+    }
+
+    @Test
+    @MediumTest
+    public void testExpandFromCollapsedSheet_thenBackPress_logsFunnelEvents() {
+        mSigninAccessPoint = SigninAccessPoint.BOOKMARK_MANAGER;
+        var funnelHistogram =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecords(
+                                "Signin.SigninFunnel.BookmarkManager",
+                                SigninFunnelEvent.BOTTOM_SHEET_SHOWN_WITH_ACCOUNT,
+                                SigninFunnelEvent.CHOOSE_OTHER_ACCOUNT_CLICKED,
+                                SigninFunnelEvent.ACCOUNT_PICKER_SHOWN,
+                                SigninFunnelEvent.ACCOUNT_PICKER_DISMISSED)
+                        .build();
+        buildAndShowCollapsedThenExpandedBottomSheet();
+
+        Espresso.pressBack();
+
+        checkCollapsedAccountList(TestAccounts.ACCOUNT1);
+        funnelHistogram.assertExpected();
     }
 
     @Test
@@ -784,6 +975,36 @@ public class AccountPickerBottomSheetTest {
 
     @Test
     @MediumTest
+    public void testCollapsedSheetWithUnfulfilledAccountsThenLoaded() {
+        try (var blocker = mAccountManagerTestRule.blockGetAccountsUpdate()) {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        mCoordinator =
+                                new AccountPickerBottomSheetCoordinator(
+                                        mActivityTestRule.getActivity().getWindowAndroid(),
+                                        mFakeIdentityManager,
+                                        mSigninManagerMock,
+                                        mAccountPreviewDataServiceMock,
+                                        mActivityTestRule.getActivity().getModalDialogManager(),
+                                        getBottomSheetController(),
+                                        mAccountPickerDelegateMock,
+                                        getBottomSheetStrings(),
+                                        null,
+                                        AccountPickerLaunchMode.DEFAULT,
+                                        /* isWebSignin= */ mSigninAccessPoint
+                                                == SigninAccessPoint.WEB_SIGNIN,
+                                        mSigninAccessPoint,
+                                        /* selectedAccountId= */ null);
+                    });
+
+            checkZeroAccountBottomSheet();
+        }
+
+        checkCollapsedAccountListForWebSignin(TestAccounts.ACCOUNT1);
+    }
+
+    @Test
+    @MediumTest
     public void testOtherAccountsChangeOnCollapsedSheet() {
         buildAndShowBottomSheet(AccountPickerLaunchMode.DEFAULT);
         checkCollapsedAccountListForWebSignin(TestAccounts.ACCOUNT1);
@@ -805,6 +1026,56 @@ public class AccountPickerBottomSheetTest {
 
     @Test
     @MediumTest
+    @EnableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testAccountOfOtherProfileIsNotSelectedByDefault() {
+        assumeTrue(mIsIdentityManagerSourceOfAccounts);
+        setPrimaryAccountsOfProfiles(TestAccounts.ACCOUNT1);
+
+        buildAndShowBottomSheet(AccountPickerLaunchMode.DEFAULT);
+
+        checkCollapsedAccountListForWebSignin(TestAccounts.TEST_ACCOUNT_NO_NAME);
+    }
+
+    @Test
+    @MediumTest
+    @EnableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testSelectedAccountSignedInToOtherProfileOnCollapsedSheet() {
+        assumeTrue(mIsIdentityManagerSourceOfAccounts);
+        buildAndShowBottomSheet(AccountPickerLaunchMode.DEFAULT);
+        checkCollapsedAccountListForWebSignin(TestAccounts.ACCOUNT1);
+
+        setPrimaryAccountsOfProfiles(TestAccounts.ACCOUNT1);
+
+        checkCollapsedAccountListForWebSignin(TestAccounts.TEST_ACCOUNT_NO_NAME);
+    }
+
+    @Test
+    @MediumTest
+    @EnableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testZeroAccountWhenAllAccountsAreSignedInToOtherProfiles() {
+        assumeTrue(mIsIdentityManagerSourceOfAccounts);
+        buildAndShowBottomSheet(AccountPickerLaunchMode.DEFAULT);
+
+        setPrimaryAccountsOfProfiles(TestAccounts.ACCOUNT1, TestAccounts.TEST_ACCOUNT_NO_NAME);
+
+        checkZeroAccountBottomSheet();
+    }
+
+    @Test
+    @MediumTest
+    @EnableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testRequestedAccountSignedInToOtherProfileIsIgnored() {
+        assumeTrue(mIsIdentityManagerSourceOfAccounts);
+        setPrimaryAccountsOfProfiles(TestAccounts.ACCOUNT1);
+
+        buildAndShowBottomSheetForAccount(
+                AccountPickerLaunchMode.DEFAULT, TestAccounts.ACCOUNT1.getId());
+
+        checkCollapsedAccountListForWebSignin(TestAccounts.TEST_ACCOUNT_NO_NAME);
+    }
+
+    @Test
+    @MediumTest
     @DisabledTest(message = "crbug.com/565232252")
     public void testProfileDataUpdateOnExpandedSheet() {
         buildAndShowCollapsedThenExpandedBottomSheet();
@@ -813,12 +1084,10 @@ public class AccountPickerBottomSheetTest {
         mAccountManagerTestRule.addAccount(
                 new AccountInfo.Builder(TestAccounts.ACCOUNT1).fullName(newFullName).build());
 
-        onViewFullyShownInParent(
-                        SigninMatchers.withFormattedEmailText(TestAccounts.ACCOUNT1.getEmail()),
-                        R.id.account_picker_state_expanded)
-                .check(matches(isDisplayed()));
-        onViewFullyShownInParent(withText(newFullName), R.id.account_picker_state_expanded)
-                .check(matches(isDisplayed()));
+        waitForViewFullyShownInParent(
+                SigninMatchers.withFormattedEmailText(TestAccounts.ACCOUNT1.getEmail()),
+                R.id.account_picker_state_expanded);
+        waitForViewFullyShownInParent(withText(newFullName), R.id.account_picker_state_expanded);
 
         // Check that profile data update when the bottom sheet is expanded won't
         // toggle out any hidden part.
@@ -835,12 +1104,10 @@ public class AccountPickerBottomSheetTest {
         mAccountManagerTestRule.addAccount(
                 new AccountInfo.Builder(TestAccounts.ACCOUNT1).fullName(newFullName).build());
 
-        onViewFullyShownInParent(
-                        SigninMatchers.withFormattedEmailText(TestAccounts.ACCOUNT1.getEmail()),
-                        R.id.account_picker_state_expanded)
-                .check(matches(isDisplayed()));
-        onViewFullyShownInParent(withText(newFullName), R.id.account_picker_state_expanded)
-                .check(matches(isDisplayed()));
+        waitForViewFullyShownInParent(
+                SigninMatchers.withFormattedEmailText(TestAccounts.ACCOUNT1.getEmail()),
+                R.id.account_picker_state_expanded);
+        waitForViewFullyShownInParent(withText(newFullName), R.id.account_picker_state_expanded);
 
         // Check that profile data update when the bottom sheet is expanded won't
         // toggle out any hidden part.
@@ -1087,10 +1354,10 @@ public class AccountPickerBottomSheetTest {
         buildAndShowCollapsedThenExpandedBottomSheet();
 
         // Select an account.
-        onViewFullyShownInParent(
+        waitForViewFullyShownInParent(
                         SigninMatchers.withFormattedEmailText(TestAccounts.ACCOUNT1.getEmail()),
                         R.id.account_picker_state_expanded)
-                .perform(click());
+                .click();
         SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
 
         // Verify that the user is signed in right away.
@@ -1142,9 +1409,9 @@ public class AccountPickerBottomSheetTest {
 
         int titleId = R.string.signin_account_picker_bottom_sheet_title_for_send_tab_to_self;
         int subtitleId = R.string.signin_account_picker_bottom_sheet_subtitle_for_send_tab_to_self;
-        onVisibleView(withText(titleId)).check(matches(isDisplayed()));
-        onVisibleView(withText(subtitleId)).check(matches(isDisplayed()));
-        onVisibleView(withText(R.string.cancel)).check(matches(isDisplayed()));
+        waitForView(withText(titleId));
+        waitForView(withText(subtitleId));
+        waitForView(withText(R.string.cancel));
     }
 
     @Test
@@ -1156,8 +1423,8 @@ public class AccountPickerBottomSheetTest {
 
         int titleId = R.string.signin_account_picker_bottom_sheet_title_for_send_tab_to_self;
         int subtitleId = R.string.signin_account_picker_bottom_sheet_subtitle_for_send_tab_to_self;
-        onVisibleView(withText(titleId)).check(matches(isDisplayed()));
-        onVisibleView(withText(subtitleId)).check(matches(isDisplayed()));
+        waitForView(withText(titleId));
+        waitForView(withText(subtitleId));
         checkVisibleViewDoesNotExist(withText(R.string.cancel));
     }
 
@@ -1183,10 +1450,9 @@ public class AccountPickerBottomSheetTest {
         mSigninAccessPoint = SigninAccessPoint.BOOKMARK_MANAGER;
         buildAndShowBottomSheet(AccountPickerLaunchMode.DEFAULT);
 
-        onViewFullyShownInParent(
-                        withText(R.string.signin_account_picker_bottom_sheet_title),
-                        R.id.account_picker_state_collapsed)
-                .check(matches(isDisplayed()));
+        waitForViewFullyShownInParent(
+                withText(R.string.signin_account_picker_bottom_sheet_title),
+                R.id.account_picker_state_collapsed);
         onView(
                         allOf(
                                 withId(R.id.account_picker_header_subtitle),
@@ -1205,10 +1471,9 @@ public class AccountPickerBottomSheetTest {
         mSigninAccessPoint = SigninAccessPoint.BOOKMARK_MANAGER;
         buildAndShowCollapsedThenExpandedBottomSheet();
 
-        onViewFullyShownInParent(
-                        withText(R.string.signin_account_picker_bottom_sheet_title),
-                        R.id.account_picker_state_expanded)
-                .check(matches(isDisplayed()));
+        waitForViewFullyShownInParent(
+                withText(R.string.signin_account_picker_bottom_sheet_title),
+                R.id.account_picker_state_expanded);
         onView(
                         allOf(
                                 withId(R.id.account_picker_header_subtitle),
@@ -1249,8 +1514,7 @@ public class AccountPickerBottomSheetTest {
 
         clickContinueButtonAndWaitForErrorSheet();
 
-        onVisibleView(withText(R.string.signin_account_picker_bottom_sheet_error_title))
-                .check(matches(isDisplayed()));
+        waitForView(withText(R.string.signin_account_picker_bottom_sheet_error_title));
         onView(withText(R.string.signin_account_picker_general_error_subtitle))
                 .check(matches(isDisplayed()));
         onView(withText(R.string.signin_account_picker_general_error_button))
@@ -1282,10 +1546,10 @@ public class AccountPickerBottomSheetTest {
         buildAndShowBottomSheet(AccountPickerLaunchMode.CHOOSE_ACCOUNT);
 
         // Select and account.
-        onViewFullyShownInParent(
+        waitForViewFullyShownInParent(
                         withText(TestAccounts.ACCOUNT1.getFullName()),
                         R.id.account_picker_state_expanded)
-                .perform(click());
+                .click();
         SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
 
         // Verify the error view content.
@@ -1322,8 +1586,7 @@ public class AccountPickerBottomSheetTest {
 
         clickContinueButtonAndWaitForErrorSheet();
 
-        onVisibleView(withText(R.string.signin_account_picker_bottom_sheet_error_title))
-                .check(matches(isDisplayed()));
+        waitForView(withText(R.string.signin_account_picker_bottom_sheet_error_title));
         onView(withText(R.string.signin_account_picker_auth_error_subtitle))
                 .check(matches(isDisplayed()));
         onView(withText(R.string.auth_error_card_button)).check(matches(isDisplayed()));
@@ -1469,6 +1732,36 @@ public class AccountPickerBottomSheetTest {
 
     @Test
     @MediumTest
+    public void testOnAccountAdded_pendingUntilAccountAvailable() {
+        when(mAccountPickerDelegateMock.canHandleAddAccount()).thenReturn(true);
+        var accountConsistencyHistogram =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecords(
+                                "Signin.AccountConsistencyPromoAction",
+                                AccountConsistencyPromoAction.SHOWN,
+                                AccountConsistencyPromoAction.ADD_ACCOUNT_COMPLETED,
+                                AccountConsistencyPromoAction.SIGNED_IN_WITH_ADDED_ACCOUNT)
+                        .build();
+        buildAndShowCollapsedThenExpandedBottomSheet();
+
+        // Notify that ACCOUNT2 was added before it is available in the account source.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> mCoordinator.onAccountAdded(TestAccounts.ACCOUNT2.getEmail()));
+        verify(mSigninManagerMock, never()).signin(any(), anyInt(), any());
+
+        // Once ACCOUNT2 becomes available, it should be selected and signed in automatically.
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT2);
+        SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
+
+        View bottomSheetView = mCoordinator.getBottomSheetViewForTesting();
+        waitForBottomSheetView(withId(R.id.account_picker_signin_spinner_view));
+        assertSignInProceeded(bottomSheetView);
+        verify(mSigninManagerMock).signin(eq(TestAccounts.ACCOUNT2), eq(mSigninAccessPoint), any());
+        accountConsistencyHistogram.assertExpected();
+    }
+
+    @Test
+    @MediumTest
     public void testSignInDefaultAccountOnCollapsedSheet_SpinnerWhileCheckingAccountManagement() {
         var accountConsistencyHistogram =
                 HistogramWatcher.newBuilder()
@@ -1585,11 +1878,20 @@ public class AccountPickerBottomSheetTest {
         buildAndShowCollapsedThenExpandedBottomSheet();
 
         // Start sign-in and remove the account before completing the device lock.
-        onVisibleView(withText(R.string.signin_add_account_to_device)).perform(click());
+        waitForView(withId(R.id.account_picker_add_account_text)).click();
         mAccountManagerTestRule.setAddAccountFlowResult(TestAccounts.ACCOUNT2);
         mFakeIdentityManager.addOrUpdateExtendedAccountInfo(TestAccounts.ACCOUNT2);
-        onViewWaiting(SigninTestRule.ADD_ACCOUNT_BUTTON_MATCHER).perform(click());
+        waitForView(SigninTestRule.ADD_ACCOUNT_BUTTON_MATCHER).click();
+        CriteriaHelper.pollUiThread(mDeviceLockActivityLauncher::isLaunched);
         mAccountManagerTestRule.removeAccount(TestAccounts.ACCOUNT2.getId());
+        // TODO(crbug.com/493130564): Remove Espresso.onIdle() during flag cleanup. This race
+        // only applies when MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS_PART2 is disabled; with it
+        // enabled, ProfileDataCache#onAccountsUpdated updates synchronously.
+        // AccountPickerBottomSheetMediator#onAccountsChanged() clears mSelectedAccount via
+        // Promise.then(this::updateAccounts), which posts to the main Looper Handler. Drain the
+        // main Looper before completing device lock via PostTask.runSynchronously so signIn()
+        // observes the removed account.
+        Espresso.onIdle();
         SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
 
         waitForBottomSheetView(withId(R.id.account_picker_general_error_title));
@@ -1656,8 +1958,7 @@ public class AccountPickerBottomSheetTest {
         clickContinueButtonAndClearDeviceLock(bottomSheetView);
 
         // Clicking "Cancel" button should return to initial collapsed sheet.
-        onViewWaiting(allOf(withId(R.id.confirm_management_cancel_button), isDisplayed()))
-                .perform(click());
+        waitForView(withId(R.id.confirm_management_cancel_button)).click();
 
         waitForBottomSheetView(withId(R.id.account_picker_state_collapsed));
         accountConsistencyHistogram.assertExpected();
@@ -1813,7 +2114,7 @@ public class AccountPickerBottomSheetTest {
         buildAndShowBottomSheet(AccountPickerLaunchMode.DEFAULT);
         waitForBottomSheetView(withId(R.id.account_picker_state_collapsed));
 
-        onViewWaiting(withId(R.id.account_picker_state_collapsed)).perform(swipeDown());
+        waitForView(withId(R.id.account_picker_state_collapsed)).performViewAction(swipeDown());
 
         Assert.assertFalse(getBottomSheetController().isSheetOpen());
         verify(mAccountPickerDelegateMock).onSignInCancel();
@@ -1827,7 +2128,6 @@ public class AccountPickerBottomSheetTest {
 
     @Test
     @MediumTest
-    @DisabledTest(message = "https://crbug.com/580876710")
     public void testExpandedSheet_scrollsAccountListInsteadOfSheet() {
         // Add enough accounts so that the expanded account list doesn't fit in the bottom sheet.
         for (int i = 0; i < 20; i++) {
@@ -1840,14 +2140,17 @@ public class AccountPickerBottomSheetTest {
         }
         buildAndShowCollapsedThenExpandedBottomSheet();
         BottomSheetController controller = getBottomSheetController();
-        View scrollView =
-                mCoordinator
-                        .getBottomSheetViewForTesting()
-                        .findViewById(R.id.account_picker_expanded_scroll_view);
-        // Wait for the sheet to settle at its max position after expanding the account list.
+        View bottomSheetView = mCoordinator.getBottomSheetViewForTesting();
+        View scrollView = bottomSheetView.findViewById(R.id.account_picker_expanded_scroll_view);
+        View accountList = scrollView.findViewById(R.id.account_picker_account_list);
+        // Wait for the expanded account list to lay out as scrollable and for the sheet to settle
+        // at its max position.
         CriteriaHelper.pollUiThread(
                 () ->
                         scrollView.isShown()
+                                && !bottomSheetView.isLayoutRequested()
+                                && (scrollView.canScrollVertically(1)
+                                        || accountList.canScrollVertically(1))
                                 && controller.getSheetState() == SheetState.FULL
                                 && controller.getCurrentOffset() == controller.getMaxOffset());
         BottomSheetContent content =
@@ -1857,31 +2160,21 @@ public class AccountPickerBottomSheetTest {
         int maxOffset = ThreadUtils.runOnUiThreadBlocking(controller::getMaxOffset);
 
         // Scroll the account list down.
-        onView(withId(R.id.account_picker_expanded_scroll_view))
-                .perform(swipeOnAccountList(/* scrollDown= */ true));
-        // Wait for the fling to finish.
-        AtomicInteger offsetAfterScrollingDown = new AtomicInteger();
-        CriteriaHelper.pollUiThread(
-                () -> {
-                    int offset = content.getVerticalScrollOffset();
-                    int previousOffset = offsetAfterScrollingDown.getAndSet(offset);
-                    Criteria.checkThat(
-                            "The content should have scrolled down.", offset, greaterThan(0));
-                    Criteria.checkThat(
-                            "The content is still scrolling.", offset, is(previousOffset));
-                });
+        scrollAccountList(/* scrollDown= */ true);
+        int offsetAfterScrollingDown =
+                ThreadUtils.runOnUiThreadBlocking(content::getVerticalScrollOffset);
+        assertThat(offsetAfterScrollingDown).isGreaterThan(0);
         @SheetState int sheetState = ThreadUtils.runOnUiThreadBlocking(controller::getSheetState);
-        Assert.assertEquals(sheetState, SheetState.FULL);
+        Assert.assertEquals(SheetState.FULL, sheetState);
 
         // Scroll the account list back up. The gesture should be consumed by the account list
         // instead of dragging the bottom sheet down.
-        onView(withId(R.id.account_picker_expanded_scroll_view))
-                .perform(swipeOnAccountList(/* scrollDown= */ false));
+        scrollAccountList(/* scrollDown= */ false);
 
-        CriteriaHelper.pollUiThread(
-                () -> content.getVerticalScrollOffset() < offsetAfterScrollingDown.get());
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
+                    assertThat(content.getVerticalScrollOffset())
+                            .isLessThan(offsetAfterScrollingDown);
                     assertTrue(controller.isSheetOpen());
                     Assert.assertEquals(SheetState.FULL, controller.getSheetState());
                     Assert.assertEquals(maxOffset, controller.getCurrentOffset());
@@ -1889,28 +2182,29 @@ public class AccountPickerBottomSheetTest {
         verify(mAccountPickerDelegateMock, never()).onSignInCancel();
     }
 
-    private static ViewAction swipeOnAccountList(boolean scrollDown) {
-        return new GeneralSwipeAction(
-                Swipe.FAST,
-                view -> getAccountListSwipeCoordinates(view, /* isStart= */ true, scrollDown),
-                view -> getAccountListSwipeCoordinates(view, /* isStart= */ false, scrollDown),
-                Press.FINGER);
-    }
-
-    private static float[] getAccountListSwipeCoordinates(
-            View scrollView, boolean isStart, boolean scrollDown) {
-        View accountList = scrollView.findViewById(R.id.account_picker_account_list);
+    private void scrollAccountList(boolean scrollDown) {
         Rect visibleRect = new Rect();
-        accountList.getLocalVisibleRect(visibleRect);
-        int[] location = new int[2];
-        accountList.getLocationOnScreen(location);
-        float x = location[0] + visibleRect.exactCenterX();
-        float centerY = location[1] + visibleRect.exactCenterY();
-        if (isStart) {
-            return new float[] {x, centerY};
-        }
+        int[] rootLocation = new int[2];
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    View bottomSheetView = mCoordinator.getBottomSheetViewForTesting();
+                    View accountList =
+                            bottomSheetView.findViewById(R.id.account_picker_account_list);
+                    assertTrue(accountList.getGlobalVisibleRect(visibleRect));
+                    bottomSheetView.getRootView().getLocationOnScreen(rootLocation);
+                });
+        float x = rootLocation[0] + visibleRect.exactCenterX();
+        float centerY = rootLocation[1] + visibleRect.exactCenterY();
         float distance = visibleRect.height() / 3f;
-        return new float[] {x, scrollDown ? centerY - distance : centerY + distance};
+        float endY = scrollDown ? centerY - distance : centerY + distance;
+        TouchCommon.performDragNoFling(
+                mActivityTestRule.getActivity(),
+                /* fromX= */ x,
+                /* toX= */ x,
+                /* fromY= */ centerY,
+                /* toY= */ endY,
+                /* stepCount= */ 10,
+                /* duration= */ 250);
     }
 
     private void clickContinueButton(View bottomSheetView) {
@@ -1995,9 +2289,15 @@ public class AccountPickerBottomSheetTest {
         onView(withId(R.id.account_picker_dismiss_button)).check(matches(not(isDisplayed())));
     }
 
+    private void setPrimaryAccountsOfProfiles(AccountInfo... accounts) {
+        List<CoreAccountId> accountIds =
+                Arrays.stream(accounts).map(AccountInfo::getId).collect(Collectors.toList());
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> mProfileAttributesStorage.setPrimaryAccountIds(accountIds));
+    }
+
     private static void checkZeroAccountBottomSheet() {
-        onVisibleView(withText(R.string.signin_add_account_to_device))
-                .check(matches(isDisplayed()));
+        waitForView(withText(R.string.signin_add_account_to_device));
         checkVisibleViewDoesNotExist(
                 SigninMatchers.withFormattedEmailText(TestAccounts.ACCOUNT1.getEmail()));
         checkVisibleViewDoesNotExist(
@@ -2014,16 +2314,15 @@ public class AccountPickerBottomSheetTest {
                                 .findViewById(R.id.account_picker_selected_account)
                         ::isShown);
         AccountPickerBottomSheetStrings bottomSheetStrings = getBottomSheetStrings();
-        onVisibleView(withText(bottomSheetStrings.titleString)).check(matches(isDisplayed()));
+        waitForView(withText(bottomSheetStrings.titleString));
         if (subtitle != null) {
-            onVisibleView(withText(subtitle)).check(matches(isDisplayed()));
+            waitForView(withText(subtitle));
         } else {
             checkVisibleViewDoesNotExist(withId(R.id.account_picker_header_subtitle));
         }
-        onVisibleView(SigninMatchers.withFormattedEmailText(accountInfo.getEmail()))
-                .check(matches(isDisplayed()));
+        waitForView(SigninMatchers.withFormattedEmailText(accountInfo.getEmail()));
         if (!TextUtils.isEmpty(accountInfo.getFullName())) {
-            onVisibleView(withText(accountInfo.getFullName())).check(matches(isDisplayed()));
+            waitForView(withText(accountInfo.getFullName()));
         }
         String continueAsText =
                 mActivityTestRule
@@ -2097,34 +2396,59 @@ public class AccountPickerBottomSheetTest {
                         "All values of AccountPickerLaunchMode should be handled.");
         }
 
-        onViewWaiting(allOf(withId(expectedLayoutId), isCompletelyDisplayed()));
+        waitForView(withId(expectedLayoutId), displayingAtLeastOption(100));
     }
 
     private void buildAndShowBottomSheet(@AccountPickerLaunchMode int launchMode) {
         buildAndShowBottomSheetForAccount(launchMode, null);
     }
 
+    /** Shows the collapsed bottom sheet when there are no accounts on the device. */
+    private void buildAndShowZeroAccountBottomSheet() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mCoordinator =
+                            new AccountPickerBottomSheetCoordinator(
+                                    mActivityTestRule.getActivity().getWindowAndroid(),
+                                    mFakeIdentityManager,
+                                    mSigninManagerMock,
+                                    mAccountPreviewDataServiceMock,
+                                    mActivityTestRule.getActivity().getModalDialogManager(),
+                                    getBottomSheetController(),
+                                    mAccountPickerDelegateMock,
+                                    getBottomSheetStrings(),
+                                    new SigninTestUtil.CustomDeviceLockActivityLauncher(),
+                                    AccountPickerLaunchMode.DEFAULT,
+                                    /* isWebSignin= */ mSigninAccessPoint
+                                            == SigninAccessPoint.WEB_SIGNIN,
+                                    mSigninAccessPoint,
+                                    /* selectedAccountId= */ null);
+                });
+    }
+
     private void buildAndShowCollapsedThenExandedBottomSheetForAccount(AccountInfo accountInfo) {
         buildAndShowBottomSheetForAccount(AccountPickerLaunchMode.DEFAULT, accountInfo.getId());
-        onViewFullyShownInParent(
+        waitForViewFullyShownInParent(
                         withText(accountInfo.getFullName()), R.id.account_picker_state_collapsed)
-                .perform(click());
+                .click();
     }
 
     private void buildAndShowCollapsedThenExpandedBottomSheet() {
         buildAndShowBottomSheet(AccountPickerLaunchMode.DEFAULT);
-        onViewFullyShownInParent(
+        waitForViewFullyShownInParent(
                         withText(TestAccounts.ACCOUNT1.getFullName()),
                         R.id.account_picker_state_collapsed)
-                .perform(click());
+                .click();
     }
 
     // Add account and sign-in through the fake add account UI flow.
     private void addAccountAndSignin(AccountInfo accountToAdd) {
-        onVisibleView(withText(R.string.signin_add_account_to_device)).perform(click());
+        // isDisplayed() disambiguates from the same text in a hidden ViewFlipper child, since
+        // click() re-matches with Espresso.onView(), which also matches GONE views.
+        waitForView(withText(R.string.signin_add_account_to_device), isDisplayed()).click();
         mAccountManagerTestRule.setAddAccountFlowResult(accountToAdd);
         mFakeIdentityManager.addOrUpdateExtendedAccountInfo(accountToAdd);
-        onViewWaiting(SigninTestRule.ADD_ACCOUNT_BUTTON_MATCHER).perform(click());
+        waitForView(SigninTestRule.ADD_ACCOUNT_BUTTON_MATCHER).click();
         SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
     }
 
@@ -2135,13 +2459,14 @@ public class AccountPickerBottomSheetTest {
                 .getBottomSheetController();
     }
 
-    private ViewInteraction onViewFullyShownInParent(Matcher<View> matcher, @IdRes int parentId) {
+    private ViewPresence<View> waitForViewFullyShownInParent(
+            Matcher<View> matcher, @IdRes int parentId) {
         // View interactions must be performed on at least 90% visible views, but sometimes the
         // bottom sheet is not shown at it full height right away, even if animations are disabled.
         // This util method allows to only match fully shown views, and is used to reduce test
         // flakiness.
-        return onViewWaiting(
-                allOf(matcher, isDescendantOfA(withId(parentId)), isCompletelyDisplayed()));
+        return waitForView(
+                allOf(matcher, isDescendantOfA(withId(parentId))), displayingAtLeastOption(100));
     }
 
     // Does not wait for a view to actually be visible, but needs to check for visibility to avoid
@@ -2149,13 +2474,6 @@ public class AccountPickerBottomSheetTest {
     // visible view and hidden view.
     private static void checkVisibleViewDoesNotExist(Matcher<View> matcher) {
         onView(allOf(matcher, withEffectiveVisibility(VISIBLE))).check(doesNotExist());
-    }
-
-    private static ViewInteraction onVisibleView(Matcher<View> matcher) {
-        // Some view elements like PROFILE_DATA1 exist in both visible view and hidden view,
-        // withEffectiveVisibility(VISIBLE) is needed here to get only the visible view of the
-        // matcher.
-        return onViewWaiting(allOf(matcher, isDisplayed()));
     }
 
     private void simulateAuthError() {

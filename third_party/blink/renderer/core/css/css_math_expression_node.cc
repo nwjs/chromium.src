@@ -685,32 +685,6 @@ bool IsNaN(PixelsAndPercent value, bool allows_negative_percentage_reference) {
   return false;
 }
 
-std::optional<PixelsAndPercent> EvaluateValueIfNaNorInfinity(
-    const blink::CalculationExpressionNode* value,
-    bool allows_negative_percentage_reference) {
-  if (!RuntimeEnabledFeatures::CSSCalcEarlyNaNAndInfFoldingEnabled()) {
-    return std::nullopt;
-  }
-  if (value->HasColorChannelKeyword()) {
-    // We cannot correctly evaluate for NaN or infinity until we know the
-    // color channel values to substitute in.
-    return std::nullopt;
-  }
-  // |input| is not needed because this function is just for handling
-  // inf and NaN.
-  float evaluated_value = value->Evaluate(1, {});
-  if (!std::isfinite(evaluated_value)) {
-    return CreateClampedSamePixelsAndPercent(evaluated_value);
-  }
-  if (allows_negative_percentage_reference) {
-    evaluated_value = value->Evaluate(-1, {});
-    if (!std::isfinite(evaluated_value)) {
-      return CreateClampedSamePixelsAndPercent(evaluated_value);
-    }
-  }
-  return std::nullopt;
-}
-
 bool IsAllowedMediaFeature(const CSSValueID& id) {
   return id == CSSValueID::kWidth || id == CSSValueID::kHeight;
 }
@@ -4402,6 +4376,8 @@ class CSSMathExpressionNodeParser {
       case CSSValueID::kAbs:
       case CSSValueID::kSign:
         return true;
+      case CSSValueID::kRangeIndex:
+        return RuntimeEnabledFeatures::CSSCustomHighlightExtensionsEnabled();
       case CSSValueID::kProgress:
         return RuntimeEnabledFeatures::CSSProgressNotationEnabled();
       case CSSValueID::kMediaProgress:
@@ -4620,7 +4596,8 @@ class CSSMathExpressionNodeParser {
 
     CSSValueID id = stream.Peek().Id();
     bool basis_is_any = id == CSSValueID::kAny;
-    if (id != CSSValueID::kInvalid &&
+    // TODO(crbug.com/537526308): Support 'shrink-content' in calc-size().
+    if (id != CSSValueID::kInvalid && id != CSSValueID::kShrinkContent &&
         (id == CSSValueID::kAny ||
          (id == CSSValueID::kAuto &&
           parsing_flags_.Has(Flag::AllowAutoInCalcSize)) ||
@@ -4665,11 +4642,12 @@ class CSSMathExpressionNodeParser {
                                                                calculation);
   }
 
-  CSSMathExpressionNode* ParseSiblingIndexOrCount(CSSValueID function_id,
-                                                  CSSParserTokenStream& stream,
-                                                  State state) {
+  CSSMathExpressionNode* ParseIndexOrCountFunction(
+      CSSValueID function_id,
+      CSSParserTokenStream& stream) {
     if (function_id != CSSValueID::kSiblingCount &&
-        function_id != CSSValueID::kSiblingIndex) {
+        function_id != CSSValueID::kSiblingIndex &&
+        function_id != CSSValueID::kRangeIndex) {
       return nullptr;
     }
     if (!context_.InElementContext()) {
@@ -4678,6 +4656,9 @@ class CSSMathExpressionNodeParser {
     if (!stream.AtEnd()) {
       // These do not take any arguments.
       return nullptr;
+    }
+    if (function_id == CSSValueID::kRangeIndex) {
+      return MakeGarbageCollected<CSSMathExpressionRangeIndexFunction>();
     }
     cssvalue::CSSScopedKeywordValue* scoped_function =
         MakeGarbageCollected<cssvalue::CSSScopedKeywordValue>(function_id);
@@ -4707,9 +4688,9 @@ class CSSMathExpressionNodeParser {
       context_.Count(WebFeature::kCSSCalcSizeFunction);
       return calc_size;
     }
-    if (CSSMathExpressionNode* sibling_function =
-            ParseSiblingIndexOrCount(function_id, stream, state)) {
-      return sibling_function;
+    if (CSSMathExpressionNode* index_or_count =
+            ParseIndexOrCountFunction(function_id, stream)) {
+      return index_or_count;
     }
 
     // "arguments" refers to comma separated ones.
@@ -4924,6 +4905,7 @@ class CSSMathExpressionNodeParser {
 
       case CSSValueID::kSiblingIndex:
       case CSSValueID::kSiblingCount:
+      case CSSValueID::kRangeIndex:
         // Handled above.
         return nullptr;
       case CSSValueID::kRandom: {
@@ -5279,12 +5261,6 @@ const CalculationValue* CSSMathExpressionNode::ToCalcValue(
   }
 
   const auto* value = ToCalculationExpression(length_resolver);
-  std::optional<PixelsAndPercent> evaluated_value =
-      EvaluateValueIfNaNorInfinity(value, allows_negative_percentage_reference);
-  if (evaluated_value.has_value()) {
-    return MakeGarbageCollected<CalculationValue>(evaluated_value.value(),
-                                                  range);
-  }
   return CalculationValue::CreateSimplified(value, range);
 }
 
@@ -5561,6 +5537,13 @@ CSSMathExpressionNode* CSSMathExpressionNode::ParseMathFunction(
 
   // TODO(pjh0718): Do simplificiation for result above.
   return result;
+}
+
+const CalculationExpressionNode*
+CSSMathExpressionRangeIndexFunction::ToCalculationExpression(
+    const CSSLengthResolver&) const {
+  // TODO(crbug.com/579833788): Lower the actual range index instead of zero.
+  return MakeGarbageCollected<CalculationExpressionNumberNode>(0);
 }
 
 String CSSMathExpressionSiblingFunction::CustomCSSText() const {

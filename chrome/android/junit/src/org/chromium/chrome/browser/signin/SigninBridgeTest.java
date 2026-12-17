@@ -48,6 +48,7 @@ import org.robolectric.Robolectric;
 
 import org.chromium.base.Callback;
 import org.chromium.base.DeviceInfo;
+import org.chromium.base.FeatureOverrides;
 import org.chromium.base.UnownedUserDataHost;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
@@ -57,9 +58,12 @@ import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.document.ChromeLauncherActivity;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+import org.chromium.chrome.browser.profiles.FakeProfileAttributesStorage;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.profiles.ProfileAttributesStorage;
 import org.chromium.chrome.browser.settings.SettingsActivity;
 import org.chromium.chrome.browser.settings.SettingsInTab;
 import org.chromium.chrome.browser.signin.services.AccountPreviewDataService;
@@ -103,18 +107,36 @@ import org.chromium.url.GURL;
 import java.lang.ref.WeakReference;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 
-/** JUnit tests for the class {@link SigninBridge}. */
+/**
+ * JUnit tests for the class {@link SigninBridge}.
+ *
+ * <p>TODO(crbug.com/493130564): Remove MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS_PART2
+ * parameterization after launch.
+ */
 @RunWith(ParameterizedRobolectricTestRunner.class)
 public class SigninBridgeTest {
     private static final String TEST_EXTENSION_NAME = "Test Extension";
 
-    @Parameters
+    @Parameters(name = "{index}_isWebSignin={0}_isIdentityMgrSourceOfAccounts={3}")
     public static Collection<Object[]> data() {
         return Arrays.asList(
                 new Object[][] {
-                    {/* isWebSignin= */ true, SigninAccessPoint.WEB_SIGNIN, ""},
-                    {/* isWebSignin= */ false, SigninAccessPoint.EXTENSIONS, TEST_EXTENSION_NAME}
+                    {/* isWebSignin= */ true, SigninAccessPoint.WEB_SIGNIN, "", false},
+                    {/* isWebSignin= */ true, SigninAccessPoint.WEB_SIGNIN, "", true},
+                    {
+                        /* isWebSignin= */ false,
+                        SigninAccessPoint.EXTENSIONS,
+                        TEST_EXTENSION_NAME,
+                        false
+                    },
+                    {
+                        /* isWebSignin= */ false,
+                        SigninAccessPoint.EXTENSIONS,
+                        TEST_EXTENSION_NAME,
+                        true
+                    }
                 });
     }
 
@@ -138,6 +160,9 @@ public class SigninBridgeTest {
 
     @Parameter(2)
     public @Nullable String mExtensionName;
+
+    @Parameter(3)
+    public boolean mIsIdentityManagerSourceOfAccountsPart2;
 
     @Mock private Tab mTabMock;
 
@@ -171,6 +196,9 @@ public class SigninBridgeTest {
 
     @Before
     public void setUp() {
+        FeatureOverrides.overrideFlag(
+                SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS_PART2,
+                mIsIdentityManagerSourceOfAccountsPart2);
         mContinueUrl = new GURL("https://test-continue-url.com");
         mInitialTabUrl = new GURL("https://test-initial-tab-url.com");
         BottomSheetControllerProvider.setInstanceForTesting(mBottomSheetControllerMock);
@@ -185,6 +213,9 @@ public class SigninBridgeTest {
         lenient().when(mTabMock.isUserInteractable()).thenReturn(true);
         lenient().when(mTabMock.getId()).thenReturn(TAB_ID);
         lenient().when(mProfileMock.getOriginalProfile()).thenReturn(mProfileMock);
+        lenient()
+                .when(mSigninManagerMock.getIdentityManager())
+                .thenReturn(mAccountManagerTestRule.getIdentityManager());
 
         IdentityServicesProvider.setSigninManagerForTesting(mSigninManagerMock);
         IdentityServicesProvider.setAccountPreviewDataServiceForTesting(
@@ -337,6 +368,53 @@ public class SigninBridgeTest {
                         eq(mIsWebSignin),
                         eq(mSigninAccessPoint),
                         eq(TestAccounts.ACCOUNT1.getId()));
+        if (!mIsWebSignin) {
+            verify(mOnFlowFinishedMock).run();
+        }
+    }
+
+    @Test
+    public void testAccountPickerSuppressedWhenAccountsLoading() {
+        when(mSigninManagerMock.isSigninAllowed()).thenReturn(true);
+        mAccountManagerTestRule.blockGetAccountsUpdate();
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
+
+        SigninBridge.openAccountPickerBottomSheet(
+                mTabMock,
+                mContinueUrl,
+                mAccountPickerBottomSheetCoordinatorFactoryMock,
+                TestAccounts.ACCOUNT1.getId(),
+                mExtensionName,
+                mIsWebSignin ? null : mOnFlowFinishedMock);
+
+        verify(mSigninMetricsUtilsJniMock)
+                .logAccountConsistencyPromoAction(
+                        AccountConsistencyPromoAction.SUPPRESSED_NO_ACCOUNTS, mSigninAccessPoint);
+        verifyNoInteractions(mAccountPickerBottomSheetCoordinatorFactoryMock);
+        verifyNoInteractions(mCoordinatorMock);
+        if (!mIsWebSignin) {
+            verify(mOnFlowFinishedMock).run();
+        }
+    }
+
+    @Test
+    public void testAccountPickerSuppressedWhenAccountFetchFailed() {
+        when(mSigninManagerMock.isSigninAllowed()).thenReturn(true);
+        mAccountManagerTestRule.setAccountFetchFailed();
+
+        SigninBridge.openAccountPickerBottomSheet(
+                mTabMock,
+                mContinueUrl,
+                mAccountPickerBottomSheetCoordinatorFactoryMock,
+                TestAccounts.ACCOUNT1.getId(),
+                mExtensionName,
+                mIsWebSignin ? null : mOnFlowFinishedMock);
+
+        verify(mSigninMetricsUtilsJniMock)
+                .logAccountConsistencyPromoAction(
+                        AccountConsistencyPromoAction.SUPPRESSED_NO_ACCOUNTS, mSigninAccessPoint);
+        verifyNoInteractions(mAccountPickerBottomSheetCoordinatorFactoryMock);
+        verifyNoInteractions(mCoordinatorMock);
         if (!mIsWebSignin) {
             verify(mOnFlowFinishedMock).run();
         }
@@ -496,7 +574,8 @@ public class SigninBridgeTest {
         verifyNoInteractions(mAccountPickerBottomSheetCoordinatorFactoryMock);
         if (!mIsWebSignin) {
             InOrder inOrder = inOrder(mExtensionsSigninDelegate, mCoordinatorMock);
-            inOrder.verify(mExtensionsSigninDelegate).setOnFlowFinishedCallback(mOnFlowFinishedMock);
+            inOrder.verify(mExtensionsSigninDelegate)
+                    .setOnFlowFinishedCallback(mOnFlowFinishedMock);
             inOrder.verify(mCoordinatorMock).startSigninFlow(any());
             verifyNoInteractions(mOnFlowFinishedMock);
         } else {
@@ -885,6 +964,34 @@ public class SigninBridgeTest {
                         eq(
                                 CrossDeviceInitialState
                                         .SIGNED_IN_WITH_DIFFERENT_ACCOUNT_TARGET_ACCOUNT_ON_DEVICE));
+    }
+
+    @Test
+    @EnableFeatures({
+        SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS,
+        ChromeFeatureList.ANDROID_MULTIPROFILE
+    })
+    public void testSigninDeepLinkFlow_targetAccountSignedInToOtherProfile() {
+        Context context = Robolectric.buildActivity(Activity.class).get();
+        lenient().when(mWindowAndroidMock.getContext()).thenReturn(new WeakReference<>(context));
+        SigninAndHistorySyncActivityLauncherImpl.setLauncherForTest(
+                mSigninAndHistorySyncActivityLauncherMock);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
+        var profileAttributesStorage = new FakeProfileAttributesStorage();
+        profileAttributesStorage.setPrimaryAccountIds(List.of(TestAccounts.ACCOUNT1.getId()));
+        ProfileAttributesStorage.setInstanceForTesting(profileAttributesStorage);
+        var payload =
+                new SigninDeepLinkPayload(
+                        /* externalEntryPoint= */ ExternalEntryPoint.DESKTOP_DEFAULT,
+                        /* email= */ TestAccounts.ACCOUNT1.getEmail());
+
+        SigninBridge.startSigninDeepLinkFlow(mWindowAndroidMock, mProfileMock, payload);
+
+        verifyNoInteractions(mSigninAndHistorySyncActivityLauncherMock);
+        verify(mSigninMetricsUtilsJniMock)
+                .recordCrossDeviceInitialState(
+                        eq(ExternalEntryPoint.DESKTOP_DEFAULT),
+                        eq(CrossDeviceInitialState.SIGNED_IN_WITH_TARGET_ACCOUNT));
     }
 
     private void verifyBottomSheetStartSigninFlow(@Nullable CoreAccountId accountId) {

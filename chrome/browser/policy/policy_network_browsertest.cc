@@ -30,12 +30,14 @@
 #include "components/policy/core/common/policy_map.h"
 #include "components/policy/policy_constants.h"
 #include "components/prefs/pref_service.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/network_service_instance.h"
 #include "content/public/browser/network_service_util.h"
 #include "content/public/browser/service_process_host.h"
 #include "content/public/browser/service_process_info.h"
+#include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/page_type.h"
 #include "content/public/test/browser_test.h"
@@ -80,6 +82,20 @@
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "net/base/net_errors.h"
+#endif
+
+#if !BUILDFLAG(IS_CHROMEOS)
+#include <cstdint>
+#include <optional>
+
+#include "base/byte_size.h"
+#include "base/command_line.h"
+#include "base/files/file_path.h"
+#include "base/numerics/safe_conversions.h"
+#include "chrome/common/chrome_switches.h"
+#include "content/public/browser/content_browser_client.h"
+#include "content/public/browser/generated_code_cache_settings.h"
+#include "content/public/common/content_client.h"
 #endif
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -1033,6 +1049,19 @@ class TLS13EarlyDataPolicyTestBase
     if (!for_web_contents) {
       for_web_contents = chrome_test_utils::GetActiveWebContents(this);
     }
+    // Navigating to the test page can trigger speculative preconnects to the
+    // test server. Such a socket does a full handshake in parallel with the
+    // navigation's connection, before any session ticket is cached, and then
+    // sits idle. If the fetch below picked it up, its request would not be
+    // sent as early data. Close all connections (which also cancels pending
+    // preconnects) so that the fetch makes a new connection that resumes a
+    // cached session. This does not clear the session cache.
+    base::test::TestFuture<void> close_future;
+    for_web_contents->GetBrowserContext()
+        ->GetDefaultStoragePartition()
+        ->GetNetworkContext()
+        ->CloseAllConnections(close_future.GetCallback());
+    EXPECT_TRUE(close_future.Wait());
     content::EvalJsResult result = content::EvalJs(
         for_web_contents, content::JsReplace(R"(
       fetch($1).then(res => res.text())
@@ -1198,7 +1227,7 @@ IN_PROC_BROWSER_TEST_P(TLS13EarlyDataPolicyEnabledByDefaultTest,
   EXPECT_FALSE(GetLocalStateBooleanPref(prefs::kTLS13EarlyDataEnabled));
   content::FlushNetworkServiceInstanceForTesting();
 
-  BrowserWindowInterface* incognito_browser = CreateBrowserWindow(
+  BrowserWindowInterface* incognito_browser = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(browser()->GetProfile()->GetPrimaryOTRProfile(
                                     /*create_if_needed=*/true),
                                 /*from_user_gesture=*/true));
@@ -1249,5 +1278,129 @@ IN_PROC_BROWSER_TEST_P(TLS13EarlyDataPolicyEnabledByDefaultTest,
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
 #endif  // !BUILDFLAG(IS_ANDROID)
+
+#if !BUILDFLAG(IS_CHROMEOS)
+class DiskCacheSizePolicyTest
+    : public PolicyTest,
+      public ::testing::WithParamInterface<std::optional<int>> {
+ public:
+  DiskCacheSizePolicyTest() = default;
+  ~DiskCacheSizePolicyTest() override = default;
+
+  std::optional<int> disk_cache_size() const { return GetParam(); }
+
+  void SetUpInProcessBrowserTestFixture() override {
+    PolicyTest::SetUpInProcessBrowserTestFixture();
+    if (disk_cache_size().has_value()) {
+      PolicyMap policies;
+      SetPolicy(&policies, key::kDiskCacheSize,
+                base::Value(disk_cache_size().value()));
+      UpdateProviderPolicy(policies);
+    }
+  }
+};
+
+IN_PROC_BROWSER_TEST_P(DiskCacheSizePolicyTest, PolicyWorks) {
+  PrefService* local_state = g_browser_process->local_state();
+  if (disk_cache_size().has_value()) {
+    EXPECT_TRUE(local_state->IsManagedPreference(prefs::kDiskCacheSize));
+    EXPECT_EQ(disk_cache_size().value(),
+              local_state->GetInteger(prefs::kDiskCacheSize));
+  } else {
+    EXPECT_FALSE(local_state->IsManagedPreference(prefs::kDiskCacheSize));
+  }
+
+  network::mojom::NetworkContextParams context_params;
+  cert_verifier::mojom::CertVerifierCreationParams cert_params;
+  ProfileNetworkContextServiceFactory::GetForContext(
+      chrome_test_utils::GetProfile(this))
+      ->ConfigureNetworkContextParams(/*in_memory=*/false, base::FilePath(),
+                                      &context_params, &cert_params);
+
+  int expected = disk_cache_size().value_or(0);
+  EXPECT_EQ(expected, context_params.http_cache_max_size);
+
+  std::optional<base::ByteSize> expected_shared_dict;
+  if (expected > 0) {
+    expected_shared_dict =
+        base::ByteSize(base::checked_cast<uint64_t>(expected));
+  }
+  EXPECT_EQ(expected_shared_dict,
+            context_params.shared_dictionary_cache_max_size);
+
+  EXPECT_EQ(expected, content::GetContentClientForTesting()
+                          ->browser()
+                          ->GetGeneratedCodeCacheSettings(
+                              chrome_test_utils::GetProfile(this))
+                          .size_in_bytes());
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         DiskCacheSizePolicyTest,
+                         ::testing::Values(std::nullopt, 0, 100 * 1024 * 1024));
+
+class DiskCacheSizeCommandLinePolicyTest
+    : public PolicyTest,
+      public ::testing::WithParamInterface<bool> {
+ public:
+  DiskCacheSizeCommandLinePolicyTest() = default;
+  ~DiskCacheSizeCommandLinePolicyTest() override = default;
+
+  bool is_policy_set() const { return GetParam(); }
+
+  void SetUpInProcessBrowserTestFixture() override {
+    PolicyTest::SetUpInProcessBrowserTestFixture();
+    if (is_policy_set()) {
+      PolicyMap policies;
+      SetPolicy(&policies, key::kDiskCacheSize, base::Value(100 * 1024 * 1024));
+      UpdateProviderPolicy(policies);
+    }
+  }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    command_line->AppendSwitchASCII(switches::kDiskCacheSize, "12345");
+    PolicyTest::SetUpCommandLine(command_line);
+  }
+};
+
+IN_PROC_BROWSER_TEST_P(DiskCacheSizeCommandLinePolicyTest, PolicyWorks) {
+  PrefService* local_state = g_browser_process->local_state();
+  if (is_policy_set()) {
+    EXPECT_TRUE(local_state->IsManagedPreference(prefs::kDiskCacheSize));
+    EXPECT_EQ(100 * 1024 * 1024,
+              local_state->GetInteger(prefs::kDiskCacheSize));
+  } else {
+    EXPECT_FALSE(local_state->IsManagedPreference(prefs::kDiskCacheSize));
+  }
+
+  network::mojom::NetworkContextParams context_params;
+  cert_verifier::mojom::CertVerifierCreationParams cert_params;
+  ProfileNetworkContextServiceFactory::GetForContext(
+      chrome_test_utils::GetProfile(this))
+      ->ConfigureNetworkContextParams(/*in_memory=*/false, base::FilePath(),
+                                      &context_params, &cert_params);
+
+  int expected = is_policy_set() ? 100 * 1024 * 1024 : 12345;
+  EXPECT_EQ(expected, context_params.http_cache_max_size);
+
+  std::optional<base::ByteSize> expected_shared_dict;
+  if (expected > 0) {
+    expected_shared_dict =
+        base::ByteSize(base::checked_cast<uint64_t>(expected));
+  }
+  EXPECT_EQ(expected_shared_dict,
+            context_params.shared_dictionary_cache_max_size);
+
+  EXPECT_EQ(expected, content::GetContentClientForTesting()
+                          ->browser()
+                          ->GetGeneratedCodeCacheSettings(
+                              chrome_test_utils::GetProfile(this))
+                          .size_in_bytes());
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         DiskCacheSizeCommandLinePolicyTest,
+                         ::testing::Bool());
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 
 }  // namespace policy

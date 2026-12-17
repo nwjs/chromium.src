@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -79,6 +80,17 @@ bool IsSiteIsolationDisabled(SiteIsolationMode site_isolation_mode) {
              site_isolation_mode);
 }
 
+// Returns the embedder's override, or nullopt if overrides are ignored for
+// testing.
+std::optional<bool> GetOriginKeyedProcessesOverride() {
+  if (g_ignore_origin_keyed_process_overrides_for_testing) {
+    return std::nullopt;
+  }
+  return GetContentClient()
+      ->browser()
+      ->GetOverrideValueForOriginKeyedProcesses();
+}
+
 }  // namespace
 
 // static
@@ -100,6 +112,44 @@ bool SiteIsolationPolicy::UseDedicatedProcessesForAllSites() {
 }
 
 // static
+bool SiteIsolationPolicy::UseDedicatedProcessesForAllSitesExceptAds() {
+  // Full site isolation always wins, whatever enabled it (the
+  // --site-per-process switch, enterprise policy, field trials, or Advanced
+  // Protection). This mode is only an upgrade from partial site isolation.
+  // This also keeps the mode off on platforms that enable full site isolation
+  // by default (e.g., desktop platforms and desktop Android), so no separate
+  // platform check is needed.
+  if (UseDedicatedProcessesForAllSites()) {
+    return false;
+  }
+
+  if (IsStrictOriginIsolationEnabled()) {
+    return false;
+  }
+
+  // This mode uses more processes than partial site isolation, so apply the
+  // memory threshold for full site isolation instead of the lower threshold for
+  // partial site isolation. As a result, devices can end up in a spectrum of
+  // modes based on their memory. For example, with Chrome's default thresholds
+  // on Android: no site isolation below 2GB, partial site isolation from
+  // 2GB-4GB, site isolation with ads exclusion after 4GB.
+  if (IsSiteIsolationDisabled(SiteIsolationMode::kStrictSiteIsolation)) {
+    return false;
+  }
+
+  // Excluded ads are placed in the default SiteInstanceGroup. This matches
+  // content::ShouldUseDefaultSiteInstanceGroup(), which content/public can't
+  // include.
+  if (!GetContentClient() ||
+      !GetContentClient()->ShouldAllowDefaultSiteInstanceGroup() ||
+      !base::FeatureList::IsEnabled(features::kDefaultSiteInstanceGroups)) {
+    return false;
+  }
+
+  return base::FeatureList::IsEnabled(features::kExcludeAdsFromSiteIsolation);
+}
+
+// static
 bool SiteIsolationPolicy::AreIsolatedSandboxedIframesEnabled() {
   // This feature is controlled by kIsolateSandboxedIframes, and depends on
   // partial Site Isolation being enabled.
@@ -115,6 +165,9 @@ bool SiteIsolationPolicy::IsSitePerProcessOrStricter() {
   // return). If UseDedicatedProcessesForAllSites() is true, this function will
   // early return true, so AreOriginKeyedProcessesEnabledByDefault() doesn't
   // need to be checked here.
+  //
+  // UseDedicatedProcessesForAllSitesExceptAds() is less strict than
+  // site-per-process, so it is not included here.
   return UseDedicatedProcessesForAllSites() || IsStrictOriginIsolationEnabled();
 }
 
@@ -123,6 +176,10 @@ SiteIsolationDisabledReason
 SiteIsolationPolicy::GetSiteIsolationDisabledReason() {
   if (IsSitePerProcessOrStricter()) {
     return SiteIsolationDisabledReason::kNotDisabled;
+  }
+
+  if (UseDedicatedProcessesForAllSitesExceptAds()) {
+    return SiteIsolationDisabledReason::kAdsExcludedFromSiteIsolation;
   }
 
   if (IsDisableSiteIsolationFlagPresent()) {
@@ -271,10 +328,8 @@ bool SiteIsolationPolicy::AreOriginKeyedProcessesEnabledByDefault(
 
   // Check if the feature is explicitly overridden by the user or enterprise
   // policy. This will ignore memory limits.
-  std::optional<bool> overridden_value =
-      GetContentClient()->browser()->GetOverrideValueForOriginKeyedProcesses();
-  if (overridden_value.has_value() &&
-      !g_ignore_origin_keyed_process_overrides_for_testing) {
+  std::optional<bool> overridden_value = GetOriginKeyedProcessesOverride();
+  if (overridden_value.has_value()) {
     return overridden_value.value();
   }
 
@@ -302,6 +357,27 @@ bool SiteIsolationPolicy::AreOriginAgentClustersEnabledByDefault(
           AreOriginKeyedProcessesEnabledByDefault(browser_context)) &&
          !GetContentClient()->browser()->ShouldDisableOriginAgentClusterDefault(
              browser_context);
+}
+
+// static
+bool SiteIsolationPolicy::AreAdsExcludedFromOriginKeyedProcesses(
+    BrowserContext* browser_context) {
+  if (!AreOriginKeyedProcessesEnabledByDefault(browser_context) ||
+      !AreOriginAgentClustersEnabledByDefault(browser_context)) {
+    return false;
+  }
+
+  // Any user or enterprise override for origin-keyed processes means we honor
+  // that override without applying the ads exclusion, unless the ads exclusion
+  // itself is overridden from the command line.
+  if (GetOriginKeyedProcessesOverride().has_value() &&
+      !base::FeatureList::GetInstance()->IsFeatureOverriddenFromCommandLine(
+          features::kExcludeAdsFromOriginIsolation.name)) {
+    return false;
+  }
+
+  // Check the feature last, since it activates the field trial.
+  return base::FeatureList::IsEnabled(features::kExcludeAdsFromOriginIsolation);
 }
 
 // static

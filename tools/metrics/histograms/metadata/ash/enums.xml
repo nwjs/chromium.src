@@ -261,6 +261,18 @@ ash/webui/personalization_app/mojom/personalization_app.mojom -->
   <int value="11" label="Coral"/>
 </enum>
 
+<!-- LINT.IfChange(BocaFastPollingResult) -->
+
+<enum name="BocaFastPollingResult">
+  <int value="0" label="Connection code received"/>
+  <int value="1" label="Timed out"/>
+  <int value="2" label="Session ended"/>
+  <int value="3" label="Canceled"/>
+  <int value="4" label="Superseded by a new request"/>
+</enum>
+
+<!-- LINT.ThenChange(//chromeos/ash/components/boca/boca_metrics_util.h:BocaFastPollingResult) -->
+
 <enum name="BocaPollingResult">
   <int value="0" label="No Update"/>
   <int value="1" label="Polling causes session to start"/>
@@ -818,15 +830,6 @@ ash/webui/personalization_app/mojom/personalization_app.mojom -->
   <int value="2" label="AlreadyOff"/>
   <int value="3" label="TurnedOn"/>
   <int value="4" label="TurnedOff"/>
-</enum>
-
-<enum name="DriveFileSuggestDataValidationStatus">
-  <int value="0" label="Ok"/>
-  <int value="1" label="Drive FS not mounted"/>
-  <int value="2" label="No results"/>
-  <int value="3" label="Path location failed"/>
-  <int value="4" label="All files errored"/>
-  <int value="5" label="Drive disabled"/>
 </enum>
 
 <enum name="EffectiveResolution">
@@ -1851,16 +1854,6 @@ chromeos/ash/components/peripheral_notification/peripheral_notification_manager.
   <int value="5" label="User opens a file."/>
   <int value="6" label="User opens a link."/>
   <int value="7" label="User creates a google workspace file or webpage."/>
-</enum>
-
-<enum name="PinAutosubmitBackfillEvent">
-  <summary>
-    The event generated when backfilling the user preferences for PIN auto
-    submit.
-  </summary>
-  <int value="0" label="Backfilled to enabled"/>
-  <int value="1" label="Backfilled to disabled due to policy"/>
-  <int value="2" label="Backfilled to disabled due to PIN length."/>
 </enum>
 
 <enum name="PlaylistTypesSelectedDuringSessionType">

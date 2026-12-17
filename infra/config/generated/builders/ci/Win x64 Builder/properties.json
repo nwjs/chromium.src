@@ -10,11 +10,12 @@
             "builder_id": {
               "bucket": "ci",
               "builder": "Win x64 Builder",
-              "project": "chromium-m159"
+              "project": "chromium-m160"
             },
             "builder_spec": {
               "builder_group": "chromium.win",
               "execution_mode": "COMPILE_AND_TEST",
+              "gn_check_generated": true,
               "legacy_chromium_config": {
                 "apply_configs": [
                   "mb"
@@ -37,7 +38,7 @@
             "builder_id": {
               "bucket": "ci",
               "builder": "Win10 Tests x64",
-              "project": "chromium-m159"
+              "project": "chromium-m160"
             },
             "builder_spec": {
               "builder_group": "chromium.win",
@@ -60,7 +61,7 @@
               "parent": {
                 "bucket": "ci",
                 "builder": "Win x64 Builder",
-                "project": "chromium-m159"
+                "project": "chromium-m160"
               }
             }
           }
@@ -70,14 +71,14 @@
         {
           "bucket": "ci",
           "builder": "Win x64 Builder",
-          "project": "chromium-m159"
+          "project": "chromium-m160"
         }
       ],
       "builder_ids_in_scope_for_testing": [
         {
           "bucket": "ci",
           "builder": "Win10 Tests x64",
-          "project": "chromium-m159"
+          "project": "chromium-m160"
         }
       ],
       "mirroring_builder_group_and_names": [

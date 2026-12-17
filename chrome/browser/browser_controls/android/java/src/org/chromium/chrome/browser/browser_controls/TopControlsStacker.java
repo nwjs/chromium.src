@@ -54,6 +54,7 @@ public class TopControlsStacker implements BrowserControlsStateProvider.Observer
         TopControlType.PROGRESS_BAR,
         TopControlType.TAB_SHARING_TOOLBAR,
         TopControlType.TOP_SCALP,
+        TopControlType.FLOATING_PILL,
     })
     public @interface TopControlType {
         int STATUS_INDICATOR = 0;
@@ -64,6 +65,7 @@ public class TopControlsStacker implements BrowserControlsStateProvider.Observer
         int PROGRESS_BAR = 5;
         int TAB_SHARING_TOOLBAR = 6;
         int TOP_SCALP = 7;
+        int FLOATING_PILL = 8;
     }
 
     // LINT.ThenChange(:TopControlTypeName)
@@ -136,6 +138,7 @@ public class TopControlsStacker implements BrowserControlsStateProvider.Observer
                 TopControlType.HAIRLINE,
                 TopControlType.TAB_SHARING_TOOLBAR,
                 TopControlType.PROGRESS_BAR,
+                TopControlType.FLOATING_PILL,
             };
 
     /** Helper class used to mark state for {@link #requestLayerUpdatePost(boolean).} */
@@ -176,6 +179,7 @@ public class TopControlsStacker implements BrowserControlsStateProvider.Observer
     private boolean mHasAnimationLayer;
 
     private @Nullable PendingRequest mPendingRequest;
+    private boolean mIsUpdatingLayers;
 
     /**
      * Constructs the top controls stacker, which is used to calculate heights and offsets for any
@@ -297,24 +301,33 @@ public class TopControlsStacker implements BrowserControlsStateProvider.Observer
 
     @VisibleForTesting
     void updateLayersInternally(boolean animate, boolean shouldUpdateOffsets) {
-        recalculateHeights();
-        recalculateLayerRestingOffsets();
-        prepForAnimation(animate);
-        updateTopControlsHeight(animate);
-
-        // When reposition happening when browser controls is overriding offsets, we need to
-        // reposition immediately. Also reposition immediately when not animating so all layers
-        // assume their resting offsets without waiting for animation frames.
-        // TODO(crbug.com/559323059): Avoid repositioning immediately in favor of allowing
-        // animations for VT->HT transitions.
-        if (shouldUpdateOffsets || !animate) {
-            repositionLayers(
-                    mBrowserControlsSizer.getTopControlOffset(),
-                    mBrowserControlsSizer.getTopControlsMinHeightOffset(),
-                    isBrowserControlsVisibilityForced());
+        if (mIsUpdatingLayers) {
+            requestLayerUpdatePost(animate);
+            return;
         }
+        mIsUpdatingLayers = true;
+        try {
+            recalculateHeights();
+            recalculateLayerRestingOffsets();
+            prepForAnimation(animate);
+            updateTopControlsHeight(animate);
 
-        // Add more implementations here when necessary (e.g. offset calculation)
+            // When reposition happening when browser controls is overriding offsets, we need to
+            // reposition immediately. Also reposition immediately when not animating so all layers
+            // assume their resting offsets without waiting for animation frames.
+            // TODO(crbug.com/559323059): Avoid repositioning immediately in favor of allowing
+            // animations for VT->HT transitions.
+            if (shouldUpdateOffsets || !animate) {
+                repositionLayers(
+                        mBrowserControlsSizer.getTopControlOffset(),
+                        mBrowserControlsSizer.getTopControlsMinHeightOffset(),
+                        isBrowserControlsVisibilityForced());
+            }
+
+            // Add more implementations here when necessary (e.g. offset calculation)
+        } finally {
+            mIsUpdatingLayers = false;
+        }
     }
 
     /**
@@ -875,6 +888,8 @@ public class TopControlsStacker implements BrowserControlsStateProvider.Observer
                 return "TAB_SHARING_TOOLBAR";
             case TopControlType.TOP_SCALP:
                 return "TOP_SCALP";
+            case TopControlType.FLOATING_PILL:
+                return "FLOATING_PILL";
         }
         assert false : "Unknown TopControlType: " + type;
         return "";

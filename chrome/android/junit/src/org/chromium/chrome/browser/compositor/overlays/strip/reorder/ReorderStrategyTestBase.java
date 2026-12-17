@@ -42,6 +42,7 @@ import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab_ui.ActionConfirmationManager;
 import org.chromium.chrome.browser.tabmodel.TabUngrouper;
 import org.chromium.chrome.test.util.browser.tabmodel.MockTabModel;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.components.tabs.TabAlert;
 
 import java.util.ArrayList;
@@ -106,7 +107,7 @@ public abstract class ReorderStrategyTestBase {
 
     // Captors
     @Captor ArgumentCaptor<List<Tab>> mTabListCaptor;
-    @Captor ArgumentCaptor<Token> mTokenCaptor;
+    @Captor ArgumentCaptor<TabGroupId> mTabGroupIdCaptor;
 
     protected void setup() {
         mActivity = Robolectric.buildActivity(Activity.class).setup().get();
@@ -237,17 +238,18 @@ public abstract class ReorderStrategyTestBase {
         List<Tab> tabList = List.of(tabs);
         for (Tab tab : tabList) {
             when(mModel.isTabInTabGroup(tab)).thenReturn(true);
-            tab.setTabGroupId(groupId);
+            tab.setTabGroupId(TabGroupId.fromOptionalToken(groupId));
         }
-        when(mModel.getTabsInGroup(groupId)).thenReturn(tabList);
-        when(mModel.getTabCountForGroup(groupId)).thenReturn(tabList.size());
+        when(mModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId))).thenReturn(tabList);
+        when(mModel.getTabCountForGroup(TabGroupId.fromOptionalToken(groupId)))
+                .thenReturn(tabList.size());
     }
 
     private static class TestAnimationHost implements AnimationHost {
 
         private final CompositorAnimationHandler mHandler =
                 new CompositorAnimationHandler(() -> {});
-        private final AnimatorSet mRunningAnimations = new AnimatorSet();
+        private AnimatorSet mRunningAnimations = new AnimatorSet();
 
         TestAnimationHost() {
             CompositorAnimationHandler.setTestingMode(true);
@@ -271,6 +273,9 @@ public abstract class ReorderStrategyTestBase {
         @Override
         public void startAnimations(List<Animator> animationList, AnimatorListener listener) {
             finishAnimations();
+            // Use a new set each time, since restarting a set with new children fails on SDK 29
+            // when targetSdk >= O.
+            mRunningAnimations = new AnimatorSet();
             mRunningAnimations.playTogether(animationList);
             if (listener != null) mRunningAnimations.addListener(listener);
             mRunningAnimations.start();

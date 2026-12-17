@@ -44,16 +44,15 @@ enum PopupCellSelectionSource {
 // direction it's supposed to grow (either up or down). Components `x` and
 // `width` of `popup_bounds` are not changed.
 void CalculatePopupYAndHeight(int popup_preferred_height,
-                              const gfx::Rect& visible_content_area_bounds,
+                              const gfx::Rect& max_bounds_for_popup,
                               const gfx::Rect& element_bounds,
                               gfx::Rect* popup_bounds);
 
-// Returns whether there is enough height within `visible_content_area_bounds`
+// Returns whether there is enough height within `max_bounds_for_popup`
 // above or below `element_bounds` to display `item_height`, and that the first
-// dropdown item will actually be visible within the bounds of the visible
-// content area.
+// dropdown item will actually be visible within `max_bounds_for_popup`.
 bool CanShowDropdownHere(int item_height,
-                         const gfx::Rect& visible_content_area_bounds,
+                         const gfx::Rect& max_bounds_for_popup,
                          const gfx::Rect& element_bounds);
 
 // Returns whether there is any open prompt in `web_contents` with bounds that
@@ -65,8 +64,15 @@ bool BoundsOverlapWithAnyOpenPrompt(const gfx::Rect& screen_bounds,
 
 // Returns whether any HTML-based form popup (like a color picker) from the same
 // `web_contents` overlaps `popup_bounds`.
+// TODO(crbug.com/575312381): Remove once
+// `kAutofillPopupDisallowSimultaneousHtmlFormPopup` is launched.
 bool BoundsOverlapWithHtmlFormPopup(const gfx::Rect& popup_bounds,
                                     content::WebContents* web_contents);
+
+// Returns whether there is any open renderer-owned HTML form popup (e.g.,
+// date/color picker or <select> menu) in `web_contents`'s outermost
+// `WebContents` tree. Returns false if `web_contents` is null.
+bool HasOpenHtmlFormPopup(content::WebContents* web_contents);
 
 namespace internal {
 // To test the overlap logic without requiring a full browser environment,
@@ -86,42 +92,41 @@ bool BoundsOverlapWithHtmlFormPopup(
     const std::vector<PopupWidgetProperties>& popup_widgets);
 }  // namespace internal
 
-// Returns the total vertical space on `visible_content_area_bounds` on a
+// Returns the total vertical space in `max_bounds_for_popup` on a
 // specific `side` of the `element_bounds`.
 int GetAvailableVerticalSpaceOnSideOfElement(
-    const gfx::Rect& visible_content_area_bounds,
+    const gfx::Rect& max_bounds_for_popup,
     const gfx::Rect& element_bounds,
     views::BubbleArrowSide side);
 
-// Returns the total horizontal space on `visible_content_area_bounds` on a
+// Returns the total horizontal space in `max_bounds_for_popup` on a
 // specific `side` of the `element_bounds`.
 int GetAvailableHorizontalSpaceOnSideOfElement(
-    const gfx::Rect& visible_content_area_bounds,
+    const gfx::Rect& max_bounds_for_popup,
     const gfx::Rect& element_bounds,
     views::BubbleArrowSide side);
 
 // Returns true if there is enough space to place the popup with
 // `popup_preferred_size` plus an additional `spacing` on a specific `side` of
-// the `element_bounds` in the `visible_content_area_bounds`. `spacing` defines
+// the `element_bounds` in `max_bounds_for_popup`. `spacing` defines
 // the number of additional pixels the popup should be displaced from the
 // element.
-bool IsPopupPlaceableOnSideOfElement(
-    const gfx::Rect& visible_content_area_bounds,
-    const gfx::Rect& element_bounds,
-    const gfx::Size& popup_preferred_size,
-    int spacing,
-    views::BubbleArrowSide side);
+bool IsPopupPlaceableOnSideOfElement(const gfx::Rect& max_bounds_for_popup,
+                                     const gfx::Rect& element_bounds,
+                                     const gfx::Size& popup_preferred_size,
+                                     int spacing,
+                                     views::BubbleArrowSide side);
 
 // Returns the first side from popup_preferred_sides, for which the popup with
 // a `popup_preferred_size` fits on the side of the `element_bounds` in
-// the `visible_content_area_bounds` taking the arrow length into account.
+// `max_bounds_for_popup` taking the arrow length into account.
 // If neither side bits, the function returns kBottom.
 // `anchor_type` is used to define whether the `element_bounds` width
 // is taken into account to decide if vertical positioning is allowed.
 // In the case of `PopupAnchorType::kCaret`, this width
 // check does not apply. Since carets are narrow by design.
 views::BubbleArrowSide GetOptimalArrowSide(
-    const gfx::Rect& visible_content_area_bounds,
+    const gfx::Rect& max_bounds_for_popup,
     const gfx::Rect& element_bounds,
     const gfx::Size& popup_preferred_size,
     base::span<const views::BubbleArrowSide> popup_preferred_sides,
@@ -129,17 +134,17 @@ views::BubbleArrowSide GetOptimalArrowSide(
 
 // Determines the optimal position of a popup with `popup_preferred_size` next
 // to an UI element with `element_bounds`. The arrow pointer dimensions are
-// not taken into account if it is present. `visible_content_area_bounds` are
-// the boundaries of the view port, `right_to_left` indicates if the website
-// uses text written from right to left. `scrollbar_width` is the width of a
-// scroll bar and `maximum_offset_to_center` is the maximum number of pixels the
-// popup can be moved towards the center of `element_bounds` and
-// `maximum_width_percentage_to_center` is the maxmum percentage of the
-// element's width for the popup to move towards the center. `popup_bounds` is
-// the current rect of the popup that is modified by this function. The
-// function returns the arrow position that is used on the popup.
+// not taken into account if it is present. `max_bounds_for_popup` are
+// the maximum bounds available for positioning the popup, `right_to_left`
+// indicates if the website uses text written from right to left.
+// `scrollbar_width` is the width of a scroll bar and `maximum_offset_to_center`
+// is the maximum number of pixels the popup can be moved towards the center of
+// `element_bounds` and `maximum_width_percentage_to_center` is the maxmum
+// percentage of the element's width for the popup to move towards the center.
+// `popup_bounds` is the current rect of the popup that is modified by this
+// function. The function returns the arrow position that is used on the popup.
 views::BubbleBorder::Arrow GetOptimalPopupPlacement(
-    const gfx::Rect& visible_content_area_bounds,
+    const gfx::Rect& max_bounds_for_popup,
     const gfx::Rect& element_bounds,
     const gfx::Size& popup_preferred_size,
     bool right_to_left,
@@ -165,7 +170,8 @@ bool BoundsOverlapWithPictureInPictureWindow(const gfx::Rect& screen_bounds);
 // Returns whether a popup may vertically exceed the bounds of `web_contents`.
 // This is permitted for extension popups. Here we only enforce that the
 // autofill popup is at least attached to the extension popup (or overlaps the
-// extension popup) and stays within the bounds of the browser window.
+// extension popup), does not extend above the top of `web_contents`, and stays
+// within the bounds of the browser window.
 bool PopupMayExceedContentAreaBounds(content::WebContents* web_contents);
 
 // Returns whether the suggestion with this `type` can have child

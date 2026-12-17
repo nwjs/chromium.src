@@ -14,7 +14,9 @@
 #import "components/sync/base/data_type.h"
 #import "third_party/metrics_proto/user_demographics.pb.h"
 
+@class EDORemoteVariable;
 @class ElementSelector;
+@protocol GREYAction;
 @protocol GREYMatcher;
 enum class TipsNotificationType;
 
@@ -324,6 +326,9 @@ enum class TipsNotificationType;
 // Returns the number of foreground (visible on screen) windows.
 + (NSUInteger)foregroundWindowCount [[nodiscard]];
 
+// Returns a diagnostic summary of `connectedScenes` and `openSessions`.
++ (NSString*)windowStateDebugDescription;
+
 // Closes all but one window, including all non-foreground windows.
 + (void)closeAllExtraWindows;
 
@@ -401,14 +406,19 @@ enum class TipsNotificationType;
 // Returns YES if running on an iPhone Duo simulator.
 + (BOOL)isDuoSimulator;
 
-// Dispatches simulated Duo hinge angle `angleInDegrees`. Returns YES on
-// success.
+// Prepares in-app tracking before setting simulated Duo hinge angle
+// `angleInDegrees`. Returns YES if a posture transition is needed.
++ (BOOL)prepareForSimulatedDuoHingeAngle:(double)angleInDegrees;
+
+// Dispatches simulated Duo hinge angle `angleInDegrees` via the legacy virtual
+// IOHID service (fallback for Xcode / iOS Simulator < 27.3).
 + (BOOL)dispatchSimulatedDuoHingeAngle:(double)angleInDegrees;
 
 // Returns YES if the window and hinge posture match `angleInDegrees`.
 + (BOOL)isSimulatedDuoHingePostureSettled:(double)angleInDegrees;
 
-// Dispatches simulated Duo orientation `orientation`. Returns YES on success.
+// Dispatches simulated Duo orientation `orientation` via the legacy virtual
+// IOHID service (fallback for Xcode / iOS Simulator < 27.3).
 + (BOOL)dispatchSimulatedDuoOrientation:(UIDeviceOrientation)orientation;
 
 // Returns YES if the scene and window orientation match `orientation`.
@@ -691,8 +701,8 @@ enum class TipsNotificationType;
 // Returns YES if DemographicMetricsReporting feature is enabled.
 + (BOOL)isDemographicMetricsReportingEnabled [[nodiscard]];
 
-// Returns YES if ProactiveSuggestionsFramework is enabled.
-+ (BOOL)isProactiveSuggestionsFrameworkEnabled [[nodiscard]];
+// Returns YES if PageActionMenu is enabled.
++ (BOOL)isPageActionMenuEnabled [[nodiscard]];
 
 // Returns YES if the `launchSwitch` is found in host app launch switches.
 + (BOOL)appHasLaunchSwitch:(NSString*)launchSwitch;
@@ -712,6 +722,10 @@ enum class TipsNotificationType;
 // Returns whether the UseLensToSearchForImage feature is enabled.
 + (BOOL)isUseLensToSearchForImageEnabled;
 
+// Returns whether Lens is available for the current device and default search
+// engine, matching the production Lens availability check.
++ (BOOL)isLensAvailable;
+
 // Returns whether the current layout is showing the bottom omnibox.
 + (BOOL)isCurrentLayoutBottomOmnibox;
 
@@ -720,6 +734,9 @@ enum class TipsNotificationType;
 
 // Returns whether next old design is enabled.
 + (BOOL)isNextOldDesignEnabled;
+
+// Returns whether the 5-button App Bar layout is enabled.
++ (BOOL)isFiveButtonAppBarLayoutEnabled;
 
 // Returns whether overflow menu refactoring on the NTP is enabled.
 + (BOOL)isOverflowMenuNTPRefactorEnabled;
@@ -918,6 +935,22 @@ enum class TipsNotificationType;
 // Returns YES if a wait was needed, or NO immediately if already satisfied.
 + (BOOL)prepareConditionForViewToStopAnimatingWithAccessibilityID:
     (NSString*)accessibilityID;
+
+#pragma mark - UI Utilities
+
+// Returns a `GREYAction` that writes the matched `UIView`'s frame to `outFrame`
+// and its owning window's safe-area bounds to `outSafeArea` (both boxed as
+// `NSValue`s in interface-oriented screen coordinates, i.e.
+// `UIScreen.coordinateSpace`). Fails the action if the view has no valid
+// window or either rect is empty.
++ (id<GREYAction>)actionToReadScreenFrame:(EDORemoteVariable*)outFrame
+                                 safeArea:(EDORemoteVariable*)outSafeArea;
+
+// Returns a `GREYAction` that dismisses the context menu hosted in the matched
+// `UIView`'s window scene via `-[UIContextMenuInteraction dismissMenu]`. Fails
+// the action if the view has no valid window or no `UIContextMenuInteraction`
+// is found.
++ (id<GREYAction>)actionToDismissContextMenu;
 
 @end
 

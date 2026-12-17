@@ -23,6 +23,10 @@ static constexpr size_t kSha1Size = 20;
 class Sha1;
 }  // namespace crypto::obsolete
 
+namespace account_manager {
+std::string Sha1AsHexForTokenHash(std::string_view data);
+}
+
 namespace arc {
 std::string GetSha1HashForArcPlayTermsOfService(std::string_view tos_content);
 }
@@ -41,6 +45,10 @@ namespace ash::quick_start {
 std::string GetHashedAuthToken(std::string_view authentication_token);
 }  // namespace ash::quick_start
 
+namespace autofill {
+uint64_t StrToHash64Bit(std::string_view str);
+}  // namespace autofill
+
 namespace component_updater {
 std::string HashUsername(std::string_view username);
 }
@@ -49,6 +57,10 @@ namespace content {
 COMPONENT_EXPORT(CONTENT)
 std::string GetHashedUrlPath(std::string_view url_path_value);
 }  // namespace content
+
+namespace image_fetcher {
+std::string HashUrlToKeyForImageCache(std::string_view input);
+}  // namespace image_fetcher
 
 namespace kcer::internal {
 std::vector<uint8_t> Sha1ForPkcs11Id(base::span<const uint8_t> data);
@@ -73,6 +85,10 @@ std::array<uint8_t, crypto::obsolete::kSha1Size> Sha1ForDmTokenFilePath(
 std::array<uint8_t, crypto::obsolete::kSha1Size> Sha1ForMachineId(
     std::string_view input);
 }  // namespace policy
+
+namespace variations {
+uint64_t Sha1ForEntropyProvider(std::string_view input);
+}  // namespace variations
 
 namespace wallpaper {
 std::string GetHexForWallpaperFilesId(
@@ -111,6 +127,8 @@ class CRYPTO_EXPORT Sha1 {
 
   // The friends listed here are the areas required to continue using SHA-1 for
   // compatibility with existing specs, on-disk data, or similar.
+  friend std::string account_manager::Sha1AsHexForTokenHash(
+      std::string_view data);
   friend std::string ash::ambient::GetCachedImageHash(std::string_view image);
   friend std::string ash::ambient::Sha1UrlAsHexEncodeForFilename(
       std::string_view url);
@@ -120,12 +138,16 @@ class CRYPTO_EXPORT Sha1 {
       std::string_view data);
   friend std::string ash::quick_start::GetHashedAuthToken(
       std::string_view authentication_token);
+  friend uint64_t autofill::StrToHash64Bit(std::string_view str);
   friend std::string component_updater::HashUsername(std::string_view username);
+  friend std::string image_fetcher::HashUrlToKeyForImageCache(
+      std::string_view input);
   friend std::string net::ComputeSecWebSocketAccept(std::string_view key);
   friend std::array<uint8_t, crypto::obsolete::kSha1Size> net::Sha1ForNSSTrust(
       base::span<const uint8_t> data);
   friend std::array<uint8_t, crypto::obsolete::kSha1Size> net::Sha1ForWinTrust(
       base::span<const uint8_t> data);
+  friend uint64_t variations::Sha1ForEntropyProvider(std::string_view input);
 
   // TODO(crbug.com/457771366): Remove once play_terms_of_service_hash is
   // migrated to use SHA-256.

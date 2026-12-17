@@ -24,13 +24,14 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/version_info/version_info.h"
-#include "components/autofill/core/browser/at_memory/at_memory_enablement_util.h"
+#include "components/autofill/core/browser/autofill_type.h"
 #include "components/autofill/core/browser/data_model/payments/iban.h"
 #include "components/autofill/core/browser/data_quality/validation.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/filling/filling_product.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
+#include "components/autofill/core/browser/heuristic_source.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
 #include "components/autofill/core/browser/permissions/autofill_policy_service.h"
 #include "components/autofill/core/browser/single_field_fillers/single_field_fill_router.h"
@@ -47,6 +48,7 @@
 #include "components/autofill/core/common/autofill_prefs.h"
 #include "components/autofill/core/common/autofill_regexes.h"
 #include "components/autofill/core/common/credit_card_number_validation.h"
+#include "components/autofill/core/common/dense_set.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/form_field_data.h"
 #include "components/autofill/core/common/html_field_types.h"
@@ -54,158 +56,180 @@
 #include "components/prefs/pref_service.h"
 #include "components/webdata/common/web_data_results.h"
 #include "components/webdata/common/web_data_service_base.h"
+#include "url/gurl.h"
 
 namespace autofill {
 
 namespace {
-// Returns true if the field type is eligible to be saved in the autocomplete
-// history. Some types (promo codes, IBANs, CCs, CVCs) are excluded.
+// Returns true if `field_type` is eligible to be saved in the autocomplete
+// history. Some types (promo codes, IBANs, CCs, CVCs, passwords, one-time
+// codes) are excluded.
+bool IsFieldTypeSaveable(FieldType field_type) {
+  switch (field_type) {
+    case MERCHANT_PROMO_CODE:
+    case IBAN_VALUE:
+    case CREDIT_CARD_VERIFICATION_CODE:
+    case CREDIT_CARD_STANDALONE_VERIFICATION_CODE:
+    case CREDIT_CARD_NUMBER:
+    case PASSWORD:
+    case ACCOUNT_CREATION_PASSWORD:
+    case NEW_PASSWORD:
+    case PROBABLY_NEW_PASSWORD:
+    case CONFIRMATION_PASSWORD:
+    case ONE_TIME_CODE:
+      return false;
+    case NO_SERVER_DATA:
+    case UNKNOWN_TYPE:
+    case EMPTY_TYPE:
+    case NAME_FIRST:
+    case NAME_MIDDLE:
+    case NAME_LAST:
+    case NAME_MIDDLE_INITIAL:
+    case NAME_FULL:
+    case NAME_SUFFIX:
+    case EMAIL_ADDRESS:
+    case PHONE_HOME_NUMBER:
+    case PHONE_HOME_CITY_CODE:
+    case PHONE_HOME_COUNTRY_CODE:
+    case PHONE_HOME_CITY_AND_NUMBER:
+    case PHONE_HOME_WHOLE_NUMBER:
+    case ADDRESS_HOME_LINE1:
+    case ADDRESS_HOME_LINE2:
+    case ADDRESS_HOME_APT_NUM:
+    case ADDRESS_HOME_CITY:
+    case ADDRESS_HOME_STATE:
+    case ADDRESS_HOME_ZIP:
+    case ADDRESS_HOME_COUNTRY:
+    case CREDIT_CARD_NAME_FULL:
+    case CREDIT_CARD_EXP_MONTH:
+    case CREDIT_CARD_EXP_2_DIGIT_YEAR:
+    case CREDIT_CARD_EXP_4_DIGIT_YEAR:
+    case CREDIT_CARD_EXP_DATE_2_DIGIT_YEAR:
+    case CREDIT_CARD_EXP_DATE_4_DIGIT_YEAR:
+    case CREDIT_CARD_TYPE:
+    case COMPANY_NAME:
+    case MERCHANT_EMAIL_SIGNUP:
+    case ADDRESS_HOME_STREET_ADDRESS:
+    case ADDRESS_HOME_SORTING_CODE:
+    case ADDRESS_HOME_DEPENDENT_LOCALITY:
+    case ADDRESS_HOME_DEPENDENT_SUB_LOCALITY:
+    case ADDRESS_HOME_LINE3:
+    case NOT_ACCOUNT_CREATION_PASSWORD:
+    case USERNAME:
+    case USERNAME_AND_EMAIL_ADDRESS:
+    case NOT_NEW_PASSWORD:
+    case CREDIT_CARD_NAME_FIRST:
+    case CREDIT_CARD_NAME_LAST:
+    case PHONE_HOME_EXTENSION:
+    case AMBIGUOUS_TYPE:
+    case SEARCH_TERM:
+    case PRICE:
+    case NOT_PASSWORD:
+    case SINGLE_USERNAME:
+    case NOT_USERNAME:
+    case ADDRESS_HOME_STREET_NAME:
+    case ADDRESS_HOME_HOUSE_NUMBER:
+    case ADDRESS_HOME_SUBPREMISE:
+    case ADDRESS_HOME_OTHER_SUBUNIT:
+    case NAME_LAST_FIRST:
+    case NAME_LAST_CONJUNCTION:
+    case NAME_LAST_SECOND:
+    case NAME_HONORIFIC_PREFIX:
+    case ADDRESS_HOME_ADDRESS:
+    case ADDRESS_HOME_ADDRESS_WITH_NAME:
+    case ADDRESS_HOME_FLOOR:
+    case PHONE_HOME_CITY_CODE_WITH_TRUNK_PREFIX:
+    case PHONE_HOME_CITY_AND_NUMBER_WITHOUT_TRUNK_PREFIX:
+    case PHONE_HOME_NUMBER_PREFIX:
+    case PHONE_HOME_NUMBER_SUFFIX:
+    case NUMERIC_QUANTITY:
+    case DELIVERY_INSTRUCTIONS:
+    case ADDRESS_HOME_OVERFLOW:
+    case ADDRESS_HOME_LANDMARK:
+    case ADDRESS_HOME_OVERFLOW_AND_LANDMARK:
+    case ADDRESS_HOME_ADMIN_LEVEL2:
+    case ADDRESS_HOME_STREET_LOCATION:
+    case ADDRESS_HOME_BETWEEN_STREETS:
+    case ADDRESS_HOME_BETWEEN_STREETS_OR_LANDMARK:
+    case ADDRESS_HOME_STREET_LOCATION_AND_LOCALITY:
+    case ADDRESS_HOME_STREET_LOCATION_AND_LANDMARK:
+    case ADDRESS_HOME_DEPENDENT_LOCALITY_AND_LANDMARK:
+    case ADDRESS_HOME_BETWEEN_STREETS_1:
+    case ADDRESS_HOME_BETWEEN_STREETS_2:
+    case ADDRESS_HOME_HOUSE_NUMBER_AND_APT:
+    case SINGLE_USERNAME_FORGOT_PASSWORD:
+    case ADDRESS_HOME_APT:
+    case ADDRESS_HOME_APT_TYPE:
+    case SINGLE_USERNAME_WITH_INTERMEDIATE_VALUES:
+    case ALTERNATIVE_FULL_NAME:
+    case ALTERNATIVE_GIVEN_NAME:
+    case ALTERNATIVE_FAMILY_NAME:
+    case PASSPORT_NUMBER:
+    case PASSPORT_ISSUING_COUNTRY:
+    case PASSPORT_EXPIRATION_DATE:
+    case PASSPORT_ISSUE_DATE:
+    case LOYALTY_MEMBERSHIP_ID:
+    case LOYALTY_MEMBERSHIP_PROGRAM:
+    case LOYALTY_MEMBERSHIP_PROVIDER:
+    case VEHICLE_LICENSE_PLATE:
+    case VEHICLE_VIN:
+    case VEHICLE_MAKE:
+    case VEHICLE_MODEL:
+    case DRIVERS_LICENSE_REGION:
+    case DRIVERS_LICENSE_NUMBER:
+    case DRIVERS_LICENSE_EXPIRATION_DATE:
+    case DRIVERS_LICENSE_ISSUE_DATE:
+    case VEHICLE_YEAR:
+    case VEHICLE_PLATE_STATE:
+    case EMAIL_OR_LOYALTY_MEMBERSHIP_ID:
+    case NATIONAL_ID_CARD_NUMBER:
+    case NATIONAL_ID_CARD_EXPIRATION_DATE:
+    case NATIONAL_ID_CARD_ISSUE_DATE:
+    case NATIONAL_ID_CARD_ISSUING_COUNTRY:
+    case KNOWN_TRAVELER_NUMBER:
+    case KNOWN_TRAVELER_NUMBER_EXPIRATION_DATE:
+    case REDRESS_NUMBER:
+    case ADDRESS_HOME_ZIP_PREFIX:
+    case ADDRESS_HOME_ZIP_SUFFIX:
+    case FLIGHT_RESERVATION_FLIGHT_NUMBER:
+    case FLIGHT_RESERVATION_CONFIRMATION_CODE:
+    case FLIGHT_RESERVATION_TICKET_NUMBER:
+    case FLIGHT_RESERVATION_DEPARTURE_AIRPORT:
+    case FLIGHT_RESERVATION_ARRIVAL_AIRPORT:
+    case FLIGHT_RESERVATION_DEPARTURE_DATE:
+    case ADDRESS_HOME_ZIP_AND_CITY:
+    case ORDER_ID:
+    case ORDER_DATE:
+    case ORDER_MERCHANT_NAME:
+    case SHIPMENT_TRACKING_NUMBER:
+    case MAX_VALID_FIELD_TYPE:
+      return true;
+  }
+  NOTREACHED();
+}
+
+// Returns true if the predicted field types on `field` are eligible to be saved
+// in autocomplete history. Checks the overall computed type, all server
+// predictions (since Password Manager inspects every entry in
+// `server_predictions()`, not only index 0), and on-device Password Manager ML
+// predictions (which `AutofillField::GetComputedPredictionResult()` only
+// surfaces for `ONE_TIME_CODE`).
 bool IsPredictedFieldTypeSaveable(const AutofillField* field) {
   if (!field) {
     return true;
   }
-  for (const FieldType field_type : field->Type().GetTypes()) {
-    switch (field_type) {
-      case MERCHANT_PROMO_CODE:
-      case IBAN_VALUE:
-      case CREDIT_CARD_VERIFICATION_CODE:
-      case CREDIT_CARD_STANDALONE_VERIFICATION_CODE:
-      case CREDIT_CARD_NUMBER:
-        return false;
-      case NO_SERVER_DATA:
-      case UNKNOWN_TYPE:
-      case EMPTY_TYPE:
-      case NAME_FIRST:
-      case NAME_MIDDLE:
-      case NAME_LAST:
-      case NAME_MIDDLE_INITIAL:
-      case NAME_FULL:
-      case NAME_SUFFIX:
-      case EMAIL_ADDRESS:
-      case PHONE_HOME_NUMBER:
-      case PHONE_HOME_CITY_CODE:
-      case PHONE_HOME_COUNTRY_CODE:
-      case PHONE_HOME_CITY_AND_NUMBER:
-      case PHONE_HOME_WHOLE_NUMBER:
-      case ADDRESS_HOME_LINE1:
-      case ADDRESS_HOME_LINE2:
-      case ADDRESS_HOME_APT_NUM:
-      case ADDRESS_HOME_CITY:
-      case ADDRESS_HOME_STATE:
-      case ADDRESS_HOME_ZIP:
-      case ADDRESS_HOME_COUNTRY:
-      case CREDIT_CARD_NAME_FULL:
-      case CREDIT_CARD_EXP_MONTH:
-      case CREDIT_CARD_EXP_2_DIGIT_YEAR:
-      case CREDIT_CARD_EXP_4_DIGIT_YEAR:
-      case CREDIT_CARD_EXP_DATE_2_DIGIT_YEAR:
-      case CREDIT_CARD_EXP_DATE_4_DIGIT_YEAR:
-      case CREDIT_CARD_TYPE:
-      case COMPANY_NAME:
-      case MERCHANT_EMAIL_SIGNUP:
-      case PASSWORD:
-      case ACCOUNT_CREATION_PASSWORD:
-      case ADDRESS_HOME_STREET_ADDRESS:
-      case ADDRESS_HOME_SORTING_CODE:
-      case ADDRESS_HOME_DEPENDENT_LOCALITY:
-      case ADDRESS_HOME_LINE3:
-      case NOT_ACCOUNT_CREATION_PASSWORD:
-      case USERNAME:
-      case USERNAME_AND_EMAIL_ADDRESS:
-      case NEW_PASSWORD:
-      case PROBABLY_NEW_PASSWORD:
-      case NOT_NEW_PASSWORD:
-      case CREDIT_CARD_NAME_FIRST:
-      case CREDIT_CARD_NAME_LAST:
-      case PHONE_HOME_EXTENSION:
-      case CONFIRMATION_PASSWORD:
-      case AMBIGUOUS_TYPE:
-      case SEARCH_TERM:
-      case PRICE:
-      case NOT_PASSWORD:
-      case SINGLE_USERNAME:
-      case NOT_USERNAME:
-      case ADDRESS_HOME_STREET_NAME:
-      case ADDRESS_HOME_HOUSE_NUMBER:
-      case ADDRESS_HOME_SUBPREMISE:
-      case ADDRESS_HOME_OTHER_SUBUNIT:
-      case NAME_LAST_FIRST:
-      case NAME_LAST_CONJUNCTION:
-      case NAME_LAST_SECOND:
-      case NAME_HONORIFIC_PREFIX:
-      case ADDRESS_HOME_ADDRESS:
-      case ADDRESS_HOME_ADDRESS_WITH_NAME:
-      case ADDRESS_HOME_FLOOR:
-      case PHONE_HOME_CITY_CODE_WITH_TRUNK_PREFIX:
-      case PHONE_HOME_CITY_AND_NUMBER_WITHOUT_TRUNK_PREFIX:
-      case PHONE_HOME_NUMBER_PREFIX:
-      case PHONE_HOME_NUMBER_SUFFIX:
-      case NUMERIC_QUANTITY:
-      case ONE_TIME_CODE:
-      case DELIVERY_INSTRUCTIONS:
-      case ADDRESS_HOME_OVERFLOW:
-      case ADDRESS_HOME_LANDMARK:
-      case ADDRESS_HOME_OVERFLOW_AND_LANDMARK:
-      case ADDRESS_HOME_ADMIN_LEVEL2:
-      case ADDRESS_HOME_STREET_LOCATION:
-      case ADDRESS_HOME_BETWEEN_STREETS:
-      case ADDRESS_HOME_BETWEEN_STREETS_OR_LANDMARK:
-      case ADDRESS_HOME_STREET_LOCATION_AND_LOCALITY:
-      case ADDRESS_HOME_STREET_LOCATION_AND_LANDMARK:
-      case ADDRESS_HOME_DEPENDENT_LOCALITY_AND_LANDMARK:
-      case ADDRESS_HOME_BETWEEN_STREETS_1:
-      case ADDRESS_HOME_BETWEEN_STREETS_2:
-      case ADDRESS_HOME_HOUSE_NUMBER_AND_APT:
-      case SINGLE_USERNAME_FORGOT_PASSWORD:
-      case ADDRESS_HOME_APT:
-      case ADDRESS_HOME_APT_TYPE:
-      case SINGLE_USERNAME_WITH_INTERMEDIATE_VALUES:
-      case ALTERNATIVE_FULL_NAME:
-      case ALTERNATIVE_GIVEN_NAME:
-      case ALTERNATIVE_FAMILY_NAME:
-      case PASSPORT_NUMBER:
-      case PASSPORT_ISSUING_COUNTRY:
-      case PASSPORT_EXPIRATION_DATE:
-      case PASSPORT_ISSUE_DATE:
-      case LOYALTY_MEMBERSHIP_ID:
-      case LOYALTY_MEMBERSHIP_PROGRAM:
-      case LOYALTY_MEMBERSHIP_PROVIDER:
-      case VEHICLE_LICENSE_PLATE:
-      case VEHICLE_VIN:
-      case VEHICLE_MAKE:
-      case VEHICLE_MODEL:
-      case DRIVERS_LICENSE_REGION:
-      case DRIVERS_LICENSE_NUMBER:
-      case DRIVERS_LICENSE_EXPIRATION_DATE:
-      case DRIVERS_LICENSE_ISSUE_DATE:
-      case VEHICLE_YEAR:
-      case VEHICLE_PLATE_STATE:
-      case EMAIL_OR_LOYALTY_MEMBERSHIP_ID:
-      case NATIONAL_ID_CARD_NUMBER:
-      case NATIONAL_ID_CARD_EXPIRATION_DATE:
-      case NATIONAL_ID_CARD_ISSUE_DATE:
-      case NATIONAL_ID_CARD_ISSUING_COUNTRY:
-      case KNOWN_TRAVELER_NUMBER:
-      case KNOWN_TRAVELER_NUMBER_EXPIRATION_DATE:
-      case REDRESS_NUMBER:
-      case ADDRESS_HOME_ZIP_PREFIX:
-      case ADDRESS_HOME_ZIP_SUFFIX:
-      case FLIGHT_RESERVATION_FLIGHT_NUMBER:
-      case FLIGHT_RESERVATION_CONFIRMATION_CODE:
-      case FLIGHT_RESERVATION_TICKET_NUMBER:
-      case FLIGHT_RESERVATION_DEPARTURE_AIRPORT:
-      case FLIGHT_RESERVATION_ARRIVAL_AIRPORT:
-      case FLIGHT_RESERVATION_DEPARTURE_DATE:
-      case ADDRESS_HOME_ZIP_AND_CITY:
-      case ORDER_ID:
-      case ORDER_DATE:
-      case ORDER_MERCHANT_NAME:
-      case SHIPMENT_TRACKING_NUMBER:
-      case MAX_VALID_FIELD_TYPE:
-        break;
-    }
+  if (!std::ranges::all_of(field->Type().GetTypes(), IsFieldTypeSaveable)) {
+    return false;
   }
-  return true;
+  if (!IsFieldTypeSaveable(field->heuristic_type(
+          HeuristicSource::kPasswordManagerMachineLearning))) {
+    return false;
+  }
+  return std::ranges::all_of(
+      field->server_predictions(), [](const FieldPrediction& prediction) {
+        return IsFieldTypeSaveable(
+            ToSafeFieldType(prediction.type()).value_or(NO_SERVER_DATA));
+      });
 }
 
 // An equivalent of `IsPredictedFieldTypeSaveable` that operates on the values
@@ -218,6 +242,7 @@ bool IsHtmlFieldTypeSaveable(HtmlFieldType field_type) {
     case HtmlFieldType::kCreditCardNumber:
     case HtmlFieldType::kIban:
     case HtmlFieldType::kMerchantPromoCode:
+    case HtmlFieldType::kOneTimeCode:
       return false;
     case HtmlFieldType::kUnspecified:
     case HtmlFieldType::kName:
@@ -262,19 +287,62 @@ bool IsHtmlFieldTypeSaveable(HtmlFieldType field_type) {
     case HtmlFieldType::kCreditCardExpDate4DigitYear:
     case HtmlFieldType::kCreditCardExp2DigitYear:
     case HtmlFieldType::kCreditCardExp4DigitYear:
-    case HtmlFieldType::kOneTimeCode:
     case HtmlFieldType::kUnrecognized:
       return true;
   }
   NOTREACHED();
 }
 
+// Checks both the live `field.parsed_autocomplete()` and the cached
+// `autofill_field->html_type()`:
+// - `field.parsed_autocomplete()` covers uncached form submissions (`form` is
+//   null) and dynamically injected fields (`autofill_field` is null).
+// - `autofill_field->html_type()` covers cached fields whose `autocomplete`
+//   attribute was dynamically removed by JavaScript before submission
+//   (`FormStructure::UpdateFormData()` preserves the previously seen
+//   `html_type()` when the new attribute is empty).
 bool IsHtmlFieldTypeSaveable(const FormFieldData& field,
                              const AutofillField* autofill_field) {
+  // Autofill does not parse password-related autocomplete attributes into
+  // `HtmlFieldType` (they map to `HtmlFieldType::kUnrecognized`), so check for
+  // them directly on the attribute string (case-insensitively).
+  const std::string lowercase_autocomplete =
+      base::ToLowerASCII(field.autocomplete_attribute());
+  if (lowercase_autocomplete.contains("current-password") ||
+      lowercase_autocomplete.contains("new-password")) {
+    return false;
+  }
   return (!field.parsed_autocomplete() ||
           IsHtmlFieldTypeSaveable(field.parsed_autocomplete()->field_type)) &&
          (!autofill_field ||
           IsHtmlFieldTypeSaveable(autofill_field->html_type()));
+}
+
+// Collects all policy data categories associated with `field` and
+// `autofill_field`. Including HTML autocomplete types ensures that category
+// toggles (e.g., `kAutofillCreditCardEnabled`) and `AutofillTypesBlocked`
+// enterprise policies are enforced even when `form` or `autofill_field` is
+// null, or when `autofill_field->Type()` was rationalized to `UNKNOWN_TYPE`.
+DenseSet<AutofillClient::AutofillPolicyDataCategory>
+GetPolicyDataCategoriesForField(const FormFieldData& field,
+                                const AutofillField* autofill_field) {
+  DenseSet<AutofillClient::AutofillPolicyDataCategory> categories;
+  auto add_type = [&](const AutofillType& type) {
+    categories.insert_all(
+        AutofillPolicyService::GetAutofillPolicyDataCategoriesForType(type));
+  };
+  auto add_html_type = [&](HtmlFieldType html_type) {
+    add_type(
+        AutofillType(HtmlFieldTypeToBestCorrespondingFieldType(html_type)));
+  };
+  if (autofill_field) {
+    add_type(autofill_field->Type());
+    add_html_type(autofill_field->html_type());
+  }
+  if (field.parsed_autocomplete()) {
+    add_html_type(field.parsed_autocomplete()->field_type);
+  }
+  return categories;
 }
 
 // Returns true if the given `field` in `form` and its value are valid to be
@@ -284,7 +352,7 @@ bool IsHtmlFieldTypeSaveable(const FormFieldData& field,
 //  - neither empty nor whitespace-only value
 //  - text field
 //  - autocomplete is not disabled
-//  - field data category is not blocked by policy for the form's URL
+//  - field data category is not blocked by policy for the form's or field's URL
 //  - field type is eligible (e.g. not a CVC or promo code)
 //  - field was not autofilled by a structured product (e.g., Address,
 //    Payments)
@@ -325,15 +393,22 @@ bool IsFieldValueSaveable(const FormFieldData& field,
   const AutofillField* autofill_field =
       form ? form->GetFieldById(field.global_id()) : nullptr;
 
-  if (pref_service && form && autofill_field) {
-    const GURL& url = form->main_frame_origin().GetURL();
+  if (pref_service) {
+    const auto is_category_blocked_for_url =
+        [&](const GURL& url,
+            AutofillClient::AutofillPolicyDataCategory category) {
+          return AutofillPolicyService::IsAutofillTypeBlockedByPolicyFromPref(
+              *pref_service, url, category);
+        };
+    const GURL field_url = field.origin().GetURL();
+    const GURL main_frame_url =
+        form ? form->main_frame_origin().GetURL() : GURL();
     if (std::ranges::any_of(
-            AutofillPolicyService::GetAutofillPolicyDataCategoriesForType(
-                autofill_field->Type()),
+            GetPolicyDataCategoriesForField(field, autofill_field),
             [&](AutofillClient::AutofillPolicyDataCategory category) {
-              return AutofillPolicyService::
-                  IsAutofillTypeBlockedByPolicyFromPref(*pref_service, url,
-                                                        category);
+              return is_category_blocked_for_url(field_url, category) ||
+                     (form && main_frame_url != field_url &&
+                      is_category_blocked_for_url(main_frame_url, category));
             })) {
       return false;
     }
@@ -350,9 +425,14 @@ bool IsFieldValueSaveable(const FormFieldData& field,
     return false;
   }
 
+  // Fall back to `field.is_autofilled_according_to_renderer()` when
+  // `autofill_field` is unavailable or lost its modifier history (e.g. uncached
+  // form submission, dynamically injected field, or cache eviction). Blink and
+  // iOS set this flag on autofill and clear it if the user edits the field.
   const bool was_autofilled =
-      autofill_field &&
-      autofill_field->all_modifiers().contains(FieldModifier::kAutofill);
+      (autofill_field &&
+       autofill_field->all_modifiers().contains(FieldModifier::kAutofill)) ||
+      field.is_autofilled_according_to_renderer();
   const bool was_autocompleted_and_later_modified =
       autofill_field &&
       autofill_field->filling_product() == FillingProduct::kAutocomplete &&

@@ -352,6 +352,11 @@ export class ReadonlyOmniboxElement extends CrLitElement {
     this.focusRequestHandle_ = this.browserProxy_.addFocusRequestListener(
         this.onFocusRequest.bind(this));
     document.addEventListener('selectionchange', this.onSelectionChangeBound_);
+    // super.connectedCallback() ensures the initial render has completed, so
+    // `this.$.textInput` is ready to track on both initial connect and
+    // reconnect.
+    this.trackedElementManager_.startTracking(
+        this.$.textInput, 'kOmniboxElementId');
   }
 
   override disconnectedCallback() {
@@ -414,8 +419,6 @@ export class ReadonlyOmniboxElement extends CrLitElement {
     textInput.addEventListener(
         'compositionend', this.onInputCompositionend_.bind(this));
 
-    this.trackedElementManager_.startTracking(
-        this.$.textInput, 'kOmniboxElementId');
     textInput.role = 'textbox';
     textInput.ariaLabel = this.getAriaLabel_();
     textInput.ariaAutoComplete = 'both';
@@ -544,9 +547,14 @@ export class ReadonlyOmniboxElement extends CrLitElement {
           activateDefaultSearch = true;
           break;
 
-        default:
+        case FocusRequestTarget.kUnspecified:
+        case FocusRequestTarget.kFirstFocusable:
+        case FocusRequestTarget.kAppMenu:
           // Not relevant here.
           return;
+
+        default:
+          assertNotReachedCase(target);
       }
 
       const wasAlreadyFocused = this.hasFocus();
@@ -585,6 +593,9 @@ export class ReadonlyOmniboxElement extends CrLitElement {
         } else {
           this.selectAllBackwards();
         }
+        // Make sure we stop accepting incremental selection updates from
+        // browser at this point.
+        ++this.omniboxViewState.uiVersion;
       }
       // It's important this is done after updating the selection since that
       // prevents inline completion, which isn't desired for these shortcuts.
@@ -609,6 +620,16 @@ export class ReadonlyOmniboxElement extends CrLitElement {
   private onInputBlur(): void {
     this.switchView_(/*hasFocus=*/ false);
     this.lastFocusAcquisition_ = null;
+
+    // If the document lost focus while `#textInput` remains this shadow root's
+    // active element, the blur came from the hosting WebView losing focus
+    // rather than an intra-toolbar focus move. `WebUIToolbarInternalWebView`
+    // already blurred the omnibox synchronously, so skip the async Mojo blur
+    // that could otherwise arrive after restored focus on rapid tab switches.
+    if (!document.hasFocus() &&
+        this.shadowRoot.activeElement === this.$.textInput) {
+      return;
+    }
 
     this.inputDelegate_.handleFocusChange(this, {
       browserVersion: this.omniboxViewState.browserVersion,
@@ -1483,8 +1504,8 @@ export class ReadonlyOmniboxElement extends CrLitElement {
     return classes.join(' ');
   }
 
-  protected getInputPlaceholder_(): string|undefined {
-    return this.omniboxViewState.placeholder?.text;
+  protected getInputPlaceholder_(): string {
+    return this.omniboxViewState.placeholder?.text || '';
   }
 
   protected getInputClasses_(): string|undefined {
@@ -1496,11 +1517,11 @@ export class ReadonlyOmniboxElement extends CrLitElement {
     }
   }
 
-  protected getAriaLabel_(): string {
+  private getAriaLabel_(): string {
     return loadTimeData.getString('locationAccName');
   }
 
-  protected getAriaKeyShortcut_(): string {
+  private getAriaKeyShortcut_(): string {
     // <if expr="not is_macosx">
     return 'Ctrl+L';
     // </if>

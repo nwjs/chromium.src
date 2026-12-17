@@ -318,7 +318,7 @@ class CaptureHandleBrowserTest : public WebRtcTestBase {
   };
 
   // Checked for no unconsumed events.
-  std::vector<raw_ptr<WebContents, VectorExperimental>> event_sinks_;
+  std::vector<raw_ptr<WebContents, DanglingUntriaged>> event_sinks_;
 
   // Three servers to create three origins (different ports). One server for the
   // captured page, one for the top-level capturer and one for the embedded
@@ -809,10 +809,8 @@ class CaptureHandleBrowserTestPrerender : public CaptureHandleBrowserTest {
 };
 
 // Verifies that pre-rendered pages don't change the capture handle config.
-// TODO(crbug.com/591054517): Flaky on M159 (fixed on main by
-// crrev.com/c/8842009).
 IN_PROC_BROWSER_TEST_F(CaptureHandleBrowserTestPrerender,
-                       DISABLED_EmptyConfigForCrossDocumentNavigations) {
+                       EmptyConfigForCrossDocumentNavigations) {
   TabInfo captured_tab =
       SetUpCapturedPage(/*expose_origin=*/true, "handle", {"*"});
   captured_web_contents_ = captured_tab.web_contents;
@@ -820,6 +818,12 @@ IN_PROC_BROWSER_TEST_F(CaptureHandleBrowserTestPrerender,
 
   // The capture handle set by the captured tab is observable by the capturer.
   EXPECT_EQ(capturing_tab.ReadCaptureHandle(), captured_tab.capture_handle);
+
+  // Ensure the captured tab is active before prerendering so the test does not
+  // depend on MediaStreamFocusDelegate::SetFocus() winning an OS window-focus
+  // race against parallel browser_tests.
+  captured_tab.browser->GetTabStripModel()->ActivateTabAt(
+      captured_tab.tab_strip_index);
 
   // Pre-render a document in the captured tab.
   const auto host_id = prerender_helper_->AddPrerender(

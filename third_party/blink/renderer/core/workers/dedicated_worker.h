@@ -12,6 +12,7 @@
 #include "base/gtest_prod_util.h"
 #include "base/memory/scoped_refptr.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
+#include "services/network/public/cpp/permissions_policy/permissions_policy_declaration.h"
 #include "services/network/public/mojom/content_security_policy.mojom-blink-forward.h"
 #include "third_party/blink/public/common/loader/worker_main_script_load_parameters.h"
 #include "third_party/blink/public/common/permissions_policy/document_policy.h"
@@ -38,6 +39,10 @@
 #include "third_party/blink/renderer/platform/wtf/forward.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "v8/include/v8-inspector.h"
+
+namespace net {
+class HttpResponseHeaders;
+}  // namespace net
 
 namespace blink {
 
@@ -68,7 +73,7 @@ class CORE_EXPORT DedicatedWorker final
   USING_PRE_FINALIZER(DedicatedWorker, Dispose);
 
  public:
-  static DedicatedWorker* Create(ExecutionContext*,
+  static DedicatedWorker* Create(ScriptState*,
                                  const V8UnionTrustedScriptURLOrUSVString* url,
                                  const WorkerOptions*,
                                  ExceptionState&);
@@ -155,7 +160,11 @@ class CORE_EXPORT DedicatedWorker final
   void EmulateStartForTesting();
 
  private:
+  friend class DedicatedWorkerEarlyAbortTest;
+  friend class DedicatedWorkerPermissionsPolicyTest;
   FRIEND_TEST_ALL_PREFIXES(DedicatedWorkerTest, TopLevelFrameSecurityOrigin);
+  FRIEND_TEST_ALL_PREFIXES(DedicatedWorkerTest,
+                           PermissionsPolicyInWorkerGlobalScope);
 
   // Starts the worker.
   void Start();
@@ -172,10 +181,12 @@ class CORE_EXPORT DedicatedWorker final
           dip_reporting_observer);
   std::unique_ptr<GlobalScopeCreationParams> CreateGlobalScopeCreationParams(
       const KURL& script_url,
+      const KURL& final_response_url,
       mojo::PendingReceiver<mojom::blink::ReportingObserver>
           coep_reporting_observer,
       mojo::PendingReceiver<mojom::blink::ReportingObserver>
-          dip_reporting_observer);
+          dip_reporting_observer,
+      const net::HttpResponseHeaders* response_headers);
 
   scoped_refptr<WebWorkerFetchContext> CreateWebWorkerFetchContext();
   // May return nullptr.
@@ -219,6 +230,9 @@ class CORE_EXPORT DedicatedWorker final
   // The origin used by this dedicated worker on the renderer side, calculated
   // from the browser side.
   scoped_refptr<SecurityOrigin> origin_;
+
+  // The permissions policy parsed from the 'allow' member of WorkerOptions.
+  network::ParsedPermissionsPolicy parsed_allow_parameter_;
 };
 
 }  // namespace blink

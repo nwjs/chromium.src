@@ -18,7 +18,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import static org.chromium.chrome.browser.flags.ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_THEME_SYNC;
-import static org.chromium.chrome.browser.flags.ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_V2;
+import static org.chromium.chrome.browser.flags.ChromeFeatureList.USE_WEB_UI_NTP_ANDROID;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.FEED;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.MAIN;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.NTP_CARDS;
@@ -27,6 +27,7 @@ import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoor
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationCoordinator.BottomSheetType.THEME_TIP;
 
 import android.content.Context;
+import android.os.Build;
 import android.view.ContextThemeWrapper;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -34,6 +35,8 @@ import android.widget.ViewFlipper;
 
 import androidx.test.core.app.ApplicationProvider;
 
+import org.jni_zero.JniUniquePtr;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -41,7 +44,9 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.robolectric.annotation.Config;
 
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
@@ -54,6 +59,7 @@ import org.chromium.chrome.browser.magic_stack.ModuleRegistry;
 import org.chromium.chrome.browser.ntp_customization.ntp_cards.NtpCardsCoordinator;
 import org.chromium.chrome.browser.ntp_customization.theme.NtpThemeCoordinator;
 import org.chromium.chrome.browser.ntp_customization.theme.theme_collections.NtpThemeCollectionBridge;
+import org.chromium.chrome.browser.ntp_customization.theme.theme_collections.NtpThemeCollectionBridge.NativeNtpThemeCollectionBridge;
 import org.chromium.chrome.browser.ntp_customization.theme.theme_collections.NtpThemeCollectionBridgeJni;
 import org.chromium.chrome.browser.ntp_customization.theme.tip.NtpThemeTipCoordinator;
 import org.chromium.chrome.browser.ntp_customization.theme_sync.CrossDeviceThemeTracker;
@@ -67,9 +73,11 @@ import org.chromium.components.prefs.PrefService;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.ui.base.WindowAndroid;
+import org.chromium.ui.edge_to_edge.EdgeToEdgeStateProvider;
 
 /** Unit tests for {@link NtpCustomizationCoordinator} */
 @RunWith(BaseRobolectricTestRunner.class)
+@Config(sdk = Build.VERSION_CODES.R)
 public class NtpCustomizationCoordinatorUnitTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock private NtpThemeCollectionBridge.Natives mNtpThemeCollectionBridgeJni;
@@ -90,8 +98,11 @@ public class NtpCustomizationCoordinatorUnitTest {
     private NtpCustomizationCoordinator mNtpCustomizationCoordinator;
     private ViewFlipper mViewFlipper;
     private View mContentView;
+    private EdgeToEdgeStateProvider mEdgeToEdgeStateProvider;
     private final SettableMonotonicObservableSupplier<Profile> mProfileSupplier =
             ObservableSuppliers.createMonotonic();
+
+    private JniUniquePtr<NativeNtpThemeCollectionBridge> mNativeNtpThemeCollectionBridge;
 
     @Before
     public void setUp() {
@@ -117,8 +128,11 @@ public class NtpCustomizationCoordinatorUnitTest {
         FeedServiceBridgeJni.setInstanceForTesting(mMockFeedServiceBridgeJni);
         when(mMockFeedServiceBridgeJni.isEnabled()).thenReturn(true);
         NtpThemeCollectionBridgeJni.setInstanceForTesting(mNtpThemeCollectionBridgeJni);
-        when(mNtpThemeCollectionBridgeJni.init(any(), any())).thenReturn(1L);
+        mNativeNtpThemeCollectionBridge = JniUniquePtr.createForTesting(1L);
+        when(mNtpThemeCollectionBridgeJni.init(any(), any()))
+                .thenReturn(mNativeNtpThemeCollectionBridge);
         CrossDeviceThemeTracker.setInstanceForTesting(mCrossDeviceThemeTrackerJni);
+        mEdgeToEdgeStateProvider = NtpCustomizationTestHelper.setupEdgeToEdge(mWindowAndroid);
 
         mNtpCustomizationCoordinator =
                 new NtpCustomizationCoordinator(
@@ -131,6 +145,12 @@ public class NtpCustomizationCoordinatorUnitTest {
                         mSnackbarManager);
         mNtpCustomizationCoordinator.setViewFlipperForTesting(mViewFlipper);
         mNtpCustomizationCoordinator.setMediatorForTesting(mMediator);
+    }
+
+    @After
+    public void tearDown() {
+        mNativeNtpThemeCollectionBridge.destroy();
+        mEdgeToEdgeStateProvider.detach();
     }
 
     @Test
@@ -318,14 +338,14 @@ public class NtpCustomizationCoordinatorUnitTest {
     }
 
     @Test
-    @EnableFeatures({NEW_TAB_PAGE_CUSTOMIZATION_V2, NEW_TAB_PAGE_CUSTOMIZATION_THEME_SYNC})
+    @EnableFeatures({NEW_TAB_PAGE_CUSTOMIZATION_THEME_SYNC})
     public void testShowBottomSheet_SyncEnabled() {
         mNtpCustomizationCoordinator.showBottomSheet();
         assertNotNull(mNtpCustomizationCoordinator.getNtpThemeSyncHistoryCoordinatorForTesting());
     }
 
     @Test
-    @EnableFeatures({NEW_TAB_PAGE_CUSTOMIZATION_V2, NEW_TAB_PAGE_CUSTOMIZATION_THEME_SYNC})
+    @EnableFeatures({NEW_TAB_PAGE_CUSTOMIZATION_THEME_SYNC})
     public void testThemeSyncHistoryPreparedEachTimeMainBottomSheetIsShown() {
         // Uses the real mediator so that back navigation to the main bottom sheet goes through
         // the coordinator's showMainBottomSheet().
@@ -358,7 +378,33 @@ public class NtpCustomizationCoordinatorUnitTest {
     @Test
     @DisableFeatures({NEW_TAB_PAGE_CUSTOMIZATION_THEME_SYNC})
     public void testShowBottomSheet_SyncDisabled() {
-        mNtpCustomizationCoordinator.showBottomSheet();
-        assertNull(mNtpCustomizationCoordinator.getNtpThemeSyncHistoryCoordinatorForTesting());
+        testShowBottomSheetDoesNotCreateThemeSyncHistoryImpl(/* isDesktop= */ false);
+    }
+
+    @Test
+    @EnableFeatures({NEW_TAB_PAGE_CUSTOMIZATION_THEME_SYNC, USE_WEB_UI_NTP_ANDROID})
+    public void testShowBottomSheet_webUiNtpEnabled_doesNotCreateThemeSyncHistory() {
+        testShowBottomSheetDoesNotCreateThemeSyncHistoryImpl(/* isDesktop= */ true);
+    }
+
+    /**
+     * Verifies that {@link NtpThemeSyncHistoryCoordinator} is not created when showing the main
+     * bottom sheet.
+     */
+    private void testShowBottomSheetDoesNotCreateThemeSyncHistoryImpl(boolean isDesktop) {
+        DeviceInfo.setIsDesktopForTesting(isDesktop);
+        NtpCustomizationCoordinator coordinator =
+                new NtpCustomizationCoordinator(
+                        mContext,
+                        mBottomSheetController,
+                        mProfileSupplier,
+                        MAIN,
+                        mWindowAndroid,
+                        mModuleRegistry,
+                        mSnackbarManager);
+        coordinator.setViewFlipperForTesting(mViewFlipper);
+        coordinator.setMediatorForTesting(mMediator);
+        coordinator.showBottomSheet();
+        assertNull(coordinator.getNtpThemeSyncHistoryCoordinatorForTesting());
     }
 }

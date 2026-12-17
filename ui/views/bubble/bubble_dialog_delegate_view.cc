@@ -56,6 +56,7 @@
 #include "ui/views/bubble_histograms_variant.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/interaction/element_tracker_views.h"
+#include "ui/views/interaction/view_subregion_anchor.h"
 #include "ui/views/layout/layout_manager.h"
 #include "ui/views/layout/layout_provider.h"
 #include "ui/views/style/platform_style.h"
@@ -354,7 +355,13 @@ class BubbleDialogDelegate::AnchorWidgetObserver : public WidgetObserver,
   void OnWidgetThemeChanged(Widget* widget) override {
     // TODO(dfried): Consider merging BubbleWidget with ThemeCopyingWidget
     // instead of observing the theme here.
-    owner_->GetWidget()->ThemeChanged();
+    //
+    // `bubble_widget` can be null or closed because the anchor widget is
+    // observed before the bubble's widget is created and after it closes.
+    Widget* const bubble_widget = owner_->GetWidget();
+    if (bubble_widget && !bubble_widget->IsClosed()) {
+      bubble_widget->ThemeChanged();
+    }
   }
 
 #if !BUILDFLAG(IS_MAC)
@@ -456,7 +463,7 @@ class BubbleDialogDelegateView::CloseOnDeactivatePin::Pins {
   }
 
  protected:
-  std::set<raw_ptr<CloseOnDeactivatePin, SetExperimental>> pins_;
+  std::set<raw_ptr<CloseOnDeactivatePin>> pins_;
   base::WeakPtrFactory<Pins> weak_ptr_factory_{this};
 };
 
@@ -717,6 +724,7 @@ void BubbleDialogDelegate::OnBubbleWidgetClosing() {
 
 void BubbleDialogDelegate::OnAnchorWidgetDestroying() {
   anchor_tracked_element_ = nullptr;
+  anchor_tracked_element_bounds_subscription_.reset();
   SetAnchorView(nullptr);
 }
 
@@ -814,11 +822,11 @@ void BubbleDialogDelegate::SetResolvedHighlightedElement(
 }
 
 void BubbleDialogDelegate::SetBackgroundColor(ui::ColorVariant color) {
-  if (color_ == color) {
+  if (background_color_ == color) {
     return;
   }
 
-  color_ = color;
+  background_color_ = color;
   if (GetWidget()) {
     UpdateFrameColor();
   }
@@ -979,6 +987,21 @@ void BubbleDialogDelegate::OnAnchorBoundsChanged() {
   UpdateInputProtectorsTimeStamp();
 }
 
+void BubbleDialogDelegate::OnTrackedElementAnchorBoundsChanged(
+    ui::TrackedElement* element) {
+  if (!anchor_tracked_element_) {
+    anchor_tracked_element_bounds_subscription_.reset();
+    return;
+  }
+  if (element != anchor_tracked_element_.get()) {
+    return;
+  }
+  const std::optional<gfx::Rect> old_anchor_rect = anchor_rect_;
+  if (old_anchor_rect != GetAnchorRect()) {
+    OnAnchorBoundsChanged();
+  }
+}
+
 void BubbleDialogDelegate::UpdateInputProtectorsTimeStamp() {
   if (auto* dialog = GetDialogClientView()) {
     dialog->UpdateInputProtectorTimeStamp();
@@ -1058,8 +1081,15 @@ gfx::Rect BubbleDialogDelegate::GetBubbleBounds() {
   gfx::Rect anchor_rect = GetAnchorRect();
   bool has_anchor = GetAnchorView() || anchor_rect != gfx::Rect();
 
+  // Even on platforms where `PlatformStyle::kAdjustBubbleIfOffscreen` is false
+  // (Linux), a bubble hosted inside another widget's root window (e.g. X11) is
+  // clipped to that window and should adjust unless explicitly disabled.
+  const bool adjust_hosted_bubble =
+      !adjust_if_offscreen_explicitly_set_ &&
+      GetBubbleFrameView()->GetHostedRootWindowBounds().has_value();
   bool adjust_to_fix_available_bounds =
-      adjust_if_offscreen_ && !anchor_minimized && has_anchor;
+      (adjust_if_offscreen_ || adjust_hosted_bubble) && !anchor_minimized &&
+      has_anchor;
 
   return GetBubbleFrameView()->GetUpdatedWindowBounds(
       anchor_rect, arrow(), GetWidget()->client_view()->GetPreferredSize({}),
@@ -1135,6 +1165,7 @@ void BubbleDialogDelegate::SetAnchorView(View* anchor_view) {
   ClearAnchoredDialogKey();
   if (anchor_view) {
     anchor_tracked_element_ = nullptr;
+    anchor_tracked_element_bounds_subscription_.reset();
   }
   if (anchor_view && anchor_view->GetWidget()) {
     anchor_widget_observer_ =
@@ -1201,10 +1232,19 @@ void BubbleDialogDelegate::SetAnchor(BubbleAnchor anchor) {
                     << "Widget.";
       SetAnchorWidget(widget);
       SetAnchoredDialogKey();
+
+      anchor_tracked_element_bounds_subscription_ =
+          ui::ElementTracker::GetElementTracker()->AddCustomEventCallback(
+              ViewSubregionAnchor::kAnchorBoundsChangedEvent,
+              tracked_element->context(),
+              base::BindRepeating(
+                  &BubbleDialogDelegate::OnTrackedElementAnchorBoundsChanged,
+                  base::Unretained(this)));
     }
   } else {
     CHECK(anchor.IsNull());
     anchor_tracked_element_ = nullptr;
+    anchor_tracked_element_bounds_subscription_.reset();
     SetAnchorView(nullptr);
     SetAnchorRect(gfx::Rect());
   }

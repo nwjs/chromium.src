@@ -64,6 +64,8 @@ size_t GetMaxParallelFeatureFetchers(proto::ContextMemoryFeature feature) {
     case proto::CONTEXT_MEMORY_FEATURE_AT_MEMORY:
     case proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS:
     case proto::CONTEXT_MEMORY_FEATURE_SMART_SEARCH:
+    case proto::CONTEXT_MEMORY_FEATURE_KNOWLEDGE_VAULT:
+    case proto::CONTEXT_MEMORY_FEATURE_PROJECT_RESUME:
       return 1;
     default:
       NOTREACHED();
@@ -80,6 +82,8 @@ size_t GetMaxParallelPiiFeatureFetchers(proto::ContextMemoryFeature feature) {
     case proto::CONTEXT_MEMORY_FEATURE_AT_MEMORY:
     case proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS:
     case proto::CONTEXT_MEMORY_FEATURE_SMART_SEARCH:
+    case proto::CONTEXT_MEMORY_FEATURE_KNOWLEDGE_VAULT:
+    case proto::CONTEXT_MEMORY_FEATURE_PROJECT_RESUME:
       return 1;
     default:
       NOTREACHED();
@@ -150,7 +154,10 @@ void PersonalContextManager::FetchContext(
   if (fetchers_for_feature.size() == GetMaxParallelFeatureFetchers(feature)) {
     // Cancel the fetcher with the smallest ID. Since IDs are assigned in
     // increasing order, this cancels the oldest one.
-    fetchers_for_feature.erase(fetchers_for_feature.begin());
+    auto it = fetchers_for_feature.begin();
+    std::unique_ptr<PersonalContextFetcher> cancelled_fetcher =
+        std::move(it->second);
+    fetchers_for_feature.erase(it);
   }
 
   FetcherId fetcher_id = next_fetcher_id_++;
@@ -213,7 +220,10 @@ void PersonalContextManager::FetchPiiEntities(
       GetMaxParallelPiiFeatureFetchers(feature)) {
     // Cancel the fetcher with the smallest ID. Since IDs are assigned in
     // increasing order, this cancels the oldest one.
-    fetchers_for_feature.erase(fetchers_for_feature.begin());
+    auto it = fetchers_for_feature.begin();
+    std::unique_ptr<PersonalContextFetcher> cancelled_fetcher =
+        std::move(it->second);
+    fetchers_for_feature.erase(it);
   }
 
   FetcherId fetcher_id = next_fetcher_id_++;

@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "base/containers/circular_deque.h"
-#include "base/memory/memory_pressure_listener.h"
+#include "base/memory/memory_pressure_level.h"
 #include "base/memory/raw_ptr.h"
 #include "base/synchronization/lock.h"
 #include "base/thread_annotations.h"
@@ -419,6 +419,10 @@ class MEDIA_EXPORT ChunkDemuxer : public Demuxer {
   // a media segment, or false otherwise.
   bool IsParsingMediaSegment(const std::string& id);
 
+  // Returns true if the source buffer associated with |id| has unparsed or
+  // incomplete container units remaining in its StreamParser.
+  bool HasUnparsedData(const std::string& id);
+
   // Returns the 'Generate Timestamps Flag', as described in the MSE Byte Stream
   // Format Registry, for the source buffer associated with |id|.
   bool GetGenerateTimestampsFlag(const std::string& id);
@@ -593,7 +597,7 @@ class MEDIA_EXPORT ChunkDemuxer : public Demuxer {
   // in a shut down state, so reading from them will return EOS.
   std::vector<std::unique_ptr<ChunkDemuxerStream>> removed_streams_;
 
-  std::map<MediaTrack::Id, raw_ptr<ChunkDemuxerStream, CtnExperimental>>
+  std::map<MediaTrack::Id, raw_ptr<ChunkDemuxerStream>>
       track_id_to_demux_stream_map_;
 
   bool supports_change_type_ = true;

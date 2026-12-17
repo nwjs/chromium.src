@@ -77,8 +77,6 @@ export class CategoriesElement extends CategoriesElementBase {
       isClassicChromeSelected_: {type: Boolean},
       isLocalImageSelected_: {type: Boolean},
       isWallpaperSearchSelected_: {type: Boolean},
-      wallpaperSearchEnabled_: {type: Boolean},
-      chromeWebStoreThemesEnabled_: {type: Boolean},
     };
   }
 
@@ -89,10 +87,12 @@ export class CategoriesElement extends CategoriesElementBase {
   protected accessor isClassicChromeSelected_: boolean = false;
   protected accessor isLocalImageSelected_: boolean = false;
   protected accessor isWallpaperSearchSelected_: boolean = false;
-  protected accessor wallpaperSearchEnabled_: boolean =
+  protected readonly wallpaperSearchEnabled_: boolean =
       loadTimeData.getBoolean('wallpaperSearchEnabled');
-  protected accessor chromeWebStoreThemesEnabled_: boolean =
+  protected readonly chromeWebStoreThemesEnabled_: boolean =
       loadTimeData.getBoolean('chromeWebStoreThemesEnabled');
+  private readonly organizerPanelEnabled_: boolean =
+      loadTimeData.getBoolean('organizerPanelEnabled');
   private imageErrorDetectionEnabled_: boolean =
       loadTimeData.getBoolean('imageErrorDetectionEnabled');
 
@@ -232,6 +232,12 @@ export class CategoriesElement extends CategoriesElementBase {
   protected isCollectionSelected_(id: string) {
     return this.selectedCategory_.type === CategoryType.COLLECTION &&
         this.selectedCategory_.collectionId === id;
+  }
+
+  protected getCornerNewTabPageSrc_(): string {
+    return this.organizerPanelEnabled_ ?
+        'icons/corner_new_tab_page_organizer_panel.svg' :
+        'icons/corner_new_tab_page.svg';
   }
 
   protected onClassicChromeClick_() {

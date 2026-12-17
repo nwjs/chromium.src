@@ -23,6 +23,9 @@ class StackSamplingRecorder;
 #if BUILDFLAG(USE_DBUS) && !BUILDFLAG(IS_CHROMEOS)
 class SessionEndListenerLinux;
 #endif
+#if BUILDFLAG(IS_LINUX) && BUILDFLAG(USE_DBUS)
+class CameraPortalFocusNotifierLinux;
+#endif
 
 class ChromeBrowserMainPartsLinux : public ChromeBrowserMainPartsPosix {
  public:
@@ -44,9 +47,7 @@ class ChromeBrowserMainPartsLinux : public ChromeBrowserMainPartsPosix {
   void PostMainMessageLoopRun() override;
 #endif
   void PreProfileInit() override;
-#if BUILDFLAG(USE_DBUS) && !BUILDFLAG(IS_CHROMEOS)
-  // Only needed for native Linux, to set up the low-memory-monitor-based memory
-  // monitoring (which depends on D-Bus).
+#if BUILDFLAG(IS_LINUX) && BUILDFLAG(USE_DBUS)
   void PostBrowserStart() override;
 #endif
   void PostDestroyThreads() override;
@@ -59,6 +60,9 @@ class ChromeBrowserMainPartsLinux : public ChromeBrowserMainPartsPosix {
 #endif
 #if BUILDFLAG(USE_DBUS) && !BUILDFLAG(IS_CHROMEOS)
   std::unique_ptr<SessionEndListenerLinux> session_end_listener_;
+#endif
+#if BUILDFLAG(IS_LINUX) && BUILDFLAG(USE_DBUS)
+  std::unique_ptr<CameraPortalFocusNotifierLinux> camera_portal_focus_notifier_;
 #endif
 };
 

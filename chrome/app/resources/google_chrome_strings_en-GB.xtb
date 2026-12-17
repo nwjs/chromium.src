@@ -2,15 +2,14 @@
 <!DOCTYPE translationbundle>
 <translationbundle lang="en-GB">
 <translation id="1001534784610492198">The installer archive is corrupted or invalid. Please download Google Chrome again.</translation>
+<translation id="1003032879891166432">To use your saved passwords across devices, scan the QR code with your phone's camera to sign in to Chrome.</translation>
 <translation id="1006034097353797313">Continue where you left off: Chrome restores your tabs every time you restart. To turn this off, go to</translation>
 <translation id="1018937009655463387">To share your window, allow screen recording for Chrome in System Settings.</translation>
 <translation id="1026101648481255140">Resume installation</translation>
 <translation id="102763973188675173">Customise and control Google Chrome. Update is available.</translation>
 <translation id="1028061813283459617">To delete browsing data from this device only, while keeping it in your Google Account, <ph name="BEGIN_LINK" />sign out of Chrome<ph name="END_LINK" />.</translation>
-<translation id="1028770388543831319">Get Google's best safety features on the go, with the Chrome app on your phone</translation>
 <translation id="1036348656032585052">Turn off</translation>
 <translation id="1042270987544905725">Click to close the Chrome sign-in dialogue</translation>
-<translation id="1051793555070215510">Help us improve Incognito by taking this 1-minute survey.</translation>
 <translation id="1055295352198814912">Show Gemini in Chrome in Mac menu bar and turn on keyboard shortcut</translation>
 <translation id="1059838145689930908">To use this extension as <ph name="USER_EMAIL_ADDRESS" />, sign in to Chrome.</translation>
 <translation id="1065672644894730302">Your preferences cannot be read.
@@ -18,12 +17,10 @@
 Some features may be unavailable and changes to preferences won't be saved.</translation>
 <translation id="1086486568852410168">Search with Google Lens</translation>
 <translation id="1088300314857992706"><ph name="USER_EMAIL_ADDRESS" /> was previously using Chrome</translation>
-<translation id="110877069173485804">This is your Chrome</translation>
 <translation id="1125124144982679672">Who's using Chrome?</translation>
 <translation id="1142745911746664600">Can't update Chrome</translation>
 <translation id="1148360048981192980">Next time you open Chrome on your <ph name="DEVICE_TYPE" />, you'll see a prompt to use Google Password Manager.</translation>
 <translation id="1150418667633096194">The 'Google Search side panel' button on the toolbar has a new icon. Click it to ask questions as you browse with Google Search side panel.</translation>
-<translation id="1152920704813762236">About ChromeOS</translation>
 <translation id="1154147086299354128">&amp;Open in Chrome</translation>
 <translation id="1157952955648710254">Close Google Search side panel</translation>
 <translation id="1157985233335035034">Recent languages</translation>
@@ -36,13 +33,11 @@ Some features may be unavailable and changes to preferences won't be saved.</tra
 <translation id="1278833599417554002">Relaunch to update &amp;Chrome</translation>
 <translation id="1289911795790071537">Open search with Chrome</translation>
 <translation id="1290883685122687410">Setup error: <ph name="METAINSTALLER_EXIT_CODE" />. <ph name="WINDOWS_ERROR" /></translation>
-<translation id="1302523850133262269">Please wait while Chrome installs the latest system updates.</translation>
 <translation id="1330562121671411446">Detect language</translation>
 <translation id="1333654552732143316">Start Chrome</translation>
 <translation id="1341711321000856656">You can switch to see passwords from another Chrome profile</translation>
 <translation id="1343830902827845050">Sign in to Chrome</translation>
 <translation id="1361351916482714918">Browse smarter with Google Lens</translation>
-<translation id="1363996462118479832">Chrome OS could not sync your data due to an error signing in.</translation>
 <translation id="137466361146087520">Google Chrome Beta</translation>
 <translation id="1383876407941801731">Search</translation>
 <translation id="1399397803214730675">This computer already has a more recent version of Google Chrome. If the software is not working, please uninstall Google Chrome and try again.</translation>
@@ -60,7 +55,6 @@ Some features may be unavailable and changes to preferences won't be saved.</tra
 <translation id="1507198376417198979">Customise your new Chrome profile</translation>
 <translation id="1518627427551567882">This page is protected</translation>
 <translation id="15408169957028265">Reopen Google Search in Chrome</translation>
-<translation id="1547295885616600893">Chrome OS is made possible by additional <ph name="BEGIN_LINK_CROS_OSS" />open-source software<ph name="END_LINK_CROS_OSS" />.</translation>
 <translation id="1547469039832541117">Ends the highlighted task.</translation>
 <translation id="1553358976309200471">Update Chrome</translation>
 <translation id="1587223624401073077">Google Chrome is using your camera.</translation>
@@ -77,33 +71,32 @@ Some features may be unavailable and changes to preferences won't be saved.</tra
             • Reset Chrome shortcuts
             <ph name="LINE_BREAKS" />
             Bookmarks, history and saved passwords won't be affected.</translation>
-<translation id="1619887657840448962">To make Chrome safer, we disabled the following extension that isn't listed in the <ph name="IDS_EXTENSION_WEB_STORE_TITLE" /> and may have been added without your knowledge.</translation>
 <translation id="1628000112320670027">Get help with Chrome</translation>
 <translation id="1632241302126471515">Search with Chrome Canary</translation>
 <translation id="1640672724030957280">Downloading ...</translation>
 <translation id="1651617469580841801">When you use Google Lens, the page title, URL and content, including PDFs, are sent to Google. <ph name="LEARN_MORE" /></translation>
-<translation id="1662146548738125461">About Chrome OS Flex</translation>
 <translation id="1674870198290878346">Open Link in Chrome Inco&amp;gnito Window</translation>
+<translation id="167594665289110631"><ph name="WINDOW_TITLE" /> – you're sharing this tab with Google Search</translation>
 <translation id="1682634494516646069">Google Chrome cannot read and write to its data directory:
 
 <ph name="USER_DATA_DIRECTORY" /></translation>
 <translation id="1688214853608504530">When you type in the address bar or search box, Chrome sends what you type to your organisation's search, AI and agent tools to get suggestions.</translation>
 <translation id="1698376642261615901">Google Chrome is a web browser that runs web pages and applications with lightning speed. It's fast, stable and easy to use. Browse the web more safely with malware and phishing protection built into Google Chrome.</translation>
 <translation id="1713301662689114961">{0,plural, =1{Chrome will relaunch in an hour}other{Chrome will relaunch in # hours}}</translation>
+<translation id="1713866023633141719">On-device AI is ready</translation>
 <translation id="1722488837206509557">This will allow you to select from available devices and display content on them.</translation>
 <translation id="1724094881572874997">To secure your work on Chrome, your organisation will be able to view or manage certain information when you're signed in to Chrome.</translation>
 <translation id="1769661297620183092">You can reopen Google Search panel to ask questions while you browse</translation>
 <translation id="177180974022074201">Try with Gemini in Chrome</translation>
 <translation id="1786003790898721085">Make sure that you are signed in to Chrome on your <ph name="TARGET_DEVICE_NAME" /> and then try sending again.</translation>
 <translation id="1786044937610313874">Shortcuts open in Chrome</translation>
-<translation id="1812689907177901597">By turning this off, you can sign in to Google sites such as Gmail, without signing in to Chrome</translation>
 <translation id="1821644463306970002">{NUM_TABS,plural, =1{Chrome recommends pausing the tab that's slowing your browser}other{Chrome recommends pausing the tabs that are slowing your browser}}</translation>
 <translation id="1832046143430087831">Speeds up sites with Chrome's V8 engine but makes Chrome slightly less resistant to attacks. This setting is off.</translation>
 <translation id="1838374766361614909">Clear search</translation>
 <translation id="1843347690926158494">Search this tab with Google Lens</translation>
 <translation id="1849248141818021764">Only someone with your passphrase can read your encrypted data. The passphrase is not sent to or stored by Google. If you forget your passphrase or want to change this setting, you'll need to <ph name="BEGIN_LINK" />delete the Chrome data in your account<ph name="END_LINK" />.</translation>
-<translation id="1856809424654973980">Use the Chrome app to keep browsing on the go</translation>
 <translation id="1867503717113754604">Sign in to Chrome with your Google Account to use <ph name="START_GLIC_STYLING" />Gemini<ph name="END_GLIC_STYLING" /></translation>
+<translation id="1871615898038944731">Your <ph name="DEVICE_TYPE" /> is up to date</translation>
 <translation id="1873233029667955273">Google Chrome isn't your default browser</translation>
 <translation id="1874309113135274312">Google Chrome Beta (mDNS-In)</translation>
 <translation id="1877026089748256423">Chrome is out of date</translation>
@@ -112,12 +105,10 @@ Some features may be unavailable and changes to preferences won't be saved.</tra
 <translation id="1896602904211344018">Get the Chrome app</translation>
 <translation id="1919130412786645364">Allow Chrome sign-in</translation>
 <translation id="1925069572871307609">To get future Google Chrome updates, you'll need Windows 10 version 1809 or later. This computer is using an older version of Windows 10.</translation>
-<translation id="1953553007165777902">Downloading… <ph name="MINUTE" /> minute(s) remaining</translation>
+<translation id="1975069140856174874">Next time you open Chrome on your <ph name="DEVICE_TYPE" />, you'll see a prompt to get Google's best safety features.</translation>
 <translation id="1975400514743766362">Take the safety of Google on the go with the Chrome app on your <ph name="DEVICE_TYPE" /></translation>
 <translation id="1979600810166324878">Stay safer on the go with Enhanced Safe Browsing on Chrome for iOS</translation>
 <translation id="2001586581944147178">Make it harder for people with access to your Internet traffic to see which sites you visit. Chrome uses a secure connection to look up a site's IP address in the DNS (Domain Name System).</translation>
-<translation id="2005658457661191636">Use the Chrome app to take the best shopping tools on the go</translation>
-<translation id="2018528049276128029">Each profile holds its own Chrome info, like bookmarks, history, passwords and more</translation>
 <translation id="2018879682492276940">Installation failed. Please try again.</translation>
 <translation id="2024959665595762054">To use and save Chrome data in your Google Account, verify that it's you</translation>
 <translation id="2034233344106846793">Chrome upgrades insecure connections to HTTPS automatically when possible</translation>
@@ -127,16 +118,13 @@ Some features may be unavailable and changes to preferences won't be saved.</tra
 <translation id="2050189601866423230">You can pin Google Search AI Mode to ask questions as you browse</translation>
 <translation id="2060311596979880693">Success! You can now easily ask questions as you browse with Google Search in Chrome</translation>
 <translation id="2091012649849228750">To get future Google Chrome updates, you'll need Windows 10 or later. This computer is using Windows 8.</translation>
-<translation id="2094648590148273905">Chrome OS Flex terms</translation>
 <translation id="2094919256425865063">Quit Chrome anyway?</translation>
 <translation id="2096213354152647998">You haven't visited recently. Chrome removed <ph name="PERMISSION" />.</translation>
-<translation id="2106831557840787829">Chrome OS Flex is made possible by additional <ph name="BEGIN_LINK_CROS_OSS" />open-source software<ph name="END_LINK_CROS_OSS" />, as is <ph name="BEGIN_LINK_LINUX_OSS" />Linux development environment<ph name="END_LINK_LINUX_OSS" />.</translation>
 <translation id="2108778574543343055">Disable Chrome running in background for apps</translation>
 <translation id="2111985952714409792">To get your extensions and more on all your devices, sign in to Chrome</translation>
 <translation id="2120620239521071941">This will delete <ph name="ITEMS_COUNT" /> items from this device. To retrieve your data later, sign in to Chrome as <ph name="USER_EMAIL" />.</translation>
 <translation id="2121284319307530122">Relaunch to Update &amp;Chrome</translation>
 <translation id="2123055963409958220">Help make Chrome better by reporting the <ph name="BEGIN_LINK" />current settings<ph name="END_LINK" /></translation>
-<translation id="2125838419757773031">Select region of screen to search</translation>
 <translation id="2126108037660393668">The downloaded file failed verification.</translation>
 <translation id="2128411189117340671">Manage Chrome profiles</translation>
 <translation id="2137162749895930932">Close translate screen</translation>
@@ -148,7 +136,6 @@ Some features may be unavailable and changes to preferences won't be saved.</tra
 <translation id="2174917724755363426">Installation is not complete. Are you sure that you want to cancel?</translation>
 <translation id="2186206192313702726">Google Lens</translation>
 <translation id="2190166659037789668">Update check error: <ph name="UPDATE_CHECK_ERROR" />.</translation>
-<translation id="2216543877350048334">To remove your Google Account from Chrome, sign out</translation>
 <translation id="2236949375853147973">My Activity</translation>
 <translation id="22791603784558743">Close Gemini in Chrome Dev</translation>
 <translation id="2283228908180457226">New icon, same shortcut: Click to ask questions as you browse with Google Search side panel.</translation>
@@ -157,10 +144,9 @@ Some features may be unavailable and changes to preferences won't be saved.</tra
 <translation id="2295218613066132598">Show Chrome site shortcuts</translation>
 <translation id="2301513536169703857">To get your passwords, bookmarks and more on all your devices, sign in to Chrome</translation>
 <translation id="2307973900865360088">Keep in Dock</translation>
+<translation id="2308558013860776484">Share a screenshot of content outside of Chrome, like other apps or files</translation>
 <translation id="2309047409763057870">This is a secondary installation of Google Chrome, and cannot be made your default browser.</translation>
-<translation id="2330059234841117265">Open Google Search in Chrome</translation>
 <translation id="2345992953227471816">Chrome found that these extensions contain malware:</translation>
-<translation id="2350411688004301551">Switch to Gemini Enterprise</translation>
 <translation id="2358140144860869442">To get your reading list and more on all your devices, sign in to Chrome</translation>
 <translation id="2359808026110333948">Continue</translation>
 <translation id="2403703063067034158">Startup error: Another instance of setup is currently running, please try again later.</translation>
@@ -173,20 +159,19 @@ Some features may be unavailable and changes to preferences won't be saved.</tra
 <translation id="2513154137948333830">Reboot required: <ph name="INSTALL_SUCCESS" /></translation>
 <translation id="251329670120169391">your organisation</translation>
 <translation id="2521391734665471391">Close Google Search AI Mode</translation>
+<translation id="2523048609826818526">General-purpose writing</translation>
 <translation id="2523492931736391680">Your work secured on Chrome</translation>
 <translation id="2534365042754120737">To protect your data, let Chrome remove permissions from sites you haven't visited recently. Doesn't stop notifications.</translation>
 <translation id="2556847002339236023">Your organisation closes Chrome when it isn't used for <ph name="TIMEOUT_DURATION" />. Browsing data was deleted. This could include history, autofill and downloads.</translation>
 <translation id="2563121210305478421">Relaunch Chrome?</translation>
 <translation id="2569974318947988067">Chrome will try to upgrade navigations to HTTPS</translation>
 <translation id="2571392474191184472">Your organisation manages Chrome</translation>
-<translation id="2574930892358684005"><ph name="EXISTING_USER" /> is already signed in to this Chrome profile. To keep your browsing separate, Chrome can create your own profile for you.</translation>
 <translation id="2575799939951057838">For security, Chrome turns off JavaScript optimisation when you visit a site for the first time.
 
 If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="2580411288591421699">Cannot install the same Google Chrome version that is currently running. Please close Google Chrome and try again.</translation>
 <translation id="2586406160782125153">This will delete your browsing data from this device. To retrieve your data later, sign in to Chrome as <ph name="USER_EMAIL" />.</translation>
 <translation id="259935314519650377">Failed to cache the downloaded installer. Error: <ph name="UNPACK_CACHING_ERROR_CODE" />.</translation>
-<translation id="2608461706055011366">Get a quick overview of this document and ask questions with Gemini in Chrome</translation>
 <translation id="2620436844016719705">System</translation>
 <translation id="263447411082773721">Keep your passwords, bookmarks and history perfectly synced across devices. Easily access the features that you know and love by updating your default browser to Chrome. Chrome will be pinned to your taskbar for quick access.</translation>
 <translation id="2645435784669275700">ChromeOS</translation>
@@ -195,10 +180,8 @@ If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="2661616016316841783">To get your extensions and more from <ph name="DEVICE" />, sign in to Chrome</translation>
 <translation id="2665296953892887393">Help make Google Chrome better by sending crash reports and <ph name="UMA_LINK" /> to Google</translation>
 <translation id="2668094785979141847">Click to exit Google Lens</translation>
-<translation id="2674238339205910678">ChromeOS Flex could not save Chrome data in your Google Account because your account sign-in details are out of date</translation>
 <translation id="2681444469812712297">Open <ph name="URL" /> in a new tab in Google Chrome.</translation>
 <translation id="2699790011615497488">Open Gemini in Chrome Beta</translation>
-<translation id="2712141162840347885">Select anything to search with Google Lens or press escape to exit Google Lens</translation>
 <translation id="2738871930057338499">Unable to connect to the Internet. HTTP 403 Forbidden. Please check your proxy configuration.</translation>
 <translation id="2742320827292110288">Warning: Google Chrome cannot prevent extensions from recording your browsing history. To disable this extension in Incognito mode, unselect this option.</translation>
 <translation id="2747021967398957654">{count,plural, =1{Some of your Chrome data hasn't been saved in your Google Account yet. Try waiting a few minutes before signing out. If you sign out now, this data (1 item) will be deleted.}other{Some of your Chrome data hasn't been saved in your Google Account yet. Try waiting a few minutes before signing out. If you sign out now, this data ({count} items) will be deleted.}}</translation>
@@ -221,20 +204,16 @@ If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="2876628302275096482">Learn more about <ph name="BEGIN_LINK" />how Chrome keeps your data private<ph name="END_LINK" /></translation>
 <translation id="2885378588091291677">Task manager</translation>
 <translation id="2888126860611144412">About Chrome</translation>
-<translation id="2898830646167954300">Switch back to your unmanaged Gemini assistant</translation>
 <translation id="2915996080311180594">Restart later</translation>
 <translation id="2926952073016206995">Chrome needs camera permission for this site</translation>
 <translation id="2945997411976714835">Install error: The installer process failed to start.</translation>
 <translation id="2959224682348913614"><ph name="EXISTING_USER" /> is already signed in. To keep your browsing separate, sign in to Chrome in your own profile as <ph name="USER_EMAIL_ADDRESS" />. You'll also get your passwords and more from <ph name="DEVICE" />.</translation>
 <translation id="2969728957078202736"><ph name="PAGE_TITLE" /> – Network sign-in – Chrome</translation>
-<translation id="2970681950995291301">To remove your Google Account from Chrome, sign out of Chrome in the Settings page</translation>
 <translation id="2976869732253036751">Get price tracking alerts with Chrome on your phone</translation>
 <translation id="2991167882679440829">Your passwords and other Chrome data that you saved in your Google Account will be removed from this device. To use them again in Chrome, sign back in.</translation>
 <translation id="2994465299455873643">Provides encryption services and a secure way for recovering <ph name="BROWSER_NAME" /> if it gets out of date. If this service is disabled, <ph name="BROWSER_NAME" /> may lose access to encrypted data, and <ph name="BROWSER_NAME" /> may not be able to recover itself.</translation>
 <translation id="3003694935412297923">All tasks</translation>
-<translation id="3018957014024118866">Also delete data from Chrome (<ph name="URL" />)</translation>
 <translation id="3019382870990049182">Relaunch to update Chrome OS Flex</translation>
-<translation id="3034219227076811559">Google Search in Chrome</translation>
 <translation id="3037190258341683404">You can pin Google Search in Chrome to ask questions as you browse</translation>
 <translation id="3037517125981011456">Shows prompts to sign in to Chrome</translation>
 <translation id="3037838751736561277">Google Chrome is in background mode.</translation>
@@ -244,18 +223,15 @@ If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="3047590466164881923">Close feedback dialogue</translation>
 <translation id="306179102415443347">Use your shortcut to quickly get to the Google Password Manager. You can move your shortcut to your computer's home screen or app launcher.</translation>
 <translation id="3065168410429928842">Chrome tab</translation>
-<translation id="3073571714401714450">Toggle Gemini in Chrome Dev</translation>
 <translation id="3080151273017101988">Continue running background apps when Google Chrome is closed</translation>
 <translation id="308397506772922478">If you forgot your passphrase or want to change this setting, <ph name="BEGIN_LINK" />delete the Chrome data in your account<ph name="END_LINK" /></translation>
 <translation id="3089427491314610412"><ph name="EXISTING_USER" /> is already signed in. To keep your browsing separate, sign in to Chrome in your own profile as <ph name="USER_EMAIL_ADDRESS" />. You'll also get your saved info and more from <ph name="DEVICE" />.</translation>
 <translation id="3100998948628680988">Name your Chrome profile</translation>
 <translation id="310459126943037700">Failed to end task(s).</translation>
-<translation id="3104828284009500087">Search anything on page</translation>
 <translation id="3112458742631356345">Chrome blocked this download because the file isn't commonly downloaded and it may be dangerous</translation>
 <translation id="3119573284443908657">Chrome blocked this download because the archive file includes other files that may hide malware</translation>
 <translation id="3124332159330678621">Customise Chrome to give your browser a new look</translation>
 <translation id="3125851611828811913">Search and ask questions from anywhere, even if Chrome is minimised. Allows Chrome to run in the background.</translation>
-<translation id="3130333203120345554">New search</translation>
 <translation id="3135560418014806498">Add Chrome profile</translation>
 <translation id="3137969841538672700">Drag to search</translation>
 <translation id="3140883423282498090">Your changes will take effect the next time you relaunch Google Chrome.</translation>
@@ -268,7 +244,6 @@ If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="3222857603094643834">Search anything on this page with Google Lens</translation>
 <translation id="3226612997184048185">If you also save your bookmarks in your Google Account, you can track product prices in Chrome and get notified when the price drops</translation>
 <translation id="3242123554343253302">Add Chrome profile</translation>
-<translation id="3242486428260808857">Get more out of online shopping when you use the Chrome app on your <ph name="DEVICE_TYPE" /></translation>
 <translation id="3245429137663807393">If you also share Chrome usage reports, those reports include the URLs that you visit</translation>
 <translation id="3249558306861350254">Click <ph name="BEGIN_BOLD" />Set default<ph name="END_BOLD" /> in your Windows settings.</translation>
 <translation id="3258706751219502154">To get your bookmarks and more from <ph name="DEVICE" />, sign in to Chrome</translation>
@@ -279,21 +254,19 @@ If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="3294686910656423119">Usage statistics and crash reports</translation>
 <translation id="3327226547491422998">Later, Chrome can ask if you want to use saved info to autofill forms for you</translation>
 <translation id="3352986031709923790">top-right corner of search area: right <ph name="RIGHT" />%, top <ph name="TOP" />%</translation>
-<translation id="3360895254066713204">Chrome Helper</translation>
+<translation id="3370239327277137701">Sites and Chrome can use AI that runs directly on your device for features like summaries, proofreading, captions and more. This is separate from Gemini in Chrome. <ph name="BEGIN_LINK" />Learn more about on-device AI<ph name="END_LINK" /></translation>
 <translation id="3373752068427117404">Some Chrome features and extensions come with shortcuts. You can choose to turn them back on.</translation>
 <translation id="3379938682270551431">{0,plural, =0{Chrome will relaunch now}=1{Chrome will relaunch in 1 second}other{Chrome will relaunch in # seconds}}</translation>
 <translation id="3380249972812870825">To open Gemini in Chrome, press <ph name="GLOBAL_HOTKEY" /></translation>
+<translation id="3392127217442962664">Chrome added AI that runs on your device. Sites and Chrome can use it for features like:</translation>
 <translation id="3396977131400919238">An operating system error occurred during installation. Please download Google Chrome again.</translation>
+<translation id="3404531968986217414">Start new thread with Google Search</translation>
 <translation id="3428747202529429621">Keeps you safe on Chrome and may be used to improve your security in other Google apps when you are signed in</translation>
 <translation id="3438681572027105609">To get your passwords and more on all your devices, sign in to Chrome</translation>
 <translation id="3450887623636316740">This file may be dangerous<ph name="LINE_BREAK" />Chrome can check this download for you, if you provide the password. Info about the file gets sent to Google Safe Browsing, but the file content and password stay on your device.</translation>
 <translation id="3451115285585441894">Adding to Chrome...</translation>
-<translation id="345171907106878721">Add yourself to Chrome</translation>
-<translation id="3453763134178591239">Chrome OS terms</translation>
-<translation id="3475778264501649775">Take your passwords, tabs and more on the go with the Chrome app on your phone</translation>
 <translation id="353676578689292511">{COUNT,plural, =1{Your administrator asks that you relaunch Chrome to apply this update. Your Isolated Window won't reopen.}other{Your administrator asks that you relaunch Chrome to apply this update. Your # Isolated Windows won't reopen.}}</translation>
 <translation id="3539955434060988644">Open link in Chrome Inco&amp;gnito window</translation>
-<translation id="354621070532799440">Reminder: Google's best safety features in your pocket</translation>
 <translation id="3547866758548131919">Click the Summarise button to share this document with Gemini in Chrome to get a quick overview and ask follow-up questions</translation>
 <translation id="3576528680708590453">Your system administrator has configured Google Chrome to open an alternative browser to access <ph name="TARGET_URL_HOSTNAME" />.</translation>
 <translation id="3582972582564653026">Sync and personalise Chrome across your devices</translation>
@@ -302,9 +275,7 @@ If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="3596080736082218006">{COUNT,plural, =0{Your administrator requires that you relaunch Chrome to apply an update}=1{Your administrator requires that you relaunch Chrome to apply an update. Your Incognito window won't reopen.}other{Your administrator requires that you relaunch Chrome to apply an update. Your # Incognito windows won't reopen.}}</translation>
 <translation id="3597003331831379823">Failed to run setup with elevated privileges. <ph name="METAINSTALLER_ERROR" /></translation>
 <translation id="3598673391539778844">Show Gemini in Chrome in system tray</translation>
-<translation id="3616622400661108683">Ask about content outside of Chrome, like other apps or files</translation>
 <translation id="3622716124581627104">Identify things or places and copy or translate text. When you use Google Lens, a screenshot of the page is sent to Google. <ph name="LEARN_MORE" /></translation>
-<translation id="3622797965165704966">Now it's easier to use Chrome with your Google Account and on shared computers.</translation>
 <translation id="3628103251823745322"><ph name="EXISTING_USER" /> is already signed in. To keep your browsing separate, sign in to Chrome in your own profile as <ph name="USER_EMAIL_ADDRESS" />. You'll also get your saved info and more on all your devices.</translation>
 <translation id="3635073343384702370">Chrome can check your passwords when you save them.</translation>
 <translation id="3635447126111966800">{COUNT,plural, =1{Chrome is done updating. You can use the latest version as soon as you relaunch. Your current tabs will then reopen. Your Isolated Window won't reopen.}other{Chrome is done updating. You can use the latest version as soon as you relaunch. Your current tabs will then reopen. Your # Isolated Windows won't reopen.}}</translation>
@@ -313,8 +284,6 @@ If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="3667616615096815454">Unable to install, the application is unknown to the server.</translation>
 <translation id="3673813398384385993">Chrome found that '<ph name="EXTENSION_NAME" />' contains malware</translation>
 <translation id="3697952514309507634">Other Chrome profiles</translation>
-<translation id="3703994572283698466">Chrome OS is made possible by additional <ph name="BEGIN_LINK_CROS_OSS" />open-source software<ph name="END_LINK_CROS_OSS" />, as is <ph name="BEGIN_LINK_LINUX_OSS" />Linux development environment<ph name="END_LINK_LINUX_OSS" />.</translation>
-<translation id="3716540481907974026">Chrome OS Flex version</translation>
 <translation id="371672359236374684">{COUNT,plural, =1{A new update for Chrome is available and will be applied as soon as you relaunch. There is an Incognito or Isolated Window open. It won't reopen after you relaunch.}other{A new update for Chrome is available and will be applied as soon as you relaunch. There are # Incognito and Isolated Windows open across profiles. They won't reopen after you relaunch.}}</translation>
 <translation id="3718181793972440140">This will delete 1 item from this device. To retrieve your data later, sign in to Chrome as <ph name="USER_EMAIL" />.</translation>
 <translation id="3723744677043446310">{NUM_EXTENSIONS,plural, =1{Chrome recommends that you remove it. <ph name="BEGIN_LINK" />Learn more about supported extensions<ph name="END_LINK" />}other{Chrome recommends that you remove them. <ph name="BEGIN_LINK" />Learn more about supported extensions<ph name="END_LINK" />}}</translation>
@@ -322,22 +291,16 @@ If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="3756724684201900923">Learn more about installing Chrome</translation>
 <translation id="3772152698251011058">Report this site to Google</translation>
 <translation id="3780814664026482060">Chrome - <ph name="PAGE_TITLE" /></translation>
-<translation id="3785324443014631273">Chrome OS Flex could not sync your data due to an error signing in.</translation>
-<translation id="3795971588916395511">Google ChromeOS</translation>
 <translation id="3810973564298564668">Manage</translation>
 <translation id="383455301564000773">Upgrading to Windows 11? Download Chrome to OneDrive so that you're ready from day one.</translation>
 <translation id="383928141529488001">Google Chrome needs Bluetooth access to explore 
  Bluetooth devices. <ph name="IDS_SERIAL_DEVICE_CHOOSER_AUTHORIZE_BLUETOOTH_LINK" /></translation>
-<translation id="3846683726093018685">**Summarise:** In a single sentence under 30 words, describe the primary subject and purpose of the content in the screenshot.
-
-          **Suggest questions:** Generate a bulleted list of 3–5 thought-provoking questions a user could ask to better understand the screenshot. These questions should include at least one that is specifically about a visual object, its design or its placement.</translation>
 <translation id="386202838227397562">Please close all Google Chrome windows and try again.</translation>
 <translation id="3869083394918739976">You can keep chatting with AI Mode without switching tabs. To get started, sign in to Chrome. You'll also get your passwords and more on all your devices.</translation>
 <translation id="3873044882194371212">Open link in Chrome inco&amp;gnito window</translation>
 <translation id="3885770153807205175">Language picker</translation>
 <translation id="3889417619312448367">Uninstall Google Chrome</translation>
 <translation id="3892148308691398805">Copy text</translation>
-<translation id="3893650521827656233">Get Google's best safety features on the go with Chrome.</translation>
 <translation id="3941890832296813527">Install error: The installer filename is invalid or unsupported.</translation>
 <translation id="395904275706073188">Protected pages can't be read. Try a different page.</translation>
 <translation id="3965532487635448963">Show Gemini in Chrome in system tray and turn on keyboard shortcut</translation>
@@ -346,6 +309,7 @@ If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="3973161977468201858">Google Chrome wants to delete your Google Password Manager data. Type in your Windows password to allow this.</translation>
 <translation id="3984557288004650913">From the 'Google Search in Chrome' button on the toolbar, you can reopen Google Search in Chrome to ask questions while you browse</translation>
 <translation id="399788104667917863">Pin to toolbar</translation>
+<translation id="4000385468528550798">On-device AI updated</translation>
 <translation id="400161754580828648">To share your screen, allow screen recording for Chrome in System Settings.</translation>
 <translation id="4012899077942246412">While you're signed in, you can use your passwords and more from your Google Account in Chrome. To change this, go to 'Your account in Chrome'.</translation>
 <translation id="4022972681110646219">Translate screen</translation>
@@ -353,14 +317,12 @@ If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="4034249157893816477">Built into Chrome to help you create, save and autofill strong passwords. Add the shortcut for easy access.</translation>
 <translation id="4034420818911109432"><ph name="USER_NAME" />, <ph name="EMAIL" />. Google membership.</translation>
 <translation id="4035053306113201399">Chrome OS needs to be restarted to apply the update.</translation>
-<translation id="4050175100176540509">Important security improvements and new features are available in the latest version.</translation>
 <translation id="4053720452172726777">Customise and control Google Chrome</translation>
 <translation id="408393047846373801">To get your passwords and more on all your devices, sign in to Chrome. This password will be saved in your Google Account after you sign in.</translation>
 <translation id="4102173024714616627">Extensions are add-ons that let you customise Chrome. From staying organised to simplifying everyday tasks, extensions help you make Chrome your own.</translation>
 <translation id="4103543596018881622">Google Search in Chrome pinned to toolbar.</translation>
 <translation id="4110895483821904099">Set up your new Chrome profile</translation>
 <translation id="4111566860456076004">Chrome can't verify where this extension comes from, and it might be unsafe. Remove it from Chrome so that it can no longer see and change your data on sites that you visit, including your personal info.</translation>
-<translation id="4147555960264124640">You are signing in with a managed account and giving its administrator control over your Google Chrome profile. Your Chrome data, such as your apps, bookmarks, history, passwords and other settings will become permanently tied to <ph name="USER_NAME" />. You will be able to delete this data via the Google Accounts Dashboard, but you will not be able to associate this data with another account. <ph name="LEARN_MORE" /></translation>
 <translation id="4148957013307229264">Installing...</translation>
 <translation id="4149882025268051530">The installer failed to uncompress archive. Please download Google Chrome again.</translation>
 <translation id="415112847282352845">To get your addresses and more on all your devices, sign in to Chrome. This address will be saved in your Google Account after you sign in.</translation>
@@ -372,9 +334,6 @@ If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="4224210481850767180">The installation has been cancelled.</translation>
 <translation id="4242034826641750751">Chrome needs camera and microphone permissions for this site</translation>
 <translation id="424864128008805179">Sign out of Chrome?</translation>
-<translation id="4251615635259297716">Link my Chrome data to this account</translation>
-<translation id="4252262470181310206">Seamlessly work with your favourite apps like Google Drive and YouTube on the go with Chrome.</translation>
-<translation id="4266456958461406346">Open the more <ph name="THREE_DOTS_ICON" /> menu</translation>
 <translation id="4275788652681621337">Close side panel</translation>
 <translation id="4280647692742956593">Download Chrome on your phone to open or create new tab groups on the go.</translation>
 <translation id="4281844954008187215">Terms of Service</translation>
@@ -396,6 +355,7 @@ If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="4427306783828095590">Enhanced protection does more to block phishing and malware</translation>
 <translation id="4434353761996769206">Installer error: <ph name="INSTALLER_ERROR" /></translation>
 <translation id="4437295824090654417">Share this document with Gemini in Chrome to get a quick overview and ask follow-up questions</translation>
+<translation id="4440999670272408191">You can remove them at any time. Chrome may automatically download them again when a site or a feature needs them.</translation>
 <translation id="4450664632294415862">Chrome – Network sign-in – <ph name="PAGE_TITLE" /></translation>
 <translation id="4458462641685292929">Another operation on Google Chrome is in progress. Please try again later.</translation>
 <translation id="4493028449971051158">Startup error: Please run the installer as administrator.</translation>
@@ -403,13 +363,12 @@ If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="4501839397124711198">You can pin Google Search in side panel to ask questions as you browse</translation>
 <translation id="4571503333518166079">Go to Chrome notification settings</translation>
 <translation id="4580939929828762295">Stay safe with Google Password Manager</translation>
+<translation id="4589544932092381064">Show search with Chrome in Windows taskbar and turn on keyboard shortcut</translation>
 <translation id="459622048091363950">Once Chrome has access, websites will be able to ask you for access.</translation>
 <translation id="4598116752460667024">Search for any process from the list.</translation>
 <translation id="4600710005438004015">Chrome couldn't update to the latest version, so you're missing out on new features and security fixes.</translation>
 <translation id="4608435347866444037">Search this image with Google Lens</translation>
 <translation id="4624065194742029982">Chrome Incognito</translation>
-<translation id="4627412468266359539">Optional: Help improve Chrome OS Flex features and performance by automatically sending diagnostic and usage data to Google.</translation>
-<translation id="4633000520311261472">To make Chrome safer, we disabled some extensions that aren't listed in the <ph name="IDS_EXTENSION_WEB_STORE_TITLE" /> and may have been added without your knowledge.</translation>
 <translation id="4680828127924988555">Cancel installation</translation>
 <translation id="4720851490453439956">Google updater internal service</translation>
 <translation id="4724676981607797757">Installation failed because of an unsupported protocol error.</translation>
@@ -420,13 +379,12 @@ If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="4754614261631455953">Google Chrome Canary (mDNS-In)</translation>
 <translation id="4756182432527369254">Speeds up sites with Chrome's V8 engine but makes Chrome slightly less resistant to attacks</translation>
 <translation id="4768676935374695498">Search this video with Google Lens</translation>
+<translation id="4783580253728290203">When off, Chrome removes on-device AI models and won't download them again. Some sites and Chrome features might not work.</translation>
 <translation id="479167709087336770">This uses the same spell checker that's used in Google search. Text that you type in the browser is sent to Google. You can always change this behaviour in settings.</translation>
 <translation id="4793679854893018356">Learn how Chrome keeps you safe</translation>
 <translation id="4803313124144656665">Close Google Search in Chrome</translation>
 <translation id="4828579605166583682">Google Chrome is trying to replace existing passwords. Type in your Windows password to allow this.</translation>
 <translation id="4836321460899997044">Chrome profile</translation>
-<translation id="4839733921943823254">Pin shortcut</translation>
-<translation id="4842397268809523050">Chrome OS Flex could not sync your data because sync is not available for your domain.</translation>
 <translation id="4851866215237571846"><ph name="EXISTING_USER" /> is already signed in.  To keep your browsing separate, sign in to Chrome in your own profile as <ph name="USER_EMAIL_ADDRESS" />.</translation>
 <translation id="4855026984605187434">To share your screen, allow screen recording for Chrome in System Settings</translation>
 <translation id="4873783916118289636">Review key privacy and security controls in Chrome</translation>
@@ -440,19 +398,16 @@ If this page isn't working as expected, try allowing optimisation.</translation>
 <translation id="492720062778050435">Chrome recommends you review this extension</translation>
 <translation id="4953650215774548573">Set Google Chrome as your default browser</translation>
 <translation id="495931528404527476">In Chrome</translation>
-<translation id="4969674060580488087">Chrome OS Flex could not sync your data because your account sign-in details are out of date.</translation>
 <translation id="4970761609246024540">Welcome to Chrome profiles</translation>
-<translation id="4970880042055371251">Chrome OS version</translation>
 <translation id="4990567037958725628">Google Chrome Canary</translation>
-<translation id="5000497292978544380">Google Search AI Mode</translation>
 <translation id="5003967926796347400">Click 'Google Password Manager'</translation>
 <translation id="5043786843026425788">Learn more about searching with Google Lens in Chrome</translation>
 <translation id="504867494566807945">Open links in Chrome from any app. Plus for easy access, it gets pinned to your taskbar.</translation>
+<translation id="507983337152787026">Start new thread with Google Search</translation>
 <translation id="5098698934038952252">{COUNT,plural, =1{Advanced Protection requires that you relaunch Chrome to apply an update. There is an Incognito or Isolated Window open. It won't reopen after you relaunch.}other{Advanced Protection requires that you relaunch Chrome to apply an update. There are # Incognito and Isolated Windows open across profiles. They won't reopen after you relaunch.}}</translation>
 <translation id="5105120510934353742">To get future Google Chrome updates, you'll need macOS 13 or later. This computer is using macOS 12.</translation>
 <translation id="5114340746415930644">Enter your passphrase to use and save Chrome data in your account, <ph name="USER_EMAIL" /></translation>
 <translation id="5120334927898581447">Sign in to Chrome when you sign in to other Google services</translation>
-<translation id="5121592697493894155">Google Search in side panel</translation>
 <translation id="5126049312684316860">Chrome preloads even more pages that you're likely to visit, so that they load more quickly when you visit them.</translation>
 <translation id="5127558335897923940">Keep Chrome in your Dock to get to it quickly at any time</translation>
 <translation id="5132929315877954718">Discover great apps, games, extensions and themes for Google Chrome.</translation>
@@ -467,30 +422,23 @@ Some features may be unavailable. Please specify a different profile directory o
 <translation id="5174969993834422967">You usually block notifications. To let this site notify you, click the notification icon on the right corner of your location bar.</translation>
 <translation id="5174983315706567306">Not enough disk space.</translation>
 <translation id="5179933070463113976">To use Gemini in Chrome, you need to be signed in to Chrome with your Google Account</translation>
+<translation id="5184662919967270437">Updating your device</translation>
 <translation id="5190467473654176081">Customise Chrome to give it a new look</translation>
 <translation id="5201744974236816379">Chrome update</translation>
-<translation id="521447420733633466">If you share a device, friends and family can browse separately and set up Chrome just the way they want</translation>
 <translation id="5234764350956374838">Dismiss</translation>
 <translation id="5239627039202700673">Use Chrome any time that you click links in messages, documents and other apps</translation>
 <translation id="524751727772074981">Ask anything, right where you are, with Gemini in Chrome</translation>
 <translation id="5247617065091903691">You can pin Google Search side panel to ask questions as you browse</translation>
-<translation id="5251420635869119124">Guests can use Chrome without leaving anything behind.</translation>
 <translation id="5271833978500241046">Use them alongside other Gemini features in Chrome</translation>
-<translation id="5286907366254680517">Detected</translation>
+<translation id="528611299569739095">This managed browser can use Gemini set up for work by <ph name="DOMAIN" />. It can find info and provide answers grounded in the organisation's files and services. Switching requires relaunching Chrome.</translation>
 <translation id="5320351714793324716">If you allow cookies, Chrome may use them when preloading.</translation>
 <translation id="5321325624576443340">Google Lens is not available. Please try again later.</translation>
-<translation id="5334309298019785904">Chrome OS could not sync your data because sync is not available for your domain.</translation>
-<translation id="5334487786912937552">Chrome needs storage access permission to download files</translation>
-<translation id="5336664042114176802">You can switch to the Gemini assistant originally associated with your Google Account and not managed by <ph name="DOMAIN" />. Answers will no longer be grounded in files or services managed by <ph name="DOMAIN" /> and your chat history won't carry over. It may not be suitable to use for work. Switching requires relaunching Chrome.</translation>
-<translation id="5337648990166757586">Optional: Help improve Chrome OS features and performance by automatically sending diagnostic and usage data to Google.</translation>
 <translation id="5346389065299425353">Deepen your search by adding multiple tabs, files and tools</translation>
 <translation id="5353252989841766347">Export Passwords From Chrome</translation>
 <translation id="5368118228313795342">Extra code: <ph name="EXTRA_CODE" />.</translation>
 <translation id="5386244825306882791">It also controls what page is shown when you start Chrome or search from the Omnibox.</translation>
 <translation id="5394833366792865639">Share a Chrome tab</translation>
-<translation id="5402307365844630024">Toggle Gemini in Chrome Beta</translation>
 <translation id="5414664742659847155">Isolate Chrome from other apps</translation>
-<translation id="541844421954567481">Take your passwords, tabs and more on the go with the Chrome app on your <ph name="DEVICE_TYPE" /></translation>
 <translation id="5430073640787465221">Your preferences file is corrupt or invalid.
 
 Google Chrome is unable to recover your settings.</translation>
@@ -507,48 +455,47 @@ Google Chrome is unable to recover your settings.</translation>
 <translation id="5596627076506792578">More options</translation>
 <translation id="5600352656975192682">Pin Chrome to your taskbar to get to it quickly at any time</translation>
 <translation id="5602351063754773347">Chrome recommends that you remove it. <ph name="BEGIN_LINK" />Learn more about supported extensions<ph name="END_LINK" /></translation>
+<translation id="5608863008645990586">Switch to Gemini Enterprise managed by <ph name="DOMAIN" /></translation>
 <translation id="5610759359710387751">Make Chrome yours</translation>
+<translation id="564257059644081091">{NUM_TABS,plural, =1{Unshare tab with Google Search}other{Unshare # tabs with Google Search}}</translation>
 <translation id="5649156266046089790">With Chrome profiles, you can separate all your Chrome stuff. Create profiles for friends and family, or split between work and fun.</translation>
-<translation id="5655063652337498476">Discover products with your camera, track price drops and more on the go with Chrome on iOS.</translation>
 <translation id="565744775970812598"><ph name="FILE_NAME" /> may be dangerous, so Chrome has blocked it.</translation>
 <translation id="566568153320186256">Chrome conserves battery power by limiting background activity and visual effects, such as smooth scrolling and video frame rates. <ph name="BEGIN_LINK" />Learn more about Energy Saver<ph name="END_LINK" /></translation>
+<translation id="5669863904928111203">ChromeOS is out of date</translation>
 <translation id="567202749201779594">Clear the Chrome data in your account</translation>
 <translation id="5678190148303298925">{COUNT,plural, =0{Your administrator asks that you relaunch Chrome to apply this update}=1{Your administrator asks that you relaunch Chrome to apply this update. Your Incognito window won't reopen.}other{Your administrator asks that you relaunch Chrome to apply this update. Your # Incognito windows won't reopen.}}</translation>
 <translation id="568656514202614970">Success! You can now easily ask questions as you browse with Google Search side panel</translation>
 <translation id="5686916850681061684">Customise and control Google Chrome. Something needs your attention – click for details.</translation>
 <translation id="5690427481109656848">Google LLC</translation>
+<translation id="5690600720065756725">Get Google’s best safety features on the go with Chrome</translation>
 <translation id="569897634095159764">Unable to connect to the Internet. Proxy server requires authentication.</translation>
 <translation id="5709557627224531708">Set Chrome as your default browser</translation>
+<translation id="5715427327524421317">Chrome downloads and updates these AI models automatically</translation>
 <translation id="5717779012650642443">{COUNT,plural, =1{Advanced Protection requires that you relaunch Chrome to apply an update. Your Isolated Window won't reopen.}other{Advanced Protection requires that you relaunch Chrome to apply an update. Your # Isolated Windows won't reopen.}}</translation>
 <translation id="5719246646468301581">Google Chrome and ChromeOS additional terms of service</translation>
 <translation id="5736850870166430177">If a site tries to steal your password, or when you download a harmful file, Chrome may also send URLs, including bits of page content, to Safe Browsing</translation>
-<translation id="5742003800414899269">Use the Chrome app to take the best AI tools on the go</translation>
 <translation id="5756509061973259733">A Chrome profile with this account already exists on this device</translation>
-<translation id="5759947850379142561">Select any text or image to search with Google Lens or press Escape to exit Google Lens</translation>
 <translation id="5779427581965287859">Set Chrome as default and pin it to taskbar</translation>
 <translation id="5795887333006832406"><ph name="PAGE_TITLE" /> – Google Chrome Canary</translation>
 <translation id="5804318322022881572">Couldn't launch Chrome. Try again.</translation>
 <translation id="5809516625706423866">Unable to connect to the Internet. HTTP 401 Unauthorised. Please check your proxy configuration.</translation>
 <translation id="5824893331272123205">Couldn't load this panel, try again</translation>
 <translation id="5825922397106002626">Remove <ph name="EXTENSION_NAME" /> from Chrome</translation>
-<translation id="5858486459377137936">You'll be signed out of most sites when you close all Chrome windows, except your Google Account if you're signed in to Chrome. To let sites remember you, <ph name="SETTINGS_LINK" />.</translation>
 <translation id="5860491529813859533">Turn on</translation>
 <translation id="586971344380992563"><ph name="BEGIN_LINK" />Chrome warns you<ph name="END_LINK" /> about unsafe sites and downloads</translation>
 <translation id="5894164573378901688">To use Gemini in Chrome, sign in with a different Google Account</translation>
 <translation id="5895138241574237353">Restart</translation>
-<translation id="5899008323405946573">Use Google's best AI tools with the Chrome app on your phone</translation>
 <translation id="5903106910045431592"><ph name="PAGE_TITLE" /> – Network sign-in</translation>
+<translation id="5906655207909574370">Nearly up to date! Restart your device to finish updating.</translation>
 <translation id="5924017743176219022">Connecting to the Internet…</translation>
-<translation id="5940385492829620908">Your web, bookmarks and other Chrome stuff live here.</translation>
 <translation id="5941711191222866238">Minimise</translation>
 <translation id="5941830788786076944">Make Google Chrome the default browser</translation>
 <translation id="5944731887996253728">Chrome will update when your screen is unused</translation>
 <translation id="5947104538377036631">Chrome shortcut</translation>
 <translation id="5960071705175224773">Your settings were changed by an unknown app</translation>
 <translation id="5980111191913430208">Extensions, apps and themes from unknown sources can harm your device. Chrome recommends only installing them from the <ph name="IDS_EXTENSION_WEB_STORE_TITLE" /></translation>
-<translation id="6003112304606738118">Downloading… <ph name="HOURS" /> hour(s) remaining</translation>
+<translation id="5985355560468572884">To always get back to sites that you've bookmarked, scan the QR code with your phone's camera to sign in to Chrome.</translation>
 <translation id="6004427865367382148">{COUNT,plural, =1{Your administrator requires that you relaunch Chrome to apply an update. There is an Incognito or Isolated Window open. It won't reopen after you relaunch.}other{Your administrator requires that you relaunch Chrome to apply an update. There are # Incognito and Isolated Windows open across profiles. They won't reopen after you relaunch.}}</translation>
-<translation id="6008161919456049856">Your passwords, payment methods and addresses that you saved in your Google Account will be removed from this device. To use them again in Chrome, sign back in.</translation>
 <translation id="6009821354356307391">Ask a follow-up</translation>
 <translation id="6014316319780893079">With <ph name="BEGIN_LINK" />tools from Chrome<ph name="END_LINK" />, you can browse safely and stay in control</translation>
 <translation id="6018578474045062808">Try Google Lens with Chrome on your phone</translation>
@@ -563,10 +510,8 @@ Google Chrome is unable to recover your settings.</translation>
 <translation id="6071642418303142778">To get your passwords and more from <ph name="DEVICE" />, sign in to Chrome</translation>
 <translation id="6075300983329039771">Your organisation, <ph name="MANAGER" />, requires you to sign in to Chrome</translation>
 <translation id="6077365059401096066">To get your reading list and more from <ph name="DEVICE" />, sign in to Chrome</translation>
-<translation id="6113794647360055231">Chrome just got better</translation>
 <translation id="6116004140911290070">Enable skills in Chrome</translation>
 <translation id="6116252277240876590">This language is used to display menus, settings, alerts and other text in Chrome</translation>
-<translation id="6117557075995890082">Use the Chrome app to take the safety of Google on the go</translation>
 <translation id="6127237283587442951">Use Chrome by default and get it pinned</translation>
 <translation id="6134085236017727171">To use your microphone, give Chrome access in <ph name="BEGIN_LINK" />system settings<ph name="END_LINK" /></translation>
 <translation id="6135456723633883042">These tabs are using extra resources. To improve your performance, let Chrome make them inactive.</translation>
@@ -587,7 +532,6 @@ Google Chrome is unable to recover your settings.</translation>
 <translation id="6248988683584659830">Search settings</translation>
 <translation id="6251759518630934363">Warns you about dangerous sites, even ones that Google didn't know about before, by analysing more data from sites than standard protection. You can choose to skip Chrome warnings.</translation>
 <translation id="6277547788421725101">Your parent has turned off 'Permissions for sites, apps and extensions' for Chrome.</translation>
-<translation id="627882678981830918">Customise and control Chrome. Set Chrome as your default.</translation>
 <translation id="6288580400488258237">Set Google Chrome as your default browser and pin it to your taskbar</translation>
 <translation id="6291089322031436445">Chrome Dev Apps</translation>
 <translation id="6291549208091401781">Google Chrome is already installed for all users on your computer.</translation>
@@ -597,35 +541,32 @@ Google Chrome is unable to recover your settings.</translation>
 <translation id="6319856120645568262">Chrome needs permission to map your surroundings and track your hands</translation>
 <translation id="6321592572353357376">The extension '<ph name="EXTENSION_NAME" />' wants you to sign in to Chrome</translation>
 <translation id="6326175484149238433">Remove from Chrome</translation>
-<translation id="6334815226785304306">Make Google Chrome the default browser and pin to the taskbar</translation>
 <translation id="6339888439788291743">New icon, same shortcut: Click to ask questions as you browse with Google Search AI Mode.</translation>
 <translation id="6349304688246983183">Easily ask questions as you browse with Google Search</translation>
 <translation id="63540178978900677">Chrome is no longer your default browser. Make Chrome the default browser?</translation>
 <translation id="6357670763064300993">Gemini Enterprise in Chrome</translation>
 <translation id="6360449101159168105">While this tab was inactive, memory was freed up to keep Chrome fast. You can choose to always exclude this site from being inactive.</translation>
 <translation id="6362984640667950211"><ph name="EXISTING_USER" /> is already signed in. To keep your browsing separate, sign in to Chrome in your own profile as <ph name="USER_EMAIL_ADDRESS" />. You'll also get your reading list and more on all your devices.</translation>
-<translation id="6388799252195623474">help me with this</translation>
 <translation id="6401458660421980302">To send this tab to another device, sign in to Chrome there</translation>
 <translation id="6412673304250309937">Checks URLs with a list of unsafe sites stored in Chrome. If a site tries to steal your password, or when you download a harmful file, Chrome may also send URLs, including bits of page content, to Safe Browsing.</translation>
 <translation id="6417690341895039567">{COUNT,plural, =1{Your organisation closes Chrome automatically when it isn't used for one minute. Browsing data is deleted. This could include history, autofill and downloads.}other{Your organisation closes Chrome automatically when it isn't used for # minutes. Browsing data is deleted. This could include history, autofill and downloads.}}</translation>
 <translation id="6418662306461808273">Switch to existing Chrome profile?</translation>
 <translation id="6426623519983252346">You'll see a prompt to try <ph name="FEATURE_NAME" /> next time you open Chrome iOS.</translation>
+<translation id="6431496891888891615">You can switch to Gemini originally associated with your Google Account and not managed by <ph name="DOMAIN" />. Switching requires relaunching Chrome.</translation>
 <translation id="6434035853014503219">Thanks for choosing Chrome as your default browser!</translation>
 <translation id="6438015621983209660">Extend Enhanced Safe Browsing with Chrome on your phone</translation>
 <translation id="6442774133615368941">Shop, translate and identify what you see with your camera on the Chrome iOS app</translation>
 <translation id="6446105560007692480">to search with Chrome or customise in <ph name="BEGIN_LINK" />Settings<ph name="END_LINK" /></translation>
-<translation id="6447943657065463998">This managed browser can use a Gemini assistant set up for work by <ph name="DOMAIN" />. It can find info and provide answers grounded in the organisation's files and approved services. Using it with a personal profile may not be recommended. Chat history won't carry over. Switching requires relaunching Chrome.</translation>
 <translation id="6448835208126432197">To select part of the screen in Gemini in Chrome, use keyboard shortcut.</translation>
 <translation id="6473905796280459355">Go to the About Chrome page</translation>
 <translation id="6481963882741794338">Link Chrome and other Google services for personalisation and other purposes</translation>
-<translation id="648319183876919572">Enhanced Safe Browsing does more to protect you against dangerous websites and downloads</translation>
 <translation id="6489302989675808168">On • Chrome can't verify where this extension comes from</translation>
 <translation id="6491330562720922580">QR code to download Chrome browser on mobile devices</translation>
 <translation id="6493527311031785448">Google Chrome is trying to <ph name="AUTHENTICATION_PURPOSE" /></translation>
 <translation id="6497147134301593682">Chrome was automatically closed</translation>
+<translation id="650039555447046671">Chrome will remove AI models from this device. Some sites and Chrome features might not work.</translation>
 <translation id="6506909944137591434">Chrome needs camera permission to create a 3D map of your surroundings</translation>
 <translation id="6515495397637126556"><ph name="PAGE_TITLE" /> – Google Chrome Dev</translation>
-<translation id="6520608191273161151">ChromeOS Flex could not save Chrome data in your Google Account due to an error signing in</translation>
 <translation id="6520670145826811516">To use your location, give Chrome access in <ph name="BEGIN_LINK" />system settings<ph name="END_LINK" /></translation>
 <translation id="652948702951888897">Chrome history</translation>
 <translation id="6532945796722480006">Open Gemini in Chrome Canary</translation>
@@ -635,10 +576,10 @@ Google Chrome is unable to recover your settings.</translation>
 <translation id="659498884637196217">In Google Password Manager on this device</translation>
 <translation id="6612152958212564387">You're not sending usage statistics and crash reports to Google. <ph name="BEGIN_LINK" />Manage<ph name="END_LINK" /></translation>
 <translation id="6613949864921837107">Keep your passwords, bookmarks and history perfectly synced across devices by setting Chrome as your default browser.</translation>
-<translation id="6631524303639368205">Continue where you left off: Chrome restored your tabs from your last session. You can turn this off in</translation>
 <translation id="6632012506031284914">to search with Chrome.</translation>
-<translation id="6632473616050862500">Chrome OS Flex is made possible by additional <ph name="BEGIN_LINK_CROS_OSS" />open-source software<ph name="END_LINK_CROS_OSS" />.</translation>
 <translation id="6634299872736643004">Changes to this setting will be applied once Chrome restarts.</translation>
+<translation id="6644846457769259194">Updating your device (<ph name="PROGRESS_PERCENT" />)</translation>
+<translation id="6659177157954429254">On-device AI is up to date</translation>
 <translation id="6660596345553328257">Sign in to Chrome?</translation>
 <translation id="6664219008737641504">If you forgot your passphrase or want to change this setting, <ph name="SETTINGS_LINK" /> the Chrome data in your account</translation>
 <translation id="6676384891291319759">Access the Internet</translation>
@@ -647,9 +588,8 @@ Google Chrome is unable to recover your settings.</translation>
 <translation id="6706525880530967390">{count,plural, =1{Chrome needs to verify that it's you before some data can be saved in your Google Account and used on all your devices. If you sign out now, this data (1 item) will be deleted.}other{Chrome needs to verify that it's you before some data can be saved in your Google Account and used on all your devices. If you sign out now, this data ({count} items) will be deleted.}}</translation>
 <translation id="6712881677154121168">Download error: <ph name="DOWNLOAD_ERROR" />.</translation>
 <translation id="6718739135284199302">Make Chrome faster</translation>
-<translation id="6723445727540769832">Get the best of Google with the Chrome app on your phone</translation>
 <translation id="6734827584173583205">You haven't visited recently. Chrome removed <ph name="PERMISSION_1" />, <ph name="PERMISSION_2" /> and <ph name="COUNT" /> more.</translation>
-<translation id="6735387454586646204">Chrome OS Flex system</translation>
+<translation id="6737759643107005803">Switch back to Gemini not managed by <ph name="DOMAIN" /></translation>
 <translation id="674891594898436429">Dismiss active search in this tab</translation>
 <translation id="6750954913813541382">To fix spelling errors, Chrome sends the text that you type in the browser to Google</translation>
 <translation id="6760235774835597023">Speeds up sites with Chrome's V8 engine but makes Chrome slightly less resistant to attacks. This setting is on.</translation>
@@ -664,16 +604,14 @@ Google Chrome is unable to recover your settings.</translation>
 <translation id="6877155553248388166">bottom-right corner of search area: right <ph name="RIGHT" />%, bottom <ph name="BOTTOM" />%</translation>
 <translation id="6879791154455204815">Open Search with Chrome</translation>
 <translation id="6881299373831449287">Updating Chrome</translation>
+<translation id="6881997500528805781">Uses device storage. Chrome removes unused AI models after 45 days or when storage is low</translation>
 <translation id="6885412569789873916">Chrome Beta apps</translation>
 <translation id="6893363893008038481">Remove account from Chrome</translation>
-<translation id="689368324615299626">Get the best of Google with the Chrome app on your <ph name="DEVICE_TYPE" /></translation>
 <translation id="6896758677409633944">Copy</translation>
 <translation id="6908182077349113099">Keep your passwords, bookmarks and history perfectly synced across devices. Easily access the features that you know and love by updating your default browser to Chrome.</translation>
 <translation id="6926772305569367352">The 'Google Search in Chrome' button on the toolbar has a new icon. Click it to ask questions as you browse with Google Search in Chrome.</translation>
 <translation id="6930294499209825">Keeps your Google software up to date. If this service is disabled or stopped, your Google software will not be kept up to date, meaning security vulnerabilities that may arise cannot be fixed and features may not work. This service uninstalls itself when there is no Google software using it.</translation>
-<translation id="6933858244219479645">ChromeOS system</translation>
 <translation id="6938166777909186039">To get future Google Chrome updates, you'll need Windows 10 or later. This computer is using Windows 8.1.</translation>
-<translation id="6943584222992551122">This person's browsing data will be deleted from this device. To recover the data, sign in to Chrome as <ph name="USER_EMAIL" />.</translation>
 <translation id="6962628299694876291"><ph name="EXISTING_USER" /> is already signed in. To keep your browsing separate, sign in to Chrome in your own profile as <ph name="USER_EMAIL_ADDRESS" />. You'll also get your passwords and more on all your devices.</translation>
 <translation id="6965382102122355670">OK</translation>
 <translation id="6967962315388095737">Inbound rule for Google Chrome Beta to allow mDNS traffic.</translation>
@@ -685,6 +623,7 @@ Google Chrome is unable to recover your settings.</translation>
 <translation id="7024536598735240744">Unpack error: <ph name="UNPACK_ERROR" />.</translation>
 <translation id="7025800014283535195">You can switch between Chrome profiles here</translation>
 <translation id="7026856149118332950">Click <ph name="BEGIN_BOLD" />Yes<ph name="END_BOLD" /> in the Windows notification to pin Chrome to your taskbar for quick access.</translation>
+<translation id="7033785662379319359">A new, more compact version of on-device AI is ready to use for tasks like summaries, proofreading and more</translation>
 <translation id="7047386856539490735">Are these results useful?</translation>
 <translation id="7051685429025310665">You haven't visited recently. Chrome removed <ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" />.</translation>
 <translation id="7059914902409643750">Make Chrome your own</translation>
@@ -692,26 +631,24 @@ Google Chrome is unable to recover your settings.</translation>
 <translation id="7071827361006050863">Chrome will soon delete browsing data</translation>
 <translation id="7085332316435785646">Choose whether to include Chrome history for more personalised experiences in Google services</translation>
 <translation id="7088681679121566888">Chrome is up to date</translation>
-<translation id="708972073591616506">Take your favourite Google AI tools on the go with Chrome on iOS.</translation>
 <translation id="7096221564931416126">Select any text or image to search with Google Lens</translation>
 <translation id="7098166902387133879">Google Chrome is using your microphone.</translation>
 <translation id="7099479769133613710">Relaunch to update &amp;Chrome OS</translation>
 <translation id="7106741999175697885">Task Manager - Google Chrome</translation>
 <translation id="7121179479711575744">Sign in to Chrome</translation>
+<translation id="7137056136322108339">Get Google’s best safety features on the go, with the Chrome app on your phone</translation>
 <translation id="7140653346177713799">{COUNT,plural, =0{A new update for Chrome is available and will be applied as soon as you relaunch.}=1{A new update for Chrome is available and will be applied as soon as you relaunch. Your Incognito window won't reopen.}other{A new update for Chrome is available and will be applied as soon as you relaunch. Your # Incognito windows won't reopen.}}</translation>
 <translation id="7161904924553537242">Welcome to Google Chrome</translation>
 <translation id="7193885263065350793">Your organisation closes Chrome when it isn't used for <ph name="TIMEOUT_DURATION" />.</translation>
-<translation id="7242029209006116544">You are signing in with a managed account and giving its administrator control over your Google Chrome profile. Your Chrome data, such as your apps, bookmarks, history, passwords and other settings will become permanently tied to <ph name="USER_NAME" />. You will be able to delete this data via the Google Accounts Dashboard, but you will not be able to associate this data with another account. You can optionally create a new profile to keep your existing Chrome data separate. <ph name="LEARN_MORE" /></translation>
+<translation id="7194833607346290233">Get more of your saved Chrome info</translation>
 <translation id="7274402351400635015">You can use Chrome any time that you click links in messages, documents and other apps It will also be pinned to your taskbar.</translation>
 <translation id="7285616922384953075"><ph name="MANAGER" /> manages Chrome</translation>
 <translation id="7285990705317078173">Download Chrome on your phone to track prices and get alerts when the price drops on any site</translation>
 <translation id="7288567540154601580">Tabs and extensions</translation>
 <translation id="7290997427370476749">From the 'Google Search panel' button on the toolbar, you can reopen Google Search panel to ask questions while you browse</translation>
-<translation id="7296210096911315575">Important use and safety information</translation>
 <translation id="7299899569525778554">Search from desktop</translation>
 <translation id="7302361266603927550">Some of your Chrome data hasn't been saved in your Google Account yet. Try waiting a few minutes before signing out. If you sign out now, this data will be deleted.</translation>
 <translation id="7306401458628386911">Begin browsing instantly: Chrome can now launch when Windows starts.</translation>
-<translation id="7308322188646931570">Chrome needs storage access to download files</translation>
 <translation id="7352651011704765696">Something went wrong</translation>
 <translation id="7371412052245999753">Protects Chrome's memory from other applications on your computer.</translation>
 <translation id="7374061268215476070">You can reopen Google Search side panel to ask questions while you browse</translation>
@@ -732,20 +669,16 @@ Google Chrome is unable to recover your settings.</translation>
 <translation id="7481213027396403996">Get Chrome's strongest security</translation>
 <translation id="749228101751499733">While you're signed in, you can use your passwords and more from your Google Account in Chrome. <ph name="SHORTCUT" /> can change your Google services settings.</translation>
 <translation id="7496017508659652909">Chrome preloads pages which makes browsing and searching faster. <ph name="BEGIN_LINK" />Learn more about preload pages<ph name="END_LINK" /></translation>
-<translation id="7510190804000607802">Reminder: The best of Google in your pocket</translation>
+<translation id="7512102939658787283">You're sharing this tab with Google Search</translation>
 <translation id="7514258452813684157">Google updater service</translation>
 <translation id="7515191208480168435">You can pin Google Lens for easy access</translation>
 <translation id="7535429826459677826">Google Chrome Dev</translation>
-<translation id="7543146567111253230">To get this bookmark and more on all your devices, sign in to Chrome</translation>
 <translation id="756134248912568991">Next time you open Chrome on your <ph name="DEVICE_TYPE" />, you'll see a prompt to use tab groups.</translation>
 <translation id="756809126120519699">Cleared Chrome data</translation>
 <translation id="7572537927358445944">Off • Chrome can't verify where this extension comes from</translation>
 <translation id="7583399374488819119"><ph name="COMPANY_NAME" /> installer</translation>
 <translation id="7596160425942761210">You can use Chrome at any time that you click links in messages, documents and other apps</translation>
-<translation id="7606334485649076285">Google Chrome OS Flex</translation>
 <translation id="7627609214560473136">To protect your data, let Chrome remove permissions from sites that you haven't visited recently.</translation>
-<translation id="7629695634924605473">Chrome lets you know if your passwords are ever compromised</translation>
-<translation id="7629898584100520089">AI innovations like skills are saved to your Google Account and managed separately from Chrome Sync</translation>
 <translation id="7641148173327520642">Your system administrator has configured Google Chrome to open <ph name="ALTERNATIVE_BROWSER_NAME" /> to access <ph name="TARGET_URL_HOSTNAME" />.</translation>
 <translation id="7649070708921625228">Help</translation>
 <translation id="7651907282515937834">Chrome Enterprise logo</translation>
@@ -763,7 +696,6 @@ Google Chrome is unable to recover your settings.</translation>
 <translation id="7747138024166251722">The installer couldn't create a temporary directory. Please check for free disk space and permission to install software.</translation>
 <translation id="7748969056734910029">You haven't visited recently. Chrome removed <ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />.</translation>
 <translation id="7759944311003584891">Search with Chrome</translation>
-<translation id="7761834446675418963">Click your name to open Chrome and start browsing.</translation>
 <translation id="7777080907402804672">If an image doesn’t have a useful description, Chrome will try to provide one for you. To create descriptions, images are sent to Google. You can turn this off in settings at any time.</translation>
 <translation id="778331955594035129">Chrome needs location permission for this site</translation>
 <translation id="7787950393032327779">The profile appears to be in use by another Google Chrome process (<ph name="PROCESS_ID" />) on another computer (<ph name="HOST_NAME" />). Chrome has locked the profile so that it doesn't get corrupted. If you are sure no other processes are using this profile, you can unlock the profile and relaunch Chrome.</translation>
@@ -772,7 +704,6 @@ Google Chrome is unable to recover your settings.</translation>
 <translation id="7801699035218095297">Google Chrome is trying to copy passwords. Type your Windows password to allow this.</translation>
 <translation id="7804364787702057554">Your account in Chrome</translation>
 <translation id="7804947029129221742">Your search engine was changed from outside of Chrome. To protect you, Chrome reset it to its original default. <ph name="LEARN_MORE_LINK" /></translation>
-<translation id="7808348361785373670">Remove from Chrome...</translation>
 <translation id="7827099906024714326">Chrome needs to verify that it's you before some data can be saved in your Google Account and used on all your devices. If you sign out now, this data will be deleted.</translation>
 <translation id="7829850924999627855">To get your saved info and more from <ph name="DEVICE" />, sign in to Chrome</translation>
 <translation id="7832314606810669113">To get your bookmarks and more on all your devices, sign in to Chrome. This bookmark will be saved in your Google Account after you sign in.</translation>
@@ -781,39 +712,30 @@ Google Chrome is unable to recover your settings.</translation>
 <translation id="7849037457735762883">Continue where you left off: Chrome can restore your tabs every time you restart. To turn this on, go to</translation>
 <translation id="7868731902994556427"><ph name="EXISTING_USER" /> is already signed in. To keep your browsing separate, sign in to Chrome in your own profile as <ph name="USER_EMAIL_ADDRESS" />. You’ll also get your extensions and more from <ph name="DEVICE" />.</translation>
 <translation id="7869620795354551924">To use your saved passwords, follow the QR code, download Chrome for iOS and sign in to your Google Account</translation>
-<translation id="7872446069773932638">Downloading… <ph name="SECONDS" /> second(s) remaining</translation>
 <translation id="7886087451482920026">Select text with Google Lens</translation>
-<translation id="7890208801193284374">If you share a computer, friends and family can browse separately and set up Chrome just the way they want.</translation>
 <translation id="7896673875602241923">Someone previously signed in to Chrome on this computer as <ph name="ACCOUNT_EMAIL_LAST" />. Please create a new Chrome user to keep your information separate.</translation>
 <translation id="7904213866086517086">Reopen Google Search in side panel</translation>
 <translation id="7904985524660297937">Try Gemini in Google Chrome</translation>
-<translation id="7905880575591690197">ChromeOS could not save Chrome data in your Google Account due to an error signing in</translation>
-<translation id="7917876797003313048">You can manage your signed-in Google Accounts. Your Google Accounts are used for Chrome Browser, Play Store, Gmail and more. If you want to add an account for someone else, like a family member, add a new person to your <ph name="DEVICE_TYPE" /> instead. <ph name="LINK_BEGIN" />Learn more<ph name="LINK_END" /></translation>
 <translation id="7936702483636872823">Chrome blocked this download because the file is deceptive and may make unexpected changes to your device</translation>
 <translation id="7951272445806340501">Chrome OS Flex needs to be restarted to apply the update.</translation>
 <translation id="7959172989483770734">Manage Chrome profiles</translation>
 <translation id="7962410387636238736">This computer will no longer receive Google Chrome updates because Windows XP and Windows Vista are no longer supported</translation>
-<translation id="7988335136512059384">Get price drop alerts on items that you're interested in with the Chrome app on your phone</translation>
 <translation id="8004582292198964060">Browser</translation>
 <translation id="8005666035647241369">To Google Password Manager on this device</translation>
 <translation id="8008534537613507642">Reinstall Chrome</translation>
 <translation id="8009904340233602924">Use Chrome without an account</translation>
-<translation id="8010081455002666927">Auto-detect</translation>
 <translation id="8013993649590906847">If an image doesn’t have a useful description, Chrome will try to provide one for you. To create descriptions, images are sent to Google.</translation>
 <translation id="8019103195866286235">This extension was unpublished by its developer and might be unsafe. Remove it from Chrome so that it can no longer see and change your data on sites that you visit, including your personal info.</translation>
-<translation id="8038678618803403071">Access all of your Google favourites with Chrome on your <ph name="DEVICE_TYPE" /></translation>
 <translation id="8040768861829554732">An extension wants you to sign in to Chrome</translation>
-<translation id="8041795619940733262">Ask Google<ph name="LINE_BREAK" />about this tab</translation>
 <translation id="80471789339884597">Thanks for installing. You must restart all your browsers before using <ph name="BUNDLE_NAME" />.</translation>
 <translation id="8064015586118426197">Chrome OS Flex</translation>
 <translation id="8064965390968184078">1. Click <ph name="BUTTON_LABEL" /> below
 2. Click <ph name="BUTTON_2" /> in your Windows settings
 3. Click <ph name="BUTTON_3" /> in the Windows notification to pin Chrome to your taskbar for quick access</translation>
-<translation id="8066474819446975249">Relaunch Chrome to switch</translation>
-<translation id="8069447462453318634">Select 'Pin to toolbar'</translation>
 <translation id="8074398340364918139">To search a specific Chrome feature or extension, type its shortcut in the address bar, followed by your selected keyboard key</translation>
 <translation id="8077579734294125741">Other Chrome profiles</translation>
 <translation id="8086881907087796310">Installation failed because your computer does not meet the minimum hardware requirements.</translation>
+<translation id="8095439028686936591">ChromeOS is up to date</translation>
 <translation id="8110438089258398864">You can reopen Google Search AI Mode to ask questions while you browse</translation>
 <translation id="8113883687556086139">Verify that it's you to use and save Chrome data in your account, <ph name="ACCOUNT_EMAIL" /></translation>
 <translation id="8115695070094288807">Making Chrome yours…</translation>
@@ -822,14 +744,13 @@ Google Chrome is unable to recover your settings.</translation>
 <translation id="8129812357326543296">About &amp;Google Chrome</translation>
 <translation id="813913629614996137">Initialising...</translation>
 <translation id="8162006532256575008">Use Chrome without an account</translation>
-<translation id="8172231188687329735">Get the Chrome app to save passwords on the go</translation>
 <translation id="8177472873527554730">Can't find content in page</translation>
 <translation id="818985547157682832">The 'Google Search AI Mode' button on the toolbar has a new icon. Click it to ask questions as you browse with Google Search AI Mode.</translation>
 <translation id="8196526165798579689">Search with Chrome Dev</translation>
-<translation id="8203105157044679380">Google Search panel</translation>
 <translation id="8221491193165283816">You usually block notifications. To let this site notify you, click here.</translation>
 <translation id="8227493674161801700">Search with Chrome Beta</translation>
 <translation id="8233224921566021881">Chrome needs access to your local network to discover and use nearby devices</translation>
+<translation id="8244830263498179936">You're missing out on new features and security fixes. To update Chrome, use your package manager.</translation>
 <translation id="8253851811470049684">Open links in Chrome from any app and keep the browser accessible on your taskbar</translation>
 <translation id="8255190535488645436">Google Chrome is using your camera and microphone.</translation>
 <translation id="8260086374035800939">If Gemini in Chrome is open, the side panel stays open when creating new tabs</translation>
@@ -837,34 +758,29 @@ Google Chrome is unable to recover your settings.</translation>
 <translation id="8286862437124483331">Google Chrome is trying to show passwords. Type your Windows password to allow this.</translation>
 <translation id="8291415872436043161">Download Chrome</translation>
 <translation id="829923460755755423">Add a shortcut to Google Password Manager</translation>
+<translation id="8302613214059692501">{NUM_TABS,plural, =1{Share tab with Google Search}other{Share # tabs with Google Search}}</translation>
 <translation id="8313851650939857356">Startup error: <ph name="STARTUP_ERROR" />.</translation>
 <translation id="8321058241987390452">Success! You can now easily ask questions as you browse with Google Search panel</translation>
-<translation id="8321888067342493336">Save as image</translation>
 <translation id="8336463659890584292">When a site asks to privately preload links on their page, Chrome uses Google servers. This hides your identity from the preloaded site, but Google learns what sites get preloaded.</translation>
 <translation id="8342675569599923794">This file is dangerous, so Chrome has blocked it.</translation>
 <translation id="835927394551949760">Ask Google</translation>
 <translation id="8362914115861174987">Translate to</translation>
 <translation id="8366770919198174997">Reduces performance but makes Chrome more resistant to attacks</translation>
-<translation id="8367705492654390392">Ask anything</translation>
 <translation id="8367950957770994118">Quickly open Gemini in Chrome whenever you need it</translation>
 <translation id="8370517070665726704">Copyright <ph name="YEAR" /> Google LLC. All rights reserved.</translation>
 <translation id="8370748943308169953">QR code to sign in to Chrome as <ph name="USER_NAME" /></translation>
 <translation id="8374507495134902558">An <ph name="IMPORTANT_UPDATE" /> is ready. You can relaunch now or set Chrome to update the next time that your screen remains on and unused for <ph name="IDLE_DURATION" />.</translation>
-<translation id="8376752431516546391">Google Search side panel</translation>
-<translation id="8377158135256176353">Toggle Gemini in Chrome Canary</translation>
 <translation id="8380754585531979907">Use your keyboard to navigate between Gemini in Chrome and your open tab.</translation>
 <translation id="8387459386171870978">Continue using Chrome</translation>
 <translation id="8394720698884623075">Checks URLs with a list of unsafe sites stored in Chrome</translation>
 <translation id="8402881611069691789">{COUNT,plural, =1{Chrome is done updating. You can use the latest version as soon as you relaunch. Your current tabs will then reopen. There is an Incognito or Isolated Window open. It won't reopen after you relaunch.}other{Chrome is done updating. You can use the latest version as soon as you relaunch. Your current tabs will then reopen. There are # Incognito and Isolated Windows open across profiles. They won't reopen after you relaunch.}}</translation>
 <translation id="8403038600646341038">Chrome logo inside a computer screen.</translation>
 <translation id="8406687098231754303">From the 'Google Search in side panel' button on the toolbar, you can reopen Google Search in side panel to ask questions while you browse</translation>
-<translation id="8418845734693287262">Chrome OS could not sync your data because your account sign-in details are out of date.</translation>
 <translation id="842386925677997438">Chrome’s safety tools</translation>
 <translation id="8425765582779547329">To stay safer online with your parent's choices, sign in to Chrome</translation>
 <translation id="842852285618875960">You reached Google Chrome's limit of <ph name="BOOKMARK_LIMIT" /> bookmarks, so some of your bookmarks haven't been saved in your Google Account yet.
 
 New bookmarks can't be saved in your account until you delete some. If you sign out now, unsaved bookmarks will be deleted.</translation>
-<translation id="8458117863387545390">Get Chrome on your phone</translation>
 <translation id="8467931559764188481">Dismiss active Google Search</translation>
 <translation id="848851325211467878">Signed in as <ph name="USER_NAME" />, <ph name="USER_EMAIL" />, Google membership. Open the account menu</translation>
 <translation id="8496177819998570653">Google P&amp;assword Manager</translation>
@@ -877,6 +793,7 @@ New bookmarks can't be saved in your account until you delete some. If you sign 
 <translation id="8533056045953418157">Set Google Chrome as your default PDF viewer</translation>
 <translation id="854593887324189900">Search this image with Google Lens</translation>
 <translation id="8555465886620020932">Service error: <ph name="SERVICE_ERROR" />.</translation>
+<translation id="8563392812123748563">When you use the same account in Chrome on all your devices, you can get more of your data and pick up where you left off.</translation>
 <translation id="8564408666201523086">Success! You can now easily ask questions as you browse with Google Search in side panel</translation>
 <translation id="856656450041460113">Search language list</translation>
 <translation id="8568499811906962479">You can pin Google Search panel to ask questions as you browse</translation>
@@ -888,7 +805,6 @@ New bookmarks can't be saved in your account until you delete some. If you sign 
 <translation id="8624541899164515475">Settings, opens in new tab.</translation>
 <translation id="8625237574518804553">{0,plural, =1{Chrome will relaunch in 1 minute}other{Chrome will relaunch in # minutes}}</translation>
 <translation id="8637932705841171563">To share your window, allow screen recording for Chrome in System Settings</translation>
-<translation id="8642497536370021917">To make sure that you can always use and save Chrome data in your Google Account, verify that it's you</translation>
 <translation id="8656634243791296665">Open Gemini in Chrome Dev</translation>
 <translation id="8669527147644353129">Google Chrome Helper</translation>
 <translation id="8679801911857917785">It also controls what page is shown when you start Chrome.</translation>
@@ -898,6 +814,7 @@ New bookmarks can't be saved in your account until you delete some. If you sign 
 <translation id="8712767363896337380">Nearly up to date! Relaunch Chrome to finish updating.</translation>
 <translation id="8717554232729236539"><ph name="EXISTING_USER" /> is already signed in. To keep your browsing separate, sign in to Chrome in your own profile as <ph name="USER_EMAIL_ADDRESS" />. You'll also get your reading list and more from <ph name="DEVICE" />.</translation>
 <translation id="8718062187489036808">Sign out of Chrome</translation>
+<translation id="872566061310308038">{NUM_TABS,plural, =1{Share tab with Google Search}other{Share # tabs with Google Search}}</translation>
 <translation id="873133009373065397">Google Chrome cannot determine or set the default browser</translation>
 <translation id="8747073452963259673">bottom-left corner of search area: left <ph name="LEFT" />%, bottom <ph name="BOTTOM" />%</translation>
 <translation id="8748735421235723888">Chrome frees up memory from inactive tabs. This gives active tabs and other apps more computer resources and keeps Chrome fast. Your inactive tabs automatically become active again when you go back to them. <ph name="BEGIN_LINK" />Learn more about Memory Saver<ph name="END_LINK" /></translation>
@@ -918,10 +835,8 @@ New bookmarks can't be saved in your account until you delete some. If you sign 
 <translation id="8865415417596392024">Chrome data in your account</translation>
 <translation id="8897637834206928776">New icon, same shortcut: Click to ask questions as you browse with Google Search in side panel.</translation>
 <translation id="8914504000324227558">Relaunch Chrome</translation>
-<translation id="8920304659326707347">Pick up right where you left off with Chrome on iOS.</translation>
 <translation id="8922998289262614701">Remove this app's data from Chrome</translation>
 <translation id="8925636929359899517">We use info to improve this service. See <ph name="BEGIN_LINK1" />Privacy Policy<ph name="END_LINK1" /> and <ph name="BEGIN_LINK2" />Terms of Service<ph name="END_LINK2" />.</translation>
-<translation id="8936233353620149764">Toggle Gemini in Chrome</translation>
 <translation id="8944232836376404813">This action will:
           <ph name="LINE_BREAKS" />
             • Reset your startup page, new tab page, search engine and pinned tabs
@@ -946,18 +861,14 @@ New bookmarks can't be saved in your account until you delete some. If you sign 
 <translation id="9090566250983691233">Learn why Chrome blocks some files</translation>
 <translation id="9106236359747881194">Select text to search</translation>
 <translation id="911206726377975832">Also delete your browsing data?</translation>
-<translation id="9134482777260927479">Homework help</translation>
 <translation id="9138603949443464873">To apply your changes, relaunch Chrome</translation>
 <translation id="9148058034647219655">Exit</translation>
-<translation id="9150331942025550505">Get the power of AI when you use the Chrome app on your <ph name="DEVICE_TYPE" /></translation>
-<translation id="919706545465235479">Update Chrome to start sync</translation>
+<translation id="9199638038421375114">You can always manage your account in Chrome from this menu.</translation>
 <translation id="9210313013767007472"><ph name="USER_NAME_OR_EMAIL" />. Google membership.</translation>
 <translation id="922152298093051471">Customise Chrome</translation>
 <translation id="93760716455950538">Restart Chrome OS Flex</translation>
-<translation id="943390475793766444">Chrome recommends scanning this file because it may be dangerous.</translation>
+<translation id="942523836246905265">{NUM_TABS,plural, =1{Unshare tab with Google Search}other{Unshare # tabs with Google Search}}</translation>
 <translation id="945522503751344254">Send feedback</translation>
-<translation id="973195869036269770">ChromeOS could not save Chrome data in your Google Account because your account sign-in details are out of date</translation>
 <translation id="983803489796659991">Installation failed because the update server does not have any hash data for the application.</translation>
-<translation id="989369509083708165">Google Chrome is your default browser</translation>
 <translation id="989816563149873169"><ph name="SHORTCUT" /> can switch between Chrome profiles</translation>
 </translationbundle>

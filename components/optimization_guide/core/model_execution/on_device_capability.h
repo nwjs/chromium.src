@@ -347,6 +347,9 @@ class OnDeviceSession {
   // Return the capabilities for the current session.
   virtual on_device_model::Capabilities GetCapabilities() const = 0;
 
+  // Returns the base model backing this session, or `kUnknown`.
+  virtual OnDeviceBaseModel GetBaseModel() const;
+
   // Returns the feature_metadata from the
   // OnDeviceModelExecutionFeatureConfig.
   virtual const proto::Any& GetOnDeviceFeatureMetadata() const = 0;
@@ -361,35 +364,85 @@ class OnDeviceSession {
   virtual void SetPriority(on_device_model::mojom::Priority priority) = 0;
 };
 
-// Interface for managing and controlling installed on-device models.
+// Interface for managing, observing, and controlling on-device models.
 class OnDeviceModelControl {
  public:
-  // A base model whose weights component is installed on disk.
-  struct InstalledModel {
-    bool operator==(const InstalledModel& other) const = default;
+  // Persistent base model status in prefs; do not renumber.
+  enum class ModelInstallState {
+    // Never completed installation (including initial registration/download).
+    kNeverInstalled = 0,
+    // Model weights are ready on disk (`OnAssetReady()`).
+    kInstalled = 1,
+    // Previously installed and later uninstalled.
+    kUninstalled = 2,
+    // Previously installed and retired as obsolete by a manifest update.
+    kUninstalledObsolete = 3,
+    kMaxValue = kUninstalledObsolete,
+  };
 
-    // Identifier of the installed base model.
+  // Observes base model lifecycle events without replaying history.
+  class Observer : public base::CheckedObserver {
+   public:
+    // Called when a newly downloaded `base_model` transitions to `kInstalled`.
+    virtual void OnModelInstalled(OnDeviceBaseModel base_model);
+    // Called when an installed `base_model` finishes uninstalling.
+    virtual void OnModelUninstalled(OnDeviceBaseModel base_model);
+  };
+
+  // Installation status of a base model supported by the current manifest.
+  // LINT.IfChange(OnDeviceModelStatus)
+  enum class ModelStatus {
+    // Model is downloaded on disk and ready to serve requests.
+    kReady = 0,
+    // Model is supported on this device and available to be downloaded.
+    kDownloadable = 1,
+    // Model is being downloaded for the first time.
+    kDownloading = 2,
+    // A new version of an already-installed model is being downloaded.
+    kUpdating = 3,
+  };
+  // LINT.ThenChange(//chrome/browser/resources/settings/ai_page/on_device_ai_browser_proxy.ts:OnDeviceModelStatus)
+
+  // Information about a base model in the manifest.
+  struct ModelInfo {
+    bool operator==(const ModelInfo& other) const = default;
+
+    // Identifier of the base model.
     OnDeviceBaseModel base_model = OnDeviceBaseModel::kUnknown;
+    // Current installation status of the model.
+    ModelStatus status = ModelStatus::kReady;
     // Disk size of the installed base model directory in bytes (computed via
-    // base::ComputeDirectorySize()).
+    // base::ComputeDirectorySize()), or 0 if `status` is not `kReady`.
     uint64_t size_bytes = 0;
   };
-  using InstalledModelsCallback =
-      base::OnceCallback<void(std::vector<InstalledModel>)>;
+  using ModelsCallback = base::OnceCallback<void(std::vector<ModelInfo>)>;
 
   virtual ~OnDeviceModelControl() = default;
 
   // Uninstalls all downloaded on-device models and clears their usage history.
   virtual void UninstallModels() = 0;
 
-  // Uninstalls a specific base model capability identified by `model_asset_id`
-  // along with any dependent adaptations and unshared safety models.
-  virtual void UninstallCapability(const std::string& model_asset_id) = 0;
+  // Installs a specific base model capability identified by `base_model` along
+  // with any dependent adaptations and safety models. No-op unless the model
+  // is currently in `kDownloadable` status.
+  virtual void InstallCapability(OnDeviceBaseModel base_model) = 0;
+
+  // Uninstalls a specific base model capability identified by `base_model`
+  // along with any dependent adaptations and unshared safety models. No-op
+  // unless the model is currently in `kReady` status.
+  virtual void UninstallCapability(OnDeviceBaseModel base_model) = 0;
 
   // Waits for broker initialization (raising manifest load priority), then
-  // replies on the calling sequence with installed base models and their sizes
-  // already computed.
-  virtual void GetInstalledModels(InstalledModelsCallback callback) = 0;
+  // replies on the calling sequence with supported base models, their status,
+  // and their sizes (for `kReady` models) already computed.
+  virtual void GetModels(ModelsCallback callback) = 0;
+
+  // Returns the ledger-tracked installation status for `base_model`.
+  virtual ModelInstallState GetModelInstallState(
+      OnDeviceBaseModel base_model) const = 0;
+
+  virtual void AddObserver(Observer* observer) = 0;
+  virtual void RemoveObserver(Observer* observer) = 0;
 };
 
 // Provides capability information about the on-device models to be served by

@@ -7,13 +7,20 @@
 #include <stdint.h>
 
 #include <memory>
+#include <optional>
 #include <set>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/i18n/icubridge/date_time_formatter.h"
+#include "base/i18n/icubridge/icu_bridge.h"
+#include "base/i18n/time_formatting.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
@@ -30,13 +37,22 @@
 #include "build/build_config.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/critical_actions/critical_action_factory.h"
+#include "chrome/browser/glic/glic_profile_manager.h"
+#include "chrome/browser/glic/public/glic_enabling.h"
+#include "chrome/browser/glic/public/glic_invoke_options.h"
+#include "chrome/browser/glic/public/glic_keyed_service_factory.h"
+#include "chrome/browser/glic/test_support/mock_glic_keyed_service.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/hats/hats_service_factory.h"
 #include "chrome/browser/ui/hats/mock_hats_service.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/common/chrome_features.h"
+#include "chrome/common/glic_enums.mojom.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
+#include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
+#include "chrome/test/base/testing_profile_manager.h"
 #include "components/critical_actions/core/browser/critical_action_service.h"
 #include "components/critical_actions/core/browser/critical_action_types.h"
 #include "components/critical_actions/core/browser/features.h"
@@ -45,18 +61,27 @@
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/history/core/test/history_service_test_util.h"
+#include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/sync/base/data_type.h"
+#include "components/tabs/public/mock_tab_interface.h"
+#include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/page_navigator.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/test/test_web_ui.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "mojo/public/cpp/test_support/test_utils.h"
 #include "net/http/http_status_code.h"
 #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/l10n/time_format.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/window_open_disposition.h"
 #include "ui/webui/resources/cr_components/history/history.mojom.h"
 #include "url/gurl.h"
 
@@ -74,6 +99,7 @@ class MockBrowsingHistoryService : public BrowsingHistoryService {
               GetSyncedDevicesForFiltering,
               (),
               (const, override));
+  MOCK_METHOD(void, RetryPendingWebHistoryNow, (), (override));
 };
 
 namespace {
@@ -108,6 +134,10 @@ class MockHistoryPage : public history::mojom::Page {
   MOCK_METHOD(void,
               SendAccountInfo,
               (history::mojom::AccountInfoPtr),
+              (override));
+  MOCK_METHOD(void,
+              OnIdentityStateChanged,
+              (history::mojom::HistoryIdentityStatePtr),
               (override));
 
  private:
@@ -146,6 +176,29 @@ class BrowsingHistoryHandlerWithWebUIForTesting
   base::SimpleTestClock test_clock_;
 };
 
+class ScopedMockWebContentsDelegate : public content::WebContentsDelegate {
+ public:
+  explicit ScopedMockWebContentsDelegate(content::WebContents* web_contents)
+      : web_contents_(web_contents) {
+    web_contents_->SetDelegate(this);
+  }
+  ~ScopedMockWebContentsDelegate() override {
+    web_contents_->SetDelegate(nullptr);
+  }
+
+  // content::WebContentsDelegate:
+  MOCK_METHOD(content::WebContents*,
+              OpenURLFromTab,
+              (content::WebContents * source,
+               const content::OpenURLParams& params,
+               base::OnceCallback<void(content::NavigationHandle&)>
+                   navigation_handle_callback),
+              (override));
+
+ private:
+  raw_ptr<content::WebContents> web_contents_;
+};
+
 }  // namespace
 
 class BrowsingHistoryHandlerTest : public ChromeRenderViewHostTestHarness {
@@ -157,7 +210,7 @@ class BrowsingHistoryHandlerTest : public ChromeRenderViewHostTestHarness {
     web_ui_->set_web_contents(web_contents());
 
     handler_ = std::make_unique<BrowsingHistoryHandlerWithWebUIForTesting>(
-        mojo::PendingReceiver<history::mojom::PageHandler>(), profile(),
+        handler_remote_.BindNewPipeAndPassReceiver(), profile(),
         web_contents());
 
     mock_page_ = std::make_unique<MockHistoryPage>();
@@ -217,11 +270,12 @@ class BrowsingHistoryHandlerTest : public ChromeRenderViewHostTestHarness {
   mojom::QueryResultPtr RunQueryHistory(
       const std::string& query,
       std::optional<base::Time> begin_time = std::nullopt,
-      std::optional<base::Time> end_time = std::nullopt) {
+      std::optional<base::Time> end_time = std::nullopt,
+      const std::string& domain = "") {
     mojom::QueryResultPtr history_query_results;
     base::RunLoop run_loop;
     handler_->QueryHistory(
-        query, 150, begin_time, end_time, true, true, {},
+        query, 150, begin_time, end_time, true, true, {}, domain,
         base::BindLambdaForTesting([&](history::mojom::QueryResultPtr result) {
           history_query_results = std::move(result);
           run_loop.Quit();
@@ -231,6 +285,7 @@ class BrowsingHistoryHandlerTest : public ChromeRenderViewHostTestHarness {
   }
 
   void TearDown() override {
+    handler_remote_.reset();
     handler_.reset();
     web_ui_.reset();
     mock_page_.reset();
@@ -249,105 +304,17 @@ class BrowsingHistoryHandlerTest : public ChromeRenderViewHostTestHarness {
   BrowsingHistoryHandlerWithWebUIForTesting* handler() {
     return handler_.get();
   }
+  mojo::Remote<history::mojom::PageHandler>& handler_remote() {
+    return handler_remote_;
+  }
   MockHistoryPage* mock_page() { return mock_page_.get(); }
 
  private:
   std::unique_ptr<content::TestWebUI> web_ui_;
+  mojo::Remote<history::mojom::PageHandler> handler_remote_;
   std::unique_ptr<BrowsingHistoryHandlerWithWebUIForTesting> handler_;
   std::unique_ptr<MockHistoryPage> mock_page_;
 };
-
-TEST_F(BrowsingHistoryHandlerTest, HostnameSuffixParameter) {
-  std::u16string query = u"";
-  QueryOptions options;
-  options.hostname_suffix = "www.chromium.org";
-  MockHistoryServiceCall(query, options);
-
-  auto results_mojom = RunQueryHistory("host:www.chromium.org");
-  EXPECT_EQ("www.chromium.org", results_mojom->info->term);
-}
-
-TEST_F(BrowsingHistoryHandlerTest, WithoutHostnameSuffixParameter) {
-  std::u16string query = u"www.chromium.org";
-  QueryOptions options;
-  MockHistoryServiceCall(query, options);
-
-  auto results_mojom = RunQueryHistory("www.chromium.org");
-  EXPECT_EQ("www.chromium.org", results_mojom->info->term);
-}
-
-TEST_F(BrowsingHistoryHandlerTest, MisplacedHostnameSuffixParameter) {
-  {
-    std::u16string query = u"whost:ww.chromium.org";
-    QueryOptions options;
-    MockHistoryServiceCall(query, options);
-
-    RunQueryHistory("whost:ww.chromium.org");
-  }
-
-  {
-    std::u16string query = u"www.chromium.orghost:";
-    QueryOptions options;
-    MockHistoryServiceCall(query, options);
-
-    RunQueryHistory("www.chromium.orghost:");
-  }
-}
-
-TEST_F(BrowsingHistoryHandlerTest, HostnameSuffixParameterAndTextQuery) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(
-      history::kBrowsingHistoryImprovedHostnameSuffixMatching);
-
-  {
-    std::u16string query = u"some-text";
-    QueryOptions options;
-    options.hostname_suffix = "example.com";
-    MockHistoryServiceCall(query, options);
-
-    auto results_mojom = RunQueryHistory("host:example.com some-text");
-    EXPECT_EQ("some-text", results_mojom->info->term);
-  }
-
-  {
-    std::u16string query = u"some-text some-other-text";
-    QueryOptions options;
-    options.hostname_suffix = "example.com";
-    MockHistoryServiceCall(query, options);
-
-    auto results_mojom =
-        RunQueryHistory("some-text host:example.com some-other-text");
-    EXPECT_EQ("some-text some-other-text", results_mojom->info->term);
-  }
-}
-
-TEST_F(BrowsingHistoryHandlerTest,
-       HostnameSuffixParameterAndTextQueryImprovedMatchingDisabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(
-      history::kBrowsingHistoryImprovedHostnameSuffixMatching);
-
-  {
-    // Legacy logic treats the entire rest of the string as the host.
-    std::u16string query = u"";
-    QueryOptions options;
-    options.hostname_suffix = "example.com some-text";
-    MockHistoryServiceCall(query, options);
-
-    auto results_mojom = RunQueryHistory("host:example.com some-text");
-    EXPECT_EQ("example.com some-text", results_mojom->info->term);
-  }
-
-  {
-    // If "host:" is not at index 0, legacy logic does not recognize it.
-    std::u16string query = u"some-text host:example.com";
-    QueryOptions options;
-    MockHistoryServiceCall(query, options);
-
-    auto results_mojom = RunQueryHistory("some-text host:example.com");
-    EXPECT_EQ("some-text host:example.com", results_mojom->info->term);
-  }
-}
 
 TEST_F(BrowsingHistoryHandlerTest, BeginTimestamp) {
   {
@@ -496,6 +463,11 @@ TEST_F(BrowsingHistoryHandlerTest, IncludeActorVisits) {
   RunQueryHistory("test");
 }
 
+TEST_F(BrowsingHistoryHandlerTest, RetryPendingWebHistoryNow) {
+  EXPECT_CALL(*handler()->mock_service(), RetryPendingWebHistoryNow()).Times(1);
+  handler()->RetryPendingWebHistoryNow();
+}
+
 #if !BUILDFLAG(IS_ANDROID)
 TEST_F(BrowsingHistoryHandlerTest, QueryHistoryMojoOptionMapping) {
   EXPECT_CALL(
@@ -508,7 +480,7 @@ TEST_F(BrowsingHistoryHandlerTest, QueryHistoryMojoOptionMapping) {
   handler()->QueryHistory("query", 150, std::nullopt, std::nullopt,
                           /*include_user_visits=*/false,
                           /*include_actor_visits=*/true,
-                          /*client_ids=*/{}, base::DoNothing());
+                          /*client_ids=*/{}, /*domain=*/"", base::DoNothing());
 }
 #endif
 
@@ -526,7 +498,7 @@ TEST_F(BrowsingHistoryHandlerTest, QueryHistoryWithActorOnly) {
   handler()->QueryHistory("test_query", 150, std::nullopt, std::nullopt,
                           /*include_user_visits=*/false,
                           /*include_actor_visits=*/true,
-                          /*client_ids=*/{}, base::DoNothing());
+                          /*client_ids=*/{}, /*domain=*/"", base::DoNothing());
 }
 
 TEST_F(BrowsingHistoryHandlerTest, QueryHistoryWithUserOnly) {
@@ -543,7 +515,7 @@ TEST_F(BrowsingHistoryHandlerTest, QueryHistoryWithUserOnly) {
   handler()->QueryHistory("test_query", 150, std::nullopt, std::nullopt,
                           /*include_user_visits=*/true,
                           /*include_actor_visits=*/false,
-                          /*client_ids=*/{}, base::DoNothing());
+                          /*client_ids=*/{}, /*domain=*/"", base::DoNothing());
 }
 
 TEST_F(BrowsingHistoryHandlerTest, QueryHistoryWithBothVisits) {
@@ -560,7 +532,7 @@ TEST_F(BrowsingHistoryHandlerTest, QueryHistoryWithBothVisits) {
   handler()->QueryHistory("test_query", 150, std::nullopt, std::nullopt,
                           /*include_user_visits=*/true,
                           /*include_actor_visits=*/true,
-                          /*client_ids=*/{}, base::DoNothing());
+                          /*client_ids=*/{}, /*domain=*/"", base::DoNothing());
 }
 
 TEST_F(BrowsingHistoryHandlerTest, QueryHistoryWithClientIds) {
@@ -576,7 +548,93 @@ TEST_F(BrowsingHistoryHandlerTest, QueryHistoryWithClientIds) {
   handler()->QueryHistory("test_query", 150, std::nullopt, std::nullopt,
                           /*include_user_visits=*/true,
                           /*include_actor_visits=*/true, kClientIds,
-                          base::DoNothing());
+                          /*domain=*/"", base::DoNothing());
+}
+
+TEST_F(BrowsingHistoryHandlerTest, DateRelativeDay) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(features::kHistoryPageRefresh);
+
+  const base::Time now = PretendNow();
+  BrowsingHistoryService::HistoryEntry today_entry;
+  today_entry.url = GURL("http://today.com");
+  today_entry.time = now - base::Hours(1);
+  BrowsingHistoryService::HistoryEntry older_entry;
+  older_entry.url = GURL("http://older.com");
+  older_entry.time = now - base::Days(5);
+
+  QueryOptions options;
+  MockHistoryServiceCall(u"", options, {today_entry, older_entry});
+  auto results_mojom = RunQueryHistory("");
+  ASSERT_EQ(2u, results_mojom->value.size());
+
+  // Today and yesterday: the relative day followed by the full date.
+  EXPECT_EQ(
+      l10n_util::GetStringFUTF8(
+          IDS_HISTORY_DATE_WITH_RELATIVE_TIME,
+          ui::TimeFormat::RelativeDate(today_entry.time, now.LocalMidnight()),
+          base::TimeFormatFriendlyDate(today_entry.time)),
+      results_mojom->value[0]->date_relative_day);
+
+  // Older days: the full date.
+  EXPECT_EQ(base::UTF16ToUTF8(base::TimeFormatFriendlyDate(older_entry.time)),
+            results_mojom->value[1]->date_relative_day);
+}
+
+TEST_F(BrowsingHistoryHandlerTest, DateRelativeDayWithHistoryPageRefresh) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {features::kWebuiRefresh2026, features::kHistoryPageRefresh}, {});
+
+  // Late in the year, so that there are older days of the same year.
+  const base::Time now = PretendNow() + base::Days(300);
+  handler()->test_clock()->SetNow(now);
+  BrowsingHistoryService::HistoryEntry today_entry;
+  today_entry.url = GURL("http://today.com");
+  today_entry.time = now - base::Hours(1);
+  BrowsingHistoryService::HistoryEntry yesterday_entry;
+  yesterday_entry.url = GURL("http://yesterday.com");
+  yesterday_entry.time = now - base::Days(1);
+  BrowsingHistoryService::HistoryEntry same_year_entry;
+  same_year_entry.url = GURL("http://same-year.com");
+  same_year_entry.time = now - base::Days(5);
+  BrowsingHistoryService::HistoryEntry previous_year_entry;
+  previous_year_entry.url = GURL("http://previous-year.com");
+  previous_year_entry.time = now - base::Days(400);
+
+  QueryOptions options;
+  MockHistoryServiceCall(
+      u"", options,
+      {today_entry, yesterday_entry, same_year_entry, previous_year_entry});
+  auto results_mojom = RunQueryHistory("");
+  ASSERT_EQ(4u, results_mojom->value.size());
+
+  // Today and yesterday: the relative day only.
+  EXPECT_EQ(base::UTF16ToUTF8(ui::TimeFormat::RelativeDate(
+                today_entry.time, now.LocalMidnight())),
+            results_mojom->value[0]->date_relative_day);
+  EXPECT_EQ(base::UTF16ToUTF8(ui::TimeFormat::RelativeDate(
+                yesterday_entry.time, now.LocalMidnight())),
+            results_mojom->value[1]->date_relative_day);
+
+  // Older days: the weekday followed by the date, which has the year only for
+  // the days of earlier years.
+  const auto& formatter =
+      base::i18n::IcuBridge::GetInstance().date_time_formatter();
+  EXPECT_EQ(l10n_util::GetStringFUTF8(
+                IDS_HISTORY_WEEKDAY_WITH_DATE,
+                formatter.Format(same_year_entry.time,
+                                 base::i18n::datetime_options::E::Long()),
+                formatter.Format(same_year_entry.time,
+                                 base::i18n::datetime_options::MD::Long())),
+            results_mojom->value[2]->date_relative_day);
+  EXPECT_EQ(l10n_util::GetStringFUTF8(
+                IDS_HISTORY_WEEKDAY_WITH_DATE,
+                formatter.Format(previous_year_entry.time,
+                                 base::i18n::datetime_options::E::Long()),
+                formatter.Format(previous_year_entry.time,
+                                 base::i18n::datetime_options::YMD::Long())),
+            results_mojom->value[3]->date_relative_day);
 }
 
 // Regression test for crbug.com/582436669. Destroying the handler while a
@@ -593,10 +651,280 @@ TEST_F(BrowsingHistoryHandlerTest, DestroyWithPendingQueryHistoryOnBoundPipe) {
   remote->QueryHistory("", 150, std::nullopt, std::nullopt,
                        /*include_user_visits=*/true,
                        /*include_actor_visits=*/true,
-                       /*client_ids=*/{}, base::DoNothing());
+                       /*client_ids=*/{}, /*domain=*/"", base::DoNothing());
   remote.FlushForTesting();
 
   handler.reset();
+}
+
+TEST_F(BrowsingHistoryHandlerTest, NavigateToUrlDispositions) {
+  ScopedMockWebContentsDelegate mock_delegate(web_contents());
+  const GURL kUrl("https://www.example.com/");
+
+  // Plain click with `open_in_new_tab = false` navigates current tab.
+  EXPECT_CALL(
+      mock_delegate,
+      OpenURLFromTab(
+          web_contents(),
+          testing::AllOf(
+              testing::Field(&content::OpenURLParams::url, kUrl),
+              testing::Field(&content::OpenURLParams::disposition,
+                             WindowOpenDisposition::kCurrentTab),
+              testing::Field(&content::OpenURLParams::is_renderer_initiated,
+                             false)),
+          _))
+      .WillOnce(testing::Return(nullptr));
+  handler_remote()->NavigateToUrl(kUrl, /*open_in_new_tab=*/false,
+                                  ui::mojom::ClickModifiers::New());
+  handler_remote().FlushForTesting();
+
+  // Plain click with `open_in_new_tab = true` opens a new foreground tab.
+  EXPECT_CALL(mock_delegate,
+              OpenURLFromTab(
+                  web_contents(),
+                  testing::AllOf(
+                      testing::Field(&content::OpenURLParams::url, kUrl),
+                      testing::Field(&content::OpenURLParams::disposition,
+                                     WindowOpenDisposition::kNewForegroundTab)),
+                  _))
+      .WillOnce(testing::Return(nullptr));
+  handler_remote()->NavigateToUrl(kUrl, /*open_in_new_tab=*/true,
+                                  ui::mojom::ClickModifiers::New());
+  handler_remote().FlushForTesting();
+
+  // Middle click opens a new background tab.
+  EXPECT_CALL(mock_delegate,
+              OpenURLFromTab(
+                  web_contents(),
+                  testing::AllOf(
+                      testing::Field(&content::OpenURLParams::url, kUrl),
+                      testing::Field(&content::OpenURLParams::disposition,
+                                     WindowOpenDisposition::kNewBackgroundTab)),
+                  _))
+      .WillOnce(testing::Return(nullptr));
+  auto middle_click = ui::mojom::ClickModifiers::New();
+  middle_click->middle_button = true;
+  handler_remote()->NavigateToUrl(kUrl, /*open_in_new_tab=*/false,
+                                  std::move(middle_click));
+  handler_remote().FlushForTesting();
+
+  // Shift + middle click opens a new foreground tab.
+  EXPECT_CALL(mock_delegate,
+              OpenURLFromTab(
+                  web_contents(),
+                  testing::AllOf(
+                      testing::Field(&content::OpenURLParams::url, kUrl),
+                      testing::Field(&content::OpenURLParams::disposition,
+                                     WindowOpenDisposition::kNewForegroundTab)),
+                  _))
+      .WillOnce(testing::Return(nullptr));
+  auto shift_middle_click = ui::mojom::ClickModifiers::New();
+  shift_middle_click->middle_button = true;
+  shift_middle_click->shift_key = true;
+  handler_remote()->NavigateToUrl(kUrl, /*open_in_new_tab=*/false,
+                                  std::move(shift_middle_click));
+  handler_remote().FlushForTesting();
+}
+
+TEST_F(BrowsingHistoryHandlerTest, NavigateToUrlEmptyUrlReportsBadMessage) {
+  ScopedMockWebContentsDelegate mock_delegate(web_contents());
+  EXPECT_CALL(mock_delegate, OpenURLFromTab(_, _, _)).Times(0);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+  handler_remote()->NavigateToUrl(GURL(), /*open_in_new_tab=*/false,
+                                  ui::mojom::ClickModifiers::New());
+  EXPECT_EQ(bad_message_observer.WaitForBadMessage(),
+            "Invalid URL for NavigateToUrl.");
+}
+
+TEST_F(BrowsingHistoryHandlerTest,
+       NavigateToUrlJavaScriptUrlReportsBadMessage) {
+  ScopedMockWebContentsDelegate mock_delegate(web_contents());
+  EXPECT_CALL(mock_delegate, OpenURLFromTab(_, _, _)).Times(0);
+
+  mojo::test::BadMessageObserver bad_message_observer;
+  handler_remote()->NavigateToUrl(GURL("javascript:alert(1)"),
+                                  /*open_in_new_tab=*/false,
+                                  ui::mojom::ClickModifiers::New());
+  EXPECT_EQ(bad_message_observer.WaitForBadMessage(),
+            "Invalid URL for NavigateToUrl.");
+}
+
+// TODO(crbug.com/584210521): Remove once kBrowsingHistoryFilterByDomain is
+// launched and legacy "host:" prefix parsing is removed.
+class BrowsingHistoryHandlerDomainFilterDisabledTest
+    : public BrowsingHistoryHandlerTest {
+ public:
+  BrowsingHistoryHandlerDomainFilterDisabledTest() {
+    feature_list_.InitAndDisableFeature(
+        history::kBrowsingHistoryFilterByDomain);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+TEST_F(BrowsingHistoryHandlerDomainFilterDisabledTest,
+       HostnameSuffixParameter) {
+  std::u16string query = u"";
+  QueryOptions options;
+  options.hostname_suffix = "www.chromium.org";
+  MockHistoryServiceCall(query, options);
+
+  auto results_mojom = RunQueryHistory("host:www.chromium.org");
+  EXPECT_EQ("www.chromium.org", results_mojom->info->term);
+}
+
+TEST_F(BrowsingHistoryHandlerDomainFilterDisabledTest,
+       WithoutHostnameSuffixParameter) {
+  std::u16string query = u"www.chromium.org";
+  QueryOptions options;
+  MockHistoryServiceCall(query, options);
+
+  auto results_mojom = RunQueryHistory("www.chromium.org");
+  EXPECT_EQ("www.chromium.org", results_mojom->info->term);
+}
+
+TEST_F(BrowsingHistoryHandlerDomainFilterDisabledTest,
+       MisplacedHostnameSuffixParameter) {
+  {
+    std::u16string query = u"whost:ww.chromium.org";
+    QueryOptions options;
+    MockHistoryServiceCall(query, options);
+
+    RunQueryHistory("whost:ww.chromium.org");
+  }
+
+  {
+    std::u16string query = u"www.chromium.orghost:";
+    QueryOptions options;
+    MockHistoryServiceCall(query, options);
+
+    RunQueryHistory("www.chromium.orghost:");
+  }
+}
+
+TEST_F(BrowsingHistoryHandlerDomainFilterDisabledTest,
+       HostnameSuffixParameterAndTextQuery) {
+  {
+    std::u16string query = u"some-text";
+    QueryOptions options;
+    options.hostname_suffix = "example.com";
+    MockHistoryServiceCall(query, options);
+
+    auto results_mojom = RunQueryHistory("host:example.com some-text");
+    EXPECT_EQ("some-text", results_mojom->info->term);
+  }
+
+  {
+    std::u16string query = u"some-text some-other-text";
+    QueryOptions options;
+    options.hostname_suffix = "example.com";
+    MockHistoryServiceCall(query, options);
+
+    auto results_mojom =
+        RunQueryHistory("some-text host:example.com some-other-text");
+    EXPECT_EQ("some-text some-other-text", results_mojom->info->term);
+  }
+}
+
+TEST_F(BrowsingHistoryHandlerDomainFilterDisabledTest,
+       QueryHistoryIgnoresDomain) {
+  {
+    QueryOptions options;
+    options.hostname_suffix = "www.chromium.org";
+    MockHistoryServiceCall(u"", options);
+
+    auto results_mojom = RunQueryHistory("host:www.chromium.org", std::nullopt,
+                                         std::nullopt, "example.com");
+    EXPECT_EQ("www.chromium.org", results_mojom->info->term);
+  }
+
+  {
+    QueryOptions options;
+    MockHistoryServiceCall(u"test_query", options);
+
+    auto results_mojom = RunQueryHistory("test_query", std::nullopt,
+                                         std::nullopt, "example.com");
+    EXPECT_EQ("test_query", results_mojom->info->term);
+  }
+}
+
+// TODO(crbug.com/584210521): Fold these tests into BrowsingHistoryHandlerTest
+// once kBrowsingHistoryFilterByDomain is launched.
+class BrowsingHistoryHandlerDomainFilterTest
+    : public BrowsingHistoryHandlerTest {
+ public:
+  BrowsingHistoryHandlerDomainFilterTest() {
+    feature_list_.InitAndEnableFeature(history::kBrowsingHistoryFilterByDomain);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+TEST_F(BrowsingHistoryHandlerDomainFilterTest, QueryHistoryWithDomain) {
+  {
+    QueryOptions options;
+    options.hostname_suffix = "example.com";
+    MockHistoryServiceCall(u"", options);
+
+    auto results_mojom =
+        RunQueryHistory("", std::nullopt, std::nullopt, "example.com");
+    EXPECT_EQ("", results_mojom->info->term);
+  }
+
+  {
+    QueryOptions options;
+    options.hostname_suffix = "example.com";
+    MockHistoryServiceCall(u"test_query", options);
+
+    auto results_mojom = RunQueryHistory("test_query", std::nullopt,
+                                         std::nullopt, "example.com");
+    EXPECT_EQ("test_query", results_mojom->info->term);
+  }
+}
+
+TEST_F(BrowsingHistoryHandlerDomainFilterTest, QueryHistoryTrimsWhitespace) {
+  {
+    QueryOptions options;
+    MockHistoryServiceCall(u"", options);
+
+    auto results_mojom = RunQueryHistory("   ");
+    EXPECT_EQ("", results_mojom->info->term);
+  }
+
+  {
+    QueryOptions options;
+    options.hostname_suffix = "example.com";
+    MockHistoryServiceCall(u"test_query", options);
+
+    auto results_mojom = RunQueryHistory("  test_query  ", std::nullopt,
+                                         std::nullopt, "example.com");
+    EXPECT_EQ("test_query", results_mojom->info->term);
+  }
+}
+
+// TODO(crbug.com/584210521): Remove once kBrowsingHistoryFilterByDomain is
+// launched and legacy "host:" prefix parsing is removed.
+TEST_F(BrowsingHistoryHandlerDomainFilterTest, QueryHistoryIgnoresHostPrefix) {
+  {
+    QueryOptions options;
+    options.hostname_suffix = "example.com";
+    MockHistoryServiceCall(u"host:chromium.org", options);
+
+    auto results_mojom = RunQueryHistory("host:chromium.org", std::nullopt,
+                                         std::nullopt, "example.com");
+    EXPECT_EQ("host:chromium.org", results_mojom->info->term);
+  }
+
+  {
+    QueryOptions options;
+    MockHistoryServiceCall(u"host:chromium.org", options);
+
+    auto results_mojom = RunQueryHistory("host:chromium.org");
+    EXPECT_EQ("host:chromium.org", results_mojom->info->term);
+  }
 }
 
 class BrowsingHistoryHandlerHistorySyncPromoTest
@@ -699,12 +1027,23 @@ INSTANTIATE_TEST_SUITE_P(,
 class BrowsingHistoryHandlerCriticalActionsTest
     : public BrowsingHistoryHandlerTest {
  public:
-  BrowsingHistoryHandlerCriticalActionsTest() {
-    feature_list_.InitAndEnableFeature(
-        critical_actions::features::kCriticalActionHistory);
-  }
+  BrowsingHistoryHandlerCriticalActionsTest()
+      : BrowsingHistoryHandlerCriticalActionsTest(
+            /*enable_action_level_chat_linkouts=*/false) {}
 
  protected:
+  // Enables `kCriticalActionHistory`, with its
+  // `enable_action_level_chat_linkouts` param set as given. This is done in the
+  // constructor, before the task environment's threads, the profile and its
+  // services exist.
+  explicit BrowsingHistoryHandlerCriticalActionsTest(
+      bool enable_action_level_chat_linkouts) {
+    feature_list_.InitAndEnableFeatureWithParameters(
+        critical_actions::features::kCriticalActionHistory,
+        {{critical_actions::features::kEnableActionLevelChatLinkouts.name,
+          enable_action_level_chat_linkouts ? "true" : "false"}});
+  }
+
   void SetUp() override {
     BrowsingHistoryHandlerTest::SetUp();
     critical_action_service_ =
@@ -855,6 +1194,7 @@ TEST_P(BrowsingHistoryHandlerCriticalActionsVisitTypeTest,
   EXPECT_EQ(
       results->value[0]->critical_actions[0]->action_type,
       history::mojom::CriticalActionType::kCredentialAccess);
+  EXPECT_FALSE(results->value[0]->critical_actions[0]->can_open_chat);
 
   histogram_tester.ExpectTotalCount(
       "HistoryPage.QueryHistoryTotalTime.WithCriticalActions", 1);
@@ -939,7 +1279,7 @@ TEST_F(BrowsingHistoryHandlerCriticalActionsTest,
                             /*end_timestamp=*/std::nullopt,
                             /*include_user_visits=*/true,
                             /*include_actor_visits=*/true, /*client_ids=*/{},
-                            query_future.GetCallback());
+                            /*domain=*/"", query_future.GetCallback());
 
   history::mojom::QueryResultPtr results = query_future.Take();
   ASSERT_TRUE(results);
@@ -1034,16 +1374,58 @@ TEST_F(BrowsingHistoryHandlerCriticalActionsTest,
 }
 
 TEST_F(BrowsingHistoryHandlerCriticalActionsTest,
+       CanOpenChatReflectsNonEmptyConversationId) {
+  base::Time visit_time = base::Time::Now();
+
+  BrowsingHistoryService::HistoryEntry actor_entry =
+      CreateHistoryEntry(visit_time, 42, /*is_actor_visit=*/true);
+  actor_entry.critical_actions.push_back(
+      CreateAction("action-without-conv", visit_time + base::Seconds(1), 42,
+                   critical_actions::ActionType::kFormFill,
+                   /*conversation_id=*/""));
+  actor_entry.critical_actions.push_back(
+      CreateAction("action-with-conv", visit_time, 42,
+                   critical_actions::ActionType::kDownload, "c_conv_123"));
+
+  QueryOptions options;
+  MockHistoryServiceCall(u"actor-example", options, {actor_entry},
+                         /*queried_critical_actions=*/true);
+
+  mojom::QueryResultPtr results = RunQueryHistory("actor-example");
+  ASSERT_TRUE(results);
+  ASSERT_EQ(results->value.size(), 1u);
+  ASSERT_EQ(results->value[0]->critical_actions.size(), 2u);
+  EXPECT_EQ(results->value[0]->critical_actions[0]->id, "action-without-conv");
+  EXPECT_FALSE(results->value[0]->critical_actions[0]->can_open_chat);
+  EXPECT_EQ(results->value[0]->critical_actions[1]->id, "action-with-conv");
+  EXPECT_TRUE(results->value[0]->critical_actions[1]->can_open_chat);
+}
+
+TEST_F(BrowsingHistoryHandlerCriticalActionsTest,
        OpenCriticalActionConversationInvalidAction) {
   base::HistogramTester histogram_tester;
-  base::test::TestFuture<history::mojom::OpenConversationResult> future;
-  handler()->OpenCriticalActionConversation("non-existent-action",
-                                            future.GetCallback());
-  EXPECT_EQ(future.Get(),
+  base::test::TestFuture<history::mojom::OpenConversationResult> menu_future;
+  handler()->OpenCriticalActionConversation(
+      "non-existent-action", history::mojom::OpenConversationSource::kEntryMenu,
+      menu_future.GetCallback());
+  EXPECT_EQ(menu_future.Get(),
             history::mojom::OpenConversationResult::kErrorInvalidActionEntry);
+
+  base::test::TestFuture<history::mojom::OpenConversationResult> row_future;
+  handler()->OpenCriticalActionConversation(
+      "", history::mojom::OpenConversationSource::kCriticalActionRow,
+      row_future.GetCallback());
+  EXPECT_EQ(row_future.Get(),
+            history::mojom::OpenConversationResult::kErrorInvalidActionEntry);
+
   histogram_tester.ExpectUniqueSample(
-      "CriticalActions.OpenConversationResult",
+      "CriticalActions.OpenConversationResult.EntryMenu",
       critical_actions::OpenConversationResult::kErrorInvalidActionEntry, 1);
+  histogram_tester.ExpectUniqueSample(
+      "CriticalActions.OpenConversationResult.CriticalActionRow",
+      critical_actions::OpenConversationResult::kErrorInvalidActionEntry, 1);
+  histogram_tester.ExpectTotalCount(
+      "CriticalActions.OpenConversation.HasConversationAnchor", 0);
 }
 
 TEST_F(BrowsingHistoryHandlerCriticalActionsTest,
@@ -1058,14 +1440,259 @@ TEST_F(BrowsingHistoryHandlerCriticalActionsTest,
 
   base::HistogramTester histogram_tester;
   base::test::TestFuture<history::mojom::OpenConversationResult> future;
-  handler()->OpenCriticalActionConversation("test-action-1",
-                                            future.GetCallback());
+  handler()->OpenCriticalActionConversation(
+      "test-action-1", history::mojom::OpenConversationSource::kEntryMenu,
+      future.GetCallback());
   EXPECT_EQ(future.Get(),
             history::mojom::OpenConversationResult::kErrorInternal);
   histogram_tester.ExpectUniqueSample(
-      "CriticalActions.OpenConversationResult",
+      "CriticalActions.OpenConversationResult.EntryMenu",
       critical_actions::OpenConversationResult::kErrorInternal, 1);
+  // Not recorded for the entry menu.
+  histogram_tester.ExpectTotalCount(
+      "CriticalActions.OpenConversation.HasConversationAnchor", 0);
 }
+
+// Parameterized on whether the `enable_action_level_chat_linkouts` param of
+// `kCriticalActionHistory` is on.
+class BrowsingHistoryHandlerChatLinkoutTest
+    : public BrowsingHistoryHandlerCriticalActionsTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  BrowsingHistoryHandlerChatLinkoutTest()
+      : BrowsingHistoryHandlerCriticalActionsTest(
+            /*enable_action_level_chat_linkouts=*/GetParam()) {}
+
+ protected:
+  // Arguments of a `GlicKeyedService::Invoke()` call.
+  struct CapturedInvoke {
+    std::optional<glic::ConversationId> conversation;
+    std::optional<glic::mojom::InvocationSource> source;
+  };
+
+  // Arguments of the `Invoke()` calls so far.
+  std::vector<CapturedInvoke> captured_invokes_;
+
+  void SetUp() override {
+    BrowsingHistoryHandlerCriticalActionsTest::SetUp();
+    profile_manager_ = std::make_unique<TestingProfileManager>(
+        TestingBrowserProcess::GetGlobal());
+    ASSERT_TRUE(profile_manager_->SetUp());
+    glic::GlicKeyedServiceFactory::GetInstance()->SetTestingFactory(
+        profile(), base::BindRepeating(
+                       &BrowsingHistoryHandlerChatLinkoutTest::CreateGlicMock,
+                       base::Unretained(this)));
+    scoped_glic_bypass_.emplace();
+    tabs::TabLookupFromWebContents::CreateForWebContents(web_contents(),
+                                                         &mock_tab_);
+    // `GlicLinkoutHandler` refuses tabs of other profiles.
+    ON_CALL(mock_tab_, GetProfile()).WillByDefault(testing::Return(profile()));
+    // Records the arguments of every `Invoke()` call in `captured_invokes_`.
+    ON_CALL(*mock_glic_service(), Invoke(_))
+        .WillByDefault([this](glic::GlicInvokeOptions options) {
+          CapturedInvoke& captured = captured_invokes_.emplace_back();
+          captured.source = options.GetInvocationSource();
+          if (const auto* conversation = std::get_if<glic::ConversationId>(
+                  &options.target.conversation)) {
+            captured.conversation = *conversation;
+          }
+          return nullptr;
+        });
+  }
+
+  void TearDown() override {
+    scoped_glic_bypass_.reset();
+    BrowsingHistoryHandlerCriticalActionsTest::TearDown();
+    profile_manager_.reset();
+  }
+
+  std::unique_ptr<KeyedService> CreateGlicMock(
+      content::BrowserContext* context) {
+    Profile* p = Profile::FromBrowserContext(context);
+    return std::make_unique<testing::NiceMock<glic::MockGlicKeyedService>>(
+        p, IdentityManagerFactory::GetForProfile(p),
+        profile_manager_->profile_manager(), &glic_profile_manager_, nullptr,
+        nullptr);
+  }
+
+  glic::MockGlicKeyedService* mock_glic_service() {
+    return static_cast<glic::MockGlicKeyedService*>(
+        glic::GlicKeyedServiceFactory::GetGlicKeyedService(profile(),
+                                                           /*create=*/true));
+  }
+
+  bool ActionLevelChatLinkoutsEnabled() const { return GetParam(); }
+
+  // Adds a critical action with the given conversation and anchor IDs.
+  void AddActionWithConversation(std::string_view id,
+                                 std::string_view conversation_id,
+                                 std::string_view conversation_anchor_id) {
+    critical_actions::CriticalActionEntry action =
+        CreateAction(id, base::Time::Now(), 1001,
+                     critical_actions::ActionType::kDownload, conversation_id);
+    action.conversation_anchor_id = std::string(conversation_anchor_id);
+    service()->AddCriticalAction(action);
+    FlushDatabaseTasks();
+  }
+
+  history::mojom::OpenConversationResult OpenConversation(
+      std::string_view critical_action_id,
+      history::mojom::OpenConversationSource source) {
+    base::test::TestFuture<history::mojom::OpenConversationResult> future;
+    handler()->OpenCriticalActionConversation(std::string(critical_action_id),
+                                              source, future.GetCallback());
+    return future.Get();
+  }
+
+  // Detaches `web_contents()` from its tab, so that the conversation can't be
+  // opened.
+  void RemoveTab() {
+    web_contents()->RemoveUserData(
+        tabs::TabLookupFromWebContents::UserDataKey());
+  }
+
+ private:
+  std::optional<glic::GlicEnabling::ScopedBypassEnablementChecksForTesting>
+      scoped_glic_bypass_;
+  tabs::MockTabInterface mock_tab_;
+  std::unique_ptr<TestingProfileManager> profile_manager_;
+  glic::GlicProfileManager glic_profile_manager_;
+};
+
+// The entry menu behaves the same regardless of the action-level param: it
+// opens the conversation at its default position even if the entry has an
+// anchor.
+TEST_P(BrowsingHistoryHandlerChatLinkoutTest,
+       EntryMenuSourceUsesHistoryPageChatLinkoutWithoutAnchor) {
+  AddActionWithConversation("action-menu", "c_conv_123", "r_turn_99");
+
+  base::HistogramTester histogram_tester;
+  EXPECT_EQ(
+      OpenConversation("action-menu",
+                       history::mojom::OpenConversationSource::kEntryMenu),
+      history::mojom::OpenConversationResult::kSuccess);
+
+  ASSERT_EQ(captured_invokes_.size(), 1u);
+  const CapturedInvoke& captured = captured_invokes_[0];
+  ASSERT_TRUE(captured.conversation.has_value());
+  EXPECT_EQ(captured.conversation->conversation_id, "c_conv_123");
+  EXPECT_EQ(captured.conversation->turn_id, std::nullopt);
+  EXPECT_EQ(captured.source,
+            glic::mojom::InvocationSource::kHistoryPageChatLinkout);
+
+  histogram_tester.ExpectUniqueSample(
+      "CriticalActions.OpenConversationResult.EntryMenu",
+      critical_actions::OpenConversationResult::kSuccess, 1);
+  histogram_tester.ExpectTotalCount(
+      "CriticalActions.OpenConversationResult.CriticalActionRow", 0);
+  // Only recorded for the per-row "Open chat" button.
+  histogram_tester.ExpectTotalCount(
+      "CriticalActions.OpenConversation.HasConversationAnchor", 0);
+}
+
+// With the action-level param on, a `kCriticalActionRow` request targets the
+// anchored turn with the new invocation source. With it off, the browser
+// doesn't rely on the renderer to withhold such requests: it falls back to the
+// entry-menu behavior (no turn ID, existing invocation source), while still
+// attributing the result to `kCriticalActionRow` in metrics.
+TEST_P(BrowsingHistoryHandlerChatLinkoutTest,
+       CriticalActionRowSourceForwardsAnchorOnlyWhenActionLevelEnabled) {
+  AddActionWithConversation("action-row", "c_conv_456", "r_turn_42");
+
+  base::HistogramTester histogram_tester;
+  EXPECT_EQ(OpenConversation(
+                "action-row",
+                history::mojom::OpenConversationSource::kCriticalActionRow),
+            history::mojom::OpenConversationResult::kSuccess);
+
+  ASSERT_EQ(captured_invokes_.size(), 1u);
+  const CapturedInvoke& captured = captured_invokes_[0];
+  ASSERT_TRUE(captured.conversation.has_value());
+  EXPECT_EQ(captured.conversation->conversation_id, "c_conv_456");
+  if (ActionLevelChatLinkoutsEnabled()) {
+    EXPECT_EQ(captured.conversation->turn_id, "r_turn_42");
+    EXPECT_EQ(
+        captured.source,
+        glic::mojom::InvocationSource::kHistoryPageCriticalActionChatLinkout);
+    histogram_tester.ExpectUniqueSample(
+        "CriticalActions.OpenConversation.HasConversationAnchor", true, 1);
+  } else {
+    EXPECT_EQ(captured.conversation->turn_id, std::nullopt);
+    EXPECT_EQ(captured.source,
+              glic::mojom::InvocationSource::kHistoryPageChatLinkout);
+    histogram_tester.ExpectTotalCount(
+        "CriticalActions.OpenConversation.HasConversationAnchor", 0);
+  }
+
+  histogram_tester.ExpectUniqueSample(
+      "CriticalActions.OpenConversationResult.CriticalActionRow",
+      critical_actions::OpenConversationResult::kSuccess, 1);
+  histogram_tester.ExpectTotalCount(
+      "CriticalActions.OpenConversationResult.EntryMenu", 0);
+}
+
+TEST_P(BrowsingHistoryHandlerChatLinkoutTest,
+       CriticalActionRowSourceWithoutAnchorOpensConversationWithoutTurnId) {
+  AddActionWithConversation("action-row-legacy", "c_conv_legacy",
+                            /*conversation_anchor_id=*/"");
+
+  base::HistogramTester histogram_tester;
+  EXPECT_EQ(OpenConversation(
+                "action-row-legacy",
+                history::mojom::OpenConversationSource::kCriticalActionRow),
+            history::mojom::OpenConversationResult::kSuccess);
+
+  ASSERT_EQ(captured_invokes_.size(), 1u);
+  const CapturedInvoke& captured = captured_invokes_[0];
+  ASSERT_TRUE(captured.conversation.has_value());
+  EXPECT_EQ(captured.conversation->conversation_id, "c_conv_legacy");
+  EXPECT_EQ(captured.conversation->turn_id, std::nullopt);
+  if (ActionLevelChatLinkoutsEnabled()) {
+    histogram_tester.ExpectUniqueSample(
+        "CriticalActions.OpenConversation.HasConversationAnchor", false, 1);
+  } else {
+    histogram_tester.ExpectTotalCount(
+        "CriticalActions.OpenConversation.HasConversationAnchor", 0);
+  }
+}
+
+// A `kCriticalActionRow` request whose entry exists but which can't be opened
+// (here: `web_contents()` isn't in a tab) records the error under the
+// `CriticalActionRow` suffix.
+TEST_P(BrowsingHistoryHandlerChatLinkoutTest,
+       CriticalActionRowSourceFailureAfterEntryRetrievedIsRecorded) {
+  AddActionWithConversation("action-row-fail", "c_conv_fail", "r_turn_7");
+  RemoveTab();
+
+  base::HistogramTester histogram_tester;
+  EXPECT_EQ(OpenConversation(
+                "action-row-fail",
+                history::mojom::OpenConversationSource::kCriticalActionRow),
+            history::mojom::OpenConversationResult::kErrorInternal);
+  EXPECT_TRUE(captured_invokes_.empty());
+
+  histogram_tester.ExpectUniqueSample(
+      "CriticalActions.OpenConversationResult.CriticalActionRow",
+      critical_actions::OpenConversationResult::kErrorInternal, 1);
+  histogram_tester.ExpectTotalCount(
+      "CriticalActions.OpenConversationResult.EntryMenu", 0);
+  // Recorded before the conversation is opened, so it includes failures.
+  if (ActionLevelChatLinkoutsEnabled()) {
+    histogram_tester.ExpectUniqueSample(
+        "CriticalActions.OpenConversation.HasConversationAnchor", true, 1);
+  } else {
+    histogram_tester.ExpectTotalCount(
+        "CriticalActions.OpenConversation.HasConversationAnchor", 0);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(,
+                         BrowsingHistoryHandlerChatLinkoutTest,
+                         testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "ActionLevelEnabled"
+                                             : "ActionLevelDisabled";
+                         });
 
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
@@ -1092,6 +1719,38 @@ TEST_F(BrowsingHistoryHandlerTest,
   EXPECT_EQ(devices[1]->name, "Device 2");
   EXPECT_FALSE(devices[1]->is_local_device);
   EXPECT_EQ(devices[1]->ids, std::vector<std::string>({"id2", "id3"}));
+}
+
+TEST_F(BrowsingHistoryHandlerTest, GetInitialIdentityStateAndUpdates) {
+  base::test::TestFuture<history::mojom::HistoryIdentityStatePtr> future;
+  handler()->GetInitialIdentityState(future.GetCallback());
+  ASSERT_TRUE(future.Get());
+  EXPECT_EQ(future.Get()->sign_in,
+            history::mojom::HistorySignInState::kSignedOut);
+
+  history::mojom::HistoryIdentityStatePtr updated_state;
+  EXPECT_CALL(*mock_page(), OnIdentityStateChanged(_))
+      .WillOnce([&](history::mojom::HistoryIdentityStatePtr state) {
+        updated_state = std::move(state);
+      });
+
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(profile());
+  signin::MakePrimaryAccountAvailable(identity_manager, "test@example.com",
+                                      signin::ConsentLevel::kSignin);
+  mock_page()->FlushForTesting();
+  ASSERT_TRUE(updated_state);
+  EXPECT_EQ(updated_state->sign_in,
+            history::mojom::HistorySignInState::kSignedIn);
+}
+
+TEST_F(BrowsingHistoryHandlerTest, RecordSigninPendingOffered) {
+  base::HistogramTester histogram_tester;
+  handler()->RecordSigninPendingOffered(
+      history::mojom::AccessPoint::kHistoryPage);
+  histogram_tester.ExpectUniqueSample("Signin.SigninPending.Offered",
+                                      signin_metrics::AccessPoint::kHistoryPage,
+                                      1);
 }
 
 class BrowsingHistoryHandlerHatsSurveyTest
@@ -1220,4 +1879,5 @@ INSTANTIATE_TEST_SUITE_P(
             /*hats_trigger_=*/kHatsSurveyTriggerHistoryPageControl,
             /*hats_feature_=*/
             &features::kHappinessTrackingSurveysForDesktopHistoryPageControl)));
+
 }  // namespace history

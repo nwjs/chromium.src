@@ -88,7 +88,8 @@
       emeApp = new EMEApp(testConfig);
       setInterval(function () {
                       Utils.timeLog('heartbeat #' + ++heartbeatCount +
-                                    ' video: ' + getVideoStatus(player.video));
+                                    ' video: ' + getVideoStatus(
+                                        player ? player.video : null));
                   }, 1000);
     }
 
@@ -102,6 +103,14 @@
       video.removeEventListener('ended', Utils.failTest);
       Utils.installTitleEventHandler(video, 'ended');
       video.removeEventListener('timeupdate', onTimeUpdate);
+
+      // Several encrypted streams have 0.5s clear leads, so 1s of playback
+      // already covers encrypted frames. Seek near the end to save test time,
+      // skipping MediaFoundationClearKey (which has 2s clear-lead clips).
+      if (testConfig.keySystem != MEDIAFOUNDATION_CLEARKEY &&
+          Number.isFinite(video.duration)) {
+        video.currentTime = Math.max(video.currentTime, video.duration - 0.5);
+      }
     }
 
     function onFirstPlayEnded(e) {
@@ -173,6 +182,23 @@
         video.addEventListener('ended', onFirstPlayEnded);
         return video.play();
       }
+      if (urlParams.get('stopAfterPlaybackStart') === '1') {
+        // Loop so a slow frame does not hit ended and detach the visibility
+        // tracker before the lifecycle update finishes, and pause from a task
+        // after rAF so DidFinishLifecycleUpdate runs while still playing.
+        video.loop = true;
+        video.addEventListener('playing', function() {
+          requestAnimationFrame(function() {
+            requestAnimationFrame(function() {
+              setTimeout(function() {
+                video.pause();
+                Utils.setResultInTitle('ENDED');
+              }, 0);
+            });
+          });
+        }, {once: true});
+        return video.play();
+      }
       // Ended should not fire before onTimeUpdate.
       video.addEventListener('ended', Utils.failTest);
       video.addEventListener('timeupdate', onTimeUpdate);
@@ -233,7 +259,11 @@
             return play(player.video, testConfig.playCount);
           }).catch(function(error) {
               Utils.timeLog(error);
-              Utils.failTest('Unable to play video.');
+              // When a CDM crash is expected, the video error handler verifies
+              // session closure and sets the expected result title.
+              if (!player || player.testConfig.keySystem != CRASH_TEST_KEYSYSTEM) {
+                Utils.failTest('Unable to play video.');
+              }
           });
     }
   </script>

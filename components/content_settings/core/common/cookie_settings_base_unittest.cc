@@ -71,9 +71,11 @@ class CallbackCookieSettings : public CookieSettingsBase {
   }
 
   // CookieSettingsBase:
-  bool ShouldAlwaysAllowCookies(const GURL& url,
-                                const GURL& first_party_url) const override {
-    return false;
+  bool ShouldAlwaysAllowCookies(
+      const GURL& url,
+      const GURL& first_party_url,
+      net::CookieSettingOverrides overrides) const override {
+    return overrides.Has(net::CookieSettingOverride::kForceAllowCookies);
   }
 
   bool ShouldBlockThirdPartyCookies(
@@ -215,6 +217,51 @@ TEST_F(CookieSettingsBaseTest, CookieAccessNotAllowedWithBlockedSetting) {
   EXPECT_FALSE(settings.IsFullCookieAccessAllowed(
       url_, site_for_cookies_, origin_, net::CookieSettingOverrides(),
       /*cookie_partition_key=*/std::nullopt));
+}
+
+TEST_F(CookieSettingsBaseTest,
+       CookieAccessAllowedWithForceAllowCookiesOverride) {
+  const GURL kThirdPartyURL = GURL("https://3p.com");
+  CallbackCookieSettings settings(CONTENT_SETTING_BLOCK);
+  net::CookieSettingOverrides overrides(
+      {net::CookieSettingOverride::kForceAllowCookies,
+       net::CookieSettingOverride::kForceDisableThirdPartyCookies});
+
+  EXPECT_TRUE(settings.IsFullCookieAccessAllowed(
+      url_, site_for_cookies_, origin_, overrides,
+      /*cookie_partition_key=*/std::nullopt));
+  EXPECT_TRUE(settings.IsFullCookieAccessAllowed(
+      kThirdPartyURL, site_for_cookies_, origin_, overrides,
+      /*cookie_partition_key=*/std::nullopt));
+  EXPECT_EQ(CONTENT_SETTING_ALLOW,
+            settings.GetCookieSetting(url_, site_for_cookies_, url_, overrides,
+                                      nullptr));
+}
+
+TEST_F(CookieSettingsBaseTest, ForceDisablePartitionedCookiesOverride) {
+  const GURL kThirdPartyURL("https://3p.com");
+  CallbackCookieSettings settings(CONTENT_SETTING_ALLOW);
+
+  // When 3PCs are blocked and partitioned cookies are force-disabled, neither
+  // full cookie access nor any partitioned storage access is allowed.
+  const net::CookieSettingOverrides block_both{
+      net::CookieSettingOverride::kForceDisableThirdPartyCookies,
+      net::CookieSettingOverride::kForceDisablePartitionedCookies};
+  CookieSettingsBase::CookieSettingWithMetadata metadata;
+  EXPECT_FALSE(settings.IsAnyStorageAccessAllowed(
+      kThirdPartyURL, net::SiteForCookies(), origin_, block_both,
+      /*cookie_partition_key=*/std::nullopt, &metadata));
+  EXPECT_FALSE(metadata.allow_partitioned_cookies());
+  EXPECT_FALSE(metadata.BlockedByThirdPartyCookieBlocking());
+
+  // When 3PCs are allowed, unpartitioned access remains allowed while
+  // `allow_partitioned_cookies()` is false.
+  const net::CookieSettingOverrides allow_unpartitioned_only{
+      net::CookieSettingOverride::kForceDisablePartitionedCookies};
+  EXPECT_TRUE(settings.IsFullCookieAccessAllowed(
+      kThirdPartyURL, net::SiteForCookies(), origin_, allow_unpartitioned_only,
+      /*cookie_partition_key=*/std::nullopt, &metadata));
+  EXPECT_FALSE(metadata.allow_partitioned_cookies());
 }
 
 TEST_F(CookieSettingsBaseTest, CookieAccessAllowedWithAllowSetting) {

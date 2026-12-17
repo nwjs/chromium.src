@@ -77,6 +77,7 @@ class ServiceWorkerDevToolsAgentHost : public DevToolsAgentHostImpl,
   NetworkLoaderFactoryParamsAndInfo CreateNetworkFactoryParamsForDevTools()
       override;
   RenderProcessHost* GetProcessHost() override;
+  StoragePartition* GetStoragePartition() override;
   std::optional<network::CrossOriginEmbedderPolicy>
   cross_origin_embedder_policy(const std::string& id) override;
 
@@ -128,7 +129,7 @@ class ServiceWorkerDevToolsAgentHost : public DevToolsAgentHostImpl,
     return context_wrapper_.get();
   }
 
-  bool should_pause_on_start() { return should_pause_on_start_; }
+  bool should_pause_on_start();
   void set_should_pause_on_start(bool should_pause_on_start);
 
  private:

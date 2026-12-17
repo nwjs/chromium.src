@@ -11,24 +11,28 @@
 #include <utility>
 #include <vector>
 
-#include "base/base64.h"
 #include "base/check_deref.h"
+#include "base/containers/to_vector.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_helpers.h"
 #include "base/json/json_writer.h"
 #include "base/location.h"
+#include "base/strings/strcat.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
 #include "base/types/expected.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "chrome/browser/actor/actor_surface.h"
 #include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/browser/actor/actor_task_metadata.h"
-#include "chrome/browser/actor/enterprise_policy_checker.h"
 #include "chrome/browser/actor/tab_observation_strategy.h"
+#include "chrome/browser/actor/tool_result_data.h"
 #include "chrome/browser/actor/tools/click_tool_request.h"
 #include "chrome/browser/actor/tools/find_and_highlight_tool_request.h"
 #include "chrome/browser/actor/tools/gemini_panel_tool_request.h"
+#include "chrome/browser/actor/tools/get_screenshot_tool_request.h"
 #include "chrome/browser/actor/tools/history_tool_request.h"
 #include "chrome/browser/actor/tools/media_control_tool_request.h"
 #include "chrome/browser/actor/tools/open_known_page_tool_request.h"
@@ -38,39 +42,44 @@
 #include "chrome/browser/actor/tools/registry/tool_registry.h"
 #include "chrome/browser/actor/tools/scroll_tool_request.h"
 #include "chrome/browser/actor/tools/select_tool_request.h"
+#include "chrome/browser/actor/tools/site_based_search_tool_request.h"
 #include "chrome/browser/actor/tools/switch_tab_tool_request.h"
 #include "chrome/browser/actor/tools/tab_management_tool_request.h"
 #include "chrome/browser/actor/tools/tool_request.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/actor/tools/translate_page_tool_request.h"
 #include "chrome/browser/actor/tools/type_tool_request.h"
 #include "chrome/browser/actor/tools/window_management_tool_request.h"
 #include "chrome/browser/glic/public/glic_passkeys.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ttc/core/page_context_util.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/browser/ttc/core/buildflags.h"
+#include "chrome/browser/ttc/core/features.h"
+#include "chrome/browser/ttc/core/get_pointer_tool.h"
 #include "chrome/browser/ttc/core/session_controller_impl.h"
 #include "chrome/browser/ttc/core/session_journal_impl.h"
-#include "chrome/browser/ttc/core/ttc_keyed_service.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/common/actor.mojom.h"
 #include "chrome/common/actor/action_result.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/actor/core/journal_details_builder.h"
 #include "components/actor/core/shared_types.h"
-#include "components/page_content_annotations/content/page_context_fetcher.h"
+#include "components/search_engines/template_url_service.h"
 #include "components/sessions/core/session_id.h"
 #include "components/tabs/public/tab_interface.h"
-#include "content/public/browser/navigation_controller.h"
-#include "content/public/browser/navigation_handle.h"
-#include "content/public/browser/page.h"
-#include "content/public/browser/reload_type.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "url/gurl.h"
+#include "url/url_constants.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/device_info.h"
 #endif
+
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+#include "chrome/browser/ttc/debug/ttc_tool_call_tracer.h"
+#endif  // BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
 
 namespace ttc {
 
@@ -157,43 +166,59 @@ std::optional<actor::ScrollPageToolRequest::Direction> ParseScrollDirection(
 
 }  // namespace
 
-ToolController::ToolCallState::ToolCallState(ToolRequest request,
-                                             ToolResponseCallback callback)
-    : request(std::move(request)), callback(std::move(callback)) {}
-
-ToolController::ToolCallState::ToolCallState(ToolCallState&&) = default;
-
-ToolController::ToolCallState& ToolController::ToolCallState::operator=(
-    ToolCallState&&) = default;
-
-ToolController::ToolCallState::~ToolCallState() = default;
-
 ToolController::ToolController(SessionControllerImpl& session_controller)
-    : session_controller_(session_controller) {}
+    : session_controller_(session_controller) {
+  if (base::FeatureList::IsEnabled(kTtcGetPointer)) {
+    get_pointer_tool_ = std::make_unique<GetPointerTool>(session_controller);
+  }
+
+  // `site_based_search` only uses a site's search engine once the
+  // TemplateURLService has loaded, and fails otherwise (see
+  // `actor::SiteBasedSearchToolRequest::CreateTool()`). Start loading it now so
+  // it's ready by the time the model asks for a search. No-op if it's already
+  // loaded or loading.
+  if (TemplateURLService* template_url_service =
+          TemplateURLServiceFactory::GetForProfile(GetProfile())) {
+    template_url_service->Load();
+  }
+}
 
 ToolController::~ToolController() = default;
 
-// The actor only runs one action at a time per task, so tool calls are run one
-// at a time in the order they're received: if a tool call is already
-// running, `tool_request` is queued until all earlier calls have finished.
-void ToolController::ProcessToolCall(const ToolRequest& tool_request,
-                                     ToolResponseCallback callback) {
-  const bool must_wait =
-      in_flight_tool_call_.has_value() || !pending_tool_calls_.empty();
-  if (must_wait) {
+bool ToolController::IsIdle() const {
+  return !in_flight_tool_call_ && pending_tool_calls_.empty();
+}
+
+// The actor only runs one action at a time per task, so the calls in a batch
+// are queued and run one at a time, in order.
+void ToolController::ProcessToolCallBatch(
+    std::vector<PendingToolCall> tool_calls) {
+  CHECK(!tool_calls.empty());
+  if (!IsIdle()) {
+    session_controller_->GetJournal().Log(
+        "TtcToolCallBatchRejected",
+        actor::JournalDetailsBuilder().Add("size", tool_calls.size()).Build());
+    for (PendingToolCall& tool_call : tool_calls) {
+      std::move(tool_call.callback)
+          .Run(ToolResponse::Error(
+              actor::mojom::ActionResultCode::kExecutorBusy));
+    }
+    return;
+  }
+
+  for (PendingToolCall& tool_call : tool_calls) {
     session_controller_->GetJournal().Log(
         "TtcToolCallQueued",
         actor::JournalDetailsBuilder()
-            .Add("name", tool_request.name)
+            .Add("name", tool_call.request.name)
             .Add("arguments",
-                 base::WriteJson(tool_request.arguments).value_or(""))
+                 base::WriteJson(tool_call.request.arguments).value_or(""))
             .Build());
+    pending_tool_calls_.push_back(std::move(tool_call));
   }
-
-  pending_tool_calls_.emplace_back(tool_request.Clone(), std::move(callback));
-  if (!must_wait) {
-    RunNextToolCall();
-  }
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&ToolController::RunNextToolCall,
+                                weak_factory_.GetWeakPtr()));
 }
 
 void ToolController::RunNextToolCall() {
@@ -208,8 +233,28 @@ void ToolController::RunNextToolCall() {
 
 void ToolController::OnToolCallDone(ToolResponse response) {
   CHECK(in_flight_tool_call_);
-  ToolCallState tool_call = std::move(*in_flight_tool_call_);
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+  if (TtcToolCallTracer* tracer = session_controller_->tool_call_tracer()) {
+    tracer->OnToolFinished(in_flight_tool_call_->request.call_id, response);
+  }
+#endif  // BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+  PendingToolCall tool_call = std::move(*in_flight_tool_call_);
   in_flight_tool_call_.reset();
+
+  // Queued calls may depend on a failed call, or follow a call that ended the
+  // session, so they're dropped rather than run.
+  std::vector<PendingToolCall> aborted_tool_calls;
+  if (!response.Ok() || session_controller_->GetSessionLifecycle() ==
+                            SessionLifecycle::kFinished) {
+    for (PendingToolCall& aborted_tool_call : pending_tool_calls_) {
+      session_controller_->GetJournal().Log(
+          "TtcToolCallAborted", actor::JournalDetailsBuilder()
+                                    .Add("name", aborted_tool_call.request.name)
+                                    .Build());
+      aborted_tool_calls.push_back(std::move(aborted_tool_call));
+    }
+    pending_tool_calls_.clear();
+  }
 
   // Start the next tool call asynchronously rather than from within the
   // previous call's completion, which may run synchronously from inside
@@ -221,8 +266,12 @@ void ToolController::OnToolCallDone(ToolResponse response) {
                                   weak_factory_.GetWeakPtr()));
   }
 
-  // Replying may end the session and destroy `this`, so do it last.
   std::move(tool_call.callback).Run(std::move(response));
+  for (PendingToolCall& aborted_tool_call : aborted_tool_calls) {
+    std::move(aborted_tool_call.callback)
+        .Run(ToolResponse::Error(
+            actor::mojom::ActionResultCode::kActionsCancelled));
+  }
 }
 
 void ToolController::RunToolCall(const ToolRequest& tool_request,
@@ -230,6 +279,10 @@ void ToolController::RunToolCall(const ToolRequest& tool_request,
   // The task may have been stopped while this call was queued. Replace it
   // before journaling so that the call is journaled under the task it runs in.
   session_controller_->EnsureActorTaskCreated();
+  actor::ActorKeyedService* actor_service =
+      actor::ActorKeyedService::Get(GetProfile());
+  CHECK(actor_service);
+  CHECK(actor_service->GetTask(session_controller_->GetActorTaskId()));
 
   callback = base::BindOnce(
       &OnToolCallFinished,
@@ -241,6 +294,12 @@ void ToolController::RunToolCall(const ToolRequest& tool_request,
                    base::WriteJson(tool_request.arguments).value_or(""))
               .Build()),
       std::move(callback));
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+  if (TtcToolCallTracer* tracer = session_controller_->tool_call_tracer()) {
+    tracer->OnToolDispatched(tool_request.call_id, tool_request.name,
+                             tool_request.arguments);
+  }
+#endif  // BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
 
   if (std::optional<actor::ToolId> tool_id =
           actor::ToolRegistry::NameToToolId(tool_request.name)) {
@@ -311,6 +370,12 @@ void ToolController::RunToolCall(const ToolRequest& tool_request,
       case actor::ToolId::kOpenKnownPage:
         OpenKnownPage(tool_request.arguments, std::move(callback));
         return;
+      case actor::ToolId::kSiteBasedSearch:
+        SiteBasedSearch(tool_request.arguments, std::move(callback));
+        return;
+      case actor::ToolId::kGetScreenshot:
+        GetScreenshot(std::move(callback));
+        return;
       default:
         break;
     }
@@ -339,8 +404,13 @@ void ToolController::RunToolCall(const ToolRequest& tool_request,
     return;
   }
 
-  if (tool_request.name == "get_screenshot") {
-    GetScreenshot(std::move(callback));
+  if (tool_request.name == "close_voice_interface") {
+    CloseVoiceInterface(std::move(callback));
+    return;
+  }
+
+  if (tool_request.name == "get_pointer" && get_pointer_tool_) {
+    get_pointer_tool_->Run(std::move(callback));
     return;
   }
 
@@ -354,7 +424,7 @@ std::vector<ToolDefinition> ToolController::GetToolDefinitions() {
   CHECK(actor_service);
 
   // TODO(b/573150754): Add kClick, kType, and kSelectOption once MES supports
-  // rewriting dom_node_id for TOCTOU checks and ProcessToolCall() dispatches
+  // rewriting dom_node_id for TOCTOU checks and RunToolCall() dispatches
   // their registry names.
   static constexpr actor::ToolIdSet kSupportedToolIds = {
       actor::ToolId::kPerformSearch,    actor::ToolId::kGoBack,
@@ -366,6 +436,7 @@ std::vector<ToolDefinition> ToolController::GetToolDefinitions() {
       actor::ToolId::kCreateTab,        actor::ToolId::kSwitchTab,
       actor::ToolId::kOpenUrl,          actor::ToolId::kEnterFullscreen,
       actor::ToolId::kExitFullscreen,   actor::ToolId::kOpenKnownPage,
+      actor::ToolId::kSiteBasedSearch,  actor::ToolId::kGetScreenshot,
   };
 
   actor::ToolIdSet supported_tool_ids = kSupportedToolIds;
@@ -375,19 +446,21 @@ std::vector<ToolDefinition> ToolController::GetToolDefinitions() {
   std::vector<const actor::ToolDefinition*> actor_tools =
       actor_service->tool_registry().GetToolsByIds(supported_tool_ids);
 
-  // Legacy tools defined below: click_element, set_text, select_option,
-  // scroll_page, and get_screenshot; plus close_window where window tools are
-  // supported.
-  constexpr size_t kNumLegacyTools = 6;
+  // Tools defined below rather than taken from the registry: the legacy
+  // click_element, set_text, select_option, scroll_page, and
+  // close_voice_interface; close_window where window tools are supported;
+  // get_pointer behind its flag.
+  constexpr size_t kNumLocalTools = 7;
   std::vector<ToolDefinition> tools;
-  tools.reserve(actor_tools.size() + kNumLegacyTools);
+  tools.reserve(actor_tools.size() + kNumLocalTools);
   for (const actor::ToolDefinition* actor_tool : actor_tools) {
     ToolDefinition tool;
     tool.name = actor_tool->name;
     tool.description = actor_tool->description;
     tool.parameters_json_schema = actor_tool->parameters_json_schema.Clone();
     tool.behavior = ToolDefinition::Behavior::kBlocking;
-    tool.verbalization = actor_tool->id == actor::ToolId::kFindAndHighlight
+    tool.verbalization = (actor_tool->id == actor::ToolId::kFindAndHighlight ||
+                          actor_tool->id == actor::ToolId::kGetScreenshot)
                              ? ToolDefinition::Verbalization::kStandard
                              : ToolDefinition::Verbalization::kSilentAction;
     tools.push_back(std::move(tool));
@@ -395,7 +468,7 @@ std::vector<ToolDefinition> ToolController::GetToolDefinitions() {
 
   // TODO(b/573150754): Remove legacy click_element, set_text, select_option,
   // and scroll_page definitions once MES supports rewriting dom_node_id for
-  // TOCTOU checks and ProcessToolCall() dispatches kClick, kType,
+  // TOCTOU checks and RunToolCall() dispatches kClick, kType,
   // kSelectOption, and kScrollPage.
   ToolDefinition click_element;
   click_element.name = "click_element";
@@ -513,14 +586,16 @@ std::vector<ToolDefinition> ToolController::GetToolDefinitions() {
   scroll_page.verbalization = ToolDefinition::Verbalization::kSilentAction;
   tools.push_back(std::move(scroll_page));
 
-  ToolDefinition get_screenshot;
-  get_screenshot.name = "get_screenshot";
-  get_screenshot.description =
-      "Capture a screenshot of the active webpage's current viewport.";
+  ToolDefinition close_voice_interface;
+  close_voice_interface.name = "close_voice_interface";
+  close_voice_interface.description =
+      "Stop the current voice session and close the voice assistant. Use this "
+      "when the user asks to stop listening or says goodbye.";
   // The tool takes no arguments, so its schema is left empty.
-  get_screenshot.behavior = ToolDefinition::Behavior::kBlocking;
-  get_screenshot.verbalization = ToolDefinition::Verbalization::kStandard;
-  tools.push_back(std::move(get_screenshot));
+  close_voice_interface.behavior = ToolDefinition::Behavior::kBlocking;
+  close_voice_interface.verbalization =
+      ToolDefinition::Verbalization::kSilentAction;
+  tools.push_back(std::move(close_voice_interface));
 
   if (SupportsWindowManagementTools()) {
     // Defined here rather than taken from the registry: the registry's
@@ -534,6 +609,10 @@ std::vector<ToolDefinition> ToolController::GetToolDefinitions() {
     close_window.behavior = ToolDefinition::Behavior::kBlocking;
     close_window.verbalization = ToolDefinition::Verbalization::kSilentAction;
     tools.push_back(std::move(close_window));
+  }
+
+  if (get_pointer_tool_) {
+    tools.push_back(GetPointerTool::GetDefinition());
   }
 
   return tools;
@@ -599,6 +678,11 @@ void ToolController::CloseGeminiPanel(ToolResponseCallback callback) {
       std::move(callback));
 }
 
+void ToolController::CloseVoiceInterface(ToolResponseCallback callback) {
+  session_controller_->EndSessionAsync();
+  std::move(callback).Run(ToolResponse::Success());
+}
+
 void ToolController::CreateNewTab(ToolResponseCallback callback) {
   // `actor::CreateTabToolRequest` opens an about:blank tab, so open the New
   // Tab Page in a new tab via `actor::OpenUrlToolRequest` instead, matching
@@ -639,139 +723,14 @@ void ToolController::FindAndHighlight(const base::DictValue& arguments,
       std::move(callback));
 }
 
-// TODO(b/573253710): Migrate this to be an actor tool once ActorKeyedService
-// returns `ToolResponse`s.
 void ToolController::GetScreenshot(ToolResponseCallback callback) {
-  content::WebContents* contents =
-      session_controller_->GetVoiceFocusedWebContents();
-  if (!contents) {
-    std::move(callback).Run(ToolResponse::Error(
-        actor::mojom::ActionResultCode::kTabWentAway, "No active tab"));
-    return;
-  }
-
-  content::Page& page = contents->GetPrimaryPage();
-  const GURL& url = page.GetMainDocument().GetLastCommittedURL();
-  // The session this controller belongs to is owned by the TtcKeyedService.
-  const TtcKeyedService& ttc_service =
-      CHECK_DEREF(TtcKeyedService::Get(GetProfile()));
-
-  IsUrlSupportedForPageContext(
-      url, ttc_service.enterprise_policy_checker(),
-      base::BindOnce(&ToolController::OnGetScreenshotUrlChecked,
-                     weak_factory_.GetWeakPtr(), page.GetWeakPtr(),
-                     std::move(callback)));
-}
-
-void ToolController::OnGetScreenshotUrlChecked(
-    base::WeakPtr<content::Page> page,
-    ToolResponseCallback callback,
-    bool is_url_supported) {
-  if (!is_url_supported) {
-    std::move(callback).Run(
-        ToolResponse::Error(actor::mojom::ActionResultCode::kUrlBlocked,
-                            "URL is not supported for screenshot capture"));
-    return;
-  }
-
-  content::WebContents* web_contents =
-      session_controller_->GetVoiceFocusedWebContents();
-  if (!web_contents) {
-    std::move(callback).Run(ToolResponse::Error(
-        actor::mojom::ActionResultCode::kTabWentAway, "No active tab"));
-    return;
-  }
-
-  if (!page || &*page != &web_contents->GetPrimaryPage()) {
-    std::move(callback).Run(ToolResponse::Error(
-        actor::mojom::ActionResultCode::kScreenshotCaptureFailed,
-        "Focused page changed before screenshot capture"));
-    return;
-  }
-
-  if (web_contents->IsCrashed()) {
-    std::move(callback).Run(ToolResponse::Error(
-        actor::mojom::ActionResultCode::kRendererCrashed, "Renderer crashed"));
-    return;
-  }
-
-  page_content_annotations::ScreenshotOptions::ScreenshotCollectionOptions
-      collection_options;
-  collection_options.screenshot_image_format =
-      page_content_annotations::ScreenshotOptions::ScreenshotImageFormat::kJpeg;
-  collection_options.screenshot_compression_quality = page_content_annotations::
-      ScreenshotOptions::ScreenshotCompressionQuality::kHigh;
-
-  page_content_annotations::FetchPageContextOptions options;
-  options.screenshot_options =
-      page_content_annotations::ScreenshotOptions::ViewportOnly(
-          /*paint_preview_options=*/std::nullopt, collection_options);
-
-  screenshot_fetcher_ =
-      std::make_unique<page_content_annotations::PageContextFetcher>(
-          /*get_screenshot_service_callback=*/base::NullCallback(),
-          /*progress_listener=*/nullptr,
-          /*fetch_pdf_content_callback=*/base::NullCallback());
-  screenshot_fetcher_->FetchStart(
-      *web_contents, options,
-      base::BindOnce(&ToolController::OnGetScreenshotFetched,
-                     weak_factory_.GetWeakPtr(), std::move(callback)));
-}
-
-void ToolController::OnGetScreenshotFetched(
-    ToolResponseCallback callback,
-    base::expected<
-        std::unique_ptr<page_content_annotations::FetchPageContextResult>,
-        page_content_annotations::FetchPageContextErrorDetails> result) {
-  screenshot_fetcher_.reset();
-
-  if (!result.has_value()) {
-    auto error = actor::mojom::ActionResultCode::kScreenshotCaptureFailed;
-    switch (result.error().error_code) {
-      case page_content_annotations::FetchPageContextError::
-          kWebContentsWentAway:
-        error = actor::mojom::ActionResultCode::kTabWentAway;
-        break;
-      case page_content_annotations::FetchPageContextError::kWebContentsChanged:
-        error = actor::mojom::ActionResultCode::kScreenshotCapturePageChanged;
-        break;
-      case page_content_annotations::FetchPageContextError::
-          kPageContextNotEligible:
-        error =
-            actor::mojom::ActionResultCode::kScreenshotCapturePageNotEligible;
-        break;
-      default:
-        break;
-    }
-
-    std::move(callback).Run(ToolResponse::Error(error, result.error().message));
-    return;
-  }
-
-  // `PageContextFetcher` only reports success with a non-null result.
-  CHECK(result.value());
-  if (!result.value()->screenshot_result.has_value()) {
-    std::move(callback).Run(ToolResponse::Error(
-        actor::mojom::ActionResultCode::kScreenshotCaptureFailed,
-        result.value()->screenshot_result.error().message));
-    return;
-  }
-
-  page_content_annotations::ScreenshotResult& screenshot_result =
-      *result.value()->screenshot_result;
-  if (screenshot_result.screenshot_data.empty()) {
-    std::move(callback).Run(ToolResponse::Error(
-        actor::mojom::ActionResultCode::kScreenshotCaptureFailed,
-        "Captured screenshot data is empty"));
-    return;
-  }
-
-  base::DictValue result_dict;
-  result_dict.Set(
-      "image_b64",
-      base::Base64Encode(std::move(screenshot_result.screenshot_data)));
-  result_dict.Set("mime_type", screenshot_result.mime_type);
-  std::move(callback).Run(ToolResponse::Success(std::move(result_dict)));
+  PerformActionOnTrackedContents(
+      [](actor::ActorSurfaceHandle actor_surface_handle)
+          -> std::unique_ptr<actor::ToolRequest> {
+        return std::make_unique<actor::GetScreenshotToolRequest>(
+            actor_surface_handle);
+      },
+      std::move(callback));
 }
 
 void ToolController::GoBack(ToolResponseCallback callback) {
@@ -820,6 +779,14 @@ void ToolController::OpenUrl(const base::DictValue& arguments,
     return;
   }
 
+  GURL parsed_url(*url);
+  if (!parsed_url.is_valid()) {
+    std::move(callback).Run(
+        ToolResponse::Error(actor::mojom::ActionResultCode::kArgumentsInvalid,
+                            "Invalid url argument"));
+    return;
+  }
+
   std::optional<bool> new_tab =
       arguments.FindBool(actor::OpenUrlToolRequest::kNewTabParam);
   if (!new_tab) {
@@ -830,10 +797,10 @@ void ToolController::OpenUrl(const base::DictValue& arguments,
   }
 
   PerformActionOnTrackedContents(
-      [&url, &new_tab](actor::ActorSurfaceHandle actor_surface_handle)
+      [&parsed_url, &new_tab](actor::ActorSurfaceHandle actor_surface_handle)
           -> std::unique_ptr<actor::ToolRequest> {
         return std::make_unique<actor::OpenUrlToolRequest>(
-            actor_surface_handle, GURL(*url), *new_tab);
+            actor_surface_handle, parsed_url, *new_tab);
       },
       std::move(callback));
 }
@@ -900,52 +867,6 @@ void ToolController::PromptGeminiPanel(const base::DictValue& arguments,
 }
 
 void ToolController::ReloadPage(ToolResponseCallback callback) {
-  // The actor rejects every action on a crashed tab, including reloading it,
-  // and leaves recovering the tab to its client (see
-  // ExecutionEngine::KickOffNextAction()), so reload a crashed tab directly.
-  content::WebContents* contents =
-      session_controller_->GetVoiceFocusedWebContents();
-  if (contents && contents->IsCrashed()) {
-    // Bypassing the actor also bypasses its enterprise policy check, which
-    // blocks navigations to URLs the policy explicitly blocks.
-    const actor::EnterprisePolicyChecker* policy_checker =
-        CHECK_DEREF(TtcKeyedService::Get(GetProfile()))
-            .enterprise_policy_checker();
-    if (policy_checker &&
-        policy_checker->Evaluate(contents->GetLastCommittedURL()) ==
-            actor::EnterprisePolicyChecker::UrlBlockReason::
-                kExplicitlyBlocked) {
-      std::move(callback).Run(
-          ToolResponse::Error(actor::mojom::ActionResultCode::kUrlBlocked,
-                              "URL is blocked by enterprise policy"));
-      return;
-    }
-    // Tool calls run one at a time, so no other reload can be in progress.
-    CHECK(!crashed_tab_reload_callback_);
-    if (tabs::TabInterface* active_tab =
-            tabs::TabInterface::MaybeGetFromContents(contents)) {
-      actor::ActorKeyedService* actor_service =
-          actor::ActorKeyedService::Get(GetProfile());
-      CHECK(actor_service);
-      if (actor::ActorTask* task =
-              actor_service->GetTask(session_controller_->GetActorTaskId())) {
-        task->AddTab(active_tab->GetHandle(), /*stop_task_on_detach=*/true,
-                     base::DoNothing());
-      }
-    }
-    crashed_tab_reload_callback_ = std::move(callback);
-    Observe(contents);
-    contents->GetController().Reload(content::ReloadType::NORMAL,
-                                     /*check_for_repost=*/true);
-    // Reload() doesn't start a navigation if it asks the user to confirm
-    // resubmitting a form.
-    if (crashed_tab_reload_callback_ &&
-        !contents->GetController().GetPendingEntry()) {
-      FinishCrashedTabReload();
-    }
-    return;
-  }
-
   PerformActionOnTrackedContents(
       [](actor::ActorSurfaceHandle actor_surface_handle)
           -> std::unique_ptr<actor::ToolRequest> {
@@ -953,19 +874,6 @@ void ToolController::ReloadPage(ToolResponseCallback callback) {
             actor_surface_handle);
       },
       std::move(callback));
-}
-
-void ToolController::FinishCrashedTabReload() {
-  Observe(nullptr);
-  std::move(crashed_tab_reload_callback_).Run(ToolResponse::Success());
-}
-
-void ToolController::DidFinishNavigation(
-    content::NavigationHandle* navigation_handle) {
-  if (navigation_handle->IsInPrimaryMainFrame() &&
-      !navigation_handle->IsSameDocument()) {
-    FinishCrashedTabReload();
-  }
 }
 
 void ToolController::ScrollPage(const base::DictValue& arguments,
@@ -1118,6 +1026,41 @@ void ToolController::SetText(const base::DictValue& arguments,
       std::move(callback));
 }
 
+void ToolController::SiteBasedSearch(const base::DictValue& arguments,
+                                     ToolResponseCallback callback) {
+  const std::string* url =
+      arguments.FindString(actor::SiteBasedSearchToolRequest::kUrlParam);
+  if (!url || url->empty()) {
+    std::move(callback).Run(
+        ToolResponse::Error(actor::mojom::ActionResultCode::kArgumentsInvalid,
+                            "Missing or empty url argument"));
+    return;
+  }
+
+  const std::string* query =
+      arguments.FindString(actor::SiteBasedSearchToolRequest::kQueryParam);
+  if (!query || query->empty()) {
+    std::move(callback).Run(
+        ToolResponse::Error(actor::mojom::ActionResultCode::kArgumentsInvalid,
+                            "Missing or empty query argument"));
+    return;
+  }
+
+  // The model often names a site without a scheme (e.g. "amazon.com").
+  GURL site_url(*url);
+  if (!site_url.is_valid() || !site_url.has_host()) {
+    site_url = GURL(base::StrCat({url::kHttpsScheme, "://", *url}));
+  }
+
+  PerformActionOnTrackedContents(
+      [&site_url, &query](actor::ActorSurfaceHandle actor_surface_handle)
+          -> std::unique_ptr<actor::ToolRequest> {
+        return std::make_unique<actor::SiteBasedSearchToolRequest>(
+            actor_surface_handle, site_url, *query);
+      },
+      std::move(callback));
+}
+
 void ToolController::SwitchTab(const base::DictValue& arguments,
                                ToolResponseCallback callback) {
   const std::string* query =
@@ -1175,6 +1118,14 @@ void ToolController::PerformActionOnTrackedContents(
         actor::mojom::ActionResultCode::kTabWentAway, "No active tab"));
     return;
   }
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+  // Every actor tool that acts on the tracked contents runs through here, so
+  // no tool has to say which tab it acts on. Tools that only read the tab
+  // (get_screenshot, get_pointer) don't report a target.
+  if (TtcToolCallTracer* tracer = session_controller_->tool_call_tracer()) {
+    tracer->OnToolTarget(in_flight_tool_call_->request.call_id, *contents);
+  }
+#endif  // BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
 
   PerformAction(create_action(actor_surface_handle), std::move(callback));
 }
@@ -1202,16 +1153,36 @@ void ToolController::PerformAction(std::unique_ptr<actor::ToolRequest> action,
 
 void ToolController::OnActionsFinished(
     ToolResponseCallback callback,
-    std::vector<actor::ActionResultWithLatencyInfo> results,
+    std::vector<actor::ToolResultWithLatencyInfo> results,
     actor::TabObservationStrategy strategy) {
   CHECK(!results.empty());
 
-  const actor::mojom::ActionResult& result = *results[0].result;
-  if (!actor::IsOk(result)) {
-    std::move(callback).Run(ToolResponse::Error(result.code, result.message));
+  const actor::ToolResult& tool_result = results[0].tool_result;
+  if (!tool_result.Ok()) {
+    const actor::ToolError& error = *tool_result.error();
+    std::move(callback).Run(
+        ToolResponse::Error(error.code, error.message.value_or(std::string())));
     return;
   }
-  std::move(callback).Run(ToolResponse::Success());
+
+  const actor::ToolResultData* data = tool_result.data();
+  if (!data) {
+    std::move(callback).Run(ToolResponse::Success());
+    return;
+  }
+
+  std::optional<actor::ToolResultImage> image = data->GetImage();
+  if (!image) {
+    std::move(callback).Run(ToolResponse::Success(data->ToDict()));
+    return;
+  }
+
+  // The image is sent to the model as visual content, i.e. as image bytes
+  // next to the result, so the result only describes it.
+  std::move(callback).Run(ToolResponse::Success(
+      data->ToDict(),
+      VisualContent{.image_data = base::ToVector(image->data),
+                    .mime_type = std::string(image->mime_type)}));
 }
 
 }  // namespace ttc

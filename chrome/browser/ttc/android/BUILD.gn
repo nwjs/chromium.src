@@ -16,7 +16,9 @@ android_library("java") {
     "java/src/org/chromium/chrome/browser/ttc/TtcSessionProperties.java",
     "java/src/org/chromium/chrome/browser/ttc/TtcSessionViewBinder.java",
     "java/src/org/chromium/chrome/browser/ttc/TtcSessionWindowTracker.java",
+    "java/src/org/chromium/chrome/browser/ttc/TtcShortcutHandler.java",
     "java/src/org/chromium/chrome/browser/ttc/TtcVoicePlateView.java",
+    "java/src/org/chromium/chrome/browser/ttc/TtcVoicePlateViewBinder.java",
     "java/src/org/chromium/chrome/browser/ttc/TtcWaveformView.java",
   ]
   deps = [
@@ -31,6 +33,7 @@ android_library("java") {
     "//chrome/browser/flags:java",
     "//chrome/browser/preferences:java",
     "//chrome/browser/profiles/android:java",
+    "//chrome/browser/ui/android/floating_pill:java",
     "//chrome/browser/ui/android/strings:ui_strings_grd",
     "//components/browser_ui/strings/android:browser_ui_strings_grd",
     "//components/browser_ui/styles/android:java",
@@ -65,11 +68,15 @@ android_library("entry_point_java") {
 
 android_resources("java_resources") {
   sources = [
+    "java/res/drawable/ttc_keycap_background.xml",
     "java/res/drawable/ttc_session_pill_background.xml",
     "java/res/drawable/ttc_voice_plate_pause_background.xml",
     "java/res/layout/ttc_session_pill.xml",
+    "java/res/layout/ttc_shortcut_preference_widget.xml",
+    "java/res/layout/ttc_shortcut_recorder_dialog.xml",
     "java/res/layout/ttc_voice_plate.xml",
     "java/res/values/dimens.xml",
+    "java/res/xml/ttc_settings.xml",
   ]
   deps = [
     "//chrome/app:java_strings_grd",
@@ -80,37 +87,96 @@ android_resources("java_resources") {
   ]
 }
 
+# The TTC settings page. Separate from :java so that the session UI, and the
+# toolbar that depends on it, don't depend on settings.
+android_library("settings_java") {
+  sources = [
+    "java/src/org/chromium/chrome/browser/ttc/settings/TtcSettings.java",
+    "java/src/org/chromium/chrome/browser/ttc/settings/TtcSettingsUtils.java",
+    "java/src/org/chromium/chrome/browser/ttc/settings/TtcShortcutPreference.java",
+    "java/src/org/chromium/chrome/browser/ttc/settings/TtcShortcutRecorderDialog.java",
+    "java/src/org/chromium/chrome/browser/ttc/settings/TtcShortcutUtils.java",
+  ]
+  deps = [
+    ":java",
+    ":java_resources",
+    "//base:base_java",
+    "//base:supplier_java",
+    "//base:ui_java",
+    "//build/android:build_java",
+    "//chrome/browser/preferences:java",
+    "//chrome/browser/profiles/android:java",
+    "//chrome/browser/settings:java",
+    "//chrome/browser/settings:search_java",
+    "//chrome/browser/ui/android/strings:ui_strings_grd",
+    "//chrome/browser/ui/android/toolbar:adaptive_features_java",
+    "//chrome/browser/ui/android/toolbar:optional_button_java",
+    "//components/browser_ui/settings/android:java",
+    "//components/browser_ui/strings/android:browser_ui_strings_grd",
+    "//components/browser_ui/styles/android:java_resources",
+    "//components/prefs/android:java",
+    "//components/user_prefs/android:java",
+    "//content/public/android:content_full_java",
+    "//third_party/androidx:androidx_annotation_annotation_java",
+    "//third_party/androidx:androidx_appcompat_appcompat_java",
+    "//third_party/androidx:androidx_core_core_java",
+    "//third_party/androidx:androidx_preference_preference_java",
+    "//third_party/jni_zero:jni_zero_java",
+  ]
+  srcjar_deps = [ ":settings_jni_headers" ]
+  resources_package = "org.chromium.chrome.browser.ttc"
+}
+
 robolectric_library("junit") {
   sources = [
+    "java/src/org/chromium/chrome/browser/ttc/TtcKeyedServiceTest.java",
+    "java/src/org/chromium/chrome/browser/ttc/TtcSessionCoordinatorTest.java",
     "java/src/org/chromium/chrome/browser/ttc/TtcSessionMediatorTest.java",
     "java/src/org/chromium/chrome/browser/ttc/TtcSessionWindowTrackerTest.java",
     "java/src/org/chromium/chrome/browser/ttc/TtcVoicePlateViewTest.java",
     "java/src/org/chromium/chrome/browser/ttc/TtcWaveformViewTest.java",
+    "java/src/org/chromium/chrome/browser/ttc/settings/TtcSettingsUnitTest.java",
+    "java/src/org/chromium/chrome/browser/ttc/settings/TtcShortcutRecorderDialogTest.java",
   ]
   deps = [
     ":entry_point_java",
     ":java",
     ":java_resources",
+    ":settings_java",
     "//base:activity_state_java",
     "//base:base_java_test_support",
     "//base:base_junit_test_support",
+    "//base:callback_java",
     "//base:supplier_java",
+    "//base:unowned_user_data_java",
     "//chrome/app:java_strings_grd",
     "//chrome/browser/android/lifecycle:java",
     "//chrome/browser/flags:java",
     "//chrome/browser/preferences:java",
     "//chrome/browser/profiles/android:java",
+    "//chrome/browser/settings:java",
+    "//chrome/browser/settings:search_java",
+    "//chrome/browser/ui/android/floating_pill:java",
     "//chrome/browser/ui/android/strings:ui_strings_grd",
+    "//chrome/browser/ui/android/toolbar:adaptive_features_java",
+    "//chrome/browser/ui/android/toolbar:optional_button_java",
+    "//components/browser_ui/settings/android:java",
     "//components/browser_ui/theme/android:java_resources",
     "//components/browser_ui/widget/android:java",
     "//components/browser_ui/widget/android:java_resources",
     "//components/prefs/android:java",
     "//components/user_prefs/android:java",
     "//content/public/android:content_full_java",
+    "//third_party/androidx:androidx_appcompat_appcompat_java",
     "//third_party/androidx:androidx_core_core_java",
+    "//third_party/androidx:androidx_fragment_fragment_java",
+    "//third_party/androidx:androidx_lifecycle_lifecycle_common_jvm_java",
+    "//third_party/androidx:androidx_preference_preference_java",
     "//third_party/androidx:androidx_test_core_java",
+    "//third_party/androidx:androidx_test_ext_junit_java",
     "//third_party/junit",
     "//third_party/mockito:mockito_java",
+    "//ui/android:ui_java_test_support",
     "//ui/android:ui_no_recycler_view_java",
   ]
   resources_package = "org.chromium.chrome.browser.ttc"
@@ -121,6 +187,14 @@ generate_jni("jni_headers") {
   sources = [
     "java/src/org/chromium/chrome/browser/ttc/TtcKeyedService.java",
     "java/src/org/chromium/chrome/browser/ttc/TtcKeyedServiceFactory.java",
+    "java/src/org/chromium/chrome/browser/ttc/TtcShortcutHandler.java",
+  ]
+}
+
+generate_jni("settings_jni_headers") {
+  visibility = [ ":*" ]
+  sources = [
+    "java/src/org/chromium/chrome/browser/ttc/settings/TtcShortcutUtils.java",
   ]
 }
 
@@ -130,12 +204,37 @@ source_set("android") {
     "session_view_android.h",
     "ttc_keyed_service_android.cc",
     "ttc_keyed_service_android.h",
+    "ttc_shortcut_handler_android.cc",
+    "ttc_shortcut_handler_android.h",
+    "ttc_shortcut_utils_android.cc",
   ]
   deps = [
     ":jni_headers",
+    ":settings_jni_headers",
     "//base",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/ttc/core",
+    "//chrome/browser/ttc/core:prefs",
+    "//chrome/browser/ttc/core:shortcut",
+    "//components/prefs",
     "//components/ttc/app/public",
+    "//ui/android",
+    "//ui/base",
+    "//ui/events",
+  ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+  sources = [ "ttc_shortcut_handler_android_unittest.cc" ]
+  deps = [
+    ":android",
+    "//base",
+    "//chrome/browser/ttc/core:prefs",
+    "//components/prefs:test_support",
+    "//testing/gmock",
+    "//testing/gtest",
+    "//ui/base",
+    "//ui/events",
   ]
 }

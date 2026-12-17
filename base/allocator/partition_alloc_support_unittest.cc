@@ -10,12 +10,12 @@
 #include <vector>
 
 #include "base/allocator/partition_alloc_features.h"
+#include "base/callback_list.h"
 #include "base/command_line.h"
-#include "base/memory/memory_pressure_listener_registry.h"
-#include "base/memory/mock_memory_pressure_listener.h"
 #include "base/memory_coordinator/memory_pressure_source.h"
 #include "base/run_loop.h"
 #include "base/test/gtest_util.h"
+#include "base/test/mock_callback.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
@@ -87,6 +87,24 @@ class ScopedInstallDanglingRawPtrChecks {
   partition_alloc::DanglingRawPtrReleasedFn* old_dereferenced_fn_;
 };
 
+// Installs a release-exemption function returning `exempt`, and restores the
+// previous one when going out of scope.
+class ScopedReleaseExemption {
+ public:
+  explicit ScopedReleaseExemption(bool exempt)
+      : old_fn_(GetDanglingRawPtrReleaseExemptFn()) {
+    if (exempt) {
+      SetDanglingRawPtrReleaseExemptFn([] { return true; });
+    } else {
+      SetDanglingRawPtrReleaseExemptFn([] { return false; });
+    }
+  }
+  ~ScopedReleaseExemption() { SetDanglingRawPtrReleaseExemptFn(old_fn_); }
+
+ private:
+  DanglingRawPtrReleaseExemptFn* const old_fn_;
+};
+
 }  // namespace
 
 TEST(PartitionAllocDanglingPtrChecks, Basic) {
@@ -119,10 +137,8 @@ TEST(PartitionAllocDanglingPtrChecks, FreeNotRecorded) {
                       "released at:")));
 }
 
-// TODO(crbug.com/40260713): Check for leaked refcount on Android.
-#if BUILDFLAG(IS_ANDROID)
-// Some raw_ptr might never release their refcount. Make sure this cause a
-// crash on exit.
+// Some raw_ptr might never release their refcount. Make sure this causes a
+// crash at test end / exit.
 TEST(PartitionAllocDanglingPtrChecks, ReleaseNotRecorded) {
   EXPECT_DEATH(
       {
@@ -135,7 +151,6 @@ TEST(PartitionAllocDanglingPtrChecks, ReleaseNotRecorded) {
                 "\n\n"
                 "Memory was released on:"));
 }
-#endif
 
 // Getting the same allocation reported twice in a row, without matching
 // `DanglingRawPtrReleased` in between is unexpected. Make sure this kind of
@@ -218,6 +233,29 @@ TEST(PartitionAllocDanglingPtrChecks, CrossTaskNoFreeConsideredCrossTask) {
       .type = "cross_task",
   });
   partition_alloc::GetDanglingRawPtrReleasedFn()(42);
+}
+
+TEST(PartitionAllocDanglingPtrChecks, ReleaseExempt) {
+  ScopedInstallDanglingRawPtrChecks scoped_install_dangling_checks;
+  ScopedReleaseExemption scoped_exemption(/*exempt=*/true);
+  partition_alloc::GetDanglingRawPtrDetectedFn()(42);
+  partition_alloc::GetDanglingRawPtrReleasedFn()(42);
+}
+
+TEST(PartitionAllocDanglingPtrChecks, ReleaseNotExemptReported) {
+  EXPECT_DEATH(
+      {
+        ScopedInstallDanglingRawPtrChecks scoped_install_dangling_checks;
+        ScopedReleaseExemption outer_exemption(/*exempt=*/false);
+        {
+          ScopedReleaseExemption inner_exemption(/*exempt=*/true);
+          partition_alloc::GetDanglingRawPtrDetectedFn()(41);
+          partition_alloc::GetDanglingRawPtrReleasedFn()(41);
+        }
+        partition_alloc::GetDanglingRawPtrDetectedFn()(42);
+        partition_alloc::GetDanglingRawPtrReleasedFn()(42);
+      },
+      HasSubstr("[DanglingPtr](1/3) A raw_ptr/raw_ref is dangling."));
 }
 
 TEST(PartitionAllocDanglingPtrChecks,
@@ -453,15 +491,16 @@ class PartitionAllocMemoryPressureTest : public testing::Test {
 
 TEST_F(PartitionAllocMemoryPressureTest, MonitorEndToEnd) {
   MemoryPressureSource source;
-  MemoryPressureListenerRegistry registry;
-  RegisteredMockMemoryPressureListener listener;
+  MockCallback<MemoryPressureSource::Callback> on_level_updated;
+  CallbackListSubscription subscription =
+      source.AddCallback(on_level_updated.Get());
 
   auto& monitor = PartitionAllocMemoryPressureMonitor::Instance();
   monitor.Start(task_environment_.GetMainThreadTaskRunner());
 
   // 1. Transition to CRITICAL pressure (reserve 90 out of 100 pages = 90%).
   base::RunLoop critical_run_loop;
-  EXPECT_CALL(listener, OnMemoryPressure(base::MEMORY_PRESSURE_LEVEL_CRITICAL))
+  EXPECT_CALL(on_level_updated, Run(base::MEMORY_PRESSURE_LEVEL_CRITICAL))
       .WillOnce([&] { critical_run_loop.Quit(); });
 
   uintptr_t addr1 = manager().Reserve(
@@ -480,7 +519,7 @@ TEST_F(PartitionAllocMemoryPressureTest, MonitorEndToEnd) {
   // 2. Transition back to NONE pressure (unreserve 3 more pages -> 85% = 90% -
   // 5%).
   base::RunLoop none_run_loop;
-  EXPECT_CALL(listener, OnMemoryPressure(base::MEMORY_PRESSURE_LEVEL_NONE))
+  EXPECT_CALL(on_level_updated, Run(base::MEMORY_PRESSURE_LEVEL_NONE))
       .WillOnce([&] { none_run_loop.Quit(); });
 
   manager().UnreserveAndDecommit(
@@ -494,8 +533,9 @@ TEST_F(PartitionAllocMemoryPressureTest, MonitorEndToEnd) {
 
 TEST_F(PartitionAllocMemoryPressureTest, MonitorStartupAlreadyCritical) {
   MemoryPressureSource source;
-  MemoryPressureListenerRegistry registry;
-  RegisteredMockMemoryPressureListener listener;
+  MockCallback<MemoryPressureSource::Callback> on_level_updated;
+  CallbackListSubscription subscription =
+      source.AddCallback(on_level_updated.Get());
 
   // Allocate 92 out of 100 pages (92% >= 90%) BEFORE starting monitor.
   uintptr_t addr = manager().Reserve(
@@ -507,7 +547,7 @@ TEST_F(PartitionAllocMemoryPressureTest, MonitorStartupAlreadyCritical) {
   // Starting the monitor when already critical should immediately trigger
   // MEMORY_PRESSURE_LEVEL_CRITICAL.
   base::RunLoop critical_run_loop;
-  EXPECT_CALL(listener, OnMemoryPressure(base::MEMORY_PRESSURE_LEVEL_CRITICAL))
+  EXPECT_CALL(on_level_updated, Run(base::MEMORY_PRESSURE_LEVEL_CRITICAL))
       .WillOnce([&] { critical_run_loop.Quit(); });
 
   auto& monitor = PartitionAllocMemoryPressureMonitor::Instance();

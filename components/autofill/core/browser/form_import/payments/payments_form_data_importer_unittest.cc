@@ -4,9 +4,13 @@
 
 #include "components/autofill/core/browser/form_import/payments/payments_form_data_importer.h"
 
+#include <vector>
+
+#include "base/i18n/language_tag.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "base/test/with_feature_override.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #include "components/autofill/core/browser/data_manager/payments/test_payments_data_manager.h"
 #include "components/autofill/core/browser/form_import/addresses/address_form_data_importer_test_api.h"
@@ -16,13 +20,16 @@
 #include "components/autofill/core/browser/form_structure_test_api.h"
 #include "components/autofill/core/browser/foundations/test_autofill_client.h"
 #include "components/autofill/core/browser/foundations/with_test_autofill_client_driver_manager.h"
+#include "components/autofill/core/browser/metrics/payments/cardholder_name_update_flow_metrics.h"
 #include "components/autofill/core/browser/metrics/payments/wallet_reminder_notice_metrics.h"
 #include "components/autofill/core/browser/payments/test/mock_virtual_card_enrollment_manager.h"
 #include "components/autofill/core/browser/payments/test_credit_card_save_manager.h"
 #include "components/autofill/core/browser/payments/wallet_reminder_notice_manager.h"
 #include "components/autofill/core/browser/test_utils/autofill_test_util.h"
+#include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/autofill/core/common/autofill_prefs.h"
+#include "components/autofill/core/common/autofill_test_util.h"
 #include "components/autofill/core/common/credit_card_network_identifiers.h"
 #include "components/autofill/core/common/form_data_test_api.h"
 #include "components/sync/test/test_sync_service.h"
@@ -39,7 +46,8 @@ using ::testing::_;
 using ::testing::Return;
 using ::testing::Truly;
 
-constexpr char kLocale[] = "en_US";
+constexpr base::i18n::LanguageTag kLocale =
+    base::i18n::GetKnownLanguageTag("en-US");
 constexpr char kDefaultCreditCardName[] = "Biggie Smalls";
 constexpr char kDefaultCreditCardNumber[] = "4111 1111 1111 1111";
 constexpr char kDefaultCreditCardExpMonth[] = "01";
@@ -488,6 +496,48 @@ TEST_F(PaymentsFormDataImporterTest, ExtractCreditCard_2DigitYear) {
 
   SubmitFormAndExpectImportedCardWithData(form, "John Smith",
                                           "4111111111111111", "05", "2045");
+}
+
+class PaymentsFormDataImporterLocalizedMonthTest
+    : public base::test::WithFeatureOverride,
+      public PaymentsFormDataImporterTest {
+ public:
+  PaymentsFormDataImporterLocalizedMonthTest()
+      : base::test::WithFeatureOverride(
+            features::kAutofillFixParseMonthFromString) {}
+};
+
+INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(
+    PaymentsFormDataImporterLocalizedMonthTest);
+
+// Tests that a `<select>` expiration month field with localized option text
+// (e.g. zero-padded "05月" in Japanese with non-numeric option value "m5")
+// fails to import when the fix is disabled and imports month 05 when
+// `kAutofillFixParseMonthFromString` is enabled.
+TEST_P(PaymentsFormDataImporterLocalizedMonthTest,
+       ExtractCreditCard_LocalizedSelectExpirationMonth) {
+  autofill_client().set_app_locale(base::i18n::GetKnownLanguageTag("ja"));
+
+  FormData form =
+      CreateFullCreditCardForm("Taro Yamada", "4111111111111111", "05", "2045");
+  ASSERT_EQ(form.fields()[2].name(), u"exp_month");
+  test_api(form).field(2) = test::CreateTestSelectField(
+      "Exp Month:", "exp_month", "m5",
+      {"m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11",
+       "m12"},
+      {"01月", "02月", "03月", "04月", "05月", "06月", "07月", "08月", "09月",
+       "10月", "11月", "12月"});
+  test_api(form).field(2).set_selected_option_text(u"05月");
+
+  if (IsParamFeatureEnabled()) {
+    SubmitFormAndExpectImportedCardWithData(form, "Taro Yamada",
+                                            "4111111111111111", "05", "2045");
+  } else {
+    std::unique_ptr<FormStructure> form_structure =
+        ConstructFormStructureFromFormData(form);
+    std::optional<CreditCard> extracted = ExtractCreditCard(*form_structure);
+    EXPECT_TRUE(!extracted || extracted->expiration_month() == 0);
+  }
 }
 
 // Tests that a credit card is extracted when the card matches a masked server
@@ -2355,14 +2405,22 @@ TEST_F(PaymentsFormDataImporterTest,
                                   ukm_source_id());
 }
 
-// Sets the cardholder name update feature state. Inherited before
-// `PaymentsFormDataImporterTest` so the state is set before its TaskEnvironment
-// starts threads that read features, and reset after they are stopped.
+// Sets the cardholder name update feature state, and optionally enables the
+// Wallet reminder notice. Inherited before `PaymentsFormDataImporterTest` so
+// the state is set before its `TaskEnvironment` starts threads that read
+// features, and reset after they are stopped.
 class CardholderNameUpdateFeatureState {
  public:
-  explicit CardholderNameUpdateFeatureState(bool is_feature_enabled) {
-    scoped_feature_list_.InitWithFeatureState(
-        features::kAutofillEnableCardholderNameFixFlow, is_feature_enabled);
+  CardholderNameUpdateFeatureState(bool is_feature_enabled,
+                                   bool enable_wallet_reminder_notice) {
+    std::vector<base::test::FeatureRef> enabled_features;
+    std::vector<base::test::FeatureRef> disabled_features;
+    (is_feature_enabled ? enabled_features : disabled_features)
+        .push_back(features::kAutofillEnableCardholderNameFixFlow);
+    if (enable_wallet_reminder_notice) {
+      enabled_features.push_back(features::kAutofillEnableWalletReminderNotice);
+    }
+    scoped_feature_list_.InitWithFeatures(enabled_features, disabled_features);
   }
 
  private:
@@ -2374,8 +2432,10 @@ class PaymentsFormDataImporterCardholderNameUpdateTest
       public PaymentsFormDataImporterTest {
  public:
   explicit PaymentsFormDataImporterCardholderNameUpdateTest(
-      bool is_feature_enabled = true)
-      : CardholderNameUpdateFeatureState(is_feature_enabled) {}
+      bool is_feature_enabled = true,
+      bool enable_wallet_reminder_notice = false)
+      : CardholderNameUpdateFeatureState(is_feature_enabled,
+                                         enable_wallet_reminder_notice) {}
 
   void SetUp() override {
     PaymentsFormDataImporterTest::SetUp();
@@ -2387,7 +2447,8 @@ class PaymentsFormDataImporterCardholderNameUpdateTest
     payments_data_manager().AddServerCreditCard(server_card);
 
     extracted_card_ = server_card;
-    extracted_card_.SetInfo(CREDIT_CARD_NAME_FULL, u"John Dillinger", kLocale);
+    extracted_card_.SetInfo(CREDIT_CARD_NAME_FULL, u"John Dillinger",
+                            base::i18n::GetKnownLanguageTag("en-US"));
     extracted_card_.set_cvc(u"123");
     form_structure_ = ConstructDefaultCreditCardFormStructure();
     test_api(payments_form_data_importer())
@@ -2402,6 +2463,26 @@ class PaymentsFormDataImporterCardholderNameUpdateTest
                                     ukm_source_id());
   }
 
+  // Makes virtual card enrollment be offered for `extracted_card_`.
+  void SetUpVirtualCardEnrollmentOffer() {
+    extracted_card_.set_virtual_card_enrollment_state(
+        CreditCard::VirtualCardEnrollmentState::kUnenrolledAndEligible);
+    payments_form_data_importer()
+        .fetched_payments_data_context()
+        .fetched_card_instrument_id = extracted_card_.instrument_id();
+  }
+
+  // Sets a cardholder name on the stored server card.
+  void SetUpServerCardWithName() {
+    CreditCard server_card =
+        *payments_data_manager().GetCreditCardByInstrumentId(
+            extracted_card_.instrument_id());
+    server_card.SetInfo(CREDIT_CARD_NAME_FULL, u"Clyde Barrow",
+                        base::i18n::GetKnownLanguageTag("en-US"));
+    payments_data_manager().ClearCreditCards();
+    payments_data_manager().AddServerCreditCard(server_card);
+  }
+
  protected:
   CreditCard extracted_card_;
   std::unique_ptr<FormStructure> form_structure_;
@@ -2413,6 +2494,15 @@ class PaymentsFormDataImporterCardholderNameUpdateFlagDisabledTest
   PaymentsFormDataImporterCardholderNameUpdateFlagDisabledTest()
       : PaymentsFormDataImporterCardholderNameUpdateTest(
             /*is_feature_enabled=*/false) {}
+};
+
+class PaymentsFormDataImporterCardholderNameUpdateWalletReminderNoticeTest
+    : public PaymentsFormDataImporterCardholderNameUpdateTest {
+ public:
+  PaymentsFormDataImporterCardholderNameUpdateWalletReminderNoticeTest()
+      : PaymentsFormDataImporterCardholderNameUpdateTest(
+            /*is_feature_enabled=*/true,
+            /*enable_wallet_reminder_notice=*/true) {}
 };
 
 // Tests that the cardholder name update is offered instead of card or CVC save
@@ -2473,7 +2563,8 @@ TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
        NotOffered_ServerCardHasName) {
   CreditCard server_card = *payments_data_manager().GetCreditCardByInstrumentId(
       extracted_card_.instrument_id());
-  server_card.SetInfo(CREDIT_CARD_NAME_FULL, u"Clyde Barrow", kLocale);
+  server_card.SetInfo(CREDIT_CARD_NAME_FULL, u"Clyde Barrow",
+                      base::i18n::GetKnownLanguageTag("en-US"));
   payments_data_manager().ClearCreditCards();
   payments_data_manager().AddServerCreditCard(server_card);
   EXPECT_CALL(credit_card_save_manager(), AttemptToOfferCardholderNameUpdate)
@@ -2485,7 +2576,8 @@ TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
 
 TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
        NotOffered_NoExtractedName) {
-  extracted_card_.SetInfo(CREDIT_CARD_NAME_FULL, u"", kLocale);
+  extracted_card_.SetInfo(CREDIT_CARD_NAME_FULL, u"",
+                          base::i18n::GetKnownLanguageTag("en-US"));
   EXPECT_CALL(credit_card_save_manager(), AttemptToOfferCardholderNameUpdate)
       .Times(0);
   EXPECT_CALL(credit_card_save_manager(), ProceedWithSavingIfApplicable);
@@ -2604,6 +2696,178 @@ TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
       .ProcessExtractedCreditCard(*form_structure, extracted_card,
                                   /*is_credit_card_upstream_enabled=*/true,
                                   ukm_source_id());
+}
+
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       Metrics_Eligibility_NotLoggedWhenNotMaskedServerCard) {
+  extracted_card_ = test::WithCvc(test::GetCreditCard(), u"123");
+  test_api(payments_form_data_importer())
+      .set_credit_card_import_type(
+          PaymentsFormDataImporter::CreditCardImportType::kLocalCard);
+  base::HistogramTester histogram_tester;
+
+  ProcessExtractedCreditCard();
+
+  histogram_tester.ExpectTotalCount(
+      "Autofill.CardholderNameUpdateFlow.Eligibility", 0);
+}
+
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       Metrics_Eligibility_ServerCardAlreadyHasName) {
+  CreditCard server_card = *payments_data_manager().GetCreditCardByInstrumentId(
+      extracted_card_.instrument_id());
+  server_card.SetInfo(CREDIT_CARD_NAME_FULL, u"Clyde Barrow",
+                      base::i18n::GetKnownLanguageTag("en-US"));
+  payments_data_manager().ClearCreditCards();
+  payments_data_manager().AddServerCreditCard(server_card);
+  base::HistogramTester histogram_tester;
+
+  ProcessExtractedCreditCard();
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.Eligibility",
+      autofill_metrics::CardholderNameUpdateFlowEligibility::
+          kServerCardAlreadyHasName,
+      1);
+}
+
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       Metrics_Eligibility_NoNameExtractedFromForm) {
+  extracted_card_.SetInfo(CREDIT_CARD_NAME_FULL, u"",
+                          base::i18n::GetKnownLanguageTag("en-US"));
+  base::HistogramTester histogram_tester;
+
+  ProcessExtractedCreditCard();
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.Eligibility",
+      autofill_metrics::CardholderNameUpdateFlowEligibility::
+          kNoNameExtractedFromForm,
+      1);
+}
+
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       Metrics_Eligibility_InvalidNameExtractedFromForm) {
+  extracted_card_.SetRawInfo(CREDIT_CARD_NAME_FULL, u"J0hn Dillinger");
+  base::HistogramTester histogram_tester;
+
+  ProcessExtractedCreditCard();
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.Eligibility",
+      autofill_metrics::CardholderNameUpdateFlowEligibility::
+          kInvalidNameExtractedFromForm,
+      1);
+}
+
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       Metrics_Eligibility_InvalidOrMissingCvcExtractedFromForm) {
+  extracted_card_.set_cvc(u"12");
+  base::HistogramTester histogram_tester;
+
+  ProcessExtractedCreditCard();
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.Eligibility",
+      autofill_metrics::CardholderNameUpdateFlowEligibility::
+          kInvalidOrMissingCvcExtractedFromForm,
+      1);
+}
+
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       Metrics_Eligibility_SuppressedByVcnEnrollment) {
+  SetUpVirtualCardEnrollmentOffer();
+  base::HistogramTester histogram_tester;
+
+  ProcessExtractedCreditCard();
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.Eligibility",
+      autofill_metrics::CardholderNameUpdateFlowEligibility::
+          kSuppressedByVcnEnrollment,
+      1);
+}
+
+// Tests that when virtual card enrollment is offered for a card that wouldn't
+// have qualified for the cardholder name update anyway, the reason it doesn't
+// qualify is logged instead of `kSuppressedByVcnEnrollment`.
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       Metrics_Eligibility_VcnEnrollmentOffered_ServerCardAlreadyHasName) {
+  SetUpServerCardWithName();
+  SetUpVirtualCardEnrollmentOffer();
+  base::HistogramTester histogram_tester;
+
+  ProcessExtractedCreditCard();
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.Eligibility",
+      autofill_metrics::CardholderNameUpdateFlowEligibility::
+          kServerCardAlreadyHasName,
+      1);
+}
+
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       Metrics_Eligibility_VcnEnrollmentOffered_NoNameExtractedFromForm) {
+  extracted_card_.SetInfo(CREDIT_CARD_NAME_FULL, u"",
+                          base::i18n::GetKnownLanguageTag("en-US"));
+  SetUpVirtualCardEnrollmentOffer();
+  base::HistogramTester histogram_tester;
+
+  ProcessExtractedCreditCard();
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.Eligibility",
+      autofill_metrics::CardholderNameUpdateFlowEligibility::
+          kNoNameExtractedFromForm,
+      1);
+}
+
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateTest,
+       Metrics_Eligibility_VcnEnrollmentOffered_InvalidNameExtractedFromForm) {
+  extracted_card_.SetRawInfo(CREDIT_CARD_NAME_FULL, u"J0hn Dillinger");
+  SetUpVirtualCardEnrollmentOffer();
+  base::HistogramTester histogram_tester;
+
+  ProcessExtractedCreditCard();
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.Eligibility",
+      autofill_metrics::CardholderNameUpdateFlowEligibility::
+          kInvalidNameExtractedFromForm,
+      1);
+}
+
+TEST_F(
+    PaymentsFormDataImporterCardholderNameUpdateTest,
+    Metrics_Eligibility_VcnEnrollmentOffered_InvalidOrMissingCvcExtractedFromForm) {
+  extracted_card_.set_cvc(u"12");
+  SetUpVirtualCardEnrollmentOffer();
+  base::HistogramTester histogram_tester;
+
+  ProcessExtractedCreditCard();
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.CardholderNameUpdateFlow.Eligibility",
+      autofill_metrics::CardholderNameUpdateFlowEligibility::
+          kInvalidOrMissingCvcExtractedFromForm,
+      1);
+}
+
+// Tests that the Wallet reminder notice show result logs that the notice was
+// preempted when the cardholder name update is offered.
+TEST_F(PaymentsFormDataImporterCardholderNameUpdateWalletReminderNoticeTest,
+       Metrics_WalletReminderNoticeShowResult_NotShownDueToNameUpdate) {
+  EXPECT_CALL(credit_card_save_manager(), AttemptToOfferCardholderNameUpdate)
+      .WillOnce(Return(true));
+  base::HistogramTester histogram_tester;
+
+  ProcessExtractedCreditCard();
+
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.WalletReminderNotice.ShowResult",
+      autofill_metrics::WalletReminderNoticeShowResult::
+          kNotShownDueToCardholderNameUpdate,
+      1);
 }
 
 // Tests that the Autofill.PromptStatus metric is correctly recorded when only
@@ -2860,7 +3124,7 @@ TEST_F(FormDataImporterTest_ExtractCreditCardFromForm,
 // Tests that split credit card number extraction extracts the last value if any
 // of the field is invalid or missing.
 TEST_F(FormDataImporterTest_ExtractCreditCardFromForm,
-       ExtractsLastFieldIfHasInvalidOrMIssingFields) {
+       ExtractsLastFieldIfHasInvalidOrMissingFields) {
   PushField(FieldType::CREDIT_CARD_NAME_FULL, u"Joe Biden", Mode::kAutofilled);
   PushField(FieldType::CREDIT_CARD_NUMBER, u"", Mode::kUserEdited, 0);
   PushField(FieldType::CREDIT_CARD_NUMBER, u"3333", Mode::kUserEdited, 4);

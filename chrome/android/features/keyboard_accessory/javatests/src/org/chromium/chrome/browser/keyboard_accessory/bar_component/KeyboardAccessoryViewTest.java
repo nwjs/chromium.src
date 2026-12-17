@@ -18,6 +18,7 @@ import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -373,7 +374,7 @@ public class KeyboardAccessoryViewTest {
                                         createAutofillBarItem(
                                                 "Mark",
                                                 wasObscured -> clickRecorded2.set(wasObscured)),
-                                        createSheetOpener(/* atMemoryEnabled= */ true)
+                                        createSheetOpener()
                                     });
                 });
 
@@ -418,7 +419,7 @@ public class KeyboardAccessoryViewTest {
                                                         wasObscured -> {},
                                                         () -> clickRecorded.set(true)),
                                                 mProfile),
-                                        createSheetOpener(/* atMemoryEnabled= */ true)
+                                        createSheetOpener()
                                     });
                 });
 
@@ -445,9 +446,7 @@ public class KeyboardAccessoryViewTest {
                     mModel.get(BAR_ITEMS)
                             .set(
                                     new BarItem[] {
-                                        generatePasswordItem,
-                                        credmanItem,
-                                        createSheetOpener(/* atMemoryEnabled= */ true)
+                                        generatePasswordItem, credmanItem, createSheetOpener()
                                     });
                 });
 
@@ -477,9 +476,7 @@ public class KeyboardAccessoryViewTest {
                     mModel.get(BAR_ITEMS)
                             .set(
                                     new BarItem[] {
-                                        generatePasswordsItem,
-                                        credmanItem,
-                                        createSheetOpener(/* atMemoryEnabled= */ true)
+                                        generatePasswordsItem, credmanItem, createSheetOpener()
                                     });
                 });
 
@@ -507,15 +504,11 @@ public class KeyboardAccessoryViewTest {
                     mModel.get(BAR_ITEMS).set(createAutofillChipAndTab("John", null));
                 });
         KeyboardAccessoryView view = mKeyboardAccessoryView.take();
-        CriteriaHelper.pollUiThread(
-                () -> view.mBarItemsView.isShown() && view.mBarItemsView.getChildAt(1) != null);
-        CriteriaHelper.pollUiThread(viewsAreRightAligned(view, view.mBarItemsView.getChildAt(1)));
+        waitForLastBarItemRightAligned(view);
 
         try {
             rotateActivityToLandscape();
-            CriteriaHelper.pollUiThread(view.mBarItemsView::isShown);
-            CriteriaHelper.pollUiThread(
-                    viewsAreRightAligned(view, view.mBarItemsView.getChildAt(1)));
+            waitForLastBarItemRightAligned(view);
         } finally {
             if (mActivityTestRule.getActivity() != null) {
                 mActivityTestRule
@@ -552,11 +545,7 @@ public class KeyboardAccessoryViewTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mModel.set(VISIBLE, true);
-                    mModel.get(BAR_ITEMS)
-                            .set(
-                                    new BarItem[] {
-                                        itemWithIph, createSheetOpener(/* atMemoryEnabled= */ true)
-                                    });
+                    mModel.get(BAR_ITEMS).set(new BarItem[] {itemWithIph, createSheetOpener()});
                 });
 
         onActivityViewWaiting(withText("Card Info Retrieval"));
@@ -600,11 +589,7 @@ public class KeyboardAccessoryViewTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mModel.set(VISIBLE, true);
-                    mModel.get(BAR_ITEMS)
-                            .set(
-                                    new BarItem[] {
-                                        itemWithIph, createSheetOpener(/* atMemoryEnabled= */ true)
-                                    });
+                    mModel.get(BAR_ITEMS).set(new BarItem[] {itemWithIph, createSheetOpener()});
                 });
 
         onActivityViewWaiting(withText("Johnathan"));
@@ -642,11 +627,7 @@ public class KeyboardAccessoryViewTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mModel.set(VISIBLE, true);
-                    mModel.get(BAR_ITEMS)
-                            .set(
-                                    new BarItem[] {
-                                        itemWithIph, createSheetOpener(/* atMemoryEnabled= */ true)
-                                    });
+                    mModel.get(BAR_ITEMS).set(new BarItem[] {itemWithIph, createSheetOpener()});
                 });
 
         onActivityViewWaiting(withText("Johnathan"));
@@ -664,7 +645,6 @@ public class KeyboardAccessoryViewTest {
 
     @Test
     @MediumTest
-    @DisableIf.Device(DeviceFormFactor.TABLET_OR_DESKTOP) // TODO(crbug.com/572882852): Re-enable.
     public void testScrollingNotResetOnItemUpdate() throws InterruptedException {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -693,12 +673,17 @@ public class KeyboardAccessoryViewTest {
                                                     "Item 6 - very long text to fill width", null),
                                             createAutofillBarItem(
                                                     "Item 7 - very long text to fill width", null),
-                                            createSheetOpener(/* atMemoryEnabled= */ true)
+                                            createSheetOpener()
                                         }));
         onActivityViewWaiting(withText("Item 1 - very long text to fill width"));
 
-        // Scroll the view manually
-        ThreadUtils.runOnUiThreadBlocking(() -> view.mBarItemsView.scrollBy(500, 0));
+        // Scroll by two-thirds of the first chip's width so the first item remains partially
+        // visible (itemsBefore == 0) while item 2 is also attached across all screen densities.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    int scrollOffset = view.mBarItemsView.getChildAt(0).getWidth() * 2 / 3;
+                    view.mBarItemsView.scrollBy(scrollOffset, 0);
+                });
 
         // Wait until it actually scrolled
         CriteriaHelper.pollUiThread(() -> view.mBarItemsView.computeHorizontalScrollOffset() > 0);
@@ -707,17 +692,27 @@ public class KeyboardAccessoryViewTest {
                 ThreadUtils.runOnUiThreadBlocking(
                         () -> view.mBarItemsView.computeHorizontalScrollOffset());
 
-        // Update an item in the middle
+        // Update an item in the middle without shrinking total content width on wide viewports.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    AutofillBarItem updatedItem = createAutofillBarItem("Item 3 Updated", null);
+                    AutofillBarItem updatedItem =
+                            createAutofillBarItem(
+                                    "Item 3 Updated - very long text to fill width", null);
                     updatedItem.setLoading(true);
                     mModel.get(BAR_ITEMS).update(2, updatedItem);
                 });
 
-        // The scroll offset should not be reset to 0
+        // The scroll offset should not be reset to 0 after the updated item is bound and laid out.
         CriteriaHelper.pollUiThread(
-                () -> view.mBarItemsView.computeHorizontalScrollOffset() == initialScrollOffset);
+                () -> {
+                    var holder = view.mBarItemsView.findViewHolderForAdapterPosition(2);
+                    if (holder == null || view.mBarItemsView.isLayoutRequested()) return false;
+                    ChipView chipView = (ChipView) holder.itemView;
+                    return "Item 3 Updated - very long text to fill width"
+                                    .contentEquals(chipView.getPrimaryTextView().getText())
+                            && view.mBarItemsView.computeHorizontalScrollOffset()
+                                    == initialScrollOffset;
+                });
     }
 
     @Test
@@ -742,12 +737,7 @@ public class KeyboardAccessoryViewTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mModel.set(VISIBLE, true);
-                    mModel.get(BAR_ITEMS)
-                            .set(
-                                    new BarItem[] {
-                                        customIconItem,
-                                        createSheetOpener(/* atMemoryEnabled= */ true)
-                                    });
+                    mModel.get(BAR_ITEMS).set(new BarItem[] {customIconItem, createSheetOpener()});
                 });
         KeyboardAccessoryView view = mKeyboardAccessoryView.take();
 
@@ -783,12 +773,7 @@ public class KeyboardAccessoryViewTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mModel.set(VISIBLE, true);
-                    mModel.get(BAR_ITEMS)
-                            .set(
-                                    new BarItem[] {
-                                        customIconItem,
-                                        createSheetOpener(/* atMemoryEnabled= */ true)
-                                    });
+                    mModel.get(BAR_ITEMS).set(new BarItem[] {customIconItem, createSheetOpener()});
                 });
         KeyboardAccessoryView view = mKeyboardAccessoryView.take();
 
@@ -817,11 +802,7 @@ public class KeyboardAccessoryViewTest {
                 () -> {
                     mModel.set(VISIBLE, true);
                     mModel.get(BAR_ITEMS)
-                            .set(
-                                    new BarItem[] {
-                                        itemWithoutCustomIconUrl,
-                                        createSheetOpener(/* atMemoryEnabled= */ true)
-                                    });
+                            .set(new BarItem[] {itemWithoutCustomIconUrl, createSheetOpener()});
                 });
         KeyboardAccessoryView view = mKeyboardAccessoryView.take();
 
@@ -861,7 +842,7 @@ public class KeyboardAccessoryViewTest {
                                                         wasObscured -> clickRecorded.set(true),
                                                         () -> clickRecorded.set(true)),
                                                 mProfile),
-                                        createSheetOpener(/* atMemoryEnabled= */ true)
+                                        createSheetOpener()
                                     });
                 });
 
@@ -873,10 +854,9 @@ public class KeyboardAccessoryViewTest {
     @Test
     @MediumTest
     public void testAccessoryButtonsHaveHoverBackground() throws InterruptedException {
-        KeyboardAccessoryButtonGroupView buttonGroupView =
-                setupButtonsAndGetGroup(/* atMemoryEnabled= */ true);
+        KeyboardAccessoryButtonGroupView buttonGroupView = setupButtonsAndGetGroup();
         ArrayList<ImageButton> buttons = buttonGroupView.getButtons();
-        assertEquals("Expected three buttons to be present.", 3, buttons.size());
+        assertEquals("Expected two buttons to be present.", 2, buttons.size());
 
         // The presence of a background drawable (e.g., a state-list drawable)
         // is used to enable visual feedback on hover and press states.
@@ -886,18 +866,14 @@ public class KeyboardAccessoryViewTest {
         assertNotNull(
                 "Second button should have a background for hover effects.",
                 buttons.get(1).getBackground());
-        assertNotNull(
-                "Third button should have a background for hover effects.",
-                buttons.get(2).getBackground());
     }
 
     @Test
     @MediumTest
     public void testAccessoryButtonsHaveCorrectSizes() throws InterruptedException {
-        KeyboardAccessoryButtonGroupView buttonGroupView =
-                setupButtonsAndGetGroup(/* atMemoryEnabled= */ true);
+        KeyboardAccessoryButtonGroupView buttonGroupView = setupButtonsAndGetGroup();
         ArrayList<ImageButton> buttons = buttonGroupView.getButtons();
-        assertEquals("Expected three buttons to be present.", 3, buttons.size());
+        assertEquals("Expected two buttons to be present.", 2, buttons.size());
 
         int expectedSize =
                 buttonGroupView
@@ -910,28 +886,6 @@ public class KeyboardAccessoryViewTest {
             assertEquals("Button " + i + " width is incorrect.", expectedSize, params.width);
             assertEquals("Button " + i + " height is incorrect.", expectedSize, params.height);
         }
-    }
-
-    @Test
-    @MediumTest
-    public void testDismissesAtMemoryEducationBubbleOnTap() throws InterruptedException {
-        TestTracker tracker =
-                new TestTracker(FeatureConstants.KEYBOARD_ACCESSORY_AT_MEMORY_FEATURE);
-        TrackerFactory.setTrackerForTests(tracker);
-
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    mModel.set(VISIBLE, true);
-                    mModel.get(BAR_ITEMS)
-                            .set(new BarItem[] {createSheetOpener(/* atMemoryEnabled= */ true)});
-                });
-
-        ViewPresence<View> bubble =
-                waitForHelpBubble(withText(R.string.iph_keyboard_accessory_at_memory));
-        assertThat(mKeyboardAccessoryView.take().areClicksAllowedWhenObscured(), is(true));
-        bubble.click();
-
-        assertThat(tracker.wasDismissed(), is(true));
     }
 
     @Test
@@ -959,11 +913,7 @@ public class KeyboardAccessoryViewTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mModel.set(VISIBLE, true);
-                    mModel.get(BAR_ITEMS)
-                            .set(
-                                    new BarItem[] {
-                                        itemWithIph, createSheetOpener(/* atMemoryEnabled= */ false)
-                                    });
+                    mModel.get(BAR_ITEMS).set(new BarItem[] {itemWithIph, createSheetOpener()});
                 });
 
         onActivityViewWaiting(withText("Passport"));
@@ -979,54 +929,27 @@ public class KeyboardAccessoryViewTest {
 
     @Test
     @MediumTest
-    public void testAtMemoryButtonNotAddedWhenDisabled() throws InterruptedException {
-        KeyboardAccessoryButtonGroupView buttonGroupView =
-                setupButtonsAndGetGroup(/* atMemoryEnabled= */ false);
+    public void testAccessoryButtonsEnabledState() throws InterruptedException {
+        KeyboardAccessoryButtonGroupView buttonGroupView = setupButtonsAndGetGroup();
         ArrayList<ImageButton> buttons = buttonGroupView.getButtons();
         assertEquals("Expected two buttons to be present.", 2, buttons.size());
-    }
-
-    @Test
-    @MediumTest
-    public void testAlwaysAddsAtMemoryButton() throws InterruptedException {
-        KeyboardAccessoryButtonGroupView buttonGroupView =
-                setupButtonsAndGetGroup(/* atMemoryEnabled= */ true);
-        ArrayList<ImageButton> buttons = buttonGroupView.getButtons();
-        assertEquals("Expected three buttons to be present.", 3, buttons.size());
-
-        // The first button should be the AtMemory spark icon.
-        ImageButton atMemoryButton = buttons.get(0);
-        assertEquals(
-                buttonGroupView.getContext().getString(R.string.at_memory_icon_description),
-                atMemoryButton.getContentDescription());
-    }
-
-    @Test
-    @MediumTest
-    public void testAccessoryButtonsEnabledState() throws InterruptedException {
-        KeyboardAccessoryButtonGroupView buttonGroupView =
-                setupButtonsAndGetGroup(/* atMemoryEnabled= */ true);
-        ArrayList<ImageButton> buttons = buttonGroupView.getButtons();
-        assertEquals("Expected three buttons to be present.", 3, buttons.size());
 
         // Initially buttons should be enabled.
         assertTrue(buttonGroupView.isEnabled());
         assertTrue(buttons.get(0).isEnabled());
         assertTrue(buttons.get(1).isEnabled());
-        assertTrue(buttons.get(2).isEnabled());
 
         // Disable the group.
         ThreadUtils.runOnUiThreadBlocking(() -> buttonGroupView.setEnabled(false));
         assertFalse(buttonGroupView.isEnabled());
         assertFalse(buttons.get(0).isEnabled());
         assertFalse(buttons.get(1).isEnabled());
-        assertFalse(buttons.get(2).isEnabled());
 
         // Add a new button while the group is disabled.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> buttonGroupView.addButton(R.drawable.ic_password_manager_key, "Key Icon", 2));
-        assertEquals("Expected four buttons to be present.", 4, buttons.size());
-        assertFalse("New button should inherit disabled state", buttons.get(3).isEnabled());
+        assertEquals("Expected three buttons to be present.", 3, buttons.size());
+        assertFalse("New button should inherit disabled state", buttons.get(2).isEnabled());
 
         // Enable the group again.
         ThreadUtils.runOnUiThreadBlocking(() -> buttonGroupView.setEnabled(true));
@@ -1034,7 +957,6 @@ public class KeyboardAccessoryViewTest {
         assertTrue(buttons.get(0).isEnabled());
         assertTrue(buttons.get(1).isEnabled());
         assertTrue(buttons.get(2).isEnabled());
-        assertTrue(buttons.get(3).isEnabled());
     }
 
     @Test
@@ -1144,12 +1066,7 @@ public class KeyboardAccessoryViewTest {
                 () -> {
                     mModel.set(VISIBLE, true);
                     mModel.get(BAR_ITEMS)
-                            .set(
-                                    new BarItem[] {
-                                        firstItem,
-                                        secondItem,
-                                        createSheetOpener(/* atMemoryEnabled= */ true)
-                                    });
+                            .set(new BarItem[] {firstItem, secondItem, createSheetOpener()});
                 });
         KeyboardAccessoryView view = mKeyboardAccessoryView.take();
 
@@ -1174,6 +1091,59 @@ public class KeyboardAccessoryViewTest {
         CriteriaHelper.pollUiThread(() -> !firstChip.isHovered() && !secondChip.isHovered());
     }
 
+    @Test
+    @MediumTest
+    public void testSparkIconSetsSuggestedByGeminiContentDescription() throws InterruptedException {
+        AutofillBarItem sparkIconItem =
+                new AutofillBarItem(
+                        new AutofillSuggestion.Builder()
+                                .setLabel("AN-147338")
+                                .setSubLabel("Order • amazon.de")
+                                .setIconId(R.drawable.shopping_bag_spark)
+                                .setSuggestionType(SuggestionType.FILL_AUTOFILL_AI)
+                                .build(),
+                        new Action(AUTOFILL_SUGGESTION, wasObscured -> {}),
+                        mProfile,
+                        /* hasGeminiAttribution= */ true);
+        AutofillBarItem regularIconItem =
+                new AutofillBarItem(
+                        new AutofillSuggestion.Builder()
+                                .setLabel("Regular Order")
+                                .setSubLabel("Order • amazon.de")
+                                .setIconId(R.drawable.shopping_bag)
+                                .setSuggestionType(SuggestionType.FILL_AUTOFILL_AI)
+                                .build(),
+                        new Action(AUTOFILL_SUGGESTION, wasObscured -> {}),
+                        mProfile,
+                        /* hasGeminiAttribution= */ false);
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mModel.set(VISIBLE, true);
+                    mModel.get(BAR_ITEMS).set(new BarItem[] {sparkIconItem, createSheetOpener()});
+                });
+        KeyboardAccessoryView view = mKeyboardAccessoryView.take();
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(view.mBarItemsView.getChildCount() > 0, is(true));
+                    ChipView chipView = (ChipView) view.mBarItemsView.getChildAt(0);
+                    ImageView iconImageView = chipView.findViewById(R.id.chip_view_start_icon);
+                    String expectedDescription =
+                            view.getContext().getString(R.string.autofill_ai_suggested_by_gemini);
+                    Criteria.checkThat(
+                            iconImageView.getContentDescription(), is(expectedDescription));
+                });
+
+        ThreadUtils.runOnUiThreadBlocking(() -> mModel.get(BAR_ITEMS).update(0, regularIconItem));
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    ChipView chipView = (ChipView) view.mBarItemsView.getChildAt(0);
+                    ImageView iconImageView = chipView.findViewById(R.id.chip_view_start_icon);
+                    Criteria.checkThat(iconImageView.getContentDescription(), is(nullValue()));
+                });
+    }
+
     /**
      * Simulates the mediator by updating the selection state on each {@link BarItem} and setting
      * {@link KeyboardAccessoryProperties#SELECTED_SUGGESTION_INDEX} on the model.
@@ -1192,12 +1162,11 @@ public class KeyboardAccessoryViewTest {
      *
      * @return The {@link KeyboardAccessoryButtonGroupView} containing the buttons.
      */
-    private KeyboardAccessoryButtonGroupView setupButtonsAndGetGroup(boolean atMemoryEnabled)
-            throws InterruptedException {
+    private KeyboardAccessoryButtonGroupView setupButtonsAndGetGroup() throws InterruptedException {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mModel.set(VISIBLE, true);
-                    mModel.get(BAR_ITEMS).set(new BarItem[] {createSheetOpener(atMemoryEnabled)});
+                    mModel.get(BAR_ITEMS).set(new BarItem[] {createSheetOpener()});
                 });
 
         // Wait for the view and find the KeyboardAccessoryButtonGroupView.
@@ -1217,13 +1186,12 @@ public class KeyboardAccessoryViewTest {
         assertNotNull(buttonGroupView);
 
         // Wait for buttons to be added.
-        int expectedSize = atMemoryEnabled ? 3 : 2;
         CriteriaHelper.pollUiThread(
                 () ->
                         Criteria.checkThat(
                                 "Actual size of buttons",
                                 buttonGroupView.getButtons().size(),
-                                is(expectedSize)));
+                                is(2)));
 
         return buttonGroupView;
     }
@@ -1280,21 +1248,23 @@ public class KeyboardAccessoryViewTest {
                 });
     }
 
-    private Runnable viewsAreRightAligned(View staticView, View changingView) {
-        Rect accessoryViewRect = new Rect();
-        staticView.getGlobalVisibleRect(accessoryViewRect);
-        return () -> {
-            Rect keyItemRect = new Rect();
-            changingView.getGlobalVisibleRect(keyItemRect);
-            Criteria.checkThat(keyItemRect.right, is(accessoryViewRect.right));
-        };
+    private void waitForLastBarItemRightAligned(KeyboardAccessoryView view) {
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(view.mBarItemsView.isShown(), is(true));
+                    View lastChild = view.mBarItemsView.getChildAt(1);
+                    Criteria.checkThat(lastChild, not(nullValue()));
+                    Criteria.checkThat(lastChild.isShown(), is(true));
+                    Rect accessoryViewRect = new Rect();
+                    Rect keyItemRect = new Rect();
+                    Criteria.checkThat(view.getGlobalVisibleRect(accessoryViewRect), is(true));
+                    Criteria.checkThat(lastChild.getGlobalVisibleRect(keyItemRect), is(true));
+                    Criteria.checkThat(keyItemRect.right, is(accessoryViewRect.right));
+                });
     }
 
     private BarItem[] createAutofillChipAndTab(String label, Callback<Boolean> chipCallback) {
-        return new BarItem[] {
-            createAutofillBarItem(label, chipCallback),
-            createSheetOpener(/* atMemoryEnabled= */ true)
-        };
+        return new BarItem[] {createAutofillBarItem(label, chipCallback), createSheetOpener()};
     }
 
     private AutofillBarItem createAutofillBarItem(String label, Callback<Boolean> chipCallback) {
@@ -1316,7 +1286,7 @@ public class KeyboardAccessoryViewTest {
                 mProfile);
     }
 
-    private SheetOpenerBarItem createSheetOpener(boolean atMemoryEnabled) {
+    private SheetOpenerBarItem createSheetOpener() {
         return new SheetOpenerBarItem(
                 new KeyboardAccessoryButtonGroupCoordinator.SheetOpenerCallbacks() {
                     @Override
@@ -1326,8 +1296,6 @@ public class KeyboardAccessoryViewTest {
                         group.getButtons().clear();
                         group.removeAllViews();
 
-                        group.setAtMemoryEnabled(atMemoryEnabled);
-                        group.addAtMemoryButton();
                         group.addButton(R.drawable.ic_password_manager_key, "Key Icon", 0);
 
                         group.addButton(R.drawable.ic_credit_card_black, "Card Icon 2", 1);

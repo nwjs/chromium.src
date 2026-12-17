@@ -32,6 +32,8 @@ using ToolRequestVariant = std::variant<ActivateTabToolRequest,
                                         FileUploadToolRequest,
                                         FindAndHighlightToolRequest,
                                         ExecuteJsToolRequest,
+                                        GetPointerToolRequest,
+                                        GetScreenshotToolRequest,
                                         HistoryBackToolRequest,
                                         HistoryForwardToolRequest,
 #if !BUILDFLAG(SKIP_ANDROID_UNMIGRATED_ACTOR_FILES)

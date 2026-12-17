@@ -22,7 +22,7 @@
 namespace {
 
 std::unique_ptr<KeyedService> BuildTestInProcessClassificationService(
-    ProfileIOS* profile) {
+    ProfileIOS& profile) {
   static base::NoDestructor<
       optimization_guide::TestOptimizationGuideModelProvider>
       test_model_provider;
@@ -36,7 +36,7 @@ class InProcessCategoryClassificationServiceFactoryTest : public PlatformTest {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         InProcessCategoryClassificationServiceFactory::GetInstance(),
-        base::BindRepeating(&BuildTestInProcessClassificationService));
+        base::BindOnce(&BuildTestInProcessClassificationService));
     return std::move(builder).Build();
   }
 

@@ -10,10 +10,11 @@
 #include "base/test/tracing/trace_event_analyzer.h"
 #include "base/test/tracing/trace_test_utils.h"
 #include "base/time/time.h"
-#include "third_party/blink/public/common/features.h"
+#include "third_party/blink/renderer/core/clipboard/data_transfer.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/html/html_image_element.h"
 #include "third_party/blink/renderer/core/loader/resource/image_resource_info.h"
+#include "third_party/blink/renderer/core/page/drag_image.h"
 #include "third_party/blink/renderer/core/paint/paint_flags.h"
 #include "third_party/blink/renderer/core/paint/timing/largest_contentful_paint_manager.h"
 #include "third_party/blink/renderer/core/paint/timing/mock_paint_timing_callback_manager.h"
@@ -24,9 +25,11 @@
 #include "third_party/blink/renderer/core/timing/dom_window_performance.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
 #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
+#include "third_party/blink/renderer/platform/heap/thread_state.h"
 #include "third_party/blink/renderer/platform/loader/fetch/fetch_parameters.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_response.h"
+#include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkSurface.h"
@@ -470,7 +473,7 @@ TEST_F(LargestContentfulPaintCalculatorTest, RemoveLargestPendingImage) {
   // painted image, but it relies on another contentful paint to trigger the
   // LCP candidate update.
   GetElementById("large")->remove();
-  GetLargestContentfulPaintCalculator()->MaybeFlushCandidates();
+  GetLargestContentfulPaintCalculator()->MaybeFlushMetricsCandidates();
   EXPECT_EQ(CurrentLcpCandidate()->size(), 9u);
   EXPECT_EQ(LcpDetailsForReporting().image_paint_size, 9u);
   EXPECT_GT(LcpDetailsForReporting().image_paint_time, 0u);
@@ -511,7 +514,7 @@ TEST_F(LargestContentfulPaintCalculatorTest,
   AdvanceClock(base::Milliseconds(100));
 
   GetElementById("large")->remove();
-  GetLargestContentfulPaintCalculator()->MaybeFlushCandidates();
+  GetLargestContentfulPaintCalculator()->MaybeFlushMetricsCandidates();
   EXPECT_EQ(CurrentLcpCandidate()->size(), 9u);
   EXPECT_EQ(LcpDetailsForReporting().image_paint_size, 9u);
   EXPECT_GT(LcpDetailsForReporting().image_paint_time, 0u);
@@ -558,12 +561,35 @@ TEST_F(LargestContentfulPaintCalculatorTest, MulitiplePendingImages) {
   // this should fall back to the largest painted image, not the next largest
   // pending image, which isn't supported.
   GetElementById("largest")->remove();
-  GetLargestContentfulPaintCalculator()->MaybeFlushCandidates();
+  GetLargestContentfulPaintCalculator()->MaybeFlushMetricsCandidates();
   EXPECT_EQ(CurrentLcpCandidate()->size(), 9u);
   EXPECT_EQ(LcpDetailsForReporting().image_paint_size, 9u);
   EXPECT_GT(LcpDetailsForReporting().image_paint_time, 0u);
   EXPECT_EQ(LcpDetailsForReporting().merged_unclamped_paint_time,
             initial_presentation_time);
+  trace_analyzer::Stop();
+}
+
+TEST_F(LargestContentfulPaintCalculatorTest, ClipboardPaintIgnored) {
+  auto* client = MakeGarbageCollected<PaintTimingRecordObserverClient>();
+  GetPaintTiming().AddClient(client);
+  SetMainFrameBodyContent(R"HTML(
+    <div id='capture'><img id='image' width=100 height=300 /></div>
+  )HTML");
+  SetImageContent("image", 100, 300, 800);
+
+  // Capturing the node before its first screen paint must not record it as
+  // painted content.
+  auto image = DataTransfer::NodeImageForClipboard(GetFrame(),
+                                                   *GetElementById("capture"));
+  ASSERT_TRUE(image);
+  EXPECT_EQ(client->ImageFirstPaintCount(), 0u);
+  EXPECT_EQ(client->PaintedImageRecordCount(), 0u);
+
+  // The capture must not prevent the subsequent normal paint from being timed.
+  SimulateRenderingAndPresentationTime();
+  EXPECT_EQ(client->ImageFirstPaintCount(), 1u);
+  EXPECT_EQ(client->PaintedImageRecordCount(), 1u);
   trace_analyzer::Stop();
 }
 
@@ -585,6 +611,89 @@ TEST_F(LargestContentfulPaintCalculatorTest, OutOfLifecyclePaintsIgnored) {
                                          CullRect::Infinite());
   EXPECT_EQ(client->ImageFirstPaintCount(), 0u);
   EXPECT_EQ(client->PaintedImageRecordCount(), 0u);
+  trace_analyzer::Stop();
+}
+
+TEST_F(LargestContentfulPaintCalculatorTest,
+       UpscaledClippedImageTruncatedToZeroSize) {
+  auto* client = MakeGarbageCollected<PaintTimingRecordObserverClient>();
+  GetPaintTiming().AddClient(client);
+
+  // 1x1 intrinsic image rendered at 200x200 inside a 10x10 overflow-clipped
+  // container: visible area (100) * natural area (1) / client area (40000) =
+  // 0.0025, which truncates to effective visual size 0.
+  SetMainFrameBodyContent(R"HTML(
+    <!DOCTYPE html>
+    <div style="overflow: hidden; width: 10px; height: 10px;">
+      <img id="target" width="200" height="200" />
+    </div>
+  )HTML");
+  ImageResourceContent* content = SetImageContent("target", 1, 1, 100);
+  SimulateRenderingAndPresentationTime();
+
+  EXPECT_EQ(client->ImageFirstPaintCount(), 0u);
+  EXPECT_EQ(client->PaintedImageRecordCount(), 0u);
+  EXPECT_EQ(LcpCandidateCount(), 0u);
+  EXPECT_FALSE(CurrentLcpCandidate());
+  EXPECT_EQ(LcpDetailsForReporting().image_paint_size, 0u);
+
+  const LayoutObject* layout_object =
+      GetElementById("target")->GetLayoutObject();
+  ASSERT_TRUE(layout_object);
+
+  EffectiveVisualSizeResult truncated_result =
+      LargestContentfulPaintCalculator::ComputeEffectiveVisualSize(
+          *layout_object, *content, gfx::Rect(0, 0, 200, 200),
+          gfx::RectF(0, 0, 10, 10), gfx::Size(1, 1), /*viewport_area=*/480000u,
+          GetPaintTimingDetector());
+  EXPECT_EQ(truncated_result.size, 0u);
+  EXPECT_EQ(truncated_result.entropy, 0.0);
+  EXPECT_FALSE(truncated_result.is_viewport_covered);
+
+  EffectiveVisualSizeResult empty_rect_result =
+      LargestContentfulPaintCalculator::ComputeEffectiveVisualSize(
+          *layout_object, *content, gfx::Rect(0, 0, 200, 200), gfx::RectF(),
+          gfx::Size(200, 200), /*viewport_area=*/480000u,
+          GetPaintTimingDetector());
+  EXPECT_EQ(empty_rect_result.size, 0u);
+  EXPECT_EQ(empty_rect_result.entropy, 0.0);
+  EXPECT_FALSE(empty_rect_result.is_viewport_covered);
+
+  trace_analyzer::Stop();
+}
+
+TEST_F(LargestContentfulPaintCalculatorTest,
+       ImageContentReplacedAndGCedBetweenPaintAndPresentation) {
+  SetMainFrameBodyContent(R"HTML(
+    <!DOCTYPE html>
+    <img id='target' width=100 height=150 />
+  )HTML");
+  WeakPersistent<ImageResourceContent> content =
+      SetImageContent("target", 100, 150, 1500);
+  ASSERT_TRUE(content);
+
+  SimulateRendering();
+  EXPECT_EQ(LcpCandidateCount(), 0u);
+
+  // Replace the image content and run GC before presentation feedback arrives.
+  // `content` is still held strongly by the `ImageRecord` queued for LCP until
+  // presentation time, so the candidate is emitted cleanly.
+  // TODO(crbug.com/454082773): Move `EXPECT_FALSE(content)` back here once LCP
+  // candidates are evaluated at paint time.
+  SetImageContent("target", 10, 10, 100);
+  test::RunPendingTasks();
+  ThreadState::Current()->CollectAllGarbageForTesting();
+
+  SimulatePresentationTime();
+
+  EXPECT_EQ(LcpCandidateCount(), 1u);
+  EXPECT_EQ(CurrentLcpCandidate()->size(), 15000u);
+  EXPECT_EQ(LcpDetailsForReporting().image_paint_size, 15000u);
+
+  // Ensure the replaced `ImageResourceContent` is collected after presentation
+  // completes.
+  ThreadState::Current()->CollectAllGarbageForTesting();
+  EXPECT_FALSE(content);
   trace_analyzer::Stop();
 }
 

@@ -178,6 +178,7 @@ constexpr CGFloat kPadFormSheetMinHeight = 300.0;
   BOOL _isAIMAllowed;
   BOOL _aimImageGenerationAllowed;
   BOOL _aimAttachImagesAllowed;
+  BOOL _incognitoAllowed;
   BOOL _fuseboxEligible;
   BOOL _didNotifyLensBadgeDisplay;
   BOOL _lensButtonWithNewBadgeTapped;
@@ -197,6 +198,14 @@ constexpr CGFloat kPadFormSheetMinHeight = 300.0;
   NSString* _aimTitle;
   UIImage* _aimIcon;
   NSString* _aimAccessibilityLabel;
+}
+
+- (instancetype)init {
+  self = [super initWithNibName:nil bundle:nil];
+  if (self) {
+    _incognitoAllowed = YES;
+  }
+  return self;
 }
 
 - (void)viewDidLoad {
@@ -305,15 +314,14 @@ constexpr CGFloat kPadFormSheetMinHeight = 300.0;
   [_fakeLocationBar applyBackgroundTheme];
   [_fakeLocationBar updateColorsWithProgress:0.0 colorPalette:nil];
 
-  if (IsAimEnabledInNtp()) {
+  if (AreNTPQuickActionsEnabled()) {
     _quickActionsViewController =
         [[NewTabPageQuickActionsViewController alloc] init];
     _quickActionsViewController.layoutGuideCenter = self.layoutGuideCenter;
     _quickActionsViewController.NTPShortcutsHandler = self.NTPShortcutsHandler;
+    [_quickActionsViewController setIncognitoAllowed:_incognitoAllowed];
 
-    AimButtonRefactorArm arm = GetAimButtonRefactorArm();
-    if (arm == AimButtonRefactorArm::kImageGenerationQuickAction ||
-        arm == AimButtonRefactorArm::kAttachImageQuickAction) {
+    if (AreAimMerchandisingQuickActionsEnabled()) {
       [_quickActionsViewController
           setAIMImageGenerationAllowed:_aimImageGenerationAllowed
                    attachImagesAllowed:_aimAttachImagesAllowed];
@@ -385,7 +393,7 @@ constexpr CGFloat kPadFormSheetMinHeight = 300.0;
         constraintEqualToAnchor:_fakeLocationBar.centerYAnchor],
   ]];
 
-  if (IsAimEnabledInNtp()) {
+  if (AreNTPQuickActionsEnabled()) {
     _qaTopConstraint = [_quickActionsViewController.view.topAnchor
         constraintEqualToAnchor:_fakeLocationBar.bottomAnchor
                        constant:content_suggestions::QuickActionsTopPadding(
@@ -968,6 +976,14 @@ constexpr CGFloat kPadFormSheetMinHeight = 300.0;
           darkModeColorProvider:_animatedBackgroundDarkModeColorProvider];
 }
 
+- (void)setIncognitoAllowed:(BOOL)allowed {
+  if (_incognitoAllowed == allowed) {
+    return;
+  }
+  _incognitoAllowed = allowed;
+  [_quickActionsViewController setIncognitoAllowed:allowed];
+}
+
 #pragma mark - Setters
 
 - (void)setLayoutGuideCenter:(LayoutGuideCenter*)layoutGuideCenter {
@@ -1408,7 +1424,7 @@ constexpr CGFloat kPadFormSheetMinHeight = 300.0;
 
 // Whether the quick actions button row is visible.
 - (BOOL)quickActionsVisible {
-  return _isAIMAllowed && IsAimEnabledInNtp();
+  return _isAIMAllowed && AreNTPQuickActionsEnabled();
 }
 
 - (void)setAIMAllowed:(BOOL)allowed {
@@ -1446,9 +1462,7 @@ constexpr CGFloat kPadFormSheetMinHeight = 300.0;
 
 - (void)setAIMImageGenerationAllowed:(BOOL)imageGenerationAllowed
                  attachImagesAllowed:(BOOL)attachmentsAllowed {
-  AimButtonRefactorArm arm = GetAimButtonRefactorArm();
-  CHECK(arm == AimButtonRefactorArm::kImageGenerationQuickAction ||
-        arm == AimButtonRefactorArm::kAttachImageQuickAction);
+  CHECK(AreAimMerchandisingQuickActionsEnabled());
   if (imageGenerationAllowed == _aimImageGenerationAllowed &&
       attachmentsAllowed == _aimAttachImagesAllowed) {
     return;

@@ -113,6 +113,12 @@ message ClientToSearchMessage {
     // INPUT_TYPE_LENS_IMAGE for a Lens region crop and INPUT_TYPE_BROWSER_TAB
     // per attached tab).
     repeated omnibox.InputType input_types = 2;
+
+    // True if at least one attached context for the next turn was explicitly
+    // added by the user (e.g. via the tab picker or a Lens region crop), and
+    // false when only auto-attached context is present or no context is
+    // attached.
+    bool has_explicit_context = 3;
   }
 
   // Instructs Search Web to open the threads view (Thread History).
@@ -129,6 +135,15 @@ message ClientToSearchMessage {
       EPHEMERAL = 2;
     }
     ToolbarButtonType toolbar_button_type = 1;
+  }
+
+  // Reports the current state of the Chrome context library displayed next to
+  // the input plate '+' button (including both unsubmitted and persisted or
+  // restored tabs in the thread).
+  message OnContextLibraryStateChanged {
+    // Number of shared tabs currently displayed in the context library
+    // (0 when no tabs are displayed or Smart Tab Sharing is active).
+    int32 tab_count = 1;
   }
 
   oneof event_message {
@@ -155,6 +170,9 @@ message ClientToSearchMessage {
     // Fired when an existing thread's side panel is reopened via a toolbar
     // button.
     OnReopenedViaToolbarButton on_reopened_via_toolbar_button = 7;
+
+    // Reports updates to the displayed Chrome context library state.
+    OnContextLibraryStateChanged on_context_library_state_changed = 8;
   }
 }
 
@@ -257,6 +275,22 @@ message SearchToClientMessage {
     CompositionState composition_state = 1;
   }
 
+  // Message synchronized by Search Web to Chrome upon thread load, restoration,
+  // title generation, or rename.
+  message UpdateThreadTitle {
+    // Non-empty resolved display title for the thread (preferring a
+    // user-renamed or server-generated title, then falling back to the user's
+    // query text such as q or mq). Clearing a title on route transitions is
+    // handled via OnPageChanged.
+    string title = 1;
+
+    // Server thread ID (mtid) that title belongs to when assigned. Unset
+    // when sending an initial query-based fallback title before the first
+    // turn streams its mtid, or in ephemeral/signed-out/Incognito sessions
+    // where no persisted server thread ID is created.
+    string thread_id = 2;
+  }
+
   oneof event_message {
     // Handshake response sent by Search Web acknowledging readiness.
     HandshakeResponse handshake_response = 1;
@@ -277,6 +311,9 @@ message SearchToClientMessage {
 
     // Sent to notify Chrome when the AIM input plate state changes.
     OnInputPlateStateChanged on_input_plate_state_changed = 6;
+
+    // Sent to synchronize the current thread's title with Chrome.
+    UpdateThreadTitle update_thread_title = 7;
   }
 }
 

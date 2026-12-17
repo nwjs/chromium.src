@@ -620,4 +620,22 @@ class SupportLibWebSettingsAdapter implements WebSettingsBoundaryInterface {
             return mAwSettings.getDownloadFaviconsEnabled();
         }
     }
+
+    @Override
+    public void setWebGraphicsEnabled(boolean enabled) {
+        try (TraceEvent ignored =
+                TraceEvent.scoped("WebView.APICall.AndroidX.SET_WEB_GRAPHICS_ENABLED")) {
+            recordApiCall(ApiCall.SET_WEB_GRAPHICS_ENABLED);
+            mAwSettings.setWebGraphicsEnabled(enabled);
+        }
+    }
+
+    @Override
+    public boolean isWebGraphicsEnabled() {
+        try (TraceEvent ignored =
+                TraceEvent.scoped("WebView.APICall.AndroidX.IS_WEB_GRAPHICS_ENABLED")) {
+            recordApiCall(ApiCall.IS_WEB_GRAPHICS_ENABLED);
+            return mAwSettings.isWebGraphicsEnabled();
+        }
+    }
 }

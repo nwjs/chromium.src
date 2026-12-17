@@ -38,7 +38,6 @@
 #include "components/omnibox/browser/autocomplete_match_type.h"
 #include "components/omnibox/browser/autocomplete_result.h"
 #include "components/omnibox/browser/base_search_provider.h"
-#include "components/omnibox/browser/omnibox_log.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/search_engines/template_url_service.h"
@@ -439,40 +438,6 @@ bool SearchPrefetchService::MaybePrefetchURL(
   return true;
 }
 
-void SearchPrefetchService::OnURLOpenedFromOmnibox(OmniboxLog* log) {
-  if (!log) {
-    return;
-  }
-
-  auto& match = log->result->match_at(log->selection.line);
-  if (match.type == omnibox::AutocompleteMatchType::kSearchWhatYouTyped) {
-    bool has_search_suggest = false;
-    bool has_history_search = false;
-    for (auto& duplicate_match : match.duplicate_matches) {
-      if (duplicate_match.type ==
-              omnibox::AutocompleteMatchType::kSearchSuggest ||
-          AutocompleteMatch::IsSpecializedSearchType(duplicate_match.type)) {
-        has_search_suggest = true;
-      }
-      if (duplicate_match.type ==
-          omnibox::AutocompleteMatchType::kSearchHistory) {
-        has_history_search = true;
-      }
-    }
-
-    base::UmaHistogramBoolean(
-        "Omnibox.SearchPrefetch.SearchWhatYouTypedWasAlsoSuggested.Suggest",
-        has_search_suggest);
-    base::UmaHistogramBoolean(
-        "Omnibox.SearchPrefetch.SearchWhatYouTypedWasAlsoSuggested.History",
-        has_history_search);
-    base::UmaHistogramBoolean(
-        "Omnibox.SearchPrefetch.SearchWhatYouTypedWasAlsoSuggested."
-        "HistoryOrSuggest",
-        has_history_search || has_search_suggest);
-  }
-}
-
 void SearchPrefetchService::OnPrerenderedRequestUsed(
     const GURL& canonical_search_url,
     const GURL& navigation_url) {
@@ -723,6 +688,8 @@ bool SearchPrefetchService::OnNavigationLikely(
       case NavigationPredictor::kUpOrDownArrowButton:
         return IsUpOrDownArrowPrefetchEnabled();
       case NavigationPredictor::kTouchDown:
+      // `kEnterKeyDown` reuses the touch down prefetch path.
+      case NavigationPredictor::kEnterKeyDown:
         return IsTouchDownPrefetchEnabled();
     }
   };
@@ -800,6 +767,9 @@ bool SearchPrefetchService::OnNavigationLikely(
           case NavigationPredictor::kUpOrDownArrowButton:
             return chrome_preloading_predictor::kOmniboxSearchPredictor;
           case NavigationPredictor::kTouchDown:
+          // See the comment on `kOmniboxTouchDownPredictor` for why
+          // `kEnterKeyDown` shares it.
+          case NavigationPredictor::kEnterKeyDown:
             return chrome_preloading_predictor::kOmniboxTouchDownPredictor;
         }
       };
@@ -823,6 +793,7 @@ bool SearchPrefetchService::OnNavigationLikely(
     switch (navigation_predictor) {
       case NavigationPredictor::kMouseDown:
       case NavigationPredictor::kTouchDown:
+      case NavigationPredictor::kEnterKeyDown:
         return true;
       case NavigationPredictor::kUpOrDownArrowButton:
         return false;

@@ -5,6 +5,10 @@
 #ifndef CHROME_BROWSER_UI_BROWSER_ACTIONS_H_
 #define CHROME_BROWSER_UI_BROWSER_ACTIONS_H_
 
+#include <string>
+#include <string_view>
+#include <vector>
+
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
@@ -38,6 +42,9 @@ class BrowserActions {
     root_action_item_ = item;
   }
 
+  static std::vector<std::u16string> SplitSynonymsForTesting(
+      std::u16string_view synonyms);
+
  private:
   // Helper functions to initialize actions grouped roughly by their type.
   void InitializeSidePanelActions();
@@ -46,10 +53,6 @@ class BrowserActions {
   void InitializeToolbarAndMiscActions();
   void InitializeNavigationActions();
   void InitializeSubmenuActions();
-
-  // Attaches the search synonyms from action_synonym_strings.grdp to their
-  // actions. Must run after all actions have been added to `root_action_item_`.
-  void PopulateSynonyms();
 
   raw_ptr<actions::ActionItem> root_action_item_ = nullptr;
   const raw_ref<BrowserWindowInterface> bwi_;

@@ -5,6 +5,7 @@
 #ifndef COMPONENTS_ON_DEVICE_TRANSLATION_SERVICE_CONTROLLER_MANAGER_H_
 #define COMPONENTS_ON_DEVICE_TRANSLATION_SERVICE_CONTROLLER_MANAGER_H_
 
+#include <cstddef>
 #include <map>
 #include <memory>
 
@@ -12,7 +13,7 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
-#include "base/types/pass_key.h"
+#include "base/memory/weak_ptr.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/on_device_translation/service_controller.h"
 #include "url/origin.h"
@@ -25,9 +26,9 @@ class PrefService;
 
 namespace on_device_translation {
 
+class InputBudget;
 class OnDeviceTranslationController;
 class OnDeviceTranslationServiceLauncher;
-class ServiceControllerManagerFactory;
 
 // Manages the OnDeviceTranslationServiceControllers for a BrowserContext.
 // This class is responsible for creating the per origin
@@ -38,13 +39,8 @@ class ServiceControllerManager : public KeyedService {
       std::unique_ptr<OnDeviceTranslationServiceLauncher>()>;
 
   ServiceControllerManager(PrefService* local_state,
-                           LauncherFactory launcher_factory,
-                           base::PassKey<ServiceControllerManagerFactory>);
-  ~ServiceControllerManager() override;
-
-  // Constructor for testing.
-  ServiceControllerManager(PrefService* local_state,
                            LauncherFactory launcher_factory);
+  ~ServiceControllerManager() override;
 
   ServiceControllerManager(const ServiceControllerManager&) = delete;
   ServiceControllerManager& operator=(const ServiceControllerManager&) = delete;
@@ -67,6 +63,11 @@ class ServiceControllerManager : public KeyedService {
 
   bool IsServiceRunning(const url::Origin& origin) const;
 
+  // Returns the input budget that the translators of `origin` share, or null
+  // if `kTranslationAPIMaxPendingInputBytesPerOrigin` turns it off. The budget
+  // lives while a translator holds it.
+  scoped_refptr<InputBudget> GetInputBudget(const url::Origin& origin);
+
   // Sets the service idle timeout for testing. This must be called before the
   // service is started.
   void SetServiceIdleTimeoutForTesting(const url::Origin& origin,
@@ -76,21 +77,27 @@ class ServiceControllerManager : public KeyedService {
   void SetInstallerForTesting(OnDeviceTranslationInstaller* installer);
 
  private:
+  OnDeviceTranslationInstaller* GetInstaller() const;
+  bool HasRoomFor(const url::Origin& origin) const;
   // It can also return a nullptr in case we cannot add a new controller.
   OnDeviceTranslationController* GetOrCreateController(
       const url::Origin& origin);
 
-  // This LRU cache maintains at most K service controllers in it. We assume
-  // that all of them have services running. Whenever a new controller needs to
-  // be created, the cache will remove the least used one. To be able to do
-  // this, we do not expose the controller directly, rather we expose its
-  // methods `CreateTranslator` and `CanTranslate` here.
-  base::LRUCache<url::Origin, std::unique_ptr<OnDeviceTranslationController>>
-      service_controllers_;
+  using ServiceControllerMap =
+      base::LRUCache<url::Origin,
+                     std::unique_ptr<OnDeviceTranslationController>>;
+
+  // Holds at most `max_service_count_` controllers. Uses `NO_AUTO_EVICT` so
+  // `LRUCacheMemoryConsumer` cannot shrink the cache and destroy controllers
+  // that still have a running service or pending download.
+  const size_t max_service_count_;
+  ServiceControllerMap service_controllers_;
   LauncherFactory launcher_factory_;
   // Safe because BrowserProcess::local_state() outlives the Profile.
   raw_ptr<PrefService> local_state_;
   raw_ptr<OnDeviceTranslationInstaller> installer_for_test_ = nullptr;
+  // The input budget of each origin that has a translator.
+  std::map<url::Origin, base::WeakPtr<InputBudget>> input_budgets_;
   base::WeakPtrFactory<ServiceControllerManager> weak_ptr_factory_{this};
 };
 

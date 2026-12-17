@@ -43,7 +43,6 @@ import org.chromium.components.contextual_search.ContextUploadErrorType;
 import org.chromium.components.contextual_search.ContextUploadStatus;
 import org.chromium.content_public.browser.RenderWidgetHostView;
 import org.chromium.content_public.browser.WebContents;
-import org.chromium.ui.modelutil.ListObservable.ListObserver;
 
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -60,13 +59,11 @@ public class FuseboxAttachmentModelListUnitTest {
     @Mock private WebContents mWebContents;
     @Mock private RenderWidgetHostView mRenderWidgetHostView;
     @Mock private TabLoadingService mTabLoadingService;
-    @Mock private ListObserver<Void> mListObserver;
 
     private FuseboxAttachmentModelList mFuseboxAttachmentModelList;
 
     private FuseboxAttachment createTestAttachment(String title) {
         return FuseboxAttachment.forFile(
-                /* thumbnail= */ null,
                 title + ".txt",
                 "mime/" + title,
                 title.getBytes(),
@@ -973,12 +970,12 @@ public class FuseboxAttachmentModelListUnitTest {
     @Test
     public void testOnContextUploadStatusChanged_retryStarted_rebindsAttachment() {
         var attachment = addActiveTabUploadedFromCache();
-        mFuseboxAttachmentModelList.addObserver(mListObserver);
+        assertTrue(attachment.model.get(FuseboxAttachmentProperties.IS_UPLOAD_COMPLETE));
 
         expireUpload("token-cache");
 
         assertFalse(attachment.isUploadComplete());
-        verify(mListObserver).onItemRangeChanged(any(), eq(0), eq(1), eq(null));
+        assertFalse(attachment.model.get(FuseboxAttachmentProperties.IS_UPLOAD_COMPLETE));
     }
 
     @Test
@@ -1050,6 +1047,44 @@ public class FuseboxAttachmentModelListUnitTest {
 
         expireUpload("token-cache");
 
+        verify(mListener, never()).onAttachmentUploadStatusChanged();
+    }
+
+    @Test
+    public void testRemove_alreadyRemoved_isNoOp() {
+        when(mComposeboxQueryControllerBridge.addFile(anyString(), anyString(), any()))
+                .thenReturn("test-token");
+        FuseboxAttachment attachment = createTestAttachment("test");
+        mFuseboxAttachmentModelList.add(attachment);
+
+        mFuseboxAttachmentModelList.remove(attachment, /* isFailure= */ false);
+        clearInvocations(mComposeboxQueryControllerBridge, mListener);
+
+        mFuseboxAttachmentModelList.remove(attachment, /* isFailure= */ false);
+
+        assertTrue(mFuseboxAttachmentModelList.isEmpty());
+        verify(mComposeboxQueryControllerBridge, never()).removeAttachment(anyString());
+        verify(mComposeboxQueryControllerBridge, never()).notifySessionAbandoned();
+        verify(mListener, never()).onAttachmentListChanged();
+        verify(mListener, never()).onAttachmentUploadStatusChanged();
+    }
+
+    @Test
+    public void testRemove_afterClear_isNoOp() {
+        when(mComposeboxQueryControllerBridge.addFile(anyString(), anyString(), any()))
+                .thenReturn("test-token");
+        FuseboxAttachment attachment = createTestAttachment("test");
+        mFuseboxAttachmentModelList.add(attachment);
+
+        mFuseboxAttachmentModelList.clear();
+        clearInvocations(mComposeboxQueryControllerBridge, mListener);
+
+        mFuseboxAttachmentModelList.remove(attachment, /* isFailure= */ true);
+
+        assertTrue(mFuseboxAttachmentModelList.isEmpty());
+        verify(mComposeboxQueryControllerBridge, never()).removeAttachment(anyString());
+        verify(mComposeboxQueryControllerBridge, never()).notifySessionAbandoned();
+        verify(mListener, never()).onAttachmentListChanged();
         verify(mListener, never()).onAttachmentUploadStatusChanged();
     }
 }

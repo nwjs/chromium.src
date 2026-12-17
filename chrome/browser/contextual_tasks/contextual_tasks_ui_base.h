@@ -232,12 +232,16 @@ class ContextualTasksUIBase
   // active (e.g. on AI zero-state landing pages or non-AI URLs).
   //
   // Lifecycle:
-  // - Extracted from query parameters (e.g. 'q') upon committed AI thread
+  // - Updated from Search Web `UpdateThreadTitle` messages when available,
+  //   falling back to the URL `q` query parameter upon committed AI thread
   //   navigations or same-document SPA transitions.
-  // - Preserved across follow-up AI navigations within the same thread that
-  //   omit query parameters.
-  // - Reset to nullopt when navigating to AI zero-state, non-AI pages, error
-  //   pages, or when `SetWebContents` receives null/non-AI contents.
+  // - Synced titles (from `UpdateThreadTitle`) are preserved across follow-up
+  //   AI navigations within the same thread that omit query parameters; when
+  //   falling back to URL `q` without a synced title, resolves to
+  //   `std::nullopt` if `q` is absent.
+  // - Reset to `std::nullopt` when navigating to AI zero-state
+  //   (`OnPageChanged()`), non-AI pages, error pages, or when
+  //   `SetWebContents()` receives null/non-AI contents.
   // - Calling `SetThreadTitle` forwards the title to subscribed WebUI clients
   //   (`toolbar_page_`) to update the header title displayed in the toolbar.
   virtual const std::optional<std::string>& GetThreadTitle();
@@ -279,6 +283,10 @@ class ContextualTasksUIBase
   // open) and pushes the result to the toolbar WebUI so the pin/unpin menu item
   // can be shown or hidden.
   void OnCanPinOrUnpinMaybeChanged();
+
+  // Increments `layout_constants_version_` and notifies the toolbar WebUI to
+  // reload `layout_constants_v<N>.css` when TouchUI mode changes.
+  void OnTouchUiChanged();
 #endif
 
   mojo::Receiver<contextual_tasks_toolbar::mojom::PageHandlerFactory>
@@ -310,6 +318,9 @@ class ContextualTasksUIBase
   // `EntryPointEligibilityManager::CanPinOrUnpin()`.
   base::CallbackListSubscription eligibility_subscription_;
   base::CallbackListSubscription aim_eligibility_subscription_;
+
+  uint32_t layout_constants_version_ = 0;
+  base::CallbackListSubscription touch_ui_subscription_;
 #endif
 
   std::unique_ptr<CookieJarObserver> cookie_jar_observer_;

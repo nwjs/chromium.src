@@ -13,12 +13,13 @@
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/dictation/dictation_browser_test_base.h"
 #include "chrome/browser/dictation/dictation_keyed_service.h"
+#include "chrome/browser/dictation/dom_target.h"
 #include "chrome/browser/dictation/features.h"
 #include "chrome/browser/dictation/listener_stream_provider.h"
 #include "chrome/browser/dictation/metrics.h"
-#include "chrome/browser/dictation/target.h"
 #include "chrome/browser/dictation/test_util.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/chrome_test_utils.h"
 #include "chrome/test/base/platform_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -31,6 +32,7 @@
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "third_party/blink/public/common/features_generated.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 
 namespace dictation {
@@ -403,6 +405,54 @@ IN_PROC_BROWSER_TEST_F(DictationContextBrowserTest,
       DictationPageContextEligibility::kHintIneligible, 1);
 }
 
+IN_PROC_BROWSER_TEST_F(DictationContextBrowserTest,
+                       NewTabPageContextAndSelectedTextCaptured) {
+  base::HistogramTester histogram_tester;
+  ASSERT_TRUE(content::NavigateToURL(web_contents(),
+                                     GURL(chrome::kChromeUINewTabPageURL)));
+
+  const std::string script = R"JS(
+    (() => {
+      const input = document.createElement('input');
+      input.id = 'test_input';
+      input.value = 'This is a test';
+      document.body.appendChild(input);
+      input.focus();
+      input.setSelectionRange(5, 9);
+      return input.value.substring(input.selectionStart, input.selectionEnd);
+    })();
+  )JS";
+  ASSERT_EQ(content::EvalJs(web_contents(), script), "is a");
+
+  content::RenderFrameHost* rfh = web_contents()->GetPrimaryMainFrame();
+  std::optional<int> node_id = content::GetDOMNodeId(*rfh, "#test_input");
+  ASSERT_TRUE(node_id.has_value());
+  StartSession(
+      TargetDetails(content::GlobalDOMNodeId(rfh->GetWeakDocumentPtr(),
+                                             blink::DOMNodeIdType(*node_id)),
+                    /*richly_editable=*/false));
+
+  ASSERT_NE(session_controller(), nullptr);
+
+  ListenerStreamProvider* provider = static_cast<ListenerStreamProvider*>(
+      session_controller()->attached_stream_provider());
+  ASSERT_NE(provider, nullptr);
+
+  ExtensionWaitForStreamStart(profile(), provider->stream_id_for_testing());
+  std::optional<DictationContext> context = ExtensionGetStartStreamDetails(
+      profile(), provider->stream_id_for_testing());
+  ASSERT_TRUE(context.has_value());
+
+  ASSERT_TRUE(context->annotated_page_content.has_value());
+  EXPECT_TRUE(context->annotated_page_content->has_root_node());
+  ASSERT_TRUE(context->inner_text.has_value());
+  ASSERT_TRUE(context->editable_content.has_value());
+  EXPECT_EQ(*context->editable_content, "is a");
+  histogram_tester.ExpectUniqueSample(
+      kPageContextEligibilityHistogramName,
+      DictationPageContextEligibility::kEligible, 1);
+}
+
 // Tests for editors that keep their text and selection in an EditContext
 // rather than in the DOM.
 class DictationEditContextBrowserTest : public DictationBrowserTestBase {
@@ -432,29 +482,20 @@ class DictationEditContextBrowserTest : public DictationBrowserTestBase {
   // world" and selects "world". The page is marked eligible for page context
   // unless `add_eligible_hint` is false.
   void NavigateToEditor(std::string_view host, bool add_eligible_hint = true) {
-    const GURL url = https_server_.GetURL(host, "/simple.html");
+    const GURL url =
+        https_server_.GetURL(host, "/workspace_like_editcontext.html");
     if (add_eligible_hint) {
       AddOptimizationGuideEligibleHint(url);
     }
     ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
     ASSERT_TRUE(content::ExecJs(web_contents(), R"JS(
-      const editor = document.createElement('div');
-      editor.id = 'editor';
-      document.body.appendChild(editor);
-      window.ec =
-          new EditContext({text: '_', selectionStart: 1, selectionEnd: 1});
-      editor.editContext = ec;
-      window.imeEvents = [];
-      editor.addEventListener(
-          'keydown', (e) => imeEvents.push('keydown:' + e.keyCode));
-      ec.addEventListener('textupdate', () => {
-        imeEvents.push('textupdate');
-        if (ec.text === '_') {
-          ec.updateText(0, 1, 'Hello world');
-          ec.updateSelection(6, 11);
+      window.ec.addEventListener('textupdate', () => {
+        if (window.ec.text === '_') {
+          window.ec.updateText(0, 1, 'Hello world');
+          window.ec.updateSelection(6, 11);
         }
       });
-      editor.focus();
+      document.getElementById('editor').focus();
     )JS"));
   }
 
@@ -546,7 +587,7 @@ IN_PROC_BROWSER_TEST_F(DictationEditContextBrowserTest,
 IN_PROC_BROWSER_TEST_F(DictationEditContextBrowserTest,
                        EditContextNotPopulatedWithIneligibleHint) {
   AddOptimizationGuideIneligibleHint(
-      https_server_.GetURL(kListedHost, "/simple.html"));
+      https_server_.GetURL(kListedHost, "/workspace_like_editcontext.html"));
   NavigateToEditor(kListedHost, /*add_eligible_hint=*/false);
 
   std::optional<DictationContext> context = StartDictationInEditor();
@@ -554,6 +595,200 @@ IN_PROC_BROWSER_TEST_F(DictationEditContextBrowserTest,
 
   EXPECT_EQ(GetImeEvents(), "");
   EXPECT_EQ(content::EvalJs(web_contents(), "ec.text"), "_");
+}
+
+// End-to-end multi-process Dictation tests for `EditContextOnDemand` across
+// `DictationContextFetcher`, `DictationAgentImpl::PopulateEditContext()`,
+// `AIPageContent`, and `InnerText`.
+class DictationEditContextOnDemandBrowserTest
+    : public DictationEditContextBrowserTest {
+ protected:
+  void SetupOnDemandEditor(content::ToRenderFrameHost target,
+                           std::string_view full_text,
+                           int sel_start,
+                           int sel_end) {
+    ASSERT_TRUE(content::ExecJs(target, content::JsReplace(
+                                            R"JS(
+              window.modelText = $1;
+              window.modelSelStart = $2;
+              window.modelSelEnd = $3;
+              window.ec.addEventListener('contextrequest', () => {
+                window.contextRequestCount++;
+                window.ec.updateText(
+                    0, window.ec.text.length, window.modelText);
+                window.ec.updateSelection(
+                    window.modelSelStart, window.modelSelEnd);
+              });
+              document.getElementById('editor').focus();
+              window.ec.invalidate();
+            )JS",
+                                            full_text, sel_start, sel_end)));
+  }
+
+ private:
+  base::test::ScopedFeatureList on_demand_feature_list_{
+      blink::features::kEditContextOnDemand};
+};
+
+// Unlisted hosts (not in `populate_edit_context_hosts`) pull fresh text and
+// selection on demand via `MultiSourcePageContextFetcher` (`AIPageContent` +
+// `InnerText`), firing `contextrequest` once across both extractors and never
+// dispatching synthetic `keydown(229)` / `textupdate`.
+IN_PROC_BROWSER_TEST_F(DictationEditContextOnDemandBrowserTest,
+                       UnlistedHostPopulatesDictationContextWithoutAllowlist) {
+  const GURL url =
+      https_server_.GetURL(kUnlistedHost, "/workspace_like_editcontext.html");
+  AddOptimizationGuideEligibleHint(url);
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+  SetupOnDemandEditor(web_contents(), "Paragraph 1: Hello world", 19, 24);
+
+  std::optional<DictationContext> context = StartDictationInEditor();
+  ASSERT_TRUE(context.has_value());
+
+  EXPECT_EQ(GetImeEvents(), "");
+  EXPECT_EQ(content::EvalJs(web_contents(), "window.contextRequestCount"), 1);
+  ASSERT_TRUE(context->editable_content.has_value());
+  EXPECT_EQ(*context->editable_content, "world");
+  ASSERT_TRUE(context->inner_text.has_value());
+  EXPECT_THAT(*context->inner_text,
+              testing::HasSubstr("Paragraph 1: Hello world"));
+}
+
+// Listed hosts (`populate_edit_context_hosts`) clean the invalidated
+// `EditContext` inside `DictationAgentImpl::PopulateEditContext()`, skipping
+// the legacy synthetic `keydown(229)` + `textupdate` workaround and avoiding
+// duplicate `contextrequest` dispatches during subsequent `AIPageContent` /
+// `InnerText` extraction.
+IN_PROC_BROWSER_TEST_F(
+    DictationEditContextOnDemandBrowserTest,
+    ListedHostSkipsSyntheticKeydownAndFiresSingleContextRequest) {
+  const GURL url =
+      https_server_.GetURL(kListedHost, "/workspace_like_editcontext.html");
+  AddOptimizationGuideEligibleHint(url);
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+  SetupOnDemandEditor(web_contents(), "Listed host document", 7, 11);
+
+  std::optional<DictationContext> context = StartDictationInEditor();
+  ASSERT_TRUE(context.has_value());
+
+  EXPECT_EQ(GetImeEvents(), "");
+  EXPECT_EQ(content::EvalJs(web_contents(), "window.contextRequestCount"), 1);
+  ASSERT_TRUE(context->editable_content.has_value());
+  EXPECT_EQ(*context->editable_content, "host");
+  ASSERT_TRUE(context->inner_text.has_value());
+  EXPECT_THAT(*context->inner_text, testing::HasSubstr("Listed host document"));
+}
+
+// Subframe `#editor` detaching its own `<iframe>` synchronously inside
+// `contextrequest` during `DictationContextFetcher::Fetch()` recovers cleanly
+// and extracts surviving main-frame text without crashing or hanging.
+IN_PROC_BROWSER_TEST_F(DictationEditContextOnDemandBrowserTest,
+                       SubframeDetachInsideContextRequestDoesNotCrashOrHang) {
+  const GURL main_url = https_server_.GetURL(kListedHost, "/simple.html");
+  const GURL sub_url =
+      https_server_.GetURL(kListedHost, "/workspace_like_editcontext.html");
+  AddOptimizationGuideEligibleHint(main_url);
+  AddOptimizationGuideEligibleHint(sub_url);
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), main_url));
+  ASSERT_TRUE(content::ExecJs(
+      web_contents(),
+      content::JsReplace(
+          "const p = document.createElement('p'); "
+          "p.textContent = 'Surviving main text'; "
+          "document.body.appendChild(p); "
+          "const f = document.createElement('iframe'); f.id = 'sub'; "
+          "f.src = $1; document.body.appendChild(f);",
+          sub_url)));
+  ASSERT_TRUE(content::WaitForLoadStop(web_contents()));
+
+  content::RenderFrameHost* sub_rfh =
+      content::ChildFrameAt(web_contents()->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(sub_rfh);
+  ASSERT_TRUE(content::ExecJs(sub_rfh, R"JS(
+    window.ec.addEventListener('contextrequest', () => {
+      window.frameElement.remove();
+    });
+    document.getElementById('editor').focus();
+    window.ec.invalidate();
+  )JS"));
+
+  StartSession();
+  ListenerStreamProvider* provider = static_cast<ListenerStreamProvider*>(
+      session_controller()->attached_stream_provider());
+  ASSERT_NE(provider, nullptr);
+  ExtensionWaitForStreamStart(profile(), provider->stream_id_for_testing());
+  std::optional<DictationContext> context = ExtensionGetStartStreamDetails(
+      profile(), provider->stream_id_for_testing());
+  ASSERT_TRUE(context.has_value());
+  ASSERT_TRUE(context->inner_text.has_value());
+  EXPECT_THAT(*context->inner_text, testing::HasSubstr("Surviving main text"));
+  EXPECT_EQ(content::EvalJs(web_contents(),
+                            "document.getElementById('sub') === null"),
+            true);
+}
+
+// Listed-host nested OOPIF local root (`a.test -> b.test -> a.test`) whose
+// `contextrequest` listener removes `#editor` synchronously inside
+// `DictationAgentImpl::PopulateEditContext()` does not dispatch synthetic
+// `keydown` or crash.
+IN_PROC_BROWSER_TEST_F(
+    DictationEditContextOnDemandBrowserTest,
+    PopulateEditContextHandlesTargetRemovalInsideContextRequest) {
+  const GURL a_url = https_server_.GetURL(kListedHost, "/simple.html");
+  const GURL b_url = https_server_.GetURL(kUnlistedHost, "/simple.html");
+  const GURL inner_editor_url =
+      https_server_.GetURL(kListedHost, "/workspace_like_editcontext.html");
+  AddOptimizationGuideEligibleHint(a_url);
+  AddOptimizationGuideEligibleHint(inner_editor_url);
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), a_url));
+  ASSERT_TRUE(content::ExecJs(
+      web_contents(),
+      content::JsReplace(
+          "const p = document.createElement('p'); "
+          "p.textContent = 'Main survivor'; "
+          "document.body.appendChild(p); "
+          "const mid = document.createElement('iframe'); mid.src = $1; "
+          "document.body.appendChild(mid);",
+          b_url)));
+  ASSERT_TRUE(content::WaitForLoadStop(web_contents()));
+  content::RenderFrameHost* mid_rfh =
+      content::ChildFrameAt(web_contents()->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(mid_rfh);
+  ASSERT_TRUE(content::ExecJs(
+      mid_rfh,
+      content::JsReplace(
+          "const inner = document.createElement('iframe'); inner.src = $1; "
+          "document.body.appendChild(inner);",
+          inner_editor_url)));
+  ASSERT_TRUE(content::WaitForLoadStop(web_contents()));
+  content::RenderFrameHost* inner_rfh = content::ChildFrameAt(mid_rfh, 0);
+  ASSERT_TRUE(inner_rfh);
+
+  ASSERT_TRUE(content::ExecJs(inner_rfh, R"JS(
+    window.ec.addEventListener('contextrequest', () => {
+      document.getElementById('editor').remove();
+    });
+    document.getElementById('editor').focus();
+    window.ec.invalidate();
+  )JS"));
+
+  std::optional<int> inner_node_id =
+      content::GetDOMNodeId(*inner_rfh, "#editor");
+  ASSERT_TRUE(inner_node_id.has_value());
+  StartSession(TargetDetails(
+      content::GlobalDOMNodeId(inner_rfh->GetWeakDocumentPtr(),
+                               blink::DOMNodeIdType(*inner_node_id)),
+      /*richly_editable=*/true));
+  ListenerStreamProvider* provider = static_cast<ListenerStreamProvider*>(
+      session_controller()->attached_stream_provider());
+  ASSERT_NE(provider, nullptr);
+  ExtensionWaitForStreamStart(profile(), provider->stream_id_for_testing());
+  std::optional<DictationContext> context = ExtensionGetStartStreamDetails(
+      profile(), provider->stream_id_for_testing());
+  ASSERT_TRUE(context.has_value());
+  EXPECT_EQ(content::EvalJs(inner_rfh, "window.imeEvents.join(',')"), "");
+  ASSERT_TRUE(context->inner_text.has_value());
+  EXPECT_THAT(*context->inner_text, testing::HasSubstr("Main survivor"));
 }
 
 }  // namespace dictation

@@ -55,6 +55,7 @@ public class BrowserMediaRouter implements MediaRouteManager {
     private static final String PLACEHOLDER_SINK_NAME = "placeholder-sink";
 
     private static final List<BrowserMediaRouter> sInstances = new ArrayList<>();
+    private static @Nullable MediaRouterContext sMediaRouterContext;
     private static @Nullable Boolean sNeedsLocalNetworkPermissionForTesting;
     private static @Nullable Boolean sLocalNetworkPermissionGranted;
 
@@ -142,12 +143,22 @@ public class BrowserMediaRouter implements MediaRouteManager {
         return mSinksPerSource;
     }
 
-    /** Obtains the {@link MediaRouter} instance. */
+    /**
+     * Obtains the {@link MediaRouter} instance. All Chrome code must get the MediaRouter through
+     * this method, so that the first call creates it with a {@link MediaRouterContext}.
+     */
     public static MediaRouter getAndroidMediaRouter() {
+        Context appContext = ContextUtils.getApplicationContext();
+        // MediaRouter keeps the context from the first call. The app context only changes in
+        // tests, which reset MediaRouter between test cases.
+        if (sMediaRouterContext == null || sMediaRouterContext.getBaseContext() != appContext) {
+            sMediaRouterContext = new MediaRouterContext(appContext);
+            ResettersForTesting.register(() -> sMediaRouterContext = null);
+        }
         // Some manufacturers have an implementation that causes StrictMode
         // violations. See https://crbug.com/818325.
         try (StrictModeContext ignored = StrictModeContext.allowDiskReads()) {
-            return MediaRouter.getInstance(ContextUtils.getApplicationContext());
+            return MediaRouter.getInstance(sMediaRouterContext);
         }
     }
 
@@ -282,10 +293,11 @@ public class BrowserMediaRouter implements MediaRouteManager {
     }
 
     /**
-     * Starts background monitoring for available media sinks compatible with the given |sourceUrn|
-     * if the device is in a state that allows it.
+     * Starts background monitoring for available media sinks compatible with the given {@code
+     * sourceUrn} if the device is in a state that allows it.
      *
      * @param sourceId a URL to use for filtering of the available media sinks
+     * @param origin the origin of the frame requesting the sinks.
      * @return whether the monitoring started (ie. was allowed).
      */
     @CalledByNative
@@ -304,7 +316,8 @@ public class BrowserMediaRouter implements MediaRouteManager {
     }
 
     /**
-     * Stops background monitoring for available media sinks compatible with the given |sourceUrn|
+     * Stops background monitoring for available media sinks compatible with the given {@code
+     * sourceUrn}.
      *
      * @param sourceId a URL passed to {@link #startObservingMediaSinks(String)} before.
      */
@@ -400,7 +413,6 @@ public class BrowserMediaRouter implements MediaRouteManager {
      * failure.
      *
      * @param sourceId the id of the {@link MediaSource} to route to the sink.
-     * @param sinkId the id of the {@link MediaSink} to route the source to.
      * @param presentationId the id of the presentation to be used by the page.
      * @param origin the origin of the frame requesting a new route.
      * @param webContents the {@link WebContents} that owns the frame that requested the route.
@@ -476,7 +488,7 @@ public class BrowserMediaRouter implements MediaRouteManager {
      * Gets a media controller to be used by native.
      *
      * @param routeId The route ID tied to the CastSession for which we want a media controller.
-     * @return A MediaControllerBridge if it can be obtained from |routeId|, null otherwise.
+     * @return A MediaControllerBridge if it can be obtained from {@code routeId}, null otherwise.
      */
     @CalledByNative
     public @Nullable FlingingControllerBridge getFlingingControllerBridge(
@@ -503,6 +515,13 @@ public class BrowserMediaRouter implements MediaRouteManager {
         // The native object has been destroyed.
         mNativeMediaRouterAndroidBridge = 0;
         sInstances.remove(this);
+        for (MediaRouteProvider provider : mRouteProviders) {
+            provider.teardown();
+        }
+        mRouteProviders.clear();
+        mRouteIdsToProviders.clear();
+        mSinksPerSourcePerProvider.clear();
+        mSinksPerSource.clear();
     }
 
     private @Nullable MediaRouteProvider getProviderForSource(String sourceId) {

@@ -5,18 +5,26 @@
 #include "chrome/browser/glic/gemini_enterprise/geic_enabling.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/run_loop.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/types/expected.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "chrome/browser/glic/gemini_enterprise/geic_guest_url.h"
+#include "chrome/browser/glic/gemini_enterprise/geic_pref_names.h"
+#include "chrome/browser/glic/gemini_enterprise/geic_sign_in_controller.h"
 #include "chrome/browser/glic/glic_pref_names.h"
 #include "chrome/browser/glic/public/features.h"
+#include "chrome/browser/glic/public/glic_enabling.h"
+#include "chrome/browser/glic/public/glic_provider_change.h"
 #include "chrome/browser/metrics/variations/google_groups_manager_factory.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/common/chrome_switches.h"
@@ -33,10 +41,15 @@
 #include "components/variations/service/google_groups_manager.h"
 #include "components/variations/service/google_groups_manager_prefs.h"
 #include "components/variations/variations_seed_processor.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_task_environment.h"
+#include "content/public/test/navigation_simulator.h"
+#include "content/public/test/test_renderer_host.h"
+#include "content/public/test/web_contents_tester.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 namespace geic {
 namespace {
@@ -90,13 +103,20 @@ class GeicEnablingTest : public testing::Test {
 
   GURL ResolvePolicyUrl(const std::string& url) {
     SetPolicyUrl(url);
-    return ResolveGeicGuestUrl(profile());
+    std::optional<GeicGuestUrl> resolved = ResolveGeicGuestUrl(profile());
+    return resolved ? resolved->url() : GURL();
   }
 
   // Sets the command-line switch URL and resolves the guest URL.
   GURL ResolveSwitchUrl(const std::string& url) {
     SetSwitchUrl(url);
-    return ResolveGeicGuestUrl(profile());
+    std::optional<GeicGuestUrl> resolved = ResolveGeicGuestUrl(profile());
+    return resolved ? resolved->url() : GURL();
+  }
+
+  GURL ResolvedGuestUrl(content::BrowserContext* context) {
+    std::optional<GeicGuestUrl> resolved = ResolveGeicGuestUrl(context);
+    return resolved ? resolved->url() : GURL();
   }
 
   content::BrowserTaskEnvironment task_environment_;
@@ -108,14 +128,14 @@ class GeicEnablingTest : public testing::Test {
 TEST_F(GeicEnablingTest, DefaultState) {
 #if BUILDFLAG(IS_ANDROID)
   EXPECT_FALSE(IsGeicEnabledByFeature());
-  EXPECT_TRUE(ResolveGeicGuestUrl(profile()).is_empty());
+  EXPECT_FALSE(ResolveGeicGuestUrl(profile()).has_value());
   EXPECT_TRUE(
       ResolvePolicyUrl("https://business.gemini.google/side-panel").is_empty());
 #else
   EXPECT_TRUE(IsGeicEnabledByFeature());
   // Without a configured guest URL, a profile is not in GEiC mode even though
   // `features::kGeic` is enabled by default.
-  EXPECT_TRUE(ResolveGeicGuestUrl(profile()).is_empty());
+  EXPECT_FALSE(ResolveGeicGuestUrl(profile()).has_value());
   EXPECT_EQ(ResolvePolicyUrl("https://business.gemini.google/side-panel"),
             GURL("https://business.gemini.google/side-panel"));
 #endif
@@ -127,7 +147,7 @@ TEST_F(GeicEnablingTest, FinchEnabledWithDefaults) {
 
   EXPECT_TRUE(IsGeicEnabledByFeature());
   // Without a resolved guest URL, a profile is not in GEiC mode.
-  EXPECT_TRUE(ResolveGeicGuestUrl(profile()).is_empty());
+  EXPECT_FALSE(ResolveGeicGuestUrl(profile()).has_value());
 }
 
 TEST_F(GeicEnablingTest, FinchEnabledWithExplicitDisabledParam) {
@@ -139,7 +159,7 @@ TEST_F(GeicEnablingTest, FinchEnabledWithExplicitDisabledParam) {
       {});
 
   EXPECT_FALSE(IsGeicEnabledByFeature());
-  EXPECT_TRUE(ResolveGeicGuestUrl(profile()).is_empty());
+  EXPECT_FALSE(ResolveGeicGuestUrl(profile()).has_value());
 }
 
 TEST_F(GeicEnablingTest, FinchEnabledWithCustomGuestUrlParam) {
@@ -151,8 +171,10 @@ TEST_F(GeicEnablingTest, FinchEnabledWithCustomGuestUrlParam) {
       {});
 
   EXPECT_TRUE(IsGeicEnabledByFeature());
-  EXPECT_EQ(ResolveGeicGuestUrl(profile()),
-            GURL("https://business.gemini.google/side-panel"));
+  std::optional<GeicGuestUrl> resolved = ResolveGeicGuestUrl(profile());
+  ASSERT_TRUE(resolved.has_value());
+  EXPECT_EQ(resolved->url(), GURL("https://business.gemini.google/side-panel"));
+  EXPECT_EQ(resolved->source(), GuestUrlSource::kFinch);
 }
 
 TEST_F(GeicEnablingTest, FlagExplicitlyDisabledOverridesFinch) {
@@ -163,7 +185,7 @@ TEST_F(GeicEnablingTest, FlagExplicitlyDisabledOverridesFinch) {
   SetSwitchUrl("https://business.gemini.google/cli-panel");
 
   EXPECT_FALSE(IsGeicEnabledByFeature());
-  EXPECT_TRUE(ResolveGeicGuestUrl(profile()).is_empty());
+  EXPECT_FALSE(ResolveGeicGuestUrl(profile()).has_value());
 }
 
 TEST_F(GeicEnablingTest, FlagExplicitlyEnabledBypassesChecks) {
@@ -178,145 +200,26 @@ TEST_F(GeicEnablingTest, CommandLineSwitchOverridesGuestUrl) {
   feature_list.InitAndEnableFeature(features::kGeic);
   SetSwitchUrl("https://business.gemini.google/cli-panel");
 
-  EXPECT_EQ(ResolveGeicGuestUrl(profile()),
-            GURL("https://business.gemini.google/cli-panel"));
+  std::optional<GeicGuestUrl> resolved = ResolveGeicGuestUrl(profile());
+  ASSERT_TRUE(resolved.has_value());
+  EXPECT_EQ(resolved->url(), GURL("https://business.gemini.google/cli-panel"));
+  EXPECT_EQ(resolved->source(), GuestUrlSource::kSwitch);
 }
 
-TEST_F(GeicEnablingTest, AcceptsAllowedHosts) {
+TEST_F(GeicEnablingTest, SwitchAcceptsAnyHttpOrHttpsUrlWithAllowAnyGuestUrl) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitAndEnableFeature(features::kGeic);
 
-  EXPECT_FALSE(ResolvePolicyUrl("https://business.gemini.google/").is_empty());
-  EXPECT_FALSE(
-      ResolvePolicyUrl("https://enterprise.gemini.google.com/").is_empty());
-  EXPECT_FALSE(
-      ResolvePolicyUrl("https://enterprise.gemini.cloud.google/").is_empty());
-  EXPECT_FALSE(ResolvePolicyUrl("https://enterprise.gemini.cloud.google.com/")
-                   .is_empty());
-  EXPECT_FALSE(ResolvePolicyUrl("https://gemini.cloud.google/").is_empty());
-  EXPECT_FALSE(
-      ResolvePolicyUrl("https://vertexaisearch.cloud.google/").is_empty());
-  EXPECT_FALSE(
-      ResolvePolicyUrl("https://vertexaisearch.cloud.google.com/").is_empty());
-  EXPECT_FALSE(
-      ResolvePolicyUrl("https://vertexaisearch.gemini-us.google/").is_empty());
-  EXPECT_FALSE(ResolvePolicyUrl("https://ucs-widget.corp.google.com/side-panel")
-                   .is_empty());
-}
-
-TEST_F(GeicEnablingTest, PolicyRejectsPreProductionHosts) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kGeic);
-
+  // `--glic-dev` does not relax `--geic-guest-url` validation; only
+  // `--geic-allow-any-guest-url` does.
+  scoped_command_line_.GetProcessCommandLine()->AppendSwitch(
+      ::switches::kGlicDev);
   EXPECT_TRUE(
-      ResolvePolicyUrl("https://ucs-app-autopush.corp.google.com/side-panel")
-          .is_empty());
-  EXPECT_TRUE(
-      ResolvePolicyUrl("https://business-staging.gemini.google/side-panel")
-          .is_empty());
-}
-
-TEST_F(GeicEnablingTest, FinchAcceptsPreProductionHosts) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
-      features::kGeic,
-      {{"geic-guest-url",
-        "https://ucs-app-autopush.corp.google.com/side-panel"}});
-
-  EXPECT_EQ(ResolveGeicGuestUrl(profile()),
-            GURL("https://ucs-app-autopush.corp.google.com/side-panel"));
-}
-
-TEST_F(GeicEnablingTest, FinchRejectsDisallowedPreProductionUrls) {
-  const char* const kDisallowed[] = {
-      // Not matching a product-prefixed pattern.
-      "https://foo.corp.google.com/side-panel",
-      "https://a.business-staging.gemini.google/side-panel",
-      // Not HTTPS.
-      "http://business-staging.gemini.google/side-panel",
-      // Embedded credentials.
-      "https://user:pass@business-staging.gemini.google/side-panel",
-  };
-  for (const char* url : kDisallowed) {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitAndEnableFeatureWithParameters(features::kGeic,
-                                                    {{"geic-guest-url", url}});
-    EXPECT_TRUE(ResolveGeicGuestUrl(profile()).is_empty()) << url;
-  }
-}
-
-TEST_F(GeicEnablingTest, SwitchAcceptsPreProductionHosts) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kGeic);
-
-  EXPECT_EQ(
-      ResolveSwitchUrl("https://business-staging.gemini.google/side-panel"),
-      GURL("https://business-staging.gemini.google/side-panel"));
-}
-
-TEST_F(GeicEnablingTest, RejectsEmbeddedCredentials) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kGeic);
-
-  EXPECT_TRUE(
-      ResolvePolicyUrl("https://user:pass@business.gemini.google/side-panel")
-          .is_empty());
-  EXPECT_TRUE(ResolvePolicyUrl("https://user@business.gemini.google/side-panel")
-                  .is_empty());
-  EXPECT_TRUE(
-      ResolvePolicyUrl("https://:pass@business.gemini.google/side-panel")
+      ResolveSwitchUrl("https://custom-dev-host.internal:8443/side-panel")
           .is_empty());
 
-  EXPECT_TRUE(
-      ResolveSwitchUrl("https://user:pass@business.gemini.google/side-panel")
-          .is_empty());
-  EXPECT_TRUE(ResolveSwitchUrl("https://user@business.gemini.google/side-panel")
-                  .is_empty());
-  EXPECT_TRUE(
-      ResolveSwitchUrl("https://:pass@business.gemini.google/side-panel")
-          .is_empty());
-
-  // Clear the higher-priority sources so that Finch is actually consulted.
-  scoped_command_line_.GetProcessCommandLine()->RemoveSwitch(
-      kGeicGuestURLSwitch);
-  SetPolicyUrl("");
-  base::test::ScopedFeatureList feature_list2;
-  feature_list2.InitAndEnableFeatureWithParameters(
-      features::kGeic,
-      {{"geic-guest-url",
-        "https://user:pass@business.gemini.google/side-panel"}});
-  EXPECT_TRUE(ResolveGeicGuestUrl(profile()).is_empty());
-}
-
-TEST_F(GeicEnablingTest, RejectsDisallowedHosts) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kGeic);
-
-  EXPECT_TRUE(ResolvePolicyUrl("https://gemini.google.com/").is_empty());
-  EXPECT_TRUE(ResolvePolicyUrl("").is_empty());
-  EXPECT_TRUE(ResolvePolicyUrl("not a url").is_empty());
-  EXPECT_TRUE(ResolvePolicyUrl("https://evil.com/").is_empty());
-  EXPECT_TRUE(
-      ResolvePolicyUrl("https://cloud.google.com.evil.com/").is_empty());
-  EXPECT_TRUE(ResolvePolicyUrl("https://vertexaisearch.cloud.google.evil.com/")
-                  .is_empty());
-  EXPECT_TRUE(ResolvePolicyUrl("https://notcloud.google/").is_empty());
-  EXPECT_TRUE(ResolvePolicyUrl("https://notgemini.google.com/").is_empty());
-  EXPECT_TRUE(ResolvePolicyUrl("http://business.gemini.google/").is_empty());
-
-  EXPECT_TRUE(
-      ResolvePolicyUrl("https://console.cloud.google.com/home").is_empty());
-  EXPECT_TRUE(ResolvePolicyUrl("https://storage.cloud.google/").is_empty());
-  EXPECT_TRUE(ResolvePolicyUrl("https://foo.corp.google.com/").is_empty());
-  EXPECT_TRUE(
-      ResolvePolicyUrl("https://sub.business.gemini.google/").is_empty());
-  EXPECT_TRUE(ResolvePolicyUrl("https://sub.gemini.google.com/").is_empty());
-  EXPECT_TRUE(ResolvePolicyUrl("https://gemini.google/").is_empty());
-}
-
-TEST_F(GeicEnablingTest, SwitchAcceptsAllowlistedHostsAndLocalhost) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kGeic);
+  scoped_command_line_.GetProcessCommandLine()->AppendSwitch(
+      kGeicAllowAnyGuestURLSwitch);
 
   EXPECT_FALSE(
       ResolveSwitchUrl("https://business.gemini.google/side-panel").is_empty());
@@ -325,127 +228,36 @@ TEST_F(GeicEnablingTest, SwitchAcceptsAllowlistedHostsAndLocalhost) {
   EXPECT_FALSE(ResolveSwitchUrl("http://[::1]:8080/side-panel").is_empty());
   EXPECT_FALSE(
       ResolveSwitchUrl("https://localhost:8443/side-panel").is_empty());
-
-  EXPECT_TRUE(
-      ResolveSwitchUrl("http://business.gemini.google/side-panel").is_empty());
-  EXPECT_TRUE(
+  EXPECT_FALSE(
       ResolveSwitchUrl("https://localhost.corp.google.com:10443/side-panel")
           .is_empty());
-  EXPECT_TRUE(
+  EXPECT_FALSE(
       ResolveSwitchUrl("http://custom-dev-host.internal:8080/side-panel")
           .is_empty());
+
   EXPECT_TRUE(ResolveSwitchUrl("ftp://localhost/side-panel").is_empty());
   EXPECT_TRUE(ResolveSwitchUrl("http://user:pass@localhost:8080/side-panel")
                   .is_empty());
-
-  // `--glic-dev` does not relax switch URL validation.
-  scoped_command_line_.GetProcessCommandLine()->AppendSwitch(
-      ::switches::kGlicDev);
-  EXPECT_TRUE(
-      ResolveSwitchUrl("http://custom-dev-host.internal:8080/side-panel")
-          .is_empty());
-}
-
-TEST_F(GeicEnablingTest, PolicyAndFinchRejectNonAllowlistedHosts) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kGeic);
-
-  // `--glic-dev` must not relax policy or Finch URL validation.
-  scoped_command_line_.GetProcessCommandLine()->AppendSwitch(
-      ::switches::kGlicDev);
-
-  EXPECT_TRUE(ResolvePolicyUrl("http://localhost:8080/side-panel").is_empty());
-  EXPECT_TRUE(ResolvePolicyUrl("https://localhost:8443/side-panel").is_empty());
-  EXPECT_TRUE(
-      ResolvePolicyUrl("https://localhost.corp.google.com:10443/side-panel")
-          .is_empty());
-
-  SetPolicyUrl("");
-  base::test::ScopedFeatureList feature_list2;
-  feature_list2.InitAndEnableFeatureWithParameters(
-      features::kGeic,
-      {{"geic-guest-url",
-        "https://localhost.corp.google.com:10443/side-panel"}});
-  EXPECT_TRUE(ResolveGeicGuestUrl(profile()).is_empty());
-}
-
-TEST_F(GeicEnablingTest, RejectsDisallowedFinchGuestUrlHost) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeaturesAndParameters(
-      {{features::kGeic,
-        {{"enabled", "true"},
-         {"geic-guest-url",
-          "https://custom-host.corp.google.com/side-panel"}}}},
-      {});
-  EXPECT_TRUE(ResolveGeicGuestUrl(profile()).is_empty());
-  EXPECT_TRUE(ResolvePolicyUrl("https://custom-host.corp.google.com/side-panel")
+  EXPECT_TRUE(ResolveSwitchUrl(
+                  "https://user:pass@custom-dev-host.internal:8443/side-panel")
                   .is_empty());
 }
 
-TEST_F(GeicEnablingTest, CanonicalizesHomeCidPath) {
+TEST_F(GeicEnablingTest, PolicyAndFinchRejectNonAllowlistedHosts) {
+  // `--glic-dev` and `--geic-allow-any-guest-url` must not relax policy or
+  // Finch URL validation.
+  scoped_command_line_.GetProcessCommandLine()->AppendSwitch(
+      ::switches::kGlicDev);
+  scoped_command_line_.GetProcessCommandLine()->AppendSwitch(
+      kGeicAllowAnyGuestURLSwitch);
+
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kGeic);
-
-  EXPECT_EQ(GURL("https://business.gemini.google/side-panel?configId=abc123"),
-            ResolvePolicyUrl("https://business.gemini.google/home/cid/abc123"));
-  EXPECT_EQ(
-      GURL("https://business.gemini.google/side-panel?configId=abc123"),
-      ResolvePolicyUrl("https://business.gemini.google/home/cid/abc123/"));
-  EXPECT_EQ(
-      GURL("https://business.gemini.google/side-panel?foo=bar&configId=abc"),
-      ResolvePolicyUrl("https://business.gemini.google/home/cid/abc?foo=bar"));
-  EXPECT_EQ(GURL("https://business.gemini.google/side-panel?configId=abc"),
-            ResolvePolicyUrl(
-                "https://business.gemini.google/home/cid/abc?configId=other"));
-  EXPECT_EQ(
-      GURL(
-          "https://business.gemini.google/side-panel?configId=abc%26foo%3Dbar"),
-      ResolvePolicyUrl("https://business.gemini.google/home/cid/abc&foo=bar"));
-  EXPECT_EQ(
-      GURL("https://business.gemini.google/side-panel?configId=abc#section"),
-      ResolvePolicyUrl("https://business.gemini.google/home/cid/abc#section"));
-
-  // Regional location segments (/<location>/home/cid/<configId>)
-  EXPECT_EQ(
-      GURL("https://vertexaisearch.cloud.google/side-panel?configId=abc123&"
-           "location=us"),
-      ResolvePolicyUrl(
-          "https://vertexaisearch.cloud.google/us/home/cid/abc123"));
-  EXPECT_EQ(
-      GURL("https://vertexaisearch.cloud.google/side-panel?configId=abc123&"
-           "location=eu"),
-      ResolvePolicyUrl(
-          "https://vertexaisearch.cloud.google/eu/home/cid/abc123/"));
-  EXPECT_EQ(GURL("https://vertexaisearch.cloud.google/side-panel?foo=bar&"
-                 "configId=abc&location=eu"),
-            ResolvePolicyUrl(
-                "https://vertexaisearch.cloud.google/eu/home/cid/abc?foo=bar"));
-  EXPECT_EQ(GURL("https://vertexaisearch.cloud.google/side-panel?configId=abc&"
-                 "location=eu#section"),
-            ResolvePolicyUrl(
-                "https://vertexaisearch.cloud.google/eu/home/cid/abc#section"));
-}
-
-TEST_F(GeicEnablingTest, LeavesNonHomeCidPathsAlone) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kGeic);
-
-  EXPECT_EQ(GURL("https://business.gemini.google/side-panel?configId=abc"),
-            ResolvePolicyUrl(
-                "https://business.gemini.google/side-panel?configId=abc"));
-  EXPECT_EQ(GURL("https://business.gemini.google/home/cid/"),
-            ResolvePolicyUrl("https://business.gemini.google/home/cid/"));
-  EXPECT_EQ(GURL("https://business.gemini.google/home/other/abc"),
-            ResolvePolicyUrl("https://business.gemini.google/home/other/abc"));
-  EXPECT_EQ(
-      GURL("https://vertexaisearch.cloud.google/us/home/cid/"),
-      ResolvePolicyUrl("https://vertexaisearch.cloud.google/us/home/cid/"));
-  EXPECT_EQ(GURL("https://vertexaisearch.cloud.google/us/home/other/abc"),
-            ResolvePolicyUrl(
-                "https://vertexaisearch.cloud.google/us/home/other/abc"));
-  EXPECT_EQ(
-      GURL("https://vertexaisearch.cloud.google/a/b/home/cid/abc"),
-      ResolvePolicyUrl("https://vertexaisearch.cloud.google/a/b/home/cid/abc"));
+  feature_list.InitAndEnableFeatureWithParameters(
+      features::kGeic,
+      {{"geic-guest-url",
+        "https://localhost.corp.google.com:10443/side-panel"}});
+  EXPECT_FALSE(ResolveGeicGuestUrl(profile()).has_value());
+  EXPECT_TRUE(ResolvePolicyUrl("http://localhost:8080/side-panel").is_empty());
 }
 
 TEST_F(GeicEnablingTest, ResolveGeicGuestUrlPrecedence) {
@@ -457,18 +269,27 @@ TEST_F(GeicEnablingTest, ResolveGeicGuestUrlPrecedence) {
       {});
 
   // Without policy or switch, Finch URL is validated and canonicalized.
-  EXPECT_EQ(GURL("https://business.gemini.google/side-panel?configId=finch"),
-            ResolveGeicGuestUrl(profile()));
+  std::optional<GeicGuestUrl> resolved = ResolveGeicGuestUrl(profile());
+  ASSERT_TRUE(resolved.has_value());
+  EXPECT_EQ(resolved->url(),
+            GURL("https://business.gemini.google/side-panel?configId=finch"));
+  EXPECT_EQ(resolved->source(), GuestUrlSource::kFinch);
 
   // Policy outranks Finch.
   SetPolicyUrl("https://business.gemini.google/home/cid/policy");
-  EXPECT_EQ(GURL("https://business.gemini.google/side-panel?configId=policy"),
-            ResolveGeicGuestUrl(profile()));
+  resolved = ResolveGeicGuestUrl(profile());
+  ASSERT_TRUE(resolved.has_value());
+  EXPECT_EQ(resolved->url(),
+            GURL("https://business.gemini.google/side-panel?configId=policy"));
+  EXPECT_EQ(resolved->source(), GuestUrlSource::kPolicy);
 
   // Switch outranks policy.
   SetSwitchUrl("https://business.gemini.google/home/cid/switch");
-  EXPECT_EQ(GURL("https://business.gemini.google/side-panel?configId=switch"),
-            ResolveGeicGuestUrl(profile()));
+  resolved = ResolveGeicGuestUrl(profile());
+  ASSERT_TRUE(resolved.has_value());
+  EXPECT_EQ(resolved->url(),
+            GURL("https://business.gemini.google/side-panel?configId=switch"));
+  EXPECT_EQ(resolved->source(), GuestUrlSource::kSwitch);
 }
 
 TEST_F(GeicEnablingTest, DisallowedCandidateDoesNotFallThrough) {
@@ -479,15 +300,25 @@ TEST_F(GeicEnablingTest, DisallowedCandidateDoesNotFallThrough) {
          {"geic-guest-url", "https://evil.com/side-panel"}}}},
       {});
 
-  EXPECT_TRUE(ResolveGeicGuestUrl(profile()).is_empty());
+  EXPECT_FALSE(ResolveGeicGuestUrl(profile()).has_value());
 
   SetPolicyUrl("https://business.gemini.google/side-panel");
   SetSwitchUrl("https://evil.com/switch");
-  EXPECT_TRUE(ResolveGeicGuestUrl(profile()).is_empty());
+  EXPECT_FALSE(ResolveGeicGuestUrl(profile()).has_value());
 
   // An unparsable switch value doesn't fall through either.
   SetSwitchUrl("not a url");
-  EXPECT_TRUE(ResolveGeicGuestUrl(profile()).is_empty());
+  EXPECT_FALSE(ResolveGeicGuestUrl(profile()).has_value());
+
+  // A disallowed policy URL does not fall through to a valid Finch URL.
+  scoped_command_line_.GetProcessCommandLine()->RemoveSwitch(
+      kGeicGuestURLSwitch);
+  base::test::ScopedFeatureList valid_finch;
+  valid_finch.InitAndEnableFeatureWithParameters(
+      features::kGeic, {{"geic-guest-url",
+                         "https://business-staging.gemini.google/side-panel"}});
+  SetPolicyUrl("https://business-staging.gemini.google/side-panel");
+  EXPECT_FALSE(ResolveGeicGuestUrl(profile()).has_value());
 }
 
 TEST_F(GeicEnablingTest, GoogleGroupsFilterEnablesOnlyMatchingProfile) {
@@ -543,18 +374,37 @@ TEST_F(GeicEnablingTest, GoogleGroupsFilterEnablesOnlyMatchingProfile) {
   // Profile in the required Google Group gets GEiC enabled with the Finch URL.
   std::unique_ptr<TestingProfile> corp_profile =
       create_profile_with_groups({kTeamfoodGroupId});
-  EXPECT_EQ(ResolveGeicGuestUrl(corp_profile.get()), GURL(kGuestUrl));
+  std::optional<GeicGuestUrl> corp_resolved =
+      ResolveGeicGuestUrl(corp_profile.get());
+  ASSERT_TRUE(corp_resolved.has_value());
+  EXPECT_EQ(corp_resolved->url(), GURL(kGuestUrl));
 
   // Personal profile not in the Google Group has GEiC disabled and falls back
   // to empty URL (so consumer GiC is used instead of the corp autopush URL).
   std::unique_ptr<TestingProfile> personal_profile =
       create_profile_with_groups({"111111111"});
-  EXPECT_TRUE(ResolveGeicGuestUrl(personal_profile.get()).is_empty());
+  EXPECT_FALSE(ResolveGeicGuestUrl(personal_profile.get()).has_value());
+
+  // Off-the-record and Guest profiles have no GoogleGroupsManager and must fail
+  // closed rather than bypassing the Google Groups filter.
+  EXPECT_FALSE(ResolveGeicGuestUrl(corp_profile->GetPrimaryOTRProfile(
+                                       /*create_if_needed=*/true))
+                   .has_value());
+  EXPECT_FALSE(ResolveGeicGuestUrl(personal_profile->GetPrimaryOTRProfile(
+                                       /*create_if_needed=*/true))
+                   .has_value());
+  TestingProfile::Builder guest_builder;
+  guest_builder.SetGuestSession();
+  std::unique_ptr<TestingProfile> guest_profile = guest_builder.Build();
+  EXPECT_FALSE(ResolveGeicGuestUrl(guest_profile.get()).has_value());
+  EXPECT_FALSE(ResolveGeicGuestUrl(guest_profile->GetPrimaryOTRProfile(
+                                       /*create_if_needed=*/true))
+                   .has_value());
 
   // Unsynced profile with no groups also has the Finch guest URL ignored.
   std::unique_ptr<TestingProfile> unsynced_profile =
       create_profile_with_groups({});
-  EXPECT_TRUE(ResolveGeicGuestUrl(unsynced_profile.get()).is_empty());
+  EXPECT_FALSE(ResolveGeicGuestUrl(unsynced_profile.get()).has_value());
 
   // A profile not in the Google Group (or unsynced) that has the
   // GeminiEnterpriseUrl admin policy configured still gets GEiC enabled via
@@ -564,7 +414,10 @@ TEST_F(GeicEnablingTest, GoogleGroupsFilterEnablesOnlyMatchingProfile) {
   policy_profile->GetPrefs()->SetString(
       glic::prefs::kGlicGeminiEnterpriseUrl,
       "https://enterprise.gemini.cloud.google/side-panel");
-  EXPECT_EQ(ResolveGeicGuestUrl(policy_profile.get()),
+  std::optional<GeicGuestUrl> policy_resolved =
+      ResolveGeicGuestUrl(policy_profile.get());
+  ASSERT_TRUE(policy_resolved.has_value());
+  EXPECT_EQ(policy_resolved->url(),
             GURL("https://enterprise.gemini.cloud.google/side-panel"));
 }
 
@@ -579,7 +432,10 @@ TEST_F(GeicEnablingTest, ShouldLatchToGeminiEnterprise) {
       {});
 
   TestingProfile* p = profile();
-  const GURL kValidGuestUrl("https://business.gemini.google/side-panel");
+  base::expected<GeicGuestUrl, GuestUrlError> valid_guest_url =
+      GeicGuestUrl::FromPolicy("https://business.gemini.google/side-panel");
+  ASSERT_TRUE(valid_guest_url.has_value());
+  const GeicGuestUrl* const kValidGuestUrl = &*valid_guest_url;
 
   SetPolicyWithScope("https://business.gemini.google/home/cid/device",
                      policy::POLICY_SCOPE_MACHINE);
@@ -649,7 +505,7 @@ TEST_F(GeicEnablingTest, ShouldLatchToGeminiEnterprise) {
   EXPECT_TRUE(ShouldLatchToGeminiEnterprise(p, kValidGuestUrl));
 
   // Empty guest URL -> Consumer regardless of selection.
-  EXPECT_FALSE(ShouldLatchToGeminiEnterprise(p, GURL()));
+  EXPECT_FALSE(ShouldLatchToGeminiEnterprise(p, nullptr));
 
   // Null BrowserContext -> Consumer.
   EXPECT_FALSE(ShouldLatchToGeminiEnterprise(nullptr, kValidGuestUrl));
@@ -717,35 +573,332 @@ TEST_F(GeicEnablingTest, CanSwitchBetweenGeminiProvidersInSettings) {
         // BUILDFLAG(IS_CHROMEOS)
 
 TEST_F(GeicEnablingTest, GetGeicSkillsUrl) {
-  auto get_skills_url_for_guest_url = [](const std::string& guest_url) {
+  // Resolves the guest URL from the `features::kGeic` guest URL param, so BYOID
+  // Auth Portal URLs are unwrapped and the `idp` parameter is dropped.
+  auto get_skills_url_for_finch_guest_url = [](const std::string& guest_url) {
     base::test::ScopedFeatureList feature_list;
     feature_list.InitWithFeaturesAndParameters(
         {{features::kGeic,
-           {{"enabled", "true"}, {"geic-guest-url", guest_url}}}},
+          {{"enabled", "true"}, {"geic-guest-url", guest_url}}}},
         {});
     TestingProfile profile;
     return GetGeicSkillsUrl(&profile);
   };
-
-  // Extracts `configId` into `/home/cid/<configId>/r/skills`, strips
-  // `configId`, `location`, and `hl`, and preserves other query parameters.
   EXPECT_EQ(
-      get_skills_url_for_guest_url(
-          "https://business.gemini.google/side-panel?"
-          "configId=abc123&location=global&hl=en&mods=widget_staging_api_mod"),
-      GURL("https://business.gemini.google/home/cid/abc123/r/skills?"
-           "mods=widget_staging_api_mod"));
+      get_skills_url_for_finch_guest_url(
+          "https://auth.cloud.google/signin/locations/global/workforcePools/"
+          "my-pool-1/providers/my-idp?continueUrl=https%3A%2F%2F"
+          "vertexaisearch.cloud.google%2Fhome%2Fcid%2Fabc123"),
+      GURL("https://vertexaisearch.cloud.google/home/cid/abc123/r/skills"));
+  EXPECT_EQ(
+      get_skills_url_for_finch_guest_url(
+          "https://gemini.cloud.google/work/cid/abc123/side-panel"),
+      GURL("https://gemini.cloud.google/work/cid/abc123/customize/skills"));
+  EXPECT_EQ(get_skills_url_for_finch_guest_url(""), GURL());
 
-  // Falls back to `/r/skills` and clears the query string when `configId` is
-  // absent and no other query parameters remain.
-  EXPECT_EQ(get_skills_url_for_guest_url(
-                "https://business.gemini.google/side-panel?location=us&hl=fr"),
-            GURL("https://business.gemini.google/r/skills"));
+  // Does not forward `csesidx` from `glic::GeicSignInController`.
+  {
+    base::test::ScopedFeatureList workforce_feature_list;
+    workforce_feature_list.InitWithFeaturesAndParameters(
+        {{features::kGeic,
+          {{"enabled", "true"},
+           {"geic-guest-url",
+            "https://vertexaisearch.cloud.google/home/cid/abc123"}}}},
+        {});
+    TestingProfile workforce_profile;
+    content::RenderViewHostTestEnabler rvh_test_enabler;
+    std::unique_ptr<content::WebContents> signin_contents =
+        content::WebContentsTester::CreateTestWebContents(&workforce_profile,
+                                                          nullptr);
+    glic::GeicSignInController* controller =
+        glic::GeicSignInController::GetForProfile(&workforce_profile);
+    base::RunLoop run_loop;
+    controller->ObserveSignInContentsForTesting(
+        signin_contents.get(),
+        url::Origin::Create(GURL("https://vertexaisearch.cloud.google")),
+        run_loop.QuitClosure());
+    content::NavigationSimulator::NavigateAndCommitFromBrowser(
+        signin_contents.get(),
+        GURL("https://vertexaisearch.cloud.google/side-panel?csesidx=42"));
+    run_loop.Run();
+    ASSERT_EQ(
+        controller->ResolveGuestUrl(
+            GURL("https://vertexaisearch.cloud.google/side-panel")),
+        GURL("https://vertexaisearch.cloud.google/side-panel?csesidx=42"));
+    EXPECT_EQ(
+        GetGeicSkillsUrl(&workforce_profile),
+        GURL("https://vertexaisearch.cloud.google/home/cid/abc123/r/skills"));
+  }
 
-  // Returns an empty GURL when the resolved guest URL is empty/invalid.
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeaturesAndParameters(
+      {{features::kGeic, {{"enabled", "true"}}}}, {});
+
+  // Consumer-latched profiles return an empty `GURL` even when
+  // `::switches::kGlicGuestURL` is set.
   scoped_command_line_.GetProcessCommandLine()->AppendSwitchASCII(
-      ::switches::kGlicGuestURL, "");
-  EXPECT_TRUE(GetGeicSkillsUrl(profile()).is_empty());
+      ::switches::kGlicGuestURL,
+      "https://gemini.google.com/work/cid/abc123/side-panel");
+  EXPECT_EQ(GetGeicSkillsUrl(profile()), GURL());
+}
+
+TEST_F(GeicEnablingTest, SelectableStagesParsesValidJsonAndIgnoresInvalid) {
+  EXPECT_TRUE(GetSelectableRolloutStages(nullptr).empty());
+
+  {
+    base::test::ScopedFeatureList malformed_json;
+    malformed_json.InitWithFeaturesAndParameters(
+        {{features::kGeic,
+          {{"enabled", "true"}, {"geic-selectable-stages", "not-json"}}}},
+        {});
+    EXPECT_TRUE(GetSelectableRolloutStages(profile()).empty());
+  }
+
+  {
+    base::test::ScopedFeatureList non_list_json;
+    non_list_json.InitWithFeaturesAndParameters(
+        {{features::kGeic,
+          {{"enabled", "true"}, {"geic-selectable-stages", "{}"}}}},
+        {});
+    EXPECT_TRUE(GetSelectableRolloutStages(profile()).empty());
+  }
+
+  constexpr char kStagesJson[] = R"([
+    {"id": "autopush", "label": "Autopush",
+     "url": "https://business-autopush.gemini.google/side-panel"},
+    {"id": "staging", "label": "Staging",
+     "url": "https://business-staging.gemini.google/home/cid/stg"},
+    {"id": "staging", "label": "Duplicate Staging",
+     "url": "https://business.gemini.google/side-panel"},
+    {"id": "http_only", "label": "Insecure",
+     "url": "http://business.gemini.google/side-panel"},
+    {"id": "disallowed", "label": "Disallowed Host",
+     "url": "https://stage1.example.com/side-panel"},
+    {"id": "", "label": "Missing Id",
+     "url": "https://business.gemini.google/side-panel"},
+    {"id": "missing_label", "label": "",
+     "url": "https://business.gemini.google/side-panel"},
+    "not-a-dict",
+    {"id": "prod", "label": "Prod",
+     "url": "https://business.gemini.google/side-panel"}
+  ])";
+
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeaturesAndParameters(
+      {{features::kGeic,
+        {{"enabled", "true"},
+         {"geic-guest-url", "https://business.gemini.google/side-panel"},
+         {"geic-selectable-stages", kStagesJson}}}},
+      {});
+
+  std::vector<GeicSelectableStage> stages =
+      GetSelectableRolloutStages(profile());
+  ASSERT_EQ(stages.size(), 3u);
+  EXPECT_EQ(stages[0].id, "autopush");
+  EXPECT_EQ(stages[0].label, "Autopush");
+  EXPECT_EQ(stages[0].guest_url.url(),
+            GURL("https://business-autopush.gemini.google/side-panel"));
+  EXPECT_EQ(stages[1].id, "staging");
+  EXPECT_EQ(stages[1].label, "Staging");
+  EXPECT_EQ(
+      stages[1].guest_url.url(),
+      GURL("https://business-staging.gemini.google/side-panel?configId=stg"));
+  EXPECT_EQ(stages[2].id, "prod");
+  EXPECT_EQ(stages[2].label, "Prod");
+  EXPECT_EQ(stages[2].guest_url.url(),
+            GURL("https://business.gemini.google/side-panel"));
+
+  // Off-the-record and Guest profiles do not expose selectable stages.
+  EXPECT_TRUE(GetSelectableRolloutStages(
+                  profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true))
+                  .empty());
+  TestingProfile::Builder guest_builder;
+  guest_builder.SetGuestSession();
+  std::unique_ptr<TestingProfile> guest_profile = guest_builder.Build();
+  EXPECT_FALSE(ResolveGeicGuestUrl(guest_profile.get()).has_value());
+  EXPECT_TRUE(GetSelectableRolloutStages(guest_profile.get()).empty());
+  EXPECT_TRUE(GetCurrentRolloutStageId(guest_profile.get(), stages).empty());
+}
+
+TEST_F(GeicEnablingTest, SelectedStageIdResolvesAndFallsBackToDefaultFinchUrl) {
+  constexpr char kStagesJson[] = R"([
+    {"id": "autopush", "label": "Autopush",
+     "url": "https://business-autopush.gemini.google/side-panel"},
+    {"id": "staging", "label": "Staging",
+     "url": "https://business-staging.gemini.google/side-panel"},
+    {"id": "prod", "label": "Prod",
+     "url": "https://business.gemini.google/side-panel"}
+  ])";
+
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeaturesAndParameters(
+      {{features::kGeic,
+        {{"enabled", "true"},
+         {"geic-guest-url", "https://business.gemini.google/side-panel"},
+         {"geic-selectable-stages", kStagesJson}}},
+       {features::kGeicProviderChangePrompt, {}}},
+      {});
+
+  // Fresh profile latches to default `geic-guest-url` ("prod").
+  TestingProfile latched_profile;
+  std::vector<GeicSelectableStage> stages =
+      GetSelectableRolloutStages(&latched_profile);
+  ASSERT_EQ(stages.size(), 3u);
+  EXPECT_EQ(ResolvedGuestUrl(&latched_profile),
+            GURL("https://business.gemini.google/side-panel"));
+  EXPECT_EQ(GetCurrentRolloutStageId(&latched_profile, stages), "prod");
+
+  // Selecting "staging" updates the resolved guest URL for next launch, while
+  // `GetCurrentRolloutStageId` continues reporting the latched stage ("prod")
+  // for the running session.
+  latched_profile.GetPrefs()->SetString(prefs::kGeicSelectedStageId, "staging");
+  EXPECT_EQ(ResolvedGuestUrl(&latched_profile),
+            GURL("https://business-staging.gemini.google/side-panel"));
+  EXPECT_EQ(GetCurrentRolloutStageId(&latched_profile, stages), "prod");
+  EXPECT_EQ(glic::GlicEnabling::GetPendingProviderChange(&latched_profile),
+            glic::GlicProviderChange::kGeicToOtherGeic);
+
+  // Unknown stage ID falls back to `kGeicGuestURL`.
+  latched_profile.GetPrefs()->SetString(prefs::kGeicSelectedStageId,
+                                        "unknown_stage");
+  EXPECT_EQ(ResolvedGuestUrl(&latched_profile),
+            GURL("https://business.gemini.google/side-panel"));
+}
+
+TEST_F(GeicEnablingTest,
+       LatchedUrlOutsideSelectableStagesKeepsCurrentStageEmptyUntilRestart) {
+  constexpr char kStagesJson[] = R"([
+    {"id": "autopush", "label": "Autopush",
+     "url": "https://business-autopush.gemini.google/side-panel"},
+    {"id": "staging", "label": "Staging",
+     "url": "https://business-staging.gemini.google/side-panel"}
+  ])";
+
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeaturesAndParameters(
+      {{features::kGeic,
+        {{"enabled", "true"},
+         {"geic-guest-url", "https://enterprise.gemini.google.com/side-panel"},
+         {"geic-selectable-stages", kStagesJson}}}},
+      {});
+
+  // Profile latches to `enterprise.gemini.google.com`, which is not in
+  // `stages`.
+  TestingProfile latched_profile;
+  std::vector<GeicSelectableStage> stages =
+      GetSelectableRolloutStages(&latched_profile);
+  ASSERT_EQ(stages.size(), 2u);
+  EXPECT_TRUE(GetCurrentRolloutStageId(&latched_profile, stages).empty());
+
+  // Selecting "staging" in prefs must NOT cause `GetCurrentRolloutStageId` to
+  // report "staging" while the session is still latched to the initial URL
+  // (e.g. if a restart was aborted by `beforeunload`).
+  latched_profile.GetPrefs()->SetString(prefs::kGeicSelectedStageId, "staging");
+  EXPECT_EQ(ResolvedGuestUrl(&latched_profile),
+            GURL("https://business-staging.gemini.google/side-panel"));
+  EXPECT_TRUE(GetCurrentRolloutStageId(&latched_profile, stages).empty());
+}
+
+TEST_F(GeicEnablingTest, PolicyAndSwitchOverrideSelectedStage) {
+  constexpr char kStagesJson[] = R"([
+    {"id": "autopush", "label": "Autopush",
+     "url": "https://business-autopush.gemini.google/side-panel"},
+    {"id": "staging", "label": "Staging",
+     "url": "https://business-staging.gemini.google/side-panel"}
+  ])";
+
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeaturesAndParameters(
+      {{features::kGeic,
+        {{"enabled", "true"},
+         {"geic-guest-url",
+          "https://business-staging.gemini.google/side-panel"},
+         {"geic-selectable-stages", kStagesJson}}}},
+      {});
+
+  profile()->GetPrefs()->SetString(prefs::kGeicSelectedStageId, "autopush");
+  EXPECT_EQ(ResolvedGuestUrl(profile()),
+            GURL("https://business-autopush.gemini.google/side-panel"));
+  EXPECT_EQ(GetSelectableRolloutStages(profile()).size(), 2u);
+
+  // Enterprise policy outranks `kGeicSelectedStageId` and hides selectable
+  // stages.
+  SetPolicyUrl("https://business.gemini.google/home/cid/policy");
+  EXPECT_EQ(ResolvedGuestUrl(profile()),
+            GURL("https://business.gemini.google/side-panel?configId=policy"));
+  EXPECT_TRUE(GetSelectableRolloutStages(profile()).empty());
+
+  // Command-line switch outranks both policy and `kGeicSelectedStageId`, and
+  // hides selectable stages.
+  SetSwitchUrl("https://business.gemini.google/home/cid/switch");
+  EXPECT_EQ(ResolvedGuestUrl(profile()),
+            GURL("https://business.gemini.google/side-panel?configId=switch"));
+  EXPECT_TRUE(GetSelectableRolloutStages(profile()).empty());
+}
+
+TEST_F(GeicEnablingTest,
+       CurrentStageIdIgnoresWorkforceCsesidxAndConsumerLatch) {
+  constexpr char kStagesJson[] = R"([
+    {"id": "workforce", "label": "Workforce",
+     "url": "https://vertexaisearch.cloud.google/home/cid/abc123"},
+    {"id": "prod", "label": "Prod",
+     "url": "https://business.gemini.google/side-panel"}
+  ])";
+
+  // After Workforce Identity sign-in adds `csesidx` via `GeicSignInController`,
+  // `GetCurrentRolloutStageId` still matches the raw latched `GeicGuestUrl`.
+  {
+    base::test::ScopedFeatureList workforce_feature_list;
+    workforce_feature_list.InitWithFeaturesAndParameters(
+        {{features::kGeic,
+          {{"enabled", "true"},
+           {"geic-guest-url",
+            "https://vertexaisearch.cloud.google/home/cid/abc123"},
+           {"geic-selectable-stages", kStagesJson}}}},
+        {});
+    TestingProfile workforce_profile;
+    std::vector<GeicSelectableStage> stages =
+        GetSelectableRolloutStages(&workforce_profile);
+    ASSERT_EQ(stages.size(), 2u);
+
+    content::RenderViewHostTestEnabler rvh_test_enabler;
+    std::unique_ptr<content::WebContents> signin_contents =
+        content::WebContentsTester::CreateTestWebContents(&workforce_profile,
+                                                          nullptr);
+    glic::GeicSignInController* controller =
+        glic::GeicSignInController::GetForProfile(&workforce_profile);
+    base::RunLoop run_loop;
+    controller->ObserveSignInContentsForTesting(
+        signin_contents.get(),
+        url::Origin::Create(GURL("https://vertexaisearch.cloud.google")),
+        run_loop.QuitClosure());
+    content::NavigationSimulator::NavigateAndCommitFromBrowser(
+        signin_contents.get(),
+        GURL("https://vertexaisearch.cloud.google/side-panel?csesidx=42"));
+    run_loop.Run();
+    ASSERT_EQ(
+        controller->ResolveGuestUrl(GURL(
+            "https://vertexaisearch.cloud.google/side-panel?configId=abc123")),
+        GURL("https://vertexaisearch.cloud.google/"
+             "side-panel?configId=abc123&csesidx=42"));
+    EXPECT_EQ(GetCurrentRolloutStageId(&workforce_profile, stages),
+              "workforce");
+  }
+
+  // Consumer-latched profile returns an empty stage ID even if `stages` is
+  // non-empty.
+  {
+    base::test::ScopedFeatureList consumer_feature_list;
+    consumer_feature_list.InitWithFeaturesAndParameters(
+        {{features::kGeic,
+          {{"enabled", "true"}, {"geic-selectable-stages", kStagesJson}}}},
+        {});
+    TestingProfile consumer_profile;
+    std::vector<GeicSelectableStage> stages =
+        GetSelectableRolloutStages(&consumer_profile);
+    ASSERT_EQ(stages.size(), 2u);
+    EXPECT_TRUE(GetCurrentRolloutStageId(&consumer_profile, stages).empty());
+  }
 }
 }  // namespace
 }  // namespace geic

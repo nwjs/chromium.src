@@ -175,19 +175,6 @@ CSSGapDecorationUtils::GetExpandedGapDataList(
   return expanded_values;
 }
 
-Vector<int> CSSGapDecorationUtils::GetExpandedWidths(
-    const GapDataList<int>& gap_data_list,
-    wtf_size_t gap_count) {
-  GapDataListValueAccessor<int> accessor(gap_data_list.GetGapDataList(),
-                                         gap_count);
-  Vector<int> result;
-  result.ReserveInitialCapacity(gap_count);
-  for (wtf_size_t index = 0; index < gap_count; ++index) {
-    result.push_back(accessor.ValueAt(index));
-  }
-  return result;
-}
-
 RuleBreak CSSGapDecorationUtils::ResolveRuleBreakValue(
     const ComputedStyle& style,
     GridTrackSizingDirection direction,
@@ -281,9 +268,7 @@ bool CSSGapDecorationUtils::HasCrossGapSegment(
     RuleVisibilityItems cross_rule_visibility,
     const GapGeometry& gap_geometry,
     const Vector<GapIntersection>& intersections) {
-  if ((gap_geometry.GetContainerType() != GapGeometry::ContainerType::kGrid &&
-       gap_geometry.GetContainerType() !=
-           GapGeometry::ContainerType::kMultiColumn) ||
+  if (!gap_geometry.CanHaveInteriorCaps() ||
       rule_visibility != RuleVisibilityItems::kBetween) {
     return true;
   }

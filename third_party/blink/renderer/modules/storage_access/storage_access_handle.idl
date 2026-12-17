@@ -3,15 +3,15 @@
 // found in the LICENSE file.
 
 interface StorageAccessHandle {
-    [LogActivity=GetterOnly, RaisesException=Getter] readonly attribute Storage sessionStorage;
-    [LogActivity=GetterOnly, RaisesException=Getter] readonly attribute Storage localStorage;
-    [LogActivity=GetterOnly, RaisesException=Getter] readonly attribute IDBFactory indexedDB;
+    [CallWith=ScriptState, LogActivity=GetterOnly, RaisesException=Getter] readonly attribute Storage sessionStorage;
+    [CallWith=ScriptState, LogActivity=GetterOnly, RaisesException=Getter] readonly attribute Storage localStorage;
+    [CallWith=ScriptState, LogActivity=GetterOnly, RaisesException=Getter] readonly attribute IDBFactory indexedDB;
     [LogActivity=GetterOnly, RaisesException=Getter] readonly attribute LockManager locks;
-    [LogActivity=GetterOnly, RaisesException=Getter] readonly attribute CacheStorage caches;
+    [CallWith=ScriptState, LogActivity=GetterOnly, RaisesException=Getter] readonly attribute CacheStorage caches;
     [CallWith=ScriptState, LogActivity, RaisesException] Promise<FileSystemDirectoryHandle> getDirectory();
     [CallWith=ScriptState, LogActivity, RaisesException] Promise<StorageEstimate> estimate();
     [LogActivity, RaisesException] DOMString createObjectURL(Blob blob);
     [LogActivity, RaisesException] void revokeObjectURL(DOMString url);
     [CallWith=ExecutionContext, LogActivity, RaisesException] BroadcastChannel BroadcastChannel(DOMString name);
-    [CallWith=ExecutionContext, LogActivity, RaisesException] SharedWorker SharedWorker((USVString or TrustedScriptURL) scriptURL, optional (DOMString or SharedWorkerOptions) options = {});
+    [CallWith=ScriptState, LogActivity, RaisesException] SharedWorker SharedWorker((USVString or TrustedScriptURL) scriptURL, optional (DOMString or SharedWorkerOptions) options = {});
 };

@@ -13,7 +13,6 @@ import android.os.Handler;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.ContextUtils;
-import org.chromium.base.Token;
 import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.build.annotations.EnsuresNonNull;
 import org.chromium.build.annotations.MonotonicNonNull;
@@ -34,18 +33,16 @@ import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabDestroyStatus;
 import org.chromium.chrome.browser.tab.TabHidingType;
 import org.chromium.chrome.browser.tab.TabLaunchType;
-import org.chromium.chrome.browser.tab.TabRestoreEntryId;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.NextTabPolicy.NextTabPolicySupplier;
 import org.chromium.chrome.browser.tabmodel.TabCreator.NeedsTabModel;
 import org.chromium.chrome.browser.tabmodel.TabCreator.NeedsTabModelOrderController;
-import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot.ClosedTab;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.url.GURL;
 
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Supplier;
@@ -74,7 +71,6 @@ public class TabModelSelectorImpl extends TabModelSelectorBase {
     private final NextTabPolicySupplier mNextTabPolicySupplier;
 
     private @MonotonicNonNull TabContentManager mTabContentManager;
-    private @MonotonicNonNull RecentlyClosedBridge mRecentlyClosedBridge;
     private @MonotonicNonNull TabModelSelectorTabObserver mTabModelSelectorTabObserver;
     private @MonotonicNonNull TabModelSelectorTabModelObserver mTabModelSelectorTabModelObserver;
     private @Nullable Tab mVisibleTab;
@@ -305,34 +301,6 @@ public class TabModelSelectorImpl extends TabModelSelectorBase {
     }
 
     @Override
-    public int[] restoreForUndo(
-            TabModel tabModel, @TabRestoreEntryId int entryId, List<ClosedTab> tabs) {
-        assert tabModel == getModel(/* incognito= */ false)
-                : "Trying to restore a tab from an off-the-record tab model.";
-        assumeNonNull(mRecentlyClosedBridge);
-
-        int tabCount = tabs.size();
-        int[] tabIds = new int[tabCount];
-        int[] indices = new int[tabCount];
-        boolean[] pinned = new boolean[tabCount];
-        for (int i = 0; i < tabCount; i++) {
-            ClosedTab tab = tabs.get(i);
-            tabIds[i] = tab.id;
-            indices[i] = tab.modelIndex;
-            pinned[i] = tab.pinned;
-        }
-        int[] restoredIds =
-                mRecentlyClosedBridge.restoreForUndo(tabModel, entryId, tabIds, indices, pinned);
-        // An empty result means the entry no longer exists or the service is unavailable.
-        if (restoredIds.length != tabCount) {
-            int[] invalidTabIds = new int[tabCount];
-            Arrays.fill(invalidTabIds, Tab.INVALID_TAB_ID);
-            return invalidTabIds;
-        }
-        return restoredIds;
-    }
-
-    @Override
     public long getMostRecentClosureTime() {
         assumeNonNull(mRecentlyClosedBridge);
         List<RecentlyClosedEntry> entries =
@@ -343,7 +311,6 @@ public class TabModelSelectorImpl extends TabModelSelectorBase {
 
     @Override
     public @TabDestroyStatus int destroy() {
-        if (mRecentlyClosedBridge != null) mRecentlyClosedBridge.destroy();
         if (mTabModelSelectorTabObserver != null) mTabModelSelectorTabObserver.destroy();
         if (mTabModelSelectorTabModelObserver != null) mTabModelSelectorTabModelObserver.destroy();
         return super.destroy();
@@ -358,17 +325,6 @@ public class TabModelSelectorImpl extends TabModelSelectorBase {
     public void initializeForTesting(
             TabModelInternal normalModel, IncognitoTabModelInternal incognitoModel) {
         initialize(normalModel, incognitoModel);
-    }
-
-    /**
-     * Sets the {@link RecentlyClosedBridge} used to restore closed tabs, which is otherwise created
-     * in {@link #onNativeLibraryReady}.
-     *
-     * @param recentlyClosedBridge The bridge to use.
-     */
-    void setRecentlyClosedBridgeForTesting(RecentlyClosedBridge recentlyClosedBridge) {
-        assert mRecentlyClosedBridge == null;
-        mRecentlyClosedBridge = recentlyClosedBridge;
     }
 
     @Override
@@ -413,7 +369,7 @@ public class TabModelSelectorImpl extends TabModelSelectorBase {
 
     @Override
     public boolean moveTabGroupToWindow(
-            Token tabGroupId, Activity activity, int newIndex, boolean isIncognito) {
+            TabGroupId tabGroupId, Activity activity, int newIndex, boolean isIncognito) {
         TabModel tabModel = getModel(isIncognito);
         if (!tabModel.containsTabGroup(tabGroupId)) return false;
 
@@ -451,7 +407,11 @@ public class TabModelSelectorImpl extends TabModelSelectorBase {
                 // FROM_EXTERNAL_APP/FROM_NEW.
                 if (!mVisibleTab.isClosing()
                         && (!isFromExternalApp || type != TabSelectionType.FROM_NEW)) {
-                    cacheTabBitmap(mVisibleTab);
+                    assumeNonNull(mTabContentManager);
+                    mTabContentManager.cacheTabThumbnail(
+                            mVisibleTab,
+                            /* deferUntilNextFrame= */ tab != null
+                                    && type != TabSelectionType.FROM_EXIT);
                 }
                 mVisibleTab.hide(TabHidingType.CHANGED_TABS);
             }
@@ -474,17 +434,15 @@ public class TabModelSelectorImpl extends TabModelSelectorBase {
 
         // Don't execute the tab display part if Chrome has just been sent to background. This
         // avoids unnecessary work (tab restore) and prevents pollution of tab display metrics - see
-        // http://crbug.com/41071624.
-        if (type != TabSelectionType.FROM_EXIT) {
+        // http://crbug.com/41071624. Also avoid showing an Incognito tab while Incognito
+        // re-authentication is pending.
+        boolean isIncognitoReauthPending =
+                tab.isIncognitoBranded()
+                        && mIncognitoReauthDialogDelegate != null
+                        && mIncognitoReauthDialogDelegate.isIncognitoReauthPending();
+        if (type != TabSelectionType.FROM_EXIT && !isIncognitoReauthPending) {
             tab.show(type);
         }
-    }
-
-    private void cacheTabBitmap(Tab tabToCache) {
-        // Trigger a capture of this tab.
-        if (tabToCache == null) return;
-        assumeNonNull(mTabContentManager);
-        mTabContentManager.cacheTabThumbnail(tabToCache);
     }
 
     @Override

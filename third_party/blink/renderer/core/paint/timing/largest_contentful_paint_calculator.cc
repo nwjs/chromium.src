@@ -4,7 +4,11 @@
 
 #include "third_party/blink/renderer/core/paint/timing/largest_contentful_paint_calculator.h"
 
+#include <optional>
+#include <utility>
+
 #include "base/check.h"
+#include "base/no_destructor.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
 #include "third_party/blink/renderer/core/dom/element.h"
@@ -17,10 +21,13 @@
 #include "third_party/blink/renderer/core/paint/timing/paint_timing.h"
 #include "third_party/blink/renderer/core/paint/timing/paint_timing_detector.h"
 #include "third_party/blink/renderer/core/paint/timing/paint_timing_record.h"
+#include "third_party/blink/renderer/core/paint/timing/paint_timing_utils.h"
 #include "third_party/blink/renderer/core/paint/timing/text_paint_timing_detector.h"
 #include "third_party/blink/renderer/core/timing/largest_contentful_paint.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
 #include "third_party/blink/renderer/platform/instrumentation/tracing/traced_value.h"
+#include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 
 namespace blink {
@@ -29,18 +36,18 @@ BASE_FEATURE(kLcpEntropyGatedOnCors, base::FEATURE_ENABLED_BY_DEFAULT);
 
 namespace {
 
-constexpr const char kTraceCategories[] = "loading,rail,devtools.timeline";
-
-constexpr const char kLCPCandidate[] = "largestContentfulPaint::Candidate";
-
-constexpr const char kLCPCandidateForSoftNavs[] =
-    "largestContentfulPaint::CandidateForSoftNavigation";
-
 void PopulateFrameTraceData(TracedValue& value, const LocalFrame& frame) {
   value.SetBoolean("isMainFrame", frame.IsMainFrame());
   value.SetBoolean("isOutermostMainFrame", frame.IsOutermostMainFrame());
   value.SetBoolean("isEmbeddedFrame", !frame.LocalFrameRoot().IsMainFrame() ||
                                           frame.IsInFencedFrameTree());
+}
+
+std::unique_ptr<TracedValue> CreateMetricsCandidateTraceData(
+    const PaintTimingRecord& record) {
+  auto value = std::make_unique<TracedValue>();
+  record.PopulateTraceValue(*value);
+  return value;
 }
 
 LargestContentfulPaintType GetLargestContentfulPaintTypeFromString(
@@ -52,17 +59,24 @@ LargestContentfulPaintType GetLargestContentfulPaintTypeFromString(
   using LargestContentfulPaintTypeMap =
       HashMap<AtomicString, LargestContentfulPaintType>;
 
-  DEFINE_STATIC_LOCAL(LargestContentfulPaintTypeMap,
-                      largest_contentful_paint_type_map,
-                      ({{"svg", LargestContentfulPaintType::kSVG},
-                        {"gif", LargestContentfulPaintType::kGIF},
-                        {"png", LargestContentfulPaintType::kPNG},
-                        {"jpg", LargestContentfulPaintType::kJPG},
-                        {"avif", LargestContentfulPaintType::kAVIF},
-                        {"webp", LargestContentfulPaintType::kWebP}}));
+  static const base::NoDestructor<LargestContentfulPaintTypeMap>
+      largest_contentful_paint_type_map({
+          {AtomicString::FromLiteral<"svg">(),
+           LargestContentfulPaintType::kSVG},
+          {AtomicString::FromLiteral<"gif">(),
+           LargestContentfulPaintType::kGIF},
+          {AtomicString::FromLiteral<"png">(),
+           LargestContentfulPaintType::kPNG},
+          {AtomicString::FromLiteral<"jpg">(),
+           LargestContentfulPaintType::kJPG},
+          {AtomicString::FromLiteral<"avif">(),
+           LargestContentfulPaintType::kAVIF},
+          {AtomicString::FromLiteral<"webp">(),
+           LargestContentfulPaintType::kWebP},
+      });
 
-  auto it = largest_contentful_paint_type_map.find(type_string);
-  if (it != largest_contentful_paint_type_map.end()) {
+  auto it = largest_contentful_paint_type_map->find(type_string);
+  if (it != largest_contentful_paint_type_map->end()) {
     return it->value;
   }
 
@@ -110,6 +124,20 @@ LargestContentfulPaintType ComputeImageLargestContentfulPaintType(
 
 }  // namespace
 
+struct LargestContentfulPaintCalculator::PendingMetricsData
+    : public GarbageCollected<PendingMetricsData> {
+  LargestImagePaintDetails image_details;
+  Member<HeapTimeTicks> image_presentation_time_override;
+  std::unique_ptr<TracedValue> image_trace_data;
+
+  uint64_t text_paint_size = 0;
+  std::unique_ptr<TracedValue> text_trace_data;
+
+  void Trace(Visitor* visitor) const {
+    visitor->Trace(image_presentation_time_override);
+  }
+};
+
 LargestContentfulPaintCalculator::LargestContentfulPaintCalculator(
     WindowPerformance* window_performance,
     Delegate* delegate)
@@ -117,142 +145,166 @@ LargestContentfulPaintCalculator::LargestContentfulPaintCalculator(
   CHECK(delegate_);
 }
 
-template <IsDerivedFromPaintTimingRecord T>
-void LargestContentfulPaintCalculator::ProcessLcpCandidates(
-    const HeapVector<Member<T>>& records,
+LargestContentfulPaintCalculator::PendingCandidateData
+LargestContentfulPaintCalculator::MaybeUpdateLargestContentfulPaint(
     LcpCandidates* candidates) {
-  // ICP processes its own candidates so it can group by context.
-  CHECK(delegate_->IsHardNavigation());
+  // Compute the current web-exposed candidate size before these values get
+  // updated in the call below.
+  const uint64_t old_candidate_size = WebExposedCandidateSize();
 
-  for (const auto& record : records) {
-    // Filter out anything that wasn't a valid candidate for LCP but might have
-    // been valid for other PaintTiming clients.
-    if (!record->IsNeededForLargestContentfulPaint()) {
-      continue;
+  // First, figure out if there's a new candidate for metrics or performance
+  // timeline.
+  auto* image_candidate = candidates->Candidate<ImageRecord>();
+  if (image_candidate &&
+      image_candidate->EffectiveVisualSize() <= largest_painted_image_size_) {
+    image_candidate = nullptr;
+  }
+  auto* text_candidate = candidates->Candidate<TextRecord>();
+  if (text_candidate &&
+      text_candidate->EffectiveVisualSize() <= largest_painted_text_size_) {
+    text_candidate = nullptr;
+  }
+  // Since the web-exposed value is the larger of the image and text metrics
+  // candidates, there cannot be a new web-exposed value if metrics didn't
+  // change.
+  if (!image_candidate && !text_candidate) {
+    return {};
+  }
+
+  // Next, compute the new image and text candidates for metrics, along with
+  // pending trace data, to be committed at presentation time.
+  auto* pending_metrics = MakeGarbageCollected<PendingMetricsData>();
+
+  if (image_candidate) {
+    largest_painted_image_size_ = image_candidate->EffectiveVisualSize();
+    pending_metrics->image_presentation_time_override =
+        image_candidate->MetricsTimestampOverride();
+    pending_metrics->image_details =
+        CreateLargestImagePaintDetails(*image_candidate);
+    if (delegate_->IsHardNavigation() && PaintTimingDetector::IsTracing()) {
+      pending_metrics->image_trace_data =
+          CreateMetricsCandidateTraceData(*image_candidate);
     }
-    // Hard navigation LCP does not consider records whose node has been removed
-    // from the DOM.
-    //
-    // TODO(crbug.com/454082773): we should consider allowing these to be LCP
-    // candidates since they would have been shown to the user, and since it
-    // better matches the LCP spec.
-    if (record->WasNodeRemoved()) {
-      continue;
+  }
+
+  if (text_candidate) {
+    largest_painted_text_size_ = text_candidate->EffectiveVisualSize();
+    pending_metrics->text_paint_size = text_candidate->EffectiveVisualSize();
+    if (delegate_->IsHardNavigation() && PaintTimingDetector::IsTracing()) {
+      pending_metrics->text_trace_data =
+          CreateMetricsCandidateTraceData(*text_candidate);
     }
-    candidates->MaybeUpdateCandidate(record.Get());
+  }
+
+  // Next, set up the metrics callback to flush the candidates.
+  PendingCandidateData candidate_data;
+  candidate_data.metrics_callback = blink::BindOnce(
+      &LargestContentfulPaintCalculator::
+          FlushPendingMetricsDataOnFramePresented,
+      WrapWeakPersistent(this), WrapPersistent(pending_metrics));
+
+  const uint64_t new_candidate_size = WebExposedCandidateSize();
+  CHECK_GE(new_candidate_size, old_candidate_size);
+
+  // Finally, compute the pending LCP entry and corresponding trace data, if
+  // there's a new web-exposed value.
+  if (new_candidate_size > old_candidate_size) {
+    if (largest_painted_image_size_ >= largest_painted_text_size_) {
+      CHECK(image_candidate);
+      candidate_data.lcp_entry =
+          CreateLargestContentfulPaintEntry(*image_candidate);
+      candidate_data.lcp_trace_data =
+          CreateWebExposedLcpCandidateTraceData(*image_candidate);
+    } else {
+      CHECK(text_candidate);
+      candidate_data.lcp_entry =
+          CreateLargestContentfulPaintEntry(*text_candidate);
+      candidate_data.lcp_trace_data =
+          CreateWebExposedLcpCandidateTraceData(*text_candidate);
+    }
+  }
+
+  return candidate_data;
+}
+
+void LargestContentfulPaintCalculator::FlushPendingMetricsDataOnFramePresented(
+    PendingMetricsData* pending_metrics,
+    const base::TimeTicks& presentation_timestamp,
+    const DOMPaintTimingInfo& paint_timing_info,
+    uint64_t navigation_id) {
+  // Commit the pending candidates, updating internal state in preparation for
+  // flushing.
+  CommitPendingMetricsImageCandidate(pending_metrics, presentation_timestamp);
+  CommitPendingMetricsTextCandidate(pending_metrics, presentation_timestamp);
+
+  // Flush candidates, taking into account `largest_pending_image_`.
+  MaybeFlushMetricsCandidates();
+}
+
+void LargestContentfulPaintCalculator::CommitPendingMetricsImageCandidate(
+    PendingMetricsData* pending_metrics,
+    const base::TimeTicks& presentation_timestamp) {
+  if (pending_metrics->image_details.paint_size == 0) {
+    return;
+  }
+
+  // Set presentation time, either from the override (first video and animated
+  // image frame) or `presentation_timestamp` (otherwise).
+  //
+  // TODO(crbug.com/449779010): This behavior should be unified between hard
+  // and soft navigations.
+  HeapTimeTicks* timestamp = pending_metrics->image_presentation_time_override;
+  pending_metrics->image_details.presentation_time =
+      delegate_->IsHardNavigation() && timestamp && !timestamp->value.is_null()
+          ? timestamp->value
+          : presentation_timestamp;
+
+  largest_presented_image_trace_data_ =
+      std::move(pending_metrics->image_trace_data);
+  largest_presented_image_details_ = pending_metrics->image_details;
+
+  // Clear `largest_pending_image_` if we've caught up.
+  if (largest_pending_image_ &&
+      largest_presented_image_details_.paint_size >=
+          largest_pending_image_->EffectiveVisualSize()) {
+    largest_pending_image_ = nullptr;
   }
 }
 
-void LargestContentfulPaintCalculator::OnFramePresented(
-    const HeapVector<Member<ImageRecord>>& image_records,
-    const HeapVector<Member<TextRecord>>& text_records) {
-  auto* per_frame_candidates = MakeGarbageCollected<LcpCandidates>();
-  ProcessLcpCandidates(image_records, per_frame_candidates);
-  ProcessLcpCandidates(text_records, per_frame_candidates);
-  OnFramePresented(per_frame_candidates);
+void LargestContentfulPaintCalculator::CommitPendingMetricsTextCandidate(
+    PendingMetricsData* pending_metrics,
+    const base::TimeTicks& presentation_timestamp) {
+  if (pending_metrics->text_paint_size == 0) {
+    return;
+  }
+  largest_presented_text_details_.presentation_time = presentation_timestamp;
+  largest_presented_text_details_.paint_size = pending_metrics->text_paint_size;
+  largest_presented_text_trace_data_ =
+      std::move(pending_metrics->text_trace_data);
 }
 
-void LargestContentfulPaintCalculator::OnFramePresented(
-    LcpCandidates* candidates) {
-  if (auto* candidate = candidates->Candidate<ImageRecord>();
-      candidate &&
-      candidate->IsEffectiveSizeLargerThan(largest_presented_image_)) {
-    largest_presented_image_ = candidate;
-  }
-  if (auto* candidate = candidates->Candidate<TextRecord>();
-      candidate &&
-      candidate->IsEffectiveSizeLargerThan(largest_presented_text_)) {
-    largest_presented_text_ = candidate;
-  }
-  MaybeFlushCandidates();
-}
-
-void LargestContentfulPaintCalculator::MaybeFlushCandidates() {
-  bool did_update_metrics = false;
-  did_update_metrics |= UpdateMetricsIfLargestImagePaintChanged();
-  did_update_metrics |= UpdateMetricsIfLargestTextPaintChanged();
-  if (did_update_metrics) {
+void LargestContentfulPaintCalculator::MaybeFlushMetricsCandidates() {
+  bool image_update = UpdateMetricsIfLargestPendingOrPresentedImageChanged();
+  bool text_update = UpdateMetricsIfLargestPresentedTextChanged();
+  if (image_update || text_update) {
     delegate_->OnLcpMetricsForReportingChanged();
   }
-  UpdateWebExposedLargestContentfulPaintIfNeeded();
 }
 
-void LargestContentfulPaintCalculator::
-    UpdateWebExposedLargestContentfulPaintIfNeeded() {
-  uint64_t text_size = largest_presented_text_
-                           ? largest_presented_text_->EffectiveVisualSize()
-                           : 0u;
-  uint64_t image_size = largest_presented_image_
-                            ? largest_presented_image_->EffectiveVisualSize()
-                            : 0u;
-  if (image_size > text_size) {
-    if (image_size > largest_reported_size_) {
-      CHECK(largest_presented_image_->HasPaintTime());
-      UpdateWebExposedLargestContentfulImage(*largest_presented_image_);
-    }
-  } else {
-    if (text_size > largest_reported_size_) {
-      CHECK(largest_presented_text_->HasPaintTime());
-      UpdateWebExposedLargestContentfulText(*largest_presented_text_.Get());
-    }
-  }
-}
-
-void LargestContentfulPaintCalculator::UpdateWebExposedLargestContentfulImage(
-    const ImageRecord& largest_image) {
-  // The `MediaTiming` is a weak pointer, so it may be null. This can only
-  // happen if the image has been removed, which means that the largest image is
-  // not up-to-date. This can happen when this method call came from
-  // OnLargestTextUpdated(). If a largest-image is added and removed so fast
-  // that it does not get to be reported here, we consider it safe to ignore.
-  // For similar reasons, The `Node` may be null and it is safe to ignore the
-  // `largest_image` content in this case as well.
-  if (!largest_image.GetMediaTiming() || !largest_image.GetNode()) {
-    return;
-  }
-
-  largest_reported_size_ = largest_image.EffectiveVisualSize();
-  delegate_->EmitLcpPerformanceEntry(
-      largest_image.PaintTimingInfo(),
-      CreateLargestContentfulPaintEntry(largest_image));
-
-  if (LocalDOMWindow* window = window_performance_->DomWindow()) {
-    if (std::unique_ptr<TracedValue> trace_data =
-            CreateWebExposedLcpCandidateTraceData(largest_image)) {
-      TRACE_EVENT_MARK_WITH_TIMESTAMP2(
-          kTraceCategories,
-          delegate_->IsHardNavigation() ? kLCPCandidate
-                                        : kLCPCandidateForSoftNavs,
-          largest_image.PaintTime(), "data", std::move(trace_data), "frame",
-          GetFrameIdForTracing(window->GetFrame()));
-    }
-  }
-}
-
-void LargestContentfulPaintCalculator::UpdateWebExposedLargestContentfulText(
-    const TextRecord& largest_text) {
-  // The `Node` could be null and `largest_text` should be ignored in this case.
-  // This can happen when the largest-text gets removed too fast and does not
-  // get to be reported here.
-  if (!largest_text.GetNode()) {
-    return;
-  }
-  largest_reported_size_ = largest_text.EffectiveVisualSize();
-  delegate_->EmitLcpPerformanceEntry(
-      largest_text.PaintTimingInfo(),
-      CreateLargestContentfulPaintEntry(largest_text));
-
-  if (LocalDOMWindow* window = window_performance_->DomWindow()) {
-    if (std::unique_ptr<TracedValue> trace_data =
-            CreateWebExposedLcpCandidateTraceData(largest_text)) {
-      TRACE_EVENT_MARK_WITH_TIMESTAMP2(
-          kTraceCategories,
-          delegate_->IsHardNavigation() ? kLCPCandidate
-                                        : kLCPCandidateForSoftNavs,
-          largest_text.PaintTime(), "data", std::move(trace_data), "frame",
-          GetFrameIdForTracing(window->GetFrame()));
-    }
-  }
+LargestImagePaintDetails
+LargestContentfulPaintCalculator::CreateLargestImagePaintDetails(
+    const ImageRecord& image_record) const {
+  const MediaTiming* timing = image_record.GetMediaTiming();
+  LargestImagePaintDetails image_details;
+  image_details.type = ComputeImageLargestContentfulPaintType(
+      *timing, window_performance_->DomWindow());
+  image_details.request_priority = timing->RequestPriority();
+  image_details.resource_load_timings.discovery_time = timing->DiscoveryTime();
+  image_details.resource_load_timings.load_start = timing->LoadStart();
+  image_details.resource_load_timings.load_end = timing->LoadEnd();
+  image_details.paint_size = image_record.EffectiveVisualSize();
+  image_details.bpp = image_record.EntropyForLCP();
+  return image_details;
 }
 
 LargestContentfulPaint*
@@ -260,9 +312,6 @@ LargestContentfulPaintCalculator::CreateLargestContentfulPaintEntry(
     const ImageRecord& largest_image) {
   const MediaTiming* media_timing = largest_image.GetMediaTiming();
   Node* image_node = largest_image.GetNode();
-
-  CHECK(media_timing);
-  CHECK(image_node);
 
   const KURL& url = media_timing->Url();
   const String& image_string = url.GetString();
@@ -289,7 +338,6 @@ LargestContentfulPaintCalculator::CreateLargestContentfulPaintEntry(
     const TextRecord& largest_text) {
   CHECK(window_performance_);
   Node* text_node = largest_text.GetNode();
-  CHECK(text_node);
 
   // Do not expose element attribution from shadow trees. Also note that @page
   // margin boxes do not create Element nodes.
@@ -309,108 +357,85 @@ LargestContentfulPaintCalculator::CreateLargestContentfulPaintEntry(
       /*element=*/text_element, window_performance_->DomWindow());
 }
 
-bool LargestContentfulPaintCalculator::HasLargestImagePaintChangedForMetrics(
-    base::TimeTicks largest_image_paint_time,
-    uint64_t largest_image_paint_size) const {
-  return largest_image_paint_time !=
-             latest_lcp_details_.largest_image.presentation_time ||
-         largest_image_paint_size !=
-             latest_lcp_details_.largest_image.paint_size;
-}
-
-bool LargestContentfulPaintCalculator::HasLargestTextPaintChangedForMetrics(
-    base::TimeTicks largest_text_paint_time,
-    uint64_t largest_text_paint_size) const {
-  return largest_text_paint_time !=
-             latest_lcp_details_.largest_text.presentation_time ||
-         largest_text_paint_size != latest_lcp_details_.largest_text.paint_size;
-}
-
 bool LargestContentfulPaintCalculator::
-    UpdateMetricsIfLargestImagePaintChanged() {
-  ImageRecord* largest_image = LargestPresentedOrPendingImage();
-  if (!largest_image) {
-    return false;
-  }
-  const ImageRecord& image_record = *largest_image;
+    UpdateMetricsIfLargestPendingOrPresentedImageChanged() {
+  // `largest_pending_image_` is cleared when it is no longer larger than
+  // largest presented image, so if it's non-null it should be used.
+  if (largest_pending_image_) {
+    CHECK_GT(largest_pending_image_->EffectiveVisualSize(),
+             largest_presented_image_details_.paint_size);
 
-  // TODO(crbug.com/449779010): Unify these.
-  base::TimeTicks image_paint_time =
-      delegate_->IsHardNavigation() && image_record.HasFirstAnimatedFrameTime()
-          ? image_record.FirstAnimatedFrameTime()
-          : image_record.PaintTime();
-
-  // For soft navs, we don't update metrics until there's a paint time.
-  // TODO(crbug.com/449779010): This should change to match hard navs once
-  // largest pending image is supported.
-  if (!delegate_->IsHardNavigation() && image_paint_time.is_null()) {
-    return false;
-  }
-
-  if (!HasLargestImagePaintChangedForMetrics(
-          image_paint_time, image_record.EffectiveVisualSize())) {
-    return false;
-  }
-
-  LargestImagePaintDetails& image_details = latest_lcp_details_.largest_image;
-  image_details = LargestImagePaintDetails();
-  if (const MediaTiming* timing = image_record.GetMediaTiming()) {
-    image_details.type = ComputeImageLargestContentfulPaintType(
-        *timing, window_performance_->DomWindow());
-    image_details.resource_load_timings.discovery_time =
-        timing->DiscoveryTime();
-    image_details.resource_load_timings.load_start = timing->LoadStart();
-    image_details.resource_load_timings.load_end = timing->LoadEnd();
-  }
-  image_details.presentation_time = image_paint_time;
-  image_details.paint_size = image_record.EffectiveVisualSize();
-  image_details.bpp = image_record.EntropyForLCP();
-  image_details.request_priority = image_record.RequestPriority();
-
-  // TODO(crbug.com/449779010): Presentation time is the only thing that matters
-  // for metrics, so consider removing this IsSufficientlyLoadedForReporting().
-  // When ReportFirstFrameTimeAsRenderTime ships, we will emit some performance
-  // entries before they are considered fully loaded, so this should probably be
-  // removed along with shipping that feature.
-  if (delegate_->IsHardNavigation() && PaintTimingDetector::IsTracing()) {
-    if (!image_paint_time.is_null() &&
-        image_record.IsSufficientlyLoadedForReporting()) {
-      ReportMetricsCandidateToTrace(image_record, image_paint_time);
+    // If the size is the same, there's nothing to update. Note that the
+    // `largest_pending_image_` can change to be something smaller if the
+    // previous largest pending image's node was removed.
+    if (largest_pending_image_->EffectiveVisualSize() ==
+        latest_lcp_details_.largest_image.paint_size) {
+      return false;
     }
+
+    // For animated images, it's possible there's a metrics override time for
+    // first frame, but wait until sufficiently loaded to set the presentation
+    // time and handle tracing, etc.
+    latest_lcp_details_.largest_image =
+        CreateLargestImagePaintDetails(*largest_pending_image_);
+    return true;
+  }
+
+  // Otherwise, use `largest_presented_image_details_` if that changed.
+  if (largest_presented_image_details_.IsEquivalentTo(
+          latest_lcp_details_.largest_image)) {
+    return false;
+  }
+
+  latest_lcp_details_.largest_image = largest_presented_image_details_;
+
+  // If the `largest_pending_image_` is removed before another image is
+  // presented, this will fall back empty state.
+  if (latest_lcp_details_.largest_image.paint_size == 0) {
+    CHECK(latest_lcp_details_.largest_image.presentation_time.is_null());
+    return true;
+  }
+
+  CHECK(!latest_lcp_details_.largest_image.presentation_time.is_null());
+
+  std::unique_ptr<TracedValue> trace_data =
+      std::move(largest_presented_image_trace_data_);
+  if (trace_data && PaintTimingDetector::IsTracing()) {
+    ReportMetricsCandidateToTrace(
+        std::move(trace_data), "LargestImagePaint::Candidate",
+        latest_lcp_details_.largest_image.presentation_time,
+        ++ukm_largest_image_candidate_count_);
   }
 
   return true;
 }
 
 bool LargestContentfulPaintCalculator::
-    UpdateMetricsIfLargestTextPaintChanged() {
-  if (!largest_presented_text_) {
+    UpdateMetricsIfLargestPresentedTextChanged() {
+  if (largest_presented_text_details_.IsEquivalentTo(
+          latest_lcp_details_.largest_text)) {
     return false;
   }
 
-  const TextRecord& text_record = *largest_presented_text_.Get();
-  CHECK(text_record.HasPaintTime());
-  if (!HasLargestTextPaintChangedForMetrics(
-          text_record.PaintTime(), text_record.EffectiveVisualSize())) {
-    return false;
+  CHECK(!largest_presented_text_details_.presentation_time.is_null());
+  CHECK_GT(largest_presented_text_details_.paint_size, 0u);
+
+  latest_lcp_details_.largest_text = largest_presented_text_details_;
+
+  std::unique_ptr<TracedValue> trace_data =
+      std::move(largest_presented_text_trace_data_);
+  if (trace_data && PaintTimingDetector::IsTracing()) {
+    ReportMetricsCandidateToTrace(
+        std::move(trace_data), "LargestTextPaint::Candidate",
+        largest_presented_text_details_.presentation_time,
+        ++ukm_largest_text_candidate_count_);
   }
-
-  latest_lcp_details_.largest_text.presentation_time = text_record.PaintTime();
-  latest_lcp_details_.largest_text.paint_size =
-      text_record.EffectiveVisualSize();
-
-  if (delegate_->IsHardNavigation() && PaintTimingDetector::IsTracing()) {
-    ReportMetricsCandidateToTrace(text_record);
-  }
-
   return true;
 }
 
 void LargestContentfulPaintCalculator::Trace(Visitor* visitor) const {
   visitor->Trace(window_performance_);
   visitor->Trace(delegate_);
-  visitor->Trace(largest_presented_text_);
-  visitor->Trace(largest_presented_image_);
   visitor->Trace(largest_pending_image_);
 }
 
@@ -418,7 +443,8 @@ std::unique_ptr<TracedValue>
 LargestContentfulPaintCalculator::CreateWebExposedLcpCandidateTraceData(
     const PaintTimingRecord& record) {
   LocalDOMWindow* window = window_performance_->DomWindow();
-  if (!window || !TRACE_EVENT_CATEGORY_ENABLED(kTraceCategories)) {
+  if (!window || !TRACE_EVENT_CATEGORY_ENABLED(
+                     paint_timing::kWebExposedLcpTraceCategories)) {
     return nullptr;
   }
 
@@ -440,7 +466,6 @@ LargestContentfulPaintCalculator::CreateWebExposedLcpCandidateTraceData(
   if (const auto* image_record = DynamicTo<ImageRecord>(record)) {
     value->SetString("type", "image");
     const MediaTiming* media_timing = image_record->GetMediaTiming();
-    CHECK(media_timing);
     value->SetDouble("imageDiscoveryTime",
                      window_performance_->MonotonicTimeToDOMHighResTimeStamp(
                          media_timing->DiscoveryTime()));
@@ -464,41 +489,27 @@ LargestContentfulPaintCalculator::CreateWebExposedLcpCandidateTraceData(
 }
 
 void LargestContentfulPaintCalculator::ReportMetricsCandidateToTrace(
-    const ImageRecord& record,
-    base::TimeTicks time) {
-  CHECK(!time.is_null());
-
-  auto value = std::make_unique<TracedValue>();
-  record.PopulateTraceValue(*value);
-  value->SetInteger("candidateIndex", ++ukm_largest_image_candidate_count_);
-
+    std::unique_ptr<TracedValue> value,
+    const char* trace_event_name,
+    base::TimeTicks presentation_time,
+    unsigned candidate_index) {
+  CHECK(!presentation_time.is_null());
+  value->SetInteger("candidateIndex", candidate_index);
   LocalFrame* frame = window_performance_->DomWindow()->GetFrame();
   CHECK(frame);
   PopulateFrameTraceData(*value, *frame);
-
-  TRACE_EVENT_MARK_WITH_TIMESTAMP2("loading", "LargestImagePaint::Candidate",
-                                   time, "data", std::move(value), "frame",
-                                   GetFrameIdForTracing(frame));
-}
-
-void LargestContentfulPaintCalculator::ReportMetricsCandidateToTrace(
-    const TextRecord& record) {
-  auto value = std::make_unique<TracedValue>();
-  record.PopulateTraceValue(*value);
-  value->SetInteger("candidateIndex", ++ukm_largest_text_candidate_count_);
-
-  LocalFrame* frame = window_performance_->DomWindow()->GetFrame();
-  CHECK(frame);
-  PopulateFrameTraceData(*value, *frame);
-
-  CHECK(record.HasPaintTime());
-  TRACE_EVENT_MARK_WITH_TIMESTAMP2("loading", "LargestTextPaint::Candidate",
-                                   record.PaintTime(), "data", std::move(value),
+  TRACE_EVENT_MARK_WITH_TIMESTAMP2("loading", trace_event_name,
+                                   presentation_time, "data", std::move(value),
                                    "frame", GetFrameIdForTracing(frame));
 }
 
 void LargestContentfulPaintCalculator::OnImageFirstPaint(ImageRecord* record) {
-  if (record->IsEffectiveSizeLargerThan(largest_pending_image_)) {
+  if (!IsEligibleForLcp(*record)) {
+    return;
+  }
+  if (record->EffectiveVisualSize() >
+          largest_presented_image_details_.paint_size &&
+      record->IsEffectiveSizeLargerThan(largest_pending_image_)) {
     largest_pending_image_ = record;
   }
 }
@@ -507,13 +518,14 @@ void LargestContentfulPaintCalculator::OnImageRemoved(
     const LayoutObject& object,
     const MediaTiming* timing) {
   // TODO(crbug.com/457794552): This causes metrics to fall back to the
-  // `largest_presented_image_`, but there are a couple problems with this:
+  // `largest_presented_image_details_`, but there are a couple problems with
+  // this:
   //  - What if there's a larger pending image and the page unloads? We might
   //    want to iterate through the list of pending image records to get the
   //    next largest pending image.
   //  - Metrics won't be updated until something else triggers calling
-  //    `NotifyMetricsIfLargestImagePaintChanged()`, e.g. a new largest text
-  //    or image paint. We should probably metrics sooner and not rely on this.
+  //    `MaybeFlushMetricsCandidates()`, e.g. a new largest text or image paint.
+  //    We should probably update metrics sooner and not rely on this.
   if (!largest_pending_image_) {
     return;
   }
@@ -521,17 +533,6 @@ void LargestContentfulPaintCalculator::OnImageRemoved(
       largest_pending_image_->ImageGeneratingLayoutObject() == &object) {
     largest_pending_image_ = nullptr;
   }
-}
-
-ImageRecord* LargestContentfulPaintCalculator::LargestPresentedOrPendingImage()
-    const {
-  if (!largest_presented_image_ ||
-      (largest_pending_image_ &&
-       (largest_presented_image_->EffectiveVisualSize() <
-        largest_pending_image_->EffectiveVisualSize()))) {
-    return largest_pending_image_.Get();
-  }
-  return largest_presented_image_.Get();
 }
 
 LargestContentfulPaintCalculator::LcpCandidates::LcpCandidates() = default;
@@ -570,10 +571,9 @@ bool LargestContentfulPaintCalculator::IsEligibleForLcp(
   // `Node` or `MediaTiming` can be removed and GCed before the next paint.
   // Ignore these records.
   //
-  // TODO(crbug.com/562498378): We should keep a strong reference to the
-  // `VideoTiming` rather than ignoring these records since the behavior depends
-  // on garbage collection.
-  if (!record.GetMediaTiming() || record.WasNodeRemoved()) {
+  // TODO(crbug.com/454082773): Remove this check once LCP candidates are
+  // evaluated at paint time.
+  if (record.WasNodeRemoved()) {
     return false;
   }
 
@@ -671,12 +671,13 @@ LargestContentfulPaintCalculator::ComputeEffectiveVisualSize(
 
   // "8.1 If imageRequest’s response’s content length in bytes is less than
   //      size * 0.004, then return null.
-  //
-  // TODO(crbug.com/534835237): This constant differs from the spec, which uses
-  // 0.032 in the equivalent formulation.
-  constexpr double kMinimumEntropyForLCP = 0.05;
-  result.entropy = media_timing.ContentSizeForEntropy() * 8.0 / size;
-  result.is_min_entropy_met = result.entropy >= kMinimumEntropyForLCP;
+  if (size > 0) {
+    // TODO(crbug.com/534835237): This constant differs from the spec, which
+    // uses 0.032 in the equivalent formulation.
+    constexpr double kMinimumEntropyForLCP = 0.05;
+    result.entropy = media_timing.ContentSizeForEntropy() * 8.0 / size;
+    result.is_min_entropy_met = result.entropy >= kMinimumEntropyForLCP;
+  }
 
   result.size = size;
   return result;

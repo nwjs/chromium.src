@@ -45,6 +45,7 @@
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/permissions_policy/document_policy_features.h"
 #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+#include "third_party/blink/public/platform/web_isolated_world_info.h"
 #include "third_party/blink/public/web/web_print_page_description.h"
 #include "third_party/blink/renderer/bindings/core/v8/isolated_world_csp.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_evaluation_result.h"
@@ -67,12 +68,14 @@
 #include "third_party/blink/renderer/core/dom/document_fragment.h"
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
 #include "third_party/blink/renderer/core/dom/dom_implementation.h"
+#include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
 #include "third_party/blink/renderer/core/dom/events/simulated_click_options.h"
 #include "third_party/blink/renderer/core/dom/focus_params.h"
 #include "third_party/blink/renderer/core/dom/node_with_index.h"
 #include "third_party/blink/renderer/core/dom/range.h"
 #include "third_party/blink/renderer/core/dom/scripted_animation_controller.h"
 #include "third_party/blink/renderer/core/dom/text.h"
+#include "third_party/blink/renderer/core/event_type_names.h"
 #include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
 #include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
@@ -87,6 +90,7 @@
 #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_input_element.h"
 #include "third_party/blink/renderer/core/html/html_dialog_element.h"
+#include "third_party/blink/renderer/core/html/html_element.h"
 #include "third_party/blink/renderer/core/html/html_head_element.h"
 #include "third_party/blink/renderer/core/html/html_iframe_element.h"
 #include "third_party/blink/renderer/core/html/html_link_element.h"
@@ -106,6 +110,8 @@
 #include "third_party/blink/renderer/core/testing/scoped_mock_overlay_scrollbars.h"
 #include "third_party/blink/renderer/core/testing/sim/sim_request.h"
 #include "third_party/blink/renderer/core/testing/sim/sim_test.h"
+#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+#include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
@@ -467,6 +473,41 @@ TEST_F(DocumentTest, StyleVersion) {
   EXPECT_NE(previous_style_version, GetDocument().StyleVersion());
 }
 
+namespace {
+
+class CountingEventListener final : public NativeEventListener {
+ public:
+  void Invoke(ExecutionContext*, Event*) override { ++count_; }
+  int Count() const { return count_; }
+
+ private:
+  int count_ = 0;
+};
+
+}  // namespace
+
+// DOMActivate is dispatched only if the document may have a listener for it,
+// including one that came with an adopted node.
+TEST_F(DocumentTest, DOMActivateListenerType) {
+  SetHtmlInnerHTML("<button id='button'></button>");
+  auto* button = To<HTMLElement>(GetElementById("button"));
+  EXPECT_FALSE(GetDocument().HasListenerType(Document::kDOMActivateListener));
+  button->click();
+
+  Document* other_document =
+      GetDocument().implementation().createHTMLDocument();
+  Element* container = other_document->CreateRawElement(html_names::kDivTag);
+  auto* listener = MakeGarbageCollected<CountingEventListener>();
+  container->addEventListener(event_type_names::kDOMActivate, listener);
+  EXPECT_FALSE(GetDocument().HasListenerType(Document::kDOMActivateListener));
+
+  GetDocument().body()->AppendChild(container);
+  EXPECT_TRUE(GetDocument().HasListenerType(Document::kDOMActivateListener));
+  container->AppendChild(button);
+  button->click();
+  EXPECT_EQ(1, listener->Count());
+}
+
 // This tests that meta-theme-color can be found correctly.
 TEST_F(DocumentTest, ThemeColor) {
   {
@@ -664,6 +705,52 @@ TEST_F(DocumentTest, CanExecuteScriptsWithSandboxAndIsolatedWorld) {
     ScriptState::Scope scope(isolated_world_with_csp_script_state);
     EXPECT_TRUE(frame->DomWindow()->CanExecuteScripts(kAboutToExecuteScript));
   }
+}
+
+TEST_F(DocumentTest, CookieAccessInIsolatedWorlds) {
+  NavigateTo(KURL("https://www.example.com/"));
+
+  LocalFrame* frame = GetDocument().GetFrame();
+  frame->GetSettings()->SetScriptEnabled(true);
+  ScriptState* main_world_script_state = ToScriptStateForMainWorld(frame);
+  v8::Isolate* isolate = main_world_script_state->GetIsolate();
+
+  constexpr int kUnrestrictedWorldId = 11;
+  ScriptState* unrestricted_world_script_state = ToScriptState(
+      frame,
+      *DOMWrapperWorld::EnsureIsolatedWorld(isolate, kUnrestrictedWorldId));
+
+  constexpr int kRestrictedWorldId = 12;
+  WebIsolatedWorldInfo info;
+  info.is_restricted = true;
+  SetIsolatedWorldInfo(kRestrictedWorldId, info);
+  ScriptState* restricted_world_script_state = ToScriptState(
+      frame,
+      *DOMWrapperWorld::EnsureIsolatedWorld(isolate, kRestrictedWorldId));
+
+  for (ScriptState* script_state :
+       {main_world_script_state, unrestricted_world_script_state}) {
+    ScriptState::Scope scope(script_state);
+    DummyExceptionStateForTesting exception_state;
+    GetDocument().cookie(script_state, exception_state);
+    EXPECT_FALSE(exception_state.HadException());
+  }
+  {
+    ScriptState::Scope scope(restricted_world_script_state);
+    DummyExceptionStateForTesting get_exception_state;
+    GetDocument().cookie(restricted_world_script_state, get_exception_state);
+    EXPECT_EQ(get_exception_state.CodeAs<DOMExceptionCode>(),
+              DOMExceptionCode::kSecurityError);
+
+    DummyExceptionStateForTesting set_exception_state;
+    GetDocument().setCookie(restricted_world_script_state, "name=value",
+                            set_exception_state);
+    EXPECT_EQ(set_exception_state.CodeAs<DOMExceptionCode>(),
+              DOMExceptionCode::kSecurityError);
+  }
+
+  // The setting is global, so restore the default for other tests.
+  DOMWrapperWorld::ClearIsolatedWorldRestrictionForTesting(kRestrictedWorldId);
 }
 
 TEST_F(DocumentTest, ElementFromPointOnScrollbar) {
@@ -2755,6 +2842,107 @@ TEST_F(DocumentTest, CreateElementFastPath) {
     EXPECT_EQ(exception_state.CodeAs<DOMExceptionCode>(),
               DOMExceptionCode::kInvalidCharacterError);
     EXPECT_FALSE(invalid_ns);
+  }
+}
+
+TEST_F(DocumentTest,
+       RemoveFocusedElementOfSubtreeOmitsBlurWhenScriptForbidden) {
+  ScopedOmitBlurEventOnElementRemovalForTest omit_blur(false);
+  GetFocusController().SetActive(true);
+  GetFocusController().SetFocused(true);
+
+  auto remove_focused_input = [&](bool should_forbid_script) {
+    SetHtmlInnerHTML("<div id='container'><input id='target' value='a'></div>");
+    auto* container = GetElementById("container");
+    auto* input = To<HTMLInputElement>(GetElementById("target"));
+    EXPECT_TRUE(container);
+    EXPECT_TRUE(input);
+
+    input->Focus();
+    input->SetValueBeforeFirstUserEditIfNotSet();
+    input->SetValue("b");
+    EXPECT_EQ(input, GetDocument().FocusedElement());
+
+    auto* listener = MakeGarbageCollected<CountingEventListener>();
+    input->addEventListener(event_type_names::kBlur, listener);
+    input->addEventListener(event_type_names::kFocusout, listener);
+    input->addEventListener(event_type_names::kDOMFocusOut, listener);
+    input->addEventListener(event_type_names::kChange, listener);
+
+    if (should_forbid_script) {
+      ScriptForbiddenScope scope;
+      container->RemoveChildren();
+    } else {
+      container->RemoveChildren();
+    }
+
+    EXPECT_EQ(nullptr, GetDocument().FocusedElement());
+    return listener->Count();
+  };
+
+  // With the killswitch enabled (default), removing a focused element while
+  // script is forbidden omits synchronous blur/focusout/DOMFocusOut/change.
+  EXPECT_EQ(0, remove_focused_input(/*should_forbid_script=*/true));
+
+  // Outside `ScriptForbiddenScope`, legacy blur/change dispatch is unchanged.
+  EXPECT_EQ(4, remove_focused_input(/*should_forbid_script=*/false));
+
+  // With the killswitch disabled, legacy behavior is preserved.
+  ScopedOmitBlurEventWhenScriptForbiddenForTest omit_when_forbidden(false);
+  EXPECT_EQ(4, remove_focused_input(/*should_forbid_script=*/true));
+}
+
+// crbug.com/591409498
+TEST_F(DocumentSimTest, DeferCheckCompletedWhenScriptForbidden) {
+  SimRequest main_resource("https://example.com/", "text/html");
+  LoadURL("https://example.com/");
+  main_resource.Write("<!doctype html><div>hello</div>");
+  GetDocument().IncrementLoadEventDelayCount();
+  main_resource.Finish();
+
+  Compositor().BeginFrame();
+  ASSERT_FALSE(GetDocument().LoadEventFinished());
+
+  auto* listener = MakeGarbageCollected<CountingEventListener>();
+  Window().addEventListener(event_type_names::kLoad, listener);
+  GetDocument().body()->SetInlineStyleProperty(CSSPropertyID::kWidth, "100px");
+  ASSERT_TRUE(GetDocument().NeedsLayoutTreeUpdate());
+
+  {
+    ScriptForbiddenScope scope;
+    GetDocument().DecrementLoadEventDelayCountAndCheckLoadEvent();
+    EXPECT_FALSE(GetDocument().LoadEventFinished());
+    EXPECT_EQ(0, listener->Count());
+    // DispatchLoadEventAndFinalize() must not synchronously force layout.
+    EXPECT_TRUE(GetDocument().NeedsLayoutTreeUpdate());
+  }
+
+  test::RunPendingTasks();
+  EXPECT_TRUE(GetDocument().LoadEventFinished());
+  EXPECT_EQ(1, listener->Count());
+}
+
+// crbug.com/591409498
+TEST_F(DocumentSimTest, CheckCompletedSyncWhenKillswitchDisabled) {
+  ScopedDeferCheckCompletedWhenScriptForbiddenForTest defer_check_completed(
+      false);
+
+  SimRequest main_resource("https://example.com/", "text/html");
+  LoadURL("https://example.com/");
+  main_resource.Write("<!doctype html><div>hello</div>");
+  GetDocument().IncrementLoadEventDelayCount();
+  main_resource.Finish();
+
+  ASSERT_FALSE(GetDocument().LoadEventFinished());
+
+  auto* listener = MakeGarbageCollected<CountingEventListener>();
+  Window().addEventListener(event_type_names::kLoad, listener);
+
+  {
+    ScriptForbiddenScope scope;
+    GetDocument().DecrementLoadEventDelayCountAndCheckLoadEvent();
+    EXPECT_TRUE(GetDocument().LoadEventFinished());
+    EXPECT_EQ(1, listener->Count());
   }
 }
 

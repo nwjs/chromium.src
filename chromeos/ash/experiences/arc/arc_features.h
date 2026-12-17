@@ -16,6 +16,7 @@ namespace arc {
 
 // Please keep alphabetized.
 BASE_DECLARE_FEATURE(kArcExchangeVersionOnMojoHandshake);
+BASE_DECLARE_FEATURE(kArcImeHostSideSettings);
 BASE_DECLARE_FEATURE(kArcOnDemandV2);
 BASE_DECLARE_FEATURE_PARAM(bool, kArcOnDemandActivateOnAppLaunch);
 BASE_DECLARE_FEATURE_PARAM(base::TimeDelta, kArcOnDemandInactiveInterval);
@@ -61,7 +62,6 @@ BASE_DECLARE_FEATURE(kVmMemorySize);
 BASE_DECLARE_FEATURE_PARAM(int, kVmMemorySizeShiftMiB);
 BASE_DECLARE_FEATURE_PARAM(int, kVmMemorySizeMaxMiB);
 BASE_DECLARE_FEATURE_PARAM(int, kVmMemorySizePercentage);
-BASE_DECLARE_FEATURE(kLmkPerceptibleMinStateUpdate);
 }  // namespace arc
 
 #endif  // CHROMEOS_ASH_EXPERIENCES_ARC_ARC_FEATURES_H_

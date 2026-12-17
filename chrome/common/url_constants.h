@@ -242,13 +242,6 @@ inline constexpr char16_t kFamilyGroupCreateURL[] =
 inline constexpr char16_t kFamilyGroupViewURL[] =
     u"https://myaccount.google.com/family/details?utm_source=cpwd";
 
-// "Learn more" URL for related website sets.
-inline constexpr char kRelatedWebsiteSetsLearnMoreURL[] =
-    "https://support.google.com/"
-    "chrome?p=cpn_cookies&rd=1#allow_block_cookies&zippy=%2Callow-or-block-"
-    "third-party-cookies%2Callow-related-sites-to-access-your-activity%2Cabout-"
-    "embedded-content";
-
 // URL of the 'Activity controls' section of the privacy settings page.
 inline constexpr char kGoogleAccountActivityControlsURL[] =
     "https://myaccount.google.com/activitycontrols/search";
@@ -691,8 +684,9 @@ inline constexpr char kWindowsXPVistaDeprecationURL[] =
     "https://chrome.blogspot.com/2015/11/"
     "updates-to-chrome-platform-support.html";
 
-// The URL for the Windows 7/8.1 deprecation help center article.
-inline constexpr char kWindows78DeprecationURL[] =
+// The URL for the "learn more" link on the Windows version obsolescence
+// infobar.
+inline constexpr char kWindowsObsoleteURL[] =
     "https://support.google.com/chrome?p=unsupported_windows";
 
 // The URL for the "Learn more" page for process isolation.

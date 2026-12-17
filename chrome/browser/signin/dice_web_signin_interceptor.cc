@@ -56,7 +56,6 @@
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/hats/survey_config.h"
 #include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
 #include "chrome/browser/ui/profiles/profile_colors_util.h"
@@ -97,7 +96,6 @@
 #include "components/signin/public/identity_manager/identity_utils.h"
 #include "components/signin/public/identity_manager/primary_account_mutator.h"
 #include "components/signin/public/identity_manager/tribool.h"
-#include "components/sync/base/features.h"
 #include "google_apis/gaia/core_account_id.h"
 #include "google_apis/gaia/gaia_auth_util.h"
 #include "google_apis/gaia/gaia_id.h"
@@ -258,9 +256,8 @@ bool IsProfileSeparationSuggested(
 // Returns whether we can offer sign-in for the given account. Returns false
 // error if the account does not match the signin pattern policy.
 bool IsUsernameAllowedForInterceptionByPattern(std::string_view email) {
-  return !syncer::IsReplaceSyncPromosWithSignInPromosEnabled() ||
-         signin::IsUsernameAllowedByPatternFromPrefs(
-             g_browser_process->local_state(), email);
+  return signin::IsUsernameAllowedByPatternFromPrefs(
+      g_browser_process->local_state(), email);
 }
 
 // Returns true if we have the minimum extended account information needed to
@@ -742,16 +739,13 @@ void DiceWebSigninInterceptor::MaybeInterceptWebSignin(
   if (!web_contents) {
     // The tab has been closed (typically during the token exchange, which may
     // take some time).
-    RecordSigninInterceptionHeuristicOutcome(
-        SigninInterceptionHeuristicOutcome::kAbortTabClosed);
-    Reset();
+    AbortInterception(SigninInterceptionHeuristicOutcome::kAbortTabClosed);
     return;
   }
 
   if (!delegate_->IsSigninInterceptionSupported(*web_contents)) {
-    RecordSigninInterceptionHeuristicOutcome(
+    AbortInterception(
         SigninInterceptionHeuristicOutcome::kAbortNoSupportedBrowser);
-    Reset();
     return;
   }
 
@@ -762,9 +756,8 @@ void DiceWebSigninInterceptor::MaybeInterceptWebSignin(
       ChromePasswordManagerClient::FromWebContents(web_contents);
   if (password_manager_client && password_manager_client->GetPasswordManager()
                                      ->IsFormManagerPendingPasswordUpdate()) {
-    RecordSigninInterceptionHeuristicOutcome(
+    AbortInterception(
         SigninInterceptionHeuristicOutcome::kAbortPasswordUpdatePending);
-    Reset();
     return;
   }
 
@@ -773,15 +766,18 @@ void DiceWebSigninInterceptor::MaybeInterceptWebSignin(
   if (password_controller &&
       password_controller->GetState() ==
           password_manager::ui::State::PENDING_PASSWORD_UPDATE_STATE) {
-    RecordSigninInterceptionHeuristicOutcome(
-        SigninInterceptionHeuristicOutcome::kAbortPasswordUpdate);
-    Reset();
+    AbortInterception(SigninInterceptionHeuristicOutcome::kAbortPasswordUpdate);
     return;
   }
 
   AccountInfo account_info =
       identity_manager_->FindExtendedAccountInfoByAccountId(account_id);
-  DCHECK(!account_info.IsEmpty()) << "Intercepting unknown account.";
+  if (account_info.IsEmpty()) {
+    // The account may have already been removed before an asynchronous
+    // interception retry runs.
+    AbortInterception(SigninInterceptionHeuristicOutcome::kAbortSignedOut);
+    return;
+  }
   const ProfileAttributesEntry* entry = nullptr;
   std::optional<SigninInterceptionHeuristicOutcome> heuristic_outcome =
       GetHeuristicOutcome(is_new_account, is_chrome_signin,
@@ -795,8 +791,7 @@ void DiceWebSigninInterceptor::MaybeInterceptWebSignin(
 
   if (heuristic_outcome &&
       !SigninInterceptionHeuristicOutcomeIsSuccess(*heuristic_outcome)) {
-    RecordSigninInterceptionHeuristicOutcome(*heuristic_outcome);
-    Reset();
+    AbortInterception(*heuristic_outcome);
     return;
   }
 
@@ -818,7 +813,9 @@ void DiceWebSigninInterceptor::CreateBrowserAfterSigninInterception(
     std::unique_ptr<ScopedWebSigninInterceptionBubbleHandle> bubble_handle,
     bool is_new_profile,
     WebSigninInterceptor::SigninInterceptionType interception_type) {
-  CHECK(!state_->session_startup_helper_, base::NotFatalUntil::M162);
+  // TODO(crbug.com/589687052): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!state_->session_startup_helper_);
   CHECK(bubble_handle, base::NotFatalUntil::M162);
   state_->interception_bubble_handle_ = std::move(bubble_handle);
   state_->account_id_ = account_id;
@@ -834,8 +831,8 @@ void DiceWebSigninInterceptor::CreateBrowserAfterSigninInterception(
 void DiceWebSigninInterceptor::Shutdown() {
   if (state_->is_interception_in_progress_ &&
       !state_->was_interception_ui_displayed_) {
-    RecordSigninInterceptionHeuristicOutcome(
-        SigninInterceptionHeuristicOutcome::kAbortShutdown);
+    AbortInterception(SigninInterceptionHeuristicOutcome::kAbortShutdown);
+    return;
   }
   Reset();
 }
@@ -869,6 +866,15 @@ void DiceWebSigninInterceptor::Reset() {
   state_ = std::make_unique<ResetableState>();
   account_info_update_observation_.Reset();
   weak_factory_.InvalidateWeakPtrs();
+}
+
+void DiceWebSigninInterceptor::AbortInterception(
+    SigninInterceptionHeuristicOutcome outcome) {
+  CHECK(!SigninInterceptionHeuristicOutcomeIsSuccess(outcome));
+  CHECK_NE(outcome,
+           SigninInterceptionHeuristicOutcome::kAbortInterceptInProgress);
+  RecordSigninInterceptionHeuristicOutcome(outcome);
+  Reset();
 }
 
 const ProfileAttributesEntry*
@@ -1163,9 +1169,7 @@ void DiceWebSigninInterceptor::EnsureObservingExtendedAccountInfo() {
 void DiceWebSigninInterceptor::ProcessInterceptionOrWait(
     const AccountInfo& info,
     bool timed_out) {
-  // TODO(crbug.com/580836376): CHECK-exclusion: Convert to a CHECK once we are
-  // confident it won't be triggered.
-  DCHECK_EQ(info.GetAccountId(), state_->account_id_);
+  CHECK_EQ(info.GetAccountId(), state_->account_id_, base::NotFatalUntil::M165);
 
   if (!IsRequiredExtendedAccountInfoAvailable(info)) {
     // We can't process the interception with the information currently
@@ -1174,9 +1178,8 @@ void DiceWebSigninInterceptor::ProcessInterceptionOrWait(
     // If this is a timeout we abort the interception, otherwise we wait for
     // the remaining information to be fetched asynchronously.
     if (timed_out) {
-      RecordSigninInterceptionHeuristicOutcome(
+      AbortInterception(
           SigninInterceptionHeuristicOutcome::kAbortAccountInfoTimeout);
-      Reset();
       return;
     }
     EnsureObservingExtendedAccountInfo();
@@ -1193,11 +1196,6 @@ void DiceWebSigninInterceptor::ProcessInterceptionOrWait(
   // Extended Account Info (Capabilities).
   const bool have_all_extended_account_info =
       IsFullExtendedAccountInfoAvailable(info);
-  if (!have_all_extended_account_info) {
-    EnsureObservingExtendedAccountInfo();
-  } else {
-    account_info_update_observation_.Reset();
-  }
 
   // Enterprise Policy & Status.
   // `account_level_signin_restriction_fetch_completed_` is also set when the
@@ -1216,6 +1214,18 @@ void DiceWebSigninInterceptor::ProcessInterceptionOrWait(
           state_->intercepted_account_profile_separation_policies_,
           has_test_policy_override, can_wait_for_async_info);
 
+  if (have_all_extended_account_info && enterprise_separation.has_value()) {
+    account_info_update_observation_.Reset();
+    state_->interception_info_available_timeout_.Cancel();
+    OnInterceptionReadyToBeProcessed(info);
+    return;
+  }
+
+  // Keep observing `IdentityManager` while waiting for extended account info
+  // and/or asynchronous enterprise separation info so account updates and
+  // sign-outs abort the pending interception immediately.
+  EnsureObservingExtendedAccountInfo();
+
   if (!enterprise_separation.has_value()) {
     // With `kMigrateSecureConnectApiToDmServer`, only fetch the management
     // status once the account is known to be subject to enterprise features.
@@ -1228,13 +1238,8 @@ void DiceWebSigninInterceptor::ProcessInterceptionOrWait(
           info, base::BindOnce(
                     &DiceWebSigninInterceptor::
                         OnAccountLevelManagedAccountsSigninRestrictionReceived,
-                    weak_factory_.GetWeakPtr(), info));
+                    weak_factory_.GetWeakPtr(), info.GetAccountId()));
     }
-  }
-
-  if (have_all_extended_account_info && enterprise_separation.has_value()) {
-    state_->interception_info_available_timeout_.Cancel();
-    OnInterceptionReadyToBeProcessed(info);
   }
 }
 
@@ -1245,9 +1250,7 @@ void DiceWebSigninInterceptor::OnInterceptionReadyToBeProcessed(
         base::NotFatalUntil::M162);
 
   if (!state_->web_contents_) {
-    RecordSigninInterceptionHeuristicOutcome(
-        SigninInterceptionHeuristicOutcome::kAbortTabClosed);
-    Reset();
+    AbortInterception(SigninInterceptionHeuristicOutcome::kAbortTabClosed);
     return;
   }
 
@@ -1281,9 +1284,8 @@ void DiceWebSigninInterceptor::OnInterceptionReadyToBeProcessed(
   auto* profile_management_disclaimer_service =
       ProfileManagementDisclaimerServiceFactory::GetForProfile(profile_);
   if (!profile_management_disclaimer_service->StopCurrentProcessIfPossible()) {
-    RecordSigninInterceptionHeuristicOutcome(
+    AbortInterception(
         SigninInterceptionHeuristicOutcome::kAbortDisclaimerServiceInProgress);
-    Reset();
     return;
   }
   state_->disable_management_disclaimer_until_reset_ =
@@ -1298,8 +1300,6 @@ void DiceWebSigninInterceptor::OnInterceptionReadyToBeProcessed(
       // the account signed in on the web only. It's also not possible to sign
       // the account into Chrome. The only option left is removing the account
       // and showing an error message.
-      RecordSigninInterceptionHeuristicOutcome(
-          SigninInterceptionHeuristicOutcome::kAbortAccountInfoNotCompatible);
       delegate_->ShowSigninError(
           state_->web_contents_.get(),
           SigninUIError::UsernameNotAllowedByPatternFromPrefs(info.GetEmail()));
@@ -1317,7 +1317,8 @@ void DiceWebSigninInterceptor::OnInterceptionReadyToBeProcessed(
                         kEnterprisePolicy_AccountNotAllowedInContentArea);
               },
               identity_manager_->GetWeakPtr(), info.GetAccountId()));
-      Reset();
+      AbortInterception(
+          SigninInterceptionHeuristicOutcome::kAbortAccountInfoNotCompatible);
       return;
     }
 
@@ -1351,9 +1352,8 @@ void DiceWebSigninInterceptor::OnInterceptionReadyToBeProcessed(
         SigninInterceptionHeuristicOutcome::kInterceptEnterprise);
   } else if (!profile_->GetPrefs()->GetBoolean(
                  prefs::kSigninInterceptionEnabled)) {
-    RecordSigninInterceptionHeuristicOutcome(
+    AbortInterception(
         SigninInterceptionHeuristicOutcome::kAbortInterceptionDisabled);
-    Reset();
     return;
   } else if (!reauth && switch_to_entry) {
     // Propose account switching if we skipped in GetHeuristicOutcome because we
@@ -1369,15 +1369,11 @@ void DiceWebSigninInterceptor::OnInterceptionReadyToBeProcessed(
     RecordSigninInterceptionHeuristicOutcome(
         SigninInterceptionHeuristicOutcome::kInterceptChromeSignin);
   } else if (reauth) {
-    RecordSigninInterceptionHeuristicOutcome(
-        SigninInterceptionHeuristicOutcome::kAbortAccountNotNew);
-    Reset();
+    AbortInterception(SigninInterceptionHeuristicOutcome::kAbortAccountNotNew);
     return;
   } else if (HasUserDeclinedProfileCreation(info.GetEmail())) {
-    RecordSigninInterceptionHeuristicOutcome(
-        SigninInterceptionHeuristicOutcome::
-            kAbortUserDeclinedProfileForAccount);
-    Reset();
+    AbortInterception(SigninInterceptionHeuristicOutcome::
+                          kAbortUserDeclinedProfileForAccount);
     return;
   } else if (ShouldShowEnterpriseBubble(info)) {
     interception_type =
@@ -1393,9 +1389,8 @@ void DiceWebSigninInterceptor::OnInterceptionReadyToBeProcessed(
 
   if (!interception_type) {
     // Signin should not be intercepted.
-    RecordSigninInterceptionHeuristicOutcome(
+    AbortInterception(
         SigninInterceptionHeuristicOutcome::kAbortAccountInfoNotCompatible);
-    Reset();
     return;
   }
 
@@ -1544,7 +1539,8 @@ void DiceWebSigninInterceptor::OnAccountPreviewPreferenceReceived(
 
 void DiceWebSigninInterceptor::OnExtendedAccountInfoUpdated(
     const AccountInfo& info) {
-  if (info.GetAccountId() != state_->account_id_) {
+  if (!state_->is_interception_in_progress_ ||
+      info.GetAccountId() != state_->account_id_) {
     return;
   }
   ProcessInterceptionOrWait(info, false);
@@ -1552,12 +1548,16 @@ void DiceWebSigninInterceptor::OnExtendedAccountInfoUpdated(
 
 void DiceWebSigninInterceptor::OnExtendedAccountInfoRemoved(
     const AccountInfo& info) {
-  if (info.GetAccountId() != state_->account_id_) {
+  OnRefreshTokenRemovedForAccount(info.GetAccountId());
+}
+
+void DiceWebSigninInterceptor::OnRefreshTokenRemovedForAccount(
+    const CoreAccountId& account_id) {
+  if (!state_->is_interception_in_progress_ ||
+      account_id != state_->account_id_) {
     return;
   }
-  RecordSigninInterceptionHeuristicOutcome(
-      SigninInterceptionHeuristicOutcome::kAbortSignedOut);
-  Reset();
+  AbortInterception(SigninInterceptionHeuristicOutcome::kAbortSignedOut);
 }
 
 void DiceWebSigninInterceptor::OnInterceptionInfoFetchTimeout() {
@@ -1573,6 +1573,10 @@ void DiceWebSigninInterceptor::OnInterceptionInfoFetchTimeout() {
   AccountInfo account_info =
       identity_manager_->FindExtendedAccountInfoByAccountId(
           state_->account_id_);
+  if (account_info.IsEmpty()) {
+    AbortInterception(SigninInterceptionHeuristicOutcome::kAbortSignedOut);
+    return;
+  }
   ProcessInterceptionOrWait(account_info, /*timed_out=*/true);
 }
 
@@ -1935,7 +1939,9 @@ void DiceWebSigninInterceptor::OnEnterpriseProfileCreationResult(
   }
 }
 
-void DiceWebSigninInterceptor::OnNewBrowserCreated(bool is_new_profile) {
+void DiceWebSigninInterceptor::OnNewBrowserCreated(
+    bool is_new_profile,
+    BrowserWindowInterface* browser) {
   CHECK(state_->interception_bubble_handle_, base::NotFatalUntil::M162);
   state_->interception_bubble_handle_.reset();  // Close the bubble now.
   state_->session_startup_helper_.reset();
@@ -1944,9 +1950,12 @@ void DiceWebSigninInterceptor::OnNewBrowserCreated(bool is_new_profile) {
     return;
   }
 
-  BrowserWindowInterface* browser =
-      ProfileBrowserCollection::GetForProfile(profile_)->GetLastActiveBrowser();
-  CHECK(browser, base::NotFatalUntil::M162);
+  if (!browser) {
+    // A browser window may not have been created if browser creation was
+    // disallowed for `profile_` (e.g. if the browser process or profile is
+    // shutting down).
+    return;
+  }
   delegate_->ShowFirstRunExperienceInNewProfile(browser, state_->account_id_,
                                                 *state_->interception_type_);
 }
@@ -2128,10 +2137,11 @@ void DiceWebSigninInterceptor::
 
 void DiceWebSigninInterceptor::
     OnAccountLevelManagedAccountsSigninRestrictionReceived(
-        const AccountInfo& account_info,
+        const CoreAccountId& account_id,
         std::optional<policy::UserManagementStatus> management_status,
         policy::ProfileSeparationPolicies profile_separation_policies) {
-  if (!state_ || state_->account_id_ != account_info.GetAccountId()) {
+  if (!state_ || !state_->is_interception_in_progress_ ||
+      state_->account_id_ != account_id) {
     return;
   }
   state_->account_level_signin_restriction_fetch_completed_ = true;
@@ -2139,13 +2149,19 @@ void DiceWebSigninInterceptor::
   state_->account_level_management_status_fetcher_.reset();
 
   if (!state_->web_contents_) {
-    RecordSigninInterceptionHeuristicOutcome(
-        SigninInterceptionHeuristicOutcome::kAbortTabClosed);
-    Reset();
+    AbortInterception(SigninInterceptionHeuristicOutcome::kAbortTabClosed);
     return;
   }
   if (state_->was_interception_ui_displayed_ ||
       state_->dice_signed_in_profile_creator_) {
+    return;
+  }
+
+  AccountInfo account_info =
+      identity_manager_->FindExtendedAccountInfoByAccountId(
+          state_->account_id_);
+  if (account_info.IsEmpty()) {
+    AbortInterception(SigninInterceptionHeuristicOutcome::kAbortSignedOut);
     return;
   }
 

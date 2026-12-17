@@ -5,8 +5,6 @@
 #ifndef MOJO_CORE_EMBEDDER_CONFIGURATION_H_
 #define MOJO_CORE_EMBEDDER_CONFIGURATION_H_
 
-#include "build/build_config.h"
-
 namespace mojo {
 namespace core {
 
@@ -30,14 +28,13 @@ struct Configuration {
   // objects.
   bool force_direct_shared_memory_allocation = false;
 
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-  // If `true` and this process delegates shared memory allocation to the
-  // broker, unsafe regions (which never need a read-only handle) are still
-  // created directly in this process. That takes memfd_create(), ftruncate()
-  // and fcntl(F_ADD_SEALS), which must be permitted by the process's sandbox
-  // policy; only set this for process types where that is known to hold.
-  bool direct_unsafe_shared_memory_allocation = false;
-#endif
+  // If `true`, channels on Apple platforms will receive Mach vouchers to
+  // propagate task importance across IPCs to this process. Set to `false` to
+  // ignore incoming vouchers for a specific process. The OS will still attach
+  // vouchers to outgoing messages to donate importance to processes that are
+  // configured to receive them. Ignored on non-Apple platforms, or if the
+  // `kUseMachVouchers` feature flag is disabled to turn off vouchers globally.
+  bool enable_mach_vouchers = true;
 };
 
 }  // namespace core

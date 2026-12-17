@@ -20,6 +20,7 @@ import org.chromium.blink.mojom.RpContext;
 import org.chromium.blink.mojom.RpMode;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabUtils;
 import org.chromium.chrome.browser.ui.android.webid.data.Account;
@@ -76,11 +77,25 @@ class AccountSelectionBridge implements AccountSelectionComponent.Delegate {
         // Density < 1.0f on ldpi devices. Adjust density to ensure that
         // {@link getBrandIconMinimumSize()} <= {@link getBrandIconIdealSize()}.
         float density = Math.max(resources.getDisplayMetrics().density, 1.0f);
-        return Math.round(getBrandIconIdealSize(rpMode) / density);
+        return Math.round(getSheetBrandIconSize(rpMode) / density);
     }
 
     @CalledByNative
     static int getBrandIconIdealSize(@RpMode.EnumType int rpMode) {
+        // With `FedCmIdpLinks`, a passive mode request can ask for permission in the active mode
+        // sheet, which shows bigger brand icons. Fetch the icons at that size, and let the passive
+        // mode sheet scale them down. The minimum size stays the passive mode sheet's.
+        if (rpMode == RpMode.PASSIVE && ChromeFeatureList.sFedCmIdpLinks.isEnabled()) {
+            return getSheetBrandIconSize(RpMode.ACTIVE);
+        }
+        return getSheetBrandIconSize(rpMode);
+    }
+
+    /**
+     * Returns the size in px of a brand icon shown in the sheet for {@code rpMode}, including the
+     * area outside the maskable icon's safe zone.
+     */
+    private static int getSheetBrandIconSize(@RpMode.EnumType int rpMode) {
         Resources resources = ContextUtils.getApplicationContext().getResources();
         return Math.round(
                 resources.getDimension(
@@ -125,7 +140,7 @@ class AccountSelectionBridge implements AccountSelectionComponent.Delegate {
     /**
      * Shows the accounts in a bottom sheet UI allowing user to select one.
      *
-     * @param rpForDisplay is the formatted RP URL to display in the FedCM prompt.
+     * @param rpData is the data for the relying party.
      * @param accounts is the list of accounts to be shown.
      * @param idpDataList is the list of IDP datas.
      * @param newAccounts represents the newly logged in accounts.
@@ -138,7 +153,9 @@ class AccountSelectionBridge implements AccountSelectionComponent.Delegate {
             @JniType("std::vector") List<Account> accounts,
             @JniType("std::vector") List<IdentityProviderData> idpDataList,
             @JniType("std::vector") List<Account> newAccounts) {
-        assert accounts != null && !accounts.isEmpty();
+        assert accounts != null;
+        assert idpDataList != null && !idpDataList.isEmpty();
+        assert !accounts.isEmpty() || idpDataList.size() > 1;
         return mAccountSelectionComponent.showAccounts(rpData, accounts, idpDataList, newAccounts);
     }
 
@@ -146,7 +163,7 @@ class AccountSelectionBridge implements AccountSelectionComponent.Delegate {
      * Shows a bottomsheet prompting the user to sign in to an IDP for the purpose of federated
      * login when the IDP sign-in status is signin but no accounts are received from the fetch.
      *
-     * @param rpForDisplay is the formatted RP URL to display in the FedCM prompt.
+     * @param rpData is the data for the relying party.
      * @param idpForDisplay is the formatted IDP URL to display in the FedCM prompt.
      * @param idpMetadata is the metadata of the IDP.
      * @param rpContext is an enum representing the desired text to be used in the title of the
@@ -168,7 +185,7 @@ class AccountSelectionBridge implements AccountSelectionComponent.Delegate {
      * Shows a bottomsheet detailing the error that has occurred in the user's attempt to sign-in
      * through federated login.
      *
-     * @param rpForDisplay is the formatted RP URL to display in the FedCM prompt.
+     * @param rpData is the data for the relying party.
      * @param idpForDisplay is the formatted IDP URL to display in the FedCM prompt.
      * @param idpMetadata is the metadata of the IDP.
      * @param rpContext is a {@link String} representing the desired text to be used in the title of
@@ -192,7 +209,7 @@ class AccountSelectionBridge implements AccountSelectionComponent.Delegate {
      * Shows a bottomsheet prompting the user to sign-in to an RP with an IDP with a spinner to
      * indicate that contents are loading.
      *
-     * @param rpForDisplay is the formatted RP URL to display in the FedCM prompt.
+     * @param rpData is the data for the relying party.
      * @param idpForDisplay is the formatted IDP URL to display in the FedCM prompt.
      * @param rpContext is a {@link String} representing the desired text to be used in the title of
      *     the FedCM prompt: "signin", "continue", etc.

@@ -1352,22 +1352,6 @@ TEST_F(DeviceSettingsProviderTest, DevicePrintingClientNameTemplate) {
             *provider_->Get(kDevicePrintingClientNameTemplate));
 }
 
-TEST_F(DeviceSettingsProviderTest, DeviceSystemAecEnabled) {
-  device_policy_->payload()
-      .mutable_device_system_aec_enabled()
-      ->set_device_system_aec_enabled(true);
-  BuildAndInstallDevicePolicy();
-  EXPECT_EQ(base::Value(true), *provider_->Get(kDeviceSystemAecEnabled));
-}
-
-TEST_F(DeviceSettingsProviderTest, DeviceSystemAecDisabled) {
-  device_policy_->payload()
-      .mutable_device_system_aec_enabled()
-      ->set_device_system_aec_enabled(false);
-  BuildAndInstallDevicePolicy();
-  EXPECT_EQ(base::Value(false), *provider_->Get(kDeviceSystemAecEnabled));
-}
-
 TEST_F(DeviceSettingsProviderTest, DeviceHindiInscriptLayoutEnabled) {
   device_policy_->payload()
       .mutable_device_hindi_inscript_layout_enabled()
@@ -1477,6 +1461,45 @@ TEST_F(DeviceSettingsProviderTest, DeviceExtendedAutoUpdateEnabledValueUnset) {
       provider_->Get(kDeviceExtendedAutoUpdateEnabled);
 
   EXPECT_FALSE(actual_value);
+}
+
+TEST_F(DeviceSettingsProviderTest, DecodeDeviceOsMigrationTargetDate) {
+  // Policy should not be set by default.
+  VerifyPolicyValue(kDeviceOsMigrationTargetDate, nullptr);
+
+  device_policy_->payload().mutable_deviceosmigrationtargetdate()->set_value(
+      1735689600);
+  BuildAndInstallDevicePolicy();
+  base::Value expected_timestamp(1735689600);
+  VerifyPolicyValue(kDeviceOsMigrationTargetDate, &expected_timestamp);
+
+  // Special values - 0 (Google default eligibility) and 2147483647 (no
+  // deadline).
+  device_policy_->payload().mutable_deviceosmigrationtargetdate()->set_value(0);
+  BuildAndInstallDevicePolicy();
+  base::Value expected_zero(0);
+  VerifyPolicyValue(kDeviceOsMigrationTargetDate, &expected_zero);
+
+  device_policy_->payload().mutable_deviceosmigrationtargetdate()->set_value(
+      2147483647);
+  BuildAndInstallDevicePolicy();
+  base::Value expected_no_deadline(2147483647);
+  VerifyPolicyValue(kDeviceOsMigrationTargetDate, &expected_no_deadline);
+
+  // Out-of-bounds values.
+  device_policy_->payload().mutable_deviceosmigrationtargetdate()->set_value(
+      -1);
+  BuildAndInstallDevicePolicy();
+  VerifyPolicyValue(kDeviceOsMigrationTargetDate, nullptr);
+
+  device_policy_->payload().mutable_deviceosmigrationtargetdate()->set_value(0);
+  BuildAndInstallDevicePolicy();
+  VerifyPolicyValue(kDeviceOsMigrationTargetDate, &expected_zero);
+
+  device_policy_->payload().mutable_deviceosmigrationtargetdate()->set_value(
+      int64_t{2147483647} + 1);
+  BuildAndInstallDevicePolicy();
+  VerifyPolicyValue(kDeviceOsMigrationTargetDate, nullptr);
 }
 
 TEST_F(DeviceSettingsProviderTest, DeviceExtensionsSystemLogEnabled) {

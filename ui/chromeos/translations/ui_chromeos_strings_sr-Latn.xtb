@@ -78,6 +78,7 @@
 <translation id="1620510694547887537">Kamera</translation>
 <translation id="162175252992296058">portugalski sa američkom internacionalnom tastaturom</translation>
 <translation id="1629521517399325891">Korisnički sertifikat nije dostupan za potvrdu identiteta mreže.</translation>
+<translation id="1639239467298939599">Učitava se</translation>
 <translation id="1641780993263690097">kineski pinjin</translation>
 <translation id="164969095109328410">Chrome uređaj</translation>
 <translation id="1661207570040737402">Iskoristili ste sav Google Workspace memorijski prostor na deljenom disku.</translation>
@@ -240,6 +241,7 @@
 <translation id="2819519502129272135">Sinhronizacija fajlova je isključena</translation>
 <translation id="2820957248982571256">Skenira se...</translation>
 <translation id="2830077785865012357">kineski žujin</translation>
+<translation id="2838379631617906747">Instalira se</translation>
 <translation id="2843806747483486897">Promeni podrazumevano...</translation>
 <translation id="2873951654529031587">Otpad</translation>
 <translation id="2887314858867008269">američka Colemak</translation>
@@ -558,7 +560,6 @@
 <translation id="5305688511332277257">Ništa nije instalirano</translation>
 <translation id="5317780077021120954">Sačuvaj</translation>
 <translation id="5318819489018851358">Deli sa Linux-om</translation>
-<translation id="5330145655348521461">Ove datoteke su otvorene na drugom profilu. Pređite na <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />) da biste ih pogledali.</translation>
 <translation id="5330512191124428349">Preuzmi podatke</translation>
 <translation id="535792325654997756">Osoba sa mačkama</translation>
 <translation id="5358764674931277">Brzina kadrova</translation>
@@ -699,7 +700,6 @@
 <translation id="636254897931573416">Nevažeća vrednost podudaranja sufiksa domena</translation>
 <translation id="6364301859968397756">Memorijski prostor organizacije je popunjen</translation>
 <translation id="6367976544441405720">Kombi</translation>
-<translation id="637062427944097960">Ova datoteka je otvorena na drugom profilu. Pređite na <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />) da biste je pogledali.</translation>
 <translation id="6394388407447716302">Samo za čitanje</translation>
 <translation id="6395575651121294044">Stavki: <ph name="NUMBER_OF_FILES" /></translation>
 <translation id="6407769893376380348">Premeštanje fajla <ph name="FILE_NAME" /> nije uspelo zato što je šifrovan.</translation>
@@ -1021,6 +1021,7 @@
 <translation id="8639391553632924850"><ph name="INPUT_LABEL" /> – port</translation>
 <translation id="8656407365183407932">Oflajn fajlovi su morali da se uklone</translation>
 <translation id="8656768832129462377">Ne proveravaj</translation>
+<translation id="8662978096466608964">Chrome ne može da podesi pozadinu.</translation>
 <translation id="8688591111840995413">Pogrešna lozinka</translation>
 <translation id="8698464937041809063">Google crtež</translation>
 <translation id="8698877009525468705">Ovaj fajl je poverljiv i podleže ograničenjima smernica administratora.</translation>

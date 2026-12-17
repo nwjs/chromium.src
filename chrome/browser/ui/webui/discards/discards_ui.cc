@@ -362,7 +362,10 @@ class DiscardsDetailsProviderImpl
   // This instance is deleted when the supplied pipe is destroyed.
   explicit DiscardsDetailsProviderImpl(
       mojo::PendingReceiver<discards::mojom::DetailsProvider> receiver)
-      : receiver_(this, std::move(receiver)) {}
+      : receiver_(this, std::move(receiver)) {
+    receiver_.set_disconnect_handler(base::BindOnce(
+        &DiscardsDetailsProviderImpl::OnDisconnect, base::Unretained(this)));
+  }
 
   DiscardsDetailsProviderImpl(const DiscardsDetailsProviderImpl&) = delete;
   DiscardsDetailsProviderImpl& operator=(const DiscardsDetailsProviderImpl&) =
@@ -392,9 +395,11 @@ class DiscardsDetailsProviderImpl
       performance_manager::policies::CanDiscardResult can_discard_result =
           eligiblity_policy->CanDiscard(
               page_node, DiscardEligibilityPolicy::DiscardReason::URGENT);
+      auto [is_visible, last_visibility_change_time] =
+          page_node->GetVisibilityState();
       candidates.emplace_back(page_node->GetWeakPtr(), can_discard_result,
-                              page_node->IsVisible(), page_node->IsFocused(),
-                              page_node->GetLastVisibilityChangeTime());
+                              is_visible, page_node->IsFocused(),
+                              last_visibility_change_time);
     }
 
     // Sorts with ascending importance.
@@ -660,6 +665,8 @@ class DiscardsDetailsProviderImpl
   }
 
  private:
+  void OnDisconnect() { GetOwningGraph()->TakeFromGraph(this); }
+
   mojo::Receiver<discards::mojom::DetailsProvider> receiver_;
 
   // Mapping from id to page node.

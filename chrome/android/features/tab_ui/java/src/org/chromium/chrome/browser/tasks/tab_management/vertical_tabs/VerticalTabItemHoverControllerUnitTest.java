@@ -50,12 +50,14 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.chrome.browser.tasks.tab_management.HoverCardView;
 import org.chromium.chrome.browser.tasks.tab_management.TabGroupHoverCardView;
 import org.chromium.chrome.browser.tasks.tab_management.TabHoverCardView;
 import org.chromium.chrome.browser.tasks.tab_management.vertical_tabs.VerticalTabItemHoverController.TabHoverListener;
 import org.chromium.chrome.browser.tasks.tab_management.vertical_tabs.VerticalTabListProperties.RailCollapseState;
 import org.chromium.chrome.browser.ui.vertical_tabs.VerticalTabUtils;
 import org.chromium.chrome.tab_ui.R;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.url.JUnitTestGURLs;
 
 import java.util.ArrayList;
@@ -185,10 +187,12 @@ public class VerticalTabItemHoverControllerUnitTest {
         when(mTabModelSelector.getTabById(TAB_ID_2)).thenReturn(mTab2);
         when(mTabModelSelector.getTabById(PINNED_TAB_ID)).thenReturn(mPinnedTab);
         when(mTabModelSelector.getCurrentModel()).thenReturn(mTabModel);
-        when(mTabModel.getTabsInGroup(GROUP_ID_1)).thenReturn(List.of(mTab1, mTab2));
-        when(mTabModel.getTabsInGroup(GROUP_ID_2)).thenReturn(List.of(mTab1));
-        when(mTabModel.getTabGroupTitle(GROUP_ID_1)).thenReturn("Group 1");
-        when(mTabModel.getTabGroupTitle(GROUP_ID_2)).thenReturn("Group 2");
+        when(mTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(GROUP_ID_1)))
+                .thenReturn(List.of(mTab1, mTab2));
+        when(mTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(GROUP_ID_2)))
+                .thenReturn(List.of(mTab1));
+        when(mTabModel.getTabGroupTitle(TabGroupId.fromRawToken(GROUP_ID_1))).thenReturn("Group 1");
+        when(mTabModel.getTabGroupTitle(TabGroupId.fromRawToken(GROUP_ID_2))).thenReturn("Group 2");
 
         mController =
                 new VerticalTabItemHoverController(
@@ -262,11 +266,11 @@ public class VerticalTabItemHoverControllerUnitTest {
     public void testGetHoverCardDelay() {
         // Collapsed rail width (76dp) -> 300ms
         setContainerWidth(VerticalTabUtils.SIDE_UI_CONTAINER_COLLAPSED_WIDTH_DP);
-        assertEquals(TabHoverCardView.MIN_HOVER_CARD_DELAY_MS, mController.getHoverCardDelay());
+        assertEquals(HoverCardView.MIN_HOVER_CARD_DELAY_MS, mController.getHoverCardDelay());
 
         // Expanded rail width (240dp) -> 800ms
         setContainerWidth(VerticalTabUtils.SIDE_UI_CONTAINER_WIDTH_DP);
-        assertEquals(TabHoverCardView.MAX_HOVER_CARD_DELAY_MS, mController.getHoverCardDelay());
+        assertEquals(HoverCardView.MAX_HOVER_CARD_DELAY_MS, mController.getHoverCardDelay());
     }
 
     @Test
@@ -279,7 +283,7 @@ public class VerticalTabItemHoverControllerUnitTest {
 
         // Before delay elapses (200 ms), show should not be called yet.
         ShadowLooper.idleMainLooper(
-                TabHoverCardView.MIN_HOVER_CARD_DELAY_MS - 100, TimeUnit.MILLISECONDS);
+                HoverCardView.MIN_HOVER_CARD_DELAY_MS - 100, TimeUnit.MILLISECONDS);
         assertNull(getTabHoverCardView());
 
         // After full delay (300 ms), show is called.
@@ -656,7 +660,8 @@ public class VerticalTabItemHoverControllerUnitTest {
     @Test
     public void testTabGroup_EmptyGroup_DoesNotShowHoverCard() {
         Token emptyGroupId = new Token(99L, 99L);
-        when(mTabModel.getTabsInGroup(emptyGroupId)).thenReturn(List.of());
+        when(mTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(emptyGroupId)))
+                .thenReturn(List.of());
 
         TabHoverListener listener = mController.getTabHoverListener();
         assertNotNull(listener);
@@ -1570,7 +1575,7 @@ public class VerticalTabItemHoverControllerUnitTest {
     }
 
     private TabGroupHoverCardView getTabGroupHoverCardView() {
-        return mRootView.findViewById(R.id.vertical_tab_group_hover_card_holder);
+        return mRootView.findViewById(R.id.tab_group_hover_card_holder);
     }
 
     private void assertTabHoverCardShowing(String tabTitle) {

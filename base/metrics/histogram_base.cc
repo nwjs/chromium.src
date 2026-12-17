@@ -227,9 +227,9 @@ HistogramBase::CountAndBucketData HistogramBase::GetCountAndBucketData() const {
 
 void HistogramBase::WriteAscii(std::string* output) const {
   base::DictValue graph_dict = ToGraphDict();
-  output->append(*graph_dict.FindString("header"));
+  output->append(*graph_dict.FindStr("header"));
   output->append("\n");
-  output->append(*graph_dict.FindString("body"));
+  output->append(*graph_dict.FindStr("body"));
 }
 
 // static
@@ -248,6 +248,19 @@ DurableStringView HistogramBase::GetPermanentName(std::string_view name) {
     it = permanent_names->emplace_hint(it, name);
   }
   return DurableStringView(*it);
+}
+
+// static
+std::string_view HistogramBase::MapHistogramName(
+    std::string_view histogram_name,
+    int* flags,
+    const NameMapper& mapper) {
+  std::string_view name_to_use =
+      mapper ? mapper.Run(histogram_name, *flags) : histogram_name;
+  // The exemption only matters to `mapper`; clear it so histograms in this
+  // process never carry it.
+  *flags &= ~kExemptFromNameMappingFlag;
+  return name_to_use;
 }
 
 }  // namespace base

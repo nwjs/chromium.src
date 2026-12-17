@@ -132,6 +132,24 @@ blink::mojom::WebBluetoothResult TranslateGATTErrorAndRecord(
 // the maximum device name length is 248 bytes (UTF-8 encoded).
 constexpr size_t kMaxLengthForDeviceName = 248;
 
+// Default ATT_MTU before any MTU exchange (Bluetooth Core Spec, Vol 3, Part G,
+// Section 5.2.1) and the size of the ATT Write Command header.
+constexpr uint16_t kDefaultAttMtu = 23;
+constexpr uint16_t kAttWriteCommandHeaderSize = 3;
+
+// Derives maxWriteWithoutResponseSize (ATT_MTU - 3) from the negotiated ATT_MTU
+// reported by the platform, falling back to the default ATT_MTU when the
+// platform does not expose a value.
+uint16_t MaxWriteWithoutResponseSizeFromMtu(std::optional<uint16_t> mtu) {
+  uint16_t effective_mtu =
+      std::max(mtu.value_or(kDefaultAttMtu), kDefaultAttMtu);
+  return effective_mtu - kAttWriteCommandHeaderSize;
+}
+
+// maxWriteWithoutResponseSize before the negotiated ATT_MTU is known.
+const uint16_t kDefaultMaxWriteWithoutResponseSize =
+    kDefaultAttMtu - kAttWriteCommandHeaderSize;
+
 bool IsValidFilter(const blink::mojom::WebBluetoothLeScanFilterPtr& filter) {
   // At least one member needs to be present.
   if (!filter->name && !filter->name_prefix && !filter->services &&
@@ -438,6 +456,13 @@ bool WebBluetoothServiceImpl::Bind(
 WebBluetoothServiceImpl::~WebBluetoothServiceImpl() {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
 
+  // Stop observing WebContents and BluetoothDelegate before tearing down
+  // controllers or members. Closing UI (such as the chooser or scanning prompt)
+  // can synchronously fire visibility, focus, or permission callbacks that
+  // would otherwise re-enter `this` during destruction.
+  Observe(nullptr);
+  observer_.Reset();
+
 #if PAIR_BLUETOOTH_ON_DEMAND()
   // Destroy the pairing manager before releasing the adapter to give it an
   // opportunity to cancel pairing operations that are in progress.
@@ -446,9 +471,10 @@ WebBluetoothServiceImpl::~WebBluetoothServiceImpl() {
 
   BluetoothAdapterFactoryWrapper::Get().ReleaseAdapter(this);
 
-  // Force destructor of device_scanning_prompt_controller_ happening before
-  // members destruction stage to prevent use-after-free accessing
-  // scanning_clients_.empty().
+  // Reset before member destruction since its destructor calls back into `this`
+  // via WeakPtr and accesses `scanning_clients_`. `device_chooser_controller_`
+  // can rely on normal member destruction because WeakPtrs and observers are
+  // already cleared by then.
   device_scanning_prompt_controller_.reset();
 }
 
@@ -532,7 +558,7 @@ void WebBluetoothServiceImpl::OnBluetoothScanningPromptEvent(
     BluetoothDelegate* delegate =
         GetContentClient()->browser()->GetBluetoothDelegate();
     if (delegate) {
-      delegate->BlockBluetoothScanning(web_contents()->GetBrowserContext(),
+      delegate->BlockBluetoothScanning(render_frame_host().GetBrowserContext(),
                                        requesting_origin, embedding_origin);
     }
   } else if (event == BluetoothScanningPrompt::Event::kCanceled) {
@@ -809,6 +835,19 @@ void WebBluetoothServiceImpl::NotifyCharacteristicValueChanged(
   }
 }
 
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_CHROMEOS) || \
+    BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+void WebBluetoothServiceImpl::DeviceMTUChanged(BluetoothAdapter* adapter,
+                                               BluetoothDevice* device,
+                                               uint16_t mtu) {
+  // MTU is per-connection, so notify the server client for this device if this
+  // frame holds a connection to it.
+  connected_devices_->NotifyMaxWriteWithoutResponseSizeChanged(
+      device->GetAddress(), MaxWriteWithoutResponseSizeFromMtu(mtu));
+}
+#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_APPLE) ||
+        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+
 void WebBluetoothServiceImpl::GetAvailability(
     GetAvailabilityCallback callback) {
   if (GetBluetoothAllowed() != blink::mojom::WebBluetoothResult::SUCCESS) {
@@ -964,7 +1003,8 @@ void WebBluetoothServiceImpl::RemoteServerConnect(
     // Return BLUETOOTH_NOT_ALLOWED (which maps to a spec-compliant
     // NetworkError) when permission is denied.
     std::move(callback).Run(
-        blink::mojom::WebBluetoothResult::BLUETOOTH_NOT_ALLOWED);
+        blink::mojom::WebBluetoothResult::BLUETOOTH_NOT_ALLOWED,
+        kDefaultMaxWriteWithoutResponseSize);
     return;
   }
 
@@ -982,7 +1022,8 @@ void WebBluetoothServiceImpl::RemoteServerConnect(
   }
   if (!is_connect_allowed) {
     std::move(callback).Run(
-        blink::mojom::WebBluetoothResult::GATT_NOT_AUTHORIZED);
+        blink::mojom::WebBluetoothResult::GATT_NOT_AUTHORIZED,
+        kDefaultMaxWriteWithoutResponseSize);
     return;
   }
 
@@ -990,13 +1031,16 @@ void WebBluetoothServiceImpl::RemoteServerConnect(
 
   if (query_result.outcome != CacheQueryOutcome::kSuccess) {
     RecordConnectGATTOutcome(query_result.outcome);
-    std::move(callback).Run(query_result.GetWebResult());
+    std::move(callback).Run(query_result.GetWebResult(),
+                            kDefaultMaxWriteWithoutResponseSize);
     return;
   }
 
   if (connected_devices_->IsConnectedToDeviceWithId(device_id)) {
     DVLOG(1) << "Already connected.";
-    std::move(callback).Run(blink::mojom::WebBluetoothResult::SUCCESS);
+    std::move(callback).Run(
+        blink::mojom::WebBluetoothResult::SUCCESS,
+        MaxWriteWithoutResponseSizeFromMtu(query_result.device->GetMtu()));
     return;
   }
 
@@ -1643,6 +1687,12 @@ void WebBluetoothServiceImpl::RequestScanningStart(
   CHECK(!render_frame_host().IsNestedWithinFencedFrame(),
         base::NotFatalUntil::M160);
 
+  blink::mojom::WebBluetoothResult allowed_result = GetBluetoothAllowed();
+  if (allowed_result != blink::mojom::WebBluetoothResult::SUCCESS) {
+    std::move(callback).Run(allowed_result);
+    return;
+  }
+
   const url::Origin requesting_origin = origin();
   const url::Origin embedding_origin =
       render_frame_host().GetMainFrame()->GetLastCommittedOrigin();
@@ -1931,13 +1981,14 @@ void WebBluetoothServiceImpl::RequestDeviceImpl(
     return;
   }
 
+  const uint64_t request_id = ++device_chooser_request_id_;
   device_chooser_controller_ =
       std::make_unique<BluetoothDeviceChooserController>(
           this, render_frame_host(), std::move(adapter));
   device_chooser_controller_->GetDevice(
-      std::move(options),
-      base::BindOnce(&WebBluetoothServiceImpl::OnGetDevice,
-                     weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
+      std::move(options), base::BindOnce(&WebBluetoothServiceImpl::OnGetDevice,
+                                         weak_ptr_factory_.GetWeakPtr(),
+                                         request_id, std::move(callback)));
 }
 
 void WebBluetoothServiceImpl::GetDevicesImpl(
@@ -2153,11 +2204,26 @@ void WebBluetoothServiceImpl::RemoteServerGetPrimaryServicesImpl(
 }
 
 void WebBluetoothServiceImpl::OnGetDevice(
+    uint64_t request_id,
     RequestDeviceCallback callback,
     blink::mojom::WebBluetoothResult result,
     blink::mojom::WebBluetoothRequestDeviceOptionsPtr options,
     const std::string& device_address) {
-  device_chooser_controller_.reset();
+  // Only reset `device_chooser_controller_` if it still belongs to this
+  // request so a delayed callback from a superseded RequestDevice() call does
+  // not dismiss a newer active chooser. Destroying the chooser controller may
+  // synchronously destroy the hosting WebContents (and therefore `this`), so
+  // guard with a WeakPtr.
+  if (device_chooser_controller_ && request_id == device_chooser_request_id_) {
+    base::WeakPtr<WebBluetoothServiceImpl> weak_this =
+        weak_ptr_factory_.GetWeakPtr();
+    device_chooser_controller_.reset();
+    if (!weak_this) {
+      // `this` and `receiver_` were destroyed during controller teardown.
+      // Return before accessing `render_frame_host()` or other members.
+      return;
+    }
+  }
 
   if (!render_frame_host().IsActive()) {
     std::move(callback).Run(
@@ -2218,22 +2284,34 @@ void WebBluetoothServiceImpl::OnCreateGATTConnection(
           blink::features::kWebBluetoothCancelConnect) &&
       pending_connection_device_ids_.erase(device_id) == 0) {
     std::move(callback).Run(
-        blink::mojom::WebBluetoothResult::CONNECT_CONN_FAILED);
+        blink::mojom::WebBluetoothResult::CONNECT_CONN_FAILED,
+        kDefaultMaxWriteWithoutResponseSize);
     return;
   }
   if (error_code.has_value()) {
-    std::move(callback).Run(TranslateConnectErrorAndRecord(error_code.value()));
+    std::move(callback).Run(TranslateConnectErrorAndRecord(error_code.value()),
+                            kDefaultMaxWriteWithoutResponseSize);
     return;
   }
   RecordConnectGATTOutcome(UMAConnectGATTOutcome::kSuccess);
 
+  // Establish the initial maxWriteWithoutResponseSize from the ATT_MTU the
+  // platform currently reports for the device, if any. Later changes are
+  // pushed via DeviceMTUChanged where supported.
+  BluetoothDevice* device = GetCachedDevice(device_id);
+  const uint16_t max_write_without_response_size =
+      MaxWriteWithoutResponseSizeFromMtu(device ? device->GetMtu()
+                                                : std::nullopt);
+
   if (connected_devices_->IsConnectedToDeviceWithId(device_id)) {
     DVLOG(1) << "Already connected.";
-    std::move(callback).Run(blink::mojom::WebBluetoothResult::SUCCESS);
+    std::move(callback).Run(blink::mojom::WebBluetoothResult::SUCCESS,
+                            max_write_without_response_size);
     return;
   }
 
-  std::move(callback).Run(blink::mojom::WebBluetoothResult::SUCCESS);
+  std::move(callback).Run(blink::mojom::WebBluetoothResult::SUCCESS,
+                          max_write_without_response_size);
   connected_devices_->Insert(device_id, std::move(connection),
                              std::move(client));
 }

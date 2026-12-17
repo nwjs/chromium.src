@@ -4,7 +4,9 @@
 
 #include "components/private_insights/private_insights_service.h"
 
+#include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -12,7 +14,6 @@
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
-#include "base/i18n/time_formatting.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
 #include "base/sequence_checker.h"
@@ -21,6 +22,7 @@
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "components/metrics/metrics_pref_names.h"
+#include "components/metrics/server_urls.h"
 #include "components/prefs/pref_service.h"
 #include "components/private_insights/fcp_event_publisher.h"
 #include "components/private_insights/fcp_files.h"
@@ -28,6 +30,9 @@
 #include "components/private_insights/fcp_http_client.h"
 #include "components/private_insights/fcp_log_manager.h"
 #include "components/private_insights/fcp_simple_task_environment.h"
+#include "components/private_insights/populations/pending_events_batch.h"
+#include "components/private_insights/populations/population.h"
+#include "components/private_insights/populations/typed_population.h"
 #include "components/private_insights/private_insights_features.h"
 #include "components/version_info/version_info.h"
 #include "google_apis/google_api_keys.h"
@@ -35,10 +40,15 @@
 #include "third_party/abseil-cpp/absl/status/statusor.h"
 #include "third_party/federated_compute/src/fcp/client/example_query_result.pb.h"
 #include "third_party/federated_compute/src/fcp/client/fl_runner.h"
+#include "url/gurl.h"
 
 namespace private_insights {
 
 namespace {
+
+// Histogram names under `kPopulationHistogramPrefix`.
+constexpr char kContextualCueEventsHistogramName[] = "ContextualCueEvents";
+constexpr char kStorageAccessEventsHistogramName[] = "StorageAccessEvents";
 
 PrivateInsightsService::FederatedComputationResult
 ParseFederatedComputationResult(
@@ -111,9 +121,29 @@ PrivateInsightsService::PrivateInsightsService(
     scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory)
     : local_state_(local_state),
       profile_dir_(profile_dir),
-      contextual_cue_events_(kContextualCueEventsHistogramPrefix) {
+      contextual_cue_events_(base::StrCat(
+          {kPopulationHistogramPrefix, kContextualCueEventsHistogramName})) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(local_state_);
+
+  // `kPrivateInsightsUploadTaskPipeline` only selects Contextual Cues' upload
+  // path. Read once here so a mid-session flip cannot strand events.
+  if (base::FeatureList::IsEnabled(kPrivateInsightsUploadTaskPipeline)) {
+    auto contextual_cue_population =
+        std::make_unique<TypedPopulation<events::ContextualCueLogEvent>>(
+            kContextualCueEventsHistogramName, kFcpPopulationNameContextualCues,
+            kMaxContextualCueEvents);
+    contextual_cue_population_ = contextual_cue_population.get();
+    RegisterPopulation(std::move(contextual_cue_population));
+  }
+  if (base::FeatureList::IsEnabled(kPrivateInsightsStorageAccess)) {
+    auto storage_access_population =
+        std::make_unique<TypedPopulation<events::StorageAccessLogEvent>>(
+            kStorageAccessEventsHistogramName, kFcpPopulationNameStorageAccess,
+            kMaxStorageAccessEvents);
+    storage_access_population_ = storage_access_population.get();
+    RegisterPopulation(std::move(storage_access_population));
+  }
 
   base::FilePath private_insights_dir =
       profile_dir_.AppendASCII("PrivateInsights");
@@ -173,45 +203,79 @@ void PrivateInsightsService::Start() {
 void PrivateInsightsService::Stop() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   upload_timer_.Stop();
+  // End any round in progress so nothing new is uploaded after, e.g., the
+  // user turns off metrics reporting. An upload already posted completes.
+  upload_round_.clear();
+  legacy_upload_in_round_ = false;
 }
 
 void PrivateInsightsService::Shutdown() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  base::UmaHistogramCounts100(
-      kContextualCueEventsLoggingOnShutdownCountHistogram,
-      static_cast<int>(contextual_cue_events_.size()));
+  for (const auto& population : populations_) {
+    population->OnShutdown();
+  }
+  if (!contextual_cue_population_) {
+    // Same name `TypedPopulation::OnShutdown()` derives.
+    base::UmaHistogramCounts100(
+        base::StrCat({kPopulationHistogramPrefix,
+                      kContextualCueEventsHistogramName,
+                      ".Logging.OnShutdownCount"}),
+        static_cast<int>(contextual_cue_events_.size()));
+  }
   Stop();
+}
+
+void PrivateInsightsService::SetStorageAccessPermissionCallback(
+    StorageAccessPermissionCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  storage_access_permission_ = std::move(callback);
+}
+
+bool PrivateInsightsService::IsStorageAccessPermitted() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return storage_access_permission_ && storage_access_permission_.Run();
+}
+
+void PrivateInsightsService::DropPendingStorageAccessEvents() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (storage_access_population_ &&
+      storage_access_population_->pending_event_count() > 0) {
+    // The batch is destroyed without being requeued.
+    storage_access_population_->TakePendingEvents();
+  }
+}
+
+void PrivateInsightsService::RegisterPopulation(
+    std::unique_ptr<Population> population) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK(population);
+  populations_.push_back(std::move(population));
 }
 
 void PrivateInsightsService::LogContextualCueEvent(
     events::ContextualCueLogEvent event) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (contextual_cue_population_) {
+    contextual_cue_population_->LogEvent(std::move(event));
+    return;
+  }
   contextual_cue_events_.Push(std::move(event), kMaxContextualCueEvents.Get());
 }
 
-// static
-template <typename EventProto>
-void PrivateInsightsService::SerializeEventsToQueryResult(
-    const typename EventQueue<EventProto>::Entries& events,
-    fcp::client::ExampleQueryResult* query_result) {
-  CHECK(query_result);
-
-  query_result->set_result_source(
-      fcp::client::ExampleQueryResult::PRIVATE_LOGGER);
-  query_result->mutable_stats()->set_output_rows_count(
-      static_cast<int32_t>(events.size()));
-
-  auto* proto_values =
-      (*query_result->mutable_vector_data()->mutable_vectors())["entry"]
-          .mutable_bytes_values();
-  auto* time_values =
-      (*query_result->mutable_vector_data()
-            ->mutable_vectors())["confidential_compute_event_time"]
-          .mutable_string_values();
-  for (const auto& entry : events) {
-    proto_values->add_value(entry.event.SerializeAsString());
-    time_values->add_value(base::TimeFormatAsIso8601(entry.timestamp));
+void PrivateInsightsService::LogStorageAccessEvent(
+    events::StorageAccessLogEvent event) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (storage_access_population_ && IsStorageAccessPermitted()) {
+    storage_access_population_->LogEvent(std::move(event));
   }
+}
+
+const PrivateInsightsService::ContextualCueEventQueue&
+PrivateInsightsService::ContextualCueEventsForTesting() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return contextual_cue_population_
+             ? contextual_cue_population_->queue_for_testing()  // IN-TEST
+             : contextual_cue_events_;
 }
 
 PrivateInsightsService::UploadTask::UploadTask() = default;
@@ -220,32 +284,15 @@ PrivateInsightsService::UploadTask&
 PrivateInsightsService::UploadTask::operator=(UploadTask&&) = default;
 PrivateInsightsService::UploadTask::~UploadTask() = default;
 
-template <typename EventProto>
 PrivateInsightsService::UploadTask PrivateInsightsService::MakeUploadTask(
-    EventQueue<EventProto>& queue,
-    std::string population_name,
-    int max_events) {
+    Population& population) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   UploadTask task;
   task.task_env = fcp_task_env_;
-  task.server_uri = kFcpServerUri.Get();
-  task.population_name = std::move(population_name);
+  task.server_uri = GetServerUri();
+  task.population_name = population.population_name();
   task.trigger_time = base::TimeTicks::Now();
-
-  // The requeue callback holds a WeakPtr to the queue, so it is a no-op if the
-  // queue (and the service that owns it) is gone by the time the upload
-  // completes. (`base::BindOnce` only cancels on an invalidated WeakPtr for
-  // member function targets, so the lambda checks it explicitly.)
-  task.batch = std::make_unique<TypedPendingEventsBatch<EventProto>>(
-      queue.TakeAll(),
-      base::BindOnce(
-          [](base::WeakPtr<EventQueue<EventProto>> queue, int max_events,
-             typename EventQueue<EventProto>::Entries events) {
-            if (queue) {
-              queue->Requeue(std::move(events), max_events);
-            }
-          },
-          queue.GetWeakPtr(), max_events));
+  task.batch = population.TakePendingEvents();
   return task;
 }
 
@@ -257,22 +304,63 @@ void PrivateInsightsService::TriggerUpload() {
     return;
   }
 
-  if (base::FeatureList::IsEnabled(kPrivateInsightsUploadTaskPipeline)) {
-    TriggerUploadTask();
-    return;
+  DCHECK(upload_round_.empty());
+  DCHECK(!legacy_upload_in_round_);
+  for (size_t i = 0; i < populations_.size(); ++i) {
+    if (populations_[i]->pending_event_count() > 0) {
+      upload_round_.push_back(i);
+    }
   }
-
-  ContextualCueEventQueue::Entries pending_events =
-      contextual_cue_events_.TakeAll();
-  if (pending_events.empty()) {
+  legacy_upload_in_round_ =
+      !contextual_cue_population_ && !contextual_cue_events_.empty();
+  if (upload_round_.empty() && !legacy_upload_in_round_) {
     base::UmaHistogramEnumeration(kTriggerUploadOutcomeHistogram,
                                   TriggerUploadOutcome::kSkippedNoData);
     return;
   }
+  round_task_posted_ = false;
+  UploadNextInRound();
+}
+
+void PrivateInsightsService::UploadNextInRound() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  DCHECK(!is_upload_running_);
+  while (!upload_round_.empty()) {
+    Population& population = *populations_[upload_round_.front()];
+    upload_round_.pop_front();
+    // Last check before the batch leaves the main sequence: consent may have
+    // been withdrawn since the events were logged.
+    if (&population == storage_access_population_.get() &&
+        !IsStorageAccessPermitted()) {
+      DropPendingStorageAccessEvents();
+      continue;
+    }
+    UploadPopulation(population);
+    if (is_upload_running_) {
+      return;  // Continues from OnUploadTaskComplete().
+    }
+    // Nothing was posted for this population (no server URI); try the next.
+  }
+  if (legacy_upload_in_round_) {
+    legacy_upload_in_round_ = false;
+    UploadLegacyContextualCues();
+  }
+}
+
+void PrivateInsightsService::UploadLegacyContextualCues() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  DCHECK(!is_upload_running_);
+  ContextualCueEventQueue::Entries pending_events =
+      contextual_cue_events_.TakeAll();
+  DCHECK(!pending_events.empty());
 
   fcp_task_env_->result().Clear();
   SerializeEventsToQueryResult<events::ContextualCueLogEvent>(
       pending_events, &fcp_task_env_->result());
+
+  // Resolve the server URI on this sequence so that the test override and the
+  // resource bundle lookup are never read from the thread pool.
+  std::string server_uri = GetServerUri();
 
   is_upload_running_ = true;
   base::ThreadPool::PostTaskAndReplyWithResult(
@@ -281,7 +369,7 @@ void PrivateInsightsService::TriggerUpload() {
        base::TaskPriority::BEST_EFFORT,
        base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
       base::BindOnce(&PrivateInsightsService::UploadBlocking, fcp_task_env_,
-                     base::TimeTicks::Now()),
+                     std::move(server_uri), base::TimeTicks::Now()),
       base::BindOnce(&PrivateInsightsService::OnUploadComplete,
                      weak_ptr_factory_.GetWeakPtr(),
                      std::move(pending_events)));
@@ -294,10 +382,10 @@ void PrivateInsightsService::TriggerUpload() {
 PrivateInsightsService::FederatedComputationResult
 PrivateInsightsService::UploadBlocking(
     scoped_refptr<FcpSimpleTaskEnvironment> task_env,
+    std::string server_uri,
     base::TimeTicks trigger_time) {
   base::UmaHistogramTimes(kUploadPendingTimeHistogram,
                           base::TimeTicks::Now() - trigger_time);
-  const std::string server_uri = kFcpServerUri.Get();
   if (server_uri.empty()) {
     return {
         .outcome = FederatedComputationOutcome::kErrorNoServerUri,
@@ -317,7 +405,7 @@ PrivateInsightsService::UploadBlocking(
       .files = &fcp_files,
       .log_manager = &fcp_log_manager,
       .flags = &fcp_flags,
-      .federated_service_uri = server_uri,
+      .federated_service_uri = std::move(server_uri),
       .api_key = google_apis::GetAPIKey(),
       .population_name = kFcpPopulationNameContextualCues.Get(),
   };
@@ -332,24 +420,18 @@ PrivateInsightsService::UploadBlocking(
   return result;
 }
 
-void PrivateInsightsService::TriggerUploadTask() {
+void PrivateInsightsService::UploadPopulation(Population& population) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(!is_upload_running_);
 
-  // TODO(b/574637098): Iterate over registered populations instead of
-  // hard-coding Contextual Cues once the population registry lands.
-  UploadTask task = MakeUploadTask(contextual_cue_events_,
-                                   kFcpPopulationNameContextualCues.Get(),
-                                   kMaxContextualCueEvents.Get());
-  if (task.batch->size() == 0) {
-    base::UmaHistogramEnumeration(kTriggerUploadOutcomeHistogram,
-                                  TriggerUploadOutcome::kSkippedNoData);
-    return;
-  }
+  UploadTask task = MakeUploadTask(population);
+  DCHECK_GT(task.batch->size(), 0u);
   if (task.server_uri.empty()) {
-    // Misconfiguration; nothing can be uploaded. Record same federated
+    // Misconfiguration; nothing can be uploaded. Record the same federated
     // computation outcome the original path reports from the thread pool, and
-    // drop the batch (the original path doesn't requeue in this case either).
+    // drop the batch: `task` goes out of scope here without `Requeue()` being
+    // called, so the events it took from the population are destroyed with it
+    // (the original path doesn't requeue in this case either).
     base::UmaHistogramEnumeration(kTriggerUploadOutcomeHistogram,
                                   TriggerUploadOutcome::kSkippedNoServerUri);
     base::UmaHistogramEnumeration(
@@ -368,14 +450,19 @@ void PrivateInsightsService::TriggerUploadTask() {
       base::BindOnce(&PrivateInsightsService::OnUploadTaskComplete,
                      weak_ptr_factory_.GetWeakPtr()));
 
-  base::UmaHistogramEnumeration(kTriggerUploadOutcomeHistogram,
-                                TriggerUploadOutcome::kTaskPosted);
+  // One `kTaskPosted` per round. The legacy upload records its own, so when
+  // it is part of the round it provides the sample.
+  if (!round_task_posted_ && !legacy_upload_in_round_) {
+    base::UmaHistogramEnumeration(kTriggerUploadOutcomeHistogram,
+                                  TriggerUploadOutcome::kTaskPosted);
+  }
+  round_task_posted_ = true;
 }
 
 // static
 PrivateInsightsService::UploadTaskResult PrivateInsightsService::RunUploadTask(
     UploadTask task) {
-  DCHECK(!task.server_uri.empty());  // Checked in TriggerUploadTask().
+  DCHECK(!task.server_uri.empty());  // Checked in UploadPopulation().
   base::UmaHistogramTimes(kUploadPendingTimeHistogram,
                           base::TimeTicks::Now() - task.trigger_time);
 
@@ -457,6 +544,28 @@ void PrivateInsightsService::SetRunFederatedComputationForTesting(  // IN-TEST
                  &PrivateInsightsService::RunFederatedComputation);
 }
 
+// static
+std::string PrivateInsightsService::GetServerUri() {
+  if (const auto& server_uri_override = GetServerUriOverride();
+      server_uri_override.has_value()) {
+    return *server_uri_override;
+  }
+  const GURL url = metrics::GetFcpServerUrl();
+  return url.is_valid() ? url.spec() : std::string();
+}
+
+// static
+std::optional<std::string>& PrivateInsightsService::GetServerUriOverride() {
+  static base::NoDestructor<std::optional<std::string>> server_uri_override;
+  return *server_uri_override;
+}
+
+// static
+void PrivateInsightsService::SetServerUriForTesting(  // IN-TEST
+    std::optional<std::string> server_uri) {
+  GetServerUriOverride() = std::move(server_uri);
+}
+
 void PrivateInsightsService::OnUploadComplete(
     ContextualCueEventQueue::Entries pending_events,
     FederatedComputationResult result) {
@@ -500,6 +609,7 @@ void PrivateInsightsService::OnUploadTaskComplete(
     // guarantees of FCP.
     upload_result.task.batch->Requeue();
   }
+  UploadNextInRound();
 }
 
 // static

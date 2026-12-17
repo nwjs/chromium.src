@@ -69,6 +69,7 @@ import org.chromium.components.data_sharing.configs.DataSharingUiConfig;
 import org.chromium.components.data_sharing.configs.DataSharingUiConfig.DataSharingUserAction;
 import org.chromium.components.tab_group_sync.EitherId.EitherGroupId;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
+import org.chromium.components.tab_group_sync.OpeningSource;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
@@ -470,7 +471,8 @@ public class DataSharingTabManager {
      * @param group The copy of the sync group. May not be part of the current tab model.
      */
     void displayTabGroupUi(SavedTabGroup group) {
-        mDataSharingTabGroupsDelegate.openTabGroup(assumeNonNull(group.localId).tabGroupId);
+        mDataSharingTabGroupsDelegate.openTabGroup(
+                assumeNonNull(group.localId).tabGroupId.getToken());
     }
 
     /**
@@ -506,7 +508,7 @@ public class DataSharingTabManager {
             @WindowId
             int windowId =
                     mDataSharingTabGroupsDelegate.findWindowIdForTabGroup(
-                            syncGroup.localId.tabGroupId);
+                            syncGroup.localId.tabGroupId.getToken());
             DataSharingUIDelegate uiDelegate = getUiDelegate();
             if (windowId == INVALID_WINDOW_ID || uiDelegate == null) return false;
 
@@ -527,7 +529,8 @@ public class DataSharingTabManager {
                 (tabGroupUiActionHandler) -> {
                     // Note: This does not switch the active tab to the opened tab.
                     String syncId = assertNonNull(group.syncId);
-                    tabGroupUiActionHandler.openTabGroup(syncId);
+                    tabGroupUiActionHandler.openTabGroup(
+                            syncId, OpeningSource.OPENED_FROM_REVISIT_UI);
                     DataSharingMetrics.recordJoinActionFlowState(
                             DataSharingMetrics.JoinActionStateAndroid.LOCAL_TAB_GROUP_ADDED);
                     SavedTabGroup savedTabGroup =

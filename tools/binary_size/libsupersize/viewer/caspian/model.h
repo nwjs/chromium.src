@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "third_party/abseil-cpp/absl/container/inlined_vector.h"
-#include "third_party/jsoncpp/source/include/json/json.h"
+#include "third_party/jsoncpp/src/include/json/json.h"
 #include "tools/binary_size/libsupersize/viewer/caspian/grouped_path.h"
 
 // Copied from representation in tools/binary_size/libsupersize/models.py
@@ -59,6 +59,10 @@ enum class DiffStatus : uint8_t {
   kRemoved = 3,
 };
 
+inline bool IsUnifiedDiff(std::string_view text) {
+  return text.starts_with("--- ");
+}
+
 class SymbolFlag {
  public:
   static const int32_t kAnonymous = 1;
@@ -97,6 +101,7 @@ class BaseSymbol {
   virtual int32_t Padding() const = 0;
   virtual int32_t Address() const = 0;
   virtual int32_t Flags() const = 0;
+  virtual int32_t RelocationCount() const = 0;
 
   virtual std::string_view FullName() const = 0;
   // Derived from |full_name|. Generated lazily and cached.
@@ -116,7 +121,7 @@ class BaseSymbol {
   virtual float Pss() const = 0;
   virtual float PssWithoutPadding() const = 0;
   virtual float PaddingPss() const = 0;
-  virtual float BeforePss() const = 0;
+  virtual float RelocationPss() const = 0;
 
   virtual DiffStatus GetDiffStatus() const = 0;
 
@@ -190,6 +195,7 @@ class Symbol : public BaseSymbol {
   int32_t Padding() const override;
   int32_t Address() const override;
   int32_t Flags() const override;
+  int32_t RelocationCount() const override;
 
   std::string_view FullName() const override;
   // Derived from |full_name|. Generated lazily and cached.
@@ -209,7 +215,7 @@ class Symbol : public BaseSymbol {
   float Pss() const override;
   float PssWithoutPadding() const override;
   float PaddingPss() const override;
-  float BeforePss() const override;
+  float RelocationPss() const override;
 
   DiffStatus GetDiffStatus() const override;
 
@@ -217,6 +223,7 @@ class Symbol : public BaseSymbol {
   int32_t size_ = 0;
   int32_t flags_ = 0;
   int32_t padding_ = 0;
+  int32_t relocation_count_ = 0;
   SectionId section_id_ = SectionId::kNone;
   std::string_view full_name_;
   // Derived lazily
@@ -250,6 +257,7 @@ class DeltaSymbol : public BaseSymbol {
   int32_t Padding() const override;
   int32_t Address() const override;
   int32_t Flags() const override;
+  int32_t RelocationCount() const override;
 
   std::string_view FullName() const override;
   // Derived from |full_name|. Generated lazily and cached.
@@ -269,12 +277,14 @@ class DeltaSymbol : public BaseSymbol {
   float Pss() const override;
   float PssWithoutPadding() const override;
   float PaddingPss() const override;
-  float BeforePss() const override;
+  float RelocationPss() const override;
 
   DiffStatus GetDiffStatus() const override;
 
   const Symbol* Before() const { return before_; }
   const Symbol* After() const { return after_; }
+
+  std::string* disassembly_ = nullptr;
 
  private:
   const Symbol* before_ = nullptr;
@@ -285,7 +295,10 @@ std::ostream& operator<<(std::ostream& os, const Symbol& sym);
 
 struct BaseSizeInfo {
   BaseSizeInfo();
-  BaseSizeInfo(const BaseSizeInfo&);
+  BaseSizeInfo(const BaseSizeInfo&) = delete;
+  BaseSizeInfo& operator=(const BaseSizeInfo&) = delete;
+  BaseSizeInfo(BaseSizeInfo&&);
+  BaseSizeInfo& operator=(BaseSizeInfo&&);
   virtual ~BaseSizeInfo();
   virtual bool IsSparse() const = 0;
 
@@ -342,8 +355,10 @@ struct DeltaSizeInfo : BaseSizeInfo {
                 const std::vector<std::string>* removed_sources_in,
                 const std::vector<std::string>* added_sources_in);
   ~DeltaSizeInfo() override;
-  DeltaSizeInfo(const DeltaSizeInfo&);
-  DeltaSizeInfo& operator=(const DeltaSizeInfo&);
+  DeltaSizeInfo(const DeltaSizeInfo&) = delete;
+  DeltaSizeInfo& operator=(const DeltaSizeInfo&) = delete;
+  DeltaSizeInfo(DeltaSizeInfo&&);
+  DeltaSizeInfo& operator=(DeltaSizeInfo&&);
   bool IsSparse() const override;
 
   using Results = std::array<int32_t, 4>;
@@ -393,7 +408,7 @@ struct NodeStats {
   NodeStats(NodeStats&&);
   NodeStats& operator=(NodeStats&&);
   ~NodeStats();
-  void AddSymbol(const BaseSymbol& symbol);
+  void AddSymbol(const BaseSymbol& symbol, bool relocations_mode);
   bool HasSection(SectionId section) const;
   void WriteIntoJson(const JsonWriteOptions& opts, Json::Value* out) const;
   NodeStats& operator+=(const NodeStats& other);

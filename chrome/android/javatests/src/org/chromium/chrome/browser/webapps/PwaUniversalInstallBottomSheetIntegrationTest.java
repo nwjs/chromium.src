@@ -15,7 +15,7 @@ import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.hamcrest.Matchers.not;
 
 import static org.chromium.base.ThreadUtils.runOnUiThreadBlocking;
-import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
 
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -25,6 +25,7 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.filters.SmallTest;
 
 import org.junit.After;
+import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -477,6 +478,52 @@ public class PwaUniversalInstallBottomSheetIntegrationTest {
     @Test
     @SmallTest
     @Feature({"PwaUniversalInstall"})
+    // Test clicking Create shortcut after timeout before the app type check completes.
+    public void testAddShortcutBeforeAppCheckCompleteAfterTimeout() throws Exception {
+        HistogramWatcher preFetchWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(HISTOGRAM_TIMOUT_WITH_APP_TYPE)
+                        .expectNoRecords(HISTOGRAM_DIALOG_TYPE)
+                        .expectIntRecord(
+                                HISTOGRAM_DIALOG_ACTION,
+                                PwaUniversalInstallBottomSheetCoordinator
+                                        .DIALOG_SHOWN_AFTER_TIMEOUT)
+                        .build();
+
+        showPwaUniversalInstallBottomSheet(
+                /* showBeforeAppTypeKnown= */ true, /* webAppAlreadyInstalled= */ false);
+        assertDialogShowsCheckingApp();
+
+        int initialInstallCount = mOnInstallCallback.getCallCount();
+        int currentCallCount = mOnAddShortcutCallback.getCallCount();
+        onView(withId(R.id.arrow_shortcut)).perform(click());
+        mOnAddShortcutCallback.waitForCallback("Shortcut event not signaled", currentCallCount);
+        assertDialogShowing(false);
+
+        preFetchWatcher.assertExpected();
+
+        HistogramWatcher postFetchWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(HISTOGRAM_TIMOUT_WITH_APP_TYPE, AppType.WEBAPK)
+                        .expectIntRecord(HISTOGRAM_DIALOG_TYPE, AppType.WEBAPK)
+                        .expectIntRecord(
+                                HISTOGRAM_DIALOG_ACTION,
+                                PwaUniversalInstallBottomSheetCoordinator.CREATE_SHORTCUT_TO_APP)
+                        .expectAnyRecord(HISTOGRAM_FETCH_TIME_WEBAPK)
+                        .build();
+
+        Pair<Bitmap, Boolean> testIcon = constructTestIconData();
+        simulateAppCheckComplete(AppType.WEBAPK, testIcon.first, testIcon.second);
+        assertDialogShowing(false);
+        Assert.assertEquals(currentCallCount + 1, mOnAddShortcutCallback.getCallCount());
+        Assert.assertEquals(initialInstallCount, mOnInstallCallback.getCallCount());
+
+        postFetchWatcher.assertExpected();
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"PwaUniversalInstall"})
     @DisableFeatures({WebappsFeatureMap.ALWAYS_SHOW_INSTALL_DISAMBIGUATION_DIALOG})
     // Test that our dialog does not show if web app type of Shortcut becomes known before opening.
     public void testTypeShortcutSkipsDialog() throws Exception {
@@ -741,7 +788,7 @@ public class PwaUniversalInstallBottomSheetIntegrationTest {
     private void assertDialogShowing(boolean expectShowing) {
         String dialogTitle = "Install and create shortcut";
         if (expectShowing) {
-            onViewWaiting(withText(dialogTitle)).check(matches(isDisplayed()));
+            waitForView(withText(dialogTitle));
         } else {
             onView(withText(dialogTitle)).check(doesNotExist());
         }

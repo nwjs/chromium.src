@@ -27,6 +27,7 @@
 #include "chrome/browser/ui/webui/signin/history_sync_optin_service.h"
 #include "chrome/browser/ui/webui/signin/history_sync_optin_service_factory.h"
 #include "chrome/browser/ui/webui/signin/profile_customization_ui.h"
+#include "chrome/browser/ui/webui/signin/signin_url_utils.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/prefs/pref_service.h"
@@ -64,8 +65,6 @@ class SigninInterceptFirstRunExperienceDialog::
       signin::SigninChoiceCallback on_account_management_screen_closed)
       override;
   void FinishFlowWithoutHistorySyncOptin() override;
-  void ShowSignInCelebration(
-      base::OnceClosure celebration_finished) override;
 
   HistorySyncOptinHelper::FlowCompletedCallback
   MoveHistorySyncOptinCompletionCallback();
@@ -105,14 +104,6 @@ void SigninInterceptFirstRunExperienceDialog::
         signin::SigninChoiceCallback on_account_management_screen_closed) {
   // This flow marks the management as approved and does not invoke this
   // method.
-  NOTREACHED();
-}
-
-void SigninInterceptFirstRunExperienceDialog::
-    InterceptHistorySyncOptinHelperDelegate::ShowSignInCelebration(
-        base::OnceClosure celebration_finished) {
-  // The celebration screen is not available for the sign-in intercept access
-  // point.
   NOTREACHED();
 }
 
@@ -397,8 +388,7 @@ void SigninInterceptFirstRunExperienceDialog::DoProfileCustomization() {
     // pass it to `ProfileCustomizationUI::Initialize()`.
     SetDialogDelegate(
         SigninViewControllerDelegate::CreateProfileCustomizationDelegate(
-            browser_, /*is_local_profile_creation=*/false,
-            /*show_profile_switch_iph=*/true,
+            browser_, ProfileCustomizationStyle::kSignedInProfileCreation,
             // TODO(crbug.com/351333491) Clarify if we want the IPH when a new
             // profile is created following a context-signin.
             /*show_supervised_user_iph=*/false));
@@ -431,8 +421,10 @@ void SigninInterceptFirstRunExperienceDialog::PreloadProfileCustomizationUI() {
           browser_->GetProfile(),
           content::SiteInstance::Create(browser_->GetProfile())));
   profile_customization_preloaded_contents_->GetController().LoadURL(
-      GURL(chrome::kChromeUIProfileCustomizationURL), content::Referrer(),
-      ui::PAGE_TRANSITION_AUTO_TOPLEVEL, std::string());
+      AppendProfileCustomizationQueryParams(
+          GURL(chrome::kChromeUIProfileCustomizationURL),
+          ProfileCustomizationStyle::kSignedInProfileCreation),
+      content::Referrer(), ui::PAGE_TRANSITION_AUTO_TOPLEVEL, std::string());
   ProfileCustomizationUI* web_ui =
       profile_customization_preloaded_contents_->GetWebUI()
           ->GetController()

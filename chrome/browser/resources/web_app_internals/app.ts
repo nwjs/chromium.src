@@ -35,15 +35,14 @@ export class WebAppInternalsAppElement extends CrLitElement {
       debugInfoJson_: {type: String},
       parsedDebugData_: {type: Object},
       query_: {type: String},
-      isIwaPolicyInstallEnabled_: {type: Boolean},
     };
   }
 
-  protected accessor rawDebugData_: string = '';
-  protected accessor debugInfoJson_: string = '';
-  protected accessor parsedDebugData_: DebugData|null = null;
-  protected accessor query_: string = '';
-  protected accessor isIwaPolicyInstallEnabled_: boolean =
+  private accessor rawDebugData_: string = '';
+  private accessor debugInfoJson_: string = '';
+  private accessor parsedDebugData_: DebugData|null = null;
+  private accessor query_: string = '';
+  protected readonly isIwaPolicyInstallEnabled_: boolean =
       loadTimeData.getBoolean('isIwaPolicyInstallEnabled');
 
   private tracker_: EventTracker = new EventTracker();

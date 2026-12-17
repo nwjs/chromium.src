@@ -872,7 +872,7 @@ public class OverlayPanel extends OverlayPanelAnimation
     }
 
     @Override
-    public void onUpOrCancel() {
+    public void onUpOrCancel(long eventTimeMs) {
         handleSwipeEnd();
     }
 
@@ -882,7 +882,7 @@ public class OverlayPanel extends OverlayPanelAnimation
     }
 
     @Override
-    public void click(float x, float y, int buttons, int modifiers) {
+    public void click(float x, float y, int buttons, int modifiers, long eventTimeMs) {
         handleClick(x, y);
     }
 
@@ -988,6 +988,12 @@ public class OverlayPanel extends OverlayPanelAnimation
         if (onLayoutChanged(width, height, visibleViewportOffsetY)) {
             resizePanelContentView();
         }
+    }
+
+    @Override
+    protected void onTopOffsetChanged() {
+        super.onTopOffsetChanged();
+        resizePanelContentView();
     }
 
     /** Resize the panel's ContentView. Apply adjusted bar size to the height. */

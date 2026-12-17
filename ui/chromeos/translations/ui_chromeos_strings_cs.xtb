@@ -78,6 +78,7 @@
 <translation id="1620510694547887537">Kamera</translation>
 <translation id="162175252992296058">portugalština s klávesnicí USA – mezinárodní</translation>
 <translation id="1629521517399325891">Certifikát uživatele pro síťové ověření není k dispozici.</translation>
+<translation id="1639239467298939599">Načítání</translation>
 <translation id="1641780993263690097">čínština (pchin-jin)</translation>
 <translation id="164969095109328410">Zařízení Chrome</translation>
 <translation id="1661207570040737402">Zaplnili jste celé své úložiště Google Workspace na sdíleném disku.</translation>
@@ -240,6 +241,7 @@
 <translation id="2819519502129272135">Synchronizace souborů je vypnutá</translation>
 <translation id="2820957248982571256">Vyhledávání...</translation>
 <translation id="2830077785865012357">čínský ču-jin</translation>
+<translation id="2838379631617906747">Instalace</translation>
 <translation id="2843806747483486897">Změnit výchozí akci...</translation>
 <translation id="2873951654529031587">Koš</translation>
 <translation id="2887314858867008269">Americká klávesnice Colemak</translation>
@@ -557,7 +559,6 @@
 <translation id="5305688511332277257">Není nainstalován žádný certifikát</translation>
 <translation id="5317780077021120954">Uložit</translation>
 <translation id="5318819489018851358">Sdílet s Linuxem</translation>
-<translation id="5330145655348521461">Tyto soubory jsou otevřeny na jiné ploše. Chcete-li je zobrazit, přejděte do profilu <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />).</translation>
 <translation id="5330512191124428349">Zobrazit informace</translation>
 <translation id="535792325654997756">Člověk s kočkami</translation>
 <translation id="5358764674931277">Snímková frekvence</translation>
@@ -698,7 +699,6 @@
 <translation id="636254897931573416">Neplatná hodnota shody přípony domény</translation>
 <translation id="6364301859968397756">Úložiště organizace je plné</translation>
 <translation id="6367976544441405720">Dodávka</translation>
-<translation id="637062427944097960">Tento soubor je otevřen na jiné ploše. Chcete-li jej zobrazit, přejděte do profilu <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />).</translation>
 <translation id="6394388407447716302">Pouze pro čtení</translation>
 <translation id="6395575651121294044">Počet položek: <ph name="NUMBER_OF_FILES" /></translation>
 <translation id="6407769893376380348">Soubor <ph name="FILE_NAME" /> nelze přesunout, protože je zašifrovaný.</translation>
@@ -1020,6 +1020,7 @@
 <translation id="8639391553632924850"><ph name="INPUT_LABEL" /> – port</translation>
 <translation id="8656407365183407932">Vaše offline soubory musely být odstraněny</translation>
 <translation id="8656768832129462377">Nekontrolovat</translation>
+<translation id="8662978096466608964">Chrome nemůže nastavit tapetu.</translation>
 <translation id="8688591111840995413">Nesprávné heslo</translation>
 <translation id="8698464937041809063">Nákres Google</translation>
 <translation id="8698877009525468705">Tento soubor je důvěrný a vztahují se na něj omezení stanovená zásadami administrátora.</translation>

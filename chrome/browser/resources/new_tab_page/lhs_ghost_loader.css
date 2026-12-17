@@ -51,23 +51,15 @@
   inline-size: 22px;
 }
 
-/* Search: lhspanel/lhs_panel.scss &HeaderContainer */
-.ghost-header {
-  padding-block-start: 88px;
-  /* NTP: Search uses sticky. */
-  position: relative;
-}
-
 /* Search: google3/java/com/google/gws/plugins/magi/jslayout/ghosttaco/
  * aim_header_brandmark.html .lhs-brandmark-wordmark */
 .ghost-logo {
-  top: 32px;
-  inset-inline-start: 20px;
-  display: flex;
   align-items: center;
   block-size: 44px;
-  /* NTP: Search uses fixed. */
-  position: absolute;
+  display: flex;
+  /* NTP: Search uses position: fixed; top: 32px; left: 20px. */
+  margin-block-start: 32px;
+  margin-inline-start: 20px;
 }
 
 /* NTP: size from google3/gws/output/pages/elements/search_form_logo.html */
@@ -77,24 +69,11 @@
   inline-size: 92px;
 }
 
-/* Search: threads/threads_header.scss &ActionButton, &CloseMenuButton and
- * &ScootedCloseButton */
-.ghost-close-button {
-  display: flex;
-  align-items: center;
-  block-size: 48px;
-  inline-size: 40px;
-  justify-content: center;
-  top: 0;
-  position: absolute;
-  margin-block-start: 26px;
-  inset-inline: auto 12px;
-}
-
 /* Search: lhspanel/lhs_panel.scss &AiryButtonsGroup */
 .ghost-actions {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   padding-inline: 8px 12px;
 }
 

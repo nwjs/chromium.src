@@ -18,9 +18,11 @@
 #include "base/barrier_callback.h"
 #include "base/check.h"
 #include "base/check_deref.h"
+#include "base/check_op.h"
 #include "base/command_line.h"
-#include "base/containers/extend.h"
 #include "base/containers/fixed_flat_set.h"
+#include "base/containers/span.h"
+#include "base/containers/stack.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -31,6 +33,7 @@
 #include "base/no_destructor.h"
 #include "base/state_transitions.h"
 #include "base/strings/string_split.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/time/time.h"
@@ -48,11 +51,16 @@
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/browser/actor/actor_util.h"
 #include "chrome/browser/actor/enterprise_policy_checker.h"
+#include "chrome/browser/actor/execution_engine_dispatcher.h"
 #include "chrome/browser/actor/javascript_dialog_interceptor.h"
 #include "chrome/browser/actor/site_policy.h"
+#include "chrome/browser/actor/tools/file_picker_interceptor.h"
+#include "chrome/browser/actor/tools/page_target_util.h"
+#include "chrome/browser/actor/tools/page_tool_request.h"
 #include "chrome/browser/actor/tools/password_manager/attempt_login/attempt_login_tool.h"
 #include "chrome/browser/actor/tools/tool_controller.h"
 #include "chrome/browser/actor/tools/tool_request.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/actor/ui/event_dispatcher.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
 #include "chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service.h"
@@ -115,7 +123,6 @@
 #include "url/origin.h"
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-#include "chrome/browser/safe_browsing/interstitials/user_interaction_observer.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #endif
 
@@ -142,7 +149,6 @@ enum class ActorCustomPredicate {
   kSafeBrowsing,
   kSafetyChecksDisabled,
   kTabErrorDocument,
-  kTabSafeBrowsingObserver,
   kDangerousMimeType,
   kRequireHttpsOrHttpOrNtp,
 };
@@ -171,8 +177,6 @@ constexpr std::string_view ActorCustomPredicateToString(
       return "actor_safety_checks_disabled";
     case ActorCustomPredicate::kTabErrorDocument:
       return "actor_tab_error_document_check";
-    case ActorCustomPredicate::kTabSafeBrowsingObserver:
-      return "actor_tab_safe_browsing_observer_check";
     case ActorCustomPredicate::kDangerousMimeType:
       return "actor_dangerous_mime_type_check";
     case ActorCustomPredicate::kRequireHttpsOrHttpOrNtp:
@@ -269,9 +273,8 @@ struct NavigationResponseContext : public OriginGatingDecisionContext {
   std::optional<std::string> response_mime_type;
 };
 
-// Context for page-action gating. Carries the tab's WebContents so that the
-// tab-specific predicates (error document, SafeBrowsing observer) can inspect
-// it.
+// Context for page-action gating. Carries the tab's `WebContents` so that
+// tab-specific predicates (e.g., error document) can inspect it.
 struct PageActionGatingContext : public OriginGatingDecisionContext {
   explicit PageActionGatingContext(
       base::WeakPtr<content::WebContents> web_contents,
@@ -307,25 +310,6 @@ origin_gating::Decision RequireHttpsOrHttpOrNtp(
     return origin_gating::Decision::kNoDecision;
   }
   return origin_gating::Decision::kBlocked;
-}
-
-// Blocks acting on a tab that has a pending SafeBrowsing delayed warning. The
-// SafeBrowsing Delayed Warnings experiment can delay some SafeBrowsing warnings
-// until user interaction; such a page has a user interaction observer attached.
-origin_gating::Decision BlockSafeBrowsingWarningIfSafetyChecksEnabled(
-    origin_gating::GatingDecisionContext* context,
-    const GateableEvent& event) {
-#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-  content::WebContents* web_contents =
-      static_cast<const PageActionGatingContext*>(context)->web_contents.get();
-  if (web_contents &&
-      safe_browsing::SafeBrowsingUserInteractionObserver::FromWebContents(
-          web_contents) &&
-      !IsActorSafetyCheckDisabled()) {
-    return origin_gating::Decision::kBlocked;
-  }
-#endif
-  return origin_gating::Decision::kNoDecision;
 }
 
 bool IsDangerousMimeType(std::string_view mime_type) {
@@ -547,54 +531,93 @@ RenderFrameHost* GetPrimaryMainFrame(
 
 void PostTaskForActCallback(
     ActorTask::ActCallback callback,
-    std::vector<ActionResultWithLatencyInfo> action_results,
+    std::vector<ToolResultWithLatencyInfo> action_results,
     TabObservationStrategy observation_strategy) {
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(std::move(callback), std::move(action_results),
                                 std::move(observation_strategy)));
 }
 
-// Merges a follow-up or subsequent stage `ActionResult` into the existing
-// result for the top-level action, preserving parent message and metadata not
-// set by the follow-up.
-void MergeActionResult(mojom::ActionResult& target,
-                       mojom::ActionResultPtr followup) {
-  target.code = followup->code;
-  target.requires_page_stabilization = target.requires_page_stabilization ||
-                                       followup->requires_page_stabilization;
-  // TODO(crbug.com/581884304): if both parent and follow-up have messages,
-  // avoid overwriting.
-  if (!IsOk(*followup) || !followup->message.empty()) {
-    target.message = std::move(followup->message);
-  }
-  if (followup->script_tool_response) {
-    target.script_tool_response = std::move(followup->script_tool_response);
-  }
-  if (followup->execution_end_time) {
-    target.execution_end_time = followup->execution_end_time;
-  }
-  target.screenshot_policy =
-      std::max(target.screenshot_policy, followup->screenshot_policy);
-  target.page_content_policy =
-      std::max(target.page_content_policy, followup->page_content_policy);
-  if (followup->attempt_login_status.has_value()) {
-    target.attempt_login_status = followup->attempt_login_status;
-  }
-}
+struct BaseDispatcherToolResult : public ToolResultData {
+  explicit BaseDispatcherToolResult(
+      std::vector<ToolResultWithLatencyInfo> results)
+      : results(std::move(results)) {}
+  BaseDispatcherToolResult(const BaseDispatcherToolResult&) = default;
+  BaseDispatcherToolResult& operator=(const BaseDispatcherToolResult&) = delete;
+  BaseDispatcherToolResult(BaseDispatcherToolResult&&) noexcept = default;
+  BaseDispatcherToolResult& operator=(BaseDispatcherToolResult&&) noexcept =
+      default;
+  ~BaseDispatcherToolResult() override = default;
 
-void MergeInterceptedDialogs(
-    std::vector<InterceptedJavaScriptDialog>& target,
-    std::vector<InterceptedJavaScriptDialog> followup) {
-  if (target.size() >= JavaScriptDialogInterceptor::kMaxInterceptedDialogs) {
-    return;
+  // ToolResultData:
+  base::DictValue ToDict() const override { NOTREACHED(); }
+  std::unique_ptr<ToolResultData> Clone() const override {
+    return std::make_unique<BaseDispatcherToolResult>(*this);
   }
-  const size_t remaining =
-      JavaScriptDialogInterceptor::kMaxInterceptedDialogs - target.size();
-  if (followup.size() > remaining) {
-    followup.resize(remaining);
+
+  std::vector<ToolResultWithLatencyInfo> results;
+};
+
+class BaseDispatcher : public ExecutionEngineDispatcher {
+ public:
+  explicit BaseDispatcher(std::vector<std::unique_ptr<ToolRequest>> requests)
+      : requests_(std::move(requests)) {
+    CHECK(!requests_.empty());
+    for (const auto& request : requests_) {
+      CHECK(request);
+    }
   }
-  base::Extend(target, std::move(followup));
-}
+  ~BaseDispatcher() override = default;
+
+  // ExecutionEngineDispatcher:
+  NextAction GetNext(ToolDelegate& tool_delegate) override {
+    CHECK(!awaiting_tool_completion_);
+    if ((!results_.empty() && !results_.back().tool_result.Ok()) ||
+        next_index_ >= requests_.size()) {
+      CHECK(!results_.empty());
+      const base::TimeTicks start = results_.front().start_time;
+      const base::TimeTicks end = std::max(start, results_.back().end_time);
+      // Always return success as any errors will be provided in the vector of
+      // results inside the ToolResult's data.
+      return ToolResultWithLatencyInfo(
+          start, end,
+          ToolResult::Success(BaseDispatcherToolResult(std::move(results_))));
+    }
+    std::unique_ptr<ToolRequest> next = std::move(requests_[next_index_++]);
+    last_request_was_followup_ = next->IsFollowup();
+    awaiting_tool_completion_ = true;
+    return next;
+  }
+
+  void OnToolCompleted(ToolResultWithLatencyInfo result) override {
+    CHECK(awaiting_tool_completion_);
+    awaiting_tool_completion_ = false;
+    if (last_request_was_followup_) {
+      CHECK(!results_.empty());
+      MergeFollowupResult(results_.back(), std::move(result));
+      last_request_was_followup_ = false;
+    } else {
+      results_.push_back(std::move(result));
+    }
+  }
+
+  base::span<const std::unique_ptr<ToolRequest>> PeekRemainingRequests() const {
+    return base::span(requests_).subspan(next_index_);
+  }
+
+  // TODO(b/555808355): Remove the notion of a followup action once composite
+  // tools have been implemented.
+  void EnqueueFollowupAction(std::unique_ptr<ToolRequest> action) {
+    requests_.insert(requests_.begin() + next_index_, std::move(action));
+  }
+
+ private:
+  std::vector<std::unique_ptr<ToolRequest>> requests_;
+  size_t next_index_ = 0;
+  bool awaiting_tool_completion_ = false;
+  bool last_request_was_followup_ = false;
+  std::vector<ToolResultWithLatencyInfo> results_;
+};
 
 // When operating on an opaque site, we choose to use the precursor's origin
 // when judging whether a user confirmation should be triggered or not. We are
@@ -678,9 +701,6 @@ ExecutionEngine::GatingDecision MapGatingDecisionToEngineDecision(
           return ExecutionEngine::GatingDecision::kAllowBySafetyChecksDisabled;
         case ActorCustomPredicate::kTabErrorDocument:
           return ExecutionEngine::GatingDecision::kBlockByTabErrorDocument;
-        case ActorCustomPredicate::kTabSafeBrowsingObserver:
-          return ExecutionEngine::GatingDecision::
-              kBlockByTabSafeBrowsingObserver;
         case ActorCustomPredicate::kRequireHttpsOrHttpOrNtp:
           // Unreachable because `MapGatingDecisionToEngineDecision` is only
           // called for navigation response events, while
@@ -740,8 +760,6 @@ MayActOnUrlBlockReason MapGatingDecisionToBlockReason(
           return MayActOnUrlBlockReason::kSafeBrowsing;
         case ActorCustomPredicate::kTabErrorDocument:
           return MayActOnUrlBlockReason::kTabIsErrorDocument;
-        case ActorCustomPredicate::kTabSafeBrowsingObserver:
-          return MayActOnUrlBlockReason::kSafeBrowsing;
         case ActorCustomPredicate::kRequireHttpsOrHttpOrNtp:
           return ProfileIOData::IsHandledURL(url)
                      ? MayActOnUrlBlockReason::kWrongScheme
@@ -771,32 +789,6 @@ MayActOnUrlBlockReason ResolveGatingDecision(
           .Build());
 
   return MapGatingDecisionToBlockReason(decision, url);
-}
-
-void OnNavigationConfirmationDecisionInBackground(
-    ExecutionEngine::State state,
-    ukm::SourceId ukm_source_id,
-    base::ScopedUmaHistogramTimer timer,
-    webui::mojom::NavigationConfirmationResponsePtr response) {
-  switch (response->result->which()) {
-    case webui::mojom::ConfirmationRequestResult::Tag::kPermissionGranted: {
-      bool permission_granted = response->result->get_permission_granted();
-      base::UmaHistogramBoolean(kPermissionGrantedHistogram,
-                                permission_granted);
-      ukm::builders::Actor_OriginGating builder(ukm_source_id);
-      builder
-          .SetServerConfirmationResult(static_cast<int64_t>(
-              permission_granted
-                  ? ExecutionEngine::ActorServerConfirmationResult::kAccepted
-                  : ExecutionEngine::ActorServerConfirmationResult::kRejected))
-          .SetEngineState(static_cast<int64_t>(state));
-      builder.Record(ukm::UkmRecorder::Get());
-      return;
-    }
-    case webui::mojom::ConfirmationRequestResult::Tag::kErrorReason:
-      return;
-  }
-  NOTREACHED();
 }
 
 origin_gating::OriginGatingConfiguration::CacheScope
@@ -875,10 +867,6 @@ std::vector<origin_gating::PredicateConfiguration> CreateOriginGatingPredicates(
   std::vector<origin_gating::PredicateConfiguration> predicates({
       {CustomPredicate(base::BindRepeating(&BlockTabErrorDocument),
                        ActorCustomPredicate::kTabErrorDocument),
-       {GateableEvent::kPageAction}},
-      {CustomPredicate(
-           base::BindRepeating(&BlockSafeBrowsingWarningIfSafetyChecksEnabled),
-           ActorCustomPredicate::kTabSafeBrowsingObserver),
        {GateableEvent::kPageAction}},
       // If localhost should be treated as sensitive, only
       // auto-allow for navigation requests.
@@ -967,8 +955,7 @@ ExecutionEngine::ExecutionEngine(base::PassKey<ExecutionEngine>,
           std::make_unique<autofill::ActorOneTimeTokenFillingServiceImpl>(
               task_->GetProfile(),
               journal_,
-              task_->id())),
-      dark_launch_origin_gating_cache_(GetOriginGatingCacheScope()) {
+              task_->id())) {
   TRACE_EVENT0("actor", "ExecutionEngine::ExecutionEngine");
   origin_gating_registration_ =
       GetOriginGatingService().CreateAndRegisterChecker(
@@ -1014,11 +1001,14 @@ void ExecutionEngine::SetState(State state) {
       base::StateTransitions<State>({
           {State::kInit, {State::kStartAction, State::kComplete}},
           {State::kStartAction,
-           {State::kToolCreateAndVerify, State::kComplete}},
+           {State::kStartAction, State::kToolCreateAndVerify,
+            State::kComplete}},
           {State::kToolCreateAndVerify,
-           {State::kUiPreInvoke, State::kComplete}},
-          {State::kUiPreInvoke, {State::kToolInvoke, State::kComplete}},
-          {State::kToolInvoke, {State::kUiPostInvoke, State::kComplete}},
+           {State::kStartAction, State::kUiPreInvoke, State::kComplete}},
+          {State::kUiPreInvoke,
+           {State::kStartAction, State::kToolInvoke, State::kComplete}},
+          {State::kToolInvoke,
+           {State::kStartAction, State::kUiPostInvoke, State::kComplete}},
           {State::kUiPostInvoke, {State::kComplete, State::kStartAction}},
           {State::kComplete, {State::kStartAction}},
       }));
@@ -1262,22 +1252,6 @@ void ExecutionEngine::HandleNavigationToNewOrigin(
     base::ScopedUmaHistogramTimer timer,
     base::OnceCallback<void(NoVerdictResult)> callback) {
   if (!kGlicConfirmNavigationToNewOrigins.Get()) {
-    if (kGlicConfirmNavigationToNewOriginsDarkLaunch.Get() &&
-        !dark_launch_origin_gating_cache_.IsNavigationAllowed(url::Origin(),
-                                                              destination)) {
-      SendNavigationConfirmationRequest(
-          destination,
-          base::BindOnce(&OnNavigationConfirmationDecisionInBackground, state_,
-                         ukm_source_id,
-                         base::ScopedUmaHistogramTimer(
-                             "Actor.NavigationGating."
-                             "DarkLaunchConfirmationRequestLatency")));
-      // Navigation is auto-approved, so add to origin checker allowlist to skip
-      // future checks and metrics.
-      dark_launch_origin_gating_cache_.AllowNavigationTo(
-          destination,
-          /*is_user_confirmed=*/false);
-    }
     std::move(callback).Run({.is_allowed = true, .did_prompt_user = false});
     return;
   }
@@ -1291,7 +1265,7 @@ void ExecutionEngine::HandleNavigationToNewOrigin(
   SendNavigationConfirmationRequest(
       destination,
       base::BindOnce(&ExecutionEngine::OnNavigationConfirmationDecision,
-                     GetActionSequenceWeakPtr(), destination, ukm_source_id,
+                     GetActSequenceWeakPtr(), destination, ukm_source_id,
                      std::move(timer), state_,
                      base::BindOnce([](bool permission_granted) {
                        return NoVerdictResult{
@@ -1365,7 +1339,7 @@ void ExecutionEngine::SendUserConfirmationDialogRequest(
   task_->delegate()->RequestToShowUserConfirmationDialog(
       task_->id(), destination, for_sensitive_origin,
       base::BindOnce(&ExecutionEngine::OnPromptUserToConfirmNavigationDecision,
-                     GetActionSequenceWeakPtr(), destination,
+                     GetActSequenceWeakPtr(), destination,
                      base::BindOnce([](bool permission_granted) {
                        return NoVerdictResult{
                            .is_allowed = permission_granted,
@@ -1402,7 +1376,7 @@ void ExecutionEngine::UserTakeover(
     RecordDownloadSaveAsDialogTriggered(true);
   }
 
-  CancelOngoingActions(takeover_response_code);
+  CancelOngoingAct(takeover_response_code);
 
   // Cancel any existing user takeover callback
   RunUserTakeoverCallbackIfExists(/*should_cancel=*/true);
@@ -1433,27 +1407,64 @@ void ExecutionEngine::DidUninterruptTask() {
 }
 
 bool ExecutionEngine::TabsCanOpenNewWebContents() const {
-  return state() == State::kToolInvoke &&
-         GetInProgressAction().RequiresOpeningWebContents();
+  return state() == State::kToolInvoke && !is_settling_pending_observation_ &&
+         GetInProgressToolRequest().RequiresOpeningWebContents();
 }
 
 base::WeakPtr<ExecutionEngine> ExecutionEngine::GetWeakPtr() {
   return weak_ptr_factory_.GetWeakPtr();
 }
 
-void ExecutionEngine::CancelOngoingActions(mojom::ActionResultCode reason) {
-  TRACE_EVENT0("actor", "ExecutionEngine::CancelOngoingActions");
+void ExecutionEngine::CancelOngoingAct(mojom::ActionResultCode reason) {
+  TRACE_EVENT0("actor", "ExecutionEngine::CancelOngoingAct");
   deferred_finish_tool_invoke_.Reset();
-  if (tool_controller_) {
-    tool_controller_->Cancel();
+  is_settling_pending_observation_ = false;
+  CHECK(tool_controller_);
+  tool_controller_->Cancel();
+
+  if (!IsExecutingActCall()) {
+    return;
   }
-  if (!action_sequence_.empty()) {
-    CompleteActions(MakeResult(reason), /*action_index=*/std::nullopt);
+
+  const base::TimeTicks now = base::TimeTicks::Now();
+  const base::TimeTicks start =
+      current_request_start_time_.is_null() ? now : current_request_start_time_;
+
+  ToolResultWithLatencyInfo cancel_result(start, std::max(start, now),
+                                          MakeResult(reason));
+  MaybeRecordActionResultCodeAfterSkippedWait(cancel_result.tool_result);
+  // We might have already completed the dispatcher but be waiting on a pending
+  // observation. ToolController::Cancel above will have reset that observation,
+  // so re-call CompleteActCall with the cancel result added.
+  if (completed_results_.has_value()) {
+    CHECK(!executing_request_);
+    std::vector<ToolResultWithLatencyInfo> results =
+        std::move(*completed_results_);
+    completed_results_.reset();
+    // TODO(b/555808355): This preserves existing behavior, but is inconsistent
+    // because we overwrite an existing result if it's a failure and append if
+    // all results succeeded. We should always overwrite the last result.
+    if (!results.empty() && !results.back().tool_result.Ok()) {
+      results.back() = std::move(cancel_result);
+    } else {
+      results.push_back(std::move(cancel_result));
+    }
+    CompleteActCall(std::move(results));
+    return;
   }
+
+  // Unwind any nested dispatchers so cancellation terminates on the base
+  // dispatcher rather than allowing a composite dispatcher to recover.
+  while (IsExecutingNestedDispatcher()) {
+    dispatchers_.pop();
+  }
+  CHECK(IsExecutingBaseDispatcher());
+  CurrentDispatcher().OnToolCompleted(std::move(cancel_result));
+  ProcessNextFromDispatcher();
 }
 
-void ExecutionEngine::PauseOngoingActions() {
-  TRACE_EVENT0("actor", "ExecutionEngine::PauseOngoingActions");
+void ExecutionEngine::PauseOngoingAct() {
+  TRACE_EVENT0("actor", "ExecutionEngine::PauseOngoingAct");
   if (tool_controller_) {
     tool_controller_->Pause();
   }
@@ -1463,35 +1474,36 @@ void ExecutionEngine::FailCurrentTool(mojom::ActionResultCode reason) {
   TRACE_EVENT0("actor", "ExecutionEngine::FailCurrentTool");
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK_NE(reason, mojom::ActionResultCode::kOk);
-  if (state_ != State::kToolInvoke) {
+  if (state_ != State::kToolInvoke || is_settling_pending_observation_) {
     return;
   }
 
   external_tool_failure_reason_ = reason;
 }
 
-void ExecutionEngine::Act(std::vector<std::unique_ptr<ToolRequest>>&& actions,
+void ExecutionEngine::Act(std::vector<std::unique_ptr<ToolRequest>>&& requests,
+                          base::OnceClosure on_tools_accepted,
                           ActorTask::ActCallback callback) {
   TRACE_EVENT0("actor", "ExecutionEngine::Act");
   CHECK(base::FeatureList::IsEnabled(features::kGlicActor));
-  CHECK(!actions.empty());
+  CHECK(!requests.empty());
   CHECK(deferred_finish_tool_invoke_.is_null());
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK_EQ(task_->GetState(), ActorTask::State::kActing);
 
   {
     JournalDetailsBuilder journal_details;
-    for (size_t i = 0; i < actions.size(); ++i) {
+    for (size_t i = 0; i < requests.size(); ++i) {
       journal_details.Add(absl::StrFormat("Actions[%d]", i),
-                          actions[i]->JournalEvent());
+                          requests[i]->JournalEvent());
     }
     journal_->Log(GURL::EmptyGURL(), task_->id(), "ExecutionEngine::Act",
                   std::move(journal_details).Build());
   }
 
-  if (!action_sequence_.empty()) {
+  if (IsExecutingActCall()) {
     journal_->Log(
-        actions[0]->GetURLForJournal(), task_->id(), "Act Failed",
+        requests[0]->GetURLForJournal(), task_->id(), "Act Failed",
         JournalDetailsBuilder()
             .AddError(
                 "Unable to perform action: task already has action in progress")
@@ -1504,85 +1516,190 @@ void ExecutionEngine::Act(std::vector<std::unique_ptr<ToolRequest>>&& actions,
     return;
   }
 
-  act_callback_ = std::move(callback);
-  next_action_index_ = 0;
-  observation_strategy_ = TabObservationStrategy();
-
-  action_sequence_ = std::move(actions);
-  for (const std::unique_ptr<ToolRequest>& action : action_sequence_) {
-    CHECK(action);
-    if (IsNavigationGatingEnabled() &&
-        kGlicAllowImplicitToolOriginGrants.Get()) {
-      if (std::optional<url::Origin> maybe_origin =
-              action->AssociatedOriginGrant();
-          maybe_origin) {
-        GetOriginGatingChecker().AllowNavigationTo(maybe_origin.value(),
-                                                   /*is_user_confirmed=*/false);
-      }
+  if (on_tools_accepted) {
+    // `on_tools_accepted` may stop or pause the task, or destroy it along
+    // with this engine. It runs before this engine takes `requests`, so doing
+    // that doesn't need to cancel requests that haven't started. In all those
+    // cases, `requests` must not start.
+    base::WeakPtr<ExecutionEngine> weak_this = weak_ptr_factory_.GetWeakPtr();
+    std::move(on_tools_accepted).Run();
+    if (!weak_this) {
+      return;
     }
-  }
-
-  KickOffNextAction();
-}
-
-void ExecutionEngine::KickOffNextAction() {
-  TRACE_EVENT0("actor", "ExecutionEngine::KickOffNextAction");
-  DCHECK(state_ == State::kInit || state_ == State::kUiPostInvoke ||
-         state_ == State::kComplete)
-      << "Current state is " << StateToString(state_);
-  CHECK_LT(next_action_index_, action_sequence_.size());
-
-  SetState(State::kStartAction);
-  if (!GetNextAction().IsFollowup()) {
-    action_start_time_ = base::TimeTicks::Now();
-  }
-
-  // TODO(b/467984847): ActorTask::AddTab isn't the best way to track a crashed
-  // tab here. We should refactor this to be more explicit.
-  if (ActorSurface* actor_surface = GetSurfaceForValidation(GetNextAction());
-      actor_surface &&
-      base::FeatureList::IsEnabled(kActorReloadCrashedTabBeforeAct)) {
-    content::WebContents* contents = actor_surface->GetWebContents();
-    CHECK(contents);
-    if (contents->IsCrashed()) {
-      GetJournal().Log(
-          contents->GetLastCommittedURL(), task_->id(),
-          "ExecutionEngine::KickOffNextAction",
-          JournalDetailsBuilder().AddError("Renderer crashed").Build());
-      if (GetNextAction().GetActorSurfaceHandle().is_null()) {
-        task_->ObserveActorSurfaceOnce(
-            GetNextAction().GetActorSurfaceForValidation());
-      } else {
-        CHECK(task_->IsActingOnActorSurface(actor_surface->GetHandle()));
-      }
-      CompleteActions(MakeResult(mojom::ActionResultCode::kRendererCrashed,
-                                 /*requires_page_stabilization=*/false,
-                                 "Renderer crashed."),
-                      next_action_index_);
+    if (task_->GetState() != ActorTask::State::kActing) {
+      PostTaskForActCallback(
+          std::move(callback),
+          MakeResultVector(task_->IsUnderUserControl()
+                               ? mojom::ActionResultCode::kTaskPaused
+                               : mojom::ActionResultCode::kTaskWentAway),
+          TabObservationStrategy());
       return;
     }
   }
 
-  if (GetNextAction().RequiresUrlCheckInCurrentTab()) {
-    SafetyChecksForNextAction();
+  act_callback_ = std::move(callback);
+  observation_strategy_ = TabObservationStrategy();
+
+  dispatchers_.push(std::make_unique<BaseDispatcher>(std::move(requests)));
+  ProcessNextFromDispatcher();
+}
+
+ExecutionEngineDispatcher& ExecutionEngine::CurrentDispatcher() {
+  CHECK(!dispatchers_.empty());
+  return *dispatchers_.top();
+}
+
+const ExecutionEngineDispatcher& ExecutionEngine::CurrentDispatcher() const {
+  CHECK(!dispatchers_.empty());
+  return *dispatchers_.top();
+}
+
+bool ExecutionEngine::IsExecutingBaseDispatcher() const {
+  return dispatchers_.size() == 1;
+}
+
+bool ExecutionEngine::IsExecutingNestedDispatcher() const {
+  return dispatchers_.size() > 1;
+}
+
+void ExecutionEngine::ProcessNextFromDispatcher() {
+  executing_request_.reset();
+  external_tool_failure_reason_.reset();
+
+  ExecutionEngineDispatcher::NextAction next =
+      CurrentDispatcher().GetNext(*this);
+  if (auto* result = std::get_if<ToolResultWithLatencyInfo>(&next)) {
+    dispatchers_.pop();
+    if (dispatchers_.empty()) {
+      CHECK(result->tool_result.data());
+      CompleteActCall(
+          result->tool_result.data()->As<BaseDispatcherToolResult>()->results);
+      return;
+    }
+
+    CurrentDispatcher().OnToolCompleted(std::move(*result));
+    ProcessNextFromDispatcher();
+    return;
+  }
+
+  executing_request_ = std::move(std::get<std::unique_ptr<ToolRequest>>(next));
+  CHECK(executing_request_);
+
+  if (IsNavigationGatingEnabled() && kGlicAllowImplicitToolOriginGrants.Get()) {
+    if (std::optional<url::Origin> maybe_origin =
+            executing_request_->AssociatedOriginGrant();
+        maybe_origin) {
+      GetOriginGatingChecker().AllowNavigationTo(maybe_origin.value(),
+                                                 /*is_user_confirmed=*/false);
+    }
+  }
+
+  if (std::unique_ptr<ExecutionEngineDispatcher> dispatcher =
+          executing_request_->CreateDispatcher()) {
+    dispatchers_.push(std::move(dispatcher));
+    ProcessNextFromDispatcher();
+    return;
+  }
+
+  StartExecutingNewRequest();
+}
+
+void ExecutionEngine::StartExecutingNewRequest() {
+  TRACE_EVENT0("actor", "ExecutionEngine::StartExecutingNewRequest");
+  CHECK(executing_request_);
+
+  // TODO(b/555808355): Consider how observation deferral should work with
+  // followup/composite tools.
+  if (tool_controller_->HasPendingObservation() &&
+      (GetInProgressToolRequest().IsFollowup() ||
+       IsExecutingNestedDispatcher() ||
+       tool_controller_->ShouldSettlePendingObservationBefore(
+           GetInProgressToolRequest()))) {
+    tool_controller_->SettlePendingObservation(base::BindOnce(
+        &ExecutionEngine::StartExecutingNewRequest, GetActSequenceWeakPtr()));
+    return;
+  }
+  // Captured at ToolRequest start: by the time the ToolRequest finishes, the
+  // pending wait may have been settled (early termination) or run (bundle end).
+  tool_request_started_after_skipped_wait_ =
+      tool_controller_->HasPendingStabilization();
+
+  SetState(State::kStartAction);
+  if (!GetInProgressToolRequest().IsFollowup()) {
+    current_request_start_time_ = base::TimeTicks::Now();
+  }
+
+  // TODO(b/467984847): ActorTask::AddTab isn't the best way to track a crashed
+  // tab here. We should refactor this to be more explicit.
+  if (ActorSurface* actor_surface =
+          GetSurfaceForValidation(GetInProgressToolRequest());
+      actor_surface &&
+      base::FeatureList::IsEnabled(kActorReloadCrashedTabBeforeAct)) {
+    content::WebContents* contents = actor_surface->GetWebContents();
+    CHECK(contents);
+    if (contents->IsCrashed() &&
+        GetInProgressToolRequest().ActsOnWebContents()) {
+      GetJournal().Log(
+          contents->GetLastCommittedURL(), task_->id(),
+          "ExecutionEngine::StartExecutingNewRequest",
+          JournalDetailsBuilder().AddError("Renderer crashed").Build());
+      if (GetInProgressToolRequest().GetActorSurfaceHandle().is_null()) {
+        task_->ObserveActorSurfaceOnce(
+            GetInProgressToolRequest().GetActorSurfaceForValidation());
+      } else {
+        CHECK(task_->IsActingOnActorSurface(actor_surface->GetHandle()));
+      }
+      ReportResultAndStartNext(
+          ToolResult::FromDeprecatedActionResult(MakeResult(
+              mojom::ActionResultCode::kRendererCrashed,
+              /*requires_page_stabilization=*/false, "Renderer crashed.")));
+      return;
+    }
+  }
+
+  if (GetInProgressToolRequest().RequiresUrlCheckInCurrentTab()) {
+    SafetyChecksForExecutingTool();
   } else {
-    ExecuteNextAction();
+    InvokeCurrentToolRequest();
   }
 }
 
-void ExecutionEngine::SafetyChecksForNextAction() {
-  TRACE_EVENT0("actor", "ExecutionEngine::SafetyChecksForNextAction");
-  ActorSurface* actor_surface = GetSurfaceForValidation(GetNextAction());
+void ExecutionEngine::ReportResultAndStartNext(
+    ToolResult tool_result,
+    std::vector<InterceptedJavaScriptDialog> javascript_dialogs) {
+  CHECK(executing_request_);
+
+  MaybeRecordActionResultCodeAfterSkippedWait(tool_result);
+
+  // Clear the tool controller so the next request starts with a fresh state.
+  tool_controller_->ResetActiveTool();
+
+  const base::TimeTicks end_time = base::TimeTicks::Now();
+  const base::TimeTicks start_time = current_request_start_time_.is_null()
+                                         ? end_time
+                                         : current_request_start_time_;
+  std::string tool_name(executing_request_->Name());
+
+  CurrentDispatcher().OnToolCompleted(ToolResultWithLatencyInfo(
+      start_time, std::max(start_time, end_time), std::move(tool_result),
+      tool_name, std::move(javascript_dialogs)));
+  ProcessNextFromDispatcher();
+}
+
+void ExecutionEngine::SafetyChecksForExecutingTool() {
+  TRACE_EVENT0("actor", "ExecutionEngine::SafetyChecksForExecutingTool");
+  ActorSurface* actor_surface =
+      GetSurfaceForValidation(GetInProgressToolRequest());
 
   if (!actor_surface) {
     journal_->Log(GURL::EmptyGURL(), task_->id(), "Act Failed",
                   JournalDetailsBuilder()
                       .AddError("The tab is no longer present")
                       .Build());
-    CompleteActions(MakeResult(mojom::ActionResultCode::kTabWentAway,
-                               /*requires_page_stabilization=*/false,
-                               "The tab is no longer present."),
-                    next_action_index_);
+    ReportResultAndStartNext(ToolResult::FromDeprecatedActionResult(
+        MakeResult(mojom::ActionResultCode::kTabWentAway,
+                   /*requires_page_stabilization=*/false,
+                   "The tab is no longer present.")));
     return;
   }
 
@@ -1595,7 +1712,7 @@ void ExecutionEngine::SafetyChecksForNextAction() {
       std::make_unique<PageActionGatingContext>(web_contents.GetWeakPtr()),
       GateableEvent(origin_gating::PageActionEvent{
           .destination = url,
-          .tool = GetClientToolForRequest(GetNextAction())}),
+          .tool = GetClientToolForRequest(GetInProgressToolRequest())}),
       base::BindOnce(&ResolveGatingDecision,
                      journal_->CreatePendingAsyncEntry(
                          url, task_->id(), MakeBrowserTrackUUID(task_->id()),
@@ -1606,7 +1723,7 @@ void ExecutionEngine::SafetyChecksForNextAction() {
                                            /*for_navigation=*/false);
           }))
           .Then(base::BindOnce(&ExecutionEngine::DidFinishAsyncSafetyChecks,
-                               GetActionSequenceWeakPtr(),
+                               GetActSequenceWeakPtr(),
                                main_frame->GetLastCommittedOrigin())));
 }
 
@@ -1615,24 +1732,25 @@ void ExecutionEngine::DidFinishAsyncSafetyChecks(
     mojom::ActionResultCode result_code) {
   TRACE_EVENT0("actor", "ExecutionEngine::DidFinishAsyncSafetyChecks");
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  CHECK(!action_sequence_.empty());
+  CHECK(executing_request_);
 
-  ActorSurface* actor_surface = GetSurfaceForValidation(GetNextAction());
+  ActorSurface* actor_surface =
+      GetSurfaceForValidation(GetInProgressToolRequest());
   if (!actor_surface) {
     journal_->Log(GURL::EmptyGURL(), task_->id(), "Act Failed",
                   JournalDetailsBuilder()
                       .AddError("The tab is no longer present")
                       .Build());
 
-    CompleteActions(MakeResult(mojom::ActionResultCode::kTabWentAway,
-                               /*requires_page_stabilization=*/false,
-                               "The tab is no longer present."),
-                    next_action_index_);
+    ReportResultAndStartNext(ToolResult::FromDeprecatedActionResult(
+        MakeResult(mojom::ActionResultCode::kTabWentAway,
+                   /*requires_page_stabilization=*/false,
+                   "The tab is no longer present.")));
     return;
   }
 
   auto ensure_surface_observed = [&]() {
-    const ToolRequest& action = GetNextAction();
+    const ToolRequest& action = GetInProgressToolRequest();
     if (action.GetActorSurfaceHandle().is_null()) {
       task_->ObserveActorSurfaceOnce(action.GetActorSurfaceForValidation());
     } else {
@@ -1647,72 +1765,108 @@ void ExecutionEngine::DidFinishAsyncSafetyChecks(
     // A cross-origin navigation occurred before we got permission. The result
     // is no longer applicable. For now just fail.
     // TODO(mcnee): Handle this gracefully.
-    journal_->Log(GetNextAction().GetURLForJournal(), task_id, "Act Failed",
+    journal_->Log(GetInProgressToolRequest().GetURLForJournal(), task_id,
+                  "Act Failed",
                   JournalDetailsBuilder()
                       .AddError("Acting after cross-origin navigation occurred")
                       .Build());
     ensure_surface_observed();
-    CompleteActions(MakeResult(mojom::ActionResultCode::kCrossOriginNavigation,
-                               /*requires_page_stabilization=*/false,
-                               "Acting after cross-origin navigation occurred"),
-                    next_action_index_);
+    ReportResultAndStartNext(ToolResult::FromDeprecatedActionResult(
+        MakeResult(mojom::ActionResultCode::kCrossOriginNavigation,
+                   /*requires_page_stabilization=*/false,
+                   "Acting after cross-origin navigation occurred")));
     return;
   }
 
   if (!IsOk(result_code)) {
     journal_->Log(
-        GetNextAction().GetURLForJournal(), task_id, "Act Failed",
+        GetInProgressToolRequest().GetURLForJournal(), task_id, "Act Failed",
         JournalDetailsBuilder().AddError("URL blocked for actions").Build());
     ensure_surface_observed();
-    CompleteActions(MakeResult(result_code,
-                               /*requires_page_stabilization=*/false,
-                               "URL blocked for actions"),
-                    next_action_index_);
+    ReportResultAndStartNext(ToolResult::FromDeprecatedActionResult(MakeResult(
+        result_code,
+        /*requires_page_stabilization=*/false, "URL blocked for actions")));
     return;
   }
 
-  ExecuteNextAction();
+  InvokeCurrentToolRequest();
 }
 
-void ExecutionEngine::ExecuteNextAction() {
-  TRACE_EVENT0("actor", "ExecutionEngine::ExecuteNextAction");
+void ExecutionEngine::InvokeCurrentToolRequest() {
+  TRACE_EVENT0("actor", "ExecutionEngine::InvokeCurrentToolRequest");
   CHECK_EQ(state_, State::kStartAction, base::NotFatalUntil::M161);
-  CHECK(!action_sequence_.empty());
+  CHECK(executing_request_);
   CHECK(tool_controller_);
-
-  ++next_action_index_;
 
   SetState(State::kToolCreateAndVerify);
   tool_controller_->CreateToolAndValidate(
-      GetInProgressAction(), base::BindOnce(&ExecutionEngine::PostToolCreate,
-                                            GetActionSequenceWeakPtr()));
+      GetInProgressToolRequest(),
+      base::BindOnce(&ExecutionEngine::PostToolCreate,
+                     GetActSequenceWeakPtr()));
 }
 
 void ExecutionEngine::PostToolCreate(mojom::ActionResultPtr result) {
   TRACE_EVENT0("actor", "ExecutionEngine::PostToolCreate");
   if (!IsOk(*result)) {
-    CompleteActions(std::move(result), InProgressActionIndex());
+    ReportResultAndStartNext(
+        ToolResult::FromDeprecatedActionResult(std::move(result)));
+    return;
+  }
+  ActorTaskDelegate* delegate = task_->delegate().get();
+  if (!delegate) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&ExecutionEngine::PostDelegateToolValidation,
+                                  GetActSequenceWeakPtr(),
+                                  /*journal_entry=*/nullptr, MakeOkResult()));
+    return;
+  }
+  const ToolRequest& action = GetInProgressToolRequest();
+  auto journal_entry = journal_->CreatePendingAsyncEntry(
+      action.GetURLForJournal(), task_->id(), MakeBrowserTrackUUID(task_->id()),
+      "DidToolValidation",
+      JournalDetailsBuilder().Add("tool", action.JournalEvent()).Build());
+  delegate->DidToolValidation(
+      task_->id(), action,
+      base::BindPostTaskToCurrentDefault(
+          base::BindOnce(&ExecutionEngine::PostDelegateToolValidation,
+                         GetActSequenceWeakPtr(), std::move(journal_entry))));
+}
+
+void ExecutionEngine::PostDelegateToolValidation(
+    std::unique_ptr<AggregatedJournal::PendingAsyncEntry> journal_entry,
+    mojom::ActionResultPtr result) {
+  TRACE_EVENT0("actor", "ExecutionEngine::PostDelegateToolValidation");
+  CHECK_EQ(state_, State::kToolCreateAndVerify, base::NotFatalUntil::M161);
+  if (journal_entry) {
+    journal_entry->EndEntry(
+        JournalDetailsBuilder().Add("result", ToDebugString(*result)).Build());
+  }
+  if (!IsOk(*result)) {
+    tool_controller_->Cancel();
+    ReportResultAndStartNext(
+        ToolResult::FromDeprecatedActionResult(std::move(result)));
     return;
   }
   SetState(State::kUiPreInvoke);
   GetUiEventDispatcher().OnPreTool(
-      GetInProgressAction(),
+      GetInProgressToolRequest(),
       base::BindOnce(&ExecutionEngine::FinishedUiPreInvoke,
-                     GetActionSequenceWeakPtr()));
+                     GetActSequenceWeakPtr()));
 }
 
 void ExecutionEngine::FinishedUiPreInvoke(mojom::ActionResultPtr result) {
   TRACE_EVENT0("actor", "ExecutionEngine::FinishedUiPreInvoke");
   CHECK_EQ(state_, State::kUiPreInvoke, base::NotFatalUntil::M161);
   if (!IsOk(*result)) {
-    CompleteActions(std::move(result), InProgressActionIndex());
+    ReportResultAndStartNext(
+        ToolResult::FromDeprecatedActionResult(std::move(result)));
     return;
   }
 
   // Cache the navigation ID before invoking the tool to ensure we log the
   // critical action under the correct pre-navigation page context.
   pre_invoke_navigation_id_ = 0;
-  const ToolRequest& current_action = GetInProgressAction();
+  const ToolRequest& current_action = GetInProgressToolRequest();
   ActorSurface* actor_surface = GetSurfaceForValidation(current_action);
   content::WebContents* contents =
       actor_surface ? actor_surface->GetWebContents() : nullptr;
@@ -1731,28 +1885,37 @@ void ExecutionEngine::FinishedUiPreInvoke(mojom::ActionResultPtr result) {
 
   SetState(State::kToolInvoke);
   tool_controller_->Invoke(base::BindOnce(&ExecutionEngine::FinishedToolInvoke,
-                                          GetActionSequenceWeakPtr()));
+                                          GetActSequenceWeakPtr()),
+                           GetDeferredObservationConfig());
+
+  if (tool_invoke_callback_for_testing_) {
+    std::move(tool_invoke_callback_for_testing_).Run();
+  }
 }
 
-void ExecutionEngine::FinishedToolInvoke(mojom::ActionResultPtr result) {
+void ExecutionEngine::FinishedToolInvoke(ToolResult tool_result) {
   TRACE_EVENT0("actor", "ExecutionEngine::FinishedToolInvoke");
   CHECK_EQ(state_, State::kToolInvoke, base::NotFatalUntil::M161);
+  // TODO(crbug.com/574534362): Remove once all tools migrate off
+  // mojom::ActionResult.
+  CHECK(tool_result.deprecated_action_result());
 
   // Drain dialogs intercepted during this tool invocation before any deferral
   // so dialogs fired while waiting on the user are not attributed to the
   // already-finished tool.
   std::vector<InterceptedJavaScriptDialog> javascript_dialogs =
-      TakeInterceptedJavaScriptDialogs(GetInProgressAction());
+      TakeInterceptedJavaScriptDialogs(GetInProgressToolRequest());
 
   if (tool_invoke_complete_callback_for_testing_) {
     std::move(tool_invoke_complete_callback_for_testing_).Run();
   }
 
-  FinishToolInvokeWithDialogs(std::move(result), std::move(javascript_dialogs));
+  FinishToolInvokeWithDialogs(std::move(tool_result),
+                              std::move(javascript_dialogs));
 }
 
 void ExecutionEngine::FinishToolInvokeWithDialogs(
-    mojom::ActionResultPtr result,
+    ToolResult tool_result,
     std::vector<InterceptedJavaScriptDialog> javascript_dialogs) {
   CHECK_EQ(state_, State::kToolInvoke, base::NotFatalUntil::M161);
 
@@ -1764,24 +1927,26 @@ void ExecutionEngine::FinishToolInvokeWithDialogs(
     CHECK(deferred_finish_tool_invoke_.is_null());
     deferred_finish_tool_invoke_ = base::BindOnce(
         &ExecutionEngine::FinishToolInvokeWithDialogs, base::Unretained(this),
-        std::move(result), std::move(javascript_dialogs));
+        std::move(tool_result), std::move(javascript_dialogs));
     return;
   }
 
-  const ToolRequest& current_action = GetInProgressAction();
+  const ToolRequest& current_action = GetInProgressToolRequest();
 
   // The current action errored out. Stop the chain.
   std::optional<mojom::ActionResultCode> external_tool_failure_reason;
   std::swap(external_tool_failure_reason, external_tool_failure_reason_);
   if (external_tool_failure_reason) {
-    CompleteActions(MakeResult(*external_tool_failure_reason),
-                    InProgressActionIndex(), std::move(javascript_dialogs));
+    ReportResultAndStartNext(ToolResult::FromDeprecatedActionResult(
+                                 MakeResult(*external_tool_failure_reason)),
+                             std::move(javascript_dialogs));
     return;
   }
 
-  if (!IsOk(*result)) {
-    CompleteActions(std::move(result), InProgressActionIndex(),
-                    std::move(javascript_dialogs));
+  const mojom::ActionResultPtr& result = tool_result.deprecated_action_result();
+  if (!tool_result.Ok()) {
+    ReportResultAndStartNext(std::move(tool_result),
+                             std::move(javascript_dialogs));
     return;
   }
 
@@ -1799,11 +1964,22 @@ void ExecutionEngine::FinishToolInvokeWithDialogs(
   // interruption was involved. Will file bug.
   CHECK(result->execution_end_time);
   base::TimeTicks end_time = base::TimeTicks::Now();
-  RecordToolTimings(GetInProgressAction().Name(), end_time - action_start_time_,
-                    end_time - *result->execution_end_time);
+  // Page actions that defer their stabilization wait to a later action in a
+  // coalesced bundle don't run their own wait, so don't record per-action
+  // PageStabilization for them. A pending observation at this point means the
+  // action that just finished deferred its wait.
+  const bool deferred_page_stabilization =
+      base::FeatureList::IsEnabled(kActorStabilizeOncePerBundle) &&
+      current_action.AsPageToolRequest() &&
+      tool_controller_->HasPendingObservation();
+  RecordToolTimings(
+      current_action.Name(), end_time - current_request_start_time_,
+      deferred_page_stabilization
+          ? std::nullopt
+          : std::make_optional(end_time - *result->execution_end_time));
 
   if (ActorSurfaceHandle actor_surface_handle =
-          GetInProgressAction().GetActorSurfaceForValidation();
+          GetInProgressToolRequest().GetActorSurfaceForValidation();
       !actor_surface_handle.is_null()) {
     observation_strategy_.VoteForScreenshot(
         actor_surface_handle,
@@ -1813,117 +1989,107 @@ void ExecutionEngine::FinishToolInvokeWithDialogs(
         static_cast<PageContentExtractionPolicy>(result->page_content_policy));
   }
 
-  if (current_action.IsFollowup()) {
-    CHECK(!action_results_.empty());
-    ActionResultWithLatencyInfo& action_result = action_results_.back();
-    MergeActionResult(*action_result.result, std::move(result));
-    MergeInterceptedDialogs(action_result.javascript_dialogs,
-                            std::move(javascript_dialogs));
-    action_result.end_time = end_time;
-  } else {
-    action_results_.emplace_back(action_start_time_, end_time,
-                                 std::move(result), current_action.Name(),
-                                 std::move(javascript_dialogs));
-  }
+  ToolResultWithLatencyInfo execute_result(
+      current_request_start_time_, end_time, std::move(tool_result),
+      current_action.Name(), std::move(javascript_dialogs));
 
   SetState(State::kUiPostInvoke);
   GetUiEventDispatcher().OnPostTool(
-      GetInProgressAction(),
+      GetInProgressToolRequest(),
       base::BindOnce(&ExecutionEngine::FinishedUiPostInvoke,
-                     GetActionSequenceWeakPtr()));
+                     GetActSequenceWeakPtr(), std::move(execute_result)));
 }
 
-void ExecutionEngine::FinishedUiPostInvoke(mojom::ActionResultPtr result) {
+void ExecutionEngine::FinishedUiPostInvoke(
+    ToolResultWithLatencyInfo execute_result,
+    mojom::ActionResultPtr ui_result) {
   TRACE_EVENT0("actor", "ExecutionEngine::FinishedUiPostInvoke");
   CHECK_EQ(state_, State::kUiPostInvoke, base::NotFatalUntil::M161);
-  CHECK(!action_sequence_.empty());
+  CHECK(executing_request_);
   CHECK(deferred_finish_tool_invoke_.is_null());
 
-  if (!IsOk(*result)) {
-    CompleteActions(std::move(result), InProgressActionIndex());
-    return;
+  if (!IsOk(*ui_result)) {
+    MergeToolResult(
+        execute_result.tool_result,
+        ToolResult::FromDeprecatedActionResult(std::move(ui_result)));
+    execute_result.end_time = base::TimeTicks::Now();
   }
 
-  if (next_action_index_ >= action_sequence_.size()) {
-    CompleteActions(MakeOkResult(), std::nullopt);
+  MaybeRecordActionResultCodeAfterSkippedWait(execute_result.tool_result);
+  CurrentDispatcher().OnToolCompleted(std::move(execute_result));
+  ProcessNextFromDispatcher();
+}
+
+void ExecutionEngine::MaybeRecordActionResultCodeAfterSkippedWait(
+    const ToolResult& tool_result) {
+  if (!std::exchange(tool_request_started_after_skipped_wait_, false) ||
+      !base::FeatureList::IsEnabled(kActorStabilizeOncePerBundle)) {
     return;
   }
-
-  KickOffNextAction();
+  const mojom::ActionResultPtr& action_result =
+      tool_result.deprecated_action_result();
+  RecordActionResultCodeAfterSkippedWait(
+      action_result ? action_result->code : mojom::ActionResultCode::kOk);
 }
 
-void ExecutionEngine::CompleteActions(mojom::ActionResultPtr result,
-                                      std::optional<size_t> action_index) {
-  CompleteActions(std::move(result), action_index, /*javascript_dialogs=*/{});
-}
-
-void ExecutionEngine::CompleteActions(
-    mojom::ActionResultPtr result,
-    std::optional<size_t> action_index,
-    std::vector<InterceptedJavaScriptDialog> javascript_dialogs) {
-  TRACE_EVENT0("actor", "ExecutionEngine::CompleteActions");
-  CHECK(!action_sequence_.empty());
+void ExecutionEngine::CompleteActCall(
+    std::vector<ToolResultWithLatencyInfo> results) {
+  TRACE_EVENT0("actor", "ExecutionEngine::CompleteActCall");
+  CHECK(dispatchers_.empty());
+  CHECK(!executing_request_);
   CHECK(act_callback_);
 
-  // If we have not yet appended the action_results for the failed index,
-  // append it now.
-  if (action_index) {
-    size_t result_index = GetResultIndexForAction(*action_index);
-    if (action_results_.size() == result_index) {
-      action_results_.emplace_back(action_start_time_, base::TimeTicks::Now(),
-                                   result->Clone(),
-                                   action_sequence_[*action_index]->Name(),
-                                   std::move(javascript_dialogs));
-    } else if (action_results_.size() > result_index &&
-               (!IsOk(*result) ||
-                action_sequence_[*action_index]->IsFollowup())) {
-      // If we already have a result for this action, and the new result is an
-      // error, merge it. This can happen if a tool invocation succeeds
-      // but a subsequent UI post-invoke stage fails, or for follow up tools
-      // that fail.
-      ActionResultWithLatencyInfo& action_result =
-          action_results_[result_index];
-      MergeActionResult(*action_result.result, result->Clone());
-      MergeInterceptedDialogs(action_result.javascript_dialogs,
-                              std::move(javascript_dialogs));
-      action_result.end_time = base::TimeTicks::Now();
-    }
-  } else if (!IsOk(*result)) {
-    // If it's a general error, we still want it in action_results.
-    action_results_.emplace_back(action_start_time_, base::TimeTicks::Now(),
-                                 result->Clone());
+  completed_results_ = std::move(results);
+  if (tool_controller_ && tool_controller_->HasPendingObservation()) {
+    is_settling_pending_observation_ = true;
+    tool_controller_->SettlePendingObservation(base::BindOnce(
+        &ExecutionEngine::RetryCompleteActCallWhenObservationSettled,
+        GetActSequenceWeakPtr()));
+    return;
   }
+  is_settling_pending_observation_ = false;
+
+  mojom::ActionResultCode result_code = mojom::ActionResultCode::kOk;
+  std::optional<size_t> failed_index;
+  ExtractErrorResult(*completed_results_, result_code, failed_index);
+  const bool is_ok = !failed_index.has_value();
 
   SetState(State::kComplete);
 
-  action_sequence_ended_callbacks_.Notify(IsOk(*result));
+  act_sequence_ended_callbacks_.Notify(is_ok);
 
-  if (!IsOk(*result)) {
-    GURL url;
-    if (action_index) {
-      url = action_sequence_[*action_index]->GetURLForJournal();
-    }
-    journal_->Log(
-        url, task_->id(), "Act Failed",
-        JournalDetailsBuilder().AddError(ToDebugString(*result)).Build());
+  if (!is_ok) {
+    const std::string error_debug_string =
+        ToDebugString(*(*completed_results_)[*failed_index]
+                           .tool_result.deprecated_action_result());
+    journal_->Log(GURL(), task_->id(), "Act Failed",
+                  JournalDetailsBuilder().AddError(error_debug_string).Build());
   }
 
-  RecordActionResultCode(result->code);
+  RecordActionResultCode(result_code);
   observation_strategy_.Lock();
-  PostTaskForActCallback(std::move(act_callback_), std::move(action_results_),
+  PostTaskForActCallback(std::move(act_callback_),
+                         std::move(*completed_results_),
                          std::move(observation_strategy_));
 
-  action_sequence_.clear();
-  next_action_index_ = 0;
-  actions_weak_ptr_factory_.InvalidateWeakPtrs();
+  completed_results_.reset();
+  act_sequence_weak_ptr_factory_.InvalidateWeakPtrs();
 }
 
-base::WeakPtr<ExecutionEngine> ExecutionEngine::GetActionSequenceWeakPtr() {
-  return actions_weak_ptr_factory_.GetWeakPtr();
+void ExecutionEngine::RetryCompleteActCallWhenObservationSettled() {
+  CHECK(completed_results_.has_value());
+  std::vector<ToolResultWithLatencyInfo> results =
+      std::move(*completed_results_);
+  completed_results_.reset();
+  CompleteActCall(std::move(results));
 }
 
-bool ExecutionEngine::HasActionSequence() const {
-  return !action_sequence_.empty();
+base::WeakPtr<ExecutionEngine> ExecutionEngine::GetActSequenceWeakPtr() {
+  return act_sequence_weak_ptr_factory_.GetWeakPtr();
+}
+
+bool ExecutionEngine::IsExecutingActCall() const {
+  return !dispatchers_.empty() || completed_results_.has_value();
 }
 
 favicon::FaviconService* ExecutionEngine::GetFaviconService() {
@@ -2006,7 +2172,7 @@ void ExecutionEngine::SetUserSelectedCredential(
         affiliations::FacetURI::FromPotentiallyInvalidSpec(
             origin.GetURL().GetWithEmptyPath().spec()),
         base::BindOnce(&ExecutionEngine::OnAffiliationsReceived,
-                       GetActionSequenceWeakPtr(), origin,
+                       GetActSequenceWeakPtr(), origin,
                        std::move(affiliations_fetched)));
   } else {
     std::move(affiliations_fetched).Run();
@@ -2096,6 +2262,7 @@ void ExecutionEngine::RequestToShowGmailOtpOptInDialog(
 
 void ExecutionEngine::RequestToShowGmailOtpConfirmationDialog(
     const std::string& verification_code,
+    const std::string& sender_address,
     GmailOtpConfirmationCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   TRACE_EVENT0("actor",
@@ -2107,7 +2274,7 @@ void ExecutionEngine::RequestToShowGmailOtpConfirmationDialog(
     return;
   }
   task_->delegate()->RequestToShowGmailOtpConfirmationDialog(
-      task_->id(), verification_code, std::move(callback));
+      task_->id(), verification_code, sender_address, std::move(callback));
 }
 
 void ExecutionEngine::InterruptFromTool() {
@@ -2124,13 +2291,18 @@ void ExecutionEngine::UninterruptFromTool() {
 
 void ExecutionEngine::EnqueueFollowupAction(
     std::unique_ptr<ToolRequest> action) {
+  // TODO(b/555808355): Followups are going to be replaced by dispatchers.
+  // Until they're removed we'll preserve the existing behavior by allowing
+  // followup only in the base dispatcher (i.e. the initially passed-in vector
+  // of ToolRequests).
+  CHECK(IsExecutingBaseDispatcher());
   action->SetAsFollowup(base::PassKey<ExecutionEngine>());
   // Follow-ups act on behalf of the in-progress action, so they inherit its
   // observation delay behavior.
   action->SetSkipObservationDelay(
-      GetInProgressAction().ShouldSkipObservationDelay());
-  action_sequence_.insert(action_sequence_.begin() + next_action_index_,
-                          std::move(action));
+      GetInProgressToolRequest().ShouldSkipObservationDelay());
+  static_cast<BaseDispatcher&>(CurrentDispatcher())
+      .EnqueueFollowupAction(std::move(action));
 }
 
 void ExecutionEngine::AddActorSurface(
@@ -2152,23 +2324,31 @@ void ExecutionEngine::RemoveActorSurface(
 
 base::WeakPtr<actor_login::ActionSequenceDelegate>
 ExecutionEngine::GetActionSequenceDelegate() {
-  return GetActionSequenceWeakPtr();
+  return GetActSequenceWeakPtr();
 }
 
 void ExecutionEngine::OnActionTargetFrameResolved(
     RenderFrameHost& target_frame) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (WebContents* web_contents =
+          WebContents::FromRenderFrameHost(&target_frame)) {
+    if (FilePickerInterceptor* interceptor =
+            FilePickerInterceptor::FromWebContents(web_contents);
+        interceptor && !interceptor->IsStagedForDocument(target_frame)) {
+      FilePickerInterceptor::Remove(*web_contents);
+    }
+  }
   if (!base::FeatureList::IsEnabled(kGlicActorSubframeGatingDryRun)) {
     return;
   }
   // Only measure actions that are subject to page-action gating on the main
-  // frame (see `KickOffNextAction`).
-  if (!GetInProgressAction().RequiresUrlCheckInCurrentTab()) {
+  // frame (see `StartExecutingNewRequest`).
+  if (!GetInProgressToolRequest().RequiresUrlCheckInCurrentTab()) {
     return;
   }
 
   // Page actions are only gated on the main frame's origin (see
-  // `SafetyChecksForNextAction`). Walk up to the main frame, collecting the
+  // `SafetyChecksForExecutingTool`). Walk up to the main frame, collecting the
   // distinct origins of the frames between the target and the main frame.
   std::set<url::Origin> origins;
   RenderFrameHost* main_frame = &target_frame;
@@ -2204,7 +2384,7 @@ void ExecutionEngine::OnActionTargetFrameResolved(
                  base::BindOnce(
                      &ExecutionEngine::RunSubframeGatingDryRun, GetWeakPtr(),
                      WebContents::FromRenderFrameHost(main_frame)->GetWeakPtr(),
-                     GetClientToolForRequest(GetInProgressAction()),
+                     GetClientToolForRequest(GetInProgressToolRequest()),
                      std::move(origins)));
 }
 
@@ -2251,7 +2431,7 @@ void ExecutionEngine::RunSubframeGatingDryRun(
 
 base::CallbackListSubscription ExecutionEngine::RegisterActionSequenceEnded(
     base::OnceCallback<void(bool)> callback) {
-  return action_sequence_ended_callbacks_.Add(std::move(callback));
+  return act_sequence_ended_callbacks_.Add(std::move(callback));
 }
 
 void ExecutionEngine::OnFederatedLoginOutcome(
@@ -2276,21 +2456,9 @@ void ExecutionEngine::SetActorLoginService(
   actor_login_service_ = std::move(actor_login_service);
 }
 
-const ToolRequest& ExecutionEngine::GetNextAction() const {
-  CHECK_LT(next_action_index_, action_sequence_.size());
-  return *action_sequence_.at(next_action_index_).get();
-}
-
-size_t ExecutionEngine::InProgressActionIndex() const {
-  CHECK(state_ == State::kUiPreInvoke || state_ == State::kToolInvoke ||
-        state_ == State::kUiPostInvoke || state_ == State::kToolCreateAndVerify)
-      << "Current state is " << StateToString(state_);
-  CHECK_GT(next_action_index_, 0ul);
-  return next_action_index_ - 1;
-}
-
-const ToolRequest& ExecutionEngine::GetInProgressAction() const {
-  return *action_sequence_.at(InProgressActionIndex()).get();
+const ToolRequest& ExecutionEngine::GetInProgressToolRequest() const {
+  CHECK(executing_request_);
+  return *executing_request_;
 }
 
 ActorSurface* ExecutionEngine::GetSurfaceForValidation(
@@ -2300,8 +2468,8 @@ ActorSurface* ExecutionEngine::GetSurfaceForValidation(
 }
 
 content::WebContents* ExecutionEngine::GetWebContentsForDialogAttachment(
-    const ToolRequest& action) {
-  ActorSurfaceHandle surface_handle = action.GetActorSurfaceForValidation();
+    const ToolRequest& request) {
+  ActorSurfaceHandle surface_handle = request.GetActorSurfaceForValidation();
   if (surface_handle.is_null()) {
     surface_handle = task_->GetLastActuatedActorSurface();
   }
@@ -2310,27 +2478,70 @@ content::WebContents* ExecutionEngine::GetWebContentsForDialogAttachment(
 }
 
 std::vector<InterceptedJavaScriptDialog>
-ExecutionEngine::TakeInterceptedJavaScriptDialogs(const ToolRequest& action) {
+ExecutionEngine::TakeInterceptedJavaScriptDialogs(const ToolRequest& request) {
   content::WebContents* web_contents =
-      GetWebContentsForDialogAttachment(action);
+      GetWebContentsForDialogAttachment(request);
   if (!web_contents) {
     return {};
   }
   return JavaScriptDialogInterceptor::TakeInterceptedDialogs(*web_contents);
 }
 
-size_t ExecutionEngine::GetResultIndexForAction(size_t action_index) const {
-  CHECK_LT(action_index, action_sequence_.size());
-  size_t original_count = std::count_if(
-      action_sequence_.begin(), action_sequence_.begin() + action_index + 1,
-      [](const std::unique_ptr<ToolRequest>& action) {
-        return !action->IsFollowup();
-      });
+std::optional<ObservationDelayController::PageStabilityConfig>
+ExecutionEngine::GetDeferredObservationConfig() const {
+  if (!base::FeatureList::IsEnabled(kActorStabilizeOncePerBundle)) {
+    return std::nullopt;
+  }
 
-  // At least the first action could not be a follow up.
-  CHECK_GT(original_count, 0ul);
+  const ToolRequest& current_action = GetInProgressToolRequest();
+  const PageToolRequest* current_page_request =
+      current_action.AsPageToolRequest();
+  if (!current_page_request || current_action.IsFollowup() ||
+      IsExecutingNestedDispatcher() ||
+      current_action.ShouldSkipObservationDelay()) {
+    return std::nullopt;
+  }
 
-  return original_count - 1;
+  // TODO(b/555808355): To preserve current behavior, DeferredObservations will
+  // only be supported on the base dispatcher (i.e. not on a composite tool).
+  // This matches current behavior that breaks up observation deferral across
+  // followup actions. Re-consider once we understand the interaction better.
+  CHECK(IsExecutingBaseDispatcher());
+
+  const ActorSurfaceHandle actor_surface =
+      current_page_request->GetActorSurfaceHandle();
+  content::RenderFrameHost* target_frame = FindTargetLocalRootFrame(
+      actor_surface, current_page_request->GetTarget());
+  if (!target_frame) {
+    return std::nullopt;
+  }
+  auto is_in_bundle = [&](const ToolRequest& request) {
+    const PageToolRequest* page_request = request.AsPageToolRequest();
+    return page_request && !request.IsFollowup() &&
+           !request.ShouldSkipObservationDelay() &&
+           page_request->GetActorSurfaceHandle() == actor_surface &&
+           FindTargetLocalRootFrame(actor_surface, page_request->GetTarget()) ==
+               target_frame;
+  };
+
+  base::span<const std::unique_ptr<ToolRequest>> remaining =
+      static_cast<const BaseDispatcher&>(CurrentDispatcher())
+          .PeekRemainingRequests();
+
+  if (remaining.empty() || !is_in_bundle(*remaining[0])) {
+    return std::nullopt;
+  }
+
+  ObservationDelayController::PageStabilityConfig config =
+      current_action.GetObservationPageStabilityConfig();
+  for (const std::unique_ptr<ToolRequest>& req : remaining) {
+    if (!is_in_bundle(*req)) {
+      break;
+    }
+    config.supports_paint_stability &=
+        req->GetObservationPageStabilityConfig().supports_paint_stability;
+  }
+  return config;
 }
 
 ui::UiEventDispatcher& ExecutionEngine::GetUiEventDispatcher() {

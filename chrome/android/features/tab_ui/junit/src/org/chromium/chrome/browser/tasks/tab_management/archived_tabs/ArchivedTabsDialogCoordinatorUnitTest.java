@@ -34,11 +34,14 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.mockito.quality.Strictness;
 
+import org.chromium.base.Callback;
 import org.chromium.base.CallbackUtils;
 import org.chromium.base.Token;
 import org.chromium.base.lifetime.Destroyable;
@@ -62,6 +65,7 @@ import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.TabCreator;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorBase;
+import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot;
 import org.chromium.chrome.browser.tasks.tab_management.TabActionListener;
 import org.chromium.chrome.browser.tasks.tab_management.TabListEditorCoordinator;
 import org.chromium.chrome.browser.tasks.tab_management.TabListEditorCoordinator.LifecycleObserver;
@@ -75,10 +79,12 @@ import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager.ParentOv
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
+import org.chromium.components.tab_group_sync.OpeningSource;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_group_sync.TabGroupUiActionHandler;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.TestActivity;
 import org.chromium.ui.edge_to_edge.EdgeToEdgePadAdjuster;
 import org.chromium.ui.modaldialog.ModalDialogManager;
@@ -120,6 +126,7 @@ public class ArchivedTabsDialogCoordinatorUnitTest {
     @Mock private TabGroupUiActionHandler mTabGroupUiActionHandler;
     @Mock private TabModel mCurrentTabModel;
     @Mock private Destroyable mOrchestratorLease;
+    @Captor private ArgumentCaptor<Callback<UndoClosureSnapshot>> mUndoClosureCallbackCaptor;
 
     private Activity mActivity;
     private ViewGroup mRootView;
@@ -350,7 +357,7 @@ public class ArchivedTabsDialogCoordinatorUnitTest {
 
         SavedTabGroup savedTabGroupAfter = new SavedTabGroup();
         savedTabGroupAfter.syncId = TAB_GROUP_ID_STRING;
-        savedTabGroupAfter.localId = new LocalTabGroupId(TAB_GROUP_ID);
+        savedTabGroupAfter.localId = new LocalTabGroupId(TabGroupId.fromRawToken(TAB_GROUP_ID));
 
         when(mPaneManager.getPaneForId(PaneId.TAB_SWITCHER)).thenReturn(mTabSwitcherPaneBase);
         when(mPaneManager.getDefaultPane()).thenReturn(mTabSwitcherPaneBase);
@@ -358,7 +365,8 @@ public class ArchivedTabsDialogCoordinatorUnitTest {
                 .thenReturn(savedTabGroupBefore)
                 .thenReturn(savedTabGroupBefore)
                 .thenReturn(savedTabGroupAfter);
-        when(mCurrentTabModel.containsTabGroup(TAB_GROUP_ID)).thenReturn(true);
+        when(mCurrentTabModel.containsTabGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID)))
+                .thenReturn(true);
         when(mTabListEditorController.isVisible()).thenReturn(true);
 
         // Show the dialog.
@@ -370,7 +378,8 @@ public class ArchivedTabsDialogCoordinatorUnitTest {
         TabActionListener listener = provider.onTabGroupClicked(TAB_GROUP_ID_STRING);
         listener.run(new View(mActivity), TAB_GROUP_ID_STRING, /* triggeringMotion= */ null);
 
-        verify(mTabGroupUiActionHandler).openTabGroup(TAB_GROUP_ID_STRING);
+        verify(mTabGroupUiActionHandler)
+                .openTabGroup(TAB_GROUP_ID_STRING, OpeningSource.OPENED_FROM_REVISIT_UI);
 
         // Assert the dialog is hidden and destroyed.
         RobolectricUtil.runAllBackgroundAndUi();
@@ -485,6 +494,8 @@ public class ArchivedTabsDialogCoordinatorUnitTest {
     public void testDestroy_cleansUpTranslationLeaseAndSnackbarOverride() {
         mCoordinator.show(mOnTabSelectingListener);
         RobolectricUtil.runAllBackgroundAndUi();
+        verify(mArchivedTabModelOrchestrator)
+                .addUndoClosureObserver(mUndoClosureCallbackCaptor.capture());
         mTabSwitcherView.setTranslationX(-100f);
 
         mCoordinator.destroy();
@@ -493,5 +504,7 @@ public class ArchivedTabsDialogCoordinatorUnitTest {
         assertEquals(0f, mTabSwitcherView.getTranslationX(), 0.01f);
         verify(mOrchestratorLease).destroy();
         verify(mSnackbarManager).popParentViewOverride(eq(ParentOverrideSlot.ARCHIVED_TABS_DIALOG));
+        verify(mArchivedTabModelOrchestrator)
+                .removeUndoClosureObserver(mUndoClosureCallbackCaptor.getValue());
     }
 }

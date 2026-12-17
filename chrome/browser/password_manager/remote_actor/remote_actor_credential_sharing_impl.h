@@ -15,6 +15,7 @@
 #include "chrome/common/password_manager/remote_actor_credential_sharing.mojom.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/remote_actor/remote_actor_config.h"
+#include "components/password_manager/core/browser/remote_actor/remote_actor_credential_saving_result.h"
 #include "components/password_manager/core/browser/remote_actor/remote_actor_credential_sharing_controller.h"
 #include "components/password_manager/core/browser/remote_actor/remote_actor_credential_sharing_result.h"
 #include "content/public/browser/document_user_data.h"
@@ -32,6 +33,7 @@ class Origin;
 
 namespace password_manager {
 
+class RemoteActorCredentialSavingController;
 class RemoteActorSelectionDialogController;
 
 class RemoteActorCredentialSharingImpl
@@ -65,7 +67,10 @@ class RemoteActorCredentialSharingImpl
       const std::string& gaia_id,
       const std::string& domain,
       const std::string& task_id,
+      chrome::mojom::RequestAgentAuthenticationOptionsPtr options,
       RequestAgentAuthenticationCallback callback) override;
+  void SaveAgentPassword(chrome::mojom::SaveAgentPasswordOptionsPtr options,
+                         SaveAgentPasswordCallback callback) override;
 
  private:
   static DialogFactory CreateDefaultFactory();
@@ -83,10 +88,26 @@ class RemoteActorCredentialSharingImpl
                                     const std::string& domain,
                                     const std::string& task_id);
 
-  // Returns true if the request is allowed via either transient user activation
-  // on `render_frame_host()` or a one-time fallback for a popup with a
-  // same-site opener whose navigation was initiated by a user gesture.
+  // Validates Mojo preconditions for `SaveAgentPassword()`, reporting a Mojo
+  // bad message if a compromised renderer violates IPC invariants.
+  bool ValidateSavePreconditions(
+      const chrome::mojom::SaveAgentPasswordOptionsPtr& options);
+
+  // Returns true if the request is allowed via transient user activation on
+  // `render_frame_host()`, a one-time fallback for a popup with a same-site
+  // opener whose navigation was initiated by a user gesture, or because
+  // `kRemoteActorCredentialSharingRequireUserActivation` is disabled.
   bool HasValidUserActivation();
+
+  // Consumes transient user activation on `render_frame_host()` or the one-time
+  // same-site popup fallback, falling back to checking whether
+  // `kRemoteActorCredentialSharingRequireUserActivation` is disabled.
+  bool ConsumeValidUserActivation();
+
+  // Returns true (and consumes the one-time fallback) if this document is a
+  // popup with a same-site opener whose navigation was initiated by a user
+  // gesture.
+  bool ConsumePopupUserActivation();
 
   // RemoteActorCredentialSharingController::Delegate:
   void ShowCredentialSelection(
@@ -103,8 +124,17 @@ class RemoteActorCredentialSharingImpl
   void OnShareCompleted(RequestAgentAuthenticationCallback callback,
                         RemoteActorCredentialSharingResult result);
 
+  // Callback triggered when the saving controller completes the operation.
+  void OnSaveCompleted(SaveAgentPasswordCallback callback,
+                       std::string gaia_id,
+                       RemoteActorCredentialSavingResult result);
+
   // Asynchronously posts a failure response to the Mojo callback.
   void RespondWithError(RequestAgentAuthenticationCallback callback);
+
+  // Asynchronously posts a save result to the Mojo callback.
+  void RespondWithSaveResult(SaveAgentPasswordCallback callback,
+                             chrome::mojom::SaveAgentPasswordResult result);
 
   mojo::AssociatedReceiver<chrome::mojom::RemoteActorCredentialSharing>
       receiver_;
@@ -117,6 +147,7 @@ class RemoteActorCredentialSharingImpl
 
   std::optional<RemoteActorConfig> actor_config_;
   std::unique_ptr<RemoteActorCredentialSharingController> controller_;
+  std::unique_ptr<RemoteActorCredentialSavingController> save_controller_;
   std::unique_ptr<RemoteActorSelectionDialogController> dialog_controller_;
 
   base::WeakPtrFactory<RemoteActorCredentialSharingImpl> weak_ptr_factory_{

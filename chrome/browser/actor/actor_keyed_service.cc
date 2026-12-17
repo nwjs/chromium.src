@@ -4,7 +4,9 @@
 
 #include "chrome/browser/actor/actor_keyed_service.h"
 
+#include <memory>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 #include "base/command_line.h"
@@ -39,13 +41,14 @@
 #include "chrome/browser/actor/headless_web_contents_manager.h"
 #include "chrome/browser/actor/tab_observation_strategy.h"
 #include "chrome/browser/actor/tools/tool_request.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/actor/transport/chrome_actuation_transport_handler_factory.h"
 #include "chrome/browser/actor/ui/actor_ui_state_manager.h"
 #include "chrome/browser/actor/ui/event_dispatcher.h"
-#include "chrome/browser/browser_actuator/transport/transport_service_factory.h"
 #include "chrome/browser/page_content_annotations/multi_source_page_context_fetcher.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search/search.h"
+#include "chrome/browser/stream_transport/transport_service_factory.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
@@ -59,14 +62,15 @@
 #include "components/actor/core/journal_details_builder.h"
 #include "components/actor/core/task_id.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
+#include "components/actor/transport/proto/actuation_transport.pb.h"
 #include "components/browser_actuator/public/features.h"
-#include "components/browser_actuator/public/transport/transport_channel.h"
-#include "components/browser_actuator/public/transport/transport_handler_factory_registry.h"
-#include "components/browser_actuator/public/transport/transport_service.h"
 #include "components/optimization_guide/content/browser/page_content_proto_provider.h"
 #include "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #include "components/origin_gating/core/task_policy_config_slot.h"
 #include "components/page_content_annotations/content/page_context_fetcher.h"
+#include "components/stream_transport/public/transport_channel.h"
+#include "components/stream_transport/public/transport_handler_factory_registry.h"
+#include "components/stream_transport/public/transport_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/download_item_utils.h"
@@ -96,7 +100,7 @@ void OnCreateActorTabComplete(
         /*stop_task_on_detach=*/true,
         base::BindOnce(
             [](actor::ActorKeyedService::CreateActorTabCallback callback,
-               tabs::TabHandle handle, actor::TaskId task_id,
+               tabs::TabHandle tab_handle, actor::TaskId task_id,
                base::WeakPtr<actor::AggregatedJournal> journal,
                actor::mojom::ActionResultPtr result) {
               if (journal) {
@@ -106,7 +110,7 @@ void OnCreateActorTabComplete(
                         .Add("AddTab result", actor::ToDebugString(*result))
                         .Build());
               }
-              std::move(callback).Run(handle.Get());
+              std::move(callback).Run(tab_handle.Get());
             },
             std::move(callback), tab->GetHandle(), task.id(),
             journal.GetWeakPtr()));
@@ -176,6 +180,12 @@ ScopedHeadlessActorSurface::ScopedHeadlessActorSurface(
 
 ScopedHeadlessActorSurface::~ScopedHeadlessActorSurface() = default;
 
+ActorSurfaceHandle ScopedHeadlessActorSurface::ReleaseOwnership(
+    base::PassKey<ActorKeyedService>) {
+  std::ignore = destroyer_.Release();
+  return std::exchange(actor_surface_handle_, ActorSurfaceHandle::Null());
+}
+
 ActorKeyedService::ActorKeyedService(Profile* profile) : profile_(profile) {
   actor_ui_state_manager_ = std::make_unique<ui::ActorUiStateManager>(*this);
   headless_web_contents_manager_ =
@@ -195,9 +205,8 @@ ActorKeyedService::ActorKeyedService(Profile* profile) : profile_(profile) {
   // TODO(crbug.com/572907956): Reconsider ownership of
   // ChromeActuationTransportHandlerFactory.
   if (base::FeatureList::IsEnabled(browser_actuator::kBrowserActuator)) {
-    browser_actuator::transport::TransportService* transport_service =
-        browser_actuator::transport::TransportServiceFactory::GetForProfile(
-            profile_);
+    stream_transport::TransportService* transport_service =
+        stream_transport::TransportServiceFactory::GetForProfile(profile_);
     if (transport_service && transport_service->GetChannel()) {
       actuation_transport_handler_factory_ =
           std::make_unique<ChromeActuationTransportHandlerFactory>(this);
@@ -281,12 +290,7 @@ void ActorKeyedService::DestroyHeadlessActorSurface(
 
   // Tell tasks first, while the surface and its page are still alive. This may
   // stop tasks.
-  std::vector<TaskId> tasks_to_notify =
-      FindTaskIdsInActive([actor_surface_handle](const ActorTask& task) {
-        return task.HasActorSurface(actor_surface_handle) ||
-               task.GetLastActedActorSurfaces().contains(actor_surface_handle);
-      });
-  for (TaskId id : tasks_to_notify) {
+  for (TaskId id : FindActiveTaskIdsForActorSurface(actor_surface_handle)) {
     if (ActorTask* task = GetTask(id)) {
       task->OnActorSurfaceWillDetach(actor_surface_handle);
     }
@@ -295,6 +299,117 @@ void ActorKeyedService::DestroyHeadlessActorSurface(
   surface_registry_->DestroyHeadlessActorSurface(
       actor_surface_handle, base::PassKey<ActorKeyedService>());
   headless_actor_surfaces_being_destroyed_.erase(actor_surface_handle);
+}
+
+tabs::TabInterface* ActorKeyedService::PromoteHeadlessActorSurface(
+    ScopedHeadlessActorSurface& owner,
+    BrowserWindowInterface& window) {
+  // Validate everything first; nothing changes if any of it fails.
+  if (!surface_registry_ || window.GetProfile() != profile_.get()) {
+    return nullptr;
+  }
+  // Popup, app and devtools windows can have a tab list too, but the page
+  // only belongs in a normal tabbed window, and not in one that is closing.
+  if (window.GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+      window.IsDeleteScheduled()) {
+    return nullptr;
+  }
+  const ActorSurfaceHandle handle = owner.actor_surface_handle();
+  ActorSurface* actor_surface =
+      handle.is_null() ? nullptr : surface_registry_->Get(handle);
+  if (!actor_surface || actor_surface->IsTab()) {
+    return nullptr;
+  }
+  // A surface that is being destroyed can't be promoted.
+  CHECK(!headless_actor_surfaces_being_destroyed_.contains(handle));
+  TabListInterface* tab_list = TabListInterface::From(&window);
+  if (!tab_list || tab_list->IsClosingAllTabs()) {
+    return nullptr;
+  }
+
+  // The caller hands over responsibility for the surface; from here on the tab
+  // strip owns the page.
+  const ActorSurfaceHandle released =
+      owner.ReleaseOwnership(base::PassKey<ActorKeyedService>());
+  CHECK_EQ(released, handle);
+  // Move the page from the headless container into the tab strip. Between
+  // these two calls `contents` owns the page; the surface still refers to it.
+  std::unique_ptr<content::WebContents> contents =
+      headless_web_contents_manager_->TakeContents(
+          actor_surface->GetWebContents());
+  // On desktop, inserting can't fail: TabStripModel has no failure path and
+  // CHECKs on misuse instead.
+  // TODO(b/573589111): On Android, inserting can fail, and then the page has
+  // already been destroyed.
+  tabs::TabInterface* tab = tab_list->InsertWebContentsAt(
+      /*index=*/-1, std::move(contents), /*should_pin=*/false,
+      /*group=*/std::nullopt);
+  CHECK(tab);
+  // Creating the tab ran ActorSurfaceTabHelper -> OnTabCreated(), which
+  // switched this surface, with its handle, to the tab.
+  CHECK_EQ(surface_registry_->GetForTab(tab->GetHandle()), actor_surface);
+  // Tasks using the surface skipped their tab-only setup while it was
+  // headless; run it now.
+  for (TaskId id : FindActiveTaskIdsForActorSurface(handle)) {
+    if (ActorTask* task = GetTask(id)) {
+      task->OnActorSurfacePromoted(handle);
+    }
+  }
+  // Selects the tab in `window`, but doesn't bring `window` to the front.
+  tab_list->ActivateTab(tab->GetHandle());
+  return tab;
+}
+
+std::optional<ScopedHeadlessActorSurface>
+ActorKeyedService::DemoteTabToHeadlessActorSurface(
+    ActorSurfaceHandle actor_surface_handle) {
+  // Early return for invalid flows, e.g. missing surface or tab, window type,
+  // closing window, tab showing tab-modal UI, etc.
+  if (!surface_registry_ || actor_surface_handle.is_null()) {
+    return std::nullopt;
+  }
+  ActorSurface* actor_surface = surface_registry_->Get(actor_surface_handle);
+  if (!actor_surface || !actor_surface->IsTab()) {
+    return std::nullopt;
+  }
+  tabs::TabInterface* tab = actor_surface->GetTabHandle()->Get();
+  CHECK(tab);
+  BrowserWindowInterface* window = tab->GetBrowserWindowInterface();
+  if (!window || window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+      window->IsDeleteScheduled()) {
+    return std::nullopt;
+  }
+  TabListInterface* tab_list = TabListInterface::From(window);
+  if (!tab_list || tab_list->IsClosingAllTabs() ||
+      tab_list->GetIndexOfTab(tab->GetHandle()) == kNoTabFound) {
+    return std::nullopt;
+  }
+  // Don't demote while the tab is showing tab-modal UI (e.g. a permission
+  // prompt); the UI belongs to the tab and would be torn down with it.
+  if (!tab->CanShowModalUI()) {
+    return std::nullopt;
+  }
+
+  // While the tab still exists, switch the surface, with its handle, from the
+  // tab to the tab's page.
+  surface_registry_->OnSurfaceWillBeDemoted(actor_surface_handle);
+  // Take the page out of the tab strip, which destroys the tab. The removal
+  // keeps the page alive, so ActorTabStripTrackerDesktop doesn't treat it as a
+  // closed tab, and ActorSurfaceTabHelper finds no surface left for the tab.
+  std::unique_ptr<content::WebContents> contents =
+      tab_list->DetachWebContents(tab->GetHandle());
+  CHECK(contents);
+  CHECK(!tabs::TabInterface::MaybeGetFromContents(contents.get()));
+  content::WebContents* const raw_contents = contents.get();
+  headless_web_contents_manager_->AdoptContents(std::move(contents));
+  CHECK_EQ(surface_registry_->GetForHeadless(raw_contents), actor_surface);
+  // TODO(b/573589111): Tell tasks using the surface that it lost its tab (UI,
+  // visibility, discard observation).
+  // Pass ownership of the now-headless surface to the caller.
+  return ScopedHeadlessActorSurface(
+      base::PassKey<ActorKeyedService>(), actor_surface_handle,
+      base::BindOnce(&ActorKeyedService::DestroyHeadlessActorSurface,
+                     weak_ptr_factory_.GetWeakPtr(), actor_surface_handle));
 }
 
 ActorKeyedService::~ActorKeyedService() = default;
@@ -317,9 +432,8 @@ void ActorKeyedService::Shutdown() {
   CHECK(active_tasks_.empty());
   pending_delete_tasks_.clear();
   if (actuation_transport_handler_factory_) {
-    browser_actuator::transport::TransportService* transport_service =
-        browser_actuator::transport::TransportServiceFactory::GetForProfile(
-            profile_);
+    stream_transport::TransportService* transport_service =
+        stream_transport::TransportServiceFactory::GetForProfile(profile_);
     if (transport_service && transport_service->GetChannel()) {
       transport_service->GetChannel()
           ->GetHandlerFactoryRegistry()
@@ -339,6 +453,14 @@ ActorKeyedService* ActorKeyedService::Get(content::BrowserContext* context) {
 
 const ActorTask* ActorKeyedService::GetActingActorTaskForWebContents(
     content::WebContents* web_contents) {
+  // ActorSurfaceHandle::From() is linear in the number of live surfaces
+  // (roughly the number of open tabs), and this function is called on hot
+  // paths such as navigations. Skip the lookup when there is no task it could
+  // match.
+  if (active_tasks_.empty()) {
+    return nullptr;
+  }
+
   const ActorSurfaceHandle actor_surface_handle =
       ActorSurfaceHandle::From(web_contents);
   if (!actor_surface_handle.is_null()) {
@@ -597,66 +719,64 @@ TaskId ActorKeyedService::CreateTask(
     const TaskSourceInfo& source_info,
     const EnterprisePolicyChecker* policy_checker,
     AllowedSchemes allowed_schemes) {
-  return CreateTaskWithOptions(
-      source_info, policy_checker, /*options=*/nullptr,
-      /*delegate=*/nullptr, actor_ui_state_manager_.get(),
-      /*initial_invocation_source=*/std::nullopt, allowed_schemes);
+  ActorTaskOptions options;
+  options.allowed_schemes = allowed_schemes;
+  return CreateTaskWithOptions(source_info, policy_checker,
+                               actor_ui_state_manager_.get(),
+                               std::move(options));
 }
 
 TaskId ActorKeyedService::CreateTaskWithOptions(
     const TaskSourceInfo& source_info,
     const EnterprisePolicyChecker* policy_checker,
-    webui::mojom::TaskOptionsPtr options,
-    base::WeakPtr<ActorTaskDelegate> delegate,
     actor::ui::ActorUiStateManagerInterface* ui_state_manager,
-    std::optional<glic::mojom::InvocationSource> initial_invocation_source,
-    AllowedSchemes allowed_schemes) {
+    ActorTaskOptions options) {
   CHECK(ui_state_manager);
   return CreateTaskImpl(ui::NewUiEventDispatcher(ui_state_manager), source_info,
-                        policy_checker, std::move(options), std::move(delegate),
-                        ui_state_manager, initial_invocation_source,
-                        allowed_schemes);
+                        policy_checker, ui_state_manager, std::move(options));
 }
 
 TaskId ActorKeyedService::CreateTaskForTesting(
     std::unique_ptr<actor::ui::UiEventDispatcher> ui_event_dispatcher,
     const TaskSourceInfo& source_info,
     const EnterprisePolicyChecker* policy_checker,
-    webui::mojom::TaskOptionsPtr options,
-    base::WeakPtr<ActorTaskDelegate> delegate,
-    std::optional<glic::mojom::InvocationSource> initial_invocation_source,
-    AllowedSchemes allowed_schemes) {
+    ActorTaskOptions options) {
   return CreateTaskImpl(std::move(ui_event_dispatcher), source_info,
-                        policy_checker, std::move(options), std::move(delegate),
-                        actor_ui_state_manager_.get(),
-                        initial_invocation_source, allowed_schemes);
+                        policy_checker, actor_ui_state_manager_.get(),
+                        std::move(options));
 }
 
 TaskId ActorKeyedService::CreateTaskImpl(
     std::unique_ptr<actor::ui::UiEventDispatcher> ui_event_dispatcher,
     const TaskSourceInfo& source_info,
     const EnterprisePolicyChecker* policy_checker,
-    webui::mojom::TaskOptionsPtr options,
-    base::WeakPtr<ActorTaskDelegate> delegate,
     actor::ui::ActorUiStateManagerInterface* ui_state_manager,
-    std::optional<glic::mojom::InvocationSource> initial_invocation_source,
-    AllowedSchemes allowed_schemes) {
+    ActorTaskOptions options) {
   TRACE_EVENT0("actor", "ActorKeyedService::CreateTask");
   GetJournal().Log(GURL(), TaskId(), "ActorKeyedService::CreateTask", {});
 
   const TaskId task_id = next_task_id_.GenerateNextId();
   ActorSurfaceHandle initial_actor_surface;
-  if (options && options->actuation_tab_id.has_value()) {
-    initial_actor_surface =
-        ActorSurfaceHandle::FromRawValue(options->actuation_tab_id.value());
+  if (options.webui_task_options &&
+      options.webui_task_options->actuation_tab_id.has_value()) {
+    initial_actor_surface = ActorSurfaceHandle::FromRawValue(
+        options.webui_task_options->actuation_tab_id.value());
+  }
+  if (initial_actor_surface.is_null() &&
+      options.execution_mode == proto::TargetSurface::HEADLESS) {
+    ScopedHeadlessActorSurface headless_surface = CreateHeadlessActorSurface();
+    initial_actor_surface = headless_surface.actor_surface_handle();
+    task_headless_surfaces_.emplace(task_id, std::move(headless_surface));
   }
 
   CHECK(ui_state_manager);
   auto actor_task = std::make_unique<ActorTask>(
       base::PassKey<ActorKeyedService>(), *this, task_id,
-      std::move(ui_event_dispatcher), std::move(options), source_info,
-      policy_checker, std::move(delegate), initial_invocation_source,
-      allowed_schemes);
+      std::move(ui_event_dispatcher), source_info, policy_checker, options);
+
+  if (options.agent_container_config.has_value()) {
+    AssignAgentContainerConfig(*actor_task, *options.agent_container_config);
+  }
 
   if (!initial_actor_surface.is_null()) {
     actor_task->AddActorSurface(initial_actor_surface,
@@ -705,6 +825,15 @@ void ActorKeyedService::NotifyTaskStateChanged(ActorTask& task) {
   }
 
   task_state_change_callback_list_.Notify(task);
+
+  if (task.IsCompleted()) {
+    // ActorTask::Stop() has already detached the task from its surfaces, so its
+    // headless surface is safe to destroy. Destroying it can stop another task
+    // that acts on the same surface, and stopping that task calls this method
+    // again from inside erase(). This is safe because libc++ removes the entry
+    // from the map before it destroys the ScopedHeadlessActorSurface.
+    task_headless_surfaces_.erase(task.id());
+  }
 }
 
 base::CallbackListSubscription
@@ -731,6 +860,18 @@ void ActorKeyedService::NotifyTaskStepProgressChanged(
     const std::string& step_progress) {
   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   task_step_progress_change_callback_list_.Notify(task, step_progress);
+}
+
+base::CallbackListSubscription
+ActorKeyedService::AddTaskSurfacesChangedCallback(
+    TaskSurfacesChangedCallback callback) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+  return task_surfaces_changed_callback_list_.Add(std::move(callback));
+}
+
+void ActorKeyedService::NotifyTaskSurfacesChanged(ActorTask& task) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+  task_surfaces_changed_callback_list_.Notify(task);
 }
 
 void ActorKeyedService::RequestTabObservation(
@@ -856,11 +997,9 @@ void ActorKeyedService::RequestActorSurfaceObservation(
               }
 
               if (ActorSurface* actor_surface = actor_surface_handle.Get()) {
-                if (ActorTabData* tab_data = actor_surface->GetActorTabData()) {
-                  tab_data->DidObserveContent(
-                      *fetch_result.annotated_page_content_result,
-                      actor::ApcSource::kActor);
-                }
+                actor_surface->GetActorTabData()->DidObserveContent(
+                    *fetch_result.annotated_page_content_result,
+                    actor::ApcSource::kActor);
               }
             }
 
@@ -905,6 +1044,17 @@ void ActorKeyedService::PerformActions(
     std::vector<std::unique_ptr<ToolRequest>>&& actions,
     ActorTaskMetadata task_metadata,
     PerformActionsCallback callback) {
+  PerformActions(task_id, std::move(actions), std::move(task_metadata),
+                 /*on_actions_accepted=*/base::OnceClosure(),
+                 std::move(callback));
+}
+
+void ActorKeyedService::PerformActions(
+    TaskId task_id,
+    std::vector<std::unique_ptr<ToolRequest>>&& actions,
+    ActorTaskMetadata task_metadata,
+    base::OnceClosure on_actions_accepted,
+    PerformActionsCallback callback) {
   TRACE_EVENT0("actor", "ActorKeyedService::PerformActions");
   auto* task = GetTask(task_id);
   if (!task) {
@@ -934,35 +1084,41 @@ void ActorKeyedService::PerformActions(
   task->GetExecutionEngine().AddWritableMainframeOrigins(
       task_metadata.added_writable_mainframe_origins());
   if (task_metadata.agent_container_config().has_value()) {
-    JournalDetailsBuilder builder;
-    if (!task->GetExecutionEngine()
-             .GetOriginGatingChecker()
-             .task_policy_config_slot()
-             .has_value()) {
-      origin_gating::TaskPolicyConfig config = ConvertAgentContainerConfig(
-          task_metadata.agent_container_config().value());
-      builder.Add("status", "assigned")
-          .Add("active config", config.ToDebugValue());
-      task->GetExecutionEngine()
-          .GetOriginGatingChecker()
-          .task_policy_config_slot()
-          .Assign(std::move(config));
-    } else {
-      builder.Add("status", "ignored config");
-    }
-    GetJournal().Log(GURL(), task_id, "TaskPolicyConfigSlot::Assign",
-                     std::move(builder).Build());
+    AssignAgentContainerConfig(*task,
+                               task_metadata.agent_container_config().value());
   }
 
   task->Act(
-      std::move(actions),
+      std::move(actions), std::move(on_actions_accepted),
       base::BindOnce(&ActorKeyedService::OnActionsFinished,
                      weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
 }
 
+void ActorKeyedService::AssignAgentContainerConfig(
+    ActorTask& task,
+    const optimization_guide::proto::AgentContainerConfig&
+        agent_container_config) {
+  JournalDetailsBuilder builder;
+  origin_gating::TaskPolicyConfigSlot& config_slot =
+      task.GetExecutionEngine()
+          .GetOriginGatingChecker()
+          .task_policy_config_slot();
+  if (!config_slot.has_value()) {
+    origin_gating::TaskPolicyConfig config =
+        ConvertAgentContainerConfig(agent_container_config);
+    builder.Add("status", "assigned")
+        .Add("active config", config.ToDebugValue());
+    config_slot.Assign(std::move(config));
+  } else {
+    builder.Add("status", "ignored config");
+  }
+  GetJournal().Log(GURL(), task.id(), "TaskPolicyConfigSlot::Assign",
+                   std::move(builder).Build());
+}
+
 void ActorKeyedService::OnActionsFinished(
     PerformActionsCallback callback,
-    std::vector<ActionResultWithLatencyInfo> action_results,
+    std::vector<ToolResultWithLatencyInfo> action_results,
     TabObservationStrategy observation_strategy) {
   TRACE_EVENT0("actor", "ActorKeyedService::OnActionsFinished");
 
@@ -1006,6 +1162,12 @@ ActorTask* ActorKeyedService::GetTask(TaskId task_id) {
 ActorSurfaceRegistry& ActorKeyedService::GetSurfaceRegistry() {
   CHECK(surface_registry_);
   return *surface_registry_;
+}
+
+HeadlessWebContentsManager&
+ActorKeyedService::GetHeadlessWebContentsManagerForTesting() {
+  CHECK(headless_web_contents_manager_);
+  return *headless_web_contents_manager_;
 }
 
 ui::ActorUiStateManager* ActorKeyedService::GetActorUiStateManager(
@@ -1062,6 +1224,14 @@ std::vector<TaskId> ActorKeyedService::FindTaskIdsInActive(
   return result;
 }
 
+std::vector<TaskId> ActorKeyedService::FindActiveTaskIdsForActorSurface(
+    ActorSurfaceHandle actor_surface_handle) const {
+  return FindTaskIdsInActive([actor_surface_handle](const ActorTask& task) {
+    return task.HasActorSurface(actor_surface_handle) ||
+           task.GetLastActedActorSurfaces().contains(actor_surface_handle);
+  });
+}
+
 void ActorKeyedService::OnDownloadCreated(content::DownloadManager* manager,
                                           download::DownloadItem* item) {
   if (content::WebContents* web_contents =
@@ -1074,8 +1244,8 @@ void ActorKeyedService::OnDownloadCreated(content::DownloadManager* manager,
               ? web_contents->GetPrimaryMainFrame()->GetNavigationId()
               : 0;
       ActorCriticalActionLogger::LogAgentSelfReportedAction(
-          profile_, task->source_info().id.value_or(""),
-          critical_actions::ActionType::kDownload, navigation_id, task->id());
+          profile_, *task, critical_actions::ActionType::kDownload,
+          navigation_id);
     }
   }
 }
@@ -1137,6 +1307,17 @@ bool ActorKeyedService::HasExternalTriggerPendingTaskForTesting() const {
 
 void ActorKeyedService::AddPendingTask(
     const std::string& triggering_context_id) {
+  AddPendingTaskInternal(triggering_context_id, /*notify_task_added=*/true);
+}
+
+void ActorKeyedService::AddPendingTaskWithoutBackgroundSetup(
+    const std::string& triggering_context_id) {
+  AddPendingTaskInternal(triggering_context_id, /*notify_task_added=*/false);
+}
+
+void ActorKeyedService::AddPendingTaskInternal(
+    const std::string& triggering_context_id,
+    bool notify_task_added) {
   CHECK(!triggering_context_id.empty());
   auto [_, inserted] =
       pending_tasks_.insert(PendingTaskKey(triggering_context_id));
@@ -1147,7 +1328,9 @@ void ActorKeyedService::AddPendingTask(
     if (pending_tasks_.erase(ExternalTriggerKey()) == 0) {
       NotifyPendingTaskCountChanged();
     }
-    pending_task_added_callback_list_.Notify(triggering_context_id);
+    if (notify_task_added) {
+      pending_task_added_callback_list_.Notify(triggering_context_id);
+    }
   }
 }
 
@@ -1181,19 +1364,6 @@ base::CallbackListSubscription ActorKeyedService::AddPendingTaskAddedCallback(
 void ActorKeyedService::NotifyPendingTaskCountChanged() {
   pending_task_count_change_callback_list_.Notify(GetPendingTasksCount());
 }
-
-#if BUILDFLAG(IS_ANDROID)
-base::CallbackListSubscription
-ActorKeyedService::AddForegroundServiceStartedCallback(
-    EnsureForegroundServiceStartedCallback callback) {
-  return ensure_foreground_service_started_callbacks_.Add(std::move(callback));
-}
-
-void ActorKeyedService::EnsureForegroundServiceStarted(
-    const std::string& glic_trigger_message_id) {
-  ensure_foreground_service_started_callbacks_.Notify(glic_trigger_message_id);
-}
-#endif
 
 void ActorKeyedService::RemoveExternalTriggerPendingTask() {
   external_trigger_expiry_.Stop();

@@ -61,19 +61,6 @@ void ApplyChromeSettingsRefresh2026ColorOverrides(ui::ColorMixer& mixer) {
 
   // Settings page colors.
   mixer[kColorSettingsWebuiPageBackground] = {ui::kColorSysSurface2};
-  mixer[kColorSettingsTitleText] = {ui::kColorSysOnSurface};
-  mixer[kColorSettingsSectionBackground] = {ui::kColorSysBase};
-  mixer[kColorSettingsRowBackgroundHovered] = {ui::GetResultingPaintColor(
-      ui::kColorSysStateHover, kColorSettingsSectionBackground)};
-  mixer[kColorSettingsRowBackgroundActive] = {ui::GetResultingPaintColor(
-      ui::kColorSysStatePressed, kColorSettingsSectionBackground)};
-  mixer[kColorSettingsNavMenuItemBackground] = {ui::kColorSysTonalContainer};
-  mixer[kColorSettingsNavMenuItemForeground] = {ui::kColorSysOnSurface};
-  mixer[kColorSettingsNavMenuItemForegroundSelected] = {
-      ui::kColorSysOnTonalContainer};
-  mixer[kColorSettingsNavMenuItemIcon] = {ui::kColorSysOnSurfaceSubtle};
-  mixer[kColorToolbarSearchFieldTextColor] = {ui::kColorSysOnSurfaceSubtle};
-  mixer[kColorSettingsColumnedSectionBackground] = {ui::kColorSysBaseContainer};
 }
 
 }  // namespace
@@ -171,6 +158,23 @@ void AddMaterialChromeColorMixer(ui::ColorProvider* provider,
   // Settings info card colors.
   mixer[kColorSettingsInfoCardBackground] = {ui::kColorSysBaseContainer};
 
+  // Settings Refresh 2026 colors.
+  // These must stay above `ShouldApplyChromeMaterialOverrides()` so themed
+  // profiles do not fall back to placeholder colors.
+  mixer[kColorSettingsTitleText] = {ui::kColorSysOnSurface};
+  mixer[kColorSettingsSectionBackground] = {ui::kColorSysBase};
+  mixer[kColorSettingsRowBackgroundHovered] = {ui::GetResultingPaintColor(
+      ui::kColorSysStateHover, kColorSettingsSectionBackground)};
+  mixer[kColorSettingsRowBackgroundActive] = {ui::GetResultingPaintColor(
+      ui::kColorSysStatePressed, kColorSettingsSectionBackground)};
+  mixer[kColorSettingsNavMenuItemBackground] = {ui::kColorSysTonalContainer};
+  mixer[kColorSettingsNavMenuItemForeground] = {ui::kColorSysOnSurface};
+  mixer[kColorSettingsNavMenuItemForegroundSelected] = {
+      ui::kColorSysOnTonalContainer};
+  mixer[kColorSettingsNavMenuItemIcon] = {ui::kColorSysOnSurfaceSubtle};
+  mixer[kColorToolbarSearchFieldTextColor] = {ui::kColorSysOnSurfaceSubtle};
+  mixer[kColorSettingsColumnedSectionBackground] = {ui::kColorSysBaseContainer};
+
   // Lens overlay colors.
   mixer[kColorLensOverlayToastBackground] = {ui::kColorSysInverseSurface};
   mixer[kColorLensOverlayToastButtonBorder] = {ui::kColorSysInverseOnSurface};
@@ -231,6 +235,7 @@ void AddMaterialChromeColorMixer(ui::ColorProvider* provider,
       ui::kColorSysBaseContainerElevated};
   mixer[kColorAppMenuZoomButtonHover] = {ui::kColorSysStateHoverOnSubtle};
   mixer[kColorAppMenuZoomSeparator] = {ui::kColorSysNeutralOutline};
+  mixer[kColorAppMenuSeparator] = {ui::kColorSysTonalOutline};
 
   // Signin bubble colors. Main background color uses the same color as the
   // profle menu background.
@@ -464,8 +469,6 @@ void AddMaterialChromeColorMixer(ui::ColorProvider* provider,
   mixer[kColorInfoBarButtonIcon] = {ui::kColorSysOnSurfaceSubtle};
   mixer[kColorInfoBarButtonIconDisabled] = {ui::kColorSysStateDisabled};
   mixer[kColorInfoBarForeground] = {ui::kColorSysOnSurface};
-  mixer[kColorInfoBarQueuedCountPillBackground] = {
-      ui::kColorSysNeutralContainer};
   mixer[kColorInfoBarQueuedCountPillForeground] = {
       ui::kColorSysOnSurfaceSubtle};
   mixer[ui::kColorInfoBarIcon] = {ui::kColorSysOnSurfaceSubtle};
@@ -493,7 +496,7 @@ void AddMaterialChromeColorMixer(ui::ColorProvider* provider,
   mixer[kColorOrganizerPanelBackground] = {ui::kColorSysSurface2};
   mixer[kColorOrganizerPanelForeground] = {ui::kColorSysOnSurface};
   mixer[kColorOrganizerPanelForegroundSubtle] = {ui::kColorSysOnSurfaceSubtle};
-  mixer[kColorOrganizerPanelDivider] = {ui::kColorSysDivider};
+  mixer[kColorOrganizerPanelDivider] = {ui::kColorSysOnHeaderDivider};
 
   // Omnibox chip colors.
   mixer[kColorOmniboxChipInUseActivityIndicatorBackground] = {

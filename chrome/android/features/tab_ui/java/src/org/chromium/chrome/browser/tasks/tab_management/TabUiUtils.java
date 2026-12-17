@@ -41,6 +41,7 @@ import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modaldialog.ModalDialogUtils;
 
@@ -67,7 +68,13 @@ public class TabUiUtils {
             boolean allowUndo,
             boolean hideTabGroups,
             @Nullable Callback<Boolean> didCloseCallback) {
-        TabClosureParams.Builder builder = TabClosureParams.forCloseTabGroup(tabModel, tabGroupId);
+        if (tabGroupId == null) {
+            Callback.runNullSafe(didCloseCallback, false);
+            return;
+        }
+
+        TabClosureParams.Builder builder =
+                TabClosureParams.forCloseTabGroup(tabModel, TabGroupId.fromRawToken(tabGroupId));
         if (builder == null) {
             Callback.runNullSafe(didCloseCallback, false);
             return;
@@ -117,10 +124,13 @@ public class TabUiUtils {
      * @param tabGroupId The id of the tab group.
      */
     public static void ungroupTabGroup(TabModel tabModel, Token tabGroupId) {
-        if (!tabModel.containsTabGroup(tabGroupId)) return;
+        if (!tabModel.containsTabGroup(TabGroupId.fromOptionalToken(tabGroupId))) return;
 
         tabModel.getTabUngrouper()
-                .ungroupTabGroup(tabGroupId, /* trailing= */ false, /* allowDialog= */ true);
+                .ungroupTabGroup(
+                        TabGroupId.fromRawToken(tabGroupId),
+                        /* trailing= */ false,
+                        /* allowDialog= */ true);
     }
 
     /**
@@ -136,9 +146,11 @@ public class TabUiUtils {
         if (tabModel == null) return false;
         int newIndex =
                 getIndexPastAdjacentTabOrGroup(
-                        tabModel, tabModel.getTabsInGroup(groupId), toPrevious);
+                        tabModel,
+                        tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId)),
+                        toPrevious);
         if (newIndex == TabModel.INVALID_TAB_INDEX) return false;
-        tabModel.moveGroupToIndex(groupId, newIndex);
+        tabModel.moveGroupToIndex(TabGroupId.fromRawToken(groupId), newIndex);
         return true;
     }
 
@@ -167,7 +179,7 @@ public class TabUiUtils {
         if (adjacentTab == null || adjacentTab.getIsPinned() != tabsToMove.get(0).getIsPinned()) {
             return TabModel.INVALID_TAB_INDEX;
         }
-        Token adjacentGroupId = adjacentTab.getTabGroupId();
+        TabGroupId adjacentGroupId = adjacentTab.getTabGroupId();
         if (adjacentGroupId == null) return adjacentIndex;
 
         List<Tab> adjacentGroup = tabModel.getTabsInGroup(adjacentGroupId);
@@ -187,11 +199,11 @@ public class TabUiUtils {
      */
     public static boolean updateTabGroupColor(
             TabModel tabModel, Token tabGroupId, @TabGroupColorId int newGroupColor) {
-        if (!tabModel.containsTabGroup(tabGroupId)) return false;
+        if (!tabModel.containsTabGroup(TabGroupId.fromOptionalToken(tabGroupId))) return false;
 
-        int curGroupColor = tabModel.getTabGroupColor(tabGroupId);
+        int curGroupColor = tabModel.getTabGroupColor(TabGroupId.fromRawToken(tabGroupId));
         if (curGroupColor != newGroupColor) {
-            tabModel.setTabGroupColor(tabGroupId, newGroupColor);
+            tabModel.setTabGroupColor(TabGroupId.fromRawToken(tabGroupId), newGroupColor);
             return true;
         }
         return false;
@@ -208,11 +220,11 @@ public class TabUiUtils {
     public static boolean updateTabGroupTitle(
             TabModel tabModel, Token tabGroupId, String newGroupTitle) {
         assert newGroupTitle != null;
-        if (!tabModel.containsTabGroup(tabGroupId)) return false;
+        if (!tabModel.containsTabGroup(TabGroupId.fromOptionalToken(tabGroupId))) return false;
 
-        String curGroupTitle = tabModel.getTabGroupTitle(tabGroupId);
+        String curGroupTitle = tabModel.getTabGroupTitle(TabGroupId.fromRawToken(tabGroupId));
         if (!newGroupTitle.equals(curGroupTitle)) {
-            tabModel.setTabGroupTitle(tabGroupId, newGroupTitle);
+            tabModel.setTabGroupTitle(TabGroupId.fromRawToken(tabGroupId), newGroupTitle);
             return true;
         }
         return false;
@@ -230,7 +242,8 @@ public class TabUiUtils {
         if (tabGroupSyncService == null || tabGroupId == null) return false;
 
         @Nullable SavedTabGroup savedTabGroup =
-                tabGroupSyncService.getGroup(new LocalTabGroupId(tabGroupId));
+                tabGroupSyncService.getGroup(
+                        new LocalTabGroupId(TabGroupId.fromRawToken(tabGroupId)));
         // Don't try to show the IPH if the group is:
         // 1) Not in TabGroupSyncService for some reason.
         // 2) A shared tab group.
@@ -287,9 +300,11 @@ public class TabUiUtils {
             @CollaborationServiceShareOrManageEntryPoint int entry) {
         // The tab group may have been closed in parallel with the share starting. Skip if this
         // happens.
-        if (tabGroupId == null || !tabModel.containsTabGroup(tabGroupId)) return;
+        if (tabGroupId == null || !tabModel.containsTabGroup(TabGroupId.fromRawToken(tabGroupId))) {
+            return;
+        }
 
-        LocalTabGroupId localTabGroupId = new LocalTabGroupId(tabGroupId);
+        LocalTabGroupId localTabGroupId = new LocalTabGroupId(TabGroupId.fromRawToken(tabGroupId));
         dataSharingTabManager.createOrManageFlow(
                 EitherGroupId.createLocalId(localTabGroupId), entry, CallbackUtils.emptyCallback());
     }

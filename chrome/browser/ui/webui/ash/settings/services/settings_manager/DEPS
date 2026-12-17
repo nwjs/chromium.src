@@ -12,7 +12,6 @@ include_rules = [
   "+chrome/browser/ash/arc",
   "+chrome/browser/ash/eche_app",
   "+chrome/browser/ash/kerberos",
-  "+chrome/browser/ash/login/users",
   "+chrome/browser/ash/multidevice_setup",
   "+chrome/browser/ash/phonehub",
   "+chrome/browser/ash/printing",
@@ -41,6 +40,7 @@ specific_include_rules = {
   ],
   "os_settings_manager_unittest\\.cc": [
     "+chrome/browser/ash/login/test/chrome_user_session_test_environment_delegate.h",
+    "+chrome/browser/ash/system/timezone_resolver_manager.h",
     "+chrome/browser/browser_process_platform_part.h",
     "+chrome/browser/global_features.h",
   ],

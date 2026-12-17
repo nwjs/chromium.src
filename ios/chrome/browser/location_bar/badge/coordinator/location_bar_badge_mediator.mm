@@ -249,9 +249,9 @@ constexpr base::TimeDelta kStartCollapseTransitionTime = base::Seconds(5);
 
   BOOL infobarBadgesCurrentlyShown = badgesCount > 0;
 
-  // Disable contextual panel separator when Proactive Suggestions Framework is
-  // enabled to prevent conflicts.
-  if (IsProactiveSuggestionsFrameworkEnabled()) {
+  // Disable contextual panel separator when the Page Action Menu is enabled to
+  // prevent conflicts.
+  if (IsPageActionMenuEnabled()) {
     infobarBadgesCurrentlyShown = NO;
   }
 
@@ -298,7 +298,7 @@ constexpr base::TimeDelta kStartCollapseTransitionTime = base::Seconds(5);
   // ignore the update.
   if (![self shouldShowBadge:config.badgeType] ||
       [self.consumer isBadgeVisible]) {
-    // TODO (crbug.com/445719031): Store badge updates in consumer instead of
+    // TODO(crbug.com/574559217): Store badge updates in consumer instead of
     // ignoring the update.
     return;
   }
@@ -406,7 +406,9 @@ constexpr base::TimeDelta kStartCollapseTransitionTime = base::Seconds(5);
                     _activeWebState)
               : nullptr;
       if (tabHelper) {
-        tabHelper->RecordCueDismissed();
+        // The chip collapses on its own (after a delay, or when the location
+        // bar hides it), which is not an explicit dismissal by the user.
+        tabHelper->RecordCueTimedOut();
       }
       [self ensureFETFeatureIsDismissed];
       [self preventContextualPanelEntryPoint:NO];
@@ -791,23 +793,28 @@ constexpr base::TimeDelta kStartCollapseTransitionTime = base::Seconds(5);
     return;
   }
 
+  // Prevents entrypoint updates from showing while Gemini prevents them, and
+  // preserves an already-displayed Gemini contextual cue chip.
+  if (IsPageActionMenuEnabled() && _activeWebState) {
+    GeminiTabHelper* geminiTabHelper =
+        GeminiTabHelper::FromWebState(_activeWebState);
+    if (geminiTabHelper &&
+        geminiTabHelper->ShouldPreventContextualPanelEntryPoint()) {
+      if (!_currentBadgeConfig ||
+          _currentBadgeConfig.badgeType !=
+              LocationBarBadgeType::kGeminiContextualCueChip) {
+        [self resetTimersAndUIStateAnimated:NO];
+        [self.consumer hideBadge];
+      }
+      return;
+    }
+  }
+
   [self resetTimersAndUIStateAnimated:NO];
 
   if (!config) {
     [self.consumer hideBadge];
     return;
-  }
-
-  // Prevents entrypoint from showing while the Gemini promo is showing.
-  if (IsPageActionMenuEnabled()) {
-    GeminiTabHelper* geminiTabHelper =
-        GeminiTabHelper::FromWebState(_webStateList->GetActiveWebState());
-    if (geminiTabHelper) {
-      if (geminiTabHelper->ShouldPreventContextualPanelEntryPoint()) {
-        [self.consumer hideBadge];
-        return;
-      }
-    }
   }
 
   ContextualPanelTabHelper* contextualPanelTabHelper =
@@ -875,7 +882,7 @@ constexpr base::TimeDelta kStartCollapseTransitionTime = base::Seconds(5);
   }
 
   RecordLocationBarBadgeUpdate(badgeType);
-  // TODO(crbug.com/448422022): Store Contextual Panel Entrypoint badges
+  // TODO(crbug.com/574559217): Store Contextual Panel Entrypoint badges
   // instead of preventing them.
   if ([self.consumer isBadgeVisible]) {
     return nil;

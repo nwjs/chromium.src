@@ -364,8 +364,16 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
     const Extension* extension,
     TabListInterface* tab_list,
     int tab_index) {
-  if (!tab_list) {
-    GetTabListInterface(*contents, &tab_list, &tab_index);
+  if (!tab_list && !GetTabListInterface(*contents, &tab_list, &tab_index) &&
+      tab_index == -1) {
+    if (WindowController* window = GetWindowControllerOfTab(contents)) {
+      for (int i = 0; i < window->GetTabCount(); ++i) {
+        if (window->GetWebContentsAt(i) == contents) {
+          tab_index = i;
+          break;
+        }
+      }
+    }
   }
   api::tabs::Tab tab_object;
   tab_object.id = GetTabIdForExtensions(*contents);
@@ -381,7 +389,7 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
   bool is_active = tab_interface ? tab_interface->IsActivated() : true;
   tab_object.active = is_active;
   tab_object.selected = is_active;
-  tab_object.highlighted = tab_interface && tab_interface->IsSelected();
+  tab_object.highlighted = tab_interface ? tab_interface->IsSelected() : true;
   tab_object.pinned = tab_interface && tab_interface->IsPinned();
 
   tab_object.nwstatus = GetLoadingStatus(contents);
@@ -449,17 +457,24 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
   tab_object.width = contents_size.width();
   tab_object.height = contents_size.height();
 
-  tab_object.url = contents->GetLastCommittedURL().spec();
-  NavigationEntry* pending_entry = contents->GetController().GetPendingEntry();
-  if (pending_entry) {
-    tab_object.pending_url = pending_entry->GetVirtualURL().spec();
+  // Keep url/pending_url/title/fav_icon_url in sync with ScrubTabForExtension.
+  if (scrub_tab_behavior.committed_info != kScrubTabFully) {
+    tab_object.url = contents->GetLastCommittedURL().spec();
+    tab_object.title = base::UTF16ToUTF8(contents->GetTitle());
+    // TODO(tjudkins) This should probably use the LastCommittedEntry() for
+    // consistency.
+    NavigationEntry* visible_entry =
+        contents->GetController().GetVisibleEntry();
+    if (visible_entry && visible_entry->GetFavicon().valid) {
+      tab_object.fav_icon_url = visible_entry->GetFavicon().url.spec();
+    }
   }
-  tab_object.title = base::UTF16ToUTF8(contents->GetTitle());
-  // TODO(tjudkins) This should probably use the LastCommittedEntry() for
-  // consistency.
-  NavigationEntry* visible_entry = contents->GetController().GetVisibleEntry();
-  if (visible_entry && visible_entry->GetFavicon().valid) {
-    tab_object.fav_icon_url = visible_entry->GetFavicon().url.spec();
+  if (scrub_tab_behavior.pending_info != kScrubTabFully) {
+    NavigationEntry* pending_entry =
+        contents->GetController().GetPendingEntry();
+    if (pending_entry) {
+      tab_object.pending_url = pending_entry->GetVirtualURL().spec();
+    }
   }
 
   if (tab_list && tab_interface) {
@@ -572,16 +587,7 @@ bool ExtensionTabUtil::GetTabListInterface(content::WebContents& web_contents,
   }
 
   // Find the index of the tab within the browser window.
-  // TODO(https://crbug.com/415961057): This is clunky. Let's add a
-  // GetIndexOfTab() method.
-  std::vector<tabs::TabInterface*> all_tabs = tab_list->GetAllTabs();
-  int index = -1;
-  for (size_t i = 0; i < all_tabs.size(); ++i) {
-    if (all_tabs[i] == tab_interface) {
-      index = i;
-      break;
-    }
-  }
+  int index = tab_list->GetIndexOfTab(tab_interface->GetHandle());
 
   // Even though we got here by looking at the tab strip from the browser window
   // we got from the tab, it's possible the tab isn't in the tab strip. One case
@@ -1252,13 +1258,9 @@ bool ExtensionTabUtil::OpenOptionsPageFromWebContents(
     return false;
   }
   const bool open_in_tab = ShouldOpenInTab(extension);
-  BrowserWindowInterface* browser =
-      browser_window_util::GetBrowserForTabContents(*web_contents);
-  if (!browser) {
-    return false;
-  }
-  return WindowControllerFromBrowser(browser)->OpenOptionsPage(extension, *url,
-                                                               open_in_tab);
+  WindowController* controller = GetWindowControllerOfTab(web_contents);
+  return controller &&
+         controller->OpenOptionsPage(extension, *url, open_in_tab);
 }
 
 // static

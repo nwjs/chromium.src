@@ -5,6 +5,9 @@
 #ifndef NET_HTTP_HTTP_AUTH_GSSAPI_POSIX_H_
 #define NET_HTTP_HTTP_AUTH_GSSAPI_POSIX_H_
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include <string>
 #include <string_view>
 
@@ -12,6 +15,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/native_library.h"
+#include "base/types/expected.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "net/base/completion_once_callback.h"
@@ -30,6 +34,21 @@
 namespace net {
 
 class HttpAuthChallengeTokenizer;
+
+// On x86 macOS, Apple's gssapi.h wraps `gss_OID_desc` in `#pragma pack(2)`,
+// which places `elements` at a 4-byte-aligned address. A statically
+// initialized pointer that isn't 8-byte aligned can straddle a page boundary,
+// which Mach-O chained fixups can't represent. Because Clang also lowers
+// non-static local `gss_OID_desc` aggregate initializers into
+// `__DATA,__const`, wrap both static and local literals in `PaddedOidDesc` so
+// `gss_OID_desc::elements` is 8-byte aligned on all platforms.
+struct alignas(8) PaddedOidDesc {
+  uint32_t padding = 0;
+  gss_OID_desc desc;
+};
+static_assert(
+    (offsetof(PaddedOidDesc, desc) + offsetof(gss_OID_desc, elements)) % 8 ==
+    0);
 
 // Mechanism OID for GSSAPI. We always use SPNEGO.
 NET_EXPORT_PRIVATE extern gss_OID CHROME_GSS_SPNEGO_MECH_OID_DESC;
@@ -219,6 +238,9 @@ class ScopedSecurityContext {
   gss_ctx_id_t get() const { return security_context_; }
   gss_ctx_id_t* receive() { return &security_context_; }
 
+  // Deletes the security context, if any.
+  void reset();
+
  private:
   gss_ctx_id_t security_context_ = GSS_C_NO_CONTEXT;
   raw_ptr<GSSAPILibrary> gssapi_lib_;
@@ -244,6 +266,9 @@ class NET_EXPORT_PRIVATE HttpAuthGSSAPI : public HttpAuthMechanism {
                         const NetLogWithSource& net_log,
                         CompletionOnceCallback callback) override;
   void SetDelegation(HttpAuth::DelegationType delegation_type) override;
+  base::expected<std::string, TargetPrincipalError> GetTargetPrincipalHost()
+      const override;
+  bool ResetSecurityContext() override;
 
  private:
   int GetNextSecurityToken(const std::string& spn,

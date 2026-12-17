@@ -16,6 +16,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/trace_event/trace_event.h"
 #include "base/tracing/protos/chrome_track_event.pbzero.h"
+#include "cc/input/browser_controls_animation_params.h"
 #include "cc/input/browser_controls_offset_tag_modifications.h"
 #include "components/input/features.h"
 #include "components/input/input_constants.h"
@@ -131,6 +132,10 @@ class UnboundWidgetInputHandler : public blink::mojom::WidgetInputHandler {
           offset_tag_modifications) override {
     NOTREACHED() << "Input request on unbound interface";
   }
+  void StartBrowserControlsAnimation(
+      const cc::BrowserControlsAnimationParams& params) override {
+    NOTREACHED() << "Input request on unbound interface";
+  }
 };
 
 }  // namespace
@@ -162,11 +167,18 @@ RenderInputRouter::RenderInputRouter(
 void RenderInputRouter::SetupInputRouter(float device_scale_factor) {
   TRACE_EVENT("input", "RenderInputRouter::SetupInputRouter");
 
+  auto weak_this = weak_factory_.GetWeakPtr();
   in_flight_event_count_ = 0;
   StopInputEventAckTimeout();
   delegate_->RendererIsResponsive();
+  if (!weak_this) {
+    return;
+  }
 
   ClearScrollTrackingState();
+  if (!weak_this) {
+    return;
+  }
 
   bool was_active = input_router_ && input_router_->IsActive();
 
@@ -196,7 +208,11 @@ void RenderInputRouter::ClearScrollTrackingState() {
   // `SendGestureEventWithLatencyInfo()` asserts that `is_in_gesture_scroll_` is
   // true when processing the synthetic `kGestureScrollEnd` from `StopFling()`.
   if (input_router_) {
+    auto weak_this = weak_factory_.GetWeakPtr();
     input_router_->StopFling();
+    if (!weak_this) {
+      return;
+    }
   }
   set_is_currently_scrolling_viewport(false);
   is_in_gesture_scroll_.fill(false);
@@ -295,8 +311,9 @@ StylusInterface* RenderInputRouter::GetStylusInterface() {
   return delegate_->GetStylusInterface();
 }
 
-void RenderInputRouter::OnStartStylusWriting() {
-  render_input_router_client_->OnStartStylusWriting();
+void RenderInputRouter::OnStartStylusWriting(
+    const std::optional<StylusWritingProperties>& properties) {
+  render_input_router_client_->OnStartStylusWriting(properties);
 }
 
 bool RenderInputRouter::IsWheelScrollInProgress() {
@@ -390,7 +407,11 @@ blink::mojom::InputEventResultState RenderInputRouter::FilterInputEvent(
     return blink::mojom::InputEventResultState::kUnknown;
   }
 
+  auto weak_this = weak_factory_.GetWeakPtr();
   delegate_->OnInputEventPreDispatch(event);
+  if (!weak_this) {
+    return blink::mojom::InputEventResultState::kUnknown;
+  }
 
   return view_input_ ? view_input_->FilterInputEvent(event)
                      : blink::mojom::InputEventResultState::kNotConsumed;
@@ -475,6 +496,8 @@ void RenderInputRouter::DecrementInFlightEventCount(
     // responsive.
     StopInputEventAckTimeout();
     delegate_->RendererIsResponsive();
+    // Do not add code after this since the Delegate may delete this
+    // RenderInputRouter in RendererIsResponsive.
   } else {
     // Only restart the hang monitor timer if we got a response from the
     // main thread.
@@ -844,6 +867,8 @@ void RenderInputRouter::RenderProcessBlockedStateChanged(bool blocked) {
   if (is_blocked_) {
     StopInputEventAckTimeout();
     delegate_->RendererIsResponsive();
+    // Do not add code after this since the Delegate may delete this
+    // RenderInputRouter in RendererIsResponsive.
   } else {
     RestartInputEventAckTimeoutIfNecessary();
   }

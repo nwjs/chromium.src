@@ -141,6 +141,8 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//components/safe_browsing/core/common/proto/csd.proto:ClientSideDetectionType) -->
 
+<!-- LINT.IfChange(ClientSidePhishingImageEmbeddingResult) -->
+
 <enum name="ClientSidePhishingImageEmbeddingResult">
   <summary>
     Enumerates the possible results from client side phishing image embedding
@@ -150,7 +152,11 @@ chromium-metrics-reviews@google.com.
   <int value="2" label="Image embedding cancelled"/>
   <int value="3" label="Forward/back transition"/>
   <int value="4" label="Image embedding failed"/>
+  <int value="5" label="Invalid URL format request"/>
+  <int value="6" label="Invalid document loader"/>
 </enum>
+
+<!-- LINT.ThenChange(//components/safe_browsing/core/browser/client_side_detection/client_side_detection_host_base.h:ImageEmbeddingResult, //components/safe_browsing/content/common/safe_browsing.mojom:PhishingImageEmbeddingResult) -->
 
 <!-- LINT.IfChange(ClientSidePhishingResult) -->
 
@@ -312,7 +318,7 @@ chromium-metrics-reviews@google.com.
   <int value="11" label="SCHEME_NOT_SUPPORTED"/>
   <int value="12" label="ALLOWLISTED_BY_POLICY"/>
   <int value="13" label="CLASSIFY"/>
-  <int value="14" label="NO_CLASSIFY_HAS_DELAYED_WARNING"/>
+  <int value="14" label="(Obsolete) NO_CLASSIFY_HAS_DELAYED_WARNING"/>
   <int value="15" label="LOCAL_RESOURCE"/>
   <int value="16" label="CHROME_UI_PAGE"/>
   <int value="17" label="(Obsolete) NOT_ALLOWED_BY_POLICY"/>
@@ -424,6 +430,20 @@ chromium-metrics-reviews@google.com.
   <int value="4" label="Has bypassed download warnings before"/>
 </enum>
 
+<!-- LINT.IfChange(SBClientPhishingBrowserCaptureResult) -->
+
+<enum name="SBClientPhishingBrowserCaptureResult">
+  <int value="0" label="Success"/>
+  <int value="1" label="No RenderWidgetHostView"/>
+  <int value="2" label="Visible but no compositing surface to copy"/>
+  <int value="3" label="CopyFromSurface reported an error"/>
+  <int value="4" label="CopyFromSurface produced an empty bitmap"/>
+  <int value="5" label="CopyFromSurface timed out"/>
+  <int value="6" label="Superseded by a newer capture request"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/safe_browsing/content/browser/client_side_detection/client_side_detection_host.h:BrowserCaptureResult) -->
+
 <!-- LINT.IfChange(SBClientPhishingCancelClassificationReason) -->
 
 <enum name="SBClientPhishingCancelClassificationReason">
@@ -460,7 +480,7 @@ chromium-metrics-reviews@google.com.
   <int value="2" label="Visible"/>
 </enum>
 
-<!-- LINT.ThenChange(//components/safe_browsing/content/browser/client_side_detection_host.h:ClassificationVisibility) -->
+<!-- LINT.ThenChange(//components/safe_browsing/content/browser/client_side_detection/client_side_detection_host.h:ClassificationVisibility) -->
 
 <!-- LINT.IfChange(SBClientPhishingDelayedForceRequestPingEvent) -->
 
@@ -519,7 +539,7 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="Scorer is missing after snapshot"/>
 </enum>
 
-<!-- LINT.ThenChange(//components/safe_browsing/core/browser/client_side_detection_host_base.h:VisualClassificationEarlyReturnReason) -->
+<!-- LINT.ThenChange(//components/safe_browsing/core/browser/client_side_detection/client_side_detection_host_base.h:VisualClassificationEarlyReturnReason) -->
 
 <!-- LINT.IfChange(SBClientPhishingVisualExtractionFrameState) -->
 

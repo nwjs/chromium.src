@@ -16,6 +16,7 @@ use_stub_occlusion_helper = is_android
 
 source_set("picture_in_picture") {
   sources = [
+    "document_pip_show_mode.h",
     "picture_in_picture_bounds_cache.h",
     "picture_in_picture_window_manager.h",
     "video_overlay_window.h",
@@ -306,10 +307,14 @@ if (!is_android) {
       "//chrome/browser/ui/views/picture_in_picture",
       "//chrome/browser/ui/views/tabs/tab",
       "//chrome/browser/ui/web_applications",
+      "//chrome/browser/ui/web_applications:test_support",
+      "//chrome/browser/ui/web_applications/test:test_support_ui",
       "//chrome/browser/web_applications",
       "//chrome/test:test_support",
+      "//chrome/test/base:chrome_test_path_utils",
+      "//chrome/test/base:chrome_test_utils",
       "//components/content_settings/core/browser",
-      "//components/enterprise/isolated_mode",
+      "//components/enterprise/isolated_mode:test_support",
       "//components/javascript_dialogs",
       "//components/metrics:content",
       "//components/permissions",
@@ -339,14 +344,21 @@ if (!is_android) {
     if (enable_extensions_core) {
       deps += [
         "//chrome/browser/extensions",
+        "//chrome/browser/extensions:test_support",
+        "//chrome/common/extensions/api",
         "//components/sessions",
+        "//extensions:test_support",
         "//extensions/browser",
+        "//extensions/browser:test_support",
         "//extensions/common",
+        "//ui/base",
       ]
     }
 
     if (is_chromeos) {
       deps += [
+        "//ash",
+        "//ash/constants",
         "//chromeos/ui/base",
         "//ui/aura",
       ]
@@ -398,6 +410,21 @@ if (!is_android) {
         "//ui/display",
       ]
     }
+
+    if (!is_chromeos) {
+      deps += [
+        "//chrome/test/base:chrome_test_path_utils",
+        "//chrome/test/base:chrome_test_utils",
+      ]
+    }
+
+    if (is_win) {
+      sources += [ "document_pip_system_menu_interactive_uitest.cc" ]
+      deps += [
+        "//chrome/browser/ui/views/frame:picture_in_picture_browser_frame_view",
+        "//ui/views",
+      ]
+    }
   }
 
   source_set("test_support_ui") {
@@ -414,6 +441,7 @@ if (!is_android) {
     deps = [
       "//chrome/browser/ui/browser_window",
       "//chrome/browser/ui/tabs:tab_strip",
+      "//chrome/test/base:chrome_test_path_utils",
       "//content/public/browser",
       "//content/test:test_support",
     ]

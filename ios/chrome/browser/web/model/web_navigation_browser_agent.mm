@@ -7,6 +7,7 @@
 #import "components/feature_engagement/public/event_constants.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
+#import "ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h"
 #import "ios/chrome/browser/lens/model/lens_browser_agent.h"
 #import "ios/chrome/browser/lens_overlay/public/lens_overlay_availability.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
@@ -21,13 +22,24 @@
 #import "ios/web/public/navigation/navigation_item.h"
 #import "ios/web/public/web_state.h"
 
+namespace {
+
+// Returns whether `web_state` is realized and not currently actor-controlled,
+// allowing user-initiated navigation controls.
+bool CanUserNavigateWebState(const web::WebState* web_state) {
+  return web_state && web_state->IsRealized() &&
+         !ActorTabHelper::IsActorControlled(web_state);
+}
+
+}  // namespace
+
 WebNavigationBrowserAgent::WebNavigationBrowserAgent(Browser* browser)
     : BrowserUserData(browser), web_state_list_(browser->GetWebStateList()) {}
 
 WebNavigationBrowserAgent::~WebNavigationBrowserAgent() {}
 
 bool WebNavigationBrowserAgent::CanGoBack(const web::WebState* web_state) {
-  if (!web_state || !web_state->IsRealized()) {
+  if (!CanUserNavigateWebState(web_state)) {
     return false;
   }
 
@@ -53,7 +65,7 @@ bool WebNavigationBrowserAgent::CanGoBack() {
 }
 
 bool WebNavigationBrowserAgent::CanGoForward(const web::WebState* web_state) {
-  if (!web_state || !web_state->IsRealized()) {
+  if (!CanUserNavigateWebState(web_state)) {
     return false;
   }
 
@@ -70,8 +82,7 @@ bool WebNavigationBrowserAgent::CanGoForward() {
 
 void WebNavigationBrowserAgent::GoBack() {
   web::WebState* active_web_state = web_state_list_->GetActiveWebState();
-  if (!active_web_state ||
-      !active_web_state->GetNavigationManager()->CanGoBack()) {
+  if (!CanGoBack(active_web_state)) {
     return;
   }
 
@@ -97,21 +108,42 @@ void WebNavigationBrowserAgent::GoBack() {
 
 void WebNavigationBrowserAgent::GoForward() {
   web::WebState* active_web_state = web_state_list_->GetActiveWebState();
-  if (active_web_state) {
+  if (CanGoForward(active_web_state)) {
     web_navigation_util::GoForward(active_web_state);
   }
 }
 
+bool WebNavigationBrowserAgent::CanStopLoading(
+    const web::WebState* web_state) const {
+  return CanUserNavigateWebState(web_state);
+}
+
+bool WebNavigationBrowserAgent::CanStopLoading() const {
+  const web::WebState* active_web_state = web_state_list_->GetActiveWebState();
+  return WebNavigationBrowserAgent::CanStopLoading(active_web_state);
+}
+
 void WebNavigationBrowserAgent::StopLoading() {
   web::WebState* active_web_state = web_state_list_->GetActiveWebState();
-  if (active_web_state) {
-    active_web_state->Stop();
+  if (!CanStopLoading(active_web_state)) {
+    return;
   }
+  active_web_state->Stop();
+}
+
+bool WebNavigationBrowserAgent::CanReload(
+    const web::WebState* web_state) const {
+  return CanUserNavigateWebState(web_state);
+}
+
+bool WebNavigationBrowserAgent::CanReload() const {
+  const web::WebState* active_web_state = web_state_list_->GetActiveWebState();
+  return WebNavigationBrowserAgent::CanReload(active_web_state);
 }
 
 void WebNavigationBrowserAgent::Reload() {
   web::WebState* active_web_state = web_state_list_->GetActiveWebState();
-  if (!active_web_state) {
+  if (!CanReload(active_web_state)) {
     return;
   }
 

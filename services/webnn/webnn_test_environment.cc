@@ -7,8 +7,12 @@
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/run_loop.h"
+#include "base/task/sequence_manager/task_queue.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/test/run_until.h"
+#include "gpu/command_buffer/service/gpu_task_priority.h"
+#include "gpu/command_buffer/service/scheduler.h"
+#include "gpu/command_buffer/service/sync_point_manager.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
@@ -116,6 +120,22 @@ class InProcessFallbackContextProvider : public mojom::WebNNContextProvider {
       task_runner_;
 };
 
+class TaskEnvironmentWithGpuPriorities : public base::test::TaskEnvironment {
+ public:
+  TaskEnvironmentWithGpuPriorities()
+      : base::test::TaskEnvironment(CreateTaskEnvironmentWithPriorities(
+            gpu::CreateGpuPrioritySettings(),
+            SubclassCreatesDefaultTaskRunner{})) {
+    task_queue_ = sequence_manager()->CreateTaskQueue(
+        base::sequence_manager::TaskQueue::Spec(
+            base::sequence_manager::QueueName::TASK_ENVIRONMENT_DEFAULT_TQ));
+    DeferredInitFromSubclass(task_queue_.get());
+  }
+
+ private:
+  base::sequence_manager::TaskQueue::Handle task_queue_;
+};
+
 }  // namespace
 
 FakeWebNNBrowserHostForTesting::FakeWebNNBrowserHostForTesting()
@@ -185,7 +205,7 @@ void FakeWebNNBrowserHostForTesting::CopyCompiledModel(
     return;
   }
   base::FilePath dest_path =
-      gpu_temp_dir.GetPath().Append(compiler_model_path.BaseName());
+      gpu_temp_dir.GetPath().AppendASCII("model.mlmodelc");
   if (!base::CopyDirectory(compiler_model_path, dest_path,
                            /*recursive=*/true)) {
     std::move(callback).Run(std::nullopt);
@@ -209,7 +229,12 @@ WebNNTestEnvironment::WebNNTestEnvironment(
     WebNNContextProviderImpl::LoseAllContextsCallback
         lose_all_contexts_callback,
     std::unique_ptr<base::test::TaskEnvironment> task_environment)
-    : task_environment_(std::move(task_environment)),
+    : task_environment_(
+          task_environment
+              ? std::move(task_environment)
+              : std::make_unique<TaskEnvironmentWithGpuPriorities>()),
+      sync_point_manager_(std::make_unique<gpu::SyncPointManager>()),
+      scheduler_(gpu::Scheduler::Create(sync_point_manager_.get())),
       destruction_callback_(
           base::BindRepeating(&WebNNTestEnvironment::OnContextDestroyed,
                               base::Unretained(this))) {
@@ -230,15 +255,6 @@ WebNNTestEnvironment::WebNNTestEnvironment(
         DISABLE_WEBNN_FOR_GPU);
   }
 
-  // Initialize a Gpu Scheduler so tests can also use a scheduler
-  // runner without the Gpu service. We only need to initialize once for the
-  // whole GPU process and no teardown logic is needed, so use a global
-  // singleton here. The sync point manager must come first since it is
-  // passed to the scheduler as a naked pointer.
-  static base::NoDestructor<gpu::SyncPointManager> g_webnn_sync_point_manager;
-  static base::NoDestructor<gpu::Scheduler> g_webnn_scheduler{
-      g_webnn_sync_point_manager.get()};
-
   mojo::PendingRemote<mojom::WebNNBrowserHost> webnn_browser_host_proxy;
   fake_webnn_browser_host_.Bind(
       webnn_browser_host_proxy.InitWithNewPipeAndPassReceiver());
@@ -246,7 +262,7 @@ WebNNTestEnvironment::WebNNTestEnvironment(
       std::move(gpu_feature_info), std::move(gpu_info),
       /*shared_image_manager=*/nullptr, /*peak_memory_monitor=*/nullptr,
       std::move(lose_all_contexts_callback),
-      task_environment_->GetMainThreadTaskRunner(), g_webnn_scheduler.get(),
+      task_environment_->GetMainThreadTaskRunner(), scheduler_.get(),
       std::move(webnn_browser_host_proxy));
   context_provider_->SetDisconnectHandlerForTesting(base::BindRepeating(
       &WebNNTestEnvironment::OnReceiverDisconnected, base::Unretained(this)));
@@ -279,20 +295,26 @@ void WebNNTestEnvironment::OnReceiverDisconnected() {
 }
 
 void WebNNTestEnvironment::OnContextDestroyed() {
+  if (!task_environment_->GetMainThreadTaskRunner()->BelongsToCurrentThread()) {
+    task_environment_->GetMainThreadTaskRunner()->PostTask(
+        FROM_HERE, base::BindOnce(&WebNNTestEnvironment::OnContextDestroyed,
+                                  base::Unretained(this)));
+    return;
+  }
   destroyed_context_count_++;
 }
 
 void WebNNTestEnvironment::WaitForAllContextsToBeDestroyed() {
   // Mojo pipe closure notifications are delivered by the IO thread (managed
   // by ScopedMojoIoForTest inside TaskEnvironment). Flushing the thread pool
-  // ensures those notifications have been forwarded to the GPU scheduler,
-  // which then posts disconnect tasks to the main thread. Without this flush,
-  // RunUntil would never see the disconnect tasks arrive.
+  // and worker thread ensures those notifications have been forwarded to the
+  // GPU scheduler, which then posts disconnect tasks to the main thread.
   base::ThreadPoolInstance::Get()->FlushForTesting();
+  context_provider_->FlushForTesting();
 
   // Wait for all contexts to be fully destroyed (not just removed from the
   // provider's map). After RemoveWebNNContextImpl erases a context,
-  // OnTaskRunnerDeleter posts the actual deletion to the SchedulerTaskRunner.
+  // OnTaskRunnerDeleter posts the actual deletion to the owning task runner.
   // The destructor explicitly resets gpu_task_scheduler_ (releasing
   // MultiplexRouter refs) then fires our callback, incrementing
   // destroyed_context_count_.
@@ -302,17 +324,20 @@ void WebNNTestEnvironment::WaitForAllContextsToBeDestroyed() {
       [&]() { return destroyed_context_count_ >= target_destroyed; }));
 }
 
-void WebNNTestEnvironment::TearDown() {
-  // Flush the thread pool to drain MultiplexRouter bounced tasks that hold
-  // scoped_refptr<MultiplexRouter> via WrapRefCounted. In production these
-  // drain naturally, but in tests the thread pool may shut down first.
-  base::ThreadPoolInstance::Get()->FlushForTesting();
+void WebNNTestEnvironment::RunUntilIdle() {
+  context_provider_->FlushForTesting();
+  task_environment_->RunUntilIdle();
+}
 
-  EXPECT_TRUE(
-      base::test::RunUntil([&]() { return pending_receiver_count_ == 0; }));
+void WebNNTestEnvironment::TearDown() {
+  WaitForAllContextsToBeDestroyed();
+  RunUntilIdle();
+  EXPECT_EQ(pending_receiver_count_, 0u);
 }
 
 WebNNTestEnvironment::~WebNNTestEnvironment() {
+  context_provider_.reset();
+  task_environment_->RunUntilIdle();
   WebNNContextImpl::SetDestructionCallbackForTesting(nullptr);
 }
 

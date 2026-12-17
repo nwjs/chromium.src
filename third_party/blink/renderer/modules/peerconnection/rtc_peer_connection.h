@@ -31,7 +31,8 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_PEERCONNECTION_RTC_PEER_CONNECTION_H_
 #define THIRD_PARTY_BLINK_RENDERER_MODULES_PEERCONNECTION_RTC_PEER_CONNECTION_H_
 
-#include <cstdint>
+#include <stdint.h>
+
 #include <memory>
 #include <optional>
 #include <utility>
@@ -169,10 +170,19 @@ class MODULES_EXPORT RTCPeerConnection final
       const RTCSessionDescriptionInit*,
       ExceptionState&);
   ScriptPromise<IDLUndefined> setRemoteDescription(
+      ScriptState* script_state,
+      const RTCSessionDescriptionInit* session_description_init,
+      V8VoidFunction* success_callback,
+      ExceptionState& exception_state) {
+    return setRemoteDescription(script_state, session_description_init,
+                                success_callback, nullptr, exception_state);
+  }
+  ScriptPromise<IDLUndefined> setRemoteDescription(
       ScriptState*,
       const RTCSessionDescriptionInit*,
       V8VoidFunction*,
-      V8RTCPeerConnectionErrorCallback* = nullptr);
+      V8RTCPeerConnectionErrorCallback*,
+      ExceptionState&);
   RTCSessionDescription* remoteDescription() const;
   RTCSessionDescription* currentRemoteDescription() const;
   RTCSessionDescription* pendingRemoteDescription() const;
@@ -222,8 +232,8 @@ class MODULES_EXPORT RTCPeerConnection final
                                          ExceptionState&);
 
   const HeapVector<Member<RTCRtpTransceiver>>& getTransceivers() const;
-  const HeapVector<Member<RTCRtpSender>>& getSenders() const;
-  const HeapVector<Member<RTCRtpReceiver>>& getReceivers() const;
+  HeapVector<Member<RTCRtpSender>> getSenders() const;
+  HeapVector<Member<RTCRtpReceiver>> getReceivers() const;
   RtpContributingSourceCache& GetRtpContributingSourceCache();
   RTCRtpTransceiver* addTransceiver(
       const V8UnionMediaStreamTrackOrString* track_or_kind,
@@ -272,6 +282,12 @@ class MODULES_EXPORT RTCPeerConnection final
   void NoteSdpCreated(const RTCSessionDescriptionInit&);
   void NoteCreateOfferFailed();
   void NoteCreateAnswerFailed();
+
+  // Called when a chained operation (see
+  // https://w3c.github.io/webrtc-pc/#dfn-chain-an-operation) is started, and
+  // right before its promise (or callback) is settled on the main thread.
+  void NoteChainedOperationStarted();
+  void NoteChainedOperationSettled();
 
   // MediaStreamObserver
   void OnStreamAddTrack(MediaStream*,
@@ -371,6 +387,11 @@ class MODULES_EXPORT RTCPeerConnection final
   };
   void Dispose();
 
+  // Whether createOffer()/createAnswer() may report a failure detected by the
+  // native layer on the same task, i.e., whether the JS-visible operations
+  // chain is empty.
+  bool AllowSynchronousSdpCreationFailure() const;
+
   void MaybeDispatchEvent(Event*);
   // TODO(hbos): Remove any remaining uses of ScheduleDispatchEvent.
   void ScheduleDispatchEvent(Event*);
@@ -378,10 +399,6 @@ class MODULES_EXPORT RTCPeerConnection final
   void DispatchScheduledEvents();
   MediaStreamTrack* GetTrackForTesting(MediaStreamComponent*) const;
   RTCRtpSender* FindSenderForTrackAndStream(MediaStreamTrack*, MediaStream*);
-  HeapVector<Member<RTCRtpSender>>::iterator FindSender(
-      const RTCRtpSenderPlatform& web_sender);
-  HeapVector<Member<RTCRtpReceiver>>::iterator FindReceiver(
-      const RTCRtpReceiverPlatform& platform_receiver);
   HeapVector<Member<RTCRtpTransceiver>>::iterator FindTransceiverById(
       uintptr_t id);
   HeapVector<Member<RTCRtpTransceiver>>::iterator FindTransceiver(
@@ -397,7 +414,8 @@ class MODULES_EXPORT RTCPeerConnection final
   // |tracks_|. The caller is responsible for ensuring this with
   // RegisterTrack(), e.g:
   // - On addTrack(), the track is supplied as an argument.
-  RTCRtpSender* CreateOrUpdateSender(std::unique_ptr<RTCRtpSenderPlatform>,
+  RTCRtpSender* CreateOrUpdateSender(RTCRtpSender* sender,
+                                     std::unique_ptr<RTCRtpSenderPlatform>,
                                      String kind);
   // Creates or updates the receiver such that it is up-to-date with the
   // RTCRtpReceiverPlatform in all regards *except for streams*. The web
@@ -407,6 +425,7 @@ class MODULES_EXPORT RTCPeerConnection final
   //   processing the addition/removal of remote tracks which includes how to
   //   create and update the associated streams set.
   RTCRtpReceiver* CreateOrUpdateReceiver(
+      RTCRtpReceiver* receiver,
       std::unique_ptr<RTCRtpReceiverPlatform>);
   // Creates or updates the transceiver such that it, including its sender and
   // receiver, are up-to-date with the RTCRtpTransceiverPlatform in all regerds
@@ -511,17 +530,9 @@ class MODULES_EXPORT RTCPeerConnection final
   bool was_ever_connected_ = false;
 
   // A map containing any track that is in use by the peer connection. This
-  // includes tracks of |rtp_senders_| and |rtp_receivers_|.
+  // includes tracks of the senders and receivers of |transceivers_|.
   HeapHashMap<WeakMember<MediaStreamComponent>, WeakMember<MediaStreamTrack>>
       tracks_;
-  // In Plan B, senders and receivers exist independently of one another.
-  // In Unified Plan, all senders and receivers are the sender-receiver pairs of
-  // transceivers.
-  // TODO(hbos): When Plan B is removed, remove |rtp_senders_| and
-  // |rtp_receivers_| since these are part of |transceivers_|.
-  // https://crbug.com/857004
-  HeapVector<Member<RTCRtpSender>> rtp_senders_;
-  HeapVector<Member<RTCRtpReceiver>> rtp_receivers_;
   HeapVector<Member<RTCRtpTransceiver>> transceivers_;
   // Always has a value if initialization was successful (the constructor did
   // not throw an exception).
@@ -580,6 +591,10 @@ class MODULES_EXPORT RTCPeerConnection final
   String last_answer_;
   int pending_create_offer_count_ = 0;
   int pending_create_answer_count_ = 0;
+  // Number of chained operations whose promise (or callback) has not yet been
+  // settled on the main thread. The JS-visible operations chain is empty
+  // iff this is zero.
+  int unsettled_chained_operations_count_ = 0;
 
   Member<RTCSctpTransport> sctp_transport_;
 

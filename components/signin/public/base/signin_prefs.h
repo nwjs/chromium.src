@@ -12,12 +12,9 @@
 #include "base/memory/raw_ref.h"
 #include "base/observer_list.h"
 #include "base/observer_list_types.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/signin/public/base/signin_prefs_accessor.h"
-
-namespace base {
-class Time;
-}
 
 class GaiaId;
 class PrefService;
@@ -239,21 +236,33 @@ class SigninPrefs {
   std::optional<base::Time> GetAvatarButtonSigninPromoLastShownTime(
       const GaiaId& gaia_id) const;
 
-  // Cross-device history page signin promo (nested under
-  // `CrossDevicePromoPrefs` -> `history`).
-  void SetCrossDeviceHistoryPromoShownCount(const GaiaId& gaia_id, int count);
-  int GetCrossDeviceHistoryPromoShownCount(const GaiaId& gaia_id) const;
-  void SetCrossDeviceHistoryPromoShownAfterDismissal(
+  // Surfaces that maintain independent per-account cross-device sign-in promo
+  // impression and dismissal state under `CrossDevicePromoPrefs`.
+  enum class CrossDevicePromoSurface {
+    kHistory,
+    kBookmarkSave,
+    kPasswordSave,
+    kAddressSave,
+    kPaymentSave,
+    kMaxValue = kPaymentSave,
+  };
+
+  // Per-account cross-device sign-in promo state of a single surface (nested
+  // under `CrossDevicePromoPrefs` -> `<surface>`).
+  struct CrossDevicePromoState {
+    friend bool operator==(const CrossDevicePromoState&,
+                           const CrossDevicePromoState&) = default;
+
+    int shown_count = 0;
+    int dismissed_count = 0;
+    std::optional<base::Time> last_dismissed_time;
+  };
+  CrossDevicePromoState GetCrossDevicePromoState(
       const GaiaId& gaia_id,
-      bool shown_after_dismissal);
-  bool GetCrossDeviceHistoryPromoShownAfterDismissal(
-      const GaiaId& gaia_id) const;
-  void SetCrossDeviceHistoryPromoLastDismissedTime(
-      const GaiaId& gaia_id,
-      base::Time last_dismissed_time);
-  void ClearCrossDeviceHistoryPromoLastDismissedTime(const GaiaId& gaia_id);
-  std::optional<base::Time> GetCrossDeviceHistoryPromoLastDismissedTime(
-      const GaiaId& gaia_id) const;
+      CrossDevicePromoSurface surface) const;
+  void SetCrossDevicePromoState(const GaiaId& gaia_id,
+                                CrossDevicePromoSurface surface,
+                                const CrossDevicePromoState& state);
 
   // Updates the dismiss count of the promo and last time it was dismissed.
   void IncrementBookmarkBatchUploadPromoDismissCountWithLastTime(
@@ -270,19 +279,37 @@ class SigninPrefs {
   std::optional<int> GetBatchUploadLastUploadRemainingLocalDataCount(
       const GaiaId& gaia_id) const;
 
-  // Note: `callback` will be notified on every change in the main dictionary
-  // and sub-dictionries (account dictionaries).
+  // Multi-account Smart Account Switching promo state (stored in the
+  // `signin.multiple_accounts_metadata_list` pref). State is keyed
+  // bi-directionally by the unordered pair `{gaia_id_1, gaia_id_2}` (so
+  // swapping the arguments accesses the same entry; both IDs must be non-empty
+  // and distinct). All entries referencing a removed account are automatically
+  // pruned by `RemoveAllAccountPrefsExcept()`.
+  int IncrementAccountSwitchingPromoExplicitDismissalCount(
+      const GaiaId& gaia_id_1,
+      const GaiaId& gaia_id_2);
+  int GetAccountSwitchingPromoExplicitDismissalCount(
+      const GaiaId& gaia_id_1,
+      const GaiaId& gaia_id_2) const;
+  void SetAccountSwitchingPromoSuppressedBySwitch(const GaiaId& gaia_id_1,
+                                                  const GaiaId& gaia_id_2);
+  bool IsAccountSwitchingPromoSuppressedBySwitch(const GaiaId& gaia_id_1,
+                                                 const GaiaId& gaia_id_2) const;
+
+  // Note: `callback` will be notified on every change in the single-account
+  // dictionary and multi-account metadata list.
   static void ObserveSigninPrefsChanges(PrefChangeRegistrar& registrar,
                                         base::RepeatingClosure callback);
 
-  // Checks if the an account pref with the given `gaia_id` exists.
+  // Checks if single-account prefs exist for the given `gaia_id`.
   bool HasAccountPrefs(const GaiaId& gaia_id) const;
 
   // Keeps all prefs with the gaia ids given in `gaia_ids_to_keep`.
   // This is done this way since we usually are not aware of the accounts that
   // are not there anymore, so we remove all accounts that should not be kept
-  // instead of removing a specific account. Returns the number of accounts
-  // that were removed.
+  // instead of removing a specific account. Also prunes any multi-account
+  // entries referencing removed accounts. Returns the number of single-account
+  // dictionaries that were removed.
   size_t RemoveAllAccountPrefsExcept(
       const base::flat_set<GaiaId>& gaia_ids_to_keep);
 

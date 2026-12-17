@@ -80,7 +80,7 @@ constexpr char kFakeFullName[] = "Full Name";
 constexpr char kFakeGivenName[] = "Full";
 constexpr char kFakeLocale[] = "en-US";
 
-std::unique_ptr<KeyedService> CreateProfileIdService(ProfileIOS* profile) {
+std::unique_ptr<KeyedService> CreateProfileIdService(ProfileIOS& profile) {
   return std::make_unique<enterprise::ProfileIdService>(kFakeProfileId);
 }
 
@@ -150,13 +150,13 @@ class ProfileReportGeneratorIOSTest
         AuthenticationServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(
         enterprise::ProfileIdServiceFactoryIOS::GetInstance(),
-        base::BindRepeating(&CreateProfileIdService));
+        base::BindOnce(&CreateProfileIdService));
     builder.AddTestingFactory(
         IdentityManagerFactory::GetInstance(),
-        base::BindRepeating(IdentityTestEnvironmentBrowserStateAdaptor::
-                                BuildIdentityManagerForTests));
+        base::BindOnce(&IdentityTestEnvironmentBrowserStateAdaptor::
+                           BuildIdentityManagerForTests));
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestSyncService));
+                              base::BindOnce(&CreateTestSyncService));
     if (affiliation == Affiliation::kAffiliated) {
       InitProfileAffiliation();
     }

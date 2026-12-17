@@ -301,8 +301,7 @@ bool FakeSafeBrowsingService::CanCheckUrl(const GURL& url) const {
 
 scoped_refptr<network::SharedURLLoaderFactory>
 FakeSafeBrowsingService::GetURLLoaderFactory() {
-  return base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
-      &url_loader_factory_);
+  return url_loader_factory_.GetSafeWeakWrapper();
 }
 
 scoped_refptr<safe_browsing::SafeBrowsingDatabaseManager>
@@ -325,4 +324,9 @@ void FakeSafeBrowsingService::SetDatabaseManager(
     scoped_refptr<safe_browsing::SafeBrowsingDatabaseManager>
         database_manager) {
   database_manager_ = database_manager;
+}
+
+network::TestURLLoaderFactory*
+FakeSafeBrowsingService::GetTestURLLoaderFactory() {
+  return &url_loader_factory_;
 }

@@ -127,7 +127,6 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
       searchOptions_: {type: Object},
       recentlyClosedDefaultItemDisplayCount_: {type: Number},
       activeSelectionId_: {type: String},
-      webuiRoundedIconsEnabled_: {type: Boolean},
     };
   }
 
@@ -141,10 +140,6 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
       Array<TitleItem|TabData|TabGroupData|SplitViewData> = [];
   private accessor searchOptions_:
       SearchOptions<TabData|TabGroupData|SplitViewData> = {
-        includeScore: true,
-        includeMatches: true,
-        ignoreLocation: false,
-        threshold: 0.0,
         distance: 200,
         keys:
             [
@@ -170,7 +165,7 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
   protected accessor searchResultText_: string = '';
   private accessor activeSelectionId_: string|undefined;
   protected accessor shortcut_: string = loadTimeData.getString('shortcutText');
-  protected accessor webuiRoundedIconsEnabled_: boolean =
+  protected readonly webuiRoundedIconsEnabled_: boolean =
       loadTimeData.getBoolean('webuiRoundedIconsEnabled');
   override autofocus: boolean = false;
 
@@ -633,7 +628,7 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
         action = 'OpenRecentlyClosedEntry';
         break;
       default:
-        throw new Error('ItemData is of invalid type.');
+        assertNotReachedCase(itemData.type, 'ItemData is of invalid type.');
     }
     chrome.metricsPrivate.recordTime(
         `Tabs.TabSearch.WebUI.TimeTo${action}In${state}List`,
@@ -1102,7 +1097,6 @@ export class TabSearchPageElement extends TabSearchSearchFieldBase {
     tabsList.setSelected(
         Math.min(Math.max(selectedIndex, 0), this.lastSelectableIndex_()));
   }
-
 
   protected onSelectedChange_(
       e: CustomEvent<

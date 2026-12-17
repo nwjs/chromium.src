@@ -1195,13 +1195,6 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//services/network/network_context.h:ClearHttpCacheMode) -->
 
-<enum name="NetworkServiceCorsPreflightMethodAllowed">
-  <int value="0" label="Both Disallowed"/>
-  <int value="1" label="Only normalized_method allowed"/>
-  <int value="2" label="Only method allowed"/>
-  <int value="3" label="Both Allowed"/>
-</enum>
-
 <enum name="NetworkServiceError">
   <int value="0" label="NONE"/>
   <int value="1" label="AAA_FAILED"/>
@@ -1475,7 +1468,7 @@ chromium-metrics-reviews@google.com.
   <int value="36" label="transition_type"/>
   <int value="37" label="previews_state"/>
   <int value="38" label="upgrade_if_insecure"/>
-  <int value="39" label="is_revalidating"/>
+  <int value="39" label="is_revalidating (deprecated)"/>
   <int value="40" label="throttling_profile_id"/>
   <int value="41" label="custom_proxy_pre_cache_headers (deprecated)"/>
   <int value="42" label="custom_proxy_post_cache_headers (deprecated)"/>
@@ -1507,6 +1500,7 @@ chromium-metrics-reviews@google.com.
   <int value="68" label="is_reload_navigation"/>
   <int value="69" label="revalidation_etag"/>
   <int value="70" label="revalidation_last_modified"/>
+  <int value="71" label="content_user_agent"/>
 </enum>
 
 <!-- LINT.ThenChange(//services/network/prefetch_matches.cc:FieldsForUma) -->

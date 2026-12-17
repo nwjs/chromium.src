@@ -58,6 +58,56 @@ def _is_none_or_str(arg):
     return arg is None or isinstance(arg, str)
 
 
+def _is_cross_origin_accessible(cg_context):
+    target = cg_context.member_like or cg_context.operation_group
+    if not target or "CrossOrigin" not in target.extended_attributes:
+        return False
+    if cg_context.attribute_set:
+        return "Setter" in target.extended_attributes.values_of("CrossOrigin")
+    return True
+
+
+def _may_have_window_proxy_receiver(cg_context):
+    interface = cg_context.interface
+    return bool(
+        interface
+        and (
+            interface.identifier == "Window"
+            or any(d.identifier == "Window" for d in interface.subclasses)
+        )
+    )
+
+
+def _should_snapshot_receiver_context(cg_context):
+    """Returns True if |v8_receiver| may be a WindowProxy whose context or
+    DOMWindow can change during argument conversion."""
+    return (
+        _may_have_window_proxy_receiver(cg_context)
+        and not cg_context.no_alloc_direct_call
+        and bool(cg_context.operation or cg_context.attribute_set)
+        and not (cg_context.member_like and cg_context.member_like.is_static)
+        and not _is_cross_origin_accessible(cg_context)
+    )
+
+
+def make_snapshot_receiver_context(cg_context):
+    if not _should_snapshot_receiver_context(cg_context):
+        return None
+    return SequenceNode(
+        [
+            WeakDependencyNode(
+                dep_syms=[
+                    "v8_receiver",
+                    "blink_receiver",
+                    "receiver_context",
+                    "receiver_script_state",
+                ]
+            ),
+            EmptyNode(),
+        ]
+    )
+
+
 def backward_compatible_api_func(cg_context):
     """
     Returns the Blink function name compatible with the old bindings generator.
@@ -365,6 +415,14 @@ def bind_callback_local_vars(code_node, cg_context):
                 ),
             ),
             S(
+                "receiver_context",
+                (
+                    "v8::Local<v8::Context> ${receiver_context} = "
+                    "bindings::GetCreationContextOrCurrent(${isolate}, "
+                    "${v8_receiver});"
+                ),
+            ),
+            S(
                 "current_script_state",
                 (
                     "ScriptState* ${current_script_state} = "
@@ -373,9 +431,11 @@ def bind_callback_local_vars(code_node, cg_context):
             ),
             S(
                 "receiver_script_state",
-                (
-                    "ScriptState* ${receiver_script_state} = "
-                    "ScriptState::ForRelevantRealm(${isolate}, ${v8_receiver});"
+                "ScriptState* ${receiver_script_state} = "
+                + (
+                    "ScriptState::From(${isolate}, ${receiver_context});"
+                    if _should_snapshot_receiver_context(cg_context)
+                    else "ScriptState::ForRelevantRealm(${isolate}, ${v8_receiver});"
                 ),
             ),
             S("isolate", "v8::Isolate* ${isolate} = ${info}.GetIsolate();"),
@@ -974,7 +1034,13 @@ def bind_return_value(code_node, cg_context, overriding_args=None):
                     branches.append(T(assignment))
 
             if not is_return_type_void:
-                nodes.append(F("{} ${return_value};", return_type))
+                if (
+                    cg_context.class_like.identifier == "TextDecoder"
+                    and cg_context.property_.identifier == "decode"
+                ):
+                    nodes.append(T("v8::MaybeLocal<v8::String> ${return_value};"))
+                else:
+                    nodes.append(F("{} ${return_value};", return_type))
             nodes.append(CxxBreakableBlockNode(branches))
 
         if cg_context.may_throw_exception:
@@ -1529,6 +1595,14 @@ def _make_overload_dispatcher_per_arg_size(cg_context, items):
     # 12.9. if Type(V) is Object and ... @@iterator ...
     func_like = find(lambda t, u: u.is_sequence or u.is_frozen_array)
     if func_like:
+        # IsEsIterableObject runs author @@iterator script before per-overload
+        # receiver_context snapshotting.
+        assert not (
+            cg_context.operation_group
+            and not cg_context.operation_group.is_static
+            and _may_have_window_proxy_receiver(cg_context)
+            and not _is_cross_origin_accessible(cg_context)
+        )
         dispatch_if(
             "{value}->IsArray() || "  # Excessive optimization
             "bindings::IsEsIterableObject"
@@ -2159,9 +2233,18 @@ def make_v8_set_return_value(cg_context):
             args.append("bindings::V8ReturnValue::kNonNullable")
         return T("bindings::V8SetReturnValue({});".format(", ".join(args)))
 
+    snapshot_receiver_context = _should_snapshot_receiver_context(cg_context)
+    receiver_or_context = (
+        "${receiver_context}"
+        if snapshot_receiver_context
+        else "${blink_receiver}"
+    )
+
     if return_type_body.is_interface:
         args = ["${info}", "${return_value}"]
-        if (
+        if snapshot_receiver_context:
+            args.append("${receiver_context}")
+        elif (
             return_type_body.identifier == "Window"
             or return_type_body.identifier == "Location"
         ):
@@ -2176,19 +2259,19 @@ def make_v8_set_return_value(cg_context):
         return T("bindings::V8SetReturnValue({});".format(", ".join(args)))
 
     if return_type_body.is_observable_array:
-        return T(
+        return F(
             "bindings::V8SetReturnValue"
-            "(${info}, ${return_value}->GetExoticObject(), "
-            "${blink_receiver});"
+            "(${info}, ${return_value}->GetExoticObject(), {});",
+            receiver_or_context,
         )
 
     if return_type_body.is_async_iterator or return_type_body.is_sync_iterator:
         # Async iterator objects and sync iterator objects (default iterator
         # objects, map iterator objects, and set iterator objects) are
         # implemented as ScriptWrappable instances.
-        return T(
-            "bindings::V8SetReturnValue(${info}, ${return_value}, "
-            "${blink_receiver});"
+        return F(
+            "bindings::V8SetReturnValue(${info}, ${return_value}, {});",
+            receiver_or_context,
         )
 
     if return_type.is_promise:
@@ -2323,7 +2406,11 @@ def make_attribute_get_callback_def(cg_context, function_name):
 
 
 def nadc_parameter_v8_type_and_symbol_node(
-    cg_context, argument, v8_arg_name, blink_arg_name
+    cg_context,
+    argument,
+    v8_arg_name,
+    blink_arg_name,
+    error_exit_return_statement,
 ):
     assert isinstance(cg_context, CodeGenContext)
     assert isinstance(v8_arg_name, str)
@@ -2331,6 +2418,7 @@ def nadc_parameter_v8_type_and_symbol_node(
     assert isinstance(argument, web_idl.Argument) or isinstance(
         argument, web_idl.Attribute
     )
+    assert isinstance(error_exit_return_statement, str)
 
     unwrapped_idl_type = argument.idl_type.unwrap()
     if (
@@ -2342,23 +2430,136 @@ def nadc_parameter_v8_type_and_symbol_node(
             "v8::Local<v8::Value>",
             make_v8_to_blink_value(
                 blink_arg_name,
-                "${{{}}}".format(v8_arg_name),
+                v8_arg_name,
                 argument.idl_type,
-                argument=argument,
-                error_exit_return_statement="return;",
+                argument=argument
+                if isinstance(argument, web_idl.Argument)
+                else None,
+                error_exit_return_statement=error_exit_return_statement,
                 cg_context=cg_context,
             ),
         )
-    else:
+
+    exception_context_type = (
+        "v8::ExceptionContext::kAttributeSet"
+        if cg_context.attribute_set
+        else "v8::ExceptionContext::kOperation"
+    )
+    class_name = cg_context.class_like.identifier
+    property_name = cg_context.property_.identifier
+
+    if (
+        not argument.idl_type.is_nullable
+        and unwrapped_idl_type.is_integer
+        and "EnforceRange" in argument.idl_type.effective_annotations
+    ):
+        blink_cpp_type = blink_type_info(argument.idl_type).value_t
+
+        def create_enforce_range_definition(symbol_node):
+            node = SymbolDefinitionNode(
+                symbol_node,
+                [
+                    FormatNode(
+                        "{blink_type} ${{{blink_arg_name}}};",
+                        blink_type=blink_cpp_type,
+                        blink_arg_name=blink_arg_name,
+                    ),
+                    CxxUnlikelyIfNode(
+                        cond=_format(
+                            "!EnforceRangeForNoAllocDirectCall("
+                            "${isolate}, {v8_arg_name}, "
+                            "{exception_context_type}, "
+                            "\"{class_name}\", "
+                            "\"{property_name}\", "
+                            "${{{blink_arg_name}}})",
+                            v8_arg_name=v8_arg_name,
+                            exception_context_type=exception_context_type,
+                            class_name=class_name,
+                            property_name=property_name,
+                            blink_arg_name=blink_arg_name,
+                        ),
+                        attribute="[[unlikely]]",
+                        body=TextNode(error_exit_return_statement),
+                    ),
+                ],
+            )
+            node.accumulate(
+                CodeGenAccumulator.require_include_headers(
+                    [
+                        "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h",
+                    ]
+                )
+            )
+            return node
+
         return (
-            "v8::Local<v8::Value>"
-            if unwrapped_idl_type.is_any
-            else blink_type_info(argument.idl_type).value_t,
+            "double",
             SymbolNode(
                 blink_arg_name,
-                "auto&& {} = {};".format(blink_arg_name, v8_arg_name),
+                definition_constructor=create_enforce_range_definition,
             ),
         )
+
+    if (
+        not argument.idl_type.is_nullable
+        and unwrapped_idl_type.is_floating_point_numeric
+        and not unwrapped_idl_type.keyword_typename.startswith("unrestricted ")
+    ):
+        blink_cpp_type = blink_type_info(argument.idl_type).value_t
+
+        def create_restricted_float_definition(symbol_node):
+            node = SymbolDefinitionNode(
+                symbol_node,
+                [
+                    CxxUnlikelyIfNode(
+                        cond=_format(
+                            "!CheckRestrictedFloatingPointForNoAllocDirectCall("
+                            "${isolate}, {v8_arg_name}, "
+                            "{exception_context_type}, "
+                            "\"{class_name}\", "
+                            "\"{property_name}\")",
+                            v8_arg_name=v8_arg_name,
+                            exception_context_type=exception_context_type,
+                            class_name=class_name,
+                            property_name=property_name,
+                        ),
+                        attribute="[[unlikely]]",
+                        body=TextNode(error_exit_return_statement),
+                    ),
+                    FormatNode(
+                        "{blink_type} ${{{blink_arg_name}}} = {v8_arg_name};",
+                        blink_type=blink_cpp_type,
+                        blink_arg_name=blink_arg_name,
+                        v8_arg_name=v8_arg_name,
+                    ),
+                ],
+            )
+            node.accumulate(
+                CodeGenAccumulator.require_include_headers(
+                    [
+                        "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h",
+                    ]
+                )
+            )
+            return node
+
+        return (
+            blink_cpp_type,
+            SymbolNode(
+                blink_arg_name,
+                definition_constructor=create_restricted_float_definition,
+            ),
+        )
+
+    return (
+        "v8::Local<v8::Value>"
+        if unwrapped_idl_type.is_any
+        else blink_type_info(argument.idl_type).value_t,
+        SymbolNode(
+            blink_arg_name,
+            "auto&& {} = {};".format(blink_arg_name, v8_arg_name),
+        ),
+    )
 
 
 def make_attribute_set_nadc_callback_def(cg_context):
@@ -2379,6 +2580,7 @@ def make_attribute_set_nadc_callback_def(cg_context):
         argument=cg_context.attribute,
         v8_arg_name="value",
         blink_arg_name="blink_value",
+        error_exit_return_statement="return;",
     )
 
     func_name = callback_function_name(cg_context)
@@ -2604,6 +2806,7 @@ EventListener* event_handler = JSEventHandler::CreateOrNull(
 
     body.extend(
         [
+            make_snapshot_receiver_context(cg_context),
             make_steps_of_ce_reactions(cg_context),
             EmptyNode(),
         ]
@@ -3003,6 +3206,11 @@ def make_no_alloc_direct_call_callback_def(
             self.blink_arg_name = blink_arg_name
             self.symbol_node = symbol_node
 
+    is_return_type_void = function_like.return_type.is_undefined
+    error_exit_return_statement = (
+        "return;" if is_return_type_void else "return {};"
+    )
+
     arg_list = []
     for argument in function_like.arguments:
         if not (argument.index < argument_count):
@@ -3014,7 +3222,11 @@ def make_no_alloc_direct_call_callback_def(
             "v8_arg{}_{}", argument.index + 1, argument.identifier
         )
         v8_type, symbol_node = nadc_parameter_v8_type_and_symbol_node(
-            cg_context, argument, v8_arg_name, blink_arg_name
+            cg_context,
+            argument,
+            v8_arg_name,
+            blink_arg_name,
+            error_exit_return_statement=error_exit_return_statement,
         )
 
         arg_list.append(
@@ -3033,7 +3245,7 @@ def make_no_alloc_direct_call_callback_def(
     )
     return_type = (
         "void"
-        if function_like.return_type.is_undefined
+        if is_return_type_void
         else blink_type_info(function_like.return_type).value_t
     )
 
@@ -3155,7 +3367,7 @@ def make_no_alloc_direct_call_callback_def(
             CxxUnlikelyIfNode(
                 cond="${exception_state}.HadException()",
                 attribute="[[unlikely]]",
-                body=T("return;"),
+                body=T(error_exit_return_statement),
             )
         )
 
@@ -3211,6 +3423,7 @@ def make_operation_function_def(cg_context, function_name):
         [
             make_check_argument_length(cg_context),
             EmptyNode(),
+            make_snapshot_receiver_context(cg_context),
             make_steps_of_ce_reactions(cg_context),
             EmptyNode(),
             make_check_security_of_return_value(cg_context),
@@ -5697,12 +5910,16 @@ def _make_attribute_registration_table(table_name, attribute_entries):
             attr_set_nadc_callback_name = (
                 "k" + entry.attr_set_nadc_callback_name
             )
+            nadc_arg_flags = ""
+            if "Clamp" in entry.property_.idl_type.effective_annotations:
+                nadc_arg_flags = ".Arg<1, v8::CTypeInfo::Flags::kClampBit>()"
             attr_set_cfunctions.append(
                 FormatNode(
                     "static const v8::CFunction {array_name}[] = "
-                    "{{v8::CFunctionBuilder().Fn({function_name}).Build()}};",
+                    "{{v8::CFunctionBuilder().Fn({function_name}){arg_flags}.Build()}};",
                     function_name=entry.attr_set_nadc_callback_name,
                     array_name=attr_set_nadc_callback_name,
+                    arg_flags=nadc_arg_flags,
                 )
             )
 
@@ -5846,7 +6063,6 @@ def _make_operation_registration_table(table_name, operation_entries):
     no_alloc_direct_call_enabled = bool(no_alloc_direct_call_count)
 
     entry_nodes = []
-    entry_nodes_wo_nadc = []
     nadc_overload_nodes = ListNode()
     pattern = (
         "{{"
@@ -5861,13 +6077,11 @@ def _make_operation_registration_table(table_name, operation_entries):
         "{v8_side_effect}"
         "}}, "
     )
-    pattern_wo_nadc = pattern
     if no_alloc_direct_call_enabled:
         pattern = (
             "{{" + pattern + "{v8_cfunction_table}, "
             "std::size({v8_cfunction_table})}}, "
         )
-    has_no_alloc_direct_call_with_enforce_range = False
     for entry in operation_entries:
         if no_alloc_direct_call_enabled:
             nadc_overload_table_name = name_style.constant(
@@ -5879,29 +6093,9 @@ def _make_operation_registration_table(table_name, operation_entries):
                 for arg in nadc_entry.operation.arguments:
                     if arg.index >= nadc_entry.argument_count:
                         break
-                    nadc_v8_type_info_flags = []
                     if "Clamp" in arg.idl_type.effective_annotations:
-                        nadc_v8_type_info_flags.append(
-                            "v8::CTypeInfo::Flags::kClampBit"
-                        )
-                    if "EnforceRange" in arg.idl_type.effective_annotations:
-                        nadc_v8_type_info_flags.append(
-                            "v8::CTypeInfo::Flags::kEnforceRangeBit"
-                        )
-                        has_no_alloc_direct_call_with_enforce_range = True
-                    arg_type = arg.idl_type.unwrap()
-                    if arg_type.is_floating_point_numeric and (
-                        not arg_type.keyword_typename.startswith(
-                            "unrestricted "
-                        )
-                    ):
-                        nadc_v8_type_info_flags.append(
-                            "v8::CTypeInfo::Flags::kIsRestrictedBit"
-                        )
-                    if nadc_v8_type_info_flags:
-                        nadc_arg_flags += ".Arg<{index}, {flags}>()".format(
-                            index=arg.index + 1,
-                            flags=", ".join(nadc_v8_type_info_flags),
+                        nadc_arg_flags += ".Arg<{index}, v8::CTypeInfo::Flags::kClampBit>()".format(
+                            index=arg.index + 1
                         )
                 nadc_overloads.append(
                     F(
@@ -5926,34 +6120,26 @@ def _make_operation_registration_table(table_name, operation_entries):
         else:
             nadc_overload_table_name = None
 
-        def get_formatted_text(input_pattern):
-            return _format(
-                input_pattern,
-                property_name=entry.property_.identifier,
-                operation_callback=entry.op_callback_name,
-                function_length=entry.op_func_length,
-                v8_property_attribute=_make_property_entry_v8_property_attribute(
-                    entry.property_
-                ),
-                location=_make_property_entry_location(entry.property_),
-                world=_make_property_entry_world(entry.world),
-                receiver_check=_make_property_entry_receiver_check(
-                    entry.property_
-                ),
-                cross_origin_check=_make_property_entry_cross_origin_check(
-                    entry.property_
-                ),
-                v8_side_effect=_make_property_entry_v8_side_effect(
-                    entry.property_
-                ),
-                v8_cfunction_table=nadc_overload_table_name,
-            )
-
-        entry_nodes.append(T(get_formatted_text(pattern)))
-        entry_nodes_wo_nadc.append(T(get_formatted_text(pattern_wo_nadc)))
+        text = _format(
+            pattern,
+            property_name=entry.property_.identifier,
+            operation_callback=entry.op_callback_name,
+            function_length=entry.op_func_length,
+            v8_property_attribute=_make_property_entry_v8_property_attribute(
+                entry.property_
+            ),
+            location=_make_property_entry_location(entry.property_),
+            world=_make_property_entry_world(entry.world),
+            receiver_check=_make_property_entry_receiver_check(entry.property_),
+            cross_origin_check=_make_property_entry_cross_origin_check(
+                entry.property_
+            ),
+            v8_side_effect=_make_property_entry_v8_side_effect(entry.property_),
+            v8_cfunction_table=nadc_overload_table_name,
+        )
+        entry_nodes.append(T(text))
 
     table_decl_before_name = "static const IDLMemberInstaller::OperationConfig"
-    table_decl_before_name_wo_nadc = table_decl_before_name
     if no_alloc_direct_call_enabled:
         table_decl_before_name = (
             "static const IDLMemberInstaller::NoAllocDirectCallOperationConfig"
@@ -5973,32 +6159,6 @@ def _make_operation_registration_table(table_name, operation_entries):
             T("};"),
         ]
     )
-
-    # Disable [NoAllocDirectCall] on x86 due to https://crbug.com/1433212
-    if has_no_alloc_direct_call_with_enforce_range:
-        node = ListNode(
-            [
-                T(
-                    "// Disable [NoAllocDirectCall] on x86 due to "
-                    "https://crbug.com/1433212"
-                ),
-                T("#if defined(ARCH_CPU_X86)"),
-                T(table_decl_before_name_wo_nadc + " " + table_name + "[] = {"),
-                ListNode(entry_nodes_wo_nadc),
-                T("};"),
-                T("// Disable compiler warnings for unused functions."),
-                ListNode(
-                    [
-                        F("std::ignore = {};", nadc_entry.callback_name)
-                        for entry in operation_entries
-                        for nadc_entry in entry.no_alloc_direct_call_callbacks
-                    ]
-                ),
-                T("#else   // defined(ARCH_CPU_X86)"),
-                node,
-                T("#endif  // defined(ARCH_CPU_X86)"),
-            ]
-        )
     return node
 
 

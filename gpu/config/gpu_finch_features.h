@@ -32,6 +32,7 @@ GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kAggressiveShaderCacheLimits);
 
 #if BUILDFLAG(IS_ANDROID)
 GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kAndroidSurfaceControl);
+GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kEnableAndroidSandboxedGpuProcess);
 GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kWebViewSurfaceControl);
 GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kWebViewSurfaceControlForTV);
 GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kLimitAImageReaderMaxSizeToOne);
@@ -39,9 +40,6 @@ GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kWebViewThreadSafeMediaDefault);
 #endif  // BUILDFLAG(IS_ANDROID)
 
 GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kDefaultEnableGpuRasterization);
-
-// Enables dynamic allocation of shared image backings at runtime.
-GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kUseDynamicBackingAllocations);
 
 GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kUseStrongRefToSharedImageInterface);
 GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kUseAutomaticSyncTokenManagement);
@@ -55,6 +53,10 @@ GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kNoUndamagedOverlayPromotion);
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_IOS)
 GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kAdjustGpuProcessPriority);
 #endif
+
+GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kCapCommandBufferWaitPriority);
+GPU_CONFIG_EXPORT extern const base::FeatureParam<base::TimeDelta>
+    kCommandBufferWaitHighPriorityDelay;
 
 GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kClearGrShaderDiskCacheOnInvalidPrefix);
 
@@ -94,6 +96,9 @@ struct GPU_CONFIG_EXPORT SkiaGraphiteFeatureParams {
   // Maximum number of pending recordings before submitting to the GPU.
   int max_pending_recordings = 100;
 
+  // Maximum number of pending commands before submitting to the GPU.
+  int max_pending_commands = 500000;
+
   // Maximum time since the last submit before a newly inserted recording
   // forces a submit to the GPU.
   base::TimeDelta max_time_between_submits = base::Milliseconds(500);
@@ -122,6 +127,10 @@ struct GPU_CONFIG_EXPORT SkiaGraphiteFeatureParams {
 
   // Whether to use triple buffering for DirectComposition root surface.
   bool triple_buffered_dcomp_root_surface = false;
+
+  // Whether to use draw instead of ClearDepthStencilView to work around buggy
+  // D3D11 depth clears.
+  bool use_draw_for_buggy_depth_clear = false;
 #endif
 };
 
@@ -155,6 +164,9 @@ inline bool SkiaGraphiteDawnEnableAutoMap() {
 inline int SkiaGraphiteMaxPendingRecordings() {
   return GetSkiaGraphiteFeatureParams().max_pending_recordings;
 }
+inline int SkiaGraphiteMaxPendingCommands() {
+  return GetSkiaGraphiteFeatureParams().max_pending_commands;
+}
 inline base::TimeDelta SkiaGraphiteMaxTimeBetweenSubmits() {
   return GetSkiaGraphiteFeatureParams().max_time_between_submits;
 }
@@ -181,6 +193,9 @@ inline bool SkiaGraphiteFlushD3D11TileRasterCommandsToDriver() {
 }
 inline bool SkiaGraphiteTripleBufferedDCompRootSurface() {
   return GetSkiaGraphiteFeatureParams().triple_buffered_dcomp_root_surface;
+}
+inline bool SkiaGraphiteUseDrawForBuggyDepthClear() {
+  return GetSkiaGraphiteFeatureParams().use_draw_for_buggy_depth_clear;
 }
 #endif
 
@@ -255,6 +270,7 @@ GPU_CONFIG_EXPORT bool IsLegacyIpcDisabled();
 
 #if BUILDFLAG(IS_ANDROID)
 GPU_CONFIG_EXPORT bool IsAndroidSurfaceControlEnabled();
+GPU_CONFIG_EXPORT bool IsAndroidSandboxedGpuProcessEnabled();
 GPU_CONFIG_EXPORT bool LimitAImageReaderMaxSizeToOne();
 GPU_CONFIG_EXPORT bool IncreaseBufferCountForHighFrameRate();
 GPU_CONFIG_EXPORT bool IncreaseBufferCountForWebViewOverlays();
@@ -285,8 +301,11 @@ GPU_CONFIG_EXPORT extern const base::FeatureParam<bool>
     kSendGPUChannelEarlyTopChromeOnly;
 
 GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kVulkanImaginationMSAA);
+GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kVulkanImaginationDiscardableMSAA);
 
 GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kWrappedSkiaBackingExclusiveAccess);
+
+GPU_CONFIG_EXPORT BASE_DECLARE_FEATURE(kEnforceProduceDawnBufferUsage);
 
 }  // namespace features
 

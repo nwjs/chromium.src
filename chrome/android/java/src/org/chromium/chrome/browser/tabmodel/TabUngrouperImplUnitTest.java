@@ -25,7 +25,6 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.Callback;
-import org.chromium.base.Token;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.data_sharing.DataSharingServiceFactory;
 import org.chromium.chrome.browser.data_sharing.DataSharingTabGroupUtils.GroupsPendingDestroy;
@@ -44,6 +43,7 @@ import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.List;
 
@@ -52,7 +52,8 @@ import java.util.List;
 public class TabUngrouperImplUnitTest {
     private static final String SYNC_ID = "sync_id";
     private static final String COLLABORATION_ID = "collaboration_id";
-    private static final LocalTabGroupId TAB_GROUP_ID = new LocalTabGroupId(new Token(1L, 2L));
+    private static final LocalTabGroupId TAB_GROUP_ID =
+            new LocalTabGroupId(TabGroupId.generateNew());
     private static final String TITLE = "My title";
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -121,7 +122,7 @@ public class TabUngrouperImplUnitTest {
             testUngroupTabsHandler_UngroupTabGroup_TabGroupId_DestructionOnly_ImmediateContinue() {
         int id = 0;
         Tab tab0 = mTabModel.addTab(id);
-        Token tabGroupId = TAB_GROUP_ID.tabGroupId;
+        TabGroupId tabGroupId = TAB_GROUP_ID.tabGroupId;
         tab0.setTabGroupId(tabGroupId);
         when(mTabModel.getTabsInGroup(tabGroupId)).thenReturn(List.of(tab0));
         when(mTabModel.getTabCountForGroup(tabGroupId)).thenReturn(1);
@@ -171,7 +172,7 @@ public class TabUngrouperImplUnitTest {
             testUngroupTabsHandler_UngroupTabGroup_WithPlaceholderTab_DoesNotNotifyWillRemove() {
         int id = 0;
         Tab tab0 = mTabModel.addTab(id);
-        Token tabGroupId = TAB_GROUP_ID.tabGroupId;
+        TabGroupId tabGroupId = TAB_GROUP_ID.tabGroupId;
         tab0.setTabGroupId(tabGroupId);
         when(mTabModel.getTabsInGroup(tabGroupId)).thenReturn(List.of(tab0));
         // Simulate a placeholder tab keeping the group alive (total count 2 != tabs to ungroup 1).
@@ -193,7 +194,7 @@ public class TabUngrouperImplUnitTest {
             testUngroupTabsHandler_UngroupTabGroup_TabGroupId_DestructionOnly_ConfirmationPositive() {
         int id = 0;
         Tab tab0 = mTabModel.addTab(id);
-        Token tabGroupId = TAB_GROUP_ID.tabGroupId;
+        TabGroupId tabGroupId = TAB_GROUP_ID.tabGroupId;
         tab0.setTabGroupId(tabGroupId);
         when(mTabModel.getTabsInGroup(tabGroupId)).thenReturn(List.of(tab0));
         when(mTabModel.isTabInTabGroup(tab0)).thenReturn(true);
@@ -240,7 +241,7 @@ public class TabUngrouperImplUnitTest {
     public void testUngroupTabsHandler_UngroupTabGroup_TabGroupId_DestructionOnly() {
         int id = 0;
         Tab tab0 = mTabModel.addTab(id);
-        Token tabGroupId = TAB_GROUP_ID.tabGroupId;
+        TabGroupId tabGroupId = TAB_GROUP_ID.tabGroupId;
         tab0.setTabGroupId(tabGroupId);
         when(mTabModel.getTabsInGroup(tabGroupId)).thenReturn(List.of(tab0));
         when(mTabModel.isTabInTabGroup(tab0)).thenReturn(true);

@@ -312,6 +312,7 @@ interface AudioSinkInfo
     method constructor
 interface AudioWorklet : Worklet
     attribute @@toStringTag
+    getter port
     method constructor
 interface AudioWorkletNode : AudioNode
     attribute @@toStringTag
@@ -7150,7 +7151,6 @@ interface RTCPeerConnection : EventTarget
     method close
     method constructor
     method createAnswer
-    method createDTMFSender
     method createDataChannel
     method createOffer
     method getConfiguration
@@ -11058,6 +11058,7 @@ interface WebTransport
     method createSendGroup
     method createUnidirectionalStream
     method exportKeyingMaterial
+    method getStats
     setter anticipatedConcurrentIncomingBidirectionalStreams
     setter anticipatedConcurrentIncomingUnidirectionalStreams
 interface WebTransportBidirectionalStream
@@ -11332,7 +11333,6 @@ interface webkitRTCPeerConnection : EventTarget
     method close
     method constructor
     method createAnswer
-    method createDTMFSender
     method createDataChannel
     method createOffer
     method getConfiguration

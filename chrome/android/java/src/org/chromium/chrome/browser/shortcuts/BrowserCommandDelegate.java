@@ -20,6 +20,8 @@ import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.components.browser_ui.widget.MenuOrKeyboardActionController;
+import org.chromium.ui.modaldialog.ModalDialogManager;
+import org.chromium.ui.modaldialog.ModalDialogManager.ModalDialogType;
 
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -30,17 +32,16 @@ import java.util.function.Supplier;
  */
 @NullMarked
 public class BrowserCommandDelegate {
-    private final BooleanSupplier mIsUiInitializedSupplier;
     private final BooleanSupplier mIsCurrentTabVisibleSupplier;
     private final BooleanSupplier mIsFullscreenSupplier;
     private final boolean mTabbedBrowserCommandsSupported;
     private final Supplier<@Nullable TabModelSelector> mTabModelSelectorSupplier;
+    private final Supplier<@Nullable ModalDialogManager> mModalDialogManagerSupplier;
     private final MenuOrKeyboardActionController mMenuOrKeyboardActionController;
 
     /**
      * Creates a {@link BrowserCommandDelegate} for a browser window.
      *
-     * @param isUiInitializedSupplier Supplies whether the window's UI is initialized.
      * @param isCurrentTabVisibleSupplier Supplies whether the active tab is currently visible (not
      *     in the tab switcher / Hub).
      * @param isFullscreenSupplier Supplies whether the browser window is currently in fullscreen.
@@ -48,20 +49,21 @@ public class BrowserCommandDelegate {
      *     true for ChromeTabbedActivity). Commands operating on the active tab itself (e.g. FIND)
      *     are supported regardless.
      * @param tabModelSelectorSupplier Supplies the window's {@link TabModelSelector}.
+     * @param modalDialogManagerSupplier Supplies the window's {@link ModalDialogManager}.
      * @param menuOrKeyboardActionController Controller that executes {@code R.id.*} actions.
      */
     public BrowserCommandDelegate(
-            BooleanSupplier isUiInitializedSupplier,
             BooleanSupplier isCurrentTabVisibleSupplier,
             BooleanSupplier isFullscreenSupplier,
             boolean tabbedBrowserCommandsSupported,
             Supplier<@Nullable TabModelSelector> tabModelSelectorSupplier,
+            Supplier<@Nullable ModalDialogManager> modalDialogManagerSupplier,
             MenuOrKeyboardActionController menuOrKeyboardActionController) {
-        mIsUiInitializedSupplier = isUiInitializedSupplier;
         mIsCurrentTabVisibleSupplier = isCurrentTabVisibleSupplier;
         mIsFullscreenSupplier = isFullscreenSupplier;
         mTabbedBrowserCommandsSupported = tabbedBrowserCommandsSupported;
         mTabModelSelectorSupplier = tabModelSelectorSupplier;
+        mModalDialogManagerSupplier = modalDialogManagerSupplier;
         mMenuOrKeyboardActionController = menuOrKeyboardActionController;
     }
 
@@ -105,23 +107,33 @@ public class BrowserCommandDelegate {
      * @return {@code true} if the command is enabled and can be executed.
      */
     boolean isCommandEnabled(int commandId) {
-        if (!mIsUiInitializedSupplier.getAsBoolean()) {
-            return false;
+        ModalDialogManager modalDialogManager = mModalDialogManagerSupplier.get();
+        boolean isShowingTabModalDialog = false;
+        if (modalDialogManager != null && modalDialogManager.isShowing()) {
+            if (modalDialogManager.getCurrentType() == ModalDialogType.APP) {
+                return false;
+            }
+            isShowingTabModalDialog = modalDialogManager.getCurrentType() == ModalDialogType.TAB;
         }
 
         boolean isCurrentTabVisible = mIsCurrentTabVisibleSupplier.getAsBoolean();
+        boolean isFullscreen = isFullscreen();
 
         // LINT.IfChange(BrowserCommandDelegateCommands)
         switch (commandId) {
             case ChromeCommandIds.EXIT:
             case ChromeCommandIds.CLOSE_FIND_OR_STOP:
-            case ChromeCommandIds.SHOW_APP_MENU:
             case ChromeCommandIds.CLOSE_WINDOW:
             case ChromeCommandIds.TASK_MANAGER_SHORTCUT:
                 return true;
 
+            case ChromeCommandIds.SHOW_APP_MENU:
+                // ChromeTabModalPresenter disables the 3-dot menu button while a tab-modal dialog
+                // is showing, and top browser controls are hidden in fullscreen.
+                return !isFullscreen && !isShowingTabModalDialog;
+
             case ChromeCommandIds.FEEDBACK:
-                return FeedbackPolicyManager.getInstance().isUserFeedbackAllowed();
+                return !isFullscreen && FeedbackPolicyManager.getInstance().isUserFeedbackAllowed();
 
             case ChromeCommandIds.NEW_INCOGNITO_WINDOW:
                 return mTabbedBrowserCommandsSupported
@@ -134,8 +146,11 @@ public class BrowserCommandDelegate {
             case ChromeCommandIds.CYCLE_TO_NEXT_TAB:
             case ChromeCommandIds.CYCLE_TO_PREV_TAB:
             case ChromeCommandIds.RESTORE_TAB:
-            case ChromeCommandIds.SHOW_BOOKMARK_BAR:
+            case ChromeCommandIds.CLEAR_BROWSING_DATA:
                 return mTabbedBrowserCommandsSupported;
+
+            case ChromeCommandIds.SHOW_BOOKMARK_BAR:
+                return !isFullscreen && mTabbedBrowserCommandsSupported;
 
             case ChromeCommandIds.NEW_WINDOW:
                 return mTabbedBrowserCommandsSupported
@@ -150,28 +165,50 @@ public class BrowserCommandDelegate {
             case ChromeCommandIds.SELECT_TAB_6:
             case ChromeCommandIds.SELECT_TAB_7:
             case ChromeCommandIds.SELECT_LAST_TAB:
-            case ChromeCommandIds.TOGGLE_MULTISELECT:
-            case ChromeCommandIds.OPEN_TAB_STRIP_CONTEXT_MENU:
-            case ChromeCommandIds.REORDER_TAB_STRIP_ITEM_LEFT:
-            case ChromeCommandIds.REORDER_TAB_STRIP_ITEM_RIGHT:
             case ChromeCommandIds.BOOKMARK_ALL_TABS:
-            case ChromeCommandIds.FOCUS_LOCATION:
-            case ChromeCommandIds.FOCUS_SEARCH:
-            case ChromeCommandIds.FOCUS_BOOKMARKS:
-            case ChromeCommandIds.FOCUS_NEXT_PANE:
-            case ChromeCommandIds.FOCUS_PREVIOUS_PANE:
             case ChromeCommandIds.SHOW_BOOKMARK_MANAGER:
             case ChromeCommandIds.SHOW_DOWNLOADS:
-            case ChromeCommandIds.CLEAR_BROWSING_DATA:
             case ChromeCommandIds.HELP_PAGE_VIA_KEYBOARD:
             case ChromeCommandIds.CARET_BROWSING_TOGGLE:
             case ChromeCommandIds.TAB_SEARCH:
                 return isCurrentTabVisible && mTabbedBrowserCommandsSupported;
 
+            case ChromeCommandIds.TOGGLE_MULTISELECT:
+            case ChromeCommandIds.TOGGLE_VERTICAL_TABS_COLLAPSE:
+            case ChromeCommandIds.OPEN_TAB_STRIP_CONTEXT_MENU:
+            case ChromeCommandIds.REORDER_TAB_STRIP_ITEM_LEFT:
+            case ChromeCommandIds.REORDER_TAB_STRIP_ITEM_RIGHT:
+            case ChromeCommandIds.FOCUS_LOCATION:
+            case ChromeCommandIds.FOCUS_SEARCH:
+            case ChromeCommandIds.FOCUS_BOOKMARKS:
+            case ChromeCommandIds.FOCUS_NEXT_PANE:
+            case ChromeCommandIds.FOCUS_PREVIOUS_PANE:
+            case ChromeCommandIds.FOCUS_WEB_CONTENTS_PANE:
+                return !isFullscreen && isCurrentTabVisible && mTabbedBrowserCommandsSupported;
+
             case ChromeCommandIds.OPEN_FILE:
                 return isCurrentTabVisible
                         && mTabbedBrowserCommandsSupported
                         && ChromeFeatureList.sAndroidKeyboardShortcutOpenFile.isEnabled();
+
+            case ChromeCommandIds.FULLSCREEN:
+                return isCurrentTabVisible
+                        && mTabbedBrowserCommandsSupported
+                        && ChromeFeatureList.sAndroidZoomImmersive.isEnabled();
+
+            case ChromeCommandIds.PRINT:
+            case ChromeCommandIds.FIND:
+            case ChromeCommandIds.FIND_NEXT:
+            case ChromeCommandIds.FIND_PREVIOUS:
+                // Tab-modal dialogs obscure the active tab (blocking print and find-in-page,
+                // matching Desktop BrowserCommandController).
+                return isCurrentTabVisible && !isShowingTabModalDialog;
+
+            case ChromeCommandIds.FOCUS_MENU_BAR:
+                return !isFullscreen && isCurrentTabVisible && !isShowingTabModalDialog;
+
+            case ChromeCommandIds.FOCUS_TOOLBAR:
+                return !isFullscreen && isCurrentTabVisible;
 
             case ChromeCommandIds.BACK:
             case ChromeCommandIds.FORWARD:
@@ -181,16 +218,10 @@ public class BrowserCommandDelegate {
             case ChromeCommandIds.BOOKMARK_THIS_TAB:
             case ChromeCommandIds.HOME:
             case ChromeCommandIds.VIEW_SOURCE:
-            case ChromeCommandIds.PRINT:
             case ChromeCommandIds.SAVE_PAGE:
-            case ChromeCommandIds.FIND:
-            case ChromeCommandIds.FIND_NEXT:
-            case ChromeCommandIds.FIND_PREVIOUS:
             case ChromeCommandIds.ZOOM_PLUS:
             case ChromeCommandIds.ZOOM_NORMAL:
             case ChromeCommandIds.ZOOM_MINUS:
-            case ChromeCommandIds.FOCUS_TOOLBAR:
-            case ChromeCommandIds.FOCUS_MENU_BAR:
             case ChromeCommandIds.DEV_TOOLS:
             case ChromeCommandIds.DEV_TOOLS_CONSOLE:
             case ChromeCommandIds.DEV_TOOLS_INSPECT:
@@ -265,12 +296,16 @@ public class BrowserCommandDelegate {
                 return R.id.select_last_tab;
             case ChromeCommandIds.RESTORE_TAB:
                 return R.id.open_recently_closed_tab;
+            case ChromeCommandIds.FULLSCREEN:
+                return R.id.fullscreen_button;
             case ChromeCommandIds.EXIT:
                 return R.id.quit_chrome;
             case ChromeCommandIds.CLOSE_FIND_OR_STOP:
                 return R.id.esc_key;
             case ChromeCommandIds.TOGGLE_MULTISELECT:
                 return R.id.toggle_tab_strip_multiselect;
+            case ChromeCommandIds.TOGGLE_VERTICAL_TABS_COLLAPSE:
+                return R.id.toggle_vertical_tabs_collapse;
             case ChromeCommandIds.OPEN_TAB_STRIP_CONTEXT_MENU:
                 return R.id.open_tab_strip_context_menu;
             case ChromeCommandIds.REORDER_TAB_STRIP_ITEM_LEFT:
@@ -309,6 +344,8 @@ public class BrowserCommandDelegate {
                 return R.id.switch_keyboard_focus_row;
             case ChromeCommandIds.FOCUS_PREVIOUS_PANE:
                 return R.id.switch_keyboard_focus_row_reverse;
+            case ChromeCommandIds.FOCUS_WEB_CONTENTS_PANE:
+                return R.id.focus_web_contents_pane;
             case ChromeCommandIds.FOCUS_BOOKMARKS:
                 return R.id.focus_bookmarks;
             case ChromeCommandIds.OPEN_FILE:

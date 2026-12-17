@@ -143,10 +143,12 @@ CSSStyleSheet* CSSStyleSheet::CreateInline(StyleSheetContents* sheet,
                                              start_position);
 }
 
-CSSParserContext* CSSStyleSheet::InlineParserContext(
-    Document& owner_node_document,
-    const KURL& base_url,
-    const TextEncoding& encoding) {
+namespace {
+
+CSSParserContext* CreateInlineParserContext(Document& owner_node_document,
+                                            const KURL& base_url,
+                                            const TextEncoding& encoding,
+                                            bool is_element_sheet) {
   auto* parser_context = MakeGarbageCollected<CSSParserContext>(
       owner_node_document,
       base_url.IsNull() ? owner_node_document.BaseURL() : base_url,
@@ -161,10 +163,22 @@ CSSParserContext* CSSStyleSheet::InlineParserContext(
           Referrer::ClientReferrerString(),
           owner_node_document.GetReferrerPolicy()),
       encoding);
-  if (AdTracker::IsAdScriptExecutingInDocument(&owner_node_document)) {
+  if (is_element_sheet) {
+    parser_context->SetCheckAdScriptOnUrlParse();
+  } else if (AdTracker::IsAdScriptExecutingInDocument(&owner_node_document)) {
     parser_context->SetIsAdRelated();
   }
   return parser_context;
+}
+
+}  // namespace
+
+CSSParserContext* CSSStyleSheet::InlineParserContext(
+    Document& owner_node_document,
+    const KURL& base_url,
+    const TextEncoding& encoding) {
+  return CreateInlineParserContext(owner_node_document, base_url, encoding,
+                                   /*is_element_sheet=*/false);
 }
 
 CSSStyleSheet* CSSStyleSheet::CreateInline(Node& owner_node,
@@ -172,8 +186,13 @@ CSSStyleSheet* CSSStyleSheet::CreateInline(Node& owner_node,
                                            const TextPosition& start_position,
                                            const TextEncoding& encoding) {
   Document& owner_node_document = owner_node.GetDocument();
-  CSSParserContext* parser_context =
-      InlineParserContext(owner_node_document, base_url, encoding);
+  // `Document::ElementSheet()` is the only non-test caller passing a
+  // `Document` as `owner_node`; other `ElementSheet()` consumers (e.g.,
+  // `element.animate()`, `CSS.registerProperty()`, Typed OM shorthands)
+  // inherit `check_ad_script_on_url_parse_`.
+  CSSParserContext* parser_context = CreateInlineParserContext(
+      owner_node_document, base_url, encoding,
+      /*is_element_sheet=*/owner_node.IsDocumentNode());
   auto* sheet = MakeGarbageCollected<StyleSheetContents>(parser_context,
                                                          base_url.GetString());
   return MakeGarbageCollected<CSSStyleSheet>(sheet, owner_node, true,
@@ -264,11 +283,14 @@ void CSSStyleSheet::DidMutate(Mutation mutation) {
     document->GetStyleEngine().SetNeedsActiveStyleUpdate(
         ownerNode()->GetTreeScope());
     invalidate_matched_properties_cache = true;
-  } else if (!adopted_tree_scopes_.empty()) {
-    for (const auto& tree_scope : adopted_tree_scopes_.Keys()) {
-      // It is currently required that adopted sheets can not be moved between
-      // documents.
-      DCHECK(tree_scope->GetDocument() == document);
+  } else {
+    for (const auto& tree_scope : referenced_tree_scopes_.Keys()) {
+      if (tree_scope->GetDocument() != document) {
+        // Constructed sheets cannot be moved between documents, except when
+        // moving a shadow root into its document's inert template document.
+        CHECK_EQ(tree_scope->GetDocument().TemplateDocumentHost(), document);
+        continue;
+      }
       if (!tree_scope->RootNode().isConnected()) {
         continue;
       }
@@ -360,25 +382,25 @@ bool CSSStyleSheet::MatchesMediaQueries(const MediaQueryEvaluator& evaluator) {
   return evaluator.Eval(*media_queries_, &media_query_result_flags_);
 }
 
-void CSSStyleSheet::AddedAdoptedToTreeScope(TreeScope& tree_scope) {
-  auto add_result = adopted_tree_scopes_.insert(&tree_scope, 1u);
+void CSSStyleSheet::AddedReferenceToTreeScope(TreeScope& tree_scope) {
+  auto add_result = referenced_tree_scopes_.insert(&tree_scope, 1u);
   if (!add_result.is_new_entry) {
     add_result.stored_value->value++;
   }
 }
 
-void CSSStyleSheet::RemovedAdoptedFromTreeScope(TreeScope& tree_scope) {
-  auto it = adopted_tree_scopes_.find(&tree_scope);
-  if (it != adopted_tree_scopes_.end()) {
+void CSSStyleSheet::RemovedReferenceFromTreeScope(TreeScope& tree_scope) {
+  auto it = referenced_tree_scopes_.find(&tree_scope);
+  if (it != referenced_tree_scopes_.end()) {
     CHECK_GT(it->value, 0u);
     if (--it->value == 0) {
-      adopted_tree_scopes_.erase(&tree_scope);
+      referenced_tree_scopes_.erase(&tree_scope);
     }
   }
 }
 
-bool CSSStyleSheet::IsAdoptedByTreeScope(const TreeScope& tree_scope) {
-  return adopted_tree_scopes_.Contains(const_cast<TreeScope*>(&tree_scope));
+bool CSSStyleSheet::IsReferencedByTreeScope(const TreeScope& tree_scope) {
+  return referenced_tree_scopes_.Contains(const_cast<TreeScope*>(&tree_scope));
 }
 
 bool CSSStyleSheet::HasViewportDependentMediaQueries() const {
@@ -768,7 +790,7 @@ void CSSStyleSheet::Trace(Visitor* visitor) const {
   visitor->Trace(media_cssom_wrapper_);
   visitor->Trace(child_rule_cssom_wrappers_);
   visitor->Trace(rule_list_cssom_wrapper_);
-  visitor->Trace(adopted_tree_scopes_);
+  visitor->Trace(referenced_tree_scopes_);
   visitor->Trace(constructor_document_);
   StyleSheet::Trace(visitor);
 }

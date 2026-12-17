@@ -8,36 +8,13 @@
 
 #include "chrome/browser/ttc/core/session_view_delegate.h"
 #include "chrome/browser/ttc/core/states.h"
+#include "chrome/browser/ttc/core/test_utils.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace ttc {
 
 namespace {
-
-class FakeSessionViewDelegate : public SessionViewDelegate {
- public:
-  void set_session_lifecycle(SessionLifecycle lifecycle) {
-    session_lifecycle_ = lifecycle;
-  }
-  void set_mic_muted(bool muted) { mic_muted_ = muted; }
-
-  // SessionViewDelegate:
-  Profile* GetProfile() override { return nullptr; }
-  BrowserWindowInterface* GetBrowserWindowInterface() override {
-    return nullptr;
-  }
-  void EndSessionAsync() override {}
-  SessionLifecycle GetSessionLifecycle() const override {
-    return session_lifecycle_;
-  }
-  bool IsMicMuted() const override { return mic_muted_; }
-  Speaker GetSpeaker() const override { return Speaker::kIdle; }
-
- private:
-  SessionLifecycle session_lifecycle_ = SessionLifecycle::kInitializing;
-  bool mic_muted_ = false;
-};
 
 class FakeSessionView : public SessionView {
  public:
@@ -61,7 +38,7 @@ class TtcSessionViewTest : public testing::Test {
   }
 
   void SetMicMuted(bool muted) {
-    delegate_.set_mic_muted(muted);
+    delegate_.set_app_mic_muted(muted);
     view_.OnMicMutedChanged(muted);
   }
 
@@ -104,8 +81,8 @@ TEST_F(TtcSessionViewTest, KeepsShowingMutedOnceFinished) {
   SetSessionLifecycle(SessionLifecycle::kLive);
   SetMicMuted(true);
 
-  // A finished session isn't muted anymore, but keeps showing its last state.
-  delegate_.set_mic_muted(false);
+  // A finished session keeps showing its last state.
+  delegate_.set_app_mic_muted(false);
   SetSessionLifecycle(SessionLifecycle::kFinished);
   EXPECT_EQ(view_.GetUiState(), UiState::kMicMuted);
 }

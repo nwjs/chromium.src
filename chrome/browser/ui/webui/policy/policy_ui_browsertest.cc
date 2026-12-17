@@ -5,6 +5,7 @@
 #include <stddef.h>
 
 #include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -52,6 +53,7 @@
 #include "components/policy/core/common/cloud/cloud_policy_store.h"
 #include "components/policy/core/common/cloud/enterprise_metrics.h"
 #include "components/policy/core/common/cloud/mock_cloud_policy_client.h"
+#include "components/policy/core/common/enterprise_management_status_util.h"
 #include "components/policy/core/common/external_data_fetcher.h"
 #include "components/policy/core/common/features.h"
 #include "components/policy/core/common/management/scoped_management_service_override_for_testing.h"
@@ -70,8 +72,10 @@
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/scoped_accessibility_mode_override.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/accessibility/ax_mode.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
@@ -107,6 +111,7 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
+#include "ui/gfx/geometry/rect.h"
 #include "url/origin.h"
 #endif  // !BUILDFLAG(IS_ANDROID)
 
@@ -376,19 +381,6 @@ class PolicyUITest : public base::test::WithFeatureOverride,
   PolicyUITest()
       : base::test::WithFeatureOverride(
             policy::features::kPolicyPageMojoMigration) {}
-
-  // Returns true if the test should be skipped because it relies on
-  // `VerifyPolicies()`, which expects the Google Update policy rows on Windows
-  // and macOS.
-  // TODO(crbug.com/40897784): Remove once `UpdaterStatusAndValueProvider`
-  // implements `GetValuesMojo()`/`GetNamesMojo()`.
-  bool ShouldSkipVerifyPoliciesUnderMojo() const {
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-    return IsParamFeatureEnabled();
-#else
-    return false;
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-  }
 };
 
 INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(PolicyUITest);
@@ -634,10 +626,6 @@ IN_PROC_BROWSER_TEST_P(PolicyUITest, LogsPageRedirectsOnChromeOS) {
 }
 
 IN_PROC_BROWSER_TEST_P(PolicyUITest, SendPolicyNames) {
-  if (ShouldSkipVerifyPoliciesUnderMojo()) {
-    GTEST_SKIP() << "Google Update policies are not supported over mojo yet.";
-  }
-
   // Verifies that the names of known policies are sent to the UI and processed
   // there correctly by checking that the policy table contains all policies in
   // the correct order.
@@ -668,10 +656,6 @@ IN_PROC_BROWSER_TEST_P(PolicyUITest, SendPolicyNames) {
 }
 
 IN_PROC_BROWSER_TEST_P(PolicyUITest, SendPolicyValues) {
-  if (ShouldSkipVerifyPoliciesUnderMojo()) {
-    GTEST_SKIP() << "Google Update policies are not supported over mojo yet.";
-  }
-
   // Verifies that policy values are sent to the UI and processed there
   // correctly by setting the values of four known and one unknown policy and
   // checking that the policy table contains the policy names, values and
@@ -760,6 +744,49 @@ IN_PROC_BROWSER_TEST_P(PolicyUITest, SendPolicyValues) {
   // Retrieve the contents of the policy table from the UI and verify that it
   // matches the expectation.
   VerifyPolicies(expected_policies);
+}
+
+IN_PROC_BROWSER_TEST_P(PolicyUITest, ExportManagementServiceInformation) {
+  policy::ScopedManagementServiceOverrideForTesting platform_management(
+      policy::ManagementServiceFactory::GetForPlatform(),
+      policy::EnterpriseManagementAuthority::CLOUD |
+          policy::EnterpriseManagementAuthority::COMPUTER_LOCAL);
+  policy::ScopedManagementServiceOverrideForTesting browser_management(
+      policy::ManagementServiceFactory::GetForProfile(
+          Profile::FromBrowserContext(web_contents()->GetBrowserContext())),
+      policy::EnterpriseManagementAuthority::CLOUD_DOMAIN |
+          policy::EnterpriseManagementAuthority::DOMAIN_LOCAL);
+
+  ASSERT_TRUE(
+      content::NavigateToURL(web_contents(), GURL(chrome::kChromeUIPolicyURL)));
+  std::string json = content::EvalJs(web_contents(), R"(
+    (async () => {
+      const {BrowserProxy} = await import('./browser_proxy.js');
+      const {GetPoliciesReason} = await import('./policy.mojom-webui.js');
+      return await BrowserProxy.getPolicies(GetPoliciesReason.kExport);
+    })()
+  )")
+                         .ExtractString();
+  std::optional<base::Value> value = base::JSONReader::Read(json, 0);
+  ASSERT_TRUE(value);
+  ASSERT_TRUE(value->is_dict());
+  const base::DictValue* status = value->GetDict().FindDict("status");
+  ASSERT_TRUE(status);
+  const base::DictValue* management_service =
+      status->FindDict(policy::kManagementServiceKey);
+  ASSERT_TRUE(management_service);
+
+  const base::ListValue* platform_status =
+      management_service->FindList(policy::kPlatformManagementStatusKey);
+  ASSERT_TRUE(platform_status);
+  EXPECT_THAT(*platform_status,
+              testing::ElementsAre("Cloud", "Computer Local"));
+
+  const base::ListValue* browser_status =
+      management_service->FindList(policy::kBrowserManagementStatusKey);
+  ASSERT_TRUE(browser_status);
+  EXPECT_THAT(*browser_status,
+              testing::ElementsAre("Cloud Domain", "Domain Local"));
 }
 
 IN_PROC_BROWSER_TEST_P(PolicyUITest, ReportButton) {
@@ -1098,6 +1125,245 @@ INSTANTIATE_TEST_SUITE_P(PolicyPrecedenceUITestInstance,
                                           testing::Bool()));
 #endif  // !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
 
+namespace {
+
+using ::testing::ElementsAre;
+using ::testing::IsEmpty;
+
+void SetHomepageAndUrlBlocklistPolicies(
+    policy::MockConfigurationPolicyProvider& provider) {
+  policy::PolicyMap policy_map;
+  policy_map.Set(policy::key::kHomepageLocation, policy::POLICY_LEVEL_MANDATORY,
+                 policy::POLICY_SCOPE_MACHINE, policy::POLICY_SOURCE_CLOUD,
+                 base::Value("https://example.com"), nullptr);
+  base::ListValue blocked_urls;
+  blocked_urls.Append("blocked.example.com");
+  policy_map.Set(policy::key::kURLBlocklist, policy::POLICY_LEVEL_MANDATORY,
+                 policy::POLICY_SCOPE_MACHINE, policy::POLICY_SOURCE_CLOUD,
+                 base::Value(std::move(blocked_urls)), nullptr);
+  provider.UpdateChromePolicy(policy_map);
+}
+
+[[nodiscard]] bool WaitForChromePolicyTableReady(
+    content::WebContents* web_contents) {
+  constexpr char kWaitForRowsJs[] = R"(
+    (async () => {
+      while (true) {
+        const table = getChromePolicyTable();
+        if (table && getAllPolicyRows(table).length > 0) {
+          await document.querySelector('policy-app').updateComplete;
+          await table.updateComplete;
+          return true;
+        }
+        await new Promise(r => setTimeout(r, 50));
+      }
+    })();
+  )";
+  return content::EvalJs(web_contents, kWaitForRowsJs) == true;
+}
+
+std::vector<std::string> EvalStringVec(content::WebContents* web_contents,
+                                       std::string_view script) {
+  std::vector<std::string> result;
+  for (content::EvalJsResult eval_result =
+           content::EvalJs(web_contents, script);
+       const auto& val : eval_result.ExtractList()) {
+    result.push_back(val.GetString());
+  }
+  return result;
+}
+
+[[nodiscard]] bool SetToolbarSearchValue(content::WebContents* web_contents,
+                                         std::string_view query) {
+  return content::EvalJs(
+             web_contents,
+             content::JsReplace("setToolbarSearchValue($1)", query)) == true;
+}
+
+[[nodiscard]] bool SetColumnCheckbox(content::WebContents* web_contents,
+                                     std::string_view column_id,
+                                     bool checked) {
+  return content::EvalJs(web_contents,
+                         content::JsReplace("setColumnCheckbox($1, $2)",
+                                            column_id, checked)) == true;
+}
+
+[[nodiscard]] bool TogglePolicyRowExpanded(content::WebContents* web_contents,
+                                           std::string_view policy_name) {
+  return content::EvalJs(web_contents,
+                         content::JsReplace("togglePolicyRowExpanded($1)",
+                                            policy_name)) == true;
+}
+
+constexpr char kHomepageDetailElementCountJs[] =
+    "getChromePolicyRow('HomepageLocation').shadowRoot.querySelectorAll("
+    "'.row:not(.policy.row), policy-conflict').length";
+
+}  // namespace
+
+IN_PROC_BROWSER_TEST_P(PolicyUITest, FilterPoliciesViaUrlAndSearchSync) {
+  SetHomepageAndUrlBlocklistPolicies(provider_);
+  content::ScopedAccessibilityModeOverride ax_mode(
+      web_contents(), ui::kAXModeComplete | ui::AXMode::kScreenReader);
+
+  const GURL initial_url =
+      GURL(chrome::kChromeUIPolicyURL).Resolve("?filter=Homepage&extra=1");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), initial_url));
+  {
+    SCOPED_TRACE("waiting for initial filtered policy table");
+    ASSERT_TRUE(WaitForChromePolicyTableReady(web_contents()));
+  }
+
+  EXPECT_EQ(content::EvalJs(web_contents(), "getToolbarSearchValue()"),
+            "Homepage");
+  EXPECT_THAT(EvalStringVec(web_contents(), "getVisiblePolicies()"),
+              ElementsAre(policy::key::kHomepageLocation));
+  EXPECT_EQ(0, content::EvalJs(web_contents(), kHomepageDetailElementCountJs));
+  const int initial_entries = web_contents()->GetController().GetEntryCount();
+
+  // Create a second same-document history entry via a fragment navigation,
+  // update its filter via `replaceState`, and verify that `HistoryGoBack`
+  // fires `popstate` to restore `Homepage`.
+  ASSERT_TRUE(content::NavigateToURL(
+      web_contents(), GURL(chrome::kChromeUIPolicyURL)
+                          .Resolve("?filter=Homepage&extra=1#section")));
+  EXPECT_EQ(web_contents()->GetController().GetEntryCount(),
+            initial_entries + 1);
+
+  ASSERT_TRUE(SetToolbarSearchValue(web_contents(), "URLBlock"));
+  EXPECT_EQ(web_contents()->GetLastCommittedURL().query(),
+            "filter=URLBlock&extra=1");
+  EXPECT_EQ(web_contents()->GetController().GetEntryCount(),
+            initial_entries + 1);
+  EXPECT_THAT(EvalStringVec(web_contents(), "getVisiblePolicies()"),
+              ElementsAre(policy::key::kURLBlocklist));
+
+  ASSERT_TRUE(content::HistoryGoBack(web_contents()));
+  {
+    SCOPED_TRACE("waiting for policy table after HistoryGoBack");
+    ASSERT_TRUE(WaitForChromePolicyTableReady(web_contents()));
+  }
+  EXPECT_EQ(web_contents()->GetLastCommittedURL().query(),
+            "filter=Homepage&extra=1");
+  EXPECT_EQ(content::EvalJs(web_contents(), "getToolbarSearchValue()"),
+            "Homepage");
+  EXPECT_THAT(EvalStringVec(web_contents(), "getVisiblePolicies()"),
+              ElementsAre(policy::key::kHomepageLocation));
+
+  ASSERT_TRUE(SetToolbarSearchValue(web_contents(), ""));
+  EXPECT_EQ(web_contents()->GetLastCommittedURL().query(), "extra=1");
+  EXPECT_THAT(
+      EvalStringVec(web_contents(), "getVisiblePolicies()"),
+      ElementsAre(policy::key::kHomepageLocation, policy::key::kURLBlocklist));
+}
+
+IN_PROC_BROWSER_TEST_P(PolicyUITest,
+                       NormalizeUnknownSubpathPreservesUrlFilter) {
+  SetHomepageAndUrlBlocklistPolicies(provider_);
+  content::ScopedAccessibilityModeOverride ax_mode(
+      web_contents(), ui::kAXModeComplete | ui::AXMode::kScreenReader);
+
+  // Unrecognized subpaths normalize `pathname` to `/` via `replaceState` while
+  // preserving `?filter=`.
+  const GURL unknown_subpath_url =
+      GURL(chrome::kChromeUIPolicyURL).Resolve("unknown-path?filter=Homepage");
+  const GURL normalized_url =
+      GURL(chrome::kChromeUIPolicyURL).Resolve("?filter=Homepage");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), unknown_subpath_url,
+                                     normalized_url));
+  {
+    SCOPED_TRACE("waiting for policy table after subpath normalization");
+    ASSERT_TRUE(WaitForChromePolicyTableReady(web_contents()));
+  }
+  EXPECT_EQ(web_contents()->GetLastCommittedURL(), normalized_url);
+  EXPECT_EQ(content::EvalJs(web_contents(), "getToolbarSearchValue()"),
+            "Homepage");
+  EXPECT_THAT(EvalStringVec(web_contents(), "getVisiblePolicies()"),
+              ElementsAre(policy::key::kHomepageLocation));
+
+  ASSERT_TRUE(SetToolbarSearchValue(web_contents(), ""));
+  EXPECT_FALSE(web_contents()->GetLastCommittedURL().has_query());
+  EXPECT_THAT(
+      EvalStringVec(web_contents(), "getVisiblePolicies()"),
+      ElementsAre(policy::key::kHomepageLocation, policy::key::kURLBlocklist));
+}
+
+IN_PROC_BROWSER_TEST_P(PolicyUITest,
+                       ColumnsDropdownMultiSelectAndExpandedRows) {
+  SetHomepageAndUrlBlocklistPolicies(provider_);
+
+  ASSERT_TRUE(
+      content::NavigateToURL(web_contents(), GURL(chrome::kChromeUIPolicyURL)));
+  {
+    SCOPED_TRACE("waiting for policy table");
+    ASSERT_TRUE(WaitForChromePolicyTableReady(web_contents()));
+  }
+
+  // Ensure all 5 optional columns are checked regardless of initial viewport
+  // width (such as narrow Android phone emulators), verifying `#columnsMenu`
+  // stays open across toggles.
+  for (std::string_view col : {"value", "source", "scope", "level", "status"}) {
+    ASSERT_TRUE(SetColumnCheckbox(web_contents(), col, true));
+  }
+  EXPECT_THAT(EvalStringVec(web_contents(), "getCheckedColumns()"),
+              ElementsAre("value", "source", "scope", "level", "status"));
+
+  ASSERT_EQ("source",
+            content::EvalJs(web_contents(), "sortChromePoliciesBy('source')"));
+
+  ASSERT_TRUE(SetColumnCheckbox(web_contents(), "source", false));
+  ASSERT_TRUE(SetColumnCheckbox(web_contents(), "level", false));
+
+  EXPECT_EQ(content::EvalJs(web_contents(),
+                            "getChromePolicyTable().mostRecentSortedColumn"),
+            "name");
+  EXPECT_THAT(EvalStringVec(web_contents(), "getCheckedColumns()"),
+              ElementsAre("value", "scope", "status"));
+  EXPECT_THAT(EvalStringVec(web_contents(), "getVisibleHeaders()"),
+              ElementsAre("name", "value", "scope", "status"));
+  EXPECT_THAT(
+      EvalStringVec(web_contents(), "getVisibleCells('HomepageLocation')"),
+      ElementsAre("name", "value", "scope", "messages", "toggle"));
+  // Hidden cells keep their DOM nodes so `getAllPolicyRowDivs()` callers still
+  // read all 6 column texts plus the toggle cell.
+  EXPECT_THAT(
+      EvalStringVec(web_contents(), "getPolicyRowDivTexts('HomepageLocation')"),
+      ElementsAre(policy::key::kHomepageLocation, "https://example.com",
+                  "Cloud", l10n_util::GetStringUTF8(IDS_POLICY_SCOPE_DEVICE),
+                  l10n_util::GetStringUTF8(IDS_POLICY_LEVEL_MANDATORY),
+                  l10n_util::GetStringUTF8(IDS_POLICY_OK), ""));
+
+  // Detail subtrees render lazily only while the policy row is expanded.
+  EXPECT_EQ(0, content::EvalJs(web_contents(), kHomepageDetailElementCountJs));
+
+  ASSERT_TRUE(
+      TogglePolicyRowExpanded(web_contents(), policy::key::kHomepageLocation));
+  EXPECT_THAT(
+      EvalStringVec(web_contents(), "getVisibleDetailRows('HomepageLocation')"),
+      ElementsAre("value", "source", "level"));
+  EXPECT_EQ(
+      content::EvalJs(web_contents(),
+                      "getPolicyDetailRowValue('HomepageLocation', 'source')"),
+      "Cloud");
+
+  for (std::string_view col : {"value", "scope", "status"}) {
+    ASSERT_TRUE(SetColumnCheckbox(web_contents(), col, false));
+  }
+  EXPECT_THAT(EvalStringVec(web_contents(), "getCheckedColumns()"), IsEmpty());
+  EXPECT_THAT(EvalStringVec(web_contents(), "getVisibleHeaders()"),
+              ElementsAre("name"));
+  EXPECT_THAT(
+      EvalStringVec(web_contents(), "getVisibleCells('HomepageLocation')"),
+      ElementsAre("name", "toggle"));
+  EXPECT_THAT(
+      EvalStringVec(web_contents(), "getVisibleDetailRows('HomepageLocation')"),
+      ElementsAre("value", "source", "scope", "level", "messages"));
+
+  ASSERT_TRUE(
+      TogglePolicyRowExpanded(web_contents(), policy::key::kHomepageLocation));
+  EXPECT_EQ(0, content::EvalJs(web_contents(), kHomepageDetailElementCountJs));
+}
+
 #if !BUILDFLAG(IS_ANDROID)
 // TODO(https://crbug.com/1027135) Add tests to verify extension policies are
 // exported correctly.
@@ -1134,15 +1400,6 @@ class ExtensionPolicyUITest
 #endif
 IN_PROC_BROWSER_TEST_P(ExtensionPolicyUITest,
                        MAYBE_ExtensionLoadAndSendPolicy) {
-  // TODO(b/40897784): Re-enable once mojo migration is supports extension
-  // policies.
-  if (base::FeatureList::IsEnabled(
-          policy::features::kPolicyPageMojoMigration)) {
-    GTEST_SKIP()
-        << "Extension policy tests are not yet supported with the mojo "
-           "migration enabled.";
-  }
-
   base::ScopedAllowBlockingForTesting allow_blocking;
   base::ScopedTempDir temp_dir_;
   ASSERT_TRUE(temp_dir_.CreateUniqueTempDir());
@@ -1373,9 +1630,13 @@ std::unique_ptr<net::test_server::HttpResponse> HandleIwaConfigRequest(
 
 }  // namespace
 
-class WebAppManagedConfigurationPolicyUITest : public PolicyUITestBase {
+class WebAppManagedConfigurationPolicyUITest
+    : public base::test::WithFeatureOverride,
+      public PolicyUITestBase {
  public:
-  WebAppManagedConfigurationPolicyUITest() {
+  WebAppManagedConfigurationPolicyUITest()
+      : base::test::WithFeatureOverride(
+            policy::features::kPolicyPageMojoMigration) {
     scoped_feature_list_.InitWithFeatures(
         {
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -1551,7 +1812,9 @@ class WebAppManagedConfigurationPolicyUITest : public PolicyUITestBase {
   web_app::OsIntegrationTestOverrideBlockingRegistration faked_os_integration_;
 };
 
-IN_PROC_BROWSER_TEST_F(WebAppManagedConfigurationPolicyUITest,
+INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(WebAppManagedConfigurationPolicyUITest);
+
+IN_PROC_BROWSER_TEST_P(WebAppManagedConfigurationPolicyUITest,
                        IwaManagedConfigurationTableSurfacedOnPage) {
   web_app::IsolatedWebAppUrlInfo url_info = InstallTestIwa();
   const std::string serialized_origin = url_info.origin().Serialize();
@@ -1584,7 +1847,7 @@ IN_PROC_BROWSER_TEST_F(WebAppManagedConfigurationPolicyUITest,
               testing::Pointee(testing::Eq("42")));
 }
 
-IN_PROC_BROWSER_TEST_F(WebAppManagedConfigurationPolicyUITest,
+IN_PROC_BROWSER_TEST_P(WebAppManagedConfigurationPolicyUITest,
                        PwaManagedConfigurationTableSurfacedOnPage) {
   constexpr char kDocsAppName[] = "Docs Progressive Web App";
   constexpr char kSheetsAppName[] = "Sheets Progressive Web App";
@@ -1636,7 +1899,7 @@ IN_PROC_BROWSER_TEST_F(WebAppManagedConfigurationPolicyUITest,
   EXPECT_TRUE(WaitForWebAppTableWithHeading(serialized_origin, kSheetsAppName));
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     WebAppManagedConfigurationPolicyUITest,
     IwaManagedConfigurationTableRemovedWhenConfigurationCleared) {
   web_app::IsolatedWebAppUrlInfo url_info = InstallTestIwa();
@@ -1653,7 +1916,7 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_TRUE(WaitForWebAppTableGone(serialized_origin));
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     WebAppManagedConfigurationPolicyUITest,
     IwaManagedConfigurationTableSurfacedWhenInstalledAfterConfigurationSet) {
   std::unique_ptr<web_app::ScopedBundledIsolatedWebApp> bundle =
@@ -1701,7 +1964,7 @@ IN_PROC_BROWSER_TEST_F(
               testing::Pointee(testing::Eq(serialized_origin)));
 }
 
-IN_PROC_BROWSER_TEST_F(
+IN_PROC_BROWSER_TEST_P(
     WebAppManagedConfigurationPolicyUITest,
     IwaManagedConfigurationTableHeadingUpdatedWhenAppUninstalled) {
   web_app::IsolatedWebAppUrlInfo url_info = InstallTestIwa();
@@ -1812,5 +2075,93 @@ IN_PROC_BROWSER_TEST_F(PolicyUITestBase,
       testing::HasSubstr("test-custom-argument"));
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
+
+namespace {
+
+[[nodiscard]] bool WaitForSmallScreenMediaQuery(
+    content::WebContents* web_contents,
+    bool expected_matches) {
+  return content::EvalJs(web_contents,
+                         content::JsReplace("waitForSmallScreenMediaQuery($1)",
+                                            expected_matches)) == true;
+}
+
+}  // namespace
+
+IN_PROC_BROWSER_TEST_P(PolicyUITest,
+                       SmallScreenDefaultValueColumnAndManualOverride) {
+  SetHomepageAndUrlBlocklistPolicies(provider_);
+
+  // Start at a narrow viewport (`<= 768px`) to verify that `value` is the only
+  // optional column shown by default and hidden columns appear on expand.
+  ui_test_utils::SetAndWaitForBounds(*browser(), gfx::Rect(0, 0, 600, 700));
+  ASSERT_TRUE(
+      content::NavigateToURL(web_contents(), GURL(chrome::kChromeUIPolicyURL)));
+  {
+    SCOPED_TRACE("waiting for small-screen policy table");
+    ASSERT_TRUE(WaitForChromePolicyTableReady(web_contents()));
+    ASSERT_TRUE(WaitForSmallScreenMediaQuery(web_contents(),
+                                             /*expected_matches=*/true));
+  }
+
+  EXPECT_THAT(EvalStringVec(web_contents(), "getVisibleHeaders()"),
+              ElementsAre("name", "value"));
+  EXPECT_THAT(
+      EvalStringVec(web_contents(), "getVisibleCells('HomepageLocation')"),
+      ElementsAre("name", "value", "toggle"));
+
+  ASSERT_TRUE(
+      TogglePolicyRowExpanded(web_contents(), policy::key::kHomepageLocation));
+  EXPECT_THAT(
+      EvalStringVec(web_contents(), "getVisibleDetailRows('HomepageLocation')"),
+      ElementsAre("value", "source", "scope", "level", "messages"));
+  EXPECT_EQ(
+      content::EvalJs(web_contents(),
+                      "getPolicyDetailRowValue('HomepageLocation', 'source')"),
+      "Cloud");
+
+  // Widen past `768px` before any manual column toggle to verify that all
+  // optional columns automatically appear and are not duplicated in detail
+  // rows.
+  ui_test_utils::SetAndWaitForBounds(*browser(), gfx::Rect(0, 0, 1024, 700));
+  {
+    SCOPED_TRACE("waiting for desktop-width media query");
+    ASSERT_TRUE(WaitForSmallScreenMediaQuery(web_contents(),
+                                             /*expected_matches=*/false));
+  }
+  EXPECT_THAT(
+      EvalStringVec(web_contents(), "getVisibleHeaders()"),
+      ElementsAre("name", "value", "source", "scope", "level", "status"));
+  EXPECT_THAT(
+      EvalStringVec(web_contents(), "getVisibleDetailRows('HomepageLocation')"),
+      ElementsAre("value"));
+
+  // Manually customize columns (`value` + `source`), then shrink back to
+  // `<= 768px` to verify the manual selection overrides the viewport default.
+  for (std::string_view col : {"scope", "level", "status"}) {
+    ASSERT_TRUE(SetColumnCheckbox(web_contents(), col, false));
+  }
+  ui_test_utils::SetAndWaitForBounds(*browser(), gfx::Rect(0, 0, 600, 700));
+  {
+    SCOPED_TRACE("waiting for small-screen resize after manual override");
+    ASSERT_TRUE(WaitForSmallScreenMediaQuery(web_contents(),
+                                             /*expected_matches=*/true));
+  }
+  EXPECT_THAT(EvalStringVec(web_contents(), "getVisibleHeaders()"),
+              ElementsAre("name", "value", "source"));
+
+  // Reloading at `<= 768px` resets the ephemeral manual override back to the
+  // narrow-viewport default (`value` only).
+  ASSERT_TRUE(
+      content::NavigateToURL(web_contents(), GURL(chrome::kChromeUIPolicyURL)));
+  {
+    SCOPED_TRACE("waiting for reloaded small-screen policy table");
+    ASSERT_TRUE(WaitForChromePolicyTableReady(web_contents()));
+    ASSERT_TRUE(WaitForSmallScreenMediaQuery(web_contents(),
+                                             /*expected_matches=*/true));
+  }
+  EXPECT_THAT(EvalStringVec(web_contents(), "getVisibleHeaders()"),
+              ElementsAre("name", "value"));
+}
 
 #endif  // !BUILDFLAG(IS_ANDROID)

@@ -7,6 +7,8 @@
 #import <AuthenticationServices/AuthenticationServices.h>
 #import <UIKit/UIKit.h>
 
+#import <vector>
+
 #import "base/ios/block_types.h"
 #import "base/not_fatal_until.h"
 #import "base/notreached.h"
@@ -21,6 +23,7 @@
 #import "components/signin/public/identity_manager/account_info.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "components/strings/grit/components_strings.h"
+#import "components/trusted_vault/trusted_vault_key_and_version.h"
 #import "components/webauthn/core/browser/passkey_model.h"
 #import "components/webauthn/ios/passkey_types.h"
 #import "ios/chrome/browser/affiliations/model/ios_chrome_affiliation_service_factory.h"
@@ -39,7 +42,7 @@
 #import "ios/chrome/browser/favicon/model/ios_chrome_favicon_loader_factory.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_account_password_store_factory.h"
 #import "ios/chrome/browser/passwords/model/ios_chrome_profile_password_store_factory.h"
-#import "ios/chrome/browser/settings/ui_bundled/password/create_password_manager_title_view.h"
+#import "ios/chrome/browser/passwords/ui/create_password_manager_title_view.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/reauthentication/local_reauthentication_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/utils/password_auto_fill_status_manager.h"
 #import "ios/chrome/browser/shared/coordinator/alert/alert_coordinator.h"
@@ -254,7 +257,9 @@
       __weak __typeof(self) weakSelf = self;
       auto completion_block = base::CallbackToBlock(base::BindOnce(
           [](__weak __typeof(self) weakSelf,
-             webauthn::SharedKeyList trustedVaultKeys, NSError* error) {
+             std::vector<trusted_vault::TrustedVaultKeyAndVersion>
+                 trustedVaultKeys,
+             NSError* error) {
             [weakSelf onTrustedVaultKeysFetched:std::move(trustedVaultKeys)
                                           error:error];
           },
@@ -263,6 +268,7 @@
           fetchTrustedVaultKeysForGaia:account.gaia.ToNSString()
                             credential:nil
                                purpose:webauthn::ReauthenticatePurpose::kEncrypt
+                               allowUI:YES
                             completion:completion_block];
       break;
     }
@@ -406,7 +412,9 @@
 // Called when fetching trusted vault keys for passkeys finishes. If there are
 // no unexpected errors and the keys are present, informs the mediator to start
 // importing credentials.
-- (void)onTrustedVaultKeysFetched:(webauthn::SharedKeyList)trustedVaultKeys
+- (void)onTrustedVaultKeysFetched:
+            (std::vector<trusted_vault::TrustedVaultKeyAndVersion>)
+                trustedVaultKeys
                             error:(NSError*)error {
   // First, dismiss welcome screens if there are any presented.
   if (_viewController.presentedViewController) {

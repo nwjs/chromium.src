@@ -6,6 +6,7 @@
 
 #include <utility>
 
+#include "base/i18n/language_tag.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -27,11 +28,12 @@ namespace data_util {
 
 mojom::PaymentAddressPtr GetPaymentAddressFromAutofillProfile(
     const autofill::AutofillProfile& profile,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   mojom::PaymentAddressPtr payment_address = mojom::PaymentAddress::New();
 
-  if (profile.IsEmpty(app_locale))
+  if (profile.IsEmpty(app_locale)) {
     return payment_address;
+  }
 
   payment_address->country =
       base::UTF16ToUTF8(profile.GetRawInfo(autofill::ADDRESS_HOME_COUNTRY));

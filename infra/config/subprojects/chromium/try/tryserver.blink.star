@@ -24,6 +24,7 @@ try_.defaults.set(
     execution_timeout = try_constants.DEFAULT_EXECUTION_TIMEOUT,
     experiments = {
         "chromium_tests.resultdb_module": 100,
+        "luci.buildbucket.run_in_turboci.grpc_client": 100,
         "luci.buildbucket.run_in_turboci": 100,
     },
     service_account = try_constants.DEFAULT_SERVICE_ACCOUNT,
@@ -89,6 +90,7 @@ _rebaseline_builder(
             "remoteexec",
             "chrome_with_codecs",
             "minimal_symbols",
+            "dcheck_always_on",
             "linux",
             "x64",
         ],
@@ -97,6 +99,7 @@ _rebaseline_builder(
     targets = targets.bundle(
         targets = [
             "chromium_linux_blink_rel_isolated_scripts",
+            "chromium_websocket_h3_isolated_scripts",
         ],
         mixins = [
             "linux-jammy",
@@ -169,6 +172,7 @@ _rebaseline_builder(
             "win",
             "x64",
             "minimal_symbols",
+            "dcheck_always_on",
         ],
     ),
     targets = targets.bundle(
@@ -215,6 +219,7 @@ _rebaseline_builder(
             "win",
             "arm64",
             "minimal_symbols",
+            "dcheck_always_on",
         ],
     ),
     targets = targets.bundle(
@@ -264,11 +269,13 @@ _rebaseline_builder(
             "win",
             "x64",
             "minimal_symbols",
+            "dcheck_always_on",
         ],
     ),
     targets = targets.bundle(
         targets = [
             "chromium_blink_isolated_scripts",
+            "chromium_websocket_h3_isolated_scripts",
         ],
         mixins = [
             targets.mixin(
@@ -305,6 +312,7 @@ _mac_rebaseline_builder(
             "remoteexec",
             "chrome_with_codecs",
             "minimal_symbols",
+            "dcheck_always_on",
             "mac",
             "x64",
         ],
@@ -312,6 +320,7 @@ _mac_rebaseline_builder(
     targets = targets.bundle(
         targets = [
             "chromium_blink_isolated_scripts",
+            "chromium_websocket_h3_isolated_scripts",
         ],
         mixins = [
             "mac_13_x64",
@@ -346,6 +355,7 @@ _mac_rebaseline_builder(
             "mac",
             "arm64",
             "minimal_symbols",
+            "dcheck_always_on",
         ],
     ),
     targets = targets.bundle(
@@ -370,6 +380,7 @@ _mac_rebaseline_builder(
             "remoteexec",
             "chrome_with_codecs",
             "minimal_symbols",
+            "dcheck_always_on",
             "mac",
             "x64",
         ],
@@ -398,6 +409,7 @@ _mac_rebaseline_builder(
             "mac",
             "arm64",
             "minimal_symbols",
+            "dcheck_always_on",
         ],
     ),
     targets = targets.bundle(
@@ -422,6 +434,7 @@ _mac_rebaseline_builder(
             "remoteexec",
             "chrome_with_codecs",
             "minimal_symbols",
+            "dcheck_always_on",
             "mac",
             "x64",
         ],
@@ -450,6 +463,7 @@ _mac_rebaseline_builder(
             "mac",
             "arm64",
             "minimal_symbols",
+            "dcheck_always_on",
         ],
     ),
     targets = targets.bundle(
@@ -471,6 +485,7 @@ _mac_rebaseline_builder(
             "remoteexec",
             "chrome_with_codecs",
             "minimal_symbols",
+            "dcheck_always_on",
             "mac",
             "x64",
         ],
@@ -494,6 +509,7 @@ _mac_rebaseline_builder(
             "remoteexec",
             "chrome_with_codecs",
             "minimal_symbols",
+            "dcheck_always_on",
             "mac",
             "arm64",
         ],
@@ -539,6 +555,7 @@ _rebaseline_builder(
             "release_builder",
             "remoteexec",
             "minimal_symbols",
+            "dcheck_always_on",
             "x64",
             "strip_debug_info",
             "android_fastbuild",

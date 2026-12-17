@@ -53,7 +53,6 @@
 #include "chrome/browser/search/background/ntp_custom_background_service.h"
 #include "chrome/browser/search/background/ntp_custom_background_service_factory.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
-#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/themes/custom_theme_supplier.h"
 #include "chrome/browser/themes/theme_properties.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
@@ -93,10 +92,6 @@
 #include "components/segmentation_platform/public/input_context.h"
 #include "components/segmentation_platform/public/prediction_options.h"
 #include "components/segmentation_platform/public/segmentation_platform_service.h"
-#include "components/signin/public/base/consent_level.h"
-#include "components/signin/public/identity_manager/account_info.h"
-#include "components/signin/public/identity_manager/identity_manager.h"
-#include "components/signin/public/identity_manager/tribool.h"
 #include "components/sync/service/sync_service.h"
 #include "components/user_education/common/feature_promo/feature_promo_controller.h"
 #include "content/public/browser/storage_partition.h"
@@ -484,6 +479,12 @@ NewTabPageHandler::NewTabPageHandler(
   native_theme_observation_.Observe(ui::NativeTheme::GetInstanceForNativeUi());
   ntp_custom_background_service_observation_.Observe(
       ntp_custom_background_service_.get());
+#if BUILDFLAG(IS_ANDROID)
+  // Observe `OnColorProviderChanged()` so theme colors refresh when the
+  // `WebContents`'s `ColorProvider` updates (e.g. after Activity recreation on
+  // light/dark scheme changes, window reparenting, or OS theme updates).
+  Observe(web_contents_);
+#endif  // BUILDFLAG(IS_ANDROID)
   if (microsoft_auth_service_) {
     microsoft_auth_service_->AddObserver(this);
   }
@@ -520,10 +521,6 @@ NewTabPageHandler::NewTabPageHandler(
   pref_change_registrar_.Add(
       prefs::kNtpHiddenModules,
       base::BindRepeating(&NewTabPageHandler::UpdateDisabledModules,
-                          base::Unretained(this)));
-  pref_change_registrar_.Add(
-      prefs::kNtpToolChipsVisible,
-      base::BindRepeating(&NewTabPageHandler::UpdateActionChipsVisibility,
                           base::Unretained(this)));
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -577,26 +574,6 @@ DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(NewTabPageUI,
 std::vector<ui::ElementIdentifier> NewTabPageHandler::GetTrackedElementIds() {
   return {CustomizeButtonsHandler::kCustomizeChromeButtonElementId,
           NewTabPageUI::kRealboxContextualEntrypointElementId};
-}
-
-// static
-bool NewTabPageHandler::IsManagedProfile(Profile* profile) {
-  return NewTabPageUI::IsManagedProfile(profile);
-}
-
-// Defined here rather than in new_tab_page_ui.cc so that `:core` links without
-// `:impl`. It stays a `NewTabPageUI` member because `signin::IdentityManager`
-// befriends `NewTabPageUI` to allow the `FindExtendedPrimaryAccountInfo()`
-// call below.
-// static
-bool NewTabPageUI::IsManagedProfile(Profile* profile) {
-  // TODO(crbug.com/40183609): Stop calling the private method
-  // FindExtendedPrimaryAccountInfo().
-  auto* identity_manager = IdentityManagerFactory::GetForProfile(profile);
-  return /* Can be null if Chrome signin is disabled. */ identity_manager &&
-         identity_manager
-                 ->FindExtendedPrimaryAccountInfo(signin::ConsentLevel::kSignin)
-                 .IsManaged() == signin::Tribool::kTrue;
 }
 
 // static
@@ -890,10 +867,6 @@ void NewTabPageHandler::UpdateModulesLoadable() {
   }
 }
 
-void NewTabPageHandler::UpdateActionChipsVisibility() {
-  page_->SetActionChipsVisibility(IsActionChipsVisible());
-}
-
 void NewTabPageHandler::UpdateFooterVisibility() {
 // TODO(b/502297163): Implement for Android.
 #if !BUILDFLAG(IS_ANDROID)
@@ -1147,14 +1120,30 @@ void NewTabPageHandler::OnContextualSearchIPHEngaged() {
 #endif  // !BUILDFLAG(IS_ANDROID)
 }
 
+#if BUILDFLAG(IS_ANDROID)
+void NewTabPageHandler::OnColorProviderChanged() {
+  OnThemeChanged();
+}
+#endif  // BUILDFLAG(IS_ANDROID)
+
 void NewTabPageHandler::OnNativeThemeUpdated(ui::NativeTheme* observed_theme) {
   OnThemeChanged();
 }
 
 void NewTabPageHandler::OnThemeChanged() {
-  page_->SetTheme(MakeTheme(web_contents_->GetColorProvider(), theme_provider_,
-                            theme_service_, ntp_custom_background_service_,
-                            web_contents_));
+  auto theme =
+      MakeTheme(web_contents_->GetColorProvider(), theme_provider_,
+                theme_service_, ntp_custom_background_service_, web_contents_);
+#if BUILDFLAG(IS_ANDROID)
+  // On Android, ThemeService / NativeTheme updates trigger both
+  // OnColorProviderChanged() and OnThemeChanged() / OnNativeThemeUpdated().
+  // Skip sending duplicate identical ThemePtr updates.
+  if (last_theme_ && last_theme_->Equals(*theme)) {
+    return;
+  }
+  last_theme_ = theme.Clone();
+#endif  // BUILDFLAG(IS_ANDROID)
+  page_->SetTheme(std::move(theme));
 }
 
 void NewTabPageHandler::OnCustomBackgroundImageUpdated() {
@@ -1206,7 +1195,9 @@ void NewTabPageHandler::OnLogoAvailable(
     if (logo->metadata.on_click_url.is_valid()) {
       image_doodle->on_click_url = logo->metadata.on_click_url;
     }
-    image_doodle->share_url = logo->metadata.short_link;
+    if (logo->metadata.short_link.is_valid()) {
+      image_doodle->share_url = logo->metadata.short_link;
+    }
     doodle->image = std::move(image_doodle);
   } else {
     std::move(callback).Run(nullptr);
@@ -1361,10 +1352,6 @@ ntp_tiles::TileType NewTabPageHandler::GetTileType() const {
   return profile_->GetPrefs()->GetBoolean(ntp_prefs::kNtpCustomLinksVisible)
              ? ntp_tiles::TileType::kCustomLinks
              : ntp_tiles::TileType::kTopSites;
-}
-
-bool NewTabPageHandler::IsActionChipsVisible() const {
-  return profile_->GetPrefs()->GetBoolean(prefs::kNtpToolChipsVisible);
 }
 
 bool NewTabPageHandler::IsShortcutsVisible() const {

@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "base/containers/flat_map.h"
 #include "base/values.h"
 #include "components/enterprise/net/core/types.h"
 #include "net/base/proxy_chain.h"
@@ -17,6 +18,11 @@
 #include "net/http/http_request_headers.h"
 
 class PrefService;
+
+namespace net {
+class AuthChallengeInfo;
+class HttpResponseHeaders;
+}  // namespace net
 
 namespace enterprise_net {
 
@@ -69,14 +75,19 @@ std::optional<ProvisioningDomainProxyConfig> ParseProvisioningDomainConfig(
 // `destination_url` and `proxy_chain`. This is used during 407 Proxy
 // Authentication handling to look up the authentication configuration
 // (`ProxyAuthConfig`) and extra headers for a request.
+// On iOS, a single trailing FQDN dot on `destination_url`'s hostname (e.g.
+// `https://example.com.`) is stripped when matching so auth classification
+// agrees with WebKit's proxy routing (crbug.com/587911253; see
+// crbug.com/590523095 for the cross-platform discrepancy).
 // Returns nullptr if no matching route or endpoint is found.
 const ProvisioningDomainProxyConfig::ProxyEndpoint* FindMatchingProxyEndpoint(
     const ProvisioningDomainProxyConfig& config,
     const GURL& destination_url,
     const net::ProxyChain& proxy_chain);
 
-// Computes a deterministic hash string for a ProvisioningDomainConfig policy
-// struct.
+// Computes a hash string for a `ProvisioningDomainConfig` policy struct. The
+// result keys the persisted `kProvisioningDomainProxyConfigs` cache, so it is
+// stable across launches and releases.
 std::string ComputePolicyHash(const ProvisioningDomainConfig& policy_config);
 
 // Serializes a ProvisioningDomainConfig struct into a base::DictValue
@@ -105,6 +116,29 @@ std::optional<ProvisioningDomainProxyConfig::RoutingRule> ParseRoutingRule(
 // Returns true if Secure Gateway is enabled and its privacy disclosure
 // should be displayed (currently applicable on Android and iOS).
 bool IsSecureGatewayEnabled(PrefService* prefs);
+
+// Case-insensitive parameter map parsed from an HTTP `Basic` authentication
+// challenge (all keys normalized to lowercase ASCII).
+using BasicAuthChallengeParams = base::flat_map<std::string, std::string>;
+
+// Parses comma-delimited `key=value` / `key="value"` auth-params from a single
+// HTTP `Basic` challenge string (e.g. `Basic realm="403",url="https://..."`)
+// using `net::HttpUtil::NameValuePairsIterator` (`STRICT_QUOTES`). Enforces RFC
+// 9110 `token` syntax for parameter names and unquoted parameter values, and
+// unique case-insensitive parameter names. Returns `std::nullopt` if the scheme
+// is not `Basic` or any parameter is malformed or duplicated.
+std::optional<BasicAuthChallengeParams> ParseBasicAuthChallengeParams(
+    std::string_view challenge);
+
+// Finds and parses the HTTP `Basic` challenge matching `auth_info.realm` by
+// enumerating `Proxy-Authenticate` headers in `response_headers` (when
+// provided) or falling back to `auth_info.challenge`. Returns `std::nullopt` if
+// `auth_info.scheme` is not `"basic"` (case-insensitive), any `Basic`
+// `Proxy-Authenticate` header is malformed, no matching valid `Basic` challenge
+// is found, or multiple `Proxy-Authenticate` headers match the same realm.
+std::optional<BasicAuthChallengeParams> ExtractMatchingBasicAuthChallengeParams(
+    const net::AuthChallengeInfo& auth_info,
+    const net::HttpResponseHeaders* response_headers);
 
 }  // namespace enterprise_net
 

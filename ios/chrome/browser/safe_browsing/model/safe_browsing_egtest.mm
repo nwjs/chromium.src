@@ -13,6 +13,7 @@
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
 #import "base/time/time.h"
+#import "base/values.h"
 #import "components/enterprise/common/proto/synced/browser_events.pb.h"
 #import "components/enterprise/common/proto/synced_from_google3/chrome_reporting_entity.pb.h"
 #import "components/enterprise/common/proto/upload_request_response.pb.h"
@@ -21,6 +22,7 @@
 #import "components/enterprise/connectors/core/realtime_reporting_test_environment.h"
 #import "components/policy/core/common/policy_loader_ios_constants.h"
 #import "components/policy/core/common/policy_types.h"
+#import "components/policy/policy_constants.h"
 #import "components/safe_browsing/core/common/client_side_detection_enums.h"
 #import "components/safe_browsing/core/common/features.h"
 #import "components/safe_browsing/core/common/proto/csd.pb.h"
@@ -31,6 +33,7 @@
 #import "ios/chrome/browser/bookmarks/test/bookmark_earl_grey_ui.h"
 #import "ios/chrome/browser/infobars/ui_bundled/banners/infobar_banner_constants.h"
 #import "ios/chrome/browser/metrics/model/metrics_app_interface.h"
+#import "ios/chrome/browser/policy/model/policy_earl_grey_utils.h"
 #import "ios/chrome/browser/safe_browsing/model/safe_browsing_app_interface.h"
 #import "ios/chrome/browser/settings/ui_bundled/privacy/privacy_constants.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
@@ -215,9 +218,14 @@ void EnableEnterpriseUrlFilteringPrefs() {
   AppLaunchConfiguration config;
 
   // Use commandline args to insert fake unsafe URLs into the Safe Browsing
+  // database. For HPRT Incognito tests, omit `--mark_as_phishing` so that
+  // `_phishingURL` is only marked unsafe in `V5SearchHashesCache` (via
+  // `--mark_as_v5_search_hashes_phishing`) and not in the local prefix
   // database.
-  config.additional_args.push_back(std::string("--mark_as_phishing=") +
-                                   _phishingURL.spec());
+  if (![self isRunningHprtIncognitoTest]) {
+    config.additional_args.push_back(std::string("--mark_as_phishing=") +
+                                     _phishingURL.spec());
+  }
   config.additional_args.push_back(std::string("--mark_as_malware=") +
                                    _malwareURL.spec());
   config.additional_args.push_back(
@@ -235,6 +243,17 @@ void EnableEnterpriseUrlFilteringPrefs() {
           isRunningTest:@selector(testProceedingPastMalwareWarningReported)]) {
     config.additional_args.push_back(std::string(
         "--disable-features=SafeBrowsingHashPrefixRealTimeLookups"));
+  } else if ([self isRunningTest:
+                       @selector(
+                           testHashPrefixRealTimeLookupsInIncognitoDisabled)]) {
+    config.additional_args.push_back(
+        std::string("--enable-features=SafeBrowsingHashPrefixRealTimeLookups"));
+    config.additional_args.push_back(std::string(
+        "--disable-features=HashPrefixRealTimeLookupsOnIncognitoAndGuest"));
+  } else if ([self isRunningHprtIncognitoTest]) {
+    config.additional_args.push_back(
+        std::string("--enable-features=SafeBrowsingHashPrefixRealTimeLookups,"
+                    "HashPrefixRealTimeLookupsOnIncognitoAndGuest"));
   } else {
     config.additional_args.push_back(
         std::string("--enable-features=SafeBrowsingHashPrefixRealTimeLookups"));
@@ -300,6 +319,13 @@ void EnableEnterpriseUrlFilteringPrefs() {
          safe_browsing::kCsdEnforceIos.name, "/true,",
          safe_browsing::kClientSideDetectionServerModelForScamDetectionIos
              .name}));
+  }
+
+  if ([self isRunningTest:@selector(testSuspiciousSiteWarningBackToSafety)] ||
+      [self
+          isRunningTest:
+              @selector(testSuspiciousSiteWarningMarkAsSafeAndClearHistory)]) {
+    config.features_enabled.push_back(safe_browsing::kSuspiciousSiteWarnings);
   }
 
   config.additional_args.push_back(
@@ -424,6 +450,9 @@ void EnableEnterpriseUrlFilteringPrefs() {
   // value.
   [ChromeEarlGrey setURLKeyedAnonymizedDataCollectionEnabled:NO];
 
+  // Clear any enterprise policies set during the test.
+  policy_test_utils::ClearPolicies();
+
   // Clear browsing history (which also clears Safe Browsing verdict caches)
   // for good test hygiene.
   [ChromeEarlGrey clearBrowsingHistory];
@@ -432,11 +461,25 @@ void EnableEnterpriseUrlFilteringPrefs() {
   [SafeBrowsingAppInterface clearScorer];
   [SafeBrowsingAppInterface setBypassLocalResourceCheckForTesting:NO];
   [SafeBrowsingAppInterface resumeAsyncQueriesForTesting];
+  [SafeBrowsingAppInterface tearDownGoogleChromeBrandingForTesting];
 
   [super tearDownHelper];
 }
 
 #pragma mark - Helper methods
+
+- (BOOL)isRunningHprtIncognitoTest {
+  return
+      [self
+          isRunningTest:@selector(testHashPrefixRealTimeLookupsInIncognito)] ||
+      [self
+          isRunningTest:
+              @selector(
+                  testHashPrefixRealTimeLookupsInIncognitoWithEnhancedProtection)] ||
+      [self
+          isRunningTest:@selector(
+                            testHashPrefixRealTimeLookupsInIncognitoDisabled)];
+}
 
 - (BOOL)isRunningEnterpriseReportingTest {
   return
@@ -537,6 +580,13 @@ void EnableEnterpriseUrlFilteringPrefs() {
                   @"Wrong interstitial event reason.");
 }
 
+// Sets the `SafeBrowsingAllowlistDomains` policy to the phishing page's host.
+- (void)allowlistPhishingDomainWithPolicy {
+  policy_test_utils::SetPolicy(
+      base::Value(base::ListValue().Append(_phishingURL.host())),
+      policy::key::kSafeBrowsingAllowlistDomains);
+}
+
 #pragma mark - Tests
 // Tests that safe pages are not blocked.
 - (void)testSafePage {
@@ -560,6 +610,37 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
   // contents are loaded.
   [ChromeEarlGrey tapWebStateElementWithID:kPrimaryButtonID];
   [ChromeEarlGrey waitForWebStateContainingText:_safeContent1];
+}
+
+// Tests that unsafe pages on a domain configured in the
+// `SafeBrowsingAllowlistDomains` enterprise policy are not blocked.
+- (void)testUnsafePagesNotBlockedWhenDomainAllowlistedByPolicy {
+  [self allowlistPhishingDomainWithPolicy];
+
+  [ChromeEarlGrey loadURL:_phishingURL];
+  [ChromeEarlGrey waitForWebStateContainingText:_phishingContent];
+  [ChromeEarlGrey loadURL:_malwareURL];
+  [ChromeEarlGrey waitForWebStateContainingText:_malwareContent];
+  [ChromeEarlGrey goBack];
+  [ChromeEarlGrey waitForWebStateContainingText:_phishingContent];
+}
+
+// Tests that clearing the `SafeBrowsingAllowlistDomains` enterprise policy
+// restores the warning for a previously allowlisted phishing page.
+- (void)testWarningRestoredWhenAllowlistPolicyCleared {
+  [self allowlistPhishingDomainWithPolicy];
+  [ChromeEarlGrey loadURL:_phishingURL];
+  [ChromeEarlGrey waitForWebStateContainingText:_phishingContent];
+
+  policy_test_utils::ClearPolicies();
+
+  // Navigate away to a safe page first to avoid EarlGrey reload timeouts.
+  [ChromeEarlGrey loadURL:_safeURL1];
+  [ChromeEarlGrey waitForWebStateContainingText:_safeContent1];
+
+  [ChromeEarlGrey loadURL:_phishingURL];
+  [ChromeEarlGrey waitForWebStateContainingText:l10n_util::GetStringUTF8(
+                                                    IDS_SAFEBROWSING_HEADING)];
 }
 
 // Tests expanding the details on a phishing warning, and proceeding past the
@@ -641,7 +722,7 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
   // Verify the server is notified the browser showed a warning.
   [self waitForEnterpriseReports:1];
   std::vector<UploadEventsRequest> requests =
-      _reportingEnvironment->reporting_server()->GetUploadedReports();
+      _reportingEnvironment->GetUploadedReports();
   GREYAssertEqual(1U, requests.size(), kWrongNumberOfReportsErrorMessage);
   [self assertInterstitialEvent:requests[0]
                             url:_phishingURL
@@ -657,7 +738,7 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
 
   // Verify the server is notified the end user bypassed the warning.
   [self waitForEnterpriseReports:2];
-  requests = _reportingEnvironment->reporting_server()->GetUploadedReports();
+  requests = _reportingEnvironment->GetUploadedReports();
   GREYAssertEqual(2U, requests.size(), kWrongNumberOfReportsErrorMessage);
   [self assertInterstitialEvent:requests[1]
                             url:_phishingURL
@@ -774,7 +855,7 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
   // Verify the server is notified the browser showed a warning.
   [self waitForEnterpriseReports:1];
   std::vector<UploadEventsRequest> requests =
-      _reportingEnvironment->reporting_server()->GetUploadedReports();
+      _reportingEnvironment->GetUploadedReports();
   GREYAssertEqual(1U, requests.size(), kWrongNumberOfReportsErrorMessage);
   [self assertInterstitialEvent:requests[0]
                             url:_malwareURL
@@ -789,7 +870,7 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
 
   // Verify the server is notified the end user bypassed the warning.
   [self waitForEnterpriseReports:2];
-  requests = _reportingEnvironment->reporting_server()->GetUploadedReports();
+  requests = _reportingEnvironment->GetUploadedReports();
   GREYAssertEqual(2U, requests.size(), kWrongNumberOfReportsErrorMessage);
   [self assertInterstitialEvent:requests[1]
                             url:_malwareURL
@@ -976,11 +1057,6 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
 // Tests that performing session restoration to a Safe Browsing warning page
 // preserves navigation history.
 - (void)testRestoreToWarningPagePreservesHistory {
-  // TODO(crbug.com/41489568): Test fails on iOS 18.4. Re-enable the test.
-  if (@available(iOS 18.4, *)) {
-    EARL_GREY_TEST_DISABLED(@"Fails on iOS 18.4.");
-  }
-
   // Build up navigation history that consists of a safe URL, a warning page,
   // and another safe URL.
   [ChromeEarlGrey loadURL:_safeURL1];
@@ -1088,6 +1164,72 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
   [ChromeEarlGrey waitForWebStateContainingText:_realTimePhishingContent];
 }
 
+// Verifies that hash-prefix real-time lookups are performed in Incognito mode,
+// allowing safe pages and blocking unsafe pages.
+- (void)assertHashPrefixRealTimeLookupsInIncognito {
+  [SafeBrowsingAppInterface setUpGoogleChromeBrandingForTesting];
+
+  [ChromeEarlGrey openNewIncognitoTab];
+  [ChromeEarlGrey loadURL:_safeURL1];
+  [ChromeEarlGrey waitForWebStateContainingText:_safeContent1];
+  GREYAssertErrorNil([MetricsAppInterface
+       expectCount:1
+         forBucket:1  // SBThreatType::SB_THREAT_TYPE_SAFE
+      forHistogram:@"SafeBrowsing.CheckUrl.ThreatType.HashDatabase.Incognito"]);
+  GREYAssertErrorNil([MetricsAppInterface
+       expectCount:1
+         forBucket:1  // SBThreatType::SB_THREAT_TYPE_SAFE
+      forHistogram:@"SafeBrowsing.CheckUrl.ThreatType.HashRealTime.Incognito"]);
+
+  [ChromeEarlGrey loadURL:_phishingURL];
+  [ChromeEarlGrey waitForWebStateContainingText:l10n_util::GetStringUTF8(
+                                                    IDS_SAFEBROWSING_HEADING)];
+  [ChromeEarlGrey tapWebStateElementWithID:@"details-button"];
+  [ChromeEarlGrey waitForWebStateContainingText:kPhishingWarningDetails];
+  GREYAssertErrorNil([MetricsAppInterface
+       expectCount:2
+         forBucket:1  // SBThreatType::SB_THREAT_TYPE_SAFE
+      forHistogram:@"SafeBrowsing.CheckUrl.ThreatType.HashDatabase.Incognito"]);
+  GREYAssertErrorNil([MetricsAppInterface
+       expectCount:1
+         forBucket:2  // SBThreatType::SB_THREAT_TYPE_URL_PHISHING
+      forHistogram:@"SafeBrowsing.CheckUrl.ThreatType.HashRealTime.Incognito"]);
+}
+
+// Tests that hash-prefix real-time lookups are performed in Incognito mode
+// under Standard Protection when kHashPrefixRealTimeLookupsOnIncognitoAndGuest
+// is enabled, blocking unsafe pages and allowing safe pages.
+- (void)testHashPrefixRealTimeLookupsInIncognito {
+  [self assertHashPrefixRealTimeLookupsInIncognito];
+}
+
+// Tests that hash-prefix real-time lookups are performed in Incognito mode
+// under Enhanced Protection when kHashPrefixRealTimeLookupsOnIncognitoAndGuest
+// is enabled, blocking unsafe pages and allowing safe pages.
+- (void)testHashPrefixRealTimeLookupsInIncognitoWithEnhancedProtection {
+  [ChromeEarlGrey setBoolValue:YES forUserPref:prefs::kSafeBrowsingEnhanced];
+  [self assertHashPrefixRealTimeLookupsInIncognito];
+}
+
+// Tests that hash-prefix real-time lookups are not performed in Incognito mode
+// when kHashPrefixRealTimeLookupsOnIncognitoAndGuest is disabled.
+- (void)testHashPrefixRealTimeLookupsInIncognitoDisabled {
+  [SafeBrowsingAppInterface setUpGoogleChromeBrandingForTesting];
+
+  // Load the phishing page and verify that no warning is shown.
+  [ChromeEarlGrey openNewIncognitoTab];
+  [ChromeEarlGrey loadURL:_phishingURL];
+  [ChromeEarlGrey waitForWebStateContainingText:_phishingContent];
+  GREYAssertErrorNil([MetricsAppInterface
+      expectTotalCount:0
+          forHistogram:
+              @"SafeBrowsing.CheckUrl.ThreatType.HashRealTime.Incognito"]);
+  GREYAssertErrorNil([MetricsAppInterface
+      expectTotalCount:1
+          forHistogram:
+              @"SafeBrowsing.CheckUrl.ThreatType.HashDatabase.Incognito"]);
+}
+
 // Tests that when a page identified as unsafe by real-time Safe Browsing is
 // loaded using a bookmark, a warning is shown.
 - (void)testRealTimeWarningForBookmark {
@@ -1128,7 +1270,7 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
   // Verify the server is notified the browser blocked a navigation.
   [self waitForEnterpriseReports:1];
   std::vector<UploadEventsRequest> requests =
-      _reportingEnvironment->reporting_server()->GetUploadedReports();
+      _reportingEnvironment->GetUploadedReports();
   GREYAssertEqual(1U, requests.size(), kWrongNumberOfReportsErrorMessage);
   [self assertUrlFilteringInterstitialEvent:requests[0]
                                         url:_enterpriseWarnURL
@@ -1145,13 +1287,7 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
 
 // Verifies that the Enteprise warning interstitial allows to bypass the warning
 // and navigate to urls flagged by Enterprise organizations.
-// TODO(crbug.com/522400526): Test fails on physical iOS 18 devices.
 - (void)testEnterpriseWarningPageBypass {
-#if !TARGET_OS_SIMULATOR
-  if (!@available(iOS 26.0, *)) {
-    EARL_GREY_TEST_DISABLED(@"Fails on physical iOS 18 devices.");
-  }
-#endif
   EnableEnterpriseUrlFilteringPrefs();
 
   [ChromeEarlGrey loadURL:_safeURL1];
@@ -1164,7 +1300,7 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
   // Verify the server is notified the browser flagged a navigation.
   [self waitForEnterpriseReports:1];
   std::vector<UploadEventsRequest> requests =
-      _reportingEnvironment->reporting_server()->GetUploadedReports();
+      _reportingEnvironment->GetUploadedReports();
   GREYAssertEqual(1U, requests.size(), kWrongNumberOfReportsErrorMessage);
   [self assertUrlFilteringInterstitialEvent:requests[0]
                                         url:_enterpriseWarnURL
@@ -1179,7 +1315,7 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
   // Verify the server is notified about the user bypassing a flagged a
   // navigation.
   [self waitForEnterpriseReports:2];
-  requests = _reportingEnvironment->reporting_server()->GetUploadedReports();
+  requests = _reportingEnvironment->GetUploadedReports();
   GREYAssertEqual(2U, requests.size(), kWrongNumberOfReportsErrorMessage);
   [self assertUrlFilteringInterstitialEvent:requests[1]
                                         url:_enterpriseWarnURL
@@ -1197,13 +1333,7 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
 // Verifies that the Enteprise warning interstitial allows to bypass the warning
 // after refreshing the warning page and navigate to urls flagged by Enterprise
 // organizations.
-// TODO(crbug.com/522400526): Test fails on physical iOS 18 devices.
 - (void)testEnterpriseWarningPageRefreshedThenBypass {
-#if !TARGET_OS_SIMULATOR
-  if (!@available(iOS 26.0, *)) {
-    EARL_GREY_TEST_DISABLED(@"Fails on physical iOS 18 devices.");
-  }
-#endif
   EnableEnterpriseUrlFilteringPrefs();
 
   [ChromeEarlGrey loadURL:_safeURL1];
@@ -1216,7 +1346,7 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
   // Verify the server is notified the browser flagged a navigation.
   [self waitForEnterpriseReports:1];
   std::vector<UploadEventsRequest> requests =
-      _reportingEnvironment->reporting_server()->GetUploadedReports();
+      _reportingEnvironment->GetUploadedReports();
   GREYAssertEqual(1U, requests.size(), kWrongNumberOfReportsErrorMessage);
   [self assertUrlFilteringInterstitialEvent:requests[0]
                                         url:_enterpriseWarnURL
@@ -1232,7 +1362,7 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
 
   // Verify the server is notified the browser flagged a navigation.
   [self waitForEnterpriseReports:2];
-  requests = _reportingEnvironment->reporting_server()->GetUploadedReports();
+  requests = _reportingEnvironment->GetUploadedReports();
   GREYAssertEqual(2U, requests.size(), kWrongNumberOfReportsErrorMessage);
   [self assertUrlFilteringInterstitialEvent:requests[1]
                                         url:_enterpriseWarnURL
@@ -1247,7 +1377,7 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
   // Verify the server is notified about the user bypassing a flagged a
   // navigation.
   [self waitForEnterpriseReports:3];
-  requests = _reportingEnvironment->reporting_server()->GetUploadedReports();
+  requests = _reportingEnvironment->GetUploadedReports();
   GREYAssertEqual(3U, requests.size(), kWrongNumberOfReportsErrorMessage);
   [self assertUrlFilteringInterstitialEvent:requests[2]
                                         url:_enterpriseWarnURL
@@ -1278,7 +1408,7 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
   // Verify the server is notified the browser blocked a navigation.
   [self waitForEnterpriseReports:1];
   std::vector<UploadEventsRequest> requests =
-      _reportingEnvironment->reporting_server()->GetUploadedReports();
+      _reportingEnvironment->GetUploadedReports();
   GREYAssertEqual(1U, requests.size(), kWrongNumberOfReportsErrorMessage);
   [self assertUrlFilteringInterstitialEvent:requests[0]
                                         url:_enterpriseBlockURL
@@ -1522,6 +1652,93 @@ TAG_SMOKE_TEST(SafeBrowsingTestCase, testPhishingPage);
   // The late verdict should reload the page and display the interstitial.
   [ChromeEarlGrey waitForWebStateContainingText:l10n_util::GetStringUTF8(
                                                     IDS_SAFEBROWSING_HEADING)];
+}
+
+// Tests that a suspicious site navigation commits the page, presents the
+// suspicious site warning alert, and navigates back to the previous safe host
+// when "Back to safety" is tapped.
+- (void)testSuspiciousSiteWarningBackToSafety {
+  [ChromeEarlGrey setBoolValue:YES forUserPref:prefs::kSafeBrowsingEnhanced];
+
+  [ChromeEarlGrey loadURL:_safeURL1];
+  [ChromeEarlGrey waitForWebStateContainingText:_safeContent1];
+
+  // Use a 127.0.0.1 URL so its host differs from `_safeURL1` ("localhost"),
+  // allowing `SuspiciousSiteTabHelper::OnBackToSafetyClicked()` to navigate
+  // back to `_safeURL1`.
+  GURL suspiciousURL = self.testServer->GetURL("/echo_also_safe");
+  [SafeBrowsingAppInterface
+      cacheSuspiciousSiteVerdictForURL:base::SysUTF8ToNSString(
+                                           suspiciousURL.spec())];
+
+  [ChromeEarlGrey loadURL:suspiciousURL];
+  [ChromeEarlGrey waitForWebStateContainingText:_safeContent2];
+
+  [[EarlGrey selectElementWithMatcher:grey_text(l10n_util::GetNSString(
+                                          IDS_SUSPICIOUS_SITE_TITLE))]
+      assertWithMatcher:grey_sufficientlyVisible()];
+  [[EarlGrey selectElementWithMatcher:grey_text(l10n_util::GetNSString(
+                                          IDS_SUSPICIOUS_SITE_MESSAGE))]
+      assertWithMatcher:grey_sufficientlyVisible()];
+
+  [[EarlGrey
+      selectElementWithMatcher:chrome_test_util::ButtonWithAccessibilityLabelId(
+                                   IDS_SUSPICIOUS_SITE_BACK_TO_SAFETY)]
+      performAction:grey_tap()];
+
+  [ChromeEarlGrey waitForWebStateContainingText:_safeContent1];
+}
+
+// Tests that tapping "Mark as safe" on a suspicious site warning allowlists the
+// host for subsequent reloads, and clearing browsing history revokes the
+// allowlist so that the warning is shown again.
+- (void)testSuspiciousSiteWarningMarkAsSafeAndClearHistory {
+  [ChromeEarlGrey setBoolValue:YES forUserPref:prefs::kSafeBrowsingEnhanced];
+
+  GURL suspiciousURL = self.testServer->GetURL("/echo_also_safe");
+  [SafeBrowsingAppInterface
+      cacheSuspiciousSiteVerdictForURL:base::SysUTF8ToNSString(
+                                           suspiciousURL.spec())];
+
+  [ChromeEarlGrey loadURL:suspiciousURL];
+  [ChromeEarlGrey waitForWebStateContainingText:_safeContent2];
+
+  [[EarlGrey selectElementWithMatcher:grey_text(l10n_util::GetNSString(
+                                          IDS_SUSPICIOUS_SITE_TITLE))]
+      assertWithMatcher:grey_sufficientlyVisible()];
+
+  [[EarlGrey
+      selectElementWithMatcher:chrome_test_util::ButtonWithAccessibilityLabelId(
+                                   IDS_SUSPICIOUS_SITE_PROCEED_BUTTON)]
+      performAction:grey_tap()];
+  [[EarlGrey selectElementWithMatcher:grey_text(l10n_util::GetNSString(
+                                          IDS_SUSPICIOUS_SITE_TITLE))]
+      assertWithMatcher:grey_nil()];
+
+  // Reloading the allowlisted host should not present the warning alert.
+  [ChromeEarlGrey reload];
+  [ChromeEarlGrey waitForWebStateContainingText:_safeContent2];
+  [[EarlGrey selectElementWithMatcher:grey_text(l10n_util::GetNSString(
+                                          IDS_SUSPICIOUS_SITE_TITLE))]
+      assertWithMatcher:grey_nil()];
+
+  // Clearing browsing history revokes the allowlist and clears the verdict
+  // cache. Re-caching the verdict and reloading should present the alert again.
+  [ChromeEarlGrey clearBrowsingHistory];
+  [SafeBrowsingAppInterface
+      cacheSuspiciousSiteVerdictForURL:base::SysUTF8ToNSString(
+                                           suspiciousURL.spec())];
+  [ChromeEarlGrey reload];
+  [ChromeEarlGrey waitForWebStateContainingText:_safeContent2];
+  [[EarlGrey selectElementWithMatcher:grey_text(l10n_util::GetNSString(
+                                          IDS_SUSPICIOUS_SITE_TITLE))]
+      assertWithMatcher:grey_sufficientlyVisible()];
+
+  // Dismiss the alert cleanly before teardown.
+  [[EarlGrey
+      selectElementWithMatcher:chrome_test_util::ButtonWithAccessibilityLabelId(
+                                   IDS_SUSPICIOUS_SITE_PROCEED_BUTTON)]
+      performAction:grey_tap()];
 }
 
 @end

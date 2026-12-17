@@ -5,22 +5,37 @@
 package org.chromium.chrome.test.transit.page;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.junit.Assert.assertNotNull;
+
+import android.app.Activity;
 
 import com.google.errorprone.annotations.CheckReturnValue;
 
+import org.chromium.base.ThreadUtils;
 import org.chromium.base.TriStateUtils;
+import org.chromium.base.test.transit.Condition;
 import org.chromium.base.test.transit.ConditionStatusWithResult;
 import org.chromium.base.test.transit.ConditionWithResult;
 import org.chromium.base.test.transit.Element;
+import org.chromium.base.test.transit.Facility;
+import org.chromium.base.test.transit.Outcome;
+import org.chromium.base.test.transit.SimpleConditions;
+import org.chromium.base.test.transit.Triggers;
 import org.chromium.base.test.transit.TripBuilder;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.app.ChromeActivity;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.test.transit.ChromeActivityTabModelBoundStation;
 import org.chromium.chrome.test.transit.tabmodel.TabAddedCondition;
 import org.chromium.chrome.test.transit.tabmodel.TabSelectedCondition;
+import org.chromium.chrome.test.transit.tabmodel.TabStateInitializedCondition;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.ui.base.PageTransition;
+import org.chromium.ui.base.WindowAndroid;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -117,6 +132,7 @@ public class BasePageStation<HostActivity extends ChromeActivity>
     public static class Builder<PageT extends BasePageStation<? extends ChromeActivity>> {
         protected final Function<Config, PageT> mFactoryMethod;
         protected final Config mConfig;
+        private final List<Facility<? super PageT>> mFacilities = new ArrayList<>();
 
         public Builder(Function<Config, PageT> factoryMethod) {
             mFactoryMethod = factoryMethod;
@@ -206,8 +222,84 @@ public class BasePageStation<HostActivity extends ChromeActivity>
             return this;
         }
 
+        /** Enter |facility| together with the Station, in the same Trip. */
+        public Builder<PageT> withFacility(Facility<? super PageT> facility) {
+            mFacilities.add(facility);
+            return this;
+        }
+
         public PageT build() {
-            return mFactoryMethod.apply(mConfig);
+            PageT page = mFactoryMethod.apply(mConfig);
+            for (Facility<? super PageT> facility : mFacilities) {
+                page.declareDefaultFacility(facility);
+            }
+            return page;
+        }
+
+        /**
+         * Outcome: hop on at the page |tab| shows, for code outside Public Transit. Reached right
+         * away if it already shows; use {@link #loadedIn} to wait for a new load. |tab| must be its
+         * Activity's current tab.
+         *
+         * <p>Typically awaited, e.g. {@code WebPageStation.at(url).shownIn(tab).await()}.
+         */
+        public Outcome<PageT> shownIn(Tab tab) {
+            if (mConfig.mIncognito == null) {
+                mConfig.withIncognito(tab.isIncognito());
+            }
+            withTabAlreadySelected(tab);
+            return Outcome.hopOnAt(getActivityOfTab(tab), build());
+        }
+
+        /**
+         * Like {@link #shownIn(Tab)}, but also waits for a load in |tab| to stop, so it works for
+         * loads started by the Trigger that keep the URL, such as reloads, same-URL navigations and
+         * back navigations restored from the back/forward cache.
+         */
+        public Outcome<PageT> loadedIn(Tab tab) {
+            return shownIn(tab)
+                    .andWaitFor(new PageLoadStoppedCondition(tab, /* expectedUrl= */ null));
+        }
+
+        /**
+         * Outcome: the page shows as the entry point of a new window (a new task). The Stations of
+         * the windows already open stay active.
+         */
+        public Outcome<PageT> inNewWindow() {
+            return Outcome.enter(withEntryPoint().build()).inNewTask();
+        }
+
+        /**
+         * Like {@link #inNewWindow()}, also waiting for the new window's original {@link Profile}
+         * to match {@code expectedProfile}.
+         */
+        public Outcome<PageT> inNewWindow(Profile expectedProfile) {
+            assert expectedProfile != null : "expectedProfile must not be null";
+            return inNewWindow(() -> expectedProfile);
+        }
+
+        /**
+         * Like {@link #inNewWindow()}, also waiting for the new window's original {@link Profile}
+         * to match the profile supplied by {@code expectedProfileSupplier} once non-null.
+         */
+        public Outcome<PageT> inNewWindow(Supplier<@Nullable Profile> expectedProfileSupplier) {
+            PageT dest = withEntryPoint().build();
+            return Outcome.enter(dest)
+                    .inNewTask()
+                    .andWaitFor(
+                            SimpleConditions.uiThreadCondition(
+                                    "Window uses expected profile",
+                                    dest.originalProfileElement,
+                                    actual -> {
+                                        Profile expected = expectedProfileSupplier.get();
+                                        return expected == null
+                                                ? Condition.awaiting("Waiting for expected profile")
+                                                : Condition.whether(
+                                                        expected.equals(actual),
+                                                        "Expected: %s; Actual: %s",
+                                                        expected.getBaseName(),
+                                                        actual.getBaseName());
+                                    }));
         }
     }
 
@@ -248,6 +340,8 @@ public class BasePageStation<HostActivity extends ChromeActivity>
             // callbacks.
             activityTabElement =
                     declareEnterConditionAsElement(new AnyActivityTabCondition<>(mActivityElement));
+            // The window may still be restoring tabs from disk.
+            declareEnterCondition(new TabStateInitializedCondition(tabModelSelectorElement));
         } else {
             Supplier<Tab> selectedTabSupplier;
             if (config.mNumTabsBeingSelected > 0) {
@@ -302,18 +396,35 @@ public class BasePageStation<HostActivity extends ChromeActivity>
     /** Loads a |url| in the same tab to start a Trip. */
     @CheckReturnValue
     public TripBuilder loadUrlTo(String url) {
-        return runOnUiThreadTo(
+        return loadUrlTo(loadedTabElement.value(), url).withContext(this);
+    }
+
+    /** Loads a |url| in |tab| to start a Trip, for tests that don't hold a Station. */
+    @CheckReturnValue
+    public static TripBuilder loadUrlTo(Tab tab, String url) {
+        return Triggers.runOnUiThreadTo(
                         () -> {
                             @PageTransition
                             int transitionType =
                                     PageTransition.TYPED | PageTransition.FROM_ADDRESS_BAR;
-                            loadedTabElement
-                                    .value()
-                                    .loadUrl(new LoadUrlParams(url, transitionType));
+                            tab.loadUrl(new LoadUrlParams(url, transitionType));
                         })
                 .withTimeout(10000)
                 .withPossiblyAlreadyFulfilled()
-                .waitForAnd(new PageLoadCallbackCondition(loadedTabElement.value()));
+                .waitForAnd(new PageLoadCallbackCondition(tab));
+    }
+
+    private static Activity getActivityOfTab(Tab tab) {
+        Activity activity =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            // Not TabUtils.getActivity(), which needs the WebContents that frozen
+                            // tabs don't have.
+                            WindowAndroid window = tab.getWindowAndroid();
+                            return window == null ? null : window.getActivity().get();
+                        });
+        assertNotNull("Tab is not attached to an Activity: " + tab, activity);
+        return activity;
     }
 
     private static class CorrectActivityTabCondition<ActivityT extends ChromeActivity>

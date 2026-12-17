@@ -14,6 +14,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -44,6 +45,7 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
+import org.chromium.base.ContextUtils;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.BaseJUnit4ClassRunner;
 import org.chromium.base.test.util.Batch;
@@ -51,7 +53,6 @@ import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features;
 import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.components.browser_ui.settings.BlankUiTestActivitySettingsTestRule;
 import org.chromium.components.browser_ui.settings.ChromeSwitchPreference;
@@ -62,7 +63,6 @@ import org.chromium.components.prefs.PrefChangeRegistrarJni;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.components.web_distiller.core.DistilledPagePrefs;
-import org.chromium.components.web_distiller.core.WebDistillerFeatures;
 import org.chromium.content.browser.HostZoomMapImpl;
 import org.chromium.content.browser.HostZoomMapImplJni;
 import org.chromium.content_public.browser.BrowserContextHandle;
@@ -127,6 +127,11 @@ public class AccessibilitySettingsTest {
 
     @After
     public void tearDown() {
+        // The class is batched, so don't leak the OS-level adjustment choice into other tests.
+        ContextUtils.getAppSharedPreferences()
+                .edit()
+                .remove(AccessibilityConstants.PAGE_ZOOM_INCLUDE_OS_ADJUSTMENT)
+                .commit();
         PrefChangeRegistrarJni.setInstanceForTesting(null);
         UserPrefs.setPrefServiceForTesting(null);
         ThreadUtils.runOnUiThreadBlocking(
@@ -255,6 +260,8 @@ public class AccessibilitySettingsTest {
     @Feature({"Accessibility"})
     @Features.EnableFeatures({ContentFeatureList.ACCESSIBILITY_PAGE_ZOOM_V2})
     public void testPageZoomPreference_osLevelAdjustmentPreference_visibleWhenEnabled() {
+        // Seed a non-default value so that initialization from PageZoomUtils is exercised.
+        PageZoomUtils.setShouldIncludeOSAdjustment(true);
         launchPreferenceUI();
         ChromeSwitchPreference osLevelAdjustmentPref =
                 (ChromeSwitchPreference)
@@ -262,9 +269,9 @@ public class AccessibilitySettingsTest {
                                 AccessibilitySettings.PREF_PAGE_ZOOM_INCLUDE_OS_ADJUSTMENT);
         Assert.assertNotNull(osLevelAdjustmentPref);
         Assert.assertNotNull(osLevelAdjustmentPref.getOnPreferenceChangeListener());
-
-        // Current state of the preference (on/off).
-        boolean initialSettingState = osLevelAdjustmentPref.isChecked();
+        Assert.assertTrue(
+                "OS-Level adjustment setting was not initialized from PageZoomUtils",
+                osLevelAdjustmentPref.isChecked());
 
         // First scroll to the "Match Android font size" preference, then click.
         onView(withId(R.id.recycler_view))
@@ -274,9 +281,12 @@ public class AccessibilitySettingsTest {
                                         withText(R.string.page_zoom_include_os_adjustment_title))));
         onView(withText(R.string.page_zoom_include_os_adjustment_title)).perform(click());
 
-        Assert.assertTrue(
+        Assert.assertFalse(
                 "OS-Level adjustment setting did not change on click",
-                initialSettingState != osLevelAdjustmentPref.isChecked());
+                osLevelAdjustmentPref.isChecked());
+        Assert.assertFalse(
+                "OS-Level adjustment setting was not saved to PageZoomUtils",
+                PageZoomUtils.shouldIncludeOSAdjustment());
     }
 
     @Test
@@ -319,8 +329,8 @@ public class AccessibilitySettingsTest {
     @Test
     @SmallTest
     @Feature({"Accessibility"})
-    @EnableFeatures(WebDistillerFeatures.READER_MODE_TOGGLE_LINKS)
     public void testReaderEnableLinksPreferenceChange() {
+        when(mDelegate.shouldShowReaderModeToggleLinksSetting()).thenReturn(true);
         when(mDistilledPagePrefsMock.getLinksEnabled()).thenReturn(true);
         launchPreferenceUI();
         ChromeSwitchPreference readerEnableLinksPref =
@@ -344,8 +354,8 @@ public class AccessibilitySettingsTest {
     @Test
     @SmallTest
     @Feature({"Accessibility"})
-    @EnableFeatures(WebDistillerFeatures.READER_MODE_TOGGLE_LINKS)
     public void testReaderEnableLinksObserver() {
+        when(mDelegate.shouldShowReaderModeToggleLinksSetting()).thenReturn(true);
         when(mDistilledPagePrefsMock.getLinksEnabled()).thenReturn(true);
         launchPreferenceUI();
         ChromeSwitchPreference readerEnableLinksPref =
@@ -370,8 +380,8 @@ public class AccessibilitySettingsTest {
     @Test
     @SmallTest
     @Feature({"Accessibility"})
-    @EnableFeatures(WebDistillerFeatures.READER_MODE_TOGGLE_LINKS)
     public void testReaderEnableLinksObserver_unregisterObserverOnDestroy() {
+        when(mDelegate.shouldShowReaderModeToggleLinksSetting()).thenReturn(true);
         when(mDistilledPagePrefsMock.getLinksEnabled()).thenReturn(true);
         launchPreferenceUI();
         verify(mDistilledPagePrefsMock).addObserver(any());
@@ -383,8 +393,22 @@ public class AccessibilitySettingsTest {
     @Test
     @SmallTest
     @Feature({"Accessibility"})
-    @EnableFeatures(WebDistillerFeatures.READER_MODE_TOGGLE_LINKS)
+    public void testReaderEnableLinksHidden_DelegateFalse() {
+        when(mDelegate.shouldShowReaderModeToggleLinksSetting()).thenReturn(false);
+        launchPreferenceUI();
+        ChromeSwitchPreference readerEnableLinksPref =
+                (ChromeSwitchPreference)
+                        mAccessibilitySettings.findPreference(
+                                AccessibilitySettings.PREF_READER_ENABLE_LINKS);
+        Assert.assertFalse(readerEnableLinksPref.isVisible());
+        verify(mDistilledPagePrefsMock, never()).addObserver(any());
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"Accessibility"})
     public void testReaderEnableLinksInitialState_Disabled() {
+        when(mDelegate.shouldShowReaderModeToggleLinksSetting()).thenReturn(true);
         when(mDistilledPagePrefsMock.getLinksEnabled()).thenReturn(false);
         launchPreferenceUI();
         ChromeSwitchPreference readerEnableLinksPref =

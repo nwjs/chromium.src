@@ -97,9 +97,13 @@ public class PageInfoHistoryController
                         mHost,
                         mTabSupplier,
                         new HistoryUmaRecorder(),
-                        new BrowsingHistoryBridge(profile),
-                        new ChromeAsyncTabLauncher(/* incognito= */ false),
-                        new ChromeAsyncTabLauncher(/* incognito= */ true));
+                        sProviderForTests != null
+                                ? sProviderForTests
+                                : new BrowsingHistoryBridge(profile),
+                        new ChromeAsyncTabLauncher(
+                                /* incognito= */ false, mMainController.getActivity()),
+                        new ChromeAsyncTabLauncher(
+                                /* incognito= */ true, mMainController.getActivity()));
         mContentManager.startLoadingItems();
         return mContentManager.getRecyclerView();
     }

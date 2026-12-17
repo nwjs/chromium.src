@@ -22,6 +22,7 @@
 
 #include <memory>
 
+#include "base/no_destructor.h"
 #include "third_party/blink/renderer/core/css/counters_attachment_context.h"
 #include "third_party/blink/renderer/core/css/css_style_sheet.h"
 #include "third_party/blink/renderer/core/css/media_list.h"
@@ -30,6 +31,7 @@
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/increment_load_event_delay_count.h"
 #include "third_party/blink/renderer/core/dom/parser_content_policy.h"
+#include "third_party/blink/renderer/core/dom/tree_scope.h"
 #include "third_party/blink/renderer/core/editing/serializers/markup_formatter.h"
 #include "third_party/blink/renderer/core/editing/serializers/serialization.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
@@ -121,6 +123,7 @@ CharacterData* ProcessingInstruction::CloneWithData(Document& factory,
 
 void ProcessingInstruction::DidChangeData() {
   attributes_dirty_ = true;
+  MaybeRegisterPatchMarker();
   bool was_xsl = is_xsl_;
   String href;
   String charset;
@@ -288,18 +291,35 @@ Vector<AtomicString> ProcessingInstruction::getAttributeNames() {
 void ProcessingInstruction::UpdateDataFromAttributes() {
   StringBuilder builder;
   const wtf_size_t size = attributes_.size();
-  const auto type = GetSerializationType(GetDocument());
   for (wtf_size_t i = 0; i < size; ++i) {
     if (i) {
       builder.Append(" ");
     }
     builder.Append(attributes_[i].key);
     builder.Append("=\"");
-    MarkupFormatter::AppendAttributeValue(attributes_[i].value, type, builder);
+    MarkupFormatter::AppendCharactersReplacingEntities(
+        attributes_[i].value, kEntityMaskInPiAttributeValue, builder);
     builder.Append("\"");
   }
   SetDataFromAttributeChange(builder.ReleaseString());
+  MaybeRegisterPatchMarker();
   UpdateStylesheetIfNeeded();
+}
+
+const AtomicString& ProcessingInstruction::PatchMarkerName() {
+  if (target_ != "start" && target_ != "marker") {
+    return g_empty_atom;
+  }
+  static base::NoDestructor<AtomicString> kNamePseudoAttr(
+      AtomicString::FromLiteral<"name">());
+  return GetAttributeValue(*kNamePseudoAttr, g_empty_atom);
+}
+
+void ProcessingInstruction::MaybeRegisterPatchMarker() {
+  if (RuntimeEnabledFeatures::HTMLPatchingMarkerMapEnabled() &&
+      IsInTreeScope() && !PatchMarkerName().empty()) {
+    GetTreeScope().AddPatchMarker(*this);
+  }
 }
 
 bool ProcessingInstruction::IsXMLStylesheet() const {
@@ -314,20 +334,20 @@ bool ProcessingInstruction::CheckStyleSheet(String& href, String& charset) {
 
   ProcessAttributesIfNeeded();
 
-  DEFINE_STATIC_LOCAL(AtomicString, kType,
-                      (AtomicString::FromLiteral<"type">()));
-  DEFINE_STATIC_LOCAL(AtomicString, kHref,
-                      (AtomicString::FromLiteral<"href">()));
-  DEFINE_STATIC_LOCAL(AtomicString, kCharset,
-                      (AtomicString::FromLiteral<"charset">()));
-  DEFINE_STATIC_LOCAL(AtomicString, kAlternate,
-                      (AtomicString::FromLiteral<"alternate">()));
-  DEFINE_STATIC_LOCAL(AtomicString, kTitle,
-                      (AtomicString::FromLiteral<"title">()));
-  DEFINE_STATIC_LOCAL(AtomicString, kMedia,
-                      (AtomicString::FromLiteral<"media">()));
+  static base::NoDestructor<AtomicString> kType(
+      AtomicString::FromLiteral<"type">());
+  static base::NoDestructor<AtomicString> kHref(
+      AtomicString::FromLiteral<"href">());
+  static base::NoDestructor<AtomicString> kCharset(
+      AtomicString::FromLiteral<"charset">());
+  static base::NoDestructor<AtomicString> kAlternate(
+      AtomicString::FromLiteral<"alternate">());
+  static base::NoDestructor<AtomicString> kTitle(
+      AtomicString::FromLiteral<"title">());
+  static base::NoDestructor<AtomicString> kMedia(
+      AtomicString::FromLiteral<"media">());
 
-  AtomicString type = GetAttributeValue(kType, g_empty_atom);
+  AtomicString type = GetAttributeValue(*kType, g_empty_atom);
 
   is_css_ = type.empty() || type == "text/css";
   is_xsl_ = (type == "text/xml" || type == "text/xsl" ||
@@ -345,7 +365,7 @@ bool ProcessingInstruction::CheckStyleSheet(String& href, String& charset) {
     return false;
   }
 
-  href = GetAttributeValue(kHref, g_empty_atom);
+  href = GetAttributeValue(*kHref, g_empty_atom);
 
   // Disallow "external" XSLT stylesheets in SVG documents in image contexts.
   if (is_xsl_ && SVGImage::IsInSVGImage(this) && !IsLocalSheet(href)) {
@@ -372,10 +392,10 @@ bool ProcessingInstruction::CheckStyleSheet(String& href, String& charset) {
     }
   }
 
-  charset = GetAttributeValue(kCharset, g_empty_atom);
-  alternate_ = GetAttributeValue(kAlternate, g_empty_atom) == "yes";
-  title_ = GetAttributeValue(kTitle, g_empty_atom);
-  media_ = GetAttributeValue(kMedia, g_empty_atom);
+  charset = GetAttributeValue(*kCharset, g_empty_atom);
+  alternate_ = GetAttributeValue(*kAlternate, g_empty_atom) == "yes";
+  title_ = GetAttributeValue(*kTitle, g_empty_atom);
+  media_ = GetAttributeValue(*kMedia, g_empty_atom);
 
   return !alternate_ || !title_.empty();
 }
@@ -503,6 +523,7 @@ void ProcessingInstruction::NotifyFinished(Resource* resource) {
 Node::InsertionNotificationRequest ProcessingInstruction::InsertedInto(
     ContainerNode& insertion_point) {
   CharacterData::InsertedInto(insertion_point);
+  MaybeRegisterPatchMarker();
   if (!insertion_point.isConnected()) {
     return kInsertionDone;
   }

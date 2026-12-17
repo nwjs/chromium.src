@@ -17,17 +17,20 @@ import android.view.View;
 
 import androidx.annotation.CallSuper;
 import androidx.annotation.ColorInt;
+import androidx.annotation.IntDef;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.core.graphics.Insets;
 import androidx.core.view.WindowInsetsCompat;
 
 import org.chromium.base.Callback;
+import org.chromium.base.CallbackController;
 import org.chromium.base.Log;
 import org.chromium.base.ObserverList;
 import org.chromium.base.ValueChangedCallback;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.NullableObservableSupplier;
+import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
@@ -46,6 +49,12 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabHidingType;
 import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.tab.TabSupplierObserver;
+import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils.TopScalpPageLoadState;
+import org.chromium.chrome.browser.ui.side_ui.SideUiCoordinator.AnchorSide;
+import org.chromium.chrome.browser.ui.side_ui.SideUiCoordinator.SideUiSpecs;
+import org.chromium.chrome.browser.ui.side_ui.SideUiCoordinator.UiUpdateRequest;
+import org.chromium.chrome.browser.ui.side_ui.SideUiObserver;
+import org.chromium.chrome.browser.ui.side_ui.SideUiStateProvider;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.WebContentsObserver;
 import org.chromium.ui.base.WindowAndroid;
@@ -57,6 +66,10 @@ import org.chromium.ui.insets.InsetObserver;
 import org.chromium.ui.insets.InsetObserver.WindowInsetsConsumer;
 import org.chromium.ui.insets.InsetObserver.WindowInsetsConsumer.InsetConsumerSource;
 import org.chromium.ui.util.TokenHolder;
+import org.chromium.url.GURL;
+
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 
 /**
  * Controls use of the Android Edge To Edge feature that allows an App to draw beneath the Status
@@ -72,6 +85,28 @@ public class EdgeToEdgeControllerImpl
                 LayoutStateProvider.LayoutStateObserver,
                 FullscreenManager.Observer {
     private static final String TAG = "E2E_ControllerImpl";
+
+    /** Bitmask flags indicating which window insets should be consumed. */
+    @IntDef(
+            flag = true,
+            value = {
+                ConsumeInset.NONE,
+                ConsumeInset.TOP,
+                ConsumeInset.BOTTOM,
+                ConsumeInset.LEFT,
+                ConsumeInset.RIGHT,
+                ConsumeInset.DISPLAY_CUTOUT,
+            })
+    @Retention(RetentionPolicy.SOURCE)
+    @VisibleForTesting
+    @interface ConsumeInset {
+        int NONE = 0;
+        int TOP = 1 << 0;
+        int BOTTOM = 1 << 1;
+        int LEFT = 1 << 2;
+        int RIGHT = 1 << 3;
+        int DISPLAY_CUTOUT = 1 << 4;
+    }
 
     /** The outermost view in our view hierarchy that is identified with a resource ID. */
     private static final int ROOT_UI_VIEW_ID = android.R.id.content;
@@ -130,6 +165,7 @@ public class EdgeToEdgeControllerImpl
 
     private InsetObserver mInsetObserver;
     private Insets mSystemInsets = Insets.NONE;
+    private Insets mDisplayCutoutInsets = Insets.NONE;
     private Insets mAppliedContentViewPadding = Insets.NONE;
     private @Nullable Insets mKeyboardInsets;
     private final @Nullable WindowInsetsConsumer mWindowInsetsConsumer;
@@ -145,9 +181,35 @@ public class EdgeToEdgeControllerImpl
     private boolean mIsPageOptedIntoTopEdgeToEdge;
     private boolean mConsumeTopInset;
     private boolean mIsDrawingFullTopEdgeToEdge;
+    private boolean mIsConsumingSideDisplayCutout;
     private boolean mIsTabSwitcherShowing;
     private boolean mStatusIndicatorVisible;
     private @Nullable HomepageStateListener mHomepageStateListener;
+
+    private final SideUiObserver mSideUiObserver =
+            new SideUiObserver() {
+                @Override
+                public void onSideUiSpecsChangeStarted(
+                        SideUiSpecs sideUiSpecs, UiUpdateRequest request) {
+                    // Stop consuming the side display cutout before a SideUI slides in, so that it
+                    // never draws over the cutout. When a SideUI closes, wait for the change to
+                    // complete.
+                    if (hasReservedWidth(sideUiSpecs)) {
+                        setIsSideUiReservingWidth(true);
+                    }
+                }
+
+                @Override
+                public void onSideUiSpecsChangeCompleted(
+                        SideUiSpecs sideUiSpecs, UiUpdateRequest request) {
+                    setIsSideUiReservingWidth(hasReservedWidth(sideUiSpecs));
+                }
+            };
+    private @Nullable SideUiStateProvider mSideUiStateProvider;
+    private @Nullable CallbackController mSideUiCallbackController;
+
+    /** Whether any SideUI reserves width. If true, the side display cutout is not consumed. */
+    private boolean mIsSideUiReservingWidth;
 
     /**
      * Creates an implementation of the EdgeToEdgeController that will use the Android APIs to allow
@@ -165,6 +227,8 @@ public class EdgeToEdgeControllerImpl
      * @param layoutManagerSupplier The supplier to {@link LayoutManager} for checking the active
      *     layout type.
      * @param fullscreenManager The {@link FullscreenManager} for checking the fullscreen state.
+     * @param sideUiStateProviderSupplier Supplies the {@link SideUiStateProvider}, or null if no
+     *     SideUI can show. The side display cutout is not consumed while a SideUI shows.
      */
     public EdgeToEdgeControllerImpl(
             Activity activity,
@@ -174,7 +238,8 @@ public class EdgeToEdgeControllerImpl
             EdgeToEdgeManager edgeToEdgeManager,
             BrowserControlsStateProvider browserControlsStateProvider,
             MonotonicObservableSupplier<LayoutManager> layoutManagerSupplier,
-            FullscreenManager fullscreenManager) {
+            FullscreenManager fullscreenManager,
+            @Nullable OneshotSupplier<SideUiStateProvider> sideUiStateProviderSupplier) {
         mActivity = activity;
         mWindowAndroid = windowAndroid;
         mEdgeToEdgeManager = edgeToEdgeManager;
@@ -222,6 +287,12 @@ public class EdgeToEdgeControllerImpl
                     @Override
                     public void onContentViewScrollingStateChanged(boolean scrolling) {
                         EdgeToEdgeControllerImpl.this.onContentViewScrollingStateChanged(scrolling);
+                    }
+
+                    @Override
+                    public void onPageLoadFinished(Tab tab, GURL url) {
+                        assert tab == mCurrentTab;
+                        recordTopScalpPageLoadState(tab);
                     }
                 };
         mBrowserControlsStateProvider = browserControlsStateProvider;
@@ -292,6 +363,20 @@ public class EdgeToEdgeControllerImpl
             manager.addListener(mHomepageStateListener, activity, /* skipNotify= */ false);
         }
 
+        if (sideUiStateProviderSupplier != null) {
+            // The supplier posts the callback if the provider is already available, so read the
+            // first state from the return value. The retrigger below applies it.
+            CallbackController callbackController = new CallbackController();
+            mSideUiCallbackController = callbackController;
+            SideUiStateProvider sideUiStateProvider =
+                    sideUiStateProviderSupplier.onAvailable(
+                            callbackController.makeCancelable(
+                                    this::onSideUiStateProviderAvailable));
+            if (sideUiStateProvider != null) {
+                observeSideUiStateProvider(sideUiStateProvider);
+            }
+        }
+
         updateTopEdgeState(EdgeToEdgeUtils.tabSupportsTopEdgeToEdge(mCurrentTab));
         // retriggerOnApplyWindowInsets to populate all the initial state.
         mIsPageOptedIntoBottomEdgeToEdge =
@@ -350,6 +435,10 @@ public class EdgeToEdgeControllerImpl
         if (!EdgeToEdgeUtils.isEdgelessTopInsetSupported(mActivity) || mStatusIndicatorVisible) {
             return false;
         }
+        return isPageOptedIntoTopEdgeToEdge(tab);
+    }
+
+    private boolean isPageOptedIntoTopEdgeToEdge(@Nullable Tab tab) {
         if (mIsPageOptedIntoTopEdgeToEdge) {
             return true;
         }
@@ -362,6 +451,39 @@ public class EdgeToEdgeControllerImpl
                     != NtpBackgroundType.DEFAULT;
         }
         return false;
+    }
+
+    private void recordTopScalpPageLoadState(Tab tab) {
+        if (!EdgeToEdgeUtils.isTopEdgeToEdgeEnabled() || tab.isCustomTab()) {
+            return;
+        }
+
+        boolean supportedConfig = EdgeToEdgeUtils.isEdgelessTopInsetSupported(mActivity);
+        boolean fullTopEdgeToEdge = EdgeToEdgeUtils.tabShouldDrawFullTopEdgeToEdge(tab);
+        boolean optedIn = fullTopEdgeToEdge || isPageOptedIntoTopEdgeToEdge(tab);
+        if (!supportedConfig) {
+            if (optedIn) {
+                EdgeToEdgeUtils.recordTopScalpPageLoadState(
+                        TopScalpPageLoadState.OPTED_IN_SUPPRESSED_BY_UNSUPPORTED_CONFIG);
+            }
+            return;
+        }
+
+        @TopScalpPageLoadState int state;
+        if (mFullscreenManager != null && mFullscreenManager.getPersistentFullscreenMode()) {
+            state = TopScalpPageLoadState.DISABLED_IN_FULLSCREEN;
+        } else if (optedIn) {
+            if (mStatusIndicatorVisible) {
+                state = TopScalpPageLoadState.OPTED_IN_SUPPRESSED_BY_STATUS_INDICATOR;
+            } else if (fullTopEdgeToEdge) {
+                state = TopScalpPageLoadState.FULL_TOP_EDGE_TO_EDGE_NO_SCALP;
+            } else {
+                state = TopScalpPageLoadState.OPTED_IN_SCROLLABLE_SCALP;
+            }
+        } else {
+            state = TopScalpPageLoadState.DEFAULT_FIXED_SCALP;
+        }
+        EdgeToEdgeUtils.recordTopScalpPageLoadState(state);
     }
 
     /**
@@ -381,7 +503,9 @@ public class EdgeToEdgeControllerImpl
         mIsDrawingFullTopEdgeToEdge = tabShouldDrawFullTopEdgeToEdge();
         boolean changedFullTopEdge = wasDrawingFullTopEdgeToEdge != mIsDrawingFullTopEdgeToEdge;
 
-        return changedTopEdge || changedFullTopEdge;
+        boolean changedSideCutout = updateSideDisplayCutoutState();
+
+        return changedTopEdge || changedFullTopEdge || changedSideCutout;
     }
 
     private void drawToTopEdge() {
@@ -514,7 +638,7 @@ public class EdgeToEdgeControllerImpl
 
     @Override
     public boolean tabShouldDrawFullTopEdgeToEdge() {
-        return EdgeToEdgeUtils.tabShouldDrawFullTopEdgeToEdge(mCurrentTab);
+        return isDrawingToTopEdge() && EdgeToEdgeUtils.tabShouldDrawFullTopEdgeToEdge(mCurrentTab);
     }
 
     // BrowserControlsStateProvider.Observer
@@ -688,7 +812,23 @@ public class EdgeToEdgeControllerImpl
     void drawToBottomEdge(boolean pageOptedIntoBottomEdgeToEdge, boolean changedWindowState) {
         boolean bottomEdgeChanged =
                 updateBottomEdgeState(pageOptedIntoBottomEdgeToEdge, changedWindowState);
+        boolean sideCutoutChanged = updateSideDisplayCutoutState();
         applyEdgeStateChanges(bottomEdgeChanged);
+        // Side display cutout consumption is restricted to LayoutType.BROWSING. On in-app layout
+        // transitions (!changedWindowState, e.g. BROWSING <-> HUB where onFinishedHiding(HUB) runs
+        // before getActiveLayoutType() updates), Android does not dispatch new WindowInsets:
+        if (sideCutoutChanged && !changedWindowState) {
+            // applyEdgeStateChanges(true) already called pushSafeAreaInsetUpdate().
+            if (!bottomEdgeChanged) {
+                pushSafeAreaInsetUpdate();
+            }
+            // Retrigger the WindowInsetsConsumer chain (not done by applyEdgeStateChanges()) so
+            // handleWindowInsets() updates left/right displayCutout consumption and
+            // EdgeToEdgeLayoutCoordinator.onApplyWindowInsets updates root-view pillarboxing.
+            if (mInsetObserver != null) {
+                mInsetObserver.retriggerOnApplyWindowInsets();
+            }
+        }
     }
 
     /**
@@ -808,12 +948,28 @@ public class EdgeToEdgeControllerImpl
         Insets newInsets =
                 getSystemInsets(windowInsets, mInsetObserver.hasSeenNonZeroNavigationBarInsets());
         Insets newKeyboardInsets = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+        Insets rawDisplayCutout = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout());
+        Insets newDisplayCutoutInsets;
+        if (EdgeToEdgeUtils.isTopEdgeToEdgeEnabled()) {
+            newDisplayCutoutInsets = rawDisplayCutout;
+        } else if (mIsEdgeToEdgeRefactorEnabled) {
+            // Under the refactor alone (without web top edge-to-edge), native pages such as
+            // customized NTPs still draw to the top edge and consume displayCutout.top (clearing
+            // InsetObserver's mDisplayCutoutRect.top), while side display cutouts are never
+            // consumed. Track rawDisplayCutout.top so pushSafeAreaInsetUpdate() accounts for a top
+            // cutout deeper than statusBars().top.
+            newDisplayCutoutInsets = Insets.of(0, rawDisplayCutout.top, 0, 0);
+        } else {
+            newDisplayCutoutInsets = Insets.NONE;
+        }
 
         if (updateVisibilityRects(rootView)
                 || !newInsets.equals(originalSystemInsets)
-                || !newKeyboardInsets.equals(mKeyboardInsets)) {
+                || !newKeyboardInsets.equals(mKeyboardInsets)
+                || !newDisplayCutoutInsets.equals(mDisplayCutoutInsets)) {
             mSystemInsets = newInsets;
             mKeyboardInsets = newKeyboardInsets;
+            mDisplayCutoutInsets = newDisplayCutoutInsets;
 
             // When a foldable goes to/from tablet mode we must reassess.
             // TODO(https://crbug.com/325356134) Find a cleaner check and remedy.
@@ -844,14 +1000,27 @@ public class EdgeToEdgeControllerImpl
                     originalSystemInsets, newInsets, mAppliedContentViewPadding);
         }
 
+        @ConsumeInset int insetsToConsume = ConsumeInset.NONE;
         boolean consumeTopInsets =
                 mIsEdgeToEdgeRefactorEnabled
                         ? shouldConsumeTopInsets()
                         : (mAppliedContentViewPadding.top == 0);
-        boolean consumeTopDisplayCutout = shouldConsumeTopDisplayCutout();
-        boolean consumeBottomInsets = mAppliedContentViewPadding.bottom == 0;
-        return consumeWindowInsets(
-                windowInsets, consumeTopInsets, consumeTopDisplayCutout, consumeBottomInsets);
+        if (consumeTopInsets) {
+            insetsToConsume |= ConsumeInset.TOP;
+        }
+        if (mAppliedContentViewPadding.bottom == 0) {
+            insetsToConsume |= ConsumeInset.BOTTOM;
+        }
+        if (shouldConsumeLeftInsets()) {
+            insetsToConsume |= ConsumeInset.LEFT;
+        }
+        if (shouldConsumeRightInsets()) {
+            insetsToConsume |= ConsumeInset.RIGHT;
+        }
+        if (shouldConsumeDisplayCutout()) {
+            insetsToConsume |= ConsumeInset.DISPLAY_CUTOUT;
+        }
+        return consumeWindowInsets(windowInsets, insetsToConsume);
     }
 
     // Consume top insets when in persistent fullscreen, when top edge-to-edge is enabled
@@ -868,7 +1037,7 @@ public class EdgeToEdgeControllerImpl
         return isDrawingToTopEdge();
     }
 
-    private boolean shouldConsumeTopDisplayCutout() {
+    private boolean shouldConsumeDisplayCutout() {
         if (!mIsEdgeToEdgeRefactorEnabled) {
             return false;
         }
@@ -876,6 +1045,86 @@ public class EdgeToEdgeControllerImpl
             return false;
         }
         return shouldConsumeTopInsets();
+    }
+
+    private boolean shouldConsumeLeftInsets() {
+        return mAppliedContentViewPadding.left == 0 && shouldConsumeSideDisplayCutout();
+    }
+
+    private boolean shouldConsumeRightInsets() {
+        return mAppliedContentViewPadding.right == 0 && shouldConsumeSideDisplayCutout();
+    }
+
+    private boolean updateSideDisplayCutoutState() {
+        boolean shouldConsume = shouldConsumeSideDisplayCutout();
+        if (mIsConsumingSideDisplayCutout == shouldConsume) {
+            return false;
+        }
+        mIsConsumingSideDisplayCutout = shouldConsume;
+        return true;
+    }
+
+    private boolean shouldConsumeSideDisplayCutout() {
+        if (!EdgeToEdgeUtils.isTopEdgeToEdgeEnabled()
+                || !EdgeToEdgeUtils.isEdgelessTopInsetSupported(mActivity)) {
+            return false;
+        }
+        if (mFullscreenManager.getPersistentFullscreenMode()) {
+            return false;
+        }
+        @LayoutType
+        int activeLayoutType =
+                mLayoutManager != null ? mLayoutManager.getActiveLayoutType() : LayoutType.NONE;
+        if (activeLayoutType != LayoutType.BROWSING) {
+            return false;
+        }
+        // Keep the pillarbox while a SideUI reserves width, so that it never draws over the cutout.
+        if (mIsSideUiReservingWidth) {
+            return false;
+        }
+        // Only consume side cutouts on web pages opted into viewport-fit=cover (for non-native
+        // tabs, mIsPageOptedIntoTopEdgeToEdge is true iff the page has viewport-fit=cover).
+        return mCurrentTab != null && !mCurrentTab.isNativePage() && mIsPageOptedIntoTopEdgeToEdge;
+    }
+
+    /**
+     * Updates the side display cutout state. If it changed, pushes the new safe area insets and
+     * retriggers the window insets, so that the root view pillarbox is updated.
+     */
+    private void applySideDisplayCutoutChange() {
+        if (!updateSideDisplayCutoutState()) return;
+        pushSafeAreaInsetUpdate();
+        if (mInsetObserver != null) {
+            mInsetObserver.retriggerOnApplyWindowInsets();
+        }
+    }
+
+    private void onSideUiStateProviderAvailable(SideUiStateProvider sideUiStateProvider) {
+        // The constructor already observes a provider that was available at creation.
+        if (mSideUiStateProvider != null) return;
+        observeSideUiStateProvider(sideUiStateProvider);
+        applySideDisplayCutoutChange();
+    }
+
+    private void observeSideUiStateProvider(SideUiStateProvider sideUiStateProvider) {
+        mSideUiStateProvider = sideUiStateProvider;
+        sideUiStateProvider.addObserver(mSideUiObserver);
+        // If an animated open is in progress, the current specs are still the old ones, so the
+        // guard turns on only at onSideUiSpecsChangeCompleted(). This case is rare.
+        mIsSideUiReservingWidth = hasReservedWidth(sideUiStateProvider.getCurrentSideUiSpecs());
+    }
+
+    private void setIsSideUiReservingWidth(boolean isSideUiReservingWidth) {
+        if (mIsSideUiReservingWidth == isSideUiReservingWidth) return;
+        mIsSideUiReservingWidth = isSideUiReservingWidth;
+        applySideDisplayCutoutChange();
+    }
+
+    private static boolean hasReservedWidth(SideUiSpecs sideUiSpecs) {
+        for (@AnchorSide int side = 0; side < AnchorSide.NUM_ENTRIES; side++) {
+            if (sideUiSpecs.getReservedWidth(side) > 0) return true;
+        }
+        return false;
     }
 
     private boolean updateVisibilityRects(View rootView) {
@@ -1012,19 +1261,39 @@ public class EdgeToEdgeControllerImpl
                 Math.max(mSystemInsets.bottom - mAppliedContentViewPadding.bottom, 0);
 
         int bottomInsetOnSafeArea = hasBottomSafeArea ? bottomSafeAreaInsets : 0;
-        mInsetObserver.updateBottomInsetForEdgeToEdge(bottomInsetOnSafeArea);
 
         boolean hasTopSafeArea =
                 (isDrawingToTopEdge() && !mFullscreenManager.getPersistentFullscreenMode());
-        int topSafeAreaInsets = Math.max(mSystemInsets.top - mAppliedContentViewPadding.top, 0);
+        int topSafeAreaInsets =
+                Math.max(
+                        Math.max(mSystemInsets.top, mDisplayCutoutInsets.top)
+                                - mAppliedContentViewPadding.top,
+                        0);
         int topInsetOnSafeArea = hasTopSafeArea ? topSafeAreaInsets : 0;
-        mInsetObserver.updateTopInsetForEdgeToEdge(topInsetOnSafeArea);
+
+        int leftInsetOnSafeArea = shouldConsumeLeftInsets() ? mDisplayCutoutInsets.left : 0;
+        int rightInsetOnSafeArea = shouldConsumeRightInsets() ? mDisplayCutoutInsets.right : 0;
+
+        mInsetObserver.updateSafeAreaInsetsForEdgeToEdge(
+                Insets.of(
+                        leftInsetOnSafeArea,
+                        topInsetOnSafeArea,
+                        rightInsetOnSafeArea,
+                        bottomInsetOnSafeArea));
     }
 
     @SuppressWarnings("NullAway")
     @CallSuper
     @Override
     public void destroy() {
+        if (mSideUiCallbackController != null) {
+            mSideUiCallbackController.destroy();
+            mSideUiCallbackController = null;
+        }
+        if (mSideUiStateProvider != null) {
+            mSideUiStateProvider.removeObserver(mSideUiObserver);
+            mSideUiStateProvider = null;
+        }
         if (mWebContentsObserver != null) {
             mWebContentsObserver.observe(null);
             mWebContentsObserver = null;
@@ -1090,6 +1359,10 @@ public class EdgeToEdgeControllerImpl
         mSystemInsets = systemInsetsForTesting;
     }
 
+    void setDisplayCutoutInsetsForTesting(Insets displayCutoutInsetsForTesting) {
+        mDisplayCutoutInsets = displayCutoutInsetsForTesting;
+    }
+
     void setKeyboardInsetsForTesting(Insets keyboardInsetsForTesting) {
         mKeyboardInsets = keyboardInsetsForTesting;
     }
@@ -1104,13 +1377,15 @@ public class EdgeToEdgeControllerImpl
 
     @VisibleForTesting
     static WindowInsetsCompat consumeWindowInsets(
-            WindowInsetsCompat windowInsets,
-            boolean consumeTopInsets,
-            boolean consumeTopDisplayCutout,
-            boolean consumeBottomInsets) {
-        if (!consumeTopInsets && !consumeTopDisplayCutout && !consumeBottomInsets) {
+            WindowInsetsCompat windowInsets, @ConsumeInset int insetsToConsume) {
+        if (insetsToConsume == ConsumeInset.NONE) {
             return windowInsets;
         }
+        boolean consumeTopInsets = (insetsToConsume & ConsumeInset.TOP) != 0;
+        boolean consumeBottomInsets = (insetsToConsume & ConsumeInset.BOTTOM) != 0;
+        boolean consumeLeftInsets = (insetsToConsume & ConsumeInset.LEFT) != 0;
+        boolean consumeRightInsets = (insetsToConsume & ConsumeInset.RIGHT) != 0;
+        boolean consumeDisplayCutout = (insetsToConsume & ConsumeInset.DISPLAY_CUTOUT) != 0;
         var builder = new WindowInsetsCompat.Builder(windowInsets);
 
         builder.setInsets(
@@ -1124,30 +1399,36 @@ public class EdgeToEdgeControllerImpl
                         ? Insets.NONE
                         : windowInsets.getInsets(WindowInsetsCompat.Type.captionBar()));
 
-        // TODO(crbug.com/498302496): Only the top display cutout is consumed for now.
-        // Support for drawing into display cutouts on the side with pillarboxing will be
-        // added in future iterations.
         Insets displayCutout = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout());
-        if (displayCutout.top > 0) {
+        if (consumeDisplayCutout && !displayCutout.equals(Insets.NONE)) {
+            // Do not consume displayCutout.bottom, as the bottom chin only covers
+            // mSystemInsets.bottom and EdgeToEdgeLayoutCoordinator should still pad any bottom
+            // display cutout.
             builder.setInsets(
                     WindowInsetsCompat.Type.displayCutout(),
                     Insets.of(
-                            displayCutout.left,
-                            consumeTopDisplayCutout ? 0 : displayCutout.top,
-                            displayCutout.right,
+                            consumeLeftInsets ? 0 : displayCutout.left,
+                            consumeTopInsets ? 0 : displayCutout.top,
+                            consumeRightInsets ? 0 : displayCutout.right,
                             displayCutout.bottom));
         }
 
+        Insets navigationBars = windowInsets.getInsets(WindowInsetsCompat.Type.navigationBars());
         builder.setInsets(
                 WindowInsetsCompat.Type.navigationBars(),
-                consumeBottomInsets
-                        ? Insets.NONE
-                        : windowInsets.getInsets(WindowInsetsCompat.Type.navigationBars()));
+                Insets.of(
+                        consumeLeftInsets ? 0 : navigationBars.left,
+                        consumeTopInsets ? 0 : navigationBars.top,
+                        consumeRightInsets ? 0 : navigationBars.right,
+                        consumeBottomInsets ? 0 : navigationBars.bottom));
+        Insets tappableElement = windowInsets.getInsets(WindowInsetsCompat.Type.tappableElement());
         builder.setInsets(
                 WindowInsetsCompat.Type.tappableElement(),
-                consumeBottomInsets
-                        ? Insets.NONE
-                        : windowInsets.getInsets(WindowInsetsCompat.Type.tappableElement()));
+                Insets.of(
+                        consumeLeftInsets ? 0 : tappableElement.left,
+                        consumeTopInsets ? 0 : tappableElement.top,
+                        consumeRightInsets ? 0 : tappableElement.right,
+                        consumeBottomInsets ? 0 : tappableElement.bottom));
         builder.setInsets(
                 WindowInsetsCompat.Type.ime(),
                 consumeBottomInsets
@@ -1159,9 +1440,9 @@ public class EdgeToEdgeControllerImpl
         builder.setInsets(
                 WindowInsetsCompat.Type.mandatorySystemGestures(),
                 Insets.of(
-                        mandatorySystemGestures.left,
+                        consumeLeftInsets ? 0 : mandatorySystemGestures.left,
                         mandatorySystemGestures.top,
-                        mandatorySystemGestures.right,
+                        consumeRightInsets ? 0 : mandatorySystemGestures.right,
                         consumeBottomInsets ? 0 : mandatorySystemGestures.bottom));
 
         return builder.build();

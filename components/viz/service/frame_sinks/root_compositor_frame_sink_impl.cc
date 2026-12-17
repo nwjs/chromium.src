@@ -48,8 +48,10 @@
 #endif
 
 #if BUILDFLAG(IS_MAC)
+#include "base/command_line.h"
 #include "base/feature_list.h"
 #include "components/viz/service/frame_sinks/external_begin_frame_source_mac.h"
+#include "ui/gfx/switches.h"
 #endif
 
 #if BUILDFLAG(IS_WIN)
@@ -216,17 +218,20 @@ RootCompositorFrameSinkImpl::Create(
         wants_vsync_updates = true;
         external_begin_frame_source =
             std::make_unique<ExternalBeginFrameSourceWin>(
-                restart_id, base::SingleThreadTaskRunner::GetCurrentDefault());
+                restart_id, base::SingleThreadTaskRunner::GetCurrentDefault(),
+                params->widget);
       }
 #elif BUILDFLAG(IS_MAC)
       // ExternalBeginFrameSourceMac is utilized for both CVDisplayLink
-      // instances (originating in the GPU process) and CADisplayLink instances
-      // (originating in the Browser process).
-      external_begin_frame_source =
-          std::make_unique<ExternalBeginFrameSourceMac>(
-              restart_id, params->renderer_settings.display_id,
-              params->refresh_rate, output_surface.get());
-      created_external_begin_frame_source_mac = true;
+      // and CADisplayLink in the GPU process.
+      if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
+              switches::kHeadless)) {
+        external_begin_frame_source =
+            std::make_unique<ExternalBeginFrameSourceMac>(
+                restart_id, params->renderer_settings.display_id,
+                params->refresh_rate);
+        created_external_begin_frame_source_mac = true;
+      }
 #endif
       if (!external_begin_frame_source && !synthetic_begin_frame_source) {
         auto time_source = std::make_unique<DelayBasedTimeSource>(
@@ -312,6 +317,7 @@ RootCompositorFrameSinkImpl::Create(
             base::Unretained(impl.get())));
 
     if (created_external_begin_frame_source_mac) {
+      impl->is_external_begin_frame_source_mac_ = true;
       static_cast<ExternalBeginFrameSourceMac*>(
           impl->external_begin_frame_source())
           ->SetMultipleHWRefreshRatesCallback(base::BindRepeating(
@@ -384,9 +390,54 @@ void RootCompositorFrameSinkImpl::SetDisplayColorSpaces(
   display_->SetDisplayColorSpaces(display_color_spaces);
 }
 
-#if BUILDFLAG(IS_MAC)
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 void RootCompositorFrameSinkImpl::SetVSyncDisplayID(int64_t display_id) {
-  begin_frame_source()->SetVSyncDisplayID(display_id, /*force_update=*/false);
+#if BUILDFLAG(IS_MAC)
+  if (!is_external_begin_frame_source_mac_) {
+    return;
+  }
+
+  // Forward it to output_surface then ImageTransportSurfaceOverlayMacEGL for
+  // presentation.
+  display_->SetVSyncDisplayID(display_id, /*force_update=*/false);
+#endif
+
+  if (external_begin_frame_source_) {
+    external_begin_frame_source_->SetVSyncDisplayID(display_id,
+                                                    /*force_update=*/false);
+  }
+}
+#endif
+
+#if BUILDFLAG(IS_MAC)
+// Forces this frame sink to destroy and recreate its DisplayLinkMac. Called by
+// FrameSinkManagerImpl::UpdateVSyncDisplays() in two cases:
+// (1) The browser-side CADisplayLink for `display_id` changed validity (e.g.
+//     a display was added or removed). Only the frame sink on that display
+//     needs to update. (This will be removed with the feature flag
+//     kCADisplayLinkInBrowser.)
+// (2) The GPU-side WindowServerEventPumpThread failed and CADisplayLink can
+//     no longer be used. In this case `display_id` is meaningless and every
+//     frame sink must update so that it falls back to a timer.
+void RootCompositorFrameSinkImpl::UpdateVSyncDisplay(int64_t display_id) {
+  if (!is_external_begin_frame_source_mac_) {
+    return;
+  }
+
+  if (ui::DisplayLinkMac::SupportsDisplayLinkMacInBrowser()) {
+    if (external_begin_frame_source_->display_id() != display_id) {
+      return;
+    }
+  }
+
+  // Force to recreate a DisplayLink with the current display_id().
+  // When CADisplayLinkInGpu is enabled, the display_id arg is 0 and should be
+  // ignored.
+  display_->SetVSyncDisplayID(external_begin_frame_source_->display_id(),
+                              /*force_update=*/true);
+  external_begin_frame_source_->SetVSyncDisplayID(
+      external_begin_frame_source_->display_id(),
+      /*force_update=*/true);
 }
 #endif
 
@@ -633,6 +684,14 @@ void RootCompositorFrameSinkImpl::BindLayerContext(
 void RootCompositorFrameSinkImpl::SetThreads(
     const std::vector<Thread>& threads) {
   support_->SetThreads(/*from_untrusted_client=*/false, threads);
+}
+#endif
+
+#if BUILDFLAG(IS_MAC)
+void RootCompositorFrameSinkImpl::RequestWorkgroupPort(
+    RequestWorkgroupPortCallback callback) {
+  std::move(callback).Run(
+      support_->frame_sink_manager()->DuplicateWorkgroupPort());
 }
 #endif
 

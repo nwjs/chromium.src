@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 // clang-format off
-import type {AutofillManagerProxy, PaymentsManagerProxy, PersonalDataChangedListener} from 'chrome://settings/lazy_load.js';
+import type {AutofillManagerProxy, LoyaltyCardsChangedListener, PaymentsManagerProxy, PersonalDataChangedListener} from 'chrome://settings/lazy_load.js';
 import {assertEquals, assertFalse} from 'chrome://webui-test/chai_assert.js';
 import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
 
@@ -140,6 +140,38 @@ export function createPayOverTimeIssuerEntry():
     displayName: 'Issuer1',
     imageSrc: 'chrome://theme/IDR_AUTOFILL_METADATA_BNPL_GENERIC',
     imageSrcDark: 'chrome://theme/IDR_AUTOFILL_METADATA_BNPL_GENERIC',
+  };
+}
+
+/**
+ * Creates a new valid loyalty card entry for testing.
+ */
+export function createLoyaltyCardEntry(
+    overrides: Partial<chrome.autofillPrivate.LoyaltyCardEntry> = {}):
+    chrome.autofillPrivate.LoyaltyCardEntry {
+  return {
+    id: makeGuid(),
+    merchantName: 'Merchant',
+    loyaltyCardNumber: '1234',
+    walletUrl: 'https://wallet.google.com/wallet?p=loyalty',
+    ...overrides,
+  };
+}
+
+/**
+ * Creates a new valid Wallet direct offer entry for testing.
+ */
+export function createWalletDirectOfferEntry(
+    overrides: Partial<chrome.autofillPrivate.WalletDirectOfferEntry> = {}):
+    chrome.autofillPrivate.WalletDirectOfferEntry {
+  return {
+    offerId: makeGuid(),
+    issuerName: 'Sephora',
+    shortTitle: '15% off your next purchase',
+    promoCode: 'WELCOME15',
+    expirationDate: 'Nov 20, 2026',
+    offerDetailsUrl: 'https://wallet.google.com/wallet/passes',
+    ...overrides,
   };
 }
 
@@ -351,10 +383,14 @@ export class TestPaymentsManager extends TestBrowserProxy implements
     creditCards: chrome.autofillPrivate.CreditCardEntry[],
     ibans: chrome.autofillPrivate.IbanEntry[],
     payOverTimeIssuers: chrome.autofillPrivate.PayOverTimeIssuerEntry[],
+    loyaltyCards: chrome.autofillPrivate.LoyaltyCardEntry[],
+    walletDirectOffers: chrome.autofillPrivate.WalletDirectOfferEntry[],
   };
 
-  lastCallback:
-      {setPersonalDataManagerListener: PersonalDataChangedListener|null};
+  lastCallback: {
+    setPersonalDataManagerListener: PersonalDataChangedListener|null,
+    setLoyaltyCardsChangedListener: LoyaltyCardsChangedListener|null,
+  };
 
   constructor() {
     super([
@@ -368,7 +404,11 @@ export class TestPaymentsManager extends TestBrowserProxy implements
       'removeCreditCard',
       'removeIban',
       'getPayOverTimeIssuerList',
+      'getLoyaltyCardList',
+      'getWalletDirectOfferList',
+      'removeLoyaltyCardsChangedListener',
       'removePersonalDataManagerListener',
+      'setLoyaltyCardsChangedListener',
       'setPersonalDataManagerListener',
     ]);
 
@@ -377,11 +417,14 @@ export class TestPaymentsManager extends TestBrowserProxy implements
       creditCards: [],
       ibans: [],
       payOverTimeIssuers: [],
+      loyaltyCards: [],
+      walletDirectOffers: [],
     };
 
     // Holds the last callbacks so they can be called when needed.
     this.lastCallback = {
       setPersonalDataManagerListener: null,
+      setLoyaltyCardsChangedListener: null,
     };
   }
 
@@ -438,6 +481,25 @@ export class TestPaymentsManager extends TestBrowserProxy implements
   getPayOverTimeIssuerList() {
     this.methodCalled('getPayOverTimeIssuerList');
     return Promise.resolve(structuredClone(this.data.payOverTimeIssuers));
+  }
+
+  getLoyaltyCardList() {
+    this.methodCalled('getLoyaltyCardList');
+    return Promise.resolve(structuredClone(this.data.loyaltyCards));
+  }
+
+  setLoyaltyCardsChangedListener(listener: LoyaltyCardsChangedListener) {
+    this.methodCalled('setLoyaltyCardsChangedListener');
+    this.lastCallback.setLoyaltyCardsChangedListener = listener;
+  }
+
+  removeLoyaltyCardsChangedListener(_listener: LoyaltyCardsChangedListener) {
+    this.methodCalled('removeLoyaltyCardsChangedListener');
+  }
+
+  getWalletDirectOfferList() {
+    this.methodCalled('getWalletDirectOfferList');
+    return Promise.resolve(structuredClone(this.data.walletDirectOffers));
   }
 
   setIsUserVerifyingPlatformAuthenticatorAvailable(available: boolean|null) {

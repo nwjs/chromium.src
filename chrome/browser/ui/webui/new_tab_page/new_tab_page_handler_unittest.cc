@@ -127,7 +127,6 @@ class MockPage : public new_tab_page::mojom::Page {
   MOCK_METHOD(void, SetModulesFreVisibility, (bool));
   MOCK_METHOD(void, SetCustomizeChromeSidePanelVisibility, (bool));
 #endif
-  MOCK_METHOD(void, SetActionChipsVisibility, (bool));
   MOCK_METHOD(void, ShowWebstoreToast, ());
   MOCK_METHOD(void, SetWallpaperSearchButtonVisibility, (bool));
   MOCK_METHOD(void, FooterVisibilityUpdated, (bool));
@@ -901,6 +900,36 @@ TEST_F(NewTabPageHandlerTest, GetAnimatedDoodle) {
   EXPECT_EQ("https://doodle.com/on_click_url", doodle->image->on_click_url);
   EXPECT_EQ("https://doodle.com/short_link", doodle->image->share_url);
   EXPECT_EQ("alt text", doodle->description);
+}
+
+TEST_F(NewTabPageHandlerTest, GetDoodleWithoutShareUrl) {
+  search_provider_logos::EncodedLogo logo;
+  logo.encoded_image =
+      base::MakeRefCounted<base::RefCountedString>(std::string("light image"));
+  logo.metadata.type = search_provider_logos::LogoType::SIMPLE;
+  logo.metadata.mime_type = "image/png";
+
+  new_tab_page::mojom::DoodlePtr doodle = GetDoodle(logo);
+
+  ASSERT_TRUE(doodle);
+  ASSERT_TRUE(doodle->image);
+  EXPECT_FALSE(doodle->image->on_click_url.has_value());
+  EXPECT_FALSE(doodle->image->share_url.has_value());
+}
+
+TEST_F(NewTabPageHandlerTest, GetDoodleWithInvalidShareUrl) {
+  search_provider_logos::EncodedLogo logo;
+  logo.encoded_image =
+      base::MakeRefCounted<base::RefCountedString>(std::string("light image"));
+  logo.metadata.type = search_provider_logos::LogoType::SIMPLE;
+  logo.metadata.mime_type = "image/png";
+  logo.metadata.short_link = GURL("invalid");
+
+  new_tab_page::mojom::DoodlePtr doodle = GetDoodle(logo);
+
+  ASSERT_TRUE(doodle);
+  ASSERT_TRUE(doodle->image);
+  EXPECT_FALSE(doodle->image->share_url.has_value());
 }
 
 TEST_F(NewTabPageHandlerTest, OnStaticDoodleImageClicked) {
@@ -1699,21 +1728,6 @@ TEST_F(NewTabPageHandlerTest, ModulesVisiblePrefChangeTriggersPageCall) {
   mock_page_.FlushForTesting();
 }
 
-// Tests that UpdateActionChipsVisibility calls the page with
-// SetActionChipsVisibility
-TEST_F(NewTabPageHandlerTest, UpdateActionChipsVisibility) {
-  bool visible;
-  EXPECT_CALL(mock_page_, SetActionChipsVisibility)
-      .Times(1)
-      .WillOnce([&visible](bool visible_arg) { visible = visible_arg; });
-
-  profile_->GetPrefs()->SetBoolean(prefs::kNtpToolChipsVisible, true);
-  mock_page_.FlushForTesting();
-
-  EXPECT_TRUE(visible);
-  EXPECT_TRUE(profile_->GetPrefs()->GetBoolean(prefs::kNtpToolChipsVisible));
-}
-
 #if !BUILDFLAG(IS_ANDROID)
 TEST_F(NewTabPageHandlerTest, ShowWebstoreToast) {
   profile_->GetPrefs()->SetInteger(prefs::kSeedColorChangeCount, 1);
@@ -1996,3 +2010,54 @@ TEST_F(NewTabPageHandlerTest, RealboxContextMenuAnimation) {
         "Omnibox.ContextMenu.AnimationShown.NTP", false, 2);
   }
 }
+
+#if BUILDFLAG(IS_ANDROID)
+TEST_F(NewTabPageHandlerTest, OnColorProviderChangedUpdatesAndDeduplicates) {
+  new_tab_page::mojom::ThemePtr theme;
+  EXPECT_CALL(mock_page_, SetTheme)
+      .Times(1)
+      .WillOnce([&theme](new_tab_page::mojom::ThemePtr arg) {
+        theme = std::move(arg);
+      });
+  ON_CALL(mock_theme_service_, GetUserColor())
+      .WillByDefault(testing::Return(SkColorSetRGB(0xFF, 0x80, 0x00)));
+  mock_color_provider_source_.SetColor(kColorNewTabPageBackground,
+                                       SkColorSetRGB(0x4F, 0x36, 0x25));
+  mock_color_provider_source_.SetColor(kColorNewTabPageLogo,
+                                       SkColorSetRGB(0xFF, 0xB7, 0x87));
+  mock_color_provider_source_.SetColor(
+      kColorNewTabPageMostVisitedTileBackground,
+      SkColorSetRGB(0x36, 0x21, 0x12));
+
+  // ColorProvider change triggers a SetTheme() IPC with the updated colors.
+  mock_color_provider_source_.NotifyColorProviderChanged();
+  mock_page_.FlushForTesting();
+  ASSERT_TRUE(theme);
+  EXPECT_EQ(SkColorSetRGB(0x4F, 0x36, 0x25), theme->background_color);
+  EXPECT_EQ(SkColorSetRGB(0xFF, 0xB7, 0x87), theme->logo_color);
+  ASSERT_TRUE(theme->most_visited);
+  EXPECT_EQ(SkColorSetRGB(0x36, 0x21, 0x12),
+            theme->most_visited->background_color);
+  testing::Mock::VerifyAndClearExpectations(&mock_page_);
+
+  // A subsequent ThemeService notification with identical colors is suppressed.
+  EXPECT_CALL(mock_page_, SetTheme).Times(0);
+  theme_service_observer_->OnThemeChanged();
+  mock_page_.FlushForTesting();
+  testing::Mock::VerifyAndClearExpectations(&mock_page_);
+
+  // A further ColorProvider change with different colors sends a new IPC.
+  theme.reset();
+  EXPECT_CALL(mock_page_, SetTheme)
+      .Times(1)
+      .WillOnce([&theme](new_tab_page::mojom::ThemePtr arg) {
+        theme = std::move(arg);
+      });
+  mock_color_provider_source_.SetColor(kColorNewTabPageBackground,
+                                       SkColorSetRGB(0x11, 0x22, 0x33));
+  mock_color_provider_source_.NotifyColorProviderChanged();
+  mock_page_.FlushForTesting();
+  ASSERT_TRUE(theme);
+  EXPECT_EQ(SkColorSetRGB(0x11, 0x22, 0x33), theme->background_color);
+}
+#endif  // BUILDFLAG(IS_ANDROID)

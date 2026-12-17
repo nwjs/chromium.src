@@ -26,6 +26,7 @@ import static org.mockito.Mockito.when;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup.MarginLayoutParams;
 import android.view.ViewStub;
@@ -71,18 +72,22 @@ import org.chromium.chrome.browser.ActivityTabProvider;
 import org.chromium.chrome.browser.ActivityTabProvider.ActivityTabTabObserver;
 import org.chromium.chrome.browser.actor.ActorKeyedService;
 import org.chromium.chrome.browser.actor.ActorKeyedServiceFactory;
+import org.chromium.chrome.browser.actor.ui.ActorUiTabController;
 import org.chromium.chrome.browser.back_press.BackPressManager;
 import org.chromium.chrome.browser.bookmarks.BookmarkModel;
 import org.chromium.chrome.browser.bookmarks.TabBookmarker;
 import org.chromium.chrome.browser.browser_controls.BottomControlsStacker;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsSizer;
+import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
 import org.chromium.chrome.browser.browser_controls.BrowserStateBrowserControlsVisibilityDelegate;
 import org.chromium.chrome.browser.browser_controls.TopControlsStacker;
+import org.chromium.chrome.browser.browser_controls.TopControlsStacker.TopControlType;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
 import org.chromium.chrome.browser.compositor.layouts.LayoutManagerImpl;
 import org.chromium.chrome.browser.compositor.overlay_panel.OverlayPanelManager;
 import org.chromium.chrome.browser.data_sharing.DataSharingTabManager;
+import org.chromium.chrome.browser.download.items.OfflineContentAggregatorFactory;
 import org.chromium.chrome.browser.ephemeraltab.EphemeralTabCoordinator;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.findinpage.FindToolbarManager;
@@ -190,6 +195,7 @@ import org.chromium.components.favicon.LargeIconBridgeJni;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.FeatureConstants;
 import org.chromium.components.feature_engagement.Tracker;
+import org.chromium.components.offline_items_collection.OfflineContentProvider;
 import org.chromium.components.omnibox.AutocompleteInput;
 import org.chromium.components.omnibox.OmniboxFeatureList;
 import org.chromium.components.omnibox.OmniboxFocusReason;
@@ -230,7 +236,7 @@ import java.util.function.Supplier;
 })
 @DisableFeatures({
     SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS,
-    SigninFeatures.SIGNIN_LEVEL_UP_BUTTON
+    SigninFeatures.ENABLE_ACCOUNT_MENU
 })
 public class ToolbarManagerUnitTest {
 
@@ -315,12 +321,10 @@ public class ToolbarManagerUnitTest {
     @Mock private TabModel mIncognitoTabModel;
     @Mock private Profile mIncognitoProfile;
     @Mock private SubscriptionEligibilityService mSubscriptionEligibilityService;
-    @Mock private ButtonDataProvider mIdentityDiscProvider;
     @Mock private ButtonDataProvider mAdaptiveButtonProvider;
     @Mock private HubManager mHubManager;
     @Mock private TabCreator mTabCreator;
 
-    @Captor private ArgumentCaptor<ButtonDataObserver> mIdentityDiscObserverCaptor;
     @Captor private ArgumentCaptor<ButtonDataObserver> mAdaptiveButtonObserverCaptor;
 
     private List<ButtonDataProvider> mButtonDataProviders;
@@ -340,6 +344,7 @@ public class ToolbarManagerUnitTest {
         ActorKeyedServiceFactory.setForTesting(mActorKeyedService);
         GlicKeyedServiceFactory.setForTesting(mGlicKeyedService);
         GlicEnabling.setEnabledForTesting(true);
+        ActorUiTabController.setActorUiSupportedForTesting(true);
         ComposeboxQueryControllerBridge.setInstanceForTesting(null);
         ComposeboxQueryControllerBridgeJni.setInstanceForTesting(mComposeboxBridgeJni);
         ChromeAutocompleteSchemeClassifierJni.setInstanceForTesting(
@@ -354,7 +359,7 @@ public class ToolbarManagerUnitTest {
                 mPictureInPictureBridgeNatives);
         PaintPreviewTabServiceFactoryJni.setInstanceForTesting(
                 mPaintPreviewTabServiceFactoryNatives);
-        when(mPaintPreviewTabServiceFactoryNatives.getServiceInstanceForCurrentProfile())
+        when(mPaintPreviewTabServiceFactoryNatives.getServiceInstanceForProfile(any()))
                 .thenReturn(null);
         LocationBarModelJni.setInstanceForTesting(mLocationBarModelNatives);
         when(mLocationBarModelNatives.init(any())).thenReturn(mNativeLocationBarModelAndroid);
@@ -442,11 +447,10 @@ public class ToolbarManagerUnitTest {
         mActivityTabProvider = new ActivityTabProvider();
         mActivityTabProvider.setForTesting(mTab);
 
-        mButtonDataProviders = List.of(mIdentityDiscProvider, mAdaptiveButtonProvider);
+        mButtonDataProviders = List.of(mAdaptiveButtonProvider);
 
         mToolbarManager = createToolbarManager(LazyOneshotSupplier.fromValue(mFindToolbarManager));
 
-        verify(mIdentityDiscProvider).addObserver(mIdentityDiscObserverCaptor.capture());
         verify(mAdaptiveButtonProvider).addObserver(mAdaptiveButtonObserverCaptor.capture());
 
         RobolectricUtil.runAllBackgroundAndUi();
@@ -875,26 +879,23 @@ public class ToolbarManagerUnitTest {
 
     @Test
     @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
-    @EnableFeatures(SigninFeatures.SIGNIN_LEVEL_UP_BUTTON)
-    public void testNtpOptionalButtonHidden_whenSignInLevelUpEnabled() {
-        Tab ntpTab = mockTab(/* isNtp= */ true);
-        mActivityTabProvider.setForTesting(ntpTab);
+    public void testToolbarOptionalButton_shownOnWebPage_hiddenOnNtp_whenBottomBarDisabled() {
+        Tab webTab = mockTab(/* isNtp= */ false);
+        mActivityTabProvider.setForTesting(webTab);
 
-        ButtonDataImpl identityDiskData =
+        ButtonDataImpl shareButtonData =
                 new ButtonDataImpl(
                         /* canShow= */ true,
                         /* isEnabled= */ true,
                         new ButtonSpec.Builder(
                                         /* drawable= */ null,
-                                        /* contentDescription= */ "Identity Disk",
+                                        /* contentDescription= */ "Share",
                                         /* supportsTinting= */ false)
-                                .setButtonVariant(AdaptiveToolbarButtonVariant.UNKNOWN)
-                                .setIdentityDiscConfig(
-                                        /* isIdentityDisc= */ true, /* hasAiTierRing= */ false)
+                                .setButtonVariant(AdaptiveToolbarButtonVariant.SHARE)
                                 .build());
-        when(mIdentityDiscProvider.get(ntpTab)).thenReturn(identityDiskData);
+        when(mAdaptiveButtonProvider.get(webTab)).thenReturn(shareButtonData);
 
-        mIdentityDiscObserverCaptor.getValue().buttonDataChanged(true);
+        mAdaptiveButtonObserverCaptor.getValue().buttonDataChanged(true);
         RobolectricUtil.runAllBackgroundAndUi();
 
         AppCompatActivity activity = mActivityController.get();
@@ -902,43 +903,25 @@ public class ToolbarManagerUnitTest {
         View toolbarButton =
                 toolbar.findViewById(R.id.toolbar_buttons)
                         .findViewById(R.id.optional_toolbar_button_container);
+        assertNotNull(toolbarButton);
+        assertEquals(View.VISIBLE, toolbarButton.getVisibility());
+
+        Tab ntpTab = mockTab(/* isNtp= */ true);
+        when(mAdaptiveButtonProvider.get(ntpTab)).thenReturn(shareButtonData);
+
+        mActivityTabProvider.setForTesting(ntpTab);
+        mAdaptiveButtonObserverCaptor.getValue().buttonDataChanged(true);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        toolbarButton =
+                toolbar.findViewById(R.id.toolbar_buttons)
+                        .findViewById(R.id.optional_toolbar_button_container);
         assertTrue(toolbarButton == null || toolbarButton.getVisibility() == View.GONE);
     }
 
     @Test
     @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
-    @DisableFeatures(SigninFeatures.SIGNIN_LEVEL_UP_BUTTON)
-    public void testLocationBarOptionalButtonHidden_whenIdentityDisk() {
-        Tab webTab = mockTab(/* isNtp= */ false);
-        mActivityTabProvider.setForTesting(webTab);
-
-        ButtonDataImpl identityDiskData =
-                new ButtonDataImpl(
-                        /* canShow= */ true,
-                        /* isEnabled= */ true,
-                        new ButtonSpec.Builder(
-                                        /* drawable= */ null,
-                                        /* contentDescription= */ "Identity Disk",
-                                        /* supportsTinting= */ false)
-                                .setButtonVariant(AdaptiveToolbarButtonVariant.UNKNOWN)
-                                .setIdentityDiscConfig(
-                                        /* isIdentityDisc= */ true, /* hasAiTierRing= */ false)
-                                .build());
-        when(mIdentityDiscProvider.get(webTab)).thenReturn(identityDiskData);
-
-        mIdentityDiscObserverCaptor.getValue().buttonDataChanged(true);
-        RobolectricUtil.runAllBackgroundAndUi();
-
-        AppCompatActivity activity = mActivityController.get();
-        View locationBar = activity.findViewById(R.id.location_bar);
-        View locationBarButton = locationBar.findViewById(R.id.optional_button);
-        assertTrue(locationBarButton == null || locationBarButton.getVisibility() == View.GONE);
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
-    @DisableFeatures(SigninFeatures.SIGNIN_LEVEL_UP_BUTTON)
-    public void testToolbarOptionalButtonHidden_whenBottomBarEnabled_andNotIdentityDisk() {
+    public void testToolbarOptionalButtonHidden_onNtp_whenBottomBarEnabled() {
         Tab ntpTab = mockTab(/* isNtp= */ true);
         mActivityTabProvider.setForTesting(ntpTab);
 
@@ -966,39 +949,7 @@ public class ToolbarManagerUnitTest {
     }
 
     @Test
-    @EnableFeatures({ChromeFeatureList.ANDROID_BOTTOM_BAR, SigninFeatures.SIGNIN_LEVEL_UP_BUTTON})
-    public void testToolbarOptionalButtonHidden_whenBottomBarEnabled_andSignInLevelUpEnabled() {
-        Tab ntpTab = mockTab(/* isNtp= */ true);
-        mActivityTabProvider.setForTesting(ntpTab);
-
-        ButtonDataImpl identityDiskData =
-                new ButtonDataImpl(
-                        /* canShow= */ true,
-                        /* isEnabled= */ true,
-                        new ButtonSpec.Builder(
-                                        /* drawable= */ null,
-                                        /* contentDescription= */ "Identity Disk",
-                                        /* supportsTinting= */ false)
-                                .setButtonVariant(AdaptiveToolbarButtonVariant.UNKNOWN)
-                                .setIdentityDiscConfig(
-                                        /* isIdentityDisc= */ true, /* hasAiTierRing= */ false)
-                                .build());
-        when(mIdentityDiscProvider.get(ntpTab)).thenReturn(identityDiskData);
-
-        mIdentityDiscObserverCaptor.getValue().buttonDataChanged(true);
-        RobolectricUtil.runAllBackgroundAndUi();
-
-        AppCompatActivity activity = mActivityController.get();
-        View toolbar = activity.findViewById(R.id.toolbar);
-        View toolbarButton =
-                toolbar.findViewById(R.id.toolbar_buttons)
-                        .findViewById(R.id.optional_toolbar_button_container);
-        assertTrue(toolbarButton == null || toolbarButton.getVisibility() == View.GONE);
-    }
-
-    @Test
     @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
-    @DisableFeatures(SigninFeatures.SIGNIN_LEVEL_UP_BUTTON)
     public void testMutualExclusion_bothOptionalButtonsNeverVisibleSimultaneously() {
         Tab webTab = mockTab(/* isNtp= */ false);
         mActivityTabProvider.setForTesting(webTab);
@@ -1033,7 +984,6 @@ public class ToolbarManagerUnitTest {
 
     @Test
     @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
-    @DisableFeatures(SigninFeatures.SIGNIN_LEVEL_UP_BUTTON)
     public void testTransition_WebPageToNtp_optionalButtonsUpdate() {
         Tab webTab = mockTab(/* isNtp= */ false);
         mActivityTabProvider.setForTesting(webTab);
@@ -1065,23 +1015,9 @@ public class ToolbarManagerUnitTest {
         assertTrue(toolbarButton == null || toolbarButton.getVisibility() == View.GONE);
 
         Tab ntpTab = mockTab(/* isNtp= */ true);
-        ButtonDataImpl identityDiskData =
-                new ButtonDataImpl(
-                        /* canShow= */ true,
-                        /* isEnabled= */ true,
-                        new ButtonSpec.Builder(
-                                        /* drawable= */ null,
-                                        /* contentDescription= */ "Identity Disk",
-                                        /* supportsTinting= */ false)
-                                .setButtonVariant(AdaptiveToolbarButtonVariant.UNKNOWN)
-                                .setIdentityDiscConfig(
-                                        /* isIdentityDisc= */ true, /* hasAiTierRing= */ false)
-                                .build());
-        when(mIdentityDiscProvider.get(ntpTab)).thenReturn(identityDiskData);
-        when(mAdaptiveButtonProvider.get(ntpTab)).thenReturn(null);
+        when(mAdaptiveButtonProvider.get(ntpTab)).thenReturn(shareButtonData);
 
         mActivityTabProvider.setForTesting(ntpTab);
-        mIdentityDiscObserverCaptor.getValue().buttonDataChanged(true);
         mAdaptiveButtonObserverCaptor.getValue().buttonDataChanged(true);
         RobolectricUtil.runAllBackgroundAndUi();
 
@@ -1091,32 +1027,28 @@ public class ToolbarManagerUnitTest {
                         .findViewById(R.id.optional_toolbar_button_container);
 
         assertTrue(locationBarButton == null || locationBarButton.getVisibility() == View.GONE);
-        assertNotNull(toolbarButton);
-        assertEquals(View.VISIBLE, toolbarButton.getVisibility());
+        assertTrue(toolbarButton == null || toolbarButton.getVisibility() == View.GONE);
     }
 
     @Test
     @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
-    @DisableFeatures(SigninFeatures.SIGNIN_LEVEL_UP_BUTTON)
     public void testTransition_NtpToWebPage_optionalButtonsUpdate() {
         Tab ntpTab = mockTab(/* isNtp= */ true);
         mActivityTabProvider.setForTesting(ntpTab);
 
-        ButtonDataImpl identityDiskData =
+        ButtonDataImpl shareButtonData =
                 new ButtonDataImpl(
                         /* canShow= */ true,
                         /* isEnabled= */ true,
                         new ButtonSpec.Builder(
                                         /* drawable= */ null,
-                                        /* contentDescription= */ "Identity Disk",
+                                        /* contentDescription= */ "Share",
                                         /* supportsTinting= */ false)
-                                .setButtonVariant(AdaptiveToolbarButtonVariant.UNKNOWN)
-                                .setIdentityDiscConfig(
-                                        /* isIdentityDisc= */ true, /* hasAiTierRing= */ false)
+                                .setButtonVariant(AdaptiveToolbarButtonVariant.SHARE)
                                 .build());
-        when(mIdentityDiscProvider.get(ntpTab)).thenReturn(identityDiskData);
+        when(mAdaptiveButtonProvider.get(ntpTab)).thenReturn(shareButtonData);
 
-        mIdentityDiscObserverCaptor.getValue().buttonDataChanged(true);
+        mAdaptiveButtonObserverCaptor.getValue().buttonDataChanged(true);
         RobolectricUtil.runAllBackgroundAndUi();
 
         AppCompatActivity activity = mActivityController.get();
@@ -1126,15 +1058,14 @@ public class ToolbarManagerUnitTest {
         View toolbarButton =
                 toolbar.findViewById(R.id.toolbar_buttons)
                         .findViewById(R.id.optional_toolbar_button_container);
-        assertNotNull(toolbarButton);
-        assertEquals(View.VISIBLE, toolbarButton.getVisibility());
+        assertTrue(toolbarButton == null || toolbarButton.getVisibility() == View.GONE);
         assertTrue(locationBarButton == null || locationBarButton.getVisibility() == View.GONE);
 
         Tab webTab = mockTab(/* isNtp= */ false);
-        when(mIdentityDiscProvider.get(webTab)).thenReturn(identityDiskData);
+        when(mAdaptiveButtonProvider.get(webTab)).thenReturn(shareButtonData);
 
         mActivityTabProvider.setForTesting(webTab);
-        mIdentityDiscObserverCaptor.getValue().buttonDataChanged(true);
+        mAdaptiveButtonObserverCaptor.getValue().buttonDataChanged(true);
         RobolectricUtil.runAllBackgroundAndUi();
 
         locationBarButton = locationBar.findViewById(R.id.optional_button);
@@ -1142,8 +1073,9 @@ public class ToolbarManagerUnitTest {
                 toolbar.findViewById(R.id.toolbar_buttons)
                         .findViewById(R.id.optional_toolbar_button_container);
 
+        assertNotNull(locationBarButton);
+        assertEquals(View.VISIBLE, locationBarButton.getVisibility());
         assertTrue(toolbarButton == null || toolbarButton.getVisibility() == View.GONE);
-        assertTrue(locationBarButton == null || locationBarButton.getVisibility() == View.GONE);
     }
 
     @Test
@@ -1669,5 +1601,208 @@ public class ToolbarManagerUnitTest {
         Tab webTab = mockTab(/* isNtp= */ false);
         mActivityTabProvider.setForTesting(webTab);
         RobolectricUtil.runAllBackgroundAndUi();
+    }
+
+    @Test
+    @Config(sdk = Build.VERSION_CODES.R)
+    @EnableFeatures(ChromeFeatureList.EDGE_TO_EDGE_TOP_INSET + ":enable_top_edge_to_edge/true")
+    public void testControlContainerTopMargin_TopScalpNonScrollableAndScrollable() {
+        int statusBarHeight = 60;
+        int toolbarHeight = 56;
+        BrowserControlsStateProvider.Observer observer =
+                mToolbarManager.getBrowserControlsObserverForTesting();
+        MarginLayoutParams layoutParams = (MarginLayoutParams) mControlContainer.getLayoutParams();
+        assertEquals(0, layoutParams.topMargin);
+
+        // Non-scrollable TOP_SCALP (minHeight == statusBarHeight) at ControlsPosition.TOP:
+        // onTopControlsHeightChanged updates topMargin even without onControlsOffsetChanged.
+        when(mControlsSizer.getControlsPosition()).thenReturn(ControlsPosition.TOP);
+        when(mTopControlsStacker.getHeightFromLayerToTop(TopControlType.TABSTRIP))
+                .thenReturn(statusBarHeight);
+        observer.onTopControlsHeightChanged(statusBarHeight + toolbarHeight, statusBarHeight);
+        assertEquals(statusBarHeight, layoutParams.topMargin);
+
+        // Reset via hidden TOP_SCALP (e.g., customized-background NTP where topMargin becomes 0).
+        when(mTopControlsStacker.getHeightFromLayerToTop(TopControlType.TABSTRIP)).thenReturn(0);
+        observer.onTopControlsHeightChanged(toolbarHeight, 0);
+        assertEquals(0, layoutParams.topMargin);
+
+        // Scrollable TOP_SCALP (minHeight == 0, e.g., switching from customized-background NTP to
+        // a viewport-fit=cover web tab where offsets stay 0 and onControlsOffsetChanged does not
+        // fire): onTopControlsHeightChanged updates topMargin to statusBarHeight.
+        when(mTopControlsStacker.getHeightFromLayerToTop(TopControlType.TABSTRIP))
+                .thenReturn(statusBarHeight);
+        observer.onTopControlsHeightChanged(statusBarHeight + toolbarHeight, 0);
+        assertEquals(statusBarHeight, layoutParams.topMargin);
+
+        // Scrolled web page (topOffset == -30): onControlsOffsetChanged keeps topMargin anchored
+        // at statusBarHeight.
+        observer.onControlsOffsetChanged(
+                /* topOffset= */ -30,
+                /* topControlsMinHeightOffset= */ 0,
+                /* topControlsMinHeightChanged= */ false,
+                /* bottomOffset= */ 0,
+                /* bottomControlsMinHeightOffset= */ 0,
+                /* bottomControlsMinHeightChanged= */ false,
+                /* requestNewFrame= */ false,
+                /* isVisibilityForced= */ false);
+        assertEquals(statusBarHeight, layoutParams.topMargin);
+
+        // Animated height change (e.g., status indicator sliding in below TOP_SCALP):
+        // onTopControlsHeightChanged defers the margin update until onControlsOffsetChanged
+        // delivers animation frames so the visible toolbar does not jump prematurely.
+        int statusIndicatorHeight = 24;
+        int combinedHeight = statusBarHeight + statusIndicatorHeight;
+        when(mControlsSizer.shouldAnimateBrowserControlsHeightChanges()).thenReturn(true);
+        when(mTopControlsStacker.getHeightFromLayerToTop(TopControlType.TABSTRIP))
+                .thenReturn(combinedHeight);
+        observer.onTopControlsHeightChanged(combinedHeight + toolbarHeight, combinedHeight);
+        assertEquals(statusBarHeight, layoutParams.topMargin);
+
+        observer.onControlsOffsetChanged(
+                /* topOffset= */ 0,
+                /* topControlsMinHeightOffset= */ combinedHeight,
+                /* topControlsMinHeightChanged= */ true,
+                /* bottomOffset= */ 0,
+                /* bottomControlsMinHeightOffset= */ 0,
+                /* bottomControlsMinHeightChanged= */ false,
+                /* requestNewFrame= */ false,
+                /* isVisibilityForced= */ false);
+        assertEquals(combinedHeight, layoutParams.topMargin);
+        when(mControlsSizer.shouldAnimateBrowserControlsHeightChanges()).thenReturn(false);
+    }
+
+    @Test
+    @Config(sdk = Build.VERSION_CODES.R)
+    @EnableFeatures(ChromeFeatureList.EDGE_TO_EDGE_TOP_INSET + ":enable_top_edge_to_edge/true")
+    public void testControlContainerTopMargin_TopScalpHiddenAndBottomControlsPosition() {
+        int statusBarHeight = 60;
+        int toolbarHeight = 56;
+        BrowserControlsStateProvider.Observer observer =
+                mToolbarManager.getBrowserControlsObserverForTesting();
+        MarginLayoutParams layoutParams = (MarginLayoutParams) mControlContainer.getLayoutParams();
+
+        // Start with visible TOP_SCALP at ControlsPosition.TOP.
+        when(mControlsSizer.getControlsPosition()).thenReturn(ControlsPosition.TOP);
+        when(mTopControlsStacker.getHeightFromLayerToTop(TopControlType.TABSTRIP))
+                .thenReturn(statusBarHeight);
+        observer.onTopControlsHeightChanged(statusBarHeight + toolbarHeight, 0);
+        assertEquals(statusBarHeight, layoutParams.topMargin);
+
+        // Hidden TOP_SCALP (customized-background NTP / fullscreen / bottom split-screen).
+        when(mTopControlsStacker.getHeightFromLayerToTop(TopControlType.TABSTRIP)).thenReturn(0);
+        observer.onTopControlsHeightChanged(toolbarHeight, 0);
+        assertEquals(0, layoutParams.topMargin);
+
+        // Restore visible TOP_SCALP.
+        when(mTopControlsStacker.getHeightFromLayerToTop(TopControlType.TABSTRIP))
+                .thenReturn(statusBarHeight);
+        observer.onTopControlsHeightChanged(statusBarHeight + toolbarHeight, 0);
+        assertEquals(statusBarHeight, layoutParams.topMargin);
+
+        // Animated switch ControlsPosition.TOP -> ControlsPosition.BOTTOM (where
+        // onControlsOffsetChanged is skipped): onTopControlsHeightChanged defers while animating,
+        // and onControlsPositionChanged updates topMargin to 0.
+        when(mControlsSizer.shouldAnimateBrowserControlsHeightChanges()).thenReturn(true);
+        when(mControlsSizer.getControlsPosition()).thenReturn(ControlsPosition.BOTTOM);
+        observer.onTopControlsHeightChanged(statusBarHeight, statusBarHeight);
+        assertEquals(statusBarHeight, layoutParams.topMargin);
+        observer.onControlsPositionChanged(ControlsPosition.BOTTOM);
+        assertEquals(0, layoutParams.topMargin);
+
+        // Non-animated height changes while at ControlsPosition.BOTTOM must keep topMargin == 0.
+        when(mControlsSizer.shouldAnimateBrowserControlsHeightChanges()).thenReturn(false);
+        observer.onTopControlsHeightChanged(statusBarHeight, statusBarHeight);
+        assertEquals(0, layoutParams.topMargin);
+
+        // Animated switch ControlsPosition.BOTTOM -> ControlsPosition.TOP without
+        // onControlsOffsetChanged: onTopControlsHeightChanged defers while animating, and
+        // onControlsPositionChanged updates topMargin to statusBarHeight.
+        when(mControlsSizer.shouldAnimateBrowserControlsHeightChanges()).thenReturn(true);
+        when(mControlsSizer.getControlsPosition()).thenReturn(ControlsPosition.TOP);
+        observer.onTopControlsHeightChanged(statusBarHeight + toolbarHeight, statusBarHeight);
+        assertEquals(0, layoutParams.topMargin);
+        observer.onControlsPositionChanged(ControlsPosition.TOP);
+        assertEquals(statusBarHeight, layoutParams.topMargin);
+        when(mControlsSizer.shouldAnimateBrowserControlsHeightChanges()).thenReturn(false);
+    }
+
+    @Test
+    @Config(sdk = Build.VERSION_CODES.R)
+    @DisableFeatures(ChromeFeatureList.EDGE_TO_EDGE_TOP_INSET)
+    public void testControlContainerTopMargin_TopScalpFlagDisabled() {
+        verifyControlContainerTopMarginOnlyUpdatesOnOffsetChanged();
+    }
+
+    @Test
+    @Config(sdk = Build.VERSION_CODES.R)
+    @EnableFeatures(ChromeFeatureList.EDGE_TO_EDGE_TOP_INSET + ":enable_top_edge_to_edge/false")
+    public void testControlContainerTopMargin_RefactorOnlyArmDisabled() {
+        verifyControlContainerTopMarginOnlyUpdatesOnOffsetChanged();
+    }
+
+    @Test
+    @Config(qualifiers = "sw600dp")
+    @EnableFeatures({
+        ChromeFeatureList.DOWNLOAD_TOOLBAR_BUTTON_FOR_DESKTOP,
+        ChromeFeatureList.ANDROID_TOOLBAR_CAPTURE_ON_DESKTOP
+    })
+    public void testDownloadToolbarButtonSetup_tabletToolbar() {
+        OfflineContentProvider provider = mock(OfflineContentProvider.class);
+        OfflineContentAggregatorFactory.setOfflineContentProviderForTests(provider);
+
+        mToolbarManager.destroy();
+        DeviceInfo.setIsDesktopForTesting(true);
+        mToolbarManager = createToolbarManager(LazyOneshotSupplier.fromValue(mFindToolbarManager));
+
+        verify(provider).addObserver(any());
+    }
+
+    @Test
+    @EnableFeatures({
+        ChromeFeatureList.DOWNLOAD_TOOLBAR_BUTTON_FOR_DESKTOP,
+        ChromeFeatureList.ANDROID_TOOLBAR_CAPTURE_ON_DESKTOP
+    })
+    public void testDownloadToolbarButtonSetup_nonTabletToolbarSkipped() {
+        OfflineContentProvider provider = mock(OfflineContentProvider.class);
+        OfflineContentAggregatorFactory.setOfflineContentProviderForTests(provider);
+
+        mToolbarManager.destroy();
+        DeviceInfo.setIsDesktopForTesting(true);
+        mToolbarManager = createToolbarManager(LazyOneshotSupplier.fromValue(mFindToolbarManager));
+
+        verify(provider, never()).addObserver(any());
+    }
+
+    private void verifyControlContainerTopMarginOnlyUpdatesOnOffsetChanged() {
+        int statusBarHeight = 60;
+        int toolbarHeight = 56;
+        BrowserControlsStateProvider.Observer observer =
+                mToolbarManager.getBrowserControlsObserverForTesting();
+        MarginLayoutParams layoutParams = (MarginLayoutParams) mControlContainer.getLayoutParams();
+
+        when(mControlsSizer.getControlsPosition()).thenReturn(ControlsPosition.TOP);
+        when(mTopControlsStacker.getHeightFromLayerToTop(TopControlType.TABSTRIP))
+                .thenReturn(statusBarHeight);
+
+        // When EdgeToEdgeUtils.isTopEdgeToEdgeEnabled() is false, height and position changes do
+        // not update topMargin.
+        observer.onTopControlsHeightChanged(statusBarHeight + toolbarHeight, statusBarHeight);
+        assertEquals(0, layoutParams.topMargin);
+
+        observer.onControlsPositionChanged(ControlsPosition.TOP);
+        assertEquals(0, layoutParams.topMargin);
+
+        // onControlsOffsetChanged continues to update topMargin as before.
+        observer.onControlsOffsetChanged(
+                /* topOffset= */ 0,
+                /* topControlsMinHeightOffset= */ statusBarHeight,
+                /* topControlsMinHeightChanged= */ true,
+                /* bottomOffset= */ 0,
+                /* bottomControlsMinHeightOffset= */ 0,
+                /* bottomControlsMinHeightChanged= */ false,
+                /* requestNewFrame= */ false,
+                /* isVisibilityForced= */ false);
+        assertEquals(statusBarHeight, layoutParams.topMargin);
     }
 }

@@ -74,7 +74,6 @@
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
-#include "components/privacy_sandbox/privacy_sandbox_prefs.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/network_service_instance.h"
@@ -518,7 +517,9 @@ bool GetHttpCacheBackendResetParam(
 
 ProfileNetworkContextService::ProfileNetworkContextService(Profile* profile)
     : profile_(profile),
-      proxy_config_monitor_(std::make_unique<ProxyConfigMonitor>(profile)) {
+      proxy_config_monitor_(std::make_unique<ProxyConfigMonitor>(
+          profile,
+          /*record_affiliation_metrics=*/profile->IsRegularProfile())) {
   TRACE_EVENT0("startup", "ProfileNetworkContextService::ctor");
   PrefService* profile_prefs = profile->GetPrefs();
   quic_allowed_.Init(prefs::kQuicAllowed, profile_prefs,

@@ -5,7 +5,6 @@
 #include "chrome/browser/ash/system_web_apps/apps/personalization_app/personalization_app_utils.h"
 
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -15,9 +14,9 @@
 #include "ash/constants/generative_ai_country_restrictions.h"
 #include "ash/webui/personalization_app/personalization_app_ui.h"
 #include "base/base64.h"
+#include "base/check_deref.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/i18n/language_tag.h"
-#include "base/i18n/tag_converters.h"
 #include "base/logging.h"
 #include "base/strings/strcat.h"
 #include "chrome/browser/ash/login/demo_mode/demo_session.h"
@@ -28,13 +27,13 @@
 #include "chrome/browser/ash/system_web_apps/apps/personalization_app/personalization_app_user_provider_impl.h"
 #include "chrome/browser/ash/system_web_apps/apps/personalization_app/personalization_app_wallpaper_provider_impl.h"
 #include "chrome/browser/ash/wallpaper_handlers/wallpaper_fetcher_delegate.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/demo_mode/utils/demo_session_utils.h"
 #include "chromeos/ash/components/manta/manta_service_provider.h"
 #include "components/account_id/account_id.h"
+#include "components/application_locale_storage/application_locale_storage.h"
 #include "components/manta/manta_service.h"
 #include "components/user_manager/user.h"
 #include "components/user_manager/user_manager.h"
@@ -64,21 +63,12 @@ constexpr auto kSeaPenTextInputSupportedLanguages =
                                               "nl", "it", "sv", "nb", "da",
                                               "fi", "pt"});
 
-// Returns country code in the format of lowercase ISO 3166-1 alpha-2.
-// Example: us, br, in.
-std::optional<std::string> GetCountryCode() {
-  if (g_browser_process == nullptr ||
-      g_browser_process->variations_service() == nullptr) {
-    return std::nullopt;
-  }
-  return g_browser_process->variations_service()->GetLatestCountry();
-}
-
 }  // namespace
 
 std::unique_ptr<content::WebUIController> CreatePersonalizationAppUI(
     PrefService* local_state,
     const ApplicationLocaleStorage* application_locale_storage,
+    const variations::VariationsService& variations_service,
     scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
     content::WebUI* web_ui,
     const GURL& url,
@@ -104,7 +94,8 @@ std::unique_ptr<content::WebUIController> CreatePersonalizationAppUI(
       std::make_unique<wallpaper_handlers::WallpaperFetcherDelegateImpl>(
           application_locale_storage, std::move(shared_url_loader_factory)),
       manta_service);
-  return std::make_unique<ash::personalization_app::PersonalizationAppUI>(
+  return std::make_unique<PersonalizationAppUI>(
+      CHECK_DEREF(application_locale_storage).GetTag(), variations_service,
       web_ui, std::move(ambient_provider),
       std::move(keyboard_backlight_provider), std::move(sea_pen_provider),
       std::move(theme_provider), std::move(user_provider),
@@ -153,14 +144,14 @@ bool IsSystemInSupportedLanguage(
   return language == "en";
 }
 
-bool IsEligibleForSeaPen(Profile* profile) {
+bool IsEligibleForSeaPen(
+    const variations::VariationsService& variations_service,
+    Profile* profile) {
   if (!IsAllowedToInstallSeaPen(profile)) {
     return false;
   }
 
-  std::optional<std::string> country_code = GetCountryCode();
-  if (!country_code.has_value() ||
-      !ash::IsGenerativeAiAllowedForCountry(country_code.value())) {
+  if (!IsGenerativeAiAllowedForCountry(variations_service.GetLatestCountry())) {
     return false;
   }
 
@@ -247,8 +238,10 @@ bool IsManagedSeaPenVcBackgroundFeedbackEnabled(Profile* profile) {
          static_cast<int>(ManagedSeaPenSettings::kAllowed);
 }
 
-bool IsEligibleForSeaPenTextInput(Profile* profile,
-                                  std::string_view application_locale) {
+bool IsEligibleForSeaPenTextInput(
+    const base::i18n::LanguageTag& application_locale,
+    const variations::VariationsService& variations_service,
+    Profile* profile) {
   if (!profile) {
     LOG(ERROR) << __func__ << " no profile";
     return false;
@@ -258,15 +251,12 @@ bool IsEligibleForSeaPenTextInput(Profile* profile,
     DVLOG(1) << __func__ << " SeaPenTextInput disabled";
     return false;
   }
-  const std::optional<base::i18n::LanguageTag> application_locale_tag =
-      base::i18n::GetLanguageTagFromString(application_locale);
-  if (!application_locale_tag ||
-      !IsSystemInSupportedLanguage(*application_locale_tag)) {
+  if (!IsSystemInSupportedLanguage(application_locale)) {
     // The feature only supports a limited number of languages.
     DVLOG(1) << __func__ << " system not in supported language";
     return false;
   }
-  return IsEligibleForSeaPen(profile) &&
+  return IsEligibleForSeaPen(variations_service, profile) &&
          CanAccessMantaFeaturesWithoutMinorRestrictions(profile);
 }
 

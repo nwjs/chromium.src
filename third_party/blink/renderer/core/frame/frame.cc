@@ -33,6 +33,7 @@
 #include <memory>
 
 #include "base/metrics/histogram_functions.h"
+#include "base/no_destructor.h"
 #include "base/strings/strcat.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/frame/frame.mojom-blink.h"
@@ -269,9 +270,9 @@ HTMLFrameOwnerElement* Frame::DeprecatedLocalOwner() const {
 }
 
 static ChromeClient& GetEmptyChromeClient() {
-  DEFINE_STATIC_LOCAL(Persistent<EmptyChromeClient>, client,
-                      (MakeGarbageCollected<EmptyChromeClient>()));
-  return *client;
+  static base::NoDestructor<Persistent<EmptyChromeClient>> client(
+      MakeGarbageCollected<EmptyChromeClient>());
+  return **client;
 }
 
 ChromeClient& Frame::GetChromeClient() const {
@@ -1048,6 +1049,10 @@ void Frame::NotifyUserActivationInFrame(
     node->user_activation_state_.SetHasBeenActive();
   } else {
     node->user_activation_state_.Activate(notification_type);
+    Page& page = *node->GetPage();
+    if (page.HasInitialAutoplayRestriction()) {
+      page.ReleaseInitialAutoplayRestriction();
+    }
   }
   auto* local_node = DynamicTo<LocalFrame>(node);
   if (local_node) {

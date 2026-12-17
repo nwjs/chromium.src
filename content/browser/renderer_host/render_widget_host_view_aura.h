@@ -24,6 +24,7 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "cc/layers/deadline_policy.h"
+#include "components/input/input_router_client.h"
 #include "components/viz/common/frame_sinks/begin_frame_args.h"
 #include "components/viz/common/frame_sinks/begin_frame_source.h"
 #include "content/browser/compositor/image_transport_factory.h"
@@ -48,11 +49,11 @@
 #include "ui/display/display_observer.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rect.h"
-#include "ui/gfx/geometry/vector2d_f.h"
 #include "ui/gfx/selection_bound.h"
 #include "ui/wm/public/activation_delegate.h"
 
 #if BUILDFLAG(IS_WIN)
+#include "base/containers/flat_map.h"
 #include "content/browser/renderer_host/virtual_keyboard_controller_win.h"
 #include "ui/events/win/stylus_handwriting_properties_win.h"
 #endif
@@ -236,13 +237,16 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
                           const gfx::Rect& node_bounds_in_screen) override;
 #if BUILDFLAG(IS_WIN)
   bool ShouldInitiateStylusWriting() override;
-  std::optional<gfx::Vector2dF> GetStylusHandwritingPixelsPerInch() override;
-  void OnStartStylusWriting() override;
+  std::optional<ui::StylusHandwritingPropertiesWin>
+  TakeStylusHandwritingProperties(uint32_t touch_start_event_id) override;
+  void OnStartStylusWriting(
+      const std::optional<input::StylusWritingProperties>& properties) override;
   void OnEditElementFocusedForStylusWriting(
       blink::mojom::StylusWritingFocusResultPtr focus_result) override;
   void StartStylusWritingFromChildHostView(
       RenderWidgetHostViewBase* view,
-      OnFocusHandwritingTargetCallback callback) override;
+      OnFocusHandwritingTargetCallback callback,
+      const std::optional<input::StylusWritingProperties>& properties) override;
 #endif  // BUILDFLAG(IS_WIN)
   void OnSynchronizedDisplayPropertiesChanged(bool rotation = false) override;
   viz::ScopedSurfaceIdAllocator DidUpdateVisualProperties(
@@ -699,6 +703,10 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
   void OnTextSelectionChanged(TextInputManager* text_input_mangager,
                               RenderWidgetHostViewBase* updated_view) override;
 
+  // Writes the selection deferred during a mouse drag, if any, to the
+  // selection clipboard.
+  void FlushPendingSelectionClipboard();
+
   // Detaches |this| from the input method object.
   // is_removed flag is true if this is called while the window is
   // getting removed/destroyed, false, otherwise.
@@ -774,8 +782,10 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
       const gfx::Rect& focus_screen_rect_in_dips,
       const gfx::Size& tolerance_screen_distance_in_dips);
 
-  void StartStylusWritingImpl(RenderWidgetHostViewBase* initiating_view,
-                              OnFocusHandwritingTargetCallback callback);
+  void StartStylusWritingImpl(
+      RenderWidgetHostViewBase* initiating_view,
+      OnFocusHandwritingTargetCallback callback,
+      const std::optional<input::StylusWritingProperties>& properties);
 
   void ForwardArabicIndicCharEventWithLatencyInfo(const ui::KeyEvent& event,
                                                   char16_t ascii_char);
@@ -819,10 +829,17 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
   // `popup_parent_host_view_` and `popup_child_host_view_` form a matched
   // pair: if one side is set, the other side points back. Every path that
   // breaks the link clears both directions before either view is freed, so
-  // neither can dangle. See `InitAsPopup()`, which unlinks any previous child
-  // before re-parenting, and ~RenderWidgetHostViewAura(), which unlinks
-  // whichever side is set and CHECKs that the pair agrees.
+  // neither can dangle. See `InitAsPopup()`, which unlinks and shuts down any
+  // previous child before re-parenting, `OnDestroyOrDefer()`, and
+  // ~RenderWidgetHostViewAura(), which unlink whichever side is set and CHECK
+  // that the pair agrees.
   raw_ptr<RenderWidgetHostViewAura> popup_parent_host_view_;
+
+  // The mouse buttons that were held when this popup took mouse capture from
+  // its parent and have not been released yet. Drags and the releases of these
+  // buttons are forwarded to the parent so that the page sees the mousemoves
+  // and mouseups.
+  int forward_mouse_buttons_to_parent_ = 0;
 
   // Our child popup host. NULL if we do not have a child popup.
   raw_ptr<RenderWidgetHostViewAura> popup_child_host_view_;
@@ -838,6 +855,12 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
 
   // Indicates if there is onging composition text.
   bool has_composition_text_;
+
+  // The focused view whose text selection changed during a mouse drag
+  // captured by this view. Its selection is written to the selection
+  // clipboard on mouse release or capture loss, so a drag only publishes the
+  // final selection.
+  base::WeakPtr<RenderWidgetHostViewBase> pending_selection_clipboard_view_;
 
   // Current tooltip text.
   std::u16string tooltip_;
@@ -910,7 +933,14 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
   // Tracks the last text input type notified to the InputMethod.
   ui::TextInputType last_text_input_type_ = ui::TEXT_INPUT_TYPE_NONE;
 
-  bool is_first_navigation_ = true;
+  // True once the browser has seen a renderer frame with a valid
+  // LocalSurfaceId activate in this view, or the view has committed a
+  // navigation. Until then OnOldViewDidNavigatePreCommit() keeps the current
+  // LocalSurfaceId, and DidNavigate() hands it to the renderer for the first
+  // navigation when the view is visible. If a frame has activated but its
+  // metadata has not reached the browser by the commit, the new document
+  // draws into the same surface. Android accepts the same window.
+  bool has_pre_navigation_content_ = false;
   viz::LocalSurfaceId inset_surface_id_;
 
   // See OnDisplayMetricsChanged() for details.
@@ -938,8 +968,14 @@ class CONTENT_EXPORT RenderWidgetHostViewAura
 
   // Stores last stylus handwriting specific details including a handwriting
   // pointer id and a handwriting stroke id.
+  // TODO(crbug.com/355578906): Remove this and the legacy start path when the
+  // kStylusHandwritingWinSmallGestures flag is no longer needed.
   std::optional<ui::StylusHandwritingPropertiesWin>
       last_stylus_handwriting_properties_;
+
+  // Caches native properties by touchstart ID until the handler takes them.
+  base::flat_map<uint32_t, ui::StylusHandwritingPropertiesWin>
+      pending_stylus_handwriting_properties_;
 #endif  // BUILDFLAG(IS_WIN)
 
   std::optional<display::ScopedDisplayObserver> display_observer_;

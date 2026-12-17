@@ -111,6 +111,7 @@ source_set("browser_tests") {
     ":create_shortcut_confirmation_view",
     ":launch_dialogs",
     ":progress_delay",
+    ":test_support",
     ":web_app_blocked_migration_infobar_delegate",
     ":web_app_install_dialog_delegate",
     ":web_app_install_flow_dialog_delegate",
@@ -138,19 +139,27 @@ source_set("browser_tests") {
     "//chrome/browser/ui/views/frame:browser_view_header",
     "//chrome/browser/ui/views/frame:horizontal_tab_strip_region_view",
     "//chrome/browser/ui/views/infobars",
+    "//chrome/browser/ui/views/page_action:page_action_test_support",
     "//chrome/browser/ui/views/web_apps/isolated_web_apps:isolated_web_app_identity_view",
     "//chrome/browser/ui/views/web_apps/sub_apps",
     "//chrome/browser/ui/web_applications",
     "//chrome/browser/ui/web_applications:launch_utils",
+    "//chrome/browser/ui/web_applications:test_support",
+    "//chrome/browser/ui/web_applications/test:test_support_ui",
     "//chrome/browser/ui/window_metadata",
     "//chrome/browser/web_applications:web_applications_test_support",
     "//chrome/test:test_support",
+    "//components/constrained_window",
     "//components/embedder_support",
     "//components/infobars/content",
+    "//components/javascript_dialogs",
     "//components/page_load_metrics/browser:test_support",
     "//components/password_manager/content/common",
+    "//components/web_modal",
+    "//components/webapps/browser",
     "//testing/gmock",
     "//testing/gtest",
+    "//ui/base/mojom:ui_base_types",
     "//ui/events:test_support",
     "//ui/views:test_support",
   ]
@@ -194,6 +203,7 @@ source_set("browser_tests") {
     ]
     deps += [
       ":protocol_handler_picker_dialog",
+      "//chrome/browser/apps/app_service",
       "//chrome/browser/ash/boca/on_task",
       "//chrome/browser/ui/chromeos/locked_state",
       "//chrome/browser/ui/views/frame:immersive_mode_controller_chromeos",
@@ -202,6 +212,8 @@ source_set("browser_tests") {
       "//chrome/browser/ui/views/web_apps/frame_toolbar:web_app_toolbar_button_container",
       "//chromeos/ui/frame:test_support",
     ]
+  } else {
+    deps += [ "//chrome/browser/ui/webui/app_home" ]
   }
 }
 
@@ -229,7 +241,10 @@ source_set("interactive_ui_tests") {
   if (is_mac || is_linux || is_win || is_chromeos) {
     sources += [ "web_app_navigation_capturing_iph_interactive_uitest.cc" ]
     deps += [
+      "//chrome/browser/apps/app_service:app_registry_cache_waiter",
       "//chrome/browser/apps/link_capturing:test_support",
+      "//chrome/browser/ui/web_applications/test:test_support_ui",
+      "//chrome/browser/web_applications:web_applications_test_support",
       "//chrome/test:test_support",
       "//chrome/test/user_education",
       "//testing/gtest",
@@ -312,7 +327,7 @@ if (is_chromeos) {
       "//url",
     ]
     deps = [
-      "//chrome/app:generated_resources",
+      "//ash/strings",
       "//chrome/browser/ui/views:layout_provider",
       "//components/strings:components_strings",
       "//components/vector_icons",
@@ -526,6 +541,7 @@ source_set("web_app_install_flow_dialog_delegate_impl") {
     "//components/strings:components_strings",
     "//components/tabs:public",
     "//components/url_formatter",
+    "//components/web_modal",
     "//components/webapps/browser",
     "//components/webapps/common",
     "//content/public/browser",
@@ -883,6 +899,7 @@ source_set("test_support") {
     "//chrome/browser/ui/webui/web_app_internals",
     "//chrome/browser/web_applications:features",
     "//chrome/browser/web_applications/app_service",
+    "//chrome/browser/web_applications/isolated_web_apps",
     "//ui/events:test_support",
     "//ui/views:test_support",
   ]

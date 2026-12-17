@@ -9,6 +9,7 @@ import "media/mojo/mojom/audio_parameters.mojom";
 import "media/mojo/mojom/display_media_information.mojom";
 import "mojo/public/mojom/base/token.mojom";
 import "mojo/public/mojom/base/unguessable_token.mojom";
+import "third_party/blink/public/mojom/mediastream/display_media_preferences.mojom";
 import "third_party/blink/public/mojom/mediastream/media_devices.mojom";
 
 // Types of media streams. When updating this list, make sure to update the
@@ -97,7 +98,7 @@ enum MediaStreamRequestResult {
 
   // DEPRECATED_REQUEST_CANCELLED = 17,
 
-  START_TIMEOUT = 18,
+  START_VIDEO_SOURCE_TIMEOUT = 18,
   PERMISSION_DENIED_BY_USER = 19,
   AUDIO_DEVICE_SOCKET_ERROR = 20,
   NO_TRANSIENT_ACTIVATION = 21,
@@ -116,7 +117,7 @@ enum MediaStreamRequestResult {
   INVALID_EXTENSION_TYPE_REQUEST = 34,
   CAPTURED_TAB_DESTROYED = 35,
   CAPTURE_NOT_ENABLED = 36,
-  SAFE_BROWSING_OBSERVER = 37,
+  // DEPRECATED_SAFE_BROWSING_OBSERVER = 37,
   CAPTURE_FROM_BACKGROUND_PAGE_ON_MAC = 38,
   CAPTURE_NOT_ALLOWED_FOR_LONG_DOMAINS = 39,
   PERMISSION_DENIED_BY_CONTROLLER = 40,
@@ -141,15 +142,6 @@ enum MediaStreamRequestResult {
 enum MediaStreamStateChange {
   PLAY,
   PAUSE,
-};
-
-// Type of preferred display surface to indicate which display surface type
-// (screen, windows, or tabs) should be most prominently offered to the user.
-enum PreferredDisplaySurface {
-  NO_PREFERENCE,
-  MONITOR,
-  WINDOW,
-  BROWSER,
 };
 
 // This empty struct is used as a union option. Its presence will trigger
@@ -254,15 +246,6 @@ enum ZoomLevelAction {
   kReset,
 };
 
-// What kind of audio the caller of the Captured Surface Control prefer to be
-// used when sharing a window surface.
-// https://www.w3.org/TR/screen-capture/#dom-displaymediastreamoptions-windowaudio
-enum WindowAudioPreference {
-  kSystem,
-  kWindow,
-  kExclude,
-};
-
 // Per-frame renderer-side interface that receives device stopped/change
 // notifications or pause requests from the browser process.
 interface MediaStreamDeviceObserver {
@@ -342,7 +325,7 @@ interface MediaStreamDispatcherHost {
   [EnableIfNot=is_android|is_ios]
   FocusCapturedSurface(string label, bool focus);
 
-  // Cancels the request for a new media stream or opening a device.
+  // Cancels the request for a new media stream.
   CancelRequest(int32 request_id);
 
   // Closes a stream device that has been opened by GenerateStream.
@@ -352,13 +335,6 @@ interface MediaStreamDispatcherHost {
   // will be kept alive until all the transfers are complete.
   StopStreamDevice(
       string device_id, mojo_base.mojom.UnguessableToken? session_id);
-
-  // Opens a device identified by `device_id`.
-  OpenDevice(int32 request_id, string device_id, MediaStreamType type)
-      => (bool success, string label, MediaStreamDevice device);
-
-  // Cancels an open request identified by `label`.
-  CloseDevice(string label);
 
   // Tells the browser process if the video capture is secure (i.e., all
   // connected video sinks meet the requirement of output protection.).

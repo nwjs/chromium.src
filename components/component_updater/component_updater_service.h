@@ -45,6 +45,7 @@ class SodaInstallerImpl;
 }
 
 namespace update_client {
+enum class CancelMode;
 class Configurator;
 struct CrxComponent;
 struct CrxUpdateItem;
@@ -67,17 +68,6 @@ using CrxComponent = ::update_client::CrxComponent;
 using CrxUpdateItem = ::update_client::CrxUpdateItem;
 
 struct ComponentInfo {
-  ComponentInfo(const std::string& id,
-                const std::string& fingerprint,
-                const std::u16string& name,
-                const base::Version& version,
-                const std::string& cohort_id);
-  ComponentInfo(const ComponentInfo& other);
-  ComponentInfo& operator=(const ComponentInfo& other);
-  ComponentInfo(ComponentInfo&& other) noexcept;
-  ComponentInfo& operator=(ComponentInfo&& other) noexcept;
-  ~ComponentInfo();
-
   std::string id;
   std::string fingerprint;
   std::u16string name;
@@ -86,26 +76,6 @@ struct ComponentInfo {
 };
 
 struct ComponentRegistration {
-  ComponentRegistration(
-      const std::string& app_id,
-      const std::string& name,
-      std::vector<uint8_t> public_key_hash,
-      const base::Version& version,
-      const std::string& fingerprint,
-      std::map<std::string, std::string> installer_attributes,
-      scoped_refptr<update_client::ActionHandler> action_handler,
-      scoped_refptr<update_client::CrxInstaller> installer,
-      bool requires_network_encryption,
-      bool supports_group_policy_enable_component_updates,
-      bool allow_cached_copies,
-      bool allow_updates_on_metered_connection,
-      bool allow_updates);
-  ComponentRegistration(const ComponentRegistration& other);
-  ComponentRegistration& operator=(const ComponentRegistration& other);
-  ComponentRegistration(ComponentRegistration&& other) noexcept;
-  ComponentRegistration& operator=(ComponentRegistration&& other) noexcept;
-  ~ComponentRegistration();
-
   std::string app_id;
   std::string name;
   std::vector<uint8_t> public_key_hash;
@@ -114,11 +84,11 @@ struct ComponentRegistration {
   std::map<std::string, std::string> installer_attributes;
   scoped_refptr<update_client::ActionHandler> action_handler;
   scoped_refptr<update_client::CrxInstaller> installer;
-  bool requires_network_encryption;
-  bool supports_group_policy_enable_component_updates;
-  bool allow_cached_copies;
-  bool allow_updates_on_metered_connection;
-  bool allow_updates;
+  bool requires_network_encryption = true;
+  bool supports_group_policy_enable_component_updates = false;
+  bool allow_cached_copies = true;
+  bool allow_updates_on_metered_connection = true;
+  bool allow_updates = true;
 };
 
 // The component update service is in charge of installing or upgrading select
@@ -207,11 +177,16 @@ class ComponentUpdateService {
 
   // Cancels the update of the component with the given `id`, whether the
   // update is queued or in progress. Other components in the same update task
-  // are not affected. A download in progress is aborted; an update that is
-  // past the point where it can be cancelled runs to completion. The component
-  // ends in `ComponentState::kUpdateError` with `ServiceError::CANCELLED`.
-  // Returns true if an active or queued update for `id` was found.
-  virtual bool Cancel(const std::string& id) = 0;
+  // are not affected. A download in progress is aborted, and an update that is
+  // past the point where it can be cancelled runs to completion. `mode` applies
+  // only to a download in progress and controls whether its partial state is
+  // kept for reuse (see `update_client::CancelMode`). If `Cancel()` is called
+  // again for the same update, only the first call's `mode` applies. The
+  // component ends in `ComponentState::kUpdateError` with
+  // `ServiceError::CANCELLED`. Returns true if an active or queued update for
+  // `id` was found.
+  virtual bool Cancel(const std::string& id,
+                      update_client::CancelMode mode) = 0;
 #if BUILDFLAG(CHROME_FOR_TESTING)
   // Runs local loop delaying the caller's execution until all the registered
   // required components are up to date.

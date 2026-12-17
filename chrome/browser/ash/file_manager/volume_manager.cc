@@ -35,7 +35,6 @@
 #include "chrome/browser/ash/drive/drive_integration_service.h"
 #include "chrome/browser/ash/file_manager/fileapi_util.h"
 #include "chrome/browser/ash/file_manager/path_util.h"
-#include "chrome/browser/ash/file_manager/snapshot_manager.h"
 #include "chrome/browser/ash/file_manager/volume_manager_factory.h"
 #include "chrome/browser/ash/file_manager/volume_manager_observer.h"
 #include "chrome/browser/ash/policy/skyvault/local_files_migration_manager.h"
@@ -163,18 +162,18 @@ std::string FuseBoxSubdirADP(const std::string& authority,
   std::string hash = crypto::SHA256HashString(
       arc::GetDocumentsProviderMountPathSuffix(authority, root_id)
           .AsUTF8Unsafe());
-  std::string b64;
-  base::Base64UrlEncode(hash, base::Base64UrlEncodePolicy::OMIT_PADDING, &b64);
-  return base::StrCat({util::kFuseBoxSubdirPrefixADP, b64});
+  return base::StrCat(
+      {util::kFuseBoxSubdirPrefixADP,
+       base::Base64UrlEncode(hash, base::Base64UrlEncodePolicy::OMIT_PADDING)});
 }
 
 std::string FuseBoxSubdirFSP(
     const ash::file_system_provider::ProvidedFileSystemInfo& file_system_info) {
   std::string hash =
       crypto::SHA256HashString(file_system_info.mount_path().value());
-  std::string b64;
-  base::Base64UrlEncode(hash, base::Base64UrlEncodePolicy::OMIT_PADDING, &b64);
-  return base::StrCat({util::kFuseBoxSubdirPrefixFSP, b64});
+  return base::StrCat(
+      {util::kFuseBoxSubdirPrefixFSP,
+       base::Base64UrlEncode(hash, base::Base64UrlEncodePolicy::OMIT_PADDING)});
 }
 
 std::string FuseBoxSubdirMTP(const std::string& device_id) {
@@ -182,9 +181,9 @@ std::string FuseBoxSubdirMTP(const std::string& device_id) {
   // unplugging and replugging a phone). It's a hash of the ID, not the ID
   // itself, to avoid sharing the device's unique ID in the file system.
   std::string hash = crypto::SHA256HashString(device_id);
-  std::string b64;
-  base::Base64UrlEncode(hash, base::Base64UrlEncodePolicy::OMIT_PADDING, &b64);
-  return base::StrCat({util::kFuseBoxSubdirPrefixMTP, b64});
+  return base::StrCat(
+      {util::kFuseBoxSubdirPrefixMTP,
+       base::Base64UrlEncode(hash, base::Base64UrlEncodePolicy::OMIT_PADDING)});
 }
 
 std::string GetMountPointNameForMediaStorage(
@@ -287,7 +286,6 @@ VolumeManager::VolumeManager(
       disk_mount_manager_(disk_mount_manager),
       file_system_provider_service_(file_system_provider_service),
       get_mtp_storage_info_callback_(get_mtp_storage_info_callback),
-      snapshot_manager_(new SnapshotManager(profile_)),
       documents_provider_root_manager_(
           std::make_unique<DocumentsProviderRootManager>(
               profile_,
@@ -421,7 +419,6 @@ void VolumeManager::Shutdown() {
 
   weak_ptr_factory_.InvalidateWeakPtrs();
 
-  snapshot_manager_.reset();
   pref_change_registrar_.RemoveAll();
   disk_mount_manager_->RemoveObserver(this);
   documents_provider_root_manager_->RemoveObserver(this);

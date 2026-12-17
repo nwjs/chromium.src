@@ -34,10 +34,12 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/command_line.h"
 #include "base/debug/crash_logging.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/no_destructor.h"
 #include "base/observer_list.h"
 #include "base/task/common/task_annotator.h"
 #include "base/time/time.h"
@@ -193,6 +195,7 @@
 #include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_to_number.h"
+#include "third_party/blink/renderer/platform/wtf/wtf.h"
 #include "third_party/icu/source/common/unicode/uscript.h"
 #include "ui/base/mojom/menu_source_type.mojom-blink.h"
 #include "ui/base/ui_base_features.h"
@@ -257,8 +260,9 @@ const double WebView::kMaxTextSizeMultiplier = 3.0;
 
 // static
 HashSet<WebViewImpl*>& WebViewImpl::AllInstances() {
-  DEFINE_STATIC_LOCAL(HashSet<WebViewImpl*>, all_instances, ());
-  return all_instances;
+  DCHECK(IsMainThread());
+  static base::NoDestructor<HashSet<WebViewImpl*>> all_instances;
+  return *all_instances;
 }
 
 namespace {
@@ -1729,6 +1733,7 @@ void WebView::ApplyWebPreferences(const web_pref::WebPreferences& prefs,
 
   settings->SetWebGL1Enabled(prefs.webgl1_enabled);
   settings->SetWebGL2Enabled(prefs.webgl2_enabled);
+  settings->SetWebGPUEnabled(prefs.webgpu_enabled);
 
   // Enable WebGL errors to the JS console if requested.
   settings->SetWebGLErrorsToConsoleEnabled(
@@ -2171,24 +2176,6 @@ WebSettings* WebViewImpl::GetSettings() {
   return SettingsImpl();
 }
 
-WebString WebViewImpl::PageEncoding() const {
-  if (!page_) {
-    return WebString();
-  }
-
-  auto* main_frame = DynamicTo<LocalFrame>(page_->MainFrame());
-  if (!main_frame) {
-    return WebString();
-  }
-
-  // FIXME: Is this check needed?
-  if (!main_frame->GetDocument()->Loader()) {
-    return WebString();
-  }
-
-  return main_frame->GetDocument()->EncodingName();
-}
-
 WebFrame* WebViewImpl::MainFrame() {
   Page* page = page_.Get();
   return WebFrame::FromCoreFrame(page ? page->MainFrame() : nullptr);
@@ -2235,6 +2222,10 @@ void WebViewImpl::DidAttachLocalMainFrame() {
               ->GetPageScheduler()
               ->GetAgentGroupScheduler()
               .DefaultTaskRunner()));
+
+  if (local_frame->GetDocument()->IsActive()) {
+    UpdateEncoding(local_frame->GetDocument()->EncodingName());
+  }
 
   auto& viewport = GetPage()->GetVisualViewport();
   if (does_composite_) {
@@ -2811,8 +2802,7 @@ void WebViewImpl::SetPageLifecycleStateInternal(
   }
   for (WebFrame* frame = MainFrame(); frame; frame = frame->TraverseNext()) {
     if (frame->IsWebLocalFrame()) {
-      frame->ToWebLocalFrame()->Client()->DidSetPageLifecycleState(
-          bfcache_change);
+      To<WebLocalFrameImpl>(frame)->DidSetPageLifecycleState(bfcache_change);
     }
   }
 
@@ -3417,6 +3407,12 @@ void WebViewImpl::DidChangeBackgroundColor(SkColor4f background_color,
                                                           color_adjust);
 }
 
+void WebViewImpl::UpdateEncoding(const String& encoding_name) {
+  if (local_main_frame_host_remote_) {
+    local_main_frame_host_remote_->UpdateEncoding(encoding_name);
+  }
+}
+
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 void WebViewImpl::Minimize(WindowingControlsChangeCallback callback) {
   DCHECK(local_main_frame_host_remote_);
@@ -4006,6 +4002,12 @@ const web_pref::WebPreferences& WebViewImpl::GetWebPreferences() {
   return web_preferences_;
 }
 
+void WebViewImpl::SetInitialAutoplayRestriction(
+    const base::UnguessableToken& id,
+    bool restricted) {
+  page_->SetInitialAutoplayRestriction(id, restricted);
+}
+
 void WebViewImpl::UpdateWebPreferences(
     const blink::web_pref::WebPreferences& preferences) {
   web_preferences_ = preferences;
@@ -4434,14 +4436,6 @@ void WebViewImpl::SetPageFrozen(bool frozen) {
 
 WebFrameWidget* WebViewImpl::MainFrameWidget() {
   return web_widget_;
-}
-
-void WebViewImpl::AddAutoplayFlags(int32_t value) {
-  page_->AddAutoplayFlags(value);
-}
-
-void WebViewImpl::ClearAutoplayFlags() {
-  page_->ClearAutoplayFlags();
 }
 
 int32_t WebViewImpl::AutoplayFlagsForTest() const {

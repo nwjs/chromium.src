@@ -13,18 +13,14 @@ import android.os.Build;
 import android.view.DragEvent;
 import android.view.View;
 
-import androidx.test.platform.app.InstrumentationRegistry;
-
 import org.junit.After;
 import org.junit.AfterClass;
-import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.Token;
 import org.chromium.base.test.util.ApplicationTestUtils;
-import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.base.test.util.Restriction;
@@ -34,15 +30,20 @@ import org.chromium.chrome.browser.compositor.overlays.strip.reorder.TabStripDra
 import org.chromium.chrome.browser.dragdrop.ChromeDropDataAndroid;
 import org.chromium.chrome.browser.multiwindow.MultiWindowTestHelper;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tasks.tab_management.TabDragHandlerBase;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
-import org.chromium.chrome.test.util.ChromeTabUtils;
-import org.chromium.chrome.test.util.TabStripUtils;
+import org.chromium.chrome.test.transit.Journeys;
+import org.chromium.chrome.test.transit.page.CtaPageStation;
+import org.chromium.chrome.test.transit.page.WebPageStation;
+import org.chromium.chrome.test.transit.tab_strip.TabStripFacility;
+import org.chromium.chrome.test.transit.tabmodel.TabsPinnedStatusCondition;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.dragdrop.DragDropGlobalState;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /** Base class for Tab Strip drag-and-drop integration tests. */
@@ -54,6 +55,8 @@ public abstract class TabStripDragDropTestBase {
     public FreshCtaTransitTestRule mActivityTestRule =
             ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
+    protected CtaPageStation mCurrentStation;
+    protected TabStripFacility<CtaPageStation> mTabStrip;
     protected StripLayoutHelper mStripLayoutHelper;
     protected final List<ChromeTabbedActivity> mDestActivities = new ArrayList<>();
 
@@ -65,14 +68,6 @@ public abstract class TabStripDragDropTestBase {
     @AfterClass
     public static void tearDownAfterClass() {
         MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(false);
-    }
-
-    @Before
-    public void setUp() throws Exception {
-        mActivityTestRule.startOnBlankPage();
-        mStripLayoutHelper =
-                TabStripTestUtils.getActiveStripLayoutHelper(mActivityTestRule.getActivity());
-        TabStripUtils.settleDownCompositor(mStripLayoutHelper);
     }
 
     @After
@@ -105,33 +100,64 @@ public abstract class TabStripDragDropTestBase {
     }
 
     protected ChromeTabbedActivity setupSourceWindow(int additionalTabs) {
-        ChromeTabbedActivity sourceActivity = mActivityTestRule.getActivity();
+        mCurrentStation = mActivityTestRule.startOnBlankPage();
+        ChromeTabbedActivity sourceActivity = mCurrentStation.getActivity();
         if (additionalTabs > 0) {
-            for (int i = 0; i < additionalTabs; i++) {
-                ChromeTabUtils.newTabFromMenu(
-                        InstrumentationRegistry.getInstrumentation(), sourceActivity);
-            }
+            mCurrentStation =
+                    Journeys.createTabsFast(
+                            mCurrentStation,
+                            Collections.nCopies(additionalTabs, "about:blank"),
+                            /* isIncognito= */ false,
+                            WebPageStation::newBuilder);
         }
-        TabStripUtils.settleDownCompositor(mStripLayoutHelper);
+        mTabStrip = mCurrentStation.expectTabStrip();
+        mStripLayoutHelper =
+                mTabStrip.stripLayoutHelperManagerElement.value().getActiveStripLayoutHelper();
         return sourceActivity;
     }
 
     protected ChromeTabbedActivity setupDestinationWindow(
             ChromeTabbedActivity sourceActivity, int additionalTabs) {
-        ChromeTabbedActivity destActivity =
-                MultiWindowTestHelper.createNewChromeTabbedActivity(sourceActivity);
-        mDestActivities.add(destActivity);
-        CriteriaHelper.pollUiThread(() -> destActivity.getLayoutManager() != null);
-        StripLayoutHelper destHelper = TabStripTestUtils.getActiveStripLayoutHelper(destActivity);
-        TabStripUtils.settleDownCompositor(destHelper);
+        CtaPageStation destStation =
+                mCurrentStation
+                        .startActivityTo(
+                                MultiWindowTestHelper.createNewWindowIntent(sourceActivity))
+                        .reach(CtaPageStation.newGenericBuilder().inNewWindow());
         if (additionalTabs > 0) {
-            for (int i = 0; i < additionalTabs; i++) {
-                ChromeTabUtils.newTabFromMenu(
-                        InstrumentationRegistry.getInstrumentation(), destActivity);
-            }
-            TabStripUtils.settleDownCompositor(destHelper);
+            destStation =
+                    Journeys.createTabsFast(
+                            destStation,
+                            Collections.nCopies(additionalTabs, "about:blank"),
+                            /* isIncognito= */ false,
+                            WebPageStation::newBuilder);
         }
+        mCurrentStation = destStation;
+        ChromeTabbedActivity destActivity = destStation.getActivity();
+        mDestActivities.add(destActivity);
+        mTabStrip = destStation.expectTabStrip();
         return destActivity;
+    }
+
+    /** Pins the tabs at |indices| in the current window and waits for its strip to settle. */
+    protected void pinTabs(int... indices) {
+        TabModel model = mCurrentStation.getTabModel();
+        List<Integer> tabIds = new ArrayList<>();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    for (int index : indices) {
+                        tabIds.add(model.getTabAt(index).getId());
+                    }
+                });
+        mCurrentStation
+                .runOnUiThreadTo(
+                        () -> {
+                            for (int tabId : tabIds) {
+                                model.pinTab(tabId, /* showUngroupDialog= */ false);
+                            }
+                        })
+                .waitForAnd(
+                        new TabsPinnedStatusCondition(model, tabIds, /* shouldBePinned= */ true))
+                .reach(mTabStrip.settled());
     }
 
     protected void startSimulatedDrag(

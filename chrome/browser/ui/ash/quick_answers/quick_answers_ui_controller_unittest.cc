@@ -21,7 +21,7 @@
 #include "chrome/browser/ui/settings_window_manager_chromeos.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chromeos/components/quick_answers/test/fake_quick_answers_state.h"
-#include "chromeos/strings/grit/chromeos_strings.h"
+#include "chromeos/resources/grit/chromeos_strings.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/events/test/event_generator.h"
@@ -149,7 +149,7 @@ TEST_F(QuickAnswersUiControllerTest, TearDownWhileQuickAnswersViewShowing) {
   GetQuickAnswersController()->SetVisibility(
       QuickAnswersVisibility::kQuickAnswersVisible);
   ui_controller()->CreateQuickAnswersView(
-      GetProfile(), "default_title", "default_query",
+      GetUser(), "default_title", "default_query",
       quick_answers::Intent::kDefinition,
       QuickAnswersState::FeatureType::kQuickAnswers,
       /*is_internal=*/false);
@@ -161,7 +161,7 @@ TEST_F(QuickAnswersUiControllerTest, ShowAndHideConsentView) {
 
   // Set up a companion menu before creating the QuickAnswersView.
   CreateAndShowBasicMenu();
-  GetQuickAnswersController()->OnContextMenuShown(/*profile=*/nullptr);
+  GetQuickAnswersController()->OnContextMenuShown(GetProfile());
 
   auto* quick_answers_controller = GetQuickAnswersController();
 
@@ -202,7 +202,7 @@ TEST_F(QuickAnswersUiControllerTest, QuickAnswersViewAccessibleProperties) {
   GetQuickAnswersController()->SetVisibility(
       QuickAnswersVisibility::kQuickAnswersVisible);
   ui_controller()->CreateQuickAnswersView(
-      GetProfile(), "default_title", "default_query",
+      GetUser(), "default_title", "default_query",
       quick_answers::Intent::kDefinition,
       QuickAnswersState::FeatureType::kQuickAnswers,
       /*is_internal=*/false);
@@ -233,7 +233,7 @@ TEST_F(QuickAnswersUiControllerTest, OpenSettingsQuickAnswers) {
   ui_controller()->GetReadWriteCardsUiController().SetContextMenuBounds(
       kContextMenuBounds);
   ui_controller()->CreateQuickAnswersView(
-      GetProfile(), kTitle, kQuery, quick_answers::Intent::kDefinition,
+      GetUser(), kTitle, kQuery, quick_answers::Intent::kDefinition,
       QuickAnswersState::FeatureType::kQuickAnswers,
       /*is_internal=*/false);
   quick_answers::QuickAnswersView* quick_answers_view =
@@ -260,7 +260,7 @@ TEST_F(QuickAnswersUiControllerTest, OpenSettingsHmr) {
   ui_controller()->GetReadWriteCardsUiController().SetContextMenuBounds(
       kContextMenuBounds);
   ui_controller()->CreateQuickAnswersView(
-      GetProfile(), kTitle, kQuery, quick_answers::Intent::kDefinition,
+      GetUser(), kTitle, kQuery, quick_answers::Intent::kDefinition,
       QuickAnswersState::FeatureType::kQuickAnswers,
       /*is_internal=*/false);
   quick_answers::QuickAnswersView* quick_answers_view =

@@ -154,6 +154,9 @@ void WorkerClassicScriptLoader::LoadTopLevelScriptAsynchronously(
   url_ = url;
   fetch_client_settings_object_fetcher_ = fetch_client_settings_object_fetcher;
   is_top_level_script_ = true;
+  document_policy_in_dedicated_worker_enabled_ =
+      RuntimeEnabledFeatures::DocumentPolicyInDedicatedWorkerEnabled(
+          &execution_context);
   ResourceRequest request(url);
   request.SetHttpMethod(http_names::kGET);
   request.SetRequestContext(request_context);
@@ -238,7 +241,11 @@ void WorkerClassicScriptLoader::DidReceiveResponse(
           &fetch_client_settings_object_fetcher_->GetConsoleLogger(), response,
           fetch_client_settings_object_fetcher_->GetProperties()
               .GetFetchClientSettingsObject()
-              .MimeTypeCheckForClassicWorkerScript())) {
+              .MimeTypeCheckForClassicWorkerScript(),
+          is_top_level_script_
+              ? AllowedByNosniff::ClassicScriptUsage::
+                    kScriptElementOrTopLevelWorkerScript
+              : AllowedByNosniff::ClassicScriptUsage::kImportScripts)) {
     NotifyError();
     return;
   }
@@ -392,22 +399,14 @@ void WorkerClassicScriptLoader::ProcessContentSecurityPolicy(
 
 void WorkerClassicScriptLoader::ProcessDocumentPolicy(
     const ResourceResponse& response) {
-  if (!RuntimeEnabledFeatures::DocumentPolicyInDedicatedWorkerEnabled()) {
+  if (!document_policy_in_dedicated_worker_enabled_) {
     return;
   }
 
   if (!response.CurrentRequestUrl().ProtocolIs("blob") &&
       !response.CurrentRequestUrl().ProtocolIs("file") &&
       !response.CurrentRequestUrl().ProtocolIs("filesystem")) {
-    PolicyParserMessageBuffer header_logger("Document-Policy HTTP header: ");
-    document_policy_ = DocumentPolicy::DocumentPolicyBundle{
-        DocumentPolicyParser::Parse(
-            response.HttpHeaderField(http_names::kDocumentPolicy),
-            header_logger)
-            .value_or(DocumentPolicy::ParsedDocumentPolicy{}),
-        std::string(
-            response.HttpHeaderField(http_names::kDocumentPolicyReportOnly)
-                .Utf8())};
+    document_policy_ = DocumentPolicyParser::ParseResponseHeaders(response);
   }
 }
 

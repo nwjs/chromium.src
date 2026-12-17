@@ -23,6 +23,10 @@ namespace content {
 class WebContents;
 }  // namespace content
 
+namespace gfx {
+class Image;
+}  // namespace gfx
+
 namespace autofill {
 
 // Coordinates the Email Verification Protocol (EVP) UI flows across Desktop and
@@ -48,15 +52,19 @@ class EmailVerificationController {
     kVerified,
   };
 
-  explicit EmailVerificationController(content::WebContents* web_contents);
+  EmailVerificationController(content::WebContents* web_contents,
+                              base::RepeatingClosure open_settings_callback);
   EmailVerificationController(const EmailVerificationController&) = delete;
   EmailVerificationController& operator=(const EmailVerificationController&) =
       delete;
   virtual ~EmailVerificationController();
 
   // Shows the permission prompt popup anchored to the element bounds.
+  // `issuer_logo` is the logo advertised by the issuer, or empty if it has
+  // none.
   void ShowPopup(const gfx::RectF& element_bounds,
                  const url::Origin& issuer_origin,
+                 const gfx::Image& issuer_logo,
                  const std::u16string& email,
                  base::OnceCallback<
                      void(AutofillClient::EmailVerificationPermissionUiStatus)>
@@ -81,12 +89,16 @@ class EmailVerificationController {
       AutofillClient::EmailVerificationPermissionUiStatus status);
 
   content::WebContents& web_contents() const { return *web_contents_; }
+  const base::RepeatingClosure& open_settings_callback() const {
+    return open_settings_callback_;
+  }
   bool IsWebContentsVisible() const;
 
   // Platform-specific UI hooks implemented by subclasses.
   virtual void ShowPopupImpl(
       const gfx::RectF& element_bounds,
       const url::Origin& issuer_origin,
+      const gfx::Image& issuer_logo,
       const std::u16string& email,
       base::OnceCallback<
           void(AutofillClient::EmailVerificationPermissionUiStatus)>
@@ -143,6 +155,9 @@ class EmailVerificationController {
   base::TimeDelta GetRemainingLoadingDuration() const;
 
   const raw_ref<content::WebContents> web_contents_;
+
+  // Opens the embedder-defined settings page for managing verified emails.
+  const base::RepeatingClosure open_settings_callback_;
 
   // Callback that tears down whichever UI surface is currently active
   // (`HidePopupImpl()` for a first-run permission prompt, or

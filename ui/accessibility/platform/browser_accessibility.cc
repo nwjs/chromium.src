@@ -529,8 +529,10 @@ gfx::Rect BrowserAccessibility::GetRootFrameHypertextRangeBoundsRect(
     AXOffscreenResult* offscreen_result) const {
   // TODO(nektar): Move to `AXNode` as soon as hypertext computation is fully
   // migrated to that class.
-  CHECK_GE(start, 0, base::NotFatalUntil::M163);
-  CHECK_GE(len, 0, base::NotFatalUntil::M163);
+  // TODO(crbug.com/589676574): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK_GE(start, 0);
+  DCHECK_GE(len, 0);
 
   // Atomic text fields such as textarea have a text container node inside them
   // that holds all the text and do not expose any IA2 hypertext. We need to get
@@ -948,6 +950,15 @@ bool BrowserAccessibility::IsWebContent() const {
   return delegate->AccessibilityIsWebContentSource();
 }
 
+bool BrowserAccessibility::IsNativeAdaptedWebContents() const {
+  // Query this manager's own delegate rather than GetDelegateFromRootManager()
+  // so the mode stays scoped to this node's WebContents and works before a
+  // subframe links to its parent tree.
+  AXPlatformTreeManagerDelegate* delegate = manager_->delegate();
+  return delegate && delegate->GetScopedAccessibilityMode().has_mode(
+                         ui::AXMode::kNativeAdaptedWebContents);
+}
+
 bool BrowserAccessibility::IsTopLevelWebContentRoot() const {
   return manager_->IsRootFrameManager() &&
          manager_->GetBrowserAccessibilityRoot() == this;
@@ -1135,11 +1146,7 @@ bool BrowserAccessibility::IsPlatformDocument() const {
     return true;
   }
 
-  AXPlatformTreeManagerDelegate* delegate =
-      manager()->GetDelegateFromRootManager();
-  return delegate &&
-         delegate->GetScopedAccessibilityMode().has_mode(
-             ui::AXMode::kNativeAdaptedWebContents) &&
+  return IsNativeAdaptedWebContents() &&
          manager()->GetBrowserAccessibilityRoot() == this;
 }
 

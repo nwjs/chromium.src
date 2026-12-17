@@ -15,10 +15,12 @@
 #import "ios/chrome/browser/authentication/ui_bundled/fullscreen_signin/coordinator/fullscreen_signin_coordinator_delegate.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/instant_signin/instant_signin_coordinator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
+#import "ios/chrome/browser/authentication/ui_bundled/signin/signin_context_style.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_coordinator+protected.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_screen_provider.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
+#import "ios/chrome/browser/shared/ui/util/identity_snackbar/identity_snackbar_utils.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
@@ -87,6 +89,9 @@ HistorySyncResultToSigninCoordinatorResultOrIdentity(
   BOOL _optionalHistorySync;
   // Whether the promo should be displayed in a fullscreen modal.
   BOOL _fullscreenPromo;
+  // Identity preselected in `FullscreenSigninCoordinator` when
+  // `_fullscreenPromo` is `YES`.
+  id<SystemIdentity> _preselectedIdentity;
   ChangeProfileContinuationProvider _continuationProvider;
 }
 
@@ -98,6 +103,7 @@ HistorySyncResultToSigninCoordinatorResultOrIdentity(
                    promoAction:(signin_metrics::PromoAction)promoAction
            optionalHistorySync:(BOOL)optionalHistorySync
                fullscreenPromo:(BOOL)fullscreenPromo
+           preselectedIdentity:(id<SystemIdentity>)preselectedIdentity
           continuationProvider:
               (const ChangeProfileContinuationProvider&)continuationProvider {
   self = [super initWithBaseViewController:viewController
@@ -106,9 +112,11 @@ HistorySyncResultToSigninCoordinatorResultOrIdentity(
                                accessPoint:accessPoint];
   if (self) {
     CHECK(continuationProvider);
+    CHECK(!preselectedIdentity || fullscreenPromo);
     _continuationProvider = continuationProvider;
     _optionalHistorySync = optionalHistorySync;
     _fullscreenPromo = fullscreenPromo;
+    _preselectedIdentity = preselectedIdentity;
     _promoAction = promoAction;
     _currentStep = SignInHistorySyncStep::kStart;
   }
@@ -217,14 +225,21 @@ HistorySyncResultToSigninCoordinatorResultOrIdentity(
   id<SystemIdentity> identity = authService->GetPrimaryIdentity();
   SigninCoordinatorResultOrIdentity result;
   if (!previousResult.has_value() &&
-      previousResult.error() == SigninCoordinatorResultInterrupted) {
-    // If a SigninCoordinator is interrupted, the completion info should not
-    // contain an identity even if a sign-in has been completed successfully.
-    result = base::unexpected(SigninCoordinatorResultInterrupted);
+      previousResult.error() != SigninCoordinatorResultDisabled) {
+    // If a step failed (e.g. it was interrupted or canceled), the completion
+    // info should not contain an identity even if a primary account is signed
+    // in. `SigninCoordinatorResultDisabled` only means that a step was skipped.
+    result = base::unexpected(previousResult.error());
   } else if (identity) {
     result = identity;
   } else {
     result = base::unexpected(SigninCoordinatorResultCanceledByUser);
+  }
+  if (self.contextStyle == SigninContextStyle::kAccountSwitchingPromo &&
+      result.has_value()) {
+    // As in `HistorySyncSigninCoordinator`, the snackbar is displayed after the
+    // History Sync step, whether or not it was displayed and/or accepted.
+    TriggerAccountSwitchSnackbarWithIdentity(result.value(), self.browser);
   }
   [self runCompletionWithSigninResult:std::move(result)];
 }
@@ -244,6 +259,8 @@ HistorySyncResultToSigninCoordinatorResultOrIdentity(
                                 accessPoint:self.accessPoint
           changeProfileContinuationProvider:_continuationProvider];
       _fullscreenSigninCoordinator.delegate = self;
+      _fullscreenSigninCoordinator.identity = _preselectedIdentity;
+      _fullscreenSigninCoordinator.canSwitchAccount = YES;
       [_fullscreenSigninCoordinator start];
       return;
     }
@@ -253,6 +270,7 @@ HistorySyncResultToSigninCoordinatorResultOrIdentity(
                              browser:self.browser
                         contextStyle:self.contextStyle
                          accessPoint:self.accessPoint
+                      prefilledEmail:nil
                 confirmChangeProfile:nil
                 prepareChangeProfile:nil
                 continuationProvider:_continuationProvider];

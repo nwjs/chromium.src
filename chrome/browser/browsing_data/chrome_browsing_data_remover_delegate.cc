@@ -56,7 +56,6 @@
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/history/web_history_service_factory.h"
 #include "chrome/browser/language/url_language_histogram_factory.h"
-#include "chrome/browser/login_detection/login_detection_prefs.h"
 #include "chrome/browser/media/media_engagement_service.h"
 #include "chrome/browser/media/webrtc/media_device_salt_service_factory.h"
 #include "chrome/browser/media/webrtc/webrtc_event_log_manager.h"
@@ -120,6 +119,7 @@
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/language/core/browser/url_language_histogram.h"
 #include "components/lens/lens_features.h"
+#include "components/login_detection/login_detection_prefs.h"
 #include "components/media_device_salt/media_device_salt_service.h"
 #include "components/no_state_prefetch/browser/no_state_prefetch_manager.h"
 #include "components/omnibox/browser/omnibox_prefs.h"
@@ -200,6 +200,7 @@
 #include "chrome/browser/new_tab_page/microsoft_auth/microsoft_auth_service.h"
 #include "chrome/browser/new_tab_page/microsoft_auth/microsoft_auth_service_factory.h"
 #include "chrome/browser/user_education/browser_user_education_storage_service.h"
+#include "chrome/browser/web_applications/isolated_web_apps/controlled_frame_partitions_manager.h"
 #include "chrome/browser/web_applications/web_app.h"
 #include "chrome/browser/web_applications/web_app_command_scheduler.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
@@ -223,6 +224,7 @@
 #include "chromeos/ash/components/dbus/attestation/attestation_client.h"
 #include "chromeos/ash/components/dbus/attestation/interface.pb.h"
 #include "chromeos/ash/components/dbus/constants/attestation_constants.h"
+#include "chromeos/ash/components/dbus/cryptohome/rpc.pb.h"
 #include "chromeos/ash/components/dbus/dbus_thread_manager.h"
 #include "chromeos/components/mahi/public/cpp/mahi_manager.h"
 #include "chromeos/constants/chromeos_features.h"
@@ -928,11 +930,11 @@ void ChromeBrowsingDataRemoverDelegate::RemoveEmbedderData(
         ContentSettingsType::FILE_SYSTEM_LAST_PICKED_DIRECTORY, delete_begin,
         delete_end, website_settings_filter);
 
-#if !BUILDFLAG(IS_ANDROID)
     host_content_settings_map_->ClearSettingsForOneTypeWithPredicate(
         ContentSettingsType::INITIALIZED_TRANSLATIONS, delete_begin_,
         delete_end_, website_settings_filter);
 
+#if !BUILDFLAG(IS_ANDROID)
     host_content_settings_map_->ClearSettingsForOneTypeWithPredicate(
         ContentSettingsType::INTENT_PICKER_DISPLAY, delete_begin_, delete_end_,
         website_settings_filter);
@@ -1097,8 +1099,7 @@ void ChromeBrowsingDataRemoverDelegate::RemoveEmbedderData(
                 PersonalContextEntityMetadataManager* entity_metadata_manager =
                     autofill::PersonalContextEntityMetadataManagerFactory::
                         GetForProfile(profile_)) {
-          entity_metadata_manager->ClearSuppressions(delete_begin_,
-                                                     delete_end_);
+          entity_metadata_manager->ClearEntries(delete_begin_, delete_end_);
         }
       }
       // Clear out the Autofill StrikeDatabase in its entirety.
@@ -1485,17 +1486,16 @@ void ChromeBrowsingDataRemoverDelegate::RemoveEmbedderData(
   // DATA_TYPE_CONTROLLED_FRAME is specified in `remove_mask`.
   if (!filter_builder->GetStoragePartitionConfig().has_value() &&
       content::AreIsolatedWebAppsEnabled(profile_)) {
-    const web_app::WebAppRegistrar& web_app_registrar =
-        web_app::WebAppProvider::GetForLocalAppsUnchecked(profile_)
-            ->registrar_unsafe();
+    const auto& provider =
+        CHECK_DEREF(web_app::WebAppProvider::GetForWebApps(profile_));
     for (const web_app::WebApp& web_app :
-         web_app_registrar.GetAppsIncludingStubs()) {
+         provider.registrar_unsafe().GetAppsIncludingStubs()) {
       if (!filter.Run(web_app.scope())) {
         continue;
       }
       std::vector<content::StoragePartitionConfig> partitions =
-          web_app_registrar.GetIsolatedWebAppStoragePartitionConfigs(
-              web_app.app_id());
+          web_app::GetIsolatedWebAppStoragePartitionConfigs(provider,
+                                                            web_app.app_id());
       for (const content::StoragePartitionConfig& partition : partitions) {
         // Only delete data types that live on a StoragePartition.
         uint64_t iwa_remove_mask =
@@ -1545,26 +1545,6 @@ void ChromeBrowsingDataRemoverDelegate::RemoveEmbedderData(
 #else   // BUILDFLAG(IS_ANDROID)
     NOTIMPLEMENTED();
 #endif  // BUILDFLAG(IS_ANDROID)
-  }
-
-  //////////////////////////////////////////////////////////////////////////////
-  // DATA_TYPE_RELATED_WEBSITE_SETS_PERMISSIONS
-  if (remove_mask & content::BrowsingDataRemover::
-                        DATA_TYPE_RELATED_WEBSITE_SETS_PERMISSIONS) {
-    host_content_settings_map_->ClearSettingsForOneTypeWithPredicate(
-        ContentSettingsType::STORAGE_ACCESS,
-        [&](const ContentSettingPatternSource& setting) {
-          return setting.metadata.decided_by_related_website_sets() &&
-                 std::ranges::any_of(
-                     filter_builder->GetOrigins(),
-                     [&](const url::Origin& origin) -> bool {
-                       return net::SchemefulSite(
-                                  setting.primary_pattern.ToRepresentativeUrl())
-                                  .IsSameSiteWith(origin) ||
-                              setting.secondary_pattern.Matches(
-                                  origin.GetURL());
-                     });
-        });
   }
 
   if (remove_mask & constants::DATA_TYPE_SEARCH_ENGINE_CHOICE) {
@@ -1636,6 +1616,8 @@ void ChromeBrowsingDataRemoverDelegate::OnTaskComplete(
   }
 
   slow_pending_tasks_closure_.Cancel();
+
+  profile_->GetPrefs()->CommitPendingWrite();
 
   DCHECK(!callback_.is_null());
   std::move(callback_).Run(failed_data_types_);

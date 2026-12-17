@@ -4,7 +4,9 @@
 
 #include "third_party/blink/renderer/core/css/parser/css_parser_fast_paths.h"
 
+#include "build/build_config.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/public_buildflags.h"
 #include "third_party/blink/renderer/core/css/css_color.h"
 #include "third_party/blink/renderer/core/css/css_identifier_value.h"
 #include "third_party/blink/renderer/core/css/css_numeric_literal_value.h"
@@ -167,8 +169,7 @@ TEST(CSSParserFastPathsTest, ParseReadingFlow) {
                                             keyword, context));
   }
 
-  for (const char* keyword :
-       {"grid-lanes-flow", "grid-lanes-track", "grid-lanes-order"}) {
+  for (const char* keyword : {"grid-lanes-track", "grid-lanes-order"}) {
     SCOPED_TRACE(keyword);
     // 'grid-lanes' feature disabled
     {
@@ -187,6 +188,144 @@ TEST(CSSParserFastPathsTest, ParseReadingFlow) {
                                               keyword, context));
     }
   }
+
+  {
+    const char* keyword = "grid-lanes-flow";
+    // 'grid-lanes' disabled, 'grid-lanes-cross-track-reading-flow' enabled
+    {
+      ScopedCSSGridLanesLayoutForTest disabled(false);
+      ScopedCSSGridLanesCrossTrackReadingFlowForTest scoped_cross_track(true);
+      EXPECT_FALSE(CSSParserFastPaths::MaybeParseValue(
+          CSSPropertyID::kReadingFlow, keyword, context));
+      EXPECT_FALSE(CSSParser::ParseSingleValue(CSSPropertyID::kReadingFlow,
+                                               keyword, context));
+    }
+    // 'grid-lanes' feature enabled
+    {
+      ScopedCSSGridLanesLayoutForTest enabled(true);
+      // 'grid-lanes-cross-track-reading-flow' enabled
+      {
+        ScopedCSSGridLanesCrossTrackReadingFlowForTest scoped_cross_track(true);
+        EXPECT_TRUE(CSSParserFastPaths::MaybeParseValue(
+            CSSPropertyID::kReadingFlow, keyword, context));
+        EXPECT_TRUE(CSSParser::ParseSingleValue(CSSPropertyID::kReadingFlow,
+                                                keyword, context));
+      }
+      // 'grid-lanes-cross-track-reading-flow' disabled
+      {
+        ScopedCSSGridLanesCrossTrackReadingFlowForTest scoped_cross_track(
+            false);
+        EXPECT_FALSE(CSSParserFastPaths::MaybeParseValue(
+            CSSPropertyID::kReadingFlow, keyword, context));
+        EXPECT_FALSE(CSSParser::ParseSingleValue(CSSPropertyID::kReadingFlow,
+                                                 keyword, context));
+      }
+    }
+  }
+}
+
+TEST(CSSParserFastPathsTest, ParseRuntimeEnabledKeywords) {
+  auto* context = MakeGarbageCollected<CSSParserContext>(
+      kHTMLStandardMode, SecureContextMode::kInsecureContext);
+  const struct {
+    CSSPropertyID property;
+    const char* keyword;
+    const char* ordinary_keyword;
+  } cases[] = {
+      {CSSPropertyID::kTextAlign, "match-parent", "start"},
+      {CSSPropertyID::kTextAlignLast, "match-parent", "auto"},
+      {CSSPropertyID::kTextDecorationSkipInk, "all", "auto"},
+      {CSSPropertyID::kUserSelect, "contain", "text"},
+      {CSSPropertyID::kScrollSnapStop, "before", "normal"},
+      {CSSPropertyID::kResize, "auto", "both"},
+      {CSSPropertyID::kAppearance, "base", "none"},
+      {CSSPropertyID::kAppearance, "slider-vertical", "none"},
+  };
+  for (bool enabled : {false, true}) {
+    ScopedCSSTextAlignMatchParentForTest text_align(enabled);
+    ScopedCSSTextDecorationSkipInkAllForTest skip_ink(enabled);
+    ScopedCSSUserSelectContainForTest user_select(enabled);
+    ScopedCSSScrollSnapStopBeforeForTest scroll_snap_stop(enabled);
+    ScopedCSSResizeAutoForTest resize(enabled);
+    ScopedAppearanceBaseForTest appearance(enabled);
+    ScopedNonStandardAppearanceValueSliderVerticalForTest slider(enabled);
+    SCOPED_TRACE(enabled);
+    for (const auto& test : cases) {
+      SCOPED_TRACE(test.keyword);
+      EXPECT_EQ(enabled, !!CSSParserFastPaths::MaybeParseValue(
+                             test.property, test.keyword, context));
+      EXPECT_EQ(enabled, !!CSSParser::ParseSingleValue(test.property,
+                                                       test.keyword, context));
+      EXPECT_TRUE(CSSParserFastPaths::MaybeParseValue(
+          test.property, test.ordinary_keyword, context));
+    }
+  }
+}
+
+TEST(CSSParserFastPathsTest, KeywordMetadataParserExceptions) {
+  const struct {
+    CSSPropertyID property;
+    CSSValueID keyword;
+    CSSParserMode mode;
+    bool accepted;
+  } cases[] = {
+      {CSSPropertyID::kOutlineStyle, CSSValueID::kAuto, kHTMLStandardMode,
+       true},
+      {CSSPropertyID::kOutlineStyle, CSSValueID::kHidden, kHTMLStandardMode,
+       false},
+      {CSSPropertyID::kResize, CSSValueID::kInternalTextareaAuto,
+       kHTMLStandardMode, false},
+      {CSSPropertyID::kResize, CSSValueID::kInternalTextareaAuto, kUASheetMode,
+       true},
+      {CSSPropertyID::kTextAlign, CSSValueID::kInternalCenter,
+       kHTMLStandardMode, false},
+      {CSSPropertyID::kTextAlign, CSSValueID::kInternalCenter, kUASheetMode,
+       true},
+      {CSSPropertyID::kTextAlign, CSSValueID::kWebkitAuto, kHTMLStandardMode,
+       true},
+      {CSSPropertyID::kUnicodeBidi, CSSValueID::kWebkitIsolate,
+       kHTMLStandardMode, true},
+      {CSSPropertyID::kWebkitBoxOrient, CSSValueID::kInlineAxis,
+       kHTMLStandardMode, true},
+      {CSSPropertyID::kWebkitBoxOrient, CSSValueID::kBlockAxis,
+       kHTMLStandardMode, true},
+      {CSSPropertyID::kWritingMode, CSSValueID::kLrTb, kHTMLStandardMode, true},
+      {CSSPropertyID::kWebkitWritingMode, CSSValueID::kSidewaysRl,
+       kHTMLStandardMode, false},
+      {CSSPropertyID::kWindowDrag, CSSValueID::kNone, kHTMLStandardMode, true},
+      {CSSPropertyID::kWindowDrag, CSSValueID::kMove, kHTMLStandardMode, true},
+      {CSSPropertyID::kWindowDrag, CSSValueID::kNoDrag, kHTMLStandardMode,
+       false},
+      {CSSPropertyID::kAppRegion, CSSValueID::kNoDrag, kHTMLStandardMode, true},
+      {CSSPropertyID::kLineBreak, CSSValueID::kAfterWhiteSpace,
+       kHTMLStandardMode, false},
+      {CSSPropertyID::kWebkitLineBreak, CSSValueID::kAfterWhiteSpace,
+       kHTMLStandardMode, true},
+      {CSSPropertyID::kOverflowInline, CSSValueID::kClip, kHTMLStandardMode,
+       true},
+      {CSSPropertyID::kOverscrollBehaviorBlock, CSSValueID::kContain,
+       kHTMLStandardMode, true},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(static_cast<int>(test.property));
+    SCOPED_TRACE(static_cast<int>(test.keyword));
+    SCOPED_TRACE(test.mode);
+    EXPECT_EQ(test.accepted, CSSParserFastPaths::IsValidKeywordPropertyAndValue(
+                                 test.property, test.keyword, test.mode));
+  }
+}
+
+TEST(CSSParserFastPathsTest, HyphensAutoPlatformRestriction) {
+#if BUILDFLAG(USE_MINIKIN_HYPHENATION) || BUILDFLAG(IS_APPLE)
+  constexpr bool kSupportsAuto = true;
+#else
+  constexpr bool kSupportsAuto = false;
+#endif
+  EXPECT_EQ(kSupportsAuto,
+            CSSParserFastPaths::IsValidKeywordPropertyAndValue(
+                CSSPropertyID::kHyphens, CSSValueID::kAuto, kHTMLStandardMode));
+  EXPECT_TRUE(CSSParserFastPaths::IsValidKeywordPropertyAndValue(
+      CSSPropertyID::kHyphens, CSSValueID::kManual, kHTMLStandardMode));
 }
 
 TEST(CSSParserFastPathsTest, ParseSimpleLength) {

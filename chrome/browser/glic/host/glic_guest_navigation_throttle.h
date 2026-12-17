@@ -13,6 +13,8 @@ class NavigationThrottleRegistry;
 
 namespace glic {
 
+class GlicWebClientManager;
+
 class GlicGuestNavigationThrottle : public content::NavigationThrottle {
  public:
   static void MaybeCreateAndAdd(content::NavigationThrottleRegistry& registry);
@@ -27,11 +29,20 @@ class GlicGuestNavigationThrottle : public content::NavigationThrottle {
   // content::NavigationThrottle:
   ThrottleCheckResult WillStartRequest() override;
   ThrottleCheckResult WillRedirectRequest() override;
+  ThrottleCheckResult WillProcessResponse() override;
   ThrottleCheckResult WillCommitWithoutUrlLoader() override;
   const char* GetNameForLogging() override;
 
  private:
-  ThrottleCheckResult CheckUrl();
+  enum class NavigationPhase {
+    kStart,
+    kRedirect,
+    kWithoutUrlLoader,
+  };
+
+  ThrottleCheckResult CheckUrl(NavigationPhase phase);
+  bool MaybeCanonicalizeGuestNavigation(NavigationPhase phase,
+                                        GlicWebClientManager* manager);
 };
 
 }  // namespace glic

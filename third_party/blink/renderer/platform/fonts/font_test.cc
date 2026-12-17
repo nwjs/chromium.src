@@ -90,6 +90,26 @@ TEST_F(FontTest, ConvertBaseline) {
   EXPECT_EQ(metrics.FixedCapHeight(FontBaseline::kCentral), 50);
 }
 
+TEST_F(FontTest, PrimaryFontGenericFamilyOrLastResort) {
+  Font* named_font = test::CreateAhemFont(100);
+  const FontFallbackList::PrimaryFontData* named_data =
+      named_font->EnsureFontFallbackList()->PrimaryFontDataWithSpace(
+          named_font->GetFontDescription());
+  EXPECT_FALSE(named_data->is_generic_family_or_last_resort);
+
+  Font* generic_font = CreateTestFont(
+      AtomicString("Ahem"), test::PlatformTestDataPath("Ahem.woff"), 100,
+      /*ligatures=*/nullptr, FontVariantEmoji::kNormal,
+      [](FontDescription* font_description) {
+        font_description->SetFamily(FontFamily(
+            AtomicString("AhemFamily"), FontFamily::Type::kGenericFamily));
+      });
+  const FontFallbackList::PrimaryFontData* generic_data =
+      generic_font->EnsureFontFallbackList()->PrimaryFontDataWithSpace(
+          generic_font->GetFontDescription());
+  EXPECT_TRUE(generic_data->is_generic_family_or_last_resort);
+}
+
 TEST_F(FontTest, FixedPitchMatchesTypeface) {
   for (const char* path :
        {"Ahem.woff", "third_party/Roboto/roboto-regular.woff2"}) {
@@ -264,7 +284,7 @@ TEST_F(FontTest, TextInterceptsStrikeEvictionDuringLookup) {
         MakeGarbageCollected<FontPlatformData>(
             std::move(typeface), std::string(), /*text_size=*/64.0f,
             synthetic_bold, /*synthetic_italic=*/false,
-            TextRenderingMode::kAutoTextRendering, ResolvedFontFeatures{}));
+            TextRenderingMode::kAuto, ResolvedFontFeatures{}));
     FontDescription desc;
     desc.SetFamily(
         FontFamily(AtomicString("custom"), FontFamily::Type::kFamilyName));
@@ -445,12 +465,24 @@ TEST_F(FontTest, TabWidthWithSpacing) {
               kTolerance);
 }
 
-TEST_F(FontTest, NullifyPrimaryFontForTesting) {
+TEST_F(FontTest, SimulateMissingLastResortFontForTesting) {
   Font* font = CreateTestFont(AtomicString("Ahem"),
                               test::PlatformTestDataPath("Ahem.woff"), 0);
-  EXPECT_TRUE(font->PrimaryFont());
-  font->NullifyPrimaryFontForTesting();
-  EXPECT_FALSE(font->PrimaryFont());
+  ASSERT_TRUE(font->PrimaryFont());
+  EXPECT_GT(font->PrimaryFont()->PlatformData().Typeface()->countGlyphs(), 0);
+  font->SimulateMissingLastResortFontForTesting();
+  if (RuntimeEnabledFeatures::FontNonNullPrimaryFontEnabled()) {
+    ASSERT_TRUE(font->PrimaryFont());
+    EXPECT_EQ(font->PrimaryFont()->PlatformData().Typeface()->countGlyphs(), 0);
+    EXPECT_TRUE(font->PrimaryFontWithDigitZero());
+    EXPECT_TRUE(font->PrimaryFontWithCjkWater());
+    EXPECT_TRUE(font->PrimaryFontForTabSize());
+  } else {
+    EXPECT_FALSE(font->PrimaryFont());
+    EXPECT_FALSE(font->PrimaryFontWithDigitZero());
+    EXPECT_FALSE(font->PrimaryFontWithCjkWater());
+    EXPECT_FALSE(font->PrimaryFontForTabSize());
+  }
 }
 
 }  // namespace blink

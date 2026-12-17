@@ -48,13 +48,6 @@ chromium-metrics-reviews@google.com.
   <variant name="UrlFetcher" summary="URL fetcher"/>
 </variants>
 
-<variants name="DynamicPatchInstallLevel">
-  <variant name="SystemLevel"
-      summary="system-level install, via Google Update's elevated
-               install-component-for-user App Command"/>
-  <variant name="UserLevel" summary="per-user install, via setup.exe"/>
-</variants>
-
 <variants name="ImportantFileClients">
   <variant name="" summary="Unknown file"/>
   <variant name=".AccountManager" summary="ChromeOS serialized accounts file"/>
@@ -80,6 +73,8 @@ chromium-metrics-reviews@google.com.
   <variant name=".SCTAuditing"
       summary="Signed Certificate Timestamp auditing report file"/>
   <variant name=".Secure_Preferences" summary="Secure Preferences file"/>
+  <variant name=".SqliteEncryptedVfs"
+      summary="SQLite encrypted VFS metadata file"/>
   <variant name=".StructuredMetricsPersistentProto"
       summary="Structured metrics persistent proto"/>
   <variant name=".TransportSecurityPersister"
@@ -101,6 +96,19 @@ chromium-metrics-reviews@google.com.
   <variant name=".NtpRealbox" summary="from the realbox on the NTP"/>
   <variant name=".NtpTabResumption"
       summary="from the Tab resumption module on the NTP"/>
+</variants>
+
+<variants name="ProductComponent">
+  <variant name="DynamicPatch"
+      summary="a dynamic patch (patched child process binaries such as
+               chrome_renderer.dll for the running version of the browser)"/>
+  <variant name="PlatformRuntime" summary="the Platform Runtime component"/>
+</variants>
+
+<variants name="ProductComponentInstallLevel">
+  <variant name="SystemLevel"
+      summary="system-level install, via Google Update's elevated App Command"/>
+  <variant name="UserLevel" summary="per-user install, via setup.exe"/>
 </variants>
 
 <variants name="Spellcheck_Windows_LocaleSupportType">
@@ -178,33 +186,6 @@ chromium-metrics-reviews@google.com.
 </variants>
 
 <!-- LINT.ThenChange(//tools/metrics/histograms/metadata/ui/histograms.xml:WebUIHostname) -->
-
-<histogram name="ActivityReporter.IncompleteReports" units="reports"
-    expires_after="2027-01-27">
-  <owner>sorin@chromium.org</owner>
-  <owner>src/components/activity_reporter/OWNERS</owner>
-  <summary>
-    Records the number of activity report update checks still in progress when
-    the activity reporter is destroyed during a clean shutdown. Such reports may
-    have reached the server, but their responses were not processed. Emitted
-    once per session that reports activity; not emitted on Android or after
-    crashes, and rarely on iOS. Typically uploaded on the next browser launch.
-  </summary>
-</histogram>
-
-<histogram name="ActivityReporter.InitialDateLastActiveState"
-    enum="InitialDateLastActiveState" expires_after="2027-05-02">
-  <owner>noahrose@google.com</owner>
-  <owner>src/components/activity_reporter/OWNERS</owner>
-  <summary>
-    Records the persisted DateLastActive state in Local State for the Chrome
-    Activity Reporter when ActivityReporterImpl is constructed. Because
-    ActivityReporterImpl is constructed lazily on the first ReportActive() call,
-    this is emitted at most once per browser session and only in sessions that
-    report activity. Used to diagnose whether prior sessions failed to persist
-    DateLastActive data (e.g., due to a race during browser shutdown).
-  </summary>
-</histogram>
 
 <histogram name="BlueZ.PerProfile.{BlueZPerProfileResult}ConnectionResult"
     enum="BlueZResultOfPerProfileConnection" expires_after="2023-06-11">
@@ -625,6 +606,46 @@ chromium-metrics-reviews@google.com.
   <summary>Compressed/Decompressed size ratio.</summary>
 </histogram>
 
+<histogram name="BrotliFilter.ErrorCode{BrotliFilterEncoding}"
+    enum="BrotliFilterErrorCode" expires_after="2027-04-05">
+  <owner>veluca@google.com</owner>
+  <owner>miketaylr@google.com</owner>
+  <owner>marcobartoli@microsoft.com</owner>
+  <owner>net-dev@chromium.org</owner>
+  <summary>
+    The error that the decoder found in a brotli-compressed response body that
+    it failed to decode. Recorded once per such body, when the stream that
+    decodes it is destroyed, for {BrotliFilterEncoding}. The RustBrotliInNet
+    feature switches the decoder from //third_party/brotli to the Rust
+    brotli-decompressor crate, which uses the same error codes.
+
+    Warning: this histogram was expired from M85 to M110; data may be missing.
+
+    Warning: this histogram was expired from M115 to M158; data may be missing.
+  </summary>
+  <token key="BrotliFilterEncoding" variants="BrotliFilterEncoding"/>
+</histogram>
+
+<histogram name="BrotliFilter.Status{BrotliFilterEncoding}"
+    enum="BrotliFilterDecodingStatus" expires_after="2027-04-05">
+  <owner>veluca@google.com</owner>
+  <owner>miketaylr@google.com</owner>
+  <owner>marcobartoli@microsoft.com</owner>
+  <owner>net-dev@chromium.org</owner>
+  <summary>
+    The final state of the decoding of a brotli-compressed response body.
+    Recorded once per body, when the stream that decodes it is destroyed, for
+    {BrotliFilterEncoding}. The RustBrotliInNet feature switches the decoder
+    from //third_party/brotli to the Rust brotli-decompressor crate.
+
+    Warning: this histogram was expired from M81 to M110; data may be missing.
+
+    Warning: this histogram was expired from 2025-03-09 to 2026-10-22; data may
+    be missing.
+  </summary>
+  <token key="BrotliFilterEncoding" variants="BrotliFilterEncoding"/>
+</histogram>
+
 <histogram name="ClientHints.AcceptCHFrame" enum="AcceptCHFrameRestart"
     expires_after="2027-04-25">
   <owner>victortan@chromium.org</owner>
@@ -649,7 +670,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ClientHints.FetchLatency{OperationType}" units="microseconds"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>victortan@chromium.org</owner>
   <owner>miketaylr@chromium.org</owner>
   <owner>katabolism-finch@google.com</owner>
@@ -699,28 +720,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram
-    name="ComponentUpdater.AndroidComponentLoader.LoadStatus.{Component}"
-    enum="BooleanSuccess" expires_after="2027-04-01">
-  <owner>pbirk@chromium.org</owner>
-  <owner>src/android_webview/OWNERS</owner>
-  <owner>src/components/component_updater/android/OWNERS</owner>
-  <summary>
-    Records {Component} component loading success, or the failure reason if the
-    component loading fails using the EmbeddedComponentLoader. Note that success
-    here just means that the component has been fetched successfully from the
-    components provider service. However, this doesn't neccessary mean that the
-    component will be then loaded successfully in the system by its respective
-    ComponentLoaderPolicy implementation.
-  </summary>
-  <token key="Component">
-    <variant name="OriginTrials" summary="OriginTrials"/>
-    <variant name="TrustTokenKeyCommitments"
-        summary="TrustTokenKeyCommitments"/>
-    <variant name="WebViewEmptyComponent" summary="WebViewEmptyComponent"/>
-  </token>
-</histogram>
-
 <histogram name="ComponentUpdater.Calls" enum="ComponentUpdaterCalls"
     expires_after="2027-04-18">
   <owner>sorin@chromium.org</owner>
@@ -734,34 +733,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram
-    name="ComponentUpdater.DynamicPatch.InstallationResult.{InstallLevel}"
-    enum="ProductComponentInstallResult" expires_after="2027-09-26">
-  <owner>grt@chromium.org</owner>
-  <owner>src/chrome/browser/child_module/OWNERS</owner>
-  <summary>
-    Windows only. The result of installing a dynamic patch (patched child
-    process binaries such as chrome_renderer.dll for the running version of the
-    browser) for a {InstallLevel}. Recorded each time the component updater
-    installs a new version of the dynamic patch component.
-  </summary>
-  <token key="InstallLevel" variants="DynamicPatchInstallLevel"/>
-</histogram>
-
-<histogram name="ComponentUpdater.DynamicPatch.InstallDuration.{InstallLevel}"
-    units="ms" expires_after="2027-09-26">
-  <owner>grt@chromium.org</owner>
-  <owner>src/chrome/browser/child_module/OWNERS</owner>
-  <summary>
-    Windows only. The time taken to install a dynamic patch (patched child
-    process binaries such as chrome_renderer.dll for the running version of the
-    browser) for a {InstallLevel}, whether or not installation succeeded.
-    Recorded each time the component updater installs a new version of the
-    dynamic patch component.
-  </summary>
-  <token key="InstallLevel" variants="DynamicPatchInstallLevel"/>
-</histogram>
-
 <histogram name="ComponentUpdater.InstallResult" enum="ComponentManagerError"
     expires_after="2027-03-28">
   <owner>wanghaifan@google.com</owner>
@@ -772,51 +743,8 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram
-    name="ComponentUpdater.PlatformRuntime.InstallationResult.SystemLevel"
-    enum="PlatformRuntimeInstallationResult" expires_after="2027-04-11">
-  <owner>quarz@chromium.org</owner>
-  <owner>src/chrome/browser/component_updater/OWNERS</owner>
-  <summary>
-    Records the granular result of installing the Platform Runtime component on
-    Windows for system-level installs via elevated Google Update App Command.
-  </summary>
-</histogram>
-
-<histogram name="ComponentUpdater.PlatformRuntime.InstallationResult.UserLevel"
-    enum="PlatformRuntimeInstallationResult" expires_after="2027-04-11">
-  <owner>quarz@chromium.org</owner>
-  <owner>src/chrome/browser/component_updater/OWNERS</owner>
-  <summary>
-    Records the granular result of installing the Platform Runtime component on
-    Windows for per-user installs via direct setup.exe execution.
-  </summary>
-</histogram>
-
-<histogram name="ComponentUpdater.PlatformRuntime.InstallDuration.SystemLevel"
-    units="ms" expires_after="2027-04-11">
-  <owner>quarz@chromium.org</owner>
-  <owner>src/chrome/browser/component_updater/OWNERS</owner>
-  <summary>
-    Records the total time taken to execute the elevated Google Update App
-    Command installation of the Platform Runtime component on Windows for
-    system-level installs.
-  </summary>
-</histogram>
-
-<histogram name="ComponentUpdater.PlatformRuntime.InstallDuration.UserLevel"
-    units="ms" expires_after="2027-04-11">
-  <owner>quarz@chromium.org</owner>
-  <owner>src/chrome/browser/component_updater/OWNERS</owner>
-  <summary>
-    Records the total time taken to execute the user-level setup.exe
-    installation of the Platform Runtime component on Windows for per-user
-    installs.
-  </summary>
-</histogram>
-
 <histogram name="ComponentUpdater.PlatformRuntime.InstallTrigger"
-    enum="PlatformRuntimeInstallTrigger" expires_after="2027-03-07">
+    enum="PlatformRuntimeInstallTrigger" expires_after="2027-05-09">
   <owner>quarz@chromium.org</owner>
   <owner>src/chrome/browser/component_updater/OWNERS</owner>
   <summary>
@@ -827,7 +755,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ComponentUpdater.PlatformRuntime.ProcessHeadersStatus"
-    enum="PlatformRuntimeProcessHeadersStatus" expires_after="2027-03-07">
+    enum="PlatformRuntimeProcessHeadersStatus" expires_after="2027-05-09">
   <owner>quarz@chromium.org</owner>
   <owner>src/chrome/services/platform_runtime/OWNERS</owner>
   <summary>
@@ -838,7 +766,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ComponentUpdater.PlatformRuntime.RefreshTimedOut"
-    enum="BooleanTimedOut" expires_after="2027-03-07">
+    enum="BooleanTimedOut" expires_after="2027-05-09">
   <owner>quarz@chromium.org</owner>
   <owner>src/chrome/services/platform_runtime/OWNERS</owner>
   <summary>
@@ -851,7 +779,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ComponentUpdater.PlatformRuntime.RequestHeaderApplyResult"
-    enum="PlatformRuntimeApplyResult" expires_after="2027-03-07">
+    enum="PlatformRuntimeApplyResult" expires_after="2027-05-09">
   <owner>quarz@chromium.org</owner>
   <owner>src/chrome/services/platform_runtime/OWNERS</owner>
   <summary>
@@ -862,8 +790,129 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram
+    name="ComponentUpdater.ProductComponent.{Component}.InnerCrxOnNetworkDrive.{InstallLevel}"
+    enum="Boolean" expires_after="2027-09-26">
+  <owner>grt@chromium.org</owner>
+  <owner>quarz@chromium.org</owner>
+  <owner>src/chrome/browser/component_updater/OWNERS</owner>
+  <summary>
+    Windows only. Whether the inner CRX of {Component} was on a network drive
+    (e.g., because the User Data directory is on a network share) when it was
+    installed for a {InstallLevel}. Recorded alongside
+    ComponentUpdater.ProductComponent.{Component}.InstallStep.{InstallLevel}
+    each time the component is installed into the Chrome installation directory.
+  </summary>
+  <token key="Component" variants="ProductComponent"/>
+  <token key="InstallLevel" variants="ProductComponentInstallLevel"/>
+</histogram>
+
+<histogram
+    name="ComponentUpdater.ProductComponent.{Component}.InstallCode.InstallerExited.{InstallLevel}"
+    enum="SetupInstallResult" expires_after="2027-09-26">
+  <owner>grt@chromium.org</owner>
+  <owner>quarz@chromium.org</owner>
+  <owner>src/chrome/browser/component_updater/OWNERS</owner>
+  <summary>
+    Windows only. The exit code of setup.exe when installation of {Component}
+    for a {InstallLevel} ended at kInstallerExited (i.e., setup.exe ran to
+    completion): an installer::InstallStatus value, or an NTSTATUS (recorded as
+    a negative value) if setup.exe crashed or was terminated. Recorded alongside
+    ComponentUpdater.ProductComponent.{Component}.InstallStep.{InstallLevel}
+    each time the component is installed into the Chrome installation directory.
+  </summary>
+  <token key="Component" variants="ProductComponent"/>
+  <token key="InstallLevel" variants="ProductComponentInstallLevel"/>
+</histogram>
+
+<histogram
+    name="ComponentUpdater.ProductComponent.{Component}.InstallCode.{HresultStep}.{InstallLevel}"
+    enum="Hresult" expires_after="2027-09-26">
+  <owner>grt@chromium.org</owner>
+  <owner>quarz@chromium.org</owner>
+  <owner>src/chrome/browser/component_updater/OWNERS</owner>
+  <summary>
+    Windows only. The HRESULT of the failure at which installation of
+    {Component} for a {InstallLevel} ended, when it ended at {HresultStep}.
+    Recorded alongside
+    ComponentUpdater.ProductComponent.{Component}.InstallStep.{InstallLevel}
+    each time the component is installed into the Chrome installation directory.
+  </summary>
+  <token key="Component" variants="ProductComponent"/>
+  <token key="HresultStep">
+    <variant name="ComError"
+        summary="kComError: a call to the App Command failed"/>
+    <variant name="GetAppCommandFailed"
+        summary="kGetAppCommandFailed: Google Update's App Command could not
+                 be retrieved, e.g., because the updater's COM registration
+                 is broken or missing or its service is disabled
+                 (system-level only)"/>
+  </token>
+  <token key="InstallLevel" variants="ProductComponentInstallLevel"/>
+</histogram>
+
+<histogram
+    name="ComponentUpdater.ProductComponent.{Component}.InstallCode.{WindowsErrorStep}.{InstallLevel}"
+    enum="WinGetLastError" expires_after="2027-09-26">
+  <owner>grt@chromium.org</owner>
+  <owner>quarz@chromium.org</owner>
+  <owner>src/chrome/browser/component_updater/OWNERS</owner>
+  <summary>
+    Windows only. The Windows error code of the failure at which installation of
+    {Component} for a {InstallLevel} ended, when it ended at {WindowsErrorStep}.
+    Recorded alongside
+    ComponentUpdater.ProductComponent.{Component}.InstallStep.{InstallLevel}
+    each time the component is installed into the Chrome installation directory.
+  </summary>
+  <token key="Component" variants="ProductComponent"/>
+  <token key="WindowsErrorStep">
+    <variant name="LaunchFailed"
+        summary="kLaunchFailed: setup.exe could not be launched (per-user
+                 only; the App Command reports no code when it fails to
+                 launch setup.exe)"/>
+    <variant name="WaitFailed"
+        summary="kWaitFailed: waiting for setup.exe to exit failed (per-user
+                 only)"/>
+  </token>
+  <token key="InstallLevel" variants="ProductComponentInstallLevel"/>
+</histogram>
+
+<histogram
+    name="ComponentUpdater.ProductComponent.{Component}.InstallDuration.{InstallLevel}"
+    units="ms" expires_after="2027-09-26">
+  <owner>grt@chromium.org</owner>
+  <owner>quarz@chromium.org</owner>
+  <owner>src/chrome/browser/component_updater/OWNERS</owner>
+  <summary>
+    Windows only. The time taken to install {Component} into the Chrome
+    installation directory for a {InstallLevel}, whether or not installation
+    succeeded. Recorded alongside
+    ComponentUpdater.ProductComponent.{Component}.InstallStep.{InstallLevel}
+    each time the component is installed.
+  </summary>
+  <token key="Component" variants="ProductComponent"/>
+  <token key="InstallLevel" variants="ProductComponentInstallLevel"/>
+</histogram>
+
+<histogram
+    name="ComponentUpdater.ProductComponent.{Component}.InstallStep.{InstallLevel}"
+    enum="ProductComponentInstallStep" expires_after="2027-09-26">
+  <owner>grt@chromium.org</owner>
+  <owner>quarz@chromium.org</owner>
+  <owner>src/chrome/browser/component_updater/OWNERS</owner>
+  <summary>
+    Windows only. The step at which installation of {Component} for a
+    {InstallLevel} ended. Recorded each time the component is installed into the
+    Chrome installation directory. See
+    ComponentUpdater.ProductComponent.{Component}.InstallCode.*.{InstallLevel}
+    for the details of the step.
+  </summary>
+  <token key="Component" variants="ProductComponent"/>
+  <token key="InstallLevel" variants="ProductComponentInstallLevel"/>
+</histogram>
+
 <histogram name="ComponentUpdater.TranslateKit.LanguagePack.UpdateError"
-    enum="UpdateClientErrors" expires_after="2027-03-07">
+    enum="UpdateClientErrors" expires_after="2027-05-09">
   <owner>paugomez@chromium.org</owner>
   <owner>danft@chromium.org</owner>
   <owner>mardelpi@chromium.org</owner>
@@ -910,7 +959,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ComponentUpdater.UpdateCompleteResult" enum="BooleanError"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>sorin@chromium.org</owner>
   <owner>src/components/component_updater/OWNERS</owner>
   <summary>The result of an install or an update check.</summary>
@@ -1012,7 +1061,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Document.BeforeUnloadDialog" enum="BeforeUnloadDialogResult"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>panicker@chromium.org</owner>
   <owner>chikamune@chromium.org</owner>
   <summary>
@@ -1038,22 +1087,12 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DocumentScan.ScanFailed" enum="DocumentScanSaneBackend"
-    expires_after="2026-12-06">
+    expires_after="2027-06-06">
   <owner>bmgordon@chromium.org</owner>
   <owner>project-bolton@google.com</owner>
   <summary>
     Chrome OS document scan metric that tracks which SANE backend (effectively a
     scanner driver) was used when a scan failed.
-  </summary>
-</histogram>
-
-<histogram name="DocumentScan.ScanFailureProgress" enum="ScanFailureProgress"
-    expires_after="2023-12-14">
-  <owner>rishabhagr@google.com</owner>
-  <owner>project-bolton@google.com</owner>
-  <summary>
-    Chrome OS document scan metric that tracks the stage at which the scan
-    failed.
   </summary>
 </histogram>
 
@@ -1067,7 +1106,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DocumentScan.ScanRequested" enum="DocumentScanSaneBackend"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>bmgordon@chromium.org</owner>
   <owner>project-bolton@google.com</owner>
   <summary>
@@ -1077,7 +1116,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DocumentScan.ScanSucceeded" enum="DocumentScanSaneBackend"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>bmgordon@chromium.org</owner>
   <owner>project-bolton@google.com</owner>
   <summary>
@@ -1912,34 +1951,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="FetchKeepAlive.RequestDuration{RequestState}" units="ms"
-    expires_after="2025-05-12">
-  <owner>mych@chromium.org</owner>
-  <owner>chrome-bfcache@google.com</owner>
-  <summary>
-    Recorded the duration of a fetch keepalive request between when such request
-    is constructed by a blink::FetchManager and when the blink::FetchManager
-    {RequestState}
-
-    This does not log for non-fetch types of keepalive request, meaning that
-    beacons or pings are all excluded. Note that as this is from the view of a
-    renderer, it contains only partial metrics when fetch keepalive in-browser
-    is enabled.
-  </summary>
-  <token key="RequestState">
-    <variant name=""
-        summary="receives a response (succeeded) or fails to load/receive a
-                 response. If multiple errors happen, the duration logging
-                 ends at the first error. Refer to
-                 FetchManager::Loader::Failed() for details."/>
-    <variant name=".Failed"
-        summary="fails to load/receive a response. If multiple errors happen,
-                 the duration logging ends with the first error. Refer to
-                 FetchManager::Loader::Failed() for details."/>
-    <variant name=".Succeeded" summary="receives a response (succeeded)."/>
-  </token>
-</histogram>
-
 <histogram name="FetchKeepAlive.RequestOutliveDuration" units="ms"
     expires_after="2026-08-30">
   <owner>mych@chromium.org</owner>
@@ -2164,7 +2175,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="FirstRun.Sentinel.Created" enum="FirstRunSentinelResult"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>jlebel@chromium.org</owner>
   <owner>chrome-signin-team@google.com</owner>
   <summary>
@@ -2194,7 +2205,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="FirstRun.Stage" enum="FirstRunStageResult"
-    expires_after="2027-03-14">
+    expires_after="2027-05-16">
   <owner>tinazwang@chromium.org</owner>
   <owner>bling-get-started@google.com</owner>
   <summary>
@@ -2327,7 +2338,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Gamepad.KnownGamepadConnectedWithId"
-    enum="GamepadVendorProduct" expires_after="2027-03-07">
+    enum="GamepadVendorProduct" expires_after="2027-05-09">
   <owner>mattreynolds@chromium.org</owner>
   <owner>deviceapi-team@google.com</owner>
   <summary>
@@ -2553,7 +2564,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Hardware.Display.Count.OnChange" units="units"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>sashamcintosh@chromium.org</owner>
   <owner>chromeos-gfx@chromium.org</owner>
   <summary>
@@ -2563,7 +2574,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Hardware.Display.Count.OnStartup" units="units"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>sashamcintosh@chromium.org</owner>
   <owner>chromeos-gfx@chromium.org</owner>
   <summary>
@@ -2573,7 +2584,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Hardware.Display.SupportsHDR" enum="BooleanSupported"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>cassew@google.com</owner>
   <owner>media-dev-uma@chromium.org</owner>
   <summary>
@@ -2585,7 +2596,7 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Hardware.TotalDiskSpace" units="GB" expires_after="2027-03-21">
+<histogram name="Hardware.TotalDiskSpace" units="GB" expires_after="2027-05-23">
   <owner>zmo@chromium.org</owner>
   <owner>chrome-gpu-metric-alerts@chromium.org</owner>
   <summary>
@@ -2786,7 +2797,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="InstanceID.GetToken.RequestStatus.SyncInvalidations"
-    enum="GCMRegistrationRequestStatus" expires_after="2027-03-21">
+    enum="GCMRegistrationRequestStatus" expires_after="2027-05-23">
   <owner>rushans@google.com</owner>
   <owner>peter@chromium.org</owner>
   <owner>treib@chromium.org</owner>
@@ -3005,7 +3016,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Mojo.Channel.WriteQueuePendingMessages2" units="count"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>pasko@chromium.org</owner>
   <owner>bgeffon@chromium.org</owner>
   <summary>
@@ -3015,7 +3026,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Mojo.Channel.WriteSendMessageProcessType"
-    enum="ShortProcessType" expires_after="2027-03-21">
+    enum="ShortProcessType" expires_after="2027-05-23">
   <owner>amanvr@chromium.org</owner>
   <owner>woa-performance@google.com</owner>
   <summary>
@@ -3039,7 +3050,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Mojo.ChannelLinux.SharedMemoryWriteLatencyUs"
-    units="microseconds" expires_after="2027-03-07">
+    units="microseconds" expires_after="2027-05-09">
   <owner>pasko@chromium.org</owner>
   <owner>nafisabedin@google.com</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -3081,7 +3092,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Mojo.EndToEndLatencyUs.{ThreadName}" units="microseconds"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>lizeb@chromium.org</owner>
   <owner>rockot@google.com</owner>
   <owner>mthiesse@chromium.org</owner>
@@ -3237,7 +3248,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="MPArch.ChildProcessLaunchSubsequent" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>pasko@chromium.org</owner>
   <owner>yfriedman@chromium.org</owner>
   <improvement direction="LOWER_IS_BETTER"/>
@@ -4172,13 +4183,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="ReadingList.OfflineVersionDisplayed" enum="Boolean"
-    expires_after="2026-11-29">
-  <owner>gambard@chromium.org</owner>
-  <owner>bling-team@google.com</owner>
-  <summary>Whether the displayed version is the offline one.</summary>
-</histogram>
-
 <histogram name="ReadingList.Read.AgeOnDeletion" units="hours"
     expires_after="2027-03-11">
   <owner>gambard@chromium.org</owner>
@@ -4212,7 +4216,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ReadingList.WebUI.LoadCompletedTime" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>corising@chromium.org</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
   <summary>
@@ -4233,7 +4237,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ReadingList.{ReadStatus}.Count.{RecordedAt}.{StorageState}"
-    units="count" expires_after="2027-02-07">
+    units="count" expires_after="2027-05-23">
   <owner>mastiz@chromium.org</owner>
   <owner>mmrashad@google.com</owner>
   <owner>treib@chromium.org</owner>
@@ -4257,71 +4261,6 @@ chromium-metrics-reviews@google.com.
     <variant name="LocalStorageSyncing"
         summary="in local storage which is being synced"/>
   </token>
-</histogram>
-
-<histogram name="ReduceAcceptLanguage.AcceptLanguagePrefValueIsEmpty"
-    enum="BooleanAvailable" expires_after="M145">
-  <owner>victortan@chromium.org</owner>
-  <owner>awillia@chromium.org</owner>
-  <owner>miketaylr@chromium.org</owner>
-  <summary>
-    Measure how often user accept-language is empty when reading accept-language
-    from prefs.
-  </summary>
-</histogram>
-
-<histogram name="ReduceAcceptLanguage.ClearLatency" units="ms"
-    expires_after="M145">
-  <owner>victortan@chromium.org</owner>
-  <owner>awillia@chromium.org</owner>
-  <owner>miketaylr@chromium.org</owner>
-  <summary>
-    The latency (in milliseconds) to clear the reduce accept language for a
-    given origin in the language negotiation cache. This histogram is recorded
-    when clearing persisted value from PrefService.
-  </summary>
-</histogram>
-
-<histogram name="ReduceAcceptLanguage.FetchLatencyUs" units="microseconds"
-    expires_after="2026-07-26">
-  <owner>victortan@chromium.org</owner>
-  <owner>awillia@chromium.org</owner>
-  <owner>miketaylr@chromium.org</owner>
-  <summary>
-    The latency (in microseconds) to fetch the reduce accept language for a
-    given origin in the language negotiation cache. This histogram is recorded
-    when fetching persisted value from PrefService.
-
-    Warning: This metric may include reports from clients with low-resolution
-    clocks (i.e. on Windows, ref. |TimeTicks::IsHighResolution()|). Such reports
-    will cause this metric to have an abnormal distribution. When considering
-    revising this histogram, see UMA_HISTOGRAM_CUSTOM_MICROSECONDS_TIMES for the
-    solution.
-  </summary>
-</histogram>
-
-<histogram name="ReduceAcceptLanguage.StoreLatency" units="ms"
-    expires_after="M145">
-  <owner>victortan@chromium.org</owner>
-  <owner>awillia@chromium.org</owner>
-  <owner>miketaylr@chromium.org</owner>
-  <summary>
-    The latency (in milliseconds) to store the reduced accept language header
-    value for a given origin in the language negotiation cache. This histogram
-    is recorded when navigation responses are being processed.
-  </summary>
-</histogram>
-
-<histogram name="ReduceAcceptLanguage.UpdateSize" units="count"
-    expires_after="M145">
-  <owner>victortan@chromium.org</owner>
-  <owner>awillia@chromium.org</owner>
-  <owner>miketaylr@chromium.org</owner>
-  <summary>
-    Count of reduce accept language that need to be persisted to the disk.
-    Recorded by the renderer. This histogram is recorded when navigation
-    responses are being processed.
-  </summary>
 </histogram>
 
 <histogram name="ReportingAndNEL.ErrorInitializeDB"
@@ -4547,7 +4486,7 @@ should be kept until we remove incident reporting. -->
 </histogram>
 
 <histogram name="SBIRS.UploadResult" enum="ReportProcessingResult"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
 <!-- Note to owner: This histogram can be renewed 1 full year if it is still
 useful for Chirp alerts (go/crca-alerts). -->
 
@@ -4608,20 +4547,6 @@ useful for Chirp alerts (go/crca-alerts). -->
   <summary>The time spent before the screen locker is ready.</summary>
 </histogram>
 
-<histogram name="ScreenLocker.{LockState}.Duration" units="ms"
-    expires_after="2023-07-07">
-  <owner>charleszhao@chromium.org</owner>
-  <owner>chromeos-platform-power@google.com</owner>
-  <summary>
-    The duration for the screen to be in locked/unlocked state. Recorded inside
-    ScreenlockMonitor, when the screen lock state changes.
-  </summary>
-  <token key="LockState">
-    <variant name="Locked" summary="screen was locked in this duration."/>
-    <variant name="Unlocked" summary="screen was unlocked in this duration."/>
-  </token>
-</histogram>
-
 <histogram name="Servicification.Startup2" enum="ServicificationStartupMode"
     expires_after="2027-03-08">
   <owner>hanxi@chromium.org</owner>
@@ -4651,7 +4576,7 @@ useful for Chirp alerts (go/crca-alerts). -->
 </histogram>
 
 <histogram name="Shutdown.BrowserExit.Time2" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>etienneb@chromium.org</owner>
   <owner>gab@chromium.org</owner>
   <summary>
@@ -4720,7 +4645,7 @@ useful for Chirp alerts (go/crca-alerts). -->
 </histogram>
 
 <histogram name="Shutdown.EndSession.Time2" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>etienneb@chromium.org</owner>
   <owner>gab@chromium.org</owner>
   <summary>
@@ -4765,7 +4690,7 @@ useful for Chirp alerts (go/crca-alerts). -->
 </histogram>
 
 <histogram name="Shutdown.OtherExit.Time2" units="ms"
-    expires_after="2027-02-14">
+    expires_after="2027-05-23">
   <owner>etienneb@chromium.org</owner>
   <owner>gab@chromium.org</owner>
   <summary>
@@ -4776,7 +4701,7 @@ useful for Chirp alerts (go/crca-alerts). -->
 </histogram>
 
 <histogram name="Shutdown.ShutdownType2" enum="ShutdownType"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>etienneb@chromium.org</owner>
   <owner>gab@chromium.org</owner>
   <summary>
@@ -4801,7 +4726,7 @@ useful for Chirp alerts (go/crca-alerts). -->
 </histogram>
 
 <histogram name="Shutdown.Time.BrowserCloseManager.Canceled" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>aattar@google.com</owner>
   <owner>catan-team@chromium.org</owner>
   <summary>
@@ -4813,7 +4738,7 @@ useful for Chirp alerts (go/crca-alerts). -->
 </histogram>
 
 <histogram name="Shutdown.Time.BrowserCloseManager.Confirmed" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>aattar@google.com</owner>
   <owner>catan-team@chromium.org</owner>
   <summary>
@@ -4825,7 +4750,7 @@ useful for Chirp alerts (go/crca-alerts). -->
 </histogram>
 
 <histogram name="Shutdown.Time.RenderProcess.Termination" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>aattar@google.com</owner>
   <owner>catan-team@chromium.org</owner>
   <summary>
@@ -4836,7 +4761,7 @@ useful for Chirp alerts (go/crca-alerts). -->
 </histogram>
 
 <histogram name="Shutdown.WindowClose.Time2" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>etienneb@chromium.org</owner>
   <owner>gab@chromium.org</owner>
   <summary>
@@ -4991,7 +4916,7 @@ useful for Chirp alerts (go/crca-alerts). -->
 </histogram>
 
 <histogram name="SiteIsolatedCodeCache.DataSize" units="bytes"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>olivierli@chromium.org</owner>
   <owner>leszeks@chromium.org</owner>
   <owner>catan-team@chromium.org</owner>
@@ -5022,26 +4947,6 @@ useful for Chirp alerts (go/crca-alerts). -->
   <summary>
     The amount of time spent to fetch a code cache. Recorded only for a JS code
     cache, and recorded only when a non-empty code cache is found.
-  </summary>
-</histogram>
-
-<histogram name="SiteIsolatedCodeCache.JS.Hit" enum="Boolean"
-    expires_after="2023-10-08">
-  <owner>yhirano@chromium.org</owner>
-  <owner>loading-dev@chromium.org</owner>
-  <summary>
-    Represents whether fetching from the code cache succeeded. Recorded when the
-    code cache result gets available.
-  </summary>
-</histogram>
-
-<histogram name="SiteIsolatedCodeCache.JS.MemoryBackedCodeCachePotentialImpact"
-    units="Milliseconds" expires_after="2023-10-08">
-  <owner>yhirano@chromium.org</owner>
-  <owner>loading-dev@chromium.org</owner>
-  <summary>
-    The amount of time that could be saved if we had a memory-backed code cache.
-    Recorded when the code cache result gets available.
   </summary>
 </histogram>
 
@@ -5524,23 +5429,13 @@ useful for Chirp alerts (go/crca-alerts). -->
 
 <histogram name="SubscriptionEligibility.AiSubscriptionTierStatus"
     enum="SubscriptionEligibilityAiSubscriptionTierStatus"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>sophiechang@chromium.org</owner>
   <owner>chrome-intelligence-core@google.com</owner>
   <summary>
     Records AI subscription tier status for profiles available on this install.
     Emitted in every UMA record from the current session (at the time the record
     is finalized).
-  </summary>
-</histogram>
-
-<histogram name="Tablet.CountOfVolumeAdjustType" units="numbers"
-    expires_after="2023-02-12">
-  <owner>minch@chromium.org</owner>
-  <owner>omrilio@chromium.org</owner>
-  <summary>
-    The number of each volume adjust type in tablet mode. Logged when starts
-    volume adjust while in tablet mode.
   </summary>
 </histogram>
 
@@ -5905,7 +5800,7 @@ should be kept until we use this API.  -->
 </histogram>
 
 <histogram name="UpdateClient.UnzipTime{AppID}" units="ms"
-    expires_after="2027-02-07">
+    expires_after="2027-05-23">
   <owner>noahrose@google.com</owner>
   <owner>sorin@chromium.org</owner>
   <summary>
@@ -6128,13 +6023,16 @@ should be kept until we use this API.  -->
 </histogram>
 
 <histogram name="UserManager.LoginUserType" enum="UserType"
-    expires_after="2026-07-26">
+    expires_after="2027-11-23">
   <owner>achuith@chromium.org</owner>
   <owner>antrim@chromium.org</owner>
   <owner>cros-lurs@google.com</owner>
   <summary>
     The number of users of different types that log in to the system (Chrome
     OS).
+
+    Warning: this histogram was expired from 2026-07-26 to 2026-11-23; data may
+    be missing.
   </summary>
 </histogram>
 
@@ -6189,7 +6087,7 @@ regressions. -->
 </histogram>
 
 <histogram name="VoiceInteraction.FinishEventSource"
-    enum="VoiceInteractionEventSource" expires_after="2027-03-21">
+    enum="VoiceInteractionEventSource" expires_after="2027-05-23">
   <owner>basiaz@google.com</owner>
   <owner>chrome-language@google.com</owner>
   <summary>
@@ -6209,7 +6107,7 @@ regressions. -->
 </histogram>
 
 <histogram name="VoiceInteraction.VoiceResultConfidenceValue" units="%"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>basiaz@google.com</owner>
   <owner>chrome-language@google.com</owner>
   <summary>

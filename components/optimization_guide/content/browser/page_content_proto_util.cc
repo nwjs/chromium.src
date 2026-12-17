@@ -84,6 +84,10 @@ void RecordPopupValidationStatus(PageContentPopupValidationStatus status) {
       "OptimizationGuide.PageContentExtraction.PopupValidationStatus", status);
 }
 
+// If a corresponding iOS APC change needs to be done as a follow-up, please
+// add a TODO and/or file a bug to track the work.
+// LINT.IfChange(ConvertAIPageContent)
+
 // This is the same as `kInvalidDOMNodeId` defined in blink.
 constexpr int kInvalidDOMNodeId = 0;
 
@@ -337,6 +341,8 @@ optimization_guide::proto::ContentAttributeType ConvertAttributeType(
       return optimization_guide::proto::CONTENT_ATTRIBUTE_DIALOG_MODELESS;
     case blink::mojom::AIPageContentAttributeType::kMath:
       return optimization_guide::proto::CONTENT_ATTRIBUTE_MATH;
+    case blink::mojom::AIPageContentAttributeType::kLabel:
+      return optimization_guide::proto::CONTENT_ATTRIBUTE_LABEL;
   }
   NOTREACHED();
 }
@@ -652,6 +658,10 @@ optimization_guide::proto::FormControlType ConvertFormControlType(
       return optimization_guide::proto::FORM_CONTROL_TYPE_BUTTON_POPOVER;
     case blink::mojom::FormControlType::kFieldset:
       return optimization_guide::proto::FORM_CONTROL_TYPE_FIELDSET;
+    case blink::mojom::FormControlType::kRangeGroup:
+      // The dedicated proto value will be added with rangegroup APC
+      // integration.
+      return optimization_guide::proto::FORM_CONTROL_TYPE_UNSPECIFIED;
     case blink::mojom::FormControlType::kInputButton:
       return optimization_guide::proto::FORM_CONTROL_TYPE_INPUT_BUTTON;
     case blink::mojom::FormControlType::kInputCheckbox:
@@ -772,6 +782,7 @@ void ConvertFormControlData(
       proto_select_option->set_text(*select_option->text);
     }
     proto_select_option->set_is_selected(select_option->is_selected);
+    proto_select_option->set_is_disabled(select_option->disabled);
   }
 
   // Incorporate any information received from Autofill.
@@ -1030,19 +1041,27 @@ void ConvertScriptTool(
     const blink::mojom::ScriptTool& tool,
     optimization_guide::proto::ScriptTool* proto_script_tool) {
   proto_script_tool->set_name(tool.name);
-  proto_script_tool->set_description(tool.description);
-
-  if (tool.input_schema) {
-    proto_script_tool->set_input_schema(*tool.input_schema);
+  const blink::mojom::NaturalLanguageProperties* natural_language_properties =
+      tool.natural_language_properties.get();
+  if (!natural_language_properties) {
+    return;
   }
 
-  if (tool.output_schema) {
-    proto_script_tool->set_output_schema(*tool.output_schema);
+  proto_script_tool->set_description(natural_language_properties->description);
+
+  if (natural_language_properties->input_schema) {
+    proto_script_tool->set_input_schema(
+        *natural_language_properties->input_schema);
   }
 
-  if (tool.annotations) {
+  if (natural_language_properties->output_schema) {
+    proto_script_tool->set_output_schema(
+        *natural_language_properties->output_schema);
+  }
+
+  if (natural_language_properties->annotations) {
     proto_script_tool->mutable_annotations()->set_read_only(
-        tool.annotations->read_only);
+        natural_language_properties->annotations->read_only);
   }
 }
 
@@ -1646,6 +1665,7 @@ class Converter {
   raw_ref<AIPageContentResult> page_content_result_;
   ConvertAIPageContentToProtoSession session_;
 };
+// LINT.ThenChange(//ios/chrome/browser/intelligence/proto_wrappers/annotated_page_content_extraction_utils.mm:ConvertAIPageContent)
 
 // Private helper template to handle both mutable and const traversals for
 // VisitContentNodes().
@@ -1687,6 +1707,9 @@ ConvertAIPageContentToProtoSession::ConvertAIPageContentToProtoSession() =
 ConvertAIPageContentToProtoSession::~ConvertAIPageContentToProtoSession() =
     default;
 
+// If a corresponding iOS APC change needs to be done as a follow-up, please
+// add a TODO and/or file a bug to track the work.
+// LINT.IfChange(ConvertAIPageContentToProto)
 base::expected<void, AIPageContentError> ConvertAIPageContentToProto(
     blink::mojom::AIPageContentOptionsPtr main_frame_options,
     content::GlobalRenderFrameHostToken main_frame_token,
@@ -1794,12 +1817,12 @@ base::expected<void, AIPageContentError> ConvertAIPageContentToProto(
     mode = optimization_guide::proto::
         ANNOTATED_PAGE_CONTENT_MODE_ACTIONABLE_ELEMENTS;
   }
-  page_content_result.proto.set_version(
-      optimization_guide::proto::ANNOTATED_PAGE_CONTENT_VERSION_1_0);
+  page_content_result.proto.set_version(kAnnotatedPageContentVersion);
   page_content_result.proto.set_mode(mode);
 
   return base::ok();
 }
+// LINT.ThenChange(//ios/chrome/browser/intelligence/proto_wrappers/page_context_wrapper.mm:ConvertAIPageContentToProto)
 
 bool IsCoordinateInNode(
     const gfx::Point& coordinate,

@@ -47,6 +47,8 @@
 #include <optional>
 #include <utility>
 
+#include "base/check.h"
+#include "base/check_deref.h"
 #include "base/numerics/checked_math.h"
 #include "base/task/single_thread_task_runner.h"
 #include "cc/animation/animation_timeline.h"
@@ -76,6 +78,7 @@
 #include "third_party/blink/renderer/core/dom/node.h"
 #include "third_party/blink/renderer/core/dom/scroll_marker_group_pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
+#include "third_party/blink/renderer/core/dom/tree_scope.h"
 #include "third_party/blink/renderer/core/editing/frame_selection.h"
 #include "third_party/blink/renderer/core/editing/markers/document_marker_controller.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -131,6 +134,7 @@
 #include "third_party/blink/renderer/platform/graphics/paint/drawing_recorder.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/wtf/wtf.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/gfx/geometry/point_conversions.h"
 #include "ui/gfx/geometry/point_f.h"
@@ -1223,7 +1227,7 @@ void PaintLayerScrollableArea::StopApplyingScrollStart() {
 void PaintLayerScrollableArea::DelayableClampScrollOffsetAfterOverflowChange() {
   if (HasBeenDisposed())
     return;
-  if (DelayScrollOffsetClampScope::ClampingIsDelayed()) {
+  if (DelayScrollOffsetClampScope::ClampingIsDelayed(*this)) {
     DelayScrollOffsetClampScope::SetNeedsClamp(this);
     return;
   }
@@ -2109,37 +2113,30 @@ void PaintLayerScrollableArea::SetImplSnapStrategy(
 
 std::optional<cc::SnapPositionData> PaintLayerScrollableArea::GetSnapPosition(
     const cc::SnapSelectionStrategy& strategy) const {
-  if (!RareData() || !RareData()->snap_container_data_)
+  const auto* data = GetSnapContainerData();
+  if (!data || data->size() == 0) {
     return std::nullopt;
-
-  const cc::SnapContainerData& data = RareData()->snap_container_data_.value();
-  if (!data.size())
-    return std::nullopt;
-
-  cc::SnapPositionData snap = data.FindSnapPosition(strategy);
-  return std::make_optional(snap);
+  }
+  return data->FindSnapPosition(strategy);
 }
 
 std::optional<gfx::PointF>
 PaintLayerScrollableArea::GetSnapPositionAndSetTarget(
     const cc::SnapSelectionStrategy& strategy) {
-  std::optional<cc::SnapPositionData> snap = GetSnapPosition(strategy);
-  if (!snap.has_value()) {
+  const auto& snap = GetSnapPosition(strategy);
+  if (!snap) {
     return std::nullopt;
   }
 
-  // Update the target element ids whether we found a snap position or not -
-  // as we may have to clear them if we are no longer snapped.
-  cc::SnapContainerData& data = RareData()->snap_container_data_.value();
-  if (data.SetTargetSnapAreaElementIds(snap->target_element_ids)) {
-    GetLayoutBox()->SetNeedsPaintPropertyUpdate();
-  }
+  // Apply IDs even for kNone: they may clear stale targets or preserve
+  // a target on the other axis.
+  SetTargetSnapAreaElementIds(snap->target_element_ids);
 
   if (snap->type == cc::SnapPositionData::Type::kNone) {
     return std::nullopt;
   }
 
-  return std::make_optional<gfx::PointF>(snap->position);
+  return snap->position;
 }
 
 bool PaintLayerScrollableArea::HasOverflowControls() const {
@@ -2932,8 +2929,10 @@ void PaintLayerScrollableArea::ScrollbarManager::SetHasHorizontalScrollbar(
     }
   } else {
     h_bar_is_attached_ = 0;
-    if (!DelayScrollOffsetClampScope::ClampingIsDelayed())
+    if (!DelayScrollOffsetClampScope::ClampingIsDelayed(
+            CHECK_DEREF(ScrollableArea()))) {
       DestroyScrollbar(kHorizontalScrollbar);
+    }
   }
 }
 
@@ -2950,8 +2949,10 @@ void PaintLayerScrollableArea::ScrollbarManager::SetHasVerticalScrollbar(
     }
   } else {
     v_bar_is_attached_ = 0;
-    if (!DelayScrollOffsetClampScope::ClampingIsDelayed())
+    if (!DelayScrollOffsetClampScope::ClampingIsDelayed(
+            CHECK_DEREF(ScrollableArea()))) {
       DestroyScrollbar(kVerticalScrollbar);
+    }
   }
 }
 
@@ -3047,42 +3048,46 @@ PaintLayerScrollableArea::FreezeScrollbarsRootScope::
     scrollable_area_->ClearScrollbarRoot();
 }
 
-int PaintLayerScrollableArea::DelayScrollOffsetClampScope::count_ = 0;
-
 PaintLayerScrollableArea::DelayScrollOffsetClampScope::
-    DelayScrollOffsetClampScope() {
-  DCHECK(count_ > 0 || NeedsClampList().empty());
-  count_++;
+    DelayScrollOffsetClampScope(LocalFrameView& frame_view)
+    : frame_view_(&frame_view) {
+  frame_view.BeginDelayScrollOffsetClamp();
 }
 
 PaintLayerScrollableArea::DelayScrollOffsetClampScope::
     ~DelayScrollOffsetClampScope() {
-  if (--count_ == 0)
-    DelayScrollOffsetClampScope::ClampScrollableAreas();
+  // Clamping can resolve custom scrollbar style, which can synchronously lay
+  // out a document and run another DelayScrollOffsetClampScope. The list is
+  // taken out of the frame view before iterating, so such a scope starts with
+  // an empty one and cannot modify the list being iterated here.
+  for (PaintLayerScrollableArea* scrollable_area :
+       frame_view_->EndDelayScrollOffsetClamp()) {
+    scrollable_area->ClampScrollOffsetAfterOverflowChange();
+  }
+}
+
+LocalFrameView*
+PaintLayerScrollableArea::DelayScrollOffsetClampScope::FrameViewOf(
+    const PaintLayerScrollableArea& scrollable_area) {
+  // GetLayoutBox() is null after disposal.
+  CHECK(!scrollable_area.HasBeenDisposed());
+  return scrollable_area.GetLayoutBox()->GetFrameView();
+}
+
+bool PaintLayerScrollableArea::DelayScrollOffsetClampScope::ClampingIsDelayed(
+    const PaintLayerScrollableArea& scrollable_area) {
+  const LocalFrameView* frame_view = FrameViewOf(scrollable_area);
+  return frame_view && frame_view->IsScrollOffsetClampingDelayed();
 }
 
 void PaintLayerScrollableArea::DelayScrollOffsetClampScope::SetNeedsClamp(
     PaintLayerScrollableArea* scrollable_area) {
+  LocalFrameView* frame_view = FrameViewOf(CHECK_DEREF(scrollable_area));
+  CHECK(frame_view && frame_view->IsScrollOffsetClampingDelayed());
   if (!scrollable_area->NeedsScrollOffsetClamp()) {
     scrollable_area->SetNeedsScrollOffsetClamp(true);
-    NeedsClampList().push_back(scrollable_area);
+    frame_view->AddNeedsScrollOffsetClamp(*scrollable_area);
   }
-}
-
-void PaintLayerScrollableArea::DelayScrollOffsetClampScope::
-    ClampScrollableAreas() {
-  for (auto& scrollable_area : NeedsClampList())
-    scrollable_area->ClampScrollOffsetAfterOverflowChange();
-  NeedsClampList().clear();
-}
-
-HeapVector<Member<PaintLayerScrollableArea>>&
-PaintLayerScrollableArea::DelayScrollOffsetClampScope::NeedsClampList() {
-  using Holder =
-      DisallowNewWrapper<HeapVector<Member<PaintLayerScrollableArea>>>;
-  DEFINE_STATIC_LOCAL(Persistent<Holder>, needs_clamp_list,
-                      (MakeGarbageCollected<Holder>()));
-  return needs_clamp_list->Value();
 }
 
 ScrollbarTheme& PaintLayerScrollableArea::GetPageScrollbarTheme() const {
@@ -3517,7 +3522,7 @@ void PaintLayerScrollableArea::
       snap.target_element_ids);
 }
 
-Node* PaintLayerScrollableArea::GetSnapTargetAlongAxis(
+Element* PaintLayerScrollableArea::GetSnapTargetAlongAxis(
     cc::TargetSnapAreaElementIds ids,
     cc::SnapAxis axis) const {
   using cc::SnapAxis::kBlock;
@@ -3528,15 +3533,23 @@ Node* PaintLayerScrollableArea::GetSnapTargetAlongAxis(
     return nullptr;
   }
   bool horiz = GetLayoutBox()->Style().GetWritingDirection().IsHorizontal();
-  if (ids.y && (axis == kY || (axis == kBlock && horiz) ||
-                (axis == kInline && !horiz))) {
-    return DOMNodeIds::NodeForId(DOMNodeIdFromCompositorElementId(ids.y));
+  cc::ElementId element_id;
+  if (axis == kY || (axis == kBlock && horiz) || (axis == kInline && !horiz)) {
+    element_id = ids.y;
+  } else if (axis == kX || (axis == kInline && horiz) ||
+             (axis == kBlock && !horiz)) {
+    element_id = ids.x;
   }
-  if (ids.x && (axis == kX || (axis == kInline && horiz) ||
-                (axis == kBlock && !horiz))) {
-    return DOMNodeIds::NodeForId(DOMNodeIdFromCompositorElementId(ids.x));
+  if (!element_id) {
+    return nullptr;
   }
-  return nullptr;
+  auto* element = DynamicTo<Element>(
+      DOMNodeIds::NodeForId(DOMNodeIdFromCompositorElementId(element_id)));
+  if (!element || !element->isConnected() ||
+      &element->GetDocument() != GetDocument()) {
+    return nullptr;
+  }
+  return element;
 }
 
 Node* PaintLayerScrollableArea::GetSnapEventTargetAlongAxis(
@@ -3551,14 +3564,14 @@ Node* PaintLayerScrollableArea::GetSnapEventTargetAlongAxis(
   if (!ids) {
     return nullptr;
   }
-  Node* node = GetSnapTargetAlongAxis(ids.value(), axis);
-  if (!node || !node->isConnected()) {
+  Element* element = GetSnapTargetAlongAxis(ids.value(), axis);
+  if (!element) {
     return nullptr;
   }
-  if (PseudoElement* pseudo_element = DynamicTo<PseudoElement>(node)) {
-    return &pseudo_element->UltimateOriginatingElement();
+  if (PseudoElement* pseudo_element = DynamicTo<PseudoElement>(element)) {
+    element = &pseudo_element->UltimateOriginatingElement();
   }
-  return node;
+  return &EventTargetNode()->GetTreeScope().Retarget(*element);
 }
 
 Element* PaintLayerScrollableArea::GetSnappedQueryTargetAlongAxis(
@@ -3567,7 +3580,7 @@ Element* PaintLayerScrollableArea::GetSnappedQueryTargetAlongAxis(
     std::optional<cc::TargetSnapAreaElementIds> ids =
         RareData()->snapped_query_target_ids_;
     if (ids) {
-      return DynamicTo<Element>(GetSnapTargetAlongAxis(ids.value(), axis));
+      return GetSnapTargetAlongAxis(ids.value(), axis);
     }
   }
   return nullptr;
@@ -3679,6 +3692,7 @@ void PaintLayerScrollableArea::EnqueueOverscrollStartEventIfNeeded() {
   Element& overscroll_element = To<PseudoElement>(GetLayoutBox()->GetNode())
                                     ->UltimateOriginatingElement();
   Element* overscroll_container = overscroll_element.GetOverscrollContainer();
+  CHECK(overscroll_container);
 
   EnsureRareData().in_active_overscroll_ = true;
   GetLayoutBox()->GetDocument().EnqueueOverscrollEvent(
@@ -3695,6 +3709,7 @@ void PaintLayerScrollableArea::EnqueueOverscrollChangingEventIfNeeded() {
   Element& overscroll_element = To<PseudoElement>(GetLayoutBox()->GetNode())
                                     ->UltimateOriginatingElement();
   Element* overscroll_container = overscroll_element.GetOverscrollContainer();
+  CHECK(overscroll_container);
 
   bool was_overscrolling = RareData()->is_currently_overscrolling_;
   // We should update the overscrolling value now, so that this and the "end"
@@ -3714,8 +3729,7 @@ void PaintLayerScrollableArea::EnqueueOverscrollChangingEventIfNeeded() {
            target_snap_areas.y != first_target.element_id;
   }();
 
-  if (was_overscrolling != RareData()->is_currently_overscrolling_ &&
-      overscroll_container) {
+  if (was_overscrolling != RareData()->is_currently_overscrolling_) {
     overscroll_container->GetOverscrollAreaTracker()->UpdateOpenState(
         overscroll_element);
   }
@@ -3735,6 +3749,7 @@ void PaintLayerScrollableArea::EnqueueOverscrollFinishedEventIfNeeded(
   Element& overscroll_element = To<PseudoElement>(GetLayoutBox()->GetNode())
                                     ->UltimateOriginatingElement();
   Element* overscroll_container = overscroll_element.GetOverscrollContainer();
+  CHECK(overscroll_container);
 
   RareData()->in_active_overscroll_ = false;
   GetLayoutBox()->GetDocument().EnqueueOverscrollEvent(

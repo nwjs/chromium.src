@@ -78,6 +78,7 @@
 <translation id="1620510694547887537">Κάμερα</translation>
 <translation id="162175252992296058">Πορτογαλικά με πληκτρολόγιο Διεθνές ΗΠΑ</translation>
 <translation id="1629521517399325891">Το πιστοποιητικό χρήστη δεν είναι διαθέσιμο για έλεγχο ταυτότητας δικτύου.</translation>
+<translation id="1639239467298939599">Φόρτωση</translation>
 <translation id="1641780993263690097">Κινεζικά Pinyin</translation>
 <translation id="164969095109328410">Συσκευή Chrome</translation>
 <translation id="1661207570040737402">Έχετε χρησιμοποιήσει όλο τον αποθηκευτικό χώρο του κοινού Drive στο Google Workspace.</translation>
@@ -240,6 +241,7 @@
 <translation id="2819519502129272135">Ο συγχρονισμός αρχείων έχει απενεργοποιηθεί</translation>
 <translation id="2820957248982571256">Σάρωση…</translation>
 <translation id="2830077785865012357">Κινεζικά Zhuyin</translation>
+<translation id="2838379631617906747">Γίνεται Εγκατάσταση</translation>
 <translation id="2843806747483486897">Αλλαγή προεπιλογής...</translation>
 <translation id="2873951654529031587">Κάδος</translation>
 <translation id="2887314858867008269">Colemak ΗΠΑ</translation>
@@ -558,7 +560,6 @@
 <translation id="5305688511332277257">Δεν υπάρχει εγκατεστημένο</translation>
 <translation id="5317780077021120954">Αποθήκευση</translation>
 <translation id="5318819489018851358">Κοινοποίηση σε Linux</translation>
-<translation id="5330145655348521461">Αυτά τα αρχεία άνοιξαν σε διαφορετικό προφίλ. Μεταφερθείτε στο προφίλ <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />) για να τα δείτε.</translation>
 <translation id="5330512191124428349">Λήψη πληροφοριών</translation>
 <translation id="535792325654997756">Άτομο με γάτες</translation>
 <translation id="5358764674931277">Ρυθμός καρέ</translation>
@@ -699,7 +700,6 @@
 <translation id="636254897931573416">Μη έγκυρη τιμή αντιστοιχίας επιθήματος τομέα</translation>
 <translation id="6364301859968397756">Ο αποθηκευτικός χώρος του οργανισμού είναι πλήρης</translation>
 <translation id="6367976544441405720">Βαν</translation>
-<translation id="637062427944097960">Αυτό το αρχείο άνοιξε σε διαφορετικό προφίλ. Μεταβείτε στο προφίλ <ph name="USER_NAME" /> (<ph name="MAIL_ADDRESS" />) για να το δείτε.</translation>
 <translation id="6394388407447716302">Μόνο για ανάγνωση</translation>
 <translation id="6395575651121294044"><ph name="NUMBER_OF_FILES" /> στοιχεία</translation>
 <translation id="6407769893376380348">Δεν ήταν δυνατή η μετακίνηση του αρχείου <ph name="FILE_NAME" /> επειδή είναι κρυπτογραφημένο.</translation>
@@ -1021,6 +1021,7 @@
 <translation id="8639391553632924850"><ph name="INPUT_LABEL" /> - Θύρα</translation>
 <translation id="8656407365183407932">Τα αρχεία εκτός σύνδεσης έπρεπε να καταργηθούν</translation>
 <translation id="8656768832129462377">Να μην ελέγχεται</translation>
+<translation id="8662978096466608964">Δεν είναι δυνατός ο ορισμός ταπετσαρίας από το Chrome.</translation>
 <translation id="8688591111840995413">Μη αποδεκτός κωδικός πρόσβασης</translation>
 <translation id="8698464937041809063">Σχέδιο Google</translation>
 <translation id="8698877009525468705">Αυτό το αρχείο είναι εμπιστευτικό και υπόκειται σε περιορισμούς βάσει της πολιτικής του διαχειριστή.</translation>

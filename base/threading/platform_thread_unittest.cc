@@ -5,8 +5,11 @@
 #include "base/threading/platform_thread.h"
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include <array>
+#include <cfenv>
+#include <limits>
 
 #include "base/compiler_specific.h"
 #include "base/message_loop/message_pump_type.h"
@@ -50,6 +53,10 @@ std::ostream& operator<<(std::ostream& os, MessagePumpType type) {
 }
 }  // namespace base
 
+#if defined(ARCH_CPU_X86_FAMILY)
+#include <pmmintrin.h>
+#endif
+
 #if BUILDFLAG(IS_POSIX)
 #include "base/threading/platform_thread_internal_posix.h"
 #elif BUILDFLAG(IS_WIN)
@@ -78,6 +85,11 @@ std::ostream& operator<<(std::ostream& os, MessagePumpType type) {
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/system/sys_info.h"
+#endif
+
+#if BUILDFLAG(IS_FUCHSIA)
+#include <locale.h>
+#include <stdlib.h>
 #endif
 
 using ::testing::_;
@@ -294,6 +306,109 @@ TEST(PlatformThreadTest, FunctionTimesTen) {
   // Make sure that the thread ID is the same across calls.
   EXPECT_EQ(main_thread_id, PlatformThread::CurrentId());
 }
+
+#if BUILDFLAG(IS_FUCHSIA)
+namespace {
+
+class LocaleTestThread : public PlatformThread::Delegate {
+ public:
+  void ThreadMain() override {
+    has_locale_ = uselocale(nullptr) != nullptr;
+    if (has_locale_) {
+      // `MB_CUR_MAX` dereferences the thread's locale.
+      mb_cur_max_ = MB_CUR_MAX;
+    }
+  }
+
+  bool has_locale() const { return has_locale_; }
+  size_t mb_cur_max() const { return mb_cur_max_; }
+
+ private:
+  bool has_locale_ = false;
+  size_t mb_cur_max_ = 0;
+};
+
+}  // namespace
+
+// Threads must start with a locale, since libc functions such as `MB_CUR_MAX`
+// dereference it unconditionally. See the comment in ThreadFunc() in
+// platform_thread_posix.cc.
+TEST(PlatformThreadTest, NewThreadHasLocale) {
+  LocaleTestThread thread;
+  PlatformThreadHandle handle;
+
+  ASSERT_TRUE(PlatformThread::Create(0, &thread, &handle));
+  PlatformThread::Join(handle);
+
+  EXPECT_TRUE(thread.has_locale());
+  EXPECT_GT(thread.mb_cur_max(), 0u);
+}
+#endif  // BUILDFLAG(IS_FUCHSIA)
+
+#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+namespace {
+
+bool ProducesSubnormals() {
+  // `volatile` prevents compile-time evaluation.
+  volatile double min_normal = std::numeric_limits<double>::min();
+  return min_normal / 3.0 > 0.0;
+}
+
+class FloatingPointEnvThread : public PlatformThread::Delegate {
+ public:
+  void ThreadMain() override {
+    rounding_mode_ = std::fegetround();
+    produces_subnormals_ = ProducesSubnormals();
+  }
+
+  int rounding_mode() const { return rounding_mode_; }
+  bool produces_subnormals() const { return produces_subnormals_; }
+
+ private:
+  int rounding_mode_ = -1;
+  bool produces_subnormals_ = false;
+};
+
+}  // namespace
+
+// Threads must not inherit the creator's floating-point environment, e.g.
+// flush-to-zero enabled by an audio DenormalDisabler (crbug.com/578297817).
+TEST(PlatformThreadTest, NewThreadHasDefaultFloatingPointEnvironment) {
+  std::fenv_t saved_env;
+  ASSERT_EQ(std::fegetenv(&saved_env), 0);
+  std::fesetround(FE_UPWARD);
+#if defined(ARCH_CPU_X86_FAMILY)
+  _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+  _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+#elif defined(ARCH_CPU_ARM64)
+  // Bit 24 of FPCR is flush-to-zero.
+  uint64_t fpcr;
+  asm volatile("mrs %0, fpcr" : "=r"(fpcr));
+  asm volatile("msr fpcr, %0" : : "r"(fpcr | (uint64_t{1} << 24)));
+#elif defined(ARCH_CPU_ARMEL)
+  // Bit 24 of FPSCR is flush-to-zero.
+  uint32_t fpscr;
+  asm volatile("vmrs %0, fpscr" : "=r"(fpscr));
+  asm volatile("vmsr fpscr, %0" : : "r"(fpscr | (uint32_t{1} << 24)));
+#endif
+#if defined(ARCH_CPU_X86_FAMILY) || defined(ARCH_CPU_ARM_FAMILY)
+  EXPECT_FALSE(ProducesSubnormals());
+#endif
+
+  FloatingPointEnvThread thread;
+  PlatformThreadHandle handle;
+  const bool created = PlatformThread::Create(0, &thread, &handle);
+  if (created) {
+    PlatformThread::Join(handle);
+  }
+  std::fesetenv(&saved_env);
+  EXPECT_TRUE(ProducesSubnormals());
+
+  ASSERT_TRUE(created);
+  EXPECT_EQ(thread.rounding_mode(), FE_TONEAREST);
+  EXPECT_TRUE(thread.produces_subnormals());
+}
+#endif  // BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
 
 namespace {
 
@@ -749,8 +864,12 @@ TEST(PlatformThreadCpuAffinity, DefaultToAllCores) {
     GTEST_SKIP();
   }
 
-  test::ScopedFeatureList feature_list{kRestrictBigCoreThreadAffinity};
-  EXPECT_EQ(SysInfo::NumberOfProcessors(), NumberOfAllowedProcessors());
+  {
+    test::ScopedFeatureList feature_list{kRestrictBigCoreThreadAffinity};
+    PlatformThread::InitializeFeatures();
+    EXPECT_EQ(SysInfo::NumberOfProcessors(), NumberOfAllowedProcessors());
+  }
+  PlatformThread::InitializeFeatures();
 }
 
 TEST(PlatformThreadCpuAffinity, RestrictAffinity) {
@@ -774,6 +893,7 @@ TEST(PlatformThreadCpuAffinity, RestrictAffinity) {
 
   {
     test::ScopedFeatureList feature_list{kRestrictBigCoreThreadAffinity};
+    PlatformThread::InitializeFeatures();
 
     EXPECT_EQ(SysInfo::NumberOfProcessors(), NumberOfAllowedProcessors());
     PlatformThread::SetDefaultThreadType(ThreadType::kBackground);
@@ -792,6 +912,7 @@ TEST(PlatformThreadCpuAffinity, RestrictAffinity) {
   {
     test::ScopedFeatureList feature_list;
     feature_list.InitAndDisableFeature(kRestrictBigCoreThreadAffinity);
+    PlatformThread::InitializeFeatures();
 
     PlatformThread::SetDefaultThreadType(ThreadType::kBackground);
     EXPECT_EQ(SysInfo::NumberOfProcessors(), NumberOfAllowedProcessors());
@@ -800,6 +921,7 @@ TEST(PlatformThreadCpuAffinity, RestrictAffinity) {
   }
 
   SetMaxFrequencyPerProcessorOverrideForTesting(nullptr);
+  PlatformThread::InitializeFeatures();
 }
 
 TEST(PlatformThreadCpuAffinity, RestrictAffinityNoopWithTwoCoreTypes) {
@@ -811,13 +933,17 @@ TEST(PlatformThreadCpuAffinity, RestrictAffinityNoopWithTwoCoreTypes) {
   SetMaxFrequencyPerProcessorOverrideForTesting(&fake_frequencies);
   EXPECT_FALSE(IsEligibleForBigCoreAffinityChange());
 
-  test::ScopedFeatureList feature_list{kRestrictBigCoreThreadAffinity};
+  {
+    test::ScopedFeatureList feature_list{kRestrictBigCoreThreadAffinity};
+    PlatformThread::InitializeFeatures();
 
-  EXPECT_EQ(SysInfo::NumberOfProcessors(), NumberOfAllowedProcessors());
-  PlatformThread::SetDefaultThreadType(ThreadType::kBackground);
-  EXPECT_EQ(SysInfo::NumberOfProcessors(), NumberOfAllowedProcessors());
+    EXPECT_EQ(SysInfo::NumberOfProcessors(), NumberOfAllowedProcessors());
+    PlatformThread::SetDefaultThreadType(ThreadType::kBackground);
+    EXPECT_EQ(SysInfo::NumberOfProcessors(), NumberOfAllowedProcessors());
+  }
 
   SetMaxFrequencyPerProcessorOverrideForTesting(nullptr);
+  PlatformThread::InitializeFeatures();
 }
 
 TEST(PlatformThreadCpuAffinity, IsEligibleForBigCoreAffinityChange) {
@@ -838,6 +964,77 @@ TEST(PlatformThreadCpuAffinity, IsEligibleForBigCoreAffinityChange) {
   EXPECT_FALSE(IsEligibleForBigCoreAffinityChange());
 
   SetMaxFrequencyPerProcessorOverrideForTesting(nullptr);
+}
+
+TEST(PlatformThreadCpuAffinity, IsEligibleForCoreAffinityPolicy) {
+  std::vector<uint64_t> fake_frequencies;
+  SetMaxFrequencyPerProcessorOverrideForTesting(&fake_frequencies);
+  EXPECT_FALSE(
+      IsEligibleForCoreAffinityPolicy(CoreAffinityPolicy::kMidAndBigCores));
+
+  // Only two core types.
+  fake_frequencies = {1000, 1000, 2000, 2000, 2000, 2000};
+  EXPECT_FALSE(
+      IsEligibleForCoreAffinityPolicy(CoreAffinityPolicy::kMidAndBigCores));
+
+  // Fewer than 4 cores outside of the little core cluster. This only matters
+  // for kMidAndBigCores.
+  fake_frequencies = {1000, 1000, 1000, 1000, 2000, 2000, 3000};
+  EXPECT_FALSE(
+      IsEligibleForCoreAffinityPolicy(CoreAffinityPolicy::kMidAndBigCores));
+  EXPECT_TRUE(
+      IsEligibleForCoreAffinityPolicy(CoreAffinityPolicy::kLittleAndMidCores));
+
+  fake_frequencies = {1000, 1000, 1000, 1000, 2000, 2000, 3000, 3000};
+  EXPECT_TRUE(
+      IsEligibleForCoreAffinityPolicy(CoreAffinityPolicy::kMidAndBigCores));
+
+  SetMaxFrequencyPerProcessorOverrideForTesting(nullptr);
+}
+
+TEST(PlatformThreadTest, AndroidThreadPriorityInitializeFeatures) {
+  auto expect_nice_values = [](int bg, int util, int def, int pres, int audio,
+                               int rt) {
+    EXPECT_EQ(bg, internal::ThreadTypeToNiceValue(ThreadType::kBackground));
+    EXPECT_EQ(util, internal::ThreadTypeToNiceValue(ThreadType::kUtility));
+    EXPECT_EQ(def, internal::ThreadTypeToNiceValue(ThreadType::kDefault));
+    EXPECT_EQ(pres, internal::ThreadTypeToNiceValue(ThreadType::kPresentation));
+    EXPECT_EQ(audio,
+              internal::ThreadTypeToNiceValue(ThreadType::kAudioProcessing));
+    EXPECT_EQ(rt, internal::ThreadTypeToNiceValue(ThreadType::kRealtimeAudio));
+  };
+
+  {
+    test::ScopedFeatureList feature_list;
+    feature_list.InitFromCommandLine(/*enable_features=*/"",
+                                     "AndroidThreadPriority");
+    PlatformThread::InitializeFeatures();
+  }
+
+  {
+    test::ScopedFeatureList feature_list;
+    feature_list.InitFromCommandLine(
+        "AndroidThreadPriority:background/12/utility/2/default/1/"
+        "presentation/-6/interactive/-8/obey_soc_restrictions/false",
+        /*disable_features=*/"");
+
+    // ThreadTypeToNiceValue() reads cached atomics rather than FeatureList
+    // directly, so values do not change until InitializeFeatures() is called.
+    expect_nice_values(10, 1, 0, -4, -4, -16);
+
+    PlatformThread::InitializeFeatures();
+    expect_nice_values(12, 2, 1, -6, -8, -16);
+  }
+
+  // Verify disabling restores defaults.
+  {
+    test::ScopedFeatureList feature_list;
+    feature_list.InitFromCommandLine(/*enable_features=*/"",
+                                     "AndroidThreadPriority");
+    PlatformThread::InitializeFeatures();
+    expect_nice_values(10, 1, 0, -4, -4, -16);
+  }
+  PlatformThread::InitializeFeatures();
 }
 
 #endif  // BUILDFLAG(IS_ANDROID)

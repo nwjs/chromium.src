@@ -143,6 +143,22 @@ bool ShouldIgnoreForPositionForPoint(const InlineCursor& line) {
   return true;
 }
 
+// Bounds the cost of |LayoutObject| descendant traversals for culled inlines
+// in |InlineCursor::MoveToFirstForCulledInline|. A culled inline may have a
+// huge number of descendants (crbug.com/1008523).
+constexpr wtf_size_t kCulledInlineDescendantsLimit = 8;
+
+bool HasFewDescendants(const LayoutInline& layout_inline) {
+  wtf_size_t count = 0;
+  for (const LayoutObject* descendant = layout_inline.FirstChild(); descendant;
+       descendant = descendant->NextInPreOrder(&layout_inline)) {
+    if (++count > kCulledInlineDescendantsLimit) {
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 void InlineCursor::SetRoot(const PhysicalBoxFragment& box_fragment,
@@ -256,7 +272,7 @@ bool InlineCursorPosition::HasChildren() const {
 
 InlineCursor InlineCursor::CursorForDescendants() const {
   if (current_.item_) {
-    unsigned descendants_count = current_.item_->DescendantsCount();
+    wtf_size_t descendants_count = current_.item_->DescendantsCount();
     if (descendants_count > 1) {
       DCHECK(root_box_fragment_);
       DCHECK(fragment_items_);
@@ -283,10 +299,10 @@ InlineCursor InlineCursor::CursorForMovingAcrossFragmentainer() const {
 
 void InlineCursor::ExpandRootToContainingBlock() {
   if (fragment_items_) {
-    const unsigned index_diff = base::checked_cast<unsigned>(
-        items_.data() - fragment_items_->Items().data());
+    const wtf_size_t index_diff =
+        CheckedDistance(fragment_items_->Items().data(), items_.data());
     DCHECK_LT(index_diff, fragment_items_->Items().size());
-    const unsigned item_index = ToSpanIndex(current_.item_iter_);
+    const wtf_size_t item_index = ToSpanIndex(current_.item_iter_);
     items_ = fragment_items_->Items();
     // Update the iterator to the one for the new span.
     MoveToItem(items_.begin() + item_index + index_diff);
@@ -507,8 +523,8 @@ StringView InlineCursorPosition::Text(const InlineCursor& cursor) const {
   NOTREACHED();
 }
 
-PhysicalRect InlineCursor::CurrentLocalRect(unsigned start_offset,
-                                            unsigned end_offset) const {
+PhysicalRect InlineCursor::CurrentLocalRect(wtf_size_t start_offset,
+                                            wtf_size_t end_offset) const {
   DCHECK(Current().IsText());
   if (current_.item_) {
     return current_.item_->LocalRect(current_.item_->Text(*fragment_items_),
@@ -568,7 +584,7 @@ PhysicalRect InlineCursor::CurrentRectInFirstContainerFragment() const {
   return rect;
 }
 
-LayoutUnit InlineCursor::CaretInlinePositionForOffset(unsigned offset) const {
+LayoutUnit InlineCursor::CaretInlinePositionForOffset(wtf_size_t offset) const {
   DCHECK(Current().IsText());
   if (current_.item_) {
     return current_.item_->CaretInlinePositionForOffset(
@@ -858,7 +874,7 @@ PositionWithAffinity InlineCursor::PositionForPointInChild(
 }
 
 PositionWithAffinity InlineCursor::PositionForPointInText(
-    unsigned text_offset) const {
+    wtf_size_t text_offset) const {
   DCHECK(Current().IsText()) << this;
   if (HasRoot())
     return Current()->PositionForPointInText(text_offset, *this);
@@ -883,7 +899,7 @@ PositionWithAffinity InlineCursor::PositionForStartOfLine() const {
   }
   if (!IsA<Text>(node))
     return PositionWithAffinity(Position::BeforeNode(*node));
-  const unsigned text_offset =
+  const wtf_size_t text_offset =
       Current().BaseDirection() == first_leaf.Current().ResolvedDirection()
           ? first_leaf.Current().TextOffset().start
           : first_leaf.Current().TextOffset().end;
@@ -1619,8 +1635,14 @@ void InlineCursor::MoveToFirstForCulledInline(
   // When |this| is a descendant cursor, |this| may be limited to a very small
   // subset of the |LayoutObject| descendants, and that traversing
   // |LayoutObject| descendants is much more expensive. Prefer checking every
-  // fragment in that case.
-  if (IsDescendantsCursor()) {
+  // fragment in that case, unless the culled inline has only a few
+  // descendants: scanning fragments is O(size of the cursor range) per culled
+  // inline, which is quadratic when hit-testing a line with many culled
+  // inlines (crbug.com/454861482), while a small |LayoutObject| traversal is
+  // O(1).
+  if (IsDescendantsCursor() &&
+      (!RuntimeEnabledFeatures::CulledInlineDescendantsTraversalEnabled() ||
+       !HasFewDescendants(layout_inline))) {
     culled_inline_.SetUseFragmentTree(layout_inline);
     DCHECK(!CanMoveAcrossFragmentainer());
     MoveToFirst();
@@ -1658,13 +1680,36 @@ void InlineCursor::MoveToNextForCulledInline() {
 
 void InlineCursor::MoveToNextCulledInlineDescendantIfNeeded() {
   DCHECK(culled_inline_);
-  if (Current())
-    return;
-
-  while (const LayoutObject* layout_object = culled_inline_.MoveToNext()) {
-    MoveTo(*layout_object);
-    if (Current())
+  if (!IsDescendantsCursor() ||
+      !RuntimeEnabledFeatures::CulledInlineDescendantsTraversalEnabled()) {
+    if (Current()) {
       return;
+    }
+    while (const LayoutObject* layout_object = culled_inline_.MoveToNext()) {
+      MoveTo(*layout_object);
+      if (Current()) {
+        return;
+      }
+    }
+    return;
+  }
+
+  // Find() skips descendants of non-culled inline boxes. A descendants
+  // cursor also excludes atomic inlines and objects outside inline layout.
+  for (;;) {
+    if (Current()) {
+      const LayoutObject* layout_object = Current().GetLayoutObject();
+      if (layout_object && !layout_object->IsAtomicInline() &&
+          (layout_object->IsInline() || layout_object->IsBlockInInline())) {
+        return;
+      }
+    }
+    const LayoutObject* layout_object = culled_inline_.MoveToNext();
+    if (!layout_object) {
+      MakeNull();
+      return;
+    }
+    MoveTo(*layout_object);
   }
 }
 
@@ -1825,7 +1870,7 @@ void InlineCursor::CheckValid(const InlineCursorPosition& position) const {
   if (position.Item()) {
     DCHECK(HasRoot());
     DCHECK_EQ(position.item_, &*position.item_iter_);
-    const unsigned index = ToSpanIndex(position.item_iter_);
+    const wtf_size_t index = ToSpanIndex(position.item_iter_);
     DCHECK_LT(index, items_.size());
   }
 }

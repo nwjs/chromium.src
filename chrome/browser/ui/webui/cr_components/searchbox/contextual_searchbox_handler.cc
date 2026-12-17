@@ -50,7 +50,6 @@
 #include "chrome/browser/ui/contextual_search/tab_contextualization_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
-#include "chrome/browser/ui/tabs/page_context_eligibility_helper.h"
 #include "chrome/browser/ui/webui/cr_components/searchbox/contextual_searchbox_tab_favicon_helper.h"
 #include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_utils.h"
 #include "chrome/browser/ui/webui/new_tab_page/composebox/variations/composebox_fieldtrial.h"
@@ -60,6 +59,7 @@
 #include "components/contextual_search/contextual_search_service.h"
 #include "components/contextual_search/contextual_search_session_handle.h"
 #include "components/contextual_search/input_state_model.h"
+#include "components/contextual_search/input_state_model_routing.h"
 #include "components/contextual_search/pref_names.h"
 #include "components/contextual_tasks/public/account_utils.h"
 #include "components/contextual_tasks/public/contextual_tasks_service.h"
@@ -72,6 +72,7 @@
 #include "components/lens/contextual_input.h"
 #include "components/lens/lens_bitmap_processing.h"
 #include "components/lens/lens_features.h"
+#include "components/omnibox/browser/aim_eligibility_service.h"
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/omnibox/browser/page_classification_functions.h"
@@ -79,9 +80,7 @@
 #include "components/omnibox/common/composebox_features.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "components/omnibox/composebox/contextual_search_mojom_traits.h"
-#include "components/optimization_guide/content/browser/page_context_eligibility_observer.h"
 #include "components/prefs/pref_service.h"
-#include "components/search_engines/util.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/sessions/core/session_id.h"
 #include "components/tabs/public/tab_interface.h"
@@ -93,6 +92,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/url_constants.h"
+#include "third_party/omnibox_proto/aim_eligibility_response.pb.h"
 #include "third_party/omnibox_proto/searchbox_config.pb.h"
 #include "ui/base/base_window.h"
 #include "ui/base/mojom/ui_base_types.mojom-shared.h"
@@ -101,6 +101,7 @@
 #include "ui/base/webui/web_ui_util.h"
 #include "ui/base/window_open_disposition_utils.h"
 #include "ui/gfx/geometry/size.h"
+#include "url/gurl.h"
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/ui/browser_window.h"
@@ -208,6 +209,9 @@ omnibox::InputType GetInputType(const std::string& type,
 
 content::WebContents* GetActiveTabWebContents(
     content::WebContents* web_contents) {
+  if (!web_contents) {
+    return nullptr;
+  }
   auto* browser_window_interface =
       webui::GetBrowserWindowInterface(web_contents);
   if (browser_window_interface) {
@@ -217,11 +221,15 @@ content::WebContents* GetActiveTabWebContents(
       }
     }
   }
-  // The WebUI omnibox popup in TopChromeWebUIProfile, which is shared by the
-  // windows of all profiles, has no services or prefs of a user, so it can't
-  // hold the state of a tab.
+  // Top Chrome searchboxes (WebUI toolbar and omnibox popup) are shared across
+  // tabs and may run in `TopChromeWebUIProfile`, which has no services or prefs
+  // of a user, so they can't hold the state of a tab.
+  const GURL& url = web_contents->GetLastCommittedURL();
   if (Profile::FromBrowserContext(web_contents->GetBrowserContext())
-          ->IsTopChromeWebUIProfile()) {
+          ->IsTopChromeWebUIProfile() ||
+      (url.SchemeIs(content::kChromeUIScheme) &&
+       (url.host() == chrome::kChromeUIWebUIToolbarHost ||
+        url.host() == chrome::kChromeUIOmniboxPopupHost))) {
     return nullptr;
   }
   return web_contents;
@@ -322,38 +330,11 @@ ContextualSearchboxHandler::GetRecentTabInfos(
   content::WebContents* active_web_contents =
       active_tab_interface ? active_tab_interface->GetContents() : nullptr;
   for (tabs::TabInterface* tab : tab_list->GetAllTabs()) {
-    if (!tab) {
+    if (!tab || !contextual_tasks::IsRecentTabSelectable(
+                    *tab, tab->GetURL(), always_include_tab_ids,
+                    exclude_page_context_ineligible_tabs)) {
       continue;
     }
-    const GURL& url = tab->GetURL();
-    if (!url.is_valid() || url.IsAboutBlank() || IsAimURL(url) ||
-        IsAimZeroStateURL(url)) {
-      continue;
-    }
-    const bool is_always_included =
-        !always_include_tab_ids.empty() && tab->GetContents() &&
-        always_include_tab_ids.contains(
-            sessions::SessionTabHelper::IdForTab(tab->GetContents()));
-    if (!is_always_included) {
-      const bool is_internal_page =
-          url.SchemeIs(content::kChromeUIScheme) ||
-          url.SchemeIs(content::kChromeUIUntrustedScheme) ||
-          url.SchemeIs("chrome-extension");
-      if (is_internal_page) {
-        continue;
-      }
-      if (exclude_page_context_ineligible_tabs) {
-        auto* eligibility_helper =
-            tabs::PageContextEligibilityHelper::From(tab);
-        if (eligibility_helper &&
-            eligibility_helper->IsPageContextEligible() ==
-                optimization_guide::PageContextEligibilityStatus::
-                    kNotEligible) {
-          continue;
-        }
-      }
-    }
-
     tab_times.push_back({
         .tab = tab,
         .time = GetTabLastActiveTimeTicks(tab),
@@ -492,7 +473,7 @@ void ContextualSearchboxHandler::GetTabPreview(int32_t tab_id,
 
   const tabs::TabHandle handle = tabs::TabHandle(tab_id);
   tabs::TabInterface* const tab = handle.Get();
-  if (!tab) {
+  if (!tab || tab->GetProfile() != profile_) {
     std::move(callback).Run(std::nullopt);
     return;
   }
@@ -534,6 +515,13 @@ ContextualSearchboxHandler::CreateTabPreviewEncodingOptions(
 void ContextualSearchboxHandler::WaitForTabFaviconLoad(
     int32_t tab_id,
     WaitForTabFaviconLoadCallback callback) {
+  const tabs::TabHandle handle = tabs::TabHandle(tab_id);
+  tabs::TabInterface* const tab = handle.Get();
+  if (!tab || tab->GetProfile() != profile_) {
+    std::move(callback).Run(std::nullopt);
+    return;
+  }
+
   tab_favicon_helper_->WaitForTabFaviconLoad(tab_id, std::move(callback));
 }
 
@@ -661,6 +649,9 @@ ContextualSearchboxHandler::ContextualSearchboxHandler(
   contextual_tasks_context_service_ =
       contextual_tasks::ContextualTasksContextServiceFactory::GetForProfile(
           profile);
+  if (contextual_tasks_context_service_ && IsSmartTabSharingActive()) {
+    contextual_tasks_context_service_->EnsureObservingPageEmbeddingsService();
+  }
   contextual_tasks_service_ =
       contextual_tasks::ContextualTasksServiceFactory::GetForProfile(profile);
   // It is safe to use base::Unretained(this) here because `desktop_delegate_`
@@ -668,6 +659,7 @@ ContextualSearchboxHandler::ContextualSearchboxHandler(
   // cancelling any pending callbacks.
   desktop_delegate_ =
       std::make_unique<contextual_tasks::DesktopQueryContextualizerDelegate>(
+          profile,
           base::BindRepeating(
               &ContextualSearchboxHandler::GetContextualSessionHandle,
               base::Unretained(this)),
@@ -734,9 +726,13 @@ void ContextualSearchboxHandler::OnActiveTabNavigated() {
 #if !BUILDFLAG(IS_ANDROID) && BUILDFLAG(ENABLE_DICE_SUPPORT)
   composebox_drive_signin_promo_controller_.reset();
 #endif  // !BUILDFLAG(IS_ANDROID) && BUILDFLAG(ENABLE_DICE_SUPPORT)
-  contextual_tasks::ContextualTasksWebContentsUserData::
-      UpdateInputStateModelIdentity(GetActiveTabWebContents(web_contents_),
-                                    input_state_model_.get());
+  if (!input_state_model_) {
+    InitializeInputStateModel();
+  } else {
+    contextual_tasks::ContextualTasksWebContentsUserData::
+        UpdateInputStateModelIdentity(GetActiveTabWebContents(web_contents_),
+                                      input_state_model_.get());
+  }
   page_->OnTabStripChanged();
 }
 
@@ -803,7 +799,7 @@ ContextualSearchboxHandler::~ContextualSearchboxHandler() {
       // underlines shared browser-wide.
       for (const auto& [token, handle] : selected_tabs) {
         active_task_context_provider->RemoveLocalTabUnderline(
-            tabs::TabHandle(handle));
+            tabs::TabHandle(handle), web_contents_);
       }
     }
   }
@@ -906,7 +902,7 @@ void ContextualSearchboxHandler::DetachFromBrowserWindow() {
     if (auto* active_task_context_provider = GetActiveTaskContextProvider()) {
       for (const auto& [token, handle] : selected_tabs) {
         active_task_context_provider->RemoveLocalTabUnderline(
-            tabs::TabHandle(handle));
+            tabs::TabHandle(handle), web_contents_);
       }
     }
   }
@@ -948,6 +944,7 @@ void ContextualSearchboxHandler::OnAimEligibilityChanged() {
   if (config) {
     input_state_model_->UpdateConfig(*config);
   }
+  UpdateServerSrpInputMode();
 }
 
 contextual_search::ContextualSearchMetricsRecorder*
@@ -1060,6 +1057,9 @@ void ContextualSearchboxHandler::SetSmartTabSharingActive(bool active) {
     }
   }
   smart_tab_sharing_active_for_thread_ = active;
+  if (active && contextual_tasks_context_service_) {
+    contextual_tasks_context_service_->EnsureObservingPageEmbeddingsService();
+  }
   auto* session_handle = GetContextualSessionHandle();
   if (session_handle) {
     session_handle->OnSmartTabSharingToggled(active);
@@ -1342,7 +1342,12 @@ void ContextualSearchboxHandler::ContinueAddTabContext(
   // ContextualSessionHandle.
   const tabs::TabHandle handle = tabs::TabHandle(tab_id);
   tabs::TabInterface* const tab = handle.Get();
-  if (!tab) {
+  if (!tab || tab->GetProfile() != profile_) {
+    if (contextual_search::
+            ContextualSearchSessionHandle* contextual_session_handle =
+                GetContextualSessionHandle()) {
+      contextual_session_handle->RemoveUploadedContextToken(context_token);
+    }
     std::move(callback).Run(base::unexpected(
         contextual_search::ContextUploadErrorType::kBrowserProcessingError));
     return;
@@ -1360,7 +1365,7 @@ void ContextualSearchboxHandler::ContinueAddTabContext(
     // (without submission).
     if (auto* active_task_context_provider = GetActiveTaskContextProvider()) {
       active_task_context_provider->AddLocalTabUnderline(
-          tabs::TabHandle(tab_id));
+          tabs::TabHandle(tab_id), web_contents_);
     }
   }
 
@@ -1373,12 +1378,22 @@ void ContextualSearchboxHandler::ContinueAddTabContext(
                        ? contextual_session_handle->AsWeakPtr()
                        : nullptr;
   fetch->add_tab_context_callback = std::move(callback);
-  fetch->timer.Start(
-      FROM_HERE, tab_context_fetch_timeout_,
-      base::BindOnce(&ContextualSearchboxHandler::OnTabContextFetchTimeout,
-                     weak_ptr_factory_.GetWeakPtr(), context_token));
   pending_tab_context_fetches_.insert_or_assign(context_token,
                                                 std::move(fetch));
+  if (contextual_session_handle) {
+    contextual_session_handle->RegisterPendingTabContextCapture(
+        context_token,
+        base::BindOnce(
+            [](int32_t tab_id, base::UnguessableToken context_token) {
+              if (auto* controller = lens::TabContextualizationController::From(
+                      tabs::TabHandle(tab_id).Get())) {
+                controller->CancelPageContextRequest(context_token);
+              }
+            },
+            tab_id, context_token),
+        base::BindOnce(&ContextualSearchboxHandler::OnTabContextFetchTimeout,
+                       weak_ptr_factory_.GetWeakPtr(), context_token));
+  }
   // `GetPageContext()` may synchronously start reloading a crashed or
   // discarded tab; if so, notify the page and observe when loading finishes.
   const bool was_loading = IsTabShowingLoadingIndicator(tab->GetContents());
@@ -1520,8 +1535,6 @@ void ContextualSearchboxHandler::OnSelection(
     success_file->token = token;
     success_file->file_name = file.file_name;
     success_file->mime_type = file.mime_type;
-    success_file->thumbnail_url =
-        file.thumbnail_url ? file.thumbnail_url->spec() : "";
     success_file->icon_url = file.icon_url;
 
     response->files.push_back(std::move(success_file));
@@ -1557,6 +1570,8 @@ void ContextualSearchboxHandler::OnError(
   }
   CleanupDrivePicker();
 }
+
+void ContextualSearchboxHandler::OnPickerLoaded() {}
 #endif
 
 void ContextualSearchboxHandler::CleanupDrivePicker() {
@@ -1835,11 +1850,28 @@ ContextualSearchboxHandler::GetOrCreateInputStateModelForSession(
   return user_data->GetOrCreateInputStateModel(session_handle);
 }
 
-void ContextualSearchboxHandler::OptInToDynamicAimFulfillment() {
-  opted_in_to_dynamic_aim_fulfillment_ = true;
+void ContextualSearchboxHandler::EnableDynamicAimFulfillment() {
+  dynamic_aim_fulfillment_enabled_ = true;
   if (input_state_model_) {
     input_state_model_->EnableDynamicAimFulfillment();
+    UpdateServerSrpInputMode();
   }
+}
+
+void ContextualSearchboxHandler::UpdateServerSrpInputMode() {
+  if (!input_state_model_ || !dynamic_aim_fulfillment_enabled_) {
+    return;
+  }
+  auto* aim_eligibility_service =
+      AimEligibilityServiceFactory::GetForProfile(profile_);
+  if (!aim_eligibility_service) {
+    input_state_model_->SetServerSrpInputMode(std::nullopt);
+    return;
+  }
+  const omnibox::AimEligibilityResponse& response =
+      aim_eligibility_service->GetMostRecentResponse();
+  input_state_model_->SetServerSrpInputMode(
+      contextual_search::ServerSrpInputModeFromResponse(response));
 }
 
 void ContextualSearchboxHandler::InitializeInputStateModel() {
@@ -1848,9 +1880,11 @@ void ContextualSearchboxHandler::InitializeInputStateModel() {
   if (!input_state_model_) {
     return;
   }
-  // The model can be created or replaced here, so apply the opt-in to it.
-  if (opted_in_to_dynamic_aim_fulfillment_) {
+  // `GetOrCreateInputStateModel()` may return a new model, which starts with
+  // dynamic AIM fulfillment disabled, so enable it again.
+  if (dynamic_aim_fulfillment_enabled_) {
     input_state_model_->EnableDynamicAimFulfillment();
+    UpdateServerSrpInputMode();
   }
   input_state_model_->SetSmartTabSharingActive(IsSmartTabSharingActive());
   input_state_model_->TogglePermanentlyDisabledInputType(
@@ -1896,7 +1930,7 @@ void ContextualSearchboxHandler::DeleteContext(
     if (it != selected_tabs.end()) {
       if (auto* active_task_context_provider = GetActiveTaskContextProvider()) {
         active_task_context_provider->RemoveLocalTabUnderline(
-            tabs::TabHandle(it->second));
+            tabs::TabHandle(it->second), web_contents_);
       }
     }
   }
@@ -2037,7 +2071,7 @@ void ContextualSearchboxHandler::ClearFiles(
       if (auto* active_task_context_provider = GetActiveTaskContextProvider()) {
         for (int32_t handle : removed_handles) {
           active_task_context_provider->RemoveLocalTabUnderline(
-              tabs::TabHandle(handle));
+              tabs::TabHandle(handle), web_contents_);
         }
         // `RemoveLocalTabUnderline()` only removes from
         // `local_tab_underlines_`. Tabs attached on an AIM page are also cached
@@ -2324,12 +2358,34 @@ void ContextualSearchboxHandler::ComputeAndOpenQueryUrl(
     omnibox::ChromeAimEntryPoint aim_entry_point,
     std::map<std::string, std::string> additional_params,
     bool is_voice_search) {
+  using SearchUrlType =
+      contextual_search::ContextualSearchContextController::SearchUrlType;
   auto* contextual_session_handle = GetContextualSessionHandle();
   if (contextual_session_handle) {
     // Upload the cached tab context if it exists.
     UploadSnapshotTabContextIfPresent();
 
-    if (input_state_model_) {
+    SearchUrlType search_url_type = SearchUrlType::kAim;
+    if (input_state_model_ && dynamic_aim_fulfillment_enabled_) {
+      // The query goes where the input state model decided (AIM or SRP), unless
+      // its params ask for AIM (e.g. an AI Mode suggestion). Typed queries are
+      // submitted as their "search what you typed" match, with no `udm`.
+      contextual_search::FulfillmentDecision decision =
+          contextual_search::ResolveSubmitFulfillment(
+              input_state_model_->GetFulfillmentDecision(),
+              std::move(additional_params));
+      additional_params = std::move(decision.url_params);
+      search_url_type = decision.will_fulfill_in_aim ? SearchUrlType::kAim
+                                                     : SearchUrlType::kSrp;
+      if (auto* metrics_recorder =
+              contextual_session_handle->GetMetricsRecorder()) {
+        using Destination =
+            contextual_search::ContextualSearchDynamicAimFulfillmentDestination;
+        metrics_recorder->RecordDynamicAimFulfillmentDestination(
+            decision.will_fulfill_in_aim ? Destination::kAim
+                                         : Destination::kSrp);
+      }
+    } else if (input_state_model_) {
       for (auto const& [key, val] :
            // Appends url params for tool and model selection.
            input_state_model_->GetAdditionalQueryParams()) {
@@ -2345,6 +2401,7 @@ void ContextualSearchboxHandler::ComputeAndOpenQueryUrl(
     // associated with the query.
     search_url_request_info->query_start_time = base::Time::Now();
     search_url_request_info->query_text = query_text;
+    search_url_request_info->search_url_type = search_url_type;
     search_url_request_info->additional_params = additional_params;
     search_url_request_info->aim_entry_point = aim_entry_point;
     search_url_request_info->is_voice_search = is_voice_search;
@@ -2353,6 +2410,7 @@ void ContextualSearchboxHandler::ComputeAndOpenQueryUrl(
     // searchbox handler will be destroyed when this query is submitted and
     // AIM/cobrowsing opens via `CreateSearchUrl`. Tabs are passed to cobrowse
     // composebox through web contents instead.
+    auto weak_this = weak_ptr_factory_.GetWeakPtr();
     contextual_session_handle->CreateSearchUrl(
         std::move(search_url_request_info),
         base::BindOnce(
@@ -2362,7 +2420,10 @@ void ContextualSearchboxHandler::ComputeAndOpenQueryUrl(
                 self->ProcessContextAndOpenUrl(url, disposition);
               }
             },
-            weak_ptr_factory_.GetWeakPtr(), disposition));
+            weak_this, disposition));
+    if (!weak_this) {
+      return;
+    }
   }
 
   ClearFiles(/*should_block_auto_suggested_tabs=*/false,
@@ -2378,12 +2439,18 @@ void ContextualSearchboxHandler::OnGetTabPageContext(
     return;
   }
 
-  auto* contextual_session_handle = tab_context_fetch->session.get();
+  if (tab_context_fetch->session) {
+    tab_context_fetch->session->CompletePendingTabContextCapture(context_token);
+  }
+  // `GetContextualSessionHandle()` can replace and destroy the session that
+  // started this fetch, so re-check `session` after the lookup.
+  auto* current_session_handle =
+      tab_context_fetch->session ? GetContextualSessionHandle() : nullptr;
   const bool token_active =
-      contextual_session_handle &&
-      contextual_session_handle == GetContextualSessionHandle() &&
-      std::ranges::contains(
-          contextual_session_handle->GetUploadedContextTokens(), context_token);
+      current_session_handle &&
+      current_session_handle == tab_context_fetch->session.get() &&
+      std::ranges::contains(current_session_handle->GetUploadedContextTokens(),
+                            context_token);
 
   if (page_content_data && token_active) {
     if (tab_context_fetch->add_tab_context_callback) {
@@ -2401,8 +2468,8 @@ void ContextualSearchboxHandler::OnGetTabPageContext(
     return;
   }
 
-  if (contextual_session_handle) {
-    contextual_session_handle->RemoveUploadedContextToken(context_token);
+  if (tab_context_fetch->session) {
+    tab_context_fetch->session->RemoveUploadedContextToken(context_token);
   }
   if (!tab_context_fetch->add_tab_context_callback) {
     ReportTabContextFetchFailure(context_token);
@@ -2427,7 +2494,6 @@ ContextualSearchboxHandler::TakeTabContextFetch(
   }
   auto fetch = std::move(it->second);
   pending_tab_context_fetches_.erase(it);
-  fetch->timer.Stop();
   return fetch;
 }
 
@@ -2437,7 +2503,6 @@ void ContextualSearchboxHandler::OnTabContextFetchTimeout(
   if (!fetch) {
     return;
   }
-  ReleaseTabContextFetchResources(context_token, *fetch);
   ReportTabContextFetchFailure(context_token);
 }
 
@@ -2460,14 +2525,15 @@ void ContextualSearchboxHandler::CancelAllTabContextFetches() {
 void ContextualSearchboxHandler::ReleaseTabContextFetchResources(
     const base::UnguessableToken& context_token,
     const TabContextFetch& fetch) {
+  if (fetch.session) {
+    fetch.session->RemoveUploadedContextToken(context_token);
+    return;
+  }
   auto* tab_contextualization_controller =
       lens::TabContextualizationController::From(
           tabs::TabHandle(fetch.tab_id).Get());
   if (tab_contextualization_controller) {
     tab_contextualization_controller->CancelPageContextRequest(context_token);
-  }
-  if (fetch.session) {
-    fetch.session->RemoveUploadedContextToken(context_token);
   }
 }
 
@@ -2486,7 +2552,8 @@ void ContextualSearchboxHandler::RemoveSelectedTabState(
       base::FeatureList::IsEnabled(omnibox::kContextManagementInComposebox)) {
     auto* provider = GetActiveTaskContextProvider();
     if (provider) {
-      provider->RemoveLocalTabUnderline(tabs::TabHandle(node.mapped()));
+      provider->RemoveLocalTabUnderline(tabs::TabHandle(node.mapped()),
+                                        web_contents_);
     }
   }
 }
@@ -2535,6 +2602,24 @@ void ContextualSearchboxHandler::ProcessContextAndOpenUrl(
   }
 
   auto* contextual_session_handle = GetContextualSessionHandle();
+
+  // A Search results page URL opens like a normal search: skip the AIM side
+  // panel and don't hand the session to the target tab, where a later AIM
+  // navigation would pick up its context.
+  if (dynamic_aim_fulfillment_enabled_ &&
+      !contextual_search::UrlRoutesToAim(url)) {
+    auto weak_this = weak_ptr_factory_.GetWeakPtr();
+    OpenUrl(url, disposition, base::DoNothing());
+    if (!weak_this) {
+      return;
+    }
+    if (base::FeatureList::IsEnabled(omnibox::kContextManagementInComposebox)) {
+      ClearFiles(/*should_block_auto_suggested_tabs=*/false,
+                 /*query_submitted=*/true);
+    }
+    contextual_session_handle->ClearSubmittedContextTokens();
+    return;
+  }
 
   auto* contextual_session_service =
       ContextualSearchServiceFactory::GetForProfile(profile_);
@@ -2659,7 +2744,11 @@ void ContextualSearchboxHandler::ProcessContextAndOpenUrl(
       std::move(new_contextual_session_handle),
       std::move(new_input_state_model), std::move(selected_tab_ids));
 
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   OpenUrl(url, disposition, std::move(navigation_handle_callback));
+  if (!weak_this) {
+    return;
+  }
   if (base::FeatureList::IsEnabled(omnibox::kContextManagementInComposebox)) {
     ClearFiles(/*should_block_auto_suggested_tabs=*/false,
                /*query_submitted=*/true);
@@ -2674,10 +2763,8 @@ void ContextualSearchboxHandler::OpenUrl(
         navigation_handle_callback) {
   // TODO(crbug.com/469137247): Consider moving this logic to the specific
   // subclasses that have aim navigation.
-  bool should_open_url = true;
 #if !BUILDFLAG(IS_ANDROID)
   if (OmniboxPopupWebContentsHelper::FromWebContents(web_contents_.get())) {
-    should_open_url = false;
     // For the omnibox navigation case, the active tab's web contents differs
     // from the omnibox one. We transfer the session by creating a new handle
     // (copied from the omnibox handle) and assigning it to the active tab.
@@ -2718,15 +2805,16 @@ void ContextualSearchboxHandler::OpenUrl(
         disposition != ui::mojom::WindowOpenDisposition::kNewBackgroundTab) {
       target_web_contents->Focus();
     }
+    return;
   }
 #endif  // !BUILDFLAG(IS_ANDROID)
 
-  if (should_open_url) {
-    content::OpenURLParams params =
-        content::OpenURLParams::CreateBrowserInitiated(
-            url, disposition, ui::PAGE_TRANSITION_LINK);
-    web_contents_->OpenURL(params, std::move(navigation_handle_callback));
-  }
+  // `web_contents_` hosts the WebUI that owns `this`, so the navigation must
+  // not run on this stack; see `OpenUrlAsync()`.
+  OpenUrlAsync(web_contents_,
+               content::OpenURLParams::CreateBrowserInitiated(
+                   url, disposition, ui::PAGE_TRANSITION_LINK),
+               std::move(navigation_handle_callback));
 }
 
 std::optional<base::Uuid> ContextualSearchboxHandler::GetTaskId() const {
@@ -2863,6 +2951,21 @@ bool ContextualSearchboxHandler::CancelChromeDefaultPicker() {
     return screenshare_controller_->CancelChromeDefaultPicker();
   }
   return false;
+}
+
+void ContextualSearchboxHandler::CaptureWindow(
+    const content::DesktopMediaID& window,
+    StartScreenshareCallback callback) {
+  if (!screenshare_controller_) {
+    std::move(callback).Run(std::nullopt);
+    return;
+  }
+  screenshare_controller_->CaptureWindow(window, std::move(callback));
+}
+
+bool ContextualSearchboxHandler::IsScreenshareInProgress() const {
+  return screenshare_controller_ &&
+         screenshare_controller_->IsScreenshareInProgress();
 }
 
 void ContextualSearchboxHandler::UploadScreenshot(

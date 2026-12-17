@@ -5,12 +5,15 @@
 #ifndef CHROME_BROWSER_UI_TABS_SAVED_TAB_GROUPS_TAB_GROUP_MENU_UTILS_H_
 #define CHROME_BROWSER_UI_TABS_SAVED_TAB_GROUPS_TAB_GROUP_MENU_UTILS_H_
 
+#include <cstddef>
+#include <string>
+#include <string_view>
 #include <variant>
+#include <vector>
 
 #include "base/uuid.h"
-#include "components/saved_tab_groups/public/saved_tab_group.h"
-#include "components/saved_tab_groups/public/saved_tab_group_tab.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
+#include "components/saved_tab_groups/public/types.h"
 #include "ui/base/class_property.h"
 #include "url/gurl.h"
 
@@ -40,15 +43,17 @@ struct TabGroupMenuAction {
   };
   // LINT.ThenChange(//tools/metrics/histograms/metadata/tab/enums.xml:TabGroupMenuAction)
 
-  TabGroupMenuAction(Type type, std::variant<base::Uuid, GURL> element);
+  using Element = std::variant<EitherGroupID, GURL>;
+
+  TabGroupMenuAction(Type type, Element element);
   TabGroupMenuAction(const TabGroupMenuAction&);
   ~TabGroupMenuAction();
 
   Type type = Type::DEFAULT;
 
-  // The action needs either a UUID (e.g. Open group in new window) or a URL
-  // (e.g. Open tab) to perform.
-  std::variant<base::Uuid, GURL> element;
+  // The action needs a group ID (saved UUID or local group ID for unsaved
+  // groups) or a URL (e.g. Open tab) to perform.
+  Element element;
 };
 
 enum class TabGroupMenuContext {
@@ -60,11 +65,11 @@ enum class TabGroupMenuContext {
 
 class TabGroupMenuUtils {
  public:
-  static std::u16string GetMenuTextForGroup(
-      const tab_groups::SavedTabGroup& group);
+  static std::u16string GetMenuTextForGroup(std::u16string_view title,
+                                            size_t tab_count);
 
-  static std::u16string GetMenuTextForTab(
-      const tab_groups::SavedTabGroupTab& tab);
+  static std::u16string GetMenuTextForTab(std::u16string_view title,
+                                          const GURL& url);
 
   // Returns sorted saved tab groups with the most recently created as the
   // first, filtering out empty groups.

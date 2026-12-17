@@ -113,14 +113,12 @@ class _TransitiveValues:
             'all_input_jars_paths',
             'direct_input_jars_paths',
             'direct_interface_jars',
-            'direct_unprocessed_jars',
             'proguard_configs',
         ]
     )
 
     def __init__(self):
         # Direct classpath:
-        self.direct_unprocessed_jars = OrderedSet()
         self.direct_interface_jars = OrderedSet()
         self.direct_input_jars_paths = OrderedSet()
         # Jar files
@@ -132,7 +130,6 @@ class _TransitiveValues:
         # Assets
         self.assets = OrderedSet()
         self.uncompressed_assets = OrderedSet()
-        self.locale_paks = OrderedSet()
         # Resources
         self.dependency_zip_overlays = OrderedSet()
         self.dependency_zips = OrderedSet()
@@ -148,7 +145,6 @@ class _TransitiveValues:
         retain_processed_jars=False,
         retain_unprocessed_jars=False,
         retain_resource_zips=False,
-        retain_extra_package_names=False,
         retain_android_manifests=False,
     ):
         """Removes all values from |other| from this instance."""
@@ -164,7 +160,6 @@ class _TransitiveValues:
                     retain_resource_zips
                     and key in ('dependency_zips', 'dependency_zip_overlays')
                 )
-                or (retain_extra_package_names and key == 'extra_package_names')
                 or (retain_android_manifests and key == 'android_manifests')
             ):
                 other_val = getattr(other, key, None)
@@ -215,14 +210,18 @@ class _TransitiveValuesBuilder:
             self._CollectManifests(all_deps_without_under_test)
         if params.collects_resources():
             self._CollectResources(all_deps_without_under_test)
-        self._CollectExtraPackageNames(direct_deps, all_deps)
+        if params.compiles_resources():
+            self._CollectExtraPackageNames(all_deps)
 
-        self._ret.proguard_configs.update(params.get('proguard_configs', []))
-        self._ret.proguard_configs.update(
-            (
-                direct_deps if params.get('direct_deps_only') else all_deps
-            ).collect('proguard_configs', flatten=True)
-        )
+        if params.get('proguard_enabled') or params.type == 'dist_aar':
+            self._ret.proguard_configs.update(
+                params.get('proguard_configs', [])
+            )
+            self._ret.proguard_configs.update(
+                (
+                    direct_deps if params.get('direct_deps_only') else all_deps
+                ).collect('proguard_configs', flatten=True)
+            )
 
         if params.is_bundle_module() and self._remove_parent_module_overlap:
             self._RemoveParentModuleOverlap()
@@ -246,9 +245,6 @@ class _TransitiveValuesBuilder:
         # match the java naming scheme that identifies them as libraries.
         # TODO(agrieve): Recognize bundle module names as java_library targets so
         #     that they contribute to classpath.
-        ret.direct_unprocessed_jars.update(
-            direct_deps.collect('unprocessed_jar_path')
-        )
         ret.direct_interface_jars.update(
             direct_deps.collect('interface_jar_path')
         )
@@ -286,9 +282,6 @@ class _TransitiveValuesBuilder:
     def _AddBaseModuleToClasspath(self):
         base_module = self._params.base_module()
         # Adding base module to classpath to compile against its R.java file
-        self._ret.direct_unprocessed_jars.add(
-            base_module['unprocessed_jar_path']
-        )
         self._ret.all_unprocessed_jars.add(base_module['unprocessed_jar_path'])
         self._ret.direct_interface_jars.add(base_module['interface_jar_path'])
         self._ret.all_interface_jars.add(base_module['interface_jar_path'])
@@ -333,12 +326,11 @@ class _TransitiveValuesBuilder:
                 resource_deps.collect('resources_overlay_zip')
             )
 
-        assets, uncompressed_assets, locale_paks = _MergeAssets(
+        assets, uncompressed_assets = _MergeAssets(
             all_deps_without_under_test.of_type('android_assets')
         )
         ret.assets.update(assets)
         ret.uncompressed_assets.update(uncompressed_assets)
-        ret.locale_paks = locale_paks
 
         if params.get('java_resources_jar_path'):
             ret.java_resources_jars.add(params)
@@ -346,14 +338,8 @@ class _TransitiveValuesBuilder:
             all_deps_without_under_test.collect('java_resources_jar_path')
         )
 
-    def _CollectExtraPackageNames(self, direct_deps, all_deps):
-        # Needed by java_library targets.
-        if self._params.is_library():
-            # TODO(agrieve): We would ideally move away from being able to use R.java
-            # from package_names other than the library's own.
-            resource_deps = direct_deps.of_type('android_resources')
-        else:
-            resource_deps = all_deps.recursive_resource_deps()
+    def _CollectExtraPackageNames(self, all_deps):
+        resource_deps = all_deps.recursive_resource_deps()
         self._ret.extra_package_names.update(
             resource_deps.collect('package_name')
         )
@@ -381,10 +367,6 @@ class _TransitiveValuesBuilder:
         self._ret.RemoveSubtree(
             dist_jar_tvs,
             retain_resource_zips=True,
-            retain_extra_package_names=True,
-        )
-        self._ret.direct_unprocessed_jars.difference_update(
-            dist_jar_tvs.direct_unprocessed_jars
         )
         self._ret.direct_interface_jars.difference_update(
             dist_jar_tvs.direct_interface_jars
@@ -436,20 +418,16 @@ def _MergeAssets(all_assets):
     """Merges all assets from the given deps.
 
     Returns:
-      A tuple of: (compressed, uncompressed, locale_paks)
+      A tuple of: (compressed, uncompressed)
       |compressed| and |uncompressed| are lists of "srcPath:zipPath". srcPath is
       the path of the asset to add, and zipPath is the location within the zip
       (excluding assets/ prefix).
-      |locale_paks| is a set of all zipPaths that have been marked as
-      treat_as_locale_paks=true.
     """
     compressed = {}
     uncompressed = {}
-    locale_paks = set()
     for asset_dep in all_assets:
         entry = asset_dep['assets']
         disable_compression = entry.get('disable_compression')
-        treat_as_locale_paks = entry.get('treat_as_locale_paks')
         dest_map = uncompressed if disable_compression else compressed
         other_map = compressed if disable_compression else uncompressed
         outputs = entry.get('outputs', [])
@@ -460,25 +438,24 @@ def _MergeAssets(all_assets):
             # deps of the same target override previous ones.
             other_map.pop(dest, 0)
             dest_map[dest] = src
-            if treat_as_locale_paks:
-                locale_paks.add(dest)
 
     def create_list(asset_map):
         # Sort to ensure deterministic ordering.
         items = sorted(asset_map.items())
         return [f'{src}:{dest}' for dest, src in items]
 
-    return create_list(compressed), create_list(uncompressed), locale_paks
+    return create_list(compressed), create_list(uncompressed)
 
 
-def _CreateJavaLocaleListFromAssets(assets, locale_paks):
+def _IsLocalePakSubpath(subpath):
+    return subpath.startswith(('fallback-locales/', 'locales#lang_'))
+
+
+def _CreateJavaLocaleListFromAssets(assets):
     """Returns a java literal array from a list of locale assets.
 
     Args:
       assets: A list of all APK asset paths in the form 'src:dst'
-      locale_paks: A list of asset paths that correponds to the locale pak
-        files of interest. Each |assets| entry will have its 'dst' part matched
-        against it to determine if they are part of the result.
     Returns:
       A string that is a Java source literal array listing the locale names
       of the corresponding asset files, without directory or .pak suffix.
@@ -486,7 +463,7 @@ def _CreateJavaLocaleListFromAssets(assets, locale_paks):
     """
     assets_paths = [a.split(':')[1] for a in assets]
     locales = [
-        os.path.basename(a)[:-4] for a in assets_paths if a in locale_paks
+        os.path.basename(a)[:-4] for a in assets_paths if _IsLocalePakSubpath(a)
     ]
     return '{%s}' % ','.join('"%s"' % l for l in sorted(locales))  # noqa: E741
 
@@ -600,13 +577,18 @@ def _SuffixAssets(config, target_config, suffix_string=None):
     target_suffix = target_config.get(
         'apk_assets_suffix', f"+{target_config['package_name']}+"
     )
-    suffix_string = suffix_string or target_config['package_name']
-    suffix = f'+{suffix_string}+'
     suffix_names = {
         x.split(':', 1)[1].replace(target_suffix, '')
         for x in all_assets
         if 'pinlist.meta' not in x
     }
+    if suffix_string:
+        # Custom suffix_string is only used to work around asset collisions with
+        # system-image TrichromeLibrary.apk (crbug.com/40064988), which never
+        # contained locale .pak files.
+        suffix_names = {x for x in suffix_names if not _IsLocalePakSubpath(x)}
+    suffix_string = suffix_string or target_config['package_name']
+    suffix = f'+{suffix_string}+'
     config['assets'] = helper(suffix_names, suffix, config['assets'])
     config['uncompressed_assets'] = helper(
         suffix_names, suffix, config['uncompressed_assets']
@@ -626,26 +608,63 @@ def _ToTraceEventRewrittenPath(jar_dir, path):
     return os.path.join(jar_dir, path)
 
 
+def _AarDir(c):
+    # android_aar_prebuilt() unpacks the .aar into the directory that holds
+    # classes.jar.
+    return os.path.dirname(c['unprocessed_jar_path'])
+
+
+def _CreateLibraryLintConfig(params):
+    """Inputs of a library's own lint analysis."""
+    aars = {}
+    for c in params.deps().recursive():
+        if path := c.get('aar_path'):
+            aars[path] = _AarDir(c)
+    config = {}
+    config['aars'] = list(aars)
+    config['aar_dirs'] = list(aars.values())
+    config['srcjars'] = params.get('bundled_srcjars', [])
+    config['annotation_zips'] = [
+        c['lint_annotations_zip'] for c in params.lint_analyzed_deps()
+    ]
+    return config
+
+
 def _CreateLintConfig(params, javac_config, manifest_config):
     # Collect all sources and resources at the apk/bundle_module level.
-    aars = set()
+    aars = {}
     srcjars = set()
     sources = set()
     resource_sources = set()
     resource_zips = set()
+    lint_analysis_dirs = []
+    annotation_zips = []
+    analyzed = set()
+    if params.get('lint_reuse_library_analysis'):
+        for c in params.lint_analyzed_deps():
+            lint_analysis_dirs.append(c['lint_analysis_dir'])
+            # Sources left to the app's own analysis are checked against
+            # typedefs declared in analyzed libraries.
+            annotation_zips.append(c['lint_annotations_zip'])
+            analyzed.add(c)
 
     if path := params.get('target_sources_file'):
         sources.add(path)
     if paths := params.get('bundled_srcjars'):
         srcjars.update(paths)
     for c in params.deps().recursive():
-        if c.get('chromium_code', True) and c.requires_android():
+        if (
+            c not in analyzed
+            and c.get('chromium_code', True)
+            and c.requires_android()
+        ):
             if path := c.get('target_sources_file'):
                 sources.add(path)
             if paths := c.get('bundled_srcjars'):
                 srcjars.update(paths)
         if path := c.get('aar_path'):
-            aars.add(path)
+            # Lets lint skip unzipping every .aar.
+            aars[path] = _AarDir(c)
 
     for c in params.resource_deps():
         if c.get('chromium_code', True):
@@ -680,13 +699,16 @@ def _CreateLintConfig(params, javac_config, manifest_config):
         manifests += manifest_config['extra_android_manifests']
 
     config = {}
-    config['aars'] = sorted(aars)
+    config['aars'] = list(aars)
+    config['aar_dirs'] = list(aars.values())
     config['android_manifests'] = manifests
     config['classpath'] = classpath
     config['sources'] = sorted(sources)
     config['srcjars'] = sorted(srcjars)
     config['resource_sources'] = sorted(resource_sources)
     config['resource_zips'] = sorted(resource_zips)
+    config['lint_analysis_dirs'] = lint_analysis_dirs
+    config['annotation_zips'] = annotation_zips
     return config
 
 
@@ -791,9 +813,6 @@ def main():
     # Separate to prevent .java changes invalidating compile_resources.py, and
     # new resource targets from invalidating java compiles.
     res_config = {}
-    # Separate to prevent .java changes invalidating create_r_java.py, and new
-    # resource targets from invalidating java compiles.
-    rtxt_config = {}
     # Separate to save targets that don't need it from having to parse it.
     targets_config = {}
 
@@ -829,11 +848,6 @@ def main():
 
         if params.collects_dex_paths():
             main_config['all_dex_files'] = list(tv.all_dex_files)
-
-        if params.needs_transitive_rtxt():
-            rtxt_config['dependency_rtxt_files'] = (
-                params.resource_deps().collect('rtxt_path')
-            )
 
         if proguard_enabled or target_type == 'dist_aar':
             main_config['proguard_all_configs'] = sorted(tv.proguard_configs)
@@ -890,7 +904,7 @@ def main():
 
     if params.get('create_locales_java_list'):
         main_config['locales_java_list'] = _CreateJavaLocaleListFromAssets(
-            tv.uncompressed_assets, tv.locale_paks
+            tv.uncompressed_assets
         )
 
     if params.collects_resources():
@@ -902,6 +916,11 @@ def main():
         # overlays we need dependents to come after dependencies in AAPT2's -R list
         overlay_list = list(reversed(tv.dependency_zip_overlays))
         res_config['dependency_zip_overlays'] = overlay_list
+
+        if target_type == 'dist_aar':
+            res_config['dependency_rtxt_files'] = (
+                params.resource_deps().collect('rtxt_path')
+            )
 
         if params.compiles_resources():
             res_config['extra_package_names'] = sorted(tv.extra_package_names)
@@ -1044,9 +1063,6 @@ def main():
                 'library_always_compress'
             )
             main_config['proto_resources_path'] = params['proto_resources_path']
-            main_config['base_allowlist_rtxt_path'] = params[
-                'base_allowlist_rtxt_path'
-            ]
             main_config['rtxt_path'] = params['rtxt_path']
             main_config['module_pathmap_path'] = params['module_pathmap_path']
 
@@ -1080,6 +1096,8 @@ def main():
 
     if params.get('enable_lint'):
         lint_config = _CreateLintConfig(params, javac_config, manifest_config)
+    elif params.get('lint_analysis_dir'):
+        lint_config = _CreateLibraryLintConfig(params)
 
     # Depfiles expect output order to match the order in GN.
     outputs = [
@@ -1089,7 +1107,6 @@ def main():
         (lint_config, '.lint.build_config.json'),
         (manifest_config, '.manifest.build_config.json'),
         (res_config, '.res.build_config.json'),
-        (rtxt_config, '.rtxt.build_config.json'),
         (targets_config, '.targets.build_config.json'),
     ]
 
@@ -1102,14 +1119,6 @@ def main():
 
     if options.depfile:
         all_inputs = params_json_util.all_read_file_paths()
-        if path := params.get('shared_libraries_runtime_deps_file'):
-            # Path must be added to depfile because the GN template does not add this
-            # input to avoid having to depend on the generated_file() target.
-            all_inputs.append(path)
-        if path := params.get(
-            'secondary_abi_shared_libraries_runtime_deps_file'
-        ):
-            all_inputs.append(path)
         action_helpers.write_depfile(options.depfile, first_output, all_inputs)
 
 

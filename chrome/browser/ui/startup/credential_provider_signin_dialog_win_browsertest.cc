@@ -16,7 +16,7 @@
 #include "chrome/browser/ui/startup/credential_provider_signin_dialog_win_test_data.h"
 #include "chrome/browser/ui/test/test_browser_dialog.h"
 #include "chrome/credential_provider/common/gcp_strings.h"
-#include "components/enterprise/isolated_mode/isolated_mode_features.h"
+#include "components/enterprise/isolated_mode/scoped_isolated_mode_override_for_testing.h"
 #include "components/web_modal/modal_dialog_host.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/web_contents.h"
@@ -25,6 +25,9 @@
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_utils.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "ui/base/accelerators/accelerator.h"
+#include "ui/events/event_constants.h"
+#include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/views/controls/webview/web_dialog_view.h"
 #include "ui/views/test/widget_test.h"
 
@@ -599,10 +602,15 @@ IN_PROC_BROWSER_TEST_F(
     EscapeClosesDialogTest) {
   WaitForDialogToLoad();
   views::Widget::Widgets all_widgets = views::test::WidgetTest::GetAllWidgets();
-  ui::KeyEvent escape_key_event(ui::EventType::kKeyPressed,
-                                ui::KeyboardCode::VKEY_ESCAPE,
-                                ui::DomCode::ESCAPE, 0);
-  (*all_widgets.begin())->OnKeyEvent(&escape_key_event);
+  ASSERT_EQ(all_widgets.size(), 1u);
+  // Invoke WebDialogView::AcceleratorPressed() directly instead of
+  // Widget::OnKeyEvent(): on Windows (ENABLE_DESKTOP_AURA),
+  // View::CanHandleAccelerators() returns false whenever !widget->IsActive(),
+  // which flakes when parallel browser_tests steal OS foreground activation.
+  auto* web_dialog = static_cast<views::WebDialogView*>(
+      (*all_widgets.begin())->GetContentsView());
+  ASSERT_TRUE(web_dialog->AcceleratorPressed(
+      ui::Accelerator(ui::VKEY_ESCAPE, ui::EF_NONE)));
   RunUntilBrowserProcessQuits();
 }
 
@@ -612,14 +620,9 @@ class CredentialProviderSigninDialogWinIsolatedModeTest
   CredentialProviderSigninDialogWinIsolatedModeTest() = default;
   ~CredentialProviderSigninDialogWinIsolatedModeTest() override = default;
 
- protected:
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    CredentialProviderSigninDialogWinIntegrationDialogDisplayTest::
-        SetUpCommandLine(command_line);
-    command_line->AppendSwitch(
-        enterprise_isolated_mode::switches::
-            kForceEnterpriseIsolatedModeReplacesIncognito);
-  }
+ private:
+  enterprise_isolated_mode::ScopedIsolatedModeOverrideForTesting
+      scoped_isolated_mode_;
 };
 
 IN_PROC_BROWSER_TEST_F(CredentialProviderSigninDialogWinIsolatedModeTest,

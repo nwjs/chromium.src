@@ -4,7 +4,8 @@
 
 #include "content/browser/speech/fake_speech_recognition_manager_delegate.h"
 
-#include "base/notimplemented.h"
+#include <utility>
+
 #include "base/run_loop.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/speech_recognition_manager_delegate.h"
@@ -35,6 +36,9 @@ void MockOnDeviceWebSpeechRecognitionService::BindRecognizer(
     mojo::PendingRemote<media::mojom::SpeechRecognitionRecognizerClient> client,
     media::mojom::SpeechRecognitionOptionsPtr options,
     BindRecognizerCallback callback) {
+  last_recognizer_options_ = std::move(options);
+  recognizer_receiver_.reset();
+  recognizer_client_remote_.reset();
   recognizer_receiver_.Bind(std::move(receiver));
   recognizer_client_remote_.Bind(std::move(client));
   recognizer_client_remote_.set_disconnect_handler(base::BindOnce(
@@ -54,7 +58,7 @@ void MockOnDeviceWebSpeechRecognitionService::BindWebSpeechRecognizer(
     int sample_rate,
     media::mojom::SpeechRecognitionOptionsPtr options,
     bool continuous) {
-  NOTIMPLEMENTED();
+  last_web_speech_recognizer_options_ = std::move(options);
 }
 
 // media::mojom::SpeechRecognitionRecognizer:
@@ -78,6 +82,10 @@ void MockOnDeviceWebSpeechRecognitionService::SendSpeechRecognitionError() {
   recognizer_client_remote_->OnSpeechRecognitionError();
 }
 
+void MockOnDeviceWebSpeechRecognitionService::ResetRecognizerReceiver() {
+  recognizer_receiver_.reset();
+}
+
 void MockOnDeviceWebSpeechRecognitionService::OnRecognizerClientDisconnected() {
   recognizer_client_remote_.reset();
   recognizer_receiver_.reset();
@@ -96,12 +104,12 @@ void MockOnDeviceWebSpeechRecognitionService::
 void FakeSpeechRecognitionManagerDelegate::CheckRecognitionIsAllowed(
     int session_id,
     base::OnceCallback<void(bool ask_user, bool is_allowed)> callback) {
-  NOTREACHED();
+  std::move(callback).Run(/*ask_user=*/false, /*is_allowed=*/true);
 }
 
 SpeechRecognitionEventListener*
 FakeSpeechRecognitionManagerDelegate::GetEventListener() {
-  NOTREACHED();
+  return nullptr;
 }
 
 void FakeSpeechRecognitionManagerDelegate::BindSpeechRecognitionContext(

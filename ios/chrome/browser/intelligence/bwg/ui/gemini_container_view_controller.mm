@@ -6,6 +6,8 @@
 
 #import <algorithm>
 
+#import "base/check_op.h"
+#import "ios/chrome/browser/intelligence/actor/ui/actuation_intervention_view_controller.h"
 #import "ios/chrome/browser/intelligence/actor/ui/actuation_worklog_constants.h"
 #import "ios/chrome/browser/intelligence/actor/ui/actuation_worklog_view_controller.h"
 #import "ios/chrome/browser/intelligence/actor/ui/actuation_worklog_view_data.h"
@@ -17,13 +19,15 @@ namespace {
 // Small padding applied to all sides inside the container.
 constexpr CGFloat kContainerPadding = 14.0;
 
-// Standard insets applied around the worklog inside the container.
+// Standard insets applied around the worklog and the intervention inside the
+// container.
 constexpr NSDirectionalEdgeInsets kWorklogContainerInsets =
     NSDirectionalEdgeInsets{intelligence::actor::kSpacingLarge, 0,
                             intelligence::actor::kSpacingLarge, 0};
 }  // namespace
 
 @interface GeminiContainerViewController () <
+    ActuationInterventionViewControllerDelegate,
     ActuationWorklogViewControllerDelegate>
 @end
 
@@ -33,6 +37,9 @@ constexpr NSDirectionalEdgeInsets kWorklogContainerInsets =
   UIViewController* _geminiViewController;
   // The child view controller displaying compact actuation status.
   ActuationWorklogViewController* _worklogViewController;
+  // The child view controller displaying the actuation intervention, below
+  // `_worklogViewController`.
+  ActuationInterventionViewController* _interventionViewController;
   // Wrapper view holding the Gemini UI and zero-state suggestions. This allows
   // to hide all of gemini UI without forcing a collapse with the default
   // handling of `hidden` by the stack view.
@@ -47,16 +54,32 @@ constexpr NSDirectionalEdgeInsets kWorklogContainerInsets =
   NSLayoutConstraint* _contentViewLeadingConstraint;
   NSLayoutConstraint* _contentViewTrailingConstraint;
   NSLayoutConstraint* _contentViewBottomConstraint;
+  // Measured heights of the worklog and the intervention.
+  NSLayoutConstraint* _worklogHeightConstraint;
+  NSLayoutConstraint* _interventionHeightConstraint;
+  // Width at which `_interventionHeightConstraint` was last measured.
+  CGFloat _interventionMeasurementWidth;
+  // Pins `_geminiContentView` between the worklog and the intervention, instead
+  // of `_contentViewTopConstraint` and `_contentViewBottomConstraint`, in
+  // `ActuationWorklogDisplayModeExpanded`.
+  NSArray<NSLayoutConstraint*>* _expandedContentViewConstraints;
 
   // Whether the container content has padding applied.
   BOOL _hasPadding;
+  // Whether actuation is in progress.
+  BOOL _actuationActive;
 }
 
 - (instancetype)initWithWorklogViewController:
-    (ActuationWorklogViewController*)worklogViewController {
+                    (ActuationWorklogViewController*)worklogViewController
+                   interventionViewController:
+                       (ActuationInterventionViewController*)
+                           interventionViewController {
+  CHECK_EQ(worklogViewController == nil, interventionViewController == nil);
   self = [super initWithNibName:nil bundle:nil];
   if (self) {
     _worklogViewController = worklogViewController;
+    _interventionViewController = interventionViewController;
     _hasPadding = YES;
   }
   return self;
@@ -115,16 +138,37 @@ constexpr NSDirectionalEdgeInsets kWorklogContainerInsets =
   }
 
   if (_worklogViewController) {
-    [self addWorklogSubviews];
+    [self addActuationSubviews];
+  }
+  // Applies the actuation state set before the view loaded.
+  [self updateActuationLayout];
+}
+
+- (void)viewWillLayoutSubviews {
+  [super viewWillLayoutSubviews];
+  // The sheet's width changes with its detent, which changes how the
+  // intervention wraps. Measuring before the layout pass applies the new height
+  // in the same pass, instead of one frame late.
+  if (_worklogViewController &&
+      [self interventionWidth] != _interventionMeasurementWidth) {
+    [self updateInterventionHeight];
   }
 }
 
 #pragma mark - ActuationWorklogViewControllerDelegate
 
-- (void)worklogViewController:(ActuationWorklogViewController*)viewController
-              didChangeHeight:(CGFloat)height {
-  [self.mutator containerDidChangeActuationHeight:
-                    [self containerHeightForWorklogHeight:height]];
+- (void)worklogViewControllerDidChangeHeight:
+    (ActuationWorklogViewController*)viewController {
+  [self updateActuationLayout];
+  [self reportActuationHeight];
+}
+
+#pragma mark - ActuationInterventionViewControllerDelegate
+
+- (void)interventionViewControllerDidChangeHeight:
+    (ActuationInterventionViewController*)viewController {
+  [self updateActuationLayout];
+  [self reportActuationHeight];
 }
 
 #pragma mark - GeminiContainerConsumer
@@ -149,24 +193,27 @@ constexpr NSDirectionalEdgeInsets kWorklogContainerInsets =
   _zeroStateBackgroundView.hidden = !visible;
 }
 
-- (void)dismissKeyboard {
-  [self.view endEditing:YES];
-}
-
 - (void)setWorklogDisplayMode:(ActuationWorklogDisplayMode)displayMode {
+  if (_worklogViewController.displayMode == displayMode) {
+    return;
+  }
   _worklogViewController.displayMode = displayMode;
+  [self updateActuationLayout];
 }
 
 - (void)setActuationActive:(BOOL)active {
-  _geminiContentView.hidden = active;
-  _worklogViewController.view.hidden = !active;
+  if (_actuationActive == active) {
+    return;
+  }
+  _actuationActive = active;
+  [self updateActuationLayout];
   if (!active) {
     return;
   }
-  // The worklog may have reported its height before the mutator entered the
+  // The children may have reported their height before the mutator entered the
   // actuating state (`ActorService` observer order is not guaranteed), in which
   // case that report was ignored. Re-send it now that it will be applied.
-  [_worklogViewController notifyHeightDidChange];
+  [self reportActuationHeight];
 }
 
 - (void)setHasPadding:(BOOL)hasPadding {
@@ -198,12 +245,44 @@ constexpr NSDirectionalEdgeInsets kWorklogContainerInsets =
 // height so the minimized detent stays in sync with header height changes.
 - (CGFloat)actuationMinimizedDetentHeight {
   return
-      [self containerHeightForWorklogHeight:
+      [self containerHeightForActuationHeight:
                 [_worklogViewController
                     heightForDisplayMode:ActuationWorklogDisplayModeMinimized]];
 }
 
 #pragma mark - Private
+
+// Lays out the Gemini content, the worklog and the intervention for the
+// actuation state. At the expanded mode, the Gemini content is between the
+// worklog header and the intervention. Otherwise, it stays pinned to the
+// container, hidden during actuation, since collapsing it would make the SDK
+// lose its scroll position.
+- (void)updateActuationLayout {
+  if (!self.isViewLoaded || !_worklogViewController) {
+    return;
+  }
+  ActuationWorklogDisplayMode mode = _worklogViewController.displayMode;
+  BOOL expanded =
+      _actuationActive && mode == ActuationWorklogDisplayModeExpanded;
+  _geminiContentView.hidden = _actuationActive && !expanded;
+  _worklogViewController.view.hidden = !_actuationActive;
+  _interventionViewController.view.hidden =
+      !_actuationActive || mode == ActuationWorklogDisplayModeMinimized;
+  _worklogHeightConstraint.constant =
+      [_worklogViewController heightForDisplayMode:mode];
+  [self updateInterventionHeight];
+
+  // Deactivates first to avoid transiently conflicting constraints.
+  NSArray<NSLayoutConstraint*>* edgeConstraints =
+      @[ _contentViewTopConstraint, _contentViewBottomConstraint ];
+  if (expanded) {
+    [NSLayoutConstraint deactivateConstraints:edgeConstraints];
+    [NSLayoutConstraint activateConstraints:_expandedContentViewConstraints];
+  } else {
+    [NSLayoutConstraint deactivateConstraints:_expandedContentViewConstraints];
+    [NSLayoutConstraint activateConstraints:edgeConstraints];
+  }
+}
 
 // Updates content view layout constraints based on whether padding is applied.
 - (void)updateLayoutConstraintsForPadding {
@@ -217,13 +296,43 @@ constexpr NSDirectionalEdgeInsets kWorklogContainerInsets =
   _contentViewBottomConstraint.constant = -padding;
 }
 
-// Returns the container height needed to fit `worklogHeight`, accounting for
-// the insets applied around the worklog in `addWorklogSubviews`.
+// Returns the container height needed to fit `actuationHeight`, accounting for
+// the insets applied above the worklog and below the intervention in
+// `addActuationSubviews`.
 // TODO(crbug.com/581337610): Move `kWorklogContainerInsets` into
 // `ActuationWorklogViewController` so it reports padded heights directly.
-- (CGFloat)containerHeightForWorklogHeight:(CGFloat)worklogHeight {
-  return worklogHeight + kWorklogContainerInsets.top +
+- (CGFloat)containerHeightForActuationHeight:(CGFloat)actuationHeight {
+  return actuationHeight + kWorklogContainerInsets.top +
          kWorklogContainerInsets.bottom;
+}
+
+// Reports the container height fitting the compact worklog and the
+// intervention below it, used for the medium detent.
+- (void)reportActuationHeight {
+  if (!_worklogViewController) {
+    return;
+  }
+  CGFloat actuationHeight =
+      [_worklogViewController
+          heightForDisplayMode:ActuationWorklogDisplayModeCompact] +
+      [_interventionViewController
+          fittingHeightForWidth:[self interventionWidth]];
+  [self.mutator containerDidChangeActuationHeight:
+                    [self containerHeightForActuationHeight:actuationHeight]];
+}
+
+// Returns the width of the intervention, which spans `self.view` within
+// `kWorklogContainerInsets`.
+- (CGFloat)interventionWidth {
+  return CGRectGetWidth(self.view.bounds) - kWorklogContainerInsets.leading -
+         kWorklogContainerInsets.trailing;
+}
+
+// Fits `_interventionHeightConstraint` to the intervention at its width.
+- (void)updateInterventionHeight {
+  _interventionMeasurementWidth = [self interventionWidth];
+  _interventionHeightConstraint.constant = [_interventionViewController
+      fittingHeightForWidth:_interventionMeasurementWidth];
 }
 
 // Adds the zero-state view controller to `containerStack`.
@@ -250,16 +359,55 @@ constexpr NSDirectionalEdgeInsets kWorklogContainerInsets =
   [_geminiViewController didMoveToParentViewController:self];
 }
 
-// Adds the actuation worklog to the view hierarchy.
-- (void)addWorklogSubviews {
-  _worklogViewController.delegate = self;
+// Adds the worklog at the top and the intervention at the bottom of
+// `self.view`, with heights measured by the container.
+- (void)addActuationSubviews {
   [self addChildViewController:_worklogViewController];
-  _worklogViewController.view.translatesAutoresizingMaskIntoConstraints = NO;
-  _worklogViewController.view.hidden = YES;
-  [self.view addSubview:_worklogViewController.view];
-  AddSameConstraintsWithInsets(_worklogViewController.view, self.view,
-                               kWorklogContainerInsets);
+  UIView* worklogView = _worklogViewController.view;
+  worklogView.translatesAutoresizingMaskIntoConstraints = NO;
+  [self.view addSubview:worklogView];
+  AddSameConstraintsToSidesWithInsets(
+      worklogView, self.view, LayoutSides::kTop | LayoutSides::kHorizontal,
+      kWorklogContainerInsets);
+  _worklogHeightConstraint =
+      [worklogView.heightAnchor constraintEqualToConstant:0];
+  _worklogHeightConstraint.active = YES;
   [_worklogViewController didMoveToParentViewController:self];
+
+  [self addChildViewController:_interventionViewController];
+  UIView* interventionView = _interventionViewController.view;
+  interventionView.translatesAutoresizingMaskIntoConstraints = NO;
+  [self.view addSubview:interventionView];
+  AddSameConstraintsToSidesWithInsets(interventionView, self.view,
+                                      LayoutSides::kHorizontal,
+                                      kWorklogContainerInsets);
+  _interventionHeightConstraint =
+      [interventionView.heightAnchor constraintEqualToConstant:0];
+  // Optional, so that the intervention slides below the worklog and is clipped
+  // when the sheet is too short for both.
+  NSLayoutConstraint* interventionBottomConstraint = [self.view.bottomAnchor
+      constraintEqualToAnchor:interventionView.bottomAnchor
+                     constant:kWorklogContainerInsets.bottom];
+  interventionBottomConstraint.priority = UILayoutPriorityRequired - 1;
+  [NSLayoutConstraint activateConstraints:@[
+    _interventionHeightConstraint,
+    interventionBottomConstraint,
+    // Never overlaps the worklog.
+    [interventionView.topAnchor
+        constraintGreaterThanOrEqualToAnchor:worklogView.bottomAnchor],
+  ]];
+  [_interventionViewController didMoveToParentViewController:self];
+
+  _expandedContentViewConstraints = @[
+    [_geminiContentView.topAnchor
+        constraintEqualToAnchor:worklogView.bottomAnchor],
+    [_geminiContentView.bottomAnchor
+        constraintEqualToAnchor:interventionView.topAnchor],
+  ];
+
+  // Set last, as loading the children's views reports their heights.
+  _worklogViewController.delegate = self;
+  _interventionViewController.delegate = self;
 }
 
 // Called right before the keyboard is shown.

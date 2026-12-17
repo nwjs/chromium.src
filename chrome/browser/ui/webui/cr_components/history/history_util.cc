@@ -4,6 +4,8 @@
 
 #include "chrome/browser/ui/webui/cr_components/history/history_util.h"
 
+#include "base/feature_list.h"
+#include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
@@ -16,7 +18,6 @@
 #include "chrome/grit/history_resources_map.h"
 #include "chrome/grit/locale_settings.h"
 #include "components/browsing_data/core/features.h"
-#include "components/critical_actions/core/browser/features.h"
 #include "components/favicon_base/favicon_url_parser.h"
 #include "components/history/core/browser/features.h"
 #include "components/history/core/common/pref_names.h"
@@ -24,6 +25,7 @@
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/sync/base/features.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/webui/web_ui_util.h"
@@ -63,6 +65,8 @@ content::WebUIDataSource* HistoryUtil::PopulateCommonSourceForHistory(
       {"itemsSelected", IDS_HISTORY_ITEMS_SELECTED},
       {"itemsUnselected", IDS_HISTORY_ITEMS_UNSELECTED},
       {"loading", IDS_HISTORY_LOADING},
+      {"manageDeviceTabVisibility",
+       IDS_HISTORY_OTHER_SESSIONS_MANAGE_DEVICE_TAB_VISIBILITY},
       {"menu", IDS_MENU},
       {"moreFromSite", IDS_HISTORY_MORE_FROM_SITE},
       {"openAll", IDS_HISTORY_OTHER_SESSIONS_OPEN_ALL},
@@ -85,7 +89,10 @@ content::WebUIDataSource* HistoryUtil::PopulateCommonSourceForHistory(
       {"searchPrompt", IDS_HISTORY_SEARCH_PROMPT},
       {"searchResult", IDS_HISTORY_SEARCH_RESULT},
       {"searchResults", IDS_HISTORY_SEARCH_RESULTS},
+      {"sortByGroupsButtonLabel",
+       IDS_HISTORY_CLUSTERS_SORT_BY_GROUPS_BUTTON_LABEL},
       {"sourceFilterAllActors", IDS_HISTORY_ACTOR_FILTER_ALL_ACTORS},
+      {"sourceFilterChipActor", IDS_HISTORY_SOURCE_FILTER_CHIP_ACTOR_GEMINI},
       {"sourceFilterChipsAriaLabel",
        IDS_HISTORY_SOURCE_FILTER_CHIPS_ARIA_LABEL},
       {"sourceFilterChipUser", IDS_HISTORY_SOURCE_FILTER_CHIP_USER},
@@ -97,15 +104,10 @@ content::WebUIDataSource* HistoryUtil::PopulateCommonSourceForHistory(
   };
   source->AddLocalizedStrings(kStrings);
 
-  source->AddLocalizedString(
-      "sourceFilterChipActor",
-      base::FeatureList::IsEnabled(
-          critical_actions::features::kCriticalActionHistory)
-          ? IDS_HISTORY_SOURCE_FILTER_CHIP_ACTOR_GEMINI
-          : IDS_HISTORY_SOURCE_FILTER_CHIP_ACTOR);
-
   source->AddString("myActivityGeminiAppsUrl",
                     chrome::kMyActivityGeminiAppsUrl);
+  source->AddString("deviceTabVisibilitySettingsUrl",
+                    chrome::kChromeUIDeviceTabVisibilitySettingsURL);
 
   PrefService* prefs = profile->GetPrefs();
   bool allow_deleting_history =
@@ -115,6 +117,15 @@ content::WebUIDataSource* HistoryUtil::PopulateCommonSourceForHistory(
   source->AddBoolean("isGuestSession", profile->IsGuestSession());
   source->AddBoolean("isSignInAllowed",
                      prefs->GetBoolean(prefs::kSigninAllowed));
+#if !BUILDFLAG(IS_ANDROID)
+  source->AddBoolean(
+      "enableDeviceTabVisibilitySettings",
+      base::FeatureList::IsEnabled(syncer::kDeviceTabVisibilitySettings));
+#else
+  // TODO(crbug.com/570417844): Check how to integrate this into Android
+  // desktop.
+  source->AddBoolean("enableDeviceTabVisibilitySettings", false);
+#endif
 
   source->AddInteger(
       "lastSelectedTab",

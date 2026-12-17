@@ -47,8 +47,6 @@ import java.io.IOException;
 /** Public Transit tests for the app menu. */
 @RunWith(ChromeJUnit4ClassRunner.class)
 @Batch(Batch.PER_CLASS)
-// TODO: Add new tests when the flag is enabled.
-@EnableFeatures(ChromeFeatureList.ANDROID_THEME_MODULE)
 @DisableFeatures({ChromeFeatureList.ANDROID_BOTTOM_BAR, ChromeFeatureList.GLIC})
 public class TabbedAppMenuPTTest {
     @Rule
@@ -58,7 +56,7 @@ public class TabbedAppMenuPTTest {
     @Rule
     public final ChromeRenderTestRule mRenderTestRule =
             ChromeRenderTestRule.Builder.withPublicCorpus()
-                    .setRevision(6)
+                    .setRevision(7)
                     .setDescription("App menu")
                     .setBugComponent(ChromeRenderTestRule.Component.UI_BROWSER_MOBILE_APP_MENU)
                     .build();
@@ -130,8 +128,7 @@ public class TabbedAppMenuPTTest {
         // it programmatically instead.
         TripBuilder exitSettings =
                 SettingsInTab.shouldOpenSettingsInTab()
-                        ? ChromeTriggers.closeCurrentTabProgrammaticallyTo(
-                                settings, mCtaTestRule.getActivity())
+                        ? ChromeTriggers.closeCurrentTabTo(settings, mCtaTestRule.getActivity())
                         : settings.pressBackTo();
         exitSettings.arriveAt(
                 WebPageStation.newBuilder()

@@ -69,6 +69,8 @@ SharedImageFormatUMA GetSharedImageFormatUMA(SharedImageFormat format) {
       return SharedImageFormatUMA::kR_F16;
     } else if (format == SinglePlaneFormat::kY410) {
       return SharedImageFormatUMA::kY410;
+    } else if (format == SinglePlaneFormat::kY210) {
+      return SharedImageFormatUMA::kY210;
     }
     NOTREACHED();
   }
@@ -156,7 +158,10 @@ SkColorType ToClosestSkColorType(SharedImageFormat format) {
              // Y410 is sampled through the aliased R10G10B10A2 format.
              format == SinglePlaneFormat::kY410) {
     return kRGBA_1010102_SkColorType;
-
+  } else if (format == SinglePlaneFormat::kY210) {
+    // Each Y210 texel holds two pixels, so no SkColorType describes a Y210
+    // image at its size. Its R16G16B16A16 view is half the image width.
+    return kUnknown_SkColorType;
   } else if (format == SinglePlaneFormat::kR_8) {
     return kR8_unorm_SkColorType;
   } else if (format == SinglePlaneFormat::kR_16) {
@@ -164,7 +169,7 @@ SkColorType ToClosestSkColorType(SharedImageFormat format) {
   } else if (format == SinglePlaneFormat::kRG_1616) {
     return kR16G16_unorm_SkColorType;
   } else if (format == SinglePlaneFormat::kR_F16) {
-    return kA16_float_SkColorType;
+    return kR16_float_SkColorType;
   } else if (format == SinglePlaneFormat::kRG_88) {
     return kR8G8_unorm_SkColorType;
   } else if (format == SinglePlaneFormat::kRGBA_F16) {
@@ -193,7 +198,7 @@ SkColorType ToClosestSkColorType(SharedImageFormat format, int plane_index) {
       return num_channels == 1 ? kR16_unorm_SkColorType
                                : kR16G16_unorm_SkColorType;
     case SharedImageFormat::ChannelFormat::k16F:
-      return num_channels == 1 ? kA16_float_SkColorType
+      return num_channels == 1 ? kR16_float_SkColorType
                                : kR16G16_float_SkColorType;
   }
 }
@@ -222,6 +227,7 @@ SharedImageFormat SkColorTypeToSinglePlaneSharedImageFormat(
     case kR8G8_unorm_SkColorType:
       return SinglePlaneFormat::kRG_88;
     case kA16_float_SkColorType:
+    case kR16_float_SkColorType:
       return SinglePlaneFormat::kR_F16;
     case kA16_unorm_SkColorType:
     case kR16_unorm_SkColorType:

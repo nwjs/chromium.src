@@ -10,7 +10,6 @@
 
 #include "base/functional/callback.h"
 #include "components/metrics/metrics_log_uploader.h"
-#include "components/regional_capabilities/regional_capabilities_country_id.h"
 #include "third_party/metrics_proto/chrome_user_metrics_extension.pb.h"
 
 namespace metrics {
@@ -71,6 +70,13 @@ std::string TestMetricsServiceClient::GetVersionString() {
   return version_string_;
 }
 
+void TestMetricsServiceClient::OnEnvironmentUpdate(
+    std::string* serialized_environment) {
+  if (serialized_environment) {
+    last_environment_for_crash_reporting_ = *serialized_environment;
+  }
+}
+
 void TestMetricsServiceClient::CollectFinalMetricsForLog(
     base::OnceClosure done_callback) {
   std::move(done_callback).Run();
@@ -121,11 +127,6 @@ bool TestMetricsServiceClient::ShouldResetClientIdsOnClonedInstall() {
 MetricsLogStore::StorageLimits TestMetricsServiceClient::GetStorageLimits()
     const {
   return storage_limits_;
-}
-
-std::optional<regional_capabilities::CountryIdHolder>
-TestMetricsServiceClient::GetProfileCountryIdForPrivateMetricsReporting() {
-  return country_id_holder_;
 }
 
 void TestMetricsServiceClient::AllowMetricUploadForUserId(uint64_t user_id) {

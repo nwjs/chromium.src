@@ -27,10 +27,6 @@ export class HistoryRouterElement extends CrLitElement {
     return 'history-router';
   }
 
-  static get template() {
-    return null;
-  }
-
   static override get properties() {
     return {
       lastSelectedTab: {
@@ -58,6 +54,7 @@ export class HistoryRouterElement extends CrLitElement {
     includeActorVisits: true,
     clientIds: [],
     timePeriodOptionId: TimePeriodOptionId.kAllTime,
+    domain: '',
   };
   timeRangeStart?: Date;
 

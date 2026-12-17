@@ -567,7 +567,9 @@ void DrawLineLiteOp::Serialize(PaintOpWriter& writer,
                                const PaintFlags* flags_to_serialize,
                                const SkM44& current_ctm,
                                const SkM44& original_ctm) const {
-  writer.WriteSimpleMultiple(x0, y0, x1, y1, core_paint_flags);
+  writer.WriteSimpleMultiple(
+      x0, y0, x1, y1, core_paint_flags.paint_color_.color,
+      core_paint_flags.width_, core_paint_flags.bitfields_uint_);
 }
 
 void DrawArcOp::Serialize(PaintOpWriter& writer,
@@ -585,7 +587,9 @@ void DrawArcLiteOp::Serialize(PaintOpWriter& writer,
                               const SkM44& current_ctm,
                               const SkM44& original_ctm) const {
   writer.WriteSimpleMultiple(oval, start_angle_degrees, sweep_angle_degrees,
-                             core_paint_flags);
+                             core_paint_flags.paint_color_.color,
+                             core_paint_flags.width_,
+                             core_paint_flags.bitfields_uint_);
 }
 
 void DrawOvalOp::Serialize(PaintOpWriter& writer,
@@ -1320,8 +1324,8 @@ void DrawImageOp::RasterWithFlags(const DrawImageOp* op,
   SkPaint paint = flags ? flags->ToSkPaint() : SkPaint();
 
   if (params.image_provider && op->image.IsDeferredPaintRecord()) {
-    ImageProvider::ScopedResult result =
-        params.image_provider->GetRasterContent(DrawImage(op->image));
+    std::optional<PaintRecord> record =
+        params.image_provider->GetPaintRecord(op->image);
 
     // Check that we are not using loopers with paint worklets, since converting
     // PaintFlags to SkPaint drops loopers.
@@ -1336,8 +1340,8 @@ void DrawImageOp::RasterWithFlags(const DrawImageOp* op,
     // because a navigation is happening). In that case the PaintWorklet jobs
     // will fail and there will be no result to raster here. This state is
     // transient as the next main frame commit will remove the PaintWorklets.
-    if (result && result.has_paint_record()) {
-      result.ReleaseAsRecord().Playback(canvas, params);
+    if (record) {
+      record->Playback(canvas, params);
     }
     return;
   }
@@ -1436,8 +1440,8 @@ void DrawImageRectOp::RasterWithFlags(const DrawImageRectOp* op,
     // we should draw nothing.
     if (!params.image_provider)
       return;
-    ImageProvider::ScopedResult result =
-        params.image_provider->GetRasterContent(DrawImage(op->image));
+    std::optional<PaintRecord> record =
+        params.image_provider->GetPaintRecord(op->image);
 
     // Check that we are not using loopers with paint worklets, since converting
     // PaintFlags to SkPaint drops loopers.
@@ -1459,8 +1463,8 @@ void DrawImageRectOp::RasterWithFlags(const DrawImageRectOp* op,
     // because a navigation is happening). In that case the PaintWorklet jobs
     // will fail and there will be no result to raster here. This state is
     // transient as the next main frame commit will remove the PaintWorklets.
-    if (result && result.has_paint_record()) {
-      result.ReleaseAsRecord().Playback(canvas, params);
+    if (record) {
+      record->Playback(canvas, params);
     }
     return;
   }
@@ -2554,6 +2558,10 @@ bool DrawRecordOp::HasReadBackDisallowedContentIgnoringFlags() const {
   return record.has_read_back_disallowed_content();
 }
 
+bool DrawRecordOp::HasDeferredPropertyKeys() const {
+  return record.has_deferred_property_keys();
+}
+
 void DrawRecordOp::UnionColorVolumeInto(
     gfx::ContentColorVolume& color_volume) const {
   color_volume.UnionWith(record.content_color_volume());
@@ -2588,6 +2596,10 @@ bool DrawScrollingContentsOp::HasDiscardableImages() const {
 bool DrawScrollingContentsOp::HasReadBackDisallowedContentIgnoringFlags()
     const {
   return display_item_list->has_read_back_disallowed_content();
+}
+
+bool DrawScrollingContentsOp::HasDeferredPropertyKeys() const {
+  return display_item_list->has_deferred_property_keys();
 }
 
 void DrawScrollingContentsOp::UnionColorVolumeInto(

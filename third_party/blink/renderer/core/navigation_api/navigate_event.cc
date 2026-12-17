@@ -12,6 +12,7 @@
 #include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
 #include "third_party/blink/renderer/bindings/core/v8/promise_all.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_function.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_navigate_event_init.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_navigation_defer_page_swap_handler.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_navigation_defer_page_swap_options.h"
@@ -51,12 +52,15 @@
 #include "third_party/blink/renderer/core/timing/dom_window_performance.h"
 #include "third_party/blink/renderer/core/timing/responsiveness_metrics.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
+#include "third_party/blink/renderer/platform/bindings/v8_throw_exception.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cancellable_task.h"
-#include "v8-function.h"
+#include "v8/include/v8-exception.h"
+#include "v8/include/v8-function.h"
+#include "v8/include/v8-local-handle.h"
 
 namespace blink {
 
@@ -70,6 +74,33 @@ TaskAttributionTopLevelOverrideScope::Type GetTaskAttributionScopeType(
              ? TaskAttributionTopLevelOverrideScope::Type::kDoNotOverride
              : TaskAttributionTopLevelOverrideScope::Type::kOverride;
 }
+
+// Invokes a NavigateEvent callback and catches any pre-call V8 exception
+// (e.g., when a callback from a detached frame is no longer runnable) so it
+// does not leak as a pending exception on the isolate across a synchronous
+// navigation. Rejects with a fresh Error in `script_state`'s realm to avoid
+// exposing cross-realm exception objects to navigateerror listeners.
+template <typename PromiseType, typename InvokeFn>
+ScriptPromise<PromiseType> InvokeHandlerWithTryCatch(ScriptState* script_state,
+                                                     InvokeFn invoke_fn) {
+  v8::Isolate* isolate = script_state->GetIsolate();
+  v8::HandleScope handle_scope(isolate);
+  v8::TryCatch try_catch(isolate);
+  ScriptPromise<PromiseType> result;
+  if (invoke_fn().To(&result)) {
+    return result;
+  }
+  if (try_catch.HasCaught() && try_catch.CanContinue() &&
+      script_state->ContextIsValid()) {
+    ScriptState::Scope scope(script_state);
+    return ScriptPromise<PromiseType>::Reject(
+        script_state,
+        V8ThrowException::CreateError(
+            isolate, "The provided callback is no longer runnable."));
+  }
+  return ScriptPromise<PromiseType>();
+}
+
 }  // namespace
 
 NavigateEvent::NavigateEvent(ExecutionContext* context,
@@ -259,9 +290,10 @@ void NavigateEvent::MaybeDeferCrossDocumentCommit(
   auto* controller =
       MakeGarbageCollected<NavigationDeferPageSwapController>(this);
   for (auto& handler : handler_list) {
-    ScriptPromise<IDLAny> result;
-    if (handler->Invoke(this, controller).To(&result)) {
-      defer_promise_list.push_back(result);
+    if (auto promise = InvokeHandlerWithTryCatch<IDLAny>(
+            script_state, [&]() { return handler->Invoke(this, controller); });
+        !promise.IsEmpty()) {
+      defer_promise_list.push_back(promise);
     }
   }
 
@@ -416,9 +448,10 @@ void NavigateEvent::MaybeCommitImmediately(ScriptState* script_state) {
     TaskAttributionTopLevelOverrideScope override_scope(
         DomWindow(), GetTaskAttributionScopeType(dispatch_params_),
         TaskAttributionTopLevelOverrideScope::PassKeyType{});
-    ScriptPromise<IDLUndefined> result;
-    if (function->Invoke(this, controller).To(&result)) {
-      precommit_promises_list.push_back(result);
+    if (auto promise = InvokeHandlerWithTryCatch<IDLUndefined>(
+            script_state, [&]() { return function->Invoke(this, controller); });
+        !promise.IsEmpty()) {
+      precommit_promises_list.push_back(promise);
     }
   }
 
@@ -458,15 +491,18 @@ void NavigateEvent::CommitNow() {
   // |type| being a reload type makes it do none of the spec-relevant
   // steps. Instead it does stuff like the loading spinner and use counters.
 
-  // Pass the original initiator origin to ensure that security checks for the
-  // committed navigation (e.g., Scroll-to-Text Fragment restrictions) are
-  // evaluated against the actual initiator, even though the navigation was
-  // intercepted by this document.
+  // Pass the original initiator origin and transient user activation state to
+  // ensure that security checks and user-gesture attribution for the committed
+  // navigation (e.g., Scroll-to-Text Fragment restrictions and
+  // NavigationHandle::HasUserGesture()) reflect the actual initiator at
+  // navigation start rather than this target document's live state at commit
+  // time.
   DomWindow()->document()->Loader()->RunURLAndHistoryUpdateSteps(
       dispatch_params_->url, dispatch_params_->destination_item,
       mojom::blink::SameDocumentNavigationType::kNavigationApiIntercept,
       state_object, ToWebFrameLoadType(navigation_type_), fire_popstate,
       dispatch_params_->should_skip_screenshot, dispatch_params_->involvement,
+      dispatch_params_->has_transient_user_activation,
       dispatch_params_->interaction_id, dispatch_params_->is_browser_initiated,
       dispatch_params_->is_synchronously_committed_same_document,
       dispatch_params_->initiator_origin.get());
@@ -527,7 +563,9 @@ void NavigateEvent::ReactDone(ScriptState* script_state,
 
   if (intercept_state_ == InterceptState::kIntercepted) {
     CHECK(!did_fulfill);
-    window->GetFrame()->Client()->DidFailAsyncSameDocumentCommit();
+    if (!dispatch_params_->is_synchronously_committed_same_document) {
+      window->GetFrame()->Client()->DidFailAsyncSameDocumentCommit();
+    }
   }
 
   if (intercept_state_ >= InterceptState::kCommitted) {
@@ -576,7 +614,9 @@ void NavigateEvent::Abort(ScriptState* script_state, ScriptValue error) {
         if (frame->IsLoading()) {
           frame->Loader().Progress().ProgressCompleted();
         }
-        frame->Client()->DidFailAsyncSameDocumentCommit();
+        if (!dispatch_params_->is_synchronously_committed_same_document) {
+          frame->Client()->DidFailAsyncSameDocumentCommit();
+        }
         break;
       }
       case InterceptState::kCommitted:
@@ -602,13 +642,25 @@ void NavigateEvent::FinalizeNavigationActionPromisesList() {
   HeapVector<Member<V8NavigationInterceptHandler>> handlers_list;
   handlers_list.swap(navigation_action_handlers_list_);
 
+  if (handlers_list.empty() || !DomWindow()) {
+    return;
+  }
+
+  ScriptState* script_state =
+      ToScriptStateForMainWorld(DomWindow()->GetFrame());
+  if (!script_state || !script_state->ContextIsValid()) {
+    return;
+  }
+
   for (auto& function : handlers_list) {
-    ScriptPromise<IDLUndefined> result;
     TaskAttributionTopLevelOverrideScope override_scope(
         DomWindow(), GetTaskAttributionScopeType(dispatch_params_),
         TaskAttributionTopLevelOverrideScope::PassKeyType{});
-    if (function->Invoke(this).To(&result))
-      navigation_action_promises_list_.push_back(result);
+    if (auto promise = InvokeHandlerWithTryCatch<IDLUndefined>(
+            script_state, [&]() { return function->Invoke(this); });
+        !promise.IsEmpty()) {
+      navigation_action_promises_list_.push_back(promise);
+    }
   }
 }
 
@@ -620,8 +672,9 @@ void NavigateEvent::PotentiallyResetTheFocus() {
 
   // If focus has changed since intercept() was invoked, don't reset
   // focus.
-  if (did_change_focus_during_intercept_)
+  if (did_change_focus_during_intercept_) {
     return;
+  }
 
   // If we're in "navigation API mode" per the above, then either leaving focus
   // reset behavior as the default, or setting it to "after-transition"

@@ -5,12 +5,14 @@
 #include "chrome/browser/ui/views/profiles/avatar_toolbar_button.h"
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
@@ -19,10 +21,10 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/values.h"
-#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
@@ -45,25 +47,38 @@
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/profiles/profile_colors_util.h"
 #include "chrome/browser/ui/profiles/profile_view_utils.h"
 #include "chrome/browser/ui/toolbar/avatar_toolbar_iph_controller.h"
+#include "chrome/browser/ui/toolbar_controller_util.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.h"
 #include "chrome/browser/ui/views/profiles/profile_menu_coordinator.h"
 #include "chrome/browser/ui/views/profiles/profile_menu_view_base.h"
 #include "chrome/browser/ui/views/toolbar/avatar_toolbar_button_interface.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_button.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_controller.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/browser/ui/views/toolbar/webui_avatar_toolbar_button.h"
 #include "chrome/browser/ui/views/toolbar/webui_test_utils.h"
+#include "chrome/browser/ui/views/toolbar/webui_toolbar_web_view.h"
+#include "chrome/browser/ui/views/web_apps/frame_toolbar/web_app_frame_toolbar_test_helper.h"
+#include "chrome/browser/ui/views/web_apps/frame_toolbar/web_app_frame_toolbar_view.h"
+#include "chrome/browser/ui/views/web_apps/frame_toolbar/web_app_toolbar_button_container.h"
 #include "chrome/browser/ui/waap/initial_web_ui_manager.h"
+#include "chrome/browser/web_applications/test/os_integration_test_override_impl.h"
+#include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
+#include "chrome/browser/web_applications/web_app_install_info.h"
+#include "chrome/browser/webauthn/passkey_unlock_error_strings.h"
 #include "chrome/browser/webauthn/passkey_unlock_manager.h"
 #include "chrome/browser/webauthn/passkey_unlock_manager_factory.h"
 #include "chrome/common/pref_names.h"
@@ -75,8 +90,7 @@
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/user_education/interactive_feature_promo_test.h"
 #include "chrome/test/user_education/interactive_feature_promo_test_common.h"
-#include "components/enterprise/isolated_mode/isolated_mode_features.h"
-#include "components/enterprise/isolated_mode/prefs.h"
+#include "components/enterprise/isolated_mode/scoped_isolated_mode_override_for_testing.h"
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
@@ -107,25 +121,30 @@
 #include "components/user_education/common/user_education_class_properties.h"
 #include "components/user_education/common/user_education_features.h"
 #include "components/user_education/views/help_bubble_view.h"
+#include "components/webapps/common/web_app_id.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_launcher.h"
 #include "device/fido/public/features.h"
 #include "google_apis/gaia/core_account_id.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/base/interaction/element_tracker.h"
+#include "ui/base/l10n/l10n_util.h"
 #include "ui/base/mojom/themes.mojom.h"
 #include "ui/base/webui/web_ui_util.h"
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_unittest_util.h"
 #include "ui/gfx/scoped_animation_duration_scale_mode.h"
+#include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/bubble/bubble_anchor.h"
 #include "ui/views/controls/button/md_text_button.h"
-
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
-#include "chrome/test/base/scoped_channel_override.h"
-#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
+#include "ui/views/test/views_test_utils.h"
+#include "ui/views/test/widget_test.h"
+#include "url/gurl.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/constants/ash_switches.h"
@@ -159,6 +178,8 @@ constexpr std::u16string_view kTestGivenName = u"TestName";
 std::u16string test_given_name() {
   return std::u16string(kTestGivenName);
 }
+constexpr char kPasskeyUnlockErrorUiEventHistogram[] =
+    "WebAuthentication.PasskeyUnlock.ErrorUi.Event";
 #endif
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 constexpr std::u16string_view kWorkBadge(u"Custom Label");
@@ -686,6 +707,20 @@ class AvatarToolbarButtonInterfaceBaseBrowserTest {
         syncer::SyncService::UserActionableError::kBookmarksLimitExceeded);
   }
 
+  void SimulatePasskeysLockedError() {
+    GetTestSyncService()->SetPasskeysLocked(true);
+    GetTestSyncService()->FireStateChanged();
+    ASSERT_EQ(GetTestSyncService()->GetUserActionableError(),
+              syncer::SyncService::UserActionableError::kPasskeysLocked);
+  }
+
+  void ClearPasskeysLockedError() {
+    GetTestSyncService()->SetPasskeysLocked(false);
+    GetTestSyncService()->FireStateChanged();
+    ASSERT_NE(GetTestSyncService()->GetUserActionableError(),
+              syncer::SyncService::UserActionableError::kPasskeysLocked);
+  }
+
   // Waits for `time`.
   void WaitForTime(base::TimeDelta time) {
     base::RunLoop waiting_run_loop;
@@ -890,8 +925,10 @@ class AvatarToolbarButtonBrowserTest
     : public AvatarToolbarButtonBrowserTestBase,
       public testing::WithParamInterface<bool> {
  public:
+  bool IsWebUIToolbarEnabled() const { return GetParam(); }
+
   AvatarToolbarButtonBrowserTest() {
-    if (GetParam()) {
+    if (IsWebUIToolbarEnabled()) {
       scoped_feature_list_.InitWithFeatures(
           {features::kInitialWebUI, features::kWebUIAvatarButton}, {});
     } else {
@@ -899,9 +936,273 @@ class AvatarToolbarButtonBrowserTest
     }
   }
 
+  // Verifies partial-WebUI avatar layout invariants on `target_browser` (whose
+  // profile must satisfy `AvatarToolbarButtonInterface::CanShowForProfile()`):
+  // 1. `WebUIToolbarWebView`'s laid-out width equals its C++ preferred width.
+  // 2. `WebUIAvatarToolbarButton::GetWidth()` in C++ is at least the rendered
+  //    floating-point width of `<avatar-button>` in JavaScript (and within a
+  //    small subpixel ceiling tolerance, since `gfx::GetStringWidth()` rounds
+  //    text width up to the next integer DIP).
+  // 3. `<avatar-button>` is unclipped: in partial WebUI mode, JavaScript
+  //    responsive layout (`app.ts`) is inactive, so `<avatar-button>` never
+  //    shrinks or elides its label when `WebUIToolbarWebView` is too narrow and
+  //    would instead overflow past `window.innerWidth` (clipping at the WebView
+  //    viewport edge). Checking `rect.right <= window.innerWidth` and
+  //    `scrollWidth <= clientWidth` confirms both the viewport and inner label
+  //    fit the full chip.
+  void VerifyPartialWebUIAvatarLayout(BrowserWindowInterface* target_browser) {
+    BrowserView* browser_view =
+        BrowserView::GetBrowserViewForBrowser(target_browser);
+    ASSERT_TRUE(browser_view);
+    WebUIToolbarWebView* web_view =
+        browser_view->toolbar()->GetWebUIToolbarViewForTesting();
+    ASSERT_TRUE(web_view);
+    auto* webui_avatar = static_cast<WebUIAvatarToolbarButton*>(
+        GetAvatarToolbarButtonInterface(target_browser));
+    ASSERT_TRUE(webui_avatar);
+
+    views::test::RunScheduledLayout(browser_view);
+    EXPECT_EQ(web_view->width(), web_view->GetPreferredSize().width());
+
+    ASSERT_TRUE(content::WaitForLoadStop(web_view->web_contents()));
+    ASSERT_TRUE(base::test::RunUntil([web_view]() {
+      return content::EvalJs(web_view->web_contents(), "window.innerWidth") ==
+             web_view->width();
+    }));
+
+    content::EvalJsResult result = content::EvalJs(web_view->web_contents(), R"(
+          (async () => {
+            await customElements.whenDefined('toolbar-app');
+            const app = document.querySelector('toolbar-app');
+            await app?.updateComplete;
+            const avatar = app?.shadowRoot?.querySelector('#avatar');
+            if (!avatar) {
+              return null;
+            }
+            for (const root of [
+                     avatar, avatar.shadowRoot, avatar.$.button?.shadowRoot]) {
+              for (const anim of root?.getAnimations() ?? []) {
+                try {
+                  anim.finish();
+                } catch (e) {
+                }
+              }
+            }
+            await avatar.updateComplete;
+            await avatar.$.button?.updateComplete;
+            const rect = avatar.getBoundingClientRect();
+            return {
+              width: rect.width,
+              left: rect.left,
+              right: rect.right,
+              viewportWidth: window.innerWidth,
+              textScrollWidth: avatar.$.text.scrollWidth,
+              textClientWidth: avatar.$.text.clientWidth,
+            };
+          })()
+        )");
+    ASSERT_TRUE(result.is_ok()) << result.ExtractError();
+    const base::DictValue& dict = result.ExtractDict();
+
+    const std::optional<double> js_width = dict.FindDouble("width");
+    const std::optional<double> js_left = dict.FindDouble("left");
+    const std::optional<double> js_right = dict.FindDouble("right");
+    const std::optional<double> viewport_width =
+        dict.FindDouble("viewportWidth");
+    const std::optional<double> text_scroll_width =
+        dict.FindDouble("textScrollWidth");
+    const std::optional<double> text_client_width =
+        dict.FindDouble("textClientWidth");
+    ASSERT_TRUE(js_width.has_value());
+    ASSERT_TRUE(js_left.has_value());
+    ASSERT_TRUE(js_right.has_value());
+    ASSERT_TRUE(viewport_width.has_value());
+    ASSERT_TRUE(text_scroll_width.has_value());
+    ASSERT_TRUE(text_client_width.has_value());
+
+    const int cpp_avatar_width = webui_avatar->GetWidth();
+    EXPECT_GT(*js_width, 0.0);
+    // C++ `GetWidth()` rounds text width up via `gfx::GetStringWidth()`, so it
+    // should be >= the floating-point CSS width of `<avatar-button>` (which
+    // includes `#button`'s inline margins since `:host` is `display: flex`),
+    // within subpixel rounding tolerance.
+    constexpr double kMaxCppOverestimatePx = 2.0;
+    EXPECT_GE(static_cast<double>(cpp_avatar_width), *js_width);
+    EXPECT_LE(static_cast<double>(cpp_avatar_width) - *js_width,
+              kMaxCppOverestimatePx);
+
+    // Verify `<avatar-button>` stays within the WebView viewport and `#text` is
+    // not elided.
+    EXPECT_GE(*js_left, 0.0);
+    EXPECT_LE(*js_right, *viewport_width);
+    EXPECT_LE(*text_scroll_width, *text_client_width + 1);
+  }
+
  private:
   base::test::ScopedFeatureList scoped_feature_list_;
 };
+
+#if !BUILDFLAG(IS_CHROMEOS)
+// Verifies that in partial WebUI mode, setting and clearing an explicit label
+// on `WebUIAvatarToolbarButton` dynamically expands and shrinks
+// `WebUIToolbarWebView` to match `<avatar-button>`'s rendered width.
+// Guarded to non-ChromeOS because ChromeOS hides the avatar button on regular
+// profiles and Incognito/Guest states outrank `SetExplicitButtonState()`.
+IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonBrowserTest,
+                       PartialWebUIExplicitTextResizesToolbar) {
+  if (!IsWebUIToolbarEnabled()) {
+    return;
+  }
+  ASSERT_FALSE(features::IsWebUIToolbarFullyEnabled());
+
+  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
+  WebUIToolbarWebView* web_view =
+      browser_view->toolbar()->GetWebUIToolbarViewForTesting();
+  ASSERT_TRUE(web_view);
+  AvatarToolbarButtonInterface* avatar_button =
+      GetAvatarToolbarButtonInterface(browser());
+  ASSERT_TRUE(avatar_button);
+
+  AvatarToolbarButtonTestAccessor avatar_accessor(browser());
+  avatar_accessor.WaitForAvatarButton();
+  ASSERT_TRUE(avatar_accessor.GetText().empty());
+
+  VerifyPartialWebUIAvatarLayout(browser());
+  const int icon_only_width = web_view->width();
+
+  // Setting an explicit label should expand both the C++ avatar width and the
+  // laid-out `WebUIToolbarWebView` width to fit the chip.
+  const std::u16string test_text = u"Extended Test User Label";
+  base::ScopedClosureRunner keep_visible =
+      avatar_button->SetExplicitButtonState(
+          test_text, /*accessibility_label=*/std::nullopt,
+          /*explicit_action=*/std::nullopt, /*should_announce=*/false);
+  ASSERT_TRUE(avatar_accessor.WaitForText(test_text));
+
+  VerifyPartialWebUIAvatarLayout(browser());
+  EXPECT_GT(web_view->width(), icon_only_width);
+
+  // Clearing the explicit label should shrink `WebUIToolbarWebView` back to its
+  // original icon-only width.
+  keep_visible.RunAndReset();
+  ASSERT_TRUE(avatar_accessor.WaitForText(std::u16string()));
+
+  VerifyPartialWebUIAvatarLayout(browser());
+  EXPECT_EQ(web_view->width(), icon_only_width);
+}
+#endif  // !BUILDFLAG(IS_CHROMEOS)
+
+// Verifies across all platforms (including ChromeOS, where regular profiles
+// hide the avatar button) that an Incognito browser with a labeled avatar chip
+// reserves the full chip width in partial WebUI mode.
+IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonBrowserTest,
+                       PartialWebUILabeledAvatarReservesSpace) {
+  if (!IsWebUIToolbarEnabled()) {
+    return;
+  }
+  ASSERT_FALSE(features::IsWebUIToolbarFullyEnabled());
+
+  BrowserWindowInterface* incognito_browser =
+      CreateIncognitoBrowser(browser()->GetProfile());
+  AvatarToolbarButtonTestAccessor incognito_accessor(incognito_browser);
+  ASSERT_TRUE(incognito_accessor.WaitForTextNotEqual(std::u16string()));
+
+  auto* webui_avatar = static_cast<WebUIAvatarToolbarButton*>(
+      GetAvatarToolbarButtonInterface(incognito_browser));
+  ASSERT_TRUE(webui_avatar);
+  EXPECT_GT(webui_avatar->GetWidth(),
+            GetLayoutConstant(LayoutConstant::kToolbarButtonHeight));
+
+  VerifyPartialWebUIAvatarLayout(incognito_browser);
+}
+
+// Verifies that when `AvatarToolbarButtonInterface::CanShowForProfile()` is
+// false (regular profiles on ChromeOS, or DevTools OTR profiles on other
+// platforms), `WebUIAvatarToolbarButton::GetWidth()` returns 0,
+// `WebUIToolbarWebView` reserves no avatar slot, and `<avatar-button>` is
+// omitted from the DOM.
+IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonBrowserTest,
+                       PartialWebUIHiddenAvatarReservesZeroWidth) {
+  if (!IsWebUIToolbarEnabled()) {
+    return;
+  }
+  ASSERT_FALSE(features::IsWebUIToolbarFullyEnabled());
+
+#if BUILDFLAG(IS_CHROMEOS)
+  // On ChromeOS, the fixture's regular `browser()` hides the avatar button, and
+  // an Incognito browser shows one.
+  BrowserWindowInterface* hidden_avatar_browser = browser();
+  BrowserWindowInterface* visible_avatar_browser =
+      CreateIncognitoBrowser(browser()->GetProfile());
+#else
+  // On non-ChromeOS, the fixture's regular `browser()` shows the avatar button,
+  // and a DevTools OTR browser hides it.
+  BrowserWindowInterface* visible_avatar_browser = browser();
+  Profile* devtools_profile = browser()->GetProfile()->GetOffTheRecordProfile(
+      Profile::OTRProfileID::CreateUniqueForDevTools(),
+      /*create_if_needed=*/true);
+  BrowserWindowInterface* hidden_avatar_browser =
+      CreateBrowser(devtools_profile);
+#endif
+  ASSERT_FALSE(AvatarToolbarButtonInterface::CanShowForProfile(
+      hidden_avatar_browser->GetProfile()));
+  ASSERT_TRUE(AvatarToolbarButtonInterface::CanShowForProfile(
+      visible_avatar_browser->GetProfile()));
+
+  AvatarToolbarButtonTestAccessor visible_accessor(visible_avatar_browser);
+  visible_accessor.WaitForAvatarButton();
+
+  auto* hidden_avatar = static_cast<WebUIAvatarToolbarButton*>(
+      GetAvatarToolbarButtonInterface(hidden_avatar_browser));
+  auto* visible_avatar = static_cast<WebUIAvatarToolbarButton*>(
+      GetAvatarToolbarButtonInterface(visible_avatar_browser));
+  ASSERT_TRUE(hidden_avatar);
+  ASSERT_TRUE(visible_avatar);
+  EXPECT_EQ(hidden_avatar->GetWidth(), 0);
+  EXPECT_GT(visible_avatar->GetWidth(), 0);
+
+  BrowserView* hidden_browser_view =
+      BrowserView::GetBrowserViewForBrowser(hidden_avatar_browser);
+  BrowserView* visible_browser_view =
+      BrowserView::GetBrowserViewForBrowser(visible_avatar_browser);
+  WebUIToolbarWebView* hidden_web_view =
+      hidden_browser_view->toolbar()->GetWebUIToolbarViewForTesting();
+  WebUIToolbarWebView* visible_web_view =
+      visible_browser_view->toolbar()->GetWebUIToolbarViewForTesting();
+  ASSERT_TRUE(hidden_web_view);
+  ASSERT_TRUE(visible_web_view);
+
+  views::test::RunScheduledLayout(hidden_browser_view);
+  views::test::RunScheduledLayout(visible_browser_view);
+
+  const int width_without_avatar = hidden_web_view->GetPreferredSize().width();
+  EXPECT_EQ(hidden_web_view->width(), width_without_avatar);
+
+  // `visible_web_view` has the exact same non-avatar WebUI buttons enabled as
+  // `hidden_web_view`, plus `visible_avatar->GetWidth()` (and one inter-button
+  // `kToolbarIconDefaultMargin` gap if `hidden_web_view` already had at least
+  // one other WebUI button).
+  const int gap = GetLayoutConstant(LayoutConstant::kToolbarIconDefaultMargin);
+  const int expected_avatar_contribution =
+      visible_avatar->GetWidth() + (width_without_avatar > 0 ? gap : 0);
+  EXPECT_EQ(visible_web_view->GetPreferredSize().width() - width_without_avatar,
+            expected_avatar_contribution);
+
+  // Confirm `<toolbar-app>` does not stamp `<avatar-button>` in DOM when
+  // `!CanShowForProfile()`.
+  ASSERT_TRUE(content::WaitForLoadStop(hidden_web_view->web_contents()));
+  EXPECT_EQ(true, content::EvalJs(hidden_web_view->web_contents(), R"(
+        (async () => {
+          await customElements.whenDefined('toolbar-app');
+          const app = document.querySelector('toolbar-app');
+          if (!app || !app.shadowRoot) {
+            return false;
+          }
+          await app.updateComplete;
+          return app.shadowRoot.querySelector('#avatar') === null;
+        })()
+      )"));
+}
 
 IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonBrowserTest, IncognitoWindowCount) {
   Profile* profile = browser()->GetProfile();
@@ -925,19 +1226,9 @@ IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonBrowserTest, IncognitoWindowCount) {
 
 class AvatarToolbarButtonEnterpriseIsolatedBrowserTest
     : public AvatarToolbarButtonBrowserTest {
- public:
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    AvatarToolbarButtonBrowserTest::SetUpCommandLine(command_line);
-    command_line->AppendSwitch(
-        enterprise_isolated_mode::switches::
-            kForceEnterpriseIsolatedModeReplacesIncognito);
-  }
-
  private:
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
-  chrome::ScopedChannelOverride channel_override_{
-      chrome::ScopedChannelOverride::Channel::kDev};
-#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
+  enterprise_isolated_mode::ScopedIsolatedModeOverrideForTesting
+      scoped_isolated_mode_;
 };
 
 IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonEnterpriseIsolatedBrowserTest,
@@ -1040,6 +1331,528 @@ IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonBrowserTest, IncognitoBrowser) {
   EXPECT_TRUE(avatar_accessor1.GetEnabled());
 }
 
+IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonBrowserTest,
+                       RunWhenVisibleWhenAlreadyVisible) {
+#if BUILDFLAG(IS_CHROMEOS)
+  BrowserWindowInterface* target_browser =
+      CreateIncognitoBrowser(browser()->GetProfile());
+#else
+  BrowserWindowInterface* target_browser = browser();
+#endif
+  ASSERT_TRUE(AvatarToolbarButtonInterface::CanShowForProfile(
+      target_browser->GetProfile()));
+
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return BrowserElements::From(target_browser)
+               ->GetElement(kToolbarAvatarButtonElementId) != nullptr;
+  }));
+
+  AvatarToolbarButtonInterface* avatar =
+      GetAvatarToolbarButtonInterface(target_browser);
+  ASSERT_TRUE(avatar);
+
+  base::test::TestFuture<views::BubbleAnchor, base::ScopedClosureRunner> future;
+  avatar->RunWhenVisible(future.GetCallback());
+  ASSERT_TRUE(future.IsReady());
+  auto [resolved_anchor, resolved_keep_visible] = future.Take();
+
+  EXPECT_FALSE(resolved_anchor.IsNull());
+  EXPECT_FALSE(resolved_anchor.GetAnchorRect().IsEmpty());
+
+  if (IsWebUIToolbarEnabled()) {
+    ui::TrackedElement* element =
+        BrowserElements::From(target_browser)
+            ->GetElement(kToolbarAvatarButtonElementId);
+    ASSERT_TRUE(element);
+    EXPECT_EQ(resolved_anchor.GetIfElement(), element);
+    EXPECT_EQ(resolved_anchor.GetAnchorRect(), element->GetScreenBounds());
+    EXPECT_TRUE(resolved_keep_visible);
+  } else {
+    AvatarToolbarButton* avatar_view =
+        BrowserView::GetBrowserViewForBrowser(target_browser)
+            ->toolbar()
+            ->avatar_toolbar_button();
+    ASSERT_TRUE(avatar_view);
+    EXPECT_EQ(resolved_anchor.GetIfView(), avatar_view);
+    EXPECT_EQ(resolved_anchor.GetAnchorRect(),
+              avatar_view->GetAnchorBoundsInScreen());
+    // Default InProcessBrowserTest prevents Views toolbar overflow; see
+    // AvatarToolbarButtonViewsOverflowBrowserTest for non-null tokens.
+    EXPECT_FALSE(resolved_keep_visible);
+  }
+  resolved_anchor = views::BubbleAnchor();
+}
+
+IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonBrowserTest,
+                       RunWhenVisibleWhenCannotShowForProfile) {
+  auto verify_cannot_show_fallback =
+      [&](BrowserWindowInterface* target_browser) {
+        ASSERT_FALSE(AvatarToolbarButtonInterface::CanShowForProfile(
+            target_browser->GetProfile()));
+        EXPECT_FALSE(
+            AvatarToolbarButtonTestAccessor(target_browser).GetVisible());
+        EXPECT_EQ(BrowserElements::From(target_browser)
+                      ->GetElement(kToolbarAvatarButtonElementId),
+                  nullptr);
+
+        AvatarToolbarButtonInterface* avatar =
+            GetAvatarToolbarButtonInterface(target_browser);
+        ASSERT_TRUE(avatar);
+
+        base::test::TestFuture<views::BubbleAnchor, base::ScopedClosureRunner>
+            future;
+        avatar->RunWhenVisible(future.GetCallback());
+        ASSERT_TRUE(future.IsReady());
+        auto [resolved_anchor, resolved_keep_visible] = future.Take();
+
+        EXPECT_FALSE(resolved_keep_visible);
+        ASSERT_FALSE(resolved_anchor.IsNull());
+        ASSERT_NE(resolved_anchor.GetIfView(), nullptr);
+        EXPECT_TRUE(resolved_anchor.GetIfView()->GetVisible());
+        EXPECT_FALSE(resolved_anchor.GetAnchorRect().IsEmpty());
+        BrowserView* browser_view =
+            BrowserView::GetBrowserViewForBrowser(target_browser);
+        EXPECT_EQ(resolved_anchor.GetIfView()->GetWidget(),
+                  browser_view->GetWidget());
+        EXPECT_EQ(resolved_anchor.GetIfView(), browser_view->toolbar());
+      };
+
+  Profile* devtools_profile = browser()->GetProfile()->GetOffTheRecordProfile(
+      Profile::OTRProfileID::CreateUniqueForDevTools(),
+      /*create_if_needed=*/true);
+  BrowserWindowInterface* devtools_browser = CreateBrowser(devtools_profile);
+  ASSERT_NO_FATAL_FAILURE(verify_cannot_show_fallback(devtools_browser));
+  CloseBrowserSynchronously(devtools_browser);
+
+#if BUILDFLAG(IS_CHROMEOS)
+  ASSERT_NO_FATAL_FAILURE(verify_cannot_show_fallback(browser()));
+#endif
+}
+
+class AvatarToolbarButtonViewsOverflowBrowserTest
+    : public AvatarToolbarButtonBrowserTestBase {
+ public:
+  AvatarToolbarButtonViewsOverflowBrowserTest() {
+    ToolbarControllerUtil::SetPreventOverflowForTesting(false);
+    scoped_feature_list_.InitWithFeatures(
+        {}, {features::kInitialWebUI, features::kWebUIAvatarButton});
+  }
+
+  ~AvatarToolbarButtonViewsOverflowBrowserTest() override {
+    ToolbarControllerUtil::SetPreventOverflowForTesting(true);
+  }
+
+  void OverflowToolbar(BrowserView* browser_view) {
+    ToolbarView* toolbar = browser_view->toolbar();
+    constexpr gfx::Size kDummySize(34, 34);
+    int added_width = 0;
+    while (added_width <= toolbar->width()) {
+      auto dummy = std::make_unique<ToolbarButton>();
+      dummy->SetPreferredSize(kDummySize);
+      dummy->SetMinSize(kDummySize);
+      dummy->GetViewAccessibility().SetName(u"dummy");
+      dummy->SetVisible(true);
+      toolbar->AddChildView(std::move(dummy));
+      added_width += kDummySize.width();
+      views::test::RunScheduledLayout(browser_view);
+    }
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(AvatarToolbarButtonViewsOverflowBrowserTest,
+                       RunWhenVisibleOverflowAndKeepVisible) {
+#if BUILDFLAG(IS_CHROMEOS)
+  BrowserWindowInterface* target_browser =
+      CreateIncognitoBrowser(browser()->GetProfile());
+#else
+  BrowserWindowInterface* target_browser = browser();
+#endif
+
+  BrowserView* browser_view =
+      BrowserView::GetBrowserViewForBrowser(target_browser);
+  ASSERT_TRUE(browser_view);
+  ToolbarView* toolbar = browser_view->toolbar();
+  ASSERT_TRUE(toolbar);
+  AvatarToolbarButton* avatar_button = toolbar->avatar_toolbar_button();
+  ASSERT_TRUE(avatar_button);
+  ASSERT_TRUE(toolbar->toolbar_controller());
+  ASSERT_TRUE(avatar_button->GetVisible());
+
+  // When already visible, RunWhenVisible invokes its callback synchronously
+  // and returns a `keep_visible` closure that prevents toolbar overflow.
+  base::test::TestFuture<views::BubbleAnchor, base::ScopedClosureRunner>
+      initial_future;
+  avatar_button->RunWhenVisible(initial_future.GetCallback());
+  ASSERT_TRUE(initial_future.IsReady());
+  auto [initial_anchor, keep_visible_while_shown] = initial_future.Take();
+
+  EXPECT_EQ(initial_anchor.GetIfView(), avatar_button);
+  EXPECT_EQ(initial_anchor.GetAnchorRect(),
+            avatar_button->GetAnchorBoundsInScreen());
+  EXPECT_TRUE(keep_visible_while_shown);
+  initial_anchor = views::BubbleAnchor();
+
+  // Add enough dummy buttons to exceed the toolbar width; `avatar_button`
+  // remains visible while `keep_visible_while_shown` is held.
+  OverflowToolbar(browser_view);
+  EXPECT_TRUE(avatar_button->GetVisible());
+  EXPECT_FALSE(toolbar->toolbar_controller()->IsElementOverflowedForTesting(
+      kToolbarAvatarButtonElementId));
+
+  // Releasing `keep_visible_while_shown` allows `avatar_button` to overflow.
+  keep_visible_while_shown.RunAndReset();
+  views::test::RunScheduledLayout(browser_view);
+  ASSERT_FALSE(avatar_button->GetVisible());
+  ASSERT_TRUE(toolbar->toolbar_controller()->IsElementOverflowedForTesting(
+      kToolbarAvatarButtonElementId));
+  EXPECT_EQ(BrowserElements::From(target_browser)
+                ->GetElement(kToolbarAvatarButtonElementId),
+            nullptr);
+
+  // When overflowed, RunWhenVisible synchronously pops out `avatar_button`
+  // with valid screen bounds, and overlapping tokens keep it popped out until
+  // the last token is released.
+  base::test::TestFuture<views::BubbleAnchor, base::ScopedClosureRunner>
+      popped_out_future_1;
+  avatar_button->RunWhenVisible(popped_out_future_1.GetCallback());
+  ASSERT_TRUE(popped_out_future_1.IsReady());
+  auto [popped_out_anchor_1, keep_visible_1] = popped_out_future_1.Take();
+
+  EXPECT_TRUE(avatar_button->GetVisible());
+  EXPECT_NE(BrowserElements::From(target_browser)
+                ->GetElement(kToolbarAvatarButtonElementId),
+            nullptr);
+  EXPECT_EQ(popped_out_anchor_1.GetIfView(), avatar_button);
+  EXPECT_FALSE(popped_out_anchor_1.GetAnchorRect().IsEmpty());
+  EXPECT_EQ(popped_out_anchor_1.GetAnchorRect(),
+            avatar_button->GetAnchorBoundsInScreen());
+  EXPECT_TRUE(keep_visible_1);
+  popped_out_anchor_1 = views::BubbleAnchor();
+
+  base::test::TestFuture<views::BubbleAnchor, base::ScopedClosureRunner>
+      popped_out_future_2;
+  avatar_button->RunWhenVisible(popped_out_future_2.GetCallback());
+  ASSERT_TRUE(popped_out_future_2.IsReady());
+  auto [popped_out_anchor_2, keep_visible_2] = popped_out_future_2.Take();
+  EXPECT_TRUE(keep_visible_2);
+  popped_out_anchor_2 = views::BubbleAnchor();
+
+  // Releasing the first token keeps `avatar_button` popped out.
+  keep_visible_1.RunAndReset();
+  views::test::RunScheduledLayout(browser_view);
+  EXPECT_TRUE(avatar_button->GetVisible());
+  EXPECT_FALSE(toolbar->toolbar_controller()->IsElementOverflowedForTesting(
+      kToolbarAvatarButtonElementId));
+
+  // Releasing the last token allows `avatar_button` to overflow again.
+  keep_visible_2.RunAndReset();
+  views::test::RunScheduledLayout(browser_view);
+  EXPECT_FALSE(avatar_button->GetVisible());
+  EXPECT_TRUE(toolbar->toolbar_controller()->IsElementOverflowedForTesting(
+      kToolbarAvatarButtonElementId));
+}
+
+// Tests that pressing the avatar button (e.g., via a keyboard accelerator)
+// while it is overflowed will temporarily make it visible to anchor the profile
+// menu, and that it returns to the overflow menu when the profile menu closes.
+IN_PROC_BROWSER_TEST_F(AvatarToolbarButtonViewsOverflowBrowserTest,
+                       RunWhenVisibleButtonPressedWhenOverflowed) {
+#if BUILDFLAG(IS_CHROMEOS)
+  BrowserWindowInterface* target_browser =
+      CreateIncognitoBrowser(browser()->GetProfile());
+#else
+  BrowserWindowInterface* target_browser = browser();
+#endif
+
+  BrowserView* browser_view =
+      BrowserView::GetBrowserViewForBrowser(target_browser);
+  ASSERT_TRUE(browser_view);
+  ToolbarView* toolbar = browser_view->toolbar();
+  ASSERT_TRUE(toolbar);
+  AvatarToolbarButton* avatar_button = toolbar->avatar_toolbar_button();
+  ASSERT_TRUE(avatar_button);
+
+  OverflowToolbar(browser_view);
+  ASSERT_FALSE(avatar_button->GetVisible());
+  ASSERT_TRUE(toolbar->toolbar_controller()->IsElementOverflowedForTesting(
+      kToolbarAvatarButtonElementId));
+
+  avatar_button->ButtonPressed(/*is_source_accelerator=*/true);
+
+  ProfileMenuCoordinator* coordinator =
+      ProfileMenuCoordinator::From(target_browser);
+  ASSERT_TRUE(coordinator);
+  // `BatchUploadServiceTestHelper` resolves synchronously in this fixture, so
+  // the profile menu is already showing when `ButtonPressed()` returns. Check
+  // synchronously and disable close-on-deactivate before spinning any RunLoop
+  // so concurrent browser_tests windows stealing OS focus cannot close the
+  // bubble prematurely.
+  ASSERT_TRUE(coordinator->IsShowing());
+  EXPECT_TRUE(avatar_button->GetVisible());
+
+  ProfileMenuViewBase* menu_view =
+      coordinator->GetProfileMenuViewBaseForTesting();
+  ASSERT_TRUE(menu_view);
+  menu_view->set_close_on_deactivate(false);
+  EXPECT_EQ(menu_view->GetAnchorRect(),
+            avatar_button->GetAnchorBoundsInScreen());
+
+  views::test::WidgetDestroyedWaiter menu_destroyed(menu_view->GetWidget());
+  menu_view->GetWidget()->Close();
+  menu_destroyed.Wait();
+
+  views::test::RunScheduledLayout(browser_view);
+  EXPECT_FALSE(avatar_button->GetVisible());
+  EXPECT_TRUE(toolbar->toolbar_controller()->IsElementOverflowedForTesting(
+      kToolbarAvatarButtonElementId));
+}
+
+// Tests that pressing an overflowed avatar button that has an explicit action
+// runs the action without popping the button out. ChromeOS only shows the
+// avatar button for Incognito and Guest profiles, whose button states outrank
+// explicit states, so explicit actions never run there.
+#if !BUILDFLAG(IS_CHROMEOS)
+IN_PROC_BROWSER_TEST_F(AvatarToolbarButtonViewsOverflowBrowserTest,
+                       ExplicitActionDoesNotPopOutWhenOverflowed) {
+  BrowserWindowInterface* target_browser = browser();
+
+  BrowserView* browser_view =
+      BrowserView::GetBrowserViewForBrowser(target_browser);
+  ASSERT_TRUE(browser_view);
+  ToolbarView* toolbar = browser_view->toolbar();
+  ASSERT_TRUE(toolbar);
+  AvatarToolbarButton* avatar_button = toolbar->avatar_toolbar_button();
+  ASSERT_TRUE(avatar_button);
+
+  int action_count = 0;
+  AvatarToolbarButtonInterface* avatar_interface = avatar_button;
+  base::ScopedClosureRunner reset_explicit_state =
+      avatar_interface->SetExplicitButtonState(
+          u"Avatar button text",
+          /*accessibility_label=*/std::nullopt,
+          base::BindLambdaForTesting(
+              [&](bool /*is_source_accelerator*/) { ++action_count; }));
+
+  OverflowToolbar(browser_view);
+  ASSERT_FALSE(avatar_button->GetVisible());
+  ASSERT_TRUE(toolbar->toolbar_controller()->IsElementOverflowedForTesting(
+      kToolbarAvatarButtonElementId));
+
+  avatar_button->ButtonPressed(/*is_source_accelerator=*/false);
+  EXPECT_EQ(action_count, 1);
+
+  views::test::RunScheduledLayout(browser_view);
+  EXPECT_FALSE(avatar_button->GetVisible());
+  EXPECT_TRUE(toolbar->toolbar_controller()->IsElementOverflowedForTesting(
+      kToolbarAvatarButtonElementId));
+}
+#endif  // !BUILDFLAG(IS_CHROMEOS)
+
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+// Tests that pressing an overflowed avatar button leaves it overflowed while
+// the profile menu waits for promo results, then pops it out to anchor the
+// menu once they arrive, and lets it overflow again when the menu closes.
+IN_PROC_BROWSER_TEST_F(AvatarToolbarButtonViewsOverflowBrowserTest,
+                       ButtonPressedWhenOverflowedPopsOutAfterPromoResults) {
+  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
+  ASSERT_TRUE(browser_view);
+  ToolbarView* toolbar = browser_view->toolbar();
+  ASSERT_TRUE(toolbar);
+  AvatarToolbarButton* avatar_button = toolbar->avatar_toolbar_button();
+  ASSERT_TRUE(avatar_button);
+
+  OverflowToolbar(browser_view);
+  ASSERT_FALSE(avatar_button->GetVisible());
+  ASSERT_TRUE(toolbar->toolbar_controller()->IsElementOverflowedForTesting(
+      kToolbarAvatarButtonElementId));
+
+  // Hold the promo lookup until `FireReturnDescriptionRequest()`.
+  batch_upload_test_helper().SetReturnDescriptionOnRequest(true);
+
+  avatar_button->ButtonPressed(/*is_source_accelerator=*/true);
+
+  ProfileMenuCoordinator* coordinator = ProfileMenuCoordinator::From(browser());
+  ASSERT_TRUE(coordinator);
+  EXPECT_FALSE(coordinator->IsShowing());
+  views::test::RunScheduledLayout(browser_view);
+  EXPECT_FALSE(avatar_button->GetVisible());
+  EXPECT_TRUE(toolbar->toolbar_controller()->IsElementOverflowedForTesting(
+      kToolbarAvatarButtonElementId));
+
+  // Firing the lookup and the Views `RunWhenVisible()` both run synchronously,
+  // so the menu is already showing. Check synchronously and disable
+  // close-on-deactivate before spinning any RunLoop so concurrent
+  // browser_tests windows stealing OS focus cannot close the bubble.
+  batch_upload_test_helper().FireReturnDescriptionRequest();
+  ASSERT_TRUE(coordinator->IsShowing());
+  EXPECT_TRUE(avatar_button->GetVisible());
+
+  ProfileMenuViewBase* menu_view =
+      coordinator->GetProfileMenuViewBaseForTesting();
+  ASSERT_TRUE(menu_view);
+  menu_view->set_close_on_deactivate(false);
+  EXPECT_EQ(menu_view->GetAnchorRect(),
+            avatar_button->GetAnchorBoundsInScreen());
+
+  views::test::WidgetDestroyedWaiter menu_destroyed(menu_view->GetWidget());
+  menu_view->GetWidget()->Close();
+  menu_destroyed.Wait();
+
+  views::test::RunScheduledLayout(browser_view);
+  EXPECT_FALSE(avatar_button->GetVisible());
+  EXPECT_TRUE(toolbar->toolbar_controller()->IsElementOverflowedForTesting(
+      kToolbarAvatarButtonElementId));
+}
+
+// Tests that closing the browser while the profile menu waits for promo
+// results drops the pending request without showing a menu or crashing.
+IN_PROC_BROWSER_TEST_F(AvatarToolbarButtonViewsOverflowBrowserTest,
+                       BrowserClosedWhileWaitingForPromoResults) {
+  BrowserWindowInterface* target_browser =
+      CreateBrowser(browser()->GetProfile());
+  BrowserView* browser_view =
+      BrowserView::GetBrowserViewForBrowser(target_browser);
+  ASSERT_TRUE(browser_view);
+  AvatarToolbarButton* avatar_button =
+      browser_view->toolbar()->avatar_toolbar_button();
+  ASSERT_TRUE(avatar_button);
+
+  OverflowToolbar(browser_view);
+  ASSERT_FALSE(avatar_button->GetVisible());
+
+  batch_upload_test_helper().SetReturnDescriptionOnRequest(true);
+  avatar_button->ButtonPressed(/*is_source_accelerator=*/false);
+  ASSERT_FALSE(ProfileMenuCoordinator::From(target_browser)->IsShowing());
+
+  CloseBrowserSynchronously(target_browser);
+  batch_upload_test_helper().FireReturnDescriptionRequest();
+
+  // The original browser does not show a menu for the dropped request.
+  EXPECT_FALSE(ProfileMenuCoordinator::From(browser())->IsShowing());
+}
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+
+class AvatarToolbarButtonWebAppBrowserTest
+    : public AvatarToolbarButtonBrowserTest {
+ public:
+  void SetUpOnMainThread() override {
+    AvatarToolbarButtonBrowserTest::SetUpOnMainThread();
+    os_integration_override_ =
+        web_app::OsIntegrationTestOverrideImpl::OverrideForTesting();
+  }
+
+  void TearDownOnMainThread() override {
+    for (Profile* profile :
+         g_browser_process->profile_manager()->GetLoadedProfiles()) {
+      web_app::test::UninstallAllWebApps(profile);
+    }
+    os_integration_override_.reset();
+    AvatarToolbarButtonBrowserTest::TearDownOnMainThread();
+  }
+
+ protected:
+  WebAppFrameToolbarTestHelper& toolbar_helper() {
+    return web_app_frame_toolbar_helper_;
+  }
+
+ private:
+  std::unique_ptr<web_app::OsIntegrationTestOverrideImpl::BlockingRegistration>
+      os_integration_override_;
+  WebAppFrameToolbarTestHelper web_app_frame_toolbar_helper_;
+};
+
+#if !BUILDFLAG(IS_CHROMEOS)
+// Tests `RunWhenVisible` in a Password Manager web app window, which shows a
+// Views `AvatarToolbarButton` inside `WebAppToolbarButtonContainer` even when
+// the WebUI toolbar is enabled.
+IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonWebAppBrowserTest,
+                       RunWhenVisibleInPasswordManagerWebApp) {
+  constexpr char kPasswordManagerId[] = "chrome://password-manager/";
+  constexpr char kPasswordManagerPWAUrl[] =
+      "chrome://password-manager/?source=pwa";
+  auto web_app_info = std::make_unique<web_app::WebAppInstallInfo>(
+      webapps::ManifestId(GURL(kPasswordManagerId)),
+      GURL(kPasswordManagerPWAUrl));
+  web_app_info->title = u"Password Manager";
+
+  toolbar_helper().InstallAndLaunchCustomWebApp(
+      browser(), std::move(web_app_info), GURL(kPasswordManagerPWAUrl));
+  BrowserWindowInterface* app_browser = toolbar_helper().app_browser();
+  ASSERT_TRUE(app_browser);
+
+  WebAppToolbarButtonContainer* right_container =
+      toolbar_helper()
+          .web_app_frame_toolbar()
+          ->get_right_container_for_testing();
+  ASSERT_TRUE(right_container);
+  AvatarToolbarButton* avatar_view = right_container->avatar_button();
+  ASSERT_TRUE(avatar_view);
+  EXPECT_TRUE(avatar_view->GetVisible());
+
+  AvatarToolbarButtonInterface* avatar =
+      GetAvatarToolbarButtonInterface(app_browser);
+  ASSERT_EQ(avatar, avatar_view);
+
+  base::test::TestFuture<views::BubbleAnchor, base::ScopedClosureRunner> future;
+  avatar->RunWhenVisible(future.GetCallback());
+  ASSERT_TRUE(future.IsReady());
+  auto [resolved_anchor, resolved_keep_visible] = future.Take();
+
+  ASSERT_NE(resolved_anchor.GetIfView(), nullptr);
+  EXPECT_EQ(resolved_anchor.GetIfView(), avatar_view);
+  EXPECT_TRUE(resolved_anchor.GetIfView()->GetVisible());
+  EXPECT_FALSE(resolved_anchor.GetAnchorRect().IsEmpty());
+  EXPECT_FALSE(resolved_keep_visible);
+  resolved_anchor = views::BubbleAnchor();
+}
+#endif  // !BUILDFLAG(IS_CHROMEOS)
+
+// Tests `RunWhenVisible` in a regular web app window. On macOS, single-profile
+// regular web apps create a hidden `AvatarToolbarButton` inside
+// `WebAppToolbarButtonContainer`, so `RunWhenVisible` falls back to returning
+// that parent container as the anchor; on other platforms, regular web apps do
+// not create a profile menu button in the app frame toolbar.
+IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonWebAppBrowserTest,
+                       RunWhenVisibleInRegularWebApp) {
+  toolbar_helper().InstallAndLaunchWebApp(browser(), GURL("https://test.org"));
+  BrowserWindowInterface* app_browser = toolbar_helper().app_browser();
+  ASSERT_TRUE(app_browser);
+
+#if BUILDFLAG(IS_MAC)
+  ASSERT_TRUE(AvatarToolbarButtonInterface::CanShowForProfile(
+      app_browser->GetProfile()));
+  WebAppToolbarButtonContainer* right_container =
+      toolbar_helper()
+          .web_app_frame_toolbar()
+          ->get_right_container_for_testing();
+  ASSERT_TRUE(right_container);
+  AvatarToolbarButton* avatar_view = right_container->avatar_button();
+  ASSERT_TRUE(avatar_view);
+  ASSERT_FALSE(avatar_view->GetVisible());
+
+  AvatarToolbarButtonInterface* avatar =
+      GetAvatarToolbarButtonInterface(app_browser);
+  ASSERT_EQ(avatar, avatar_view);
+
+  base::test::TestFuture<views::BubbleAnchor, base::ScopedClosureRunner> future;
+  avatar->RunWhenVisible(future.GetCallback());
+  ASSERT_TRUE(future.IsReady());
+  auto [resolved_anchor, resolved_keep_visible] = future.Take();
+
+  ASSERT_NE(resolved_anchor.GetIfView(), nullptr);
+  EXPECT_EQ(resolved_anchor.GetIfView(), right_container);
+  EXPECT_TRUE(resolved_anchor.GetIfView()->GetVisible());
+  EXPECT_FALSE(resolved_anchor.GetAnchorRect().IsEmpty());
+  EXPECT_FALSE(resolved_keep_visible);
+  resolved_anchor = views::BubbleAnchor();
+#else
+  EXPECT_EQ(GetAvatarToolbarButtonInterface(app_browser), nullptr);
+#endif
+}
+
 IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonEnterpriseIsolatedBrowserTest,
                        EnterpriseIsolatedBrowser) {
   BrowserWindowInterface* browser1 =
@@ -1058,7 +1871,7 @@ IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonBrowserTest, SigninBrowser) {
   // Create a portal signin browser which will not be the Incognito browser.
   Profile::OTRProfileID profile_id(
       Profile::OTRProfileID::CreateUniqueForCaptivePortal());
-  BrowserWindowInterface* browser1 = CreateBrowserWindow(
+  BrowserWindowInterface* browser1 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(browser()->GetProfile()->GetOffTheRecordProfile(
                                     profile_id,
                                     /*create_if_needed=*/true),
@@ -1078,7 +1891,7 @@ IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonBrowserTest,
   EXPECT_EQ(avatar_accessor.GetState(), AvatarToolbarButtonState::kNormal);
   EXPECT_EQ(avatar_accessor.GetText(), std::u16string());
 
-  if (!GetParam()) {
+  if (!IsWebUIToolbarEnabled()) {
     // On a regular ChromeOS browser (`!CanShowForProfile()`), `label()` should
     // not paint to a layer, whereas on an Incognito browser it does.
     auto has_child_layer = [](const views::View* view) {
@@ -1264,7 +2077,7 @@ IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonProfileColorBrowserTest,
   Profile* profile = browser()->GetProfile();
   // Keeps the browser process and the profile alive while a browser window is
   // closed.
-  ScopedKeepAlive keep_alive(KeepAliveOrigin::BROWSER,
+  ScopedKeepAlive keep_alive(KeepAliveOrigin::BROWSER_TEST,
                              KeepAliveRestartOption::DISABLED);
   ScopedProfileKeepAlive profile_keep_alive(
       profile, ProfileKeepAliveOrigin::kBackgroundMode);
@@ -3798,7 +4611,7 @@ class MockPasskeyUnlockManager : public webauthn::PasskeyUnlockManager {
   MOCK_METHOD(bool, ShouldDisplayErrorUi, (), (const, override));
 };
 
-class AvatarToolbarButtonPasskeyUnlockErrorBrowserTest
+class AvatarToolbarButtonPasskeyUnlockBrowserTestBase
     : public AvatarToolbarButtonBrowserTest {
  public:
   void SetUpBrowserContextKeyedServices(
@@ -3807,7 +4620,7 @@ class AvatarToolbarButtonPasskeyUnlockErrorBrowserTest
     webauthn::PasskeyUnlockManagerFactory::GetInstance()
         ->SetTestingFactoryAndUse(
             context, base::BindRepeating(
-                         &AvatarToolbarButtonPasskeyUnlockErrorBrowserTest::
+                         &AvatarToolbarButtonPasskeyUnlockBrowserTestBase::
                              CreateMockPasskeyUnlockManager,
                          base::Unretained(this)));
   }
@@ -3822,9 +4635,6 @@ class AvatarToolbarButtonPasskeyUnlockErrorBrowserTest
     return mock_passkey_unlock_manager_;
   }
 
-  static constexpr const char kPasskeyUnlockErrorUiEventHistogram[] =
-      "WebAuthentication.PasskeyUnlock.ErrorUi.Event";
-
  private:
   std::unique_ptr<KeyedService> CreateMockPasskeyUnlockManager(
       content::BrowserContext* context) {
@@ -3837,8 +4647,19 @@ class AvatarToolbarButtonPasskeyUnlockErrorBrowserTest
   }
 
   raw_ptr<MockPasskeyUnlockManager> mock_passkey_unlock_manager_ = nullptr;
-  base::test::ScopedFeatureList scoped_feature_list_{
-      device::kPasskeyUnlockErrorUi};
+};
+
+class AvatarToolbarButtonPasskeyUnlockErrorBrowserTest
+    : public AvatarToolbarButtonPasskeyUnlockBrowserTestBase {
+ public:
+  AvatarToolbarButtonPasskeyUnlockErrorBrowserTest() {
+    scoped_feature_list_.InitWithFeatures(
+        /*enabled_features=*/{device::kPasskeyUnlockErrorUi},
+        /*disabled_features=*/{device::kPasskeyUnlockIdentityErrorUi});
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonPasskeyUnlockErrorBrowserTest,
@@ -3846,10 +4667,7 @@ IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonPasskeyUnlockErrorBrowserTest,
   AvatarToolbarButtonInterface* avatar =
       GetAvatarToolbarButtonInterface(browser());
   AvatarToolbarButtonTestAccessor avatar_accessor(browser());
-  ASSERT_TRUE(base::test::RunUntil([browser = browser()]() {
-    InitialWebUIManager* manager = InitialWebUIManager::From(browser);
-    return !manager || !manager->IsInitialWebUIPending();
-  }));
+  WaitForInitialWebUIToolbar(browser());
   SigninWithImageAndClearGreeting(browser(), avatar, u"test@gmail.com");
 
   base::HistogramTester histogram_tester;
@@ -3904,12 +4722,218 @@ INSTANTIATE_TEST_SUITE_P(All,
                          AvatarToolbarButtonPasskeyUnlockErrorBrowserTest,
                          testing::Bool());
 
+class AvatarToolbarButtonPasskeyUnlockIdentityErrorBrowserTest
+    : public AvatarToolbarButtonPasskeyUnlockBrowserTestBase {
+ public:
+  AvatarToolbarButtonPasskeyUnlockIdentityErrorBrowserTest() {
+    scoped_feature_list_.InitWithFeatures(
+        /*enabled_features=*/{device::kPasskeyUnlockErrorUi,
+                              device::kPasskeyUnlockIdentityErrorUi},
+        /*disabled_features=*/{});
+  }
+
+ protected:
+  AvatarToolbarButtonTestAccessor SetupTestAccount() {
+    AvatarToolbarButtonInterface* avatar =
+        GetAvatarToolbarButtonInterface(browser());
+    WaitForInitialWebUIToolbar(browser());
+    SigninWithImageAndClearGreeting(browser(), avatar, u"test@gmail.com");
+    return AvatarToolbarButtonTestAccessor(browser());
+  }
+
+  void ExpectPasskeyErrorState(
+      AvatarToolbarButtonTestAccessor& avatar_accessor,
+      const base::Location& location = base::Location::Current()) {
+    SCOPED_TRACE(location.ToString());
+    EXPECT_TRUE(avatar_accessor.WaitForState(
+        AvatarToolbarButtonState::kPasskeysLockedError));
+    EXPECT_TRUE(avatar_accessor.WaitForText(
+        l10n_util::GetStringUTF16(IDS_AVATAR_BUTTON_PASSKEYS_ERROR_VERIFY)));
+    EXPECT_TRUE(avatar_accessor.WaitForAccessibilityDescription(
+        l10n_util::GetStringFUTF16(
+            IDS_AVATAR_BUTTON_SYNC_ERROR_TOOLTIP, u"account_name",
+            webauthn::GetPasskeyErrorProfileMenuDetails())));
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonPasskeyUnlockIdentityErrorBrowserTest,
+                       PasskeyUnlockError) {
+  AvatarToolbarButtonTestAccessor avatar_accessor = SetupTestAccount();
+
+  base::HistogramTester histogram_tester;
+  // Clicking before any passkey error is shown should not record the button
+  // press metric.
+  avatar_accessor.Click();
+  histogram_tester.ExpectBucketCount(
+      kPasskeyUnlockErrorUiEventHistogram,
+      webauthn::PasskeyUnlockManager::ErrorUIEventType::kAvatarButtonPressed,
+      0);
+
+  SimulatePasskeysLockedError();
+
+  ExpectPasskeyErrorState(avatar_accessor);
+  // TODO(crbug.com/506022005): We use `EXPECT_GE()` instead of
+  // `EXPECT_EQ(..., 1)` because `InitialWebUI` instantiates a second UI
+  // frontend (the WebUI toolbar) with its own state manager, leading to
+  // doubled counts in tests.
+  EXPECT_GE(
+      histogram_tester.GetBucketCount(
+          kPasskeyUnlockErrorUiEventHistogram,
+          webauthn::PasskeyUnlockManager::ErrorUIEventType::kAvatarUIDisplayed),
+      1);
+
+  avatar_accessor.Click();
+  histogram_tester.ExpectBucketCount(
+      kPasskeyUnlockErrorUiEventHistogram,
+      webauthn::PasskeyUnlockManager::ErrorUIEventType::kAvatarButtonPressed,
+      1);
+
+  ClearPasskeysLockedError();
+
+  EXPECT_TRUE(avatar_accessor.WaitForText(std::u16string()));
+  // TODO(crbug.com/506022005): Same as above; `InitialWebUI` instantiates a
+  // second UI frontend.
+  EXPECT_GE(
+      histogram_tester.GetBucketCount(
+          kPasskeyUnlockErrorUiEventHistogram,
+          webauthn::PasskeyUnlockManager::ErrorUIEventType::kAvatarUIHidden),
+      1);
+}
+
+IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonPasskeyUnlockIdentityErrorBrowserTest,
+                       HigherPrioritySyncErrorTakesPrecedence) {
+  AvatarToolbarButtonTestAccessor avatar_accessor = SetupTestAccount();
+
+  SimulatePasskeysLockedError();
+  ExpectPasskeyErrorState(avatar_accessor);
+
+  // A higher-priority Sync error (e.g. passphrase required) supersedes
+  // `kPasskeysLocked`.
+  SimulatePassphraseError();
+  EXPECT_TRUE(avatar_accessor.WaitForText(l10n_util::GetStringUTF16(
+      IDS_SYNC_STATUS_NEEDS_PASSWORD_BUTTON_MAYBE_TITLE_CASE)));
+
+  // Clicking while a higher-priority error is showing must not record a passkey
+  // error button press, even though `passkeys_locked()` is still true.
+  base::HistogramTester histogram_tester;
+  avatar_accessor.Click();
+  histogram_tester.ExpectBucketCount(
+      kPasskeyUnlockErrorUiEventHistogram,
+      webauthn::PasskeyUnlockManager::ErrorUIEventType::kAvatarButtonPressed,
+      0);
+
+  // Clearing the passphrase error falls back to `kPasskeysLocked`.
+  ClearPassphraseError();
+  ExpectPasskeyErrorState(avatar_accessor);
+
+  ClearPasskeysLockedError();
+  EXPECT_TRUE(avatar_accessor.WaitForText(std::u16string()));
+}
+
+IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonPasskeyUnlockIdentityErrorBrowserTest,
+                       TrustedVaultKeyErrorTakesPrecedenceOverPasskeysLocked) {
+  AvatarToolbarButtonTestAccessor avatar_accessor = SetupTestAccount();
+
+  SimulatePasskeysLockedError();
+  ExpectPasskeyErrorState(avatar_accessor);
+
+  // `kNeedsTrustedVaultKeyForPasswords` ranks above `kPasskeysLocked` in
+  // `SyncService::GetUserActionableError()` and maps to the generic
+  // `kSyncError` pill.
+  SimulateSyncError();
+  ASSERT_EQ(GetTestSyncService()->GetUserActionableError(),
+            syncer::SyncService::UserActionableError::
+                kNeedsTrustedVaultKeyForPasswords);
+  EXPECT_TRUE(
+      avatar_accessor.WaitForState(AvatarToolbarButtonState::kSyncError));
+  EXPECT_TRUE(avatar_accessor.WaitForText(
+      l10n_util::GetStringUTF16(IDS_AVATAR_BUTTON_SIGNIN_PAUSED)));
+
+  // Clearing the trusted-vault-key error falls back to `kPasskeysLocked`.
+  ClearSyncError();
+  ASSERT_EQ(GetTestSyncService()->GetUserActionableError(),
+            syncer::SyncService::UserActionableError::kPasskeysLocked);
+  ExpectPasskeyErrorState(avatar_accessor);
+
+  ClearPasskeysLockedError();
+  EXPECT_TRUE(avatar_accessor.WaitForText(std::u16string()));
+}
+
+IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonPasskeyUnlockIdentityErrorBrowserTest,
+                       PasskeysLockedOverRecoverabilityDegradedThenFallsBack) {
+  AvatarToolbarButtonTestAccessor avatar_accessor = SetupTestAccount();
+
+  GetTestSyncService()->SetTrustedVaultRecoverabilityDegraded(true);
+  GetTestSyncService()->FireStateChanged();
+  ASSERT_EQ(GetTestSyncService()->GetUserActionableError(),
+            syncer::SyncService::UserActionableError::
+                kTrustedVaultRecoverabilityDegradedForPasswords);
+  EXPECT_TRUE(
+      avatar_accessor.WaitForState(AvatarToolbarButtonState::kSyncError));
+  EXPECT_TRUE(avatar_accessor.WaitForText(
+      l10n_util::GetStringUTF16(IDS_AVATAR_BUTTON_SIGNIN_PAUSED)));
+
+  // `kPasskeysLocked` ranks above recoverability degraded in
+  // `SyncService::GetUserActionableError()`, and
+  // `GenericSyncErrorStateProvider` ignores `kPasskeysLocked` so
+  // `kPasskeysLockedError` becomes active even though `kSyncError` precedes it
+  // in `AvatarToolbarButtonState`.
+  SimulatePasskeysLockedError();
+  ExpectPasskeyErrorState(avatar_accessor);
+
+  // Clearing `kPasskeysLocked` while recoverability degraded is still active
+  // must fall back to the generic `kSyncError` pill rather than clearing the
+  // button.
+  ClearPasskeysLockedError();
+  ASSERT_EQ(GetTestSyncService()->GetUserActionableError(),
+            syncer::SyncService::UserActionableError::
+                kTrustedVaultRecoverabilityDegradedForPasswords);
+  EXPECT_TRUE(
+      avatar_accessor.WaitForState(AvatarToolbarButtonState::kSyncError));
+  EXPECT_TRUE(avatar_accessor.WaitForText(
+      l10n_util::GetStringUTF16(IDS_AVATAR_BUTTON_SIGNIN_PAUSED)));
+
+  GetTestSyncService()->SetTrustedVaultRecoverabilityDegraded(false);
+  GetTestSyncService()->FireStateChanged();
+  EXPECT_TRUE(avatar_accessor.WaitForText(std::u16string()));
+}
+
+IN_PROC_BROWSER_TEST_P(AvatarToolbarButtonPasskeyUnlockIdentityErrorBrowserTest,
+                       IdentityFlagIgnoresPasskeyUnlockManagerState) {
+  AvatarToolbarButtonTestAccessor avatar_accessor = SetupTestAccount();
+
+  base::HistogramTester histogram_tester;
+  // With `kPasskeyUnlockIdentityErrorUi` enabled, `PasskeyUnlockManager`'s
+  // direct `ShouldDisplayErrorUi()` state must not show the pill or record
+  // metrics when Sync reports no `kPasskeysLocked` error.
+  ON_CALL(*passkey_unlock_manager(), ShouldDisplayErrorUi())
+      .WillByDefault(testing::Return(true));
+  passkey_unlock_manager()->NotifyObserversForTesting();
+
+  EXPECT_EQ(avatar_accessor.GetState(), AvatarToolbarButtonState::kNormal);
+  EXPECT_EQ(avatar_accessor.GetText(), std::u16string());
+  histogram_tester.ExpectTotalCount(kPasskeyUnlockErrorUiEventHistogram, 0);
+
+  SimulatePasskeysLockedError();
+  ExpectPasskeyErrorState(avatar_accessor);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    AvatarToolbarButtonPasskeyUnlockIdentityErrorBrowserTest,
+    testing::Bool());
+
 class AvatarToolbarButtonGradientRingBrowserTest
     : public AvatarToolbarButtonBrowserTestBase,
       public testing::WithParamInterface<bool> {
  public:
+  bool IsWebUIToolbarEnabled() const { return GetParam(); }
+
   AvatarToolbarButtonGradientRingBrowserTest() {
-    if (GetParam()) {
+    if (IsWebUIToolbarEnabled()) {
       scoped_feature_list_.InitWithFeatures(
           {switches::kEnableAiSubscriptionAvatarRing, features::kInitialWebUI,
            features::kWebUIAvatarButton},
@@ -4025,8 +5049,10 @@ class AvatarToolbarButtonAsyncPromoRaceRegressionTest
     : public AvatarToolbarButtonBrowserTestBase,
       public testing::WithParamInterface<bool> {
  public:
+  bool IsWebUIToolbarEnabled() const { return GetParam(); }
+
   AvatarToolbarButtonAsyncPromoRaceRegressionTest() {
-    if (GetParam()) {
+    if (IsWebUIToolbarEnabled()) {
       scoped_feature_list_.InitWithFeatures(
           {features::kInitialWebUI, features::kWebUIAvatarButton}, {});
     } else {
@@ -4145,6 +5171,9 @@ INSTANTIATE_TEST_SUITE_P(All,
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
 INSTANTIATE_TEST_SUITE_P(All, AvatarToolbarButtonBrowserTest, testing::Bool());
+INSTANTIATE_TEST_SUITE_P(All,
+                         AvatarToolbarButtonWebAppBrowserTest,
+                         testing::Bool());
 INSTANTIATE_TEST_SUITE_P(All,
                          AvatarToolbarButtonEnterpriseIsolatedBrowserTest,
                          testing::Bool());

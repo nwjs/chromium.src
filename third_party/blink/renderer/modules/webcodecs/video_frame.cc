@@ -28,6 +28,7 @@
 #include "media/base/video_types.h"
 #include "media/base/video_util.h"
 #include "media/gfx/paint_canvas_video_renderer.h"
+#include "skia/ext/skia_utils_base.h"
 #include "third_party/blink/public/mojom/frame/lifecycle.mojom-blink.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
 #include "third_party/blink/public/platform/platform.h"
@@ -72,6 +73,7 @@
 #include "third_party/blink/renderer/platform/wtf/hash_map.h"
 #include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/libyuv/include/libyuv/planar_functions.h"
+#include "third_party/skia/include/core/SkPixmap.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "v8/include/v8.h"
 
@@ -1302,11 +1304,19 @@ bool VideoFrame::ConvertAndCopyToRGB(scoped_refptr<media::VideoFrame> frame,
     return true;
   }
 
-  SkImageInfo dst_image_info = SkImageInfo::Make(
+  const auto sk_info = media::GetSkInfoForFormat(dest_layout.Format());
+  const SkColorType final_color_type =
+      sk_info.plane_color_types[media::VideoFrame::Plane::kARGB];
+  const SkAlphaType final_alpha_type =
+      sk_info.plane_alpha_types[media::VideoFrame::Plane::kARGB];
+  // Drawing into an opaque color type would premultiply translucent sources, so
+  // draw unpremultiplied with alpha, and convert to opaque after drawing.
+  const bool is_opaque = final_alpha_type == kOpaque_SkAlphaType;
+  const SkImageInfo dst_image_info = SkImageInfo::Make(
       src_rect.width(), src_rect.height(),
-      media::SkColorTypeForPlane(dest_layout.Format(),
-                                 media::VideoFrame::Plane::kARGB),
-      kUnpremul_SkAlphaType, sk_color_space);
+      is_opaque ? skia::SkColorTypeWithAlpha(final_color_type).value()
+                : final_color_type,
+      is_opaque ? kUnpremul_SkAlphaType : final_alpha_type, sk_color_space);
 
   const wtf_size_t plane = 0;
   DCHECK_EQ(dest_layout.NumPlanes(), 1u);
@@ -1342,6 +1352,15 @@ bool VideoFrame::ConvertAndCopyToRGB(scoped_refptr<media::VideoFrame> frame,
   // always supports `gpu_rasterization`.
   renderer.Paint(std::move(frame), &canvas, flags, paint_params,
                  context_provider.get());
+
+  if (is_opaque) {
+    const size_t stride = dest_layout.Stride(plane);
+    const SkPixmap drawn_pixmap(dst_image_info, dst, stride);
+    const SkPixmap final_pixmap(dst_image_info.makeColorType(final_color_type)
+                                    .makeAlphaType(final_alpha_type),
+                                dst, stride);
+    CHECK(drawn_pixmap.readPixels(final_pixmap));
+  }
   return true;
 }
 

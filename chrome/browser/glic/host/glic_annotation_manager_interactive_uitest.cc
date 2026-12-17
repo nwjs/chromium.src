@@ -9,12 +9,14 @@
 #include "base/callback_list.h"
 #include "base/notreached.h"
 #include "base/run_loop.h"
+#include "base/strings/strcat.h"
 #include "base/strings/to_string.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "chrome/browser/glic/glic_metrics.h"
+#include "chrome/browser/glic/host/context/glic_focused_browser_manager_impl.h"
 #include "chrome/browser/glic/host/context/glic_page_context_fetcher.h"
 #include "chrome/browser/glic/host/glic.mojom-shared.h"
 #include "chrome/browser/glic/public/glic_instance_metrics_backwards_compatibility.h"
@@ -41,8 +43,6 @@
 
 #if BUILDFLAG(ENABLE_PDF)
 #include "chrome/browser/pdf/pdf_extension_test_util.h"
-#include "components/pdf/browser/pdf_document_helper.h"
-#include "pdf/pdf_features.h"
 #endif  // BUILDFLAG(ENABLE_PDF)
 
 #if BUILDFLAG(IS_MAC)
@@ -206,11 +206,26 @@ class GlicAnnotationManagerUiTestBase : public InteractiveGlicTest {
       auto options = mojom::TabContextOptions::New();
       options->annotated_page_content = true;
 
-      FocusedTabData data =
-          GetHost()->GetSharingManagerInternal().GetFocusedTabData();
-      CHECK(data.focus());
+      GlicSharingManagerInternal* sharing_manager =
+          &GetHost()->GetSharingManagerInternal();
+      tabs::TabInterface* focused_tab =
+          sharing_manager->GetFocusedTabData().focus();
+      if (!focused_tab) {
+        base::RunLoop focus_run_loop(
+            base::RunLoop::Type::kNestableTasksAllowed);
+        auto subscription = sharing_manager->AddFocusedTabChangedCallback(
+            base::BindLambdaForTesting([&focus_run_loop, &focused_tab](
+                                           const FocusedTabData& tab_data) {
+              if (tab_data.focus()) {
+                focused_tab = tab_data.focus();
+                focus_run_loop.Quit();
+              }
+            }));
+        focus_run_loop.Run();
+      }
+      CHECK(focused_tab);
       FetchPageContext(
-          data.focus(), *options,
+          focused_tab, *options,
           base::BindLambdaForTesting(
               [&](base::expected<
                   glic::mojom::GetContextResultPtr,
@@ -420,44 +435,46 @@ class GlicAnnotationManagerUiTestBase : public InteractiveGlicTest {
   // std::nullopt to wait until no tab is in focus.
   auto WaitUntilGlicFocusedTabIs(
       std::optional<ui::ElementIdentifier> web_contents_id) {
-    return Check([&, web_contents_id]() {
-      content::WebContents* web_contents = nullptr;
-      if (web_contents_id) {
-        auto* tracked_element =
-            ui::ElementTracker::GetElementTracker()->GetElementInAnyContext(
-                web_contents_id.value());
-        web_contents =
-            InteractiveBrowserTest::AsInstrumentedWebContents(tracked_element)
-                ->web_contents();
-      }
-      CHECK(GetHost());
-      GlicSharingManagerInternal* sharing_manager =
-          &GetHost()->GetSharingManagerInternal();
-      FocusedTabData focused_tab_data = sharing_manager->GetFocusedTabData();
-      content::WebContents* focused_web_contents =
-          focused_tab_data.focus() ? focused_tab_data.focus()->GetContents()
-                                   : nullptr;
-      if (focused_web_contents == web_contents) {
-        return true;
-      }
-      base::RunLoop run_loop(base::RunLoop::Type::kNestableTasksAllowed);
-      auto subscription = sharing_manager->AddFocusedTabChangedCallback(
-          base::BindLambdaForTesting([&run_loop, sharing_manager,
-                                      web_contents](const FocusedTabData&) {
-            content::WebContents* focused_web_contents =
-                sharing_manager->GetFocusedTabData().focus()
-                    ? sharing_manager->GetFocusedTabData()
-                          .focus()
-                          ->GetContents()
-                    : nullptr;
-            if (focused_web_contents == web_contents) {
-              run_loop.Quit();
-              return;
+    return WaitUntil(
+        [&, web_contents_id]() -> std::string {
+          content::WebContents* expected_web_contents = nullptr;
+          if (web_contents_id) {
+            auto* tracked_element =
+                ui::ElementTracker::GetElementTracker()->GetElementInAnyContext(
+                    web_contents_id.value());
+            if (!tracked_element) {
+              return "expected web_contents element not found";
             }
-          }));
-      run_loop.Run();
-      return true;
-    });
+            expected_web_contents =
+                InteractiveBrowserTest::AsInstrumentedWebContents(
+                    tracked_element)
+                    ->web_contents();
+          }
+          CHECK(GetHost());
+          GlicSharingManagerInternal* sharing_manager =
+              &GetHost()->GetSharingManagerInternal();
+          FocusedTabData focused_tab_data =
+              sharing_manager->GetFocusedTabData();
+          content::WebContents* focused_web_contents =
+              focused_tab_data.focus() ? focused_tab_data.focus()->GetContents()
+                                       : nullptr;
+          if (focused_web_contents == expected_web_contents) {
+            return "match";
+          }
+          if (focused_web_contents) {
+            return "focused tab mismatch: " +
+                   focused_web_contents->GetURL().spec();
+          }
+          return base::StrCat(
+              {"no focused tab: ", focused_tab_data.GetFocus().error(),
+               " (instance_active=",
+               GetGlicInstanceImpl() && GetGlicInstanceImpl()->IsActive()
+                   ? "true"
+                   : "false",
+               ", browser_active=",
+               browser()->GetWindow()->IsActive() ? "true" : "false", ")"});
+        },
+        "match", "WaitUntilGlicFocusedTabIs");
   }
 
   InteractiveTestApi::MultiStep ExpectErrorRecorded(
@@ -744,16 +761,33 @@ class MAYBE_GlicAnnotationManagerWithFloatingWindowInLiveModeUiTest
 
   void SetUpOnMainThread() override {
     MAYBE_GlicAnnotationManagerUiTest::SetUpOnMainThread();
+    // Ignore macOS app-active and IsVisibleOnScreen checks which can be false
+    // on Mac bots even when the Glic widget is active (b/585545082).
+    GlicFocusedBrowserManagerImpl::SetTestingModeForTesting(true);
     TrackFloatingGlicInstance();
   }
 
-  InteractiveGlicTest::MultiStep OpenGlicFloatingWindowInLiveMode() {
-    return Steps(OpenGlicFloatingWindow(), Do([&]() {
-                   // This is to switch to using GlicFocusedTabManager (which is
-                   // used by default with GlicMultiInstance disabled).
-                   GetGlicInstanceImpl()->OnInteractionModeChange(
-                       mojom::WebClientMode::kAudio);
-                 }));
+  void TearDownOnMainThread() override {
+    GlicFocusedBrowserManagerImpl::SetTestingModeForTesting(false);
+    MAYBE_GlicAnnotationManagerUiTest::TearDownOnMainThread();
+  }
+
+  InteractiveGlicTest::MultiStep OpenGlicFloatingWindowInLiveMode(
+      std::optional<ui::ElementIdentifier> web_contents_id = kActiveTabId) {
+    return Steps(
+#if BUILDFLAG(IS_MAC)
+        // On Mac, opening a floating window with activation independence does
+        // not activate the app, so activate the browser window first so the app
+        // and browser are active for GlicFocusedBrowserManagerImpl.
+        ActivateSurface(kBrowserViewElementId),
+#endif
+        OpenGlicFloatingWindow(), Do([&]() {
+          // This is to switch to using GlicFocusedTabManager (which is
+          // used by default with GlicMultiInstance disabled).
+          GetGlicInstanceImpl()->OnInteractionModeChange(
+              mojom::WebClientMode::kAudio);
+        }),
+        WaitUntilGlicFocusedTabIs(web_contents_id));
   }
 };
 
@@ -1327,9 +1361,7 @@ IN_PROC_BROWSER_TEST_F(
         fake_service()->NotifyAttachment(
             gfx::Rect(20, 20), blink::mojom::AttachmentResult::kSuccess);
       }),
-      Do([&]() {
-        glic_service()->instance_coordinator().Close(CloseOptions());
-      }),
+      Do([&]() { GetGlicInstanceImpl()->Hibernate(); }),
       WaitForHide(kGlicViewElementId),
       Check([&]() { return !fake_service()->HighlightIsActive(); },
             "Annotations should be dropped"));
@@ -1601,8 +1633,7 @@ IN_PROC_BROWSER_TEST_F(MAYBE_GlicAnnotationManagerWithScrollToDisabledUiTest,
 // service. Instead the test should exercise on a real renderer with a real PDF
 // document to make sure the correct frame host is targeted.
 class MAYBE_GlicAnnotationManagerTestForPDF
-    : public GlicAnnotationManagerUiTestBase,
-      public ::testing::WithParamInterface<bool> {
+    : public GlicAnnotationManagerUiTestBase {
  public:
   MAYBE_GlicAnnotationManagerTestForPDF() {
     InitFeatureParams(/*enable_scroll_to_pdf=*/true,
@@ -1610,24 +1641,13 @@ class MAYBE_GlicAnnotationManagerTestForPDF
   }
   ~MAYBE_GlicAnnotationManagerTestForPDF() override = default;
 
-  bool UseOopif() const { return GetParam(); }
-
   void InitFeatureParams(bool enable_scroll_to_pdf, bool enforce_url_for_pdf) {
     scoped_feature_list_.Reset();
-    std::vector<base::test::FeatureRefAndParams> enabled_features = {
-        {features::kGlicScrollTo,
-         {{"glic-scroll-to-pdf", base::ToString(enable_scroll_to_pdf)},
-          {"glic-scroll-to-enforce-url-for-pdf",
-           base::ToString(enforce_url_for_pdf)}}},
-    };
-    std::vector<base::test::FeatureRef> disabled_features = {};
-    if (UseOopif()) {
-      enabled_features.push_back({chrome_pdf::features::kPdfOopif, {}});
-    } else {
-      disabled_features.push_back(chrome_pdf::features::kPdfOopif);
-    }
-    scoped_feature_list_.InitWithFeaturesAndParameters(enabled_features,
-                                                       disabled_features);
+    scoped_feature_list_.InitAndEnableFeatureWithParameters(
+        features::kGlicScrollTo,
+        {{"glic-scroll-to-pdf", base::ToString(enable_scroll_to_pdf)},
+         {"glic-scroll-to-enforce-url-for-pdf",
+          base::ToString(enforce_url_for_pdf)}});
   }
 
   // Note: `EnsurePDFHasLoaded()` uses RunLoop(s) with type kDefault. This
@@ -1662,16 +1682,11 @@ class MAYBE_GlicAnnotationManagerTestForPDF
     });
   }
 
-  static std::string PrintTestVariant(
-      const ::testing::TestParamInfo<bool>& info) {
-    return info.param ? "OOPIF" : "InnerWebContents";
-  }
-
  private:
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
-IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
+IN_PROC_BROWSER_TEST_F(MAYBE_GlicAnnotationManagerTestForPDF,
                        TextFragmentFound) {
   NavigateToPDF(embedded_test_server()->GetURL("/find_in_pdf_page.pdf"));
   RunTestSequence(
@@ -1690,7 +1705,7 @@ IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
 #else
 #define MAYBE_TwoScrolls TwoScrolls
 #endif
-IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
+IN_PROC_BROWSER_TEST_F(MAYBE_GlicAnnotationManagerTestForPDF,
                        MAYBE_TwoScrolls) {
   NavigateToPDF(embedded_test_server()->GetURL("/find_in_pdf_page.pdf"));
   RunTestSequence(DeprecatedOpenGlicWindow(GlicWindowMode::kAttached),
@@ -1705,7 +1720,7 @@ IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
 #else
 #define MAYBE_FirstFoundSecondNotFound FirstFoundSecondNotFound
 #endif
-IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
+IN_PROC_BROWSER_TEST_F(MAYBE_GlicAnnotationManagerTestForPDF,
                        MAYBE_FirstFoundSecondNotFound) {
   NavigateToPDF(embedded_test_server()->GetURL("/find_in_pdf_page.pdf"));
   RunTestSequence(
@@ -1717,7 +1732,7 @@ IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
                                     mojom::ScrollToErrorReason::kNoMatchFound));
 }
 
-IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
+IN_PROC_BROWSER_TEST_F(MAYBE_GlicAnnotationManagerTestForPDF,
                        TextFragmentNotFound) {
   NavigateToPDF(embedded_test_server()->GetURL("/find_in_pdf_page.pdf"));
   RunTestSequence(
@@ -1728,7 +1743,7 @@ IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
                                     mojom::ScrollToErrorReason::kNoMatchFound));
 }
 
-IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
+IN_PROC_BROWSER_TEST_F(MAYBE_GlicAnnotationManagerTestForPDF,
                        FirstNotFoundSecondFound) {
   NavigateToPDF(embedded_test_server()->GetURL("/find_in_pdf_page.pdf"));
   RunTestSequence(
@@ -1740,7 +1755,7 @@ IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
       ScrollToWithURL(ExactTextSelector("test")));
 }
 
-IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
+IN_PROC_BROWSER_TEST_F(MAYBE_GlicAnnotationManagerTestForPDF,
                        EmptyTextFragment) {
   NavigateToPDF(embedded_test_server()->GetURL("/find_in_pdf_page.pdf"));
   RunTestSequence(
@@ -1751,7 +1766,7 @@ IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
                                     mojom::ScrollToErrorReason::kNotSupported));
 }
 
-IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
+IN_PROC_BROWSER_TEST_F(MAYBE_GlicAnnotationManagerTestForPDF,
                        NodeIdSelectorNotSupported) {
   NavigateToPDF(embedded_test_server()->GetURL("/find_in_pdf_page.pdf"));
   RunTestSequence(DeprecatedOpenGlicWindow(GlicWindowMode::kAttached),
@@ -1766,7 +1781,7 @@ IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
 
 // Test that scrollTo works after the page is navigated away from the PDF to a
 // regular web page.
-IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
+IN_PROC_BROWSER_TEST_F(MAYBE_GlicAnnotationManagerTestForPDF,
                        AnnotationAgentContainerIPCEndPoint) {
   NavigateToPDF(embedded_test_server()->GetURL("/find_in_pdf_page.pdf"));
   RunTestSequence(InstrumentTab(kActiveTabId),
@@ -1783,7 +1798,7 @@ IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
 }
 
 // Asserts that the annotation is not dispatched to embedded PDFs.
-IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
+IN_PROC_BROWSER_TEST_F(MAYBE_GlicAnnotationManagerTestForPDF,
                        EmbeddedPDFNotSupported) {
   RunTestSequence(
       InstrumentTab(kActiveTabId),
@@ -1797,7 +1812,7 @@ IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
       ScrollToWithDocumentIdAndURL(ExactTextSelector("Some text")));
 }
 
-IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF, NoURLProvided) {
+IN_PROC_BROWSER_TEST_F(MAYBE_GlicAnnotationManagerTestForPDF, NoURLProvided) {
   NavigateToPDF(embedded_test_server()->GetURL("/find_in_pdf_page.pdf"));
   RunTestSequence(
       InstrumentTab(kActiveTabId),
@@ -1807,7 +1822,7 @@ IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF, NoURLProvided) {
                              mojom::ScrollToErrorReason::kNotSupported));
 }
 
-IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
+IN_PROC_BROWSER_TEST_F(MAYBE_GlicAnnotationManagerTestForPDF,
                        NonMatchingURLProvided) {
 // TODO(crbug.com/445214951): Flaky on mac-vm builder for macOS 15.
 #if BUILDFLAG(IS_MAC)
@@ -1827,12 +1842,6 @@ IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDF,
                           [] { return GURL("https://www.google.com"); })));
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    MAYBE_GlicAnnotationManagerTestForPDF,
-    ::testing::Bool(),
-    &MAYBE_GlicAnnotationManagerTestForPDF::PrintTestVariant);
-
 class MAYBE_GlicAnnotationManagerTestForPDFFeatureDisabled
     : public MAYBE_GlicAnnotationManagerTestForPDF {
  public:
@@ -1843,7 +1852,7 @@ class MAYBE_GlicAnnotationManagerTestForPDFFeatureDisabled
   ~MAYBE_GlicAnnotationManagerTestForPDFFeatureDisabled() override = default;
 };
 
-IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDFFeatureDisabled,
+IN_PROC_BROWSER_TEST_F(MAYBE_GlicAnnotationManagerTestForPDFFeatureDisabled,
                        NotSupported) {
   // TODO(crbug.com/445214951): Flaky on mac-vm builder for macOS 15.
 #if BUILDFLAG(IS_MAC)
@@ -1861,12 +1870,6 @@ IN_PROC_BROWSER_TEST_P(MAYBE_GlicAnnotationManagerTestForPDFFeatureDisabled,
                                     mojom::ScrollToErrorReason::kNotSupported));
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    MAYBE_GlicAnnotationManagerTestForPDFFeatureDisabled,
-    ::testing::Bool(),
-    &MAYBE_GlicAnnotationManagerTestForPDF::PrintTestVariant);
-
 class MAYBE_GlicAnnotationManagerTestForPDFWithEnforceURLDisabled
     : public MAYBE_GlicAnnotationManagerTestForPDF {
  public:
@@ -1878,7 +1881,7 @@ class MAYBE_GlicAnnotationManagerTestForPDFWithEnforceURLDisabled
       default;
 };
 
-IN_PROC_BROWSER_TEST_P(
+IN_PROC_BROWSER_TEST_F(
     MAYBE_GlicAnnotationManagerTestForPDFWithEnforceURLDisabled,
     ScrollToSucceedsWithoutURL) {
   NavigateToPDF(embedded_test_server()->GetURL("/find_in_pdf_page.pdf"));
@@ -1886,12 +1889,6 @@ IN_PROC_BROWSER_TEST_P(
                   SetContextAccessIndicator(true),                      //
                   ScrollTo(ExactTextSelector("test")));
 }
-
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    MAYBE_GlicAnnotationManagerTestForPDFWithEnforceURLDisabled,
-    ::testing::Bool(),
-    &MAYBE_GlicAnnotationManagerTestForPDF::PrintTestVariant);
 
 #endif  // BUILDFLAG(ENABLE_PDF)
 

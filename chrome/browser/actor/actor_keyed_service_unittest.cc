@@ -6,17 +6,27 @@
 
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/strings/to_string.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_command_line.h"
+#include "base/test/test_future.h"
+#include "chrome/browser/actor/actor_proto_conversion.h"
+#include "chrome/browser/actor/actor_surface.h"
 #include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_surface_registry.h"
 #include "chrome/browser/actor/actor_task.h"
+#include "chrome/browser/actor/actor_task_metadata.h"
+#include "chrome/browser/actor/actor_task_options.h"
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/execution_engine.h"
+#include "chrome/browser/actor/tools/fake_tool_request.h"
+#include "chrome/browser/actor/tools/tool_callbacks.h"
+#include "chrome/browser/actor/tools/tool_request.h"
 #include "chrome/browser/actor/ui/event_dispatcher.h"
 #include "chrome/browser/actor/ui/test_support/mock_actor_ui_state_manager.h"
 #include "chrome/common/actor/action_result.h"
@@ -25,8 +35,13 @@
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "components/actor/core/actor_switches.h"
+#include "components/actor/core/journal_details_builder.h"
 #include "components/actor/core/task_source_info.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
+#include "components/actor/transport/proto/actuation_transport.pb.h"
+#include "components/optimization_guide/proto/features/common_quality_data.pb.h"
+#include "components/origin_gating/core/origin_gating_checker.h"
+#include "components/origin_gating/core/task_policy_config_slot.h"
 #include "components/tabs/public/mock_tab_interface.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_renderer_host.h"
@@ -109,8 +124,7 @@ class ActorKeyedServiceTest : public testing::Test {
 TEST_F(ActorKeyedServiceTest, AddActiveTask) {
   auto* actor_service = ActorKeyedService::Get(profile());
   actor_service->CreateTaskWithOptions(
-      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), /*options=*/nullptr,
-      /*delegate=*/nullptr, ui_state_manager());
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager());
   ASSERT_EQ(actor_service->GetActiveTasks().size(), 1u);
   EXPECT_EQ(actor_service->GetActiveTasks().begin()->second->GetState(),
             ActorTask::State::kCreated);
@@ -120,8 +134,7 @@ TEST_F(ActorKeyedServiceTest, AddActiveTask) {
 TEST_F(ActorKeyedServiceTest, StopActiveTask) {
   auto* actor_service = ActorKeyedService::Get(profile());
   TaskId id = actor_service->CreateTaskWithOptions(
-      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), /*options=*/nullptr,
-      /*delegate=*/nullptr, ui_state_manager());
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager());
 
   // Add a tab to the task
   auto mock_tab = CreateMockTab();
@@ -153,11 +166,9 @@ TEST_F(ActorKeyedServiceTest, StopActiveTask) {
 TEST_F(ActorKeyedServiceTest, FindTaskIdsInActive_ReturnsSuccessfully) {
   auto* actor_service = ActorKeyedService::Get(profile());
   actor_service->CreateTaskWithOptions(
-      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), /*options=*/nullptr,
-      /*delegate=*/nullptr, ui_state_manager());
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager());
   const TaskId id2 = actor_service->CreateTaskWithOptions(
-      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), /*options=*/nullptr,
-      /*delegate=*/nullptr, ui_state_manager());
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager());
   actor_service->GetTask(id2)->Pause(/*from_actor=*/true);
 
   // Find a single active task.
@@ -173,8 +184,7 @@ TEST_F(ActorKeyedServiceTest, FindTaskIdsInActive_ReturnsSuccessfully) {
 TEST_F(ActorKeyedServiceTest, AddTabToPausedOrStoppedTask) {
   auto* actor_service = ActorKeyedService::Get(profile());
   TaskId id = actor_service->CreateTaskWithOptions(
-      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), /*options=*/nullptr,
-      /*delegate=*/nullptr, ui_state_manager());
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager());
 
   base::WeakPtr<ActorTask> task = actor_service->GetTask(id)->GetWeakPtr();
   ASSERT_TRUE(task);
@@ -209,8 +219,7 @@ TEST_F(ActorKeyedServiceTest, AddTabToPausedOrStoppedTask) {
 TEST_F(ActorKeyedServiceTest, PausedTaskTabs) {
   auto* actor_service = ActorKeyedService::Get(profile());
   TaskId id = actor_service->CreateTaskWithOptions(
-      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), /*options=*/nullptr,
-      /*delegate=*/nullptr, ui_state_manager());
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager());
 
   base::WeakPtr<ActorTask> task = actor_service->GetTask(id)->GetWeakPtr();
   ASSERT_TRUE(task);
@@ -276,12 +285,10 @@ TEST_F(ActorKeyedServiceTest, SetsTaskSourceInfo) {
 
   TaskId task1 = actor_service->CreateTaskWithOptions(
       TaskSourceInfo(TaskSourceInfo::Client::kTest, kId1),
-      NoEnterprisePolicyChecker(), /*options=*/nullptr, /*delegate=*/nullptr,
-      ui_state_manager());
+      NoEnterprisePolicyChecker(), ui_state_manager());
   TaskId task2 = actor_service->CreateTaskWithOptions(
       TaskSourceInfo(TaskSourceInfo::Client::kTest, kId2),
-      NoEnterprisePolicyChecker(), /*options=*/nullptr, /*delegate=*/nullptr,
-      ui_state_manager());
+      NoEnterprisePolicyChecker(), ui_state_manager());
 
   EXPECT_EQ(actor_service->GetTask(task1)->source_info().id, kId1);
   EXPECT_EQ(actor_service->GetTask(task2)->source_info().id, kId2);
@@ -292,8 +299,7 @@ TEST_F(ActorKeyedServiceTest, SetsTaskSourceInfo) {
 TEST_F(ActorKeyedServiceTest, GetActiveTasksDuringStateChangeCallback) {
   auto* actor_service = ActorKeyedService::Get(profile());
   TaskId id = actor_service->CreateTaskWithOptions(
-      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), /*options=*/nullptr,
-      /*delegate=*/nullptr, ui_state_manager());
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager());
 
   bool callback_called = false;
   auto subscription = actor_service->AddTaskStateChangedCallback(
@@ -313,12 +319,14 @@ TEST_F(ActorKeyedServiceTest, InitialTabAssociationOnCreate) {
   auto* actor_service = ActorKeyedService::Get(profile());
   auto mock_tab = CreateMockTab();
   const tabs::TabHandle tab_handle = mock_tab->GetHandle();
-  auto options = webui::mojom::TaskOptions::New();
-  options->actuation_tab_id = ActorSurfaceHandle::From(tab_handle).raw_value();
+  ActorTaskOptions options;
+  options.webui_task_options = webui::mojom::TaskOptions::New();
+  options.webui_task_options->actuation_tab_id =
+      ActorSurfaceHandle::From(tab_handle).raw_value();
 
   TaskId id = actor_service->CreateTaskWithOptions(
-      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), std::move(options),
-      /*delegate=*/nullptr, ui_state_manager());
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager(),
+      std::move(options));
 
   ActorTask* task = actor_service->GetTask(id);
   ASSERT_TRUE(task);
@@ -333,17 +341,47 @@ TEST_F(ActorKeyedServiceTest, InitialHeadlessSurfaceAssociationOnCreate) {
   ScopedHeadlessActorSurface headless =
       actor_service->CreateHeadlessActorSurface();
   const ActorSurfaceHandle handle = headless.actor_surface_handle();
-  auto options = webui::mojom::TaskOptions::New();
-  options->actuation_tab_id = handle.raw_value();
+  ActorTaskOptions options;
+  options.webui_task_options = webui::mojom::TaskOptions::New();
+  options.webui_task_options->actuation_tab_id = handle.raw_value();
 
   TaskId id = actor_service->CreateTaskWithOptions(
-      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), std::move(options),
-      /*delegate=*/nullptr, ui_state_manager());
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager(),
+      std::move(options));
 
   ActorTask* task = actor_service->GetTask(id);
   ASSERT_TRUE(task);
   EXPECT_TRUE(task->HasActorSurface(handle));
   EXPECT_TRUE(task->IsActingOnActorSurface(handle));
+}
+
+// The journal identifies a tab by its tab ID and a headless surface, which has
+// no tab, by its surface ID.
+TEST_F(ActorKeyedServiceTest, JournalDetailsAddActorSurface) {
+  auto mock_tab = CreateMockTab();
+  const ActorSurfaceHandle tab_surface =
+      ActorSurfaceHandle::From(mock_tab->GetHandle());
+  std::vector<mojom::JournalDetailsPtr> tab_details =
+      JournalDetailsBuilder()
+          .AddActorSurface(tab_surface.raw_value(),
+                           tab_surface.GetTabHandle().raw_value())
+          .Build();
+  ASSERT_EQ(tab_details.size(), 1u);
+  EXPECT_EQ(tab_details[0]->key, "tab_id");
+  EXPECT_EQ(tab_details[0]->value,
+            base::ToString(mock_tab->GetHandle().raw_value()));
+
+  ScopedHeadlessActorSurface headless =
+      ActorKeyedService::Get(profile())->CreateHeadlessActorSurface();
+  const ActorSurfaceHandle handle = headless.actor_surface_handle();
+  std::vector<mojom::JournalDetailsPtr> headless_details =
+      JournalDetailsBuilder()
+          .AddActorSurface(handle.raw_value(),
+                           handle.GetTabHandle().raw_value())
+          .Build();
+  ASSERT_EQ(headless_details.size(), 1u);
+  EXPECT_EQ(headless_details[0]->key, "actor_surface_id");
+  EXPECT_EQ(headless_details[0]->value, base::ToString(handle.raw_value()));
 }
 
 // `actuation_tab_id` can come from the web client, so a surface ID that another
@@ -353,13 +391,15 @@ TEST_F(ActorKeyedServiceTest, InitialSurfaceFromOtherProfileNotAssociated) {
       testing_profile_manager()->CreateTestingProfile("other_profile");
   ScopedHeadlessActorSurface other_headless =
       ActorKeyedService::Get(other_profile)->CreateHeadlessActorSurface();
-  auto options = webui::mojom::TaskOptions::New();
-  options->actuation_tab_id = other_headless.actor_surface_handle().raw_value();
+  ActorTaskOptions options;
+  options.webui_task_options = webui::mojom::TaskOptions::New();
+  options.webui_task_options->actuation_tab_id =
+      other_headless.actor_surface_handle().raw_value();
 
   auto* actor_service = ActorKeyedService::Get(profile());
   TaskId id = actor_service->CreateTaskWithOptions(
-      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), std::move(options),
-      /*delegate=*/nullptr, ui_state_manager());
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager(),
+      std::move(options));
 
   ActorTask* task = actor_service->GetTask(id);
   ASSERT_TRUE(task);
@@ -369,18 +409,121 @@ TEST_F(ActorKeyedServiceTest, InitialSurfaceFromOtherProfileNotAssociated) {
 // ActorTask::AddActorSurface() does not attach a surface ID that resolves to no
 // surface, but CreateTaskImpl() still creates the task.
 TEST_F(ActorKeyedServiceTest, InitialUnknownSurfaceNotAssociated) {
-  auto options = webui::mojom::TaskOptions::New();
-  options->actuation_tab_id =
+  ActorTaskOptions options;
+  options.webui_task_options = webui::mojom::TaskOptions::New();
+  options.webui_task_options->actuation_tab_id =
       ActorSurfaceHandle::CreateForTesting().raw_value();
 
   auto* actor_service = ActorKeyedService::Get(profile());
   TaskId id = actor_service->CreateTaskWithOptions(
-      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), std::move(options),
-      /*delegate=*/nullptr, ui_state_manager());
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager(),
+      std::move(options));
 
   ActorTask* task = actor_service->GetTask(id);
   ASSERT_TRUE(task);
   EXPECT_TRUE(task->GetActorSurfaces().empty());
+}
+
+// A HEADLESS task that has no initial surface gets a new headless surface.
+TEST_F(ActorKeyedServiceTest, HeadlessModeCreatesHeadlessSurface) {
+  auto* actor_service = ActorKeyedService::Get(profile());
+  ActorTaskOptions options;
+  options.execution_mode = proto::TargetSurface::HEADLESS;
+  TaskId id = actor_service->CreateTaskWithOptions(
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager(),
+      std::move(options));
+
+  ActorTask* task = actor_service->GetTask(id);
+  ASSERT_TRUE(task);
+  const ActorSurfaceHandle handle = task->GetLastActuatedActorSurface();
+  ActorSurface* surface = actor_service->GetSurfaceRegistry().Get(handle);
+  ASSERT_TRUE(surface);
+  EXPECT_FALSE(surface->IsTab());
+  EXPECT_TRUE(task->IsActingOnActorSurface(handle));
+}
+
+// The service destroys the headless surface that it created for a task as
+// soon as the task completes.
+TEST_F(ActorKeyedServiceTest, StoppingTaskDestroysItsHeadlessSurface) {
+  auto* actor_service = ActorKeyedService::Get(profile());
+  ActorTaskOptions options;
+  options.execution_mode = proto::TargetSurface::HEADLESS;
+  TaskId id = actor_service->CreateTaskWithOptions(
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager(),
+      std::move(options));
+  ActorTask* task = actor_service->GetTask(id);
+  ASSERT_TRUE(task);
+  const ActorSurfaceHandle handle = task->GetLastActuatedActorSurface();
+  ASSERT_TRUE(actor_service->GetSurfaceRegistry().Get(handle));
+
+  actor_service->StopTask(id, ActorTask::StoppedReason::kTaskComplete);
+
+  EXPECT_FALSE(actor_service->GetSurfaceRegistry().Get(handle));
+}
+
+// A HEADLESS task that already has an initial surface uses that surface, and
+// the service does not destroy it.
+TEST_F(ActorKeyedServiceTest, HeadlessModeKeepsCallerOwnedSurface) {
+  auto* actor_service = ActorKeyedService::Get(profile());
+  ScopedHeadlessActorSurface headless =
+      actor_service->CreateHeadlessActorSurface();
+  const ActorSurfaceHandle handle = headless.actor_surface_handle();
+  ActorTaskOptions options;
+  options.webui_task_options = webui::mojom::TaskOptions::New();
+  options.webui_task_options->actuation_tab_id = handle.raw_value();
+  options.execution_mode = proto::TargetSurface::HEADLESS;
+  TaskId id = actor_service->CreateTaskWithOptions(
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager(),
+      std::move(options));
+  ActorTask* task = actor_service->GetTask(id);
+  ASSERT_TRUE(task);
+  EXPECT_EQ(task->GetActorSurfaces().size(), 1u);
+  EXPECT_TRUE(task->HasActorSurface(handle));
+
+  actor_service->StopTask(id, ActorTask::StoppedReason::kTaskComplete);
+
+  EXPECT_TRUE(actor_service->GetSurfaceRegistry().Get(handle));
+}
+
+// GetActingActorTaskForWebContents() returns a task only while one is acting on
+// the surface that the WebContents backs.
+TEST_F(ActorKeyedServiceTest, GetActingActorTaskForWebContents) {
+  auto* actor_service = ActorKeyedService::Get(profile());
+  ScopedHeadlessActorSurface headless =
+      actor_service->CreateHeadlessActorSurface();
+  ScopedHeadlessActorSurface other_headless =
+      actor_service->CreateHeadlessActorSurface();
+  const ActorSurfaceHandle handle = headless.actor_surface_handle();
+  ActorSurface* surface = actor_service->GetSurfaceRegistry().Get(handle);
+  ASSERT_TRUE(surface);
+  ActorSurface* other_surface = actor_service->GetSurfaceRegistry().Get(
+      other_headless.actor_surface_handle());
+  ASSERT_TRUE(other_surface);
+  content::WebContents* web_contents = surface->GetWebContents();
+  content::WebContents* other_web_contents = other_surface->GetWebContents();
+
+  // The surfaces exist, but no task does.
+  EXPECT_FALSE(actor_service->GetActingActorTaskForWebContents(web_contents));
+
+  ActorTaskOptions options;
+  options.webui_task_options = webui::mojom::TaskOptions::New();
+  options.webui_task_options->actuation_tab_id = handle.raw_value();
+  TaskId id = actor_service->CreateTaskWithOptions(
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager(),
+      std::move(options));
+  ActorTask* task = actor_service->GetTask(id);
+  ASSERT_TRUE(task);
+  EXPECT_EQ(actor_service->GetActingActorTaskForWebContents(web_contents),
+            task);
+  // The task is not acting on the other surface.
+  EXPECT_FALSE(
+      actor_service->GetActingActorTaskForWebContents(other_web_contents));
+
+  actor_service->StopTask(id, ActorTask::StoppedReason::kTaskComplete);
+
+  // The surface outlives the task, so the WebContents still backs it.
+  ASSERT_TRUE(actor_service->GetSurfaceRegistry().Get(handle));
+  EXPECT_FALSE(actor_service->GetActingActorTaskForWebContents(web_contents));
 }
 
 TEST_F(ActorKeyedServiceTest, TraceRecordingToFile) {
@@ -400,8 +543,7 @@ TEST_F(ActorKeyedServiceTest, TraceRecordingToFile) {
   RunTasksUntilIdle();
 
   TaskId id = actor_service->CreateTaskWithOptions(
-      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), /*options=*/nullptr,
-      /*delegate=*/nullptr, ui_state_manager());
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager());
   actor_service->StopTask(id, ActorTask::StoppedReason::kTaskComplete);
   testing_profile_manager()->DeleteTestingProfile("trace_profile");
 
@@ -431,8 +573,7 @@ TEST_F(ActorKeyedServiceTest, TraceRecordingToDirectory) {
       temp_dir.GetPath().AppendASCII("actor_trace.pb");
 
   TaskId id = actor_service->CreateTaskWithOptions(
-      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), /*options=*/nullptr,
-      /*delegate=*/nullptr, ui_state_manager());
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager());
   actor_service->StopTask(id, ActorTask::StoppedReason::kTaskComplete);
   testing_profile_manager()->DeleteTestingProfile("trace_profile_dir");
 
@@ -500,6 +641,19 @@ TEST_F(ActorKeyedServiceTest, PendingTasksLifecycle) {
   EXPECT_EQ(4, notification_call_count);
   EXPECT_EQ(0u, actor_service->GetPendingTasksCount());
   EXPECT_EQ(0u, last_notified_count);
+
+  // Adding without background setup updates the count but skips the added
+  // callback.
+  actor_service->AddPendingTaskWithoutBackgroundSetup("msg-no-notify");
+  EXPECT_EQ(5, notification_call_count);
+  EXPECT_EQ(1u, actor_service->GetPendingTasksCount());
+  EXPECT_TRUE(actor_service->HasPendingTask("msg-no-notify"));
+  EXPECT_EQ(1u, last_notified_count);
+  EXPECT_THAT(added_tasks, testing::ElementsAre("msg-1", "msg-2"));
+
+  actor_service->RemovePendingTask("msg-no-notify");
+  EXPECT_EQ(6, notification_call_count);
+  EXPECT_EQ(0u, actor_service->GetPendingTasksCount());
 }
 
 TEST_F(ActorKeyedServiceTest, PendingTaskRemovedOnFailureAndCancellation) {
@@ -636,14 +790,141 @@ TEST_F(ActorKeyedServiceTest,
   EXPECT_EQ(1u, actor_service->GetPendingTasksCount());
 
   TaskId task_id = actor_service->CreateTaskWithOptions(
-      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), /*options=*/nullptr,
-      /*delegate=*/nullptr, ui_state_manager());
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager());
   EXPECT_FALSE(actor_service->HasExternalTriggerPendingTaskForTesting());
   EXPECT_EQ(0u, actor_service->GetPendingTasksCount());
   EXPECT_EQ(1u, actor_service->GetActiveTasksCount());
 
   actor_service->StopTask(task_id, ActorTask::StoppedReason::kTaskComplete);
   EXPECT_EQ(0u, actor_service->GetPendingTasksCount());
+}
+
+// `PerformActions()` rejects calls for an unknown task or without actions
+// without running their `on_actions_accepted`. Their results are delivered
+// asynchronously, which doesn't affect a later call that is accepted in the
+// meantime.
+TEST_F(ActorKeyedServiceTest,
+       PerformActionsOnActionsAcceptedNotRunForRejectedCalls) {
+  using PerformActionsFuture =
+      base::test::TestFuture<std::vector<ToolResultWithLatencyInfo>,
+                             TabObservationStrategy>;
+  auto* actor_service = ActorKeyedService::Get(profile());
+  TaskId task_id = actor_service->CreateTaskWithOptions(
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager());
+
+  PerformActionsFuture empty_actions_result;
+  actor_service->PerformActions(
+      task_id, std::vector<std::unique_ptr<ToolRequest>>(), ActorTaskMetadata(),
+      base::MakeExpectedNotRunClosure(FROM_HERE),
+      empty_actions_result.GetCallback());
+
+  PerformActionsFuture unknown_task_result;
+  std::vector<std::unique_ptr<ToolRequest>> unknown_task_actions;
+  unknown_task_actions.push_back(std::make_unique<FakeToolRequest>(
+      base::BindOnce(
+          [](DeprecatedToolCallback) { ADD_FAILURE() << "Tool invoked"; }),
+      /*on_destroy=*/base::DoNothing()));
+  actor_service->PerformActions(
+      TaskId(task_id.value() + 1), std::move(unknown_task_actions),
+      ActorTaskMetadata(), base::MakeExpectedNotRunClosure(FROM_HERE),
+      unknown_task_result.GetCallback());
+
+  // These actions don't run on a tab, so they are accepted right away, before
+  // the rejected calls' results are delivered.
+  std::vector<std::unique_ptr<ToolRequest>> actions;
+  base::test::TestFuture<DeprecatedToolCallback> on_invoke_future;
+  actions.push_back(
+      std::make_unique<FakeToolRequest>(on_invoke_future.GetCallback(),
+                                        /*on_destroy=*/base::DoNothing()));
+  base::test::TestFuture<void> accepted;
+  PerformActionsFuture result;
+  actor_service->PerformActions(task_id, std::move(actions),
+                                ActorTaskMetadata(), accepted.GetCallback(),
+                                result.GetCallback());
+  EXPECT_TRUE(accepted.IsReady());
+  EXPECT_FALSE(empty_actions_result.IsReady());
+  EXPECT_FALSE(unknown_task_result.IsReady());
+
+  ASSERT_TRUE(on_invoke_future.Wait());
+  std::move(on_invoke_future.Take()).Run(MakeOkResult());
+  ASSERT_TRUE(result.Wait());
+  EXPECT_EQ(result.Get<0>()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kOk);
+  EXPECT_EQ(empty_actions_result.Get<0>()[0]
+                .tool_result.deprecated_action_result()
+                ->code,
+            mojom::ActionResultCode::kEmptyActionSequence);
+  EXPECT_EQ(unknown_task_result.Get<0>()[0]
+                .tool_result.deprecated_action_result()
+                ->code,
+            mojom::ActionResultCode::kTaskWentAway);
+}
+
+TEST_F(ActorKeyedServiceTest, CreateTaskWithOptions_PopulatesActorTaskOptions) {
+  auto* actor_service = ActorKeyedService::Get(profile());
+  ASSERT_TRUE(actor_service);
+
+  auto webui_task_options = webui::mojom::TaskOptions::New();
+  webui_task_options->title = "Configured Task";
+  webui_task_options->duration = webui::mojom::TaskDuration::kTransient;
+  webui_task_options->feature_mode =
+      glic::mojom::FeatureMode::kExperimentalTriggering;
+
+  optimization_guide::proto::AgentContainerConfig agent_container_config;
+  optimization_guide::proto::Site* site =
+      agent_container_config.add_location_rules()
+          ->mutable_location()
+          ->mutable_site();
+  site->set_protocol(optimization_guide::proto::Protocol::PROTOCOL_HTTPS);
+  site->set_domain("example.com");
+
+  MockActorTaskDelegate mock_delegate;
+  ActorTaskOptions options;
+  options.webui_task_options = std::move(webui_task_options);
+  options.delegate = mock_delegate.GetWeakPtr();
+  options.glic_initial_invocation_source =
+      glic::mojom::InvocationSource::kUniversalCart;
+  options.agent_container_config = agent_container_config;
+
+  TaskId task_id = actor_service->CreateTaskWithOptions(
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager(),
+      std::move(options));
+  ActorTask* task = actor_service->GetTask(task_id);
+  ASSERT_TRUE(task);
+  EXPECT_EQ(task->title(), "Configured Task");
+  EXPECT_EQ(task->delegate().get(), &mock_delegate);
+  EXPECT_EQ(task->get_task_duration(), ActorTask::TaskDuration::kTransient);
+  EXPECT_EQ(task->feature_mode(),
+            glic::mojom::FeatureMode::kExperimentalTriggering);
+  EXPECT_EQ(task->glic_initial_invocation_source(),
+            glic::mojom::InvocationSource::kUniversalCart);
+
+  const auto& slot = task->GetExecutionEngine()
+                         .GetOriginGatingChecker()
+                         .task_policy_config_slot();
+  ASSERT_TRUE(slot.has_value());
+  EXPECT_EQ(slot.value(), ConvertAgentContainerConfig(agent_container_config));
+}
+
+TEST_F(ActorKeyedServiceTest, CreateTaskWithOptions_SkipHistoryRecording) {
+  auto* actor_service = ActorKeyedService::Get(profile());
+  ASSERT_TRUE(actor_service);
+
+  TaskId default_options_task_id = actor_service->CreateTaskWithOptions(
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager());
+  const ActorTask* default_options_task =
+      actor_service->GetTask(default_options_task_id);
+  ASSERT_TRUE(default_options_task);
+  EXPECT_FALSE(default_options_task->skip_history_recording());
+
+  ActorTaskOptions skip_options;
+  skip_options.skip_history_recording = true;
+  TaskId skip_task_id = actor_service->CreateTaskWithOptions(
+      TestTaskSourceInfo(), NoEnterprisePolicyChecker(), ui_state_manager(),
+      std::move(skip_options));
+  const ActorTask* skip_task = actor_service->GetTask(skip_task_id);
+  ASSERT_TRUE(skip_task);
+  EXPECT_TRUE(skip_task->skip_history_recording());
 }
 
 }  // namespace

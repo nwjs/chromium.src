@@ -484,8 +484,7 @@ TEST_F(SyncPrefsTest, SetTypeDisabledByCustodian) {
 TEST_F(SyncPrefsTest, DefaultSelectedTypesForAccountInTransportMode) {
   base::test::ScopedFeatureList features;
   features.InitWithFeatures(
-      /*enabled_features=*/{switches::kSyncEnableBookmarksInTransportMode,
-                            switches::kEnablePreferencesAccountStorage},
+      /*enabled_features=*/{switches::kSyncEnableBookmarksInTransportMode},
       /*disabled_features=*/{});
 
   // All except history-guarded types should be enabled.
@@ -493,7 +492,7 @@ TEST_F(SyncPrefsTest, DefaultSelectedTypesForAccountInTransportMode) {
   // - `kCookies` on non-ChromeOS, where it is not supported.
   // - On Dice platforms, `kBookmarks`, `kReadingList` and `kExtensions` are
   // also listed as they are not enabled by default but require new sign.
-  const UserSelectableTypeSet expected_types = Difference(
+  UserSelectableTypeSet expected_types = Difference(
       UserSelectableTypeSet::All(), {
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
                                         // kThemes is not supported on mobile.
@@ -510,22 +509,21 @@ TEST_F(SyncPrefsTest, DefaultSelectedTypesForAccountInTransportMode) {
                                         UserSelectableType::kCookies,
 #endif  // !BUILDFLAG(IS_CHROMEOS)
                                     });
+#if BUILDFLAG(IS_IOS)
+  // kThemes is supported on iOS when kSyncThemesIos is enabled.
+  if (base::FeatureList::IsEnabled(syncer::kSyncThemesIos)) {
+    expected_types.Put(UserSelectableType::kThemes);
+  }
+#endif  // BUILDFLAG(IS_IOS)
 
   EXPECT_THAT(sync_prefs_->GetSelectedTypesForAccount(gaia_id_),
               ContainerEq(expected_types));
-
-#if BUILDFLAG(IS_IOS)
-  if (base::FeatureList::IsEnabled(syncer::kSyncThemesIos)) {
-    EXPECT_TRUE(sync_prefs_->GetSelectedTypesForAccount(gaia_id_).Has(
-        UserSelectableType::kThemes));
-  }
-#endif
 
   // Simulate new sign-in
   SigninPrefs signin_prefs(pref_service_);
   signin_prefs.SetBookmarksExplicitBrowserSignin(gaia_id_, true);
   signin_prefs.SetExtensionsExplicitBrowserSignin(gaia_id_, true);
-  const UserSelectableTypeSet expected_types_new_signin = Difference(
+  UserSelectableTypeSet expected_types_new_signin = Difference(
       UserSelectableTypeSet::All(), {
 #if !BUILDFLAG(IS_CHROMEOS)
                                         UserSelectableType::kHistory,
@@ -538,6 +536,11 @@ TEST_F(SyncPrefsTest, DefaultSelectedTypesForAccountInTransportMode) {
                                         UserSelectableType::kThemes,
 #endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
                                     });
+#if BUILDFLAG(IS_IOS)
+  if (base::FeatureList::IsEnabled(syncer::kSyncThemesIos)) {
+    expected_types_new_signin.Put(UserSelectableType::kThemes);
+  }
+#endif  // BUILDFLAG(IS_IOS)
 
   EXPECT_THAT(sync_prefs_->GetSelectedTypesForAccount(gaia_id_),
               ContainerEq(expected_types_new_signin));
@@ -797,14 +800,10 @@ class SyncPrefsMigrationTest : public testing::Test {
   SyncPrefsMigrationTest() {
     // Enable various features that are required for data types to be supported
     // in transport mode.
-    feature_list_.InitWithFeatures(
-        /*enabled_features=*/
-        {
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-            switches::kSyncEnableBookmarksInTransportMode,
+    feature_list_.InitAndEnableFeature(
+        switches::kSyncEnableBookmarksInTransportMode);
 #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-            switches::kEnablePreferencesAccountStorage},
-        /*disabled_features=*/{});
 
     SyncPrefs::RegisterProfilePrefs(pref_service_.registry());
     SigninPrefs::RegisterProfilePrefs(pref_service_.registry());
@@ -847,7 +846,9 @@ class SyncPrefsMigrationTest : public testing::Test {
   const char* kGlobalPreferencesPref =
       SyncPrefs::GetPrefNameForTypeForTesting(UserSelectableType::kPreferences);
 
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
   base::test::ScopedFeatureList feature_list_;
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
   base::test::SingleThreadTaskEnvironment task_environment_;
 
   TestingPrefServiceSimple pref_service_;

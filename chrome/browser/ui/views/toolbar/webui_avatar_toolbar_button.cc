@@ -4,7 +4,9 @@
 
 #include "chrome/browser/ui/views/toolbar/webui_avatar_toolbar_button.h"
 
+#include <algorithm>
 #include <utility>
+#include <vector>
 
 #include "base/check.h"
 #include "base/check_is_test.h"
@@ -20,6 +22,7 @@
 #include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/views/chrome_typography.h"
 #include "chrome/browser/ui/views/profiles/avatar_toolbar_button_state_manager.h"
 #include "chrome/browser/ui/views/profiles/profile_menu_coordinator.h"
 #include "chrome/browser/ui/views/toolbar/webui_toolbar_web_view.h"
@@ -31,7 +34,12 @@
 #include "ui/base/models/image_model_utils.h"
 #include "ui/base/webui/web_ui_util.h"
 #include "ui/color/color_provider.h"
+#include "ui/gfx/geometry/insets.h"
+#include "ui/gfx/text_utils.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/bubble/bubble_anchor.h"
+#include "ui/views/style/typography.h"
+#include "ui/views/style/typography_provider.h"
 #include "ui/views/view.h"
 
 namespace {
@@ -193,14 +201,12 @@ void WebUIAvatarToolbarButton::RemoveObserver(
 }
 
 void WebUIAvatarToolbarButton::ButtonPressed(bool is_source_accelerator) {
+  if (!IsButtonEnabled()) {
+    return;
+  }
+
   if (state_manager_ && delegate_->GetView()->GetWidget()) {
-    // Pressing the button typically shows a bubble anchored to it, so wait
-    // until the button is visible before handling the press. This is needed
-    // for presses from the overflow menu or accelerators while the button is
-    // overflowed.
-    RunWhenVisible(
-        base::BindOnce(&WebUIAvatarToolbarButton::OnButtonPressedAndVisible,
-                       weak_ptr_factory_.GetWeakPtr(), is_source_accelerator));
+    state_manager_->HandleButtonPressed(is_source_accelerator);
   }
 }
 
@@ -264,6 +270,20 @@ void WebUIAvatarToolbarButton::OnControlsAppearInactiveChanged() {
   UpdateState();
 }
 
+bool WebUIAvatarToolbarButton::IsButtonEnabled() const {
+  if (!state_manager_) {
+    return false;
+  }
+  Profile* profile = delegate_->GetBrowser()->GetProfile();
+  bool is_enabled = AvatarToolbarButtonInterface::CanShowForProfile(profile);
+#if BUILDFLAG(IS_CHROMEOS)
+  is_enabled = is_enabled && !profile->IsGuestSession() &&
+               !(profile->IsOffTheRecord() &&
+                 profile->GetOTRProfileID().IsCaptivePortal());
+#endif
+  return is_enabled;
+}
+
 void WebUIAvatarToolbarButton::UpdateState() {
   if (!state_manager_ || !is_initialized_ ||
       !delegate_->GetView()->GetWidget()) {
@@ -279,12 +299,7 @@ void WebUIAvatarToolbarButton::UpdateState() {
 
   state->state = MapAvatarState(state_manager_->GetActiveState());
 
-  bool is_enabled = true;
-#if BUILDFLAG(IS_CHROMEOS)
-  Profile* profile = delegate_->GetBrowser()->GetProfile();
-  is_enabled = profile->IsOffTheRecord() && !profile->IsGuestSession() &&
-               !profile->GetOTRProfileID().IsCaptivePortal();
-#endif
+  bool is_enabled = IsButtonEnabled();
 
   const ui::ColorProvider* const color_provider =
       delegate_->GetView()->GetColorProvider();
@@ -333,8 +348,67 @@ void WebUIAvatarToolbarButton::UpdateState() {
   state->prevent_overflow = prevent_overflow_count_ > 0;
 
   if (delegate_) {
+    const int old_width = GetWidth();
     delegate_->OnAvatarControlStateChanged(std::move(state));
+    if (GetWidth() != old_width) {
+      delegate_->OnPreferredSizeChanged();
+    }
   }
+}
+
+int WebUIAvatarToolbarButton::GetWidth() const {
+  if (!features::IsWebUIAvatarButtonEnabled() || !delegate_ ||
+      !delegate_->GetBrowser() ||
+      !AvatarToolbarButtonInterface::CanShowForProfile(
+          delegate_->GetBrowser()->GetProfile())) {
+    return 0;
+  }
+
+  const int button_height =
+      GetLayoutConstant(LayoutConstant::kToolbarButtonHeight);
+  const toolbar_ui_api::mojom::AvatarControlStatePtr& state =
+      delegate_->GetState().avatar_control_state;
+  if (!state || state->text.empty()) {
+    return button_height;
+  }
+
+  // Matches avatar_button.css and toolbar_chip_button.css when `has-label` and
+  // `has-prefix-icon` are set:
+  // - Inner button width (`min-width: var(--toolbar-chip-height)`):
+  //   padding-inline-start (`AVATAR_CHIP_PADDING.left()`) +
+  //   icon (`kToolbarButtonIconSize`) +
+  //   icon-label spacing (`kAvatarChipIconLabelSpacing`) +
+  //   text width (`CONTEXT_TOOLBAR_BUTTON`) +
+  //   padding-inline-end (`AVATAR_CHIP_PADDING.right() + button_height / 4`).
+  //   `has_linear_gradient_ring` subtracts `ring_delta` from both side paddings
+  //   while adding `2 * ring_delta` to `#icon`, leaving the sum unchanged.
+  // - Guest session border (`#button[has-border]`): 1px on each side (+2px).
+  // - Expanded inline margins on `#button`:
+  //   `2 * (kToolbarButtonRefreshExpandedMargin - kToolbarIconDefaultMargin)`.
+  constexpr int kAvatarChipIconLabelSpacing = 6;
+  constexpr int kGuestBorderWidth = 2;
+  const gfx::Insets chip_padding =
+      ::GetLayoutInsets(LayoutInset::AVATAR_CHIP_PADDING);
+  const int icon_size =
+      GetLayoutConstant(LayoutConstant::kToolbarButtonIconSize);
+  const int label_side_spacing = button_height / 4;
+  const int text_width = gfx::GetStringWidth(
+      state->text, views::TypographyProvider::Get().GetFont(
+                       CONTEXT_TOOLBAR_BUTTON, views::style::STYLE_PRIMARY));
+  const int inner_button_width =
+      std::max(button_height, chip_padding.width() + icon_size +
+                                  kAvatarChipIconLabelSpacing + text_width +
+                                  label_side_spacing);
+  const int border_width =
+      state->state ==
+              toolbar_ui_api::mojom::AvatarToolbarButtonState::kGuestSession
+          ? kGuestBorderWidth
+          : 0;
+  const int expanded_margins =
+      2 *
+      (GetLayoutConstant(LayoutConstant::kToolbarButtonRefreshExpandedMargin) -
+       GetLayoutConstant(LayoutConstant::kToolbarIconDefaultMargin));
+  return inner_button_width + border_width + expanded_margins;
 }
 
 void WebUIAvatarToolbarButton::UpdateAccessibilityLabel() {
@@ -347,12 +421,21 @@ void WebUIAvatarToolbarButton::RunWhenVisible(WhenVisibleCallback callback) {
     return;
   }
 
+  // App windows (`ToolbarView::DisplayMode::kCustomTab`) never construct
+  // `WebUIToolbarWebView` and instead use `WebAppFrameToolbarView`'s Views
+  // `AvatarToolbarButton`.
+  //
   // If the button is never shown for this profile (e.g., regular profiles on
-  // ChromeOS), it will never become visible, so there's no point in waiting for
-  // it. Run `callback` immediately instead.
+  // ChromeOS or DevTools windows), it will never become visible, so there's no
+  // point in waiting for it. Run `callback` immediately with the parent toolbar
+  // view as a fallback anchor, since the WebUI toolbar view itself may be
+  // hidden when no WebUI controls are shown.
   if (!AvatarToolbarButtonInterface::CanShowForProfile(
           delegate_->GetBrowser()->GetProfile())) {
-    std::move(callback).Run(base::ScopedClosureRunner());
+    views::View* view = delegate_->GetView();
+    views::View* anchor_view = (view && view->parent()) ? view->parent() : view;
+    std::move(callback).Run(views::BubbleAnchor(anchor_view),
+                            base::ScopedClosureRunner());
     return;
   }
 
@@ -361,8 +444,9 @@ void WebUIAvatarToolbarButton::RunWhenVisible(WhenVisibleCallback callback) {
   // long as that bubble is open.
   base::ScopedClosureRunner keep_visible = PreventOverflow();
 
-  if (GetVisibleButtonElement()) {
-    std::move(callback).Run(std::move(keep_visible));
+  if (ui::TrackedElement* element = GetVisibleButtonElement()) {
+    std::move(callback).Run(views::BubbleAnchor(element),
+                            std::move(keep_visible));
     return;
   }
 
@@ -370,8 +454,12 @@ void WebUIAvatarToolbarButton::RunWhenVisible(WhenVisibleCallback callback) {
   // overflowed. PreventOverflow() above will have pushed a state update telling
   // the WebUI to show it, so wait until it's visible. `keep_visible` is bound
   // to the callback, so overflow stays prevented while waiting.
-  pending_callbacks_.push_back(
-      base::BindOnce(std::move(callback), std::move(keep_visible)));
+  pending_callbacks_.push_back(base::BindOnce(
+      [](WhenVisibleCallback cb, base::ScopedClosureRunner keep_visible,
+         views::BubbleAnchor anchor) {
+        std::move(cb).Run(anchor, std::move(keep_visible));
+      },
+      std::move(callback), std::move(keep_visible)));
   if (!button_shown_subscription_) {
     BrowserElements* const elements =
         BrowserElements::From(delegate_->GetBrowser());
@@ -417,31 +505,23 @@ ui::TrackedElement* WebUIAvatarToolbarButton::GetVisibleButtonElement() {
 }
 
 void WebUIAvatarToolbarButton::OnButtonShown(ui::TrackedElement* element) {
+  // ElementTracker passes nullptr to subsequent shown-callbacks if an earlier
+  // subscriber hid the element during notification.
+  if (!element) {
+    return;
+  }
   // This is always true, because there's no way to cancel requests.
   CHECK(!pending_callbacks_.empty());
 
   button_shown_subscription_ = {};
-  std::vector<base::OnceClosure> callbacks =
+  std::vector<base::OnceCallback<void(views::BubbleAnchor)>> callbacks =
       std::exchange(pending_callbacks_, {});
 
-  // The button is only hidden in response to messages from the WebUI, so it
-  // can't be hidden again while these run.
-  for (base::OnceClosure& callback : callbacks) {
-    std::move(callback).Run();
+  // Callbacks are not expected to synchronously destroy the button or hide the
+  // element.
+  base::WeakPtr<WebUIAvatarToolbarButton> self = weak_ptr_factory_.GetWeakPtr();
+  for (auto& callback : callbacks) {
+    CHECK(self);
+    std::move(callback).Run(views::BubbleAnchor(element));
   }
-}
-
-void WebUIAvatarToolbarButton::OnButtonPressedAndVisible(
-    bool is_source_accelerator,
-    base::ScopedClosureRunner keep_visible) {
-  // The widget may have been destroyed while waiting for the button to be
-  // shown.
-  if (!delegate_->GetView()->GetWidget()) {
-    return;
-  }
-
-  // `state_manager_` was checked before binding this method, and is not
-  // modified after construction, so cannot be nullptr.
-  state_manager_->HandleButtonPressed(is_source_accelerator,
-                                      std::move(keep_visible));
 }

@@ -20,8 +20,10 @@
 namespace autofill {
 
 EmailVerificationControllerDesktop::EmailVerificationControllerDesktop(
-    content::WebContents* web_contents)
-    : EmailVerificationController(web_contents),
+    content::WebContents* web_contents,
+    base::RepeatingClosure open_settings_callback)
+    : EmailVerificationController(web_contents,
+                                  std::move(open_settings_callback)),
       popup_controller_(web_contents) {}
 
 EmailVerificationControllerDesktop::~EmailVerificationControllerDesktop() =
@@ -30,6 +32,7 @@ EmailVerificationControllerDesktop::~EmailVerificationControllerDesktop() =
 void EmailVerificationControllerDesktop::ShowPopupImpl(
     const gfx::RectF& element_bounds,
     const url::Origin& issuer_origin,
+    const gfx::Image& issuer_logo,
     const std::u16string& email,
     base::OnceCallback<void(
         AutofillClient::EmailVerificationPermissionUiStatus)> decision_callback,
@@ -37,18 +40,22 @@ void EmailVerificationControllerDesktop::ShowPopupImpl(
   const gfx::Rect client_area = web_contents().GetContainerBounds();
   const gfx::RectF bounds_in_screen_space =
       element_bounds + client_area.OffsetFromOrigin();
-  popup_controller_.Show(bounds_in_screen_space, issuer_origin, email,
-                         std::move(decision_callback), std::move(on_dismissed));
+  popup_controller_.Show(bounds_in_screen_space, issuer_origin, issuer_logo,
+                         email, std::move(decision_callback),
+                         std::move(on_dismissed), open_settings_callback());
 }
 
 void EmailVerificationControllerDesktop::HidePopupImpl() {
-  const bool was_loading = popup_controller_.is_loading();
+  // The popup is activatable and has focus when the user clicks "Verify". If it
+  // still has focus when it closes, give focus back to the page so it returns
+  // to the form field, rather than letting the platform hand activation to the
+  // completion toast (whose first focusable view is its menu button). If focus
+  // has moved elsewhere, leave it there. This is checked before `Dismiss()`
+  // closes the popup.
+  const bool return_focus =
+      popup_controller_.is_loading() && popup_controller_.HasFocus();
   popup_controller_.Dismiss();
-  if (was_loading && IsWebContentsVisible()) {
-    // The popup is activatable and took focus when the user clicked "Verify".
-    // Once it closes, give focus back to the page so it returns to the form
-    // field, rather than letting the platform hand activation to the
-    // completion toast (whose first focusable view is its menu button).
+  if (return_focus && IsWebContentsVisible()) {
     web_contents().Focus();
   }
 }
@@ -77,8 +84,8 @@ void EmailVerificationControllerDesktop::ShowVerifiedToastImpl(
   ToastParams params(ToastId::kEmailVerified);
   params.body_string_replacement_params.push_back(
       base::UTF8ToUTF16(url.host()));
-  params.menu_model = std::make_unique<EmailVerifiedToastMenuModel>(
-      GetBrowserWindowInterface());
+  params.menu_model =
+      std::make_unique<EmailVerifiedToastMenuModel>(open_settings_callback());
   toast_controller->MaybeShowToast(std::move(params));
 }
 

@@ -17,6 +17,7 @@
 #include "third_party/blink/renderer/bindings/modules/v8/v8_blink_audio_worklet_process_callback.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_blink_audio_worklet_processor_constructor.h"
 #include "third_party/blink/renderer/core/messaging/message_port.h"
+#include "third_party/blink/renderer/core/timing/worklet_performance.h"
 #include "third_party/blink/renderer/core/workers/global_scope_creation_params.h"
 #include "third_party/blink/renderer/core/workers/worker_backing_thread.h"
 #include "third_party/blink/renderer/core/workers/worker_thread.h"
@@ -26,6 +27,7 @@
 #include "third_party/blink/renderer/modules/webaudio/cross_thread_audio_worklet_processor_info.h"
 #include "third_party/blink/renderer/platform/bindings/callback_method_retriever.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 
 namespace blink {
@@ -41,6 +43,11 @@ AudioWorkletGlobalScope::AudioWorkletGlobalScope(
   // an exception here, requiring low-latency behavior similar to any visible
   // state.
   GetThread()->GetWorkerBackingThread().SetForegrounded();
+
+  if (RuntimeEnabledFeatures::AudioWorkletPerformanceEnabled()) {
+    performance_ = MakeGarbageCollected<WorkletPerformance>(
+        TimeOrigin(), CrossOriginIsolatedCapability());
+  }
 }
 
 AudioWorkletGlobalScope::~AudioWorkletGlobalScope() = default;
@@ -233,8 +240,8 @@ AudioWorkletGlobalScope::CreateProcessor(
   UnpackedSerializedScriptValue* unpacked_node_options =
       MakeGarbageCollected<UnpackedSerializedScriptValue>(
           std::move(node_options));
-  ScriptValue deserialized_options(
-      isolate, unpacked_node_options->Deserialize(isolate));
+  ScriptValue deserialized_options(isolate,
+                                   unpacked_node_options->Deserialize(isolate));
   if (unpacked_node_options->Value()->HasDeserializationError()) {
     return base::unexpected(AudioWorkletProcessorErrorDetails::Create(
         AudioWorkletProcessorErrorState::kConstructionError, name,
@@ -326,6 +333,7 @@ void AudioWorkletGlobalScope::SetObjectProxy(
 void AudioWorkletGlobalScope::Trace(Visitor* visitor) const {
   visitor->Trace(processor_definition_map_);
   visitor->Trace(port_);
+  visitor->Trace(performance_);
   WorkletGlobalScope::Trace(visitor);
 }
 

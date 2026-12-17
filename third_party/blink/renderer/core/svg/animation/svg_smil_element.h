@@ -26,6 +26,7 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_SVG_ANIMATION_SVG_SMIL_ELEMENT_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_SVG_ANIMATION_SVG_SMIL_ELEMENT_H_
 
+#include "base/containers/enum_set.h"
 #include "base/containers/span.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/svg/animation/smil_repeat_count.h"
@@ -48,6 +49,7 @@ class CORE_EXPORT SMILInstanceTimeList {
   void Append(SMILTime, SMILTimeOrigin);
   void InsertSortedAndUnique(SMILTime, SMILTimeOrigin);
   void RemoveWithOrigin(SMILTimeOrigin);
+  void RemoveWithOriginExceptTime(SMILTimeOrigin, SMILTime time_to_keep);
   void RemoveBeforeWithOrigin(SMILTime, SMILTimeOrigin);
   void RemoveBelowThresholdWithOrigin(wtf_size_t num_to_remove,
                                       const Vector<SMILTime>& times_to_keep,
@@ -106,17 +108,21 @@ class CORE_EXPORT SVGSMILElement : public SVGElement {
   SMILTime SimpleDuration() const;
 
   void UpdateInterval(SMILTime presentation_time);
-  enum EventDispatchMask {
-    kDispatchNoEvent = 0,
-    kDispatchBeginEvent = 1u << 0,
-    kDispatchRepeatEvent = 1u << 1,
-    kDispatchEndEvent = 1u << 2,
+
+  enum class EventDispatch {
+    kBeginEvent,
+    kRepeatEvent,
+    kEndEvent,
   };
-  EventDispatchMask UpdateActiveState(SMILTime presentation_time,
-                                      bool skip_repeat);
-  EventDispatchMask ComputeSeekEvents(
+  using EventDispatchSet = base::EnumSet<EventDispatch,
+                                         EventDispatch::kBeginEvent,
+                                         EventDispatch::kEndEvent>;
+
+  EventDispatchSet UpdateActiveState(SMILTime presentation_time,
+                                     bool skip_repeat);
+  EventDispatchSet ComputeSeekEvents(
       const SMILInterval& starting_interval) const;
-  void DispatchEvents(EventDispatchMask);
+  void DispatchEvents(EventDispatchSet);
   void UpdateProgressState(SMILTime presentation_time);
   bool IsHigherPriorityThan(const SVGSMILElement* other,
                             SMILTime presentation_time) const;
@@ -126,7 +132,7 @@ class CORE_EXPORT SVGSMILElement : public SVGElement {
                                    IncludeRepeats) const;
   SMILTime NextProgressTime(SMILTime elapsed) const;
 
-  void Reset();
+  void Reset(SMILTime presentation_time, SMILTime rewind_target);
 
   static SMILTime ParseClockValue(const StringView&);
   static SMILTime ParseOffsetValue(const StringView&);
@@ -184,6 +190,8 @@ class CORE_EXPORT SVGSMILElement : public SVGElement {
   void ClearConditions();
 
   void StartedActiveInterval();
+  void PruneDynamicInstanceTimesOnTimelineRewind(SMILTime presentation_time,
+                                                 SMILTime rewind_target);
   void PruneOldInstanceTimes(SMILInstanceTimeList& instance_times);
 
   bool LayoutObjectIsNeeded(const DisplayStyle&) const override {

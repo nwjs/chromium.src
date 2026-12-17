@@ -97,8 +97,7 @@ class MockAutofillPopupController : public AutofillPopupController {
                std::vector<Suggestion>,
                AutofillSuggestionTriggerSource,
                AutoselectFirstSuggestion,
-               AutofillSuggestionsIgnoreFocusLoss,
-               std::u16string),
+               AutofillSuggestionsIgnoreFocusLoss),
               (override));
   MOCK_METHOD(std::optional<AutofillSuggestionController::UiSessionId>,
               GetUiSessionId,
@@ -140,7 +139,6 @@ class MockAutofillPopupController : public AutofillPopupController {
               IsViewVisibilityAcceptingThresholdEnabled,
               (),
               (const, override));
-  MOCK_METHOD(bool, IsSearching, (), (const, override));
 
   void set_suggestions(const std::vector<SuggestionType>& ids) {
     suggestions_.clear();

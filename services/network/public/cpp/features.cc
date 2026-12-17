@@ -105,18 +105,8 @@ BASE_FEATURE_PARAM(bool,
                    /*name=*/"SplitMaskedDomainList",
                    /*default_value=*/false);
 
-// If this feature is enabled, the mDNS responder service responds to queries
-// for TXT records associated with
-// "Generated-Names._mdns_name_generator._udp.local" with a list of generated
-// mDNS names (random UUIDs) in the TXT record data.
-BASE_FEATURE(kMdnsResponderGeneratedNameListing,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Treat ORB blocked responses to script-initiated fetches as errors too.
-// Complements ORB v0.2, which exempts script-initiated fetches.
-// Implementing ORB in Chromium is tracked in https://crbug.com/1178928
-BASE_FEATURE(kOpaqueResponseBlockingErrorsForAllFetches,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+// Controls whether ORB content sniffers use the Rust implementation.
+BASE_FEATURE(kOrbSniffersInRust, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enable support for ACCEPT_CH H2/3 frame as part of Client Hint Reliability.
 // See:
@@ -173,12 +163,6 @@ BASE_FEATURE_PARAM(bool,
 BASE_FEATURE(kCorsNonWildcardRequestHeadersSupport,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// When enabled, CORS preflight cache keys take the tainted origin flag into
-// account (using an opaque / null origin), preventing tainted preflight
-// results from satisfying untainted requests.
-BASE_FEATURE(kCorsPreflightCacheKeyTaintedOrigin,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 // When enabled, the network service will disallow treating 'Intervention' as a
 // CORS-safelisted header, aligning with the WHATWG Fetch specification.
 BASE_FEATURE(kDisallowInterventionInCorsSafelistedHeaders,
@@ -187,20 +171,6 @@ BASE_FEATURE(kDisallowInterventionInCorsSafelistedHeaders,
 // Do not send TLS client certificates in CORS preflight. Omit all client certs
 // and continue the handshake without sending one if requested.
 BASE_FEATURE(kOmitCorsClientCert, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Enables support for the `Variants` response header and reduce
-// accept-language. https://github.com/Tanych/accept-language
-BASE_FEATURE(kReduceAcceptLanguage, base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE_PARAM(base::TimeDelta,
-                   kReduceAcceptLanguageCacheDuration,
-                   &kReduceAcceptLanguage,
-                   "reduce-accept-language-cache-duration",
-                   base::Days(30));
-
-// Enables support for the `Variants` response header and reduce
-// Accept-Language HTTP header only.
-BASE_FEATURE(kReduceAcceptLanguageHTTP, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enables Local Network Access checks.
 // Blocks local network requests without user permission to prevent exploitation
@@ -540,8 +510,6 @@ BASE_FEATURE(kDirectSocketsUdpSendRequireMulticastPermissionPolicy,
 BASE_FEATURE(kBrowserInitiatedFileUploadValidation,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-BASE_FEATURE(kSafeRevalidation, base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kBindURLLoaderFactoryToHighPriorityTaskRunner,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -569,5 +537,14 @@ BASE_FEATURE_PARAM(std::string,
                    &kDnsHostMappingExperiment,
                    /*name=*/"rules",
                    /*default_value=*/"");
+BASE_FEATURE(kSocketLayerNetworkThrottling, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kClearPartitionedCookiesOnExitByTopLevelSite,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kEnforceStorageAccessApiRestrictions,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kStageNetToMojoBuffer, base::FEATURE_ENABLED_BY_DEFAULT);
 
 }  // namespace network::features

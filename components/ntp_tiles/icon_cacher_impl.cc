@@ -188,7 +188,7 @@ IconCacherImpl::MaybeProvideDefaultIcon(
           base::BindOnce(&IconCacherImpl::SaveAndNotifyDefaultIconForSite,
                          weak_ptr_factory_.GetWeakPtr(), site,
                          std::move(preliminary_icon_available))));
-  image_fetcher_->GetImageDecoder()->DecodeImage(
+  image_fetcher_->GetImageDecoder()->DecodeImageFromString(
       std::string(ui::ResourceBundle::GetSharedInstance().GetRawDataResource(
           site.default_icon_resource)),
       gfx::Size(kDesiredFrameSize, kDesiredFrameSize), data_decoder_.get(),
@@ -238,6 +238,7 @@ void IconCacherImpl::OnGetLargeIconOrFallbackStyleFinished(
             "particular page and history sync is enabled."
           data: "Page URL and desired icon size."
           destination: GOOGLE_OWNED_SERVICE
+          legacy_api_url: "https://t0.gstatic.com/faviconV2"
         }
         policy {
           cookies_allowed: NO

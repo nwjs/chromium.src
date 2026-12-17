@@ -24,6 +24,12 @@ void OmniboxEverywherePageHandler::ShowContextActionMenu(
   }
 }
 
+void OmniboxEverywherePageHandler::OpenFileUploadDialog(bool is_image) {
+  if (web_ui_controller_) {
+    web_ui_controller_->OpenFileUploadDialog(is_image);
+  }
+}
+
 void OmniboxEverywherePageHandler::ShowOverflowMenu(
     const gfx::Rect& anchor_rect,
     ui::mojom::MenuSourceType source_type) {
@@ -41,6 +47,12 @@ void OmniboxEverywherePageHandler::SetIsComposebox(bool is_composebox) {
 void OmniboxEverywherePageHandler::OnDismissMostVisited() {
   if (web_ui_controller_) {
     web_ui_controller_->OnDismissMostVisited();
+  }
+}
+
+void OmniboxEverywherePageHandler::OnLensSearchClicked() {
+  if (web_ui_controller_) {
+    web_ui_controller_->OnLensSearchClicked();
   }
 }
 

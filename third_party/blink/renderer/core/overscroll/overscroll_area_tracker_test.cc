@@ -4,39 +4,62 @@
 
 #include "third_party/blink/renderer/core/overscroll/overscroll_area_tracker.h"
 
+#include <utility>
+
+#include "base/functional/callback.h"
+#include "base/test/bind.h"
+#include "base/test/gtest_util.h"
 #include "base/test/scoped_feature_list.h"
 #include "cc/input/scroll_snap_data.h"
 #include "third_party/blink/public/mojom/frame/user_activation_notification_type.mojom-blink.h"
 #include "third_party/blink/public/mojom/scroll/scroll_enums.mojom-blink.h"
+#include "third_party/blink/public/web/web_script_source.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_pointer_event_init.h"
+#include "third_party/blink/renderer/core/css/css_default_style_sheets.h"
 #include "third_party/blink/renderer/core/css/properties/longhands.h"
 #include "third_party/blink/renderer/core/css/selector_checker.h"
 #include "third_party/blink/renderer/core/css/style_change_reason.h"
+#include "third_party/blink/renderer/core/css/style_engine.h"
 #include "third_party/blink/renderer/core/css/style_recalc_context.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/dom_token_list.h"
 #include "third_party/blink/renderer/core/dom/events/event.h"
+#include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
 #include "third_party/blink/renderer/core/dom/indexed_pseudo_element.h"
+#include "third_party/blink/renderer/core/dom/shadow_root.h"
+#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_in_progress_scope.h"
 #include "third_party/blink/renderer/core/event_type_names.h"
 #include "third_party/blink/renderer/core/events/pointer_event.h"
+#include "third_party/blink/renderer/core/exported/web_view_impl.h"
+#include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
+#include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+#include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/frame/visual_viewport.h"
+#include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/fullscreen/fullscreen.h"
 #include "third_party/blink/renderer/core/geometry/dom_rect.h"
+#include "third_party/blink/renderer/core/html/forms/html_input_element.h"
 #include "third_party/blink/renderer/core/html/html_body_element.h"
+#include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/layout/layout_box.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
+#include "third_party/blink/renderer/core/loader/empty_clients.h"
+#include "third_party/blink/renderer/core/scroll/scrollable_area.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
 #include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
 #include "third_party/blink/renderer/core/testing/page_test_base.h"
+#include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/graphics/compositor_element_id.h"
 #include "third_party/blink/renderer/platform/graphics/paint/clip_paint_property_node.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+#include "third_party/blink/renderer/platform/testing/url_test_helpers.h"
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
 
 namespace blink {
@@ -649,7 +672,7 @@ TEST_F(OverscrollAreaTrackerTest, BackdropClickDismiss) {
         left: -50%;
         top: -50%;
       }
-      #menu::overscroll-backdrop {
+      #menu::backdrop {
         background-color: rgba(0,0,0,0.5);
       }
     </style>
@@ -678,7 +701,7 @@ TEST_F(OverscrollAreaTrackerTest, BackdropClickDismiss) {
 
   EXPECT_NE(scrollable_area->GetScrollOffset(), ScrollOffset());
 
-  PseudoElement* backdrop = menu->GetPseudoElement(kPseudoIdOverscrollBackdrop);
+  PseudoElement* backdrop = menu->GetPseudoElement(kPseudoIdBackdrop);
   ASSERT_TRUE(backdrop);
 
   PointerEventInit* init = PointerEventInit::Create();
@@ -893,42 +916,323 @@ TEST_F(OverscrollAreaTrackerPageTest, OverscrollRootScrollerPropertyTrees) {
     EXPECT_EQ(child->Parent(), parent);
   }
 
-  // In non-overlay, body's translation is chained through the
-  // overscroll-area-parents under the root scroller's ScrollTranslation.
+  // The overscroll-area-parents of body are fixed to the viewport, above the
+  // root scroller's ScrollTranslation. In non-overlay, the root scroller's
+  // ScrollTranslation, i.e. the whole document, is chained through them.
   HeapVector<Member<const TransformPaintPropertyNodeOrAlias>> transform_chain({
       body_props->ScrollTranslation(),
       body_props->ContentTranslation(),
+      body_props->PaintOffsetTranslation(),
+      view_props->ScrollTranslation(),
       bar_props->ScrollTranslation(),
       bar_props->ContentTranslation(),
       bar_props->PaintOffsetTranslation(),
       foo_props->ScrollTranslation(),
       foo_props->PaintOffsetTranslation(),
-      body_props->PaintOffsetTranslation(),
-      view_props->ScrollTranslation(),
+      view_props->PaintOffsetTranslation(),
   });
   for (wtf_size_t i = 1; i < transform_chain.size(); ++i) {
     const TransformPaintPropertyNodeOrAlias* child = transform_chain[i - 1];
     const TransformPaintPropertyNodeOrAlias* parent = transform_chain[i];
     EXPECT_EQ(child->UnaliasedParent(), parent);
   }
+  // The root scroller is not their scroll parent, since it is below them.
+  EXPECT_FALSE(
+      foo_props->PaintOffsetTranslation()->ScrollParentScrollTranslation());
+  EXPECT_FALSE(
+      bar_props->PaintOffsetTranslation()->ScrollParentScrollTranslation());
 
-  // Clip follows body's overscroll-area-parent hierarchy under the root
-  // scroller's OverflowClip.
-  HeapVector<Member<const ClipPaintPropertyNode>> clip_chain(
+  // The root scroller's OverflowClip doesn't move with the document, so it
+  // clips body and the overscroll-area-parents without being reparented.
+  HeapVector<Member<const ClipPaintPropertyNode>> clips(
       {body_props->OverflowClip(), bar_props->OverflowClip(),
-       foo_props->OverflowClip(), view_props->OverflowClip()});
-  HeapVector<Member<const TransformPaintPropertyNode>> clip_transform(
+       foo_props->OverflowClip()});
+  HeapVector<Member<const TransformPaintPropertyNode>> clip_transforms(
       {body_props->ContentTranslation(), bar_props->ContentTranslation(),
-       foo_props->PaintOffsetTranslation(),
-       view_props->PaintOffsetTranslation()});
-  for (wtf_size_t i = 0; i < clip_chain.size(); ++i) {
-    EXPECT_EQ(&clip_chain[i]->LocalTransformSpace(), clip_transform[i]);
-    if (i > 0) {
-      const ClipPaintPropertyNode* child = clip_chain[i - 1];
-      const ClipPaintPropertyNode* parent = clip_chain[i];
-      EXPECT_EQ(child->UnaliasedParent(), parent);
-    }
+       foo_props->PaintOffsetTranslation()});
+  for (wtf_size_t i = 0; i < clips.size(); ++i) {
+    EXPECT_EQ(&clips[i]->LocalTransformSpace(), clip_transforms[i]);
+    EXPECT_EQ(clips[i]->UnaliasedParent(), view_props->OverflowClip());
   }
+  EXPECT_EQ(&view_props->OverflowClip()->LocalTransformSpace(),
+            view_props->PaintOffsetTranslation());
+}
+
+// The overscroll-area-parents of an overlay body are fixed to the viewport, as
+// siblings of the root scroller's ScrollTranslation.
+TEST_F(OverscrollAreaTrackerPageTest,
+       OverscrollRootScrollerOverlayPropertyTrees) {
+  GetDocument().body()->SetAttributeWithoutValidation(
+      html_names::kOverscrollcontainerAttr, g_empty_atom);
+  GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <style>
+      body { overscroll-container-type: overlay; }
+    </style>
+    <div id="foo" overscrollarea></div>
+    <div id="bar" overscrollarea></div>
+    <button command="toggle-overscroll" commandfor="foo"></button>
+    <button command="toggle-overscroll" commandfor="bar"></button>
+    <div style="height: 2000px"></div>
+  )HTML");
+
+  UpdateAllLifecyclePhasesForTest();
+  Element* body = GetDocument().body();
+  PseudoElement* foo =
+      GetElementById("foo")->GetPseudoElement(kPseudoIdOverscrollAreaParent);
+  PseudoElement* bar =
+      GetElementById("bar")->GetPseudoElement(kPseudoIdOverscrollAreaParent);
+  ASSERT_TRUE(foo);
+  ASSERT_TRUE(bar);
+
+  const ObjectPaintProperties* view_props =
+      GetDocument().GetLayoutView()->FirstFragment().PaintProperties();
+  const ObjectPaintProperties* body_props =
+      body->GetLayoutObject()->FirstFragment().PaintProperties();
+  const ObjectPaintProperties* bar_props =
+      bar->GetLayoutObject()->FirstFragment().PaintProperties();
+  const ObjectPaintProperties* foo_props =
+      foo->GetLayoutObject()->FirstFragment().PaintProperties();
+
+  HeapVector<Member<const ScrollPaintPropertyNode>> scroll_chain(
+      {body_props->Scroll(), view_props->Scroll(), bar_props->Scroll(),
+       foo_props->Scroll(),
+       GetDocument().View()->GetPage()->GetVisualViewport().GetScrollNode()});
+  for (wtf_size_t i = 1; i < scroll_chain.size(); ++i) {
+    EXPECT_EQ(scroll_chain[i - 1]->Parent(), scroll_chain[i]);
+  }
+
+  EXPECT_EQ(view_props->ScrollTranslation()->UnaliasedParent(),
+            view_props->PaintOffsetTranslation());
+  EXPECT_EQ(body_props->PaintOffsetTranslation()->UnaliasedParent(),
+            view_props->ScrollTranslation());
+  for (const ObjectPaintProperties* area_parent_props :
+       {foo_props, bar_props}) {
+    EXPECT_EQ(area_parent_props->PaintOffsetTranslation()->UnaliasedParent(),
+              view_props->PaintOffsetTranslation());
+    EXPECT_EQ(area_parent_props->OverflowClip()->UnaliasedParent(),
+              view_props->OverflowClip());
+  }
+}
+
+// The overscroll-area-parents of body are sized and positioned like
+// fixed-position elements, so they open into the viewport however far the
+// document is scrolled.
+TEST_F(OverscrollAreaTrackerPageTest, BodyOverscrollAreaParentsFixedToView) {
+  GetDocument().body()->SetAttributeWithoutValidation(
+      html_names::kOverscrollcontainerAttr, g_empty_atom);
+  GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <style>
+      #menu { width: 100px; height: 100%; right: 100%; }
+    </style>
+    <div id="menu" overscrollarea></div>
+    <button command="toggle-overscroll" commandfor="menu"></button>
+    <div id="content" style="height: 2000px"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  LayoutView* view = GetDocument().GetLayoutView();
+  const LayoutBox* body_box = GetDocument().body()->GetLayoutBox();
+  ASSERT_TRUE(body_box->IsOverscrollContainer());
+  EXPECT_FALSE(body_box->ShouldApplyLayoutContainment());
+  EXPECT_FALSE(body_box->CanContainFixedPositionObjects());
+  EXPECT_EQ(GetDocument().ViewportDefiningElement(), GetDocument().body());
+
+  Element* menu = GetElementById("menu");
+  const LayoutObject* area_parent =
+      menu->GetPseudoElement(kPseudoIdOverscrollAreaParent)->GetLayoutObject();
+  ASSERT_TRUE(area_parent);
+  EXPECT_TRUE(area_parent->IsFixedPositioned());
+  EXPECT_EQ(area_parent->Container(), view);
+
+  const double viewport_height = GetDocument().domWindow()->innerHeight();
+  DOMRect* rect = menu->GetBoundingClientRect();
+  EXPECT_EQ(rect->right(), 0);
+  EXPECT_EQ(rect->top(), 0);
+  EXPECT_EQ(rect->height(), viewport_height);
+
+  GetDocument().View()->LayoutViewport()->SetScrollOffset(
+      ScrollOffset(0, 500), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_EQ(GetDocument().domWindow()->scrollY(), 500);
+  rect = menu->GetBoundingClientRect();
+  EXPECT_EQ(rect->right(), 0);
+  EXPECT_EQ(rect->top(), 0);
+  EXPECT_EQ(rect->height(), viewport_height);
+
+  // Non-body overscroll containers force layout containment, so they contain
+  // their overscroll-area-parents.
+  GetElementById("content")->SetAttributeWithoutValidation(
+      html_names::kOverscrollcontainerAttr, g_empty_atom);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(GetElementById("content")
+                  ->GetLayoutObject()
+                  ->ShouldApplyLayoutContainment());
+  EXPECT_TRUE(GetElementById("content")
+                  ->GetLayoutObject()
+                  ->CanContainFixedPositionObjects());
+
+  // When <body> propagates its overflow to the viewport (<html> has visible
+  // overflow), the root scroller still scrolls it, so layout containment is not
+  // forced and OverscrollAreasReparentView() stays true.
+  GetDocument().body()->SetInlineStyleProperty(CSSPropertyID::kOverflow,
+                                               "auto");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(
+      GetDocument().body()->GetLayoutObject()->OverscrollAreasReparentView());
+  EXPECT_FALSE(
+      GetDocument().body()->GetLayoutObject()->ShouldApplyLayoutContainment());
+  EXPECT_FALSE(GetDocument()
+                   .body()
+                   ->GetLayoutObject()
+                   ->CanContainFixedPositionObjects());
+
+  // When <html> also has non-visible overflow, <body> becomes its own scroll
+  // container rather than delegating to the viewport, so it forces layout
+  // containment and contains its overscroll-area-parents.
+  GetDocument().documentElement()->SetInlineStyleProperty(
+      CSSPropertyID::kOverflow, "auto");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(
+      GetDocument().body()->GetLayoutObject()->OverscrollAreasReparentView());
+  EXPECT_TRUE(
+      GetDocument().body()->GetLayoutObject()->ShouldApplyLayoutContainment());
+  EXPECT_TRUE(GetDocument()
+                  .body()
+                  ->GetLayoutObject()
+                  ->CanContainFixedPositionObjects());
+  EXPECT_EQ(menu->GetPseudoElement(kPseudoIdOverscrollAreaParent)
+                ->GetLayoutObject()
+                ->Container(),
+            GetDocument().body()->GetLayoutObject());
+
+  // Restoring <html>'s visible overflow returns <body> to root-scrolled mode.
+  GetDocument().documentElement()->RemoveInlineStyleProperty(
+      CSSPropertyID::kOverflow);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(
+      GetDocument().body()->GetLayoutObject()->OverscrollAreasReparentView());
+  EXPECT_FALSE(
+      GetDocument().body()->GetLayoutObject()->ShouldApplyLayoutContainment());
+  EXPECT_EQ(menu->GetPseudoElement(kPseudoIdOverscrollAreaParent)
+                ->GetLayoutObject()
+                ->Container(),
+            view);
+
+  // A fixed-positioned <body> is not moved by the root scroller, so it also
+  // forces layout containment and contains its overscroll-area-parents.
+  GetDocument().body()->RemoveInlineStyleProperty(CSSPropertyID::kOverflow);
+  GetDocument().body()->SetInlineStyleProperty(CSSPropertyID::kPosition,
+                                               "fixed");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(
+      GetDocument().body()->GetLayoutObject()->OverscrollAreasReparentView());
+  EXPECT_TRUE(
+      GetDocument().body()->GetLayoutObject()->ShouldApplyLayoutContainment());
+  EXPECT_TRUE(GetDocument()
+                  .body()
+                  ->GetLayoutObject()
+                  ->CanContainFixedPositionObjects());
+  EXPECT_EQ(menu->GetPseudoElement(kPseudoIdOverscrollAreaParent)
+                ->GetLayoutObject()
+                ->Container(),
+            GetDocument().body()->GetLayoutObject());
+
+  // Author `contain: layout` on a non-scrollable <body> prevents it from
+  // propagating overflow to the viewport and contains its
+  // overscroll-area-parents on <body>.
+  GetDocument().body()->RemoveInlineStyleProperty(CSSPropertyID::kPosition);
+  GetDocument().body()->SetInlineStyleProperty(CSSPropertyID::kContain,
+                                               "layout");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(
+      GetDocument().body()->GetLayoutObject()->OverscrollAreasReparentView());
+  EXPECT_TRUE(
+      GetDocument().body()->GetLayoutObject()->ShouldApplyLayoutContainment());
+  EXPECT_TRUE(GetDocument()
+                  .body()
+                  ->GetLayoutObject()
+                  ->CanContainFixedPositionObjects());
+  EXPECT_EQ(menu->GetPseudoElement(kPseudoIdOverscrollAreaParent)
+                ->GetLayoutObject()
+                ->Container(),
+            GetDocument().body()->GetLayoutObject());
+
+  // When an ancestor (<html>) establishes a fixed-position containing block,
+  // body's overscroll-area-parents are contained by <html> without creating a
+  // clip or transform cycle.
+  GetDocument().body()->RemoveInlineStyleProperty(CSSPropertyID::kContain);
+  GetDocument().documentElement()->SetInlineStyleProperty(
+      CSSPropertyID::kTransform, "translateX(0)");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(menu->GetPseudoElement(kPseudoIdOverscrollAreaParent)
+                ->GetLayoutObject()
+                ->Container(),
+            GetDocument().documentElement()->GetLayoutObject());
+}
+
+// Mixing inline and block children in <body overscrollcontainer> wraps the
+// out-of-flow ::-internal-overscroll-area-parent in an anonymous block while
+// its ContainingBox() is LayoutView; verify coordinate mapping and paint
+// property updates still resolve <body> as its overscroll container.
+TEST_F(OverscrollAreaTrackerPageTest,
+       BodyOverscrollAreaParentWithMixedInlineAndBlockChildren) {
+  GetDocument().body()->SetAttributeWithoutValidation(
+      html_names::kOverscrollcontainerAttr, g_empty_atom);
+  GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <style>
+      .area { width: 100px; height: 100px; right: 100%; }
+    </style>
+    Inline text before block child
+    <div id="first" class="area" overscrollarea></div>
+    <div id="second" class="area" overscrollarea></div>
+    <button id="btn1" command="toggle-overscroll" commandfor="first"></button>
+    <button id="btn2" command="toggle-overscroll" commandfor="second"></button>
+    <div style="height: 2000px">Block child</div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  LayoutObject* first_parent =
+      GetElementById("first")
+          ->GetPseudoElement(kPseudoIdOverscrollAreaParent)
+          ->GetLayoutObject();
+  LayoutObject* second_parent =
+      GetElementById("second")
+          ->GetPseudoElement(kPseudoIdOverscrollAreaParent)
+          ->GetLayoutObject();
+  ASSERT_TRUE(first_parent);
+  ASSERT_TRUE(second_parent);
+  EXPECT_TRUE(first_parent->Parent()->IsAnonymous());
+  EXPECT_EQ(first_parent->ContainingBox(), GetDocument().GetLayoutView());
+
+  To<LayoutBox>(first_parent)
+      ->GetScrollableArea()
+      ->SetScrollOffset(ScrollOffset(-100, 0),
+                        mojom::blink::ScrollType::kProgrammatic,
+                        cc::ScrollSourceType::kNone);
+  second_parent->SetNeedsPaintPropertyUpdate();
+  UpdateAllLifecyclePhasesForTest();
+
+  // Opening the first non-overlay area shifts the second area by 100px.
+  EXPECT_EQ(GetElementById("second")->GetBoundingClientRect()->left(), 0);
+
+  // When <html> has non-visible overflow, <body> forces layout containment and
+  // becomes the containing block of its overscroll-area-parents; verify the
+  // second area's offset is still shifted once (not double-counted).
+  GetDocument().documentElement()->SetInlineStyleProperty(
+      CSSPropertyID::kOverflow, "auto");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(second_parent->ContainingBox(),
+            GetDocument().body()->GetLayoutBox());
+  To<LayoutBox>(first_parent)
+      ->GetScrollableArea()
+      ->SetScrollOffset(ScrollOffset(-100, 0),
+                        mojom::blink::ScrollType::kProgrammatic,
+                        cc::ScrollSourceType::kNone);
+  second_parent->SetNeedsPaintPropertyUpdate();
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(GetElementById("second")->GetBoundingClientRect()->left(),
+            GetDocument().body()->GetBoundingClientRect()->left());
 }
 
 TEST_F(OverscrollAreaTrackerPageTest, OverscrollOverlayPropertyTrees) {
@@ -1021,7 +1325,8 @@ TEST_F(OverscrollAreaTrackerPageTest, OverscrollPseudoElementStyles) {
       .scroller {
         overflow: auto;
       }
-      .smooth {
+      .custom-scroll {
+        scroll-axis-lock: none;
         scroll-behavior: smooth;
       }
     </style>
@@ -1029,7 +1334,7 @@ TEST_F(OverscrollAreaTrackerPageTest, OverscrollPseudoElementStyles) {
       <div id="foo" overscrollarea></div>
     </div>
     <div id="scroller2" class="scroller" overscrollcontainer>
-      <div id="bar" class="smooth" overscrollarea></div>
+      <div id="bar" class="custom-scroll" overscrollarea></div>
     </div>
     <button command="toggle-overscroll" commandfor="foo"></button>
     <button command="toggle-overscroll" commandfor="bar"></button>
@@ -1049,12 +1354,17 @@ TEST_F(OverscrollAreaTrackerPageTest, OverscrollPseudoElementStyles) {
             overscroll_parent_foo->GetComputedStyle()->OverflowY());
   EXPECT_EQ(EScrollbarWidth::kNone,
             overscroll_parent_foo->GetComputedStyle()->ScrollbarWidth());
+  EXPECT_EQ(EScrollAxisLock::kAuto,
+            overscroll_parent_foo->GetComputedStyle()->ScrollAxisLock());
   EXPECT_EQ(mojom::ScrollBehavior::kAuto,
             overscroll_parent_foo->GetComputedStyle()->GetScrollBehavior());
 
-  // Computed scroll-behavior inherits scroll-behavior from the scroller.
+  // Computed scroll-axis-lock and scroll-behavior inherit from the overscroll
+  // area.
   PseudoElement* overscroll_parent_bar =
       GetElementById("bar")->GetPseudoElement(kPseudoIdOverscrollAreaParent);
+  EXPECT_EQ(EScrollAxisLock::kNone,
+            overscroll_parent_bar->GetComputedStyle()->ScrollAxisLock());
   EXPECT_EQ(mojom::ScrollBehavior::kSmooth,
             overscroll_parent_bar->GetComputedStyle()->GetScrollBehavior());
 }
@@ -1498,13 +1808,15 @@ TEST_F(OverscrollAreaTrackerPageTest, StyleRecalcContextContainerChild) {
       StyleRecalcContext::FromAncestors(*area).is_overscroll_container_child);
 }
 
-// The UA style sheet is parsed once per process, so a container can have a
-// non-none overscroll container type even though the feature is disabled for
-// its document. Such a container must not cause any area registration.
+// The UA style sheet unconditionally sets -internal-overscroll-container on
+// [overscrollcontainer]. Verify that when the feature is disabled for a
+// document, neither overscroll container style/containment nor area
+// registration or area style adjustment takes effect.
 TEST_F(OverscrollAreaTrackerPageTest,
        StyleRecalcContextContainerChildFeatureDisabled) {
   ScopedOverscrollAreasForTest disabled(false);
   SetBodyInnerHTML(R"HTML(
+    <style>#area::backdrop { display: block; }</style>
     <div id="container" overscrollcontainer>
       <div id="area" overscrollarea></div>
     </div>
@@ -1513,15 +1825,162 @@ TEST_F(OverscrollAreaTrackerPageTest,
   Element* container = GetElementById("container");
   Element* area = GetElementById("area");
 
-  // The UA sheet was parsed with the feature enabled by the fixture.
-  ASSERT_NE(container->GetComputedStyle()->EffectiveOverscrollContainerType(),
+  EXPECT_EQ(container->GetComputedStyle()->EffectiveOverscrollContainerType(),
             EOverscrollContainerType::kNone);
+  EXPECT_FALSE(container->GetComputedStyle()->ContainsLayout());
+  EXPECT_FALSE(container->GetLayoutObject()->IsOverscrollContainer());
 
   EXPECT_FALSE(
       StyleRecalcContext::FromAncestors(*area).is_overscroll_container_child);
   EXPECT_FALSE(area->IsValidOverscrollArea());
+  EXPECT_EQ(area->GetComputedStyle()->GetPosition(), EPosition::kStatic);
+  EXPECT_FALSE(area->GetComputedStyle()->IsInert());
   EXPECT_FALSE(container->GetOverscrollAreaTracker());
-  EXPECT_FALSE(area->GetPseudoElement(kPseudoIdOverscrollBackdrop));
+  EXPECT_FALSE(area->GetPseudoElement(kPseudoIdBackdrop));
+}
+
+// Verify MatchedPropertiesCache does not reuse post-adjustment
+// [overscrollcontainer] or [overscrollarea] styles across runtime feature /
+// Origin Trial state changes within the same document.
+TEST_F(OverscrollAreaTrackerPageTest,
+       FeatureToggleDoesNotReuseCachedContainerOrAreaStyle) {
+  static constexpr char kMarkup[] = R"HTML(
+    <div id="container" overscrollcontainer>
+      <div id="area" overscrollarea></div>
+    </div>
+    <button command="toggle-overscroll" commandfor="area"></button>
+  )HTML";
+
+  {
+    ScopedOverscrollAreasForTest disabled(false);
+    SetBodyInnerHTML(kMarkup);
+    Element* container = GetElementById("container");
+    Element* area = GetElementById("area");
+    EXPECT_EQ(container->GetComputedStyle()->EffectiveOverscrollContainerType(),
+              EOverscrollContainerType::kNone);
+    EXPECT_FALSE(container->GetComputedStyle()->ContainsLayout());
+    EXPECT_FALSE(area->IsValidOverscrollArea());
+    EXPECT_EQ(area->GetComputedStyle()->GetPosition(), EPosition::kStatic);
+    EXPECT_FALSE(area->GetComputedStyle()->IsInert());
+  }
+
+  SetBodyInnerHTML(kMarkup);
+  {
+    Element* container = GetElementById("container");
+    Element* area = GetElementById("area");
+    EXPECT_EQ(container->GetComputedStyle()->EffectiveOverscrollContainerType(),
+              EOverscrollContainerType::kAuto);
+    EXPECT_TRUE(container->GetComputedStyle()->ContainsLayout());
+    EXPECT_TRUE(area->IsValidOverscrollArea());
+    EXPECT_EQ(area->GetComputedStyle()->GetPosition(), EPosition::kAbsolute);
+    EXPECT_TRUE(area->GetComputedStyle()->IsInert());
+  }
+
+  SetBodyInnerHTML("");
+  {
+    ScopedOverscrollAreasForTest disabled(false);
+    SetBodyInnerHTML(kMarkup);
+    Element* container = GetElementById("container");
+    Element* area = GetElementById("area");
+    EXPECT_EQ(container->GetComputedStyle()->EffectiveOverscrollContainerType(),
+              EOverscrollContainerType::kNone);
+    EXPECT_FALSE(container->GetComputedStyle()->ContainsLayout());
+    EXPECT_FALSE(area->IsValidOverscrollArea());
+    EXPECT_EQ(area->GetComputedStyle()->GetPosition(), EPosition::kStatic);
+    EXPECT_FALSE(area->GetComputedStyle()->IsInert());
+  }
+}
+
+// When OverscrollAreas is enabled via Origin Trial, the UA style sheet was
+// already parsed with the runtime flag disabled. Verify that the UA
+// [overscrollcontainer] and ::backdrop rules (:overscroll-closed /
+// :overscroll-open) are preserved and both container and area receive the
+// expected styles.
+TEST_F(OverscrollAreaTrackerPageTest,
+       BackdropUAStyleWhenUASheetParsedWithFeatureDisabled) {
+  CSSDefaultStyleSheets::TestingScope ua_style_sheets_scope;
+  {
+    ScopedOverscrollAreasForTest disabled(false);
+    // Destroying TestingScope calls CSSDefaultStyleSheets::Reset() while the
+    // feature flag is disabled.
+    {
+      CSSDefaultStyleSheets::TestingScope reset_with_feature_disabled;
+    }
+
+    SetBodyInnerHTML(R"HTML(
+      <div id="probe_container" overscrollcontainer>
+        <div id="probe_area" overscrollarea></div>
+      </div>
+      <button command="toggle-overscroll" commandfor="probe_area"></button>
+    )HTML");
+    Element* probe_container = GetElementById("probe_container");
+    Element* probe_area = GetElementById("probe_area");
+    EXPECT_EQ(
+        probe_container->GetComputedStyle()->EffectiveOverscrollContainerType(),
+        EOverscrollContainerType::kNone);
+    EXPECT_FALSE(probe_container->GetComputedStyle()->ContainsLayout());
+    EXPECT_FALSE(probe_area->IsValidOverscrollArea());
+    EXPECT_EQ(probe_area->GetComputedStyle()->GetPosition(),
+              EPosition::kStatic);
+    EXPECT_FALSE(probe_area->GetComputedStyle()->IsInert());
+
+    DummyExceptionStateForTesting closed_exception;
+    GetDocument().QuerySelector(AtomicString(":overscroll-closed"),
+                                closed_exception);
+    EXPECT_TRUE(closed_exception.HadException());
+
+    DummyExceptionStateForTesting open_exception;
+    GetDocument().QuerySelector(AtomicString(":overscroll-open"),
+                                open_exception);
+    EXPECT_TRUE(open_exception.HadException());
+  }
+
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #container {
+        width: 200px;
+        height: 200px;
+        overflow: auto;
+      }
+      #area {
+        width: 100%;
+        height: 100%;
+        right: 100%;
+      }
+      #content {
+        height: 600px;
+      }
+    </style>
+    <div id="container" overscrollcontainer>
+      <div id="area" overscrollarea></div>
+      <div id="content"></div>
+    </div>
+    <button command="toggle-overscroll" commandfor="area"></button>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* container = GetElementById("container");
+  Element* area = GetElementById("area");
+  ASSERT_TRUE(container);
+  ASSERT_TRUE(area);
+  EXPECT_EQ(container->GetComputedStyle()->EffectiveOverscrollContainerType(),
+            EOverscrollContainerType::kAuto);
+  EXPECT_TRUE(container->GetComputedStyle()->ContainsLayout());
+  EXPECT_TRUE(area->IsValidOverscrollArea());
+  EXPECT_EQ(area->GetComputedStyle()->GetPosition(), EPosition::kAbsolute);
+  EXPECT_TRUE(area->GetComputedStyle()->IsInert());
+  EXPECT_FALSE(area->GetPseudoElement(kPseudoIdBackdrop));
+
+  auto* tracker = container->GetOverscrollAreaTracker();
+  ASSERT_TRUE(tracker);
+  tracker->OpenArea(area);
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_FALSE(area->GetComputedStyle()->IsInert());
+  PseudoElement* backdrop = area->GetPseudoElement(kPseudoIdBackdrop);
+  ASSERT_TRUE(backdrop);
+  EXPECT_EQ(backdrop->ComputedStyleRef().Display(), EDisplay::kBlock);
+  EXPECT_EQ(backdrop->ComputedStyleRef().GetPosition(), EPosition::kAbsolute);
 }
 
 TEST_F(OverscrollAreaTrackerPageTest, OverscrollContainerSubtreeTracking) {
@@ -1787,6 +2246,927 @@ TEST_F(OverscrollAreaTrackerPageTest, OpenOverscrollAreaLayoutDetach) {
     UpdateAllLifecyclePhasesForTest();
     EXPECT_EQ(state(), kClosed);
   }
+}
+
+TEST_F(OverscrollAreaTrackerPageTest, TallOverscrollAreaSnapAndScroll) {
+  GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <style>
+      #container {
+        width: 200px;
+        height: 200px;
+      }
+      #menu {
+        width: 100px;
+        height: 600px;
+        right: 200px;
+        top: 0;
+      }
+      #sheet {
+        width: 200px;
+        height: 600px;
+        top: 200px;
+        left: 0;
+      }
+    </style>
+    <div id="container" overscrollcontainer>
+      <div id="menu" overscrollarea></div>
+      <div id="sheet" overscrollarea></div>
+      <div id="content"></div>
+    </div>
+    <button command="toggle-overscroll" commandfor="menu"></button>
+    <button command="toggle-overscroll" commandfor="sheet"></button>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* container = GetElementById("container");
+  Element* menu = GetElementById("menu");
+  Element* sheet = GetElementById("sheet");
+  ASSERT_TRUE(container);
+  ASSERT_TRUE(menu);
+  ASSERT_TRUE(sheet);
+
+  OverscrollAreaTracker* tracker = container->GetOverscrollAreaTracker();
+  ASSERT_TRUE(tracker);
+
+  // 1. Open the tall horizontal menu (100x600 positioned to the left of the
+  // 200x200 container). It should open horizontally to (-100, 0) and not
+  // scroll vertically or snap to the vertical middle (-100, 200).
+  tracker->OpenArea(menu);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(menu->MatchesOverscrollOpen());
+
+  PseudoElement* menu_parent =
+      menu->GetPseudoElement(kPseudoIdOverscrollAreaParent);
+  ASSERT_TRUE(menu_parent);
+  PaintLayerScrollableArea* menu_scrollable =
+      menu_parent->GetLayoutBox()->GetScrollableArea();
+  ASSERT_TRUE(menu_scrollable);
+  EXPECT_EQ(menu_scrollable->GetScrollOffset(), ScrollOffset(-100, 0));
+
+  // Scrolling vertically down and up inside the open tall menu should stay at
+  // the scrolled vertical offset without snapping back to the middle (y=200)
+  // or dismissing the menu (x=0).
+  menu_parent->scrollToForTesting(-100, 50);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(menu_scrollable->GetScrollOffset(), ScrollOffset(-100, 50));
+  EXPECT_TRUE(menu->MatchesOverscrollOpen());
+
+  menu_parent->scrollToForTesting(-100, 250);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(menu_scrollable->GetScrollOffset(), ScrollOffset(-100, 250));
+  EXPECT_TRUE(menu->MatchesOverscrollOpen());
+
+  // Simulate a directional upward scroll from y=200 by -50px.
+  std::unique_ptr<cc::SnapSelectionStrategy> up_strategy =
+      cc::SnapSelectionStrategy::CreateForDisplacement(
+          gfx::PointF(0, 200), gfx::Vector2dF(0, -50), false);
+  std::optional<gfx::PointF> snap_point =
+      menu_scrollable->GetSnapPositionAndSetTarget(*up_strategy);
+  ASSERT_TRUE(snap_point.has_value());
+  EXPECT_EQ(*snap_point, gfx::PointF(0, 150));
+
+  tracker->CloseArea(menu);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(menu->MatchesOverscrollOpen());
+
+  // 2. Open the tall vertical bottom sheet (200x600 positioned below the
+  // 200x200 container). It should open to (0, 200) where the top of the sheet
+  // meets the top of the container, not to the middle (0, 400) or bottom
+  // (0, 600).
+  tracker->OpenArea(sheet);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(sheet->MatchesOverscrollOpen());
+
+  PseudoElement* sheet_parent =
+      sheet->GetPseudoElement(kPseudoIdOverscrollAreaParent);
+  ASSERT_TRUE(sheet_parent);
+  PaintLayerScrollableArea* sheet_scrollable =
+      sheet_parent->GetLayoutBox()->GetScrollableArea();
+  ASSERT_TRUE(sheet_scrollable);
+  EXPECT_EQ(sheet_scrollable->GetScrollOffset(), ScrollOffset(0, 200));
+}
+
+TEST_F(OverscrollAreaTrackerPageTest,
+       MoveBeforeContainerSynchronouslyRemovesAreaParents) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #container {
+        width: 300px;
+        height: 200px;
+        overflow: clip;
+        position: relative;
+      }
+      .area {
+        position: absolute;
+        bottom: 100%;
+        width: 300px;
+        height: 100px;
+      }
+      .area::backdrop {
+        display: block;
+      }
+    </style>
+    <div id="container" overscrollcontainer>
+      <div id="menu0" class="area" overscrollarea></div>
+      <div id="menu1" class="area" overscrollarea></div>
+    </div>
+    <button command="toggle-overscroll" commandfor="menu0"></button>
+    <button command="toggle-overscroll" commandfor="menu1"></button>
+    <div id="elsewhere"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* container = GetElementById("container");
+  Element* elsewhere = GetElementById("elsewhere");
+  Element* menu0 = GetElementById("menu0");
+  Element* menu1 = GetElementById("menu1");
+
+  container->GetOverscrollAreaTracker()->OpenArea(menu1);
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(menu1->MatchesOverscrollOpen());
+  ASSERT_TRUE(menu0->GetPseudoElement(kPseudoIdOverscrollAreaParent));
+  ASSERT_TRUE(menu1->GetPseudoElement(kPseudoIdOverscrollAreaParent));
+  ASSERT_TRUE(menu1->GetPseudoElement(kPseudoIdBackdrop));
+
+  elsewhere->moveBefore(container, nullptr, ASSERT_NO_EXCEPTION);
+
+  // Removing the container via moveBefore() clears its tracked overscroll
+  // areas, so their ::-internal-overscroll-area-parent and ::backdrop
+  // pseudo-elements must be removed synchronously as well.
+  EXPECT_FALSE(menu0->GetOverscrollContainer());
+  EXPECT_FALSE(menu1->GetOverscrollContainer());
+  EXPECT_FALSE(menu0->GetPseudoElement(kPseudoIdOverscrollAreaParent));
+  EXPECT_FALSE(menu1->GetPseudoElement(kPseudoIdOverscrollAreaParent));
+  EXPECT_FALSE(menu0->GetPseudoElement(kPseudoIdBackdrop));
+  EXPECT_FALSE(menu1->GetPseudoElement(kPseudoIdBackdrop));
+
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(container->parentNode(), elsewhere);
+  EXPECT_EQ(menu0->GetOverscrollContainer(), container);
+  EXPECT_EQ(menu1->GetOverscrollContainer(), container);
+  EXPECT_TRUE(menu0->GetPseudoElement(kPseudoIdOverscrollAreaParent));
+  EXPECT_TRUE(menu1->GetPseudoElement(kPseudoIdOverscrollAreaParent));
+  EXPECT_FALSE(menu1->MatchesOverscrollOpen());
+}
+
+TEST_F(OverscrollAreaTrackerPageTest,
+       MoveBeforeAreaSynchronouslyRemovesAreaParent) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #container {
+        width: 300px;
+        height: 200px;
+        overflow: clip;
+        position: relative;
+      }
+      #menu {
+        position: absolute;
+        bottom: 100%;
+        width: 300px;
+        height: 100px;
+      }
+      #menu::backdrop {
+        display: block;
+      }
+    </style>
+    <div id="container" overscrollcontainer>
+      <div id="menu" overscrollarea>
+        <div id="child">hello</div>
+      </div>
+    </div>
+    <button command="toggle-overscroll" commandfor="menu"></button>
+    <div id="elsewhere"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* container = GetElementById("container");
+  Element* elsewhere = GetElementById("elsewhere");
+  Element* menu = GetElementById("menu");
+  Element* child = GetElementById("child");
+  ASSERT_EQ(menu->GetOverscrollContainer(), container);
+  ASSERT_TRUE(menu->GetPseudoElement(kPseudoIdOverscrollAreaParent));
+  ASSERT_TRUE(menu->GetPseudoElement(kPseudoIdBackdrop));
+
+  elsewhere->moveBefore(menu, nullptr, ASSERT_NO_EXCEPTION);
+
+  EXPECT_FALSE(menu->GetOverscrollContainer());
+  EXPECT_FALSE(menu->GetPseudoElement(kPseudoIdOverscrollAreaParent));
+  EXPECT_FALSE(menu->GetPseudoElement(kPseudoIdBackdrop));
+
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(menu->parentNode(), elsewhere);
+  EXPECT_FALSE(menu->GetOverscrollContainer());
+  EXPECT_FALSE(menu->GetPseudoElement(kPseudoIdOverscrollAreaParent));
+  EXPECT_FALSE(menu->GetPseudoElement(kPseudoIdBackdrop));
+  ASSERT_TRUE(menu->GetLayoutObject());
+  EXPECT_EQ(menu->GetLayoutObject()->Parent(), elsewhere->GetLayoutObject());
+  ASSERT_TRUE(child->GetLayoutObject());
+  EXPECT_EQ(child->GetLayoutObject()->Parent(), menu->GetLayoutObject());
+}
+
+TEST_F(OverscrollAreaTrackerPageTest,
+       ContentVisibilityHiddenAreaRemovalRemovesAreaParent) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #container {
+        width: 300px;
+        height: 200px;
+        overflow: clip;
+        position: relative;
+      }
+      #menu {
+        position: absolute;
+        bottom: 100%;
+        width: 300px;
+        height: 100px;
+      }
+    </style>
+    <div id="container" overscrollcontainer>
+      <div id="menu" overscrollarea>
+        <div id="child">hello</div>
+      </div>
+    </div>
+    <button command="toggle-overscroll" commandfor="menu"></button>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* container = GetElementById("container");
+  Element* menu = GetElementById("menu");
+  ASSERT_EQ(menu->GetOverscrollContainer(), container);
+  ASSERT_TRUE(menu->GetPseudoElement(kPseudoIdOverscrollAreaParent));
+
+  // Becoming display-locked while removing `overscrollarea` returns early from
+  // Element::RecalcStyle() before UpdatePseudoElement(). The area parent must
+  // still be removed synchronously when the overscroll container is cleared.
+  menu->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
+  menu->removeAttribute(html_names::kOverscrollareaAttr);
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_FALSE(menu->GetOverscrollContainer());
+  EXPECT_FALSE(menu->GetPseudoElement(kPseudoIdOverscrollAreaParent));
+  ASSERT_TRUE(menu->GetLayoutObject());
+  EXPECT_EQ(menu->GetLayoutObject()->Parent(), container->GetLayoutObject());
+}
+
+TEST_F(OverscrollAreaTrackerPageTest,
+       SizeContainerAreaRemovalRemovesAreaParent) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #container {
+        width: 300px;
+        height: 200px;
+        overflow: clip;
+        position: relative;
+      }
+      #menu {
+        position: absolute;
+        bottom: 100%;
+        width: 300px;
+        height: 100px;
+      }
+    </style>
+    <div id="container" overscrollcontainer>
+      <div id="menu" overscrollarea>
+        <div id="child">hello</div>
+      </div>
+    </div>
+    <button command="toggle-overscroll" commandfor="menu"></button>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* container = GetElementById("container");
+  Element* menu = GetElementById("menu");
+  Element* child = GetElementById("child");
+  ASSERT_EQ(menu->GetOverscrollContainer(), container);
+  ASSERT_TRUE(menu->GetPseudoElement(kPseudoIdOverscrollAreaParent));
+
+  // Becoming a size container while removing `overscrollarea` skips descendant
+  // style recalc before UpdatePseudoElement(). The area parent must still be
+  // removed synchronously when the overscroll container is cleared.
+  menu->SetInlineStyleProperty(CSSPropertyID::kContainerType, "size");
+  menu->removeAttribute(html_names::kOverscrollareaAttr);
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_FALSE(menu->GetOverscrollContainer());
+  EXPECT_FALSE(menu->GetPseudoElement(kPseudoIdOverscrollAreaParent));
+  ASSERT_TRUE(menu->GetLayoutObject());
+  EXPECT_EQ(menu->GetLayoutObject()->Parent(), container->GetLayoutObject());
+  ASSERT_TRUE(child->GetLayoutObject());
+  EXPECT_EQ(child->GetLayoutObject()->Parent(), menu->GetLayoutObject());
+}
+
+namespace {
+
+class DraggableRegionsChromeClient final : public EmptyChromeClient {
+ public:
+  bool SupportsDraggableRegions() override { return true; }
+
+  void DraggableRegionsChanged() override {
+    if (callback_) {
+      callback_.Run();
+    }
+  }
+
+  void SetDraggableRegionsChangedCallback(base::RepeatingClosure callback) {
+    callback_ = std::move(callback);
+  }
+
+ private:
+  base::RepeatingClosure callback_;
+};
+
+}  // namespace
+
+class OverscrollAreaTrackerReentrancyTest : public PageTestBase,
+                                            ScopedCSSScrollSnapTypePairForTest,
+                                            ScopedOverscrollAreasForTest,
+                                            ScopedCanvasDrawElementForTest {
+ public:
+  OverscrollAreaTrackerReentrancyTest()
+      : ScopedCSSScrollSnapTypePairForTest(true),
+        ScopedOverscrollAreasForTest(true),
+        ScopedCanvasDrawElementForTest(true) {}
+
+  void SetUp() override {
+    chrome_client_ = MakeGarbageCollected<DraggableRegionsChromeClient>();
+    SetupPageWithClients(chrome_client_);
+  }
+
+  void TearDown() override {
+    chrome_client_->SetDraggableRegionsChangedCallback({});
+    PageTestBase::TearDown();
+  }
+
+ protected:
+  // Sets up `#container` with four overscroll areas `[menu0, menu1, menu2,
+  // menu3]` (where `#menu1` is open and contains an `app-region: drag` child
+  // so scrolling `#menu1` closed in `CloseArea(menu1)` synchronously triggers
+  // `ChromeClient::DraggableRegionsChanged()`), plus `#container2`.
+  void SetUpReentrancyDOM() {
+    SetBodyInnerHTML(R"HTML(
+      <style>
+        #container, #container2 {
+          width: 300px;
+          height: 200px;
+          overflow: clip;
+          position: relative;
+        }
+        .area {
+          position: absolute;
+          bottom: 100%;
+          width: 300px;
+          height: 100px;
+        }
+        #menu1::backdrop {
+          display: block;
+          background: rgba(0, 128, 0, 0.5);
+        }
+        #drag {
+          width: 100px;
+          height: 30px;
+          app-region: drag;
+        }
+      </style>
+      <div id="container" overscrollcontainer>
+        <div id="menu0" class="area" overscrollarea></div>
+        <div id="menu1" class="area" overscrollarea>
+          <div id="drag">drag</div>
+        </div>
+        <div id="menu2" class="area" overscrollarea></div>
+        <div id="menu3" class="area" overscrollarea></div>
+        <div style="height: 200px"></div>
+      </div>
+      <div id="container2" overscrollcontainer>
+        <div style="height: 200px"></div>
+      </div>
+      <button command="toggle-overscroll" commandfor="menu0"></button>
+      <button command="toggle-overscroll" commandfor="menu1"></button>
+      <button command="toggle-overscroll" commandfor="menu2"></button>
+      <button command="toggle-overscroll" commandfor="menu3"></button>
+    )HTML");
+    UpdateAllLifecyclePhasesForTest();
+
+    Element* container = GetElementById("container");
+    Element* menu1 = GetElementById("menu1");
+    ASSERT_TRUE(container);
+    ASSERT_TRUE(menu1);
+    container->GetOverscrollAreaTracker()->OpenArea(menu1);
+    UpdateAllLifecyclePhasesForTest();
+    ASSERT_TRUE(menu1->MatchesOverscrollOpen());
+  }
+
+  void ClickBackdrop(Element* area) {
+    ASSERT_TRUE(area);
+    PseudoElement* backdrop = area->GetPseudoElement(kPseudoIdBackdrop);
+    ASSERT_TRUE(backdrop);
+
+    PointerEventInit* init = PointerEventInit::Create();
+    init->setBubbles(true);
+    init->setPointerId(1);
+    PointerEvent* click_event =
+        PointerEvent::Create(event_type_names::kClick, init);
+    backdrop->DispatchEvent(*click_event);
+  }
+
+  Persistent<DraggableRegionsChromeClient> chrome_client_;
+};
+
+// Regression test for crbug.com/586425049 (pure Shadow DOM `<slot>` fallback
+// detach): appending `<div slot="s">` before clicking `#menu1::backdrop`
+// dirties slot assignments. Verify that `CloseArea(menu1)` ->
+// `LocalFrameView::UpdateDocumentDraggableRegions()` defers draggable-region
+// collection (`DraggableRegionsDirty()`) instead of recalculating slot
+// assignments mid-scroll and detaching fallback `[overscrollarea]` children
+// `menu0..menu3` during `CloseAllAreas()`, and that the subsequent lifecycle
+// update cleans slot assignments and flushes draggable regions.
+TEST_F(OverscrollAreaTrackerReentrancyTest,
+       CloseAllAreasSlotFallbackDetachReentrancy) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #drag {
+        width: 100px;
+        height: 30px;
+        app-region: drag;
+      }
+    </style>
+    <div id="host">
+      <div id="drag" slot="inside" drawable>drag</div>
+    </div>
+  )HTML");
+
+  Element* host = GetElementById("host");
+  ASSERT_TRUE(host);
+  ShadowRoot& shadow_root =
+      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
+  shadow_root.SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <style>
+      #container {
+        display: block;
+        width: 300px;
+        height: 200px;
+        overflow: clip;
+        position: relative;
+      }
+      .area {
+        position: absolute;
+        bottom: 100%;
+        width: 300px;
+        height: 100px;
+      }
+      #menu1::backdrop {
+        display: block;
+        background: rgba(0, 128, 0, 0.5);
+      }
+    </style>
+    <slot id="container" name="s" overscrollcontainer>
+      <div id="menu0" class="area" overscrollarea></div>
+      <div id="menu1" class="area" overscrollarea></div>
+      <div id="menu2" class="area" overscrollarea></div>
+      <div id="menu3" class="area" overscrollarea></div>
+      <div style="height: 200px"></div>
+    </slot>
+    <button command="toggle-overscroll" commandfor="menu0"></button>
+    <button command="toggle-overscroll" commandfor="menu1"></button>
+    <button command="toggle-overscroll" commandfor="menu2"></button>
+    <button command="toggle-overscroll" commandfor="menu3"></button>
+    <canvas content="drawable" width="300" height="30">
+      <slot name="inside"></slot>
+    </canvas>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* slot_container =
+      shadow_root.getElementById(AtomicString("container"));
+  Element* menu1 = shadow_root.getElementById(AtomicString("menu1"));
+  ASSERT_TRUE(slot_container);
+  ASSERT_TRUE(menu1);
+  ASSERT_TRUE(slot_container->GetOverscrollAreaTracker());
+  ASSERT_EQ(
+      slot_container->GetOverscrollAreaTracker()->DOMSortedElements().size(),
+      4u);
+
+  slot_container->GetOverscrollAreaTracker()->OpenArea(menu1);
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(menu1->MatchesOverscrollOpen());
+
+  Element* assigned = GetDocument().CreateRawElement(html_names::kDivTag);
+  assigned->setAttribute(html_names::kSlotAttr, AtomicString("s"));
+  host->AppendChild(assigned);
+  ASSERT_TRUE(GetDocument().IsSlotAssignmentDirty());
+
+  ClickBackdrop(menu1);
+  EXPECT_TRUE(GetDocument().DraggableRegionsDirty());
+  EXPECT_TRUE(GetDocument().IsSlotAssignmentDirty());
+  PseudoElement* menu1_parent =
+      menu1->GetPseudoElement(kPseudoIdOverscrollAreaParent);
+  ASSERT_TRUE(menu1_parent);
+  ASSERT_TRUE(menu1_parent->GetLayoutBox());
+  ScrollableArea* menu1_scrollable =
+      menu1_parent->GetLayoutBox()->GetScrollableArea();
+  ASSERT_TRUE(menu1_scrollable);
+  EXPECT_EQ(menu1_scrollable->GetScrollOffset(), ScrollOffset());
+  EXPECT_FALSE(menu1->MatchesOverscrollOpen());
+
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(GetDocument().DraggableRegionsDirty());
+  EXPECT_FALSE(GetDocument().IsSlotAssignmentDirty());
+  EXPECT_TRUE(
+      slot_container->GetOverscrollAreaTracker()->DOMSortedElements().empty());
+  EXPECT_FALSE(menu1->MatchesOverscrollOpen());
+}
+
+// Regression test for crbug.com/586425049 (erase variant): removing unvisited
+// overscroll areas synchronously during CloseAllAreas() shrinks
+// `overscroll_members_` in place and must not cause container-overflow or
+// null-dereference on subsequent loop iterations.
+TEST_F(OverscrollAreaTrackerReentrancyTest,
+       CloseAllAreasReentrancyErasesUnvisitedAreas) {
+  SetUpReentrancyDOM();
+
+  Element* container = GetElementById("container");
+  Element* menu1 = GetElementById("menu1");
+  Element* menu2 = GetElementById("menu2");
+  Element* menu3 = GetElementById("menu3");
+  bool reentered = false;
+
+  chrome_client_->SetDraggableRegionsChangedCallback(
+      base::BindLambdaForTesting([&]() {
+        if (reentered) {
+          return;
+        }
+        reentered = true;
+        menu2->remove();
+        menu3->remove();
+      }));
+
+  ClickBackdrop(menu1);
+  EXPECT_TRUE(reentered);
+
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(menu1->MatchesOverscrollOpen());
+  EXPECT_EQ(container->GetOverscrollAreaTracker()->DOMSortedElements().size(),
+            2u);
+}
+
+// Verifies that if synchronous re-entrancy moves an unvisited overscroll area
+// (`menu2`) to a different overscroll container (`container2`) and opens it
+// there, `container`'s CloseAllAreas() skips `menu2`
+// (`GetOverscrollContainer() != container_`) while still closing remaining
+// areas (`menu3`) in `container`.
+TEST_F(OverscrollAreaTrackerReentrancyTest,
+       CloseAllAreasReentrancySkipsAreaMovedToAnotherContainer) {
+  SetUpReentrancyDOM();
+
+  Element* container = GetElementById("container");
+  Element* container2 = GetElementById("container2");
+  Element* menu1 = GetElementById("menu1");
+  Element* menu2 = GetElementById("menu2");
+  Element* menu3 = GetElementById("menu3");
+
+  // Also open `menu3` in `container` before dismissing via backdrop click.
+  container->GetOverscrollAreaTracker()->OpenArea(menu3);
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(menu3->MatchesOverscrollOpen());
+
+  bool reentered = false;
+  chrome_client_->SetDraggableRegionsChangedCallback(
+      base::BindLambdaForTesting([&]() {
+        if (reentered) {
+          return;
+        }
+        reentered = true;
+        container2->AppendChild(menu2);
+        UpdateAllLifecyclePhasesForTest();
+        ASSERT_EQ(menu2->GetOverscrollContainer(), container2);
+        container2->GetOverscrollAreaTracker()->OpenArea(menu2);
+      }));
+
+  ClickBackdrop(menu1);
+  EXPECT_TRUE(reentered);
+
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(menu1->MatchesOverscrollOpen());
+  EXPECT_TRUE(menu2->MatchesOverscrollOpen());
+  EXPECT_FALSE(menu3->MatchesOverscrollOpen());
+}
+
+// Regression test for crbug.com/584005727: two-stage re-slotting of iframes
+// holding focused date inputs with autofill previews into
+// <canvas content="drawable"> while rebuilding overscroll area layout trees
+// must not run author blur handlers during slot assignment recalc or
+// layout-tree rebuild, and must not UAF OverscrollAreaTracker's
+// DOMSortedElements() backing when the container is removed.
+TEST(OverscrollAreaTrackerWebViewTest,
+     RebuildLayoutTreeDuringSlotReassignment) {
+  class BlurPhaseTracker final : public NativeEventListener {
+   public:
+    explicit BlurPhaseTracker(Document& main_document)
+        : main_document_(&main_document) {}
+
+    void Invoke(ExecutionContext*, Event*) override {
+      ++blur_count_;
+      if (main_document_->GetStyleEngine().InRebuildLayoutTree() ||
+          SlotAssignmentRecalcInProgressScope::IsActive()) {
+        ++unsafe_blur_count_;
+      }
+    }
+
+    int BlurCount() const { return blur_count_; }
+    int UnsafeBlurCount() const { return unsafe_blur_count_; }
+
+    void Trace(Visitor* visitor) const override {
+      visitor->Trace(main_document_);
+      NativeEventListener::Trace(visitor);
+    }
+
+   private:
+    Member<Document> main_document_;
+    int blur_count_ = 0;
+    int unsafe_blur_count_ = 0;
+  };
+
+  ScopedCSSScrollSnapTypePairForTest scroll_snap_pair(true);
+  ScopedOverscrollAreasForTest overscroll_areas(true);
+  ScopedCanvasDrawElementForTest canvas_draw_element(true);
+  // Disable both OmitBlurEventOnElementRemoval and
+  // OmitBlurEventOnUserAgentShadowElementRemoval so removing a focused
+  // subfield dispatches blur and exercises the re-entrancy path.
+  ScopedOmitBlurEventOnElementRemovalForTest omit_blur(false);
+  ScopedOmitBlurEventOnUserAgentShadowElementRemovalForTest omit_ua_blur(false);
+
+  test::TaskEnvironment task_environment;
+  frame_test_helpers::WebViewHelper web_view_helper;
+  WebViewImpl* web_view = web_view_helper.Initialize();
+  web_view->GetPage()->GetSettings().SetDateTimeSubfieldsFocusableForTesting(
+      true);
+  web_view_helper.Resize(gfx::Size(800, 600));
+  web_view->MainFrameWidget()->SetFocus(true);
+  web_view->SetIsActive(true);
+
+  WebLocalFrameImpl* frame = web_view->MainFrameImpl();
+  frame_test_helpers::LoadHTMLString(
+      frame,
+      R"HTML(
+        <!doctype html>
+        <div id="host_outer">
+          <template shadowrootmode="open">
+            <slot name="outside"></slot>
+            <canvas content="drawable">
+              <div drawable><slot name="inside"></slot></div>
+            </canvas>
+          </template>
+          <iframe id="f1" slot="outside"></iframe>
+        </div>
+        <div id="container" overscrollcontainer style="width: 200px; height: 200px;">
+          <div id="area1" overscrollarea style="width: 100%; height: 100%; right: 100%;">
+            <div id="host_dirty" style="display: contents;">
+              <template shadowrootmode="open">
+                <slot name="outside"></slot>
+                <canvas content="drawable">
+                  <div drawable><slot name="inside"></slot></div>
+                </canvas>
+              </template>
+              <iframe id="f2" slot="outside"></iframe>
+            </div>
+          </div>
+          <div id="area2" overscrollarea style="width: 100%; height: 100%; right: 100%;"></div>
+        </div>
+        <button id="btn1" type="button" command="show-overscroll" commandfor="area1"></button>
+        <button id="btn2" type="button" command="toggle-overscroll" commandfor="area2"></button>
+      )HTML",
+      url_test_helpers::ToKURL("https://example.com/"));
+
+  frame->ExecuteScript(WebScriptSource(R"JS({
+    const f1 = document.getElementById('f1');
+    f1.contentDocument.open();
+    f1.contentDocument.write(
+        '<!doctype html><input id="d1" type="date" value="2001-02-03">');
+    f1.contentDocument.close();
+
+    const f2 = document.getElementById('f2');
+    f2.contentDocument.open();
+    f2.contentDocument.write(
+        '<!doctype html><input id="d2" type="date" value="2001-02-03">');
+    f2.contentDocument.close();
+
+    document.body.offsetTop;
+    f1.contentDocument.body.offsetTop;
+    f2.contentDocument.body.offsetTop;
+    document.getElementById('btn1').click();
+  })JS"));
+  web_view->MainFrameWidget()->UpdateAllLifecyclePhases(
+      DocumentUpdateReason::kBeginMainFrame);
+
+  Document* main_doc = frame->GetFrame()->GetDocument();
+  auto* child1 = To<WebLocalFrameImpl>(frame->FirstChild());
+  ASSERT_NE(child1, nullptr);
+  auto* child2 = To<WebLocalFrameImpl>(child1->NextSibling());
+  ASSERT_NE(child2, nullptr);
+
+  auto* d1 = To<HTMLInputElement>(
+      child1->GetFrame()->GetDocument()->getElementById(AtomicString("d1")));
+  auto* d2 = To<HTMLInputElement>(
+      child2->GetFrame()->GetDocument()->getElementById(AtomicString("d2")));
+  Element* container = main_doc->getElementById(AtomicString("container"));
+  Element* area1 = main_doc->getElementById(AtomicString("area1"));
+  Element* area2 = main_doc->getElementById(AtomicString("area2"));
+  ASSERT_TRUE(d1);
+  ASSERT_TRUE(d2);
+  ASSERT_TRUE(container);
+  ASSERT_TRUE(area1);
+  ASSERT_TRUE(area2);
+  ASSERT_TRUE(area1->MatchesOverscrollOpen());
+
+  d1->SetValue("2001-02-04");
+  d2->SetValue("2001-02-04");
+  d1->SetSuggestedValue("2005-06-07");
+  d2->SetSuggestedValue("2005-06-07");
+  web_view->MainFrameWidget()->UpdateAllLifecyclePhases(
+      DocumentUpdateReason::kBeginMainFrame);
+
+  auto* blur_tracker = MakeGarbageCollected<BlurPhaseTracker>(*main_doc);
+  d1->addEventListener(event_type_names::kBlur, blur_tracker);
+  d2->addEventListener(event_type_names::kBlur, blur_tracker);
+
+  frame->ExecuteScript(WebScriptSource(R"JS({
+    const f1 = document.getElementById('f1');
+    const f2 = document.getElementById('f2');
+    const d1 = f1.contentDocument.getElementById('d1');
+    const d2 = f2.contentDocument.getElementById('d2');
+    const area1 = document.getElementById('area1');
+    const container = document.getElementById('container');
+
+    d2.addEventListener('blur', () => {
+      container.remove();
+    }, { once: true });
+
+    // Making the input inert after focusing prevents DateTimeEditElement::
+    // GetLayout() from refocusing the rebuilt subfield, so removing the old
+    // focused subfield dispatches blur.
+    d1.focus();
+    d1.inert = true;
+    f1.contentDocument.body.offsetTop;
+
+    d1.addEventListener('blur', () => {
+      d2.focus();
+      d2.inert = true;
+      f2.contentDocument.body.offsetTop;
+      d2.setAttribute('value', '2003-04-05');
+      area1.style.listStylePosition = 'inside';
+      f2.setAttribute('slot', 'inside');
+      f1.remove();
+    }, { once: true });
+
+    d1.setAttribute('value', '2003-04-05');
+    f1.setAttribute('slot', 'inside');
+  })JS"));
+
+  web_view->MainFrameWidget()->UpdateAllLifecyclePhases(
+      DocumentUpdateReason::kBeginMainFrame);
+
+  EXPECT_EQ(blur_tracker->UnsafeBlurCount(), 0);
+  EXPECT_EQ(blur_tracker->BlurCount(), 2);
+  EXPECT_TRUE(d1->SuggestedValue().IsNull());
+  EXPECT_TRUE(d2->SuggestedValue().IsNull());
+  EXPECT_FALSE(container->isConnected());
+  EXPECT_EQ(area1->GetOverscrollContainer(), nullptr);
+  EXPECT_EQ(area2->GetOverscrollContainer(), nullptr);
+  EXPECT_EQ(area1->GetPseudoElement(kPseudoIdOverscrollAreaParent), nullptr);
+  EXPECT_EQ(area2->GetPseudoElement(kPseudoIdOverscrollAreaParent), nullptr);
+}
+
+// Verifies that parser removal of an overscroll container whose descendant
+// shadow host has a dirty slot assignment detaches its overscroll
+// pseudo-elements cleanly without triggering slot assignment recalculation.
+TEST_F(OverscrollAreaTrackerTest,
+       DetachOverscrollPseudoElementsWithDirtySlotAssignment) {
+  SetInnerHTML(R"HTML(
+    <style>
+      #container {
+        width: 300px;
+        height: 200px;
+        overflow: clip;
+        position: relative;
+      }
+      .area {
+        position: absolute;
+        bottom: 100%;
+        width: 300px;
+        height: 100px;
+      }
+    </style>
+    <div id="container" overscrollcontainer>
+      <div id="menu0" class="area" overscrollarea>
+        <div id="host"></div>
+      </div>
+      <div id="menu1" class="area" overscrollarea></div>
+    </div>
+    <button command="toggle-overscroll" commandfor="menu0"></button>
+    <button command="toggle-overscroll" commandfor="menu1"></button>
+  )HTML");
+  Element* host = GetDocument().getElementById(AtomicString("host"));
+  ASSERT_TRUE(host);
+  ShadowRoot& shadow_root =
+      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
+  shadow_root.SetInnerHTMLWithoutTrustedTypes(
+      R"HTML(<slot name="s"></slot>)HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* container = GetDocument().getElementById(AtomicString("container"));
+  Element* menu0 = GetDocument().getElementById(AtomicString("menu0"));
+  Element* menu1 = GetDocument().getElementById(AtomicString("menu1"));
+  ASSERT_TRUE(container);
+  ASSERT_EQ(menu0->GetOverscrollContainer(), container);
+  ASSERT_EQ(menu1->GetOverscrollContainer(), container);
+  ASSERT_TRUE(menu0->GetPseudoElement(kPseudoIdOverscrollAreaParent));
+  ASSERT_TRUE(menu1->GetPseudoElement(kPseudoIdOverscrollAreaParent));
+
+  Element* slotted = GetDocument().CreateRawElement(html_names::kDivTag);
+  slotted->setAttribute(html_names::kSlotAttr, AtomicString("s"));
+  host->AppendChild(slotted);
+  ASSERT_TRUE(GetDocument().IsSlotAssignmentDirty());
+
+  GetDocument().body()->ParserRemoveChild(*container);
+
+  // Removing `container` disconnects `host`'s shadow root, moving its dirty
+  // state to the disconnected set without recalculating slot assignments.
+  EXPECT_TRUE(shadow_root.NeedsSlotAssignmentRecalc());
+  EXPECT_EQ(menu0->GetOverscrollContainer(), nullptr);
+  EXPECT_EQ(menu1->GetOverscrollContainer(), nullptr);
+  EXPECT_EQ(menu0->GetPseudoElement(kPseudoIdOverscrollAreaParent), nullptr);
+  EXPECT_EQ(menu1->GetPseudoElement(kPseudoIdOverscrollAreaParent), nullptr);
+}
+
+class OverscrollAreaTrackerDeathTest : public PageTestBase,
+                                       ScopedCSSScrollSnapTypePairForTest,
+                                       ScopedOverscrollAreasForTest {
+ public:
+  OverscrollAreaTrackerDeathTest()
+      : ScopedCSSScrollSnapTypePairForTest(true),
+        ScopedOverscrollAreasForTest(true) {}
+};
+
+// Verifies that if RebuildOverscrollAreaLayoutTree() encounters a dirty shadow
+// root while rebuilding ::-internal-overscroll-area-parent (as in
+// crbug.com/584005727), SlotAssignmentRecalcForbiddenScope crashes cleanly
+// instead of running lazy slot assignment recalc during DOMSortedElements()
+// iteration.
+TEST_F(OverscrollAreaTrackerDeathTest,
+       RebuildOverscrollAreaLayoutTreeForbidsSlotAssignmentRecalc) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #container {
+        width: 300px;
+        height: 200px;
+        overflow: clip;
+        position: relative;
+      }
+      .area {
+        position: absolute;
+        bottom: 100%;
+        width: 300px;
+        height: 100px;
+      }
+    </style>
+    <div id="container" overscrollcontainer>
+      <div id="area1" class="area" overscrollarea>
+        <div id="host" style="display: contents">
+          <div id="slotted" slot="s"></div>
+        </div>
+      </div>
+      <div id="area2" class="area" overscrollarea></div>
+    </div>
+    <button command="toggle-overscroll" commandfor="area1"></button>
+    <button command="toggle-overscroll" commandfor="area2"></button>
+  )HTML");
+
+  Element* host = GetElementById("host");
+  ASSERT_TRUE(host);
+  ShadowRoot& shadow_root =
+      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
+  shadow_root.SetInnerHTMLWithoutTrustedTypes(
+      R"HTML(<slot name="s"></slot>)HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* area1 = GetElementById("area1");
+  Element* area2 = GetElementById("area2");
+  ASSERT_TRUE(area1);
+  ASSERT_TRUE(area2);
+  PseudoElement* pseudo1 =
+      area1->GetPseudoElement(kPseudoIdOverscrollAreaParent);
+  ASSERT_TRUE(pseudo1);
+
+  EXPECT_CHECK_DEATH_WITH(
+      {
+        GetDocument().Lifecycle().AdvanceTo(DocumentLifecycle::kInStyleRecalc);
+        // Dirty both pseudo1 and area2 so LayoutTreeRebuildRoot is #container
+        // and RebuildOverscrollAreaLayoutTree() rebuilds pseudo1.
+        pseudo1->SetNeedsReattachLayoutTree();
+        area2->SetNeedsReattachLayoutTree();
+        shadow_root.SetNeedsAssignmentRecalc();
+        GetStyleEngine().RebuildLayoutTree();
+      },
+      "recalc-forbidden");
 }
 
 INSTANTIATE_TEST_SUITE_P(All,

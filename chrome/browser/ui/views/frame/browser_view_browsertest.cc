@@ -11,6 +11,7 @@
 #include "base/callback_list.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/numerics/safe_conversions.h"
@@ -20,7 +21,6 @@
 #include "base/test/run_until.h"
 #include "base/test/values_test_util.h"
 #include "base/time/time.h"
-#include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/app/vector_icons/vector_icons.h"
@@ -80,6 +80,8 @@
 #include "chrome/browser/ui/views/side_panel/side_panel.h"
 #include "chrome/browser/ui/views/side_panel/side_panel_coordinator.h"
 #include "chrome/browser/ui/views/tab_modal_confirm_dialog_views.h"
+#include "chrome/browser/ui/views/tabs/common/tab_view.h"
+#include "chrome/browser/ui/views/tabs/tab.h"
 #include "chrome/browser/ui/views/tabs/tab/tab_accessibility.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
 #include "chrome/browser/ui/views/toolbar/app_menu_control.h"
@@ -100,7 +102,9 @@
 #include "components/enterprise/connectors/core/common.h"
 #include "components/enterprise/connectors/core/connectors_prefs.h"
 #include "components/enterprise/data_controls/core/browser/test_utils.h"
-#include "components/enterprise/isolated_mode/isolated_mode_features.h"
+#include "components/enterprise/isolated_mode/scoped_isolated_mode_override_for_testing.h"
+#include "components/javascript_dialogs/app_modal_dialog_controller.h"
+#include "components/javascript_dialogs/app_modal_dialog_view.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/policy/core/common/policy_types.h"
@@ -135,11 +139,10 @@
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/base/buildflags.h"
+#include "ui/base/clipboard/clipboard.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/interaction/element_tracker.h"
 #include "ui/base/l10n/l10n_util.h"
-#include "ui/base/metadata/metadata_header_macros.h"
-#include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/dialog_model.h"
 #include "ui/base/ozone_buildflags.h"
 #include "ui/base/page_transition_types.h"
@@ -147,6 +150,7 @@
 #include "ui/events/base_event_utils.h"
 #include "ui/events/event.h"
 #include "ui/gfx/geometry/point.h"
+#include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/bubble/bubble_dialog_model_host.h"
@@ -180,10 +184,6 @@
 #include "chrome/browser/ui/ash/test_util.h"
 #include "chrome/browser/ui/chromeos/locked_state/locked_state_controller.h"
 #endif
-
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
-#include "chrome/test/base/scoped_channel_override.h"
-#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(IS_WIN)
 
@@ -299,7 +299,7 @@ IN_PROC_BROWSER_TEST_F(BrowserViewPipTest, NewWindowInitializationIsolation) {
                                    browser()->GetProfile(),
                                    /*from_user_gesture=*/true);
   BrowserWindowInterface* new_normal_browser =
-      CreateBrowserWindow(std::move(params));
+      CreateBrowserWindowForTesting(std::move(params));
   new_normal_browser->GetWindow()->Show();
 
   BrowserView* new_normal_view =
@@ -489,7 +489,7 @@ class TestTabModalConfirmDialogDelegate : public TabModalConfirmDialogDelegate {
 // Additionally when one of the tabs is destroyed NotifyNavigationStateChanged()
 // is invoked on the other.
 IN_PROC_BROWSER_TEST_F(BrowserViewTest, CloseWithTabs) {
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(browser()->GetProfile(),
                                 /*from_user_gesture=*/true));
   chrome::AddTabAt(browser2, GURL(), -1, true);
@@ -503,7 +503,7 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, CloseWithTabs) {
 // Same as CloseWithTabs, but activates the first tab, which is the first tab
 // BrowserView will destroy.
 IN_PROC_BROWSER_TEST_F(BrowserViewTest, CloseWithTabsStartWithActive) {
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(browser()->GetProfile(),
                                 /*from_user_gesture=*/true));
   chrome::AddTabAt(browser2, GURL(), -1, true);
@@ -873,8 +873,7 @@ IN_PROC_BROWSER_TEST_F(BrowserViewHostedAppTest, Layout) {
 
   // The tabstrip, toolbar and bookmark bar should not be visible for hosted
   // apps.
-  EXPECT_FALSE(
-      app_browser_view->horizontal_tab_strip_for_testing()->GetVisible());
+  EXPECT_FALSE(app_browser_view->tab_strip_view()->GetVisible());
   EXPECT_FALSE(app_browser_view->toolbar()->GetVisible());
   EXPECT_FALSE(app_browser_view->IsBookmarkBarVisible());
 
@@ -912,6 +911,41 @@ IN_PROC_BROWSER_TEST_F(BrowserViewHostedAppTest, Layout) {
   EXPECT_EQ(top_inset, app_browser_view->GetFindBarBoundingBox().y());
 
   CloseBrowserSynchronously(app_browser);
+}
+
+// Tests that while an app-modal dialog is showing, other browsers cannot be
+// activated. On Linux, the browser that hosts the dialog can still be
+// activated, so that it can be brought to the front with the dialog.
+IN_PROC_BROWSER_TEST_F(BrowserViewTest, AppModalDialogHostCanActivate) {
+  BrowserWindowInterface* other_browser = CreateBrowser(profile());
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL("data:text/html,<script>window.onbeforeunload="
+                      "function(e){return 'foo'}</script>")));
+  content::WebContents* contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  content::PrepContentsForBeforeUnloadTest(contents);
+
+  // Reloading the page shows an app-modal "before reload" dialog.
+  chrome::Reload(browser(), ui::mojom::WindowOpenDisposition::kCurrentTab);
+  javascript_dialogs::AppModalDialogController* dialog =
+      ui_test_utils::WaitForAppModalDialog();
+  ASSERT_TRUE(dialog->view()->IsShowing());
+
+#if BUILDFLAG(IS_LINUX)
+  EXPECT_TRUE(browser_view()->CanActivate());
+#else
+  EXPECT_FALSE(browser_view()->CanActivate());
+#endif
+  EXPECT_FALSE(
+      BrowserView::GetBrowserViewForBrowser(other_browser)->CanActivate());
+
+  // Accepting the dialog reloads the page, which drops the user activation
+  // that the "before unload" dialog needs, so closing the browser at the end
+  // of the test does not show another dialog.
+  dialog->view()->AcceptAppModalDialog();
+  EXPECT_TRUE(content::WaitForLoadStop(contents));
+  EXPECT_TRUE(
+      BrowserView::GetBrowserViewForBrowser(other_browser)->CanActivate());
 }
 
 // Tests that a browser window is correctly associated to a WebContents that
@@ -987,7 +1021,7 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, UpdateActiveBrowser) {
 #endif
   // Create browser2 without showing it first, so browser() remains the active
   // window.
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(profile(), /*from_user_gesture=*/true));
   EXPECT_EQ(2u, GlobalBrowserCollection::GetInstance()->GetSize());
   EXPECT_EQ(browser(), GetLastActiveBrowserWindowInterfaceWithAnyProfile());
@@ -1075,19 +1109,9 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, AccessibleWindowTitleIncognito) {
 }
 
 class BrowserViewIsolatedTest : public BrowserViewTest {
- public:
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    BrowserViewTest::SetUpCommandLine(command_line);
-    command_line->AppendSwitch(
-        enterprise_isolated_mode::switches::
-            kForceEnterpriseIsolatedModeReplacesIncognito);
-  }
-
  private:
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
-  chrome::ScopedChannelOverride channel_override_{
-      chrome::ScopedChannelOverride::Channel::kDev};
-#endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
+  enterprise_isolated_mode::ScopedIsolatedModeOverrideForTesting
+      scoped_isolated_mode_;
 };
 
 IN_PROC_BROWSER_TEST_F(BrowserViewIsolatedTest, AccessibleWindowTitleIsolated) {
@@ -1142,9 +1166,15 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, WindowTitleOmitsLowMemoryUsage) {
   tabs::TabData memory_usage;
   memory_usage.tab_resource_usage = tab_resource_usage;
 
-  Tab* const tab =
-      browser_view()->horizontal_tab_strip_for_testing()->tab_at(0);
-  tab->SetDataForTesting(std::move(memory_usage));
+  views::View* anchor_view = browser_view()->tab_strip_view()->GetTabAnchorView(
+      browser()->GetTabStripModel()->GetTabAtIndex(0)->GetHandle());
+  if (TabView* tab_view = views::AsViewClass<TabView>(anchor_view)) {
+    tab_view->SetDataForTesting(std::move(memory_usage));
+  } else {
+    Tab* tab = views::AsViewClass<Tab>(anchor_view);
+    ASSERT_TRUE(tab);
+    tab->SetDataForTesting(std::move(memory_usage));
+  }
 
   // Expect that low memory usage isn't in the accessible window title.
   EXPECT_FALSE(browser_view()->GetAccessibleWindowTitle().contains(
@@ -1524,7 +1554,13 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, TitleAndLoadState) {
   content::TestNavigationObserver navigation_watcher(
       contents, 1, content::MessageLoopRunner::QuitMode::DEFERRED);
 
-  TabStrip* tab_strip = browser_view()->horizontal_tab_strip_for_testing();
+  auto get_network_state = [&]() {
+    return browser_view()
+        ->tab_strip_view()
+        ->GetTabData(
+            browser()->GetTabStripModel()->GetTabAtIndex(0)->GetHandle())
+        .network_state;
+  };
   // Navigate without blocking.
   const GURL test_url = chrome_test_utils::GetTestUrl(
       base::FilePath(base::FilePath::kCurrentDirectory),
@@ -1532,18 +1568,15 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, TitleAndLoadState) {
   contents->GetController().LoadURL(test_url, content::Referrer(),
                                     ui::PAGE_TRANSITION_LINK, std::string());
   EXPECT_TRUE(browser()->GetTabStripModel()->TabsNeedLoadingUI());
-  EXPECT_EQ(tabs::TabNetworkState::kWaiting,
-            tab_strip->tab_at(0)->data().network_state);
+  EXPECT_EQ(tabs::TabNetworkState::kWaiting, get_network_state());
   EXPECT_EQ(test_title, title_watcher.WaitAndGetTitle());
   EXPECT_TRUE(browser()->GetTabStripModel()->TabsNeedLoadingUI());
-  EXPECT_EQ(tabs::TabNetworkState::kLoading,
-            tab_strip->tab_at(0)->data().network_state);
+  EXPECT_EQ(tabs::TabNetworkState::kLoading, get_network_state());
 
   // Now block for the navigation to complete.
   navigation_watcher.Wait();
   EXPECT_FALSE(browser()->GetTabStripModel()->TabsNeedLoadingUI());
-  EXPECT_EQ(tabs::TabNetworkState::kNone,
-            tab_strip->tab_at(0)->data().network_state);
+  EXPECT_EQ(tabs::TabNetworkState::kNone, get_network_state());
 }
 
 // Verifies a tab should show its favicon.
@@ -2137,7 +2170,7 @@ IN_PROC_BROWSER_TEST_F(BrowserViewTest, SplitViewFullscreenLayout) {
   // Verify top_container is parented to overlay after entering fullscreen
   EXPECT_EQ(overlay_view, top_container->parent());
 
-  browser_view()->GetExclusiveAccessContext()->ExitFullscreen();
+  ExclusiveAccessManager::From(browser())->context()->ExitFullscreen();
 
   // Verify top_container is re-parented to browser_view after fullscreen exit
   EXPECT_EQ(browser_view(), top_container->parent());
@@ -2418,7 +2451,7 @@ class TabAddingWidgetObserver : public views::WidgetObserver {
 // Regression test for crbug.com/456102314 crash in
 // ContentsWebView::CloneWebContentsLayer during synchronous widget destruction.
 IN_PROC_BROWSER_TEST_F(BrowserViewTest, CloseWidgetWithTabsNoCrash) {
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(browser()->GetProfile(),
                                 /*from_user_gesture=*/true));
   chrome::AddTabAt(browser2, GURL("about:blank"), -1, true);
@@ -2453,7 +2486,7 @@ class BrowserViewDeferLayoutTest : public InProcessBrowserTest {
 
 IN_PROC_BROWSER_TEST_F(BrowserViewDeferLayoutTest, DeferLayoutWhileInvisible) {
   // Create a new browser window without showing it.
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(browser()->GetProfile(),
                                 /*from_user_gesture=*/true));
   BrowserView* browser_view2 = BrowserView::GetBrowserViewForBrowser(browser2);
@@ -2467,8 +2500,14 @@ IN_PROC_BROWSER_TEST_F(BrowserViewDeferLayoutTest, DeferLayoutWhileInvisible) {
   // Add a tab while still invisible. Since the contents container initially
   // has empty bounds, layout must proceed to properly size the web contents
   // container.
-  chrome::AddTabAt(browser2, GURL("about:blank"), -1, true);
-  widget2->LayoutRootViewIfNecessary();
+  {
+    // Disable tabstrip animations while adding a new tab.
+    auto animation_mode_ =
+        std::make_unique<gfx::ScopedAnimationDurationScaleMode>(
+            gfx::ScopedAnimationDurationScaleMode::ZERO_DURATION);
+    chrome::AddTabAt(browser2, GURL("about:blank"), -1, true);
+    widget2->LayoutRootViewIfNecessary();
+  }
   EXPECT_FALSE(browser_view2->GetContentsSize().IsEmpty());
 
   // Now that the contents container has non-empty bounds, subsequent layout
@@ -2494,7 +2533,7 @@ IN_PROC_BROWSER_TEST_F(BrowserViewDeferLayoutTest, DeferLayoutWhileInvisible) {
 
 IN_PROC_BROWSER_TEST_F(BrowserViewDeferLayoutTest,
                        NoDeferLayoutOnSizeChangeWhileInvisible) {
-  BrowserWindowInterface* browser2 = CreateBrowserWindow(
+  BrowserWindowInterface* browser2 = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(browser()->GetProfile(),
                                 /*from_user_gesture=*/true));
   BrowserView* browser_view2 = BrowserView::GetBrowserViewForBrowser(browser2);
@@ -2504,8 +2543,14 @@ IN_PROC_BROWSER_TEST_F(BrowserViewDeferLayoutTest,
   // Trigger initial layout pass.
   widget2->LayoutRootViewIfNecessary();
 
-  chrome::AddTabAt(browser2, GURL("about:blank"), -1, true);
-  widget2->LayoutRootViewIfNecessary();
+  {
+    // Disable tabstrip animations while adding a new tab.
+    auto animation_mode_ =
+        std::make_unique<gfx::ScopedAnimationDurationScaleMode>(
+            gfx::ScopedAnimationDurationScaleMode::ZERO_DURATION);
+    chrome::AddTabAt(browser2, GURL("about:blank"), -1, true);
+    widget2->LayoutRootViewIfNecessary();
+  }
   EXPECT_FALSE(browser_view2->GetContentsSize().IsEmpty());
 
   // Subsequent layout without size change is deferred.
@@ -2562,4 +2607,33 @@ IN_PROC_BROWSER_TEST_F(BrowserViewDeferLayoutTest,
   EXPECT_FALSE(popup_view->is_layout_deferred_for_testing());
 
   popup_widget->CloseNow();
+}
+
+// A window created for a tab drag is placed from its tab strip before it is
+// shown, so it must not defer layout while invisible.
+IN_PROC_BROWSER_TEST_F(BrowserViewDeferLayoutTest,
+                       NoDeferLayoutForTabDraggingWindow) {
+  BrowserWindowCreateParams params(browser()->GetProfile(),
+                                   /*from_user_gesture=*/true);
+  params.in_tab_dragging = true;
+  BrowserWindowInterface* browser2 =
+      CreateBrowserWindowForTesting(std::move(params));
+  BrowserView* browser_view2 = BrowserView::GetBrowserViewForBrowser(browser2);
+  views::Widget* widget2 = browser_view2->GetWidget();
+  ASSERT_FALSE(widget2->IsVisible());
+
+  EXPECT_TRUE(browser_view2->is_startup_layout_disabled_for_testing());
+
+  widget2->LayoutRootViewIfNecessary();
+  chrome::AddTabAt(browser2, GURL("about:blank"), -1, true);
+  widget2->LayoutRootViewIfNecessary();
+  ASSERT_FALSE(browser_view2->GetContentsSize().IsEmpty());
+
+  // A normal window would defer this layout: it is hidden, its size has not
+  // changed, and its contents already have bounds.
+  browser_view2->InvalidateLayout();
+  widget2->LayoutRootViewIfNecessary();
+  EXPECT_FALSE(browser_view2->is_layout_deferred_for_testing());
+
+  widget2->CloseNow();
 }

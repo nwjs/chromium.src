@@ -1382,6 +1382,38 @@ TEST_P(PDFiumEngineTest, OnFirstContentPaintedNotFiredForPrintPreview) {
   ASSERT_TRUE(PaintUntilReady(*engine, kPaintRect));
 }
 
+TEST_P(PDFiumEngineTest, GetImageBitmap) {
+  TestClient client(/*use_skia_renderer=*/GetParam());
+  std::unique_ptr<PDFiumEngine> engine =
+      InitializeEngine(&client, FILE_PATH_LITERAL("text_with_image.pdf"));
+  ASSERT_TRUE(engine);
+  ASSERT_EQ(1, engine->GetNumberOfPages());
+
+  constexpr uint32_t kMaxImageDimension = 4096;
+
+  // Out-of-bounds page index returns an empty bitmap.
+  EXPECT_TRUE(engine->GetImageBitmap(1, 1, kMaxImageDimension).drawsNothing());
+
+  // Non-image object (index 0) and out-of-bounds object index return an empty
+  // bitmap.
+  EXPECT_TRUE(engine->GetImageBitmap(0, 0, kMaxImageDimension).drawsNothing());
+  EXPECT_TRUE(
+      engine->GetImageBitmap(0, 1000, kMaxImageDimension).drawsNothing());
+
+  // Valid image object (index 1) returns a 50x50 bitmap.
+  SkBitmap bitmap = engine->GetImageBitmap(0, 1, kMaxImageDimension);
+  EXPECT_FALSE(bitmap.drawsNothing());
+  EXPECT_EQ(50, bitmap.width());
+  EXPECT_EQ(50, bitmap.height());
+
+  // Smaller `max_image_dimension` downscales the returned bitmap.
+  SkBitmap downscaled_bitmap =
+      engine->GetImageBitmap(0, 1, /*max_image_dimension=*/25);
+  EXPECT_FALSE(downscaled_bitmap.drawsNothing());
+  EXPECT_EQ(25, downscaled_bitmap.width());
+  EXPECT_EQ(25, downscaled_bitmap.height());
+}
+
 INSTANTIATE_TEST_SUITE_P(All, PDFiumEngineTest, testing::Bool());
 
 class PDFiumEngineSelectionTest : public PDFiumEngineTest {
@@ -3852,8 +3884,11 @@ class PDFiumEngineInkDrawTextTest : public PDFiumTestBase {
         .alignment = TextAlignment::kLeft,
         .orientation = 0,
         .viewport_orientation = PageOrientation::kOriginal,
-        .is_bold = false,
-        .is_italic = false,
+        .styles =
+            {
+                .is_bold = false,
+                .is_italic = false,
+            },
         .text = "Hello!",
     };
   }
@@ -4056,8 +4091,11 @@ TEST_P(PDFiumEngineInkDrawTextTest, StrokeTextStrokeOverlap) {
       .alignment = TextAlignment::kLeft,
       .orientation = 0,
       .viewport_orientation = PageOrientation::kOriginal,
-      .is_bold = false,
-      .is_italic = false,
+      .styles =
+          {
+              .is_bold = false,
+              .is_italic = false,
+          },
       .text = kTextToDraw,
   };
   engine->DrawText(kPageIndex, InkTextId(0),
@@ -4694,7 +4732,7 @@ TEST_P(PDFiumEngineInkDrawTextTest, DrawTextSavesMetadata) {
 
   // Draw some text with two runs to force multiple text objects.
   InkTextBoxAttributes attribute = SampleInkTextBoxAttributes();
-  attribute.is_bold = true;
+  attribute.styles.is_bold = true;
   attribute.text = kExpectedText;
   engine->set_next_textbox_id_for_testing(1);
   engine->DrawText(
@@ -5326,9 +5364,9 @@ class PDFiumEngineInkDrawTextLineDecorationTest
     attributes.css_font_size = font_size;
     attributes.orientation = orientation;
     if (is_strikethrough) {
-      attributes.is_strikethrough = true;
+      attributes.styles.is_strikethrough = true;
     } else {
-      attributes.is_underline = true;
+      attributes.styles.is_underline = true;
     }
 
     DrawSingleTextLine(engine.get(), kPageIndex, attributes);
@@ -5487,7 +5525,7 @@ TEST_P(PDFiumEngineInkDrawTextLineDecorationTest,
   DrawTextData text_data = GetGlyphsForText("Hello!", /*font_size=*/10.0f);
 
   InkTextBoxAttributes attributes = SampleInkTextBoxAttributes();
-  attributes.is_strikethrough = true;
+  attributes.styles.is_strikethrough = true;
 
   // 1 line with text, 1 line without text.
   std::vector<InkTextLine> lines;
@@ -5522,7 +5560,7 @@ TEST_P(PDFiumEngineInkDrawTextLineDecorationTest,
 
   DrawTextData text_data = GetGlyphsForText("?", /*font_size=*/10.0f);
   InkTextBoxAttributes attributes = SampleInkTextBoxAttributes();
-  attributes.is_strikethrough = true;
+  attributes.styles.is_strikethrough = true;
 
   int initial_obj_count = FPDFPage_CountObjects(page.GetPage());
   engine->DrawText(
@@ -5575,7 +5613,7 @@ TEST_P(PDFiumEngineInkDrawTextLineDecorationTest, UnderlineEmptyLineSkipped) {
   DrawTextData text_data = GetGlyphsForText("Hello!", /*font_size=*/10.0f);
 
   InkTextBoxAttributes attributes = SampleInkTextBoxAttributes();
-  attributes.is_underline = true;
+  attributes.styles.is_underline = true;
 
   // 1 line with text, 1 line without text.
   std::vector<InkTextLine> lines;
@@ -5610,7 +5648,7 @@ TEST_P(PDFiumEngineInkDrawTextLineDecorationTest,
 
   DrawTextData text_data = GetGlyphsForText("?", /*font_size=*/10.0f);
   InkTextBoxAttributes attributes = SampleInkTextBoxAttributes();
-  attributes.is_underline = true;
+  attributes.styles.is_underline = true;
 
   int initial_obj_count = FPDFPage_CountObjects(page.GetPage());
   engine->DrawText(
@@ -5646,8 +5684,8 @@ TEST_P(PDFiumEngineInkDrawTextLineDecorationTest,
   attributes.rect = gfx::RectF(20.0f, 20.0f, 100.0f, 100.0f);
   attributes.css_font_size = kFontSize;
   attributes.orientation = 0;
-  attributes.is_strikethrough = true;
-  attributes.is_underline = true;
+  attributes.styles.is_strikethrough = true;
+  attributes.styles.is_underline = true;
 
   engine->DrawText(
       kPageIndex, InkTextId(0),
@@ -6414,6 +6452,88 @@ TEST_P(PDFiumEngineHighlightTextFragmentTest, OnNewTextFragmentsSearchStarted) {
 
 INSTANTIATE_TEST_SUITE_P(All,
                          PDFiumEngineHighlightTextFragmentTest,
+                         testing::Bool());
+
+class PDFiumEngineHighlightSearchTermsTest
+    : public PDFiumEngineHighlightTextFragmentTest {
+ public:
+  std::unique_ptr<PDFiumEngine> InitializeMultiPagesPdfEngine(
+      TestClient& client) {
+    return InitializeEngine(&client,
+                            FILE_PATH_LITERAL("ink_text_multi_pages.pdf"));
+  }
+};
+
+TEST_P(PDFiumEngineHighlightSearchTermsTest, FindSortAndMergeTerms) {
+  NiceMock<SearchStringTestClient> client(GetParam());
+  std::unique_ptr<PDFiumEngine> engine = InitializeMultiPagesPdfEngine(client);
+  ASSERT_TRUE(engine);
+
+  // Out-of-order terms sort by ascending (page_index, char_index).
+  EXPECT_TRUE(engine->FindAndHighlightSearchTerms({"0", "Page", "Hello"}));
+  ASSERT_EQ(5u, engine->text_fragment_highlights_for_testing().size());
+  EXPECT_EQ(0u, engine->text_fragment_highlights_for_testing()[0].page_index());
+  EXPECT_EQ(0, engine->text_fragment_highlights_for_testing()[0].char_index());
+  EXPECT_EQ(0u, engine->text_fragment_highlights_for_testing()[1].page_index());
+  EXPECT_EQ(6, engine->text_fragment_highlights_for_testing()[1].char_index());
+  EXPECT_EQ(0u, engine->text_fragment_highlights_for_testing()[2].page_index());
+  EXPECT_EQ(11, engine->text_fragment_highlights_for_testing()[2].char_index());
+  EXPECT_EQ(2u, engine->text_fragment_highlights_for_testing()[3].page_index());
+  EXPECT_EQ(2u, engine->text_fragment_highlights_for_testing()[4].page_index());
+
+  // Overlapping/duplicate terms merge into one range per matching page.
+  EXPECT_TRUE(engine->FindAndHighlightSearchTerms(
+      {"Hello", "Hello Page", "Page", "Hello"}));
+  ASSERT_EQ(2u, engine->text_fragment_highlights_for_testing().size());
+  EXPECT_EQ(0, engine->text_fragment_highlights_for_testing()[0].char_index());
+  EXPECT_EQ(10, engine->text_fragment_highlights_for_testing()[0].char_count());
+  EXPECT_EQ(0, engine->text_fragment_highlights_for_testing()[1].char_index());
+  EXPECT_EQ(10, engine->text_fragment_highlights_for_testing()[1].char_count());
+}
+
+TEST_P(PDFiumEngineHighlightSearchTermsTest, ScrollToFirstSearchResult) {
+  NiceMock<SearchStringTestClient> client(GetParam());
+  std::unique_ptr<PDFiumEngine> engine = InitializeMultiPagesPdfEngine(client);
+  ASSERT_TRUE(engine);
+  engine->PluginSizeUpdated({200, 200});
+
+  // Matches on pages 0 and 2; starting at page 1 scrolls to page 2.
+  EXPECT_TRUE(engine->FindAndHighlightSearchTerms({"Hello"}));
+  int scroll_y_page2 = 0;
+  EXPECT_CALL(client, ScrollToY(testing::_, /*force_smooth_scroll=*/false))
+      .WillOnce(testing::SaveArg<0>(&scroll_y_page2));
+  engine->ScrollToFirstSearchResult(/*start_page_index=*/1u);
+  EXPECT_GT(scroll_y_page2, 400);
+  testing::Mock::VerifyAndClearExpectations(&client);
+
+  // Starting at page 2 for a match only on page 0 wraps around to page 0.
+  engine->ScrolledToYPosition(scroll_y_page2);
+  int scroll_y_page0 = 1000;
+  EXPECT_CALL(client, ScrollToY(testing::_, /*force_smooth_scroll=*/false))
+      .WillOnce(testing::SaveArg<0>(&scroll_y_page0));
+  EXPECT_TRUE(engine->FindAndHighlightSearchTerms({"Page 0"}));
+  engine->ScrollToFirstSearchResult(/*start_page_index=*/2u);
+  EXPECT_LT(scroll_y_page0, 300);
+}
+
+TEST_P(PDFiumEngineHighlightSearchTermsTest, DrawAndClearHighlights) {
+  NiceMock<SearchStringTestClient> client(GetParam());
+  std::unique_ptr<PDFiumEngine> engine = InitializePdfEngine(client);
+  ASSERT_TRUE(engine);
+
+  engine->FindAndHighlightTextFragments({"Spanner"});
+  EXPECT_CALL(client, OnNewTextFragmentsSearchStarted).Times(2);
+  EXPECT_TRUE(engine->FindAndHighlightSearchTerms(
+      {"Spanner: Google's Globally-Distributed Database"}));
+  DrawHighlightsAndCompare(*engine, 0, "spanner_text_start_end_highlight.png");
+
+  // Running a failed search clears existing highlights.
+  EXPECT_FALSE(engine->FindAndHighlightSearchTerms({"does_not_exist"}));
+  DrawAndExpectBlank(*engine, 0, kSpannerExpectedVisiblePageSize);
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         PDFiumEngineHighlightSearchTermsTest,
                          testing::Bool());
 
 }  // namespace chrome_pdf

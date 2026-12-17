@@ -12,7 +12,10 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -26,7 +29,11 @@ import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.PopupWindow;
+import android.widget.TextView;
 
+import androidx.annotation.IdRes;
+import androidx.annotation.StringRes;
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
 
 import org.junit.Before;
@@ -39,9 +46,12 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 
 import org.chromium.base.Callback;
+import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
@@ -50,6 +60,8 @@ import org.chromium.base.test.util.UserActionTester;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.bookmarks.BookmarkUiPrefs.BookmarkRowDisplayPref;
+import org.chromium.chrome.browser.commerce.PriceTrackingUtils;
+import org.chromium.chrome.browser.commerce.PriceTrackingUtilsJni;
 import org.chromium.chrome.browser.commerce.ShoppingServiceFactory;
 import org.chromium.chrome.browser.commerce.ShoppingServiceFactoryJni;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
@@ -113,6 +125,8 @@ public class BookmarkUtilsTest {
     @Mock private IdentityManager mIdentityManager;
     @Mock private BookmarkManagerOpener mBookmarkManagerOpener;
     @Mock private PriceDropNotificationManager mPriceDropNotificationManager;
+    @Mock private BookmarkModel mTabBookmarkModel;
+    @Mock private PriceTrackingUtils.Natives mPriceTrackingUtilsJni;
 
     private Activity mActivity;
     private FakeBookmarkModel mBookmarkModel;
@@ -129,6 +143,7 @@ public class BookmarkUtilsTest {
         ImageServiceBridgeJni.setInstanceForTesting(mImageServiceBridgeJni);
         CommerceFeatureUtilsJni.setInstanceForTesting(mCommerceFeatureUtilsJniMock);
         ShoppingServiceFactoryJni.setInstanceForTesting(mShoppingServiceFactoryJniMock);
+        PriceTrackingUtilsJni.setInstanceForTesting(mPriceTrackingUtilsJni);
         doReturn(1L).when(mFaviconHelperJni).init();
         doReturn(mShoppingService).when(mShoppingServiceFactoryJniMock).getForProfile(any());
         doReturn(mIdentityManager).when(mIdentityServicesProvider).getIdentityManager(any());
@@ -220,7 +235,8 @@ public class BookmarkUtilsTest {
                 /* fromExplicitTrackUi= */ false,
                 mBookmarkManagerOpener,
                 mPriceDropNotificationManager,
-                false);
+                /* isBookmarkBarVisible= */ false,
+                /* anchorView= */ null);
 
         histograms.assertExpected();
     }
@@ -263,7 +279,8 @@ public class BookmarkUtilsTest {
                 /* fromExplicitTrackUi= */ false,
                 mBookmarkManagerOpener,
                 mPriceDropNotificationManager,
-                false);
+                /* isBookmarkBarVisible= */ false,
+                /* anchorView= */ null);
         histograms.assertExpected();
         // Verify index-aligned results list has size 2 and non-null elements
         verify(mBookmarkIdListCallback).onResult(mBookmarkIdListCaptor.capture());
@@ -309,9 +326,82 @@ public class BookmarkUtilsTest {
                 /* fromExplicitTrackUi= */ false,
                 mBookmarkManagerOpener,
                 mPriceDropNotificationManager,
-                false);
+                /* isBookmarkBarVisible= */ false,
+                /* anchorView= */ null);
 
         histograms.assertExpected();
+    }
+
+    @Test
+    public void testAddOrEditBookmark_readingList_ignoresNormalLastUsedParent() {
+        BookmarkId normalFolder = mBookmarkModel.getDesktopFolderId();
+        BookmarkUtils.setLastUsedParent(normalFolder);
+
+        BookmarkId id = addOrEditSingleTabForReadingList();
+        assertNotNull(id);
+        assertEquals(BookmarkType.READING_LIST, id.getType());
+        assertEquals(
+                mBookmarkModel.getDefaultReadingListFolder(),
+                mBookmarkModel.getBookmarkById(id).getParentId());
+        assertTrue(mBookmarkModel.getChildIds(normalFolder).isEmpty());
+        assertEquals(
+                mBookmarkModel.getDefaultReadingListFolder(), BookmarkUtils.getLastUsedParent());
+    }
+
+    @Test
+    public void
+            testAddOrEditBookmark_readingList_accountFoldersActive_ignoresLocalLastUsedParent() {
+        mBookmarkModel.setAreAccountBookmarkFoldersActive(/* active= */ true);
+        BookmarkId localReadingList = mBookmarkModel.getLocalOrSyncableReadingListFolder();
+        BookmarkUtils.setLastUsedParent(localReadingList);
+
+        BookmarkId id = addOrEditSingleTabForReadingList();
+        assertNotNull(id);
+        assertEquals(
+                mBookmarkModel.getAccountReadingListFolder(),
+                mBookmarkModel.getBookmarkById(id).getParentId());
+        assertTrue(mBookmarkModel.getChildIds(localReadingList).isEmpty());
+    }
+
+    @Test
+    public void testAddBookmarkInternal_readingList_replacesNonReadingListParent() {
+        BookmarkId normalFolder = mBookmarkModel.getDesktopFolderId();
+        BookmarkId id =
+                BookmarkUtils.addBookmarkInternal(
+                        mActivity,
+                        mProfile,
+                        mBookmarkModel,
+                        "Test title",
+                        new GURL("https://test.com"),
+                        normalFolder,
+                        BookmarkType.READING_LIST,
+                        /* isBookmarkBarVisible= */ false);
+        assertNotNull(id);
+        assertEquals(BookmarkType.READING_LIST, id.getType());
+        assertEquals(
+                mBookmarkModel.getDefaultReadingListFolder(),
+                mBookmarkModel.getBookmarkById(id).getParentId());
+        assertTrue(mBookmarkModel.getChildIds(normalFolder).isEmpty());
+    }
+
+    @Test
+    public void testAddBookmarkInternal_normal_usesReadingListLastUsedParent() {
+        BookmarkId readingListFolder = mBookmarkModel.getDefaultReadingListFolder();
+        BookmarkUtils.setLastUsedParent(readingListFolder);
+
+        BookmarkId id =
+                BookmarkUtils.addBookmarkInternal(
+                        mActivity,
+                        mProfile,
+                        mBookmarkModel,
+                        "Test title",
+                        new GURL("https://test.com"),
+                        /* parent= */ null,
+                        BookmarkType.NORMAL,
+                        /* isBookmarkBarVisible= */ false);
+        assertNotNull(id);
+        assertEquals(BookmarkType.READING_LIST, id.getType());
+        assertEquals(readingListFolder, mBookmarkModel.getBookmarkById(id).getParentId());
     }
 
     @Test
@@ -337,7 +427,8 @@ public class BookmarkUtilsTest {
                 /* fromExplicitTrackUi= */ false,
                 mBookmarkManagerOpener,
                 mPriceDropNotificationManager,
-                false);
+                /* isBookmarkBarVisible= */ false,
+                /* anchorView= */ null);
 
         verify(mBookmarkIdListCallback).onResult(mBookmarkIdListCaptor.capture());
         assertEquals(1, mBookmarkIdListCaptor.getValue().size());
@@ -388,12 +479,122 @@ public class BookmarkUtilsTest {
                 /* fromExplicitTrackUi= */ false,
                 mBookmarkManagerOpener,
                 mPriceDropNotificationManager,
-                false);
+                /* isBookmarkBarVisible= */ false,
+                /* anchorView= */ null);
 
         verify(mBookmarkIdListCallback).onResult(mBookmarkIdListCaptor.capture());
         assertEquals(1, mBookmarkIdListCaptor.getValue().size());
         assertNotNull(mBookmarkIdListCaptor.getValue().get(0));
         verifyNoInteractions(mBottomSheetController);
+    }
+
+    @Test
+    @Config(qualifiers = "sw600dp")
+    @EnableFeatures(ChromeFeatureList.ANDROID_DESKTOP_BOOKMARK_POPUP)
+    public void testShowSaveFlow_desktopPopup_usesProvidedVisibleAnchorView() {
+        setUpDesktopPopup();
+        View bookmarkButton = addViewToContent(R.id.bookmark_button);
+        View anchorView = addViewToContent(View.NO_ID);
+
+        addOrEditBookmarkWithAnchor(anchorView);
+
+        assertPopupShownWithHeader(R.string.bookmark_added);
+        verify(mPriceTrackingUtilsJni, never())
+                .setPriceTrackingStateForBookmark(
+                        /* profile= */ any(),
+                        /* bookmarkId= */ anyLong(),
+                        /* enabled= */ anyBoolean(),
+                        /* callback= */ any(),
+                        /* bookmarkCreatedForPriceTracking= */ anyBoolean());
+        assertPopupAnchoredTo(anchorView, bookmarkButton);
+    }
+
+    @Test
+    @Config(qualifiers = "sw600dp")
+    @EnableFeatures(ChromeFeatureList.ANDROID_DESKTOP_BOOKMARK_POPUP)
+    public void testShowSaveFlow_desktopPopup_hiddenAnchorFallsBackToBookmarkButton() {
+        setUpDesktopPopup();
+        View bookmarkButton = addViewToContent(R.id.bookmark_button);
+        View hiddenAnchor = addViewToContent(View.NO_ID);
+        hiddenAnchor.setVisibility(View.GONE);
+
+        addOrEditBookmarkWithAnchor(hiddenAnchor);
+
+        assertPopupAnchoredTo(bookmarkButton, hiddenAnchor);
+    }
+
+    @Test
+    @Config(qualifiers = "sw600dp")
+    @EnableFeatures(ChromeFeatureList.ANDROID_DESKTOP_BOOKMARK_POPUP)
+    public void testStartOrModifyPriceTracking_existingBookmark_forwardsAnchorView() {
+        setUpDesktopPopup();
+        View bookmarkButton = addViewToContent(R.id.bookmark_button);
+        View anchorView = addViewToContent(View.NO_ID);
+        BookmarkId bookmarkId = addBookmarkForTab();
+
+        createTabBookmarker(mTabBookmarkModel).startOrModifyPriceTracking(mTab, anchorView);
+
+        assertPopupShownWithHeader(R.string.price_tracking_title);
+        verify(mPriceTrackingUtilsJni)
+                .setPriceTrackingStateForBookmark(
+                        eq(mProfile),
+                        eq(bookmarkId.getId()),
+                        /* enabled= */ eq(true),
+                        /* callback= */ any(),
+                        /* bookmarkCreatedForPriceTracking= */ eq(false));
+        assertPopupAnchoredTo(anchorView, bookmarkButton);
+    }
+
+    @Test
+    @Config(qualifiers = "sw600dp")
+    @EnableFeatures(ChromeFeatureList.ANDROID_DESKTOP_BOOKMARK_POPUP)
+    public void testShowPriceTrackingManagePopup_notBookmarked_opensEnablePopup() {
+        setUpDesktopPopup();
+        mBookmarkModel.setEditBookmarksEnabled(true);
+        doReturn(true).when(mTab).isInitialized();
+        View bookmarkButton = addViewToContent(R.id.bookmark_button);
+        View anchorView = addViewToContent(View.NO_ID);
+
+        BookmarkId defaultFolder = mBookmarkModel.getDefaultBookmarkFolder();
+        int initialCount = mBookmarkModel.getChildCount(defaultFolder);
+
+        createTabBookmarker(mBookmarkModel).showPriceTrackingManagePopup(mTab, anchorView);
+
+        List<BookmarkId> children = mBookmarkModel.getChildIds(defaultFolder);
+        assertEquals(initialCount + 1, children.size());
+        BookmarkId createdId = children.get(initialCount);
+        assertPopupShownWithHeader(R.string.price_tracking_title);
+        verify(mPriceTrackingUtilsJni)
+                .setPriceTrackingStateForBookmark(
+                        eq(mProfile),
+                        eq(createdId.getId()),
+                        /* enabled= */ eq(true),
+                        /* callback= */ any(),
+                        /* bookmarkCreatedForPriceTracking= */ eq(false));
+        assertPopupAnchoredTo(anchorView, bookmarkButton);
+    }
+
+    @Test
+    @Config(qualifiers = "sw600dp")
+    @EnableFeatures(ChromeFeatureList.ANDROID_DESKTOP_BOOKMARK_POPUP)
+    public void testShowPriceTrackingManagePopup_desktop_opensManagePopup() {
+        setUpDesktopPopup();
+        View bookmarkButton = addViewToContent(R.id.bookmark_button);
+        View anchorView = addViewToContent(View.NO_ID);
+        addBookmarkForTab();
+        respondIsBookmarkPriceTracked(/* tracked= */ true);
+
+        createTabBookmarker(mTabBookmarkModel).showPriceTrackingManagePopup(mTab, anchorView);
+
+        assertPopupShownWithHeader(R.string.price_tracking_title);
+        verify(mPriceTrackingUtilsJni, never())
+                .setPriceTrackingStateForBookmark(
+                        /* profile= */ any(),
+                        /* bookmarkId= */ anyLong(),
+                        /* enabled= */ anyBoolean(),
+                        /* callback= */ any(),
+                        /* bookmarkCreatedForPriceTracking= */ anyBoolean());
+        assertPopupAnchoredTo(anchorView, bookmarkButton);
     }
 
     @Test
@@ -416,7 +617,8 @@ public class BookmarkUtilsTest {
                 /* fromExplicitTrackUi= */ false,
                 mBookmarkManagerOpener,
                 mPriceDropNotificationManager,
-                false);
+                /* isBookmarkBarVisible= */ false,
+                /* anchorView= */ null);
 
         verify(mBookmarkManagerOpener, never()).startEditActivity(any(), any(), any());
     }
@@ -440,7 +642,8 @@ public class BookmarkUtilsTest {
                 /* fromExplicitTrackUi= */ false,
                 mBookmarkManagerOpener,
                 mPriceDropNotificationManager,
-                /* isBookmarkBarVisible= */ false);
+                /* isBookmarkBarVisible= */ false,
+                /* anchorView= */ null);
 
         // Phone-sized displays have no tab strip, so the bottom sheet save flow is used.
         verify(mBottomSheetController).requestShowContent(any(), anyBoolean());
@@ -466,7 +669,8 @@ public class BookmarkUtilsTest {
                 /* fromExplicitTrackUi= */ false,
                 mBookmarkManagerOpener,
                 mPriceDropNotificationManager,
-                /* isBookmarkBarVisible= */ false);
+                /* isBookmarkBarVisible= */ false,
+                /* anchorView= */ null);
 
         verify(mBookmarkManagerOpener).startEditActivity(mActivity, mProfile, bookmarkId);
         verifyNoInteractions(mBottomSheetController);
@@ -490,7 +694,8 @@ public class BookmarkUtilsTest {
                 /* fromExplicitTrackUi= */ false,
                 mBookmarkManagerOpener,
                 mPriceDropNotificationManager,
-                false);
+                /* isBookmarkBarVisible= */ false,
+                /* anchorView= */ null);
 
         verify(mBookmarkManagerOpener).startEditActivity(mActivity, mProfile, bookmarkId);
     }
@@ -533,7 +738,8 @@ public class BookmarkUtilsTest {
                 /* fromExplicitTrackUi= */ false,
                 mBookmarkManagerOpener,
                 mPriceDropNotificationManager,
-                false);
+                /* isBookmarkBarVisible= */ false,
+                /* anchorView= */ null);
         histograms.assertExpected();
         // Verify index-aligned results list has size 2 and non-null elements
         verify(mBookmarkIdListCallback).onResult(mBookmarkIdListCaptor.capture());
@@ -946,6 +1152,51 @@ public class BookmarkUtilsTest {
     }
 
     @Test
+    public void testJavascriptAndOpenableInNewTabHelpers() {
+        assertFalse(BookmarkUtils.isJavascriptBookmark(/* item= */ null));
+        assertFalse(BookmarkUtils.canOpenBookmarkInNewTab(/* item= */ null));
+
+        BookmarkId folderId =
+                mBookmarkModel.addFolder(
+                        mBookmarkModel.getMobileFolderId(), /* index= */ 0, "Folder");
+        BookmarkItem folderItem = mBookmarkModel.getBookmarkById(folderId);
+        assertFalse(BookmarkUtils.isJavascriptBookmark(folderItem));
+        assertFalse(BookmarkUtils.canOpenBookmarkInNewTab(folderItem));
+
+        BookmarkId emptyUrlId =
+                mBookmarkModel.addBookmark(folderId, /* index= */ 0, "Empty", GURL.emptyGURL());
+        BookmarkId invalidUrlId =
+                mBookmarkModel.addBookmark(
+                        folderId, /* index= */ 1, "Invalid", JUnitTestGURLs.INVALID_URL);
+        BookmarkId jsId =
+                mBookmarkModel.addBookmark(
+                        folderId, /* index= */ 2, "JS", new GURL("JavaScript:alert(1)"));
+        BookmarkId httpsId =
+                mBookmarkModel.addBookmark(
+                        folderId, /* index= */ 3, "HTTPS", JUnitTestGURLs.EXAMPLE_URL);
+
+        assertFalse(BookmarkUtils.isJavascriptBookmark(mBookmarkModel.getBookmarkById(emptyUrlId)));
+        assertFalse(
+                BookmarkUtils.canOpenBookmarkInNewTab(mBookmarkModel.getBookmarkById(emptyUrlId)));
+        assertFalse(
+                BookmarkUtils.isJavascriptBookmark(mBookmarkModel.getBookmarkById(invalidUrlId)));
+        assertFalse(
+                BookmarkUtils.canOpenBookmarkInNewTab(
+                        mBookmarkModel.getBookmarkById(invalidUrlId)));
+
+        assertTrue(BookmarkUtils.isJavascriptBookmark(mBookmarkModel.getBookmarkById(jsId)));
+        assertFalse(BookmarkUtils.canOpenBookmarkInNewTab(mBookmarkModel.getBookmarkById(jsId)));
+
+        assertFalse(BookmarkUtils.isJavascriptBookmark(mBookmarkModel.getBookmarkById(httpsId)));
+        assertTrue(BookmarkUtils.canOpenBookmarkInNewTab(mBookmarkModel.getBookmarkById(httpsId)));
+
+        assertEquals(
+                1,
+                BookmarkUtils.getChildOpenableInNewTabBookmarkCountForFolder(
+                        mBookmarkModel, folderId));
+    }
+
+    @Test
     @EnableFeatures(ChromeFeatureList.ANDROID_DESKTOP_BOOKMARK_LAYOUT)
     public void testGetImageIconSize_desktopLayoutEnabled() {
         Resources res = mActivity.getResources();
@@ -980,5 +1231,122 @@ public class BookmarkUtilsTest {
         assertEquals(
                 res.getDimensionPixelSize(R.dimen.improved_bookmark_icon_radius),
                 BookmarkViewUtils.getImageIconCornerRadius(res, BookmarkRowDisplayPref.COMPACT));
+    }
+
+    /**
+     * Verifies the active popup is anchored to {@code expectedAnchor}: the popup dismisses itself
+     * when its anchor is detached, but not when {@code otherView} is.
+     */
+    private void assertPopupAnchoredTo(View expectedAnchor, View otherView) {
+        PopupWindow popup =
+                Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();
+        assertNotNull(popup);
+        assertTrue(popup.isShowing());
+        ViewGroup content = mActivity.findViewById(android.R.id.content);
+        content.removeView(otherView);
+        assertTrue(popup.isShowing());
+        content.removeView(expectedAnchor);
+        assertFalse(popup.isShowing());
+    }
+
+    private void setUpDesktopPopup() {
+        BookmarkModel.setInstanceForTesting(mBookmarkModel);
+        mActivity.setTheme(R.style.Theme_BrowserUI_DayNight);
+        doReturn("test title").when(mTab).getTitle();
+        doReturn(new GURL("https://test.com")).when(mTab).getOriginalUrl();
+    }
+
+    private View addViewToContent(@IdRes int id) {
+        View view = new View(mActivity);
+        view.setId(id);
+        ViewGroup content = mActivity.findViewById(android.R.id.content);
+        content.addView(view);
+        return view;
+    }
+
+    private void addOrEditBookmarkWithAnchor(@Nullable View anchorView) {
+        BookmarkUtils.addOrEditBookmark(
+                Collections.singletonList(null),
+                mBookmarkModel,
+                Collections.singletonList(mTab),
+                /* snackbarManager= */ null,
+                mBottomSheetController,
+                mActivity,
+                BookmarkType.NORMAL,
+                mBookmarkIdListCallback,
+                /* fromExplicitTrackUi= */ false,
+                mBookmarkManagerOpener,
+                mPriceDropNotificationManager,
+                /* isBookmarkBarVisible= */ false,
+                anchorView);
+    }
+
+    private BookmarkId addBookmarkForTab() {
+        BookmarkId bookmarkId =
+                mBookmarkModel.addBookmark(
+                        mBookmarkModel.getDefaultBookmarkFolder(),
+                        /* index= */ 0,
+                        "test title",
+                        new GURL("https://test.com"));
+        doReturn(bookmarkId).when(mTabBookmarkModel).getUserBookmarkIdForTab(mTab);
+        return bookmarkId;
+    }
+
+    private TabBookmarker createTabBookmarker(BookmarkModel bookmarkModel) {
+        return new TabBookmarker(
+                mActivity,
+                ObservableSuppliers.createNonNull(bookmarkModel),
+                /* bottomSheetControllerSupplier= */ () -> mBottomSheetController,
+                /* snackbarManagerSupplier= */ () -> mSnackbarManager,
+                mBookmarkManagerOpener,
+                /* priceDropNotificationManagerSupplier= */ () -> mPriceDropNotificationManager,
+                /* bookmarkBarVisibilitySupplier= */ () -> false,
+                /* saveBookmarkOfflineCallback= */ (_, _) -> {});
+    }
+
+    private void respondIsBookmarkPriceTracked(boolean tracked) {
+        doAnswer(
+                        invocation -> {
+                            Callback<Boolean> callback = invocation.getArgument(2);
+                            callback.onResult(tracked);
+                            return null;
+                        })
+                .when(mPriceTrackingUtilsJni)
+                .isBookmarkPriceTracked(any(), anyLong(), any());
+    }
+
+    private void assertPopupShownWithHeader(@StringRes int headerResId) {
+        PopupWindow popup =
+                Shadows.shadowOf(RuntimeEnvironment.getApplication()).getLatestPopupWindow();
+        assertNotNull(popup);
+        assertTrue(popup.isShowing());
+        // popup_title lives in this module's R, which is shadowed by the org.chromium.chrome.R
+        // import.
+        TextView header =
+                popup.getContentView()
+                        .findViewById(org.chromium.chrome.browser.bookmarks.R.id.popup_title);
+        assertEquals(mActivity.getString(headerResId), header.getText());
+    }
+
+    private @Nullable BookmarkId addOrEditSingleTabForReadingList() {
+        doReturn("test title").when(mTab).getTitle();
+        doReturn(new GURL("https://test.com")).when(mTab).getOriginalUrl();
+        BookmarkUtils.addOrEditBookmark(
+                /* existingBookmarkItems= */ null,
+                mBookmarkModel,
+                Collections.singletonList(mTab),
+                /* snackbarManager= */ null,
+                mBottomSheetController,
+                mActivity,
+                BookmarkType.READING_LIST,
+                mBookmarkIdListCallback,
+                /* fromExplicitTrackUi= */ false,
+                mBookmarkManagerOpener,
+                mPriceDropNotificationManager,
+                /* isBookmarkBarVisible= */ false,
+                /* anchorView= */ null);
+        verify(mBookmarkIdListCallback).onResult(mBookmarkIdListCaptor.capture());
+        assertEquals(1, mBookmarkIdListCaptor.getValue().size());
+        return mBookmarkIdListCaptor.getValue().get(0);
     }
 }

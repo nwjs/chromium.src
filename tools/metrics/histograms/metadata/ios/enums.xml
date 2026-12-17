@@ -390,7 +390,7 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="Locked Incognito Tabs Item Tapped"/>
   <int value="4" label="Save Autofill Passwords Item Tapped"/>
   <int value="5" label="Tab Groups Tapped"/>
-  <int value="6" label="Price Tracking Tapped"/>
+  <int value="6" label="(Obsolete) Price Tracking Tapped"/>
   <int value="7" label="Passwords In Other Apps Item Tapped"/>
   <int value="8" label="Share Passwords Item Tapped"/>
   <int value="9" label="Incognito Browsing Item Tapped"/>
@@ -420,6 +420,16 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(//ios/components/enterprise/data_controls/clipboard_enums.h:ClipboardSource) -->
+
+<!-- LINT.IfChange(IOSContextualCueCategory) -->
+
+<enum name="IOSContextualCueCategory">
+  <int value="0" label="Unknown"/>
+  <int value="1" label="Education"/>
+  <int value="2" label="Shopping"/>
+</enum>
+
+<!-- LINT.ThenChange(//ios/chrome/browser/intelligence/bwg/metrics/gemini_metrics.h:IOSContextualCueCategory) -->
 
 <enum name="iOSCredentialIdentityStoreErrorForReporting">
   <int value="0" label="Unknown Error"/>
@@ -469,6 +479,9 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="Payment"/>
   <int value="4" label="EnhancedBrowsing"/>
   <int value="5" label="Lens"/>
+  <int value="6" label="TabGroups"/>
+  <int value="7" label="PriceTracking"/>
+  <int value="8" label="Safety"/>
 </enum>
 
 <!-- LINT.ThenChange(//components/desktop_to_mobile_promos/promos_types.h:PromoType) -->
@@ -634,7 +647,7 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="Other error"/>
 </enum>
 
-<!-- LINT.ThenChange(/ios/chrome/browser/default_browser/default_status/model/default_status_helper_types.h:DefaultStatusAPIOutcomeType) -->
+<!-- LINT.ThenChange(/ios/chrome/browser/default_browser/default_status/model/default_status_types.h:DefaultStatusAPIOutcomeType) -->
 
 <!-- LINT.IfChange(IOSDefaultStatusHeuristicAssessment) -->
 
@@ -645,7 +658,7 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="False positive"/>
 </enum>
 
-<!-- LINT.ThenChange(/ios/chrome/browser/default_browser/default_status/model/default_status_helper_types.h:DefaultStatusHeuristicAssessment) -->
+<!-- LINT.ThenChange(/ios/chrome/browser/default_browser/default_status/model/default_status_types.h:DefaultStatusHeuristicAssessment) -->
 
 <!-- LINT.IfChange(IOSDefaultStatusRetention) -->
 
@@ -656,12 +669,23 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="Remained non-default"/>
 </enum>
 
-<!-- LINT.ThenChange(/ios/chrome/browser/default_browser/default_status/model/default_status_helper_types.h:DefaultStatusRetention) -->
+<!-- LINT.ThenChange(/ios/chrome/browser/default_browser/default_status/model/default_status_types.h:DefaultStatusRetention) -->
 
 <enum name="IOSDeleteAllSavedCredentialsActions">
   <int value="0" label="User confirmed delete all saved credentials"/>
   <int value="1" label="User cancelled delete all saved credentials"/>
 </enum>
+
+<!-- LINT.IfChange(IOSDialogDuringActuation) -->
+
+<enum name="IOSDialogDuringActuation">
+  <int value="0" label="Camera permission"/>
+  <int value="1" label="Microphone permission"/>
+  <int value="2" label="Camera and microphone permission"/>
+  <int value="3" label="Geolocation permission"/>
+</enum>
+
+<!-- LINT.ThenChange(//ios/chrome/browser/intelligence/actor/util/actor_dialog_utils.h:IOSDialogDuringActuation) -->
 
 <enum name="IOSDockingPromoAction">
   <int value="0" label="Toggle appearance (deprecated)"/>
@@ -1019,6 +1043,7 @@ chromium-metrics-reviews@google.com.
   <int value="14" label="AtMemory Search Unsupported Query"/>
   <int value="15" label="Contextual Cue Chip"/>
   <int value="16" label="Contextual Cue Infobar"/>
+  <int value="17" label="Contextual Cue Edit Prompt"/>
   <int value="100" label="Unknown"/>
 </enum>
 
@@ -1069,6 +1094,7 @@ chromium-metrics-reviews@google.com.
   <int value="26" label="Onboarding: Keep Learning"/>
   <int value="27" label="App Switcher Summarize"/>
   <int value="28" label="Live Prompt"/>
+  <int value="29" label="Contextual Cue"/>
 </enum>
 
 <!-- LINT.ThenChange(
@@ -1687,7 +1713,7 @@ chromium-metrics-reviews@google.com.
 
 <enum name="IOSPageActionMenuFeatureType">
   <int value="0" label="Translate"/>
-  <int value="1" label="PopupBlocker"/>
+  <int value="1" label="(Obsolete) PopupBlocker"/>
   <int value="2" label="CameraPermission"/>
   <int value="3" label="MicrophonePermission"/>
   <int value="4" label="(Obsolete) PriceTracking"/>
@@ -1720,21 +1746,19 @@ chromium-metrics-reviews@google.com.
 <!-- LINT.IfChange(IOSPageStabilityOutcome) -->
 
 <enum name="IOSPageStabilityOutcome">
-  <int value="0" label="kUnknown"/>
-  <int value="1" label="kStable"/>
-  <int value="2" label="kStableBeforeMinDelay"/>
-  <int value="3" label="kTimeout"/>
-  <int value="4" label="kWebFrameGoingAway"/>
+  <int value="0" label="Unknown page stability outcome"/>
+  <int value="1" label="Page deemed as stable"/>
+  <int value="2"
+      label="Page deemed as stable before the minimum wait duration"/>
+  <int value="3" label="Page stability check timed out"/>
+  <int value="4"
+      label="Web frame went away before the page stability check finished"/>
+  <int value="5"
+      label="Page stability check cancelled while the web frame was alive"/>
+  <int value="6" label="Page stability check failed with a JavaScript error"/>
 </enum>
 
 <!-- LINT.ThenChange(//ios/chrome/browser/intelligence/actor/tools/model/ios_page_stability_metrics.h:IOSPageStabilityOutcome) -->
-
-<enum name="IOSParcelTrackingOptInStatus">
-  <int value="0" label="Never Track"/>
-  <int value="1" label="Always Track"/>
-  <int value="2" label="Ask To Track"/>
-  <int value="3" label="Status Not Set"/>
-</enum>
 
 <enum name="IOSPermissionEvent">
   <int value="0" label="Camera permission disabled"/>
@@ -1757,6 +1781,7 @@ chromium-metrics-reviews@google.com.
   <int value="2" label="Denied by saved setting (no prompt)"/>
   <int value="3" label="Blocked by parental controls (no prompt)"/>
   <int value="4" label="Denied in background (no prompt)"/>
+  <int value="5" label="Denied during actor actuation (no prompt)"/>
 </enum>
 
 <!-- LINT.ThenChange(//ios/chrome/browser/permissions/model/permissions_metrics.h:IOSPermissionRequestResolution) -->
@@ -2629,16 +2654,6 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(/ios/chrome/browser/push_notification/model/constants.h:NotificationType) -->
 
-<enum name="NtpBackgroundCacheCleanupEvent">
-  <int value="0" label="Cleanup Skipped (New User)"/>
-  <int value="1" label="Cleanup Triggered"/>
-  <int value="2" label="Cleanup Completed Success"/>
-  <int value="3" label="Cleanup Completed Failure"/>
-  <int value="4" label="Refetch Triggered"/>
-  <int value="5" label="Refetch Completed Success"/>
-  <int value="6" label="Refetch Completed Failure"/>
-</enum>
-
 <!-- LINT.IfChange(OmniboxPositionType) -->
 
 <enum name="OmniboxPositionType">
@@ -2667,6 +2682,37 @@ chromium-metrics-reviews@google.com.
   <int value="6" label="Partial translate failed, user pressed full translate"/>
 </enum>
 
+<!-- LINT.IfChange(PasskeyCreationBottomSheetExitReason) -->
+
+<enum name="PasskeyCreationBottomSheetExitReason">
+  <int value="0" label="Create passkey confirmed"/>
+  <int value="1" label="Save another way tapped"/>
+  <int value="2" label="Bottom sheet dismissed by user"/>
+  <int value="3" label="Reauthentication failed or cancelled"/>
+  <int value="4" label="Reauthentication not possible (deferred to OS)"/>
+  <int value="5" label="Bottom sheet could not be presented"/>
+  <int value="6" label="Dismissed externally (tab switch, abort, or teardown)"/>
+  <int value="7" label="Invalid or expired passkey request"/>
+</enum>
+
+<!-- LINT.ThenChange(//ios/chrome/browser/passwords/bottom_sheet/coordinator/passkey_creation_bottom_sheet_exit_reason.h:PasskeyCreationBottomSheetExitReason) -->
+
+<!-- LINT.IfChange(PasskeySuggestionBottomSheetExitReason) -->
+
+<enum name="PasskeySuggestionBottomSheetExitReason">
+  <int value="0" label="Bottom Sheet dismissed"/>
+  <int value="1" label="Used passkey suggestion"/>
+  <int value="2" label="Tapped More Passkeys (deferred to OS)"/>
+  <int value="3" label="Accessed Password Manager through the long press menu"/>
+  <int value="4" label="Accessed Passkey Details through the long press menu"/>
+  <int value="5"
+      label="Bottom Sheet couldn't be presented for various reasons"/>
+</enum>
+
+<!-- LINT.ThenChange(//ios/chrome/browser/passwords/bottom_sheet/coordinator/passkey_suggestion_bottom_sheet_exit_reason.h:PasskeySuggestionBottomSheetExitReason) -->
+
+<!-- LINT.IfChange(PasswordSuggestionBottomSheetExitReason) -->
+
 <enum name="PasswordSuggestionBottomSheetExitReason">
   <int value="0" label="Bottom Sheet dismissed"/>
   <int value="1" label="Used password suggestion"/>
@@ -2675,7 +2721,10 @@ chromium-metrics-reviews@google.com.
   <int value="4" label="The suggestion provider's type was incorrect"/>
   <int value="5"
       label="Bottom Sheet couldn't be presented for various reasons"/>
+  <int value="6" label="Used passkey suggestion"/>
 </enum>
+
+<!-- LINT.ThenChange(//ios/chrome/browser/passwords/bottom_sheet/coordinator/password_suggestion_bottom_sheet_exit_reason.h:PasswordSuggestionBottomSheetExitReason) -->
 
 <!-- LINT.IfChange(PaymentsBottomSheetUserGestureStatus) -->
 
@@ -2752,7 +2801,7 @@ chromium-metrics-reviews@google.com.
   <int value="1" label="Acted upon"/>
 </enum>
 
-<!-- LINT.ThenChange(/ios/chrome/browser/settings/ui_bundled/password/passwords_table_view_constants.h:PromoWithTrustedVaultKeyRetrievalAction) -->
+<!-- LINT.ThenChange(/ios/chrome/browser/settings/password/public/passwords_table_view_constants.h:PromoWithTrustedVaultKeyRetrievalAction) -->
 
 <!-- LINT.IfChange(PushNotificationClientId) -->
 
@@ -2978,7 +3027,7 @@ chromium-metrics-reviews@google.com.
   <int value="6" label="Not eligible (optimization guide unknown)"/>
 </enum>
 
-<!-- LINT.ThenChange(/ios/chrome/browser/reader_mode/model/constants.h:ReaderModeHeuristicResult) -->
+<!-- LINT.ThenChange(/components/web_distiller/core/eligibility/reader_mode_eligibility.h:ReaderModeEligibility) -->
 
 <!-- LINT.IfChange(ReaderModeState) -->
 

@@ -14,7 +14,6 @@
 #include <vector>
 #include "content/nw/src/common/nw_content_common_hooks.h"
 
-#include "base/android/device_info.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/logging.h"
@@ -49,6 +48,10 @@
 
 #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC)
 #include <sys/utsname.h>
+#endif
+
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/device_info.h"
 #endif
 
 namespace embedder_support {

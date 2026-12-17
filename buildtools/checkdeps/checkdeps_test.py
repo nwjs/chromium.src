@@ -5,10 +5,12 @@
 
 """Tests for checkdeps."""
 
+import gc
 import os
 import subprocess
 import tempfile
 import unittest
+import weakref
 
 
 import builddeps
@@ -209,6 +211,21 @@ class CheckDepsTest(unittest.TestCase):
     )
     self.assertFalse(problems)
 
+  def testSpecificIncludeRulesMatchWholeFilename(self):
+    # testdata/allowed/DEPS has a specific rule for ".*_unittest\\.cc".
+    include = (
+      '#include "buildtools/checkdeps/testdata/disallowed/teststuff/a.h"'
+    )
+    problems = self.deps_checker.CheckAddedCppIncludes(
+      [['buildtools/checkdeps/testdata/allowed/foo_unittest.cc', [include]]]
+    )
+    self.assertFalse(problems)
+    # The regular expression must match the whole file name, not just a prefix.
+    problems = self.deps_checker.CheckAddedCppIncludes(
+      [['buildtools/checkdeps/testdata/allowed/foo_unittest.cc.h', [include]]]
+    )
+    self.assertTrue(problems)
+
   def testCheckAddedIncludesManyGarbageLines(self):
     garbage_lines = ["My name is Sam%d\n" % num for num in range(50)]
     problems = self.deps_checker.CheckAddedCppIncludes(
@@ -385,17 +402,114 @@ class CheckDepsTest(unittest.TestCase):
     )
     self.assertTrue(problems)
 
-  def testSuppressSyntaxWarnings(self):
-    import subprocess
-    import tempfile
+  def testRequiresReviewCacheNotPoisoned(self):
+    # Non-canonical includes such as "dir/" or "dir/." resolve to the parent of
+    # "dir" after normpath() + dirname(), so they must not populate the
+    # per-directory review cache under "dir" and hide later violations.
+    usage_cc = 'buildtools/checkdeps/testdata/requires_review_users/usage.cc'
+    sub_dir = 'buildtools/checkdeps/testdata/requires_review/sub'
+    for bad_prefix, target in (
+      (f'{sub_dir}/', f'{sub_dir}/foo.h'),
+      (f'{sub_dir}/.', f'{sub_dir}/foo.h'),
+      (f'{sub_dir}//', f'{sub_dir}//foo.h'),
+    ):
+      checker = checkdeps.DepsChecker(
+        being_tested=True, base_directory=self.deps_checker.base_directory
+      )
+      problems = checker.CheckAddedCppIncludes(
+        [[usage_cc, [f'#include "{bad_prefix}"', f'#include "{target}"']]]
+      )
+      self.assertEqual(1, len(problems), msg=bad_prefix)
+      self.assertIn('requires_review/sub', problems[0][2])
+
+    self.assertEqual(
+      sub_dir,
+      self.deps_checker.FindFirstAncestorThatRequiresReview(
+        f'./{sub_dir}/foo.h'
+      ),
+    )
+
+  def testDepsBuilderIsGarbageCollected(self):
+    checker = checkdeps.DepsChecker(
+      being_tested=True, base_directory=self.deps_checker.base_directory
+    )
+    checker.CheckDirectory(
+      os.path.join(checker.base_directory, 'buildtools/checkdeps/testdata')
+    )
+    ref = weakref.ref(checker)
+    del checker
+    gc.collect()
+    self.assertIsNone(ref())
+
+  def testRulePrecedence(self):
+    # The most recently added rule wins: a directory's own rules beat the
+    # ones it inherits, whichever names the longer path.
+    with tempfile.TemporaryDirectory() as temp_dir:
+      subprocess.check_call(['git', 'init', '-q', temp_dir])
+      os.makedirs(os.path.join(temp_dir, 'child'))
+      _write(
+        os.path.join(temp_dir, 'DEPS'),
+        'include_rules = ["+foo/sub", "-bar", "-baz"]\n'
+        'specific_include_rules = {\n'
+        '  r".*_unittest\\.cc": ["+qux", "-quux"],\n'
+        '}\n',
+      )
+      _write(
+        os.path.join(temp_dir, 'child', 'DEPS'),
+        'include_rules = ["-foo", "+bar/sub", "+baz"]\n'
+        'specific_include_rules = {\n'
+        '  r".*_unittest\\.cc": ["-qux", "+quux"],\n'
+        '}\n',
+      )
+      checker = checkdeps.DepsChecker(base_directory=temp_dir)
+
+      def IsAllowed(file_path, include_path):
+        return not checker.CheckAddedCppIncludes(
+          [[file_path, [f'#include "{include_path}"']]]
+        )
+
+      # General rules. A shorter path in the child overrides a longer one in
+      # the parent, and the other way around.
+      self.assertTrue(IsAllowed('a.cc', 'foo/sub/x.h'))
+      self.assertFalse(IsAllowed('child/a.cc', 'foo/sub/x.h'))
+      self.assertFalse(IsAllowed('a.cc', 'bar/sub/x.h'))
+      self.assertTrue(IsAllowed('child/a.cc', 'bar/sub/x.h'))
+      self.assertFalse(IsAllowed('child/a.cc', 'bar/x.h'))
+      self.assertFalse(IsAllowed('a.cc', 'baz/x.h'))
+      self.assertTrue(IsAllowed('child/a.cc', 'baz/x.h'))
+
+      # Specific rules for the same regular expression in parent and child.
+      self.assertTrue(IsAllowed('a_unittest.cc', 'qux/x.h'))
+      self.assertFalse(IsAllowed('child/a_unittest.cc', 'qux/x.h'))
+      self.assertFalse(IsAllowed('a_unittest.cc', 'quux/x.h'))
+      self.assertTrue(IsAllowed('child/a_unittest.cc', 'quux/x.h'))
+      # They do not apply to other files.
+      self.assertFalse(IsAllowed('child/a.cc', 'quux/x.h'))
+
+  def testSyntaxWarningIsError(self):
     import sys
+
+    syntax_warning_dir = os.path.join(
+      self.deps_checker.base_directory,
+      'buildtools',
+      'checkdeps',
+      'testdata',
+      'syntax_warning',
+    )
+    with self.assertRaises(builddeps.DepsBuilderError) as ctx:
+      self.deps_checker._ParseDeps(syntax_warning_dir)
+    err_msg = str(ctx.exception)
+    self.assertIn(os.path.join(syntax_warning_dir, 'DEPS') + ':2:', err_msg)
+    self.assertIn('invalid escape sequence', err_msg)
+    self.assertIn('use \\\\. or a raw string', err_msg)
 
     with tempfile.TemporaryDirectory() as temp_dir:
       subprocess.check_call(['git', 'init', '-q', temp_dir])
       deps_path = os.path.join(temp_dir, 'DEPS')
-      # Include expressions that trigger a SyntaxWarning in Python 3.11
-      # ("is" with a literal) and Python 3.12+ (invalid escape sequence).
-      _write(deps_path, 'x = (1 is 1)\ninclude_rules = ["+foo\\."]\n')
+      _write(
+        deps_path,
+        'specific_include_rules = {".*_unittest\\.cc": ["+foo"]}\n',
+      )
 
       script_path = os.path.join(
         self.deps_checker.base_directory,
@@ -404,33 +518,22 @@ class CheckDepsTest(unittest.TestCase):
         'checkdeps.py',
       )
 
-      # Run without flag
-      res_no_flag = subprocess.run(
-        [sys.executable, script_path, '--root', temp_dir],
-        capture_output=True,
-        text=True,
-      )
-
-      # Run with flag
-      res_with_flag = subprocess.run(
-        [
-          sys.executable,
-          script_path,
-          '--root',
-          temp_dir,
-          '--suppress-syntax-warnings',
-        ],
-        capture_output=True,
-        text=True,
-      )
-
-      # Verify that without the flag, the DEPS filename is shown instead of
-      # <string>.
-      self.assertIn(os.path.normcase(deps_path), res_no_flag.stderr)
-      self.assertNotIn('<string>', res_no_flag.stderr)
-
-      # Verify that with the flag, there are no SyntaxWarnings.
-      self.assertNotIn('SyntaxWarning', res_with_flag.stderr)
+      for extra_args in ([], ['--suppress-syntax-warnings']):
+        res = subprocess.run(
+          [sys.executable, script_path, '--root', temp_dir] + extra_args,
+          capture_output=True,
+          text=True,
+        )
+        self.assertNotEqual(0, res.returncode)
+        combined_output = res.stdout + res.stderr
+        # checkdeps reports normcase'd paths (lowercase drive letter on
+        # Windows), so compare case-insensitively.
+        self.assertIn(
+          os.path.normcase(deps_path) + ':1:',
+          os.path.normcase(combined_output),
+        )
+        self.assertIn('invalid escape sequence', combined_output)
+        self.assertIn('use \\\\. or a raw string', combined_output)
 
   def testCheckAddedJavaImports(self):
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -564,6 +667,84 @@ class CheckDepsTest(unittest.TestCase):
       )
       self.assertEqual(1, len(problems))
       self.assertIn('disallowed/Bad.java', problems[0][2])
+
+  def testStartDirectoryWithTrailingSeparator(self):
+    # A trailing separator must not turn the check into a no-op.
+    with tempfile.TemporaryDirectory() as temp_dir:
+      subprocess.check_call(['git', 'init', '-q', temp_dir])
+      os.makedirs(os.path.join(temp_dir, 'sub'))
+      _write(os.path.join(temp_dir, 'DEPS'), 'include_rules = ["-bad"]\n')
+      _write(os.path.join(temp_dir, 'a.cc'), '#include "bad/x.h"\n')
+      _write(os.path.join(temp_dir, 'sub', 'b.cc'), '#include "bad/y.h"\n')
+      subprocess.check_call(['git', '-C', temp_dir, 'add', '.'])
+
+      def Check(start_dir):
+        checker = checkdeps.DepsChecker(base_directory=temp_dir)
+        checker.CheckDirectory(start_dir)
+        return checker.results_formatter.GetResults()
+
+      sub_dir = os.path.join(temp_dir, 'sub')
+      self.assertEqual(2, len(Check(temp_dir)))
+      self.assertEqual(Check(temp_dir), Check(temp_dir + os.sep))
+      self.assertEqual(1, len(Check(sub_dir)))
+      self.assertEqual(Check(sub_dir), Check(sub_dir + os.sep))
+
+  def testGitQuotedNonAsciiPaths(self):
+    # git ls-files without -z quotes paths containing non-ASCII bytes, which
+    # would corrupt directory names and skip checking those directories.
+    with tempfile.TemporaryDirectory() as temp_dir:
+      subprocess.check_call(['git', 'init', '-q', temp_dir])
+      # Make git quote non-ASCII paths, as it does by default.
+      subprocess.check_call(
+        ['git', '-C', temp_dir, 'config', 'core.quotepath', 'true']
+      )
+      non_ascii_dir = os.path.join(temp_dir, 'dir_\u03b1')
+      os.makedirs(non_ascii_dir)
+      _write(
+        os.path.join(temp_dir, 'DEPS'),
+        '# UTF-8 comment: \u03b1\ninclude_rules = ["-bad"]\n',
+      )
+      _write(os.path.join(non_ascii_dir, 'a.cc'), '#include "bad/x.h"\n')
+      subprocess.check_call(['git', '-C', temp_dir, 'add', '.'])
+
+      checker = checkdeps.DepsChecker(base_directory=temp_dir)
+      checker.CheckDirectory(temp_dir)
+      problems = checker.results_formatter.GetResults()
+      self.assertEqual(1, len(problems))
+      self.assertIn('dir_\u03b1', problems[0])
+
+  def testNestedExtraRepos(self):
+    # An extra_repos entry under an untracked intermediate directory must still
+    # be reached when walking from base_directory or that intermediate dir.
+    with tempfile.TemporaryDirectory() as temp_dir:
+      subprocess.check_call(['git', 'init', '-q', temp_dir])
+      _write(os.path.join(temp_dir, 'DEPS'), 'include_rules = ["-bad"]\n')
+      subprocess.check_call(['git', '-C', temp_dir, 'add', 'DEPS'])
+
+      nested_repo = os.path.join(temp_dir, 'sub', 'nested')
+      os.makedirs(nested_repo)
+      subprocess.check_call(['git', 'init', '-q', nested_repo])
+      _write(os.path.join(nested_repo, 'a.cc'), '#include "bad/x.h"\n')
+      subprocess.check_call(['git', '-C', nested_repo, 'add', 'a.cc'])
+
+      untracked_dir = os.path.join(temp_dir, 'untracked')
+      os.makedirs(untracked_dir)
+      _write(os.path.join(untracked_dir, 'b.cc'), '#include "bad/y.h"\n')
+
+      for start in (temp_dir, os.path.join(temp_dir, 'sub'), nested_repo):
+        checker = checkdeps.DepsChecker(
+          base_directory=temp_dir, extra_repos=['sub/nested']
+        )
+        checker.CheckDirectory(start)
+        self.assertEqual(
+          1, len(checker.results_formatter.GetResults()), msg=start
+        )
+
+      checker = checkdeps.DepsChecker(
+        base_directory=temp_dir, extra_repos=['sub/nested']
+      )
+      checker.CheckDirectory(untracked_dir)
+      self.assertEqual([], checker.results_formatter.GetResults())
 
 
 if __name__ == '__main__':

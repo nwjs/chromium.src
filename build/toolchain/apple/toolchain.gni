@@ -57,13 +57,15 @@ if (swift_toolchain_path == -1) {
   if (_can_use_hermetic_swift && !(is_ios && xcode_version_int >= 1500)) {
     # Version of the hermetic compiler. Needs to be updated when a new version
     # of the compiler is rolled to ensure that all outputs are regenerated. It
-    # must be kept in sync with the `version` of `third_party/swift-toolchain`
-    # in
-    # //DEPS.
-    swiftc_version = "swift-5.8-release"
+    # must be kept in sync with `swift_toolchain_version` in //DEPS.
+    swiftc_version = "swift-6.4.0-release"
 
     # Use the hermetic swift toolchain.
-    swift_toolchain_path = "//third_party/swift-toolchain/"
+    if (host_cpu == "x64") {
+      swift_toolchain_path = "//third_party/swift-toolchain/mac-amd64"
+    } else {
+      swift_toolchain_path = "//third_party/swift-toolchain/mac-arm64"
+    }
   } else {
     swift_toolchain_path = ""
   }
@@ -223,7 +225,11 @@ template("single_apple_toolchain") {
                       root_build_dir) + " --files-to-instrument=" +
           rebase_path(toolchain_coverage_instrumentation_input_file,
                       root_build_dir) + " --target-os=" + target_os
-      coverage_wrapper = "$python_path ${_coverage_wrapper} "
+
+      # LINT.IfChange(coverage_wrapper)
+      coverage_wrapper = "$python_path -ES ${_coverage_wrapper} "
+
+      # LINT.ThenChange(//build/config/siso/platform.star:python_bin)
     }
 
     linker_driver_env = "TOOL_VERSION=${tool_versions.linker_driver}"
@@ -349,11 +355,11 @@ template("single_apple_toolchain") {
         # We must always prefix with `lib` even if the library already starts
         # with that prefix or else our stdlib is unable to find libc.rlib (or
         # actually liblibc.rlib).
+        rmetaname = "{{output_dir}}/lib{{target_output_name}}.rmeta"
         rlibname =
             "{{output_dir}}/lib{{target_output_name}}{{output_extension}}"
         rspfile = rustc_rsp_path
         depfile = "$rlibname.d"
-        rmetaname = "{{output_dir}}/lib{{target_output_name}}.rmeta"
 
         default_output_extension = ".rlib"
 
@@ -448,21 +454,36 @@ template("single_apple_toolchain") {
       }
 
       tool("rust_dylib") {
-        dllname = "{{output_dir}}/{{target_output_name}}{{output_extension}}"
+        # Like in `tool("rust_rlib")`, we must always prefix with `lib` (even
+        # if the library name already starts with that prefix), because
+        # `rustc` looks for `lib<crate name>...` files.
+        rmetaname = "{{output_dir}}/lib{{target_output_name}}.rmeta"
+        dllname = "{{output_dir}}/lib{{target_output_name}}{{output_extension}}"
         rspfile = rustc_rsp_path
         depfile = "$dllname.d"
         pool = "//build/toolchain:link_pool($default_toolchain)"
-        rmetaname = "{{output_dir}}/lib{{target_output_name}}.rmeta"
 
         # TODO(danakj): solink can generate TOC files for re-exporting library
         # symbols, and we should do the same here.
 
         default_output_extension = ".dylib"
-        output_prefix = "lib"
-        default_output_dir = "{{root_out_dir}}"
+
+        # This is prefixed unconditionally in `dllname`, `runtime_dllname`, and
+        # `rmetaname`.
+        # output_prefix = "lib"
+
+        default_output_dir = "{{target_out_dir}}"
         description = "RUST(DYLIB) {{output}}"
+
+        # See `--runtime-copy` in `//build/rust/gni_impl/rustc_wrapper.py`.
+        runtime_dllname =
+            "{{root_out_dir}}/lib{{target_output_name}}{{output_extension}}"
+        link_output = runtime_dllname
+        depend_output = dllname
+        runtime_outputs = [ runtime_dllname ]
         outputs = [
           dllname,
+          runtime_dllname,
           rmetaname,
           rustc_env_and_flags_path,
           "${rspfile}.rust",
@@ -479,7 +500,7 @@ template("single_apple_toolchain") {
 
         rspfile_content =
             "$rustc_common_args {{rustdeps}} {{externs}} SOURCES {{sources}}"
-        command = "$linker_driver_env $rustc_wrapper --depfile=$depfile --emit=dep-info=$depfile,link,metadata=$rmetaname -o $dllname -- -Clinker=\"$linker_driver\" {{source}} LDFLAGS $linker_driver_args {{ldflags}} RUSTENV {{rustenv}}"
+        command = "$linker_driver_env $rustc_wrapper --depfile=$depfile --emit=dep-info=$depfile,link,metadata=$rmetaname -o $dllname --runtime-copy=$runtime_dllname -- -Clinker=\"$linker_driver\" {{source}} LDFLAGS $linker_driver_args {{ldflags}} RUSTENV {{rustenv}}"
         rust_sysroot = rust_sysroot_relative
         inputs = rustc_wrapper_inputs
       }
@@ -918,14 +939,29 @@ template("single_apple_toolchain") {
             "--const-gather-protocols-file $_const_gather_protocols_file " +
             "--depfile-path $depfile --src-dir $_src_dir --gen-dir $_gen_dir " +
             "--bridge-header {{bridge_header}} {{include_dirs}} " +
-            "{{module_dirs}} {{swiftflags}} {{inputs}}$_extra_flags"
+            "{{module_dirs}} {{framework_dirs}} {{swiftflags}} " +
+            "{{inputs}}$_extra_flags"
 
         if (apple_tool_wrapper_script == "") {
           command = "$_env_vars $python_path $_tool $_swiftc_args"
         } else {
           _wrapper = rebase_path(apple_tool_wrapper_script, root_build_dir)
+          _wrapper_args = ""
+          if (apple_tool_wrapper != "") {
+            # Implicit inputs of every Swift step, such as a macro server
+            # that another target builds. Paths are relative to
+            # `root_build_dir`, which all toolchains share, so every
+            # toolchain's Swift steps wait for the same file.
+            inputs = []
+            foreach(_input, apple_tool_wrapper_swift_inputs) {
+              _path = "$root_build_dir/$_input"
+              inputs += [ _path ]
+              _wrapper_args += " --input " + rebase_path(_path, root_build_dir)
+            }
+          }
           command = "$_env_vars ${apple_tool_wrapper_env}$python_path " +
-                    "$_wrapper --tool=swift -- $_tool $_swiftc_args"
+                    "$_wrapper --tool=swift$_wrapper_args -- $_tool " +
+                    "$_swiftc_args"
           if (apple_tool_wrapper != "") {
             pool = apple_tool_wrapper_pool
           }

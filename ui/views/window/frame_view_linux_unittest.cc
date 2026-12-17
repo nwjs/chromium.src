@@ -8,9 +8,11 @@
 #include <utility>
 #include <vector>
 
+#include "base/test/scoped_feature_list.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/skia/include/core/SkRRect.h"
 #include "ui/base/hit_test.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/base/ui_base_types.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/point.h"
@@ -21,8 +23,10 @@
 #include "ui/views/controls/button/button.h"
 #include "ui/views/test/views_test_base.h"
 #include "ui/views/test/views_test_utils.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
+#include "ui/views/window/caption_button_layout_constants.h"
 #include "ui/views/window/frame_buttons.h"
 #include "ui/views/window/frame_caption_button.h"
 #include "ui/views/window/frame_view_layout_linux.h"
@@ -295,8 +299,8 @@ TEST_F(FrameViewLinuxTest, FrameGeometryRestored) {
   EXPECT_EQ(0.0f, clip.radii(SkRRect::kLowerLeft_Corner).x());
 }
 
-// Tests frame geometry when tiled: no rounded corners, no shadows,
-// border still present for resize handles.
+// Tests frame geometry when tiled: no rounded corners, no shadows and no
+// border, so the window geometry starts at the surface origin.
 TEST_F(FrameViewLinuxTest, FrameGeometryTiled) {
   frame_view()->SetTiled(true);
 
@@ -306,13 +310,10 @@ TEST_F(FrameViewLinuxTest, FrameGeometryTiled) {
   EXPECT_TRUE(frame_view()->GetCornerRadii().IsEmpty());
   EXPECT_TRUE(frame_view()->GetShadowValues(true).empty());
 
-  // Border insets use resize-border sizing (not the thin no-shadow border),
-  // so the compositor can hide them on tiled edges via decoration insets.
-  gfx::Insets border = frame_view()->GetFrameBorderInsets();
-  EXPECT_FALSE(border.IsEmpty());
-  EXPECT_EQ(border.left(), border.right());
-  EXPECT_EQ(border.left(), border.bottom());
-  EXPECT_EQ(border.left(), border.top());
+  // No border insets: a transparent border may be a fractional number of
+  // pixels at fractional scales, which leaves gaps between tiled windows.
+  EXPECT_TRUE(frame_view()->GetFrameBorderInsets().IsEmpty());
+  EXPECT_TRUE(frame_view()->GetInputInsets().IsEmpty());
 
   // Untiling restores shadow values and corner radius.
   frame_view()->SetTiled(false);
@@ -363,5 +364,44 @@ TEST_F(FrameViewLinuxTest, TitleBounds) {
   EXPECT_FALSE(title.IsEmpty());
   EXPECT_EQ(kWindowWidth / 2, title.x() + title.width() / 2);
 }
+
+class FrameViewLinuxRoundedIconsTest
+    : public FrameViewLinuxTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  void SetUp() override {
+    if (GetParam()) {
+      feature_list_.InitAndEnableFeature(features::kRoundedIcons);
+    } else {
+      feature_list_.InitWithFeatures(
+          /*enabled_features=*/{},
+          /*disabled_features=*/{features::kRoundedIcons,
+                                 features::kDesktopGlowUp});
+    }
+    FrameViewLinuxTest::SetUp();
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Tests that caption buttons use the expected icon size depending on whether
+// RoundedIcons is enabled.
+TEST_P(FrameViewLinuxRoundedIconsTest, CaptionButtonIconSizes) {
+  const int expected_size = GetParam() ? kRoundedCaptionButtonIconSize : 12;
+  for (Button* button : {
+           frame_view()->close_button(),
+           frame_view()->minimize_button(),
+           frame_view()->maximize_button(),
+           frame_view()->restore_button(),
+       }) {
+    auto* caption_button = AsViewClass<FrameCaptionButton>(button);
+    ASSERT_TRUE(caption_button);
+    EXPECT_EQ(gfx::Size(expected_size, expected_size),
+              caption_button->icon_image().size());
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(All, FrameViewLinuxRoundedIconsTest, testing::Bool());
 
 }  // namespace views

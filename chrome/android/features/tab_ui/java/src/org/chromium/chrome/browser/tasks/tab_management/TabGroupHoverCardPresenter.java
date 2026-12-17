@@ -13,6 +13,7 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabGroupTitleUtils;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,7 +23,7 @@ import java.util.List;
  * TabGroupHoverCardView}.
  */
 @NullMarked
-public class TabGroupHoverCardPresenter {
+class TabGroupHoverCardPresenter {
     private static final String BULLET_PREFIX = "• ";
 
     private final TabModelSelector mTabModelSelector;
@@ -32,7 +33,7 @@ public class TabGroupHoverCardPresenter {
      *
      * @param tabModelSelector The {@link TabModelSelector} to query tab group state from.
      */
-    public TabGroupHoverCardPresenter(TabModelSelector tabModelSelector) {
+    TabGroupHoverCardPresenter(TabModelSelector tabModelSelector) {
         mTabModelSelector = tabModelSelector;
     }
 
@@ -43,14 +44,14 @@ public class TabGroupHoverCardPresenter {
      * @param tabGroupId The stable tab group ID (Token).
      * @return True if data was successfully bound, false if group is invalid.
      */
-    public boolean bindData(TabGroupHoverCardView hoverCardView, @Nullable Token tabGroupId) {
+    boolean bindData(TabGroupHoverCardView hoverCardView, @Nullable Token tabGroupId) {
         if (tabGroupId == null) {
             return false;
         }
         TabModel currentModel = mTabModelSelector.getCurrentModel();
         boolean isIncognito = currentModel.isIncognitoBranded();
 
-        List<Tab> rawTabs = currentModel.getTabsInGroup(tabGroupId);
+        List<Tab> rawTabs = currentModel.getTabsInGroup(TabGroupId.fromOptionalToken(tabGroupId));
         if (rawTabs.isEmpty()) {
             return false;
         }
@@ -67,7 +68,7 @@ public class TabGroupHoverCardPresenter {
         int totalTabsCount = tabsInGroup.size();
 
         // Group Title.
-        String title = currentModel.getTabGroupTitle(tabGroupId);
+        String title = currentModel.getTabGroupTitle(TabGroupId.fromRawToken(tabGroupId));
         if (TextUtils.isEmpty(title)) {
             title = TabGroupTitleUtils.getDefaultTitle(hoverCardView.getContext(), totalTabsCount);
         }

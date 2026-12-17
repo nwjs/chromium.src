@@ -18,6 +18,9 @@ FakeOnDeviceTranslationInstaller::FakeOnDeviceTranslationInstaller(
     base::FilePath fake_install_dir)
     : fake_install_dir_(fake_install_dir) {}
 
+bool FakeOnDeviceTranslationInstaller::IsSupported() const {
+  return supported_;
+}
 bool FakeOnDeviceTranslationInstaller::IsInit() const {
   return is_init_;
 }
@@ -35,13 +38,25 @@ base::FilePath FakeOnDeviceTranslationInstaller::GetLibraryPath() const {
 
 base::FilePath FakeOnDeviceTranslationInstaller::GetLanguagePackPath(
     LanguagePackKey language_pack) const {
+  auto it = language_pack_paths_.find(language_pack);
+  if (it != language_pack_paths_.end()) {
+    return it->second;
+  }
   return fake_install_dir_.AppendASCII(GetPackageInstallDirName(language_pack));
+}
+
+void FakeOnDeviceTranslationInstaller::SetLanguagePackPath(
+    LanguagePackKey language_pack,
+    base::FilePath path) {
+  language_pack_paths_[language_pack] = std::move(path);
 }
 
 void FakeOnDeviceTranslationInstaller::Init(
     base::RepeatingClosure on_ready_callback) {
   if (is_init_) {
-    on_ready_callback.Run();
+    if (on_ready_callback) {
+      on_ready_callback.Run();
+    }
     return;
   }
   // Schedule it to run on the next loop cycle
@@ -63,6 +78,9 @@ void FakeOnDeviceTranslationInstaller::InitNow(
 void FakeOnDeviceTranslationInstaller::InstallLanguagePack(
     LanguagePackKey language_pack) {
   registered_lang_packs_.insert(language_pack);
+  if (!install_language_packs_automatically_) {
+    return;
+  }
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(&FakeOnDeviceTranslationInstaller::InstallLanguagePackNow,
@@ -77,6 +95,24 @@ void FakeOnDeviceTranslationInstaller::InstallLanguagePackNow(
     observer.OnLanguagePackInstalled(language_pack);
   }
 }
+void FakeOnDeviceTranslationInstaller::FailLibraryInstallNow(
+    InstallError error) {
+  // Cancel the `InitNow()` task that `Init()` posted, because the install
+  // failed instead.
+  weak_ptr_factory_.InvalidateWeakPtrs();
+  for (Observer& observer : observers_) {
+    observer.OnLibraryInstallFailed(error);
+  }
+}
+void FakeOnDeviceTranslationInstaller::FailLanguagePackInstallNow(
+    LanguagePackKey language_pack,
+    InstallError error) {
+  // Cancel the `InstallLanguagePackNow()` tasks that are pending.
+  weak_ptr_factory_.InvalidateWeakPtrs();
+  for (Observer& observer : observers_) {
+    observer.OnLanguagePackInstallFailed(language_pack, error);
+  }
+}
 void FakeOnDeviceTranslationInstaller::UnInstallLanguagePack(
     LanguagePackKey language_pack) {
   registered_lang_packs_.erase(language_pack);
@@ -84,6 +120,20 @@ void FakeOnDeviceTranslationInstaller::UnInstallLanguagePack(
   for (Observer& observer : observers_) {
     observer.OnLanguagePackInstallationChanged(language_pack);
   }
+}
+
+void FakeOnDeviceTranslationInstaller::CheckDownloadEligibility(
+    bool needs_library,
+    bool needs_language_packs,
+    base::OnceCallback<void(std::optional<InstallError>)> callback) {
+  const bool applies =
+      needs_language_packs ||
+      (needs_library &&
+       download_eligibility_error_ == InstallError::kMeteredConnectionBlocked);
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(std::move(callback),
+                                applies ? download_eligibility_error_
+                                        : std::optional<InstallError>()));
 }
 
 void FakeOnDeviceTranslationInstaller::AddObserver(Observer* observer) {

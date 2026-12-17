@@ -26,7 +26,6 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.Token;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
@@ -68,6 +67,7 @@ import org.chromium.chrome.browser.tabwindow.TabWindowManager;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.ChromeTabbedActivityTestRule;
 import org.chromium.chrome.test.util.ChromeTabUtils;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.WindowAndroid;
 
@@ -257,7 +257,7 @@ public class ActorBackgroundActuationIntegrationTest {
                     when(mActorTask.isCompleted()).thenReturn(true);
                     when(mActorTask.isUnderActorControl()).thenReturn(false);
 
-                    mController.onTaskCompleted(TASK_ID);
+                    mController.onTaskCompleted(mActorService, TASK_ID);
                 });
 
         // Warm session restoration places the tab back in the model and destroys placeholder.
@@ -411,7 +411,7 @@ public class ActorBackgroundActuationIntegrationTest {
                     assertTrue(mTab.getIsOffscreenRenderingSupplier().get());
                     BackgroundTabPool pool = BackgroundTabRestorationHelper.acquirePool(selector);
                     assertNotNull(pool);
-                    assertTrue(pool.hasPlaceholder(placeholderTabId));
+                    assertTrue(pool.getAllPlaceholderTabIds().contains(placeholderTabId));
                 });
 
         // Destroy previous activity while background actuation keeps the task alive.
@@ -469,7 +469,7 @@ public class ActorBackgroundActuationIntegrationTest {
                     when(mActorTask.isCompleted()).thenReturn(true);
                     when(mActorTask.isUnderActorControl()).thenReturn(false);
 
-                    mController.onTaskCompleted(TASK_ID);
+                    mController.onTaskCompleted(mActorService, TASK_ID);
                 });
 
         // Verify offscreen rendering is stopped, but session is preserved in RAM.
@@ -605,7 +605,7 @@ public class ActorBackgroundActuationIntegrationTest {
         TabModelSelector selector = activity.getTabModelSelector();
         TabModel model = selector.getModel(/* incognito= */ false);
 
-        Token tabGroupId = Token.createRandom();
+        TabGroupId tabGroupId = TabGroupId.generateNew();
 
         // Set up tab inside a tab group.
         ThreadUtils.runOnUiThreadBlocking(
@@ -641,7 +641,6 @@ public class ActorBackgroundActuationIntegrationTest {
                 () -> {
                     BackgroundTabPool pool = BackgroundTabRestorationHelper.acquirePool(selector);
                     assertNotNull(pool);
-                    assertTrue(pool.hasPlaceholder(placeholderTabId));
                     assertTrue(pool.getAllPlaceholderTabIds().contains(placeholderTabId));
                 });
 
@@ -652,7 +651,7 @@ public class ActorBackgroundActuationIntegrationTest {
                             selector, activity.getLayoutManager(), originalTabId);
 
                     TabState placeholderTabState = new TabState();
-                    placeholderTabState.tabGroupId = tabGroupId;
+                    placeholderTabState.tabGroupId = tabGroupId.getToken();
 
                     Tab restoredTab =
                             BackgroundTabRestorationHelper.maybeRestoreBackgroundTab(

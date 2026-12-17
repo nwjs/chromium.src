@@ -19,6 +19,7 @@
 #include "base/debug/dump_without_crashing.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
+#include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/numerics/safe_math.h"
 #include "base/strings/strcat.h"
@@ -773,52 +774,6 @@ base::OnceCallback<void(Args...)> CallbackUmaHistogramTimer(
 
 }  // namespace
 
-class VariationsSeedStore::TwoSeedReader
-    : public base::RefCountedThreadSafe<TwoSeedReader> {
- public:
-  explicit TwoSeedReader(
-      base::OnceCallback<void(SeedReaderWriter::ReadSeedDataResult,
-                              SeedReaderWriter::ReadSeedDataResult)>
-          done_callback)
-      : done_callback_(std::move(done_callback)) {}
-
-  // Called when a single seed has been read. If both seeds have been read,
-  // `done_callback_` will be called.
-  void OnSingleSeedRead(SeedType seed_type,
-                        SeedReaderWriter::ReadSeedDataResult read_result) {
-    switch (seed_type) {
-      case SeedType::SAFE:
-        safe_seed_read_result_ = std::move(read_result);
-        break;
-      case SeedType::LATEST:
-        latest_seed_read_result_ = std::move(read_result);
-        break;
-    }
-    if (IsDone()) {
-      std::move(done_callback_)
-          .Run(std::move(safe_seed_read_result_).value(),
-               std::move(latest_seed_read_result_).value());
-    }
-  }
-
- private:
-  friend class base::RefCountedThreadSafe<TwoSeedReader>;
-
-  ~TwoSeedReader() = default;
-
-  // Returns true if both seeds have been read. This is used to determine when
-  // to call `done_callback_`.
-  bool IsDone() const {
-    return safe_seed_read_result_.has_value() &&
-           latest_seed_read_result_.has_value();
-  }
-
-  ReadBothSeedsCallback done_callback_;
-
-  std::optional<SeedReaderWriter::ReadSeedDataResult> safe_seed_read_result_;
-  std::optional<SeedReaderWriter::ReadSeedDataResult> latest_seed_read_result_;
-};
-
 ValidatedSeed::ValidatedSeed() = default;
 ValidatedSeed::~ValidatedSeed() = default;
 ValidatedSeed::ValidatedSeed(ValidatedSeed&& other) = default;
@@ -833,7 +788,8 @@ VariationsSeedStore::VariationsSeedStore(
     version_info::Channel channel,
     const base::FilePath& seed_file_dir,
     const EntropyProviders* entropy_providers,
-    bool use_first_run_prefs)
+    bool use_first_run_prefs,
+    base::OnceClosure on_initial_seed_consumed)
     : local_state_(local_state),
       safe_seed_store_(std::move(safe_seed_store)),
       signature_verification_enabled_on_load_(
@@ -850,7 +806,10 @@ VariationsSeedStore::VariationsSeedStore(
                                              entropy_providers,
                                              /*histogram_suffix=*/"Latest")) {
   if (initial_seed) {
-    ImportInitialSeed(std::move(initial_seed));
+    ImportInitialSeed(std::move(initial_seed),
+                      std::move(on_initial_seed_consumed));
+  } else if (on_initial_seed_consumed) {
+    std::move(on_initial_seed_consumed).Run();
   }
 }
 
@@ -858,6 +817,8 @@ VariationsSeedStore::~VariationsSeedStore() = default;
 
 void VariationsSeedStore::LoadSeed(LoadSeedCallback done_callback,
                                    bool require_synchronous) {
+  CHECK(!seed_purged_from_local_state_)
+      << "LoadSeed() cannot be called after PurgeSeedFromLocalStatePrefs().";
   auto verify_and_parse_seed_cb =
       base::BindOnce(&VariationsSeedStore::VerifyAndParseSeedAndRunCallback,
                      weak_ptr_factory_.GetWeakPtr(), std::move(done_callback),
@@ -1031,18 +992,22 @@ void VariationsSeedStore::StoreSafeSeed(
 
 void VariationsSeedStore::ReadBothSeedsData(
     ReadBothSeedsCallback done_callback) {
-  auto two_seed_reader =
-      base::MakeRefCounted<TwoSeedReader>(std::move(done_callback));
+  // Finish reading safe before starting latest: initialization callbacks may
+  // update latest while the safe read is pending.
   ReadSeedData(
-      /*done_callback=*/base::BindOnce(&TwoSeedReader::OnSingleSeedRead,
-                                       two_seed_reader, SeedType::SAFE),
+      base::BindOnce(&VariationsSeedStore::OnSafeSeedRead,
+                     weak_ptr_factory_.GetWeakPtr(), std::move(done_callback)),
       SeedType::SAFE,
       /*require_synchronous=*/false);
-  ReadSeedData(
-      /*done_callback=*/base::BindOnce(&TwoSeedReader::OnSingleSeedRead,
-                                       two_seed_reader, SeedType::LATEST),
-      SeedType::LATEST,
-      /*require_synchronous=*/false);
+}
+
+void VariationsSeedStore::OnSafeSeedRead(
+    ReadBothSeedsCallback done_callback,
+    SeedReaderWriter::ReadSeedDataResult safe_seed_read_result) {
+  ReadSeedData(base::BindOnce(std::move(done_callback),
+                              std::move(safe_seed_read_result)),
+               SeedType::LATEST,
+               /*require_synchronous=*/false);
 }
 
 void VariationsSeedStore::OnValidatedSafeSeedStored(
@@ -1260,8 +1225,25 @@ void VariationsSeedStore::ClearPrefs(SeedType seed_type) {
 }
 
 void VariationsSeedStore::ImportInitialSeed(
-    std::unique_ptr<SeedResponse> initial_seed) {
+    std::unique_ptr<SeedResponse> initial_seed,
+    base::OnceClosure on_seed_consumed) {
+  // A non-null `on_seed_consumed` means the embedder keeps the first-run seed
+  // staged until it is durably stored, so the same seed is offered again if a
+  // prior session ended before `on_seed_consumed` ran. Skip re-importing it
+  // when a non-empty seed is already stored. Callers without the callback
+  // (e.g. Android WebView, which supplies a fresh seed on every startup) still
+  // overwrite the stored seed.
+  if (on_seed_consumed && !seed_reader_writer_->IsEmpty()) {
+    std::move(on_seed_consumed).Run();
+    RecordFirstRunSeedImportResult(
+        FirstRunSeedImportResult::kSkippedSeedAlreadyStored);
+    return;
+  }
+
   if (initial_seed->data.empty()) {
+    if (on_seed_consumed) {
+      std::move(on_seed_consumed).Run();
+    }
     // Note: This is an expected case on non-first run starts.
     RecordFirstRunSeedImportResult(
         FirstRunSeedImportResult::kFailNoFirstRunSeed);
@@ -1269,22 +1251,39 @@ void VariationsSeedStore::ImportInitialSeed(
   }
 
   if (initial_seed->date.is_null()) {
+    if (on_seed_consumed) {
+      std::move(on_seed_consumed).Run();
+    }
     RecordFirstRunSeedImportResult(
         FirstRunSeedImportResult::kFailInvalidResponseDate);
     LOG(WARNING) << "Missing response date";
     return;
   }
 
-  auto done_callback =
-      base::BindOnce([](bool store_success, VariationsSeed seed) {
+  // `StoreSeedData()` runs `done_callback` synchronously here, so `self` is
+  // expected to be valid. If the store were gone, `on_seed_consumed` would be
+  // dropped without running, which leaves the staged seed in place for the
+  // next startup.
+  auto done_callback = base::BindOnce(
+      [](base::WeakPtr<VariationsSeedStore> self,
+         base::OnceClosure on_seed_consumed, bool store_success,
+         VariationsSeed seed) {
         if (store_success) {
           RecordFirstRunSeedImportResult(FirstRunSeedImportResult::kSuccess);
+          if (on_seed_consumed && self) {
+            self->seed_reader_writer_->RunOrScheduleOnSuccessfulWrite(
+                std::move(on_seed_consumed));
+          }
         } else {
+          if (on_seed_consumed) {
+            std::move(on_seed_consumed).Run();
+          }
           RecordFirstRunSeedImportResult(
               FirstRunSeedImportResult::kFailStoreFailed);
           LOG(WARNING) << "First run variations seed is invalid.";
         }
-      });
+      },
+      weak_ptr_factory_.GetWeakPtr(), std::move(on_seed_consumed));
   StoreSeedData(std::move(done_callback), std::move(initial_seed->data),
                 std::move(initial_seed->signature),
                 std::move(initial_seed->country),
@@ -1439,10 +1438,12 @@ void VariationsSeedStore::ReadSeedData(
     SeedReaderWriter::ReadSeedDataCallback done_callback,
     SeedType seed_type,
     bool require_synchronous) {
+  const SeedType source_seed_type =
+      ResolveSourceSeedType(seed_type, require_synchronous);
   auto cb = base::BindOnce(
       &VariationsSeedStore::CheckReadSeedDataResultAndRunCallback,
       weak_ptr_factory_.GetWeakPtr(), std::move(done_callback), seed_type,
-      require_synchronous);
+      source_seed_type, require_synchronous);
   if (require_synchronous) {
     std::string seed_data;
     std::string base64_seed_signature;
@@ -1451,19 +1452,36 @@ void VariationsSeedStore::ReadSeedData(
         result, std::move(seed_data), std::move(base64_seed_signature)});
     return;
   }
-  if (seed_type == SeedType::LATEST &&
-      !seed_reader_writer_->IsIdenticalToSafeSeedSentinel()) {
+  if (source_seed_type == SeedType::LATEST) {
     seed_reader_writer_->ReadSeedData(std::move(cb));
   } else {
     safe_seed_store_->ReadSeedData(std::move(cb));
   }
 }
 
+VariationsSeedStore::SeedType VariationsSeedStore::ResolveSourceSeedType(
+    SeedType seed_type,
+    bool require_synchronous) const {
+  return !require_synchronous && seed_type == SeedType::LATEST &&
+                 seed_reader_writer_->IsIdenticalToSafeSeedSentinel()
+             ? SeedType::SAFE
+             : seed_type;
+}
+
 void VariationsSeedStore::CheckReadSeedDataResultAndRunCallback(
     SeedReaderWriter::ReadSeedDataCallback done_callback,
     SeedType seed_type,
+    SeedType source_seed_type,
     bool require_synchronous,
     SeedReaderWriter::ReadSeedDataResult load_seed_result) {
+  if (source_seed_type !=
+      ResolveSourceSeedType(seed_type, require_synchronous)) {
+    // Latest changed between its own payload and a safe alias while its source
+    // was being read. Resolve the current source before using the result or
+    // clearing prefs for an error from the old source.
+    ReadSeedData(std::move(done_callback), seed_type, require_synchronous);
+    return;
+  }
   if (load_seed_result.result != LoadSeedResult::kSuccess) {
     ClearPrefs(seed_type);
   }
@@ -1489,14 +1507,21 @@ void VariationsSeedStore::OnSeedDataProcessed(
     return;
   }
 
-  SeedReaderWriter::ReadSeedDataCallback store_validated_seed_cb =
-      base::BindOnce(&VariationsSeedStore::StoreValidatedSeed,
-                     weak_ptr_factory_.GetWeakPtr(), std::move(done_callback),
-                     std::move(result.validated), result.seed_data.country_code,
-                     result.seed_data.geo_level1, result.seed_data.seed_date,
-                     require_synchronous);
-  ReadSeedData(/*done_callback=*/std::move(store_validated_seed_cb),
-               SeedType::SAFE, require_synchronous);
+  auto store_validated_seed_cb = base::BindOnce(
+      &VariationsSeedStore::StoreValidatedSeed, weak_ptr_factory_.GetWeakPtr(),
+      std::move(done_callback), std::move(result.validated),
+      result.seed_data.country_code, result.seed_data.geo_level1,
+      result.seed_data.seed_date, require_synchronous);
+  if (require_synchronous && !safe_seed_store_->IsInitialized()) {
+    // Safe is only needed for the alias optimization. Keep the startup store
+    // synchronous without initializing Safe solely to compare the payloads.
+    std::move(store_validated_seed_cb)
+        .Run(SeedReaderWriter::ReadSeedDataResult{LoadSeedResult::kEmpty, "",
+                                                  ""});
+    return;
+  }
+  ReadSeedData(std::move(store_validated_seed_cb), SeedType::SAFE,
+               require_synchronous);
 }
 
 void VariationsSeedStore::ProcessAndStoreSeedData(
@@ -1582,6 +1607,7 @@ void VariationsSeedStore::StoreValidatedSeed(
       local_state_->SetBoolean(prefs::kVariationsLegacySeedKeyDistrusted, true);
       transitioned_to_distrust_legacy_key = true;
     }
+    seed_purged_from_local_state_ = false;
     StoreLatestSerialNumber(seed.parsed.serial_number());
     if (require_synchronous || transitioned_to_distrust_legacy_key) {
       // Synchronous stores happen during startup (e.g. importing the initial
@@ -1833,6 +1859,12 @@ bool VariationsSeedStore::ApplyDeltaPatch(const std::string& existing_data,
 void VariationsSeedStore::AllowToPurgeSeedsDataFromMemory() {
   seed_reader_writer_->AllowToPurgeSeedDataFromMemory();
   safe_seed_store_->AllowToPurgeSeedDataFromMemory();
+}
+
+void VariationsSeedStore::PurgeSeedFromLocalStatePrefs() {
+  seed_purged_from_local_state_ = true;
+  local_state_->ClearPref(prefs::kVariationsCompressedSeed);
+  local_state_->ClearPref(prefs::kVariationsSeedSignature);
 }
 
 void VariationsSeedStore::CommitPendingWrite() {

@@ -55,11 +55,18 @@
 /// The absolute maximum number of tabs allowed to be attached.
 @property(nonatomic, assign) NSUInteger maxTabAttachmentCount;
 
-/// Whether the model picker is allowed to be shown.
-@property(nonatomic, assign) BOOL allowModelPicker;
-
 /// The currently active tool.
 @property(nonatomic, assign) ComposeboxMode activeTool;
+
+/// Whether the entrypoint's default tool is active, meaning no tool is
+/// explicitly selected (regular search, or plain AI Mode for Cobrowse).
+@property(nonatomic, assign) BOOL defaultToolActive;
+
+/// Whether the input plate has at least one attachment.
+@property(nonatomic, assign) BOOL hasAttachments;
+
+/// Whether the input will fulfill in AI Mode (and not SRP) on submission.
+@property(nonatomic, assign) BOOL willFulfillInAIM;
 
 /// Whether the given attachment option should be hidden.
 - (BOOL)isAttachmentHidden:(ComposeboxAttachmentOption)option;

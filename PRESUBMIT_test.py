@@ -922,7 +922,9 @@ class JSONParsingTest(unittest.TestCase):
             '  "key2": 3  // This is an inline comment.', '}'
         ]
         input_api.files = [MockFile(filename, contents)]
+        original_sys_path = list(sys.path)
         self.assertIsNone(PRESUBMIT._GetJSONParseError(input_api, filename))
+        self.assertEqual(original_sys_path, sys.path)
 
     def testFailure(self):
         input_api = MockInputApi()
@@ -3636,23 +3638,6 @@ class BannedTypeCheckTest(unittest.TestCase):
         self.assertEqual(results[13].locations[0].start_line, 2)
         self.assertEqual(results[13].locations[0].end_line, 2)
 
-    def testBannedMemoryPressureListener(self):
-        input_api = MockInputApi()
-        input_api.files = [
-            MockFile('some/cpp/problematic/file.cc',
-                     ['MemoryPressureListener* listener;']),
-            MockFile('base/memory/memory_pressure_listener.cc',
-                     ['void MemoryPressureListener::NotifyMemoryPressure() {']),
-        ]
-
-        results = PRESUBMIT.CheckNoBannedPatterns(input_api, MockOutputApi())
-
-        self.assertEqual(1, len(results))
-        self.assertIn('some/cpp/problematic/file.cc', results[0].message)
-        self.assertTrue(
-            all('base/memory/memory_pressure_listener.cc' not in r.message
-                for r in results))
-
     def testBannedWebContentsDestroyedDoesNotMatchWatcher(self):
         input_api = MockInputApi()
         input_api.files = [
@@ -3735,6 +3720,68 @@ class BannedTypeCheckTest(unittest.TestCase):
             self.assertTrue(
                 all('third_party/ok/file.cc' not in r.message
                     for r in results))
+
+    def testBannedIcuLocaleGetDefault(self):
+        input_api = MockInputApi()
+        input_api.files = [
+            MockFile(
+                'some/cpp/problematic/file.cc',
+                [
+                    'const icu::Locale& locale = icu::Locale::getDefault();',
+                    'auto language = Locale::getDefault().getLanguage();',
+                ],
+            ),
+            MockFile(
+                'third_party/blink/problematic/file.cc',
+                ['icu::Locale locale = icu::Locale::getDefault();'],
+            ),
+            MockFile(
+                'third_party/problematic/file.cc',
+                ['icu::Locale locale = icu::Locale::getDefault();'],
+            ),
+            MockFile(
+                'some/cpp/ok/file.cc',
+                [
+                    'base::i18n::LanguageTag locale = '
+                    'base::i18n::GetDefaultIcuLocale();',
+                    '// icu::Locale::getDefault() in a comment is fine.',
+                ],
+            ),
+            MockFile(
+                'base/i18n/ok/file.cc',
+                ['icu::Locale locale = icu::Locale::getDefault();'],
+            ),
+            MockFile(
+                'base/i18n/icubridge/default_icu_locale_unittest.cc',
+                ['icu::Locale::getDefault().getName();'],
+            ),
+        ]
+
+        results = PRESUBMIT.CheckNoBannedPatterns(input_api, MockOutputApi())
+
+        self.assertEqual(4, len(results))
+        self.assertIn('some/cpp/problematic/file.cc:1', results[0].message)
+        self.assertIn('some/cpp/problematic/file.cc:2', results[1].message)
+        self.assertIn(
+            'third_party/blink/problematic/file.cc', results[2].message
+        )
+        self.assertIn('third_party/problematic/file.cc', results[3].message)
+        for result in results:
+            self.assertIn(
+                'base/i18n/icubridge/default_icu_locale.h', result.message
+            )
+        self.assertTrue(
+            all('some/cpp/ok/file.cc' not in r.message for r in results)
+        )
+        self.assertTrue(
+            all('base/i18n/ok/file.cc' not in r.message for r in results)
+        )
+        self.assertTrue(
+            all(
+                'default_icu_locale_unittest.cc' not in r.message
+                for r in results
+            )
+        )
 
     def testBannedIosObjcFunctions(self):
         input_api = MockInputApi()
@@ -3913,6 +3960,51 @@ class BannedTypeCheckTest(unittest.TestCase):
         self.assertIn("base/positives.cc", results[7].message)
         self.assertNotIn("base/negatives.cc", results[7].message)
         self.assertIn("Use int16_t instead of jshort", results[7].message)
+
+    def testSetDefaultProcessErrorHandlerInTests(self):
+        input_api = MockInputApi()
+        input_api.files = [
+            MockFile(
+                "foo/bar_unittest.cc",
+                [
+                    "int x = 0;  // Mention SetDefaultProcessErrorHandler",
+                    "mojo::SetDefaultProcessErrorHandler(base::DoNothing());",
+                ],
+            ),
+            MockFile(
+                "foo/bar_browsertest.cc",
+                ["SetDefaultProcessErrorHandler(base::DoNothing());"],
+            ),
+            MockFile(
+                r"foo\test\bar.cc",
+                ["mojo::SetDefaultProcessErrorHandler(base::DoNothing());"],
+            ),
+            MockFile(
+                "third_party/blink/renderer/foo_unittest.cc",
+                ["mojo::SetDefaultProcessErrorHandler(base::DoNothing());"],
+            ),
+            MockFile(
+                "foo/bar.cc",
+                ["mojo::SetDefaultProcessErrorHandler(base::DoNothing());"],
+            ),
+            MockFile(
+                "third_party/foo/test/bar.cc",
+                ["mojo::SetDefaultProcessErrorHandler(base::DoNothing());"],
+            ),
+        ]
+
+        results = PRESUBMIT.CheckNoBannedPatterns(input_api, MockOutputApi())
+
+        self.assertEqual(4, len(results))
+        self.assertIn("foo/bar_unittest.cc:2:", results[0].message)
+        self.assertIn("ScopedDefaultProcessErrorHandlerForTesting",
+                      results[0].message)
+        self.assertIn("foo/bar_browsertest.cc", results[1].message)
+        self.assertIn(r"foo\test\bar.cc", results[2].message)
+        self.assertIn("third_party/blink/renderer/foo_unittest.cc",
+                      results[3].message)
+        for excluded in ("foo/bar.cc", "third_party/foo/test/bar.cc"):
+            self.assertTrue(all(excluded not in r.message for r in results))
 
 
 
@@ -4399,9 +4491,8 @@ class StringTest(unittest.TestCase):
     REMOVE_SIGNATURES_MESSAGE = ('You removed strings associated with these '
                                  'files. Remove:')
     ICU_SYNTAX_ERROR_MESSAGE = (
-        'ICU syntax errors were found in the following '
-        'strings (problems or feedback? Contact '
-        'rainhard@chromium.org):')
+        'ICU syntax errors were found in the following strings:'
+    )
     SHA1_FORMAT_MESSAGE = (
         'The following files do not seem to contain valid sha1 '
         'hashes. Make sure they contain hashes created by '
@@ -8109,6 +8200,87 @@ class ExtensionFastPathsTest(unittest.TestCase):
         mock_inp_inl = self._make_input('base/inline.inl')
         self.assertTrue(PRESUBMIT._HasCPlusPlusFiles(mock_inp_inl))
         self.assertTrue(PRESUBMIT._HasCPlusPlusHeaderFiles(mock_inp_inl))
+
+
+class CheckWATCHLISTSTest(unittest.TestCase):
+    def _run_check(self, lines):
+        mock_input_api = MockInputApi()
+        mock_input_api.files = [MockFile('WATCHLISTS', lines)]
+        return PRESUBMIT.CheckWATCHLISTS(mock_input_api, MockOutputApi())
+
+    def testValidWatchlists(self):
+        lines = [
+            '{',
+            '  "WATCHLIST_DEFINITIONS": {',
+            '    "alpha": {"filepath": "alpha/"},',
+            '    "beta": {"filepath": "beta/"},',
+            '  },',
+            '  "WATCHLISTS": {',
+            '    "alpha": ["alice@chromium.org"],',
+            '    "beta": ["bob@chromium.org"],',
+            '  },',
+            '}',
+        ]
+        self.assertEqual([], self._run_check(lines))
+
+    def testNonStringTopLevelKey(self):
+        lines = [
+            '{',
+            '  123: {},',
+            '  "WATCHLISTS": {},',
+            '}',
+        ]
+        results = self._run_check(lines)
+        self.assertEqual(1, len(results))
+        self.assertIn('WATCHLIST_DEFINITIONS', results[0].message)
+
+    def testNonStringDefinitionKey(self):
+        lines = [
+            '{',
+            '  "WATCHLIST_DEFINITIONS": {',
+            '    123: {"filepath": "alpha/"},',
+            '  },',
+            '  "WATCHLISTS": {',
+            '    "alpha": ["alice@chromium.org"],',
+            '  },',
+            '}',
+        ]
+        results = self._run_check(lines)
+        self.assertEqual(1, len(results))
+        self.assertIn('string literal', results[0].message)
+
+    def testInvalidEmailInWatchlist(self):
+        lines = [
+            '{',
+            '  "WATCHLIST_DEFINITIONS": {',
+            '    "alpha": {"filepath": "alpha/"},',
+            '  },',
+            '  "WATCHLISTS": {',
+            '    "alpha": ["not-an-email"],',
+            '  },',
+            '}',
+        ]
+        results = self._run_check(lines)
+        self.assertEqual(1, len(results))
+        self.assertIn('valid email', results[0].message)
+
+    def testUnsortedKeys(self):
+        lines = [
+            '{',
+            '  "WATCHLIST_DEFINITIONS": {',
+            '    "beta": {"filepath": "beta/"},',
+            '    "alpha": {"filepath": "alpha/"},',
+            '  },',
+            '  "WATCHLISTS": {',
+            '    "beta": ["bob@chromium.org"],',
+            '    "alpha": ["alice@chromium.org"],',
+            '  },',
+            '}',
+        ]
+        results = self._run_check(lines)
+        self.assertEqual(1, len(results))
+        self.assertIn('not sorted lexicographically', results[0].message)
+
 
 if __name__ == '__main__':
     unittest.main()

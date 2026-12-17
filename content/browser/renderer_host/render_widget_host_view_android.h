@@ -28,6 +28,7 @@
 #include "cc/mojom/render_frame_metadata.mojom-shared.h"
 #include "cc/trees/render_frame_metadata.h"
 #include "components/input/android_input_helper.h"
+#include "components/input/input_router_client.h"
 #include "components/viz/common/quads/selection.h"
 #include "components/viz/common/resources/release_callback.h"
 #include "components/viz/common/surfaces/parent_local_surface_id_allocator.h"
@@ -59,6 +60,7 @@
 
 namespace cc {
 struct BrowserControlsOffsetTags;
+struct BrowserControlsSnapHint;
 }
 
 namespace cc::slim {
@@ -211,7 +213,8 @@ class CONTENT_EXPORT RenderWidgetHostViewAndroid
                           const gfx::Rect& node_bounds_in_screen) override;
   bool ShouldInitiateStylusWriting() override;
   void NotifyHoverActionStylusWritable(bool stylus_writable) override;
-  void OnStartStylusWriting() override;
+  void OnStartStylusWriting(
+      const std::optional<input::StylusWritingProperties>& properties) override;
   void OnEditElementFocusedForStylusWriting(
       blink::mojom::StylusWritingFocusResultPtr focus_result) override;
   void RenderProcessGone() override;
@@ -311,6 +314,7 @@ class CONTENT_EXPORT RenderWidgetHostViewAndroid
   // ui::ViewAndroidObserver implementation:
   void OnAttachedToWindow() override;
   void OnDetachedFromWindow() override;
+  void OnContentOffsetXChanged() override;
 
   // ui::GestureProviderClient implementation.
   void OnGestureEvent(const ui::GestureEventData& gesture) override;
@@ -443,6 +447,8 @@ class CONTENT_EXPORT RenderWidgetHostViewAndroid
       const gfx::PointF& root_scroll_offset) override;
   void OnReportScrollJankStats(uint32_t total_frames,
                                uint32_t janky_frames) override;
+  void OnReportBrowserControlsSnapHint(
+      const cc::BrowserControlsSnapHint& hint) override;
 
   void WasEvicted();
   bool IsClosing() const { return in_shutdown_; }
@@ -457,6 +463,7 @@ class CONTENT_EXPORT RenderWidgetHostViewAndroid
   void SendStateOnTouchTransfer(const ui::MotionEvent& event,
                                 bool browser_would_have_handled) override;
   bool IsMojoRIRDelegateConnectionSetup() override;
+  bool HasActiveUnboundedSurface() const override;
 
   // Methods called from Java
   bool IsReady(JNIEnv* env);
@@ -488,7 +495,10 @@ class CONTENT_EXPORT RenderWidgetHostViewAndroid
     return delegated_frame_host_.get();
   }
 
-  void SetNeedsBeginFrameForFlingProgress();
+  // Requests a synchronous-compositor BeginFrame to progress a touch fling for
+  // `fling_host` (either this root view's host or a descendant OOPIF host).
+  void SetNeedsBeginFrameForFlingProgress(
+      base::WeakPtr<RenderWidgetHostImpl> fling_host);
 
   const cc::slim::SurfaceLayer* GetSurfaceLayer() const;
 
@@ -638,6 +648,7 @@ class CONTENT_EXPORT RenderWidgetHostViewAndroid
     float top_content_offset = 0.f;
     float top_min_height_offset = 0.f;
     float bottom_translate = 0.f;
+    float bottom_content_offset = 0.f;
     float bottom_min_height_offset = 0.f;
   };
   ClampedBrowserControls ClampBrowserControls(

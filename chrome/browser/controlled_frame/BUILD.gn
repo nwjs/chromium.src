@@ -57,6 +57,7 @@ source_set("media_access_handler_impl") {
     "//chrome/browser/media/webrtc",
     "//chrome/browser/profiles:profile",
     "//chrome/common:constants",
+    "//components/content_settings/core/common:pref_names",
     "//extensions/browser",
   ]
 }
@@ -73,7 +74,7 @@ source_set("test_support") {
     "controlled_frame_test_base.cc",
     "controlled_frame_test_base.h",
   ]
-
+  public_deps = [ "//chrome/browser/ui/web_applications/test:test_support_ui" ]
   deps = [
     "//base",
     "//base/version_info",
@@ -117,6 +118,7 @@ source_set("unit_tests") {
     "//base/test:test_support",
     "//cc:test_support",
     "//chrome/browser/extensions",
+    "//chrome/browser/ui/web_applications/test:test_support_ui",
     "//chrome/browser/web_applications",
     "//chrome/browser/web_applications:web_app_test",
     "//chrome/browser/web_applications:web_applications_test_support",
@@ -194,6 +196,7 @@ source_set("browser_tests") {
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/hid",
     "//chrome/browser/ui/views:file_system_access_test_support",
+    "//chrome/browser/ui/web_applications/test:test_support_ui",
     "//chrome/browser/usb",
     "//chrome/browser/usb:browser_test_support",
     "//chrome/browser/web_applications",

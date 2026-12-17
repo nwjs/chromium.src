@@ -31,6 +31,8 @@
 #include "base/time/time.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/selection/features.h"
+#include "chrome/browser/ui/tabs/page_context_eligibility_helper.h"
+#include "components/optimization_guide/content/browser/page_context_eligibility_observer.h"
 #include "components/optimization_guide/core/feature_registry/feature_keys.h"
 #include "components/optimization_guide/core/model_execution/remote_model_executor.h"
 #include "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
@@ -120,10 +122,11 @@ struct AreaOfInterestWithScreenshot {
   SkBitmap screenshot;
 };
 
-// Converts `aoi` into its proto representation (excluding screenshot data) and
-// returns the (potentially cropped) screenshot to encode.
-AreaOfInterestWithScreenshot ToProtoAreaOfInterest(const AreaOfInterest& aoi) {
-  SkBitmap screenshot = aoi.screenshot;
+// Converts `context` into the proto representation (excluding screenshot data)
+// and returns the (potentially cropped) screenshot to encode.
+AreaOfInterestWithScreenshot ToProtoAreaOfInterest(
+    const PageContextWithSelection& context) {
+  SkBitmap screenshot = context.page_context.screenshot;
   proto::AreaOfInterest proto_aoi;
   std::visit(absl::Overload{
                  [&](gfx::Rect selection_rect) {
@@ -137,9 +140,9 @@ AreaOfInterestWithScreenshot ToProtoAreaOfInterest(const AreaOfInterest& aoi) {
                  },
                  [](base::span<const gfx::Point> coordinates) {},
              },
-             aoi.bounds);
+             context.area_of_interest.bounds);
   if (kSmartSelectionServerAppendApc.Get()) {
-    *proto_aoi.mutable_annotated_page_content() = aoi.apc;
+    *proto_aoi.mutable_annotated_page_content() = context.page_context.apc;
   }
   return {std::move(proto_aoi), std::move(screenshot)};
 }
@@ -149,10 +152,10 @@ struct SuggestionRequestWithScreenshot {
   SkBitmap screenshot;
 };
 
-// Builds a request proto for `aoi` and `tools` (excluding screenshot data) and
-// returns the (potentially cropped) screenshot to encode.
+// Builds a request proto for `context` and `tools` (excluding screenshot data)
+// and returns the (potentially cropped) screenshot to encode.
 SuggestionRequestWithScreenshot BuildServerSuggestionsRequest(
-    const AreaOfInterest& aoi,
+    const PageContextWithSelection& context,
     const base::flat_map<SuggestionTool::ToolId, raw_ptr<SuggestionTool>>&
         tools) {
   proto::SmartSelectionSuggestionsRequest request;
@@ -175,14 +178,14 @@ SuggestionRequestWithScreenshot BuildServerSuggestionsRequest(
   capabilities.set_chrome_version(
       std::string(version_info::GetVersionNumber()));
 
-  auto [proto_aoi, screenshot] = ToProtoAreaOfInterest(aoi);
+  auto [proto_aoi, screenshot] = ToProtoAreaOfInterest(context);
   *request.add_areas_of_interest() = std::move(proto_aoi);
   return {std::move(request), std::move(screenshot)};
 }
 
 // Invokes the corresponding `tools` to create `Suggestion`s from `response`.
 std::vector<std::unique_ptr<Suggestion>> ExtractSuggestionsFromResponse(
-    const AreaOfInterest& aoi,
+    const PageContextWithSelection& context,
     const proto::SmartSelectionSuggestionsResponse& response,
     const base::flat_map<SuggestionTool::ToolId, raw_ptr<SuggestionTool>>&
         tools) {
@@ -193,7 +196,7 @@ std::vector<std::unique_ptr<Suggestion>> ExtractSuggestionsFromResponse(
     if (const raw_ptr<SuggestionTool>* tool =
             base::FindOrNull(tools, server_suggestion.tool())) {
       if (std::unique_ptr<Suggestion> suggestion =
-              (*tool)->CreateSuggestion(aoi, server_suggestion)) {
+              (*tool)->CreateSuggestion(context, server_suggestion)) {
         suggestions.emplace_back(std::move(suggestion));
       }
     }
@@ -461,11 +464,14 @@ void SuggestionService::UpdateScreenContent(
   MaybePrewarmServerRequest();
 }
 
-void SuggestionService::RequestSuggestions(AreaOfInterest processed_area,
-                                           SuggestionsCallback callback) {
+void SuggestionService::RequestSuggestions(
+    PageContextWithSelection context,
+    std::optional<mojom::PromptEndpointId> active_endpoint_id,
+    SuggestionsCallback callback) {
   const auto request_start_time = base::TimeTicks::Now();
   if (tools_.empty() || !remote_model_executor_ ||
-      !IsFeatureGroupEnabled(kSmartSelectionServerSuggestions)) {
+      !IsFeatureGroupEnabled(kSmartSelectionServerSuggestions) ||
+      !IsPageContextEligible()) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(std::move(callback),
                                   std::vector<std::unique_ptr<Suggestion>>(),
@@ -475,8 +481,7 @@ void SuggestionService::RequestSuggestions(AreaOfInterest processed_area,
 
   MaybePrewarmServerRequest();
 
-  auto [request, screenshot] =
-      BuildServerSuggestionsRequest(processed_area, tools_);
+  auto [request, screenshot] = BuildServerSuggestionsRequest(context, tools_);
 
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE,
@@ -484,7 +489,7 @@ void SuggestionService::RequestSuggestions(AreaOfInterest processed_area,
        base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
       base::BindOnce(&EncodedImage::Create, std::move(screenshot)),
       base::BindOnce(&SuggestionService::SendServerSuggestionsRequest,
-                     weak_factory_.GetWeakPtr(), std::move(processed_area),
+                     weak_factory_.GetWeakPtr(), std::move(context),
                      std::move(callback), request_start_time,
                      std::move(request)));
 }
@@ -496,12 +501,24 @@ bool SuggestionService::IsFeatureGroupEnabled(
              : base::FeatureList::IsEnabled(feature);
 }
 
+bool SuggestionService::IsPageContextEligible() const {
+  const tabs::PageContextEligibilityHelper* helper =
+      tabs::PageContextEligibilityHelper::From(&tab_.get());
+  return helper &&
+         helper->IsPageContextEligible() ==
+             optimization_guide::PageContextEligibilityStatus::kEligible;
+}
+
 void SuggestionService::SendServerSuggestionsRequest(
-    AreaOfInterest processed_area,
+    PageContextWithSelection context,
     SuggestionsCallback callback,
     base::TimeTicks request_start_time,
     proto::SmartSelectionSuggestionsRequest request,
     std::optional<EncodedImage> image) {
+  if (!IsPageContextEligible()) {
+    std::move(callback).Run({}, FeedbackZipBuilder());
+    return;
+  }
   if (image.has_value()) {
     CHECK_EQ(request.areas_of_interest_size(), 1);
     proto::AreaOfInterest& proto_aoi = *request.mutable_areas_of_interest(0);
@@ -525,10 +542,11 @@ void SuggestionService::SendServerSuggestionsRequest(
   }
   feedback_zip_builder.SetTab(
       tab_.get(), IsFeatureGroupEnabled(kSmartSelectionServerSuggestions));
-  feedback_zip_builder.SetScreenshot(processed_area.screenshot);
-  feedback_zip_builder.SetApc(processed_area.apc);
-  if (processed_area.selected_text.has_value()) {
-    feedback_zip_builder.SetSelectedText(*processed_area.selected_text);
+  feedback_zip_builder.SetScreenshot(context.page_context.screenshot);
+  feedback_zip_builder.SetApc(context.page_context.apc);
+  if (context.area_of_interest.selected_text.has_value()) {
+    feedback_zip_builder.SetSelectedText(
+        *context.area_of_interest.selected_text);
   }
   feedback_zip_builder.SetRequest(request);
 
@@ -537,7 +555,7 @@ void SuggestionService::SendServerSuggestionsRequest(
       optimization_guide::ModelBasedCapabilityKey::kSmartSelectionSuggestions,
       request, {.execution_timeout = kSmartSelectionServerTimeout.Get()},
       base::BindOnce(&SuggestionService::OnServerSuggestions,
-                     weak_factory_.GetWeakPtr(), std::move(processed_area),
+                     weak_factory_.GetWeakPtr(), std::move(context),
                      std::move(callback), std::move(feedback_zip_builder),
                      request_start_time,
                      /*mes_request_start_time=*/base::TimeTicks::Now(),
@@ -545,7 +563,7 @@ void SuggestionService::SendServerSuggestionsRequest(
 }
 
 void SuggestionService::OnServerSuggestions(
-    AreaOfInterest processed_area,
+    PageContextWithSelection context,
     SuggestionsCallback callback,
     FeedbackZipBuilder feedback_zip_builder,
     base::TimeTicks request_start_time,
@@ -554,6 +572,10 @@ void SuggestionService::OnServerSuggestions(
     size_t num_apc_bytes,
     optimization_guide::OptimizationGuideModelExecutionResult result,
     std::unique_ptr<optimization_guide::ModelQualityLogEntry> log_entry) {
+  if (!IsPageContextEligible()) {
+    std::move(callback).Run({}, FeedbackZipBuilder());
+    return;
+  }
   std::optional<proto::SmartSelectionSuggestionsResponse> response;
   if (result.response.has_value()) {
     response = optimization_guide::ParsedAnyMetadata<
@@ -564,7 +586,7 @@ void SuggestionService::OnServerSuggestions(
     return;
   }
   std::vector<std::unique_ptr<Suggestion>> suggestions =
-      ExtractSuggestionsFromResponse(processed_area, *response, tools_);
+      ExtractSuggestionsFromResponse(context, *response, tools_);
   LogLatencyMetrics(tab_->GetContents(), request_start_time,
                     mes_request_start_time, num_image_bytes, num_apc_bytes,
                     response->latency_metrics(), suggestions.size());
@@ -583,7 +605,8 @@ void SuggestionService::MaybePrewarmServerRequest() {
   }
   if (tools_.empty() || !remote_model_executor_ ||
       !IsFeatureGroupEnabled(kSmartSelectionServerSuggestions) ||
-      !kSmartSelectionServerPrewarmAuthToken.Get()) {
+      !kSmartSelectionServerPrewarmAuthToken.Get() ||
+      !IsPageContextEligible()) {
     return;
   }
   last_auth_prewarm_time_ = now;

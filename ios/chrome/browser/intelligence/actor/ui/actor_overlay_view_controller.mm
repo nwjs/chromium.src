@@ -75,9 +75,12 @@
     _browserLayoutGuideCenter = browserCenter;
     _scrimColor = scrimColor;
     _glowColor = glowColor;
+    _scrimVisible = YES;
   }
   return self;
 }
+
+#pragma mark - Properties
 
 - (void)setLayoutState:(SceneLayoutState*)layoutState {
   if (_layoutState == layoutState) {
@@ -89,11 +92,20 @@
   [self updateGlowConstraintsAndCornerRadii];
 }
 
+- (void)setScrimVisible:(BOOL)scrimVisible {
+  if (_scrimVisible == scrimVisible) {
+    return;
+  }
+  _scrimVisible = scrimVisible;
+  _scrimView.hidden = !_scrimVisible;
+}
+
 #pragma mark - UIViewController
 
 - (void)loadView {
   _scrimView = [[ActorOverlayScrimView alloc] initWithScrimColor:_scrimColor];
   _scrimView.translatesAutoresizingMaskIntoConstraints = NO;
+  _scrimView.hidden = !self.scrimVisible;
   _glowView = [[ActorOverlayGlowView alloc] initWithGlowColor:_glowColor];
   _glowView.translatesAutoresizingMaskIntoConstraints = NO;
   UIView* view = [[ActorOverlayContainerView alloc] initWithFrame:CGRectZero];
@@ -105,6 +117,11 @@
 
 - (void)viewDidLoad {
   [super viewDidLoad];
+
+  UITapGestureRecognizer* tapRecognizer =
+      [[UITapGestureRecognizer alloc] initWithTarget:self
+                                              action:@selector(didTapScrim)];
+  [_scrimView addGestureRecognizer:tapRecognizer];
 
   [self setupScrimAndGlowConstraints];
 
@@ -139,13 +156,6 @@
 
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
-  // TODO(crbug.com/556733164): Remove once the
-  // `kActorToolsDisableInputDuringActuationParam` killswitch is no longer
-  // needed. `endEditing:YES` resigns first responder and prevents the keyboard
-  // from reappearing when actuation ends.
-  if (!ActorDisablesInputDuringActuation()) {
-    [self.view.window endEditing:YES];
-  }
 }
 
 - (void)viewWillTransitionToSize:(CGSize)size
@@ -168,6 +178,11 @@
 }
 
 #pragma mark - Private
+
+// Notifies `delegate` when the user taps on `_scrimView`.
+- (void)didTapScrim {
+  [self.delegate actorOverlayViewControllerDidTapScrim:self];
+}
 
 // Returns YES if the scrim and glow views should be pinned below the primary
 // toolbar.

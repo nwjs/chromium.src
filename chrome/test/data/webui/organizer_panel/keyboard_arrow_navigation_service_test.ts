@@ -4,7 +4,7 @@
 
 import {KeyArrowNavigationService} from 'chrome://organizer-panel.top-chrome/organizer_panel.js';
 import {getDeepActiveElement} from 'chrome://resources/js/util.js';
-import {assertArrayEquals, assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {assertArrayEquals, assertEquals, assertFalse} from 'chrome://webui-test/chai_assert.js';
 
 suite('KeyArrowNavigationServiceTest', () => {
   let service: KeyArrowNavigationService;
@@ -42,13 +42,18 @@ suite('KeyArrowNavigationServiceTest', () => {
     return {root, items: [item1, item2, item3]};
   }
 
-  function dispatchArrowEvent(element: HTMLElement, key: string) {
-    element.dispatchEvent(new KeyboardEvent('keydown', {
+  function dispatchArrowEvent(
+      element: HTMLElement, key: string,
+      modifiers: KeyboardEventInit = {}): KeyboardEvent {
+    const event = new KeyboardEvent('keydown', {
       key,
       bubbles: true,
       composed: true,
       cancelable: true,
-    }));
+      ...modifiers,
+    });
+    element.dispatchEvent(event);
+    return event;
   }
 
   setup(() => {
@@ -59,7 +64,6 @@ suite('KeyArrowNavigationServiceTest', () => {
     document.body.appendChild(rootElement);
 
     service = new KeyArrowNavigationService(rootElement, () => items);
-    KeyArrowNavigationService.setInstance(service);
     service.startListening();
     service.rebuildNavigationElements();
   });
@@ -72,8 +76,6 @@ suite('KeyArrowNavigationServiceTest', () => {
     const elementIds =
         service.getElementsForTesting().map((el: HTMLElement) => el.id);
     assertArrayEquals(['item1', 'item2', 'item3'], elementIds);
-    assertEquals(3, service.getElementCount());
-    assertEquals(service, KeyArrowNavigationService.getInstance());
   });
 
   test('Moves focus down and up with arrow keys', () => {
@@ -143,14 +145,6 @@ suite('KeyArrowNavigationServiceTest', () => {
     assertEquals('dialogBtn', getDeepActiveElement()!.id);
   });
 
-  test('setCurrentFocusIndex updates focus index', () => {
-    assertTrue(service.setCurrentFocusIndex(items[1]!));
-    assertEquals(items[1], service.getElementAtFocusIndexForTesting());
-
-    const outsideElement = document.createElement('div');
-    assertFalse(service.setCurrentFocusIndex(outsideElement));
-  });
-
   test(
       'rebuildNavigationElements clamps focus index if elements shrink', () => {
         items[2]!.focus();
@@ -161,7 +155,28 @@ suite('KeyArrowNavigationServiceTest', () => {
         items.pop();
         service.rebuildNavigationElements();
 
-        assertEquals(1, service.getElementCount());
+        assertEquals(1, service.getElementsForTesting().length);
         assertEquals(items[0], service.getElementAtFocusIndexForTesting());
       });
+
+  test('Ignores arrow keys with modifier keys', () => {
+    items[0]!.focus();
+    assertEquals('item1', getDeepActiveElement()!.id);
+
+    for (const modifiers
+             of [{altKey: true},
+                 {ctrlKey: true},
+                 {metaKey: true},
+                 {shiftKey: true},
+                 {altKey: true, metaKey: true},
+    ]) {
+      assertFalse(dispatchArrowEvent(items[0]!, 'ArrowDown', modifiers)
+                      .defaultPrevented);
+      assertEquals('item1', getDeepActiveElement()!.id);
+
+      assertFalse(
+          dispatchArrowEvent(items[0]!, 'ArrowUp', modifiers).defaultPrevented);
+      assertEquals('item1', getDeepActiveElement()!.id);
+    }
+  });
 });

@@ -2562,6 +2562,39 @@ TEST_F(HistoryBackendTest, QueryHistoryWithTextQueryIncludesActorSource) {
                       testing::Property(&URLResult::has_actor_source, true))));
 }
 
+// Tests that text searches record History.QueryHistoryText.Duration, while
+// host-only searches record History.QueryHistoryBasic.Duration.
+TEST_F(HistoryBackendTest, QueryHistoryTextRecordsDuration) {
+  ASSERT_TRUE(backend_.get());
+
+  HistoryAddPageArgs args;
+  args.url = GURL("https://www.example.com/");
+  args.time = base::Time::Now();
+  backend_->AddPage(args);
+
+  QueryOptions options;
+  options.duplicate_policy = QueryOptions::KEEP_ALL_DUPLICATES;
+
+  {
+    base::HistogramTester histogram_tester;
+    QueryResults results =
+        backend_->QueryHistory(/*text_query=*/u"example", options);
+    EXPECT_EQ(1u, results.size());
+    histogram_tester.ExpectTotalCount("History.QueryHistoryText.Duration", 1);
+    histogram_tester.ExpectTotalCount("History.QueryHistoryBasic.Duration", 0);
+  }
+
+  {
+    // Host-only searches go through `QueryHistoryBasic()`.
+    options.hostname_suffix = "example.com";
+    base::HistogramTester histogram_tester;
+    QueryResults results = backend_->QueryHistory(/*text_query=*/{}, options);
+    EXPECT_EQ(1u, results.size());
+    histogram_tester.ExpectTotalCount("History.QueryHistoryText.Duration", 0);
+    histogram_tester.ExpectTotalCount("History.QueryHistoryBasic.Duration", 1);
+  }
+}
+
 // Tests that a text search returns each visit's own content annotations.
 TEST_F(HistoryBackendTest,
        QueryHistoryWithTextQueryIncludesContentAnnotations) {
@@ -4880,6 +4913,50 @@ TEST_F(HistoryBackendTest, GetAnnotatedVisits_Unclustered) {
   EXPECT_EQ(4, result[1].visit_row.visit_id);
 }
 
+TEST_F(HistoryBackendTest, GetAnnotatedVisits_VisitSource) {
+  base::Time now = base::Time::Now();
+  const auto kTransition = ui::PageTransitionFromInt(
+      ui::PAGE_TRANSITION_TYPED | ui::PAGE_TRANSITION_CHAIN_START |
+      ui::PAGE_TRANSITION_CHAIN_END);
+
+  auto [url_id1, browsed_visit_id] = backend_->AddPageVisit(
+      GURL("https://browsed.example.com/"), now, /*referring_visit=*/0,
+      /*external_referrer_url=*/GURL(), kTransition, /*hidden=*/false,
+      SOURCE_BROWSED, VisitResponseCodeCategory::kNot404,
+      /*should_increment_typed_count=*/true, /*opener_visit=*/0,
+      /*consider_for_ntp_most_visited=*/true);
+  auto [url_id2, synced_visit_id] = backend_->AddPageVisit(
+      GURL("https://synced.example.com/"), now + base::Seconds(1),
+      /*referring_visit=*/0, /*external_referrer_url=*/GURL(), kTransition,
+      /*hidden=*/false, SOURCE_SYNCED, VisitResponseCodeCategory::kNot404,
+      /*should_increment_typed_count=*/true, /*opener_visit=*/0,
+      /*consider_for_ntp_most_visited=*/true);
+
+  // `GetAnnotatedVisits()` populates `visit_row.source` directly from
+  // `GetVisibleVisitsInRange()`.
+  QueryOptions query_options;
+  query_options.duplicate_policy = QueryOptions::KEEP_ALL_DUPLICATES;
+  std::vector<AnnotatedVisit> from_query = backend_->GetAnnotatedVisits(
+      query_options, /*compute_redirect_chain_start_properties=*/false,
+      /*get_unclustered_visits_only=*/false);
+  ASSERT_EQ(from_query.size(), 2u);
+  EXPECT_EQ(from_query[0].visit_row.visit_id, synced_visit_id);
+  EXPECT_EQ(from_query[0].source, SOURCE_SYNCED);
+  EXPECT_EQ(from_query[1].visit_row.visit_id, browsed_visit_id);
+  EXPECT_EQ(from_query[1].source, SOURCE_BROWSED);
+
+  // `ToAnnotatedVisitsFromIds()` fetches rows via `GetRowForVisit()` (where
+  // `visit_row.source` is unset) and falls back to `GetVisitsSource()`.
+  std::vector<AnnotatedVisit> from_ids = backend_->ToAnnotatedVisitsFromIds(
+      {browsed_visit_id, synced_visit_id},
+      /*compute_redirect_chain_start_properties=*/false);
+  ASSERT_EQ(from_ids.size(), 2u);
+  EXPECT_EQ(from_ids[0].visit_row.visit_id, browsed_visit_id);
+  EXPECT_EQ(from_ids[0].source, SOURCE_BROWSED);
+  EXPECT_EQ(from_ids[1].visit_row.visit_id, synced_visit_id);
+  EXPECT_EQ(from_ids[1].source, SOURCE_SYNCED);
+}
+
 TEST_F(HistoryBackendTest, PreservesAllContextAnnotationsFields) {
   auto [url_id, visit_id] = backend_->AddPageVisit(
       GURL("https://url.com"), base::Time::Now(), /*referring_visit=*/0,
@@ -5070,7 +5147,7 @@ TEST_F(HistoryBackendTest, GetMostRecentClusters) {
     backend_->db()->DeleteURLRow(10);
     VerifyClusters(backend_->GetMostRecentClusters(GetRelativeTime(0),
                                                    GetRelativeTime(20), 1, 100),
-                   {});
+                   {{ClusterId(2), {9, 6, 5}}});
   }
   {
     // Verify doesn't deleted visits don't interfere.
@@ -5082,6 +5159,50 @@ TEST_F(HistoryBackendTest, GetMostRecentClusters) {
                                                    GetRelativeTime(20), 1, 100),
                    {{ClusterId(2), {9, 6, 5}}});
   }
+}
+
+TEST_F(HistoryBackendTest, GetMostRecentClustersSkipsInvalidBatches) {
+  for (int i = 1; i <= 6; ++i) {
+    AddAnnotatedVisit(i);
+    AddCluster({i});
+  }
+  // The two newest batches contain candidates whose URL rows are missing.
+  for (int i = 3; i <= 6; ++i) {
+    backend_->db()->DeleteURLRow(i);
+  }
+  VerifyClusters(backend_->GetMostRecentClusters(GetRelativeTime(0),
+                                                 GetRelativeTime(10), 2, 100),
+                 {{ClusterId(2), {2}}, {ClusterId(1), {1}}});
+  // The visit soft cap still applies after skipping invalid candidates.
+  VerifyClusters(backend_->GetMostRecentClusters(GetRelativeTime(0),
+                                                 GetRelativeTime(10), 2, 1),
+                 {{ClusterId(2), {2}}});
+  backend_->db()->DeleteURLRow(2);
+  backend_->db()->DeleteURLRow(1);
+  VerifyClusters(backend_->GetMostRecentClusters(GetRelativeTime(0),
+                                                 GetRelativeTime(10), 2, 100),
+                 {});
+}
+
+TEST_F(HistoryBackendTest, GetMostRecentClustersSkipsInvalidTimestampTies) {
+  AddAnnotatedVisit(1);
+  AddAnnotatedVisit(2);
+  AddAnnotatedVisit(3);
+  AddCluster({1});
+  AddCluster({2});
+  AddCluster({3});
+  // Keep separate URL rows while making all candidate timestamps equal.
+  for (VisitID id : {2, 3}) {
+    VisitRow visit;
+    ASSERT_TRUE(backend_->db()->GetRowForVisit(id, &visit));
+    visit.visit_time = GetRelativeTime(1);
+    ASSERT_TRUE(backend_->db()->UpdateVisitRow(visit));
+  }
+  backend_->db()->DeleteURLRow(1);
+  backend_->db()->DeleteURLRow(2);
+  VerifyClusters(backend_->GetMostRecentClusters(GetRelativeTime(0),
+                                                 GetRelativeTime(10), 1, 100),
+                 {{ClusterId(3), {3}}});
 }
 
 TEST_F(HistoryBackendTest, AddClusters_GetCluster) {

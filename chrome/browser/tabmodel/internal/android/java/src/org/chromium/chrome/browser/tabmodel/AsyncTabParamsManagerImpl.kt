@@ -4,6 +4,7 @@
 package org.chromium.chrome.browser.tabmodel
 
 import android.util.SparseArray
+import org.chromium.chrome.browser.profiles.Profile
 import org.chromium.chrome.browser.tab.Tab
 
 /**
@@ -16,6 +17,8 @@ class AsyncTabParamsManagerImpl internal constructor() : AsyncTabParamsManager {
   private var mAddedToIncognitoTabHostRegistry = false
 
   override fun add(tabId: Int, params: AsyncTabParams) {
+    val previous = mAsyncTabParams[tabId]
+    if (previous !== params) previous?.detachFromOriginalModel()
     mAsyncTabParams.put(tabId, params)
     if (!mAddedToIncognitoTabHostRegistry) {
       // Make sure async incognito tabs are taken into account when, for example,
@@ -48,6 +51,23 @@ class AsyncTabParamsManagerImpl internal constructor() : AsyncTabParamsManager {
   }
 
   @SuppressWarnings("UseKtx")
+  override fun destroyParamsForRecreation(recreationToken: Long): Int {
+    if (recreationToken == AsyncTabParams.NO_RECREATION_TOKEN) return 0
+    val orphaned = ArrayList<AsyncTabParams>()
+    // Iterate in reverse because removeAt() shifts later indices.
+    for (i in mAsyncTabParams.size() - 1 downTo 0) {
+      val params = mAsyncTabParams.valueAt(i)
+      if (params.recreationToken != recreationToken) continue
+      mAsyncTabParams.removeAt(i)
+      orphaned.add(params)
+    }
+    // Destroy after the loop so that a destroy that reaches back into this map cannot shift
+    // indices.
+    for (params in orphaned) params.destroy()
+    return orphaned.size
+  }
+
+  @SuppressWarnings("UseKtx")
   private inline fun forEachTab(action: (tab: Tab) -> Unit) {
     val params = mAsyncTabParams
     for (i in 0 until params.size()) {
@@ -59,15 +79,15 @@ class AsyncTabParamsManagerImpl internal constructor() : AsyncTabParamsManager {
   }
 
   private class AsyncTabsIncognitoTabHost(
-    private val mAsyncTabParamsManager: AsyncTabParamsManagerImpl
+    private val mAsyncTabParamsManager: AsyncTabParamsManagerImpl,
   ) : IncognitoTabHost {
 
     @SuppressWarnings("UseKtx")
-    override fun hasIncognitoTabs(): Boolean {
+    override fun hasIncognitoTabs(otrProfile: Profile?): Boolean {
       val params = mAsyncTabParamsManager.mAsyncTabParams
       for (i in 0 until params.size()) {
         val param = params.valueAt(i)
-        if (param.isIncognito) {
+        if (param.isIncognito && param.matchesProfile(otrProfile)) {
           return true
         }
       }
@@ -77,7 +97,8 @@ class AsyncTabParamsManagerImpl internal constructor() : AsyncTabParamsManager {
     @SuppressWarnings("UseKtx")
     override fun closeAllIncognitoTabs() {
       val params = mAsyncTabParamsManager.mAsyncTabParams
-      // Iterate in reverse to avoid SparseArray index shifting / gc() compaction hazards when removing elements.
+      // Iterate in reverse to avoid SparseArray index shifting / gc() compaction hazards when
+      // removing elements.
       for (i in params.size() - 1 downTo 0) {
         val param = params.valueAt(i)
         if (param.isIncognito) {
@@ -91,8 +112,15 @@ class AsyncTabParamsManagerImpl internal constructor() : AsyncTabParamsManager {
       closeAllIncognitoTabs()
     }
 
-    override fun isActiveModel() = false
+    override fun isActiveModel(otrProfile: Profile) = false
   }
+}
+
+private fun AsyncTabParams.matchesProfile(targetOtrProfile: Profile?): Boolean {
+  if (targetOtrProfile == null) return true
+  val entryProfile: Profile? =
+    tabToReparent?.profile ?: webContents?.let { Profile.fromWebContents(it) }
+  return entryProfile == targetOtrProfile
 }
 
 private val AsyncTabParams.isIncognito: Boolean

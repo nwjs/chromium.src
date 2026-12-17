@@ -238,7 +238,7 @@ using base::UserMetricsAction;
   [self.omniboxTextController onTextInputModeChange];
 }
 
-#pragma mark Textfield delegate forwaring
+#pragma mark Textfield delegate forwarding
 
 - (void)onDidBeginEditing {
   [self.omniboxTextController onDidBeginEditing];
@@ -335,7 +335,8 @@ using base::UserMetricsAction;
     } else if ([itemProvider canLoadObjectOfClass:[NSString class]]) {
       RecordAction(
           UserMetricsAction("Mobile.OmniboxPasteButton.SearchCopiedText"));
-      default_browser::NotifyOmniboxTextCopyPasteAndNavigate(self.tracker);
+      default_browser::NotifyOmniboxTextCopyPasteAndNavigate(self.isIncognito,
+                                                             self.tracker);
       [itemProvider loadObjectOfClass:[NSString class]
                     completionHandler:textCompletion];
       break;
@@ -360,7 +361,8 @@ using base::UserMetricsAction;
 }
 
 - (void)searchCopiedText {
-  default_browser::NotifyOmniboxTextCopyPasteAndNavigate(self.tracker);
+  default_browser::NotifyOmniboxTextCopyPasteAndNavigate(self.isIncognito,
+                                                         self.tracker);
   __weak __typeof(self) weakSelf = self;
   ClipboardRecentContent::GetInstance()->GetRecentTextFromClipboard(
       base::BindOnce(^(std::optional<std::u16string> optionalText) {

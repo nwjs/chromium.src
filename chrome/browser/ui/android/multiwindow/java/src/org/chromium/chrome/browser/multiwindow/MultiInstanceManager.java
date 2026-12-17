@@ -16,7 +16,6 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.multiwindow.UiUtils.NameWindowDialogSource;
 import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
-import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabModelObserver;
 
 import java.lang.annotation.Retention;
@@ -247,7 +246,12 @@ public abstract class MultiInstanceManager {
     /**
      * @return A list of {@link InstanceInfo} structs for inactive instances, including currently
      *     unusable instances that are marked for deletion. This excludes {@link
-     *     PersistedInstanceType#OFF_THE_RECORD} type instances.
+     *     PersistedInstanceType#OFF_THE_RECORD} type instances. Returned {@link InstanceInfo}
+     *     entries have a valid resolved {@link InstanceInfo#closureTime} ({@code closureTime > 0},
+     *     falling back to {@link InstanceInfo#lastAccessedTime} when persisted {@code closureTime}
+     *     is unavailable and excluding instances where both are {@code <= 0}). Entries are sorted
+     *     by {@link InstanceInfo#closureTime} descending, breaking ties by {@link
+     *     InstanceInfo#lastAccessedTime} descending.
      */
     public List<InstanceInfo> getRecentlyClosedInstances() {
         return Collections.emptyList();
@@ -319,18 +323,6 @@ public abstract class MultiInstanceManager {
      * @param source The {@link CloseWindowAppSource} that reflects the source of instance closure.
      */
     public void closeWindows(List<Integer> instanceIds, @CloseWindowAppSource int source) {}
-
-    /**
-     * Intended to be called on initialization. If there's only one window at the moment that has
-     * tabs stored for it, we then know that any tabs and groups that sync knows of are not in other
-     * windows, and their local ids should be cleared out.
-     *
-     * @param selector The root entry point to tab model objects. Does not necessarily have to be
-     *     done initializing.
-     */
-    public void cleanupSyncedTabGroupsIfOnlyInstance(TabModelSelector selector) {
-        // Not implemented
-    }
 
     /**
      * Shows a message to notify the user that a new window cannot be created because {@link

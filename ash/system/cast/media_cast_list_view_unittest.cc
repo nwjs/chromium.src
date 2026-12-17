@@ -17,6 +17,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/test/scoped_feature_list.h"
 #include "media/base/media_switches.h"
+#include "mojo/public/cpp/bindings/remote.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "ui/views/view.h"
 #include "ui/views/view_utils.h"
@@ -55,8 +56,7 @@ class MediaCastListViewTest : public AshTestBase {
   }
 
   MediaCastListView* media_cast_list_view() { return view_; }
-  std::vector<raw_ptr<views::View, VectorExperimental>>
-  GetContainerChildViews() {
+  views::View::Views GetContainerChildViews() {
     return view_->item_container_->children();
   }
 

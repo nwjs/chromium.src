@@ -6,7 +6,6 @@
 #define CHROME_BROWSER_DEFAULT_BROWSER_DEFAULT_BROWSER_CONTROLLER_H_
 
 #include <memory>
-#include <string>
 
 #include "base/functional/callback_forward.h"
 #include "base/memory/weak_ptr.h"
@@ -55,7 +54,8 @@ enum class DefaultBrowserInteractionType {
   kAccepted = 0,
   kIgnored = 1,
   kDismissed = 2,
-  kMaxValue = kDismissed
+  kClosedOnDefaultRestored = 3,
+  kMaxValue = kClosedOnDefaultRestored
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/ui/enums.xml:DefaultBrowserUserInteraction)
 
@@ -63,9 +63,6 @@ enum class DefaultBrowserInteractionType {
 // the `RetryCount` histogram.
 inline constexpr int kMaxRecordedRetryCount = 3;
 
-std::string UiEntrypointTypeToString(
-    DefaultBrowserEntrypointType ui_entrypoint);
-std::string SetterTypeToString(DefaultBrowserSetterType setter_type);
 
 // DefaultBrowserController acts a bridge between UI and the setter, is
 // responsible for managing the setter based on user input, and recording
@@ -88,6 +85,7 @@ class DefaultBrowserController {
       const DefaultBrowserSetter::ExecuteParams& params = {});
   void OnIgnored();
   void OnDismissed();
+  void OnClosedOnDefaultRestored();
 
   static void RecordRetryCount(DefaultBrowserEntrypointType ui_entrypoint,
                                int retry_count);
@@ -100,7 +98,6 @@ class DefaultBrowserController {
 
   void IncrementShownMetric();
   void RecordInteractionMetric(DefaultBrowserInteractionType interaction);
-  void RecordResultMetric(bool success);
 
   std::unique_ptr<DefaultBrowserSetter> setter_;
 

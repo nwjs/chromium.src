@@ -16,6 +16,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/unguessable_token.h"
 #include "components/mirroring/mojom/cast_message_channel.mojom.h"
@@ -34,6 +35,7 @@
 #include "components/openscreen_platform/task_runner.h"
 #include "gpu/config/gpu_info.h"
 #include "media/capture/video/video_capture_feedback.h"
+#include "media/capture/video_capture_types.h"
 #include "media/cast/cast_environment.h"
 #include "media/cast/constants.h"
 #include "media/mojo/mojom/video_encode_accelerator.mojom.h"
@@ -114,6 +116,16 @@ class COMPONENT_EXPORT(MIRRORING_SERVICE) OpenscreenSessionHost final
   using AsyncInitializedCallback = base::OnceCallback<void()>;
   void AsyncInitialize(AsyncInitializedCallback done_cb = {});
 
+  // Test-only accessors, used by simulation tests to observe the bandwidth
+  // estimation and frame dropping behavior over time.
+  int GetEstimatedNetworkBandwidthForTesting() const;
+  uint32_t GetVideoNetworkBandwidthForTesting() const;
+  uint32_t GetVideoEncoderBitrateForTesting() const;
+  // Return std::nullopt when there is no video sender, which is distinct from
+  // zero dropped frames.
+  std::optional<int> GetVideoFramesDroppedForTesting() const;
+  std::optional<int> GetVideoFramesDroppedByEncoderForTesting() const;
+
   // SenderSession::Client overrides.
   void OnNegotiated(const openscreen::cast::SenderSession* session,
                     openscreen::cast::SenderSession::ConfiguredSenders senders,
@@ -133,8 +145,8 @@ class COMPONENT_EXPORT(MIRRORING_SERVICE) OpenscreenSessionHost final
       mojo::PendingRemote<media::mojom::Remoter> remoter,
       mojo::PendingReceiver<media::mojom::RemotingSource> source_receiver)
       override;
-  void RequestRemotingStreaming() override;
-  void RestartMirroringStreaming() override;
+  void StartRemoting() override;
+  void StopRemoting(media::mojom::RemotingStopReason reason) override;
   std::unique_ptr<media::mojom::RemotingDataStreamSender>
   CreateRemotingDataStreamSender(
       bool is_audio,
@@ -219,10 +231,18 @@ class COMPONENT_EXPORT(MIRRORING_SERVICE) OpenscreenSessionHost final
   void UpdateBandwidthGradualBackoff(bool is_congested,
                                      uint32_t usable_bandwidth);
 
+  // Records how often the usable bandwidth was reduced while sending video,
+  // and resets the counters. Called when the video sender is replaced or
+  // destroyed.
+  void RecordBandwidthMetrics();
+
   // Create and send OFFER message.
-  void Negotiate();
   void NegotiateMirroring();
   void NegotiateRemoting();
+
+  // Leaves remoting, or gives up on a remoting OFFER that is no longer
+  // wanted. Resumes mirroring, or stops the session in Remote Playback mode.
+  void StopRemotingAndMaybeResumeMirroring();
 
   // Initialize `media_remoter_` and `rpc_dispatcher_`.
   void InitMediaRemoter(
@@ -238,6 +258,11 @@ class COMPONENT_EXPORT(MIRRORING_SERVICE) OpenscreenSessionHost final
   void StartCapturingAudio();
   void StopCapturingAudio();
 
+  // Returns video capture parameters from `mirror_settings_`, capped to the
+  // active `video_sender_` max frame rate (e.g. after an in-place hardware
+  // frame rate fallback).
+  media::VideoCaptureParams GetVideoCaptureParams() const;
+
   // Manage video capture. Note that while pause and resume are supported,
   // stopping video capture is accomplished by destroying the
   // `video_capture_client_` instance.
@@ -250,6 +275,14 @@ class COMPONENT_EXPORT(MIRRORING_SERVICE) OpenscreenSessionHost final
 
   // Called to provide Open Screen with access to this host's network proxy.
   network::mojom::SocketFactory* GetSocketFactory();
+
+  // If a hardware encoder fails above the default 30 FPS, lowers the active
+  // video sender, video encoder, and video capture to 30 FPS in-place without
+  // renegotiating or capping `mirror_settings_` for subsequent codecs.
+  // Returns true if fallback occurred.
+  bool MaybeFallbackHardwareFrameRate(
+      const media::cast::FrameSenderConfig& config,
+      media::cast::OperationalStatus status);
 
   // Called to disable the given hardware codec for the remainder of the
   // session, if it has not already been disabled.
@@ -272,16 +305,29 @@ class COMPONENT_EXPORT(MIRRORING_SERVICE) OpenscreenSessionHost final
     // The session is initializing, and can't be used yet.
     kInitializing,
 
-    // A mirroring streaming session is starting or started.
+    // A mirroring streaming session is starting or active.
     kMirroring,
 
-    // A remoting streaming session is starting or started.
+    // A remoting streaming session is negotiated and active.
     kRemoting,
 
     // The session is stopped due to a user request or a fatal error.
     kStopped,
   };
   State state_ = State::kInitializing;
+
+  // Tracks the mode of an in-flight OFFER until OnNegotiated() or OnError()
+  // completes.
+  enum class PendingOfferMode {
+    kNone,
+    kMirroring,
+    kRemoting,
+  };
+  PendingOfferMode pending_offer_mode_ = PendingOfferMode::kNone;
+
+  // True if the source cancelled the remoting OFFER that is in flight. An
+  // OFFER cannot be recalled, so the receiver can still accept it.
+  bool remoting_offer_cancelled_ = false;
 
   // Informed of changes to session state.
   mojo::Remote<mojom::SessionObserver> observer_;
@@ -417,6 +463,12 @@ class COMPONENT_EXPORT(MIRRORING_SERVICE) OpenscreenSessionHost final
   // The usable bandwidth in use before the most recent backoff due to
   // congestion. Used to quickly recover after congestion clears.
   uint32_t usable_bandwidth_before_backoff_ = 0;
+
+  // Used to report how often the usable bandwidth is reduced while video is
+  // being sent. The start time is set by the first bandwidth update with a
+  // video sender, and both values are reset by `RecordBandwidthMetrics()`.
+  base::TimeTicks first_video_bandwidth_update_time_;
+  int num_bandwidth_reductions_ = 0;
 
   // Indicate whether we're in the middle of switching tab sources.
   bool switching_tab_source_ = false;

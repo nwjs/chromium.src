@@ -45,6 +45,7 @@
 #include "ui/base/ozone_buildflags.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+#include "url/gurl.h"
 
 #if BUILDFLAG(IS_OZONE)
 #include "ui/ozone/public/ozone_platform.h"
@@ -121,14 +122,34 @@ class GlicHandlerSubscriptionTierBrowserTest : public GlicHandlerBrowserTest {
  public:
   GlicHandlerSubscriptionTierBrowserTest() {
     feature_list_.InitWithFeaturesAndParameters(
-        {{features::kGlicActor, {}},
+        {{features::kGlicActor,
+          {{features::kGlicActorEligibleTiers.name, "1,2"}}},
          {features::kGlicActorPolicyControlExemption, {}},
-         {features::kGlicWebActuationSetting, {}}},
-        /*disabled_features=*/{});
+         {features::kGlicIgnoreDogfoodClient, {}},
+         {features::kGlicWebActuationSetting, {}},
+         {features::kGlicWebActuationSettingsToggle, {}}},
+        /*disabled_features=*/{
+            features::kGlicSubscriptionBenefitsEligibility});
+  }
+
+  void SetUpOnMainThread() override {
+    GlicHandlerBrowserTest::SetUpOnMainThread();
+    browser_management_override_ =
+        std::make_unique<policy::ScopedManagementServiceOverrideForTesting>(
+            policy::ManagementServiceFactory::GetForProfile(
+                browser()->GetProfile()),
+            policy::EnterpriseManagementAuthority::NONE);
+  }
+
+  void TearDownOnMainThread() override {
+    browser_management_override_.reset();
+    GlicHandlerBrowserTest::TearDownOnMainThread();
   }
 
  private:
   base::test::ScopedFeatureList feature_list_;
+  std::unique_ptr<policy::ScopedManagementServiceOverrideForTesting>
+      browser_management_override_;
 };
 
 class GlicHandlerExperimentalTriggeringBrowserTest
@@ -526,10 +547,9 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_FALSE(data.arg3()->GetBool());
 }
 
-// TODO(crbug.com/496712339): Re-enable this test.
 IN_PROC_BROWSER_TEST_F(
     GlicHandlerSubscriptionTierBrowserTest,
-    DISABLED_GetWebActuationToggleVisibility_SubscriptionTierEligible) {
+    GetWebActuationToggleVisibility_SubscriptionTierEligible) {
   browser()->GetProfile()->GetPrefs()->SetInteger(
       subscription_eligibility::prefs::kAiSubscriptionTier, 1);
 
@@ -542,10 +562,9 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_TRUE(data.arg3()->GetBool());
 }
 
-// TODO(crbug.com/496712339): Re-enable this test.
 IN_PROC_BROWSER_TEST_F(
     GlicHandlerSubscriptionTierBrowserTest,
-    DISABLED_FireWebActuationToggleVisibilityChanged_SubscriptionTierBecomesEligible) {
+    FireWebActuationToggleVisibilityChanged_SubscriptionTierBecomesEligible) {
   browser()->GetProfile()->GetPrefs()->SetInteger(
       subscription_eligibility::prefs::kAiSubscriptionTier, 0);
   glic_handler()->AllowJavascript();
@@ -666,6 +685,25 @@ IN_PROC_BROWSER_TEST_F(GlicHandlerEnterpriseDisabledBrowserTest,
             glic::GlicActorPolicyChecker::CannotActReason::kDisabledByPolicy);
 
   EXPECT_TRUE(GlicHandler::IsWebActuationDisabledForEnterprise(profile));
+}
+
+// The Settings provider switcher sets the selection and marks the switch as
+// user-initiated, so the user isn't told about it after the restart.
+IN_PROC_BROWSER_TEST_F(GlicHandlerBrowserTest, SwitchAssistantSelection) {
+  PrefService* prefs = browser()->GetProfile()->GetPrefs();
+  prefs->SetString(glic::prefs::kGlicProviderSwitchNoticeKnownProviderKey, "");
+
+  glic_handler()->RegisterMessages();
+  web_ui()->ProcessWebUIMessage(
+      GURL(), "switchAssistantSelection",
+      base::ListValue().Append(
+          static_cast<int>(glic::prefs::AssistantSelection::kEnterprise)));
+
+  EXPECT_EQ(prefs->GetInteger(glic::prefs::kGlicAssistantSelection),
+            static_cast<int>(glic::prefs::AssistantSelection::kEnterprise));
+  // Marked as user-initiated.
+  EXPECT_FALSE(prefs->HasPrefPath(
+      glic::prefs::kGlicProviderSwitchNoticeKnownProviderKey));
 }
 
 }  // namespace settings

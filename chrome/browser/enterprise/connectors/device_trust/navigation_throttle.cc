@@ -171,8 +171,8 @@ DeviceTrustNavigationThrottle::MayTriggerConsentDialog() {
     return PROCEED;
   }
 #if BUILDFLAG(IS_ANDROID)
-  // Android collects the user's consent natively during the profile sign-in
-  // flow so there is no in-flow dialog to show here.
+  // Android collects the user's consent through the enterprise signals
+  // disclaimer, so there is no in-flow dialog to show here.
   return PROCEED;
 #else
   if (!consent_requester_) {
@@ -307,6 +307,8 @@ void DeviceTrustNavigationThrottle::ReplyChallengeResponseAndResume(
         CreateErrorJsonString(copied_dt_response));
   } else {
     LogAttestationFunnelStep(DTAttestationFunnelStep::kChallengeResponseSent);
+    LogAttestationResponseHeaderSize(
+        copied_dt_response.challenge_response.size());
     navigation_handle()->SetRequestHeader(
         kVerifiedAccessResponseHeader, copied_dt_response.challenge_response);
   }

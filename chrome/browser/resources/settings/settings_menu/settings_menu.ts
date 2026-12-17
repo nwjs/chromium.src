@@ -18,6 +18,7 @@ import '../internal/icons.html.js';
 
 import type {CrMenuSelectorElement} from 'chrome://resources/cr_elements/cr_menu_selector/cr_menu_selector.js';
 import {assert} from 'chrome://resources/js/assert.js';
+import {sanitizeInnerHtml} from 'chrome://resources/js/parse_html_subset.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
 import {loadTimeData} from '../i18n_setup.js';
@@ -62,20 +63,26 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
 
       settingsRefresh2026Enabled_: {type: Boolean},
 
+      managedByIcon_: {type: String},
+      managementPageUrl_: {type: String},
+
       /**
        * Dictionary defining page visibility.
        */
       pageVisibility_: {type: Object},
-
-      showAiPage_: {type: Boolean},
     };
   }
 
   accessor collapsed: boolean = false;
   protected accessor settingsRefresh2026Enabled_: boolean =
       loadTimeData.getString('settingsRefresh2026') !== '';
+  protected readonly isManaged_: boolean = loadTimeData.getBoolean('isManaged');
+  protected accessor managedByIcon_: string =
+      loadTimeData.getString('managedByIcon');
+  protected accessor managementPageUrl_: string =
+      loadTimeData.getString('managementPageUrl');
   protected accessor pageVisibility_: PageVisibility|undefined = pageVisibility;
-  private accessor showAiPage_: boolean = loadTimeData.getBoolean('showAiPage');
+  private readonly showAiPage_: boolean = loadTimeData.getBoolean('showAiPage');
   private pathToActionMap_: Map<string, string>;
 
   private metricsBrowserProxy_: MetricsBrowserProxy =
@@ -109,6 +116,12 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
 
   protected shouldHideMenuItem_(visibility: boolean|object|undefined): boolean {
     return visibility === false;
+  }
+
+  // `route` is undefined when its page is hidden, in which case so is its
+  // menu item.
+  protected getRouteIcon_(route: Route|undefined): string {
+    return route?.getIcon() ?? '';
   }
 
   protected showAiPageMenuItem_(): boolean {
@@ -145,7 +158,8 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
    * accessibility purposes, taps are handled separately.
    */
   protected onLinkClick_(event: Event) {
-    if ((event.target as HTMLElement).matches('a:not(#extensionsLink)')) {
+    if ((event.target as HTMLElement)
+            .matches('a:not(#extensionsLink):not(#managementIcon)')) {
       event.preventDefault();
     }
   }
@@ -201,6 +215,12 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
       this.pageVisibility_.reset,
     ];
     return visibilities.every(visibility => visibility === false);
+  }
+
+  protected getManagementString_(): TrustedHTML {
+    const raw = loadTimeData.getString('browserManagedByOrg')
+                    .replace('<a ', '<a id="managementLink" target="_blank" ');
+    return sanitizeInnerHtml(raw, {attrs: ['id']});
   }
 }
 

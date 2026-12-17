@@ -5,6 +5,7 @@
 #include "components/optimization_guide/core/model_execution/manifest_broker/manifest_broker_state.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,7 @@
 #include "base/run_loop.h"
 #include "base/task/execution_fence.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
@@ -36,6 +38,7 @@
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/proto/features/example_for_testing.pb.h"
 #include "components/optimization_guide/proto/manifest.pb.h"
+#include "mojo/public/cpp/base/proto_wrapper.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "services/on_device_model/public/cpp/features.h"
 #include "services/on_device_model/public/cpp/test_support/fake_service.h"
@@ -85,7 +88,7 @@ TEST_F(ManifestBrokerStateTest, CreateSessionFailedOnDeviceIncapable) {
       "OptimizationGuide.OnDeviceModel.ManifestBrokerInstantiated", true, 1);
   EXPECT_TRUE(fake_.launcher().did_launch_service());
   // Service should idle-out again after the performance class check.
-  EXPECT_TRUE(base::test::RunUntil(
+  ASSERT_TRUE(base::test::RunUntil(
       [&]() { return !fake_.launcher().is_service_running(); }));
 }
 
@@ -139,7 +142,7 @@ TEST_F(ManifestBrokerStateTest, TestAvailabilityObserver) {
   fake_.state().AddOnDeviceModelAvailabilityChangeObserver(
       mojom::OnDeviceFeature::kTest, &obs);
   fake_.client().RequestAssetsFor("test");
-  EXPECT_TRUE(base::test::RunUntil([&]() {
+  ASSERT_TRUE(base::test::RunUntil([&]() {
     return obs.reason_ == OnDeviceModelEligibilityReason::kSuccess;
   }));
 }
@@ -243,7 +246,7 @@ TEST_F(ManifestBrokerStateTest, UninstallModels) {
   fake_.state().UninstallModels();
 
   EXPECT_TRUE(fake_.component_state().WaitForUninstall("model_A_key"));
-  EXPECT_TRUE(base::test::RunUntil([&]() {
+  ASSERT_TRUE(base::test::RunUntil([&]() {
     return fake_.client().GetSubscriber("test").unavailable_reason() ==
            mojom::ModelUnavailableReason::kPendingUsage;
   }));
@@ -272,7 +275,7 @@ TEST_F(ManifestBrokerStateTest, SetUseCaseRequested) {
   fake_.state().SetUseCaseRequested("test", false);
 
   EXPECT_TRUE(fake_.component_state().WaitForUninstall("model_A_key"));
-  EXPECT_TRUE(base::test::RunUntil([&]() {
+  ASSERT_TRUE(base::test::RunUntil([&]() {
     return fake_.client().GetSubscriber("test").unavailable_reason() ==
            mojom::ModelUnavailableReason::kPendingUsage;
   }));
@@ -299,22 +302,26 @@ TEST_F(ManifestBrokerStateTest, SetUseCaseRequestedFalseBeforeManifestLoaded) {
   // manager initializes.
   fake_.client().GetSubscriber("test");
   EXPECT_TRUE(fake_.component_state().WaitForUninstall("model_A_key"));
-  EXPECT_TRUE(base::test::RunUntil([&]() {
+  ASSERT_TRUE(base::test::RunUntil([&]() {
     return fake_.client().GetSubscriber("test").unavailable_reason() ==
            mojom::ModelUnavailableReason::kPendingUsage;
   }));
 }
 
 TEST_F(ManifestBrokerStateTest, UninstallCapabilityBeforeManifestLoaded) {
-  ScenarioBuilder::MinimalTestScenario(fake_.component_state());
+  ScenarioBuilder(fake_.component_state())
+      .AddBaseModel("gemma4_component")
+      .AddUnsafeSolution("test", "gemma4_component")
+      .Finish();
   ASSERT_TRUE(fake_.WarmupPrefsAndAssets());
 
   // Call UninstallCapability immediately on startup before the manifest has
   // finished loading and creating ManifestAssetManager.
-  fake_.state().UninstallCapability("model_A");
+  fake_.state().UninstallCapability(OnDeviceBaseModel::kGemma4);
 
-  EXPECT_TRUE(fake_.component_state().WaitForUninstall("model_A_key"));
-  EXPECT_TRUE(base::test::RunUntil([&]() {
+  EXPECT_TRUE(
+      fake_.component_state().WaitForUninstall("gemma4_component_key"));
+  ASSERT_TRUE(base::test::RunUntil([&]() {
     return fake_.client().GetSubscriber("test").unavailable_reason() ==
            mojom::ModelUnavailableReason::kPendingUsage;
   }));
@@ -329,39 +336,38 @@ TEST_F(ManifestBrokerStateTest,
                                      kOnDeviceAiAutoRemoveUnusedModelsEnabled,
                                  false);
 
-  proto::SolutionConfig compose_config;
-  *compose_config.mutable_feature() = SimpleComposeConfig();
-
-  // Include `model_C` ("prompt_api") which also references `polisher` but is
-  // never used, to verify that an unused use case in the manifest does not
-  // retain the shared auxiliary model when all used base models are
-  // uninstalled.
   ScenarioBuilder(fake_.component_state())
-      .AddBaseModel("model_A")
-      .AddBaseModel("model_B")
-      .AddBaseModel("model_C")
+      .AddBaseModel("nano_v3_gpu_component")
+      .AddBaseModel("summarizer_small_expert_model_component")
+      .AddBaseModel("speech_recognition_small_expert_model_component")
+      .AddBaseModel("nano_v3_cpu_component")
       .AddBaseModel("polisher")
-      .AddAdaptation("adapt_A", "model_A")
-      .AddPostprocessedModel("post_A", "model_A", "polisher")
-      .AddPostprocessedModel("post_B", "model_B", "polisher")
-      .AddPostprocessedModel("post_C", "model_C", "polisher")
+      .AddAdaptation("adapt_A", "nano_v3_gpu_component")
+      .AddPostprocessedModel("post_asr",
+                             "speech_recognition_small_expert_model_component",
+                             "polisher")
       .AddUnsafeSolution("test", "adapt_A")
-      .AddUnsafeSolution("summarize", "post_A")
-      .AddUnsafeSolution("compose", "post_B", std::move(compose_config))
-      .AddUnsafeSolution("prompt_api", "post_C")
+      .AddUnsafeSolution("summarizer_api",
+                         "summarizer_small_expert_model_component")
+      .AddUnsafeSolution("speech_recognition_small_expert_model", "post_asr")
+      .AddUnsafeSolution("prompt_api", "nano_v3_cpu_component")
       .Finish();
   fake_.Startup();
 
   fake_.client().RequestAssetsFor("test");
-  fake_.client().RequestAssetsFor("summarize");
-  fake_.client().RequestAssetsFor("compose");
+  fake_.client().RequestAssetsFor("summarizer_api");
+  fake_.client().RequestAssetsFor("speech_recognition_small_expert_model");
 
   EXPECT_TRUE(fake_.component_state().WaitForRegistration(
-      {"model_A_key", base::Version("1.0.0.0")}));
+      {"nano_v3_gpu_component_key", base::Version("1.0.0.0")}));
   EXPECT_TRUE(fake_.component_state().WaitForRegistration(
       {"adapt_A_key", base::Version("12345")}));
   EXPECT_TRUE(fake_.component_state().WaitForRegistration(
-      {"model_B_key", base::Version("1.0.0.0")}));
+      {"summarizer_small_expert_model_component_key",
+       base::Version("1.0.0.0")}));
+  EXPECT_TRUE(fake_.component_state().WaitForRegistration(
+      {"speech_recognition_small_expert_model_component_key",
+       base::Version("1.0.0.0")}));
   EXPECT_TRUE(fake_.component_state().WaitForRegistration(
       {"polisher_key", base::Version("1.0.0.0")}));
 
@@ -373,47 +379,71 @@ TEST_F(ManifestBrokerStateTest,
     EXPECT_TRUE(test_future.Take());
 
     base::test::TestFuture<ModelBrokerClient::CreateSessionResult>
-        compose_future;
-    fake_.client().CreateSession(mojom::OnDeviceFeature::kCompose,
+        summarize_future;
+    fake_.client().CreateSession("summarizer_api", SessionConfigParams{},
+                                 summarize_future.GetCallback());
+    EXPECT_TRUE(summarize_future.Take());
+
+    base::test::TestFuture<ModelBrokerClient::CreateSessionResult> asr_future;
+    fake_.client().CreateSession("speech_recognition_small_expert_model",
                                  SessionConfigParams{},
-                                 compose_future.GetCallback());
-    EXPECT_TRUE(compose_future.Take());
+                                 asr_future.GetCallback());
+    EXPECT_TRUE(asr_future.Take());
   }
 
-  // Advance past the 30-day retention window so that "test"/"summarize"
-  // (model_A) and "compose" (model_B) become kEvictable. With Auto-Removal
-  // disabled, uninstalling model_A should still retain the expired model_B and
-  // the shared polisher model.
-  task_environment_.FastForwardBy(base::Days(31));
+  // Advance past the 45-day retention window so that "test"
+  // (nano_v3_gpu_component), "summarizer_api"
+  // (summarizer_small_expert_model_component), and
+  // "speech_recognition_small_expert_model"
+  // (speech_recognition_small_expert_model_component) become kEvictable. With
+  // Auto-Removal disabled, uninstalling kV3NanoGpu should still retain the
+  // other expired models.
+  task_environment_.FastForwardBy(base::Days(46));
 
   OnDeviceModelControl* model_control = fake_.state().GetModelControl();
   ASSERT_NE(model_control, nullptr);
 
-  // Uninstalling model_A should uninstall model_A and its adaptation adapt_A,
-  // while keeping model_B and the shared polisher model.
-  model_control->UninstallCapability("model_A");
+  // Uninstalling kV3NanoGpu should uninstall nano_v3_gpu_component and its
+  // adaptation adapt_A, while keeping summarizer_small_expert_model_component,
+  // speech_recognition_small_expert_model_component, and the polisher model.
+  model_control->UninstallCapability(OnDeviceBaseModel::kV3NanoGpu);
 
-  EXPECT_TRUE(fake_.component_state().WaitForUninstall("model_A_key"));
+  EXPECT_TRUE(
+      fake_.component_state().WaitForUninstall("nano_v3_gpu_component_key"));
   EXPECT_TRUE(fake_.component_state().WaitForUninstall("adapt_A_key"));
-  EXPECT_FALSE(fake_.component_state().WasUninstallRequested("model_B_key"));
+  EXPECT_FALSE(fake_.component_state().WasUninstallRequested(
+      "summarizer_small_expert_model_component_key"));
+  EXPECT_FALSE(fake_.component_state().WasUninstallRequested(
+      "speech_recognition_small_expert_model_component_key"));
   EXPECT_FALSE(fake_.component_state().WasUninstallRequested("polisher_key"));
 
-  EXPECT_TRUE(base::test::RunUntil([&]() {
+  ASSERT_TRUE(base::test::RunUntil([&]() {
     return fake_.client().GetSubscriber("test").unavailable_reason() ==
            mojom::ModelUnavailableReason::kPendingUsage;
   }));
-  EXPECT_EQ(fake_.client().GetSubscriber("compose").unavailable_reason(),
+  EXPECT_EQ(
+      fake_.client().GetSubscriber("summarizer_api").unavailable_reason(),
+      std::nullopt);
+  EXPECT_EQ(fake_.client()
+                .GetSubscriber("speech_recognition_small_expert_model")
+                .unavailable_reason(),
             std::nullopt);
 
-  // Uninstalling the remaining used model_B should now also uninstall the
-  // shared polisher model even though unused model_C also references polisher
-  // in the manifest.
-  model_control->UninstallCapability("model_B");
+  // Uninstalling kSpeechRecognitionSmallExpert should uninstall both
+  // speech_recognition_small_expert_model_component and its polisher model,
+  // while still retaining summarizer_small_expert_model_component.
+  model_control->UninstallCapability(
+      OnDeviceBaseModel::kSpeechRecognitionSmallExpert);
 
-  EXPECT_TRUE(fake_.component_state().WaitForUninstall("model_B_key"));
+  EXPECT_TRUE(fake_.component_state().WaitForUninstall(
+      "speech_recognition_small_expert_model_component_key"));
   EXPECT_TRUE(fake_.component_state().WaitForUninstall("polisher_key"));
-  EXPECT_TRUE(base::test::RunUntil([&]() {
-    return fake_.client().GetSubscriber("compose").unavailable_reason() ==
+  EXPECT_FALSE(fake_.component_state().WasUninstallRequested(
+      "summarizer_small_expert_model_component_key"));
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return fake_.client()
+               .GetSubscriber("speech_recognition_small_expert_model")
+               .unavailable_reason() ==
            mojom::ModelUnavailableReason::kPendingUsage;
   }));
 }
@@ -438,7 +468,7 @@ TEST_F(ManifestBrokerStateTest,
   fake_.state().AddOnDeviceModelAvailabilityChangeObserver(
       mojom::OnDeviceFeature::kTest, &obs);
   fake_.client().RequestAssetsFor("test");
-  EXPECT_TRUE(base::test::RunUntil([&]() {
+  ASSERT_TRUE(base::test::RunUntil([&]() {
     return obs.reason_ == OnDeviceModelEligibilityReason::kSuccess;
   }));
 
@@ -447,7 +477,7 @@ TEST_F(ManifestBrokerStateTest,
   task_environment_.FastForwardBy(base::Seconds(11));
   // Request a different use case to trigger a fresh disk space evaluation.
   fake_.client().RequestAssetsFor("compose");
-  EXPECT_TRUE(base::test::RunUntil([&]() {
+  ASSERT_TRUE(base::test::RunUntil([&]() {
     return obs.reason_ ==
            OnDeviceModelEligibilityReason::kInsufficientDiskSpaceForCaches;
   }));
@@ -467,7 +497,7 @@ TEST_F(ManifestBrokerStateTest,
   fake_.state().AddOnDeviceModelAvailabilityChangeObserver(
       mojom::OnDeviceFeature::kTest, &obs);
   fake_.client().RequestAssetsFor("test");
-  EXPECT_TRUE(base::test::RunUntil([&]() {
+  ASSERT_TRUE(base::test::RunUntil([&]() {
     return obs.reason_ == OnDeviceModelEligibilityReason::kSuccess;
   }));
 
@@ -488,31 +518,175 @@ TEST_F(ManifestBrokerStateTest,
 }
 
 TEST_F(ManifestBrokerStateTest, EnsureInitializationBypassesBestEffortFence) {
-  base::ScopedBestEffortExecutionFence best_effort_fence;
   ScenarioBuilder::MinimalTestScenario(fake_.component_state());
-  // Pre-seed the performance class so that ManifestMonitor::OnInputsChanged
-  // posts Manifest::Load during startup while the best-effort execution fence
-  // is active.
-  UpdatePerformanceClassPref(&fake_.local_state(),
-                             OnDeviceModelPerformanceClass::kHigh);
-  fake_.Startup();
-  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(fake_.WarmupPrefsAndAssets());
+  fake_.SimulateShutdown();
 
-  // Before EnsureInitialization is called, the manifest load is queued at
-  // BEST_EFFORT priority and blocked by the execution fence.
+  fake_.component_state().ClearDiskSpacePriorityChanges();
+  base::ScopedBestEffortExecutionFence best_effort_fence;
+  fake_.Startup();
+
+  // An availability request must promote initialization disk checks and
+  // manifest loading so initialization can finish while BEST_EFFORT work is
+  // fenced.
   EXPECT_EQ(
       fake_.state().GetOnDeviceModelEligibility(mojom::OnDeviceFeature::kTest),
       OnDeviceModelEligibilityReason::kUnknown);
 
-  // Triggering EnsureInitialization should raise the manifest load priority to
-  // USER_VISIBLE and complete even while the best-effort execution fence is
-  // active.
-  fake_.client().RequestAssetsFor("test");
-  base::test::TestFuture<ModelBrokerClient::CreateSessionResult> session_future;
+  base::test::TestFuture<std::optional<mojom::ModelUnavailableReason>,
+                         std::optional<mojom::ModelNotSupportedDetailedReason>>
+      can_create_future;
+  fake_.client()
+      .GetSubscriber(mojom::OnDeviceFeature::kTest)
+      .CanCreateSession({}, can_create_future.GetCallback());
+  EXPECT_EQ(can_create_future.Get<0>(), std::nullopt);
+  EXPECT_EQ(can_create_future.Get<1>(), std::nullopt);
+  EXPECT_EQ(
+      fake_.state().GetOnDeviceModelEligibility(mojom::OnDeviceFeature::kTest),
+      OnDeviceModelEligibilityReason::kSuccess);
+
+  EXPECT_EQ(fake_.component_state().disk_space_priority_changes(),
+            (std::vector<bool>{true, false}));
+  fake_.component_state().ClearDiskSpacePriorityChanges();
+  EXPECT_TRUE(fake_.CreateSession());
+  EXPECT_TRUE(fake_.component_state().disk_space_priority_changes().empty());
+}
+
+TEST_F(ManifestBrokerStateTest, PromotesDiskChecksForReplacementManifest) {
+  ScenarioBuilder::MinimalTestScenario(fake_.component_state());
+  ASSERT_TRUE(fake_.WarmupPrefsAndAssets());
+  fake_.Startup();
+  base::test::TestFuture<std::optional<mojo_base::ProtoWrapper>> initial_config;
+  fake_.client().GetConfig(mojom::OnDeviceFeature::kTest,
+                           initial_config.GetCallback());
+  ASSERT_TRUE(initial_config.Wait());
+
+  task_environment_.FastForwardBy(base::Seconds(11));
+  fake_.component_state().ClearDiskSpacePriorityChanges();
+  fake_.component_state().SetDeferDiskSpaceCallbacks(true);
+  ScenarioBuilder::MinimalTestScenario(fake_.component_state());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return fake_.component_state().pending_disk_space_checks() == 1;
+  }));
+  EXPECT_TRUE(fake_.component_state().disk_space_priority_changes().empty());
+
+  // The one-shot broker initialization is complete, but this request must
+  // still promote disk checks needed by the replacement manifest.
+  base::test::TestFuture<std::optional<mojo_base::ProtoWrapper>> config;
+  fake_.client().GetConfig(mojom::OnDeviceFeature::kTest, config.GetCallback());
+  ASSERT_TRUE(config.Wait());
+  EXPECT_EQ(fake_.component_state().disk_space_priority_changes(),
+            (std::vector<bool>{true}));
+
+  fake_.component_state().RunPendingDiskSpaceCallbacks();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return fake_.component_state().disk_space_priority_changes().size() == 2;
+  }));
+  EXPECT_EQ(fake_.component_state().disk_space_priority_changes(),
+            (std::vector<bool>{true, false}));
+}
+
+TEST_F(ManifestBrokerStateTest, LaterAssetRequestPromotesDiskEvaluation) {
+  ScenarioBuilder::MinimalTestScenario(fake_.component_state());
+  fake_.component_state().SetDownloadScenario(
+      TestManifestAssetManagerComponentState::DownloadScenario::kOffline);
+  fake_.Startup();
+  base::test::TestFuture<std::optional<mojo_base::ProtoWrapper>> config;
+  fake_.client().GetConfig(mojom::OnDeviceFeature::kTest, config.GetCallback());
+  ASSERT_TRUE(config.Wait());
+
+  task_environment_.FastForwardBy(base::Seconds(11));
+  fake_.component_state().ClearDiskSpacePriorityChanges();
+  fake_.component_state().SetDeferDiskSpaceCallbacks(true);
+  base::test::TestFuture<ModelBrokerClient::CreateSessionResult> session;
   fake_.client().CreateSession(mojom::OnDeviceFeature::kTest,
-                               SessionConfigParams{},
-                               session_future.GetCallback());
-  EXPECT_TRUE(session_future.Take());
+                               SessionConfigParams{}, session.GetCallback());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return fake_.component_state().pending_disk_space_checks() == 1;
+  }));
+  EXPECT_EQ(fake_.component_state().disk_space_priority_changes(),
+            (std::vector<bool>{true}));
+
+  fake_.component_state().RunPendingDiskSpaceCallbacks();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return fake_.component_state().WasOnDemandUpdateRequested("model_A_key");
+  }));
+  // The disk evaluation is no longer foreground work, even though the model
+  // download and the session request are still pending.
+  EXPECT_EQ(fake_.component_state().disk_space_priority_changes(),
+            (std::vector<bool>{true, false}));
+  EXPECT_FALSE(session.IsReady());
+  fake_.component_state().SetDownloadScenario(
+      TestManifestAssetManagerComponentState::DownloadScenario::kHealthy);
+  EXPECT_TRUE(session.Take());
+}
+
+TEST_F(ManifestBrokerStateTest, ReadyAssetsDoNotNeedForegroundDiskEvaluation) {
+  ScenarioBuilder::MinimalTestScenario(fake_.component_state());
+  ASSERT_TRUE(fake_.WarmupPrefsAndAssets());
+  base::test::TestFuture<std::optional<mojo_base::ProtoWrapper>> config;
+  fake_.client().GetConfig(mojom::OnDeviceFeature::kTest, config.GetCallback());
+  ASSERT_TRUE(config.Wait());
+
+  task_environment_.FastForwardBy(base::Seconds(11));
+  fake_.component_state().ClearDiskSpacePriorityChanges();
+  fake_.component_state().SetDeferDiskSpaceCallbacks(true);
+  base::test::TestFuture<ModelBrokerClient::CreateSessionResult> session;
+  fake_.client().CreateSession(mojom::OnDeviceFeature::kTest,
+                               SessionConfigParams{}, session.GetCallback());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return fake_.component_state().pending_disk_space_checks() == 1;
+  }));
+  // An unrelated disk refresh must neither delay a ready model nor become
+  // foreground work just because its use case was requested.
+  EXPECT_TRUE(session.Take());
+  EXPECT_EQ(fake_.component_state().pending_disk_space_checks(), 1u);
+  EXPECT_TRUE(fake_.component_state().disk_space_priority_changes().empty());
+  fake_.component_state().RunPendingDiskSpaceCallbacks();
+}
+
+TEST_F(ManifestBrokerStateTest,
+       ForegroundRequestPromotesPendingCheckWithoutEarlyDemotion) {
+  ScenarioBuilder::MinimalTestScenario(fake_.component_state());
+  fake_.component_state().SetDownloadScenario(
+      TestManifestAssetManagerComponentState::DownloadScenario::kOffline);
+  fake_.Startup();
+  base::test::TestFuture<std::optional<mojo_base::ProtoWrapper>> initial_config;
+  fake_.client().GetConfig(mojom::OnDeviceFeature::kTest,
+                           initial_config.GetCallback());
+  ASSERT_TRUE(initial_config.Wait());
+
+  task_environment_.FastForwardBy(base::Seconds(11));
+  fake_.component_state().ClearDiskSpacePriorityChanges();
+  fake_.component_state().SetDeferDiskSpaceCallbacks(true);
+  fake_.component_state().SetDeferRegistrationCallbacks(true);
+  ScenarioBuilder::MinimalTestScenario(fake_.component_state());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return fake_.component_state().pending_disk_space_checks() == 1;
+  }));
+  EXPECT_TRUE(fake_.component_state().disk_space_priority_changes().empty());
+
+  fake_.client().RequestAssetsFor("test");
+  base::test::TestFuture<std::optional<mojo_base::ProtoWrapper>> config;
+  fake_.client().GetConfig(mojom::OnDeviceFeature::kTest, config.GetCallback());
+  ASSERT_TRUE(config.Wait());
+  EXPECT_EQ(fake_.component_state().pending_disk_space_checks(), 1u);
+  EXPECT_EQ(fake_.component_state().disk_space_priority_changes(),
+            (std::vector<bool>{true}));
+
+  fake_.component_state().RunPendingDiskSpaceCallbacks();
+  ASSERT_TRUE(fake_.component_state().WaitForRegistration(
+      {"model_A_key", base::Version("1.0.0.0")}));
+  // Finishing the disk evaluation must not demote checks while the requested
+  // manifest initialization is still waiting for registration callbacks.
+  EXPECT_EQ(fake_.component_state().disk_space_priority_changes(),
+            (std::vector<bool>{true}));
+  fake_.component_state().RunPendingRegistrations();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return fake_.component_state().disk_space_priority_changes().size() == 2;
+  }));
+  EXPECT_EQ(fake_.component_state().disk_space_priority_changes(),
+            (std::vector<bool>{true, false}));
 }
 
 TEST_F(ManifestBrokerStateTest,
@@ -569,9 +743,9 @@ TEST_F(ManifestBrokerStateTest, ManifestUpdatedBeforeInitCompletes) {
 
   // Letting pending registrations complete and re-enabling the user setting
   // triggers another manifest update after init is already complete; subsequent
-  // `BrokerInit::Complete()` calls update capabilities cleanly and the
-  // subscriber reflects the reloaded manifest (`kPendingAssets` since the
-  // opt-out uninstalled the model).
+  // `BrokerInit::Complete()` calls are no-ops and the subscriber reflects the
+  // reloaded manifest (`kPendingAssets` since the opt-out uninstalled the
+  // model).
   fake_.component_state().SetDeferRegistrationCallbacks(false);
   fake_.component_state().RunPendingRegistrations();
   fake_.local_state().SetBoolean(
@@ -589,22 +763,58 @@ TEST_F(ManifestBrokerStateTest, ManifestUpdatedBeforeInitCompletes) {
 }
 
 TEST_F(ManifestBrokerStateTest,
-       CapabilitiesUpdatedWhenEnabledAfterDisallowedStartup) {
+       EnabledAfterDisallowedStartupWaitsForInitAndManifestLoad) {
+  ScenarioBuilder(fake_.component_state())
+      .AddBaseModel("model_A")
+      .AddUnsafeSolution("test", "model_A")
+      .SetFeatureConfig("test", proto::Any())
+      .Finish();
+  fake_.local_state().SetBoolean(
+      model_execution::prefs::localstate::kOnDeviceAiUserSettingsEnabled,
+      false);
+  fake_.Startup();
+
+  // Startup with `kOnDeviceAiUserSettingsEnabled` disabled does not complete
+  // `BrokerInit` before `PerformanceClassifier` finishes.
+  task_environment_.RunUntilIdle();
+
+  // Enable on-device AI and immediately request the feature config and session
+  // availability before `PerformanceClassifier` or manifest loading has run.
+  fake_.local_state().SetBoolean(
+      model_execution::prefs::localstate::kOnDeviceAiUserSettingsEnabled, true);
+
+  ModelBrokerClient& client = fake_.client();
+  base::test::TestFuture<std::optional<mojo_base::ProtoWrapper>> config_future;
+  client.GetConfig(mojom::OnDeviceFeature::kTest, config_future.GetCallback());
+
+  base::test::TestFuture<std::optional<mojom::ModelUnavailableReason>,
+                         std::optional<mojom::ModelNotSupportedDetailedReason>>
+      can_create_future;
+  client.GetSubscriber(mojom::OnDeviceFeature::kTest)
+      .CanCreateSession({on_device_model::CapabilityFlags::kImageInput},
+                        can_create_future.GetCallback());
+
+  EXPECT_TRUE(config_future.Get().has_value());
+  EXPECT_EQ(can_create_future.Get<0>(),
+            mojom::ModelUnavailableReason::kPendingUsage);
+}
+
+TEST_F(ManifestBrokerStateTest,
+       CapabilitiesAvailableWhenEnabledAfterDisallowedInit) {
   ScenarioBuilder::MinimalTestScenario(fake_.component_state());
   fake_.local_state().SetBoolean(
       model_execution::prefs::localstate::kOnDeviceAiUserSettingsEnabled,
       false);
   fake_.Startup();
 
-  // Startup with `kOnDeviceAiUserSettingsEnabled` disabled runs
-  // `UseUninstallManifest()` before `PerformanceClassifier` finishes, calling
-  // `BrokerInit::Complete({})`.
-  task_environment_.RunUntilIdle();
-
-  // Enable on-device AI and allow `PerformanceClassifier` and manifest loading
-  // to complete in the same session.
+  // Allow `PerformanceClassifier` to complete while on-device AI is disabled,
+  // which initializes the broker with the uninstall manifest and the device's
+  // capabilities.
   fake_.state().performance_classifier().EnsurePerformanceClassAvailable(
       base::DoNothing());
+  task_environment_.RunUntilIdle();
+
+  // Enable on-device AI and allow the manifest to load.
   fake_.local_state().SetBoolean(
       model_execution::prefs::localstate::kOnDeviceAiUserSettingsEnabled, true);
   task_environment_.RunUntilIdle();
@@ -620,29 +830,29 @@ TEST_F(ManifestBrokerStateTest,
             mojom::ModelUnavailableReason::kPendingUsage);
 }
 
-TEST_F(ManifestBrokerStateTest, GetInstalledModelsBeforeManifestLoaded) {
+TEST_F(ManifestBrokerStateTest, GetModelsBeforeManifestLoaded) {
   ScenarioBuilder(fake_.component_state())
       .AddBaseModel("gemma4_component")
       .AddUnsafeSolution("test", "gemma4_component")
       .Finish();
   ASSERT_TRUE(fake_.WarmupPrefsAndAssets());
 
-  // Call GetInstalledModels immediately on startup before the manifest has
-  // finished loading and creating ManifestAssetManager.
+  // Call GetModels immediately on startup before the manifest has finished
+  // loading and creating ManifestAssetManager.
   OnDeviceModelControl* model_control = fake_.state().GetModelControl();
   ASSERT_NE(model_control, nullptr);
 
-  base::test::TestFuture<std::vector<OnDeviceModelControl::InstalledModel>>
-      future;
-  model_control->GetInstalledModels(future.GetCallback());
+  base::test::TestFuture<std::vector<OnDeviceModelControl::ModelInfo>> future;
+  model_control->GetModels(future.GetCallback());
 
-  std::vector<OnDeviceModelControl::InstalledModel> models = future.Take();
+  std::vector<OnDeviceModelControl::ModelInfo> models = future.Take();
   ASSERT_EQ(models.size(), 1u);
   EXPECT_EQ(models[0].base_model, OnDeviceBaseModel::kGemma4);
+  EXPECT_EQ(models[0].status, OnDeviceModelControl::ModelStatus::kReady);
   EXPECT_GT(models[0].size_bytes, 0u);
 }
 
-TEST_F(ManifestBrokerStateTest, GetInstalledModelsAndUninstall) {
+TEST_F(ManifestBrokerStateTest, GetModelsInstallAndUninstall) {
   proto::SolutionConfig compose_config;
   *compose_config.mutable_feature() = SimpleComposeConfig();
 
@@ -670,31 +880,155 @@ TEST_F(ManifestBrokerStateTest, GetInstalledModelsAndUninstall) {
   ASSERT_NE(model_control, nullptr);
 
   {
-    base::test::TestFuture<std::vector<OnDeviceModelControl::InstalledModel>>
-        future;
-    model_control->GetInstalledModels(future.GetCallback());
-    std::vector<OnDeviceModelControl::InstalledModel> models = future.Take();
+    base::test::TestFuture<std::vector<OnDeviceModelControl::ModelInfo>> future;
+    model_control->GetModels(future.GetCallback());
+    std::vector<OnDeviceModelControl::ModelInfo> models = future.Take();
     ASSERT_EQ(models.size(), 2u);
 
     EXPECT_EQ(models[0].base_model, OnDeviceBaseModel::kV3NanoGpu);
+    EXPECT_EQ(models[0].status, OnDeviceModelControl::ModelStatus::kReady);
     EXPECT_GT(models[0].size_bytes, 0u);
 
     EXPECT_EQ(models[1].base_model, OnDeviceBaseModel::kGemma4);
+    EXPECT_EQ(models[1].status, OnDeviceModelControl::ModelStatus::kReady);
     EXPECT_GT(models[1].size_bytes, 0u);
   }
 
-  // Uninstalling nano_v3_gpu_component should immediately exclude it from
-  // GetInstalledModels.
-  model_control->UninstallCapability("nano_v3_gpu_component");
+  // Uninstalling nano_v3_gpu_component should immediately transition it to
+  // `kDownloadable`.
+  model_control->UninstallCapability(OnDeviceBaseModel::kV3NanoGpu);
 
   {
-    base::test::TestFuture<std::vector<OnDeviceModelControl::InstalledModel>>
-        future;
-    model_control->GetInstalledModels(future.GetCallback());
-    std::vector<OnDeviceModelControl::InstalledModel> models = future.Take();
-    ASSERT_EQ(models.size(), 1u);
-    EXPECT_EQ(models[0].base_model, OnDeviceBaseModel::kGemma4);
+    base::test::TestFuture<std::vector<OnDeviceModelControl::ModelInfo>> future;
+    model_control->GetModels(future.GetCallback());
+    std::vector<OnDeviceModelControl::ModelInfo> models = future.Take();
+    ASSERT_EQ(models.size(), 2u);
+    EXPECT_EQ(models[0].base_model, OnDeviceBaseModel::kV3NanoGpu);
+    EXPECT_EQ(models[0].status,
+              OnDeviceModelControl::ModelStatus::kDownloadable);
+    EXPECT_EQ(models[0].size_bytes, 0u);
+
+    EXPECT_EQ(models[1].base_model, OnDeviceBaseModel::kGemma4);
+    EXPECT_EQ(models[1].status, OnDeviceModelControl::ModelStatus::kReady);
   }
+
+  // Wait for the delayed uninstall to finish, then re-install via
+  // InstallCapability.
+  task_environment_.FastForwardBy(base::Seconds(2));
+  EXPECT_TRUE(
+      fake_.component_state().WaitForUninstall("nano_v3_gpu_component_key"));
+  task_environment_.RunUntilIdle();
+
+  model_control->InstallCapability(OnDeviceBaseModel::kV3NanoGpu);
+  EXPECT_TRUE(fake_.component_state().WaitForRegistration(
+      {"nano_v3_gpu_component_key", base::Version("1.0.0.0")}));
+  task_environment_.RunUntilIdle();
+
+  {
+    base::test::TestFuture<std::vector<OnDeviceModelControl::ModelInfo>> future;
+    model_control->GetModels(future.GetCallback());
+    std::vector<OnDeviceModelControl::ModelInfo> models = future.Take();
+    ASSERT_EQ(models.size(), 2u);
+    EXPECT_EQ(models[0].base_model, OnDeviceBaseModel::kV3NanoGpu);
+    EXPECT_EQ(models[0].status, OnDeviceModelControl::ModelStatus::kReady);
+    EXPECT_GT(models[0].size_bytes, 0u);
+  }
+}
+
+TEST_F(
+    ManifestBrokerStateTest,
+    InitLatencyRecordedForConstructorSyncUninstallManifestAndSingleEmissionOnReload) {
+  ScenarioBuilder::MinimalTestScenario(fake_.component_state());
+
+  // Cached performance class + disabled user setting runs
+  // `UseUninstallManifest()` -> `OnManifestUpdated()` ->
+  // `OnSolutionFactoryInit()` synchronously inside `ManifestBrokerState`'s
+  // constructor.
+  UpdatePerformanceClassPref(&fake_.local_state(),
+                             OnDeviceModelPerformanceClass::kHigh);
+  fake_.local_state().SetBoolean(
+      model_execution::prefs::localstate::kOnDeviceAiUserSettingsEnabled,
+      false);
+
+  base::HistogramTester histogram_tester;
+  fake_.Startup();
+
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.OnDeviceModel.ManifestBrokerInitLatency."
+      "UninstallManifest",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.OnDeviceModel.ManifestBrokerInitLatency."
+      "ActiveManifest",
+      0);
+
+  // Re-enable user settings with `"test"` requested to reload an active
+  // manifest. Wait for `"model_A_key"` registration so the replacement factory
+  // is active (`kPendingAssets` rather than the uninstall manifest's terminal
+  // `kNotSupported`), then `CreateSession()` waits for download and solution
+  // config loading (after which the reloaded factory's
+  // `OnSolutionFactoryInit()` has run).
+  fake_.state().SetUseCaseRequested("test", true);
+  fake_.local_state().SetBoolean(
+      model_execution::prefs::localstate::kOnDeviceAiUserSettingsEnabled, true);
+  ASSERT_TRUE(fake_.component_state().WaitForRegistration(
+      {"model_A_key", base::Version("1.0.0.0")}));
+  ASSERT_TRUE(fake_.CreateSession());
+
+  // Reloads must not emit a second `ManifestBrokerInitLatency` sample.
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.OnDeviceModel.ManifestBrokerInitLatency."
+      "UninstallManifest",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.OnDeviceModel.ManifestBrokerInitLatency."
+      "ActiveManifest",
+      0);
+}
+
+TEST_F(ManifestBrokerStateTest,
+       InitLatencySupportsUnclippedStartupDelayAndActiveManifest) {
+  base::test::ScopedFeatureList startup_delay_feature;
+  startup_delay_feature.InitAndEnableFeatureWithParameters(
+      kLogOnDeviceMetricsOnStartup, {{"on_device_startup_metric_delay", "4m"}});
+  ScenarioBuilder::MinimalTestScenario(fake_.component_state());
+
+  base::HistogramTester histogram_tester;
+  fake_.Startup();
+  fake_.state().performance_classifier().ScheduleEvaluation();
+
+  task_environment_.FastForwardBy(base::Minutes(3));
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.OnDeviceModel.ManifestBrokerInitLatency."
+      "ActiveManifest",
+      0);
+
+  task_environment_.FastForwardBy(base::Minutes(1));
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return !histogram_tester
+                .GetAllSamples(
+                    "OptimizationGuide.OnDeviceModel."
+                    "ManifestBrokerInitLatency.ActiveManifest")
+                .empty();
+  }));
+
+  const std::vector<base::Bucket> samples = histogram_tester.GetAllSamples(
+      "OptimizationGuide.OnDeviceModel.ManifestBrokerInitLatency."
+      "ActiveManifest");
+  ASSERT_EQ(samples.size(), 1u);
+  EXPECT_EQ(samples[0].count, 1);
+  // Verify the 4-minute startup delay lands above `UmaHistogramMediumTimes`'s
+  // 3-minute ceiling without clipping into the 1-hour overflow bucket.
+  EXPECT_GT(samples[0].min, base::Minutes(3).InMilliseconds());
+  EXPECT_LT(samples[0].min, base::Hours(1).InMilliseconds());
+  EXPECT_GE(histogram_tester.GetTotalSum(
+                "OptimizationGuide.OnDeviceModel.ManifestBrokerInitLatency."
+                "ActiveManifest"),
+            base::Minutes(4).InMilliseconds());
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.OnDeviceModel.ManifestBrokerInitLatency."
+      "UninstallManifest",
+      0);
 }
 
 }  // namespace optimization_guide

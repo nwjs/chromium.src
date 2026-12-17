@@ -4,21 +4,28 @@
 
 #include "third_party/blink/renderer/platform/fonts/font_global_context.h"
 
+#include "base/feature_list.h"
 #include "base/memory/ptr_util.h"
+#include "base/memory_coordinator/memory_limit.h"
 #include "base/memory_coordinator/traits.h"
-#include "base/memory_coordinator/utils.h"
+#include "base/no_destructor.h"
 #include "third_party/blink/renderer/platform/fonts/font_cache.h"
 #include "third_party/blink/renderer/platform/fonts/font_unique_name_lookup.h"
 #include "third_party/blink/renderer/platform/fonts/shaping/harfbuzz_face.h"
+#include "third_party/blink/renderer/platform/fonts/unicode_range_set.h"
 #include "third_party/blink/renderer/platform/wtf/thread_specific.h"
 
 namespace blink {
 
+// TODO(crbug.com/590420973): Remove after launch.
+BASE_FEATURE(kFontCacheReleaseMemoryWithoutClientInvalidation,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 ThreadSpecific<Persistent<FontGlobalContext>>&
 GetThreadSpecificFontGlobalContextPool() {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(ThreadSpecific<Persistent<FontGlobalContext>>,
-                                  thread_specific_pool, ());
-  return thread_specific_pool;
+  static base::NoDestructor<ThreadSpecific<Persistent<FontGlobalContext>>>
+      thread_specific_pool;
+  return *thread_specific_pool;
 }
 
 FontGlobalContext& FontGlobalContext::Get() {
@@ -33,7 +40,7 @@ namespace {
 constexpr base::MemoryConsumerTraits kFontGlobalContextTraits(
     // Platform font metadata cache; footprint under 10MB.
     base::MemoryConsumerTraits::EstimatedMemoryUsage::kSmall,
-    // Invalidation walks the maps, reading the entries being freed.
+    // Clearing the caches walks the containers and reads entries being freed.
     base::MemoryConsumerTraits::ReleaseMemoryDataAccess::kReads,
     // Data structures can be reconstructed from descriptions.
     base::MemoryConsumerTraits::InformationRetention::kLossless,
@@ -45,7 +52,7 @@ constexpr base::MemoryConsumerTraits kFontGlobalContextTraits(
     base::MemoryConsumerTraits::RecreateMemoryCost::kCheap,
     // Caches hold references to GC-managed objects.
     base::MemoryConsumerTraits::ReleaseGCReferences::kYes,
-    // Performs a one-shot invalidation under pressure.
+    // Performs a one-shot cache release under pressure.
     base::MemoryConsumerTraits::IsStateful::kNo);
 
 }  // namespace
@@ -63,12 +70,33 @@ void FontGlobalContext::Dispose() {
 
 FontGlobalContext::~FontGlobalContext() = default;
 
+void FontGlobalContext::Trace(Visitor* visitor) const {
+  visitor->Trace(font_cache_);
+  visitor->Trace(harfbuzz_font_cache_);
+  visitor->Trace(non_private_use_range_set_);
+}
+
 FontUniqueNameLookup* FontGlobalContext::GetFontUniqueNameLookup() {
   if (!Get().font_unique_name_lookup_) {
     Get().font_unique_name_lookup_ =
         FontUniqueNameLookup::GetPlatformUniqueNameLookup();
   }
   return Get().font_unique_name_lookup_.get();
+}
+
+const UnicodeRangeSet* FontGlobalContext::GetNonPrivateUseRangeSet() {
+  if (!Get().non_private_use_range_set_) {
+    HeapVector<UnicodeRange> ranges = {
+        {0, uchar::kPrivateUseFirst - 1},
+        {uchar::kPrivateUseLast + 1, uchar::kSupplementaryPrivateUseAFirst - 1},
+        {uchar::kSupplementaryPrivateUseALast + 1,
+         uchar::kSupplementaryPrivateUseBFirst - 1},
+        {uchar::kSupplementaryPrivateUseBLast + 1, uchar::kMaxCodepoint},
+    };
+    Get().non_private_use_range_set_ =
+        MakeGarbageCollected<UnicodeRangeSet>(std::move(ranges));
+  }
+  return Get().non_private_use_range_set_.Get();
 }
 
 // static
@@ -87,8 +115,13 @@ void FontGlobalContext::Init() {
 void FontGlobalContext::OnUpdateMemoryLimit() {}
 
 void FontGlobalContext::OnReleaseMemory() {
-  if (memory_limit() <= base::kModerateMemoryPressureThreshold) {
-    font_cache_.Invalidate();
+  if (memory_limit() <= base::MemoryLimit::ModeratePressureThreshold()) {
+    if (base::FeatureList::IsEnabled(
+            kFontCacheReleaseMemoryWithoutClientInvalidation)) {
+      font_cache_.ReleaseMemory();
+    } else {
+      font_cache_.Invalidate();
+    }
   }
 }
 

@@ -22,12 +22,14 @@
 
 #include "third_party/blink/renderer/core/css/resolver/style_resolver_state.h"
 
+#include "base/no_destructor.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
 #include "third_party/blink/renderer/core/animation/css/css_animations.h"
 #include "third_party/blink/renderer/core/css/css_crossfade_value.h"
 #include "third_party/blink/renderer/core/css/css_gradient_value.h"
 #include "third_party/blink/renderer/core/css/css_identifier_value.h"
 #include "third_party/blink/renderer/core/css/css_image_set_value.h"
+#include "third_party/blink/renderer/core/css/css_image_value.h"
 #include "third_party/blink/renderer/core/css/css_light_dark_value_pair.h"
 #include "third_party/blink/renderer/core/css/css_property_value_set.h"
 #include "third_party/blink/renderer/core/css/css_uri_value.h"
@@ -37,6 +39,7 @@
 #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
 #include "third_party/blink/renderer/core/dom/node.h"
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
+#include "third_party/blink/renderer/core/highlight/highlight_pseudo_element.h"
 #include "third_party/blink/renderer/core/html/html_area_element.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
 
@@ -73,6 +76,9 @@ Element* ComputeStyledElement(const StyleRequest& style_request,
     styled_element = &element;
   }
   if (style_request.IsPseudoStyleRequest()) {
+    if (IsHighlightPseudoElement(style_request.pseudo_id)) {
+      return HighlightPseudoElement::FindTarget(*styled_element, style_request);
+    }
     styled_element = styled_element->GetStyledPseudoElement(
         style_request.pseudo_id, style_request.pseudo_argument);
   }
@@ -83,12 +89,11 @@ Element* ComputeStyledElement(const StyleRequest& style_request,
 // values per CSS Color 5.
 // https://drafts.csswg.org/css-color-5/#valdef-light-dark-none
 cssvalue::CSSColorImageValue& TransparentImage() {
-  DEFINE_STATIC_LOCAL(
-      Persistent<cssvalue::CSSColorImageValue>, image,
-      (MakeGarbageCollected<cssvalue::CSSColorImageValue>(
-          CSSIdentifierValue::Create(CSSValueID::kTransparent))));
+  static base::NoDestructor<Persistent<cssvalue::CSSColorImageValue>> image(
+      MakeGarbageCollected<cssvalue::CSSColorImageValue>(
+          CSSIdentifierValue::Create(CSSValueID::kTransparent)));
   CHECK(IsMainThread());
-  return *image;
+  return **image;
 }
 
 bool IsNoneValue(const CSSValue& value) {
@@ -119,7 +124,10 @@ StyleResolverState::StyleResolverState(
           document.DevicePixelRatio()),
       pseudo_id_(style_request.pseudo_id),
       originating_element_style_(style_request.originating_element_style),
-      is_for_highlight_(IsHighlightPseudoElement(style_request.pseudo_id)),
+      is_for_highlight_(
+          IsHighlightPseudoElement(style_request.IsPseudoStyleRequest()
+                                       ? style_request.pseudo_id
+                                       : element.GetPseudoIdForStyling())),
       can_trigger_animations_(style_request.can_trigger_animations) {
   DCHECK(!!parent_style_ == !!layout_parent_style_);
 
@@ -157,6 +165,7 @@ ColorThemeInfo StyleResolverState::GetColorThemeInfo() const {
   return {
       .color_provider = GetDocument().GetColorProviderForPainting(color_scheme),
       .color_scheme = color_scheme,
+      .in_forced_colors = GetDocument().InForcedColorsMode(),
       .accent_color = StyleBuilder().ResolveMirroredAccentColor(color_scheme),
       .can_expose_system_accent_color = CanExposeSystemAccentColor()};
 }
@@ -341,6 +350,21 @@ void StyleResolverState::LoadPendingResources() {
 
   element_style_resources_.LoadPendingResources(StyleBuilder(),
                                                 CssToLengthConversionData());
+}
+
+StyleImage* StyleResolverState::GetStyleImage(CSSPropertyID property_id,
+                                              const CSSValue& value) {
+  const CSSValue& resolved_value = ResolveGradients(value);
+  if (property_id == CSSPropertyID::kMaskImage) {
+    // Local mask-image references resolve against the element's
+    // OriginatingTreeScope() in ElementStyleResources::LoadMaskSource(), so
+    // the resulting style cannot be cached in the MatchedPropertiesCache.
+    if (const auto* image_value = DynamicTo<CSSImageValue>(resolved_value);
+        image_value && image_value->IsLocal(GetDocument())) {
+      SetHasTreeScopedReference();
+    }
+  }
+  return element_style_resources_.GetStyleImage(property_id, resolved_value);
 }
 
 SVGResource* StyleResolverState::GetSVGResource(
@@ -575,8 +599,10 @@ void StyleResolverState::UpdateLineHeight() {
 }
 
 bool StyleResolverState::CanAffectAnimations() const {
+  const Element* animating_element = GetAnimatingElement();
   return conditionally_affects_animations_ ||
-         StyleBuilder().CanAffectAnimations();
+         StyleBuilder().CanAffectAnimations() ||
+         (animating_element && animating_element->HasAnimations());
 }
 
 void StyleResolverState::SetComputedStyleFlagsFromAuthorFlags(

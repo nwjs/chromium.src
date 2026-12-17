@@ -261,7 +261,7 @@ class PrefetchedNavigationLoaderInterceptor
 
     mojo::MakeSelfOwnedReceiver(
         std::make_unique<SignedExchangeInnerResponseURLLoader>(
-            resource_request, exchange_->inner_response().Clone(),
+            resource_request, exchange_->CloneInnerResponse(),
             std::make_unique<const storage::BlobDataHandle>(
                 *exchange_->blob_data_handle()),
             *exchange_->completion_status(), std::move(client),
@@ -435,8 +435,13 @@ PrefetchedSignedExchangeCache::MaybeCreateInterceptor(
     StoragePartition* storage_partition =
         frame->current_frame_host()->GetProcess()->GetStoragePartition();
     url::Origin inner_url_origin = url::Origin::Create(exchange->inner_url());
+    // `MaybeCreateInterceptor()` is only called from `NavigationURLLoaderImpl`
+    // for an actual frame navigation consuming a cached exchange (never during
+    // prefetch). Main-frame navigations (`kMainFrame`) set
+    // `update_first_party_url_on_redirect = true`, and `kSubFrame` ignores it.
     net::IsolationInfo inner_url_isolation_info =
-        isolation_info.CreateForRedirect(inner_url_origin);
+        isolation_info.CreateForRedirect(
+            inner_url_origin, /*update_first_party_url_on_redirect=*/true);
 
     RenderFrameHostImpl* render_frame_host = frame->current_frame_host();
     static_cast<StoragePartitionImpl*>(storage_partition)
@@ -538,7 +543,7 @@ PrefetchedSignedExchangeCache::GetInfoListForNavigation(
         exchange->Clone(), request_initiator_origin_lock);
     info_list.emplace_back(blink::mojom::PrefetchedSignedExchangeInfo::New(
         exchange->outer_url(), *exchange->header_integrity(),
-        exchange->inner_url(), exchange->inner_response().Clone(),
+        exchange->inner_url(), exchange->CloneInnerResponse(),
         std::move(pending_loader_factory)));
     ++exchanges_it;
   }

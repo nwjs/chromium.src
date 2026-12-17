@@ -242,6 +242,7 @@ struct MockIdpInfo {
 enum class AccountsDialogAction {
   kNone,
   kClose,
+  kTapScrim,
   kSelectFirstAccount,
   kAddAccount,
 };
@@ -300,6 +301,9 @@ struct MockConfiguration {
   blink::mojom::RpMode rp_mode{blink::mojom::RpMode::kPassive};
   bool suppressed_by_segmentation_platform{false};
   NativeAppUiAction native_app_ui_action{NativeAppUiAction::kNone};
+  // Whether the UI reports that it showed the accounts in the ambient bubble,
+  // once it has shown them.
+  bool ambient_bubble_used = false;
 };
 
 static const MockClientIdConfiguration kDefaultClientMetadata{
@@ -330,6 +334,11 @@ static MockConfiguration kConfigurationMultiIdpValid;
 static const RequestExpectations kExpectationSuccess{
     RequestTokenStatus::kSuccess, FederatedRequestResult::kSuccess,
     /*standalone_console_message=*/std::nullopt, kProviderUrlFull};
+
+static const RequestExpectations kExpectationActiveModeMultiIdpRejected{
+    RequestTokenStatus::kError, FederatedRequestResult::kError,
+    "Active mode is not currently supported with multiple identity providers.",
+    /*selected_idp_config_url=*/std::nullopt};
 
 static const RequestParameters kDefaultMultiIdpRequestParameters{
     std::vector<IdentityProviderParameters>{
@@ -656,7 +665,8 @@ class TestDialogController
             config.suppressed_by_segmentation_platform
                 ? IdentityRequestDialogController::PassiveDialogVolume::kAmbient
                 : IdentityRequestDialogController::PassiveDialogVolume::
-                      kDefault) {}
+                      kDefault),
+        ambient_bubble_used_(config.ambient_bubble_used) {}
 
   void UpdateConfiguration(MockConfiguration config) {
     accounts_dialog_action_ = config.accounts_dialog_action;
@@ -670,6 +680,7 @@ class TestDialogController
         config.suppressed_by_segmentation_platform
             ? IdentityRequestDialogController::PassiveDialogVolume::kAmbient
             : IdentityRequestDialogController::PassiveDialogVolume::kDefault;
+    ambient_bubble_used_ = config.ambient_bubble_used;
   }
 
   ~TestDialogController() override = default;
@@ -685,6 +696,12 @@ class TestDialogController
 
   void GetPassiveDialogVolume(GetPassiveDialogVolumeCallback cb) override {
     std::move(cb).Run(passive_dialog_volume_);
+  }
+
+  // Like the real UI, which only uses the ambient bubble to show accounts.
+  bool IsAmbientBubbleUsed() const override {
+    return ambient_bubble_used_ && state_ &&
+           state_->num_show_accounts_dialog > 0u;
   }
 
   bool ShowAccountsDialog(
@@ -747,6 +764,11 @@ class TestDialogController
         base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
             FROM_HERE, base::BindOnce(std::move(dismiss_callback),
                                       DismissReason::kCloseButton));
+        break;
+      case AccountsDialogAction::kTapScrim:
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(std::move(dismiss_callback),
+                                      DismissReason::kTapScrim));
         break;
       case AccountsDialogAction::kAddAccount:
         base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -952,6 +974,7 @@ class TestDialogController
   ErrorDialogAction error_dialog_action_{ErrorDialogAction::kNone};
   LoadingDialogAction loading_dialog_action_{LoadingDialogAction::kNone};
   IdentityRequestDialogController::PassiveDialogVolume passive_dialog_volume_;
+  bool ambient_bubble_used_;
 
   // Pointer so that the state can be queried after RequestHandler
   // destroys TestDialogController.
@@ -2084,8 +2107,8 @@ class RequestHandlerTest : public RenderViewHostImplTestHarness {
   }
 
   void SimulateLoginToIdP(std::string login_url = kIdpLoginUrl) {
-    request_handler_->LoginToIdP(/*can_append_hints=*/true, GURL(kIdpUrl),
-                                 GURL(login_url));
+    request_handler_->LoginToIdP(/*can_append_hints=*/true,
+                                 GURL(kProviderUrlFull), GURL(login_url));
   }
 
   void ExpectSuccessfulActiveFlow() {
@@ -2142,6 +2165,30 @@ class RequestHandlerTest : public RenderViewHostImplTestHarness {
     histogram_tester_.ExpectTotalCount(
         "Blink.FedCm.Timing.ShowAccountsDialogBreakdown.ClientMetadataFetch",
         0);
+  }
+
+  RequestParameters MakeActiveRegisteredProviderParameters() {
+    RequestParameters parameters = kDefaultRequestParameters;
+    parameters.rp_mode = blink::mojom::RpMode::kActive;
+    parameters.identity_providers[0].provider = "";
+    parameters.identity_providers[0].from_idp_registration_api = true;
+    return parameters;
+  }
+
+  void ExpectActiveFlowMultiIdpRejected(const RequestParameters& parameters,
+                                        bool expect_delay) {
+    RunDontWaitForCallback(parameters, kConfigurationMultiIdpValid);
+    if (expect_delay) {
+      EXPECT_FALSE(request_helper_->was_callback_called());
+      WaitForCurrentRequest(/*should_fast_forward=*/true);
+    } else {
+      EXPECT_TRUE(request_helper_->was_callback_called());
+    }
+    CheckExpectations(kConfigurationMultiIdpValid,
+                      kExpectationActiveModeMultiIdpRejected);
+    EXPECT_FALSE(DidFetchAnyEndpoint());
+    EXPECT_FALSE(dialog_controller_state_.did_show_loading_dialog);
+    EXPECT_FALSE(did_show_accounts_dialog());
   }
 
  protected:
@@ -7334,6 +7381,10 @@ TEST_F(RequestHandlerTest, ActiveFlowShowsLoadingUI) {
 // Test that active flow with multiple IDPs shows loading dialog and accounts
 // dialog.
 TEST_F(RequestHandlerTest, ActiveFlowMultiIdpShowsLoadingAndAccountsUI) {
+  base::test::ScopedFeatureList list;
+  list.InitAndEnableFeature(
+      features::kFedCmActiveModeMultipleIdentityProviders);
+
   RequestParameters parameters = kDefaultMultiIdpRequestParameters;
   parameters.rp_mode = blink::mojom::RpMode::kActive;
 
@@ -7350,6 +7401,10 @@ TEST_F(RequestHandlerTest, ActiveFlowMultiIdpShowsLoadingAndAccountsUI) {
 
 // Test active flow with multiple IDPs requires user activation.
 TEST_F(RequestHandlerTest, ActiveFlowMultiIdpRequiresUserActivation) {
+  base::test::ScopedFeatureList list;
+  list.InitAndEnableFeature(
+      features::kFedCmActiveModeMultipleIdentityProviders);
+
   RequestParameters parameters = kDefaultMultiIdpRequestParameters;
   parameters.rp_mode = blink::mojom::RpMode::kActive;
 
@@ -7394,30 +7449,169 @@ TEST_F(RequestHandlerTest, ActiveFlowMultiIdpLoggedOutIdpIsOffered) {
   EXPECT_FALSE(did_show_idp_signin_status_mismatch_dialog());
 }
 
-// Test that when kFedCmActiveModeMultipleIdentityProviders is disabled, a
-// logged-out IDP in active mode with multiple IDPs is not offered in the
-// dialog.
-TEST_F(RequestHandlerTest,
-       ActiveFlowMultiIdpLoggedOutIdpNotOfferedWhenFlagDisabled) {
+// Test that when kFedCmActiveModeMultipleIdentityProviders is disabled, an
+// active-mode request with multiple IDPs is rejected immediately without
+// fetching or showing any UI.
+TEST_F(RequestHandlerTest, ActiveFlowMultiIdpRejectedWhenFlagDisabled) {
   base::test::ScopedFeatureList list;
   list.InitAndDisableFeature(
       features::kFedCmActiveModeMultipleIdentityProviders);
-
-  test_permission_delegate_
-      ->idp_signin_statuses_[OriginFromString(kProviderUrlFull)] = false;
 
   RequestParameters parameters = kDefaultMultiIdpRequestParameters;
   parameters.rp_mode = blink::mojom::RpMode::kActive;
   static_cast<TestRenderFrameHost*>(web_contents()->GetPrimaryMainFrame())
       ->SimulateUserActivation();
 
-  MockConfiguration config = kConfigurationMultiIdpValid;
-  config.accounts_dialog_action = AccountsDialogAction::kNone;
-  RunDontWaitForCallback(parameters, config);
+  ExpectActiveFlowMultiIdpRejected(parameters, /*expect_delay=*/false);
+}
 
-  EXPECT_EQ(NumFetched(FetchedEndpoint::ACCOUNTS), 1u);
-  EXPECT_EQ(num_show_accounts_dialog(), 1u);
-  EXPECT_THAT(displayed_idps(), ElementsAre("idp2.example"));
+// Test that when kFedCmActiveModeMultipleIdentityProviders is disabled, an
+// active-mode request using a single registered provider ("any") that expands
+// to multiple registered IDPs is rejected after a random delay without fetching
+// or showing UI.
+TEST_F(RequestHandlerTest,
+       ActiveFlowMultiIdpRegisteredProvidersRejectedWhenFlagDisabled) {
+  base::test::ScopedFeatureList list;
+  list.InitWithFeatures(
+      /*enabled_features=*/{features::kFedCmIdPRegistration},
+      /*disabled_features=*/{
+          features::kFedCmActiveModeMultipleIdentityProviders});
+
+  static_cast<TestRenderFrameHost*>(web_contents()->GetPrimaryMainFrame())
+      ->SimulateUserActivation();
+
+  std::vector<GURL> registry = {GURL(kProviderUrlFull),
+                                GURL(kProviderTwoUrlFull)};
+  EXPECT_CALL(*test_permission_delegate_, GetRegisteredIdPs())
+      .WillOnce(Return(registry));
+
+  ExpectActiveFlowMultiIdpRejected(MakeActiveRegisteredProviderParameters(),
+                                   /*expect_delay=*/true);
+}
+
+// Test that when kFedCmActiveModeMultipleIdentityProviders is disabled, an
+// active-mode request combining one explicit provider and one registered
+// provider ("any") is rejected after a random delay when a registered IDP
+// exists.
+TEST_F(RequestHandlerTest,
+       ActiveFlowMultiIdpMixedExplicitAndRegisteredRejectedWithDelay) {
+  base::test::ScopedFeatureList list;
+  list.InitWithFeatures(
+      /*enabled_features=*/{features::kFedCmIdPRegistration},
+      /*disabled_features=*/{
+          features::kFedCmActiveModeMultipleIdentityProviders});
+
+  RequestParameters parameters = kDefaultMultiIdpRequestParameters;
+  parameters.rp_mode = blink::mojom::RpMode::kActive;
+  parameters.identity_providers[1].provider = "";
+  parameters.identity_providers[1].from_idp_registration_api = true;
+  static_cast<TestRenderFrameHost*>(web_contents()->GetPrimaryMainFrame())
+      ->SimulateUserActivation();
+
+  std::vector<GURL> registry = {GURL(kProviderTwoUrlFull)};
+  EXPECT_CALL(*test_permission_delegate_, GetRegisteredIdPs())
+      .WillOnce(Return(registry));
+
+  ExpectActiveFlowMultiIdpRejected(parameters, /*expect_delay=*/true);
+}
+
+// Test that when kFedCmActiveModeMultipleIdentityProviders is disabled, an
+// active-mode request with two explicit providers plus a registered provider
+// ("any") is rejected immediately even when a registered IDP exists, since the
+// explicit providers alone exceed one.
+TEST_F(RequestHandlerTest,
+       ActiveFlowMultiIdpMultipleExplicitWithRegisteredRejectedImmediately) {
+  base::test::ScopedFeatureList list;
+  list.InitWithFeatures(
+      /*enabled_features=*/{features::kFedCmIdPRegistration},
+      /*disabled_features=*/{
+          features::kFedCmActiveModeMultipleIdentityProviders});
+
+  RequestParameters parameters = kDefaultMultiIdpRequestParameters;
+  parameters.rp_mode = blink::mojom::RpMode::kActive;
+  IdentityProviderParameters registered_idp = parameters.identity_providers[0];
+  registered_idp.provider = "";
+  registered_idp.from_idp_registration_api = true;
+  parameters.identity_providers.push_back(registered_idp);
+  static_cast<TestRenderFrameHost*>(web_contents()->GetPrimaryMainFrame())
+      ->SimulateUserActivation();
+
+  std::vector<GURL> registry = {GURL("https://idp3.example/fedcm.json")};
+  EXPECT_CALL(*test_permission_delegate_, GetRegisteredIdPs())
+      .WillOnce(Return(registry));
+
+  ExpectActiveFlowMultiIdpRejected(parameters, /*expect_delay=*/false);
+}
+
+// Test that when kFedCmActiveModeMultipleIdentityProviders is disabled, an
+// active-mode request with a single registered provider ("any") that expands to
+// one registered IDP still succeeds.
+TEST_F(RequestHandlerTest,
+       ActiveFlowSingleRegisteredProviderAllowedWhenMultiIdpFlagDisabled) {
+  base::test::ScopedFeatureList list;
+  list.InitWithFeatures(
+      /*enabled_features=*/{features::kFedCmIdPRegistration},
+      /*disabled_features=*/{
+          features::kFedCmActiveModeMultipleIdentityProviders});
+
+  static_cast<TestRenderFrameHost*>(web_contents()->GetPrimaryMainFrame())
+      ->SimulateUserActivation();
+
+  std::vector<GURL> registry = {GURL(kProviderUrlFull)};
+  EXPECT_CALL(*test_permission_delegate_, GetRegisteredIdPs())
+      .WillOnce(Return(registry));
+
+  RunTest(MakeActiveRegisteredProviderParameters(), kExpectationSuccess,
+          kConfigurationValid);
+  EXPECT_TRUE(dialog_controller_state_.did_show_loading_dialog);
+  EXPECT_TRUE(did_show_accounts_dialog());
+}
+
+// Test that when kFedCmActiveModeMultipleIdentityProviders is disabled and a
+// passive request is already pending, a colliding active-mode "any" request
+// without user activation returns kErrorTooManyRequests even when multiple IDPs
+// are registered, so the registered-IdP count is not leaked via error type.
+TEST_F(RequestHandlerTest,
+       ActiveFlowMultiIdpRegisteredProvidersCollisionReturnsTooManyRequests) {
+  base::test::ScopedFeatureList list;
+  list.InitWithFeatures(
+      /*enabled_features=*/{features::kFedCmIdPRegistration},
+      /*disabled_features=*/{
+          features::kFedCmActiveModeMultipleIdentityProviders});
+
+  MockConfiguration passive_config = kConfigurationValid;
+  passive_config.accounts_dialog_action = AccountsDialogAction::kNone;
+
+  RunDontWaitForCallback(kDefaultRequestParameters, passive_config);
+  EXPECT_TRUE(did_show_accounts_dialog());
+
+  RequestPageData* page_data = GetPageData(main_test_rfh()->GetPage());
+  RequestHandler* pending_request_handler = page_data->PendingRequestHandler();
+  ASSERT_TRUE(pending_request_handler);
+
+  SetNetworkRequestManager(std::make_unique<TestIdpNetworkRequestManager>());
+
+  std::vector<GURL> registry = {GURL(kProviderUrlFull),
+                                GURL(kProviderTwoUrlFull)};
+  EXPECT_CALL(*test_permission_delegate_, GetRegisteredIdPs())
+      .WillOnce(Return(registry));
+
+  auto active_request_helper = std::make_unique<RequestCallbackHelper>();
+  mojo::Remote<FederatedRequest> active_request_remote;
+  RunDontWaitForCallback(MakeActiveRegisteredProviderParameters(),
+                         kConfigurationMultiIdpValid,
+                         active_request_helper.get(), &active_request_remote);
+
+  RequestExpectations too_many_requests = {
+      RequestTokenStatus::kErrorTooManyRequests,
+      FederatedRequestResult::kTooManyRequests,
+      /*standalone_console_message=*/std::nullopt,
+      /*selected_idp_config_url=*/std::nullopt};
+  CheckExpectations(kConfigurationMultiIdpValid, too_many_requests,
+                    active_request_helper.get());
+  EXPECT_FALSE(DidFetchAnyEndpoint());
+  EXPECT_FALSE(request_helper_->was_callback_called());
+  EXPECT_EQ(page_data->PendingRequestHandler(), pending_request_handler);
 }
 
 // Test that in active mode with multiple IDPs, an IDP whose login status was
@@ -8984,6 +9178,126 @@ TEST_F(RequestHandlerTest, ActiveFlowNotAffectEmbargo) {
       main_test_rfh()->GetLastCommittedOrigin()));
 }
 
+// Regression test for crbug.com/587040679: in passive mode on Android,
+// dismissing the active mode sheet (shown to request sign-up permission) by
+// tapping its scrim triggers cooldown and records cancel timing.
+TEST_F(RequestHandlerTest, PassiveFlowTapScrimCausesEmbargo) {
+  base::RunLoop ukm_loop;
+  ukm_recorder()->SetOnAddEntryCallback(FedCmEntry::kEntryName,
+                                        ukm_loop.QuitClosure());
+
+  RequestExpectations expectations = {
+      RequestTokenStatus::kError, FederatedRequestResult::kShouldEmbargo,
+      /*standalone_console_message=*/std::nullopt,
+      /*selected_idp_config_url=*/std::nullopt};
+
+  MockConfiguration configuration = kConfigurationValid;
+  configuration.accounts_dialog_action = AccountsDialogAction::kTapScrim;
+
+  RunTest(kDefaultRequestParameters, expectations, configuration);
+
+  ukm_loop.Run();
+
+  EXPECT_TRUE(did_show_accounts_dialog());
+  EXPECT_FALSE(DidFetch(FetchedEndpoint::TOKEN));
+  EXPECT_TRUE(test_api_permission_delegate_->embargoed_origins_.count(
+      main_test_rfh()->GetLastCommittedOrigin()));
+
+  histogram_tester_.ExpectUniqueSample(
+      "Blink.FedCm.CancelReason", static_cast<int>(DismissReason::kTapScrim),
+      1);
+  ExpectUkmValueInEntry("CancelReason", FedCmEntry::kEntryName,
+                        static_cast<int>(DismissReason::kTapScrim));
+  histogram_tester_.ExpectTotalCount("Blink.FedCm.Timing.CancelOnDialog", 1);
+  ExpectUKMPresence("Timing.CancelOnDialog");
+  ExpectStatusMetrics(TokenStatus::kShouldEmbargo);
+}
+
+// Test that tapping the scrim in active mode does not trigger embargo or record
+// cancel timing.
+TEST_F(RequestHandlerTest, ActiveFlowTapScrimDoesNotAffectEmbargo) {
+  base::RunLoop ukm_loop;
+  ukm_recorder()->SetOnAddEntryCallback(FedCmEntry::kEntryName,
+                                        ukm_loop.QuitClosure());
+
+  static_cast<TestRenderFrameHost*>(web_contents()->GetPrimaryMainFrame())
+      ->SimulateUserActivation();
+
+  RequestParameters parameters = kDefaultRequestParameters;
+  parameters.rp_mode = blink::mojom::RpMode::kActive;
+
+  RequestExpectations expectations = {
+      RequestTokenStatus::kError, FederatedRequestResult::kUiDismissedNoEmbargo,
+      /*standalone_console_message=*/std::nullopt,
+      /*selected_idp_config_url=*/std::nullopt};
+
+  MockConfiguration configuration = kConfigurationValid;
+  configuration.accounts_dialog_action = AccountsDialogAction::kTapScrim;
+
+  RunTest(parameters, expectations, configuration);
+
+  ukm_loop.Run();
+
+  EXPECT_TRUE(did_show_accounts_dialog());
+  EXPECT_FALSE(DidFetch(FetchedEndpoint::TOKEN));
+  EXPECT_FALSE(test_api_permission_delegate_->embargoed_origins_.count(
+      main_test_rfh()->GetLastCommittedOrigin()));
+
+  histogram_tester_.ExpectUniqueSample(
+      "Blink.FedCm.CancelReason", static_cast<int>(DismissReason::kTapScrim),
+      1);
+  ExpectUkmValueInEntry("CancelReason", FedCmEntry::kEntryName,
+                        static_cast<int>(DismissReason::kTapScrim));
+  histogram_tester_.ExpectTotalCount("Blink.FedCm.Timing.CancelOnDialog", 0);
+  ExpectNoUKMPresence("Timing.CancelOnDialog");
+  ExpectStatusMetrics(TokenStatus::kNotSelectAccount);
+}
+
+// Test that tapping the scrim on the modal opened for a conditional mediation
+// request does not trigger embargo or record cancel timing.
+TEST_F(RequestHandlerTest, ConditionalFlowTapScrimDoesNotAffectEmbargo) {
+  base::test::ScopedFeatureList list;
+  list.InitAndEnableFeature(features::kFedCmAutofill);
+
+  base::RunLoop ukm_loop;
+  ukm_recorder()->SetOnAddEntryCallback(FedCmEntry::kEntryName,
+                                        ukm_loop.QuitClosure());
+
+  MockConfiguration configuration = kConfigurationValid;
+  configuration.mediation_requirement = MediationRequirement::kConditional;
+  configuration.accounts_dialog_action = AccountsDialogAction::kTapScrim;
+
+  RunDontWaitForCallback(kDefaultRequestParameters, configuration);
+  request_handler_->NotifyAutofillSuggestionAccepted(
+      GURL(kProviderUrlFull), kAccountId, /*show_modal=*/true,
+      base::DoNothing());
+  WaitForCurrentRequest();
+
+  RequestExpectations expectations = {
+      RequestTokenStatus::kError, FederatedRequestResult::kUiDismissedNoEmbargo,
+      /*standalone_console_message=*/std::nullopt,
+      /*selected_idp_config_url=*/std::nullopt};
+  CheckExpectations(configuration, expectations);
+
+  ukm_loop.Run();
+
+  EXPECT_TRUE(dialog_controller_state_.did_show_loading_dialog);
+  EXPECT_TRUE(did_show_accounts_dialog());
+  EXPECT_FALSE(DidFetch(FetchedEndpoint::TOKEN));
+  EXPECT_FALSE(test_api_permission_delegate_->embargoed_origins_.count(
+      main_test_rfh()->GetLastCommittedOrigin()));
+
+  histogram_tester_.ExpectUniqueSample(
+      "Blink.FedCm.CancelReason", static_cast<int>(DismissReason::kTapScrim),
+      1);
+  ExpectUkmValueInEntry("CancelReason", FedCmEntry::kEntryName,
+                        static_cast<int>(DismissReason::kTapScrim));
+  histogram_tester_.ExpectTotalCount("Blink.FedCm.Timing.CancelOnDialog", 0);
+  ExpectNoUKMPresence("Timing.CancelOnDialog");
+  ExpectStatusMetrics(TokenStatus::kNotSelectAccount,
+                      MediationRequirement::kConditional);
+}
+
 // Test ambient UI is NOT exempt from the cooldown embargo.
 // Because the ambient UI is still not entirely complete (e.g. it can't handle
 // multiple accounts, mismatch UIs, etc), we respect the cooldown embargo.
@@ -9042,6 +9356,100 @@ TEST_F(RequestHandlerTest, NonAmbientPassiveFlowStillAffectsEmbargo) {
   RunTest(kDefaultRequestParameters, expectations, configuration);
 
   EXPECT_TRUE(test_api_permission_delegate_->embargoed_origins_.count(
+      main_test_rfh()->GetLastCommittedOrigin()));
+}
+
+// Tests that closing the UI doesn't embargo the RP if the UI showed the
+// accounts in the ambient bubble, even with multiple accounts.
+TEST_F(RequestHandlerTest,
+       AmbientBubbleWithMultipleAccountsDoesNotCauseAnEmbargo) {
+  RequestExpectations expectations = {
+      RequestTokenStatus::kError, FederatedRequestResult::kUiDismissedNoEmbargo,
+      /*standalone_console_message=*/std::nullopt,
+      /*selected_idp_config_url=*/std::nullopt};
+
+  MockConfiguration configuration = kConfigurationValid;
+  configuration.accounts_dialog_action = AccountsDialogAction::kClose;
+  configuration.idp_info[kProviderUrlFull].accounts = kTwoAccounts;
+  configuration.ambient_bubble_used = true;
+
+  RunTest(kDefaultRequestParameters, expectations, configuration);
+
+  EXPECT_FALSE(test_api_permission_delegate_->embargoed_origins_.count(
+      main_test_rfh()->GetLastCommittedOrigin()));
+}
+
+// Tests that closing the UI doesn't embargo the RP if the UI showed the
+// accounts in the ambient bubble, even if the request has multiple identity
+// providers. Here, only one of them is shown, since the other's config can't
+// be fetched.
+TEST_F(RequestHandlerTest,
+       AmbientBubbleForMultiIdpRequestDoesNotCauseAnEmbargo) {
+  RequestExpectations expectations = {
+      RequestTokenStatus::kError, FederatedRequestResult::kUiDismissedNoEmbargo,
+      /*standalone_console_message=*/std::nullopt,
+      /*selected_idp_config_url=*/std::nullopt};
+
+  MockConfiguration configuration = kConfigurationMultiIdpValid;
+  configuration.idp_info[kProviderTwoUrlFull].config.fetch_status = {
+      ParseStatus::kHttpNotFoundError, net::HTTP_NOT_FOUND};
+  configuration.accounts_dialog_action = AccountsDialogAction::kClose;
+  configuration.ambient_bubble_used = true;
+
+  RunTest(kDefaultMultiIdpRequestParameters, expectations, configuration);
+
+  EXPECT_THAT(displayed_idps(), ElementsAre("idp.example"));
+  EXPECT_FALSE(test_api_permission_delegate_->embargoed_origins_.count(
+      main_test_rfh()->GetLastCommittedOrigin()));
+}
+
+// Tests that closing the failure dialog for an IdP sign-in status mismatch
+// doesn't embargo the RP if the UI showed the accounts in the ambient bubble
+// before. E.g. the user goes from the bubble to the modal dialog, back to the
+// account chooser and to "use other account", logs in to the IdP, and then the
+// accounts can't be fetched.
+TEST_F(RequestHandlerTest,
+       MismatchDialogAfterAmbientBubbleDoesNotCauseAnEmbargo) {
+  test_permission_delegate_
+      ->idp_signin_statuses_[OriginFromString(kProviderUrlFull)] = true;
+
+  MockConfiguration configuration = kConfigurationValid;
+  configuration.accounts_dialog_action = AccountsDialogAction::kAddAccount;
+  configuration.idp_signin_status_mismatch_dialog_action =
+      IdpSigninStatusMismatchDialogAction::kClose;
+  configuration.ambient_bubble_used = true;
+  auto dialog_controller =
+      std::make_unique<TestDialogController>(configuration);
+  base::WeakPtr<TestDialogController> weak_dialog_controller =
+      dialog_controller->AsWeakPtr();
+  SetDialogController(std::move(dialog_controller));
+
+  std::unique_ptr<WebContents> modal(CreateTestWebContents());
+  EXPECT_CALL(*weak_dialog_controller, ShowModalDialog)
+      .WillOnce(::testing::WithArg<0>(
+          [&modal, &configuration, this](const GURL& url) {
+            // The user logs in to the IdP, but its accounts can't be fetched.
+            MockConfiguration failing_configuration = configuration;
+            failing_configuration.idp_info[kProviderUrlFull]
+                .accounts_response.parse_status =
+                ParseStatus::kInvalidResponseError;
+            test_network_request_manager_->SetTestConfig(failing_configuration);
+            RequestService::GetOrCreateForCurrentDocument(main_test_rfh())
+                ->GetActiveRequestHandlerForTesting()
+                ->OnIdpSigninStatusReceived(OriginFromString(kProviderUrlFull),
+                                            /*idp_signin_status=*/true);
+            return modal.get();
+          }));
+
+  RequestExpectations expectations = {
+      RequestTokenStatus::kError, FederatedRequestResult::kUiDismissedNoEmbargo,
+      /*standalone_console_message=*/std::nullopt,
+      /*selected_idp_config_url=*/std::nullopt};
+  RunTest(kDefaultRequestParameters, expectations, configuration);
+
+  EXPECT_EQ(num_show_accounts_dialog(), 1u);
+  EXPECT_TRUE(did_show_idp_signin_status_mismatch_dialog());
+  EXPECT_FALSE(test_api_permission_delegate_->embargoed_origins_.count(
       main_test_rfh()->GetLastCommittedOrigin()));
 }
 

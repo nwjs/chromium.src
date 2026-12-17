@@ -19,6 +19,10 @@ class SidePanelEntryScope;
 class SidePanelRegistry;
 class SidePanelUI;
 
+namespace gfx {
+class Size;
+}  // namespace gfx
+
 namespace views {
 class View;
 }  // namespace views
@@ -63,9 +67,11 @@ class ContextualTasksPanelHostDesktop : public ContextualTasksPanelHost,
   void SetErrorPageVisible(bool visible) override;
   bool IsErrorPageVisible() const override;
   void AnnounceAlert(const std::u16string& text) override;
+  gfx::Size GetContentViewportSize() const override;
 
   // SidePanelEntryObserver:
   void OnEntryShown(SidePanelEntry* entry) override;
+  void OnEntryHideCancelled(SidePanelEntry* entry) override;
   void OnEntryHidden(SidePanelEntry* entry) override;
 
   // For testing only. Create the side panel web view.

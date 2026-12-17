@@ -334,8 +334,8 @@ group("make_modules_generated") {
 
 # generate_event_interfaces ----------------------------------------------------
 
-action_with_pydeps("modules_event_interfaces") {
-  script = "//third_party/blink/renderer/bindings/scripts/generate_event_interface_names.py"
+python_action("modules_event_interfaces") {
+  python_binary = "//third_party/blink/renderer/bindings/scripts:generate_event_interface_names"
 
   inputs = [ web_idl_database_filepath ]
   outputs =
@@ -398,6 +398,11 @@ blink_modules_sources("modules_generated") {
   foreach(current, targets_generating_sources) {
     sources += get_target_outputs(current)
   }
+  public_deps = [
+    ":make_modules_generated_event_names",
+    ":make_modules_generated_event_target_names",
+    ":make_modules_generated_indexed_db_names",
+  ]
 }
 
 source_set("unit_tests") {
@@ -487,6 +492,7 @@ source_set("unit_tests") {
     "filesystem/file_writer_test.cc",
     "handwriting/handwriting_type_converters_unittest.cc",
     "imagecapture/image_capture_test.cc",
+    "isolated_world_storage_test.cc",
     "locks/lock_manager_test.cc",
     "manifest/image_resource_type_converters_test.cc",
     "manifest/manifest_manager_unittest.cc",
@@ -543,6 +549,7 @@ source_set("unit_tests") {
     "mediastream/media_stream_constraints_util_video_device_test.cc",
     "mediastream/media_stream_device_observer_test.cc",
     "mediastream/media_stream_set_test.cc",
+    "mediastream/media_stream_test.cc",
     "mediastream/media_stream_track_impl_test.cc",
     "mediastream/media_stream_track_transfer_test.cc",
     "mediastream/media_stream_utils_test.cc",
@@ -787,6 +794,7 @@ source_set("unit_tests") {
     "//third_party/blink/renderer/modules/ml:unit_tests",
     "//third_party/blink/renderer/modules/peerconnection:test_support",
     "//third_party/blink/renderer/modules/permissions:unit_tests",
+    "//third_party/blink/renderer/modules/shapedetection:unit_tests",
     "//third_party/blink/renderer/modules/spell_check_custom_dictionary:unit_tests",
     "//third_party/blink/renderer/modules/storage:unit_tests",
     "//third_party/blink/renderer/modules/storage_access:unit_tests",

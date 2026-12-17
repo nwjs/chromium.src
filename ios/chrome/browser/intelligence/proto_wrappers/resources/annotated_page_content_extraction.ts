@@ -12,6 +12,10 @@ import type {PageContent, PageContentAttributes, PageContentFormControlData, Pag
 // TODO(crbug.com/504261632): Report metrics from here down to the native
 // browser side so they can be uma-reported.
 
+// If a corresponding Blink APC change needs to be done as a follow-up, please
+// add a TODO and/or file a bug to track the work.
+// LINT.IfChange(ExtractAnnotatedPageContent)
+
 // Set of DOM Node IDs that are considered interactive (focused, selection
 // start/end). These nodes should be included in the APC tree even if they are
 // generic containers.
@@ -340,6 +344,9 @@ interface StyleCache {
 
   // Reusable Range for measuring text node bounding boxes in actionable mode.
   textRange?: Range;
+
+  // Cached scrollable document bounds in viewport coordinates for the document.
+  docReachableBounds?: Rect;
 }
 
 // Tags that we fundamentally do not support or that contain non-content data.
@@ -353,7 +360,6 @@ const TAG_EMBED = 'EMBED';
 const TAG_OBJECT = 'OBJECT';
 const TAG_DATALIST = 'DATALIST';
 const TAG_HEAD = 'HEAD';
-const TAG_CAPTION = 'CAPTION';
 
 // The ratio of element height to font size above which an inline element is
 // likely to be multi-line. The HEURISTIC_HEIGHT_RATIO accounts for
@@ -374,12 +380,15 @@ const TAG_CLIPPATH = 'CLIPPATH';
 const TAG_PATTERN = 'PATTERN';
 
 // Common tags.
+const TAG_HTML = 'HTML';
+const TAG_BODY = 'BODY';
 const TAG_IFRAME = 'IFRAME';
 const TAG_IMG = 'IMG';
 const TAG_A = 'A';
 const TAG_TABLE = 'TABLE';
 const TAG_THEAD = 'THEAD';
 const TAG_TFOOT = 'TFOOT';
+const TAG_CAPTION = 'CAPTION';
 const TAG_TR = 'TR';
 const TAG_TD = 'TD';
 const TAG_TH = 'TH';
@@ -397,7 +406,9 @@ const TAG_LI = 'LI';
 const TAG_DT = 'DT';
 const TAG_DD = 'DD';
 const TAG_FIGURE = 'FIGURE';
+const TAG_FIGCAPTION = 'FIGCAPTION';
 const TAG_LABEL = 'LABEL';
+const TAG_LEGEND = 'LEGEND';
 const TAG_AREA = 'AREA';
 
 // Tags with annotated role.
@@ -437,7 +448,6 @@ const TAGS_TO_REJECT = [
   TAG_OBJECT,
   TAG_DATALIST,
   TAG_HEAD,
-  TAG_CAPTION,
   TAG_DESC,
   TAG_TITLE,
   TAG_METADATA,
@@ -510,6 +520,10 @@ const URL_TYPE = 'url';
 const WEEK_TYPE = 'week';
 const TEXT_TYPE = 'text';
 
+// Default button labels matching Blink when the `value` attribute is omitted.
+const DEFAULT_SUBMIT_LABEL = 'Submit';
+const DEFAULT_RESET_LABEL = 'Reset';
+
 // Attribute keys.
 const ATTR_KEY_ARIA_DISABLED = 'aria-disabled';
 const ATTR_KEY_ARIA_HASPOPUP = 'aria-haspopup';
@@ -528,6 +542,7 @@ const ATTR_KEY_ONKEYPRESS = 'onkeypress';
 const ATTR_KEY_HREF = 'href';
 const ATTR_KEY_ACTION = 'action';
 const ATTR_KEY_NAME = 'name';
+const ATTR_KEY_VALUE = 'value';
 
 // Attribute and style values.
 const ATTR_VALUE_TRUE = 'true';
@@ -613,6 +628,9 @@ const STYLE_VALUE_SCROLL = 'scroll';
 const STYLE_VALUE_CLIP = 'clip';
 const STYLE_VALUE_HIDDEN = 'hidden';
 const STYLE_VALUE_NONE = 'none';
+const STYLE_VALUE_VISIBLE = 'visible';
+const STYLE_VALUE_SIZE = 'size';
+const STYLE_VALUE_INLINE_SIZE = 'inline-size';
 
 
 // Type alias for accessing webkit-specific fullscreen document properties that
@@ -1433,7 +1451,6 @@ function createViewportGeometry(viewportBox: Rect): PageContentGeometry {
  * @param interactiveNodeIds The set of interactive node IDs.
  * @param interactionInfo The pre-calculated interaction info for the element.
  * @param annotatedRoles The annotated roles for the element.
- * @param labelForDOMNodeID The DOM node ID of the associated control.
  * @param styleCache The style cache to use for computing styles.
  * @return True if the element is a generic container, false otherwise.
  */
@@ -1441,13 +1458,7 @@ function isGenericContainer(
     element: HTMLElement, interactiveNodeIds: InteractiveNodeIds,
     interactionInfo: PageContentNodeInteractionInfo|undefined,
     annotatedRoles: PageContentAnnotatedRole[],
-    labelForDOMNodeID: number|undefined, styleCache?: StyleCache): boolean {
-  // If the element is a label with a valid associated node ID, it is
-  // considered a generic container.
-  if (labelForDOMNodeID !== undefined) {
-    return true;
-  }
-
+    styleCache?: StyleCache): boolean {
   // Check if the element is an interactive node.
   const nodeId = getNodeId(element);
   const tagName = getStandardTagName(element);
@@ -2220,32 +2231,22 @@ function applyTextTransformAndMasking(
 }
 
 /**
- * Generates attributes for a text node.
+ * Generates text attributes for `textContent` styled by `stylingElement`.
  *
- * @param domNode The text node to process.
+ * @param textContent The raw text string to process.
+ * @param stylingElement The element providing computed text styles.
  * @param styleCache The style cache to use for computing styles.
- * @return The populated PageContentAttributes or null if content is empty.
+ * @return The populated PageContentAttributes or null if content is empty or
+ *     collapsible whitespace.
  */
-function getAttributesForTextNode(
-    domNode: Node, styleCache?: StyleCache): PageContentAttributes|null {
-  const textContent = domNode.textContent;
+function getTextAttributes(
+    textContent: string, stylingElement: Element,
+    styleCache?: StyleCache): PageContentAttributes|null {
   if (!textContent) {
     return null;
   }
 
-  const parentElement = safeParentElement(domNode);
-  if (!parentElement) {
-    // Can't compute the attributes for a text node that doesn't have a parent
-    // which is unexpected.
-    return null;
-  }
-
-  // TODO(crbug.com/507100154): Avoid cache thrashing when accessing
-  // the parent element style.
-  // The parent element must match the latest walked node for the
-  // style cache to work. The parent and latest walked node can
-  // differ when text nodes have siblings.
-  const style = getComputedStyleForElement(parentElement, styleCache);
+  const style = getComputedStyleForElement(stylingElement, styleCache);
   if (!style) {
     return null;
   }
@@ -2283,6 +2284,36 @@ function getAttributesForTextNode(
   };
 }
 
+/**
+ * Generates attributes for a text node.
+ *
+ * @param domNode The text node to process.
+ * @param styleCache The style cache to use for computing styles.
+ * @return The populated PageContentAttributes or null if content is empty or
+ *     collapsible whitespace.
+ */
+function getAttributesForTextNode(
+    domNode: Node, styleCache?: StyleCache): PageContentAttributes|null {
+  const textContent = domNode.textContent;
+  if (!textContent) {
+    return null;
+  }
+
+  const parentElement = safeParentElement(domNode);
+  if (!parentElement) {
+    // Can't compute the attributes for a text node that doesn't have a parent
+    // which is unexpected.
+    return null;
+  }
+
+  // TODO(crbug.com/507100154): Avoid cache thrashing when accessing
+  // the parent element style.
+  // The parent element must match the latest walked node for the
+  // style cache to work. The parent and latest walked node can
+  // differ when text nodes have siblings.
+  return getTextAttributes(textContent, parentElement, styleCache);
+}
+
 // TODO(crbug.com/476341187): Carry status information when the max depth is
 // reached.
 /**
@@ -2302,7 +2333,9 @@ function getContentForIframeNode(
     paidContentContext: PaidContentExtractionContext,
     includeSensitivePaymentsForRedaction: boolean,
     extractAutofillOtpRedactions: boolean,
-    extractPasswordScreenshotRedactions: boolean): PageContentNode|null {
+    extractPasswordScreenshotRedactions: boolean,
+    isInsideUnreachableOverflowContainer: boolean = false): PageContentNode|
+    null {
   const attributes: PageContentAttributes = {
     attributeType: PageContentAttributeType.IFRAME,
     annotatedRoles: [],
@@ -2332,7 +2365,8 @@ function getContentForIframeNode(
           actionableMode, paidContentContext.extractPaidContent,
           paidContentContext.attemptPaidContentJsonFixing,
           includeSensitivePaymentsForRedaction, extractAutofillOtpRedactions,
-          extractPasswordScreenshotRedactions);
+          extractPasswordScreenshotRedactions,
+          isInsideUnreachableOverflowContainer);
       if (pageContent) {
         childTree = pageContent.rootNode;
         localFrameData = pageContent.frameData;
@@ -2856,16 +2890,24 @@ function getBasicContentForNonGenericElement(
     includeSensitivePaymentsForRedaction: boolean,
     extractAutofillOtpRedactions: boolean,
     extractPasswordScreenshotRedactions: boolean,
-    styleCache?: StyleCache): PageContentNode|null {
+    parentContext?: ClippingContext, styleCache?: StyleCache): PageContentNode|
+    null {
   const tagName = getStandardTagName(domNode);
 
   switch (tagName) {
     // 1. Complex Elements.
-    case TAG_IFRAME:
+    case TAG_IFRAME: {
+      const isInsideUnreachableOverflowContainer = Boolean(
+          parentContext?.isInsideUnreachableOverflowContainer &&
+          !isElementFixedToView(
+              domNode, getComputedStyleForElement(domNode, styleCache),
+              parentContext));
       return getContentForIframeNode(
           domNode as HTMLIFrameElement, nonce, depth, maxDepth, actionableMode,
           paidContentContext, includeSensitivePaymentsForRedaction,
-          extractAutofillOtpRedactions, extractPasswordScreenshotRedactions);
+          extractAutofillOtpRedactions, extractPasswordScreenshotRedactions,
+          isInsideUnreachableOverflowContainer);
+    }
     case TAG_IMG:
       return {
         childrenNodes: [],
@@ -2982,12 +3024,48 @@ function getBasicContentForNonGenericElement(
     case TAG_SELECT:
     case TAG_BUTTON:
     case TAG_FIELDSET: {
+      const formControlData = getFormControlData(domNode, tagName, styleCache);
+      const childrenNodes: PageContentNode[] = [];
+      // Synthesize a child text node for button/submit/reset inputs to match
+      // Blink. WebKit draws their label as an anonymous render text with no
+      // DOM node, so the tree walk never sees it. `getFormControlData()` omits
+      // `fieldValue` only for password-redacted fields, so the `fieldValue`
+      // check also skips the label of redacted inputs.
+      if (tagName === TAG_INPUT && depth + APC_NODE_DEPTH_COST <= maxDepth &&
+          formControlData.fieldValue !== undefined &&
+          (formControlData.formControlType === FormControlType.INPUT_SUBMIT ||
+           formControlData.formControlType === FormControlType.INPUT_BUTTON ||
+           formControlData.formControlType === FormControlType.INPUT_RESET)) {
+        let defaultLabel = '';
+        if (formControlData.formControlType === FormControlType.INPUT_SUBMIT) {
+          // TODO(crbug.com/540909383): WebKit chooses and localizes the default
+          // label, and page JS cannot read it (`value` is empty and the label
+          // has no DOM node). Determine whether to match the localized string
+          // instead of this English fallback.
+          defaultLabel = DEFAULT_SUBMIT_LABEL;
+        } else if (
+            formControlData.formControlType === FormControlType.INPUT_RESET) {
+          defaultLabel = DEFAULT_RESET_LABEL;
+        }
+
+        const labelText = safeHasAttribute(domNode, ATTR_KEY_VALUE) ?
+            formControlData.fieldValue :
+            defaultLabel;
+        const textAttributes =
+            getTextAttributes(labelText, domNode, styleCache);
+        if (textAttributes) {
+          childrenNodes.push({
+            childrenNodes: [],
+            contentAttributes: textAttributes,
+          });
+        }
+      }
       return {
-        childrenNodes: [],
+        childrenNodes: childrenNodes,
         contentAttributes: {
           ...BASIC_CONTENT_ATTRIBUTES,
           attributeType: PageContentAttributeType.FORM_CONTROL,
-          formControlData: getFormControlData(domNode, tagName, styleCache),
+          formControlData: formControlData,
         },
       };
     }
@@ -3052,7 +3130,6 @@ function getBasicContentForNonGenericElement(
         },
       };
     }
-
     default:
       return null;
   }
@@ -3221,7 +3298,8 @@ function getContentForElementNode(
     includeSensitivePaymentsForRedaction: boolean,
     extractAutofillOtpRedactions: boolean,
     extractPasswordScreenshotRedactions: boolean,
-    styleCache?: StyleCache): PageContentNode|null {
+    parentContext?: ClippingContext, styleCache?: StyleCache): PageContentNode|
+    null {
   let labelForDOMNodeID: number | undefined = undefined;
   if (actionableMode && getStandardTagName(domNode) === TAG_LABEL) {
     labelForDOMNodeID = getAssociatedControlDOMNodeID(
@@ -3234,7 +3312,7 @@ function getContentForElementNode(
   contentNode = getBasicContentForNonGenericElement(
       domNode, nonce, depth, maxDepth, actionableMode, paidContentContext,
       includeSensitivePaymentsForRedaction, extractAutofillOtpRedactions,
-      extractPasswordScreenshotRedactions, styleCache);
+      extractPasswordScreenshotRedactions, parentContext, styleCache);
 
   // 2. Try to get content for custom table elements (CSS display or ARIA
   // roles).
@@ -3260,11 +3338,27 @@ function getContentForElementNode(
     }
   }
 
+  // 3.5. Labels, legends, captions, and figcaptions (after custom table and
+  // ARIA form control checks so explicit roles/displays take precedence).
+  if (!contentNode) {
+    const tagName = getStandardTagName(domNode);
+    if (tagName === TAG_LABEL || tagName === TAG_LEGEND ||
+        tagName === TAG_CAPTION || tagName === TAG_FIGCAPTION) {
+      contentNode = {
+        childrenNodes: [],
+        contentAttributes: {
+          attributeType: PageContentAttributeType.LABEL,
+          isAdRelated: false,
+        },
+      };
+    }
+  }
+
   // 4. Fallback: Generic Container.
   if (!contentNode &&
       isGenericContainer(
           domNode, interactiveNodeIds, interactionInfo, annotatedRoles,
-          labelForDOMNodeID, styleCache)) {
+          styleCache)) {
     contentNode = {
       childrenNodes: [],
       contentAttributes: {
@@ -3543,6 +3637,201 @@ function formsContainingBlockForFixed(style?: CSSStyleDeclaration): boolean {
 }
 
 /**
+ * Returns the clipping rectangle in effect at an unemitted DOM ancestor
+ * strictly between `element` and `context.domNode` if that ancestor
+ * establishes a fixed-position containing block; otherwise returns `null`.
+ *
+ * Every element that clips overflow (`isClippedStyle`) is emitted as a
+ * container onto `ancestorStack`, so no unemitted ancestor between `element`
+ * and `context.domNode` introduces an overflow clip of its own.
+ *
+ * @param element The element to start walking up from.
+ * @param context The inherited clipping context of the nearest emitted
+ *     ancestor.
+ * @return The clipping rectangle of the unemitted fixed containing block, or
+ *     `null`.
+ */
+function getUnemittedFixedContainingBlockClip(
+    element: HTMLElement, context: ClippingContext): Rect|null {
+  if (!context.domNode) {
+    return null;
+  }
+  let ancestor = safeParentElement(element);
+  while (ancestor && ancestor !== context.domNode) {
+    const ancestorStyle = getComputedStyleForElement(ancestor);
+    if (formsContainingBlockForFixed(ancestorStyle)) {
+      return ancestorStyle?.position === ATTR_POSITION_ABSOLUTE ?
+          (context.absoluteClip ?? context.normalClip) :
+          context.normalClip;
+    }
+    ancestor = safeParentElement(ancestor);
+  }
+  return null;
+}
+
+/**
+ * Checks whether `element` has `position: fixed` and is anchored directly to
+ * the viewport rather than to an ancestor that establishes a fixed-position
+ * containing block (e.g., via `transform` or `filter`).
+ *
+ * Mirrors Blink's `LayoutBox::IsFixedToView()`.
+ *
+ * @param element The element to check.
+ * @param style The computed style of `element`.
+ * @param context The inherited clipping context.
+ * @return True if `element` is fixed to the viewport.
+ */
+function isElementFixedToView(
+    element: HTMLElement, style: CSSStyleDeclaration|undefined,
+    context: ClippingContext): boolean {
+  return style?.position === ATTR_POSITION_FIXED &&
+      context.fixedClip === null &&
+      getUnemittedFixedContainingBlockClip(element, context) === null;
+}
+
+/**
+ * Computes the full scrollable bounds of `doc` mapped into viewport space.
+ *
+ * Mirrors Blink's `ComputeDocumentBoundsInViewport()`.
+ *
+ * @param doc The document to measure.
+ * @param viewportRect The viewport rectangle of `doc`.
+ * @return The scrollable document bounds in viewport coordinates.
+ */
+function getDocumentReachableBoundsInViewport(
+    doc: Document, viewportRect: Rect): Rect {
+  const docElement = doc.documentElement;
+  const body = doc.body;
+  const win = doc.defaultView;
+  const scrollLeft = win?.scrollX ||
+      (docElement ? safeScrollLeft(docElement) : 0) ||
+      (body ? safeScrollLeft(body) : 0);
+  const scrollTop = win?.scrollY ||
+      (docElement ? safeScrollTop(docElement) : 0) ||
+      (body ? safeScrollTop(body) : 0);
+  const docWidth = Math.max(
+      docElement ? safeScrollWidth(docElement) : 0,
+      body ? safeScrollWidth(body) : 0, viewportRect.width);
+  const docHeight = Math.max(
+      docElement ? safeScrollHeight(docElement) : 0,
+      body ? safeScrollHeight(body) : 0, viewportRect.height);
+  return toEnclosingRect(
+      createRect(-scrollLeft, -scrollTop, docWidth, docHeight));
+}
+
+/**
+ * Computes the reachable rectangle (in viewport coordinates) for descendants
+ * of an overflow-clipping `container`. For axes that are user-scrollable
+ * (`overflow: scroll` or `overflow: auto` with `scrollSize > clientSize`), the
+ * bounds expand from `-scrollOffset` across the full `scrollSize`; for
+ * non-scrollable axes (e.g., `overflow: hidden` or `overflow: clip`), the
+ * bounds remain clamped to the container's visible client box.
+ *
+ * Mirrors Blink's `IsReachableInOverflowContainer()`.
+ *
+ * @param container The overflow container element.
+ * @param containerRect The container's bounding client rect in viewport space.
+ * @param overflowX The computed `overflowX` value.
+ * @param overflowY The computed `overflowY` value.
+ * @return The reachable rectangle in viewport coordinates.
+ */
+function getOverflowContainerReachableRect(
+    container: HTMLElement, containerRect: Rect, overflowX: string,
+    overflowY: string): Rect {
+  const isScrollableX =
+      overflowX === STYLE_VALUE_SCROLL || overflowX === STYLE_VALUE_AUTO;
+  const isScrollableY =
+      overflowY === STYLE_VALUE_SCROLL || overflowY === STYLE_VALUE_AUTO;
+  if (!isScrollableX && !isScrollableY) {
+    return toEnclosingRect(containerRect);
+  }
+  const clientWidth = safeClientWidth(container);
+  const clientHeight = safeClientHeight(container);
+  const scrollWidth = safeScrollWidth(container);
+  const scrollHeight = safeScrollHeight(container);
+  const canScrollX = isScrollableX && scrollWidth > clientWidth;
+  const canScrollY = isScrollableY && scrollHeight > clientHeight;
+  const reachableX = canScrollX ? containerRect.x - safeScrollLeft(container) :
+                                  containerRect.x;
+  const reachableWidth = canScrollX ?
+      Math.max(scrollWidth, containerRect.width) :
+      containerRect.width;
+  const reachableY =
+      canScrollY ? containerRect.y - safeScrollTop(container) : containerRect.y;
+  const reachableHeight = canScrollY ?
+      Math.max(scrollHeight, containerRect.height) :
+      containerRect.height;
+  return toEnclosingRect(
+      createRect(reachableX, reachableY, reachableWidth, reachableHeight));
+}
+
+/**
+ * Determines whether an element is anchored off-screen and cannot be scrolled
+ * into view by the user.
+ *
+ * Mirrors Blink's `IsAnchoredOffscreen()` in `ai_page_content_agent.cc`.
+ *
+ * @param geometry The computed geometry of the element.
+ * @param elementDoc The owner document of the element.
+ * @param isInFixedPosSubtree Whether the element is in a viewport-fixed
+ *     subtree.
+ * @param nearestOverflowContainerReachableRect The reachable bounds of the
+ *     nearest ancestor overflow container, if any.
+ * @param isInsideUnreachableOverflowContainer Whether an ancestor overflow
+ *     container is itself unreachable.
+ * @return True if the element is permanently unreachable via scrolling.
+ */
+function isAnchoredOffscreen(
+    geometry: PageContentGeometry, elementDoc: Document|null,
+    isInFixedPosSubtree: boolean,
+    nearestOverflowContainerReachableRect: Rect|null,
+    isInsideUnreachableOverflowContainer: boolean,
+    styleCache?: StyleCache): boolean {
+  // 1. Visible in viewport -> Not offscreen.
+  if (geometry.visibleBoundingBox) {
+    return false;
+  }
+
+  // 2. Inside an unreachable overflow container -> Anchored offscreen.
+  if (isInsideUnreachableOverflowContainer) {
+    return true;
+  }
+
+  // 3. Zero-sized elements -> Let them through (often degenerate wrappers).
+  const outerBox = geometry.outerBoundingBox;
+  if (outerBox.width <= 0 || outerBox.height <= 0) {
+    return false;
+  }
+
+  // 4. Inside a reachable overflow container -> Check if reachable within it.
+  if (nearestOverflowContainerReachableRect) {
+    const overlap =
+        intersection(outerBox, nearestOverflowContainerReachableRect);
+    return overlap.width <= 0 || overlap.height <= 0;
+  }
+
+  // 5. Fallback: Check against viewport (if fixed) or document bounds (if
+  // scrollable).
+  if (!elementDoc) {
+    return false;
+  }
+  const viewportRect = getViewportRect(elementDoc);
+  let reachableBounds: Rect;
+  if (isInFixedPosSubtree) {
+    reachableBounds = viewportRect;
+  } else if (styleCache) {
+    styleCache.docReachableBounds ??=
+        getDocumentReachableBoundsInViewport(elementDoc, viewportRect);
+    reachableBounds = styleCache.docReachableBounds;
+  } else {
+    reachableBounds =
+        getDocumentReachableBoundsInViewport(elementDoc, viewportRect);
+  }
+  const overlap = intersection(outerBox, reachableBounds);
+  return overlap.width <= 0 || overlap.height <= 0;
+}
+
+/**
  * Calculates and adds geometry information to a node's content attributes.
  * This includes the element's bounding box and visible bounding box, adjusted
  * for any clipping from parent elements.
@@ -3551,6 +3840,9 @@ function formsContainingBlockForFixed(style?: CSSStyleDeclaration): boolean {
  * @param attributes The attributes object where geometry will be stored.
  * @param context The clipping context inherited from parent elements.
  * @param actionableMode Whether to extract actionable information.
+ * @param overflowPropagatedToViewport Whether `element`'s `overflow` applies to
+ *     the viewport instead of its own box, in which case it does not clip its
+ *     descendants.
  * @param styleCache The style cache to use for computing styles.
  * @return The new ClippingContext for this element's children, based on
  *     positioning styles.
@@ -3561,6 +3853,7 @@ function addNodeGeometry(
     includeSensitivePaymentsForRedaction: boolean,
     extractAutofillOtpRedactions: boolean,
     extractPasswordScreenshotRedactions: boolean,
+    overflowPropagatedToViewport: boolean,
     styleCache?: StyleCache): ClippingContext {
   // Process element nodes when in actionable mode, or if it may contain
   // sensitive fields (payments, OTP, or passwords) that should be redacted.
@@ -3575,15 +3868,23 @@ function addNodeGeometry(
   const style = getComputedStyleForElement(element, styleCache);
   const position = style?.position;
 
+  let unemittedFixedClip: Rect|null|undefined;
+  const getUnemittedFixedClip = () => unemittedFixedClip === undefined ?
+      (unemittedFixedClip =
+           getUnemittedFixedContainingBlockClip(element, context)) :
+      unemittedFixedClip;
+
   // Select the appropriate clip rect based on position.
   const elementDoc = safeOwnerDocument(element);
   let clipToUse: Rect|null = null;
+  let isFixedToView = false;
 
   if (position === ATTR_POSITION_FIXED) {
     // Fixed positioned elements are relative to the viewport, bypassing parent
     // clips, unless an ancestor established a containing block for fixed
     // elements.
-    clipToUse = context.fixedClip;
+    clipToUse = getUnemittedFixedClip() ?? context.fixedClip;
+    isFixedToView = clipToUse === null;
   } else if (position === ATTR_POSITION_ABSOLUTE) {
     clipToUse = context.absoluteClip;
   } else {
@@ -3632,13 +3933,55 @@ function addNodeGeometry(
 
   attributes.geometry = geometry;
 
+  // Determine the new clip context to pass down to children. An element that
+  // clips its overflow becomes the clip for its normal flow descendants and for
+  // descendants for which it forms a containing block.
+  const overflowX = style?.overflowX || '';
+  const overflowY = style?.overflowY || '';
+  const clipsOverflow = !overflowPropagatedToViewport &&
+      (isClippedStyle(overflowX) || isClippedStyle(overflowY));
+
+  // Mirror Blink's WalkChildren recursion state: an element fixed to the
+  // viewport escapes ancestor overflow containers, while a fixed element
+  // anchored to a transformed ancestor only respects overflow containers at or
+  // outside that fixed containing block.
+  const isInFixedPosSubtree =
+      Boolean(context.isInFixedPosSubtree || isFixedToView);
+  let nearestOverflowContainerReachableRect: Rect|null;
+  let isInsideUnreachableOverflowContainer: boolean;
+  if (position === ATTR_POSITION_FIXED) {
+    if (isFixedToView) {
+      nearestOverflowContainerReachableRect = null;
+      isInsideUnreachableOverflowContainer = false;
+    } else if (getUnemittedFixedClip() !== null) {
+      nearestOverflowContainerReachableRect =
+          context.nearestOverflowContainerReachableRect ?? null;
+      isInsideUnreachableOverflowContainer =
+          Boolean(context.isInsideUnreachableOverflowContainer);
+    } else {
+      nearestOverflowContainerReachableRect =
+          context.fixedOverflowContainerReachableRect ?? null;
+      isInsideUnreachableOverflowContainer =
+          Boolean(context.fixedIsInsideUnreachableOverflowContainer);
+    }
+  } else {
+    nearestOverflowContainerReachableRect =
+        context.nearestOverflowContainerReachableRect ?? null;
+    isInsideUnreachableOverflowContainer =
+        Boolean(context.isInsideUnreachableOverflowContainer);
+  }
+
+  const anchoredOffscreen = actionableMode &&
+      (Boolean(attributes.nodeInteractionInfo) || clipsOverflow) &&
+      isAnchoredOffscreen(geometry, elementDoc, isInFixedPosSubtree,
+                          nearestOverflowContainerReachableRect,
+                          isInsideUnreachableOverflowContainer, styleCache);
+
   // Match Blink's IsAnchoredOffscreen logic: if an interactive node is
-  // clipped completely offscreen inside an overflow container, drop
-  // positive interaction signals but retain explicit disabled reasons
-  // (and add VISUALLY_UNREACHABLE) so downstream consumers know the
-  // element was disabled and why.
-  if (!geometry.visibleBoundingBox && attributes.nodeInteractionInfo &&
-      context.hasOverflowClip) {
+  // anchored offscreen (unreachable via scrolling), drop positive interaction
+  // signals and retain explicit disabled reasons (adding VISUALLY_UNREACHABLE)
+  // so downstream consumers know why it was disabled.
+  if (anchoredOffscreen && attributes.nodeInteractionInfo) {
     const existingDisabledReasons =
         attributes.nodeInteractionInfo.interactionDisabledReasons || [];
     const isDisabled = attributes.nodeInteractionInfo.isDisabled;
@@ -3655,11 +3998,20 @@ function addNodeGeometry(
     }
   }
 
-  // Determine the new clip context to pass down to children. An element that
-  // clips its overflow becomes the clip for its normal flow descendants and for
-  // descendants for which it forms a containing block.
-  const clipsOverflow = isClippedStyle(style?.overflowX || '') ||
-      isClippedStyle(style?.overflowY || '');
+  let newNearestOverflowContainerReachableRect =
+      nearestOverflowContainerReachableRect;
+  let newIsInsideUnreachableOverflowContainer =
+      isInsideUnreachableOverflowContainer;
+  if (clipsOverflow && element !== elementDoc?.body) {
+    newIsInsideUnreachableOverflowContainer =
+        isInsideUnreachableOverflowContainer || anchoredOffscreen;
+    newNearestOverflowContainerReachableRect =
+        newIsInsideUnreachableOverflowContainer ?
+        null :
+        getOverflowContainerReachableRect(
+            element, elementRect, overflowX, overflowY);
+  }
+
   const containingBlockClip = clipsOverflow ? visibleRect : clipToUse;
   let normalClip = context.normalClip;
   if (clipsOverflow) {
@@ -3680,6 +4032,7 @@ function addNodeGeometry(
   const isPositioned = !!position && position !== ATTR_POSITION_STATIC;
 
   return {
+    domNode: element,
     normalClip,
     get absoluteClip() {
       if (absoluteClip === undefined) {
@@ -3691,12 +4044,35 @@ function addNodeGeometry(
     },
     get fixedClip() {
       if (fixedClip === undefined) {
-        fixedClip = formsFixedContainingBlock() ? containingBlockClip :
-                                                  context.fixedClip;
+        fixedClip = formsFixedContainingBlock() ?
+            containingBlockClip :
+            (getUnemittedFixedClip() ?? context.fixedClip);
       }
       return fixedClip;
     },
-    hasOverflowClip: clipsOverflow || context.hasOverflowClip,
+    get fixedOverflowContainerReachableRect() {
+      if (formsFixedContainingBlock()) {
+        return newNearestOverflowContainerReachableRect;
+      }
+      if (getUnemittedFixedClip() !== null) {
+        return nearestOverflowContainerReachableRect;
+      }
+      return context.fixedOverflowContainerReachableRect ?? null;
+    },
+    get fixedIsInsideUnreachableOverflowContainer() {
+      if (formsFixedContainingBlock()) {
+        return newIsInsideUnreachableOverflowContainer;
+      }
+      if (getUnemittedFixedClip() !== null) {
+        return isInsideUnreachableOverflowContainer;
+      }
+      return Boolean(context.fixedIsInsideUnreachableOverflowContainer);
+    },
+    isInFixedPosSubtree,
+    nearestOverflowContainerReachableRect:
+        newNearestOverflowContainerReachableRect,
+    isInsideUnreachableOverflowContainer:
+        newIsInsideUnreachableOverflowContainer,
   };
 }
 
@@ -3804,7 +4180,7 @@ function maybeGenerateContentNode(
         element, nonce, depth, maxDepth, interactionInfo, actionableMode,
         interactiveNodeIds, paidContentContext,
         includeSensitivePaymentsForRedaction, extractAutofillOtpRedactions,
-        extractPasswordScreenshotRedactions, styleCache);
+        extractPasswordScreenshotRedactions, parentContext, styleCache);
     if (contentNode) {
       const domNodeId = getOrCreateNodeId(domNode);
       if (domNodeId !== null) {
@@ -3815,7 +4191,33 @@ function maybeGenerateContentNode(
       const nextClippingContext = addNodeGeometry(
           element, contentNode.contentAttributes, parentContext, actionableMode,
           includeSensitivePaymentsForRedaction, extractAutofillOtpRedactions,
-          extractPasswordScreenshotRedactions, styleCache);
+          extractPasswordScreenshotRedactions,
+          /*overflowPropagatedToViewport=*/ false, styleCache);
+      // Synthesized button <input> label TEXT nodes have no DOM node for
+      // TreeWalker to visit, so copy the host <input>'s geometry here.
+      if (actionableMode && contentNode.childrenNodes.length > 0 &&
+          contentNode.contentAttributes.attributeType ===
+              PageContentAttributeType.FORM_CONTROL &&
+          contentNode.contentAttributes.geometry) {
+        const parentGeometry = contentNode.contentAttributes.geometry;
+        for (const child of contentNode.childrenNodes) {
+          if (child.contentAttributes.attributeType ===
+                  PageContentAttributeType.TEXT &&
+              !child.contentAttributes.geometry) {
+            // WebKit draws the button label as an anonymous render text that
+            // page JS cannot measure; approximate the synthesized label's
+            // bounds with the host <input>'s boxes.
+            child.contentAttributes.geometry = {
+              outerBoundingBox: {...parentGeometry.outerBoundingBox},
+              ...(parentGeometry.visibleBoundingBox ? {
+                visibleBoundingBox: {...parentGeometry.visibleBoundingBox},
+              } :
+                                                      {}),
+              cssPosition: PageContentCssPosition.STATIC,
+            };
+          }
+        }
+      }
       return {node: contentNode, nextClippingContext};
     }
   }
@@ -3887,6 +4289,8 @@ function shouldAcceptNode(node: Node, styleCache?: StyleCache): number {
  * triggers eager evaluation.
  */
 interface ClippingContext {
+  /** The emitted DOM element that produced this clipping context. */
+  domNode?: HTMLElement;
   /** Clipping rectangle applied to static and relative positioned elements. */
   normalClip: Rect;
   /** Clipping rectangle applied to absolute positioned elements. */
@@ -3896,8 +4300,31 @@ interface ClippingContext {
    * forms a containing block for fixed elements.
    */
   fixedClip: Rect|null;
-  /** Whether an ancestor element has an overflow clipping style. */
-  hasOverflowClip?: boolean;
+  /**
+   * The reachable rectangle (in viewport coordinates) of the nearest ancestor
+   * overflow container at or outside the fixed-position containing block.
+   */
+  fixedOverflowContainerReachableRect?: Rect|null;
+  /**
+   * Whether the fixed-position containing block is inside an unreachable
+   * ancestor overflow container.
+   */
+  fixedIsInsideUnreachableOverflowContainer?: boolean;
+  /**
+   * Whether the element is inside a subtree with `position: fixed` relative to
+   * the viewport.
+   */
+  isInFixedPosSubtree?: boolean;
+  /**
+   * The reachable rectangle (in viewport coordinates) of the nearest ancestor
+   * overflow container, or null/undefined if not inside an overflow container.
+   */
+  nearestOverflowContainerReachableRect?: Rect|null;
+  /**
+   * Whether the element is inside an ancestor overflow container that is itself
+   * anchored offscreen and unreachable.
+   */
+  isInsideUnreachableOverflowContainer?: boolean;
 }
 
 // Item in the ancestor stack.
@@ -4441,6 +4868,27 @@ function computeZOrder(rootNode: PageContentNode, rootDoc: Document) {
 }
 
 
+/**
+ * Returns true when `style` applies CSS containment that prevents `<body>`
+ * overflow propagation to the viewport in WebKit: `contain`, or a size
+ * `container-type`. `content-visibility` only blocks propagation on `<html>`,
+ * so the caller checks it there.
+ */
+function hasContainmentForOverflowPropagation(
+    style: CSSStyleDeclaration|null|undefined): boolean {
+  if (!style) {
+    return false;
+  }
+  const contain = style.contain;
+  if (contain && contain !== STYLE_VALUE_NONE) {
+    return true;
+  }
+  // `container-type` can combine several keywords.
+  const containerTypes = style.containerType?.split(' ') ?? [];
+  return containerTypes.includes(STYLE_VALUE_SIZE) ||
+      containerTypes.includes(STYLE_VALUE_INLINE_SIZE);
+}
+
 // TODO(crbug.com/485796293): Wrap this in a class.
 /**
  * Extracts the annotated page content of the document starting from the body
@@ -4469,7 +4917,8 @@ export function extractAnnotatedPageContent(
     attemptPaidContentJsonFixing: boolean,
     includeSensitivePaymentsForRedaction: boolean,
     extractAutofillOtpRedactions: boolean,
-    extractPasswordScreenshotRedactions: boolean): PageContent|null {
+    extractPasswordScreenshotRedactions: boolean,
+    isInsideUnreachableOverflowContainer: boolean = false): PageContent|null {
   if (depth > maxDepth) {
     return null;
   }
@@ -4489,9 +4938,9 @@ export function extractAnnotatedPageContent(
 
   // Pre-calculate root font size.
   let fontSize: number|undefined = undefined;
-  const rootStyle = documentWindow.getComputedStyle(document.documentElement);
-  if (rootStyle) {
-    const parsedSize = parseFloat(rootStyle.fontSize);
+  const htmlStyle = documentWindow.getComputedStyle(document.documentElement);
+  if (htmlStyle) {
+    const parsedSize = parseFloat(htmlStyle.fontSize);
     if (!isNaN(parsedSize) && parsedSize > 0) {
       fontSize = parsedSize;
     }
@@ -4541,6 +4990,30 @@ export function extractAnnotatedPageContent(
 
   const viewportRect = getViewportRect(document);
   const viewportGeometry = toEnclosingRect(viewportRect);
+  const initialClip = isInsideUnreachableOverflowContainer ?
+      createRect(0, 0, 0, 0) :
+      viewportRect;
+  let initialFixedClip: Rect|null|undefined;
+
+  // `body`'s `overflow` applies to the viewport rather than to `body`'s own box
+  // when `<html>` keeps visible overflow and neither sets containment (CSS
+  // Overflow 3 § 3.3, Blink's `Document::ViewportDefiningElement()`). Computed
+  // styles still report it on `body`, whose box is often only as tall as the
+  // viewport (`height: 100%`) while its content scrolls past it. The checks
+  // follow WebKit where it differs from Blink, as confirmed with
+  // `ProbeBodyScrollOffset`: only `<html>`'s `overflow-x` matters, and
+  // `content-visibility: auto` blocks propagation on `<html>` but not on
+  // `<body>` (`hidden` is treated the same way). `<body>`'s computed style is
+  // read last so the cheaper checks can short-circuit it.
+  const bodyOverflowPropagatedToViewport = actionableMode &&
+      getStandardTagName(document.documentElement) === TAG_HTML &&
+      getStandardTagName(root) === TAG_BODY &&
+      htmlStyle?.overflowX === STYLE_VALUE_VISIBLE &&
+      htmlStyle?.contentVisibility !== STYLE_VALUE_AUTO &&
+      htmlStyle?.contentVisibility !== STYLE_VALUE_HIDDEN &&
+      !hasContainmentForOverflowPropagation(htmlStyle) &&
+      !hasContainmentForOverflowPropagation(getComputedStyleForElement(
+          root, styleCache));
 
   // Stack to track the current ancestry chain. At this point it is known that
   // that there is at least a root node that is walkable.
@@ -4553,20 +5026,32 @@ export function extractAnnotatedPageContent(
     isVisible: true,
     clippingContext: addNodeGeometry(
         root, rootNode.contentAttributes, {
-          normalClip: viewportRect,
-          absoluteClip: viewportRect,
-          fixedClip: null,
+          normalClip: initialClip,
+          absoluteClip: initialClip,
+          get fixedClip() {
+            if (initialFixedClip === undefined) {
+              initialFixedClip = (isInsideUnreachableOverflowContainer ||
+                                  formsContainingBlockForFixed(htmlStyle)) ?
+                  initialClip :
+                  null;
+            }
+            return initialFixedClip;
+          },
+          fixedIsInsideUnreachableOverflowContainer:
+              isInsideUnreachableOverflowContainer,
+          isInsideUnreachableOverflowContainer,
         },
         actionableMode, includeSensitivePaymentsForRedaction,
         extractAutofillOtpRedactions, extractPasswordScreenshotRedactions,
-        styleCache),
+        bodyOverflowPropagatedToViewport, styleCache),
   }];
 
   // Matching Blink's `LayoutView`, the root node of each frame should stand for
   // that frame's viewport because consumers use the main frame root's visible
   // box as the reference frame of the tab screenshot (e.g. server-side
-  // Set-of-Marks). `body` geometry still clips its descendants through the
-  // clipping context above.
+  // Set-of-Marks). When `body`'s overflow does not propagate to the viewport,
+  // `body` geometry still clips its descendants through the clipping context
+  // above.
   if (actionableMode) {
     rootNode.contentAttributes.geometry =
         createViewportGeometry(viewportGeometry);
@@ -4732,3 +5217,4 @@ function walkTreeAndPopulate(
     }
   }
 }
+// LINT.ThenChange(//third_party/blink/renderer/modules/content_extraction/ai_page_content_agent.cc)

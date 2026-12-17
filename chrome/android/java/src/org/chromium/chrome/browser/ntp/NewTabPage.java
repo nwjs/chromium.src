@@ -8,7 +8,6 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.app.Activity;
 import android.content.Context;
-import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Point;
 import android.graphics.Rect;
@@ -64,14 +63,12 @@ import org.chromium.chrome.browser.lifecycle.PauseResumeWithNativeObserver;
 import org.chromium.chrome.browser.magic_stack.ModuleRegistry;
 import org.chromium.chrome.browser.metrics.StartupMetricsTracker;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager;
-import org.chromium.chrome.browser.ntp_customization.NtpCustomizationConfigManager.HomepageStateListener;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
-import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
-import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThemeColorInfo;
-import org.chromium.chrome.browser.ntp_customization.theme.upload_image.BackgroundImageInfo;
 import org.chromium.chrome.browser.omnibox.OmniboxStub;
 import org.chromium.chrome.browser.omnibox.voice.VoiceRecognitionHandler;
 import org.chromium.chrome.browser.omnibox.voice.VoiceRecognitionIntentHandler;
+import org.chromium.chrome.browser.preloading.AndroidPrerenderManager;
+import org.chromium.chrome.browser.preloading.PreloadingFeatureMap;
 import org.chromium.chrome.browser.privacy.settings.PrivacyPreferencesManagerImpl;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.readaloud.ReadAloudController;
@@ -199,19 +196,11 @@ public class NewTabPage
     private final Activity mActivity;
     private boolean mSnapshotSingleTabCardChanged;
     private final boolean mIsInNightMode;
-    private final boolean mSupportsEnableEdgeToEdgeOnTop;
     private final MonotonicObservableSupplier<EdgeToEdgeController> mEdgeToEdgeControllerSupplier;
     private final TopInsetProvider mTopInsetProvider;
     private TopInsetProvider.@Nullable Observer mTopInsetChangeObserver;
     private @Nullable EdgeToEdgePadAdjuster mEdgeToEdgePadAdjuster;
     private @Nullable Callback<EdgeToEdgeController> mEdgeToEdgeControllerCallback;
-    private boolean mIsUseEdgeToEdgeForCustomizedTheme;
-
-    private @Nullable HomepageStateListener mHomepageStateListener;
-
-    // A flag to use light tint on toolbar and status bar icons. The light tint isn't applied on
-    // tablet mode.
-    private boolean mUseLightIconTint;
 
     private @Nullable NtpSmoothTransitionDelegate mSmoothTransitionDelegate;
 
@@ -354,6 +343,7 @@ public class NewTabPage
             if (!mTab.isHidden()) recordNtpShown();
 
             maybeUpdateCustomBackgroundFromDeviceSync();
+            maybeStartPrewarm();
         }
 
         @Override
@@ -463,7 +453,8 @@ public class NewTabPage
         mBrowserControlsStateProvider = browserControlsStateProvider;
         mBottomSheetController = bottomSheetController;
         mIsInNightMode = isInNightMode;
-        mIsNtpCustomizationSyncEnabled = NtpCustomizationUtils.isNTPCustomizationSyncEnabled();
+        mIsNtpCustomizationSyncEnabled =
+                NtpCustomizationUtils.isNTPCustomizationSyncEnabled(windowAndroid, isLff);
         mTabStripHeightSupplier = tabStripHeightSupplier;
         mEdgeToEdgeControllerSupplier = edgeToEdgeControllerSupplier;
         mTopInsetProvider = topInsetProvider;
@@ -500,6 +491,7 @@ public class NewTabPage
                         maybeUpdateCustomBackgroundFromDeviceSync();
                         mNewTabPageCoordinator.maybeUpdateHomeModules(mIsLoaded);
                         mNewTabPageCoordinator.onSwitchToForeground();
+                        maybeStartPrewarm();
                     }
 
                     @Override
@@ -589,23 +581,10 @@ public class NewTabPage
         mToolbarHeight =
                 activity.getResources().getDimensionPixelSize(R.dimen.toolbar_height_no_shadow);
 
-        mSupportsEnableEdgeToEdgeOnTop =
-                NtpCustomizationUtils.supportsEnableEdgeToEdgeOnTop(windowAndroid, mIsLff);
-
-        // Initialize NTP theme customization state before setting up top inset observers so that
-        // the initial customized theme state is known before observers start listening. The
-        // listener to observe custom background changes is added in all form factors as long as the
-        // feature is enabled.
-        if (NtpCustomizationUtils.isNtpThemeCustomizationEnabled()) {
-            setIsUseEdgeToEdgeForCustomizedTheme();
-            initHomepageStateListener();
-        }
-
-        if (mSupportsEnableEdgeToEdgeOnTop) {
+        if (mNewTabPageCoordinator.supportsEnableEdgeToEdgeOnTop()) {
             // Apply edge-to-edge adjustments exclusively to phones. These are not required for LFF
             // devices.
             initTopInsetProviderObserver();
-            initUseLightIconTint();
         }
 
         NewTabPageUma.recordContentSuggestionsDisplayStatus(profile);
@@ -646,7 +625,15 @@ public class NewTabPage
                             10 * TimeUtils.MILLISECONDS_PER_MINUTE,
                             100);
                     // LINT.ThenChange(/components/page_load_metrics/browser/page_load_metrics_util.h:page_load_histogram)
+                    maybeStartPrewarm();
                 });
+    }
+
+    private void maybeStartPrewarm() {
+        if (mIsDestroyed || mTab.isHidden() || !mIsLoaded || !mRecordedFcp) return;
+        if (PreloadingFeatureMap.getInstance().shouldPrewarmOnPageLoadAndTabSwitchAfterPaint()) {
+            AndroidPrerenderManager.startPrewarm(mTab.getWebContents());
+        }
     }
 
     /**
@@ -736,7 +723,10 @@ public class NewTabPage
 
                         @Override
                         public void overrideTopInset(@Px int inset) {
-                            onToEdgeChange(inset, inset > 0);
+                            onToEdgeChange(
+                                    inset,
+                                    shouldConsumeTopInset(
+                                            inset, mEdgeToEdgeControllerSupplier.get()));
                         }
 
                         @Override
@@ -756,38 +746,19 @@ public class NewTabPage
         mTopInsetProvider.addObserver(mTopInsetChangeObserver);
     }
 
-    // Called when ChromeFeatureList.sNewTabPageCustomizationV2 is enabled to add a
-    // HomepageStateListener.
-    private void initHomepageStateListener() {
-        mHomepageStateListener =
-                new HomepageStateListener() {
-                    @Override
-                    public void onBackgroundImageChanged(
-                            Bitmap originalBitmap,
-                            BackgroundImageInfo backgroundImageInfo,
-                            boolean fromInitialization,
-                            @NtpBackgroundType int oldType,
-                            @NtpBackgroundType int newType) {
-                        onBackgroundChangedImpl(/* applyWhiteBackgroundOnSearchBox= */ true);
-                    }
-
-                    @Override
-                    public void onBackgroundColorChanged(
-                            @Nullable NtpThemeColorInfo ntpThemeColorInfo,
-                            @ColorInt int backgroundColor,
-                            boolean fromInitialization,
-                            @NtpBackgroundType int oldType,
-                            @NtpBackgroundType int newType) {
-                        onBackgroundChangedImpl(/* applyWhiteBackgroundOnSearchBox= */ false);
-                    }
-
-                    @Override
-                    public void onBackgroundReset(@NtpBackgroundType int oldType) {
-                        onBackgroundChangedImpl(/* applyWhiteBackgroundOnSearchBox= */ false);
-                    }
-                };
-        NtpCustomizationConfigManager.getInstance()
-                .addListener(mHomepageStateListener, mContext, /* skipNotify= */ false);
+    /**
+     * Returns whether the NTP should consume {@code inset} via internal top padding. When top
+     * edge-to-edge is enabled, this requires {@link
+     * EdgeToEdgeController#tabShouldDrawFullTopEdgeToEdge()} so the NTP does not double-pad under
+     * the top scalp.
+     */
+    @VisibleForTesting
+    static boolean shouldConsumeTopInset(@Px int inset, @Nullable EdgeToEdgeController controller) {
+        return inset > 0
+                && controller != null
+                && controller.isDrawingToTopEdge()
+                && (!EdgeToEdgeUtils.isTopEdgeToEdgeEnabled()
+                        || controller.tabShouldDrawFullTopEdgeToEdge());
     }
 
     /**
@@ -825,43 +796,21 @@ public class NewTabPage
                 .maybeApplyBackgroundUpdateFromDeviceSync(mActivity);
     }
 
-    private void onBackgroundChangedImpl(boolean applyWhiteBackgroundOnSearchBox) {
-        setIsUseEdgeToEdgeForCustomizedTheme();
-
-        if (!mIsLff) {
-            mUseLightIconTint = applyWhiteBackgroundOnSearchBox;
-        }
-        mNewTabPageCoordinator.onCustomizedBackgroundChanged();
-    }
-
-    /** Initializes whether to use a light tint color on icons of toolbar and status bar. */
-    private void initUseLightIconTint() {
-        if (mIsLff) return;
-
-        @NtpBackgroundType
-        int imageType = NtpCustomizationConfigManager.getInstance().getBackgroundType();
-        if (imageType == NtpBackgroundType.IMAGE_FROM_DISK
-                || imageType == NtpBackgroundType.THEME_COLLECTION) {
-            mUseLightIconTint = true;
-        } else {
-            mUseLightIconTint = false;
-        }
-    }
-
     /**
      * Called when the layout changes between edge-to-edge and standard.
      *
      * @param systemTopInset The system's top inset, i.e., the height of the Status bar. While
      *     usually greater than zero, it can be zero in split-screen mode.
-     * @param consumeTopInset Whether the parent layout will consume the top inset.
+     * @param consumeTopInset Whether the NTP should consume the system top inset via internal top
+     *     padding (e.g. when full top edge-to-edge is active with no top scalp).
      */
     void onToEdgeChange(int systemTopInset, boolean consumeTopInset) {
-        // When consumeTopInset is false, it is possible: 1) the next Tab isn't NTP and 2) the next
-        // Tab is NTP while NTP should show regular toolbar. NewTabPageLayout should only be
-        // adjusted based on supportsEdgeToEdgeOnTop(), not the parent view's decision.
-        // However, consumeTopInset being false takes priority — if the parent is not consuming top
-        // insets (e.g. status indicator is visible), the NTP must not apply its own top inset
-        // either, since the content view already has the system top padding.
+        // Only pad NewTabPageLayout when both this NTP supports top edge-to-edge (customized
+        // background) and full top edge-to-edge is currently active — when consumeTopInset is false
+        // (e.g. status indicator is visible, or an opted-in web tab is active with the top scalp
+        // visible while this NTP's pad adjuster remains registered), either the content view
+        // already has system top padding or the top scalp handles the status bar inset via top
+        // controls margin.
         mNewTabPageCoordinator.onToEdgeChange(
                 systemTopInset, consumeTopInset && supportsEdgeToEdgeOnTop());
     }
@@ -1192,11 +1141,6 @@ public class NewTabPage
             mTopInsetChangeObserver = null;
         }
 
-        if (mHomepageStateListener != null) {
-            NtpCustomizationConfigManager.getInstance().removeListener(mHomepageStateListener);
-            mHomepageStateListener = null;
-        }
-
         updateNtpScrollListener(false);
 
         sTotalCount--;
@@ -1223,7 +1167,7 @@ public class NewTabPage
 
     @Override
     public boolean useLightIconTint() {
-        return mUseLightIconTint;
+        return mNewTabPageCoordinator.useLightIconTint();
     }
 
     @Override
@@ -1233,7 +1177,7 @@ public class NewTabPage
 
     @Override
     public boolean supportsEdgeToEdgeOnTop() {
-        return mIsUseEdgeToEdgeForCustomizedTheme;
+        return mNewTabPageCoordinator.supportsEdgeToEdgeOnTop();
     }
 
     @Override
@@ -1373,15 +1317,6 @@ public class NewTabPage
      */
     public void showHomeSurfaceUiOnNtp(@Nullable Tab mostRecentTab) {
         mNewTabPageCoordinator.showHomeSurfaceUiOnNtp(mostRecentTab);
-    }
-
-    /** Sets whether the NTP is currently set as edge-to-edge. */
-    private void setIsUseEdgeToEdgeForCustomizedTheme() {
-        mIsUseEdgeToEdgeForCustomizedTheme =
-                mSupportsEnableEdgeToEdgeOnTop
-                        && !mIsLff
-                        && NtpCustomizationConfigManager.getInstance().getBackgroundType()
-                                != NtpBackgroundType.DEFAULT;
     }
 
     public boolean isMagicStackVisibleForTesting() {

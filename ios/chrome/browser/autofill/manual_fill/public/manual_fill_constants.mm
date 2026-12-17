@@ -82,6 +82,9 @@ NSString* const kExpandedManualFillAutofillFormButtonID =
 NSString* const kAccessoryKeyboardAccessibilityIdentifier =
     @"ManualFillAccessoryKeyboardAccessibilityIdentifier";
 
+NSString* const kExpandedManualFillSummaryCellID =
+    @"ExpandedManualFillSummaryCellID";
+
 }  // namespace manual_fill
 
 @implementation ManualFillUtil
@@ -92,15 +95,18 @@ NSString* const kAccessoryKeyboardAccessibilityIdentifier =
         static_cast<UIViewController*>(traitEnvironment);
     // When presented inside a `UIPopoverPresentationController`, UIKit
     // overrides the presented view controller's `horizontalSizeClass` to
-    // `UIUserInterfaceSizeClassCompact`. Check `modalPresentationStyle` first
-    // so presented manual fill view controllers continue to recognize popover
-    // mode.
-    UIModalPresentationStyle modalPresentationStyle =
-        viewController.parentViewController
-            ? viewController.parentViewController.modalPresentationStyle
-            : viewController.modalPresentationStyle;
-    if (modalPresentationStyle == UIModalPresentationPopover) {
-      return YES;
+    // `UIUserInterfaceSizeClassCompact`. Check `modalPresentationStyle` only
+    // when actually presented so unpresented view controllers (whose default
+    // style is `UIModalPresentationAutomatic`) avoid UIKit's visual style
+    // provider resolution.
+    if (viewController.presentingViewController) {
+      UIModalPresentationStyle modalPresentationStyle =
+          viewController.parentViewController
+              ? viewController.parentViewController.modalPresentationStyle
+              : viewController.modalPresentationStyle;
+      if (modalPresentationStyle == UIModalPresentationPopover) {
+        return YES;
+      }
     }
   }
   return IsRegularXRegularSizeClass(traitEnvironment);
@@ -135,7 +141,6 @@ NSString* const kAccessoryKeyboardAccessibilityIdentifier =
     case autofill::FillingProduct::kNone:
       return manual_fill::ManualFillDataType::kOther;
     case autofill::FillingProduct::kAtMemory:
-      return manual_fill::ManualFillDataType::kAtMemory;
     case autofill::FillingProduct::kCompose:
     case autofill::FillingProduct::kMerchantPromoCode:
     case autofill::FillingProduct::kLoyaltyCard:

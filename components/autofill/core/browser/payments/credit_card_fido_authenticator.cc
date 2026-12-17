@@ -13,12 +13,10 @@
 #include <utility>
 #include <vector>
 
-#include "base/android/android_info.h"
 #include "base/base64.h"
 #include "base/check.h"
 #include "base/check_deref.h"
 #include "base/check_op.h"
-#include "base/containers/flat_set.h"
 #include "base/containers/span.h"
 #include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
@@ -52,6 +50,10 @@
 #include "url/gurl.h"
 #include "url/origin.h"
 
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/android_info.h"
+#endif
+
 namespace autofill {
 
 namespace {
@@ -67,6 +69,34 @@ std::vector<uint8_t> Base64ToBytes(std::string_view base64) {
 base::Value BytesToBase64(base::span<const uint8_t> bytes) {
   return base::Value(base::Base64Encode(bytes));
 }
+
+// Returns the failure to report to the requester of an authentication whose
+// WebAuthn prompt ended with the error `status`.
+CreditCardFidoAuthenticator::FidoAuthenticationResponse::FailureType
+GetFailureTypeForWebauthnError(blink::mojom::AuthenticatorStatus status) {
+  using FailureType =
+      CreditCardFidoAuthenticator::FidoAuthenticationResponse::FailureType;
+  switch (status) {
+    // Most often, the user cancelled the prompt or did not pass the user
+    // verification, so this is treated as a cancellation. WebAuthn reports an
+    // authenticator that no longer has the credential the same way, which then
+    // makes the authentication fail like a cancellation.
+    case blink::mojom::AuthenticatorStatus::NOT_ALLOWED_ERROR:
+    // The browser cancelled the request, the request competed with another
+    // one, or the page was not focused. None of these say anything about the
+    // authenticator.
+    case blink::mojom::AuthenticatorStatus::ABORT_ERROR:
+    case blink::mojom::AuthenticatorStatus::PENDING_REQUEST:
+    case blink::mojom::AuthenticatorStatus::NOT_FOCUSED:
+      return FailureType::kUnknown;
+    default:
+      // The other failure cases (more than 25) generally indicate that the
+      // authenticator is not able to handle the request, and are treated as
+      // unrecoverable.
+      return FailureType::kUnrecoverableAuthenticatorError;
+  }
+}
+
 }  // namespace
 
 CreditCardFidoAuthenticator::CreditCardFidoAuthenticator(AutofillDriver* driver,
@@ -95,6 +125,44 @@ void CreditCardFidoAuthenticator::Authenticate(
 
   if (IsValidRequestOptions(request_options)) {
     current_flow_ = Flow::kAuthenticationFlow;
+    GetAssertion(ParseRequestOptions(std::move(request_options)));
+  } else if (requester_) {
+    requester_->OnFIDOAuthenticationComplete(
+        FidoAuthenticationResponse{.did_succeed = false});
+  }
+}
+
+void CreditCardFidoAuthenticator::EnrollAndAuthenticateWithCreationOptions(
+    CreditCard card,
+    base::WeakPtr<Requester> requester,
+    base::DictValue creation_options) {
+  card_ = std::move(card);
+  requester_ = requester;
+
+  // Cancel any previous pending WebAuthn requests.
+  authenticator()->Cancel();
+
+  if (IsValidCreationOptions(creation_options)) {
+    current_flow_ = Flow::kEnrollmentDuringUnmaskFlow;
+    MakeCredential(ParseCreationOptions(std::move(creation_options)));
+  } else if (requester_) {
+    requester_->OnFIDOAuthenticationComplete(
+        FidoAuthenticationResponse{.did_succeed = false});
+  }
+}
+
+void CreditCardFidoAuthenticator::EnrollAndAuthenticateWithRequestOptions(
+    CreditCard card,
+    base::WeakPtr<Requester> requester,
+    base::DictValue request_options) {
+  card_ = std::move(card);
+  requester_ = requester;
+
+  // Cancel any previous pending WebAuthn requests.
+  authenticator()->Cancel();
+
+  if (IsValidRequestOptions(request_options)) {
+    current_flow_ = Flow::kEnrollmentDuringUnmaskFlow;
     GetAssertion(ParseRequestOptions(std::move(request_options)));
   } else if (requester_) {
     requester_->OnFIDOAuthenticationComplete(
@@ -151,6 +219,22 @@ void CreditCardFidoAuthenticator::OptOut() {
   current_flow_ = Flow::kOptOutFlow;
   card_authorization_token_ = std::string();
   OptChange();
+}
+
+void CreditCardFidoAuthenticator::ForceDisableMandatoryReauth() {
+  // This is neither one of the flows that `current_flow_` tracks nor does it
+  // depend on them: it is requested while the requester of a failed
+  // authentication is being notified, and its response may arrive after
+  // another flow has started.
+  payments::OptChangeRequestDetails request_details;
+  request_details.app_locale = payments_data_manager().app_locale();
+  request_details.reason =
+      payments::OptChangeRequestDetails::Reason::kForceDisableMandatoryReauth;
+  payments_network_interface_->OptChange(
+      request_details,
+      base::BindOnce(
+          &CreditCardFidoAuthenticator::OnDidForceDisableMandatoryReauth,
+          weak_ptr_factory_.GetWeakPtr()));
 }
 
 void CreditCardFidoAuthenticator::IsUserVerifiable(
@@ -219,6 +303,12 @@ UserOptInIntention CreditCardFidoAuthenticator::GetUserOptInIntention(
     return UserOptInIntention::kIntentToOptOut;
   }
   return UserOptInIntention::kUnspecified;
+}
+
+void CreditCardFidoAuthenticator::SetUserOptInStatusFromServer(
+    bool user_is_opted_in) {
+  user_is_opted_in_ = user_is_opted_in;
+  UpdateUserPref();
 }
 
 void CreditCardFidoAuthenticator::CancelVerification() {
@@ -314,6 +404,11 @@ bool CreditCardFidoAuthenticator::IsValidRequestOptions(
   return true;
 }
 
+bool CreditCardFidoAuthenticator::IsValidCreationOptions(
+    const base::DictValue& creation_options) {
+  return creation_options.contains("challenge");
+}
+
 void CreditCardFidoAuthenticator::GetAssertion(
     blink::mojom::PublicKeyCredentialRequestOptionsPtr request_options) {
 #if !BUILDFLAG(IS_ANDROID)
@@ -342,18 +437,20 @@ void CreditCardFidoAuthenticator::GetAssertion(
 void CreditCardFidoAuthenticator::MakeCredential(
     blink::mojom::PublicKeyCredentialCreationOptionsPtr creation_options) {
 #if !BUILDFLAG(IS_ANDROID)
-  // On desktop, close the WebAuthn offer dialog and get ready to show the OS
-  // level authentication dialog. If dialog is already closed, then the offer
-  // was declined during the fetching challenge process, and thus returned
-  // early.
-  if (autofill_client_->GetPaymentsAutofillClient()->CloseWebauthnDialog()) {
-    // Now that the dialog has closed and will proceed to a WebAuthn prompt,
-    // the user must have accepted the dialog without cancelling.
-    autofill_metrics::LogWebauthnOptInPromoUserDecision(
-        autofill_metrics::WebauthnOptInPromoUserDecisionMetric::kAccepted);
-  } else {
-    current_flow_ = Flow::kNoneFlow;
-    return;
+  // On desktop, during an opt-in flow, close the WebAuthn offer dialog and get
+  // ready to show the OS level authentication dialog. If dialog is already
+  // closed, then the offer was declined during the fetching challenge process,
+  // and thus returned early.
+  if (current_flow_ == Flow::kOptInWithChallengeFlow) {
+    if (autofill_client_->GetPaymentsAutofillClient()->CloseWebauthnDialog()) {
+      // Now that the dialog has closed and will proceed to a WebAuthn prompt,
+      // the user must have accepted the dialog without cancelling.
+      autofill_metrics::LogWebauthnOptInPromoUserDecision(
+          autofill_metrics::WebauthnOptInPromoUserDecisionMetric::kAccepted);
+    } else {
+      current_flow_ = Flow::kNoneFlow;
+      return;
+    }
   }
 #endif
   authenticator()->MakeCredential(
@@ -430,7 +527,7 @@ void CreditCardFidoAuthenticator::OnDidGetAssertion(
   if (status == blink::mojom::AuthenticatorStatus::SUCCESS) {
     HandleGetAssertionSuccess(std::move(assertion_response));
   } else {
-    HandleGetAssertionFailure();
+    HandleGetAssertionFailure(status);
   }
 }
 
@@ -455,11 +552,26 @@ void CreditCardFidoAuthenticator::OnDidMakeCredential(
       UpdateUserPref();
     }
 
+    // The enrollment during unmask flow is the only credential creation that a
+    // requester is waiting for.
+    const bool should_notify_requester =
+        current_flow_ == Flow::kEnrollmentDuringUnmaskFlow;
     current_flow_ = Flow::kNoneFlow;
+    if (should_notify_requester && requester_) {
+      requester_->OnFIDOAuthenticationComplete(FidoAuthenticationResponse{
+          .did_succeed = false,
+          .failure_type = GetFailureTypeForWebauthnError(status)});
+    }
     return;
   }
 
-  OptChange(ParseAttestationResponse(std::move(attestation_response)));
+  base::DictValue response =
+      ParseAttestationResponse(std::move(attestation_response));
+  if (current_flow_ == Flow::kEnrollmentDuringUnmaskFlow) {
+    GetFullCardViaFidoEnrollment(std::move(response));
+    return;
+  }
+  OptChange(std::move(response));
 }
 
 void CreditCardFidoAuthenticator::OnDidGetOptChangeResult(
@@ -509,11 +621,27 @@ void CreditCardFidoAuthenticator::OnDidGetOptChangeResult(
   }
 }
 
+void CreditCardFidoAuthenticator::OnDidForceDisableMandatoryReauth(
+    payments::PaymentsAutofillClient::PaymentsRpcResult result,
+    payments::OptChangeResponseDetails& response) {
+  // A failed request did not change anything on the server.
+  user_is_opted_in_ = response.user_is_opted_in.value_or(user_is_opted_in_);
+  UpdateUserPref();
+}
+
 void CreditCardFidoAuthenticator::OnFullCardRequestSucceeded(
     const payments::FullCardRequest& full_card_request,
     const CreditCard& card,
     const std::u16string& cvc) {
-  DCHECK_EQ(Flow::kAuthenticationFlow, current_flow_);
+  DCHECK(current_flow_ == Flow::kAuthenticationFlow ||
+         current_flow_ == Flow::kEnrollmentDuringUnmaskFlow);
+  if (current_flow_ == Flow::kEnrollmentDuringUnmaskFlow) {
+    // The server enrolled this device into FIDO authentication when it
+    // unmasked the card. Keep the user preference in sync with the server,
+    // because the opt-in and opt-out flows act on a mismatch between the two.
+    user_is_opted_in_ = true;
+    UpdateUserPref();
+  }
   current_flow_ = Flow::kNoneFlow;
 
   if (!requester_)
@@ -526,14 +654,36 @@ void CreditCardFidoAuthenticator::OnFullCardRequestSucceeded(
 void CreditCardFidoAuthenticator::OnFullCardRequestFailed(
     CreditCard::RecordType card_type,
     payments::FullCardRequest::FailureType failure_type) {
-  DCHECK_EQ(Flow::kAuthenticationFlow, current_flow_);
+  DCHECK(current_flow_ == Flow::kAuthenticationFlow ||
+         current_flow_ == Flow::kEnrollmentDuringUnmaskFlow);
   current_flow_ = Flow::kNoneFlow;
 
   if (!requester_)
     return;
 
+  const FidoAuthenticationResponse::FailureType response_failure_type =
+      [failure_type] {
+        switch (failure_type) {
+          case payments::FullCardRequest::VERIFICATION_DECLINED:
+            return FidoAuthenticationResponse::FailureType::
+                kVerificationDeclined;
+          case payments::FullCardRequest::
+              VIRTUAL_CARD_RETRIEVAL_TRANSIENT_FAILURE:
+            return FidoAuthenticationResponse::FailureType::
+                kVirtualCardRetrievalTransientFailure;
+          case payments::FullCardRequest::
+              VIRTUAL_CARD_RETRIEVAL_PERMANENT_FAILURE:
+            return FidoAuthenticationResponse::FailureType::
+                kVirtualCardRetrievalPermanentFailure;
+          case payments::FullCardRequest::GENERIC_FAILURE:
+            return FidoAuthenticationResponse::FailureType::kGenericFailure;
+          case payments::FullCardRequest::PROMPT_CLOSED:
+          case payments::FullCardRequest::UNKNOWN:
+            NOTREACHED();
+        }
+      }();
   requester_->OnFIDOAuthenticationComplete(FidoAuthenticationResponse{
-      .did_succeed = false, .failure_type = failure_type});
+      .did_succeed = false, .failure_type = response_failure_type});
 }
 
 blink::mojom::PublicKeyCredentialRequestOptionsPtr
@@ -639,7 +789,7 @@ CreditCardFidoAuthenticator::ParseCredentialDescriptor(
   std::vector<uint8_t> credential_id = Base64ToBytes(
       CHECK_DEREF(key_info.GetDict().FindString("credential_id")));
 
-  base::flat_set<device::FidoTransportProtocol> authenticator_transports;
+  device::FidoTransportProtocolSet authenticator_transports;
   const auto* transports =
       key_info.GetDict().FindList("authenticator_transport_support");
   if (transports && !transports->empty()) {
@@ -648,13 +798,13 @@ CreditCardFidoAuthenticator::ParseCredentialDescriptor(
           device::ConvertToFidoTransportProtocol(
               base::ToLowerASCII(transport_type.GetString()));
       if (protocol.has_value())
-        authenticator_transports.insert(*protocol);
+        authenticator_transports.Put(*protocol);
     }
   }
 
   return device::PublicKeyCredentialDescriptor(
       device::CredentialType::kPublicKey, std::move(credential_id),
-      std::move(authenticator_transports));
+      authenticator_transports);
 }
 
 base::DictValue CreditCardFidoAuthenticator::ParseAssertionResponse(
@@ -696,17 +846,15 @@ base::DictValue CreditCardFidoAuthenticator::ParseAttestationResponse(
   return response;
 }
 
-bool CreditCardFidoAuthenticator::IsValidCreationOptions(
-    const base::DictValue& creation_options) {
-  return creation_options.contains("challenge");
-}
-
 void CreditCardFidoAuthenticator::LogWebauthnResult(
     blink::mojom::AuthenticatorStatus status) {
   autofill_metrics::WebauthnFlowEvent event;
   switch (current_flow_) {
     case Flow::kAuthenticationFlow:
       event = autofill_metrics::WebauthnFlowEvent::kImmediateAuthentication;
+      break;
+    case Flow::kEnrollmentDuringUnmaskFlow:
+      event = autofill_metrics::WebauthnFlowEvent::kEnrollmentDuringUnmask;
       break;
     case Flow::kFollowupAfterCvcAuthFlow:
       event = autofill_metrics::WebauthnFlowEvent::kAuthenticationAfterCvc;
@@ -764,6 +912,14 @@ void CreditCardFidoAuthenticator::HandleGetAssertionSuccess(
       // Return here to skip the OptChange call.
       return;
     }
+    case Flow::kEnrollmentDuringUnmaskFlow: {
+      base::DictValue response;
+      response.Set("fido_assertion_info",
+                   ParseAssertionResponse(std::move(assertion_response)));
+      GetFullCardViaFidoEnrollment(std::move(response));
+      // Return here to skip the OptChange call.
+      return;
+    }
     case Flow::kFollowupAfterCvcAuthFlow: {
       // The user-facing portion of the authorization is complete, which should
       // be reported so that the form can be filled.
@@ -793,13 +949,16 @@ void CreditCardFidoAuthenticator::HandleGetAssertionSuccess(
   OptChange(std::move(response));
 }
 
-void CreditCardFidoAuthenticator::HandleGetAssertionFailure() {
+void CreditCardFidoAuthenticator::HandleGetAssertionFailure(
+    blink::mojom::AuthenticatorStatus status) {
   switch (current_flow_) {
-    case Flow::kAuthenticationFlow: {
+    case Flow::kAuthenticationFlow:
+    case Flow::kEnrollmentDuringUnmaskFlow: {
       // End the flow if there was an authentication error.
       if (requester_) {
-        requester_->OnFIDOAuthenticationComplete(
-            FidoAuthenticationResponse{.did_succeed = false});
+        requester_->OnFIDOAuthenticationComplete(FidoAuthenticationResponse{
+            .did_succeed = false,
+            .failure_type = GetFailureTypeForWebauthnError(status)});
       }
       break;
     }
@@ -836,6 +995,15 @@ void CreditCardFidoAuthenticator::HandleGetAssertionFailure() {
     }
   }
   current_flow_ = Flow::kNoneFlow;
+}
+
+void CreditCardFidoAuthenticator::GetFullCardViaFidoEnrollment(
+    base::DictValue fido_authenticator_response) {
+  full_card_request_ =
+      std::make_unique<payments::FullCardRequest>(autofill_client_);
+  full_card_request_->GetFullCardViaFidoEnrollment(
+      *card_, payments::PaymentsAutofillClient::UnmaskCardReason::kAutofill,
+      weak_ptr_factory_.GetWeakPtr(), std::move(fido_authenticator_response));
 }
 
 webauthn::InternalAuthenticator* CreditCardFidoAuthenticator::authenticator() {

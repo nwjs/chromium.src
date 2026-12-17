@@ -6,6 +6,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/functional/callback_helpers.h"
@@ -17,7 +18,9 @@
 #include "mojo/public/cpp/bindings/message.h"
 #include "mojo/public/cpp/system/functions.h"
 #include "mojo/public/cpp/test_support/test_utils.h"
+#include "net/base/features.h"
 #include "net/base/load_flags.h"
+#include "net/base/net_errors.h"
 #include "net/cookies/cookie_util.h"
 #include "net/cookies/site_for_cookies.h"
 #include "net/http/http_request_headers.h"
@@ -28,12 +31,15 @@
 #include "net/url_request/referrer_policy.h"
 #include "services/network/cookie_manager.h"
 #include "services/network/cors/cors_url_loader_test_util.h"
+#include "services/network/cors/preflight_cache.h"
 #include "services/network/network_context.h"
 #include "services/network/public/cpp/cors/cors_error_status.h"
 #include "services/network/public/cpp/features.h"
+#include "services/network/public/cpp/http_request_headers_update_params.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/mojom/cors.mojom.h"
 #include "services/network/public/mojom/device_bound_sessions.mojom-shared.h"
+#include "services/network/public/mojom/fetch_api.mojom-shared.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/url_request.mojom-forward.h"
 #include "services/network/test/mock_devtools_observer.h"
@@ -85,79 +91,163 @@ class ParameterizedCorsURLLoaderTest
 
 INSTANTIATE_TEST_SUITE_P(All, ParameterizedCorsURLLoaderTest, testing::Bool());
 
-class CorsURLLoaderTestWithSafeRevalidation
+// Like ParameterizedCorsURLLoaderTest, with the AllowUserAgentHeaderFromScript
+// feature enabled, without which CorsURLLoaderFactory rejects requests that set
+// `content_user_agent`.
+class ParameterizedCorsURLLoaderUserAgentTest
     : public CorsURLLoaderTestBase,
       public testing::WithParamInterface<bool> {
  public:
-  CorsURLLoaderTestWithSafeRevalidation() {
-    feature_list_.InitWithFeatureState(features::kSafeRevalidation, GetParam());
+  ParameterizedCorsURLLoaderUserAgentTest()
+      : ParameterizedCorsURLLoaderUserAgentTest(
+            /*extra_cors_exempt_headers=*/std::vector<std::string>()) {}
+
+  explicit ParameterizedCorsURLLoaderUserAgentTest(
+      std::vector<std::string> extra_cors_exempt_headers)
+      : CorsURLLoaderTestBase(/*shared_dictionary_enabled=*/false,
+                              std::move(extra_cors_exempt_headers)) {
+    scoped_feature_list_.InitWithFeatureStates(
+        {{features::kAvoidCorsURLLoaderRestartOnRedirect, GetParam()},
+         {net::features::kAllowUserAgentHeaderFromScript, true}});
   }
 
-  bool IsSafeRevalidationEnabled() const { return GetParam(); }
+  bool IsAvoidCorsURLLoaderRestartOnRedirectEnabled() const {
+    return GetParam();
+  }
 
-  void SetRevalidationMetadata(ResourceRequest& request,
-                               const std::string& etag,
-                               const std::string& last_modified) {
-    if (IsSafeRevalidationEnabled()) {
-      if (!etag.empty()) {
-        request.revalidation_etag = etag;
-      }
-      if (!last_modified.empty()) {
-        request.revalidation_last_modified = last_modified;
-      }
-    } else {
-      request.is_revalidating = true;
-      if (!etag.empty()) {
-        request.headers.SetHeader(net::HttpRequestHeaders::kIfNoneMatch, etag);
-      }
-      if (!last_modified.empty()) {
-        request.headers.SetHeader(net::HttpRequestHeaders::kIfModifiedSince,
-                                  last_modified);
-      }
-    }
+  // Returns a CORS GET request from https://example.com to
+  // https://example.com/foo.png, with `content_user_agent` set.
+  static ResourceRequest CreateContentUserAgentRequest() {
+    ResourceRequest request;
+    request.mode = mojom::RequestMode::kCors;
+    request.redirect_mode = mojom::RedirectMode::kFollow;
+    request.credentials_mode = mojom::CredentialsMode::kOmit;
+    request.method = net::HttpRequestHeaders::kGetMethod;
+    request.url = GURL("https://example.com/foo.png");
+    request.request_initiator =
+        url::Origin::Create(GURL("https://example.com"));
+    request.content_user_agent = "ContentAgent/1.0";
+    return request;
+  }
+
+  // Completes the current request with a response that passes the CORS check.
+  void CompleteWithCorsResponse() {
+    NotifyLoaderClientOnReceiveResponse(
+        {{"Access-Control-Allow-Origin", "https://example.com"}});
+    NotifyLoaderClientOnComplete(net::OK);
+    RunUntilComplete();
   }
 
  private:
-  base::test::ScopedFeatureList feature_list_;
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 INSTANTIATE_TEST_SUITE_P(All,
-                         CorsURLLoaderTestWithSafeRevalidation,
+                         ParameterizedCorsURLLoaderUserAgentTest,
                          testing::Bool());
 
-class CorsURLLoaderTestWithTaintedOriginCacheKey
-    : public CorsURLLoaderTestBase,
-      public testing::WithParamInterface<bool> {
+// With User-Agent in the CORS-exempt list, so that a redirect can set it in
+// `modified_cors_exempt_headers`. The allowlist match in
+// `IsValidCorsExemptHeaders` is exact-case, hence the lowercase name.
+class ParameterizedCorsURLLoaderUserAgentCorsExemptTest
+    : public ParameterizedCorsURLLoaderUserAgentTest {
  public:
-  CorsURLLoaderTestWithTaintedOriginCacheKey() {
-    feature_list_.InitWithFeatureState(
-        features::kCorsPreflightCacheKeyTaintedOrigin, GetParam());
-  }
-
-  bool IsTaintedOriginCacheKeyEnabled() const { return GetParam(); }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
+  ParameterizedCorsURLLoaderUserAgentCorsExemptTest()
+      : ParameterizedCorsURLLoaderUserAgentTest(
+            /*extra_cors_exempt_headers=*/{"user-agent"}) {}
 };
 
 INSTANTIATE_TEST_SUITE_P(All,
-                         CorsURLLoaderTestWithTaintedOriginCacheKey,
+                         ParameterizedCorsURLLoaderUserAgentCorsExemptTest,
                          testing::Bool());
+
+// A User-Agent that a redirect both removes and sets in
+// `modified_cors_exempt_headers` keeps `content_user_agent`: the CORS-exempt
+// value wins for the request, and later requests can still fall back to the
+// browser-supplied User-Agent.
+TEST_P(ParameterizedCorsURLLoaderUserAgentCorsExemptTest,
+       RemoveAndModifyCorsExemptUserAgentOnRedirect) {
+  const GURL new_url("https://other.example.com/bar.png");
+  CreateLoaderAndStart(CreateContentUserAgentRequest());
+  RunUntilCreateLoaderAndStartCalled();
+
+  NotifyLoaderClientOnReceiveRedirect(CreateRedirectInfo(301, "GET", new_url));
+  RunUntilRedirectReceived();
+  ClearHasReceivedRedirect();
+  network::HttpRequestHeadersUpdateParams headers_update_params;
+  headers_update_params.removed_headers = {"user-agent"};
+  headers_update_params.modified_cors_exempt_headers.SetHeader(
+      "user-agent", "ExemptAgent/1.0");
+  FollowRedirect(std::move(headers_update_params));
+
+  if (IsAvoidCorsURLLoaderRestartOnRedirectEnabled()) {
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return current_loader()->follow_redirect_called(); }));
+    EXPECT_EQ(1, num_created_loaders());
+    EXPECT_EQ("ExemptAgent/1.0", current_loader()
+                                     ->last_headers_update_params()
+                                     .modified_cors_exempt_headers.GetHeader(
+                                         net::HttpRequestHeaders::kUserAgent));
+  } else {
+    RunUntilCreateLoaderAndStartCalled();
+    EXPECT_EQ(2, num_created_loaders());
+    EXPECT_EQ(new_url, GetRequest().url);
+    EXPECT_EQ("ExemptAgent/1.0", GetRequest().cors_exempt_headers.GetHeader(
+                                     net::HttpRequestHeaders::kUserAgent));
+    // Kept, so later requests can still fall back to the browser-supplied
+    // User-Agent.
+    EXPECT_EQ("ContentAgent/1.0", GetRequest().content_user_agent);
+  }
+
+  CompleteWithCorsResponse();
+  EXPECT_EQ(net::OK, client().completion_status().error_code);
+}
+
+// A User-Agent in `cors_exempt_headers` and `content_user_agent` that a
+// redirect removes is gone from the restarted request.
+TEST_P(ParameterizedCorsURLLoaderUserAgentCorsExemptTest,
+       RemoveCorsExemptUserAgentOnRedirect) {
+  const GURL new_url("https://other.example.com/bar.png");
+  ResourceRequest request = CreateContentUserAgentRequest();
+  // Lowercase, to match the exact-case entry in the cors-exempt allowlist.
+  request.cors_exempt_headers.SetHeader("user-agent", "ExemptAgent/1.0");
+  CreateLoaderAndStart(request);
+  RunUntilCreateLoaderAndStartCalled();
+
+  NotifyLoaderClientOnReceiveRedirect(CreateRedirectInfo(301, "GET", new_url));
+  RunUntilRedirectReceived();
+  ClearHasReceivedRedirect();
+  network::HttpRequestHeadersUpdateParams headers_update_params;
+  headers_update_params.removed_headers = {"user-agent"};
+  FollowRedirect(std::move(headers_update_params));
+
+  if (IsAvoidCorsURLLoaderRestartOnRedirectEnabled()) {
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return current_loader()->follow_redirect_called(); }));
+    EXPECT_EQ(1, num_created_loaders());
+    EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
+                ElementsAre("user-agent"));
+  } else {
+    RunUntilCreateLoaderAndStartCalled();
+    EXPECT_EQ(2, num_created_loaders());
+    EXPECT_EQ(std::nullopt, GetRequest().cors_exempt_headers.GetHeader(
+                                net::HttpRequestHeaders::kUserAgent));
+    EXPECT_EQ(std::nullopt, GetRequest().content_user_agent);
+  }
+
+  CompleteWithCorsResponse();
+  EXPECT_EQ(net::OK, client().completion_status().error_code);
+}
 
 class BadMessageTestHelper {
  public:
   BadMessageTestHelper()
-      : dummy_message_(0, 0, 0, 0, nullptr), context_(&dummy_message_) {
-    mojo::SetDefaultProcessErrorHandler(base::BindRepeating(
-        &BadMessageTestHelper::OnBadMessage, base::Unretained(this)));
-  }
+      : dummy_message_(0, 0, 0, 0, nullptr), context_(&dummy_message_) {}
 
   BadMessageTestHelper(const BadMessageTestHelper&) = delete;
   BadMessageTestHelper& operator=(const BadMessageTestHelper&) = delete;
 
-  ~BadMessageTestHelper() {
-    mojo::SetDefaultProcessErrorHandler(base::NullCallback());
-  }
+  ~BadMessageTestHelper() = default;
 
   const std::vector<std::string>& bad_message_reports() const {
     return bad_message_reports_;
@@ -172,6 +262,9 @@ class BadMessageTestHelper {
 
   mojo::Message dummy_message_;
   mojo::internal::MessageDispatchContext context_;
+  mojo::ScopedDefaultProcessErrorHandlerForTesting error_handler_{
+      base::BindRepeating(&BadMessageTestHelper::OnBadMessage,
+                          base::Unretained(this))};
 };
 
 TEST_F(CorsURLLoaderTest, NoCorsWithInvalidMethod) {
@@ -1332,6 +1425,306 @@ TEST_P(ParameterizedCorsURLLoaderTest, SameOriginToCrossOriginRedirect) {
   }
 }
 
+// A User-Agent that `content_user_agent` supplied and that a redirect removes
+// stays removed when following the redirect restarts the request: the
+// restarted request no longer has `content_user_agent`, which the network
+// service would otherwise send again.
+TEST_P(ParameterizedCorsURLLoaderUserAgentTest,
+       SameOriginToCrossOriginRedirectRemoveUserAgent) {
+  const GURL new_url("https://other.example.com/bar.png");
+  CreateLoaderAndStart(CreateContentUserAgentRequest());
+  RunUntilCreateLoaderAndStartCalled();
+  EXPECT_EQ("ContentAgent/1.0", GetRequest().content_user_agent);
+
+  NotifyLoaderClientOnReceiveRedirect(CreateRedirectInfo(301, "GET", new_url));
+  RunUntilRedirectReceived();
+  ClearHasReceivedRedirect();
+  network::HttpRequestHeadersUpdateParams headers_update_params;
+  headers_update_params.removed_headers = {"user-agent"};
+  FollowRedirect(std::move(headers_update_params));
+
+  if (IsAvoidCorsURLLoaderRestartOnRedirectEnabled()) {
+    // The network loader handles the removal; see `URLLoaderTest`.
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return current_loader()->follow_redirect_called(); }));
+    EXPECT_EQ(1, num_created_loaders());
+    EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
+                ElementsAre("user-agent"));
+  } else {
+    RunUntilCreateLoaderAndStartCalled();
+    EXPECT_EQ(2, num_created_loaders());
+    EXPECT_EQ(new_url, GetRequest().url);
+    EXPECT_EQ(std::nullopt, GetRequest().content_user_agent);
+  }
+
+  CompleteWithCorsResponse();
+  EXPECT_EQ(net::OK, client().completion_status().error_code);
+}
+
+// Removing an explicit User-Agent on a redirect removes the effective
+// User-Agent: `content_user_agent`, which it was overriding, does not take its
+// place on the restarted request.
+TEST_P(ParameterizedCorsURLLoaderUserAgentTest,
+       SameOriginToCrossOriginRedirectRemoveAuthorUserAgent) {
+  const GURL new_url("https://other.example.com/bar.png");
+  ResourceRequest request = CreateContentUserAgentRequest();
+  request.headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
+                            "AuthorAgent/1.0");
+  CreateLoaderAndStart(request);
+  RunUntilCreateLoaderAndStartCalled();
+
+  NotifyLoaderClientOnReceiveRedirect(CreateRedirectInfo(301, "GET", new_url));
+  RunUntilRedirectReceived();
+  ClearHasReceivedRedirect();
+  network::HttpRequestHeadersUpdateParams headers_update_params;
+  headers_update_params.removed_headers = {"user-agent"};
+  FollowRedirect(std::move(headers_update_params));
+
+  if (IsAvoidCorsURLLoaderRestartOnRedirectEnabled()) {
+    // The network loader handles the removal; see `URLLoaderTest`.
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return current_loader()->follow_redirect_called(); }));
+    EXPECT_EQ(1, num_created_loaders());
+  } else {
+    RunUntilCreateLoaderAndStartCalled();
+    EXPECT_EQ(2, num_created_loaders());
+    EXPECT_EQ(new_url, GetRequest().url);
+    EXPECT_EQ(std::nullopt, GetRequest().headers.GetHeader(
+                                net::HttpRequestHeaders::kUserAgent));
+    EXPECT_EQ(std::nullopt, GetRequest().content_user_agent);
+  }
+
+  CompleteWithCorsResponse();
+  EXPECT_EQ(net::OK, client().completion_status().error_code);
+}
+
+// A User-Agent removed on a redirect that the network loader follows stays
+// removed on a later redirect that needs a CORS preflight, regardless of
+// whether `features::kAvoidCorsURLLoaderRestartOnRedirect` is enabled: the
+// preflight does not send `content_user_agent`.
+TEST_P(ParameterizedCorsURLLoaderUserAgentTest,
+       RemoveUserAgentThenPreflightOnLaterRedirect) {
+  const struct {
+    const char* name;
+    std::optional<std::string> explicit_user_agent;
+  } kCases[] = {
+      {"ContentUserAgent", std::nullopt},
+      {"ExplicitUserAgent", "AuthorAgent/1.0"},
+  };
+  const GURL same_origin_url("https://example.com/bar.png");
+  const GURL cross_origin_url("https://other.example.com/baz.png");
+  for (const auto& test_case : kCases) {
+    SCOPED_TRACE(test_case.name);
+    ResetFactory(url::Origin::Create(GURL("https://example.com")),
+                 kRendererProcessId);
+    ResourceRequest request = CreateContentUserAgentRequest();
+    // Not CORS-safelisted, so a cross-origin request needs a preflight.
+    request.headers.SetHeader("X-Custom-Header", "1");
+    if (test_case.explicit_user_agent) {
+      request.headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
+                                *test_case.explicit_user_agent);
+    }
+    CreateLoaderAndStart(request);
+    RunUntilCreateLoaderAndStartCalled();
+    EXPECT_EQ("GET", GetRequest().method);
+
+    // A same-origin redirect is followed without a restart or a preflight.
+    NotifyLoaderClientOnReceiveRedirect(
+        CreateRedirectInfo(301, "GET", same_origin_url));
+    RunUntilRedirectReceived();
+    ClearHasReceivedRedirect();
+    network::HttpRequestHeadersUpdateParams headers_update_params;
+    headers_update_params.removed_headers = {"user-agent"};
+    FollowRedirect(std::move(headers_update_params));
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return current_loader()->follow_redirect_called(); }));
+    EXPECT_EQ(1, num_created_loaders());
+
+    NotifyLoaderClientOnReceiveRedirect(
+        CreateRedirectInfo(301, "GET", cross_origin_url));
+    RunUntilRedirectReceived();
+    ClearHasReceivedRedirect();
+    FollowRedirect();
+    RunUntilCreateLoaderAndStartCalled();
+
+    EXPECT_EQ(2, num_created_loaders());
+    EXPECT_EQ("OPTIONS", GetRequest().method);
+    EXPECT_EQ(cross_origin_url, GetRequest().url);
+    EXPECT_EQ(std::nullopt, GetRequest().headers.GetHeader(
+                                net::HttpRequestHeaders::kUserAgent));
+
+    // Fail the preflight to end the load.
+    NotifyLoaderClientOnComplete(net::ERR_FAILED);
+    RunUntilComplete();
+    EXPECT_NE(net::OK, client().completion_status().error_code);
+  }
+}
+
+// A User-Agent that a redirect both removes and sets is sent with the new
+// value, and `content_user_agent` is kept so that a later preflight still uses
+// the browser-supplied User-Agent.
+TEST_P(ParameterizedCorsURLLoaderUserAgentTest,
+       RemoveAndModifyUserAgentOnRedirect) {
+  const GURL new_url("https://other.example.com/bar.png");
+  CreateLoaderAndStart(CreateContentUserAgentRequest());
+  RunUntilCreateLoaderAndStartCalled();
+  EXPECT_EQ("ContentAgent/1.0", GetRequest().content_user_agent);
+
+  NotifyLoaderClientOnReceiveRedirect(CreateRedirectInfo(301, "GET", new_url));
+  RunUntilRedirectReceived();
+  ClearHasReceivedRedirect();
+  network::HttpRequestHeadersUpdateParams headers_update_params;
+  headers_update_params.removed_headers = {"user-agent"};
+  headers_update_params.modified_headers.SetHeader(
+      net::HttpRequestHeaders::kUserAgent, "ModifiedAgent/1.0");
+  FollowRedirect(std::move(headers_update_params));
+
+  if (IsAvoidCorsURLLoaderRestartOnRedirectEnabled()) {
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return current_loader()->follow_redirect_called(); }));
+    EXPECT_EQ(1, num_created_loaders());
+    EXPECT_THAT(current_loader()->last_headers_update_params().removed_headers,
+                ElementsAre("user-agent"));
+    EXPECT_EQ(
+        "ModifiedAgent/1.0",
+        current_loader()
+            ->last_headers_update_params()
+            .modified_headers.GetHeader(net::HttpRequestHeaders::kUserAgent));
+  } else {
+    RunUntilCreateLoaderAndStartCalled();
+    EXPECT_EQ(2, num_created_loaders());
+    EXPECT_EQ(new_url, GetRequest().url);
+    EXPECT_EQ("ModifiedAgent/1.0", GetRequest().headers.GetHeader(
+                                       net::HttpRequestHeaders::kUserAgent));
+    // Kept, so that a later preflight does not lose the browser-supplied
+    // User-Agent.
+    EXPECT_EQ("ContentAgent/1.0", GetRequest().content_user_agent);
+  }
+
+  // A later cross-origin redirect that adds a header which is not
+  // CORS-safelisted needs a preflight, which keeps using the browser-supplied
+  // User-Agent.
+  const GURL cross_origin_url("https://other.example.com/baz.png");
+  NotifyLoaderClientOnReceiveRedirect(
+      CreateRedirectInfo(301, "GET", cross_origin_url),
+      {{"Access-Control-Allow-Origin", "https://example.com"}});
+  RunUntilRedirectReceived();
+  ClearHasReceivedRedirect();
+  network::HttpRequestHeadersUpdateParams preflight_params;
+  preflight_params.modified_headers.SetHeader("Content-Type",
+                                              "application/json");
+  FollowRedirect(std::move(preflight_params));
+  RunUntilCreateLoaderAndStartCalled();
+  EXPECT_EQ("OPTIONS", GetRequest().method);
+  EXPECT_EQ(cross_origin_url, GetRequest().url);
+  EXPECT_EQ("ContentAgent/1.0", GetRequest().headers.GetHeader(
+                                    net::HttpRequestHeaders::kUserAgent));
+
+  // Fail the preflight to end the load.
+  NotifyLoaderClientOnComplete(net::ERR_FAILED);
+  RunUntilComplete();
+  EXPECT_NE(net::OK, client().completion_status().error_code);
+}
+
+// A User-Agent removed on the first redirect to a cross-origin URL is not sent
+// on the preflight that the same FollowRedirect starts.
+TEST_P(ParameterizedCorsURLLoaderUserAgentTest,
+       FirstRedirectToCrossOriginRemoveUserAgent) {
+  const GURL cross_origin_url("https://other.example.com/bar.png");
+  ResourceRequest request = CreateContentUserAgentRequest();
+  // Not CORS-safelisted, so the cross-origin redirect needs a preflight.
+  request.headers.SetHeader("X-Custom-Header", "1");
+  CreateLoaderAndStart(request);
+  RunUntilCreateLoaderAndStartCalled();
+
+  NotifyLoaderClientOnReceiveRedirect(
+      CreateRedirectInfo(301, "GET", cross_origin_url),
+      {{"Access-Control-Allow-Origin", "https://example.com"}});
+  RunUntilRedirectReceived();
+  ClearHasReceivedRedirect();
+  network::HttpRequestHeadersUpdateParams headers_update_params;
+  headers_update_params.removed_headers = {"user-agent"};
+  FollowRedirect(std::move(headers_update_params));
+
+  RunUntilCreateLoaderAndStartCalled();
+  EXPECT_EQ(2, num_created_loaders());
+  EXPECT_EQ("OPTIONS", GetRequest().method);
+  EXPECT_EQ(cross_origin_url, GetRequest().url);
+  EXPECT_EQ(std::nullopt, GetRequest().headers.GetHeader(
+                              net::HttpRequestHeaders::kUserAgent));
+
+  // Fail the preflight to end the load.
+  NotifyLoaderClientOnComplete(net::ERR_FAILED);
+  RunUntilComplete();
+  EXPECT_NE(net::OK, client().completion_status().error_code);
+}
+
+// A User-Agent set in `modified_headers` without a removal becomes the
+// explicit User-Agent, and `content_user_agent` is kept.
+TEST_P(ParameterizedCorsURLLoaderUserAgentTest, ModifyUserAgentWithoutRemoval) {
+  const GURL new_url("https://other.example.com/bar.png");
+  CreateLoaderAndStart(CreateContentUserAgentRequest());
+  RunUntilCreateLoaderAndStartCalled();
+
+  NotifyLoaderClientOnReceiveRedirect(CreateRedirectInfo(301, "GET", new_url));
+  RunUntilRedirectReceived();
+  ClearHasReceivedRedirect();
+  network::HttpRequestHeadersUpdateParams headers_update_params;
+  headers_update_params.modified_headers.SetHeader(
+      net::HttpRequestHeaders::kUserAgent, "ModifiedAgent/1.0");
+  FollowRedirect(std::move(headers_update_params));
+
+  if (IsAvoidCorsURLLoaderRestartOnRedirectEnabled()) {
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return current_loader()->follow_redirect_called(); }));
+    EXPECT_EQ(1, num_created_loaders());
+    EXPECT_EQ(
+        "ModifiedAgent/1.0",
+        current_loader()
+            ->last_headers_update_params()
+            .modified_headers.GetHeader(net::HttpRequestHeaders::kUserAgent));
+  } else {
+    RunUntilCreateLoaderAndStartCalled();
+    EXPECT_EQ(2, num_created_loaders());
+    EXPECT_EQ("ModifiedAgent/1.0", GetRequest().headers.GetHeader(
+                                       net::HttpRequestHeaders::kUserAgent));
+    // Kept: the removal path is what clears it.
+    EXPECT_EQ("ContentAgent/1.0", GetRequest().content_user_agent);
+  }
+
+  CompleteWithCorsResponse();
+  EXPECT_EQ(net::OK, client().completion_status().error_code);
+}
+
+// An empty `content_user_agent` is removed like any other value.
+TEST_P(ParameterizedCorsURLLoaderUserAgentTest, RemoveEmptyContentUserAgent) {
+  const GURL new_url("https://other.example.com/bar.png");
+  ResourceRequest request = CreateContentUserAgentRequest();
+  request.content_user_agent = "";
+  CreateLoaderAndStart(request);
+  RunUntilCreateLoaderAndStartCalled();
+
+  NotifyLoaderClientOnReceiveRedirect(CreateRedirectInfo(301, "GET", new_url));
+  RunUntilRedirectReceived();
+  ClearHasReceivedRedirect();
+  network::HttpRequestHeadersUpdateParams headers_update_params;
+  headers_update_params.removed_headers = {"user-agent"};
+  FollowRedirect(std::move(headers_update_params));
+
+  if (IsAvoidCorsURLLoaderRestartOnRedirectEnabled()) {
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return current_loader()->follow_redirect_called(); }));
+    EXPECT_EQ(1, num_created_loaders());
+  } else {
+    RunUntilCreateLoaderAndStartCalled();
+    EXPECT_EQ(2, num_created_loaders());
+    EXPECT_EQ(std::nullopt, GetRequest().content_user_agent);
+  }
+
+  CompleteWithCorsResponse();
+  EXPECT_EQ(net::OK, client().completion_status().error_code);
+}
+
 TEST_F(CorsURLLoaderTest, CrossOriginToCrossOriginRedirect) {
   const GURL origin("https://example.com");
   const GURL url("https://other.example.com/foo.png");
@@ -2113,7 +2506,7 @@ TEST_F(CorsURLLoaderTest, OriginAccessList_POST) {
             url::Origin::Create(origin).Serialize());
 }
 
-TEST_P(CorsURLLoaderTestWithSafeRevalidation, 304ForSimpleRevalidation) {
+TEST_F(CorsURLLoaderTest, 304ForSimpleRevalidation) {
   const GURL origin("https://example.com");
   const GURL url("https://other.example.com/foo.png");
 
@@ -2123,16 +2516,50 @@ TEST_P(CorsURLLoaderTestWithSafeRevalidation, 304ForSimpleRevalidation) {
   request.method = "GET";
   request.url = url;
   request.request_initiator = url::Origin::Create(origin);
-  SetRevalidationMetadata(request, "y", "x");
+  request.revalidation_etag = "y";
+  request.revalidation_last_modified = "x";
   CreateLoaderAndStart(request);
   RunUntilCreateLoaderAndStartCalled();
+
+  EXPECT_TRUE(IsNetworkLoaderStarted());
+  EXPECT_EQ(GetRequest().headers.GetHeader("If-None-Match"), "y");
+  EXPECT_EQ(GetRequest().headers.GetHeader("If-Modified-Since"), "x");
 
   // No preflight, no CORS response headers.
   NotifyLoaderClientOnReceiveResponse(304, {});
   NotifyLoaderClientOnComplete(net::OK);
   RunUntilComplete();
 
+  EXPECT_FALSE(client().has_received_redirect());
+  EXPECT_TRUE(client().has_received_response());
+  EXPECT_TRUE(client().has_received_completion());
+  EXPECT_EQ(net::OK, client().completion_status().error_code);
+}
+
+TEST_F(CorsURLLoaderTest, 304ForSimpleRevalidationWithLastModifiedOnly) {
+  const GURL origin("https://example.com");
+  const GURL url("https://other.example.com/foo.png");
+
+  ResourceRequest request;
+  request.mode = mojom::RequestMode::kCors;
+  request.credentials_mode = mojom::CredentialsMode::kOmit;
+  request.method = "GET";
+  request.url = url;
+  request.request_initiator = url::Origin::Create(origin);
+  request.revalidation_last_modified = "Wed, 21 Oct 2015 07:28:00 GMT";
+  CreateLoaderAndStart(request);
+  RunUntilCreateLoaderAndStartCalled();
+
   EXPECT_TRUE(IsNetworkLoaderStarted());
+  EXPECT_FALSE(GetRequest().headers.HasHeader("If-None-Match"));
+  EXPECT_EQ(GetRequest().headers.GetHeader("If-Modified-Since"),
+            "Wed, 21 Oct 2015 07:28:00 GMT");
+
+  // No preflight, no CORS response headers.
+  NotifyLoaderClientOnReceiveResponse(304, {});
+  NotifyLoaderClientOnComplete(net::OK);
+  RunUntilComplete();
+
   EXPECT_FALSE(client().has_received_redirect());
   EXPECT_TRUE(client().has_received_response());
   EXPECT_TRUE(client().has_received_completion());
@@ -2168,7 +2595,6 @@ TEST_F(CorsURLLoaderTest, 304ForSimpleGet) {
 TEST_F(CorsURLLoaderTest, 200ForSimpleRevalidation) {
   const GURL origin("https://example.com");
   const GURL url("https://other.example.com/foo.png");
-  const GURL new_url("https://other2.example.com/bar.png");
 
   ResourceRequest request;
   request.mode = mojom::RequestMode::kCors;
@@ -2176,10 +2602,8 @@ TEST_F(CorsURLLoaderTest, 200ForSimpleRevalidation) {
   request.method = "GET";
   request.url = url;
   request.request_initiator = url::Origin::Create(origin);
-  request.headers.SetHeader("If-Modified-Since", "x");
-  request.headers.SetHeader("If-None-Match", "y");
-  request.headers.SetHeader("Cache-Control", "z");
-  request.is_revalidating = true;
+  request.revalidation_etag = "y";
+  request.revalidation_last_modified = "x";
   CreateLoaderAndStart(request);
   RunUntilCreateLoaderAndStartCalled();
 
@@ -2195,7 +2619,7 @@ TEST_F(CorsURLLoaderTest, 200ForSimpleRevalidation) {
   EXPECT_EQ(net::ERR_FAILED, client().completion_status().error_code);
 }
 
-TEST_P(CorsURLLoaderTestWithSafeRevalidation, RevalidationAndPreflight) {
+TEST_F(CorsURLLoaderTest, RevalidationAndPreflight) {
   const GURL origin("https://example.com");
   const GURL url("https://other.example.com/foo.png");
 
@@ -2205,7 +2629,8 @@ TEST_P(CorsURLLoaderTestWithSafeRevalidation, RevalidationAndPreflight) {
   original_request.method = "GET";
   original_request.url = url;
   original_request.request_initiator = url::Origin::Create(origin);
-  SetRevalidationMetadata(original_request, "y", "x");
+  original_request.revalidation_etag = "y";
+  original_request.revalidation_last_modified = "x";
   original_request.headers.SetHeader("foo", "bar");
   CreateLoaderAndStart(original_request);
   RunUntilCreateLoaderAndStartCalled();
@@ -2921,7 +3346,7 @@ TEST_F(CorsURLLoaderTest, RestrictedPrefetchSucceedsWithNIK) {
   EXPECT_TRUE(GetRequest().headers.HasHeader(net::HttpRequestHeaders::kOrigin));
 }
 
-TEST_P(CorsURLLoaderTestWithTaintedOriginCacheKey,
+TEST_P(ParameterizedCorsURLLoaderTest,
        RestrictedPrefetchRedirectUpdatesIsolationInfo) {
   url::Origin initiator = url::Origin::Create(GURL("https://example.com"));
   const GURL url("https://other.example.com/foo.png");
@@ -2983,183 +3408,55 @@ TEST_P(CorsURLLoaderTestWithTaintedOriginCacheKey,
   EXPECT_EQ(GetRequest().method, "OPTIONS");
 
   // The preflight check should have used the updated, correct
-  // NetworkIsolationKey: net::NetworkIsolationKey(other2.example.com,
-  // other2.example.com) instead of the stale:
-  // net::NetworkIsolationKey(other.example.com, other.example.com)
+  // NetworkIsolationKey: net::NetworkIsolationKey(other.example.org,
+  // other.example.org) instead of the stale:
+  // net::NetworkIsolationKey(other.example.com, other.example.com).
   net::SchemefulSite expected_site(new_url);
   net::NetworkIsolationKey expected_nik(expected_site, expected_site);
   net::SchemefulSite stale_site(url);
   net::NetworkIsolationKey stale_nik(stale_site, stale_site);
+
+  ASSERT_TRUE(GetRequest().trusted_params.has_value());
+  EXPECT_EQ(GetRequest().trusted_params->isolation_info.network_isolation_key(),
+            expected_nik);
 
   // The browser nulls out the Origin header after a cross-origin redirect, so
   // Access-Control-Allow-Origin: null is required here and below.
   NotifyLoaderClientOnReceiveResponse(
       {{"Access-Control-Allow-Origin", "null"},
        {"Access-Control-Allow-Headers", "x-custom"}});
-  NotifyLoaderClientOnComplete(net::OK);
-  if (IsTaintedOriginCacheKeyEnabled()) {
-    // When kCorsPreflightCacheKeyTaintedOrigin is enabled, tainted preflights
-    // are not cached, so no entry is added for new_url.
-    EXPECT_FALSE(
-        network_context()
-            ->cors_preflight_controller()
-            ->GetPreflightCacheForTesting()
-            .DoesEntryExistForTesting(initiator, new_url.spec(), expected_nik));
-    EXPECT_FALSE(
-        network_context()
-            ->cors_preflight_controller()
-            ->GetPreflightCacheForTesting()
-            .DoesEntryExistForTesting(initiator, new_url.spec(), stale_nik));
-    EXPECT_EQ(1u, network_context()
-                      ->cors_preflight_controller()
-                      ->GetPreflightCacheForTesting()
-                      .CountEntriesForTesting());
+  if (IsAvoidCorsURLLoaderRestartOnRedirectEnabled()) {
+    NotifyLoaderClientOnComplete(net::OK);
+    // Wait for the second preflight to complete and trigger FollowRedirect() on
+    // the existing network loader.
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return loader(1) && loader(1)->follow_redirect_called(); }));
+    EXPECT_EQ(3, num_created_loaders());
   } else {
-    // When kCorsPreflightCacheKeyTaintedOrigin is disabled, the tainted
-    // preflight is keyed under `initiator`. Verify that the preflight cache
-    // contains the entry for other.example.org under expected_nik and NOT under
-    // the stale NIK.
-    EXPECT_TRUE(base::test::RunUntil([&]() {
-      return network_context()
-          ->cors_preflight_controller()
-          ->GetPreflightCacheForTesting()
-          .DoesEntryExistForTesting(initiator, new_url.spec(), expected_nik);
-    }));
-    EXPECT_FALSE(
-        network_context()
-            ->cors_preflight_controller()
-            ->GetPreflightCacheForTesting()
-            .DoesEntryExistForTesting(initiator, new_url.spec(), stale_nik));
-    EXPECT_EQ(2u, network_context()
-                      ->cors_preflight_controller()
-                      ->GetPreflightCacheForTesting()
-                      .CountEntriesForTesting());
+    RunUntilCreateLoaderAndStartCalled();
+    // The actual redirected request (GET) to `new_url`.
+    EXPECT_EQ(4, num_created_loaders());
+    EXPECT_EQ(GetRequest().url, new_url);
+    EXPECT_EQ(GetRequest().method, "GET");
+    ASSERT_TRUE(GetRequest().trusted_params.has_value());
+    EXPECT_EQ(
+        GetRequest().trusted_params->isolation_info.network_isolation_key(),
+        expected_nik);
+    EXPECT_TRUE(GetRequest().site_for_cookies.IsNull());
+    EXPECT_TRUE(GetRequest()
+                    .trusted_params->isolation_info.site_for_cookies()
+                    .IsNull());
   }
 
-  // When the second preflight completes, network_loader_->FollowRedirect() is
-  // called on the existing loader, so no fourth loader is created.
-  EXPECT_EQ(3, num_created_loaders());
-
-  NotifyLoaderClientOnReceiveResponse(
-      {{"Access-Control-Allow-Origin", "null"}});
-  NotifyLoaderClientOnComplete(net::OK);
-  RunUntilComplete();
-
-  EXPECT_TRUE(client().has_received_response());
-  EXPECT_TRUE(client().has_received_completion());
-  EXPECT_EQ(net::OK, client().completion_status().error_code);
-}
-
-TEST_P(CorsURLLoaderTestWithTaintedOriginCacheKey,
-       RestrictedPrefetchRedirectUpdatesIsolationInfo_FeatureDisabled) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(
-      features::kAvoidCorsURLLoaderRestartOnRedirect);
-
-  url::Origin initiator = url::Origin::Create(GURL("https://example.com"));
-  const GURL url("https://other.example.com/foo.png");
-  const GURL new_url("https://other.example.org/bar.png");
-
-  ResetFactoryParams factory_params;
-  factory_params.is_trusted = true;
-  ResetFactory(initiator, kRendererProcessId, factory_params);
-
-  ResourceRequest request;
-  request.mode = mojom::RequestMode::kCors;
-  request.credentials_mode = mojom::CredentialsMode::kOmit;
-  request.method = "GET";
-  request.url = url;
-  request.request_initiator = initiator;
-  request.load_flags |= net::LOAD_RESTRICTED_PREFETCH_FOR_MAIN_FRAME;
-  request.headers.SetHeader("x-custom", "value");
-  request.trusted_params = ResourceRequest::TrustedParams();
-
-  url::Origin request_origin = url::Origin::Create(request.url);
-  request.trusted_params->isolation_info = net::IsolationInfo::Create(
-      net::IsolationInfo::RequestType::kMainFrame, request_origin,
-      request_origin, net::SiteForCookies());
-
-  CreateLoaderAndStart(request);
-  RunUntilCreateLoaderAndStartCalled();
-
-  // First preflight request (OPTIONS) to `url`
-  EXPECT_EQ(1, num_created_loaders());
-  EXPECT_EQ(GetRequest().url, url);
-  EXPECT_EQ(GetRequest().method, "OPTIONS");
-
-  NotifyLoaderClientOnReceiveResponse(
-      {{"Access-Control-Allow-Origin", "https://example.com"},
-       {"Access-Control-Allow-Headers", "x-custom"}});
-  RunUntilCreateLoaderAndStartCalled();
-
-  // The actual prefetch request (GET) to `url`
-  EXPECT_EQ(2, num_created_loaders());
-  EXPECT_EQ(GetRequest().url, url);
-  EXPECT_EQ(GetRequest().method, "GET");
-
-  // Redirect actual request to `new_url`
-  net::RedirectInfo redirect_info = CreateRedirectInfo(301, "GET", new_url);
-  NotifyLoaderClientOnReceiveRedirect(
-      redirect_info, {{"Access-Control-Allow-Origin", "https://example.com"}});
-  RunUntilRedirectReceived();
-  EXPECT_TRUE(client().has_received_redirect());
-
-  ClearHasReceivedRedirect();
-  FollowRedirect();
-  RunUntilCreateLoaderAndStartCalled();
-
-  // The second preflight request (OPTIONS) to `new_url` because of the redirect
-  EXPECT_EQ(3, num_created_loaders());
-  EXPECT_EQ(GetRequest().url, new_url);
-  EXPECT_EQ(GetRequest().method, "OPTIONS");
-
-  net::SchemefulSite expected_site(new_url);
-  net::NetworkIsolationKey expected_nik(expected_site, expected_site);
-  net::SchemefulSite stale_site(url);
-  net::NetworkIsolationKey stale_nik(stale_site, stale_site);
-
-  NotifyLoaderClientOnReceiveResponse(
-      {{"Access-Control-Allow-Origin", "null"},
-       {"Access-Control-Allow-Headers", "x-custom"}});
-
-  RunUntilCreateLoaderAndStartCalled();
-
-  if (IsTaintedOriginCacheKeyEnabled()) {
-    EXPECT_FALSE(
-        network_context()
-            ->cors_preflight_controller()
-            ->GetPreflightCacheForTesting()
-            .DoesEntryExistForTesting(initiator, new_url.spec(), expected_nik));
-    EXPECT_FALSE(
-        network_context()
-            ->cors_preflight_controller()
-            ->GetPreflightCacheForTesting()
-            .DoesEntryExistForTesting(initiator, new_url.spec(), stale_nik));
-    EXPECT_EQ(1u, network_context()
-                      ->cors_preflight_controller()
-                      ->GetPreflightCacheForTesting()
-                      .CountEntriesForTesting());
-  } else {
-    EXPECT_TRUE(
-        network_context()
-            ->cors_preflight_controller()
-            ->GetPreflightCacheForTesting()
-            .DoesEntryExistForTesting(initiator, new_url.spec(), expected_nik));
-    EXPECT_FALSE(
-        network_context()
-            ->cors_preflight_controller()
-            ->GetPreflightCacheForTesting()
-            .DoesEntryExistForTesting(initiator, new_url.spec(), stale_nik));
-    EXPECT_EQ(2u, network_context()
-                      ->cors_preflight_controller()
-                      ->GetPreflightCacheForTesting()
-                      .CountEntriesForTesting());
-  }
-
-  // The actual redirected request (GET) to `new_url`
-  EXPECT_EQ(4, num_created_loaders());
-  EXPECT_EQ(GetRequest().url, new_url);
-  EXPECT_EQ(GetRequest().method, "GET");
+  // Tainted preflights are not cached, so no entry is added for new_url.
+  const PreflightCache& cache = network_context()
+                                    ->cors_preflight_controller()
+                                    ->GetPreflightCacheForTesting();
+  EXPECT_FALSE(
+      cache.DoesEntryExistForTesting(initiator, new_url.spec(), expected_nik));
+  EXPECT_FALSE(
+      cache.DoesEntryExistForTesting(initiator, new_url.spec(), stale_nik));
+  EXPECT_EQ(1u, cache.CountEntriesForTesting());
 
   NotifyLoaderClientOnReceiveResponse(
       {{"Access-Control-Allow-Origin", "null"}});
@@ -3390,6 +3687,7 @@ TEST_F(CorsURLLoaderTest, NetLogBasic) {
   EXPECT_EQ(5UL, entries.size());
   EXPECT_TRUE(net::LogContainsBeginEvent(entries, 0,
                                          net::NetLogEventType::CORS_REQUEST));
+  EXPECT_FALSE(net::GetBooleanValueFromParams(entries[0], "is_revalidating"));
   EXPECT_TRUE(net::LogContainsEvent(
       entries, 1, net::NetLogEventType::CHECK_CORS_PREFLIGHT_REQUIRED,
       net::NetLogEventPhase::NONE));
@@ -3412,6 +3710,32 @@ TEST_F(CorsURLLoaderTest, NetLogBasic) {
       "apple");
   EXPECT_TRUE(
       net::LogContainsEndEvent(entries, 4, net::NetLogEventType::CORS_REQUEST));
+}
+
+TEST_F(CorsURLLoaderTest, NetLogRevalidationRequest) {
+  const GURL origin("https://example.com");
+  const GURL url("https://other.example.com/foo.png");
+
+  ResourceRequest request;
+  request.mode = mojom::RequestMode::kCors;
+  request.credentials_mode = mojom::CredentialsMode::kOmit;
+  request.method = "GET";
+  request.url = url;
+  request.request_initiator = url::Origin::Create(origin);
+  request.revalidation_etag = "\"my-etag\"";
+
+  CreateLoaderAndStart(request);
+  RunUntilCreateLoaderAndStartCalled();
+
+  NotifyLoaderClientOnReceiveResponse(304, {});
+  NotifyLoaderClientOnComplete(net::OK);
+  RunUntilComplete();
+
+  std::vector<net::NetLogEntry> entries = GetEntries();
+  ASSERT_GE(entries.size(), 1UL);
+  EXPECT_TRUE(net::LogContainsBeginEvent(entries, 0,
+                                         net::NetLogEventType::CORS_REQUEST));
+  EXPECT_TRUE(net::GetBooleanValueFromParams(entries[0], "is_revalidating"));
 }
 
 TEST_F(CorsURLLoaderTest, NetLogSameOriginRequest) {
@@ -3867,7 +4191,12 @@ class StorageAccessHeadersCorsURLLoaderTest : public CorsURLLoaderTest {
   }
 
   std::optional<net::cookie_util::StorageAccessStatus>
-  ComputeStorageAccessStatus(const ResourceRequest& request) {
+  ComputeStorageAccessStatus(
+      const ResourceRequest& request,
+      bool factory_is_storage_access_potentially_allowed = true) {
+    const bool is_storage_access_potentially_allowed =
+        url_loader_util::IsStorageAccessPotentiallyAllowed(
+            factory_is_storage_access_potentially_allowed, request);
     return network_context()
         ->cookie_manager()
         ->cookie_settings()
@@ -3876,8 +4205,10 @@ class StorageAccessHeadersCorsURLLoaderTest : public CorsURLLoaderTest {
             request.trusted_params->isolation_info.top_frame_origin(),
             url_loader_util::CalculateCookieSettingOverrides(
                 /*factory_overrides=*/net::CookieSettingOverrides(),
-                /*devtools_overrides=*/net::CookieSettingOverrides(), request),
-            /*cookie_partition_key=*/std::nullopt, request.permissions_policy);
+                /*devtools_overrides=*/net::CookieSettingOverrides(), request,
+                is_storage_access_potentially_allowed),
+            /*cookie_partition_key=*/std::nullopt, request.permissions_policy,
+            is_storage_access_potentially_allowed);
   }
 
   ResourceRequest CreateNoCorsResourceRequest(
@@ -4071,6 +4402,61 @@ TEST_F(StorageAccessHeadersCorsURLLoaderTest, OmitsOriginWhenStatusIsActive) {
       GetRequest().headers.HasHeader(net::HttpRequestHeaders::kOrigin));
 }
 
+TEST_F(StorageAccessHeadersCorsURLLoaderTest,
+       OmitsOriginWhenRestrictedDespiteGrant) {
+  network_context()->cookie_manager()->BlockThirdPartyCookies(true);
+  base::test::TestFuture<void> future;
+  network_context()->cookie_manager()->SetContentSettings(
+      ContentSettingsType::STORAGE_ACCESS,
+      {
+          ContentSettingPatternSource(
+              ContentSettingsPattern::FromURLToSchemefulSitePattern(kUrl),
+              ContentSettingsPattern::FromURLToSchemefulSitePattern(
+                  kTopFrameOrigin.GetURL()),
+              base::Value(ContentSetting::CONTENT_SETTING_ALLOW),
+              content_settings::ProviderType::kDefaultProvider,
+              /*incognito=*/false),
+      },
+      future.GetCallback());
+  ASSERT_TRUE(future.Wait());
+
+  // Restricted via per-request `trusted_params`.
+  {
+    ResourceRequest request =
+        CreateNoCorsResourceRequest(kUrl, kTopFrameOrigin);
+    request.trusted_params->is_storage_access_potentially_allowed = false;
+
+    ASSERT_EQ(ComputeStorageAccessStatus(request),
+              net::cookie_util::StorageAccessStatus::kNone);
+
+    CreateLoaderAndRunToSuccessfulCompletion(request);
+
+    EXPECT_FALSE(
+        GetRequest().headers.HasHeader(net::HttpRequestHeaders::kOrigin));
+  }
+
+  // Restricted via `URLLoaderFactoryParams`.
+  {
+    ResetFactoryParams factory_params;
+    factory_params.is_trusted = true;
+    factory_params.is_storage_access_potentially_allowed = false;
+    ResetFactory(kInitiator, kRendererProcessId, factory_params);
+
+    ResourceRequest request =
+        CreateNoCorsResourceRequest(kUrl, kTopFrameOrigin);
+
+    ASSERT_EQ(
+        ComputeStorageAccessStatus(
+            request, /*factory_is_storage_access_potentially_allowed=*/false),
+        net::cookie_util::StorageAccessStatus::kNone);
+
+    CreateLoaderAndRunToSuccessfulCompletion(request);
+
+    EXPECT_FALSE(
+        GetRequest().headers.HasHeader(net::HttpRequestHeaders::kOrigin));
+  }
+}
+
 class RedirectCorsURLLoaderTest : public CorsURLLoaderTest,
                                   public testing::WithParamInterface<bool> {
  public:
@@ -4190,10 +4576,9 @@ TEST_P(RedirectCorsURLLoaderTest, UpdateRequestFor303Redirect) {
 
 INSTANTIATE_TEST_SUITE_P(All, RedirectCorsURLLoaderTest, testing::Bool());
 
-TEST_F(CorsURLLoaderTest, SafeRevalidationIgnoresSpoofedIsRevalidating) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kSafeRevalidation);
-
+TEST_F(
+    CorsURLLoaderTest,
+    ConditionalHeaderWithoutRevalidationMetadataRequiresPreflightAndCorsCheck) {
   const GURL origin("https://example.com");
   const GURL url("https://other.example.com/secret");
 
@@ -4203,49 +4588,34 @@ TEST_F(CorsURLLoaderTest, SafeRevalidationIgnoresSpoofedIsRevalidating) {
   request.method = "GET";
   request.url = url;
   request.request_initiator = url::Origin::Create(origin);
-  request.is_revalidating = true;  // Spoofed flag without metadata!
+  request.headers.SetHeader("If-None-Match", "\"spoofed-etag\"");
 
   CreateLoaderAndStart(request);
   RunUntilCreateLoaderAndStartCalled();
 
-  // 304 response without Access-Control-Allow-Origin header
+  // Raw conditional header without structured revalidation metadata is not
+  // safelisted and must trigger a CORS preflight.
+  EXPECT_EQ(1, num_created_loaders());
+  EXPECT_EQ(GetRequest().method, "OPTIONS");
+  EXPECT_EQ(GetRequest().headers.GetHeader("access-control-request-headers"),
+            "if-none-match");
+
+  NotifyLoaderClientOnReceiveResponse(
+      {{"Access-Control-Allow-Origin", "https://example.com"},
+       {"Access-Control-Allow-Headers", "if-none-match"}});
+  RunUntilCreateLoaderAndStartCalled();
+
+  EXPECT_EQ(2, num_created_loaders());
+  EXPECT_EQ(GetRequest().method, "GET");
+
+  // 304 response without Access-Control-Allow-Origin must still fail CORS check
+  // because the request has no structured revalidation metadata.
   NotifyLoaderClientOnReceiveResponse(304, {});
   NotifyLoaderClientOnComplete(net::OK);
   RunUntilComplete();
 
   EXPECT_TRUE(client().has_received_completion());
   EXPECT_EQ(net::ERR_FAILED, client().completion_status().error_code);
-}
-
-TEST_F(CorsURLLoaderTest, SafeRevalidationWithStructuredMetadata) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kSafeRevalidation);
-
-  const GURL origin("https://example.com");
-  const GURL url("https://other.example.com/secret");
-
-  ResourceRequest request;
-  request.mode = mojom::RequestMode::kCors;
-  request.credentials_mode = mojom::CredentialsMode::kOmit;
-  request.method = "GET";
-  request.url = url;
-  request.request_initiator = url::Origin::Create(origin);
-  request.revalidation_etag = "\"my-etag\"";
-
-  CreateLoaderAndStart(request);
-  RunUntilCreateLoaderAndStartCalled();
-
-  EXPECT_TRUE(IsNetworkLoaderStarted());
-  EXPECT_EQ(GetRequest().headers.GetHeader("If-None-Match"), "\"my-etag\"");
-
-  // 304 response without ACAO should pass when safe revalidation metadata is
-  // present
-  NotifyLoaderClientOnReceiveResponse(304, {});
-  NotifyLoaderClientOnComplete(net::OK);
-  RunUntilComplete();
-
-  EXPECT_TRUE(client().has_received_completion());
-  EXPECT_EQ(net::OK, client().completion_status().error_code);
 }
 
 TEST_F(CorsURLLoaderTest, SameOriginCredentialsDroppedOnCrossOriginRedirect) {

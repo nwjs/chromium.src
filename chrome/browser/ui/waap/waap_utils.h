@@ -7,7 +7,9 @@
 
 #include <memory>
 
+#include "base/functional/function_ref.h"
 #include "base/time/time.h"
+#include "build/build_config.h"
 #include "url/gurl.h"
 
 class Profile;
@@ -31,40 +33,48 @@ namespace waap {
 enum class NewWindowCreationSource {
   kUnknown = 0,
   // kBrowserInitiated = 1,  // Deprecated; split into specific sources below.
-  // Created by dragging a tab out of a tab strip into a new window via
-  // `TabDragController`.
+  // Created by dragging tab(s) out of a tab strip into a new window via
+  // `TabDragController` or `TabDragWindowAdapterImpl`.
   kDragToNewWindow = 2,
-  // Created by session restore (`SessionRestoreImpl`) for a window restored
-  // from a saved session.
+  // Created when restoring saved windows or tabs, e.g. `SessionRestoreImpl`
+  // (including `kLastAndUrlsStartupPref` and foreign tab restore),
+  // `BrowserLiveTabContext::Create()` (`TabRestoreService` window restore), or
+  // Ash `BrowserRestoreObserver` opening startup URLs in a new window after a
+  // restore.
   kSessionRestore = 3,
-  // Created via `chrome::OpenEmptyWindow()` or
-  // `chrome::ScopedTabbedBrowserDisplayer`, e.g. keyboard shortcut
-  // (Ctrl/Cmd+N), app menu "New window" / "New Incognito window", macOS Dock
-  // click when no window is visible, or features such as Glic, background mode,
-  // or singleton-tab helpers opening a window when the profile has none. The
-  // window usually starts with a single NTP tab (or initially empty before the
-  // caller adds a tab), though startup tabs may be added during browser
-  // creation when `should_trigger_session_restore` is true.
+  // Created via `chrome::OpenEmptyWindow()`,
+  // `chrome::ScopedTabbedBrowserDisplayer`, or UI/feature helpers opening an
+  // initial window when the profile has none (e.g. keyboard shortcut
+  // Ctrl/Cmd+N, app menu "New window" / "New Incognito window", macOS Dock or
+  // menu bar commands, AppleScript, Glic, Actor, background mode, or settings /
+  // singleton-tab helpers). The window usually starts with a single NTP tab (or
+  // initially empty before the caller adds a tab), though startup tabs may be
+  // added during browser creation when `should_trigger_session_restore` is
+  // true.
   kNewEmptyWindow = 4,
-  // Created by moving existing tab(s) or a tab group into a new window via
-  // `chrome::MoveTabsToNewWindow()` or `chrome::MoveGroupToNewWindow()`, e.g.
-  // from the tab or tab group context menu.
+  // Created by moving existing tab(s) or a tab group into a new window, e.g.
+  // via `chrome::MoveTabsToNewWindow()`, `chrome::MoveGroupToNewWindow()`,
+  // `BrowserTabStripModelDelegate::CreateNewStripWithTabs()`, or workspace /
+  // desk tab-grouping tools.
   kMoveTabsToNewWindow = 5,
-  // Created by a browser launch in
-  // `StartupBrowserCreatorImpl::OpenTabsInBrowser()` (i.e.
-  // `BrowserWindowCreateParams::CreationSource::kStartupCreator`) when no
-  // existing tabbed browser is reused, e.g. an OS/shell shortcut (taskbar,
-  // desktop, Start menu) or `--new-window` handled by an already running
-  // browser process, or opening a window for another profile or Guest mode.
+  // Created by a browser or app launch that opens a new normal browser window,
+  // e.g. `StartupBrowserCreatorImpl::OpenTabsInBrowser()` (OS/shell shortcut or
+  // `--new-window` handled by an already running browser, or opening a window
+  // for another profile or Guest mode), macOS AppleEvent URL launch, launching
+  // a web/extension app configured to open in a browser tab when no tabbed
+  // window exists, or launching a ChromeOS desk template or coral group
+  // (`DesksTemplatesAppLaunchHandler`).
   kLaunch = 6,
   // Created by `SessionRestoreImpl::FinishedTabCreation()` as a fallback when
   // the restored session has no tabbed browser windows. Unlike
   // `kSessionRestore`, this window restores no tabs; it only opens the startup
   // tabs or the NTP.
   kSessionRestoreFallback = 7,
-  // Created during navigation in `Navigate()` (`browser_navigator.cc`) or web
-  // app navigation capturing (`navigation_capturing_process.cc`), e.g. opening
-  // a link in a new window or incognito window
+  // Created during navigation in `Navigate()` (`browser_navigator.cc`), web app
+  // navigation capturing (`navigation_capturing_process.cc`), or navigation
+  // helpers (`ChromeWebContentsHandler`, `OmniboxEverywhereService`, macOS
+  // bookmark menu, Ash `NewTabWithPostData`), e.g. opening a link in a new
+  // window or incognito window
   // (`ui::mojom::WindowOpenDisposition::kNewWindow` / `kOffTheRecord`),
   // Shift+Enter in the omnibox, navigating when no tabbed browser window exists
   // for the profile, or capturing/reparenting a web app navigation into a new
@@ -75,17 +85,28 @@ enum class NewWindowCreationSource {
   // `chrome.runtime.openOptionsPage()`, `OpenTabHelper`, or
   // `ChromeExtensionHostDelegate`.
   kExtension = 9,
-  kMaxValue = kExtension,
+  // Created by test helpers (e.g. `InProcessBrowserTest::AddBlankTabAndShow()`,
+  // `CreateBrowser()`, `CreateIncognitoBrowser()`, `CreateGuestBrowser()`, or
+  // `SyncTest`). Not recorded to `InitialWebUI.NewWindow.*` histograms.
+  kTest = 10,
+  kMaxValue = kTest,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/ui/histograms.xml:CreationSource)
 
-// Result of initial surface synchronization for the WebUI toolbar.
+// Result of initial surface synchronization for the WebUI toolbar. Orders the
+// reload button's first paint against the browser window's first presentation.
+// If the reload button never paints, records whether the window closed or its
+// renderer went away, and whether that happened before or after the browser
+// window's presentation. A paint after the browser window's presentation does
+// not mean the surface sync deadline expired: Viz presents the browser frame as
+// soon as the toolbar surface has any frame, even one that does not show the
+// reload button yet.
 // LINT.IfChange(InitialWebUISurfaceSyncResult)
 enum class InitialWebUISurfaceSyncResult {
-  kReadyWithinDeadline = 0,
-  kDeadlineExceededPaintedLater = 1,
-  kDeadlineExceededClosedBeforePaint = 2,
-  kDeadlineExceededRenderProcessGone = 3,
+  kPaintedByBrowserPresentation = 0,
+  kPaintedAfterBrowserPresentation = 1,
+  kClosedAfterBrowserPresentation = 2,
+  kRenderProcessGoneAfterBrowserPresentation = 3,
   kClosedBeforeBrowserPresentation = 4,
   kRenderProcessGoneBeforeBrowserPresentation = 5,
   kMaxValue = kRenderProcessGoneBeforeBrowserPresentation,
@@ -93,32 +114,67 @@ enum class InitialWebUISurfaceSyncResult {
 // LINT.ThenChange(//tools/metrics/histograms/metadata/ui/enums.xml:InitialWebUISurfaceSyncResult)
 
 // Returns true if the given URL or SecurityPrincipal is for the initial WebUI.
-// This is only relevant on non-Android platforms.
 bool IsForInitialWebUI(const GURL& url);
 bool IsForInitialWebUI(const content::SecurityPrincipal& principal);
 
 class PrewarmHelper {
  public:
-  // Configures the WebContents used for the initial WebUI (e.g. page load
-  // metrics, background color, zoom gestures, and color provider source).
+  // Configures the WebContents used for a non-tab WebUI (e.g. page type, page
+  // load metrics, task manager tag, background color, and zoom gestures).
   // `profile` is the profile of the window showing `web_contents`. When
   // `web_contents` is in TopChromeWebUIProfile, `profile` is first set as its
   // user profile.
   static void ConfigureWebUIContents(content::WebContents* web_contents,
-                                     Profile* profile);
+                                     Profile* profile,
+                                     int task_manager_string_id);
 
+  // Creates the WebContents of the Top Chrome WebUI at `url` in
+  // `contents_profile`, without configuring or navigating it. If `url` is the
+  // initial WebUI URL, the WebContents is created for the initial WebUI (see
+  // `content::WebContents::CreateParams::is_for_initial_webui`), so only a
+  // WebContents created here commits `url` as an initial WebUI navigation.
+  static std::unique_ptr<content::WebContents> CreateWebUIContents(
+      Profile& contents_profile,
+      const GURL& url);
+
+  // Prewarms the WebContents of the Top Chrome WebUI at `url` for a window of
+  // `profile`. Creates the WebContents in
+  // webui::GetProfileForTopChromeWebUIContents() and configures it for
+  // `profile` using ConfigureWebUIContents(). If `pre_navigate` is true, starts
+  // loading `url`; otherwise, only initializes the renderer process.
+  static std::unique_ptr<content::WebContents> PrewarmWebUiContents(
+      Profile* profile,
+      const GURL& url,
+      int task_manager_string_id,
+      bool pre_navigate);
+
+#if !BUILDFLAG(IS_ANDROID)
   // Returns the color provider key that `ConfigureWebUIContents()` gives the
   // WebContents, which the WebUI keeps until it is attached to a window.
   static ui::ColorProviderKey GetColorProviderKey(Profile* profile);
 
-  // Prewarms the WebUI toolbar WebContents for a window of `profile`.
-  // Creates the WebContents and configures it for `profile` using
-  // ConfigureWebUIContents.
-  // If `pre_navigate` is true, starts loading the toolbar URL; otherwise, only
-  // initializes the renderer process.
-  static std::unique_ptr<content::WebContents> PrewarmWebUIContents(
-      Profile* profile,
-      bool pre_navigate);
+  // Prewarms and navigates an unbound WebUI toolbar WebContents in
+  // TopChromeWebUIProfile, seeding its prewarm color provider key from
+  // `template_profile` without binding a user profile. Runs `seed` after
+  // configuring the WebContents and before `LoadURL()`, since
+  // `WebUIRenderFrameCreated()` can run inside `LoadURL()`.
+  static std::unique_ptr<content::WebContents> PrewarmUnboundWebUIContents(
+      Profile& template_profile,
+      base::FunctionRef<void(content::WebContents&)> seed);
+
+  // Binds an unbound `web_contents` in TopChromeWebUIProfile to `profile`: sets
+  // its user profile, creates `PrefsTabHelper` and syncs renderer prefs,
+  // switches the prewarm color provider source only when `profile`'s key
+  // differs from the current prewarm source's key, and recomputes
+  // WebPreferences. Returns whether the color provider key changed.
+  static bool BindUserProfile(content::WebContents& web_contents,
+                              Profile& profile);
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+ private:
+  static void ConfigureCommonWebUiContents(content::WebContents* web_contents,
+                                           int task_manager_string_id,
+                                           bool create_prefs_tab_helper);
 };
 
 }  // namespace waap

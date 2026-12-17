@@ -50,6 +50,7 @@
 #include "third_party/blink/public/platform/web_security_origin.h"
 #include "third_party/blink/public/platform/web_worker_fetch_context.h"
 #include "third_party/blink/renderer/core/dom/document.h"
+#include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/frame/frame.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -66,6 +67,7 @@
 #include "third_party/blink/renderer/core/workers/worker_settings.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+#include "third_party/blink/renderer/platform/loader/fetch/https_state_features.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher_properties.h"
 #include "third_party/blink/renderer/platform/loader/mixed_content.h"
 #include "third_party/blink/renderer/platform/network/network_utils.h"
@@ -344,8 +346,21 @@ bool MixedContentChecker::IsMixedContent(
     case HttpsState::kNone:
       return false;
 
-    case HttpsState::kModern:
+    case HttpsState::kModern: {
+      // Opaque origins serialize as "null" in blob: URLs ("blob:null/<uuid>"),
+      // causing IsUrlPotentiallyTrustworthy() to return false because GURL
+      // cannot inspect Blink's blob origin map. Treat blob: URLs created by
+      // the same opaque origin as not mixed content.
+      const SecurityOrigin* security_origin = settings.GetSecurityOrigin();
+      if (url.ProtocolIs("blob") && security_origin &&
+          security_origin->IsOpaque() &&
+          !security_origin->IsGrantedUniversalAccess() &&
+          security_origin->CanRequest(url) &&
+          base::FeatureList::IsEnabled(kHttpsStateFromPrecursorOrigin)) {
+        return false;
+      }
       return IsInsecureUrl(url);
+    }
   }
 }
 
@@ -671,6 +686,18 @@ bool MixedContentChecker::ShouldBlockFetch(
   return !allowed;
 }
 
+namespace {
+
+void CountSharedWorkerMixedContentUsage(
+    WorkerFetchContext& worker_fetch_context) {
+  if (auto* execution_context = worker_fetch_context.GetExecutionContext();
+      execution_context && execution_context->IsSharedWorkerGlobalScope()) {
+    worker_fetch_context.CountUsage(WebFeature::kMixedContentInSharedWorker);
+  }
+}
+
+}  // namespace
+
 // static
 bool MixedContentChecker::ShouldBlockFetchOnWorker(
     WorkerFetchContext& worker_fetch_context,
@@ -726,6 +753,7 @@ bool MixedContentChecker::ShouldBlockFetchOnWorker(
                                         InsecureContentOrigin::kCurrentFrame);
       worker_fetch_context.CountUsage(
           WebFeature::kMixedContentBlockableAllowed);
+      CountSharedWorkerMixedContentUsage(worker_fetch_context);
     }
   }
 
@@ -832,6 +860,10 @@ bool MixedContentChecker::IsWebSocketAllowed(
   bool allowed =
       IsWebSocketAllowedInWorker(worker_fetch_context, settings, url);
   allowed = worker_fetch_context.AllowRunningInsecureContent(allowed, url);
+
+  if (allowed && !IsWebSocketLNAAllowed(target_address_space, url)) {
+    CountSharedWorkerMixedContentUsage(worker_fetch_context);
+  }
 
   if (!allowed && IsWebSocketLNAAllowed(target_address_space, url)) {
     allowed = true;

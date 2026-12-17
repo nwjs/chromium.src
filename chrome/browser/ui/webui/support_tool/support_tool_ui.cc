@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/check_deref.h"
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
@@ -25,7 +26,6 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/account_preview_data_service_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
-#include "chrome/browser/signin/signin_ui_util.h"
 #include "chrome/browser/support_tool/data_collection_module.pb.h"
 #include "chrome/browser/support_tool/data_collector.h"
 #include "chrome/browser/support_tool/support_tool_handler.h"
@@ -39,6 +39,7 @@
 #include "chrome/grit/support_tool_resources_map.h"
 #include "components/feedback/redaction_tool/pii_types.h"
 #include "components/policy/core/common/management/management_service.h"
+#include "components/signin/core/browser/account_preview_data_service.h"
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "content/public/browser/web_contents.h"
@@ -166,7 +167,7 @@ class SupportToolMessageHandler : public content::WebUIMessageHandler,
 
   void OnDataExportDone(base::FilePath path, std::set<SupportToolError> errors);
 
-  std::set<redaction::PIIType> selected_pii_to_keep_;
+  redaction::PIITypeSet selected_pii_to_keep_;
   base::FilePath data_path_;
   std::unique_ptr<SupportToolHandler> handler_;
   scoped_refptr<ui::SelectFileDialog> select_file_dialog_;
@@ -236,10 +237,10 @@ base::ListValue SupportToolMessageHandler::GetAccountsList() {
 
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(profile);
-  for (const auto& account : signin_ui_util::GetOrderedAccountsForDisplay(
-           identity_manager,
+  for (const auto& account : signin::GetOrderedAccountsForDisplay(
+           CHECK_DEREF(identity_manager),
            AccountPreviewDataServiceFactory::GetForProfile(profile),
-           /*restrict_to_accounts_eligible_for_signin=*/false)) {
+           /*local_state=*/nullptr)) {
     if (!account.IsEmpty()) {
       account_list.Append(account.GetEmail());
     }
@@ -386,7 +387,7 @@ void SupportToolMessageHandler::FileSelected(const ui::SelectedFileInfo& file,
 }
 
 void SupportToolMessageHandler::FileSelectionCanceled() {
-  selected_pii_to_keep_.clear();
+  selected_pii_to_keep_.Clear();
   select_file_dialog_.reset();
 }
 

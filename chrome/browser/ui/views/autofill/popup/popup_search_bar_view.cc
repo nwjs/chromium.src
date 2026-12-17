@@ -8,9 +8,7 @@
 #include <string>
 
 #include "base/functional/bind.h"
-#include "base/rand_util.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
-#include "components/omnibox/browser/vector_icons.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h"
 #include "ui/base/interaction/element_identifier.h"
@@ -26,7 +24,6 @@
 #include "ui/views/controls/highlight_path_generator.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/textfield/textfield.h"
-#include "ui/views/controls/throbber.h"
 #include "ui/views/layout/flex_layout.h"
 #include "ui/views/metadata/view_factory.h"
 #include "ui/views/view.h"
@@ -40,12 +37,8 @@ class SearchBarTextfield : public views::Textfield {
   METADATA_HEADER(SearchBarTextfield, views::Textfield)
  public:
   SearchBarTextfield(const std::u16string& placeholder,
-                     const std::u16string& initial_value,
                      views::TextfieldController* controller) {
     SetPlaceholderText(placeholder);
-    if (!initial_value.empty()) {
-      SetText(initial_value);
-    }
     SetAccessibleName(placeholder);
     SetController(controller);
     SetBorder(nullptr);
@@ -75,8 +68,7 @@ class SearchBarClearButton : public views::ImageButton {
   METADATA_HEADER(SearchBarClearButton, views::ImageButton)
  public:
   SearchBarClearButton(PressedCallback callback,
-                       PopupSearchBarView* search_bar_view,
-                       bool visible)
+                       PopupSearchBarView* search_bar_view)
       : views::ImageButton(std::move(callback)),
         search_bar_view_(*search_bar_view) {
     views::ConfigureVectorImageButton(this);
@@ -91,7 +83,7 @@ class SearchBarClearButton : public views::ImageButton {
         IDS_AUTOFILL_POPUP_SEARCH_BAR_CLEAR_SEARCH_BUTTON_A11Y_NAME));
     SetFocusBehavior(FocusBehavior::ALWAYS);
     views::InstallCircleHighlightPathGenerator(this);
-    SetVisible(visible);
+    SetVisible(false);
   }
 
   ~SearchBarClearButton() override = default;
@@ -119,17 +111,10 @@ END_METADATA
 
 }  // namespace
 
-PopupSearchBarView::PopupSearchBarView(
-    const std::u16string& placeholder,
-    const std::u16string& initial_value,
-    std::vector<std::u16string> rotating_placeholders,
-    Delegate& delegate,
-    bool show_search_icon_sparkle,
-    base::TimeDelta debounce_delay)
-    : delegate_(delegate),
-      debounce_delay_(debounce_delay),
-      placeholder_(placeholder),
-      rotating_placeholders_(std::move(rotating_placeholders)) {
+PopupSearchBarView::PopupSearchBarView(const std::u16string& placeholder,
+                                       Delegate& delegate,
+                                       base::TimeDelta debounce_delay)
+    : delegate_(delegate), debounce_delay_(debounce_delay) {
   ChromeLayoutProvider* layout_provider = ChromeLayoutProvider::Get();
 
   SetLayoutManager(std::make_unique<views::FlexLayout>())
@@ -144,22 +129,15 @@ PopupSearchBarView::PopupSearchBarView(
   int icon_size = layout_provider->GetDistanceMetric(
       views::DISTANCE_BUBBLE_HEADER_VECTOR_ICON_SIZE);
 
-  const gfx::VectorIcon* icon = nullptr;
-  if (show_search_icon_sparkle) {
-    icon = &omnibox::kSearchSparkIcon;
-  } else {
-    icon = features::IsRoundedIconsEnabled()
-               ? &vector_icons::kSearchIcon
-               : &vector_icons::kSearchChromeRefreshOldIcon;
-  }
+  const gfx::VectorIcon& icon = features::IsRoundedIconsEnabled()
+                                    ? vector_icons::kSearchIcon
+                                    : vector_icons::kSearchChromeRefreshOldIcon;
 
-  search_icon_ = AddChildView(std::make_unique<views::ImageView>(
-      ui::ImageModel::FromVectorIcon(*icon, ui::kColorIcon, icon_size)));
-  throbber_ = AddChildView(std::make_unique<views::Throbber>(icon_size));
-  SetLoading(false);
+  AddChildView(std::make_unique<views::ImageView>(
+      ui::ImageModel::FromVectorIcon(icon, ui::kColorIcon, icon_size)));
 
-  input_ = AddChildView(
-      std::make_unique<SearchBarTextfield>(placeholder, initial_value, this));
+  input_ =
+      AddChildView(std::make_unique<SearchBarTextfield>(placeholder, this));
 
   input_changed_subscription_ =
       input_->AddTextChangedCallback(base::BindRepeating(
@@ -171,12 +149,7 @@ PopupSearchBarView::PopupSearchBarView(
   clear_ = AddChildView(std::make_unique<SearchBarClearButton>(
       base::BindRepeating(&PopupSearchBarView::OnClearPressed,
                           base::Unretained(this)),
-      this,
-      /*visible=*/!initial_value.empty()));
-
-  if (initial_value.empty()) {
-    StartPlaceholderRotation();
-  }
+      this));
 }
 
 void PopupSearchBarView::AddedToWidget() {
@@ -236,16 +209,6 @@ bool PopupSearchBarView::HandleKeyEvent(views::Textfield* sender,
   return HandleKeyPressed(sender, key_event);
 }
 
-void PopupSearchBarView::SetLoading(bool is_loading) {
-  search_icon_->SetVisible(!is_loading);
-  throbber_->SetVisible(is_loading);
-  if (is_loading) {
-    throbber_->Start();
-  } else {
-    throbber_->Stop();
-  }
-}
-
 void PopupSearchBarView::Focus() {
   input_->RequestFocus();
 }
@@ -256,10 +219,6 @@ std::u16string PopupSearchBarView::GetText() const {
 
 void PopupSearchBarView::SetInputTextForTesting(const std::u16string& text) {
   input_->SetText(text);
-}
-
-std::u16string_view PopupSearchBarView::GetPlaceholderTextForTesting() const {
-  return input_->GetPlaceholderText();
 }
 
 gfx::Point PopupSearchBarView::GetClearButtonScreenCenterPointForTesting()
@@ -279,11 +238,6 @@ void PopupSearchBarView::OnInputChanged() {
   if (empty && clear_->HasFocus()) {
     input_->RequestFocus();
   }
-  if (empty) {
-    StartPlaceholderRotation();
-  } else {
-    StopPlaceholderRotation();
-  }
   input_change_notification_timer_.Start(
       FROM_HERE, debounce_delay_,
       // `delegate_` is expected to outlive `this`, the timer will either be
@@ -295,37 +249,6 @@ void PopupSearchBarView::OnInputChanged() {
 void PopupSearchBarView::OnClearPressed() {
   input_->SetText({});
   input_->RequestFocus();
-}
-
-void PopupSearchBarView::StartPlaceholderRotation() {
-  if (rotating_placeholders_.empty() ||
-      placeholder_rotation_timer_.IsRunning()) {
-    return;
-  }
-  next_rotating_placeholder_index_ =
-      base::RandGenerator(rotating_placeholders_.size());
-  placeholder_rotation_timer_.Start(
-      FROM_HERE, kPlaceholderRotationInterval,
-      // `this` owns the timer, so the callback never runs after `this` is
-      // destroyed.
-      base::BindRepeating(
-          [](PopupSearchBarView* self) {
-            self->input_->SetPlaceholderText(
-                self->rotating_placeholders_
-                    [self->next_rotating_placeholder_index_]);
-            self->next_rotating_placeholder_index_ =
-                (self->next_rotating_placeholder_index_ + 1) %
-                self->rotating_placeholders_.size();
-          },
-          base::Unretained(this)));
-}
-
-void PopupSearchBarView::StopPlaceholderRotation() {
-  if (!placeholder_rotation_timer_.IsRunning()) {
-    return;
-  }
-  input_->SetPlaceholderText(placeholder_);
-  placeholder_rotation_timer_.Stop();
 }
 
 BEGIN_METADATA(PopupSearchBarView)

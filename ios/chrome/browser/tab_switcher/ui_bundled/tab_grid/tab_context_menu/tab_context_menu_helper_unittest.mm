@@ -25,25 +25,15 @@
 
 namespace {
 
-// Creates a BrowserList for the given profile.
-std::unique_ptr<KeyedService> BuildBrowserList(ProfileIOS* profile) {
-  return std::make_unique<BrowserList>();
-}
-
 // Test fixture for TabContextMenuHelper.
 class TabContextMenuHelperTest : public PlatformTest {
  public:
   TabContextMenuHelperTest() {
     TestProfileIOS::Builder builder;
-    builder.AddTestingFactory(BrowserListFactory::GetInstance(),
-                              base::BindRepeating(&BuildBrowserList));
     builder.AddTestingFactory(
         SendTabToSelfSyncServiceFactory::GetInstance(),
-        base::BindRepeating(
-            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
-              return std::make_unique<
-                  send_tab_to_self::StubSendTabToSelfSyncService>();
-            }));
+        base::BindOnce(
+            &std::make_unique<send_tab_to_self::StubSendTabToSelfSyncService>));
     profile_ = std::move(builder).Build();
 
     browser_ = std::make_unique<TestBrowser>(profile_.get());

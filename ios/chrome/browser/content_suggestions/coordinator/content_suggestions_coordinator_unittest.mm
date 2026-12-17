@@ -4,7 +4,9 @@
 
 #import "ios/chrome/browser/content_suggestions/coordinator/content_suggestions_coordinator.h"
 
+#import "base/apple/foundation_util.h"
 #import "base/memory/raw_ptr.h"
+#import "base/test/ios/wait_util.h"
 #import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/test/test_future.h"
@@ -24,9 +26,12 @@
 #import "ios/chrome/browser/content_suggestions/most_visited_tiles/ui/most_visited_tiles_collection_view.h"
 #import "ios/chrome/browser/content_suggestions/most_visited_tiles/ui/most_visited_tiles_config.h"
 #import "ios/chrome/browser/content_suggestions/public/content_suggestions_constants.h"
+#import "ios/chrome/browser/content_suggestions/set_up_list/ui/set_up_list_show_more_view_controller.h"
+#import "ios/chrome/browser/content_suggestions/set_up_list/ui/set_up_list_tap_delegate.h"
 #import "ios/chrome/browser/content_suggestions/tips/coordinator/tips_magic_stack_mediator.h"
 #import "ios/chrome/browser/content_suggestions/tips/coordinator/tips_ntp_customization_coordinator.h"
 #import "ios/chrome/browser/content_suggestions/tips/model/tips_metrics.h"
+#import "ios/chrome/browser/content_suggestions/ui/content_suggestions_commands.h"
 #import "ios/chrome/browser/content_suggestions/ui/content_suggestions_view_controller.h"
 #import "ios/chrome/browser/content_suggestions/ui/content_suggestions_view_controller_audience.h"
 #import "ios/chrome/browser/default_browser/model/utils_test_support.h"
@@ -69,20 +74,21 @@
 
 namespace {
 
+constexpr char kNTPCustomizationTipInteractedPref[] =
+    "ephemeral_pref_interacted.ntp_customization_ephemeral_module_interacted";
+
 constexpr char kPriceTrackingPromoCounterPref[] =
     "ephemeral_pref_counter.price_tracking_promo_counter";
-
-std::unique_ptr<KeyedService> BuildFeatureEngagementMockTracker(
-    ProfileIOS* profile) {
-  return std::make_unique<feature_engagement::test::MockTracker>();
-}
 
 }  // namespace
 
 @interface ContentSuggestionsCoordinator (Testing) <
+    ContentSuggestionsCommands,
     ContentSuggestionsViewControllerAudience,
     MagicStackModuleContainerDelegate,
-    TipsNTPCustomizationCoordinatorDelegate>
+    SetUpListTapDelegate,
+    TipsNTPCustomizationCoordinatorDelegate,
+    UIAdaptivePresentationControllerDelegate>
 - (void)logEphemeralCardVisibility:(ContentSuggestionsModuleType)card;
 - (void)logTopModuleImpressionForType:(ContentSuggestionsModuleType)moduleType;
 @end
@@ -91,16 +97,23 @@ std::unique_ptr<KeyedService> BuildFeatureEngagementMockTracker(
 class ContentSuggestionsCoordinatorTest : public PlatformTest {
  public:
   void SetUp() override {
-    scoped_feature_list_.InitWithFeatures(
-        {segmentation_platform::features::kMagicStackNTPThemeTipIos,
-         segmentation_platform::features::kMagicStackTipsNotificationTipIos},
-        {});
+    // Tips must be enabled before the profile is built: the Home card registry
+    // only registers cards enabled at its creation.
+    scoped_feature_list_.InitWithFeaturesAndParameters(
+        {{segmentation_platform::features::kMagicStackNTPThemeTipIos, {}},
+         {segmentation_platform::features::kMagicStackTipsNotificationTipIos,
+          {}},
+         {segmentation_platform::features::kMagicStackNTPCustomizationTipIos,
+          {{segmentation_platform::features::
+                kMagicStackNTPCustomizationTipIosActionableParam,
+            IsNTPCustomizationTipActionable() ? "true" : "false"}}}},
+        /*disabled_features=*/{});
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
         AuthenticationServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateMockSyncService));
+                              base::BindOnce(&CreateMockSyncService));
     builder.AddTestingFactory(
         segmentation_platform::SegmentationPlatformServiceFactory::
             GetInstance(),
@@ -114,16 +127,14 @@ class ContentSuggestionsCoordinatorTest : public PlatformTest {
         ReadingListModelTestingFactoryWithFakeStorage({}));
     builder.AddTestingFactory(
         feature_engagement::TrackerFactory::GetInstance(),
-        base::BindRepeating(&BuildFeatureEngagementMockTracker));
+        base::BindOnce(
+            &std::make_unique<feature_engagement::test::MockTracker>));
     builder.AddTestingFactory(
         IOSChromeLargeIconServiceFactory::GetInstance(),
         IOSChromeLargeIconServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(
         commerce::ShoppingServiceFactory::GetInstance(),
-        base::BindRepeating(
-            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
-              return commerce::MockShoppingService::Build();
-            }));
+        base::BindOnce(&commerce::MockShoppingService::Build));
     builder.AddTestingFactory(ios::BookmarkModelFactory::GetInstance(),
                               ios::BookmarkModelFactory::GetDefaultFactory());
     builder.AddTestingFactory(ios::HistoryServiceFactory::GetInstance(),
@@ -160,6 +171,9 @@ class ContentSuggestionsCoordinatorTest : public PlatformTest {
   }
 
  protected:
+  // Returns whether the NTP customization tip uses the actionable variation.
+  virtual bool IsNTPCustomizationTipActionable() const { return true; }
+
   web::WebTaskEnvironment task_environment_;
   base::test::ScopedFeatureList scoped_feature_list_;
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
@@ -374,7 +388,8 @@ TEST_F(ContentSuggestionsCoordinatorTest,
 }
 
 // Tests that `-tipsNTPCustomizationCoordinator:didFinishWithAccept:` logs
-// `kTipsNTPCustomizationPromoActionHistogram` for both accept and cancel.
+// `kTipsNTPCustomizationPromoActionHistogram` and marks the tip as interacted
+// for both accept and cancel.
 TEST_F(ContentSuggestionsCoordinatorTest,
        TestTipsNTPCustomizationCoordinatorLogsPromoAction) {
   base::HistogramTester histogram_tester;
@@ -387,12 +402,54 @@ TEST_F(ContentSuggestionsCoordinatorTest,
   histogram_tester.ExpectBucketCount(
       kTipsNTPCustomizationPromoActionHistogram,
       IOSTipsNTPCustomizationPromoAction::kAccepted, 1);
+  EXPECT_TRUE(
+      profile_->GetPrefs()->GetBoolean(kNTPCustomizationTipInteractedPref));
 
+  profile_->GetPrefs()->SetBoolean(kNTPCustomizationTipInteractedPref, false);
   [coordinator_ tipsNTPCustomizationCoordinator:nil didFinishWithAccept:NO];
   histogram_tester.ExpectBucketCount(
       kTipsNTPCustomizationPromoActionHistogram,
       IOSTipsNTPCustomizationPromoAction::kCancelled, 1);
+  EXPECT_TRUE(
+      profile_->GetPrefs()->GetBoolean(kNTPCustomizationTipInteractedPref));
   EXPECT_OCMOCK_VERIFY(mockDelegate);
+}
+
+// Tests that the actionable NTP customization tip logs the tap metrics when
+// selected, but is marked as interacted only when its promo finishes.
+TEST_F(ContentSuggestionsCoordinatorTest,
+       TestNTPCustomizationTipInteractionDeferredUntilPromoFinished) {
+  base::HistogramTester histogram_tester;
+  OCMExpect([coordinator_.NTPActionsDelegate tipsOpened]);
+  [coordinator_
+      didSelectTip:segmentation_platform::TipIdentifier::kNTPCustomization];
+  histogram_tester.ExpectUniqueSample(
+      kTipsMagicStackModuleTappedTypeHistogram,
+      segmentation_platform::TipIdentifier::kNTPCustomization, 1);
+  EXPECT_OCMOCK_VERIFY((id)coordinator_.NTPActionsDelegate);
+  EXPECT_FALSE(
+      profile_->GetPrefs()->GetBoolean(kNTPCustomizationTipInteractedPref));
+
+  [coordinator_ tipsNTPCustomizationCoordinator:nil didFinishWithAccept:NO];
+  EXPECT_TRUE(
+      profile_->GetPrefs()->GetBoolean(kNTPCustomizationTipInteractedPref));
+}
+
+// Test fixture with the NTP customization tip configured as non-actionable.
+class ContentSuggestionsCoordinatorNonActionableNTPCustomizationTest
+    : public ContentSuggestionsCoordinatorTest {
+ protected:
+  bool IsNTPCustomizationTipActionable() const override { return false; }
+};
+
+// Tests that the non-actionable NTP customization tip, which opens the
+// customization menu directly, is marked as interacted when selected.
+TEST_F(ContentSuggestionsCoordinatorNonActionableNTPCustomizationTest,
+       TestNonActionableNTPCustomizationTipMarkedInteractedOnSelection) {
+  [coordinator_
+      didSelectTip:segmentation_platform::TipIdentifier::kNTPCustomization];
+  EXPECT_TRUE(
+      profile_->GetPrefs()->GetBoolean(kNTPCustomizationTipInteractedPref));
 }
 
 // Tests that changing the content size of MostVisitedTilesCollectionView
@@ -429,4 +486,112 @@ TEST_F(ContentSuggestionsCoordinatorTest,
 
   EXPECT_TRUE(updated_future.Wait());
   EXPECT_OCMOCK_VERIFY(mockDelegate);
+}
+
+// Tests that `SetUpListShowMoreViewController` does not strongly retain its
+// `tapDelegate`.
+TEST_F(ContentSuggestionsCoordinatorTest,
+       TestSetUpListShowMoreViewControllerDoesNotRetainTapDelegate) {
+  SetUpListShowMoreViewController* show_more_vc =
+      [[SetUpListShowMoreViewController alloc] initWithItems:@[]];
+
+  __weak id<SetUpListTapDelegate> weak_delegate = nil;
+  @autoreleasepool {
+    id<SetUpListTapDelegate> delegate =
+        OCMProtocolMock(@protocol(SetUpListTapDelegate));
+    show_more_vc.tapDelegate = delegate;
+    weak_delegate = delegate;
+    EXPECT_EQ(delegate, show_more_vc.tapDelegate);
+  }
+
+  EXPECT_EQ(nil, weak_delegate);
+  EXPECT_EQ(nil, show_more_vc.tapDelegate);
+}
+
+// Tests that swiping to dismiss the Set Up List 'See More' sheet releases the
+// view controller.
+TEST_F(ContentSuggestionsCoordinatorTest,
+       TestSetUpListSeeMoreSheetSwipeDismissReleasesViewController) {
+  scoped_key_window_.Get().rootViewController =
+      coordinator_.magicStackCollectionView;
+
+  __weak SetUpListShowMoreViewController* weak_show_more_vc = nil;
+  @autoreleasepool {
+    [coordinator_ showSetUpListSeeMoreMenuExpanded:NO];
+
+    UINavigationController* nav_controller =
+        base::apple::ObjCCastStrict<UINavigationController>(
+            coordinator_.magicStackCollectionView.presentedViewController);
+    ASSERT_TRUE(nav_controller);
+    EXPECT_EQ(coordinator_, nav_controller.presentationController.delegate);
+
+    SetUpListShowMoreViewController* show_more_vc =
+        base::apple::ObjCCastStrict<SetUpListShowMoreViewController>(
+            nav_controller.topViewController);
+    ASSERT_TRUE(show_more_vc);
+    EXPECT_EQ(coordinator_, show_more_vc.tapDelegate);
+    weak_show_more_vc = show_more_vc;
+
+    ASSERT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+        base::test::ios::kWaitForUIElementTimeout, ^{
+          return !nav_controller.isBeingPresented;
+        }));
+
+    // Simulate swipe-to-dismiss by detaching the presented controller and
+    // invoking the adaptive presentation delegate callback.
+    UIPresentationController* presentation_controller =
+        nav_controller.presentationController;
+    [coordinator_.magicStackCollectionView dismissViewControllerAnimated:NO
+                                                              completion:nil];
+    [coordinator_ presentationControllerDidDismiss:presentation_controller];
+  }
+
+  EXPECT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+      base::test::ios::kWaitForUIElementTimeout, ^{
+        return weak_show_more_vc == nil;
+      }));
+  scoped_key_window_.Get().rootViewController = nil;
+}
+
+// Tests that stopping the coordinator while the Set Up List 'See More' sheet is
+// presented dismisses the sheet and releases both the sheet and coordinator.
+TEST_F(ContentSuggestionsCoordinatorTest,
+       TestSetUpListSeeMoreSheetDismissedOnStop) {
+  scoped_key_window_.Get().rootViewController =
+      coordinator_.magicStackCollectionView;
+
+  __weak SetUpListShowMoreViewController* weak_show_more_vc = nil;
+  __weak ContentSuggestionsCoordinator* weak_coordinator = coordinator_;
+  @autoreleasepool {
+    [coordinator_ showSetUpListSeeMoreMenuExpanded:NO];
+
+    UINavigationController* nav_controller =
+        base::apple::ObjCCastStrict<UINavigationController>(
+            coordinator_.magicStackCollectionView.presentedViewController);
+    ASSERT_TRUE(nav_controller);
+    weak_show_more_vc =
+        base::apple::ObjCCastStrict<SetUpListShowMoreViewController>(
+            nav_controller.topViewController);
+    ASSERT_TRUE(weak_show_more_vc);
+
+    ASSERT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+        base::test::ios::kWaitForUIElementTimeout, ^{
+          return !nav_controller.isBeingPresented;
+        }));
+
+    [coordinator_ stop];
+    EXPECT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+        base::test::ios::kWaitForUIElementTimeout, ^{
+          return coordinator_.magicStackCollectionView
+                     .presentedViewController == nil;
+        }));
+
+    scoped_key_window_.Get().rootViewController = nil;
+    coordinator_ = nil;
+  }
+
+  EXPECT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+      base::test::ios::kWaitForUIElementTimeout, ^{
+        return weak_show_more_vc == nil && weak_coordinator == nil;
+      }));
 }

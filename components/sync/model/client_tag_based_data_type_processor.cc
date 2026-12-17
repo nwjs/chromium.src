@@ -292,10 +292,6 @@ void ClientTagBasedDataTypeProcessor::ConnectIfReady() {
 
   if (entity_tracker_) {
     activation_response->data_type_state = entity_tracker_->data_type_state();
-    // Safe to call synchronously even when `ConnectIfReady()` is reached from
-    // `ModelReadyToSync()`: `AttachmentUploader` guarantees that its callbacks
-    // are never invoked synchronously, so this never re-enters `bridge_`.
-    StartOrResumePendingAttachmentUploads();
   }
 
   CHECK_EQ(activation_response->data_type_state.cache_guid(),
@@ -507,7 +503,13 @@ void ClientTagBasedDataTypeProcessor::ConnectSync(
 
   worker_ = std::move(worker);
 
-  StartOrResumePendingAttachmentUploads();
+  if (entity_tracker_ && activation_request_.attachment_uploader) {
+    for (ProcessorEntity* entity :
+         entity_tracker_->GetEntitiesWithPendingAttachmentUploads()) {
+      StartOrResumeAttachmentUpload(*entity);
+    }
+  }
+
   NudgeForCommitIfNeeded();
 }
 
@@ -1415,13 +1417,6 @@ bool ClientTagBasedDataTypeProcessor::IsModelReadyToSyncForTest() const {
   return model_ready_to_sync_;
 }
 
-void ClientTagBasedDataTypeProcessor::SetAttachmentUploaderForTest(
-    std::unique_ptr<AttachmentUploader> attachment_uploader) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  attachment_uploader_ = std::move(attachment_uploader);
-  StartOrResumePendingAttachmentUploads();
-}
-
 void ClientTagBasedDataTypeProcessor::ExpireAllEntries(
     MetadataChangeList* metadata_changes) {
   CHECK(metadata_changes);
@@ -1938,27 +1933,13 @@ void ClientTagBasedDataTypeProcessor::
   }
 }
 
-void ClientTagBasedDataTypeProcessor::StartOrResumePendingAttachmentUploads() {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (model_error_.has_value() || !entity_tracker_ || !attachment_uploader_) {
-    return;
-  }
-
-  for (ProcessorEntity* entity :
-       entity_tracker_->GetEntitiesWithPendingAttachmentUploads()) {
-    if (!entity->HasAttachmentUploadInProgress()) {
-      StartOrResumeAttachmentUpload(*entity);
-    }
-  }
-}
-
 void ClientTagBasedDataTypeProcessor::StartOrResumeAttachmentUpload(
     ProcessorEntity& entity) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(entity.HasPendingAttachmentUpload());
   CHECK(!entity.HasAttachmentUploadInProgress());
   CHECK(!entity.storage_key().empty());
-  if (!attachment_uploader_) {
+  if (!IsConnected() || !activation_request_.attachment_uploader) {
     return;
   }
 
@@ -1984,12 +1965,14 @@ void ClientTagBasedDataTypeProcessor::StartOrResumeAttachmentUpload(
     AttachmentUploader::UploadUrlCallback upload_url_callback = base::BindOnce(
         &ClientTagBasedDataTypeProcessor::OnAttachmentUploadResumeUrlReceived,
         weak_ptr_factory_for_controller_.GetWeakPtr(), storage_key);
-    abort_attachment_upload_callback = attachment_uploader_->StartUpload(
-        file_path, std::move(upload_url_callback),
-        std::move(completion_callback));
+    abort_attachment_upload_callback =
+        activation_request_.attachment_uploader->StartUpload(
+            file_path, std::move(upload_url_callback),
+            std::move(completion_callback));
   } else {
-    abort_attachment_upload_callback = attachment_uploader_->ResumeUpload(
-        file_path, existing_upload_url, std::move(completion_callback));
+    abort_attachment_upload_callback =
+        activation_request_.attachment_uploader->ResumeUpload(
+            file_path, existing_upload_url, std::move(completion_callback));
   }
 
   entity.RecordAttachmentUploadStarted(

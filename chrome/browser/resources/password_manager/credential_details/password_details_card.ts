@@ -12,7 +12,6 @@ import './credential_note.js';
 import '../dialogs/edit_password_dialog.js';
 import '../dialogs/multi_store_delete_password_dialog.js';
 import '../sharing/share_password_flow.js';
-import '../sharing/metrics_utils.js';
 
 import {PrefServiceObserverMixinLit} from '/shared/settings/prefs2/pref_service_observer_mixin_lit.js';
 import {HelpBubbleMixinLit} from 'chrome://resources/cr_components/help_bubble/help_bubble_mixin_lit.js';
@@ -28,11 +27,11 @@ import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
 import type {PasswordsMovedEvent, ValueCopiedEvent} from '../password_manager_app.js';
-import {PasswordManagerImpl, PasswordViewPageInteractions} from '../password_manager_proxy.js';
+import {createEmptyPasswordUiEntry, PasswordManagerImpl, PasswordViewPageInteractions} from '../password_manager_proxy.js';
 import {Page, Router} from '../router.js';
 import {MoveToAccountStoreTrigger, PasswordSharingActions, recordMoveToAccountStoreAccepted, recordPasswordSharingInteraction} from '../sharing/metrics_utils.js';
-import {ShowPasswordMixinLit} from '../show_password_mixin_lit.js';
-import {UserUtilMixinLit} from '../user_utils_mixin_lit.js';
+import {ShowPasswordMixin} from '../show_password_mixin.js';
+import {UserUtilMixin} from '../user_utils_mixin.js';
 
 import type {CredentialFieldElement} from './credential_field.js';
 import type {CredentialNoteElement} from './credential_note.js';
@@ -70,7 +69,7 @@ export interface PasswordDetailsCardElement {
 
 const PasswordDetailsCardElementBase =
     PrefServiceObserverMixinLit(HelpBubbleMixinLit(
-        UserUtilMixinLit(ShowPasswordMixinLit(I18nMixinLit(CrLitElement)))));
+        UserUtilMixin(ShowPasswordMixin(I18nMixinLit(CrLitElement)))));
 
 export class PasswordDetailsCardElement extends PasswordDetailsCardElementBase {
   static get is() {
@@ -100,9 +99,10 @@ export class PasswordDetailsCardElement extends PasswordDetailsCardElementBase {
     };
   }
 
-  accessor password: chrome.passwordsPrivate.PasswordUiEntry;
-  accessor groupName: string;
-  accessor iconUrl: string;
+  accessor password: chrome.passwordsPrivate.PasswordUiEntry =
+      createEmptyPasswordUiEntry();
+  accessor groupName: string = '';
+  accessor iconUrl: string = '';
   accessor isUsingAccountStore: boolean = false;
   /* This is set by the parent element, to only show help buble on the first
    * card on the page. */
@@ -263,10 +263,12 @@ export class PasswordDetailsCardElement extends PasswordDetailsCardElementBase {
         'movePasswordsToAccountDetailsCardSubtitle', this.accountEmail);
   }
 
+  // <if expr="_google_chrome">
   private computeShowShareButton_(): boolean {
     return !this.isFederated_() &&
         (this.isSyncingPasswords || this.isAccountStoreUser);
   }
+  // </if>
 
   private getCredentialTypeString_(): string {
     return this.isFederated_() ? this.i18n(

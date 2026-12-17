@@ -11,7 +11,9 @@
 #include <optional>
 #include <utility>
 
+#include "ash/constants/ash_features.h"
 #include "ash/public/cpp/ime_controller.h"
+#include "base/check.h"
 #include "base/compiler_specific.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -21,8 +23,10 @@
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "build/branding_buildflags.h"
 #include "chrome/browser/ash/input_method/mock_candidate_window_controller.h"
 #include "chrome/browser/ash/input_method/mock_input_method_engine.h"
 #include "chrome/browser/ash/input_method/test_ime_controller.h"
@@ -36,8 +40,11 @@
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "chromeos/ash/components/login/session/session_termination_manager.h"
-#include "chromeos/components/kiosk/kiosk_test_utils.h"
 #include "components/account_id/account_id.h"
+#include "components/session_manager/core/session_manager.h"
+#include "components/user_manager/test_helper.h"
+#include "components/user_manager/user.h"
+#include "components/user_manager/user_manager.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/icu/source/common/unicode/uloc.h"
@@ -1559,7 +1566,15 @@ class InputMethodManagerImplKioskTest : public InputMethodManagerImplTest {
   }
 
   void LogIn(std::string_view email, const GaiaId& gaia_id) override {
-    chromeos::SetUpFakeChromeAppKioskSession(email);
+    const user_manager::User* user =
+        user_manager::TestHelper(user_manager::UserManager::Get())
+            .AddKioskChromeAppUser(email);
+    CHECK(user);
+    const AccountId& account_id = user->GetAccountId();
+    session_manager::SessionManager::Get()->CreateSession(
+        account_id, user_manager::TestHelper::GetFakeUsernameHash(account_id),
+        /*new_user=*/false,
+        /*has_active_session=*/false);
   }
 };
 
@@ -1765,6 +1780,86 @@ TEST_F(InputMethodManagerImplTest, ValidatePositionalShortcutLayout) {
   EXPECT_EQ(us_id, manager_->GetActiveIMEState()->GetCurrentInputMethod().id());
   EXPECT_EQ("us", keyboard_->GetCurrentKeyboardLayoutName());
   EXPECT_TRUE(manager_->ArePositionalShortcutsUsedByCurrentInputMethod());
+}
+
+TEST_F(InputMethodManagerImplTest, RecordInputMethodUsageThaiTisCategory) {
+  constexpr int kInputMethodCategoryM17n = 5;
+  const std::string cros_1p_thai_tis_id =
+      extension_ime_util::GetComponentInputMethodID(
+          "jkghodnilhceideoidjikpgommlajknk", "vkd_th_tis");
+  const std::string oss_m17n_thai_tis_id =
+      extension_ime_util::GetComponentInputMethodID(
+          "jhffeifommiaekmbkkjlpmilogcfdohp", "vkd_th_tis");
+
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndDisableFeature(
+        features::kUseDirectXkbLayoutForThaiTisInputMethod);
+    base::HistogramTester histogram_tester;
+    manager_->RecordInputMethodUsage(cros_1p_thai_tis_id);
+    histogram_tester.ExpectUniqueSample("InputMethod.Category",
+                                        kInputMethodCategoryM17n, 1);
+  }
+
+  {
+    base::test::ScopedFeatureList feature_list(
+        features::kUseDirectXkbLayoutForThaiTisInputMethod);
+    base::HistogramTester histogram_tester;
+    manager_->RecordInputMethodUsage(cros_1p_thai_tis_id);
+#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+    constexpr int kInputMethodCategoryXkb = 1;
+    histogram_tester.ExpectUniqueSample("InputMethod.Category",
+                                        kInputMethodCategoryXkb, 1);
+#else
+    histogram_tester.ExpectUniqueSample("InputMethod.Category",
+                                        kInputMethodCategoryM17n, 1);
+#endif
+
+    base::HistogramTester oss_histogram_tester;
+    manager_->RecordInputMethodUsage(oss_m17n_thai_tis_id);
+    oss_histogram_tester.ExpectUniqueSample("InputMethod.Category",
+                                            kInputMethodCategoryM17n, 1);
+  }
+}
+
+TEST_F(InputMethodManagerImplTest, RecordInputMethodUsageThaiKedmaneeCategory) {
+  constexpr int kInputMethodCategoryM17n = 5;
+  const std::string cros_1p_thai_kedmanee_id =
+      extension_ime_util::GetComponentInputMethodID(
+          "jkghodnilhceideoidjikpgommlajknk", "vkd_th");
+  const std::string oss_m17n_thai_kedmanee_id =
+      extension_ime_util::GetComponentInputMethodID(
+          "jhffeifommiaekmbkkjlpmilogcfdohp", "vkd_th");
+
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndDisableFeature(
+        features::kUseDirectXkbLayoutForThaiKedmaneeInputMethod);
+    base::HistogramTester histogram_tester;
+    manager_->RecordInputMethodUsage(cros_1p_thai_kedmanee_id);
+    histogram_tester.ExpectUniqueSample("InputMethod.Category",
+                                        kInputMethodCategoryM17n, 1);
+  }
+
+  {
+    base::test::ScopedFeatureList feature_list(
+        features::kUseDirectXkbLayoutForThaiKedmaneeInputMethod);
+    base::HistogramTester histogram_tester;
+    manager_->RecordInputMethodUsage(cros_1p_thai_kedmanee_id);
+#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+    constexpr int kInputMethodCategoryXkb = 1;
+    histogram_tester.ExpectUniqueSample("InputMethod.Category",
+                                        kInputMethodCategoryXkb, 1);
+#else
+    histogram_tester.ExpectUniqueSample("InputMethod.Category",
+                                        kInputMethodCategoryM17n, 1);
+#endif
+
+    base::HistogramTester oss_histogram_tester;
+    manager_->RecordInputMethodUsage(oss_m17n_thai_kedmanee_id);
+    oss_histogram_tester.ExpectUniqueSample("InputMethod.Category",
+                                            kInputMethodCategoryM17n, 1);
+  }
 }
 
 }  // namespace input_method

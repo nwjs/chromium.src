@@ -20,6 +20,7 @@
 #include "components/facilitated_payments/core/mojom/facilitated_payments_agent.mojom.h"
 #include "components/optimization_guide/core/hints/mock_optimization_guide_decider.h"
 #include "components/optimization_guide/core/hints/test_optimization_guide_decider.h"
+#include "components/ukm/test_ukm_recorder.h"
 #include "components/wallet/content/browser/walletable_pass_barcode_detector.h"
 #include "components/wallet/content/common/mojom/image_extractor.mojom.h"
 #include "components/wallet/core/browser/data_models/wallet_barcode.h"
@@ -28,6 +29,7 @@
 #include "content/public/test/test_renderer_host.h"
 #include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
+#include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/shape_detection/public/mojom/barcodedetection.mojom.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -67,6 +69,16 @@ class MockContentFacilitatedPaymentsDriver
 #endif  // BUILDFLAG(IS_ANDROID)
 
 namespace {
+
+constexpr char kDuitNowValidationResultHistogram[] =
+    "FacilitatedPayments.QrCode.DuitNow.ValidationResult";
+constexpr char kUnknownValidationResultHistogram[] =
+    "FacilitatedPayments.QrCode.Unknown.ValidationResult";
+// A DuitNow code with a valid CRC.
+constexpr char kDuitNowCode[] =
+    "00020126280014A0000006150001"
+    "0106890000"
+    "5802MY6304DCBC";
 
 // Records each `Detect()` request so that tests can inspect the options and
 // finish the detection when they choose.
@@ -156,37 +168,8 @@ class ContentFacilitatedPaymentsDriverFactoryTest
 };
 
 #if BUILDFLAG(IS_ANDROID)
-TEST_F(
-    ContentFacilitatedPaymentsDriverFactoryTest,
-    OnTextCopiedToClipboard_PixCodeInIFrame_FlagEnabled_PixFlowExitedReasonNotLogged) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(kEnableIframeForPix);
-  base::HistogramTester histogram_tester;
-
-  ON_CALL(*client_, GetOptimizationGuideDecider)
-      .WillByDefault(testing::Return(decider_.get()));
-
-  NavigateAndCommit(GURL("https://example.com"));
-  content::RenderFrameHost* main_frame = web_contents()->GetPrimaryMainFrame();
-  content::RenderFrameHost* iframe =
-      content::RenderFrameHostTester::For(main_frame)->AppendChild("iframe");
-
-  const std::u16string kValidPixCode = u"00020126180014br.gov.bcb.pix63041D3D";
-
-  factory_->OnTextCopiedToClipboard(iframe, kValidPixCode);
-
-  histogram_tester.ExpectBucketCount(
-      "FacilitatedPayments.Pix.PayflowExitedReason",
-      /*sample=*/PixFlowExitedReason::kPixCodeInIFrame,
-      /*expected_count=*/0);
-}
-
-TEST_F(
-    ContentFacilitatedPaymentsDriverFactoryTest,
-    OnTextCopiedToClipboard_PixCodeInIFrame_FlagEnabled_CorrectIframeUrlPassedToDriver) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(kEnableIframeForPix);
-
+TEST_F(ContentFacilitatedPaymentsDriverFactoryTest,
+       OnTextCopiedToClipboard_PixCodeInIFrame_CorrectIframeUrlPassedToDriver) {
   ON_CALL(*client_, GetOptimizationGuideDecider)
       .WillByDefault(testing::Return(decider_.get()));
 
@@ -239,9 +222,6 @@ TEST_F(
 TEST_F(
     ContentFacilitatedPaymentsDriverFactoryTest,
     OnTextCopiedToClipboard_ErrorDocument_DoesNotTriggerPixDetection_PixFlowExitedReasonLogged) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(kEnableIframeForPix);
-
   base::HistogramTester histogram_tester;
   NavigateAndCommit(GURL("https://example.com"));
   content::RenderFrameHost* main_frame = web_contents()->GetPrimaryMainFrame();
@@ -694,13 +674,99 @@ TEST_F(ContentFacilitatedPaymentsDriverFactoryTest,
   histogram_tester.ExpectUniqueSample(kSuccessfulAttemptIndexHistogram, 1, 1);
 }
 
-// Tests that the exploration arm extracts images for a square candidate even
+// Tests that the decoded QR codes, and only those, are validated and logged.
+TEST_F(ContentFacilitatedPaymentsDriverFactoryTest,
+       OnBarcodesDetected_QrCodes_LogsValidationResults) {
+  base::HistogramTester histogram_tester;
+  NavigateAndCommit(GURL("https://merchant.example/checkout"));
+  factory_->OnHeuristicSignalsReported(main_rfh(), *MakeQualifyingSignals());
+
+  barcode_detector_->Finish(
+      {{.raw_value = kDuitNowCode,
+        .format = wallet::WalletBarcodeFormat::QR_CODE},
+       {.raw_value = kDuitNowCode,
+        .format = wallet::WalletBarcodeFormat::DATA_MATRIX},
+       {.raw_value = "payload",
+        .format = wallet::WalletBarcodeFormat::QR_CODE}});
+
+  histogram_tester.ExpectUniqueSample(kDuitNowValidationResultHistogram,
+                                      QrCodeValidationResult::kValid, 1);
+  histogram_tester.ExpectUniqueSample(kUnknownValidationResultHistogram,
+                                      QrCodeValidationResult::kNotPaymentCode,
+                                      1);
+}
+
+// Tests that the QR code detected UKM is recorded on the scanned page.
+TEST_F(ContentFacilitatedPaymentsDriverFactoryTest,
+       OnBarcodesDetected_QrCode_RecordsUkmOnPage) {
+  using UkmEntry = ukm::builders::FacilitatedPayments_QrCodeDetected;
+  ukm::TestAutoSetUkmRecorder ukm_recorder;
+  NavigateAndCommit(GURL("https://merchant.example/checkout"));
+  factory_->OnHeuristicSignalsReported(main_rfh(), *MakeQualifyingSignals());
+
+  barcode_detector_->Finish({{.raw_value = kDuitNowCode,
+                              .format = wallet::WalletBarcodeFormat::QR_CODE}});
+
+  const std::vector<ukm::TestUkmRecorder::HumanReadableUkmEntry> entries =
+      ukm_recorder.GetEntries(UkmEntry::kEntryName,
+                              {UkmEntry::kPaymentQrCodeSchemeName,
+                               UkmEntry::kValidationResultName});
+  ASSERT_EQ(entries.size(), 1u);
+  EXPECT_EQ(entries[0].source_id, main_rfh()->GetPageUkmSourceId());
+  EXPECT_EQ(entries[0].metrics.at(UkmEntry::kPaymentQrCodeSchemeName),
+            static_cast<int64_t>(QrCodeScheme::kDuitNow));
+  EXPECT_EQ(entries[0].metrics.at(UkmEntry::kValidationResultName),
+            static_cast<int64_t>(QrCodeValidationResult::kValid));
+}
+
+// Tests that the source element of each decoded QR code, and only of QR codes,
+// is logged.
+TEST_F(ContentFacilitatedPaymentsDriverFactoryTest,
+       OnBarcodesDetected_QrCodes_LogsSourceElementTypes) {
+  static constexpr char kSourceElementTypeHistogram[] =
+      "FacilitatedPayments.QrCode.SourceElementType";
+  base::HistogramTester histogram_tester;
+  NavigateAndCommit(GURL("https://merchant.example/checkout"));
+  factory_->OnHeuristicSignalsReported(main_rfh(), *MakeQualifyingSignals());
+
+  barcode_detector_->Finish(
+      {{.raw_value = kDuitNowCode,
+        .format = wallet::WalletBarcodeFormat::QR_CODE,
+        .source_element = wallet::WalletBarcodeSourceElement::kImg},
+       {.raw_value = kDuitNowCode,
+        .format = wallet::WalletBarcodeFormat::QR_CODE,
+        .source_element = wallet::WalletBarcodeSourceElement::kCanvas},
+       {.raw_value = kDuitNowCode,
+        .format = wallet::WalletBarcodeFormat::DATA_MATRIX,
+        .source_element = wallet::WalletBarcodeSourceElement::kCanvas}});
+
+  histogram_tester.ExpectBucketCount(kSourceElementTypeHistogram,
+                                     QrCodeSourceElementType::kImg, 1);
+  histogram_tester.ExpectBucketCount(kSourceElementTypeHistogram,
+                                     QrCodeSourceElementType::kCanvas, 1);
+  histogram_tester.ExpectTotalCount(kSourceElementTypeHistogram, 2);
+}
+
+// Tests that the QR codes of a pass that finishes after the page was navigated
+// away from are not validated, since they no longer belong to the shown page.
+TEST_F(ContentFacilitatedPaymentsDriverFactoryTest,
+       OnBarcodesDetected_AfterNavigation_DoesNotLogValidationResults) {
+  base::HistogramTester histogram_tester;
+  NavigateAndCommit(GURL("https://merchant.example/checkout"));
+  factory_->OnHeuristicSignalsReported(main_rfh(), *MakeQualifyingSignals());
+  NavigateAndCommit(GURL("https://merchant.example/order"));
+
+  barcode_detector_->Finish({{.raw_value = kDuitNowCode,
+                              .format = wallet::WalletBarcodeFormat::QR_CODE}});
+
+  histogram_tester.ExpectTotalCount(kDuitNowValidationResultHistogram, 0);
+  histogram_tester.ExpectTotalCount(kUnknownValidationResultHistogram, 0);
+}
+
+// Tests that, by default, images are extracted for a square candidate even
 // without a keyword match.
 TEST_F(ContentFacilitatedPaymentsDriverFactoryTest,
-       OnHeuristicSignalsReported_KeywordNotRequired_EvaluatesSquareOnly) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeatureWithParameters(
-      kEnableDesktopQrCodeDetection, {{"require_keyword_match", "false"}});
+       OnHeuristicSignalsReported_ByDefault_EvaluatesSquareOnly) {
   NavigateAndCommit(GURL("https://merchant.example/checkout"));
   mojom::HeuristicSignalsPtr signals = mojom::HeuristicSignals::New();
   signals->has_square_candidate = true;
@@ -710,32 +776,40 @@ TEST_F(ContentFacilitatedPaymentsDriverFactoryTest,
   EXPECT_EQ(barcode_detector_->detect_count(), 1);
 }
 
-// Tests that the exploration arm still requires a square candidate and still
-// skips pages handled by the payment link flow.
+// Tests that, by default, a square candidate is still required and pages
+// handled by the payment link flow are still skipped on Android.
 TEST_F(ContentFacilitatedPaymentsDriverFactoryTest,
-       OnHeuristicSignalsReported_KeywordNotRequired_StillNeedsSquareNoLink) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeatureWithParameters(
-      kEnableDesktopQrCodeDetection, {{"require_keyword_match", "false"}});
+       OnHeuristicSignalsReported_ByDefault_StillNeedsSquareNoLink) {
   NavigateAndCommit(GURL("https://merchant.example/checkout"));
   mojom::HeuristicSignalsPtr link_signals = mojom::HeuristicSignals::New();
   link_signals->has_facilitated_payment_link = true;
   link_signals->has_square_candidate = true;
 
   factory_->OnHeuristicSignalsReported(main_rfh(), mojom::HeuristicSignals());
-  factory_->OnHeuristicSignalsReported(main_rfh(), *link_signals);
-
   EXPECT_EQ(barcode_detector_->detect_count(), 0);
+
+  factory_->OnHeuristicSignalsReported(main_rfh(), *link_signals);
+  EXPECT_EQ(barcode_detector_->detect_count(), BUILDFLAG(IS_ANDROID) ? 0 : 1);
 }
 
 // Parameters: `has_facilitated_payment_link`, `has_square_candidate`,
 // `url_keyword_match`, `text_keyword_match`.
 class ContentFacilitatedPaymentsDriverFactorySignalsTest
     : public ContentFacilitatedPaymentsDriverFactoryTest,
-      public testing::WithParamInterface<std::tuple<bool, bool, bool, bool>> {};
+      public testing::WithParamInterface<std::tuple<bool, bool, bool, bool>> {
+ public:
+  ContentFacilitatedPaymentsDriverFactorySignalsTest() {
+    scoped_feature_list_.InitAndEnableFeatureWithParameters(
+        kEnableDesktopQrCodeDetection, {{"require_keyword_match", "true"}});
+  }
 
-// Test that an evaluation starts only for pages without a facilitated payment
-// link that have a square image and at least one keyword match.
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+// Tests that, when a keyword match is required, an evaluation starts only for
+// pages without a facilitated payment link that have a square image and at
+// least one keyword match.
 TEST_P(ContentFacilitatedPaymentsDriverFactorySignalsTest,
        OnHeuristicSignalsReported_EvaluatesOnlyQualifyingSignals) {
   const auto [has_link, has_square, url_match, text_match] = GetParam();
@@ -749,7 +823,8 @@ TEST_P(ContentFacilitatedPaymentsDriverFactorySignalsTest,
   factory_->OnHeuristicSignalsReported(main_rfh(), *signals);
 
   EXPECT_EQ(factory_->is_evaluating_qr_code_for_testing(),
-            !has_link && has_square && (url_match || text_match));
+            !(BUILDFLAG(IS_ANDROID) && has_link) && has_square &&
+                (url_match || text_match));
 }
 
 INSTANTIATE_TEST_SUITE_P(All,

@@ -5,11 +5,14 @@
 #include "components/facilitated_payments/content/browser/content_facilitated_payments_driver_factory.h"
 
 #include <algorithm>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "base/check_deref.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
 #include "build/build_config.h"
 #include "components/facilitated_payments/content/browser/security_checker.h"
@@ -31,17 +34,18 @@ namespace {
 
 // Returns whether `signals` meets the rule to start extracting images.
 bool ShouldExtractImagesForQrCode(const mojom::HeuristicSignals& signals) {
+#if BUILDFLAG(IS_ANDROID)
   // Pages with a facilitated payment link are handled by the payment link
   // flow, so offering a QR code payment as well would duplicate the prompt.
   if (signals.has_facilitated_payment_link) {
     return false;
   }
+#endif  // BUILDFLAG(IS_ANDROID)
   if (!signals.has_square_candidate) {
     return false;
   }
-  // A square image alone is not enough (logos, avatars or icons), so a keyword
-  // is also required to suggest that the page is about paying, unless an
-  // exploration arm drops the requirement to measure what it misses.
+  // A square image can also be a logo, avatar or icon, so a Finch arm can also
+  // require a keyword that suggests that the page is about paying.
   return signals.url_keyword_match || signals.text_keyword_match ||
          !kQrCodeDetectionRequireKeywordMatch.Get();
 }
@@ -87,6 +91,17 @@ QrCodeDetectionResult GetQrCodeDetectionResult(
   }
   return qr_code_count == 1 ? QrCodeDetectionResult::kSingleQrCodeFound
                             : QrCodeDetectionResult::kMultipleQrCodesFound;
+}
+
+QrCodeSourceElementType GetQrCodeSourceElementType(
+    wallet::WalletBarcodeSourceElement source_element) {
+  switch (source_element) {
+    case wallet::WalletBarcodeSourceElement::kImg:
+      return QrCodeSourceElementType::kImg;
+    case wallet::WalletBarcodeSourceElement::kCanvas:
+      return QrCodeSourceElementType::kCanvas;
+  }
+  NOTREACHED();
 }
 
 }  // namespace
@@ -197,18 +212,30 @@ void ContentFacilitatedPaymentsDriverFactory::OnBarcodesDetected(
   }
 
   has_detected_qr_code_ = has_qr_code;
+  ContentFacilitatedPaymentsDriver& driver =
+      GetOrCreateForFrame(render_frame_host);
   // Turns off the renderer's heuristic scans, since this page either has a QR
   // code or has used all its checks, so no further signals are needed.
   const mojo::AssociatedRemote<mojom::FacilitatedPaymentsAgent>& agent =
-      GetOrCreateForFrame(render_frame_host).GetFacilitatedPaymentsAgent();
+      driver.GetFacilitatedPaymentsAgent();
   if (agent.is_bound()) {
     agent->SetQrCodeDetectionEnabled(false);
   }
   if (!has_qr_code) {
     return;
   }
-  // TODO(crbug.com/556832672): Validate the decoded QR codes and forward them
-  // to the frame's driver.
+  std::vector<std::string> qr_codes;
+  qr_codes.reserve(qr_code_count);
+  for (wallet::WalletBarcode& barcode : barcodes) {
+    if (barcode.format != wallet::WalletBarcodeFormat::QR_CODE) {
+      continue;
+    }
+    LogQrCodeSourceElementType(
+        GetQrCodeSourceElementType(barcode.source_element));
+    qr_codes.push_back(std::move(barcode.raw_value));
+  }
+  driver.OnPaymentQrCodesDetected(qr_codes,
+                                  render_frame_host->GetPageUkmSourceId());
 }
 
 void ContentFacilitatedPaymentsDriverFactory::RenderFrameDeleted(
@@ -272,14 +299,6 @@ void ContentFacilitatedPaymentsDriverFactory::OnTextCopiedToClipboard(
     const std::u16string& copied_text) {
   content::RenderFrameHost* main_frame =
       render_frame_host->GetOutermostMainFrame();
-
-  // If the copy event occurred in iframe, only proceed if the iframe flag is
-  // enabled.
-  if (render_frame_host != main_frame &&
-      !base::FeatureList::IsEnabled(kEnableIframeForPix)) {
-    LogPixFlowExitedReason(PixFlowExitedReason::kPixCodeInIFrame);
-    return;
-  }
 
   if (!render_frame_host->IsActive()) {
     LogPixFlowExitedReason(PixFlowExitedReason::kFrameNotActive);

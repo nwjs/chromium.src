@@ -312,7 +312,9 @@ void WindowTreeHost::SetSharedInputMethod(ui::InputMethod* input_method) {
 ui::EventDispatchDetails WindowTreeHost::DispatchKeyEventPostIME(
     ui::KeyEvent* event) {
   // If dispatch to IME is already disabled we shouldn't reach here.
-  CHECK(!dispatcher_->should_skip_ime(), base::NotFatalUntil::M163);
+  // TODO(crbug.com/585555550): CHECK-exclusion: Convert to a CHECK once we
+  // are confident it won't be triggered.
+  DCHECK(!dispatcher_->should_skip_ime());
   dispatcher_->set_skip_ime(true);
 
   // InputMethod::DispatchKeyEvent() is called in PRE_DISPATCH phase, so event
@@ -360,6 +362,10 @@ gfx::Rect WindowTreeHost::GetBoundsInDIP() const {
 
 gfx::Rect WindowTreeHost::GetBoundsInAcceleratedWidgetPixelCoordinates() {
   return gfx::Rect(GetBoundsInPixels().size());
+}
+
+gfx::Insets WindowTreeHost::GetInvisibleFrameInsetsInDIP() const {
+  return gfx::Insets();
 }
 
 std::unique_ptr<ScopedKeyboardHook> WindowTreeHost::CaptureSystemKeyEvents(
@@ -593,6 +599,9 @@ void WindowTreeHost::InitCompositor() {
   compositor_->SetDisplayColorSpaces(display_color_spaces_
                                          ? display_color_spaces_->color_spaces()
                                          : display.GetColorSpaces());
+#if BUILDFLAG(IS_WIN)
+  compositor_->SetVSyncDisplayID(display.id());
+#endif
 }
 
 void WindowTreeHost::OnAcceleratedWidgetAvailable() {
@@ -642,12 +651,19 @@ void WindowTreeHost::OnHostWorkspaceChanged() {
 }
 
 void WindowTreeHost::OnHostDisplayChanged() {
-  if (!compositor_ || display_color_spaces_) {
+  if (!compositor_) {
     return;
   }
   display::Display display =
       display::Screen::Get()->GetDisplayNearestWindow(window());
-  compositor_->SetDisplayColorSpaces(display.GetColorSpaces());
+  if (!display_color_spaces_) {
+    compositor_->SetDisplayColorSpaces(display.GetColorSpaces());
+  }
+#if BUILDFLAG(IS_WIN)
+  // Force an update even if display.id() is unchanged, since the same
+  // monitor's refresh rate may have changed.
+  compositor_->SetVSyncDisplayID(display.id(), /*force_update=*/true);
+#endif
 }
 
 void WindowTreeHost::OnHostCloseRequested() {
@@ -812,7 +828,7 @@ bool WindowTreeHost::ShouldThrottle() const {
 }
 
 // static
-const base::flat_set<raw_ptr<WindowTreeHost, CtnExperimental>>&
+const base::flat_set<raw_ptr<WindowTreeHost>>&
 WindowTreeHost::GetThrottledHostsForTesting() {
   return HostFrameRateThrottler::GetInstance().hosts();
 }

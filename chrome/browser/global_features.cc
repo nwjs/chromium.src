@@ -14,6 +14,7 @@
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/enterprise/reporting/browser_histogram/browser_histogram_reporting_coordinator.h"
 #include "chrome/browser/glic/glic_profile_manager.h"
 #include "chrome/browser/glic/host/glic_synthetic_trial_manager.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
@@ -29,6 +30,7 @@
 #include "chrome/browser/ui/views/frame/glass_frame_service.h"
 #include "components/application_locale_storage/application_locale_storage.h"
 #include "components/browser_apis/tab_drag/sessions/tab_drag_session_manager.h"
+#include "components/enterprise/browser/reporting/reporting_features.h"
 #include "components/on_device_translation/buildflags/buildflags.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "media/base/media_switches.h"
@@ -39,17 +41,17 @@
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "chrome/browser/background/glic/glic_background_mode_manager.h"
-#include "chrome/browser/child_module/child_module_manager.h"
-#include "chrome/browser/child_module/features.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
 #include "chrome/browser/ui/tabs/tab_drag_api/desktop_tab_drag_impl/tab_drag_session_desktop_injector.h"
-#include "components/autofill/content/browser/integrators/custom_form_controls/custom_form_control_script_index.h"
+#include "components/autofill/core/browser/integrators/custom_form_controls/custom_form_control_script_index.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_switches.h"
 #endif
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+#include "chrome/browser/child_module/child_module_manager.h"
+#include "chrome/browser/child_module/features.h"
 #include "chrome/browser/default_browser/default_browser_manager.h"
 #include "chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt_manager.h"
 #include "chrome/browser/ui/webui/whats_new/whats_new_registrar.h"
@@ -282,27 +284,29 @@ void GlobalFeatures::Init() {
 
 void GlobalFeatures::PreMainMessageLoopRun() {
 #if !BUILDFLAG(IS_ANDROID)
-  // Custom form control scripts are only supported on desktop. For now, they
-  // only come from a local directory given by
-  // `--autofill-custom-form-control-scripts-dir` (also settable in
-  // chrome://flags), so there is no index without one.
+  // Custom form control scripts are only supported on desktop. Component
+  // Updater populates the index once ready;
+  // `--autofill-custom-form-control-scripts-dir` can also initialize it from a
+  // local directory.
   if (base::FeatureList::IsEnabled(
           autofill::features::kAutofillCustomFormControlScripts)) {
+    custom_form_control_script_index_ =
+        std::make_unique<autofill::CustomFormControlScriptIndex>();
     const base::FilePath directory =
         base::CommandLine::ForCurrentProcess()->GetSwitchValuePath(
             autofill::switches::kAutofillCustomFormControlScriptsDir);
     if (!directory.empty()) {
-      custom_form_control_script_index_ =
-          std::make_unique<autofill::CustomFormControlScriptIndex>();
       custom_form_control_script_index_->InitializeFromDirectory(directory);
     }
   }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
   if (base::FeatureList::IsEnabled(child_module::features::kDynamicPatching)) {
     child_module_manager_ = std::make_unique<child_module::ChildModuleManager>(
         *g_browser_process->local_state());
   }
-#endif
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 #if BUILDFLAG(IS_MAC)
   if (features::IsGlassFrameEnabled()) {
@@ -311,11 +315,20 @@ void GlobalFeatures::PreMainMessageLoopRun() {
             *g_browser_process, *g_browser_process);
   }
 #endif
+
+  if (base::FeatureList::IsEnabled(
+          enterprise_reporting::kChromeEnterpriseUMAMetricsCollection) &&
+      g_browser_process->local_state()) {
+    browser_histogram_reporting_coordinator_ = std::make_unique<
+        enterprise_reporting::BrowserHistogramReportingCoordinator>(
+        g_browser_process->local_state(), g_browser_process->profile_manager());
+  }
 }
 
 void GlobalFeatures::PostMainMessageLoopRun() {
+  browser_histogram_reporting_coordinator_.reset();
+
 #if !BUILDFLAG(IS_ANDROID)
-  child_module_manager_.reset();
   smart_restart_manager_.reset();
   smart_restart_metrics_observer_.reset();
   profile_launch_observer_.reset();
@@ -324,6 +337,7 @@ void GlobalFeatures::PostMainMessageLoopRun() {
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
   scheduled_restart_bubble_controller_.reset();
   scheduled_restart_manager_.reset();
+  child_module_manager_.reset();
 #endif
 
 #if !BUILDFLAG(IS_ANDROID)

@@ -7,9 +7,11 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/check.h"
+#include "base/i18n/language_tag.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/autofill/ui/ui_util.h"
@@ -120,8 +122,7 @@ std::u16string SaveAddressBubbleController::GetAddressSummary() const {
       std::u16string value =
           address_profile_.GetInfo(field, g_browser_process->GetFeatures()
                                               ->application_locale_storage()
-                                              ->GetTag()
-                                              .tag_string());
+                                              ->GetTag());
       if (!value.empty()) {
         values.push_back(value);
       }
@@ -132,13 +133,11 @@ std::u16string SaveAddressBubbleController::GetAddressSummary() const {
     return base::JoinString(values, u"\n");
   }
 
-  return GetEnvelopeStyleAddress(address_profile_,
-                                 std::string(g_browser_process->GetFeatures()
-                                                 ->application_locale_storage()
-                                                 ->GetTag()
-                                                 .tag_string()),
-                                 /*include_recipient=*/true,
-                                 /*include_country=*/true);
+  return GetEnvelopeStyleAddress(
+      address_profile_,
+      g_browser_process->GetFeatures()->application_locale_storage()->GetTag(),
+      /*include_recipient=*/true,
+      /*include_country=*/true);
 }
 
 std::u16string SaveAddressBubbleController::GetProfileEmail() const {
@@ -148,11 +147,9 @@ std::u16string SaveAddressBubbleController::GetProfileEmail() const {
     return {};
   }
 
-  return address_profile_.GetInfo(EMAIL_ADDRESS,
-                                  g_browser_process->GetFeatures()
-                                      ->application_locale_storage()
-                                      ->GetTag()
-                                      .tag_string());
+  return address_profile_.GetInfo(
+      EMAIL_ADDRESS,
+      g_browser_process->GetFeatures()->application_locale_storage()->GetTag());
 }
 
 std::u16string SaveAddressBubbleController::GetProfilePhone() const {
@@ -163,10 +160,8 @@ std::u16string SaveAddressBubbleController::GetProfilePhone() const {
   }
 
   return i18n::GetFormattedPhoneNumberForDisplay(
-      address_profile_, std::string(g_browser_process->GetFeatures()
-                                        ->application_locale_storage()
-                                        ->GetTag()
-                                        .tag_string()));
+      address_profile_,
+      g_browser_process->GetFeatures()->application_locale_storage()->GetTag());
 }
 
 std::u16string SaveAddressBubbleController::GetOkButtonLabel() const {

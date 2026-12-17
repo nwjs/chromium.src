@@ -11,11 +11,18 @@ namespace default_browser {
 
 class FakeDefaultBrowserSetter : public DefaultBrowserSetter {
  public:
-  FakeDefaultBrowserSetter() = default;
+  explicit FakeDefaultBrowserSetter(
+      DefaultBrowserState state = DefaultBrowserState::IS_DEFAULT,
+      DefaultBrowserSetterType type =
+          DefaultBrowserSetterType::kShellIntegration);
 
   DefaultBrowserSetterType GetType() const override;
   void Execute(DefaultBrowserSetterCompletionCallback on_complete,
                const ExecuteParams& params) override;
+
+ private:
+  const DefaultBrowserState state_;
+  const DefaultBrowserSetterType type_;
 };
 
 }  // namespace default_browser

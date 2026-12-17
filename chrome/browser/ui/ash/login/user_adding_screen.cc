@@ -4,53 +4,45 @@
 
 #include "chrome/browser/ui/ash/login/user_adding_screen.h"
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/functional/bind.h"
-#include "base/memory/raw_ptr.h"
-#include "base/memory/singleton.h"
-#include "base/observer_list.h"
 #include "chrome/browser/ash/login/screens/user_selection_screen.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
 #include "chrome/browser/global_features.h"
 #include "chrome/browser/ui/ash/login/login_display_host.h"
 #include "chrome/browser/ui/ash/login/login_display_host_mojo.h"
-#include "chrome/browser/ui/ash/login/user_adding_screen_input_methods_controller.h"
 #include "chrome/browser/ui/ash/wallpaper/wallpaper_controller_client_impl.h"
+#include "components/session_manager/core/session.h"
 #include "components/session_manager/core/session_manager.h"
 #include "components/session_manager/session_manager_types.h"
-#include "components/user_manager/user_manager.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 
 namespace ash {
 namespace {
 
-class UserAddingScreenImpl : public UserAddingScreen {
- public:
-  void Start() override;
-  void Cancel() override;
-  bool IsRunning() override;
+UserAddingScreen* g_instance = nullptr;
 
-  void AddObserver(UserAddingScreen::Observer* observer) override;
-  void RemoveObserver(UserAddingScreen::Observer* observer) override;
+}  // namespace
 
-  static UserAddingScreenImpl* GetInstance();
+UserAddingScreen::UserAddingScreen() {
+  CHECK(!g_instance);
+  g_instance = this;
+}
 
- private:
-  friend struct base::DefaultSingletonTraits<UserAddingScreenImpl>;
+UserAddingScreen::~UserAddingScreen() {
+  CHECK_EQ(g_instance, this);
+  g_instance = nullptr;
+}
 
-  void OnDisplayHostCompletion();
+// static
+UserAddingScreen* UserAddingScreen::Get() {
+  CHECK(g_instance);
+  return g_instance;
+}
 
-  UserAddingScreenImpl();
-  ~UserAddingScreenImpl() override;
-
-  base::ObserverList<UserAddingScreen::Observer>::UncheckedAndDanglingUntriaged
-      observers_;
-  raw_ptr<LoginDisplayHost, DanglingUntriaged> display_host_;
-
-  UserAddingScreenInputMethodsController im_controller_;
-};
-
-void UserAddingScreenImpl::Start() {
+void UserAddingScreen::Start() {
   // TODO(crbug.com/403154552): Avoid g_browser_process.
   PrefService* local_state = g_browser_process->local_state();
   ::metrics::MetricsService* metrics_service =
@@ -73,6 +65,8 @@ void UserAddingScreenImpl::Start() {
               ->multi_user_sign_in_policy_controller();
   system::SystemClock* system_clock =
       g_browser_process->platform_part()->GetSystemClock();
+  system::TimeZoneResolverManager* timezone_resolver_manager =
+      g_browser_process->platform_part()->GetTimezoneResolverManager();
 
   CHECK(!IsRunning());
   display_host_ = new LoginDisplayHostMojo(
@@ -80,12 +74,21 @@ void UserAddingScreenImpl::Start() {
       shared_url_loader_factory, browser_policy_connector_ash,
       component_manager_ash, device_restriction_schedule_controller,
       multi_user_sign_in_policy_controller, system_clock,
-      DisplayedScreen::USER_ADDING_SCREEN,
+      timezone_resolver_manager, DisplayedScreen::USER_ADDING_SCREEN,
       /*update_geolocation_usage_allowed=*/false);
+
+  // The screen adds a user to an existing session, but it is also reachable
+  // from the login screen, where there is none yet.
+  const session_manager::Session* const session =
+      session_manager::SessionManager::Get()->GetActiveSession();
+  interrupted_user_ =
+      session ? std::make_optional(session->account_id()) : std::nullopt;
 
   // This triggers input method manager to filter login screen methods. This
   // should happen before setting user input method, which happens when focusing
   // user pod (triggered by SetSessionState)"
+  im_controller_.OnScreenShown(interrupted_user_.has_value());
+
   for (auto& observer : observers_) {
     observer.OnBeforeUserAddingScreenStarted();
   }
@@ -93,62 +96,53 @@ void UserAddingScreenImpl::Start() {
   session_manager::SessionManager::Get()->SetSessionState(
       session_manager::SessionState::LOGIN_SECONDARY);
   display_host_->StartUserAdding(base::BindOnce(
-      &UserAddingScreenImpl::OnDisplayHostCompletion, base::Unretained(this)));
+      &UserAddingScreen::OnDisplayHostCompletion, base::Unretained(this)));
 }
 
-void UserAddingScreenImpl::Cancel() {
+void UserAddingScreen::Cancel() {
   CHECK(IsRunning());
 
   display_host_->CancelUserAdding();
 
   // Reset wallpaper if cancel adding user from multiple user sign in page.
-  if (user_manager::UserManager::Get()->IsUserLoggedIn()) {
+  // Nothing was added, so the user to put back is the one the screen
+  // interrupted.
+  if (interrupted_user_.has_value()) {
     WallpaperControllerClientImpl::Get()->ShowUserWallpaper(
-        user_manager::UserManager::Get()->GetActiveUser()->GetAccountId());
+        interrupted_user_.value());
   }
 }
 
-bool UserAddingScreenImpl::IsRunning() {
+bool UserAddingScreen::IsRunning() const {
   return display_host_ != nullptr;
 }
 
-void UserAddingScreenImpl::AddObserver(UserAddingScreen::Observer* observer) {
+void UserAddingScreen::AddObserver(Observer* observer) {
   observers_.AddObserver(observer);
 }
 
-void UserAddingScreenImpl::RemoveObserver(
-    UserAddingScreen::Observer* observer) {
+void UserAddingScreen::RemoveObserver(Observer* observer) {
   observers_.RemoveObserver(observer);
 }
 
-void UserAddingScreenImpl::OnDisplayHostCompletion() {
+void UserAddingScreen::OnDisplayHostCompletion() {
   CHECK(IsRunning());
   display_host_ = nullptr;
 
   session_manager::SessionManager::Get()->SetSessionState(
       session_manager::SessionState::ACTIVE);
+
+  // The user just added, or the one the screen interrupted if the adding was
+  // cancelled.
+  const session_manager::Session* const session =
+      session_manager::SessionManager::Get()->GetActiveSession();
+  const std::optional<AccountId> active_user =
+      session ? std::make_optional(session->account_id()) : std::nullopt;
+  im_controller_.OnScreenHidden(active_user != interrupted_user_);
+
   for (auto& observer : observers_) {
     observer.OnUserAddingFinished();
   }
-}
-
-// static
-UserAddingScreenImpl* UserAddingScreenImpl::GetInstance() {
-  return base::Singleton<UserAddingScreenImpl>::get();
-}
-
-UserAddingScreenImpl::UserAddingScreenImpl()
-    : display_host_(nullptr), im_controller_(this) {}
-
-UserAddingScreenImpl::~UserAddingScreenImpl() = default;
-
-}  // anonymous namespace
-
-UserAddingScreen::UserAddingScreen() = default;
-UserAddingScreen::~UserAddingScreen() = default;
-
-UserAddingScreen* UserAddingScreen::Get() {
-  return UserAddingScreenImpl::GetInstance();
 }
 
 }  // namespace ash

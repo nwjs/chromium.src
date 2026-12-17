@@ -113,6 +113,7 @@
 #include "third_party/blink/public/common/unique_name/unique_name_helper.h"
 #include "ui/base/ui_base_switches.h"
 #include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/skia_span_util.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
 
@@ -740,7 +741,7 @@ void WebTestControlHost::ResetBrowserAfterWebTest() {
   pixel_dump_.reset();
   waiting_for_pixel_results_ = false;
   composite_all_frames_node_queue_ =
-      std::queue<raw_ptr<Node, CtnExperimental>>();
+      std::queue<raw_ptr<Node, DanglingUntriaged>>();
   composite_all_frames_node_storage_.clear();
   next_pointer_lock_action_ = NextPointerLockAction::kWillSucceed;
 
@@ -1431,13 +1432,11 @@ void WebTestControlHost::ReportResults() {
     // See if we need to draw the selection bounds rect on top of the snapshot.
     if (!renderer_dump_result_->selection_rect.IsEmpty())
       DrawSelectionRect(*pixel_dump_, renderer_dump_result_->selection_rect);
+    auto bytes = gfx::SkPixmapToSpan(pixel_dump_->pixmap());
     // The snapshot arrives from the GPU process via shared memory. Because MSan
     // can't track initializedness across processes, we must assure it that the
     // pixels are in fact initialized.
-    MSAN_UNPOISON(pixel_dump_->getPixels(), pixel_dump_->computeByteSize());
-    auto bytes = UNSAFE_TODO(
-        base::span(static_cast<const uint8_t*>(pixel_dump_->getPixels()),
-                   pixel_dump_->computeByteSize()));
+    MSAN_UNPOISON(bytes.data(), bytes.size());
 
     OnImageDump(Md5AsHexForWebTestPixels(bytes), *pixel_dump_);
   } else if (!renderer_dump_result_->actual_pixel_hash.empty()) {
@@ -1926,8 +1925,9 @@ void WebTestControlHost::SetFrameWindowHidden(
 WebContents* WebTestControlHost::GetWebContentsFromCurrentContext(
     const blink::LocalFrameToken& frame_token) {
   const int render_process_id = receiver_bindings_.current_context();
-  auto* rfh =
-      RenderFrameHostImpl::FromFrameToken(render_process_id, frame_token);
+  // TODO(crbug.com/379869738): Remove FromUnsafeValue().
+  auto* rfh = RenderFrameHostImpl::FromFrameToken(
+      ChildProcessId::FromUnsafeValue(render_process_id), frame_token);
   if (!rfh) {
     return nullptr;
   }

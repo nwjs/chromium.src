@@ -72,6 +72,8 @@ source_set("metrics") {
     "//components/sync",
     "//components/ukm:observers",
     "//components/unified_consent",
+    "//components/variations",
+    "//components/variations/feature_list_creator",
     "//components/variations/service",
     "//components/webui/flags",
     "//pdf:buildflags",
@@ -208,7 +210,7 @@ source_set("metrics") {
     ]
   }
 
-  if (is_linux || is_win || is_mac || is_chromeos) {
+  if (is_linux || is_win || is_mac || is_chromeos || is_android) {
     public += [ "structured/chrome_structured_metrics_delegate.h" ]
     public_deps += [
       "//components/metrics/structured:events",
@@ -325,6 +327,7 @@ source_set("impl") {
     "//components/safe_browsing/core/common:features",
     "//components/services/paint_preview_compositor/public/mojom",
     "//components/signin/core/browser",
+    "//components/signin/public/browser",
     "//components/site_token_provider",
     "//components/startup_metric_utils",
     "//components/supervised_user/core/browser",
@@ -352,11 +355,9 @@ source_set("impl") {
     deps += [
       "//chrome/browser/android/metrics:jni_headers",
       "//chrome/browser/notifications:jni_headers",
+      "//chrome/browser/prefs/android:jni_cc",
       "//chrome/browser/ui/browser_window",
     ]
-    if (current_cpu == "arm") {
-      deps += [ "//third_party/cpu_features:ndk_compat" ]
-    }
   }
 
   if (!is_android) {
@@ -400,6 +401,7 @@ source_set("impl") {
       "//chrome/browser/ui/tabs:tab_enums",
       "//chrome/browser/ui/tabs:tab_strip",
       "//chrome/browser/ui/waap:manager",
+      "//chrome/browser/ui/webui/webui_toolbar:initial_webui_features_switch",
       "//chrome/browser/web_applications:web_applications_metrics",
     ]
   }
@@ -500,7 +502,7 @@ source_set("impl") {
     ]
   }
 
-  if (is_linux || is_win || is_mac || is_chromeos) {
+  if (is_linux || is_win || is_mac || is_chromeos || is_android) {
     sources += [ "structured/chrome_structured_metrics_delegate.cc" ]
   }
 
@@ -590,6 +592,7 @@ source_set("unit_tests") {
     "//chrome/browser/performance_manager:test_support",
     "//chrome/browser/sync",
     "//chrome/browser/ui:ui_features",
+    "//chrome/common:constants",
     "//chrome/test:test_support",
     "//chrome/test/base:chrome_render_view_host_test_harness",
     "//chrome/test/base:testing_browser_process",
@@ -605,6 +608,7 @@ source_set("unit_tests") {
     "//components/ukm",
     "//components/ukm:test_support",
     "//components/ukm:ukm_test_helper",
+    "//components/variations",
     "//content/test:test_support",
     "//services/resource_coordinator/public/cpp/memory_instrumentation:browser",
     "//testing/gmock",
@@ -626,7 +630,7 @@ source_set("unit_tests") {
     deps += [
       "//chrome/services/util_win:lib",
       "//components/tabs:test_support",
-      "//components/variations",
+      "//third_party/metrics_proto",
       "//ui/accessibility",
     ]
   }
@@ -791,6 +795,7 @@ source_set("platform_browser_tests") {
     "//chrome/browser/net",
     "//chrome/test:test_support",
     "//chrome/test/base:chrome_test_utils",
+    "//components/webui/flags:switches",
     "//content/test:test_support",
     "//media:test_support",
     "//testing/gtest",
@@ -826,6 +831,7 @@ if (!is_android) {
     defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
 
     sources = [
+      "chrome_feature_list_creator_browsertest.cc",
       "dwa_browsertest.cc",
       "metrics_consent_migration_browsertest.cc",
       "metrics_reporting_state_browsertest.cc",
@@ -847,6 +853,7 @@ if (!is_android) {
       ":test_support",
       "//base",
       "//chrome/browser:chrome_browser_main",
+      "//chrome/browser:flags",
       "//chrome/browser/metrics/structured:test_support",
       "//chrome/browser/sync",
       "//chrome/browser/sync/test/integration:sync_integration_test_support",
@@ -861,10 +868,15 @@ if (!is_android) {
       "//components/metrics/private_metrics:dwa_recorder",
       "//components/metrics/private_metrics:private_metrics_features",
       "//components/metrics/structured",
+      "//components/policy:cloud_policy_proto_generated_compile",
       "//components/policy:generated",
       "//components/policy/core/browser",
       "//components/policy/core/common",
       "//components/policy/core/common:test_support",
+      "//components/variations",
+      "//components/webui/chrome_urls",
+      "//components/webui/flags",
+      "//components/webui/flags:switches",
       "//content/test:browsertest_support",
       "//content/test:test_support",
       "//extensions/buildflags",

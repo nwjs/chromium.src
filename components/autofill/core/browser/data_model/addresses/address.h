@@ -16,6 +16,10 @@
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/geo/alternative_state_name_map.h"
 
+namespace base::i18n {
+class LanguageTag;
+}  // namespace base::i18n
+
 namespace autofill {
 
 // A form group that stores address information.
@@ -30,6 +34,7 @@ class Address : public FormGroup {
       ADDRESS_HOME_HOUSE_NUMBER,
       ADDRESS_HOME_HOUSE_NUMBER_AND_APT,
       ADDRESS_HOME_SUBPREMISE,
+      ADDRESS_HOME_DEPENDENT_SUB_LOCALITY,
       ADDRESS_HOME_DEPENDENT_LOCALITY,
       ADDRESS_HOME_CITY,
       ADDRESS_HOME_STATE,
@@ -63,18 +68,19 @@ class Address : public FormGroup {
   bool operator==(const Address& other) const;
 
   // FormGroup:
-  std::u16string GetInfo(FieldType type,
-                         std::string_view app_locale) const override;
+  std::u16string GetInfo(
+      FieldType type,
+      const base::i18n::LanguageTag& app_locale) const override;
   std::u16string GetRawInfo(FieldType type) const override;
   void SetRawInfoWithVerificationStatus(FieldType type,
                                         std::u16string_view value,
                                         VerificationStatus status) override;
   bool SetInfoWithVerificationStatus(FieldType type,
                                      std::u16string_view value,
-                                     std::string_view locale,
+                                     const base::i18n::LanguageTag& locale,
                                      VerificationStatus status) override;
   void GetMatchingTypes(std::u16string_view text,
-                        std::string_view locale,
+                        const base::i18n::LanguageTag& locale,
                         FieldTypeSet* matching_types) const override;
   // Return the verification status of a structured name value.
   VerificationStatus GetVerificationStatus(FieldType type) const override;

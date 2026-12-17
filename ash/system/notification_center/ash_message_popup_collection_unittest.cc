@@ -40,6 +40,7 @@
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "chromeos/ash/components/phonehub/fake_phone_hub_manager.h"
@@ -52,6 +53,7 @@
 #include "ui/events/test/event_generator.h"
 #include "ui/gfx/animation/linear_animation.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/message_center/message_center.h"
 #include "ui/message_center/public/cpp/message_center_constants.h"
 #include "ui/message_center/public/cpp/notification_delegate.h"
@@ -63,6 +65,7 @@
 #include "ui/message_center/views/notification_view_base.h"
 #include "ui/views/controls/button/label_button.h"
 #include "ui/views/controls/textfield/textfield.h"
+#include "ui/views/view_tracker.h"
 #include "ui/wm/core/window_util.h"
 #include "url/gurl.h"
 
@@ -1208,6 +1211,134 @@ TEST_F(AshMessagePopupCollectionTest,
   EXPECT_EQ(previous_baseline, popup_collection->GetBaseline());
 }
 
+// Tests that expanding a grouped popup when another popup is shown and a
+// corner-anchored shelf pod bubble is open closes the bubble without closing
+// the expanded grouped popup, and closes overflowing popups if the bubble
+// re-opens.
+TEST_F(AshMessagePopupCollectionTest,
+       BubbleCloses_OnGroupedPopupExpandedWithSecondPopup) {
+  UpdateDisplay("1200x1000");
+
+  auto* popup_collection = GetPrimaryPopupCollection();
+  const int previous_baseline = popup_collection->GetBaseline();
+
+  const GURL grouped_origin("https://example.com");
+  for (int i = 0; i < 12; ++i) {
+    AddNotification(/*has_image=*/true, grouped_origin);
+  }
+  AnimateUntilIdle();
+
+  ASSERT_EQ(1u, popup_collection->GetPopupItemsCount());
+  auto* grouped_popup = GetLastPopUpAdded();
+  ASSERT_TRUE(grouped_popup);
+  const std::string grouped_id =
+      grouped_popup->message_view()->notification_id();
+
+  const std::string second_id =
+      AddNotification(/*has_image=*/false, GURL("https://test.org"));
+  AnimateUntilIdle();
+  ASSERT_EQ(2u, popup_collection->GetPopupItemsCount());
+  ASSERT_TRUE(popup_collection->GetPopupViewForNotificationID(second_id));
+
+  auto* unified_system_tray = GetPrimaryUnifiedSystemTray();
+  unified_system_tray->ShowBubble();
+  ASSERT_TRUE(unified_system_tray->bubble());
+  ASSERT_EQ(2u, popup_collection->GetPopupItemsCount());
+
+  grouped_popup = popup_collection->GetPopupViewForNotificationID(grouped_id);
+  ASSERT_TRUE(grouped_popup);
+  ASSERT_FALSE(grouped_popup->message_view()->IsExpanded());
+  auto* expand_button =
+      static_cast<AshNotificationView*>(grouped_popup->message_view())
+          ->expand_button_for_test();
+  ASSERT_TRUE(expand_button);
+  LeftClickOn(expand_button);
+
+  EXPECT_FALSE(unified_system_tray->bubble());
+  EXPECT_EQ(previous_baseline, popup_collection->GetBaseline());
+
+  grouped_popup = popup_collection->GetPopupViewForNotificationID(grouped_id);
+  ASSERT_TRUE(grouped_popup);
+  EXPECT_TRUE(grouped_popup->message_view()->IsExpanded());
+
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return !popup_collection->GetPopupViewForNotificationID(second_id);
+  }));
+  AnimateUntilIdle();
+
+  EXPECT_FALSE(popup_collection->GetPopupViewForNotificationID(second_id));
+  grouped_popup = popup_collection->GetPopupViewForNotificationID(grouped_id);
+  ASSERT_TRUE(grouped_popup);
+  EXPECT_TRUE(grouped_popup->message_view()->IsExpanded());
+  EXPECT_EQ(grouped_popup->GetBoundsInScreen().bottom(),
+            popup_collection->GetBaseline());
+
+  // Re-opening the bubble when the expanded grouped popup does not fit above it
+  // closes the expanded grouped popup, allowing the queued second popup that
+  // fits above the bubble to be shown.
+  unified_system_tray->ShowBubble();
+  ASSERT_TRUE(unified_system_tray->bubble());
+  EXPECT_FALSE(popup_collection->GetPopupViewForNotificationID(grouped_id));
+  EXPECT_TRUE(popup_collection->GetPopupViewForNotificationID(second_id));
+}
+
+// Tests that closing a secondary slider bubble after expanding a grouped popup
+// with an additional popup keeps the fitting expanded grouped popup open at the
+// baseline.
+TEST_F(AshMessagePopupCollectionTest,
+       ExpandedGroupedPopupStaysOpen_OnSecondaryBubbleClosed) {
+  UpdateDisplay("1200x1000");
+
+  auto* popup_collection = GetPrimaryPopupCollection();
+  const int previous_baseline = popup_collection->GetBaseline();
+
+  auto* unified_system_tray = GetPrimaryUnifiedSystemTray();
+  unified_system_tray->ShowVolumeSliderBubble();
+  ASSERT_TRUE(unified_system_tray->IsSliderBubbleShown());
+
+  const GURL grouped_origin("https://example.com");
+  for (int i = 0; i < 12; ++i) {
+    AddNotification(/*has_image=*/true, grouped_origin);
+  }
+  AnimateUntilIdle();
+
+  auto* grouped_popup = GetLastPopUpAdded();
+  ASSERT_TRUE(grouped_popup);
+  const std::string grouped_id =
+      grouped_popup->message_view()->notification_id();
+
+  const std::string second_id =
+      AddNotification(/*has_image=*/false, GURL("https://test.org"));
+  AnimateUntilIdle();
+  ASSERT_EQ(2u, popup_collection->GetPopupItemsCount());
+
+  grouped_popup = popup_collection->GetPopupViewForNotificationID(grouped_id);
+  ASSERT_TRUE(grouped_popup);
+  auto* expand_button =
+      static_cast<AshNotificationView*>(grouped_popup->message_view())
+          ->expand_button_for_test();
+  ASSERT_TRUE(expand_button);
+  LeftClickOn(expand_button);
+
+  // Close the secondary slider bubble before the posted work-area cleanup runs.
+  // Closing a bubble increases available space and should keep the fitting
+  // expanded grouped popup open at the baseline.
+  unified_system_tray->CloseSecondaryBubbles();
+  EXPECT_EQ(previous_baseline, popup_collection->GetBaseline());
+
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return !popup_collection->GetPopupViewForNotificationID(second_id);
+  }));
+  AnimateUntilIdle();
+
+  grouped_popup = popup_collection->GetPopupViewForNotificationID(grouped_id);
+  ASSERT_TRUE(grouped_popup);
+  EXPECT_TRUE(grouped_popup->message_view()->IsExpanded());
+  EXPECT_EQ(grouped_popup->GetBoundsInScreen().bottom(),
+            popup_collection->GetBaseline());
+  EXPECT_FALSE(popup_collection->GetPopupViewForNotificationID(second_id));
+}
+
 // Tests that popups will be closed when a tray bubble visibility or bounds
 // change and there is not enough space for the popups to be displayed.
 TEST_F(AshMessagePopupCollectionTest,
@@ -1509,6 +1640,20 @@ TEST_F(AshMessagePopupCollectionTest,
                   .IsIdentity());
 }
 
+TEST_F(AshMessagePopupCollectionTest,
+       PopupWidgetDestructionUntracksPopupNotification) {
+  AddNotification();
+  auto* popup = GetLastPopUpAdded();
+  ASSERT_TRUE(popup);
+  views::Widget* widget = popup->GetWidget();
+  ASSERT_TRUE(widget);
+  auto* popup_collection = GetPrimaryPopupCollection();
+  EXPECT_TRUE(popup_collection->IsWidgetAPopupNotification(widget));
+
+  widget->CloseNow();
+  EXPECT_FALSE(popup_collection->IsWidgetAPopupNotification(widget));
+}
+
 class AshMessagePopupCollectionMockTimeTest : public ash::AshTestBase {
  public:
   AshMessagePopupCollectionMockTimeTest()
@@ -1561,6 +1706,68 @@ TEST_F(AshMessagePopupCollectionMockTimeTest, PopupTimeouts) {
     message_center->RemoveNotification(id,
                                        /*by_user=*/false);
   }
+}
+
+TEST_F(AshMessagePopupCollectionTest,
+       GroupedNotificationRemovalResizeCollision) {
+  UpdateDisplay("1001x820");
+
+  auto* popup_collection = GetPrimaryPopupCollection();
+  ASSERT_TRUE(popup_collection);
+
+  phone_hub_manager()->fake_feature_status_provider()->SetStatus(
+      phonehub::FeatureStatus::kEnabledAndConnected);
+  auto* phone_hub_tray =
+      GetPrimaryShelf()->status_area_widget()->phone_hub_tray();
+  phone_hub_tray->SetPhoneHubManager(phone_hub_manager());
+  ASSERT_TRUE(phone_hub_tray->GetVisible());
+
+  const GURL origin_url("https://example.com");
+  std::vector<std::string> ids;
+  for (int i = 0; i < 12; ++i) {
+    ids.push_back(AddNotification(/*has_image=*/true, origin_url));
+  }
+
+  AnimateUntilIdle();
+
+  auto* popup = GetLastPopUpAdded();
+  ASSERT_TRUE(popup);
+
+  phone_hub_tray->ShowBubble();
+  auto* system_tray = GetPrimaryUnifiedSystemTray();
+  system_tray->ShowVolumeSliderBubble();
+  ASSERT_TRUE(phone_hub_tray->GetBubbleView());
+  ASSERT_TRUE(system_tray->GetSliderView());
+
+  // Add a notification from another origin so `popup_collection` enters an
+  // active animation state while the collapsed grouped popup still fits above
+  // the Phone Hub bubble.
+  AddNotification(/*has_image=*/false, GURL("https://other.example"));
+  ASSERT_TRUE(IsAnimating());
+  ASSERT_TRUE(phone_hub_tray->GetBubbleView());
+
+  // Expand the grouped notification while `popup_collection` is animating, then
+  // remove a grouped child notification (`RemoveNotification`). When the
+  // slide-out finishes, `AnimateResizeAfterRemoval()` calls `AnimateResize()`,
+  // which triggers the notifier collision handler to synchronously close both
+  // the Phone Hub bubble and all notification popups (destroying
+  // `message_view`).
+  auto* message_view = static_cast<AshNotificationView*>(popup->message_view());
+  ASSERT_TRUE(message_view);
+  views::ViewTracker message_view_tracker(message_view);
+  LeftClickOn(message_view->expand_button_for_test());
+  ASSERT_TRUE(IsAnimating());
+  ASSERT_TRUE(phone_hub_tray->GetBubbleView());
+
+  {
+    gfx::ScopedAnimationDurationScaleMode zero_duration{
+        gfx::ScopedAnimationDurationScaleMode::ZERO_DURATION};
+    message_center::MessageCenter::Get()->RemoveNotification(ids[1],
+                                                             /*by_user=*/false);
+  }
+
+  EXPECT_FALSE(phone_hub_tray->GetBubbleView());
+  EXPECT_FALSE(message_view_tracker.view());
 }
 
 }  // namespace ash

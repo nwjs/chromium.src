@@ -551,27 +551,37 @@ TEST_F(WebElementTest, PasteTextIsNoOpWhenBeforeInputIsCancelled) {
 
 TEST_F(WebElementTest, ShadowRoot) {
   InsertHTML("<input id=testElement>");
-  EXPECT_TRUE(TestElement().ShadowRoot().IsNull())
-      << "ShadowRoot() should not return a UA ShadowRoot.";
+  EXPECT_TRUE(TestElement().OpenOrClosedShadowRoot().IsNull())
+      << "OpenOrClosedShadowRoot() should not return a UA ShadowRoot.";
+  EXPECT_TRUE(TestElement().OpenShadowRoot().IsNull())
+      << "OpenShadowRoot() should not return a UA ShadowRoot.";
 
   {
     InsertHTML("<span id=testElement></span>");
-    EXPECT_TRUE(TestElement().ShadowRoot().IsNull())
+    EXPECT_TRUE(TestElement().OpenOrClosedShadowRoot().IsNull())
+        << "No ShadowRoot initially.";
+    EXPECT_TRUE(TestElement().OpenShadowRoot().IsNull())
         << "No ShadowRoot initially.";
     auto* element = GetElementById("testElement");
     element->AttachShadowRootForTesting(ShadowRootMode::kOpen);
-    EXPECT_FALSE(TestElement().ShadowRoot().IsNull())
+    EXPECT_FALSE(TestElement().OpenOrClosedShadowRoot().IsNull())
         << "Should return V1 open ShadowRoot.";
+    EXPECT_FALSE(TestElement().OpenShadowRoot().IsNull())
+        << "OpenShadowRoot() should return V1 open ShadowRoot.";
   }
 
   {
     InsertHTML("<p id=testElement></p>");
-    EXPECT_TRUE(TestElement().ShadowRoot().IsNull())
+    EXPECT_TRUE(TestElement().OpenOrClosedShadowRoot().IsNull())
+        << "No ShadowRoot initially.";
+    EXPECT_TRUE(TestElement().OpenShadowRoot().IsNull())
         << "No ShadowRoot initially.";
     auto* element = GetElementById("testElement");
     element->AttachShadowRootForTesting(ShadowRootMode::kClosed);
-    EXPECT_FALSE(TestElement().ShadowRoot().IsNull())
+    EXPECT_FALSE(TestElement().OpenOrClosedShadowRoot().IsNull())
         << "Should return V1 closed ShadowRoot.";
+    EXPECT_TRUE(TestElement().OpenShadowRoot().IsNull())
+        << "OpenShadowRoot() should not return V1 closed ShadowRoot.";
   }
 }
 
@@ -661,6 +671,39 @@ TEST_F(WebElementTest, CanvasImageContentsOriginClean) {
   ASSERT_NE(canvas, nullptr);
   canvas->SetOriginTainted();
   EXPECT_TRUE(TestElement().ImageContents().drawsNothing());
+}
+
+TEST_F(WebElementTest, IsCanvasOriginClean) {
+  EXPECT_FALSE(WebElement().IsCanvasOriginClean());
+
+  InsertHTML("<div id=testElement></div>");
+  EXPECT_FALSE(TestElement().IsCanvasOriginClean());
+
+  InsertHTML("<canvas id=testElement width=50 height=40></canvas>");
+  EXPECT_TRUE(TestElement().IsCanvasOriginClean());
+
+  auto* canvas = To<HTMLCanvasElement>(GetElementById("testElement"));
+  ASSERT_NE(canvas, nullptr);
+  canvas->SetOriginTainted();
+  EXPECT_FALSE(TestElement().IsCanvasOriginClean());
+}
+
+// Ensures that VisibleBoundsInWidget() updates layout before computing the
+// bounds of an inline element, rather than returning stale bounds.
+TEST_F(WebElementTest, VisibleBoundsInWidgetUpdatesLayout) {
+  InsertHTML(R"HTML(
+    <div id="container"><a id="testElement" href="#">Link</a></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  const gfx::Rect initial_bounds = TestElement().VisibleBoundsInWidget();
+  ASSERT_FALSE(initial_bounds.IsEmpty());
+
+  GetElementById("container")
+      ->setAttribute(html_names::kStyleAttr,
+                     AtomicString("padding-left: 100px"));
+
+  EXPECT_EQ(TestElement().VisibleBoundsInWidget().x(),
+            initial_bounds.x() + 100);
 }
 
 }  // namespace blink

@@ -9,6 +9,7 @@
 
 #import <memory>
 #import <string>
+#import <vector>
 
 #import "base/containers/span.h"
 #import "base/test/task_environment.h"
@@ -71,8 +72,8 @@ class MockTtcBackendObserver : public ttc::TtcBackend::Observer {
               (ttc::UserTurnStateUpdate),
               (override));
   MOCK_METHOD(void,
-              OnToolCall,
-              (const ttc::ToolRequest&, ttc::ToolResponseCallback),
+              OnToolCallBatch,
+              (std::vector<ttc::PendingToolCall>),
               (override));
   MOCK_METHOD(void,
               OnJournalEvent,

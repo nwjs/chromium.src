@@ -7,7 +7,7 @@
 
 #include <memory>
 #include <optional>
-#include <string>
+#include <string_view>
 
 #include "base/callback_list.h"
 #include "base/cancelable_callback.h"
@@ -22,7 +22,6 @@
 #include "ui/events/event_observer.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/point.h"
-#include "ui/gfx/range/range.h"
 #include "ui/views/event_monitor.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/view_observer.h"
@@ -81,6 +80,7 @@ class OmniboxPopupFullPresenter : public OmniboxPopupPresenterBase,
 
   // Blurs the omnibox and closes the popup unless it holds a draft, i.e. user
   // text or keyword mode, through `OmniboxPopupViewFullWebUI::BlurOmnibox()`.
+  // Also keeps the popup open if `ShouldKeepPopupOpenForInactiveWindow()`.
   // Adds the widget's own steps: drops pending focus work and the permission
   // prompt state, and moves the browser window's focus as `FocusAfterBlur`
   // says.
@@ -98,6 +98,7 @@ class OmniboxPopupFullPresenter : public OmniboxPopupPresenterBase,
   std::string_view GetPopupMetricPrefix() const override;
   // Calls `DeactivatePopupAndKillFocus(FocusAfterBlur::kNone)`.
   void DeactivateAndKillFocus() override;
+  OmniboxPopupState GetSharedPopupKind() const override;
 
   bool ShouldReceiveFocus() const override;
 
@@ -116,9 +117,6 @@ class OmniboxPopupFullPresenter : public OmniboxPopupPresenterBase,
   void OnFileDialogOpened() override;
   void OnFileDialogClosed(bool file_selected) override;
 
-  using FocusStateToRestore = OmniboxPopupHost::FocusStateToRestore;
-  std::optional<FocusStateToRestore> TakeFocusStateToRestoreAfterModalDialog()
-      override;
   void OnTabChanged() override;
 
   // On macOS, defers while the browser window isn't on screen, e.g. while it's
@@ -142,6 +140,9 @@ class OmniboxPopupFullPresenter : public OmniboxPopupPresenterBase,
   void OnWidgetPresentedChanged(bool presented) override;
   std::unique_ptr<OmniboxPopupWebUIBaseContent> CreateWebUIContent(
       std::unique_ptr<WebUIContentsWrapperT<OmniboxPopupUI>> contents) override;
+  // The popup shows only once its page is ready (see
+  // `OmniboxPopupViewFullWebUI::OnFocus()`), so `Show()` never creates it.
+  bool NeedsWebUIContentBeforeShow() const override;
   void OnWebUIContentsAdopted() override;
   void OnWebUIContentsReleased() override;
 
@@ -213,7 +214,8 @@ class OmniboxPopupFullPresenter : public OmniboxPopupPresenterBase,
 #if BUILDFLAG(IS_MAC)
   // ImmersiveModeController::Observer:
   // Closes an unfocused kFull popup, keeping its draft, when the immersive
-  // toolbar hides. Refocusing the omnibox reopens it.
+  // toolbar hides, unless `ShouldKeepPopupOpenForInactiveWindow()`. Refocusing
+  // the omnibox reopens it.
   void OnImmersiveRevealEnded() override;
   void OnImmersiveModeControllerDestroyed() override;
 
@@ -249,6 +251,16 @@ class OmniboxPopupFullPresenter : public OmniboxPopupPresenterBase,
   // activation, also closes the popup, even if a draft would keep it open, and
   // even if the omnibox was already blurred. See `OnModalDialogShown()`.
   void BlurForWindowDeactivation();
+  // Returns whether blurring the omnibox, or the immersive toolbar hiding,
+  // leaves the popup open, unfocused, even without a draft. True on macOS while
+  // the browser window is fullscreen and activation is outside it, in another
+  // window or app. Ordering the popup's window out then makes AppKit make the
+  // browser window key again, which takes activation back from the window the
+  // user switched to. False while a widget that the browser window owns, such
+  // as a bubble, is active, and while a modal dialog is shown (see
+  // `OnModalDialogShown()`): both close the popup. Always false on other
+  // platforms.
+  bool ShouldKeepPopupOpenForInactiveWindow();
   // Gives the popup focus if the omnibox is still focused with the popup open.
   // Runs after the browser window or popup is activated while
   // `refocus_on_activation_` is set, and when the popup appears on screen.
@@ -295,14 +307,10 @@ class OmniboxPopupFullPresenter : public OmniboxPopupPresenterBase,
   // and the browser window is active again. See `OnModalDialogShown()`.
   void RestoreFocusAfterModalDialog();
 
-  // Clears `focus_state_before_modal_dialog_`. If the popup is hidden, also
+  // Clears `had_focus_before_modal_dialog_`. If the popup is hidden, also
   // stops observing the browser window, which `Hide()` keeps observing while
   // that state is set.
-  void ClearFocusStateBeforeModalDialog();
-
-  // Returns the text shown in the omnibox: the user's text while editing, and
-  // otherwise the full URL if `show_full_url`, or the permanent display text.
-  std::u16string GetOmniboxText(bool show_full_url);
+  void ClearModalDialogState();
 
   // Returns whether a focus request may activate the popup. This is
   // `IsBrowserOrPopupActive()`, plus, on Mac, a child widget such as a bubble
@@ -380,22 +388,16 @@ class OmniboxPopupFullPresenter : public OmniboxPopupPresenterBase,
   // Whether the "first shown" metrics have been logged at least once.
   bool logged_first_shown_metric_ = false;
 
-  // Set when a modal dialog is shown while the popup is open. If the omnibox
-  // was focused, holds its text and selection, and whether it showed the full
-  // URL. Cleared once the omnibox is refocused, or the popup reopened, after
-  // the dialog closes. Also cleared if the omnibox is still focused when the
-  // dialog closes. That happens if the dialog never took activation. For
-  // example, when policy blocks a file dialog, it reports that it closed
-  // without ever being shown.
-  struct FocusStateBeforeModalDialog {
-    // False if the popup was open with a draft while the omnibox wasn't
-    // focused. The popup is then reopened, unfocused, once the dialog closes.
-    bool had_focus = false;
-    std::u16string text;
-    gfx::Range selection;
-    bool show_full_url = false;
-  };
-  std::optional<FocusStateBeforeModalDialog> focus_state_before_modal_dialog_;
+  // Set when a modal dialog is shown while the popup is open: true if the
+  // omnibox had focus, false if the popup was open with a draft while the
+  // omnibox wasn't focused, in which case it's reopened, unfocused, once the
+  // dialog closes. The popup view restores the selection, which it saved when
+  // the dialog blurred the omnibox. Cleared once the omnibox is refocused, or
+  // the popup reopened, after the dialog closes. Also cleared if the omnibox is
+  // still focused when the dialog closes. That happens if the dialog never took
+  // activation. For example, when policy blocks a file dialog, it reports that
+  // it closed without ever being shown.
+  std::optional<bool> had_focus_before_modal_dialog_;
   // Whether a native file dialog opened from the popup's "+" menu is open. See
   // `OnFileDialogOpened()`.
   bool file_dialog_open_ = false;

@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "base/time/time.h"
 #include "components/affiliations/core/browser/affiliation_utils.h"
 #include "components/autofill/core/common/autofill_clock.h"
 #include "url/gurl.h"
@@ -21,7 +22,8 @@ AutofillOfferData::AutofillOfferData(std::string offer_id,
                                      DisplayStrings display_strings,
                                      std::string promo_code,
                                      std::string offer_short_title,
-                                     base::Time issue_time)
+                                     base::Time issue_time,
+                                     std::string issuer_name)
     : offer_type_(OfferType::WALLET_DIRECT_OFFER),
       offer_id_(std::move(offer_id)),
       expiry_(expiry),
@@ -30,7 +32,8 @@ AutofillOfferData::AutofillOfferData(std::string offer_id,
       merchant_origins_(std::move(merchant_origins)),
       display_strings_(std::move(display_strings)),
       offer_short_title_(std::move(offer_short_title)),
-      promo_code_(std::move(promo_code)) {}
+      promo_code_(std::move(promo_code)),
+      issuer_name_(std::move(issuer_name)) {}
 
 AutofillOfferData::AutofillOfferData() = default;
 
@@ -118,11 +121,18 @@ int AutofillOfferData::Compare(
     return comparison;
   }
 
+  comparison = issuer_name_.compare(other_offer_data.issuer_name_);
+  if (comparison != 0) {
+    return comparison;
+  }
+
   return 0;
 }
 
-bool AutofillOfferData::IsActiveAndEligibleForOrigin(const GURL& origin) const {
-  return expiry_ > AutofillClock::Now() && IsEligibleForOrigin(origin);
+bool AutofillOfferData::IsActive() const {
+  // TODO(crbug.com/546252995): Migrate to base::Time::Now() once tests no
+  // longer override AutofillClock, which will be deprecated.
+  return expiry_ > AutofillClock::Now();
 }
 
 bool AutofillOfferData::IsEligibleForOrigin(const GURL& origin) const {

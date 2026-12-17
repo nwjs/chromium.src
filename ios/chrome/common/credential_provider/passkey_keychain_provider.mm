@@ -5,6 +5,7 @@
 #import "ios/chrome/common/credential_provider/passkey_keychain_provider.h"
 
 #import "base/functional/callback.h"
+#import "components/trusted_vault/trusted_vault_key_and_version.h"
 
 PasskeyKeychainProvider::PasskeyKeychainProvider(
     bool metrics_reporting_enabled) {}
@@ -31,7 +32,7 @@ void PasskeyKeychainProvider::Enroll(
 void PasskeyKeychainProvider::FetchKeys(
     NSString* gaia,
     webauthn::ReauthenticatePurpose purpose,
-    webauthn::KeysFetchedCallback callback) {
+    webauthn::KeysWithVersionsFetchedCallback callback) {
   if (!callback.is_null()) {
     std::move(callback).Run({}, nil);
   }
@@ -50,7 +51,7 @@ void PasskeyKeychainProvider::Reauthenticate(
     UINavigationController* navigation_controller,
     UIView* navigation_item_title_view,
     webauthn::ReauthenticatePurpose purpose,
-    webauthn::KeysFetchedCallback callback) {
+    webauthn::KeysWithVersionsFetchedCallback callback) {
   if (!callback.is_null()) {
     std::move(callback).Run({}, nil);
   }

@@ -9,10 +9,11 @@
 #include "base/memory_coordinator/utils.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/rand_util.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/synchronization/lock.h"
 #include "chrome/browser/ash/arc/arc_util.h"
 #include "chrome/browser/ash/arc/session/arc_session_manager.h"
-#include "chrome/browser/performance_manager/mechanisms/working_set_trimmer.h"
 #include "chrome/browser/performance_manager/policies/policy_features.h"
 #include "chrome/browser/performance_manager/policies/working_set_trimmer_policy_arcvm.h"
 #include "chromeos/ash/experiences/arc/arc_util.h"
@@ -22,6 +23,8 @@
 #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
 #include "components/performance_manager/public/graph/frame_node.h"
 #include "components/performance_manager/public/graph/graph.h"
+#include "components/performance_manager/public/graph/node_attached_data.h"
+#include "components/performance_manager/public/graph/node_data_describer_registry.h"
 #include "components/performance_manager/public/graph/page_node.h"
 #include "components/performance_manager/public/graph/process_node.h"
 #include "components/performance_manager/public/performance_manager.h"
@@ -34,6 +37,17 @@ namespace performance_manager {
 namespace policies {
 
 namespace {
+
+class WorkingSetTrimData : public NodeAttachedDataImpl<WorkingSetTrimData> {
+ public:
+  explicit WorkingSetTrimData(const ProcessNode* node) {}
+  ~WorkingSetTrimData() override = default;
+
+  base::TimeTicks last_trim_;
+};
+
+const char kDescriberName[] = "WorkingSetTrimmerPolicyChromeOS";
+
 // TODO(crbug.com/40755583): Remove the global static variable and make it
 // GraphOwned once performance_manager code is migrated to UI thread.
 WorkingSetTrimmerPolicyChromeOS::ArcVmDelegate* g_arcvm_delegate_for_testing =
@@ -89,11 +103,8 @@ bool IsPagePerceptible(const PageNode* page_node) {
 }  // namespace
 
 WorkingSetTrimmerPolicyChromeOS::WorkingSetTrimmerPolicyChromeOS() {
-  trim_on_freeze_ = base::FeatureList::IsEnabled(features::kTrimOnFreeze);
   trim_arc_on_memory_pressure_ =
       base::FeatureList::IsEnabled(features::kTrimArcOnMemoryPressure);
-  trim_arcvm_on_memory_pressure_ =
-      base::FeatureList::IsEnabled(features::kTrimArcVmOnMemoryPressure);
   trim_imperceptible_process_ =
       base::FeatureList::IsEnabled(features::kTrimImperceptibleProcess);
   disable_trim_while_suspended_ =
@@ -117,11 +128,10 @@ WorkingSetTrimmerPolicyChromeOS::WorkingSetTrimmerPolicyChromeOS() {
     }
   }
 
-  if (trim_arcvm_on_memory_pressure_) {
-    if (!arc::IsArcAvailable() || !arc::IsArcVmEnabled()) {
-      DLOG(ERROR) << "ARCVM is not available";
-      trim_arcvm_on_memory_pressure_ = false;
-    }
+  trim_arcvm_on_memory_pressure_ =
+      arc::IsArcAvailable() && arc::IsArcVmEnabled();
+  if (!trim_arcvm_on_memory_pressure_) {
+    DLOG(ERROR) << "ARCVM is not available";
   }
 
   if (disable_trim_while_suspended_) {
@@ -179,9 +189,7 @@ void WorkingSetTrimmerPolicyChromeOS::OnReleaseMemory() {
   if (trim_arcvm_on_memory_pressure_) {
     if (!last_arcvm_trim_ || (base::TimeTicks::Now() - *last_arcvm_trim_ >
                               params_.arcvm_trim_backoff_time)) {
-      const bool is_critical =
-          memory_limit() <= base::MemoryLimit::CriticalPressureThreshold();
-      TrimArcVmProcesses(is_critical);
+      TrimArcVmProcesses();
     }
   }
 }
@@ -198,8 +206,10 @@ void WorkingSetTrimmerPolicyChromeOS::TrimNodesOnGraph() {
   const base::TimeTicks now_ticks = base::TimeTicks::Now();
   if (!trim_imperceptible_process_) {
     for (const PageNode* page_node : GetOwningGraph()->GetAllPageNodes()) {
-      if (!page_node->IsVisible() &&
-          (now_ticks - page_node->GetLastVisibilityChangeTime()) >
+      auto [is_visible, last_visibility_change_time] =
+          page_node->GetVisibilityState();
+      if (!is_visible &&
+          (now_ticks - last_visibility_change_time) >
               params_.node_invisible_time) {
         // Get the process node and if it has not been
         // trimmed within the backoff period, we will do that
@@ -243,7 +253,7 @@ void WorkingSetTrimmerPolicyChromeOS::TrimNodesOnGraph() {
         const PageNode* page_node = frame_node->GetPageNode();
         if (page_node &&
             (IsPagePerceptible(page_node) ||
-             (now_ticks - page_node->GetLastVisibilityChangeTime()) <=
+             (now_ticks - page_node->GetVisibilityState().last_change_time) <=
                  params_.node_invisible_time)) {
           all_frames_imperceptible = false;
           break;
@@ -313,8 +323,54 @@ bool WorkingSetTrimmerPolicyChromeOS::IsArcProcessEligibleForReclaim(
 
 mechanism::WorkingSetTrimmerChromeOS*
 WorkingSetTrimmerPolicyChromeOS::GetTrimmer() {
-  return static_cast<mechanism::WorkingSetTrimmerChromeOS*>(
-      mechanism::WorkingSetTrimmer::GetInstance());
+  return mechanism::WorkingSetTrimmerChromeOS::GetInstance();
+}
+
+base::TimeTicks WorkingSetTrimmerPolicyChromeOS::GetLastTrimTime(
+    const ProcessNode* process_node) {
+  auto* data = WorkingSetTrimData::GetOrCreate(process_node);
+  return data->last_trim_;
+}
+
+void WorkingSetTrimmerPolicyChromeOS::SetLastTrimTimeNow(
+    const ProcessNode* process_node) {
+  SetLastTrimTime(process_node, base::TimeTicks::Now());
+}
+
+void WorkingSetTrimmerPolicyChromeOS::SetLastTrimTime(
+    const ProcessNode* process_node,
+    base::TimeTicks time) {
+  auto* data = WorkingSetTrimData::GetOrCreate(process_node);
+  data->last_trim_ = time;
+}
+
+void WorkingSetTrimmerPolicyChromeOS::TrimWorkingSet(
+    const ProcessNode* process_node) {
+  auto* trimmer = GetTrimmer();
+  CHECK(trimmer, base::NotFatalUntil::M163);
+
+  if (process_node->GetProcess().IsValid()) {
+    SetLastTrimTimeNow(process_node);
+    trimmer->TrimWorkingSet(process_node);
+  }
+}
+
+base::DictValue WorkingSetTrimmerPolicyChromeOS::DescribeProcessNodeData(
+    const ProcessNode* node) const {
+  auto* data = WorkingSetTrimData::Get(node);
+  if (data == nullptr) {
+    return base::DictValue();
+  }
+
+  base::DictValue ret;
+  auto last_trim_age = base::TimeTicks::Now() - data->last_trim_;
+
+  ret.Set(
+      "last_trim",
+      base::Value(base::StrCat(
+          {base::NumberToString(last_trim_age.InSeconds()), " seconds ago"})));
+
+  return ret;
 }
 
 void WorkingSetTrimmerPolicyChromeOS::TrimArcProcess(base::ProcessId pid) {
@@ -370,7 +426,7 @@ void WorkingSetTrimmerPolicyChromeOS::TrimArcProcesses() {
   }
 }
 
-void WorkingSetTrimmerPolicyChromeOS::TrimArcVmProcesses(bool is_critical) {
+void WorkingSetTrimmerPolicyChromeOS::TrimArcVmProcesses() {
   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M163);
   // TODO(crbug.com/40755583): Let the policy own WorkingSetTrimmerPolicyArcVm
   // instance once performance_manager code is migrated to UI thread.
@@ -378,21 +434,11 @@ void WorkingSetTrimmerPolicyChromeOS::TrimArcVmProcesses(bool is_critical) {
                              ? g_arcvm_delegate_for_testing
                              : WorkingSetTrimmerPolicyArcVm::Get();
 
-  const bool force_reclaim =
-      params_.trim_arcvm_on_critical_pressure && is_critical;
-  const mechanism::ArcVmReclaimType trim_once_type_after_arcvm_boot =
-      params_.trim_arcvm_on_first_memory_pressure_after_arcvm_boot
-          ? mechanism::ArcVmReclaimType::kReclaimGuestPageCaches
-          : mechanism::ArcVmReclaimType::kReclaimNone;
-
   bool is_first_trim_post_boot =
       WorkingSetTrimmerPolicyArcVm::kNotFirstReclaimPostBoot;
   const mechanism::ArcVmReclaimType reclaim_type =
-      force_reclaim
-          ? mechanism::ArcVmReclaimType::kReclaimAll
-          : arcvm_delegate->IsEligibleForReclaim(
-                params_.arcvm_inactivity_time, trim_once_type_after_arcvm_boot,
-                &is_first_trim_post_boot);
+      arcvm_delegate->IsEligibleForReclaim(params_.arcvm_inactivity_time,
+                                           &is_first_trim_post_boot);
 
   // NOTE: To ease unit test, we invoke OnTrimArcVmProcesses even
   // reclaim_type is kReclaimNone.
@@ -482,14 +528,7 @@ void WorkingSetTrimmerPolicyChromeOS::OnArcVmTrimEnded(
 
 void WorkingSetTrimmerPolicyChromeOS::OnTakenFromGraph(Graph* graph) {
   memory_consumer_registration_.reset();
-  WorkingSetTrimmerPolicy::OnTakenFromGraph(graph);
-}
-
-void WorkingSetTrimmerPolicyChromeOS::OnAllFramesInProcessFrozen(
-    const ProcessNode* process_node) {
-  if (trim_on_freeze_) {
-    WorkingSetTrimmerPolicy::OnAllFramesInProcessFrozen(process_node);
-  }
+  graph->GetNodeDataDescriberRegistry()->UnregisterDescriber(this);
 }
 
 void WorkingSetTrimmerPolicyChromeOS::SuspendImminent(
@@ -532,13 +571,13 @@ void WorkingSetTrimmerPolicyChromeOS::OnPassedToGraph(Graph* graph) {
   memory_consumer_registration_.emplace("WorkingSetTrimmerPolicyChromeOS",
                                         traits, this);
 
-  WorkingSetTrimmerPolicy::OnPassedToGraph(graph);
+  graph->GetNodeDataDescriberRegistry()->RegisterDescriber(this,
+                                                           kDescriberName);
 }
 
 // static
 bool WorkingSetTrimmerPolicyChromeOS::PlatformSupportsWorkingSetTrim() {
-  return mechanism::WorkingSetTrimmer::GetInstance()
-      ->PlatformSupportsWorkingSetTrim();
+  return mechanism::WorkingSetTrimmerChromeOS::PlatformSupportsWorkingSetTrim();
 }
 
 }  // namespace policies

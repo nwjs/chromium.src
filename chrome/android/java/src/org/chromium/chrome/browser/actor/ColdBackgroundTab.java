@@ -10,6 +10,7 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabId;
+import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabState;
 import org.chromium.chrome.browser.tabmodel.TabCreator;
 import org.chromium.chrome.browser.tabmodel.TabModel;
@@ -56,7 +57,7 @@ public class ColdBackgroundTab implements BackgroundPoolTab {
 
     @Override
     public Tab attachTab(TabModel tabModel, int index, @Nullable TabState placeholderTabState) {
-        assert mTabState != null : "ColdBackgroundTab has already been attached or destroyed.";
+        assert mTabState != null : "ColdBackgroundTab has already been attached.";
         mPool.removeTabById(mTabId);
 
         Tab placeholderTab = tabModel.getTabById(mPlaceholderTabId);
@@ -74,7 +75,9 @@ public class ColdBackgroundTab implements BackgroundPoolTab {
         }
 
         TabCreator tabCreator = tabModel.getTabCreator();
-        return assertNonNull(tabCreator.createFrozenTab(backgroundState, mTabId, index));
+        return assertNonNull(
+                tabCreator.createFrozenTab(
+                        backgroundState, mTabId, index, TabLaunchType.FROM_RESTORE));
     }
 
     private static void transferPlaceholderMetadata(
@@ -83,13 +86,5 @@ public class ColdBackgroundTab implements BackgroundPoolTab {
             targetState.tabGroupId = placeholderState.tabGroupId;
         }
         targetState.isPinned = placeholderState.isPinned;
-    }
-
-    @Override
-    public void destroy() {
-        if (mTabState != null) {
-            mTabState.contentsState = null;
-            mTabState = null;
-        }
     }
 }

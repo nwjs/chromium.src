@@ -8,6 +8,7 @@ import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 
 import static org.chromium.base.ThreadUtils.runOnUiThreadBlocking;
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
 
 import android.app.Activity;
 import android.view.View;
@@ -18,6 +19,7 @@ import androidx.test.filters.LargeTest;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.RuleChain;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.test.util.DoNotBatch;
@@ -28,12 +30,11 @@ import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.sync.SyncTestRule;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.util.BookmarkTestRule;
 import org.chromium.chrome.test.util.BookmarkTestUtil;
 import org.chromium.chrome.test.util.ChromeRenderTestRule;
-import org.chromium.ui.test.util.ViewUtils;
 import org.chromium.url.GURL;
 
 @RunWith(ChromeJUnit4ClassRunner.class)
@@ -45,12 +46,16 @@ import org.chromium.url.GURL;
 public class BookmarkBatchUploadCardRenderTest {
     private static final int RENDER_TEST_REVISION = 2;
 
-    @Rule public final SyncTestRule mSyncTestRule = new SyncTestRule();
-    @Rule public final BookmarkTestRule mBookmarkTestRule = new BookmarkTestRule();
+    public final SyncTestRule mSyncTestRule = new SyncTestRule();
+
+    public final FreshCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.freshChromeTabbedActivityRule();
+
+    public final BookmarkTestRule mBookmarkTestRule = new BookmarkTestRule();
 
     @Rule
-    public final AutoResetCtaTransitTestRule mActivityTestRule =
-            ChromeTransitTestRules.fastAutoResetCtaActivityRule();
+    public final RuleChain mRuleChain =
+            RuleChain.outerRule(mSyncTestRule).around(mActivityTestRule).around(mBookmarkTestRule);
 
     @Rule
     public final ChromeRenderTestRule mRenderTestRule =
@@ -63,6 +68,7 @@ public class BookmarkBatchUploadCardRenderTest {
 
     @Before
     public void setUp() throws Exception {
+        mActivityTestRule.startOnBlankPage();
         runOnUiThreadBlocking(
                 () -> {
                     mBookmarkModel =
@@ -87,10 +93,10 @@ public class BookmarkBatchUploadCardRenderTest {
 
         mSyncTestRule.setUpAccountAndSignInForTesting();
 
-        mBookmarkTestRule.showBookmarkManager(mSyncTestRule.getActivity());
+        mBookmarkTestRule.showBookmarkManager(mActivityTestRule.getActivity());
         onView(withId(R.id.selectable_list_recycler_view))
                 .perform(RecyclerViewActions.scrollToLastPosition());
-        ViewUtils.waitForVisibleView(withId(R.id.signin_settings_card));
+        waitForView(withId(R.id.signin_settings_card));
         View view =
                 runOnUiThreadBlocking(
                         () -> getBookmarkHostActivity().findViewById(R.id.signin_settings_card));
@@ -108,10 +114,10 @@ public class BookmarkBatchUploadCardRenderTest {
 
         mSyncTestRule.setUpAccountAndSignInForTesting();
 
-        mBookmarkTestRule.showBookmarkManager(mSyncTestRule.getActivity());
+        mBookmarkTestRule.showBookmarkManager(mActivityTestRule.getActivity());
         onView(withId(R.id.selectable_list_recycler_view))
                 .perform(RecyclerViewActions.scrollToLastPosition());
-        ViewUtils.waitForVisibleView(withId(R.id.signin_settings_card));
+        waitForView(withId(R.id.signin_settings_card));
         View view =
                 runOnUiThreadBlocking(
                         () -> getBookmarkHostActivity().findViewById(R.id.signin_settings_card));
@@ -137,10 +143,10 @@ public class BookmarkBatchUploadCardRenderTest {
 
         mSyncTestRule.setUpAccountAndSignInForTesting();
 
-        mBookmarkTestRule.showBookmarkManager(mSyncTestRule.getActivity());
+        mBookmarkTestRule.showBookmarkManager(mActivityTestRule.getActivity());
         onView(withId(R.id.selectable_list_recycler_view))
                 .perform(RecyclerViewActions.scrollToLastPosition());
-        ViewUtils.waitForVisibleView(withId(R.id.signin_settings_card));
+        waitForView(withId(R.id.signin_settings_card));
         View view =
                 runOnUiThreadBlocking(
                         () -> getBookmarkHostActivity().findViewById(R.id.signin_settings_card));

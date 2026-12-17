@@ -5,7 +5,9 @@
 #include "chrome/browser/ui/views/extensions/extension_install_dialog_view.h"
 
 #include <memory>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "base/files/file_path.h"
 #include "base/functional/callback_helpers.h"
@@ -39,7 +41,9 @@
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/test/test_browser_dialog.h"
-#include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/extensions/expandable_container_view.h"
+#include "chrome/browser/ui/views/extensions/expandable_site_list_view.h"
+#include "chrome/browser/ui/views/extensions/extension_permissions_view.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/extensions/extension_test_util.h"
 #include "chrome/grit/generated_resources.h"
@@ -63,6 +67,7 @@
 #include "extensions/common/extension_urls.h"
 #include "extensions/common/permissions/permission_message_provider.h"
 #include "extensions/common/permissions/permissions_data.h"
+#include "extensions/strings/grit/extensions_strings.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
@@ -74,15 +79,21 @@
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/controls/button/radio_button.h"
+#include "ui/views/controls/link.h"
 #include "ui/views/controls/scroll_view.h"
+#include "ui/views/controls/scrollbar/scroll_bar.h"
+#include "ui/views/layout/layout_provider.h"
 #include "ui/views/metrics.h"
 #include "ui/views/test/button_test_api.h"
+#include "ui/views/test/views_test_utils.h"
 #include "ui/views/test/widget_test.h"
 #include "ui/views/view.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/widget/any_widget_observer.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_observer.h"
 #include "ui/views/window/dialog_delegate.h"
+#include "ui/views/window/non_client_view.h"
 
 #if BUILDFLAG(IS_OZONE)
 #include "ui/ozone/public/ozone_platform.h"
@@ -227,10 +238,18 @@ class ScrollbarTest : public ExtensionInstallDialogViewTestBase {
  protected:
   ScrollbarTest() = default;
 
+  ExtensionInstallDialogView* ShowDialog(
+      std::unique_ptr<InstallPromptData> prompt);
   bool IsScrollbarVisible(std::unique_ptr<InstallPromptData> prompt);
+  std::unique_ptr<InstallPromptData> CreatePromptWithDetails(
+      size_t detail_count);
+  ExpandableContainerView* FindExpandableContainerView(views::View* root);
+  [[nodiscard]] bool ToggleDetailsAndWaitForLayout(
+      ExtensionInstallDialogView* dialog,
+      ExpandableContainerView* expandable);
 };
 
-bool ScrollbarTest::IsScrollbarVisible(
+ExtensionInstallDialogView* ScrollbarTest::ShowDialog(
     std::unique_ptr<InstallPromptData> prompt) {
   auto dialog = std::make_unique<ExtensionInstallDialogView>(
       std::make_unique<ExtensionInstallPromptShowParams>(web_contents()),
@@ -242,9 +261,62 @@ bool ScrollbarTest::IsScrollbarVisible(
       std::move(dialog), web_contents()->GetTopLevelNativeWindow());
   modal->Show();
   content::RunAllTasksUntilIdle();
+  views::test::RunScheduledLayout(modal);
 
-  // Check if the vertical scrollbar is visible.
-  return dialog_ptr->scroll_view()->vertical_scroll_bar()->GetVisible();
+  return dialog_ptr;
+}
+
+bool ScrollbarTest::IsScrollbarVisible(
+    std::unique_ptr<InstallPromptData> prompt) {
+  ExtensionInstallDialogView* dialog = ShowDialog(std::move(prompt));
+  const bool is_visible =
+      dialog->scroll_view()->vertical_scroll_bar()->GetVisible();
+  CloseAndWait(dialog->GetWidget());
+  return is_visible;
+}
+
+std::unique_ptr<InstallPromptData> ScrollbarTest::CreatePromptWithDetails(
+    size_t detail_count) {
+  std::vector<std::u16string> details;
+  details.reserve(detail_count);
+  for (size_t i = 0; i < detail_count; ++i) {
+    details.push_back(u"Detailed permission " + base::NumberToString16(i));
+  }
+  PermissionMessages permissions;
+  permissions.emplace_back(u"Permission with details", PermissionIDSet(),
+                           std::move(details));
+  std::unique_ptr<InstallPromptData> prompt =
+      CreatePrompt(InstallPromptData::PERMISSIONS_PROMPT);
+  prompt->AddPermissionMessages(permissions);
+  return prompt;
+}
+
+ExpandableContainerView* ScrollbarTest::FindExpandableContainerView(
+    views::View* root) {
+  if (auto* expandable = views::AsViewClass<ExpandableContainerView>(root)) {
+    return expandable;
+  }
+  for (views::View* child : root->children()) {
+    if (auto* expandable = FindExpandableContainerView(child)) {
+      return expandable;
+    }
+  }
+  return nullptr;
+}
+
+bool ScrollbarTest::ToggleDetailsAndWaitForLayout(
+    ExtensionInstallDialogView* dialog,
+    ExpandableContainerView* expandable) {
+  views::Widget* widget = dialog->GetWidget();
+  expandable->ToggleDetailLevelForTest();
+  const gfx::Size expected_size = widget->non_client_view()->GetPreferredSize();
+  if (!base::test::RunUntil([&]() {
+        return widget->GetWindowBoundsInScreen().size() == expected_size;
+      })) {
+    return false;
+  }
+  views::test::RunScheduledLayout(widget);
+  return true;
 }
 
 // Tests that a scrollbar _is_ shown for an excessively long extension
@@ -279,6 +351,126 @@ IN_PROC_BROWSER_TEST_F(ScrollbarTest, MAYBE_ScrollbarRegression) {
       CreatePrompt(InstallPromptData::PERMISSIONS_PROMPT);
   prompt->AddPermissionMessages(permissions);
   ASSERT_FALSE(IsScrollbarVisible(std::move(prompt))) << "Scrollbar is visible";
+}
+
+// Tests that permissions taller than the legacy 192dp dialog scroll height but
+// within the 448dp modal dialog maximum scroll height expand the dialog without
+// showing a vertical scrollbar.
+IN_PROC_BROWSER_TEST_F(ScrollbarTest,
+                       PromptWithinModalMaxHeightHasNoScrollbar) {
+  PermissionMessages permissions;
+  for (int i = 0; i < 10; ++i) {
+    permissions.emplace_back(u"Test", PermissionIDSet());
+  }
+  std::unique_ptr<InstallPromptData> prompt =
+      CreatePrompt(InstallPromptData::PERMISSIONS_PROMPT);
+  prompt->AddPermissionMessages(permissions);
+
+  ExtensionInstallDialogView* dialog = ShowDialog(std::move(prompt));
+  const views::LayoutProvider* provider = views::LayoutProvider::Get();
+  const int legacy_max_height = provider->GetDistanceMetric(
+      views::DISTANCE_DIALOG_SCROLLABLE_AREA_MAX_HEIGHT);
+  const int modal_max_height = provider->GetDistanceMetric(
+      views::DISTANCE_MODAL_DIALOG_SCROLLABLE_AREA_MAX_HEIGHT);
+
+  EXPECT_GT(dialog->scroll_view()->height(), legacy_max_height);
+  EXPECT_LE(dialog->scroll_view()->height(), modal_max_height);
+  EXPECT_EQ(dialog->scroll_view()->height(),
+            dialog->scroll_view()->contents()->height());
+  EXPECT_FALSE(dialog->scroll_view()->vertical_scroll_bar()->GetVisible());
+
+  CloseAndWait(dialog->GetWidget());
+}
+
+// Tests that expanding and collapsing permission details dynamically grows and
+// shrinks the outer dialog widget without showing a scrollbar while within the
+// 448dp modal maximum scroll height.
+IN_PROC_BROWSER_TEST_F(ScrollbarTest,
+                       ExpandAndCollapseDetailsResizesDialogWithoutScrollbar) {
+  ExtensionInstallDialogView* dialog = ShowDialog(CreatePromptWithDetails(10));
+  ExpandableContainerView* expandable = FindExpandableContainerView(dialog);
+  ASSERT_TRUE(expandable);
+
+  const views::LayoutProvider* provider = views::LayoutProvider::Get();
+  const int legacy_max_height = provider->GetDistanceMetric(
+      views::DISTANCE_DIALOG_SCROLLABLE_AREA_MAX_HEIGHT);
+  const int modal_max_height = provider->GetDistanceMetric(
+      views::DISTANCE_MODAL_DIALOG_SCROLLABLE_AREA_MAX_HEIGHT);
+
+  const int initial_widget_height =
+      dialog->GetWidget()->GetWindowBoundsInScreen().height();
+  const int initial_scroll_height = dialog->scroll_view()->height();
+  ASSERT_LT(initial_scroll_height, modal_max_height);
+  EXPECT_FALSE(dialog->scroll_view()->vertical_scroll_bar()->GetVisible());
+
+  // Expand "Show all": both the scroll view and outer widget should grow by the
+  // same delta without showing a scrollbar.
+  ASSERT_TRUE(ToggleDetailsAndWaitForLayout(dialog, expandable));
+  const int expanded_widget_height =
+      dialog->GetWidget()->GetWindowBoundsInScreen().height();
+  const int expanded_scroll_height = dialog->scroll_view()->height();
+  EXPECT_GT(expanded_scroll_height, initial_scroll_height);
+  EXPECT_GT(expanded_scroll_height, legacy_max_height);
+  EXPECT_LE(expanded_scroll_height, modal_max_height);
+  EXPECT_EQ(expanded_widget_height - initial_widget_height,
+            expanded_scroll_height - initial_scroll_height);
+  EXPECT_FALSE(dialog->scroll_view()->vertical_scroll_bar()->GetVisible());
+
+  // Collapse "Show less": both should shrink back to their initial heights.
+  ASSERT_TRUE(ToggleDetailsAndWaitForLayout(dialog, expandable));
+  EXPECT_EQ(dialog->GetWidget()->GetWindowBoundsInScreen().height(),
+            initial_widget_height);
+  EXPECT_EQ(dialog->scroll_view()->height(), initial_scroll_height);
+  EXPECT_FALSE(dialog->scroll_view()->vertical_scroll_bar()->GetVisible());
+
+  CloseAndWait(dialog->GetWidget());
+}
+
+// Tests that expanding permission details past the modal maximum scroll height
+// caps the scroll view and outer widget height and shows a vertical scrollbar,
+// then shrinks back down when collapsed.
+IN_PROC_BROWSER_TEST_F(
+    ScrollbarTest,
+    ExpandDetailsBeyondModalMaxHeightCapsHeightAndShowsScrollbar) {
+  ExtensionInstallDialogView* dialog = ShowDialog(CreatePromptWithDetails(30));
+  ExpandableContainerView* expandable = FindExpandableContainerView(dialog);
+  ASSERT_TRUE(expandable);
+
+  const views::LayoutProvider* provider = views::LayoutProvider::Get();
+  const int legacy_max_height = provider->GetDistanceMetric(
+      views::DISTANCE_DIALOG_SCROLLABLE_AREA_MAX_HEIGHT);
+  const int modal_max_height = provider->GetDistanceMetric(
+      views::DISTANCE_MODAL_DIALOG_SCROLLABLE_AREA_MAX_HEIGHT);
+  const int max_scroll_height = dialog->scroll_view()->GetMaxHeight();
+  EXPECT_GE(max_scroll_height, legacy_max_height);
+  EXPECT_LE(max_scroll_height, modal_max_height);
+
+  const int initial_widget_height =
+      dialog->GetWidget()->GetWindowBoundsInScreen().height();
+  const int initial_scroll_height = dialog->scroll_view()->height();
+  ASSERT_LT(initial_scroll_height, max_scroll_height);
+  EXPECT_FALSE(dialog->scroll_view()->vertical_scroll_bar()->GetVisible());
+
+  // Expand "Show all" past `max_scroll_height`: scroll view caps at
+  // `max_scroll_height` with a visible vertical scrollbar, and outer widget
+  // grows only up to the cap.
+  ASSERT_TRUE(ToggleDetailsAndWaitForLayout(dialog, expandable));
+  const int expanded_widget_height =
+      dialog->GetWidget()->GetWindowBoundsInScreen().height();
+  EXPECT_EQ(dialog->scroll_view()->height(), max_scroll_height);
+  EXPECT_GT(dialog->scroll_view()->contents()->height(), max_scroll_height);
+  EXPECT_EQ(expanded_widget_height - initial_widget_height,
+            max_scroll_height - initial_scroll_height);
+  EXPECT_TRUE(dialog->scroll_view()->vertical_scroll_bar()->GetVisible());
+
+  // Collapse "Show less": outer widget shrinks back and scrollbar hides.
+  ASSERT_TRUE(ToggleDetailsAndWaitForLayout(dialog, expandable));
+  EXPECT_EQ(dialog->GetWidget()->GetWindowBoundsInScreen().height(),
+            initial_widget_height);
+  EXPECT_EQ(dialog->scroll_view()->height(), initial_scroll_height);
+  EXPECT_FALSE(dialog->scroll_view()->vertical_scroll_bar()->GetVisible());
+
+  CloseAndWait(dialog->GetWidget());
 }
 
 class ExtensionInstallDialogViewTest
@@ -816,18 +1008,22 @@ class ExtensionInstallDialogSiteAccessTestBase
       const ExtensionInstallDialogSiteAccessTestBase&) = delete;
 
  protected:
-  ExtensionInstallDialogView* CreateAndShowPrompt(
+  ExtensionInstallDialogView* CreateAndShowPromptWithHosts(
       ExtensionInstallPromptTestHelper* helper,
-      bool with_host_permissions = true) {
+      const std::vector<std::string>& host_patterns,
+      extensions::APIPermissionSet api_permissions =
+          extensions::APIPermissionSet()) {
     std::unique_ptr<InstallPromptData> prompt =
         CreatePrompt(InstallPromptData::INSTALL_PROMPT);
-    if (with_host_permissions) {
+    extensions::URLPatternSet explicit_hosts;
+    for (const std::string& pattern : host_patterns) {
+      explicit_hosts.AddPattern(URLPattern(
+          extensions::Extension::kValidHostPermissionSchemes, pattern));
+    }
+    if (!explicit_hosts.is_empty() || !api_permissions.empty()) {
       PermissionSet permissions(
-          extensions::APIPermissionSet(), extensions::ManifestPermissionSet(),
-          extensions::URLPatternSet(
-              {URLPattern(extensions::Extension::kValidHostPermissionSchemes,
-                          "http://example.com/*")}),
-          extensions::URLPatternSet());
+          std::move(api_permissions), extensions::ManifestPermissionSet(),
+          std::move(explicit_hosts), extensions::URLPatternSet());
       prompt->AddPermissionSet(permissions);
     }
     auto dialog = std::make_unique<ExtensionInstallDialogView>(
@@ -841,6 +1037,15 @@ class ExtensionInstallDialogSiteAccessTestBase
             browser()->GetWindow()->GetNativeWindow()));
     modal_dialog->Show();
     return delegate_view;
+  }
+
+  ExtensionInstallDialogView* CreateAndShowPrompt(
+      ExtensionInstallPromptTestHelper* helper,
+      bool with_host_permissions = true) {
+    return CreateAndShowPromptWithHosts(
+        helper, with_host_permissions
+                    ? std::vector<std::string>{"http://example.com/*"}
+                    : std::vector<std::string>{});
   }
 };
 
@@ -861,28 +1066,146 @@ class ExtensionInstallDialogWithWithholdPermissionsUI
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
-// Verifies that site access radio buttons are displayed when withholding
-// permissions on installation.
+// Verifies that site access radio buttons and accessibility properties are
+// displayed when withholding permissions on installation.
 IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogWithWithholdPermissionsUI,
                        ShowsWithholdUI) {
   ExtensionInstallPromptTestHelper helper;
   ExtensionInstallDialogView* delegate_view = CreateAndShowPrompt(&helper);
 
-  ASSERT_TRUE(delegate_view->on_click_radio_button_for_testing());
-  ASSERT_TRUE(delegate_view->always_all_sites_radio_button_for_testing());
-  EXPECT_TRUE(delegate_view->on_click_radio_button_for_testing()->GetChecked());
-  EXPECT_FALSE(
-      delegate_view->always_all_sites_radio_button_for_testing()->GetChecked());
+  views::RadioButton* on_click_radio =
+      delegate_view->on_click_radio_button_for_testing();
+  views::RadioButton* always_radio =
+      delegate_view->always_on_sites_radio_button_for_testing();
+  ASSERT_TRUE(on_click_radio);
+  ASSERT_TRUE(always_radio);
+  EXPECT_TRUE(on_click_radio->GetChecked());
+  EXPECT_FALSE(always_radio->GetChecked());
+  EXPECT_EQ(
+      l10n_util::GetStringUTF16(IDS_EXTENSION_PROMPT_SITE_ACCESS_ON_CLICK),
+      on_click_radio->GetText());
+  EXPECT_EQ(l10n_util::GetStringUTF16(
+                IDS_EXTENSION_PROMPT_SITE_ACCESS_ON_CLICK_SUBTEXT),
+            on_click_radio->GetViewAccessibility().GetCachedDescription());
 
-  views::View* radio_group =
-      delegate_view->on_click_radio_button_for_testing()->parent();
+  views::View* radio_group = on_click_radio->parent();
   ASSERT_TRUE(radio_group);
   ui::AXNodeData group_node_data;
   radio_group->GetViewAccessibility().GetAccessibleNodeData(&group_node_data);
   EXPECT_EQ(ax::mojom::Role::kRadioGroup, group_node_data.role);
   EXPECT_EQ(
-      l10n_util::GetStringUTF16(IDS_EXTENSION_PROMPT_ALLOW_SITE_ACCESS_TITLE),
+      l10n_util::GetStringUTF16(IDS_EXTENSION_PROMPT_SITE_ACCESS_HEADER),
       group_node_data.GetString16Attribute(ax::mojom::StringAttribute::kName));
+
+  CloseAndWait(delegate_view->GetWidget());
+}
+
+// Verifies that requesting all sites shows "Always on all sites" with no site
+// list.
+IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogWithWithholdPermissionsUI,
+                       ShowsAllSitesOptionWithoutSiteList) {
+  ExtensionInstallPromptTestHelper helper;
+  extensions::APIPermissionSet apis;
+  apis.insert(extensions::mojom::APIPermissionID::kNotifications);
+  ExtensionInstallDialogView* delegate_view =
+      CreateAndShowPromptWithHosts(&helper, {"<all_urls>"}, std::move(apis));
+
+  views::RadioButton* always_radio =
+      delegate_view->always_on_sites_radio_button_for_testing();
+  ASSERT_TRUE(always_radio);
+  EXPECT_EQ(l10n_util::GetStringUTF16(
+                IDS_EXTENSION_PROMPT_SITE_ACCESS_ALWAYS_ON_ALL_SITES),
+            always_radio->GetText());
+  EXPECT_EQ(l10n_util::GetStringUTF16(
+                IDS_EXTENSION_PROMPT_SITE_ACCESS_ALWAYS_ON_ALL_SITES_SUBTEXT),
+            always_radio->GetViewAccessibility().GetCachedDescription());
+  EXPECT_EQ(nullptr, delegate_view->site_list_view_for_testing());
+
+  CloseAndWait(delegate_view->GetWidget());
+}
+
+// Verifies that requesting 1-3 specific sites shows "Always on the listed
+// sites" with the bulleted sites and no "Show all" button.
+IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogWithWithholdPermissionsUI,
+                       ShowsListedSitesWithoutShowAllForThreeOrFewerSites) {
+  ExtensionInstallPromptTestHelper helper;
+  extensions::APIPermissionSet apis;
+  apis.insert(extensions::mojom::APIPermissionID::kNotifications);
+  ExtensionInstallDialogView* delegate_view = CreateAndShowPromptWithHosts(
+      &helper, {"https://calendar.google.com/*", "https://figma.com/*"},
+      std::move(apis));
+
+  views::RadioButton* always_radio =
+      delegate_view->always_on_sites_radio_button_for_testing();
+  ASSERT_TRUE(always_radio);
+  EXPECT_EQ(l10n_util::GetStringUTF16(
+                IDS_EXTENSION_PROMPT_SITE_ACCESS_ALWAYS_ON_LISTED_SITES),
+            always_radio->GetText());
+  EXPECT_EQ(
+      base::StrCat(
+          {l10n_util::GetStringUTF16(
+               IDS_EXTENSION_PROMPT_SITE_ACCESS_ALWAYS_ON_LISTED_SITES_SUBTEXT),
+           u"\ncalendar.google.com\nfigma.com"}),
+      always_radio->GetViewAccessibility().GetCachedDescription());
+
+  ExpandableSiteListView* site_list =
+      delegate_view->site_list_view_for_testing();
+  ASSERT_NE(nullptr, site_list);
+  EXPECT_EQ(nullptr, site_list->details_link_for_testing());
+  EXPECT_EQ(u"calendar.google.com\nfigma.com", site_list->GetSitesText());
+
+  // Verify top-level "It can:" items are exposed as a list without literal
+  // bullet characters in their accessible names.
+  views::View* site_access_section = always_radio->parent()->parent();
+  ASSERT_NE(nullptr, site_access_section);
+  ui::AXNodeData section_node_data;
+  site_access_section->GetViewAccessibility().GetAccessibleNodeData(
+      &section_node_data);
+  EXPECT_EQ(ax::mojom::Role::kListItem, section_node_data.role);
+  EXPECT_EQ(l10n_util::GetStringUTF16(IDS_EXTENSION_PROMPT_SITE_ACCESS_HEADER),
+            section_node_data.GetString16Attribute(
+                ax::mojom::StringAttribute::kName));
+
+  views::View* permissions_list = site_access_section->parent();
+  ASSERT_NE(nullptr, permissions_list);
+  ui::AXNodeData list_node_data;
+  permissions_list->GetViewAccessibility().GetAccessibleNodeData(
+      &list_node_data);
+  EXPECT_EQ(ax::mojom::Role::kList, list_node_data.role);
+
+  CloseAndWait(delegate_view->GetWidget());
+}
+
+// Verifies that requesting >3 specific sites shows 3 sites collapsed + "Show
+// all", and expands into 2 columns + "Show less" without changing radio
+// selection.
+IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogWithWithholdPermissionsUI,
+                       ShowsExpandableTwoColumnSiteListForMoreThanThreeSites) {
+  ExtensionInstallPromptTestHelper helper;
+  ExtensionInstallDialogView* delegate_view = CreateAndShowPromptWithHosts(
+      &helper, {"https://a.com/*", "https://b.com/*", "https://c.com/*",
+                "https://d.com/*", "https://e.com/*"});
+
+  ExpandableSiteListView* site_list =
+      delegate_view->site_list_view_for_testing();
+  ASSERT_NE(nullptr, site_list);
+  views::Link* toggle_link = site_list->details_link_for_testing();
+  ASSERT_NE(nullptr, toggle_link);
+  EXPECT_FALSE(site_list->IsExpandedForTesting());
+  EXPECT_EQ(l10n_util::GetStringUTF16(IDS_EXTENSIONS_SHOW_ALL),
+            toggle_link->GetText());
+  EXPECT_EQ(1u, site_list->details_view_for_testing()->children().size());
+
+  // Expanding switches to 2 columns, updates the toggle text to "Show less",
+  // and preserves radio selection.
+  site_list->ToggleDetailLevelForTest();
+  EXPECT_TRUE(site_list->IsExpandedForTesting());
+  EXPECT_EQ(l10n_util::GetStringUTF16(IDS_EXTENSIONS_SHOW_LESS),
+            toggle_link->GetText());
+  EXPECT_EQ(2u, site_list->details_view_for_testing()->children().size());
+  EXPECT_TRUE(delegate_view->on_click_radio_button_for_testing()->GetChecked());
+  EXPECT_FALSE(
+      delegate_view->always_on_sites_radio_button_for_testing()->GetChecked());
 
   CloseAndWait(delegate_view->GetWidget());
 }
@@ -906,10 +1229,10 @@ IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogWithWithholdPermissionsUI,
             helper.result());
 }
 
-// Verifies that accepting the dialog with the "always on all sites" radio
-// button selected grants permissions.
+// Verifies that accepting the dialog with the "always" radio button selected
+// grants permissions.
 IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogWithWithholdPermissionsUI,
-                       AcceptWithAlwaysAllSitesSelectedGrantsPermissions) {
+                       AcceptWithAlwaysSelectedGrantsPermissions) {
   ExtensionInstallDialogView::SetInstallButtonDelayForTesting(0);
   ExtensionInstallPromptTestHelper helper;
   ExtensionInstallDialogView* delegate_view = CreateAndShowPrompt(&helper);
@@ -917,8 +1240,8 @@ IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogWithWithholdPermissionsUI,
     return delegate_view->IsDialogButtonEnabled(ui::mojom::DialogButton::kOk);
   }));
 
-  ASSERT_TRUE(delegate_view->always_all_sites_radio_button_for_testing());
-  delegate_view->always_all_sites_radio_button_for_testing()->SetChecked(true);
+  ASSERT_TRUE(delegate_view->always_on_sites_radio_button_for_testing());
+  delegate_view->always_on_sites_radio_button_for_testing()->SetChecked(true);
 
   delegate_view->AcceptDialog();
   EXPECT_EQ(ExtensionInstallPrompt::Result::ACCEPTED, helper.result());
@@ -933,8 +1256,52 @@ IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogWithWithholdPermissionsUI,
       CreateAndShowPrompt(&helper, /*with_host_permissions=*/false);
 
   EXPECT_EQ(nullptr, delegate_view->on_click_radio_button_for_testing());
-  EXPECT_EQ(nullptr,
-            delegate_view->always_all_sites_radio_button_for_testing());
+  EXPECT_EQ(nullptr, delegate_view->always_on_sites_radio_button_for_testing());
+
+  CloseAndWait(delegate_view->GetWidget());
+}
+
+// Verifies that site access radio buttons and top-level permission bullet
+// points are not shown when no site access section is present (e.g. re-enable
+// prompts), even if the feature is enabled.
+IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogWithWithholdPermissionsUI,
+                       DoesNotShowBulletsOrRadiosWithoutSiteAccessSection) {
+  ExtensionInstallPromptTestHelper helper;
+  std::unique_ptr<InstallPromptData> prompt =
+      CreatePrompt(InstallPromptData::RE_ENABLE_PROMPT);
+  PermissionMessages permissions;
+  permissions.emplace_back(u"Example permission", PermissionIDSet());
+  prompt->AddPermissionMessages(permissions);
+
+  auto dialog = std::make_unique<ExtensionInstallDialogView>(
+      std::make_unique<ExtensionInstallPromptShowParams>(web_contents()),
+      helper.GetCallback(), std::move(prompt));
+  ExtensionInstallDialogView* delegate_view = dialog.get();
+
+  views::Widget* modal_dialog = views::DialogDelegate::CreateDialogWidget(
+      dialog.release(), gfx::NativeWindow(),
+      platform_util::GetViewForWindow(
+          browser()->GetWindow()->GetNativeWindow()));
+  modal_dialog->Show();
+
+  EXPECT_EQ(nullptr, delegate_view->on_click_radio_button_for_testing());
+  EXPECT_EQ(nullptr, delegate_view->always_on_sites_radio_button_for_testing());
+
+  // Locate ExtensionPermissionsView and verify the permission is rendered as a
+  // plain label without a leading bullet point.
+  const views::View* contents = delegate_view->scroll_view()->contents();
+  ASSERT_NE(nullptr, contents);
+  ASSERT_FALSE(contents->children().empty());
+  const views::View* permissions_section = contents->children()[0];
+  ASSERT_EQ(2u, permissions_section->children().size());
+  const auto* permissions_view = views::AsViewClass<ExtensionPermissionsView>(
+      permissions_section->children()[1]);
+  ASSERT_NE(nullptr, permissions_view);
+  ASSERT_EQ(1u, permissions_view->children().size());
+  const auto* permission_label =
+      views::AsViewClass<views::Label>(permissions_view->children()[0]);
+  ASSERT_NE(nullptr, permission_label);
+  EXPECT_EQ(u"Example permission", permission_label->GetText());
 
   CloseAndWait(delegate_view->GetWidget());
 }
@@ -964,8 +1331,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogWithoutWithholdPermissionsUI,
   ExtensionInstallDialogView* delegate_view = CreateAndShowPrompt(&helper);
 
   EXPECT_EQ(nullptr, delegate_view->on_click_radio_button_for_testing());
-  EXPECT_EQ(nullptr,
-            delegate_view->always_all_sites_radio_button_for_testing());
+  EXPECT_EQ(nullptr, delegate_view->always_on_sites_radio_button_for_testing());
 
   CloseAndWait(delegate_view->GetWidget());
 }
@@ -1183,9 +1549,9 @@ IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogPictureInPictureInputProtectorTest,
   ASSERT_NE(nullptr, pip_web_contents);
   picture_in_picture_test_base_.WaitForPageLoad(pip_web_contents);
 
-  auto* browser_view =
-      BrowserWindow::FindBrowserWindowWithWebContents(pip_web_contents)
-          ->AsBrowserView();
+  views::Widget* pip_widget = views::Widget::GetWidgetForNativeWindow(
+      pip_web_contents->GetTopLevelNativeWindow());
+  ASSERT_NE(nullptr, pip_widget);
   auto* pip_window_manager = PictureInPictureWindowManager::GetInstance();
   ASSERT_NE(nullptr, pip_window_manager);
 
@@ -1196,15 +1562,13 @@ IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogPictureInPictureInputProtectorTest,
   // ensure the windows do not overlap.
   const gfx::Rect dialog_bounds =
       delegate_view->GetWidget()->GetWindowBoundsInScreen();
-  const gfx::Size pip_window_size(
-      browser_view->GetWidget()->GetWindowBoundsInScreen().size());
+  const gfx::Size pip_window_size(pip_widget->GetWindowBoundsInScreen().size());
   ResizeWidgetAndWaitIfNeeded(
-      browser_view->GetWidget(),
+      pip_widget,
       gfx::Rect(dialog_bounds.x(), dialog_bounds.bottom() + 100,
                 pip_window_size.width(), pip_window_size.height()),
       pip_window_manager);
-  ASSERT_FALSE(
-      WidgetsOverlap(delegate_view->GetWidget(), browser_view->GetWidget()));
+  ASSERT_FALSE(WidgetsOverlap(delegate_view->GetWidget(), pip_widget));
 
   // Verify that button pressed events are not ignored, since the extension
   // install dialog is not occluded.
@@ -1215,10 +1579,8 @@ IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogPictureInPictureInputProtectorTest,
 
   // Ensure that the extension install dialog and picture-in-picture widgets
   // overlap.
-  ResizeWidgetAndWaitIfNeeded(browser_view->GetWidget(), dialog_bounds,
-                              pip_window_manager);
-  ASSERT_TRUE(
-      WidgetsOverlap(delegate_view->GetWidget(), browser_view->GetWidget()));
+  ResizeWidgetAndWaitIfNeeded(pip_widget, dialog_bounds, pip_window_manager);
+  ASSERT_TRUE(WidgetsOverlap(delegate_view->GetWidget(), pip_widget));
 
   // Verify that button pressed events are ignored, since the extension install
   // dialog is occluded. Without global screen coordinates, the dialog and the
@@ -1259,9 +1621,9 @@ IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogPictureInPictureInputProtectorTest,
   ASSERT_NE(nullptr, pip_web_contents);
   picture_in_picture_test_base_.WaitForPageLoad(pip_web_contents);
 
-  auto* browser_view =
-      BrowserWindow::FindBrowserWindowWithWebContents(pip_web_contents)
-          ->AsBrowserView();
+  views::Widget* pip_widget = views::Widget::GetWidgetForNativeWindow(
+      pip_web_contents->GetTopLevelNativeWindow());
+  ASSERT_NE(nullptr, pip_widget);
   auto* pip_window_manager = PictureInPictureWindowManager::GetInstance();
   ASSERT_NE(nullptr, pip_window_manager);
 
@@ -1269,25 +1631,21 @@ IN_PROC_BROWSER_TEST_F(ExtensionInstallDialogPictureInPictureInputProtectorTest,
   // picture-in-picture window.
   const gfx::Rect dialog_bounds =
       delegate_view->GetWidget()->GetWindowBoundsInScreen();
-  ResizeWidgetAndWaitIfNeeded(browser_view->GetWidget(), dialog_bounds,
-                              pip_window_manager);
-  ASSERT_TRUE(
-      WidgetsOverlap(delegate_view->GetWidget(), browser_view->GetWidget()));
+  ResizeWidgetAndWaitIfNeeded(pip_widget, dialog_bounds, pip_window_manager);
+  ASSERT_TRUE(WidgetsOverlap(delegate_view->GetWidget(), pip_widget));
 
   // Ensure that the extension install dialog and picture-in-picture widgets do
   // not overlap. Achieved by setting the picture-in-picture window origin equal
   // to the extension install dialog, with an offset of 100 on the y coordinate.
   // The y offset is added to the bottom of the extension install dialog, to
   // ensure the windows do not overlap.
-  const gfx::Size pip_window_size(
-      browser_view->GetWidget()->GetWindowBoundsInScreen().size());
+  const gfx::Size pip_window_size(pip_widget->GetWindowBoundsInScreen().size());
   ResizeWidgetAndWaitIfNeeded(
-      browser_view->GetWidget(),
+      pip_widget,
       gfx::Rect(dialog_bounds.x(), dialog_bounds.bottom() + 100,
                 pip_window_size.width(), pip_window_size.height()),
       pip_window_manager);
-  ASSERT_FALSE(
-      WidgetsOverlap(delegate_view->GetWidget(), browser_view->GetWidget()));
+  ASSERT_FALSE(WidgetsOverlap(delegate_view->GetWidget(), pip_widget));
 
   // Verify that the Ok button can not be interacted with during input
   // protection.

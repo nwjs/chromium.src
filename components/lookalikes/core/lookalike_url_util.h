@@ -5,9 +5,7 @@
 #ifndef COMPONENTS_LOOKALIKES_CORE_LOOKALIKE_URL_UTIL_H_
 #define COMPONENTS_LOOKALIKES_CORE_LOOKALIKE_URL_UTIL_H_
 
-#include <array>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "base/containers/span.h"
@@ -31,6 +29,13 @@ extern const char kIsolatedInterstitialHistogramName[];
 
 // Register applicable preferences with the provided registry.
 void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
+
+// Returns the URL to evaluate for lookalike checks. Unwraps nested `blob:` and
+// `filesystem:` URLs (e.g., `blob:https://example.com/uuid`) to their inner
+// origin's URL (`https://example.com/`), since a document committed from such a
+// URL executes in and displays that inner origin. Returns `url` unchanged for
+// other schemes or opaque inner origins.
+GURL GetUrlForLookalikeChecks(const GURL& url);
 
 // Returns the console message to be shown in devtools when a URL is flagged by
 // a lookalike heuristic. If is_new_heuristic is true, the message is for a new
@@ -139,14 +144,22 @@ struct TopBucketDomainsParams {
 };
 
 struct ComboSquattingParams {
-  // An array of brand names (such as "google", "youtube") and their skeletons
-  // (in pairs). The first item in each pair is the brand name and the second
-  // item is its skeleton. Brand names should be usable in domain names (i.e.
-  // lower case, no punctuation except for - etc.)
-  base::raw_span<const std::array<std::string_view, 2>> brand_names;
+  // Inline fixed-size arrays keep static tables in .rodata with no dynamic
+  // relocations; all entries must be NUL-terminated.
+  struct BrandAndSkeleton {
+    char brand_name[15];
+    char skeleton[15];
+  };
+
+  using PopularKeyword = char[9];
+
+  // Brand names (such as "google", "youtube") and their skeletons. Brand names
+  // should be usable in domain names (i.e. lower case, no punctuation except
+  // for - etc.).
+  base::raw_span<const BrandAndSkeleton> brand_names;
 
   // List of popular keywords such as "login", "online".
-  base::raw_span<const std::string_view> popular_keywords;
+  base::raw_span<const PopularKeyword> popular_keywords;
 
   // Needed to provide a non-trivial destructor so NoDestructor can be used.
   ~ComboSquattingParams() {}
@@ -188,7 +201,8 @@ struct DomainInfo {
 // eTLD+1 is empty.
 DomainInfo GetDomainInfo(const std::string& hostname);
 
-// Convenience function for returning GetDomainInfo(url.host()).
+// Convenience function for returning
+// GetDomainInfo(GetUrlForLookalikeChecks(url).GetHost()).
 DomainInfo GetDomainInfo(const GURL& url);
 
 // Returns true if the Levenshtein distance between |str1| and |str2| is at most
@@ -225,10 +239,11 @@ void RecordUMAFromMatchType(LookalikeUrlMatchType match_type,
 using LookalikeTargetAllowlistChecker =
     base::RepeatingCallback<bool(const std::string&)>;
 
-// Returns true if a domain is visually similar to the hostname of |url|. The
-// matching domain can be a top domain or an engaged site. Similarity
-// check is made using both visual skeleton and edit distance comparison.  If
-// this returns true, match details will be written into |matched_domain|.
+// Returns true if `navigated_domain` matches a lookalike heuristic against a
+// top domain or an engaged site (via IDN skeleton matching, edit distance,
+// character swap, target embedding, or combo squatting), selecting the
+// highest-severity match across non-rollout-gated heuristics. If this returns
+// true, match details are written into `matched_domain` and `match_type`.
 // Pointer arguments can't be nullptr.
 bool GetMatchingDomain(
     const DomainInfo& navigated_domain,
@@ -310,7 +325,8 @@ ComboSquattingType GetComboSquattingType(
 // lookalike checks, such as government sites.
 bool IsSafeTLD(const std::string& hostname);
 
-// The action to take for a given lookalike match.
+// The action to take for a given lookalike match, ordered by increasing
+// severity.
 enum class LookalikeActionType {
   // No action.
   kNone,
@@ -320,6 +336,9 @@ enum class LookalikeActionType {
   kShowSafetyTip,
   // Show an interstitial.
   kShowInterstitial,
+
+  // Keep values ordered by increasing severity; `GetMatchingDomain()` compares
+  // `LookalikeActionType` values directly to prioritize more severe matches.
 };
 
 // Returns the action to take for the given `etld_plus_one` and lookalike

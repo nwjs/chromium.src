@@ -124,6 +124,7 @@ if (current_toolchain == default_toolchain) {
       "cookie.icon",
       "cookie_chrome_refresh_old.icon",
       "credit_card_spark.icon",
+      "crop_auto.icon",
       "crop_free.icon",
       "crop_free_old.icon",
       "dangerous_chrome_refresh_old.icon",
@@ -525,6 +526,7 @@ if (current_toolchain == default_toolchain) {
       "warning_old.icon",
       "warning_outline_old.icon",
       "wb_incandescent.icon",
+      "web_asset_spark.icon",
       "work.icon",
       "work_old.icon",
     ]
@@ -591,8 +593,8 @@ static_library("vector_icons") {
 
   defines = [ "COMPONENTS_VECTOR_ICONS_IMPL" ]
 
+  public_deps = [ ":components_vector_icons" ]
   deps = [
-    ":components_vector_icons",
     "//base",
     "//skia",
     "//ui/gfx",
@@ -606,8 +608,8 @@ source_set("unit_tests") {
     "vector_icons_unittest.cc",
   ]
 
+  public_deps = [ ":components_vector_icons" ]
   deps = [
-    ":components_vector_icons",
     "//base",
     "//testing/gtest",
     "//ui/gfx",

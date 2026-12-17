@@ -48,7 +48,8 @@ dictionary GetStateParams {
 };
 
 dictionary InvokeDetails {
-  // The prompt ID to lookup from Chrome, required unless called from the promotion page.
+  // The prompt ID to lookup from Chrome, required unless called from the
+  // promotion page or web continuity.
   DOMString promptId;
 
   // The source of the invocation.
@@ -68,6 +69,12 @@ dictionary InvokeDetails {
 
   // The turn ID to focus within the conversation in Glic, optional.
   DOMString turnId;
+
+  // The destination HTTPS URL (at most 1024 characters after URL
+  // canonicalization) to navigate to when invoking Glic, optional. Valid only
+  // for "web-continuity" invocations without `promptId`; otherwise fails with
+  // "local-invalid-target-url".
+  DOMString targetUrl;
 };
 
 enum ErrorCode {
@@ -86,7 +93,9 @@ enum ErrorCode {
   "local-conversation-not-found",
   "local-no-bound-tabs",
   "local-tab-not-in-window",
-  "local-glic-access-from-page-disabled"
+  "local-glic-access-from-page-disabled",
+  "local-missing-user-gesture",
+  "local-invalid-target-url"
 };
 
 // Private API for Gemini (Glic) synchronization.
@@ -107,7 +116,15 @@ interface GlicPrivate {
   // |PromiseValue|: isPresent: True if conversation is present, false otherwise.
   static Promise<boolean> hasConversation(DOMString conversationId);
 
-  // Activates a tab with a specific conversation open in the side panel.
+  // Checks whether an active local actuation task with a live tab is present
+  // for `conversationId` in this profile.
+  // |Returns|: Promise that resolves to true if an active local actuation tab
+  // is present for the conversation.
+  // |PromiseValue|: isPresent: True if present, false otherwise.
+  static Promise<boolean> hasActiveActuationTab(DOMString conversationId);
+
+  // Activates the active actuation tab for a conversation, or falls back to a
+  // tab with that conversation open in the side panel.
   // |Returns|: Promise that resolves when the activation operation is
   // successful.
   static Promise<undefined> activateTabWithConversation(

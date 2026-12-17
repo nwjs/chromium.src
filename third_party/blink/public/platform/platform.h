@@ -506,6 +506,10 @@ class BLINK_PLATFORM_EXPORT Platform {
     WebString driver_version;
     WebString error_message;
   };
+  enum class GraphicsContextThread {
+    kMainThread,
+    kWorker,
+  };
   // Returns a newly allocated and initialized offscreen context provider,
   // backed by an independent context. Returns null if the context cannot be
   // created or initialized.
@@ -514,7 +518,8 @@ class BLINK_PLATFORM_EXPORT Platform {
                                      bool fail_if_major_performance_caveat,
                                      WebGLContextType context_type,
                                      const WebURL& document_url,
-                                     WebGLContextInfo*);
+                                     WebGLContextInfo*,
+                                     GraphicsContextThread context_thread);
 
   enum class RasterContextType {
     kSharedGpuContextWorker,
@@ -896,6 +901,13 @@ class BLINK_PLATFORM_EXPORT Platform {
   // Invoked when the garbage collector is about to run its last GC before
   // calling an OOM.
   virtual void OnV8HeapLastResortGC() {}
+
+  // Console messages ----------------------------------------------------
+
+  // Whether or not we should report a detailed message for the given source.
+  virtual bool ShouldReportDetailedMessageForSource(const WebString& source) {
+    return false;
+  }
 
  private:
   static void InitializeMainThreadCommon(

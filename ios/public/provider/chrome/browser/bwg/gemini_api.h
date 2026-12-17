@@ -305,12 +305,20 @@ bool IsLiveStopButtonHidden();
 void SetLiveCaptionsNumberOfLines(int number_of_lines);
 int GetLiveCaptionsNumberOfLines();
 
+// Returns the Gemini Live voice captions view to embed in Chrome's view
+// hierarchy, or `nil` if Live mode is unavailable.
+UIView* GetLiveVoiceCaptionsView();
+
 // Sets whether the suggestion chips should be shown on the floaty.
 void SetShouldShowSuggestionChips(bool should_show);
 
 // Sets whether the input plate should be shown on the floaty. This is a no-op
 // until a floaty view has been created in this session.
 void SetShouldShowInputPlate(bool should_show);
+
+// Requests keyboard focus for the Gemini input plate if it is visible. This is
+// a no-op until a floaty view has been created in this session.
+void FocusInputPlate();
 
 // Sets whether query submission should be blocked while page context is
 // loading.

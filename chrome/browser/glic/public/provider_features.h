@@ -20,6 +20,7 @@ struct GlicMarketingAutoOpenFeatureParams;
 struct GlicPdfAutoOpenFeatureParams;
 struct GlicPdfSummarizeFeatureParams;
 struct GlicSelectionInlineCueFeatureParams;
+struct GlicTextSelectionContextMenuFeatureParams;
 }  // namespace glic
 
 namespace features {
@@ -62,6 +63,16 @@ inline constexpr char kGlicSelectionDefaultBlockedSitesParam[] =
 glic::GlicSelectionInlineCueFeatureParams
 PopulateSelectionInlineCueFeatureParams(const base::Feature& feature);
 
+// The contextual menu entry shown for text selections. See
+// GlicFeature::kTextSelectionContextMenu.
+BASE_DECLARE_FEATURE(kGlicTextSelectionContextMenu);
+inline constexpr char kGlicTextSelectionContextMenuMessageFirstFreParam[] =
+    "message_first_fre";
+inline constexpr char kGlicTextSelectionContextMenuAutoSubmitParam[] =
+    "auto_submit";
+glic::GlicTextSelectionContextMenuFeatureParams
+PopulateTextSelectionContextMenuFeatureParams(const base::Feature& feature);
+
 // Capturing a page region via the region selection overlay. See
 // GlicFeature::kCaptureRegion.
 BASE_DECLARE_FEATURE(kGlicCaptureRegion);
@@ -101,6 +112,22 @@ glic::GlicIndigoFeatureParams PopulateIndigoFeatureParams(
 // GlicFeature::kDynamicChromeTools.
 BASE_DECLARE_FEATURE(kGlicDynamicChromeTools);
 
+// GEiC pins daisy-chained tabs like Gemini in Chrome (b/553983194).
+// See `GlicProviderSpec::PinOnBindEnabled()`.
+BASE_DECLARE_FEATURE(kGeicPinOnBind);
+
+// Lets Glic show Chrome's modal Google Drive picker
+// (chrome://drive-picker-host) by advertising `HostCapability::kDrivePicker`
+// to the web client, starting in M160. This does not turn on Drive upload in
+// Glic by itself: the web client decides server-side whether to offer "Add
+// from Drive", and whether to open this modal picker or its own in-panel
+// picker. Kept as a kill switch for the modal picker. See
+// GlicFeature::kDrivePicker.
+BASE_DECLARE_FEATURE(kGlicDrivePicker);
+
+// Sharing images with Glic from the context menu. See
+// GlicFeature::kShareImage.
+BASE_DECLARE_FEATURE(kGlicShareImage);
 }  // namespace features
 
 #endif  // CHROME_BROWSER_GLIC_PUBLIC_PROVIDER_FEATURES_H_

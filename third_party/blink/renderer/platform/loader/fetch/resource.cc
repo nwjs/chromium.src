@@ -38,6 +38,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/default_clock.h"
 #include "build/build_config.h"
+#include "net/cookies/site_for_cookies.h"
 #include "services/network/public/mojom/fetch_api.mojom-blink.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/scheme_registry.h"
@@ -66,7 +67,6 @@
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
 #include "third_party/blink/renderer/platform/wtf/shared_buffer.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
@@ -98,6 +98,11 @@ BASE_FEATURE(kPreventAllCrossTargetWorldReuse,
 // Feature that prevents resources from being reused if the Service Worker skip
 // policy differs between the existing and new requests.
 BASE_FEATURE(kPreventDifferentSkipServiceWorkerResourceReuse,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Feature that prevents resources from being reused if the site for cookies
+// differs between the existing and new requests.
+BASE_FEATURE(kPreventDifferentSiteForCookiesResourceReuse,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 String GetAsAttributeFromResourceType(ResourceType type) {
@@ -937,7 +942,7 @@ Resource::MatchStatus Resource::CanReuse(const FetchParameters& params) const {
     //    could modify the response of a resource that is later loaded by an
     //    isolated world (e.g., an extension, DevTools, or a userscript),
     //    leading to unexpected code execution in that world. This behavior is
-    //    tested in `ResourceTest.CanReuseServiceWorkerResource`.
+    //    tested in `ResourceTest.CanReuseAcrossWorlds`.
     if (base::FeatureList::IsEnabled(
             kPreventCrossWorldServiceWorkerResourceReuse) &&
         GetResponse().WasFetchedViaServiceWorker()) {
@@ -972,6 +977,16 @@ Resource::MatchStatus Resource::CanReuse(const FetchParameters& params) const {
   if (current_request.GetCredentialsMode() !=
       new_request.GetCredentialsMode()) {
     return MatchStatus::kRequestCredentialsModeDoesNotMatch;
+  }
+
+  // Prevent reusing a cached resource when SiteForCookies differs (e.g.,
+  // between a first-party page and a cross-site iframe), since SameSite
+  // cookies sent by the network service may differ.
+  if (base::FeatureList::IsEnabled(
+          kPreventDifferentSiteForCookiesResourceReuse) &&
+      !current_request.SiteForCookies().IsEquivalent(
+          new_request.SiteForCookies())) {
+    return MatchStatus::kSiteForCookiesDoesNotMatch;
   }
 
   // Answers the question "can a separate request with different options be
@@ -1109,7 +1124,7 @@ void Resource::OnMemoryDump(WebMemoryDumpLevelOfDetail level_of_detail,
                            kMaxResourceClientToShowInMemoryInfra);
       builder.Append(" more");
     }
-    dump->AddString("ResourceClient", "", builder.ToString());
+    dump->AddString("ResourceClient", "", builder);
   }
 
   const String overhead_name = StrCat({dump_name, "/metadata"});

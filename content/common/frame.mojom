@@ -12,7 +12,6 @@ import "content/common/web_ui.mojom";
 import "content/public/common/extra_mojo_js_features.mojom";
 import "content/public/common/window_container_type.mojom";
 import "ipc/constants.mojom";
-import "mojo/public/mojom/base/file_path.mojom";
 import "mojo/public/mojom/base/time.mojom";
 import "mojo/public/mojom/base/unguessable_token.mojom";
 import "skia/public/mojom/skcolor.mojom";
@@ -57,7 +56,6 @@ import "third_party/blink/public/mojom/webpreferences/web_preferences.mojom";
 import "third_party/blink/public/mojom/widget/platform_widget.mojom";
 import "third_party/blink/public/mojom/widget/visual_properties.mojom";
 import "third_party/blink/public/mojom/window_features/window_features.mojom";
-import "ui/accessibility/mojom/ax_tree_update.mojom";
 import "ui/base/mojom/window_open_disposition.mojom";
 import "ui/gfx/geometry/mojom/geometry.mojom";
 import "url/mojom/origin.mojom";
@@ -379,37 +377,6 @@ struct CreateFrameParams {
   bool block_parser = false;
 };
 
-// Provided with each call to Frame::GetSerializedHtmlWithLocalLinks() so that
-// the renderer can notify the browser process each time that a chunk of HTML
-// data gets serialized, as well as when the entire process is finished.
-interface FrameHTMLSerializerHandler {
-  // Sent by the renderer as a response to GetSerializedHtmlWithLocalLinks() to
-  // indicate that HTML data has been serialized, included in |data_buffer|.
-  DidReceiveData(string data_buffer);
-
-  // Reports that the serialization process is finished. It is expected to
-  // receive this message right after the last time DidReceiveData() is called.
-  Done();
-};
-
-struct SnapshotAccessibilityTreeParams {
-  // See ui/accessibility/ax_mode.h for valid values of |ax_mode|.
-  uint32 ax_mode;
-
-  // The maximum number of nodes to snapshot before exiting early.
-  // Note that this is not a hard limit; once this limit is reached a
-  // few more nodes may be added in order to ensure a well-formed
-  // tree is returned. Use 0 for no max. The corresponding C++ code
-  // uses size_t.
-  uint64 max_nodes;
-
-  // The maximum amount of time to spend snapshotting the tree. Like
-  // max_nodes, this is not a hard limit, and once this limit is reached
-  // a few more nodes may be added in order to ensure a well-formed tree.
-  // Use 0 for no timeout.
-  mojo_base.mojom.TimeDelta timeout;
-};
-
 // An enumeration specifying the reason of the frame deletion.
 enum FrameDeleteIntention {
   // The frame being deleted isn't a (speculative) main frame.
@@ -457,11 +424,6 @@ interface Frame {
   UpdateSubresourceLoaderFactories(
       blink.mojom.URLLoaderFactoryBundle subresource_loader_factories);
 
-  // Indicates that the frame host (browser) wants the |untrusted_stack_trace|
-  // parameter of DidAddMessageToConsole() filled in for Error messages if at
-  // all possible.
-  SetWantErrorMessageStackTrace();
-
   // Unload this RenderFrame and replace it by a RenderFrameProxy, so the frame
   // can navigate to a document rendered by a different process. The unload can
   // fail if the RenderFrame is currently detached (it was removed from the
@@ -498,22 +460,6 @@ interface Frame {
 
   GetInterfaceProvider(
       pending_receiver<service_manager.mojom.InterfaceProvider> interfaces);
-
-  // Requests a one-time snapshot of the accessibility tree without enabling
-  // accessibility if it wasn't already enabled.
-  SnapshotAccessibilityTree(SnapshotAccessibilityTreeParams params)
-      => (ax.mojom.AXTreeUpdate snapshot);
-
-  // Get HTML data by serializing the target frame and replacing all resource
-  // links with a path to the local copy passed in the message payload. In order
-  // to report progress to the the browser process, a pending remote is passed
-  // via |callback_remote|, so that direct communication with the SavePackage
-  // object that initiated the process can be established.
-  GetSerializedHtmlWithLocalLinks(
-      map<url.mojom.Url, mojo_base.mojom.FilePath> url_map,
-      map<blink.mojom.FrameToken, mojo_base.mojom.FilePath>
-          frame_token_map, bool save_with_empty_url,
-          pending_remote<FrameHTMLSerializerHandler> handler_remote);
 };
 
 // Implemented by the frame (e.g. renderer processes).
@@ -802,19 +748,6 @@ interface FrameHost {
       DidCommitProvisionalLoadParams params,
       DidCommitSameDocumentNavigationParams same_document_params);
 
-  // Sent by the renderer to indicate that the document input stream has
-  // been updated using document.open() and that the URL for the current
-  // document in the frame should be updated to `url` per step 12 of
-  // https://whatwg.org/C/dynamic-markup-insertion.html#document-open-steps.
-  DidOpenDocumentInputStream(url.mojom.Url url);
-
-  // Sent by the renderer when it replaces the frame's document with a new one
-  // without a navigation that commits in the browser: the result of a
-  // javascript: URL, of an XSLT transform, or of discarding the frame. The
-  // browser keeps its document (e.g. the DocumentToken stays the same), but
-  // must drop state that is tied to the replaced document in the renderer.
-  DidCommitDocumentReplacement();
-
   // Sent by the renderer to request a navigation.
   // |blob_url_token| should be non-null when this is a navigation to a blob:
   // URL. The token will then be used to look up the blob associated with the
@@ -872,15 +805,6 @@ interface FrameHost {
 
   // Sent when the frame changes its window.name.
   DidChangeName(string name, string unique_name);
-
-  // If a cross-process navigation was started for the initial history load in
-  // this subframe, this tries to cancel it to allow a client redirect to happen
-  // instead.
-  CancelInitialHistoryLoad();
-
-  // Change the encoding name of the page in UI when the page has detected
-  // proper encoding name. Sent for top-level frames.
-  UpdateEncoding(string encoding_name);
 
   // Updates information to determine whether a user gesture should carryover to
   // future navigations. This is needed so navigations within a certain

@@ -22,6 +22,8 @@
 #include "components/optimization_guide/core/model_execution/manifest_broker/manifest_solution_factory.h"
 #include "components/optimization_guide/core/model_execution/manifest_broker/manifest_validation.h"
 #include "components/optimization_guide/core/model_execution/on_device_features.h"
+#include "components/optimization_guide/core/model_execution/on_device_model_access_controller.h"
+#include "components/optimization_guide/core/model_execution/on_device_model_names.h"
 #include "components/optimization_guide/core/model_execution/on_device_prefs.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/public/mojom/model_broker.mojom.h"
@@ -198,7 +200,12 @@ void ManifestBrokerState::GetOnDeviceModelEligibilityAsync(
 
 void ManifestBrokerState::EnsureInitialization(
     BrokerInit::TaskCallback callback) {
-  // Hurry the performance classifier and manifest loading.
+  // Hurry initialization disk checks, manifest loading, and performance class.
+  if (!manifest_initialization_complete_) {
+    delegate_->SetDiskSpaceCheckPriority(
+        ManifestMonitorDelegate::DiskSpaceCheckReason::kInitialization,
+        /*user_visible=*/true);
+  }
   performance_classifier_.EnsurePerformanceClassAvailable(base::DoNothing());
   manifest_monitor_.RaiseLoadPriority();
   broker_init_.QueueTask(std::move(callback));
@@ -207,33 +214,46 @@ void ManifestBrokerState::EnsureInitialization(
 void ManifestBrokerState::OnManifestUpdated() {
   TRACE_EVENT("optimization_guide", "ManifestBrokerState::OnManifestUpdated");
   CHECK(manifest_monitor_.manifest().has_value());
+  manifest_initialization_complete_ = false;
 
   model_broker_impl_.SetFeatureConfigs(
       GetFeatureConfigs(*manifest_monitor_.manifest()));
 
   // Init will complete the first time we finish loading all available assets
   // for a manifest.
+  const bool has_assets = manifest_monitor_.manifest()->HasAssets();
   auto factory = std::make_unique<ManifestSolutionFactory>(
       *manifest_monitor_.manifest(), model_broker_impl_, usage_tracker_,
       service_client_, access_controller_, performance_classifier_,
       base::BindOnce(&ManifestBrokerState::OnSolutionFactoryInit,
-                     weak_ptr_factory_.GetWeakPtr()),
+                     weak_ptr_factory_.GetWeakPtr(), has_assets),
       base::BindRepeating(
           &ManifestBrokerState::NotifyObserversOfBrokerStateChange,
           weak_ptr_factory_.GetWeakPtr()));
   if (!asset_manager_) {
     asset_manager_ = std::make_unique<ManifestAssetManager>(
         *local_state_, usage_tracker_, *delegate_, component_update_service_,
-        std::move(factory));
+        model_observers_, std::move(factory));
   } else {
     asset_manager_->UpdateSolutionFactory(std::move(factory));
   }
   NotifyObserversOfBrokerStateChange();
 }
 
-void ManifestBrokerState::OnSolutionFactoryInit() {
+void ManifestBrokerState::OnSolutionFactoryInit(bool has_assets) {
   TRACE_EVENT("optimization_guide",
               "ManifestBrokerState::OnSolutionFactoryInit");
+  manifest_initialization_complete_ = true;
+  delegate_->SetDiskSpaceCheckPriority(
+      ManifestMonitorDelegate::DiskSpaceCheckReason::kInitialization,
+      /*user_visible=*/false);
+  if (!broker_init_.is_complete()) {
+    base::UmaHistogramLongTimes100(
+        base::StrCat(
+            {"OptimizationGuide.OnDeviceModel.ManifestBrokerInitLatency.",
+             has_assets ? "ActiveManifest" : "UninstallManifest"}),
+        construction_timer_.Elapsed());
+  }
   broker_init_.Complete(GetPossibleOnDeviceCapabilities());
 
   if (manifest_monitor_.manifest().has_value()) {
@@ -250,10 +270,8 @@ void ManifestBrokerState::OnSolutionFactoryInit() {
 on_device_model::Capabilities
 ManifestBrokerState::GetPossibleOnDeviceCapabilities() const {
   CHECK(manifest_monitor_.manifest().has_value());
-  if (!performance_classifier_.IsPerformanceClassAvailable()) {
-    // This should only happen if a policy is disabling on-device models.
-    return {};
-  }
+  // `ManifestMonitor` only selects a manifest after perf class is available.
+  CHECK(performance_classifier_.IsPerformanceClassAvailable());
   return performance_classifier_.GetPossibleOnDeviceCapabilities();
 }
 
@@ -305,8 +323,7 @@ void ManifestBrokerState::GetStateInfo(
 
   result->model_crash_count = local_state_->GetInteger(
       model_execution::prefs::localstate::kOnDeviceModelCrashCount);
-  result->max_model_crash_count =
-      optimization_guide::features::GetOnDeviceModelCrashCountBeforeDisable();
+  result->max_model_crash_count = GetOnDeviceModelCrashCountBeforeDisable();
 
   std::vector<std::pair<mojom::BrokerModelInfoPtr, base::FilePath>>
       models_with_paths;
@@ -323,8 +340,8 @@ void ManifestBrokerState::GetStateInfo(
                  models_with_paths) {
             for (auto& [model_info, path] : models_with_paths) {
               if (!path.empty()) {
-                model_info->folder_size = static_cast<uint64_t>(
-                    base::ComputeDirectorySize(path));
+                model_info->folder_size =
+                    static_cast<uint64_t>(base::ComputeDirectorySize(path));
               }
               result->models.push_back(std::move(model_info));
             }
@@ -356,45 +373,49 @@ void ManifestBrokerState::UninstallModels() {
       weak_ptr_factory_.GetWeakPtr()));
 }
 
-void ManifestBrokerState::UninstallCapability(
-    const std::string& model_asset_id) {
+void ManifestBrokerState::InstallCapability(OnDeviceBaseModel base_model) {
   EnsureInitialization(base::BindOnce(
-      [](base::WeakPtr<ManifestBrokerState> self, std::string model_asset_id,
+      [](base::WeakPtr<ManifestBrokerState> self, OnDeviceBaseModel base_model,
          const on_device_model::Capabilities&) {
         if (self && self->asset_manager_) {
-          self->asset_manager_->UninstallCapability(model_asset_id);
+          self->asset_manager_->InstallCapability(base_model);
         }
       },
-      weak_ptr_factory_.GetWeakPtr(), model_asset_id));
+      weak_ptr_factory_.GetWeakPtr(), base_model));
 }
 
-void ManifestBrokerState::GetInstalledModels(InstalledModelsCallback callback) {
+void ManifestBrokerState::UninstallCapability(OnDeviceBaseModel base_model) {
   EnsureInitialization(base::BindOnce(
-      [](base::WeakPtr<ManifestBrokerState> self,
-         InstalledModelsCallback callback,
+      [](base::WeakPtr<ManifestBrokerState> self, OnDeviceBaseModel base_model,
          const on_device_model::Capabilities&) {
-        std::vector<std::pair<OnDeviceBaseModel, base::FilePath>>
-            models_with_paths;
         if (self && self->asset_manager_) {
-          models_with_paths = self->asset_manager_->GetInstalledBaseModels();
+          self->asset_manager_->UninstallCapability(base_model);
+        }
+      },
+      weak_ptr_factory_.GetWeakPtr(), base_model));
+}
+
+void ManifestBrokerState::GetModels(ModelsCallback callback) {
+  EnsureInitialization(base::BindOnce(
+      [](base::WeakPtr<ManifestBrokerState> self, ModelsCallback callback,
+         const on_device_model::Capabilities&) {
+        std::vector<std::pair<ModelInfo, base::FilePath>> models_with_paths;
+        if (self && self->asset_manager_) {
+          models_with_paths = self->asset_manager_->GetBaseModels();
         }
         base::ThreadPool::PostTaskAndReplyWithResult(
             FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
             base::BindOnce(
-                [](std::vector<std::pair<OnDeviceBaseModel, base::FilePath>>
+                [](std::vector<std::pair<ModelInfo, base::FilePath>>
                        models_with_paths) {
-                  std::vector<InstalledModel> result;
+                  std::vector<ModelInfo> result;
                   result.reserve(models_with_paths.size());
-                  for (const auto& [base_model, path] : models_with_paths) {
-                    uint64_t size_bytes =
-                        path.empty()
-                            ? 0
-                            : static_cast<uint64_t>(
-                                  base::ComputeDirectorySize(path));
-                    result.push_back(InstalledModel{
-                        .base_model = base_model,
-                        .size_bytes = size_bytes,
-                    });
+                  for (auto& [model_info, path] : models_with_paths) {
+                    model_info.size_bytes =
+                        path.empty() ? 0
+                                     : static_cast<uint64_t>(
+                                           base::ComputeDirectorySize(path));
+                    result.push_back(std::move(model_info));
                   }
                   return result;
                 },
@@ -402,6 +423,21 @@ void ManifestBrokerState::GetInstalledModels(InstalledModelsCallback callback) {
             std::move(callback));
       },
       weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
+}
+
+OnDeviceModelControl::ModelInstallState
+ManifestBrokerState::GetModelInstallState(OnDeviceBaseModel base_model) const {
+  return ManifestAssetManager::GetModelInstallState(*local_state_, base_model);
+}
+
+void ManifestBrokerState::AddObserver(
+    OnDeviceModelControl::Observer* observer) {
+  model_observers_.AddObserver(observer);
+}
+
+void ManifestBrokerState::RemoveObserver(
+    OnDeviceModelControl::Observer* observer) {
+  model_observers_.RemoveObserver(observer);
 }
 
 void ManifestBrokerState::ResetModelCrashCount() {

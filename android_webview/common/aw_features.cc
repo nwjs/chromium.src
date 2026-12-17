@@ -57,6 +57,11 @@ BASE_FEATURE(kWebViewBackgroundClassPreloading,
 // `kWebViewEarlyTracingInit` will take precedent.
 BASE_FEATURE(kWebViewBackgroundTracingInit, base::FEATURE_DISABLED_BY_DEFAULT);
 
+// When enabled, WebSocket connections are refused while the BlockNetworkLoads
+// setting is enabled. This is a kill switch, so it is enabled by default.
+BASE_FEATURE(kWebViewBlockNetworkLoadsForWebSockets,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Enables boosting the renderer main thread priority during navigation.
 BASE_FEATURE(kWebViewBoostRendererPriorityOnNavigation,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -114,9 +119,6 @@ const base::FeatureParam<base::TimeDelta> kWebViewContentRestrictionTimeout{
 BASE_FEATURE(kWebViewCookieManagerSimplerUrlFixups,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Enables C++ UMA metrics filtering.
-BASE_FEATURE(kWebViewCppMetricsFiltering, base::FEATURE_ENABLED_BY_DEFAULT);
-
 // Enables the Cross Origin Isolated Allowlist API. The allowlist enables
 // developers to opt out of origin isolation requirements for certain features
 // who require it.
@@ -141,7 +143,17 @@ BASE_FEATURE(kWebViewEarlyTracingInit, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kWebViewEnableApiCallUserActions,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// This enables WebView crashes.
+// This enables WebView crashes. Note: this does NOT work by itself. This
+// feature flag also requires you to pick the type of crash using a commandline
+// switch. You must provide either --webview-force-crash-java or
+// --webview-force-crash-native. It works this way for testing reasons:
+// 1. Make a build where this BASE_FEATURE is hardcoded to enabled-by-default
+//    (temporarily). This is safe because real user devices don't have either
+//    commandline switch enabled.
+// 2. On a test device, enable the commandline switch for either native or Java
+//    crashes.
+// 3. Deploy a kill switch config to disable the BASE_FEATURE and confirm this
+//    stops the test device from crashing.
 BASE_FEATURE(kWebViewEnableCrash, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enables the resolution of hostnames via platform DNS APIs in WebView.
@@ -172,6 +184,13 @@ BASE_FEATURE(kWebViewForceWebAuthn, base::FEATURE_DISABLED_BY_DEFAULT);
 // available at go/webview-font-settings.
 BASE_FEATURE(kWebViewGateTextSizeAdjustOnTextAutosizing,
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Grants renderers permission to request content:// URLs only once they host
+// local content (content:// or file:// pages, or loadDataWithBaseURL() with a
+// non-data base URL), instead of granting it to every renderer at launch.
+// See crbug.com/498771668.
+BASE_FEATURE(kWebViewGrantContentSchemeOnDemand,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // When enabled, memory is aggressively purged when WebView apps go to the
 // background.
@@ -262,6 +281,18 @@ BASE_FEATURE(kWebViewInvokeZoomPickerOnGSU, base::FEATURE_DISABLED_BY_DEFAULT);
 // cookie versioning to reduce IPC overhead.
 BASE_FEATURE(kWebViewLatchedCookiePolicy, base::FEATURE_ENABLED_BY_DEFAULT);
 
+// Kill switch for limiting cross-origin paint holding without user activation
+// in WebView. When enabled, WebView disallows non-activated cross-origin paint
+// holding like other embedders.
+BASE_FEATURE(kWebViewLimitCrossOriginNonActivatedPaintHolding,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// When enabled, the renderer process that WebView warms up during startup is
+// lowered to a WAIVED binding if it is still unused after a delay, so the OS
+// can reclaim it if the app never creates a WebView.
+BASE_FEATURE(kWebViewLowerWarmUpProcessPriority,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 // Install the profiling client with memory_system::Initializer. If this is
 // enabled the profiler MAY be started by
 // HeapProfilerController::StartIfEnabled, which is controlled by the
@@ -272,7 +303,7 @@ BASE_FEATURE(kWebViewMemoryProfilingClient, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Migrates WebView's visited links database to the new partitioned database
 // structure without performing actual partitioning.
-BASE_FEATURE(kWebViewMigrateVisitedLinks, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kWebViewMigrateVisitedLinks, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // When enabled, passive mixed content (Audio/Video/Image subresources loaded
 // over HTTP on HTTPS sites) will be autoupgraded to HTTPS, and the load will be
@@ -349,6 +380,12 @@ BASE_FEATURE(kWebViewPrefetchPruneStaleWrappers,
 // Kill switch for reporting `PreloadServingMetrics` for WebView.
 BASE_FEATURE(kWebViewPreloadServingMetrics, base::FEATURE_ENABLED_BY_DEFAULT);
 
+// Kill switch for not flushing BackForwardCache when the supported hardware
+// accelerated features are toggled, which happens on every window detach and
+// attach.
+BASE_FEATURE(kWebViewPreserveBackForwardCacheOnDetach,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Kill switch for preserving Google Account mirroring configuration when
 // AwContents adopts a new native instance (e.g., for popup windows).
 BASE_FEATURE(kWebViewPreserveGoogleAccountMirroring,
@@ -393,13 +430,13 @@ BASE_FEATURE(kWebViewRecordAppCacheHistograms,
 
 // Reduce when the app's copy of the finch seed expires. This makes WebView more
 // aggressive in requesting a new copy of its finch seed.
-BASE_FEATURE(kWebViewReducedSeedExpiration, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kWebViewReducedSeedExpiration, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // This flag reduces the minimum amount of time before WebView can request a new
 // seed. This, in conjunction with kWebViewReducedSeedExpiration, should mean
 // more up-to-date copies of finch seeds.
 BASE_FEATURE(kWebViewReducedSeedRequestPeriod,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // This enables reducing webview user-agent android version and device model.
 BASE_FEATURE(kWebViewReduceUAAndroidVersionDeviceModel,
@@ -418,6 +455,16 @@ BASE_FEATURE(kWebViewRemoveInstantAppSupport,
 // enabled.
 BASE_FEATURE(kWebViewRenderDocument, base::FEATURE_ENABLED_BY_DEFAULT);
 
+// When enabled, clipboard paste is restricted to focused frames and requires
+// a browser-observed user paste command in addition to user interaction.
+BASE_FEATURE(kWebViewRestrictClipboardPaste, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Only lets renderers that ChildProcessSecurityPolicy allows to request
+// content:// URLs load content:// subresources. Navigations aren't affected.
+// See crbug.com/498771668.
+BASE_FEATURE(kWebViewRestrictContentUrlSubresources,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Enables using a single shared gpu::SharedContextState across all
 // OutputSurfaceProviderWebView instances.
 BASE_FEATURE(kWebViewSingleSharedContextState,
@@ -429,6 +476,12 @@ BASE_FEATURE(kWebViewSaveStateIncludeHeaders, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Kill switch for WebSettings setShouldDownloadFavicons method.
 BASE_FEATURE(kWebViewSetDownloadFaviconsEnabled,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Kill switch for not logging WebViewCachedFlags reads to
+// Variations.FeatureAccessEarly. This is itself a cached flag, so disabling it
+// takes effect on the next WebView launch.
+BASE_FEATURE(kWebViewSkipCachedFlagsEarlyAccessLogging,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Whether to skip shouldInterceptRequest and other checks for prefetch
@@ -447,6 +500,15 @@ BASE_FEATURE(kWebViewStaticMethodsNotTriggerStartup,
 BASE_FEATURE(kWebViewSubFrameCreatedDoNotUpdateClientMap,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
+// When enabled out of process subframes get the same process importance as the
+// main frame instead of NORMAL priority.
+BASE_FEATURE(kWebViewSubframeImportance, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Uses SurfaceControl transaction completion callbacks and present fences to
+// compute accurate presentation timestamps in WebView.
+BASE_FEATURE(kWebViewSurfaceControlPresentationTimestamps,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // A Feature used for WebView variations tests. Not used in production. Please
 // do not clean up this stale feature: we intentionally keep this feature flag
 // around for testing purposes.
@@ -461,6 +523,11 @@ BASE_FEATURE(kWebViewTestNonembeddedLowEntropySource,
 // Provide the unreduced product version from the AwContentBrowserClient API,
 // regardless of the user agent reduction policy.
 BASE_FEATURE(kWebViewUnreducedProductVersion, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Kill switch for updating the DisplayAndroid observer when the display
+// changes.
+BASE_FEATURE(kWebViewUpdateDisplayObserverOnDisplayChanges,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Use WebView's nonembedded MetricsUploadService to upload UMA metrics instead
 // of sending it directly to GMS-core when running within the SDK Runtime.
@@ -483,6 +550,10 @@ BASE_FEATURE(kWebViewWarmupNetworkService, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // When enabled, WebAuthn requests are blocked on pages with TLS/SSL errors.
 BASE_FEATURE(kWebViewWebAuthnRequiresSecureOrigin,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Kill switch for WebSettings setWebGraphicsEnabled.
+BASE_FEATURE(kWebViewWebGraphicsSwitchEnabled,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Kill switch for reporting web performance metrics.

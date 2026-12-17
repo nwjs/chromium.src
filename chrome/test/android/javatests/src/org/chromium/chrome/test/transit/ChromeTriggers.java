@@ -8,15 +8,12 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 
-import static org.chromium.base.test.transit.Condition.whether;
-
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.google.errorprone.annotations.CheckReturnValue;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.transit.Facility;
-import org.chromium.base.test.transit.SimpleConditions;
 import org.chromium.base.test.transit.Station;
 import org.chromium.base.test.transit.Triggers;
 import org.chromium.base.test.transit.TripBuilder;
@@ -31,6 +28,7 @@ import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.test.transit.hub.RegularTabSwitcherStation;
 import org.chromium.chrome.test.transit.hub.UndoSnackbarFacility;
 import org.chromium.chrome.test.transit.page.CtaPageStation;
+import org.chromium.chrome.test.transit.tabmodel.TabStateInitializedCondition;
 import org.chromium.chrome.test.util.MenuUtils;
 
 /** Collection of Chrome-specific Triggers to start Transitions. */
@@ -95,11 +93,7 @@ public class ChromeTriggers {
     public static CtaPageStation selectTabProgrammatically(
             ChromeTabbedActivity activity, int index) {
         TabModelSelector selector = activity.getTabModelSelector();
-        Triggers.noopTo()
-                .waitFor(
-                        SimpleConditions.uiThreadCondition(
-                                "Tab state initialized",
-                                () -> whether(selector.isTabStateInitialized())));
+        Triggers.noopTo().waitFor(new TabStateInitializedCondition(() -> selector));
         TabModel tabModel = ThreadUtils.runOnUiThreadBlocking(selector::getCurrentModel);
         Tab tab = ThreadUtils.runOnUiThreadBlocking(() -> tabModel.getTabAt(index));
         assertNotNull("No tab at index " + index, tab);
@@ -121,22 +115,66 @@ public class ChromeTriggers {
     }
 
     /**
-     * Close the current tab of |activity| programmatically, without undo.
+     * Close the current tab of |station|'s current TabModel programmatically, without undo.
      *
-     * <p>Takes the activity separately from |station| for Stations that are not bound to a
+     * <p>Also works while the tab switcher is showing, when there is no activity tab.
+     */
+    @CheckReturnValue
+    public static TripBuilder closeCurrentTabTo(Station<ChromeTabbedActivity> station) {
+        return closeCurrentTabTo(station, TabClosingSource.UNKNOWN);
+    }
+
+    /** {@link #closeCurrentTabTo(Station)} with an explicit closing source. */
+    @CheckReturnValue
+    public static TripBuilder closeCurrentTabTo(
+            Station<ChromeTabbedActivity> station, @TabClosingSource int source) {
+        return closeCurrentTabTo(station, station.getActivity(), source);
+    }
+
+    /**
+     * {@link #closeCurrentTabTo(Station)} for Stations that are not bound to a
      * ChromeTabbedActivity, e.g. a Settings page shown in a tab.
      */
     @CheckReturnValue
-    public static TripBuilder closeCurrentTabProgrammaticallyTo(
-            Station<?> station, ChromeTabbedActivity activity) {
-        return station.runOnUiThreadTo(
-                () ->
-                        activity.getCurrentTabModel()
-                                .getTabRemover()
-                                .closeTabs(
-                                        TabClosureParams.closeTab(activity.getActivityTab())
-                                                .allowUndo(false)
-                                                .build(),
-                                        /* allowDialog= */ false));
+    public static TripBuilder closeCurrentTabTo(Station<?> station, ChromeTabbedActivity activity) {
+        return closeCurrentTabTo(station, activity, TabClosingSource.UNKNOWN);
+    }
+
+    /**
+     * {@link #closeCurrentTabTo(Station, ChromeTabbedActivity)} with an explicit closing source.
+     */
+    @CheckReturnValue
+    public static TripBuilder closeCurrentTabTo(
+            Station<?> station, ChromeTabbedActivity activity, @TabClosingSource int source) {
+        return closeCurrentTabTo(activity, source).withContext(station);
+    }
+
+    /**
+     * {@link #closeCurrentTabTo(Station)} for tests that don't hold a Station.
+     *
+     * <p>Wait for the close with {@code waitFor(new TabClosingCondition(...))}.
+     */
+    @CheckReturnValue
+    public static TripBuilder closeCurrentTabTo(ChromeTabbedActivity activity) {
+        return closeCurrentTabTo(activity, TabClosingSource.UNKNOWN);
+    }
+
+    /** {@link #closeCurrentTabTo(ChromeTabbedActivity)} with an explicit closing source. */
+    @CheckReturnValue
+    public static TripBuilder closeCurrentTabTo(
+            ChromeTabbedActivity activity, @TabClosingSource int source) {
+        return Triggers.runOnUiThreadTo(
+                () -> {
+                    TabModel model = activity.getCurrentTabModel();
+                    Tab tab = TabModelUtils.getCurrentTab(model);
+                    assertNotNull("No current tab to close", tab);
+                    model.getTabRemover()
+                            .closeTabs(
+                                    TabClosureParams.closeTab(tab)
+                                            .allowUndo(false)
+                                            .tabClosingSource(source)
+                                            .build(),
+                                    /* allowDialog= */ false);
+                });
     }
 }

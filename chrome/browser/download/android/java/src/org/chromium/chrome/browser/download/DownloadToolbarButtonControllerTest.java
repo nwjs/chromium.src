@@ -23,7 +23,12 @@ import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.HistogramWatcher;
+import org.chromium.chrome.browser.download.DownloadToolbarButtonMetrics.ButtonState;
 import org.chromium.chrome.browser.download.DownloadToolbarButtonState.IconState;
+import org.chromium.chrome.browser.profiles.OtrProfileId;
+import org.chromium.chrome.browser.tabmodel.IncognitoStateProvider;
+import org.chromium.chrome.browser.tabmodel.IncognitoStateProvider.IncognitoStateObserver;
 import org.chromium.components.offline_items_collection.ContentId;
 import org.chromium.components.offline_items_collection.LegacyHelpers;
 import org.chromium.components.offline_items_collection.OfflineContentProvider;
@@ -43,7 +48,9 @@ public class DownloadToolbarButtonControllerTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Mock private OfflineContentProvider mProvider;
+    @Mock private IncognitoStateProvider mIncognitoStateProvider;
     @Captor private ArgumentCaptor<Callback<ArrayList<OfflineItem>>> mGetAllItemsCallbackCaptor;
+    @Captor private ArgumentCaptor<IncognitoStateObserver> mIncognitoStateObserverCaptor;
 
     private DownloadStateModel mModel;
     private DownloadToolbarButtonController mController;
@@ -53,7 +60,14 @@ public class DownloadToolbarButtonControllerTest {
         // A real model over a mocked provider keeps these tests end to end.
         mModel = new DownloadStateModel(mProvider);
         verify(mProvider).getAllItems(mGetAllItemsCallbackCaptor.capture());
-        mController = new DownloadToolbarButtonController(mModel);
+        mController = new DownloadToolbarButtonController(mModel, mIncognitoStateProvider);
+        verify(mIncognitoStateProvider)
+                .addIncognitoStateObserverAndTrigger(mIncognitoStateObserverCaptor.capture());
+    }
+
+    /** Reports the window switching between regular and incognito tabs. */
+    private void setIncognitoSelected(boolean isIncognitoSelected) {
+        mIncognitoStateObserverCaptor.getValue().onIncognitoStateChanged(isIncognitoSelected);
     }
 
     private static ContentId id(String guid) {
@@ -87,6 +101,14 @@ public class DownloadToolbarButtonControllerTest {
         return createItem(guid, OfflineItemState.COMPLETE);
     }
 
+    private static OfflineItem createIncognitoItem(
+            String guid, @OfflineItemState int state, OtrProfileId profileId) {
+        OfflineItem item = createItem(guid, state);
+        item.isOffTheRecord = true;
+        item.otrProfileId = OtrProfileId.serialize(profileId);
+        return item;
+    }
+
     private void onAllItemsRetrieved(OfflineItem... items) {
         ArrayList<OfflineItem> list = new ArrayList<>();
         Collections.addAll(list, items);
@@ -113,6 +135,12 @@ public class DownloadToolbarButtonControllerTest {
         return state().shouldShow;
     }
 
+    /** Asserts the button is shown lingering after completions, i.e. with the complete icon. */
+    private void assertLingering() {
+        assertTrue(shouldShow());
+        assertEquals(IconState.COMPLETE, state().iconState);
+    }
+
     /** Asserts the published state field by field so a failure names what differed. */
     private void assertState(DownloadToolbarButtonState expected) {
         DownloadToolbarButtonState actual = state();
@@ -134,7 +162,8 @@ public class DownloadToolbarButtonControllerTest {
     public void testAttachedAfterSeed_showsModelStateImmediately() {
         // E.g. a provider that delivers its snapshot synchronously, before the controller exists.
         onAllItemsRetrieved(createInProgressItem("a", 40, 100));
-        DownloadToolbarButtonController controller = new DownloadToolbarButtonController(mModel);
+        DownloadToolbarButtonController controller =
+                new DownloadToolbarButtonController(mModel, mIncognitoStateProvider);
         assertTrue(controller.getStateSupplier().get().shouldShow);
         assertEquals(40, controller.getStateSupplier().get().progressPercent);
         controller.destroy();
@@ -159,16 +188,11 @@ public class DownloadToolbarButtonControllerTest {
     }
 
     @Test
-    public void testAllTerminalStates_lingerThenHide() {
+    public void testListedTerminalStates_lingerThenHide() {
         onAllItemsRetrieved();
-        // Every outcome, successful or not, keeps the button for the window, matching desktop.
-        // Only a successful completion draws attention.
-        for (int state :
-                List.of(
-                        OfflineItemState.COMPLETE,
-                        OfflineItemState.CANCELLED,
-                        OfflineItemState.FAILED,
-                        OfflineItemState.INTERRUPTED)) {
+        // Completed and interrupted downloads, which the download UI lists, keep the button for
+        // the window, as on desktop. Only a successful completion draws attention.
+        for (int state : List.of(OfflineItemState.COMPLETE, OfflineItemState.INTERRUPTED)) {
             onItemAdded(createInProgressItem("a"));
             onItemUpdated(createItem("a", state));
             assertTrue("State " + state + " should linger", shouldShow());
@@ -183,6 +207,30 @@ public class DownloadToolbarButtonControllerTest {
             advanceTimeMs(1);
             assertFalse("State " + state + " should hide once the delay elapses", shouldShow());
         }
+    }
+
+    @Test
+    public void testUnlistedTerminalStates_hideImmediately() {
+        onAllItemsRetrieved();
+        // As on the Downloads page, cancelled and failed downloads aren't listed, so the button
+        // doesn't linger to surface them.
+        for (int state : List.of(OfflineItemState.CANCELLED, OfflineItemState.FAILED)) {
+            onItemAdded(createInProgressItem("a"));
+            onItemUpdated(createItem("a", state));
+            assertFalse("State " + state + " should not linger", shouldShow());
+        }
+    }
+
+    @Test
+    public void testInterruptedItemCancelled_stopsLingering() {
+        onAllItemsRetrieved();
+        onItemAdded(createInProgressItem("a"));
+        onItemUpdated(createItem("a", OfflineItemState.INTERRUPTED));
+        assertTrue(shouldShow());
+
+        // E.g. cancelled from the Downloads page, so no longer listed.
+        onItemUpdated(createItem("a", OfflineItemState.CANCELLED));
+        assertFalse(shouldShow());
     }
 
     @Test
@@ -292,6 +340,7 @@ public class DownloadToolbarButtonControllerTest {
         // the supplier must not keep a stale state.
         mController.destroy();
         assertState(DownloadToolbarButtonState.HIDDEN);
+        verify(mIncognitoStateProvider).removeObserver(mIncognitoStateObserverCaptor.getValue());
 
         // Later timers and model events are ignored.
         advanceTimeMs(DownloadToolbarButtonController.AUTO_HIDE_DELAY_MS);
@@ -411,11 +460,11 @@ public class DownloadToolbarButtonControllerTest {
         onItemRemoved("a");
         assertTrue("\"b\" still completed recently", state().isActive);
 
-        // Once the last recent completion is gone, a subsequent failure or cancellation within
-        // the window must not inherit its accent.
+        // Once the last recent completion is gone, a subsequent interruption within the window
+        // must not inherit its accent.
         onItemRemoved("b");
         onItemAdded(createInProgressItem("c"));
-        onItemUpdated(createItem("c", OfflineItemState.FAILED));
+        onItemUpdated(createItem("c", OfflineItemState.INTERRUPTED));
         assertEquals(IconState.COMPLETE, state().iconState);
         assertFalse(state().isActive);
     }
@@ -513,5 +562,250 @@ public class DownloadToolbarButtonControllerTest {
 
         onItemUpdated(createInProgressItem("a", 20, 100));
         assertEquals(2, notifications.get());
+    }
+
+    // Incognito -----------------------------------------------------------------------------------
+
+    @Test
+    public void testIncognitoDownloads_onlyCountWhileIncognitoTabsAreShown() {
+        onAllItemsRetrieved();
+        OtrProfileId primary = OtrProfileId.getPrimaryOtrProfileId();
+        onItemAdded(createIncognitoItem("incognito", OfflineItemState.IN_PROGRESS, primary));
+        // Incognito Custom Tabs use their own profile, which incognito tabs don't show either.
+        onItemAdded(
+                createIncognitoItem(
+                        "cct", OfflineItemState.IN_PROGRESS, new OtrProfileId("CCT:Incognito-1")));
+        // Showing regular tabs, incognito downloads don't surface at all.
+        assertState(DownloadToolbarButtonState.HIDDEN);
+
+        // Showing incognito tabs, the window's own incognito downloads count, with regular ones.
+        setIncognitoSelected(true);
+        assertEquals(1, state().downloadCount);
+        onItemAdded(createInProgressItem("regular"));
+        assertEquals(2, state().downloadCount);
+
+        // Back on regular tabs, only the regular download counts.
+        setIncognitoSelected(false);
+        assertEquals(1, state().downloadCount);
+    }
+
+    @Test
+    public void testIncognitoCompletion_isTrackedButOnlySurfacedWhileIncognitoTabsAreShown() {
+        onAllItemsRetrieved();
+        OtrProfileId primary = OtrProfileId.getPrimaryOtrProfileId();
+        onItemAdded(createIncognitoItem("a", OfflineItemState.IN_PROGRESS, primary));
+        onItemUpdated(createIncognitoItem("a", OfflineItemState.COMPLETE, primary));
+        assertState(DownloadToolbarButtonState.HIDDEN);
+
+        // Switching to incognito tabs within the active window shows the completion as such.
+        setIncognitoSelected(true);
+        assertState(
+                new DownloadToolbarButtonState(
+                        /* shouldShow= */ true,
+                        IconState.COMPLETE,
+                        /* isActive= */ true,
+                        /* downloadCount= */ 0,
+                        /* progressPercent= */ 0,
+                        /* progressCertain= */ true));
+
+        // The active-colour window follows the download, not the window: it elapses even while
+        // regular tabs are shown.
+        setIncognitoSelected(false);
+        advanceTimeMs(DownloadToolbarButtonController.ACTIVE_AFTER_COMPLETE_MS);
+        setIncognitoSelected(true);
+        assertFalse(state().isActive);
+        // The auto-hide window, by contrast, only runs while this window shows the ended item
+        // (see testAutoHide_followsTheItemsTheWindowShows).
+        advanceTimeMs(DownloadToolbarButtonController.AUTO_HIDE_DELAY_MS);
+        assertState(DownloadToolbarButtonState.HIDDEN);
+    }
+
+    @Test
+    public void testAutoHide_followsTheItemsTheWindowShows() {
+        onAllItemsRetrieved();
+        OtrProfileId primary = OtrProfileId.getPrimaryOtrProfileId();
+        onItemAdded(createInProgressItem("regular"));
+        onItemAdded(createIncognitoItem("incognito", OfflineItemState.IN_PROGRESS, primary));
+
+        // Both complete while regular tabs are shown. The window shows only the regular one
+        // lingering, and hides it on time even though the incognito completion is also waiting.
+        onItemUpdated(createIncognitoItem("incognito", OfflineItemState.COMPLETE, primary));
+        assertEquals(IconState.PROGRESS, state().iconState);
+        onItemUpdated(createCompletedItem("regular"));
+        assertLingering();
+        advanceTimeMs(DownloadToolbarButtonController.AUTO_HIDE_DELAY_MS);
+        assertState(DownloadToolbarButtonState.HIDDEN);
+
+        // The incognito completion kept its own window, which only runs while incognito tabs are
+        // shown: switching away stops it and switching back starts it afresh.
+        setIncognitoSelected(true);
+        assertLingering();
+        advanceTimeMs(DownloadToolbarButtonController.AUTO_HIDE_DELAY_MS / 2);
+        setIncognitoSelected(false);
+        assertState(DownloadToolbarButtonState.HIDDEN);
+        setIncognitoSelected(true);
+        advanceTimeMs(DownloadToolbarButtonController.AUTO_HIDE_DELAY_MS - 1);
+        assertLingering();
+        advanceTimeMs(1);
+        assertState(DownloadToolbarButtonState.HIDDEN);
+    }
+
+    // Metrics ------------------------------------------------------------------------------------
+
+    @Test
+    public void testMetrics_recordsClickedByButtonState() {
+        onAllItemsRetrieved();
+        HistogramWatcher watcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecords(
+                                DownloadToolbarButtonMetrics.CLICKED_HISTOGRAM,
+                                ButtonState.IN_PROGRESS,
+                                ButtonState.IN_PROGRESS,
+                                ButtonState.COMPLETE_ACTIVE,
+                                ButtonState.COMPLETE_INACTIVE,
+                                ButtonState.COMPLETE_INACTIVE)
+                        .build();
+
+        // Ignored while hidden.
+        mController.recordButtonClicked();
+
+        onItemAdded(createInProgressItem("a", 10, 100));
+        mController.recordButtonClicked();
+
+        // All-paused still uses the progress icon state.
+        onItemUpdated(createPausedItem("a"));
+        mController.recordButtonClicked();
+
+        onItemUpdated(createCompletedItem("a"));
+        mController.recordButtonClicked();
+
+        mController.markActioned();
+        mController.recordButtonClicked();
+
+        // Lingering on an interrupted download is CompleteInactive without markActioned().
+        onItemRemoved("a");
+        onItemAdded(createInProgressItem("b"));
+        onItemUpdated(createItem("b", OfflineItemState.INTERRUPTED));
+        mController.recordButtonClicked();
+
+        // Ignored after destroy.
+        mController.destroy();
+        mController.recordButtonClicked();
+
+        watcher.assertExpected();
+    }
+
+    @Test
+    public void testMetrics_recordsShownOncePerShowCycle() {
+        onAllItemsRetrieved();
+
+        // Hidden -> shown records once; progress ticks and completion do not re-record.
+        HistogramWatcher firstShow =
+                HistogramWatcher.newSingleRecordWatcher(
+                        DownloadToolbarButtonMetrics.SHOWN_HISTOGRAM, /* value= */ 1);
+        onItemAdded(createInProgressItem("a", 10, 100));
+        onItemUpdated(createInProgressItem("a", 50, 100));
+        onItemUpdated(createCompletedItem("a"));
+        firstShow.assertExpected();
+
+        // After auto-hide, a new download starts a fresh show cycle.
+        advanceTimeMs(DownloadToolbarButtonController.AUTO_HIDE_DELAY_MS);
+        HistogramWatcher secondShow =
+                HistogramWatcher.newSingleRecordWatcher(
+                        DownloadToolbarButtonMetrics.SHOWN_HISTOGRAM, /* value= */ 1);
+        onItemAdded(createInProgressItem("b"));
+        secondShow.assertExpected();
+    }
+
+    @Test
+    public void testMetrics_shownAcrossIncognitoSwitches() {
+        onAllItemsRetrieved();
+        OtrProfileId primary = OtrProfileId.getPrimaryOtrProfileId();
+
+        // An incognito download started on regular tabs stays hidden until switching to incognito.
+        HistogramWatcher noRecord =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(DownloadToolbarButtonMetrics.SHOWN_HISTOGRAM)
+                        .build();
+        onItemAdded(createIncognitoItem("incog", OfflineItemState.IN_PROGRESS, primary));
+        noRecord.assertExpected();
+
+        // First switch to incognito records once; round-tripping through regular (even with a
+        // progress tick arriving while on regular) does not double-count.
+        HistogramWatcher incognitoShow =
+                HistogramWatcher.newSingleRecordWatcher(
+                        DownloadToolbarButtonMetrics.SHOWN_HISTOGRAM, /* value= */ 1);
+        setIncognitoSelected(true);
+        setIncognitoSelected(false);
+        OfflineItem tick = createIncognitoItem("incog", OfflineItemState.IN_PROGRESS, primary);
+        tick.receivedBytes = 50;
+        tick.totalSizeBytes = 100;
+        onItemUpdated(tick);
+        setIncognitoSelected(true);
+        incognitoShow.assertExpected();
+
+        // Once all downloads are gone, a new regular download starts a fresh show cycle — even if
+        // a non-primary OTR download (never visible in this window) ended in this session.
+        OtrProfileId nonPrimary = new OtrProfileId("CCT:Incognito-1");
+        onItemAdded(createIncognitoItem("cct", OfflineItemState.IN_PROGRESS, nonPrimary));
+        onItemUpdated(createIncognitoItem("cct", OfflineItemState.COMPLETE, nonPrimary));
+        setIncognitoSelected(false);
+        onItemRemoved("incog");
+        HistogramWatcher regularShow =
+                HistogramWatcher.newSingleRecordWatcher(
+                        DownloadToolbarButtonMetrics.SHOWN_HISTOGRAM, /* value= */ 1);
+        onItemAdded(createInProgressItem("regular"));
+        setIncognitoSelected(true);
+        regularShow.assertExpected();
+    }
+
+    @Test
+    public void testMetrics_endedIncognitoItemDoesNotSuppressLaterRegularShowCycles() {
+        onAllItemsRetrieved();
+        OtrProfileId primary = OtrProfileId.getPrimaryOtrProfileId();
+
+        // Both a regular and an incognito download complete while on regular tabs. Regular
+        // auto-hide clears only the regular item, leaving the incognito completion pending.
+        HistogramWatcher firstRegularShow =
+                HistogramWatcher.newSingleRecordWatcher(
+                        DownloadToolbarButtonMetrics.SHOWN_HISTOGRAM, /* value= */ 1);
+        onItemAdded(createInProgressItem("regular1"));
+        onItemAdded(createIncognitoItem("incog", OfflineItemState.IN_PROGRESS, primary));
+        onItemUpdated(createIncognitoItem("incog", OfflineItemState.COMPLETE, primary));
+        onItemUpdated(createCompletedItem("regular1"));
+        firstRegularShow.assertExpected();
+        advanceTimeMs(DownloadToolbarButtonController.AUTO_HIDE_DELAY_MS);
+        assertState(DownloadToolbarButtonState.HIDDEN);
+
+        // A later regular download starts a fresh show cycle despite the pending incognito
+        // completion; cancelling or removing it also ends the cycle without auto-hide.
+        HistogramWatcher secondRegularShow =
+                HistogramWatcher.newSingleRecordWatcher(
+                        DownloadToolbarButtonMetrics.SHOWN_HISTOGRAM, /* value= */ 1);
+        onItemAdded(createInProgressItem("regular2"));
+        secondRegularShow.assertExpected();
+        onItemUpdated(createItem("regular2", OfflineItemState.CANCELLED));
+        assertState(DownloadToolbarButtonState.HIDDEN);
+
+        HistogramWatcher thirdRegularShow =
+                HistogramWatcher.newSingleRecordWatcher(
+                        DownloadToolbarButtonMetrics.SHOWN_HISTOGRAM, /* value= */ 1);
+        onItemAdded(createInProgressItem("regular3"));
+        thirdRegularShow.assertExpected();
+        onItemRemoved("regular3");
+        assertState(DownloadToolbarButtonState.HIDDEN);
+
+        // Switching to incognito surfaces the lingering incognito completion once; round-tripping
+        // through regular tabs while it lingers does not double-count.
+        HistogramWatcher incognitoShow =
+                HistogramWatcher.newSingleRecordWatcher(
+                        DownloadToolbarButtonMetrics.SHOWN_HISTOGRAM, /* value= */ 1);
+        setIncognitoSelected(true);
+        assertLingering();
+        setIncognitoSelected(false);
+        assertState(DownloadToolbarButtonState.HIDDEN);
+        setIncognitoSelected(true);
+        assertLingering();
+        incognitoShow.assertExpected();
     }
 }

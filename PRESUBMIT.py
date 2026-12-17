@@ -287,11 +287,25 @@ _BANNED_JAVA_FUNCTIONS: Sequence[BanRule] = (
     BanRule(
         'ProfileManager.getLastUsedRegularProfile()',
         (
-            'Prefer passing in the Profile reference instead of relying on the '
-            'static getLastUsedRegularProfile() call. Only top level entry points '
-            '(e.g. Activities) should call this method. Otherwise, the Profile '
-            'should either be passed in explicitly or retrieved from an existing '
-            'entity with a reference to the Profile (e.g. WebContents).',
+            'getLastUsedRegularProfile() is deprecated: there is no single '
+            'regular profile once Chrome supports multiple profiles. Use the '
+            'profile that owns the caller instead: the Activity\'s '
+            'ProfileProvider (getProfileProviderSupplier()), an existing entity '
+            'with a Profile reference (e.g. Tab, WebContents), ProfileKeyedMap '
+            'for per-profile singletons, or ProfileResolver for profile tokens '
+            'in background tasks. See https://crbug.com/545347961.',
+        ),
+        False,
+        excluded_paths=(r'.*Test[A-Z]?.*\.java',),
+    ),
+    BanRule(
+        'ProfileKeyUtil.getLastUsedRegularProfileKey()',
+        (
+            'getLastUsedRegularProfileKey() is deprecated: there is no single '
+            'regular profile once Chrome supports multiple profiles. Use '
+            'Profile#getProfileKey() when a Profile is available, or '
+            'ProfileResolver.resolveProfileKey() for profile tokens in reduced '
+            'mode. See https://crbug.com/545347961.',
         ),
         False,
         excluded_paths=(r'.*Test[A-Z]?.*\.java',),
@@ -358,6 +372,20 @@ _BANNED_JAVA_FUNCTIONS: Sequence[BanRule] = (
         ),
         True,
         excluded_paths=(r'third_party/',),
+    ),
+    BanRule(
+        'requestDragAndDropPermissions(',
+        (
+            'Do not call Activity.requestDragAndDropPermissions() directly. Use '
+            'org.chromium.ui.dragdrop.DragAndDropPermissionsUtils.'
+            'requestPermissions(), which handles SecurityException.',
+        ),
+        True,
+        excluded_paths=(
+            r'.*Test[^a-z]',
+            r'third_party/',
+            'ui/android/java/src/org/chromium/ui/dragdrop/DragAndDropPermissionsUtils.java',
+        ),
     ),
 )
 
@@ -576,6 +604,18 @@ _BANNED_IOS_EGTEST_FUNCTIONS: Sequence[BanRule] = (
     ),
 )
 
+_BANNED_CPP_TEST_FUNCTIONS: Sequence[BanRule] = (
+    BanRule(
+        r'/\bSetDefaultProcessErrorHandler\s*\(',
+        (
+            'Do not use mojo::SetDefaultProcessErrorHandler in tests.',
+            'Use mojo::ScopedDefaultProcessErrorHandlerForTesting instead.',
+        ),
+        True,
+        excluded_paths=(_THIRD_PARTY_EXCEPT_BLINK,),
+    ),
+)
+
 _BANNED_CPP_FUNCTIONS: Sequence[BanRule] = (
     BanRule(
         r'/\b(TimeTicks::UnixEpoch|SetSharedUnixEpoch)\b',
@@ -678,21 +718,6 @@ _BANNED_CPP_FUNCTIONS: Sequence[BanRule] = (
         ),
         False,
         (),
-    ),
-    BanRule(
-        r'/\bMemoryPressureListener\b',
-        (
-            'base::MemoryPressureListener is deprecated. Use base::MemoryConsumer ',
-            'instead.',
-        ),
-        False,
-        (
-            r'^base/memory/memory_pressure_listener\.(cc|h)$',
-            r'^base/memory/memory_pressure_listener_unittest\.cc$',
-            r'^base/memory/mock_memory_pressure_listener\.(cc|h)$',
-            r'^content/browser/back_forward_cache/'
-            r'back_forward_cache_impl\.(cc|h)$',
-        ),
     ),
     BanRule(
         r'/\b(?!(Sequenced|SingleThread))\w*TaskRunner::(GetCurrentDefault|CurrentDefaultHandle)',
@@ -2143,6 +2168,21 @@ _BANNED_CPP_FUNCTIONS: Sequence[BanRule] = (
         ],
     ),
     BanRule(
+        r'/\bLocale::getDefault\b',
+        (
+            'icu::Locale::getDefault() should not be used outside of',
+            'base/i18n. Use base::i18n::GetDefaultIcuLocale() from',
+            'base/i18n/icubridge/default_icu_locale.h instead, which',
+            'returns the default ICU locale as a base::i18n::LanguageTag.',
+            'If an icu::Locale is required, convert the LanguageTag with',
+            'base::i18n::IcuLocaleConverter::GetInstance().FromLanguageTag()',
+            '(see base/i18n/icu4c_tag_converter.h).',
+        ),
+        True,
+        # base/i18n owns the default ICU locale and keeps ICU in sync with it.
+        [r'^base/i18n/'],
+    ),
+    BanRule(
         r'CrossThreadPersistent<',
         (
             'Do not use blink::CrossThreadPersistent, but '
@@ -2693,6 +2733,44 @@ _BANNED_CPP_FUNCTIONS: Sequence[BanRule] = (
         treat_as_error=True,
         excluded_paths=(r'^ui/views/view\.(h|cc)$',),
     ),
+    # The old `base::Value` string getters. `Value::GetString()` is not listed:
+    # `base::Version::GetString()` and many other classes match the same
+    # pattern.
+    BanRule(
+        pattern=r'/(\.|->)FindString(ByDottedPath)?\(',
+        explanation=(
+            'base::DictValue::FindString() and FindStringByDottedPath() are',
+            'being replaced by FindStr() and FindStrByDottedPath(), which',
+            'return std::optional<std::string_view> (crbug.com/590146036).',
+        ),
+        treat_as_error=False,
+        excluded_paths=(
+            _THIRD_PARTY_EXCEPT_BLINK,
+            # `web::ScriptMessageDictValue` has a `FindString()` too.
+            r'^ios/web/js_messaging/',
+            r'^ios/.*java_script.*_feature\.mm$',
+        ),
+    ),
+    BanRule(
+        pattern=r'/(\.|->)GetIfString\(',
+        explanation=(
+            'base::Value::GetIfString() is being replaced by GetIfStr(), which',
+            'returns std::optional<std::string_view> (crbug.com/590146036).',
+        ),
+        treat_as_error=False,
+        excluded_paths=(
+            _THIRD_PARTY_EXCEPT_BLINK,
+            # `net::structured_headers::Item` has a `GetIfString()` too.
+            r'^chrome/browser/signin/bound_session_credentials/',
+            r'^content/browser/web_package/',
+            r'^content/browser/webid/',
+            r'^net/device_bound_sessions/.*_param\.cc$',
+            r'^net/http/',
+            r'^net/reporting/reporting_header_parser\.cc$',
+            r'^services/network/',
+            r'^third_party/blink/',
+        ),
+    ),
 )
 
 _DEPRECATED_SYNC_CONSENT_FUNCTION_WARNING = (
@@ -2838,7 +2916,6 @@ _KNOWN_TEST_DATA_AND_INVALID_JSON_FILE_PATTERNS = [
     r'^third_party/blink/renderer/devtools/protocol\.json$',
     r'^third_party/blink/web_tests/external/wpt/',
     r'^tools/perf/',
-    r'^tools/traceline/svgui/startup-release.json',
     # vscode configuration files allow comments
     r'^tools/vscode/',
 ]
@@ -2861,7 +2938,6 @@ _GENERIC_PYDEPS_FILES = [
     'build/android/gyp/aidl.pydeps',
     'build/android/gyp/apkbuilder.pydeps',
     'build/android/gyp/assert_static_initializers.pydeps',
-    'build/android/gyp/binary_baseline_profile.pydeps',
     'build/android/gyp/bytecode_rewriter.pydeps',
     'build/android/gyp/check_flag_expectations.pydeps',
     'build/android/gyp/check_for_missing_direct_deps.pydeps',
@@ -2912,6 +2988,7 @@ _GENERIC_PYDEPS_FILES = [
     'build/android/resource_sizes.pydeps',
     'build/android/test_runner.pydeps',
     'build/android/test_wrapper/logdog_wrapper.pydeps',
+    'build/create_pyz.pydeps',
     'build/fuchsia/starview/run_cuttlefish.pydeps',
     'build/fuchsia/starview/run_cuttlefish_test.pydeps',
     'build/fuchsia/test/component_storage_test.pydeps',
@@ -4178,6 +4255,17 @@ def CheckNoBannedPatterns(input_api, output_api):
 
     CheckFilesForFormat(
         file_filter=lambda f: (
+            f.UnixLocalPath().endswith(cpp_extensions)
+            and any(
+                input_api.re.match(p, f.UnixLocalPath())
+                for p in _TEST_CODE_EXCLUDED_PATHS
+            )
+        ),
+        ban_rules=_BANNED_CPP_TEST_FUNCTIONS,
+    )
+
+    CheckFilesForFormat(
+        file_filter=lambda f: (
             f.LocalPath().endswith(cpp_extensions)
             and _treat_deprecated_sync_consent_as_error(f, input_api)
         ),
@@ -5379,12 +5467,17 @@ def CheckUserActionUpdate(input_api, output_api):
 def _ImportJSONCommentEater(input_api):
     import sys
 
-    sys.path = sys.path + [
-        input_api.os_path.join(
-            input_api.PresubmitLocalPath(), 'tools', 'json_comment_eater'
-        )
-    ]
-    import json_comment_eater
+    original_sys_path = sys.path
+    try:
+        sys.path = sys.path + [
+            input_api.os_path.join(
+                input_api.PresubmitLocalPath(), 'tools', 'json_comment_eater'
+            )
+        ]
+        import json_comment_eater
+    finally:
+        # Restore sys.path to what it was before.
+        sys.path = original_sys_path
 
     return json_comment_eater
 
@@ -6782,14 +6875,21 @@ def CheckForCcIncludes(input_api, output_api):
     return results
 
 
+def _IsWatchlistStringLiteral(node, ast):
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+
 def _CheckWatchlistDefinitionsEntrySyntax(key, value, ast):
-    if not isinstance(key, ast.Str):
+    if not _IsWatchlistStringLiteral(key, ast):
         return 'Key at line %d must be a string literal' % key.lineno
     if not isinstance(value, ast.Dict):
         return 'Value at line %d must be a dict' % value.lineno
     if len(value.keys) != 1:
         return 'Dict at line %d must have single entry' % value.lineno
-    if not isinstance(value.keys[0], ast.Str) or value.keys[0].s != 'filepath':
+    if (
+        not _IsWatchlistStringLiteral(value.keys[0], ast)
+        or value.keys[0].value != 'filepath'
+    ):
         return (
             'Entry at line %d must have a string literal \'filepath\' as key'
             % value.lineno
@@ -6798,18 +6898,18 @@ def _CheckWatchlistDefinitionsEntrySyntax(key, value, ast):
 
 
 def _CheckWatchlistsEntrySyntax(key, value, ast, email_regex):
-    if not isinstance(key, ast.Str):
+    if not _IsWatchlistStringLiteral(key, ast):
         return 'Key at line %d must be a string literal' % key.lineno
     if not isinstance(value, ast.List):
         return 'Value at line %d must be a list' % value.lineno
     for element in value.elts:
-        if not isinstance(element, ast.Str):
+        if not _IsWatchlistStringLiteral(element, ast):
             return 'Watchlist elements on line %d is not a string' % key.lineno
-        if not email_regex.match(element.s):
+        if not email_regex.match(element.value):
             return (
                 'Watchlist element on line %d doesn\'t look like a valid '
                 + 'email: %s'
-            ) % (key.lineno, element.s)
+            ) % (key.lineno, element.value)
     return None
 
 
@@ -6855,18 +6955,18 @@ def _CheckWATCHLISTSEntries(wd_dict, w_dict, input_api):
         if result is not None:
             return 'Bad entry in WATCHLISTS dict: %s' % result
 
-        if wd_key.s != w_key.s:
+        if wd_key.value != w_key.value:
             return mismatch_template % (
-                '%s at line %d' % (wd_key.s, wd_key.lineno),
-                '%s at line %d' % (w_key.s, w_key.lineno),
+                '%s at line %d' % (wd_key.value, wd_key.lineno),
+                '%s at line %d' % (w_key.value, w_key.lineno),
             )
 
-        if wd_key.s < last_key:
+        if wd_key.value < last_key:
             return (
                 'WATCHLISTS dict is not sorted lexicographically at line %d and %d'
                 % (wd_key.lineno, w_key.lineno)
             )
-        last_key = wd_key.s
+        last_key = wd_key.value
 
         i = i + 1
 
@@ -6885,8 +6985,8 @@ def _CheckWATCHLISTSSyntax(expression, input_api):
     second_value = dictionary.values[1]
 
     if (
-        not isinstance(first_key, ast.Str)
-        or first_key.s != 'WATCHLIST_DEFINITIONS'
+        not _IsWatchlistStringLiteral(first_key, ast)
+        or first_key.value != 'WATCHLIST_DEFINITIONS'
         or not isinstance(first_value, ast.Dict)
     ):
         return (
@@ -6895,8 +6995,8 @@ def _CheckWATCHLISTSSyntax(expression, input_api):
         )
 
     if (
-        not isinstance(second_key, ast.Str)
-        or second_key.s != 'WATCHLISTS'
+        not _IsWatchlistStringLiteral(second_key, ast)
+        or second_key.value != 'WATCHLISTS'
         or not isinstance(second_value, ast.Dict)
     ):
         return (
@@ -8788,8 +8888,7 @@ def CheckStrings(input_api, output_api):
     if icu_syntax_errors:
         results.append(
             output_api.PresubmitPromptWarning(
-                'ICU syntax errors were found in the following strings (problems or '
-                'feedback? Contact rainhard@chromium.org):',
+                'ICU syntax errors were found in the following strings:',
                 items=icu_syntax_errors,
             )
         )

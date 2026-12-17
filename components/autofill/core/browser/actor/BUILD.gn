@@ -8,6 +8,8 @@ source_set("actor") {
   sources = [
     "actor_autofill_manager.cc",
     "actor_autofill_manager.h",
+    "actor_critical_action_util.cc",
+    "actor_critical_action_util.h",
     "actor_filling_observer.cc",
     "actor_filling_observer.h",
     "actor_form_filling_service.h",
@@ -23,13 +25,14 @@ source_set("actor") {
     "//base",
     "//components/actor/core:journal",
     "//components/autofill/core/browser/integrators/actor:actor_form_filling_types",
+    "//components/critical_actions/core/browser",
     "//components/keyed_service/core",
   ]
 
   deps = [
+    "//base/i18n:language_tag",
     "//components/autofill/core/browser",
     "//components/autofill/core/common",
-    "//components/critical_actions/core/browser",
     "//ui/gfx/geometry",
   ]
 }
@@ -61,6 +64,7 @@ source_set("unit_tests") {
   testonly = true
   sources = [
     "actor_autofill_manager_unittest.cc",
+    "actor_critical_action_util_unittest.cc",
     "actor_filling_observer_unittest.cc",
     "actor_form_filling_service_unittest.cc",
     "actor_form_section_splitter_unittest.cc",
@@ -71,6 +75,7 @@ source_set("unit_tests") {
     ":actor",
     ":test_support",
     "//base",
+    "//base/i18n:language_tag",
     "//base/test:test_support",
     "//components/autofill/core/browser:test_support",
     "//components/critical_actions/core/browser",

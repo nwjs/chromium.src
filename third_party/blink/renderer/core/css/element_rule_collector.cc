@@ -32,6 +32,7 @@
 #include <utility>
 
 #include "base/containers/span.h"
+#include "base/no_destructor.h"
 #include "base/substring_set_matcher/substring_set_matcher.h"
 #include "base/trace_event/common/trace_event_common.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
@@ -43,6 +44,7 @@
 #include "third_party/blink/renderer/core/css/css_keyframes_rule.h"
 #include "third_party/blink/renderer/core/css/css_media_rule.h"
 #include "third_party/blink/renderer/core/css/css_nested_declarations_rule.h"
+#include "third_party/blink/renderer/core/css/css_private_bindings.h"
 #include "third_party/blink/renderer/core/css/css_property_value_set.h"
 #include "third_party/blink/renderer/core/css/css_rule_list.h"
 #include "third_party/blink/renderer/core/css/css_selector.h"
@@ -75,6 +77,12 @@
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
+
+void MatchedRule::Trace(Visitor* visitor) const {
+  visitor->Trace(rule_);
+  visitor->Trace(private_bindings_);
+}
+
 namespace {
 
 struct CumulativeRulePerfKey {
@@ -385,9 +393,9 @@ struct CumulativeRulePerfData {
 using SelectorStatisticsRuleMap =
     HashMap<CumulativeRulePerfKey, CumulativeRulePerfData>;
 SelectorStatisticsRuleMap& GetSelectorStatisticsRuleMap() {
-  DEFINE_STATIC_LOCAL(SelectorStatisticsRuleMap, rule_map, {});
+  static base::NoDestructor<SelectorStatisticsRuleMap> rule_map;
   CHECK(IsMainThread());
-  return rule_map;
+  return *rule_map;
 }
 
 void AggregateRulePerfData(
@@ -716,7 +724,10 @@ bool ElementRuleCollector::CollectMatchingRulesForListInternal(
     }
     unsigned layer_order = layer_seeker.SeekLayerOrder(rule_data.GetPosition());
     DidMatchRule(&rule_data, layer_order, container_query_set, result.proximity,
-                 result, style_sheet_index);
+                 result, style_sheet_index,
+                 rule_set->HasCSSPrivateBindings()
+                     ? rule_set->GetCSSPrivateBindings(*rule_data.Rule())
+                     : nullptr);
   }
 
   if (perf_trace_enabled) {
@@ -830,27 +841,29 @@ DISABLE_CFI_PERF bool ElementRuleCollector::CollectMatchingRulesInternal(
       style_recalc_context_.style_scope_frame, matching_ua_rules_,
       matching_rules_from_no_style_sheet_, style_recalc_context_, mode_);
   Element& element = *context.context.element;
-  const AtomicString pseudo_id = element.ShadowPseudoId();
-  if (!pseudo_id.empty()) {
-    DCHECK(element.IsStyledElement());
-    for (const auto bundle : match_request.AllRuleSets()) {
-      if (CollectMatchingRulesForList<stop_at_first_match>(
-              bundle.rule_set->UAShadowPseudoElementRules(pseudo_id),
-              match_request, bundle.rule_set, bundle.style_sheet_index, checker,
-              context) &&
-          stop_at_first_match) {
-        return true;
+  if (element.IsInShadowTree()) {
+    const AtomicString pseudo_id = element.ShadowPseudoId();
+    if (!pseudo_id.empty()) {
+      DCHECK(element.IsStyledElement());
+      for (const auto bundle : match_request.AllRuleSets()) {
+        if (CollectMatchingRulesForList<stop_at_first_match>(
+                bundle.rule_set->UAShadowPseudoElementRules(pseudo_id),
+                match_request, bundle.rule_set, bundle.style_sheet_index,
+                checker, context) &&
+            stop_at_first_match) {
+          return true;
+        }
       }
     }
-  }
 
-  if (element.IsVTTElement()) {
-    for (const auto bundle : match_request.AllRuleSets()) {
-      if (CollectMatchingRulesForList<stop_at_first_match>(
-              bundle.rule_set->CuePseudoRules(), match_request, bundle.rule_set,
-              bundle.style_sheet_index, checker, context) &&
-          stop_at_first_match) {
-        return true;
+    if (element.IsVTTElement()) {
+      for (const auto bundle : match_request.AllRuleSets()) {
+        if (CollectMatchingRulesForList<stop_at_first_match>(
+                bundle.rule_set->CuePseudoRules(), match_request,
+                bundle.rule_set, bundle.style_sheet_index, checker, context) &&
+            stop_at_first_match) {
+          return true;
+        }
       }
     }
   }
@@ -868,18 +881,24 @@ DISABLE_CFI_PERF bool ElementRuleCollector::CollectMatchingRulesInternal(
   // We need to collect the rules for id, class, tag, and everything else into a
   // buffer and then sort the buffer.
   if (element.HasID()) {
+    const AtomicString id = element.IdForStyleResolution();
     for (const auto bundle : match_request.AllRuleSets()) {
       if (CollectMatchingRulesForList<stop_at_first_match>(
-              bundle.rule_set->IdRules(element.IdForStyleResolution()),
-              match_request, bundle.rule_set, bundle.style_sheet_index, checker,
-              context) &&
+              bundle.rule_set->IdRules(id), match_request, bundle.rule_set,
+              bundle.style_sheet_index, checker, context) &&
           stop_at_first_match) {
         return true;
       }
     }
   }
   if (element.HasClass()) {
-    for (const AtomicString& class_name : element.ClassNames()) {
+    // Note that this is a copy-by-value of the class names to keep the
+    // underlying SpaceSplitString::Data alive on the stack and prevent
+    // use-after-free if nested selector matching (e.g. :invalid pattern
+    // validation) or callbacks mutate the element's class attribute and
+    // trigger garbage collection.
+    const SpaceSplitString class_names = element.ClassNames();
+    for (const AtomicString& class_name : class_names) {
       for (const auto bundle : match_request.AllRuleSets()) {
         if (CollectMatchingRulesForList<stop_at_first_match>(
                 bundle.rule_set->ClassRules(class_name), match_request,
@@ -1283,6 +1302,7 @@ void ElementRuleCollector::SortAndTransferMatchedRules(
       result_.AddMatchedProperties(
           &matched_rule.Rule()->Properties(),
           matched_rule.Rule()->GetMixinParameterBindings(),
+          matched_rule.private_bindings_,
           {.link_match_type = static_cast<uint8_t>(
                AdjustLinkMatchType(inside_link_, matched_rule.LinkMatchType())),
            .valid_property_filter = static_cast<uint8_t>(
@@ -1373,7 +1393,8 @@ void ElementRuleCollector::DidMatchRule(
     const ContainerQuerySet* container_query_set,
     unsigned proximity,
     const SelectorChecker::MatchResult& result,
-    int style_sheet_index) {
+    int style_sheet_index,
+    const CSSPrivateBindings* private_bindings) {
   PseudoId dynamic_pseudo = result.dynamic_pseudo;
   // If we're matching normal rules, set a pseudo bit if we really just
   // matched a pseudo-element.
@@ -1482,7 +1503,8 @@ void ElementRuleCollector::DidMatchRule(
           static_cast<MatchFlags>(MatchFlag::kAffectedByStartingStyle));
     }
     matched_rules_.emplace_back(rule_data, layer_order, proximity,
-                                style_sheet_index, precompute_hover);
+                                style_sheet_index, precompute_hover,
+                                private_bindings);
   }
 }
 

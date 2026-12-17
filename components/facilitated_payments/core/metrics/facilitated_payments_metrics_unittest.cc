@@ -89,6 +89,39 @@ TEST(FacilitatedPaymentsMetricsTest, LogQrCodeHeuristicSignals) {
       kAllSignalsSample, /*expected_bucket_count=*/1);
 }
 
+// Tests that each validation result is logged under the variant of its scheme.
+TEST(FacilitatedPaymentsMetricsTest, LogQrCodeValidationResult) {
+  base::HistogramTester histogram_tester;
+
+  LogQrCodeValidationResult(QrCodeScheme::kDuitNow,
+                            QrCodeValidationResult::kFailedCrcCheck);
+  LogQrCodeValidationResult(QrCodeScheme::kUnknown,
+                            QrCodeValidationResult::kNotPaymentCode);
+
+  histogram_tester.ExpectUniqueSample(
+      "FacilitatedPayments.QrCode.DuitNow.ValidationResult",
+      QrCodeValidationResult::kFailedCrcCheck, /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      "FacilitatedPayments.QrCode.Unknown.ValidationResult",
+      QrCodeValidationResult::kNotPaymentCode, /*expected_bucket_count=*/1);
+}
+
+// Tests that each source element type of a decoded QR code is logged.
+TEST(FacilitatedPaymentsMetricsTest, LogQrCodeSourceElementType) {
+  for (int i = 0; i <= static_cast<int>(QrCodeSourceElementType::kMaxValue);
+       ++i) {
+    const auto type = static_cast<QrCodeSourceElementType>(i);
+    SCOPED_TRACE(i);
+    base::HistogramTester histogram_tester;
+
+    LogQrCodeSourceElementType(type);
+
+    histogram_tester.ExpectUniqueSample(
+        "FacilitatedPayments.QrCode.SourceElementType", type,
+        /*expected_bucket_count=*/1);
+  }
+}
+
 TEST(FacilitatedPaymentsMetricsTest, LogPixCodeCopiedInIframe) {
   base::HistogramTester histogram_tester;
 
@@ -589,6 +622,26 @@ TEST_F(FacilitatedPaymentsMetricsUkmTest, LogPixCodeCopied) {
   ASSERT_EQ(ukm_entries.size(), 1UL);
   EXPECT_EQ(ukm_entries[0].metrics.at("PixCodeCopied"), true);
   EXPECT_EQ(ukm_entries[0].metrics.at("HasIframe"), true);
+}
+
+// Tests that the QR code detected UKM records the scheme and the validation
+// result.
+TEST_F(FacilitatedPaymentsMetricsUkmTest, LogQrCodeDetectedUkm) {
+  using UkmEntry = ukm::builders::FacilitatedPayments_QrCodeDetected;
+  const ukm::SourceId source_id = ukm::UkmRecorder::GetNewSourceID();
+
+  LogQrCodeDetectedUkm(source_id, QrCodeScheme::kPix,
+                       QrCodeValidationResult::kValidPixDynamic);
+
+  auto ukm_entries = ukm_recorder_.GetEntries(
+      UkmEntry::kEntryName,
+      {UkmEntry::kPaymentQrCodeSchemeName, UkmEntry::kValidationResultName});
+  ASSERT_EQ(ukm_entries.size(), 1UL);
+  EXPECT_EQ(ukm_entries[0].source_id, source_id);
+  EXPECT_EQ(ukm_entries[0].metrics.at(UkmEntry::kPaymentQrCodeSchemeName),
+            static_cast<int64_t>(QrCodeScheme::kPix));
+  EXPECT_EQ(ukm_entries[0].metrics.at(UkmEntry::kValidationResultName),
+            static_cast<int64_t>(QrCodeValidationResult::kValidPixDynamic));
 }
 
 TEST_F(FacilitatedPaymentsMetricsUkmTest, LogEwalletPaymentLinkDetectedUkm) {

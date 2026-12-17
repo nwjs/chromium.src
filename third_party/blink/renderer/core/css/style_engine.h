@@ -34,6 +34,7 @@
 #include <utility>
 
 #include "base/auto_reset.h"
+#include "base/containers/enum_set.h"
 #include "base/gtest_prod_util.h"
 #include "third_party/blink/public/common/css/forced_colors.h"
 #include "third_party/blink/public/mojom/css/preferred_color_scheme.mojom-blink-forward.h"
@@ -62,6 +63,7 @@
 #include "third_party/blink/renderer/core/css/vision_deficiency.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element.h"
+#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
 #include "third_party/blink/renderer/core/layout/geometry/axis.h"
 #include "third_party/blink/renderer/core/style/position_try_fallbacks.h"
 #include "third_party/blink/renderer/platform/bindings/name_client.h"
@@ -124,7 +126,26 @@ class OrderedScopeTree;
 using StyleContainmentScopeTree = OrderedScopeTree<LayoutQuote>;
 using ScrollTargetGroupScopeTree = OrderedScopeTree<HTMLAnchorElement>;
 
-enum InvalidationScope { kInvalidateCurrentScope, kInvalidateAllScopes };
+// Flags used when processing changes to active RuleSets.
+enum class RuleSetFlag {
+  kFontFaceRules,
+  kKeyframesRules,
+  kPropertyRules,
+  kCounterStyleRules,
+  kLayerRules,
+  kFontPaletteValuesRules,
+  kPositionTryRules,
+  kFontFeatureValuesRules,
+  kViewTransitionRules,
+  kFunctionRules,
+  kFullRecalcRules,
+};
+
+using RuleSetFlags = base::EnumSet<RuleSetFlag,
+                                   RuleSetFlag::kFontFaceRules,
+                                   RuleSetFlag::kFullRecalcRules>;
+
+enum class InvalidationScope { kCurrentScope, kAllScopes };
 
 using StyleSheetKey = AtomicString;
 using UnorderedTreeScopeSet = HeapHashSet<Member<TreeScope>>;
@@ -141,9 +162,14 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
 
    public:
     explicit DOMRemovalScope(StyleEngine& engine)
-        : in_removal_(&engine.in_dom_removal_, true) {}
+        : forbid_slot_recalc_(engine.GetDocument()),
+          in_removal_(&engine.in_dom_removal_, true) {}
 
    private:
+    // Recalculating slot assignment during DOM/flat-tree removal can reassign
+    // nodes mid-detach and leave them with stale/undetached layout objects
+    // (rule R5 in slot_assignment.h).
+    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc_;
     base::AutoReset<bool> in_removal_;
   };
 
@@ -243,8 +269,12 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
     return inspector_style_sheet_list_;
   }
 
-  void AddTextTrack(TextTrack*);
-  void RemoveTextTrack(TextTrack*);
+  // Registers a TextTrack owned by a connected node in this active document so
+  // embedded WebVTT @media rules are invalidated when media values change.
+  // Returns true if the track was not already registered.
+  bool AddTextTrack(TextTrack&);
+  // Idempotently unregisters a TextTrack from this StyleEngine.
+  void RemoveTextTrack(TextTrack&);
 
   // An Element with no tag name, IDs, classes (etc), as described by the
   // WebVTT spec:
@@ -569,21 +599,20 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
                                               Element& removed_element,
                                               Element& after_element);
   void ScheduleNthPseudoInvalidations(ContainerNode&);
-  void ApplyRuleSetInvalidationForTreeScope(
-      TreeScope&,
-      ContainerNode&,
-      SelectorFilter&,
-      StyleScopeFrame&,
-      const HeapHashSet<Member<RuleSet>>&,
-      unsigned changed_rule_flags,
-      InvalidationScope = kInvalidateCurrentScope);
+  void ApplyRuleSetInvalidationForTreeScope(TreeScope&,
+                                            ContainerNode&,
+                                            SelectorFilter&,
+                                            StyleScopeFrame&,
+                                            const HeapHashSet<Member<RuleSet>>&,
+                                            RuleSetFlags changed_rule_flags,
+                                            InvalidationScope);
   void ApplyRuleSetInvalidationForSubtree(
       TreeScope&,
       Element&,
       SelectorFilter&,
       StyleRecalcContext& parent_style_recalc_context,
       const HeapHashSet<Member<RuleSet>>&,
-      unsigned changed_rule_flags,
+      RuleSetFlags changed_rule_flags,
       InvalidationScope,
       bool invalidate_slotted,
       bool invalidate_part);
@@ -599,6 +628,14 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
   void FlatTreePositionChanged(Node& node) {
     style_recalc_root_.FlatTreePositionChanged(node);
   }
+  void AddFlatTreeMovedNode(Node& node) {
+    flat_tree_moved_nodes_.insert(&node);
+  }
+  bool HasFlatTreeMovedNodes() const { return !flat_tree_moved_nodes_.empty(); }
+  void DetachDisplayLockedFlatTreeMovedNodesIfNeeded();
+  // Repairs `style_recalc_root_` if DetachLayoutTree() cleared dirty bits on
+  // the current recalc root while ancestors still have ChildNeedsStyleRecalc().
+  void UpdateStyleRecalcRootAfterDetach();
   void PseudoElementRemoved(Element& originating_element) {
     layout_tree_rebuild_root_.SubtreeModified(originating_element);
   }
@@ -621,7 +658,7 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
                            const ActiveStyleSheetVector& old_style_sheets,
                            const ActiveStyleSheetVector& new_style_sheets,
                            const HeapVector<Member<RuleSetDiff>>& diffs);
-  void ApplyUserRuleSetChanges(const ActiveStyleSheetVector& old_style_sheets,
+  void ApplyUserRuleSetChanges(ActiveStyleSheetVector& old_style_sheets,
                                const ActiveStyleSheetVector& new_style_sheets);
 
   void VisionDeficiencyChanged();
@@ -916,14 +953,14 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
       SelectorFilter& selector_filter,
       StyleRecalcContext& style_recalc_context,
       const HeapHashSet<Member<RuleSet>>& rule_sets,
-      unsigned changed_rule_flags,
+      RuleSetFlags changed_rule_flags,
       bool is_shadow_host);
   void InvalidateSlottedElements(HTMLSlotElement&,
                                  const StyleChangeReasonForTracing&);
   void InvalidateForRuleSetChanges(
       TreeScope& tree_scope,
       const HeapHashSet<Member<RuleSet>>& changed_rule_sets,
-      unsigned changed_rule_flags,
+      RuleSetFlags changed_rule_flags,
       InvalidationScope invalidation_scope);
   void InvalidateInitialData();
 
@@ -939,8 +976,13 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
   void UpdateStyleSheetList(TreeScope&);
 
   // Returns true if any @font-face rules are added or removed.
-  bool ClearFontFaceCacheAndAddUserFonts(
-      const ActiveStyleSheetVector& user_sheets);
+  // Passing the same vector for an origin's old and new sheets means that
+  // origin is known to be unchanged.
+  bool RebuildCSSConnectedFontFaces(
+      const ActiveStyleSheetVector& old_user_sheets,
+      const ActiveStyleSheetVector& new_user_sheets,
+      const ActiveStyleSheetVector& old_author_sheets,
+      const ActiveStyleSheetVector& new_author_sheets);
 
   void ClearKeyframeRules();
   void UpdatePropertyRules(const ActiveStyleSheetVector& user_style_sheets,
@@ -954,8 +996,6 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
   void AddFontPaletteValuesRulesFromSheets(
       const ActiveStyleSheetVector& sheets);
 
-  // Returns true if any @font-face rules are added.
-  bool AddUserFontFaceRules(const RuleSet&);
   void AddUserKeyframeRules(const RuleSet&);
   void AddUserKeyframeStyle(const CascadeLayered<StyleRuleKeyframes>&);
   void AddFontPaletteValuesRules(const RuleSet& rule_set);
@@ -1166,6 +1206,8 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
 
   HeapHashMap<AtomicString, WeakMember<StyleSheetContents>>
       text_to_sheet_cache_;
+  HeapHashMap<AtomicString, WeakMember<StyleSheetContents>>
+      hashed_text_to_sheet_cache_;
 
   std::unique_ptr<StyleResolverStats> style_resolver_stats_;
   unsigned style_for_element_count_{0};
@@ -1330,6 +1372,11 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
 
   // URLPattern entries defined by @location rules.
   HeapHashMap<AtomicString, Member<URLPattern>> navigation_locations_;
+
+  // Nodes whose flat-tree parent changed while retaining style or layout state.
+  // Drained in DetachDisplayLockedFlatTreeMovedNodesIfNeeded() once slot
+  // assignments are clean.
+  HeapHashSet<WeakMember<Node>> flat_tree_moved_nodes_;
 };
 
 void PossiblyScheduleNthPseudoInvalidations(Node& node);

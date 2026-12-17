@@ -21,6 +21,7 @@ import {selectionIsNativelySupported, selectionsEqual} from '//resources/cr_comp
 import {afterNextPaint, markOnce, sanitizeTextForPaste, stripJavascriptSchemas} from '//resources/cr_components/searchbox/utils.js';
 import {I18nMixinLit} from '//resources/cr_elements/i18n_mixin_lit.js';
 import {WebUiListenerMixinLit} from '//resources/cr_elements/web_ui_listener_mixin_lit.js';
+import {assertNotReachedCase} from '//resources/js/assert.js';
 import {EventTracker} from '//resources/js/event_tracker.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
 import {isMac} from '//resources/js/platform.js';
@@ -34,6 +35,7 @@ import type {OmniboxInputState, PageCallbackRouter as PopupPageCallbackRouter, P
 import type {OmniboxPopupContextualEntrypointElement} from 'chrome://omnibox-popup.top-chrome/shared/omnibox_popup_contextual_entrypoint.js';
 import type {OmniboxPopupContextualEntrypointButtonElement} from 'chrome://omnibox-popup.top-chrome/shared/omnibox_popup_contextual_entrypoint_button.js';
 
+import {LatencyJourneyRecorder} from './latency_journey_recorder.js';
 import {getCss} from './omnibox_popup_searchbox.css.js';
 import {getHtml} from './omnibox_popup_searchbox.html.js';
 import {TextfieldModel} from './textfield_model.js';
@@ -147,6 +149,17 @@ function getUrlOnHostOfPage(text: string, pageUrl: string): string {
   }
   return url.href;
 }
+
+/**
+ * The longest time (in milliseconds) that the collapsed focus ring is hidden
+ * while waiting for the zero-prefix suggestions that focusing queried (see
+ * `zpsPending_`). Covers the round trip to the browser when the suggestions
+ * are ready right away, so that the ring doesn't flash before the dropdown
+ * opens, but still shows the ring soon if they're slow, like the Views
+ * omnibox does while it waits for suggestions.
+ */
+export const ZPS_PENDING_MAX_FOCUS_RING_DELAY_MS = 150;
+
 export interface AimButtonConfig {
   text: string;
   title: string;
@@ -203,7 +216,6 @@ export class OmniboxPopupSearchboxElement extends
         type: Boolean,
         reflect: true,
       },
-      omniboxDogfoodFeedbackEnabled_: {type: Boolean},
       searchboxChromeRefreshTheming: {
         type: Boolean,
         reflect: true,
@@ -266,9 +278,6 @@ export class OmniboxPopupSearchboxElement extends
       hasUserInput_: {
         type: Boolean,
       },
-      searchboxDynamicAnimation_: {
-        type: Boolean,
-      },
       aimButtonVisible_: {
         type: Boolean,
         reflect: true,
@@ -304,6 +313,16 @@ export class OmniboxPopupSearchboxElement extends
        * activation but should still show the focus ring.
        */
       isLogicallyFocused_: {
+        type: Boolean,
+        reflect: true,
+      },
+      /**
+       * Whether focusing the omnibox started a zero-prefix suggestion query
+       * whose first results haven't arrived yet. Hides the collapsed focus
+       * ring meanwhile, for at most `ZPS_PENDING_MAX_FOCUS_RING_DELAY_MS`, so
+       * that it doesn't flash before the dropdown opens.
+       */
+      zpsPending_: {
         type: Boolean,
         reflect: true,
       },
@@ -346,6 +365,10 @@ export class OmniboxPopupSearchboxElement extends
       canShowSecondarySideMediaQueryList.matches;
   accessor hasSecondarySide: boolean = false;
   accessor isLogicallyFocused_: boolean = false;
+  // TODO(b/580945750): Consider sending the first, synchronous zero-prefix
+  // suggestions with `SetInputState`/`SetFocus` from C++, so that the timer
+  // and the extra Mojo round trip can be dropped.
+  accessor zpsPending_: boolean = false;
   accessor isLensSearchEligible_: boolean = false;
   accessor hasInputSelection_: boolean = false;
   accessor searchboxChromeRefreshTheming: boolean =
@@ -354,7 +377,7 @@ export class OmniboxPopupSearchboxElement extends
       loadTimeData.getBoolean('searchboxCr23SteadyStateShadow');
   accessor omniboxPopupDebugEnabled_: boolean =
       loadTimeData.getBoolean('omniboxPopupDebugEnabled');
-  protected accessor omniboxDogfoodFeedbackEnabled_: boolean =
+  protected readonly omniboxDogfoodFeedbackEnabled_: boolean =
       loadTimeData.getBoolean('omniboxDogfoodFeedbackEnabled');
   protected accessor searchboxIcon_: string =
       loadTimeData.getString('searchboxDefaultIcon');
@@ -383,7 +406,7 @@ export class OmniboxPopupSearchboxElement extends
       loadTimeData.getBoolean('composeboxPersistentAimButton');
   protected accessor searchboxDynamicColorScheme_: boolean =
       loadTimeData.getBoolean('searchboxDynamicColorScheme');
-  protected accessor searchboxDynamicAnimation_: boolean =
+  protected readonly searchboxDynamicAnimation_: boolean =
       loadTimeData.getBoolean('searchboxDynamicAnimation');
   protected accessor hasUserInput_: boolean = false;
   protected accessor aimButtonVisible_: boolean = false;
@@ -484,6 +507,12 @@ export class OmniboxPopupSearchboxElement extends
   // of relying on deferred focus/selectall.
   // Stores pending focus action if focus arrives while document is hidden.
   private deferredFocusAction_: DeferredFocusAction|null = null;
+  // Records the latency journeys that the browser sends with input states,
+  // once the Lit renders of their states are done.
+  private latencyJourneyRecorder_: LatencyJourneyRecorder =
+      new LatencyJourneyRecorder(
+          () =>
+              Promise.all([this.updateComplete, this.$.input.updateComplete]));
   // Captured mouse coordinates when mouse button is pressed.
   private clientXAtMouseDown_: number = 0;
   private clientYAtMouseDown_: number = 0;
@@ -506,6 +535,8 @@ export class OmniboxPopupSearchboxElement extends
   // selected text, until the drag ends. A drop of that drag back into the input
   // is handled by `onInputDrop_()`.
   private textDrag_: {text: string, selection: SelectionRange}|null = null;
+  // Ends `zpsPending_` after `ZPS_PENDING_MAX_FOCUS_RING_DELAY_MS`.
+  private zpsPendingTimeoutId_: number|null = null;
   private textfieldModel_: TextfieldModel = new TextfieldModel();
   // Stores the input text prior to the latest edit or selection change event.
   // Paired with `lastInputSelection_` to compute character diffs and offsets
@@ -660,6 +691,7 @@ export class OmniboxPopupSearchboxElement extends
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.setZpsPending_(false);
     this.inputResizeObserver_?.disconnect();
     this.listenerIds_.forEach(
         id => this.searchboxCallbackRouter_.removeListener(id));
@@ -800,6 +832,20 @@ export class OmniboxPopupSearchboxElement extends
     return true;
   }
 
+  /**
+   * Results without matches (e.g. after moving the window stops autocomplete)
+   * don't change what the user typed, so keep the inline autocompletion the
+   * input shows if it's the previous results' default match, e.g.
+   * "exa[mple.com]" for the results for "exa". One left over from older results
+   * (e.g. while the user types its next character) is still removed.
+   */
+  override shouldKeepInlineAutocompletionWithoutMatches(
+      previousResult: AutocompleteResult|null): boolean {
+    const input = this.getInputElement().lastInput();
+    return !!input?.inline && previousResult?.input === input.text &&
+        previousResult.matches[0]?.inlineAutocompletion === input.inline;
+  }
+
   override shouldTabWaitForResults(): boolean {
     return this.virtualFocusEnabled;
   }
@@ -860,8 +906,17 @@ export class OmniboxPopupSearchboxElement extends
         return this.getContextualChipElement()?.getA11yLabel() || '';
       case SelectionLineState.kFocusedButtonLensSearch:
         return this.showLensSearchIcon ? this.i18n('lensSearchHint') : '';
-      default:
+      case SelectionLineState.kNormal:
+      case SelectionLineState.kKeywordMode:
+      case SelectionLineState.kFocusedButtonAction:
+      case SelectionLineState.kFocusedButtonRemoveSuggestion:
+      case SelectionLineState.kFocusedButtonAim:
+      case SelectionLineState.kCtrlEnter:
+      case SelectionLineState.kFocusedButtonVoiceSearch:
+      case SelectionLineState.kFocusedButtonProfile:
         return super.getSelectionA11yLabel(match, selection);
+      default:
+        assertNotReachedCase(selection.state);
     }
   }
 
@@ -939,6 +994,38 @@ export class OmniboxPopupSearchboxElement extends
   }
 
   /**
+   * Overridden to stop waiting for zero-prefix suggestions, whose results are
+   * now ignored.
+   */
+  override clearAutocompleteMatches(): void {
+    super.clearAutocompleteMatches();
+    this.setZpsPending_(false);
+  }
+
+  /**
+   * Sets `zpsPending_`. The wait it starts ends after at most
+   * `ZPS_PENDING_MAX_FOCUS_RING_DELAY_MS`, so that slow suggestions don't leave
+   * the focused omnibox without a focus ring. Setting it again while it's set
+   * doesn't extend the wait.
+   */
+  private setZpsPending_(pending: boolean) {
+    this.zpsPending_ = pending;
+    if (!pending) {
+      if (this.zpsPendingTimeoutId_ !== null) {
+        clearTimeout(this.zpsPendingTimeoutId_);
+        this.zpsPendingTimeoutId_ = null;
+      }
+      return;
+    }
+    if (this.zpsPendingTimeoutId_ === null) {
+      this.zpsPendingTimeoutId_ = setTimeout(() => {
+        this.zpsPendingTimeoutId_ = null;
+        this.zpsPending_ = false;
+      }, ZPS_PENDING_MAX_FOCUS_RING_DELAY_MS);
+    }
+  }
+
+  /**
    * Handles autocomplete results received from the browser process via Mojo.
    *
    * Overridden to record performance marks when match results are received
@@ -951,6 +1038,10 @@ export class OmniboxPopupSearchboxElement extends
     if (this.isAutocompleteResultStale(result)) {
       return;
     }
+    // Any fresh result, even one without matches, ends the wait for the
+    // zero-prefix suggestions. If the dropdown stays closed (e.g. without
+    // matches), the collapsed focus ring then shows.
+    this.setZpsPending_(false);
     // Snapshot visibility BEFORE applying results. `super` will mutate
     // `this.dropdownIsVisible` to true if matches are present, so capturing
     // this upfront is the only way to detect a closed -> open transition.
@@ -1501,6 +1592,15 @@ export class OmniboxPopupSearchboxElement extends
       }
     }
 
+    const defaultMatch = this.result?.matches[0];
+    // Guard against an empty `fillIntoEdit` clearing the input.
+    if (defaultMatch?.fillIntoEdit &&
+        this.getInputElement().shouldAcceptAdditionalText(e)) {
+      e.preventDefault();
+      this.acceptAdditionalText_(defaultMatch.fillIntoEdit);
+      return;
+    }
+
     // If the input is already selected, 'ArrowLeft', 'ArrowRight', 'Home',
     // 'End' should collapse the selection. If `Shift` is held, skip this
     // behavior and let Blink handle it.
@@ -1543,6 +1643,37 @@ export class OmniboxPopupSearchboxElement extends
     }
 
     await super.onInputWrapperKeydown(e);
+  }
+
+  /**
+   * Replaces the input text with `text` (the default match's `fillIntoEdit`
+   * when accepting its additional text) as user input, so that the user can
+   * edit it.
+   */
+  private acceptAdditionalText_(text: string) {
+    // Record the change as a single edit, which undo reverts to the typed text
+    // and caret. The model's selection isn't kept in sync with caret moves
+    // (see `onSelectionChanged_()`), so sync it first.
+    const input = this.getInputElement().inputElement;
+    this.syncTextfieldModelWithInput_(input.value);
+    this.textfieldModel_.selectRange(
+        {start: input.selectionStart ?? 0, end: input.selectionEnd ?? 0});
+    this.textfieldModel_.replaceAllText(text);
+    this.lastInputText_ = text;
+    this.lastInputSelection_ = this.textfieldModel_.selection;
+    this.updateEditHistoryState_();
+
+    this.userInputInProgress_ = true;
+    this.hasUserInput_ = !!text.trim();
+    this.getInputElement().setInput({text, inline: '', moveCursorToEnd: true});
+    this.updateAimButtonCollapse_();
+    // Like accepting inline autocompletion (see `onSelectionChanged_()`), this
+    // doesn't rerun autocomplete: the matches, and the default match's
+    // selection, stay as they are. Notify the browser so it can stop
+    // autocomplete and update its text, which it uses e.g. to restore the text
+    // on tab switches.
+    this.popupPageHandler_.onAcceptAdditionalText(
+        text, this.currentSequenceNum_);
   }
 
   protected onInputPaste_(e: ClipboardEvent) {
@@ -1606,7 +1737,7 @@ export class OmniboxPopupSearchboxElement extends
     }
   }
 
-  protected onInputCutOrCopy_(e: ClipboardEvent, isCut: boolean) {
+  private onInputCutOrCopy_(e: ClipboardEvent, isCut: boolean) {
     const input = this.getInputElement().inputElement;
     const start = input.selectionStart || 0;
     const end = input.selectionEnd || 0;
@@ -1670,7 +1801,7 @@ export class OmniboxPopupSearchboxElement extends
     this.onInputCutOrCopy_(e, /*isCut=*/ true);
   }
 
-  protected showFullUrlOnDeselect_() {
+  private showFullUrlOnDeselect_() {
     if (this.userInputInProgress_) {
       return;
     }
@@ -1833,7 +1964,14 @@ export class OmniboxPopupSearchboxElement extends
       const isInlineSelection =
           start === lastInput.text.length && end === fullText.length;
       if (!isInlineSelection) {
-        this.getInputElement().setInput({text: fullText, inline: ''});
+        this.getInputElement().setInput({
+          text: fullText,
+          inline: '',
+          // Accepting the inline autocompletion doesn't change the default
+          // match, so keep showing its additional text. A second ArrowRight
+          // then accepts the URL it shows.
+          additionalText: this.getInputElement().additionalText(),
+        });
         this.getInputElement().setSelectionRange(start, end);
         this.lastInputText_ = fullText;
       }
@@ -1950,6 +2088,7 @@ export class OmniboxPopupSearchboxElement extends
       this.pageHandler().stopAutocomplete(/*clearResult=*/ false);
     }
 
+    const wasLogicallyFocused = this.isLogicallyFocused_;
     this.isLogicallyFocused_ = state.isFocused;
 
     if (state.isFocused) {
@@ -2014,6 +2153,20 @@ export class OmniboxPopupSearchboxElement extends
       // Prevent stale tracking of queried input across state updates.
       this.lastQueriedInput = text;
     }
+
+    // Focusing the omnibox with a zero-prefix query keeps the dropdown closed
+    // until the results arrive. Unless the collapsed focus ring was already
+    // showing, hide it meanwhile, so that it doesn't flash before the dropdown
+    // opens.
+    this.setZpsPending_(
+        state.matchesUpdate === MatchesUpdate.kQueryZps && state.isFocused &&
+        !this.dropdownIsVisible && (this.zpsPending_ || !wasLogicallyFocused));
+
+    // Record the latency journey that ends when the frame showing the new
+    // text, selection and focus is presented (or, if focusing is deferred, the
+    // first frame after the document becomes visible). Done last, still in this
+    // task, so that it can't affect the state handling.
+    this.latencyJourneyRecorder_.onInputStateApplied(state);
   }
 
   override updateInputForSelection(
@@ -2052,6 +2205,7 @@ export class OmniboxPopupSearchboxElement extends
   private onSetFocus_(
       isFocused: boolean, queryZps: boolean = false, selectAll: boolean = false,
       showFullUrl: boolean = false) {
+    const wasLogicallyFocused = this.isLogicallyFocused_;
     this.isLogicallyFocused_ = isFocused;
     if (isFocused) {
       if (showFullUrl) {
@@ -2082,10 +2236,20 @@ export class OmniboxPopupSearchboxElement extends
             this.getInputElement().inputElement.value,
             /*preventInlineAutocomplete=*/ false,
             /*isOnFocus=*/ true);
+        // The dropdown stays closed until the results of this zero-prefix
+        // query arrive. Unless the collapsed focus ring was already showing,
+        // hide it meanwhile, so that it doesn't flash before the dropdown
+        // opens.
+        if (!wasLogicallyFocused) {
+          this.setZpsPending_(true);
+        }
       }
     } else {
       this.deferredFocusAction_ = null;
       this.handleFocusLost_();
+      // The input no longer shows the focus that a journey waiting for the
+      // document to become visible ends on.
+      this.latencyJourneyRecorder_.onInputStateReplaced();
     }
   }
 
@@ -2098,6 +2262,9 @@ export class OmniboxPopupSearchboxElement extends
             KeywordModeEntryMethod.KEYBOARD_SHORTCUT)) {
       return;
     }
+    // The input no longer shows the state that a journey waiting for the
+    // document to become visible ends on.
+    this.latencyJourneyRecorder_.onInputStateReplaced();
 
     if (!this.userInputInProgress_) {
       // Clear permanent URL text and transition to user input mode with empty
@@ -2127,6 +2294,7 @@ export class OmniboxPopupSearchboxElement extends
    * callback to complete the hide handshake.
    */
   private async onClearPopup_(): Promise<void> {
+    this.latencyJourneyRecorder_.onInputStateReplaced();
     this.hasReceivedInitialInputState_ = false;
     this.hasDirectUserDomInput_ = false;
     this.lastSelectedMatch_ = null;
@@ -2137,6 +2305,11 @@ export class OmniboxPopupSearchboxElement extends
     // placeholder.
     this.aimButtonFocused_ = false;
     this.resetAimHint_();
+    // The popup may be hidden while the omnibox is still logically focused
+    // (e.g. after opening a match), without a `SetFocus(false)`. Reset that
+    // too, so that the next show doesn't paint the collapsed focus ring before
+    // its `SetInputState`, nor treat its focus as already shown.
+    this.isLogicallyFocused_ = false;
     this.clearAutocompleteMatches();
     await this.updateComplete;
   }
@@ -2365,15 +2538,18 @@ export class OmniboxPopupSearchboxElement extends
       case PlaceholderType.kAskOrTypeUrl:
         return this.i18n('omniboxAskOrTypeUrlPlaceholder', searchEngineName);
       case PlaceholderType.kNone:
-      default:
         return '';
+      default:
+        assertNotReachedCase(placeholderType);
     }
   }
 
   /**
    * Re-applies the unbounded window state and executes deferred focus (`FOCUS`
    * / `FOCUS_AND_SELECT`) once the tab transitions from hidden to visible
-   * (`document.visibilityState === 'visible'`).
+   * (`document.visibilityState === 'visible'`), then lets
+   * `latencyJourneyRecorder_` report the latency journey that waited for it
+   * with the first frame of the show.
    */
   private onVisibilityChange_() {
     if (document.visibilityState !== 'visible') {
@@ -2389,6 +2565,7 @@ export class OmniboxPopupSearchboxElement extends
         this.getInputElement().select();
       }
     }
+    this.latencyJourneyRecorder_.onDocumentVisible();
   }
 
   // Pops #inputWrapper out of the WebView while the dropdown is visible.
@@ -2693,11 +2870,11 @@ export class OmniboxPopupSearchboxElement extends
     }
   }
 
-  protected undo_(): boolean {
+  private undo_(): boolean {
     return this.undoRedoInternal_(/*isRedo=*/ false);
   }
 
-  protected redo_(): boolean {
+  private redo_(): boolean {
     return this.undoRedoInternal_(/*isRedo=*/ true);
   }
 

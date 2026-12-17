@@ -4,11 +4,13 @@
 
 #include "chrome/browser/ttc/app/conversation_impl.h"
 
+#include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "base/check.h"
 #include "base/functional/bind.h"
-#include "base/notimplemented.h"
 #include "chrome/browser/ttc/app/public/audio_controller.h"
 #include "chrome/browser/ttc/core/session_controller.h"
 #include "chrome/browser/ttc/core/states.h"
@@ -43,9 +45,11 @@ void ConversationImpl::Start() {
 
 void ConversationImpl::Stop() {
   audio_controller_observation_.Reset();
+  hotl_audio_sink_.Reset();
 
   audio_controller_->StopCapture();
   audio_controller_->StopPlayback();
+  playback_status_reporter_.reset();
 
   if (backend_->is_transport_connected()) {
     backend_->Close();
@@ -56,15 +60,16 @@ void ConversationImpl::SendTextInput(const std::string& text) {
   backend_->SendTextInput(text);
 }
 
-void ConversationImpl::SendContextUpdate(
-    const GURL& url,
-    const std::string& title,
-    const optimization_guide::proto::AnnotatedPageContent& apc) {
-  backend_->SendContextUpdate(url, title, apc);
+void ConversationImpl::SendContextUpdate(PageContextUpdate update) {
+  if (session_controller_->GetSessionLifecycle() ==
+      SessionLifecycle::kFinished) {
+    return;
+  }
+  backend_->SendContextUpdate(std::move(update));
 }
 
 void ConversationImpl::OnPageContextInvalidated() {
-  NOTIMPLEMENTED();
+  SendContextUpdate(ClearedPageContext{});
 }
 
 void ConversationImpl::SetMicMuted(bool muted) {
@@ -75,8 +80,17 @@ void ConversationImpl::SetMicMuted(bool muted) {
   }
 }
 
-bool ConversationImpl::IsMicMuted() const {
-  return !audio_controller_->is_capturing();
+void ConversationImpl::SetHotlAudioSink(HotlAudioSinkCallback sink) {
+  hotl_audio_sink_ = std::move(sink);
+  if (hotl_audio_sink_) {
+    audio_controller_->ClearPlaybackQueue();
+    // Notify the backend that playback is complete for any active model turn so
+    // it does not hang waiting for drained audio while we drop output during
+    // local confirmation. See Conversation::SetHotlAudioSink().
+    if (playback_status_reporter_) {
+      playback_status_reporter_->CompleteIfNeeded();
+    }
+  }
 }
 
 SessionJournal& ConversationImpl::GetJournal() {
@@ -86,11 +100,24 @@ SessionJournal& ConversationImpl::GetJournal() {
 void ConversationImpl::OnCapturedAudio(base::span<const int16_t> pcm_data,
                                        const media::AudioParameters& params,
                                        float energy) {
+  session_controller_->UserAudioLevelUpdate(energy);
+
+  if (hotl_audio_sink_) {
+    // Avoid logging local confirmation audio to the persistent session journal.
+    // Copy the callback locally to protect against synchronous re-entrancy
+    // (e.g. if the sink unregisters itself upon matching a keyword).
+    HotlAudioSinkCallback sink = hotl_audio_sink_;
+    sink.Run(pcm_data, params);
+    return;
+  }
+
   audio_logger_.OnCapturedAudio(base::as_bytes(pcm_data), params,
                                 speaker_tracker_.speaker());
-
   backend_->SendAudioChunk(pcm_data);
-  session_controller_->UserAudioLevelUpdate(energy);
+}
+
+void ConversationImpl::OnCaptureStarted() {
+  session_controller_->OnMicCaptureChanged(/*capturing=*/true);
 }
 
 void ConversationImpl::OnCaptureStopped() {
@@ -98,6 +125,11 @@ void ConversationImpl::OnCaptureStopped() {
 
   // No more audio levels arrive, so settle the UI at silence.
   session_controller_->UserAudioLevelUpdate(0.0f);
+  session_controller_->OnMicCaptureChanged(/*capturing=*/false);
+}
+
+void ConversationImpl::OnCaptureMuted(bool muted, bool at_stream_start) {
+  session_controller_->OnSystemMicMuteChanged(muted, at_stream_start);
 }
 
 void ConversationImpl::OnModelAudioEnvelopeReady(
@@ -105,12 +137,22 @@ void ConversationImpl::OnModelAudioEnvelopeReady(
   session_controller_->OnModelAudioEnvelopeReady(envelope);
 }
 
-void ConversationImpl::OnPlaybackCompleted(int64_t sequence_number) {
-  backend_->ReportPlaybackStatus(sequence_number);
+void ConversationImpl::OnPlaybackProgress(base::TimeDelta played_duration,
+                                          bool did_fully_drain_queue) {
+  if (playback_status_reporter_) {
+    playback_status_reporter_->OnPlaybackProgress(played_duration,
+                                                  did_fully_drain_queue);
+  }
 }
 
 void ConversationImpl::OnAudioError(ErrorCode error) {
   session_controller_->OnError(error);
+}
+
+void ConversationImpl::OnPlaybackError() {
+  if (playback_status_reporter_) {
+    playback_status_reporter_->OnPlaybackError();
+  }
 }
 
 void ConversationImpl::OnBackendInitialized() {
@@ -118,14 +160,30 @@ void ConversationImpl::OnBackendInitialized() {
       SessionLifecycle::kFinished) {
     return;
   }
+  std::optional<std::string> session_id = backend_->GetSessionId();
+  if (!session_id.has_value()) {
+    session_controller_->GetJournal().Log("TtcBackendMissingSessionId", {});
+    session_controller_->OnError(ErrorCode::kInternalBackendError);
+    backend_->Close();
+    return;
+  }
+  CHECK(!session_id->empty());
+  session_controller_->SetSessionId(*session_id);
   backend_->SendToolSetUpdate(session_controller_->GetToolDefinitions());
-  // Capture starts first, so that the session goes live unmuted.
   audio_controller_->StartCapture(/*device_id=*/"");
   session_controller_->SetSessionLifecycle(SessionLifecycle::kLive);
 }
 
 void ConversationImpl::OnBackendClosed() {
+  const SessionLifecycle lifecycle = session_controller_->GetSessionLifecycle();
+  if (lifecycle == SessionLifecycle::kFinished) {
+    return;
+  }
   session_controller_->GetJournal().Log("TtcBackendClosed", {});
+  if (lifecycle == SessionLifecycle::kInitializing) {
+    session_controller_->OnError(ErrorCode::kInternalBackendError);
+    return;
+  }
   session_controller_->EndSessionAsync();
 }
 
@@ -146,7 +204,14 @@ void ConversationImpl::OnTranscriptions(
 
 void ConversationImpl::OnAudioOutput(base::span<const int16_t> audio_data,
                                      int64_t sequence_number) {
-  audio_controller_->PlayAudio(audio_data, sequence_number);
+  // Drop model audio while a HOTL sink is active, and keep dropping trailing
+  // chunks for any turn whose playback completion was already reported.
+  if (hotl_audio_sink_ ||
+      (playback_status_reporter_ &&
+       playback_status_reporter_->is_playback_completed())) {
+    return;
+  }
+  audio_controller_->PlayAudio(audio_data);
 }
 
 void ConversationImpl::OnGenerationStateChanged(bool started,
@@ -172,7 +237,40 @@ void ConversationImpl::OnGenerationStateChanged(bool started,
 
 void ConversationImpl::OnModelTurnStateUpdate(ModelTurnStateUpdate update,
                                               int64_t generation_id) {
-  speaker_tracker_.OnModelTurnStateUpdate(update, generation_id);
+  speaker_tracker_.OnModelTurnStateUpdate(update);
+
+  if (update == ModelTurnStateUpdate::kInterrupted) {
+    audio_controller_->ClearPlaybackQueue();
+  }
+
+  switch (update) {
+    case ModelTurnStateUpdate::kTurnStarted:
+      playback_status_reporter_ = std::make_unique<PlaybackStatusReporter>(
+          generation_id,
+          base::BindRepeating(&ConversationImpl::SendPlaybackStatusReport,
+                              base::Unretained(this)));
+      if (hotl_audio_sink_) {
+        playback_status_reporter_->CompleteIfNeeded();
+      }
+      break;
+    case ModelTurnStateUpdate::kGenerationCompleted:
+      if (playback_status_reporter_) {
+        playback_status_reporter_->OnGenerationCompleted(
+            audio_controller_->is_playing());
+      }
+      break;
+    case ModelTurnStateUpdate::kInterrupted:
+      if (playback_status_reporter_) {
+        playback_status_reporter_->OnInterrupted();
+      }
+      break;
+    case ModelTurnStateUpdate::kTurnCompleted:
+      if (playback_status_reporter_) {
+        playback_status_reporter_->CompleteIfNeeded();
+        playback_status_reporter_.reset();
+      }
+      break;
+  }
 }
 
 void ConversationImpl::OnUserTurnStateUpdate(UserTurnStateUpdate update) {
@@ -187,10 +285,17 @@ void ConversationImpl::OnSpeakerChanged(Speaker old_speaker,
   session_controller_->OnSpeakerChanged(new_speaker);
 }
 
-void ConversationImpl::OnToolCall(const ToolRequest& tool_request,
-                                  ToolResponseCallback response_callback) {
-  session_controller_->ProcessToolCall(tool_request,
-                                       std::move(response_callback));
+void ConversationImpl::SendPlaybackStatusReport(
+    base::TimeDelta playback_progress,
+    bool playback_complete,
+    int64_t generation_id) {
+  backend_->ReportPlaybackStatus(playback_progress, playback_complete,
+                                 generation_id);
+}
+
+void ConversationImpl::OnToolCallBatch(
+    std::vector<PendingToolCall> tool_calls) {
+  session_controller_->ProcessToolCallBatch(std::move(tool_calls));
 }
 
 void ConversationImpl::OnJournalEvent(const ServerJournalEvent& journal_event) {

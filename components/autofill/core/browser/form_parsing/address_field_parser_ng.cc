@@ -7,27 +7,22 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
-#include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
 
-#include "base/check.h"
 #include "base/check_op.h"
-#include "base/containers/flat_map.h"
-#include "base/feature_list.h"
 #include "base/logging.h"
+#include "base/notreached.h"
 #include "base/strings/string_number_conversions.h"
 #include "components/autofill/core/browser/country_type.h"
-#include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
-#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component.h"
-#include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component_store.h"
 #include "components/autofill/core/browser/field_types.h"
+#include "components/autofill/core/browser/form_parsing/address_hierarchy_constraints.h"
+#include "components/autofill/core/browser/form_parsing/address_hierarchy_constraints_cache.h"
 #include "components/autofill/core/browser/form_parsing/autofill_parsing_util.h"
 #include "components/autofill/core/browser/form_parsing/autofill_scanner.h"
 #include "components/autofill/core/browser/form_parsing/field_candidates.h"
 #include "components/autofill/core/browser/form_parsing/form_field_parser.h"
-#include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/form_field_data.h"
 
 namespace autofill {
@@ -37,12 +32,6 @@ namespace {
 // Specify `--vmodule=address_field_parser_ng=1` to get insights into the
 // classification process. It will produce output describing the recursive
 // exploration of field type assignments.
-
-constexpr FieldType kAddressLines[] = {ADDRESS_HOME_LINE1, ADDRESS_HOME_LINE2,
-                                       ADDRESS_HOME_LINE3};
-constexpr FieldTypeSet kAddressLinesFieldTypeSet({ADDRESS_HOME_LINE1,
-                                                  ADDRESS_HOME_LINE2,
-                                                  ADDRESS_HOME_LINE3});
 
 // Adds a FormControlType to MatchParams.
 MatchParams MatchParamsWithFieldType(MatchParams p,
@@ -63,242 +52,188 @@ std::string SequenceToScoreString(const ClassifiedFieldSequence& sequence) {
          base::NumberToString(sequence.score);
 }
 
+// Returns whether `field_type`'s cross-field ordering prerequisites are
+// satisfied given the already-classified `contained_types` and whether the
+// immediately preceding field was classified as `ADDRESS_HOME_LINE2`.
+bool ArePrerequisitesSatisfied(FieldType field_type,
+                               const FieldTypeSet& contained_types,
+                               bool prev_was_line2) {
+  switch (field_type) {
+    case ADDRESS_HOME_LINE2:
+      // Address line 2 can follow address line 1 - and, in the legacy model,
+      // a street name and house number. For countries explicitly modeled for
+      // the i18n address hierarchy, `incompatible_` suppresses combining street
+      // name/house number with address line 2.
+      return contained_types.contains(ADDRESS_HOME_LINE1) ||
+             contained_types.contains_all(
+                 {ADDRESS_HOME_STREET_NAME, ADDRESS_HOME_HOUSE_NUMBER});
+    case ADDRESS_HOME_LINE3:
+      // An address line 3 can only directly follow an address line 2.
+      return contained_types.contains_all(
+                 {ADDRESS_HOME_LINE1, ADDRESS_HOME_LINE2}) &&
+             prev_was_line2;
+    case ADDRESS_HOME_BETWEEN_STREETS_2:
+      return contained_types.contains(ADDRESS_HOME_BETWEEN_STREETS_1);
+    case UNKNOWN_TYPE:
+    case ADDRESS_HOME_STREET_ADDRESS:
+    case ADDRESS_HOME_LINE1:
+    case ADDRESS_HOME_APT_NUM:
+    case ADDRESS_HOME_APT:
+    case ADDRESS_HOME_APT_TYPE:
+    case ADDRESS_HOME_HOUSE_NUMBER_AND_APT:
+    case ADDRESS_HOME_CITY:
+    case ADDRESS_HOME_STATE:
+    case ADDRESS_HOME_ZIP:
+    case ADDRESS_HOME_ZIP_PREFIX:
+    case ADDRESS_HOME_ZIP_SUFFIX:
+    case ADDRESS_HOME_COUNTRY:
+    case ADDRESS_HOME_DEPENDENT_LOCALITY:
+    case ADDRESS_HOME_DEPENDENT_SUB_LOCALITY:
+    case ADDRESS_HOME_STREET_NAME:
+    case ADDRESS_HOME_HOUSE_NUMBER:
+    case ADDRESS_HOME_STREET_LOCATION:
+    case ADDRESS_HOME_LANDMARK:
+    case ADDRESS_HOME_BETWEEN_STREETS:
+    case ADDRESS_HOME_BETWEEN_STREETS_1:
+    case ADDRESS_HOME_ADMIN_LEVEL2:
+    case ADDRESS_HOME_OVERFLOW:
+    case ADDRESS_HOME_BETWEEN_STREETS_OR_LANDMARK:
+    case ADDRESS_HOME_OVERFLOW_AND_LANDMARK:
+    case COMPANY_NAME:
+    case ADDRESS_HOME_STREET_LOCATION_AND_LOCALITY:
+    case ADDRESS_HOME_STREET_LOCATION_AND_LANDMARK:
+    case ADDRESS_HOME_DEPENDENT_LOCALITY_AND_LANDMARK:
+    case ADDRESS_HOME_ZIP_AND_CITY:
+    case DELIVERY_INSTRUCTIONS:
+    case ADDRESS_HOME_SUBPREMISE:
+    case ADDRESS_HOME_OTHER_SUBUNIT:
+    case ADDRESS_HOME_ADDRESS:
+    case ADDRESS_HOME_ADDRESS_WITH_NAME:
+    case ADDRESS_HOME_FLOOR:
+    case ADDRESS_HOME_SORTING_CODE:
+    case NAME_HONORIFIC_PREFIX:
+    case NAME_FIRST:
+    case NAME_MIDDLE:
+    case NAME_LAST:
+    case NAME_LAST_FIRST:
+    case NAME_LAST_CONJUNCTION:
+    case NAME_LAST_SECOND:
+    case NAME_MIDDLE_INITIAL:
+    case NAME_FULL:
+    case NAME_SUFFIX:
+    case ALTERNATIVE_FULL_NAME:
+    case ALTERNATIVE_GIVEN_NAME:
+    case ALTERNATIVE_FAMILY_NAME:
+    case EMAIL_ADDRESS:
+    case USERNAME_AND_EMAIL_ADDRESS:
+    case PHONE_HOME_NUMBER:
+    case PHONE_HOME_NUMBER_PREFIX:
+    case PHONE_HOME_NUMBER_SUFFIX:
+    case PHONE_HOME_CITY_CODE:
+    case PHONE_HOME_CITY_CODE_WITH_TRUNK_PREFIX:
+    case PHONE_HOME_COUNTRY_CODE:
+    case PHONE_HOME_CITY_AND_NUMBER:
+    case PHONE_HOME_CITY_AND_NUMBER_WITHOUT_TRUNK_PREFIX:
+    case PHONE_HOME_WHOLE_NUMBER:
+    case PHONE_HOME_EXTENSION:
+    case CREDIT_CARD_NAME_FULL:
+    case CREDIT_CARD_NAME_FIRST:
+    case CREDIT_CARD_NAME_LAST:
+    case CREDIT_CARD_NUMBER:
+    case CREDIT_CARD_EXP_MONTH:
+    case CREDIT_CARD_EXP_2_DIGIT_YEAR:
+    case CREDIT_CARD_EXP_4_DIGIT_YEAR:
+    case CREDIT_CARD_EXP_DATE_2_DIGIT_YEAR:
+    case CREDIT_CARD_EXP_DATE_4_DIGIT_YEAR:
+    case CREDIT_CARD_TYPE:
+    case CREDIT_CARD_VERIFICATION_CODE:
+    case CREDIT_CARD_STANDALONE_VERIFICATION_CODE:
+    case IBAN_VALUE:
+    case MERCHANT_PROMO_CODE:
+    case USERNAME:
+    case PASSWORD:
+    case ACCOUNT_CREATION_PASSWORD:
+    case CONFIRMATION_PASSWORD:
+    case SINGLE_USERNAME:
+    case SINGLE_USERNAME_FORGOT_PASSWORD:
+    case SINGLE_USERNAME_WITH_INTERMEDIATE_VALUES:
+    case NOT_PASSWORD:
+    case NOT_USERNAME:
+    case NOT_ACCOUNT_CREATION_PASSWORD:
+    case NEW_PASSWORD:
+    case PROBABLY_NEW_PASSWORD:
+    case NOT_NEW_PASSWORD:
+    case ONE_TIME_CODE:
+    case NO_SERVER_DATA:
+    case EMPTY_TYPE:
+    case AMBIGUOUS_TYPE:
+    case MERCHANT_EMAIL_SIGNUP:
+    case PRICE:
+    case NUMERIC_QUANTITY:
+    case SEARCH_TERM:
+    case PASSPORT_NUMBER:
+    case PASSPORT_ISSUING_COUNTRY:
+    case PASSPORT_EXPIRATION_DATE:
+    case PASSPORT_ISSUE_DATE:
+    case LOYALTY_MEMBERSHIP_PROGRAM:
+    case LOYALTY_MEMBERSHIP_PROVIDER:
+    case LOYALTY_MEMBERSHIP_ID:
+    case VEHICLE_LICENSE_PLATE:
+    case VEHICLE_VIN:
+    case VEHICLE_MAKE:
+    case VEHICLE_MODEL:
+    case VEHICLE_YEAR:
+    case VEHICLE_PLATE_STATE:
+    case DRIVERS_LICENSE_REGION:
+    case DRIVERS_LICENSE_NUMBER:
+    case DRIVERS_LICENSE_EXPIRATION_DATE:
+    case DRIVERS_LICENSE_ISSUE_DATE:
+    case EMAIL_OR_LOYALTY_MEMBERSHIP_ID:
+    case NATIONAL_ID_CARD_NUMBER:
+    case NATIONAL_ID_CARD_EXPIRATION_DATE:
+    case NATIONAL_ID_CARD_ISSUE_DATE:
+    case NATIONAL_ID_CARD_ISSUING_COUNTRY:
+    case REDRESS_NUMBER:
+    case KNOWN_TRAVELER_NUMBER:
+    case KNOWN_TRAVELER_NUMBER_EXPIRATION_DATE:
+    case FLIGHT_RESERVATION_FLIGHT_NUMBER:
+    case FLIGHT_RESERVATION_TICKET_NUMBER:
+    case FLIGHT_RESERVATION_CONFIRMATION_CODE:
+    case FLIGHT_RESERVATION_ARRIVAL_AIRPORT:
+    case FLIGHT_RESERVATION_DEPARTURE_AIRPORT:
+    case FLIGHT_RESERVATION_DEPARTURE_DATE:
+    case ORDER_ID:
+    case ORDER_DATE:
+    case ORDER_MERCHANT_NAME:
+    case SHIPMENT_TRACKING_NUMBER:
+    case MAX_VALID_FIELD_TYPE:
+      return true;
+  }
+  NOTREACHED();
+}
+
+// Blocks certain combinations of field types that cannot be expressed by the
+// type-incompatibility detection mechanism of `AddressHierarchyConstraints`.
+// E.g. we should not assign `ADDRESS_HOME_HOUSE_NUMBER` to a field unless we
+// have more evidence that the field is part of a structured address form.
+bool IsClassificationPlausible(const FieldTypeSet& contained_types) {
+  // The house number is easy to guess wrong (e.g. to mix up with a CC number).
+  // Therefore, we require extra evidence.
+  if (contained_types.contains(ADDRESS_HOME_HOUSE_NUMBER) &&
+      !contained_types.contains_any(
+          {ADDRESS_HOME_STREET_NAME, ADDRESS_HOME_OVERFLOW,
+           ADDRESS_HOME_LANDMARK, ADDRESS_HOME_OVERFLOW_AND_LANDMARK})) {
+    return false;
+  }
+  if (contained_types.contains(ADDRESS_HOME_APT_NUM) &&
+      !contained_types.contains_all(
+          {ADDRESS_HOME_STREET_NAME, ADDRESS_HOME_HOUSE_NUMBER})) {
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
-
-// This class stores precalculated work for the address hierarchy of a
-// specific country which should be precalculated to prevent repetitive work
-// during form parsing.
-class AddressFieldParserNG::FieldTypeInformation {
- public:
-  explicit FieldTypeInformation(AddressCountryCode country_code);
-  ~FieldTypeInformation();
-
-  // Returns the set of field types supported by the address hierarchy of
-  // the country passed in the constructor.
-  FieldTypeSet supported_field_types() const { return supported_field_types_; }
-
-  // Returns the set of field types that must not occur if `type` is already
-  // assigned to a field:
-  // - If a type T was assigned to a field, no ancestor or descendant of T
-  //   should be assigned to one of the following fields in the parsing run
-  //   because one would contain the other.
-  //   E.g. a street name and a street address are incompatible because a
-  //   a street name is contained in the street address.
-  // - Each type T is incompatible with itself (we want to classify only one
-  //   field as a type in a single parse run).
-  //   E.g. we don't want to classify two postal code fields.
-  // - For synthesized field types, we also consider two types T and T2 as
-  //   incompatible if T and T2 share any descendants.
-  //   E.g. a landmark+street-location is incompatible to a landmark+locality
-  //   because they share a landmark.
-  // - Structured address details (street name, house number, ...) are
-  //   incompatible with address lines.
-  // The function must only be called on `FieldType`s that exist in
-  // `supported_field_types()`.
-  FieldTypeSet incompatible_field_types(FieldType type) const {
-    return incompatible_.at(type);
-  }
-
- private:
-  void InitializeFieldTypesAndDescendants(AddressComponent* node);
-  void InitializeIncompatibilities();
-
-  const bool is_custom_hierarchy_available_for_country = false;
-
-  // All field types existing in the address model of the specified country.
-  FieldTypeSet supported_field_types_;
-
-  // All descendants of each field type, including the key field type itself.
-  base::flat_map<FieldType, FieldTypeSet> descendants_and_self_;
-
-  // All field types that are incompatible with the key field type meaning that
-  // those field types must not be produced by the same execution of
-  // `AddressFieldParserNG::Parse()` (e.g. because a ClassifiedFieldSequence
-  // should not contain multiple instances of the same field type or because
-  // address lines 1, 2, 3 should not co-exist with a landmark; see
-  // `incompatible_field_types()`).
-  base::flat_map<FieldType, FieldTypeSet> incompatible_;
-
-  friend std::ostream& operator<<(std::ostream& os,
-                                  const FieldTypeInformation& field_types);
-};
-
-AddressFieldParserNG::FieldTypeInformation::FieldTypeInformation(
-    AddressCountryCode country_code)
-    : is_custom_hierarchy_available_for_country(
-          i18n_model_definition::IsCustomHierarchyAvailableForCountry(
-              country_code)) {
-  AddressComponentsStore model =
-      i18n_model_definition::CreateAddressComponentModel(country_code);
-
-  InitializeFieldTypesAndDescendants(model.Root());
-
-  // Address lines 1, 2, 3 are not part of the `model` (they are derived from a
-  // ADDRESS_HOME_STREET_ADDRESS). Therefore, they are not considered by
-  // `InitializeFieldTypesAndDescendants()`. For the purpose of classifying
-  // fields in an address form, they should still be listed in
-  // `supported_field_types_` and `descendants_and_self_`.
-  for (FieldType child_type : kAddressLines) {
-    supported_field_types_.insert(child_type);
-    descendants_and_self_[child_type].insert(child_type);
-    descendants_and_self_[ADDRESS_HOME_STREET_ADDRESS].insert(child_type);
-  }
-
-  // The COMPANY_NAME is not part of the address model but classified by the
-  // AddressFieldParser.
-  supported_field_types_.insert(COMPANY_NAME);
-  descendants_and_self_[COMPANY_NAME].insert(COMPANY_NAME);
-  incompatible_[COMPANY_NAME] = FieldTypeSet({COMPANY_NAME});
-
-  // UNKNOWN_TYPE is a non-standard field type that is repurposed for internal
-  // logic. It is used to skip certain fields in the classification that may
-  // occur at arbitrary locations in the address form but don't belong to the
-  // address hierarchy. For example an email field belongs into this category.
-  // UNKNOWN_TYPE is only used internally by the `AddressFieldParserNG` and
-  // never returned to the caller of the parse function.
-  supported_field_types_.insert(UNKNOWN_TYPE);
-  descendants_and_self_[UNKNOWN_TYPE].insert(UNKNOWN_TYPE);
-
-  for (FieldType t : supported_field_types_) {
-    CHECK(descendants_and_self_.contains(t)) << FieldTypeToStringView(t);
-  }
-
-  InitializeIncompatibilities();
-
-  DVLOG(1) << "FieldTypeInformation for " << country_code.value();
-  DVLOG(1) << *this;
-}
-
-AddressFieldParserNG::FieldTypeInformation::~FieldTypeInformation() = default;
-
-void AddressFieldParserNG::FieldTypeInformation::
-    InitializeFieldTypesAndDescendants(AddressComponent* node) {
-  // This function is a recursive descend through the address model tree for a
-  // specific country to collect all field types that occur in the address model
-  // in `supported_field_types_` and determine for each node which descendants
-  // exist.
-  FieldType field_type = node->GetStorageType();
-
-  if (descendants_and_self_.contains(field_type)) {
-    return;
-  }
-  descendants_and_self_[field_type].insert(field_type);
-  supported_field_types_.insert(field_type);
-
-  auto InitializeChild = [&](AddressComponent* child) {
-    InitializeFieldTypesAndDescendants(child);
-    // Invariant: All children have already updated their
-    // `descendants_and_self_`.
-    // Note: Don't inline the following line because two operator[]() calls lead
-    // to undefined behavior. Each one may modify the underlying map and return
-    // invalid references.
-    FieldTypeSet values_of_child =
-        descendants_and_self_[child->GetStorageType()];
-    descendants_and_self_[field_type].insert_all(values_of_child);
-  };
-
-  for (AddressComponent* child : node->Subcomponents()) {
-    InitializeChild(child);
-  }
-
-  for (AddressComponent* child : node->SynthesizedSubcomponents()) {
-    InitializeChild(child);
-  }
-}
-
-void AddressFieldParserNG::FieldTypeInformation::InitializeIncompatibilities() {
-  // Each field type may be assigned only once and is therefore incompatible to
-  // itself.
-  for (FieldType field_type : supported_field_types_) {
-    incompatible_[field_type] = FieldTypeSet();
-  }
-
-  // The descendants of a ADDRESS_HOME_STREET_ADDRESS in the address model are
-  // (except for address lines 1, 2, 3) the structured street address components
-  // like street name, house number, etc.
-
-  // If either kAutofillStructuredFieldsDisableAddressLines is enabled or a
-  // country is explicitly modeled for the i18n address hierarchy, these
-  // structured address components are incompatible with address lines 1, 2, 3.
-  // For the legacy model we allow an address line 2 to be paired with a street
-  // name and house number.
-  const bool autofill_structured_fields_disable_address_lines =
-      base::FeatureList::IsEnabled(
-          features::kAutofillStructuredFieldsDisableAddressLines) ||
-      is_custom_hierarchy_available_for_country;
-
-  // Because address lines 1, 2, 3 are already attached as children of
-  // ADDRESS_HOME_STREET_ADDRESS, they need to be removed first to get true set
-  // of structured address components.
-  FieldTypeSet structured_address_components =
-      descendants_and_self_[ADDRESS_HOME_STREET_ADDRESS];
-  structured_address_components.erase_all(kAddressLinesFieldTypeSet);
-  for (FieldType child_type : structured_address_components) {
-    if (autofill_structured_fields_disable_address_lines) {
-      for (FieldType address_line : kAddressLines) {
-        incompatible_[child_type].insert(address_line);
-        incompatible_[address_line].insert(child_type);
-      }
-    } else {
-      if (supported_field_types_.contains(ADDRESS_HOME_STREET_NAME)) {
-        incompatible_[ADDRESS_HOME_LINE1].insert(ADDRESS_HOME_STREET_NAME);
-        incompatible_[ADDRESS_HOME_STREET_NAME].insert(ADDRESS_HOME_LINE1);
-      }
-      if (supported_field_types_.contains(ADDRESS_HOME_HOUSE_NUMBER)) {
-        incompatible_[ADDRESS_HOME_LINE1].insert(ADDRESS_HOME_HOUSE_NUMBER);
-        incompatible_[ADDRESS_HOME_HOUSE_NUMBER].insert(ADDRESS_HOME_LINE1);
-      }
-    }
-  }
-
-  // A field type T is incompatible with its ancestors and descendants. For
-  // synthesized nodes it's also possible that a field type T is incompatible
-  // with a type T2 that is neither an ancestor nor a descendant but shares
-  // some descendants.
-  for (FieldType c1 : supported_field_types_) {
-    for (FieldType c2 : supported_field_types_) {
-      // Comparing the underlying integer values of c1 and c2 is a speed
-      // optimization to avoid redundant work that would happen due to symmetry.
-      if (std::to_underlying(c1) > std::to_underlying(c2)) {
-        continue;
-      }
-      // Note: Don't inline the following line because two operator[]() calls
-      // lead to undefined behavior. Each one may modify the underlying map and
-      // return invalid references.
-      FieldTypeSet c2_values = descendants_and_self_[c2];
-      if (descendants_and_self_[c1].contains_any(c2_values)) {
-        incompatible_[c1].insert(c2);
-        incompatible_[c2].insert(c1);
-      }
-    }
-  }
-}
-
-std::ostream& operator<<(
-    std::ostream& os,
-    const AddressFieldParserNG::FieldTypeInformation& field_types) {
-  os << "FieldTypeInformation::descendants_and_self_:\n";
-  for (FieldType child_type : field_types.supported_field_types_) {
-    if (!field_types.descendants_and_self_.at(child_type).empty()) {
-      os << FieldTypeToStringView(child_type) << ":";
-      for (FieldType desc : field_types.descendants_and_self_.at(child_type)) {
-        os << " " << FieldTypeToStringView(desc);
-      }
-      os << "\n";
-    }
-  }
-  os << "FieldTypeInformation::incompatible_:\n";
-  for (FieldType child_type : field_types.supported_field_types_) {
-    if (!field_types.incompatible_.at(child_type).empty()) {
-      os << FieldTypeToStringView(child_type) << ":";
-      for (FieldType incompatible : field_types.incompatible_.at(child_type)) {
-        os << " " << FieldTypeToStringView(incompatible);
-      }
-      os << "\n";
-    }
-  }
-  return os;
-}
 
 ClassifiedFieldSequence::ClassifiedFieldSequence() = default;
 ClassifiedFieldSequence::~ClassifiedFieldSequence() = default;
@@ -311,10 +246,9 @@ bool ClassifiedFieldSequence::BetterThan(
   return score > other.score;
 }
 
-// TODO(crbug.com/328954153): This initialization of prepared work could be
-// cached in a registry to prevent the repetitive creation effort.
 AddressFieldParserNG::AddressFieldParserNG(AddressCountryCode client_country)
-    : field_types_(std::make_unique<FieldTypeInformation>(client_country)) {}
+    : constraints_(AddressHierarchyConstraintsCache::GetInstance().Get(
+          std::move(client_country))) {}
 
 AddressFieldParserNG::~AddressFieldParserNG() = default;
 
@@ -374,7 +308,7 @@ void AddressFieldParserNG::AddClassifications(
 }
 
 std::optional<double> AddressFieldParserNG::FindScoreOfBestMatchingRule(
-    FieldType field_type) {
+    FieldType field_type) const {
   // Naming convention: In the following code,
   //   auto r =
   // is a short cut for
@@ -449,39 +383,20 @@ std::optional<double> AddressFieldParserNG::FindScoreOfBestMatchingRule(
     case ADDRESS_HOME_LINE1:
       return Match("ADDRESS_LINE_1", 1.0);
     case ADDRESS_HOME_LINE2:
-      // Address lines 2 can follow address lines 1 - and, if
-      // kAutofillStructuredFieldsDisableAddressLines is disabled, a street name
-      // and house number. If kAutofillStructuredFieldsDisableAddressLines is
-      // enabled, `incompatible_` will suppress a combination of street
-      // name/house number and address line 2.
-      if (partial_classification_.contained_types.contains(
-              ADDRESS_HOME_LINE1) ||
-          partial_classification_.contained_types.contains_all(
-              {ADDRESS_HOME_STREET_NAME, ADDRESS_HOME_HOUSE_NUMBER})) {
-        // If the country model does not contain support for an apartment
-        // number, we treat a match for the apartment number regex as an
-        // address line 2.
-        if (!field_types_->supported_field_types().contains(
-                ADDRESS_HOME_APT_NUM)) {
-          if (auto r = Match("ADDRESS_HOME_APT_NUM", 1.0)) {
-            return r;
-          }
-        }
-        return Match("ADDRESS_LINE_2", 1.0);
-      }
-      return std::nullopt;
-    case ADDRESS_HOME_LINE3:
-      // An address line 3 can only directly follow an address line 2.
-      if (partial_classification_.contained_types.contains_all(
-              {ADDRESS_HOME_LINE1, ADDRESS_HOME_LINE2}) &&
-          partial_classification_.assignments[ADDRESS_HOME_LINE2] ==
-              scanner_->Predecessor()) {
-        if (auto r = Match("ADDRESS_LINE_2", 1.0)) {
+      // If the country model does not contain support for an apartment number,
+      // we treat a match for the apartment number regex as an address line 2.
+      if (!constraints_->supported_field_types().contains(
+              ADDRESS_HOME_APT_NUM)) {
+        if (auto r = Match("ADDRESS_HOME_APT_NUM", 1.0)) {
           return r;
         }
-        return Match("ADDRESS_LINE_EXTRA", 1.0);
       }
-      return std::nullopt;
+      return Match("ADDRESS_LINE_2", 1.0);
+    case ADDRESS_HOME_LINE3:
+      if (auto r = Match("ADDRESS_LINE_2", 1.0)) {
+        return r;
+      }
+      return Match("ADDRESS_LINE_EXTRA", 1.0);
     case ADDRESS_HOME_APT_NUM:
       return Match("ADDRESS_HOME_APT_NUM", 1.0);
     case ADDRESS_HOME_APT:
@@ -514,6 +429,10 @@ std::optional<double> AddressFieldParserNG::FindScoreOfBestMatchingRule(
         return Match("IN_DEPENDENT_LOCALITY", 1.0);
       }
       return Match("ADDRESS_HOME_DEPENDENT_LOCALITY", 1.0);
+    case ADDRESS_HOME_DEPENDENT_SUB_LOCALITY:
+      // TODO(crbug.com/589718241): Add a Match call once a regex is added to
+      // legacy_patterns.
+      return std::nullopt;
     case ADDRESS_HOME_STREET_NAME:
       // A bit >1.0 to prefer a street name over address line 1.
       return Match("ADDRESS_HOME_STREET_NAME", 1.1);
@@ -537,11 +456,7 @@ std::optional<double> AddressFieldParserNG::FindScoreOfBestMatchingRule(
       // regex is more specific than the regex for ADDRESS_HOME_STREET_NAME.
       return Match("BETWEEN_STREETS_LINE_1", 1.2);
     case ADDRESS_HOME_BETWEEN_STREETS_2:
-      if (partial_classification_.contained_types.contains(
-              ADDRESS_HOME_BETWEEN_STREETS_1)) {
-        return Match("BETWEEN_STREETS_LINE_2", 1.2);
-      }
-      return std::nullopt;
+      return Match("BETWEEN_STREETS_LINE_2", 1.2);
     case ADDRESS_HOME_ADMIN_LEVEL2:
       // The score is a bit higher than city for MX because the term
       // "Municipio/Delegación" should take precedence.
@@ -712,18 +627,19 @@ std::optional<double> AddressFieldParserNG::FindScoreOfBestMatchingRule(
   }
 }
 
-void AddressFieldParserNG::ParseRecursively() {
-  auto log_prefix = [&]() { return std::string(scanner_->GetOffset(), ' '); };
+void AddressFieldParserNG::ParseRecursively(bool prev_was_line2) {
+  auto log_prefix = [this] { return std::string(scanner_->GetOffset(), ' '); };
   if (scanner_->IsEnd()) {
     DVLOG(1) << log_prefix() << "END of input";
     DVLOG(1) << log_prefix()
              << "score=" << SequenceToScoreString(partial_classification_)
              << ", best_score_so_far="
-             << SequenceToScoreString(best_classification_)
-             << ", plausible=" << IsClassificationPlausible();
+             << SequenceToScoreString(best_classification_) << ", plausible="
+             << IsClassificationPlausible(
+                    partial_classification_.contained_types);
     // Store classification if it's better.
     if (partial_classification_.BetterThan(best_classification_) &&
-        IsClassificationPlausible()) {
+        IsClassificationPlausible(partial_classification_.contained_types)) {
       DVLOG(1) << log_prefix() << "NEW BEST SOLUTION";
       best_classification_ = partial_classification_;
     }
@@ -732,14 +648,18 @@ void AddressFieldParserNG::ParseRecursively() {
 
   // UNKNOWN_TYPE should always be the first element. If we have a match,
   // we skip all other field types.
-  CHECK_EQ(*field_types_->supported_field_types().begin(), UNKNOWN_TYPE);
+  CHECK_EQ(*constraints_->supported_field_types().begin(), UNKNOWN_TYPE);
 
   // Whether any field type could be assigned for the current scanner position.
   bool found_extra_assignment = false;
-  for (FieldType field_type : field_types_->supported_field_types()) {
-    // Skip trying field_type if it's incompatible with already assigned types.
+  for (FieldType field_type : constraints_->supported_field_types()) {
+    // Skip trying field_type if it's incompatible with already assigned types
+    // or fails ordering prerequisites.
     if (partial_classification_.contained_types.contains_any(
-            field_types_->incompatible_field_types(field_type))) {
+            constraints_->incompatible_field_types(field_type)) ||
+        !ArePrerequisitesSatisfied(field_type,
+                                   partial_classification_.contained_types,
+                                   prev_was_line2)) {
       DVLOG(1) << log_prefix() << "---- " << FieldTypeToStringView(field_type)
                << " conflict.";
       continue;
@@ -772,7 +692,7 @@ void AddressFieldParserNG::ParseRecursively() {
 
     const AutofillScanner::Position old_position = scanner_->GetPosition();
     scanner_->Advance();
-    ParseRecursively();
+    ParseRecursively(/*prev_was_line2=*/field_type == ADDRESS_HOME_LINE2);
     scanner_->Restore(old_position);
 
     // Revert new assignment.
@@ -796,32 +716,15 @@ void AddressFieldParserNG::ParseRecursively() {
     DVLOG(1) << log_prefix()
              << "score=" << SequenceToScoreString(partial_classification_)
              << ", best_score_so_far="
-             << SequenceToScoreString(best_classification_)
-             << ", plausible=" << IsClassificationPlausible();
+             << SequenceToScoreString(best_classification_) << ", plausible="
+             << IsClassificationPlausible(
+                    partial_classification_.contained_types);
     if (partial_classification_.BetterThan(best_classification_) &&
-        IsClassificationPlausible()) {
+        IsClassificationPlausible(partial_classification_.contained_types)) {
       DVLOG(1) << log_prefix() << "NEW BEST SOLUTION";
       best_classification_ = partial_classification_;
     }
   }
-}
-
-bool AddressFieldParserNG::IsClassificationPlausible() const {
-  // The house number is easy to guess wrong (e.g. to mix up with a CC number).
-  // Therefore, we require extra evidence.
-  const FieldTypeSet& contained_types = partial_classification_.contained_types;
-  if (contained_types.contains(ADDRESS_HOME_HOUSE_NUMBER) &&
-      !contained_types.contains_any(
-          {ADDRESS_HOME_STREET_NAME, ADDRESS_HOME_OVERFLOW,
-           ADDRESS_HOME_LANDMARK, ADDRESS_HOME_OVERFLOW_AND_LANDMARK})) {
-    return false;
-  }
-  if (contained_types.contains(ADDRESS_HOME_APT_NUM) &&
-      !contained_types.contains_all(
-          {ADDRESS_HOME_STREET_NAME, ADDRESS_HOME_HOUSE_NUMBER})) {
-    return false;
-  }
-  return true;
 }
 
 }  // namespace autofill

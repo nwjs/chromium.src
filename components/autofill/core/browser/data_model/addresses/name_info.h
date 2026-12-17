@@ -15,6 +15,10 @@
 #include "components/autofill/core/browser/data_model/form_group.h"
 #include "components/autofill/core/browser/field_types.h"
 
+namespace base::i18n {
+class LanguageTag;
+}  // namespace base::i18n
+
 namespace autofill {
 
 class AddressComponent;
@@ -72,8 +76,9 @@ class NameInfo : public FormGroup {
   bool operator==(const NameInfo& other) const;
 
   // FormGroup:
-  std::u16string GetInfo(FieldType type,
-                         std::string_view app_locale) const override;
+  std::u16string GetInfo(
+      FieldType type,
+      const base::i18n::LanguageTag& app_locale) const override;
   std::u16string GetRawInfo(FieldType type) const override;
 
   void SetRawInfoWithVerificationStatus(FieldType type,
@@ -81,7 +86,7 @@ class NameInfo : public FormGroup {
                                         VerificationStatus status) override;
   bool SetInfoWithVerificationStatus(FieldType type,
                                      std::u16string_view value,
-                                     std::string_view app_locale,
+                                     const base::i18n::LanguageTag& app_locale,
                                      VerificationStatus status) override;
   // Return the verification status of a structured name value.
   VerificationStatus GetVerificationStatus(FieldType type) const override;
@@ -114,7 +119,7 @@ class NameInfo : public FormGroup {
   // derived from `full_name` by using the middle initial. Note that the reverse
   // is not true, "john quincy public" is not a name variant of "john q public".
   bool IsNameVariantOf(std::u16string_view full_name,
-                       std::string_view app_locale) const;
+                       const base::i18n::LanguageTag& app_locale) const;
 
   // Returns the storable type of `type`, if it exists.
   // It should only be used for `FieldTypeGroup::kName` types.

@@ -6,9 +6,11 @@
 #define COMPONENTS_TRUSTED_VAULT_LOCAL_DOMAINS_STORAGE_H_
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/containers/flat_set.h"
@@ -19,6 +21,7 @@
 #include "components/trusted_vault/proto/local_trusted_vault.pb.h"
 #include "components/trusted_vault/standalone_trusted_vault_storage.h"
 #include "components/trusted_vault/trusted_vault_server_constants.h"
+#include "crypto/process_bound_string.h"
 #include "google_apis/gaia/gaia_id.h"
 
 namespace os_crypt_async {
@@ -67,7 +70,8 @@ class LocalDomainsStorage : public StandaloneTrustedVaultStorage {
 
   // StandaloneTrustedVaultStorage implementation:
   void ReadDataFromDisk() override;
-  void ClearDataForUser(const GaiaId& gaia_id) override;
+  void ClearDomainDataForUser(const GaiaId& gaia_id,
+                              SecurityDomainId domain) override;
   void ClearDataForUnknownUsersOrMarkForDeletion(
       const base::flat_set<GaiaId>& known_gaia_ids,
       const std::optional<GaiaId>& primary_account_gaia_id) override;
@@ -150,6 +154,12 @@ class LocalDomainsStorage : public StandaloneTrustedVaultStorage {
       trusted_vault_pb::UserDomainData* user,
       SecurityDomainId domain);
 
+  // Removes users matching `predicate` from `data_`, `vault_keys_`, and
+  // `physical_device_private_keys_` without writing to disk. Returns true if at
+  // least one user was removed.
+  bool RemoveUsersInMemory(
+      base::FunctionRef<bool(const trusted_vault_pb::UserDomainData&)>
+          predicate);
   void RemoveUsers(
       base::FunctionRef<bool(const trusted_vault_pb::UserDomainData&)>
           predicate);
@@ -166,6 +176,12 @@ class LocalDomainsStorage : public StandaloneTrustedVaultStorage {
   std::unique_ptr<StorageFileAccess> file_access_;
   // Nullopt until `ReadDataFromDisk()` has been called.
   std::optional<trusted_vault_pb::LocalDomainsData> data_;
+  // Plaintext keys are not kept in `data_`. Instead, they are protected at
+  // rest in memory using `crypto::ProcessBoundString`.
+  std::map<std::pair<GaiaId, SecurityDomainId>,
+           std::vector<crypto::ProcessBoundString>>
+      vault_keys_;
+  std::map<GaiaId, crypto::ProcessBoundString> physical_device_private_keys_;
 };
 
 }  // namespace trusted_vault

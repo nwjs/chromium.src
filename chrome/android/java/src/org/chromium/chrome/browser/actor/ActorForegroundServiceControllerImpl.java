@@ -83,13 +83,6 @@ public class ActorForegroundServiceControllerImpl implements ActorForegroundServ
             };
 
     @Override
-    public void startService(String glicTriggerMessageId) {
-        ensureBackgroundActuationManagerCreated();
-        Context context = ContextUtils.getApplicationContext();
-        ActorForegroundServiceImpl.startActorForegroundService(context);
-    }
-
-    @Override
     public void startAndBindService(Runnable onConnected) {
         ensureBackgroundActuationManagerCreated();
         mOnConnectedRunnable = onConnected;
@@ -114,10 +107,7 @@ public class ActorForegroundServiceControllerImpl implements ActorForegroundServ
 
     @Override
     public void startOrUpdateForegroundService(
-            int newNotificationId,
-            Notification newNotification,
-            int oldNotificationId,
-            boolean killOldNotification) {
+            int newNotificationId, Notification newNotification) {
         if (mBoundService == null) {
             if (BuildConfig.ENABLE_ASSERTS) {
                 Log.i(TAG, "Cannot update foreground service: not connected.");
@@ -125,8 +115,7 @@ public class ActorForegroundServiceControllerImpl implements ActorForegroundServ
             return;
         }
         ensureBackgroundActuationManagerCreated();
-        mBoundService.startOrUpdateForegroundService(
-                newNotificationId, newNotification, oldNotificationId, killOldNotification);
+        mBoundService.startOrUpdateForegroundService(newNotificationId, newNotification);
     }
 
     @Override
@@ -328,12 +317,12 @@ public class ActorForegroundServiceControllerImpl implements ActorForegroundServ
     }
 
     @Override
-    public void onTaskCompleted(int taskId) {
+    public void onTaskCompleted(ActorKeyedService service, int taskId) {
         ThreadUtils.assertOnUiThread();
         if (mBackgroundActuationManager != null) {
             ActorTabStateHelper.persistTabsForCompletedTask(
                     mBackgroundActuationManager.getBackgroundSessions(), taskId);
-            mBackgroundActuationManager.onTaskCompleted(taskId);
+            mBackgroundActuationManager.onTaskCompleted(service, taskId);
         }
     }
 

@@ -6,13 +6,10 @@ cpu@chromium.org
 grt@chromium.org
 
 per-file bookmarks_strings.grdp=*
-per-file chromeos_strings.grdp=*
 per-file chromium_strings.grd=*
 per-file generated_resources.grd=*
 per-file google_chrome_strings.grd=*
 per-file extensions_strings.grdp=*
-per-file os_settings_strings.grdp=*
-per-file os_settings_search_tag_strings.grdp=file://chrome/browser/resources/ash/settings/OWNERS
 
 per-file access_code_cast_strings.grdp=file://chrome/browser/ui/webui/access_code_cast/OWNERS
 
@@ -28,16 +25,15 @@ per-file gmc_strings.grdp=file://chrome/browser/ui/global_media_controls/OWNERS
 
 per-file media_router_strings.grdp=file://chrome/browser/media/router/OWNERS
 
-per-file nearby_share_strings.grdp=file://chrome/browser/nearby_sharing/OWNERS
-
 per-file printing_strings.grdp=file://printing/OWNERS
 
 per-file profiles_strings.grdp=file://chrome/app/profiles_strings_grdp/OWNERS
 
 per-file *settings*strings*.grdp=file://chrome/browser/resources/settings/OWNERS
 per-file *settings*strings*.grdp=file://ui/webui/PLATFORM_OWNERS
-per-file *settings*strings*.grdp=rainhard@chromium.org
-per-file *settings*strings*.grdp=sideyilmaz@chromium.org
+per-file settings_chromium_strings.grdp=file://chrome/app/settings_strings_grdp/OWNERS
+per-file settings_google_chrome_strings.grdp=file://chrome/app/settings_strings_grdp/OWNERS
+per-file settings_strings.grdp=file://chrome/app/settings_strings_grdp/OWNERS
 
 per-file skills_strings.grdp=file://chrome/browser/skills/OWNERS
 
@@ -59,7 +55,7 @@ per-file *.plist=file://chrome/browser/ui/cocoa/OWNERS
 per-file chrome_crash_reporter_client*=file://components/crash/OWNERS
 per-file chrome_crash_user_streams*=file://components/crash/OWNERS
 
-per-file chrome_exe_main_mac.cc=file://ui/base/cocoa/OWNERS
+per-file chrome_exe_main_mac.c=file://ui/base/cocoa/OWNERS
 
 per-file main_dll_loader_win.cc=wfh@chromium.org
 

@@ -4,6 +4,13 @@
 
 import("//third_party/cast_core/public/src/proto/proto.gni")
 
+# Whether to build fake_dmserver. It runs the host protoc binary at runtime, and
+# looks for it next to its own binary. On macOS, this only works when the host
+# and target CPUs match: a cross-compiled build puts protoc in a host toolchain
+# subdirectory, and the test machine can't always run it.
+_build_fake_dmserver = is_chromeos || (is_linux && target_cpu != "arm64") ||
+                       (is_mac && target_cpu == host_cpu)
+
 static_library("test_support") {
   testonly = true
 
@@ -18,6 +25,8 @@ static_library("test_support") {
     "remote_commands_result_waiter.h",
     "remote_commands_state.cc",
     "remote_commands_state.h",
+    "report_storage.cc",
+    "report_storage.h",
     "request_handler_for_api_authorization.cc",
     "request_handler_for_api_authorization.h",
     "request_handler_for_auto_enrollment.cc",
@@ -28,6 +37,8 @@ static_library("test_support") {
     "request_handler_for_check_android_management.h",
     "request_handler_for_check_user_account.cc",
     "request_handler_for_check_user_account.h",
+    "request_handler_for_chrome_report.cc",
+    "request_handler_for_chrome_report.h",
     "request_handler_for_client_cert_provisioning.cc",
     "request_handler_for_client_cert_provisioning.h",
     "request_handler_for_determine_promotion_eligibility.cc",
@@ -40,6 +51,8 @@ static_library("test_support") {
     "request_handler_for_device_state_retrieval.h",
     "request_handler_for_policy.cc",
     "request_handler_for_policy.h",
+    "request_handler_for_realtime_reporting.cc",
+    "request_handler_for_realtime_reporting.h",
     "request_handler_for_register_browser.cc",
     "request_handler_for_register_browser.h",
     "request_handler_for_register_cert_based.cc",
@@ -50,6 +63,8 @@ static_library("test_support") {
     "request_handler_for_remote_commands.h",
     "request_handler_for_unregister.cc",
     "request_handler_for_unregister.h",
+    "request_handlers_for_gcm.cc",
+    "request_handlers_for_gcm.h",
     "signature_provider.cc",
     "signature_provider.h",
     "simple_request_handler.cc",
@@ -57,22 +72,36 @@ static_library("test_support") {
     "test_server_helpers.cc",
     "test_server_helpers.h",
   ]
-  if (is_chromeos || (is_linux && !is_cfi && target_cpu != "arm64")) {
+  if (_build_fake_dmserver) {
     sources += [
       "fake_dmserver.cc",
       "fake_dmserver.h",
+      "fake_fcm_server.cc",
+      "fake_fcm_server.h",
+      "policy_invalidator.cc",
+      "policy_invalidator.h",
+      "remote_commands_grpc_server.h",
+      "request_handler_for_admin.cc",
+      "request_handler_for_admin.h",
     ]
   }
   if (is_chromeos) {
     sources += [
+      "remote_commands_grpc_server.cc",
       "request_handler_for_psm_auto_enrollment.cc",
       "request_handler_for_psm_auto_enrollment.h",
     ]
   }
 
-  public_deps = [ "//net:test_support" ]
+  public_deps = [
+    "//components/enterprise/common/proto:upload_request_response",
+    "//google_apis/gcm",
+    "//net:test_support",
+  ]
   deps = [
     "//base",
+    "//components/enterprise/connectors/core:constants",
+    "//components/invalidation",
     "//components/policy/core/common:common_constants",
     "//components/policy/core/common:test_support",
     "//components/policy/proto",
@@ -84,12 +113,34 @@ static_library("test_support") {
     "//third_party/re2",
   ]
 
-  if (is_chromeos || (is_linux && !is_cfi && target_cpu != "arm64")) {
-    public_deps += [ ":remote_commands_service_castcore" ]
-    deps += [ "//components/policy:generated_testonly" ]
+  if (_build_fake_dmserver) {
+    deps += [
+      "//components/policy:generated_testonly",
+
+      # request_handler_for_admin.cc uses the enum name functions, and the
+      # policy proto component does not export them.
+      "//components/policy/proto:proto_internal",
+    ]
     data_deps = [ "//third_party/protobuf:protoc($host_toolchain)" ]
     data = [
+      "admin_dashboard.html",
+
+      # protoc reads these .proto files (and their imports) at runtime to write
+      # the {desktop,profile}_report_* and realtime_* .textproto files.
+      "//components/enterprise/common/proto/google3_protos.proto",
+      "//components/enterprise/common/proto/synced/browser_events.proto",
+      "//components/enterprise/common/proto/synced/extension_install_events.proto",
+      "//components/enterprise/common/proto/synced/policy_validation_report.proto",
+      "//components/enterprise/common/proto/synced/saas_usage_report_event.proto",
+      "//components/enterprise/common/proto/synced_from_google3/chrome_reporting_entity.proto",
+      "//components/enterprise/common/proto/upload_request_response.proto",
       "//components/policy/proto/device_management_backend.proto",
+      "//components/reporting/proto/synced/health.proto",
+      "//components/reporting/proto/synced/record.proto",
+      "//components/reporting/proto/synced/record_constants.proto",
+      "//components/reporting/proto/synced/status.proto",
+      "//components/safe_browsing/core/common/proto/csd.proto",
+      "//third_party/metrics_proto/histogram_event.proto",
       "//third_party/private_membership/src/private_membership.proto",
       "//third_party/private_membership/src/private_membership_rlwe.proto",
       "//third_party/shell-encryption/src/serialization.proto",
@@ -102,11 +153,14 @@ static_library("test_support") {
       # Required for policy/enrollment/psm/rlwe_test_support.cc
       "//third_party/private_membership/src/internal/testing/regression_test_data/test_data.binarypb",
     ]
-    deps += [ "//third_party/private_membership:private_membership_proto" ]
+    deps += [
+      ":remote_commands_service_castcore",
+      "//third_party/private_membership:private_membership_proto",
+    ]
   }
 }
 
-if (is_chromeos || (is_linux && !is_cfi && target_cpu != "arm64")) {
+if (is_chromeos) {
   cast_core_grpc_library("remote_commands_service") {
     testonly = true
     sources = [ "remote_commands_service.proto" ]
@@ -124,7 +178,9 @@ if (is_chromeos || (is_linux && !is_cfi && target_cpu != "arm64")) {
     ]
     generate_castcore_stubs = true
   }
+}
 
+if (_build_fake_dmserver) {
   executable("fake_dmserver") {
     testonly = true
     output_name = "fake_dmserver"
@@ -147,28 +203,38 @@ source_set("unittests") {
     "embedded_policy_test_server_unittest.cc",
     "policy_storage_unittest.cc",
     "remote_commands_state_unittest.cc",
+    "report_storage_unittest.cc",
     "request_handler_for_api_authorization_unittest.cc",
     "request_handler_for_auto_enrollment_unittest.cc",
     "request_handler_for_browser_public_key_upload_unittest.cc",
     "request_handler_for_check_android_management_unittest.cc",
     "request_handler_for_check_user_account_unittest.cc",
+    "request_handler_for_chrome_report_unittest.cc",
     "request_handler_for_client_cert_provisioning_unittest.cc",
     "request_handler_for_determine_promotion_eligibility_unittest.cc",
     "request_handler_for_device_attribute_update_permission_unittest.cc",
     "request_handler_for_device_initial_enrollment_state_unittest.cc",
     "request_handler_for_device_state_retrieval_unittest.cc",
     "request_handler_for_policy_unittest.cc",
+    "request_handler_for_realtime_reporting_unittest.cc",
     "request_handler_for_register_browser_unittest.cc",
     "request_handler_for_register_cert_based_unittest.cc",
     "request_handler_for_register_device_and_user_unittest.cc",
     "request_handler_for_remote_commands_unittest.cc",
     "request_handler_for_unregister_unittest.cc",
+    "request_handlers_for_gcm_unittest.cc",
     "signature_provider_unittest.cc",
     "simple_request_handler_unittest.cc",
   ]
 
-  if (is_chromeos || (is_linux && !is_cfi && target_cpu != "arm64")) {
-    sources += [ "fake_dmserver_unittest.cc" ]
+  if (_build_fake_dmserver) {
+    sources += [
+      "fake_dmserver_unittest.cc",
+      "fake_fcm_server_unittest.cc",
+      "fcm_test_util.cc",
+      "fcm_test_util.h",
+      "request_handler_for_admin_unittest.cc",
+    ]
   }
   if (is_chromeos) {
     sources += [ "request_handler_for_psm_auto_enrollment_unittest.cc" ]
@@ -176,10 +242,17 @@ source_set("unittests") {
 
   deps = [
     ":test_support",
+    "//components/enterprise/common/proto:browser_events_proto",
+    "//components/enterprise/common/proto:chrome_reporting_entity",
+    "//components/enterprise/common/proto:saas_usage_report_event",
+    "//components/invalidation",
     "//components/policy/core/common:common_constants",
     "//components/policy/core/common:test_support",
     "//components/policy/proto",
     "//crypto:test_support",
+    "//google_apis/gcm",
+    "//net",
+    "//net:test_support",
     "//services/network:test_support",
     "//services/network/public/cpp",
     "//services/network/public/mojom",

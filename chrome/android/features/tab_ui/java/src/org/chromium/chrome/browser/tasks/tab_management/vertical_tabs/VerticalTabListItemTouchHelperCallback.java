@@ -43,6 +43,7 @@ import org.chromium.chrome.browser.tasks.tab_management.TabMultiSelectHelper;
 import org.chromium.chrome.browser.tasks.tab_management.TabProperties;
 import org.chromium.chrome.tab_ui.R;
 import org.chromium.components.browser_ui.util.motion.MotionEventInfo;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.SimpleRecyclerViewAdapter.ViewHolder;
@@ -73,7 +74,8 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
         DragDropResult.GROUPED,
         DragDropResult.UNGROUPED,
         DragDropResult.ABORTED_NO_CHANGE,
-        DragDropResult.DRAGGED_OUT
+        DragDropResult.DRAGGED_OUT,
+        DragDropResult.ABORTED_BY_ESC
     })
     @Retention(RetentionPolicy.SOURCE)
     public @interface DragDropResult {
@@ -82,7 +84,8 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
         int UNGROUPED = 2;
         int ABORTED_NO_CHANGE = 3;
         int DRAGGED_OUT = 4;
-        int COUNT = 5;
+        int ABORTED_BY_ESC = 5;
+        int COUNT = 6;
     }
 
     // LINT.ThenChange(//tools/metrics/histograms/metadata/android/enums.xml:AndroidVerticalTabsDragDropResult)
@@ -90,7 +93,7 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
     private static final long CONTEXT_MENU_ORCHESTRATOR_DELAY_MS = 10L;
     private static final long MAX_UNGROUP_TRACKING_DURATION_MS = 3 * DateUtils.MINUTE_IN_MILLIS;
     private final int mMouseDragThresholdSquared;
-    private final Set<Integer> mDraggedChildTabIds = new HashSet<>();
+    private final Set<Object> mDraggedChildKeys = new HashSet<>();
     private final List<Integer> mSelectedGroupTabIds = new ArrayList<>();
     private final List<RecyclerView.ViewHolder> mDraggedChildViewHolders = new ArrayList<>();
     private final SparseLongArray mGroupedTabTimestamps = new SparseLongArray();
@@ -376,7 +379,8 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
                         TabModel tabModel = mCurrentTabModelSupplier.get();
                         List<Tab> tabsInGroup =
                                 tabModel != null
-                                        ? tabModel.getTabsInGroup(targetGroupId)
+                                        ? tabModel.getTabsInGroup(
+                                                TabGroupId.fromOptionalToken(targetGroupId))
                                         : List.of();
                         boolean isTargetLowestTab =
                                 !tabsInGroup.isEmpty()
@@ -434,9 +438,6 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
             return false;
         }
 
-        int currentTabId = getTabId(fromViewHolder);
-        int destinationTabId = getTabId(toViewHolder);
-
         TabModel tabModel = mCurrentTabModelSupplier.get();
         if (tabModel == null) return false;
 
@@ -449,6 +450,9 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
         Token destGroupId = getTabGroupId(toViewHolder);
         boolean isDestGroupHeader =
                 toViewHolder.getItemViewType() == TabProperties.UiType.TAB_GROUP;
+
+        int currentTabId = isGroupHeader ? Tab.INVALID_TAB_ID : getTabId(fromViewHolder);
+        int destinationTabId = isDestGroupHeader ? Tab.INVALID_TAB_ID : getTabId(toViewHolder);
 
         int distance =
                 toViewHolder.getBindingAdapterPosition()
@@ -558,6 +562,7 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
             // Pause undo snackbars while dragging.
             startThrottling();
             mIsOSNewWindowDrop = false;
+            mIsDragAbortedByEsc = false;
             mSelectedViewHolder = viewHolder;
             mSelectedGroupTabIds.clear();
 
@@ -571,7 +576,8 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
 
             Tab startTab;
             if (isGroupHeader) {
-                List<Tab> tabsInGroup = tabModel.getTabsInGroup(mDragStartGroupId);
+                List<Tab> tabsInGroup =
+                        tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(mDragStartGroupId));
                 startTab = !tabsInGroup.isEmpty() ? tabsInGroup.get(0) : null;
                 mDragStartTabId = Tab.INVALID_TAB_ID;
 
@@ -579,7 +585,8 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
                 // this for collapsed groups so the active tab is unchanged and a hidden tab is not
                 // activated.
                 if (mDragStartGroupId == null
-                        || !tabModel.getTabGroupCollapsed(mDragStartGroupId)) {
+                        || !tabModel.getTabGroupCollapsed(
+                                TabGroupId.fromRawToken(mDragStartGroupId))) {
                     selectTabForGroup(tabModel, tabsInGroup);
                 }
 
@@ -733,7 +740,7 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
             Token groupId = getTabGroupId(viewHolder);
             if (groupId == null) return;
 
-            Set<Integer> currentChildIds = new HashSet<>();
+            Set<Object> currentChildKeys = new HashSet<>();
             for (int i = 0; i < recyclerView.getChildCount(); i++) {
                 View childView = recyclerView.getChildAt(i);
                 RecyclerView.ViewHolder childViewHolder =
@@ -744,8 +751,8 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
                 if (hasTabPropertiesModel(childViewHolder)) {
                     Token childGroupId = getTabGroupId(childViewHolder);
                     if (groupId.equals(childGroupId)) {
-                        int childTabId = getTabId(childViewHolder);
-                        currentChildIds.add(childTabId);
+                        Object childKey = assumeNonNull(getItemKey(childViewHolder));
+                        currentChildKeys.add(childKey);
 
                         if (recyclerView.getItemAnimator() != null) {
                             recyclerView.getItemAnimator().endAnimation(childViewHolder);
@@ -758,7 +765,7 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
                         }
                         childView.setTranslationY(renderDy);
 
-                        mDraggedChildTabIds.add(childTabId);
+                        mDraggedChildKeys.add(childKey);
                         if (isCurrentlyActive) {
                             childView.setTranslationZ(viewHolder.itemView.getElevation());
                         } else {
@@ -784,17 +791,17 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
             }
 
             // Restore any views that scrolled off screen or were recycled away from the group.
-            Iterator<Integer> it = mDraggedChildTabIds.iterator();
+            Iterator<Object> it = mDraggedChildKeys.iterator();
             while (it.hasNext()) {
-                int savedTabId = it.next();
-                if (!currentChildIds.contains(savedTabId)) {
+                Object savedKey = it.next();
+                if (!currentChildKeys.contains(savedKey)) {
                     // If the view is still attached but no longer in the group, reset it.
                     for (int i = 0; i < recyclerView.getChildCount(); i++) {
                         View childView = recyclerView.getChildAt(i);
                         RecyclerView.ViewHolder childViewHolder =
                                 recyclerView.getChildViewHolder(childView);
                         if (hasTabPropertiesModel(childViewHolder)
-                                && getTabId(childViewHolder) == savedTabId) {
+                                && savedKey.equals(getItemKey(childViewHolder))) {
                             childView.setTranslationZ(0f);
                             childView.setTranslationY(0f);
                             break;
@@ -806,7 +813,7 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
                     while (holderIt.hasNext()) {
                         RecyclerView.ViewHolder trackedHolder = holderIt.next();
                         if (hasTabPropertiesModel(trackedHolder)
-                                && getTabId(trackedHolder) == savedTabId) {
+                                && savedKey.equals(getItemKey(trackedHolder))) {
                             trackedHolder.setIsRecyclable(true);
                             recyclerView.getOverlay().remove(trackedHolder.itemView);
 
@@ -843,7 +850,6 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
                         mDragStartTabModelIndex,
                         mIsDragStartGroup);
             }
-            mIsDragAbortedByEsc = false;
         }
 
         if (viewHolder == mSelectedViewHolder || mSelectedViewHolder == null) {
@@ -891,8 +897,10 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
             pruneExpiredGroupTimestamps(now);
             if (dragResult == DragDropResult.GROUPED) {
                 mGroupedTabTimestamps.put(mDragStartTabId, now);
-                for (int childTabId : mDraggedChildTabIds) {
-                    mGroupedTabTimestamps.put(childTabId, now);
+                for (Object childKey : mDraggedChildKeys) {
+                    if (childKey instanceof Integer childTabId) {
+                        mGroupedTabTimestamps.put(childTabId, now);
+                    }
                 }
             } else if (dragResult == DragDropResult.UNGROUPED) {
                 int index = mGroupedTabTimestamps.indexOfKey(mDragStartTabId);
@@ -911,6 +919,7 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
             mIsDragStartGroup = false;
             mIsOSNewWindowDrop = false;
         }
+        mIsDragAbortedByEsc = false;
         mSavedItemStates.clear();
         mCollapsedItems.clear();
         mCollapsedViewHolder = null;
@@ -918,7 +927,7 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
         mDraggedGroupId = null;
         mIsDraggedGroupHeader = false;
         mDraggedItemViewType = -1;
-        mDraggedChildTabIds.clear();
+        mDraggedChildKeys.clear();
     }
 
     @Override
@@ -1461,7 +1470,7 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
         Tab currentTab = tabModel.getTabById(currentTabId);
         if (currentTab == null) return false;
 
-        List<Tab> tabsInGroup = tabModel.getTabsInGroup(groupId);
+        List<Tab> tabsInGroup = tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId));
         // This implicitly covers the isSolitaryChild check as well!
         if (tabsInGroup.size() <= 1) return false;
         RecyclerView.LayoutManager layoutManager = recyclerView.getLayoutManager();
@@ -1764,6 +1773,9 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
      * Evaluates the drag outcome by diffing the drop state against the snapshot from drag start.
      */
     private @DragDropResult int computeDragDropResult(RecyclerView.ViewHolder viewHolder) {
+        if (mIsDragAbortedByEsc) {
+            return DragDropResult.ABORTED_BY_ESC;
+        }
         if (mIsOSNewWindowDrop
                 || viewHolder.getBindingAdapterPosition() == RecyclerView.NO_POSITION) {
             return DragDropResult.DRAGGED_OUT;
@@ -1773,7 +1785,8 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
         if (tabModel == null) return DragDropResult.ABORTED_NO_CHANGE;
 
         if (mDragStartTabId == Tab.INVALID_TAB_ID && mDragStartGroupId != null) {
-            List<Tab> groupTabs = tabModel.getTabsInGroup(mDragStartGroupId);
+            List<Tab> groupTabs =
+                    tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(mDragStartGroupId));
             if (groupTabs.isEmpty()) return DragDropResult.DRAGGED_OUT;
             return tabModel.indexOf(groupTabs.get(0)) != mDragStartTabModelIndex
                     ? DragDropResult.REORDERED
@@ -1785,7 +1798,7 @@ public class VerticalTabListItemTouchHelperCallback extends TabListItemTouchHelp
             return DragDropResult.DRAGGED_OUT;
         }
 
-        Token currentGroupId = currentTab.getTabGroupId();
+        Token currentGroupId = TabGroupId.toOptionalToken(currentTab.getTabGroupId());
         int currentModelIndex = tabModel.indexOf(currentTab);
 
         if (currentGroupId != null && !Objects.equals(mDragStartGroupId, currentGroupId)) {

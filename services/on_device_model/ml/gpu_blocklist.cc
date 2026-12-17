@@ -10,10 +10,10 @@
 #include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
 #include "components/crash/core/common/crash_key.h"
-#include "components/optimization_guide/core/optimization_guide_features.h"
 #include "gpu/config/gpu_info_collector.h"
 #include "gpu/config/gpu_util.h"
 #include "gpu/config/webgpu_blocklist_impl.h"
+#include "services/on_device_model/public/cpp/features.h"
 #include "third_party/dawn/include/dawn/webgpu_cpp.h"
 
 namespace ml {
@@ -21,17 +21,18 @@ namespace ml {
 namespace {
 
 const base::FeatureParam<std::string> kGpuBlockList{
-    &optimization_guide::features::kOnDeviceModelPerformanceParams,
+    &on_device_model::features::kOnDeviceModelPerformanceParams,
     "on_device_model_gpu_block_list",
 #if BUILDFLAG(IS_LINUX)
     "8086:64a0|8086:e20b|"  // TODO(b/456603738): Remove when fixed.
 #endif  // BUILDFLAG(IS_LINUX)
     // These devices are nearly always crashing or have very low performance.
     "8086:412|8086:a16|8086:41e|8086:416|8086:402|8086:166|8086:1616|8086:22b1|"
-    "8086:22b0|8086:1916|8086:5a84|8086:5a85|8086:416|1414:8c|"
+    "8086:22b0|8086:1916|8086:5a84|8086:5a85|8086:416|"
+    "8086:*:*10.18.15.*|"
     "8086:*:*31.0.101.4824*|8086:*:*31.0.101.4676*|8086:*:*20.19.15.4835*|"
     "8086:*:*25.20.100.*|8086:*:*26.20.100.*|8086:*:*27.20.100.*|"
-    "8086:*:*30.0.101.3111*|8086:*:*31.0.101.4826*|8086:*:*31.0.101.4672*"
+    "8086:*:*30.0.101.3111*|8086:*:*31.0.101.4826*|8086:*:*31.0.101.4672*|"
     "1414:8c"  // Microsoft WARP (software-rendering)
 };
 
@@ -107,20 +108,18 @@ DeviceInfo QueryDeviceInfoInternal(const ChromeML& api) {
                         .ignores = kIgnoreReasons,
                     })
                     .blocked) {
-              device_info->gpu_blocked_reason = GpuBlockedReason::kBlocklisted;
-            }
-            if (device_info->gpu_blocked_reason ==
-                    GpuBlockedReason::kBlocklisted &&
-                info.adapterType == wgpu::AdapterType::CPU) {
               device_info->gpu_blocked_reason =
-                  GpuBlockedReason::kBlocklistedForCpuAdapter;
+                  info.adapterType == wgpu::AdapterType::CPU
+                      ? GpuBlockedReason::kBlocklistedForCpuAdapter
+                      : GpuBlockedReason::kBlocklisted;
+            } else {
+              device_info->gpu_blocked_reason = GpuBlockedReason::kNotBlocked;
             }
           },
           &query_device_info)) {
     LOG(ERROR) << "Unable to get gpu adapter";
     return query_device_info;
   }
-  query_device_info.gpu_blocked_reason = GpuBlockedReason::kNotBlocked;
   return query_device_info;
 }
 

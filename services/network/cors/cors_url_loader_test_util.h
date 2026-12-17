@@ -182,7 +182,9 @@ class TestURLLoaderFactory : public mojom::URLLoaderFactory {
 
 class CorsURLLoaderTestBase : public testing::Test {
  public:
-  explicit CorsURLLoaderTestBase(bool shared_dictionary_enabled = false);
+  explicit CorsURLLoaderTestBase(
+      bool shared_dictionary_enabled = false,
+      std::vector<std::string> extra_cors_exempt_headers = {});
   ~CorsURLLoaderTestBase() override;
 
   CorsURLLoaderTestBase(const CorsURLLoaderTestBase&) = delete;
@@ -206,6 +208,7 @@ class CorsURLLoaderTestBase : public testing::Test {
     bool ignore_isolated_world_origin;
     std::optional<url::Origin> isolated_world_origin_lock;
     mojom::ClientSecurityStatePtr client_security_state;
+    bool is_storage_access_potentially_allowed;
 
     // Member of `mojom::URLLoaderFactoryOverride`.
     bool skip_cors_enabled_scheme_check;

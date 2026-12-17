@@ -17,6 +17,8 @@
 #import "components/sync_preferences/testing_pref_service_syncable.h"
 #import "ios/chrome/browser/bookmarks/model/bookmark_model_factory.h"
 #import "ios/chrome/browser/find_in_page/model/find_tab_helper.h"
+#import "ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h"
+#import "ios/chrome/browser/intelligence/actor/public/actor_control_state.h"
 #import "ios/chrome/browser/keyboard/ui_bundled/UIKeyCommand+Chrome.h"
 #import "ios/chrome/browser/lens/model/lens_browser_agent.h"
 #import "ios/chrome/browser/lens_overlay/public/lens_overlay_availability.h"
@@ -38,7 +40,9 @@
 #import "ios/chrome/browser/shared/public/commands/bookmarks_commands.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/download_list_commands.h"
 #import "ios/chrome/browser/shared/public/commands/find_in_page_commands.h"
+#import "ios/chrome/browser/shared/public/commands/fullscreen_commands.h"
 #import "ios/chrome/browser/shared/public/commands/omnibox_commands.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
 #import "ios/chrome/browser/shared/public/commands/page_side_swipe_commands.h"
@@ -78,7 +82,7 @@ class KeyCommandsProviderTest : public PlatformTest {
     builder.AddTestingFactory(ios::BookmarkModelFactory::GetInstance(),
                               ios::BookmarkModelFactory::GetDefaultFactory());
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestSyncService));
+                              base::BindOnce(&CreateTestSyncService));
     profile_ = std::move(builder).Build();
     scene_state_ = [[SceneState alloc] init];
     LayoutGuideSceneAgent* layout_guide_scene_agent =
@@ -336,7 +340,9 @@ TEST_F(KeyCommandsProviderTest, CanPerform_FindInPageActions) {
   EXPECT_TRUE(CanPerform(@"keyCommand_find"));
 
   // Find UI active.
+  id mock_fullscreen_handler = OCMProtocolMock(@protocol(FullscreenCommands));
   FindTabHelper* helper = FindTabHelper::FromWebState(web_state);
+  helper->SetFullscreenHandler(mock_fullscreen_handler);
   helper->SetFindUIActive(YES);
   EXPECT_TRUE(CanPerform(@"keyCommand_findNext"));
   EXPECT_TRUE(CanPerform(@"keyCommand_findPrevious"));
@@ -799,6 +805,17 @@ TEST_F(KeyCommandsProviderTest, ShowBookmarks) {
   [handler verify];
 }
 
+// Verifies that the downloads are asked to be shown.
+TEST_F(KeyCommandsProviderTest, ShowDownloads) {
+  id handler = OCMStrictProtocolMock(@protocol(DownloadListCommands));
+  provider_.downloadListHandler = handler;
+  OCMExpect([provider_.downloadListHandler showDownloadList]);
+
+  [provider_ keyCommand_showDownloads];
+
+  [handler verify];
+}
+
 // Verifies that nothing is added to Bookmarks when there is no tab.
 TEST_F(KeyCommandsProviderTest, AddToBookmarks_DoesntAddWhenNoTab) {
   provider_.bookmarksHandler =
@@ -1084,4 +1101,32 @@ TEST_F(KeyCommandsProviderTest, TestReadingMode) {
   tab_helper->ActivateReader(ReaderModeAccessPoint::kAIHub);
   EXPECT_FALSE(CanPerform(@"keyCommand_addToReadingList"));
   EXPECT_FALSE(CanPerform(@"keyCommand_addToBookmarks"));
+}
+
+// Tests that reload and stop key commands are disabled while the active tab is
+// `kActorControlled`, and re-enabled in `kUserControlled` and `kInactive`.
+TEST_F(KeyCommandsProviderTest, CanPerform_ReloadAndStopDuringActuation) {
+  web::FakeWebState* web_state = InsertNewWebState(0);
+  ActorTabHelper::CreateForWebState(web_state);
+  ActorTabHelper* actor_tab_helper = ActorTabHelper::FromWebState(web_state);
+  ASSERT_NE(nullptr, actor_tab_helper);
+
+  EXPECT_TRUE(CanPerform(@"keyCommand_reload"));
+  EXPECT_TRUE(CanPerform(@"keyCommand_stop"));
+
+  actor_tab_helper->SetControlState(actor::ActorControlState::kActorControlled);
+  EXPECT_FALSE(CanPerform(@"keyCommand_reload"));
+  EXPECT_FALSE(CanPerform(@"keyCommand_stop"));
+
+  actor_tab_helper->SetControlState(actor::ActorControlState::kUserControlled);
+  EXPECT_TRUE(CanPerform(@"keyCommand_reload"));
+  EXPECT_TRUE(CanPerform(@"keyCommand_stop"));
+
+  actor_tab_helper->SetControlState(actor::ActorControlState::kActorControlled);
+  EXPECT_FALSE(CanPerform(@"keyCommand_reload"));
+  EXPECT_FALSE(CanPerform(@"keyCommand_stop"));
+
+  actor_tab_helper->SetControlState(actor::ActorControlState::kInactive);
+  EXPECT_TRUE(CanPerform(@"keyCommand_reload"));
+  EXPECT_TRUE(CanPerform(@"keyCommand_stop"));
 }

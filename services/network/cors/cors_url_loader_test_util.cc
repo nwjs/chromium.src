@@ -196,6 +196,8 @@ CorsURLLoaderTestBase::ResetFactoryParams::ResetFactoryParams() {
   ignore_isolated_world_origin = params.ignore_isolated_world_origin;
   isolated_world_origin_lock = params.isolated_world_origin_lock;
   client_security_state = std::move(params.client_security_state);
+  is_storage_access_potentially_allowed =
+      params.is_storage_access_potentially_allowed;
 
   mojom::URLLoaderFactoryOverride factory_override;
   skip_cors_enabled_scheme_check =
@@ -214,7 +216,9 @@ const OriginatingProcessId CorsURLLoaderTestBase::kRendererProcessId =
 // CORS URL LOADER TEST BASE
 // =========================
 
-CorsURLLoaderTestBase::CorsURLLoaderTestBase(bool shared_dictionary_enabled)
+CorsURLLoaderTestBase::CorsURLLoaderTestBase(
+    bool shared_dictionary_enabled,
+    std::vector<std::string> extra_cors_exempt_headers)
     : task_environment_(base::test::TaskEnvironment::MainThreadType::IO) {
   net::URLRequestContextBuilder context_builder;
   context_builder.set_proxy_resolution_service(
@@ -236,6 +240,9 @@ CorsURLLoaderTestBase::CorsURLLoaderTestBase(bool shared_dictionary_enabled)
       net::ProxyConfigWithAnnotation::CreateDirect();
 
   context_params->cors_exempt_header_list.push_back(kTestCorsExemptHeader);
+  for (const std::string& header : extra_cors_exempt_headers) {
+    context_params->cors_exempt_header_list.push_back(header);
+  }
 
   context_params->shared_dictionary_enabled = shared_dictionary_enabled;
 
@@ -360,6 +367,8 @@ void CorsURLLoaderTestBase::ResetFactory(std::optional<url::Origin> initiator,
       params.skip_cors_enabled_scheme_check;
   factory_params->client_security_state = params.client_security_state.Clone();
   factory_params->isolation_info = params.isolation_info;
+  factory_params->is_storage_access_potentially_allowed =
+      params.is_storage_access_potentially_allowed;
   factory_params->url_loader_network_observer = std::move(
       const_cast<mojo::PendingRemote<mojom::URLLoaderNetworkServiceObserver>&>(
           params.url_loader_network_observer));

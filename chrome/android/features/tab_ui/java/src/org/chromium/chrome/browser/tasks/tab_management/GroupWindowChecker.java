@@ -19,6 +19,7 @@ import org.chromium.chrome.browser.tabwindow.TabWindowManager;
 import org.chromium.chrome.browser.tabwindow.WindowId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -127,7 +128,7 @@ public class GroupWindowChecker {
             assert savedTabGroup != null && !savedTabGroup.savedTabs.isEmpty();
 
             if (savedTabGroup.localId != null) {
-                seenGroups.add(savedTabGroup.localId.tabGroupId);
+                seenGroups.add(savedTabGroup.localId.tabGroupId.getToken());
             }
 
             @GroupWindowState int groupWindowState = getState(savedTabGroup);
@@ -141,12 +142,12 @@ public class GroupWindowChecker {
         if (!TabGroupUiUtils.isRemoteGroupOperationsEnabled() || savedTabGroup.localId == null) {
             return mCurrentTabModel;
         }
-        TabModel model = mModelByGroupId.get(savedTabGroup.localId.tabGroupId);
+        TabModel model = mModelByGroupId.get(savedTabGroup.localId.tabGroupId.getToken());
         if (model != null) {
             return model;
         }
         return TabGroupUiUtils.getTabModelForGroup(
-                mCurrentTabModel, savedTabGroup.localId.tabGroupId);
+                mCurrentTabModel, savedTabGroup.localId.tabGroupId.getToken());
     }
 
     private void addLocalTabGroups(
@@ -154,7 +155,8 @@ public class GroupWindowChecker {
             TabGroupSelectionPredicate tabGroupSelectionPredicate,
             Set<Token> seenGroups) {
         for (TabModel model : getAllTabModels()) {
-            for (Token groupId : model.getAllTabGroupIds()) {
+            for (TabGroupId groupIdObj : model.getAllTabGroupIds()) {
+                Token groupId = groupIdObj.getToken();
                 if (!seenGroups.add(groupId)) {
                     continue;
                 }
@@ -179,7 +181,8 @@ public class GroupWindowChecker {
     public GroupWindowInfo fromSavedTabGroup(SavedTabGroup savedTabGroup) {
         @GroupWindowState int state = getState(savedTabGroup);
         TabModel targetModel = getTabModelForGroup(savedTabGroup);
-        Token localId = savedTabGroup.localId != null ? savedTabGroup.localId.tabGroupId : null;
+        Token localId =
+                savedTabGroup.localId != null ? savedTabGroup.localId.tabGroupId.getToken() : null;
         boolean hasMatchingModel = localId != null && mModelByGroupId.get(localId) == targetModel;
         List<Tab> localTabs = hasMatchingModel ? getTabs(localId) : Collections.emptyList();
         return GroupWindowInfo.forSyncedGroup(
@@ -230,7 +233,7 @@ public class GroupWindowChecker {
             return false;
         }
         Token localGroupId =
-                savedTabGroup.localId != null ? savedTabGroup.localId.tabGroupId : null;
+                savedTabGroup.localId != null ? savedTabGroup.localId.tabGroupId.getToken() : null;
         if (localGroupId != null) {
             seenGroups.add(localGroupId);
             if (localGroupId.equals(currentGroupId)) {
@@ -299,7 +302,7 @@ public class GroupWindowChecker {
         if (savedTabGroup.localId == null) {
             return GroupWindowState.HIDDEN;
         }
-        return getState(savedTabGroup.localId.tabGroupId);
+        return getState(savedTabGroup.localId.tabGroupId.getToken());
     }
 
     /**
@@ -323,7 +326,8 @@ public class GroupWindowChecker {
 
     private void indexTabModel(TabModel model) {
         indexComprehensiveModel(model);
-        for (Token groupId : model.getAllTabGroupIds()) {
+        for (TabGroupId groupIdObj : model.getAllTabGroupIds()) {
+            Token groupId = groupIdObj.getToken();
             indexGroupId(model, groupId);
         }
     }
@@ -350,7 +354,7 @@ public class GroupWindowChecker {
         if (tab == null) {
             return;
         }
-        Token groupId = tab.getTabGroupId();
+        Token groupId = TabGroupId.toOptionalToken(tab.getTabGroupId());
         if (groupId == null) {
             return;
         }
@@ -394,7 +398,7 @@ public class GroupWindowChecker {
         if (mModelByGroupId.containsKey(groupId)) {
             return mModelByGroupId.get(groupId) == mCurrentTabModel;
         }
-        return mCurrentTabModel.containsTabGroup(groupId);
+        return mCurrentTabModel.containsTabGroup(TabGroupId.fromOptionalToken(groupId));
     }
 
     private boolean isGroupFullyClosing(Token groupId) {
@@ -407,7 +411,7 @@ public class GroupWindowChecker {
         }
         boolean isFullyClosing = true;
         for (Tab tab : tabList) {
-            if (groupId.equals(tab.getTabGroupId())) {
+            if (groupId.equals(TabGroupId.toOptionalToken(tab.getTabGroupId()))) {
                 isFullyClosing &= tab.isClosing();
             }
         }
@@ -448,7 +452,8 @@ public class GroupWindowChecker {
         }
         @WindowId
         int windowId =
-                windowManager.findWindowIdForTabGroup(groupId, /* includeClosingGroups= */ true);
+                windowManager.findWindowIdForTabGroup(
+                        TabGroupId.fromRawToken(groupId), /* includeClosingGroups= */ true);
         if (windowId == TabWindowManager.INVALID_WINDOW_ID) {
             return false;
         }
@@ -457,6 +462,6 @@ public class GroupWindowChecker {
             return false;
         }
         TabModel fallbackOtherModel = selector.getModel(mCurrentTabModel.isIncognito());
-        return !fallbackOtherModel.containsTabGroup(groupId);
+        return !fallbackOtherModel.containsTabGroup(TabGroupId.fromOptionalToken(groupId));
     }
 }

@@ -10,6 +10,7 @@
 #include <string>
 #include <utility>
 
+#include "base/containers/flat_set.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -62,6 +63,8 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
  public:
   enum class SessionServiceType { kAppRestore, kSessionRestore };
 
+  // Every kWritesPerReset commands triggers recreating the file.
+  static constexpr int kWritesPerReset = 250;
   SessionServiceBase(const SessionServiceBase&) = delete;
   SessionServiceBase& operator=(const SessionServiceBase&) = delete;
 
@@ -78,9 +81,16 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
   void SetWindowVisibleOnAllWorkspaces(SessionID window_id,
                                        bool visible_on_all_workspaces);
 
+  enum class ResetReason {
+    kServiceStartup,
+    kNavigationIndexOutOfRange,
+    kWebAppReparenting,
+  };
+
   // Resets the contents of the file from the current state of all open
-  // apps whose profile matches our profile.
-  void ResetFromCurrentBrowsers();
+  // browsers whose profile matches our profile.
+  void ResetFromCurrentBrowsers(ResetReason reason);
+  void ResetFromCurrentBrowsersForTesting();
 
   // Associates a tab with a window.
   void SetTabWindow(SessionID window_id, SessionID tab_id);
@@ -89,6 +99,11 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
   void SetWindowBounds(SessionID window_id,
                        const gfx::Rect& bounds,
                        ui::mojom::WindowShowState show_state);
+
+  // Writes all pending commands to disk now, and runs `done_callback` on the
+  // backend task runner once they are written. Used when the session is ending
+  // and the process is terminated without a normal shutdown.
+  void SaveNow(base::OnceClosure done_callback);
 
   // Sets the workspace the window resides in.
   void SetWindowWorkspace(SessionID window_id, const std::string& workspace);
@@ -289,8 +304,18 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
 
   virtual void DidScheduleCommand() {}
 
+  // Returns true if a full rewrite now would lose tabs restore still needs.
+  virtual bool HasPendingTabCloses() const;
+
   // Returns true if changes to tabs in the specified window should be tracked.
   bool ShouldTrackChangesToWindow(SessionID window_id) const;
+
+  // Records a baseline metric when a change is tracked for a window.
+  void RecordTrackedWindowChange(SessionID window_id);
+
+  // Records a metric if a change is dropped for an open browser window that
+  // should be tracked.
+  void RecordUntrackedWindowChange(SessionID window_id);
 
   // Returns true if we track changes to the specified browser.
   bool ShouldTrackBrowser(BrowserWindowInterface* browser) const;
@@ -331,6 +356,8 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
   // This is always non-null.
   raw_ptr<Profile> profile_;
 
+  const SessionServiceType type_;
+
   // Whether to use delayed save. Set to false when constructed with a FilePath
   // (which should only be used for testing).
   bool should_use_delayed_save_ = true;
@@ -344,6 +371,9 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
   // written.
   IdToRange tab_to_available_range_;
 
+  // Tabs one step past their rebuild-time range bound.
+  base::flat_set<SessionID> tabs_past_rebuild_bound_;
+
   // Force session commands to be rebuild before next save event.
   bool rebuild_on_next_save_ = false;
 
@@ -354,6 +384,17 @@ class SessionServiceBase : public sessions::CommandStorageManagerDelegate,
   // Set of windows we're tracking changes to. This is only browsers that
   // return true from |ShouldRestoreWindowOfType|.
   WindowsTracking windows_tracking_;
+
+  // Closed windows can't fire: TabInserted ignores untracked windows.
+  base::flat_set<SessionID> windows_empty_at_last_rebuild_;
+
+  // Tracked windows that already emitted a baseline metric since the last
+  // rebuild.
+  base::flat_set<SessionID> tracked_windows_recorded_;
+
+  // Trackable windows that were missing from `windows_tracking_` and already
+  // emitted a metric since the last rebuild.
+  base::flat_set<SessionID> untracked_windows_recorded_;
 
   bool is_saving_enabled_ = true;
 

@@ -151,6 +151,10 @@ bool WebContentsDelegate::CanDragEnter(
   return true;
 }
 
+bool WebContentsDelegate::ShowRepostFormWarningDialog(WebContents* source) {
+  return false;
+}
+
 bool WebContentsDelegate::OnGoToEntryOffset(int offset) {
   return true;
 }
@@ -239,6 +243,11 @@ blink::mojom::DisplayMode WebContentsDelegate::GetDisplayMode(
 blink::mojom::ApplicationContext WebContentsDelegate::GetApplicationContext(
     const WebContents* web_contents) {
   return blink::mojom::ApplicationContext::kNone;
+}
+
+std::optional<double> WebContentsDelegate::GetOverrideZoomLevel(
+    WebContents* source) {
+  return std::nullopt;
 }
 
 blink::ProtocolHandlerSecurityLevel

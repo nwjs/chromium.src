@@ -150,25 +150,31 @@ enum class GraphiteDawnError {
 void EmitErrorReport(wgpu::ErrorType error_type, std::string_view message) {
   AppendDawnErrorCrashKey(message);
   std::optional<GraphiteDawnError> uma_error;
+  if (error_type == wgpu::ErrorType::OutOfMemory) {
+    // OOM can result from resource pressure rather than a programming error.
+    // Keep diagnostics without a dump; OnError() still marks the context lost.
+    LOG(ERROR) << message;
+  } else {
 #if BUILDFLAG(IS_WIN)
-  // Errors reported after a DXGI error are generally fallout from device
-  // removal and should not generate additional crash reports.
-  static std::atomic_flag dxgi_error_received = ATOMIC_FLAG_INIT;
-  if (message.find("DXGI_ERROR") != std::string_view::npos) {
-    uma_error = GraphiteDawnError::kDXGIError;
-    if (!dxgi_error_received.test_and_set()) {
-      DumpWithoutCrashingOnDXGIError(error_type, message);
+    // Errors reported after a DXGI error are generally fallout from device
+    // removal and should not generate additional crash reports.
+    static std::atomic_flag dxgi_error_received = ATOMIC_FLAG_INIT;
+    if (message.find("DXGI_ERROR") != std::string_view::npos) {
+      uma_error = GraphiteDawnError::kDXGIError;
+      if (!dxgi_error_received.test_and_set()) {
+        DumpWithoutCrashingOnDXGIError(error_type, message);
+      }
+    } else if (!dxgi_error_received.test()) {
+      if (message.find("The D3D11 debug layer") != std::string_view::npos) {
+        DumpWithoutCrashingOnD3D11DebugLayerError(error_type, message);
+      } else {
+        DumpWithoutCrashingOnGenericError(error_type, message);
+      }
     }
-  } else if (!dxgi_error_received.test()) {
-    if (message.find("The D3D11 debug layer") != std::string_view::npos) {
-      DumpWithoutCrashingOnD3D11DebugLayerError(error_type, message);
-    } else {
-      DumpWithoutCrashingOnGenericError(error_type, message);
-    }
-  }
 #else
-  DumpWithoutCrashingOnGenericError(error_type, message);
+    DumpWithoutCrashingOnGenericError(error_type, message);
 #endif
+  }
 
   // Emit only the 1st error to UMA.
   static std::atomic_flag uma_error_emitted = ATOMIC_FLAG_INIT;
@@ -191,6 +197,23 @@ void EmitErrorReport(wgpu::ErrorType error_type, std::string_view message) {
   }
   base::UmaHistogramEnumeration("GPU.GraphiteDawn.Error", *uma_error);
 }
+
+#if BUILDFLAG(IS_WIN)
+bool UseD3D11DelayFlushQueue(const GpuDriverBugWorkarounds& workarounds) {
+  if (!features::SkiaGraphiteDawnD3D11DelayFlush()) {
+    return false;
+  }
+
+  if (workarounds.graphite_d3d11_depth_clear_is_buggy &&
+      !features::SkiaGraphiteUseDrawForBuggyDepthClear()) {
+    // Fall back to disabling delayed flush, which also appears to work around
+    // the buggy depth clear when not using draw-based depth clears.
+    return false;
+  }
+
+  return true;
+}
+#endif
 
 // NOTE: Update the toggles in GpuInfoCollector whenever a toggle is disabled
 // here.
@@ -216,8 +239,7 @@ std::vector<const char*> GetDisabledToggles(
   }
 
 #if BUILDFLAG(IS_WIN)
-  if (!features::SkiaGraphiteDawnD3D11DelayFlush() ||
-      workarounds.disable_graphite_d3d11_delay_flush) {
+  if (!UseD3D11DelayFlushQueue(workarounds)) {
     disabled_toggles.push_back("d3d11_delay_flush_to_gpu");
   }
 #endif
@@ -230,7 +252,8 @@ std::vector<const char*> GetDisabledToggles(
 std::vector<const char*> GetEnabledToggles(
     wgpu::BackendType backend_type,
     bool force_fallback_adapter,
-    const GpuPreferences& gpu_preferences) {
+    const GpuPreferences& gpu_preferences,
+    const GpuDriverBugWorkarounds& workarounds) {
   // If a new toggle is added here, ForceDawnTogglesForSkia() which collects
   // info for about:gpu should be updated as well.
   std::vector<const char*> enabled_toggles;
@@ -266,7 +289,12 @@ std::vector<const char*> GetEnabledToggles(
     // format.
     enabled_toggles.push_back("use_packed_depth24_unorm_stencil8_format");
 
-    if (features::SkiaGraphiteDawnD3D11DelayFlush()) {
+    if (workarounds.graphite_d3d11_depth_clear_is_buggy &&
+        features::SkiaGraphiteUseDrawForBuggyDepthClear()) {
+      enabled_toggles.push_back("clear_depth_with_draw");
+    }
+
+    if (UseD3D11DelayFlushQueue(workarounds)) {
       // Tell Dawn to defer sending commands to GPU until swapchain's Present.
       // This will batch the commands better.
       enabled_toggles.push_back("d3d11_delay_flush_to_gpu");
@@ -630,6 +658,12 @@ class DawnSharedContext : public base::RefCountedThreadSafe<DawnSharedContext>,
 
   std::optional<error::ContextLostReason> GetResetStatus() const;
 
+  void SetErrorExitCallback(
+      base::RepeatingCallback<void(std::string_view)> callback) {
+    base::AutoLock auto_lock(context_lost_lock_);
+    error_exit_cb_ = std::move(callback);
+  }
+
   std::unique_ptr<GraphiteSharedContext> CreateGraphiteSharedContext(
       const skgpu::graphite::ContextOptions& options,
       GpuProcessShmCount* use_shader_cache_shm_count,
@@ -652,6 +686,7 @@ class DawnSharedContext : public base::RefCountedThreadSafe<DawnSharedContext>,
     return std::make_unique<GraphiteSharedContext>(
         std::move(graphite_context), use_shader_cache_shm_count, is_thread_safe,
         features::SkiaGraphiteMaxPendingRecordings(),
+        features::SkiaGraphiteMaxPendingCommands(),
         features::SkiaGraphiteMaxTimeBetweenSubmits(),
         // DawnSharedContext is guaranteed to outlive GraphiteSharedContext.
         this);
@@ -810,6 +845,8 @@ class DawnSharedContext : public base::RefCountedThreadSafe<DawnSharedContext>,
   mutable base::Lock context_lost_lock_;
   std::optional<error::ContextLostReason> context_lost_reason_
       GUARDED_BY(context_lost_lock_);
+  base::RepeatingCallback<void(std::string_view)> error_exit_cb_
+      GUARDED_BY(context_lost_lock_);
 
   THREAD_CHECKER(main_thread_checker_);
 };
@@ -827,6 +864,7 @@ DawnSharedContext::~DawnSharedContext() {
           ->UnregisterDumpProvider(this);
     }
     device_.SetLoggingCallback([](wgpu::LoggingType, wgpu::StringView) {});
+    SetErrorExitCallback({});
 
     // Destroy GraphiteSharedContext and skgpu::graphite::Context before
     // device_, on which skgpu::graphite::Context is created.
@@ -885,8 +923,8 @@ bool DawnSharedContext::Initialize(
   instance_ = webgpu::DawnInstance::CreateForGraphite(
       gpu_preferences, progress_reporter, &dawn_instance_desc);
 
-  std::vector<const char*> enabled_toggles =
-      GetEnabledToggles(backend_type, force_fallback_adapter, gpu_preferences);
+  std::vector<const char*> enabled_toggles = GetEnabledToggles(
+      backend_type, force_fallback_adapter, gpu_preferences, workarounds);
   std::vector<const char*> disabled_toggles =
       GetDisabledToggles(gpu_preferences, workarounds);
 
@@ -1153,9 +1191,17 @@ std::optional<error::ContextLostReason> DawnSharedContext::GetResetStatus()
 }
 
 void DawnSharedContext::MarkContextLost(error::ContextLostReason reason) {
-  base::AutoLock auto_lock(context_lost_lock_);
-  if (!context_lost_reason_.has_value()) {
-    context_lost_reason_ = reason;
+  base::RepeatingCallback<void(std::string_view)> error_exit_cb;
+  {
+    base::AutoLock auto_lock(context_lost_lock_);
+    if (!context_lost_reason_.has_value()) {
+      context_lost_reason_ = reason;
+    }
+    error_exit_cb = error_exit_cb_;
+  }
+  if (error_exit_cb) {
+    error_exit_cb.Run(base::StringPrintf("Dawn context lost with reason: %d",
+                                         static_cast<int>(reason)));
   }
 }
 
@@ -1438,6 +1484,11 @@ bool DawnContextProvider::SupportsFeature(wgpu::FeatureName feature) {
 std::optional<error::ContextLostReason> DawnContextProvider::GetResetStatus()
     const {
   return dawn_shared_context_->GetResetStatus();
+}
+
+void DawnContextProvider::SetErrorExitCallback(
+    base::RepeatingCallback<void(std::string_view)> callback) {
+  dawn_shared_context_->SetErrorExitCallback(std::move(callback));
 }
 
 GraphiteSharedContext* DawnContextProvider::GetGraphiteSharedContext() const {

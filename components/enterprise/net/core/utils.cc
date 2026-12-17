@@ -6,26 +6,35 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/check.h"
 #include "base/containers/fixed_flat_map.h"
+#include "base/hash/hash.h"
 #include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_tokenizer.h"
 #include "base/strings/string_util.h"
 #include "build/build_config.h"
 #include "components/enterprise/net/core/auth_scope_metadata.h"
 #include "components/enterprise/net/core/features.h"
 #include "components/enterprise/net/core/prefs.h"
-#include "components/policy/core/common/values_util.h"
+#include "components/policy/core/common/policy_logger.h"
 #include "components/prefs/pref_service.h"
+#include "net/base/auth.h"
 #include "net/base/proxy_chain.h"
 #include "net/base/proxy_server.h"
 #include "net/base/proxy_string_util.h"
+#include "net/http/http_auth_scheme.h"
+#include "net/http/http_response_headers.h"
 #include "net/http/http_util.h"
+#include "net/proxy_resolution/proxy_host_matching_rules.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_IOS)
@@ -52,6 +61,7 @@ constexpr char kProxyMatchKey[] = "proxy-match";
 constexpr char kDomainsKey[] = "domains";
 constexpr char kSubnetsKey[] = "subnets";
 constexpr char kPortsKey[] = "ports";
+constexpr char kDirectProxyId[] = "DIRECT";
 
 // Prefix of a PvD domain pattern matching all subdomains of a domain.
 constexpr std::string_view kWildcardSubdomainPrefix = "*.";
@@ -75,6 +85,39 @@ constexpr char kAcceptLanguageCamelPlaceholder[] = "${acceptLanguage}";
 // Auth type string values.
 constexpr char kAuthNone[] = "none";
 constexpr char kAuthTypeProfileBearerToken[] = "profile_bearer_token";
+
+// HTTP proxy authentication challenge constants.
+constexpr std::string_view kProxyAuthenticateHeader = "Proxy-Authenticate";
+constexpr std::string_view kRealmAuthParam = "realm";
+
+bool HasBasicAuthScheme(std::string_view challenge) {
+  base::StringViewTokenizer scheme_tok(challenge, HTTP_LWS);
+  return scheme_tok.GetNext() &&
+         base::EqualsCaseInsensitiveASCII(scheme_tok.token_piece(),
+                                          net::kBasicAuthScheme);
+}
+
+std::optional<std::string_view> ExtractBasicAuthParamList(
+    std::string_view challenge) {
+  base::StringViewTokenizer scheme_tok(challenge, HTTP_LWS);
+  if (!scheme_tok.GetNext() ||
+      !base::EqualsCaseInsensitiveASCII(scheme_tok.token_piece(),
+                                        net::kBasicAuthScheme)) {
+    return std::nullopt;
+  }
+  std::string_view param_list = net::HttpUtil::TrimLWS(
+      std::string_view(scheme_tok.token_end(), challenge.end()));
+  if (param_list.empty()) {
+    return std::nullopt;
+  }
+  return param_list;
+}
+
+bool HasMatchingRealm(const BasicAuthChallengeParams& params,
+                      std::string_view expected_realm) {
+  auto it = params.find(kRealmAuthParam);
+  return it != params.end() && it->second == expected_realm;
+}
 
 std::string AuthTypeToString(AuthType type) {
   switch (type) {
@@ -222,8 +265,28 @@ ParseProxy(const base::DictValue& proxy_dict) {
   if (const base::DictValue* chrome_dict =
           proxy_dict.FindDict(kGoogleChromeKey)) {
     if (const base::DictValue* auth_dict = chrome_dict->FindDict(kAuthKey)) {
+      // Browser-handled proxy authentication (attaching OAuth bearer tokens
+      // and honoring disguised error realms) requires TLS (`https://`). Plain
+      // HTTP/SOCKS PvD proxies remain allowed only when no browser auth is
+      // configured (no `auth` block or explicit `"type": "none"`), leaving any
+      // 407 challenges to extensions or the login prompt.
+      //
+      // Check the raw `type` string rather than `ParseAuthType()` because
+      // `ParseAuthType()` currently maps unrecognized auth types to
+      // `AuthType::kNone` (see crbug.com/542666426); unrecognized or missing
+      // `type` values must still fail closed on non-HTTPS proxies.
+      const std::string* type = auth_dict->FindString(kTypeKey);
+      const bool has_browser_auth =
+          !type || !base::EqualsCaseInsensitiveASCII(*type, kAuthNone);
+      if (has_browser_auth && !proxy_server.is_https()) {
+        LOG_POLICY(WARNING, ENTERPRISE_PROXY)
+            << "Ignoring non-HTTPS proxy '" << id
+            << "' because browser proxy authentication requires HTTPS.";
+        return std::nullopt;
+      }
+
       ProxyAuthConfig parsed_auth;
-      if (const std::string* type = auth_dict->FindString(kTypeKey)) {
+      if (type) {
         parsed_auth.type = ParseAuthType(*type);
       }
       if (const std::string* scope = auth_dict->FindString(kScopeKey)) {
@@ -301,7 +364,66 @@ void WidenDomainsToSubdomains(std::vector<std::string>& domains) {
   }
   domains = std::move(widened_domains);
 }
+
+// Returns `destination_url` with a single trailing FQDN dot stripped from its
+// hostname when doing so yields a valid non-IP hostname URL, or `std::nullopt`
+// if no normalization applies. WebKit's proxy configuration routes trailing-dot
+// FQDNs (e.g. `https://example.com.`) through the same proxy as the bare
+// domain, while `NSURLResponse.URL` preserves the trailing dot on the
+// challenged URL (crbug.com/587911253).
+std::optional<GURL> StripTrailingDotFromHost(const GURL& destination_url) {
+  const std::string_view host = destination_url.host();
+  if (host.size() <= 1 || !host.ends_with('.') ||
+      destination_url.HostIsIPAddress()) {
+    return std::nullopt;
+  }
+  const std::string_view trimmed_host = host.substr(0, host.size() - 1);
+  if (trimmed_host.ends_with('.')) {
+    return std::nullopt;
+  }
+  GURL::Replacements replacements;
+  replacements.SetHostStr(trimmed_host);
+  GURL normalized_url = destination_url.ReplaceComponents(replacements);
+  if (!normalized_url.is_valid() || normalized_url.HostIsIPAddress()) {
+    return std::nullopt;
+  }
+  return normalized_url;
+}
 #endif  // BUILDFLAG(IS_IOS)
+
+// Extracts valid trimmed string entries from `match_dict.Find(key)` into `out`,
+// setting `has_entries` if the list was non-empty in JSON. Returns `false` if
+// `key` is present in `match_dict` with a non-list value.
+bool ParseDestinationMatcherStrings(const base::DictValue& match_dict,
+                                    std::string_view key,
+                                    std::vector<std::string>& out,
+                                    bool& has_entries) {
+  const base::Value* field_value = match_dict.Find(key);
+  if (!field_value) {
+    return true;
+  }
+  const base::ListValue* list = field_value->GetIfList();
+  if (!list) {
+    return false;
+  }
+  has_entries |= !list->empty();
+  for (const auto& entry_value : *list) {
+    if (!entry_value.is_string()) {
+      continue;
+    }
+    // Reject empty entries, WinInet `<...>` special matcher tokens (such as
+    // `<-loopback>` and `<local>`, including `"*.<local>"`), and `,`/`;` list
+    // delimiters that `ProxyHostMatchingRules::ParseFromString()` would split
+    // into separate tokens when `RoutingRule` is copied.
+    std::string_view trimmed =
+        base::TrimWhitespaceASCII(entry_value.GetString(), base::TRIM_ALL);
+    if (!trimmed.empty() &&
+        trimmed.find_first_of("<>,;") == std::string_view::npos) {
+      out.emplace_back(trimmed);
+    }
+  }
+  return true;
+}
 
 }  // namespace
 
@@ -326,35 +448,45 @@ std::string_view ProvisioningDomainStateToString(
 std::optional<ProvisioningDomainProxyConfig::RoutingRule> ParseRoutingRule(
     const base::DictValue& match_dict) {
   std::vector<std::string> proxies;
-  if (const base::ListValue* proxies_list = match_dict.FindList(kProxiesKey)) {
+  if (const base::Value* proxies_value = match_dict.Find(kProxiesKey)) {
+    const base::ListValue* proxies_list = proxies_value->GetIfList();
+    if (!proxies_list) {
+      return std::nullopt;
+    }
     for (const auto& proxy_value : *proxies_list) {
       if (proxy_value.is_string()) {
         proxies.push_back(proxy_value.GetString());
       }
     }
+    if (!proxies_list->empty() && proxies.empty()) {
+      return std::nullopt;
+    }
   }
   // In the Provisioning Domain specification, if `proxies` is empty array or
   // omitted, go DIRECT for matching traffic.
   if (proxies.empty()) {
-    proxies.push_back("DIRECT");
+    proxies.push_back(kDirectProxyId);
   }
 
+  bool has_destination_entries = false;
   std::vector<std::string> domains;
-  if (const base::ListValue* domains_list = match_dict.FindList(kDomainsKey)) {
-    for (const auto& domain_value : *domains_list) {
-      if (domain_value.is_string()) {
-        domains.push_back(domain_value.GetString());
-      }
-    }
+  std::vector<std::string> subnets;
+  if (!ParseDestinationMatcherStrings(match_dict, kDomainsKey, domains,
+                                      has_destination_entries) ||
+      !ParseDestinationMatcherStrings(match_dict, kSubnetsKey, subnets,
+                                      has_destination_entries)) {
+    LOG_POLICY(WARNING, ENTERPRISE_PROXY)
+        << "Ignoring proxy-match rule: `domains` or `subnets` is not a list.";
+    return std::nullopt;
   }
 
-  std::vector<std::string> subnets;
-  if (const base::ListValue* subnets_list = match_dict.FindList(kSubnetsKey)) {
-    for (const auto& subnet_value : *subnets_list) {
-      if (subnet_value.is_string()) {
-        subnets.push_back(subnet_value.GetString());
-      }
-    }
+  // Do not widen a rule whose `domains` or `subnets` list was non-empty in
+  // JSON into a global `"*"` catch-all when all of its entries were rejected.
+  if (has_destination_entries && domains.empty() && subnets.empty()) {
+    LOG_POLICY(WARNING, ENTERPRISE_PROXY)
+        << "Ignoring proxy-match rule: all `domains`/`subnets` entries were "
+           "invalid.";
+    return std::nullopt;
   }
 
   std::vector<uint16_t> ports;
@@ -436,6 +568,19 @@ std::optional<ProvisioningDomainProxyConfig::RoutingRule> ParseRoutingRule(
       }
     }
   }
+
+  if (destination_matchers.rules().empty()) {
+    LOG_POLICY(WARNING, ENTERPRISE_PROXY)
+        << "Ignoring proxy-match rule: no valid destination matchers were "
+           "parsed.";
+    return std::nullopt;
+  }
+
+  // `ProxyHostMatchingRules::Matches()` falls back to `MatchesImplicitRules()`
+  // (loopback, localhost, link-local, and unspecified IPs) because it is
+  // shared with proxy bypass lists. Subtract implicit rules so destination
+  // inclusion matchers do not steer local traffic to cloud proxies.
+  destination_matchers.AddRulesToSubtractImplicit();
 
   return ProvisioningDomainProxyConfig::RoutingRule(
       std::move(proxies), std::move(destination_matchers));
@@ -560,16 +705,33 @@ std::optional<ProvisioningDomainProxyConfig> ParseProvisioningDomainConfig(
     }
   }
 
-  // Parse proxy-match routing rules.
+  // Parse proxy-match routing rules, pruning any referenced proxy IDs that were
+  // unrecognized or rejected by `ParseProxy()` (while keeping explicit
+  // `"DIRECT"` entries). If a rule listed proxy IDs and none of them resolved
+  // to a valid endpoint, drop the rule at parse time so it cannot produce an
+  // empty `net::ProxyList` (which `net::ConfiguredProxyResolutionService`
+  // treats as forcing `DIRECT` instead of falling through to lower-priority
+  // rules, PAC scripts, or system proxy settings).
   for (const auto& match_value : *proxy_match_list) {
     if (!match_value.is_dict()) {
       continue;
     }
     std::optional<ProvisioningDomainProxyConfig::RoutingRule> routing_rule =
         ParseRoutingRule(match_value.GetDict());
-    if (routing_rule.has_value()) {
-      config_data.routing_rules.push_back(std::move(*routing_rule));
+    if (!routing_rule.has_value()) {
+      continue;
     }
+    std::erase_if(routing_rule->proxies, [&](const std::string& proxy_id) {
+      return proxy_id != kDirectProxyId &&
+             !config_data.proxy_endpoints.contains(proxy_id);
+    });
+    if (routing_rule->proxies.empty()) {
+      LOG_POLICY(WARNING, ENTERPRISE_PROXY)
+          << "Ignoring proxy-match rule in PvD '" << config_data.pvd_id
+          << "' because none of its referenced proxy endpoints are valid.";
+      continue;
+    }
+    config_data.routing_rules.push_back(std::move(*routing_rule));
   }
 
   return config_data;
@@ -594,8 +756,19 @@ const ProvisioningDomainProxyConfig::ProxyEndpoint* FindMatchingProxyEndpoint(
     return nullptr;
   }
 
+#if BUILDFLAG(IS_IOS)
+  const std::optional<GURL> stripped_destination_url =
+      StripTrailingDotFromHost(destination_url);
+#endif  // BUILDFLAG(IS_IOS)
+
   for (const auto& rule : config.routing_rules) {
-    if (!rule.destination_matchers.Matches(destination_url)) {
+    bool matches = rule.destination_matchers.Matches(destination_url);
+#if BUILDFLAG(IS_IOS)
+    if (!matches && stripped_destination_url.has_value()) {
+      matches = rule.destination_matchers.Matches(*stripped_destination_url);
+    }
+#endif  // BUILDFLAG(IS_IOS)
+    if (!matches) {
       continue;
     }
     for (const std::string& proxy_id : rule.proxies) {
@@ -611,8 +784,14 @@ const ProvisioningDomainProxyConfig::ProxyEndpoint* FindMatchingProxyEndpoint(
 }
 
 std::string ComputePolicyHash(const ProvisioningDomainConfig& policy_config) {
-  return base::NumberToString(policy::PolicyValueHash(
-      base::Value(ProvisioningDomainConfigToDict(policy_config))));
+  // `policy::PolicyValueHash()` can't be used: it builds on `base::FastHash()`
+  // and `base::HashInts()`, which are seeded per process when DCHECKs are on
+  // and aren't guaranteed stable across releases. `base::DictValue` keys are
+  // sorted, so the JSON form is canonical.
+  std::optional<std::string> json =
+      base::WriteJson(ProvisioningDomainConfigToDict(policy_config));
+  CHECK(json.has_value());
+  return base::NumberToString(base::PersistentHash(*json));
 }
 
 base::DictValue ProvisioningDomainConfigToDict(
@@ -663,17 +842,23 @@ base::DictValue ProvisioningDomainProxyConfigToDict(
 
   base::ListValue rules_list;
   for (const auto& rule : proxy_config.routing_rules) {
+    base::ListValue matchers_list;
+    for (const auto& matcher_rule : rule.destination_matchers.rules()) {
+      std::string rule_str = matcher_rule->ToString();
+      if (rule_str != net::ProxyHostMatchingRules::kSubtractImplicitBypasses) {
+        matchers_list.Append(std::move(rule_str));
+      }
+    }
+    if (matchers_list.empty()) {
+      continue;
+    }
+
     base::DictValue rule_dict;
     base::ListValue proxies_list;
     for (const auto& proxy_id : rule.proxies) {
       proxies_list.Append(proxy_id);
     }
     rule_dict.Set(kProxiesKey, std::move(proxies_list));
-
-    base::ListValue matchers_list;
-    for (const auto& matcher_rule : rule.destination_matchers.rules()) {
-      matchers_list.Append(matcher_rule->ToString());
-    }
     rule_dict.Set(kDomainsKey, std::move(matchers_list));
     rules_list.Append(std::move(rule_dict));
   }
@@ -690,6 +875,82 @@ bool IsSecureGatewayEnabled(PrefService* prefs) {
 #else
   return false;
 #endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+}
+
+std::optional<BasicAuthChallengeParams> ParseBasicAuthChallengeParams(
+    std::string_view challenge) {
+  std::optional<std::string_view> param_list =
+      ExtractBasicAuthParamList(challenge);
+  if (!param_list.has_value()) {
+    return std::nullopt;
+  }
+
+  BasicAuthChallengeParams params;
+  net::HttpUtil::NameValuePairsIterator iter(
+      *param_list, /*delimiter=*/',',
+      net::HttpUtil::NameValuePairsIterator::Values::REQUIRED,
+      net::HttpUtil::NameValuePairsIterator::Quotes::STRICT_QUOTES);
+  while (iter.GetNext()) {
+    if (!net::HttpUtil::IsToken(iter.name()) ||
+        (!iter.value_is_quoted() && !net::HttpUtil::IsToken(iter.value()))) {
+      return std::nullopt;
+    }
+    auto [_, inserted] =
+        params.try_emplace(base::ToLowerASCII(iter.name()), iter.value());
+    if (!inserted) {
+      return std::nullopt;
+    }
+  }
+  if (!iter.valid() || params.empty()) {
+    return std::nullopt;
+  }
+  return params;
+}
+
+std::optional<BasicAuthChallengeParams> ExtractMatchingBasicAuthChallengeParams(
+    const net::AuthChallengeInfo& auth_info,
+    const net::HttpResponseHeaders* response_headers) {
+  if (!base::EqualsCaseInsensitiveASCII(auth_info.scheme,
+                                        net::kBasicAuthScheme)) {
+    return std::nullopt;
+  }
+
+  if (response_headers) {
+    std::optional<BasicAuthChallengeParams> matched_params;
+    size_t iter = 0;
+    std::optional<std::string_view> header_value;
+    while ((header_value = response_headers->EnumerateHeader(
+                &iter, kProxyAuthenticateHeader))) {
+      if (!HasBasicAuthScheme(*header_value)) {
+        continue;
+      }
+      // Fail closed if any `Basic` challenge header is malformed under strict
+      // parsing so we cannot skip past a header that `//net`'s non-strict
+      // parser selected and inadvertently read `url=` from a later header.
+      std::optional<BasicAuthChallengeParams> params =
+          ParseBasicAuthChallengeParams(*header_value);
+      if (!params.has_value()) {
+        return std::nullopt;
+      }
+      if (!HasMatchingRealm(*params, auth_info.realm)) {
+        continue;
+      }
+      if (matched_params.has_value()) {
+        return std::nullopt;
+      }
+      matched_params = std::move(params);
+    }
+    return matched_params;
+  }
+
+  if (!auth_info.challenge.empty()) {
+    std::optional<BasicAuthChallengeParams> params =
+        ParseBasicAuthChallengeParams(auth_info.challenge);
+    if (params.has_value() && HasMatchingRealm(*params, auth_info.realm)) {
+      return params;
+    }
+  }
+  return std::nullopt;
 }
 
 }  // namespace enterprise_net

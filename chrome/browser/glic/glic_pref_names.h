@@ -89,6 +89,10 @@ inline constexpr char kGlicGuestUrlPresetProd[] = "glic.guest_url_preset_prod";
 inline constexpr char kGlicWebContinuityOriginatingHostUrlPreset[] =
     "glic.web_continuity_originating_host_url_preset";
 
+// String pref that overrides the UI language (`hl` query parameter) for the
+// Glic guest web client. Empty string means use Chrome's UI language.
+inline constexpr char kGlicUiLocaleOverride[] = "glic.ui_locale_override";
+
 // ************* PROFILE PREFS ***************
 // Prefs below are tied to a user profile.
 
@@ -191,6 +195,11 @@ inline constexpr char kGlicKeepSidepanelOpenOnNewTabsEnabled[] =
 
 // Bool pref for enabling the shake trigger to capture region.
 inline constexpr char kGlicShakeTriggerEnabled[] = "glic.shake_trigger_enabled";
+
+// Integer pref that stores the last-used prompt endpoint in the Glic
+// selection overlay (`selection::mojom::PromptEndpointId`).
+inline constexpr char kGlicSelectionOverlayLastEndpoint[] =
+    "glic.selection_overlay_last_endpoint";
 // Integer pref that determines if Glic actuation is enabled. This is
 // controlled from the enterprise policy. Only applicable to enterprise
 // accounts.
@@ -237,6 +246,18 @@ inline constexpr char kGlicLocalStorageCopiedToPrefs[] =
 // holds the layout version.
 inline constexpr char kGlicClientDataStorage[] = "glic.client_data_storage";
 
+// String pref that holds the `GlicProviderKey::ToPrefString()` of the provider
+// the user last onboarded to ("" for Gemini), so that they can be told when
+// it's switched for them (see glic_provider_switch_notice.h). Unset until the
+// user onboards to a provider. Profile-scoped and not synced.
+inline constexpr char kGlicProviderSwitchNoticeKnownProviderKey[] =
+    "glic.provider_switch_notice.known_provider_key";
+
+// Dict pref storing URL query parameters to append to future Glic and GEiC
+// guest URL loads for this profile. Each provider's parameters are a nested
+// dict at its guest URL key (`GlicProviderSpec::GetGuestUrlKey()`).
+inline constexpr char kGlicGuestUrlQueryParams[] =
+    "glic.guest_url_query_params";
 // Boolean pref that tracks if the Glic profile was previously ineligible.
 inline constexpr char kGlicPreviouslyNotAllowed[] =
     "glic.previously_not_allowed";
@@ -245,6 +266,23 @@ inline constexpr char kGlicPreviouslyNotAllowed[] =
 // auto-opened.
 inline constexpr char kGlicMarketingAutoOpenCount[] =
     "glic.marketing_auto_open_count";
+
+// The `mojom::InvocationSource` of this profile's first Glic open, for Ask
+// Gemini Wayfinding. kUnsupported if the profile opened Glic before Wayfinding
+// was enabled, or hasn't opened it yet.
+inline constexpr char kGlicWayfindingFirstInvocationSource[] =
+    "glic.wayfinding.first_invocation_source";
+
+// Whether this profile has opened Glic from the Ask Gemini button or hotkey,
+// which shows the user already knows how to reach it.
+inline constexpr char kGlicWayfindingUsedSelfStartedOpen[] =
+    "glic.wayfinding.used_self_started_open";
+
+// How many times this profile has been cued by Ask Gemini Wayfinding, and
+// when the last cue was.
+inline constexpr char kGlicWayfindingCueCount[] = "glic.wayfinding.cue_count";
+inline constexpr char kGlicWayfindingLastCueTime[] =
+    "glic.wayfinding.last_cue_time";
 
 #if BUILDFLAG(IS_MAC)
 inline constexpr char kGlicUseAltOSIcon[] = "glic.use_alt_os_icon";

@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <utility>
 
 #include "base/base64.h"
 #include "base/containers/flat_map.h"
@@ -449,9 +450,10 @@ class TargetHandler::ResponseThrottle : public TargetHandler::Throttle {
 class TargetHandler::RequestThrottle : public TargetHandler::Throttle {
  public:
   RequestThrottle(base::WeakPtr<protocol::TargetHandler> target_handler,
+                  TargetAutoAttacher* auto_attacher,
                   NavigationThrottleRegistry& registry,
                   DevToolsAgentHost* throttled_agent_host)
-      : Throttle(target_handler, target_handler->auto_attacher_, registry) {
+      : Throttle(target_handler, auto_attacher, registry) {
     SetThrottledAgentHost(throttled_agent_host);
   }
   ~RequestThrottle() override = default;
@@ -546,9 +548,21 @@ class TargetHandler::Session : public DevToolsAgentHostClient {
       agent_host_->DetachClient(this);
     }
     handler_->auto_attached_sessions_.erase(agent_host_.get());
+    handler_->UpdateAgentHostObserver();
     devtools_session_ = nullptr;
     agent_host_ = nullptr;
+    // Resume throttles only after removing `this` from `attached_sessions_`,
+    // because resuming a navigation can re-entrantly detach sessions.
+    // `throttle` is owned by the navigation and stays valid until Clear();
+    // because `this` is already removed from `auto_attached_sessions_`,
+    // Throttle::CleanupPointers() will not touch this destroyed session.
+    Throttle* throttle = std::exchange(throttle_, nullptr);
+    scoped_refptr<DevToolsThrottleHandle> worker_throttle =
+        std::move(worker_throttle_);
     handler_->attached_sessions_.erase(id_);
+    if (throttle) {
+      throttle->Clear();
+    }
   }
 
   bool IsWaitingForDebuggerOnStart() const {
@@ -562,6 +576,7 @@ class TargetHandler::Session : public DevToolsAgentHostClient {
     }
   }
 
+  bool HasThrottle() const { return throttle_ != nullptr; }
   void SetThrottle(Throttle* throttle) { throttle_ = throttle; }
   void SetWorkerThrottle(
       scoped_refptr<DevToolsThrottleHandle> worker_throttle) {
@@ -648,6 +663,10 @@ class TargetHandler::Session : public DevToolsAgentHostClient {
 
   bool MayAttachToRenderFrameHost(RenderFrameHost* rfh) override {
     return GetRootClient()->MayAttachToRenderFrameHost(rfh);
+  }
+
+  bool MayAttachToWorker(DevToolsAgentHost* agent_host) override {
+    return GetRootClient()->MayAttachToWorker(agent_host);
   }
 
   bool MayAttachToURL(const GURL& url, bool is_webui) override {
@@ -798,6 +817,7 @@ Response TargetHandler::Disable() {
   SetDiscoverTargets(false, {});
   hidden_target_manager_.Clear();
   auto_attached_sessions_.clear();
+  UpdateAgentHostObserver();
   // Destroying a session may synchronously close attached targets which can
   // try to detach sibling sessions, so move the map aside before releasing.
   auto attached_sessions = std::move(attached_sessions_);
@@ -846,19 +866,26 @@ void TargetHandler::MaybeCreateAndAddNavigationThrottle(
   // If we got here for main frame, it must be either browser or tab target.
   // TODO(crbug.com/573156711): CHECK-exclusion: Convert to a CHECK once we are
   // confident it won't be triggered.
-  DCHECK(auto_attacher == auto_attacher_);
+  DCHECK(auto_attacher == auto_attacher_ ||
+         auto_attach_related_targets_.contains(auto_attacher));
   DevToolsAgentHost* host =
       RenderFrameDevToolsAgentHost::GetFor(frame_tree_node);
   TargetHandler::Session* waiting_session = FindWaitingSession(host);
   if (waiting_session) {
     // RFDTAHs created during auto-attach had no renderer allocated originally,
-    // and hence have messages paused, but with navigation we're supposed to
-    // have a live host, so we can send messages to renderer now.
-    CHECK(frame_tree_node->current_frame_host()->IsRenderFrameLive(),
-          base::NotFatalUntil::M159);
-    // Only resume sending messages to frame agents (i.e. skip for WebContents
-    // ones).
-    waiting_session->ResumeSendingMessagesToAgent();
+    // and hence have messages paused. When a live frame exists, resume sending
+    // messages to the renderer now. Unloaded tabs (such as restored or
+    // discarded tabs) may have no live renderer yet, so renderer-handled
+    // commands stay queued until a renderer attaches when the navigation
+    // commits; browser-handled commands (such as Network/Fetch overrides) still
+    // run immediately, and Runtime.runIfWaitingForDebugger immediately resumes
+    // the navigation throttle in the browser before being forwarded to the
+    // renderer for its response.
+    if (frame_tree_node->current_frame_host()->IsRenderFrameLive()) {
+      // Only resume sending messages to frame agents (i.e. skip for WebContents
+      // ones).
+      waiting_session->ResumeSendingMessagesToAgent();
+    }
   } else {
     // Currently, either RFDTAH or WCDTAH may be waiting for debugger (when
     // `waitForDebuggerOnStart` is honored for the Tab target, it is ignored
@@ -871,18 +898,30 @@ void TargetHandler::MaybeCreateAndAddNavigationThrottle(
       return;
     }
   }
-  // window.open() navigations are throttled on the renderer side and the main
-  // request will not be sent until runIfWaitingForDebugger is received from
-  // the client, so there is no need to throttle the navigation in the
-  // browser.
+  // Each waiting session tracks only one RequestThrottle. Both the browser and
+  // tab auto-attachers can call into the same TargetHandler for one navigation
+  // (e.g. via Target.autoAttachRelated), and a tab session can also see
+  // concurrent main-frame navigations (e.g. a prerender). Skip adding a second
+  // throttle so the first one is not overwritten and left permanently paused.
+  if (waiting_session->HasThrottle()) {
+    return;
+  }
+  // Initial window.open() navigations are throttled on the renderer side and
+  // the main request will not be sent until runIfWaitingForDebugger is received
+  // from the client, so there is no need to throttle the navigation in the
+  // browser. Browser-initiated navigations or subsequent navigations (such as
+  // reloading a discarded popup tab) have no renderer-side request pause and
+  // must be throttled here.
   //
   // New window navigations (such as ctrl+click) should be throttled before
   // the main request is sent to apply user agent and other overrides.
-  if (frame_tree_node->opener()) {
+  if (frame_tree_node->opener() &&
+      frame_tree_node->is_on_initial_empty_document() &&
+      navigation_handle->IsRendererInitiated()) {
     return;
   }
   registry.AddThrottle(std::make_unique<RequestThrottle>(
-      weak_factory_.GetWeakPtr(), registry, host));
+      weak_factory_.GetWeakPtr(), auto_attacher, registry, host));
 }
 
 TargetHandler::Session* TargetHandler::FindWaitingSession(
@@ -901,7 +940,7 @@ TargetHandler::Session* TargetHandler::FindWaitingSession(
 }
 
 void TargetHandler::ClearThrottles() {
-  base::flat_set<raw_ptr<Throttle, CtnExperimental>> copy(throttles_);
+  base::flat_set<raw_ptr<Throttle>> copy(throttles_);
   for (Throttle* throttle : copy) {
     throttle->Clear();
   }
@@ -935,11 +974,25 @@ void TargetHandler::SetAutoAttachInternal(bool auto_attach,
   }
 }
 
+bool TargetHandler::HasAutoAttachedTab() const {
+  for (const auto& entry : auto_attached_sessions_) {
+    if (entry.first->GetType() == DevToolsAgentHost::kTypeTab) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void TargetHandler::UpdateAgentHostObserver() {
-  if (discover() == observing_agent_hosts_) {
+  // Observe agent hosts during target discovery, and also while a tab target
+  // is auto-attached. A tab target does not have an auto-attacher event for
+  // changes of its target info (for example, of the "unloaded" subtype), so
+  // the observer is the only source of these events.
+  const bool should_observe = discover() || HasAutoAttachedTab();
+  if (should_observe == observing_agent_hosts_) {
     return;
   }
-  observing_agent_hosts_ = discover();
+  observing_agent_hosts_ = should_observe;
   if (observing_agent_hosts_) {
     DevToolsAgentHost::AddObserver(this);
   } else {
@@ -970,6 +1023,7 @@ bool TargetHandler::AutoAttach(TargetAutoAttacher* source,
   Session* session = attached_sessions_[*session_id].get();
   session->auto_attacher_id_ = reinterpret_cast<uintptr_t>(source);
   auto_attached_sessions_[host] = session;
+  UpdateAgentHostObserver();
   return true;
 }
 
@@ -1119,7 +1173,15 @@ Response TargetHandler::SetDiscoverTargets(
     return Response::Success();
   }
   UpdateAgentHostObserver();
-  if (!TargetHandler::discover()) {
+  if (TargetHandler::discover()) {
+    // The handler can already observe agent hosts, while a tab target is
+    // auto-attached. Then UpdateAgentHostObserver() does not call
+    // AddObserver(), which reports the existing hosts. `reported_hosts_`
+    // prevents duplicate events.
+    for (const auto& target : DevToolsAgentHost::GetOrCreateAll()) {
+      DevToolsAgentHostCreated(target.get());
+    }
+  } else {
     reported_hosts_.clear();
   }
   return Response::Success();
@@ -1306,6 +1368,21 @@ Response TargetHandler::ActivateTarget(const std::string& target_id) {
   return Response::Success();
 }
 
+Response TargetHandler::LoadTarget(const std::string& target_id) {
+  if (access_mode_ == AccessMode::kAutoAttachOnly) {
+    return Response::ServerError(kNotAllowedError);
+  }
+  scoped_refptr<DevToolsAgentHostImpl> agent_host =
+      DevToolsAgentHostImpl::GetForId(target_id);
+  if (!agent_host) {
+    return Response::InvalidParams(kTargetNotFound);
+  }
+  if (!agent_host->Load()) {
+    return Response::InvalidParams("Specified target doesn't support loading");
+  }
+  return Response::Success();
+}
+
 Response TargetHandler::CloseTarget(const std::string& target_id,
                                     bool* out_success) {
   scoped_refptr<DevToolsAgentHost> agent_host =
@@ -1404,6 +1481,11 @@ Response TargetHandler::CreateTarget(
         "Navigating to a URL with a privileged scheme is not allowed");
   }
 
+  if (access_mode_ != AccessMode::kBrowser && browser_context_id.has_value()) {
+    return Response::InvalidParams(
+        "browserContextId is only allowed for Browser target");
+  }
+
   if (hidden.value_or(false)) {
     // Hidden target can be created only when remote debugging is enabled.
     DevToolsManagerDelegate* delegate =
@@ -1429,10 +1511,22 @@ Response TargetHandler::CreateTarget(
     }
 
     BrowserContext* browser_context = nullptr;
-    Response response = BrowserHandler::FindBrowserContext(browser_context_id,
-                                                           &browser_context);
-    if (!response.IsSuccess()) {
-      return response;
+    if (access_mode_ != AccessMode::kBrowser) {
+      // Non-browser targets must only create hidden targets in their own
+      // browser context; never fall back to the default browser context.
+      DevToolsAgentHost* const agent_host =
+          session() ? session()->GetAgentHost() : nullptr;
+      browser_context = agent_host ? agent_host->GetBrowserContext() : nullptr;
+      if (!browser_context) {
+        return Response::ServerError(
+            "Failed to find browser context for target");
+      }
+    } else {
+      Response response = BrowserHandler::FindBrowserContext(browser_context_id,
+                                                             &browser_context);
+      if (!response.IsSuccess()) {
+        return response;
+      }
     }
 
     *out_target_id =
@@ -1475,14 +1569,12 @@ Response TargetHandler::GetTargets(
   *target_infos = std::make_unique<protocol::Array<Target::TargetInfo>>();
   for (const auto& host : DevToolsAgentHost::GetOrCreateAll()) {
     if (effective_filter->Match(*host)) {
-#if !BUILDFLAG(IS_ANDROID)
       // Do not return initial WebUI as the DevTools targets.
       // TODO(crbug.com/444358999): consider adding this into the `filter` when
       // we really need to get the initial WebUI target.
       if (GetContentClient()->browser()->IsInitialWebUIURL(host->GetURL())) {
         continue;
       }
-#endif  //  !BUILDFLAG(IS_ANDROID)
       (*target_infos)->emplace_back(BuildTargetInfo(host.get()));
     }
   }
@@ -1496,8 +1588,12 @@ bool TargetHandler::ShouldForceDevToolsAgentHostCreation() {
 }
 
 void TargetHandler::DevToolsAgentHostCreated(DevToolsAgentHost* host) {
-  CHECK(discover(), base::NotFatalUntil::M159);
   CHECK(host, base::NotFatalUntil::M159);
+  // The handler also observes agent hosts while a tab target is auto-attached.
+  // Report new targets only during target discovery.
+  if (!discover()) {
+    return;
+  }
   if (!discover_target_filter_->Match(*host)) {
     return;
   }
@@ -1510,6 +1606,12 @@ void TargetHandler::DevToolsAgentHostCreated(DevToolsAgentHost* host) {
 }
 
 void TargetHandler::DevToolsAgentHostNavigated(DevToolsAgentHost* host) {
+  // Without target discovery, the handler observes agent hosts only for
+  // auto-attached tab targets. Other auto-attached targets get
+  // Target.targetInfoChanged from their auto-attacher.
+  if (!discover() && host->GetType() != DevToolsAgentHost::kTypeTab) {
+    return;
+  }
   TargetInfoChanged(host);
 }
 
@@ -1522,10 +1624,16 @@ void TargetHandler::DevToolsAgentHostDestroyed(DevToolsAgentHost* host) {
 }
 
 void TargetHandler::DevToolsAgentHostAttached(DevToolsAgentHost* host) {
+  if (!discover()) {
+    return;
+  }
   TargetInfoChanged(host);
 }
 
 void TargetHandler::DevToolsAgentHostDetached(DevToolsAgentHost* host) {
+  if (!discover()) {
+    return;
+  }
   TargetInfoChanged(host);
 }
 

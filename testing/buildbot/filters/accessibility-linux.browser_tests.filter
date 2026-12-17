@@ -22,10 +22,6 @@
 # Flaky on multiple bots for all OSes: crbug.com/40947143
 -All/NetworkRequestMetricsBrowserTest.CancelDuringBody/2
 
-# Flaky on Linux: crbug.com/483413085
--All/PDFExtensionJSSaveToDriveTest.SaveToDrive/0
--All/PDFExtensionJSSaveToDriveTest.SaveToDriveBubble/0
-
 # Flaky on Linux: crbug.com/483542948
 -AutocompleteTest.SubmitSimpleValue_Disabled_DoesNotSave
 
@@ -42,8 +38,8 @@
 # Recently starting failing on Linux: crbug.com/483514148
 -BrowsingDataRemoverBrowserTest.StorageRemovedFromDisk
 
-# Hits DCHECK(GetAXTreeID().token()) on Linux accessibility: crbug.com/526541651
--ChromeMimeHandlerViewTest.EmbeddedDataUrlLong/MPArch
+# Hits DCHECK(GetAXTreeID().token()) on Linux accessibility: crbug.com/526541651, crbug.com/575338494
+-ChromeMimeHandlerViewTest.EmbeddedDataUrlLong/*
 
 # Flaky on multiple bots: crbug.com/479257786, crbug.com/487147580
 -ContextualTasksBrowserTest.App
@@ -185,10 +181,6 @@
 # Flaky on Linux: crbug.com/483092912
 -TabRestoreTest.RestoreGroupWithUnloadHandlerRejected
 
-# Flaky on most bots: crbug.com/483855026
--TabSearchTest.Item
--TabSearchTest.Item__TabSearchItemTest_CloseButtonPresence
-
 # Flaky on Linux: crbug.com/483903191
 -TranslateBubbleViewBrowserTest.OpeningFindBarClosesTranslateBubble
 
@@ -225,8 +217,6 @@
 # is some other AXMode during the test, which will not be the case when
 # --force-renderer-accessibility is used.
 -AccessibilityLabelsBrowserTest.NotEnabledWithoutScreenReader
--All/PdfOcrControllerBrowserTest.NotEnabledWithoutScreenReader/0
--AXMainNodeAnnotatorControllerBrowserTest.NotEnabledWithoutScreenReader
 -DownloadToolbarUIControllerBrowserTest.AutoCloseDelayDefaultAndAccessibility
 -PersistentBackground/AutomationApiTestWithContextType.ImageLabels/0
 -PersistentBackground/AutomationApiTestWithContextType.TestRendererAccessibilityEnabled/0

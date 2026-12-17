@@ -23,6 +23,7 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browserservices.TrustedWebActivityClient;
 import org.chromium.chrome.browser.browserservices.intents.WebappConstants;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tabmodel.AsyncTabCreationParams;
@@ -61,10 +62,10 @@ public class ServiceTabLauncher {
             "org.chromium.chrome.browser.ServiceTabLauncher.LAUNCH_REQUEST_ID";
 
     /**
-     * Launches the browser activity and launches a tab for |url|.
+     * Launches the browser activity and launches a tab for {@code url}.
      *
      * @param requestId Id of the request for launching this tab.
-     * @param incognito Whether the tab should be launched in incognito mode.
+     * @param profile The profile in which the tab should be launched.
      * @param url The URL which should be launched in a tab.
      * @param disposition The disposition requested by the navigation source.
      * @param referrerUrl URL of the referrer which is opening the page.
@@ -77,7 +78,7 @@ public class ServiceTabLauncher {
     @CalledByNative
     public static void launchTab(
             int requestId,
-            boolean incognito,
+            @JniType("Profile*") Profile profile,
             @JniType("GURL") GURL url,
             int disposition,
             @JniType("std::string") String referrerUrl,
@@ -86,6 +87,15 @@ public class ServiceTabLauncher {
             @Nullable ResourceRequestBody postData,
             @JniType("std::optional<url::Origin>") @Nullable Origin initiatorOrigin,
             boolean isRendererInitiated) {
+        // Non-primary off-the-record profiles (such as Ephemeral or Incognito Custom Tabs) are
+        // isolated to their hosting activity and must not launch tabs in the primary Incognito
+        // profile.
+        if (profile.isOffTheRecord() && !profile.isPrimaryOtrProfile()) {
+            PostTask.postTask(
+                    TaskTraits.UI_DEFAULT, () -> onWebContentsForRequestAvailable(requestId, null));
+            return;
+        }
+
         // Open popup window in custom tab.
         // Note that this is used by PaymentRequestEvent.openWindow().
         // PaymentRequestService.openPaymentHandlerWindow() internally validates that the URL's
@@ -103,11 +113,13 @@ public class ServiceTabLauncher {
             return;
         }
 
-        boolean canLaunchInApp = canLaunchInApp(isRendererInitiated, initiatorOrigin, url);
+        boolean canLaunchInApp =
+                canLaunchInApp(
+                        profile.isOffTheRecord(), isRendererInitiated, initiatorOrigin, url);
 
         dispatchLaunch(
                 requestId,
-                incognito,
+                profile.isOffTheRecord(),
                 url.getSpec(),
                 referrerUrl,
                 referrerPolicy,
@@ -120,13 +132,20 @@ public class ServiceTabLauncher {
 
     /**
      * Determines whether a navigation may be captured into an installed web app (WebAPK, TWA, or
-     * standalone window). Renderer-initiated navigations must be strictly same-origin with the
-     * target to prevent cross-origin service workers from bypassing navigation initiator tracking
-     * and SameSite cookie restrictions.
+     * standalone window). Off-the-record navigations must stay in an Incognito browser tab rather
+     * than escaping into a regular-profile web app, and renderer-initiated navigations must be
+     * strictly same-origin with the target to prevent cross-origin service workers from bypassing
+     * navigation initiator tracking and SameSite cookie restrictions.
      */
     @VisibleForTesting
     static boolean canLaunchInApp(
-            boolean isRendererInitiated, @Nullable Origin initiatorOrigin, GURL targetUrl) {
+            boolean incognito,
+            boolean isRendererInitiated,
+            @Nullable Origin initiatorOrigin,
+            GURL targetUrl) {
+        if (incognito) {
+            return false;
+        }
         if (!isRendererInitiated) {
             return true;
         }
@@ -204,7 +223,7 @@ public class ServiceTabLauncher {
                 resolveInfos);
     }
 
-    /** Launches WebappActivity or a tab for the |url|. */
+    /** Launches WebappActivity or a tab for the {@code url}. */
     private static void launchTabOrWebapp(
             int requestId,
             boolean incognito,
@@ -223,7 +242,8 @@ public class ServiceTabLauncher {
                 canLaunchInApp
                         ? WebappRegistry.getInstance().getWebappDataStorageForUrl(url)
                         : null;
-        ChromeAsyncTabLauncher chromeAsyncTabLauncher = new ChromeAsyncTabLauncher(incognito);
+        ChromeAsyncTabLauncher chromeAsyncTabLauncher =
+                new ChromeAsyncTabLauncher(incognito, /* activity= */ null);
 
         // Launch into a TrustedWebActivity if one exists for the URL.
         Context appContext = ContextUtils.getApplicationContext();
@@ -284,10 +304,10 @@ public class ServiceTabLauncher {
     }
 
     /**
-     * To be called by the activity when the WebContents for |requestId| has been created, or has
-     * been recycled from previous use. The |webContents| must not yet have started provisional
-     * load for the main frame.
-     * The |webContents| could be null if the request is failed.
+     * To be called by the activity when the WebContents for {@code requestId} has been created, or
+     * has been recycled from previous use. The {@code webContents} must not yet have started
+     * provisional load for the main frame. The {@code webContents} could be null if the request is
+     * failed.
      *
      * @param requestId Id of the tab launching request which has been fulfilled.
      * @param webContents The WebContents instance associated with this request.

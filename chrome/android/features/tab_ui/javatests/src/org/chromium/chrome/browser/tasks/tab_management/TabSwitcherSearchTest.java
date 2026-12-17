@@ -17,6 +17,7 @@ import androidx.test.filters.LargeTest;
 import androidx.test.filters.MediumTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -25,7 +26,6 @@ import org.junit.runner.RunWith;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.CommandLineFlags;
-import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features.DisableFeatures;
@@ -44,10 +44,8 @@ import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.Journeys;
-import org.chromium.chrome.test.transit.hub.NewTabGroupDialogFacility;
 import org.chromium.chrome.test.transit.hub.RegularTabSwitcherStation;
 import org.chromium.chrome.test.transit.hub.TabGroupDialogFacility;
-import org.chromium.chrome.test.transit.hub.TabSwitcherListEditorFacility;
 import org.chromium.chrome.test.transit.hub.TabSwitcherSearchStation;
 import org.chromium.chrome.test.transit.hub.TabSwitcherSearchStation.SuggestionFacility;
 import org.chromium.chrome.test.transit.ntp.RegularNewTabPageStation;
@@ -65,7 +63,7 @@ import java.util.concurrent.TimeoutException;
 /** Tests for search in the tab switcher. */
 @RunWith(ChromeJUnit4ClassRunner.class)
 @CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
-@DisableFeatures({ChromeFeatureList.ANDROID_THEME_MODULE})
+@DisableFeatures(ChromeFeatureList.ANDROID_DESKTOP_BOOKMARK_POPUP)
 @Batch(Batch.PER_CLASS)
 public class TabSwitcherSearchTest {
     private static final int SERVER_PORT = 13245;
@@ -85,9 +83,13 @@ public class TabSwitcherSearchTest {
                 mCtaTestRule.getEmbeddedTestServerRule().setServerPort(SERVER_PORT).getServer();
         mPage = mCtaTestRule.startOnBlankPage();
         mUserActionTester = new UserActionTester();
+    }
 
-        ChromeTabbedActivity cta = mCtaTestRule.getActivity();
-        CriteriaHelper.pollUiThread(cta.getTabModelSelector()::isTabStateInitialized);
+    @After
+    public void tearDown() {
+        if (mUserActionTester != null) {
+            mUserActionTester.tearDown();
+        }
     }
 
     @Test
@@ -108,7 +110,6 @@ public class TabSwitcherSearchTest {
 
     @Test
     @MediumTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // crbug.com/494245361
     public void testZeroPrefixSuggestions() {
         List<String> urlsToOpen =
                 List.of(
@@ -169,7 +170,6 @@ public class TabSwitcherSearchTest {
 
     @Test
     @MediumTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // crbug.com/494245361
     // Regression test for the currently selected tab being included/excluded randomly.
     public void testZeroPrefixSuggestions_IgnoresHiddenTabs() {
         ChromeTabbedActivity cta = mCtaTestRule.getActivity();
@@ -206,7 +206,6 @@ public class TabSwitcherSearchTest {
 
     @Test
     @LargeTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // crbug.com/494245361
     public void testZeroPrefixSuggestions_duplicateUrls() {
         List<String> urlsToOpen =
                 List.of(
@@ -223,7 +222,6 @@ public class TabSwitcherSearchTest {
 
     @Test
     @MediumTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // crbug.com/494245361
     public void testTypedSuggestions() {
         List<String> urlsToOpen = List.of("/chrome/test/data/android/navigate/one.html");
         mPage = Journeys.prepareRegularTabsWithWebPages(mPage, mTestServer.getURLs(urlsToOpen));
@@ -276,7 +274,6 @@ public class TabSwitcherSearchTest {
 
     @Test
     @MediumTest
-    @DisabledTest(message = "crbug.com/494245361")
     public void testTypedSuggestions_OpenSuggestionWithEnter() {
         List<String> urlsToOpen =
                 List.of(
@@ -340,7 +337,6 @@ public class TabSwitcherSearchTest {
 
     @Test
     @MediumTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // crbug.com/494245361
     public void testTypedSuggestions_OpenTabGroupSearchSuggestion() {
         String tabGroupTitle = "Test";
         Tab firstTab = mPage.loadedTabElement.value();
@@ -357,14 +353,7 @@ public class TabSwitcherSearchTest {
                 PageTransition.TYPED | PageTransition.FROM_ADDRESS_BAR,
                 secondTab);
         RegularTabSwitcherStation tabSwitcher = secondPage.openRegularTabSwitcher();
-        TabSwitcherListEditorFacility<RegularTabSwitcherStation> editor =
-                tabSwitcher.openAppMenu().clickSelectTabs();
-        editor = editor.addTabToSelection(0, firstTabId);
-        editor = editor.addTabToSelection(1, secondTabId);
-        NewTabGroupDialogFacility<RegularTabSwitcherStation> dialog =
-                editor.openAppMenuWithEditor().groupTabs();
-        dialog = dialog.inputName(tabGroupTitle);
-        dialog.pressDone();
+        Journeys.mergeTabsToNewGroup(tabSwitcher, List.of(firstTab, secondTab), tabGroupTitle);
 
         TabSwitcherSearchStation tabSwitcherSearchStation = tabSwitcher.openTabSwitcherSearch();
         tabSwitcherSearchStation.typeInOmnibox("test");
@@ -387,7 +376,6 @@ public class TabSwitcherSearchTest {
 
     @Test
     @MediumTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // crbug.com/494245361
     public void testTypedSuggestions_OpenTabGroupSearchSuggestionByURLMatch() {
         String tabGroupTitle = "Test";
         Tab firstTab = mPage.loadedTabElement.value();
@@ -404,14 +392,7 @@ public class TabSwitcherSearchTest {
                 PageTransition.TYPED | PageTransition.FROM_ADDRESS_BAR,
                 secondTab);
         RegularTabSwitcherStation tabSwitcher = secondPage.openRegularTabSwitcher();
-        TabSwitcherListEditorFacility<RegularTabSwitcherStation> editor =
-                tabSwitcher.openAppMenu().clickSelectTabs();
-        editor = editor.addTabToSelection(0, firstTabId);
-        editor = editor.addTabToSelection(1, secondTabId);
-        NewTabGroupDialogFacility<RegularTabSwitcherStation> dialog =
-                editor.openAppMenuWithEditor().groupTabs();
-        dialog = dialog.inputName(tabGroupTitle);
-        dialog.pressDone();
+        Journeys.mergeTabsToNewGroup(tabSwitcher, List.of(firstTab, secondTab), tabGroupTitle);
 
         TabSwitcherSearchStation tabSwitcherSearchStation = tabSwitcher.openTabSwitcherSearch();
         tabSwitcherSearchStation.typeInOmnibox("navigate");
@@ -434,7 +415,6 @@ public class TabSwitcherSearchTest {
 
     @Test
     @MediumTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // crbug.com/494245361
     public void testTypedSuggestionsFromTabGroupsPane_OpenTabGroupSearchSuggestion() {
         String tabGroupTitle = "Test";
         Tab firstTab = mPage.loadedTabElement.value();
@@ -451,14 +431,7 @@ public class TabSwitcherSearchTest {
                 PageTransition.TYPED | PageTransition.FROM_ADDRESS_BAR,
                 secondTab);
         RegularTabSwitcherStation tabSwitcher = secondPage.openRegularTabSwitcher();
-        TabSwitcherListEditorFacility<RegularTabSwitcherStation> editor =
-                tabSwitcher.openAppMenu().clickSelectTabs();
-        editor = editor.addTabToSelection(0, firstTabId);
-        editor = editor.addTabToSelection(1, secondTabId);
-        NewTabGroupDialogFacility<RegularTabSwitcherStation> dialog =
-                editor.openAppMenuWithEditor().groupTabs();
-        dialog = dialog.inputName(tabGroupTitle);
-        dialog.pressDone();
+        Journeys.mergeTabsToNewGroup(tabSwitcher, List.of(firstTab, secondTab), tabGroupTitle);
 
         TabSwitcherSearchStation tabSwitcherSearchStation =
                 tabSwitcher.selectTabGroupsPane().openTabGroupsPaneSearch();
@@ -500,7 +473,6 @@ public class TabSwitcherSearchTest {
     @MediumTest
     @RequiresRestart("Adding the bookmark affects suggestions in subsequent tests")
     // TODO(crbug.com/394401323): Add some PT station for searching bookmarks.
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // crbug.com/494245361
     public void testBookmarkSuggestions() {
         WebPageStation openPage =
                 mPage.openNewTabFast()
@@ -526,7 +498,6 @@ public class TabSwitcherSearchTest {
 
     @Test
     @MediumTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // crbug.com/494245361
     // TODO(crbug.com/394401463): Add some PT station for searching history.
     public void testHistorySuggestions() throws TimeoutException {
         TabSwitcherSearchStation tabSwitcherSearchStation =
@@ -573,6 +544,7 @@ public class TabSwitcherSearchTest {
                 });
         runOnUiThreadBlocking(() -> historyBridge.queryHistory("one.html"));
         helper.waitForNext();
+        runOnUiThreadBlocking(historyBridge::destroy);
 
         tabSwitcherSearchStation.typeInOmnibox("One");
         tabSwitcherSearchStation.findSuggestion(

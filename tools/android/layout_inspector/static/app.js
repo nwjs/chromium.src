@@ -21,6 +21,7 @@ class MainElements {
     this.divScreenshot = getById('div-screenshot');
     this.divScreenshotInfo = getById('div-screenshot-info');
     this.divViewTree = getById('div-view-tree');
+    this.selUnitPreference = getById('sel-unit-preference');
     this.selZoom = getById('sel-zoom');
   }
 }
@@ -104,11 +105,13 @@ class MainController {
 
     this.screenshotCtrl = new ScreenshotController(
         this.model, this.el.divScreenshot, this.el.divScreenshotInfo, {
+          onHover: (index) => this.handleHover(index),
           onResize: () => this.vis.updateZoomFitLabel(),
         });
 
     this.treeCtrl = new TreeController(this.model, this.el.divViewTree, {
       onHover: (index) => this.handleHover(index),
+      onToggleSelection: (index) => this.handleSelectionToggle(index),
     });
   }
 
@@ -117,6 +120,18 @@ class MainController {
     this.screenshotCtrl.clear();
     this.treeCtrl.clear();
     this.vis.clear();
+  }
+
+  // Event Handlers - Screenshot / View Tree Interaction.
+  handleSelectionToggle(index) {
+    if (index == null) return;
+
+    if (this.model.engaged.sels.has(index)) {
+      this.model.engaged.sels.remove(index);
+    } else {
+      this.model.engaged.sels.add(index);
+    }
+    this.treeCtrl.updateAllSelections();
   }
 
   // Event Handlers - File Operations / Markup.
@@ -155,12 +170,17 @@ class MainController {
     if (this.model.engaged.hover === index) return;
 
     this.model.engaged.hover = index;
+    this.screenshotCtrl.setHover(index);
     this.treeCtrl.setHover(index);
     this.vis.updateViewInfo();
   }
 
   bindAll() {
     this.el.btnLoad.addEventListener('click', () => this.handleLoad());
+    this.el.selUnitPreference.addEventListener('change', (e) => {
+      this.model.visOpts.lengthUnit = e.target.value;
+      this.screenshotCtrl.updateAllHighlights();
+    });
     this.el.selZoom.addEventListener('change', (e) => {
       this.model.visOpts.setZoomIndex(parseInt(e.target.value, 10));
       this.screenshotCtrl.updateZoom();
@@ -183,7 +203,9 @@ class MainController {
   }
 
   init() {
+    SvgMarkupTheme.injectGlobalCss();
     this.vis.populateZoomOptions();
+    this.model.visOpts.lengthUnit = this.el.selUnitPreference.value;
     this.bindAll();
     this.el.btnLoad.focus();
   }

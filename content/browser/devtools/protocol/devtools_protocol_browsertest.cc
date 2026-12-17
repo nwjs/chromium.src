@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 
+#include <array>
 #include <cstddef>
 #include <map>
 #include <memory>
@@ -26,6 +27,7 @@
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
+#include "base/no_destructor.h"
 #include "base/run_loop.h"
 #include "base/strings/safe_sprintf.h"
 #include "base/strings/string_number_conversions.h"
@@ -38,6 +40,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/test/values_test_util.h"
+#include "base/thread_annotations.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "components/download/public/common/download_file_factory.h"
@@ -49,12 +52,14 @@
 #include "content/browser/devtools/protocol/devtools_download_manager_delegate.h"
 #include "content/browser/devtools/protocol/devtools_protocol_test_support.h"
 #include "content/browser/devtools/protocol/system_info.h"
+#include "content/browser/devtools/protocol/tracing_handler.h"
 #include "content/browser/devtools/render_frame_devtools_agent_host.h"
 #include "content/browser/download/download_manager_impl.h"
 #include "content/browser/host_zoom_map_impl.h"
 #include "content/browser/preloading/preloading_decider.h"
 #include "content/browser/preloading/prerender/prerender_features.h"
 #include "content/browser/preloading/prerender/prerender_final_status.h"
+#include "content/browser/renderer_host/navigation_controller_impl.h"
 #include "content/browser/renderer_host/navigator.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
 #include "content/browser/renderer_host/render_widget_host_view_base.h"
@@ -63,6 +68,7 @@
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/common/features.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/devtools_agent_host_client.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/javascript_dialog_manager.h"
 #include "content/public/browser/navigation_controller.h"
@@ -72,7 +78,9 @@
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/browser/ssl_status.h"
+#include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/tracing_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_switches.h"
@@ -88,6 +96,7 @@
 #include "content/public/test/slow_download_http_response.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/test_utils.h"
+#include "content/public/test/web_transport_simple_test_server.h"
 #include "content/shell/browser/shell.h"
 #include "content/shell/browser/shell_browser_context.h"
 #include "content/shell/browser/shell_content_browser_client.h"
@@ -100,6 +109,7 @@
 #include "net/dns/mock_host_resolver.h"
 #include "net/dns/public/secure_dns_mode.h"
 #include "net/dns/public/util.h"
+#include "net/test/embedded_test_server/controllable_http_response.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/install_default_websocket_handlers.h"
 #include "net/test/ssl_test_util.h"
@@ -119,6 +129,9 @@
 #include "third_party/inspector_protocol/crdtp/cbor.h"
 #include "third_party/inspector_protocol/crdtp/dispatch.h"
 #include "third_party/inspector_protocol/crdtp/json.h"
+#include "third_party/perfetto/include/perfetto/tracing/data_source.h"
+#include "third_party/perfetto/protos/perfetto/trace/test_event.pbzero.h"
+#include "third_party/perfetto/protos/perfetto/trace/trace_packet.pbzero.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "third_party/zlib/google/compression_utils.h"
@@ -136,6 +149,10 @@
 #include "base/task/deferred_sequenced_task_runner.h"
 #include "base/tracing/perfetto_task_runner.h"
 #include "services/tracing/perfetto/system_test_utils.h"
+#endif
+
+#if BUILDFLAG(ENABLE_LIBAOM) && !BUILDFLAG(IS_ANDROID)
+#include "content/public/browser/service_process_host.h"
 #endif
 
 #define EXPECT_SIZE_EQ(expected, actual)               \
@@ -550,6 +567,57 @@ IN_PROC_BROWSER_TEST_F(SyntheticMouseEventTest, MouseEventCoordinates) {
   ASSERT_EQ("mousedown,15,15", GetMouseDownLog());
 }
 
+// A drag started with Input.dispatchMouseEvent and never released must not
+// leave the page ignoring the user's input (https://crbug.com/42323681).
+IN_PROC_BROWSER_TEST_F(SyntheticMouseEventTest,
+                       UserMouseDownCancelsUnreleasedDrag) {
+  NavigateToURLBlockUntilNavigationsComplete(shell(), GURL("about:blank"), 1);
+  Attach();
+  ASSERT_TRUE(content::ExecJs(
+      shell()->web_contents(),
+      "document.body.style.margin = '0';"
+      "document.body.innerHTML = '<div id=source draggable=true "
+      "style=\"width:100px;height:100px\">drag</div>';"
+      "dragStarted = new Promise(r => source.addEventListener('dragstart', "
+      "r, {once: true}));"
+      "dragEnded = new Promise(r => source.addEventListener('dragend', "
+      "r, {once: true}));"
+      "void 0;"));
+
+  auto send_mouse_event = [&](const std::string& type, int x, int y,
+                              int buttons) {
+    base::DictValue params;
+    params.Set("type", type);
+    params.Set("x", x);
+    params.Set("y", y);
+    params.Set("button", "left");
+    params.Set("buttons", buttons);
+    params.Set("clickCount", 1);
+    SendCommandSync("Input.dispatchMouseEvent", std::move(params));
+  };
+  send_mouse_event("mouseMoved", 50, 50, 0);
+  send_mouse_event("mousePressed", 50, 50, 1);
+  send_mouse_event("mouseMoved", 60, 60, 1);
+  send_mouse_event("mouseMoved", 150, 150, 1);
+  ASSERT_EQ(true, content::EvalJs(shell()->web_contents(),
+                                  "dragStarted.then(() => true)"));
+
+  // A user click (not from CDP) cancels the drag.
+  content::SimulateMouseClickAt(shell()->web_contents(), 0,
+                                blink::WebMouseEvent::Button::kLeft,
+                                gfx::Point(150, 150));
+  EXPECT_EQ(true, content::EvalJs(shell()->web_contents(),
+                                  "dragEnded.then(() => true)"));
+
+  // The page handles user input again.
+  InitMouseDownLog();
+  content::SimulateMouseClickAt(shell()->web_contents(), 0,
+                                blink::WebMouseEvent::Button::kLeft,
+                                gfx::Point(150, 150));
+  EXPECT_TRUE(
+      base::test::RunUntil([&]() { return !GetMouseDownLog().empty(); }));
+}
+
 IN_PROC_BROWSER_TEST_F(SyntheticMouseEventTest, MouseEventCoordinatesWithZoom) {
   ASSERT_TRUE(embedded_test_server()->Start());
   GURL test_url = embedded_test_server()->GetURL("/devtools/zoom.html");
@@ -890,9 +958,138 @@ class CaptureScreenshotTest : public DevToolsProtocolTest {
     SendCommandSync("Emulation.clearDeviceMetricsOverride");
   }
 
+#if BUILDFLAG(ENABLE_LIBAOM)
+  protocol::TracingHandler* GetTracingHandler() {
+    auto handlers = protocol::TracingHandler::ForAgentHost(
+        static_cast<DevToolsAgentHostImpl*>(agent_host_.get()));
+    return handlers.empty() ? nullptr : handlers[0];
+  }
+
+  void RepaintUntilVideoFrameSize(
+      base::FunctionRef<bool(const gfx::Size&)> predicate) {
+    protocol::TracingHandler* handler = GetTracingHandler();
+    ASSERT_TRUE(handler);
+    RenderFrameSubmissionObserver observer(shell()->web_contents());
+    while (!predicate(handler->last_video_frame_size_for_testing())) {
+      ++repaint_color_step_;
+      observer.SetWaitForNextFrame();
+      ASSERT_TRUE(content::ExecJs(
+          shell()->web_contents(),
+          base::StringPrintf(
+              "document.body.style.backgroundColor = 'rgb(%d, %d, %d)';",
+              (repaint_color_step_ * 37) % 256,
+              (repaint_color_step_ * 73) % 256,
+              (repaint_color_step_ * 109) % 256)));
+      observer.WaitForNextFrameSubmission();
+      ForceNewCompositorFrameFromBrowser(shell()->web_contents());
+      WaitForBrowserCompositorFramePresented(shell()->web_contents());
+      if (!predicate(handler->last_video_frame_size_for_testing())) {
+        base::RunLoop loop;
+        base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+            FROM_HERE, loop.QuitClosure(), base::Milliseconds(15));
+        loop.Run();
+      }
+    }
+  }
+
+  void TriggerRepaintsForTracing() {
+    constexpr auto kColors = std::to_array<std::string_view>(
+        {"#654321", "#abcdef", "#fedcba", "#112233"});
+    RenderFrameSubmissionObserver observer(shell()->web_contents());
+    for (std::string_view color : kColors) {
+      observer.SetWaitForNextFrame();
+      ASSERT_TRUE(content::ExecJs(
+          shell()->web_contents(),
+          base::StringPrintf("document.body.style.backgroundColor = '%.*s';",
+                             static_cast<int>(color.size()), color.data())));
+      observer.WaitForNextFrameSubmission();
+      ForceNewCompositorFrameFromBrowser(shell()->web_contents());
+      WaitForBrowserCompositorFramePresented(shell()->web_contents());
+    }
+  }
+
+  void VerifyVideoScreenshotEvents(
+      const std::vector<base::DictValue>& screenshot_events,
+      size_t min_key_frames = 1) {
+    ASSERT_GE(screenshot_events.size(), 2u)
+        << "Expected >= 2 video screenshot events, got "
+        << screenshot_events.size();
+
+    double last_display_time = 0.0;
+    size_t key_frame_count = 0;
+    for (size_t i = 0; i < screenshot_events.size(); ++i) {
+      const base::DictValue* args = screenshot_events[i].FindDict("args");
+      ASSERT_TRUE(args) << "Event " << i << " missing args";
+
+      const std::string* av1_chunk = args->FindString("av1_chunk");
+      ASSERT_TRUE(av1_chunk) << "Event " << i << " missing av1_chunk";
+      std::string decoded_chunk;
+      EXPECT_TRUE(base::Base64Decode(*av1_chunk, &decoded_chunk))
+          << "Event " << i << " av1_chunk is not valid base64";
+      EXPECT_FALSE(decoded_chunk.empty());
+
+      std::optional<bool> key_frame = args->FindBool("key_frame");
+      ASSERT_NE(key_frame, std::nullopt)
+          << "Event " << i << " missing key_frame";
+      if (i == 0) {
+        EXPECT_TRUE(*key_frame);
+      }
+      if (*key_frame) {
+        ++key_frame_count;
+      }
+
+      std::optional<double> display_time =
+          args->FindDouble("expected_display_time");
+      ASSERT_NE(display_time, std::nullopt)
+          << "Event " << i << " missing expected_display_time";
+      EXPECT_GT(*display_time, 0.0);
+      EXPECT_GE(*display_time, last_display_time);
+      last_display_time = *display_time;
+
+      EXPECT_NE(args->FindDouble("frame_sequence"), std::nullopt);
+      EXPECT_NE(args->FindDouble("source_id"), std::nullopt);
+    }
+    EXPECT_GE(key_frame_count, min_key_frames)
+        << "Expected >= " << min_key_frames << " keyframes, got "
+        << key_frame_count;
+  }
+
+  void CollectScreenshotEvents(
+      std::vector<base::DictValue>* video_events,
+      std::vector<base::DictValue>* bitmap_events = nullptr) {
+    while (HasExistingNotification("Tracing.dataCollected")) {
+      base::DictValue notification =
+          WaitForNotification("Tracing.dataCollected", /*allow_existing=*/true);
+      const base::ListValue* value_list = notification.FindList("value");
+      if (!value_list) {
+        continue;
+      }
+      for (const auto& item : *value_list) {
+        const base::DictValue* dict = item.GetIfDict();
+        if (!dict) {
+          continue;
+        }
+        const std::string* name = dict->FindString("name");
+        const std::string* cat = dict->FindString("cat");
+        if (!name || *name != "Screenshot" || !cat) {
+          continue;
+        }
+        if (video_events &&
+            *cat == "disabled-by-default-devtools.video_screenshot") {
+          video_events->push_back(dict->Clone());
+        } else if (bitmap_events &&
+                   *cat == "disabled-by-default-devtools.screenshot") {
+          bitmap_events->push_back(dict->Clone());
+        }
+      }
+    }
+  }
+#endif  // BUILDFLAG(ENABLE_LIBAOM)
+
   bool IsTrusted() override { return is_trusted_; }
 
   bool is_trusted_ = true;
+  int repaint_color_step_ = 0;
 
  private:
 #if !BUILDFLAG(IS_ANDROID)
@@ -1049,7 +1246,7 @@ IN_PROC_BROWSER_TEST_F(
 class NoGPUCaptureScreenshotTest : public CaptureScreenshotTest {
   void SetUpCommandLine(base::CommandLine* command_line) override {
     CaptureScreenshotTest::SetUpCommandLine(command_line);
-    command_line->AppendSwitch(switches::kDisableGpuCompositing);
+    command_line->AppendSwitch(switches::kDisableGpu);
   }
 };
 
@@ -1740,6 +1937,133 @@ IN_PROC_BROWSER_TEST_F(CaptureScreenshotTest, StartStopScreenRecording) {
   const std::string* data = read_response->FindString("data");
   ASSERT_TRUE(data);
 }
+
+IN_PROC_BROWSER_TEST_F(CaptureScreenshotTest, TracingVideoScreenshots) {
+  shell()->LoadURL(
+      GURL("data:text/html,<body style='background:#123456;'></body>"));
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+  Attach();
+
+  base::DictValue start_params;
+  start_params.Set("categories",
+                   "-*,disabled-by-default-devtools.video_screenshot");
+  const base::DictValue* start_result =
+      SendCommandSync("Tracing.start", std::move(start_params));
+  ASSERT_TRUE(start_result);
+
+  // Repaint until at least one pre-resize frame is accepted for encoding.
+  RepaintUntilVideoFrameSize(
+      [](const gfx::Size& size) { return !size.IsEmpty(); });
+  const gfx::Size initial_size =
+      GetTracingHandler()->last_video_frame_size_for_testing();
+
+  // Resize viewport mid-trace and repaint until a frame at the new dimensions
+  // is accepted for encoding, triggering encoder flush + recreate (keyframe).
+  SetDeviceMetricsOverride(320, 240, 1.0f, false, std::nullopt);
+  RepaintUntilVideoFrameSize([&](const gfx::Size& size) {
+    return !size.IsEmpty() && size != initial_size;
+  });
+
+  // Stop tracing; verify that a second Tracing.end while the encoder flush is
+  // pending is rejected with "Tracing is already being stopped".
+  ASSERT_TRUE(SendCommandSync("Tracing.end"));
+  SendCommandSync("Tracing.end");
+  ASSERT_TRUE(error());
+  EXPECT_EQ(*error()->FindString("message"),
+            "Tracing is already being stopped");
+  WaitForNotification("Tracing.tracingComplete", /*allow_existing=*/true);
+
+  std::vector<base::DictValue> screenshot_events;
+  CollectScreenshotEvents(&screenshot_events);
+
+  VerifyVideoScreenshotEvents(screenshot_events, /*min_key_frames=*/2);
+}
+
+#if !BUILDFLAG(IS_ANDROID)
+// Sandboxed utility services on Android run under isolated UIDs, so
+// base::Process::Terminate() from the browser process fails with EPERM.
+IN_PROC_BROWSER_TEST_F(CaptureScreenshotTest,
+                       TracingVideoScreenshotsServiceCrash) {
+  class EncodingServiceLaunchObserver : public ServiceProcessHost::Observer {
+   public:
+    EncodingServiceLaunchObserver() { ServiceProcessHost::AddObserver(this); }
+    ~EncodingServiceLaunchObserver() override {
+      ServiceProcessHost::RemoveObserver(this);
+    }
+
+    void OnServiceProcessLaunched(const ServiceProcessInfo& info) override {
+      if (info.IsService<devtools_media_encoding_service::mojom::
+                             DevToolsMediaEncodingService>() &&
+          !process_.IsReady()) {
+        process_.SetValue(info.GetProcess().Duplicate());
+      }
+    }
+
+    base::Process WaitForProcess() { return process_.Take(); }
+
+   private:
+    base::test::TestFuture<base::Process> process_;
+  };
+
+  shell()->LoadURL(
+      GURL("data:text/html,<body style='background:#123456;'></body>"));
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+  Attach();
+
+  EncodingServiceLaunchObserver launch_observer;
+  base::DictValue start_params;
+  start_params.Set("categories",
+                   "-*,disabled-by-default-devtools.video_screenshot");
+  ASSERT_TRUE(SendCommandSync("Tracing.start", std::move(start_params)));
+  base::Process service_process = launch_observer.WaitForProcess();
+  ASSERT_TRUE(service_process.IsValid());
+  RepaintUntilVideoFrameSize(
+      [](const gfx::Size& size) { return !size.IsEmpty(); });
+
+  ASSERT_TRUE(service_process.Terminate(/*exit_code=*/1, /*wait=*/false));
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return !GetTracingHandler()->is_video_encoding_active_for_testing();
+  }));
+
+  ASSERT_TRUE(SendCommandSync("Tracing.end"));
+  WaitForNotification("Tracing.tracingComplete", /*allow_existing=*/true);
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+IN_PROC_BROWSER_TEST_F(CaptureScreenshotTest,
+                       TracingVideoScreenshotsConcurrentWithBitmap) {
+  shell()->LoadURL(
+      GURL("data:text/html,<body style='background:#123456;'></body>"));
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+  Attach();
+
+  base::DictValue start_params;
+  start_params.Set("categories",
+                   "-*,disabled-by-default-devtools.screenshot,"
+                   "disabled-by-default-devtools.video_screenshot");
+  const base::DictValue* start_result =
+      SendCommandSync("Tracing.start", std::move(start_params));
+  ASSERT_TRUE(start_result);
+
+  TriggerRepaintsForTracing();
+
+  SendCommandSync("Tracing.end");
+  WaitForNotification("Tracing.tracingComplete", /*allow_existing=*/true);
+
+  std::vector<base::DictValue> video_events;
+  std::vector<base::DictValue> bitmap_events;
+  CollectScreenshotEvents(&video_events, &bitmap_events);
+
+  VerifyVideoScreenshotEvents(video_events);
+  ASSERT_GE(bitmap_events.size(), 2u);
+  for (size_t i = 0; i < bitmap_events.size(); ++i) {
+    const base::DictValue* args = bitmap_events[i].FindDict("args");
+    ASSERT_TRUE(args) << "Bitmap event " << i << " missing args";
+    const std::string* snapshot = args->FindString("snapshot");
+    ASSERT_TRUE(snapshot);
+    EXPECT_FALSE(snapshot->empty());
+  }
+}
 #endif  // BUILDFLAG(ENABLE_LIBAOM)
 
 IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
@@ -1974,13 +2298,13 @@ IN_PROC_BROWSER_TEST_F(FlattenedDevToolsProtocolTest,
 
   // Simulate a message from the renderer that HAS the correct sessionId.
   std::string message_json =
-      "{\"method\":\"Test.test\",\"params\":{},\"sessionId\":\"" + session_id +
-      "\"}";
+      "{\"method\":\"Page.loadEventFired\",\"params\":{},\"sessionId\":\"" +
+      session_id + "\"}";
 
   ClearNotifications();
   DispatchProtocolNotification(host_impl, session_id, message_json, false);
 
-  WaitForNotification("Test.test", true);
+  WaitForNotification("Page.loadEventFired", true);
 }
 
 IN_PROC_BROWSER_TEST_F(FlattenedDevToolsProtocolTest,
@@ -2007,7 +2331,8 @@ IN_PROC_BROWSER_TEST_F(FlattenedDevToolsProtocolTest,
       static_cast<DevToolsAgentHostImpl*>(agent_host_.get());
 
   // Simulate a message from the renderer that MISSES the sessionId.
-  std::string message_json = "{\"method\":\"Test.test\",\"params\":{}}";
+  std::string message_json =
+      "{\"method\":\"Page.loadEventFired\",\"params\":{}}";
 
   DispatchProtocolNotification(host_impl, session_id, message_json, true);
 }
@@ -2037,7 +2362,8 @@ IN_PROC_BROWSER_TEST_F(FlattenedDevToolsProtocolTest,
 
   // Simulate a message from the renderer that has a WRONG sessionId.
   std::string message_json =
-      "{\"method\":\"Test.test\",\"params\":{},\"sessionId\":\"wrong_id\"}";
+      "{\"method\":\"Page.loadEventFired\",\"params\":{},\"sessionId\":"
+      "\"wrong_id\"}";
 
   DispatchProtocolNotification(host_impl, session_id, message_json, true);
 }
@@ -2055,7 +2381,8 @@ IN_PROC_BROWSER_TEST_F(FlattenedDevToolsProtocolTest,
 
   // Root session message with a sessionId should fail.
   std::string message_json =
-      "{\"method\":\"Test.test\",\"params\":{},\"sessionId\":\"12345\"}";
+      "{\"method\":\"Page.loadEventFired\",\"params\":{},\"sessionId\":"
+      "\"12345\"}";
 
   DispatchProtocolNotification(host_impl, "", message_json, true);
 }
@@ -2085,10 +2412,78 @@ IN_PROC_BROWSER_TEST_F(FlattenedDevToolsProtocolTest,
 
   // Simulate a message from the renderer that has a WRONG sessionId in CBOR.
   std::string message_json =
-      "{\"method\":\"Test.test\",\"params\":{},\"sessionId\":\"wrong_id\"}";
+      "{\"method\":\"Page.loadEventFired\",\"params\":{},\"sessionId\":"
+      "\"wrong_id\"}";
 
   DispatchProtocolNotification(host_impl, session_id, message_json, true,
                                /*use_cbor=*/true);
+}
+
+IN_PROC_BROWSER_TEST_F(FlattenedDevToolsProtocolTest,
+                       BrowserOnlyDomainValidationFails) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL test_url =
+      embedded_test_server()->GetURL("/devtools/page-with-oopif.html");
+  NavigateToURLBlockUntilNavigationsComplete(shell(), test_url, 1);
+  Attach();
+
+  // Root session, auto-attach OOPIF.
+  base::DictValue command_params;
+  command_params.Set("autoAttach", true);
+  command_params.Set("waitForDebuggerOnStart", false);
+  command_params.Set("flatten", true);
+  SendCommandSync("Target.setAutoAttach", std::move(command_params));
+
+  auto notification = WaitForNotification("Target.attachedToTarget", true);
+  const std::string* session_id_ptr = notification.FindString("sessionId");
+  ASSERT_TRUE(session_id_ptr);
+  std::string session_id = *session_id_ptr;
+
+  DevToolsAgentHostImpl* host_impl =
+      static_cast<DevToolsAgentHostImpl*>(agent_host_.get());
+
+  // Simulate a message from the renderer that has the correct sessionId but
+  // belongs to a domain that only the browser implements.
+  std::string message_json =
+      "{\"method\":\"Target.attachedToTarget\",\"params\":{},\"sessionId\":\"" +
+      session_id + "\"}";
+
+  ClearNotifications();
+  DispatchProtocolNotification(host_impl, session_id, message_json, true);
+  EXPECT_FALSE(HasExistingNotification("Target.attachedToTarget"));
+}
+
+IN_PROC_BROWSER_TEST_F(FlattenedDevToolsProtocolTest,
+                       FetchDomainValidationFails) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL test_url =
+      embedded_test_server()->GetURL("/devtools/page-with-oopif.html");
+  NavigateToURLBlockUntilNavigationsComplete(shell(), test_url, 1);
+  Attach();
+
+  // Root session, auto-attach OOPIF.
+  base::DictValue command_params;
+  command_params.Set("autoAttach", true);
+  command_params.Set("waitForDebuggerOnStart", false);
+  command_params.Set("flatten", true);
+  SendCommandSync("Target.setAutoAttach", std::move(command_params));
+
+  auto notification = WaitForNotification("Target.attachedToTarget", true);
+  const std::string* session_id_ptr = notification.FindString("sessionId");
+  ASSERT_TRUE(session_id_ptr);
+  std::string session_id = *session_id_ptr;
+
+  DevToolsAgentHostImpl* host_impl =
+      static_cast<DevToolsAgentHostImpl*>(agent_host_.get());
+
+  // Simulate a forged Fetch.requestPaused notification from the renderer.
+  std::string message_json =
+      "{\"method\":\"Fetch.requestPaused\",\"params\":{},\"sessionId\":\"" +
+      session_id + "\"}";
+
+  ClearNotifications();
+  DispatchProtocolNotification(host_impl, session_id, message_json, true);
+  EXPECT_FALSE(HasExistingNotification("Fetch.requestPaused"));
 }
 
 // TODO(crbug.com/440535492): Flaky on Win dbg. Re-enable this test.
@@ -3426,6 +3821,224 @@ IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, ReloadBlankPage) {
   Attach();
   SendCommandAsync("Page.reload");
   // Should not crash at this point.
+}
+
+// Tests the form repost dialog for Page.reload with `checkForRepost`.
+class PageReloadRepostTest : public DevToolsProtocolTest {
+ protected:
+  void SetUpOnMainThread() override {
+    DevToolsProtocolTest::SetUpOnMainThread();
+    // Browser tests disable the form repost dialog by default.
+    show_repost_dialog_.emplace();
+  }
+
+  void TearDownOnMainThread() override {
+    show_repost_dialog_.reset();
+    DevToolsProtocolTest::TearDownOnMainThread();
+  }
+
+  // WebContentsDelegate:
+  bool ShowRepostFormWarningDialog(WebContents* source) override {
+    ++repost_form_warning_count_;
+    return can_show_repost_form_warning_;
+  }
+
+  NavigationControllerImpl& controller() {
+    return static_cast<NavigationControllerImpl&>(
+        shell()->web_contents()->GetController());
+  }
+
+  ReloadType pending_reload() { return controller().pending_reload_; }
+
+  // Navigates the page with a POST request.
+  void SubmitPostForm() {
+    ASSERT_TRUE(embedded_test_server()->Start());
+    ASSERT_TRUE(
+        NavigateToURL(shell(), embedded_test_server()->GetURL("/title1.html")));
+    TestNavigationObserver observer(shell()->web_contents());
+    ASSERT_TRUE(ExecJs(
+        shell(), JsReplace("const form = document.createElement('form');"
+                           "form.method = 'POST';"
+                           "form.action = $1;"
+                           "document.body.appendChild(form);"
+                           "form.submit();",
+                           embedded_test_server()->GetURL("/title2.html"))));
+    observer.Wait();
+    ASSERT_TRUE(controller().GetLastCommittedEntry()->GetHasPostData());
+  }
+
+  // Attaches to the tab target and then to the frame target, as the DevTools
+  // UI does. Returns the session id of the frame target.
+  std::string AttachToTabTargetAndGetFrameSessionId() {
+    AttachToTabTarget(shell()->web_contents());
+    shell()->web_contents()->SetDelegate(this);
+
+    base::DictValue discover_params;
+    discover_params.Set("discover", true);
+    SendCommandSync("Target.setDiscoverTargets", std::move(discover_params));
+    std::string target_id;
+    while (target_id.empty()) {
+      base::DictValue created =
+          WaitForNotification("Target.targetCreated", true);
+      if (*created.FindStringByDottedPath("targetInfo.type") == "page") {
+        target_id = *created.FindStringByDottedPath("targetInfo.targetId");
+      }
+    }
+
+    base::DictValue attach_params;
+    attach_params.Set("targetId", target_id);
+    attach_params.Set("flatten", true);
+    const base::DictValue* result =
+        SendCommandSync("Target.attachToTarget", std::move(attach_params));
+    CHECK(result);
+    return *result->FindString("sessionId");
+  }
+
+  // Sends Page.reload with `checkForRepost` and with a script that sets
+  // `window.injected`. Does not wait for the response. The renderer runs the
+  // script only if the Page domain is enabled, thus this enables it first.
+  void SendReloadWithRepostCheck(const std::string& session_id = "") {
+    SendSessionCommand("Page.enable", base::DictValue(), session_id,
+                       /*wait=*/true);
+    responses_before_reload_ = received_responses_count();
+    base::DictValue params;
+    params.Set("checkForRepost", true);
+    params.Set("scriptToEvaluateOnLoad", "window.injected = true;");
+    SendSessionCommand("Page.reload", std::move(params), session_id,
+                       /*wait=*/false);
+  }
+
+  // Accepts the form repost dialog and waits for the reload and for the
+  // response to Page.reload.
+  void AcceptDialogAndWaitForReload() {
+    TestNavigationObserver observer(shell()->web_contents());
+    controller().ContinuePendingReload();
+    observer.Wait();
+    EXPECT_TRUE(observer.last_navigation_succeeded());
+    ASSERT_TRUE(base::test::RunUntil([&]() {
+      return received_responses_count() == responses_before_reload_ + 1;
+    }));
+    EXPECT_TRUE(result());
+    EXPECT_FALSE(error());
+  }
+
+  int repost_form_warning_count_ = 0;
+  // False simulates an embedder that cannot show the dialog.
+  bool can_show_repost_form_warning_ = true;
+  // The number of responses before the last Page.reload command.
+  int responses_before_reload_ = 0;
+
+ private:
+  std::optional<NavigationControllerImpl::ScopedShowRepostDialogForTesting>
+      show_repost_dialog_;
+};
+
+// Without `checkForRepost`, Page.reload shows no dialog.
+IN_PROC_BROWSER_TEST_F(PageReloadRepostTest, NoDialogByDefault) {
+  SubmitPostForm();
+  Attach();
+
+  TestNavigationObserver observer(shell()->web_contents());
+  SendCommandSync("Page.reload");
+  observer.Wait();
+  EXPECT_EQ(0, repost_form_warning_count_);
+  EXPECT_TRUE(observer.last_navigation_succeeded());
+  EXPECT_TRUE(controller().GetLastCommittedEntry()->GetHasPostData());
+}
+
+// If the user accepts the dialog, the reload commits and the script runs.
+IN_PROC_BROWSER_TEST_F(PageReloadRepostTest, AcceptDialogRunsScript) {
+  SubmitPostForm();
+  Attach();
+
+  SendReloadWithRepostCheck();
+  EXPECT_EQ(1, repost_form_warning_count_);
+  // The reload and the response wait for the user.
+  EXPECT_FALSE(controller().GetPendingEntry());
+  EXPECT_EQ(responses_before_reload_, received_responses_count());
+
+  AcceptDialogAndWaitForReload();
+  EXPECT_TRUE(controller().GetLastCommittedEntry()->GetHasPostData());
+  EXPECT_EQ(true, EvalJs(shell(), "window.injected === true"));
+}
+
+// If the user cancels the dialog, Page.reload fails and a subsequent reload
+// does not run the script.
+IN_PROC_BROWSER_TEST_F(PageReloadRepostTest, CancelDialogDropsScript) {
+  SubmitPostForm();
+  Attach();
+
+  SendReloadWithRepostCheck();
+  EXPECT_EQ(1, repost_form_warning_count_);
+  EXPECT_EQ(responses_before_reload_, received_responses_count());
+
+  controller().CancelPendingReload();
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return received_responses_count() == responses_before_reload_ + 1;
+  }));
+  EXPECT_TRUE(error());
+  EXPECT_FALSE(controller().GetPendingEntry());
+
+  TestNavigationObserver observer(shell()->web_contents());
+  ExecuteScriptAsync(shell(), "location.reload();");
+  observer.Wait();
+  EXPECT_TRUE(observer.last_navigation_succeeded());
+  EXPECT_EQ(false, EvalJs(shell(), "'injected' in window"));
+}
+
+// A reload without `checkForRepost` replaces a pending repost. The first
+// Page.reload fails and the second Page.reload starts the reload.
+IN_PROC_BROWSER_TEST_F(PageReloadRepostTest, ReloadReplacesPendingRepost) {
+  SubmitPostForm();
+  Attach();
+
+  SendReloadWithRepostCheck();
+  EXPECT_EQ(1, repost_form_warning_count_);
+  EXPECT_EQ(ReloadType::NORMAL, pending_reload());
+
+  TestNavigationObserver observer(shell()->web_contents());
+  SendCommandAsync("Page.reload");
+  EXPECT_EQ(ReloadType::NONE, pending_reload());
+  observer.Wait();
+  EXPECT_TRUE(observer.last_navigation_succeeded());
+  // One response for each Page.reload command.
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return received_responses_count() == responses_before_reload_ + 2;
+  }));
+  EXPECT_EQ(1, repost_form_warning_count_);
+
+  // The dialog of the first command has no effect now.
+  controller().ContinuePendingReload();
+  EXPECT_FALSE(controller().GetPendingEntry());
+}
+
+// If the embedder cannot show the dialog, Page.reload fails and does not
+// wait.
+IN_PROC_BROWSER_TEST_F(PageReloadRepostTest, DialogNotSupported) {
+  SubmitPostForm();
+  Attach();
+  can_show_repost_form_warning_ = false;
+
+  SendReloadWithRepostCheck();
+  EXPECT_EQ(1, repost_form_warning_count_);
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return received_responses_count() == responses_before_reload_ + 1;
+  }));
+  EXPECT_TRUE(error());
+  EXPECT_FALSE(controller().GetPendingEntry());
+}
+
+// The DevTools UI sends Page.reload through a child session of the tab target.
+IN_PROC_BROWSER_TEST_F(PageReloadRepostTest, TabTargetChildSession) {
+  SubmitPostForm();
+  const std::string session_id = AttachToTabTargetAndGetFrameSessionId();
+
+  SendReloadWithRepostCheck(session_id);
+  EXPECT_EQ(1, repost_form_warning_count_);
+  EXPECT_EQ(responses_before_reload_, received_responses_count());
+
+  AcceptDialogAndWaitForReload();
+  EXPECT_EQ(true, EvalJs(shell(), "window.injected === true"));
 }
 
 IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, EvaluateInBlankPage) {
@@ -5511,6 +6124,263 @@ IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest, TracingWithPerfettoConfig) {
   WaitForNotification("Tracing.tracingComplete", true);
 }
 
+namespace {
+
+constexpr char kFlushTestDataSourceName[] = "org.chromium.devtools_flush_test";
+constexpr char kFlushTestMarker[] = "devtools_flush_test_marker";
+
+// A data source that only writes data when it is flushed, like the native heap
+// profiler data source.
+class FlushTestDataSource : public perfetto::DataSource<FlushTestDataSource> {
+ public:
+  struct State {
+    base::Lock lock;
+    int flush_count GUARDED_BY(lock) = 0;
+    bool stopped GUARDED_BY(lock) = false;
+    base::OnceClosure on_start GUARDED_BY(lock);
+  };
+
+  static State& state() {
+    static base::NoDestructor<State> state;
+    return *state;
+  }
+
+  void OnStart(const StartArgs&) override {
+    base::OnceClosure on_start;
+    {
+      base::AutoLock lock(state().lock);
+      on_start = std::move(state().on_start);
+    }
+    if (on_start) {
+      std::move(on_start).Run();
+    }
+  }
+
+  void OnFlush(const FlushArgs&) override {
+    {
+      base::AutoLock lock(state().lock);
+      ++state().flush_count;
+    }
+    Trace([](TraceContext ctx) {
+      ctx.NewTracePacket()->set_for_testing()->set_str(kFlushTestMarker);
+      ctx.Flush();
+    });
+  }
+
+  void OnStop(const StopArgs&) override {
+    base::AutoLock lock(state().lock);
+    state().stopped = true;
+  }
+};
+
+}  // namespace
+
+class DevToolsTracingFlushTest : public DevToolsProtocolTest {
+ protected:
+  void SetUpOnMainThread() override {
+    DevToolsProtocolTest::SetUpOnMainThread();
+    // Each browser test runs in its own process, so this registers the data
+    // source exactly once per process.
+    perfetto::DataSourceDescriptor dsd;
+    dsd.set_name(kFlushTestDataSourceName);
+    ASSERT_TRUE(FlushTestDataSource::Register(dsd));
+  }
+
+  // Returns a config that traces the flush test data source.
+  static perfetto::TraceConfig GetTraceConfig() {
+    perfetto::TraceConfig perfetto_config;
+    perfetto_config.add_buffers()->set_size_kb(1024);
+    perfetto_config.add_data_sources()->mutable_config()->set_name(
+        kFlushTestDataSourceName);
+    // Also enable track_event, which the tracing service uses to determine the
+    // processes it waits for before acking the start of tracing.
+    perfetto_config.add_data_sources()->mutable_config()->set_name(
+        "track_event");
+    return perfetto_config;
+  }
+
+  // Starts tracing over CDP and waits for the flush test data source to start.
+  void StartTracing(
+      const perfetto::TraceConfig& perfetto_config = GetTraceConfig()) {
+    base::DictValue params;
+    params.Set("perfettoConfig",
+               base::Base64Encode(perfetto_config.SerializeAsString()));
+    params.Set("transferMode", "ReturnAsStream");
+
+    base::RunLoop wait_for_start;
+    {
+      base::AutoLock lock(FlushTestDataSource::state().lock);
+      FlushTestDataSource::state().on_start = wait_for_start.QuitClosure();
+    }
+    ASSERT_TRUE(SendCommandSync("Tracing.start", std::move(params)));
+    wait_for_start.Run();
+  }
+
+  // Ends tracing over CDP and returns the (proto) trace data.
+  std::string EndTracingAndReadTrace() {
+    EXPECT_TRUE(SendCommandSync("Tracing.end"));
+    base::DictValue complete =
+        WaitForNotification("Tracing.tracingComplete", true);
+    std::optional<std::string_view> stream_handle = complete.FindStr("stream");
+    if (!stream_handle) {
+      ADD_FAILURE() << "Missing stream handle in Tracing.tracingComplete";
+      return std::string();
+    }
+    return ReadStream(*stream_handle);
+  }
+
+  // Reads the IO stream with the given handle until EOF.
+  std::string ReadStream(std::string_view stream_handle) {
+    std::string trace;
+    bool eof = false;
+    while (!eof) {
+      base::DictValue read_params;
+      read_params.Set("handle", stream_handle);
+      const base::DictValue* response =
+          SendCommandSync("IO.read", std::move(read_params));
+      if (!response) {
+        ADD_FAILURE() << "IO.read failed";
+        break;
+      }
+      if (std::optional<std::string_view> data = response->FindStr("data")) {
+        if (response->FindBool("base64Encoded").value_or(false)) {
+          std::string decoded;
+          EXPECT_TRUE(base::Base64Decode(*data, &decoded));
+          trace += decoded;
+        } else {
+          trace += *data;
+        }
+      }
+      eof = response->FindBool("eof").value_or(false);
+    }
+    return trace;
+  }
+
+  static size_t CountFlushTestMarkers(std::string_view trace) {
+    size_t count = 0;
+    for (size_t pos = trace.find(kFlushTestMarker);
+         pos != std::string_view::npos;
+         pos = trace.find(kFlushTestMarker, pos + 1)) {
+      ++count;
+    }
+    return count;
+  }
+
+  // Clones the active tracing session over CDP and returns the (proto) trace
+  // data of the clone.
+  std::string CloneAndReadTrace() {
+    const base::DictValue* result = SendCommandSync("Tracing.clone");
+    if (!result) {
+      ADD_FAILURE() << "Tracing.clone failed";
+      return std::string();
+    }
+    std::optional<std::string_view> stream_handle = result->FindStr("stream");
+    if (!stream_handle) {
+      ADD_FAILURE() << "Missing stream handle in Tracing.clone result";
+      return std::string();
+    }
+    // Copy the handle, as reading the stream replaces |result|.
+    return ReadStream(std::string(*stream_handle));
+  }
+
+  static int GetFlushCount() {
+    base::AutoLock lock(FlushTestDataSource::state().lock);
+    return FlushTestDataSource::state().flush_count;
+  }
+
+  static bool WasStopped() {
+    base::AutoLock lock(FlushTestDataSource::state().lock);
+    return FlushTestDataSource::state().stopped;
+  }
+};
+
+// Tracing.clone returns a snapshot of the active session, which includes data
+// emitted by data sources when they're flushed for the clone, without stopping
+// the session.
+IN_PROC_BROWSER_TEST_F(DevToolsTracingFlushTest,
+                       TracingCloneSnapshotsWithoutStopping) {
+  NavigateToURLBlockUntilNavigationsComplete(shell(), GURL("about:blank"), 1);
+  Attach();
+
+  StartTracing();
+
+  std::string first_clone = CloneAndReadTrace();
+  EXPECT_EQ(1, GetFlushCount());
+  EXPECT_EQ(1u, CountFlushTestMarkers(first_clone));
+  EXPECT_FALSE(WasStopped());
+
+  // The data flushed for the first clone remains in the session's buffer.
+  std::string second_clone = CloneAndReadTrace();
+  EXPECT_EQ(2, GetFlushCount());
+  EXPECT_EQ(2u, CountFlushTestMarkers(second_clone));
+  EXPECT_FALSE(WasStopped());
+
+  std::string trace = EndTracingAndReadTrace();
+  EXPECT_EQ(2, GetFlushCount());
+  EXPECT_EQ(2u, CountFlushTestMarkers(trace));
+}
+
+// Tracing.clone works when the config specifies an empty unique session name.
+IN_PROC_BROWSER_TEST_F(DevToolsTracingFlushTest,
+                       TracingCloneWithEmptyUniqueSessionName) {
+  NavigateToURLBlockUntilNavigationsComplete(shell(), GURL("about:blank"), 1);
+  Attach();
+
+  perfetto::TraceConfig perfetto_config = GetTraceConfig();
+  perfetto_config.set_unique_session_name("");
+  StartTracing(perfetto_config);
+
+  std::string clone = CloneAndReadTrace();
+  EXPECT_EQ(1u, CountFlushTestMarkers(clone));
+
+  EndTracingAndReadTrace();
+}
+
+// Tracing.flush flushes data sources into the active session's buffer, so that
+// multiple snapshots end up in one trace.
+IN_PROC_BROWSER_TEST_F(DevToolsTracingFlushTest,
+                       TracingFlushIntoActiveSession) {
+  NavigateToURLBlockUntilNavigationsComplete(shell(), GURL("about:blank"), 1);
+  Attach();
+
+  StartTracing();
+
+  for (int i = 1; i <= 3; ++i) {
+    const base::DictValue* result = SendCommandSync("Tracing.flush");
+    ASSERT_TRUE(result);
+    EXPECT_THAT(result->FindBool("success"), testing::Optional(true));
+    EXPECT_EQ(i, GetFlushCount());
+  }
+  EXPECT_FALSE(WasStopped());
+
+  std::string trace = EndTracingAndReadTrace();
+  EXPECT_EQ(3, GetFlushCount());
+  EXPECT_EQ(3u, CountFlushTestMarkers(trace));
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsTracingFlushTest,
+                       TracingCloneAndFlushRequireActiveSession) {
+  NavigateToURLBlockUntilNavigationsComplete(shell(), GURL("about:blank"), 1);
+  Attach();
+
+  EXPECT_FALSE(SendCommandSync("Tracing.clone"));
+  EXPECT_THAT(error()->FindStr("message"),
+              testing::Optional(std::string_view("Tracing is not started")));
+  EXPECT_FALSE(SendCommandSync("Tracing.flush"));
+  EXPECT_THAT(error()->FindStr("message"),
+              testing::Optional(std::string_view("Tracing is not started")));
+
+  StartTracing();
+  EXPECT_TRUE(SendCommandSync("Tracing.end"));
+  // Tracing is being stopped until Tracing.tracingComplete.
+  EXPECT_FALSE(SendCommandSync("Tracing.flush"));
+  EXPECT_FALSE(SendCommandSync("Tracing.clone"));
+  EXPECT_FALSE(SendCommandSync("Tracing.end"));
+  WaitForNotification("Tracing.tracingComplete", true);
+  // Neither the rejected commands nor Tracing.end flushed.
+  EXPECT_EQ(0, GetFlushCount());
+}
+
 IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
                        TracingMemoryDumpRequiresTrustedClient) {
   NavigateToURLBlockUntilNavigationsComplete(shell(), GURL("about:blank"), 1);
@@ -7360,6 +8230,657 @@ IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
   SendCommandAsync("Page.bringToFront");
   EXPECT_FALSE(contents);
   EXPECT_EQ(nullptr, agent_host_->GetWebContents());
+}
+
+namespace {
+
+base::Value StopTracingAndReadJson(DevToolsProtocolTest* test) {
+  EXPECT_TRUE(test->SendCommandSync("Tracing.end"));
+  base::DictValue complete =
+      test->WaitForNotification("Tracing.tracingComplete", true);
+  const std::string* stream_handle_ptr = complete.FindString("stream");
+  if (!stream_handle_ptr) {
+    ADD_FAILURE() << "Missing stream handle in Tracing.tracingComplete";
+    return base::Value();
+  }
+  std::string stream_handle = *stream_handle_ptr;
+  std::string trace_json;
+  bool eof = false;
+  while (!eof) {
+    base::DictValue read_params;
+    read_params.Set("handle", stream_handle);
+    const base::DictValue* response =
+        test->SendCommandSync("IO.read", std::move(read_params));
+    if (!response) {
+      ADD_FAILURE() << "IO.read failed";
+      break;
+    }
+    const std::string* data = response->FindString("data");
+    if (data) {
+      if (response->FindBool("base64Encoded").value_or(false)) {
+        std::string decoded;
+        EXPECT_TRUE(base::Base64Decode(*data, &decoded));
+        trace_json += decoded;
+      } else {
+        trace_json += *data;
+      }
+    }
+    eof = response->FindBool("eof").value_or(false);
+  }
+  base::DictValue close_params;
+  close_params.Set("handle", stream_handle);
+  test->SendCommandSync("IO.close", std::move(close_params));
+
+  std::optional<base::Value> parsed =
+      base::JSONReader::Read(trace_json, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
+  EXPECT_TRUE(parsed.has_value());
+  return std::move(parsed).value_or(base::Value());
+}
+
+const base::ListValue* GetTraceEventsList(const base::Value& root) {
+  if (root.is_dict()) {
+    return root.GetDict().FindList("traceEvents");
+  }
+  return root.GetIfList();
+}
+
+void StartTimelineTracing(DevToolsProtocolTest* test) {
+  base::DictValue trace_config;
+  base::ListValue categories;
+  categories.Append(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"));
+  trace_config.Set("includedCategories", std::move(categories));
+  base::DictValue start_params;
+  start_params.Set("traceConfig", std::move(trace_config));
+  start_params.Set("transferMode", "ReturnAsStream");
+  ASSERT_TRUE(test->SendCommandSync("Tracing.start", std::move(start_params)));
+}
+
+}  // namespace
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolBackForwardCacheTest,
+                       TracingStartedInBrowserOmitsBackForwardCachedFrames) {
+  content::SetupCrossSiteRedirector(embedded_test_server());
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  GURL victim_url =
+      embedded_test_server()->GetURL("victim.com", "/title1.html");
+  GURL attacker_url =
+      embedded_test_server()->GetURL("attacker.com", "/title2.html");
+
+  ASSERT_TRUE(NavigateToURL(shell(), victim_url));
+  RenderFrameHostWrapper rfh_victim(
+      shell()->web_contents()->GetPrimaryMainFrame());
+
+  // Attach before navigating away so `IsBackForwardCacheSupported` is active.
+  Attach();
+
+  ASSERT_TRUE(NavigateToURL(shell(), attacker_url));
+  ASSERT_TRUE(rfh_victim->IsInLifecycleState(
+      RenderFrameHost::LifecycleState::kInBackForwardCache));
+
+  StartTimelineTracing(this);
+  base::Value trace_root = StopTracingAndReadJson(this);
+  const base::ListValue* events = GetTraceEventsList(trace_root);
+  ASSERT_TRUE(events);
+
+  const base::ListValue* started_frames = nullptr;
+  for (const base::Value& event_val : *events) {
+    const base::DictValue* event = event_val.GetIfDict();
+    if (!event) {
+      continue;
+    }
+    const std::string* name = event->FindString("name");
+    if (name && *name == "TracingStartedInBrowser") {
+      started_frames = event->FindListByDottedPath("args.data.frames");
+      break;
+    }
+  }
+  ASSERT_TRUE(started_frames);
+
+  int primary_main_frame_count = 0;
+  for (const base::Value& frame_val : *started_frames) {
+    const base::DictValue* frame = frame_val.GetIfDict();
+    ASSERT_TRUE(frame);
+    const std::string* url = frame->FindString("url");
+    ASSERT_TRUE(url);
+    EXPECT_NE(victim_url.spec(), *url);
+    if (frame->FindBool("isInPrimaryMainFrame").value_or(false) &&
+        frame->FindBool("isOutermostMainFrame").value_or(false)) {
+      ++primary_main_frame_count;
+      EXPECT_EQ(attacker_url.spec(), *url);
+      EXPECT_EQ(false, frame->FindBool("isOpaqueOrigin"));
+    }
+  }
+  EXPECT_EQ(1, primary_main_frame_count);
+
+  // Verify that restoring the cached page during an active trace still marks
+  // its FrameCommittedInBrowser event as isInPrimaryMainFrame: true.
+  StartTimelineTracing(this);
+  shell()->web_contents()->GetController().GoBack();
+  ASSERT_TRUE(WaitForLoadStop(shell()->web_contents()));
+  base::Value restore_trace = StopTracingAndReadJson(this);
+  const base::ListValue* restore_events = GetTraceEventsList(restore_trace);
+  ASSERT_TRUE(restore_events);
+
+  bool saw_restored_victim_commit = false;
+  for (const base::Value& event_val : *restore_events) {
+    const base::DictValue* event = event_val.GetIfDict();
+    if (!event) {
+      continue;
+    }
+    const std::string* name = event->FindString("name");
+    if (!name || *name != "FrameCommittedInBrowser") {
+      continue;
+    }
+    const base::DictValue* data = event->FindDictByDottedPath("args.data");
+    ASSERT_TRUE(data);
+    const std::string* url = data->FindString("url");
+    if (url && *url == victim_url.spec()) {
+      saw_restored_victim_commit = true;
+      EXPECT_EQ(true, data->FindBool("isOutermostMainFrame"));
+      EXPECT_EQ(true, data->FindBool("isInPrimaryMainFrame"));
+      EXPECT_EQ(false, data->FindBool("isOpaqueOrigin"));
+    }
+  }
+  EXPECT_TRUE(saw_restored_victim_commit);
+}
+
+class DevToolsProtocolPrerenderTracingTest : public DevToolsProtocolTest {
+ public:
+  DevToolsProtocolPrerenderTracingTest()
+      : prerender_helper_(base::BindRepeating(
+            &DevToolsProtocolPrerenderTracingTest::GetWebContents,
+            base::Unretained(this))) {}
+
+  void SetUp() override {
+    prerender_helper_.RegisterServerRequestMonitor(embedded_test_server());
+    DevToolsProtocolTest::SetUp();
+  }
+
+  PreloadingEligibility IsPrerender2Supported(
+      WebContents& web_contents,
+      PreloadingTriggerType trigger_type) override {
+    return PreloadingEligibility::kEligible;
+  }
+
+ protected:
+  WebContents* GetWebContents() { return shell()->web_contents(); }
+  test::PrerenderTestHelper prerender_helper_;
+};
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolPrerenderTracingTest,
+                       TracingFrameCommittedPrimaryVsPrerenderAndOpaqueOrigin) {
+  content::SetupCrossSiteRedirector(embedded_test_server());
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  GURL initial_url = embedded_test_server()->GetURL("a.com", "/title1.html");
+  GURL prerender_url = embedded_test_server()->GetURL("a.com", "/title2.html");
+  GURL cross_site_url = embedded_test_server()->GetURL("b.com", "/title1.html");
+  GURL sandbox_url_1 = embedded_test_server()->GetURL(
+      "c.com",
+      "/set-header?Content-Security-Policy:%20sandbox%20allow-scripts");
+  GURL sandbox_url_2 = embedded_test_server()->GetURL(
+      "d.com",
+      "/set-header?Content-Security-Policy:%20sandbox%20allow-scripts");
+
+  ASSERT_TRUE(NavigateToURL(shell(), initial_url));
+  AttachToTabTarget(shell()->web_contents());
+  shell()->web_contents()->SetDelegate(this);
+
+  StartTimelineTracing(this);
+  prerender_helper_.AddPrerender(prerender_url);
+  ASSERT_TRUE(NavigateToURL(shell(), cross_site_url));
+  ASSERT_TRUE(NavigateToURL(shell(), sandbox_url_1));
+  base::Value nav_trace = StopTracingAndReadJson(this);
+  const base::ListValue* nav_events = GetTraceEventsList(nav_trace);
+  ASSERT_TRUE(nav_events);
+
+  bool saw_prerender_commit = false;
+  bool saw_cross_site_primary_commit = false;
+  bool saw_sandbox_commit = false;
+  for (const base::Value& event_val : *nav_events) {
+    const base::DictValue* event = event_val.GetIfDict();
+    if (!event) {
+      continue;
+    }
+    const std::string* name = event->FindString("name");
+    if (!name || *name != "FrameCommittedInBrowser") {
+      continue;
+    }
+    const base::DictValue* data = event->FindDictByDottedPath("args.data");
+    ASSERT_TRUE(data);
+    const std::string* url = data->FindString("url");
+    if (!url) {
+      continue;
+    }
+    if (*url == prerender_url.spec()) {
+      saw_prerender_commit = true;
+      EXPECT_EQ(true, data->FindBool("isOutermostMainFrame"));
+      EXPECT_EQ(false, data->FindBool("isInPrimaryMainFrame"));
+      EXPECT_EQ(false, data->FindBool("isOpaqueOrigin"));
+    } else if (*url == cross_site_url.spec()) {
+      saw_cross_site_primary_commit = true;
+      EXPECT_EQ(true, data->FindBool("isOutermostMainFrame"));
+      EXPECT_EQ(true, data->FindBool("isInPrimaryMainFrame"));
+      EXPECT_EQ(false, data->FindBool("isOpaqueOrigin"));
+    } else if (*url == sandbox_url_1.spec()) {
+      saw_sandbox_commit = true;
+      EXPECT_EQ(true, data->FindBool("isOutermostMainFrame"));
+      EXPECT_EQ(true, data->FindBool("isInPrimaryMainFrame"));
+      EXPECT_EQ(true, data->FindBool("isOpaqueOrigin"));
+    }
+  }
+  EXPECT_TRUE(saw_prerender_commit);
+  EXPECT_TRUE(saw_cross_site_primary_commit);
+  EXPECT_TRUE(saw_sandbox_commit);
+
+  // Also verify TracingStartedInBrowser on a committed CSP-sandboxed main
+  // frame reports isOpaqueOrigin: true alongside its URL.
+  ASSERT_TRUE(NavigateToURL(shell(), sandbox_url_2));
+  ASSERT_TRUE(shell()
+                  ->web_contents()
+                  ->GetPrimaryMainFrame()
+                  ->GetLastCommittedOrigin()
+                  .opaque());
+
+  StartTimelineTracing(this);
+  base::Value sandbox_trace = StopTracingAndReadJson(this);
+  const base::ListValue* sandbox_events = GetTraceEventsList(sandbox_trace);
+  ASSERT_TRUE(sandbox_events);
+
+  const base::ListValue* sandbox_frames = nullptr;
+  for (const base::Value& event_val : *sandbox_events) {
+    const base::DictValue* event = event_val.GetIfDict();
+    if (!event) {
+      continue;
+    }
+    const std::string* name = event->FindString("name");
+    if (name && *name == "TracingStartedInBrowser") {
+      sandbox_frames = event->FindListByDottedPath("args.data.frames");
+      break;
+    }
+  }
+  ASSERT_TRUE(sandbox_frames);
+  ASSERT_EQ(1u, sandbox_frames->size());
+  const base::DictValue* main_frame = (*sandbox_frames)[0].GetIfDict();
+  ASSERT_TRUE(main_frame);
+  EXPECT_EQ(sandbox_url_2.spec(), *main_frame->FindString("url"));
+  EXPECT_EQ(true, main_frame->FindBool("isOutermostMainFrame"));
+  EXPECT_EQ(true, main_frame->FindBool("isInPrimaryMainFrame"));
+  EXPECT_EQ(true, main_frame->FindBool("isOpaqueOrigin"));
+}
+
+class WebTransportDevToolsProtocolTest : public DevToolsProtocolTest {
+ public:
+  WebTransportDevToolsProtocolTest() { server_.Start(); }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    DevToolsProtocolTest::SetUpCommandLine(command_line);
+    server_.SetUpCommandLine(command_line);
+  }
+
+ protected:
+  int port() const { return server_.server_address().port(); }
+
+  void SetWebTransportOfflineRule(
+      bool offline,
+      const std::string& session_id = std::string()) {
+    base::ListValue rules;
+    if (offline) {
+      base::DictValue rule;
+      rule.Set("urlPattern", "https://localhost:*");
+      rule.Set("latency", 0);
+      rule.Set("downloadThroughput", -1);
+      rule.Set("uploadThroughput", -1);
+      rule.Set("offline", true);
+      rules.Append(std::move(rule));
+    }
+    base::DictValue params;
+    params.Set("matchedNetworkConditions", std::move(rules));
+    if (session_id.empty()) {
+      SendCommandSync("Network.emulateNetworkConditionsByRule",
+                      std::move(params));
+    } else {
+      SendSessionCommand("Network.emulateNetworkConditionsByRule",
+                         std::move(params), session_id, true);
+    }
+  }
+
+ private:
+  WebTransportSimpleTestServer server_;
+};
+
+IN_PROC_BROWSER_TEST_F(WebTransportDevToolsProtocolTest,
+                       WebTransportOfflineByRuleWithoutNetworkEnable) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL url = embedded_test_server()->GetURL("localhost", "/title1.html");
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+  Attach();
+
+  SetWebTransportOfflineRule(/*offline=*/true);
+
+  const std::string connect_script = JsReplace(
+      R"(
+        (async () => {
+          try {
+            const wt = new WebTransport('https://localhost:' + $1 + '/echo');
+            await wt.ready;
+            wt.close();
+            return 'connected';
+          } catch (e) {
+            return e.name;
+          }
+        })()
+      )",
+      port());
+  EXPECT_EQ("WebTransportError", EvalJs(shell(), connect_script));
+
+  SetWebTransportOfflineRule(/*offline=*/false);
+  EXPECT_EQ("connected", EvalJs(shell(), connect_script));
+}
+
+IN_PROC_BROWSER_TEST_F(WebTransportDevToolsProtocolTest,
+                       WebTransportOfflineByRuleInWorkerWithoutNetworkEnable) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL url = embedded_test_server()->GetURL("localhost", "/title1.html");
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+  Attach();
+
+  base::DictValue auto_attach_params;
+  auto_attach_params.Set("autoAttach", true);
+  auto_attach_params.Set("waitForDebuggerOnStart", true);
+  auto_attach_params.Set("flatten", true);
+  SendCommandSync("Target.setAutoAttach", std::move(auto_attach_params));
+
+  ASSERT_TRUE(ExecJs(shell(), R"(
+    const code = `
+      self.onmessage = async (e) => {
+        try {
+          const wt = new WebTransport('https://localhost:' + e.data + '/echo');
+          await wt.ready;
+          wt.close();
+          self.postMessage('connected');
+        } catch (err) {
+          self.postMessage(err.name);
+        }
+      };
+    `;
+    const blobUrl = URL.createObjectURL(
+        new Blob([code], {type: 'application/javascript'}));
+    window.worker = new Worker(blobUrl);
+    window.connectInWorker = (port) => new Promise((resolve) => {
+      window.worker.onmessage = (e) => resolve(e.data);
+      window.worker.postMessage(port);
+    });
+  )"));
+
+  std::string worker_session_id;
+  while (true) {
+    base::DictValue notification =
+        WaitForNotification("Target.attachedToTarget", true);
+    if (*notification.FindStringByDottedPath("targetInfo.type") == "worker") {
+      worker_session_id = *notification.FindString("sessionId");
+      break;
+    }
+  }
+
+  SetWebTransportOfflineRule(/*offline=*/true, worker_session_id);
+  SendSessionCommand("Runtime.runIfWaitingForDebugger", base::DictValue(),
+                     worker_session_id, true);
+
+  const std::string worker_connect_script =
+      JsReplace("connectInWorker($1)", port());
+  EXPECT_EQ("WebTransportError", EvalJs(shell(), worker_connect_script));
+
+  SetWebTransportOfflineRule(/*offline=*/false, worker_session_id);
+  EXPECT_EQ("connected", EvalJs(shell(), worker_connect_script));
+
+  // A page-session rule must not affect the dedicated worker.
+  SetWebTransportOfflineRule(/*offline=*/true);
+  EXPECT_EQ("connected", EvalJs(shell(), worker_connect_script));
+}
+
+// C++ browsertests are used for the `StoragePartition` and
+// `MayAttachToWorker` cases below because JavaScript `inspector-protocol` tests
+// cannot construct isolated `StoragePartition`s or custom
+// `DevToolsAgentHostClient` subclasses.
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       ServiceWorkerAutoAttachScopedToStoragePartition) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL page_url = embedded_test_server()->GetURL("/devtools/navigation.html");
+  ASSERT_TRUE(NavigateToURL(shell(), page_url));
+  Attach();
+
+  base::DictValue auto_attach_params;
+  auto_attach_params.Set("autoAttach", true);
+  auto_attach_params.Set("waitForDebuggerOnStart", false);
+  auto_attach_params.Set("flatten", true);
+  SendCommandSync("Target.setAutoAttach", std::move(auto_attach_params));
+
+  BrowserContext* browser_context =
+      shell()->web_contents()->GetBrowserContext();
+  StoragePartitionConfig isolated_config = StoragePartitionConfig::Create(
+      browser_context, "isolated_domain", "isolated_partition",
+      /*in_memory=*/true);
+  WebContents::CreateParams isolated_params(
+      browser_context, SiteInstance::CreateForFixedStoragePartition(
+                           browser_context, page_url, isolated_config));
+  std::unique_ptr<WebContents> isolated_contents =
+      WebContents::Create(isolated_params);
+  ASSERT_TRUE(NavigateToURL(isolated_contents.get(), page_url));
+
+  // Register a service worker for the same origin inside the isolated
+  // `StoragePartition`. It must not auto-attach to `shell()`'s frame session.
+  ASSERT_EQ("ok", EvalJs(isolated_contents.get(), R"(
+    navigator.serviceWorker.register('/devtools/service_worker.js')
+        .then(() => navigator.serviceWorker.ready)
+        .then(() => 'ok')
+  )"));
+
+  scoped_refptr<DevToolsAgentHost> isolated_sw_host;
+  for (const auto& host : DevToolsAgentHost::GetOrCreateAll()) {
+    if (host->GetType() == DevToolsAgentHost::kTypeServiceWorker &&
+        host->GetStoragePartition() != shell()
+                                           ->web_contents()
+                                           ->GetPrimaryMainFrame()
+                                           ->GetStoragePartition()) {
+      isolated_sw_host = host;
+      break;
+    }
+  }
+  ASSERT_TRUE(isolated_sw_host);
+  EXPECT_FALSE(isolated_sw_host->IsAttached());
+
+  // Now register the same service worker in `shell()`'s default
+  // `StoragePartition` and verify that it is the first and only target
+  // auto-attached to `shell()`'s session.
+  ASSERT_TRUE(ExecJs(
+      shell()->web_contents(),
+      "navigator.serviceWorker.register('/devtools/service_worker.js');"));
+  base::DictValue attached =
+      WaitForNotification("Target.attachedToTarget", true);
+  const std::string* attached_target_id =
+      attached.FindStringByDottedPath("targetInfo.targetId");
+  ASSERT_TRUE(attached_target_id);
+  EXPECT_NE(isolated_sw_host->GetId(), *attached_target_id);
+  EXPECT_FALSE(isolated_sw_host->IsAttached());
+}
+
+IN_PROC_BROWSER_TEST_F(
+    DevToolsProtocolTest,
+    SharedWorkerTerminatedHostReuseScopedToStoragePartition) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL page_url = embedded_test_server()->GetURL("/devtools/navigation.html");
+  ASSERT_TRUE(NavigateToURL(shell(), page_url));
+
+  BrowserContext* browser_context =
+      shell()->web_contents()->GetBrowserContext();
+  StoragePartition* default_partition =
+      shell()->web_contents()->GetPrimaryMainFrame()->GetStoragePartition();
+  StoragePartitionConfig isolated_config = StoragePartitionConfig::Create(
+      browser_context, "isolated_domain", "isolated_partition",
+      /*in_memory=*/true);
+  WebContents::CreateParams isolated_params(
+      browser_context, SiteInstance::CreateForFixedStoragePartition(
+                           browser_context, page_url, isolated_config));
+  std::unique_ptr<WebContents> isolated_contents =
+      WebContents::Create(isolated_params);
+  ASSERT_TRUE(NavigateToURL(isolated_contents.get(), page_url));
+
+  constexpr std::string_view kStartSharedWorkerJs = R"(
+    new Promise(resolve => {
+      const w = new SharedWorker('/workers/worker_common.js', 'shared');
+      w.port.onmessage = e => resolve(e.data);
+      w.port.postMessage('ping');
+    })
+  )";
+
+  ASSERT_EQ("pong", EvalJs(shell()->web_contents(), kStartSharedWorkerJs));
+
+  scoped_refptr<DevToolsAgentHost> default_sw_host;
+  for (const auto& host : DevToolsAgentHost::GetOrCreateAll()) {
+    if (host->GetType() == DevToolsAgentHost::kTypeSharedWorker &&
+        host->GetStoragePartition() == default_partition) {
+      default_sw_host = host;
+      break;
+    }
+  }
+  ASSERT_TRUE(default_sw_host);
+
+  agent_host_ = default_sw_host;
+  ASSERT_TRUE(agent_host_->AttachClient(this));
+  ASSERT_TRUE(default_sw_host->IsAttached());
+  // Wait for worker-thread `AttachDevToolsSessionImpl` to complete before
+  // terminating the worker so `Close()` does not dispose the worker task runner
+  // mid-attach.
+  ASSERT_TRUE(SendCommandSync("Runtime.enable"));
+
+  // Terminate the shared worker in the default `StoragePartition` while keeping
+  // `this` attached so `default_sw_host` stays in `terminated_hosts_`.
+  ASSERT_TRUE(default_sw_host->Close());
+  EXPECT_EQ(nullptr, default_sw_host->GetProcessHost());
+
+  // Starting an identical `SharedWorker` in `isolated_contents` must not reuse
+  // `default_sw_host` across `StoragePartition` boundaries.
+  ASSERT_EQ("pong", EvalJs(isolated_contents.get(), kStartSharedWorkerJs));
+
+  scoped_refptr<DevToolsAgentHost> isolated_sw_host;
+  for (const auto& host : DevToolsAgentHost::GetOrCreateAll()) {
+    if (host->GetType() == DevToolsAgentHost::kTypeSharedWorker &&
+        host->GetStoragePartition() != default_partition) {
+      isolated_sw_host = host;
+      break;
+    }
+  }
+  ASSERT_TRUE(isolated_sw_host);
+  EXPECT_NE(default_sw_host->GetId(), isolated_sw_host->GetId());
+  EXPECT_FALSE(isolated_sw_host->IsAttached());
+  EXPECT_EQ(nullptr, default_sw_host->GetProcessHost());
+
+  DetachProtocolClient();
+}
+
+namespace {
+
+class WorkerAccessControllingClient : public DevToolsAgentHostClient {
+ public:
+  void set_allow_attach(bool allow_attach) { allow_attach_ = allow_attach; }
+  bool agent_host_closed() const { return agent_host_closed_; }
+
+  void WaitUntilClosed() {
+    if (!agent_host_closed_) {
+      closed_loop_.Run();
+    }
+  }
+
+  void DispatchProtocolMessage(DevToolsAgentHost* agent_host,
+                               base::span<const uint8_t> message) override {}
+  void AgentHostClosed(DevToolsAgentHost* agent_host) override {
+    agent_host_closed_ = true;
+    closed_loop_.Quit();
+  }
+  bool MayAttachToWorker(DevToolsAgentHost* agent_host) override {
+    return allow_attach_;
+  }
+
+ private:
+  bool allow_attach_ = false;
+  bool agent_host_closed_ = false;
+  base::RunLoop closed_loop_;
+};
+
+}  // namespace
+
+IN_PROC_BROWSER_TEST_F(DevToolsProtocolTest,
+                       MayAttachToWorkerBlocksAttachAndEvictsSessionOnStart) {
+  net::test_server::ControllableHttpResponse slow_sw_response(
+      embedded_test_server(), "/slow_worker_start.js");
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL page_url = embedded_test_server()->GetURL("/devtools/navigation.html");
+  ASSERT_TRUE(NavigateToURL(shell(), page_url));
+
+  // Verify `MayAttachToWorker` blocks `SharedWorker` attachment when false.
+  ASSERT_EQ("pong", EvalJs(shell()->web_contents(), R"(
+    new Promise(resolve => {
+      const w = new SharedWorker('/workers/worker_common.js', 'shared');
+      w.port.onmessage = e => resolve(e.data);
+      w.port.postMessage('ping');
+    })
+  )"));
+  scoped_refptr<DevToolsAgentHost> shared_worker_host;
+  for (const auto& host : DevToolsAgentHost::GetOrCreateAll()) {
+    if (host->GetType() == DevToolsAgentHost::kTypeSharedWorker) {
+      shared_worker_host = host;
+      break;
+    }
+  }
+  ASSERT_TRUE(shared_worker_host);
+
+  WorkerAccessControllingClient denied_client;
+  denied_client.set_allow_attach(false);
+  EXPECT_FALSE(shared_worker_host->AttachClient(&denied_client));
+  EXPECT_FALSE(shared_worker_host->IsAttached());
+
+  // Pause a service worker during main-script fetch (`GetProcessHost() ==
+  // nullptr`), reject when `MayAttachToWorker` is false, attach while true, and
+  // verify `WorkerStarted` force-detaches the session once `MayAttachToWorker`
+  // becomes false.
+  ASSERT_TRUE(ExecJs(shell()->web_contents(),
+                     "window.swDone = navigator.serviceWorker"
+                     ".register('/slow_worker_start.js')"
+                     ".then(() => navigator.serviceWorker.ready)"
+                     ".then(() => 'ok');",
+                     EXECUTE_SCRIPT_NO_RESOLVE_PROMISES));
+  slow_sw_response.WaitForRequest();
+
+  scoped_refptr<DevToolsAgentHost> sw_host;
+  for (const auto& host : DevToolsAgentHost::GetOrCreateAll()) {
+    if (host->GetType() == DevToolsAgentHost::kTypeServiceWorker &&
+        host->GetURL().spec().contains("slow_worker_start.js")) {
+      sw_host = host;
+      break;
+    }
+  }
+  ASSERT_TRUE(sw_host);
+  EXPECT_EQ(nullptr, sw_host->GetProcessHost());
+
+  EXPECT_FALSE(sw_host->AttachClient(&denied_client));
+  EXPECT_FALSE(sw_host->IsAttached());
+
+  WorkerAccessControllingClient revocable_client;
+  revocable_client.set_allow_attach(true);
+  ASSERT_TRUE(sw_host->AttachClient(&revocable_client));
+  EXPECT_TRUE(sw_host->IsAttached());
+
+  revocable_client.set_allow_attach(false);
+  slow_sw_response.Send(
+      "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\n\r\n// sw\n");
+  slow_sw_response.Done();
+  EXPECT_EQ("ok", EvalJs(shell()->web_contents(), "window.swDone"));
+
+  revocable_client.WaitUntilClosed();
+  EXPECT_TRUE(revocable_client.agent_host_closed());
+  EXPECT_FALSE(sw_host->IsAttached());
 }
 
 }  // namespace content

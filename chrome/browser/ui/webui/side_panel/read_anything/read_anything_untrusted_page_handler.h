@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
@@ -34,6 +35,7 @@
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "pdf/buildflags.h"
 #include "ui/accessibility/ax_action_data.h"
 #include "ui/accessibility/ax_action_handler_registry.h"
 #include "ui/accessibility/ax_tree.h"
@@ -233,6 +235,8 @@ class ReadAnythingUntrustedPageHandler :
   void OnLanguagePrefChange(const std::string& lang, bool enabled) override;
   void OnReadAloudAudioStateChange(bool playing) override;
   void OnAiPlaybackStateChanged(bool enabled) override;
+  void OnAiPlaybackFeedback(
+      read_anything::mojom::AiPlaybackFeedbackPtr feedback) override;
   void OnSpeechRateChange(double rate) override;
   void OnImageDataRequested(const ui::AXTreeID& target_tree_id,
                             ui::AXNodeID target_node_id) override;
@@ -283,6 +287,8 @@ class ReadAnythingUntrustedPageHandler :
       bool active,
       ReadAnythingOpenTrigger open_trigger,
       std::optional<base::TimeDelta> completed_session_duration) override;
+  void OnPresentationTransitioned(
+      ReadAnythingOpenTrigger open_trigger) override;
 
   void OnTabWillDetach(tabs::TabInterface* tab,
                        tabs::TabInterface::DetachReason reason);
@@ -311,6 +317,11 @@ class ReadAnythingUntrustedPageHandler :
                              const GURL& image_url,
                              const std::vector<SkBitmap>& bitmaps,
                              const std::vector<gfx::Size>& sizes);
+#if BUILDFLAG(ENABLE_PDF)
+  void OnPdfImageDataReceived(const ui::AXTreeID& target_tree_id,
+                              ui::AXNodeID node_id,
+                              const SkBitmap& bitmap);
+#endif  // BUILDFLAG(ENABLE_PDF)
 
  private:
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -427,6 +438,11 @@ class ReadAnythingUntrustedPageHandler :
   // from the page_.
   void OnReadingModeHiddenAckTimeout();
 
+  // Starts waiting for Read Aloud to play if Reading Mode was opened from the
+  // "Listen to this page" context menu.
+  void MaybeStartListenToThisPagePlaybackTimer(
+      ReadAnythingOpenTrigger open_trigger);
+
   void OnGetVoicePackInfo(read_anything::mojom::VoicePackInfoPtr info);
 
   // Logs the current visual settings values.
@@ -448,6 +464,10 @@ class ReadAnythingUntrustedPageHandler :
   content::WebContents* GetWebContents() const;
 
   bool HasTransientUserActivation() const;
+
+  // Consumes transient user activation on the WebUI frame, returning whether
+  // activation was active (prevents replaying silent actions on one click).
+  [[nodiscard]] bool ConsumeTransientUserActivation();
 
   void OnScreenAIServiceInitialized(bool successful);
 

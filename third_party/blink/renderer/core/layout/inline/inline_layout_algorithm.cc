@@ -7,6 +7,7 @@
 #include <memory>
 #include <ranges>
 
+#include "base/check.h"
 #include "base/compiler_specific.h"
 #include "base/metrics/histogram_macros.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
@@ -64,7 +65,8 @@ class LineBreakStrategy {
                     const InlineNode& node,
                     const ComputedStyle& block_style,
                     const InlineBreakToken* break_token,
-                    const ColumnSpannerPath* column_spanner_path) {
+                    const ColumnSpannerPath* column_spanner_path)
+      : context_(context) {
     if (!column_spanner_path) {
       const TextWrapStyle text_wrap = block_style.GetTextWrapStyle();
       if (text_wrap == TextWrapStyle::kBalance) [[unlikely]] {
@@ -94,8 +96,31 @@ class LineBreakStrategy {
 #endif  // EXPENSIVE_DCHECKS_ARE_ON()
   }
 
+  ~LineBreakStrategy() {
+    if (did_prepare_ && RuntimeEnabledFeatures::
+                            ScoreLineBreakerUnconsumedLeadingFloatsEnabled())
+        [[unlikely]] {
+      ResetPrepared();
+    }
+  }
+
   bool NeedsToPrepare() const {
     return initiate_balancing_ || use_score_line_break_;
+  }
+
+  bool DidPrepare() const { return did_prepare_; }
+
+  void ResetPrepared() {
+    if (!did_prepare_) {
+      return;
+    }
+    did_prepare_ = false;
+    if (score_line_break_context_) {
+      score_line_break_context_->Reset();
+    }
+    if (initiate_balancing_) {
+      context_->SetBalancedAvailableWidth(std::nullopt);
+    }
   }
 
   void Prepare(InlineChildLayoutContext* context,
@@ -106,6 +131,7 @@ class LineBreakStrategy {
                const LeadingFloats& leading_floats,
                const InlineBreakToken* break_token,
                ExclusionSpace* exclusion_space) {
+    did_prepare_ = true;
     if (initiate_balancing_) {
       Balance(context, node, space, opportunities, line_opportunity,
               leading_floats, break_token, exclusion_space);
@@ -131,6 +157,7 @@ class LineBreakStrategy {
   }
 
   void DidCreateLine(bool is_end_paragraph) {
+    did_prepare_ = false;
     if (score_line_break_context_) [[unlikely]] {
       score_line_break_context_->DidCreateLine(is_end_paragraph);
     }
@@ -217,8 +244,10 @@ class LineBreakStrategy {
     }
   }
 
+  InlineChildLayoutContext* context_ = nullptr;
   bool initiate_balancing_ = false;
   bool use_score_line_break_ = false;
+  bool did_prepare_ = false;
   ScoreLineBreakContext* score_line_break_context_ = nullptr;
 };
 
@@ -437,8 +466,7 @@ void InlineLayoutAlgorithm::CreateLine(const LineLayoutOpportunity& opportunity,
     SetTextEmphasisAnnotationMetrics(column_list, *line_box);
     line_info->SetAnnotationBlockStartAdjustment(SetAnnotationOverflow(
         *line_info, *line_box, line_box_metrics, annotation_metrics));
-  } else if (RuntimeEnabledFeatures::AnnotationSpaceOnStartEnabled() &&
-             GetConstraintSpace().ContainsAnnotations() &&
+  } else if (GetConstraintSpace().ContainsAnnotations() &&
              line_info->IsLastLine() && !line_info->IsEmptyLine()) {
     line_info->SetAnnotationBlockStartAdjustment(SetAnnotationOverflow(
         *line_info, *line_box, line_box_metrics, std::nullopt));
@@ -446,12 +474,11 @@ void InlineLayoutAlgorithm::CreateLine(const LineLayoutOpportunity& opportunity,
 
   // Truncate the line if:
   //  - 'text-overflow: ellipsis' is set and we *aren't* a line-clamp context.
-  //  - If we've reached the line-clamp limit.
+  //  - If we've reached the line-clamp limit (for legacy -webkit-line-clamp)
   const LineClampState line_clamp_state = GetLineClampState(line_info);
   if (line_clamp_state == LineClampState::kTextOverflowEllipsis ||
       (line_clamp_state == LineClampState::kLineClampEllipsis &&
-       !RuntimeEnabledFeatures::CSSLineClampLineBreakingEllipsisEnabled()))
-      [[unlikely]] {
+       !RuntimeEnabledFeatures::CSSLineClampEnabled())) [[unlikely]] {
     DCHECK(!line_info->IsBlockInInline());
     LineTruncator truncator(
         *line_info,
@@ -542,6 +569,13 @@ void InlineLayoutAlgorithm::CreateLine(const LineLayoutOpportunity& opportunity,
     PlaceFloatingObjects(line_box_metrics, opportunity,
                          line_info->ComputeBlockStartAdjustment(), line_info,
                          line_box);
+    if (RuntimeEnabledFeatures::RubyDeferFloatsEnabled()) {
+      for (const auto& annotation_line : line_container->AnnotationLineList()) {
+        PlaceFloatingObjects(line_box_metrics, opportunity,
+                             line_info->ComputeBlockStartAdjustment(),
+                             line_info, annotation_line.line_items);
+      }
+    }
   }
 
   // Apply any relative positioned offsets to *items* which have relative
@@ -761,7 +795,8 @@ void InlineLayoutAlgorithm::PlaceBlockInInline(const InlineItem& item,
   }
 
   line_box->AddChild(std::move(item_result->layout_result),
-                     /* offset */ LogicalOffset(), item_result->inline_size,
+                     /* offset */ LogicalOffset(),
+                     /* margins */ PhysicalBoxStrut(), item_result->inline_size,
                      /* children_count */ 0, item.BidiLevel());
 }
 
@@ -913,6 +948,8 @@ void InlineLayoutAlgorithm::PlaceFloatingObjects(
       }
       if (!break_token || !break_token->IsBreakBefore()) {
         child.layout_result = std::move(positioned_float.layout_result);
+        child.margins = positioned_float.margins.ConvertToPhysical(
+            GetConstraintSpace().GetWritingDirection());
         child.bfc_offset = positioned_float.bfc_offset;
         child.unpositioned_float = nullptr;
       }
@@ -1077,7 +1114,7 @@ bool InlineLayoutAlgorithm::AddAnyClearanceAfterLine(
 // static
 InlineLayoutAlgorithm::LineClampEllipsis
 InlineLayoutAlgorithm::ShapeLineClampEllipsis(const InlineNode& node) {
-  DCHECK(RuntimeEnabledFeatures::CSSLineClampLineBreakingEllipsisEnabled());
+  DCHECK(RuntimeEnabledFeatures::CSSLineClampEnabled());
   const Font* font = node.Style().GetFont();
   const SimpleFontData* font_data = font->PrimaryFont();
   DCHECK(font_data);
@@ -1224,6 +1261,30 @@ const LayoutResult* InlineLayoutAlgorithm::Layout() {
     container_builder_.Reset();
     container_builder_.SetExclusionSpace(initial_exclusion_space);
     is_line_created = false;
+    if (line_break_strategy.DidPrepare() &&
+        RuntimeEnabledFeatures::
+            ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
+      // A previous opportunity failed; rollback prepared line-break state so
+      // the next opportunity can prepare cleanly.
+      line_break_strategy.ResetPrepared();
+    }
+    if (ScoreLineBreakContext* score_context =
+            context_->GetScoreLineBreakContext();
+        score_context && !score_context->GetLineInfoList().IsEmpty()) {
+      const bool has_mismatched_start =
+          break_token
+              ? score_context->GetLineInfoList().Front().Start() !=
+                    break_token->Start()
+              : !score_context->GetLineInfoList().Front().Start().IsZero();
+      if ((!leading_floats.Empty() || opportunities_index > 0 ||
+           has_mismatched_start) &&
+          RuntimeEnabledFeatures::
+              ScoreLineBreakerUnconsumedLeadingFloatsEnabled()) [[unlikely]] {
+        // Cached lines were computed before these leading floats were
+        // positioned (or for a previous opportunity/pass) and cannot be reused.
+        score_context->GetLineInfoList().Clear();
+      }
+    }
 
     LineLayoutOpportunity line_opportunity =
         opportunity.ComputeLineLayoutOpportunity(constraint_space,
@@ -1248,7 +1309,7 @@ const LayoutResult* InlineLayoutAlgorithm::Layout() {
           leading_floats, break_token, column_spanner_path_,
           context_->GetFragmentedOofContainer(), &GetExclusionSpace());
       line_break_strategy.SetupLineBreaker(context_, line_breaker);
-      if (RuntimeEnabledFeatures::CSSLineClampLineBreakingEllipsisEnabled() &&
+      if (RuntimeEnabledFeatures::CSSLineClampEnabled() &&
           GetLineClampState(nullptr) == LineClampState::kLineClampEllipsis) {
         LayoutUnit ellipsis_width = SetupLineClampEllipsis();
         line_breaker.SetLineClampEllipsisWidth(ellipsis_width);
@@ -1756,7 +1817,7 @@ void InlineLayoutAlgorithm::PositionLeadingFloats(
 
   const InlineItems& items = Node().ItemsData(/* is_first_line */ false).items;
 
-  unsigned index = GetBreakToken() ? GetBreakToken()->StartItemIndex() : 0;
+  wtf_size_t index = GetBreakToken() ? GetBreakToken()->StartItemIndex() : 0;
   for (; index < items.size(); ++index) {
     const InlineItem& item = *items[index];
 
@@ -1824,6 +1885,8 @@ PositionedFloat InlineLayoutAlgorithm::PositionFloat(
 
   PositionedFloat positioned_float =
       ::blink::PositionFloat(&unpositioned_float, exclusion_space);
+  // Ensure `NeedsCollectInlines` isn't set, or it may cause security risks.
+  CHECK(!Node().GetLayoutBox()->NeedsCollectInlines());
 
   if (positioned_float.minimum_space_shortage) {
     container_builder_.PropagateSpaceShortage(

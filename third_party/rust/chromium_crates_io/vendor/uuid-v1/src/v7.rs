@@ -122,14 +122,14 @@ impl Uuid {
 mod tests {
     use super::*;
 
-    use crate::{std::string::ToString, ClockSequence, NoContext, Variant, Version};
+    use crate::{std::string::ToString, ClockSequence, NoContext, NonNilUuid, Variant, Version};
 
-    #[cfg(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")))]
+    #[cfg(all(target_family = "wasm", any(target_os = "unknown", target_os = "none")))]
     use wasm_bindgen_test::*;
 
     #[test]
     #[cfg_attr(
-        all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")),
+        all(target_family = "wasm", any(target_os = "unknown", target_os = "none")),
         wasm_bindgen_test
     )]
     fn test_new() {
@@ -138,9 +138,15 @@ mod tests {
         let seconds = ts / 1000;
         let nanos = ((ts % 1000) * 1_000_000) as u32;
 
-        let uuid = Uuid::new_v7(Timestamp::from_unix(NoContext, seconds, nanos));
+        let timestamp = Timestamp::from_unix(NoContext, seconds, nanos);
+
+        let uuid = Uuid::new_v7(timestamp);
         let uustr = uuid.hyphenated().to_string();
 
+        assert_eq!(
+            NonNilUuid::new_v7(timestamp).get().get_timestamp(),
+            uuid.get_timestamp()
+        );
         assert_eq!(uuid.get_version(), Some(Version::SortRand));
         assert_eq!(uuid.get_variant(), Variant::RFC4122);
         assert!(uuid.hyphenated().to_string().starts_with("017f22e2-79b0-7"));
@@ -153,7 +159,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(
-        all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")),
+        all(target_family = "wasm", any(target_os = "unknown", target_os = "none")),
         wasm_bindgen_test
     )]
     #[cfg(feature = "std")]
@@ -162,11 +168,12 @@ mod tests {
 
         assert_eq!(uuid.get_version(), Some(Version::SortRand));
         assert_eq!(uuid.get_variant(), Variant::RFC4122);
+        assert!(!NonNilUuid::now_v7().get().is_nil());
     }
 
     #[test]
     #[cfg_attr(
-        all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")),
+        all(target_family = "wasm", any(target_os = "unknown", target_os = "none")),
         wasm_bindgen_test
     )]
     fn test_sorting() {
@@ -185,7 +192,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(
-        all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")),
+        all(target_family = "wasm", any(target_os = "unknown", target_os = "none")),
         wasm_bindgen_test
     )]
     fn test_new_timestamp_roundtrip() {
@@ -203,7 +210,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(
-        all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")),
+        all(target_family = "wasm", any(target_os = "unknown", target_os = "none")),
         wasm_bindgen_test
     )]
     fn test_new_max_context() {
@@ -239,7 +246,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(
-        all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")),
+        all(target_family = "wasm", any(target_os = "unknown", target_os = "none")),
         wasm_bindgen_test
     )]
     fn test_new_counter_range() {
@@ -272,7 +279,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(
-        all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")),
+        all(target_family = "wasm", any(target_os = "unknown", target_os = "none")),
         wasm_bindgen_test
     )]
     fn test_42bit_counter_is_fully_preserved() {
@@ -313,7 +320,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(
-        all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")),
+        all(target_family = "wasm", any(target_os = "unknown", target_os = "none")),
         wasm_bindgen_test
     )]
     fn test_additional_precision_preserves_sorting() {
@@ -340,7 +347,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(
-        all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")),
+        all(target_family = "wasm", any(target_os = "unknown", target_os = "none")),
         wasm_bindgen_test
     )]
     fn test_new_max() {

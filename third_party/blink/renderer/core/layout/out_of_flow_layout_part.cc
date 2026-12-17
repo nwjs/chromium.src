@@ -55,6 +55,7 @@
 #include "third_party/blink/renderer/core/view_transition/view_transition.h"
 #include "third_party/blink/renderer/core/view_transition/view_transition_utils.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/clear_collection_scope.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/stable_sort.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
@@ -450,41 +451,45 @@ const Element* GetPositionAnchorElement(const BlockNode& node,
     return nullptr;
   }
 
+  const LayoutBox& anchored_box = *node.GetLayoutBox();
   const DefaultAnchorData default_anchor_data = style.GetDefaultAnchorData();
+  AnchorKey key;
   using Type = StylePositionAnchor::Type;
   switch (default_anchor_data.GetType()) {
     case Type::kNone:
       return nullptr;
-    case Type::kAuto:
-      if (const auto* element = DynamicTo<Element>(node.GetDOMNode())) {
-        return element->ImplicitAnchorElement();
+    case Type::kAuto: {
+      const auto* element = DynamicTo<Element>(node.GetDOMNode());
+      const Element* implicit_anchor =
+          element ? element->ImplicitAnchorElement() : nullptr;
+      if (!implicit_anchor) {
+        return nullptr;
       }
-      return nullptr;
-    case Type::kName: {
-      const LayoutBox& anchored_box = *node.GetLayoutBox();
-
-      // OOFs in fragmentation do not follow the actual containing block
-      // structure (instead they become direct children of a fragmentainer). We
-      // need to pass the actual (CSS) containing block in such cases, in order
-      // to determine which anchors in the list are acceptable.
-      const LayoutObject* actual_containing_block = nullptr;
-      if (anchored_box.MightBeInsideFragmentationContext()) {
-        actual_containing_block = anchored_box.Container();
-      }
-
-      if (const PhysicalAnchorReference* reference =
-              anchor_map->AnchorReference(
-                  anchored_box, actual_containing_block,
-                  ToAnchorScopedName(default_anchor_data.GetName(),
-                                     anchored_box))) {
-        DCHECK(reference->GetLayoutObject());
-        return &reference->GetElement();
-      }
-      return nullptr;
+      key = implicit_anchor;
+      break;
     }
+    case Type::kName:
+      key = ToAnchorScopedName(default_anchor_data.GetName(), anchored_box);
+      break;
     case Type::kNormal:
       NOTREACHED();
   }
+
+  // OOFs in fragmentation do not follow the actual containing block
+  // structure (instead they become direct children of a fragmentainer). We
+  // need to pass the actual (CSS) containing block in such cases, in order
+  // to determine which anchors in the list are acceptable.
+  const LayoutObject* actual_containing_block = nullptr;
+  if (anchored_box.MightBeInsideFragmentationContext()) {
+    actual_containing_block = anchored_box.Container();
+  }
+
+  if (const PhysicalAnchorReference* reference = anchor_map->AnchorReference(
+          anchored_box, actual_containing_block, key)) {
+    DCHECK(reference->GetLayoutObject());
+    return &reference->GetElement();
+  }
+  return nullptr;
 }
 
 // Updates `node`'s associated `PaintLayer` for `position-visibility`. See:
@@ -942,10 +947,38 @@ OutOfFlowLayoutPart::GetContainingBlockInfo(
 
   if (candidate.Node().Style().GetPosition() == EPosition::kFixed &&
       viewport_containing_block_) {
+    if (candidate.Node().Style().IsUnboundedElementActive()) {
+      return GetUnboundedViewportContainingBlockInfo(candidate);
+    }
     return *viewport_containing_block_;
   }
 
   return with_new_post_layout_offset_if_resuming(default_containing_block_);
+}
+
+OutOfFlowLayoutPart::ContainingBlockInfo
+OutOfFlowLayoutPart::GetUnboundedViewportContainingBlockInfo(
+    const LogicalOofPositionedNode& candidate) const {
+  DCHECK(viewport_containing_block_);
+  ContainingBlockInfo info = *viewport_containing_block_;
+  const LayoutBox* layout_box = candidate.Node().GetLayoutBox();
+  CHECK(layout_box);
+  std::optional<gfx::Rect> constraining_bounds =
+      layout_box->UnboundedAnchorConstrainingBounds();
+  if (!constraining_bounds) {
+    return info;
+  }
+  const WritingModeConverter converter(
+      info.writing_direction, container_builder_.SizeForAnchorQueries());
+  // Keep `info.rect` as the local frame viewport (`(0, 0)` origin in viewport
+  // space) so non-anchored insets like `left: 0; top: 0` resolve against the
+  // local viewport. Placing `constraining_bounds` in `scroll_rect` lets
+  // `TryCalculateOffset` and `AdjustedContainingBlockRect` switch to the
+  // unbounded constraining bounds only when a default anchor actually resolves
+  // (matching CSS Position 4's scrollable containing block).
+  info.scroll_rect = converter.ToLogical(PhysicalRect(*constraining_bounds));
+  info.scroll_limit_rect = std::nullopt;
+  return info;
 }
 
 void OutOfFlowLayoutPart::ComputeInlineContainingBlocks(
@@ -1520,14 +1553,19 @@ void OutOfFlowLayoutPart::LayoutOOFsInMulticol(
       const auto* fragment = child.get();
       LogicalOffset offset =
           converter.ToLogical(child.Offset(), fragment->Size());
+      BoxStrut margins;
       if (fragment->IsFragmentainerBox()) {
         current_column_break_token =
             To<BlockBreakToken>(fragment->GetBreakToken());
         current_column_index = multicol_children.size();
         last_fragment_with_fragmentainer = multicol_box_fragment;
+      } else {
+        DCHECK(fragment->IsCSSBox());
+        margins = To<PhysicalBoxFragment>(fragment)->Margins().ConvertToLogical(
+            writing_direction);
       }
 
-      limited_multicol_container_builder.AddChild(*fragment, offset);
+      limited_multicol_container_builder.AddChild(*fragment, offset, margins);
       multicol_children.emplace_back(MulticolChildInfo());
     }
 
@@ -2240,8 +2278,8 @@ void SortNonOverflowingCandidates(
 
   // §5.2, most-block-size (etc): "Stably sort the position fallbacks list
   // according to this size, with the largest coming first".
-  std::stable_sort(
-      candidates.begin(), candidates.end(),
+  StableSort(
+      candidates,
       [physical_position_try_order](const NonOverflowingCandidate& a,
                                     const NonOverflowingCandidate& b) {
         switch (physical_position_try_order) {
@@ -2885,9 +2923,11 @@ const LayoutResult* OutOfFlowLayoutPart::Layout(
   fragment.GetMutableForPositioned().SetUsedPositionInsets(
       offset_info.insets_for_get_computed_style);
 
-  layout_result->GetMutableForOutOfFlow().SetNeedsScrollAdjustment(
-      offset_info.needs_scroll_adjustment_in_x,
-      offset_info.needs_scroll_adjustment_in_y);
+  if (fragment.IsFirstForNode()) {
+    layout_result->GetMutableForOutOfFlow().SetNeedsScrollAdjustment(
+        offset_info.needs_scroll_adjustment_in_x,
+        offset_info.needs_scroll_adjustment_in_y);
+  }
 
   layout_result->GetMutableForOutOfFlow().SetNonOverflowingScrollRanges(
       offset_info.non_overflowing_scroll_ranges);
@@ -3329,7 +3369,12 @@ void OutOfFlowLayoutPart::AddOOFToFragmentainer(
         &descendant.node_info.fixedpos_inline_container,
         additional_fixedpos_offset);
   }
-  algorithm->AppendOutOfFlowResult(result, adjusted_offset);
+  const BoxStrut margins =
+      descendant.offset_info.node_dimensions.margins
+          .ConvertToPhysical(
+              descendant.node_info.node.Style().GetWritingDirection())
+          .ConvertToLogical(container_builder_.GetWritingDirection());
+  algorithm->AppendOutOfFlowResult(result, adjusted_offset, margins);
 }
 
 ConstraintSpace OutOfFlowLayoutPart::GetFragmentainerConstraintSpace(

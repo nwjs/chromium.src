@@ -50,6 +50,8 @@ source_set("service_sources") {
     "gpu_command_buffer_service_export.h",
     "gpu_switches.cc",
     "gpu_switches.h",
+    "gpu_task_priority.cc",
+    "gpu_task_priority.h",
     "memory_tracking.cc",
     "memory_tracking.h",
     "retaining_one_shot_timer_holder.cc",
@@ -262,8 +264,6 @@ target(link_target_type, "gles2_sources") {
     "shared_image/gl_texture_image_backing.h",
     "shared_image/gl_texture_image_backing_factory.cc",
     "shared_image/gl_texture_image_backing_factory.h",
-    "shared_image/gl_texture_passthrough_fallback_image_representation.cc",
-    "shared_image/gl_texture_passthrough_fallback_image_representation.h",
     "shared_image/shared_image_backing.cc",
     "shared_image/shared_image_backing.h",
     "shared_image/shared_image_backing_factory.cc",
@@ -305,6 +305,8 @@ target(link_target_type, "gles2_sources") {
     "shared_memory_region_wrapper.cc",
     "shared_memory_region_wrapper.h",
     "single_task_sequence.h",
+    "skia_readback_source.cc",
+    "skia_readback_source.h",
     "skia_utils.cc",
     "skia_utils.h",
     "texture_manager.cc",
@@ -320,8 +322,6 @@ target(link_target_type, "gles2_sources") {
     "webgpu_cmd_validation.h",
     "webgpu_cmd_validation_autogen.h",
     "webgpu_cmd_validation_implementation_autogen.h",
-    "webgpu_decoder.cc",
-    "webgpu_decoder.h",
   ]
 
   if (use_dawn) {
@@ -347,6 +347,8 @@ target(link_target_type, "gles2_sources") {
       "shared_image/dawn_image_backing.h",
       "shared_image/dawn_image_backing_factory.cc",
       "shared_image/dawn_image_backing_factory.h",
+      "webgpu_decoder.cc",
+      "webgpu_decoder.h",
       "webgpu_decoder_impl.cc",
       "webgpu_decoder_impl.h",
     ]

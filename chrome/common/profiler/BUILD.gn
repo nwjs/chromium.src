@@ -43,7 +43,6 @@ source_set("profiler") {
   if (is_android) {
     deps += [
       "//base:native_unwinder_android",
-      "//chrome/android/features/stack_unwinder/public:native",
       "//chrome/android/modules/stack_unwinder/public:module",
     ]
     public += [ "native_unwinder_android_map_delegate_impl.h" ]
@@ -109,7 +108,7 @@ source_set("platform_browser_tests") {
       "//base/test:test_support",
       "//chrome/common:channel_info",
       "//chrome/common:constants",
-      "//chrome/test:test_support",
+      "//chrome/test/base:platform_browser_test",
       "//components/metrics",
       "//components/version_info",
       "//content/test:test_support",

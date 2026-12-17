@@ -9,10 +9,13 @@
 #include <array>
 
 #include "base/check.h"
+#include "base/containers/span.h"
 #include "base/test/bind.h"
 #include "build/build_config.h"
+#include "build/buildflag.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/renderer/platform/fonts/buildflags.h"
 #include "third_party/blink/renderer/platform/fonts/custom_font_data.h"
 #include "third_party/blink/renderer/platform/fonts/font.h"
 #include "third_party/blink/renderer/platform/fonts/font_cache.h"
@@ -26,6 +29,8 @@
 #include "third_party/blink/renderer/platform/fonts/shaping/shape_result_test_info.h"
 #include "third_party/blink/renderer/platform/fonts/shaping/shape_result_view.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
+#include "third_party/blink/renderer/platform/heap/thread_state.h"
 #include "third_party/blink/renderer/platform/testing/font_test_base.h"
 #include "third_party/blink/renderer/platform/testing/font_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
@@ -33,7 +38,6 @@
 #include "third_party/blink/renderer/platform/text/text_break_iterator.h"
 #include "third_party/blink/renderer/platform/text/text_run.h"
 #include "third_party/blink/renderer/platform/web_test_support.h"
-#include "third_party/blink/renderer/platform/wtf/shared_buffer.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
@@ -1203,7 +1207,7 @@ TEST_F(HarfBuzzShaperTest, PositionForOffsetMonospaceCompaction) {
     EXPECT_FALSE(compact_result->ComputeInkBounds().IsEmpty());
     EXPECT_TRUE(run.GetGlyphDataRange().IsCompactSource());
 
-    for (unsigned offset = 0; offset <= string.length(); ++offset) {
+    for (wtf_size_t offset = 0; offset <= string.length(); ++offset) {
       SCOPED_TRACE(offset);
       EXPECT_EQ(
           full_result->PositionForOffset(offset, AdjustMidCluster::kToEnd),
@@ -2356,7 +2360,7 @@ TEST_F(HarfBuzzShaperTest, OverlyLongGraphemeCluster) {
     builder.Append(uchar::kCombiningAcuteAccent);
   }
   builder.Append('X');
-  String string = builder.ToString();
+  String string = builder.ReleaseString();
 
   HarfBuzzShaper shaper(string);
   const ShapeResult* result = shaper.Shape(font, TextDirection::kLtr);
@@ -2406,6 +2410,57 @@ TEST_F(HarfBuzzShaperTest, UnorderedClusterIndex) {
   EXPECT_GE(runs.size(), 1u);
 }
 
+TEST_F(HarfBuzzShaperTest, ShapeNullAndEmptyStrings) {
+  Font* font = MakeGarbageCollected<Font>(font_description);
+
+  // Null String (e.g. constructed from a nullptr base::span).
+  {
+    HarfBuzzShaper shaper{String()};
+    const ShapeResult* result = shaper.Shape(font, TextDirection::kLtr);
+    EXPECT_EQ(0u, result->StartIndex());
+    EXPECT_EQ(0u, result->NumCharacters());
+    EXPECT_EQ(0u, TestInfo(result)->NumberOfRunsForTesting());
+
+    RunSegmenter::RunSegmenterRange empty_range = {
+        0, 0, USCRIPT_LATIN, OrientationIterator::RenderOrientation::kKeep,
+        FontFallbackPriority::kText};
+    result = shaper.Shape(font, TextDirection::kLtr, 0, 0, empty_range);
+    EXPECT_EQ(0u, result->NumCharacters());
+    EXPECT_EQ(0u, TestInfo(result)->NumberOfRunsForTesting());
+
+    Vector<RunSegmenter::RunSegmenterRange> ranges{empty_range};
+    result = shaper.Shape(font, TextDirection::kLtr, 0, 0, ranges);
+    EXPECT_EQ(0u, result->NumCharacters());
+    EXPECT_EQ(0u, TestInfo(result)->NumberOfRunsForTesting());
+
+    const SimpleFontData* primary_font = font->PrimaryFont();
+    ASSERT_TRUE(primary_font);
+    HarfBuzzShaper::GlyphDataList glyphs;
+    shaper.GetGlyphData(*primary_font, font_description.LocaleOrDefault(),
+                        USCRIPT_LATIN, /*is_horizontal=*/true,
+                        TextDirection::kLtr, glyphs);
+    EXPECT_TRUE(glyphs.empty());
+  }
+
+  // Empty 8-bit and 16-bit strings.
+  for (String empty_string : {String(""), To16Bit("")}) {
+    HarfBuzzShaper shaper(empty_string);
+    const ShapeResult* result = shaper.Shape(font, TextDirection::kLtr);
+    EXPECT_EQ(0u, result->StartIndex());
+    EXPECT_EQ(0u, result->NumCharacters());
+    EXPECT_EQ(0u, TestInfo(result)->NumberOfRunsForTesting());
+  }
+
+  // Zero-length subrange inside a non-empty 16-bit string.
+  {
+    HarfBuzzShaper shaper(To16Bit("hello"));
+    const ShapeResult* result = shaper.Shape(font, TextDirection::kLtr, 2, 2);
+    EXPECT_EQ(2u, result->StartIndex());
+    EXPECT_EQ(0u, result->NumCharacters());
+    EXPECT_EQ(0u, TestInfo(result)->NumberOfRunsForTesting());
+  }
+}
+
 namespace {
 
 class FakeIftFont final : public CustomFontData {
@@ -2450,10 +2505,10 @@ class IftTestFontSelector final : public FontSelector {
                           CustomFontData* custom_font_data) {
     std::optional<Vector<char>> data = test::ReadFromFile(font_path);
     CHECK(data);
-    scoped_refptr<SharedBuffer> buffer = SharedBuffer::Create(std::move(*data));
     String ots_parse_message;
     FontCustomPlatformData* custom_platform_data =
-        FontCustomPlatformData::Create(buffer.get(), ots_parse_message);
+        FontCustomPlatformData::Create(base::as_byte_span(*data),
+                                       ots_parse_message);
     CHECK(custom_platform_data) << ots_parse_message;
     FontSelectionCapabilities normal_capabilities(
         {kNormalWidthValue, kNormalWidthValue},
@@ -2659,5 +2714,75 @@ TEST_F(HarfBuzzShaperIftTest, ShapesWithLastFontEvenWhenExtensionFails) {
               ElementsAre(unmappable_text_, unmappable_text_));
   EXPECT_THAT(GetRunFonts(result), ElementsAre(primary.FontData()));
 }
+
+#if BUILDFLAG(ENABLE_HARFRUST)
+TEST_F(HarfBuzzShaperTest, RuntimeSwitchBetweenHarfBuzzAndHarfRust) {
+  FontDescription::VariantLigatures ligatures;
+  ligatures.common = FontDescription::kEnabledLigaturesState;
+  ligatures.discretionary = FontDescription::kEnabledLigaturesState;
+
+  // Exercise HarfBuzzFace/HarfBuzzFontCache, PooledHarfBuzzBuffer, and
+  // LayoutLocale language handles across runtime toggles.
+  Persistent<Font> megalopolis = blink::test::CreateTestFont(
+      AtomicString("MEgalopolis"),
+      blink::test::PlatformTestDataPath(
+          "third_party/MEgalopolis/MEgalopolisExtra.woff"),
+      16, &ligatures, FontVariantEmoji::kNormal, [](FontDescription* desc) {
+        desc->SetLocale(LayoutLocale::Get(AtomicString("en-US")));
+      });
+
+  FontDescription ja_desc = font_description;
+  ja_desc.SetLocale(LayoutLocale::Get(AtomicString("ja")));
+  Persistent<Font> locale_font = MakeGarbageCollected<Font>(ja_desc);
+
+  String text(u"ffi RADDAYoVaDD");
+  HarfBuzzShaper shaper(text);
+
+  Vector<ShapeResultTestGlyphInfo> hb_glyphs;
+  float hb_width = 0;
+  Vector<wtf_size_t> hb_safe_breaks;
+  {
+    ScopedHarfRustShapingForTest scoped_off(false);
+    const ShapeResult* hb_result =
+        shaper.Shape(megalopolis.Get(), TextDirection::kLtr);
+    hb_width = hb_result->Width();
+    ComputeGlyphResults(*hb_result, &hb_glyphs);
+    for (wtf_size_t i = 0; i <= text.length(); ++i) {
+      hb_safe_breaks.push_back(hb_result->NextSafeToBreakOffset(i));
+    }
+    // Also exercise locale language lookup under HarfBuzz.
+    EXPECT_TRUE(shaper.Shape(locale_font.Get(), TextDirection::kLtr));
+  }
+
+  {
+    ScopedHarfRustShapingForTest scoped_on(true);
+    const ShapeResult* hr_result =
+        shaper.Shape(megalopolis.Get(), TextDirection::kLtr);
+    EXPECT_FLOAT_EQ(hb_width, hr_result->Width());
+
+    Vector<ShapeResultTestGlyphInfo> hr_glyphs;
+    ComputeGlyphResults(*hr_result, &hr_glyphs);
+    ASSERT_EQ(hb_glyphs.size(), hr_glyphs.size());
+    EXPECT_TRUE(
+        CompareResultGlyphs(hr_glyphs, hb_glyphs, 0u, hb_glyphs.size()));
+
+    for (wtf_size_t i = 0; i <= text.length(); ++i) {
+      EXPECT_EQ(hb_safe_breaks[i], hr_result->NextSafeToBreakOffset(i)) << i;
+    }
+    // Exercise the same LayoutLocale instance under HarfRust.
+    EXPECT_TRUE(shaper.Shape(locale_font.Get(), TextDirection::kLtr));
+  }
+
+  // Toggle back to HarfBuzz and force Oilpan GC while HarfRustShaping is false
+  // to verify HarfRust handles cached during the inner scope are destroyed
+  // with the matching backend destructor.
+  {
+    ScopedHarfRustShapingForTest scoped_off(false);
+    megalopolis.Clear();
+    ThreadState::Current()->CollectAllGarbageForTesting();
+    EXPECT_TRUE(shaper.Shape(locale_font.Get(), TextDirection::kLtr));
+  }
+}
+#endif  // BUILDFLAG(ENABLE_HARFRUST)
 
 }  // namespace blink

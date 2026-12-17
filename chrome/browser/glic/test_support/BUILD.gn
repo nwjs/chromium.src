@@ -38,10 +38,14 @@ source_set("test_support") {
     "scoped_glic_provider_override.h",
     "scoped_page_context_eligibility.cc",
     "scoped_page_context_eligibility.h",
+    "structured_metrics_test_util.cc",
+    "structured_metrics_test_util.h",
     "test_result.h",
   ]
   if (!is_android) {
     sources += [
+      "fake_glic_side_panel_coordinator.cc",
+      "fake_glic_side_panel_coordinator.h",
       "glic_browser_interactive_test.h",
       "glic_functional_browsertest.cc",
       "glic_functional_browsertest.h",
@@ -60,6 +64,10 @@ source_set("test_support") {
     "//chrome/browser/glic",
     "//chrome/browser/glic:impl",
     "//chrome/browser/glic/common",
+    "//chrome/browser/glic/gemini_enterprise:guest_url",
+    "//chrome/browser/glic/public:provider",
+    "//chrome/browser/glic/public:provider_features",
+    "//chrome/browser/signin:identity_test_support",
     "//chrome/browser/tab_list",
     "//chrome/browser/ui:ui_features",
     "//chrome/browser/ui/browser_window:create_browser_window",
@@ -67,6 +75,8 @@ source_set("test_support") {
     "//chrome/browser/ui/side_panel:side_panel_views_dependent",
     "//components/feature_engagement/test:test_support",
     "//components/keyed_service/content",
+    "//components/metrics/structured:events",
+    "//components/metrics/structured/buildflags",
     "//components/optimization_guide/content/browser:page_context_eligibility",
     "//components/optimization_guide/content/browser:page_context_eligibility_api",
     "//components/signin/public/identity_manager:test_support",
@@ -85,6 +95,7 @@ source_set("test_support") {
       "//chrome/browser/glic/browser_ui",
       "//chrome/browser/ui/views/frame:browser_view_header",
       "//ui/events:test_support",
+      "//ui/views",
     ]
   } else {
     deps += [
@@ -97,9 +108,18 @@ source_set("test_support") {
   public_deps = [
     "//chrome/browser/glic:impl",
     "//chrome/browser/glic/public:provider",
-    "//chrome/test:test_support",
+    "//chrome/test/base:platform_browser_test",
+    "//components/metrics:content",
+    "//net:test_support",
+    "//ui/base:test_support",
   ]
-  if (!is_android) {
-    public_deps += [ "//chrome/test/user_education:impl" ]
+  if (is_android) {
+    public_deps += [ "//chrome/test/base:android_ui_test_utils" ]
+  } else {
+    public_deps += [
+      "//chrome/browser/picture_in_picture",
+      "//chrome/browser/ui:browser_element_identifiers",
+      "//chrome/test/user_education:impl",
+    ]
   }
 }

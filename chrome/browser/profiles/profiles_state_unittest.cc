@@ -8,15 +8,19 @@
 
 #include "base/command_line.h"
 #include "base/files/file_path.h"
+#include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/common/chrome_constants.h"
-#include "chrome/common/chrome_features.h"
+#include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile_manager.h"
@@ -30,13 +34,30 @@
 #include "testing/gtest/include/gtest/gtest.h"
 
 #if BUILDFLAG(IS_ANDROID)
+#include "base/android/shared_preferences/shared_preferences_manager.h"
 #include "chrome/browser/flags/android/chrome_feature_list.h"
+#include "chrome/browser/preferences/android/chrome_shared_preferences.h"
 #include "chrome/browser/startup_data.h"
+#else
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/signin/signin_util.h"
+#endif
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
+#include "base/not_fatal_until.h"
+#include "base/test/gtest_util.h"
+#include "components/signin/public/identity_manager/account_info.h"
+#include "components/signin/public/identity_manager/tribool.h"
+#include "google_apis/gaia/core_account_id.h"
+#include "google_apis/gaia/gaia_id.h"
 #endif
 
 namespace {
 
 constexpr char kProfile1[] = "Profile 1";
+#if BUILDFLAG(IS_ANDROID)
+constexpr char kExistingProfile[] = "Profile 2";
+#endif
 
 #if !BUILDFLAG(IS_ANDROID)
 // Params for the parameterized test IsGuestModeRequestedTest.
@@ -181,6 +202,54 @@ INSTANTIATE_TEST_SUITE_P(ProfilesState,
                          IsGuestModeEnabledTest,
                          testing::Bool());
 
+TEST(IsProfileLockedTest, NullBrowserProcess) {
+  TestingBrowserProcess::DeleteInstance();
+  ASSERT_EQ(nullptr, g_browser_process);
+  EXPECT_FALSE(profiles::IsProfileLocked(base::FilePath::FromASCII(kProfile1)));
+  TestingBrowserProcess::CreateInstance();
+}
+
+TEST(IsProfileLockedTest, NullProfileManager) {
+  ASSERT_EQ(nullptr, TestingBrowserProcess::GetGlobal()->profile_manager());
+  EXPECT_FALSE(profiles::IsProfileLocked(base::FilePath::FromASCII(kProfile1)));
+}
+
+TEST(IsProfileLockedTest, LockedAndUnlockedProfile) {
+  content::BrowserTaskEnvironment task_environment;
+  TestingProfileManager profile_manager(TestingBrowserProcess::GetGlobal());
+  ASSERT_TRUE(profile_manager.SetUp());
+
+  EXPECT_FALSE(profiles::IsProfileLocked(
+      profile_manager.profiles_dir().AppendASCII("UnknownProfile")));
+
+  Profile* profile = profile_manager.CreateTestingProfile(kProfile1);
+  ASSERT_TRUE(profile);
+  EXPECT_FALSE(profiles::IsProfileLocked(profile->GetPath()));
+
+  signin_util::ScopedForceSigninSetterForTesting force_signin_setter(true);
+  EXPECT_FALSE(profiles::IsProfileLocked(
+      profile_manager.profiles_dir().AppendASCII("UnknownProfile")));
+  EXPECT_FALSE(
+      profiles::IsProfileLocked(ProfileManager::GetGuestProfilePath()));
+
+  ProfileAttributesEntry* entry =
+      profile_manager.profile_attributes_storage()
+          ->GetProfileAttributesWithPath(profile->GetPath());
+  ASSERT_NE(nullptr, entry);
+
+  entry->LockForceSigninProfile(true);
+  EXPECT_TRUE(profiles::IsProfileLocked(profile->GetPath()));
+
+  entry->LockForceSigninProfile(false);
+  EXPECT_FALSE(profiles::IsProfileLocked(profile->GetPath()));
+
+  // A new unsigned-in profile created while ForceSignin is enabled starts
+  // locked.
+  Profile* new_profile = profile_manager.CreateTestingProfile("Profile 2");
+  ASSERT_TRUE(new_profile);
+  EXPECT_TRUE(profiles::IsProfileLocked(new_profile->GetPath()));
+}
+
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_ANDROID)
@@ -206,8 +275,7 @@ class GetLastUsedProfileBaseNameTest : public testing::Test {
                                                 std::string());
     local_state_.registry()->RegisterDictionaryPref(prefs::kProfileAttributes);
 #if BUILDFLAG(IS_ANDROID)
-    feature_list_.InitAndEnableFeature(
-        features::kAndroidMultiprofileStartupData);
+    feature_list_.InitAndEnableFeature(chrome::android::kAndroidMultiprofile);
 #endif
   }
 
@@ -226,7 +294,10 @@ class GetLastUsedProfileBaseNameTest : public testing::Test {
   }
 
 #if BUILDFLAG(IS_ANDROID)
-  void TestProfileBaseNameForStartupImpl(bool startup_data_enabled);
+  void TestProfileBaseNameForStartupImpl(
+      bool multiprofile_enabled,
+      const std::string& command_line_profile,
+      const std::string& expected_profile);
 #endif
 
   TestingPrefServiceSimple local_state_;
@@ -271,32 +342,132 @@ TEST_F(GetLastUsedProfileBaseNameTest, AndroidIgnoresUnknownProfile) {
 TEST_F(GetLastUsedProfileBaseNameTest,
        AndroidReturnsUnknownLastUsedProfileWhenDisabled) {
   base::test::ScopedFeatureList disabled;
-  disabled.InitAndDisableFeature(features::kAndroidMultiprofileStartupData);
+  disabled.InitAndDisableFeature(chrome::android::kAndroidMultiprofile);
   SetLastUsedProfile(kProfile1);
 
   EXPECT_EQ(base::FilePath::FromASCII(kProfile1), GetLastUsedProfileBaseName());
 }
 
 TEST_F(GetLastUsedProfileBaseNameTest, AndroidStartsWithLastUsedProfile) {
-  TestProfileBaseNameForStartupImpl(/*startup_data_enabled=*/true);
+  TestProfileBaseNameForStartupImpl(/*multiprofile_enabled=*/true,
+                                    /*command_line_profile=*/std::string(),
+                                    /*expected_profile=*/kProfile1);
 }
 
 TEST_F(GetLastUsedProfileBaseNameTest,
        AndroidStartsWithInitialProfileWhenDisabled) {
-  TestProfileBaseNameForStartupImpl(/*startup_data_enabled=*/false);
+  TestProfileBaseNameForStartupImpl(
+      /*multiprofile_enabled=*/false,
+      /*command_line_profile=*/kExistingProfile,
+      /*expected_profile=*/chrome::kInitialProfile);
+}
+
+TEST_F(GetLastUsedProfileBaseNameTest, AndroidStartsWithCommandLineProfile) {
+  TestProfileBaseNameForStartupImpl(/*multiprofile_enabled=*/true,
+                                    /*command_line_profile=*/kExistingProfile,
+                                    /*expected_profile=*/kExistingProfile);
+}
+
+TEST_F(GetLastUsedProfileBaseNameTest, AndroidStartsWithNewCommandLineProfile) {
+  TestProfileBaseNameForStartupImpl(/*multiprofile_enabled=*/true,
+                                    /*command_line_profile=*/"Profile 3",
+                                    /*expected_profile=*/"Profile 3");
+}
+
+TEST_F(GetLastUsedProfileBaseNameTest,
+       AndroidIgnoresInvalidCommandLineProfile) {
+  const std::string invalid_profiles[] = {
+      "/abs/path",
+      "..",
+      base::FilePath(chrome::kSystemProfileDir).AsUTF8Unsafe(),
+      base::FilePath(chrome::kGuestProfileDir).AsUTF8Unsafe(),
+  };
+  for (const std::string& profile : invalid_profiles) {
+    SCOPED_TRACE(profile);
+    TestProfileBaseNameForStartupImpl(/*multiprofile_enabled=*/true,
+                                      /*command_line_profile=*/profile,
+                                      /*expected_profile=*/kProfile1);
+  }
 }
 
 void GetLastUsedProfileBaseNameTest::TestProfileBaseNameForStartupImpl(
-    bool startup_data_enabled) {
+    bool multiprofile_enabled,
+    const std::string& command_line_profile,
+    const std::string& expected_profile) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatureState(features::kAndroidMultiprofileStartupData,
-                                    startup_data_enabled);
+  feature_list.InitWithFeatureState(chrome::android::kAndroidMultiprofile,
+                                    multiprofile_enabled);
   SetLastUsedProfile(kProfile1);
   AddKnownProfile(kProfile1);
+  AddKnownProfile(kExistingProfile);
+  base::CommandLine command_line(base::CommandLine::NO_PROGRAM);
+  if (!command_line_profile.empty()) {
+    command_line.AppendSwitchASCII(switches::kProfileDirectory,
+                                   command_line_profile);
+  }
 
-  EXPECT_EQ(base::FilePath::FromASCII(
-                startup_data_enabled ? kProfile1 : chrome::kInitialProfile),
-            StartupData::GetProfileBaseNameForStartup(local_state_));
+  EXPECT_EQ(base::FilePath::FromASCII(expected_profile),
+            StartupData::GetProfileBaseNameForStartup(
+                local_state_, command_line, base::FilePath()));
+}
+
+class LastUsedProfileBaseNameTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    GetSharedPrefs().RemoveKey(
+        profiles::kLastUsedProfileBaseNameSharedPreferenceKey);
+  }
+
+  void TearDown() override {
+    GetSharedPrefs().RemoveKey(
+        profiles::kLastUsedProfileBaseNameSharedPreferenceKey);
+  }
+
+  // Returns a new instance each time, since it holds a local JNI reference.
+  base::android::SharedPreferencesManager GetSharedPrefs() {
+    return android::shared_preferences::GetChromeSharedPreferences();
+  }
+
+  void TestSetLastUsedProfileWritesBaseNameImpl(bool profile_exists);
+};
+
+TEST_F(LastUsedProfileBaseNameTest, OverwritesStaleBaseName) {
+  GetSharedPrefs().WriteString(
+      profiles::kLastUsedProfileBaseNameSharedPreferenceKey, "Profile 2");
+
+  profiles::WriteLastUsedProfileBaseName(base::FilePath::FromASCII(kProfile1));
+
+  EXPECT_EQ(kProfile1,
+            GetSharedPrefs().ReadString(
+                profiles::kLastUsedProfileBaseNameSharedPreferenceKey,
+                std::string()));
+}
+
+TEST_F(LastUsedProfileBaseNameTest, SetLastUsedProfileWritesBaseName) {
+  TestSetLastUsedProfileWritesBaseNameImpl(/*profile_exists=*/true);
+}
+
+TEST_F(LastUsedProfileBaseNameTest,
+       SetLastUsedProfileWritesInitialProfileForUnknownProfile) {
+  TestSetLastUsedProfileWritesBaseNameImpl(/*profile_exists=*/false);
+}
+
+void LastUsedProfileBaseNameTest::TestSetLastUsedProfileWritesBaseNameImpl(
+    bool profile_exists) {
+  base::test::ScopedFeatureList feature_list(
+      chrome::android::kAndroidMultiprofile);
+  if (profile_exists) {
+    ScopedDictPrefUpdate(TestingBrowserProcess::GetGlobal()->local_state(),
+                         prefs::kProfileAttributes)
+        ->Set(kProfile1, base::DictValue());
+  }
+
+  profiles::SetLastUsedProfile(base::FilePath::FromASCII(kProfile1));
+
+  EXPECT_EQ(profile_exists ? kProfile1 : chrome::kInitialProfile,
+            GetSharedPrefs().ReadString(
+                profiles::kLastUsedProfileBaseNameSharedPreferenceKey,
+                std::string()));
 }
 #else
 TEST_F(GetLastUsedProfileBaseNameTest, ReturnsUnknownLastUsedProfile) {
@@ -305,3 +476,218 @@ TEST_F(GetLastUsedProfileBaseNameTest, ReturnsUnknownLastUsedProfile) {
   EXPECT_EQ(base::FilePath::FromASCII(kProfile1), GetLastUsedProfileBaseName());
 }
 #endif  // BUILDFLAG(IS_ANDROID)
+
+class GetProfileDirFromCommandLineTest : public testing::Test {
+ protected:
+  void SetUp() override { ASSERT_TRUE(user_data_dir_.CreateUniqueTempDir()); }
+
+  base::FilePath GetProfileDir() {
+    return profiles::GetProfileDirFromCommandLine(command_line_,
+                                                  user_data_dir_.GetPath());
+  }
+
+  void TestIgnoreIfNotExistsImpl(bool directory_exists);
+
+  base::ScopedTempDir user_data_dir_;
+  base::CommandLine command_line_{base::CommandLine::NO_PROGRAM};
+#if BUILDFLAG(IS_ANDROID)
+  base::test::ScopedFeatureList feature_list_{
+      chrome::android::kAndroidMultiprofile};
+#endif
+};
+
+TEST_F(GetProfileDirFromCommandLineTest, ReturnsEmptyPathWithoutSwitch) {
+  EXPECT_TRUE(GetProfileDir().empty());
+}
+
+TEST_F(GetProfileDirFromCommandLineTest, ReturnsProfileDirectory) {
+  command_line_.AppendSwitchASCII(switches::kProfileDirectory, kProfile1);
+
+  EXPECT_EQ(base::FilePath::FromASCII(kProfile1), GetProfileDir());
+}
+
+TEST_F(GetProfileDirFromCommandLineTest,
+       ReturnsExistingDirectoryWithIgnoreIfNotExists) {
+  TestIgnoreIfNotExistsImpl(/*directory_exists=*/true);
+}
+
+TEST_F(GetProfileDirFromCommandLineTest,
+       IgnoresMissingDirectoryWithIgnoreIfNotExists) {
+  TestIgnoreIfNotExistsImpl(/*directory_exists=*/false);
+}
+
+TEST_F(GetProfileDirFromCommandLineTest, RejectsInvalidProfileDirectories) {
+  const base::FilePath invalid_dirs[] = {
+      base::FilePath(),
+      user_data_dir_.GetPath(),
+      base::FilePath(base::FilePath::kCurrentDirectory),
+      base::FilePath(base::FilePath::kParentDirectory),
+      base::FilePath(base::FilePath::kParentDirectory).AppendASCII("escape"),
+      base::FilePath::FromASCII("a").AppendASCII("b"),
+      base::FilePath::FromASCII(kProfile1).AsEndingWithSeparator(),
+      base::FilePath(
+          base::FilePath::StringType(1, base::FilePath::kSeparators[0])),
+      base::FilePath(chrome::kSystemProfileDir),
+      base::FilePath(chrome::kGuestProfileDir),
+  };
+
+  for (const base::FilePath& invalid_dir : invalid_dirs) {
+    SCOPED_TRACE(invalid_dir.AsUTF8Unsafe());
+    base::CommandLine command_line(base::CommandLine::NO_PROGRAM);
+    command_line.AppendSwitchPath(switches::kProfileDirectory, invalid_dir);
+    EXPECT_TRUE(profiles::GetProfileDirFromCommandLine(command_line,
+                                                       user_data_dir_.GetPath())
+                    .empty());
+    command_line.AppendSwitch(switches::kIgnoreProfileDirectoryIfNotExists);
+    EXPECT_TRUE(profiles::GetProfileDirFromCommandLine(command_line,
+                                                       user_data_dir_.GetPath())
+                    .empty());
+  }
+}
+
+TEST(IsValidProfileDirectoryNameTest, AcceptsValidAndRejectsInvalidNames) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+
+  EXPECT_TRUE(profiles::IsValidProfileDirectoryName(
+      base::FilePath::FromASCII(kProfile1)));
+  EXPECT_TRUE(profiles::IsValidProfileDirectoryName(
+      base::FilePath::FromASCII(".hidden")));
+  EXPECT_TRUE(
+      profiles::IsValidProfileDirectoryName(base::FilePath::FromASCII("a..b")));
+  EXPECT_TRUE(profiles::IsValidProfileDirectoryName(
+      base::FilePath(chrome::kSystemProfileDir)));
+  EXPECT_TRUE(profiles::IsValidProfileDirectoryName(
+      base::FilePath(chrome::kGuestProfileDir)));
+
+  EXPECT_FALSE(profiles::IsValidProfileDirectoryName(base::FilePath()));
+  EXPECT_FALSE(profiles::IsValidProfileDirectoryName(temp_dir.GetPath()));
+  EXPECT_FALSE(profiles::IsValidProfileDirectoryName(
+      base::FilePath(base::FilePath::kCurrentDirectory)));
+  EXPECT_FALSE(profiles::IsValidProfileDirectoryName(
+      base::FilePath(base::FilePath::kParentDirectory)));
+  EXPECT_FALSE(profiles::IsValidProfileDirectoryName(
+      base::FilePath(base::FilePath::kParentDirectory).AppendASCII("escape")));
+  EXPECT_FALSE(profiles::IsValidProfileDirectoryName(
+      base::FilePath::FromASCII("a").AppendASCII("b")));
+  EXPECT_FALSE(profiles::IsValidProfileDirectoryName(
+      base::FilePath::FromASCII(kProfile1).AsEndingWithSeparator()));
+  EXPECT_FALSE(profiles::IsValidProfileDirectoryName(base::FilePath(
+      base::FilePath::StringType(1, base::FilePath::kSeparators[0]))));
+}
+
+#if BUILDFLAG(IS_ANDROID)
+TEST_F(GetProfileDirFromCommandLineTest,
+       AndroidReturnsEmptyPathWithoutMultipleProfiles) {
+  base::test::ScopedFeatureList disabled;
+  disabled.InitAndDisableFeature(chrome::android::kAndroidMultiprofile);
+  command_line_.AppendSwitchASCII(switches::kProfileDirectory, kProfile1);
+
+  EXPECT_TRUE(GetProfileDir().empty());
+}
+#endif  // BUILDFLAG(IS_ANDROID)
+
+void GetProfileDirFromCommandLineTest::TestIgnoreIfNotExistsImpl(
+    bool directory_exists) {
+  if (directory_exists) {
+    ASSERT_TRUE(
+        base::CreateDirectory(user_data_dir_.GetPath().AppendASCII(kProfile1)));
+  }
+  command_line_.AppendSwitchASCII(switches::kProfileDirectory, kProfile1);
+  command_line_.AppendSwitch(switches::kIgnoreProfileDirectoryIfNotExists);
+
+  EXPECT_EQ(directory_exists ? base::FilePath::FromASCII(kProfile1)
+                             : base::FilePath(),
+            GetProfileDir());
+}
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
+TEST(GetDefaultNameForNewSignedInProfileTest, ManagedAccountWithoutNameFields) {
+  AccountInfo account_info =
+      AccountInfo::Builder(GaiaId("gaia_id"), "user@example.com")
+          .SetHostedDomain("example.com")
+          .Build();
+  ASSERT_EQ(account_info.IsManaged(), signin::Tribool::kTrue);
+  ASSERT_FALSE(account_info.GetGivenName().has_value());
+  ASSERT_FALSE(account_info.GetFullName().has_value());
+
+  EXPECT_EQ(u"example.com",
+            profiles::GetDefaultNameForNewSignedInProfile(account_info));
+}
+
+TEST(GetDefaultNameForNewSignedInProfileTest,
+     ManagedAccountUsesHostedDomainOverNames) {
+  AccountInfo account_info =
+      AccountInfo::Builder(GaiaId("gaia_id"), "user@example.com")
+          .SetFullName("Alice Smith")
+          .SetGivenName("Alice")
+          .SetHostedDomain("example.com")
+          .Build();
+
+  EXPECT_EQ(u"example.com",
+            profiles::GetDefaultNameForNewSignedInProfile(account_info));
+}
+
+TEST(GetDefaultNameForNewSignedInProfileTest,
+     NonManagedAccountPrefersGivenNameOverFullName) {
+  AccountInfo account_info =
+      AccountInfo::Builder(GaiaId("gaia_id"), "elodie@gmail.com")
+          .SetFullName("Élodie Martin")
+          .SetGivenName("Élodie")
+          .SetHostedDomain(std::string())
+          .Build();
+
+  EXPECT_EQ(u"Élodie",
+            profiles::GetDefaultNameForNewSignedInProfile(account_info));
+}
+
+TEST(GetDefaultNameForNewSignedInProfileTest,
+     NonManagedAccountFallsBackToFullName) {
+  AccountInfo account_info =
+      AccountInfo::Builder(GaiaId("gaia_id"), "ahmed@gmail.com")
+          .SetFullName("أحمد علي")
+          .SetHostedDomain(std::string())
+          .Build();
+
+  EXPECT_EQ(u"أحمد علي",
+            profiles::GetDefaultNameForNewSignedInProfile(account_info));
+}
+
+TEST(GetDefaultNameForNewSignedInProfileTest,
+     NonManagedAccountFallsBackToEmail) {
+  AccountInfo account_info =
+      AccountInfo::Builder(GaiaId("gaia_id"), "alice@gmail.com")
+          .SetHostedDomain(std::string())
+          .Build();
+
+  EXPECT_EQ(u"alice@gmail.com",
+            profiles::GetDefaultNameForNewSignedInProfile(account_info));
+}
+
+TEST(GetDefaultNameForNewSignedInProfileDeathTest,
+     CrashesWhenManagedStatusUnknown) {
+  AccountInfo account_info =
+      AccountInfo::Builder(GaiaId("gaia_id"), "alice@gmail.com")
+          .SetGivenName("Alice")
+          .Build();
+
+  EXPECT_CHECK_DEATH(
+      profiles::GetDefaultNameForNewSignedInProfile(account_info),
+      base::NotFatalUntil::M165, UNTIL_THEN({
+        EXPECT_EQ(u"Alice",
+                  profiles::GetDefaultNameForNewSignedInProfile(account_info));
+      }));
+}
+
+TEST(GetDefaultNameForNewSignedInProfileDeathTest,
+     CrashesWhenNonManagedAccountHasNoNameOrEmail) {
+  CoreAccountInfo core_info;
+  core_info.gaia = GaiaId("gaia_id");
+  core_info.account_id = CoreAccountId::FromGaiaId(core_info.gaia);
+  AccountInfo account_info =
+      AccountInfo::Builder(core_info).SetHostedDomain(std::string()).Build();
+
+  EXPECT_CHECK_DEATH(
+      profiles::GetDefaultNameForNewSignedInProfile(account_info));
+}
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)

@@ -4,10 +4,13 @@
 
 #include "net/reporting/reporting_uploader.h"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "base/auto_reset.h"
+#include "base/check.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/string_split.h"
@@ -30,6 +33,13 @@ namespace net {
 namespace {
 
 constexpr char kUploadContentType[] = "application/reports+json";
+
+// Load flags used for both preflight and payload requests.
+//
+// Reports are sent without a window that could prompt for credentials, so
+// URL-embedded credentials must not be used for authentication.
+constexpr int kUploadLoadFlags =
+    LOAD_DISABLE_CACHE | LOAD_DO_NOT_USE_EMBEDDED_IDENTITY;
 
 constexpr net::NetworkTrafficAnnotationTag kReportUploadTrafficAnnotation =
     net::DefineNetworkTrafficAnnotation("reporting", R"(
@@ -119,7 +129,12 @@ class ReportingUploaderImpl : public ReportingUploader, URLRequest::Delegate {
   }
 
   ~ReportingUploaderImpl() override {
-    for (auto& request_and_upload : uploads_) {
+    // Move `uploads_` to a local first so any synchronous callbacks during
+    // `RunCallback()` or `~URLRequest()` cannot mutate the map while it is
+    // being iterated or destroyed.
+    in_teardown_ = true;
+    auto uploads = std::exchange(uploads_, {});
+    for (auto& request_and_upload : uploads) {
       auto& upload = request_and_upload.second;
       upload->RunCallback(Outcome::FAILURE);
     }
@@ -146,8 +161,11 @@ class ReportingUploaderImpl : public ReportingUploader, URLRequest::Delegate {
   }
 
   void OnShutdown() override {
-    // Cancels all pending uploads.
-    uploads_.clear();
+    // Cancels all pending uploads. Move `uploads_` to a local first so any
+    // synchronous callbacks during `~URLRequest()` cannot mutate the map while
+    // its elements are being destroyed.
+    base::AutoReset<bool> in_teardown(&in_teardown_, true);
+    auto uploads = std::exchange(uploads_, {});
   }
 
   void StartPreflightRequest(std::unique_ptr<PendingUpload> upload) {
@@ -162,7 +180,7 @@ class ReportingUploaderImpl : public ReportingUploader, URLRequest::Delegate {
 
     upload->request->set_method("OPTIONS");
 
-    upload->request->SetLoadFlags(LOAD_DISABLE_CACHE);
+    upload->request->SetLoadFlags(kUploadLoadFlags);
     upload->request->set_disallow_credentials();
     upload->request->set_isolation_info(upload->isolation_info);
 
@@ -202,7 +220,7 @@ class ReportingUploaderImpl : public ReportingUploader, URLRequest::Delegate {
         net::handles::kInvalidNetworkHandle);
     upload->request->set_method("POST");
 
-    upload->request->SetLoadFlags(LOAD_DISABLE_CACHE);
+    upload->request->SetLoadFlags(kUploadLoadFlags);
 
     // Credentials are sent for V1 reports, if the endpoint is same-origin with
     // the site generating the report (this will be set to false either by the
@@ -305,9 +323,31 @@ class ReportingUploaderImpl : public ReportingUploader, URLRequest::Delegate {
   void OnReceivedRedirect(URLRequest* request,
                           const RedirectInfo& redirect_info,
                           bool* defer_redirect) override {
-    if (!redirect_info.new_url.SchemeIsCryptographic()) {
+    if (in_teardown_ || !redirect_info.new_url.SchemeIsCryptographic()) {
       request->Cancel();
       return;
+    }
+
+    // Uploads are CORS-mode requests, so Fetch fails redirects to URLs that
+    // include credentials whenever the new URL is cross-origin with
+    // `report_origin` or response tainting has become "cors" (i.e. any prior
+    // hop left `report_origin`). See steps 9 and 10 of
+    // https://fetch.spec.whatwg.org/#http-redirect-fetch.
+    if (redirect_info.new_url.has_username() ||
+        redirect_info.new_url.has_password()) {
+      auto it = uploads_.find(request);
+      CHECK(it != uploads_.end());
+      const url::Origin& report_origin = it->second->report_origin;
+      const bool all_same_origin =
+          report_origin.IsSameOriginWith(redirect_info.new_url) &&
+          std::ranges::all_of(request->url_chain(),
+                              [&report_origin](const GURL& url) {
+                                return report_origin.IsSameOriginWith(url);
+                              });
+      if (!all_same_origin) {
+        request->Cancel();
+        return;
+      }
     }
   }
 
@@ -332,7 +372,12 @@ class ReportingUploaderImpl : public ReportingUploader, URLRequest::Delegate {
     // Grab Upload from map, and hold on to it in a local unique_ptr so it's
     // removed at the end of the method.
     auto it = uploads_.find(request);
-    CHECK(it != uploads_.end());
+    if (it == uploads_.end()) {
+      // The upload is already being torn down by `OnShutdown()` or
+      // `~ReportingUploaderImpl()`.
+      CHECK(in_teardown_);
+      return;
+    }
     std::unique_ptr<PendingUpload> upload = std::move(it->second);
     uploads_.erase(it);
 
@@ -406,6 +451,7 @@ class ReportingUploaderImpl : public ReportingUploader, URLRequest::Delegate {
   raw_ptr<const URLRequestContext> context_;
   PrepareUploadRequestCallback prepare_upload_request_callback_;
   std::map<const URLRequest*, std::unique_ptr<PendingUpload>> uploads_;
+  bool in_teardown_ = false;
 };
 
 }  // namespace

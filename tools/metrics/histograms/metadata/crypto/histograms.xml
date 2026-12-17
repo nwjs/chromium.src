@@ -68,6 +68,7 @@ chromium-metrics-reviews@google.com.
 <variants name="UnexportableKeysBackgroundTaskOrigin">
   <variant name="" summary="any origin"/>
   <variant name=".BoundSessionCredentials" summary="DBSC prototype"/>
+  <variant name=".ColocationProof" summary="co-location proof"/>
   <variant name=".DeviceBoundSessions" summary="DBSC standard"/>
   <variant name=".OrphanedKeyGarbageCollection"
       summary="orphaned key garbage collection"/>
@@ -134,6 +135,28 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Crypto.MLDSASupport.Win.{Provider}" enum="WinMldsaSupport"
+    expires_after="2027-05-18">
+  <owner>jdoerrie@chromium.org</owner>
+  <owner>src/crypto/OWNERS</owner>
+  <summary>
+    Collected on Windows at startup, together with Crypto.TPMSupport2 (same
+    delay and subsampling). Records whether {Provider} can create an ephemeral
+    ML-DSA-65 key and sign with it, or the first step that failed. For
+    SoftwareVBS, machines without VBS report KeyCreationFailed if the provider
+    supports ML-DSA, and AlgorithmNotSupported otherwise.
+  </summary>
+  <token key="Provider">
+    <variant name="Software"
+        summary="the Microsoft Software Key Storage Provider"/>
+    <variant name="SoftwareVBS"
+        summary="the Microsoft Software Key Storage Provider with
+                 virtualization-based security (VBS) key isolation"/>
+    <variant name="TPM"
+        summary="the TPM-backed Microsoft Platform Crypto Provider"/>
+  </token>
+</histogram>
+
 <histogram name="Crypto.SecureEnclaveOperation.Apple.{Operation}.Error"
     enum="MacSecurityFrameworkOSStatus" expires_after="2027-01-14">
   <owner>seblalancette@chromium.org</owner>
@@ -173,7 +196,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Crypto.TPMDuration.{Operation}{SignatureAlgorithm}" units="ms"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>kristianm@chromium.org</owner>
   <owner>wfh@chromium.org</owner>
   <summary>
@@ -264,7 +287,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Crypto.TPMOperation.Win.{Operation}{SignatureAlgorithm}.Error"
-    enum="Win32TpmErrorCodes" expires_after="2027-03-07">
+    enum="Win32TpmErrorCodes" expires_after="2027-05-09">
   <owner>seblalancette@chromium.org</owner>
   <owner>kristianm@chromium.org</owner>
   <owner>src/crypto/OWNERS</owner>
@@ -288,7 +311,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Crypto.TPMOperation.{Operation}{SignatureAlgorithm}"
-    enum="BooleanSuccess" expires_after="2027-03-07">
+    enum="BooleanSuccess" expires_after="2027-05-09">
   <owner>kristianm@chromium.org</owner>
   <owner>wfh@chromium.org</owner>
   <summary>
@@ -310,7 +333,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Crypto.TPMSupport2" enum="TPMSupport"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>agl@chromium.org</owner>
   <owner>davidben@chromium.org</owner>
   <owner>wfh@chromium.org</owner>
@@ -453,7 +476,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Crypto.UnexportableKeys.GarbageCollection.{KeyDeletionClient}.{MetricName}"
-    units="keys" expires_after="2027-03-07">
+    units="keys" expires_after="2027-05-09">
   <owner>alexilin@chromium.org</owner>
   <owner>drubery@chromium.org</owner>
   <owner>chrome-counter-abuse-alerts@google.com</owner>
@@ -488,7 +511,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Crypto.UnexportableKeys.SparePool.{KeyType}.GenerateError"
-    enum="UnexportableKeyServiceResult" expires_after="2027-03-07">
+    enum="UnexportableKeyServiceResult" expires_after="2027-05-09">
   <owner>amraboelkher@chromium.org</owner>
   <owner>jdoerrie@chromium.org</owner>
   <summary>
@@ -501,7 +524,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Crypto.UnexportableKeys.SparePool.{KeyType}.PoolSize"
-    units="keys" expires_after="2027-03-07">
+    units="keys" expires_after="2027-05-09">
   <owner>amraboelkher@chromium.org</owner>
   <owner>jdoerrie@chromium.org</owner>
   <summary>
@@ -514,7 +537,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Crypto.UnexportableKeys.SparePool.{KeyType}.ReplenishmentLatency"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>amraboelkher@chromium.org</owner>
   <owner>jdoerrie@chromium.org</owner>
   <summary>
@@ -526,7 +549,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Crypto.UnexportableKeys.SparePool.{KeyType}.RequestLatency"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>amraboelkher@chromium.org</owner>
   <owner>jdoerrie@chromium.org</owner>
   <summary>
@@ -540,7 +563,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Crypto.UnexportableKeys.SparePool.{KeyType}.RetrievalResult"
-    enum="SpareKeyPoolRetrievalResult" expires_after="2027-03-07">
+    enum="SpareKeyPoolRetrievalResult" expires_after="2027-05-09">
   <owner>amraboelkher@chromium.org</owner>
   <owner>jdoerrie@chromium.org</owner>
   <summary>

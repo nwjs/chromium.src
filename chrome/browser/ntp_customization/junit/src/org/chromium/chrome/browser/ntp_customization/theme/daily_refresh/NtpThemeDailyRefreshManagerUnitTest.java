@@ -48,19 +48,22 @@ import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgrou
 import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgroundDataColor;
 import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgroundDataGroup;
 import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgroundDataManager;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgroundDataThemeCollection;
 import org.chromium.chrome.browser.ntp_customization.theme_sync.data.PlatformType;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
 
 import java.io.File;
 
 /** Unit tests for {@link NtpThemeDailyRefreshManager}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Features.EnableFeatures({ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_V2})
 public class NtpThemeDailyRefreshManagerUnitTest {
     private static final String COLLECTION_ID = "id";
     private static final String DAILY_REFRESH_COLLECTION_ID = "id_daily";
+    private static final String FILE_ID_HASH = "fileIdHash";
+    private static final GURL ROTATED_IMAGE_URL = JUnitTestGURLs.BLUE_2;
     // The timestamp a daily refresh under test was applied at.
     private static final long APPLIED_DAILY_REFRESH_TIMESTAMP = 100;
 
@@ -88,6 +91,8 @@ public class NtpThemeDailyRefreshManagerUnitTest {
         NtpCustomizationUtils.maybeDeleteFile(
                 NtpCustomizationUtils.createDailyRefreshBackgroundImageFile());
         NtpCustomizationUtils.maybeDeleteFile(NtpCustomizationUtils.createBackgroundImageFile());
+        NtpCustomizationUtils.deleteThemeImageFileDir(
+                NtpCustomizationUtils.NTP_THEME_COLLECTION_IMAGES_DIR);
         NtpCustomizationUtils.resetSharedPreferenceForTesting();
         mFakeTime.resetTimes();
     }
@@ -129,7 +134,7 @@ public class NtpThemeDailyRefreshManagerUnitTest {
 
     @Test
     @Features.EnableFeatures({
-        ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_V2 + ":daily_refresh_threshold_ms/0"
+        ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_THEME_DEBUG + ":daily_refresh_threshold_ms/0"
     })
     public void testIsDailyRefreshEnabled_Within24Hours_ForceUpdate() {
         NtpCustomizationUtils.setIsChromeColorDailyRefreshEnabledToSharedPreference(true);
@@ -525,6 +530,62 @@ public class NtpThemeDailyRefreshManagerUnitTest {
     }
 
     @Test
+    @Features.EnableFeatures(ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_THEME_SYNC)
+    public void testMaybeSaveDailyRefreshAndReset_forThemeCollection_replacesHistoryEntry() {
+        NtpCustomizationUtils.setNtpBackgroundTypeToSharedPreference(
+                NtpBackgroundType.THEME_COLLECTION);
+        CustomBackgroundInfo previousInfo =
+                new CustomBackgroundInfo(
+                        JUnitTestGURLs.BLUE_1,
+                        COLLECTION_ID,
+                        /* isUploadedImage= */ false,
+                        /* isDailyRefreshEnabled= */ true);
+        NtpCustomizationUtils.setCustomBackgroundInfoToSharedPreference(previousInfo);
+        String previousHash = NtpCustomizationUtils.getFileIdHashFromUrl(JUnitTestGURLs.BLUE_1);
+        File previousFile =
+                NtpCustomizationUtils.createThemeCollectionImageFileInDirForTesting(previousHash);
+        saveBitmapToFile(previousFile);
+        NtpCustomizationUtils.setBackgroundImageFilePathToSharedPreference(
+                previousFile.getAbsolutePath());
+        mDataManager.saveUserSelectedBackgroundTypeToSharedPreference(
+                new NtpBackgroundDataThemeCollection(
+                        PlatformType.ANDROID,
+                        previousInfo,
+                        /* backgroundImageInfo= */ null,
+                        /* bitmap= */ null,
+                        Color.RED,
+                        previousHash));
+
+        NtpCustomizationUtils.setDailyRefreshCustomBackgroundInfoToSharedPreference(
+                new CustomBackgroundInfo(
+                        ROTATED_IMAGE_URL,
+                        COLLECTION_ID,
+                        /* isUploadedImage= */ false,
+                        /* isDailyRefreshEnabled= */ true));
+        NtpCustomizationUtils.setDailyRefreshCustomizedPrimaryColorToSharedPreference(Color.BLUE);
+        saveBitmapToFile(NtpCustomizationUtils.createDailyRefreshBackgroundImageFile());
+        mManager.setDailyUpdateStatusForThemeCollection(
+                APPLIED_DAILY_REFRESH_TIMESTAMP, /* shouldApply= */ true);
+
+        mManager.maybeSaveDailyRefreshAndReset(mContext, mOnDailyRefreshThemeCollectionApplied);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        // History points to the rotated image and the unreferenced previous file is deleted.
+        NtpBackgroundDataGroup localHistory =
+                mDataManager.getBackgroundDataGroupFromSharedPreference(PlatformType.ANDROID);
+        assertEquals(1, localHistory.size());
+        NtpBackgroundDataThemeCollection entry =
+                (NtpBackgroundDataThemeCollection) localHistory.get(0);
+        assertEquals(ROTATED_IMAGE_URL, entry.getCustomBackgroundInfo().backgroundUrl);
+        assertEquals(
+                NtpCustomizationUtils.getFileIdHashFromUrl(ROTATED_IMAGE_URL),
+                entry.getFileIdHash());
+        assertEquals(Integer.valueOf(Color.BLUE), entry.getPrimaryColor());
+        assertTrue(entry.isBitmapSaved());
+        assertFalse(previousFile.exists());
+    }
+
+    @Test
     public void testMaybeSaveDailyRefreshAndReset_forThemeCollection_noDailyRefreshInfo() {
         File dailyRefreshFile = NtpCustomizationUtils.createDailyRefreshBackgroundImageFile();
         File mainFile = NtpCustomizationUtils.createBackgroundImageFile();
@@ -581,6 +642,29 @@ public class NtpThemeDailyRefreshManagerUnitTest {
                 /* isDailyUpdateApplied= */ false, customFile.getAbsolutePath());
     }
 
+    @Test
+    @Features.EnableFeatures(ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_THEME_SYNC)
+    public void testGetFileIdHashForThemeCollection_syncEnabled() {
+        assertEquals(FILE_ID_HASH, getFileIdHashForThemeCollection());
+
+        mManager.setDailyUpdateStatusForThemeCollection(
+                APPLIED_DAILY_REFRESH_TIMESTAMP, /* shouldApply= */ true);
+        // The saved path still points to the old image until the rotation is committed.
+        assertEquals(
+                NtpCustomizationUtils.getFileIdHashFromUrl(ROTATED_IMAGE_URL),
+                getFileIdHashForThemeCollection());
+    }
+
+    @Test
+    @Features.DisableFeatures(ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_THEME_SYNC)
+    public void testGetFileIdHashForThemeCollection_syncDisabled_returnsNull() {
+        assertNull(getFileIdHashForThemeCollection());
+
+        mManager.setDailyUpdateStatusForThemeCollection(
+                APPLIED_DAILY_REFRESH_TIMESTAMP, /* shouldApply= */ true);
+        assertNull(getFileIdHashForThemeCollection());
+    }
+
     private void testReadNtpBackgroundImageForThemeCollectionImpl(
             boolean isDailyUpdateApplied, @Nullable String filePath) {
         Bitmap bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
@@ -594,9 +678,30 @@ public class NtpThemeDailyRefreshManagerUnitTest {
         if (isDailyUpdateApplied) {
             mManager.setDailyUpdateStatusForThemeCollection(100, /* shouldApply= */ true);
         }
+        if (filePath != null) {
+            NtpCustomizationUtils.setBackgroundImageFilePathToSharedPreference(filePath);
+        }
         mManager.readNtpBackgroundImageForThemeCollection(
-                (result) -> assertNotNull(result), /* executor= */ Runnable::run, filePath);
+                (result) -> assertNotNull(result), /* executor= */ Runnable::run);
         RobolectricUtil.runAllBackgroundAndUi();
+    }
+
+    /**
+     * Sets the saved image path to theme_collection_images/{@link #FILE_ID_HASH} and returns the
+     * file ID hash for {@link #ROTATED_IMAGE_URL}.
+     */
+    private @Nullable String getFileIdHashForThemeCollection() {
+        String savedPath =
+                NtpCustomizationUtils.createThemeCollectionImageFileInDirForTesting(FILE_ID_HASH)
+                        .getAbsolutePath();
+        NtpCustomizationUtils.setBackgroundImageFilePathToSharedPreference(savedPath);
+        CustomBackgroundInfo info =
+                new CustomBackgroundInfo(
+                        ROTATED_IMAGE_URL,
+                        COLLECTION_ID,
+                        /* isUploadedImage= */ false,
+                        /* isDailyRefreshEnabled= */ true);
+        return mManager.getNtpBackgroundImageFileIdHashForThemeCollection(info);
     }
 
     /** Sets the background to the theme collection {@link #COLLECTION_ID} with daily refresh. */
@@ -619,6 +724,15 @@ public class NtpThemeDailyRefreshManagerUnitTest {
                         DAILY_REFRESH_COLLECTION_ID,
                         /* isUploadedImage= */ false,
                         /* isDailyRefreshEnabled= */ true));
+    }
+
+    /** Saves a bitmap to {@code file} and waits for it to exist. */
+    private static void saveBitmapToFile(File file) {
+        NtpCustomizationUtils.saveBitmapImageToFile(
+                Bitmap.createBitmap(/* width= */ 1, /* height= */ 1, Bitmap.Config.ARGB_8888),
+                file);
+        RobolectricUtil.runAllBackgroundAndUi();
+        assertTrue(file.exists());
     }
 
     /** Creates a Chrome color with the given platform, color ID and daily refresh setting. */

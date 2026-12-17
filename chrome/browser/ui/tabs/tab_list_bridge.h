@@ -64,6 +64,7 @@ class TabListBridge : public TabListInterface, public TabStripModelObserver {
   int GetIndexOfTab(tabs::TabHandle tab) override;
   void HighlightTabs(tabs::TabHandle tab_to_activate,
                      const std::set<tabs::TabHandle>& tabs) override;
+  std::vector<tabs::TabInterface*> GetHighlightedTabs() override;
   void MoveTab(tabs::TabHandle tab, int index) override;
   void CloseTab(tabs::TabHandle tab) override;
   std::unique_ptr<content::WebContents> DetachWebContents(
@@ -108,6 +109,7 @@ class TabListBridge : public TabListInterface, public TabStripModelObserver {
       TabStripModel* tab_strip_model,
       const TabStripModelChange& change,
       const TabStripSelectionChange& selection) override;
+  void OnSplitTabChanged(const SplitTabChange& change) override;
   void WillCloseAllTabs(TabStripModel* model) override;
 
   // The underlying TabStripModel that this serves as a bridge for.

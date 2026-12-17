@@ -25,7 +25,6 @@
 #include "chrome/browser/actor/actor_task_metadata.h"
 #include "chrome/browser/actor/tools/tool_request.h"
 #include "chrome/browser/actor/ui/actor_ui_state_manager_interface.h"
-#include "chrome/browser/browser_actuator/transport/transport_service_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/glic/actor/glic_actor_policy_checker.h"
 #include "chrome/browser/glic/common/application_hotkey_delegate.h"
@@ -59,6 +58,7 @@
 #include "chrome/browser/glic/public/glic_provider_spec.h"
 #include "chrome/browser/glic/public/service/glic_activity_manager.h"
 #include "chrome/browser/glic/public/service/legacy_glic_activity_manager.h"
+#include "chrome/browser/glic/service/glic_activity_manager_impl.h"
 #include "chrome/browser/glic/service/glic_instance_coordinator_impl.h"
 #include "chrome/browser/glic/suggestions/contextual_cueing_service.h"
 #include "chrome/browser/glic/suggestions/contextual_cueing_service_factory.h"
@@ -67,6 +67,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/stream_transport/transport_service_factory.h"
 #include "chrome/browser/sync/device_info_sync_service_factory.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -78,12 +79,12 @@
 #include "chrome/common/chrome_switches.h"
 #include "components/actor/core/journal_details_builder.h"
 #include "components/browser_actuator/public/features.h"
-#include "components/browser_actuator/public/transport/transport_channel.h"
-#include "components/browser_actuator/public/transport/transport_handler_factory_registry.h"
-#include "components/browser_actuator/public/transport/transport_service.h"
 #include "components/optimization_guide/proto/features/actions_data.pb.h"
 #include "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #include "components/prefs/pref_service.h"
+#include "components/stream_transport/public/transport_channel.h"
+#include "components/stream_transport/public/transport_handler_factory_registry.h"
+#include "components/stream_transport/public/transport_service.h"
 #include "components/sync_device_info/device_info_sync_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_context.h"
@@ -110,6 +111,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #else
 #include "chrome/browser/glic/glic_metrics.h"
+#include "chrome/browser/glic/host/glic_drive_picker_manager.h"
 #include "chrome/browser/glic/media/glic_media_integration.h"
 #include "chrome/browser/glic/widget/glic_widget.h"
 #endif
@@ -200,7 +202,9 @@ GlicKeyedService::GlicKeyedService(
           enabling_.get(),
           contextual_cueing_service)),
       activity_manager_(base::FeatureList::IsEnabled(features::kGlicActivityHub)
-                            ? std::make_unique<GlicActivityManager>(profile_)
+                            ? std::make_unique<GlicActivityManagerImpl>(
+                                  profile_,
+                                  *instance_coordinator_)
                             : nullptr),
       legacy_activity_manager_(
           base::FeatureList::IsEnabled(features::kGlicActivityHub)
@@ -231,7 +235,7 @@ GlicKeyedService::GlicKeyedService(
 
   metrics_->RecordGlicProfilePreferences();
 
-  if (base::FeatureList::IsEnabled(features::kGlicShareImage)) {
+  if (provider_spec().SupportsFeature(GlicFeature::kShareImage)) {
     share_image_handler_ = std::make_unique<GlicShareImageHandler>(*this);
   }
 
@@ -250,6 +254,10 @@ GlicKeyedService::GlicKeyedService(
   }
 
 #if !BUILDFLAG(IS_ANDROID)
+  if (provider_spec().SupportsFeature(GlicFeature::kDrivePicker)) {
+    drive_picker_manager_ = std::make_unique<GlicDrivePickerManager>(
+        profile_, identity_manager, enabling_.get());
+  }
   GlicMediaIntegration::EnsurePeerConnectionTrackerInitialized(profile_);
 #endif
 
@@ -268,9 +276,8 @@ GlicKeyedService::GlicKeyedService(
       base::FeatureList::IsEnabled(
           browser_actuator::
               kEnableBrowserActuatorForGlicExperimentalTriggering)) {
-    browser_actuator::transport::TransportService* transport_service =
-        browser_actuator::transport::TransportServiceFactory::GetForProfile(
-            profile_);
+    stream_transport::TransportService* transport_service =
+        stream_transport::TransportServiceFactory::GetForProfile(profile_);
     if (transport_service && transport_service->GetChannel()) {
       experimental_triggering_transport_handler_factory_ =
           std::make_unique<GlicExperimentalTriggeringTransportHandlerFactory>(
@@ -313,7 +320,8 @@ bool GlicKeyedService::IsNoWebviewEnabled(content::BrowserContext* context) {
   // profiles.
   Profile* profile = Profile::FromBrowserContext(context);
   return profile && profile->IsRegularProfile() &&
-         base::FeatureList::IsEnabled(features::kGlicNoWebview);
+         (base::FeatureList::IsEnabled(features::kGlicNoWebview) ||
+          base::FeatureList::IsEnabled(features::kGlicCic));
 }
 
 bool GlicKeyedService::IsNoWebviewEnabled() const {
@@ -324,9 +332,8 @@ void GlicKeyedService::Shutdown() {
   cold_warming_scheduler_.Cancel();
   gemini_web_warming_scheduler_.Cancel();
   if (experimental_triggering_transport_handler_factory_) {
-    browser_actuator::transport::TransportService* transport_service =
-        browser_actuator::transport::TransportServiceFactory::GetForProfile(
-            profile_);
+    stream_transport::TransportService* transport_service =
+        stream_transport::TransportServiceFactory::GetForProfile(profile_);
     if (transport_service && transport_service->GetChannel()) {
       transport_service->GetChannel()
           ->GetHandlerFactoryRegistry()
@@ -336,10 +343,13 @@ void GlicKeyedService::Shutdown() {
     experimental_triggering_transport_handler_factory_.reset();
   }
   experimental_triggering_state_subscription_ = {};
-  instance_coordinator().Shutdown();
   if (activity_manager_) {
     activity_manager_->Shutdown();
   }
+#if !BUILDFLAG(IS_ANDROID)
+  drive_picker_manager_.reset();
+#endif
+  instance_coordinator().Shutdown();
   if (legacy_activity_manager_) {
     legacy_activity_manager_->Shutdown();
   }
@@ -372,14 +382,14 @@ bool GlicKeyedService::WouldToggleUIClose(BrowserWindowInterface* bwi) const {
   return instance_coordinator().WouldToggleClose(ResolveBrowser(profile_, bwi));
 }
 
-base::WeakPtr<GlicInstance> GlicKeyedService::InvokeWithAutoSubmit(
+GlicInvocationHandle GlicKeyedService::InvokeWithAutoSubmit(
     InvokeWithAutoSubmitPasskey auto_submit_passkey,
     GlicInvokeOptions options) {
   return InvokeWithAutoSubmit(auto_submit_passkey, std::move(options),
                               GlicInvokeWithAutoSubmitOptions());
 }
 
-base::WeakPtr<GlicInstance> GlicKeyedService::InvokeWithAutoSubmit(
+GlicInvocationHandle GlicKeyedService::InvokeWithAutoSubmit(
     InvokeWithAutoSubmitPasskey auto_submit_passkey,
     GlicInvokeOptions options,
     GlicInvokeWithAutoSubmitOptions auto_submit_options) {
@@ -389,8 +399,7 @@ base::WeakPtr<GlicInstance> GlicKeyedService::InvokeWithAutoSubmit(
                             std::move(auto_submit_options));
 }
 
-base::WeakPtr<GlicInstance> GlicKeyedService::Invoke(
-    GlicInvokeOptions options) {
+GlicInvocationHandle GlicKeyedService::Invoke(GlicInvokeOptions options) {
   enabling().MaybeRecordRecoveryOnInteraction();
   return static_cast<GlicInstanceCoordinatorImpl&>(instance_coordinator())
       .Invoke(std::move(options));
@@ -401,8 +410,9 @@ void GlicKeyedService::CloseAndShutdown(
   instance_coordinator().CloseAndShutdownInstanceWithFrame(render_frame_host);
 }
 
-void GlicKeyedService::CloseFloatingPanel() {
-  instance_coordinator().Close({});
+void GlicKeyedService::CloseAllForLockedFullscreen() {
+  static_cast<GlicInstanceCoordinatorImpl&>(instance_coordinator())
+      .CloseAllForLockedFullscreen();
 }
 
 GlicInstanceCoordinator& GlicKeyedService::instance_coordinator() const {
@@ -423,10 +433,6 @@ GlicKeyedService::active_instance_sharing_manager() {
 bool GlicKeyedService::IsPanelShowingForBrowser(
     const BrowserWindowInterface& bwi) const {
   return instance_coordinator().IsPanelShowingForBrowser(bwi);
-}
-
-bool GlicKeyedService::IsWindowDetached() const {
-  return instance_coordinator().IsDetached();
 }
 
 base::CallbackListSubscription
@@ -528,7 +534,7 @@ base::CallbackListSubscription GlicKeyedService::AddUserInputSubmittedCallback(
 void GlicKeyedService::ShareContextImage(tabs::TabInterface* tab,
                                          content::RenderFrameHost* frame,
                                          const ::GURL& src_url) {
-  CHECK(base::FeatureList::IsEnabled(features::kGlicShareImage));
+  CHECK(provider_spec().SupportsFeature(GlicFeature::kShareImage));
   CHECK(share_image_handler_);
   share_image_handler_->ShareContextImage(tab, frame, src_url);
 }
@@ -607,11 +613,6 @@ GlicInstance* GlicKeyedService::GetInstanceForActiveTab(
     return nullptr;
   }
   return instance_coordinator().GetInstanceForTab(tab_list->GetActiveTab());
-}
-
-void GlicKeyedService::Close(
-    content::RenderFrameHost* outermost_render_frame_host) {
-  instance_coordinator().CloseInstanceWithFrame(outermost_render_frame_host);
 }
 
 void GlicKeyedService::Archive(

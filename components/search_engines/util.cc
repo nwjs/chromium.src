@@ -57,6 +57,8 @@
 namespace {
 
 using ::TemplateURLPrepopulateData::PrepopulatedEngine;
+using ::TemplateURLPrepopulateData::PrepopulatedEngineSpan;
+using ::TemplateURLPrepopulateData::PrepopulatedEngineVector;
 
 constexpr char kContextualInputsParameterKey[] = "cinpts";
 constexpr char kSearchSessionIdParameterKey[] = "gsessionid";
@@ -161,6 +163,23 @@ GURL GetBaseSearchUrl(TemplateURLService* turl_service,
             query_submission_time.InMillisecondsSinceUnixEpoch()));
   }
   return result_url;
+}
+
+GURL AppendContextualInputsParams(
+    const GURL& url,
+    const std::string& search_session_id,
+    const lens::LensOverlayContextualInputs& contextual_inputs,
+    const std::string& lns_surface) {
+  std::string serialized_contextual_inputs;
+  CHECK(contextual_inputs.SerializeToString(&serialized_contextual_inputs));
+  GURL result_url = net::AppendOrReplaceQueryParameter(
+      url, kContextualInputsParameterKey,
+      base::Base64UrlEncode(serialized_contextual_inputs,
+                            base::Base64UrlEncodePolicy::OMIT_PADDING));
+  result_url = net::AppendOrReplaceQueryParameter(
+      result_url, kSearchSessionIdParameterKey, search_session_id);
+  return net::AppendOrReplaceQueryParameter(result_url, kLnsSurfaceParameterKey,
+                                            lns_surface);
 }
 
 std::string StringifyDuplicates(
@@ -398,7 +417,7 @@ GURL GetDefaultSearchURLForSearchTerms(TemplateURLService* service,
 
 void RemoveDuplicatePrepopulateIDs(
     KeywordWebDataService* service,
-    const std::vector<std::unique_ptr<TemplateURLData>>& prepopulated_urls,
+    PrepopulatedEngineSpan prepopulated_engines,
     TemplateURL* default_search_provider,
     TemplateURLService::OwnedTemplateURLVector* template_urls,
     const SearchTermsData& search_terms_data,
@@ -406,10 +425,11 @@ void RemoveDuplicatePrepopulateIDs(
   DCHECK(template_urls);
   TemplateURLService::OwnedTemplateURLVector checked_urls;
 
-  // For convenience construct an ID->TemplateURL* map from |prepopulated_urls|.
-  std::map<int, TemplateURLData*> prepopulated_url_map;
-  for (const auto& url : prepopulated_urls) {
-    prepopulated_url_map[url->prepopulate_id] = url.get();
+  // For convenience construct an ID->PrepopulatedEngine* map from
+  // `prepopulated_engines`.
+  std::map<int, const PrepopulatedEngine*> prepopulated_engine_map;
+  for (const PrepopulatedEngine* engine : prepopulated_engines) {
+    prepopulated_engine_map[engine->id] = engine;
   }
 
   constexpr size_t invalid_index = std::numeric_limits<size_t>::max();
@@ -457,12 +477,20 @@ void RemoveDuplicatePrepopulateIDs(
   // Selection and cleanup phase: swap out elements if necessary to ensure new
   // vector contains only the best representative for each prepopulate_id.
   // Then delete the remaining duplicates.
-  for (auto& id_data : duplication_map) {
-    const auto prepopulated_url = prepopulated_url_map.find(id_data.first);
+  for (auto& [dupe_id, dupe_data] : duplication_map) {
+    if (dupe_data.duplicates.empty()) {
+      continue;
+    }
+
+    const auto prepopulated_engine = prepopulated_engine_map.find(dupe_id);
+    std::unique_ptr<TemplateURLData> prepopulated_data =
+        (prepopulated_engine != prepopulated_engine_map.end())
+            ? TemplateURLDataFromPrepopulatedEngine(
+                  *prepopulated_engine->second)
+            : nullptr;
     const auto has_prepopulated_keyword = [&](const auto& turl) {
-      return (prepopulated_url != prepopulated_url_map.end()) &&
-             turl->HasSameKeywordAs(*prepopulated_url->second,
-                                    search_terms_data);
+      return prepopulated_data &&
+             turl->HasSameKeywordAs(*prepopulated_data, search_terms_data);
     };
 
     // If the user-selected DSE is a prepopulated engine its properties will
@@ -473,10 +501,10 @@ void RemoveDuplicatePrepopulateIDs(
     // more like the value we will end up with in the end.
     // Otherwise, a URL is best if it matches the prepopulated data's keyword;
     // if none match, just fall back to using the one with the lowest ID.
-    auto& best = checked_urls[id_data.second.index_representative];
+    auto& best = checked_urls[dupe_data.index_representative];
     if (!has_default_search_keyword(best)) {
       bool matched_keyword = has_prepopulated_keyword(best);
-      for (auto& duplicate : id_data.second.duplicates) {
+      for (auto& duplicate : dupe_data.duplicates) {
         if (has_default_search_keyword(duplicate)) {
           best.swap(duplicate);
           break;
@@ -492,7 +520,7 @@ void RemoveDuplicatePrepopulateIDs(
     }
 
     // Clean up what's left.
-    for (const auto& duplicate : id_data.second.duplicates) {
+    for (const auto& duplicate : dupe_data.duplicates) {
       if (service) {
         service->RemoveKeyword(duplicate->id());
         if (removed_keyword_guids) {
@@ -623,16 +651,15 @@ ActionsFromCurrentData::~ActionsFromCurrentData() = default;
 
 void MergeEnginesFromPrepopulateData(
     KeywordWebDataService* service,
-    std::vector<std::unique_ptr<TemplateURLData>>* prepopulated_urls,
+    PrepopulatedEngineSpan prepopulated_engines,
     TemplateURLService::OwnedTemplateURLVector* template_urls,
     TemplateURL* default_search_provider,
     const TemplateURLPrepopulateData::Resolver& template_url_data_resolver,
     std::set<std::string>* removed_keyword_guids) {
-  DCHECK(prepopulated_urls);
   DCHECK(template_urls);
 
   ActionsFromCurrentData actions(CreateActionsFromCurrentPrepopulateData(
-      prepopulated_urls, *template_urls, default_search_provider,
+      prepopulated_engines, *template_urls, default_search_provider,
       template_url_data_resolver));
 
   ApplyActionsFromCurrentData(actions, service, template_urls,
@@ -642,15 +669,15 @@ void MergeEnginesFromPrepopulateData(
 // Returns 2 values:
 // - an iterator to `id_to_existing_turl`, indicating which entry was matched,
 // or `id_to_existing_turl.end()` if none was matched.
-// - The type of merging to be applied between `prepopulated_url` and the match
-// entry.
+// - The type of merging to be applied between `prepopulated_engine` and the
+// matched entry.
 std::pair<std::map<int, TemplateURL*>::iterator, TemplateURLMergeOption>
 MatchIncomingPrepopulatedEntry(
     const TemplateURLPrepopulateData::Resolver& template_url_data_resolver,
-    const TemplateURLData& prepopulated_url,
+    const PrepopulatedEngine& prepopulated_engine,
     std::map<int, TemplateURL*>& id_to_existing_turl,
     const TemplateURL* existing_turl_matching_default_search_provider) {
-  const int prepopulated_id = prepopulated_url.prepopulate_id;
+  const int prepopulated_id = prepopulated_engine.id;
   DCHECK_NE(0, prepopulated_id);
 
   if (const PrepopulatedEngine* pre_migration_engine =
@@ -690,7 +717,7 @@ MatchIncomingPrepopulatedEntry(
 }
 
 ActionsFromCurrentData CreateActionsFromCurrentPrepopulateData(
-    std::vector<std::unique_ptr<TemplateURLData>>* prepopulated_urls,
+    PrepopulatedEngineSpan prepopulated_engines,
     const TemplateURLService::OwnedTemplateURLVector& existing_urls,
     const TemplateURL* default_search_provider,
     const TemplateURLPrepopulateData::Resolver& template_url_data_resolver) {
@@ -826,26 +853,27 @@ ActionsFromCurrentData CreateActionsFromCurrentPrepopulateData(
     }
   }
 
-  // For each current prepopulated URL, check whether |template_urls| contained
-  // a matching prepopulated URL.  If so, update the passed-in URL to match the
-  // current data.  (If the passed-in URL was user-edited, we persist the user's
-  // name and keyword.)  If not, add the prepopulated URL.
+  // For each current prepopulated engine, check whether `existing_urls`
+  // contained a matching prepopulated URL.  If so, update the passed-in URL to
+  // match the current data.  (If the passed-in URL was user-edited, we persist
+  // the user's name and keyword.)  If not, add the prepopulated URL.
   ActionsFromCurrentData actions;
-  for (auto& prepopulated_url : *prepopulated_urls) {
-    const int prepopulated_id = prepopulated_url->prepopulate_id;
+  for (const PrepopulatedEngine* prepopulated_engine : prepopulated_engines) {
+    const int prepopulated_id = prepopulated_engine->id;
     DCHECK_NE(0, prepopulated_id);
 
     TemplateURL* existing_url = nullptr;
     TemplateURLMergeOption merge_option;
     if (auto [existing_url_it, computed_merge_option] =
             MatchIncomingPrepopulatedEntry(template_url_data_resolver,
-                                           *prepopulated_url.get(), id_to_turl,
+                                           *prepopulated_engine, id_to_turl,
                                            dsp_match);
         existing_url_it != id_to_turl.end()) {
       existing_url = existing_url_it->second;
       merge_option = computed_merge_option;
       id_to_turl.erase(existing_url_it);
-    } else if (auto iter = regulatory_entries.find(prepopulated_url->keyword());
+    } else if (auto iter =
+                   regulatory_entries.find(prepopulated_engine->keyword);
                iter != regulatory_entries.end()) {
       // TODO(crbug.com/490069353): Investigate whether we should remove the
       // entry from the maps.
@@ -853,6 +881,8 @@ ActionsFromCurrentData CreateActionsFromCurrentPrepopulateData(
       merge_option = TemplateURLMergeOption::kDefault;
     }
 
+    std::unique_ptr<TemplateURLData> prepopulated_url =
+        TemplateURLDataFromPrepopulatedEngine(*prepopulated_engine);
     if (existing_url != nullptr) {
       if (existing_url == dsp_match) {
         // DSP matched and processed. This tracking variable is not needed
@@ -863,7 +893,7 @@ ActionsFromCurrentData CreateActionsFromCurrentPrepopulateData(
 
       // Update the data store with the new prepopulated data. Preserve user
       // edits to the name and keyword.
-      MergeIntoEngineData(existing_url->data(), *prepopulated_url.get(),
+      MergeIntoEngineData(existing_url->data(), *prepopulated_url,
                           merge_option);
       // Update last_modified to ensure that if this entry is later merged with
       // entries from Sync, the conflict resolution logic knows that this was
@@ -1099,9 +1129,9 @@ void GetSearchProvidersUsingLoadedEngines(
     bool had_starter_pack_decryption_failure,
     std::set<std::string>* removed_keyword_guids) {
   DCHECK(template_urls);
-  std::vector<std::unique_ptr<TemplateURLData>> prepopulated_urls =
+  PrepopulatedEngineVector prepopulated_engines =
       template_url_data_resolver.GetPrepopulatedEngines();
-  RemoveDuplicatePrepopulateIDs(service, prepopulated_urls,
+  RemoveDuplicatePrepopulateIDs(service, prepopulated_engines,
                                 default_search_provider, template_urls,
                                 search_terms_data, removed_keyword_guids);
 
@@ -1114,7 +1144,7 @@ void GetSearchProvidersUsingLoadedEngines(
   if (required_metadata.HasBuiltinKeywordData() ||
       had_prepopulated_decryption_failure) {
     MergeEnginesFromPrepopulateData(
-        service, &prepopulated_urls, template_urls, default_search_provider,
+        service, prepopulated_engines, template_urls, default_search_provider,
         template_url_data_resolver, removed_keyword_guids);
   }
 
@@ -1219,12 +1249,10 @@ GURL GetUrlForMultimodalSearch(
   if (request_id) {
     std::string serialized_request_id;
     CHECK(request_id->SerializeToString(&serialized_request_id));
-    std::string encoded_request_id;
-    base::Base64UrlEncode(serialized_request_id,
-                          base::Base64UrlEncodePolicy::OMIT_PADDING,
-                          &encoded_request_id);
     result_url = net::AppendOrReplaceQueryParameter(
-        result_url, kVisualRequestIdQueryParameter, encoded_request_id);
+        result_url, kVisualRequestIdQueryParameter,
+        base::Base64UrlEncode(serialized_request_id,
+                              base::Base64UrlEncodePolicy::OMIT_PADDING));
   }
 
   if (invocation_source.has_value()) {
@@ -1255,12 +1283,6 @@ GURL GetUrlForMultimodalSearch(
   GURL result_url =
       GetBaseSearchUrl(turl_service, aim_entrypoint, is_aim_search,
                        query_start_time, query_text, additional_params);
-  std::string serialized_contextual_inputs;
-  CHECK(contextual_inputs->SerializeToString(&serialized_contextual_inputs));
-  std::string encoded_contextual_inputs;
-  base::Base64UrlEncode(serialized_contextual_inputs,
-                        base::Base64UrlEncodePolicy::OMIT_PADDING,
-                        &encoded_contextual_inputs);
   if (invocation_source.has_value()) {
     // If the invocation source is set, this is a Lens query that is migrated
     // to the common ContextualSearchSessionHandle, which is only used for the
@@ -1268,11 +1290,31 @@ GURL GetUrlForMultimodalSearch(
     result_url = lens::AppendInvocationSourceParamToURL(
         result_url, *invocation_source, /*is_contextual_tasks=*/true);
   }
-  result_url = net::AppendOrReplaceQueryParameter(
-      result_url, kContextualInputsParameterKey, encoded_contextual_inputs);
-  result_url = net::AppendOrReplaceQueryParameter(
-      result_url, kSearchSessionIdParameterKey, search_session_id);
-  result_url = net::AppendOrReplaceQueryParameter(
-      result_url, kLnsSurfaceParameterKey, lns_surface);
+  return AppendContextualInputsParams(result_url, search_session_id,
+                                      *contextual_inputs, lns_surface);
+}
+
+GURL GetUrlForContextualSrp(
+    TemplateURLService* turl_service,
+    omnibox::ChromeAimEntryPoint aim_entrypoint,
+    const base::Time& query_start_time,
+    const std::u16string& query_text,
+    const std::optional<lens::LensOverlayInvocationSource> invocation_source,
+    std::map<std::string, std::string> additional_params,
+    const std::string& search_session_id,
+    const lens::LensOverlayContextualInputs* contextual_inputs,
+    const std::string& lns_surface) {
+  GURL result_url = GetBaseSearchUrl(
+      turl_service, aim_entrypoint, /*is_aim_search=*/false, query_start_time,
+      query_text, std::move(additional_params),
+      /*append_multimodal_udm_if_not_aim=*/false);
+  if (invocation_source.has_value()) {
+    result_url = lens::AppendInvocationSourceParamToURL(
+        result_url, *invocation_source, /*is_contextual_tasks=*/true);
+  }
+  if (contextual_inputs && contextual_inputs->inputs_size() > 0) {
+    result_url = AppendContextualInputsParams(result_url, search_session_id,
+                                              *contextual_inputs, lns_surface);
+  }
   return result_url;
 }

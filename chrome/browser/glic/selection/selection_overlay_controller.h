@@ -14,6 +14,8 @@
 #include "base/callback_list.h"
 #include "base/containers/flat_map.h"
 #include "base/memory/weak_ptr.h"
+#include "base/process/kill.h"
+#include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/unguessable_token.h"
 #include "chrome/browser/glic/host/context/glic_page_context_fetcher.h"
@@ -22,9 +24,12 @@
 #include "chrome/browser/glic/selection/selection_context.h"
 #include "chrome/browser/glic/selection/selection_overlay.mojom.h"
 #include "chrome/browser/glic/selection/selection_overlay_prewarmer.h"
+#include "chrome/browser/selection/area_of_interest.h"
 #include "chrome/browser/selection/feedback_zip_builder.h"
 #include "chrome/browser/selection/metrics_logger.h"
 #include "chrome/browser/selection/mojom/action.mojom-forward.h"
+#include "chrome/browser/selection/page_context.h"
+#include "chrome/browser/selection/prompt_endpoint.h"
 #include "chrome/browser/selection/suggestion_service.h"
 #include "chrome/browser/ui/lens/overlay_base_controller.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
@@ -39,6 +44,7 @@
 #include "ui/gfx/geometry/rect.h"
 
 namespace content {
+class NavigationHandle;
 class RenderFrameHost;
 class WebContents;
 }  // namespace content
@@ -68,6 +74,7 @@ class SelectionOverlayController
     kCloseButton,
     kEscapeKeyPress,
     kBackgroundClick,
+    kToolbarButton,
   };
 
   SelectionOverlayController(tabs::TabInterface* tab,
@@ -117,6 +124,9 @@ class SelectionOverlayController
   // applying to every entry point.
   bool CanStartSession();
 
+  // Returns whether `tab`'s page is eligible and no actor task acts on it.
+  static bool IsTabEligibleForSession(tabs::TabInterface& tab);
+
   void Show(mojom::TabContextOptionsPtr options,
             ::selection::EntryPoint entry_point);
   // Shows the overlay with a region pre-selected around `selection_bounds`,
@@ -126,6 +136,13 @@ class SelectionOverlayController
                          selection::InteractionOptionsPtr interaction_options,
                          ::selection::EntryPoint entry_point);
   void Close(CloseReason reason = CloseReason::kOther);
+
+  // Invokes the prompt endpoint identified by `endpoint_id` from a suggestion
+  // with `prompt` and any eligible selected regions, closing the overlay if
+  // required by the endpoint. When `prompt` is empty, invokes the endpoint
+  // without auto-submitting a prompt.
+  void InvokeFromSuggestion(std::string prompt,
+                            ::selection::mojom::PromptEndpointId endpoint_id);
 
   // Starts loading the overlay WebUI while idle, so a following
   // `ShowWithSelection()` with the same options can show it without waiting
@@ -152,6 +169,18 @@ class SelectionOverlayController
   void GetSuggestedActionsForTesting(SuggestedActionsCallback callback);
   bool HasPageContextForTesting() const {
     return session_->tab_context && !session_->redacted_screenshot.empty();
+  }
+  void RegisterPromptEndpoint(
+      std::unique_ptr<::selection::PromptEndpoint> endpoint);
+  void SetPromptEndpointsForTesting(
+      std::vector<std::unique_ptr<::selection::PromptEndpoint>> endpoints);
+  std::vector<selection::PromptEndpointInfoPtr>
+  GetAvailablePromptEndpointInfosForTesting() const {
+    return GetAvailablePromptEndpointInfos();
+  }
+  std::optional<::selection::mojom::PromptEndpointId>
+  GetActivePromptEndpointIdForTesting() const {
+    return session_->active_endpoint_id;
   }
 
  private:
@@ -185,6 +214,7 @@ class SelectionOverlayController
   // with `CaptureRegion()`, which calls `AdoptSession()`.
   void PostHandSessionToPanel();
   void HandSessionToPanel();
+  void OnHandSessionToPanelComplete();
   void AdoptSession(mojo::PendingRemote<mojom::CaptureRegionObserver> observer);
   // What `SelectionOverlayPage::SetSidePanelOpen()` sends: the panel is
   // showing, or backgrounded and comes back with `tab_`.
@@ -208,7 +238,7 @@ class SelectionOverlayController
   void NotifyOverlayClosing() override;
   bool IsResultsSidePanelShowing() override;
   GURL GetInitialURL() override;
-  void NotifyIsOverlayShowing(bool is_showing) override {}
+  void NotifyIsOverlayShowing(bool is_showing) override;
   int GetToolResourceId() override;
   ui::ElementIdentifier GetViewContainerId() const override;
   SidePanelType GetSidePanelType() override;
@@ -223,6 +253,12 @@ class SelectionOverlayController
   void ShowPreselectionBubble() override;
   void TabForegrounded(tabs::TabInterface* tab) override;
 
+  // `content::WebContentsObserver`:
+  void PrimaryMainFrameRenderProcessGone(
+      base::TerminationStatus status) override;
+  void DidFinishNavigation(
+      content::NavigationHandle* navigation_handle) override;
+
   // `selection::SelectionOverlayPageHandler`:
   void DismissOverlay(selection::DismissOverlayReason reason) override;
   void AdjustRegion(selection::SelectedRegionPtr target,
@@ -230,6 +266,8 @@ class SelectionOverlayController
   void ClosePreselectionBubble() override;
   void AddBackgroundBlur() override;
   void SetLiveBlur(bool enabled) override;
+  void SetActivePromptEndpoint(
+      ::selection::mojom::PromptEndpointId endpoint_id) override;
   void SubmitPrompt(const std::string& prompt) override;
   void GetSuggestedActions(
       mojo::PendingRemote<selection::SuggestedActionsListener> listener)
@@ -239,6 +277,7 @@ class SelectionOverlayController
       mojo::GenericPendingAssociatedReceiver channel) override;
   void OpenSettings() override;
   void OpenDogfoodFeedback() override;
+  void NotifyOverlayRendered() override;
 
  private:
   void OnScreenshotTaken(const SkBitmap& bitmap);
@@ -247,7 +286,6 @@ class SelectionOverlayController
       base::expected<glic::mojom::GetContextResultPtr,
                      page_content_annotations::FetchPageContextErrorDetails>
           fetch_result);
-  bool IsPageContextEligible() const;
   void OnPageContextEligibilityChanged(
       optimization_guide::PageContextEligibilityStatus status);
 
@@ -268,6 +306,9 @@ class SelectionOverlayController
   void SendRegionsToPanel(CapturedRegions captured_regions,
                           bool should_focus_panel);
 
+  // Whether the selected regions are only the text selection the session
+  // started on.
+  bool HasOnlyTextSelection() const;
   // Whether the regions go in the invoke with the overlay's prompt.
   bool ShouldSendRegionsWithPrompt() const;
   // Whether the page context and the redacted screenshot are both here.
@@ -275,8 +316,24 @@ class SelectionOverlayController
   // Lets the overlay submit prompts once it's initialized and the page context
   // is ready.
   void SendPageContextReceivedIfReady();
-  // Sends `prompt` to glic, with `regions` if there are any.
-  void InvokeWithPrompt(const std::string& prompt, CapturedRegions regions);
+  // Invokes the available prompt endpoint identified by `endpoint_id` with
+  // `prompt` and any eligible selected regions, closing the overlay if
+  // required by the endpoint. When `prompt` is empty, invokes the endpoint
+  // without auto-submitting a prompt.
+  void InvokeWithPrompt(std::string prompt,
+                        ::selection::mojom::PromptEndpointId endpoint_id);
+  // Returns whether submitting to `endpoint_id` should close the overlay.
+  bool ShouldCloseOnSubmit(
+      ::selection::mojom::PromptEndpointId endpoint_id) const;
+  bool IsEndpointAllowedForSession(
+      ::selection::mojom::PromptEndpointId endpoint_id) const;
+  ::selection::PromptEndpoint* FindAvailablePromptEndpoint(
+      ::selection::mojom::PromptEndpointId endpoint_id);
+  std::optional<::selection::mojom::PromptEndpointId>
+  ResolveInitialPromptEndpointId();
+  std::vector<selection::PromptEndpointInfoPtr>
+  GetAvailablePromptEndpointInfos() const;
+  void CancelPendingEndpointRequests();
 
   struct SelectedRegionData {
     explicit SelectedRegionData(selection::SelectedRegionPtr region);
@@ -285,6 +342,10 @@ class SelectionOverlayController
     ~SelectedRegionData();
 
     selection::SelectedRegionPtr region;
+    // Whether this region is still the text selection the session started on.
+    // `GlicSelectionObserver` sends the text to the panel, so this region is
+    // not sent as a captured region.
+    bool is_text_selection = false;
     std::optional<std::u16string> selected_text;
     std::optional<std::u16string> text_surrounding_selection;
     bool waiting_for_surrounding_text = false;
@@ -294,15 +355,28 @@ class SelectionOverlayController
     bool suggestions_requested = false;
     bool suggestions_complete = false;
     // The generation of the region. Incremented each time the region is
-    // adjusted, and used to invalidate old suggestions.
+    // adjusted or re-queried for a new endpoint, and used to invalidate old
+    // suggestions.
     uint64_t generation = 0;
   };
+
+  // Builds a `PageContext` snapshot from the current session's redacted
+  // screenshot, APC, metadata, and (when `include_submission_data` is true)
+  // PDF data and pre-encoded viewport screenshot.
+  ::selection::PageContext BuildPageContext(bool include_submission_data) const;
+  // Builds an `AreaOfInterest` for `region_data` (may be null). When
+  // `include_region_bounds` is true, validates and converts the region's
+  // normalized bounds to pixel coordinates on the redacted screenshot.
+  ::selection::AreaOfInterest BuildAreaOfInterest(
+      const SelectedRegionData* region_data,
+      bool include_region_bounds) const;
 
   // Shows a usable prewarmed overlay while the screenshot is captured, instead
   // of loading a new one once the screenshot is here. Drops it otherwise.
   void MaybeAdoptPrewarmedOverlay();
-  // Binds the page handler that the adopted prewarmed page asked for.
-  void BindPendingPageHandler();
+  // Binds the page handler that the adopted prewarmed page asked for. Returns
+  // whether the page had already asked, i.e. it was ready.
+  bool BindPendingPageHandler();
   void Reset();
   void OnTextSurroundingSelectionAvailable(
       const base::UnguessableToken& region_id,
@@ -311,6 +385,7 @@ class SelectionOverlayController
       uint32_t start_offset,
       uint32_t end_offset);
   void GetSuggestedActionsImpl(SuggestedActionsCallback callback);
+  void CloseLensOverlayIfNeeded();
   // Callers must check `CanStartSession()` before staging any session state.
   void ShowImpl(mojom::TabContextOptionsPtr options);
   // Replaces any existing selected regions with a single region created from
@@ -379,10 +454,8 @@ class SelectionOverlayController
     // Caches the user-selected regions and their associated suggestions. To be
     // rendered on top of `initial_rgb_screenshot`.
     base::flat_map<base::UnguessableToken, SelectedRegionData> selected_regions;
-    // The region is still the text selection the session started on. Such a
-    // session sends no region with its prompt: GlicSelectionObserver sends
-    // the text.
-    bool region_is_text_selection = false;
+    // Whether `PostHandSessionToPanel()` has a hand-off in flight.
+    bool handoff_to_panel_pending = false;
     std::optional<base::UnguessableToken> active_region_id;
     ::selection::FeedbackZipBuilder feedback_zip_builder;
     base::OneShotTimer surrounding_text_timer;
@@ -404,9 +477,23 @@ class SelectionOverlayController
     base::CallbackListSubscription side_panel_state_subscription;
     // Closes the session if the page becomes ineligible for context sharing.
     base::CallbackListSubscription eligibility_subscription;
+    // True when `ShowImpl()` cleared `FocusManager::stored_focus_view_` during
+    // cold screenshot capture and the overlay WebView has not taken focus yet.
+    bool cleared_stored_focus = false;
+    // When the inline cue click requested the overlay, not when it appeared.
+    // The start of the click to overlay rendered latency; null once recorded.
+    base::TimeTicks show_requested_time;
+    bool prewarm_ready = false;
+    // The currently active prompt endpoint ID for this session, or nullopt if
+    // no endpoint is available.
+    std::optional<::selection::mojom::PromptEndpointId> active_endpoint_id;
   };
   // Never null.
   std::unique_ptr<Session> session_ = std::make_unique<Session>(this);
+
+  // Owned at the controller level so asynchronous endpoint completion callbacks
+  // (e.g. Google Search URL creation) outlive `Session` reset on `Close()`.
+  std::vector<std::unique_ptr<::selection::PromptEndpoint>> prompt_endpoints_;
 
   SelectionOverlayPrewarmer prewarmer_;
   // Whether the shown overlay's page has bound its handler. Unlike `session_`,

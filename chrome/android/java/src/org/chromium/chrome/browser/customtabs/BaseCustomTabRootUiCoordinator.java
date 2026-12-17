@@ -12,6 +12,8 @@ import android.graphics.Color;
 import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.PersistableBundle;
 import android.provider.Browser;
 import android.text.TextUtils;
 import android.text.format.DateUtils;
@@ -209,6 +211,9 @@ public class BaseCustomTabRootUiCoordinator extends RootUiCoordinator {
      * @param desktopWindowStateManager Provides information about desktop windowing state.
      * @param webAppThemeColorProvider Provides current theme of a web app.
      * @param clientPackageName If provided, the client package name of the embedder
+     * @param savedInstanceState The saved instance state of the Activity, used to restore state
+     *     after the Activity is recreated, e.g. fullscreen after a move to another display.
+     * @param persistentState The persisted state of the Activity.
      */
     public BaseCustomTabRootUiCoordinator(
             AppCompatActivity activity,
@@ -253,7 +258,9 @@ public class BaseCustomTabRootUiCoordinator extends RootUiCoordinator {
             EdgeToEdgeManager edgeToEdgeManager,
             @Nullable DesktopWindowStateManager desktopWindowStateManager,
             @Nullable Supplier<BrowserServicesThemeColorProvider> webAppThemeColorProvider,
-            @Nullable String clientPackageName) {
+            @Nullable String clientPackageName,
+            @Nullable Bundle savedInstanceState,
+            @Nullable PersistableBundle persistentState) {
         super(
                 activity,
                 null,
@@ -294,8 +301,8 @@ public class BaseCustomTabRootUiCoordinator extends RootUiCoordinator {
                 ephemeralTabCoordinatorSupplier,
                 false,
                 backPressManager,
-                null,
-                null,
+                savedInstanceState,
+                persistentState,
                 ObservableSuppliers.createNonNull(Color.TRANSPARENT),
                 edgeToEdgeManager,
                 /* xrSpaceModeObservableSupplier= */ ObservableSuppliers.alwaysFalse(),
@@ -355,8 +362,8 @@ public class BaseCustomTabRootUiCoordinator extends RootUiCoordinator {
     @Nullable MismatchNotificationChecker createMismatchNotificationChecker(
             @Nullable String appId) {
         CustomTabsConnection connection = CustomTabsConnection.getInstance();
-        Intent intent = mIntentDataProvider.get().getIntent();
-        if (!connection.isAppForAccountMismatchNotification(intent)) return null;
+        BrowserServicesIntentDataProvider intentDataProvider = mIntentDataProvider.get();
+        if (!connection.isAppForAccountMismatchNotification(intentDataProvider)) return null;
         if (appId == null) return null;
 
         // Note: Signin 'Add Account' results may be lost if suppression state flips after restart.
@@ -398,10 +405,13 @@ public class BaseCustomTabRootUiCoordinator extends RootUiCoordinator {
                             mimData != null ? mimData : new MismatchNotificationData();
                     boolean show =
                             connection.shouldShowAccountMismatchNotification(
-                                    intent, profile, accountId, lastShownTime, nonNullMimData);
+                                    intentDataProvider,
+                                    profile,
+                                    accountId,
+                                    lastShownTime,
+                                    nonNullMimData);
                     if (show) {
-                        assert intent != null;
-                        var accountName = connection.getAppAccountName(intent);
+                        var accountName = connection.getAppAccountName(intentDataProvider);
                         assert accountName != null;
                         MismatchNotificationController.get(
                                         mWindowAndroid, profile, accountName, signinDelegate)
@@ -492,10 +502,6 @@ public class BaseCustomTabRootUiCoordinator extends RootUiCoordinator {
     public void onFinishNativeInitialization() {
         super.onFinishNativeInitialization();
 
-        mGoogleBottomBarCoordinator = getGoogleBottomBarCoordinator();
-        if (mGoogleBottomBarCoordinator != null) {
-            mGoogleBottomBarCoordinator.onFinishNativeInitialization();
-        }
         new OneShotCallback<>(
                 mProfileSupplier,
                 mCallbackController.makeCancelable(
@@ -539,10 +545,7 @@ public class BaseCustomTabRootUiCoordinator extends RootUiCoordinator {
         BrowserServicesIntentDataProvider intentDataProvider =
                 assumeNonNull(mIntentDataProvider.get());
         CustomTabsConnection.getInstance()
-                .updateAppAccountForAccountPreview(
-                        currentlySelectedProfile,
-                        assumeNonNull(intentDataProvider.getIntent()),
-                        intentDataProvider.getClientPackageName());
+                .updateAppAccountForAccountPreview(currentlySelectedProfile, intentDataProvider);
     }
 
     public @Nullable CustomTabHistoryIphController getHistoryIphController() {
@@ -673,7 +676,10 @@ public class BaseCustomTabRootUiCoordinator extends RootUiCoordinator {
                         () -> assumeNonNull(mTabModelSelectorSupplier.get()).getCurrentTab(),
                         mActivityLifecycleDispatcher,
                         mFullscreenManager,
-                        () -> assumeNonNull(mMinimizeDelegateSupplier.get()).isMinimized(),
+                        () -> {
+                            var minimizeDelegate = mMinimizeDelegateSupplier.get();
+                            return minimizeDelegate != null && minimizeDelegate.isMinimized();
+                        },
                         DeviceFormFactor.isWindowOnTablet(mWindowAndroid));
 
         // Drag drop of files such as an image should not replace the tab contents for CCT, but
@@ -810,7 +816,8 @@ public class BaseCustomTabRootUiCoordinator extends RootUiCoordinator {
                         }
 
                         @Override
-                        public @Nullable Tab createFrozenTab(TabState state, int id, int index) {
+                        public @Nullable Tab createFrozenTab(
+                                TabState state, int id, int index, @TabLaunchType int type) {
                             return null;
                         }
 

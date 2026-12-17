@@ -5,6 +5,7 @@
 #include "chrome/browser/ash/system_web_apps/apps/camera_app/chrome_camera_app_ui_delegate.h"
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "ash/constants/ash_features.h"
@@ -14,6 +15,7 @@
 #include "ash/webui/camera_app_ui/pdf_builder.mojom.h"
 #include "ash/webui/camera_app_ui/url_constants.h"
 #include "ash/webui/settings/public/constants/routes.mojom.h"
+#include "base/byte_size.h"
 #include "base/check.h"
 #include "base/check_deref.h"
 #include "base/containers/span.h"
@@ -37,7 +39,6 @@
 #include "chrome/browser/ash/system_web_apps/system_web_app_manager.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/feedback/show_feedback_page.h"
-#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
 #include "chrome/browser/metrics/chrome_metrics_service_accessor.h"
 #include "chrome/browser/pdf/pdf_service.h"
 #include "chrome/browser/policy/policy_util.h"
@@ -63,6 +64,7 @@
 #include "components/session_manager/core/session.h"
 #include "components/session_manager/core/session_manager.h"
 #include "components/version_info/version_info.h"
+#include "components/webrtc/media_capture_dispatcher.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui_data_source.h"
@@ -101,8 +103,8 @@ std::string DeviceTypeToString(chromeos::DeviceType device_type) {
       return "unknown";
   }
 }
-const int64_t kStorageLowThreshold = 128 * 1024 * 1024;           // 128MB
-const int64_t kStorageCriticallyLowThreshold = 32 * 1024 * 1024;  // 32MB
+constexpr base::ByteSize kStorageLowThreshold = base::MiB(128);
+constexpr base::ByteSize kStorageCriticallyLowThreshold = base::MiB(32);
 
 // PDFs saved from CCA are always 72 dpi.
 constexpr int kPdfDpi = 72;
@@ -168,15 +170,15 @@ void ChromeCameraAppUIDelegate::CameraAppDialog::RequestMediaAccessPermission(
     content::WebContents* web_contents,
     const content::MediaStreamRequest& request,
     content::MediaResponseCallback callback) {
-  MediaCaptureDevicesDispatcher::GetInstance()->ProcessMediaAccessRequest(
-      web_contents, request, std::move(callback), /* extension */ nullptr);
+  webrtc::MediaCaptureDispatcher::GetInstance()->ProcessMediaAccessRequest(
+      web_contents, request, std::move(callback));
 }
 
 bool ChromeCameraAppUIDelegate::CameraAppDialog::CheckMediaAccessPermission(
     content::RenderFrameHost* render_frame_host,
     const url::Origin& security_origin,
     blink::mojom::MediaStreamType type) {
-  return MediaCaptureDevicesDispatcher::GetInstance()
+  return webrtc::MediaCaptureDispatcher::GetInstance()
       ->CheckMediaAccessPermission(render_frame_host, security_origin, type);
 }
 
@@ -266,14 +268,15 @@ ChromeCameraAppUIDelegate::StorageMonitor::GetWeakPtr() {
 
 ChromeCameraAppUIDelegate::StorageMonitorStatus
 ChromeCameraAppUIDelegate::StorageMonitor::GetCurrentStatus() {
-  auto current_storage = base::SysInfo::AmountOfFreeDiskSpace(monitor_path_);
+  const std::optional<base::SysInfo::DiskSpaceInfo> disk_space =
+      base::SysInfo::AmountOfDiskSpace(monitor_path_);
   auto status = StorageMonitorStatus::kNormal;
-  if (current_storage < 0) {
+  if (!disk_space) {
     LOG(ERROR) << "Failed to get the amount of free disk space.";
     status = StorageMonitorStatus::kError;
-  } else if (current_storage < kStorageCriticallyLowThreshold) {
+  } else if (disk_space->available < kStorageCriticallyLowThreshold) {
     status = StorageMonitorStatus::kCriticallyLow;
-  } else if (current_storage < kStorageLowThreshold) {
+  } else if (disk_space->available < kStorageLowThreshold) {
     status = StorageMonitorStatus::kLow;
   }
   return status;

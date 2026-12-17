@@ -69,6 +69,14 @@ TEST(EventTest, GetCharacter) {
   KeyEvent keyev5 = ui::KeyEvent::FromCharacter(
       0x200C, VKEY_UNKNOWN, ui::DomCode::NONE, EF_CONTROL_DOWN | EF_SHIFT_DOWN);
   EXPECT_EQ(0x200C, keyev5.GetCharacter());
+
+  // Characters outside the BMP can't be represented as a char16_t, so they
+  // must not be truncated (e.g. U+1F642 to U+F642).
+  KeyEvent keyev6(EventType::kKeyPressed, VKEY_UNKNOWN, ui::DomCode::DIGIT1,
+                  EF_NONE, DomKey::FromCharacter(0x1F642), EventTimeForNow());
+  EXPECT_EQ(0, keyev6.GetCharacter());
+  EXPECT_EQ(0, keyev6.GetText());
+  EXPECT_EQ(0, keyev6.GetUnmodifiedText());
 }
 
 TEST(EventTest, ClickCount) {
@@ -375,6 +383,16 @@ TEST(EventTest, NormalizeKeyEventFlags) {
     keyev.NormalizeFlags();
     EXPECT_EQ(EF_NONE, keyev.flags());
   }
+  {
+    KeyEvent keyev(EventType::kKeyPressed, VKEY_LWIN, EF_NONE);
+    keyev.NormalizeFlags();
+    EXPECT_EQ(EF_COMMAND_DOWN, keyev.flags());
+  }
+  {
+    KeyEvent keyev(EventType::kKeyReleased, VKEY_RWIN, EF_COMMAND_DOWN);
+    keyev.NormalizeFlags();
+    EXPECT_EQ(EF_NONE, keyev.flags());
+  }
 }
 
 TEST(EventTest, KeyEventCopy) {
@@ -382,6 +400,47 @@ TEST(EventTest, KeyEventCopy) {
   std::unique_ptr<KeyEvent> copied_key(new KeyEvent(key));
   EXPECT_EQ(copied_key->type(), key.type());
   EXPECT_EQ(copied_key->key_code(), key.key_code());
+}
+
+// Tests that every event gets its own unique id regardless of its type.
+TEST(EventTest, UniqueEventId) {
+  const KeyEvent key1(EventType::kKeyPressed, VKEY_A, EF_NONE);
+  const KeyEvent key2(EventType::kKeyPressed, VKEY_A, EF_NONE);
+  const MouseEvent mouse(EventType::kMousePressed, gfx::Point(), gfx::Point(),
+                         EventTimeForNow(), EF_NONE, EF_NONE);
+  const TouchEvent touch(EventType::kTouchPressed, gfx::Point(),
+                         EventTimeForNow(), PointerDetails());
+  const GestureEvent gesture(0, 0, EF_NONE, EventTimeForNow(),
+                             GestureEventDetails(EventType::kGestureTap));
+
+  const std::array<uint32_t, 5> ids = {
+      key1.unique_event_id(), key2.unique_event_id(), mouse.unique_event_id(),
+      touch.unique_event_id(), gesture.unique_event_id()};
+  for (size_t i = 0; i < ids.size(); ++i) {
+    EXPECT_NE(0u, ids[i]);
+    for (size_t j = i + 1; j < ids.size(); ++j) {
+      EXPECT_NE(ids[i], ids[j]) << i << " vs " << j;
+    }
+  }
+}
+
+// Tests that a copy of an event shares the unique id of the original.
+TEST(EventTest, UniqueEventIdIsCopied) {
+  const KeyEvent key(EventType::kKeyPressed, VKEY_A, EF_NONE);
+  const KeyEvent copied_key(key);
+  EXPECT_EQ(key.unique_event_id(), copied_key.unique_event_id());
+  EXPECT_EQ(key.unique_event_id(), key.Clone()->unique_event_id());
+
+  KeyEvent assigned_key(EventType::kKeyReleased, VKEY_B, EF_NONE);
+  EXPECT_NE(key.unique_event_id(), assigned_key.unique_event_id());
+  assigned_key = key;
+  EXPECT_EQ(key.unique_event_id(), assigned_key.unique_event_id());
+
+  const TouchEvent touch(EventType::kTouchPressed, gfx::Point(),
+                         EventTimeForNow(), PointerDetails());
+  const TouchEvent copied_touch(touch);
+  EXPECT_EQ(touch.unique_event_id(), copied_touch.unique_event_id());
+  EXPECT_EQ(touch.unique_event_id(), touch.Clone()->unique_event_id());
 }
 
 TEST(EventTest, KeyEventCode) {

@@ -13,6 +13,7 @@
 #import "components/bookmarks/common/bookmark_pref_names.h"
 #import "components/commerce/core/proto/price_tracking.pb.h"
 #import "components/unified_consent/pref_names.h"
+#import "ios/chrome/browser/app_bar/ui/app_bar_constants.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
@@ -25,13 +26,13 @@
 #import "ios/chrome/browser/reading_list/ui_bundled/reading_list_app_interface.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_app_interface.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/start_surface/ui_bundled/start_surface_features.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/grid/grid_constants.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_grid_constants.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_groups/tab_groups_eg_utils.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/test/tabs_egtest_util.h"
+#import "ios/chrome/browser/toolbar/ui/toolbar_constants.h"
 #import "ios/chrome/common/ui/table_view/table_view_cells_constants.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/earl_grey/chrome_actions.h"
@@ -108,6 +109,15 @@ NSString* const kEscapeKey = @"escape";
 // Identifier for cell at given `index` in the tab grid.
 NSString* IdentifierForCellAtIndex(unsigned int index) {
   return [NSString stringWithFormat:@"%@%u", kGridCellIdentifierPrefix, index];
+}
+
+// Taps the back button in the window with `window_number`. The back button is
+// in the toolbar in Regular x Regular windows and in the App Bar otherwise
+// (e.g. in a split-screen window), so tap whichever one exists.
+bool TapBackButtonInWindow(int window_number) {
+  const CGVector center = CGVectorMake(0.5, 0.5);
+  return TapAtOffsetOf(kToolbarBackButtonIdentifier, window_number, center) ||
+         TapAtOffsetOf(kAppBarBackButtonIdentifier, window_number, center);
 }
 
 id<GREYMatcher> DeselectAllButton() {
@@ -290,17 +300,6 @@ std::unique_ptr<net::test_server::HttpResponse> HandleRequest(
 @end
 
 @implementation TabGridTestCase
-
-- (AppLaunchConfiguration)appConfigurationForTestCase {
-  AppLaunchConfiguration config = [super appConfigurationForTestCase];
-  if ([self isRunningTest:@selector(testTapOnSearchScrimExitsSearchMode)]) {
-    config.features_disabled.push_back(kChromeNextIa);
-  } else {
-    config.features_enabled.push_back(kChromeNextIa);
-  }
-
-  return config;
-}
 
 - (void)setUp {
   [super setUp];
@@ -585,9 +584,8 @@ TAG_SMOKE_TEST(TabGridTestCase, testCloseAll);
   [ChromeEarlGrey waitForIncognitoTabCount:0];
 }
 
-// Tests opening an incognito tabs after closing all incognito tabs with Chrome
-// Next IA flag enabled. This is to prevent regression during development.
-- (void)testIncognitoTabOperationsWithChromeNextIa {
+// Tests opening an incognito tab after closing all incognito tabs.
+- (void)testIncognitoTabOperations {
   // Opens an incognito tab.
   [ChromeEarlGrey openNewIncognitoTab];
   [ChromeEarlGrey waitForIncognitoTabCount:1];
@@ -1013,9 +1011,11 @@ TAG_SMOKE_TEST(TabGridTestCase, testCloseAll);
                              inWindowWithNumber:1];
 
   // Navigate back on second window to check the navigation stack is intact.
-  [EarlGrey setRootMatcherForSubsequentInteractions:WindowWithNumber(1)];
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::BackButton()]
-      performAction:grey_tap()];
+  // `grey_tap()` is not used because EarlGrey orders windows of different
+  // scenes arbitrarily when checking visibility, so the first window, which
+  // overlaps the new one, can randomly be considered as obscuring it.
+  GREYAssertTrue(TapBackButtonInWindow(1),
+                 @"Failed to tap the back button in window 1.");
   [ChromeEarlGrey waitForWebStateContainingText:kResponse1
                              inWindowWithNumber:1];
 
@@ -1064,9 +1064,11 @@ TAG_SMOKE_TEST(TabGridTestCase, testCloseAll);
                              inWindowWithNumber:1];
 
   // Navigate back on second window to check the navigation stack is intact.
-  [EarlGrey setRootMatcherForSubsequentInteractions:WindowWithNumber(1)];
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::BackButton()]
-      performAction:grey_tap()];
+  // `grey_tap()` is not used because EarlGrey orders windows of different
+  // scenes arbitrarily when checking visibility, so the first window, which
+  // overlaps the new one, can randomly be considered as obscuring it.
+  GREYAssertTrue(TapBackButtonInWindow(1),
+                 @"Failed to tap the back button in window 1.");
   [ChromeEarlGrey waitForWebStateContainingText:kResponse1
                              inWindowWithNumber:1];
 

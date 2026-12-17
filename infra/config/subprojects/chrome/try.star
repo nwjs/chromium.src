@@ -50,6 +50,10 @@ def chrome_internal_verifier(
             **kwargs
         )
     else:
+        kwargs.setdefault(
+            "reuse_max_commit_distance",
+            None if kwargs.get("disable_reuse") else try_.defaults.reuse_max_commit_distance.get(),
+        )
         branches.cq_tryjob_verifier(
             builder = builder_full_path,
             cq_group = "cq",
@@ -89,6 +93,25 @@ chrome_internal_verifier(
         custom_cq_run_modes = [try_.MEGA_CQ_DRY_RUN_NAME, try_.MEGA_CQ_FULL_RUN_NAME],
         on_default_cq = True,
     ),
+)
+
+chrome_internal_verifier(
+    bucket = "try.security",
+    builder = "vuln-scan-dispatcher",
+    cq_settings = try_.cq_settings(
+        on_default_cq = True,
+    ),
+    owner_whitelist = ["mdb/potassium-katabolism-team"],
+)
+
+chrome_internal_verifier(
+    bucket = "try.security",
+    builder = "vuln-scan-dispatcher-exp",
+    cq_settings = try_.cq_settings(
+        experiment_percentage = 10,
+        on_default_cq = True,
+    ),
+    owner_whitelist = ["googlers"],
 )
 
 ### Optional builders ###
@@ -358,6 +381,7 @@ chrome_internal_verifier(
 )
 
 chrome_internal_verifier(
+    branch_selector = branches.selector.LINUX_BRANCHES,
     builder = "linux-bluebird-rel",
 )
 
@@ -412,6 +436,7 @@ chrome_internal_verifier(
 )
 
 chrome_internal_verifier(
+    branch_selector = branches.selector.MAC_BRANCHES,
     builder = "mac-arm64-bluebird-rel",
 )
 
@@ -439,6 +464,12 @@ chrome_internal_verifier(
     builder = "mac-rel-ready",
 )
 
+# Manual-only. Runs the model validation tests on an Android arm64 device. Add
+# it to risky changes, e.g. TFLite or cpuinfo rolls.
+chrome_internal_verifier(
+    builder = "model_validation-android-arm64",
+)
+
 chrome_internal_verifier(
     builder = "optimization_guide-ios-device",
 )
@@ -454,6 +485,8 @@ optimization_guide_cq_settings = try_.cq_settings(
         "components/optimization_guide/.+",
         "services/on_device_model/.+",
         "testing/buildbot/internal.optimization_guide.json",
+        "third_party/blink/public/mojom/ai/.+",
+        "third_party/blink/renderer/modules/ai/.+",
         "third_party/blink/web_tests/external/wpt/ai/.+",
         "third_party/blink/web_tests/AIExpectations.*",
     ],
@@ -505,16 +538,7 @@ chrome_internal_verifier(
 )
 
 chrome_internal_verifier(
-    bucket = "try.security",
-    builder = "vuln-scan-dispatcher",
-    cq_settings = try_.cq_settings(
-        experiment_percentage = 25,
-        on_default_cq = True,
-    ),
-    owner_whitelist = ["googlers"],
-)
-
-chrome_internal_verifier(
+    branch_selector = branches.selector.WINDOWS_BRANCHES,
     builder = "win-arm64-bluebird-rel",
 )
 
@@ -529,6 +553,7 @@ chrome_internal_verifier(
 )
 
 chrome_internal_verifier(
+    branch_selector = branches.selector.WINDOWS_BRANCHES,
     builder = "win-bluebird-rel",
 )
 

@@ -57,12 +57,14 @@ class TabSharingUIViews : public TabSharingUI,
 #endif
                           public content::WebContentsObserver {
  public:
+  // See TabSharingUI::Create() for |request_origin|.
   TabSharingUIViews(content::GlobalRenderFrameHostId capturer,
                     const content::DesktopMediaID& media_id,
                     const std::u16string& capturer_name,
                     bool app_preferred_current_tab,
                     TabSharingInfoBarDelegate::TabShareType capture_type,
-                    bool captured_surface_control_active);
+                    bool captured_surface_control_active,
+                    const std::optional<url::Origin>& request_origin);
   ~TabSharingUIViews() override;
 
   // MediaStreamUI:
@@ -99,8 +101,6 @@ class TabSharingUIViews : public TabSharingUI,
       TabStripModel* tab_strip_model,
       const TabStripModelChange& change,
       const TabStripSelectionChange& selection) override;
-  void OnTabChangedAt(tabs::TabInterface* tab,
-                      TabChangeType change_type) override;
 
   // InfoBarManager::Observer:
   void OnInfoBarRemoved(infobars::InfoBar* infobar, bool animate) override;
@@ -120,7 +120,7 @@ class TabSharingUIViews : public TabSharingUI,
 
  private:
   using InfoBars = std::map<content::WebContents*,
-                            raw_ptr<infobars::InfoBar, CtnExperimental>>;
+                            raw_ptr<infobars::InfoBar, DanglingUntriaged>>;
   friend class TabSharingUIViewsBrowserTestBase;
 
   // Used to identify |TabSharingUIViews| instances to
@@ -155,6 +155,9 @@ class TabSharingUIViews : public TabSharingUI,
   static void ApplyDlpForAllUsersForTesting();
 #endif
 
+  void StartObservingTab(tabs::TabInterface* tab);
+  void StopObservingTab(tabs::TabInterface* tab);
+  void MaybeCreateInfobarForTab(tabs::TabInterface* tab);
   void CreateInfobarsForAllTabs();
   void CreateInfobarForWebContents(content::WebContents* contents);
   infobars::InfoBar* CreateMigratedInfobarForWebContents(
@@ -164,6 +167,7 @@ class TabSharingUIViews : public TabSharingUI,
       TabSharingInfoBarDelegate::ButtonState
           share_this_tab_instead_button_state);
   void RefreshAllTabSharingInfoBars(bool recreate_shared_tab);
+  void RemoveInfobar(infobars::InfoBar* infobar);
   void RemoveInfobarsForAllTabs();
 
   void CreateTabCaptureIndicator();
@@ -210,9 +214,14 @@ class TabSharingUIViews : public TabSharingUI,
   const raw_ptr<Profile, DanglingUntriaged> profile_;
 
   InfoBars infobars_;
+  std::map<tabs::TabInterface*, base::CallbackListSubscription>
+      tab_ui_change_subscriptions_;
   std::map<content::WebContents*, std::unique_ptr<SameOriginObserver>>
       same_origin_observers_;
   const content::GlobalRenderFrameHostId capturer_;
+  // The origin on whose behalf the tab is captured, which capture policy
+  // applies to. This is the origin of the frame that requested the capture,
+  // which is not necessarily the origin of |capturer_|.
   const url::Origin capturer_origin_;
   const bool can_focus_capturer_;
   const bool capturer_restricted_to_same_origin_ = false;

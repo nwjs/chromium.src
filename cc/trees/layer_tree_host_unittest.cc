@@ -47,8 +47,11 @@
 #include "cc/metrics/events_metrics_manager.h"
 #include "cc/metrics/scroll_timing_buffer.h"
 #include "cc/metrics/ukm_dropped_frames_data.h"
+#include "cc/paint/deferred_value_generators.h"
+#include "cc/paint/deferred_values.h"
 #include "cc/paint/image_animation_count.h"
 #include "cc/resources/ui_resource_manager.h"
+#include "cc/test/animation_test_common.h"
 #include "cc/test/event_metrics_test_creator.h"
 #include "cc/test/fake_content_layer_client.h"
 #include "cc/test/fake_frame_info.h"
@@ -3358,6 +3361,70 @@ class LayerTreeHostTestSetNeedsCommitWithForcedRedraw
 MULTI_THREAD_BLOCKNOTIFY_TEST_F(
     LayerTreeHostTestSetNeedsCommitWithForcedRedraw);
 
+// Verifies that SetNeedsCommitWithMinimalDamage() causes the frame drawn after
+// the next commit to have a 1x1 damage rect, even when no layer changed.
+class LayerTreeHostTestSetNeedsCommitWithMinimalDamage
+    : public LayerTreeHostTest {
+ public:
+  void SetupTree() override {
+    root_layer_ = FakePictureLayer::Create(&client_);
+    root_layer_->SetBounds(bounds_);
+    layer_tree_host()->SetRootLayer(root_layer_);
+    LayerTreeHostTest::SetupTree();
+    client_.set_bounds(root_layer_->bounds());
+  }
+
+  void BeginTest() override { PostSetNeedsCommitToMainThread(); }
+
+  void DidCommitAndDrawFrame() override {
+    switch (layer_tree_host()->SourceFrameNumber()) {
+      case 1:
+        // An empty commit, which should produce no damage.
+        layer_tree_host()->SetNeedsCommit();
+        break;
+      case 2:
+        // Another empty commit, which should produce minimal damage.
+        layer_tree_host()->SetNeedsCommitWithMinimalDamage();
+        break;
+    }
+  }
+
+  DrawResult PrepareToDrawOnThread(LayerTreeHostImpl* host_impl,
+                                   FrameData* frame_data,
+                                   DrawResult draw_result) override {
+    EXPECT_EQ(DrawResult::kSuccess, draw_result);
+    gfx::Rect root_damage_rect;
+    if (!frame_data->render_passes.empty()) {
+      root_damage_rect = frame_data->render_passes.back()->damage_rect;
+    }
+    switch (host_impl->active_tree()->source_frame_number()) {
+      case 0:
+        EXPECT_EQ(gfx::Rect(bounds_), root_damage_rect);
+        break;
+      case 1:
+        EXPECT_EQ(gfx::Rect(), root_damage_rect);
+        break;
+      case 2:
+        EXPECT_EQ(gfx::Rect(0, 0, 1, 1), root_damage_rect);
+        drew_minimal_damage_ = true;
+        EndTest();
+        break;
+    }
+    return draw_result;
+  }
+
+  void AfterTest() override { EXPECT_TRUE(drew_minimal_damage_); }
+
+ private:
+  const gfx::Size bounds_{50, 50};
+  bool drew_minimal_damage_ = false;
+  FakeContentLayerClient client_;
+  scoped_refptr<FakePictureLayer> root_layer_;
+};
+
+SINGLE_AND_MULTI_THREAD_TEST_F(
+    LayerTreeHostTestSetNeedsCommitWithMinimalDamage);
+
 // Tests that if a layer is not drawn because of some reason in the parent then
 // its damage is preserved until the next time it is drawn.
 class LayerTreeHostTestUndrawnLayersDamageLater : public LayerTreeHostTest {
@@ -3976,7 +4043,7 @@ class LayerTreeHostTestDeviceScaleFactorScalesViewportAndLayers
     impl->DidDrawAllLayers(frame_data);
 
     const RenderSurfaceList& render_surface_list =
-        *frame_data.render_surface_list;
+        impl->active_tree()->GetRenderSurfaceList();
 
     // Both layers should be drawing into the root render surface.
     ASSERT_EQ(1u, render_surface_list.size());
@@ -8980,10 +9047,9 @@ class LayerTreeHostTestQueueImageDecode : public LayerTreeHostTest {
       return;
     first_ = false;
 
-    image_ =
-        DrawImage(CreateDiscardablePaintImage(gfx::Size(400, 400)), false,
-                  SkIRect::MakeWH(400, 400), PaintFlags::FilterQuality::kNone,
-                  SkM44(), PaintImage::kDefaultFrameIndex, TargetColorParams());
+    image_ = DrawImage(CreateDiscardablePaintImage(gfx::Size(400, 400)), false,
+                       SkIRect::MakeWH(400, 400),
+                       PaintFlags::FilterQuality::kNone, SkM44());
     auto callback = base::BindRepeating(
         &LayerTreeHostTestQueueImageDecode::ImageDecodeFinished,
         base::Unretained(this));
@@ -8999,14 +9065,18 @@ class LayerTreeHostTestQueueImageDecode : public LayerTreeHostTest {
       return;
     EXPECT_FALSE(
         impl->tile_manager()->checker_image_tracker().ShouldCheckerImage(
-            image_, WhichTree::PENDING_TREE));
+            DrawImageWithTarget(image_, 1.f, PaintImage::kDefaultFrameIndex,
+                                TargetColorParams()),
+            WhichTree::PENDING_TREE));
   }
 
   void CommitCompleteOnThread(LayerTreeHostImpl* impl) override {
     one_commit_done_ = true;
     EXPECT_FALSE(
         impl->tile_manager()->checker_image_tracker().ShouldCheckerImage(
-            image_, WhichTree::PENDING_TREE));
+            DrawImageWithTarget(image_, 1.f, PaintImage::kDefaultFrameIndex,
+                                TargetColorParams()),
+            WhichTree::PENDING_TREE));
   }
 
   void ImageDecodeFinished(bool decode_succeeded) {
@@ -10718,6 +10788,111 @@ class LayerTreeHostTestCommitPropertySnapshot : public LayerTreeHostTest {
 };
 
 SINGLE_AND_MULTI_THREAD_TEST_F(LayerTreeHostTestCommitPropertySnapshot);
+
+// Updating deferred value generators on AnimationHost commits them to the
+// compositor and populates the sync tree's map. Activation then copies that
+// map to the active tree.
+class LayerTreeHostTestCommitDeferredValues : public LayerTreeHostTest {
+ public:
+  void BeginTest() override {
+    // Commit white as the initial deferred color.
+    PushSolidColor(SkColors::kWhite);
+  }
+
+  void WillCommitCompleteOnThread(LayerTreeHostImpl* host_impl) override {
+    // Stands in for an animation tick. This hook runs after the commit pushed
+    // the generators and before CommitComplete() samples them.
+    static_cast<AnimationHost*>(host_impl->mutator_host())
+        ->SetDeferredValueGeneratorProgress(kKey, 1.f);
+  }
+
+  void CommitCompleteOnThread(LayerTreeHostImpl* host_impl) override {
+    // Commit updates the sync tree's deferred values while leaving the active
+    // tree untouched until activation.
+    const SkColor4f expected =
+        commit_count_ == 0 ? SkColors::kWhite : SkColors::kRed;
+    EXPECT_EQ(DeferredValueMap({{kKey, expected}}),
+              host_impl->sync_tree()->deferred_values());
+    if (!host_impl->CommitsToActiveTree()) {
+      const DeferredValueMap prior =
+          commit_count_ == 0 ? DeferredValueMap()
+                             : DeferredValueMap({{kKey, SkColors::kWhite}});
+      EXPECT_EQ(prior, host_impl->active_tree()->deferred_values());
+    }
+  }
+
+  void DidActivateTreeOnThread(LayerTreeHostImpl* host_impl) override {
+    // Activation copies the committed map to the active tree. Commit red next
+    // to check a second cycle.
+    if (commit_count_++ == 0) {
+      EXPECT_EQ(DeferredValueMap({{kKey, SkColors::kWhite}}),
+                host_impl->active_tree()->deferred_values());
+      MainThreadTaskRunner()->PostTask(
+          FROM_HERE,
+          base::BindOnce(&LayerTreeHostTestCommitDeferredValues::PushSolidColor,
+                         base::Unretained(this), SkColors::kRed));
+      return;
+    }
+    EXPECT_EQ(DeferredValueMap({{kKey, SkColors::kRed}}),
+              host_impl->active_tree()->deferred_values());
+    EndTest();
+  }
+
+ private:
+  void PushSolidColor(SkColor4f color) {
+    DeferredValueGenerators generators;
+    generators.Set(kKey,
+                   std::make_unique<DeferredColorValueGenerator>(
+                       base::MakeRefCounted<TestColorCurve>(color, color)));
+    animation_host()->SetDeferredValueGenerators(generators);
+  }
+
+  static constexpr DeferredPropertyKey kKey{
+      ElementId(42), DeferredPropertyType::kBackgroundColor};
+  int commit_count_ = 0;
+};
+
+SINGLE_AND_MULTI_THREAD_TEST_F(LayerTreeHostTestCommitDeferredValues);
+
+// A commit that does not update the deferred value generators leaves the
+// compositor's existing generators untouched.
+class LayerTreeHostTestUnrelatedCommitKeepsDeferredValues
+    : public LayerTreeHostTest {
+ public:
+  void BeginTest() override {
+    DeferredValueGenerators generators;
+    generators.Set(kKey, std::make_unique<DeferredColorValueGenerator>(curve_));
+    animation_host()->SetDeferredValueGenerators(generators);
+  }
+
+  void WillCommitCompleteOnThread(LayerTreeHostImpl* host_impl) override {
+    if (host_impl->sync_tree()->source_frame_number() == 0) {
+      static_cast<AnimationHost*>(host_impl->mutator_host())
+          ->SetDeferredValueGeneratorProgress(kKey, 1.f);
+    }
+  }
+
+  void DidActivateTreeOnThread(LayerTreeHostImpl* host_impl) override {
+    // Both frame 0 and the unrelated frame 1 commit keep the cached sample
+    // without resampling `curve_`.
+    EXPECT_EQ(DeferredValueMap({{kKey, SkColors::kWhite}}),
+              host_impl->active_tree()->deferred_values());
+    EXPECT_EQ(1, curve_->samples());
+    if (host_impl->active_tree()->source_frame_number() == 0) {
+      PostSetNeedsCommitToMainThread();
+    } else {
+      EndTest();
+    }
+  }
+
+ private:
+  static constexpr DeferredPropertyKey kKey{
+      ElementId(42), DeferredPropertyType::kBackgroundColor};
+  scoped_refptr<TestColorCurve> curve_ = base::MakeRefCounted<TestColorCurve>();
+};
+
+SINGLE_AND_MULTI_THREAD_TEST_F(
+    LayerTreeHostTestUnrelatedCommitKeepsDeferredValues);
 
 class LayerTreeHostTestHideLayerAndSubtree
     : public LayerTreeHostTestWithHelper {

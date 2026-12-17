@@ -167,8 +167,7 @@ class ServerWrapper : net::HttpServer::Delegate {
   void AcceptWebSocket(int connection_id,
                        const net::HttpServerRequestInfo& request);
   void SendOverWebSocket(int connection_id, std::string message);
-  void SendResponse(int connection_id,
-                    const net::HttpServerResponseInfo& response);
+  void SendResponse(int connection_id, net::HttpServerResponseInfo response);
   void Send200(int connection_id,
                std::string_view data,
                std::string_view mime_type);
@@ -187,6 +186,8 @@ class ServerWrapper : net::HttpServer::Delegate {
                           const net::HttpServerRequestInfo& info) override;
   void OnWebSocketMessage(int connection_id, std::string data) override;
   void OnClose(int connection_id) override;
+  void PopulateDefaultResponseHeaders(
+      net::HttpServerResponseInfo& response) override;
 
   base::WeakPtr<DevToolsHttpHandler> handler_;
   std::unique_ptr<net::HttpServer> server_;
@@ -221,7 +222,8 @@ void ServerWrapper::SendOverWebSocket(int connection_id, std::string message) {
 }
 
 void ServerWrapper::SendResponse(int connection_id,
-                                 const net::HttpServerResponseInfo& response) {
+                                 net::HttpServerResponseInfo response) {
+  PopulateDefaultResponseHeaders(response);
   server_->SendResponse(connection_id, response,
                         kDevtoolsHttpHandlerTrafficAnnotation);
 }
@@ -515,7 +517,7 @@ void ServerWrapper::OnHttpRequest(int connection_id,
 
   if (!base::StartsWith(info.path, "/devtools/",
                         base::CompareCase::SENSITIVE)) {
-    server_->Send404(connection_id, kDevtoolsHttpHandlerTrafficAnnotation);
+    Send404(connection_id);
     return;
   }
 
@@ -527,8 +529,7 @@ void ServerWrapper::OnHttpRequest(int connection_id,
     base::FilePath filepath = debug_frontend_dir_.AppendASCII(filename);
     std::string data;
     base::ReadFileToString(filepath, &data);
-    server_->Send200(connection_id, data, mime_type,
-                     kDevtoolsHttpHandlerTrafficAnnotation);
+    Send200(connection_id, data, mime_type);
     return;
   }
 
@@ -539,7 +540,7 @@ void ServerWrapper::OnHttpRequest(int connection_id,
                        handler_, connection_id, std::string(filename)));
     return;
   }
-  server_->Send404(connection_id, kDevtoolsHttpHandlerTrafficAnnotation);
+  Send404(connection_id);
 }
 
 void ServerWrapper::OnWebSocketRequest(
@@ -566,6 +567,15 @@ void ServerWrapper::OnClose(int connection_id) {
   GetUIThreadTaskRunner({})->PostTask(
       FROM_HERE,
       base::BindOnce(&DevToolsHttpHandler::OnClose, handler_, connection_id));
+}
+
+void ServerWrapper::PopulateDefaultResponseHeaders(
+    net::HttpServerResponseInfo& response) {
+  response.AddHeader("Cross-Origin-Opener-Policy", "same-origin");
+  response.AddHeader("Cross-Origin-Embedder-Policy", "require-corp");
+  response.AddHeader("Cross-Origin-Resource-Policy", "same-origin");
+  response.AddHeader("X-Frame-Options", "DENY");
+  response.AddHeader("Content-Security-Policy", "frame-ancestors 'none'");
 }
 
 std::string DevToolsHttpHandler::GetFrontendURLInternal(
@@ -714,6 +724,7 @@ void DevToolsHttpHandler::OnJsonRequest(
                "Could not create new page");
       return;
     }
+    delegate_->TargetCreatedFromHttpRequest(agent_host.get(), info.peer);
     std::string host = info.GetHeaderValue("host");
     base::DictValue descriptor = SerializeDescriptor(agent_host, host);
     SendJson(connection_id, net::HTTP_OK, descriptor, "");
@@ -807,7 +818,6 @@ void DevToolsHttpHandler::OnDiscoveryPageRequest(int connection_id) {
     return;
   }
   net::HttpServerResponseInfo response(net::HTTP_OK);
-  response.AddHeader("X-Frame-Options", "DENY");
   response.SetBody(delegate_->GetDiscoveryPageHTML(),
                    "text/html; charset=UTF-8");
 
@@ -1022,7 +1032,6 @@ void DevToolsHttpHandler::SendJson(int connection_id,
   }
 
   net::HttpServerResponseInfo response(status_code);
-  response.AddHeader("Content-Security-Policy", "frame-ancestors 'none'");
   response.SetBody(base::StrCat({json_value, message}),
                    "application/json; charset=UTF-8");
 

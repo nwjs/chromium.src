@@ -18,19 +18,20 @@ import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.junit.Assert.assertTrue;
 
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
 import static org.chromium.components.browser_ui.modaldialog.ModalDialogTestUtils.checkCurrentPresenter;
 import static org.chromium.components.browser_ui.modaldialog.ModalDialogTestUtils.checkDialogDismissalCause;
 import static org.chromium.components.browser_ui.modaldialog.ModalDialogTestUtils.checkPendingSize;
 import static org.chromium.components.browser_ui.modaldialog.ModalDialogTestUtils.createDialog;
 import static org.chromium.components.browser_ui.modaldialog.ModalDialogTestUtils.showDialog;
-import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
 
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.filters.SmallTest;
-import androidx.test.platform.app.InstrumentationRegistry;
 
 import org.hamcrest.Matchers;
 import org.junit.After;
@@ -62,9 +63,10 @@ import org.chromium.chrome.browser.tabmodel.TabClosingSource;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.ChromeTriggers;
+import org.chromium.chrome.test.transit.hub.RegularTabSwitcherStation;
 import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.util.BottomBarTestUtils;
-import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.chrome.test.util.OmniboxTestUtils;
 import org.chromium.components.browser_ui.modaldialog.ModalDialogTestUtils;
 import org.chromium.components.browser_ui.modaldialog.ModalDialogView;
@@ -75,6 +77,8 @@ import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modaldialog.ModalDialogManager.ModalDialogType;
 import org.chromium.ui.modaldialog.ModalDialogProperties;
 import org.chromium.ui.modelutil.PropertyModel;
+
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Tests for {@link ChromeTabModalPresenter}. */
 @RunWith(ChromeJUnit4ClassRunner.class)
@@ -209,6 +213,26 @@ public class ChromeTabModalPresenterTest {
     @Test
     @SmallTest
     @Feature({"ModalDialog"})
+    // Vertical Tabs eligibility selects main_forked_with_secondary_ui_container.xml. It requires a
+    // tablet-sized display.
+    @EnableFeatures({ChromeFeatureList.ANDROID_VERTICAL_TABS})
+    @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
+    public void testShow_UrlBarFocusedDuringEnterAnimation_ForkedLayout() throws Exception {
+        doTestUrlBarFocusedDuringEnterAnimation(/* expectForkedLayout= */ true);
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"ModalDialog"})
+    // With Side Panel (disabled for this class) and Vertical Tabs disabled, main.xml is used.
+    @DisableFeatures({ChromeFeatureList.ANDROID_VERTICAL_TABS})
+    public void testShow_UrlBarFocusedDuringEnterAnimation_LegacyLayout() throws Exception {
+        doTestUrlBarFocusedDuringEnterAnimation(/* expectForkedLayout= */ false);
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"ModalDialog"})
     @Restriction(DeviceFormFactor.PHONE)
     public void testSuspend_ToggleOverview() throws Exception {
         ThreadUtils.runOnUiThreadBlocking(
@@ -226,7 +250,7 @@ public class ChromeTabModalPresenterTest {
         showDialog(mManager, dialog1, ModalDialogType.TAB);
         showDialog(mManager, dialog2, ModalDialogType.TAB);
         checkPendingSize(mManager, ModalDialogType.TAB, 1);
-        onViewWaiting(withId(R.id.tab_modal_dialog_container))
+        waitForView(withId(R.id.tab_modal_dialog_container))
                 .check(
                         matches(
                                 allOf(
@@ -303,11 +327,6 @@ public class ChromeTabModalPresenterTest {
     public void testSuspend_LastTabClosed() throws Exception {
         PropertyModel dialog1 = createDialog(mActivity, mManager, "1", null);
 
-        // Make sure there is only one opened tab.
-        while (ChromeTabUtils.getTabCountOnUiThread(mActivity.getCurrentTabModel()) > 1) {
-            ChromeTabUtils.closeCurrentTab(InstrumentationRegistry.getInstrumentation(), mActivity);
-        }
-
         // Initially there are no dialogs in the pending list. Browser controls are not restricted.
         checkPendingSize(mManager, ModalDialogType.TAB, 0);
         ChromeModalDialogTestUtils.checkBrowserControls(mActivity, false);
@@ -323,18 +342,19 @@ public class ChromeTabModalPresenterTest {
         checkCurrentPresenter(mManager, ModalDialogType.TAB);
 
         // Tab modal dialogs should be suspended on entering tab switcher.
-        View tabSwitcherBtn = BottomBarTestUtils.findViewById(mActivity, R.id.tab_switcher_button);
-        onView(is(tabSwitcherBtn)).perform(click());
+        RegularTabSwitcherStation tabSwitcher = mPage.openRegularTabSwitcher();
         checkPendingSize(mManager, ModalDialogType.TAB, 1);
         ChromeModalDialogTestUtils.checkBrowserControls(mActivity, false);
         checkCurrentPresenter(mManager, null);
 
         // Close the only tab in the tab switcher. Verify that the queued tab modal dialogs are
         // cleared.
-        ChromeTabUtils.closeCurrentTab(
-                InstrumentationRegistry.getInstrumentation(),
-                mActivity,
-                TabClosingSource.GRID_TAB_SWITCHER);
+        ChromeTriggers.closeCurrentTabTo(tabSwitcher, TabClosingSource.GRID_TAB_SWITCHER)
+                .reach(
+                        RegularTabSwitcherStation.afterClosingTab(
+                                tabSwitcher,
+                                /* regularTabsExist= */ false,
+                                /* incognitoTabsExist= */ false));
         checkPendingSize(mManager, ModalDialogType.TAB, 0);
         ChromeModalDialogTestUtils.checkBrowserControls(mActivity, false);
         checkCurrentPresenter(mManager, null);
@@ -348,7 +368,7 @@ public class ChromeTabModalPresenterTest {
         PropertyModel dialog1 = createDialog(mActivity, mManager, "1", null);
         PropertyModel dialog2 = createDialog(mActivity, mManager, "2", null);
         PropertyModel dialog3 = createDialog(mActivity, mManager, "3", null);
-        mActivityTestRule.loadUrlInNewTab("about:blank");
+        WebPageStation blankPage = mPage.openNewTabFast().loadAboutBlank();
 
         // Initially there are no dialogs in the pending list. Browser controls are not restricted.
         checkPendingSize(mManager, ModalDialogType.APP, 0);
@@ -367,18 +387,19 @@ public class ChromeTabModalPresenterTest {
         checkCurrentPresenter(mManager, ModalDialogType.TAB);
 
         // Tab modal dialogs should be suspended on entering tab switcher.
-        // Use BottomBarTestUtils.findViewById to retrieve the active view reference from the bottom
-        // bar hierarchy and match by instance equality. Direct onView(withId(...)) can be ambiguous
-        // when multiple toolbars containing R.id.tab_switcher_button are inflated.
-        View tabSwitcherBtn = BottomBarTestUtils.findViewById(mActivity, R.id.tab_switcher_button);
-        onView(is(tabSwitcherBtn)).perform(click());
+        RegularTabSwitcherStation tabSwitcher = blankPage.openRegularTabSwitcher();
         checkPendingSize(mManager, ModalDialogType.APP, 0);
         checkPendingSize(mManager, ModalDialogType.TAB, 1);
         ChromeModalDialogTestUtils.checkBrowserControls(mActivity, false);
         checkCurrentPresenter(mManager, null);
 
         // Close current tab in the tab switcher.
-        ChromeTabUtils.closeCurrentTab(InstrumentationRegistry.getInstrumentation(), mActivity);
+        ChromeTriggers.closeCurrentTabTo(tabSwitcher)
+                .reach(
+                        RegularTabSwitcherStation.afterClosingTab(
+                                tabSwitcher,
+                                /* regularTabsExist= */ true,
+                                /* incognitoTabsExist= */ false));
         checkPendingSize(mManager, ModalDialogType.APP, 0);
         checkPendingSize(mManager, ModalDialogType.TAB, 0);
         ChromeModalDialogTestUtils.checkBrowserControls(mActivity, false);
@@ -458,7 +479,7 @@ public class ChromeTabModalPresenterTest {
         showDialog(mManager, dialog1, ModalDialogType.TAB);
         showDialog(mManager, dialog2, ModalDialogType.TAB);
         checkPendingSize(mManager, ModalDialogType.TAB, 1);
-        onViewWaiting(withId(R.id.tab_modal_dialog_container))
+        waitForView(withId(R.id.tab_modal_dialog_container))
                 .check(matches(hasDescendant(withText("1"))));
         checkCurrentPresenter(mManager, ModalDialogType.TAB);
 
@@ -491,12 +512,82 @@ public class ChromeTabModalPresenterTest {
     @Test
     @SmallTest
     @Feature({"ModalDialog"})
+    public void testBackPressed_BackPressHandler() {
+        PropertyModel dialog1 = createDialog(mActivity, mManager, "1", null);
+        AtomicInteger handledBackPresses = new AtomicInteger();
+        OnBackPressedCallback backPressHandler =
+                new OnBackPressedCallback(/* enabled= */ true) {
+                    @Override
+                    public void handleOnBackPressed() {
+                        handledBackPresses.incrementAndGet();
+                    }
+                };
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> dialog1.set(ModalDialogProperties.BACK_PRESS_HANDLER, backPressHandler));
+
+        showDialog(mManager, dialog1, ModalDialogType.TAB);
+        waitForView(withId(R.id.tab_modal_dialog_container))
+                .check(matches(hasDescendant(withText("1"))));
+        checkCurrentPresenter(mManager, ModalDialogType.TAB);
+
+        // Perform a back press. The enabled handler runs and the dialog stays.
+        pressBack();
+        Assert.assertEquals(1, handledBackPresses.get());
+        onView(withId(R.id.tab_modal_dialog_container))
+                .check(matches(hasDescendant(withText("1"))));
+        checkCurrentPresenter(mManager, ModalDialogType.TAB);
+
+        // Disable the handler and perform a second back press. The dialog should be dismissed.
+        ThreadUtils.runOnUiThreadBlocking(() -> backPressHandler.setEnabled(false));
+        pressBack();
+        Assert.assertEquals(1, handledBackPresses.get());
+        onView(withId(R.id.tab_modal_dialog_container))
+                .check(matches(not(hasDescendant(withText("1")))));
+        checkCurrentPresenter(mManager, null);
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"ModalDialog"})
+    public void testEscapePressed_BackPressHandler() {
+        PropertyModel dialog1 = createDialog(mActivity, mManager, "1", null);
+        AtomicInteger handledBackPresses = new AtomicInteger();
+        OnBackPressedCallback backPressHandler =
+                new OnBackPressedCallback(/* enabled= */ true) {
+                    @Override
+                    public void handleOnBackPressed() {
+                        handledBackPresses.incrementAndGet();
+                    }
+                };
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> dialog1.set(ModalDialogProperties.BACK_PRESS_HANDLER, backPressHandler));
+
+        showDialog(mManager, dialog1, ModalDialogType.TAB);
+        waitForView(withId(R.id.tab_modal_dialog_container))
+                .check(matches(hasDescendant(withText("1"))));
+        checkCurrentPresenter(mManager, ModalDialogType.TAB);
+
+        // Perform an Escape key press. The dialog should be dismissed without running the back
+        // press handler.
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        mActivity.dispatchKeyEvent(
+                                new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE)));
+        Assert.assertEquals(0, handledBackPresses.get());
+        onView(withId(R.id.tab_modal_dialog_container))
+                .check(matches(not(hasDescendant(withText("1")))));
+        checkCurrentPresenter(mManager, null);
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"ModalDialog"})
     public void testDismiss_CancelOnTouchOutside() throws Exception {
         PropertyModel dialog1 = createDialog(mActivity, mManager, "1", null);
 
         // Show a tab modal dialog and verify it shows.
         showDialog(mManager, dialog1, ModalDialogType.TAB);
-        onViewWaiting(withId(R.id.tab_modal_dialog_container))
+        waitForView(withId(R.id.tab_modal_dialog_container))
                 .check(matches(hasDescendant(withText("1"))));
         checkCurrentPresenter(mManager, ModalDialogType.TAB);
 
@@ -567,7 +658,7 @@ public class ChromeTabModalPresenterTest {
 
         // Show a tab modal dialog and then close tab.
         showDialog(mManager, dialog1, ModalDialogType.TAB);
-        ChromeTabUtils.closeCurrentTab(InstrumentationRegistry.getInstrumentation(), mActivity);
+        mPage.closeLastTabToTabSwitcherFast();
         mTestObserver.onDialogDismissedCallback.waitForCallback(callCount);
 
         mExpectedDismissalCause = null;
@@ -635,7 +726,7 @@ public class ChromeTabModalPresenterTest {
 
         // Show a tab modal dialog and verify it shows.
         showDialog(mManager, dialog1, ModalDialogType.TAB);
-        onViewWaiting(withId(R.id.tab_modal_dialog_container))
+        waitForView(withId(R.id.tab_modal_dialog_container))
                 .check(matches(hasDescendant(withText("1"))));
         checkCurrentPresenter(mManager, ModalDialogType.TAB);
 
@@ -655,6 +746,89 @@ public class ChromeTabModalPresenterTest {
                 });
     }
 
+    /**
+     * Verifies that a dialog stays behind the omnibox suggestions if the URL bar gains focus before
+     * the dialog's enter animation ends.
+     *
+     * @param expectForkedLayout Whether the activity is expected to use the forked layout, in which
+     *     the dialog container is nested in secondary_ui_container_tab_modal.
+     */
+    private void doTestUrlBarFocusedDuringEnterAnimation(boolean expectForkedLayout)
+            throws Exception {
+        final View controlContainer = mActivity.findViewById(R.id.control_container);
+        final ViewGroup parent = (ViewGroup) controlContainer.getParent();
+        final UrlBar urlBar = mActivity.findViewById(R.id.url_bar);
+
+        // The URL bar is not focusable before its first draw.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(urlBar.isShown(), Matchers.is(true));
+                    Criteria.checkThat(urlBar.isFocusable(), Matchers.is(true));
+                });
+
+        // Show a dialog and focus the URL bar in the same UI thread task, so that the URL bar is
+        // focused before the dialog's enter animation ends.
+        PropertyModel dialog1 = createDialog(mActivity, mManager, "1", null);
+        int callCount = mTestObserver.onUrlFocusChangedCallback.getCallCount();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    mManager.showDialog(dialog1, ModalDialogType.TAB);
+                    urlBar.requestFocus();
+                });
+        mTestObserver.onUrlFocusChangedCallback.waitForCallback(callCount);
+
+        final View dialogContainer = mTabModalPresenter.getDialogContainerForTest();
+        final ViewGroup containerParent = mTabModalPresenter.getContainerParentForTest();
+        final View dialogViewInParent =
+                containerParent == parent ? dialogContainer : containerParent;
+        if (expectForkedLayout) {
+            Assert.assertEquals(
+                    "Expected the forked layout.",
+                    R.id.secondary_ui_container_tab_modal,
+                    containerParent.getId());
+        } else {
+            Assert.assertEquals("Expected the legacy layout.", parent, containerParent);
+        }
+
+        // Wait for the enter animation to end. The animation end listener runs in the same frame
+        // that applies the final alpha value.
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(dialogContainer.getVisibility(), Matchers.is(View.VISIBLE));
+                    Criteria.checkThat(dialogContainer.getAlpha(), Matchers.is(1f));
+                });
+
+        // The dialog should still be behind the omnibox suggestions.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    View suggestionsContainer =
+                            parent.findViewById(R.id.omnibox_suggestions_container);
+                    if (suggestionsContainer == null) {
+                        suggestionsContainer =
+                                parent.findViewById(R.id.omnibox_suggestions_container_stub);
+                    }
+                    Assert.assertNotNull(suggestionsContainer);
+                    Assert.assertTrue(
+                            "Dialog should be behind the omnibox suggestions.",
+                            parent.indexOfChild(dialogViewInParent)
+                                    < parent.indexOfChild(suggestionsContainer));
+                });
+
+        // When URL bar is not focused, the dialog should be shown on top of the toolbar.
+        callCount = mTestObserver.onUrlFocusChangedCallback.getCallCount();
+        mOmnibox.clearFocus();
+        mTestObserver.onUrlFocusChangedCallback.waitForCallback(callCount);
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(
+                            parent.indexOfChild(dialogViewInParent),
+                            Matchers.greaterThan(parent.indexOfChild(controlContainer)));
+                });
+
+        // Dismiss the dialog by clicking OK.
+        onView(withText(R.string.ok)).perform(click());
+    }
+
     private @BrowserControlsState int getBrowserControlsConstraints() {
         return ThreadUtils.runOnUiThreadBlocking(
                 () -> mTabModalPresenter.getBrowserControlsVisibilityDelegate().get());
@@ -662,7 +836,7 @@ public class ChromeTabModalPresenterTest {
 
     private void ensureDialogContainerVisible() {
         final View dialogContainer = mTabModalPresenter.getDialogContainerForTest();
-        onViewWaiting(allOf(is(dialogContainer), isDisplayed()));
+        waitForView(is(dialogContainer));
     }
 
     private void pressBack() {

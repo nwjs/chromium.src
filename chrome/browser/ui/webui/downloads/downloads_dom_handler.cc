@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <functional>
-#include <memory>
 #include <string>
 #include <utility>
 
@@ -20,11 +19,9 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
-#include "base/task/current_thread.h"
 #include "base/threading/thread.h"
 #include "base/values.h"
 #include "build/branding_buildflags.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/download/download_danger_prompt.h"
 #include "chrome/browser/download/download_history.h"
 #include "chrome/browser/download/download_item_model.h"
@@ -32,25 +29,14 @@
 #include "chrome/browser/download/download_prefs.h"
 #include "chrome/browser/download/download_query.h"
 #include "chrome/browser/download/download_ui_safe_browsing_util.h"
-#include "chrome/browser/download/download_warning_desktop_hats_utils.h"
-#include "chrome/browser/download/drag_download_item.h"
-#include "chrome/browser/download/offline_item_utils.h"
 #include "chrome/browser/feature_engagement/non_iph_promo.h"
 #include "chrome/browser/feature_engagement/tracker_factory.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/safe_browsing/safe_browsing_service.h"
-#include "chrome/browser/ui/browser_element_identifiers.h"
-#include "chrome/browser/ui/browser_window.h"
-#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-#include "chrome/browser/ui/chrome_pages.h"
-#include "chrome/browser/ui/hats/trust_safety_sentiment_service.h"
-#include "chrome/browser/ui/hats/trust_safety_sentiment_service_factory.h"
-#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/webui/downloads/downloads.mojom.h"
-#include "chrome/browser/ui/webui/fileicon_source.h"
+#include "chrome/browser/ui/webui/downloads/downloads_ui_platform_handlers.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/url_constants.h"
 #include "components/download/public/common/download_danger_type.h"
@@ -60,16 +46,11 @@
 #include "components/history/core/common/pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/safe_browsing/core/common/features.h"
-#include "components/safe_browsing/core/common/safe_browsing_prefs.h"
-#include "components/safe_browsing/core/common/safebrowsing_referral_methods.h"
-#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_thread.h"
-#include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/render_widget_host_view.h"
-#include "content/public/browser/url_data_source.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
@@ -77,16 +58,9 @@
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "net/base/filename_util.h"
 #include "ui/base/l10n/time_format.h"
-#include "ui/display/screen.h"
-#include "ui/gfx/image/image.h"
-#include "ui/views/interaction/element_tracker_views.h"
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 #include "chrome/browser/safe_browsing/download_protection/download_protection_util.h"
-#endif
-
-#if !BUILDFLAG(IS_CHROMEOS)
-#include "chrome/browser/download/bubble/download_bubble_ui_controller.h"
 #endif
 
 using content::BrowserThread;
@@ -131,24 +105,6 @@ bool CanLogWarningMetrics(download::DownloadItem* file) {
   return file && file->IsDangerous() && !file->IsDone();
 }
 
-void PromptForScanningInBubble(content::WebContents* web_contents,
-                               download::DownloadItem* download) {
-  // ChromeOS does not have the download bubble and does not support local
-  // password prompts for deep scans.
-#if !BUILDFLAG(IS_CHROMEOS)
-  BrowserWindowInterface* browser =
-      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
-  if (!browser) {
-    return;
-  }
-  BrowserWindow::FromBrowser(browser)
-      ->GetDownloadBubbleUIController()
-      ->GetDownloadDisplayController()
-      ->OpenSecuritySubpage(
-          OfflineItemUtils::GetContentIdForDownload(download));
-#endif
-}
-
 // Records DownloadItemWarningData and maybe sends the Safe Browsing report.
 // This should be called when the user takes a bypass action (either proceed or
 // cancel).
@@ -184,29 +140,6 @@ void MaybeReportBypassAction(download::DownloadItem* file,
 #endif
 }
 
-// Triggers a Trust and Safety sentiment survey (if enabled). Should be called
-// when the user takes an explicit action to save or discard a
-// suspicious/dangerous file. Not called when the prompt is merely shown.
-void MaybeTriggerTrustSafetySurvey(download::DownloadItem* file,
-                                   WarningSurface surface,
-                                   WarningAction action) {
-  CHECK(file);
-  CHECK(surface == WarningSurface::DOWNLOADS_PAGE ||
-        surface == WarningSurface::DOWNLOAD_PROMPT);
-  CHECK(action == WarningAction::PROCEED || action == WarningAction::DISCARD);
-  if (Profile* profile = Profile::FromBrowserContext(
-          content::DownloadItemUtils::GetBrowserContext(file));
-      profile &&
-      safe_browsing::IsSafeBrowsingSurveysEnabled(*profile->GetPrefs())) {
-    TrustSafetySentimentService* trust_safety_sentiment_service =
-        TrustSafetySentimentServiceFactory::GetForProfile(profile);
-    if (trust_safety_sentiment_service) {
-      trust_safety_sentiment_service->InteractedWithDownloadWarningUI(surface,
-                                                                      action);
-    }
-  }
-}
-
 void RecordDownloadsPageValidatedHistogram(download::DownloadItem* item) {
   base::UmaHistogramEnumeration(
       "Download.UserValidatedDangerousDownload.DownloadsPage",
@@ -223,10 +156,9 @@ DownloadsDOMHandler::DownloadsDOMHandler(
     : list_tracker_(download_manager, std::move(page)),
       web_ui_(web_ui),
       receiver_(this, std::move(receiver)) {
-  // Create our fileicon data source.
-  content::URLDataSource::Add(
-      Profile::FromBrowserContext(download_manager->GetBrowserContext()),
-      std::make_unique<FileIconSource>());
+  // Register the chrome://fileicon data source, if the platform has one.
+  downloads::RegisterFileIconSource(
+      Profile::FromBrowserContext(download_manager->GetBrowserContext()));
   CheckForRemovedFiles();
 }
 
@@ -269,14 +201,7 @@ void DownloadsDOMHandler::OpenFileRequiringGesture(const std::string& id) {
   CountDownloadsDOMEvents(DOWNLOADS_DOM_EVENT_OPEN_FILE);
   download::DownloadItem* file = GetDownloadByStringId(id);
   if (file) {
-    if (auto* tab_interface =
-            tabs::TabInterface::MaybeGetFromContents(GetWebUIWebContents())) {
-      if (auto* browser_view = BrowserView::GetBrowserViewForBrowser(
-              tab_interface->GetBrowserWindowInterface())) {
-        views::ElementTrackerViews::GetInstance()->NotifyCustomEvent(
-            kDownloadedFileOpenedCustomEventId, browser_view);
-      }
-    }
+    downloads::NotifyDownloadOpened(GetWebUIWebContents());
     file->OpenDownload();
   }
 }
@@ -297,16 +222,7 @@ void DownloadsDOMHandler::Drag(const std::string& id) {
   if (file->GetState() != download::DownloadItem::COMPLETE) {
     return;
   }
-  const display::Screen* const screen = display::Screen::Get();
-  gfx::NativeView view = web_contents->GetNativeView();
-  gfx::Image* icon = g_browser_process->icon_manager()->LookupIconFromFilepath(
-      file->GetTargetFilePath(), IconLoader::NORMAL,
-      screen->GetPreferredScaleFactorForView(view).value_or(1.0f));
-  {
-    // Enable nested tasks during DnD, while |DragDownload()| blocks.
-    base::CurrentThread::ScopedAllowApplicationTasksInNativeNestedLoop allow;
-    DragDownloadItem(file, icon, view);
-  }
+  downloads::DragDownload(file, web_contents);
 }
 
 // "Suspicious" in this context applies to insecure as well as dangerous
@@ -338,9 +254,9 @@ void DownloadsDOMHandler::SaveSuspiciousRequiringGesture(
     MaybeReportBypassAction(file, WarningSurface::DOWNLOADS_PAGE,
                             WarningAction::PROCEED);
     MaybeTriggerDownloadWarningHatsSurvey(
-        file, DownloadWarningHatsType::kDownloadsPageBypass);
-    MaybeTriggerTrustSafetySurvey(file, WarningSurface::DOWNLOADS_PAGE,
-                                  WarningAction::PROCEED);
+        file, downloads::WarningSurveyType::kBypass);
+    downloads::MaybeTriggerTrustSafetySurvey(
+        file, WarningSurface::DOWNLOADS_PAGE, WarningAction::PROCEED);
 
     RecordDownloadsPageValidatedHistogram(file);
 
@@ -380,10 +296,10 @@ void DownloadsDOMHandler::SaveDangerousFromDialogRequiringGesture(
 
   MaybeReportBypassAction(file, WarningSurface::DOWNLOAD_PROMPT,
                           WarningAction::PROCEED);
-  MaybeTriggerDownloadWarningHatsSurvey(
-      file, DownloadWarningHatsType::kDownloadsPageBypass);
-  MaybeTriggerTrustSafetySurvey(file, WarningSurface::DOWNLOAD_PROMPT,
-                                WarningAction::PROCEED);
+  MaybeTriggerDownloadWarningHatsSurvey(file,
+                                        downloads::WarningSurveyType::kBypass);
+  downloads::MaybeTriggerTrustSafetySurvey(
+      file, WarningSurface::DOWNLOAD_PROMPT, WarningAction::PROCEED);
 
   RecordDownloadsPageValidatedHistogram(file);
 
@@ -409,10 +325,10 @@ void DownloadsDOMHandler::DiscardDangerous(const std::string& id) {
   if (download && !download->IsDone() && download->IsDangerous()) {
     MaybeReportBypassAction(download, WarningSurface::DOWNLOADS_PAGE,
                             WarningAction::DISCARD);
-    MaybeTriggerDownloadWarningHatsSurvey(
-        download, DownloadWarningHatsType::kDownloadsPageHeed);
-    MaybeTriggerTrustSafetySurvey(download, WarningSurface::DOWNLOADS_PAGE,
-                                  WarningAction::DISCARD);
+    MaybeTriggerDownloadWarningHatsSurvey(download,
+                                          downloads::WarningSurveyType::kHeed);
+    downloads::MaybeTriggerTrustSafetySurvey(
+        download, WarningSurface::DOWNLOADS_PAGE, WarningAction::DISCARD);
   }
   RemoveDownloadInArgs(id);
 }
@@ -640,9 +556,8 @@ void DownloadsDOMHandler::DeepScan(const std::string& id) {
   }
 
   if (DownloadItemWarningData::IsTopLevelEncryptedArchive(download)) {
-    // For encrypted archives, we need a password from the user. We will request
-    // this in the download bubble.
-    PromptForScanningInBubble(GetWebUIWebContents(), download);
+    // For encrypted archives, we need a password from the user.
+    downloads::PromptForScanningPassword(download, GetWebUIWebContents());
     return;
   }
 
@@ -655,9 +570,7 @@ void DownloadsDOMHandler::DeepScan(const std::string& id) {
       download, DownloadItemWarningData::WarningSurface::DOWNLOADS_PAGE,
       DownloadItemWarningData::WarningAction::ACCEPT_DEEP_SCAN);
 #endif
-  DownloadItemModel model(download);
-  DownloadCommands commands(model.GetWeakPtr());
-  commands.ExecuteCommand(DownloadCommands::DEEP_SCAN);
+  downloads::StartDeepScan(download);
 }
 
 void DownloadsDOMHandler::BypassDeepScanRequiringGesture(
@@ -671,15 +584,9 @@ void DownloadsDOMHandler::BypassDeepScanRequiringGesture(
   CountDownloadsDOMEvents(DOWNLOADS_DOM_EVENT_BYPASS_DEEP_SCAN);
   download::DownloadItem* download = GetDownloadByStringId(id);
   if (download) {
-    if (CanShowDownloadWarningHatsSurvey(download)) {
-      MaybeTriggerDownloadWarningHatsSurvey(
-          download, DownloadWarningHatsType::kDownloadsPageBypass);
-    }
-    DownloadItemModel model(download);
-    DownloadCommands commands(model.GetWeakPtr());
-    // The button says "Download suspicious file" which does not imply opening
-    // the file.
-    commands.ExecuteCommand(DownloadCommands::BYPASS_DEEP_SCANNING);
+    MaybeTriggerDownloadWarningHatsSurvey(
+        download, downloads::WarningSurveyType::kBypass);
+    downloads::BypassDeepScan(download);
   }
 }
 
@@ -706,19 +613,14 @@ void DownloadsDOMHandler::ReviewDangerousRequiringGesture(
 // the feature engagement backend to record the event that the
 // promo was clicked.
 void DownloadsDOMHandler::OpenEsbSettings() {
-  BrowserWindowInterface* browser =
-      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
-          GetWebUIWebContents());
-  if (!browser) {
+  content::WebContents* web_contents = GetWebUIWebContents();
+  if (!downloads::ShowEsbSettings(web_contents)) {
     return;
   }
-  chrome::ShowSafeBrowsingEnhancedProtectionWithIph(
-      browser,
-      safe_browsing::SafeBrowsingSettingReferralMethod::kDownloadPageRowPromo);
 
   feature_engagement::Tracker* tracker =
       feature_engagement::TrackerFactory::GetForBrowserContext(
-          browser->GetProfile());
+          web_contents->GetBrowserContext());
   tracker->NotifyEvent("esb_download_promo_row_clicked");
   base::RecordAction(
       base::UserMetricsAction("SafeBrowsing.EsbDownloadRowPromo.Click"));
@@ -805,19 +707,18 @@ void DownloadsDOMHandler::FinalizeRemovals() {
 
 void DownloadsDOMHandler::MaybeTriggerDownloadWarningHatsSurvey(
     download::DownloadItem* item,
-    DownloadWarningHatsType survey_type) {
-  CHECK(CanShowDownloadWarningHatsSurvey(item));
-
+    downloads::WarningSurveyType survey_type) {
   content::DownloadManager* manager = GetMainNotifierManager();
+  if (!manager) {
+    return;
+  }
   Profile* profile = Profile::FromBrowserContext(manager->GetBrowserContext());
   if (!profile) {
     return;
   }
 
-  auto psd = DownloadWarningHatsProductSpecificData::Create(survey_type, item);
-  psd.AddNumPageWarnings(list_tracker_.NumDangerousItemsSent());
-
-  MaybeLaunchDownloadWarningHatsSurvey(profile, psd);
+  downloads::MaybeTriggerDownloadWarningHatsSurvey(
+      item, profile, survey_type, list_tracker_.NumDangerousItemsSent());
 }
 
 void DownloadsDOMHandler::OnDownloadsPageDismissed() {
@@ -832,11 +733,9 @@ void DownloadsDOMHandler::OnDownloadsPageDismissed() {
   // chrome://downloads or closing the tab, so let's just launch the survey on
   // the topmost download with a warning.
   if (download::DownloadItem* first_dangerous_item =
-          list_tracker_.GetFirstActiveWarningItem();
-      first_dangerous_item &&
-      CanShowDownloadWarningHatsSurvey(first_dangerous_item)) {
+          list_tracker_.GetFirstActiveWarningItem()) {
     MaybeTriggerDownloadWarningHatsSurvey(
-        first_dangerous_item, DownloadWarningHatsType::kDownloadsPageIgnore);
+        first_dangerous_item, downloads::WarningSurveyType::kIgnore);
   }
 }
 

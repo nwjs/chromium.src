@@ -26,8 +26,6 @@ chromium-metrics-reviews@google.com.
   <variant name="AutofillForUnclassifiedFieldsAvailable"
       summary="For address and card field-by-field filling; shown in the
                autofill section of the context menu."/>
-  <variant name="Compose"
-      summary="For Compose feature; shown in web context menu."/>
   <variant name="ComposeNudge"
       summary="For Compose feature; shown on autofill popup when there is
                saved state to resume.."/>
@@ -95,6 +93,7 @@ chromium-metrics-reviews@google.com.
 <variants name="NtpPromoIdentifier">
   <variant name="Customization" summary="Customize Chrome promo"/>
   <variant name="Extensions" summary="Extensions promo"/>
+  <variant name="OmniboxEverywhere" summary="Omnibox Everywhere promo"/>
 </variants>
 
 <!-- LINT.ThenChange(//chrome/browser/user_education/ntp_promo_identifiers.h:NtpPromoIdentifiers) -->
@@ -125,6 +124,7 @@ chromium-metrics-reviews@google.com.
 <variants name="WhatsNewModule">
   <variant name="archive"
       summary="the permanent module for What's New archive"/>
+  <variant name="ChroMenuSearch" summary="the module for Chrome menu search"/>
   <variant name="ContextualTasks" summary="the module for contextual tasks"/>
   <variant name="FamilyLink" summary="the module for Family Link"/>
   <variant name="GANslate" summary="the module for GANslate"/>
@@ -281,6 +281,7 @@ chromium-metrics-reviews@google.com.
     <variant name="Password" summary="Password"/>
     <variant name="Payment" summary="Payment"/>
     <variant name="PriceTracking" summary="Price Tracking"/>
+    <variant name="Safety" summary="Safety"/>
     <variant name="TabGroups" summary="Tab Groups"/>
   </token>
 </histogram>
@@ -300,6 +301,7 @@ chromium-metrics-reviews@google.com.
     <variant name="Password" summary="Password"/>
     <variant name="Payment" summary="Payment"/>
     <variant name="PriceTracking" summary="Price Tracking"/>
+    <variant name="Safety" summary="Safety"/>
     <variant name="TabGroups" summary="Tab Groups"/>
   </token>
   <token key="BubbleType">
@@ -311,7 +313,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="UserEducation.MessageNotShown" enum="PromoFailure"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>mickeyburks@chromium.org</owner>
   <owner>frizzle-team@google.com</owner>
   <summary>
@@ -440,7 +442,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="UserEducation.NtpPromos.ShowResult" enum="ShowNtpPromosResult"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>dfried@chromium.org</owner>
   <owner>cjgrant@chromium.org</owner>
   <owner>frizzle-team@google.com</owner>

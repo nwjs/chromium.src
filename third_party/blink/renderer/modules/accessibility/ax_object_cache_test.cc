@@ -16,6 +16,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/strings/grit/blink_strings.h"
 #include "third_party/blink/public/web/web_ax_object.h"
+#include "third_party/blink/public/web/web_document.h"
 #include "third_party/blink/public/web/web_input_element.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_tester.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
@@ -284,6 +285,14 @@ TEST_F(AccessibilityTest, IsARIAWidget) {
       *root->getElementById(AtomicString("focusable"))));
   EXPECT_TRUE(AXObjectCache::IsInsideFocusableElementOrARIAWidget(
       *root->getElementById(AtomicString("focusable-parent"))));
+
+  // A focusable <body> (e.g. via tabindex="-1") should not cause every element
+  // on the page to be treated as inside a focusable element, because traversal
+  // stops at <body>.
+  GetDocument().body()->setAttribute(html_names::kTabindexAttr,
+                                     AtomicString("-1"));
+  EXPECT_FALSE(AXObjectCache::IsInsideFocusableElementOrARIAWidget(
+      *root->getElementById(AtomicString("plain"))));
 }
 
 TEST_F(AccessibilityTest, HistogramTest) {
@@ -313,7 +322,7 @@ TEST_F(AccessibilityTest, HistogramTest) {
     Member<blink::AXObjectCache> snapshot_cache =
         blink::AXObjectCache::CreateSnapshotter(GetDocument(),
                                                 ui::kAXModeBasic);
-    std::set<ui::AXSerializationErrorFlag> out_error;
+    ui::AXSerializationErrorFlagSet out_error;
     snapshot_cache->SerializeEntireTreeAndDispose(/* max_node_count */ 1000,
                                                   base::TimeDelta::FiniteMax(),
                                                   &response, &out_error);
@@ -365,7 +374,7 @@ TEST_F(AccessibilityTest, SnapshotWithDanglingAriaOwnsInOwnedSubtree) {
   Member<AXObjectCache> snapshot_cache = AXObjectCache::CreateSnapshotter(
       GetDocument(), ui::AXMode(ui::AXMode::kPDFPrinting));
   ui::AXTreeUpdate response;
-  std::set<ui::AXSerializationErrorFlag> out_error;
+  ui::AXSerializationErrorFlagSet out_error;
   snapshot_cache->SerializeEntireTreeAndDispose(
       /*max_nodes=*/1000, base::TimeDelta::FiniteMax(), &response, &out_error);
 
@@ -387,7 +396,7 @@ TEST_F(AccessibilityTest, SnapshotWithValidAriaOwnsInOwnedSubtree) {
   Member<AXObjectCache> snapshot_cache = AXObjectCache::CreateSnapshotter(
       GetDocument(), ui::AXMode(ui::AXMode::kPDFPrinting));
   ui::AXTreeUpdate response;
-  std::set<ui::AXSerializationErrorFlag> out_error;
+  ui::AXSerializationErrorFlagSet out_error;
   snapshot_cache->SerializeEntireTreeAndDispose(
       /*max_nodes=*/1000, base::TimeDelta::FiniteMax(), &response, &out_error);
 
@@ -403,6 +412,59 @@ TEST_F(AccessibilityTest, SnapshotWithValidAriaOwnsInOwnedSubtree) {
     }
   }
   EXPECT_TRUE(inner_target_is_owned);
+}
+
+TEST_F(AccessibilityTest, SnapshotAccessibilityTreeRecordsHistograms) {
+  SetBodyInnerHTML(R"HTML(
+    <div>
+      <button>One</button>
+      <button>Two</button>
+      <button>Three</button>
+      <button>Four</button>
+    </div>
+  )HTML");
+
+  base::HistogramTester histogram_tester;
+
+  // Normal snapshot via WebDocument (also verifies kInlineTextBoxes in
+  // kAXModeComplete is stripped safely).
+  {
+    ui::AXTreeUpdate response;
+    WebDocument(&GetDocument())
+        .SnapshotAccessibilityTree(/*max_nodes=*/0, /*timeout=*/{}, &response,
+                                   ui::kAXModeComplete);
+    EXPECT_FALSE(response.nodes.empty());
+    histogram_tester.ExpectUniqueSample(
+        "Accessibility.AXTreeSnapshotter.Snapshot.Request", true, 1);
+    histogram_tester.ExpectTotalCount(
+        "Accessibility.AXTreeSnapshotter.Snapshot.Error", 0);
+  }
+
+  // Max-nodes limit reached records kSerializeMaxNodesReached (4).
+  {
+    ui::AXTreeUpdate response;
+    WebDocument(&GetDocument())
+        .SnapshotAccessibilityTree(/*max_nodes=*/1, /*timeout=*/{}, &response,
+                                   ui::kAXModeBasic);
+    histogram_tester.ExpectUniqueSample(
+        "Accessibility.AXTreeSnapshotter.Snapshot.Request", true, 2);
+    histogram_tester.ExpectBucketCount(
+        "Accessibility.AXTreeSnapshotter.Snapshot.Error",
+        /*kSerializeMaxNodesReached=*/4, 1);
+  }
+
+  // Null/inactive document records kNoActiveDocument (2).
+  {
+    ui::AXTreeUpdate response;
+    WebDocument().SnapshotAccessibilityTree(/*max_nodes=*/0, /*timeout=*/{},
+                                            &response, ui::kAXModeBasic);
+    EXPECT_TRUE(response.nodes.empty());
+    histogram_tester.ExpectUniqueSample(
+        "Accessibility.AXTreeSnapshotter.Snapshot.Request", true, 3);
+    histogram_tester.ExpectBucketCount(
+        "Accessibility.AXTreeSnapshotter.Snapshot.Error",
+        /*kNoActiveDocument=*/2, 1);
+  }
 }
 
 TEST_F(AccessibilityTest, RemoveReferencesToAXID) {
@@ -466,6 +528,51 @@ TEST_F(AccessibilityTest, RegisteredIdAttributesAreRemovedOnDisconnection) {
   element_with_ax_object->remove();
 
   EXPECT_EQ(initial_count, relation_cache->registered_id_attributes_.size());
+
+  // Removing `id` and then removing the last element child recomputes the
+  // element's subtree attribute Bloom filter (`CouldHaveAttribute(kIdAttr)`
+  // becomes false). Deferred `kIdChanged` processing must still erase the
+  // previously registered id.
+  Element* parent_with_id_removed =
+      GetDocument().CreateRawElement(html_names::kDivTag);
+  parent_with_id_removed->setAttribute(html_names::kIdAttr,
+                                       AtomicString("bloom-cleared-update"));
+  Element* child1 = GetDocument().CreateRawElement(html_names::kSpanTag);
+  parent_with_id_removed->AppendChild(child1);
+  GetDocument().body()->AppendChild(parent_with_id_removed);
+  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(relation_cache->registered_id_attributes_.Contains(
+      parent_with_id_removed->GetDomNodeId()));
+
+  parent_with_id_removed->removeAttribute(html_names::kIdAttr);
+  child1->remove();
+  ASSERT_FALSE(parent_with_id_removed->CouldHaveAttribute(html_names::kIdAttr));
+  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(relation_cache->registered_id_attributes_.Contains(
+      parent_with_id_removed->GetDomNodeId()));
+  parent_with_id_removed->remove();
+
+  // Similarly, if the element is disconnected after `removeAttribute("id")`
+  // and child removal cleared its Bloom filter before deferred updates run,
+  // `AXObjectCacheImpl::Remove(Node*)` must still erase its registered id.
+  Element* parent_disconnected =
+      GetDocument().CreateRawElement(html_names::kDivTag);
+  parent_disconnected->setAttribute(html_names::kIdAttr,
+                                    AtomicString("bloom-cleared-disconnect"));
+  Element* child2 = GetDocument().CreateRawElement(html_names::kSpanTag);
+  parent_disconnected->AppendChild(child2);
+  GetDocument().body()->AppendChild(parent_disconnected);
+  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
+  const DOMNodeId disconnected_id = parent_disconnected->GetDomNodeId();
+  ASSERT_TRUE(
+      relation_cache->registered_id_attributes_.Contains(disconnected_id));
+
+  parent_disconnected->removeAttribute(html_names::kIdAttr);
+  child2->remove();
+  ASSERT_FALSE(parent_disconnected->CouldHaveAttribute(html_names::kIdAttr));
+  parent_disconnected->remove();
+  EXPECT_FALSE(
+      relation_cache->registered_id_attributes_.Contains(disconnected_id));
 }
 
 TEST_F(AccessibilityTest, DetachedElementsDoNotRegisterIdAttributes) {
@@ -1112,6 +1219,36 @@ TEST_F(AccessibilityTest, FormRoleUpdatesWhenAriaLabelIsAdded) {
   EXPECT_EQ(ax::mojom::Role::kForm, form->RoleValue());
 }
 
+// Test to make sure that inserting a cell updates the roles of all of the cells
+// after it in the row, not only the next one.
+TEST_F(AccessibilityTest, TableHeaderRolesUpdateWhenCellIsInsertedBefore) {
+  SetBodyInnerHTML(R"HTML(
+    <table>
+      <tr id="row"><th>A</th><th>B</th><th>C</th><th id="last">D</th></tr>
+      <tr><td>1</td><td>2</td><td>3</td><td>4</td></tr>
+    </table>
+  )HTML");
+
+  AXObject* last = GetAXObjectByElementId("last");
+  ASSERT_NE(nullptr, last);
+  EXPECT_EQ(ax::mojom::Role::kColumnHeader, last->RoleValue());
+
+  // A non-empty data cell at the start of the row makes the last header cell a
+  // row header.
+  Element* cell = GetDocument().CreateRawElement(html_names::kTdTag);
+  cell->setTextContent("x");
+  Element* row = GetElementById("row");
+  ASSERT_NE(nullptr, row);
+  row->insertBefore(cell, row->firstChild());
+
+  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
+  GetAXObjectCache().UpdateAXForAllDocuments();
+
+  last = GetAXObjectByElementId("last");
+  ASSERT_NE(nullptr, last);
+  EXPECT_EQ(ax::mojom::Role::kRowHeader, last->RoleValue());
+}
+
 TEST_F(AccessibilityTest, AccessibilityFocus) {
   String test_content =
       "<body>"
@@ -1643,7 +1780,7 @@ TEST_F(AccessibilityTest,
   for (int i = 0; i < 150; ++i) {
     body.Append("<p>x</p>");
   }
-  SetBodyInnerHTML(body.ToString());
+  SetBodyInnerHTML(body.ReleaseString());
 
   auto& cache = GetAXObjectCache();
   AXObject* owner = GetAXObjectByElementId("owner");
@@ -1756,6 +1893,72 @@ TEST_F(AccessibilityTest, ComputeNodesOnLineWithNonIfcText) {
   ASSERT_TRUE(target->GetLayoutObject());
 
   cache.ComputeNodesOnLine(target->GetLayoutObject());
+}
+
+// Test to make sure that we don't reprocess a text object on every line it
+// spans, walking all of its remaining fragments and the rest of its last line
+// each time, which will cause quadratic growth in `ComputeNodesOnLine()`. The
+// repeated work counts toward the traversal limit, so it would also leave the
+// objects on the lines after the text unlinked.
+TEST_F(AccessibilityTest, ComputeNodesOnLineAfterLongMultilineText) {
+  constexpr int kLineCount = 2500;
+  constexpr int kTrailingSpanCount = 200;
+  StringBuilder html;
+  html.Append("<div style='white-space:pre'><span>");
+  for (int i = 0; i < kLineCount; ++i) {
+    html.Append("line\n");
+  }
+  html.Append("last</span>");
+  for (int i = 0; i < kTrailingSpanCount; ++i) {
+    html.Append("<span>x</span>");
+  }
+  html.Append("\n<span id='first'>first</span><span id='second'>second</span>");
+  html.Append("</div>");
+  SetBodyInnerHTML(html.ReleaseString());
+
+  const LayoutObject* first =
+      GetElementById("first")->firstChild()->GetLayoutObject();
+  const LayoutObject* second =
+      GetElementById("second")->firstChild()->GetLayoutObject();
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(second);
+
+  AXObjectCacheImpl& cache = GetAXObjectCache();
+  cache.ClearCachedNodesOnLine();
+  cache.ComputeNodesOnLine(first);
+  EXPECT_EQ(second, cache.CachedNextOnLine(first));
+  EXPECT_EQ(first, cache.CachedPreviousOnLine(second));
+}
+
+// Test that a text object spanning several lines is linked to the objects
+// before its first fragment and after its last fragment.
+TEST_F(AccessibilityTest, ComputeNodesOnLineWithMultilineText) {
+  SetBodyInnerHTML(R"HTML(
+    <div style="white-space:pre"><span id="before">before</span><span
+        id="text">first
+second
+last</span><span id="after">after</span></div>
+  )HTML");
+
+  const LayoutObject* before =
+      GetElementById("before")->firstChild()->GetLayoutObject();
+  const LayoutObject* text =
+      GetElementById("text")->firstChild()->GetLayoutObject();
+  const LayoutObject* after =
+      GetElementById("after")->firstChild()->GetLayoutObject();
+  ASSERT_TRUE(before);
+  ASSERT_TRUE(text);
+  ASSERT_TRUE(after);
+
+  AXObjectCacheImpl& cache = GetAXObjectCache();
+  cache.ClearCachedNodesOnLine();
+  cache.ComputeNodesOnLine(text);
+  EXPECT_EQ(nullptr, cache.CachedPreviousOnLine(before));
+  EXPECT_EQ(text, cache.CachedNextOnLine(before));
+  EXPECT_EQ(before, cache.CachedPreviousOnLine(text));
+  EXPECT_EQ(after, cache.CachedNextOnLine(text));
+  EXPECT_EQ(text, cache.CachedPreviousOnLine(after));
+  EXPECT_EQ(nullptr, cache.CachedNextOnLine(after));
 }
 
 TEST_F(AccessibilityTest, IsRelevantSlotElement) {
@@ -2379,7 +2582,11 @@ TEST_F(AccessibilityTest,
   EXPECT_TRUE(cache.serialize_immediately_after_current_serialization_);
 
   WebAXObject web_text(text);
-  EXPECT_TRUE(web_text.SetSelection(web_text, 0, web_text, 1));
+  // TODO(crbug.com/527726308): Pass `ax::mojom::OffsetType::kText` instead of
+  // `std::nullopt` once `WebAXObject::SetSelection()` enforces non-nullopt
+  // offset types on Android.
+  EXPECT_TRUE(web_text.SetSelection(web_text, 0, std::nullopt, web_text, 1,
+                                    std::nullopt));
   EXPECT_TRUE(cache.serialize_immediately_for_action_);
 
   // When the visual frame for painting the selection runs while the
@@ -2482,7 +2689,12 @@ TEST_F(AccessibilityTest, WebAXObjectClearSelectionAnnotatesAction) {
   ASSERT_NE(nullptr, text);
 
   WebAXObject web_text(text);
-  ASSERT_TRUE(web_text.SetSelection(web_text, 0, web_text, 2));
+  // TODO(crbug.com/527726308): Pass `ax::mojom::OffsetType::kText` instead of
+  // `std::nullopt` once `WebAXObject::SetSelection()` enforces non-nullopt
+  // offset types on Android (while keeping `std::nullopt` for the
+  // `kNoSelectionOffset` clear call below).
+  ASSERT_TRUE(web_text.SetSelection(web_text, 0, std::nullopt, web_text, 2,
+                                    std::nullopt));
 
   ASSERT_TRUE(cache.CommitAXUpdates(GetDocument(), /*force=*/true));
   {
@@ -2499,8 +2711,9 @@ TEST_F(AccessibilityTest, WebAXObjectClearSelectionAnnotatesAction) {
   cache.ResetLifecycleForTesting();
 
   WebAXObject web_root(cache.Root());
-  EXPECT_TRUE(web_root.SetSelection(web_root, ax::mojom::kNoSelectionOffset,
-                                    web_root, ax::mojom::kNoSelectionOffset));
+  EXPECT_TRUE(web_root.SetSelection(
+      web_root, ax::mojom::kNoSelectionOffset, std::nullopt, web_root,
+      ax::mojom::kNoSelectionOffset, std::nullopt));
 
   ASSERT_TRUE(cache.CommitAXUpdates(GetDocument(), /*force=*/true));
   std::vector<ui::AXTreeUpdate> updates;
@@ -2742,7 +2955,7 @@ TEST_F(AccessibilityTest, SnapshotWithNestedAriaOwnsRestoringParent) {
   Member<AXObjectCache> snapshot_cache = AXObjectCache::CreateSnapshotter(
       GetDocument(), ui::AXMode(ui::AXMode::kPDFPrinting));
   ui::AXTreeUpdate response;
-  std::set<ui::AXSerializationErrorFlag> out_error;
+  ui::AXSerializationErrorFlagSet out_error;
   snapshot_cache->SerializeEntireTreeAndDispose(
       /*max_nodes=*/1000, base::TimeDelta::FiniteMax(), &response, &out_error);
 
@@ -2794,6 +3007,59 @@ TEST_F(AccessibilityTest,
   // Removing the tracked element must still clean up its cached `AXObject`.
   tracked->remove();
   EXPECT_EQ(nullptr, cache.Get(tracked));
+}
+
+TEST_F(AccessibilityTest, DetachLayoutSubtreeRemovesCachedAXObjects) {
+  SetBodyInnerHTML(R"HTML(
+    <div id="container">
+      <button id="visible_btn">Visible</button>
+      <div id="hidden_branch" style="display: none">
+        <span id="hidden_label">Hidden Label</span>
+      </div>
+      <input type="radio" name="grp" id="r1">
+    </div>
+    <button id="labelled_btn" aria-labelledby="hidden_label">Target</button>
+    <input type="radio" name="grp" id="r2">
+  )HTML");
+
+  AXObjectCacheImpl& cache = GetAXObjectCache();
+  Element* container = GetElementById("container");
+  Element* visible_btn = GetElementById("visible_btn");
+  Element* hidden_branch = GetElementById("hidden_branch");
+  Element* hidden_label = GetElementById("hidden_label");
+  Element* r1 = GetElementById("r1");
+  ASSERT_NE(nullptr, container);
+  ASSERT_NE(nullptr, visible_btn);
+  ASSERT_NE(nullptr, hidden_branch);
+  ASSERT_NE(nullptr, hidden_label);
+  ASSERT_NE(nullptr, r1);
+
+  ASSERT_NE(nullptr, GetAXObjectByElementId("container"));
+  ASSERT_NE(nullptr, GetAXObjectByElementId("visible_btn"));
+  ASSERT_NE(nullptr, GetAXObjectByElementId("hidden_label"));
+  ASSERT_NE(nullptr, GetAXObjectByElementId("r1"));
+  ASSERT_NE(nullptr, GetAXObjectByElementId("labelled_btn"));
+
+  // Detaching the layout subtree of `container` via `display: none` detaches
+  // light-DOM children in post-order (`dom_children_already_removed = true` for
+  // `container` itself, while `hidden_branch` has no ComputedStyle so it falls
+  // back to `dom_children_already_removed = false` to clean up `hidden_label`).
+  container->setAttribute(html_names::kStyleAttr,
+                          AtomicString("display: none"));
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+
+  EXPECT_EQ(nullptr, cache.Get(container));
+  EXPECT_EQ(nullptr, cache.Get(visible_btn));
+  EXPECT_EQ(nullptr, cache.Get(hidden_branch));
+  EXPECT_EQ(nullptr, cache.Get(hidden_label));
+  EXPECT_EQ(nullptr, cache.Get(r1));
+
+  // Subsequent AX tree finalization recreates any still-needed objects (such
+  // as `hidden_label` referenced by `aria-labelledby`) cleanly.
+  cache.UpdateAXForAllDocuments();
+  AXObject* labelled_btn = GetAXObjectByElementId("labelled_btn");
+  ASSERT_NE(nullptr, labelled_btn);
+  EXPECT_EQ("Hidden Label", labelled_btn->ComputedName());
 }
 
 }  // namespace blink

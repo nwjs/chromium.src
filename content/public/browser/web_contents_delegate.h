@@ -257,6 +257,16 @@ class CONTENT_EXPORT WebContentsDelegate {
   // Request the delegate to change the zoom level of the current tab.
   virtual void ContentsZoomChange(bool zoom_in) {}
 
+  // Returns an optional WebContents-scoped zoom level override for the
+  // top-level browsing context. Unlike HostZoomMap::SetTemporaryZoomLevel()
+  // (which is per-RenderFrameHost and ignored while a main-frame navigation is
+  // pending), a non-nullopt zoom level returned here applies across
+  // navigations and RenderFrameHost swaps without modifying HostZoomMap host
+  // preferences. When the returned value changes at runtime, the embedder must
+  // call RenderWidgetHost::SynchronizeVisualProperties() on the main frame's
+  // widget.
+  virtual std::optional<double> GetOverrideZoomLevel(WebContents* source);
+
   // Called to determine if the WebContents can be overscrolled with touch/wheel
   // gestures.
   virtual bool CanOverscrollContent();
@@ -385,8 +395,11 @@ class CONTENT_EXPORT WebContentsDelegate {
                             const DropData& data,
                             blink::DragOperationsMask operations_allowed);
 
-  // Shows the repost form confirmation dialog box.
-  virtual void ShowRepostFormWarningDialog(WebContents* source) {}
+  // Shows the repost form confirmation dialog box. Returns false if the
+  // embedder cannot show the dialog. An embedder that returns true must
+  // call NavigationController::ContinuePendingReload() or
+  // NavigationController::CancelPendingReload() when the user responds.
+  virtual bool ShowRepostFormWarningDialog(WebContents* source);
 
   // Allows delegate to override navigation to the history entries.
   // Returns true to allow WebContents to continue with the default processing.
@@ -994,7 +1007,7 @@ class CONTENT_EXPORT WebContentsDelegate {
   void Detach(WebContents* source);
 
   // The WebContents that this is currently a delegate for.
-  std::set<raw_ptr<WebContents, SetExperimental>> attached_contents_;
+  std::set<raw_ptr<WebContents>> attached_contents_;
 };
 
 }  // namespace content

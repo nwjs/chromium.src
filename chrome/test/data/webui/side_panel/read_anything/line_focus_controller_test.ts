@@ -7,11 +7,11 @@ import 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js'
 import type {LineFocusListener} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 import {LineFocusController, LineFocusModel, LineFocusMovement, LineFocusStyle, LineFocusType, ReadAloudNode} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 import type {SpeechController} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
-import {assertEquals, assertFalse, assertLT, assertNotEquals, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
+import {assertArrayEquals, assertEquals, assertFalse, assertLT, assertNotEquals, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
 
-import {setupTestEnvironment} from './common.js';
+import {applyContainerStyles, createShortContainer, setupTestEnvironment} from './common.js';
 import type {TestMetricsBrowserProxy} from './test_metrics_browser_proxy.js';
-import type {TestReadAloudModelBrowserProxy} from './test_read_aloud_browser_proxy.js';
+import type {TestReadAloudModel} from './test_read_aloud_model.js';
 import type {TestVisualBrowserProxy} from './test_visual_browser_proxy.js';
 
 suite('LineFocusController', () => {
@@ -23,23 +23,10 @@ suite('LineFocusController', () => {
   let lineFocusVisualPositionChanged: boolean;
   let defaultContainer: HTMLElement;
   let speechController: SpeechController;
-  let readAloudModel: TestReadAloudModelBrowserProxy;
+  let readAloudModel: TestReadAloudModel;
   let metrics: TestMetricsBrowserProxy;
   let lineFocusModesChanged: boolean;
   let visualBrowserProxy: TestVisualBrowserProxy;
-
-  function createShortContainer(): HTMLElement {
-    const container = document.createElement('p');
-    container.innerText =
-        'I\'ve heard it said\nThat people come into our lives\nfor a reason.';
-    container.style.whiteSpace = 'pre';
-    container.style.width = 'max-content';
-    container.style.margin = '0';
-    container.style.fontSize = '20px';
-    container.style.lineHeight = '40px';
-    document.body.appendChild(container);
-    return container;
-  }
 
   function createLongContainer(): HTMLElement {
     const container = document.createElement('p');
@@ -48,11 +35,7 @@ suite('LineFocusController', () => {
         'who help us most to grow\nif we let them and we help them in return\n' +
         'Now I don\'t know if I believe that\'s true\n' +
         'But I know I\'m who I am today because I met you';
-    container.style.whiteSpace = 'pre';
-    container.style.width = 'max-content';
-    container.style.margin = '0';
-    container.style.fontSize = '20px';
-    container.style.lineHeight = '40px';
+    applyContainerStyles(container);
     document.body.appendChild(container);
     return container;
   }
@@ -76,6 +59,9 @@ suite('LineFocusController', () => {
   setup(() => {
     const result = setupTestEnvironment();
     visualBrowserProxy = result.visualBrowserProxy;
+    // Initialize font size so that moving one line exceeds the movement
+    // threshold.
+    visualBrowserProxy.fontSize = 1.5;
     metrics = result.metrics;
     readAloudModel = result.readAloudModel;
     speechController = result.speechController;
@@ -322,6 +308,19 @@ suite('LineFocusController', () => {
     assertTrue(lineFocusModesChanged);
   });
 
+  test('restoreFromPrefs does not propagate line focus mode', () => {
+    visualBrowserProxy.reset();
+    lineFocusController.restoreFromPrefs(
+        visualBrowserProxy.lineFocusCursorLine, /*isOn=*/ true,
+        defaultContainer, defaultHeight);
+    assertEquals(0, visualBrowserProxy.getCallCount('onLineFocusChanged'));
+
+    lineFocusController.restoreFromPrefs(
+        visualBrowserProxy.lineFocusLargeCursorWindow, /*isOn=*/ false,
+        defaultContainer, defaultHeight);
+    assertEquals(0, visualBrowserProxy.getCallCount('onLineFocusChanged'));
+  });
+
   test('onScrollEnd initiated by line focus, recalculates window', () => {
     const height = 50;
     const scroller = document.createElement('div');
@@ -370,6 +369,18 @@ suite('LineFocusController', () => {
     metrics.reset();
     lineFocusController.onKeyDown(toggleKey(), container, defaultHeight);
     assertFalse(await metrics.whenCalled('recordLineFocusToggled'));
+  });
+
+  test('repeated toggle key is ignored', () => {
+    const container = createShortContainer();
+    lineFocusController.toggle(false, container, defaultHeight);
+    metrics.reset();
+
+    assertFalse(lineFocusController.onKeyDown(
+        new KeyboardEvent('keydown', {key: 'l', altKey: true, repeat: true}),
+        container, defaultHeight));
+    assertFalse(lineFocusController.isEnabled());
+    assertEquals(0, metrics.getCallCount('recordLineFocusToggled'));
   });
 
   test('onMouseMove does nothing when speech active', () => {
@@ -596,6 +607,26 @@ suite('LineFocusController', () => {
       lineFocusController.toggle(true, defaultContainer, defaultHeight);
 
       assertFalse(lineFocusModesChanged);
+    });
+
+    test('propagates line focus mode', async () => {
+      visualBrowserProxy.reset();
+      lineFocusController.toggle(true, defaultContainer, defaultHeight);
+      assertArrayEquals(
+          [
+            visualBrowserProxy.lineFocusMediumStaticWindow,
+            visualBrowserProxy.lineFocusMediumStaticWindow,
+          ],
+          await visualBrowserProxy.whenCalled('onLineFocusChanged'));
+
+      visualBrowserProxy.reset();
+      lineFocusController.toggle(false, defaultContainer, defaultHeight);
+      assertArrayEquals(
+          [
+            visualBrowserProxy.lineFocusOff,
+            visualBrowserProxy.lineFocusMediumStaticWindow,
+          ],
+          await visualBrowserProxy.whenCalled('onLineFocusChanged'));
     });
   });
 });

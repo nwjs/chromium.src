@@ -47,6 +47,7 @@ android_library("java") {
     "java/src/org/chromium/components/media_router/MediaRouteProvider.java",
     "java/src/org/chromium/components/media_router/MediaRouteUmaRecorder.java",
     "java/src/org/chromium/components/media_router/MediaRouterClient.java",
+    "java/src/org/chromium/components/media_router/MediaRouterContext.java",
     "java/src/org/chromium/components/media_router/MediaSink.java",
     "java/src/org/chromium/components/media_router/MediaSource.java",
     "java/src/org/chromium/components/media_router/MediaStatusBridge.java",
@@ -95,7 +96,7 @@ android_library("test_support_java") {
 
   deps = [
     ":java",
-    ":test_jni_headers",
+    ":test_jni_headers_java",
     "//base:base_java",
     "//components/browser_ui/media/android:java",
     "//content/public/android:content_java",
@@ -118,6 +119,7 @@ robolectric_library("junit") {
     "junit/src/org/chromium/components/media_router/BrowserMediaRouterTestBase.java",
     "junit/src/org/chromium/components/media_router/DiscoveryCallbackTest.java",
     "junit/src/org/chromium/components/media_router/JSONTestUtils.java",
+    "junit/src/org/chromium/components/media_router/MediaRouterContextTest.java",
     "junit/src/org/chromium/components/media_router/TestUtils.java",
     "junit/src/org/chromium/components/media_router/caf/BaseNotificationControllerTest.java",
     "junit/src/org/chromium/components/media_router/caf/BaseSessionControllerTest.java",
@@ -147,6 +149,7 @@ robolectric_library("junit") {
     "//content/public/android:content_java",
     "//services/media_session/public/cpp/android:media_session_java",
     "//third_party/androidx:androidx_mediarouter_mediarouter_java",
+    "//third_party/jni_zero:jni_zero_java",
     "//third_party/junit",
     "//third_party/mockito:mockito_java",
     "//ui/android:ui_no_recycler_view_java",

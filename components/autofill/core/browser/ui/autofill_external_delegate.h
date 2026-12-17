@@ -36,8 +36,11 @@
 #include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 #include "components/autofill/core/common/unique_ids.h"
 
+class GURL;
+
 namespace gfx {
 class Rect;
+class RectF;
 }  // namespace gfx
 
 namespace autofill {
@@ -79,7 +82,6 @@ class AutofillExternalDelegate : public AutofillSuggestionDelegate {
   void OnSuggestionsHidden(SuggestionHidingReason reason) override;
   bool OnFilterChanged(const std::u16string& filter) override;
   bool OnSearchSubmitted(const std::u16string& filter) override;
-  bool IsSearching() const override;
   void DidSelectSuggestion(const Suggestion& suggestion,
                            const FormGlobalId& form_id,
                            const FieldGlobalId& field_id) override;
@@ -118,8 +120,7 @@ class AutofillExternalDelegate : public AutofillSuggestionDelegate {
   // to be displayed. Called when an Autofill query result is available.
   virtual void OnSuggestionsReturned(
       const FormFieldData& trigger_field,
-      const std::vector<Suggestion>& input_suggestions,
-      std::u16string prefilled_query);
+      const std::vector<Suggestion>& input_suggestions);
 
   // Returns true if there is a screen reader installed on the machine.
   virtual bool HasActiveScreenReader() const;
@@ -170,8 +171,7 @@ class AutofillExternalDelegate : public AutofillSuggestionDelegate {
       std::vector<Suggestion> suggestions,
       AutofillSuggestionTriggerSource trigger_source,
       base::optional_ref<const FormFieldData> trigger_field,
-      AutofillSuggestionsIgnoreFocusLoss ignore_focus_loss,
-      std::u16string prefilled_query = {});
+      AutofillSuggestionsIgnoreFocusLoss ignore_focus_loss);
 
   // Returns a callback that, when run, attempts to update the currently shown
   // suggestions. If the `SuggestionUiSessionId` of the currently showing UI
@@ -276,6 +276,22 @@ class AutofillExternalDelegate : public AutofillSuggestionDelegate {
   // `field_id`.
   void OnAutofillAiSuppressionUndone(EntityInstance::EntityId entity_id,
                                      FieldGlobalId field_id);
+
+  // Context bound into the verification UI callback for a filled Personal
+  // Context entity.
+  struct PendingVerification;
+  using Decision = AutofillClient::AutofillAiVerificationDecision;
+
+  // Asks the client to show the SPII verification UI for `filled_entity`.
+  void ShowAttributionVerification(const FormGlobalId& form_id,
+                                   const FieldGlobalId& field_id,
+                                   const gfx::RectF& field_bounds,
+                                   const GURL& source_url,
+                                   const EntityInstance& filled_entity);
+
+  // Handles the user decision returned by the SPII verification UI.
+  void ApplyVerificationDecision(const PendingVerification& v,
+                                 Decision decision);
 
   base::WeakPtr<AutofillExternalDelegate> GetWeakPtr();
 

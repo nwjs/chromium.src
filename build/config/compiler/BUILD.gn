@@ -427,9 +427,7 @@ config("compiler") {
   # optimizations. This flag must be consistently set for both module
   # precompilation and normal source compilation, which means it's enabled for
   # some targets even in debug builds.
-  if (is_win && is_clang) {
-    cflags += [ "/clang:-fno-math-errno" ]
-  } else if (!is_win) {
+  if (!is_win || is_clang) {
     cflags += [ "-fno-math-errno" ]
   }
 
@@ -595,12 +593,7 @@ config("compiler") {
     # Flags for diagnostics.
     cflags += [ "-fcolor-diagnostics" ]
     if (!is_wasm) {
-      if (!is_win) {
-        cflags += [ "-fdiagnostics-show-inlining-chain" ]
-      } else {
-        # Combine after https://github.com/llvm/llvm-project/pull/192241
-        cflags += [ "/clang:-fdiagnostics-show-inlining-chain" ]
-      }
+      cflags += [ "-fdiagnostics-show-inlining-chain" ]
     }
     if (diagnostics_print_source_range_info && !is_win) {
       cflags += [ "-fdiagnostics-print-source-range-info" ]
@@ -683,9 +676,18 @@ config("compiler") {
     if (is_linux && use_lld && current_cpu != "arm" && current_cpu != "s390x") {
       cflags += [ "-Wa,--crel,--allow-experimental-crel" ]
     }
+
+    # TODO(crbug.com/587906184): Remove once issues are resolved.
+    if (!is_wasm) {
+      if (is_win) {
+        cflags += [ "/clang:-fno-module-local-hints" ]
+      } else {
+        cflags += [ "-fno-module-local-hints" ]
+      }
+    }
   }
 
-  # C11/C++11 compiler flags setup.
+  # C23/C++ compiler flags setup.
   # ---------------------------
   if (is_linux || is_chromeos || is_android || current_os == "aix") {
     # Since builds use -std=c* and not -std=gnu*, _GNU_SOURCE will not be
@@ -695,7 +697,9 @@ config("compiler") {
   }
 
   if (is_win) {
-    cflags_c += [ "/std:c11" ]
+    # clang-cl doesn't accept /std:c23, so use /std:clatest, which maps to
+    # C23 with the current toolchain.
+    cflags_c += [ "/std:clatest" ]
     if (use_cxx23) {
       cflags_cc += [ "/std:c++23preview" ]
     } else {
@@ -708,7 +712,7 @@ config("compiler") {
       cflags_cc += [ "/Zc:__cplusplus" ]
     }
   } else {
-    cflags_c += [ "-std=c11" ]
+    cflags_c += [ "-std=c23" ]
 
     if (use_cxx23) {
       cflags_cc += [ "-std=c++23" ]
@@ -856,7 +860,7 @@ config("compiler") {
 
       ldflags += [ "-Wl,-mllvm,-import-instr-limit=$import_instr_limit" ]
 
-      if (is_apple) {
+      if (is_apple && enable_dsyms) {
         ldflags += [ "-Wcrl,object_path_lto" ]
       }
 
@@ -1292,6 +1296,47 @@ config("disallow_unstable_features") {
   rustflags = [ "-Zallow-features=" ]
 }
 
+# Disables both ThinLTO IR optimizations (--lto-O0) and backend codegen
+# optimizations (--lto-CGO0 / FastRegAlloc). Intended for short-lived
+# build-time generator executables whose link time dominates their runtime.
+config("thinlto_optimize_none") {
+  if (!is_debug && use_thin_lto && is_a_target_toolchain) {
+    if (is_win) {
+      ldflags = [
+        "/opt:lldlto=0",
+        "/opt:lldltocgo=0",
+      ]
+    } else {
+      ldflags = [
+        "-Wl,--lto-O0",
+        "-Wl,--lto-CGO0",
+      ]
+      if (is_apple) {
+        # LLVM skips ObjCARCContractPass at CodeGenOptLevel::None (--lto-CGO0),
+        # leaving @llvm.objc.clang.arc.noop.use intrinsics unlowered before
+        # instruction selection. Run objc-arc-contract after the thinlto<O0>
+        # pipeline so ARC intrinsics are lowered in IR; use -Xlinker because
+        # -Wl, would split on the pass-list comma.
+        ldflags += [
+          "-Xlinker",
+          "--lto-newpm-passes=thinlto<O0>,function(objc-arc-contract)",
+        ]
+      }
+    }
+
+    if (toolchain_supports_rust_thin_lto) {
+      # We always point Rust to a linker that performs LTO, so we don't want
+      # Rust to preemptively do so during compilation too or they conflict. But
+      # we do want Rust to generate LTO metadata in order for the linker to do
+      # its job.
+      rustflags = [ "-Clinker-plugin-lto=yes" ]
+    } else {
+      # Don't include bitcode if it won't be used.
+      rustflags = [ "-Cembed-bitcode=no" ]
+    }
+  }
+}
+
 # The BUILDCONFIG file sets this config on targets by default, which means when
 # building with ThinLTO, no optimization is performed in the link step.
 config("thinlto_optimize_default") {
@@ -1378,6 +1423,7 @@ config("compiler_codegen") {
   configs = []
   cflags = []
   ldflags = []
+  rustflags = []
 
   if (current_cpu == "arm64" && !is_win && is_clang) {
     # Disable outlining everywhere on arm64 except Win. For more information see
@@ -1394,6 +1440,41 @@ config("compiler_codegen") {
   }
 
   asmflags = cflags
+
+  if (is_desktop_android && current_cpu == "arm64") {
+    # Android Desktop arm64 devices guarantee at least Armv8.2-A with LSE,
+    # LRCPC, DotProd, and FP16. Pass these as Clang -target-feature flags
+    # rather than -march= so per-target -march= overrides (e.g. crc32c, libyuv)
+    # do not drop baseline features, and place them after asmflags so
+    # -Xclang flags are not passed to the assembler.
+    if (is_clang) {
+      cflags += [
+        "-Xclang",
+        "-target-feature",
+        "-Xclang",
+        "+v8.2a",
+        "-Xclang",
+        "-target-feature",
+        "-Xclang",
+        "+lse",
+        "-Xclang",
+        "-target-feature",
+        "-Xclang",
+        "+rcpc",
+        "-Xclang",
+        "-target-feature",
+        "-Xclang",
+        "+dotprod",
+        "-Xclang",
+        "-target-feature",
+        "-Xclang",
+        "+fullfp16",
+      ]
+    }
+    rustflags += [
+      "-Ctarget-feature=+crc,+lse,+rdm,+rcpc,+dotprod,+fp16,-outline-atomics",
+    ]
+  }
 }
 
 # This provides options that make the build deterministic, so that the same
@@ -1729,7 +1810,6 @@ config("libcxx_module") {
       # is not a config mismatch.
       # For example, compiling libcxx without -Wfoo and then having another
       # target which uses it declare -Wfoo should not be an error
-      "-Xclang",
       "-fmodules-disable-diagnostic-validation",
 
       # Needed to allow using builtin modules when the headers are
@@ -1893,6 +1973,7 @@ config("tot_warnings") {
 config("default_warnings") {
   cflags = []
   cflags_cc = []
+  cflags_objcc = []
   ldflags = []
   configs = []
 
@@ -1997,11 +2078,10 @@ config("default_warnings") {
       ]
     }
 
-    cflags_cc += [
-      # Disables for C++ only
-      "-Wno-invalid-offsetof",  # offsetof on non-standard-layout type
-                                # (crbug.com/40285259)
-    ]
+    # Offsetof on non-standard-layout type (see crbug.com/40285259).
+    # C++ and Objective-C++ only; GCC rejects this flag for C.
+    cflags_cc += [ "-Wno-invalid-offsetof" ]
+    cflags_objcc += [ "-Wno-invalid-offsetof" ]
   }
 
   if (is_clang) {
@@ -2032,6 +2112,9 @@ config("default_warnings") {
 
         # TODO(crbug.com/495753203): Fix and re-enable.
         "-Wno-unused-but-set-global",
+
+        # TODO(crbug.com/587465567): Clean up violations and remove.
+        "-Wno-unsequenced-volatile",
       ]
     }
 

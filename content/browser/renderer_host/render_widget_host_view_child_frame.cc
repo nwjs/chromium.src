@@ -5,6 +5,7 @@
 #include "content/browser/renderer_host/render_widget_host_view_child_frame.h"
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -32,6 +33,7 @@
 #include "content/browser/renderer_host/render_widget_host_impl.h"
 #include "content/browser/renderer_host/render_widget_host_view_event_handler.h"
 #include "content/browser/renderer_host/text_input_manager.h"
+#include "content/browser/renderer_host/unbounded_surface_window.h"
 #include "content/common/features.h"
 #include "content/common/input/synthetic_gesture_target.h"
 #include "content/public/browser/render_process_host.h"
@@ -51,6 +53,7 @@
 
 #if BUILDFLAG(IS_WIN)
 #include "content/browser/renderer_host/input/stylus_handwriting_controller_win.h"
+#include "ui/events/win/stylus_handwriting_properties_win.h"
 #endif  // BUILDFLAG(IS_WIN)
 
 namespace content {
@@ -495,6 +498,15 @@ RenderWidgetHostViewBase* RenderWidgetHostViewChildFrame::GetRootView() {
                           : nullptr;
 }
 
+bool RenderWidgetHostViewChildFrame::EvictIfInBackForwardCache(
+    uint64_t reason) {
+  if (RenderWidgetHostViewBase::EvictIfInBackForwardCache(reason)) {
+    return true;
+  }
+  return frame_connector_ &&
+         frame_connector_->EvictIfInBackForwardCache(reason);
+}
+
 input::RenderWidgetHostViewInput*
 RenderWidgetHostViewChildFrame::GetPinchZoomTarget() {
   return frame_connector_ ? frame_connector_->GetPinchZoomTarget() : nullptr;
@@ -507,21 +519,26 @@ bool RenderWidgetHostViewChildFrame::ShouldInitiateStylusWriting() {
               : RenderWidgetHostViewBase::ShouldInitiateStylusWriting();
 }
 
-std::optional<gfx::Vector2dF>
-RenderWidgetHostViewChildFrame::GetStylusHandwritingPixelsPerInch() {
+std::optional<ui::StylusHandwritingPropertiesWin>
+RenderWidgetHostViewChildFrame::TakeStylusHandwritingProperties(
+    uint32_t touch_start_event_id) {
   auto* root = GetRootView();
-  return root ? root->GetStylusHandwritingPixelsPerInch() : std::nullopt;
+  return root ? root->TakeStylusHandwritingProperties(touch_start_event_id)
+              : std::nullopt;
 }
 
-void RenderWidgetHostViewChildFrame::OnStartStylusWriting() {
+void RenderWidgetHostViewChildFrame::OnStartStylusWriting(
+    const std::optional<input::StylusWritingProperties>& properties) {
   auto* root = GetRootView();
   if (!root) {
     return;
   }
   root->StartStylusWritingFromChildHostView(
-      this, base::BindRepeating(
-                &RenderWidgetHostViewChildFrame::OnFocusHandwritingTarget,
-                weak_factory_.GetWeakPtr()));
+      this,
+      base::BindRepeating(
+          &RenderWidgetHostViewChildFrame::OnFocusHandwritingTarget,
+          weak_factory_.GetWeakPtr()),
+      properties);
 }
 
 void RenderWidgetHostViewChildFrame::OnEditElementFocusedForStylusWriting(
@@ -944,6 +961,15 @@ void RenderWidgetHostViewChildFrame::NotifyHitTestRegionUpdated(
     selection_controller_client_->OnHitTestRegionUpdated();
   }
   input_helper_->NotifyHitTestRegionUpdated(region);
+
+  // Unbounded surfaces requested from this view are positioned with this
+  // view's transform to the root view, which comes from the hit test data.
+  if (RenderWidgetHostViewBase* root_view = GetRootView()) {
+    if (UnboundedSurfaceWindow* window = root_view->GetUnboundedSurfaceWindow();
+        window && window->GetTargetView() == this) {
+      window->NotifyTargetViewMoved();
+    }
+  }
 }
 
 bool RenderWidgetHostViewChildFrame::ScreenRectIsUnstableFor(
@@ -1017,6 +1043,12 @@ bool RenderWidgetHostViewChildFrame::TransformPointToCoordSpaceForView(
 gfx::PointF RenderWidgetHostViewChildFrame::TransformRootPointToViewCoordSpace(
     const gfx::PointF& point) {
   return input_helper_->TransformRootPointToViewCoordSpace(point);
+}
+
+std::optional<gfx::PointF>
+RenderWidgetHostViewChildFrame::TryTransformRootPointToViewCoordSpace(
+    const gfx::PointF& point) {
+  return input_helper_->TryTransformRootPointToViewCoordSpace(point);
 }
 
 bool RenderWidgetHostViewChildFrame::IsRenderWidgetHostViewChildFrame() const {

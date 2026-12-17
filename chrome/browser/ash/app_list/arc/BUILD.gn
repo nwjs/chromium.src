@@ -60,8 +60,6 @@ static_library("arc") {
     "//chrome/browser/ash/arc/boot_phase_monitor",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/resources:component_extension_resources",
-    "//chrome/common:chrome_features",
-    "//chrome/common:constants",
     "//chromeos/ash/components/browser_context_helper",
     "//chromeos/ash/components/demo_mode",
     "//chromeos/ash/experiences/arc",
@@ -114,6 +112,7 @@ source_set("unit_tests") {
     "arc_app_utils_unittest.cc",
     "arc_default_app_list_unittest.cc",
     "arc_package_install_priority_handler_unittest.cc",
+    "arc_package_sync_data_type_controller_unittest.cc",
     "arc_vpn_provider_unittest.cc",
     "intent_unittest.cc",
   ]
@@ -160,8 +159,10 @@ source_set("unit_tests") {
     "//chromeos/ash/experiences/arc/session",
     "//components/services/app_service/public/cpp:test_support",
     "//components/session_manager/core",
+    "//components/signin/public/identity_manager",
     "//components/sync:test_support",
     "//components/sync/base",
+    "//components/sync/engine",
     "//components/sync/model",
     "//components/sync/protocol",
     "//components/sync/service",
@@ -171,6 +172,7 @@ source_set("unit_tests") {
     "//content/test:test_support",
     "//extensions/browser",
     "//extensions/common",
+    "//google_apis",
     "//services/data_decoder/public/cpp:test_support",
     "//testing/gmock",
     "//testing/gtest",
@@ -231,6 +233,7 @@ static_library("test_support") {
     "//chromeos/ash/experiences/arc/mojom",
     "//chromeos/ash/experiences/arc/privacy_items",
     "//chromeos/ash/experiences/arc/session",
+    "//components/account_id",
     "//testing/gtest",
   ]
 }

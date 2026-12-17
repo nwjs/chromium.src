@@ -145,7 +145,6 @@ class WalletReminderNoticePageActionController;
 
 namespace actor {
 class ActorSurfaceTabHelper;
-class ActorTabData;
 }  // namespace actor
 
 namespace actor::ui {
@@ -235,6 +234,7 @@ class GlicSidePanelCoordinator;
 class GlicSelectionObserver;
 class GlicWebDragObserver;
 class QuickAnswersTool;
+class SelectionContextSender;
 class SelectionOverlayController;
 class SelectionSuggestionTool;
 class GlicPageFeaturesManager;
@@ -461,6 +461,8 @@ class TabFeatures {
                            content::WebContents* old_contents,
                            content::WebContents* new_contents);
 
+  std::unique_ptr<TabUIHelper> tab_ui_helper_;
+
   std::unique_ptr<permissions::PermissionIndicatorsTabData>
       permission_indicators_tab_data_;
 
@@ -593,6 +595,7 @@ class TabFeatures {
   std::unique_ptr<glic::GlicInstanceHelper> glic_instance_helper_;
   std::unique_ptr<glic::GlicTabIndicatorHelper> glic_tab_indicator_helper_;
   std::unique_ptr<glic::GlicSidePanelCoordinator> glic_side_panel_coordinator_;
+  std::unique_ptr<glic::SelectionContextSender> glic_selection_context_sender_;
   std::unique_ptr<glic::GlicSelectionObserver> glic_selection_observer_;
   std::unique_ptr<glic::GlicWebDragObserver> glic_web_drag_observer_;
   std::unique_ptr<selection::SuggestionService> selection_suggestion_service_;
@@ -666,8 +669,6 @@ class TabFeatures {
   std::unique_ptr<contextual_cueing::ContextualCueingWebContentsObserver>
       contextual_cueing_web_contents_observer_;
 
-  std::unique_ptr<TabUIHelper> tab_ui_helper_;
-
   std::unique_ptr<QwacWebContentsObserver> qwac_web_contents_observer_;
 
   std::unique_ptr<actor::ui::ActorUiTabControllerInterface>
@@ -713,7 +714,6 @@ class TabFeatures {
   std::unique_ptr<AskBeforeHttpDialogController>
       ask_before_http_dialog_controller_;
 
-  std::unique_ptr<actor::ActorTabData> actor_tab_data_;
   std::unique_ptr<actor::ActorSurfaceTabHelper> actor_surface_tab_helper_;
 
 #if !BUILDFLAG(IS_ANDROID)

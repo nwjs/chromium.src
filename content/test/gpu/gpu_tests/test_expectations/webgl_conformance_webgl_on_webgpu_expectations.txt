@@ -99,8 +99,6 @@
 # tags: [ unsafe-webgpu-disabled unsafe-webgpu-enabled ]
 # Clang coverage
 # tags: [ clang-coverage no-clang-coverage ]
-# Skia Graphite
-# tags: [ graphite-enabled graphite-disabled ]
 # Memory capacity
 # tags: [ memory_lt_16gb memory_ge_16gb ]
 # results: [ Failure RetryOnFailure Skip Slow ]
@@ -443,7 +441,6 @@ crbug.com/413078308 conformance/textures/misc/copytexsubimage2d-* [ Skip ]
 crbug.com/413078308 conformance/textures/misc/cube-incomplete-fbo.html [ Skip ]
 crbug.com/413078308 conformance/textures/misc/default-texture.html [ Skip ]
 crbug.com/413078308 conformance/textures/misc/exif-orientation.html [ Skip ]
-crbug.com/413078308 conformance/textures/misc/gl-get-tex-parameter.html [ Skip ]
 crbug.com/413078308 conformance/textures/misc/gl-pixelstorei.html [ Skip ]
 crbug.com/413078308 conformance/textures/misc/gl-teximage.html [ Skip ]
 crbug.com/413078308 conformance/textures/misc/image-decoder-to-texture.html [ Skip ]

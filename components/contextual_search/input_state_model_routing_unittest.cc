@@ -5,6 +5,7 @@
 #include "components/contextual_search/input_state_model_routing.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "components/omnibox/common/composebox_features.h"
 #include "components/omnibox/common/input_state.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/omnibox_proto/aim_eligibility_response.pb.h"
 #include "third_party/omnibox_proto/model_config.pb.h"
 #include "third_party/omnibox_proto/tool_config.pb.h"
 #include "url/gurl.h"
@@ -99,6 +101,23 @@ TEST(InputStateModelRoutingTest, SrpInputModeFromFeatureParams) {
     EXPECT_EQ(SrpInputModeFromFeatureParams(),
               SrpInputMode::kAnyCombinationImagesFiles);
   }
+}
+
+// Tests that the server's SRP input mode is read from the response, a mode
+// unknown to this client allows everything, and a missing mode is unset.
+TEST(InputStateModelRoutingTest, ServerSrpInputModeFromResponse) {
+  omnibox::AimEligibilityResponse response;
+  EXPECT_EQ(ServerSrpInputModeFromResponse(response), std::nullopt);
+
+  response.set_srp_input_mode(
+      omnibox::AimEligibilityResponse::SRP_INPUT_MODE_MULTI_IMAGE);
+  EXPECT_EQ(ServerSrpInputModeFromResponse(response),
+            SrpInputMode::kMultiImage);
+
+  response.set_srp_input_mode(
+      static_cast<omnibox::AimEligibilityResponse::SrpInputMode>(100));
+  EXPECT_EQ(ServerSrpInputModeFromResponse(response),
+            SrpInputMode::kAnyCombinationAllTypes);
 }
 
 // Which attachments can go to SRP in each mode. A mix goes to SRP only if the
@@ -248,20 +267,37 @@ TEST(InputStateModelRoutingTest, ToolsRouteByTheirParams) {
   EXPECT_TRUE(Compute(state).will_fulfill_in_aim);
 }
 
-TEST(InputStateModelRoutingTest, ToolWithAttachmentsRoutesToAim) {
+TEST(InputStateModelRoutingTest, ToolWithAttachmentsFollowsSrpInputMode) {
   omnibox::InputState state = MakeInputState();
   state.active_tool = ToolMode::TOOL_MODE_IMAGE_GEN;
-  const AttachmentCounts one_image = Counts(/*images=*/1, 0);
+  const auto compute_for_mode = [&](AttachmentCounts counts,
+                                    SrpInputMode mode) {
+    return ComputeFulfillment(state, /*aim_mode_active=*/false, counts,
+                              EligibleAttachmentsForMode(mode),
+                              /*has_valid_config=*/true);
+  };
 
-  FulfillmentDecision result = Compute(state, one_image);
+  // Create Images with one image goes to SRP with only its own params.
+  FulfillmentDecision result = Compute(state, Counts(/*images=*/1, 0));
+  EXPECT_FALSE(result.will_fulfill_in_aim);
+  EXPECT_EQ(result.model, ModelMode::MODEL_MODE_UNSPECIFIED);
+  EXPECT_EQ(result.url_params, UrlParams({{"imgn", "1"}}));
+
+  // Two images go to SRP only if the mode allows them.
+  EXPECT_TRUE(Compute(state, Counts(/*images=*/2, 0)).will_fulfill_in_aim);
+  result = compute_for_mode(Counts(/*images=*/2, 0), SrpInputMode::kMultiImage);
+  EXPECT_FALSE(result.will_fulfill_in_aim);
+  EXPECT_EQ(result.url_params, UrlParams({{"imgn", "1"}}));
+
+  // Files and tabs not allowed by the mode go to AIM.
+  EXPECT_TRUE(Compute(state, Counts(0, /*files=*/1)).will_fulfill_in_aim);
+  EXPECT_TRUE(Compute(state, Counts(0, 0, /*tabs=*/1)).will_fulfill_in_aim);
+
+  // A tool that needs AIM still goes there with attachments.
+  state.active_tool = ToolMode::TOOL_MODE_CANVAS;
+  result = Compute(state, Counts(/*images=*/1, 0));
   EXPECT_TRUE(result.will_fulfill_in_aim);
-  EXPECT_EQ(result.url_params, UrlParams({{"imgn", "1"}, {"udm", "50"}}));
-  // Not controlled by the mode.
-  EXPECT_TRUE(ComputeFulfillment(state, /*aim_mode_active=*/false, one_image,
-                                 EligibleAttachmentsForMode(
-                                     SrpInputMode::kAnyCombinationImagesFiles),
-                                 /*has_valid_config=*/true)
-                  .will_fulfill_in_aim);
+  EXPECT_EQ(result.url_params, UrlParams({{"rc", "1"}, {"udm", "50"}}));
 }
 
 TEST(InputStateModelRoutingTest, AimModeRoutesToAim) {
@@ -333,6 +369,44 @@ TEST(InputStateModelRoutingTest, DisableActiveModelSelectionOmitsModelParams) {
   EXPECT_EQ(default_model_result.model, ModelMode::MODEL_MODE_GEMINI_REGULAR);
   EXPECT_EQ(default_model_result.url_params,
             UrlParams({{"rc", "1"}, {"udm", "50"}}));
+}
+
+TEST(InputStateModelRoutingTest, ResolveSubmitFulfillment) {
+  FulfillmentDecision srp;
+  srp.will_fulfill_in_aim = false;
+  srp.url_params = {{"imgn", "1"}};
+  FulfillmentDecision aim;
+  aim.url_params = {{"nem", "143"}};
+
+  // The typed query's match (no `udm`) follows the decision, keeping its
+  // params under the decision's.
+  FulfillmentDecision result =
+      ResolveSubmitFulfillment(srp, {{"oq", "q"}, {"imgn", "0"}});
+  EXPECT_FALSE(result.will_fulfill_in_aim);
+  EXPECT_EQ(result.url_params, UrlParams({{"oq", "q"}, {"imgn", "1"}}));
+  result = ResolveSubmitFulfillment(aim, {{"oq", "q"}});
+  EXPECT_TRUE(result.will_fulfill_in_aim);
+  EXPECT_EQ(result.url_params, UrlParams({{"oq", "q"}, {"nem", "143"}}));
+
+  // A suggestion marked for AIM goes to AIM even if the decision is SRP.
+  result = ResolveSubmitFulfillment(srp, {{"udm", "50"}});
+  EXPECT_TRUE(result.will_fulfill_in_aim);
+  EXPECT_EQ(result.url_params, UrlParams({{"imgn", "1"}, {"udm", "50"}}));
+  result = ResolveSubmitFulfillment(srp, {{"nem", "143"}});
+  EXPECT_TRUE(result.will_fulfill_in_aim);
+  EXPECT_EQ(result.url_params, UrlParams({{"imgn", "1"}, {"nem", "143"}}));
+  // AIM gets `udm=50`, or `nem` without `udm`.
+  result = ResolveSubmitFulfillment(aim, {{"udm", "50"}});
+  EXPECT_EQ(result.url_params, UrlParams({{"nem", "143"}}));
+}
+
+TEST(InputStateModelRoutingTest, UrlRoutesToAim) {
+  EXPECT_TRUE(UrlRoutesToAim(GURL("https://www.google.com/search?q=a&udm=50")));
+  EXPECT_TRUE(
+      UrlRoutesToAim(GURL("https://www.google.com/search?q=a&nem=143")));
+  EXPECT_FALSE(UrlRoutesToAim(GURL("https://www.google.com/search?q=a")));
+  EXPECT_FALSE(
+      UrlRoutesToAim(GURL("https://www.google.com/search?q=a&udm=24")));
 }
 
 }  // namespace

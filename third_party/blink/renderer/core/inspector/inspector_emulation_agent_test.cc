@@ -11,7 +11,6 @@
 #include "third_party/blink/public/common/buildflags.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/cpu_performance.mojom-blink.h"
-#include "third_party/blink/public/web/web_script_source.h"
 #include "third_party/blink/renderer/core/exported/web_view_impl.h"
 #include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
@@ -19,7 +18,6 @@
 #include "third_party/blink/renderer/core/inspector/protocol/protocol.h"
 #include "third_party/blink/renderer/core/loader/document_loader.h"
 #include "third_party/blink/renderer/core/probe/core_probes.h"
-#include "third_party/blink/renderer/platform/bindings/v8_binding.h"
 #include "third_party/blink/renderer/platform/scheduler/public/page_scheduler.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread_cpu_throttler.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
@@ -27,7 +25,6 @@
 #include "third_party/blink/renderer/platform/testing/url_test_helpers.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/inspector_protocol/crdtp/span.h"
-#include "v8/include/v8.h"
 
 namespace blink {
 
@@ -63,107 +60,6 @@ class DummyFrontendChannel : public protocol::FrontendChannel {
 };
 
 class InspectorEmulationAgentTest : public testing::Test {};
-
-class AnimationTrackingWebFrameWidget
-    : public frame_test_helpers::TestWebFrameWidget {
- public:
-  template <typename... Args>
-  explicit AnimationTrackingWebFrameWidget(Args&&... args)
-      : frame_test_helpers::TestWebFrameWidget(std::forward<Args>(args)...) {}
-
-  bool AnimationScheduled() const { return animation_scheduled_; }
-  void UnsetAnimationScheduled() { animation_scheduled_ = false; }
-
- protected:
-  void ScheduleAnimation(cc::BeginMainFrameReason reason,
-                         bool urgent) override {
-    animation_scheduled_ = true;
-    frame_test_helpers::TestWebFrameWidget::ScheduleAnimation(reason, urgent);
-  }
-
- private:
-  bool animation_scheduled_ = false;
-};
-
-TEST_F(InspectorEmulationAgentTest,
-       VirtualKeyboardGeometryOverrideSchedulesAnimation) {
-  test::TaskEnvironment task_environment;
-  frame_test_helpers::WebViewHelper helper(blink::BindRepeating(
-      &frame_test_helpers::WebViewHelper::CreateTestWebFrameWidget<
-          AnimationTrackingWebFrameWidget>));
-  WebViewImpl* web_view = helper.Initialize();
-  WebLocalFrameImpl* web_frame = web_view->MainFrameImpl();
-  LocalFrame* frame = web_frame->GetFrame();
-  auto* virtual_time_controller =
-      web_frame->ViewImpl()->Scheduler()->GetVirtualTimeController();
-
-  DummyFrontendChannel channel;
-  protocol::UberDispatcher dispatcher(&channel);
-  auto reattach_state = mojom::blink::DevToolsSessionState::New();
-  InspectorSessionState session_state(std::move(reattach_state));
-  auto* agent = MakeGarbageCollected<InspectorEmulationAgent>(
-      web_frame, *virtual_time_controller);
-  agent->Init(frame->GetProbeSink(), &dispatcher, &session_state,
-              V8SessionHolder(), ClientIsTrusted(true));
-
-  auto protocol_rect = protocol::DOM::Rect::create()
-                           .setX(10)
-                           .setY(500)
-                           .setWidth(380)
-                           .setHeight(250)
-                           .build();
-  auto* widget = static_cast<AnimationTrackingWebFrameWidget*>(
-      helper.GetMainFrameWidget());
-  widget->UnsetAnimationScheduled();
-  EXPECT_TRUE(
-      agent->setVirtualKeyboardGeometryOverride(std::move(protocol_rect))
-          .IsSuccess());
-  EXPECT_TRUE(widget->AnimationScheduled());
-
-  agent->Dispose();
-  helper.Reset();
-}
-
-TEST_F(InspectorEmulationAgentTest,
-       VirtualKeyboardGeometryOverridePersistsAcrossDocumentCommit) {
-  test::TaskEnvironment task_environment;
-  frame_test_helpers::WebViewHelper helper;
-  WebViewImpl* web_view = helper.Initialize();
-  WebLocalFrameImpl* web_frame = web_view->MainFrameImpl();
-  LocalFrame* frame = web_frame->GetFrame();
-  auto* virtual_time_controller =
-      web_view->Scheduler()->GetVirtualTimeController();
-
-  DummyFrontendChannel channel;
-  protocol::UberDispatcher dispatcher(&channel);
-  auto reattach_state = mojom::blink::DevToolsSessionState::New();
-  InspectorSessionState session_state(std::move(reattach_state));
-  auto* agent = MakeGarbageCollected<InspectorEmulationAgent>(
-      web_frame, *virtual_time_controller);
-  agent->Init(frame->GetProbeSink(), &dispatcher, &session_state,
-              V8SessionHolder(), ClientIsTrusted(true));
-
-  const gfx::Rect expected_rect(10, 500, 380, 250);
-  auto protocol_rect = protocol::DOM::Rect::create()
-                           .setX(expected_rect.x())
-                           .setY(expected_rect.y())
-                           .setWidth(expected_rect.width())
-                           .setHeight(expected_rect.height())
-                           .build();
-  EXPECT_TRUE(
-      agent->setVirtualKeyboardGeometryOverride(std::move(protocol_rect))
-          .IsSuccess());
-  EXPECT_EQ(expected_rect, frame->VirtualKeyboardOverlayRect());
-
-  frame->SetVirtualKeyboardOverlayGeometry(gfx::Rect());
-  agent->DidCommitLoadForLocalFrame(frame);
-  EXPECT_EQ(expected_rect, frame->VirtualKeyboardOverlayRect());
-
-  agent->disable();
-  EXPECT_TRUE(frame->VirtualKeyboardOverlayRect().IsEmpty());
-  agent->Dispose();
-  helper.Reset();
-}
 
 TEST_F(InspectorEmulationAgentTest, ModifiesAcceptHeader) {
   HashSet<String> disabled_types;
@@ -207,7 +103,7 @@ TEST_F(InspectorEmulationAgentTest, MultiSessionCPUThrottlingRestoreTest) {
   auto* agent_a = MakeGarbageCollected<InspectorEmulationAgent>(
       web_frame, *virtual_time_controller);
   agent_a->Init(frame->GetProbeSink(), &dispatcher_a, &session_state_a,
-                V8SessionHolder(), ClientIsTrusted(true));
+                V8SessionHolder());
 
   DummyFrontendChannel channel_b;
   protocol::UberDispatcher dispatcher_b(&channel_b);
@@ -217,7 +113,7 @@ TEST_F(InspectorEmulationAgentTest, MultiSessionCPUThrottlingRestoreTest) {
   auto* agent_b = MakeGarbageCollected<InspectorEmulationAgent>(
       web_frame, *virtual_time_controller);
   agent_b->Init(frame->GetProbeSink(), &dispatcher_b, &session_state_b,
-                V8SessionHolder(), ClientIsTrusted(true));
+                V8SessionHolder());
 
   // Initially, throttling thread should not exist (no throttling active).
   EXPECT_DOUBLE_EQ(blink::scheduler::ThreadCPUThrottler::GetInstance()
@@ -279,7 +175,7 @@ TEST_F(InspectorEmulationAgentTest, CPUPerformanceOverrideRestoreAndDisable) {
   auto* agent = MakeGarbageCollected<InspectorEmulationAgent>(
       web_frame, *virtual_time_controller);
   agent->Init(frame->GetProbeSink(), &dispatcher, &session_state,
-              V8SessionHolder(), ClientIsTrusted(true));
+              V8SessionHolder());
 
   // Without an override.
   mojom::blink::PerformanceTier tier = mojom::blink::PerformanceTier::kUltra;
@@ -366,7 +262,7 @@ TEST_F(InspectorEmulationAgentTest, VirtualTimePolicyIteratorInvalidation) {
   auto* agent = MakeGarbageCollected<InspectorEmulationAgent>(
       web_frame, *virtual_time_controller);
   agent->Init(frame->GetProbeSink(), &dispatcher, &session_state,
-              V8SessionHolder(), ClientIsTrusted(true));
+              V8SessionHolder());
 
   double base_ms = 0;
   agent->setVirtualTimePolicy(protocol::Emulation::VirtualTimePolicyEnum::Pause,

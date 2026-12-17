@@ -78,7 +78,8 @@ class WebDataRequest {
   // not this request is active (non-nullptr => active).
   std::atomic<WebDataRequestManager*> atomic_manager_;
 
-  // The originator of the service request.
+  // The originator of the service request. Invoked and destroyed on
+  // `task_runner_` if non-null.
   WebDataServiceRequestCallback consumer_;
 
   // Identifier for this request.
@@ -128,7 +129,7 @@ class WebDataRequestManager
   // Next handle to be used for requests. Incremented for each use.
   WebDataServiceBase::Handle next_request_handle_;
 
-  std::map<WebDataServiceBase::Handle, raw_ptr<WebDataRequest, CtnExperimental>>
+  std::map<WebDataServiceBase::Handle, raw_ptr<WebDataRequest>>
       pending_requests_;
 };
 

@@ -7,8 +7,6 @@ package org.chromium.chrome.browser.customtabs;
 import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.assertEquals;
 
-import static org.chromium.chrome.browser.customtabs.CustomTabActivityTestRule.LONG_TIMEOUT_MS;
-
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -23,7 +21,6 @@ import androidx.browser.customtabs.CustomTabsSessionToken;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.filters.SmallTest;
 
-import org.hamcrest.Matchers;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -42,6 +39,7 @@ import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.chrome.browser.browserservices.intents.SessionHolder;
 import org.chromium.chrome.browser.document.ChromeLauncherActivity;
@@ -54,6 +52,7 @@ import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.WebContentsObserver;
 import org.chromium.content_public.browser.test.util.WebContentsUtils;
 import org.chromium.net.test.util.TestWebServer;
+import org.chromium.ui.base.DeviceFormFactor;
 
 /** Integration tests for the Custom Tab post message support. */
 @RunWith(ChromeJUnit4ClassRunner.class)
@@ -123,21 +122,6 @@ public class CustomTabPostMessageTest {
     private void setCanUseHiddenTabForSession(SessionHolder sessionHolder, boolean useHiddenTab) {
         CustomTabsConnection.getInstance()
                 .setCanUseHiddenTabForSession(sessionHolder, useHiddenTab);
-    }
-
-    private static void ensureCompletedSpeculationForUrl(final String url) {
-        CriteriaHelper.pollUiThread(
-                () -> {
-                    Criteria.checkThat(
-                            "Tab was not created",
-                            CustomTabsConnection.getInstance().getSpeculationParamsForTesting(),
-                            Matchers.notNullValue());
-                },
-                LONG_TIMEOUT_MS,
-                CriteriaHelper.DEFAULT_POLLING_INTERVAL);
-        ChromeTabUtils.waitForTabPageLoaded(
-                CustomTabsConnection.getInstance().getSpeculationParamsForTesting().hiddenTab.tab,
-                url);
     }
 
     /**
@@ -293,6 +277,7 @@ public class CustomTabPostMessageTest {
     /** Tests the postMessage requests sent from the page is received on the client side. */
     @Test
     @SmallTest
+    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/591395502
     public void testPostMessageReceivedFromPage() throws Exception {
         final CallbackHelper messageChannelHelper = new CallbackHelper();
         final CallbackHelper onPostMessageHelper = new CallbackHelper();
@@ -444,7 +429,7 @@ public class CustomTabPostMessageTest {
 
         setCanUseHiddenTabForSession(sessionHolder, true);
         session.mayLaunchUrl(Uri.parse(url), null, null);
-        ensureCompletedSpeculationForUrl(url);
+        CustomTabsTestUtils.ensureCompletedSpeculationForUrl(url);
 
         if (requestTime == BEFORE_INTENT) {
             channelRequested =

@@ -194,7 +194,8 @@ class CONTENT_EXPORT RendererBlinkPlatformImpl : public BlinkPlatformImpl {
       bool fail_if_major_performance_caveat,
       blink::Platform::WebGLContextType context_type,
       const blink::WebURL& document_url,
-      blink::Platform::WebGLContextInfo* gl_info) override;
+      blink::Platform::WebGLContextInfo* gl_info,
+      blink::Platform::GraphicsContextThread context_thread) override;
   std::unique_ptr<blink::WebGraphicsContext3DProvider>
   CreateRasterGraphicsContextProvider(
       const blink::WebURL& document_url,
@@ -273,15 +274,12 @@ class CONTENT_EXPORT RendererBlinkPlatformImpl : public BlinkPlatformImpl {
   bool IsUserLevelMemoryPressureSignalEnabled() override;
 #endif  // BUILDFLAG(IS_ANDROID)
   void OnV8HeapLastResortGC() override;
+  bool ShouldReportDetailedMessageForSource(
+      const blink::WebString& source) override;
 
   // Tells this platform that the renderer is locked to a site (i.e., a scheme
   // plus eTLD+1, such as https://google.com), or to a more specific origin.
   void SetIsLockedToSite();
-
-  void set_webui_resource_to_code_cache_id_map(
-      const base::flat_map<GURL, int>& resource_map) {
-    webui_resource_to_code_cache_id_map_ = resource_map;
-  }
 
  private:
   bool CheckPreparsedJsCachingEnabled() const;
@@ -316,10 +314,6 @@ class CONTENT_EXPORT RendererBlinkPlatformImpl : public BlinkPlatformImpl {
   // [std::numeric_limits<int32_t>::max() + 1,
   // std::numeric_limits<uint32_t>::max()] range.
   uint32_t next_frame_sink_id_;
-
-  // Maps WebUI resource URLs to the resource ID of their associated bundled
-  // code cache.
-  base::flat_map<GURL, int> webui_resource_to_code_cache_id_map_;
 
   THREAD_CHECKER(main_thread_checker_);
 

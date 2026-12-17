@@ -2177,6 +2177,7 @@ data/accessibility/aria/aria-note-expected-auralinux.txt
 data/accessibility/aria/aria-note-expected-blink.txt
 data/accessibility/aria/aria-note-expected-mac.txt
 data/accessibility/aria/aria-note-expected-win.txt
+data/accessibility/aria/aria-note-new-class-feature-expected-android-external.txt
 data/accessibility/aria/aria-note.html
 data/accessibility/aria/aria-option-complex-children-expected-android-assist-data.txt
 data/accessibility/aria/aria-option-complex-children-expected-android-external.txt
@@ -2581,6 +2582,7 @@ data/accessibility/aria/aria-term-expected-auralinux.txt
 data/accessibility/aria/aria-term-expected-blink.txt
 data/accessibility/aria/aria-term-expected-mac.txt
 data/accessibility/aria/aria-term-expected-win.txt
+data/accessibility/aria/aria-term-new-class-feature-expected-android-external.txt
 data/accessibility/aria/aria-term.html
 data/accessibility/aria/aria-textbox-expected-android-assist-data.txt
 data/accessibility/aria/aria-textbox-expected-android-external.txt
@@ -3241,6 +3243,8 @@ data/accessibility/event/add-dialog-no-info-expected-mac.txt
 data/accessibility/event/add-dialog-no-info-expected-uia-win.txt
 data/accessibility/event/add-dialog-no-info-expected-win.txt
 data/accessibility/event/add-dialog-no-info.html
+data/accessibility/event/add-dialog-with-focus-expected-android.txt
+data/accessibility/event/add-dialog-with-focus.html
 data/accessibility/event/add-dialog.html
 data/accessibility/event/add-hidden-attribute-expected-android.txt
 data/accessibility/event/add-hidden-attribute-expected-auralinux.txt
@@ -3295,6 +3299,8 @@ data/accessibility/event/aria-checked-changed-expected-auralinux.txt
 data/accessibility/event/aria-checked-changed-expected-uia-win.txt
 data/accessibility/event/aria-checked-changed-expected-win.txt
 data/accessibility/event/aria-checked-changed.html
+data/accessibility/event/aria-combo-box-autocomplete-both-expected-android.txt
+data/accessibility/event/aria-combo-box-autocomplete-both.html
 data/accessibility/event/aria-combo-box-collapse-expected-android.txt
 data/accessibility/event/aria-combo-box-collapse-expected-auralinux.txt
 data/accessibility/event/aria-combo-box-collapse-expected-mac.txt
@@ -4808,6 +4814,7 @@ data/accessibility/html/dd-expected-fuchsia.txt
 data/accessibility/html/dd-expected-mac.txt
 data/accessibility/html/dd-expected-uia-win.txt
 data/accessibility/html/dd-expected-win.txt
+data/accessibility/html/dd-new-class-feature-expected-android-external.txt
 data/accessibility/html/dd.html
 data/accessibility/html/del-expected-android-assist-data.txt
 data/accessibility/html/del-expected-android-external.txt
@@ -4843,6 +4850,11 @@ data/accessibility/html/details-name-expected-uia-win.txt
 data/accessibility/html/details-name-expected-win.txt
 data/accessibility/html/details-name.html
 data/accessibility/html/details.html
+data/accessibility/html/dfn-and-abbr-expected-android-external.txt
+data/accessibility/html/dfn-and-abbr-expected-android.txt
+data/accessibility/html/dfn-and-abbr-expected-blink.txt
+data/accessibility/html/dfn-and-abbr-new-class-feature-expected-android-external.txt
+data/accessibility/html/dfn-and-abbr.html
 data/accessibility/html/dfn-expected-android-assist-data.txt
 data/accessibility/html/dfn-expected-android-external.txt
 data/accessibility/html/dfn-expected-android.txt
@@ -4852,6 +4864,7 @@ data/accessibility/html/dfn-expected-fuchsia.txt
 data/accessibility/html/dfn-expected-mac.txt
 data/accessibility/html/dfn-expected-uia-win.txt
 data/accessibility/html/dfn-expected-win.txt
+data/accessibility/html/dfn-new-class-feature-expected-android-external.txt
 data/accessibility/html/dfn.html
 data/accessibility/html/dialog-expected-android-assist-data.txt
 data/accessibility/html/dialog-expected-android-external.txt
@@ -4889,6 +4902,7 @@ data/accessibility/html/dl-expected-fuchsia.txt
 data/accessibility/html/dl-expected-mac.txt
 data/accessibility/html/dl-expected-uia-win.txt
 data/accessibility/html/dl-expected-win.txt
+data/accessibility/html/dl-new-class-feature-expected-android-external.txt
 data/accessibility/html/dl.html
 data/accessibility/html/dt-expected-android-assist-data.txt
 data/accessibility/html/dt-expected-android-external.txt
@@ -4899,6 +4913,7 @@ data/accessibility/html/dt-expected-fuchsia.txt
 data/accessibility/html/dt-expected-mac.txt
 data/accessibility/html/dt-expected-uia-win.txt
 data/accessibility/html/dt-expected-win.txt
+data/accessibility/html/dt-new-class-feature-expected-android-external.txt
 data/accessibility/html/dt.html
 data/accessibility/html/element-class-id-attr-expected-android-assist-data.txt
 data/accessibility/html/element-class-id-attr-expected-android-external.txt
@@ -5788,10 +5803,19 @@ data/accessibility/html/interactive-controls-with-labels-expected-mac.txt
 data/accessibility/html/interactive-controls-with-labels-expected-uia-win.txt
 data/accessibility/html/interactive-controls-with-labels-expected-win.txt
 data/accessibility/html/interactive-controls-with-labels.html
+data/accessibility/html/interest-for-expanded-expected-android-external.txt
+data/accessibility/html/interest-for-expanded-expected-android.txt
+data/accessibility/html/interest-for-expanded-expected-auralinux.txt
+data/accessibility/html/interest-for-expanded-expected-blink.txt
+data/accessibility/html/interest-for-expanded-expected-mac.txt
+data/accessibility/html/interest-for-expanded-expected-win.txt
+data/accessibility/html/interest-for-expanded.html
 data/accessibility/html/interest-for-expected-auralinux.txt
 data/accessibility/html/interest-for-expected-blink.txt
 data/accessibility/html/interest-for-expected-win.txt
 data/accessibility/html/interest-for.html
+data/accessibility/html/invoker-aria-expanded-expected-blink.txt
+data/accessibility/html/invoker-aria-expanded.html
 data/accessibility/html/isInteresting-expected-android-assist-data.txt
 data/accessibility/html/isInteresting-expected-android-external.txt
 data/accessibility/html/isInteresting-expected-android.txt
@@ -6158,6 +6182,12 @@ data/accessibility/html/next-and-previous-on-line-id-expected-blink.txt
 data/accessibility/html/next-and-previous-on-line-id.html
 data/accessibility/html/next-on-line-empty-list-item-expected-blink.txt
 data/accessibility/html/next-on-line-empty-list-item.html
+data/accessibility/html/no-source-video-author-name-expected-auralinux.txt
+data/accessibility/html/no-source-video-author-name-expected-blink.txt
+data/accessibility/html/no-source-video-author-name-expected-mac.txt
+data/accessibility/html/no-source-video-author-name-expected-uia-win.txt
+data/accessibility/html/no-source-video-author-name-expected-win.txt
+data/accessibility/html/no-source-video-author-name.html
 data/accessibility/html/no-source-video-expected-android.txt
 data/accessibility/html/no-source-video-expected-auralinux.txt
 data/accessibility/html/no-source-video-expected-blink.txt
@@ -8546,6 +8576,8 @@ data/indexeddb/dexie_leak_repro.html
 data/indexeddb/dexie_leak_repro.js
 data/indexeddb/disk_full_on_commit.html
 data/indexeddb/empty_blob.html
+data/indexeddb/external_objects_with_equivalent_keys.html
+data/indexeddb/external_objects_with_equivalent_keys.js
 data/indexeddb/fill_quota.html
 data/indexeddb/fill_up_5k.html
 data/indexeddb/force_close_event.html

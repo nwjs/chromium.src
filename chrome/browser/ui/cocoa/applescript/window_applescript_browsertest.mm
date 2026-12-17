@@ -11,6 +11,7 @@
 #import "chrome/browser/app_controller_mac.h"
 #import "chrome/browser/chrome_browser_application_mac.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/cocoa/applescript/apple_event_util.h"
 #import "chrome/browser/ui/cocoa/applescript/applescript_test_utils.h"
 #import "chrome/browser/ui/cocoa/applescript/constants_applescript.h"
 #import "chrome/browser/ui/cocoa/applescript/error_applescript.h"
@@ -36,13 +37,6 @@ IN_PROC_BROWSER_TEST_F(WindowAppleScriptTest, DefaultCreation) {
   EXPECT_NSEQ(AppleScript::kNormalWindowMode, mode);
 }
 
-// Create a window with a |NULL profile|.
-IN_PROC_BROWSER_TEST_F(WindowAppleScriptTest, CreationWithNoProfile) {
-  WindowAppleScript* window =
-      [[WindowAppleScript alloc] initWithProfile:nullptr];
-  EXPECT_FALSE(window);
-}
-
 // Create a window with a particular profile.
 IN_PROC_BROWSER_TEST_F(WindowAppleScriptTest, CreationWithProfile) {
   Profile* lastProfile = AppController.sharedController.lastProfile;
@@ -52,14 +46,7 @@ IN_PROC_BROWSER_TEST_F(WindowAppleScriptTest, CreationWithProfile) {
   EXPECT_TRUE(window.uniqueID);
 }
 
-// Create a window with no |Browser*|.
-IN_PROC_BROWSER_TEST_F(WindowAppleScriptTest, CreationWithNoBrowser) {
-  WindowAppleScript* window =
-      [[WindowAppleScript alloc] initWithBrowser:nullptr];
-  EXPECT_FALSE(window);
-}
-
-// Create a window with |Browser*| already present.
+// Create a window with `Browser*` already present.
 IN_PROC_BROWSER_TEST_F(WindowAppleScriptTest, CreationWithBrowser) {
   WindowAppleScript* window =
       [[WindowAppleScript alloc] initWithBrowser:browser()];
@@ -175,7 +162,8 @@ IN_PROC_BROWSER_TEST_F(WindowAppleScriptTest, ActiveTabViaIndex) {
   EXPECT_NSEQ(window.activeTab, tab2);
 
   // Switch to bogus tab, verify.
-  FakeScriptCommand* fake_script_command = [[FakeScriptCommand alloc] init];
+  NSScriptCommand* fake_script_command = [[NSScriptCommand alloc] init];
+  ScopedCurrentScriptCommand scoped_current_command(fake_script_command);
   window.activeTabIndex = @100;
   EXPECT_EQ(std::to_underlying(Error::kInvalidTab),
             fake_script_command.scriptErrorNumber);
@@ -204,10 +192,80 @@ IN_PROC_BROWSER_TEST_F(WindowAppleScriptTest, ActiveTabViaObject) {
   // Switch to bogus tab, verify.
   WindowAppleScript* window2 =
       [[WindowAppleScript alloc] initWithBrowser:CreateBrowser(GetProfile())];
-  FakeScriptCommand* fake_script_command = [[FakeScriptCommand alloc] init];
+  NSScriptCommand* fake_script_command = [[NSScriptCommand alloc] init];
+  ScopedCurrentScriptCommand scoped_current_command(fake_script_command);
   window.activeTab = window2.tabs[0];
   EXPECT_EQ(std::to_underlying(Error::kInvalidTab),
             fake_script_command.scriptErrorNumber);
+}
+
+// Verify that InsertWindowAtIndex() works as expected.
+IN_PROC_BROWSER_TEST_F(WindowAppleScriptTest, InsertWindowAtIndex) {
+  ASSERT_TRUE(EnsureAppleScriptSuiteLoaded());
+
+  // The existing window will be in the rear, so call it "2".
+  WindowAppleScript* window2 =
+      [[WindowAppleScript alloc] initWithBrowser:browser()];
+  // A window will be in the front, so call it "1".
+  WindowAppleScript* window1 =
+      [[WindowAppleScript alloc] initWithBrowser:CreateBrowser(GetProfile())];
+
+  NSArray<WindowAppleScript*>* windows = GetWindows();
+  ASSERT_EQ(2u, windows.count);
+  EXPECT_NSEQ(window1, windows[0]);
+  EXPECT_NSEQ(window2, windows[1]);
+
+  // When running a script such as `make new window at end`, the
+  // NSCreateCommand looks like:
+  //
+  // Standard Suite.make
+  //  Direct Parameter: (null)
+  //  Receivers: (null)
+  //  Arguments: {
+  //    Location = "<NSPositionalSpecifier: at the end of (null)>";
+  //    ObjectClass = 1668770158;  /* 'cwin' aka cWindow */
+  //  }
+  //
+  // Create such a command.
+
+  NSScriptSuiteRegistry* registry =
+      NSScriptSuiteRegistry.sharedScriptSuiteRegistry;
+  NSScriptCommandDescription* command_desc =
+      [registry commandDescriptionWithAppleEventClass:kAECoreSuite
+                                    andAppleEventCode:kAECreateElement];
+  NSScriptCommand* command = [command_desc createCommandInstance];
+
+  // Passing `nil` (via a typed local to avoid -Wnonnull) creates an
+  // `<NSPositionalSpecifier: at the end of (null)>` targeting the top-level
+  // application object. Avoid calling `objectSpecifierWithDescriptor:` on
+  // `nullDescriptor`, which fails coercion and sets an error on
+  // NSScriptExecutionContext that aborts specifier evaluation.
+  NSScriptObjectSpecifier* nil_specifier = nil;
+  NSPositionalSpecifier* end_specifier =
+      [[NSPositionalSpecifier alloc] initWithPosition:NSPositionEnd
+                                      objectSpecifier:nil_specifier];
+
+  command.arguments = @{
+    @"Location" : end_specifier,
+    @"ObjectClass" : @(cWindow),
+  };
+
+  NSScriptObjectSpecifier* windowA_specifier;
+  {
+    ScopedCurrentScriptCommand scoped_current_command(command);
+    windowA_specifier = [command executeCommand];
+  }
+  ASSERT_EQ(0, command.scriptErrorNumber);
+  ASSERT_TRUE(
+      [windowA_specifier isKindOfClass:[NSScriptObjectSpecifier class]]);
+  WindowAppleScript* windowA = [windowA_specifier objectsByEvaluatingSpecifier];
+  EXPECT_TRUE([windowA isKindOfClass:[WindowAppleScript class]]);
+
+  windows = GetWindows();
+  ASSERT_EQ(3u, windows.count);
+  EXPECT_NSEQ(window1, windows[0]);
+  EXPECT_NSEQ(window2, windows[1]);
+  EXPECT_NSEQ(windowA, windows[2]);
 }
 
 }  // namespace

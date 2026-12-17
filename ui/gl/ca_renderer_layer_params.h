@@ -7,9 +7,11 @@
 
 #include <array>
 #include <optional>
+#include <variant>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
+#include "third_party/abseil-cpp/absl/container/inlined_vector.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/gfx/color_space.h"
 #include "ui/gfx/geometry/point.h"
@@ -32,19 +34,33 @@ enum CALayerEdge : uint32_t {
   kLayerEdgeTop = 0x8,
 };
 
-// A single CoreAnimation hardware-accelerated CSS backdrop-filter operation.
-// Requires `CARendererLayerParams::opacity == 1.0f` because sibling backdrop
-// and content CALayers do not form an isolated group for non-unit opacity.
-struct GL_EXPORT CABackdropFilter {
-  friend bool operator==(const CABackdropFilter&,
-                         const CABackdropFilter&) = default;
-
+struct GL_EXPORT CABackdropBlurFilter {
   // Blur radius in RenderPass local space (scaled by `filters_scale`, before
   // `CARendererLayerParams::transform` is applied by TransformLayer).
   float blur_radius = 0.0f;
-  // Optional 4x5 row-major color matrix matching CAColorMatrix.
-  std::optional<std::array<float, 20>> color_matrix;
+
+  friend bool operator==(const CABackdropBlurFilter&,
+                         const CABackdropBlurFilter&) = default;
 };
+
+struct GL_EXPORT CABackdropColorFilter {
+  // Optional 4x5 row-major color matrix matching CAColorMatrix.
+  std::array<float, 20> color_matrix;
+
+  friend bool operator==(const CABackdropColorFilter&,
+                         const CABackdropColorFilter&) = default;
+};
+
+// A single CoreAnimation hardware-accelerated CSS backdrop-filter operation.
+// Requires `CARendererLayerParams::opacity == 1.0f` because sibling backdrop
+// and content CALayers do not form an isolated group for non-unit opacity.
+using CABackdropFilter =
+    std::variant<CABackdropBlurFilter, CABackdropColorFilter>;
+
+// Because we expect at most two filter specifications (blur + color transform)
+// avoid heap allocations by using an inlined vector with low capacity. This
+// does result in slightly higher memory consumption and a few extra copies.
+using CABackdropFilters = absl::InlinedVector<CABackdropFilter, 2>;
 
 struct GL_EXPORT CARendererLayerParams {
   CARendererLayerParams(
@@ -64,8 +80,9 @@ struct GL_EXPORT CARendererLayerParams {
       const gfx::HDRMetadata& hdr_metadata,
       gfx::ProtectedVideoType protected_video_type,
       bool is_render_pass_draw_quad,
-      std::vector<CABackdropFilter> backdrop_filters = {},
-      std::optional<gfx::RRectF> backdrop_filter_bounds = std::nullopt);
+      const CABackdropFilters& backdrop_filters = {},
+      std::optional<gfx::RRectF> backdrop_filter_bounds = std::nullopt,
+      std::optional<gfx::RectF> backdrop_filter_clip = std::nullopt);
   CARendererLayerParams(const CARendererLayerParams& other);
   ~CARendererLayerParams();
 
@@ -85,10 +102,11 @@ struct GL_EXPORT CARendererLayerParams {
   gfx::HDRMetadata hdr_metadata;
   gfx::ProtectedVideoType protected_video_type;
   bool is_render_pass_draw_quad;
-  std::vector<CABackdropFilter> backdrop_filters;
+  CABackdropFilters backdrop_filters;
   // Clip bounds in RenderPass local space. Must be representable via native
   // CALayer cornerRadius + maskedCorners. If std::nullopt, defaults to `rect`.
   std::optional<gfx::RRectF> backdrop_filter_bounds;
+  std::optional<gfx::RectF> backdrop_filter_clip;
 };
 
 }  // namespace ui

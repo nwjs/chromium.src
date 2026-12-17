@@ -18,7 +18,6 @@
 #import "components/omnibox/browser/aim_eligibility_service.h"
 #import "ios/chrome/browser/aim/model/ios_chrome_aim_eligibility_service_factory.h"
 #import "ios/chrome/browser/composebox/coordinator/composebox_input_state_manager.h"
-#import "ios/chrome/browser/composebox/coordinator/composebox_mode_holder.h"
 #import "ios/chrome/browser/composebox/menu/coordinator/composebox_menu_mediator.h"
 #import "ios/chrome/browser/composebox/menu/ui/composebox_menu_context_menu_builder.h"
 #import "ios/chrome/browser/composebox/menu/ui/composebox_menu_shared_tabs_view_controller.h"
@@ -150,8 +149,6 @@ CGFloat const kSheetPresentationCornerRadius = 38.0f;
           _sessionHandle->GetMetricsRecorder();
     }
 
-    ComposeboxModeHolder* modeHolder = [[ComposeboxModeHolder alloc] init];
-
     AimEligibilityService* aimEligibilityService =
         IOSChromeAimEligibilityServiceFactory::GetForProfile(profile);
 
@@ -163,7 +160,6 @@ CGFloat const kSheetPresentationCornerRadius = 38.0f;
 
     _stateManager = [[ComposeboxInputStateManager alloc]
          initWithWebStateList:self.browser->GetWebStateList()
-                   modeHolder:modeHolder
                   prefService:profile->GetPrefs()
         aimEligibilityService:aimEligibilityService
               identityManager:identityManager
@@ -248,13 +244,13 @@ CGFloat const kSheetPresentationCornerRadius = 38.0f;
 #pragma mark - ComposeboxMenuMediatorDelegate
 
 - (void)composeboxMenuMediator:(ComposeboxMenuMediator*)mediator
-                    didTapTool:(ComposeboxMode)toolMode {
+                didTapToolMode:(omnibox::ToolMode)toolMode {
   _successfulActionPerformed = YES;
 
   __weak __typeof(self) weakSelf = self;
   if (_isStandaloneMenu) {
     [_metricsRecorder recordToolSelected:toolMode];
-    if (toolMode == ComposeboxMode::kAIM) {
+    if (toolMode == omnibox::ToolMode::TOOL_MODE_AIM) {
       [_metricsRecorder
           recordAiModeActivationSource:AiModeActivationSource::kToolMenu];
     }
@@ -271,7 +267,7 @@ CGFloat const kSheetPresentationCornerRadius = 38.0f;
     }];
   } else {
     [self.inputPlateDelegate composeboxMenuCoordinator:self
-                                            didTapTool:toolMode];
+                                        didTapToolMode:toolMode];
     [self dismissUIWithCompletion:^{
       [weakSelf requestMenuDismissal];
     }];
@@ -288,7 +284,7 @@ CGFloat const kSheetPresentationCornerRadius = 38.0f;
     ComposeboxFocusParams* focusParams = [[ComposeboxFocusParams alloc]
         initWithEntrypoint:_entrypoint
                      query:nil
-                  toolMode:ComposeboxMode::kRegularSearch
+                  toolMode:omnibox::ToolMode::TOOL_MODE_UNSPECIFIED
                  modelMode:model
             attachmentList:nil];
     [self dismissUIWithCompletion:^{
@@ -310,7 +306,7 @@ CGFloat const kSheetPresentationCornerRadius = 38.0f;
     ComposeboxFocusParams* focusParams = [[ComposeboxFocusParams alloc]
         initWithEntrypoint:_entrypoint
                      query:nil
-                  toolMode:ComposeboxMode::kRegularSearch
+                  toolMode:omnibox::ToolMode::TOOL_MODE_UNSPECIFIED
                  modelMode:omnibox::ModelMode::MODEL_MODE_UNSPECIFIED
             attachmentList:attachments];
     [self dismissUIWithCompletion:^{

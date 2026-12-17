@@ -20,11 +20,11 @@ namespace {
 // The width of the side panel.
 const CGFloat kSidePanelWidth = 375.0;
 
-// The ammount padding from the side panel to the selection UI.
+// The amount padding from the side panel to the selection UI.
 const CGFloat kSidePanelSelectionPadding = 24.0;
 
 // The duration of the side panel appear and dissapear animations.
-const CGFloat kSidePannelAnimationDuration = 0.4;
+const CGFloat kSidePanelAnimationDuration = 0.4;
 
 // The corner radius of the selection UI when presented in the side panel
 // presentation.
@@ -203,6 +203,7 @@ const CGFloat kSelectionUICornerRadius = 13.0;
 - (void)presentViewControllerInSidePanel:(UIViewController*)viewController
                                 animated:(BOOL)animated
                               completion:(ProceduralBlock)completion {
+  [self removeSidePanelIfPresent];
   _sidePanel = [[LensOverlayPanel alloc] initWithContent:viewController
                                             insetContent:YES];
   _sidePanel.view.translatesAutoresizingMaskIntoConstraints = NO;
@@ -226,6 +227,10 @@ const CGFloat kSelectionUICornerRadius = 13.0;
     self.sidePanelOpen = YES;
     self.selectionViewController.view.layer.cornerRadius =
         kSelectionUICornerRadius;
+    [self.selectionViewController
+        zoomImageToCenter:UIEdgeInsetsMake(0, kSidePanelSelectionPadding, 0,
+                                           kSidePanelSelectionPadding)];
+    [self.view layoutIfNeeded];
     if (completion) {
       completion();
     }
@@ -233,7 +238,7 @@ const CGFloat kSelectionUICornerRadius = 13.0;
   }
 
   [self.view layoutIfNeeded];
-  [UIView animateWithDuration:kSidePannelAnimationDuration
+  [UIView animateWithDuration:kSidePanelAnimationDuration
       delay:0
       options:UIViewAnimationCurveEaseInOut
       animations:^{
@@ -271,7 +276,7 @@ const CGFloat kSelectionUICornerRadius = 13.0;
     return;
   }
 
-  [UIView animateWithDuration:kSidePannelAnimationDuration
+  [UIView animateWithDuration:kSidePanelAnimationDuration
       delay:0
       options:UIViewAnimationCurveEaseInOut
       animations:^{
@@ -306,9 +311,7 @@ const CGFloat kSelectionUICornerRadius = 13.0;
   [self.selectionViewController setOcclusionInsets:UIEdgeInsetsZero
                                         reposition:YES
                                           animated:animated];
-  [_sidePanel removeFromParentViewController];
-  [_sidePanel.view removeFromSuperview];
-  _sidePanel = nil;
+  [self removeSidePanelIfPresent];
 }
 
 // Called after the side panel gets dismissed.
@@ -365,11 +368,19 @@ const CGFloat kSelectionUICornerRadius = 13.0;
 }
 
 #pragma mark - Private
+
+// Removes the side panel.
+- (void)removeSidePanelIfPresent {
+  [_sidePanel removeFromParentViewController];
+  [_sidePanel.view removeFromSuperview];
+  _sidePanel = nil;
+}
+
 - (CACornerMask)selectionUICornerMask {
   if (base::i18n::IsRTL()) {
-    return kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner;
+    return kCALayerMinXMinYCorner;
   } else {
-    return kCALayerMaxXMinYCorner | kCALayerMaxXMaxYCorner;
+    return kCALayerMaxXMinYCorner;
   }
 }
 

@@ -67,6 +67,7 @@
 #include "third_party/blink/renderer/core/fileapi/file_list.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+#include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/html/forms/color_chooser.h"
 #include "third_party/blink/renderer/core/html/forms/date_time_chooser.h"
 #include "third_party/blink/renderer/core/html/forms/email_input_type.h"
@@ -145,29 +146,11 @@ class ListAttributeTargetObserver : public IdTargetObserver {
   Member<HTMLInputElement> element_;
 };
 
-const int kDefaultSize = 20;
-
 HTMLInputElement::HTMLInputElement(Document& document,
                                    const CreateElementFlags flags)
     : TextControlElement(html_names::kInputTag, document),
       LazyActiveScriptWrappable<HTMLInputElement>({}),
-      size_(kDefaultSize),
-      has_dirty_value_(false),
-      is_checked_(false),
-      dirty_checkedness_(false),
-      is_indeterminate_(false),
-      is_activated_submit_(false),
-      autocomplete_(kUninitialized),
-      has_non_empty_list_(false),
-      state_restored_(false),
       parsing_in_progress_(flags.IsCreatedByParser()),
-      can_receive_dropped_files_(false),
-      should_reveal_password_(false),
-      needs_to_update_view_value_(true),
-      is_placeholder_visible_(false),
-      has_been_password_field_(false),
-      is_shadow_tree_creation_scheduled_(false),
-      scheduled_shadow_tree_creation_index_hint_(0),
       // |input_type_| is lazily created when constructed by the parser to avoid
       // constructing unnecessarily a text InputType and its shadow subtree,
       // just to destroy them when the |type| attribute gets set by the parser
@@ -488,6 +471,8 @@ void HTMLInputElement::UpdateType(const AtomicString& type_attribute_value) {
   ValueMode old_value_mode = input_type_->GetValueMode();
   bool did_respect_height_and_width =
       input_type_->ShouldRespectHeightAndWidthAttributes();
+  bool did_respect_hspace_vspace_and_border =
+      input_type_->ShouldRespectHspaceVspaceAndBorderAttributes();
   bool could_be_successful_submit_button = CanBeSuccessfulSubmitButton();
 
   input_type_view_->ClosePopupView();
@@ -642,6 +627,15 @@ void HTMLInputElement::UpdateType(const AtomicString& type_attribute_value) {
           html_names::kAlignAttr, align->Value(), align->Value(),
           AttributeModificationReason::kDirectly));
     }
+  }
+
+  if (did_respect_hspace_vspace_and_border !=
+          input_type_->ShouldRespectHspaceVspaceAndBorderAttributes() &&
+      RuntimeEnabledFeatures::HTMLInputHspaceVspaceImageOnlyEnabled()) {
+    EnsureUniqueElementData().SetPresentationAttributeStyleIsDirty(true);
+    SetNeedsStyleRecalc(
+        kLocalStyleChange,
+        StyleChangeReasonForTracing::FromAttribute(html_names::kTypeAttr));
   }
 
   // UA Shadow tree was recreated. We need to set selection again. We do it
@@ -845,12 +839,11 @@ void HTMLInputElement::AccessKeyAction(
 
 bool HTMLInputElement::IsPresentationAttribute(
     const QualifiedName& name) const {
-  // FIXME: Remove type check.
   if (name == html_names::kVspaceAttr || name == html_names::kHspaceAttr ||
       name == html_names::kAlignAttr || name == html_names::kWidthAttr ||
       name == html_names::kHeightAttr ||
       (name == html_names::kBorderAttr &&
-       FormControlType() == FormControlType::kInputImage)) {
+       input_type_->ShouldRespectHspaceVspaceAndBorderAttributes())) {
     return true;
   }
   return TextControlElement::IsPresentationAttribute(name);
@@ -861,11 +854,17 @@ void HTMLInputElement::CollectStyleForPresentationAttribute(
     const AtomicString& value,
     HeapVector<CSSPropertyValue, 8>& style) {
   if (name == html_names::kVspaceAttr) {
-    AddHTMLLengthToStyle(style, CSSPropertyID::kMarginTop, value);
-    AddHTMLLengthToStyle(style, CSSPropertyID::kMarginBottom, value);
+    if (input_type_->ShouldRespectHspaceVspaceAndBorderAttributes() ||
+        !RuntimeEnabledFeatures::HTMLInputHspaceVspaceImageOnlyEnabled()) {
+      AddHTMLLengthToStyle(style, CSSPropertyID::kMarginTop, value);
+      AddHTMLLengthToStyle(style, CSSPropertyID::kMarginBottom, value);
+    }
   } else if (name == html_names::kHspaceAttr) {
-    AddHTMLLengthToStyle(style, CSSPropertyID::kMarginLeft, value);
-    AddHTMLLengthToStyle(style, CSSPropertyID::kMarginRight, value);
+    if (input_type_->ShouldRespectHspaceVspaceAndBorderAttributes() ||
+        !RuntimeEnabledFeatures::HTMLInputHspaceVspaceImageOnlyEnabled()) {
+      AddHTMLLengthToStyle(style, CSSPropertyID::kMarginLeft, value);
+      AddHTMLLengthToStyle(style, CSSPropertyID::kMarginRight, value);
+    }
   } else if (name == html_names::kAlignAttr) {
     if (input_type_->ShouldRespectAlignAttribute())
       ApplyAlignmentAttributeToStyle(value, style);
@@ -883,10 +882,10 @@ void HTMLInputElement::CollectStyleForPresentationAttribute(
       if (width)
         ApplyAspectRatioToStyle(width, value, style);
     }
-  } else if (name == html_names::kBorderAttr &&
-             FormControlType() ==
-                 FormControlType::kInputImage) {  // FIXME: Remove type check.
-    ApplyBorderAttributeToStyle(value, style);
+  } else if (name == html_names::kBorderAttr) {
+    if (input_type_->ShouldRespectHspaceVspaceAndBorderAttributes()) {
+      ApplyBorderAttributeToStyle(value, style);
+    }
   } else {
     TextControlElement::CollectStyleForPresentationAttribute(name, value,
                                                              style);
@@ -959,6 +958,22 @@ void HTMLInputElement::ParseAttribute(
       dirty_checkedness_ = false;
     }
     PseudoStateChanged(CSSSelector::kPseudoDefault);
+  } else if (name == html_names::kDefaultindeterminateAttr &&
+             RuntimeEnabledFeatures::
+                 InputDefaultIndeterminateAttributeEnabled()) {
+    UseCounter::CountWebDXFeature(
+        GetDocument(), WebDXFeature::kDRAFT_InputCheckboxDefaultIndeterminate);
+    if (!dirty_indeterminateness_) {
+      setIndeterminate(!value.IsNull());
+      dirty_indeterminateness_ = false;
+    }
+  } else if (RuntimeEnabledFeatures::HTMLSwitchAttributeEnabled() &&
+             FormControlType() == FormControlType::kInputCheckbox &&
+             name == html_names::kSwitchAttr) {
+    if (params.reason != AttributeModificationReason::kByParser &&
+        params.old_value.IsNull() != value.IsNull()) {
+      input_type_view_->RebuildShadowSubtree();
+    }
   } else if (name == html_names::kMaxlengthAttr) {
     SetNeedsValidityCheck();
   } else if (name == html_names::kMinlengthAttr) {
@@ -1132,6 +1147,14 @@ void HTMLInputElement::ResetImpl() {
   }
   SetChecked(FastHasAttribute(html_names::kCheckedAttr));
   dirty_checkedness_ = false;
+  if (FormControlType() == FormControlType::kInputCheckbox && indeterminate()) {
+    UseCounter::Count(GetDocument(),
+                      WebFeature::kHTMLInputElementResetIndeterminateCheckbox);
+  }
+  if (RuntimeEnabledFeatures::InputDefaultIndeterminateAttributeEnabled()) {
+    setIndeterminate(FastHasAttribute(html_names::kDefaultindeterminateAttr));
+    dirty_indeterminateness_ = false;
+  }
   HTMLFormControlElementWithState::ResetImpl();
 }
 
@@ -1249,6 +1272,9 @@ void HTMLInputElement::SetChecked(bool now_checked,
 }
 
 void HTMLInputElement::setIndeterminate(bool new_value) {
+  if (RuntimeEnabledFeatures::InputDefaultIndeterminateAttributeEnabled()) {
+    dirty_indeterminateness_ = true;
+  }
   if (indeterminate() == new_value)
     return;
 
@@ -1279,6 +1305,9 @@ void HTMLInputElement::CloneNonAttributePropertiesFrom(const Element& source,
   SetChecked(source_element.is_checked_);
   dirty_checkedness_ = source_element.dirty_checkedness_;
   is_indeterminate_ = source_element.is_indeterminate_;
+  if (RuntimeEnabledFeatures::InputDefaultIndeterminateAttributeEnabled()) {
+    dirty_indeterminateness_ = source_element.dirty_indeterminateness_;
+  }
   input_type_->CopyNonAttributeProperties(source_element);
 
   TextControlElement::CloneNonAttributePropertiesFrom(source, data);
@@ -1356,12 +1385,21 @@ void HTMLInputElement::DidChangeIsInCanvasSubtree(
     CanvasSubtreePropagation propagation_behavior) {
   TextControlElement::DidChangeIsInCanvasSubtree(propagation_behavior);
   // Hide suggested values when under canvas, to prevent leaking this
-  // information to javascript. Skip when there is nothing to hide:
-  // SetSuggestedValue() always rebuilds the view, which can move focus and run
-  // script during slot assignment recalc (crbug.com/574469802).
+  // information to javascript. SetSuggestedValue() always rebuilds the view,
+  // which can mutate the DOM, move focus, and run script, and this can be
+  // called during slot assignment recalc (crbug.com/574469802). So the value
+  // is cleared later in the document lifecycle, before paint.
   if (IsInCanvasSubtree() && !SuggestedValue().IsNull()) {
-    SetSuggestedValue(String());
+    ScheduleClearSuggestedValueForCanvas();
   }
+}
+
+bool HTMLInputElement::ClearSuggestedValueForCanvas() {
+  if (SuggestedValue().IsNull()) {
+    return false;
+  }
+  SetSuggestedValue(String());
+  return true;
 }
 
 void HTMLInputElement::SetInnerEditorValue(const String& value) {
@@ -1403,9 +1441,7 @@ void HTMLInputElement::SetValue(const String& value,
   if (!input_type_->CanSetValue(value))
     return;
 
-  const bool had_suggested_value =
-      RuntimeEnabledFeatures::FindIgnoreSuggestionFixEnabled() &&
-      !SuggestedValue().empty();
+  const bool had_suggested_value = !SuggestedValue().empty();
   // Clear the suggested value. Use the base class version to not trigger a view
   // update.
   TextControlElement::SetSuggestedValue(String());
@@ -2614,7 +2650,7 @@ void HTMLInputElement::ChildrenChanged(const ChildrenChange& change) {
       HasChildren()) {
     EnsureUserAgentShadowRoot();
   }
-  ContainerNode::ChildrenChanged(change);
+  TextControlElement::ChildrenChanged(change);
 }
 
 LayoutBox* HTMLInputElement::GetLayoutBoxForScrolling() const {

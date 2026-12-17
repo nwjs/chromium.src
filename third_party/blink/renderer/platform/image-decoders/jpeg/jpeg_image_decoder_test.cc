@@ -11,7 +11,7 @@
 #include <memory>
 #include <string>
 
-#include "base/compiler_specific.h"
+#include "base/containers/heap_array.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
@@ -32,6 +32,7 @@
 #include "third_party/blink/renderer/platform/image-decoders/segment_reader.h"
 #include "third_party/blink/renderer/platform/wtf/shared_buffer.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+#include "third_party/skia/experimental/rust_jpeg/decoder/SkJpegRustDecoder.h"
 #include "third_party/skia/include/core/SkData.h"
 #include "third_party/skia/include/private/SkJpegMetadataDecoder.h"
 
@@ -48,12 +49,15 @@ namespace {
 
 class SnapshotCountingReader final : public SegmentReader {
  public:
-  explicit SnapshotCountingReader(scoped_refptr<SegmentReader> reader)
-      : reader_(std::move(reader)) {}
+  explicit SnapshotCountingReader(
+      scoped_refptr<SegmentReader> reader,
+      size_t max_segment_size = std::numeric_limits<size_t>::max())
+      : reader_(std::move(reader)), max_segment_size_(max_segment_size) {}
 
   size_t size() const override { return reader_->size(); }
   base::span<const uint8_t> GetSomeData(size_t position) const override {
-    return reader_->GetSomeData(position);
+    auto data = reader_->GetSomeData(position);
+    return data.first(std::min(data.size(), max_segment_size_));
   }
   sk_sp<const SkData> GetAsSkData() const override {
     ++snapshot_count_;
@@ -64,8 +68,28 @@ class SnapshotCountingReader final : public SegmentReader {
  private:
   ~SnapshotCountingReader() override = default;
   const scoped_refptr<SegmentReader> reader_;
+  const size_t max_segment_size_;
   mutable unsigned snapshot_count_ = 0;
 };
+
+struct LosslessTestCase {
+  const char* path;
+  wtf_size_t components;
+};
+
+constexpr std::array<LosslessTestCase, 6> kLosslessTestCases = {{
+    {"/images/jpeg-suite/lossless_huffman/32x32x8_grayscale.jpg", 1},
+    {"/images/jpeg-suite/lossless_huffman/32x32x8_grayscale_predictor1.jpg", 1},
+    {"/images/jpeg-suite/lossless_huffman/32x32x8_grayscale_predictor7.jpg", 1},
+    {"/images/jpeg-suite/lossless_huffman/32x32x8_ycbcr_interleaved.jpg", 3},
+    {"/images/jpeg-suite/lossless_arithmetic/32x32x8_grayscale.jpg", 1},
+    {"/images/jpeg-suite/lossless_arithmetic/32x32x8_ycbcr_interleaved.jpg", 3},
+}};
+
+constexpr std::array<const char*, 5> kHuffmanRecoveryFiles = {
+    "huffman-invalid-dc.jpg", "huffman-invalid-ac.jpg",
+    "huffman-premature-eoi-444.jpg", "huffman-empty-restart.jpg",
+    "huffman-short-restart.jpg"};
 
 std::unique_ptr<JPEGImageDecoder> CreateJPEGDecoder(
     wtf_size_t max_decoded_bytes,
@@ -114,6 +138,7 @@ enum class JPEGExpectedDifference {
   kNone,
   kSizeAvailability,
   kLibjpegTurboDecodeFailure,
+  kRustDecodeSuccess,
 };
 
 struct JPEGComparisonTestCase {
@@ -172,6 +197,14 @@ JPEGComparisonTestCase ArithmeticDecodeDifference(const char* path) {
       "decodes this image.");
 }
 
+JPEGComparisonTestCase LosslessDecodeSuccess(const char* path) {
+  return JPEGComparisonTestCase{
+      path, JPEGExpectedDifference::kRustDecodeSuccess, 0, 0,
+      "Native Blink rejects lossless component-to-RGB conversion and its "
+      "libjpeg-turbo build omits arithmetic decoding. Rust must decode the "
+      "image successfully."};
+}
+
 int ChannelDelta(uint8_t a, uint8_t b) {
   return std::abs(static_cast<int>(a) - static_cast<int>(b));
 }
@@ -225,17 +258,15 @@ void ReadYUV(ImageDecoder* decoder,
   size_t planes_data_size = row_bytes[0] * y_size.height() +
                             row_bytes[1] * u_size.height() +
                             row_bytes[2] * v_size.height();
-  auto planes_data = std::make_unique<char[]>(planes_data_size);
+  auto planes_data = base::HeapArray<char>::WithSize(planes_data_size);
 
   void* planes[3];
-  planes[0] = planes_data.get();
-  planes[1] = UNSAFE_TODO(static_cast<char*>(planes[0]) +
-                          row_bytes[0] * y_size.height());
-  planes[2] = UNSAFE_TODO(static_cast<char*>(planes[1]) +
-                          row_bytes[1] * u_size.height());
+  planes[0] = planes_data.data();
+  planes[1] = planes_data.subspan(row_bytes[0] * y_size.height()).data();
+  planes[2] = planes_data.last(row_bytes[2] * v_size.height()).data();
 
   decoder->SetImagePlanes(
-      std::make_unique<ImagePlanes>(planes, row_bytes, kGray_8_SkColorType));
+      std::make_unique<ImagePlanes>(planes, row_bytes, kR8_unorm_SkColorType));
 
   decoder->DecodeToYUV();
 
@@ -556,6 +587,292 @@ TEST(JPEGImageDecoderTest, RustMemoryBoundByteByByteBaselineAndProgressive) {
   }
 }
 
+TEST(JPEGImageDecoderTest, LosslessExactSamples) {
+  // CC0 raw 32x32 grayscale samples, independently decoded with libjpeg-turbo.
+  // https://github.com/etemesi254/zune-image/pull/516
+  // Upstream revision: ba66f0396fff6e68181ace64f4e8c5a901254002
+  const Vector<char> grayscale =
+      ReadFile(kDecodersTestingDir, "lossless-grayscale.gray");
+  ASSERT_EQ(grayscale.size(), 32u * 32u);
+  // RGB is PR516's explicit fixed-point conversion of independently verified
+  // component samples, not libjpeg-turbo's rejected lossless RGB output.
+  const Vector<char> rgb = ReadFile(kDecodersTestingDir, "lossless-ycbcr.rgb");
+  ASSERT_EQ(rgb.size(), 32u * 32u * 3u);
+
+  for (const auto& test_case : kLosslessTestCases) {
+    SCOPED_TRACE(test_case.path);
+    const Vector<char>& expected = test_case.components == 1 ? grayscale : rgb;
+    auto data = ReadFileToSharedBuffer(test_case.path);
+    ASSERT_TRUE(data);
+    for (bool use_rust : {false, true}) {
+      SCOPED_TRACE(use_rust);
+      base::test::ScopedFeatureList features;
+      features.InitWithFeatureState(skia::kRustyJpegFeature, use_rust);
+      for (bool use_factory : {false, true}) {
+        SCOPED_TRACE(use_factory);
+        auto decoder = use_factory ? CreateFactoryJPEGDecoder()
+                       : use_rust  ? CreateRustJPEGDecoder()
+                                   : CreateCppJPEGDecoder();
+        decoder->SetData(data.get(), true);
+        if (!use_rust) {
+          ImageFrame* frame = decoder->DecodeFrameBufferAtIndex(0);
+          EXPECT_TRUE(decoder->Failed());
+          EXPECT_FALSE(frame &&
+                       frame->GetStatus() == ImageFrame::kFrameComplete);
+          continue;
+        }
+        ASSERT_TRUE(decoder->IsSizeAvailable());
+        EXPECT_EQ(decoder->Size(), gfx::Size(32, 32));
+        ImageFrame* frame = decoder->DecodeFrameBufferAtIndex(0);
+        ASSERT_TRUE(frame);
+        ASSERT_EQ(frame->GetStatus(), ImageFrame::kFrameComplete);
+        ASSERT_FALSE(decoder->Failed());
+        EXPECT_EQ(decoder->DecodedSize(), gfx::Size(32, 32));
+        ASSERT_EQ(frame->Bitmap().dimensions(), SkISize::Make(32, 32));
+        EXPECT_FALSE(decoder->CanDecodeToYUV());
+        for (int y = 0; y < 32; ++y) {
+          for (int x = 0; x < 32; ++x) {
+            const wtf_size_t offset = (y * 32 + x) * test_case.components;
+            const uint8_t red = static_cast<uint8_t>(expected[offset]);
+            const uint8_t green =
+                test_case.components == 1
+                    ? red
+                    : static_cast<uint8_t>(expected[offset + 1]);
+            const uint8_t blue =
+                test_case.components == 1
+                    ? red
+                    : static_cast<uint8_t>(expected[offset + 2]);
+            EXPECT_EQ(frame->Bitmap().getColor(x, y),
+                      SkColorSetARGB(255, red, green, blue))
+                << "pixel " << x << ", " << y;
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(JPEGImageDecoderTest, RustLosslessRGBExactSamples) {
+  // PR516's independently verified components, reinterpreted as RGB by APP14.
+  // https://github.com/etemesi254/zune-image/pull/516
+  // Upstream revision: f7d10ff8e5e80dd23b2d43f14f49b21a3982bd17
+  const Vector<char> expected =
+      ReadFile(kDecodersTestingDir, "lossless-rgb.rgb");
+  ASSERT_EQ(expected.size(), 32u * 32u * 3u);
+  constexpr uint8_t kAdobeRgb[] = {0xff, 0xee, 0,   14, 'A', 'd', 'o', 'b',
+                                   'e',  0,    100, 0,  0,   0,   0,   0};
+  base::test::ScopedFeatureList features(skia::kRustyJpegFeature);
+  for (const char* path : {
+           "/images/jpeg-suite/lossless_huffman/32x32x8_ycbcr_interleaved.jpg",
+           "/images/jpeg-suite/lossless_arithmetic/"
+           "32x32x8_ycbcr_interleaved.jpg",
+       }) {
+    SCOPED_TRACE(path);
+    auto original = ReadFileToSharedBuffer(path);
+    ASSERT_TRUE(original);
+    const Vector<char> bytes = original->CopyAs<Vector<char>>();
+    auto data = SharedBuffer::Create(base::span(bytes).first<2>());
+    data->Append(base::as_chars(base::span(kAdobeRgb)));
+    data->Append(base::span(bytes).subspan<2>());
+    for (bool use_factory : {false, true}) {
+      SCOPED_TRACE(use_factory);
+      auto decoder =
+          use_factory ? CreateFactoryJPEGDecoder() : CreateRustJPEGDecoder();
+      decoder->SetData(data.get(), true);
+      auto* frame = decoder->DecodeFrameBufferAtIndex(0);
+      ASSERT_TRUE(frame);
+      ASSERT_EQ(frame->GetStatus(), ImageFrame::kFrameComplete);
+      ASSERT_FALSE(decoder->Failed());
+      ASSERT_EQ(frame->Bitmap().dimensions(), SkISize::Make(32, 32));
+      EXPECT_FALSE(decoder->CanDecodeToYUV());
+      for (int y = 0; y < 32; ++y) {
+        for (int x = 0; x < 32; ++x) {
+          const wtf_size_t offset = (y * 32 + x) * 3;
+          EXPECT_EQ(frame->Bitmap().getColor(x, y),
+                    SkColorSetARGB(255, static_cast<uint8_t>(expected[offset]),
+                                   static_cast<uint8_t>(expected[offset + 1]),
+                                   static_cast<uint8_t>(expected[offset + 2])));
+        }
+      }
+    }
+    TestByteByByteDecode(&CreateRustJPEGDecoder, data.get(), 1u,
+                         kAnimationNone);
+    TestByteByByteDecode(&CreateFactoryJPEGDecoder, data.get(), 1u,
+                         kAnimationNone);
+  }
+}
+
+TEST(JPEGImageDecoderTest, LosslessByteByByteRetries) {
+  base::test::ScopedFeatureList features(skia::kRustyJpegFeature);
+  for (const auto& test_case : kLosslessTestCases) {
+    SCOPED_TRACE(test_case.path);
+    TestByteByByteDecode(&CreateRustJPEGDecoder, test_case.path, 1u,
+                         kAnimationNone);
+    TestByteByByteDecode(&CreateFactoryJPEGDecoder, test_case.path, 1u,
+                         kAnimationNone);
+  }
+}
+
+TEST(JPEGImageDecoderTest, RustLosslessRejectsUnsupportedModes) {
+  for (const char* path :
+       {"/images/jpeg-suite/lossless_huffman/32x32x16_grayscale.jpg",
+        "/images/jpeg-suite/lossless_huffman/32x32x8_ycbcr.jpg",
+        "/images/jpeg-suite/lossless_arithmetic/32x32x8_ycbcr.jpg"}) {
+    SCOPED_TRACE(path);
+    auto data = ReadFileToSharedBuffer(path);
+    ASSERT_TRUE(data);
+    auto decoder = CreateRustJPEGDecoder();
+    decoder->SetData(data.get(), true);
+    ImageFrame* frame = decoder->DecodeFrameBufferAtIndex(0);
+    EXPECT_TRUE(decoder->Failed());
+    EXPECT_FALSE(frame && frame->GetStatus() == ImageFrame::kFrameComplete);
+  }
+}
+
+TEST(JPEGImageDecoderTest, RustHuffmanRecoveryMatchesNativePixels) {
+  // Authored DC/AC and premature-EOI controls from zune-image PR518.
+  // https://github.com/etemesi254/zune-image/pull/518
+  // Upstream revision: 15fbe652fac79431607ac4f441b13f3aed1c0102
+  base::test::ScopedFeatureList features(skia::kRustyJpegFeature);
+  for (const char* file : kHuffmanRecoveryFiles) {
+    SCOPED_TRACE(file);
+    auto data = ReadFileToSharedBuffer(kDecodersTestingDir, file);
+    ASSERT_TRUE(data);
+    auto reference = CreateCppJPEGDecoder();
+    reference->SetData(data.get(), true);
+    auto* expected = reference->DecodeFrameBufferAtIndex(0);
+    ASSERT_TRUE(expected);
+    ASSERT_EQ(expected->GetStatus(), ImageFrame::kFrameComplete);
+    ASSERT_FALSE(reference->Failed());
+    auto rust = CreateRustJPEGDecoder();
+    auto factory = CreateFactoryJPEGDecoder();
+    for (ImageDecoder* decoder : {rust.get(), factory.get()}) {
+      decoder->SetData(data.get(), true);
+      auto* frame = decoder->DecodeFrameBufferAtIndex(0);
+      ASSERT_TRUE(frame);
+      ASSERT_EQ(frame->GetStatus(), ImageFrame::kFrameComplete);
+      EXPECT_FALSE(decoder->Failed());
+      EXPECT_EQ(decoder->DecodedSize(), reference->DecodedSize());
+      ASSERT_EQ(frame->Bitmap().dimensions(), expected->Bitmap().dimensions());
+      for (int y = 0; y < frame->Bitmap().height(); ++y) {
+        for (int x = 0; x < frame->Bitmap().width(); ++x) {
+          ASSERT_EQ(frame->Bitmap().getColor(x, y),
+                    expected->Bitmap().getColor(x, y))
+              << "pixel " << x << ", " << y;
+        }
+      }
+    }
+  }
+}
+
+TEST(JPEGImageDecoderTest, RustHuffmanUnknownMarkerIsFatal) {
+  // PR518's authored grayscale control with an unknown marker in its entropy.
+  // https://github.com/etemesi254/zune-image/pull/518
+  // Upstream revision: 1cf270bddd90767836960073e587d8fd06fa8ba4
+  base::test::ScopedFeatureList features(skia::kRustyJpegFeature);
+  auto data =
+      ReadFileToSharedBuffer(kDecodersTestingDir, "huffman-unknown-marker.jpg");
+  ASSERT_TRUE(data);
+  const Vector<char> bytes = data->CopyAs<Vector<char>>();
+  ASSERT_FALSE(bytes.empty());
+  for (bool use_factory : {false, true}) {
+    for (bool incremental : {false, true}) {
+      SCOPED_TRACE(use_factory);
+      SCOPED_TRACE(incremental);
+      auto decoder =
+          use_factory ? CreateFactoryJPEGDecoder() : CreateRustJPEGDecoder();
+      const wtf_size_t step = incremental ? 1 : bytes.size();
+      for (wtf_size_t length = step; length <= bytes.size(); length += step) {
+        decoder->SetData(SharedBuffer::Create(base::span(bytes).first(length)),
+                         length == bytes.size());
+        ImageFrame* frame = decoder->DecodeFrameBufferAtIndex(0);
+        EXPECT_FALSE(frame && frame->GetStatus() == ImageFrame::kFrameComplete);
+        if (decoder->Failed()) {
+          break;
+        }
+      }
+      EXPECT_TRUE(decoder->Failed());
+    }
+  }
+}
+
+TEST(JPEGImageDecoderTest, RustHuffmanRecoveryFillsNeutralTail) {
+  base::test::ScopedFeatureList features(skia::kRustyJpegFeature);
+  auto data = ReadFileToSharedBuffer(kDecodersTestingDir,
+                                     "huffman-premature-eoi-444.jpg");
+  ASSERT_TRUE(data);
+  auto rust = CreateRustJPEGDecoder();
+  auto factory = CreateFactoryJPEGDecoder();
+  for (ImageDecoder* decoder : {rust.get(), factory.get()}) {
+    decoder->SetData(data.get(), true);
+    auto* frame = decoder->DecodeFrameBufferAtIndex(0);
+    ASSERT_TRUE(frame);
+    ASSERT_EQ(frame->GetStatus(), ImageFrame::kFrameComplete);
+    ASSERT_EQ(frame->Bitmap().dimensions(), SkISize::Make(32, 24));
+    EXPECT_FALSE(decoder->Failed());
+    for (int y = 0; y < 24; ++y) {
+      for (int x = 0; x < 32; ++x) {
+        const SkColor expected =
+            y < 8 && x < 8    ? SkColorSetARGB(255, 138, 128, 139)
+            : y < 8 && x < 16 ? SkColorSetARGB(255, 142, 132, 143)
+                              : SkColorSetARGB(255, 128, 128, 128);
+        ASSERT_EQ(frame->Bitmap().getColor(x, y), expected)
+            << "pixel " << x << ", " << y;
+      }
+    }
+  }
+}
+
+TEST(JPEGImageDecoderTest, RustHuffmanRecoveryByteByByteRetries) {
+  base::test::ScopedFeatureList features(skia::kRustyJpegFeature);
+  for (const char* file : kHuffmanRecoveryFiles) {
+    SCOPED_TRACE(file);
+    TestByteByByteDecode(&CreateRustJPEGDecoder, kDecodersTestingDir, file, 1u,
+                         kAnimationNone);
+    TestByteByByteDecode(&CreateFactoryJPEGDecoder, kDecodersTestingDir, file,
+                         1u, kAnimationNone);
+  }
+}
+
+TEST(JPEGImageDecoderTest, RustHuffmanRecoveryResumesAfterRestart) {
+  struct RestartTestCase {
+    const char* file;
+    int height;
+    std::array<uint8_t, 8> samples;
+  };
+  constexpr std::array<RestartTestCase, 2> kCases = {{
+      {"huffman-empty-restart.jpg", 16, {128, 128, 132, 136}},
+      {"huffman-short-restart.jpg",
+       32,
+       {132, 136, 136, 128, 132, 136, 140, 144}},
+  }};
+  base::test::ScopedFeatureList features(skia::kRustyJpegFeature);
+  for (const auto& test_case : kCases) {
+    SCOPED_TRACE(test_case.file);
+    auto data = ReadFileToSharedBuffer(kDecodersTestingDir, test_case.file);
+    ASSERT_TRUE(data);
+    auto rust = CreateRustJPEGDecoder();
+    auto factory = CreateFactoryJPEGDecoder();
+    for (ImageDecoder* decoder : {rust.get(), factory.get()}) {
+      decoder->SetData(data.get(), true);
+      auto* frame = decoder->DecodeFrameBufferAtIndex(0);
+      ASSERT_TRUE(frame);
+      ASSERT_EQ(frame->GetStatus(), ImageFrame::kFrameComplete);
+      ASSERT_EQ(frame->Bitmap().dimensions(),
+                SkISize::Make(16, test_case.height));
+      EXPECT_FALSE(decoder->Failed());
+      for (int y = 0; y < test_case.height; ++y) {
+        for (int x = 0; x < 16; ++x) {
+          const uint8_t sample = test_case.samples[(y / 8) * 2 + x / 8];
+          ASSERT_EQ(frame->Bitmap().getColor(x, y),
+                    SkColorSetARGB(255, sample, sample, sample))
+              << "pixel " << x << ", " << y;
+        }
+      }
+    }
+  }
+}
+
 TEST(JPEGImageDecoderTest, byteByByteRGBJPEGWithAdobeMarkers) {
   TestByteByByteDecode(&CreateJPEGDecoder,
                        "/images/resources/rgb-jpeg-with-adobe-marker-only.jpg",
@@ -581,6 +898,21 @@ TEST_P(JPEGDecoderComparisonTest, CompareDecoders) {
 
   cpp_decoder->SetData(data.get(), true);
   rust_decoder->SetData(data.get(), true);
+
+  if (test_case.expected_difference ==
+      JPEGExpectedDifference::kRustDecodeSuccess) {
+    ImageFrame* cpp_frame = cpp_decoder->DecodeFrameBufferAtIndex(0);
+    EXPECT_TRUE(cpp_decoder->Failed()) << jpeg_path;
+    EXPECT_FALSE(cpp_frame &&
+                 cpp_frame->GetStatus() == ImageFrame::kFrameComplete)
+        << jpeg_path;
+    ASSERT_TRUE(rust_decoder->IsSizeAvailable()) << jpeg_path;
+    ImageFrame* rust_frame = rust_decoder->DecodeFrameBufferAtIndex(0);
+    ASSERT_TRUE(rust_frame) << jpeg_path;
+    EXPECT_FALSE(rust_decoder->Failed()) << jpeg_path;
+    EXPECT_EQ(rust_frame->GetStatus(), ImageFrame::kFrameComplete) << jpeg_path;
+    return;
+  }
 
   bool cpp_size_available = cpp_decoder->IsSizeAvailable();
   bool rust_size_available = rust_decoder->IsSizeAvailable();
@@ -768,23 +1100,23 @@ INSTANTIATE_TEST_SUITE_P(
                      "32x32x8_ycbcr_interleaved.jpg"),
         NoDifference("/images/jpeg-suite/extended_huffman/"
                      "32x32x8_ycbcr_quantization.jpg"),
-        NoDifference(
+        LosslessDecodeSuccess(
             "/images/jpeg-suite/lossless_arithmetic/32x32x8_grayscale.jpg"),
         NoDifference(
             "/images/jpeg-suite/lossless_arithmetic/32x32x8_ycbcr.jpg"),
-        NoDifference("/images/jpeg-suite/lossless_arithmetic/"
-                     "32x32x8_ycbcr_interleaved.jpg"),
+        LosslessDecodeSuccess("/images/jpeg-suite/lossless_arithmetic/"
+                              "32x32x8_ycbcr_interleaved.jpg"),
         NoDifference(
             "/images/jpeg-suite/lossless_huffman/32x32x16_grayscale.jpg"),
-        NoDifference(
+        LosslessDecodeSuccess(
             "/images/jpeg-suite/lossless_huffman/32x32x8_grayscale.jpg"),
-        NoDifference("/images/jpeg-suite/lossless_huffman/"
-                     "32x32x8_grayscale_predictor1.jpg"),
-        NoDifference("/images/jpeg-suite/lossless_huffman/"
-                     "32x32x8_grayscale_predictor7.jpg"),
+        LosslessDecodeSuccess("/images/jpeg-suite/lossless_huffman/"
+                              "32x32x8_grayscale_predictor1.jpg"),
+        LosslessDecodeSuccess("/images/jpeg-suite/lossless_huffman/"
+                              "32x32x8_grayscale_predictor7.jpg"),
         NoDifference("/images/jpeg-suite/lossless_huffman/32x32x8_ycbcr.jpg"),
-        NoDifference("/images/jpeg-suite/lossless_huffman/"
-                     "32x32x8_ycbcr_interleaved.jpg"),
+        LosslessDecodeSuccess("/images/jpeg-suite/lossless_huffman/"
+                              "32x32x8_ycbcr_interleaved.jpg"),
         ArithmeticDecodeDifference(
             "/images/jpeg-suite/progressive_arithmetic/32x32x8_grayscale.jpg"),
         ArithmeticDecodeDifference("/images/jpeg-suite/progressive_arithmetic/"
@@ -1312,11 +1644,9 @@ TEST(JPEGImageDecoderTest, RustFinalPackedProgressivePixelsMatchNative) {
       }
     }
     EXPECT_EQ(rust->Failed(), native->Failed());
-    EXPECT_EQ(final_reader->snapshot_count(),
-              snapshots_before_decode + (grow_first ? 1u : 0u));
+    EXPECT_EQ(final_reader->snapshot_count(), snapshots_before_decode);
     rust->DecodeFrameBufferAtIndex(0);
-    EXPECT_EQ(final_reader->snapshot_count(),
-              snapshots_before_decode + (grow_first ? 1u : 0u));
+    EXPECT_EQ(final_reader->snapshot_count(), snapshots_before_decode);
   }
 }
 
@@ -1385,10 +1715,8 @@ TEST(JPEGImageDecoderTest, RustFinalInputMatchesOneShotAfterReaderDetach) {
             if (!truncate) {
               EXPECT_EQ(frame->GetStatus(), ImageFrame::kFrameComplete);
               EXPECT_FALSE(decoder->Failed());
-              EXPECT_EQ(final_reader->snapshot_count(), 0u);
-            } else {
-              EXPECT_EQ(final_reader->snapshot_count(), 1u);
             }
+            EXPECT_EQ(final_reader->snapshot_count(), 0u);
             const unsigned snapshots_after_decode =
                 final_reader->snapshot_count();
             decoder->DecodeFrameBufferAtIndex(0);
@@ -1648,6 +1976,99 @@ TEST(JPEGImageDecoderTest, PartialRgbDecodeBlocksYuvDecoding) {
 
 class RustJPEGYuvTest : public testing::TestWithParam<const char*> {};
 
+TEST_P(RustJPEGYuvTest, DecodesSegmentedInputWithoutSnapshot) {
+  for (bool truncate : {false, true}) {
+    SCOPED_TRACE(truncate);
+    Vector<char> bytes = ReadFile(GetParam());
+    ASSERT_GT(bytes.size(), 2u);
+    ASSERT_EQ(static_cast<uint8_t>(bytes[bytes.size() - 2]), 0xff);
+    ASSERT_EQ(static_cast<uint8_t>(bytes.back()), 0xd9);
+    if (truncate) {
+      bytes.resize(bytes.size() - 2);
+    }
+    for (bool grow_first : {false, true}) {
+      SCOPED_TRACE(grow_first);
+      const size_t prefix_size = grow_first ? bytes.size() / 2 : bytes.size();
+      auto data = SharedBuffer::Create(base::span(bytes).first(prefix_size));
+      auto reader = base::MakeRefCounted<SnapshotCountingReader>(
+          SegmentReader::CreateFromSharedBuffer(data), 17);
+      auto decoder = CreateRustJPEGDecoder();
+      if (grow_first) {
+        decoder->SetData(reader, false);
+        ASSERT_TRUE(decoder->IsSizeAvailable());
+        EXPECT_FALSE(decoder->CanDecodeToYUV());
+        data->Append(base::span(bytes).subspan(prefix_size));
+      }
+      decoder->SetData(reader, true);
+      ASSERT_TRUE(decoder->IsSizeAvailable());
+      ASSERT_TRUE(decoder->CanDecodeToYUV());
+      const unsigned snapshots_before_decode = reader->snapshot_count();
+
+      // Preserve the immutable-data entry point's handling of truncated scans,
+      // including baseline inputs that it cannot finish without EOI.
+      SkCodec::Result reference_result;
+      auto reference = SkJpegRustDecoder::Decode(
+          SkData::MakeWithCopy(bytes.data(), bytes.size()), &reference_result);
+      ASSERT_TRUE(reference);
+      SkYUVAPixmapInfo reference_info;
+      ASSERT_TRUE(reference->queryYUVAInfo(
+          SkYUVAPixmapInfo::SupportedDataTypes::All(), &reference_info));
+      std::array<Vector<uint8_t>, cc::kNumYUVPlanes> storage;
+      std::array<Vector<uint8_t>, cc::kNumYUVPlanes> expected;
+      std::array<SkPixmap, cc::kNumYUVPlanes> reference_pixmaps;
+      std::array<void*, cc::kNumYUVPlanes> planes;
+      std::array<wtf_size_t, cc::kNumYUVPlanes> strides;
+      constexpr uint8_t kPadding = 0xa5;
+      for (int plane = 0; plane < cc::kNumYUVPlanes; ++plane) {
+        const auto index = static_cast<cc::YUVIndex>(plane);
+        const gfx::Size size = decoder->DecodedYUVSize(index);
+        strides[plane] = decoder->DecodedYUVWidthBytes(index) + 7;
+        storage[plane] =
+            Vector<uint8_t>(strides[plane] * size.height(), kPadding);
+        planes[plane] = storage[plane].data();
+        ASSERT_EQ(reference_info.planeInfo(plane).dimensions(),
+                  SkISize::Make(size.width(), size.height()));
+        expected[plane] = storage[plane];
+        reference_pixmaps[plane] =
+            SkPixmap(reference_info.planeInfo(plane), expected[plane].data(),
+                     strides[plane]);
+      }
+      const auto reference_planes = SkYUVAPixmaps::FromExternalPixmaps(
+          reference_info.yuvaInfo(), reference_pixmaps.data());
+      ASSERT_TRUE(reference_planes.isValid());
+      reference_result = reference->getYUVAPlanes(reference_planes);
+      const bool expected_success = reference_result == SkCodec::kSuccess;
+      if (!truncate) {
+        ASSERT_TRUE(expected_success);
+      }
+      decoder->SetImagePlanes(std::make_unique<ImagePlanes>(
+          planes, strides, kR8_unorm_SkColorType));
+      for (int attempt = 0; attempt < 2; ++attempt) {
+        decoder->DecodeToYUV();
+        ASSERT_EQ(decoder->Failed(), !expected_success);
+        EXPECT_EQ(decoder->HasDisplayableYUVData(), expected_success);
+        EXPECT_EQ(reader->snapshot_count(), snapshots_before_decode);
+        for (int plane = 0; plane < cc::kNumYUVPlanes; ++plane) {
+          EXPECT_EQ(storage[plane], expected[plane]);
+        }
+        if (decoder->Failed()) {
+          break;
+        }
+      }
+      for (int plane = 0; plane < cc::kNumYUVPlanes; ++plane) {
+        const auto index = static_cast<cc::YUVIndex>(plane);
+        const gfx::Size size = decoder->DecodedYUVSize(index);
+        for (int row = 0; row < size.height(); ++row) {
+          for (wtf_size_t column = size.width(); column < strides[plane];
+               ++column) {
+            ASSERT_EQ(storage[plane][row * strides[plane] + column], kPadding);
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST_P(RustJPEGYuvTest, MatchesLegacyPlanesWithPadding) {
   base::test::ScopedFeatureList features(skia::kRustyJpegFeature);
   auto data = ReadFileToSharedBuffer(GetParam());
@@ -1683,7 +2104,7 @@ TEST_P(RustJPEGYuvTest, MatchesLegacyPlanesWithPadding) {
       planes[plane] = storage[decoder_index][plane].data();
     }
     decoder.SetImagePlanes(std::make_unique<ImagePlanes>(
-        planes, strides[decoder_index], kGray_8_SkColorType));
+        planes, strides[decoder_index], kR8_unorm_SkColorType));
     decoder.DecodeToYUV();
     ASSERT_FALSE(decoder.Failed());
     ASSERT_TRUE(decoder.HasDisplayableYUVData());
@@ -1854,7 +2275,7 @@ TEST(JPEGImageDecoderTest, RustYuvRejectsInvalidStride) {
     planes[plane] = storage[plane].data();
   }
   decoder->SetImagePlanes(
-      std::make_unique<ImagePlanes>(planes, strides, kGray_8_SkColorType));
+      std::make_unique<ImagePlanes>(planes, strides, kR8_unorm_SkColorType));
   decoder->DecodeToYUV();
   EXPECT_TRUE(decoder->Failed());
   EXPECT_FALSE(decoder->CanDecodeToYUV());
@@ -1901,7 +2322,7 @@ TEST(JPEGImageDecoderTest, RustYuvDoesNotPublishUnseenColorComponents) {
     planes[plane] = storage[plane].data();
   }
   decoder->SetImagePlanes(
-      std::make_unique<ImagePlanes>(planes, strides, kGray_8_SkColorType));
+      std::make_unique<ImagePlanes>(planes, strides, kR8_unorm_SkColorType));
   decoder->DecodeToYUV();
   EXPECT_TRUE(decoder->Failed());
   EXPECT_FALSE(decoder->HasDisplayableYUVData());
@@ -1911,7 +2332,9 @@ TEST(JPEGImageDecoderTest, RustYuvDoesNotPublishUnseenColorComponents) {
   }
 }
 
-TEST(JPEGImageDecoderTest, RustYuvPreservesExifOrientation) {
+// TODO(crbug.com/493315750): Re-enable after the Skia YUVA geometry fix rolls
+// into Chromium, updating the axis-swapping cases to require coded YUV.
+TEST(JPEGImageDecoderTest, DISABLED_RustYuvPreservesExifOrientation) {
   constexpr char kPath[] =
       "/external/wpt/webcodecs/four-colors-limited-range-420-8bpc.jpg";
   const gfx::Size coded_size(320, 240);
@@ -1950,8 +2373,8 @@ TEST(JPEGImageDecoderTest, RustYuvPreservesExifOrientation) {
         storage[plane] = Vector<uint8_t>(strides[plane] * size.height(), 0);
         planes[plane] = storage[plane].data();
       }
-      decoder->SetImagePlanes(
-          std::make_unique<ImagePlanes>(planes, strides, kGray_8_SkColorType));
+      decoder->SetImagePlanes(std::make_unique<ImagePlanes>(
+          planes, strides, kR8_unorm_SkColorType));
       decoder->DecodeToYUV();
       ASSERT_FALSE(decoder->Failed());
       ASSERT_TRUE(decoder->HasDisplayableYUVData());
@@ -2396,10 +2819,10 @@ TEST_P(JPEGImageDecoderSuiteTest, VerifyJPEGSuiteImage) {
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 }
 
-// The ExpectedResult is determined empirically. Files using arithmetic
-// coding, lossless encoding, or 12-bit precision are not supported by
-// libjpeg-turbo as built in Chromium. The expected result should be updated
-// if decoder support changes.
+// ExpectedResult describes Blink's output pipeline, not all capabilities of
+// libjpeg-turbo. The library can decode Huffman lossless component samples, but
+// Blink requests RGB-family output, a conversion it rejects in lossless mode.
+// The bundled native build also omits arithmetic decoding.
 INSTANTIATE_TEST_SUITE_P(
     JPEGSuite,
     JPEGImageDecoderSuiteTest,

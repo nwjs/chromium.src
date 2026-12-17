@@ -43,13 +43,15 @@ import type {EntityDataManagerProxy, EntityInstancesChangedListener} from './ent
 import {EntityDataManagerProxyImpl} from './entity_data_manager_proxy.js';
 import {PasswordManagerImpl, PasswordManagerPage} from './passwords/password_manager_proxy.js';
 import {PaymentsManagerImpl} from './payments/payments_manager_proxy.js';
-import type {PaymentsManagerProxy} from './payments/payments_manager_proxy.js';
+import type {LoyaltyCardsChangedListener, PaymentsManagerProxy} from './payments/payments_manager_proxy.js';
 import {DataManagementSurvey, SavedInfoHandlerImpl} from './saved_info_handler_proxy.js';
 
 type AddressEntry = chrome.autofillPrivate.AddressEntry;
 type CreditCardEntry = chrome.autofillPrivate.CreditCardEntry;
 type IbanEntry = chrome.autofillPrivate.IbanEntry;
 type PayOverTimeIssuerEntry = chrome.autofillPrivate.PayOverTimeIssuerEntry;
+type LoyaltyCardEntry = chrome.autofillPrivate.LoyaltyCardEntry;
+type WalletDirectOfferEntry = chrome.autofillPrivate.WalletDirectOfferEntry;
 type AccountInfo = chrome.autofillPrivate.AccountInfo;
 type EntityType = chrome.autofillPrivate.EntityType;
 type EntityInstanceWithLabels = chrome.autofillPrivate.EntityInstanceWithLabels;
@@ -64,6 +66,7 @@ interface DataTypeHierarchy {
   contactInfo: DataCategory;
   identityDocs: DataCategory;
   travel: DataCategory;
+  offersAndLoyaltyCards: DataCategory;
   shopping: DataCategory;
 }
 
@@ -107,26 +110,16 @@ export class SettingsAutofillPageElement extends
   static override get properties() {
     return {
       hierarchy_: {type: Object},
-      isShoppingEnabled_: {type: Boolean},
-      showSuggestionsFromGeminiSettings_: {type: Boolean},
-      spark_: {type: String},
     };
   }
 
   protected accessor hierarchy_: DataTypeHierarchy;
-  protected accessor isShoppingEnabled_: boolean =
+  protected readonly isShoppingEnabled_: boolean =
       loadTimeData.getBoolean('shoppingIntegrationEnabled');
-  protected accessor showSuggestionsFromGeminiSettings_: boolean =
+  protected readonly isOffersAndLoyaltyCardsEnabled_: boolean =
+      loadTimeData.getBoolean('offersAndLoyaltyCardsSettingsEnabled');
+  protected readonly showSuggestionsFromGeminiSettings_: boolean =
       loadTimeData.getBoolean('showSuggestionsFromGeminiSettings');
-  // <if expr="not _google_chrome">
-  protected accessor spark_: string = 'settings20:lightbulb';
-  // </if>
-  // <if expr="_google_chrome">
-  protected accessor spark_: string =
-      loadTimeData.getBoolean('glicAssetsV2Enabled') ?
-      'settings-internal:sparkv2' :
-      'settings-internal:spark';
-  // </if>
 
   private dataChipIdToChip_: Map<YourSavedInfoDataChip, DataChip> = new Map();
   private dataChipIdToCategory_: Map<YourSavedInfoDataChip, DataCategory> =
@@ -144,6 +137,7 @@ export class SettingsAutofillPageElement extends
   private setPersonalDataListener_: PersonalDataChangedListener|null = null;
   private onAutofillAiEntitiesChangedListener_: EntityInstancesChangedListener|
       null = null;
+  private loyaltyCardsChangedListener_: LoyaltyCardsChangedListener|null = null;
 
   constructor() {
     super();
@@ -163,6 +157,13 @@ export class SettingsAutofillPageElement extends
   }
 
   private initializeDataTypeHierarchy_(): DataTypeHierarchy {
+    const loyaltyCardsChip: DataChip = {
+      id: YourSavedInfoDataChip.LOYALTY_CARDS,
+      label: this.i18n('loyaltyCardsTitle'),
+      icon: 'settings20:loyalty-programs',
+      isVisibleWhenNoEntitiesOfTypeExists: () => true,
+    };
+
     return {
       passwordManager: {
         id: YourSavedInfoDataCategory.PASSWORD_MANAGER,
@@ -204,12 +205,9 @@ export class SettingsAutofillPageElement extends
             isVisibleWhenNoEntitiesOfTypeExists: () =>
                 loadTimeData.getBoolean('shouldShowPayOverTimeSettings'),
           },
-          {
-            id: YourSavedInfoDataChip.LOYALTY_CARDS,
-            label: this.i18n('loyaltyCardsTitle'),
-            icon: 'settings20:loyalty-programs',
-            isVisibleWhenNoEntitiesOfTypeExists: () => true,
-          },
+          // When the offers and loyalty cards page is enabled, loyalty cards
+          // are shown in that category instead of in payments.
+          ...(this.isOffersAndLoyaltyCardsEnabled_ ? [] : [loyaltyCardsChip]),
         ],
       },
       contactInfo: {
@@ -279,6 +277,20 @@ export class SettingsAutofillPageElement extends
           },
         ],
       },
+      offersAndLoyaltyCards: {
+        id: YourSavedInfoDataCategory.OFFERS_AND_LOYALTY_CARDS,
+        chips: this.isOffersAndLoyaltyCardsEnabled_ ?
+            [
+              {
+                id: YourSavedInfoDataChip.OFFERS,
+                label: this.i18n('offersTitle'),
+                icon: 'settings20:sell',
+                isVisibleWhenNoEntitiesOfTypeExists: () => true,
+              },
+              loyaltyCardsChip,
+            ] :
+            [],
+      },
       shopping: {
         id: YourSavedInfoDataCategory.SHOPPING,
         chips: [
@@ -337,6 +349,7 @@ export class SettingsAutofillPageElement extends
     this.paymentsManager_.getIbanList().then(setIbansListener);
     this.paymentsManager_.getPayOverTimeIssuerList().then(
         setPayOverTimeListener);
+    this.updateOffersCount_();
 
     // Addresses and Payments: Listen for changes.
     const setPersonalDataListener: PersonalDataChangedListener =
@@ -349,6 +362,7 @@ export class SettingsAutofillPageElement extends
           this.setChipCount_(YourSavedInfoDataChip.IBANS, ibans.length);
           this.setChipCount_(
               YourSavedInfoDataChip.PAY_OVER_TIME, payOverTimeIssuers.length);
+          this.updateOffersCount_();
         };
     this.setPersonalDataListener_ = setPersonalDataListener;
     this.autofillManager_.setPersonalDataManagerListener(
@@ -376,13 +390,29 @@ export class SettingsAutofillPageElement extends
     }
 
     // Wallet: Loyalty cards count.
-    const setLoyaltyCardsCount = (loyaltyCardsCount?: number) => {
-      this.setChipCount_(
-          YourSavedInfoDataChip.LOYALTY_CARDS, loyaltyCardsCount);
-    };
-    this.addWebUiListener('loyalty-cards-count-changed', setLoyaltyCardsCount);
-    SavedInfoHandlerImpl.getInstance().getLoyaltyCardsCount().then(
-        setLoyaltyCardsCount);
+    const setLoyaltyCardsListener: LoyaltyCardsChangedListener =
+        (loyaltyCards: LoyaltyCardEntry[]) => {
+          this.setChipCount_(
+              YourSavedInfoDataChip.LOYALTY_CARDS, loyaltyCards.length);
+        };
+    this.loyaltyCardsChangedListener_ = setLoyaltyCardsListener;
+    this.paymentsManager_.setLoyaltyCardsChangedListener(
+        setLoyaltyCardsListener);
+    this.paymentsManager_.getLoyaltyCardList().then(setLoyaltyCardsListener);
+  }
+
+  // Offers are not part of the personal data changed event, but the event
+  // fires whenever they change, so the count is fetched again on each event.
+  private updateOffersCount_() {
+    // The Offers chip only exists when the Offers and loyalty cards page is
+    // enabled.
+    if (!this.isOffersAndLoyaltyCardsEnabled_) {
+      return;
+    }
+    this.paymentsManager_.getWalletDirectOfferList().then(
+        (offers: WalletDirectOfferEntry[]) => {
+          this.setChipCount_(YourSavedInfoDataChip.OFFERS, offers.length);
+        });
   }
 
   private onAutofillAiEntitiesChanged(entities: EntityInstanceWithLabels[]) {
@@ -432,6 +462,12 @@ export class SettingsAutofillPageElement extends
           this.onAutofillAiEntitiesChangedListener_);
       this.onAutofillAiEntitiesChangedListener_ = null;
     }
+
+    if (this.loyaltyCardsChangedListener_) {
+      this.paymentsManager_.removeLoyaltyCardsChangedListener(
+          this.loyaltyCardsChangedListener_);
+      this.loyaltyCardsChangedListener_ = null;
+    }
   }
 
   // SettingsViewMixin implementation.
@@ -450,6 +486,11 @@ export class SettingsAutofillPageElement extends
     }
     if (routes.TRAVEL) {
       map.set(routes.TRAVEL.path, '#travelManagerButton');
+    }
+    if (routes.OFFERS_AND_LOYALTY_CARDS) {
+      map.set(
+          routes.OFFERS_AND_LOYALTY_CARDS.path,
+          '#offersAndLoyaltyCardsManagerButton');
     }
     if (routes.SHOPPING) {
       map.set(routes.SHOPPING.path, '#shoppingManagerButton');
@@ -481,6 +522,9 @@ export class SettingsAutofillPageElement extends
         break;
       case 'travel':
         triggerId = 'travelManagerButton';
+        break;
+      case 'offersAndLoyaltyCards':
+        triggerId = 'offersAndLoyaltyCardsManagerButton';
         break;
       case 'shopping':
         triggerId = 'shoppingManagerButton';
@@ -552,6 +596,9 @@ export class SettingsAutofillPageElement extends
         break;
       case YourSavedInfoDataCategory.TRAVEL:
         Router.getInstance().navigateTo(routes.TRAVEL);
+        break;
+      case YourSavedInfoDataCategory.OFFERS_AND_LOYALTY_CARDS:
+        Router.getInstance().navigateTo(routes.OFFERS_AND_LOYALTY_CARDS);
         break;
       case YourSavedInfoDataCategory.SHOPPING:
         Router.getInstance().navigateTo(routes.SHOPPING);

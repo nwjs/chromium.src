@@ -9,7 +9,9 @@
 
 #include "base/containers/circular_deque.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
+#include "base/observer_list_types.h"
 #include "build/build_config.h"
 #include "components/web_modal/single_web_contents_dialog_manager.h"
 #include "components/web_modal/web_modal_export.h"
@@ -31,15 +33,12 @@ class WEB_MODAL_EXPORT WebContentsModalDialogManager
       public content::WebContentsObserver,
       public content::WebContentsUserData<WebContentsModalDialogManager> {
  public:
-  // Observes when web modal dialog is about to close as a result of a page
-  // navigation.
+  // Observes lifecycle events of dialogs managed by
+  // WebContentsModalDialogManager.
   class Observer : public base::CheckedObserver {
    public:
     Observer(const Observer&) = delete;
     Observer& operator=(const Observer&) = delete;
-
-    // Called when the web modal is closing due to host web contents navigation.
-    virtual void OnWillCloseOnNavigation() {}
 
     // Called when ShowDialogWithManager() is called.
     virtual void OnWillShow() {}
@@ -73,8 +72,7 @@ class WEB_MODAL_EXPORT WebContentsModalDialogManager
   // Updates all child dialog's position to use the latest delegate host.
   void UpdateDialogHost();
 
-  // Manages observer for when dialogs are closed as a result of page
-  // navigation.
+  // Adds or removes an Observer.
   void AddObserver(Observer* observer);
   void RemoveObserver(Observer* observer);
 
@@ -109,12 +107,22 @@ class WEB_MODAL_EXPORT WebContentsModalDialogManager
 
   struct DialogState {
     DialogState(gfx::NativeWindow dialog,
-                std::unique_ptr<SingleWebContentsDialogManager> manager);
+                std::unique_ptr<SingleWebContentsDialogManager> manager,
+                bool needs_host_update);
     DialogState(DialogState&& state);
     ~DialogState();
 
     gfx::NativeWindow dialog;
     std::unique_ptr<SingleWebContentsDialogManager> manager;
+    // True if `manager->HostChanged()` still needs to be called for the
+    // current delegate/host.
+    bool needs_host_update;
+  };
+
+  enum class PendingVisibilityAction {
+    kNone,
+    kShow,
+    kHide,
   };
 
   // Blocks/unblocks interaction with renderer process.
@@ -122,7 +130,10 @@ class WEB_MODAL_EXPORT WebContentsModalDialogManager
 
   bool IsWebContentsVisible() const;
 
-  void ShowNextDialog();
+  // Non-reentrantly drives `child_dialogs_` and blocking/visibility state to
+  // match the current desired state. Re-entrant calls return immediately and
+  // are picked up on the next iteration of the active loop.
+  void Reconcile();
 
   // Overridden from content::WebContentsObserver:
   void DidFinishNavigation(
@@ -140,8 +151,22 @@ class WEB_MODAL_EXPORT WebContentsModalDialogManager
   // The WebContents' visibility.
   content::Visibility web_contents_visibility_;
 
-  // True while closing the dialogs on WebContents close.
+  // True while CloseAllDialogs() is draining dialogs (e.g. on cross-site
+  // navigation or WebContents destruction).
   bool closing_all_dialogs_ = false;
+
+  // Pending visibility action to apply to `child_dialogs_.front()` in
+  // `Reconcile()`.
+  PendingVisibilityAction pending_visibility_action_ =
+      PendingVisibilityAction::kNone;
+
+  // Tracks whether WebContents interaction is currently blocked, and whether
+  // the current `delegate_` still needs `SetWebContentsBlocked(..., true)`.
+  bool is_web_contents_blocked_ = false;
+  bool delegate_needs_block_sync_ = false;
+
+  // True while `Reconcile()` is actively executing on the stack.
+  bool is_reconciling_ = false;
 
   // Optional closure to re-enable input events, if we're ignored them.
   std::optional<content::WebContents::ScopedIgnoreInputEvents>
@@ -150,6 +175,8 @@ class WEB_MODAL_EXPORT WebContentsModalDialogManager
   base::ObserverList<Observer> observer_list_;
 
   WEB_CONTENTS_USER_DATA_KEY_DECL();
+
+  base::WeakPtrFactory<WebContentsModalDialogManager> weak_factory_{this};
 };
 
 }  // namespace web_modal

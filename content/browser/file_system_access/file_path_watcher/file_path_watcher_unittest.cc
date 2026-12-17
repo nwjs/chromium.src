@@ -29,6 +29,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
@@ -1164,6 +1165,63 @@ TEST_F(FilePathWatcherTest, DeleteWhileFSEventsPendingDeterministic) {
 #endif  // BUILDFLAG(IS_MAC)
 
 #if BUILDFLAG(IS_WIN)
+TEST_F(FilePathWatcherTest, WindowsUsesDistinctOverlappedPointers) {
+  FilePathWatcher first_watcher;
+  FilePathWatcher second_watcher;
+  TestDelegate first_delegate;
+  TestDelegate second_delegate;
+  ASSERT_TRUE(SetupWatch(test_file(), &first_watcher, &first_delegate,
+                         FilePathWatcher::Type::kNonRecursive));
+  ASSERT_TRUE(SetupWatch(test_file(), &second_watcher, &second_delegate,
+                         FilePathWatcher::Type::kNonRecursive));
+
+  EXPECT_NE(first_watcher.GetOverlappedPointerForTest(),
+            second_watcher.GetOverlappedPointerForTest());
+}
+
+TEST_F(FilePathWatcherTest, WindowsReportsReadDirectoryChangesError) {
+  base::HistogramTester histogram_tester;
+  FilePathWatcher watcher;
+  TestDelegate delegate;
+  AccumulatingEventExpecter event_expecter;
+  ASSERT_TRUE(SetupWatchWithChangeInfo(test_file(), &watcher, &delegate,
+                                       FilePathWatcher::WatchOptions{}));
+  watcher.SetNextReadDirectoryChangesErrorForTest(ERROR_GEN_FAILURE);
+  ASSERT_TRUE(WriteFile(test_file(), "content"));
+
+  event_expecter.AddExpectedEventForPath(test_file(), /*error=*/true);
+  delegate.RunUntilEventsMatch(event_expecter);
+  histogram_tester.ExpectUniqueSample(
+      "Storage.FileSystemAccess.ReadDirectoryChangesError", ERROR_GEN_FAILURE,
+      1);
+
+  ASSERT_TRUE(WriteFile(test_file(), "updated content"));
+  SpinEventLoopForABit();
+  EXPECT_THAT(delegate.events(), testing::ElementsAre(HasErrored()));
+}
+
+TEST_F(FilePathWatcherTest,
+       WindowsRetriesAfterReadDirectoryChangesAccessDenied) {
+  FilePathWatcher watcher;
+  TestDelegate delegate;
+  ASSERT_TRUE(SetupWatchWithChangeInfo(test_file(), &watcher, &delegate,
+                                       FilePathWatcher::WatchOptions{}));
+  watcher.SetNextReadDirectoryChangesErrorForTest(ERROR_ACCESS_DENIED);
+  ASSERT_TRUE(WriteFile(test_file(), "content"));
+  delegate.RunUntilEventsMatch(testing::Not(testing::IsEmpty()));
+  task_environment_.RunUntilIdle();
+  const auto expected_event = testing::AllOf(
+      testing::Not(HasErrored()),
+      testing::Not(IsType(FilePathWatcher::ChangeType::kDeleted)));
+  EXPECT_THAT(delegate.events(), testing::Each(expected_event));
+
+  const size_t first_write_events = delegate.events().size();
+  ASSERT_TRUE(WriteFile(test_file(), "updated content"));
+  delegate.RunUntilEventsMatch(
+      testing::SizeIs(testing::Gt(first_write_events)));
+  EXPECT_THAT(delegate.events(), testing::Each(expected_event));
+}
+
 TEST_F(FilePathWatcherTest, WindowsBufferOverflow) {
   FilePathWatcher watcher;
   TestDelegate delegate;
@@ -2269,6 +2327,44 @@ TEST_F(FilePathWatcherTest, InotifyLimitInUpdateRecursive) {
   }
 }
 
+// Re-pointing the watched symlink rescans the whole tree. When a directory was
+// moved onto another one in the meantime, the rescan finds the moved
+// directory's watch under its new path while it is still tracked under the old
+// one.
+TEST_F(FilePathWatcherTest, RecursiveWatchSymlinkTargetDirectoryOverwrite) {
+  base::FilePath real_root(temp_dir_.GetPath().AppendASCII("real_root"));
+  base::FilePath dst_dir(real_root.AppendASCII("a").AppendASCII("dst"));
+  base::FilePath src_dir(real_root.AppendASCII("b").AppendASCII("src"));
+  base::FilePath watched_link(temp_dir_.GetPath().AppendASCII("watched_link"));
+  base::FilePath replacement_link(
+      temp_dir_.GetPath().AppendASCII("replacement_link"));
+  ASSERT_TRUE(CreateDirectory(dst_dir));
+  ASSERT_TRUE(CreateDirectory(src_dir));
+  ASSERT_TRUE(CreateSymbolicLink(real_root, watched_link));
+
+  FilePathWatcher watcher;
+  TestDelegate delegate;
+  ASSERT_TRUE(
+      SetupWatchWithChangeInfo(watched_link, &watcher, &delegate,
+                               {.type = FilePathWatcher::Type::kRecursive,
+                                .report_modified_path = true}));
+  const size_t initial_usage = watcher.current_usage();
+
+  ASSERT_TRUE(CreateSymbolicLink(real_root, replacement_link));
+  ASSERT_TRUE(Move(replacement_link, watched_link));
+  ASSERT_TRUE(Move(src_dir, dst_dir));
+  base::FilePath watched_dst_dir =
+      watched_link.AppendASCII("a").AppendASCII("dst");
+  delegate.RunUntilEventsMatch(testing::Contains(HasPath(watched_dst_dir)));
+  delegate.SpinAndDiscardAllReceivedEvents();
+
+  // `src_dir` is gone, and `dst_dir` is still watched.
+  EXPECT_EQ(watcher.current_usage(), initial_usage - 1u);
+  ASSERT_TRUE(WriteFile(dst_dir.AppendASCII("file"), "content"));
+  delegate.RunUntilEventsMatch(
+      testing::Contains(HasPath(watched_dst_dir.AppendASCII("file"))));
+}
+
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 
 // TODO(fxbug.dev/60109): enable BUILDFLAG(IS_FUCHSIA) when implemented.
@@ -2485,6 +2581,122 @@ TEST_F(FilePathWatcherTest, ReturnWatchedPath_NonRecursiveInRootFolder) {
   ASSERT_TRUE(DeleteFile(file));
   event_expecter.AddExpectedEventForPath(watched_folder);
   delegate.RunUntilEventsMatch(event_expecter);
+}
+
+// Siblings such as "sub-1" sort between "sub" and "sub/child". They must not
+// keep the watch of "sub/child" from being removed.
+TEST_F(FilePathWatcherTest, RecursiveWatchClearsChildWithSiblingPrefix) {
+  base::FilePath watched_folder(
+      temp_dir_.GetPath().AppendASCII("watched_folder"));
+  base::FilePath child(watched_folder.AppendASCII("sub").AppendASCII("child"));
+  base::FilePath sibling(watched_folder.AppendASCII("sub-1"));
+  ASSERT_TRUE(CreateDirectory(child));
+  ASSERT_TRUE(CreateDirectory(sibling));
+
+  FilePathWatcher watcher;
+  TestDelegate delegate;
+  AccumulatingEventExpecter event_expecter;
+  ASSERT_TRUE(SetupWatchWithOptions(watched_folder, &watcher, &delegate,
+                                    {.type = FilePathWatcher::Type::kRecursive,
+                                     .report_modified_path = true}));
+  const size_t initial_usage = watcher.current_usage();
+
+  ASSERT_TRUE(DeletePathRecursively(child));
+  event_expecter.AddExpectedEventForPath(child);
+  delegate.RunUntilEventsMatch(event_expecter);
+  EXPECT_EQ(watcher.current_usage(), initial_usage - 1u);
+
+  // The sibling is still watched.
+  base::FilePath sibling_file(sibling.AppendASCII("file"));
+  ASSERT_TRUE(WriteFile(sibling_file, "content"));
+  for (size_t i = 0; i < kExpectedEventsForNewFileWrite; ++i) {
+    event_expecter.AddExpectedEventForPath(sibling_file);
+  }
+  delegate.RunUntilEventsMatch(event_expecter);
+}
+
+// Trailing separators on the watched path must not keep recursive watch
+// cleanup from removing children such as ".child" that sort before '/'.
+TEST_F(FilePathWatcherTest, RecursiveWatchClearsChildWithTrailingSeparators) {
+  base::FilePath watched_folder(
+      temp_dir_.GetPath().AppendASCII("watched_folder"));
+  base::FilePath child(watched_folder.AppendASCII(".child"));
+  ASSERT_TRUE(CreateDirectory(child));
+
+  base::FilePath watched_path(watched_folder.value() + FILE_PATH_LITERAL("//"));
+  FilePathWatcher watcher;
+  TestDelegate delegate;
+  AccumulatingEventExpecter event_expecter;
+  ASSERT_TRUE(SetupWatchWithOptions(watched_path, &watcher, &delegate,
+                                    {.type = FilePathWatcher::Type::kRecursive,
+                                     .report_modified_path = true}));
+  const size_t initial_usage = watcher.current_usage();
+
+  ASSERT_TRUE(DeletePathRecursively(child));
+  event_expecter.AddExpectedEventForPath(child);
+  delegate.RunUntilEventsMatch(event_expecter);
+  EXPECT_EQ(watcher.current_usage(), initial_usage - 1u);
+}
+
+// Each move replaces an empty directory, so the moved directory keeps its watch
+// under a new path. Siblings such as "p.d-1" sort between a directory and its
+// children.
+TEST_F(FilePathWatcherTest,
+       RecursiveWatchMoveOverwriteWithLexicographicSiblings) {
+  base::FilePath watched_dir(temp_dir_.GetPath().AppendASCII("watched_dir"));
+  base::FilePath p_dir(watched_dir.AppendASCII("p.d"));
+  base::FilePath p_sibling_dir(watched_dir.AppendASCII("p.d-1"));
+  base::FilePath x_dir(p_dir.AppendASCII("x.d"));
+  base::FilePath x_sibling_dir(p_dir.AppendASCII("x.d-1.e"));
+  base::FilePath y_dir(x_dir.AppendASCII("y.d"));
+  base::FilePath z_dir(p_dir.AppendASCII("z.d"));
+  base::FilePath w_dir(p_dir.AppendASCII("w.e"));
+  base::FilePath nested_dir(x_dir.AppendASCII("n.d"));
+  ASSERT_TRUE(CreateDirectory(p_sibling_dir));
+  ASSERT_TRUE(CreateDirectory(x_sibling_dir));
+  ASSERT_TRUE(CreateDirectory(y_dir));
+  ASSERT_TRUE(CreateDirectory(z_dir));
+
+  auto watcher = std::make_unique<FilePathWatcher>();
+  TestDelegate delegate;
+  ASSERT_TRUE(
+      SetupWatchWithChangeInfo(watched_dir, watcher.get(), &delegate,
+                               {.type = FilePathWatcher::Type::kRecursive,
+                                .report_modified_path = true}));
+  const size_t initial_usage = watcher->current_usage();
+
+  ASSERT_TRUE(Move(y_dir, z_dir));
+  delegate.RunUntilEventsMatch(testing::Contains(HasPath(z_dir)));
+  delegate.SpinAndDiscardAllReceivedEvents();
+  ASSERT_TRUE(Move(z_dir, x_dir));
+  delegate.RunUntilEventsMatch(testing::Contains(HasPath(x_dir)));
+  delegate.SpinAndDiscardAllReceivedEvents();
+  ASSERT_TRUE(Move(x_sibling_dir, w_dir));
+  delegate.RunUntilEventsMatch(testing::Contains(HasPath(w_dir)));
+  delegate.SpinAndDiscardAllReceivedEvents();
+  ASSERT_TRUE(CreateDirectory(nested_dir));
+  delegate.RunUntilEventsMatch(testing::Contains(HasPath(nested_dir)));
+  delegate.SpinAndDiscardAllReceivedEvents();
+
+  // Five of the six directories remain: "p.d", "p.d-1", "x.d", "w.e", and
+  // "n.d".
+  EXPECT_EQ(watcher->current_usage(), initial_usage - 1u);
+
+  base::FilePath nested_file(nested_dir.AppendASCII("file"));
+  base::FilePath renamed_file(w_dir.AppendASCII("file"));
+  base::FilePath sibling_file(p_sibling_dir.AppendASCII("file"));
+  ASSERT_TRUE(WriteFile(nested_file, "content"));
+  ASSERT_TRUE(WriteFile(renamed_file, "content"));
+  ASSERT_TRUE(WriteFile(sibling_file, "content"));
+  delegate.RunUntilEventsMatch(testing::AllOf(
+      testing::Each(testing::Not(HasErrored())),
+      testing::IsSupersetOf({HasPath(nested_file), HasPath(renamed_file),
+                             HasPath(sibling_file)})));
+
+  watcher.reset();
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+  EXPECT_FALSE(FilePathWatcher::HasWatchesForTest());
+#endif
 }
 
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) ||
@@ -3444,7 +3656,7 @@ TEST_P(FilePathWatcherWithChangeInfoTest, CreateTargetLinkedFile) {
       testing::AllOf(HasPath(test_link()), testing::Not(HasErrored()), IsFile(),
                      HasModifiedPath(test_link()), HasNoMovedFromPath()));
   // TODO(crbug.com/40260973): Update this when change types are
-  // supported on on more platforms.
+  // supported on more platforms.
   static_assert(kExpectedEventsForNewFileWrite == 2);
   event_expecter.SetEventSequenceMatcher(
       IsType(FilePathWatcher::ChangeType::kCreated),

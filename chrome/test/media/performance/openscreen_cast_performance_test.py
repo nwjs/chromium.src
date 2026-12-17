@@ -1,3 +1,4 @@
+#!/usr/bin/env vpython3
 # Copyright 2025 The Chromium Authors
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
@@ -10,6 +11,7 @@ like dropped frames and smoothness.
 """
 
 import argparse
+import contextlib
 import logging
 import os
 import platform
@@ -17,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 
 from selenium import webdriver
 from selenium.webdriver.common.by import By
@@ -25,6 +28,9 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as ec
 
 import common
+import cros_updater
+import perf_config
+import test_results
 
 # Must follow common, which puts these modules on sys.path.
 from repeating_log import RepeatingLog
@@ -55,6 +61,8 @@ CHROME_OPTIONS = [
     "webrtc_logging*=3,*mirroring*=3,*openscreen*=3",
     # Force-enable stats collection loop, RTCP reporting, and 60fps streaming.
     "--enable-features=EnableRtcpReporting,CastStreaming60fps",
+    # Disable features that trigger blank-password Windows logon checks.
+    f"--disable-features={','.join(common.CHROME_DISABLED_FEATURES)}",
     # Skips the first-run experience modal.
     "--no-first-run",
     # Prevents the "Set as default browser" prompt from appearing.
@@ -65,29 +73,63 @@ CHROME_OPTIONS = [
     "--enable-webrtc-event-logging-extensions",
 ]
 
-PERFETTO_CONFIG = """
-buffers: {
+CHROME_RECEIVER_TRACE_CONFIG = (
+    r'{\"included_categories\":[\"openscreen\",\"cast.stream\",\"media\"]}'
+)
+
+PERFETTO_CONFIG = f"""
+buffers: {{
     size_kb: 65536
     fill_policy: DISCARD
-}
-data_sources: {
-    config {
+}}
+data_sources: {{
+    config {{
         name: "linux.ftrace"
-        ftrace_config {
+        ftrace_config {{
             ftrace_events: "sched/sched_switch"
             ftrace_events: "sched/sched_wakeup"
             ftrace_events: "power/cpu_frequency"
             ftrace_events: "power/cpu_idle"
-        }
-    }
-}
-data_sources: {
-    config {
+        }}
+    }}
+}}
+data_sources: {{
+    config {{
         name: "android.track_event"
-    }
-}
+    }}
+}}
+data_sources: {{
+    config {{
+        name: "track_event"
+        chrome_config {{
+            trace_config: "{CHROME_RECEIVER_TRACE_CONFIG}"
+        }}
+    }}
+}}
+data_sources: {{
+    config {{
+        name: "org.chromium.trace_event"
+        chrome_config {{
+            trace_config: "{CHROME_RECEIVER_TRACE_CONFIG}"
+        }}
+    }}
+}}
 duration_ms: 45000
 """
+
+# Chrome trace categories recorded on the sender. `openscreen` carries the
+# Open Screen frame and flow events, `cast.stream` carries frame drops and
+# transport slices, and `cast_perf_test` marks frames for this test.
+SENDER_TRACE_CATEGORIES = (
+    'openscreen,cast.stream,cast_perf_test,media,webrtc,gpu,blink'
+)
+
+
+# Receiver models whose software VP8 decoder cannot sustain 1080p60 in real
+# time (for example Chromecast HD's Cortex-A35 software VP8 decoder, which
+# drops ~45% of frames on 1080p60 VP8). Production Chrome negotiates hardware
+# H.264 or VP9 on these devices.
+SOFTWARE_VP8_30FPS_ONLY_MODELS = frozenset({'chromecast hd'})
 
 
 def should_run_vp9_tests(args) -> bool:
@@ -112,6 +154,50 @@ def should_run_vp9_tests(args) -> bool:
     return True
 
 
+def should_run_60fps_vp8_tests(
+    receiver_ip: str = RECEIVER_IP, adb_path: str = ADB_PATH
+) -> bool:
+    """Returns False when the ADB receiver cannot decode 1080p60 VP8."""
+    try:
+        res = subprocess.run(
+            [
+                adb_path,
+                '-s',
+                receiver_ip,
+                'shell',
+                'getprop',
+                'ro.product.model',
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        if res.returncode == 0:
+            model = res.stdout.strip().lower()
+            if model in SOFTWARE_VP8_30FPS_ONLY_MODELS:
+                return False
+    except (subprocess.SubprocessError, OSError) as e:
+        logging.warning("Failed to query receiver model: %s", e)
+    return True
+
+
+class SenderSession(NamedTuple):
+    """What setup_test_environment started on the sender."""
+
+    driver: object
+    # The SSH tunnel process; on ChromeOS, the Crossbench platform instead.
+    tunnel_proc: object
+    chrome_version: str
+    trace_file_path: str
+
+
+def _sender_log_dir(sender):
+    """Returns the remote directory where Chrome writes traces and logs."""
+    raw_log_dir = getattr(sender, 'LOG_DIR', None)
+    return raw_log_dir if isinstance(raw_log_dir, str) else sender.TMP_DIR
+
+
 def setup_test_environment(
     args,
     chrome_version,
@@ -130,34 +216,36 @@ def setup_test_environment(
         video_name (str): The name of the video being tested.
 
     Returns:
-        tuple: A tuple containing the WebDriver, the tunnel process, and the
-               actual chrome version used.
+        SenderSession: The WebDriver, the tunnel process, the actual Chrome
+            version used, and the sender's trace file path.
     """
     sender = common.make_sender(args)
     sender.verify_connectivity()
     if chrome_options_list is None:
         chrome_options_list = CHROME_OPTIONS
+    log_dir = _sender_log_dir(sender)
 
     if args.sender_os == 'cros':
-        if chrome_options_list is None:
-            chrome_options_list = []
-        else:
-            chrome_options_list = list(chrome_options_list)
+        chrome_options_list = list(chrome_options_list)
         video_key = f"{codec_name}_{video_name}" if video_name else codec_name
-        trace_file_path = f'/tmp/{video_key}_sender.perfetto-trace'
+        trace_file_path = f'{log_dir}/{video_key}_sender.perfetto-trace'
+        log_file_path = f'{log_dir}/chrome_debug_{video_key}.log'
         chrome_options_list.extend(
             [
-                '--trace-startup',
+                f'--trace-startup={SENDER_TRACE_CATEGORIES}',
                 f'--trace-startup-file={trace_file_path}',
-                '--trace-startup-categories=cast,media,webrtc,gpu,blink',
-                '--trace-startup-duration=45',
+                '--trace-startup-record-mode=record-continuously',
+                '--trace-startup-duration=55',
+                f'--log-file={log_file_path}',
             ]
         )
         driver, cb_platform, actual_version = common.setup_cros_environment(
             args, chrome_version, chrome_options_list
         )
         enable_tab_mirroring(driver)
-        return driver, cb_platform, actual_version, trace_file_path
+        return SenderSession(
+            driver, cb_platform, actual_version, trace_file_path
+        )
 
     sender.terminate_chromedriver()
     remote_app_path, actual_version = sender.install_chrome(chrome_version)
@@ -168,19 +256,21 @@ def setup_test_environment(
 
     # Enable native Chrome tracing to file for the entire session.
     video_key = f"{codec_name}_{video_name}" if video_name else codec_name
-    trace_file_path = f'{sender.TMP_DIR}/{video_key}_sender.perfetto-trace'
-    chrome_options.add_argument('--trace-startup')
+    trace_file_path = f'{log_dir}/{video_key}_sender.perfetto-trace'
+    chrome_options.add_argument(f'--trace-startup={SENDER_TRACE_CATEGORIES}')
     chrome_options.add_argument(f'--trace-startup-file={trace_file_path}')
     chrome_options.add_argument(
-        '--trace-startup-categories=cast,media,webrtc,gpu,blink'
+        '--trace-startup-record-mode=record-continuously'
     )
     chrome_options.add_argument('--trace-startup-duration=45')
 
     for option in chrome_options_list:
         chrome_options.add_argument(option)
+    for option in sender.extra_chrome_args():
+        chrome_options.add_argument(option)
 
     # Dynamically set the --log-file path.
-    log_file_path = f'{sender.TMP_DIR}/chrome_debug_{video_key}.log'
+    log_file_path = f'{log_dir}/chrome_debug_{video_key}.log'
     chrome_options.add_argument(f'--log-file={log_file_path}')
 
     binary_path = sender.chrome_binary_path(remote_app_path)
@@ -190,7 +280,7 @@ def setup_test_environment(
 
     enable_tab_mirroring(driver)
 
-    return driver, tunnel_proc, actual_version, trace_file_path
+    return SenderSession(driver, tunnel_proc, actual_version, trace_file_path)
 
 
 def enable_tab_mirroring(driver):
@@ -590,20 +680,24 @@ def run_performance_test(
         # Collect the Sender Chrome Log
         try:
             logging.info("Collecting Sender Chrome Log...")
-            if args.sender_os == 'win':
-                # Use standard Windows path with forward slashes for scp.
-                log_file_path = (
-                    f'{common.WIN_REMOTE_TMP_DIR}/chrome_debug_{video_key}.log'
-                )
-            else:
-                log_file_path = f'/tmp/chrome_debug_{video_key}.log'
+            sender = common.make_sender(args)
+            log_dir = _sender_log_dir(sender)
+            log_file_path = f'{log_dir}/chrome_debug_{video_key}.log'
             sender_log_local_path = os.path.join(
                 common.TRACES_DIR, f"{video_key}_chrome_debug.log"
             )
-            common.make_sender(args).copy_from(
-                log_file_path, sender_log_local_path, timeout=30
-            )
-        except (subprocess.SubprocessError, OSError) as e:
+            try:
+                sender.copy_from(
+                    log_file_path, sender_log_local_path, timeout=30
+                )
+            finally:
+                # pylint: disable-next=protected-access
+                sender.run(sender._remove_file_command(log_file_path))
+        except (
+            common.RemoteDeviceError,
+            subprocess.SubprocessError,
+            OSError,
+        ) as e:
             logging.error("Failed to collect sender log: %s", e)
 
         if glances_proc:
@@ -621,6 +715,78 @@ def run_performance_test(
     return rec_proc_local
 
 
+def run_video_case(args, session, codec_name, video_name, case):
+    """Mirrors one video, then tears down `session` and pulls its trace.
+
+    Args:
+        session: The SenderSession from setup_test_environment().
+        case: The test_results case handle, used to report a skip.
+    """
+    try:
+        logging.info("Starting test for video: %s", video_name)
+        rec_proc = None
+        try:
+            rec_proc = run_performance_test(
+                video_name, session.driver, codec_name, args
+            )
+            if rec_proc is None:
+                logging.warning("Video %s was skipped.", video_name)
+                case.skip(
+                    "Video did not load on the sender within the timeout."
+                )
+        except Exception:
+            logging.exception("Error during video %s test", video_name)
+            common.dump_remote_logs(args)
+            raise
+        finally:
+            common.teardown_recording_process(rec_proc)
+    finally:
+        if session.driver or session.tunnel_proc:
+            common.teardown_test_environment(
+                session.driver, session.tunnel_proc, args
+            )
+        if session.chrome_version and session.trace_file_path:
+            collect_sender_trace(
+                args, codec_name, video_name, session.trace_file_path
+            )
+
+
+def collect_sender_trace(args, codec_name, video_name, trace_file_path):
+    """Pulls the sender Perfetto trace from the remote machine.
+
+    Best effort: RemoteDeviceError, SubprocessError and OSError are logged,
+    not raised, since this runs during teardown.
+    """
+    # Since the browser exited, we wait a few seconds for it to finish
+    # flushing the trace file to disk.
+    try:
+        logging.info("Sleeping 5s to let Chrome finish flushing the trace...")
+        time.sleep(5)
+
+        logging.info("Collecting Sender Perfetto trace...")
+        video_key = f"{codec_name}_{video_name}"
+        sender_trace_local_path = os.path.join(
+            common.TRACES_DIR,
+            f"{video_key}_sender.perfetto-trace",
+        )
+        sender = common.make_sender(args)
+        try:
+            sender.copy_from(
+                trace_file_path,
+                sender_trace_local_path,
+                timeout=60,
+            )
+        finally:
+            # pylint: disable-next=protected-access
+            sender.run(sender._remove_file_command(trace_file_path))
+    except (
+        common.RemoteDeviceError,
+        subprocess.SubprocessError,
+        OSError,
+    ) as e:
+        logging.error("Failed to collect sender perfetto trace: %s", e)
+
+
 def main():
     """
     Runs the performance testing suite for all videos.
@@ -631,11 +797,24 @@ def main():
     resources (like the recording process). Finally, it tears down the shared
     test environment (Chromedriver and SSH tunnel).
 
+    Each codec/video pair is reported as a test case, so a failed run names
+    the case that failed and why.
+
     Returns:
         int: The exit code for the script, typically 0 for success.
     """
     logging.getLogger().setLevel(logging.INFO)
+    reporter = test_results.TestReporter.from_argv()
+    with reporter:
+        return _run_tests(reporter)
 
+
+def _case_name(codec_name, video):
+    return f"{codec_name}/{video['name']}"
+
+
+def _run_tests(reporter):
+    """Runs every codec/video case, reporting each one to `reporter`."""
     parser = argparse.ArgumentParser(
         description="Performance test for media played via Chromecast.",
     )
@@ -653,6 +832,11 @@ def main():
         choices=['mac', 'win', 'linux', 'cros'],
         help='OS of the sender device.',
     )
+    parser.add_argument(
+        '--skip-cros-update',
+        action='store_true',
+        help='Skip auto-updating a ChromeOS sender DUT to LATEST-main.',
+    )
     args, _ = parser.parse_known_args()
     cv = args.chrome_version
     run_vp9_tests = should_run_vp9_tests(args)
@@ -667,6 +851,11 @@ def main():
 
     # Fail fast if the Chromecast receiver cannot be reached over ADB.
     common.verify_receiver_connectivity(RECEIVER_IP, ADB_PATH)
+    run_60fps_vp8_tests = should_run_60fps_vp8_tests()
+    logging.info("Should run 60fps VP8 tests: %s", run_60fps_vp8_tests)
+
+    if args.sender_os == 'cros' and not args.skip_cros_update:
+        cros_updater.ensure_latest_canary(args)
 
     # Configure Perfetto tracing on the ADB receiver.
     try:
@@ -839,13 +1028,66 @@ def main():
 
         CONFIGURATIONS[codec] = config
 
+    reporter.plan(
+        _case_name(codec_name, video)
+        for codec_name, config in CONFIGURATIONS.items()
+        for video in config['videos']
+    )
+    # Reported up front so that they read as deliberate skips even if an
+    # earlier case fails and stops the run.
+    sender = common.make_sender(args)
+    skip_reasons = {
+        codec: sender.codec_skip_reason(codec) for codec in CONFIGURATIONS
+    }
+    if not run_vp9_tests:
+        skip_reasons['VP9'] = "Sender or receiver does not support VP9."
+    skip_reasons = {c: r for c, r in skip_reasons.items() if r}
+    skipped_cases = {}
+    for codec_name, reason in skip_reasons.items():
+        for video in CONFIGURATIONS[codec_name]['videos']:
+            skipped_cases[_case_name(codec_name, video)] = reason
+    if not run_60fps_vp8_tests and 'VP8' not in skip_reasons:
+        for video in CONFIGURATIONS['VP8']['videos']:
+            if video['fps'] > 30:
+                skipped_cases[_case_name('VP8', video)] = (
+                    "Receiver software VP8 decoder cannot sustain 60fps."
+                )
+    for case_id, reason in skipped_cases.items():
+        reporter.skip(case_id, reason)
+
+    # A local Linux sender is a headless lab host, so it needs a virtual
+    # display for Chrome. Other senders return a no-op context.
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(sender.virtual_display())
+        except (OSError, RuntimeError) as e:
+            display_error = RuntimeError('Xvfb did not start on the lab host')
+            display_error.__cause__ = e
+            for codec_name, config in CONFIGURATIONS.items():
+                for video in config['videos']:
+                    case_id = _case_name(codec_name, video)
+                    if case_id not in skipped_cases:
+                        reporter.fail(case_id, display_error)
+            raise display_error
+        _run_configurations(
+            args, cv, reporter, CONFIGURATIONS, skip_reasons, skipped_cases
+        )
+
+
+def _run_configurations(
+    args, cv, reporter, configurations, skip_reasons, skipped_cases
+):
+    """Runs every planned codec/video case and cleans up the sender."""
     actual_version = None
+    last_version = None
+    first_clip_error = None
     try:
-        for codec_name, config in CONFIGURATIONS.items():
-            if codec_name == 'VP9' and not run_vp9_tests:
+        for codec_name, config in configurations.items():
+            if codec_name in skip_reasons:
                 logging.info(
-                    "Skipping VP9 tests: Sender or receiver does not "
-                    "support VP9 encoding/decoding."
+                    "Skipping %s tests: %s",
+                    codec_name,
+                    skip_reasons[codec_name],
                 )
                 continue
             logging.info(
@@ -868,7 +1110,9 @@ def main():
                 f"--enable-features={','.join(enabled_features)}"
             )
 
-            disabled_features = config.get('disable_features', [])
+            disabled_features = list(common.CHROME_DISABLED_FEATURES) + list(
+                config.get('disable_features', [])
+            )
             if disabled_features:
                 chrome_options_list.append(
                     f"--disable-features={','.join(disabled_features)}"
@@ -882,87 +1126,71 @@ def main():
             )
 
             for video in config['videos']:
+                case_id = _case_name(codec_name, video)
+                if case_id in skipped_cases:
+                    logging.info(
+                        "Skipping %s: %s",
+                        case_id,
+                        skipped_cases[case_id],
+                    )
+                    continue
+
                 # TODO(b/512198717): Enable HEVC tests on ChromeOS.
                 # Currently these tests are rendering a blank white screen,
                 # so we skip them to bring up the other cros tests.
                 if args.sender_os == 'cros' and 'HEVC' in video['name']:
                     logging.info("Skipping HEVC on ChromeOS: %s", video['name'])
+                    reporter.skip(
+                        _case_name(codec_name, video),
+                        "HEVC is disabled on ChromeOS (b/512198717).",
+                    )
                     continue
 
-                driver = None
-                tunnel_proc = None
-                actual_version = None
-                trace_file_path = None
+                setup_done = False
                 try:
-                    (driver, tunnel_proc, actual_version, trace_file_path) = (
-                        setup_test_environment(
-                            args,
-                            cv,
-                            chrome_options_list,
-                            codec_name,
-                            video['name'],
-                        )
-                    )
-
-                    logging.info("Starting test for video: %s", video['name'])
-                    rec_proc = None
-                    try:
-                        rec_proc = run_performance_test(
-                            video['name'], driver, codec_name, args
-                        )
-                        if rec_proc is None:
-                            logging.warning(
-                                "Video %s was skipped.", video['name']
-                            )
-                            continue
-                    except Exception:
-                        logging.exception(
-                            "Error during video %s test", video['name']
-                        )
-                        common.dump_remote_logs(
-                            args, actual_version, codec_name
-                        )
-                        raise
-                    finally:
-                        common.teardown_recording_process(rec_proc)
-                finally:
-                    if driver or tunnel_proc:
-                        common.teardown_test_environment(
-                            driver, tunnel_proc, args
-                        )
-
-                    # Pull the sender trace from the remote machine.
-                    # Since the browser exited, we wait a few seconds
-                    # to finish flushing the trace file to disk.
-                    if actual_version and trace_file_path:
+                    with reporter.case(_case_name(codec_name, video)) as case:
+                        # Reset first: setup may fail before reporting one.
+                        actual_version = None
                         try:
-                            logging.info(
-                                "Sleeping 5s to let Chrome finish flushing "
-                                "the trace..."
+                            session = setup_test_environment(
+                                args,
+                                cv,
+                                chrome_options_list,
+                                codec_name,
+                                video['name'],
                             )
-                            time.sleep(5)
-
-                            logging.info("Collecting Sender Perfetto trace...")
-                            video_key = f"{codec_name}_{video['name']}"
-                            sender_trace_local_path = os.path.join(
-                                common.TRACES_DIR,
-                                f"{video_key}_sender.perfetto-trace",
+                        except Exception:
+                            logging.exception(
+                                "Setup failed for video %s", video['name']
                             )
-                            common.make_sender(args).copy_from(
-                                trace_file_path,
-                                sender_trace_local_path,
-                                timeout=60,
-                            )
-                        except (subprocess.SubprocessError, OSError) as e:
-                            logging.error(
-                                "Failed to collect sender perfetto trace: %s", e
-                            )
+                            common.dump_remote_logs(args)
+                            raise
+                        setup_done = True
+                        actual_version = session.chrome_version
+                        last_version = actual_version
+                        run_video_case(
+                            args, session, codec_name, video['name'], case
+                        )
+                except common.RemoteDeviceError:
+                    raise
+                except Exception as e:
+                    if not setup_done:
+                        raise
+                    # `reporter.case()` already recorded FAIL for this clip.
+                    # Continue so the remaining videos still run and collect
+                    # their traces, then re-raise after the loop.
+                    if first_clip_error is None:
+                        first_clip_error = e
+        if first_clip_error is not None:
+            raise first_clip_error
     finally:
-        common.cleanup_binaries(args, actual_version)
+        final_version = actual_version or last_version
+        common.cleanup_binaries(args, final_version)
         # Last, since it raises if the upload fails.
-        common.finalize_results(actual_version)
+        common.finalize_results(final_version)
 
 
 if __name__ == '__main__':
+    perf_config.reexec_with_crossbench_python(__file__)
     with common.StartProcess(common.server.start, [common.SERVER_PORT], True):
         sys.exit(main())

@@ -7,13 +7,10 @@ package org.chromium.chrome.browser.collaboration;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
-import static androidx.test.espresso.assertion.ViewAssertions.matches;
-import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withContentDescription;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
-import static org.hamcrest.Matchers.allOf;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -31,7 +28,6 @@ import static org.chromium.components.signin.test.util.TestAccounts.ACCOUNT1;
 import static org.chromium.components.signin.test.util.TestAccounts.ACCOUNT2;
 import static org.chromium.components.signin.test.util.TestAccounts.CHILD_ACCOUNT;
 import static org.chromium.components.signin.test.util.TestAccounts.MANAGED_ACCOUNT;
-import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
 
 import android.graphics.Color;
 import android.view.View;
@@ -76,6 +72,8 @@ import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.util.ChromeRenderTestRule;
 import org.chromium.chrome.test.util.browser.sync.SyncTestUtil;
 import org.chromium.components.browser_ui.widget.RecyclerViewTestUtils;
@@ -151,9 +149,13 @@ public class CollaborationIntegrationTest {
     }
 
     @Rule(order = 0)
-    public SyncTestRule mActivityTestRule = new SyncTestRule();
+    public final SyncTestRule mSyncTestRule = new SyncTestRule();
 
     @Rule(order = 1)
+    public final FreshCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.freshChromeTabbedActivityRule();
+
+    @Rule(order = 2)
     public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Rule
@@ -178,18 +180,18 @@ public class CollaborationIntegrationTest {
 
     @Before
     public void setUp() {
+        mActivityTestRule.startOnBlankPage();
         mDataSharingUIDelegate = new FakeDataSharingUIDelegateImpl();
         mDataSharingSDKDelegate = new DataSharingSDKDelegateTestImpl();
         mCountingShareObserver = new CountingShareObserver();
         mCountingSyncObserver = new CountingSyncObserver();
         DataSharingUiDelegateAndroid.setForTesting(mDataSharingUIDelegate);
         DataSharingSDKDelegateBridge.setForTesting(mDataSharingSDKDelegate);
-        mActivityTestRule.getSigninTestRule().addAccount(ACCOUNT1);
+        mSyncTestRule.getSigninTestRule().addAccount(ACCOUNT1);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mProfile = mActivityTestRule.getProfile(/* incognito= */ false);
-                    mCollaborationTestUtils =
-                            new CollaborationTestUtils(mActivityTestRule, mProfile);
+                    mCollaborationTestUtils = new CollaborationTestUtils(mSyncTestRule, mProfile);
                     FirstRunStatus.setFirstRunFlowComplete(true);
                     DataSharingServiceFactory.getForProfile(mProfile)
                             .addObserver(mCountingShareObserver);
@@ -236,7 +238,7 @@ public class CollaborationIntegrationTest {
                     mDataSharingSDKDelegate.addMembers(
                             collaborationId,
                             accountInfoToGroupMember(accountInfo, MemberRole.OWNER));
-                    mActivityTestRule.getFakeServerHelper().addCollaboration(collaborationId);
+                    mSyncTestRule.getFakeServerHelper().addCollaboration(collaborationId);
                     mDataSharingUIDelegate.forceGroupCreation(collaborationId, TEST_ACCESS_TOKEN);
                 };
         mDataSharingUIDelegate.setShowCreateFlowCallback(callback);
@@ -277,7 +279,7 @@ public class CollaborationIntegrationTest {
         mDataSharingSDKDelegate.addMembers(
                 collaborationId, accountInfoToGroupMember(accountInfo, MemberRole.MEMBER));
         // Will override the previous specifics with a different consistency_token.
-        mActivityTestRule.getFakeServerHelper().addCollaborationGroupToFakeServer(collaborationId);
+        mSyncTestRule.getFakeServerHelper().addCollaborationGroupToFakeServer(collaborationId);
 
         int startingChangedCount =
                 ThreadUtils.runOnUiThreadBlocking(() -> mCountingShareObserver.groupChangedCount);
@@ -329,10 +331,10 @@ public class CollaborationIntegrationTest {
 
         // Verify that the history opt-in dialog is shown and refuse.
         waitForView(withText(R.string.collaboration_sync_description));
-        onViewWaiting(withId(R.id.button_secondary)).perform(click());
+        waitForView(withId(R.id.button_secondary)).click();
 
         // The user is signed out.
-        assertNull(mActivityTestRule.getSigninTestRule().getPrimaryAccount());
+        assertNull(mSyncTestRule.getSigninTestRule().getPrimaryAccount());
     }
 
     @Test
@@ -355,7 +357,7 @@ public class CollaborationIntegrationTest {
 
         // Verify that the history opt-in dialog is shown and accept.
         waitForView(withText(R.string.collaboration_sync_description));
-        onViewWaiting(withId(R.id.button_primary)).perform(click());
+        waitForView(withId(R.id.button_primary)).click();
 
         CriteriaHelper.pollInstrumentationThread(
                 joinCalled::get, WAIT_TIMEOUT_MS, CriteriaHelper.DEFAULT_POLLING_INTERVAL);
@@ -376,13 +378,10 @@ public class CollaborationIntegrationTest {
         mergeAllNormalTabsToAGroup(cta);
         verifyTabSwitcherCardCount(cta, 1);
         clickFirstCardFromTabSwitcher(cta);
-        onViewWaiting(withId(R.id.share_button)).check(matches(isDisplayed())).perform(click());
+        waitForView(withId(R.id.share_button)).click();
 
         // Verify that bottom sheet sign-in is shown and accept.
-        onViewWaiting(
-                allOf(
-                        withText(R.string.collaboration_signin_bottom_sheet_description),
-                        isDisplayed()));
+        waitForView(withText(R.string.collaboration_signin_bottom_sheet_description));
         final String continueAsText =
                 mActivityTestRule
                         .getActivity()
@@ -391,7 +390,7 @@ public class CollaborationIntegrationTest {
 
         // Verify that the history opt-in dialog is shown and accept.
         waitForView(withText(R.string.collaboration_sync_description));
-        onViewWaiting(withId(R.id.button_primary)).perform(click());
+        waitForView(withId(R.id.button_primary)).click();
 
         CriteriaHelper.pollInstrumentationThread(
                 createCalled::get, WAIT_TIMEOUT_MS, CriteriaHelper.DEFAULT_POLLING_INTERVAL);
@@ -400,7 +399,7 @@ public class CollaborationIntegrationTest {
     @Test
     @MediumTest
     public void testHistoryAndSyncDisabled() {
-        mActivityTestRule.getSigninTestRule().addAccountThenSignin(ACCOUNT1);
+        mSyncTestRule.getSigninTestRule().addAccountThenSignin(ACCOUNT1);
 
         mActivityTestRule.loadUrlInNewTab(
                 mUrl, /* incognito= */ false, TabLaunchType.FROM_EXTERNAL_APP);
@@ -419,7 +418,7 @@ public class CollaborationIntegrationTest {
         // Setting create flow callback to show share sheet with share link.
         Callback<Boolean> callback =
                 (success) -> {
-                    mActivityTestRule.getFakeServerHelper().addCollaboration(TEST_COLLABORATION_ID);
+                    mSyncTestRule.getFakeServerHelper().addCollaboration(TEST_COLLABORATION_ID);
                     mDataSharingUIDelegate.forceGroupCreation(
                             TEST_COLLABORATION_ID, TEST_ACCESS_TOKEN);
                 };
@@ -436,8 +435,7 @@ public class CollaborationIntegrationTest {
                 DataSharingSDKDelegateBridge.isInitializedForTesting());
 
         // Check share button changes to manage.
-        onViewWaiting(withContentDescription(R.string.manage_sharing_content_description))
-                .check(matches(isDisplayed()));
+        waitForView(withContentDescription(R.string.manage_sharing_content_description));
     }
 
     @Test
@@ -455,7 +453,7 @@ public class CollaborationIntegrationTest {
         onView(withId(R.id.share_button)).perform(CollaborationTestUtils.relaxedClick());
 
         // Check share button doesn't change.
-        onViewWaiting(withText(R.string.tab_grid_share_button_text)).check(matches(isDisplayed()));
+        waitForView(withText(R.string.tab_grid_share_button_text));
     }
 
     @Test
@@ -473,7 +471,7 @@ public class CollaborationIntegrationTest {
                     mDataSharingSDKDelegate.addMembers(
                             TEST_COLLABORATION_ID,
                             accountInfoToGroupMember(ACCOUNT1, MemberRole.OWNER));
-                    mActivityTestRule.getFakeServerHelper().addCollaboration(TEST_COLLABORATION_ID);
+                    mSyncTestRule.getFakeServerHelper().addCollaboration(TEST_COLLABORATION_ID);
                     mDataSharingUIDelegate.forceGroupCreation(
                             TEST_COLLABORATION_ID, TEST_ACCESS_TOKEN);
                 };
@@ -485,16 +483,15 @@ public class CollaborationIntegrationTest {
                 mCollaborationTestUtils.getLocalTabGroupId(cta), TEST_COLLABORATION_ID);
 
         // Check share button changes to manage.
-        onViewWaiting(withContentDescription(R.string.manage_sharing_content_description))
-                .check(matches(isDisplayed()));
+        waitForView(withContentDescription(R.string.manage_sharing_content_description));
 
         // Click "Delete group" from the menu.
-        onViewWaiting(withId(R.id.toolbar_menu_button))
-                .perform(CollaborationTestUtils.relaxedClick());
-        onViewWaiting(withText(R.string.tab_grid_dialog_toolbar_delete_group)).perform(click());
+        waitForView(withId(R.id.toolbar_menu_button))
+                .performViewAction(CollaborationTestUtils.relaxedClick());
+        waitForView(withText(R.string.tab_grid_dialog_toolbar_delete_group)).click();
 
         // Click "Delete group" in confirmation dialog.
-        onViewWaiting(withText(R.string.delete_tab_group_action)).perform(click());
+        waitForView(withText(R.string.delete_tab_group_action)).click();
 
         // Verify that the group is deleted and the card is gone from the tab switcher.
         CriteriaHelper.pollUiThread(
@@ -522,7 +519,7 @@ public class CollaborationIntegrationTest {
                     mDataSharingSDKDelegate.addMembers(
                             TEST_COLLABORATION_ID,
                             accountInfoToGroupMember(ACCOUNT1, MemberRole.MEMBER));
-                    mActivityTestRule.getFakeServerHelper().addCollaboration(TEST_COLLABORATION_ID);
+                    mSyncTestRule.getFakeServerHelper().addCollaboration(TEST_COLLABORATION_ID);
                     mDataSharingUIDelegate.forceGroupCreation(
                             TEST_COLLABORATION_ID, TEST_ACCESS_TOKEN);
                 };
@@ -534,16 +531,15 @@ public class CollaborationIntegrationTest {
                 mCollaborationTestUtils.getLocalTabGroupId(cta), TEST_COLLABORATION_ID);
 
         // Check share button changes to manage.
-        onViewWaiting(withContentDescription(R.string.manage_sharing_content_description))
-                .check(matches(isDisplayed()));
+        waitForView(withContentDescription(R.string.manage_sharing_content_description));
 
         // Click "Leave group" from the menu.
-        onViewWaiting(withId(R.id.toolbar_menu_button))
-                .perform(CollaborationTestUtils.relaxedClick());
-        onViewWaiting(withText(R.string.tab_grid_dialog_toolbar_leave_group)).perform(click());
+        waitForView(withId(R.id.toolbar_menu_button))
+                .performViewAction(CollaborationTestUtils.relaxedClick());
+        waitForView(withText(R.string.tab_grid_dialog_toolbar_leave_group)).click();
 
         // Click "Leave group" in confirmation dialog.
-        onViewWaiting(withText(R.string.keep_tab_group_dialog_leave_action)).perform(click());
+        waitForView(withText(R.string.keep_tab_group_dialog_leave_action)).click();
 
         // Verify that the group is deleted and the card is gone from the tab switcher.
         CriteriaHelper.pollUiThread(
@@ -570,7 +566,7 @@ public class CollaborationIntegrationTest {
                     mDataSharingSDKDelegate.addMembers(
                             TEST_COLLABORATION_ID,
                             accountInfoToGroupMember(ACCOUNT1, MemberRole.MEMBER));
-                    mActivityTestRule.getFakeServerHelper().addCollaboration(TEST_COLLABORATION_ID);
+                    mSyncTestRule.getFakeServerHelper().addCollaboration(TEST_COLLABORATION_ID);
                     mDataSharingUIDelegate.forceGroupCreation(
                             TEST_COLLABORATION_ID, TEST_ACCESS_TOKEN);
                 };
@@ -582,13 +578,12 @@ public class CollaborationIntegrationTest {
                 mCollaborationTestUtils.getLocalTabGroupId(cta), TEST_COLLABORATION_ID);
 
         // Check share button changes to manage.
-        onViewWaiting(withContentDescription(R.string.manage_sharing_content_description))
-                .check(matches(isDisplayed()));
+        waitForView(withContentDescription(R.string.manage_sharing_content_description));
 
         // Click "Close group" from the menu.
-        onViewWaiting(withId(R.id.toolbar_menu_button))
-                .perform(CollaborationTestUtils.relaxedClick());
-        onViewWaiting(withText(R.string.tab_grid_dialog_toolbar_close_group)).perform(click());
+        waitForView(withId(R.id.toolbar_menu_button))
+                .performViewAction(CollaborationTestUtils.relaxedClick());
+        waitForView(withText(R.string.tab_grid_dialog_toolbar_close_group)).click();
 
         // Dismiss the undo snackbar.
         ThreadUtils.runOnUiThreadBlocking(() -> cta.getTabModelSelector().commitAllTabClosures());
@@ -617,7 +612,7 @@ public class CollaborationIntegrationTest {
                     mDataSharingSDKDelegate.addMembers(
                             TEST_COLLABORATION_ID,
                             accountInfoToGroupMember(ACCOUNT1, MemberRole.OWNER));
-                    mActivityTestRule.getFakeServerHelper().addCollaboration(TEST_COLLABORATION_ID);
+                    mSyncTestRule.getFakeServerHelper().addCollaboration(TEST_COLLABORATION_ID);
                     mDataSharingUIDelegate.forceGroupCreation(
                             TEST_COLLABORATION_ID, TEST_ACCESS_TOKEN);
                 };
@@ -629,8 +624,7 @@ public class CollaborationIntegrationTest {
                 mCollaborationTestUtils.getLocalTabGroupId(cta), TEST_COLLABORATION_ID);
 
         // Check share button changes to manage.
-        onViewWaiting(withContentDescription(R.string.manage_sharing_content_description))
-                .check(matches(isDisplayed()));
+        waitForView(withContentDescription(R.string.manage_sharing_content_description));
 
         // Close each tab.
         List<Integer> tabIds =
@@ -648,7 +642,7 @@ public class CollaborationIntegrationTest {
         }
 
         // Click keep group.
-        onViewWaiting(withText(R.string.keep_tab_group_dialog_keep_action)).perform(click());
+        waitForView(withText(R.string.keep_tab_group_dialog_keep_action)).click();
 
         // Verify that the group is kept, but a replacement tab is created.
         ThreadUtils.runOnUiThreadBlocking(
@@ -665,6 +659,7 @@ public class CollaborationIntegrationTest {
     @Test
     @MediumTest
     @Feature({"RenderTest"})
+    @DisabledTest(message = "crbug.com/577059413")
     public void testTilesDialogRender() throws Exception {
         mDataSharingUIDelegate.overrideAvatarColor(ACCOUNT1.getGaiaId(), Color.RED);
         mDataSharingUIDelegate.overrideAvatarColor(ACCOUNT2.getGaiaId(), Color.BLUE);

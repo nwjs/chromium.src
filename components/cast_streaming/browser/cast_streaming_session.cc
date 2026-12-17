@@ -17,6 +17,7 @@
 #include "components/cast_streaming/browser/frame/stream_consumer.h"
 #include "components/cast_streaming/browser/receiver_config_conversions.h"
 #include "components/cast_streaming/common/public/features.h"
+#include "components/openscreen_platform/event_trace_logging_platform.h"
 #include "media/base/demuxer_stream.h"
 #include "media/base/media_switches.h"
 #include "media/base/timestamp_constants.h"
@@ -105,6 +106,12 @@ CastStreamingSession::ReceiverSessionClient::ReceiverSessionClient(
       weak_factory_(this) {
   CHECK(task_runner, base::NotFatalUntil::M163);
   CHECK(client_, base::NotFatalUntil::M163);
+
+  // Open Screen drops its trace events unless a TraceLoggingPlatform is set
+  // for the process. Create the process-wide platform before the receiver
+  // session so that receiver events, including per-frame flows, reach Chrome
+  // tracing whenever the "openscreen" category is recorded.
+  openscreen_platform::EventTraceLoggingPlatform::GetInstance();
 
   cast_message_port_converter_ = CastMessagePortConverter::Create(
       std::move(message_port_provider),
@@ -246,11 +253,16 @@ CastStreamingSession::ReceiverSessionClient::InitializeAudioConsumer(
         media::kNoTimestamp);
   }
 
+  // Destroy any earlier consumer first. It clears itself from its receiver
+  // when it is destroyed, which must not happen after a new consumer has
+  // registered with the same receiver.
+  audio_consumer_.reset();
+
   // We can use unretained pointers here because StreamConsumer is owned by
   // this object and |client_| is guaranteed to outlive this object.
   audio_consumer_ = std::make_unique<StreamConsumer>(
       initialization_info.audio_stream_info->receiver,
-      std::move(data_pipe_producer),
+      media::DemuxerStream::Type::AUDIO, std::move(data_pipe_producer),
       base::BindRepeating(&CastStreamingSession::Client::OnAudioBufferReceived,
                           base::Unretained(client_)),
       base::BindRepeating(
@@ -287,13 +299,16 @@ CastStreamingSession::ReceiverSessionClient::InitializeVideoConsumer(
         base::Minutes(10));
   }
 
+  // Destroy any earlier consumer first, for the same reason as for audio.
+  video_consumer_.reset();
+
   // We can use unretained pointers here because StreamConsumer is owned by
   // this object and |client_| is guaranteed to outlive this object.
   // |data_timeout_timer_| is also owned by this object and will outlive both
   // StreamConsumers.
   video_consumer_ = std::make_unique<StreamConsumer>(
       initialization_info.video_stream_info->receiver,
-      std::move(data_pipe_producer),
+      media::DemuxerStream::Type::VIDEO, std::move(data_pipe_producer),
       base::BindRepeating(&CastStreamingSession::Client::OnVideoBufferReceived,
                           base::Unretained(client_)),
       base::BindRepeating(

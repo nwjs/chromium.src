@@ -105,7 +105,6 @@
 #include "third_party/blink/renderer/platform/weborigin/security_policy.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 #include "third_party/blink/renderer/platform/wtf/shared_buffer.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 
@@ -380,8 +379,7 @@ v8::Local<v8::Value> XMLHttpRequest::ResponseJSON(ScriptState* script_state) {
   // Catch syntax error. Swallows an exception (when thrown) as the
   // spec says. https://xhr.spec.whatwg.org/#response-body
   v8::TryCatch try_catch(script_state->GetIsolate());
-  v8::Local<v8::Value> json =
-      FromJSONString(script_state, response_text_.ToString());
+  v8::Local<v8::Value> json = FromJSONString(script_state, response_text_);
   if (try_catch.HasCaught()) {
     return v8::Null(script_state->GetIsolate());
   }
@@ -555,8 +553,12 @@ XMLHttpRequestUpload* XMLHttpRequest::upload() {
 void XMLHttpRequest::TrackProgress(uint64_t length) {
   received_length_ += length;
 
+  ThreadableLoader* previous_loader = loader_.Get();
   ChangeState(kLoading);
   if (async_) {
+    if (error_ || loader_ != previous_loader) {
+      return;
+    }
     // readyStateChange event is fired as well.
     DispatchProgressEventFromSnapshot(event_type_names::kProgress);
   }
@@ -1064,10 +1066,8 @@ void XMLHttpRequest::CreateRequest(scoped_refptr<EncodedFormData> http_body,
     request.SetTrustTokenParams(*trust_token_params_);
   // Sync requests from workers are not allowed to bypass limits as this enables
   // probing of the socket pool capacity. See https://crbug.com/563817431.
-  request.SetRequiresLoadIgnoreLimits(
-      !async_ && (!base::FeatureList::IsEnabled(
-                      features::kRequiresLoadIgnoreLimitsForDomWindowsOnly) ||
-                  GetExecutionContext()->IsWindow()));
+  request.SetRequiresLoadIgnoreLimits(!async_ &&
+                                      GetExecutionContext()->IsWindow());
 
   probe::WillLoadXHR(&execution_context, method_, url_, async_,
                      request_headers_, with_credentials_);
@@ -1692,8 +1692,13 @@ void XMLHttpRequest::DidFinishLoading(uint64_t identifier) {
   if (error_)
     return;
 
-  if (state_ < kHeadersReceived)
+  if (state_ < kHeadersReceived) {
+    ThreadableLoader* previous_loader = loader_.Get();
     ChangeState(kHeadersReceived);
+    if (error_ || state_ != kHeadersReceived || loader_ != previous_loader) {
+      return;
+    }
+  }
 
   if (downloading_to_blob_ &&
       response_type_code_ != V8XMLHttpRequestResponseType::Enum::kBlob &&
@@ -1796,8 +1801,13 @@ void XMLHttpRequest::DidSendData(uint64_t bytes_sent,
   if (!upload_)
     return;
 
-  if (upload_events_allowed_)
+  if (upload_events_allowed_) {
+    ThreadableLoader* previous_loader = loader_.Get();
     upload_->DispatchProgressEvent(bytes_sent, total_bytes_to_be_sent);
+    if (error_ || loader_ != previous_loader) {
+      return;
+    }
+  }
 
   if (bytes_sent == total_bytes_to_be_sent && !upload_complete_) {
     upload_complete_ = true;
@@ -1886,13 +1896,16 @@ void XMLHttpRequest::DidReceiveData(base::span<const char> data) {
 
   DCHECK(!downloading_to_blob_ || blob_loader_);
 
-  if (state_ < kHeadersReceived)
+  if (state_ < kHeadersReceived) {
+    ThreadableLoader* previous_loader = loader_.Get();
     ChangeState(kHeadersReceived);
-
-  // We need to check for |m_error| again, because |changeState| may trigger
-  // readystatechange, and user javascript can cause |abort()|.
-  if (error_)
-    return;
+    // We need to check for |error_|, |state_|, and |loader_| again, because
+    // |ChangeState()| may trigger readystatechange, and user javascript can
+    // cause |abort()| or |open()|.
+    if (error_ || state_ != kHeadersReceived || loader_ != previous_loader) {
+      return;
+    }
+  }
 
   if (data.empty()) {
     return;
@@ -1943,15 +1956,17 @@ void XMLHttpRequest::DidDownloadData(uint64_t data_length) {
 
   DCHECK(downloading_to_blob_);
 
-  if (state_ < kHeadersReceived)
+  if (state_ < kHeadersReceived) {
+    ThreadableLoader* previous_loader = loader_.Get();
     ChangeState(kHeadersReceived);
+    // readystatechange event handler may put this XHR in an error state or
+    // reopen it. Check |error_|, |state_|, and |loader_| again here.
+    if (error_ || state_ != kHeadersReceived || loader_ != previous_loader) {
+      return;
+    }
+  }
 
   if (!data_length)
-    return;
-
-  // readystatechange event handler may do something to put this XHR in error
-  // state. We need to check m_error again here.
-  if (error_)
     return;
 
   length_downloaded_to_blob_ += data_length;

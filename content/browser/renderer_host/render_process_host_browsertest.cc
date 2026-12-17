@@ -51,8 +51,10 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host_creation_observer.h"
 #include "content/public/browser/render_process_host_observer.h"
+#include "content/public/browser/spare_render_process_host_manager.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "content/public/common/child_process_id.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
@@ -72,6 +74,7 @@
 #include "content/shell/browser/shell.h"
 #include "content/shell/browser/shell_browser_context.h"
 #include "content/shell/browser/shell_browser_main_parts.h"
+#include "content/shell/common/render_frame_test_helper.mojom.h"
 #include "content/test/content_browser_test_utils_internal.h"
 #include "content/test/storage_partition_test_helpers.h"
 #include "media/base/media_switches.h"
@@ -87,8 +90,10 @@
 #include "services/network/public/cpp/cross_origin_embedder_policy.h"
 #include "services/network/public/cpp/document_isolation_policy.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/chrome_debug_urls.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/common/renderer_process_security_state.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/mojom/cache_storage/cache_storage.mojom.h"
 #include "url/origin.h"
@@ -101,19 +106,63 @@
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
+#include "components/app_launch_prefetch/app_launch_prefetch.h"
 #include "mojo/public/cpp/platform/platform_handle_security_util_win.h"
 #include "sandbox/policy/switches.h"
 #endif
 
 using testing::_;
+using testing::Contains;
 using testing::InSequence;
 using testing::Mock;
+using testing::Not;
 using testing::StrictMock;
 using testing::Test;
 
 namespace content {
 
 namespace {
+
+#if BUILDFLAG(IS_WIN)
+constexpr char kTestPrefetchMarkerSwitch[] = "test-renderer-prefetch-marker";
+
+class PrefetchTypeRecordingContentBrowserClient
+    : public ContentBrowserTestContentBrowserClient {
+ public:
+  void AppendExtraCommandLineSwitches(base::CommandLine* command_line,
+                                      int child_process_id) override {
+    ContentBrowserTestContentBrowserClient::AppendExtraCommandLineSwitches(
+        command_line, child_process_id);
+    if (command_line->GetSwitchValueASCII(switches::kProcessType) ==
+        switches::kRendererProcess) {
+      command_line->AppendSwitch(kTestPrefetchMarkerSwitch);
+    }
+  }
+
+  app_launch_prefetch::SubprocessType GetRendererSubprocessType(
+      const base::CommandLine& command_line) override {
+    saw_extra_switch_ = command_line.HasSwitch(kTestPrefetchMarkerSwitch);
+    base_default_type_ =
+        ContentBrowserTestContentBrowserClient::GetRendererSubprocessType(
+            command_line);
+    return override_type_.value_or(base_default_type_.value());
+  }
+
+  void set_override_type(app_launch_prefetch::SubprocessType type) {
+    override_type_ = type;
+  }
+
+  std::optional<bool> saw_extra_switch() const { return saw_extra_switch_; }
+  std::optional<app_launch_prefetch::SubprocessType> base_default_type() const {
+    return base_default_type_;
+  }
+
+ private:
+  std::optional<app_launch_prefetch::SubprocessType> override_type_;
+  std::optional<bool> saw_extra_switch_;
+  std::optional<app_launch_prefetch::SubprocessType> base_default_type_;
+};
+#endif  // BUILDFLAG(IS_WIN)
 
 // Similar to net::test_server::DelayedHttpResponse, but the delay is resolved
 // through Resolver.
@@ -238,6 +287,22 @@ class RenderProcessHostTestBase : public ContentBrowserTest,
   }
 
  protected:
+  void AppendRendererCommandLine(RenderProcessHost& process,
+                                 base::CommandLine& command_line) {
+    static_cast<RenderProcessHostImpl&>(process).AppendRendererCommandLine(
+        &command_line);
+  }
+  bool RendererHasCapability(RenderFrameHost* frame,
+                             blink::RendererProcessCapability capability) {
+    mojo::Remote<mojom::RenderFrameTestHelper> remote;
+    frame->GetRemoteInterfaces()->GetInterface(
+        remote.BindNewPipeAndPassReceiver());
+    base::test::TestFuture<bool> future;
+    remote->HasRendererProcessCapability(static_cast<uint32_t>(capability),
+                                         future.GetCallback());
+    return future.Get();
+  }
+
   void SetProcessExitCallback(RenderProcessHost* rph,
                               base::OnceClosure callback) {
     Observe(rph);
@@ -271,6 +336,76 @@ class RenderProcessHostTestBase : public ContentBrowserTest,
   int host_destructions_ = 0;
   base::OnceClosure process_exit_callback_;
 };
+
+IN_PROC_BROWSER_TEST_F(RenderProcessHostTestBase,
+                       RendererProcessCapabilityGrantsReachRenderer) {
+  ASSERT_TRUE(NavigateToURL(shell(), GURL("data:text/html,capabilities")));
+  RenderFrameHost* frame = shell()->web_contents()->GetPrimaryMainFrame();
+  RenderProcessHost* process = frame->GetProcess();
+
+  EXPECT_FALSE(RendererHasCapability(
+      frame, blink::RendererProcessCapability::kMojoJSAllowedForProcess));
+  process->GrantRendererProcessCapability(
+      blink::RendererProcessCapability::kMojoJSAllowedForProcess);
+  EXPECT_TRUE(RendererHasCapability(
+      frame, blink::RendererProcessCapability::kMojoJSAllowedForProcess));
+
+  EXPECT_FALSE(RendererHasCapability(
+      frame, blink::RendererProcessCapability::kMojoJSTestAllowedForProcess));
+  process->GrantRendererProcessCapability(
+      blink::RendererProcessCapability::kMojoJSTestAllowedForProcess);
+
+  EXPECT_TRUE(RendererHasCapability(
+      frame, blink::RendererProcessCapability::kMojoJSAllowedForProcess));
+  EXPECT_TRUE(RendererHasCapability(
+      frame, blink::RendererProcessCapability::kMojoJSTestAllowedForProcess));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    RenderProcessHostTestBase,
+    RendererProcessCapabilityGrantsPreservedBeforeInitAndAcrossRestart) {
+  RenderProcessHost* process =
+      shell()->web_contents()->GetPrimaryMainFrame()->GetProcess();
+  ASSERT_FALSE(process->IsInitializedAndNotDead());
+
+  // Grant a capability before Init() has been called on `process`.
+  process->GrantRendererProcessCapability(
+      blink::RendererProcessCapability::kMojoJSAllowedForProcess);
+
+  ASSERT_TRUE(NavigateToURL(shell(), GURL("data:text/html,before_init_grant")));
+  RenderFrameHost* frame = shell()->web_contents()->GetPrimaryMainFrame();
+  ASSERT_EQ(process, frame->GetProcess());
+  EXPECT_TRUE(RendererHasCapability(
+      frame, blink::RendererProcessCapability::kMojoJSAllowedForProcess));
+  EXPECT_FALSE(RendererHasCapability(
+      frame, blink::RendererProcessCapability::kMojoJSTestAllowedForProcess));
+
+  // Terminate the renderer process, grant another capability while the host is
+  // dead, and re-initialize the same RenderProcessHost.
+  {
+    RenderProcessHostWatcher exit_observer(
+        process, RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+    process->Shutdown(0);
+    exit_observer.Wait();
+  }
+  ASSERT_FALSE(process->IsInitializedAndNotDead());
+
+  process->GrantRendererProcessCapability(
+      blink::RendererProcessCapability::kMojoJSTestAllowedForProcess);
+
+  TestNavigationObserver reload_observer(shell()->web_contents());
+  shell()->web_contents()->GetController().Reload(ReloadType::NORMAL,
+                                                  /*check_for_repost=*/false);
+  reload_observer.Wait();
+  ASSERT_TRUE(reload_observer.last_navigation_succeeded());
+
+  frame = shell()->web_contents()->GetPrimaryMainFrame();
+  ASSERT_EQ(process, frame->GetProcess());
+  EXPECT_TRUE(RendererHasCapability(
+      frame, blink::RendererProcessCapability::kMojoJSAllowedForProcess));
+  EXPECT_TRUE(RendererHasCapability(
+      frame, blink::RendererProcessCapability::kMojoJSTestAllowedForProcess));
+}
 
 // A ContentBrowserClient that can wait for calls to
 // `blink::mojom::KeepAliveHandle`.
@@ -1713,7 +1848,7 @@ IN_PROC_BROWSER_TEST_P(RenderProcessHostTest, AllowUnusedProcessToExit) {
                             .root();
   RenderFrameHostImpl* original_rfh = root->current_frame_host();
   RenderProcessHost* original_process = original_rfh->GetProcess();
-  int original_process_id = original_process->GetDeprecatedID();
+  ChildProcessId original_process_id = original_process->GetID();
   EXPECT_FALSE(original_process->IsInitializedAndNotDead());
   EXPECT_FALSE(original_rfh->IsRenderFrameLive());
 
@@ -1784,7 +1919,7 @@ IN_PROC_BROWSER_TEST_P(RenderProcessHostTest, AllowUnusedProcessToExit) {
   EXPECT_TRUE(NavigateToURL(shell(), url_a));
   RenderFrameHostImpl* replaced_rfh = root->current_frame_host();
   ASSERT_EQ(original_process, replaced_rfh->GetProcess());
-  EXPECT_EQ(original_process_id, replaced_rfh->GetProcess()->GetDeprecatedID());
+  EXPECT_EQ(original_process_id, replaced_rfh->GetProcess()->GetID());
   EXPECT_TRUE(replaced_rfh->GetProcess()->IsInitializedAndNotDead());
   EXPECT_TRUE(replaced_rfh->IsRenderFrameLive());
   EXPECT_FALSE(original_process->FastShutdownStarted());
@@ -1802,7 +1937,7 @@ IN_PROC_BROWSER_TEST_P(RenderProcessHostTest, AllowUnusedProcessToExit) {
   EXPECT_TRUE(NavigateToURL(shell(), url_b));
   cleanup_observer.Wait();
   RenderFrameHostImpl* rfh_b = root->current_frame_host();
-  EXPECT_NE(original_process_id, rfh_b->GetProcess()->GetDeprecatedID());
+  EXPECT_NE(original_process_id, rfh_b->GetProcess()->GetID());
   EXPECT_EQ(1, process_exits_);
   EXPECT_EQ(1, host_destructions_);
 
@@ -1831,7 +1966,7 @@ IN_PROC_BROWSER_TEST_P(RenderProcessHostTest,
   RenderFrameHostImpl* child_rfh0 = root->child_at(0)->current_frame_host();
   RenderFrameHostImpl* child_rfh1 = root->child_at(1)->current_frame_host();
   RenderViewHostImpl* rvh_b = child_rfh0->render_view_host();
-  int process_b_id = child_rfh0->GetProcess()->GetDeprecatedID();
+  ChildProcessId process_b_id = child_rfh0->GetProcess()->GetID();
   EXPECT_EQ(child_rfh0->GetProcess(), child_rfh1->GetProcess());
   EXPECT_TRUE(child_rfh0->GetProcess()->IsInitializedAndNotDead());
   EXPECT_TRUE(child_rfh0->IsRenderFrameLive());
@@ -1921,7 +2056,7 @@ IN_PROC_BROWSER_TEST_P(RenderProcessHostTest,
     reload_observer.Wait();
   }
   RenderFrameHostImpl* new_child_rfh1 = root->child_at(1)->current_frame_host();
-  EXPECT_EQ(process_b_id, new_child_rfh1->GetProcess()->GetDeprecatedID());
+  EXPECT_EQ(process_b_id, new_child_rfh1->GetProcess()->GetID());
   EXPECT_TRUE(new_child_rfh1->GetProcess()->IsInitializedAndNotDead());
   EXPECT_TRUE(new_child_rfh1->IsRenderFrameLive());
   EXPECT_EQ(0, process_exits_);
@@ -2047,7 +2182,7 @@ IN_PROC_BROWSER_TEST_P(RenderProcessHostTest, HandleNestedFrameDeletion) {
                             .root();
   RenderFrameHostImpl* rfh_a = root->current_frame_host();
   RenderProcessHost* process_a = rfh_a->GetProcess();
-  int process_a_id = process_a->GetDeprecatedID();
+  ChildProcessId process_a_id = process_a->GetID();
   Observe(process_a);
 
   // Navigate cross-process and evict process A from the back-forward cache.
@@ -2059,7 +2194,7 @@ IN_PROC_BROWSER_TEST_P(RenderProcessHostTest, HandleNestedFrameDeletion) {
   shell()->web_contents()->GetController().GetBackForwardCache().Flush();
   cleanup_observer.Wait();
   RenderFrameHostImpl* rfh_b = root->current_frame_host();
-  EXPECT_NE(process_a_id, rfh_b->GetProcess()->GetDeprecatedID());
+  EXPECT_NE(process_a_id, rfh_b->GetProcess()->GetID());
   EXPECT_EQ(1, process_exits_);
   EXPECT_EQ(1, host_destructions_);
 }
@@ -2129,7 +2264,7 @@ IN_PROC_BROWSER_TEST_P(RenderProcessHostTest, ForEachFrameNestedFrameDeletion) {
                             .root();
   RenderFrameHostImpl* rfh_a = root->current_frame_host();
   RenderProcessHost* process_a = rfh_a->GetProcess();
-  int process_a_id = process_a->GetDeprecatedID();
+  ChildProcessId process_a_id = process_a->GetID();
 
   // Listen for RenderFrameDeleted and count the other RenderFrameHosts in the
   // process at the time.
@@ -2144,7 +2279,7 @@ IN_PROC_BROWSER_TEST_P(RenderProcessHostTest, ForEachFrameNestedFrameDeletion) {
   shell()->web_contents()->GetController().GetBackForwardCache().Flush();
   cleanup_observer.Wait();
   RenderFrameHostImpl* rfh_b = root->current_frame_host();
-  EXPECT_NE(process_a_id, rfh_b->GetProcess()->GetDeprecatedID());
+  EXPECT_NE(process_a_id, rfh_b->GetProcess()->GetID());
 
   // RenderFrameDeleted should have been called for both the main frame and
   // subframe in process A.
@@ -3122,7 +3257,6 @@ IN_PROC_BROWSER_TEST_P(RenderProcessHostTest,
   process_b->Cleanup();
 }
 
-#if !BUILDFLAG(IS_ANDROID)
 // Asserts RenderProcessHosts are configured to reflect the embedder's policy
 // defined by `ContentBrowserClient::IsTopChromeWebUIURL()`.
 IN_PROC_BROWSER_TEST_P(RenderProcessHostTest, ForTopChromeWebUIAppliedToHosts) {
@@ -3175,7 +3309,6 @@ IN_PROC_BROWSER_TEST_P(RenderProcessHostTest, ForTopChromeWebUIAppliedToHosts) {
                      base::Unretained(&done)));
   ASSERT_TRUE(done.TimedWait(TestTimeouts::action_timeout()));
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 IN_PROC_BROWSER_TEST_P(RenderProcessHostTest, RendererCheckIsTest) {
   ASSERT_TRUE(embedded_test_server()->Start());
@@ -3231,6 +3364,64 @@ IN_PROC_BROWSER_TEST_F(DiscardFrameBrowserTest,
   EXPECT_FALSE(process->IsInitializedAndNotDead());
 }
 
+IN_PROC_BROWSER_TEST_F(RenderProcessHostTestBase, StartupTimings) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  GURL test_url = embedded_test_server()->GetURL("/simple_page.html");
+  EXPECT_TRUE(NavigateToURL(shell(), test_url));
+  RenderProcessHost* rph =
+      shell()->web_contents()->GetPrimaryMainFrame()->GetProcess();
+  if (!rph->IsReady()) {
+    RenderProcessHostWatcher ready_watcher(
+        rph, RenderProcessHostWatcher::WATCH_FOR_PROCESS_READY);
+    ASSERT_TRUE(ready_watcher.Wait());
+  }
+
+  const RenderProcessHost::StartupTimings& timings = rph->GetStartupTimings();
+  ASSERT_FALSE(timings.init_start.is_null());
+  ASSERT_FALSE(timings.launch_begin.is_null());
+  ASSERT_FALSE(timings.launch_complete.is_null());
+  ASSERT_FALSE(rph->GetProcessLaunchedTime().is_null());
+
+  EXPECT_LE(timings.init_start, timings.launch_begin);
+  EXPECT_LE(timings.launch_begin, timings.launch_complete);
+  EXPECT_LE(timings.launch_complete, rph->GetProcessLaunchedTime());
+
+  if (!RenderProcessHost::run_renderer_in_process()) {
+    const base::TimeTicks first_launched_time = rph->GetProcessLaunchedTime();
+
+    RenderProcessHostWatcher exit_watcher(
+        rph, RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+    ASSERT_TRUE(rph->Shutdown(0));
+    exit_watcher.Wait();
+    ASSERT_FALSE(rph->IsInitializedAndNotDead());
+
+    ASSERT_TRUE(rph->Init());
+    EXPECT_TRUE(rph->GetProcessLaunchedTime().is_null());
+    const RenderProcessHost::StartupTimings& pending_timings =
+        rph->GetStartupTimings();
+    EXPECT_FALSE(pending_timings.init_start.is_null());
+    EXPECT_GE(pending_timings.init_start, first_launched_time);
+    EXPECT_TRUE(pending_timings.launch_begin.is_null());
+    EXPECT_TRUE(pending_timings.launch_complete.is_null());
+
+    if (!rph->IsReady()) {
+      RenderProcessHostWatcher respawn_ready_watcher(
+          rph, RenderProcessHostWatcher::WATCH_FOR_PROCESS_READY);
+      ASSERT_TRUE(respawn_ready_watcher.Wait());
+    }
+
+    const RenderProcessHost::StartupTimings& respawn_timings =
+        rph->GetStartupTimings();
+    ASSERT_FALSE(respawn_timings.launch_begin.is_null());
+    ASSERT_FALSE(respawn_timings.launch_complete.is_null());
+    ASSERT_FALSE(rph->GetProcessLaunchedTime().is_null());
+    EXPECT_LE(respawn_timings.init_start, respawn_timings.launch_begin);
+    EXPECT_LE(respawn_timings.launch_begin, respawn_timings.launch_complete);
+    EXPECT_LE(respawn_timings.launch_complete, rph->GetProcessLaunchedTime());
+  }
+}
+
 IN_PROC_BROWSER_TEST_F(RenderProcessHostTestBase,
                        BindCacheStorageOpaqueStorageKeyDropped) {
   ASSERT_TRUE(embedded_test_server()->Start());
@@ -3253,6 +3444,204 @@ IN_PROC_BROWSER_TEST_F(RenderProcessHostTestBase,
                         cache_storage.BindNewPipeAndPassReceiver());
   cache_storage.FlushForTesting();
   EXPECT_FALSE(cache_storage.is_connected());
+}
+
+#if BUILDFLAG(IS_WIN)
+class RenderProcessHostPrefetchTypeBrowserTest
+    : public RenderProcessHostTestBase {
+ public:
+  void SetUpOnMainThread() override {
+    RenderProcessHostTestBase::SetUpOnMainThread();
+    browser_client_.emplace();
+  }
+
+ protected:
+  PrefetchTypeRecordingContentBrowserClient& browser_client() {
+    return *browser_client_;
+  }
+
+ private:
+  std::optional<PrefetchTypeRecordingContentBrowserClient> browser_client_;
+};
+
+// Verifies that `GetRendererSubprocessType()` is called after
+// `AppendExtraCommandLineSwitches()` and defaults to `kRenderer`.
+IN_PROC_BROWSER_TEST_F(RenderProcessHostPrefetchTypeBrowserTest,
+                       DefaultTypeAndOrdering) {
+  RenderProcessHost* rph =
+      shell()->web_contents()->GetPrimaryMainFrame()->GetProcess();
+  ASSERT_TRUE(rph);
+
+  base::CommandLine cmd_line(base::CommandLine::NO_PROGRAM);
+  AppendRendererCommandLine(*rph, cmd_line);
+
+  EXPECT_EQ(browser_client().saw_extra_switch(), true);
+  EXPECT_EQ(browser_client().base_default_type(),
+            app_launch_prefetch::SubprocessType::kRenderer);
+  EXPECT_THAT(cmd_line.GetArgs(),
+              Contains(app_launch_prefetch::GetPrefetchSwitch(
+                  app_launch_prefetch::SubprocessType::kRenderer)));
+}
+
+// Verifies that an embedder override of `GetRendererSubprocessType()` controls
+// the `/prefetch` argument appended to the renderer command line.
+IN_PROC_BROWSER_TEST_F(RenderProcessHostPrefetchTypeBrowserTest,
+                       CustomOverrideAppendsPrefetchSwitch) {
+  RenderProcessHost* rph =
+      shell()->web_contents()->GetPrimaryMainFrame()->GetProcess();
+  ASSERT_TRUE(rph);
+
+  browser_client().set_override_type(
+      app_launch_prefetch::SubprocessType::kRendererChildModule);
+
+  base::CommandLine cmd_line(base::CommandLine::NO_PROGRAM);
+  AppendRendererCommandLine(*rph, cmd_line);
+
+  EXPECT_THAT(cmd_line.GetArgs(),
+              Contains(app_launch_prefetch::GetPrefetchSwitch(
+                  app_launch_prefetch::SubprocessType::kRendererChildModule)));
+  EXPECT_THAT(cmd_line.GetArgs(),
+              Not(Contains(app_launch_prefetch::GetPrefetchSwitch(
+                  app_launch_prefetch::SubprocessType::kRenderer))));
+}
+#endif  // BUILDFLAG(IS_WIN)
+
+namespace {
+
+// Helper for https://crbug.com/589891956 that mimics `SadTabHelper` in the
+// //chrome/ layer: in production Chrome, `SadTabHelper::RenderViewReady()`
+// tears down `SadTabController`, which detaches the crashed overlay view and
+// makes the `WebContents` visible, synchronously triggering
+// `NavigationControllerImpl::LoadIfNecessary()` and an early swap of the
+// non-live `RenderFrameHost`. Because `content_shell` has no `SadTabHelper`,
+// this observer reproduces that realistic browser behavior in //content/ by
+// navigating `shell` cross-site inside `WebContentsObserver::RenderViewReady()`
+// (invoked from `RenderProcessHostIsReadyObserver::CallTask()`), triggering
+// synchronous `RenderProcessHost::Cleanup()` of `target_process`.
+class EarlySwapOnRenderViewReadyObserver : public WebContentsObserver,
+                                           public RenderProcessHostObserver {
+ public:
+  EarlySwapOnRenderViewReadyObserver(Shell* shell,
+                                     RenderProcessHost* target_process,
+                                     const GURL& swap_url)
+      : WebContentsObserver(shell->web_contents()),
+        shell_(shell),
+        target_process_(target_process),
+        swap_url_(swap_url) {}
+
+  [[nodiscard]] bool Wait() { return future_.Wait(); }
+  bool host_destroyed_synchronously() const {
+    return host_destroyed_synchronously_;
+  }
+
+  // WebContentsObserver:
+  void RenderViewReady() override {
+    Observe(nullptr);
+    rph_observation_.Observe(target_process_);
+    target_process_ = nullptr;
+    shell_->LoadURL(swap_url_);
+    host_destroyed_synchronously_ = host_destroyed_;
+    rph_observation_.Reset();
+    future_.SetValue();
+  }
+
+  // RenderProcessHostObserver:
+  void RenderProcessHostDestroyed(RenderProcessHost* host) override {
+    host_destroyed_ = true;
+    rph_observation_.Reset();
+  }
+
+ private:
+  raw_ptr<Shell> shell_;
+  raw_ptr<RenderProcessHost> target_process_;
+  const GURL swap_url_;
+  base::ScopedObservation<RenderProcessHost, RenderProcessHostObserver>
+      rph_observation_{this};
+  bool host_destroyed_ = false;
+  bool host_destroyed_synchronously_ = false;
+  base::test::TestFuture<void> future_;
+};
+
+}  // namespace
+
+// Regression test for https://crbug.com/589891956: verify that if
+// `WebContentsObserver::RenderViewReady()` triggers an early swap of a non-live
+// main frame that removes the last route on its `RenderProcessHost` (running
+// `RenderProcessHostImpl::Cleanup()` and `RenderProcessHostDestroyed()`
+// synchronously inside `RenderProcessHostIsReadyObserver::CallTask()`),
+// `RenderProcessHostIsReadyObserver` does not use-after-free or double-delete
+// itself when `CallTask()` unwinds.
+// TODO(https://crbug.com/592434803): Remove this test once both
+// `kSkipEarlyCommitPendingForCrashedFrame` and posting the crashed-tab reload
+// on visibility change (https://crbug.com/592511776) ship.
+IN_PROC_BROWSER_TEST_F(RenderProcessHostTestBase,
+                       EarlySwapCrashedFrameInRenderViewReady) {
+  if (ShouldSkipEarlyCommitPendingForCrashedFrame()) {
+    return;
+  }
+
+  IsolateAllSitesForTesting(base::CommandLine::ForCurrentProcess());
+  EXPECT_TRUE(embedded_test_server()->Start());
+
+  const GURL url_a =
+      embedded_test_server()->GetURL("a.com", "/page_with_blank_iframe.html");
+  const GURL url_b = embedded_test_server()->GetURL("b.com", "/title1.html");
+  const GURL url_c = embedded_test_server()->GetURL("c.com", "/title1.html");
+
+  // 1. Navigate `shell()` to a.com (which also has a same-process child frame)
+  // and open a related popup on b.com.
+  EXPECT_TRUE(NavigateToURL(shell(), url_a));
+  ShellAddedObserver shell_added_observer;
+  EXPECT_TRUE(ExecJs(shell(), JsReplace("window.open($1, 'popup')", url_b)));
+  Shell* popup = shell_added_observer.GetShell();
+  ASSERT_TRUE(popup);
+  EXPECT_TRUE(WaitForLoadStop(popup->web_contents()));
+
+  // 2. Shut down b.com's renderer process so `popup`'s main frame becomes
+  // non-live (`must_be_replaced_for_crash()`).
+  RenderProcessHost* process_b =
+      popup->web_contents()->GetPrimaryMainFrame()->GetProcess();
+  EXPECT_TRUE(
+      process_b->FastShutdownIfPossible(0, /*skip_unload_handlers=*/true));
+  EXPECT_FALSE(
+      popup->web_contents()->GetPrimaryMainFrame()->IsRenderFrameLive());
+
+  // 3. Start navigating `popup` cross-site to c.com without a warm spare
+  // renderer. Because `popup`'s main frame is non-live, c.com's RenderFrameHost
+  // and RenderViewHost swap in immediately and register a
+  // `RenderProcessHostIsReadyObserver` via `PostRenderViewReady()` while
+  // `process_c` is still launching (`!IsReady()`). Shut down `process_c`
+  // immediately before its channel connects so `RenderProcessReady()` does not
+  // fire yet and the observer remains registered on `process_c`, while
+  // `popup`'s main frame on c.com becomes non-live.
+  SpareRenderProcessHostManager::Get().CleanupSparesForTesting();
+  popup->LoadURL(url_c);
+  RenderProcessHost* process_c =
+      popup->web_contents()->GetPrimaryMainFrame()->GetProcess();
+  EXPECT_NE(process_b, process_c);
+  EXPECT_FALSE(process_c->IsReady());
+  EXPECT_TRUE(
+      process_c->FastShutdownIfPossible(0, /*skip_unload_handlers=*/true));
+  popup->Stop();
+  EXPECT_FALSE(
+      popup->web_contents()->GetPrimaryMainFrame()->IsRenderFrameLive());
+
+  // 4. Change `popup`'s opener to `shell()`'s child frame via `window.open('',
+  // 'popup')`. Updating opener proxies in c.com's SiteInstanceGroup launches a
+  // new renderer process for `process_c` while `popup`'s main frame on c.com
+  // stays non-live. When `process_c` becomes ready, the waiting
+  // `RenderProcessHostIsReadyObserver` invokes `RenderViewReady()`, where
+  // `observer` navigates `popup` back to b.com, early-swapping out the dead
+  // c.com frame and synchronously running `process_c->Cleanup()`.
+  EarlySwapOnRenderViewReadyObserver observer(popup, process_c, url_b);
+  RenderFrameHost* child_frame =
+      ChildFrameAt(shell()->web_contents()->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(child_frame);
+  EXPECT_TRUE(ExecJs(child_frame, "window.open('', 'popup')"));
+
+  EXPECT_TRUE(observer.Wait());
+  EXPECT_TRUE(observer.host_destroyed_synchronously());
+  EXPECT_TRUE(WaitForLoadStop(popup->web_contents()));
 }
 
 }  // namespace content

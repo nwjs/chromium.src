@@ -33,7 +33,7 @@
 #import "ios/web_view/internal/autofill/cwv_autofill_prefs.h"
 #import "ios/web_view/internal/autofill/web_view_autofill_client_ios.h"
 #import "ios/web_view/internal/web_view_browser_state.h"
-#import "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
+#import "services/network/public/cpp/shared_url_loader_factory.h"
 
 namespace autofill::payments {
 
@@ -45,8 +45,7 @@ IOSWebViewPaymentsAutofillClient::IOSWebViewPaymentsAutofillClient(
       bridge_(bridge),
       payments_network_interface_(
           std::make_unique<payments::PaymentsNetworkInterface>(
-              base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
-                  web_state->GetBrowserState()->GetURLLoaderFactory()),
+              web_state->GetBrowserState()->GetSharedURLLoaderFactory(),
               client->GetIdentityManager(),
               &client->GetPersonalDataManager().payments_data_manager(),
               web_state->GetBrowserState()->IsOffTheRecord())),
@@ -352,13 +351,6 @@ void IOSWebViewPaymentsAutofillClient::UpdateOfferNotification(
 
 void IOSWebViewPaymentsAutofillClient::DismissOfferNotification() {}
 
-bool IOSWebViewPaymentsAutofillClient::IsTabVisibleForOfferNotification()
-    const {
-  // Offer notifications are not supported on iOS.
-  NOTIMPLEMENTED();
-  return false;
-}
-
 bool IOSWebViewPaymentsAutofillClient::ShowTouchToFillCreditCard(
     base::WeakPtr<TouchToFillPaymentMethodDelegate> delegate,
     base::span<const Suggestion> suggestions) {
@@ -387,7 +379,7 @@ bool IOSWebViewPaymentsAutofillClient::OnPurchaseAmountExtracted(
     base::span<const payments::BnplIssuerContext> bnpl_issuer_contexts,
     std::optional<int64_t> extracted_amount,
     bool is_amount_supported_by_any_issuer,
-    const std::optional<std::string>& app_locale,
+    const std::optional<base::i18n::LanguageTag>& app_locale,
     base::OnceCallback<void(BnplIssuer)> selected_issuer_callback,
     base::OnceClosure cancel_callback) {
   NOTREACHED();
@@ -400,7 +392,7 @@ bool IOSWebViewPaymentsAutofillClient::ShowTouchToFillProgress(
 
 bool IOSWebViewPaymentsAutofillClient::ShowTouchToFillBnplIssuers(
     base::span<const payments::BnplIssuerContext> bnpl_issuer_contexts,
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     base::OnceCallback<void(BnplIssuer)> selected_issuer_callback,
     base::OnceClosure cancel_callback) {
   return false;

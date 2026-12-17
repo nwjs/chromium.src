@@ -839,7 +839,8 @@ WebInputEventResult WebPagePopupImpl::HandleKeyEvent(
   if (popup_client_->HasOwnerElement()) {
     LocalFrame::NotifyUserActivation(
         popup_client_->OwnerElement().GetDocument().GetFrame(),
-        mojom::blink::UserActivationNotificationType::kInteraction);
+        mojom::blink::UserActivationNotificationType::kInteraction,
+        RuntimeEnabledFeatures::TrustedUserActivationTriggersEnabled());
     // User-activation handlers may synchronously close the popup.
     if (state_ != State::kOpen) {
       return WebInputEventResult::kNotHandled;
@@ -894,6 +895,8 @@ WebInputEventResult WebPagePopupImpl::HandleGestureEvent(
   if (state_ != State::kOpen) {
     return WebInputEventResult::kNotHandled;
   }
+  // TODO(crbug.com/40091540): Why is kGestureTapDown triggering user
+  // activation here?
   if (event.GetType() == WebInputEvent::Type::kGestureTap ||
       event.GetType() == WebInputEvent::Type::kGestureTapDown) {
     if (!IsViewportPointInWindow(event.PositionInWidget().x(),
@@ -904,7 +907,8 @@ WebInputEventResult WebPagePopupImpl::HandleGestureEvent(
     if (popup_client_->HasOwnerElement()) {
       LocalFrame::NotifyUserActivation(
           popup_client_->OwnerElement().GetDocument().GetFrame(),
-          mojom::blink::UserActivationNotificationType::kInteraction);
+          mojom::blink::UserActivationNotificationType::kInteraction,
+          RuntimeEnabledFeatures::TrustedUserActivationTriggersEnabled());
       // User-activation handlers may synchronously close the popup.
       if (state_ != State::kOpen) {
         return WebInputEventResult::kNotHandled;
@@ -975,7 +979,8 @@ void WebPagePopupImpl::HandleMouseDown(LocalFrame& main_frame,
     if (popup_client_->HasOwnerElement()) {
       LocalFrame::NotifyUserActivation(
           popup_client_->OwnerElement().GetDocument().GetFrame(),
-          mojom::blink::UserActivationNotificationType::kInteraction);
+          mojom::blink::UserActivationNotificationType::kInteraction,
+          RuntimeEnabledFeatures::TrustedUserActivationTriggersEnabled());
       // User-activation handlers may synchronously close the popup.
       if (state_ != State::kOpen) {
         return;

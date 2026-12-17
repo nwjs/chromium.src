@@ -14,15 +14,12 @@
 #include "base/containers/flat_map.h"
 #include "base/functional/callback_forward.h"
 #include "base/version.h"
+#include "chrome/updater/test/json_matchers.h"
 #include "chrome/updater/update_service.h"
 #include "chrome/updater/updater_version.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 class GURL;
-
-namespace base {
-class DictValue;
-}  // namespace base
 
 namespace updater {
 enum class UpdaterScope;
@@ -66,18 +63,10 @@ using MatcherGroup = std::list<Matcher>;
 // CHECKs that `target_url` is valid and has no query or fragment.
 [[nodiscard]] Matcher GetTargetURLMatcher(GURL target_url);
 
-// Returns a matcher that succeeds if the regexes in
-// `expected_content_regex_sequence` partially match non-overlapping substrings
-// of `decoded_content` in order, case-insensitively. CHECKs that each regex is
-// valid.
-[[nodiscard]] Matcher GetContentMatcher(
-    const std::vector<std::string>& expected_content_regex_sequence);
-
-// Returns a matcher that succeeds if the decoded body parses as a JSON
-// dictionary covering `expected_target` (comparing string values
-// case-insensitively; see `IsJSONSubset`).
-[[nodiscard]] Matcher GetJSONContentMatcher(
-    const base::DictValue& expected_target);
+// Returns a matcher that succeeds if the decoded body is a JSON dict that
+// matches `matcher`, after renaming protocol V3 names to their V4 names (see
+// `ParseJsonContent()`).
+[[nodiscard]] Matcher GetJSONContentMatcher(json::ValueMatcher matcher);
 
 // Returns a matcher that succeeds if `request.ismachine` in the JSON body
 // matches `scope`.

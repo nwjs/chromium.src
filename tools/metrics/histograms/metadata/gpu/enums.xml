@@ -26,12 +26,6 @@ chromium-metrics-reviews@google.com.
 
 <enums>
 
-<enum name="BlockZeroSerialNumberType">
-  <int value="0" label="Normal serial number"/>
-  <int value="1" label="Repeating pattern in serial number"/>
-  <int value="2" label="Missing serial number"/>
-</enum>
-
 <enum name="BooleanANGLECanEmulateGLES3">
   <summary>Whether ANGLE can emulate GLES3.</summary>
   <int value="0" label="false"/>
@@ -56,11 +50,6 @@ chromium-metrics-reviews@google.com.
 <enum name="BooleanSoftwareRendering">
   <int value="0" label="Hardware GPU"/>
   <int value="1" label="Software Rendering"/>
-</enum>
-
-<enum name="BooleanUnderlay">
-  <int value="0" label="Overlay Mode"/>
-  <int value="1" label="Underlay Mode"/>
 </enum>
 
 <enum name="CanvasOopRasterAndGpuAcceleration">
@@ -385,6 +374,18 @@ chromium-metrics-reviews@google.com.
   <int value="2" label="None (Unknown)"/>
   <int value="3" label="Composition Failure"/>
 </enum>
+
+<!-- LINT.IfChange(EdidSerialNumberType) -->
+
+<enum name="EdidSerialNumberType">
+  <int value="0" label="Normal serial number"/>
+  <int value="1" label="Repeating pattern in serial number"/>
+  <int value="2" label="Missing serial number"/>
+  <int value="3" label="Sequential pattern in serial number"/>
+  <int value="4" label="Serial number too short"/>
+</enum>
+
+<!-- LINT.ThenChange(//ui/display/util/edid_parser.cc:EdidSerialNumberType) -->
 
 <enum name="EGLDisplayType">
   <int value="0" label="Default"/>
@@ -1148,12 +1149,6 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
 
 <!-- LINT.ThenChange(//gpu/command_buffer/service/graphite_shared_context.cc:InsertRecordingStatusUma) -->
 
-<enum name="HasDiscreteGpu">
-  <int value="0" label="No"/>
-  <int value="1" label="Yes"/>
-  <int value="2" label="Unknown"/>
-</enum>
-
 <enum name="IntelGpuGeneration">
   <int value="0" label="Not Intel"/>
   <int value="1" label="Unknown Intel"/>
@@ -1221,14 +1216,6 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="64830" label="0xfd3e, Intel Wildcatlake"/>
 </enum>
 
-<enum name="MaximumGLESVersion">
-  <summary>The maximum GLES version supported.</summary>
-  <int value="0" label="GLES2.0"/>
-  <int value="1" label="GLES3.0"/>
-  <int value="2" label="GLES3.1"/>
-  <int value="3" label="GLES3.2"/>
-</enum>
-
 <enum name="MetalFamilyMac">
   <int value="0" label="Mac1"/>
   <int value="1" label="Mac2"/>
@@ -1239,44 +1226,6 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="1" label="Tier0_NoSupport"/>
   <int value="2" label="Tier1_R32Formats"/>
   <int value="3" label="Tier2_AdditionalFormats"/>
-</enum>
-
-<enum name="NvidiaDeviceId">
-  <int value="1600" label="0x0640, GeForce 9500 GT"/>
-  <int value="2601" label="0x0A29, GeForce GT 330M"/>
-  <int value="4053" label="0x0FD5, GeForce GT 650M Mac Edition"/>
-  <int value="4056" label="0x0FD8, GeForce GT 640M Mac Edition"/>
-  <int value="4073" label="0x0FE9, GeForce GT 750M Mac Edition"/>
-  <int value="4074" label="0x0FEA, GeForce GT 755M Mac Edition"/>
-  <int value="4416"
-      label="0x1140, GeForce 610M/710M/810M/820M / GT 620M/625M/630M/720M"/>
-  <int value="4509" label="0x119D, GeForce GTX 775M Mac Edition"/>
-  <int value="4510" label="0x119E, GeForce GTX 780M Mac Edition"/>
-  <int value="4514" label="0x11A2, GeForce GTX 675MX Mac Edition"/>
-  <int value="4515" label="0x11A3, GeForce GTX 680MX"/>
-  <int value="4761" label="0x1299, GeForce 920M"/>
-  <int value="4929" label="0x1341, GeForce 840M"/>
-  <int value="4935" label="0x1347, GeForce 940M"/>
-  <int value="4941" label="0x134D, GeForce 940MX"/>
-  <int value="4943" label="0x134F, GeForce 920MX"/>
-  <int value="5018" label="0x139A, GeForce GTX 950M"/>
-  <int value="5019" label="0x139B, GeForce GTX 960M"/>
-  <int value="5965" label="0x174D, GeForce MX130"/>
-  <int value="5966" label="0x174E, GeForce MX110"/>
-  <int value="7171" label="0x1C03, GeForce GTX 1060 6GB"/>
-  <int value="7200" label="0x1C20, GeForce GTX 1060 Mobile"/>
-  <int value="7298" label="0x1C82, GeForce GTX 1050 Ti"/>
-  <int value="7308" label="0x1C8C, GeForce GTX 1050 Ti Mobile"/>
-  <int value="7309" label="0x1C8D, GeForce GTX 1050 Mobile"/>
-  <int value="7440" label="0x1D10, GeForce MX150"/>
-  <int value="7441" label="0x1D11, GeForce MX230"/>
-  <int value="7443" label="0x1D13, GeForce MX250"/>
-  <int value="7825" label="0x1E91, GeForce RTX 2070 SUPER Mobile / Max-Q"/>
-  <int value="7957" label="0x1F15, GeForce RTX 2060 Mobile"/>
-  <int value="8081" label="0x1F91, GeForce GTX 1650 Mobile / Max-Q"/>
-  <int value="8085" label="0x1F95, GeForce GTX 1650 Ti Mobile"/>
-  <int value="8089" label="0x1F99, GeForce ?"/>
-  <int value="8593" label="0x2191, GeForce GTX 1660 Ti Mobile"/>
 </enum>
 
 <enum name="OverlayStrategies">
@@ -1408,6 +1357,7 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="6" label="Vaapi"/>
   <int value="7" label="WebNNTensor"/>
   <int value="8" label="Vulkan"/>
+  <int value="9" label="External"/>
 </enum>
 
 <!-- LINT.ThenChange(//gpu/command_buffer/service/shared_image/compound_image_backing.h:SharedImageAccessStream) -->
@@ -1479,6 +1429,7 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="36" label="YUV444P16"/>
   <int value="37" label="Other"/>
   <int value="38" label="Y410"/>
+  <int value="39" label="Y210"/>
 </enum>
 
 <!-- LINT.IfChange(SkiaBackendType) -->
@@ -1509,12 +1460,58 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="3" label="Precompilation won a race with Precompilation"/>
 </enum>
 
-<enum name="UnderlayDamageRect">
-  <int value="0" label="Zero Damage Rect"/>
-  <int value="1" label="Non-Occluding Damage Only"/>
-  <int value="2" label="Occluding Damage Only (Deprecated)"/>
-  <int value="3" label="Occluding and Non-Occluding Damages"/>
+<!-- LINT.IfChange(WebGPUBlocklistReason) -->
+
+<enum name="WebGPUBlocklistReason">
+  <int value="1" label="StringPatternOther"/>
+  <int value="2" label="CPUAdapter"/>
+  <int value="4" label="D3D11"/>
+  <int value="8" label="IndirectComputeRootConstants"/>
+  <int value="16" label="Consteval22ndBit"/>
+  <int value="32" label="WindowsLimitedSupport"/>
+  <int value="64" label="QualcommWindows"/>
+  <int value="128" label="StringPatternQualcommWindows"/>
+  <int value="256" label="AndroidSamsungXclipse"/>
+  <int value="512" label="AndroidHuawei"/>
+  <int value="1024" label="AndroidImgTecOldOS"/>
+  <int value="2048" label="AndroidARMOldOS"/>
+  <int value="4096" label="AndroidQualcommOldOS"/>
+  <int value="8192" label="AndroidIntelOldOS"/>
+  <int value="16384" label="AndroidOtherVendor"/>
+  <int value="32768" label="StringPatternImgTec"/>
+  <int value="65536" label="AMDMissingDrmFormatModifier"/>
 </enum>
+
+<!-- LINT.ThenChange(//gpu/config/webgpu_blocklist_impl.h:WebGPUBlocklistReason) -->
+
+<!-- LINT.IfChange(WebGPUReachTier) -->
+
+<enum name="WebGPUReachTier">
+  <int value="0" label="Core Hardware Supported"/>
+  <int value="1" label="Core Disabled By Policy"/>
+  <int value="2" label="Linux Vulkan Interop Available">
+    Linux only. A usable Vulkan adapter exists with Vulkan interop off, and no
+    OpenGLES Compat adapter on ANGLE is available.
+  </int>
+  <int value="3" label="Compat Hardware Supported"/>
+  <int value="4" label="Compat Disabled By Policy"/>
+  <int value="5" label="OpenGLES Compat Available"/>
+  <int value="6" label="D3D11 Hardware Available"/>
+  <int value="7" label="Hardware Missing External Texture Support"/>
+  <int value="8" label="Hardware Blocklisted"/>
+  <int value="9" label="Software WARP Available"/>
+  <int value="10" label="None"/>
+  <int value="11" label="Active Adapter Unknown">
+    Windows only. The active adapter LUID couldn't be read (ANGLE isn't on
+    D3D11). WebGPU needs the same LUID to pick an adapter, so it has none.
+  </int>
+  <int value="12" label="Linux Vulkan Interop and OpenGLES Compat Available">
+    Linux only. A usable Vulkan adapter exists with Vulkan interop off, and an
+    OpenGLES Compat adapter on ANGLE is also available.
+  </int>
+</enum>
+
+<!-- LINT.ThenChange(//gpu/config/gpu_info_collector.cc:WebGPUReachTier) -->
 
 <enum name="WebGPURequestAdapterStatus">
   <int value="1" label="Success"/>
@@ -1522,6 +1519,8 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="3" label="Unavailable"/>
   <int value="4" label="Error"/>
 </enum>
+
+<!-- LINT.IfChange(WebGPUSupport) -->
 
 <enum name="WebGPUSupport">
   <int value="0" label="None"/>
@@ -1532,6 +1531,8 @@ Called by update_gpu_driver_bug_workaround_entries.py.-->
   <int value="5" label="Core Blocklisted, Compat Supported"/>
   <int value="6" label="Core Supported"/>
 </enum>
+
+<!-- LINT.ThenChange(//gpu/config/gpu_info_collector.cc:WebGPUSupport) -->
 
 <!-- LINT.IfChange(WindowServerEventPumpResult) -->
 

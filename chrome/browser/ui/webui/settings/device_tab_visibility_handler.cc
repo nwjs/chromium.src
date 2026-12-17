@@ -45,6 +45,10 @@ constexpr char kDeviceTabVisibilityListChangedEvent[] =
 // `DeviceTabVisibilityEntry` dictionary structure consumed by the WebUI.
 base::DictValue BuildSessionDictionary(const SyncedSession& session,
                                        bool visible) {
+  // Every synced session has a non-empty identifier tag, and
+  // `ForeignSessionFilter::kAll` only returns sessions with a non-empty name.
+  CHECK(!session.GetSessionTag().empty());
+  CHECK(!session.GetSessionName().empty());
   return base::DictValue()
       .Set("sessionTag", session.GetSessionTag())
       .Set("deviceName", session.GetSessionName())
@@ -78,20 +82,14 @@ void DeviceTabVisibilityHandler::RegisterMessages() {
 }
 
 void DeviceTabVisibilityHandler::OnJavascriptAllowed() {
-  // `base::Unretained` is safe because the subscriptions are destroyed when
-  // `this` is destroyed or when JavaScript is disallowed.
-  session_visibility_changed_subscription_ =
-      session_sync_prefs_.SubscribeToSessionVisibilityChanged(
-          base::BindRepeating(
-              &DeviceTabVisibilityHandler::OnForeignSessionsChanged,
-              base::Unretained(this)));
-
   SessionSyncService* service =
       SessionSyncServiceFactory::GetForProfile(&profile_.get());
   if (!service) {
     return;
   }
 
+  // `base::Unretained` is safe because the subscription is destroyed when
+  // `this` is destroyed or when JavaScript is disallowed.
   foreign_session_updated_subscription_ =
       service->SubscribeToForeignSessionsChanged(base::BindRepeating(
           &DeviceTabVisibilityHandler::OnForeignSessionsChanged,
@@ -99,9 +97,8 @@ void DeviceTabVisibilityHandler::OnJavascriptAllowed() {
 }
 
 void DeviceTabVisibilityHandler::OnJavascriptDisallowed() {
-  // Unsubscribe from preference and foreign session updates while JavaScript is
-  // disallowed to avoid firing WebUI events into an inactive page.
-  session_visibility_changed_subscription_ = base::CallbackListSubscription();
+  // Unsubscribe from foreign session updates while JavaScript is disallowed to
+  // avoid firing WebUI events into an inactive page.
   foreign_session_updated_subscription_ = base::CallbackListSubscription();
 }
 
@@ -119,10 +116,9 @@ base::ListValue DeviceTabVisibilityHandler::GetDeviceTabVisibilityList() const {
     return {};
   }
 
-  // TODO(crbug.com/572717502): Also include synced devices that have no open
-  // tabs (`GetAllForeignSessions()` only returns sessions with open tabs).
-  std::vector<raw_ptr<const SyncedSession, VectorExperimental>> sessions;
-  if (!open_tabs->GetAllForeignSessions(&sessions)) {
+  std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>> sessions;
+  if (!open_tabs->GetAllForeignSessions(
+          &sessions, OpenTabsUIDelegate::ForeignSessionFilter::kAll)) {
     return {};
   }
 
@@ -149,8 +145,6 @@ void DeviceTabVisibilityHandler::HandleSetDeviceTabVisibility(
     const base::ListValue& args) {
   CHECK_EQ(args.size(), 2U);
   const std::string& session_tag = args[0].GetString();
-  // TODO(crbug.com/570417844): Verify that `session_tag` corresponds to a
-  // known foreign session.
   CHECK(!session_tag.empty());
   const bool visible = args[1].GetBool();
   AllowJavascript();

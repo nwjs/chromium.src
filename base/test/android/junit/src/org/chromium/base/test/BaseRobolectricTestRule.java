@@ -170,7 +170,7 @@ public class BaseRobolectricTestRule implements TestRule {
             TimeZone.setDefault(ORIG_TIMEZONE);
             ResettersForTesting.afterHooksDidExecute();
             resetDefaultNightMode();
-            ShadowLog.stream = null;
+            RobolectricUtil.disableShadowLogPrinting();
             // Run assertions only when the test has not already failed so as to not mask
             // failures. https://crbug.com/1466313
             if (testFailed) {

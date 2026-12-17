@@ -52,7 +52,6 @@ constexpr char kEventIdParameter[] = "rcid";
 // Task completion ids.
 constexpr int kCopyAsImageTaskCompletionID = 233325;
 constexpr int kCopyTextTaskCompletionID = 198153;
-constexpr int kSaveAsImageTaskCompletionID = 233326;
 constexpr int kSelectTextTaskCompletionID = 198157;
 constexpr int kTranslateTaskCompletionID = 198158;
 
@@ -71,11 +70,8 @@ lens::LensOverlayRequestId CreateRequestId() {
 std::string EncodeRequestId(const lens::LensOverlayRequestId& request_id) {
   std::string serialized_request_id;
   CHECK(request_id.SerializeToString(&serialized_request_id));
-  std::string encoded_request_id;
-  base::Base64UrlEncode(serialized_request_id,
-                        base::Base64UrlEncodePolicy::OMIT_PADDING,
-                        &encoded_request_id);
-  return encoded_request_id;
+  return base::Base64UrlEncode(serialized_request_id,
+                               base::Base64UrlEncodePolicy::OMIT_PADDING);
 }
 
 class LensOverlayGen204ControllerMock : public LensOverlayGen204Controller {
@@ -110,9 +106,6 @@ class LensOverlayGen204ControllerTest : public testing::Test {
       case kCopyTextTaskCompletionID:
         return std::make_optional<lens::mojom::UserAction>(
             lens::mojom::UserAction::kCopyText);
-      case kSaveAsImageTaskCompletionID:
-        return std::make_optional<lens::mojom::UserAction>(
-            lens::mojom::UserAction::kSaveAsImage);
       case kSelectTextTaskCompletionID:
         return std::make_optional<lens::mojom::UserAction>(
             lens::mojom::UserAction::kTextSelection);
@@ -329,12 +322,6 @@ TEST_F(LensOverlayGen204ControllerTest,
       CreateRequestId());
   EXPECT_THAT(GetTaskCompletionIdFromUrl(gen204_controller->last_url_sent_),
               testing::Optional(lens::mojom::UserAction::kCopyAsImage));
-
-  gen204_controller->SendTaskCompletionGen204IfEnabled(
-      kEncodedAnalyticsId, lens::mojom::UserAction::kSaveAsImage,
-      CreateRequestId());
-  EXPECT_THAT(GetTaskCompletionIdFromUrl(gen204_controller->last_url_sent_),
-              testing::Optional(lens::mojom::UserAction::kSaveAsImage));
 
   gen204_controller->SendTaskCompletionGen204IfEnabled(
       kEncodedAnalyticsId, lens::mojom::UserAction::kTextSelection,

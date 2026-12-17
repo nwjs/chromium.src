@@ -21,6 +21,7 @@ build_webui("build") {
     "app/read_anything_toolbar.html.ts",
     "app/read_anything_toolbar.ts",
     "app/visual_browser_proxy.ts",
+    "content/block_selection_highlighter.ts",
     "content/content_browser_proxy.ts",
     "content/content_controller.ts",
     "content/readability_content_processing.ts",
@@ -68,6 +69,8 @@ build_webui("build") {
     "menus/text_menu.ts",
     "read_aloud/accent_menu.html.ts",
     "read_aloud/accent_menu.ts",
+    "read_aloud/ai_feedback_dialog.html.ts",
+    "read_aloud/ai_feedback_dialog.ts",
     "read_aloud/audio_browser_proxy.ts",
     "read_aloud/highlighter.ts",
     "read_aloud/language_display.ts",
@@ -116,6 +119,7 @@ build_webui("build") {
     "menus/font_size_menu.css",
     "menus/settings_menu.css",
     "read_aloud/accent_menu.css",
+    "read_aloud/ai_feedback_dialog.css",
     "read_aloud/language_menu.css",
     "read_aloud/language_toast.css",
     "read_aloud/voice_selection_dialog.css",
@@ -144,6 +148,10 @@ build_webui("build") {
         rebase_path(
             "$root_gen_dir/chrome/browser/resources/side_panel/shared/tsc/*",
             target_gen_dir) ]
+
+  mojo_files_deps =
+      [ "//chrome/common/read_anything:mojo_webui_enums_ts__generator" ]
+  mojo_files = [ "$root_gen_dir/chrome/common/read_anything/read_anything_webui_enums.mojom-webui.ts" ]
 
   webui_context_type = "untrusted"
   optimize = optimize_webui

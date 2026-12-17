@@ -15,6 +15,7 @@
 #include "chrome/updater/external_constants.h"
 #include "chrome/updater/registration_data.h"
 #include "chrome/updater/test/integration_tests_impl.h"
+#include "chrome/updater/test/json_matchers.h"
 #include "chrome/updater/test/test_scope.h"
 #include "chrome/updater/update_service.h"
 
@@ -57,7 +58,6 @@ class IntegrationTestCommands
       const std::string& child_window_text_to_find,
       bool always_launch_cmd,
       bool verify_app_logo_loaded,
-      bool expect_success,
       bool wait_for_the_installer,
       int expected_exit_code,
       const base::ListValue& additional_switches,
@@ -67,9 +67,11 @@ class IntegrationTestCommands
   virtual void ExpectNotActive(const std::string& app_id) const = 0;
   virtual void ExpectSelfUpdateSequence(ScopedServer& test_server) const = 0;
   virtual void ExpectPing(ScopedServer& test_server,
+                          const std::string& app_id,
                           int event_type,
                           std::optional<GURL> target_url) const = 0;
   virtual void ExpectInstallSource(ScopedServer& test_server,
+                                   const std::string& app_id,
                                    const std::string& install_source) const = 0;
   virtual void ExpectAppCommandPing(
       ScopedServer& test_server,
@@ -88,17 +90,18 @@ class IntegrationTestCommands
       const base::Version& from_version,
       const base::Version& to_version,
       const base::Version& updater_version) const = 0;
-  virtual void ExpectUpdateSequence(ScopedServer& test_server,
-                                    const std::string& app_id,
-                                    const std::string& install_data_index,
-                                    UpdateService::Priority priority,
-                                    const base::Version& from_version,
-                                    const base::Version& to_version,
-                                    bool do_fault_injection,
-                                    bool skip_download,
-                                    const base::Version& updater_version,
-                                    const std::string& event_regex,
-                                    bool use_xz) const = 0;
+  virtual void ExpectUpdateSequence(
+      ScopedServer& test_server,
+      const std::string& app_id,
+      const std::string& install_data_index,
+      UpdateService::Priority priority,
+      const base::Version& from_version,
+      const base::Version& to_version,
+      bool do_fault_injection,
+      bool skip_download,
+      const base::Version& updater_version,
+      std::optional<json::ValueMatcher> ping_app_matcher,
+      bool use_xz) const = 0;
   virtual void ExpectUpdateSequenceBadHash(
       ScopedServer& test_server,
       const std::string& app_id,
@@ -106,16 +109,17 @@ class IntegrationTestCommands
       UpdateService::Priority priority,
       const base::Version& from_version,
       const base::Version& to_version) const = 0;
-  virtual void ExpectInstallSequence(ScopedServer& test_server,
-                                     const std::string& app_id,
-                                     const std::string& install_data_index,
-                                     UpdateService::Priority priority,
-                                     const base::Version& from_version,
-                                     const base::Version& to_version,
-                                     bool do_fault_injection,
-                                     bool skip_download,
-                                     const base::Version& updater_version,
-                                     const std::string& event_regex) const = 0;
+  virtual void ExpectInstallSequence(
+      ScopedServer& test_server,
+      const std::string& app_id,
+      const std::string& install_data_index,
+      UpdateService::Priority priority,
+      const base::Version& from_version,
+      const base::Version& to_version,
+      bool do_fault_injection,
+      bool skip_download,
+      const base::Version& updater_version,
+      std::optional<json::ValueMatcher> ping_app_matcher) const = 0;
   virtual void ExpectEnterpriseCompanionAppOTAInstallSequence(
       ScopedServer& test_server) const = 0;
   virtual void ExpectVersionActive(const std::string& version) const = 0;
@@ -216,6 +220,8 @@ class IntegrationTestCommands
   virtual void DeleteLegacyUpdater() const = 0;
   virtual void ExpectPrepareToRunBundleSuccess(
       const base::FilePath& bundle_path) const = 0;
+  virtual void QuarantineWakePlist() const = 0;
+  virtual void ExpectWakeJobLoaded() const = 0;
   virtual void ExpectKSAdminFetchTag(
       bool elevate,
       const std::string& product_id,
@@ -254,9 +260,8 @@ class IntegrationTestCommands
                                          bool is_silent_install,
                                          const std::string& platform,
                                          const std::string& installer_text,
-                                         const bool always_launch_cmd,
-                                         const int expected_exit_code,
-                                         bool expect_success) = 0;
+                                         bool always_launch_cmd,
+                                         int expected_exit_code) = 0;
   virtual void DMPushEnrollmentToken(const std::string& enrollment_token) = 0;
   virtual void DMDeregisterDevice() = 0;
   virtual void DMCleanup() = 0;

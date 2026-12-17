@@ -29,20 +29,7 @@ class Host;
 class GlicInstance;
 class GlicInstanceImpl;
 class GlicMetricReporter;
-
-// Routing decision for whether an Android invocation uses the native FRE.
-// These values are persisted to logs. Entries should not be renumbered and
-// numeric values should never be reused.
-// LINT.IfChange(GlicNativeFreSelection)
-enum class NativeFreSelectionOutcome {
-  kNative = 0,
-  kWebFreOverride = 1,
-  kWebSpecialCase = 2,
-  kWebIneligibleOrDisabled = 3,
-  kAlreadyConsented = 4,
-  kMaxValue = kAlreadyConsented,
-};
-// LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:GlicNativeFreSelection)
+enum class NativeFreSelectionOutcome;
 
 // LINT.IfChange(GlicSwitchConversationTarget)
 enum class GlicSwitchConversationTarget {

@@ -12,7 +12,6 @@ import static org.chromium.components.browser_ui.widget.ActionConfirmationResult
 import android.content.Context;
 
 import org.chromium.base.Callback;
-import org.chromium.base.Token;
 import org.chromium.build.annotations.MonotonicNonNull;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
@@ -34,6 +33,7 @@ import org.chromium.components.data_sharing.member_role.MemberRole;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 
 import java.util.List;
@@ -124,8 +124,7 @@ class TabModelRemover {
     /*package*/ ActionConfirmationManager getActionConfirmationManager() {
         if (mActionConfirmationManager == null) {
             mActionConfirmationManager =
-                    new ActionConfirmationManager(
-                            getProfile(), mContext, mModalDialogManager);
+                    new ActionConfirmationManager(getProfile(), mContext, mModalDialogManager);
         }
         return mActionConfirmationManager;
     }
@@ -312,7 +311,7 @@ class TabModelRemover {
         }
 
         TabModel tabModel = getTabModelInternal();
-        Token tabGroupId = savedTabGroup.localId.tabGroupId;
+        TabGroupId tabGroupId = savedTabGroup.localId.tabGroupId;
         if (!tabModel.containsTabGroup(tabGroupId)) {
             return new CollaborationInfo();
         }

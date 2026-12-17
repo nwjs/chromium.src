@@ -5,7 +5,6 @@
 #include "tools/binary_size/libsupersize/viewer/caspian/model.h"
 
 #include <algorithm>
-#include <cassert>
 #include <iostream>
 #include <list>
 #include <sstream>
@@ -97,6 +96,9 @@ int32_t Symbol::Address() const {
 int32_t Symbol::Flags() const {
   return flags_;
 }
+int32_t Symbol::RelocationCount() const {
+  return relocation_count_;
+}
 
 std::string_view Symbol::FullName() const {
   return full_name_;
@@ -157,10 +159,8 @@ float Symbol::PaddingPss() const {
   return static_cast<float>(Padding()) / NumAliases();
 }
 
-float Symbol::BeforePss() const {
-  // This function should only used for diff mode.
-  assert(false);
-  return 0.0f;
+float Symbol::RelocationPss() const {
+  return static_cast<float>(relocation_count_) / NumAliases();
 }
 
 DiffStatus Symbol::GetDiffStatus() const {
@@ -221,6 +221,12 @@ int32_t DeltaSymbol::Flags() const {
   return before_flags | after_flags;
 }
 
+int32_t DeltaSymbol::RelocationCount() const {
+  int32_t before_relocs = before_ ? before_->RelocationCount() : 0;
+  int32_t after_relocs = after_ ? after_->RelocationCount() : 0;
+  return after_relocs - before_relocs;
+}
+
 std::string_view DeltaSymbol::FullName() const {
   return (after_ ? after_ : before_)->FullName();
 }
@@ -267,7 +273,7 @@ const char* DeltaSymbol::Component() const {
 }
 
 std::string* DeltaSymbol::Disassembly() const {
-  return (after_ ? after_ : before_)->Disassembly();
+  return disassembly_;
 }
 
 float DeltaSymbol::Pss() const {
@@ -302,8 +308,10 @@ float DeltaSymbol::PaddingPss() const {
   return 0;
 }
 
-float DeltaSymbol::BeforePss() const {
-  return before_ ? before_->Pss() : 0.0f;
+float DeltaSymbol::RelocationPss() const {
+  float before_relocs = before_ ? before_->RelocationPss() : 0.0f;
+  float after_relocs = after_ ? after_->RelocationPss() : 0.0f;
+  return after_relocs - before_relocs;
 }
 
 DiffStatus DeltaSymbol::GetDiffStatus() const {
@@ -313,7 +321,7 @@ DiffStatus DeltaSymbol::GetDiffStatus() const {
   if (!after_) {
     return DiffStatus::kRemoved;
   }
-  if (Size() || Pss() != 0) {
+  if (Size() || Pss() != 0 || RelocationCount() != 0 || RelocationPss() != 0) {
     return DiffStatus::kChanged;
   }
   return DiffStatus::kUnchanged;
@@ -335,7 +343,8 @@ std::ostream& operator<<(std::ostream& os, const Symbol& sym) {
 }
 
 BaseSizeInfo::BaseSizeInfo() = default;
-BaseSizeInfo::BaseSizeInfo(const BaseSizeInfo&) = default;
+BaseSizeInfo::BaseSizeInfo(BaseSizeInfo&&) = default;
+BaseSizeInfo& BaseSizeInfo::operator=(BaseSizeInfo&&) = default;
 BaseSizeInfo::~BaseSizeInfo() = default;
 
 SectionId BaseSizeInfo::ShortSectionName(const char* section_name) {
@@ -414,8 +423,8 @@ DeltaSizeInfo::DeltaSizeInfo(const SizeInfo* before_in,
       added_sources(added_sources_in) {}
 
 DeltaSizeInfo::~DeltaSizeInfo() = default;
-DeltaSizeInfo::DeltaSizeInfo(const DeltaSizeInfo&) = default;
-DeltaSizeInfo& DeltaSizeInfo::operator=(const DeltaSizeInfo&) = default;
+DeltaSizeInfo::DeltaSizeInfo(DeltaSizeInfo&&) = default;
+DeltaSizeInfo& DeltaSizeInfo::operator=(DeltaSizeInfo&&) = default;
 
 bool DeltaSizeInfo::IsSparse() const {
   return before->IsSparse() && after->IsSparse();
@@ -435,16 +444,26 @@ void TreeNode::WriteIntoJson(
     (*out)["fullName"] = std::string(symbol->FullName());
     if (opts.diff_mode) {
       const auto* delta_sym = static_cast<const DeltaSymbol*>(symbol);
-      if (delta_sym->Before() && delta_sym->Before()->NumAliases() > 1) {
-        (*out)["beforeNumAliases"] = delta_sym->Before()->NumAliases();
+      if (delta_sym->Before()) {
+        if (delta_sym->Before()->NumAliases() > 1) {
+          (*out)["beforeNumAliases"] = delta_sym->Before()->NumAliases();
+        }
+        const std::string* before_dis = delta_sym->Before()->Disassembly();
+        if (before_dis && !IsUnifiedDiff(*before_dis)) {
+          (*out)["beforeDisassembly"] = *before_dis;
+        }
       }
-      if (delta_sym->After() && delta_sym->After()->NumAliases() > 1) {
-        (*out)["afterNumAliases"] = delta_sym->After()->NumAliases();
+      if (delta_sym->After()) {
+        if (delta_sym->After()->NumAliases() > 1) {
+          (*out)["afterNumAliases"] = delta_sym->After()->NumAliases();
+        }
+        const std::string* after_dis = delta_sym->After()->Disassembly();
+        if (after_dis && !IsUnifiedDiff(*after_dis)) {
+          (*out)["afterDisassembly"] = *after_dis;
+        }
       }
-    } else {
-      if (symbol->NumAliases() > 1) {
-        (*out)["numAliases"] = symbol->NumAliases();
-      }
+    } else if (symbol->NumAliases() > 1) {
+      (*out)["numAliases"] = symbol->NumAliases();
     }
     if (symbol->ObjectPath()) {
       (*out)["objPath"] = symbol->ObjectPath();
@@ -535,10 +554,11 @@ NodeStats::NodeStats(NodeStats&&) = default;
 NodeStats& NodeStats::operator=(NodeStats&&) = default;
 NodeStats::~NodeStats() = default;
 
-void NodeStats::AddSymbol(const BaseSymbol& symbol) {
+void NodeStats::AddSymbol(const BaseSymbol& symbol, bool relocations_mode) {
   Stat& section_stats = GetOrCreateStat(&child_stats, symbol.Section());
   section_stats.count += 1;
-  section_stats.size += symbol.Pss();
+  section_stats.size +=
+      relocations_mode ? symbol.RelocationPss() : symbol.Pss();
   switch (symbol.GetDiffStatus()) {
     case DiffStatus::kUnchanged:
       break;
@@ -549,7 +569,10 @@ void NodeStats::AddSymbol(const BaseSymbol& symbol) {
       section_stats.removed += 1;
       break;
     case DiffStatus::kChanged:
-      section_stats.changed += 1;
+      if (relocations_mode ? (symbol.RelocationPss() != 0)
+                           : (symbol.Size() != 0 || symbol.Pss() != 0.0f)) {
+        section_stats.changed += 1;
+      }
       break;
   }
 }

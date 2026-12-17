@@ -53,8 +53,8 @@
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/ots/src/include/ots-memory-stream.h"
 #include "third_party/skia/include/core/SkStream.h"
-#include "third_party/woff2/include/woff2/decode.h"
-#include "third_party/woff2/include/woff2/output.h"
+#include "third_party/woff2/src/include/woff2/decode.h"
+#include "third_party/woff2/src/include/woff2/output.h"
 
 namespace blink {
 
@@ -271,24 +271,31 @@ base::expected<DecodedWebFont, String> DecodeWebFont(SegmentedBuffer* buffer) {
         Format("Web font size more than {}MB", kMaxDecompressedSizeMb));
   }
 
+  SegmentedBuffer::DeprecatedFlatData flattened_buffer(buffer);
+  return DecodeWebFont(base::as_byte_span(flattened_buffer));
+}
+
+base::expected<DecodedWebFont, String> DecodeWebFont(
+    base::span<const uint8_t> data) {
+  if (data.size() > kMaxDecompressedSize) {
+    return base::unexpected(
+        Format("Web font size more than {}MB", kMaxDecompressedSizeMb));
+  }
+
   // Most web fonts are compressed, so the result can be much larger than
   // the original.
   std::unique_ptr<ots::ExpandingMemoryStream> output =
-      std::make_unique<ots::ExpandingMemoryStream>(buffer->size(),
+      std::make_unique<ots::ExpandingMemoryStream>(data.size(),
                                                    kMaxDecompressedSize);
   BlinkOTSContext ots_context;
-  SegmentedBuffer::DeprecatedFlatData flattened_buffer(buffer);
 
   bool ok;
   std::unique_ptr<IftPatcher> ift_patcher;
   if (RuntimeEnabledFeatures::IncrementalFontTransferEnabled()) {
-    ok = DecodeFontWithIft(ots_context, base::as_byte_span(flattened_buffer),
-                           output.get(), ift_patcher);
+    ok = DecodeFontWithIft(ots_context, data, output.get(), ift_patcher);
   } else {
     TRACE_EVENT("blink", "DecodeFont");
-    ok = ots_context.Process(
-        output.get(), reinterpret_cast<const uint8_t*>(flattened_buffer.data()),
-        buffer->size());
+    ok = ots_context.Process(output.get(), data.data(), data.size());
   }
 
   if (!ok) {

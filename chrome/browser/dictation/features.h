@@ -20,11 +20,13 @@ BASE_DECLARE_FEATURE(kDictation);
 // usable for an eval.
 extern const base::FeatureParam<bool> kDictationEvalMode;
 
-// If true, uses the component extension for dictation. Can be set to false
+// If true, installs the component extension for dictation. Can be set to false
 // which prevents installation of the component extension and relies on the user
 // or test installing a regular extension to handle communication via the
 // dictationPrivate API. This is used in tests and for local development of the
-// extension.
+// extension. When another enabled extension has dictationPrivate API access,
+// dictation events are routed to it instead of the component extension
+// regardless of this param.
 extern const base::FeatureParam<bool> kUseComponentExtension;
 
 // If true, the dictation context is provided asynchronously after the stream is
@@ -39,6 +41,10 @@ extern const base::FeatureParam<bool> kShowPartials;
 // If true, uses the Web Speech API backend instead of the cloud backend.
 extern const base::FeatureParam<bool> kWebSpeechApiBackend;
 
+// If non-empty, instructs the component extension to route the transcription
+// request to the given experimental config.
+extern const base::FeatureParam<std::string> kSecondaryRoutingKey;
+
 // The delay before ending a session after a stream ends.
 extern const base::FeatureParam<base::TimeDelta> kAutoSessionEndDelay;
 
@@ -51,6 +57,20 @@ extern const base::FeatureParam<std::string> kDictationConnectorTag;
 // editors are asked to populate their EditContext when dictation starts, by
 // sending them one-time IME input. See DictationAgent.PopulateEditContext.
 extern const base::FeatureParam<std::string> kPopulateEditContextHosts;
+
+// Enables press-and-hold (push-to-talk) hotkey support for Dictation.
+BASE_DECLARE_FEATURE(kDictationPressAndHold);
+
+// Minimum hold duration before a dedicated press-and-hold hotkey press
+// transitions to press-and-hold (push-to-talk) mode.
+extern const base::FeatureParam<base::TimeDelta>
+    kDictationPressAndHoldThreshold;
+
+// Minimum hold duration before a shared hotkey (when toggle and press-and-hold
+// are configured to the same shortcut) transitions from tap-to-toggle mode to
+// press-and-hold (push-to-talk) mode.
+extern const base::FeatureParam<base::TimeDelta>
+    kDictationSharedHotkeyPressAndHoldThreshold;
 
 }  // namespace dictation
 

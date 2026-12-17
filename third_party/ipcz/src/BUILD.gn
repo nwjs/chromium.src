@@ -16,6 +16,7 @@ buildflag_header("test_buildflags") {
 source_set("ipcz_header") {
   visibility = [ ":*" ]
   public = [ "../include/ipcz/ipcz.h" ]
+  public_deps = [ "//base" ]
   public_configs = [ ":ipcz_include_dir" ]
 }
 
@@ -306,7 +307,6 @@ source_set("tests_sources") {
     "remote_portal_test.cc",
     "trap_test.cc",
     "util/ref_counted_test.cc",
-    "util/safe_math_test.cc",
   ]
 
   if (enable_multiprocess_tests) {
@@ -347,9 +347,11 @@ source_set("fuzzer_sources") {
     ":ipcz",
     ":reference_drivers",
     ":util",
-    "//base",
     "//third_party/abseil-cpp:absl",
   ]
+
+  # fuzzer.h exposes base::span in its API.
+  public_deps = [ "//base" ]
   public_configs = [
     ":ipcz_include_dir",
     ":ipcz_include_src_dir",

@@ -8,6 +8,7 @@
 
 #include <memory>
 
+#include "base/containers/to_vector.h"
 #include "base/functional/callback_helpers.h"
 #include "base/task/bind_post_task.h"
 #include "base/trace_event/trace_event.h"
@@ -17,6 +18,7 @@
 #include "device/vr/public/mojom/isolated_xr_service.mojom.h"
 #include "device/vr/public/mojom/vr_service.mojom-shared.h"
 #include "device/vr/util/transform_utils.h"
+#include "gpu/command_buffer/client/client_shared_image.h"
 #include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "ui/gfx/geometry/decomposed_transform.h"
 #include "ui/gfx/geometry/transform.h"
@@ -98,10 +100,12 @@ void CardboardRenderLoop::CreateSession(
 
   // Filtering should be done at the higher level, so just enable all requested
   // features.
-  enabled_features_.insert(options->required_features.begin(),
-                           options->required_features.end());
-  enabled_features_.insert(options->optional_features.begin(),
-                           options->optional_features.end());
+  for (device::mojom::XRSessionFeature feature : options->required_features) {
+    enabled_features_.Put(feature);
+  }
+  for (device::mojom::XRSessionFeature feature : options->optional_features) {
+    enabled_features_.Put(feature);
+  }
 
   if (!InitializeGl(drawing_widget)) {
     std::move(session_request_callback_).Run(nullptr);
@@ -111,7 +115,7 @@ void CardboardRenderLoop::CreateSession(
   // Set whether or not the session produces frames with WebGPU based on in the
   // 'webgpu' feature was requested.
   bool webgpu_session =
-      enabled_features_.contains(device::mojom::XRSessionFeature::WEBGPU);
+      enabled_features_.Has(device::mojom::XRSessionFeature::WEBGPU);
 
   cardboard_image_transport_->Initialize(
       webxr_.get(),
@@ -237,6 +241,8 @@ void CardboardRenderLoop::OnCardboardImageTransportReady(bool success) {
   }
 
   webxr_->NotifyMailboxBridgeReady();
+  fence_helper_ = std::make_unique<gpu::SharedImageFenceHelper>(
+      cardboard_image_transport_->GetContextProvider()->ContextGL());
 
   // Reset all of our bindings before we assign them.
   CloseBindingsIfOpen();
@@ -265,8 +271,7 @@ void CardboardRenderLoop::OnCardboardImageTransportReady(bool success) {
       presentation_receiver_.BindNewPipeAndPassRemote();
   submit_frame_sink->transport_options = std::move(transport_options);
 
-  session->enabled_features.assign(enabled_features_.begin(),
-                                   enabled_features_.end());
+  session->enabled_features = base::ToVector(enabled_features_);
 
   session->device_config = device::mojom::XRSessionDeviceConfig::New();
   auto* config = session->device_config.get();
@@ -305,6 +310,18 @@ void CardboardRenderLoop::CleanUp() {
   // parent.
   weak_ptr_factory_.InvalidateWeakPtrs();
 
+  // Wait for the last frame's distortion draws to finish before deleting.
+  // Destroying `cardboard_image_transport_` deletes the SDK's vertex/uv/index
+  // VBOs, which may be unsafe on some drivers. (See crbug.com/558870371).
+  if (webxr_ && webxr_->HaveRenderingFrame() &&
+      webxr_->GetRenderingFrame()->render_completion_fence) {
+    webxr_->GetRenderingFrame()->render_completion_fence->ClientWait();
+  }
+  if (context_ && context_->IsCurrent(surface_.get())) {
+    glFinish();
+  }
+
+  fence_helper_.reset();
   cardboard_image_transport_->DestroySharedBuffers(webxr_.get());
   cardboard_image_transport_.reset();
   OnBindingDisconnect();
@@ -521,7 +538,7 @@ void CardboardRenderLoop::ProcessFrameDrawnIntoTexture(
       cardboard_image_transport_->GetContextProvider();
   gpu::ClientSharedImage::CreateGpuFenceForSyncTokens(
       std::move(shared_images), std::move(combined_sync_tokens),
-      context_provider->ContextGL(), context_provider->ContextSupport(),
+      fence_helper_.get(), context_provider->ContextSupport(),
       base::BindOnce(&CardboardRenderLoop::OnWebXrTokenSignaled, GetWeakPtr()));
 
   if (pending_getframedata_) {

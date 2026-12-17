@@ -49,17 +49,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Content.Classification.OpenGraph"
-    enum="ContentClassificationOpenGraph" expires_after="2024-04-28">
-  <owner>sophey@chromium.org</owner>
-  <owner>chrome-sherlock@google.com</owner>
-  <summary>
-    What the Open Graph Protocol classification of the page is. This is logged
-    when the user navigates to the current page. It is only logged if there is
-    an 'og:type' property in the HTML of the page.
-  </summary>
-</histogram>
-
 <histogram name="Content.FileChooser.CancelledByWindowResize" enum="Boolean"
     expires_after="2026-12-25">
   <owner>elkurin@chromium.org</owner>
@@ -341,34 +330,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="ContentSuggestions.Feed.ContentAgeOnLoad.BlockingRefresh"
-    units="ms" expires_after="2024-01-14">
-  <owner>carlosk@chromium.org</owner>
-  <owner>harringtond@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Android: The time since locally stored content was fetched from the server.
-    Reported when the feed surface is shown, and content is refreshed from the
-    network. This typically only happens when content is stale, so this is a
-    measurement of how stale content is before it's replaced by a blocking
-    refresh. Feed v2 only.
-  </summary>
-</histogram>
-
-<histogram name="ContentSuggestions.Feed.ContentAgeOnLoad.NotRefreshed"
-    units="ms" expires_after="2024-01-14">
-  <owner>carlosk@chromium.org</owner>
-  <owner>harringtond@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Android: The time since locally stored content was fetched from the server.
-    Reported when the feed surface is shown, and the local persisted feed
-    content is loaded instead of a direct network refresh. This provides a
-    measure of how stale feed content is when the feed loads without a blocking
-    network request. Feed v2 only.
-  </summary>
-</histogram>
-
 <histogram name="ContentSuggestions.Feed.ContentDuplication2.Position{Index}"
     enum="Boolean" expires_after="2026-04-05">
   <owner>jianli@chromium.org</owner>
@@ -460,30 +421,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="ContentSuggestions.Feed.DocumentViewSendCount1000"
-    units="documents" expires_after="2023-10-15">
-  <owner>harringtond@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Number of docids sent when loading the Feed from the network. Reported when
-    the Feed is loaded from the network, when docview sending is allowed. This
-    histogram has a maximum count of 1000.
-  </summary>
-</histogram>
-
-<histogram name="ContentSuggestions.Feed.DroppedDocumentViewCount"
-    units="documents" expires_after="2023-10-15">
-  <owner>harringtond@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    If too many document IDs are stored within a short time period, they are
-    dropped rather than recorded in
-    ContentSuggestions.Feed.DocumentViewSendCount. This histogram is recorded
-    when document IDs must be dropped in this way, and reports the number of IDs
-    dropped.
-  </summary>
-</histogram>
-
 <histogram name="ContentSuggestions.Feed.FeedSignInUI" enum="FeedSignInUI"
     expires_after="2024-02-11">
   <owner>tinazwang@chromium.org</owner>
@@ -502,45 +439,6 @@ chromium-metrics-reviews@google.com.
     Recorded when a user interacts with a Sync Promo inside the Feed, e.g.:
     accepting the bottom sync promo, or closing the top Sync promos. iOS only.
   </summary>
-</histogram>
-
-<histogram name="ContentSuggestions.Feed.ImageFetchStatus"
-    enum="CombinedHttpResponseAndNetErrorCode" expires_after="2024-01-14">
-  <owner>harringtond@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Android: Status of image fetches for the feed. Recorded for each image
-    fetch. Fetches happen when loading the feed or scrolling the feed. Fetched
-    images are cached, so subsequent loads may not fetch again. Feed v2 only.
-  </summary>
-</histogram>
-
-<histogram name="ContentSuggestions.Feed.LoadStepLatency{FeedLoadLatencyStep}"
-    units="ms" expires_after="2024-07-21">
-  <owner>harringtond@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Latencies for individual steps taken to load the feed. This is reported at
-    most once per Chrome execution, and only reported for a Feed load operation
-    that ends with the Feed showing up on the UI. All steps added together tally
-    to the total time taken.
-
-    Feed v2 only. {FeedLoadLatencyStep}
-  </summary>
-  <token key="FeedLoadLatencyStep">
-    <variant name=".ActionUpload"
-        summary="Time taken read stored actions and upload them if necessary."/>
-    <variant name=".LoadFromStore"
-        summary="Time taken to load the feed content from local storage."/>
-    <variant name=".QueryRequest"
-        summary="Time taken to request fresh feed content from the network."/>
-    <variant name=".StreamView"
-        summary="Time taken to receive feedback that a Feed item was shown.
-                 Time begins after feed data is loaded from the network or
-                 local storage"/>
-    <variant name=".TaskStart"
-        summary="Time taken to begin executing the load stream task."/>
-  </token>
 </histogram>
 
 <histogram name="ContentSuggestions.Feed.LoadStreamStatus.LoadMore"
@@ -597,16 +495,6 @@ chromium-metrics-reviews@google.com.
   </token>
 </histogram>
 
-<histogram name="ContentSuggestions.Feed.Network.FeedQueryRequestSize"
-    units="bytes" expires_after="2023-10-15">
-  <owner>harringtond@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Android: the approximate size in bytes of the FeedQuery GET request.
-    Recorded when a FeedQuery is sent.
-  </summary>
-</histogram>
-
 <histogram name="ContentSuggestions.Feed.Network.RequestSizeKB.Compressed"
     units="KB" expires_after="2025-11-30">
   <owner>jianli@chromium.org</owner>
@@ -629,7 +517,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ContentSuggestions.Feed.Network.ResponseSizeKB" units="KB"
-    expires_after="2027-03-14">
+    expires_after="2027-05-16">
   <owner>jianli@chromium.org</owner>
   <owner>feed@chromium.org</owner>
   <summary>
@@ -655,17 +543,6 @@ chromium-metrics-reviews@google.com.
   <summary>
     Android: failure reason when attempting to fetch an OAuth token for the
     feed. Recorded when a token fetch completes.
-  </summary>
-</histogram>
-
-<histogram name="ContentSuggestions.Feed.NoticeCardFulfilled" enum="Boolean"
-    expires_after="2023-03-01">
-  <owner>vincb@google.com</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Android: Reports whether the notice card for feed action reporting has been
-    fulfilled. Recorded when reading the response content of the feed query that
-    is successful (includes both load stream and load more queries).
   </summary>
 </histogram>
 
@@ -775,22 +652,13 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ContentSuggestions.Feed.UploadActionsStatus"
-    enum="FeedUploadActionsStatus" expires_after="2027-03-07">
+    enum="FeedUploadActionsStatus" expires_after="2027-05-09">
   <owner>jianli@chromium.org</owner>
   <owner>feed@chromium.org</owner>
   <summary>
     Result of an UploadActionsTask run in which zero or more batches of user
     actions are uploaded. See ContentSuggestions.Feed.UploadActionsBatchStatus
     for the status of a particular batch upload.
-  </summary>
-</histogram>
-
-<histogram name="ContentSuggestions.Feed.UploadVisibilityLog" enum="Boolean"
-    expires_after="2023-07-23">
-  <owner>freedjm@google.com</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Android: Reports whether the visibility log was uploaded successfully.
   </summary>
 </histogram>
 
@@ -826,59 +694,6 @@ chromium-metrics-reviews@google.com.
     explicitly by ContentSuggestions.Feed.UserActions. e.g. A new command to
     added server side to &quot;Report Content&quot;.(iOS only).
   </summary>
-</histogram>
-
-<histogram name="ContentSuggestions.Feed.UserJourney.GetMore.FailureDuration"
-    units="ms" expires_after="2023-09-24">
-  <owner>harringtond@chromium.org</owner>
-  <owner>carlosk@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Time between the UI requesting additional stream content and failure by
-    either a 15 second timeout or a surface closure.
-  </summary>
-</histogram>
-
-<histogram name="ContentSuggestions.Feed.UserJourney.GetMore.SuccessDuration"
-    units="ms" expires_after="2024-02-04">
-  <owner>harringtond@chromium.org</owner>
-  <owner>carlosk@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Time between the UI requesting additional stream content and the content
-    being provided within 15 seconds. Providing content entails showing either a
-    cached or newly fetched Feed card.
-  </summary>
-</histogram>
-
-<histogram name="ContentSuggestions.Feed.UserJourney.{Surface}.Failure"
-    enum="Boolean" expires_after="2024-01-23">
-  <owner>harringtond@chromium.org</owner>
-  <owner>carlosk@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Reported when a user taps on a {Surface} card and the page is not loaded
-    successfully within 20 seconds.
-  </summary>
-  <token key="Surface">
-    <variant name="OpenCard" summary="For-You Feed"/>
-    <variant name="OpenCard.WebFeed" summary="Web Feed"/>
-  </token>
-</histogram>
-
-<histogram name="ContentSuggestions.Feed.UserJourney.{Surface}.SuccessDuration"
-    units="ms" expires_after="2024-01-23">
-  <owner>harringtond@chromium.org</owner>
-  <owner>carlosk@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    The time between a user tapping on a {Surface} card and the page finishes
-    loading successfully. Only reported when loading takes less than 20 seconds.
-  </summary>
-  <token key="Surface">
-    <variant name="OpenCard" summary="For-You Feed"/>
-    <variant name="OpenCard.WebFeed" summary="Web Feed"/>
-  </token>
 </histogram>
 
 <histogram
@@ -941,16 +756,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="ContentSuggestions.Feed.VisibilityLoggingEnabled"
-    enum="Boolean" expires_after="2023-07-23">
-  <owner>freedjm@google.com</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Android: Reports whether visibility logging is enabled when logging is
-    attempted.
-  </summary>
-</histogram>
-
 <histogram name="ContentSuggestions.Feed.VisitDuration" units="ms"
     expires_after="2024-06-30">
   <owner>harringtond@chromium.org</owner>
@@ -966,53 +771,6 @@ chromium-metrics-reviews@google.com.
 
     Feed v2 only.
   </summary>
-</histogram>
-
-<histogram name="ContentSuggestions.Feed.{PlayType}Video.InitializationError"
-    enum="FeedVideoInitializationError" expires_after="2023-07-23">
-  <owner>jianli@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Android: records errors occurred during the video player initialization. The
-    embedded video player needs to be initialized before it can be used to play
-    a video in {PlayType} mode. In autoplay muted mode, the initialization may
-    kick off even before the video view is scrolled to become visible. In normal
-    unmuted mode, this happens when the user taps the video to launch the video
-    in fullscreen playing mode.
-  </summary>
-  <token key="PlayType">
-    <variant name="AutoplayMuted"/>
-    <variant name="NormalUnmuted"/>
-  </token>
-</histogram>
-
-<histogram name="ContentSuggestions.Feed.{PlayType}Video.PlayError"
-    enum="FeedVideoPlayError" expires_after="2023-01-20">
-  <owner>jianli@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Android: records errors occurred during the video playing, in {PlayType}
-    mode. Upon the successful initialization of the embedded player, the video
-    starts to play and any error occurs since then is reported here.
-  </summary>
-  <token key="PlayType">
-    <variant name="AutoplayMuted"/>
-    <variant name="NormalUnmuted"/>
-  </token>
-</histogram>
-
-<histogram name="ContentSuggestions.Feed.{PlayType}Video.PlayEvent"
-    enum="FeedVideoPlayEvent" expires_after="2023-01-20">
-  <owner>jianli@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Android: records events triggered during the video playing, in {PlayType}
-    mode.
-  </summary>
-  <token key="PlayType">
-    <variant name="AutoplayMuted"/>
-    <variant name="NormalUnmuted"/>
-  </token>
 </histogram>
 
 <histogram name="ContentSuggestions.{FeedType}.Activity"
@@ -1085,23 +843,6 @@ chromium-metrics-reviews@google.com.
   </token>
 </histogram>
 
-<histogram name="ContentSuggestions.{FeedType}.LoadedCardCount" units="index"
-    expires_after="2024-09-29">
-  <owner>harringtond@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Android: Reports the total number of cards when the {FeedType} data is
-    successfully loaded to be presented to the user. Reported after an initial
-    load. Not reported after a NextPage request. When loading data from local
-    storage, previously fetched NextPage cards are counted though.
-  </summary>
-  <token key="FeedType">
-    <variant name="Feed" summary="For-You Feed"/>
-    <variant name="Feed.SupervisedFeed" summary="the supervised Feed"/>
-    <variant name="Feed.WebFeed" summary="Web Feed"/>
-  </token>
-</histogram>
-
 <histogram
     name="ContentSuggestions.{FeedType}.LoadMoreTrigger.OffsetFromEndOfStream"
     units="cards" expires_after="2024-01-31">
@@ -1110,21 +851,6 @@ chromium-metrics-reviews@google.com.
   <summary>
     The number of cards not yet scrolled into visibility at the moment the Feed
     decides to load more content.
-  </summary>
-  <token key="FeedType">
-    <variant name="Feed" summary="For-You Feed"/>
-    <variant name="Feed.SupervisedFeed" summary="Supervised Feed"/>
-    <variant name="Feed.WebFeed" summary="Web Feed"/>
-  </token>
-</histogram>
-
-<histogram name="ContentSuggestions.{FeedType}.LoadMoreTrigger.TotalCards"
-    units="cards" expires_after="2024-09-01">
-  <owner>dewittj@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    The total number of cards in the feed stream at the moment the Feed decides
-    to load more content.
   </summary>
   <token key="FeedType">
     <variant name="Feed" summary="For-You Feed"/>
@@ -1202,20 +928,6 @@ chromium-metrics-reviews@google.com.
     last card is 2/3rds shown before additional content loads. In this case,
     this histogram can be reported multiple times without leaving the Feed
     surface.
-  </summary>
-  <token key="FeedType">
-    <variant name="Feed" summary="For-You Feed"/>
-  </token>
-</histogram>
-
-<histogram name="ContentSuggestions.{FeedType}.SharedStateSizeKB" units="KB"
-    expires_after="2024-05-26">
-  <owner>harringtond@chromium.org</owner>
-  <owner>feed@chromium.org</owner>
-  <summary>
-    Android: Reports the total size in KB of the shared state for the
-    {FeedType}. Reported once when loading {FeedType} content for display, and
-    once each time additional pages of content are added.
   </summary>
   <token key="FeedType">
     <variant name="Feed" summary="For-You Feed"/>

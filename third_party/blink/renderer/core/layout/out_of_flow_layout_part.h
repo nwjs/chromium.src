@@ -339,6 +339,8 @@ class CORE_EXPORT OutOfFlowLayoutPart {
  private:
   const ContainingBlockInfo GetContainingBlockInfo(
       const LogicalOofPositionedNode&);
+  ContainingBlockInfo GetUnboundedViewportContainingBlockInfo(
+      const LogicalOofPositionedNode&) const;
 
   const BlockNode& Node() const { return container_builder_.Node(); }
   FragmentationType GetFragmentainerType() const {
@@ -501,7 +503,8 @@ class CORE_EXPORT OutOfFlowLayoutPart {
       child_fragment_storage_->push_back(
           LogicalFragmentLink{fragmentainer, fragmentainer_offset});
     } else {
-      container_builder_.AddChild(fragmentainer, fragmentainer_offset);
+      container_builder_.AddChild(fragmentainer, fragmentainer_offset,
+                                  /*margins=*/BoxStrut());
     }
   }
 

@@ -352,6 +352,7 @@ source_set("wayland") {
       "//third_party/minigbm",
       "//ui/gfx:memory_buffer",
       "//ui/gfx/linux:gbm",
+      "//ui/gl",
     ]
   }
 
@@ -405,6 +406,8 @@ source_set("test_support") {
     "test/mock_xdg_shell.h",
     "test/mock_xdg_surface.cc",
     "test/mock_xdg_surface.h",
+    "test/mock_xdg_toplevel_drag.cc",
+    "test/mock_xdg_toplevel_drag.h",
     "test/mock_xdg_toplevel_icon.cc",
     "test/mock_xdg_toplevel_icon.h",
     "test/mock_zwp_linux_dmabuf.cc",
@@ -481,12 +484,18 @@ source_set("test_support") {
     "test/test_wp_pointer_gestures.h",
     "test/test_xdg_popup.cc",
     "test/test_xdg_popup.h",
+    "test/test_xx_session_manager.cc",
+    "test/test_xx_session_manager.h",
     "test/test_zwp_linux_buffer_params.cc",
     "test/test_zwp_linux_buffer_params.h",
     "test/test_zwp_primary_selection.cc",
     "test/test_zwp_primary_selection.h",
+    "test/test_zwp_tablet.cc",
+    "test/test_zwp_tablet.h",
     "test/test_zwp_text_input_manager.cc",
     "test/test_zwp_text_input_manager.h",
+    "test/test_zxdg_decoration_manager.cc",
+    "test/test_zxdg_decoration_manager.h",
     "test/test_zxdg_output.cc",
     "test/test_zxdg_output.h",
     "test/test_zxdg_output_manager.cc",
@@ -512,6 +521,7 @@ source_set("test_support") {
     "//third_party/wayland:wayland_server",
     "//third_party/wayland-protocols:alpha_compositing_protocol",
     "//third_party/wayland-protocols:color_management_protocol",
+    "//third_party/wayland-protocols:cursor_shape_protocol",
     "//third_party/wayland-protocols:fractional_scale_protocol",
     "//third_party/wayland-protocols:gtk_primary_selection_protocol",
     "//third_party/wayland-protocols:linux_dmabuf_protocol",
@@ -520,13 +530,17 @@ source_set("test_support") {
     "//third_party/wayland-protocols:pointer_gestures_protocol",
     "//third_party/wayland-protocols:presentation_time_protocol",
     "//third_party/wayland-protocols:primary_selection_protocol",
+    "//third_party/wayland-protocols:tablet_protocol",
     "//third_party/wayland-protocols:text_input_protocol",
     "//third_party/wayland-protocols:viewporter_protocol",
     "//third_party/wayland-protocols:xdg_activation",
+    "//third_party/wayland-protocols:xdg_decoration_protocol",
     "//third_party/wayland-protocols:xdg_foreign",
     "//third_party/wayland-protocols:xdg_output_protocol",
     "//third_party/wayland-protocols:xdg_shell_protocol",
+    "//third_party/wayland-protocols:xdg_toplevel_drag_protocol",
     "//third_party/wayland-protocols:xdg_toplevel_icon_protocol",
+    "//third_party/wayland-protocols:xx_session_management_protocol",
     "//ui/display:test_support",
     "//ui/gfx/geometry",
   ]
@@ -558,6 +572,7 @@ source_set("wayland_unittests") {
     "host/wayland_serial_tracker_unittest.cc",
     "host/wayland_surface_unittest.cc",
     "host/wayland_syncobj_timeline_unittest.cc",
+    "host/wayland_tablet_tool_unittest.cc",
     "host/wayland_touch_unittest.cc",
     "host/wayland_window_drag_controller_unittest.cc",
     "host/wayland_window_manager_unittest.cc",
@@ -566,6 +581,7 @@ source_set("wayland_unittests") {
     "host/wayland_zwp_pointer_gestures_unittest.cc",
     "host/xdg_activation_unittest.cc",
     "host/xdg_foreign_wrapper_unittest.cc",
+    "host/xdg_toplevel_decoration_unittest.cc",
     "host/xdg_toplevel_icon_unittest.cc",
     "host/zwp_text_input_v1_unittest.cc",
     "host/zwp_text_input_v3_unittest.cc",
@@ -611,6 +627,7 @@ source_set("wayland_unittests") {
 
   import("//ui/base/ui_features.gni")
   if (use_xkbcommon) {
+    configs += [ "//ui/events/ozone/layout:xkbcommon" ]
     deps += [ "//ui/events/keycodes:xkb" ]
   }
 

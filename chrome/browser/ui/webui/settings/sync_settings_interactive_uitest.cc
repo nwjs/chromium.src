@@ -204,16 +204,8 @@ IN_PROC_BROWSER_TEST_F(SyncSettingsInteractiveTest,
 
 // Tests that a signed in user sees the History Sync Optin dialog after
 // signing-in from the settings menu.
-// TODO(crbug.com/512594622): Re-enable test on Mac.
-#if BUILDFLAG(IS_MAC)
-#define MAYBE_ShowHistorySyncOptinDialogFromSettingsSignin \
-  DISABLED_ShowHistorySyncOptinDialogFromSettingsSignin
-#else
-#define MAYBE_ShowHistorySyncOptinDialogFromSettingsSignin \
-  ShowHistorySyncOptinDialogFromSettingsSignin
-#endif
 IN_PROC_BROWSER_TEST_F(SyncSettingsInteractiveTest,
-                       MAYBE_ShowHistorySyncOptinDialogFromSettingsSignin) {
+                       ShowHistorySyncOptinDialogFromSettingsSignin) {
   base::HistogramTester histogram_tester;
   // Handle the Gaia signin page.
   embedded_test_server()->StartAcceptingConnections();
@@ -229,11 +221,12 @@ IN_PROC_BROWSER_TEST_F(SyncSettingsInteractiveTest,
                                    "settings-people-page",
                                    "settings-sync-account-control",
                                    "cr-button#signIn"};
-  const GURL kAccountSettingsUrl = GURL(chrome::kChromeUIAccountSettingsURL);
+  const GURL kPeopleSettingsUrl =
+      chrome::GetSettingsUrl(chrome::kPeopleSubPage);
 
   RunTestSequence(
       InstrumentTab(kTabId, 0, browser()),
-      NavigateWebContents(kTabId, kAccountSettingsUrl),
+      NavigateWebContents(kTabId, kPeopleSettingsUrl),
       WaitForStateChange(kTabId, PageWithMatchingTitle("Settings")),
       WaitForStateChange(kTabId, UiElementHasAppeared(kSignInButton)),
       PollState(kTabCountState,
@@ -275,18 +268,9 @@ IN_PROC_BROWSER_TEST_F(SyncSettingsInteractiveTest,
 
 // Tests that a signed in user on the web can trigger and see the History
 // Sync Optin dialog.
-
-// TODO(crbug.com/510237034): Re-enable test on Mac
-#if BUILDFLAG(IS_MAC)
-#define MAYBE_ShowHistorySyncOptinDialogFromSettingsInAccountAwareMode \
-  DISABLED_ShowHistorySyncOptinDialogFromSettingsInAccountAwareMode
-#else
-#define MAYBE_ShowHistorySyncOptinDialogFromSettingsInAccountAwareMode \
-  ShowHistorySyncOptinDialogFromSettingsInAccountAwareMode
-#endif
 IN_PROC_BROWSER_TEST_F(
     SyncSettingsInteractiveTest,
-    MAYBE_ShowHistorySyncOptinDialogFromSettingsInAccountAwareMode) {
+    ShowHistorySyncOptinDialogFromSettingsInAccountAwareMode) {
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kTabId);
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kHistorySyncOptinDialogContentsId);
   const DeepQuery kContinueAsButton = {"settings-ui",
@@ -295,7 +279,8 @@ IN_PROC_BROWSER_TEST_F(
                                        "settings-people-page",
                                        "settings-sync-account-control",
                                        "cr-button#account-aware"};
-  const GURL kAccountSettingsUrl = GURL(chrome::kChromeUIAccountSettingsURL);
+  const GURL kPeopleSettingsUrl =
+      chrome::GetSettingsUrl(chrome::kPeopleSubPage);
 
   // Sign the user on the web only.
   AccountInfo info = signin::MakeAccountAvailable(
@@ -308,7 +293,7 @@ IN_PROC_BROWSER_TEST_F(
 
   RunTestSequence(
       InstrumentTab(kTabId, 0, browser()),
-      NavigateWebContents(kTabId, kAccountSettingsUrl),
+      NavigateWebContents(kTabId, kPeopleSettingsUrl),
       WaitForStateChange(kTabId, PageWithMatchingTitle("Settings")),
       WaitForStateChange(kTabId, UiElementHasAppeared(kContinueAsButton)),
       ClickElement(kTabId, kContinueAsButton),
@@ -333,7 +318,8 @@ IN_PROC_BROWSER_TEST_F(SyncSettingsInteractiveTest,
                                    "settings-people-page",
                                    "settings-sync-account-control",
                                    "cr-button#signIn"};
-  const GURL kAccountSettingsUrl = GURL(chrome::kChromeUIAccountSettingsURL);
+  const GURL kPeopleSettingsUrl =
+      chrome::GetSettingsUrl(chrome::kPeopleSubPage);
 
   base::test::TestFuture<void> histogram_future;
   base::StatisticsRecorder::ScopedHistogramSampleObserver observer(
@@ -343,7 +329,7 @@ IN_PROC_BROWSER_TEST_F(SyncSettingsInteractiveTest,
 
   RunTestSequence(
       InstrumentTab(kTabId, 0, browser()),
-      NavigateWebContents(kTabId, kAccountSettingsUrl),
+      NavigateWebContents(kTabId, kPeopleSettingsUrl),
       WaitForStateChange(kTabId, PageWithMatchingTitle("Settings")),
       WaitForStateChange(kTabId, UiElementHasAppeared(kSignInButton)));
 

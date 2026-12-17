@@ -6,7 +6,6 @@
 
 #include <sys/types.h>
 
-#include <cstdint>
 #include <utility>
 
 #include "base/check_op.h"
@@ -1298,6 +1297,16 @@ void WidgetInputHandlerManager::UpdateBrowserControlsState(
   DCHECK(InputThreadTaskRunner()->BelongsToCurrentThread());
   input_handler_proxy_->UpdateBrowserControlsState(
       constraints, current, animate, offset_tag_modifications);
+}
+
+void WidgetInputHandlerManager::StartBrowserControlsAnimation(
+    const cc::BrowserControlsAnimationParams& params) {
+  if (!input_handler_proxy_) {
+    return;
+  }
+
+  DCHECK(InputThreadTaskRunner()->BelongsToCurrentThread());
+  input_handler_proxy_->StartBrowserControlsAnimation(params);
 }
 
 void WidgetInputHandlerManager::FlushCompositorQueueForTesting() {

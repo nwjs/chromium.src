@@ -3,17 +3,18 @@
 // found in the LICENSE file.
 
 import {VoiceSearchAction} from 'chrome://new-tab-page/lazy_load.js';
-import type {ActionChipClickDetail, ComposeboxFuseboxActionRequest, ComposeboxVoiceSearchElement, CustomizeButtonsElement, Module} from 'chrome://new-tab-page/lazy_load.js';
+import type {ActionChipClickDetail, ComposeboxFuseboxActionRequest, ComposeboxVoiceSearchElement, CustomizeButtonsElement, Module, PresetChipElement} from 'chrome://new-tab-page/lazy_load.js';
 import {ActionChipsRetrievalState, ComposeboxProxyImpl, ModuleRegistry, NtpComposeboxElement} from 'chrome://new-tab-page/lazy_load.js';
 import {ActionChipsHandlerRemote, actionChipsProxyFactory, IconType, InputSource, QueryActionOverride, SearchboxOverride} from 'chrome://new-tab-page/new_tab_page.js';
 import type {ActionChipsPageRemote, CustomizeButtonsDocumentRemote, FuseboxAction, TabInfo} from 'chrome://new-tab-page/new_tab_page.js';
 import {$$, BackgroundManager, browserCommandProxyFactory, CONTEXTUAL_ENTRYPOINT_ELEMENT_ID, CUSTOMIZE_CHROME_BUTTON_ELEMENT_ID, CustomizeButtonsHandlerRemote, customizeButtonsProxyFactory, CustomizeChromeSection, CustomizeDialogPage, GlifAnimationState, newTabPageProxyFactory, NtpCustomizeChromeEntryPoint, NtpElement, SearchboxBrowserProxy, SidePanelOpenTrigger, VoiceAction, WindowProxy} from 'chrome://new-tab-page/new_tab_page.js';
-import type {AppElement, NtpSearchboxElement, PageRemote} from 'chrome://new-tab-page/new_tab_page.js';
-import {NtpBackgroundImageSource, PageHandlerRemote} from 'chrome://new-tab-page/new_tab_page.js';
+import type {AppElement, NtpSearchboxElement, PageRemote, WidgetPlatformPageRemote} from 'chrome://new-tab-page/new_tab_page.js';
+import {BrowserPromoType, NtpBackgroundImageSource, ntpPromoProxyFactory, PageHandlerRemote, ShowNtpPromosResult, WidgetPlatformPageHandlerRemote, widgetPlatformProxyFactory} from 'chrome://new-tab-page/new_tab_page.js';
 import {ComposeboxFile} from 'chrome://resources/cr_components/composebox/common.js';
 import {PageHandlerRemote as ComposeboxPageHandlerRemote} from 'chrome://resources/cr_components/composebox/composebox.mojom-webui.js';
-import {ContextUploadStatus, ModelMode, ToolMode} from 'chrome://resources/cr_components/composebox/composebox_query.mojom-webui.js';
+import {ContextUploadStatus, InputType, ModelMode, ToolMode} from 'chrome://resources/cr_components/composebox/composebox_query.mojom-webui.js';
 import {WindowProxy as ComposeboxWindowProxy} from 'chrome://resources/cr_components/composebox/window_proxy.js';
+import {browserProxyFactory as mostVisitedProxyFactory, MostVisitedPageHandlerRemote} from 'chrome://resources/cr_components/most_visited/most_visited.mojom-webui.js';
 import type {CrButtonElement} from 'chrome://resources/cr_elements/cr_button/cr_button.js';
 import type {CrToastElement} from 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
 import {Command, CommandHandlerRemote} from 'chrome://resources/js/browser_command.mojom-webui.js';
@@ -21,15 +22,18 @@ import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {isMac} from 'chrome://resources/js/platform.js';
 import {PromiseResolver} from 'chrome://resources/js/promise_resolver.js';
 import {getDeepActiveElement} from 'chrome://resources/js/util.js';
+import {TileSource} from 'chrome://resources/mojo/components/ntp_tiles/tile_source.mojom-webui.js';
 import {SuggestInventory} from 'chrome://resources/mojo/components/omnibox/browser/fusebox_action.mojom-webui.js';
 import {PageCallbackRouter as SearchboxPageCallbackRouter, PageHandlerRemote as SearchboxPageHandlerRemote, TabAttachmentSource} from 'chrome://resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
-import {assertDeepEquals, assertEquals, assertFalse, assertGT, assertNear, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {TextDirection} from 'chrome://resources/mojo/mojo/public/mojom/base/text_direction.mojom-webui.js';
+import {assertDeepEquals, assertEquals, assertFalse, assertGT, assertLE, assertNear, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {createSuggestTemplateInfo, MockInputState} from 'chrome://webui-test/cr_components/searchbox/searchbox_test_utils.js';
 import type {MetricsTracker} from 'chrome://webui-test/metrics_test_support.js';
 import {fakeMetricsPrivate} from 'chrome://webui-test/metrics_test_support.js';
-import type {TestMock} from 'chrome://webui-test/test_mock.js';
+import {TestMock} from 'chrome://webui-test/test_mock.js';
 import {eventToPromise, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
+import {TestNtpPromoHandler} from './ntp_promo/ntp_promo_test_common.js';
 import {assertCenterAligned, assertEffectiveBorderRadiiCloseTo, assertNotStyle, assertStyle, createBackgroundImage, createFuseboxAction, createTheme, getCenter, getEffectiveBorderRadii, getTextCenter, installMock, LAYOUT_TOLERANCE_PX, queryShadowPath} from './test_support.js';
 
 const VOICE_ACTIONS_METRIC = 'NewTabPage.VoiceActions';
@@ -66,6 +70,7 @@ suite('NewTabPageAppTest', () => {
   let backgroundManager: TestMock<BackgroundManager>;
   let moduleResolver: PromiseResolver<Module[]>;
   let searchboxHandler: TestMock<SearchboxPageHandlerRemote>;
+  let ntpPromoHandler: TestNtpPromoHandler;
 
   const url: URL = new URL(location.href);
   const backgroundImageLoadTime: number = 123;
@@ -119,6 +124,9 @@ suite('NewTabPageAppTest', () => {
     moduleResolver = new PromiseResolver();
     moduleRegistry.setResultFor('initializeModules', moduleResolver.promise);
     metrics = fakeMetricsPrivate();
+    ntpPromoHandler = new TestNtpPromoHandler();
+    ntpPromoProxyFactory.setInstance(
+        ntpPromoProxyFactory.createForTest(ntpPromoHandler).instance);
 
     installMock(
         ComposeboxPageHandlerRemote,
@@ -186,6 +194,119 @@ suite('NewTabPageAppTest', () => {
   function getScrim(): HTMLElement|null {
     return app.shadowRoot.querySelector<HTMLElement>('#scrim');
   }
+
+  suite('BrowserPromos', () => {
+    const SHOW_RESULT_METRIC = 'UserEducation.NtpPromos.ShowResult';
+
+    let browserPromoTypeResolver: PromiseResolver<{type: BrowserPromoType}>;
+
+    async function createAppWithPromos(
+        {enabled = true, modulesEnabled = false}:
+            {enabled?: boolean, modulesEnabled?: boolean} = {}) {
+      loadTimeData.overrideValues(
+          {browserPromosEnabled: enabled, modulesEnabled});
+      ntpPromoHandler.reset();
+      browserPromoTypeResolver = new PromiseResolver();
+      ntpPromoHandler.browserPromoTypeResponse =
+          browserPromoTypeResolver.promise;
+      metrics = fakeMetricsPrivate();
+      await recreateApp();
+    }
+
+    async function respondWithPromoType(type: BrowserPromoType) {
+      browserPromoTypeResolver.resolve({type});
+      await microtasksFinished();
+    }
+
+    async function loadModules() {
+      const modules = $$(app, 'ntp-modules');
+      assertTrue(!!modules);
+      modules.dispatchEvent(new CustomEvent('modules-loaded', {detail: 0}));
+      await microtasksFinished();
+    }
+
+    function hasIndividualPromos(): boolean {
+      return !!app.shadowRoot.querySelector('individual-promos');
+    }
+
+    test('shows promos once the handler returns simple', async () => {
+      await createAppWithPromos();
+      assertEquals(1, ntpPromoHandler.getCallCount('getBrowserPromoType'));
+      assertFalse(hasIndividualPromos());
+      assertEquals(0, metrics.count(SHOW_RESULT_METRIC));
+
+      await respondWithPromoType(BrowserPromoType.kSimple);
+
+      assertTrue(hasIndividualPromos());
+      assertEquals(1, metrics.count(SHOW_RESULT_METRIC));
+      assertEquals(
+          1, metrics.count(SHOW_RESULT_METRIC, ShowNtpPromosResult.kShown));
+    });
+
+    test('records no promos when the handler returns empty', async () => {
+      await createAppWithPromos();
+      await respondWithPromoType(BrowserPromoType.kEmpty);
+
+      assertFalse(hasIndividualPromos());
+      assertEquals(1, metrics.count(SHOW_RESULT_METRIC));
+      assertEquals(
+          1,
+          metrics.count(
+              SHOW_RESULT_METRIC, ShowNtpPromosResult.kNotShownNoPromos));
+    });
+
+    test('records policy when the handler returns disabled', async () => {
+      await createAppWithPromos();
+      await respondWithPromoType(BrowserPromoType.kDisabled);
+
+      assertFalse(hasIndividualPromos());
+      assertEquals(1, metrics.count(SHOW_RESULT_METRIC));
+      assertEquals(
+          1,
+          metrics.count(
+              SHOW_RESULT_METRIC, ShowNtpPromosResult.kNotShownDueToPolicy));
+    });
+
+    test('does not ask the handler when promos are disabled', async () => {
+      await createAppWithPromos({enabled: false});
+
+      assertEquals(0, ntpPromoHandler.getCallCount('getBrowserPromoType'));
+      assertFalse(hasIndividualPromos());
+      assertEquals(1, metrics.count(SHOW_RESULT_METRIC));
+      assertEquals(
+          1,
+          metrics.count(
+              SHOW_RESULT_METRIC, ShowNtpPromosResult.kNotShownDueToPolicy));
+    });
+
+    test('waits for modules when the handler responds first', async () => {
+      await createAppWithPromos({modulesEnabled: true});
+      await respondWithPromoType(BrowserPromoType.kSimple);
+      assertFalse(hasIndividualPromos());
+      assertEquals(0, metrics.count(SHOW_RESULT_METRIC));
+
+      await loadModules();
+
+      assertTrue(hasIndividualPromos());
+      assertEquals(1, metrics.count(SHOW_RESULT_METRIC));
+      assertEquals(
+          1, metrics.count(SHOW_RESULT_METRIC, ShowNtpPromosResult.kShown));
+    });
+
+    test('waits for the handler when modules load first', async () => {
+      await createAppWithPromos({modulesEnabled: true});
+      await loadModules();
+      assertFalse(hasIndividualPromos());
+      assertEquals(0, metrics.count(SHOW_RESULT_METRIC));
+
+      await respondWithPromoType(BrowserPromoType.kSimple);
+
+      assertTrue(hasIndividualPromos());
+      assertEquals(1, metrics.count(SHOW_RESULT_METRIC));
+      assertEquals(
+          1, metrics.count(SHOW_RESULT_METRIC, ShowNtpPromosResult.kShown));
+    });
+  });
 
   suite('Misc', () => {
     suiteSetup(() => {
@@ -426,6 +547,8 @@ suite('NewTabPageAppTest', () => {
       assertStyle(
           $$(app, '#rhsContent')!, 'background-color', 'rgb(255, 0, 0)');
       assertStyle(
+          $$(app, '#backgroundImageContainer')!, 'visibility', 'hidden');
+      assertStyle(
           $$(app, '#content')!, '--color-new-tab-page-attribution-foreground',
           'rgba(0, 0, 255, 1.00)');
       assertEquals(1, backgroundManager.getCallCount('setShowBackgroundImage'));
@@ -473,6 +596,8 @@ suite('NewTabPageAppTest', () => {
       assertTrue(await backgroundManager.whenCalled('setShowBackgroundImage'));
       assertStyle(
           $$(app, '#rhsContent')!, 'background-color', 'rgba(0, 0, 0, 0)');
+      assertStyle(
+          $$(app, '#backgroundImageContainer')!, 'visibility', 'visible');
 
       // Scrim removal will remove text shadows as background protection is
       // applied to the background element instead.
@@ -1982,10 +2107,17 @@ suite('NewTabPageAppTest', () => {
           loadTimeData.overrideValues({
             ntpRealboxNextEnabled: true,
             contextManagementInComposeboxEnabled: true,
-            contextualMenuUsePecApi: false,
             energyEffectEnabled,
             energyEffectVariant,
             energyEffectAnimationEnabled,
+          });
+        });
+
+        // The "+" entrypoint renders only when the input state allows an input.
+        setup(() => {
+          searchboxHandler.setPromiseResolveFor('getInputState', {
+            state: new MockInputState(
+                {allowedInputTypes: [InputType.kBrowserTab]}),
           });
         });
 
@@ -3342,7 +3474,15 @@ suite('NewTabPageAppTest', () => {
       assertStyle($$(app, '#searchbox')!, 'visibility', 'hidden');
     });
 
-    test('Contextual entrypoint IPH', () => {
+    test('Contextual entrypoint IPH waits for the "+"', async () => {
+      // setup()'s input state allows no inputs, so the "+" isn't rendered.
+      assertFalse(app.canShowHelpBubble(CONTEXTUAL_ENTRYPOINT_ELEMENT_ID));
+
+      searchboxHandler.setPromiseResolveFor('getInputState', {
+        state: new MockInputState({allowedTools: [ToolMode.kDeepSearch]}),
+      });
+      await recreateApp();
+
       assertTrue(app.canShowHelpBubble(CONTEXTUAL_ENTRYPOINT_ELEMENT_ID));
     });
 
@@ -3459,6 +3599,7 @@ suite('NewTabPageAppTest', () => {
       }
 
       async function clickOutside() {
+        getComposebox()!.getInputElement().inputElement.blur();
         getScrim()!.click();
         await microtasksFinished();
       }
@@ -3492,7 +3633,8 @@ suite('NewTabPageAppTest', () => {
             assertPageBlocked(false);
             assertEquals(composebox, getComposebox());
             assertEquals('draft', composebox.input);
-            assertEquals(queryId, composebox.activeQueryId);
+            assertEquals(-1, composebox.activeQueryId);
+            assertEquals(null, composebox.result);
           });
 
       test('focus returning to the searchbox restores blocking', async () => {
@@ -3530,6 +3672,8 @@ suite('NewTabPageAppTest', () => {
         const input = composebox.getInputElement().inputElement;
         input.blur();
         input.focus();
+        app.shadowRoot.getElementById('searchboxContainer')!.dispatchEvent(
+            new Event('focusin', {bubbles: true}));
         await microtasksFinished();
         assertPageBlocked(true);
         input.dispatchEvent(new KeyboardEvent('keydown', {
@@ -3557,6 +3701,167 @@ suite('NewTabPageAppTest', () => {
             await openComposebox();
             assertPageBlocked(true);
           });
+
+      suite('LeaveAimMode', () => {
+        let originalDynamicAimFulfillment: boolean;
+
+        suiteSetup(() => {
+          originalDynamicAimFulfillment =
+              loadTimeData.valueExists('dynamicAimFulfillmentEnabled') &&
+              loadTimeData.getBoolean('dynamicAimFulfillmentEnabled');
+          loadTimeData.overrideValues({dynamicAimFulfillmentEnabled: true});
+        });
+
+        suiteTeardown(() => {
+          loadTimeData.overrideValues(
+              {dynamicAimFulfillmentEnabled: originalDynamicAimFulfillment});
+        });
+
+        async function openInMode(
+            text: string, willFulfillInAim: boolean,
+            activeTool: ToolMode =
+                ToolMode.kUnspecified): Promise<NtpComposeboxElement> {
+          const composebox = await openComposebox(text);
+          composebox.onInputStateChanged(new MockInputState({
+            activeTool,
+            activeModel: willFulfillInAim ? ModelMode.kGeminiPro :
+                                            ModelMode.kUnspecified,
+            willFulfillInAim,
+          }));
+          await microtasksFinished();
+          searchboxHandler.resetResolver('setActiveModelMode');
+          searchboxHandler.resetResolver('setActiveToolMode');
+          searchboxHandler.resetResolver('clearFiles');
+          return composebox;
+        }
+
+        test(
+            'empty composebox in AI Mode stays open, keeps AI Mode, and ' +
+                'clears suggestions',
+            async () => {
+              const composebox =
+                  await openInMode('', /*willFulfillInAim=*/ true);
+              composebox.queryAutocomplete(/*clearMatches=*/ false);
+              assertTrue(composebox.activeQueryId >= 0);
+
+              await clickOutside();
+
+              assertPageBlocked(false);
+              assertEquals(composebox, getComposebox());
+              assertEquals(-1, composebox.activeQueryId);
+              assertEquals(null, composebox.result);
+              assertEquals(
+                  0, searchboxHandler.getCallCount('setActiveModelMode'));
+              assertEquals(
+                  0, searchboxHandler.getCallCount('setActiveToolMode'));
+              assertEquals(0, searchboxHandler.getCallCount('clearFiles'));
+            });
+
+        test(
+            'composebox with input stays in AI Mode and clears suggestions',
+            async () => {
+              const composebox =
+                  await openInMode('draft', /*willFulfillInAim=*/ true);
+              composebox.queryAutocomplete(/*clearMatches=*/ false);
+              assertTrue(composebox.activeQueryId >= 0);
+
+              await clickOutside();
+
+              assertEquals(composebox, getComposebox());
+              assertEquals('draft', composebox.input);
+              assertEquals(-1, composebox.activeQueryId);
+              assertEquals(null, composebox.result);
+              assertEquals(
+                  0, searchboxHandler.getCallCount('setActiveModelMode'));
+            });
+
+        test('composebox with a tool stays in AI Mode', async () => {
+          const composebox = await openInMode(
+              '', /*willFulfillInAim=*/ true, ToolMode.kDeepSearch);
+
+          await clickOutside();
+
+          assertEquals(composebox, getComposebox());
+          assertEquals(0, searchboxHandler.getCallCount('setActiveModelMode'));
+          assertEquals(0, searchboxHandler.getCallCount('setActiveToolMode'));
+        });
+
+        test('composebox with an attachment stays in AI Mode', async () => {
+          const composebox = await openInMode('', /*willFulfillInAim=*/ true);
+          const file = ComposeboxFile.createFromFile(
+              'test-uuid', {name: 'test.pdf', type: 'application/pdf'},
+              ContextUploadStatus.kUploadSuccessful);
+          composebox.attachedContext = new Map([[file.uuid, file]]);
+          await microtasksFinished();
+
+          await clickOutside();
+
+          assertEquals(composebox, getComposebox());
+          assertEquals(0, searchboxHandler.getCallCount('setActiveModelMode'));
+          assertEquals(0, searchboxHandler.getCallCount('clearFiles'));
+        });
+
+        test('empty composebox in SRP mode closes composebox', async () => {
+          await openInMode('', /*willFulfillInAim=*/ false);
+
+          await clickOutside();
+
+          assertPageBlocked(false);
+          assertFalse(!!getComposebox());
+        });
+
+        test(
+            'composebox in SRP mode with content stays open and clears ' +
+                'suggestions',
+            async () => {
+              const composebox =
+                  await openInMode('draft', /*willFulfillInAim=*/ false);
+              composebox.queryAutocomplete(/*clearMatches=*/ false);
+              assertTrue(composebox.activeQueryId >= 0);
+
+              await clickOutside();
+
+              assertPageBlocked(false);
+              assertEquals(composebox, getComposebox());
+              assertEquals('draft', composebox.input);
+              assertEquals(-1, composebox.activeQueryId);
+              assertEquals(null, composebox.result);
+            });
+
+        test('empty composebox stays in AI Mode while submitting', async () => {
+          // Submitting empties the composebox, but the submitted query may
+          // still need the model.
+          const composebox = await openInMode('', /*willFulfillInAim=*/ true);
+          composebox.submitting = true;
+
+          await clickOutside();
+
+          assertEquals(composebox, getComposebox());
+          assertEquals(0, searchboxHandler.getCallCount('setActiveModelMode'));
+          assertEquals(0, searchboxHandler.getCallCount('setActiveToolMode'));
+        });
+
+        test(
+            'model is kept and suggestions cleared without dynamic AIM ' +
+                'fulfillment',
+            async () => {
+              const composebox =
+                  await openInMode('', /*willFulfillInAim=*/ true);
+              composebox.dynamicAimFulfillmentEnabled = false;
+              composebox.queryAutocomplete(/*clearMatches=*/ false);
+              assertTrue(composebox.activeQueryId >= 0);
+
+              await clickOutside();
+
+              assertEquals(composebox, getComposebox());
+              assertEquals(-1, composebox.activeQueryId);
+              assertEquals(null, composebox.result);
+              assertEquals(
+                  0, searchboxHandler.getCallCount('setActiveModelMode'));
+              assertEquals(
+                  0, searchboxHandler.getCallCount('setActiveToolMode'));
+            });
+      });
     });
   });
 
@@ -3569,7 +3874,6 @@ suite('NewTabPageAppTest', () => {
         ntpRealboxNextEnabled: true,
         actionChipsEnabled: true,
         addTabUploadDelayOnActionChipClick: true,
-        ntpNextDisablementEnabled: true,
         searchboxShowComposebox: true,
       });
       await recreateApp();
@@ -3656,23 +3960,6 @@ suite('NewTabPageAppTest', () => {
                     assertEquals(!!chips, expectedVisibility);
                   });
                 })));
-
-    // Testing Action Chips visibility on changing visibility prefs.
-    [true, false].forEach(
-        (isActionChipsVisible) => test(
-            'Action chips are rendered/hidden on changing visibility to ' +
-                isActionChipsVisible,
-            async () => {
-              // Act.
-              callbackRouterRemote.setActionChipsVisibility(
-                  isActionChipsVisible);
-              await callbackRouterRemote.$.flushForTesting();
-              await microtasksFinished();
-
-              // Assert.
-              const chips = $$(app, 'ntp-action-chips');
-              assertEquals(!!chips, isActionChipsVisible);
-            }));
 
     test(
         'action chip click opens composebox and passes fuseboxAction',
@@ -4312,9 +4599,10 @@ suite('NewTabPageAppTest', () => {
       leftHandSide.style.width = `${width}px`;
     }
 
-    async function showBackgroundImageAttribution() {
+    async function showBackgroundImageAttribution(attribution2 = '') {
       const theme = createTheme();
       theme.backgroundImageAttribution1 = 'foo';
+      theme.backgroundImageAttribution2 = attribution2;
       callbackRouterRemote.setTheme(theme);
       await callbackRouterRemote.$.flushForTesting();
       await microtasksFinished();
@@ -4395,6 +4683,65 @@ suite('NewTabPageAppTest', () => {
       assertEquals(700, mostVisited.containerWidth);
     });
 
+    test(
+        'shortcuts reflowing to a narrower RHS do not cause a ResizeObserver ' +
+            'loop',
+        async () => {
+          // <cr-most-visited> gets its browser proxy when the app is created.
+          const mostVisitedHandler =
+              TestMock.fromClass(MostVisitedPageHandlerRemote);
+          mostVisitedHandler.setResultFor(
+              'getMostVisitedExpandedState',
+              Promise.resolve({isExpanded: false}));
+          const {instance, remote: mostVisitedPage} =
+              mostVisitedProxyFactory.createForTest(mostVisitedHandler);
+          mostVisitedProxyFactory.setInstance(instance);
+          await setThreadsRailEnabled(true);
+          // Give #rhsWrapper's horizontal scrollbar layout space on every
+          // platform, like the default non-overlay scrollbars on Windows.
+          const scrollbarStyle = new CSSStyleSheet();
+          scrollbarStyle.replaceSync(
+              '#rhsWrapper::-webkit-scrollbar { height: 15px; }');
+          app.shadowRoot.adoptedStyleSheets =
+              [...app.shadowRoot.adoptedStyleSheets, scrollbarStyle];
+          await setRhsWrapperWidth(700);
+          const tiles = Array(10).fill(0).map((_x, i) => {
+            return {
+              title: `Tile ${i}`,
+              titleDirection: TextDirection.LEFT_TO_RIGHT,
+              url: `https://tile${i}.example/`,
+              isQueryTile: false,
+              allowUserEdit: true,
+              allowUserDelete: true,
+              source: TileSource.CUSTOM_LINKS,
+              titleSource: 0,
+            };
+          });
+          mostVisitedPage.setMostVisitedInfo({
+            customLinksEnabled: true,
+            enterpriseShortcutsEnabled: false,
+            visible: true,
+            tiles,
+          });
+          await mostVisitedPage.$.flushForTesting();
+          await microtasksFinished();
+          const mostVisited = app.shadowRoot.querySelector('cr-most-visited');
+          assertTrue(!!mostVisited);
+          // Laid out for 700px, the shortcuts overflow a 460px RHS until the
+          // RHS ResizeObserver passes them the new width.
+          assertGT(mostVisited.offsetWidth, 460);
+
+          const errors: string[] = [];
+          const onError = (e: ErrorEvent) => errors.push(e.message);
+          window.addEventListener('error', onError);
+          await setRhsWrapperWidth(460);
+          window.removeEventListener('error', onError);
+
+          assertDeepEquals([], errors);
+          assertEquals(460, mostVisited.containerWidth);
+          assertLE(mostVisited.offsetWidth, 460);
+        });
+
     test('LHS open-composebox event opens and focuses composebox', async () => {
       await setThreadsRailEnabled(true);
 
@@ -4409,6 +4756,7 @@ suite('NewTabPageAppTest', () => {
           app.shadowRoot.querySelector<NtpComposeboxElement>('#composebox');
       assertTrue(!!composebox);
       assertTrue(!!composebox.state);
+      assertEquals(true, composebox.state.enterAimMode);
 
       let focusCalled = false;
       composebox.focusInput = () => {
@@ -4419,6 +4767,7 @@ suite('NewTabPageAppTest', () => {
       await microtasksFinished();
 
       assertTrue(focusCalled);
+      assertEquals(true, composebox.state.enterAimMode);
     });
 
     test(
@@ -4464,6 +4813,8 @@ suite('NewTabPageAppTest', () => {
           assertNear(
               16, parseFloat(getComputedStyle(attribution).left),
               LAYOUT_TOLERANCE_PX);
+          assertStyle(attribution, 'bottom', '16px');
+          assertStyle(attribution, 'translate', 'none');
         });
 
     test('attribution starts at the RHS when feature enabled', async () => {
@@ -4475,7 +4826,7 @@ suite('NewTabPageAppTest', () => {
       const attribution = $$(app, '#backgroundImageAttribution');
       assertTrue(!!attribution);
       const attributionStyle = getComputedStyle(attribution);
-      assertNear(216, parseFloat(attributionStyle.left), LAYOUT_TOLERANCE_PX);
+      assertNear(220, parseFloat(attributionStyle.left), LAYOUT_TOLERANCE_PX);
       const rhsWrapper = $$<HTMLElement>(app, '#rhsWrapper');
       assertTrue(!!rhsWrapper);
       // Not offsetWidth, which is rounded to a whole px.
@@ -4483,6 +4834,64 @@ suite('NewTabPageAppTest', () => {
           rhsWrapper.getBoundingClientRect().width / 2,
           parseFloat(attributionStyle.maxWidth), LAYOUT_TOLERANCE_PX);
     });
+
+    test('customize buttons are inset 16px when feature disabled', async () => {
+      document.documentElement.dir = 'ltr';
+      await setThreadsRailEnabled(false);
+
+      const buttons = $$(app, '#customizeButtons');
+      assertTrue(!!buttons);
+      assertStyle(buttons, 'bottom', '16px');
+      assertStyle(buttons, 'right', '16px');
+    });
+
+    test('customize buttons are inset 20px when feature enabled', async () => {
+      document.documentElement.dir = 'ltr';
+      await setThreadsRailEnabled(true);
+
+      const buttons = $$(app, '#customizeButtons');
+      assertTrue(!!buttons);
+      assertStyle(buttons, 'bottom', '20px');
+      assertStyle(buttons, 'right', '20px');
+    });
+
+    test(
+        'customize buttons are inset 20px in RTL when feature enabled',
+        async () => {
+          document.documentElement.dir = 'rtl';
+          await setThreadsRailEnabled(true);
+
+          const buttons = $$(app, '#customizeButtons');
+          assertTrue(!!buttons);
+          assertStyle(buttons, 'bottom', '20px');
+          assertStyle(buttons, 'left', '20px');
+        });
+
+    test(
+        'attribution is inset 20px from the bottom when feature enabled',
+        async () => {
+          await setThreadsRailEnabled(true);
+          await showBackgroundImageAttribution();
+          const attribution = $$(app, '#backgroundImageAttribution');
+          assertTrue(!!attribution);
+          const buttons = $$(app, '#customizeButtons');
+          assertTrue(!!buttons);
+          assertStyle(attribution, 'bottom', '20px');
+          assertStyle(attribution, 'translate', 'none');
+          assertNear(
+              buttons.getBoundingClientRect().bottom,
+              attribution.getBoundingClientRect().bottom, LAYOUT_TOLERANCE_PX);
+          const singleLineHeight = attribution.getBoundingClientRect().height;
+
+          await showBackgroundImageAttribution('bar');
+          assertGT(
+              attribution.getBoundingClientRect().height, singleLineHeight);
+          assertStyle(attribution, 'bottom', '20px');
+          assertStyle(attribution, 'translate', 'none');
+          assertNear(
+              buttons.getBoundingClientRect().bottom,
+              attribution.getBoundingClientRect().bottom, LAYOUT_TOLERANCE_PX);
+        });
 
     test(
         'background image fills the window when feature disabled', async () => {
@@ -6152,10 +6561,8 @@ suite('NewTabPageAppTest', () => {
 
       // Assert dual-logging (both new unified metrics and legacy NTP
       // metrics).
-      assertEquals(1, metrics.count('VoiceSearch.Action'));
       assertEquals(
           1, metrics.count('VoiceSearch.Action', 0 /* ACTIVATED_BY_ICON */));
-      assertEquals(1, metrics.count('VoiceSearch.Action.NTP_REALBOX'));
       assertEquals(
           1,
           metrics.count(
@@ -6192,12 +6599,10 @@ suite('NewTabPageAppTest', () => {
 
           // Assert dual-logging (both new unified metrics and legacy NTP
           // metrics).
-          assertEquals(1, metrics.count('VoiceSearch.Action'));
           assertEquals(
               1,
               metrics.count(
                   'VoiceSearch.Action', 1 /* ACTIVATED_BY_KEYBOARD */));
-          assertEquals(1, metrics.count('VoiceSearch.Action.NTP_REALBOX'));
           assertEquals(
               1,
               metrics.count(
@@ -6349,6 +6754,185 @@ suite('NewTabPageAppTest', () => {
               await recreateApp();
               assertEquals(variant, app.getAttribute('energy-effect-variant_'));
             }));
+  });
+
+  suite('WidgetPlatform', () => {
+    let widgetPlatformHandler: TestMock<WidgetPlatformPageHandlerRemote>;
+    let widgetPlatformCallbackRouterRemote: WidgetPlatformPageRemote;
+
+    setup(() => {
+      widgetPlatformHandler =
+          installMock(WidgetPlatformPageHandlerRemote, mock => {
+            const {instance, remote} =
+                widgetPlatformProxyFactory.createForTest(mock);
+            widgetPlatformProxyFactory.setInstance(instance);
+            widgetPlatformCallbackRouterRemote = remote;
+          });
+    });
+
+    teardown(() => {
+      loadTimeData.overrideValues({
+        widgetPlatformEnabled: false,
+      });
+    });
+
+    test(
+        'preset chip is not rendered when widgetPlatformEnabled is false',
+        async () => {
+          loadTimeData.overrideValues({
+            widgetPlatformEnabled: false,
+          });
+          await recreateApp();
+
+          assertFalse(!!app.shadowRoot.querySelector('ntp-preset-chip'));
+          assertEquals(
+              0,
+              widgetPlatformHandler.getCallCount('updateWidgetPlatformState'));
+        });
+
+    test(
+        'preset chip is rendered when widgetPlatformEnabled is true',
+        async () => {
+          loadTimeData.overrideValues({
+            widgetPlatformEnabled: true,
+          });
+          await recreateApp();
+
+          const presetChip = app.shadowRoot.querySelector('ntp-preset-chip');
+          assertTrue(!!presetChip);
+          assertFalse(presetChip.hasAttribute('show-background-image'));
+          assertFalse(!!presetChip.shadowRoot.querySelector('#presetButton'));
+          assertEquals(
+              1,
+              widgetPlatformHandler.getCallCount('updateWidgetPlatformState'));
+        });
+
+    test(
+        'preset chip receives show-background-image when theme has ' +
+            'background image',
+        async () => {
+          loadTimeData.overrideValues({
+            widgetPlatformEnabled: true,
+          });
+          await recreateApp();
+
+          const theme = createTheme({isDark: true});
+          theme.backgroundImage = createBackgroundImage('https://foo.com');
+          callbackRouterRemote.setTheme(theme);
+          await callbackRouterRemote.$.flushForTesting();
+          await microtasksFinished();
+
+          const presetChip = app.shadowRoot.querySelector('ntp-preset-chip');
+          assertTrue(!!presetChip);
+          assertTrue(presetChip.hasAttribute('show-background-image'));
+        });
+
+    test(
+        'fetches widget platform state and seeds preset chip',
+        async () => {
+          loadTimeData.overrideValues({
+            widgetPlatformEnabled: true,
+          });
+          await recreateApp();
+
+          assertEquals(
+              1,
+              widgetPlatformHandler.getCallCount('updateWidgetPlatformState'));
+
+          widgetPlatformCallbackRouterRemote.setWidgetPlatformState({
+            activePresetId: 'classic',
+            presets: ['classic', 'deep_work'],
+            layout: [],
+          });
+          await widgetPlatformCallbackRouterRemote.$.flushForTesting();
+          await microtasksFinished();
+
+          const presetChip =
+              app.shadowRoot.querySelector<PresetChipElement>(
+                  'ntp-preset-chip');
+          assertTrue(!!presetChip);
+          assertEquals('classic', presetChip.activePresetId);
+          assertDeepEquals(
+              [
+                {id: 'classic', label: 'Classic'},
+                {id: 'deep_work', label: 'Deep Work'},
+              ],
+              presetChip.presets);
+        });
+
+    test('handles null activePresetId from browser', async () => {
+      loadTimeData.overrideValues({
+        widgetPlatformEnabled: true,
+      });
+      await recreateApp();
+
+      widgetPlatformCallbackRouterRemote.setWidgetPlatformState({
+        activePresetId: null,
+        presets: ['classic'],
+        layout: [],
+      });
+      await widgetPlatformCallbackRouterRemote.$.flushForTesting();
+      await microtasksFinished();
+
+      const presetChip =
+          app.shadowRoot.querySelector<PresetChipElement>('ntp-preset-chip');
+      assertTrue(!!presetChip);
+      assertEquals('', presetChip.activePresetId);
+      assertDeepEquals(
+          [{id: 'classic', label: 'Classic'}], presetChip.presets);
+    });
+
+    test(
+        'preset chip calls setActiveWidgetPreset on preset-selected',
+        async () => {
+          loadTimeData.overrideValues({
+            widgetPlatformEnabled: true,
+          });
+          await recreateApp();
+
+          widgetPlatformCallbackRouterRemote.setWidgetPlatformState({
+            activePresetId: 'classic',
+            presets: ['classic', 'zen'],
+            layout: [],
+          });
+          await widgetPlatformCallbackRouterRemote.$.flushForTesting();
+          await microtasksFinished();
+
+          const presetChip =
+              app.shadowRoot.querySelector<PresetChipElement>(
+                  'ntp-preset-chip');
+          assertTrue(!!presetChip);
+          assertEquals('classic', presetChip.activePresetId);
+
+          presetChip.shadowRoot.querySelector<HTMLButtonElement>(
+                                   '#presetButton')!.click();
+          await microtasksFinished();
+
+          const rows =
+              presetChip.shadowRoot.querySelectorAll<HTMLButtonElement>(
+                  '.preset-row');
+          assertEquals(2, rows.length);
+          rows[1]!.click();
+          await microtasksFinished();
+
+          assertEquals(
+              'zen',
+              await widgetPlatformHandler.whenCalled('setActiveWidgetPreset'));
+
+          widgetPlatformCallbackRouterRemote.setWidgetPlatformState({
+            activePresetId: 'zen',
+            presets: ['classic', 'zen'],
+            layout: [],
+          });
+          await widgetPlatformCallbackRouterRemote.$.flushForTesting();
+          await microtasksFinished();
+
+          assertEquals('zen', presetChip.activePresetId);
+          assertEquals(
+              'Zen',
+              presetChip.shadowRoot.querySelector(
+                                       '.preset-label')!.textContent.trim());
+        });
   });
 });
 

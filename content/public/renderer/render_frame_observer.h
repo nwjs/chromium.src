@@ -21,17 +21,14 @@
 #include "mojo/public/cpp/bindings/scoped_interface_endpoint_handle.h"
 #include "mojo/public/cpp/system/message_pipe.h"
 #include "services/network/public/mojom/url_response_head.mojom-forward.h"
-#include "third_party/blink/public/common/loader/loading_behavior_flag.h"
 #include "third_party/blink/public/common/subresource_load_metrics.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
 #include "third_party/blink/public/common/use_counter/use_counter_feature.h"
-#include "third_party/blink/public/mojom/devtools/console_message.mojom-shared.h"
 #include "third_party/blink/public/mojom/frame/lifecycle.mojom.h"
 #include "third_party/blink/public/mojom/loader/resource_load_info.mojom-shared.h"
 #include "third_party/blink/public/mojom/scroll/scroll_enums.mojom-shared.h"
 #include "third_party/blink/public/web/web_meaningful_layout.h"
 #include "third_party/blink/public/web/web_navigation_type.h"
-#include "third_party/blink/public/web/web_performance_metrics_for_reporting.h"
 #include "ui/accessibility/ax_mode.h"
 #include "ui/base/page_transition_types.h"
 #include "v8/include/v8-forward.h"
@@ -45,14 +42,8 @@ class WebFormElement;
 class WebString;
 class WebURLRequest;
 class WebWorkerFetchContext;
-enum class BFCacheStateChange;
 enum class DetachReason;
-struct JavaScriptFrameworkDetectionResult;
 }  // namespace blink
-
-namespace gfx {
-class Rect;
-}  // namespace gfx
 
 namespace network {
 struct URLLoaderCompletionStatus;
@@ -77,13 +68,6 @@ class CONTENT_EXPORT RenderFrameObserver {
   // always null-check each call to render_frame() because the RenderFrame can
   // go away at any time.
   virtual void OnDestruct() = 0;
-
-  // Called when a load is explicitly stopped by the user or browser.
-  virtual void OnStop() {}
-
-  // Called when the RenderFrame visiblity is changed.
-  virtual void WasHidden() {}
-  virtual void WasShown() {}
 
   // Navigation callbacks.
   //
@@ -117,10 +101,6 @@ class CONTENT_EXPORT RenderFrameObserver {
   virtual void ReadyToCommitNavigation(
       blink::WebDocumentLoader* document_loader) {}
 
-  // Called when a RenderFrame's page lifecycle state gets updated.
-  virtual void DidSetPageLifecycleState(
-      blink::BFCacheStateChange bfcache_change) {}
-
   // These match the Blink API notifications. These will not be called for the
   // initial empty document, since that already exists before an observer for a
   // frame has a chance to be created (before notification about the RenderFrame
@@ -133,7 +113,6 @@ class CONTENT_EXPORT RenderFrameObserver {
   virtual void DidCommitProvisionalLoad(ui::PageTransition transition) {}
   virtual void DidFailProvisionalLoad() {}
   virtual void DidFinishLoad() {}
-  virtual void DidFinishLoadForPrinting() {}
   virtual void DidDispatchDOMContentLoadedEvent() {}
   virtual void DidHandleOnloadEvents() {}
   virtual void DidCreateScriptContext(v8::Local<v8::Context> context,
@@ -170,122 +149,12 @@ class CONTENT_EXPORT RenderFrameObserver {
   // more details.
   virtual void WillDetach(blink::DetachReason detach_reason) {}
 
-  // Called when we receive a console message from Blink for which we requested
-  // extra details (like the stack trace). |message| is the error message,
-  // |source| is the Blink-reported source of the error (either external or
-  // internal), and |stack_trace| is the stack trace of the error in a
-  // human-readable format (each frame is formatted as
-  // "\n    at function_name (source:line_number:column_number)").
-  virtual void DetailedConsoleMessageAdded(
-      const std::u16string& message,
-      const std::u16string& source,
-      const std::u16string& stack_trace,
-      uint32_t line_number,
-      blink::mojom::ConsoleMessageLevel level) {}
-
   // Called when an interesting (from document lifecycle perspective),
   // compositor-driven layout had happened. This is a reasonable hook to use
   // to inspect the document and layout information, since it is in a clean
   // state and you won't accidentally force new layouts.
   // The interestingness of layouts is explained in WebMeaningfulLayout.h.
   virtual void DidMeaningfulLayout(blink::WebMeaningfulLayout layout_type) {}
-
-  // Notifications when |PerformanceTiming| data becomes available
-  virtual void DidChangePerformanceTiming() {}
-
-  // Notifications when a user interaction latency data becomes available. A
-  // user interaction can be built up from multiple input events (e.g. keydown
-  // then keyup). Each of these events has an input to next frame latency. This
-  // reports the timings of the max input-to-frame latency for each interaction.
-  // `max_event_start`: when input was received.
-  // `max_event_queued_main_thread`: when the input was queued.
-  // `max_event_processing_start`: when input event processing started.
-  // `max_event_commit_finish`: when the next commit finished after the event
-  // was processed.
-  // `max_event_end`: when the next frame was presented.
-  // `interaction_offset`: unique interaction index within the frame.
-  // `performance_timeline_navigation_id`: the Performance Timeline navigation
-  // ID (1 for the initial document navigation, 2+ for subsequent soft
-  // navigations in the document; distinct from browser-side navigation IDs).
-  // See https://web.dev/inp/#whats-in-an-interaction for more detailed
-  // motivation and explanation.
-  virtual void DidObserveUserInteraction(
-      base::TimeTicks max_event_start,
-      base::TimeTicks max_event_queued_main_thread,
-      base::TimeTicks max_event_processing_start,
-      base::TimeTicks max_event_commit_finish,
-      base::TimeTicks max_event_end,
-      uint64_t interaction_offset,
-      uint64_t performance_timeline_navigation_id) {}
-
-  // Notification when the First Scroll Delay becomes available.
-  virtual void DidObserveFirstScrollDelay(base::TimeDelta first_scroll_delay) {}
-
-  // Notifications when a cpu timing update becomes available, when a frame
-  // has performed at least 100ms of tasks.
-  virtual void DidChangeCpuTiming(base::TimeDelta time,
-                                  base::TimeDelta ad_time) {}
-
-  // Notification when the renderer uses a particular code path during a page
-  // load. This is used for metrics collection.
-  virtual void DidObserveLoadingBehavior(blink::LoadingBehaviorFlag behavior) {}
-
-  // Notification when the renderer performed framework detection during a page
-  // load. This is used for metrics collection.
-  virtual void DidObserveJavaScriptFrameworks(
-      const blink::JavaScriptFrameworkDetectionResult&) {}
-
-  // Notification when the renderer uses subresources.
-  // It is called when there is a subresouce load. The reported values via
-  // arguments are cumulative. They are NOT a difference from the previous call.
-  //
-  // TODO(crbug.com/404425954): `DidObserveSubresourceLoad()` is going to be
-  // deprecated. Use `SetSubresourceLoadCallback()` in `RenderFrame` instead.
-  virtual void DidObserveSubresourceLoad(
-      const blink::SubresourceLoadMetrics& subresource_load_metrics) {}
-
-  // Notification when the renderer observes a new use counter usage during a
-  // page load. This is used for UseCounter metrics.
-  //
-  // TODO(crbug.com/404425954): `DidObserveNewFeatureUsage()` is going to be
-  // deprecated. Use `SetNewFeatureUsageCallback()` in `RenderFrame` instead.
-  virtual void DidObserveNewFeatureUsage(
-      const blink::UseCounterFeature& feature) {}
-
-  // A new soft navigation was observed.
-  // A soft navigation is:
-  // - A same-document navigation in the top-level document.
-  // - Triggered with a user gesture.
-  // - Initiated with the window.history or window.navigation APIs.
-  // - Accompanied with a DOM modification of the <main> element during the same
-  // or a descendant task.
-  virtual void DidObserveSoftNavigation(
-      blink::SoftNavigationMetricsForReporting metrics) {}
-
-  // A new First Contentful Paint was observed for a soft navigation.
-  virtual void DidObserveSoftNavigationFirstContentfulPaint(
-      uint64_t performance_timeline_navigation_id,
-      base::TimeDelta first_contentful_paint) {}
-
-  // A new largest contentful paint candidate relating to the most recent
-  // soft navigation was observed. Also see DidObserveSoftNavigation().
-  virtual void DidObserveSoftLargestContentfulPaint(
-      const blink::LargestContentfulPaintDetailsForReporting& lcp) {}
-
-  // Reports that visible elements in the frame shifted (bit.ly/lsm-explainer).
-  // This is called once for each animation frame containing any layout shift,
-  // and receives the layout shift (LS) score for that frame.  The cumulative
-  // layout shift (CLS) score can be inferred by summing the LS scores.
-  // `score`: the layout shift score for the animation frame.
-  // `after_input_or_scroll`: whether the given `score` was observed after an
-  // input or scroll occurred in the associated document.
-  // `performance_timeline_navigation_id`: the Performance Timeline navigation
-  // ID (1 for the initial document navigation, 2+ for subsequent soft
-  // navigations in the document; distinct from browser-side navigation IDs).
-  virtual void DidObserveLayoutShift(
-      double score,
-      bool after_input_or_scroll,
-      uint64_t performance_timeline_navigation_id) {}
 
   // Notification when the renderer a response started, completed or canceled.
   // Complete or Cancel is guaranteed to be called for a response that started.
@@ -305,20 +174,6 @@ class CONTENT_EXPORT RenderFrameObserver {
       const network::URLLoaderCompletionStatus& status) {}
   virtual void DidCancelResponse(int request_id) {}
 
-  // Reports that a resource was loaded from the blink memory cache.
-  // |request_id| uniquely identifies this resource within this render frame.
-  // |from_archive| indicates if the resource originated from a MHTML archive.
-  //
-  // TODO(crbug.com/404425954): `DidLoadResourceFromMemoryCache()` is going to
-  // be deprecated. Use `SetLoadFromMemoryCacheCallback()` in `RenderFrame`
-  // instead.
-  virtual void DidLoadResourceFromMemoryCache(
-      const GURL& response_url,
-      int request_id,
-      base::ByteSize encoded_body_length,
-      const std::string& mime_type,
-      bool from_archive) {}
-
   // Notification when the renderer observes data used during the page load.
   // This is used for page load metrics. |received_data_length| is the received
   // network bytes. |resource_id| uniquely identifies the resource within this
@@ -333,30 +188,8 @@ class CONTENT_EXPORT RenderFrameObserver {
   // Called when accessibility is enabled or disabled.
   virtual void AccessibilityModeChanged(const ui::AXMode& mode) {}
 
-  // Called when script in the page calls window.print().
-  virtual void ScriptedPrint(bool user_initiated) {}
-
   // Called when a worker fetch context will be created.
   virtual void WillCreateWorkerFetchContext(blink::WebWorkerFetchContext*) {}
-
-  // Called when the main frame's document rectangle changed, e.g. resizing a
-  // tab causes the document width to change, or loading additional content
-  // causes the document height to increase. Only invoked on the outermost main
-  // frame.
-  virtual void OnMainFrameRectangleChanged(const gfx::Rect& main_frame_rect) {}
-
-  // Called when the main frame's viewport rectangle (the viewport dimensions
-  // and the scroll position) changed, e.g. the user scrolled the main frame or
-  // the viewport dimensions themselves changed. Only invoked on the outermost
-  // main frame.
-  virtual void OnMainFrameViewportRectangleChanged(
-      const gfx::Rect& main_frame_viewport_rect) {}
-
-  // Called when an ad element's geometry changed. An empty `ad_rect` is used to
-  // signal the removal of the element. Only invoked on the outermost main
-  // frame.
-  virtual void OnMainFrameAdRectangleChanged(int element_id,
-                                             const gfx::Rect& ad_rect) {}
 
   // Overlay-popup-ad violates The Better Ads Standards
   // (https://www.betterads.org/standards/). This method will be called when an

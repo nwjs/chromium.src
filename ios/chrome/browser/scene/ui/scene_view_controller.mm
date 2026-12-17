@@ -35,6 +35,7 @@
 #import "ios/chrome/browser/shared/ui/util/layout_guide_names.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/browser/shared/ui/util/util_swift.h"
+#import "ios/chrome/browser/shared/ui/util/vertical_bar_util.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
 #import "ios/chrome/common/ui/util/constraints_ui_util.h"
 #import "ios/chrome/grit/ios_branded_strings.h"
@@ -179,6 +180,9 @@ inline LayoutStateScenePassKey PassKey() {
           @[ UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class ]
                    withTarget:self
                        action:@selector(viewTraitDidChange)];
+  [view registerForTraitChanges:@[ [UITraitUserInterfaceStyle class] ]
+                     withTarget:self
+                         action:@selector(userInterfaceStyleDidChange)];
   [self viewTraitDidChange];
 }
 
@@ -227,6 +231,13 @@ inline LayoutStateScenePassKey PassKey() {
   [super viewSafeAreaInsetsDidChange];
   [self updateAssistantTopConstraints:self.layoutState.containedLayoutActive];
 }
+
+#if defined(__IPHONE_27_1) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_1
+// As the window root, owns the vertical bar decision for the whole scene.
+- (UIVerticalBarBehavior)preferredVerticalBarBehavior {
+  return PreferredVerticalBarBehavior(self.traitCollection);
+}
+#endif
 
 #pragma mark - UIResponder
 
@@ -357,7 +368,7 @@ inline LayoutStateScenePassKey PassKey() {
                      _assistantShadowView);
 
   [self updateAssistantLayoutConstraints];
-  [self updateAssistantVisualStyling:self.layoutState.containedLayoutSupported];
+  [self updateAssistantVisualStyling:self.layoutState.containedLayoutActive];
 }
 
 - (void)removeAssistantContainerViewController {
@@ -518,6 +529,15 @@ inline LayoutStateScenePassKey PassKey() {
                           passKey:PassKey()];
   [self.layoutState setWindowedMode:IsWindowedMode(self.view.window)
                             passKey:PassKey()];
+  UpdateVerticalBarConfiguration(self);
+}
+
+// Updates side panel aesthetics when the view's user interface style changes.
+- (void)userInterfaceStyleDidChange {
+  if (!self.layoutState.containedLayoutActive) {
+    return;
+  }
+  [self updateAssistantVisualStyling:YES];
 }
 
 // Helper to update app content constraints for panel layout.
@@ -554,7 +574,7 @@ inline LayoutStateScenePassKey PassKey() {
 // Updates both constraints and visual styling for the Assistant container.
 - (void)updateAssistantLayout {
   [self updateAssistantLayoutConstraints];
-  [self updateAssistantVisualStyling:self.layoutState.containedLayoutSupported];
+  [self updateAssistantVisualStyling:self.layoutState.containedLayoutActive];
 }
 
 // Updates the active assistant constraints for the current active layout.
@@ -612,14 +632,15 @@ inline LayoutStateScenePassKey PassKey() {
     return;
   }
 
+  UITraitCollection* traitCollection = self.view.traitCollection;
   if (_assistantContainerViewController) {
     UIView* assistantView = _assistantContainerViewController.view;
     ApplyAssistantSidePanelAesthetics(assistantView, _assistantShadowView,
-                                      active);
+                                      traitCollection, active);
   }
 
   ApplyAssistantSidePanelAesthetics(_appContentView, _appContentContainerView,
-                                    active);
+                                    traitCollection, active);
 }
 
 // Updates the layout of the scene views depending on the active layout strategy

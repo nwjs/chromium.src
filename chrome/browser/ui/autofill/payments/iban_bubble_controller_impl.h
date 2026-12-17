@@ -19,7 +19,6 @@
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "components/autofill/core/browser/ui/payments/payments_ui_closed_reasons.h"
 #include "content/public/browser/web_contents_user_data.h"
-#include "ui/actions/action_id.h"
 
 namespace autofill {
 
@@ -114,15 +113,16 @@ class IbanBubbleControllerImpl
   explicit IbanBubbleControllerImpl(content::WebContents* web_contents);
 
   // AutofillBubbleControllerBase:
-  void DoShowBubble() override;
   using AutofillBubbleControllerBase::HideBubble;
 #if !BUILDFLAG(IS_ANDROID)
-  std::optional<actions::ActionId> GetActionIdForPageAction() override;
   std::optional<std::u16string> GetPageActionTooltipText() override;
 #endif  // !BUILDFLAG(IS_ANDROID)
 
  private:
   friend class content::WebContentsUserData<IbanBubbleControllerImpl>;
+
+  // AutofillBubbleControllerBase:
+  AutofillBubbleBase* DoShowBubble() override;
 
   Profile* GetProfile();
 
@@ -148,6 +148,10 @@ class IbanBubbleControllerImpl
 
   // Logs metrics when the bubble is closed.
   void LogBubbleCloseMetrics(PaymentsUiClosedReason reason);
+
+  // Resets confirmation bubble state, updates the page action icon, and stops
+  // the auto-close timer.
+  void ResetConfirmationState();
 
   // Observer for when a bubble is created. Initialized only during tests.
   raw_ptr<ObserverForTest> observer_for_testing_ = nullptr;

@@ -255,7 +255,7 @@ void AnimationTrigger::DestroyCompositorTrigger() {
   compositor_trigger_->SetAnimationTriggerDelegate(nullptr);
 
   if (cc::AnimationHost* host = compositor_trigger_->GetAnimationHost()) {
-    host->RemoveTrigger(compositor_trigger_);
+    host->DetachTrigger(compositor_trigger_);
   }
 
   compositor_trigger_ = nullptr;
@@ -457,7 +457,7 @@ void AnimationTrigger::UpdateCompositorTrigger(
 bool AnimationTrigger::IsTriggeredOnCompositor(
     Animation* animation,
     const std::pair<Behavior, Behavior>& behaviors) {
-  if (!compositor_trigger_) {
+  if (!compositor_trigger_ || !animation->HasActiveAnimationsOnCompositor()) {
     return false;
   }
 

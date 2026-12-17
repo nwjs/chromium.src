@@ -26,6 +26,7 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/gtest_util.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/metrics/user_action_tester.h"
 #include "base/test/mock_callback.h"
@@ -33,6 +34,7 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
 #include "chrome/browser/ui/tabs/features.h"
@@ -49,6 +51,7 @@
 #include "chrome/browser/ui/tabs/test_tab_strip_model_delegate.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/common/chrome_features.h"
+#include "chrome/test/base/testing_browser_process_death_test_mixin.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/commerce/core/commerce_utils.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
@@ -71,6 +74,10 @@
 #include "content/public/test/web_contents_tester.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/base/clipboard/clipboard.h"
+#include "ui/base/clipboard/clipboard_url_info.h"
+#include "ui/base/clipboard/test/clipboard_test_util.h"
+#include "ui/base/clipboard/test/test_clipboard.h"
 #include "ui/base/models/list_selection_model.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/test/mock_base_window.h"
@@ -129,6 +136,7 @@ class MockTabStripModelObserver : public TabStripModelObserver {
     CHANGE,
     PINNED,
     BLOCKED,
+    AUDIO,
     REPLACED,
     CLOSE_ALL,
     CLOSE_ALL_CANCELED,
@@ -348,8 +356,7 @@ class MockTabStripModelObserver : public TabStripModelObserver {
   void TabGroupedStateChanged(TabStripModel* tab_strip_model,
                               std::optional<tab_groups::TabGroupId> old_group,
                               std::optional<tab_groups::TabGroupId> new_group,
-                              tabs::TabInterface* tab,
-                              int index) override {
+                              tabs::TabHandle tab) override {
     if (old_group.has_value()) {
       group_updates_[old_group.value()].contents_update_count++;
     }
@@ -396,17 +403,20 @@ class MockTabStripModelObserver : public TabStripModelObserver {
     return latest_selection_change_;
   }
 
-  void OnTabChangedAt(tabs::TabInterface* tab,
-                      TabChangeType change_type) override {
-    states_.emplace_back(tab->GetContents(), std::nullopt, CHANGE);
+  void OnTabChanged(tabs::TabHandle tab, TabChangeType change_type) override {
+    states_.emplace_back(tab.Get()->GetContents(), std::nullopt, CHANGE);
   }
 
-  void OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) override {
-    states_.emplace_back(tab->GetContents(), index, PINNED);
+  void OnTabPinnedStateChanged(tabs::TabHandle tab) override {
+    states_.emplace_back(tab.Get()->GetContents(), std::nullopt, PINNED);
   }
 
-  void OnTabBlockedStateChanged(tabs::TabInterface* tab) override {
-    states_.emplace_back(tab->GetContents(), std::nullopt, BLOCKED);
+  void OnTabBlockedStateChanged(tabs::TabHandle tab) override {
+    states_.emplace_back(tab.Get()->GetContents(), std::nullopt, BLOCKED);
+  }
+
+  void OnTabAudioChanged(tabs::TabInterface* tab) override {
+    states_.emplace_back(tab->GetContents(), std::nullopt, AUDIO);
   }
 
   void WillCloseAllTabs(TabStripModel* tab_strip_model) override {
@@ -443,6 +453,7 @@ class MockTabStripModelObserver : public TabStripModelObserver {
             {CHANGE, "CHANGE"},
             {PINNED, "PINNED"},
             {BLOCKED, "BLOCKED"},
+            {AUDIO, "AUDIO"},
             {REPLACED, "REPLACED"},
             {CLOSE_ALL, "CLOSE_ALL"},
             {CLOSE_ALL_CANCELED, "CLOSE_ALL_CANCELED"},
@@ -644,7 +655,7 @@ class TabStripModelTest : public testing::Test {
 };
 
 TEST_F(TabStripModelTest, TestBasicAPI) {
-  typedef MockTabStripModelObserver::State State;
+  using State = MockTabStripModelObserver::State;
 
   std::unique_ptr<WebContents> contents1 = CreateWebContentsWithID(1);
   WebContents* raw_contents1 = contents1.get();
@@ -817,6 +828,15 @@ TEST_F(TabStripModelTest, TestBasicAPI) {
     tabstrip()->UpdateWebContentsState(raw_contents2, TabChangeType::kAll);
     EXPECT_EQ(1, observer()->GetStateCount());
     State s1(raw_contents2, std::nullopt, MockTabStripModelObserver::CHANGE);
+    observer()->ExpectStateEquals(0, s1);
+    observer()->ClearStates();
+  }
+
+  // Test NotifyTabAudioChanged
+  {
+    tabstrip()->NotifyTabAudioChanged(tabstrip()->GetTabAtIndex(0));
+    EXPECT_EQ(1, observer()->GetStateCount());
+    State s1(raw_contents2, std::nullopt, MockTabStripModelObserver::AUDIO);
     observer()->ExpectStateEquals(0, s1);
     observer()->ClearStates();
   }
@@ -2645,7 +2665,7 @@ TEST_F(TabStripModelTest, CloseOtherTabsInGroupIndices) {
    public:
     struct Call {
       int tab_id;
-      int index;
+      tabs::TabHandle handle;
       std::optional<tab_groups::TabGroupId> old_group;
       std::optional<tab_groups::TabGroupId> new_group;
     };
@@ -2654,14 +2674,16 @@ TEST_F(TabStripModelTest, CloseOtherTabsInGroupIndices) {
     void TabGroupedStateChanged(TabStripModel* tab_strip_model,
                                 std::optional<tab_groups::TabGroupId> old_group,
                                 std::optional<tab_groups::TabGroupId> new_group,
-                                tabs::TabInterface* tab,
-                                int index) override {
-      calls.push_back({GetID(tab->GetContents()), index, old_group, new_group});
+                                tabs::TabHandle tab) override {
+      calls.push_back(
+          {GetID(tab.Get()->GetContents()), tab, old_group, new_group});
     }
   };
 
   // Create 3 tabs.
   PrepareTabs(tabstrip(), 3);
+  const tabs::TabHandle t0_handle = tabstrip()->GetTabAtIndex(0)->GetHandle();
+  const tabs::TabHandle t2_handle = tabstrip()->GetTabAtIndex(2)->GetHandle();
 
   // Group all 3 tabs.
   tab_groups::TabGroupId group = tabstrip()->AddToNewGroup({0, 1, 2});
@@ -2679,18 +2701,15 @@ TEST_F(TabStripModelTest, CloseOtherTabsInGroupIndices) {
                                         TabStripModel::CommandCloseOtherTabs);
 
   // We expect T0 (id 0) and T2 (id 2) to be removed from the group.
-  // The observer should be notified with their indices BEFORE removals started.
-  // T0 was at index 0.
-  // T2 was at index 2.
   ASSERT_EQ(2u, observer.calls.size());
 
   EXPECT_EQ(0, observer.calls[0].tab_id);
-  EXPECT_EQ(0, observer.calls[0].index);
+  EXPECT_EQ(t0_handle, observer.calls[0].handle);
   EXPECT_EQ(group, observer.calls[0].old_group);
   EXPECT_EQ(std::nullopt, observer.calls[0].new_group);
 
   EXPECT_EQ(2, observer.calls[1].tab_id);
-  EXPECT_EQ(2, observer.calls[1].index);
+  EXPECT_EQ(t2_handle, observer.calls[1].handle);
   EXPECT_EQ(group, observer.calls[1].old_group);
   EXPECT_EQ(std::nullopt, observer.calls[1].new_group);
 
@@ -3403,10 +3422,10 @@ TEST_F(TabStripModelTest, CloseAllTabsInGroup_EphemeralGroup) {
   EXPECT_TRUE(tabstrip()->group_model()->ContainsTabGroup(ephemeral_group));
 }
 
-// Moving every tab of an ephemeral group to another window dissolves the group
+// Moving every tab of an ephemeral group to another window removes the group
 // rather than transplanting it, and is reported as its own exit reason instead
 // of looking like the group's last tab was closed.
-TEST_F(TabStripModelTest, MovingEphemeralGroupToAnotherWindowDissolvesIt) {
+TEST_F(TabStripModelTest, MovingEphemeralGroupToAnotherWindowRemovesIt) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitWithFeatures(
       {features::kTabGroupsFocusing, features::kNonGroupFocus}, {});
@@ -3496,7 +3515,7 @@ TEST_F(TabStripModelTest, EphemeralGroupRemovalLock_KeepsGroupUntilReleased) {
   EXPECT_EQ(ephemeral_group, tabstrip()->GetTabGroupForTab(1));
   EXPECT_EQ(ephemeral_group, tabstrip()->GetTabGroupForTab(2));
 
-  // Releasing the lock dissolves the group.
+  // Releasing the lock removes the group.
   lock.RunAndReset();
   EXPECT_FALSE(tabstrip()->group_model()->ContainsTabGroup(ephemeral_group));
   EXPECT_EQ(std::nullopt, tabstrip()->GetTabGroupForTab(1));
@@ -3504,7 +3523,7 @@ TEST_F(TabStripModelTest, EphemeralGroupRemovalLock_KeepsGroupUntilReleased) {
 }
 
 TEST_F(TabStripModelTest,
-       EphemeralGroupRemovalLock_ReleasedDuringNotificationDissolvesOnce) {
+       EphemeralGroupRemovalLock_ReleasedDuringNotificationRemovesOnce) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitWithFeatures(
       {features::kTabGroupsFocusing, features::kNonGroupFocus}, {});
@@ -3523,7 +3542,7 @@ TEST_F(TabStripModelTest,
         // An observer that takes the lock but finds nothing to animate (e.g.
         // under reduced motion) releases it before this notification returns.
         // The group must survive the release so that `ExitFocusMode()` can
-        // dissolve it exactly once after the notification.
+        // remove it exactly once after the notification.
         base::ScopedClosureRunner lock =
             tabstrip()->TakeEphemeralGroupRemovalLock(ephemeral_group);
         ASSERT_TRUE(lock);
@@ -3637,36 +3656,6 @@ TEST_F(TabStripModelTest,
   EXPECT_EQ(std::nullopt, tabstrip()->GetTabGroupForTab(2));
 }
 
-// Ephemeral groups must never be persisted to session storage; regular and
-// promoted groups may be.
-TEST_F(TabStripModelTest, PersistableTabGroup) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {features::kTabGroupsFocusing, features::kNonGroupFocus}, {});
-
-  PrepareTabs(tabstrip(), 3);
-  tabstrip()->ForgetAllOpeners();
-  const tab_groups::TabGroupId regular_group = tabstrip()->AddToNewGroup({0});
-  const tab_groups::TabGroupId ephemeral_group =
-      tabstrip()->EnterFocusMode({1});
-
-  EXPECT_TRUE(tabstrip()->IsPersistableTabGroup(regular_group));
-  EXPECT_FALSE(tabstrip()->IsPersistableTabGroup(ephemeral_group));
-  // A group that is not in the model cannot be persisted.
-  EXPECT_FALSE(
-      tabstrip()->IsPersistableTabGroup(tab_groups::TabGroupId::GenerateNew()));
-  EXPECT_EQ(std::nullopt, tabstrip()->GetPersistableFocusedGroup());
-
-  EXPECT_EQ(regular_group, tabstrip()->GetPersistableTabGroupForTab(0));
-  EXPECT_EQ(std::nullopt, tabstrip()->GetPersistableTabGroupForTab(1));
-  EXPECT_EQ(std::nullopt, tabstrip()->GetPersistableTabGroupForTab(2));
-
-  tabstrip()->PromoteEphemeralTabGroup(ephemeral_group);
-  EXPECT_TRUE(tabstrip()->IsPersistableTabGroup(ephemeral_group));
-  EXPECT_EQ(ephemeral_group, tabstrip()->GetPersistableFocusedGroup());
-  EXPECT_EQ(ephemeral_group, tabstrip()->GetPersistableTabGroupForTab(1));
-}
-
 // OnTabGroupPromoted() is sent only when an ephemeral group is promoted, not
 // for ordinary group creation (which only sends OnTabGroupAdded()).
 TEST_F(TabStripModelTest, OnTabGroupPromotedOnlyForPromotion) {
@@ -3712,6 +3701,206 @@ TEST_F(TabStripModelTest, OnTabGroupPromotedOnlyForPromotion) {
               testing::ElementsAre(regular_group, ephemeral_group));
 
   tabstrip()->RemoveObserver(&observer);
+}
+
+#if !BUILDFLAG(IS_CHROMEOS)
+// Creating a `TestingProfile` in a death test subprocess fails on ChromeOS
+// because `UnitTestTestSuite::Run()` initializes Blink before `TestSuite`
+// initializes ICU, causing `TimezoneSettingsStubImpl` to hit a DCHECK in
+// `timezone_settings_helper.cc`.
+namespace {
+
+// Runs `closure` from inside the OnTabGroupFocusChanged() notification, i.e.
+// while the TabStripModel's reentrancy guard is held by the mutation that sent
+// the notification.
+class ReentrantFocusObserver : public TabStripModelObserver {
+ public:
+  explicit ReentrantFocusObserver(base::OnceClosure closure)
+      : closure_(std::move(closure)) {}
+
+  void OnTabGroupFocusChanged(
+      std::optional<tab_groups::TabGroupId> new_focused_group_id,
+      std::optional<tab_groups::TabGroupId> old_focused_group_id) override {
+    if (closure_) {
+      std::move(closure_).Run();
+    }
+  }
+
+ private:
+  base::OnceClosure closure_;
+};
+
+enum class FocusReentrancyCase {
+  kExitFocusMode,
+  kEnterFocusModeGroup,
+  kRotateFocusedGroup,
+  kEnterNonGroupFocusMode,
+  kPromoteEphemeralTabGroup,
+};
+
+// Sets up the environment and triggers a reentrant focus-mode call. Kept out
+// of the test fixture so the parent test process does not pay TestingProfile /
+// BrowserTaskEnvironment startup cost before spawning the "threadsafe" death
+// test subprocess.
+void TriggerReentrantFocusEntryPoint(FocusReentrancyCase test_case) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {features::kTabGroupsFocusing, features::kNonGroupFocus}, {});
+
+  content::BrowserTaskEnvironment task_environment;
+  content::RenderViewHostTestEnabler rvh_test_enabler;
+  TestingProfile::Builder profile_builder;
+  // GTest suppresses ChromeUnitTestSuiteInitializer::OnTestStart() in
+  // death-test subprocesses, so PublisherHostFactory is not registered there.
+  profile_builder.AddTestingFactory(
+      apps::AppServiceProxyFactory::GetInstance(),
+      BrowserContextKeyedServiceFactory::TestingFactory());
+  std::unique_ptr<TestingProfile> profile = profile_builder.Build();
+  const tabs::TabModel::PreventFeatureInitializationForTesting prevent;
+  TestTabStripModelDelegate delegate;
+  TabStripModel model(&delegate, profile.get());
+
+  auto add_tab = [&]() {
+    model.AppendWebContents(content::WebContentsTester::CreateTestWebContents(
+                                profile.get(), nullptr),
+                            true);
+  };
+
+  switch (test_case) {
+    case FocusReentrancyCase::kExitFocusMode: {
+      add_tab();
+      const tab_groups::TabGroupId group = model.AddToNewGroup({0});
+      ReentrantFocusObserver observer(
+          base::BindOnce([](TabStripModel* m) { m->ExitFocusMode(); }, &model));
+      model.AddObserver(&observer);
+      model.EnterFocusMode(group);
+      break;
+    }
+    case FocusReentrancyCase::kEnterFocusModeGroup: {
+      add_tab();
+      add_tab();
+      model.ForgetAllOpeners();
+      const tab_groups::TabGroupId group_a = model.AddToNewGroup({0});
+      const tab_groups::TabGroupId group_b = model.AddToNewGroup({1});
+      model.EnterFocusMode(group_a);
+      ReentrantFocusObserver observer(base::BindOnce(
+          [](TabStripModel* m, tab_groups::TabGroupId group) {
+            m->EnterFocusMode(group);
+          },
+          &model, group_b));
+      model.AddObserver(&observer);
+      model.ExitFocusMode();
+      break;
+    }
+    case FocusReentrancyCase::kRotateFocusedGroup: {
+      add_tab();
+      const tab_groups::TabGroupId group = model.AddToNewGroup({0});
+      model.EnterFocusMode(group);
+      ReentrantFocusObserver observer(base::BindOnce(
+          [](TabStripModel* m) { m->RotateFocusedGroup(true); }, &model));
+      model.AddObserver(&observer);
+      model.ExitFocusMode();
+      break;
+    }
+    case FocusReentrancyCase::kEnterNonGroupFocusMode: {
+      add_tab();
+      add_tab();
+      model.ForgetAllOpeners();
+      const tab_groups::TabGroupId group = model.AddToNewGroup({0});
+      model.EnterFocusMode(group);
+      ReentrantFocusObserver observer(base::BindOnce(
+          [](TabStripModel* m) { m->EnterFocusMode(std::vector<int>{1}); },
+          &model));
+      model.AddObserver(&observer);
+      model.ExitFocusMode();
+      break;
+    }
+    case FocusReentrancyCase::kPromoteEphemeralTabGroup: {
+      add_tab();
+      ReentrantFocusObserver observer(base::BindOnce(
+          [](TabStripModel* m) {
+            m->PromoteEphemeralTabGroup(*m->GetFocusedGroup());
+          },
+          &model));
+      model.AddObserver(&observer);
+      model.EnterFocusMode(std::vector<int>{0});
+      break;
+    }
+  }
+}
+
+class TabStripModelFocusReentrancyDeathTest
+    : public chrome_test_utils::TestingBrowserProcessDeathTestMixin,
+      public testing::TestWithParam<FocusReentrancyCase> {};
+
+// Every public focus-mode entry point takes the reentrancy guard, so calling
+// one from inside a TabStripModel notification CHECKs. Split into one death
+// assertion per test because Chromium's "threadsafe" death test style spawns a
+// fresh unit_tests subprocess per assertion, which otherwise times out under
+// UBSan/TSan.
+TEST_P(TabStripModelFocusReentrancyDeathTest, RejectsReentrancy) {
+  EXPECT_CHECK_DEATH_WITH(TriggerReentrantFocusEntryPoint(GetParam()),
+                          "!\\*guard_flag");
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    TabStripModelFocusReentrancyDeathTest,
+    testing::Values(FocusReentrancyCase::kExitFocusMode,
+                    FocusReentrancyCase::kEnterFocusModeGroup,
+                    FocusReentrancyCase::kRotateFocusedGroup,
+                    FocusReentrancyCase::kEnterNonGroupFocusMode,
+                    FocusReentrancyCase::kPromoteEphemeralTabGroup),
+    [](const testing::TestParamInfo<FocusReentrancyCase>& info) {
+      switch (info.param) {
+        case FocusReentrancyCase::kExitFocusMode:
+          return "ExitFocusMode";
+        case FocusReentrancyCase::kEnterFocusModeGroup:
+          return "EnterFocusModeGroup";
+        case FocusReentrancyCase::kRotateFocusedGroup:
+          return "RotateFocusedGroup";
+        case FocusReentrancyCase::kEnterNonGroupFocusMode:
+          return "EnterNonGroupFocusMode";
+        case FocusReentrancyCase::kPromoteEphemeralTabGroup:
+          return "PromoteEphemeralTabGroup";
+      }
+    });
+
+}  // namespace
+#endif  // !BUILDFLAG(IS_CHROMEOS)
+
+// Focus-mode transitions triggered from inside other guarded mutations (e.g.
+// activating a tab outside the focused group from ActivateTabAt()) go through
+// the unguarded *Impl paths and must not trip the reentrancy guard.
+TEST_F(TabStripModelTest, FocusModeExitFromGuardedMutationDoesNotReenter) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {features::kTabGroupsFocusing, features::kNonGroupFocus}, {});
+
+  PrepareTabs(tabstrip(), 3);
+  tabstrip()->ForgetAllOpeners();
+  const tab_groups::TabGroupId group = tabstrip()->AddToNewGroup({0, 1});
+
+  // Regular group: activating an outside tab exits focus mode.
+  tabstrip()->EnterFocusMode(group);
+  ASSERT_EQ(group, tabstrip()->GetFocusedGroup());
+  tabstrip()->ActivateTabAt(2);
+  EXPECT_EQ(std::nullopt, tabstrip()->GetFocusedGroup());
+  EXPECT_TRUE(tabstrip()->group_model()->ContainsTabGroup(group));
+
+  // Ephemeral group: activating an outside tab exits focus mode and removes
+  // the group, all from within ActivateTabAt()'s guard.
+  const tab_groups::TabGroupId ephemeral = tabstrip()->EnterFocusMode({2});
+  ASSERT_EQ(ephemeral, tabstrip()->GetFocusedGroup());
+  tabstrip()->ActivateTabAt(0);
+  EXPECT_EQ(std::nullopt, tabstrip()->GetFocusedGroup());
+  EXPECT_FALSE(tabstrip()->group_model()->ContainsTabGroup(ephemeral));
+
+  // Closing the focused group's tabs exits focus mode from within
+  // CloseAllTabsInGroup()'s guard.
+  tabstrip()->EnterFocusMode(group);
+  tabstrip()->CloseAllTabsInGroup(group);
+  EXPECT_EQ(std::nullopt, tabstrip()->GetFocusedGroup());
 }
 
 TEST_F(TabStripModelTest, AddToNewSplit_MultipleIndices_Active) {
@@ -3819,6 +4008,39 @@ TEST_F(TabStripModelTest, RestoreSplit) {
 
   tabstrip()->CloseAllTabs();
   EXPECT_TRUE(tabstrip()->empty());
+}
+
+TEST_F(TabStripModelTest, SplitAddedChangeReportsReasonAndSource) {
+  struct SplitAddedObserver : public TabStripModelObserver {
+    void OnSplitTabChanged(const SplitTabChange& change) override {
+      if (change.type == SplitTabChange::Type::kAdded) {
+        reason = change.GetAddedChange()->reason();
+        source = change.GetAddedChange()->source();
+      }
+    }
+    std::optional<SplitTabChange::SplitTabAddReason> reason;
+    std::optional<split_tabs::SplitTabCreatedSource> source;
+  } observer;
+  tabstrip()->AddObserver(&observer);
+
+  ASSERT_NO_FATAL_FAILURE(
+      PrepareTabstripForSelectionTest(tabstrip(), 4, 0, {0}));
+  tabstrip()->AddToNewSplit(
+      {1}, split_tabs::SplitTabVisualData(),
+      split_tabs::SplitTabCreatedSource::kBookmarkContextMenu);
+  EXPECT_EQ(observer.reason,
+            SplitTabChange::SplitTabAddReason::kNewSplitTabAdded);
+  EXPECT_EQ(observer.source,
+            split_tabs::SplitTabCreatedSource::kBookmarkContextMenu);
+
+  tabstrip()->RestoreSplit(split_tabs::SplitTabId::GenerateNew(), {2, 3},
+                           split_tabs::SplitTabVisualData());
+  EXPECT_EQ(observer.reason,
+            SplitTabChange::SplitTabAddReason::kSplitTabRestored);
+  EXPECT_EQ(observer.source, std::nullopt);
+
+  tabstrip()->RemoveObserver(&observer);
+  tabstrip()->CloseAllTabs();
 }
 
 TEST_F(TabStripModelTest, AddToSplitInGroup) {
@@ -5623,7 +5845,7 @@ TEST_F(TabStripModelTest, CloseTypesPreservedAfterUnload) {
 
 // Tests various permutations of pinning tabs.
 TEST_F(TabStripModelTest, Pinning) {
-  typedef MockTabStripModelObserver::State State;
+  using State = MockTabStripModelObserver::State;
 
   std::unique_ptr<WebContents> contents1 = CreateWebContentsWithID(1);
   WebContents* raw_contents1 = contents1.get();
@@ -5647,7 +5869,7 @@ TEST_F(TabStripModelTest, Pinning) {
 
     // As the order didn't change, we should get a pinned notification.
     ASSERT_EQ(1, observer()->GetStateCount());
-    State state(raw_contents1, 0, MockTabStripModelObserver::PINNED);
+    State state(raw_contents1, std::nullopt, MockTabStripModelObserver::PINNED);
     observer()->ExpectStateEquals(0, state);
 
     // And verify the state.
@@ -5662,7 +5884,7 @@ TEST_F(TabStripModelTest, Pinning) {
 
     // As the order didn't change, we should get a pinned notification.
     ASSERT_EQ(1, observer()->GetStateCount());
-    State state(raw_contents1, 0, MockTabStripModelObserver::PINNED);
+    State state(raw_contents1, std::nullopt, MockTabStripModelObserver::PINNED);
     observer()->ExpectStateEquals(0, state);
 
     // And verify the state.
@@ -5681,7 +5903,8 @@ TEST_F(TabStripModelTest, Pinning) {
     state.src_index = 2;
     observer()->ExpectStateEquals(0, state);
 
-    state = State(raw_contents3, 0, MockTabStripModelObserver::PINNED);
+    state =
+        State(raw_contents3, std::nullopt, MockTabStripModelObserver::PINNED);
     observer()->ExpectStateEquals(2, state);
 
     // And verify the state.
@@ -5696,7 +5919,7 @@ TEST_F(TabStripModelTest, Pinning) {
 
     // As the order didn't change, we should get a pinned notification.
     ASSERT_EQ(1, observer()->GetStateCount());
-    State state(raw_contents1, 1, MockTabStripModelObserver::PINNED);
+    State state(raw_contents1, std::nullopt, MockTabStripModelObserver::PINNED);
     observer()->ExpectStateEquals(0, state);
 
     // And verify the state.
@@ -5727,7 +5950,8 @@ TEST_F(TabStripModelTest, Pinning) {
     state.src_index = 0;
     observer()->ExpectStateEquals(0, state);
 
-    state = State(raw_contents3, 1, MockTabStripModelObserver::PINNED);
+    state =
+        State(raw_contents3, std::nullopt, MockTabStripModelObserver::PINNED);
     observer()->ExpectStateEquals(2, state);
 
     // And verify the state.
@@ -5780,7 +6004,7 @@ TEST_F(TabStripModelTest, Pinning) {
 // Makes sure the TabStripModel calls the right observer methods during a
 // replace.
 TEST_F(TabStripModelTest, ReplaceSendsSelected) {
-  typedef MockTabStripModelObserver::State State;
+  using State = MockTabStripModelObserver::State;
 
   std::unique_ptr<WebContents> first_contents = CreateWebContents();
   WebContents* raw_first_contents = first_contents.get();
@@ -6525,7 +6749,7 @@ TEST_F(TabStripModelTest, FirstTabIsActive) {
 }
 
 TEST_F(TabStripModelTest, MultipleSelection) {
-  typedef MockTabStripModelObserver::State State;
+  using State = MockTabStripModelObserver::State;
 
   std::unique_ptr<WebContents> contents0 = CreateWebContents();
   WebContents* raw_contents0 = contents0.get();
@@ -6671,7 +6895,7 @@ TEST_F(TabStripModelTest, RemoveAnchorTabReassignsToActiveTab) {
 // selection, but not in a way that changes the selected_index that
 // TabSelectionChanged is invoked.
 TEST_F(TabStripModelTest, MultipleToSingle) {
-  typedef MockTabStripModelObserver::State State;
+  using State = MockTabStripModelObserver::State;
 
   std::unique_ptr<WebContents> contents2 = CreateWebContents();
   WebContents* raw_contents2 = contents2.get();
@@ -9399,4 +9623,533 @@ TEST_F(TabStripModelTest, ContextMenuCommandWindowActivation) {
 
   delegate()->SetBrowserWindowInterface(nullptr);
   tabstrip()->CloseAllTabs();
+}
+
+TEST_F(TabStripModelTest, SingleTabStateHandleOverloads) {
+  PrepareTabstripForSelectionTest(tabstrip(), /*tab_count=*/3,
+                                  /*pinned_count=*/0,
+                                  /*selected_tabs=*/{0});
+  tabs::TabHandle tab0 = tabstrip()->GetTabAtIndex(0)->GetHandle();
+  tabs::TabHandle tab1 = tabstrip()->GetTabAtIndex(1)->GetHandle();
+  tabs::TabHandle tab2 = tabstrip()->GetTabAtIndex(2)->GetHandle();
+
+  EXPECT_EQ(0, tabstrip()->GetIndexOfTab(tab0));
+  EXPECT_EQ(TabStripModel::kNoTab,
+            tabstrip()->GetIndexOfTab(tabs::TabHandle::Null()));
+
+  // Opener queries and mutations.
+  EXPECT_EQ(nullptr, tabstrip()->GetOpenerOfTab(tab1));
+  tabstrip()->SetOpenerOfTab(tab1, tab0.Get());
+  EXPECT_EQ(tab0.Get(), tabstrip()->GetOpenerOfTab(tab1));
+
+  // Blocked state.
+  EXPECT_FALSE(tab1.Get()->IsBlocked());
+  tabstrip()->SetTabBlocked(tab1, true);
+  EXPECT_TRUE(tab1.Get()->IsBlocked());
+  tabstrip()->SetTabBlocked(tab1, false);
+  EXPECT_FALSE(tab1.Get()->IsBlocked());
+
+  // Pinned state (pinning tab2 moves it to index 0; unpinning places it at
+  // the start of unpinned tabs, index 0).
+  EXPECT_EQ(0, tabstrip()->SetTabPinned(tab2, true));
+  EXPECT_TRUE(tab2.Get()->IsPinned());
+  EXPECT_EQ(0, tabstrip()->SetTabPinned(tab2, false));
+  EXPECT_FALSE(tab2.Get()->IsPinned());
+
+  // Foreground state (including splits).
+  EXPECT_TRUE(tabstrip()->IsTabInForeground(tab0));
+  EXPECT_FALSE(tabstrip()->IsTabInForeground(tab1));
+  tabstrip()->AddToNewSplit({tabstrip()->GetIndexOfTab(tab1)},
+                            split_tabs::SplitTabVisualData(),
+                            split_tabs::SplitTabCreatedSource::kTabContextMenu);
+  EXPECT_TRUE(tabstrip()->IsTabInForeground(tab0));
+  EXPECT_TRUE(tabstrip()->IsTabInForeground(tab1));
+  EXPECT_FALSE(tabstrip()->IsTabInForeground(tab2));
+  tabstrip()->RemoveSplit(tab0.Get()->GetSplit().value());
+
+  // Collapsed group query.
+  EXPECT_FALSE(tabstrip()->IsTabCollapsed(tab1));
+  const tab_groups::TabGroupId group_id =
+      tabstrip()->AddToNewGroup({tabstrip()->GetIndexOfTab(tab1)});
+  tabstrip()->ChangeTabGroupVisuals(
+      group_id, tab_groups::TabGroupVisualData(
+                    u"Group", tab_groups::TabGroupColorId::kGrey,
+                    /*is_collapsed=*/true));
+  EXPECT_TRUE(tabstrip()->IsTabCollapsed(tab1));
+
+  tabstrip()->CloseAllTabs();
+}
+
+TEST_F(TabStripModelTest, SingleTabSelectionHandleOverloads) {
+  PrepareTabstripForSelectionTest(tabstrip(), /*tab_count=*/4,
+                                  /*pinned_count=*/0,
+                                  /*selected_tabs=*/{0});
+  tabs::TabHandle tab0 = tabstrip()->GetTabAtIndex(0)->GetHandle();
+  tabs::TabHandle tab1 = tabstrip()->GetTabAtIndex(1)->GetHandle();
+  tabs::TabHandle tab2 = tabstrip()->GetTabAtIndex(2)->GetHandle();
+  tabs::TabHandle tab3 = tabstrip()->GetTabAtIndex(3)->GetHandle();
+
+  tabstrip()->ActivateTab(tab2);
+  EXPECT_EQ(tab2.Get(), tabstrip()->GetActiveTab());
+  EXPECT_TRUE(tab2.Get()->IsSelected());
+  EXPECT_FALSE(tab0.Get()->IsSelected());
+
+  tabstrip()->SelectTab(tab0);
+  EXPECT_EQ(tab0.Get(), tabstrip()->GetActiveTab());
+  EXPECT_TRUE(tab0.Get()->IsSelected());
+  EXPECT_TRUE(tab2.Get()->IsSelected());
+
+  tabstrip()->DeselectTab(tab2);
+  EXPECT_FALSE(tab2.Get()->IsSelected());
+  EXPECT_TRUE(tab0.Get()->IsSelected());
+
+  tabstrip()->ExtendSelectionTo(tab2);
+  EXPECT_TRUE(tab0.Get()->IsSelected());
+  EXPECT_TRUE(tab1.Get()->IsSelected());
+  EXPECT_TRUE(tab2.Get()->IsSelected());
+  EXPECT_FALSE(tab3.Get()->IsSelected());
+
+  tabstrip()->ActivateTab(tab1);
+  tabstrip()->AddSelectionFromAnchorTo(tab3);
+  EXPECT_TRUE(tab1.Get()->IsSelected());
+  EXPECT_TRUE(tab2.Get()->IsSelected());
+  EXPECT_TRUE(tab3.Get()->IsSelected());
+  EXPECT_EQ(tab3.Get(), tabstrip()->GetActiveTab());
+
+  tabstrip()->CloseAllTabs();
+}
+
+TEST_F(TabStripModelTest, CloseAndDetachHandleOverloads) {
+  PrepareTabstripForSelectionTest(tabstrip(), /*tab_count=*/5,
+                                  /*pinned_count=*/0,
+                                  /*selected_tabs=*/{0});
+  tabs::TabHandle tab1 = tabstrip()->GetTabAtIndex(1)->GetHandle();
+  tabs::TabHandle tab2 = tabstrip()->GetTabAtIndex(2)->GetHandle();
+  tabs::TabHandle tab3 = tabstrip()->GetTabAtIndex(3)->GetHandle();
+  tabs::TabHandle tab4 = tabstrip()->GetTabAtIndex(4)->GetHandle();
+
+  // CloseTab(TabHandle)
+  tabstrip()->CloseTab(tab1, TabCloseTypes::CLOSE_NONE);
+  EXPECT_EQ(nullptr, tab1.Get());
+  EXPECT_EQ(4, tabstrip()->count());
+
+  // DetachTabForInsertion(TabHandle)
+  std::unique_ptr<tabs::TabModel> detached_tab =
+      tabstrip()->DetachTabForInsertion(tab2);
+  ASSERT_NE(nullptr, detached_tab);
+  EXPECT_EQ(tab2, detached_tab->GetHandle());
+  EXPECT_EQ(3, tabstrip()->count());
+  tabstrip()->AppendTab(std::move(detached_tab), /*foreground=*/false);
+  EXPECT_EQ(4, tabstrip()->count());
+
+  // DetachWebContentsForInsertion(TabHandle)
+  std::unique_ptr<content::WebContents> detached_contents =
+      tabstrip()->DetachWebContentsForInsertion(tab3);
+  ASSERT_NE(nullptr, detached_contents);
+  EXPECT_EQ(nullptr, tab3.Get());
+  EXPECT_EQ(3, tabstrip()->count());
+
+  // DetachAndDeleteWebContents(TabHandle)
+  tabstrip()->DetachAndDeleteWebContents(tab4);
+  EXPECT_EQ(nullptr, tab4.Get());
+  EXPECT_EQ(2, tabstrip()->count());
+
+  // DetachTabsAndCollectionsForInsertion(vector<TabHandle>)
+  auto detached_items =
+      tabstrip()->DetachTabsAndCollectionsForInsertion({tab2});
+  EXPECT_EQ(1u, detached_items.size());
+  EXPECT_EQ(1, tabstrip()->count());
+
+  tabstrip()->CloseAllTabs();
+}
+
+TEST_F(TabStripModelTest, ContainsTab) {
+  PrepareTabstripForSelectionTest(tabstrip(), /*tab_count=*/4,
+                                  /*pinned_count=*/1,
+                                  /*selected_tabs=*/{0});
+  tabs::TabHandle tab0 = tabstrip()->GetTabAtIndex(0)->GetHandle();
+  tabs::TabHandle tab1 = tabstrip()->GetTabAtIndex(1)->GetHandle();
+  tabs::TabHandle tab2 = tabstrip()->GetTabAtIndex(2)->GetHandle();
+  tabs::TabHandle tab3 = tabstrip()->GetTabAtIndex(3)->GetHandle();
+  tabstrip()->AddToNewGroup({1});
+  tabstrip()->AddToNewSplit({2, 3}, split_tabs::SplitTabVisualData(),
+                            split_tabs::SplitTabCreatedSource::kTabContextMenu);
+
+  EXPECT_FALSE(tabstrip()->ContainsTab(tabs::TabHandle::Null()));
+  EXPECT_FALSE(tabstrip()->ContainsTab(nullptr));
+  EXPECT_TRUE(tabstrip()->ContainsTab(tab0));
+  EXPECT_TRUE(tabstrip()->ContainsTab(tab1));
+  EXPECT_TRUE(tabstrip()->ContainsTab(tab2));
+  EXPECT_TRUE(tabstrip()->ContainsTab(tab3));
+
+  TestTabStripModelDelegate other_delegate;
+  TabStripModel other_strip(&other_delegate, profile());
+  other_strip.AppendWebContents(CreateWebContents(), true);
+  tabs::TabHandle other_tab = other_strip.GetTabAtIndex(0)->GetHandle();
+  EXPECT_FALSE(tabstrip()->ContainsTab(other_tab));
+  EXPECT_TRUE(other_strip.ContainsTab(other_tab));
+
+  std::unique_ptr<tabs::TabModel> detached =
+      tabstrip()->DetachTabAtForInsertion(1);
+  EXPECT_FALSE(tabstrip()->ContainsTab(detached->GetHandle()));
+
+  other_strip.CloseAllTabs();
+  tabstrip()->CloseAllTabs();
+}
+
+TEST_F(TabStripModelTest, GroupSplitFocusHandleOverloads) {
+  base::test::ScopedFeatureList feature_list(features::kTabGroupsFocusing);
+  PrepareTabstripForSelectionTest(tabstrip(), /*tab_count=*/4,
+                                  /*pinned_count=*/0,
+                                  /*selected_tabs=*/{0});
+  tabs::TabHandle tab0 = tabstrip()->GetTabAtIndex(0)->GetHandle();
+  tabs::TabHandle tab1 = tabstrip()->GetTabAtIndex(1)->GetHandle();
+  tabs::TabHandle tab2 = tabstrip()->GetTabAtIndex(2)->GetHandle();
+  tabs::TabHandle tab3 = tabstrip()->GetTabAtIndex(3)->GetHandle();
+
+  // AddToNewGroup / AddToExistingGroup / RemoveFromGroup with unsorted handles.
+  const tab_groups::TabGroupId group_id =
+      tabstrip()->AddToNewGroup({tab2, tab0});
+  EXPECT_EQ(group_id, tab0.Get()->GetGroup());
+  EXPECT_EQ(group_id, tab2.Get()->GetGroup());
+  tabstrip()->AddToExistingGroup({tab1}, group_id);
+  EXPECT_EQ(group_id, tab1.Get()->GetGroup());
+  tabstrip()->RemoveFromGroup({tab2, tab0, tab1});
+  EXPECT_EQ(std::nullopt, tab0.Get()->GetGroup());
+  EXPECT_EQ(std::nullopt, tab1.Get()->GetGroup());
+  EXPECT_EQ(std::nullopt, tab2.Get()->GetGroup());
+
+  // AddToNewSplit with handles.
+  const split_tabs::SplitTabId split_id = tabstrip()->AddToNewSplit(
+      {tab1, tab3}, split_tabs::SplitTabVisualData(),
+      split_tabs::SplitTabCreatedSource::kTabContextMenu);
+  EXPECT_EQ(split_id, tab1.Get()->GetSplit());
+  EXPECT_EQ(split_id, tab3.Get()->GetSplit());
+  tabstrip()->RemoveSplit(split_id);
+
+  // EnterFocusMode(vector<TabHandle>).
+  const tab_groups::TabGroupId ephemeral_group =
+      tabstrip()->EnterFocusMode({tab1, tab2});
+  EXPECT_EQ(ephemeral_group, tabstrip()->GetFocusedGroup());
+  EXPECT_TRUE(tabstrip()->IsEphemeralTabGroup(ephemeral_group));
+  tabstrip()->ExitFocusMode();
+
+  tabstrip()->CloseAllTabs();
+}
+
+TEST_F(TabStripModelTest, CommandCopyLinks) {
+  struct ScopedTestClipboard {
+    ScopedTestClipboard() { ui::TestClipboard::CreateForCurrentThread(); }
+    ~ScopedTestClipboard() {
+      ui::Clipboard::DestroyClipboardForCurrentThread();
+    }
+  } scoped_test_clipboard;
+
+  base::UserActionTester user_action_tester;
+  base::HistogramTester histogram_tester;
+
+  // Tab 0 has an internal URL that cannot be copied.
+  std::unique_ptr<content::WebContents> tab0 = CreateWebContents();
+  content::WebContentsTester::For(tab0.get())
+      ->NavigateAndCommit(GURL("chrome://version"));
+  tabstrip()->AppendWebContents(std::move(tab0), true);
+
+  // Tab 1 and 2 have valid URLs.
+  std::unique_ptr<content::WebContents> tab1 = CreateWebContents();
+  content::WebContentsTester::For(tab1.get())
+      ->NavigateAndCommit(GURL("https://example.com/one"));
+  tabstrip()->AppendWebContents(std::move(tab1), false);
+
+  std::unique_ptr<content::WebContents> tab2 = CreateWebContents();
+  content::WebContentsTester::For(tab2.get())
+      ->NavigateAndCommit(GURL("https://example.com/two"));
+  tabstrip()->AppendWebContents(std::move(tab2), false);
+
+  // When the feature is disabled, the command should be disabled and execution
+  // should return early without modifying clipboard or recording metrics.
+  {
+    base::test::ScopedFeatureList disabled_feature_list;
+    disabled_feature_list.InitAndDisableFeature(features::kTabCopyLinks);
+
+    tabstrip()->ActivateTabAt(1);
+    EXPECT_FALSE(tabstrip()->IsContextMenuCommandEnabled(
+        1, TabStripModel::CommandCopyLinks));
+
+    tabstrip()->ExecuteContextMenuCommand(1, TabStripModel::CommandCopyLinks);
+    EXPECT_EQ(0, user_action_tester.GetActionCount("TabContextMenu_CopyLinks"));
+    histogram_tester.ExpectTotalCount(
+        "Tab.ContextMenu.CopyLinks.SelectedTabsCount", 0);
+    EXPECT_TRUE(ui::clipboard_test_util::ReadURLs(
+                    ui::Clipboard::GetForCurrentThread(), /*data_dst=*/nullptr)
+                    .empty());
+  }
+
+  base::test::ScopedFeatureList feature_list(features::kTabCopyLinks);
+
+  // Command should be disabled when only tab 0 (chrome://version) is selected.
+  tabstrip()->ActivateTabAt(0);
+  EXPECT_FALSE(tabstrip()->IsContextMenuCommandEnabled(
+      0, TabStripModel::CommandCopyLinks));
+
+  // Mixed selection of chrome:// + https:// (tabs 0 and 1) -> enabled.
+  {
+    ui::ListSelectionModel mixed_selection;
+    mixed_selection.AddIndexToSelection(0);
+    mixed_selection.AddIndexToSelection(1);
+    mixed_selection.set_active(1);
+    tabstrip()->SetSelectionFromModel(mixed_selection);
+
+    EXPECT_TRUE(tabstrip()->IsContextMenuCommandEnabled(
+        1, TabStripModel::CommandCopyLinks));
+
+    tabstrip()->ExecuteContextMenuCommand(1, TabStripModel::CommandCopyLinks);
+
+    EXPECT_EQ(1, user_action_tester.GetActionCount("TabContextMenu_CopyLinks"));
+    histogram_tester.ExpectUniqueSample(
+        "Tab.ContextMenu.CopyLinks.SelectedTabsCount", 2, 1);
+
+    // Executing copies only the valid https link.
+    const std::vector<ui::ClipboardUrlInfo> single_urls =
+        ui::clipboard_test_util::ReadURLs(ui::Clipboard::GetForCurrentThread(),
+                                          /*data_dst=*/nullptr);
+    ASSERT_EQ(single_urls.size(), 1u);
+    EXPECT_EQ(single_urls[0].url, GURL("https://example.com/one"));
+  }
+
+  // Select tabs 1 and 2.
+  ui::ListSelectionModel selection;
+  selection.AddIndexToSelection(1);
+  selection.AddIndexToSelection(2);
+  selection.set_active(1);
+  tabstrip()->SetSelectionFromModel(selection);
+
+  EXPECT_TRUE(tabstrip()->IsContextMenuCommandEnabled(
+      1, TabStripModel::CommandCopyLinks));
+
+  tabstrip()->ExecuteContextMenuCommand(1, TabStripModel::CommandCopyLinks);
+
+  // Check metrics.
+  EXPECT_EQ(2, user_action_tester.GetActionCount("TabContextMenu_CopyLinks"));
+  histogram_tester.ExpectBucketCount(
+      "Tab.ContextMenu.CopyLinks.SelectedTabsCount", 2, 2);
+
+  // Check clipboard contents.
+  const std::vector<ui::ClipboardUrlInfo> urls =
+      ui::clipboard_test_util::ReadURLs(ui::Clipboard::GetForCurrentThread(),
+                                        /*data_dst=*/nullptr);
+  ASSERT_EQ(urls.size(), 2u);
+  EXPECT_EQ(urls[0].url, GURL("https://example.com/one"));
+  EXPECT_EQ(urls[1].url, GURL("https://example.com/two"));
+
+  tabstrip()->CloseAllTabs();
+}
+
+class TabStripModelFocusCujTest : public TabStripModelTest {
+ public:
+  void SetUp() override {
+    TabStripModelTest::SetUp();
+    focus_features_.InitWithFeatures(
+        {features::kTabGroupsFocusing, features::kNonGroupFocus}, {});
+  }
+
+ protected:
+  using EntryPoint = TabGroupFocusEntryPoint;
+  using ExitReason = TabGroupFocusExitReason;
+
+  static constexpr char kSwitchesHistogram[] =
+      "TabGroups.Focus.GroupSwitchesPerContinuousSession";
+  static constexpr char kPromotedHistogram[] =
+      "TabGroups.Focus.NonGroupPromotedInSession";
+
+  std::unique_ptr<TabStripModel> CreatePopulatedModel(int tab_count) {
+    auto model = std::make_unique<TabStripModel>(delegate(), profile());
+    PrepareTabs(model.get(), tab_count);
+    return model;
+  }
+
+  void ToggleFocusFromContextMenu(TabStripModel* model, int tab_index) {
+    model->ExecuteContextMenuCommand(tab_index,
+                                     TabStripModel::CommandToggleFocusGroup);
+  }
+
+ private:
+  base::test::ScopedFeatureList focus_features_;
+};
+
+TEST_F(TabStripModelFocusCujTest, ProgrammaticAndOtrEntriesDoNotRecord) {
+  base::HistogramTester histograms;
+  PrepareTabs(tabstrip(), 3);
+  const tab_groups::TabGroupId group_a = tabstrip()->AddToNewGroup({0});
+
+  // Programmatic persistent-group and ephemeral entries do not record.
+  tabstrip()->EnterFocusMode(group_a);
+  tabstrip()->ExitFocusMode(ExitReason::kHeaderUnfocusButton);
+  const tab_groups::TabGroupId ephemeral = tabstrip()->EnterFocusMode({1});
+  tabstrip()->PromoteEphemeralTabGroup(ephemeral);
+  tabstrip()->ExitFocusMode(ExitReason::kHeaderUnfocusButton);
+
+  // Off-the-record profiles do not record Focus CUJ histograms.
+  Profile* const otr_profile = profile()->GetPrimaryOTRProfile(true);
+  TabStripModel otr_model(delegate(), otr_profile);
+  for (int i = 0; i < 2; ++i) {
+    otr_model.AppendWebContents(
+        content::WebContentsTester::CreateTestWebContents(otr_profile, nullptr),
+        true);
+  }
+  otr_model.EnterFocusMode(otr_model.AddToNewGroup({0}),
+                           EntryPoint::kTabContextMenu);
+  otr_model.ExitFocusMode(ExitReason::kHeaderUnfocusButton);
+  otr_model.EnterFocusMode({1}, EntryPoint::kTabContextMenuSingleTab);
+  otr_model.ExitFocusMode(ExitReason::kHeaderUnfocusButton);
+  otr_model.CloseAllTabs();
+
+  histograms.ExpectTotalCount(kSwitchesHistogram, 0);
+  histograms.ExpectTotalCount(kPromotedHistogram, 0);
+}
+
+TEST_F(TabStripModelFocusCujTest, UnpromotedNonGroupFocusRecordsFalseOnExit) {
+  PrepareTabs(tabstrip(), 3);
+
+  // Single-tab unpromoted Non-Group session records false on exit.
+  {
+    base::HistogramTester histograms;
+    tabstrip()->ActivateTabAt(0);
+    ToggleFocusFromContextMenu(tabstrip(), 0);
+    tabstrip()->ExitFocusMode(ExitReason::kHeaderUnfocusButton);
+    histograms.ExpectUniqueSample(kPromotedHistogram, false, 1);
+    histograms.ExpectTotalCount(kSwitchesHistogram, 0);
+  }
+
+  // Multi-tab unpromoted Non-Group session records false on exit.
+  {
+    base::HistogramTester histograms;
+    tabstrip()->ActivateTabAt(0);
+    tabstrip()->ExtendSelectionTo(1);
+    ToggleFocusFromContextMenu(tabstrip(), 0);
+    tabstrip()->ExitFocusMode(ExitReason::kHeaderUnfocusButton);
+    histograms.ExpectUniqueSample(kPromotedHistogram, false, 1);
+    histograms.ExpectTotalCount(kSwitchesHistogram, 0);
+  }
+}
+
+TEST_F(TabStripModelFocusCujTest,
+       PromotedNonGroupFocusStaysContinuousAcrossRotation) {
+  base::HistogramTester histograms;
+  PrepareTabs(tabstrip(), 3);
+  const tab_groups::TabGroupId existing_group = tabstrip()->AddToNewGroup({0});
+
+  tabstrip()->ActivateTabAt(1);
+  ToggleFocusFromContextMenu(tabstrip(), 1);
+  ASSERT_TRUE(tabstrip()->GetFocusedGroup().has_value());
+  tabstrip()->PromoteEphemeralTabGroup(*tabstrip()->GetFocusedGroup());
+
+  // Promoting and rotating to another group keep the session active.
+  tabstrip()->RotateFocusedGroup(/*forward=*/true);
+  EXPECT_EQ(tabstrip()->GetFocusedGroup(), existing_group);
+  histograms.ExpectTotalCount(kPromotedHistogram, 0);
+
+  tabstrip()->ExitFocusMode(ExitReason::kEditorBubble);
+  histograms.ExpectUniqueSample(kPromotedHistogram, true, 1);
+  histograms.ExpectUniqueSample(kSwitchesHistogram, 1, 1);
+}
+
+TEST_F(TabStripModelFocusCujTest,
+       UnpromotedNonGroupDirectSwitchToPersistentGroupRecordsFalse) {
+  base::HistogramTester histograms;
+  PrepareTabs(tabstrip(), 3);
+  const tab_groups::TabGroupId persistent_group =
+      tabstrip()->AddToNewGroup({0});
+
+  tabstrip()->ActivateTabAt(1);
+  ToggleFocusFromContextMenu(tabstrip(), 1);
+  tabstrip()->EnterFocusMode(persistent_group,
+                             EntryPoint::kBookmarksBarContextMenu);
+  histograms.ExpectUniqueSample(kPromotedHistogram, false, 1);
+
+  tabstrip()->ExitFocusMode(ExitReason::kHeaderUnfocusButton);
+  histograms.ExpectUniqueSample(kPromotedHistogram, false, 1);
+  histograms.ExpectUniqueSample(kSwitchesHistogram, 0, 1);
+}
+
+TEST_F(TabStripModelFocusCujTest, SoleGroupCloseWithFallbackTabRecordsSession) {
+  base::HistogramTester histograms;
+  FallbackTabTestDelegate fallback_delegate;
+  TabStripModel fallback_model(&fallback_delegate, profile());
+  fallback_delegate.set_tabstrip(&fallback_model, profile());
+  fallback_delegate.set_insert_tab_on_add(true);
+
+  PrepareTabs(&fallback_model, 1);
+  fallback_model.EnterFocusMode({0}, EntryPoint::kTabContextMenuSingleTab);
+  const tab_groups::TabGroupId group_id = *fallback_model.GetFocusedGroup();
+  fallback_model.PromoteEphemeralTabGroup(group_id);
+  fallback_model.CloseAllTabsInGroup(group_id);
+
+  EXPECT_EQ(fallback_model.count(), 1);
+  histograms.ExpectUniqueSample(kPromotedHistogram, true, 1);
+  histograms.ExpectUniqueSample(kSwitchesHistogram, 0, 1);
+  fallback_model.CloseAllTabs();
+}
+
+TEST_F(TabStripModelFocusCujTest, WindowEmptyingCloseRecordsSession) {
+  base::HistogramTester histograms;
+
+  // CloseAllTabs() iterates in reverse, so focusing tab 1 exercises exiting
+  // while `closing_all_` is true and tab 0 is still in the strip.
+  auto close_all_model = CreatePopulatedModel(2);
+  close_all_model->EnterFocusMode({1}, EntryPoint::kTabContextMenuSingleTab);
+  close_all_model->CloseAllTabs();
+  EXPECT_TRUE(close_all_model->empty());
+
+  // Closing the sole remaining tab in the window exercises exiting when
+  // `empty()` is true.
+  auto sole_tab_model = CreatePopulatedModel(1);
+  sole_tab_model->EnterFocusMode({0}, EntryPoint::kTabContextMenuSingleTab);
+  sole_tab_model->PromoteEphemeralTabGroup(*sole_tab_model->GetFocusedGroup());
+  sole_tab_model->CloseWebContentsAt(0, TabCloseTypes::CLOSE_NONE);
+  EXPECT_TRUE(sole_tab_model->empty());
+
+  histograms.ExpectUniqueSample(kSwitchesHistogram, 0, 1);
+  histograms.ExpectBucketCount(kPromotedHistogram, false, 1);
+  histograms.ExpectBucketCount(kPromotedHistogram, true, 1);
+  histograms.ExpectTotalCount(kPromotedHistogram, 2);
+}
+
+TEST_F(TabStripModelFocusCujTest,
+       GroupSwitchesContinueAcrossRotationAndDirectSwitch) {
+  base::HistogramTester histograms;
+  PrepareTabs(tabstrip(), 4);
+  const tab_groups::TabGroupId group_a = tabstrip()->AddToNewGroup({0});
+  tabstrip()->AddToNewGroup({1});
+  const tab_groups::TabGroupId group_c = tabstrip()->AddToNewGroup({2});
+
+  tabstrip()->EnterFocusMode(group_a, EntryPoint::kTabContextMenu);
+  tabstrip()->RotateFocusedGroup(/*forward=*/true);
+  tabstrip()->EnterFocusMode(group_c, EntryPoint::kBookmarksBarContextMenu);
+  // Re-entering the already-focused group is a no-op and does not increment.
+  tabstrip()->EnterFocusMode(group_c, EntryPoint::kEditorBubble);
+  histograms.ExpectTotalCount(kSwitchesHistogram, 0);
+
+  tabstrip()->ExitFocusMode(ExitReason::kHeaderUnfocusButton);
+  histograms.ExpectUniqueSample(kSwitchesHistogram, 2, 1);
+  histograms.ExpectTotalCount(kPromotedHistogram, 0);
+}
+
+TEST_F(TabStripModelFocusCujTest,
+       ProgrammaticFocusTransitionToUserEntryStartsZeroSwitchSession) {
+  base::HistogramTester histograms;
+  PrepareTabs(tabstrip(), 3);
+  const tab_groups::TabGroupId group_a = tabstrip()->AddToNewGroup({0});
+  const tab_groups::TabGroupId group_b = tabstrip()->AddToNewGroup({1});
+
+  // Programmatic rotation does not start a session.
+  tabstrip()->EnterFocusMode(group_a);
+  tabstrip()->RotateFocusedGroup(/*forward=*/true);
+  tabstrip()->ExitFocusMode(ExitReason::kHeaderUnfocusButton);
+  histograms.ExpectTotalCount(kSwitchesHistogram, 0);
+
+  // User entry while programmatically focused starts a fresh 0-switch session.
+  tabstrip()->EnterFocusMode(group_a);
+  tabstrip()->EnterFocusMode(group_b, EntryPoint::kEditorBubble);
+  tabstrip()->ExitFocusMode(ExitReason::kHeaderUnfocusButton);
+  histograms.ExpectUniqueSample(kSwitchesHistogram, 0, 1);
 }

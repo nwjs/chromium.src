@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/json/values_util.h"
 #include "base/test/gtest_util.h"
@@ -30,6 +31,8 @@
 namespace {
 
 constexpr char kSigninAccountPrefs[] = "signin.accounts_metadata_dict";
+constexpr char kMultipleAccountsMetadataList[] =
+    "signin.multiple_accounts_metadata_list";
 
 }  // namespace
 
@@ -508,31 +511,147 @@ TEST_F(SigninPrefsTest, AvatarButtonPromoCounts) {
   EXPECT_EQ(signin_prefs().GetAvatarButtonSigninPromoUsedCount(gaia_id), 1);
 }
 
-TEST_F(SigninPrefsTest, CrossDeviceHistoryPromo) {
+TEST_F(SigninPrefsTest, CrossDevicePromoState) {
+  using Surface = SigninPrefs::CrossDevicePromoSurface;
+  using State = SigninPrefs::CrossDevicePromoState;
   const GaiaId gaia_id("gaia_id_1");
-
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoShownCount(gaia_id), 0);
-  EXPECT_FALSE(
-      signin_prefs().GetCrossDeviceHistoryPromoShownAfterDismissal(gaia_id));
-  EXPECT_FALSE(signin_prefs()
-                   .GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id)
-                   .has_value());
-
   const base::Time now = base::Time::Now();
-  signin_prefs().SetCrossDeviceHistoryPromoShownCount(gaia_id, 3);
-  signin_prefs().SetCrossDeviceHistoryPromoShownAfterDismissal(gaia_id, true);
-  signin_prefs().SetCrossDeviceHistoryPromoLastDismissedTime(gaia_id, now);
 
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoShownCount(gaia_id), 3);
-  EXPECT_TRUE(
-      signin_prefs().GetCrossDeviceHistoryPromoShownAfterDismissal(gaia_id));
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id),
-            now);
+  // Each surface is stored independently under its own sub-dictionary.
+  const struct {
+    Surface surface;
+    std::string_view dict_key;
+    State state;
+  } kTestCases[] = {
+      {Surface::kHistory, "history", {.shown_count = 1}},
+      {Surface::kBookmarkSave,
+       "bookmark_save",
+       {.shown_count = 2, .dismissed_count = 1, .last_dismissed_time = now}},
+      {Surface::kPasswordSave, "password_save", {.shown_count = 3}},
+      {Surface::kAddressSave, "address_save", {.dismissed_count = 2}},
+      {Surface::kPaymentSave,
+       "payment_save",
+       {.shown_count = 5, .last_dismissed_time = now}},
+  };
+  static_assert(Surface::kMaxValue == Surface::kPaymentSave,
+                "Add new surfaces to the list above.");
 
-  signin_prefs().ClearCrossDeviceHistoryPromoLastDismissedTime(gaia_id);
-  EXPECT_FALSE(signin_prefs()
-                   .GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id)
-                   .has_value());
+  for (const auto& test_case : kTestCases) {
+    EXPECT_EQ(
+        signin_prefs().GetCrossDevicePromoState(gaia_id, test_case.surface),
+        State());
+  }
+  for (const auto& test_case : kTestCases) {
+    signin_prefs().SetCrossDevicePromoState(gaia_id, test_case.surface,
+                                            test_case.state);
+  }
+
+  const base::DictValue* raw_cross_device_dict =
+      pref_service()
+          .GetDict(kSigninAccountPrefs)
+          .FindDict(gaia_id.ToString())
+          ->FindDict("CrossDevicePromoPrefs");
+  ASSERT_TRUE(raw_cross_device_dict);
+  for (const auto& test_case : kTestCases) {
+    SCOPED_TRACE(test_case.dict_key);
+    EXPECT_EQ(
+        signin_prefs().GetCrossDevicePromoState(gaia_id, test_case.surface),
+        test_case.state);
+
+    base::DictValue expected_dict;
+    expected_dict.Set("shown_count", test_case.state.shown_count);
+    expected_dict.Set("dismissed_count", test_case.state.dismissed_count);
+    if (test_case.state.last_dismissed_time) {
+      expected_dict.Set(
+          "last_dismissed_time",
+          base::TimeToValue(*test_case.state.last_dismissed_time));
+    }
+    const base::DictValue* raw_dict =
+        raw_cross_device_dict->FindDict(test_case.dict_key);
+    ASSERT_TRUE(raw_dict);
+    EXPECT_EQ(*raw_dict, expected_dict);
+  }
+
+  // Writing a state without `last_dismissed_time` clears it.
+  signin_prefs().SetCrossDevicePromoState(gaia_id, Surface::kBookmarkSave,
+                                          {.shown_count = 2});
+  EXPECT_EQ(
+      signin_prefs().GetCrossDevicePromoState(gaia_id, Surface::kBookmarkSave),
+      State({.shown_count = 2}));
+}
+
+// `CrossDevicePromoPrefs.history.shown_after_dismissal` was replaced by
+// `dismissed_count`: users who reached the previous limit (shown once after a
+// dismissal) stay capped, and a past dismissal still counts.
+TEST_F(SigninPrefsTest, MigrateCrossDeviceHistoryPromoShownAfterDismissal) {
+  const GaiaId capped_gaia_id("capped_gaia_id");
+  const GaiaId dismissed_gaia_id("dismissed_gaia_id");
+  const GaiaId shown_gaia_id("shown_gaia_id");
+  const GaiaId migrated_gaia_id("migrated_gaia_id");
+  const base::Time time = base::Time::FromSecondsSinceUnixEpoch(1700000000);
+  {
+    ScopedDictPrefUpdate update(&pref_service(), kSigninAccountPrefs);
+    base::DictValue* capped_history =
+        update->EnsureDict(capped_gaia_id.ToString())
+            ->EnsureDict("CrossDevicePromoPrefs")
+            ->EnsureDict("history");
+    capped_history->Set("shown_count", 2);
+    capped_history->Set("last_dismissed_time", base::TimeToValue(time));
+    capped_history->Set("shown_after_dismissal", true);
+
+    base::DictValue* dismissed_history =
+        update->EnsureDict(dismissed_gaia_id.ToString())
+            ->EnsureDict("CrossDevicePromoPrefs")
+            ->EnsureDict("history");
+    dismissed_history->Set("shown_count", 1);
+    dismissed_history->Set("last_dismissed_time", base::TimeToValue(time));
+    dismissed_history->Set("shown_after_dismissal", false);
+
+    base::DictValue* shown_history =
+        update->EnsureDict(shown_gaia_id.ToString())
+            ->EnsureDict("CrossDevicePromoPrefs")
+            ->EnsureDict("history");
+    shown_history->Set("shown_count", 3);
+    shown_history->Set("shown_after_dismissal", false);
+
+    // Already migrated data with a higher count is left as is.
+    base::DictValue* migrated_history =
+        update->EnsureDict(migrated_gaia_id.ToString())
+            ->EnsureDict("CrossDevicePromoPrefs")
+            ->EnsureDict("history");
+    migrated_history->Set("dismissed_count", 3);
+    migrated_history->Set("shown_after_dismissal", true);
+  }
+
+  signin_prefs().MigrateObsoleteSigninPrefs();
+
+  using State = SigninPrefs::CrossDevicePromoState;
+  constexpr auto kHistory = SigninPrefs::CrossDevicePromoSurface::kHistory;
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(capped_gaia_id, kHistory),
+            State({.shown_count = 2,
+                   .dismissed_count = 2,
+                   .last_dismissed_time = time}));
+  EXPECT_EQ(
+      signin_prefs().GetCrossDevicePromoState(dismissed_gaia_id, kHistory),
+      State({.shown_count = 1,
+             .dismissed_count = 1,
+             .last_dismissed_time = time}));
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(shown_gaia_id, kHistory),
+            State({.shown_count = 3}));
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(migrated_gaia_id, kHistory),
+            State({.dismissed_count = 3}));
+
+  // The deprecated key is removed from all accounts.
+  for (const GaiaId& gaia_id :
+       {capped_gaia_id, dismissed_gaia_id, shown_gaia_id, migrated_gaia_id}) {
+    const base::DictValue* raw_history = pref_service()
+                                             .GetDict(kSigninAccountPrefs)
+                                             .FindDict(gaia_id.ToString())
+                                             ->FindDict("CrossDevicePromoPrefs")
+                                             ->FindDict("history");
+    ASSERT_TRUE(raw_history);
+    EXPECT_FALSE(raw_history->contains("shown_after_dismissal"));
+  }
 }
 
 TEST_F(SigninPrefsTest, PromoPrefsUseExpectedOnDiskPaths) {
@@ -560,7 +679,7 @@ TEST_F(SigninPrefsTest, PromoPrefsUseExpectedOnDiskPaths) {
 
   base::DictValue cross_device_history_dict;
   cross_device_history_dict.Set("shown_count", 11);
-  cross_device_history_dict.Set("shown_after_dismissal", true);
+  cross_device_history_dict.Set("dismissed_count", 1);
   cross_device_history_dict.Set("last_dismissed_time",
                                 base::TimeToValue(test_time));
   cross_device_history_dict.Set("unknown_future_sibling_key", "preserved");
@@ -607,18 +726,20 @@ TEST_F(SigninPrefsTest, PromoPrefsUseExpectedOnDiskPaths) {
   EXPECT_EQ(signin_prefs().GetAvatarButtonSigninPromoLastShownTime(gaia_id),
             test_time);
 
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoShownCount(gaia_id), 11);
-  EXPECT_TRUE(
-      signin_prefs().GetCrossDeviceHistoryPromoShownAfterDismissal(gaia_id));
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id),
-            test_time);
+  EXPECT_EQ(
+      signin_prefs().GetCrossDevicePromoState(
+          gaia_id, SigninPrefs::CrossDevicePromoSurface::kHistory),
+      SigninPrefs::CrossDevicePromoState({.shown_count = 11,
+                                          .dismissed_count = 1,
+                                          .last_dismissed_time = test_time}));
 
   // Now verify the reverse: mutating through typed accessors updates only the
   // targeted leaf keys at the exact expected paths while preserving all sibling
   // keys (including unknown keys under `history`).
   signin_prefs().IncrementAvatarButtonHistorySyncPromoShownCount(gaia_id);
-  signin_prefs().SetCrossDeviceHistoryPromoShownCount(gaia_id, 12);
-  signin_prefs().ClearCrossDeviceHistoryPromoLastDismissedTime(gaia_id);
+  signin_prefs().SetCrossDevicePromoState(
+      gaia_id, SigninPrefs::CrossDevicePromoSurface::kHistory,
+      {.shown_count = 12, .dismissed_count = 1});
 
   expected_account.FindDict("AvatarButtonPromoCountDictionary")
       ->Set("AvatarButtonHistorySyncPromoShownCount", 3);
@@ -639,21 +760,17 @@ TEST_F(SigninPrefsTest, PromoPrefReadsHaveNoSideEffects) {
   SigninPrefs::ObserveSigninPrefsChanges(pref_change_registrar(),
                                          mock_observer.Get());
 
-  // Reading or clearing nested promo prefs for a non-existent account must not
-  // create an account dictionary entry or notify pref observers.
+  // Reading nested promo prefs for a non-existent account must not create an
+  // account dictionary entry or notify pref observers.
   EXPECT_CALL(mock_observer, Run()).Times(0);
   EXPECT_EQ(signin_prefs().GetAvatarButtonHistorySyncPromoShownCount(gaia_id),
             0);
   EXPECT_FALSE(signin_prefs()
                    .GetAvatarButtonSigninPromoLastShownTime(gaia_id)
                    .has_value());
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoShownCount(gaia_id), 0);
-  EXPECT_FALSE(
-      signin_prefs().GetCrossDeviceHistoryPromoShownAfterDismissal(gaia_id));
-  EXPECT_FALSE(signin_prefs()
-                   .GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id)
-                   .has_value());
-  signin_prefs().ClearCrossDeviceHistoryPromoLastDismissedTime(gaia_id);
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(
+                gaia_id, SigninPrefs::CrossDevicePromoSurface::kHistory),
+            SigninPrefs::CrossDevicePromoState());
   EXPECT_FALSE(HasAccountPrefs(gaia_id));
   testing::Mock::VerifyAndClearExpectations(&mock_observer);
 
@@ -664,13 +781,13 @@ TEST_F(SigninPrefsTest, PromoPrefReadsHaveNoSideEffects) {
   EXPECT_TRUE(HasAccountPrefs(gaia_id));
   testing::Mock::VerifyAndClearExpectations(&mock_observer);
 
-  // Subsequent reads or no-op clears on an existing account still do not
-  // notify.
+  // Subsequent reads on an existing account still do not notify.
   EXPECT_CALL(mock_observer, Run()).Times(0);
   EXPECT_EQ(signin_prefs().GetAvatarButtonHistorySyncPromoShownCount(gaia_id),
             1);
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoShownCount(gaia_id), 0);
-  signin_prefs().ClearCrossDeviceHistoryPromoLastDismissedTime(gaia_id);
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(
+                gaia_id, SigninPrefs::CrossDevicePromoSurface::kHistory),
+            SigninPrefs::CrossDevicePromoState());
 }
 
 TEST_F(SigninPrefsTest, PromoCountIncrementSaturatesAtIntMax) {
@@ -701,12 +818,21 @@ TEST_F(SigninPrefsTest, ClearPrefIgnoresValuesOutsideUserStore) {
       ->Set("last_dismissed_time", base::TimeToValue(time));
   pref_service().SetRecommendedPref(kSigninAccountPrefs,
                                     base::Value(std::move(accounts)));
-  ASSERT_EQ(signin_prefs().GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id),
+  constexpr auto kHistory = SigninPrefs::CrossDevicePromoSurface::kHistory;
+  ASSERT_EQ(signin_prefs()
+                .GetCrossDevicePromoState(gaia_id, kHistory)
+                .last_dismissed_time,
             time);
 
-  signin_prefs().ClearCrossDeviceHistoryPromoLastDismissedTime(gaia_id);
+  SigninPrefsAccessor accessor(pref_service(),
+                               SigninPrefsAccessor::CreatePassKeyForTesting());
+  EXPECT_FALSE(accessor.ClearPref(
+      gaia_id, signin::internal::kCrossDevicePromoLastDismissedTimeKey,
+      signin::internal::kCrossDeviceHistoryPromoParents));
 
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id),
+  EXPECT_EQ(signin_prefs()
+                .GetCrossDevicePromoState(gaia_id, kHistory)
+                .last_dismissed_time,
             time);
   EXPECT_FALSE(pref_service().GetUserPrefValue(kSigninAccountPrefs));
 }
@@ -717,7 +843,11 @@ TEST_F(SigninPrefsTest, ClearPrefIgnoresNonDictAccountsPref) {
   const GaiaId gaia_id("gaia_id_corrupted");
   pref_service().SetUserPref(kSigninAccountPrefs, base::Value(42));
 
-  signin_prefs().ClearCrossDeviceHistoryPromoLastDismissedTime(gaia_id);
+  SigninPrefsAccessor accessor(pref_service(),
+                               SigninPrefsAccessor::CreatePassKeyForTesting());
+  EXPECT_FALSE(accessor.ClearPref(
+      gaia_id, signin::internal::kCrossDevicePromoLastDismissedTimeKey,
+      signin::internal::kCrossDeviceHistoryPromoParents));
   signin_prefs().ClearChromeSigninBubbleRepromptCount(gaia_id);
 
   EXPECT_EQ(signin_prefs().GetChromeSigninBubbleRepromptCount(gaia_id), 0);
@@ -734,19 +864,15 @@ TEST_F(SigninPrefsTest, PromoPrefsMalformedIntermediateDicts) {
     account_dict->Set("CrossDevicePromoPrefs", 42);
   }
 
-  // Reads and clears should return default values / no-op without crashing.
+  // Reads should return default values without crashing.
+  constexpr auto kHistory = SigninPrefs::CrossDevicePromoSurface::kHistory;
   EXPECT_EQ(signin_prefs().GetAvatarButtonHistorySyncPromoShownCount(gaia_id),
             0);
   EXPECT_FALSE(signin_prefs()
                    .GetAvatarButtonSigninPromoLastShownTime(gaia_id)
                    .has_value());
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoShownCount(gaia_id), 0);
-  EXPECT_FALSE(
-      signin_prefs().GetCrossDeviceHistoryPromoShownAfterDismissal(gaia_id));
-  EXPECT_FALSE(signin_prefs()
-                   .GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id)
-                   .has_value());
-  signin_prefs().ClearCrossDeviceHistoryPromoLastDismissedTime(gaia_id);
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(gaia_id, kHistory),
+            SigninPrefs::CrossDevicePromoState());
 
   // Also test depth-2 malformed intermediate: "CrossDevicePromoPrefs" is a
   // valid dict, but "history" is a non-dict.
@@ -757,20 +883,17 @@ TEST_F(SigninPrefsTest, PromoPrefsMalformedIntermediateDicts) {
         account_dict->EnsureDict("CrossDevicePromoPrefs");
     cross_device_dict->Set("history", "not_a_dict");
   }
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoShownCount(gaia_id), 0);
-  EXPECT_FALSE(
-      signin_prefs().GetCrossDeviceHistoryPromoShownAfterDismissal(gaia_id));
-  EXPECT_FALSE(signin_prefs()
-                   .GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id)
-                   .has_value());
-  signin_prefs().ClearCrossDeviceHistoryPromoLastDismissedTime(gaia_id);
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(gaia_id, kHistory),
+            SigninPrefs::CrossDevicePromoState());
 
   // Writes should overwrite malformed intermediates with dictionaries.
   signin_prefs().IncrementAvatarButtonHistorySyncPromoShownCount(gaia_id);
-  signin_prefs().SetCrossDeviceHistoryPromoShownCount(gaia_id, 5);
+  signin_prefs().SetCrossDevicePromoState(gaia_id, kHistory,
+                                          {.shown_count = 5});
   EXPECT_EQ(signin_prefs().GetAvatarButtonHistorySyncPromoShownCount(gaia_id),
             1);
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoShownCount(gaia_id), 5);
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(gaia_id, kHistory),
+            SigninPrefs::CrossDevicePromoState({.shown_count = 5}));
 }
 
 // Corrupted on-disk data, level 1: the accounts pref itself is not a dict.
@@ -785,22 +908,19 @@ TEST_F(SigninPrefsTest,
   ASSERT_EQ(*pref_service().GetUserPref(kSigninAccountPrefs), base::Value(42));
 
   // Reads are ignored: every value kind falls back to its default.
+  constexpr auto kHistory = SigninPrefs::CrossDevicePromoSurface::kHistory;
   EXPECT_FALSE(HasAccountPrefs(gaia_id));
   EXPECT_EQ(signin_prefs().GetChromeSigninBubbleRepromptCount(gaia_id), 0);
   EXPECT_EQ(signin_prefs().GetAvatarButtonHistorySyncPromoShownCount(gaia_id),
             0);
   EXPECT_FALSE(signin_prefs().GetExtensionsExplicitBrowserSignin(gaia_id));
-  EXPECT_FALSE(
-      signin_prefs().GetCrossDeviceHistoryPromoShownAfterDismissal(gaia_id));
-  EXPECT_FALSE(signin_prefs()
-                   .GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id)
-                   .has_value());
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(gaia_id, kHistory),
+            SigninPrefs::CrossDevicePromoState());
   EXPECT_EQ(signin_prefs().GetChromeSigninInterceptionUserChoice(gaia_id),
             ChromeSigninUserChoice::kNoChoice);
 
   // Clears are a no-op and leave the corrupted value untouched.
   signin_prefs().ClearChromeSigninBubbleRepromptCount(gaia_id);
-  signin_prefs().ClearCrossDeviceHistoryPromoLastDismissedTime(gaia_id);
   EXPECT_EQ(*pref_service().GetUserPref(kSigninAccountPrefs), base::Value(42));
 
   // A top-level write replaces the corrupted value with a dict that contains
@@ -821,16 +941,20 @@ TEST_F(SigninPrefsTest,
 
   // Nested writes then build on the now valid dict.
   signin_prefs().IncrementAvatarButtonHistorySyncPromoShownCount(gaia_id);
-  signin_prefs().SetCrossDeviceHistoryPromoLastDismissedTime(gaia_id, time);
+  signin_prefs().SetCrossDevicePromoState(gaia_id, kHistory,
+                                          {.last_dismissed_time = time});
   EXPECT_EQ(signin_prefs().GetAvatarButtonHistorySyncPromoShownCount(gaia_id),
             1);
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id),
-            time);
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(gaia_id, kHistory),
+            SigninPrefs::CrossDevicePromoState({.last_dismissed_time = time}));
   expected_account->EnsureDict("AvatarButtonPromoCountDictionary")
       ->Set("AvatarButtonHistorySyncPromoShownCount", 1);
-  expected_account->EnsureDict("CrossDevicePromoPrefs")
-      ->EnsureDict("history")
-      ->Set("last_dismissed_time", base::TimeToValue(time));
+  base::DictValue* expected_history =
+      expected_account->EnsureDict("CrossDevicePromoPrefs")
+          ->EnsureDict("history");
+  expected_history->Set("shown_count", 0);
+  expected_history->Set("dismissed_count", 0);
+  expected_history->Set("last_dismissed_time", base::TimeToValue(time));
   EXPECT_EQ(pref_service().GetDict(kSigninAccountPrefs), expected_accounts);
 }
 
@@ -855,21 +979,18 @@ TEST_F(SigninPrefsTest,
             7);
 
   // Reads are ignored: every value kind falls back to its default.
+  constexpr auto kHistory = SigninPrefs::CrossDevicePromoSurface::kHistory;
   EXPECT_EQ(signin_prefs().GetChromeSigninBubbleRepromptCount(gaia_id), 0);
   EXPECT_EQ(signin_prefs().GetAvatarButtonHistorySyncPromoShownCount(gaia_id),
             0);
   EXPECT_FALSE(signin_prefs().GetExtensionsExplicitBrowserSignin(gaia_id));
-  EXPECT_FALSE(
-      signin_prefs().GetCrossDeviceHistoryPromoShownAfterDismissal(gaia_id));
-  EXPECT_FALSE(signin_prefs()
-                   .GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id)
-                   .has_value());
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(gaia_id, kHistory),
+            SigninPrefs::CrossDevicePromoState());
   EXPECT_EQ(signin_prefs().GetChromeSigninInterceptionUserChoice(gaia_id),
             ChromeSigninUserChoice::kNoChoice);
 
   // Clears are a no-op and leave the corrupted entry untouched.
   signin_prefs().ClearChromeSigninBubbleRepromptCount(gaia_id);
-  signin_prefs().ClearCrossDeviceHistoryPromoLastDismissedTime(gaia_id);
   EXPECT_EQ(pref_service().GetDict(kSigninAccountPrefs), expected_accounts);
 
   // A nested write replaces the corrupted entry with a dict that contains only
@@ -888,16 +1009,20 @@ TEST_F(SigninPrefsTest,
   // Further writes at other depths build on the now valid entry.
   signin_prefs().SetChromeSigninInterceptionUserChoice(
       gaia_id, ChromeSigninUserChoice::kSignin);
-  signin_prefs().SetCrossDeviceHistoryPromoLastDismissedTime(gaia_id, time);
+  signin_prefs().SetCrossDevicePromoState(gaia_id, kHistory,
+                                          {.last_dismissed_time = time});
   EXPECT_EQ(signin_prefs().GetChromeSigninInterceptionUserChoice(gaia_id),
             ChromeSigninUserChoice::kSignin);
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id),
-            time);
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(gaia_id, kHistory),
+            SigninPrefs::CrossDevicePromoState({.last_dismissed_time = time}));
   expected_account->Set("ChromeSigninInterceptionUserChoice",
                         static_cast<int>(ChromeSigninUserChoice::kSignin));
-  expected_account->EnsureDict("CrossDevicePromoPrefs")
-      ->EnsureDict("history")
-      ->Set("last_dismissed_time", base::TimeToValue(time));
+  base::DictValue* expected_history =
+      expected_account->EnsureDict("CrossDevicePromoPrefs")
+          ->EnsureDict("history");
+  expected_history->Set("shown_count", 0);
+  expected_history->Set("dismissed_count", 0);
+  expected_history->Set("last_dismissed_time", base::TimeToValue(time));
   EXPECT_EQ(pref_service().GetDict(kSigninAccountPrefs), expected_accounts);
 }
 
@@ -923,32 +1048,30 @@ TEST_F(SigninPrefsTest,
 
   // Reads below the corrupted intermediates are ignored and fall back to their
   // defaults, while the valid sibling key is still readable.
+  constexpr auto kHistory = SigninPrefs::CrossDevicePromoSurface::kHistory;
   EXPECT_EQ(signin_prefs().GetAvatarButtonHistorySyncPromoShownCount(gaia_id),
             0);
   EXPECT_FALSE(signin_prefs()
                    .GetAvatarButtonSigninPromoLastShownTime(gaia_id)
                    .has_value());
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoShownCount(gaia_id), 0);
-  EXPECT_FALSE(
-      signin_prefs().GetCrossDeviceHistoryPromoShownAfterDismissal(gaia_id));
-  EXPECT_FALSE(signin_prefs()
-                   .GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id)
-                   .has_value());
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(gaia_id, kHistory),
+            SigninPrefs::CrossDevicePromoState());
   EXPECT_EQ(signin_prefs().GetChromeSigninInterceptionUserChoice(gaia_id),
             ChromeSigninUserChoice::kSignin);
-
-  // Clears are a no-op and leave the corrupted intermediates untouched.
-  signin_prefs().ClearCrossDeviceHistoryPromoLastDismissedTime(gaia_id);
   EXPECT_EQ(pref_service().GetDict(kSigninAccountPrefs), expected_accounts);
 
   // A write under `CrossDevicePromoPrefs` replaces only that intermediate with
   // a dict. The other corrupted intermediate and the sibling key are untouched.
-  signin_prefs().SetCrossDeviceHistoryPromoShownCount(gaia_id, 5);
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoShownCount(gaia_id), 5);
+  signin_prefs().SetCrossDevicePromoState(gaia_id, kHistory,
+                                          {.shown_count = 5});
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(gaia_id, kHistory),
+            SigninPrefs::CrossDevicePromoState({.shown_count = 5}));
   expected_account->Remove("CrossDevicePromoPrefs");
-  expected_account->EnsureDict("CrossDevicePromoPrefs")
-      ->EnsureDict("history")
-      ->Set("shown_count", 5);
+  base::DictValue* expected_history =
+      expected_account->EnsureDict("CrossDevicePromoPrefs")
+          ->EnsureDict("history");
+  expected_history->Set("shown_count", 5);
+  expected_history->Set("dismissed_count", 0);
   EXPECT_EQ(pref_service().GetDict(kSigninAccountPrefs), expected_accounts);
 
   // Likewise for `AvatarButtonPromoCountDictionary`.
@@ -962,22 +1085,23 @@ TEST_F(SigninPrefsTest,
 
   // Depth-2 corruption: `CrossDevicePromoPrefs` is a valid dict but `history`
   // is not. Reads are ignored, and a write replaces `history` with a dict that
-  // contains only the written key.
+  // contains only the written keys.
   {
     ScopedDictPrefUpdate update(&pref_service(), kSigninAccountPrefs);
     update->FindDict(gaia_id.ToString())
         ->FindDict("CrossDevicePromoPrefs")
         ->Set("history", "not_a_dict");
   }
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoShownCount(gaia_id), 0);
-  signin_prefs().SetCrossDeviceHistoryPromoLastDismissedTime(gaia_id, time);
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id),
-            time);
-  base::DictValue* expected_cross_device =
-      expected_account->FindDict("CrossDevicePromoPrefs");
-  expected_cross_device->Remove("history");
-  expected_cross_device->EnsureDict("history")->Set("last_dismissed_time",
-                                                    base::TimeToValue(time));
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(gaia_id, kHistory),
+            SigninPrefs::CrossDevicePromoState());
+  signin_prefs().SetCrossDevicePromoState(gaia_id, kHistory,
+                                          {.last_dismissed_time = time});
+  EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(gaia_id, kHistory),
+            SigninPrefs::CrossDevicePromoState({.last_dismissed_time = time}));
+  expected_history =
+      expected_account->FindDict("CrossDevicePromoPrefs")->FindDict("history");
+  expected_history->Set("shown_count", 0);
+  expected_history->Set("last_dismissed_time", base::TimeToValue(time));
   EXPECT_EQ(pref_service().GetDict(kSigninAccountPrefs), expected_accounts);
 }
 
@@ -1006,6 +1130,31 @@ TEST_F(SigninPrefsTest, RegisteredPrefsAreNonEmptyAndValid) {
                 {{signin::internal::kCrossDevicePromoPrefs,
                   signin::internal::kCrossDevicePromoHistoryDictKey}},
                 signin::internal::kCrossDevicePromoShownCountKey),
+            nullptr);
+
+  // Multi-account prefs live in a separate registry so single-account
+  // consumers (`GetAll()`, `Find()`) never surface them.
+  EXPECT_EQ(SigninPrefsRegistry::Find(
+                pass_key, {},
+                signin::internal::kAccountSwitchingPromoExplicitDismissalCount),
+            nullptr);
+  EXPECT_EQ(SigninPrefsRegistry::Find(
+                pass_key, {},
+                signin::internal::kAccountSwitchingPromoSuppressedBySwitch),
+            nullptr);
+
+  base::span<const SigninPrefsRegistry::PrefDescriptor> multi_prefs =
+      SigninPrefsRegistry::GetAllMultipleAccounts(pass_key);
+  EXPECT_FALSE(multi_prefs.empty());
+  for (const auto& pref : multi_prefs) {
+    EXPECT_FALSE(pref.key.empty());
+    EXPECT_NE(pref.type, base::Value::Type::NONE);
+    EXPECT_EQ(SigninPrefsRegistry::FindMultipleAccounts(
+                  pass_key, pref.parent_keys(), pref.key),
+              &pref);
+  }
+  EXPECT_EQ(SigninPrefsRegistry::FindMultipleAccounts(
+                pass_key, {}, signin::internal::kPasswordSignInPromoShownCount),
             nullptr);
 }
 
@@ -1067,9 +1216,29 @@ TEST_F(SigninPrefsTest, IsValidValueValidatesTypesAndTimestamps) {
       signin::internal::kCrossDevicePromoHistoryDictKey,
       base::Value(base::Value::Type::DICT)));
 
-  // Unknown preference key: always rejected.
+  // Unknown preference key or multi-account key: always rejected on the
+  // single-account validator.
   EXPECT_FALSE(SigninPrefsRegistry::IsValidValue(pass_key, {}, "UnknownPrefKey",
                                                  base::Value(1)));
+  EXPECT_FALSE(SigninPrefsRegistry::IsValidValue(
+      pass_key, {},
+      signin::internal::kAccountSwitchingPromoExplicitDismissalCount,
+      base::Value(1)));
+  EXPECT_FALSE(SigninPrefsRegistry::IsValidValue(
+      pass_key, {}, signin::internal::kAccountSwitchingPromoSuppressedBySwitch,
+      base::Value(true)));
+
+  EXPECT_TRUE(SigninPrefsRegistry::IsValidMultipleAccountsValue(
+      pass_key, {},
+      signin::internal::kAccountSwitchingPromoExplicitDismissalCount,
+      base::Value(1)));
+  EXPECT_FALSE(SigninPrefsRegistry::IsValidMultipleAccountsValue(
+      pass_key, {},
+      signin::internal::kAccountSwitchingPromoExplicitDismissalCount,
+      base::Value(true)));
+  EXPECT_FALSE(SigninPrefsRegistry::IsValidMultipleAccountsValue(
+      pass_key, {}, signin::internal::kPasswordSignInPromoShownCount,
+      base::Value(1)));
 }
 
 namespace {
@@ -1079,26 +1248,33 @@ using PrefPath = std::pair<std::vector<std::string>, std::string>;
 void VerifyAndCollectDictEntriesAreRegistered(
     const base::DictValue& dict,
     std::vector<std::string_view> parents,
+    bool is_multiple_accounts,
     std::set<PrefPath>* observed_paths) {
   auto pass_key = SigninPrefsRegistry::CreatePassKeyForTesting();
   for (const auto [key, value] : dict) {
     observed_paths->insert(
         {std::vector<std::string>(parents.begin(), parents.end()), key});
+    const SigninPrefsRegistry::PrefDescriptor* pref_desc =
+        is_multiple_accounts
+            ? SigninPrefsRegistry::FindMultipleAccounts(pass_key, parents, key)
+            : SigninPrefsRegistry::Find(pass_key, parents, key);
     if (value.is_dict()) {
-      const SigninPrefsRegistry::PrefDescriptor* pref_desc =
-          SigninPrefsRegistry::Find(pass_key, parents, key);
       EXPECT_NE(pref_desc, nullptr) << "Unregistered dict: " << key;
       if (pref_desc) {
         EXPECT_EQ(pref_desc->type, base::Value::Type::DICT);
       }
       std::vector<std::string_view> child_parents = parents;
       child_parents.push_back(key);
-      VerifyAndCollectDictEntriesAreRegistered(value.GetDict(), child_parents,
-                                               observed_paths);
+      VerifyAndCollectDictEntriesAreRegistered(
+          value.GetDict(), child_parents, is_multiple_accounts, observed_paths);
     } else {
-      EXPECT_TRUE(
-          SigninPrefsRegistry::IsValidValue(pass_key, parents, key, value))
-          << "Unregistered or type-mismatched key: " << key;
+      const bool valid =
+          is_multiple_accounts
+              ? SigninPrefsRegistry::IsValidMultipleAccountsValue(
+                    pass_key, parents, key, value)
+              : SigninPrefsRegistry::IsValidValue(pass_key, parents, key,
+                                                  value);
+      EXPECT_TRUE(valid) << "Unregistered or type-mismatched key: " << key;
     }
   }
 }
@@ -1161,10 +1337,33 @@ TEST_F(SigninPrefsTest, AllWrittenPrefsAreRegisteredWithMatchingType) {
   signin_prefs().IncrementAvatarButtonSigninPromoUsedCount(gaia_id);
   signin_prefs().SetAvatarButtonSigninPromoLastShownTime(gaia_id, now);
 
-  // CrossDevicePromoPrefs.history prefs via typed SigninPrefs accessors.
-  signin_prefs().SetCrossDeviceHistoryPromoShownCount(gaia_id, 2);
-  signin_prefs().SetCrossDeviceHistoryPromoLastDismissedTime(gaia_id, now);
-  signin_prefs().SetCrossDeviceHistoryPromoShownAfterDismissal(gaia_id, true);
+  // Multi-account AccountSwitchingPromo prefs via typed SigninPrefs accessors.
+  const GaiaId second_gaia_id("gaia_id_all_prefs_second");
+  signin_prefs().IncrementAccountSwitchingPromoExplicitDismissalCount(
+      gaia_id, second_gaia_id);
+  signin_prefs().SetAccountSwitchingPromoSuppressedBySwitch(gaia_id,
+                                                            second_gaia_id);
+
+  // CrossDevicePromoPrefs prefs via typed SigninPrefs accessors, for every
+  // surface.
+  constexpr auto kAllCrossDevicePromoSurfaces =
+      std::to_array<SigninPrefs::CrossDevicePromoSurface>({
+          SigninPrefs::CrossDevicePromoSurface::kHistory,
+          SigninPrefs::CrossDevicePromoSurface::kBookmarkSave,
+          SigninPrefs::CrossDevicePromoSurface::kPasswordSave,
+          SigninPrefs::CrossDevicePromoSurface::kAddressSave,
+          SigninPrefs::CrossDevicePromoSurface::kPaymentSave,
+      });
+  static_assert(SigninPrefs::CrossDevicePromoSurface::kMaxValue ==
+                    SigninPrefs::CrossDevicePromoSurface::kPaymentSave,
+                "Add new surfaces to the list above.");
+  const SigninPrefs::CrossDevicePromoState cross_device_promo_state = {
+      .shown_count = 2, .dismissed_count = 1, .last_dismissed_time = now};
+  for (SigninPrefs::CrossDevicePromoSurface surface :
+       kAllCrossDevicePromoSurfaces) {
+    signin_prefs().SetCrossDevicePromoState(gaia_id, surface,
+                                            cross_device_promo_state);
+  }
 
   // Verify all typed getters return the expected values and succeed.
   EXPECT_EQ(signin_prefs().GetChromeSigninInterceptionUserChoice(gaia_id),
@@ -1247,30 +1446,55 @@ TEST_F(SigninPrefsTest, AllWrittenPrefsAreRegisteredWithMatchingType) {
   EXPECT_EQ(signin_prefs().GetAvatarButtonSigninPromoLastShownTime(gaia_id),
             now);
 
-  EXPECT_EQ(signin_prefs().GetCrossDeviceHistoryPromoShownCount(gaia_id), 2);
-  EXPECT_EQ(
-      signin_prefs().GetCrossDeviceHistoryPromoLastDismissedTime(gaia_id), now);
-  EXPECT_TRUE(
-      signin_prefs().GetCrossDeviceHistoryPromoShownAfterDismissal(gaia_id));
+  EXPECT_EQ(signin_prefs().GetAccountSwitchingPromoExplicitDismissalCount(
+                second_gaia_id, gaia_id),
+            1);
+  EXPECT_TRUE(signin_prefs().IsAccountSwitchingPromoSuppressedBySwitch(
+      second_gaia_id, gaia_id));
+
+  for (SigninPrefs::CrossDevicePromoSurface surface :
+       kAllCrossDevicePromoSurfaces) {
+    EXPECT_EQ(signin_prefs().GetCrossDevicePromoState(gaia_id, surface),
+              cross_device_promo_state);
+  }
 
   SigninPrefsAccessor accessor(pref_service(),
                                SigninPrefsAccessor::CreatePassKeyForTesting());
   const base::DictValue* account_dict =
       accessor.GetAccountPrefsDict().FindDict(gaia_id.ToString());
   ASSERT_NE(account_dict, nullptr);
-  std::set<PrefPath> observed_paths;
+  std::set<PrefPath> observed_single_paths;
   VerifyAndCollectDictEntriesAreRegistered(*account_dict, /*parents=*/{},
-                                           &observed_paths);
+                                           /*is_multiple_accounts=*/false,
+                                           &observed_single_paths);
+
+  ASSERT_EQ(accessor.GetMultipleAccountsPrefsList().size(), 1u);
+  const base::DictValue* multi_account_prefs =
+      accessor.GetMultipleAccountsPrefsList()[0].GetDict().FindDict("prefs");
+  ASSERT_NE(multi_account_prefs, nullptr);
+  std::set<PrefPath> observed_multi_paths;
+  VerifyAndCollectDictEntriesAreRegistered(*multi_account_prefs, /*parents=*/{},
+                                           /*is_multiple_accounts=*/true,
+                                           &observed_multi_paths);
+
+  auto collect_registered =
+      [](base::span<const SigninPrefsRegistry::PrefDescriptor> prefs) {
+        std::set<PrefPath> paths;
+        for (const auto& pref : prefs) {
+          base::span<const std::string_view> parents = pref.parent_keys();
+          paths.insert(
+              {std::vector<std::string>(parents.begin(), parents.end()),
+               std::string(pref.key)});
+        }
+        return paths;
+      };
 
   auto pass_key = SigninPrefsRegistry::CreatePassKeyForTesting();
-  std::set<PrefPath> registered_paths;
-  for (const auto& pref : SigninPrefsRegistry::GetAll(pass_key)) {
-    base::span<const std::string_view> parents = pref.parent_keys();
-    registered_paths.insert(
-        {std::vector<std::string>(parents.begin(), parents.end()),
-         std::string(pref.key)});
-  }
-  EXPECT_EQ(observed_paths, registered_paths);
+  EXPECT_EQ(observed_single_paths,
+            collect_registered(SigninPrefsRegistry::GetAll(pass_key)));
+  EXPECT_EQ(observed_multi_paths,
+            collect_registered(
+                SigninPrefsRegistry::GetAllMultipleAccounts(pass_key)));
 }
 
 TEST_F(SigninPrefsTest, EmptyGaiaInterceptionUserChoice) {
@@ -1666,9 +1890,10 @@ TEST_F(SigninPrefsTest,
                 gaia_id, signin::internal::kCrossDevicePromoShownCountKey,
                 signin::internal::kCrossDeviceHistoryPromoParents),
             0);
-  EXPECT_FALSE(accessor.GetBooleanPref(
-      gaia_id, signin::internal::kCrossDevicePromoShownAfterDismissalKey,
-      signin::internal::kCrossDeviceHistoryPromoParents));
+  EXPECT_EQ(accessor.GetIntPref(
+                gaia_id, signin::internal::kCrossDevicePromoDismissedCountKey,
+                signin::internal::kCrossDeviceHistoryPromoParents),
+            0);
   EXPECT_EQ(
       accessor.GetTimePref(
           gaia_id, signin::internal::kCrossDevicePromoLastDismissedTimeKey,
@@ -1775,4 +2000,272 @@ TEST_F(SigninPrefsTest, SigninPrefsAccessorCheckFailures) {
   // Empty GaiaId.
   EXPECT_CHECK_DEATH(accessor.SetIntPref(
       GaiaId(), signin::internal::kChromeSigninInterceptionDismissCount, 1));
+}
+
+TEST_F(SigninPrefsTest, MultipleAccountsPrefsAndRemovalCleanup) {
+  const GaiaId account_a("gaia_a");
+  const GaiaId account_b("gaia_b");
+  const GaiaId account_c("gaia_c");
+  const GaiaId account_d("gaia_d");
+
+  // Lazy read returns defaults without creating list entries.
+  EXPECT_EQ(signin_prefs().GetAccountSwitchingPromoExplicitDismissalCount(
+                account_a, account_b),
+            0);
+  EXPECT_FALSE(signin_prefs().IsAccountSwitchingPromoSuppressedBySwitch(
+      account_a, account_b));
+  EXPECT_TRUE(pref_service().GetList(kMultipleAccountsMetadataList).empty());
+
+  // Updating `{B, A}` then `{A, B}` resolves to the same canonical sorted
+  // entry instead of creating duplicates.
+  signin_prefs().SetChromeLastSigninTime(account_a, base::Time::Now());
+  EXPECT_EQ(signin_prefs().IncrementAccountSwitchingPromoExplicitDismissalCount(
+                account_b, account_a),
+            1);
+  EXPECT_EQ(signin_prefs().IncrementAccountSwitchingPromoExplicitDismissalCount(
+                account_a, account_b),
+            2);
+  signin_prefs().SetAccountSwitchingPromoSuppressedBySwitch(account_c,
+                                                            account_a);
+  signin_prefs().SetAccountSwitchingPromoSuppressedBySwitch(account_d,
+                                                            account_c);
+
+  // Pair state is symmetric across argument order, scoped to `{A, B}`, and
+  // isolated from `signin.accounts_metadata_dict`.
+  EXPECT_EQ(signin_prefs().GetAccountSwitchingPromoExplicitDismissalCount(
+                account_a, account_b),
+            2);
+  EXPECT_EQ(signin_prefs().GetAccountSwitchingPromoExplicitDismissalCount(
+                account_b, account_a),
+            2);
+  EXPECT_FALSE(signin_prefs().IsAccountSwitchingPromoSuppressedBySwitch(
+      account_a, account_b));
+  EXPECT_TRUE(signin_prefs().IsAccountSwitchingPromoSuppressedBySwitch(
+      account_a, account_c));
+  EXPECT_TRUE(signin_prefs().IsAccountSwitchingPromoSuppressedBySwitch(
+      account_c, account_a));
+  EXPECT_FALSE(HasAccountPrefs(account_b));
+  EXPECT_FALSE(HasAccountPrefs(account_c));
+  ASSERT_EQ(pref_service().GetList(kMultipleAccountsMetadataList).size(), 3u);
+
+  // Verify the canonical sorted `gaia_ids` list on disk even though `(B, A)`
+  // was passed first.
+  const base::DictValue& first_entry =
+      pref_service().GetList(kMultipleAccountsMetadataList)[0].GetDict();
+  EXPECT_FALSE(first_entry.contains("primary_gaia_id"));
+  EXPECT_FALSE(first_entry.contains("target_gaia_ids"));
+  const base::ListValue* first_gaia_ids = first_entry.FindList("gaia_ids");
+  ASSERT_NE(first_gaia_ids, nullptr);
+  ASSERT_EQ(first_gaia_ids->size(), 2u);
+  EXPECT_EQ((*first_gaia_ids)[0].GetString(), account_a.ToString());
+  EXPECT_EQ((*first_gaia_ids)[1].GetString(), account_b.ToString());
+
+  // Verify unordered 3-account sets canonicalize to a single sorted entry.
+  SigninPrefsAccessor accessor(pref_service(),
+                               SigninPrefsAccessor::CreatePassKeyForTesting());
+  EXPECT_EQ(accessor.IncrementMultipleAccountsIntPref(
+                {account_c, account_a, account_b},
+                signin::internal::kAccountSwitchingPromoExplicitDismissalCount),
+            1);
+  EXPECT_EQ(accessor.IncrementMultipleAccountsIntPref(
+                {account_b, account_c, account_a},
+                signin::internal::kAccountSwitchingPromoExplicitDismissalCount),
+            2);
+  EXPECT_EQ(accessor.GetMultipleAccountsIntPref(
+                {account_a, account_b, account_c},
+                signin::internal::kAccountSwitchingPromoExplicitDismissalCount),
+            2);
+  ASSERT_EQ(pref_service().GetList(kMultipleAccountsMetadataList).size(), 4u);
+  const base::ListValue* triple_gaia_ids =
+      pref_service()
+          .GetList(kMultipleAccountsMetadataList)[3]
+          .GetDict()
+          .FindList("gaia_ids");
+  ASSERT_NE(triple_gaia_ids, nullptr);
+  ASSERT_EQ(triple_gaia_ids->size(), 3u);
+  EXPECT_EQ((*triple_gaia_ids)[0].GetString(), account_a.ToString());
+  EXPECT_EQ((*triple_gaia_ids)[1].GetString(), account_b.ToString());
+  EXPECT_EQ((*triple_gaia_ids)[2].GetString(), account_c.ToString());
+
+  // Append a malformed entry and an entry missing a `prefs` dict (even with
+  // kept accounts) to verify cleanup drops invalid entries consistently.
+  {
+    ScopedListPrefUpdate update(&pref_service(), kMultipleAccountsMetadataList);
+    update->Append(base::Value("malformed_entry"));
+
+    base::DictValue missing_prefs_entry;
+    base::ListValue kept_gaia_ids;
+    kept_gaia_ids.Append(account_a.ToString());
+    kept_gaia_ids.Append(account_c.ToString());
+    missing_prefs_entry.Set("gaia_ids", std::move(kept_gaia_ids));
+    update->Append(std::move(missing_prefs_entry));
+  }
+  ASSERT_EQ(pref_service().GetList(kMultipleAccountsMetadataList).size(), 6u);
+
+  base::MockRepeatingClosure mock_observer;
+  SigninPrefs::ObserveSigninPrefsChanges(pref_change_registrar(),
+                                         mock_observer.Get());
+
+  // Removing account B prunes `{A, B}`, `{A, B, C}`, and both invalid entries
+  // in one update without touching A's single-account prefs or
+  // `signin.accounts_metadata_dict`.
+  EXPECT_CALL(mock_observer, Run()).Times(1);
+  EXPECT_EQ(signin_prefs().RemoveAllAccountPrefsExcept(
+                {account_a, account_c, account_d}),
+            0u);
+  testing::Mock::VerifyAndClearExpectations(&mock_observer);
+
+  EXPECT_EQ(signin_prefs().GetAccountSwitchingPromoExplicitDismissalCount(
+                account_a, account_b),
+            0);
+  EXPECT_EQ(pref_service().GetList(kMultipleAccountsMetadataList).size(), 2u);
+  EXPECT_TRUE(HasAccountPrefs(account_a));
+  EXPECT_TRUE(signin_prefs().GetChromeLastSigninTime(account_a).has_value());
+  EXPECT_TRUE(signin_prefs().IsAccountSwitchingPromoSuppressedBySwitch(
+      account_a, account_c));
+  EXPECT_TRUE(signin_prefs().IsAccountSwitchingPromoSuppressedBySwitch(
+      account_c, account_d));
+
+  // Subsequent cleanup with the same active set is a no-op and does not notify.
+  EXPECT_CALL(mock_observer, Run()).Times(0);
+  EXPECT_EQ(signin_prefs().RemoveAllAccountPrefsExcept(
+                {account_a, account_c, account_d}),
+            0u);
+  testing::Mock::VerifyAndClearExpectations(&mock_observer);
+
+  // Removing account D prunes `{C, D}` while keeping `{A, C}`.
+  EXPECT_CALL(mock_observer, Run()).Times(1);
+  EXPECT_EQ(signin_prefs().RemoveAllAccountPrefsExcept({account_a, account_c}),
+            0u);
+  testing::Mock::VerifyAndClearExpectations(&mock_observer);
+  EXPECT_FALSE(signin_prefs().IsAccountSwitchingPromoSuppressedBySwitch(
+      account_c, account_d));
+  EXPECT_TRUE(signin_prefs().IsAccountSwitchingPromoSuppressedBySwitch(
+      account_a, account_c));
+  EXPECT_EQ(pref_service().GetList(kMultipleAccountsMetadataList).size(), 1u);
+
+  // Removing account A deletes A's single-account dict and `{A, C}`, firing an
+  // update per modified root pref (`signin.accounts_metadata_dict` and
+  // `signin.multiple_accounts_metadata_list`).
+  EXPECT_CALL(mock_observer, Run()).Times(2);
+  EXPECT_EQ(signin_prefs().RemoveAllAccountPrefsExcept({account_c}), 1u);
+  testing::Mock::VerifyAndClearExpectations(&mock_observer);
+  EXPECT_FALSE(HasAccountPrefs(account_a));
+  EXPECT_FALSE(signin_prefs().IsAccountSwitchingPromoSuppressedBySwitch(
+      account_a, account_c));
+  EXPECT_TRUE(pref_service().GetList(kMultipleAccountsMetadataList).empty());
+}
+
+TEST_F(SigninPrefsTest, MigrateObsoleteMultipleAccountsPrefs) {
+  const GaiaId account_a("gaia_a");
+  const GaiaId account_b("gaia_b");
+  const GaiaId account_c("gaia_c");
+  const GaiaId account_d("gaia_d");
+  signin_prefs().SetAccountSwitchingPromoSuppressedBySwitch(account_a,
+                                                            account_b);
+
+  // Inject a deprecated key into the valid entry's `prefs` dict, an entry
+  // containing only a deprecated key, an unsorted `gaia_ids` entry, a
+  // single-account `gaia_ids` entry, and a malformed non-dict entry.
+  {
+    ScopedListPrefUpdate update(&pref_service(), kMultipleAccountsMetadataList);
+    base::DictValue* valid_prefs = (*update)[0].GetDict().FindDict("prefs");
+    ASSERT_NE(valid_prefs, nullptr);
+    valid_prefs->Set(signin::internal::kDeprecatedTestingPref, 123);
+
+    base::DictValue deprecated_only_entry;
+    base::ListValue valid_gaia_ids;
+    valid_gaia_ids.Append(account_c.ToString());
+    valid_gaia_ids.Append(account_d.ToString());
+    deprecated_only_entry.Set("gaia_ids", std::move(valid_gaia_ids));
+    base::DictValue deprecated_prefs;
+    deprecated_prefs.Set(signin::internal::kDeprecatedTestingPref, 456);
+    deprecated_only_entry.Set("prefs", std::move(deprecated_prefs));
+    update->Append(std::move(deprecated_only_entry));
+
+    base::DictValue unsorted_entry;
+    base::ListValue unsorted_gaia_ids;
+    unsorted_gaia_ids.Append(account_b.ToString());
+    unsorted_gaia_ids.Append(account_a.ToString());
+    unsorted_entry.Set("gaia_ids", std::move(unsorted_gaia_ids));
+    base::DictValue unsorted_prefs;
+    unsorted_prefs.Set(
+        signin::internal::kAccountSwitchingPromoSuppressedBySwitch, true);
+    unsorted_entry.Set("prefs", std::move(unsorted_prefs));
+    update->Append(std::move(unsorted_entry));
+
+    base::DictValue too_few_entry;
+    base::ListValue single_gaia_id;
+    single_gaia_id.Append(account_a.ToString());
+    too_few_entry.Set("gaia_ids", std::move(single_gaia_id));
+    base::DictValue too_few_prefs;
+    too_few_prefs.Set(
+        signin::internal::kAccountSwitchingPromoSuppressedBySwitch, true);
+    too_few_entry.Set("prefs", std::move(too_few_prefs));
+    update->Append(std::move(too_few_entry));
+
+    update->Append(base::Value("malformed_entry"));
+  }
+  ASSERT_EQ(pref_service().GetList(kMultipleAccountsMetadataList).size(), 5u);
+
+  signin_prefs().MigrateObsoleteSigninPrefs();
+
+  const base::ListValue& migrated_list =
+      pref_service().GetList(kMultipleAccountsMetadataList);
+  ASSERT_EQ(migrated_list.size(), 1u);
+  EXPECT_TRUE(signin_prefs().IsAccountSwitchingPromoSuppressedBySwitch(
+      account_b, account_a));
+  const base::DictValue* remaining_prefs =
+      migrated_list[0].GetDict().FindDict("prefs");
+  ASSERT_NE(remaining_prefs, nullptr);
+  EXPECT_FALSE(
+      remaining_prefs->contains(signin::internal::kDeprecatedTestingPref));
+
+  // Re-running multi-account migration when all entries are valid and contain
+  // no deprecated keys must be a side-effect-free no-op.
+  base::MockRepeatingClosure mock_observer;
+  SigninPrefs::ObserveSigninPrefsChanges(pref_change_registrar(),
+                                         mock_observer.Get());
+  EXPECT_CALL(mock_observer, Run()).Times(0);
+  SigninPrefsAccessor(pref_service(),
+                      SigninPrefsAccessor::CreatePassKeyForTesting())
+      .MigrateObsoleteMultipleAccountsPrefs();
+}
+
+TEST_F(SigninPrefsTest, MultipleAccountsCheckFailures) {
+  const GaiaId account_a("gaia_a");
+  const GaiaId account_b("gaia_b");
+  SigninPrefsAccessor accessor(pref_service(),
+                               SigninPrefsAccessor::CreatePassKeyForTesting());
+
+  // Empty GaiaIds, fewer than two distinct GaiaIds, or duplicate inputs.
+  EXPECT_CHECK_DEATH(
+      signin_prefs().IncrementAccountSwitchingPromoExplicitDismissalCount(
+          GaiaId(), account_a));
+  EXPECT_CHECK_DEATH(
+      signin_prefs().GetAccountSwitchingPromoExplicitDismissalCount(account_a,
+                                                                    GaiaId()));
+  EXPECT_CHECK_DEATH(signin_prefs().SetAccountSwitchingPromoSuppressedBySwitch(
+      account_a, account_a));
+  EXPECT_CHECK_DEATH(accessor.GetMultipleAccountsIntPref(
+      /*gaia_ids=*/{},
+      signin::internal::kAccountSwitchingPromoExplicitDismissalCount));
+  EXPECT_CHECK_DEATH(accessor.IncrementMultipleAccountsIntPref(
+      {account_b},
+      signin::internal::kAccountSwitchingPromoExplicitDismissalCount));
+  EXPECT_CHECK_DEATH(accessor.IncrementMultipleAccountsIntPref(
+      {account_b, account_b},
+      signin::internal::kAccountSwitchingPromoExplicitDismissalCount));
+
+  // Cross-scope misuse is rejected.
+  EXPECT_CHECK_DEATH(accessor.IncrementMultipleAccountsIntPref(
+      {account_a, account_b},
+      signin::internal::kChromeSigninInterceptionDismissCount));
+  EXPECT_CHECK_DEATH(accessor.IncrementIntPref(
+      account_a,
+      signin::internal::kAccountSwitchingPromoExplicitDismissalCount));
+  EXPECT_CHECK_DEATH(accessor.ClearPref(
+      account_a, signin::internal::kAccountSwitchingPromoSuppressedBySwitch));
+  EXPECT_CHECK_DEATH(accessor.ClearPrefForAllAccounts(
+      signin::internal::kAccountSwitchingPromoSuppressedBySwitch));
 }

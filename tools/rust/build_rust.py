@@ -807,36 +807,6 @@ def GitApplyLLVMDependentCherryPicks():
     #         'https://github.com/rust-lang/rust.git',
     #     )
 
-    # TODO(crbug.com/567940072): Remove once
-    # https://github.com/rust-lang/rust/pull/163546 rolls into rust.
-    if IsGitAncestorToHead(
-        LLVM_DIR, 'ea14603e78faa0eda6041ffe0519d451985b4faa'
-    ):
-        GitCherryPick(
-            RUST_SRC_DIR,
-            '937145bcebff9cafefdbad652b7463a8ed04fe1f',
-            'https://github.com/rust-lang/rust.git',
-        )
-
-    # TODO(crbug.com/575030918): Remove once
-    # https://github.com/rust-lang/rust/pull/164591 rolls into rust.
-    if IsGitAncestorToHead(
-        LLVM_DIR, 'eb5c3a2dde4ea6d51a36e3df25bfc1b6503fd61c'
-    ) and not IsGitAncestorToHead(
-        RUST_SRC_DIR, '7b2a5cb692bef19a3cc7ccd03dec0105afb80f14'
-    ):
-        for commit in [
-            '2b90db31f806d8aa5168ed6c0c9a701e6e052eb8',
-            '7aa8cbec90eec97dcc24d4fef08c31b936b111ab',
-            '2b46ff9a850e100213eb5c593355143e66350aa6',
-            'e44056b967f96d3200e184aa7903c81c894749bb',
-        ]:
-            GitCherryPick(
-                RUST_SRC_DIR,
-                commit,
-                'https://github.com/rust-lang/rust.git',
-            )
-
     # TODO(crbug.com/583437762): Remove once
     # https://github.com/rust-lang/rust/pull/165680 rolls into rust.
     if IsGitAncestorToHead(
@@ -847,6 +817,21 @@ def GitApplyLLVMDependentCherryPicks():
             'ec4acfa0c08e3bebd1aa5c2fbac75691fb9fe411',
             'https://github.com/rust-lang/rust.git',
         )
+
+    # TODO: Remove once
+    # https://github.com/rust-lang/rust/pull/166096 rolls into rust.
+    if IsGitAncestorToHead(
+        LLVM_DIR, '8f9d30c5879aa3a330cca7b414688926f721fc95'
+    ):
+        for commit in [
+            '97040c31149343110e2b0ee492d1579177b943a8',
+            '4d603c20bb5989a2ea2aadcce6ec6cc1b6d08756',
+        ]:
+            GitCherryPick(
+                RUST_SRC_DIR,
+                commit,
+                'https://github.com/rust-lang/rust.git',
+            )
 
     print('Finished applying LLVM-dependent cherry-picks.')
 

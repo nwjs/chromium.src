@@ -73,6 +73,7 @@ struct ContextMenuParams;
 }  // namespace content
 
 namespace views {
+class AccessiblePaneView;
 struct ProposedLayout;
 class WebView;
 }  // namespace views
@@ -145,6 +146,11 @@ class WebUIToolbarControlDelegate {
       toolbar_ui_api::mojom::GlicActorTaskIconStatePtr state) = 0;
   virtual void OnFocusRequested(
       toolbar_ui_api::mojom::FocusRequestTarget target) = 0;
+  // Like `OnFocusRequested()`, but focuses the internal WebView with
+  // `pane->SetPaneFocus()`, so that `pane` gets pane focus.
+  virtual void OnPaneFocusRequested(
+      views::AccessiblePaneView* pane,
+      toolbar_ui_api::mojom::FocusRequestTarget target) = 0;
 
   virtual void OverflowButtonClicked(ui::ElementIdentifier identifier) = 0;
 
@@ -174,10 +180,11 @@ class WebUIToolbarWebView
   METADATA_HEADER(WebUIToolbarWebView, views::View)
 
  public:
-  // `location_bar` may be null.
+  // `location_bar` may be null; `pane` may be null in tests.
   WebUIToolbarWebView(BrowserWindowInterface* browser,
                       chrome::BrowserCommandController* controller,
-                      std::unique_ptr<WebUILocationBar> location_bar);
+                      std::unique_ptr<WebUILocationBar> location_bar,
+                      views::AccessiblePaneView* pane);
   WebUIToolbarWebView(const WebUIToolbarWebView&) = delete;
   WebUIToolbarWebView& operator=(const WebUIToolbarWebView&) = delete;
   ~WebUIToolbarWebView() override;
@@ -341,6 +348,7 @@ class WebUIToolbarWebView
   // views::FocusChangeListener:
   void OnWillChangeFocus(views::View* focused_before,
                          views::View* focused_now) override;
+  void OnKeyboardAccessibleChanged(bool keyboard_accessible) override;
 
   // content::WebContentsObserver:
   void DidStartNavigation(
@@ -404,6 +412,12 @@ class WebUIToolbarWebView
   // toolbar operation.
   void AdjustForToolbarFocus();
 
+  // Called upon receiving focus due to IDC_FOCUS_NEXT_PANE & friends to
+  // adjust JS focus appropriately. Unlike AdjustForToolbarFocus(), it
+  // doesn't prefer the first focusable element, but rather the location bar,
+  // even opening zero-suggest.
+  void AdjustForPaneFocus();
+
   // Special path for omnibox context menu, since it needs the `params`.
   void HandleOmniboxContextMenu(const gfx::Point& point,
                                 ui::mojom::MenuSourceType source_type,
@@ -454,6 +468,12 @@ class WebUIToolbarWebView
     return pending_focus_request_.has_value();
   }
 
+  // Defers `OnPageInitialized()` until the returned runner is run or
+  // destroyed, keeping the toolbar in `InitializationState::kPending`. Useful
+  // for deterministically testing events (such as window activation or frame
+  // updates) that race with initial WebUI page load during startup.
+  [[nodiscard]] base::ScopedClosureRunner HoldPageInitializationForTesting();
+
   // Returns the current width of the WebUI location bar. Does this by computing
   // the layout, given the current WebUI toolbar size, rather than by inspecting
   // any location bar state. May only be called when the WebUI location bar is
@@ -465,9 +485,8 @@ class WebUIToolbarWebView
   }
 
   // Synchronously performs the state push that PostPushToolbarState() has
-  // coalesced into a pending task, if any, so tests can observe the latest
-  // state on the WebUI side without spinning the message loop.
-  void FlushPendingToolbarStateForTesting();
+  // coalesced into a pending task, if any.
+  void FlushPendingToolbarState();
 
  private:
   FRIEND_TEST_ALL_PREFIXES(WebUIToolbarWebViewBrowserTest,
@@ -508,6 +527,27 @@ class WebUIToolbarWebView
   friend class WebUIToolbarWebViewTestBase;
   friend class WebUIToolbarWebViewBrowserTest;
   friend class WebUIToolbarWebViewInteractiveUiTest;
+
+  // Tracks the hold lifecycle for `HoldPageInitializationForTesting()` in
+  // progression order: `kNotHeld` -> `kAwaitingPageInit` (when the hold is
+  // placed) -> `kPageInitHeld` (once `OnPageInitialized()` arrives; reverts to
+  // `kAwaitingPageInit` on navigation or crash). Releasing the hold returns to
+  // `kNotHeld`, and `DestroyWebContents()` transitions any state to
+  // `kDestroyed`.
+  enum class PageInitHoldState {
+    // Normal operation; `OnPageInitialized()` runs immediately.
+    kNotHeld,
+
+    // `HoldPageInitializationForTesting()` was called; waiting for
+    // `OnPageInitialized()` on the current page.
+    kAwaitingPageInit,
+
+    // `OnPageInitialized()` arrived while held and is deferred until release.
+    kPageInitHeld,
+
+    // Terminal state after `DestroyWebContents()`; initialization cannot run.
+    kDestroyed,
+  };
 
   // WebUIToolbarControlDelegate:
   BrowserWindowInterface* GetBrowser() override;
@@ -564,10 +604,17 @@ class WebUIToolbarWebView
       toolbar_ui_api::mojom::GlicActorTaskIconStatePtr state) override;
   void OnFocusRequested(
       toolbar_ui_api::mojom::FocusRequestTarget target) override;
+  void OnPaneFocusRequested(
+      views::AccessiblePaneView* pane,
+      toolbar_ui_api::mojom::FocusRequestTarget target) override;
+  void FocusOut(bool reverse) override;
   std::optional<GURL> ConsumeDroppedUrl(
       const gfx::PointF& drop_position) override;
 
   toolbar_ui_api::mojom::ToolbarStatePtr GetToolbarState();
+
+  void OnKeyboardNavigableMaybeChanged();
+  void OnPaneHasFocusChanged(bool);
 
   // Reloads the WebUI toolbar to recover from crashes or unresponsiveness.
   void RecoverFromRendererCrashOrUnresponsiveness();
@@ -592,6 +639,11 @@ class WebUIToolbarWebView
 
   // Resolves the initial deadline from features and applies it if enabled.
   void ApplyInitialSurfaceSyncDeadline();
+
+  // Keeps the toolbar renderer visible until its first visually non-empty paint
+  // completes, if enabled by feature params. Called from AddedToWidget() once
+  // attached to a widget and before BrowserView::Show().
+  void MaybeKeepPageVisibleUntilFirstPaint();
 
   // WebUIToolbarControlDelegate:
   WebUIToolbarUI* GetWebUIToolbarUI() const override;
@@ -685,11 +737,20 @@ class WebUIToolbarWebView
   gfx::Rect ConvertBoundsFromCssPixelsToScreenCoords(
       const gfx::RectF& bounds_in_css_pixels) const;
 
+  // Records `target` as the pending focus request and focuses `web_view_`,
+  // with `pane->SetPaneFocus()` if `pane` is non-null.
+  void RequestFocusForTarget(views::AccessiblePaneView* pane,
+                             toolbar_ui_api::mojom::FocusRequestTarget target);
+
   // Hands `pending_focus_request_` to the WebUI if the page is initialized and
   // the WebView holds views focus. If the page is initialized but focus is
   // elsewhere and not set to come back to the WebView on its own, the request
   // is stale and dropped. Otherwise it is left pending.
   void MaybeFlushPendingFocusRequest();
+
+  // Releases a hold from `HoldPageInitializationForTesting()` and runs any
+  // deferred `OnPageInitialized()` call.
+  void ReleaseHeldPageInitializationForTesting();
 
   // Whether all controls are being managed by WebUI.
   const bool is_webui_toolbar_fully_enabled_ =
@@ -753,6 +814,12 @@ class WebUIToolbarWebView
   raw_ptr<const base::TickClock> clock_;
   base::OnceClosure did_first_non_empty_paint_callback_;
   bool has_finished_first_non_empty_paint_ = false;
+  // Keeps the toolbar renderer visible until first visually non-empty paint
+  // completes, so native window occlusion cannot stop it from submitting its
+  // first frame while InitialWebUISurfaceSync is waiting. Released in
+  // DidFirstVisuallyNonEmptyPaint() (and safely invalidated if the owned
+  // WebContents is destroyed earlier).
+  base::ScopedClosureRunner keep_page_visible_;
 
   // How many times the toolbar WebUI has crashed. Cleared after 10s has passed
   // without a crash.
@@ -806,8 +873,14 @@ class WebUIToolbarWebView
   // opening a menu.
   bool activating_for_menu_ = false;
 
+  // Tracks whether `HoldPageInitializationForTesting()` is holding
+  // `OnPageInitialized()` and whether a call arrived while held.
+  PageInitHoldState page_init_hold_for_testing_ = PageInitHoldState::kNotHeld;
+
   base::ScopedObservation<views::FocusManager, views::FocusChangeListener>
       focus_manager_observation_{this};
+  raw_ptr<views::AccessiblePaneView> pane_ = nullptr;
+  base::CallbackListSubscription pane_subscription_;
 
   base::WeakPtrFactory<DependencyProvider> weak_factory_{this};
 

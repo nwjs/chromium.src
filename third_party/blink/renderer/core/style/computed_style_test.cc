@@ -33,6 +33,7 @@
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/html/html_body_element.h"
+#include "third_party/blink/renderer/core/layout/layout_box.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
 #include "third_party/blink/renderer/core/style/clip_path_operation.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
@@ -322,6 +323,18 @@ TEST_F(ComputedStyleTest, ViewTransitionScopeUsedContainment) {
     EXPECT_TRUE(vt_style->EffectiveContainIntrinsicWidth().HasAuto());
     EXPECT_TRUE(vt_style->EffectiveContainIntrinsicHeight().HasAuto());
   }
+}
+
+TEST_F(ComputedStyleTest, OverscrollContainerForcedLayoutContainment) {
+  const ComputedStyle* initial_style = InitialComputedStyle();
+  EXPECT_FALSE(initial_style->ContainsLayout());
+
+  ComputedStyleBuilder builder(*initial_style);
+  builder.SetHasLayoutContainmentForOverscrollContainer(true);
+  const ComputedStyle* style = builder.TakeStyle();
+
+  EXPECT_EQ(style->Contain(), kContainsNone);
+  EXPECT_TRUE(style->ContainsLayout());
 }
 
 TEST_F(ComputedStyleTest, IsStackingContextWithoutContainmentAfterClone) {
@@ -1212,6 +1225,26 @@ TEST_F(ComputedStyleTest, InheritedVariableNames) {
   EXPECT_EQ(2u, style->GetVariableNames().size());
   EXPECT_TRUE(style->GetVariableNames().Contains("--a"));
   EXPECT_TRUE(style->GetVariableNames().Contains("--b"));
+}
+
+TEST_F(ComputedStyleTest, PrivateVariablesNotEnumerated) {
+  const AtomicString name = PropertyRegistry::AllocatePrivatePropertyName();
+  CSSVariableData* data = css_test_helpers::CreateVariableData("green");
+  const CSSValue* value = CSSIdentifierValue::Create(CSSValueID::kGreen);
+  ComputedStyleBuilder builder = CreateComputedStyleBuilder();
+  builder.SetVariableData(name, data, /*is_inherited_property=*/true);
+  builder.SetVariableValue(name, value, /*is_inherited_property=*/true);
+  builder.SetVariableData(AtomicString("--public"), data,
+                          /*is_inherited_property=*/true);
+  const ComputedStyle* style = builder.TakeStyle();
+
+  EXPECT_EQ(data, style->GetVariableData(name));
+  EXPECT_EQ(value, style->InheritedPrivateVariables().GetValue(name).value_or(
+                       nullptr));
+  EXPECT_FALSE(style->InheritedVariables().GetData(name).has_value());
+  EXPECT_FALSE(style->InheritedVariables().GetValue(name).has_value());
+  ASSERT_EQ(1u, style->GetVariableNamesCount());
+  EXPECT_EQ(AtomicString("--public"), style->GetVariableNames()[0]);
 }
 
 TEST_F(ComputedStyleTest, NonInheritedVariableNames) {
@@ -2853,6 +2886,135 @@ TEST_F(ComputedStyleTest, MaxContentSizingInheritance) {
 
   EXPECT_EQ(grandchild2->MaxContentSizing(), EMaxContentSizing::kAuto);
   EXPECT_FALSE(grandchild2->IsInShrinkToFitSubtree());
+}
+
+TEST_F(ComputedStyleTest, OutlineVisuallyEqualIndependentOfVisitedState) {
+  const Color unvisited_color = Color::FromRGB(255, 0, 0);
+  const Color visited_color = Color::FromRGB(0, 0, 255);
+
+  auto make_style = [&](EInsideLink inside_link, const StyleColor& outline) {
+    ComputedStyleBuilder builder = CreateComputedStyleBuilder();
+    builder.SetInsideLink(inside_link);
+    builder.SetColor(StyleColor(unvisited_color));
+    builder.SetInternalVisitedColor(StyleColor(visited_color));
+    builder.SetOutlineStyle(EBorderStyle::kSolid);
+    builder.SetOutlineWidth(2);
+    builder.SetOutlineColor(outline);
+    builder.SetInternalVisitedOutlineColor(StyleColor(visited_color));
+    return builder.TakeStyle();
+  };
+
+  // Toggling unvisited outline-color between currentcolor and visited_color
+  // must produce identical OutlineVisuallyEqual() and StyleDifference for
+  // visited and unvisited links.
+  const ComputedStyle* unvisited_current = make_style(
+      EInsideLink::kInsideUnvisitedLink, StyleColor::CurrentColor());
+  const ComputedStyle* unvisited_explicit = make_style(
+      EInsideLink::kInsideUnvisitedLink, StyleColor(visited_color));
+  const ComputedStyle* visited_current =
+      make_style(EInsideLink::kInsideVisitedLink, StyleColor::CurrentColor());
+  const ComputedStyle* visited_explicit =
+      make_style(EInsideLink::kInsideVisitedLink, StyleColor(visited_color));
+
+  EXPECT_FALSE(unvisited_current->OutlineVisuallyEqual(*unvisited_explicit));
+  EXPECT_FALSE(visited_current->OutlineVisuallyEqual(*visited_explicit));
+
+  StyleDifference unvisited_diff = unvisited_current->VisualInvalidationDiff(
+      GetDocument(), *unvisited_explicit);
+  StyleDifference visited_diff =
+      visited_current->VisualInvalidationDiff(GetDocument(), *visited_explicit);
+  EXPECT_TRUE(unvisited_diff.NeedsNormalPaintInvalidation());
+  EXPECT_TRUE(visited_diff.NeedsNormalPaintInvalidation());
+  EXPECT_EQ(unvisited_diff.needs_recompute_visual_overflow,
+            visited_diff.needs_recompute_visual_overflow);
+  EXPECT_TRUE(visited_diff.needs_recompute_visual_overflow);
+}
+
+TEST_F(ComputedStyleTest, BorderVisuallyEqualIndependentOfVisitedState) {
+  const Color unvisited_color = Color::FromRGB(255, 0, 0);
+  const Color visited_color = Color::FromRGB(0, 0, 255);
+
+  auto make_style = [&](EInsideLink inside_link, const StyleColor& border) {
+    ComputedStyleBuilder builder = CreateComputedStyleBuilder();
+    builder.SetInsideLink(inside_link);
+    builder.SetColor(StyleColor(unvisited_color));
+    builder.SetInternalVisitedColor(StyleColor(visited_color));
+    builder.SetBorderTopStyle(EBorderStyle::kSolid);
+    builder.SetBorderTopWidth(2);
+    builder.SetBorderTopColor(border);
+    builder.SetInternalVisitedBorderTopColor(StyleColor(visited_color));
+    return builder.TakeStyle();
+  };
+
+  // Toggling unvisited border-top-color between currentcolor and visited_color
+  // must produce identical BorderVisuallyEqual() and paint invalidation for
+  // visited and unvisited links.
+  const ComputedStyle* unvisited_current = make_style(
+      EInsideLink::kInsideUnvisitedLink, StyleColor::CurrentColor());
+  const ComputedStyle* unvisited_explicit = make_style(
+      EInsideLink::kInsideUnvisitedLink, StyleColor(visited_color));
+  const ComputedStyle* visited_current =
+      make_style(EInsideLink::kInsideVisitedLink, StyleColor::CurrentColor());
+  const ComputedStyle* visited_explicit =
+      make_style(EInsideLink::kInsideVisitedLink, StyleColor(visited_color));
+
+  EXPECT_FALSE(unvisited_current->BorderVisuallyEqual(*unvisited_explicit));
+  EXPECT_FALSE(visited_current->BorderVisuallyEqual(*visited_explicit));
+
+  StyleDifference unvisited_diff = unvisited_current->VisualInvalidationDiff(
+      GetDocument(), *unvisited_explicit);
+  StyleDifference visited_diff =
+      visited_current->VisualInvalidationDiff(GetDocument(), *visited_explicit);
+  EXPECT_TRUE(unvisited_diff.NeedsNormalPaintInvalidation());
+  EXPECT_TRUE(visited_diff.NeedsNormalPaintInvalidation());
+}
+
+TEST_F(ComputedStyleTest, BorderShapeRelevantSideFailoverRecomputesVisualOverflow) {
+  ScopedCSSBorderShapeForTest scoped_border_shape(true);
+  Document& document = GetDocument();
+  document.body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <div id="occluder" style="
+      position: absolute;
+      left: 10px;
+      top: 100px;
+      width: 10px;
+      height: 10px;
+      border-shape: circle(5px at 50% 50%);
+      border-top: 0px hidden transparent;
+      border-left: 500px solid red;
+      box-sizing: border-box;
+    "></div>
+  )HTML");
+  document.View()->UpdateAllLifecyclePhasesForTest();
+
+  Element* occluder = GetElementById("occluder");
+  ASSERT_TRUE(occluder);
+  const auto* box = To<LayoutBox>(occluder->GetLayoutObject());
+  ASSERT_TRUE(box);
+
+  const ComputedStyle* old_style = occluder->GetComputedStyle();
+  ASSERT_TRUE(old_style);
+  EXPECT_TRUE(old_style->HasBorderShape());
+  const PhysicalRect initial_overflow = box->VisualOverflowRect();
+  EXPECT_EQ(initial_overflow.Width(), LayoutUnit(500));
+  EXPECT_LT(initial_overflow.Height(), LayoutUnit(100));
+
+  // Changing border-top-style from hidden to none leaves all four used border
+  // widths unchanged, so layout is not dirtied, but border-shape's relevant
+  // side fails over to border-left (500px). Visual overflow must be recomputed.
+  occluder->SetInlineStyleProperty(CSSPropertyID::kBorderTopStyle,
+                                   CSSValueID::kNone);
+  document.View()->UpdateAllLifecyclePhasesForTest();
+
+  const ComputedStyle* new_style = occluder->GetComputedStyle();
+  ASSERT_TRUE(new_style);
+  StyleDifference diff =
+      old_style->VisualInvalidationDiff(document, *new_style);
+  EXPECT_TRUE(diff.needs_recompute_visual_overflow);
+
+  const PhysicalRect updated_overflow = box->VisualOverflowRect();
+  EXPECT_GE(updated_overflow.Width(), initial_overflow.Width());
+  EXPECT_GT(updated_overflow.Height(), LayoutUnit(400));
 }
 
 }  // namespace blink

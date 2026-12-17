@@ -53,6 +53,7 @@ import org.chromium.chrome.browser.KeyboardShortcuts;
 import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.app.tabmodel.AllTabObserver;
 import org.chromium.chrome.browser.app.tabmodel.AsyncTabParamsManagerSingleton;
+import org.chromium.chrome.browser.app.tabmodel.CustomTabAppTabModelOrchestrator;
 import org.chromium.chrome.browser.app.tabmodel.TabModelOrchestrator;
 import org.chromium.chrome.browser.browserservices.InstalledWebappDataRegister;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
@@ -145,7 +146,6 @@ import org.chromium.chrome.browser.webapps.WebappActionsNotificationManager;
 import org.chromium.chrome.browser.webapps.WebappActivityCoordinator;
 import org.chromium.chrome.browser.webapps.WebappDeferredStartupWithStorageHandler;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
-import org.chromium.components.browser_ui.share.ShareHelper;
 import org.chromium.components.browser_ui.util.motion.MotionEventInfo;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.embedder_support.delegate.WebContentsDelegateAndroid;
@@ -176,6 +176,7 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU;
 
     private final CipherFactory mCipherFactory = new CipherFactory();
+    private @Nullable CustomTabIntentDataHolder mSavedDataHolder;
     private @Nullable OtrProfileId mOtrProfileId;
 
     private @MonotonicNonNull BaseCustomTabRootUiCoordinator mBaseCustomTabRootUiCoordinator;
@@ -187,6 +188,7 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
     private @MonotonicNonNull CustomTabActivityTabProvider mTabProvider;
     private @Nullable CustomTabStatusBarColorProvider mStatusBarColorProvider;
     private @Nullable CustomTabActivityTabFactory mTabFactory;
+    private @Nullable CustomTabAppTabModelOrchestrator mAppTabModelOrchestrator;
     private @MonotonicNonNull CustomTabIntentHandler mCustomTabIntentHandler;
     private @Nullable CustomTabResumeManager mResumeManager;
     private @Nullable CustomTabNightModeStateController mNightModeStateController;
@@ -335,6 +337,25 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
     }
 
     /**
+     * Lazily reads and caches {@link CustomTabIntentDataHolder} from {@link
+     * #getSavedInstanceState()} for early pre-inflation callers. Cleared once {@link
+     * #performPreInflationStartup()} consumes it.
+     */
+    @Nullable CustomTabIntentDataHolder getSavedDataHolder() {
+        Bundle savedInstanceState = getSavedInstanceState();
+        if (savedInstanceState == null) {
+            mSavedDataHolder = null;
+            return null;
+        }
+        if (mSavedDataHolder == null) {
+            mSavedDataHolder =
+                    IntentUtils.safeGetParcelable(
+                            savedInstanceState, KEY_CUSTOM_TAB_INTENT_DATA_HOLDER);
+        }
+        return mSavedDataHolder;
+    }
+
+    /**
      * @return Whether the activity window is initially translucent.
      */
     public static boolean isWindowInitiallyTranslucent(Activity activity) {
@@ -359,7 +380,12 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
     @Override
     protected void initializeNightModeStateProvider() {
         assumeNonNull(mNightModeStateController);
-        mNightModeStateController.initialize(getDelegate(), getIntent());
+        CustomTabIntentDataHolder dataHolder = getSavedDataHolder();
+        if (dataHolder != null) {
+            mNightModeStateController.initialize(getDelegate(), dataHolder.mColorScheme);
+        } else {
+            mNightModeStateController.initialize(getDelegate(), getIntent());
+        }
     }
 
     @Override
@@ -370,21 +396,15 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
     }
 
     @Override
-    public void onNewIntent(Intent intent) {
-        // Drop the cleaner intent since it's created in order to clear up the OS share sheet.
-        if (ShareHelper.isCleanerIntent(intent)) {
-            return;
-        }
-
-        Intent originalIntent = getIntent();
-        super.onNewIntent(intent);
+    public void onNewIntent(Intent newIntent, Intent oldIntent) {
+        super.onNewIntent(newIntent, oldIntent);
         // Currently we can't handle arbitrary updates of intent parameters, so make sure
         // getIntent() returns the same intent as before.
-        setIntent(originalIntent);
+        setIntent(oldIntent);
 
         // Color scheme doesn't matter here: currently we don't support updating UI using Intents.
         BrowserServicesIntentDataProvider dataProvider =
-                assertNonNull(buildIntentDataProvider(intent, COLOR_SCHEME_LIGHT));
+                assertNonNull(buildIntentDataProvider(newIntent, COLOR_SCHEME_LIGHT));
 
         assumeNonNull(mCustomTabIntentHandler);
         mCustomTabIntentHandler.onNewIntent(dataProvider);
@@ -509,7 +529,9 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
                         edgeToEdgeManager,
                         getAppHeaderCoordinator(),
                         this::getBrowserServicesThemeColorProvider,
-                        getClientPackageNameProvider().get());
+                        getClientPackageNameProvider().get(),
+                        getSavedInstanceState(),
+                        getPersistentInstanceState());
         return mBaseCustomTabRootUiCoordinator;
     }
 
@@ -524,16 +546,15 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
                 assumeNonNull(mIntentDataProvider);
                 switch (mIntentDataProvider.getCustomTabMode()) {
                     case CustomTabProfileType.INCOGNITO:
-                        // If an incognito popup is being created by Chrome, this should use
-                        // the same primary OTR profile associated with the requester's profile.
-                        if (mIntentDataProvider.getUiType() == CustomTabsUiType.POPUP) {
-                            if (!mIntentDataProvider.isOpenedByChrome()) {
-                                throw new IllegalStateException(
-                                        "Incognito CCTs should have unique OTR profiles unless"
-                                                + " Chrome opened them as a popup window.");
-                            }
-                            return null;
+                        if (mIntentDataProvider.getUiType() == CustomTabsUiType.POPUP
+                                && !mIntentDataProvider.isOpenedByChrome()) {
+                            throw new IllegalStateException(
+                                    "Incognito CCTs should have unique OTR profiles unless"
+                                            + " Chrome opened them as a popup window.");
                         }
+                        // Some Activities created by Chrome (e.g. incognito popups) use the same
+                        // primary OTR profile associated with the requester's profile.
+                        if (mIntentDataProvider.usesPrimaryOtrProfile()) return null;
                         mOtrProfileId = OtrProfileId.createUniqueIncognitoCctId();
                         return mOtrProfileId;
                     case CustomTabProfileType.EPHEMERAL:
@@ -691,12 +712,10 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
         // the Activity parameters, including the background of the page.
         // Note that color scheme is fixed for the lifetime of Activity: if the system setting
         // changes, we recreate the activity.
+        CustomTabIntentDataHolder dataHolder = getSavedDataHolder();
+        mSavedDataHolder = null;
         Bundle savedInstanceState = getSavedInstanceState();
-        CustomTabIntentDataHolder dataHolder = null;
         if (savedInstanceState != null) {
-            dataHolder =
-                    IntentUtils.safeGetParcelable(
-                            savedInstanceState, KEY_CUSTOM_TAB_INTENT_DATA_HOLDER);
             mOtrProfileId =
                     OtrProfileId.deserializeWithoutVerify(
                             IntentUtils.safeGetString(savedInstanceState, KEY_OTR_PROFILE_ID));
@@ -799,7 +818,6 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
                         getCompositorViewHolderSupplier(),
                         getTabContentManagerSupplier(),
                         /* compositorViewHolderInitializer= */ this,
-                        getToolbarThemeColorProvider(),
                         getLifecycleDispatcher());
 
         var windowAndroid = assertNonNull(getWindowAndroid());
@@ -1059,6 +1077,10 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
             mCustomTabAllTabObserver = null;
         }
 
+        if (isFinishing() && mCustomTabTabPersistencePolicy != null) {
+            mCustomTabTabPersistencePolicy.removeSavedActivityId();
+        }
+
         super.onDestroyInternal();
     }
 
@@ -1162,6 +1184,20 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
     }
 
     @Override
+    protected boolean shouldApplyBrowserThemeToWindow() {
+        // BaseCustomTabActivity (including popups) uses CustomTabNightModeStateController and
+        // returns false from maybeApplyCustomizedColors(), so keep its WindowAndroid on Activity
+        // night mode rather than Chrome's ThemeService.
+        return false;
+    }
+
+    @Override
+    public boolean isIncognitoWindow() {
+        return mIntentDataProvider != null
+                && mIntentDataProvider.getCustomTabMode() == CustomTabProfileType.INCOGNITO;
+    }
+
+    @Override
     protected boolean maybeApplyCustomizedColors() {
         return false;
     }
@@ -1171,8 +1207,21 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
         return getCustomTabActivityTabFactory().createTabModelOrchestrator();
     }
 
+    /**
+     * Releases this activity from its {@link CustomTabAppTabModelOrchestrator}, if attached. Safe
+     * to call multiple times (e.g. when retiring tabs on finish in {@code onStopWithNative()} and
+     * later during {@link #destroyTabModels()}).
+     */
+    private void releaseAppTabModelOrchestrator() {
+        if (mAppTabModelOrchestrator != null) {
+            mAppTabModelOrchestrator.releaseActivity(this);
+            mAppTabModelOrchestrator = null;
+        }
+    }
+
     @Override
     protected @TabDestroyStatus int destroyTabModels() {
+        releaseAppTabModelOrchestrator();
         @TabDestroyStatus int status = TabDestroyStatus.NO_SHUTDOWN;
         if (mTabFactory != null) {
             status = mTabFactory.destroyTabModelOrchestrator();
@@ -1602,9 +1651,18 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        if (mCustomTabTabPersistencePolicy != null) {
+            mCustomTabTabPersistencePolicy.removeSavedActivityId();
+        }
+    }
+
+    @Override
     public void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         mCipherFactory.saveToBundle(outState);
+        getCustomTabTabPersistencePolicy().saveToBundle(outState);
         if (mOtrProfileId != null) {
             outState.putString(KEY_OTR_PROFILE_ID, OtrProfileId.serialize(mOtrProfileId));
         }
@@ -1658,6 +1716,10 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
     }
 
     private CipherFactory getCipherFactory() {
+        return mCipherFactory;
+    }
+
+    public CipherFactory getCipherFactoryForTesting() {
         return mCipherFactory;
     }
 
@@ -1811,7 +1873,8 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
     public CustomTabTabPersistencePolicy getCustomTabTabPersistencePolicy() {
         if (mCustomTabTabPersistencePolicy == null) {
             mCustomTabTabPersistencePolicy =
-                    new CustomTabTabPersistencePolicy(this, getSavedInstanceState());
+                    new CustomTabTabPersistencePolicy(
+                            this, getSavedInstanceState(), mIntentDataProvider);
         }
         return mCustomTabTabPersistencePolicy;
     }
@@ -1824,10 +1887,11 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
         if (mTabFactory == null) {
             var windowAndroid = assertNonNull(getWindowAndroid());
             assert mIntentDataProvider != null;
+            CustomTabTabPersistencePolicy persistencePolicy = getCustomTabTabPersistencePolicy();
             mTabFactory =
                     new CustomTabActivityTabFactory(
                             this,
-                            getCustomTabTabPersistencePolicy(),
+                            persistencePolicy,
                             windowAndroid,
                             getProfileProviderSupplier(),
                             getCustomTabDelegateFactory(),
@@ -1836,6 +1900,18 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
                             getTabModelSelectorSupplier(),
                             getCompositorViewHolderSupplier(),
                             getCipherFactory());
+            if (mIntentDataProvider.isTabbedCctEnabled()) {
+                // TODO(crbug.com/586466888): Instantiate CustomTabAppTabModelOrchestrator lazily
+                // upon tab switcher launch instead of eagerly on activity startup, and handle
+                // account ID changes if an embedder reuses a session via onNewIntent().
+                String clientPackageName = assertNonNull(persistencePolicy.getClientPackageName());
+                mAppTabModelOrchestrator =
+                        CustomTabAppTabModelOrchestrator.getOrCreate(
+                                this, clientPackageName, persistencePolicy.getAccountId());
+                persistencePolicy.setTaskRunner(mAppTabModelOrchestrator.getTaskRunner());
+                mTabFactory.setReleaseAppTabModelOrchestratorCallback(
+                        this::releaseAppTabModelOrchestrator);
+            }
         }
         return mTabFactory;
     }

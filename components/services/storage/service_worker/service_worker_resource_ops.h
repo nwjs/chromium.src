@@ -5,15 +5,38 @@
 #ifndef COMPONENTS_SERVICES_STORAGE_SERVICE_WORKER_SERVICE_WORKER_RESOURCE_OPS_H_
 #define COMPONENTS_SERVICES_STORAGE_SERVICE_WORKER_SERVICE_WORKER_RESOURCE_OPS_H_
 
+#include <memory>
+#include <optional>
+
+#include "base/containers/span.h"
 #include "base/memory/weak_ptr.h"
+#include "base/pickle.h"
 #include "components/services/storage/public/cpp/big_io_buffer.h"
 #include "components/services/storage/public/mojom/service_worker_storage_control.mojom.h"
 #include "components/services/storage/service_worker/service_worker_disk_cache.h"
 #include "crypto/hash.h"
+#include "mojo/public/cpp/base/big_buffer.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "net/base/hash_value.h"
 
 namespace storage {
+
+// Deserializes a `net::HttpResponseInfo` pickle into `URLResponseHead`.
+// Returns null if `data` cannot be parsed, was marked truncated, or has no
+// HTTP headers.
+network::mojom::URLResponseHeadPtr ConvertPickleToURLResponseHead(
+    base::span<const uint8_t> data);
+
+// Serializes `response_head` to a `net::HttpResponseInfo` pickle. When
+// `skip_transient_headers` is true, drops cookie, challenge, hop-by-hop,
+// non-cacheable, range, and security-state headers (used for cached script
+// resources). When false, strips only cookie headers (`Set-Cookie`,
+// `Set-Cookie2`, `Clear-Site-Data`) via
+// `net::HttpResponseHeaders::PERSIST_SANS_COOKIES` while preserving all other
+// headers.
+std::unique_ptr<base::Pickle> ConvertURLResponseHeadToPickle(
+    const network::mojom::URLResponseHead& response_head,
+    bool skip_transient_headers);
 
 // Creates and owns a service worker disk cacke entry.
 class DiskEntryCreator {
@@ -138,10 +161,14 @@ class ServiceWorkerResourceReaderImpl
   // Called while executing ReadResponseHead() in the order they are declared.
   void ContinueReadResponseHead();
   void DidReadHttpResponseInfo(scoped_refptr<net::IOBuffer> buffer, int status);
-  void DidReadMetadata(scoped_refptr<BigIOBuffer> metadata_buffer, int status);
+  void DidReadMetadata(int response_info_status,
+                       scoped_refptr<BigIOBuffer> metadata_buffer,
+                       int status);
   // Complete the operation started by ReadResponseHead().
   void FailReadResponseHead(int status);
-  void CompleteReadResponseHead(int status);
+  void CompleteReadResponseHead(
+      int status,
+      std::optional<mojo_base::BigBuffer> metadata = std::nullopt);
 
   // Completes ReadData(). Called when `data_reader_` finished reading response
   // data.
@@ -149,8 +176,6 @@ class ServiceWorkerResourceReaderImpl
 
   DiskEntryOpener entry_opener_;
 
-  // Used to read metadata from disk cache.
-  scoped_refptr<BigIOBuffer> metadata_buffer_;
   // Holds the return value of ReadResponseHead(). Stored as a member field
   // to handle //net-style maybe-async methods.
   network::mojom::URLResponseHeadPtr response_head_;

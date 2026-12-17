@@ -6,15 +6,23 @@
 
 #include <algorithm>
 #include <memory>
+#include <numeric>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/check.h"
+#include "base/check_op.h"
+#include "base/feature_list.h"
+#include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/memory_coordinator/utils.h"
+#include "base/location.h"
+#include "base/memory_coordinator/memory_limit.h"
 #include "base/metrics/field_trial_params.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/system/sys_info.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/trace_event/memory_pressure_level_proto.h"
 #include "base/trace_event/named_trigger.h"
@@ -22,6 +30,7 @@
 #include "build/build_config.h"
 #include "chrome/browser/performance_manager/mechanisms/page_loader.h"
 #include "chrome/browser/performance_manager/policies/background_tab_loading_policy_helpers.h"
+#include "chrome/browser/performance_manager/policies/policy_features.h"
 #include "chrome/browser/performance_manager/public/background_tab_loading_policy.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/performance_manager/graph/page_node_impl.h"
@@ -29,6 +38,7 @@
 #include "components/performance_manager/public/features.h"
 #include "components/performance_manager/public/graph/graph.h"
 #include "components/performance_manager/public/graph/node_data_describer_registry.h"
+#include "components/performance_manager/public/graph/node_data_describer_util.h"
 #include "components/performance_manager/public/performance_manager.h"
 #include "components/performance_manager/public/persistence/site_data/site_data_reader.h"
 #include "content/public/browser/browser_context.h"
@@ -73,6 +83,8 @@ constexpr base::TimeDelta
 constexpr uint32_t BackgroundTabLoadingPolicy::kMinSimultaneousTabLoads;
 constexpr uint32_t BackgroundTabLoadingPolicy::kMaxSimultaneousTabLoads;
 constexpr uint32_t BackgroundTabLoadingPolicy::kCoresPerSimultaneousTabLoad;
+constexpr base::TimeDelta
+    BackgroundTabLoadingPolicy::kMaxVisibleLoadingDeferralTimeout;
 
 BackgroundTabLoadingPolicy::PageNodeData::PageNodeData(
     base::WeakPtr<PageNode> page_node,
@@ -183,19 +195,69 @@ BackgroundTabLoadingPolicy::BackgroundTabLoadingPolicy(
   max_simultaneous_tab_loads_ = CalculateMaxSimultaneousTabLoads(
       kMinSimultaneousTabLoads, kMaxSimultaneousTabLoads,
       kCoresPerSimultaneousTabLoad, base::SysInfo::NumberOfProcessors());
+  CHECK_EQ(features::kBackgroundTabLoadingMinTabsToLoad.default_value,
+           static_cast<int>(kMinTabsToLoad));
+  CHECK_EQ(features::kBackgroundTabLoadingMaxTabsToLoad.default_value,
+           static_cast<int>(kMaxTabsToLoad));
+  CHECK_EQ(features::kBackgroundTabLoadingDesiredFreeMemoryMb.default_value,
+           static_cast<int>(kDesiredAmountOfFreeMemoryMb));
+  CHECK_EQ(features::kBackgroundTabLoadingMaxTimeSinceLastUse.default_value,
+           kMaxTimeSinceLastUseToLoad);
+  CHECK_EQ(features::kBackgroundTabLoadingStopLoadingMemoryLimitPercent
+               .default_value,
+           kStopLoadingMemoryLimitPercent);
+  if (base::FeatureList::IsEnabled(
+          features::kBackgroundTabLoadingPolicyTuning)) {
+    max_tabs_to_load_ = base::saturated_cast<uint32_t>(
+        features::kBackgroundTabLoadingMaxTabsToLoad.Get());
+    min_tabs_to_load_ =
+        std::min(max_tabs_to_load_,
+                 base::saturated_cast<uint32_t>(
+                     features::kBackgroundTabLoadingMinTabsToLoad.Get()));
+    desired_free_memory_mb_ = base::saturated_cast<uint32_t>(
+        features::kBackgroundTabLoadingDesiredFreeMemoryMb.Get());
+    max_time_since_last_use_to_load_ =
+        features::kBackgroundTabLoadingMaxTimeSinceLastUse.Get();
+    stop_loading_memory_limit_percent_ =
+        features::kBackgroundTabLoadingStopLoadingMemoryLimitPercent.Get();
+  }
 }
 
 BackgroundTabLoadingPolicy::~BackgroundTabLoadingPolicy() = default;
 
 void BackgroundTabLoadingPolicy::OnPassedToGraph(Graph* graph) {
+  CHECK(!has_restored_tabs_to_load_);
   graph->AddPageNodeObserver(this);
   graph->GetNodeDataDescriberRegistry()->RegisterDescriber(this,
                                                            kDescriberName);
 }
 
 void BackgroundTabLoadingPolicy::OnTakenFromGraph(Graph* graph) {
+  if (has_restored_tabs_to_load_) {
+    RecordTabOutcomes(TabLoadOutcome::kClosedBeforeLoading,
+                      page_nodes_to_load_.size());
+    RecordRestoreTabCountMetrics();
+  }
   graph->GetNodeDataDescriberRegistry()->UnregisterDescriber(this);
   graph->RemovePageNodeObserver(this);
+}
+
+void BackgroundTabLoadingPolicy::OnIsVisibleChanged(const PageNode* page_node) {
+  if (page_nodes_to_load_.empty() || !page_nodes_loading_.contains(page_node) ||
+      !base::FeatureList::IsEnabled(
+          features::kDeferBackgroundTabLoadsWhileVisiblePageLoads)) {
+    return;
+  }
+  if (page_node->IsVisible()) {
+    UpdateVisiblePageLoadDeferralTimeout();
+    return;
+  }
+  // Post asynchronously because switching tabs detaches and hides the
+  // outgoing active WebContents before attaching and starting load on the
+  // incoming active WebContents within the same task.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&BackgroundTabLoadingPolicy::MaybeLoadSomeTabs,
+                                weak_factory_.GetWeakPtr()));
 }
 
 void BackgroundTabLoadingPolicy::OnLoadingStateChanged(
@@ -213,7 +275,7 @@ void BackgroundTabLoadingPolicy::OnLoadingStateChanged(
 
     {
       // Stop tracking the page within this policy.
-      RemovePageNode(page_node);
+      RemovePageNode(page_node, TabLoadOutcome::kLoadedExternally);
 
       // Since there might be a free loading slot, attempt to load more tabs.
       MaybeLoadSomeTabs();
@@ -240,7 +302,8 @@ void BackgroundTabLoadingPolicy::OnLoadingStateChanged(
       // PageNode from the set of PageNodes for which a load needs to be
       // initiated and from the set of PageNodes for which a load has been
       // initiated but hasn't started.
-      const bool erased_page_node_to_load = ErasePageNodeToLoadData(page_node);
+      const bool erased_page_node_to_load =
+          ErasePageNodeToLoadData(page_node, TabLoadOutcome::kLoadedExternally);
       const bool erased =
           erased_page_node_to_load ||
           std::erase(page_nodes_load_initiated_, page_node) != 0;
@@ -256,6 +319,8 @@ void BackgroundTabLoadingPolicy::OnLoadingStateChanged(
         // scored.
         DispatchNotifyAllTabsScoredIfNeeded();
       }
+
+      UpdateVisiblePageLoadDeferralTimeout();
 
       return;
     }
@@ -276,7 +341,7 @@ void BackgroundTabLoadingPolicy::OnLoadingStateChanged(
 void BackgroundTabLoadingPolicy::OnBeforePageNodeRemoved(
     const PageNode* page_node) {
   TRACE_EVENT("browser", "BackgroundTabLoadingPolicy::OnBeforePageNodeRemoved");
-  RemovePageNode(page_node);
+  RemovePageNode(page_node, TabLoadOutcome::kClosedBeforeLoading);
 
   // There may be free loading slots, check and load more tabs if that's the
   // case.
@@ -307,15 +372,24 @@ void BackgroundTabLoadingPolicy::ScheduleLoadForRestoredTabs(
         page_node_data.main_frame_url,
         page_node_data.notification_permission_status);
 
+    ++restore_tab_counts_.num_tabs_scheduled;
+
     // No need to schedule a load if the page is already loading.
     if (page_nodes_loading_.contains(page_node)) {
-      // Track that this policy was responsible for scheduling the load.
+      RecordTabOutcomes(TabLoadOutcome::kAlreadyLoading, 1);
+      // Make `HasRestoredTabsToLoad()` return true until this tab finishes
+      // loading.
       page_nodes_loading_[page_node] = true;
       continue;
     }
 
     // Put the page in the queue for loading.
     page_nodes_to_load_.emplace_back(page_node);
+  }
+
+  if (!page_nodes_to_load_.empty() && ShouldStopForMemoryLimit()) {
+    StopLoadingTabs();
+    return;
   }
 
   // Asynchronously determine whether pages added to `page_nodes_to_load_` are
@@ -328,6 +402,8 @@ void BackgroundTabLoadingPolicy::ScheduleLoadForRestoredTabs(
     SetUsedInBackgroundAsync(page_nodes_to_load_[i].page_node);
   }
 
+  UpdateVisiblePageLoadDeferralTimeout();
+
   // All restored tabs may be loaded.
   UpdateHasRestoredTabsToLoad();
 }
@@ -339,10 +415,8 @@ void BackgroundTabLoadingPolicy::SetMockLoaderForTesting(
 
 void BackgroundTabLoadingPolicy::SetMaxLoadedTabCountForTesting(
     size_t max_tabs_to_load) {
-  max_tabs_to_load_ = max_tabs_to_load;
-  if (min_tabs_to_load_ > max_tabs_to_load_) {
-    min_tabs_to_load_ = max_tabs_to_load_;
-  }
+  max_tabs_to_load_ = base::saturated_cast<uint32_t>(max_tabs_to_load);
+  min_tabs_to_load_ = std::min(kMinTabsToLoad, max_tabs_to_load_);
 }
 
 void BackgroundTabLoadingPolicy::SetMaxSimultaneousLoadsForTesting(
@@ -399,6 +473,17 @@ base::DictValue BackgroundTabLoadingPolicy::DescribePageNodeData(
 base::DictValue BackgroundTabLoadingPolicy::DescribeSystemNodeData(
     const SystemNode* node) const {
   base::DictValue dict;
+  dict.Set("min_tabs_to_load", base::saturated_cast<int>(min_tabs_to_load_));
+  dict.Set("max_tabs_to_load", base::saturated_cast<int>(max_tabs_to_load_));
+  dict.Set("desired_free_memory_mb",
+           base::saturated_cast<int>(desired_free_memory_mb_));
+  dict.Set("max_time_since_last_use",
+           HasMaxTimeSinceLastUseLimit()
+               ? TimeDeltaToValue(max_time_since_last_use_to_load_)
+               : base::Value("disabled"));
+  dict.Set("stop_loading_memory_limit_percent",
+           stop_loading_memory_limit_percent_);
+  dict.Set("memory_limit_percent", memory_limit().percent());
   dict.Set("max_simultaneous_tab_loads",
            base::saturated_cast<int>(max_simultaneous_tab_loads_));
   dict.Set("tab_loads_started", base::saturated_cast<int>(tab_loads_started_));
@@ -406,30 +491,36 @@ base::DictValue BackgroundTabLoadingPolicy::DescribeSystemNodeData(
   return dict;
 }
 
-bool BackgroundTabLoadingPolicy::ShouldLoad(
-    const PageNodeToLoadData& page_node_data) {
+BackgroundTabLoadingPolicy::LoadDecision BackgroundTabLoadingPolicy::ShouldLoad(
+    const PageNodeToLoadData& page_node_data) const {
   if (tab_loads_started_ < min_tabs_to_load_) {
-    return true;
+    return LoadDecision::kLoad;
   }
 
   if (tab_loads_started_ >= max_tabs_to_load_) {
-    return false;
+    return LoadDecision::kSkipForMaxTabs;
   }
 
   // If there is a free memory constraint then enforce it.
-  size_t free_memory_mb = GetFreePhysicalMemoryMib();
-  if (free_memory_mb < kDesiredAmountOfFreeMemoryMb)
-    return false;
-
-  // Enforce a max time since last use.
-  const base::TimeDelta time_since_last_visibility_change =
-      base::TimeTicks::Now() -
-      page_node_data.page_node->GetLastVisibilityChangeTime();
-  if (time_since_last_visibility_change > kMaxTimeSinceLastUseToLoad) {
-    return false;
+  if (desired_free_memory_mb_ > 0) {
+    size_t free_memory_mb = GetFreePhysicalMemoryMib();
+    if (free_memory_mb < desired_free_memory_mb_) {
+      return LoadDecision::kSkipForFreeMemory;
+    }
   }
 
-  return true;
+  // Enforce a max time since last use unless disabled via a negative or
+  // infinite (`base::TimeDelta::Max()`) duration.
+  if (HasMaxTimeSinceLastUseLimit()) {
+    const base::TimeDelta time_since_last_visibility_change =
+        base::TimeTicks::Now() -
+        page_node_data.page_node->GetVisibilityState().last_change_time;
+    if (time_since_last_visibility_change > max_time_since_last_use_to_load_) {
+      return LoadDecision::kSkipForTabAge;
+    }
+  }
+
+  return LoadDecision::kLoad;
 }
 
 void BackgroundTabLoadingPolicy::OnUsedInBackgroundAvailable(
@@ -462,11 +553,24 @@ void BackgroundTabLoadingPolicy::OnUsedInBackgroundAvailable(
   DispatchNotifyAllTabsScoredIfNeeded();
 }
 
+bool BackgroundTabLoadingPolicy::HasMaxTimeSinceLastUseLimit() const {
+  return !max_time_since_last_use_to_load_.is_negative() &&
+         !max_time_since_last_use_to_load_.is_max();
+}
+
+bool BackgroundTabLoadingPolicy::ShouldStopForMemoryLimit() const {
+  return stop_loading_memory_limit_percent_ >= 0 &&
+         memory_limit().percent() <= stop_loading_memory_limit_percent_;
+}
+
 void BackgroundTabLoadingPolicy::StopLoadingTabs() {
   TRACE_EVENT("browser", "BackgroundTabLoadingPolicy::StopLoadingTabs");
   // Clear out the remaining tabs to load and clean ourselves up.
+  RecordTabOutcomes(TabLoadOutcome::kStoppedForMemoryPressure,
+                    page_nodes_to_load_.size());
   page_nodes_to_load_.clear();
   tabs_scored_ = 0;
+  UpdateVisiblePageLoadDeferralTimeout();
 
   // Ideally we'd interrupt all ongoing loads (see crbug.com/40126598)
 
@@ -475,15 +579,23 @@ void BackgroundTabLoadingPolicy::StopLoadingTabs() {
 }
 
 void BackgroundTabLoadingPolicy::OnUpdateMemoryLimit() {
+  const bool will_stop =
+      !page_nodes_to_load_.empty() && ShouldStopForMemoryLimit();
   TRACE_EVENT_INSTANT(
       "browser", "BackgroundTabLoadingPolicy::OnUpdateMemoryLimitStopLoading",
       [&](perfetto::EventContext ctx) {
         auto* event = ctx.event<perfetto::protos::pbzero::ChromeTrackEvent>();
-        auto* debug = event->add_debug_annotations();
-        debug->set_name("memory_limit");
-        debug->set_int_value(memory_limit().percent());
+        auto* limit_debug = event->add_debug_annotations();
+        limit_debug->set_name("memory_limit");
+        limit_debug->set_int_value(memory_limit().percent());
+        auto* threshold_debug = event->add_debug_annotations();
+        threshold_debug->set_name("stop_loading_memory_limit_percent");
+        threshold_debug->set_int_value(stop_loading_memory_limit_percent_);
+        auto* stop_debug = event->add_debug_annotations();
+        stop_debug->set_name("will_stop");
+        stop_debug->set_bool_value(will_stop);
       });
-  if (memory_limit() <= base::MemoryLimit::ModeratePressureThreshold()) {
+  if (will_stop) {
     StopLoadingTabs();
   }
 }
@@ -512,7 +624,7 @@ void BackgroundTabLoadingPolicy::ScoreTab(
   // higher scores.
   const base::TimeDelta time_since_last_visibility_change =
       base::TimeTicks::Now() -
-      page_node_to_load_data->page_node->GetLastVisibilityChangeTime();
+      page_node_to_load_data->page_node->GetVisibilityState().last_change_time;
   score += CalculateAgeScore(time_since_last_visibility_change.InSecondsF());
 
   ++tabs_scored_;
@@ -571,9 +683,11 @@ void BackgroundTabLoadingPolicy::InitiateSinglePageLoad(
   CHECK(!page_nodes_loading_.contains(page_node), base::NotFatalUntil::M163);
   CHECK_EQ(tabs_scored_, page_nodes_to_load_.size(), base::NotFatalUntil::M163);
 
-  // Mark |page_node| as load initiated. Ensure that InitiateLoad is only called
-  // for a PageNode that is tracked by the policy.
-  ErasePageNodeToLoadData(page_node);
+  // Move `page_node` from `page_nodes_to_load_` to
+  // `page_nodes_load_initiated_`. `page_node` may be absent from
+  // `page_nodes_to_load_` when `PageLoader::GetPageNodesToLoad()` returns a
+  // split-view partner tab not passed to `ScheduleLoadForRestoredTabs()`.
+  ErasePageNodeToLoadData(page_node, TabLoadOutcome::kLoadedByPolicy);
   CHECK(!FindPageNodeToLoadData(page_node), base::NotFatalUntil::M163);
   page_nodes_load_initiated_.push_back(page_node);
   tab_loads_started_++;
@@ -586,10 +700,14 @@ void BackgroundTabLoadingPolicy::InitiateSinglePageLoad(
   // beginning of this method.
 }
 
-void BackgroundTabLoadingPolicy::RemovePageNode(const PageNode* page_node) {
-  const bool erased_page_node_to_load_data = ErasePageNodeToLoadData(page_node);
+void BackgroundTabLoadingPolicy::RemovePageNode(
+    const PageNode* page_node,
+    TabLoadOutcome outcome_if_queued) {
+  const bool erased_page_node_to_load_data =
+      ErasePageNodeToLoadData(page_node, outcome_if_queued);
   std::erase(page_nodes_load_initiated_, page_node);
   page_nodes_loading_.erase(page_node);
+  UpdateVisiblePageLoadDeferralTimeout();
 
   // All restored tabs may be loaded.
   UpdateHasRestoredTabsToLoad();
@@ -602,6 +720,7 @@ void BackgroundTabLoadingPolicy::RemovePageNode(const PageNode* page_node) {
 
 void BackgroundTabLoadingPolicy::MaybeLoadSomeTabs() {
   TRACE_EVENT("browser", "BackgroundTabLoadingPolicy::MaybeLoadSomeTabs");
+
   // Continue to load tabs while possible. This is in a loop with a
   // recalculation of GetMaxNewTabLoads() as reentrancy can cause conditions
   // to change as each tab load is initiated.
@@ -609,14 +728,30 @@ void BackgroundTabLoadingPolicy::MaybeLoadSomeTabs() {
     LoadNextTab();
   }
 
+  UpdateVisiblePageLoadDeferralTimeout();
+
   // All restored tabs may be loaded.
   UpdateHasRestoredTabsToLoad();
 }
 
 size_t BackgroundTabLoadingPolicy::GetMaxNewTabLoads() const {
-  // Can't load tabs until all tabs have been scored.
-  if (tabs_scored_ < page_nodes_to_load_.size())
+  // Can't load tabs until there are tabs to load and all tabs have been scored.
+  if (page_nodes_to_load_.empty() ||
+      tabs_scored_ < page_nodes_to_load_.size()) {
     return 0U;
+  }
+
+  // Defer starting background tab loads while any visible page is still in
+  // `page_nodes_loading_` (`kLoading` or `kLoadedBusy` prior to CPU/network
+  // quiescence), up to `kMaxVisibleLoadingDeferralTimeout`, so background tab
+  // navigation and renderer creation do not contend with the active foreground
+  // tab during startup/session restore.
+  if (!has_visible_page_load_timed_out_ &&
+      base::FeatureList::IsEnabled(
+          features::kDeferBackgroundTabLoadsWhileVisiblePageLoads) &&
+      HasLoadingVisiblePage()) {
+    return 0U;
+  }
 
   // This takes into account all tabs currently loading across the browser,
   // including ones that BackgroundTabLoadingPolicy isn't explicitly managing.
@@ -638,6 +773,38 @@ size_t BackgroundTabLoadingPolicy::GetMaxNewTabLoads() const {
   return page_nodes_to_load;
 }
 
+bool BackgroundTabLoadingPolicy::HasLoadingVisiblePage() const {
+  for (const auto& [page_node, _] : page_nodes_loading_) {
+    if (page_node->IsVisible()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void BackgroundTabLoadingPolicy::UpdateVisiblePageLoadDeferralTimeout() {
+  if (page_nodes_to_load_.empty() ||
+      !base::FeatureList::IsEnabled(
+          features::kDeferBackgroundTabLoadsWhileVisiblePageLoads) ||
+      !HasLoadingVisiblePage()) {
+    has_visible_page_load_timed_out_ = false;
+    visible_page_load_timeout_timer_.Stop();
+    return;
+  }
+  if (!has_visible_page_load_timed_out_ &&
+      !visible_page_load_timeout_timer_.IsRunning()) {
+    visible_page_load_timeout_timer_.Start(
+        FROM_HERE, kMaxVisibleLoadingDeferralTimeout,
+        base::BindOnce(&BackgroundTabLoadingPolicy::OnVisiblePageLoadTimedOut,
+                       base::Unretained(this)));
+  }
+}
+
+void BackgroundTabLoadingPolicy::OnVisiblePageLoadTimedOut() {
+  has_visible_page_load_timed_out_ = true;
+  MaybeLoadSomeTabs();
+}
+
 void BackgroundTabLoadingPolicy::LoadNextTab() {
   TRACE_EVENT("browser", "BackgroundTabLoadingPolicy::LoadNextTab");
   CHECK(!page_nodes_to_load_.empty(), base::NotFatalUntil::M163);
@@ -646,14 +813,21 @@ void BackgroundTabLoadingPolicy::LoadNextTab() {
   // Find the next PageNode to load.
   while (!page_nodes_to_load_.empty()) {
     const PageNode* page_node = page_nodes_to_load_.front().page_node;
-    if (ShouldLoad(page_nodes_to_load_.front())) {
-      InitiateLoad(page_node);
-      return;
+    switch (ShouldLoad(page_nodes_to_load_.front())) {
+      case LoadDecision::kLoad:
+        InitiateLoad(page_node);
+        return;
+      case LoadDecision::kSkipForMaxTabs:
+        ErasePageNodeToLoadData(page_node, TabLoadOutcome::kSkippedForMaxTabs);
+        break;
+      case LoadDecision::kSkipForFreeMemory:
+        ErasePageNodeToLoadData(page_node,
+                                TabLoadOutcome::kSkippedForFreeMemory);
+        break;
+      case LoadDecision::kSkipForTabAge:
+        ErasePageNodeToLoadData(page_node, TabLoadOutcome::kSkippedForTabAge);
+        break;
     }
-
-    // |page_node| should not be loaded at this time. Remove |page_node| from
-    // the policy.
-    ErasePageNodeToLoadData(page_node);
 
     // No need to call DispatchNotifyAllTabsScoredIfNeeded() following
     // ErasePageNodeToLoadData() - all pages to load were already scored at the
@@ -662,13 +836,15 @@ void BackgroundTabLoadingPolicy::LoadNextTab() {
 }
 
 size_t BackgroundTabLoadingPolicy::GetFreePhysicalMemoryMib() const {
-  if (free_memory_mb_for_testing_ != 0)
-    return free_memory_mb_for_testing_;
+  if (free_memory_mb_for_testing_.has_value()) {
+    return *free_memory_mb_for_testing_;
+  }
   return base::SysInfo::AmountOfAvailablePhysicalMemory().InMiB();
 }
 
 bool BackgroundTabLoadingPolicy::ErasePageNodeToLoadData(
-    const PageNode* page_node) {
+    const PageNode* page_node,
+    TabLoadOutcome outcome) {
   for (auto it = page_nodes_to_load_.begin(); it != page_nodes_to_load_.end();
        ++it) {
     if (it->page_node == page_node) {
@@ -680,10 +856,67 @@ bool BackgroundTabLoadingPolicy::ErasePageNodeToLoadData(
       }
 
       page_nodes_to_load_.erase(it);
+      RecordTabOutcomes(outcome, 1);
       return true;
     }
   }
   return false;
+}
+
+void BackgroundTabLoadingPolicy::RecordTabOutcomes(TabLoadOutcome outcome,
+                                                   size_t count) {
+  restore_tab_counts_.num_tabs_per_outcome[static_cast<size_t>(outcome)] +=
+      count;
+}
+
+void BackgroundTabLoadingPolicy::RecordRestoreTabCountMetrics() {
+  RestoreTabCounts counts = std::exchange(restore_tab_counts_, {});
+  if (counts.num_tabs_scheduled == 0) {
+    return;
+  }
+
+  // Every scheduled tab must have recorded an outcome (see invariant on
+  // `RestoreTabCounts`).
+  const size_t num_tabs_with_outcome =
+      std::accumulate(counts.num_tabs_per_outcome.begin(),
+                      counts.num_tabs_per_outcome.end(), size_t{0});
+  CHECK_EQ(counts.num_tabs_scheduled, num_tabs_with_outcome);
+
+  base::UmaHistogramCounts1000(
+      "SessionRestore.BackgroundTabLoading.TabCount",
+      base::saturated_cast<int>(counts.num_tabs_scheduled));
+
+  // LINT.IfChange(TabLoadOutcomeHistogramNames)
+  auto get_histogram_name = [](TabLoadOutcome outcome) -> std::string_view {
+    switch (outcome) {
+      case TabLoadOutcome::kLoadedByPolicy:
+        return "SessionRestore.BackgroundTabLoading.TabCount.LoadedByPolicy";
+      case TabLoadOutcome::kAlreadyLoading:
+        return "SessionRestore.BackgroundTabLoading.TabCount.AlreadyLoading";
+      case TabLoadOutcome::kLoadedExternally:
+        return "SessionRestore.BackgroundTabLoading.TabCount.LoadedExternally";
+      case TabLoadOutcome::kClosedBeforeLoading:
+        return "SessionRestore.BackgroundTabLoading.TabCount."
+               "ClosedBeforeLoading";
+      case TabLoadOutcome::kSkippedForMaxTabs:
+        return "SessionRestore.BackgroundTabLoading.TabCount.SkippedForMaxTabs";
+      case TabLoadOutcome::kSkippedForFreeMemory:
+        return "SessionRestore.BackgroundTabLoading.TabCount."
+               "SkippedForFreeMemory";
+      case TabLoadOutcome::kSkippedForTabAge:
+        return "SessionRestore.BackgroundTabLoading.TabCount.SkippedForTabAge";
+      case TabLoadOutcome::kStoppedForMemoryPressure:
+        return "SessionRestore.BackgroundTabLoading.TabCount."
+               "StoppedForMemoryPressure";
+    }
+  };
+  // LINT.ThenChange(//chrome/browser/performance_manager/policies/background_tab_loading_policy.h:TabLoadOutcome)
+
+  for (size_t i = 0; i < counts.num_tabs_per_outcome.size(); ++i) {
+    base::UmaHistogramCounts1000(
+        get_histogram_name(static_cast<TabLoadOutcome>(i)),
+        base::saturated_cast<int>(counts.num_tabs_per_outcome[i]));
+  }
 }
 
 BackgroundTabLoadingPolicy::PageNodeToLoadData*
@@ -716,6 +949,7 @@ void BackgroundTabLoadingPolicy::UpdateHasRestoredTabsToLoad() {
   if (HasRestoredTabsToLoad())
     return;
   has_restored_tabs_to_load_ = false;
+  RecordRestoreTabCountMetrics();
   all_restored_tabs_loaded_callback_.Run();
 }
 

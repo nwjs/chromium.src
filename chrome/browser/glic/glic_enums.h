@@ -108,7 +108,10 @@ enum class CannotActReason {
   // the policy. Actuation is disabled because the policy pref default value
   // is disabled.
   kEnterpriseWithoutManagement = 4,
-  kMaxValue = kEnterpriseWithoutManagement,
+  // The profile's Glic provider doesn't support actuation (see
+  // `GlicProviderSpec::IsActuationSupported()`).
+  kProviderUnsupported = 5,
+  kMaxValue = kProviderUnsupported,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/actor/enums.xml:ActorTaskCreateFailedReason)
 
@@ -208,7 +211,8 @@ enum class ClientLoadErrorReason {
   // learn-more-link variants of the panel, which differ only in presentation.
   kDisabledByAdmin = 4,
 
-  // The browser has no network connection.
+  // The browser has no network connection. Covers both the pre-load offline
+  // check and the guest failing to load with net::ERR_INTERNET_DISCONNECTED.
   kOffline = 5,
 
   // The user needs to sign in. Covers both the pre-load auth check and the
@@ -221,11 +225,17 @@ enum class ClientLoadErrorReason {
 
   // Guest failures. The guest contents itself did not come up.
 
-  // The guest navigation committed an error page: a network error, or an HTTP
-  // status of 400 or above.
+  // The guest navigation committed a network error page (other than
+  // net::ERR_INTERNET_DISCONNECTED, which is reported as kOffline). Before
+  // M160, also covered net::ERR_INTERNET_DISCONNECTED and HTTP status codes of
+  // 400 or above.
   kGuestLoadFailed = 8,
 
-  // The guest renderer process crashed or was killed.
+  // The guest renderer process exited with a normal or abnormal exit code not
+  // covered by a more specific kGuestProcess* value below (including foreground
+  // renderer terminations on Android, where waitpid() is unavailable and all
+  // bound child exits report TERMINATION_STATUS_OOM_PROTECTED). Before M160,
+  // also covered all guest process terminations.
   kGuestProcessGone = 9,
 
   // The web client loaded but reported a fatal error.
@@ -236,7 +246,9 @@ enum class ClientLoadErrorReason {
   // In the no-webview world, GlicNoWebviewContentsManager owns the load
   // timeout.
 
-  // The host page or manager gave up waiting for the web client to connect.
+  // The host page or manager gave up waiting for the web client to connect
+  // before a guest navigation started (or when no more specific timeout stage
+  // applies). Before M160, also covered all guest load timeouts.
   kClientLoadTimeout = 11,
 
   // A warmed client never became ready after the panel was shown.
@@ -256,9 +268,62 @@ enum class ClientLoadErrorReason {
   // The configured provider differs from the one latched for the profile.
   kPendingProviderChange = 15,
 
-  kMaxValue = kPendingProviderChange,
+  // More guest failures (see kGuestLoadFailed), reported as kGuestLoadFailed
+  // before M160.
+
+  // The guest navigation committed an HTTP 4xx response.
+  kGuestHttpClientError = 16,
+
+  // The guest navigation committed an HTTP 5xx response.
+  kGuestHttpServerError = 17,
+
+  // More guest process termination causes (see kGuestProcessGone), reported as
+  // kGuestProcessGone before M160.
+
+  // The guest renderer process crashed (e.g. segmentation fault or CHECK
+  // failure).
+  kGuestProcessCrashed = 18,
+
+  // The guest renderer process was killed by a signal or task manager.
+  kGuestProcessKilled = 19,
+
+  // The guest renderer process was terminated due to out-of-memory.
+  kGuestProcessOom = 20,
+
+  // The guest renderer process failed to launch.
+  kGuestProcessLaunchFailed = 21,
+
+  // The guest renderer process was terminated due to a code integrity failure.
+  kGuestProcessIntegrityFailure = 22,
+
+  // More specific client load timeout stages in NoWebview mode (see
+  // kClientLoadTimeout), reported as kClientLoadTimeout before M160 (and in
+  // legacy webview mode).
+
+  // Timed out while a guest primary-main-frame navigation was still in
+  // progress (started, not yet committed or finished).
+  kClientLoadTimeoutNavigationInProgress = 23,
+
+  // Timed out after the most recent guest primary-main-frame navigation
+  // finished without committing (for example HTTP 204, download, or aborted
+  // navigation).
+  kClientLoadTimeoutNavigationNotCommitted = 24,
+
+  // Timed out after a regular API-allowed guest page committed, before its
+  // primary main frame completed onload.
+  kClientLoadTimeoutBeforeOnload = 25,
+
+  // Timed out after a regular API-allowed guest page committed and completed
+  // onload, before creating the web client.
+  kClientLoadTimeoutAfterOnload = 26,
+
+  // The provider was switched for the user since they last used Glic, and the
+  // notice telling them about it is shown instead of the client.
+  kProviderSwitchNotice = 27,
+
+  kMaxValue = kProviderSwitchNotice,
 };
-// LINT.ThenChange(//tools/metrics/structured/sync/structured.xml,//chrome/browser/glic/host/glic_page_handler.cc:ToClientLoadErrorReason,//chrome/browser/glic/service/metrics/glic_instance_metrics.cc:ToStructuredReason,//chrome/browser/glic/service/glic_invoke_handler.cc:ClientLoadErrorReasonToDiagnosticString)
+// LINT.ThenChange(//tools/metrics/structured/sync/structured.xml,//chrome/browser/glic/host/glic_page_handler.cc:ToClientLoadErrorReason,//chrome/browser/glic/service/metrics/glic_structured_metrics_conversions.cc:ToStructuredClientLoadErrorReason,//chrome/browser/glic/service/glic_invoke_handler.cc:ClientLoadErrorReasonToDiagnosticString)
 
 // Why a Glic instance was removed. Invocations still running on the instance
 // fail with the matching GlicInvokeError::kInstanceDestroyed* value.

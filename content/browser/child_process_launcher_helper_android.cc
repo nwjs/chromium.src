@@ -35,6 +35,7 @@
 #include "content/public/browser/site_isolation_policy.h"
 #include "content/public/common/content_descriptors.h"
 #include "content/public/common/content_switches.h"
+#include "gpu/config/gpu_finch_features.h"
 #include "sandbox/policy/features.h"
 #include "sandbox/policy/switches.h"
 
@@ -255,6 +256,11 @@ static bool JNI_ChildProcessLauncherHelperImpl_ServiceGroupImportanceEnabled(
           base::FeatureList::IsEnabled(kServiceGroupImportance));
 }
 
+static bool JNI_ChildProcessLauncherHelperImpl_IsSandboxedGpuProcessEnabled(
+    JNIEnv* env) {
+  return features::IsAndroidSandboxedGpuProcessEnabled();
+}
+
 // static
 bool ChildProcessLauncherHelper::TerminateProcess(const base::Process& process,
                                                   int exit_code) {
@@ -284,6 +290,17 @@ ChildProcessLauncherHelper::GetEffectiveChildBindingState() {
   return static_cast<base::android::ChildBindingState>(
       Java_ChildProcessLauncherHelperImpl_getEffectiveChildBindingState(
           env, java_peer_));
+}
+
+bool ChildProcessLauncherHelper::HasIsolatedUid() const {
+  CHECK(client_task_runner_->RunsTasksInCurrentSequence(),
+        base::NotFatalUntil::M160);
+  if (!java_peer_avaiable_on_client_thread_) {
+    return false;
+  }
+  JNIEnv* env = AttachCurrentThread();
+  CHECK(env, base::NotFatalUntil::M160);
+  return Java_ChildProcessLauncherHelperImpl_hasIsolatedUid(env, java_peer_);
 }
 
 void ChildProcessLauncherHelper::DumpProcessStack() {

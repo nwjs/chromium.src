@@ -6,7 +6,10 @@
 
 /******** Constants ********/
 
-/** Geometric orientation axes. */
+/**
+ * Geometric orientation axes.
+ * @enum {number}
+ */
 const ORIENTATION = checkEnum({
   HORIZ: 0,
   VERT: 1,
@@ -19,11 +22,36 @@ function clip(lo, v, hi) {
   return Math.max(lo, Math.min(v, hi));
 }
 
+/** Aligns a value `v` up to the next multiple of `align`. */
+function alignUp(v, align) {
+  return Math.ceil(v / align) * align;
+}
+
 /**
  * Formats a number like toFixed(), but strips trailing zeros and period.
  */
 function capFixed(v, prec) {
   return v.toFixed(prec).replace(/(?:\.0+|(\.\d*[1-9])0+)$/, '$1');
+}
+
+/******** Algorithm Utilities ********/
+
+/**
+ * Finds the largest position to insert `key` into `sortedArr` so that the
+ * resulting array remains sorted, using binary search.
+ */
+function upperBound(sortedArr, key) {
+  let lo = -1;
+  let hi = sortedArr.length;
+  while (hi - lo > 1) {
+    const mid = (hi + lo) >> 1;
+    if (sortedArr[mid] <= key) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return hi;
 }
 
 /******** Point2D ********/
@@ -149,5 +177,55 @@ class Rectangle {
   get bottom() { return this.rightBottom.y; }
   get width()  { return this.right - this.left; }
   get height() { return this.bottom - this.top; }
+  get area()   { return this.width * this.height; }
+
+  /** @return {boolean} Whether `pt` is within the incl.-excl. bounds. */
+  containsInclExcl(pt) {
+    return this.left <= pt.x && pt.x < this.right &&
+           this.top <= pt.y && pt.y < this.bottom;
+  }
   // clang-format on
+}
+
+/******** SortedSet ********/
+/**
+ * Sorted set of values. Uses a sorted array for O(lg n) queries and O(n)
+ * insertions, removals, and sorted iteration.
+ */
+class SortedSet {
+  constructor() {
+    this._sortedVals = [];
+  }
+
+  has(val) {
+    const pos = upperBound(this._sortedVals, val);
+    return pos > 0 && this._sortedVals[pos - 1] === val;
+  }
+
+  findNext(val) {
+    const pos = upperBound(this._sortedVals, val);
+    return pos < this._sortedVals.length ? this._sortedVals[pos] : null;
+  }
+
+  add(val) {
+    const pos = upperBound(this._sortedVals, val);
+    if (pos === 0 || this._sortedVals[pos - 1] !== val) {
+      this._sortedVals.splice(pos, 0, val);
+    }
+  }
+
+  remove(val) {
+    const pos = upperBound(this._sortedVals, val);
+    if (pos > 0 && this._sortedVals[pos - 1] === val) {
+      this._sortedVals.splice(pos - 1, 1);
+    }
+  }
+
+  clear() {
+    this._sortedVals.length = 0;
+  }
+
+  * visitSorted() {
+    yield* this._sortedVals;
+  }
 }

@@ -44,20 +44,20 @@ class FormCacheQueryUtilTest
     InitAutofillClient();
     autofill_client().set_last_committed_primary_main_frame_url(
         GURL("https://example.test"));
-    CreateAutofillDriver();
-    autofill_driver().SetLocalFrameToken(test::MakeLocalFrameToken());
+    CreateAndActivateAutofillDriver();
   }
 
-  FormStructure* AddForm(const FormDescription& form_description) {
+  FormStructure* AddForm(const FormDescription& form_description,
+                         size_t driver_index = 0) {
+    TestBrowserAutofillManager& manager = autofill_manager(driver_index);
     FormData form = test::GetFormData(form_description);
     auto form_structure = std::make_unique<FormStructure>(form);
     test_api(*form_structure)
         .SetFieldTypes(test::GetServerTypes(form_description));
     test_api(*form_structure).AssignSections();
     FormStructure* added_form = form_structure.get();
-    test_api(autofill_manager())
-        .AddSeenFormStructure(std::move(form_structure));
-    test_api(autofill_manager()).OnFormsParsed({form});
+    test_api(manager).AddSeenFormStructure(std::move(form_structure));
+    test_api(manager).OnFormsParsed({form});
     return added_form;
   }
 
@@ -70,18 +70,22 @@ class FormCacheQueryUtilTest
   }
 
   FormStructure* AddOtpForm(url::Origin otp_origin = url::Origin::Create(
-                                GURL("https://sub.example.test"))) {
-    return AddForm({
-        .fields =
-            {
-                {.server_type = NAME_FIRST},
-                {.server_type = ONE_TIME_CODE,
-                 .host_frame = autofill_driver().GetFrameToken(),
-                 .origin = std::move(otp_origin)},
-            },
-        .host_frame = autofill_driver().GetFrameToken(),
-        .main_frame_origin = main_origin_,
-    });
+                                GURL("https://sub.example.test")),
+                            size_t driver_index = 0) {
+    return AddForm(
+        {
+            .fields =
+                {
+                    {.server_type = NAME_FIRST},
+                    {.server_type = ONE_TIME_CODE,
+                     .host_frame =
+                         autofill_driver(driver_index).GetFrameToken(),
+                     .origin = std::move(otp_origin)},
+                },
+            .host_frame = autofill_driver(driver_index).GetFrameToken(),
+            .main_frame_origin = main_origin_,
+        },
+        driver_index);
   }
 
  protected:
@@ -191,7 +195,10 @@ TEST_F(FormCacheQueryUtilTest, OwningDriverInactiveOrEmbedded) {
               FieldsAre(form, form->field(1)));
   ASSERT_TRUE(AnyOtpFieldContainsTypedInput(autofill_manager()));
 
-  autofill_driver().SetIsActive(false);
+  // This test toggles the sole driver to inactive and pending-deletion states
+  // without creating another primary main frame.
+  autofill_client().GetAutofillDriverFactory().RequirePrimaryMainFrame(false);
+  DeactivateAutofillDriver(autofill_driver());
   EXPECT_FALSE(IsActiveNonEmbeddedDriver(autofill_driver()));
   EXPECT_THAT(FindOtpField(autofill_manager(), form->global_id(), otp_field_id),
               FieldsAre(nullptr, nullptr));
@@ -199,16 +206,8 @@ TEST_F(FormCacheQueryUtilTest, OwningDriverInactiveOrEmbedded) {
               FieldsAre(nullptr, nullptr));
   EXPECT_FALSE(AnyOtpFieldContainsTypedInput(autofill_manager()));
 
-  autofill_driver().SetIsActive(true);
-  autofill_driver().SetIsEmbedded(true);
-  EXPECT_FALSE(IsActiveNonEmbeddedDriver(autofill_driver()));
-  EXPECT_THAT(FindOtpField(autofill_manager(), form->global_id(), otp_field_id),
-              FieldsAre(nullptr, nullptr));
-  EXPECT_THAT(FirstEligibleOtpField(autofill_manager()),
-              FieldsAre(nullptr, nullptr));
-  EXPECT_FALSE(AnyOtpFieldContainsTypedInput(autofill_manager()));
+  ActivateAutofillDriver(autofill_driver());
 
-  autofill_driver().SetIsEmbedded(false);
   const AutofillDriver::LifecycleState initial_state =
       autofill_driver().GetLifecycleState();
   test_api(autofill_driver())
@@ -220,16 +219,29 @@ TEST_F(FormCacheQueryUtilTest, OwningDriverInactiveOrEmbedded) {
               FieldsAre(nullptr, nullptr));
   EXPECT_FALSE(AnyOtpFieldContainsTypedInput(autofill_manager()));
   test_api(autofill_driver()).SetLifecycleState(initial_state);
+
+  // An embedded frame tree exists alongside the primary main frame.
+  CreateAndActivateAutofillDriver({.is_embedded = true});
+  FormStructure* embedded_form =
+      AddOtpForm(url::Origin::Create(GURL("https://sub.example.test")),
+                 /*driver_index=*/1);
+  FieldGlobalId embedded_otp_field_id = embedded_form->field(1)->global_id();
+  embedded_form->field(1)->set_value(u"123");
+  embedded_form->field(1)->AddFieldModifier(FieldModifier::kUser);
+  EXPECT_FALSE(IsActiveNonEmbeddedDriver(autofill_driver(1)));
+  EXPECT_THAT(FindOtpField(autofill_manager(1), embedded_form->global_id(),
+                           embedded_otp_field_id),
+              FieldsAre(nullptr, nullptr));
+  EXPECT_THAT(FirstEligibleOtpField(autofill_manager(1)),
+              FieldsAre(nullptr, nullptr));
+  EXPECT_FALSE(AnyOtpFieldContainsTypedInput(autofill_manager(1)));
 }
 
 // Verifies that flattened cross-frame OTP fields hosted by a child
 // `AutofillDriver` are returned only while that child driver is active,
 // non-embedded, and still alive in `AutofillDriverFactory`.
 TEST_F(FormCacheQueryUtilTest, ChildFrameOtpField_HostDriverState) {
-  CreateAutofillDriver();
-  autofill_driver(1).SetLocalFrameToken(test::MakeLocalFrameToken());
-  ActivateAutofillDriver(autofill_driver(0));
-  ActivateAutofillDriver(autofill_driver(1));
+  CreateAndActivateAutofillDriver({.parent = &autofill_driver(0)});
 
   FormStructure* form = AddForm({
       .fields =
@@ -255,17 +267,17 @@ TEST_F(FormCacheQueryUtilTest, ChildFrameOtpField_HostDriverState) {
   // Deactivating the child frame suppresses lookup, eligibility, and
   // typed-input detection for fields hosted in that child frame.
   DeactivateAutofillDriver(autofill_driver(1));
-  autofill_driver(1).SetIsActive(false);
   EXPECT_THAT(FindOtpField(autofill_manager(), form->global_id(), otp_field_id),
               FieldsAre(nullptr, nullptr));
   EXPECT_THAT(FirstEligibleOtpField(autofill_manager()),
               FieldsAre(nullptr, nullptr));
   EXPECT_FALSE(AnyOtpFieldContainsTypedInput(autofill_manager()));
 
-  // Marking the reactivated child frame as embedded also suppresses it.
-  ActivateAutofillDriver(autofill_driver(1));
-  autofill_driver(1).SetIsActive(true);
+  // Marking the reactivated driver as an embedded frame tree root also
+  // suppresses it.
+  autofill_driver(1).SetParent(nullptr);
   autofill_driver(1).SetIsEmbedded(true);
+  ActivateAutofillDriver(autofill_driver(1));
   EXPECT_THAT(FindOtpField(autofill_manager(), form->global_id(), otp_field_id),
               FieldsAre(nullptr, nullptr));
   EXPECT_THAT(FirstEligibleOtpField(autofill_manager()),
@@ -275,7 +287,10 @@ TEST_F(FormCacheQueryUtilTest, ChildFrameOtpField_HostDriverState) {
   // Restoring active, non-embedded state makes the child-frame field eligible
   // again until the child driver transitions to `kPendingDeletion` and is
   // removed from `AutofillDriverFactory`.
+  DeactivateAutofillDriver(autofill_driver(1));
   autofill_driver(1).SetIsEmbedded(false);
+  autofill_driver(1).SetParent(&autofill_driver(0));
+  ActivateAutofillDriver(autofill_driver(1));
   EXPECT_THAT(FindOtpField(autofill_manager(), form->global_id(), otp_field_id),
               FieldsAre(form, form->field(1)));
   DeleteAutofillDriver(autofill_driver(1));

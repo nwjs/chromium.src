@@ -119,7 +119,6 @@ android_library("java") {
     "java/src/org/chromium/chrome/browser/bookmarks/ImprovedBookmarkSaveFlowView.java",
     "java/src/org/chromium/chrome/browser/bookmarks/ImprovedBookmarkSaveFlowViewBinder.java",
     "java/src/org/chromium/chrome/browser/bookmarks/PendingRunnable.java",
-    "java/src/org/chromium/chrome/browser/bookmarks/PowerBookmarkMetrics.java",
     "java/src/org/chromium/chrome/browser/bookmarks/PowerBookmarkUtils.java",
     "java/src/org/chromium/chrome/browser/bookmarks/ReadingListSectionHeader.java",
     "java/src/org/chromium/chrome/browser/bookmarks/ScopedBookmarkModelObservation.java",
@@ -160,6 +159,7 @@ android_library("java") {
     "//base:lifetime_java",
     "//base:supplier_java",
     "//base:tasks_java",
+    "//base:tristate_java",
     "//cc:cc_java",
     "//chrome/android:chrome_app_java_resources",
     "//chrome/android/features/tab_ui:java_strings_grd",
@@ -194,6 +194,7 @@ android_library("java") {
     "//chrome/browser/ui/android/toolbar:adaptive_features_java",
     "//chrome/browser/ui/android/toolbar:java",
     "//chrome/browser/ui/android/toolbar:optional_button_java",
+    "//chrome/browser/ui/browser_window/public/android:browser_window_interface_java",
     "//chrome/browser/ui/browser_window/public/android:java",
     "//chrome/browser/ui/messages/android:java",
     "//chrome/browser/ui/side_ui/public:java",
@@ -223,6 +224,7 @@ android_library("java") {
     "//components/user_prefs/android:java",
     "//content/public/android:content_full_java",
     "//mojo/public/java:bindings_java",
+    "//net/android:net_java",
     "//third_party/android_deps:com_google_code_findbugs_jsr305_java",
     "//third_party/android_deps:guava_android_java",
     "//third_party/android_deps:material_design_java",
@@ -239,6 +241,7 @@ android_library("java") {
     "//ui/accessibility:keyboard_focus_java",
     "//ui/android:ui_java",
     "//ui/edge_to_edge:java",
+    "//ui/events/mojom:mojom_java",
     "//url:url_java",
   ]
   srcjar_deps = [
@@ -306,6 +309,7 @@ robolectric_library("junit") {
     "junit/src/org/chromium/chrome/browser/bookmarks/bar/BookmarkBarButtonTest.java",
     "junit/src/org/chromium/chrome/browser/bookmarks/bar/BookmarkBarContextMenuMediatorTest.java",
     "junit/src/org/chromium/chrome/browser/bookmarks/bar/BookmarkBarContextMenuMetricsTest.java",
+    "junit/src/org/chromium/chrome/browser/bookmarks/bar/BookmarkBarControllerFeatureTest.java",
     "junit/src/org/chromium/chrome/browser/bookmarks/bar/BookmarkBarCoordinatorTest.java",
     "junit/src/org/chromium/chrome/browser/bookmarks/bar/BookmarkBarIphControllerTest.java",
     "junit/src/org/chromium/chrome/browser/bookmarks/bar/BookmarkBarItemsLayoutManagerTest.java",
@@ -324,11 +328,14 @@ robolectric_library("junit") {
     "//chrome/browser/hub:pane_base_java",
     "//chrome/browser/ui/android/signin:java",
     "//chrome/browser/ui/android/toolbar:optional_button_java",
+    "//chrome/browser/ui/browser_window/public/android:browser_window_interface_java",
+    "//chrome/browser/ui/browser_window/public/android:java",
     "//components/browser_ui/device_lock/android:java",
     "//components/browser_ui/widget/android:java",
     "//third_party/androidx:androidx_recyclerview_recyclerview_java",
     "//third_party/jni_zero:jni_zero_java",
     "//ui/android:ui_java_test_support",
+    "//ui/events/mojom:mojom_java",
   ]
 }
 

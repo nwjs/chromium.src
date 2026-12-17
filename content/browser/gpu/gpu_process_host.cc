@@ -41,6 +41,7 @@
 #include "components/viz/host/persistent_cache_sandboxed_file_factory.h"
 #include "components/vrp_flags/buildflags.h"
 #include "content/browser/browser_child_process_host_impl.h"
+#include "content/browser/browser_main_loop.h"
 #include "content/browser/child_process_host_impl.h"
 #include "content/browser/child_process_launcher.h"
 #include "content/browser/compositor/image_transport_factory.h"
@@ -70,6 +71,7 @@
 #include "content/public/common/result_codes.h"
 #include "content/public/common/zygote/zygote_buildflags.h"
 #include "gpu/command_buffer/service/gpu_switches.h"
+#include "gpu/command_buffer/service/gpu_task_priority.h"
 #include "gpu/config/gpu_driver_bug_list.h"
 #include "gpu/config/gpu_driver_bug_workaround_type.h"
 #include "gpu/config/gpu_finch_features.h"
@@ -135,7 +137,7 @@
 #endif
 
 #if BUILDFLAG(ENABLE_VRP_FLAGS)
-#include "components/vrp_flags/vrp_flags.h"  // nogncheck
+#include "components/vrp_flags/vrp_flags.h"
 #endif
 
 namespace content {
@@ -971,6 +973,8 @@ bool GpuProcessHost::Init() {
     options.message_pump_type = base::MessagePumpType::UI;
 #endif
     options.thread_type = base::ThreadType::kPresentation;
+    options.sequence_manager_settings =
+        gpu::CreateGpuSequenceManagerSettings(options.message_pump_type);
     in_process_gpu_thread_->StartWithOptions(std::move(options));
   } else if (!LaunchGpuProcess()) {
     return false;
@@ -986,7 +990,8 @@ bool GpuProcessHost::Init() {
   params.product = GetContentClient()->browser()->GetProduct();
   params.deadline_to_synchronize_surfaces =
       switches::GetDeadlineToSynchronizeSurfaces();
-  params.main_thread_task_runner = GetUIThreadTaskRunner({});
+  params.main_thread_task_runner =
+      BrowserMainLoop::GetInstance()->GetResizeTaskRunner();
   params.info_collection_gpu_process =
       kind_ == GPU_PROCESS_KIND_INFO_COLLECTION;
   params.gpu_service_running_in_process = in_process_;
@@ -1017,6 +1022,10 @@ void GpuProcessHost::OnProcessLaunched() {
     process_id_ = process_->GetProcess().Pid();
     CHECK_NE(base::kNullProcessId, process_id_, base::NotFatalUntil::M159);
     gpu_host_->SetProcessId(process_id_);
+
+#if BUILDFLAG(IS_ANDROID)
+    is_gpu_uid_isolated_ = process_->HasIsolatedUid();
+#endif
 
 #if BUILDFLAG(IS_MAC)
     if (base::FeatureList::IsEnabled(features::kAdjustGpuProcessPriority)) {
@@ -1067,7 +1076,20 @@ void GpuProcessHost::DidInitialize(
     // listeners.
     gpu_data_manager->UpdateGpuFeatureInfo(gpu_feature_info,
                                            gpu_feature_info_for_hardware_gpu);
+#if BUILDFLAG(IS_ANDROID)
+    const bool android_isolated = IsAndroidIsolated();
+    gpu::GPUInfo resolved_gpu_info = gpu_info;
+    resolved_gpu_info.android_isolated = android_isolated;
+    std::optional<gpu::GPUInfo> resolved_hardware_gpu_info =
+        gpu_info_for_hardware_gpu;
+    if (resolved_hardware_gpu_info.has_value()) {
+      resolved_hardware_gpu_info->android_isolated = android_isolated;
+    }
+    gpu_data_manager->UpdateGpuInfo(resolved_gpu_info,
+                                    resolved_hardware_gpu_info);
+#else
     gpu_data_manager->UpdateGpuInfo(gpu_info, gpu_info_for_hardware_gpu);
+#endif
     gpu_data_manager->UpdateGpuExtraInfo(gpu_extra_info);
     // The GPU process might change the actual GpuMode after initialization.
     mode_ = gpu_data_manager->GetGpuMode();
@@ -1111,7 +1133,14 @@ void GpuProcessHost::MaybeShutdownGpuProcess() {
 }
 
 void GpuProcessHost::DidUpdateGPUInfo(const gpu::GPUInfo& gpu_info) {
+#if BUILDFLAG(IS_ANDROID)
+  gpu::GPUInfo resolved_gpu_info = gpu_info;
+  resolved_gpu_info.android_isolated = IsAndroidIsolated();
+  GpuDataManagerImpl::GetInstance()->UpdateGpuInfo(resolved_gpu_info,
+                                                   std::nullopt);
+#else
   GpuDataManagerImpl::GetInstance()->UpdateGpuInfo(gpu_info, std::nullopt);
+#endif
 }
 
 #if BUILDFLAG(IS_WIN)
@@ -1132,8 +1161,10 @@ std::string GpuProcessHost::GetIsolationKey(
     // Return an empty isolation key if the frame host is gone. This could
     // happen if the frame is destroyed (or being destroyed) in between when we
     // are trying to get the isolation key.
+    // TODO(crbug.com/379869738): Remove FromUnsafeValue().
     RenderFrameHostImpl* frame_host = RenderFrameHostImpl::FromDocumentToken(
-        process_id, token.GetAs<blink::DocumentToken>());
+        ChildProcessId::FromUnsafeValue(process_id),
+        token.GetAs<blink::DocumentToken>());
     if (!frame_host) {
       return "";
     }
@@ -1301,6 +1332,18 @@ void GpuProcessHost::DumpProcessStack() {
 void GpuProcessHost::RunServiceImpl(mojo::GenericPendingReceiver receiver) {
   process_->child_process()->BindServiceInterface(std::move(receiver));
 }
+
+#if BUILDFLAG(IS_ANDROID)
+bool GpuProcessHost::IsAndroidIsolated() {
+  if (in_process_) {
+    return false;
+  }
+  if (!is_gpu_uid_isolated_ && process_) {
+    is_gpu_uid_isolated_ = process_->HasIsolatedUid();
+  }
+  return is_gpu_uid_isolated_;
+}
+#endif
 
 bool GpuProcessHost::LaunchGpuProcess() {
   const base::CommandLine& browser_command_line =

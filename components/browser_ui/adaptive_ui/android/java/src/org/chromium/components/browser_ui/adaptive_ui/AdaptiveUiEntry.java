@@ -5,33 +5,40 @@
 package org.chromium.components.browser_ui.adaptive_ui;
 
 import org.chromium.build.annotations.NullMarked;
-import org.chromium.build.annotations.Nullable;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
 import org.chromium.ui.modelutil.PropertyModel;
 
-/** Model representing an entry in the adaptive UI system. */
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+
+/**
+ * An entry in the adaptive UI system: a {@link PropertyModel} (built with {@link
+ * AdaptiveUiProperties#ALL_KEYS}) plus where it may be shown. The model holds what the entry shows,
+ * its callbacks and its container-specific options; this class holds the scope and the allowed
+ * containers, which {@link AdaptiveUiController} reads to pick the container.
+ */
 @NullMarked
 public class AdaptiveUiEntry {
     private final @AdaptiveUiScope int mScope;
-    private final @AdaptiveUiContainer int mAllowedContainers;
+    private final Set<@AdaptiveUiContainer Integer> mAllowedContainers;
     private final PropertyModel mPropertyModel;
-    private final @Nullable AdaptiveUiObserver mObserver;
 
     private AdaptiveUiEntry(
             @AdaptiveUiScope int scope,
-            @AdaptiveUiContainer int allowedContainers,
-            PropertyModel propertyModel,
-            @Nullable AdaptiveUiObserver observer) {
+            Set<@AdaptiveUiContainer Integer> allowedContainers,
+            PropertyModel propertyModel) {
         mScope = scope;
         mAllowedContainers = allowedContainers;
         mPropertyModel = propertyModel;
-        mObserver = observer;
     }
 
     public @AdaptiveUiScope int getScope() {
         return mScope;
     }
 
-    public @AdaptiveUiContainer int getAllowedContainers() {
+    /** Returns the containers this entry may be shown in; never empty. */
+    public Set<@AdaptiveUiContainer Integer> getAllowedContainers() {
         return mAllowedContainers;
     }
 
@@ -42,26 +49,28 @@ public class AdaptiveUiEntry {
         return mPropertyModel;
     }
 
-    /** Returns the observer set via {@link Builder#setObserver}, or null if none was set. */
-    public @Nullable AdaptiveUiObserver getObserver() {
-        return mObserver;
-    }
-
     /** Builder for {@link AdaptiveUiEntry}. */
     public static class Builder {
         private final PropertyModel mPropertyModel;
-        private @AdaptiveUiContainer int mAllowedContainers;
+        private final Set<@AdaptiveUiContainer Integer> mAllowedContainers = new HashSet<>();
         private @AdaptiveUiScope int mScope = AdaptiveUiScope.TRANSIENT;
-        private @Nullable AdaptiveUiObserver mObserver;
 
         /**
          * Creates a builder for an {@link AdaptiveUiEntry}.
          *
          * @param propertyModel The shared {@link PropertyModel} (built with {@link
-         *     AdaptiveUiProperties#ALL_KEYS}) describing the entry's header, body, and action
-         *     buttons.
+         *     AdaptiveUiProperties#ALL_KEYS}) describing the entry's header, body, action buttons,
+         *     lifecycle callbacks and container-specific options.
+         * @throws IllegalArgumentException if {@link AdaptiveUiProperties#SHEET_INITIAL_STATE} is
+         *     set to an unsupported state.
          */
         public Builder(PropertyModel propertyModel) {
+            @SheetState
+            int initialState = propertyModel.get(AdaptiveUiProperties.SHEET_INITIAL_STATE);
+            if (initialState != SheetState.FULL && initialState != SheetState.HALF) {
+                throw new IllegalArgumentException(
+                        "Unsupported initial sheet state: " + initialState);
+            }
             mPropertyModel = propertyModel;
         }
 
@@ -71,17 +80,7 @@ public class AdaptiveUiEntry {
         }
 
         public Builder addAllowedContainer(@AdaptiveUiContainer int container) {
-            mAllowedContainers |= container;
-            return this;
-        }
-
-        /**
-         * Sets the observer that receives this entry's lifecycle callbacks.
-         *
-         * @param observer The observer to notify.
-         */
-        public Builder setObserver(AdaptiveUiObserver observer) {
-            mObserver = observer;
+            mAllowedContainers.add(container);
             return this;
         }
 
@@ -91,11 +90,14 @@ public class AdaptiveUiEntry {
          * @throws IllegalStateException if no allowed container was set.
          */
         public AdaptiveUiEntry build() {
-            if (mAllowedContainers == 0) {
+            if (mAllowedContainers.isEmpty()) {
                 throw new IllegalStateException(
                         "At least one allowed container must be specified.");
             }
-            return new AdaptiveUiEntry(mScope, mAllowedContainers, mPropertyModel, mObserver);
+            return new AdaptiveUiEntry(
+                    mScope,
+                    Collections.unmodifiableSet(new HashSet<>(mAllowedContainers)),
+                    mPropertyModel);
         }
     }
 }

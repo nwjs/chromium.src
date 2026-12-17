@@ -6,6 +6,7 @@
 #define BASE_TYPES_EXPECTED_MACROS_H_
 
 #include <concepts>
+#include <cstddef>
 #include <functional>
 #include <optional>
 #include <string_view>
@@ -14,11 +15,8 @@
 
 #include "base/compiler_specific.h"
 #include "base/macros/concat.h"
-#include "base/macros/if.h"
-#include "base/macros/is_empty.h"
 #include "base/macros/remove_parens.h"
 #include "base/macros/uniquify.h"
-#include "base/memory/raw_ptr_exclusion.h"
 #include "base/types/expected.h"
 #include "base/types/is_instantiation.h"
 
@@ -28,23 +26,44 @@
 // For the `expected<T, E>` case:
 //   If the result is an error, causes the calling function to return. If no
 //   additional arguments are given, the function return value is the `E`
-//   returned by `rexpr`. Otherwise, the additional arguments are treated as an
-//   invocable that expects an E as its last argument and returns some type
-//   (including `void`) convertible to the function's return type; that is, the
-//   function returns the result of `std::invoke(..., E)` on the additional
-//   arguments.
+//   returned by `rexpr`. Otherwise, the additional arguments are one of:
+//   * An invocable that expects an E as its last argument and returns some type
+//     (including `void`) convertible to the function's return type; that is,
+//     the function returns the result of `std::invoke(..., E)` on the
+//     additional arguments.
+//   * A single value that is not invocable with an E; the function returns that
+//     value as `return value;` would. It is only evaluated if the result is an
+//     error.
 //
-//   This works with move-only types and can be used in functions that return
-//   either an `E` directly or a `base::expected<U, E>`, without needing to
-//   explicitly wrap the return in `base::unexpected`.
+//   This works with move-only types. Unless a plain value is given, it can be
+//   used in functions that return either an `E` directly or a
+//   `base::expected<U, E>`, without needing to explicitly wrap the return in
+//   `base::unexpected`. A plain value has to be a `base::unexpected` itself to
+//   return an error from such a function.
 //
 // For the `std::optional<T>` case:
 //   If the result is `std::nullopt`, causes the calling function to return. If
 //   no additional arguments are given, the function return value is the return
 //   value of `rexpr` (i.e. `std::nullopt`). Otherwise, the additional arguments
-//   are treated as an invocable that returns some type (including `void`)
-//   convertible to the function's return type; that is, the function returns
-//   the result of `std::invoke(...)` on the additional arguments.
+//   are one of:
+//   * An invocable that returns some type (including `void`) convertible to the
+//     function's return type; that is, the function returns the result of
+//     `std::invoke(...)` on the additional arguments.
+//   * A single value that is not invocable; the function returns that value as
+//     `return value;` would. It is only evaluated if the result is
+//     `std::nullopt`.
+//
+// In both cases:
+// * Function pointers, member pointers and objects with a single, non-template
+//   call operator (e.g. lambdas that are not generic) are never treated as a
+//   value.
+// * A value that an invocable returns is moved into the function's return
+//   value, so it has to be of a movable type. In a function that returns a
+//   `base::expected`, a reference that an invocable returns initializes the
+//   error directly, so an error type that is a view refers to the original
+//   object.
+// * It is a compile error if the additional arguments are neither invocable
+//   nor a single value.
 //
 // # Interface
 //
@@ -77,8 +96,7 @@
 //
 // Returning a different kind of error:
 // ```
-//   RETURN_IF_ERROR(TryProcessing(query),
-//                   [](auto) { return SomeErrorCode::kFail); });
+//   RETURN_IF_ERROR(TryProcessing(query), SomeErrorCode::kFail);
 // ```
 //
 // Returning void:
@@ -87,14 +105,23 @@
 // ```
 // ```
 //   RETURN_IF_ERROR(TryProcessing(query),
-//                   [](auto) { LOG(WARNING) << "Uh oh"; }());
+//                   [](auto) { LOG(WARNING) << "Uh oh"; });
 // ```
 //
 // Automatic conversion to `base::expected<U, E>`:
 // ```
 //   base::expected<int, SomeErrorCode> Foo() {
 //     RETURN_IF_ERROR(TryProcessing(query),
-//                     [](auto) { return SomeErrorCode::kFail); });
+//                     [](auto) { return SomeErrorCode::kFail; });
+//     return 17;
+//   }
+// ```
+//
+// Returning an error as a plain value from such a function:
+// ```
+//   base::expected<int, SomeErrorCode> Foo() {
+//     RETURN_IF_ERROR(TryProcessing(query),
+//                     base::unexpected(SomeErrorCode::kFail));
 //     return 17;
 //   }
 // ```
@@ -122,8 +149,7 @@
 //
 // Returning some kind of error:
 // ```
-//   RETURN_IF_ERROR(TryProcessing(query),
-//                   [] { return SomeErrorCode::kFail); });
+//   RETURN_IF_ERROR(TryProcessing(query), SomeErrorCode::kFail);
 // ```
 //
 // Returning void:
@@ -131,7 +157,7 @@
 //   RETURN_IF_ERROR(TryProcessing(query), [] {});
 // ```
 // ```
-//   RETURN_IF_ERROR(TryProcessing(query), [] { LOG(WARNING) << "Uh oh"; }());
+//   RETURN_IF_ERROR(TryProcessing(query), [] { LOG(WARNING) << "Uh oh"; });
 // ```
 #define RETURN_IF_ERROR(rexpr, ...)                                        \
   BASE_INTERNAL_EXPECTED_PASS_ARGS(BASE_INTERNAL_EXPECTED_RETURN_IF_ERROR, \
@@ -206,7 +232,12 @@
 // Returning a different kind of error:
 // ```
 //   ASSIGN_OR_RETURN(ValueType value, MaybeGetValue(query),
-//                    [](auto) { return SomeErrorCode::kFail); });
+//                    SomeErrorCode::kFail);
+// ```
+//
+// Returning `nullptr` from a function that returns a (smart) pointer:
+// ```
+//   ASSIGN_OR_RETURN(ValueType value, MaybeGetValue(query), nullptr);
 // ```
 //
 // Returning void:
@@ -215,14 +246,23 @@
 // ```
 // ```
 //   ASSIGN_OR_RETURN(ValueType value, MaybeGetValue(query),
-//                    [](auto) { LOG(WARNING) << "Uh oh"; }());
+//                    [](auto) { LOG(WARNING) << "Uh oh"; });
 // ```
 //
 // Automatic conversion to `base::expected<U, E>`:
 // ```
 //   base::expected<int, SomeErrorCode> Foo() {
 //     ASSIGN_OR_RETURN(ValueType value, MaybeGetValue(query),
-//                      [](auto) { return SomeErrorCode::kFail); });
+//                      [](auto) { return SomeErrorCode::kFail; });
+//     return 17;
+//   }
+// ```
+//
+// Returning an error as a plain value from such a function:
+// ```
+//   base::expected<int, SomeErrorCode> Foo() {
+//     ASSIGN_OR_RETURN(ValueType value, MaybeGetValue(query),
+//                      base::unexpected(SomeErrorCode::kFail));
 //     return 17;
 //   }
 // ```
@@ -243,7 +283,7 @@
 // Returning some kind of error:
 // ```
 //   ASSIGN_OR_RETURN(ValueType value, MaybeGetValue(query),
-//                    [] { return SomeErrorCode::kFail); });
+//                    SomeErrorCode::kFail);
 // ```
 //
 // Returning void:
@@ -252,43 +292,44 @@
 // ```
 // ```
 //   ASSIGN_OR_RETURN(ValueType value, MaybeGetValue(query),
-//                    [] { LOG(WARNING) << "Uh oh"; }());
+//                    [] { LOG(WARNING) << "Uh oh"; });
 // ```
 #define ASSIGN_OR_RETURN(lhs, rexpr, ...)                                      \
   BASE_INTERNAL_EXPECTED_PASS_ARGS(BASE_INTERNAL_EXPECTED_ASSIGN_OR_RETURN,    \
                                    lhs, BASE_UNIQUIFY(_expected_value), rexpr, \
                                    __VA_ARGS__)
 
-namespace base::internal {
+namespace base::internal_expected_macros {
 
 // =================================================================
 // == Implementation details, do not rely on anything below here. ==
 // =================================================================
 
+// Whether `T` is something callers pass to the macros as a handler: a function
+// pointer, a member pointer, or an object with a single, non-template call
+// operator, such as a lambda that is not generic. These are never a value to
+// return. Otherwise a handler that can't be invoked with the error would
+// convert to `true` in a function that returns `bool`.
+template <typename T>
+concept IsHandler = std::is_member_pointer_v<T> ||
+                    std::is_function_v<std::remove_pointer_t<T>> ||
+                    requires { &T::operator(); };
+
 // Helper object to allow returning some `E` from a method either directly or in
-// the error of an `expected<T, E>`. Supports move-only `E`, as well as `void`.
-//
-// In order to support `void` return types, `UnexpectedDeducer` is not
-// constructed directly with an `E`, but with a lambda that returns `E`; and
-// callers must return `Ret()` rather than returning the deducer itself. Using
-// both these indirections allows consistent invocation from macros.
-template <typename Lambda,
-          typename Arg,
-          typename E = std::invoke_result_t<Lambda&&, Arg&&>>
-class UnexpectedDeducer {
- public:
-  constexpr UnexpectedDeducer(Lambda&& lambda, Arg&& arg) noexcept
-      : lambda_(std::move(lambda)), arg_(std::move(arg)) {}
+// the error of an `expected<T, E>`. `E` is a reference when `ErrorReturn()` has
+// a reference to the error:
+// * An rvalue reference to the error of the failed result. This saves a move.
+// * What a handler returned by reference. A copy of that object would be
+//   destroyed with this object, and an `expected<T, Err>` whose `Err` is a view
+//   would dangle.
+// Otherwise `E` is `std::nullopt_t` or the type of what a handler returned by
+// value. This is an aggregate so that `error` is then initialized directly from
+// the handler's result, without a move.
+template <typename E>
+struct UnexpectedDeducer {
+  using DecayedE = std::decay_t<E>;
 
-  constexpr decltype(auto) Ret() && noexcept {
-    if constexpr (std::is_void_v<E>) {
-      std::move(lambda_)(std::move(arg_));
-    } else {
-      return std::move(*this);
-    }
-  }
-
-  // Allow implicit conversion from `Ret()` to types that can be converted from
+  // Allow implicit conversion to types that can be converted from
   // `unexpected<E>`, e.g. `base::expected<T, Err>` with arbitrary `T` and
   // compatible `Err`.
   template <typename T, typename Err>
@@ -296,7 +337,7 @@ class UnexpectedDeducer {
   constexpr operator expected<T, Err>() && noexcept
     requires(std::convertible_to<E, Err>)
   {
-    return expected<T, Err>(unexpect, std::move(lambda_)(std::move(arg_)));
+    return expected<T, Err>(unexpect, std::forward<E>(error));
   }
 
   // Allow implicit conversion from `std::nullopt` to compatible types, e.g.
@@ -304,9 +345,10 @@ class UnexpectedDeducer {
   template <typename T>
   // NOLINTNEXTLINE(google-explicit-constructor)
   constexpr operator T() && noexcept
-    requires(std::convertible_to<E, T> && std::same_as<E, std::nullopt_t>)
+    requires(std::convertible_to<E, T> &&
+             std::same_as<DecayedE, std::nullopt_t>)
   {
-    return std::move(lambda_)(std::move(arg_));
+    return std::forward<E>(error);
   }
 
   // Allow implicit conversion from `nullptr` to compatible types, e.g. `T*` or
@@ -314,17 +356,14 @@ class UnexpectedDeducer {
   template <typename T>
   // NOLINTNEXTLINE(google-explicit-constructor)
   constexpr operator T() && noexcept
-    requires(std::convertible_to<E, T> && std::same_as<E, std::nullptr_t>)
+    requires(std::convertible_to<E, T> &&
+             std::same_as<DecayedE, std::nullptr_t>)
   {
-    return std::move(lambda_)(std::move(arg_));
+    return std::forward<E>(error);
   }
 
   // NOLINTNEXTLINE(google-explicit-constructor)
-  constexpr operator E() && noexcept
-    requires(!std::is_void_v<E>)
-  {
-    return std::move(lambda_)(std::move(arg_));
-  }
+  constexpr operator DecayedE() && noexcept { return std::forward<E>(error); }
 
   // Disallow implicit conversion to `std::optional<T>`. Either `E` is already
   // a type that can convert to this and this is unnecessary due to the
@@ -338,74 +377,107 @@ class UnexpectedDeducer {
   template <typename T>
   // NOLINTNEXTLINE(google-explicit-constructor)
   constexpr operator std::optional<T>() && noexcept
-    requires(!std::is_void_v<E> && !std::convertible_to<E, std::optional<T>>)
+    requires(!std::same_as<DecayedE, std::optional<T>> &&
+             !std::convertible_to<E, std::optional<T>>)
   = delete;  // Use an adapter that returns this type.
 
- private:
-  // RAW_PTR_EXCLUSION: Not intended to handle &&-qualified members.
-  // `UnexpectedDeducer` is a short-lived temporary and tries to minimize
-  // copying and other overhead; using raw_ptr/ref goes against this design
-  // without adding meaningful safety.
-  RAW_PTR_EXCLUSION Lambda&& lambda_;
-  RAW_PTR_EXCLUSION Arg&& arg_;
+  E error;
 };
 
-// Deduce the type of the lambda automatically so callers don't need to spell
-// things twice (or use temps) and use decltype.
-template <typename Lambda, typename Arg>
-UnexpectedDeducer(Lambda, Arg) -> UnexpectedDeducer<Lambda, Arg>;
+// Computes what the macros return for the failed `result`. The handler
+// overloads spell out `std::invocable` although `std::invoke_result_t` implies
+// it, so that the compiler says why a handler can't be invoked.
 
-// Workaround for https://github.com/llvm/llvm-project/issues/58872: Indirect
-// through an extra layer so if the compiler attempts to instantiate both arms
-// of the constexpr if in `BASE_INTERNAL_EXPECTED_BODY`, it will succeed.
-// TODO(https://github.com/llvm/llvm-project/issues/58872): Remove this struct
-// and the constructions of it below, and let them invoke `__VA_ARGS__`
-// directly.
-struct Trampoline {
-  template <typename... Args>
-  constexpr auto operator()(Args&&... args) const noexcept {
-    // Should always succeed if this is actually reached at runtime.
-    if constexpr (std::is_invocable_v<Args&&...>) {
-      return std::invoke(std::forward<Args>(args)...);
-    }
-  }
-};
+// No additional arguments: propagate the error or `std::nullopt`.
+template <typename T, typename E>
+constexpr auto ErrorReturn(expected<T, E>&& result LIFETIME_BOUND) noexcept {
+  return UnexpectedDeducer<E&&>{std::move(result).error()};
+}
 
-}  // namespace base::internal
+template <typename T>
+constexpr auto ErrorReturn(std::optional<T>&&) noexcept {
+  return UnexpectedDeducer<std::nullopt_t>{std::nullopt};
+}
+
+// `void`-returning handler: invoke it and return `void`.
+template <typename T, typename E, typename Fn, typename... Args>
+  requires std::invocable<Fn&&, Args&&..., E> &&
+           std::is_void_v<std::invoke_result_t<Fn&&, Args&&..., E>>
+constexpr void ErrorReturn(expected<T, E>&& result,
+                           Fn&& fn,
+                           Args&&... args) noexcept {
+  std::invoke(std::forward<Fn>(fn), std::forward<Args>(args)...,
+              std::move(result).error());
+}
+
+template <typename T, typename Fn, typename... Args>
+  requires std::invocable<Fn&&, Args&&...> &&
+           std::is_void_v<std::invoke_result_t<Fn&&, Args&&...>>
+constexpr void ErrorReturn(std::optional<T>&&,
+                           Fn&& fn,
+                           Args&&... args) noexcept {
+  std::invoke(std::forward<Fn>(fn), std::forward<Args>(args)...);
+}
+
+// Value-returning handler: invoke it and wrap the result in
+// `UnexpectedDeducer` for implicit error conversion. A returned reference stays
+// a reference.
+template <typename T, typename E, typename Fn, typename... Args>
+  requires std::invocable<Fn&&, Args&&..., E> &&
+           (!std::is_void_v<std::invoke_result_t<Fn &&, Args && ..., E>>)
+constexpr auto ErrorReturn(expected<T, E>&& result,
+                           Fn&& fn,
+                           Args&&... args) noexcept {
+  return UnexpectedDeducer<
+      std::remove_cv_t<std::invoke_result_t<Fn&&, Args&&..., E>>>{
+      std::invoke(std::forward<Fn>(fn), std::forward<Args>(args)...,
+                  std::move(result).error())};
+}
+
+template <typename T, typename Fn, typename... Args>
+  requires std::invocable<Fn&&, Args&&...> &&
+           (!std::is_void_v<std::invoke_result_t<Fn &&, Args && ...>>)
+constexpr auto ErrorReturn(std::optional<T>&&,
+                           Fn&& fn,
+                           Args&&... args) noexcept {
+  return UnexpectedDeducer<
+      std::remove_cv_t<std::invoke_result_t<Fn&&, Args&&...>>>{
+      std::invoke(std::forward<Fn>(fn), std::forward<Args>(args)...)};
+}
+
+// Single non-handler value: forward it so it converts as `return v;` would.
+// Returning a copy instead would dangle in functions that return a reference or
+// a view.
+template <typename T, typename E, typename Arg>
+  requires(!std::invocable<Arg &&, E> && !IsHandler<std::decay_t<Arg>>)
+constexpr Arg&& ErrorReturn(expected<T, E>&&,
+                            Arg&& arg LIFETIME_BOUND) noexcept {
+  return std::forward<Arg>(arg);
+}
+
+template <typename T, typename Arg>
+  requires(!std::invocable<Arg &&> && !IsHandler<std::decay_t<Arg>>)
+constexpr Arg&& ErrorReturn(std::optional<T>&&,
+                            Arg&& arg LIFETIME_BOUND) noexcept {
+  return std::forward<Arg>(arg);
+}
+
+}  // namespace base::internal_expected_macros
 
 #define BASE_INTERNAL_EXPECTED_PASS_ARGS(func, ...) func(__VA_ARGS__)
 
-#define BASE_INTERNAL_EXPECTED_BODY(expected, rexpr, name, ...)               \
-  auto expected = (rexpr);                                                    \
-  {                                                                           \
-    static_assert(                                                            \
-        base::internal::IsExpected<decltype(expected)> ||                     \
-            base::is_instantiation<decltype(expected), std::optional>,        \
-        #name                                                                 \
-        " should only be used with base::expected<> or std::optional<>");     \
-  }                                                                           \
-  if (!expected.has_value()) [[unlikely]] {                                   \
-    /* Pass `expected` as an arg rather than capturing, so the lambda body */ \
-    /* is a template context, so `constexpr if` avoids instantiating the */   \
-    /* non-matching arm, since it won't compile otherwise. */                 \
-    return base::internal::UnexpectedDeducer(                                 \
-               [&](auto&& base_internal_expected__) {                         \
-                 if constexpr (base::internal::IsExpected<                    \
-                                   decltype(base_internal_expected__)>) {     \
-                   return BASE_IF(                                            \
-                       BASE_IS_EMPTY(__VA_ARGS__),                            \
-                       std::move(base_internal_expected__).error(),           \
-                       std::invoke(                                           \
-                           base::internal::Trampoline(), __VA_ARGS__,         \
-                           std::move(base_internal_expected__).error()));     \
-                 } else {                                                     \
-                   return BASE_IF(BASE_IS_EMPTY(__VA_ARGS__), std::nullopt,   \
-                                  std::invoke(base::internal::Trampoline(),   \
-                                              __VA_ARGS__));                  \
-                 }                                                            \
-               },                                                             \
-               std::move(expected))                                           \
-        .Ret();                                                               \
+#define BASE_INTERNAL_EXPECTED_BODY(expected, rexpr, name, ...)           \
+  auto expected = (rexpr);                                                \
+  {                                                                       \
+    static_assert(                                                        \
+        base::internal::IsExpected<decltype(expected)> ||                 \
+            base::is_instantiation<decltype(expected), std::optional>,    \
+        #name                                                             \
+        " should only be used with base::expected<> or std::optional<>"); \
+  }                                                                       \
+  if (!expected.has_value()) [[unlikely]] {                               \
+    return base::internal_expected_macros::ErrorReturn(                   \
+        std::move(expected) __VA_OPT__(, ) __VA_ARGS__);                  \
   }
 
 #define BASE_INTERNAL_EXPECTED_RETURN_IF_ERROR(expected, rexpr, ...) \

@@ -83,6 +83,7 @@
 #import "components/signin/core/browser/active_primary_accounts_metrics_recorder.h"
 #import "components/signin/public/base/signin_pref_names.h"
 #import "components/signin/public/base/signin_prefs.h"
+#import "components/signin/public/browser/account_switching_promo_prefs.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "components/strings/grit/components_locale_settings.h"
 #import "components/subscription_eligibility/subscription_eligibility_prefs.h"
@@ -108,7 +109,6 @@
 #import "components/webui/flags/pref_service_flags_storage.h"
 #import "ios/chrome/app/spotlight/spotlight_util.h"
 #import "ios/chrome/app/variations_app_state_agent.h"
-#import "ios/chrome/browser/authentication/account_switching_promo/model/account_switching_promo_prefs.h"
 #import "ios/chrome/browser/authentication/history_sync/model/history_sync_utils.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_coordinator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin_promo_view_mediator.h"
@@ -153,13 +153,10 @@
 #import "ui/base/l10n/l10n_util.h"
 
 #if !BUILDFLAG(IS_IOS_MACCATALYST)
-#import "ios/chrome/browser/default_browser/default_status/model/default_status_helper.h"
+#import "ios/chrome/browser/default_browser/default_status/model/default_browser_api_monitor.h"
 #endif  // !BUILDFLAG(IS_IOS_MACCATALYST)
 
 namespace {
-
-// Deprecated 12/2025.
-inline constexpr char kAutofillStatesDataDir[] = "autofill.states_data_dir";
 
 // Deprecated 01/2026.
 inline constexpr char kMagicStackSafetyCheckNotificationsShown[] =
@@ -258,6 +255,15 @@ inline constexpr char kHistorySearchSettingState[] =
 inline constexpr char kBundledSettingsCheckedMigrateUserToEnhancedBundle[] =
     "safebrowsing.bundled_settings.checked_migrate_user_to_enhanced_bundle";
 
+// Deprecated 11/2026.
+inline constexpr char kPumaRcClientId[] = "private_metrics.puma.client_id.rc";
+
+// Deprecated 11/2026.
+inline constexpr char kPrefsThemesSearchEnginesAccountStorageEnabled[] =
+    "signin.prefs_themes_search_engines_account_storage_enabled";
+inline constexpr char kIosImageFetcherShouldClearCache[] =
+    "ios.image_fetcher_should_clear_cache";
+
 }  // namespace
 
 void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
@@ -300,7 +306,7 @@ void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
   feature_engagement::RegisterLocalStatePrefs(registry);
 
 #if !BUILDFLAG(IS_IOS_MACCATALYST)
-  default_status::RegisterDefaultStatusPrefs(registry);
+  DefaultBrowserAPIMonitor::RegisterLocalStatePrefs(registry);
 #endif  // !BUILDFLAG(IS_IOS_MACCATALYST)
 
   // Preferences related to the profile manager.
@@ -485,6 +491,8 @@ void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
   registry->RegisterTimePref(prefs::kIosGeolocationSystemPromptLastShownTime,
                              base::Time());
 
+  registry->RegisterListPref(prefs::kFirstRunDeferredScreens);
+
   // Deprecated 01/2026.
   registry->RegisterListPref(kMagicStackSafetyCheckNotificationsShown);
   registry->RegisterListPref(kBottomOmniboxByDefault);
@@ -502,6 +510,9 @@ void RegisterLocalStatePrefs(PrefRegistrySimple* registry) {
 
   // Deprecated 10/2026.
   registry->RegisterListPref(kWelcomeBackEligibleItems);
+
+  // Deprecated 11/2026.
+  registry->RegisterUint64Pref(kPumaRcClientId, 0u);
 }
 
 void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
@@ -591,7 +602,6 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   registry->RegisterBooleanPref(
       prefs::kNTPContentSuggestionsEnabled, true,
       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
-  registry->RegisterBooleanPref(prefs::kIosImageFetcherShouldClearCache, true);
   registry->RegisterBooleanPref(
       prefs::kArticlesForYouEnabled, true,
       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
@@ -606,6 +616,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
       prefs::kSearchSuggestEnabled, true,
       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
   registry->RegisterBooleanPref(prefs::kSavingBrowserHistoryDisabled, false);
+  registry->RegisterBooleanPref(prefs::kAllowDeletingBrowserHistory, true);
 
   // Register pref used to show the link preview.
   registry->RegisterBooleanPref(prefs::kLinkPreviewEnabled, true);
@@ -634,6 +645,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   registry->RegisterBooleanPref(prefs::kPrintingEnabled, true);
 
   registry->RegisterBooleanPref(prefs::kAllowChromeDataInBackups, true);
+  registry->RegisterBooleanPref(prefs::kAllowDinosaurEasterEgg, true);
 
   // Register HTTPS related settings.
   registry->RegisterBooleanPref(prefs::kHttpsOnlyModeEnabled, false);
@@ -820,6 +832,8 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
 
   registry->RegisterBooleanPref(policy::policy_prefs::kForceGoogleSafeSearch,
                                 false);
+  registry->RegisterBooleanPref(policy::policy_prefs::kDisableScreenshots,
+                                false);
 
   // Preferences related to the new Safety Check Manager.
   registry->RegisterStringPref(
@@ -880,9 +894,6 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
 
   signin::RegisterAccountSwitchingPromoProfilePrefs(registry);
 
-  // Deprecated 12/2025.
-  registry->RegisterStringPref(kAutofillStatesDataDir, std::string());
-
   // Deprecated 04/2026.
   registry->RegisterStringPref(kDeprecatedGoogleServicesLastSyncingGaiaId,
                                std::string());
@@ -941,6 +952,11 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   // Deprecated 11/2026.
   registry->RegisterBooleanPref(
       kBundledSettingsCheckedMigrateUserToEnhancedBundle, false);
+
+  // Deprecated 11/2026.
+  registry->RegisterBooleanPref(kPrefsThemesSearchEnginesAccountStorageEnabled,
+                                false);
+  registry->RegisterBooleanPref(kIosImageFetcherShouldClearCache, false);
 }
 
 // This method should be periodically pruned of year+ old migrations.
@@ -975,6 +991,9 @@ void MigrateObsoleteLocalStatePrefs(PrefService* prefs) {
 
   // Added 10/2026.
   prefs->ClearPref(kWelcomeBackEligibleItems);
+
+  // Added 11/2026.
+  prefs->ClearPref(kPumaRcClientId);
 }
 
 // This method should be periodically pruned of year+ old migrations.
@@ -984,9 +1003,6 @@ void MigrateObsoleteProfilePrefs(PrefService* prefs) {
 
   // Check MigrateDeprecatedAutofillPrefs() to see if this is safe to remove.
   autofill::prefs::MigrateDeprecatedAutofillPrefs(prefs);
-
-  // Added 12/2025.
-  prefs->ClearPref(kAutofillStatesDataDir);
 
   // Added 04/2026.
   prefs->ClearPref(kDeprecatedGoogleServicesLastSyncingGaiaId);
@@ -1041,6 +1057,10 @@ void MigrateObsoleteProfilePrefs(PrefService* prefs) {
 
   // Added 11/2026.
   prefs->ClearPref(kBundledSettingsCheckedMigrateUserToEnhancedBundle);
+
+  // Added 11/2026.
+  prefs->ClearPref(kPrefsThemesSearchEnginesAccountStorageEnabled);
+  prefs->ClearPref(kIosImageFetcherShouldClearCache);
 }
 
 void MigrateObsoleteUserDefault() {

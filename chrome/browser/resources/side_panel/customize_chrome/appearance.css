@@ -145,3 +145,43 @@ cr-theme-color-picker {
     --cr-icon-image: url(icons/sparkle.svg);
   }
 }
+
+:host-context([customize-chrome-refresh]) {
+  /* GM3 small tonal button. A long label wraps, and the button grows to
+   * fit it instead of overflowing. min-height keeps the 40px floating
+   * button height for a single line. */
+  .floating-button {
+    border-radius: 12px;
+    flex-shrink: 1;
+<if expr="is_android">
+    /* Clank's TextMediumThick. cr-button already uses weight 500 and a 20px
+     * line height. */
+    font-size: 14px;
+</if>
+    height: auto;
+    min-height: 40px;
+  }
+
+  /* Same size as #wallpaperSearchIcon. This has to stay after the
+   * webui-rounded-icons block, which has the same specificity. */
+  #editThemeIcon,
+  #setClassicChromeIcon {
+    --cr-icon-size: 20px;
+    height: 20px;
+    width: 20px;
+  }
+
+  #setClassicChromeButton {
+    display: flex;
+    margin: 8px var(--sp-card-inline-padding);
+  }
+
+  #setClassicChromeIcon {
+    --cr-icon-image: url(icons/autorenew.svg);
+  }
+
+  /* Same gap under the divider as above it. */
+  #followThemeToggle[hidden] + #setClassicChromeButton {
+    margin-top: 16px;
+  }
+}

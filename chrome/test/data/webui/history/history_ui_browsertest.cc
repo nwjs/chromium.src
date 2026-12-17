@@ -5,11 +5,11 @@
 #include "base/strings/stringprintf.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/android_buildflags.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/web_ui_mocha_browser_test.h"
 #include "components/history_clusters/core/features.h"
 #include "components/signin/public/base/signin_buildflags.h"
-#include "components/sync/base/features.h"
 #include "content/public/test/browser_test.h"
 
 #if BUILDFLAG(IS_DESKTOP_ANDROID)
@@ -20,15 +20,22 @@ class HistoryUIBrowserTest : public WebUIMochaBrowserTest {
  protected:
   HistoryUIBrowserTest() {
     set_test_loader_host(chrome::kChromeUIHistoryHost);
+    scoped_feature_list_.InitWithFeatures(
+        {
+            // IsHistoryPageRefreshEnabled() also requires kWebuiRefresh2026.
+            features::kWebuiRefresh2026,
+            features::kHistoryPageRefresh,
+#if BUILDFLAG(IS_DESKTOP_ANDROID)
+            // On Desktop Android the History WebUI is still behind a flag, so
+            // the tests have to turn it on themselves.
+            chrome::android::kAndroidDesktopWebUiHistory,
+#endif  // BUILDFLAG(IS_DESKTOP_ANDROID)
+        },
+        {});
   }
 
  private:
-#if BUILDFLAG(IS_DESKTOP_ANDROID)
-  // On Desktop Android the History WebUI is still behind a flag, so the
-  // tests have to turn it on themselves.
-  base::test::ScopedFeatureList scoped_feature_list_{
-      chrome::android::kAndroidDesktopWebUiHistory};
-#endif  // BUILDFLAG(IS_DESKTOP_ANDROID)
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 using HistoryTest = HistoryUIBrowserTest;
@@ -154,6 +161,14 @@ IN_PROC_BROWSER_TEST_F(HistoryListTest, UpdatingHistoryResults) {
   RunTestCase("UpdatingHistoryResults");
 }
 
+IN_PROC_BROWSER_TEST_F(HistoryListTest, SessionBoundaries) {
+  RunTestCase("SessionBoundaries");
+}
+
+IN_PROC_BROWSER_TEST_F(HistoryListTest, SessionBoundariesInSearchResults) {
+  RunTestCase("SessionBoundariesInSearchResults");
+}
+
 IN_PROC_BROWSER_TEST_F(HistoryListTest, DeletingMultipleItemsFromView) {
   RunTestCase("DeletingMultipleItemsFromView");
 }
@@ -181,6 +196,11 @@ IN_PROC_BROWSER_TEST_F(HistoryListTest,
 IN_PROC_BROWSER_TEST_F(HistoryListTest,
                        MoreFromThisSiteSendsAndSetsCorrectData) {
   RunTestCase("MoreFromThisSiteSendsAndSetsCorrectData");
+}
+
+IN_PROC_BROWSER_TEST_F(HistoryListTest,
+                       MoreFromThisSiteFiresDomainFilterSelected) {
+  RunTestCase("MoreFromThisSiteFiresDomainFilterSelected");
 }
 
 IN_PROC_BROWSER_TEST_F(HistoryListTest, ChangingSearchDeselectsItems) {
@@ -262,6 +282,16 @@ IN_PROC_BROWSER_TEST_F(
   RunTestCase("DoesNotLoadMoreResultsWithoutScrollingWhenListOverflows");
 }
 
+IN_PROC_BROWSER_TEST_F(HistoryListTest,
+                       ScrollingWhileContinuationPendingRetriesWebHistory) {
+  RunTestCase("ScrollingWhileContinuationPendingRetriesWebHistory");
+}
+
+IN_PROC_BROWSER_TEST_F(HistoryListTest,
+                       AutoLoadWhileContinuationPendingDoesNotRetryWebHistory) {
+  RunTestCase("AutoLoadWhileContinuationPendingDoesNotRetryWebHistory");
+}
+
 IN_PROC_BROWSER_TEST_F(HistoryListTest, SharedMenuClosesOnFocusout) {
   RunTestCase("SharedMenuClosesOnFocusout");
 }
@@ -306,16 +336,50 @@ IN_PROC_BROWSER_TEST_F(
   RunTestCase("ReviewGeminiActivityShownForNonActorVisitsWithCriticalActions");
 }
 
+IN_PROC_BROWSER_TEST_F(HistoryListTest,
+                       ReviewGeminiActivityHiddenWhenGlicDisabled) {
+  RunTestCase("ReviewGeminiActivityHiddenWhenGlicDisabled");
+}
+
 IN_PROC_BROWSER_TEST_F(HistoryTest, HistoryAppTest) {
   RunTest("history/history_app_test.js", "runMochaSuite('HistoryAppTest')");
 }
 
-// HistoryAppUnoPhase2FollowUpTest is only available outside CrOS and Android.
-// Android does not participate in the Desktop Uno identity and sync promo flows
-// (kUnoPhase2FollowUp is desktop-only DICE), matching CrOS.
+// HistoryAppHistorySyncPromoTest is only available outside CrOS and Android.
+// Android does not participate in the desktop history sync promo flow, matching
+// CrOS.
 #if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
-IN_PROC_BROWSER_TEST_F(HistoryTest, HistoryAppUnoPhase2FollowUpTest) {
+IN_PROC_BROWSER_TEST_F(HistoryTest, HistoryAppHistorySyncPromoTest) {
   RunTest("history/history_app_test.js",
-          "runMochaSuite('HistoryAppUnoPhase2FollowUpTest')");
+          "runMochaSuite('HistoryAppHistorySyncPromoTest')");
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
+
+// History Clusters are disabled on Android.
+#if !BUILDFLAG(IS_ANDROID)
+IN_PROC_BROWSER_TEST_F(HistoryTest, GroupViewButton) {
+  RunTest("history/history_app_test.js", "runMochaSuite('GroupViewButton')");
+}
+
+// Tests the pre-HistoryPageRefresh UI (cr-tabs). Clean-up together with
+// features::kHistoryPageRefresh.
+class HistoryPageRefreshDisabledTest : public HistoryUIBrowserTest {
+ protected:
+  HistoryPageRefreshDisabledTest() {
+    scoped_feature_list_.InitAndDisableFeature(features::kHistoryPageRefresh);
+  }
+
+ private:
+  // Nested: overrides the base fixture's feature list.
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(HistoryPageRefreshDisabledTest, Tabs) {
+  RunTest("history/history_app_test.js",
+          "runMochaSuite('HistoryPageRefreshDisabled')");
+}
+
+IN_PROC_BROWSER_TEST_F(HistoryPageRefreshDisabledTest, Item) {
+  RunTest("history/history_item_test.js", "mocha.run()");
+}
+#endif  // !BUILDFLAG(IS_ANDROID)

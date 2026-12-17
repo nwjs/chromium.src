@@ -226,7 +226,8 @@ class ManagePasswordsUIController
   void NavigateToPasswordChangeSettings() override;
   void OnMouseEntered() override;
   void OnMouseExited() override;
-  password_manager::ActionableError GetErrorBlockingSaving() const override;
+  std::optional<password_manager::ActionableError>
+  GetRecoverableErrorBlockingSaving() const override;
   void SavePasswordAfterErrorResolution(
       const std::u16string& username,
       const password_manager::PasswordString& password) override;
@@ -363,7 +364,9 @@ class ManagePasswordsUIController
 
   // Resets the state tracking automatic password saving after error resolution
   // and, if `outcome` is provided and an error-resolution save was pending,
-  // records `*outcome` to `PasswordManager.SaveWithTrustedVaultError.Outcome`.
+  // records `*outcome` to `PasswordManager.SaveWithTrustedVaultError.Outcome`
+  // or `PasswordManager.SaveWithCustomPassphraseError.Outcome` depending on
+  // the pending error.
   void ResetAutoSaveAfterErrorResolution(
       std::optional<
           password_manager::metrics_util::SaveWithTrustedVaultErrorOutcome>
@@ -385,6 +388,17 @@ class ManagePasswordsUIController
   // Resets |bubble_status_| signalling that if the bubble was due to pop up,
   // it shouldn't anymore.
   void ClearPopUpFlagForBubble();
+
+  // Closes the process-global `PasswordBubbleViewBase` instance only if it is
+  // anchored to this tab's `web_contents()`, avoiding cross-tab or cross-window
+  // dismissal when unrelated tabs update their password state.
+  void CloseBubbleIfOwnedByThisTab();
+
+  // Returns true if a different browser window currently owns the
+  // process-global password bubble while this tab's browser window is
+  // unfocused, preventing automatic bubbles in background windows from stealing
+  // the active bubble.
+  bool IsBlockedByOtherWindowBubble() const;
 
   // Closes the account chooser gracefully so the callback is called. Closes the
   // password bubble. Then sets the state to MANAGE_STATE.
@@ -475,9 +489,10 @@ class ManagePasswordsUIController
   bool user_action_ = false;
 
   // The current class observes changes in the password store's error state. If
-  // this bool is true, the pending password will be saved upon receiving a
+  // set, holds the blocking error for which automatic password saving was
+  // requested, and the pending password will be saved upon receiving a
   // notification that the blocking error state is resolved.
-  bool save_password_after_error_resolution_ = false;
+  std::optional<password_manager::ActionableError> pending_auto_save_error_;
 
   // The account for which error resolution was started. Used to verify that the
   // primary account hasn't changed before automatically saving the password

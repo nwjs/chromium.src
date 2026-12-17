@@ -6,28 +6,27 @@
 
 #include "ash/constants/ash_login_pref_names.h"
 #include "ash/constants/ash_pref_names.h"
+#include "base/check.h"
+#include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/time/time.h"
-#include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
+#include "chrome/browser/ash/login/test/chrome_user_session_test_environment_delegate.h"
 #include "chrome/browser/metrics/chrome_metrics_service_client.h"
 #include "chrome/browser/ui/webui/ash/settings/services/metrics/os_settings_metrics_provider.h"
 #include "chrome/test/base/testing_browser_process.h"
-#include "chrome/test/base/testing_profile.h"
-#include "chrome/test/base/testing_profile_manager.h"
 #include "chromeos/ash/components/login/login_state/login_state.h"
 #include "components/account_id/account_id.h"
+#include "components/account_id/account_id_literal.h"
 #include "components/metrics/metrics_pref_names.h"
 #include "components/metrics/metrics_service.h"
 #include "components/metrics/metrics_state_manager.h"
 #include "components/metrics/test/test_enabled_state_provider.h"
 #include "components/metrics/test/test_metrics_service_client.h"
 #include "components/prefs/testing_pref_service.h"
-#include "components/user_manager/scoped_user_manager.h"
+#include "components/session_manager/test/user_session_test_environment.h"
 #include "components/user_manager/user.h"
-#include "components/user_manager/user_manager.h"
 #include "content/public/test/browser_task_environment.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -53,7 +52,23 @@ class TestUserMetricsServiceClient
 
 namespace ash::settings {
 
-constexpr char kProfileName[] = "user@gmail.com";
+constexpr auto kAccountId =
+    AccountId::Literal::FromUserEmailGaiaId("user@gmail.com",
+                                            GaiaId::Literal("1234567890"));
+
+namespace {
+
+PerSessionSettingsUserActionTracker::MetricsServiceGetter
+GetMetricsServiceGetter() {
+  return base::BindRepeating([]() {
+    ::metrics::MetricsService* metrics_service =
+        TestingBrowserProcess::GetGlobal()->metrics_service();
+    CHECK(metrics_service);
+    return metrics_service;
+  });
+}
+
+}  // namespace
 
 class PerSessionSettingsUserActionTrackerTest : public testing::Test {
  protected:
@@ -61,20 +76,23 @@ class PerSessionSettingsUserActionTrackerTest : public testing::Test {
   ~PerSessionSettingsUserActionTrackerTest() override = default;
 
   void SetUp() override {
-    std::unique_ptr<FakeChromeUserManager> user_manager =
-        std::make_unique<FakeChromeUserManager>();
-    FakeChromeUserManager* fake_user_manager = user_manager.get();
-    scoped_user_manager_ = std::make_unique<user_manager::ScopedUserManager>(
-        std::move(user_manager));
-
     LoginState::Initialize();
 
-    profile_manager_ = std::make_unique<TestingProfileManager>(
-        TestingBrowserProcess::GetGlobal());
-    ASSERT_TRUE(profile_manager_->SetUp());
-    LoginTestUser(fake_user_manager);
+    TestingBrowserProcess* const browser_process =
+        TestingBrowserProcess::GetGlobal();
+    user_session_test_environment_ = std::make_unique<
+        ash::test::UserSessionTestEnvironment>(
+        browser_process->local_state(),
+        std::make_unique<ash::test::ChromeUserSessionTestEnvironmentDelegate>(
+            browser_process));
+    user_manager::User* const user =
+        user_session_test_environment_->AddRegularUser(kAccountId);
+    ASSERT_TRUE(user);
+    user_session_test_environment_->LogIn(kAccountId);
 
-    test_pref_service_ = testing_profile_->GetPrefs();
+    // LogIn() creates the profile, which is what attaches these prefs.
+    test_pref_service_ = user->GetProfilePrefs();
+    ASSERT_TRUE(test_pref_service_);
 
     // MetricsService.
     local_state_ = std::make_unique<TestingPrefServiceSimple>();
@@ -97,42 +115,18 @@ class PerSessionSettingsUserActionTrackerTest : public testing::Test {
         task_environment_.GetMainThreadTaskRunner());
 
     tracker_ = std::make_unique<PerSessionSettingsUserActionTracker>(
-        test_pref_service_);
+        GetMetricsServiceGetter(), test_pref_service_);
 
     tracker_metrics_provider_ = std::make_unique<OsSettingsMetricsProvider>();
   }
 
   void TearDown() override {
-    // The prefs have to be detached before the profile holding them dies.
-    user_manager::UserManager::Get()->OnUserProfileWillBeDestroyed(account_id_);
-
     TestingBrowserProcess::GetGlobal()->SetMetricsService(nullptr);
-
+    tracker_.reset();
+    tracker_metrics_provider_.reset();
+    test_pref_service_ = nullptr;
+    user_session_test_environment_.reset();
     LoginState::Shutdown();
-  }
-
-  // Creates regular_user profile and user then sets that account to active.
-  void LoginTestUser(FakeChromeUserManager* fake_user_manager) {
-    account_id_ = AccountId::FromUserEmail(kProfileName);
-    auto* user = fake_user_manager->AddUser(account_id_);
-    testing_profile_ = profile_manager_->CreateTestingProfile(kProfileName);
-    ProfileHelper::Get()->SetUserToProfileMappingForTesting(user,
-                                                            testing_profile_);
-    LoginAndSetActiveUserInUserManager(account_id_, fake_user_manager);
-    // Attach the profile's prefs to the User, as the production
-    // ProfileUserManagerController does once the profile exists.
-    ASSERT_TRUE(fake_user_manager->OnUserProfileCreated(
-        account_id_, testing_profile_->GetPrefs()));
-  }
-
-  // Helper to set active user in the UserManager.
-  void LoginAndSetActiveUserInUserManager(
-      const AccountId& id,
-      FakeChromeUserManager* fake_user_manager) {
-    // The profile-created flag is left to OnUserProfileCreated(), which is
-    // what attaches the prefs along with it.
-    fake_user_manager->LoginUser(id, /*set_profile_created_flag=*/false);
-    fake_user_manager->SwitchActiveUser(id);
   }
 
   std::string SettingAsIntString(Setting setting) {
@@ -142,9 +136,8 @@ class PerSessionSettingsUserActionTrackerTest : public testing::Test {
   content::BrowserTaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   base::HistogramTester histogram_tester_;
-  std::unique_ptr<TestingProfileManager> profile_manager_;
-  AccountId account_id_;
-  raw_ptr<TestingProfile> testing_profile_;
+  std::unique_ptr<ash::test::UserSessionTestEnvironment>
+      user_session_test_environment_;
   raw_ptr<PrefService> test_pref_service_;
   std::unique_ptr<PerSessionSettingsUserActionTracker> tracker_;
   std::unique_ptr<OsSettingsMetricsProvider> tracker_metrics_provider_;
@@ -157,7 +150,6 @@ class PerSessionSettingsUserActionTrackerTest : public testing::Test {
   std::unique_ptr<metrics::MetricsStateManager> test_metrics_state_manager_;
   std::unique_ptr<TestUserMetricsServiceClient> test_metrics_service_client_;
   std::unique_ptr<metrics::MetricsService> test_metrics_service_;
-  std::unique_ptr<user_manager::ScopedUserManager> scoped_user_manager_;
 };
 
 TEST_F(PerSessionSettingsUserActionTrackerTest, TestRecordMetrics) {
@@ -347,8 +339,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest, TestUniqueChangedSettings) {
 
   // Create a new PerSessionSettingsUserActionTracker to imitate a newly opened
   // Settings page.
-  tracker_ =
-      std::make_unique<PerSessionSettingsUserActionTracker>(test_pref_service_);
+  tracker_ = std::make_unique<PerSessionSettingsUserActionTracker>(
+      GetMetricsServiceGetter(), test_pref_service_);
 
   // test that the set has been destructed and cleared appropriately
   expected_set = {};
@@ -372,8 +364,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest, TestUniqueChangedSettings) {
 
   // Create a new PerSessionSettingsUserActionTracker to imitate a newly opened
   // Settings page.
-  tracker_ =
-      std::make_unique<PerSessionSettingsUserActionTracker>(test_pref_service_);
+  tracker_ = std::make_unique<PerSessionSettingsUserActionTracker>(
+      GetMetricsServiceGetter(), test_pref_service_);
 
   // Flip the Do Not Disturb and WiFi toggles. Flip Do Not Disturb toggle again
   // in Settings, this is not a unique Setting that is changing so the number of
@@ -458,8 +450,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
 
   // Create a new PerSessionSettingsUserActionTracker to imitate a newly opened
   // Settings page.
-  tracker_ =
-      std::make_unique<PerSessionSettingsUserActionTracker>(test_pref_service_);
+  tracker_ = std::make_unique<PerSessionSettingsUserActionTracker>(
+      GetMetricsServiceGetter(), test_pref_service_);
 
   // test that the set has been destructed and cleared appropriately
   expected_set = {};
@@ -503,8 +495,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
 
   // Create a new PerSessionSettingsUserActionTracker to imitate a newly opened
   // Settings page.
-  tracker_ =
-      std::make_unique<PerSessionSettingsUserActionTracker>(test_pref_service_);
+  tracker_ = std::make_unique<PerSessionSettingsUserActionTracker>(
+      GetMetricsServiceGetter(), test_pref_service_);
 
   // test that the set has been destructed and cleared appropriately
   expected_set = {};
@@ -571,8 +563,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
 
   // Create a new PerSessionSettingsUserActionTracker to imitate a newly opened
   // Settings page.
-  tracker_ =
-      std::make_unique<PerSessionSettingsUserActionTracker>(test_pref_service_);
+  tracker_ = std::make_unique<PerSessionSettingsUserActionTracker>(
+      GetMetricsServiceGetter(), test_pref_service_);
 
   // Flip the Do Not Disturb and WiFi toggles. Flip Do Not Disturb toggle again
   // in Settings, this is not a unique Setting that is changing so the number of
@@ -814,8 +806,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
 
   // Create a new tracker, focus on page, wait for another 22 seconds to
   // pass.
-  tracker_ =
-      std::make_unique<PerSessionSettingsUserActionTracker>(test_pref_service_);
+  tracker_ = std::make_unique<PerSessionSettingsUserActionTracker>(
+      GetMetricsServiceGetter(), test_pref_service_);
   tracker_->RecordPageFocus();
   task_environment_.FastForwardBy(base::Seconds(22));
 
@@ -830,8 +822,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
 
   // Create a new tracker, focus on page, this time wait for 3 seconds to
   // pass.
-  tracker_ =
-      std::make_unique<PerSessionSettingsUserActionTracker>(test_pref_service_);
+  tracker_ = std::make_unique<PerSessionSettingsUserActionTracker>(
+      GetMetricsServiceGetter(), test_pref_service_);
   tracker_->RecordPageFocus();
   task_environment_.FastForwardBy(base::Seconds(3));
 
@@ -923,8 +915,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
 
   // Create a new PerSessionSettingsUserActionTracker to imitate a newly opened
   // Settings page.
-  tracker_ =
-      std::make_unique<PerSessionSettingsUserActionTracker>(test_pref_service_);
+  tracker_ = std::make_unique<PerSessionSettingsUserActionTracker>(
+      GetMetricsServiceGetter(), test_pref_service_);
 
   // Simulate that the user has revoked UMA consent, no data will be recorded
   // to UMA.
@@ -977,8 +969,8 @@ TEST_F(PerSessionSettingsUserActionTrackerTest,
 
   // Create a new PerSessionSettingsUserActionTracker to imitate a newly opened
   // Settings page.
-  tracker_ =
-      std::make_unique<PerSessionSettingsUserActionTracker>(test_pref_service_);
+  tracker_ = std::make_unique<PerSessionSettingsUserActionTracker>(
+      GetMetricsServiceGetter(), test_pref_service_);
 
   // Simulate that the user has re-granted UMA consent, no data will be recorded
   // to UMA because they have previously revoked their consent and have made a

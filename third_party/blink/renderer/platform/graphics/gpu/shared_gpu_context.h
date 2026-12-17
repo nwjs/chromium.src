@@ -36,10 +36,14 @@ class PLATFORM_EXPORT SharedGpuContext {
   // needed and software-based resources should be given to the compositor
   // instead.
   static bool IsGpuCompositingEnabled();
-  // May re-create context if context was lost
+  // May re-create context if context was lost. If non-null, the returned
+  // wrapper's ContextProvider() is guaranteed to have a non-null
+  // RasterInterface() and SharedImageInterface().
   static base::WeakPtr<WebGraphicsContext3DProviderWrapper>
   ContextProviderWrapper();
-  // Returns an existing context and doesn't create one if none exists.
+  // Returns an existing context and doesn't create one if none exists. If
+  // non-null, the returned wrapper's ContextProvider() is guaranteed to have a
+  // non-null RasterInterface() and SharedImageInterface().
   static base::WeakPtr<WebGraphicsContext3DProviderWrapper>
   GetExistingContextProviderWrapper();
 
@@ -51,6 +55,8 @@ class PLATFORM_EXPORT SharedGpuContext {
   using ContextProviderFactory =
       base::RepeatingCallback<std::unique_ptr<WebGraphicsContext3DProvider>()>;
   static void SetContextProviderFactoryForTesting(ContextProviderFactory);
+  static void SetSharedImageInterfaceProviderForTesting(
+      std::unique_ptr<WebGraphicsSharedImageInterfaceProvider>);
   // Resets the global instance including the |context_provider_factory_| and
   // dropping the context. Should be called at the end of a test that uses this
   // to not interfere with the next test and when terminating web workers.

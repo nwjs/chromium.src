@@ -720,6 +720,9 @@ GURL PermissionRequestManager::GetEmbeddingOrigin() const {
 }
 
 void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
+  if (is_deciding_current_requests_) {
+    return;
+  }
   CHECK(requests_[0]->GetContentSettingsType() ==
             ContentSettingsType::GEOLOCATION_WITH_OPTIONS ||
         std::holds_alternative<std::monostate>(prompt_options))
@@ -732,6 +735,7 @@ void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
   }
   DCHECK(view_);
   base::AutoReset<bool> block_preempt(&can_preempt_current_request_, false);
+  base::AutoReset<bool> deciding(&is_deciding_current_requests_, true);
   PermissionAction action = PermissionAction::GRANTED;
 
   for (const auto& request : requests_) {
@@ -758,6 +762,9 @@ void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
 
 void PermissionRequestManager::AcceptThisTime(
     const PromptOptions& prompt_options) {
+  if (is_deciding_current_requests_) {
+    return;
+  }
   CHECK(requests_[0]->GetContentSettingsType() ==
             ContentSettingsType::GEOLOCATION_WITH_OPTIONS ||
         std::holds_alternative<std::monostate>(prompt_options))
@@ -769,6 +776,7 @@ void PermissionRequestManager::AcceptThisTime(
   }
   DCHECK(view_);
   base::AutoReset<bool> block_preempt(&can_preempt_current_request_, false);
+  base::AutoReset<bool> deciding(&is_deciding_current_requests_, true);
 
   PermissionAction action = PermissionAction::GRANTED_ONCE;
   for (const auto& request : requests_) {
@@ -783,6 +791,9 @@ void PermissionRequestManager::AcceptThisTime(
 }
 
 void PermissionRequestManager::Deny(const PromptOptions& prompt_options) {
+  if (is_deciding_current_requests_) {
+    return;
+  }
   CHECK(requests_[0]->GetContentSettingsType() ==
             ContentSettingsType::GEOLOCATION_WITH_OPTIONS ||
         std::holds_alternative<std::monostate>(prompt_options))
@@ -794,6 +805,7 @@ void PermissionRequestManager::Deny(const PromptOptions& prompt_options) {
   }
   DCHECK(view_);
   base::AutoReset<bool> block_preempt(&can_preempt_current_request_, false);
+  base::AutoReset<bool> deciding(&is_deciding_current_requests_, true);
 
   // Suppress any further prompts in this WebContents, from any origin, until
   // there is a user-initiated navigation. This stops users from getting
@@ -817,6 +829,9 @@ void PermissionRequestManager::Deny(const PromptOptions& prompt_options) {
 }
 
 void PermissionRequestManager::Dismiss(const PromptOptions& prompt_options) {
+  if (is_deciding_current_requests_) {
+    return;
+  }
   CHECK(requests_[0]->GetContentSettingsType() ==
             ContentSettingsType::GEOLOCATION_WITH_OPTIONS ||
         std::holds_alternative<std::monostate>(prompt_options))
@@ -828,6 +843,7 @@ void PermissionRequestManager::Dismiss(const PromptOptions& prompt_options) {
   }
   DCHECK(view_);
   base::AutoReset<bool> block_preempt(&can_preempt_current_request_, false);
+  base::AutoReset<bool> deciding(&is_deciding_current_requests_, true);
 
   PermissionAction action = PermissionAction::DISMISSED;
   for (const auto& request : requests_) {
@@ -841,6 +857,9 @@ void PermissionRequestManager::Dismiss(const PromptOptions& prompt_options) {
 }
 
 void PermissionRequestManager::Ignore(const PromptOptions& prompt_options) {
+  if (is_deciding_current_requests_) {
+    return;
+  }
   CHECK(requests_[0]->GetContentSettingsType() ==
             ContentSettingsType::GEOLOCATION_WITH_OPTIONS ||
         std::holds_alternative<std::monostate>(prompt_options))
@@ -851,6 +870,7 @@ void PermissionRequestManager::Ignore(const PromptOptions& prompt_options) {
     return;
   }
   base::AutoReset<bool> block_preempt(&can_preempt_current_request_, false);
+  base::AutoReset<bool> deciding(&is_deciding_current_requests_, true);
 
   PermissionAction action = PermissionAction::IGNORED;
   for (const auto& request : requests_) {
@@ -999,6 +1019,14 @@ bool PermissionRequestManager::RecreateView() {
                                                               this);
     }
     CalculateCurrentVariantForEmbeddedPrompt();
+    if (!CanContinueEmbeddedPromptFlow()) {
+      for (const std::unique_ptr<PermissionRequest>& request : requests_) {
+        CancelRequestIncludingDuplicates(request.get(),
+                                         /*is_final_decision=*/false);
+      }
+      FinalizeCurrentRequests();
+      return false;
+    }
   }
   view_ = view_factory_.Run(web_contents(), this);
   if (!view_) {
@@ -1013,6 +1041,12 @@ bool PermissionRequestManager::RecreateView() {
                    ShouldCurrentRequestUsePermissionElementSecondaryUI(
                        this, web_contents()) ||
                IsCurrentRequestExclusiveAccess()) {
+      // This can run inside a decision, via `CurrentRequestsDecided()` ->
+      // `AdvanceOrFinalizeEmbeddedPromptFlow()`, after that decision has
+      // finished running the requests' callbacks. Allow this `Ignore()` so the
+      // requests are still finalized.
+      base::AutoReset<bool> allow_decision(&is_deciding_current_requests_,
+                                           false);
       Ignore(/*prompt_options=*/std::monostate());
     }
     NotifyPromptRecreateFailed();
@@ -1039,6 +1073,27 @@ void PermissionRequestManager::CalculateCurrentVariantForEmbeddedPrompt() {
   embedded_prompt_flow_model_->CalculateCurrentVariant(requests_);
 }
 
+bool PermissionRequestManager::CanContinueEmbeddedPromptFlow() const {
+  CHECK(embedded_prompt_flow_model_);
+  using Variant = EmbeddedPermissionPromptFlowModel::Variant;
+  const Variant variant = embedded_prompt_flow_model_->prompt_variant();
+  if (variant == Variant::kUninitialized) {
+    return false;
+  }
+  // Site-level decision prompts (`kAsk`, `kPreviouslyDenied`,
+  // `kPreviouslyGranted`) invoke `PermissionGranted()` / `PermissionDenied()`,
+  // which consume each request's `permission_decided_callback_`. Never advance
+  // to a site-level prompt if any active request has already been decided.
+  const bool is_site_decision_variant = variant == Variant::kAsk ||
+                                        variant == Variant::kPreviouslyDenied ||
+                                        variant == Variant::kPreviouslyGranted;
+  if (is_site_decision_variant &&
+      std::ranges::any_of(requests_, &PermissionRequest::IsDecisionFinalized)) {
+    return false;
+  }
+  return true;
+}
+
 void PermissionRequestManager::AdvanceOrFinalizeEmbeddedPromptFlow() {
   CHECK(embedded_prompt_flow_model_);
 
@@ -1046,7 +1101,7 @@ void PermissionRequestManager::AdvanceOrFinalizeEmbeddedPromptFlow() {
   using Variant = EmbeddedPermissionPromptFlowModel::Variant;
   const Variant variant = embedded_prompt_flow_model_->prompt_variant();
   if (variant != Variant::kPreviouslyGranted &&
-      variant != Variant::kUninitialized) {
+      CanContinueEmbeddedPromptFlow()) {
     if (view_) {
       DeletePrompt();
     }
@@ -1057,7 +1112,8 @@ void PermissionRequestManager::AdvanceOrFinalizeEmbeddedPromptFlow() {
   // Make sure all request callbacks run. If a request was already accepted,
   // this won't do anything for that request.
   for (const std::unique_ptr<PermissionRequest>& request : requests_) {
-    request->Cancelled(/*is_final_decision=*/false);
+    CancelRequestIncludingDuplicates(request.get(),
+                                     /*is_final_decision=*/false);
   }
   FinalizeCurrentRequests();
 }

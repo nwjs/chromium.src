@@ -7,12 +7,14 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include "base/compiler_specific.h"
 #include "base/containers/heap_array.h"
 #include "base/containers/span.h"
+#include "base/feature.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
@@ -25,11 +27,16 @@
 #include "mojo/buildflags.h"
 #include "mojo/core/connection_params.h"
 #include "mojo/core/platform_handle_in_transit.h"
+#include "mojo/core/system_impl_export.h"
 #include "mojo/public/cpp/platform/platform_channel_endpoint.h"
 #include "mojo/public/cpp/platform/platform_handle.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 
 namespace mojo::core {
+
+#if BUILDFLAG(MOJO_USE_APPLE_CHANNEL)
+MOJO_SYSTEM_IMPL_EXPORT BASE_DECLARE_FEATURE(kUseMachVouchers);
+#endif
 
 namespace ipcz_driver {
 class Envelope;
@@ -91,12 +98,6 @@ class MOJO_SYSTEM_IMPL_EXPORT Channel
       // TODO(crbug.com/41303999): remove legacy support when Arc++ has
       // updated to Mojo with normal versioned messages.
       NORMAL_LEGACY = 0,
-#if BUILDFLAG(IS_IOS)
-      // A control message containing handles to echo back.
-      HANDLES_SENT,
-      // A control message containing handles that can now be closed.
-      HANDLES_SENT_ACK,
-#endif
       // A normal message that uses Header and can contain extra header values.
       NORMAL,
 
@@ -425,6 +426,11 @@ class MOJO_SYSTEM_IMPL_EXPORT Channel
   // upgraded.
   static bool SupportsChannelUpgrade();
 
+  // Returns true if, in addition to SupportsChannelUpgrade(), an upgrade should
+  // also be offered on channels connecting two non-broker nodes. In that case
+  // both sides offer an upgrade for their outgoing direction.
+  static bool SupportsChannelUpgradeBetweenNonBrokers();
+
   // OfferChannelUpgrade will inform this channel that it should offer an
   // upgrade to the remote.
   void OfferChannelUpgrade();
@@ -471,6 +477,11 @@ class MOJO_SYSTEM_IMPL_EXPORT Channel
   // of closing it.
   virtual void LeakHandle() = 0;
 
+  // On Apple platforms, returns whether the underlying receive port has the
+  // MACH_PORT_IMPORTANCE_RECEIVER attribute, or std::nullopt if the port
+  // attributes cannot be read. Always returns std::nullopt on other platforms.
+  virtual std::optional<bool> IsImportanceReceiverForTesting() const;
+
   // Returns whether the experimental feature of multiple notifiers are
   // supported by the channel.
   static bool SupportsMultipleNotifiers();
@@ -497,14 +508,14 @@ class MOJO_SYSTEM_IMPL_EXPORT Channel
   Delegate* delegate() const { return delegate_; }
 
   // Called by the implementation when it wants somewhere to stick data.
-  // |*buffer_capacity| may be set by the caller to indicate the desired buffer
+  // `buffer_capacity` may be set by the caller to indicate the desired buffer
   // size. If 0, a sane default size will be used instead.
   //
-  // Returns the address of a buffer which can be written to, and indicates its
-  // actual capacity in |*buffer_capacity|.
+  // Returns a buffer of that size which can be written to, or an empty span if
+  // computing the size of the underlying allocation overflows.
   //
   // This should only be used with DispatchBufferPolicy::kManaged.
-  char* GetReadBuffer(size_t* buffer_capacity);
+  base::span<char> GetReadBuffer(size_t buffer_capacity);
 
   // Called by the implementation when new data is available in the read
   // buffer. Returns false to indicate an error. Upon success,

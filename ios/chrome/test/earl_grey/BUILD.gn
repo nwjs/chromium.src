@@ -33,10 +33,36 @@ source_set("eg2_tests") {
   frameworks = [ "UIKit.framework" ]
 }
 
+source_set("duo_simulator_util") {
+  testonly = true
+  sources = [
+    "duo_simulator_util.h",
+    "duo_simulator_util.mm",
+  ]
+  deps = [
+    "//base",
+    "//ios/chrome/browser/shared/ui/util",
+    "//ios/web/common:uikit",
+  ]
+  frameworks = [ "UIKit.framework" ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+  sources = [ "duo_simulator_util_unittest.mm" ]
+  deps = [
+    ":duo_simulator_util",
+    "//ios/chrome/test:test_support",
+    "//testing/gtest",
+  ]
+  frameworks = [ "UIKit.framework" ]
+}
+
 source_set("hooks") {
   testonly = true
   sources = [ "eg_tests_hook.mm" ]
   deps = [
+    ":duo_simulator_util",
     ":switches",
     "//base",
     "//base/test:test_support",
@@ -122,8 +148,6 @@ source_set("eg_app_support+eg2") {
     "chrome_matchers_app_interface.mm",
     "chrome_test_case_app_interface.h",
     "chrome_test_case_app_interface.mm",
-    "duo_simulator_util.h",
-    "duo_simulator_util.mm",
     "earl_grey_scoped_block_swizzler_app_interface.h",
     "earl_grey_scoped_block_swizzler_app_interface.mm",
     "recording_command_dispatcher.h",
@@ -131,6 +155,7 @@ source_set("eg_app_support+eg2") {
   ]
 
   deps = [
+    ":duo_simulator_util",
     ":switches",
     "//base",
     "//base/test:test_support",
@@ -167,7 +192,7 @@ source_set("eg_app_support+eg2") {
     "//ios/chrome/browser/autocomplete/model",
     "//ios/chrome/browser/autofill/model",
     "//ios/chrome/browser/autofill/model/automation:eg_app_support+eg2",
-    "//ios/chrome/browser/autofill/ui_bundled:eg_app_support+eg2",
+    "//ios/chrome/browser/autofill/test:eg_app_support+eg2",
     "//ios/chrome/browser/autofill/ui_bundled:ui",
     "//ios/chrome/browser/bookmarks/public:constants",
     "//ios/chrome/browser/bookmarks/test:eg_app_support+eg2",
@@ -214,9 +239,11 @@ source_set("eg_app_support+eg2") {
     "//ios/chrome/browser/incognito_interstitial/ui_bundled:constants",
     "//ios/chrome/browser/infobars/ui_bundled:eg_app_support+eg2",
     "//ios/chrome/browser/intelligence/actor/tools/test:eg_app_support+eg2",
+    "//ios/chrome/browser/intelligence/bwg/test:eg_app_support+eg2",
     "//ios/chrome/browser/intelligence/features",
     "//ios/chrome/browser/intelligence/proto_wrappers:eg_app_support+eg2",
     "//ios/chrome/browser/intents/model:constants",
+    "//ios/chrome/browser/lens/ui_bundled:lens_availability",
     "//ios/chrome/browser/lens_overlay/test:eg_app_support+eg2",
     "//ios/chrome/browser/location_bar/ui_bundled",
     "//ios/chrome/browser/location_bar/ui_bundled:constants",
@@ -264,13 +291,14 @@ source_set("eg_app_support+eg2") {
     "//ios/chrome/browser/send_tab_to_self/model",
     "//ios/chrome/browser/sessions/model:session_restoration_service",
     "//ios/chrome/browser/sessions/model:session_restoration_service_factory",
-    "//ios/chrome/browser/settings/autofill/autofill_and_passwords/ui:autofill_and_passwords",
+    "//ios/chrome/browser/settings/autofill/autofill_and_passwords/public",
     "//ios/chrome/browser/settings/autofill/payments/ui",
     "//ios/chrome/browser/settings/clear_browsing_data/coordinator",
     "//ios/chrome/browser/settings/clear_browsing_data/public:constants",
     "//ios/chrome/browser/settings/google_services/public",
     "//ios/chrome/browser/settings/google_services/test:eg_app_support+eg2",
     "//ios/chrome/browser/settings/manage_accounts/public",
+    "//ios/chrome/browser/settings/password/public:password_constants",
     "//ios/chrome/browser/settings/ui_bundled",
     "//ios/chrome/browser/settings/ui_bundled:constants",
     "//ios/chrome/browser/settings/ui_bundled:eg_app_support+eg2",
@@ -285,7 +313,6 @@ source_set("eg_app_support+eg2") {
     "//ios/chrome/browser/settings/ui_bundled/notifications:constants",
     "//ios/chrome/browser/settings/ui_bundled/notifications/tracking_price:constants",
     "//ios/chrome/browser/settings/ui_bundled/password:eg_app_support+eg2",
-    "//ios/chrome/browser/settings/ui_bundled/password:password_constants",
     "//ios/chrome/browser/settings/ui_bundled/password/password_settings:password_settings_constants",
     "//ios/chrome/browser/settings/ui_bundled/password/passwords_in_other_apps:eg_app_support+eg2",
     "//ios/chrome/browser/settings/ui_bundled/privacy:privacy_constants",
@@ -319,6 +346,7 @@ source_set("eg_app_support+eg2") {
     "//ios/chrome/browser/ssl/model:eg_app_support+eg2",
     "//ios/chrome/browser/start_surface/ui_bundled",
     "//ios/chrome/browser/sync/model",
+    "//ios/chrome/browser/sync/test:eg_app_support+eg2",
     "//ios/chrome/browser/tab_switcher/tab_strip/ui:swift_constants_for_objective_c",
     "//ios/chrome/browser/tab_switcher/ui_bundled/tab_grid:tab_grid_ui_constants",
     "//ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/grid:grid_ui",
@@ -351,6 +379,7 @@ source_set("eg_app_support+eg2") {
     "//ios/chrome/common/ui/colors",
     "//ios/chrome/common/ui/confirmation_alert:constants",
     "//ios/chrome/common/ui/promo_style:constants",
+    "//ios/chrome/common/ui/util",
     "//ios/chrome/test:eg_app_support+eg2",
     "//ios/chrome/test/app:test_support",
     "//ios/chrome/test/perf:eg_app_support+eg2",

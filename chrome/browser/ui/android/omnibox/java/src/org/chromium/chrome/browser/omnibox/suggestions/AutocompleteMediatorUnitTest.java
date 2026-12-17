@@ -128,6 +128,7 @@ import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.content_public.browser.NavigationHandle;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.omnibox.mojom.NavigationPredictor;
 import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.insets.InsetObserver;
@@ -139,6 +140,7 @@ import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyObservable.PropertyObserver;
+import org.chromium.ui.mojom.WindowOpenDisposition;
 import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
 
@@ -146,7 +148,6 @@ import java.lang.ref.WeakReference;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.function.Consumer;
 
 /** Tests for {@link AutocompleteMediator}. */
@@ -195,9 +196,6 @@ public class AutocompleteMediatorUnitTest {
     @Mock private WebContents mWebContents;
     @Mock private ExtensionUiBackend mExtensionUiBackend;
 
-    @Mock
-    private CachedZeroSuggestionsManager.OverridesForTesting mMockCachedZeroSuggestionsManager;
-
     @Captor private ArgumentCaptor<OmniboxLoadUrlParams> mOmniboxLoadUrlParamsCaptor;
     @Captor private ArgumentCaptor<Consumer<SiteSearchData>> mKeywordModeEnteredCaptor;
     @Captor private ArgumentCaptor<Callback<GURL>> mUrlCallbackCaptor;
@@ -228,7 +226,6 @@ public class AutocompleteMediatorUnitTest {
         mResourceProvider =
                 new OmniboxResourceProvider(mContext, BrandedColorScheme.LIGHT_BRANDED_THEME);
 
-        CachedZeroSuggestionsManager.setOverridesForTesting(mMockCachedZeroSuggestionsManager);
         UserPrefs.setPrefServiceForTesting(mPrefService);
         TemplateUrlServiceFactory.setInstanceForTesting(mTemplateUrlService);
         PreloadingFeatureMap.setInstanceForTesting(mPreloadingFeatureMap);
@@ -291,13 +288,10 @@ public class AutocompleteMediatorUnitTest {
 
         mSuggestionsList = buildSampleSuggestionsList(10, "Suggestion");
         mAutocompleteResult = spy(AutocompleteResult.fromCache(mSuggestionsList, null));
-        lenient()
-                .doReturn(mAutocompleteResult)
-                .when(mMockCachedZeroSuggestionsManager)
-                .readFromCache(anyInt());
         lenient().doReturn(true).when(mAutocompleteDelegate).isKeyboardActive();
+        lenient().doReturn("").when(mTextStateProvider).getTextWithAutocomplete();
         lenient()
-                .when(mAutocompleteController.onSuggestionTouchDown(any(), any(), anyInt()))
+                .when(mAutocompleteController.onNavigationLikely(any(), any(), anyInt(), anyInt()))
                 .thenReturn(true);
         setUpLocationBarDataProvider(
                 JUnitTestGURLs.NTP_URL,
@@ -1670,6 +1664,21 @@ public class AutocompleteMediatorUnitTest {
     }
 
     @Test
+    public void onSuggestionClicked_openInBackgroundTab() {
+        mMediator.beginInput(createEmptySession());
+        GURL url = JUnitTestGURLs.BLUE_1;
+
+        // Alt+Shift+Click/Enter -> open in new background tab.
+        mMediator.onSuggestionClicked(
+                mSuggestionsList.get(0), 0, url, KeyEvent.META_ALT_ON | KeyEvent.META_SHIFT_ON);
+        verify(mAutocompleteDelegate).loadUrl(mOmniboxLoadUrlParamsCaptor.capture());
+        assertEquals(mOmniboxLoadUrlParamsCaptor.getValue().url, url.getSpec());
+        assertTrue(mOmniboxLoadUrlParamsCaptor.getValue().openInNewTab);
+        assertFalse(mOmniboxLoadUrlParamsCaptor.getValue().openInNewWindow);
+        assertTrue(mOmniboxLoadUrlParamsCaptor.getValue().openInBackground);
+    }
+
+    @Test
     public void onSuggestionClicked_recentlyClosedTab() {
         mMediator.beginInput(createEmptySession());
         GURL url = JUnitTestGURLs.BLUE_1;
@@ -2013,6 +2022,25 @@ public class AutocompleteMediatorUnitTest {
     }
 
     @Test
+    public void onNavigationLikely_enterKeyDown() {
+        setSuggestionNativeObjectRef();
+        mMediator.beginInput(createEmptySession());
+        mMediator.onSuggestionsReceived(mAutocompleteResult, /* isFinal= */ true);
+
+        mMediator.onNavigationLikely(
+                mSuggestionsList.get(0),
+                /* matchIndex= */ 0,
+                /* eventTime= */ 0,
+                NavigationPredictor.ENTER_KEY_DOWN);
+
+        verify(mAutocompleteController)
+                .onNavigationLikely(
+                        null, mSuggestionsList.get(0), 0, NavigationPredictor.ENTER_KEY_DOWN);
+        verify(mAutocompleteController, never())
+                .onNavigationLikely(any(), any(), anyInt(), eq(NavigationPredictor.TOUCH_DOWN));
+    }
+
+    @Test
     public void touchDownForPrefetch_PrefetchHit() {
         var histogramWatcher =
                 HistogramWatcher.newBuilder()
@@ -2034,7 +2062,9 @@ public class AutocompleteMediatorUnitTest {
                 mSuggestionsList.get(0), /* matchIndex= */ 0, /* eventTime= */ 0);
 
         // Ensure that no extra signals are sent to native.
-        verify(mAutocompleteController).onSuggestionTouchDown(null, mSuggestionsList.get(0), 0);
+        verify(mAutocompleteController)
+                .onNavigationLikely(
+                        null, mSuggestionsList.get(0), 0, NavigationPredictor.TOUCH_DOWN);
 
         // Simulate a navigation to the suggestion that was prefetched. This causes metrics about
         // prefetch to be recorded.
@@ -2072,7 +2102,9 @@ public class AutocompleteMediatorUnitTest {
                 mSuggestionsList.get(0), /* matchIndex= */ 0, /* eventTime= */ 0);
 
         // Ensure that no extra signals are sent to native.
-        verify(mAutocompleteController).onSuggestionTouchDown(null, mSuggestionsList.get(0), 0);
+        verify(mAutocompleteController)
+                .onNavigationLikely(
+                        null, mSuggestionsList.get(0), 0, NavigationPredictor.TOUCH_DOWN);
 
         // Simulate a navigation to a suggestion that was not prefetched. This causes metrics about
         // prefetch to be recorded.
@@ -2106,7 +2138,7 @@ public class AutocompleteMediatorUnitTest {
         mMediator.onSuggestionsReceived(mAutocompleteResult, /* isFinal= */ true);
 
         // This will simulate the touch down trigger not starting a prefetch.
-        when(mAutocompleteController.onSuggestionTouchDown(any(), any(), anyInt()))
+        when(mAutocompleteController.onNavigationLikely(any(), any(), anyInt(), anyInt()))
                 .thenReturn(false);
 
         // Simulate a suggestion being touched down.
@@ -2114,7 +2146,9 @@ public class AutocompleteMediatorUnitTest {
                 mSuggestionsList.get(0), /* matchIndex= */ 0, /* eventTime= */ 0);
 
         // Ensure that no extra signals are sent to native.
-        verify(mAutocompleteController).onSuggestionTouchDown(null, mSuggestionsList.get(0), 0);
+        verify(mAutocompleteController)
+                .onNavigationLikely(
+                        null, mSuggestionsList.get(0), 0, NavigationPredictor.TOUCH_DOWN);
 
         // Simulate a navigation to the suggestion that was not prefetched. This causes metrics
         // about prefetch to be recorded.
@@ -2159,7 +2193,7 @@ public class AutocompleteMediatorUnitTest {
         verify(
                         mAutocompleteController,
                         times(OmniboxFeatures.DEFAULT_MAX_PREFETCHES_PER_OMNIBOX_SESSION))
-                .onSuggestionTouchDown(any(), any(), anyInt());
+                .onNavigationLikely(any(), any(), anyInt(), eq(NavigationPredictor.TOUCH_DOWN));
 
         // Ends the omnibox session to reset state of touch down prefetch, and record metrics.
         mMediator.endInput();
@@ -2171,7 +2205,7 @@ public class AutocompleteMediatorUnitTest {
         verify(
                         mAutocompleteController,
                         times(OmniboxFeatures.DEFAULT_MAX_PREFETCHES_PER_OMNIBOX_SESSION + 1))
-                .onSuggestionTouchDown(any(), any(), anyInt());
+                .onNavigationLikely(any(), any(), anyInt(), eq(NavigationPredictor.TOUCH_DOWN));
         mMediator.endInput();
 
         histogramWatcher.assertExpected();
@@ -2218,126 +2252,6 @@ public class AutocompleteMediatorUnitTest {
 
         mMediator.onTopResumedActivityChanged(/* isTopResumedActivity= */ true);
         verifyAutocompleteStartZeroSuggest("", url, pageClassification, title);
-    }
-
-    @Test
-    @EnableFeatures(OmniboxFeatureList.SERVE_JAVA_CACHED_ZERO_SUGGEST)
-    public void onTextChanged_cachedZpsEligibleOnSelectPageClasses() {
-        Set<@PageClassification Integer> eligibleClasses =
-                Set.of(
-                        PageClassification.ANDROID_SEARCH_WIDGET,
-                        PageClassification.ANDROID_SHORTCUTS_WIDGET);
-
-        var session = createSession(PAGE_URL, PAGE_TITLE, 0);
-        mMediator.beginInput(session);
-
-        for (@PageClassification int pageClass = PageClassification.MIN_VALUE;
-                pageClass <= PageClassification.MAX_VALUE;
-                pageClass++) {
-            session.getAutocompleteInput().setPageClassification(pageClass);
-            mMediator.serveCachedZeroSuggest(session.getAutocompleteInput());
-
-            // Should only be invoked if page class is eligible.
-            int numTimesInvoked = eligibleClasses.contains(pageClass) ? 1 : 0;
-            verify(mMockCachedZeroSuggestionsManager, times(numTimesInvoked))
-                    .readFromCache(anyInt());
-            verify(mMockCachedZeroSuggestionsManager, never()).saveToCache(anyInt(), any());
-
-            clearInvocations(mMockCachedZeroSuggestionsManager);
-        }
-    }
-
-    @Test
-    @EnableFeatures(OmniboxFeatureList.SERVE_JAVA_CACHED_ZERO_SUGGEST)
-    public void onTextChanged_cachedZpsNotInvokedInTypedContext() {
-        var session = createSession(PAGE_URL, PAGE_TITLE, 0);
-        mMediator.beginInput(session);
-
-        for (@PageClassification int pageClass = PageClassification.MIN_VALUE;
-                pageClass <= PageClassification.MAX_VALUE;
-                pageClass++) {
-            session.getAutocompleteInput().setPageClassification(pageClass);
-
-            session.getAutocompleteInput().setUserText("text");
-
-            // Should only be invoked if page class is eligible.
-            verify(mMockCachedZeroSuggestionsManager, never()).readFromCache(anyInt());
-            verify(mMockCachedZeroSuggestionsManager, never()).saveToCache(anyInt(), any());
-
-            clearInvocations(mMockCachedZeroSuggestionsManager);
-        }
-    }
-
-    @Test
-    @EnableFeatures(OmniboxFeatureList.SERVE_JAVA_CACHED_ZERO_SUGGEST)
-    public void onTextChanged_cacheZpsFromEligiblePageClasses() {
-        Set<@PageClassification Integer> eligibleClasses =
-                Set.of(
-                        PageClassification.ANDROID_SEARCH_WIDGET,
-                        PageClassification.ANDROID_SHORTCUTS_WIDGET);
-
-        mMediator.beginInput(createEmptySession());
-        doReturn(false).when(mAutocompleteResult).isFromCachedResult();
-
-        for (@PageClassification int pageClass = PageClassification.MIN_VALUE;
-                pageClass <= PageClassification.MAX_VALUE;
-                pageClass++) {
-            mMediator.getAutocompleteInputForTesting().setPageClassification(pageClass);
-
-            mMediator.onSuggestionsReceived(mAutocompleteResult, true);
-
-            // Should only be invoked if page class is eligible.
-            int numTimesInvoked = eligibleClasses.contains(pageClass) ? 1 : 0;
-            verify(mMockCachedZeroSuggestionsManager, times(numTimesInvoked))
-                    .saveToCache(anyInt(), any());
-
-            clearInvocations(mMockCachedZeroSuggestionsManager);
-        }
-    }
-
-    @Test
-    @EnableFeatures(OmniboxFeatureList.SERVE_JAVA_CACHED_ZERO_SUGGEST)
-    public void onTextChanged_dontCacheTypedSuggestions() {
-        for (@PageClassification int pageClass = PageClassification.MIN_VALUE;
-                pageClass <= PageClassification.MAX_VALUE;
-                pageClass++) {
-            var session = createSession(PAGE_URL, PAGE_TITLE, pageClass);
-            mMediator.beginInput(session);
-            session.getAutocompleteInput().setUserText("x");
-            verify(mMockCachedZeroSuggestionsManager, never()).saveToCache(anyInt(), any());
-            clearInvocations(mMockCachedZeroSuggestionsManager);
-        }
-    }
-
-    @Test
-    @EnableFeatures(OmniboxFeatureList.SERVE_JAVA_CACHED_ZERO_SUGGEST)
-    public void onTextChanged_dontCacheCachedSuggestions() {
-        for (@PageClassification int pageClass = PageClassification.MIN_VALUE;
-                pageClass <= PageClassification.MAX_VALUE;
-                pageClass++) {
-            var session = createSession(PAGE_URL, PAGE_TITLE, pageClass);
-            mMediator.beginInput(session);
-            // Force an update as "" -> "" is not an observable change.
-            mMediator.onInputChanged();
-            verify(mMockCachedZeroSuggestionsManager, never()).saveToCache(anyInt(), any());
-            clearInvocations(mMockCachedZeroSuggestionsManager);
-        }
-    }
-
-    @Test
-    @DisableFeatures(OmniboxFeatureList.SERVE_JAVA_CACHED_ZERO_SUGGEST)
-    public void cachedZeroSuggest_notInvokedWhenFeatureDisabled() {
-        for (@PageClassification int pageClass = PageClassification.MIN_VALUE;
-                pageClass <= PageClassification.MAX_VALUE;
-                pageClass++) {
-            var session = createSession(PAGE_URL, PAGE_TITLE, pageClass);
-            mMediator.beginInput(session);
-            mMediator.serveCachedZeroSuggest(session.getAutocompleteInput());
-            mMediator.onSuggestionsReceived(mAutocompleteResult, true);
-
-            verify(mMockCachedZeroSuggestionsManager, never()).readFromCache(anyInt());
-            verify(mMockCachedZeroSuggestionsManager, never()).saveToCache(anyInt(), any());
-        }
     }
 
     @Test
@@ -2667,6 +2581,33 @@ public class AutocompleteMediatorUnitTest {
     @DisableFeatures(OmniboxFeatureList.OMNIBOX_SESSIONLESS_VOICE_SEARCH)
     public void loadUrlFromVoice_outsideInputSession_killswitchDisabled_doesNotLoadUrl() {
         mMediator.loadUrlFromVoice("sample voice query", mProfile);
+
+        verify(mAutocompleteDelegate, never()).loadUrl(any());
+    }
+
+    @Test
+    public void loadUrlFromVoice_nonHttpMatch_fallsBackToSearch() {
+        mMediator.beginInput(createSession(AutocompleteRequestType.SEARCH));
+        doReturn(createExactUrlMatch(JUnitTestGURLs.CHROME_ABOUT))
+                .when(mAutocompleteController)
+                .classify(any());
+        doReturn(JUnitTestGURLs.BLUE_1).when(mTemplateUrlService).getUrlForVoiceSearchQuery(any());
+
+        mMediator.loadUrlFromVoice("chrome://about", /* fallbackProfile= */ null);
+
+        verify(mAutocompleteDelegate).loadUrl(mOmniboxLoadUrlParamsCaptor.capture());
+        assertEquals(JUnitTestGURLs.BLUE_1.getSpec(), mOmniboxLoadUrlParamsCaptor.getValue().url);
+    }
+
+    @Test
+    public void loadUrlFromVoice_nonHttpMatchWithoutDefaultSearch_doesNotLoadUrl() {
+        mMediator.beginInput(createSession(AutocompleteRequestType.SEARCH));
+        doReturn(createExactUrlMatch(JUnitTestGURLs.CHROME_ABOUT))
+                .when(mAutocompleteController)
+                .classify(any());
+        doReturn(GURL.emptyGURL()).when(mTemplateUrlService).getUrlForVoiceSearchQuery(any());
+
+        mMediator.loadUrlFromVoice("chrome://about", /* fallbackProfile= */ null);
 
         verify(mAutocompleteDelegate, never()).loadUrl(any());
     }
@@ -3420,6 +3361,69 @@ public class AutocompleteMediatorUnitTest {
     }
 
     @Test
+    public void loadPastedText_httpsUrl_loadsUrl() {
+        mMediator.beginInput(createSession(AutocompleteRequestType.SEARCH));
+        doReturn(createExactUrlMatch(JUnitTestGURLs.BLUE_1))
+                .when(mAutocompleteController)
+                .classify(any());
+
+        mMediator.loadPastedText("pasted text", TEST_EVENT_TIME, NavigationTarget.CURRENT_TAB);
+
+        verifyLoadUrl(JUnitTestGURLs.BLUE_1);
+    }
+
+    @Test
+    public void loadPastedText_searchMatch_loadsUrl() {
+        mMediator.beginInput(createSession(AutocompleteRequestType.SEARCH));
+        doReturn(createSearchSuggestMatch()).when(mAutocompleteController).classify(any());
+
+        mMediator.loadPastedText("pasted text", TEST_EVENT_TIME, NavigationTarget.CURRENT_TAB);
+
+        verifyLoadUrl(JUnitTestGURLs.SEARCH_URL);
+    }
+
+    @Test
+    public void loadPastedText_nonHttpUrl_staysInOmnibox() {
+        mMediator.beginInput(createSession(AutocompleteRequestType.SEARCH));
+        for (GURL url : List.of(JUnitTestGURLs.CHROME_ABOUT, JUnitTestGURLs.ABOUT_BLANK)) {
+            doReturn(createExactUrlMatch(url)).when(mAutocompleteController).classify(any());
+
+            mMediator.loadPastedText("pasted text", TEST_EVENT_TIME, NavigationTarget.CURRENT_TAB);
+        }
+
+        verify(mAutocompleteDelegate, never()).loadUrl(any());
+    }
+
+    @Test
+    public void loadPastedText_searchMatchWithNonHttpUrl_staysInOmnibox() {
+        mMediator.beginInput(createSession(AutocompleteRequestType.SEARCH));
+        AutocompleteMatch match =
+                AutocompleteMatchBuilder.searchWithType(OmniboxSuggestionType.SEARCH_OTHER_ENGINE)
+                        .setDisplayText(SAMPLE_QUERY)
+                        .setIsSearch(/* isSearch= */ true)
+                        .setAllowedToBeDefaultMatch(/* allowedToBeDefaultMatch= */ true)
+                        .setUrl(JUnitTestGURLs.CHROME_ABOUT)
+                        .build();
+        doReturn(match).when(mAutocompleteController).classify(any());
+
+        mMediator.loadPastedText("pasted text", TEST_EVENT_TIME, NavigationTarget.CURRENT_TAB);
+
+        verify(mAutocompleteDelegate, never()).loadUrl(any());
+    }
+
+    @Test
+    public void loadPastedText_invalidUrl_staysInOmnibox() {
+        mMediator.beginInput(createSession(AutocompleteRequestType.SEARCH));
+        doReturn(createExactUrlMatch(GURL.emptyGURL()))
+                .when(mAutocompleteController)
+                .classify(any());
+
+        mMediator.loadPastedText("pasted text", TEST_EVENT_TIME, NavigationTarget.CURRENT_TAB);
+
+        verify(mAutocompleteDelegate, never()).loadUrl(any());
+    }
+
+    @Test
     public void loadUrlForOmniboxMatch_extensionMatch_dispatchesToExtensionUi() {
         ExtensionUi.setBackendForTesting(mExtensionUiBackend);
         ResettersForTesting.register(() -> ExtensionUi.setBackendForTesting(null));
@@ -3447,8 +3451,36 @@ public class AutocompleteMediatorUnitTest {
                 .onOmniboxExtensionInputEntered(
                         mWebContents,
                         extensionUrl.getSpec(),
-                        /* openInNewTab= */ true,
-                        /* openInNewWindow= */ false);
+                        WindowOpenDisposition.NEW_FOREGROUND_TAB);
+        verify(mAutocompleteDelegate, never()).loadUrl(any());
+    }
+
+    @Test
+    public void loadUrlForOmniboxMatch_extensionMatch_inBackground_dispatchesToExtensionUi() {
+        ExtensionUi.setBackendForTesting(mExtensionUiBackend);
+        ResettersForTesting.register(() -> ExtensionUi.setBackendForTesting(null));
+        doReturn(mTab).when(mLocationBarDataProvider).getTab();
+        doReturn(mWebContents).when(mTab).getWebContents();
+
+        setUpSessionAndMatch(
+                AutocompleteRequestType.SEARCH, OmniboxSuggestionType.SEARCH_OTHER_ENGINE);
+        doReturn(true).when(mAutocompleteMatch).isExtensionMatch();
+
+        GURL extensionUrl = new GURL(UrlConstants.CHROME_EXTENSION_SCHEME + "://id/?q=test");
+        mMediator.loadUrlForOmniboxMatch(
+                /* matchIndex= */ 0,
+                mAutocompleteMatch,
+                extensionUrl,
+                /* inputStart= */ 0,
+                /* openInNewTab= */ true,
+                /* openInNewWindow= */ false,
+                /* openInBackground= */ true);
+
+        verify(mExtensionUiBackend)
+                .onOmniboxExtensionInputEntered(
+                        mWebContents,
+                        extensionUrl.getSpec(),
+                        WindowOpenDisposition.NEW_BACKGROUND_TAB);
         verify(mAutocompleteDelegate, never()).loadUrl(any());
     }
 
@@ -3878,7 +3910,7 @@ public class AutocompleteMediatorUnitTest {
                         "accessibility",
                         "keyword",
                         StarterPackId.TABS);
-        mMediator.onOmniboxActionClicked(siteSearchAction, 0);
+        mMediator.onOmniboxActionClicked(mSuggestionsList.get(0), siteSearchAction, 0);
         verify(mOmniboxActionDelegate)
                 .setSiteSearchData(
                         new SiteSearchData(
@@ -3894,7 +3926,35 @@ public class AutocompleteMediatorUnitTest {
                         "hint",
                         "accessibility",
                         OmniboxPedalId.LAUNCH_INCOGNITO);
-        mMediator.onOmniboxActionClicked(pedalAction, 0);
+        mMediator.onOmniboxActionClicked(mSuggestionsList.get(0), pedalAction, 0);
+        verify(mOmniboxActionDelegate).openIncognitoTab();
+        verify(mAutocompleteDelegate).clearOmniboxFocus();
+    }
+
+    @Test
+    public void getDefaultMatch_returnsNullWhenEmptyOrMissing() {
+        assertNull(mMediator.getDefaultMatch());
+        assertNull(mMediator.getSuggestionAtForTest(0));
+
+        mMediator.beginInput(createEmptySession());
+        mMediator.onSuggestionsReceived(mAutocompleteResult, /* isFinal= */ true);
+        assertEquals(mSuggestionsList.get(0), mMediator.getDefaultMatch());
+        assertNull(mMediator.getSuggestionAtForTest(-1));
+        assertNull(mMediator.getSuggestionAtForTest(mSuggestionsList.size()));
+    }
+
+    @Test
+    public void onOmniboxActionClicked_stalePositionDoesNotCrash() {
+        mMediator.beginInput(createEmptySession());
+        mMediator.onSuggestionsReceived(mAutocompleteResult, /* isFinal= */ true);
+        OmniboxPedal pedalAction =
+                new OmniboxPedal(
+                        /* nativeInstance= */ 2,
+                        "hint",
+                        "accessibility",
+                        OmniboxPedalId.LAUNCH_INCOGNITO);
+        mMediator.onOmniboxActionClicked(
+                mSuggestionsList.get(0), pedalAction, mSuggestionsList.size() + 1);
         verify(mOmniboxActionDelegate).openIncognitoTab();
         verify(mAutocompleteDelegate).clearOmniboxFocus();
     }

@@ -18,6 +18,8 @@ source_set("util") {
     "custom_ui_trait_accessor.mm",
     "date_localized_util.h",
     "date_localized_util.mm",
+    "disabled_buttons_tap_gesture_recognizer.h",
+    "disabled_buttons_tap_gesture_recognizer.mm",
     "file_size_util.h",
     "file_size_util.mm",
     "layout_constants.h",
@@ -138,6 +140,15 @@ source_set("omnibox_util") {
   ]
 }
 
+source_set("accessibility_util") {
+  sources = [
+    "accessibility_util.h",
+    "accessibility_util.mm",
+  ]
+  public_deps = [ "//base" ]
+  frameworks = [ "UIKit.framework" ]
+}
+
 source_set("url_with_title") {
   sources = [
     "url_with_title.h",
@@ -146,9 +157,19 @@ source_set("url_with_title") {
   deps = [ "//url" ]
 }
 
+source_set("vertical_bar_util") {
+  sources = [
+    "vertical_bar_util.h",
+    "vertical_bar_util.mm",
+  ]
+  deps = [ "//ios/chrome/browser/shared/public/features" ]
+  frameworks = [ "UIKit.framework" ]
+}
+
 source_set("unit_tests") {
   testonly = true
   sources = [
+    "disabled_buttons_tap_gesture_recognizer_unittest.mm",
     "frame_layout_guide_unittest.mm",
     "layout_guide_center_unittest.mm",
     "named_guide_unittest.mm",
@@ -159,11 +180,13 @@ source_set("unit_tests") {
     "uikit_ui_util_unittest.mm",
     "uiview_window_coordinates_unittest.mm",
     "uiview_window_observing_unittest.mm",
+    "vertical_bar_util_unittest.mm",
   ]
   deps = [
     ":terms_util",
     ":util",
     ":util_swift",
+    ":vertical_bar_util",
     "//base",
     "//base/test:test_support",
     "//ios/chrome/browser/shared/public/features",

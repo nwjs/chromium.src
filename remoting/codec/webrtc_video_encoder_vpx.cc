@@ -45,11 +45,6 @@ void SetCommonCodecParameters(vpx_codec_enc_cfg_t* config,
   config->g_w = size.width();
   config->g_h = size.height();
   config->g_pass = VPX_RC_ONE_PASS;
-  // TODO(joedow): Determine whether it is possible to support portrait mode.
-  // VP9 only supports breaking an image up into columns for parallel encoding,
-  // this means that a display in portrait mode cannot be broken up into as many
-  // columns as a display in landscape mode can so performance will be degraded.
-  config->g_threads = WebrtcVideoEncoder::GetEncoderThreadCount(config->g_w);
 
   // Start emitting packets immediately.
   config->g_lag_in_frames = 0;
@@ -75,6 +70,8 @@ void SetCommonCodecParameters(vpx_codec_enc_cfg_t* config,
 void SetVp8CodecParameters(vpx_codec_enc_cfg_t* config,
                            const webrtc::DesktopSize& size) {
   SetCommonCodecParameters(config, size);
+  config->g_threads =
+      WebrtcVideoEncoder::GetEncoderThreadCount(static_cast<int>(config->g_w));
 
 #if BUILDFLAG(IS_LINUX)
   // On Linux, using too many threads for VP8 encoding has been linked to high
@@ -87,6 +84,13 @@ void SetVp8CodecParameters(vpx_codec_enc_cfg_t* config,
   // and leave plenty of cores for the non-remoting workload.
   uint threshold = config->g_threads >= 16 ? 4U : 2U;
   config->g_threads = std::min(config->g_threads, threshold);
+#else
+  // Increasing thread count on VP8 does not necessarily lead to better
+  // performance and causes CBR overshoot and PSNR loss at 1080p, so keep
+  // sub-1440p widths capped at 4 threads.
+  if (config->g_w < 2560) {
+    config->g_threads = std::min(config->g_threads, 4U);
+  }
 #endif  // BUILDFLAG(IS_LINUX)
 
   // Value of 2 means using the real time profile. This is basically a
@@ -99,6 +103,15 @@ void SetVp9CodecParameters(vpx_codec_enc_cfg_t* config,
                            const webrtc::DesktopSize& size,
                            bool lossless_color) {
   SetCommonCodecParameters(config, size);
+
+  // Although libvpx only splits tiles into columns (clamping
+  // VP9E_SET_TILE_COLUMNS to the maximum supported for the frame width),
+  // SetVp9CodecOptions() enables row-based multi-threading (VP9E_SET_ROW_MT =
+  // 1), which parallelizes 64x64 superblock rows across worker threads within
+  // each column tile. Scaling the thread count by the larger dimension avoids
+  // starving portrait displays of worker threads.
+  config->g_threads = WebrtcVideoEncoder::GetEncoderThreadCount(
+      static_cast<int>(std::max(config->g_w, config->g_h)));
 
   // Configure VP9 for I420 or I444 source frames.
   config->g_profile =
@@ -223,7 +236,7 @@ void WebrtcVideoEncoderVpx::Encode(std::unique_ptr<webrtc::DesktopFrame> frame,
 
   // Create or reconfigure the codec to match the size of |frame|.
   if (!codec_ || !frame_size.equals(previous_frame_size)) {
-    Configure(frame_size);
+    Configure(frame_size, params);
   }
 
   UpdateConfig(params);
@@ -233,21 +246,21 @@ void WebrtcVideoEncoderVpx::Encode(std::unique_ptr<webrtc::DesktopFrame> frame,
   PrepareImage(frame.get(), &updated_region);
 
   if (use_active_map_) {
-    if (params.clear_active_map || params.key_frame) {
-      active_map_data_.Clear();
-    }
-
     // VPX codecs do not use an active map for keyframes, but we still populate
     // |active_map_data_| with the full frame so subsequent top-off frames (with
     // clear_active_map = false) can top off the keyframe.
     if (params.key_frame) {
-      active_map_data_.Update(
-          webrtc::DesktopRegion(webrtc::DesktopRect::MakeSize(frame_size)));
+      active_map_data_.SetFull();
+      codec_active_map_enabled_ = false;
     } else {
-      active_map_data_.Update(updated_region);
-      if (vpx_codec_control(codec_.get(), VP8E_SET_ACTIVEMAP, &active_map_)) {
-        LOG(ERROR) << "Unable to apply active map";
+      if (params.clear_active_map) {
+        active_map_data_.Clear();
       }
+      active_map_data_.Update(updated_region);
+      const bool all_blocks_active =
+          active_map_data_.active_blocks() == active_map_data_.total_blocks();
+      const bool bypass_active_map = use_vp9_ && all_blocks_active;
+      SetCodecActiveMap(/*enable=*/!bypass_active_map);
     }
   }
 
@@ -331,7 +344,8 @@ WebrtcVideoEncoderVpx::WebrtcVideoEncoderVpx(bool use_vp9)
   }
 }
 
-void WebrtcVideoEncoderVpx::Configure(const webrtc::DesktopSize& size) {
+void WebrtcVideoEncoderVpx::Configure(const webrtc::DesktopSize& size,
+                                      const FrameParams& params) {
   DCHECK(use_vp9_ || !lossless_color_);
 
   if (use_vp9_) {
@@ -358,6 +372,7 @@ void WebrtcVideoEncoderVpx::Configure(const webrtc::DesktopSize& size) {
         .rows = active_map_data_.height(),
         .cols = active_map_data_.width(),
     };
+    codec_active_map_enabled_ = false;
   }
 
   // Fetch a default configuration for the desired codec.
@@ -374,6 +389,16 @@ void WebrtcVideoEncoderVpx::Configure(const webrtc::DesktopSize& size) {
   }
 
   config_.rc_target_bitrate = EncoderBitrateFilter::kDefaultMinimumBitrateKbps;
+  if (params.bitrate_kbps >= 0) {
+    bitrate_filter_.SetBandwidthEstimateKbps(params.bitrate_kbps);
+    config_.rc_target_bitrate = bitrate_filter_.GetTargetBitrateKbps();
+  }
+  if (params.vpx_min_quantizer >= 0) {
+    config_.rc_min_quantizer = params.vpx_min_quantizer;
+  }
+  if (params.vpx_max_quantizer >= 0) {
+    config_.rc_max_quantizer = params.vpx_max_quantizer;
+  }
 
   // Initialize or re-configure the codec with the custom configuration.
   if (!codec_) {
@@ -493,6 +518,19 @@ void WebrtcVideoEncoderVpx::PrepareImage(
       UNSAFE_TODO(base::span(image_->planes[2],
                              static_cast<size_t>(image_->stride[2]) * uv_rows)),
       image_->stride[2]);
+}
+
+void WebrtcVideoEncoderVpx::SetCodecActiveMap(bool enable) {
+  if (!enable && !codec_active_map_enabled_) {
+    return;
+  }
+  active_map_.active_map = enable ? active_map_data_.data() : nullptr;
+  if (vpx_codec_control(codec_.get(), VP8E_SET_ACTIVEMAP, &active_map_)) {
+    LOG(ERROR) << (enable ? "Unable to apply active map"
+                          : "Unable to disable active map");
+  } else {
+    codec_active_map_enabled_ = enable;
+  }
 }
 
 }  // namespace remoting

@@ -13,6 +13,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/uuid.h"
+#include "build/build_config.h"
 #include "chrome/browser/skills/skills_service_factory.h"
 #include "chrome/browser/sync/data_type_store_service_factory.h"
 #include "chrome/browser/sync/test/integration/fake_server_match_status_checker.h"
@@ -179,8 +180,9 @@ class ServerSkillsMatchChecker
  public:
   using Matcher = testing::Matcher<std::vector<sync_pb::SkillSpecifics>>;
 
-  explicit ServerSkillsMatchChecker(const Matcher& matcher)
-      : matcher_(matcher) {}
+  ServerSkillsMatchChecker(fake_server::FakeServer* fake_server,
+                           const Matcher& matcher)
+      : FakeServerMatchStatusChecker(fake_server), matcher_(matcher) {}
 
   // fake_server::FakeServerMatchStatusChecker overrides.
   bool IsExitConditionSatisfied(std::ostream* os) override {
@@ -204,7 +206,10 @@ class SingleClientSkillsSyncTest
     : public SyncTest,
       public testing::WithParamInterface<SyncTest::SetupSyncMode> {
  public:
-  SingleClientSkillsSyncTest() : SyncTest(SINGLE_CLIENT) {}
+  SingleClientSkillsSyncTest() : SyncTest(SINGLE_CLIENT) {
+    feature_overrides_.InitWithFeatures(
+        {features::kSkillsEnabled, features::kSkillsWebViewV2Enabled}, {});
+  }
 
   SyncTest::SetupSyncMode GetSetupSyncMode() const override {
     return GetParam();
@@ -285,7 +290,7 @@ class SingleClientSkillsSyncTest
   }
 
  private:
-  base::test::ScopedFeatureList feature_overrides_{features::kSkillsEnabled};
+  base::test::ScopedFeatureList feature_overrides_;
 };
 
 INSTANTIATE_TEST_SUITE_P(,
@@ -298,6 +303,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientSkillsSyncTest, ShouldInitializeDataType) {
   EXPECT_TRUE(GetSyncService(0)->GetActiveDataTypes().Has(syncer::SKILL));
 }
 
+// Android doesn't currently support PRE_ tests, see crbug.com/40145099.
+#if !BUILDFLAG(IS_ANDROID)
 IN_PROC_BROWSER_TEST_P(SingleClientSkillsSyncTest,
                        PRE_ShouldLoadDataOnRestart) {
   ASSERT_TRUE(SetupSync());
@@ -318,6 +325,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientSkillsSyncTest, ShouldLoadDataOnRestart) {
                                         "prompt",
                                         /*description=*/""))));
 }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 IN_PROC_BROWSER_TEST_P(SingleClientSkillsSyncTest, ShouldApplyRemoteUpdates) {
   ASSERT_TRUE(SetupSync());
@@ -339,6 +347,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientSkillsSyncTest, ShouldApplyRemoteUpdates) {
 
   ASSERT_TRUE(
       ServerSkillsMatchChecker(
+          GetFakeServer(),
           UnorderedElementsAre(
               HasSkillSpecifics(skill1->id, "source_skill_id", "skill1",
                                 "icon1", "prompt1",
@@ -429,6 +438,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientSkillsSyncTest,
   // preserved.
   EXPECT_TRUE(
       ServerSkillsMatchChecker(
+          GetFakeServer(),
           UnorderedElementsAre(AllOf(
               HasSkillSpecifics(kSkillId, "source_skill_id", "updated name",
                                 "updated icon", "updated prompt",
@@ -438,6 +448,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientSkillsSyncTest,
           .Wait());
 }
 
+// Android doesn't currently support PRE_ tests, see crbug.com/40145099.
+#if !BUILDFLAG(IS_ANDROID)
 IN_PROC_BROWSER_TEST_P(SingleClientSkillsSyncTest,
                        PRE_ShouldPopulateNewlySupportedFieldsOnBrowserUpgrade) {
   const std::string kSkillId =
@@ -483,13 +495,15 @@ IN_PROC_BROWSER_TEST_P(SingleClientSkillsSyncTest,
       skill_id, "updated name", "updated icon", "updated prompt");
   ASSERT_NE(skill, nullptr);
 
-  EXPECT_TRUE(ServerSkillsMatchChecker(
-                  UnorderedElementsAre(HasSkillSpecifics(
-                      skill_id, "newly_supported_source_skill_id",
-                      "updated name", "updated icon", "updated prompt",
-                      /*description=*/"")))
-                  .Wait());
+  EXPECT_TRUE(
+      ServerSkillsMatchChecker(
+          GetFakeServer(), UnorderedElementsAre(HasSkillSpecifics(
+                               skill_id, "newly_supported_source_skill_id",
+                               "updated name", "updated icon", "updated prompt",
+                               /*description=*/"")))
+          .Wait());
 }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 // ChromeOS does not support signout.
 #if !BUILDFLAG(IS_CHROMEOS)

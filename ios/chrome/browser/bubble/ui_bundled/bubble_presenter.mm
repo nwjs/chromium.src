@@ -61,6 +61,7 @@
 #import "ios/chrome/browser/shared/ui/util/rtl_geometry.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/browser/shared/ui/util/util_swift.h"
+#import "ios/chrome/browser/shared/ui/util/vertical_bar_util.h"
 #import "ios/chrome/common/ui/util/constraints_ui_util.h"
 #import "ios/chrome/common/ui/util/ui_util.h"
 #import "ios/chrome/grit/ios_branded_strings.h"
@@ -156,6 +157,10 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
   GestureInProductHelpView* _pullToRefreshGestureIPH;
   GestureInProductHelpView* _swipeBackForwardGestureIPH;
   ToolbarSwipeGestureInProductHelpView* _toolbarSwipeGestureIPH;
+  // Layout guide positioning `_toolbarSwipeGestureIPH`, attached to the root
+  // view only while the IPH is shown (its top constraints are toggled on trait
+  // changes, so it must outlive presentation).
+  UILayoutGuide* _toolbarSwipeGestureIPHGuide;
 }
 
 - (instancetype)
@@ -373,16 +378,8 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
     return;
   }
 
-  BubbleArrowDirection arrowDirection;
-  if (IsChromeNextIaEnabled()) {
-    arrowDirection = [self isBottomOmnibox] ? BubbleArrowDirectionDown
-                                            : BubbleArrowDirectionUp;
-
-  } else {
-    arrowDirection = IsSplitToolbarMode(self.rootViewController)
-                         ? BubbleArrowDirectionDown
-                         : BubbleArrowDirectionUp;
-  }
+  BubbleArrowDirection arrowDirection = [self toolsMenuArrowDirection];
+  BubbleAlignment alignment = [self toolsMenuAlignment];
   NSString* text = l10n_util::GetNSString(IDS_IOS_DEFAULT_PAGE_MODE_TIP);
   CGPoint toolsMenuAnchor = [self anchorPointToGuide:kToolsMenuGuide
                                            direction:arrowDirection];
@@ -393,7 +390,7 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
   BubbleViewControllerPresenter* presenter = [self
       presentBubbleForFeature:feature_engagement::kIPHDefaultSiteViewFeature
                     direction:arrowDirection
-                    alignment:BubbleAlignmentBottomOrTrailing
+                    alignment:alignment
                          text:text
         voiceOverAnnouncement:l10n_util::GetNSString(
                                   IDS_IOS_DEFAULT_PAGE_MODE_TIP_VOICE_OVER)
@@ -410,21 +407,8 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
   if (![self canPresentBubble]) {
     return;
   }
-  BubbleArrowDirection arrowDirection;
-  BubbleAlignment alignment;
-  if (IsChromeNextIaEnabled()) {
-    arrowDirection = [self isGuideAtBottom:kToolsMenuGuide]
-                         ? BubbleArrowDirectionDown
-                         : BubbleArrowDirectionUp;
-    alignment = [self isGuideAtLeading:kToolsMenuGuide]
-                    ? BubbleAlignmentTopOrLeading
-                    : BubbleAlignmentBottomOrTrailing;
-  } else {
-    arrowDirection = IsSplitToolbarMode(self.rootViewController)
-                         ? BubbleArrowDirectionDown
-                         : BubbleArrowDirectionUp;
-    alignment = BubbleAlignmentBottomOrTrailing;
-  }
+  BubbleArrowDirection arrowDirection = [self toolsMenuArrowDirection];
+  BubbleAlignment alignment = [self toolsMenuAlignment];
   NSString* text = l10n_util::GetNSString(IDS_IOS_WHATS_NEW_IPH_TEXT);
   CGPoint toolsMenuAnchor = [self anchorPointToGuide:kToolsMenuGuide
                                            direction:arrowDirection];
@@ -450,9 +434,7 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
   if (![self canPresentBubble]) {
     return;
   }
-  BubbleArrowDirection arrowDirection =
-      IsSplitToolbarMode(self.rootViewController) ? BubbleArrowDirectionDown
-                                                  : BubbleArrowDirectionUp;
+  BubbleArrowDirection arrowDirection = [self toolsMenuArrowDirection];
   NSString* text = l10n_util::GetNSString(
       IDS_IOS_PRICE_NOTIFICATIONS_PRICE_TRACK_TOAST_IPH_TEXT);
   CGPoint toolsMenuAnchor = [self anchorPointToGuide:kToolsMenuGuide
@@ -465,7 +447,7 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
       [self presentBubbleForFeature:
                 feature_engagement::kIPHPriceNotificationsWhileBrowsingFeature
                           direction:arrowDirection
-                          alignment:BubbleAlignmentBottomOrTrailing
+                          alignment:[self toolsMenuAlignment]
                                text:text
               voiceOverAnnouncement:text
                         anchorPoint:toolsMenuAnchor];
@@ -552,21 +534,8 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
     return;
   }
 
-  BubbleArrowDirection arrowDirection;
-  BubbleAlignment alignment;
-  if (IsChromeNextIaEnabled()) {
-    arrowDirection = [self isGuideAtBottom:kToolsMenuGuide]
-                         ? BubbleArrowDirectionDown
-                         : BubbleArrowDirectionUp;
-    alignment = [self isGuideAtLeading:kToolsMenuGuide]
-                    ? BubbleAlignmentTopOrLeading
-                    : BubbleAlignmentBottomOrTrailing;
-  } else {
-    arrowDirection = IsSplitToolbarMode(self.rootViewController)
-                         ? BubbleArrowDirectionDown
-                         : BubbleArrowDirectionUp;
-    alignment = BubbleAlignmentBottomOrTrailing;
-  }
+  BubbleArrowDirection arrowDirection = [self toolsMenuArrowDirection];
+  BubbleAlignment alignment = [self toolsMenuAlignment];
   NSString* text =
       l10n_util::GetNSString(IDS_IOS_SETTINGS_IN_OVERFLOW_MENU_IPH_TEXT);
 
@@ -778,6 +747,7 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
   [toolbarSwipeGestureIPH setTranslatesAutoresizingMaskIntoConstraints:NO];
   if (!CanGestureInProductHelpViewFitInGuide(toolbarSwipeGestureIPH, guide) ||
       !_engagementTracker->ShouldTriggerHelpUI(feature)) {
+    [self.rootViewController.view removeLayoutGuide:guide];
     return;
   }
   toolbarSwipeGestureIPH.topConstraintForBottomEdgeSwipe =
@@ -794,6 +764,7 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
   }
   [toolbarSwipeGestureIPH startAnimation];
   _toolbarSwipeGestureIPH = toolbarSwipeGestureIPH;
+  _toolbarSwipeGestureIPHGuide = guide;
 }
 
 - (void)presentFeedSwipeGestureInProductHelp {
@@ -864,6 +835,7 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
         break;
       case AppBarPosition::kBottom:
         arrowDirection = BubbleArrowDirectionDown;
+        alignment = BubbleAlignmentBottomOrTrailing;
         break;
       case AppBarPosition::kNone:
         // No App Bar position means the app is on iPad, where the Assistant
@@ -1031,6 +1003,7 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
         break;
       case AppBarPosition::kBottom:
         arrowDirection = BubbleArrowDirectionDown;
+        alignment = BubbleAlignmentBottomOrTrailing;
         break;
       case AppBarPosition::kNone:
         // No App Bar position means the app is on iPad, where the Assistant
@@ -1111,6 +1084,13 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
         kIOSSwipeToolbarToChangeTabIPHDismissButtonTapped;
     [self featureDismissed:feature_engagement::
                                kIPHiOSSwipeToolbarToChangeTabFeature];
+    // `view` has already been removed from its superview, so its positioning
+    // guide is no longer needed.
+    if (_toolbarSwipeGestureIPHGuide) {
+      [self.rootViewController.view
+          removeLayoutGuide:_toolbarSwipeGestureIPHGuide];
+      _toolbarSwipeGestureIPHGuide = nil;
+    }
   } else {
     NOTREACHED();
   }
@@ -1341,28 +1321,52 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
                : (CGRectGetMidX(frameInView) < viewWidth / 2);
 }
 
+// Returns whether the system vertical bar column is active (iPhone Duo folded),
+// where the vertical sidebar shows the tools menu button at either edge.
+- (BOOL)isVerticalBarColumnActive {
+  return !CGRectIsNull(VerticalBarColumnFrame(self.rootViewController.view));
+}
+
+// Returns whether bubbles pointing at the tools menu button follow where the
+// button is, rather than the Legacy toolbars' layout: in the Next IA, and while
+// the vertical bar column is active, where the vertical sidebar shows the
+// button at either edge.
+- (BOOL)isToolsMenuPositionDynamic {
+  return IsChromeNextIaEnabled() || [self isVerticalBarColumnActive];
+}
+
+// Returns the arrow direction of a bubble pointing at the tools menu button.
+- (BubbleArrowDirection)toolsMenuArrowDirection {
+  BOOL atBottom = [self isToolsMenuPositionDynamic]
+                      ? [self isGuideAtBottom:kToolsMenuGuide]
+                      : IsSplitToolbarMode(self.rootViewController);
+  return atBottom ? BubbleArrowDirectionDown : BubbleArrowDirectionUp;
+}
+
+// Returns the alignment of a bubble pointing at the tools menu button, which
+// extends away from the closer edge so that it fits.
+- (BubbleAlignment)toolsMenuAlignment {
+  return [self isToolsMenuPositionDynamic] &&
+                 [self isGuideAtLeading:kToolsMenuGuide]
+             ? BubbleAlignmentTopOrLeading
+             : BubbleAlignmentBottomOrTrailing;
+}
+
 // Returns the anchor point for a bubble with an `arrowDirection` pointing to a
 // `guideName`. The point is in the window coordinates.
 - (CGPoint)anchorPointToGuide:(GuideName*)guideName
                     direction:(BubbleArrowDirection)arrowDirection {
-  UILayoutGuide* guide = [_layoutGuideCenter makeLayoutGuideNamed:guideName];
-  DCHECK(guide);
-  [self.rootViewController.view addLayoutGuide:guide];
-  [self.rootViewController.view layoutIfNeeded];
-
-  CGPoint anchorPoint =
-      bubble_util::AnchorPoint(guide.layoutFrame, arrowDirection);
-
   UIView* rootView = self.rootViewController.view;
-  CGPoint anchorPointInRootView = [guide.owningView convertPoint:anchorPoint
-                                                          toView:rootView];
+  CGRect frameInRootView = [self anchorViewFrameInRootViewForGuide:guideName];
+  CGPoint anchorPointInRootView =
+      bubble_util::AnchorPoint(frameInRootView, arrowDirection);
 
   const CGFloat kEdgeThreshold =
       bubble_util::BubbleDefaultAlignmentOffset() + kAdditionalBorderMargin;
 
   if (arrowDirection == BubbleArrowDirectionUp ||
       arrowDirection == BubbleArrowDirectionDown) {
-    CGFloat leeway = MIN(kMaxLeeway, guide.layoutFrame.size.width / 2.0f);
+    CGFloat leeway = MIN(kMaxLeeway, frameInRootView.size.width / 2.0f);
 
     if (anchorPointInRootView.x < kEdgeThreshold) {
       // Close to left edge.
@@ -1376,7 +1380,7 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
       anchorPointInRootView.x -= MIN(leeway, shift);
     }
   } else {
-    CGFloat leeway = MIN(kMaxLeeway, guide.layoutFrame.size.height / 2.0f);
+    CGFloat leeway = MIN(kMaxLeeway, frameInRootView.size.height / 2.0f);
 
     if (anchorPointInRootView.y < kEdgeThreshold) {
       // Close to top edge.
@@ -1391,25 +1395,26 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
     }
   }
 
-  CGPoint anchorPointInWindow = [rootView convertPoint:anchorPointInRootView
-                                                toView:rootView.window];
-
-  [self.rootViewController.view removeLayoutGuide:guide];
-  return anchorPointInWindow;
+  return [rootView convertPoint:anchorPointInRootView toView:rootView.window];
 }
 
-// Returns the frame of a layout guide used as anchor view for a bubble. The
-// frame is in the window coordinates.
+// Returns the frame of the view referenced under `guideName`, used as anchor
+// view for a bubble, in window coordinates.
 - (CGRect)anchorViewFrameForGuide:(GuideName*)guideName {
-  UILayoutGuide* guide = [_layoutGuideCenter makeLayoutGuideNamed:guideName];
-  CHECK(guide);
-  [self.rootViewController.view addLayoutGuide:guide];
-  [self.rootViewController.view layoutIfNeeded];
-  CGRect frame = guide.layoutFrame;
-  CGRect frameInWindow = [guide.owningView convertRect:frame
-                                                toView:guide.owningView.window];
-  [self.rootViewController.view removeLayoutGuide:guide];
-  return frameInWindow;
+  UIView* rootView = self.rootViewController.view;
+  return
+      [rootView convertRect:[self anchorViewFrameInRootViewForGuide:guideName]
+                     toView:rootView.window];
+}
+
+// Returns the frame of the view referenced under `guideName`, in the root
+// view's coordinates. Lays out the root view first so that pending layout of
+// the referenced view is reflected.
+- (CGRect)anchorViewFrameInRootViewForGuide:(GuideName*)guideName {
+  UIView* rootView = self.rootViewController.view;
+  [rootView layoutIfNeeded];
+  return [_layoutGuideCenter frameOfReferencedViewUnderName:guideName
+                                            convertedToView:rootView];
 }
 
 // Returns whether the tab can present a bubble tip.
@@ -1599,9 +1604,11 @@ constexpr CGFloat kAdditionalBorderMargin = 4;
       bubbleBoundingSize:boundingSizeGuide.layoutFrame.size
           swipeDirection:direction];
   [gestureIPHView setTranslatesAutoresizingMaskIntoConstraints:NO];
-  if (CanGestureInProductHelpViewFitInGuide(gestureIPHView,
-                                            boundingSizeGuide) &&
-      _engagementTracker->ShouldTriggerHelpUI(feature)) {
+  BOOL canFit =
+      CanGestureInProductHelpViewFitInGuide(gestureIPHView, boundingSizeGuide);
+  // `boundingSizeGuide` is only used to measure the available space.
+  [self.rootViewController.view removeLayoutGuide:boundingSizeGuide];
+  if (canFit && _engagementTracker->ShouldTriggerHelpUI(feature)) {
     [self.rootViewController.view addSubview:gestureIPHView];
     gestureIPHView.delegate = self;
     AddSameConstraints(gestureIPHView, contentAreaGuide);

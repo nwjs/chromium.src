@@ -4,6 +4,8 @@
 
 #include "third_party/blink/renderer/modules/ai/language_model.h"
 
+#include <optional>
+
 #include "base/check.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/containers/span.h"
@@ -20,6 +22,7 @@
 #include "third_party/blink/public/mojom/ai/ai_common.mojom-blink.h"
 #include "third_party/blink/public/mojom/ai/ai_language_model.mojom-blink.h"
 #include "third_party/blink/public/mojom/ai/model_streaming_responder.mojom-blink.h"
+#include "third_party/blink/public/mojom/devtools/console_message.mojom-blink.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_value.h"
@@ -175,6 +178,11 @@ void LogCreateOptionMetrics(
         base::StrCat({prefix, ".SamplingMode"}),
         ConvertSamplingModeToMojo(create_options.samplingMode()));
   }
+  if (create_options.hasThinkingEffort()) {
+    base::UmaHistogramEnumeration(
+        base::StrCat({prefix, ".ThinkingEffort"}),
+        ConvertThinkingEffortToMojo(create_options.thinkingEffort()));
+  }
   // Logs metrics for a list of expected inputs or outputs.
   auto log_expected_metrics =
       [&](const std::string& expected_type,
@@ -250,10 +258,15 @@ class CloneLanguageModelClient
       info->sampling_mode =
           ConvertSamplingModeToMojo(*language_model_->samplingMode());
     }
+    if (!info->thinking_effort) {
+      info->thinking_effort =
+          ConvertThinkingEffortToMojo(language_model_->thinkingEffort());
+    }
     LanguageModel* cloned_language_model = MakeGarbageCollected<LanguageModel>(
         language_model_->GetExecutionContext(),
         std::move(language_model_remote), language_model_->GetTaskRunner(),
-        std::move(info), language_model_->has_context());
+        std::move(info), language_model_->has_context(),
+        language_model_->has_warned_non_balanced_thinking());
     GetResolver()->Resolve(cloned_language_model);
     Cleanup();
   }
@@ -371,6 +384,10 @@ class AppendClient : public GarbageCollected<AppendClient>,
     NOTREACHED() << "Append() should not invoke `OnStreaming()`";
   }
 
+  void OnStreamingThought(const String& text) override {
+    NOTREACHED() << "Append() should not invoke `OnStreamingThought()`";
+  }
+
   void OnToolCalls(Vector<mojom::blink::ToolCallPtr> tool_calls) override {
     NOTREACHED() << "Append() should not invoke `OnToolCalls()`";
   }
@@ -468,14 +485,45 @@ LanguageModel::LanguageModel(
     mojo::PendingRemote<mojom::blink::AILanguageModel> pending_remote,
     scoped_refptr<base::SequencedTaskRunner> task_runner,
     blink::mojom::blink::AILanguageModelInstanceInfoPtr info,
-    bool has_context)
+    bool has_context,
+    bool has_warned_non_balanced_thinking)
     : ExecutionContextClient(execution_context),
       task_runner_(task_runner),
       language_model_remote_(execution_context),
       info_(std::move(info)),
-      has_context_(has_context) {
+      has_context_(has_context),
+      has_warned_non_balanced_thinking_(has_warned_non_balanced_thinking) {
   CHECK(info_);
   language_model_remote_.Bind(std::move(pending_remote), task_runner);
+}
+
+void LanguageModel::MaybeWarnNonBalancedSamplingForThinking(
+    std::optional<mojom::blink::AILanguageModelThinkingEffort>
+        prompt_thinking_effort) {
+  if (has_warned_non_balanced_thinking_) {
+    return;
+  }
+  const mojom::blink::AILanguageModelThinkingEffort effective_effort =
+      prompt_thinking_effort.value_or(
+          info_ ? info_->thinking_effort.value_or(
+                      mojom::blink::AILanguageModelThinkingEffort::kNone)
+                : mojom::blink::AILanguageModelThinkingEffort::kNone);
+  if (effective_effort == mojom::blink::AILanguageModelThinkingEffort::kNone) {
+    return;
+  }
+  if (info_ && info_->sampling_mode ==
+                   mojom::blink::AILanguageModelSamplingMode::kBalanced) {
+    return;
+  }
+  has_warned_non_balanced_thinking_ = true;
+  if (ExecutionContext* execution_context = GetExecutionContext()) {
+    execution_context->AddConsoleMessage(
+        mojom::blink::ConsoleMessageSource::kJavaScript,
+        mojom::blink::ConsoleMessageLevel::kWarning,
+        "Thinking mode works best with the default (\"balanced\") sampling "
+        "configuration. Using custom sampling options may degrade reasoning "
+        "quality.");
+  }
 }
 
 void LanguageModel::Trace(Visitor* visitor) const {
@@ -530,6 +578,10 @@ ScriptPromise<LanguageModel> LanguageModel::create(
     UseCounter::Count(execution_context,
                       WebFeature::kLanguageModel_Create_TopK);
   }
+  if (options->hasThinkingEffort()) {
+    UseCounter::Count(execution_context,
+                      WebFeature::kLanguageModel_Create_ThinkingEffort);
+  }
   HeapMojoRemote<mojom::blink::AIManager>& ai_manager_remote =
       AIInterfaceProxy::GetAIManagerRemote(execution_context);
   if (!ai_manager_remote.is_connected()) {
@@ -570,8 +622,13 @@ ScriptPromise<LanguageModel> LanguageModel::create(
   }
 
   auto sampling_params = std::move(sampling_params_or_exception.value());
+  // Also default to `"balanced"` when Thinking Mode is enabled alone so
+  // sessions created with default sampling use the calibrated preset and do
+  // not trigger `MaybeWarnNonBalancedSamplingForThinking()`.
   if (!sampling_mode.has_value() && !sampling_params &&
-      RuntimeEnabledFeatures::AIPromptAPIParamsEnabled(execution_context)) {
+      (RuntimeEnabledFeatures::AIPromptAPIParamsEnabled(execution_context) ||
+       RuntimeEnabledFeatures::AIPromptAPIThinkingModeEnabled(
+           execution_context))) {
     sampling_mode = mojom::blink::AILanguageModelSamplingMode::kBalanced;
   }
 
@@ -653,12 +710,16 @@ void LanguageModel::ExecuteAvailability(
   if (options && options->hasSamplingMode()) {
     sampling_mode = ConvertSamplingModeToMojo(options->samplingMode());
   }
+  std::optional<mojom::blink::AILanguageModelThinkingEffort> thinking_effort;
+  if (options && options->hasThinkingEffort()) {
+    thinking_effort = ConvertThinkingEffortToMojo(options->thinkingEffort());
+  }
 
   ai_manager_remote->CanCreateLanguageModel(
       mojom::blink::AILanguageModelCreateOptions::New(
           std::move(resolved_sampling_params), std::move(initial_prompts),
           std::move(expected_in), std::move(expected_out), std::move(tools),
-          sampling_mode),
+          sampling_mode, thinking_effort),
       std::move(callback));
 }
 
@@ -713,6 +774,11 @@ ScriptPromise<V8LanguageModelPromptResult> LanguageModel::prompt(
           script_state);
   auto promise = resolver->Promise();
 
+  std::optional<mojom::blink::AILanguageModelThinkingEffort> thinking_effort;
+  if (options->hasThinkingEffort()) {
+    thinking_effort = ConvertThinkingEffortToMojo(options->thinkingEffort());
+  }
+
   // Use WrapPersistent() to make sure LanguageModel is not garbage collected
   // during the response.
   auto pending_remote = CreateModelExecutionResponder(
@@ -734,7 +800,8 @@ ScriptPromise<V8LanguageModelPromptResult> LanguageModel::prompt(
       script_state, options->getSignalOr(nullptr), input, info_, json_schema,
       BindOnce(&LanguageModel::ExecutePrompt, WrapPersistent(this),
                WrapPersistent(script_state), WrapPersistent(resolver),
-               std::move(*processed_constraint), std::move(pending_remote)),
+               std::move(*processed_constraint), std::move(pending_remote),
+               thinking_effort),
       BindOnce(&RejectResolver, WrapPersistent(resolver)));
   return promise;
 }
@@ -751,6 +818,11 @@ ReadableStream* LanguageModel::promptStreaming(
     return nullptr;
   }
 
+  std::optional<mojom::blink::AILanguageModelThinkingEffort> thinking_effort;
+  if (options->hasThinkingEffort()) {
+    thinking_effort = ConvertThinkingEffortToMojo(options->thinkingEffort());
+  }
+
   // Use WrapPersistent() to make sure LanguageModel is not garbage collected
   // during the response.
   auto [stream, remote] = CreateModelExecutionStreamingResponder(
@@ -764,7 +836,8 @@ ReadableStream* LanguageModel::promptStreaming(
       script_state, options->getSignalOr(nullptr), input, info_, json_schema,
       BindOnce(&LanguageModel::ExecutePrompt, WrapPersistent(this),
                WrapPersistent(script_state), WrapPersistent(stream),
-               std::move(*processed_constraint), std::move(remote)),
+               std::move(*processed_constraint), std::move(remote),
+               thinking_effort),
       BindOnce(
           [](ReadableStream* readable_stream, ScriptState* script_state,
              const ScriptValue& error) {
@@ -789,12 +862,17 @@ void LanguageModel::ExecutePrompt(
     on_device_model::mojom::blink::ResponseConstraintPtr constraint,
     mojo::PendingRemote<mojom::blink::ModelStreamingResponder>
         pending_responder,
+    std::optional<mojom::blink::AILanguageModelThinkingEffort> thinking_effort,
     Vector<mojom::blink::AILanguageModelPromptPtr> prompts) {
   ExecutionContext* execution_context = ExecutionContext::From(script_state);
   LogPromptMessageMetrics(execution_context, prompts);
   if (constraint) {
     UseCounter::Count(execution_context,
                       WebFeature::kLanguageModel_Prompt_ResponseConstraint);
+  }
+  if (thinking_effort.has_value()) {
+    UseCounter::Count(execution_context,
+                      WebFeature::kLanguageModel_Prompt_ThinkingEffort);
   }
   if (!language_model_remote_) {
     if (std::holds_alternative<ScriptPromiseResolverBase*>(
@@ -815,8 +893,9 @@ void LanguageModel::ExecutePrompt(
         ->Error(CreateSessionDestroyedException()->Wrap(script_state));
     return;
   }
+  MaybeWarnNonBalancedSamplingForThinking(thinking_effort);
   language_model_remote_->Prompt(std::move(prompts), std::move(constraint),
-                                 std::move(pending_responder));
+                                 thinking_effort, std::move(pending_responder));
 }
 
 void LanguageModel::ExecuteMeasureInputUsage(
@@ -991,13 +1070,18 @@ ScriptPromise<IDLDouble> LanguageModel::measureContextUsage(
     return EmptyPromise();
   }
 
+  on_device_model::mojom::blink::ResponseConstraintPtr constraint;
+  if (!ParseConstraint(script_state, options, exception_state, constraint)) {
+    return EmptyPromise();
+  }
+
   auto* resolver = MakeGarbageCollected<ResolverWithAbortSignal<IDLDouble>>(
       script_state, signal);
   auto promise = resolver->Promise();
 
+  String json_schema = GetSchemaForInput(constraint, options);
   ConvertPromptInputsToMojo(
-      script_state, signal, input, info_,
-      /*json_schema=*/"",
+      script_state, signal, input, info_, json_schema,
       BindOnce(&LanguageModel::ExecuteMeasureInputUsage, WrapPersistent(this),
                WrapPersistent(resolver)),
       BindOnce(&ResolverWithAbortSignal<IDLDouble>::Reject<const ScriptValue&>,

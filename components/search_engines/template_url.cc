@@ -333,6 +333,11 @@ bool ComputeIsTrustedGoogleEngine(const TemplateURL& template_url,
              SEARCH_ENGINE_GOOGLE;
 }
 
+std::string GetBuiltinImageResourceIdForBaseId(
+    std::string_view base_resource_id) {
+  return base::StrCat({"IDR_", base_resource_id, "_IMAGE"});
+}
+
 }  // namespace
 
 // TemplateURLRef::SearchTermsArgs --------------------------------------------
@@ -1335,10 +1340,9 @@ std::string TemplateURLRef::HandleReplacements(
           std::vector<uint8_t> serialized_searchbox_stats(searchbox_stats_size);
           search_terms_args.searchbox_stats.SerializeWithCachedSizesToArray(
               &serialized_searchbox_stats[0]);
-          std::string encoded_searchbox_stats;
-          base::Base64UrlEncode(serialized_searchbox_stats,
-                                base::Base64UrlEncodePolicy::OMIT_PADDING,
-                                &encoded_searchbox_stats);
+          std::string encoded_searchbox_stats =
+              base::Base64UrlEncode(serialized_searchbox_stats,
+                                    base::Base64UrlEncodePolicy::OMIT_PADDING);
           HandleReplacement("gs_lcrp", encoded_searchbox_stats, replacement,
                             &url);
           base::UmaHistogramCounts1000(
@@ -1979,11 +1983,11 @@ std::string TemplateURL::GetSuggestionClient(
         } else {
 #if BUILDFLAG(IS_ANDROID)
           // On Android the composebox uses the mobile client by default (see
-          // `kComposeboxClientOverride`). The WebUI NTP composebox uses the
-          // Desktop client instead, so that the server applies the same
-          // suggest configuration as on Desktop.
-          if (search_terms_args.page_classification ==
-              metrics::OmniboxEventProto::NTP_COMPOSEBOX) {
+          // `kComposeboxClientOverride`). Desktop Android uses the Desktop
+          // client instead, for the WebUI NTP composebox and for the omnibox
+          // composebox, so that the server applies the same suggest
+          // configuration as on Desktop.
+          if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_DESKTOP) {
             return "chrome-compose";
           }
 #endif  // BUILDFLAG(IS_ANDROID)
@@ -2138,10 +2142,22 @@ std::optional<std::string_view> TemplateURL::GetBaseBuiltinResourceId() const {
   return base_builtin_resource_id_.value();
 }
 
+// static
+std::optional<std::string> TemplateURL::GetBuiltinImageResourceId(
+    const TemplateURLPrepopulateData::PrepopulatedEngine& engine) {
+  if constexpr (kEnableBuiltinSearchProviderAssets) {
+    if (engine.base_builtin_resource_id) {
+      return GetBuiltinImageResourceIdForBaseId(
+          engine.base_builtin_resource_id);
+    }
+  }
+  return std::nullopt;
+}
+
 std::string TemplateURL::GetBuiltinImageResourceId() const {
   std::optional<std::string_view> base_resource_id = GetBaseBuiltinResourceId();
   if (base_resource_id.has_value()) {
-    return base::StrCat({"IDR_", base_resource_id.value(), "_IMAGE"});
+    return GetBuiltinImageResourceIdForBaseId(base_resource_id.value());
   }
   return "IDR_DEFAULT_FAVICON";
 }

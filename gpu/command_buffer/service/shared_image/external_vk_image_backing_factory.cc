@@ -5,6 +5,7 @@
 #include "gpu/command_buffer/service/shared_image/external_vk_image_backing_factory.h"
 
 #include "base/check.h"
+#include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
 #include "base/logging.h"
 #include "base/notreached.h"
@@ -286,6 +287,32 @@ bool ExternalVkImageBackingFactory::IsSupported(
     return false;
   }
 
+  if (!format.PrefersExternalSampler()) {
+    constexpr SharedImageUsageSet kUsagesNeedingColorAttachment =
+        SHARED_IMAGE_USAGE_GLES2_WRITE | SHARED_IMAGE_USAGE_RASTER_WRITE |
+        SHARED_IMAGE_USAGE_DISPLAY_WRITE | SHARED_IMAGE_USAGE_WEBGPU_WRITE;
+    if (usage.HasAny(kUsagesNeedingColorAttachment)) {
+      if (format.is_single_plane() && !HasVkFormat(format)) {
+        // TODO(crbug.com/586662561): Use DwC to see if any real world usecases
+        // trigger this violation before permanently restricting it.
+        base::debug::DumpWithoutCrashing();
+      } else {
+        for (int plane = 0; plane < format.NumberOfPlanes(); ++plane) {
+          VkFormat vk_format = ToVkFormat(format, plane);
+          auto it = image_usage_cache_.find(vk_format);
+          if (it == image_usage_cache_.end() ||
+              !(it->second & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+            // TODO(crbug.com/586662561): Use DwC to see if any real world
+            // usecases trigger this violation before permanently restricting
+            // it.
+            base::debug::DumpWithoutCrashing();
+            break;
+          }
+        }
+      }
+    }
+  }
+
   if (gmb_type == gfx::EMPTY_BUFFER &&
       usage.Has(SHARED_IMAGE_USAGE_CPU_WRITE_ONLY)) {
     // Only CPU writable when the client provides a NativePixmap.
@@ -296,8 +323,8 @@ bool ExternalVkImageBackingFactory::IsSupported(
   }
 
   if (thread_safe) {
-    LOG(ERROR) << "ExternalVkImageBackingFactory currently do not support "
-                  "cross-thread usage.";
+    DVLOG(1) << "ExternalVkImageBackingFactory currently do not support "
+                "cross-thread usage.";
     return false;
   }
 
@@ -308,19 +335,15 @@ bool ExternalVkImageBackingFactory::IsSupported(
       return false;
     }
 
-    // WebGPU interop requires a single allocation aliased into both APIs. When
-    // ExternalVkImageBacking cannot do that it falls back to allocating an
-    // independent GL texture next to the VkImage and keeping the two in sync
-    // by reading back and re-uploading pixels on access. Nothing in this
-    // configuration is supposed to reach that fallback: the drivers it is
-    // enabled on all support external objects, and Blink always allocates the
-    // WebGPU swap texture with the preferred canvas format, which is RGBA on
-    // Linux (see GPU::GetPreferredCanvasFormat()). The format is
-    // renderer-controlled though, so enforce the invariant rather than relying
-    // on a well-behaved client - the fallback is untested here and exposes
-    // uninitialized memory when a copy fails.
-    if (ExternalVkImageBacking::UseSeparateGLTexture(context_state_.get(),
-                                                     format)) {
+    // WebGPU-on-Vulkan-via-GL interop requires aliasing a single external
+    // VkImage into both Vulkan and GL. ExternalVkImageBacking does not support
+    // GL access when CanImportIntoGL() is false. The drivers interop is enabled
+    // on all support external objects, and Blink always allocates the WebGPU
+    // swap texture with the preferred canvas format (RGBA on Linux; see
+    // GPU::GetPreferredCanvasFormat()), but the format is renderer-controlled,
+    // so enforce the invariant here.
+    if (!ExternalVkImageBacking::CanImportIntoGL(context_state_.get(),
+                                                 format)) {
       return false;
     }
   }

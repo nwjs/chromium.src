@@ -14,7 +14,9 @@
 #include "build/build_config.h"
 #include "build/buildflag.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
+#include "chrome/browser/glic/public/glic_feature.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
+#include "chrome/browser/glic/public/glic_provider_spec.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/signin/account_preview_data_service_factory.h"
@@ -46,7 +48,6 @@
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 #include "chrome/browser/ui/signin/account_preview_utils.h"
-#include "chrome/browser/ui/webui/history/history_cross_device_signin_promo_handler.h"
 #include "components/signin/core/browser/account_preview_data_service.h"
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
@@ -54,10 +55,14 @@ namespace history {
 
 void PopulatePlatformDataSource(content::WebUIDataSource* source,
                                 Profile* profile) {
+  const glic::GlicProviderSpec& provider_spec =
+      glic::GetGlicProviderSpec(profile);
   const bool is_glic_enabled =
+      provider_spec.SupportsFeature(glic::GlicFeature::kGeminiAppsActivity) &&
       glic::GlicEnabling::ShouldShowSettingsPage(profile);
   auto* glic_service = glic::GlicKeyedService::Get(profile);
   const bool is_glic_web_actuation_available =
+      provider_spec.IsActuationSupported() &&
       glic::GlicEnabling::IsEnabledAndConsentForProfile(profile) &&
       glic_service && glic_service->enabling().GetUserEnabledActuationOnWeb();
 
@@ -65,14 +70,9 @@ void PopulatePlatformDataSource(content::WebUIDataSource* source,
   source->AddBoolean(kIsGlicWebActuationAvailableKey,
                      is_glic_web_actuation_available);
 
-#if BUILDFLAG(IS_CHROMEOS)
-  source->AddLocalizedString(kTurnOnSyncButtonKey,
-                             IDS_HISTORY_TURN_ON_SYNC_BUTTON);
-#else
+#if !BUILDFLAG(IS_CHROMEOS)
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(profile);
-  bool has_primary_account =
-      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin);
   signin::AccountPreviewDataService* account_preview_data_service =
       AccountPreviewDataServiceFactory::GetForProfile(profile);
   AccountInfo account_info = signin_ui_util::GetSingleAccountForPromos(
@@ -133,20 +133,7 @@ void PopulatePlatformDataSource(content::WebUIDataSource* source,
         kSyncHistoryPromoBodyWebOnlySignedInKey,
         IDS_RECENT_TABS_SYNC_HISTORY_PROMO_BODY_SIGNED_OUT);
   }
-  source->AddString(kAccountNameKey, account_info.GetFullName().value_or(""));
-  source->AddString(kAccountEmailKey, account_info.GetEmail());
-  if (!has_primary_account && !account_info.IsEmpty()) {
-    source->AddString(
-        kTurnOnSyncButtonKey,
-        l10n_util::GetStringFUTF16(
-            IDS_PROFILES_DICE_WEB_ONLY_SIGNIN_BUTTON,
-            base::UTF8ToUTF16(account_info.GetGivenName().value_or(
-                account_info.GetEmail()))));
-  } else {
-    source->AddLocalizedString(kTurnOnSyncButtonKey,
-                               IDS_HISTORY_TURN_ON_SYNC_BUTTON);
-  }
-#endif  // BUILDFLAG(IS_CHROMEOS)
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 
   // History clusters
   HistoryClustersUtil::PopulateSource(source, profile, /*in_side_panel=*/false);
@@ -211,21 +198,6 @@ CreateUserEducationMixedTrustHandler(
     content::WebUI* web_ui) {
   return std::make_unique<UserEducationMixedTrustHandler>(
       std::move(receiver), web_ui->GetWebContents());
-}
-
-std::unique_ptr<history_cross_device_signin_promo::mojom::
-                    HistoryCrossDeviceSigninPromoHandler>
-CreateCrossDeviceSigninPromoHandler(
-    mojo::PendingReceiver<history_cross_device_signin_promo::mojom::
-                              HistoryCrossDeviceSigninPromoHandler> receiver,
-    content::WebUI* web_ui) {
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  return std::make_unique<HistoryCrossDeviceSigninPromoHandler>(
-      std::move(receiver), web_ui->GetWebContents());
-#else
-  receiver.reset();
-  return nullptr;
-#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 }
 
 }  // namespace history

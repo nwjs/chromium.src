@@ -5,21 +5,18 @@
 package org.chromium.chrome.browser.omnibox;
 
 import static androidx.test.espresso.Espresso.onView;
-import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
-import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 
-import static org.hamcrest.Matchers.allOf;
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
-import static org.chromium.ui.test.util.ViewUtils.onViewWaiting;
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
 
 import android.annotation.SuppressLint;
+import android.content.res.Resources;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.widget.ImageView;
@@ -272,10 +269,10 @@ public class OmniboxTest {
         final LocationBarLayout locationBar =
                 (LocationBarLayout) mActivityTestRule.getActivity().findViewById(R.id.location_bar);
         StatusCoordinator statusCoordinator = locationBar.getStatusCoordinatorForTesting();
-        boolean securityIcon = statusCoordinator.isSecurityViewShown();
-        assertTrue("Omnibox should have a Security icon", securityIcon);
         assertEquals(
-                R.drawable.omnibox_info, statusCoordinator.getSecurityIconResourceIdForTesting());
+                "Omnibox should have a Security icon",
+                R.drawable.omnibox_info,
+                statusCoordinator.getSecurityIconResourceIdForTesting());
     }
 
     /** Test to verify that the security icon is present when visiting https:// URLs. */
@@ -308,14 +305,13 @@ public class OmniboxTest {
         final LocationBarLayout locationBar =
                 mActivityTestRule.getActivity().findViewById(R.id.location_bar);
         StatusCoordinator statusCoordinator = locationBar.getStatusCoordinatorForTesting();
-        boolean securityIcon = statusCoordinator.isSecurityViewShown();
-        assertTrue("Omnibox should have a Security icon", securityIcon);
         assertEquals(
                 "location_bar_status_icon with wrong resource-id",
                 R.id.location_bar_status_icon,
                 securityView.getId());
         assertTrue(securityView.isShown());
         assertEquals(
+                "Omnibox should have a Security icon",
                 R.drawable.omnibox_https_valid_page_info,
                 statusCoordinator.getSecurityIconResourceIdForTesting());
     }
@@ -347,11 +343,16 @@ public class OmniboxTest {
         final LocationBarLayout locationBar =
                 (LocationBarLayout) mActivityTestRule.getActivity().findViewById(R.id.location_bar);
         StatusCoordinator statusCoordinator = locationBar.getStatusCoordinatorForTesting();
-        boolean securityIcon = statusCoordinator.isSecurityViewShown();
         if (mActivityTestRule.getActivity().isTablet()) {
-            assertTrue("Omnibox should have a Security icon", securityIcon);
+            assertEquals(
+                    "Omnibox should have a Security icon",
+                    R.drawable.omnibox_https_valid_page_info,
+                    statusCoordinator.getSecurityIconResourceIdForTesting());
         } else {
-            assertFalse("Omnibox should not have a Security icon", securityIcon);
+            assertEquals(
+                    "Omnibox should not have a Security icon",
+                    Resources.ID_NULL,
+                    statusCoordinator.getSecurityIconResourceIdForTesting());
         }
     }
 
@@ -416,14 +417,13 @@ public class OmniboxTest {
             CriteriaHelper.pollUiThread(
                     () -> statusCoordinator.getSecurityIconResourceIdForTesting() != secondIcon);
 
-            boolean securityIcon = statusCoordinator.isSecurityViewShown();
-            assertTrue("Omnibox should have a Security icon", securityIcon);
             assertEquals(
                     "location_bar_status_icon with wrong resource-id",
                     R.id.location_bar_status_icon,
                     securityView.getId());
             assertTrue(securityView.isShown());
             assertEquals(
+                    "Omnibox should have a Security icon",
                     R.drawable.omnibox_https_valid_page_info,
                     statusCoordinator.getSecurityIconResourceIdForTesting());
         } finally {
@@ -475,7 +475,7 @@ public class OmniboxTest {
     public void testClickStatusIcon_OnNTPDoesNothing() {
         mActivityTestRule.startOnNtp();
 
-        onViewWaiting(withId(R.id.location_bar_status_icon)).perform(click());
+        waitForView(withId(R.id.location_bar_status_icon)).click();
         onView(withId(R.id.page_info_url_wrapper)).check(doesNotExist());
     }
 
@@ -490,8 +490,8 @@ public class OmniboxTest {
                         .getURL("/chrome/test/data/android/omnibox/one.html");
         mActivityTestRule.loadUrl(testUrl);
 
-        onViewWaiting(withId(R.id.location_bar_status_icon)).perform(click());
-        onViewWaiting(allOf(withId(R.id.page_info_url_wrapper), isDisplayed()));
+        waitForView(withId(R.id.location_bar_status_icon)).click();
+        waitForView(withId(R.id.page_info_url_wrapper));
     }
 
     @Test

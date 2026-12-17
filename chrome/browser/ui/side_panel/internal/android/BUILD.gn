@@ -41,8 +41,12 @@ source_set("android") {
     "//chrome/common:constants",
     "//components/prefs",
     "//components/tabs:public",
+    "//skia",
     "//third_party/jni_zero",
+    "//ui/base",
     "//ui/base/unowned_user_data",
+    "//ui/display",
+    "//ui/gfx",
   ]
 }
 
@@ -68,6 +72,7 @@ source_set("dev") {
     ":android",
     ":dev_jni_headers",
     "//base",
+    "//chrome/app/theme:theme_resources",
     "//chrome/browser/android:tabs_public",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/side_panel",
@@ -75,6 +80,7 @@ source_set("dev") {
     "//chrome/browser/ui/side_panel/android",
     "//components/tabs:public",
     "//third_party/jni_zero",
+    "//ui/base",
   ]
 }
 
@@ -119,6 +125,7 @@ android_library("java") {
     "//chrome/browser/tab:java",
     "//chrome/browser/tabmodel:java",
     "//chrome/browser/ui/android/strings:ui_strings_grd",
+    "//chrome/browser/ui/browser_window/public/android:browser_window_interface_java",
     "//chrome/browser/ui/browser_window/public/android:factory_java",
     "//chrome/browser/ui/browser_window/public/android:java",
     "//chrome/browser/ui/side_panel/android:java",
@@ -165,6 +172,7 @@ android_library("dev_java") {
     "//chrome/browser/android/thin_webview:java",
     "//chrome/browser/profiles/android:java",
     "//chrome/browser/tab:java",
+    "//chrome/browser/ui/browser_window/public/android:browser_window_interface_java",
     "//chrome/browser/ui/browser_window/public/android:java",
     "//chrome/browser/ui/side_panel/android:dev_java",
     "//chrome/browser/ui/side_panel/android:java",

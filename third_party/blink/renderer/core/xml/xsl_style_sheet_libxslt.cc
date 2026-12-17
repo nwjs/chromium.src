@@ -119,6 +119,9 @@ xmlDocPtr XSLStyleSheet::GetDocument() {
 }
 
 void XSLStyleSheet::ClearDocuments() {
+  if (!stylesheet_doc_taken_) {
+    xmlFreeDoc(stylesheet_doc_);
+  }
   stylesheet_doc_ = nullptr;
   for (unsigned i = 0; i < children_.size(); ++i)
     children_.at(i)->ClearDocuments();
@@ -274,7 +277,6 @@ void XSLStyleSheet::LoadChildSheet(const String& href) {
       this, url_string, resource->GetResponse().CurrentRequestUrl());
   children_.push_back(style_sheet);
   style_sheet->ParseString(resource->Sheet());
-  CheckLoaded();
 }
 
 xsltStylesheetPtr XSLStyleSheet::CompileStyleSheet() {

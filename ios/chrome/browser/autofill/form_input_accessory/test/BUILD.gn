@@ -7,6 +7,7 @@ source_set("eg2_tests") {
   testonly = true
   sources = [ "form_input_accessory_egtest.mm" ]
   deps = [
+    "//base/i18n:language_tag",
     "//components/autofill/core/browser",
     "//components/autofill/core/browser:test_support",
     "//components/autofill/ios/common",
@@ -22,7 +23,7 @@ source_set("eg2_tests") {
     "//ios/chrome/browser/autofill/manual_fill/public",
     "//ios/chrome/browser/autofill/manual_fill/test:eg_test_support+eg2",
     "//ios/chrome/browser/autofill/model:constants",
-    "//ios/chrome/browser/autofill/ui_bundled:eg_test_support+eg2",
+    "//ios/chrome/browser/autofill/test:eg_test_support+eg2",
     "//ios/chrome/browser/device_reauth/test:eg_test_support+eg2",
     "//ios/chrome/browser/metrics/model:eg_test_support+eg2",
     "//ios/chrome/browser/passwords/bottom_sheet/test:eg_test_support+eg2",

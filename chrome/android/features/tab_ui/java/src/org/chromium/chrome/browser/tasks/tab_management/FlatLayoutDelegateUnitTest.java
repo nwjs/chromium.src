@@ -44,6 +44,7 @@ import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tasks.tab_management.TabListMediator.TabGridAccessibilityHelper;
 import org.chromium.chrome.browser.tasks.tab_management.TabListModel.CardProperties.ModelType;
 import org.chromium.chrome.tab_ui.R;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.components.tabs.TabAlert;
 import org.chromium.content_public.browser.NavigationHandle;
 import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
@@ -91,7 +92,7 @@ public class FlatLayoutDelegateUnitTest {
     @Test
     public void testRecordTabSelection() {
         when(mMediator.getComponentId()).thenReturn(TabComponentId.TAB_GRID_DIALOG_FROM_STRIP);
-        when(mTabModel.getTabById(TAB1_ID)).thenReturn(mTab1);
+        when(mMediator.getTabById(TAB1_ID)).thenReturn(mTab1);
 
         var userActionTester = new UserActionTester();
         mDelegate.recordTabSelection(TAB1_ID);
@@ -111,8 +112,8 @@ public class FlatLayoutDelegateUnitTest {
     @Test
     public void testGetInsertionIndexOfTab() {
         addTabsToModelList(TAB1_ID);
-        when(mTab1.getTabGroupId()).thenReturn(TAB_GROUP_ID);
-        when(mTab2.getTabGroupId()).thenReturn(TAB_GROUP_ID);
+        when(mTab1.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID));
+        when(mTab2.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID));
         when(mTabModel.getTabById(TAB1_ID)).thenReturn(mTab1);
         when(mTabModel.getIndexOfTabInGroup(mTab2)).thenReturn(1);
 
@@ -124,8 +125,8 @@ public class FlatLayoutDelegateUnitTest {
     @Test
     public void testGetInsertionIndexOfTab_DifferentGroup() {
         addTabsToModelList(TAB1_ID);
-        when(mTab1.getTabGroupId()).thenReturn(TAB_GROUP_ID);
-        when(mTab2.getTabGroupId()).thenReturn(TAB_GROUP_ID_2);
+        when(mTab1.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID));
+        when(mTab2.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID_2));
         when(mTabModel.getTabById(TAB1_ID)).thenReturn(mTab1);
 
         int insertionIndex = mDelegate.getInsertionIndexOfTab(mTab2);
@@ -142,8 +143,8 @@ public class FlatLayoutDelegateUnitTest {
     @Test
     public void testOnTabAdded_NewTab() {
         addTabsToModelList(TAB1_ID);
-        when(mTab1.getTabGroupId()).thenReturn(TAB_GROUP_ID);
-        when(mTab2.getTabGroupId()).thenReturn(TAB_GROUP_ID);
+        when(mTab1.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID));
+        when(mTab2.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID));
         when(mTabModel.getTabById(TAB1_ID)).thenReturn(mTab1);
         when(mTabModel.getIndexOfTabInGroup(mTab2)).thenReturn(1);
 
@@ -166,8 +167,8 @@ public class FlatLayoutDelegateUnitTest {
     @Test
     public void testDidAddTab() {
         addTabsToModelList(TAB1_ID);
-        when(mTab1.getTabGroupId()).thenReturn(TAB_GROUP_ID);
-        when(mTab2.getTabGroupId()).thenReturn(TAB_GROUP_ID);
+        when(mTab1.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID));
+        when(mTab2.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID));
         when(mTabModel.getTabById(TAB1_ID)).thenReturn(mTab1);
         when(mTabModel.getIndexOfTabInGroup(mTab2)).thenReturn(1);
 
@@ -179,8 +180,8 @@ public class FlatLayoutDelegateUnitTest {
     @Test
     public void testTabClosureUndone() {
         addTabsToModelList(TAB1_ID);
-        when(mTab1.getTabGroupId()).thenReturn(TAB_GROUP_ID);
-        when(mTab2.getTabGroupId()).thenReturn(TAB_GROUP_ID);
+        when(mTab1.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID));
+        when(mTab2.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID));
         when(mTabModel.getTabById(TAB1_ID)).thenReturn(mTab1);
         when(mTabModel.getIndexOfTabInGroup(mTab2)).thenReturn(1);
 
@@ -210,9 +211,14 @@ public class FlatLayoutDelegateUnitTest {
     public void testOnUrlUpdated() {
         addTabsToModelList(TAB1_ID);
         PropertyModel model = mModelList.get(0).model;
+        when(mMediator.getLatestTitleForTabOrGroup(mTab1, model, /* useDefault= */ true))
+                .thenReturn("New Title");
 
         mDelegate.onUrlUpdated(mTab1);
 
+        assertEquals("New Title", model.get(TabProperties.TITLE));
+        verify(mMediator).updateDescriptionString(model);
+        verify(mMediator).updateActionButtonDescriptionString(mTab1, model);
         verify(mMediator).updateThumbnailFetcher(model, TAB1_ID);
         verify(mMediator).updateFaviconForTab(model, mTab1, null, null);
     }
@@ -288,13 +294,15 @@ public class FlatLayoutDelegateUnitTest {
     public void testOnTitleUpdated() {
         addTabsToModelList(TAB1_ID);
         PropertyModel model = mModelList.get(0).model;
-        when(mTabModel.getTabById(TAB1_ID)).thenReturn(mTab1);
+        when(mMediator.getTabById(TAB1_ID)).thenReturn(mTab1);
         when(mMediator.getLatestTitleForTabOrGroup(mTab1, model, /* useDefault= */ true))
                 .thenReturn("New Title");
 
         mDelegate.onTitleUpdated(mTab1);
 
         assertEquals("New Title", model.get(TabProperties.TITLE));
+        verify(mMediator).updateDescriptionString(model);
+        verify(mMediator).updateActionButtonDescriptionString(mTab1, model);
     }
 
     @Test
@@ -534,8 +542,8 @@ public class FlatLayoutDelegateUnitTest {
     public void testDidMergeTabToGroup() {
         // Setup mModelList with a tab that belongs to the same group as mTab2.
         addTabsToModelList(TAB1_ID);
-        when(mTab1.getTabGroupId()).thenReturn(TAB_GROUP_ID);
-        when(mTab2.getTabGroupId()).thenReturn(TAB_GROUP_ID);
+        when(mTab1.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID));
+        when(mTab2.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID));
         when(mTabModel.getTabById(TAB1_ID)).thenReturn(mTab1);
         when(mTabModel.getIndexOfTabInGroup(mTab2)).thenReturn(1);
 
@@ -550,8 +558,8 @@ public class FlatLayoutDelegateUnitTest {
     public void testDidMergeTabToGroup_DifferentGroup() {
         // Setup mModelList with a tab that belongs to a different group.
         addTabsToModelList(TAB1_ID);
-        when(mTab1.getTabGroupId()).thenReturn(TAB_GROUP_ID);
-        when(mTab2.getTabGroupId()).thenReturn(TAB_GROUP_ID_2);
+        when(mTab1.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID));
+        when(mTab2.getTabGroupId()).thenReturn(TabGroupId.fromRawToken(TAB_GROUP_ID_2));
         when(mTabModel.getTabById(TAB1_ID)).thenReturn(mTab1);
 
         // Execute merging mTab2.

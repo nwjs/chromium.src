@@ -55,7 +55,7 @@ import org.chromium.chrome.browser.toolbar.ToolbarManager;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
-import org.chromium.chrome.test.transit.page.WebPageStation;
+import org.chromium.chrome.test.transit.page.CtaPageStation;
 import org.chromium.chrome.test.util.ActivityTestUtils;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.chrome.test.util.OmniboxTestUtils;
@@ -96,7 +96,7 @@ public class NavigateTest {
 
     private OmniboxTestUtils mOmnibox;
     private EmbeddedTestServer mTestServer;
-    private WebPageStation mStartingPage;
+    private CtaPageStation mStartingPage;
 
     @Before
     public void setUp() {
@@ -212,17 +212,10 @@ public class NavigateTest {
     @Feature({"Navigation"})
     public void testOpenAndNavigate() throws Exception {
         final String url = mTestServer.getURL("/chrome/test/data/android/navigate/simple.html");
-        navigateAndObserve(url);
+        mStartingPage = mStartingPage.loadWebPageProgrammatically(url);
+        mOmnibox.checkText(equalTo(expectedLocation(url)), null);
 
-        final int tabCount = mActivityTestRule.tabsCount(/* incognito= */ false);
-        ChromeTabUtils.newTabFromMenu(
-                InstrumentationRegistry.getInstrumentation(), mActivityTestRule.getActivity());
-        UiUtils.settleDownUI(InstrumentationRegistry.getInstrumentation());
-
-        Assert.assertEquals(
-                "Wrong number of tabs",
-                tabCount + 1,
-                mActivityTestRule.tabsCount(/* incognito= */ false));
+        mStartingPage = mStartingPage.openNewTabFast();
         String result = typeInOmniboxAndNavigate(url, "Simple");
         Assert.assertEquals(expectedLocation(url), result);
     }
@@ -797,7 +790,6 @@ public class NavigateTest {
 
     @Test
     @DisableIf.Build(hardware_is = "sprout", message = "fails on android-one: crbug.com/40439157")
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // TODO(crbug.com/574520523): Re-enable.
     @MediumTest
     @Feature({"Navigation"})
     @CommandLineFlags.Add({"ip-address-space-overrides=[::1]:0=public"})
@@ -856,19 +848,21 @@ public class NavigateTest {
             // Wait for the proper URL to be served.
             Assert.assertTrue(urlServedSemaphore.tryAcquire(5, TimeUnit.SECONDS));
 
-            // Wait for the url to change.
+            // Wait for the url and body text to update once navigation commits and the new
+            // document body is parsed.
             final Tab tab =
                     ThreadUtils.runOnUiThreadBlocking(() -> TabModelUtils.getCurrentTab(model));
             waitForPageScaleFactor(0.75f);
             CriteriaHelper.pollInstrumentationThread(
                     () -> {
                         Criteria.checkThat(getTabUrlOnUiThread(tab), Matchers.is(mockedUrl));
+                        Criteria.checkThat(
+                                "Still showing spoofed data",
+                                getTabBodyText(tab),
+                                Matchers.is("\"Real\""));
                     },
                     5000,
                     50);
-
-            // Make sure that we're showing new content now.
-            Assert.assertEquals("Still showing spoofed data", "\"Real\"", getTabBodyText(tab));
         } finally {
             webServer.shutdown();
         }

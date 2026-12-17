@@ -5,9 +5,8 @@
 """Packages Error Prone, NullAway, and a native-image of javac + Error Prone.
 
 The native-image (error_prone) has NullAway and Chromium's Error Prone checks
-(//tools/android/errorprone_plugin, and the copied checks in
-//third_party/android_build_tools/error_prone/java) compiled in, since
-native-images cannot load plugins dynamically.
+(//tools/android/errorprone_plugin) compiled in, since native-images cannot
+load plugins dynamically.
 """
 
 import os
@@ -22,21 +21,20 @@ import zipfile
 # Inside docker: //path/to/project/install.py
 _THIS_DIR = pathlib.Path(__file__).resolve().parent
 _SRC_ROOT = _THIS_DIR.parents[3 if _THIS_DIR.name == '3pp' else 2]
+_LAUNCHER_DIR = 'third_party/jdk/3pp/launcher'
 
 sys.path.insert(1, str(_SRC_ROOT / 'build' / '3pp_common'))
+sys.path.insert(1, str(_SRC_ROOT / _LAUNCHER_DIR))
 import common
 import graalvm
+import javac_launcher
 import maven
 
 _NULLAWAY_PACKAGE = 'com.uber.nullaway:nullaway'
+# NullAway is rolled from its snapshot builds (published on every commit to
+# its main branch) in order to pick up fixes sooner.
+_NULLAWAY_MAVEN_URL = 'https://central.sonatype.com/repository/maven-snapshots'
 _PLUGIN_DIR = 'tools/android/errorprone_plugin'
-# Temporary copies of Error Prone checks, which are a part of the plugin.
-_CHECKS_DIR = 'third_party/android_build_tools/error_prone/java'
-# Where _CHECKS_DIR is copied to within the checkout. It cannot be copied to
-# its own path, since the 3pp recipe copies this package's definition (3pp/) to
-# .3pp/chromium/third_party/android_build_tools/error_prone, and fails if that
-# directory already exists.
-_CHECKS_CHECKOUT_SUBPATH = 'error_prone_checks_java'
 _SERVICE_IMPL_JAVA = (
     'build/android/java/src/org/chromium/build/annotations/ServiceImpl.java')
 
@@ -68,17 +66,6 @@ import org.jspecify.annotations.Nullable;
 
 @NullMarked
 public class Sample {
-    // For tracing FieldCanBeFinal.
-    private int mValue;
-
-    public Sample(int value) {
-        mValue = value;
-    }
-
-    public int getValue() {
-        return mValue;
-    }
-
     public static long countItems(List<String> items) {
         return items.stream().count();
     }
@@ -103,25 +90,18 @@ def _filter_nullaway_jar(src_jar_path, dst_jar_path):
 
 
 def _plugin_sources():
-    """Returns the plugin's .java files.
-
-    These are the files listed in the plugin's BUILD.gn, plus all files within
-    _CHECKS_DIR.
-    """
+    """Returns the plugin's .java files that are listed in its BUILD.gn."""
     plugin_dir = common.path_within_checkout(_PLUGIN_DIR)
     build_gn = pathlib.Path(plugin_dir, 'BUILD.gn').read_text(encoding='utf-8')
     # Ignores commented-out sources.
     paths = re.findall(r'^\s*"(src/[^"]+\.java)",', build_gn, re.MULTILINE)
     if not paths:
         raise RuntimeError('Failed to parse sources from ' + pathlib.Path(plugin_dir, 'BUILD.gn'))
-    ret = [os.path.join(plugin_dir, p) for p in paths]
-    checks_dir = common.path_within_checkout(_CHECKS_CHECKOUT_SUBPATH)
-    ret += sorted(str(p) for p in pathlib.Path(checks_dir).glob('**/*.java'))
-    return ret
+    return [os.path.join(plugin_dir, p) for p in paths]
 
 
 def _build_plugin_jar(classpath, output_jar):
-    """Compiles _plugin_sources() into |output_jar|."""
+    """Compiles //tools/android/errorprone_plugin into |output_jar|."""
     sources = _plugin_sources()
     classes_dir = os.path.abspath('errorprone_plugin_classes')
     sys.path.append(common.path_within_checkout('build/android'))
@@ -181,13 +161,10 @@ def _error_prone_args(xep_flags, extra_args):
         '-XDcompilePolicy=simple',
         '-XDshould-stop.ifError=FLOW',
         '-XDshould-stop.ifNoError=FLOW',
+        '-XDcrFastClassPath',
         '-proc:none',
-        ' '.join([
-            '-Xplugin:ErrorProne',
-            '-XepAllErrorsAsWarnings',
-            # FieldCanBeFinalFast does nothing without this.
-            '-XepOpt:FieldCanBeFinalFast:Enabled=true',
-        ] + xep_flags),
+        ' '.join(['-Xplugin:ErrorProne', '-XepAllErrorsAsWarnings'] +
+                 xep_flags),
     ] + extra_args
 
 
@@ -195,6 +172,12 @@ def _build_native_image(error_prone_jar, nullaway_jar, plugin_jar,
                         output_path):
     work_dir = os.path.abspath('native_image_inputs')
     os.makedirs(work_dir)
+    graal_home = graalvm.ensure_graalvm()
+    launcher_classes_dir = os.path.join(work_dir, 'launcher_classes')
+    javac_launcher.compile_launcher(
+        os.path.join(graal_home, 'bin', 'javac'),
+        launcher_classes_dir,
+    )
     sample_java = os.path.join(work_dir, 'Sample.java')
     pathlib.Path(sample_java).write_text(_SAMPLE_JAVA, encoding='utf-8')
     # Error Prone finds NullAway & Chromium's checks via ServiceLoader on the
@@ -249,29 +232,24 @@ def _build_native_image(error_prone_jar, nullaway_jar, plugin_jar,
     graalvm.build_native_image(
         error_prone_jar,
         output_path,
-        main_class='com.sun.tools.javac.Main',
-        extra_cp=[nullaway_jar, plugin_jar],
+        main_class='JavacLauncher',
+        extra_cp=[launcher_classes_dir, nullaway_jar, plugin_jar],
         add_exports=_JAVAC_EXPORTS,
         add_opens=_JAVAC_OPENS,
         # Enable all checks so that they are all traced.
         tracing_args_list=[
             _error_prone_args(
                 ['-XepAllDisabledChecksAsWarnings'] + nullaway_flags,
-                common_args + sample_args('trace_out'),
+                [
+                    '-XDcrClassPathUsageOut=' +
+                    os.path.join(work_dir, 'trace.usage.txt'),
+                ] + common_args + sample_args('trace_out'),
             ),
             _error_prone_args(
                 [
                     '-XepAllDisabledChecksAsWarnings',
-                    # These crash when compiling javac's sources.
-                    # FieldCanBeFinal crashes in SuggestedFixes.compilesWithFix()
-                    # with --module-source-path, so it is traced only via
-                    # _SAMPLE_JAVA (which has a field that can be final).
-                    '-Xep:FieldCanBeFinal:OFF',
+                    # Crashes when compiling javac's sources.
                     '-Xep:UnnecessaryDefaultInEnumSwitch:OFF',
-                    # "FieldCanBeFinal" is an altName of FieldCanBeFinalFast, so
-                    # the flag above disables it as well. Re-enable it (the
-                    # last flag for a check wins).
-                    '-Xep:FieldCanBeFinalFast:WARN',
                 ] + pgo_nullaway_flags,
                 common_args + pgo_args('trace_pgo_out'),
             ),
@@ -295,7 +273,7 @@ def _build_native_image(error_prone_jar, nullaway_jar, plugin_jar,
 
     # Ensure that Chromium's checks and NullAway are both active.
     output = common.run_cmd(
-        [output_path, '-Djava.home=' + graalvm.ensure_graalvm()] +
+        [output_path, '-Djava.home=' + graal_home] +
         _error_prone_args(
             nullaway_flags,
             common_args + sample_args('smoke_out'),
@@ -305,22 +283,26 @@ def _build_native_image(error_prone_jar, nullaway_jar, plugin_jar,
         stderr=subprocess.STDOUT,
         universal_newlines=True,
     ).stdout
-    for check in ('[NoStreams]', '[NullAway]', '[FieldCanBeFinalFast]'):
+    for check in ('[NoStreams]', '[NullAway]'):
         if check not in output:
             raise RuntimeError(
                 f'error_prone smoke test did not report {check}:\n{output}')
+
+    javac_launcher.smoke_test(
+        [output_path, '-Djava.home=' + graal_home, '--release', '25'],
+        work_dir,
+    )
 
 
 def _post_process(src_jar_path, dst_jar_path):
     output_dir = os.path.dirname(dst_jar_path)
     shutil.move(src_jar_path, dst_jar_path)
 
-    # The version is also looked up by _version_strings(). If a release happens
-    # in between, the package will be rebuilt by the next 3pp run.
-    nullaway_version = maven.latest_version(maven.APACHE_MAVEN_URL,
-                                            _NULLAWAY_PACKAGE)
+    # The version is also looked up by _version_strings(). If a snapshot is
+    # published in between, the package will be rebuilt by the next 3pp run.
+    nullaway_version = _nullaway_version()
     nullaway_src_jar = maven.build_jar_with_dependencies(
-        maven.APACHE_MAVEN_URL,
+        _NULLAWAY_MAVEN_URL,
         _NULLAWAY_PACKAGE,
         nullaway_version,
         work_dir='nullaway_build',
@@ -342,10 +324,13 @@ def _post_process(src_jar_path, dst_jar_path):
     )
 
 
+def _nullaway_version():
+    return maven.latest_snapshot_version(_NULLAWAY_MAVEN_URL, _NULLAWAY_PACKAGE)
+
+
 def _version_strings():
     # Rebuild when either NullAway or GraalVM change.
-    return [maven.latest_version(maven.APACHE_MAVEN_URL, _NULLAWAY_PACKAGE)
-            ] + graalvm.version_strings()
+    return [_nullaway_version()] + graalvm.version_strings()
 
 
 maven.main(
@@ -354,13 +339,13 @@ maven.main(
     post_process_func=_post_process,
     runtime_deps=[
         '//' + _PLUGIN_DIR,
-        ('//' + _CHECKS_DIR, _CHECKS_CHECKOUT_SUBPATH),
         '//' + _SERVICE_IMPL_JAVA,
+        '//' + _LAUNCHER_DIR,
     ],
     version_deps=[
         '//' + _PLUGIN_DIR,
-        '//' + _CHECKS_DIR,
         '//' + _SERVICE_IMPL_JAVA,
+        '//' + _LAUNCHER_DIR,
     ],
     version_strings_func=_version_strings,
 )

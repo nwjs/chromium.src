@@ -23,9 +23,13 @@ import static org.mockito.Mockito.when;
 
 import androidx.test.filters.MediumTest;
 import androidx.test.filters.SmallTest;
+import androidx.test.runner.lifecycle.Stage;
 
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.ClassRule;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -39,9 +43,9 @@ import org.chromium.base.Callback;
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.BaseActivityTestRule;
+import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.Batch;
-import org.chromium.base.test.util.DisableIf;
-import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.browsing_data.BrowsingDataBridge;
 import org.chromium.chrome.browser.browsing_data.BrowsingDataBridgeJni;
@@ -54,14 +58,13 @@ import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.components.signin.SigninFeatures;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.metrics.SignoutReason;
 import org.chromium.components.sync.DataType;
 import org.chromium.components.sync.SyncService;
 import org.chromium.components.sync.UserActionableError;
 import org.chromium.content_public.browser.test.NativeLibraryTestUtils;
-import org.chromium.ui.base.DeviceFormFactor;
+import org.chromium.ui.modaldialog.DialogDismissalCause;
 import org.chromium.ui.test.util.BlankUiTestActivity;
 import org.chromium.ui.test.util.MockitoHelper;
 
@@ -71,10 +74,9 @@ import java.util.Set;
 /** Instrumentation tests for {@link SignOutDialogCoordinator}. */
 @RunWith(ChromeJUnit4ClassRunner.class)
 @Batch(Batch.PER_CLASS)
-@DisableIf.Device(DeviceFormFactor.DESKTOP) // TODO(crbug.com/574521665): Re-enable.
 public class SignOutCoordinatorTest {
-    @Rule
-    public final BaseActivityTestRule<BlankUiTestActivity> mActivityTestRule =
+    @ClassRule
+    public static final BaseActivityTestRule<BlankUiTestActivity> sActivityTestRule =
             new BaseActivityTestRule<>(BlankUiTestActivity.class);
 
     @Rule
@@ -90,11 +92,32 @@ public class SignOutCoordinatorTest {
     private final Set<Integer> mUnsyncedDataTypes = new HashSet<>();
     private SnackbarManager mSnackbarManager;
 
+    @BeforeClass
+    public static void setupSuite() {
+        NativeLibraryTestUtils.loadNativeLibraryAndInitBrowserProcess();
+        BlankUiTestActivity activity = sActivityTestRule.launchActivity(null);
+        ApplicationTestUtils.waitForActivityState(activity, Stage.RESUMED);
+    }
+
     @Before
     public void setUp() {
         BrowsingDataBridgeJni.setInstanceForTesting(mBrowsingDataBridgeJniMock);
-        NativeLibraryTestUtils.loadNativeLibraryAndInitBrowserProcess();
-        mActivityTestRule.launchActivity(null);
+        CriteriaHelper.pollUiThread(sActivityTestRule.getActivity()::hasWindowFocus);
+    }
+
+    @After
+    public void tearDown() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    if (mSnackbarManager != null) {
+                        mSnackbarManager.destroy();
+                        mSnackbarManager = null;
+                    }
+                    sActivityTestRule
+                            .getActivity()
+                            .getModalDialogManager()
+                            .dismissAllDialogs(DialogDismissalCause.ACTIVITY_DESTROYED);
+                });
     }
 
     @Test
@@ -191,8 +214,8 @@ public class SignOutCoordinatorTest {
                 .inRoot(isDialog())
                 .check(matches(isDisplayed()));
         String expectedMessage =
-                mActivityTestRule.getActivity().getString(R.string.sign_out_unsaved_data_message)
-                        + mActivityTestRule
+                sActivityTestRule.getActivity().getString(R.string.sign_out_unsaved_data_message)
+                        + sActivityTestRule
                                 .getActivity()
                                 .getString(R.string.sign_out_unsaved_data_message_with_checkbox);
         onView(withText(expectedMessage)).inRoot(isDialog()).check(matches(isDisplayed()));
@@ -407,7 +430,7 @@ public class SignOutCoordinatorTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
                         SignOutCoordinator.undoSignInWithSnackbar(
-                                mActivityTestRule.getActivity(),
+                                sActivityTestRule.getActivity(),
                                 mProfile,
                                 mSnackbarManager,
                                 signOutReason,
@@ -445,7 +468,6 @@ public class SignOutCoordinatorTest {
 
     @Test
     @MediumTest
-    @EnableFeatures(SigninFeatures.SIGN_OUT_DELETES_BROWSING_DATA)
     public void testSignOutConfirmDialog_withExtensions_isDesktop() {
         DeviceInfo.setIsDesktopForTesting(true);
         setUpMocks();
@@ -463,7 +485,6 @@ public class SignOutCoordinatorTest {
 
     @Test
     @MediumTest
-    @EnableFeatures(SigninFeatures.SIGN_OUT_DELETES_BROWSING_DATA)
     public void testSignOutConfirmDialog_withExtensions_isNotDesktop() {
         DeviceInfo.setIsDesktopForTesting(false);
         setUpMocks();
@@ -481,7 +502,6 @@ public class SignOutCoordinatorTest {
 
     @Test
     @MediumTest
-    @EnableFeatures(SigninFeatures.SIGN_OUT_DELETES_BROWSING_DATA)
     public void testSignOutConfirmDialog_withoutExtensions_isDesktop() {
         DeviceInfo.setIsDesktopForTesting(true);
         setUpMocks();
@@ -498,7 +518,6 @@ public class SignOutCoordinatorTest {
 
     @Test
     @MediumTest
-    @EnableFeatures(SigninFeatures.SIGN_OUT_DELETES_BROWSING_DATA)
     public void testSignOutConfirmDialog_withoutExtensions_isNotDesktop() {
         DeviceInfo.setIsDesktopForTesting(false);
         setUpMocks();
@@ -515,7 +534,6 @@ public class SignOutCoordinatorTest {
 
     @Test
     @MediumTest
-    @EnableFeatures(SigninFeatures.SIGN_OUT_DELETES_BROWSING_DATA)
     public void testSignOutConfirmDialogPrimaryButtonClick_deleteBrowsingData_checkboxChecked() {
         DeviceInfo.setIsDesktopForTesting(true);
         setUpMocks();
@@ -563,7 +581,6 @@ public class SignOutCoordinatorTest {
 
     @Test
     @MediumTest
-    @EnableFeatures(SigninFeatures.SIGN_OUT_DELETES_BROWSING_DATA)
     public void testSignOutConfirmDialogPrimaryButtonClick_deleteBrowsingData_checkboxUnchecked() {
         DeviceInfo.setIsDesktopForTesting(true);
         setUpMocks();
@@ -593,7 +610,7 @@ public class SignOutCoordinatorTest {
                             expectedThrowable,
                             () ->
                                     SignOutCoordinator.undoSignInWithSnackbar(
-                                            mActivityTestRule.getActivity(),
+                                            sActivityTestRule.getActivity(),
                                             mProfile,
                                             mSnackbarManager,
                                             reason,
@@ -629,7 +646,7 @@ public class SignOutCoordinatorTest {
                             Snackbar.UMA_SIGN_OUT, currentSnackbar.getIdentifierForTesting());
                     Assert.assertEquals(
                             currentSnackbar.getTextForTesting(),
-                            mActivityTestRule
+                            sActivityTestRule
                                     .getActivity()
                                     .getString(R.string.sign_out_snackbar_message));
                 });
@@ -655,13 +672,13 @@ public class SignOutCoordinatorTest {
                 () -> {
                     mSnackbarManager =
                             new SnackbarManager(
-                                    mActivityTestRule.getActivity(),
-                                    mActivityTestRule
+                                    sActivityTestRule.getActivity(),
+                                    sActivityTestRule
                                             .getActivity()
                                             .findViewById(android.R.id.content),
                                     null,
                                     null,
-                                    mActivityTestRule.getActivity().getModalDialogManager());
+                                    sActivityTestRule.getActivity().getModalDialogManager());
                 });
     }
 
@@ -674,9 +691,9 @@ public class SignOutCoordinatorTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
                         SignOutCoordinator.startSignOutFlow(
-                                mActivityTestRule.getActivity(),
+                                sActivityTestRule.getActivity(),
                                 mProfile,
-                                mActivityTestRule.getActivity().getModalDialogManager(),
+                                sActivityTestRule.getActivity().getModalDialogManager(),
                                 mSnackbarManager,
                                 signoutReason,
                                 showConfirmDialog,

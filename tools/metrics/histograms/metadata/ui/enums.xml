@@ -86,6 +86,35 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//chrome/browser/renderer_context_menu/render_view_context_menu.cc:ContextMenuOptionDesktop) -->
 
+<!-- LINT.IfChange(DefaultBrowserAnnotatedShellIntegrationOutcome) -->
+
+<enum name="DefaultBrowserAnnotatedShellIntegrationOutcome">
+  <int value="0" label="Flow finished, default set">
+    The shell integration flow finished while the guidance was running, and
+    Chrome became the default browser.
+  </int>
+  <int value="1" label="Flow finished, default not set">
+    The shell integration flow finished while the guidance was running, without
+    Chrome becoming the default browser.
+  </int>
+  <int value="2" label="Settings window closed">
+    The Settings window was closed, or hidden without being minimized.
+  </int>
+  <int value="3" label="Settings window not found">
+    The Settings window was not found before the timeout.
+  </int>
+  <int value="4" label="Button not found">
+    The &quot;Set default&quot; button could not be located after several
+    attempts in a row.
+  </int>
+  <int value="5" label="Dismissed">The user closed the bubble.</int>
+  <int value="6" label="Abandoned">
+    The setter was destroyed while the guidance was running.
+  </int>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/default_browser/setters/default_browser_annotated_shell_integration_setter.h:DefaultBrowserAnnotatedShellIntegrationOutcome) -->
+
 <!-- LINT.IfChange(DefaultBrowserInfoBarUserInteraction) -->
 
 <enum name="DefaultBrowserInfoBarUserInteraction">
@@ -158,6 +187,7 @@ chromium-metrics-reviews@google.com.
   <int value="0" label="Accepted"/>
   <int value="1" label="Ignored"/>
   <int value="2" label="Dismissed"/>
+  <int value="3" label="ClosedOnDefaultRestored"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/default_browser/default_browser_controller.h:DefaultBrowserInteractionType) -->
@@ -195,13 +225,27 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//chrome/browser/ui/webui/default_browser/visual_guided_setter_controller_win.h:DefaultBrowserVisualGuideOutcome) -->
 
+<!-- LINT.IfChange(DinoImpressionSource) -->
+
+<enum name="DinoImpressionSource">
+  <int value="0" label="Typed in Omnibox"/>
+  <int value="1" label="Omnibox Generated"/>
+  <int value="2" label="Link"/>
+  <int value="3" label="Other"/>
+  <int value="4" label="Network Error Page"/>
+  <int value="5" label="Bookmark"/>
+  <int value="6" label="Bookmark Saved via Promo"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/dino/dino_metrics.h:DinoImpressionSource) -->
+
 <!-- LINT.IfChange(InitialWebUISurfaceSyncResult) -->
 
 <enum name="InitialWebUISurfaceSyncResult">
-  <int value="0" label="Ready Within Deadline"/>
-  <int value="1" label="Deadline Exceeded - Painted Later"/>
-  <int value="2" label="Deadline Exceeded - Closed Before Paint"/>
-  <int value="3" label="Deadline Exceeded - Render Process Gone"/>
+  <int value="0" label="Painted By Browser Presentation"/>
+  <int value="1" label="Painted After Browser Presentation"/>
+  <int value="2" label="Closed After Browser Presentation"/>
+  <int value="3" label="Render Process Gone After Browser Presentation"/>
   <int value="4" label="Closed Before Browser Presentation"/>
   <int value="5" label="Render Process Gone Before Browser Presentation"/>
 </enum>
@@ -588,7 +632,8 @@ chromium-metrics-reviews@google.com.
   <int value="96" label="UMA_GLIC_MIC_DISABLED"/>
   <int value="97" label="UMA_AUTOFILL_AI_SUPPRESSION_UNDO"/>
   <int value="98" label="UMA_ACTOR_EXTERNAL_TRIGGER"/>
-  <int value="99" label="UMA_IN_APP_UPDATE_DISCOVERY"/>
+  <int value="99"
+      label="(Obsolete) UMA_IN_APP_UPDATE_DISCOVERY. Removed in 2026/11."/>
   <int value="100" label="UMA_IN_APP_UPDATE_RESTART"/>
 </enum>
 
@@ -842,6 +887,7 @@ chromium-metrics-reviews@google.com.
   <int value="-1877210733" label="chrome-untrusted://privacy-sandbox-dialog/"/>
   <int value="-1837941403" label="chrome://launcher-internals/"/>
   <int value="-1825876526" label="chrome://delayeduithreadhang/"/>
+  <int value="-1818219151" label="chrome-untrusted://bidi-mapper/"/>
   <int value="-1808179141" label="chrome://password-manager-internals/"/>
   <int value="-1777503123" label="chrome://thumb2/"/>
   <int value="-1774623401" label="chrome://os-print/"/>
@@ -1306,7 +1352,7 @@ chromium-metrics-reviews@google.com.
   <int value="71" label="Open Guest profile"/>
   <int value="72" label="Add new profile"/>
   <int value="73" label="Manage Chrome profiles"/>
-  <int value="74" label="Open recent tabs login for device tabs"/>
+  <int value="74" label="Open recent tabs login for device tabs (Deprecated)"/>
   <int value="75" label="Add tab to reading list"/>
   <int value="76" label="Show reading list"/>
   <int value="77" label="Password Manager (submenu)"/>
@@ -1360,9 +1406,72 @@ chromium-metrics-reviews@google.com.
   <int value="125" label="Show skills and extensions"/>
   <int value="126" label="Scheduled restart dialog"/>
   <int value="127" label="Other device tab"/>
+  <int value="128" label="Offers and loyalty cards"/>
+  <int value="129" label="Search in settings"/>
+  <int value="130" label="Show passkey unlock"/>
 </enum>
 
 <!-- LINT.ThenChange(/chrome/browser/ui/toolbar/app_menu_model.h:AppMenuAction) -->
+
+<!-- LINT.IfChange(WrenchMenuSearchClearMethod) -->
+
+<enum name="WrenchMenuSearchClearMethod">
+  <summary>
+    How a non-empty query was cleared to empty in the app menu search bar.
+  </summary>
+  <int value="0" label="ClearButton"/>
+  <int value="1" label="EscapeKey"/>
+  <int value="2" label="BackspaceOrEdit"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/ui/views/app_menu/app_menu_search_bar_view.h:WrenchMenuSearchClearMethod) -->
+
+<!-- LINT.IfChange(WrenchMenuSearchFocusSource) -->
+
+<enum name="WrenchMenuSearchFocusSource">
+  <summary>How focus entered the app menu search bar.</summary>
+  <int value="0" label="MouseOrTouch"/>
+  <int value="1" label="Keyboard"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/ui/views/app_menu/app_menu_search_bar_view.h:WrenchMenuSearchFocusSource) -->
+
+<enum name="WrenchMenuSearchResultCategory">
+  <summary>Category of a selected result in app menu search.</summary>
+  <int value="0" label="Action"/>
+  <int value="1" label="Bookmark"/>
+  <int value="2" label="TabGroup"/>
+  <int value="3" label="RecentTab"/>
+  <int value="4" label="SettingsFallback"/>
+</enum>
+
+<enum name="WrenchMenuSearchResultMatchSource">
+  <summary>
+    Matching strategy that produced a selected app menu search result.
+  </summary>
+  <int value="0" label="ExactTitle"/>
+  <int value="1" label="FuzzyTitle"/>
+  <int value="2" label="SecondaryText"/>
+  <int value="3" label="Synonym"/>
+  <int value="4" label="MultiToken"/>
+</enum>
+
+<enum name="WrenchMenuSearchSessionOutcome">
+  <summary>
+    Final outcome of an app menu session in which the user focused or typed in
+    the search bar.
+  </summary>
+  <int value="0" label="ClickedAction"/>
+  <int value="1" label="ClickedBookmark"/>
+  <int value="2" label="ClickedTabGroup"/>
+  <int value="3" label="ClickedRecentTab"/>
+  <int value="4" label="ClickedSettingsFallback"/>
+  <int value="5" label="ClearedAndSelectedMenuItem"/>
+  <int value="6" label="DismissedWithResults"/>
+  <int value="7" label="DismissedWithNoResults"/>
+  <int value="8" label="FocusedNoQuery"/>
+  <int value="9" label="QueryBelowMinLength"/>
+</enum>
 
 </enums>
 

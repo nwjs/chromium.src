@@ -84,7 +84,6 @@ class CORE_EXPORT StyleRuleBase : public GarbageCollected<StyleRuleBase> {
     kViewTransition,
     kFunction,
     kMixin,
-    kResult,
     kPrivate,
     kApplyMixin,
     kContents,
@@ -141,7 +140,6 @@ class CORE_EXPORT StyleRuleBase : public GarbageCollected<StyleRuleBase> {
   }
   bool IsFunctionRule() const { return GetType() == kFunction; }
   bool IsMixinRule() const { return GetType() == kMixin; }
-  bool IsResultRule() const { return GetType() == kResult; }
   bool IsPrivateRule() const { return GetType() == kPrivate; }
   bool IsApplyMixinRule() const { return GetType() == kApplyMixin; }
   bool IsContentsRule() const { return GetType() == kContents; }
@@ -703,34 +701,34 @@ class CORE_EXPORT StyleRuleFunction : public StyleRuleGroup {
 class CORE_EXPORT StyleRuleMixin : public StyleRuleGroup {
  public:
   StyleRuleMixin(AtomicString name,
+                 const CSSParserContext* parser_context,
                  HeapVector<StyleRuleFunction::Parameter> parameters,
+                 PrivateNameMap authored_private_names,
                  HeapVector<Member<StyleRuleBase>> child_rules);
   StyleRuleMixin(const StyleRuleMixin&) = delete;
   StyleRuleMixin(const StyleRuleMixin&,
                  HeapVector<Member<StyleRuleBase>> child_rules);
 
+  const CSSParserContext* ParserContext() const {
+    return parser_context_.Get();
+  }
   const AtomicString& GetName() const { return name_; }
   const HeapVector<StyleRuleFunction::Parameter>& GetParameters() const {
     return parameters_;
+  }
+  // Maps the hygienic name of each @private variable declared in the mixin,
+  // including in nested rules, to its authored name.
+  const PrivateNameMap& GetAuthoredPrivateNames() const {
+    return authored_private_names_;
   }
 
   void TraceAfterDispatch(blink::Visitor*) const;
 
  private:
   AtomicString name_;
+  Member<const CSSParserContext> parser_context_;
   HeapVector<StyleRuleFunction::Parameter> parameters_;
-};
-
-// A @result rule, representing the applied result of a mixin.
-// (May be within @media and similar.)
-class CORE_EXPORT StyleRuleResult : public StyleRuleGroup {
- public:
-  explicit StyleRuleResult(HeapVector<Member<StyleRuleBase>> child_rules);
-  StyleRuleResult(const StyleRuleResult&) = delete;
-  StyleRuleResult(const StyleRuleResult&,
-                  HeapVector<Member<StyleRuleBase>> child_rules);
-
-  void TraceAfterDispatch(blink::Visitor*) const;
+  PrivateNameMap authored_private_names_;
 };
 
 // An @apply rule, representing applying a mixin. Its declaration block, if
@@ -739,24 +737,31 @@ class CORE_EXPORT StyleRuleApplyMixin : public StyleRuleGroup {
  public:
   // @apply with a declaration block (possibly empty).
   StyleRuleApplyMixin(AtomicString name,
+                      const CSSParserContext* parser_context,
                       HeapVector<Member<CSSVariableData>> arguments,
                       HeapVector<Member<StyleRuleBase>> child_rules)
       : StyleRuleGroup(kApplyMixin, std::move(child_rules)),
         name_(std::move(name)),
+        parser_context_(parser_context),
         arguments_(std::move(arguments)),
         has_contents_block_(true) {}
 
   // @apply without a declaration block.
   StyleRuleApplyMixin(AtomicString name,
+                      const CSSParserContext* parser_context,
                       HeapVector<Member<CSSVariableData>> arguments)
       : StyleRuleGroup(kApplyMixin, HeapVector<Member<StyleRuleBase>>{}),
         name_(std::move(name)),
+        parser_context_(parser_context),
         arguments_(std::move(arguments)),
         has_contents_block_(false) {}
   StyleRuleApplyMixin(const StyleRuleApplyMixin&) = delete;
   StyleRuleApplyMixin(const StyleRuleApplyMixin&,
                       HeapVector<Member<StyleRuleBase>> child_rules);
 
+  const CSSParserContext* ParserContext() const {
+    return parser_context_.Get();
+  }
   const AtomicString& GetName() const { return name_; }
   const HeapVector<Member<CSSVariableData>>& GetArguments() const {
     return arguments_;
@@ -772,6 +777,7 @@ class CORE_EXPORT StyleRuleApplyMixin : public StyleRuleGroup {
 
  private:
   AtomicString name_;
+  Member<const CSSParserContext> parser_context_;
   HeapVector<Member<CSSVariableData>> arguments_;
   bool has_contents_block_;
 };
@@ -906,8 +912,7 @@ struct DowncastTraits<StyleRuleGroup> {
            rule.IsScopeRule() || rule.IsStartingStyleRule() ||
            rule.IsFunctionRule() || rule.IsPageRule() ||
            rule.IsNavigationRule() || rule.IsMixinRule() ||
-           rule.IsResultRule() || rule.IsApplyMixinRule() ||
-           rule.IsContentsRule();
+           rule.IsApplyMixinRule() || rule.IsContentsRule();
   }
 };
 
@@ -971,13 +976,6 @@ template <>
 struct DowncastTraits<StyleRuleMixin> {
   static bool AllowFrom(const StyleRuleBase& rule) {
     return rule.IsMixinRule();
-  }
-};
-
-template <>
-struct DowncastTraits<StyleRuleResult> {
-  static bool AllowFrom(const StyleRuleBase& rule) {
-    return rule.IsResultRule();
   }
 };
 

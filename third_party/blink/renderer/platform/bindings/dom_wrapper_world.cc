@@ -34,6 +34,7 @@
 #include <optional>
 #include <utility>
 
+#include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "third_party/blink/public/platform/web_isolated_world_info.h"
 #include "third_party/blink/renderer/platform/bindings/dom_data_store.h"
@@ -41,8 +42,8 @@
 #include "third_party/blink/renderer/platform/heap/disallow_new_wrapper.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/blink/renderer/platform/wtf/hash_map.h"
+#include "third_party/blink/renderer/platform/wtf/hash_set.h"
 #include "third_party/blink/renderer/platform/wtf/hash_traits.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_hash.h"
 #include "third_party/blink/renderer/platform/wtf/thread_specific.h"
 
@@ -65,9 +66,8 @@ static_assert(IsMainWorldId(kMainDOMWorldId),
 using WorldMap = HeapHashMap<int, WeakMember<DOMWrapperWorld>>;
 static WorldMap& GetWorldMap() {
   using WorldMapWrapper = DisallowNewWrapper<WorldMap>;
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(ThreadSpecific<Persistent<WorldMapWrapper>>,
-                                  map, ());
-  Persistent<WorldMapWrapper>& persistent_map = *map;
+  static base::NoDestructor<ThreadSpecific<Persistent<WorldMapWrapper>>> map;
+  Persistent<WorldMapWrapper>& persistent_map = **map;
   if (!persistent_map) {
     persistent_map = MakeGarbageCollected<WorldMapWrapper>();
   }
@@ -191,8 +191,8 @@ typedef HashMap<int, scoped_refptr<SecurityOrigin>>
     IsolatedWorldSecurityOriginMap;
 static IsolatedWorldSecurityOriginMap& IsolatedWorldSecurityOrigins() {
   DCHECK(IsMainThread());
-  DEFINE_STATIC_LOCAL(IsolatedWorldSecurityOriginMap, map, ());
-  return map;
+  static base::NoDestructor<IsolatedWorldSecurityOriginMap> map;
+  return *map;
 }
 
 static scoped_refptr<SecurityOrigin> GetIsolatedWorldSecurityOrigin(
@@ -229,11 +229,45 @@ void DOMWrapperWorld::SetIsolatedWorldSecurityOrigin(
     IsolatedWorldSecurityOrigins().erase(world_id);
 }
 
+using RestrictedIsolatedWorldIdSet = HashSet<int>;
+static RestrictedIsolatedWorldIdSet& RestrictedIsolatedWorldIds() {
+  DCHECK(IsMainThread());
+  static base::NoDestructor<RestrictedIsolatedWorldIdSet> set;
+  return *set;
+}
+
+bool DOMWrapperWorld::IsRestrictedIsolatedWorld() const {
+  return IsIsolatedWorld() &&
+         RestrictedIsolatedWorldIds().Contains(GetWorldId());
+}
+
+// static
+void DOMWrapperWorld::RestrictIsolatedWorld(int32_t world_id) {
+  DCHECK(IsIsolatedWorldId(world_id));
+  RestrictedIsolatedWorldIds().insert(world_id);
+}
+
+// static
+void DOMWrapperWorld::ClearIsolatedWorldRestrictionForTesting(
+    int32_t world_id) {
+  DCHECK(IsIsolatedWorldId(world_id));
+  RestrictedIsolatedWorldIds().erase(world_id);
+}
+
+// static
+bool DOMWrapperWorld::IsInRestrictedIsolatedWorld(v8::Isolate* isolate) {
+  if (RestrictedIsolatedWorldIds().empty() || !isolate->InContext()) {
+    return false;
+  }
+  v8::HandleScope handle_scope(isolate);
+  return Current(isolate).IsRestrictedIsolatedWorld();
+}
+
 typedef HashMap<int, String> IsolatedWorldStableIdMap;
 static IsolatedWorldStableIdMap& IsolatedWorldStableIds() {
   DCHECK(IsMainThread());
-  DEFINE_STATIC_LOCAL(IsolatedWorldStableIdMap, map, ());
-  return map;
+  static base::NoDestructor<IsolatedWorldStableIdMap> map;
+  return *map;
 }
 
 String DOMWrapperWorld::NonMainWorldStableId() const {
@@ -252,8 +286,8 @@ void DOMWrapperWorld::SetNonMainWorldStableId(int32_t world_id,
 typedef HashMap<int, String> IsolatedWorldHumanReadableNameMap;
 static IsolatedWorldHumanReadableNameMap& IsolatedWorldHumanReadableNames() {
   DCHECK(IsMainThread());
-  DEFINE_STATIC_LOCAL(IsolatedWorldHumanReadableNameMap, map, ());
-  return map;
+  static base::NoDestructor<IsolatedWorldHumanReadableNameMap> map;
+  return *map;
 }
 
 String DOMWrapperWorld::NonMainWorldHumanReadableName() const {
@@ -273,8 +307,8 @@ void DOMWrapperWorld::SetNonMainWorldHumanReadableName(
 typedef HashMap<int, String> IsolatedWorldEmbedderWorldIdMap;
 static IsolatedWorldEmbedderWorldIdMap& IsolatedWorldEmbedderWorldIds() {
   DCHECK(IsMainThread());
-  DEFINE_STATIC_LOCAL(IsolatedWorldEmbedderWorldIdMap, map, ());
-  return map;
+  static base::NoDestructor<IsolatedWorldEmbedderWorldIdMap> map;
+  return *map;
 }
 
 String DOMWrapperWorld::NonMainWorldEmbedderWorldId() const {

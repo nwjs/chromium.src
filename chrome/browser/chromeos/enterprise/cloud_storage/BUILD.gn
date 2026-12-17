@@ -23,7 +23,6 @@ static_library("cloud_storage") {
     "//chrome/browser/ash/cloud_upload",
     "//chrome/browser/chromeos/extensions/odfs_config_private",
     "//chrome/browser/extensions",
-    "//chrome/common:constants",
     "//chromeos/ash/experiences/extensions/common/api",
     "//chromeos/constants",
     "//components/keyed_service/core",
@@ -47,7 +46,6 @@ source_set("cloud_storage_pref_utils") {
   deps = [
     "//ash/constants",
     "//base",
-    "//chrome/common:constants",
     "//components/pref_registry",
     "//components/prefs",
   ]
@@ -70,7 +68,6 @@ source_set("browser_tests") {
     "//chrome/browser/web_applications",
     "//chrome/browser/web_applications:web_applications_test_support",
     "//chrome/common:constants",
-    "//chrome/test:test_support",
     "//chromeos/ash/experiences/extensions/common/api",
     "//chromeos/constants",
     "//components/keyed_service/content",
@@ -80,6 +77,8 @@ source_set("browser_tests") {
     "//components/services/app_service",
     "//content/test:browsertest_support",
     "//content/test:test_support",
+    "//extensions:test_support",
+    "//extensions/browser:test_support",
     "//testing/gtest",
   ]
 }

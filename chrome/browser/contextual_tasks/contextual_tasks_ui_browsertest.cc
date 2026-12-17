@@ -602,6 +602,11 @@ IN_PROC_BROWSER_TEST_F(ContextualTasksUIBrowserTest,
   tabs::TabInterface* tab = TabListInterface::From(browser())->GetActiveTab();
   ASSERT_TRUE(tab);
 
+  // The mock treats every URL as an AI Mode URL by default, and AI Mode URLs
+  // are never suggested.
+  ON_CALL(*GetMockAimEligibilityService(), IsAimUrl(_, _))
+      .WillByDefault(testing::Return(false));
+
   // No composebox_handler_ initialized yet.
   EXPECT_FALSE(controller_->CanUpdateSuggestedTabContext(
       tab, GURL("http://example.com")));
@@ -646,6 +651,11 @@ IN_PROC_BROWSER_TEST_F(ContextualTasksUIBrowserTest,
                        CanUpdateSuggestedTabContext_SiteExclusion) {
   tabs::TabInterface* tab = TabListInterface::From(browser())->GetActiveTab();
   ASSERT_TRUE(tab);
+
+  // The mock treats every URL as an AI Mode URL by default, and AI Mode URLs
+  // are never suggested.
+  ON_CALL(*GetMockAimEligibilityService(), IsAimUrl(_, _))
+      .WillByDefault(testing::Return(false));
 
   // No composebox_handler_ initialized yet.
   EXPECT_FALSE(controller_->CanUpdateSuggestedTabContext(
@@ -1811,3 +1821,155 @@ IN_PROC_BROWSER_TEST_F(ContextualTasksInternalsPostRearchitectureBrowserTest,
                                    "  .then(() => true, () => false)"));
   EXPECT_FALSE(web_contents->IsCrashed());
 }
+
+#if !BUILDFLAG(IS_ANDROID)
+class ContextualTasksToolbarPostRearchitectureBrowserTest
+    : public InProcessBrowserTest {
+ public:
+  ContextualTasksToolbarPostRearchitectureBrowserTest() {
+    feature_list_.InitWithFeatures(
+        {contextual_tasks::kContextualTasks,
+         contextual_tasks::kContextualTasksForceEntryPointEligibility,
+         contextual_tasks::kContextualTasksSidePanelRearchitecture},
+        {contextual_tasks::kContextualTasksRearchitecture});
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(ContextualTasksToolbarPostRearchitectureBrowserTest,
+                       SidePanelToolbarLoadsUiColorSet) {
+  auto* service =
+      contextual_tasks::ContextualTasksUiServiceFactory::GetForBrowserContext(
+          browser()->GetProfile());
+  auto* tab = TabListInterface::From(browser())->GetActiveTab();
+  service->InitSidePanelWithGhostLoader(browser(), tab, nullptr);
+
+  auto* panel_controller =
+      contextual_tasks::ContextualTasksPanelController::From(browser());
+  ASSERT_TRUE(panel_controller);
+  EXPECT_TRUE(base::test::RunUntil(
+      [&]() { return panel_controller->IsPanelOpenForContextualTask(); }));
+
+  content::WebContents* toolbar_contents =
+      panel_controller->GetToolbarWebContents();
+  ASSERT_TRUE(toolbar_contents);
+  EXPECT_TRUE(content::WaitForLoadStop(toolbar_contents));
+
+  // ColorChangeUpdater rewrites the colors.css query string via
+  // URLSearchParams, encoding `sets=ui,chrome` as `sets=ui%2Cchrome`. Parse the
+  // URL search params and verify `--color-sys-state-focus-ring` resolves.
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return content::EvalJs(
+               toolbar_contents,
+               "(() => {"
+               "  const link = document.querySelector("
+               "      'link[href*=\"colors.css\"]');"
+               "  if (!link) {"
+               "    return false;"
+               "  }"
+               "  const sets = new URL(link.href, location.href)"
+               "      .searchParams.get('sets');"
+               "  const focusRing = getComputedStyle(document.documentElement)"
+               "      .getPropertyValue('--color-sys-state-focus-ring')"
+               "      .trim();"
+               "  return sets === 'ui,chrome' && focusRing.length > 0;"
+               "})()")
+        .ExtractBool();
+  }));
+}
+
+IN_PROC_BROWSER_TEST_F(ContextualTasksToolbarPostRearchitectureBrowserTest,
+                       SidePanelToolbarLocksZoom) {
+  content::HostZoomMap* default_zoom_map =
+      content::HostZoomMap::GetDefaultForBrowserContext(
+          browser()->GetProfile());
+  default_zoom_map->SetDefaultZoomLevel(2.0);
+  default_zoom_map->SetZoomLevelForHost(chrome::kChromeUIContextualTasksHost,
+                                        2.0);
+
+  auto* service =
+      contextual_tasks::ContextualTasksUiServiceFactory::GetForBrowserContext(
+          browser()->GetProfile());
+  auto* tab = TabListInterface::From(browser())->GetActiveTab();
+  service->InitSidePanelWithGhostLoader(browser(), tab, nullptr);
+
+  auto* panel_controller =
+      contextual_tasks::ContextualTasksPanelController::From(browser());
+  ASSERT_TRUE(panel_controller);
+  EXPECT_TRUE(base::test::RunUntil(
+      [&]() { return panel_controller->IsPanelOpenForContextualTask(); }));
+
+  content::WebContents* toolbar_contents =
+      panel_controller->GetToolbarWebContents();
+  ASSERT_TRUE(toolbar_contents);
+  EXPECT_TRUE(content::WaitForLoadStop(toolbar_contents));
+
+  auto* zoom_controller =
+      zoom::ZoomController::FromWebContents(toolbar_contents);
+  ASSERT_TRUE(zoom_controller);
+  EXPECT_EQ(zoom::ZoomController::ZoomMode::ZOOM_MODE_DISABLED,
+            zoom_controller->zoom_mode());
+  EXPECT_DOUBLE_EQ(0.0, zoom_controller->GetZoomLevel());
+}
+
+IN_PROC_BROWSER_TEST_F(ContextualTasksToolbarPostRearchitectureBrowserTest,
+                       TabAndNonToolbarNavigationsDoNotLockZoom) {
+  content::HostZoomMap* default_zoom_map =
+      content::HostZoomMap::GetDefaultForBrowserContext(
+          browser()->GetProfile());
+  default_zoom_map->SetDefaultZoomLevel(2.0);
+
+  // Full-tab `ContextualTasksUIPostRearchitecture` pages (such as `/internals`)
+  // and full-tab `chrome://contextual-tasks/` navigations must keep default
+  // zoom enabled on the tab.
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL("chrome://contextual-tasks/internals")));
+  content::WebContents* tab_contents =
+      TabListInterface::From(browser())->GetActiveTab()->GetContents();
+  ASSERT_NE(tab_contents->GetWebUI(), nullptr);
+  auto* tab_zoom_controller =
+      zoom::ZoomController::FromWebContents(tab_contents);
+  ASSERT_TRUE(tab_zoom_controller);
+  EXPECT_EQ(zoom::ZoomController::ZoomMode::ZOOM_MODE_DEFAULT,
+            tab_zoom_controller->zoom_mode());
+  EXPECT_DOUBLE_EQ(2.0, tab_zoom_controller->GetZoomLevel());
+
+  (void)ui_test_utils::NavigateToURL(browser(),
+                                     GURL(chrome::kChromeUIContextualTasksURL));
+  tab_contents =
+      TabListInterface::From(browser())->GetActiveTab()->GetContents();
+  tab_zoom_controller = zoom::ZoomController::FromWebContents(tab_contents);
+  ASSERT_TRUE(tab_zoom_controller);
+  EXPECT_EQ(zoom::ZoomController::ZoomMode::ZOOM_MODE_DEFAULT,
+            tab_zoom_controller->zoom_mode());
+
+  // Navigating a non-tab WebContents from `toolbar.html` to a non-toolbar URL
+  // releases the zoom lock.
+  std::unique_ptr<content::WebContents> standalone_contents =
+      content::WebContents::Create(
+          content::WebContents::CreateParams(browser()->GetProfile()));
+  standalone_contents->GetController().LoadURL(
+      GURL(chrome::kChromeUIContextualTasksToolbarURL), content::Referrer(),
+      ui::PAGE_TRANSITION_AUTO_TOPLEVEL, std::string());
+  EXPECT_TRUE(content::WaitForLoadStop(standalone_contents.get()));
+
+  auto* standalone_zoom_controller =
+      zoom::ZoomController::FromWebContents(standalone_contents.get());
+  ASSERT_TRUE(standalone_zoom_controller);
+  EXPECT_EQ(zoom::ZoomController::ZoomMode::ZOOM_MODE_DISABLED,
+            standalone_zoom_controller->zoom_mode());
+  EXPECT_DOUBLE_EQ(0.0, standalone_zoom_controller->GetZoomLevel());
+
+  standalone_contents->GetController().LoadURL(
+      GURL("chrome://contextual-tasks/internals"), content::Referrer(),
+      ui::PAGE_TRANSITION_AUTO_TOPLEVEL, std::string());
+  EXPECT_TRUE(content::WaitForLoadStop(standalone_contents.get()));
+  standalone_zoom_controller =
+      zoom::ZoomController::FromWebContents(standalone_contents.get());
+  ASSERT_TRUE(standalone_zoom_controller);
+  EXPECT_EQ(zoom::ZoomController::ZoomMode::ZOOM_MODE_DEFAULT,
+            standalone_zoom_controller->zoom_mode());
+}
+#endif  // !BUILDFLAG(IS_ANDROID)

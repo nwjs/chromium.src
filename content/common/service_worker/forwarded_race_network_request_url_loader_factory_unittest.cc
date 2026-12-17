@@ -5,6 +5,7 @@
 #include "content/common/service_worker/forwarded_race_network_request_url_loader_factory.h"
 
 #include "base/functional/callback_helpers.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "content/public/test/browser_task_environment.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -15,7 +16,9 @@
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #include "services/network/public/mojom/url_loader.mojom.h"
+#include "services/network/test/test_url_loader_client.h"
 #include "services/network/test/test_url_loader_factory.h"
+#include "services/network/test/test_utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace content {
@@ -172,5 +175,103 @@ TEST_F(ForwardedRaceNetworkRequestURLLoaderFactoryTest,
   task_environment_.RunUntilIdle();
 
   EXPECT_TRUE(mock_loader.called_follow_redirect());
+}
+
+// Test Case 4: Verify that TakeURLLoader() reclaims the underlying URLLoader
+// remote when not yet fused, and a subsequent CreateLoaderAndStart() falls back
+// to `fallback_factory_`.
+TEST_F(ForwardedRaceNetworkRequestURLLoaderFactoryTest,
+       TakeURLLoaderBeforeCreateLoaderAndStart) {
+  mojo::PendingRemote<network::mojom::URLLoaderClient> client_remote;
+  auto client_receiver = client_remote.InitWithNewPipeAndPassReceiver();
+
+  ServiceWorkerForwardedRaceNetworkRequestURLLoaderFactory factory(
+      std::move(client_receiver), test_url_loader_factory_.GetSafeWeakWrapper(),
+      /*is_main_resource=*/false);
+
+  auto loader_receiver = factory.InitURLLoaderNewPipeAndPassReceiver();
+  MockURLLoader mock_loader(std::move(loader_receiver));
+
+  mojo::Remote<network::mojom::URLLoader> taken_loader(factory.TakeURLLoader());
+  ASSERT_TRUE(taken_loader.is_bound());
+  taken_loader->FollowRedirect(/*headers_update_params=*/{},
+                               /*new_url=*/std::nullopt);
+  taken_loader.FlushForTesting();
+  EXPECT_TRUE(mock_loader.called_follow_redirect());
+
+  // A subsequent CreateLoaderAndStart() (e.g. from waitUntil) delegates to
+  // `fallback_factory_`.
+  mojo::Remote<network::mojom::URLLoaderFactory> factory_remote;
+  factory.Clone(factory_remote.BindNewPipeAndPassReceiver());
+
+  network::ResourceRequest request;
+  request.url = GURL("https://example.com/subresource");
+
+  mojo::Remote<network::mojom::URLLoader> fallback_loader;
+  mojo::PendingRemote<network::mojom::URLLoaderClient> fallback_client;
+  auto fallback_client_receiver =
+      fallback_client.InitWithNewPipeAndPassReceiver();
+
+  factory_remote->CreateLoaderAndStart(
+      fallback_loader.BindNewPipeAndPassReceiver(), 0, 0, request,
+      std::move(fallback_client), net::MutableNetworkTrafficAnnotationTag());
+  factory_remote.FlushForTesting();
+  EXPECT_EQ(1, test_url_loader_factory_.NumPending());
+}
+
+TEST_F(ForwardedRaceNetworkRequestURLLoaderFactoryTest,
+       DisconnectBeforeFuseClosesClientImmediately) {
+  base::test::ScopedFeatureList feature_list(
+      kServiceWorkerRaceNetworkRequestCloseUnconsumedClientPipe);
+  mojo::Remote<network::mojom::URLLoaderClient> client_remote;
+  ServiceWorkerForwardedRaceNetworkRequestURLLoaderFactory factory(
+      client_remote.BindNewPipeAndPassReceiver(),
+      test_url_loader_factory_.GetSafeWeakWrapper(),
+      /*is_main_resource=*/true);
+
+  mojo::Remote<network::mojom::URLLoaderFactory> factory_remote;
+  factory.Clone(factory_remote.BindNewPipeAndPassReceiver());
+
+  // Dropping the factory remote without calling `CreateLoaderAndStart` closes
+  // `client_receiver_` immediately so the browser aborts any unconsumed stream.
+  factory_remote.reset();
+  EXPECT_TRUE(
+      base::test::RunUntil([&]() { return !client_remote.is_connected(); }));
+}
+
+TEST_F(ForwardedRaceNetworkRequestURLLoaderFactoryTest,
+       DisconnectAfterFuseLeavesFusedClientConnected) {
+  base::test::ScopedFeatureList feature_list(
+      kServiceWorkerRaceNetworkRequestCloseUnconsumedClientPipe);
+  mojo::Remote<network::mojom::URLLoaderClient> client_remote;
+  ServiceWorkerForwardedRaceNetworkRequestURLLoaderFactory factory(
+      client_remote.BindNewPipeAndPassReceiver(),
+      test_url_loader_factory_.GetSafeWeakWrapper(),
+      /*is_main_resource=*/true);
+
+  MockURLLoader mock_loader(factory.InitURLLoaderNewPipeAndPassReceiver());
+
+  mojo::Remote<network::mojom::URLLoaderFactory> factory_remote;
+  factory.Clone(factory_remote.BindNewPipeAndPassReceiver());
+
+  network::ResourceRequest request;
+  request.url = GURL("https://example.com/navigation");
+
+  mojo::Remote<network::mojom::URLLoader> loader;
+  network::TestURLLoaderClient fused_client;
+  factory_remote->CreateLoaderAndStart(
+      loader.BindNewPipeAndPassReceiver(), 0, 0, request,
+      fused_client.CreateRemote(), net::MutableNetworkTrafficAnnotationTag());
+  factory_remote.FlushForTesting();
+
+  // Dropping the factory remote after `CreateLoaderAndStart` fused the pipes
+  // must not disturb the fused client channel.
+  factory_remote.reset();
+  client_remote->OnReceiveResponse(network::CreateURLResponseHead(net::HTTP_OK),
+                                   mojo::ScopedDataPipeConsumerHandle(),
+                                   std::nullopt);
+  EXPECT_TRUE(base::test::RunUntil(
+      [&]() { return fused_client.has_received_response(); }));
+  EXPECT_TRUE(client_remote.is_connected());
 }
 }  // namespace content

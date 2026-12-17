@@ -17,6 +17,7 @@
 #include "chrome/browser/ttc/core/states.h"
 #include "components/keyed_service/core/keyed_service.h"
 
+class BrowserWindowInterface;
 class Profile;
 
 namespace actor {
@@ -25,16 +26,21 @@ class EnterprisePolicyChecker;
 
 namespace content {
 class BrowserContext;
+class WebContents;
 }
 
 namespace ttc {
 
 class Conversation;
+class JournalTraceSaver;
+class PointerTracker;
 class SessionController;
 class SessionControllerImpl;
+class SessionJournalImpl;
 class SessionView;
 class SessionViewDelegate;
 class TtcActorUiStateManager;
+class TtcEvalHarness;
 
 // SupportsUserData lets platform-specific bridges (e.g. the Android JNI
 // bridge) attach themselves to the service so they share its lifetime.
@@ -90,17 +96,30 @@ class TtcKeyedService : public KeyedService, public base::SupportsUserData {
       base::PassKey<SessionControllerImpl>,
       SessionViewDelegate& delegate);
 
+  // Prompts the user for a destination file and writes a snapshot of `journal`
+  // to it. Used only for developer debugging.
+  void SaveDebugTrace(base::PassKey<SessionControllerImpl>,
+                      content::WebContents* web_contents,
+                      BrowserWindowInterface* browser,
+                      SessionJournalImpl& journal);
+
   // The active session's controller, or null if there's none.
   SessionController* session_controller();
 
-  // Mutes or unmutes the active session's microphone (see
-  // SessionControllerImpl::SetMicMuted()). Returns whether the state changed:
-  // false if there's no live session, or the microphone already was in that
-  // state.
+  // The active session's pointer tracker, for the eval harness to simulate a
+  // pointer. Null if there's no session or it does not track the pointer.
+  PointerTracker* GetPointerTracker(base::PassKey<TtcEvalHarness>);
+
+  // Mutes or unmutes the active session's microphone. Returns whether the state
+  // changed: false if there's no live session, or the microphone already was in
+  // that state.
   bool SetMicMuted(bool muted);
-  // Whether the active session's microphone is muted. False if there's no live
+  // Whether the user muted the active session's microphone. False if there's no
   // session.
   bool IsMicMuted() const;
+  // The party currently speaking in the active session. kIdle if there's no
+  // session.
+  Speaker GetSpeaker() const;
 
   // The ActorUiStateManagerInterface implementation used by actor tasks created
   // for TTC sessions.
@@ -120,6 +139,7 @@ class TtcKeyedService : public KeyedService, public base::SupportsUserData {
   // Must outlive `session_controller_`, which indirectly holds a reference to
   // it, as do the actor tasks created during a session.
   std::unique_ptr<TtcActorUiStateManager> actor_ui_state_manager_;
+  std::unique_ptr<JournalTraceSaver> journal_trace_saver_;
   std::unique_ptr<SessionControllerImpl> session_controller_;
 
   base::RepeatingCallbackList<void(ServiceState)> state_changed_callbacks_;

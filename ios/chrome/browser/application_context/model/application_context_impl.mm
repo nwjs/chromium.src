@@ -5,6 +5,8 @@
 #import "ios/chrome/browser/application_context/model/application_context_impl.h"
 
 #import <algorithm>
+#import <optional>
+#import <utility>
 #import <vector>
 
 #import "base/base_paths.h"
@@ -15,6 +17,8 @@
 #import "base/files/file_path.h"
 #import "base/functional/bind.h"
 #import "base/functional/callback_helpers.h"
+#import "base/i18n/language_tag.h"
+#import "base/i18n/tag_converters.h"
 #import "base/memory/ptr_util.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/path_service.h"
@@ -22,8 +26,6 @@
 #import "base/task/bind_post_task.h"
 #import "base/task/sequenced_task_runner.h"
 #import "base/task/thread_pool.h"
-#import "base/time/default_clock.h"
-#import "base/time/default_tick_clock.h"
 #import "build/blink_buildflags.h"
 #import "components/activity_reporter/activity_reporter.h"
 #import "components/application_locale_storage/application_locale_storage.h"
@@ -104,7 +106,6 @@
 #import "ui/base/resource/resource_bundle.h"
 
 #if !BUILDFLAG(USE_BLINK)
-#import "base/memory/memory_pressure_listener_registry.h"
 #import "base/memory_coordinator/memory_pressure_source.h"
 #endif
 
@@ -117,15 +118,16 @@ ApplicationContextImpl::ApplicationContextImpl(
       local_state_task_runner_(local_state_task_runner)
 #if !BUILDFLAG(USE_BLINK)
       ,
-      memory_pressure_source_(std::make_unique<base::MemoryPressureSource>()),
-      memory_pressure_listener_registry_(
-          std::make_unique<base::MemoryPressureListenerRegistry>())
+      memory_pressure_source_(std::make_unique<base::MemoryPressureSource>())
 #endif
 {
   DCHECK(!GetApplicationContext());
   SetApplicationContext(this);
 
-  application_locale_storage_->Set(locale);
+  if (std::optional<base::i18n::LanguageTag> locale_tag =
+          base::i18n::GetLanguageTagFromString(locale)) {
+    application_locale_storage_->SetTag(*std::move(locale_tag));
+  }
   application_country_ = country;
 
   update_client::UpdateQueryParams::SetDelegate(
@@ -420,13 +422,8 @@ network_time::NetworkTimeTracker*
 ApplicationContextImpl::GetNetworkTimeTrackerMaybeUninitialized() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!network_time_tracker_) {
-    network_time_tracker_ = std::make_unique<network_time::NetworkTimeTracker>(
-        std::make_unique<base::DefaultClock>(),
-        std::make_unique<base::DefaultTickClock>(),
-        /*pref_service=*/nullptr,
-        /*url_loader_factory=*/nullptr,
-        /*fetch_behavior=*/std::nullopt);
-    CHECK(!network_time_tracker_->is_initialized());
+    network_time_tracker_ =
+        network_time::NetworkTimeTracker::CreateUninitialized();
   }
   return network_time_tracker_.get();
 }

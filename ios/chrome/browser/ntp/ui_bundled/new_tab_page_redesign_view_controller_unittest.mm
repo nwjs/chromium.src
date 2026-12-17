@@ -5,6 +5,7 @@
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_redesign_view_controller.h"
 
 #import "base/apple/foundation_util.h"
+#import "base/strings/string_number_conversions.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/scoped_feature_list.h"
 #import "ios/chrome/browser/content_suggestions/magic_stack/public/magic_stack_constants.h"
@@ -969,4 +970,84 @@ TEST_F(NewTabPageRedesignViewControllerTest, TestUpdateADPBadgeWithErrorFound) {
       IDS_IOS_IDENTITY_DISC_WITH_NAME_AND_EMAIL_OPEN_ACCOUNT_MENU,
       base::SysNSStringToUTF16(name), base::SysNSStringToUTF16(email));
   EXPECT_NSEQ(expected_normal_label, identity_disc.accessibilityLabel);
+}
+
+// Tests that `setIncognitoAllowed:` propagates to the Quick Actions view
+// controller to hide only the incognito button when disallowed.
+TEST_F(NewTabPageRedesignViewControllerTest,
+       TestIncognitoDisallowedHidesQuickActionButton) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      /*enabled_features=*/{kNewTabPageRedesign, kAIMNTPEntrypointTablet},
+      /*disabled_features=*/{kAimButtonRefactor});
+
+  [view_controller_ loadViewIfNeeded];
+  [view_controller_ setAIMAllowed:YES];
+
+  UIButton* aim_button = FindViewById<UIButton>(view_controller_.view,
+                                                kNTPAIMQuickActionIdentifier);
+  UIButton* incognito_button = FindViewById<UIButton>(
+      view_controller_.view, kNTPIncognitoQuickActionIdentifier);
+  ASSERT_NE(nil, aim_button);
+  ASSERT_NE(nil, incognito_button);
+  EXPECT_FALSE(aim_button.hidden);
+  EXPECT_FALSE(incognito_button.hidden);
+
+  [view_controller_ setIncognitoAllowed:NO];
+  EXPECT_FALSE(aim_button.hidden);
+  EXPECT_TRUE(incognito_button.hidden);
+
+  [view_controller_ setIncognitoAllowed:YES];
+  EXPECT_FALSE(aim_button.hidden);
+  EXPECT_FALSE(incognito_button.hidden);
+}
+
+// Tests that calling `setIncognitoAllowed:NO` before `viewDidLoad` forwards to
+// the Quick Actions view controller on load.
+TEST_F(NewTabPageRedesignViewControllerTest,
+       TestIncognitoDisallowedBeforeViewDidLoadHidesQuickActionButton) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      /*enabled_features=*/{kNewTabPageRedesign, kAIMNTPEntrypointTablet},
+      /*disabled_features=*/{kAimButtonRefactor});
+
+  [view_controller_ setIncognitoAllowed:NO];
+  [view_controller_ setAIMAllowed:YES];
+  [view_controller_ loadViewIfNeeded];
+
+  UIButton* aim_button = FindViewById<UIButton>(view_controller_.view,
+                                                kNTPAIMQuickActionIdentifier);
+  UIButton* incognito_button = FindViewById<UIButton>(
+      view_controller_.view, kNTPIncognitoQuickActionIdentifier);
+  ASSERT_NE(nil, aim_button);
+  ASSERT_NE(nil, incognito_button);
+  EXPECT_FALSE(aim_button.hidden);
+  EXPECT_TRUE(incognito_button.hidden);
+}
+
+// Tests that enabling the `kAimAsMvt` arm with incognito disallowed does not
+// create the Quick Actions view controller or crash.
+TEST_F(NewTabPageRedesignViewControllerTest,
+       TestAimAsMvtWithIncognitoDisallowedDoesNotCreateQuickActions) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeaturesAndParameters(
+      {{kNewTabPageRedesign, {}},
+       {kAIMNTPEntrypointTablet, {}},
+       {kAimButtonRefactor,
+        {{kAimButtonRefactorArmParam, base::NumberToString(static_cast<int>(
+                                          AimButtonRefactorArm::kAimAsMvt))}}}},
+      /*disabled_features=*/{});
+
+  [view_controller_ setIncognitoAllowed:NO];
+  [view_controller_ setAIMAllowed:YES];
+  [view_controller_ loadViewIfNeeded];
+
+  EXPECT_EQ(nil, FindViewById<UIButton>(view_controller_.view,
+                                        kNTPAIMQuickActionIdentifier));
+  EXPECT_EQ(nil, FindViewById<UIButton>(view_controller_.view,
+                                        kNTPIncognitoQuickActionIdentifier));
+
+  // Verify dynamic incognito availability changes do not crash either.
+  [view_controller_ setIncognitoAllowed:YES];
+  [view_controller_ setIncognitoAllowed:NO];
 }

@@ -207,7 +207,7 @@ class ClearAllServiceWorkersHelper
     }
     // Make a copy of live versions map because StopWorker() removes the version
     // from it when we were starting up and don't have a process yet.
-    const std::map<int64_t, raw_ptr<ServiceWorkerVersion, CtnExperimental>>
+    const std::map<int64_t, raw_ptr<ServiceWorkerVersion, DanglingUntriaged>>
         live_versions_copy = context->GetLiveVersions();
     for (const auto& version_itr : live_versions_copy) {
       ServiceWorkerVersion* version(version_itr.second);
@@ -236,7 +236,7 @@ class ClearAllServiceWorkersHelper
 };
 
 int GetWarmedUpServiceWorkerCount(
-    const std::map<int64_t, raw_ptr<ServiceWorkerVersion, CtnExperimental>>&
+    const std::map<int64_t, raw_ptr<ServiceWorkerVersion, DanglingUntriaged>>&
         live_versions) {
   return std::ranges::count_if(live_versions, [](const auto& iter) {
     ServiceWorkerVersion& service_worker_version = *iter.second;
@@ -633,6 +633,25 @@ void ServiceWorkerContextCore::UnregisterServiceWorker(
 void ServiceWorkerContextCore::DeleteForStorageKey(const blink::StorageKey& key,
                                                    StatusCallback callback) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+  if (base::FeatureList::IsEnabled(
+          blink::features::kServiceWorkerSyntheticResponse)) {
+    // Synthetic registrations are not stored in `ServiceWorkerDatabase`, so the
+    // unregistrations below cover neither the response headers held by live
+    // synthetic versions nor the persisted ones. Gate persisted deletion on
+    // `persist_headers_across_sessions` so non-persistence profiles do not pay
+    // an extra Mojo IPC and LevelDB write on every `QuotaManager` deletion.
+    // When enabled, the deletion is queued on the storage sequence ahead of
+    // `GetRegistrationsForStorageKey()`, so it finishes before `callback` runs.
+    for (const auto& [version_id, version] : live_versions_) {
+      if (version->key() == key) {
+        version->ResetResponseHeadForSyntheticResponse();
+      }
+    }
+    if (blink::features::
+            kServiceWorkerSyntheticResponsePersistHeadersAcrossSessions.Get()) {
+      registry_.DeleteSyntheticResponseEntries({key});
+    }
+  }
   registry().GetRegistrationsForStorageKey(
       key,
       base::BindOnce(
@@ -1005,8 +1024,9 @@ void ServiceWorkerContextCore::RemoveLiveVersion(int64_t id) {
 std::vector<ServiceWorkerRegistrationInfo>
 ServiceWorkerContextCore::GetAllLiveRegistrationInfo() {
   std::vector<ServiceWorkerRegistrationInfo> infos;
-  for (std::map<int64_t, raw_ptr<ServiceWorkerRegistration, CtnExperimental>>::
-           const_iterator iter = live_registrations_.begin();
+  for (std::map<int64_t, raw_ptr<ServiceWorkerRegistration,
+                                 DanglingUntriaged>>::const_iterator iter =
+           live_registrations_.begin();
        iter != live_registrations_.end(); ++iter) {
     infos.push_back(iter->second->GetInfo());
   }
@@ -1016,9 +1036,8 @@ ServiceWorkerContextCore::GetAllLiveRegistrationInfo() {
 std::vector<ServiceWorkerVersionInfo>
 ServiceWorkerContextCore::GetAllLiveVersionInfo() {
   std::vector<ServiceWorkerVersionInfo> infos;
-  for (std::map<int64_t,
-                raw_ptr<ServiceWorkerVersion, CtnExperimental>>::const_iterator
-           iter = live_versions_.begin();
+  for (std::map<int64_t, raw_ptr<ServiceWorkerVersion, DanglingUntriaged>>::
+           const_iterator iter = live_versions_.begin();
        iter != live_versions_.end(); ++iter) {
     infos.push_back(iter->second->GetInfo());
   }

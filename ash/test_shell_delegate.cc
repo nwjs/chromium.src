@@ -39,10 +39,6 @@ TestShellDelegate::TestShellDelegate() = default;
 
 TestShellDelegate::~TestShellDelegate() = default;
 
-bool TestShellDelegate::CanShowWindowForUser(const aura::Window* window) const {
-  return true;
-}
-
 std::unique_ptr<CaptureModeDelegate>
 TestShellDelegate::CreateCaptureModeDelegate(PrefService* local_state) const {
   return std::make_unique<TestCaptureModeDelegate>();
@@ -186,6 +182,13 @@ bool TestShellDelegate::IsLoggingRedirectDisabled() const {
 
 base::FilePath TestShellDelegate::GetPrimaryUserDownloadsFolder() const {
   return base::FilePath();
+}
+
+base::FilePath TestShellDelegate::CrackFileSystemUrl(
+    const GURL& file_system_url) const {
+  return crack_file_system_url_callback_
+             ? crack_file_system_url_callback_.Run(file_system_url)
+             : base::FilePath();
 }
 
 void TestShellDelegate::OpenFeedbackDialog(

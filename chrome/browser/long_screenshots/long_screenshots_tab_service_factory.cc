@@ -10,13 +10,13 @@
 #include "base/android/scoped_java_ref.h"
 #include "build/build_config.h"
 #include "chrome/browser/long_screenshots/long_screenshots_tab_service.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_key.h"
-#include "chrome/browser/profiles/profile_manager.h"
 #include "components/keyed_service/core/simple_dependency_manager.h"
 #include "components/keyed_service/core/simple_factory_key.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
-#include "chrome/android/chrome_jni_headers/LongScreenshotsTabServiceFactory_jni.h"
+#include "chrome/browser/share/android/jni_headers/LongScreenshotsTabServiceFactory_jni.h"
 
 namespace long_screenshots {
 
@@ -49,13 +49,11 @@ LongScreenshotsTabServiceFactory::~LongScreenshotsTabServiceFactory() = default;
 std::unique_ptr<KeyedService>
 LongScreenshotsTabServiceFactory::BuildServiceInstanceFor(
     SimpleFactoryKey* key) const {
-  // Prevent this working off the record.
-  if (key->IsOffTheRecord())
-    return nullptr;
-
   return std::make_unique<LongScreenshotsTabService>(
-      std::make_unique<paint_preview::PaintPreviewFileMixin>(key->GetPath(),
-                                                             kFeatureDirname),
+      key->IsOffTheRecord()
+          ? nullptr
+          : std::make_unique<paint_preview::PaintPreviewFileMixin>(
+                key->GetPath(), kFeatureDirname),
       nullptr, key->IsOffTheRecord());
 }
 
@@ -65,12 +63,11 @@ SimpleFactoryKey* LongScreenshotsTabServiceFactory::GetKeyToUse(
 }
 
 static base::android::ScopedJavaLocalRef<jobject>
-JNI_LongScreenshotsTabServiceFactory_GetServiceInstanceForCurrentProfile(
-    JNIEnv* env) {
-  ProfileKey* profile_key =
-      ProfileManager::GetLastUsedProfile()->GetProfileKey();
+JNI_LongScreenshotsTabServiceFactory_GetServiceInstanceForProfile(
+    Profile* profile) {
   base::android::ScopedJavaGlobalRef<jobject> java_ref =
-      LongScreenshotsTabServiceFactory::GetServiceInstance(profile_key)
+      LongScreenshotsTabServiceFactory::GetServiceInstance(
+          profile->GetProfileKey())
           ->GetJavaRef();
   return base::android::ScopedJavaLocalRef<jobject>(java_ref);
 }

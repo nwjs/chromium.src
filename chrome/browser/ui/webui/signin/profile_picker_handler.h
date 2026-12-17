@@ -80,6 +80,15 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
       const base::FilePath& profile_path,
       const std::variant<ForceSigninUIError, SigninUIError>& error);
 
+  // Launches the locked-profile flow for `profile_path` immediately if the
+  // main picker view is already initialized, or defers it until
+  // `HandleMainViewInitialize()` runs.
+  void TryLaunchLockedProfileWhenInitialized(
+      const base::FilePath& profile_path);
+
+  // Re-enables picker WebUI buttons when returning to the picker screen.
+  void ResetPickerButtons();
+
   // content::WebUIMessageHandler:
   void RegisterMessages() override;
   void OnJavascriptAllowed() override;
@@ -99,7 +108,7 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
                            CloseBrowserBeforeCreatingNewProfile);
   FRIEND_TEST_ALL_PREFIXES(ProfilePickerCreationFlowBrowserTest, DeleteProfile);
   FRIEND_TEST_ALL_PREFIXES(ProfilePickerCreationFlowBrowserTest,
-                           DeleteProfileFromOwnTab);
+                           DeleteUnloadedProfile);
   FRIEND_TEST_ALL_PREFIXES(ProfilePickerWithGlicParamBrowserTest,
                            GlicLearnMoreClicked);
   FRIEND_TEST_ALL_PREFIXES(
@@ -187,6 +196,7 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
   // Either shows an error dialog with the appropriate information, or attempts
   // to run the signin/reauth flows.
   void TryLaunchLockedProfile(ProfileAttributesEntry& entry);
+  void LaunchLockedProfileByPath(const base::FilePath& profile_path);
   // Callback with the loaded profile to start the reauth flow.
   void OnProfileLoadedForSwitchToReauth(Profile* profile);
 
@@ -222,6 +232,16 @@ class ProfilePickerHandler : public content::WebUIMessageHandler,
   // to freeze the order of profiles on the picker. Newly added profiles, will
   // be added to the end of the list.
   std::unordered_map<base::FilePath, size_t> profiles_order_;
+
+  bool main_view_initialized_ = false;
+  std::optional<base::FilePath> pending_locked_profile_switch_path_;
+
+  // Used to cancel in-flight profile loading and statistics gathering when the
+  // profile deletion confirmation dialog is closed or confirmed. Since the
+  // confirmation dialog is modal and can only be shown for one profile at a
+  // time, a single factory is sufficient for the Profile Picker.
+  base::WeakPtrFactory<ProfilePickerHandler>
+      gather_profile_statistics_weak_factory_{this};
   base::WeakPtrFactory<ProfilePickerHandler> weak_factory_{this};
 };
 

@@ -7,7 +7,6 @@
 #import "base/feature_list.h"
 #import "base/memory/raw_ptr.h"
 #import "base/metrics/histogram_functions.h"
-#import "base/not_fatal_until.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/time/time.h"
 #import "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
@@ -26,7 +25,6 @@
 #import "ios/chrome/browser/autofill/model/autofill_tab_helper.h"
 #import "ios/chrome/browser/autofill/model/bottom_sheet/autofill_bottom_sheet_tab_helper.h"
 #import "ios/chrome/browser/autofill/model/credit_card/credit_card_data.h"
-#import "ios/chrome/browser/autofill/model/features.h"
 #import "ios/chrome/browser/autofill/model/form_input_suggestions_provider.h"
 #import "ios/chrome/browser/autofill/model/form_suggestion_tab_helper.h"
 #import "ios/chrome/browser/autofill/payments/ui/credit_card_suggestion_bottom_sheet_consumer.h"
@@ -47,13 +45,7 @@ namespace {
 
 // Returns true if the payments bottom sheet is stateless.
 bool IsStateless() {
-  return base::FeatureList::IsEnabled(kStatelessFormSuggestionController) &&
-         base::FeatureList::IsEnabled(kAutofillPaymentsSheetStateless);
-}
-
-// Returns true if the payments bottom sheet is stateless.
-bool IsV3() {
-  return base::FeatureList::IsEnabled(kAutofillPaymentsSheetV3Ios);
+  return base::FeatureList::IsEnabled(kAutofillPaymentsSheetStateless);
 }
 
 // Status of the form fill context for the payments bottom sheet.
@@ -243,11 +235,10 @@ enum class FillContextStatus {
 - (void)didSelectCreditCard:(CreditCardData*)creditCardData
                     atIndex:(NSInteger)index {
   // Navigation or WebState change has occurred; the originating frame is
-  // detached or destroyed. Suppress refocusing to prevent improperly focusing
-  // elements or summoning the keyboard on the new page. No metric is logged
-  // as this is not a suggestion provider error.
+  // detached or destroyed. Return early without filling or refocusing to
+  // prevent improperly focusing elements or summoning the keyboard on the new
+  // page. No metric is logged as this is not a suggestion provider error.
   if (_fillContextStatus == FillContextStatus::kInvalidatedByWebStateChange) {
-    [self disableBottomSheetAndRefocus:NO];
     return;
   }
 
@@ -267,14 +258,8 @@ enum class FillContextStatus {
   // Last resort safety exit: On the unlikely event that the provider was
   // set incorrectly (for example if local predictions and server
   // predictions are different), simply exit and open the keyboard.
-  if (IsStateless()) {
-    if (_fillContextStatus != FillContextStatus::kValid) {
-      [self disableBottomSheetAndRefocus:YES];
-      [self logExitReason:kBadProvider];
-      return;
-    }
-  } else if (!IsV3() && crossProvider.type != SuggestionProviderTypeAutofill) {
-    [self disableBottomSheetAndRefocus:YES];
+  if (IsStateless() && _fillContextStatus != FillContextStatus::kValid) {
+    [self refocus];
     [self logExitReason:kBadProvider];
     return;
   }
@@ -287,8 +272,6 @@ enum class FillContextStatus {
 - (void)fillCreditCard:(CreditCardData*)creditCardData
                atIndex:(NSInteger)index
          crossProvider:(id<FormInputSuggestionsProvider>)crossProvider {
-  [self disableBottomSheetAndRefocus:NO];
-
   // Create a form suggestion containing the selected credit card's backend
   // id so that the suggestion provider can properly fill the form.
   FormSuggestion* suggestion = [FormSuggestion
@@ -312,53 +295,38 @@ enum class FillContextStatus {
            base::SysUTF16ToNSString(l10n_util::GetStringUTF16(
                IDS_AUTOFILL_A11Y_ANNOUNCE_FILLED_FORM))];
 
-  // Attach the extra contextual information to the suggestion when using the
-  // Stateless sheet.
-  if (IsStateless() || IsV3()) {
-    AutofillTabHelper* autofillTabHelper = [self autofillTabHelper];
-    // At this point we know that there is a valid active webstate so there must
-    // be an autofill tab helper. Also, the bottom sheet can only be triggered
-    // when this helper exists.
-    CHECK(autofillTabHelper);
+  // Attach the Autofill suggestion provider and form activity params directly
+  // to the suggestion so the controller can route it without relying on cached
+  // provider state.
+  AutofillTabHelper* autofillTabHelper = [self autofillTabHelper];
+  // At this point we know that there is a valid active webstate so there must
+  // be an autofill tab helper. Also, the bottom sheet can only be triggered
+  // when this helper exists.
+  CHECK(autofillTabHelper);
 
-    // Attach
-    id<FormSuggestionProvider> autofillProvider =
-        autofillTabHelper->GetSuggestionProvider();
-    suggestion = [FormSuggestion copy:suggestion
-                         andSetParams:_params
-                             provider:autofillProvider];
-  }
+  id<FormSuggestionProvider> autofillProvider =
+      autofillTabHelper->GetSuggestionProvider();
+  suggestion = [FormSuggestion copy:suggestion
+                       andSetParams:_params
+                           provider:autofillProvider];
   [crossProvider didSelectSuggestion:suggestion
                              atIndex:index
                               params:_params
                           completion:nil];
 }
 
-- (void)disableBottomSheetAndRefocus:(BOOL)shouldRefocus {
+- (void)refocus {
   // Suppress refocusing when the context was invalidated by navigation or
   // WebState change. Callers (such as `viewDidDisappear:`) default to
   // requesting refocus on exit, but if the WebState has navigated to a new
   // document or changed, refocusing would improperly summon the keyboard or
   // focus an element on the new page.
   if (_fillContextStatus == FillContextStatus::kInvalidatedByWebStateChange) {
-    shouldRefocus = NO;
-  }
-
-  bool useV2 = base::FeatureList::IsEnabled(kAutofillPaymentsSheetV2Ios);
-  if (useV2) {
-    // Do not remove the listeners for the bottom sheet (aka disable) in V2
-    // since the listeners were already removed, as soon as the presentation
-    // started. Hence, just refocus if needed.
-    if (shouldRefocus) {
-      [self refocus];
-    }
     return;
   }
 
-  CHECK(!useV2);
-
   if (AutofillBottomSheetTabHelper* tabHelper = [self tabHelper]) {
-    tabHelper->DetachPaymentsListenersForAllFrames(shouldRefocus);
+    tabHelper->RefocusElementIfNeeded(_params.frame_id);
   }
 }
 
@@ -484,18 +452,9 @@ enum class FillContextStatus {
   id<FormInputSuggestionsProvider> provider =
       tabHelper->GetAccessoryViewProvider();
 
-  autofill::FormActivityParams params = _params;
-  if (!base::FeatureList::IsEnabled(
-          kAutofillPaymentsBottomSheetRequiresUserGesture)) {
-    // Setting this to true only when we are retrieving suggestions for the
-    // bottom sheet. We are not using the results from this call, it is just to
-    // set the provider so the bottom sheet can fill the fields later.
-    params.has_user_gesture = true;
-  } else {
-    // This is enforced earlier. Verify the invariant here to avoid getting
-    // unexpected behavior, especially silent fill failures, later on.
-    CHECK(params.has_user_gesture, base::NotFatalUntil::M160);
-  }
+  // This is enforced earlier. Verify the invariant here to avoid getting
+  // unexpected behavior, especially silent fill failures, later on.
+  CHECK(_params.has_user_gesture);
 
   FormSuggestionsReadyCompletion completion = nil;
   if (IsStateless()) {
@@ -509,7 +468,7 @@ enum class FillContextStatus {
     };
   }
 
-  [provider retrieveSuggestionsForForm:params
+  [provider retrieveSuggestionsForForm:_params
                               webState:activeWebState
               accessoryViewUpdateBlock:completion];
 }
@@ -566,14 +525,6 @@ enum class FillContextStatus {
   return activeWebState
              ? AutofillBottomSheetTabHelper::FromWebState(activeWebState)
              : nullptr;
-}
-
-// Refocuses the field that was blurred to show the payments suggestion
-// bottom sheet, if deemded needed.
-- (void)refocus {
-  if (AutofillBottomSheetTabHelper* tabHelper = [self tabHelper]) {
-    tabHelper->RefocusElementIfNeeded(_params.frame_id);
-  }
 }
 
 // Returns the currently active WebState. Returns nullptr if there is none.

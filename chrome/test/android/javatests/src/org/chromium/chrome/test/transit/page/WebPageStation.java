@@ -15,6 +15,7 @@ import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider
 import org.chromium.chrome.browser.omnibox.UrlBar;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.content_public.browser.test.transit.WebContentsElementProvider;
 import org.chromium.content_public.browser.test.util.JavaScriptUtils;
 import org.chromium.content_public.browser.test.util.TouchCommon;
 
@@ -23,7 +24,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
 /** The screen that shows a loaded webpage with the omnibox and the toolbar. */
-public class WebPageStation extends CtaPageStation {
+public class WebPageStation extends CtaPageStation implements WebContentsElementProvider {
     public Element<WebContents> webContentsElement;
     public ViewElement<UrlBar> urlBarElement;
 
@@ -44,12 +45,25 @@ public class WebPageStation extends CtaPageStation {
     }
 
     @Override
+    public Element<WebContents> getWebContentsElement() {
+        return webContentsElement;
+    }
+
+    @Override
     protected TripBuilder clickUrlBarOrSearchBarTo() {
         return urlBarElement.clickTo();
     }
 
     public static Builder<WebPageStation> newBuilder() {
         return new Builder<>(WebPageStation::new);
+    }
+
+    /**
+     * Builder for a web page at |url|. Matched as a substring, so a path is enough, e.g. when the
+     * test server port may vary.
+     */
+    public static Builder<WebPageStation> at(String url) {
+        return newBuilder().withExpectedUrlSubstring(url);
     }
 
     /** Condition to check the page url does not match any of the prohibited urls. */
@@ -87,13 +101,19 @@ public class WebPageStation extends CtaPageStation {
     /** Opens the web page app menu by pressing the toolbar "..." button */
     public RegularWebPageAppMenuFacility openRegularTabAppMenu() {
         assert !mIsIncognito;
-        return menuButtonElement.clickTo().enterFacility(new RegularWebPageAppMenuFacility());
+        return getToolbar()
+                .menuButtonElement
+                .clickTo()
+                .enterFacility(new RegularWebPageAppMenuFacility());
     }
 
     /** Opens the web page app menu by pressing the toolbar "..." button */
     public IncognitoWebPageAppMenuFacility openIncognitoTabAppMenu() {
         assert mIsIncognito;
-        return menuButtonElement.clickTo().enterFacility(new IncognitoWebPageAppMenuFacility());
+        return getToolbar()
+                .menuButtonElement
+                .clickTo()
+                .enterFacility(new IncognitoWebPageAppMenuFacility());
     }
 
     /** Scrolls down the page using a drag gesture to dismiss browser controls. */
@@ -189,7 +209,7 @@ public class WebPageStation extends CtaPageStation {
 
         public ScrollToBottomCondition(Supplier<WebContents> webContentsSupplier) {
             super(/* isRunOnUiThread= */ false);
-            mWebContentsSupplier = webContentsSupplier;
+            mWebContentsSupplier = dependOnSupplier(webContentsSupplier, "WebContents");
         }
 
         @Override
@@ -224,16 +244,16 @@ public class WebPageStation extends CtaPageStation {
 
         public ScrollToTopCondition(Supplier<WebContents> webContentsSupplier) {
             super(/* isRunOnUiThread= */ false);
-            mWebContentsSupplier = webContentsSupplier;
+            mWebContentsSupplier = dependOnSupplier(webContentsSupplier, "WebContents");
         }
 
         @Override
         protected ConditionStatus checkWithSuppliers() throws Exception {
             String code = "window.visualViewport.pageTop";
-            int currentPageTop;
+            double currentPageTop;
             try {
                 currentPageTop =
-                        Integer.parseInt(
+                        Double.parseDouble(
                                 JavaScriptUtils.executeJavaScriptAndWaitForResult(
                                         mWebContentsSupplier.get(), code));
             } catch (TimeoutException e) {
@@ -244,7 +264,7 @@ public class WebPageStation extends CtaPageStation {
                 return fulfilled();
             }
             return notFulfilled(
-                    "Not scrolled to the top yet. Current page top: %d", currentPageTop);
+                    "Not scrolled to the top yet. Current page top: %.2f", currentPageTop);
         }
 
         @Override

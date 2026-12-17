@@ -13,6 +13,8 @@ source_set("bottom_sheet") {
     "autofill_bottom_sheet_observer_bridge.mm",
     "autofill_bottom_sheet_tab_helper.h",
     "autofill_bottom_sheet_tab_helper.mm",
+    "autofill_pending_prompt_manager.h",
+    "autofill_pending_prompt_manager.mm",
   ]
   deps = [
     ":bottom_sheet_ts",
@@ -25,7 +27,6 @@ source_set("bottom_sheet") {
     "//components/autofill/ios/common",
     "//components/autofill/ios/common:autofill_optimization_features",
     "//components/autofill/ios/form_util",
-    "//components/password_manager/core/browser/features:password_features",
     "//components/password_manager/core/common:features",
     "//components/password_manager/ios",
     "//components/personal_context/first_run",
@@ -39,6 +40,7 @@ source_set("bottom_sheet") {
     "//ios/web/public",
     "//ios/web/public:web_state_observer",
     "//ios/web/public/js_messaging",
+    "//ui/base",
   ]
 }
 
@@ -47,6 +49,7 @@ source_set("unit_tests") {
   sources = [
     "autofill_bottom_sheet_observer_bridge_unittest.mm",
     "autofill_bottom_sheet_tab_helper_unittest.mm",
+    "autofill_pending_prompt_manager_unittest.mm",
   ]
   deps = [
     ":bottom_sheet",
@@ -59,7 +62,6 @@ source_set("unit_tests") {
     "//components/autofill/ios/common",
     "//components/autofill/ios/form_util",
     "//components/infobars/core",
-    "//components/password_manager/core/browser/features:password_features",
     "//components/personal_context/first_run:test_support",
     "//ios/chrome/browser/autofill/model",
     "//ios/chrome/browser/autofill/model:features",
@@ -79,6 +81,7 @@ source_set("unit_tests") {
     "//ios/web/public/test/fakes",
     "//testing/gtest",
     "//third_party/ocmock",
+    "//ui/base",
   ]
 }
 
@@ -102,6 +105,7 @@ source_set("save_card_bottom_sheet_model") {
   deps = [
     "//base",
     "//components/autofill/core/browser",
+    "//components/autofill/ios/browser",
   ]
 }
 

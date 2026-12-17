@@ -95,7 +95,8 @@ public class TabImplTest {
                                     .createFrozenTab(
                                             state,
                                             tab.getId(),
-                                            /* index= */ TabModel.INVALID_TAB_INDEX);
+                                            /* index= */ TabModel.INVALID_TAB_INDEX,
+                                            TabLaunchType.FROM_RESTORE);
                 });
     }
 
@@ -122,7 +123,10 @@ public class TabImplTest {
                                     .getActivity()
                                     .getCurrentTabCreator()
                                     .createFrozenTab(
-                                            state, foregroundTab.getId() + 100, /* index= */ 1);
+                                            state,
+                                            foregroundTab.getId() + 100,
+                                            /* index= */ 1,
+                                            TabLaunchType.FROM_RESTORE);
                 });
     }
 
@@ -687,5 +691,54 @@ public class TabImplTest {
                     assertFalse(tab.isFrozen());
                     tab.destroy();
                 });
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"Tab"})
+    public void testDetachedSpareTab_placeholderWindowDestroyedOnAttach() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    TabDelegateFactory delegateFactory =
+                            ((TabImpl) mActivityTestRule.getActivityTab()).getDelegateFactory();
+                    Tab tab = createDetachedSpareTab(delegateFactory);
+                    WindowAndroid placeholder = tab.getWindowAndroid();
+                    assertNotNull(placeholder);
+
+                    // Detaching, as reparenting does, keeps the placeholder.
+                    tab.updateAttachment(null, null);
+                    assertFalse(placeholder.isDestroyed());
+
+                    tab.updateAttachment(
+                            mActivityTestRule.getActivity().getWindowAndroid(), delegateFactory);
+                    assertTrue(placeholder.isDestroyed());
+                    tab.destroy();
+                });
+    }
+
+    @Test
+    @SmallTest
+    @Feature({"Tab"})
+    public void testDetachedSpareTab_placeholderWindowDestroyedWithTab() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    Tab tab =
+                            createDetachedSpareTab(
+                                    ((TabImpl) mActivityTestRule.getActivityTab())
+                                            .getDelegateFactory());
+                    WindowAndroid placeholder = tab.getWindowAndroid();
+                    assertNotNull(placeholder);
+
+                    tab.destroy();
+                    assertTrue(placeholder.isDestroyed());
+                });
+    }
+
+    private Tab createDetachedSpareTab(TabDelegateFactory delegateFactory) {
+        return TabBuilder.createDetachedSpareTab(
+                mActivityTestRule.getActivity(),
+                delegateFactory,
+                mActivityTestRule.getActivityTab().getProfile(),
+                /* webContents= */ null);
     }
 }

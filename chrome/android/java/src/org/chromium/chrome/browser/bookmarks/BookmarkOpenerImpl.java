@@ -4,8 +4,6 @@
 
 package org.chromium.chrome.browser.bookmarks;
 
-import static org.chromium.build.NullUtil.assumeNonNull;
-
 import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Context;
@@ -28,12 +26,12 @@ import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.document.ChromeLauncherActivity;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.components.bookmarks.BookmarkId;
 import org.chromium.components.bookmarks.BookmarkItem;
 import org.chromium.components.bookmarks.BookmarkType;
-import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.ui.base.PageTransition;
 
@@ -44,27 +42,30 @@ import java.util.function.Supplier;
 /** Opens bookmarks via intents, or executes {@code javascript:} bookmarklets on the current tab. */
 @NullMarked
 public class BookmarkOpenerImpl implements BookmarkOpener {
-    private final Supplier<@Nullable BookmarkModel> mBookmarkModelSupplier;
+    private final Supplier<@Nullable Profile> mProfileSupplier;
     private final Context mContext;
     private final @Nullable ComponentName mComponentName;
     private final @Nullable MultiInstanceManager mMultiInstanceManager;
     private final @Nullable Supplier<@Nullable Tab> mCurrentTabSupplier;
 
     /**
-     * @param bookmarkModelSupplier Supplies the bookmark model, used to query for bookmark urls and
-     *     type.
+     * Constructs a {@link BookmarkOpenerImpl}. Off-the-record profiles from {@code profileSupplier}
+     * are normalized via {@link Profile#getOriginalProfile()}.
+     *
+     * @param profileSupplier Supplies the active regular or off-the-record {@link Profile}.
      * @param context The android activity context, used to build the intent to open bookmarks.
-     * @param componentName The name of the parent component, can be null on tablets.
+     * @param componentName The name of the parent component, or null if unknown (e.g. when launched
+     *     without a parent activity).
      * @param multiInstanceManager The multi instance manager.
      * @param currentTabSupplier Supplies the active tab for bookmarklet execution, if available.
      */
     public BookmarkOpenerImpl(
-            Supplier<@Nullable BookmarkModel> bookmarkModelSupplier,
+            Supplier<@Nullable Profile> profileSupplier,
             Context context,
             @Nullable ComponentName componentName,
             @Nullable MultiInstanceManager multiInstanceManager,
             @Nullable Supplier<@Nullable Tab> currentTabSupplier) {
-        mBookmarkModelSupplier = bookmarkModelSupplier;
+        mProfileSupplier = profileSupplier;
         mContext = context;
         mComponentName = componentName;
         mMultiInstanceManager = multiInstanceManager;
@@ -74,9 +75,9 @@ public class BookmarkOpenerImpl implements BookmarkOpener {
     @Override
     public boolean openBookmarkInCurrentTab(BookmarkId id, boolean incognito) {
         if (id == null) return false;
-        BookmarkItem item = assumeNonNull(mBookmarkModelSupplier.get()).getBookmarkById(id);
+        BookmarkItem item = getBookmarkModel().getBookmarkById(id);
         if (item == null || item.isFolder()) return false;
-        if (isJavascriptBookmark(item)) {
+        if (BookmarkUtils.isJavascriptBookmark(item)) {
             return openJavascriptBookmarkInCurrentTab(item, incognito);
         }
         maybeMarkReadingListItemAsRead(item);
@@ -102,10 +103,6 @@ public class BookmarkOpenerImpl implements BookmarkOpener {
         currentTab.loadUrl(
                 new LoadUrlParams(item.getUrl().getSpec(), PageTransition.AUTO_BOOKMARK));
         return true;
-    }
-
-    private static boolean isJavascriptBookmark(BookmarkItem item) {
-        return UrlConstants.JAVASCRIPT_SCHEME.equals(item.getUrl().getScheme());
     }
 
     @Override
@@ -178,12 +175,12 @@ public class BookmarkOpenerImpl implements BookmarkOpener {
             List<BookmarkId> bookmarkIds, boolean incognito) {
         if (bookmarkIds.isEmpty()) return null;
 
-        BookmarkModel bookmarkModel = assumeNonNull(mBookmarkModelSupplier.get());
+        BookmarkModel bookmarkModel = getBookmarkModel();
         List<BookmarkItem> bookmarksToOpen = new ArrayList<>();
         for (BookmarkId id : bookmarkIds) {
             BookmarkItem item = bookmarkModel.getBookmarkById(id);
             // Bookmarklets require an active page context and cannot open in new tabs or windows.
-            if (item == null || item.isFolder() || isJavascriptBookmark(item)) {
+            if (!BookmarkUtils.canOpenBookmarkInNewTab(item)) {
                 continue;
             }
             maybeMarkReadingListItemAsRead(item);
@@ -261,7 +258,7 @@ public class BookmarkOpenerImpl implements BookmarkOpener {
 
     @VisibleForTesting
     List<BookmarkId> extractBookmarkChildrenFromFolder(BookmarkId folderId) {
-        BookmarkModel bookmarkModel = assumeNonNull(mBookmarkModelSupplier.get());
+        BookmarkModel bookmarkModel = getBookmarkModel();
         List<BookmarkId> children = bookmarkModel.getChildIds(folderId);
         List<BookmarkId> bookmarksToOpen = new ArrayList<>();
         for (BookmarkId childId : children) {
@@ -285,9 +282,9 @@ public class BookmarkOpenerImpl implements BookmarkOpener {
         if (mComponentName != null) {
             ActivityUtils.setNonAliasedComponentForMainBrowsingActivity(intent, mComponentName);
         } else {
-            // If the bookmark manager is shown in a tab on a phone (rather than in a separate
-            // activity) the component name may be null. Send the intent through
-            // ChromeLauncherActivity instead to avoid crashing. See crbug.com/40470797.
+            // If no parent component name is available (e.g. BookmarkActivity launched without a
+            // parent activity), send the intent through ChromeLauncherActivity instead to avoid
+            // crashing. See crbug.com/40470797.
             intent.setClass(mContext.getApplicationContext(), ChromeLauncherActivity.class);
         }
 
@@ -312,9 +309,18 @@ public class BookmarkOpenerImpl implements BookmarkOpener {
 
     private void maybeMarkReadingListItemAsRead(BookmarkItem item) {
         if (item.getId().getType() == BookmarkType.READING_LIST) {
-            assumeNonNull(mBookmarkModelSupplier.get())
-                    .setReadStatusForReadingList(item.getId(), true);
+            getBookmarkModel().setReadStatusForReadingList(item.getId(), /* read= */ true);
         }
+    }
+
+    private BookmarkModel getBookmarkModel() {
+        return BookmarkModel.getForProfile(getOriginalProfile());
+    }
+
+    private Profile getOriginalProfile() {
+        Profile profile = mProfileSupplier.get();
+        assert profile != null;
+        return profile.getOriginalProfile();
     }
 
     // Metrics

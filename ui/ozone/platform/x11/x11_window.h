@@ -7,6 +7,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,7 @@
 #include "ui/gfx/x/event.h"
 #include "ui/gfx/x/sync.h"
 #include "ui/gfx/x/xfixes.h"
+#include "ui/gfx/x/xinput.h"
 #include "ui/gfx/x/xproto.h"
 #include "ui/platform_window/extensions/workspace_extension.h"
 #include "ui/platform_window/extensions/x11_extension.h"
@@ -48,6 +50,7 @@ namespace ui {
 class PlatformWindowDelegate;
 class X11ExtensionDelegate;
 class X11MoveLoop;
+class X11WmMoveLoop;
 class WorkspaceExtensionDelegate;
 
 // PlatformWindow implementation for X11.
@@ -76,6 +79,11 @@ class X11Window : public PlatformWindow,
 
   // X11WindowManager calls this.
   void OnXWindowLostCapture();
+  void OnLostFocusToOtherWindow();
+
+  // X11WindowManager posts a task to call this on every window when capture
+  // is released.
+  void OnCaptureReleased();
 
   void OnCursorUpdate();
 
@@ -84,6 +92,7 @@ class X11Window : public PlatformWindow,
   void SetTransientWindow(x11::Window window);
 
   bool has_pointer() const { return has_pointer_; }
+  bool IsActive() const;
 
   // Returns true if the window has been requested to map but the server has
   // not yet responded with a MapNotify (or UnmapNotify).  During this period
@@ -171,6 +180,7 @@ class X11Window : public PlatformWindow,
   bool CanResetOverrideRedirect() const override;
   void SetX11ExtensionDelegate(X11ExtensionDelegate* delegate) override;
   bool IsWmSyncActiveForTest() override;
+  void OnFrameTypeChanged() override;
 
   // x11::EventObserver:
   void OnEvent(const x11::Event& event) override;
@@ -180,7 +190,7 @@ class X11Window : public PlatformWindow,
     return platform_window_delegate_;
   }
 
-  void OnXWindowStateChanged();
+  void OnXWindowStateChanged(bool was_fullscreen);
   void OnXWindowDamageEvent(const gfx::Rect& damage_rect);
   void OnXWindowCloseRequested();
   void OnXWindowIsActiveChanged(bool active);
@@ -201,6 +211,9 @@ class X11Window : public PlatformWindow,
   FRIEND_TEST_ALL_PREFIXES(X11WindowTest, WindowManagerTogglesFullscreen);
 
   void UpdateDecorationInsets();
+
+  // Sets the win_gravity in WM_NORMAL_HINTS and updates `static_gravity_`.
+  void SetWinGravity(uint32_t gravity);
 
   // PlatformEventDispatcher:
   bool CanDispatchEvent(const PlatformEvent& event) override;
@@ -271,8 +284,9 @@ class X11Window : public PlatformWindow,
   void Map(bool inactive = false);
   void SetWMStateFullscreen(bool fullscreen);
   void SetWMStateMaximize(bool maximize);
-  bool IsActive() const;
   bool IsTargetedBy(const x11::Event& xev) const;
+  // Returns the XI2 touch event being dispatched, if any.
+  const x11::Input::DeviceEvent* GetDispatchingTouchEvent() const;
   void HandleEvent(const x11::Event& xev);
 
   bool IsMinimized() const;
@@ -281,6 +295,9 @@ class X11Window : public PlatformWindow,
 
   void SetFlashFrameHint(bool flash_frame);
   void UpdateMinAndMaxSize();
+  // Sets _MOTIF_WM_HINTS from |use_native_frame_| and the delegate's
+  // CanMaximize().
+  void UpdateMotifWmHints();
   void DispatchResize(bool origin_changed);
   void CancelResize();
 
@@ -391,6 +408,9 @@ class X11Window : public PlatformWindow,
 
   std::unique_ptr<X11DesktopWindowMoveClient> x11_window_move_client_;
 
+  // Set while the window manager moves the window during a move loop.
+  std::unique_ptr<X11WmMoveLoop> wm_move_loop_;
+
   // Whether the drop handler has notified that the drag has entered.
   bool notified_enter_ = false;
   // Keeps the last negotiated operations returned by the drop handler.
@@ -424,6 +444,10 @@ class X11Window : public PlatformWindow,
 
   // Is this window able to receive focus?
   bool activatable_ = true;
+
+  // Does this window receive pointer input? If not, its input shape is empty
+  // so that events go to the window underneath it.
+  bool accept_events_ = true;
 
   // Was this window initialized with the override_redirect window attribute?
   bool override_redirect_ = false;
@@ -481,14 +505,25 @@ class X11Window : public PlatformWindow,
   // Is the pointer in |xwindow_| or one of its children?
   bool has_pointer_ = false;
 
+  // Like |has_pointer_|, but ignores crossing events caused by pointer grabs
+  // (NotifyGrab), which do not move the pointer and so do not change which
+  // window the PointerRoot sends keyboard input to.
+  bool has_pointer_for_focus_ = false;
+
   // Is |xwindow_| or one of its children focused?
   bool has_window_focus_ = false;
 
-  // (An ancestor window or the PointerRoot is focused) && |has_pointer_|.
+  // (An ancestor window or the PointerRoot is focused) &&
+  // |has_pointer_for_focus_|.
   // |has_pointer_focus_| == true is the odd case where we will receive keyboard
   // input when |has_window_focus_| == false.  |has_window_focus_| and
   // |has_pointer_focus_| are mutually exclusive.
   bool has_pointer_focus_ = false;
+
+  // True if a crossing event arrived while Chrome had capture, so
+  // |has_pointer_focus_| must be updated from |has_pointer_for_focus_| once
+  // capture is released.
+  bool pointer_focus_deferred_ = false;
 
   // X11 does not support defocusing windows; you can only focus a different
   // window.  If we would like to be defocused, we just ignore keyboard input we
@@ -528,8 +563,19 @@ class X11Window : public PlatformWindow,
   // True if the window has title-bar / borders provided by the window manager.
   bool use_native_frame_ = false;
 
+  // The CanMaximize() value last sent to the window manager in
+  // _MOTIF_WM_HINTS.
+  bool can_maximize_ = false;
+
   // The size of the window manager provided borders (if any).
   gfx::Insets native_window_frame_borders_in_pixels_;
+
+  // True if WM_NORMAL_HINTS has StaticGravity.
+  bool static_gravity_ = false;
+
+  // The client-side decoration insets last set in _GTK_FRAME_EXTENTS, or
+  // nullopt if they have not been set yet (before the window is mapped).
+  std::optional<gfx::Insets> decoration_insets_in_pixels_;
 
   // Used for synchronizing between `xwindow_` and the WM during resizing.
   x11::Sync::Counter update_counter_{};

@@ -16,6 +16,7 @@
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/controls/hover_button.h"
 #include "chrome/browser/ui/views/webid/account_selection_view_base.h"
 #include "chrome/browser/ui/views/webid/account_selection_view_test_base.h"
@@ -311,8 +312,7 @@ class AccountSelectionBubbleViewTest : public ChromeViewsTestBase,
     EXPECT_EQ(box_layout_manager->GetOrientation(),
               views::BoxLayout::Orientation::kVertical);
 
-    std::vector<raw_ptr<views::View, VectorExperimental>> children =
-        container->children();
+    views::View::Views children = container->children();
     ASSERT_EQ(children.size(), 2u);
 
     EXPECT_TRUE(IsViewClass<views::Separator>(children[0]));
@@ -353,8 +353,7 @@ class AccountSelectionBubbleViewTest : public ChromeViewsTestBase,
       bool expected_icon_visibility,
       bool has_display_identifier,
       const std::u16string& expected_subtitle = u"") {
-    std::vector<raw_ptr<views::View, VectorExperimental>> children =
-        dialog()->children();
+    views::View::Views children = dialog()->children();
     ASSERT_EQ(children.size(), 3u);
     PerformHeaderChecks(children[0], expected_title, expected_icon_visibility,
                         expected_subtitle);
@@ -379,8 +378,7 @@ class AccountSelectionBubbleViewTest : public ChromeViewsTestBase,
                         /*expect_privacy_policy=*/true);
   }
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> GetContents(
-      views::View* container) {
+  views::View::Views GetContents(views::View* container) {
     return static_cast<views::ScrollView*>(container->children()[1])
         ->contents()
         ->children();
@@ -404,8 +402,7 @@ class AccountSelectionBubbleViewTest : public ChromeViewsTestBase,
     const std::vector<std::string> kAccountSuffixes = {"0", "1", "2"};
     CreateAndShowMultiAccountPicker(kAccountSuffixes);
 
-    std::vector<raw_ptr<views::View, VectorExperimental>> children =
-        dialog()->children();
+    views::View::Views children = dialog()->children();
     // The separator is in the multiple accounts container.
     ASSERT_EQ(children.size(), 2u);
     PerformHeaderChecks(children[0], expected_title, expected_icon_visibility);
@@ -413,8 +410,7 @@ class AccountSelectionBubbleViewTest : public ChromeViewsTestBase,
     PerformMultiAccountChecks(children[1], /*expected_account_rows=*/3,
                               /*expected_login_rows=*/0);
 
-    std::vector<raw_ptr<views::View, VectorExperimental>> contents =
-        GetContents(children[1]);
+    views::View::Views contents = GetContents(children[1]);
     size_t accounts_index = 0;
 
     // Check the text shown.
@@ -427,16 +423,15 @@ class AccountSelectionBubbleViewTest : public ChromeViewsTestBase,
     CreateAccountSelectionBubble();
     dialog_->ShowFailureDialog(kIdpETLDPlusOne, idp_data_->idp_metadata);
 
-    const std::vector<raw_ptr<views::View, VectorExperimental>> children =
-        dialog()->children();
+    const views::View::Views children = dialog()->children();
     ASSERT_EQ(children.size(), 3u);
 
     PerformHeaderChecks(children[0], expected_title, expected_icon_visibility);
     EXPECT_TRUE(IsViewClass<views::Separator>(children[1]));
 
     const views::View* failure_dialog = children[2];
-    const std::vector<raw_ptr<views::View, VectorExperimental>>
-        failure_dialog_children = failure_dialog->children();
+    const views::View::Views failure_dialog_children =
+        failure_dialog->children();
     ASSERT_EQ(failure_dialog_children.size(), 2u);
 
     // Check the body shown.
@@ -469,16 +464,14 @@ class AccountSelectionBubbleViewTest : public ChromeViewsTestBase,
         kIdpETLDPlusOne, idp_data_->idp_metadata,
         content::IdentityCredentialTokenError(error_code, error_url));
 
-    const std::vector<raw_ptr<views::View, VectorExperimental>> children =
-        dialog()->children();
+    const views::View::Views children = dialog()->children();
     ASSERT_EQ(children.size(), 4u);
 
     PerformHeaderChecks(children[0], expected_title, expected_icon_visibility);
     EXPECT_TRUE(IsViewClass<views::Separator>(children[1]));
 
     const views::View* error_dialog = children[2];
-    const std::vector<raw_ptr<views::View, VectorExperimental>>
-        error_dialog_children = error_dialog->children();
+    const views::View::Views error_dialog_children = error_dialog->children();
     ASSERT_EQ(error_dialog_children.size(), 2u);
 
     // Check the summary shown.
@@ -494,8 +487,7 @@ class AccountSelectionBubbleViewTest : public ChromeViewsTestBase,
     EXPECT_EQ(description->GetText(), expected_description);
 
     // Check the buttons shown.
-    const std::vector<raw_ptr<views::View, VectorExperimental>> button_row =
-        children[3]->children();
+    const views::View::Views button_row = children[3]->children();
 
     if (error_url.is_empty()) {
       ASSERT_EQ(button_row.size(), 1u);
@@ -615,12 +607,29 @@ TEST_F(AccountSelectionBubbleViewTest, SingleAccount) {
                     /*has_display_identifier=*/true);
 }
 
+// Tests that with `kFedCmIdpLinks`, the single account bubble for a new account
+// doesn't show disclosure text, since permission is requested through the modal
+// dialog instead.
+TEST_F(AccountSelectionBubbleViewTest, SingleAccountSignUpWithIdpLinks) {
+  base::test::ScopedFeatureList feature_list(features::kFedCmIdpLinks);
+  CreateAndShowSingleAccountPicker(/*has_display_identifier=*/true,
+                                   LoginState::kSignUp);
+
+  views::View::Views children = dialog()->children();
+  ASSERT_EQ(children.size(), 3u);
+  views::View* single_account_chooser = children[2];
+  // Order: Account row, "Continue as" button.
+  ASSERT_EQ(single_account_chooser->children().size(), 2u);
+  views::View* account_row = single_account_chooser->children()[0];
+  CheckNonHoverableAccountRow(account_row, kAccountSuffix,
+                              /*has_display_identifier=*/true);
+}
+
 TEST_F(AccountSelectionBubbleViewTest, SingleAccountNoTermsOfService) {
   idp_data_->client_metadata.terms_of_service_url = GURL("");
   CreateAndShowSingleAccountPicker(true);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 3u);
   PerformHeaderChecks(children[0], kTitleSignIn,
                       /*expected_icon_visibility=*/true);
@@ -649,8 +658,7 @@ TEST_F(AccountSelectionBubbleViewTest, SingleAccountOnlyTwoDisclosureFields) {
   idp_data_->client_metadata.terms_of_service_url = GURL();
   CreateAndShowSingleAccountPicker(true);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 3u);
   PerformHeaderChecks(children[0], kTitleSignIn,
                       /*expected_icon_visibility=*/true);
@@ -686,8 +694,7 @@ TEST_F(AccountSelectionBubbleViewTest, UseDifferentAccountNotSupported) {
   const std::vector<std::string> kAccountSuffixes = {"0", "1"};
   CreateAndShowMultiAccountPicker(kAccountSuffixes, true);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 2u);
   PerformHeaderChecks(children[0], kTitleSignIn,
                       /*expected_icon_visibility=*/true);
@@ -699,16 +706,14 @@ TEST_F(AccountSelectionBubbleViewTest, UseDifferentAccountNotSupported) {
 TEST_F(AccountSelectionBubbleViewTest, ReturningAccount) {
   CreateAndShowSingleAccountPicker(true, LoginState::kSignIn);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 3u);
   PerformHeaderChecks(children[0], kTitleSignIn,
                       /*expected_icon_visibility=*/true);
   EXPECT_TRUE(IsViewClass<views::Separator>(children[1]));
 
   views::View* single_account_chooser = children[2];
-  std::vector<raw_ptr<views::View, VectorExperimental>> chooser_children =
-      single_account_chooser->children();
+  views::View::Views chooser_children = single_account_chooser->children();
   ASSERT_EQ(chooser_children.size(), 2u);
   views::View* single_account_row = chooser_children[0];
 
@@ -727,16 +732,14 @@ TEST_F(AccountSelectionBubbleViewTest, NewAccountWithoutRequestPermission) {
   idp_data_->disclosure_fields = {};
   CreateAndShowSingleAccountPicker(true);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 3u);
   PerformHeaderChecks(children[0], kTitleSignIn,
                       /*expected_icon_visibility=*/true);
   EXPECT_TRUE(IsViewClass<views::Separator>(children[1]));
 
   views::View* single_account_chooser = children[2];
-  std::vector<raw_ptr<views::View, VectorExperimental>> chooser_children =
-      single_account_chooser->children();
+  views::View::Views chooser_children = single_account_chooser->children();
   ASSERT_EQ(chooser_children.size(), 2u);
   views::View* single_account_row = chooser_children[0];
 
@@ -769,13 +772,11 @@ TEST_F(AccountSelectionBubbleViewTest,
   dialog()->ShowSingleAccountConfirmDialog(account,
                                            /*show_back_button=*/false);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 3u);
 
   views::View* single_account_chooser = children[2];
-  std::vector<raw_ptr<views::View, VectorExperimental>> chooser_children =
-      single_account_chooser->children();
+  views::View::Views chooser_children = single_account_chooser->children();
   ASSERT_EQ(chooser_children.size(), 2u);
 
   views::MdTextButton* button =
@@ -805,13 +806,11 @@ TEST_F(AccountSelectionBubbleViewTest,
   dialog()->ShowSingleAccountConfirmDialog(account,
                                            /*show_back_button=*/false);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 3u);
 
   views::View* single_account_chooser = children[2];
-  std::vector<raw_ptr<views::View, VectorExperimental>> chooser_children =
-      single_account_chooser->children();
+  views::View::Views chooser_children = single_account_chooser->children();
   ASSERT_EQ(chooser_children.size(), 2u);
 
   views::MdTextButton* button =
@@ -829,8 +828,7 @@ TEST_F(AccountSelectionBubbleViewTest, Verifying) {
   dialog_->ShowVerifyingSheet(
       account, l10n_util::GetStringUTF16(IDS_VERIFY_SHEET_TITLE));
 
-  const std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  const views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 3u);
   PerformHeaderChecks(children[0], kTitleSigningIn,
                       /*expected_icon_visibility=*/true);
@@ -850,8 +848,7 @@ TEST_F(AccountSelectionBubbleViewTest, VerifyingForAutoReauthn) {
       l10n_util::GetStringUTF16(IDS_VERIFY_SHEET_TITLE_AUTO_REAUTHN);
   dialog_->ShowVerifyingSheet(account, title);
 
-  const std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  const views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 3u);
   PerformHeaderChecks(children[0], kTitleSigningInWithAutoReauthn,
                       /*expected_icon_visibility=*/true);
@@ -892,8 +889,7 @@ TEST_F(AccountSelectionBubbleViewTest, MultipleAccountsMultipleIdps) {
       CreateTestIdentityRequestAccount(kAccountSuffixes2[1], idp_list[1])};
   CreateAndShowMultiIdpAccountPicker(account_list, idp_list);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 2u);
   PerformHeaderChecks(children[0], kTitleSignInWithoutIdp,
                       /*expected_icon_visibility=*/false);
@@ -902,8 +898,7 @@ TEST_F(AccountSelectionBubbleViewTest, MultipleAccountsMultipleIdps) {
   PerformMultiAccountChecks(accounts_container, /*expected_account_rows=*/4,
                             /*expected_login_rows=*/0);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> accounts =
-      GetContents(accounts_container);
+  views::View::Views accounts = GetContents(accounts_container);
 
   // Check the first IDP.
   size_t accounts_index = 0;
@@ -934,8 +929,7 @@ TEST_F(AccountSelectionBubbleViewTest, OneIdpWithMismatch) {
       CreateTestIdentityRequestAccounts(kAccountSuffixes1, idp_list[0]);
   CreateAndShowMultiIdpAccountPicker(accounts_list, idp_list);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 2u);
   PerformHeaderChecks(children[0], kTitleSignInWithoutIdp,
                       /*expected_icon_visibility=*/false);
@@ -943,8 +937,7 @@ TEST_F(AccountSelectionBubbleViewTest, OneIdpWithMismatch) {
   PerformMultiAccountChecks(children[1], /*expected_account_rows=*/2,
                             /*expected_login_rows=*/1);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> contents =
-      GetContents(children[1]);
+  views::View::Views contents = GetContents(children[1]);
 
   size_t index = 0;
   CheckHoverableAccountRows(contents, kAccountSuffixes1, index,
@@ -983,8 +976,7 @@ TEST_F(AccountSelectionBubbleViewTest, MultiIdpUseOtherAccountNotSupported) {
       CreateTestIdentityRequestAccount(kAccountSuffixes2[0], idp_list[1])};
   CreateAndShowMultiIdpAccountPicker(accounts_list, idp_list);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 2u);
   PerformHeaderChecks(children[0], kTitleSignInWithoutIdp,
                       /*expected_icon_visibility=*/false);
@@ -992,8 +984,7 @@ TEST_F(AccountSelectionBubbleViewTest, MultiIdpUseOtherAccountNotSupported) {
   PerformMultiAccountChecks(children[1], /*expected_account_rows=*/3,
                             /*expected_login_rows=*/0);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> contents =
-      GetContents(children[1]);
+  views::View::Views contents = GetContents(children[1]);
 
   // Check the first IDP.
   size_t index = 0;
@@ -1040,8 +1031,7 @@ TEST_F(AccountSelectionBubbleViewTest, ShowSingleReturningAccount) {
 
   CreateAccountSelectionBubble();
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 2u);
   PerformHeaderChecks(children[0], kTitleSignInWithoutIdp,
                       /*expected_icon_visibility=*/false);
@@ -1054,8 +1044,7 @@ TEST_F(AccountSelectionBubbleViewTest, ShowSingleReturningAccount) {
   EXPECT_EQ(layout_manager->GetOrientation(),
             views::BoxLayout::Orientation::kVertical);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> contents =
-      GetContents(children[1]);
+  views::View::Views contents = GetContents(children[1]);
   ASSERT_EQ(6u, contents.size());
 
   size_t accounts_index = 0;
@@ -1085,8 +1074,7 @@ TEST_F(AccountSelectionBubbleViewTest, MultiIdpWithAllIdpsMismatch) {
   CreateAndShowMultiIdpAccountPicker(std::vector<IdentityRequestAccountPtr>(),
                                      idp_list);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 2u);
   PerformHeaderChecks(children[0], kTitleSignInWithoutIdp,
                       /*expected_icon_visibility=*/false);
@@ -1094,8 +1082,7 @@ TEST_F(AccountSelectionBubbleViewTest, MultiIdpWithAllIdpsMismatch) {
   PerformMultiAccountChecks(children[1], /*expected_account_rows=*/0,
                             /*expected_login_rows=*/2);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> contents =
-      GetContents(children[1]);
+  views::View::Views contents = GetContents(children[1]);
 
   ASSERT_GE(contents.size(), 2u);
   CheckMismatchIdp(contents[0],
@@ -1131,8 +1118,7 @@ TEST_F(AccountSelectionBubbleViewTest, MultipleReturningAccounts) {
 
   CreateAndShowMultiIdpAccountPicker(accounts_list, idp_list);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 2u);
   PerformHeaderChecks(children[0], kTitleSignInWithoutIdp,
                       /*expected_icon_visibility=*/false);
@@ -1140,8 +1126,7 @@ TEST_F(AccountSelectionBubbleViewTest, MultipleReturningAccounts) {
   PerformMultiAccountChecks(children[1], /*expected_account_rows=*/4,
                             /*expected_login_rows=*/0);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> accounts =
-      GetContents(children[1]);
+  views::View::Views accounts = GetContents(children[1]);
 
   // Returning accounts are shown first.
   const std::vector<std::string> expected_account_order = {
@@ -1185,8 +1170,7 @@ TEST_F(AccountSelectionBubbleViewTest,
 
   CreateAndShowMultiIdpAccountPicker(accounts_list, idp_list);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   ASSERT_EQ(children.size(), 2u);
   // The multiple account chooser container includes the separator.
   PerformHeaderChecks(children[0], kTitleSignInWithoutIdp,
@@ -1195,8 +1179,7 @@ TEST_F(AccountSelectionBubbleViewTest,
   PerformMultiAccountChecks(children[1], /*expected_account_rows=*/6,
                             /*expected_login_rows=*/0);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> accounts =
-      GetContents(children[1]);
+  views::View::Views accounts = GetContents(children[1]);
 
   const std::vector<std::string> expected_account_order = {
       "returning3", "returning1", "returning2", "returning4", "new1", "new2"};
@@ -1349,8 +1332,7 @@ TEST_F(AccountSelectionBubbleViewTest, OneDisabledAccount) {
                                   /*rp_icon=*/gfx::Image(),
                                   /*show_back_button=*/false);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   // The separator is in the multiple accounts container.
   ASSERT_EQ(children.size(), 2u);
   PerformHeaderChecks(children[0], kTitleSignIn,
@@ -1359,8 +1341,7 @@ TEST_F(AccountSelectionBubbleViewTest, OneDisabledAccount) {
   PerformMultiAccountChecks(children[1], /*expected_account_rows=*/1,
                             /*expected_login_rows=*/1);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> accounts =
-      GetContents(children[1]);
+  views::View::Views accounts = GetContents(children[1]);
 
   // Check the filtered account and use a different account button.
   CheckHoverableAccountRow(accounts[0], kAccountSuffix,
@@ -1385,8 +1366,7 @@ TEST_F(AccountSelectionBubbleViewTest, MultipleDisabledAccounts) {
                                   /*rp_icon=*/gfx::Image(),
                                   /*show_back_button=*/false);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   // The separator is in the multiple accounts container.
   ASSERT_EQ(children.size(), 2u);
   PerformHeaderChecks(children[0], kTitleSignIn,
@@ -1395,8 +1375,7 @@ TEST_F(AccountSelectionBubbleViewTest, MultipleDisabledAccounts) {
   PerformMultiAccountChecks(children[1], /*expected_account_rows=*/3,
                             /*expected_login_rows=*/1);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> contents =
-      GetContents(children[1]);
+  views::View::Views contents = GetContents(children[1]);
 
   // Check the text shown.
   for (size_t i = 0; i < 3; ++i) {
@@ -1426,8 +1405,7 @@ TEST_F(AccountSelectionBubbleViewTest, OneDisabledAccountAndOneEnabledAccount) {
                                   /*rp_icon=*/gfx::Image(),
                                   /*show_back_button=*/false);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   // The separator is in the multiple accounts container.
   ASSERT_EQ(children.size(), 2u);
   PerformHeaderChecks(children[0], kTitleSignIn,
@@ -1436,8 +1414,7 @@ TEST_F(AccountSelectionBubbleViewTest, OneDisabledAccountAndOneEnabledAccount) {
   PerformMultiAccountChecks(children[1], /*expected_account_rows=*/2,
                             /*expected_login_rows=*/1);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> contents =
-      GetContents(children[1]);
+  views::View::Views contents = GetContents(children[1]);
   CheckHoverableAccountRow(contents[0], kAccountSuffixes[0],
                            /*has_display_identifier=*/true,
                            /*expect_idp=*/false, /*is_modal_dialog=*/false,
@@ -1468,8 +1445,7 @@ TEST_F(AccountSelectionBubbleViewTest, SingleIdentifierAccounts) {
                                   /*rp_icon=*/gfx::Image(),
                                   /*show_back_button=*/false);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> children =
-      dialog()->children();
+  views::View::Views children = dialog()->children();
   // The separator is in the multiple accounts container.
   ASSERT_EQ(children.size(), 2u);
   PerformHeaderChecks(children[0], kTitleSignIn,
@@ -1478,8 +1454,7 @@ TEST_F(AccountSelectionBubbleViewTest, SingleIdentifierAccounts) {
   PerformMultiAccountChecks(children[1], /*expected_account_rows=*/2,
                             /*expected_login_rows=*/1);
 
-  std::vector<raw_ptr<views::View, VectorExperimental>> contents =
-      GetContents(children[1]);
+  views::View::Views contents = GetContents(children[1]);
   CheckHoverableAccountRow(contents[0], kAccountSuffixes[0],
                            /*has_display_identifier=*/false,
                            /*expect_idp=*/false, /*is_modal_dialog=*/false,
@@ -1538,11 +1513,10 @@ TEST_F(AccountSelectionBubbleViewTest,
 class AccountSelectionInteractionTest : public AccountSelectionBubbleViewTest {
  public:
   views::View* GetFirstAccountHoverButton() {
-    std::vector<raw_ptr<views::View, VectorExperimental>> children =
-        dialog_->children();
+    views::View::Views children = dialog_->children();
 
     views::View* container = children[1];
-    std::vector<raw_ptr<views::View, VectorExperimental>> children2 =
+    views::View::Views children2 =
         static_cast<views::ScrollView*>(container->children()[1])
             ->contents()
             ->children();

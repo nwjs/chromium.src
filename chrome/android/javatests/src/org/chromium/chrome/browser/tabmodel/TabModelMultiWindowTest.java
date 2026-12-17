@@ -5,7 +5,6 @@
 package org.chromium.chrome.browser.tabmodel;
 
 import static org.hamcrest.CoreMatchers.is;
-import static org.hamcrest.CoreMatchers.notNullValue;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
@@ -47,13 +46,14 @@ import org.chromium.chrome.browser.media.MediaCaptureDevicesDispatcherAndroid;
 import org.chromium.chrome.browser.media.MediaCaptureDevicesDispatcherAndroidJni;
 import org.chromium.chrome.browser.multiwindow.MultiWindowTestHelper;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask.NativeBrowserWindowInterface;
 import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTaskTrackerFactory;
+import org.chromium.chrome.browser.ui.browser_window.NativeBrowserWindowInterface;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.components.embedder_support.util.UrlConstants;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.DeviceFormFactor;
 
 import java.util.ArrayList;
@@ -125,7 +125,7 @@ public class TabModelMultiWindowTest {
         ChromeTabbedActivity activity1 = mActivityTestRule.getActivity();
         TabModel tabModel = activity1.getTabModelSelector().getModel(false);
         List<Tab> group = createTabGroup(2, tabModel);
-        Token groupId = group.get(0).getTabGroupId();
+        TabGroupId groupId = group.get(0).getTabGroupId();
         int initialTabCount = getTabCountOnUiThread(mTabModelJni);
 
         // Create a new window.
@@ -179,7 +179,9 @@ public class TabModelMultiWindowTest {
                 () -> {
                     boolean moved =
                             mTabModelJni.moveTabGroupToWindowForTesting(
-                                    invalidGroupId, nativeBrowserWindow2, /* newIndex= */ 0);
+                                    TabGroupId.fromRawToken(invalidGroupId),
+                                    nativeBrowserWindow2,
+                                    /* newIndex= */ 0);
                     assertFalse(moved);
                 });
     }
@@ -218,12 +220,6 @@ public class TabModelMultiWindowTest {
     private ChromeTabbedActivity createNewWindow(Context context) {
         ChromeTabbedActivity activity =
                 MultiWindowTestHelper.createNewChromeTabbedActivity(context);
-        CriteriaHelper.pollUiThread(
-                () ->
-                        Criteria.checkThat(
-                                "Activity tab should be non-null.",
-                                activity.getActivityTab(),
-                                notNullValue()));
         Tab tab = ThreadUtils.runOnUiThreadBlocking(() -> activity.getActivityTab());
         ChromeTabUtils.loadUrlOnUiThread(tab, UrlConstants.GOOGLE_URL);
         return activity;

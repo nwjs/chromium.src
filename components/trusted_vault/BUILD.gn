@@ -17,6 +17,7 @@ static_library("trusted_vault") {
   ]
   deps = [ "//components/signin/public/identity_manager" ]
   public_deps = [
+    ":trusted_vault_key_and_version",
     "//base",
     "//components/keyed_service/core",
   ]
@@ -32,6 +33,10 @@ static_library("trusted_vault") {
       "enrollment_handler.h",
       "frontend_trusted_vault_connection.cc",
       "frontend_trusted_vault_connection.h",
+      "gpm_pin_recovery_factor.cc",
+      "gpm_pin_recovery_factor.h",
+      "gpm_pin_recovery_factor_impl.cc",
+      "gpm_pin_recovery_factor_impl.h",
       "legacy_standalone_trusted_vault_storage.cc",
       "legacy_standalone_trusted_vault_storage.h",
       "legacy_standalone_trusted_vault_storage_adapter.cc",
@@ -104,10 +109,25 @@ static_library("trusted_vault") {
   }
 }
 
-if (!is_android && !is_ios) {
-  source_set("unit_tests") {
-    testonly = true
-    sources = [
+source_set("trusted_vault_key_and_version") {
+  sources = [
+    "trusted_vault_key_and_version.cc",
+    "trusted_vault_key_and_version.h",
+  ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+  sources = [ "trusted_vault_key_and_version_unittest.cc" ]
+
+  deps = [
+    ":trusted_vault_key_and_version",
+    "//testing/gmock",
+    "//testing/gtest",
+  ]
+
+  if (!is_android && !is_ios) {
+    sources += [
       "chrome_sync_enrollment_handler_unittest.cc",
       "download_keys_response_handler_unittest.cc",
       "legacy_standalone_trusted_vault_storage_adapter_unittest.cc",
@@ -135,7 +155,7 @@ if (!is_android && !is_ios) {
 
     configs += [ "//build/config:precompiled_headers" ]
 
-    deps = [
+    deps += [
       ":test_support",
       ":trusted_vault",
       "//components/os_crypt/async/browser:test_support",
@@ -146,8 +166,6 @@ if (!is_android && !is_ios) {
       "//google_apis:test_support",
       "//services/network:network_service",
       "//services/network:test_support",
-      "//testing/gmock",
-      "//testing/gtest",
       "//third_party/fuzztest",
     ]
 

@@ -87,6 +87,9 @@
 [submodule "third_party/anonymous_tokens/src"]
 	path = third_party/anonymous_tokens/src
 	url = https://chromium.googlesource.com/external/github.com/google/anonymous-tokens
+[submodule "third_party/tink/src"]
+	path = third_party/tink/src
+	url = https://chromium.googlesource.com/external/github.com/tink-crypto/tink-cc
 [submodule "third_party/readability/src"]
 	path = third_party/readability/src
 	url = https://chromium.googlesource.com/external/github.com/mozilla/readability
@@ -110,7 +113,7 @@
 	url = https://chromium.googlesource.com/external/github.com/google/highway
 [submodule "third_party/apache-portable-runtime/src"]
 	path = third_party/apache-portable-runtime/src
-	url = https://chromium.googlesource.com/external/apache-portable-runtime
+	url = https://chromium.googlesource.com/external/github.com/apache/apr
 	gclient-condition = checkout_android
 [submodule "third_party/google_benchmark/src"]
 	path = third_party/google_benchmark/src
@@ -197,6 +200,9 @@
 [submodule "third_party/ffmpeg"]
 	path = third_party/ffmpeg
 	url = https://chromium.googlesource.com/chromium/third_party/ffmpeg
+[submodule "third_party/dav2d/libdav2d"]
+	path = third_party/dav2d/libdav2d
+	url = https://chromium.googlesource.com/external/code.videolan.org/videolan/dav2d
 [submodule "third_party/flac"]
 	path = third_party/flac
 	url = https://chromium.googlesource.com/chromium/deps/flac
@@ -285,8 +291,8 @@
 [submodule "third_party/nlohmann_json/src"]
 	path = third_party/nlohmann_json/src
 	url = https://chromium.googlesource.com/external/github.com/nlohmann/json
-[submodule "third_party/jsoncpp/source"]
-	path = third_party/jsoncpp/source
+[submodule "third_party/jsoncpp/src"]
+	path = third_party/jsoncpp/src
 	url = https://chromium.googlesource.com/external/github.com/open-source-parsers/jsoncpp
 [submodule "third_party/junit/src"]
 	path = third_party/junit/src
@@ -396,10 +402,6 @@
 [submodule "third_party/libsrtp"]
 	path = third_party/libsrtp
 	url = https://chromium.googlesource.com/chromium/deps/libsrtp
-[submodule "third_party/libunwindstack"]
-	path = third_party/libunwindstack
-	url = https://chromium.googlesource.com/chromium/src/third_party/libunwindstack
-	gclient-condition = checkout_android
 [submodule "third_party/libva-fake-driver/src"]
 	path = third_party/libva-fake-driver/src
 	url = https://chromium.googlesource.com/chromiumos/platform/libva-fake-driver

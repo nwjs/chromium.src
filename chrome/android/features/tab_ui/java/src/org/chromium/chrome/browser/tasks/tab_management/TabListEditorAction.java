@@ -15,7 +15,6 @@ import androidx.annotation.IntDef;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.ObserverList;
-import org.chromium.base.Token;
 import org.chromium.base.lifetime.Destroyable;
 import org.chromium.build.annotations.Initializer;
 import org.chromium.build.annotations.NullMarked;
@@ -28,6 +27,7 @@ import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.util.motion.MotionEventInfo;
 import org.chromium.components.browser_ui.widget.selectable_list.SelectionDelegate;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.modelutil.PropertyModel;
 
 import java.lang.annotation.Retention;
@@ -89,16 +89,15 @@ public abstract class TabListEditorAction {
         // TODO(ckitagawa): Determine if this can be removed or moved to post processing.
 
         /**
-         * Called at the start of {@link TabListEditorAction#perform()} before an action
-         * is executed.
+         * Called at the start of {@link TabListEditorAction#perform()} before an action is
+         * executed.
+         *
          * @param tabs The list of tabs that will be acted on.
          */
         void preProcessSelectedTabs(List<Tab> tabs);
     }
 
-    /**
-     * Delegate for handling additional selection and control actions for the TabListEditor.
-     */
+    /** Delegate for handling additional selection and control actions for the TabListEditor. */
     public interface ActionDelegate {
         /** Selects all tabs in the current selection editor. */
         void selectAll();
@@ -246,9 +245,7 @@ public abstract class TabListEditorAction {
             List<String> tabGroupSyncIds,
             @Nullable MotionEventInfo triggeringMotion);
 
-    /**
-     * @return Whether to hide the editor after taking the action.
-     */
+    /** Returns whether to hide the editor after taking the action. */
     public abstract boolean shouldHideEditorAfterAction();
 
     /**
@@ -420,7 +417,7 @@ public abstract class TabListEditorAction {
                 // in the tab model here.
                 if (tab == null) continue;
 
-                @Nullable Token tabGroupId = tab.getTabGroupId();
+                @Nullable TabGroupId tabGroupId = tab.getTabGroupId();
                 if (tabGroupId != null) {
                     tabCount += tabModel.getTabCountForGroup(tabGroupId);
                 } else {

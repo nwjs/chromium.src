@@ -220,16 +220,19 @@ message GlicExperimentalTriggering {
       optional string error_message = 2;
     }
 
-    // `task_update` reports the lifecycle of an actuation task. It is meant
-    // only for TriggerActuationRequest, ContinueActuationRequest and
-    // StopActuationRequest, and for the task's own progress updates. Other
-    // requests are answered with their own result payload: an empty
-    // synchronous reply while the work runs asynchronously, then
-    // `device_opt_in_result`, `screenshot_result`, `execute_actions_response`
-    // or `confirmation_result` on completion or early failure.
-    // TODO(b/574916669): ExecuteActionsRequest, the Android DeviceOptInRequest
-    // path, and requests rejected before reaching a handler still report early
-    // failures as a failed `task_update`.
+    // `task_update` reports the lifecycle of an actuation task: it answers
+    // TriggerActuationRequest, ContinueActuationRequest and
+    // StopActuationRequest, and carries the task's own progress updates.
+    // ExecuteActionsRequest is a separate one-off task on its own context_id:
+    // it gets a failed `task_update` if refused, or else an empty reply
+    // followed by one final `execute_actions_response`.
+    // DeviceOptInRequest, GetScreenshotRequest and SubmitConfirmation get
+    // their own result: synchronously if refused, or after an empty reply
+    // when the work ends.
+    // A `GlicExperimentalTriggering` message rejected before reaching a
+    // per-request handler (e.g. unsupported version, missing `task_metadata`
+    // or `request` payload, or unavailable coordinator) gets a failed
+    // `task_update`, whatever its type.
     oneof payload {
       TaskUpdate task_update = 3;
       DeviceOptInResult device_opt_in_result = 4;
@@ -243,6 +246,39 @@ message GlicExperimentalTriggering {
   // (e.g. new parent conversation information).
   message TaskMetadataUpdated {}
 
+  // Reports the live readiness and capabilities of Glic experimental
+  // triggering on the device.
+  message DeviceCapabilities {
+    // Represents the readiness state of Glic experimental triggering on the
+    // device, mirroring GlicExperimentalTriggeringInfo.State in Sync
+    // DeviceInfo.
+    enum State {
+      STATE_UNSPECIFIED = 0;
+      // User is not eligible for Glic experimental triggering on this device.
+      NOT_ELIGIBLE = 1;
+      // User is eligible, but needs to opt-in to one or more settings.
+      NEEDS_OPT_IN = 2;
+      // User is eligible and opted-in to all required settings.
+      READY = 3;
+    }
+
+    // Current Glic experimental triggering state on the device.
+    optional State state = 1;
+
+    // Capabilities supported for experimental triggering on the device.
+    repeated string capabilities = 2;
+
+    // Whether the client currently has an eligible browser window available
+    // (or can automatically open/prepare one in the background) to carry out
+    // actuation.
+    optional bool browser_window_available = 3;
+
+    // Whether the client can currently display the device opt-in UI if
+    // `state` is `NEEDS_OPT_IN` (e.g. Chrome has a visible activity on
+    // Android and an active tab or can open a window).
+    optional bool can_show_opt_in_ui = 4;
+  }
+
   oneof payload {
     ExperimentalTriggeringRequest request = 2;
     ExperimentalTriggeringResponse response = 3;
@@ -254,4 +290,8 @@ message GlicExperimentalTriggering {
 
   // Monotonically increasing version number of the triggering protocol.
   optional int32 glic_experimental_triggering_version = 6;
+
+  // Live readiness and capabilities of Glic experimental triggering on the
+  // device, populated by the client on the first turn.
+  optional DeviceCapabilities device_capabilities = 7;
 }

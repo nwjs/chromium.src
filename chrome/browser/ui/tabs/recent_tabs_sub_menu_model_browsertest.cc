@@ -72,6 +72,7 @@
 #include "components/tab_groups/tab_group_id.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/test_utils.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -204,11 +205,14 @@ class RecentTabsSubMenuModelTest : public InProcessBrowserTest {
   BrowserWindowInterface* AddBrowser(BrowserWindowInterface* browser,
                                      const GURL& url) {
     ui_test_utils::BrowserCreatedObserver browser_created_observer;
+    content::TestNavigationObserver navigation_observer(url);
+    navigation_observer.StartWatchingNewWebContents();
     ui_test_utils::NavigateToURLWithDisposition(
         browser, url, ui::mojom::WindowOpenDisposition::kNewWindow,
         ui_test_utils::BROWSER_TEST_WAIT_FOR_BROWSER);
     BrowserWindowInterface* new_browser = browser_created_observer.Wait();
     ui_test_utils::WaitUntilBrowserBecomeActive(new_browser);
+    navigation_observer.Wait();
     return new_browser;
   }
 
@@ -306,31 +310,6 @@ IN_PROC_BROWSER_TEST_F(RecentTabsSubMenuModelTest,
                                            0);
   histogram_tester.ExpectUniqueSample(
       "WrenchMenu.MenuAction", MENU_ACTION_SHOW_HISTORY_CLUSTER_SIDE_PANEL, 1);
-}
-
-IN_PROC_BROWSER_TEST_F(RecentTabsSubMenuModelTest,
-                       LogMenuMetricsForRecentTabsLoginForDeviceTabs) {
-  Init();
-  FakeIconDelegate fake_delegate;
-  AppMenuIconController app_menu_icon_controller(browser()->GetProfile(),
-                                                 &fake_delegate);
-  TestLogMetricsAppMenuModel app_menu_model(nullptr, browser(),
-                                            &app_menu_icon_controller);
-  app_menu_model.Init();
-  RecentTabsSubMenuModel recent_tab_sub_menu_model(nullptr, browser());
-  recent_tab_sub_menu_model.RegisterLogMenuMetricsCallback(
-      base::BindRepeating(&TestLogMetricsAppMenuModel::CallLogMenuMetrics,
-                          base::Unretained(&app_menu_model)));
-  base::HistogramTester histogram_tester;
-  recent_tab_sub_menu_model.ExecuteCommand(
-      IDC_RECENT_TABS_LOGIN_FOR_DEVICE_TABS, 0);
-  histogram_tester.ExpectUniqueSample(
-      "WrenchMenu.MenuAction", MENU_ACTION_RECENT_TABS_LOGIN_FOR_DEVICE_TABS,
-      1);
-
-  // Check that we arrive at the expected page.
-  EXPECT_EQ(GURL(chrome::kChromeUISettingsURL).Resolve(chrome::kPeopleSubPage),
-            browser()->tab_strip_model()->GetActiveWebContents()->GetURL());
 }
 
 IN_PROC_BROWSER_TEST_F(RecentTabsSubMenuModelTest,
@@ -1138,10 +1117,6 @@ IN_PROC_BROWSER_TEST_F(
 IN_PROC_BROWSER_TEST_F(
     RecentTabsSubMenuModelWithoutOtherDeviceTabsInAppMenuTest,
     OtherDevicesAvailability) {
-  if (!syncer::IsReplaceSyncPromosWithSignInPromosEnabled()) {
-    GTEST_SKIP();
-  }
-
   std::vector<ModelData> kDataWithOtherDevices = {
       {ui::MenuModel::TYPE_COMMAND, true},    // History
       {ui::MenuModel::TYPE_COMMAND, true},    // History Cluster

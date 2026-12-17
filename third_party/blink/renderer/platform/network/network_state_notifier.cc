@@ -28,6 +28,7 @@
 #include <array>
 #include <memory>
 
+#include "base/no_destructor.h"
 #include "base/synchronization/lock.h"
 #include "base/task/single_thread_task_runner.h"
 #include "net/nqe/effective_connection_type.h"
@@ -39,7 +40,6 @@
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/renderer/platform/wtf/hash_traits.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_hash.h"
 #include "third_party/blink/renderer/platform/wtf/threading.h"
 #include "third_party/blink/renderer/platform/wtf/wtf.h"
@@ -72,9 +72,8 @@ constexpr std::array<double, kNumEffectiveConnectionTypes>
 }  // namespace
 
 NetworkStateNotifier& GetNetworkStateNotifier() {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(NetworkStateNotifier, network_state_notifier,
-                                  ());
-  return network_state_notifier;
+  static base::NoDestructor<NetworkStateNotifier> network_state_notifier;
+  return *network_state_notifier;
 }
 
 NetworkStateNotifier::ScopedNotifier::ScopedNotifier(
@@ -503,6 +502,25 @@ void NetworkStateNotifier::GetMetricsWithWebHoldback(
     *downlink_mbps = state.downlink_throughput_mbps;
   }
   *save_data = state.save_data;
+}
+
+ScopedNetworkStateNotifierStateForTesting::
+    ScopedNetworkStateNotifierStateForTesting(NetworkStateNotifier& notifier)
+    : notifier_(notifier) {
+  DCHECK(IsMainThread());
+  base::AutoLock locker(notifier_->lock_);
+  saved_state_ = notifier_->state_;
+  saved_has_override_ = notifier_->has_override_;
+  saved_override_ = notifier_->override_;
+}
+
+ScopedNetworkStateNotifierStateForTesting::
+    ~ScopedNetworkStateNotifierStateForTesting() {
+  DCHECK(IsMainThread());
+  base::AutoLock locker(notifier_->lock_);
+  notifier_->state_ = saved_state_;
+  notifier_->has_override_ = saved_has_override_;
+  notifier_->override_ = saved_override_;
 }
 
 }  // namespace blink

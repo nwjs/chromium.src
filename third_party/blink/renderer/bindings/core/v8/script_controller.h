@@ -82,10 +82,13 @@ class CORE_EXPORT ScriptController final
 
   // Executes a javascript url in the main world. |world_for_csp| denotes the
   // javascript world in which this navigation initiated and which should be
-  // used for CSP checks.
+  // used for CSP checks. |initiator_context| denotes the execution context
+  // that initiated the navigation (or nullptr if none was specified) and is
+  // used for the Trusted Types pre-navigation check.
   void ExecuteJavaScriptURL(const KURL&,
                             network::mojom::CSPDisposition,
-                            const DOMWrapperWorld* world_for_csp);
+                            const DOMWrapperWorld* world_for_csp,
+                            ExecutionContext* initiator_context);
 
   // Disables eval for the main world.
   void DisableEval(const String& error_message);
@@ -93,13 +96,13 @@ class CORE_EXPORT ScriptController final
   // Disables wasm eval for the main world
   void SetWasmEvalErrorMessage(const String& error_message);
 
-  // Disables eval for the given isolated |world_id|. This initializes the
-  // window proxy for the isolated world, if it's not yet initialized.
+  // Disables eval for the given isolated `world_id` if its window proxy is
+  // already initialized.
   void DisableEvalForIsolatedWorld(int32_t world_id,
                                    const String& error_message);
 
-  // Disables wasm eval for the given isolated |world_id|. This initializes the
-  // window proxy for the isolated world, if it's not yet initialized.
+  // Disables wasm eval for the given isolated `world_id` if its window proxy is
+  // already initialized.
   void SetWasmEvalErrorMessageForIsolatedWorld(int32_t world_id,
                                                const String& error_message);
 

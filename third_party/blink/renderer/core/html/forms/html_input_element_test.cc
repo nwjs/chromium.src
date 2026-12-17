@@ -9,6 +9,8 @@
 #include "components/viz/common/surfaces/tracked_element_rects.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
+#include "third_party/blink/public/mojom/use_counter/metrics/webdx_feature.mojom-blink.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_keyboard_event_init.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_wheel_event_init.h"
 #include "third_party/blink/renderer/core/css/css_property_names.h"
@@ -801,6 +803,49 @@ TEST_F(HTMLInputElementTest, CheckboxHasNoShadowRoot) {
   EXPECT_EQ(nullptr, input->UserAgentShadowRoot());
 }
 
+TEST_F(HTMLInputElementTest, SwitchShadowTreeCreatedLazily) {
+  ScopedHTMLSwitchAttributeForTest switch_attribute(true);
+  GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(
+      "<input id=test type=checkbox switch>");
+  auto& input = TestElement();
+  EXPECT_EQ(nullptr, input.UserAgentShadowRoot());
+
+  UpdateAllLifecyclePhasesForTest();
+
+  ASSERT_NE(nullptr, input.UserAgentShadowRoot());
+  auto* track = input.UserAgentShadowRoot()->firstChild();
+  ASSERT_NE(nullptr, track);
+  EXPECT_NE(nullptr, track->firstChild());
+}
+
+TEST_F(HTMLInputElementTest, SwitchAttributeValuePreservesShadowTree) {
+  ScopedHTMLSwitchAttributeForTest switch_attribute(true);
+  GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(
+      "<input id=test type=checkbox switch>");
+  UpdateAllLifecyclePhasesForTest();
+  auto& input = TestElement();
+  ASSERT_NE(nullptr, input.UserAgentShadowRoot());
+  auto* track = input.UserAgentShadowRoot()->firstChild();
+  ASSERT_NE(nullptr, track);
+  auto* thumb = track->firstChild();
+  ASSERT_NE(nullptr, thumb);
+
+  input.setAttribute(html_names::kSwitchAttr, AtomicString("switch"));
+  EXPECT_EQ(track, input.UserAgentShadowRoot()->firstChild());
+  EXPECT_EQ(thumb, track->firstChild());
+
+  input.setAttribute(html_names::kSwitchAttr, g_empty_atom);
+  EXPECT_EQ(track, input.UserAgentShadowRoot()->firstChild());
+  EXPECT_EQ(thumb, track->firstChild());
+
+  input.removeAttribute(html_names::kSwitchAttr);
+  EXPECT_EQ(nullptr, input.UserAgentShadowRoot()->firstChild());
+
+  input.setAttribute(html_names::kSwitchAttr, g_empty_atom);
+  EXPECT_NE(nullptr, input.UserAgentShadowRoot()->firstChild());
+  EXPECT_NE(track, input.UserAgentShadowRoot()->firstChild());
+}
+
 TEST_F(HTMLInputElementTest, ChangingInputTypeCausesShadowRootToBeCreated) {
   GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(
       "<input type='checkbox' />");
@@ -1214,6 +1259,54 @@ TEST_F(HTMLInputElementTest, SetCheckedForBindingClearsSuggestedValue) {
   input.setCheckedForBinding(false);
   EXPECT_TRUE(input.SuggestedValue().empty());
   EXPECT_EQ(WebAutofillState::kNotFilled, input.GetAutofillState());
+}
+
+class HTMLInputElementIndeterminateTest
+    : public HTMLInputElementTest,
+      public ::testing::WithParamInterface<bool> {};
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         HTMLInputElementIndeterminateTest,
+                         ::testing::Bool());
+
+TEST_P(HTMLInputElementIndeterminateTest,
+       ResetIndeterminateCheckboxUseCounter) {
+  const bool defaultIndeterminateEnabled = GetParam();
+  ScopedInputDefaultIndeterminateAttributeForTest scoped_feature(
+      defaultIndeterminateEnabled);
+  SetBodyContent("<form id=form><input id=test type=checkbox></form>");
+  auto* form = To<HTMLFormElement>(GetElementById("form"));
+  const auto feature = WebFeature::kHTMLInputElementResetIndeterminateCheckbox;
+  EXPECT_FALSE(GetDocument().IsUseCounted(feature));
+
+  form->reset();
+  EXPECT_FALSE(GetDocument().IsUseCounted(feature));
+  EXPECT_FALSE(TestElement().indeterminate());
+
+  TestElement().setIndeterminate(true);
+  EXPECT_FALSE(GetDocument().IsUseCounted(feature));
+  EXPECT_TRUE(TestElement().indeterminate());
+
+  // After reset, input will be indeterminate only if the feature is disabled.
+  form->reset();
+  EXPECT_TRUE(GetDocument().IsUseCounted(feature));
+  EXPECT_EQ(!defaultIndeterminateEnabled, TestElement().indeterminate());
+}
+
+TEST_F(HTMLInputElementTest, DefaultIndeterminateAttributeEnabled) {
+  ScopedInputDefaultIndeterminateAttributeForTest scoped_feature(true);
+  SetBodyContent("<input id=test type=checkbox defaultindeterminate>");
+  EXPECT_TRUE(TestElement().indeterminate());
+  EXPECT_TRUE(GetDocument().IsWebDXFeatureCounted(
+      mojom::blink::WebDXFeature::kDRAFT_InputCheckboxDefaultIndeterminate));
+}
+
+TEST_F(HTMLInputElementTest, DefaultIndeterminateAttributeDisabled) {
+  ScopedInputDefaultIndeterminateAttributeForTest scoped_feature(false);
+  SetBodyContent("<input id=test type=checkbox defaultindeterminate>");
+  EXPECT_FALSE(TestElement().indeterminate());
+  EXPECT_FALSE(GetDocument().IsWebDXFeatureCounted(
+      mojom::blink::WebDXFeature::kDRAFT_InputCheckboxDefaultIndeterminate));
 }
 
 // Removing a disabled <fieldset> notifies its descendants in tree order.

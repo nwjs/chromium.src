@@ -69,6 +69,9 @@ enum class ElementAccessibilityIssueReason {
   kInteractiveContentOptionChild,
   kInteractiveContentLegendChild,
   kInteractiveContentSummaryDescendant,
+  kAnchorMenuDescendant,
+  kInteractiveContentMenuDescendant,
+  kTextMenuDescendant,
   kValidChild,
 };
 
@@ -227,6 +230,12 @@ class CORE_EXPORT AuditsIssue {
   static void ReportLazyLoadImageIssue(ExecutionContext* execution_context,
                                        Element* element,
                                        const String& url);
+
+  // Reports that the frame declared viewport-fit=cover, the browser applied
+  // a non-zero top safe-area inset, but the page's CSS never consumes
+  // env(safe-area-inset-top) and has DOM content likely to be occluded.
+  static void ReportViewportFitCoverMissingSafeAreaInsetTopIssue(
+      LocalFrame* frame);
 
  private:
   std::unique_ptr<protocol::Audits::InspectorIssue> issue_;

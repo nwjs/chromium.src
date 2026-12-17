@@ -22,6 +22,7 @@
 #include "base/containers/flat_map.h"
 #include "base/containers/span.h"
 #include "base/debug/crash_logging.h"
+#include "base/feature.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
@@ -99,6 +100,7 @@
 #include "ui/gl/gl_gl_api_implementation.h"
 #include "ui/gl/gl_surface.h"
 #include "ui/gl/gl_version_info.h"
+#include "ui/gl/progress_reporter.h"
 
 #if BUILDFLAG(ENABLE_VULKAN)
 #include "gpu/command_buffer/service/drm_modifiers_filter_vulkan.h"
@@ -119,6 +121,10 @@
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ui/gfx/linux/drm_util_linux.h"  // nogncheck
 #endif                                    // BUILDFLAG(IS_CHROMEOS)
+
+#if BUILDFLAG(IS_LINUX)
+#include "third_party/libdrm/src/include/drm/drm_fourcc.h"
+#endif
 
 // Local versions of the SET_GL_ERROR macros
 #define LOCAL_SET_GL_ERROR(error, function_name, msg) \
@@ -169,16 +175,23 @@ class ScopedGLErrorSuppressor {
 // BeginRasterCHROMIUM and EndRasterCHROMIUM. They do not invalidate
 // GrDirectContext state tracking.
 bool AllowedBetweenBeginEndRaster(CommandId command) {
+  // Kill switch, remove after M160 stable.
+  static BASE_FEATURE(kAllowFlushDuringBeginEndRaster,
+                      base::FEATURE_DISABLED_BY_DEFAULT);
+  static bool allow_flush_during_begin_end_raster =
+      base::FeatureList::IsEnabled(kAllowFlushDuringBeginEndRaster);
+
   switch (command) {
     case kCreateTransferCacheEntryINTERNAL:
     case kDeleteTransferCacheEntryINTERNAL:
     case kEndRasterCHROMIUM:
-    case kFinish:
-    case kFlush:
     case kGetError:
     case kRasterCHROMIUM:
     case kUnlockTransferCacheEntryINTERNAL:
       return true;
+    case kFinish:
+    case kFlush:
+      return allow_flush_during_begin_end_raster;
     default:
       return false;
   }
@@ -483,13 +496,12 @@ class RasterDecoderImpl final : public RasterDecoder,
   ~RasterDecoderImpl() override;
 
   // RasterDecoder implementation.
-  ContextResult Initialize(bool lose_context_when_out_of_memory) override;
+  ContextResult Initialize() override;
   int GetRasterDecoderId() const override;
   int DecoderIdForTest() override;
   ServiceTransferCache* GetTransferCacheForTest() override;
   void SetUpForRasterCHROMIUMForTest() override;
   void SetOOMErrorForTest() override;
-  void DisableFlushWorkaroundForTest() override;
   cc::SharedImageProvider* GetSharedImageProviderForTest() const override;
   gles2::GLES2Util* GetGLES2Util() override { return &util_; }
 
@@ -645,32 +657,6 @@ class RasterDecoderImpl final : public RasterDecoder,
   // and CheckResetStatus() are implemented above.
   const GpuDriverBugWorkarounds& workarounds() const override;
   void DoFinish() override;
-
-  void FlushToWorkAroundMacCrashes() {
-    // The workaround is not needed for arm based macs (because they don't have
-    // the bug).
-#if BUILDFLAG(IS_MAC) && !defined(ARCH_CPU_ARM64)
-    // The workaround is also not needed for Graphite, which always uses Metal
-    // drivers (via Dawn).
-    if (!shared_context_state_->GrContextIsGL()) {
-      return;
-    }
-    // This function does aggressive flushes to work around crashes in the
-    // macOS OpenGL driver.
-    // https://crbug.com/906453
-    if (!flush_workaround_disabled_for_test_) {
-      TRACE_EVENT0("gpu", "RasterDecoderImpl::FlushToWorkAroundMacCrashes");
-      if (gr_context())
-        gr_context()->flushAndSubmit(GrSyncCpu::kNo);
-
-      gl::GLApi* const api = gl::g_current_gl_context;
-      api->glFlushFn();
-
-      // Flushes can be expensive, yield to allow interruption after each flush.
-      ExitCommandProcessingEarly();
-    }
-#endif
-  }
 
   const gl::GLVersionInfo& gl_version_info() {
     return feature_info()->gl_version_info();
@@ -877,7 +863,6 @@ class RasterDecoderImpl final : public RasterDecoder,
   gles2::DebugMarkerManager debug_marker_manager_;
   gles2::Logger logger_;
   std::unique_ptr<gles2::ErrorState> error_state_;
-  bool context_lost_ = false;
 
   scoped_refptr<SharedContextState> shared_context_state_;
   std::unique_ptr<Validators> validators_;
@@ -886,9 +871,6 @@ class RasterDecoderImpl final : public RasterDecoder,
   std::unique_ptr<RasterQueryManager> query_manager_;
 
   gles2::GLES2Util util_;
-
-  // An optional behaviour to lose the context when OOM.
-  bool lose_context_when_out_of_memory_ = false;
 
   std::unique_ptr<gles2::GPUTracer> gpu_tracer_;
   static constexpr int gpu_trace_level_ = 2;
@@ -916,9 +898,6 @@ class RasterDecoderImpl final : public RasterDecoder,
 
   // Tracing helpers.
   int raster_chromium_id_ = 0;
-
-  // Workaround for https://crbug.com/906453
-  bool flush_workaround_disabled_for_test_ = false;
 
   bool in_copy_sub_texture_ = false;
   bool reset_texture_state_ = false;
@@ -1044,8 +1023,7 @@ base::WeakPtr<DecoderContext> RasterDecoderImpl::AsWeakPtr() {
   return weak_ptr_factory_.GetWeakPtr();
 }
 
-ContextResult RasterDecoderImpl::Initialize(
-    bool lose_context_when_out_of_memory) {
+ContextResult RasterDecoderImpl::Initialize() {
   TRACE_EVENT0("gpu", "RasterDecoderImpl::Initialize");
   DCHECK(shared_context_state_->IsCurrent(nullptr));
 
@@ -1060,8 +1038,6 @@ ContextResult RasterDecoderImpl::Initialize(
   // Create GPU Tracer for timing values.
   gpu_tracer_ = std::make_unique<gles2::GPUTracer>(
       this, shared_context_state_->GrContextIsGL());
-
-  lose_context_when_out_of_memory_ = lose_context_when_out_of_memory;
 
   CHECK_GL_ERROR();
 
@@ -1101,26 +1077,19 @@ void RasterDecoderImpl::Destroy(bool have_context) {
 
 // Make this decoder's GL context current.
 bool RasterDecoderImpl::MakeCurrent() {
-  if (!shared_context_state_->IsUsingGL()) {
-    return true;
-  }
-
-  if (context_lost_) {
-    LOG(ERROR) << "  RasterDecoderImpl: Trying to make lost context current.";
-    return false;
-  }
-
   if (shared_context_state_->context_lost() ||
       !shared_context_state_->MakeCurrent(nullptr)) {
     LOG(ERROR) << "  RasterDecoderImpl: Context lost during MakeCurrent.";
     return false;
   }
 
-  // Rebind textures if the service ids may have changed.
-  RestoreAllExternalTextureBindingsIfNeeded();
+  if (shared_context_state_->IsUsingGL()) {
+    // Rebind textures if the service ids may have changed.
+    RestoreAllExternalTextureBindingsIfNeeded();
 
-  // We're going to use skia, so make sure we reset context afterwards.
-  shared_context_state_->set_need_context_state_reset(true);
+    // We're going to use skia, so make sure we reset context afterwards.
+    shared_context_state_->set_need_context_state_reset(true);
+  }
 
   return true;
 }
@@ -1151,6 +1120,14 @@ Capabilities RasterDecoderImpl::GetCapabilities() {
       feature_info()->feature_flags().oes_compressed_etc1_rgb8_texture;
   caps.image_ar30 = feature_info()->feature_flags().chromium_image_ar30;
   caps.image_ab30 = feature_info()->feature_flags().chromium_image_ab30;
+#if BUILDFLAG(IS_LINUX)
+  // XB30 video frames are CPU-written LINEAR dma-bufs sampled as
+  // GL_TEXTURE_2D. Media falls back to YV12 if the driver can't do that.
+  if (caps.image_ab30 &&
+      gles2::LinearDmaBufRequiresExternalSampler(DRM_FORMAT_ABGR2101010)) {
+    caps.image_ab30 = false;
+  }
+#endif  // BUILDFLAG(IS_LINUX)
   caps.render_buffer_format_bgra8888 =
       feature_info()->feature_flags().ext_render_buffer_format_bgra8888;
 
@@ -1171,9 +1148,9 @@ Capabilities RasterDecoderImpl::GetCapabilities() {
     caps.context_supports_distance_field_text =
         gr_context()->supportsDistanceFieldText();
     caps.texture_norm16 =
-        gr_context()->colorTypeSupportedAsImage(kA16_unorm_SkColorType);
+        gr_context()->colorTypeSupportedAsImage(kR16_unorm_SkColorType);
     caps.texture_half_float_linear =
-        gr_context()->colorTypeSupportedAsImage(kA16_float_SkColorType);
+        gr_context()->colorTypeSupportedAsImage(kR16_float_SkColorType);
   } else if (graphite_shared_context()) {
     caps.context_supports_distance_field_text = true;
     caps.texture_half_float_linear = true;
@@ -1540,11 +1517,6 @@ error::Error RasterDecoderImpl::DoCommandsImpl(unsigned int num_commands,
       process_pos += size;
       UNSAFE_TODO(cmd_data += size);
     }
-
-    // Workaround for https://crbug.com/906453: Flush after every command that
-    // is not between a BeginRaster and EndRaster.
-    if (!sk_surface_)
-      FlushToWorkAroundMacCrashes();
   }
 
   *entries_processed = process_pos;
@@ -1659,10 +1631,6 @@ void RasterDecoderImpl::SetOOMErrorForTest() {
                      "synthetic out of memory");
 }
 
-void RasterDecoderImpl::DisableFlushWorkaroundForTest() {
-  flush_workaround_disabled_for_test_ = true;
-}
-
 cc::SharedImageProvider* RasterDecoderImpl::GetSharedImageProviderForTest() const {
   return paint_op_shared_image_provider_.get();
 }
@@ -1675,7 +1643,7 @@ void RasterDecoderImpl::OnContextLostError() {
 }
 
 void RasterDecoderImpl::OnOutOfMemoryError() {
-  if (lose_context_when_out_of_memory_ && !WasContextLost()) {
+  if (!WasContextLost()) {
     if (!shared_context_state_->CheckResetStatus(/*needs_gl=*/false)) {
       MarkContextLost(error::kOutOfMemory);
     }
@@ -1937,6 +1905,12 @@ void RasterDecoderImpl::DoWritePixelsINTERNAL(GLint x_offset,
   }
 
   viz::SharedImageFormat dest_format = dest_shared_image->format();
+  // Multiplanar shared images are written with WritePixelsYUV.
+  if (dest_format.is_multi_plane()) {
+    LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glWritePixels",
+                       "Destination shared image must be single-plane.");
+    return;
+  }
   if (SkColorTypeBytesPerPixel(viz::ToClosestSkColorType(dest_format)) !=
       SkColorTypeBytesPerPixel(static_cast<SkColorType>(src_sk_color_type))) {
     LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glWritePixels",
@@ -1949,13 +1923,6 @@ void RasterDecoderImpl::DoWritePixelsINTERNAL(GLint x_offset,
   // pixel data.
   sk_sp<SkColorSpace> color_space;
   if (pixels_offset > 0) {
-    // For multiplanar formats write is per plane, and source color
-    // space must be nullptr to allow letting Skia assume srgb color space.
-    if (dest_format.is_multi_plane()) {
-      LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glWritePixels",
-                         "Unexpected color space for multiplanar shared image");
-      return;
-    }
     void* color_space_bytes =
         GetSharedMemoryAs<void*>(shm_id, shm_offset, pixels_offset);
     if (!color_space_bytes) {
@@ -2718,9 +2685,6 @@ void RasterDecoderImpl::DoBeginRasterCHROMIUM(GLfloat r,
                                               GLfloat hdr_headroom,
                                               const volatile GLbyte* key) {
   TRACE_EVENT0("gpu", "RasterDecoderImpl::DoBeginRasterCHROMIUM");
-  // Workaround for https://crbug.com/906453: Flush before BeginRaster (the
-  // commands between BeginRaster and EndRaster will not flush).
-  FlushToWorkAroundMacCrashes();
 
   performed_raster_ = true;
 
@@ -2867,6 +2831,48 @@ void RasterDecoderImpl::DoRasterCHROMIUM(GLuint raster_shm_id,
   TRACE_EVENT1("gpu", "RasterDecoderImpl::DoRasterCHROMIUM", "raster_id",
                ++raster_chromium_id_);
 
+  gl::ScopedProgressReporter report_progress(
+      shared_context_state_->progress_reporter());
+
+  std::vector<SkDiscardableHandleId> new_locked_handles;
+  if (font_shm_size > 0) {
+    // ClientFontManager::Serialize() irreversibly marks typefaces, strike
+    // metrics, and glyphs as sent in SkStrikeServer, so the font buffer must be
+    // deserialized even when BeginRasterCHROMIUM failed (`!sk_surface_`) or the
+    // paint buffer is rejected.
+    TRACE_EVENT0("gpu",
+                 "RasterDecoderImpl::DoRasterCHROMIUM::DeserializeFonts");
+    auto font_buffer_opt = GetSharedMemoryAsSpan<volatile uint8_t>(
+        font_shm_id, font_shm_offset, font_shm_size);
+    if (font_buffer_opt.value_or({}).empty()) {
+      LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glRasterCHROMIUM",
+                         "Can not read font buffer.");
+      return;
+    }
+    base::span<volatile uint8_t> font_buffer = *font_buffer_opt;
+
+    if (!font_manager_->Deserialize(font_buffer, &new_locked_handles)) {
+      LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glRasterCHROMIUM",
+                         "Invalid font buffer.");
+      return;
+    }
+  }
+
+  // If we return early before transferring `new_locked_handles` to
+  // `locked_handles_` (where `DoEndRasterCHROMIUM` unlocks them after flushing
+  // `sk_surface_`), unlock them immediately so their shared memory refcounts
+  // stay balanced and `locked_handles_` remains empty when `!sk_surface_`.
+  absl::Cleanup unlock_new_handles = [&] {
+    if (new_locked_handles.empty()) {
+      return;
+    }
+    if (!font_manager_->Unlock(new_locked_handles)) {
+      LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glRasterCHROMIUM",
+                         "Invalid font discardable handle.");
+    }
+    SkGraphics::PurgePinnedFontCache();
+  };
+
   if (!sk_surface_) {
     LOCAL_SET_GL_ERROR(GL_INVALID_OPERATION, "glRasterCHROMIUM",
                        "RasterCHROMIUM without BeginRasterCHROMIUM");
@@ -2889,6 +2895,10 @@ void RasterDecoderImpl::DoRasterCHROMIUM(GLuint raster_shm_id,
     return;
   }
 
+  locked_handles_.insert(locked_handles_.end(), new_locked_handles.begin(),
+                         new_locked_handles.end());
+  std::move(unlock_new_handles).Cancel();
+
   cc::PlaybackParams playback_params(nullptr, SkM44());
   playback_params.destination_hdr_headroom = sk_surface_hdr_headroom_;
   TransferCacheDeserializeHelperImpl impl(raster_decoder_id_, transfer_cache());
@@ -2904,31 +2914,7 @@ void RasterDecoderImpl::DoRasterCHROMIUM(GLuint raster_shm_id,
   alignas(cc::PaintOpBuffer::kPaintOpAlign)
       uint8_t data[cc::kLargestPaintOpAlignedSize];
 
-  gl::ScopedProgressReporter report_progress(
-      shared_context_state_->progress_reporter());
-
   TRACE_EVENT0("gpu", "RasterDecoderImpl::DoRasterCHROMIUM::Deserializing");
-
-  if (font_shm_size > 0) {
-    // Deserialize fonts before raster.
-    auto font_buffer_opt = GetSharedMemoryAsSpan<volatile uint8_t>(
-        font_shm_id, font_shm_offset, font_shm_size);
-    if (font_buffer_opt.value_or({}).empty()) {
-      LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glRasterCHROMIUM",
-                         "Can not read font buffer.");
-      return;
-    }
-    base::span<volatile uint8_t> font_buffer = *font_buffer_opt;
-
-    std::vector<SkDiscardableHandleId> new_locked_handles;
-    if (!font_manager_->Deserialize(font_buffer, &new_locked_handles)) {
-      LOCAL_SET_GL_ERROR(GL_INVALID_VALUE, "glRasterCHROMIUM",
-                         "Invalid font buffer.");
-      return;
-    }
-    locked_handles_.insert(locked_handles_.end(), new_locked_handles.begin(),
-                           new_locked_handles.end());
-  }
 
   const bool exclude_from_safety_checks =
       base::FeatureList::IsEnabled(kExcludeOopRasterizationFromSafetyChecks);

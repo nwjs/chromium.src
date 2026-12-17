@@ -9,10 +9,10 @@
 #import "base/metrics/user_metrics_action.h"
 #import "base/notreached.h"
 #import "ios/chrome/browser/default_browser/model/utils.h"
-#import "ios/chrome/browser/default_browser/promo/public/features.h"
 #import "ios/chrome/browser/promos_manager/model/promo_config.h"
 #import "ios/chrome/browser/shared/public/commands/picture_in_picture_commands.h"
 #import "ios/chrome/browser/shared/public/commands/promos_manager_commands.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
 #import "ios/chrome/common/ui/button_stack/button_stack_configuration.h"
 #import "ios/chrome/common/ui/confirmation_alert/confirmation_alert_action_handler.h"
@@ -27,7 +27,24 @@ using l10n_util::GetNSString;
 
 namespace {
 constexpr CGFloat kHelpSymbolSize = 20;
+
+// Returns the UMA bucket for `type`. The two enums order `StaySafe` and
+// `MadeForIOS` differently, so the value can't be cast.
+DefaultPromoTypeForUMA PromoTypeForUMA(DefaultPromoType type) {
+  switch (type) {
+    case DefaultPromoTypeGeneral:
+      return DefaultPromoTypeForUMA::kGeneral;
+    case DefaultPromoTypeStaySafe:
+      return DefaultPromoTypeForUMA::kStaySafe;
+    case DefaultPromoTypeMadeForIOS:
+      return DefaultPromoTypeForUMA::kMadeForIOS;
+    case DefaultPromoTypeAllTabs:
+      return DefaultPromoTypeForUMA::kAllTabs;
+  }
+  NOTREACHED();
 }
+
+}  // namespace
 
 @implementation BaseDefaultBrowserPromoViewProvider {
   // Promo view controller.
@@ -52,7 +69,7 @@ constexpr CGFloat kHelpSymbolSize = 20;
   NOTREACHED();
 }
 
-- (const base::Feature&)featureEngagmentIdentifier {
+- (const base::Feature&)featureEngagementIdentifier {
   NOTREACHED();
 }
 
@@ -63,7 +80,8 @@ constexpr CGFloat kHelpSymbolSize = 20;
 #pragma mark - PromoProtocol
 
 - (PromoConfig)config {
-  return PromoConfig([self promoIdentifier], [self featureEngagmentIdentifier]);
+  return PromoConfig([self promoIdentifier],
+                     [self featureEngagementIdentifier]);
 }
 
 - (void)promoWasDisplayed {
@@ -83,7 +101,7 @@ constexpr CGFloat kHelpSymbolSize = 20;
       self.defaultBrowserPromoType,
       IOSDefaultBrowserPromoAction::kActionButton);
 
-  if (IsDefaultBrowserPictureInPictureEnabled()) {
+  if (IsDefaultAppsDestinationAvailable()) {
     [self.promosManagerHandler dismissCurrentPromo];
   }
 
@@ -177,9 +195,8 @@ constexpr CGFloat kHelpSymbolSize = 20;
 - (void)recordDefaultBrowserPromoShown {
   RecordAction(
       UserMetricsAction("IOS.DefaultBrowserPromo.TailoredFullscreen.Appear"));
-  base::UmaHistogramEnumeration(
-      "IOS.DefaultBrowserPromo.Shown",
-      DefaultPromoTypeForUMA(self.defaultBrowserPromoType));
+  base::UmaHistogramEnumeration("IOS.DefaultBrowserPromo.Shown",
+                                PromoTypeForUMA(self.defaultBrowserPromoType));
 }
 
 @end

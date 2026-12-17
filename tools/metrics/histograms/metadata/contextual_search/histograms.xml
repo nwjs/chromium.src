@@ -121,7 +121,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="ContextualSearch.AddedTabContextRecencyRanking.{ContextualSearchSource}"
-    units="rank" expires_after="2027-03-07">
+    units="rank" expires_after="2027-05-09">
   <owner>hujasonx@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -268,7 +268,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="ContextualSearch.ContextMenuEntry.Clicked.{ContextualSearchSource}"
-    enum="BooleanOccurred" expires_after="2027-03-07">
+    enum="BooleanOccurred" expires_after="2027-05-09">
   <owner>hujasonx@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -305,6 +305,21 @@ chromium-metrics-reviews@google.com.
   <summary>
     Recorded during each session and records the number of tabs shown in the
     context menu UI that have duplicate titles.
+  </summary>
+  <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
+</histogram>
+
+<histogram
+    name="ContextualSearch.DynamicAimFulfillment.Destination.{ContextualSearchSource}"
+    enum="ContextualSearchDynamicAimFulfillmentDestination"
+    expires_after="2027-05-25">
+  <owner>niharm@google.com</owner>
+  <owner>chrome-desktop-search@google.com</owner>
+  <summary>
+    Records whether a composebox query submitted from {ContextualSearchSource}
+    was routed to the Search results page (SRP) or AI Mode (AIM). Recorded once
+    per query submission (both typed queries and suggestion clicks) when dynamic
+    AIM fulfillment is enabled for the surface.
   </summary>
   <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
 </histogram>
@@ -396,7 +411,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ContextualSearch.File.Size.V2.{ContextualSearchSource}"
-    units="bytes" expires_after="2027-03-07">
+    units="bytes" expires_after="2027-05-23">
   <owner>wenhuc@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -430,6 +445,152 @@ chromium-metrics-reviews@google.com.
     and navigated to AIM. Emits one sample per unique input type attached to the
     query (e.g. adding 2 images + 1 file at the time of query submission will
     log 2 samples, 1 sample to the image bucket + 1 sample to the file bucket).
+    Since M160, every manually uploaded file that Chrome does not classify as an
+    image is logged as LensFile.
+  </summary>
+  <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
+</histogram>
+
+<histogram
+    name="ContextualSearch.KeyedModel.ChangedByAIM.{ContextualSearchSource}"
+    enum="OmniboxModelMode" expires_after="2027-11-20">
+  <owner>ananyaseelam@google.com</owner>
+  <owner>jamesleung@google.com</owner>
+  <owner>chrome-desktop-search@google.com</owner>
+  <summary>
+    Tracks model changes triggered by the AIM web page via SILK. The sample is
+    the model's numeric key, so models that this Chrome version doesn't know get
+    their own bucket. Replaces
+    ContextualSearch.Models.ChangedByAIM.{ContextualSearchSource}.
+  </summary>
+  <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
+</histogram>
+
+<histogram
+    name="ContextualSearch.KeyedModel.ModeOnSubmission.{ContextualSearchSource}"
+    enum="OmniboxModelMode" expires_after="2027-11-20">
+  <owner>ananyaseelam@google.com</owner>
+  <owner>bofengchen@google.com</owner>
+  <owner>chrome-desktop-search@google.com</owner>
+  <summary>
+    Records the active model when the user submits a query. The sample is the
+    model's numeric key, so models that this Chrome version doesn't know get
+    their own bucket. Replaces
+    ContextualSearch.Models.ModeOnSubmission.{ContextualSearchSource}.
+  </summary>
+  <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
+</histogram>
+
+<histogram name="ContextualSearch.KeyedModel.Selected.{ContextualSearchSource}"
+    enum="OmniboxModelMode" expires_after="2027-11-20">
+  <owner>ananyaseelam@google.com</owner>
+  <owner>ameurhosni@google.com</owner>
+  <owner>chrome-mobile-search@google.com</owner>
+  <summary>
+    Records when a model is explicitly selected by the user in the menu. The
+    sample is the model's numeric key, so models that this Chrome version
+    doesn't know get their own bucket. Replaces
+    ContextualSearch.Models.Selected.{ContextualSearchSource}.
+  </summary>
+  <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
+</histogram>
+
+<histogram name="ContextualSearch.KeyedModel.Shown.{ContextualSearchSource}"
+    enum="OmniboxModelMode" expires_after="2027-11-20">
+  <owner>ananyaseelam@google.com</owner>
+  <owner>christianxu@google.com</owner>
+  <owner>chrome-mobile-search@google.com</owner>
+  <summary>
+    Recorded when an AIM model is shown in the composebox menu. The sample is
+    the model's numeric key, so models that this Chrome version doesn't know get
+    their own bucket. Replaces
+    ContextualSearch.Models.Shown.{ContextualSearchSource}.
+  </summary>
+  <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
+</histogram>
+
+<histogram name="ContextualSearch.KeyedModel.{ContextualSearchSource}"
+    enum="OmniboxModelMode" expires_after="2027-11-20">
+  <owner>ananyaseelam@google.com</owner>
+  <owner>bofengchen@google.com</owner>
+  <owner>chrome-desktop-search@google.com</owner>
+  <summary>
+    Tracks the active model selected in the composebox. Recorded when the user
+    switches to a model. The sample is the model's numeric key, so models that
+    this Chrome version doesn't know get their own bucket. Replaces
+    ContextualSearch.Models.{ContextualSearchSource}.
+  </summary>
+  <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
+</histogram>
+
+<histogram
+    name="ContextualSearch.KeyedTool.ChangedByAIM.{ContextualSearchSource}"
+    enum="OmniboxToolMode" expires_after="2027-11-20">
+  <owner>ananyaseelam@google.com</owner>
+  <owner>jamesleung@google.com</owner>
+  <owner>chrome-desktop-search@google.com</owner>
+  <summary>
+    Tracks tool changes triggered by the AIM web page via SILK, such as when the
+    user sends a message to AIM that triggers Canvas mode automatically. The
+    sample is the tool's numeric key, so tools that this Chrome version doesn't
+    know get their own bucket. Replaces
+    ContextualSearch.Tools.ChangedByAIM.{ContextualSearchSource}.
+  </summary>
+  <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
+</histogram>
+
+<histogram
+    name="ContextualSearch.KeyedTool.ModeOnSubmission.{ContextualSearchSource}"
+    enum="OmniboxToolMode" expires_after="2027-11-20">
+  <owner>ananyaseelam@google.com</owner>
+  <owner>bofengchen@google.com</owner>
+  <owner>chrome-desktop-search@google.com</owner>
+  <summary>
+    Records the active tool when the user submits a query. The sample is the
+    tool's numeric key, so tools that this Chrome version doesn't know get their
+    own bucket. Replaces
+    ContextualSearch.Tools.ModeOnSubmission.{ContextualSearchSource}.
+  </summary>
+  <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
+</histogram>
+
+<histogram name="ContextualSearch.KeyedTool.Selected.{ContextualSearchSource}"
+    enum="OmniboxToolMode" expires_after="2027-11-20">
+  <owner>ananyaseelam@google.com</owner>
+  <owner>ameurhosni@google.com</owner>
+  <owner>chrome-mobile-search@google.com</owner>
+  <summary>
+    Records when a tool is explicitly selected by the user in the menu. The
+    sample is the tool's numeric key, so tools that this Chrome version doesn't
+    know get their own bucket. Replaces
+    ContextualSearch.Tools.Selected.{ContextualSearchSource}.
+  </summary>
+  <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
+</histogram>
+
+<histogram name="ContextualSearch.KeyedTool.Shown.{ContextualSearchSource}"
+    enum="OmniboxToolMode" expires_after="2027-11-20">
+  <owner>ananyaseelam@google.com</owner>
+  <owner>christianxu@google.com</owner>
+  <owner>chrome-mobile-search@google.com</owner>
+  <summary>
+    Recorded when an AIM tool is shown in the composebox menu. The sample is the
+    tool's numeric key, so tools that this Chrome version doesn't know get their
+    own bucket. Replaces ContextualSearch.Tools.Shown.{ContextualSearchSource}.
+  </summary>
+  <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
+</histogram>
+
+<histogram name="ContextualSearch.KeyedTool.{ContextualSearchSource}"
+    enum="OmniboxToolMode" expires_after="2027-11-20">
+  <owner>ananyaseelam@google.com</owner>
+  <owner>bofengchen@google.com</owner>
+  <owner>chrome-desktop-search@google.com</owner>
+  <summary>
+    Tracks the active tool selected in the composebox. Recorded when the user
+    switches to a tool. The sample is the tool's numeric key, so tools that this
+    Chrome version doesn't know get their own bucket. Replaces
+    ContextualSearch.Tools.{ContextualSearchSource}.
   </summary>
   <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
 </histogram>
@@ -439,7 +600,8 @@ chromium-metrics-reviews@google.com.
   <owner>jamesleung@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
-    Tracks model mode changes triggered by AIM webpage via SILK.
+    Tracks model mode changes triggered by AIM webpage via SILK. Models that
+    this Chrome version doesn't know go to the overflow bucket.
   </summary>
   <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
 </histogram>
@@ -452,7 +614,8 @@ chromium-metrics-reviews@google.com.
   <summary>
     Tracks what model the user was using when they submitted the query. This
     metric is recorded only once the user has submitted the query and navigated
-    to AIM.
+    to AIM. Models that this Chrome version doesn't know go to the overflow
+    bucket.
   </summary>
   <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
 </histogram>
@@ -462,7 +625,8 @@ chromium-metrics-reviews@google.com.
   <owner>ameurhosni@google.com</owner>
   <owner>chrome-mobile-search@google.com</owner>
   <summary>
-    Records when a model is explicitly selected by the user in the menu.
+    Records when a model is explicitly selected by the user in the menu. Models
+    that this Chrome version doesn't know go to the overflow bucket.
   </summary>
   <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
 </histogram>
@@ -471,7 +635,10 @@ chromium-metrics-reviews@google.com.
     enum="ContextualSearchAimModel" expires_after="2027-04-01">
   <owner>christianxu@google.com</owner>
   <owner>chrome-mobile-search@google.com</owner>
-  <summary>Recorded when an AIM model is shown in the composebox menu.</summary>
+  <summary>
+    Recorded when an AIM model is shown in the composebox menu. Models that this
+    Chrome version doesn't know go to the overflow bucket.
+  </summary>
   <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
 </histogram>
 
@@ -481,14 +648,15 @@ chromium-metrics-reviews@google.com.
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
     Tracks the active model selected in the composebox. Recorded when the user
-    switches to a model.
+    switches to a model. Models that this Chrome version doesn't know go to the
+    overflow bucket.
   </summary>
   <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
 </histogram>
 
 <histogram
     name="ContextualSearch.NoAcMatch.SubmitQuery.{ContextualSearchSource}"
-    enum="ContextualSearchNoAcMatchState" expires_after="2027-03-15">
+    enum="ContextualSearchNoAcMatchState" expires_after="2027-05-23">
   <owner>niharm@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -514,7 +682,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="ContextualSearch.Query.FileCount.FunnelMetrics.{ContextualSearchFunnel}.{ContextualSearchSource}"
-    units="count" expires_after="2027-03-07">
+    units="count" expires_after="2027-05-09">
   <owner>hujasonx@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -567,7 +735,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="ContextualSearch.Query.TextLength.FunnelMetrics.{ContextualSearchFunnel}.{ContextualSearchSource}"
-    units="characters" expires_after="2027-03-21">
+    units="characters" expires_after="2027-05-23">
   <owner>hujasonx@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -580,7 +748,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ContextualSearch.Query.TextLength.{ContextualSearchSource}"
-    units="characters" expires_after="2027-03-21">
+    units="characters" expires_after="2027-05-23">
   <owner>hujasonx@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -742,7 +910,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="ContextualSearch.Session.File.Browser.UploadAttemptCount.{ContextualSearchFileTypes}.{ContextualSearchSource}"
-    units="count" expires_after="2027-03-21">
+    units="count" expires_after="2027-05-23">
   <owner>hujasonx@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -759,7 +927,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="ContextualSearch.Session.File.Browser.UploadAttemptCount.{ContextualSearchSource}"
-    units="count" expires_after="2027-03-21">
+    units="count" expires_after="2027-05-23">
   <owner>wenhuc@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -773,7 +941,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="ContextualSearch.Session.File.Browser.UploadFailureCount.FunnelMetrics.{ContextualSearchFileTypes}.{ContextualSearchFunnel}.{ContextualSearchSource}"
-    units="count" expires_after="2027-03-21">
+    units="count" expires_after="2027-05-23">
   <owner>hujasonx@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -806,7 +974,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="ContextualSearch.Session.File.Browser.UploadFailureCount.{ContextualSearchFileTypes}.{ContextualSearchSource}"
-    units="count" expires_after="2027-03-21">
+    units="count" expires_after="2027-05-23">
   <owner>hujasonx@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -823,7 +991,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="ContextualSearch.Session.File.Browser.UploadFailureCount.{ContextualSearchSource}"
-    units="count" expires_after="2027-03-21">
+    units="count" expires_after="2027-05-23">
   <owner>wenhuc@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -870,7 +1038,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="ContextualSearch.Session.File.Browser.UploadSuccessCount.{ContextualSearchFileTypes}.{ContextualSearchSource}"
-    units="count" expires_after="2027-03-07">
+    units="count" expires_after="2027-05-09">
   <owner>hujasonx@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -1005,7 +1173,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ContextualSearch.Session.QueryCount.{ContextualSearchSource}"
-    units="count" expires_after="2027-03-07">
+    units="count" expires_after="2027-05-09">
   <owner>hujasonx@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -1047,13 +1215,52 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram
+    name="ContextualSearch.SessionEnd.{Result}.KeyedModel.{ContextualSearchSource}"
+    enum="OmniboxModelMode" expires_after="2027-11-20">
+  <owner>ananyaseelam@google.com</owner>
+  <owner>christianxu@google.com</owner>
+  <owner>chrome-mobile-search@google.com</owner>
+  <summary>
+    Records the active model when a composebox session ends in {Result}. The
+    sample is the model's numeric key, so models that this Chrome version
+    doesn't know get their own bucket. Replaces
+    ContextualSearch.SessionEnd.{Result}.ModelMode.{ContextualSearchSource}.
+  </summary>
+  <token key="Result">
+    <variant name="Abandoned"/>
+    <variant name="Navigated"/>
+  </token>
+  <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
+</histogram>
+
+<histogram
+    name="ContextualSearch.SessionEnd.{Result}.KeyedTool.{ContextualSearchSource}"
+    enum="OmniboxToolMode" expires_after="2027-11-20">
+  <owner>ananyaseelam@google.com</owner>
+  <owner>christianxu@google.com</owner>
+  <owner>chrome-mobile-search@google.com</owner>
+  <summary>
+    Records the active tool when a composebox session ends in {Result}. The
+    sample is the tool's numeric key, so tools that this Chrome version doesn't
+    know get their own bucket. Replaces
+    ContextualSearch.SessionEnd.{Result}.ToolMode.{ContextualSearchSource}.
+  </summary>
+  <token key="Result">
+    <variant name="Abandoned"/>
+    <variant name="Navigated"/>
+  </token>
+  <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
+</histogram>
+
+<histogram
     name="ContextualSearch.SessionEnd.{Result}.ModelMode.{ContextualSearchSource}"
     enum="ContextualSearchAimModel" expires_after="2027-04-01">
   <owner>christianxu@google.com</owner>
   <owner>chrome-mobile-search@google.com</owner>
   <summary>
     Records the active model mode used when a composebox session ended in
-    {Result}. Recorded at the end of the session.
+    {Result}. Recorded at the end of the session. Models that this Chrome
+    version doesn't know go to the overflow bucket.
   </summary>
   <token key="Result">
     <variant name="Abandoned"/>
@@ -1069,7 +1276,8 @@ chromium-metrics-reviews@google.com.
   <owner>chrome-mobile-search@google.com</owner>
   <summary>
     Records the active tool mode used when a composebox session ended in
-    {Result}. Recorded at the end of the session.
+    {Result}. Recorded at the end of the session. Tools that this Chrome version
+    doesn't know go to the overflow bucket.
   </summary>
   <token key="Result">
     <variant name="Abandoned"/>
@@ -1153,7 +1361,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ContextualSearch.TabContextAdded.AccountMatches"
-    enum="Boolean" expires_after="2027-03-21">
+    enum="Boolean" expires_after="2027-05-23">
   <owner>sophiechang@chromium.org</owner>
   <owner>chrome-contextual-tasks-eng@google.com</owner>
   <summary>
@@ -1179,7 +1387,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="ContextualSearch.TabContextAddedFromPlusButton.{ContextualSearchSource}"
-    units="count" expires_after="2027-03-21">
+    units="count" expires_after="2027-05-23">
   <owner>hujasonx@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -1192,7 +1400,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="ContextualSearch.TabContextAddedFromTabSuggestionChip.{ContextualSearchSource}"
-    units="count" expires_after="2027-03-21">
+    units="count" expires_after="2027-05-23">
   <owner>hujasonx@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -1270,7 +1478,8 @@ chromium-metrics-reviews@google.com.
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
     Tracks tool mode changes triggered by AIM webpage via SILK, such as when the
-    user sends a message to AIM that triggers Canvas mode automatically.
+    user sends a message to AIM that triggers Canvas mode automatically. Tools
+    that this Chrome version doesn't know go to the overflow bucket.
   </summary>
   <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
 </histogram>
@@ -1283,7 +1492,8 @@ chromium-metrics-reviews@google.com.
   <summary>
     Tracks what tool mode the user was in when they submitted the query. This
     metric is recorded only once the user has submitted the query and navigated
-    to AIM.
+    to AIM. Tools that this Chrome version doesn't know go to the overflow
+    bucket.
   </summary>
   <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
 </histogram>
@@ -1293,7 +1503,8 @@ chromium-metrics-reviews@google.com.
   <owner>ameurhosni@google.com</owner>
   <owner>chrome-mobile-search@google.com</owner>
   <summary>
-    Records when a tool is explicitly selected by the user in the menu.
+    Records when a tool is explicitly selected by the user in the menu. Tools
+    that this Chrome version doesn't know go to the overflow bucket.
   </summary>
   <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
 </histogram>
@@ -1302,7 +1513,10 @@ chromium-metrics-reviews@google.com.
     enum="OmniboxToolMode" expires_after="2027-04-01">
   <owner>christianxu@google.com</owner>
   <owner>chrome-mobile-search@google.com</owner>
-  <summary>Recorded when an AIM tool is shown in the composebox menu.</summary>
+  <summary>
+    Recorded when an AIM tool is shown in the composebox menu. Tools that this
+    Chrome version doesn't know go to the overflow bucket.
+  </summary>
   <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
 </histogram>
 
@@ -1312,7 +1526,8 @@ chromium-metrics-reviews@google.com.
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
     Tracks the active tool selected in the composebox. Recorded when the user
-    switches to a tool.
+    switches to a tool. Tools that this Chrome version doesn't know go to the
+    overflow bucket.
   </summary>
   <token key="ContextualSearchSource" variants="ContextualSearchSource"/>
 </histogram>
@@ -1356,7 +1571,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="ContextualSearch.UserAction.SubmitQueryV2.{ContextualSearchSource}"
-    enum="ContextualSearchContextState" expires_after="2027-03-15">
+    enum="ContextualSearchContextState" expires_after="2027-05-23">
   <owner>niharm@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -1372,7 +1587,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="ContextualSearch.UserAction.SubmitVoiceQuery.{ContextualSearchSource}"
-    enum="Boolean" expires_after="2027-03-10">
+    enum="Boolean" expires_after="2027-05-09">
   <owner>niharm@google.com</owner>
   <owner>chrome-desktop-search@google.com</owner>
   <summary>
@@ -1398,7 +1613,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="{ContextualSearchSource}.AimEntrypoint.{PopupType}.ContextualElement.Clicked"
-    enum="ContextType" expires_after="2027-03-21">
+    enum="ContextType" expires_after="2027-05-23">
   <owner>mfacey@chromium.org</owner>
   <owner>mahmadi@chromium.org</owner>
   <owner>khalidpeer@chromium.org</owner>
@@ -1416,7 +1631,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="{ContextualSearchSource}.AimEntrypoint.{PopupType}.ContextualElement.Shown"
-    enum="ContextType" expires_after="2027-03-21">
+    enum="ContextType" expires_after="2027-05-23">
   <owner>mfacey@chromium.org</owner>
   <owner>mahmadi@chromium.org</owner>
   <owner>khalidpeer@chromium.org</owner>

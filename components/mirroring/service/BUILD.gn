@@ -63,7 +63,6 @@ component("mirroring_service") {
     "//mojo/public/cpp/system",
     "//net",
     "//services/viz/public/cpp/gpu",
-    "//third_party/jsoncpp",  # Required by Open Screen API.
     "//third_party/openscreen/src/cast/streaming:common",
     "//third_party/openscreen/src/cast/streaming:sender",
     "//ui/base",
@@ -94,8 +93,14 @@ source_set("unittests") {
     "openscreen_session_host_unittest.cc",
     "openscreen_stats_client_unittest.cc",
     "remoting_sender_unittest.cc",
+    "simulated_network_link.cc",
+    "simulated_network_link.h",
+    "simulated_network_link_unittest.cc",
     "test_receiver_session_helpers.cc",
     "test_receiver_session_helpers.h",
+    "text_document_content.cc",
+    "text_document_content.h",
+    "text_document_content_unittest.cc",
     "video_capture_client_unittest.cc",
   ]
 

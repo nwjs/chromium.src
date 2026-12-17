@@ -434,6 +434,7 @@ std::wstring Elevator::GenerateIsolatedCommandLine(
       ::switches::kApp,
       ::switches::kPwaLauncherVersion,
       ::switches::kAppRunOnOsLoginMode,
+      ::switches::kOmniboxEverywhere,
       // Jumplist action.
       ::switches::kWinJumplistAction,
       // Do not de-elevate.
@@ -449,6 +450,7 @@ std::wstring Elevator::GenerateIsolatedCommandLine(
       ::switches::kHideIcons,
       // Startup related.
       ::switches::kStartupForegroundLaunch,
+      ::switches::kIsolatedStubStartQpcUs,
       // Uninstall related.
       ::switches::kUninstall,
       ::switches::kUninstallAppId,

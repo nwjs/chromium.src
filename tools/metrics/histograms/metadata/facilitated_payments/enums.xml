@@ -34,7 +34,7 @@ reviewer.
              user action"/>
   <int value="4" label="The FOP selector was dismissed by a user action"/>
   <int value="5" label="Another type of FOP is selected"/>
-  <int value="6" label="The A2A payment flag is not enabled"/>
+  <int value="6" label="(Obsolete) The A2A payment flag is not enabled"/>
 </enum>
 
 <!-- LINT.ThenChange(/components/facilitated_payments/core/metrics/facilitated_payments_metrics.h:A2AFlowExitedReason) -->
@@ -258,6 +258,44 @@ reviewer.
 </enum>
 
 <!-- LINT.ThenChange(/components/facilitated_payments/core/metrics/facilitated_payments_metrics.h:QrCodeHeuristicSignal) -->
+
+<!-- LINT.IfChange(FacilitatedPayments.QrCode.Scheme) -->
+
+<enum name="FacilitatedPayments.QrCode.Scheme">
+  <int value="0" label="Unknown"/>
+  <int value="1" label="Pix"/>
+  <int value="2" label="DuitNow"/>
+  <int value="3" label="PromptPay"/>
+  <int value="4" label="QRIS"/>
+  <int value="5" label="ShopeePay"/>
+  <int value="6" label="MoMo"/>
+</enum>
+
+<!-- LINT.ThenChange(/components/facilitated_payments/core/metrics/facilitated_payments_metrics.h:QrCodeScheme) -->
+
+<!-- LINT.IfChange(FacilitatedPayments.QrCode.SourceElementType) -->
+
+<enum name="FacilitatedPayments.QrCode.SourceElementType">
+  <int value="0" label="img element"/>
+  <int value="1" label="canvas element"/>
+</enum>
+
+<!-- LINT.ThenChange(/components/facilitated_payments/core/metrics/facilitated_payments_metrics.h:QrCodeSourceElementType) -->
+
+<!-- LINT.IfChange(FacilitatedPayments.QrCode.ValidationResult) -->
+
+<enum name="FacilitatedPayments.QrCode.ValidationResult">
+  <int value="0" label="Valid (non-Pix scheme)"/>
+  <int value="1" label="Valid static Pix code"/>
+  <int value="2" label="Valid dynamic Pix code"/>
+  <int value="3" label="Not a payment code"/>
+  <int value="4" label="Unsupported scheme"/>
+  <int value="5" label="Failed TLV parsing"/>
+  <int value="6" label="Failed CRC check"/>
+  <int value="7" label="Empty additional data field template"/>
+</enum>
+
+<!-- LINT.ThenChange(/components/facilitated_payments/core/metrics/facilitated_payments_metrics.h:QrCodeValidationResult) -->
 
 <!-- LINT.IfChange(FacilitatedPayments.UiScreen) -->
 

@@ -957,8 +957,7 @@ suite('SearchboxMixinTest', () => {
         const mockInput = element.getInputElement();
         await simulateUserTextInput(mockInput, 'hello');
 
-        const matches =
-            [createSearchMatch({allowedToBeDefaultMatch: true})];
+        const matches = [createSearchMatch({allowedToBeDefaultMatch: true})];
         element.onAutocompleteResultChanged(createAutocompleteResult({
           queryId: element.activeQueryId,
           input: 'hello',

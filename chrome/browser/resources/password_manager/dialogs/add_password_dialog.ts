@@ -14,13 +14,15 @@ import type {CrInputElement} from 'chrome://resources/cr_elements/cr_input/cr_in
 import type {CrTextareaElement} from 'chrome://resources/cr_elements/cr_textarea/cr_textarea.js';
 import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
 import {assert} from 'chrome://resources/js/assert.js';
+import {htmlEscape} from 'chrome://resources/js/util.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
+import type {DomainInfo} from '../password_manager.mojom-webui.js';
 import {PasswordManagerImpl} from '../password_manager_proxy.js';
 import {Page, Router} from '../router.js';
-import {ShowPasswordMixinLit} from '../show_password_mixin_lit.js';
-import {UserUtilMixinLit} from '../user_utils_mixin_lit.js';
+import {ShowPasswordMixin} from '../show_password_mixin.js';
+import {UserUtilMixin} from '../user_utils_mixin.js';
 
 import {getCss} from './add_password_dialog.css.js';
 import {getHtml} from './add_password_dialog.html.js';
@@ -32,7 +34,7 @@ import {getHtml} from './add_password_dialog.html.js';
  * persisted to logs. Entries should not be renumbered and numeric values should
  * never be reused.
  */
-export enum AddCredentialFromSettingsUserInteractions {
+enum AddCredentialFromSettingsUserInteractions {
   // Used when the add credential dialog is opened from the settings.
   ADD_DIALOG_OPENED = 0,
   // Used when the add credential dialog is closed from the settings.
@@ -106,7 +108,7 @@ export const PASSWORD_NOTE_WARNING_CHARACTER_COUNT = 900;
 export const PASSWORD_NOTE_MAX_CHARACTER_COUNT = 1000;
 
 const AddPasswordDialogElementBase =
-    UserUtilMixinLit(ShowPasswordMixinLit(I18nMixinLit(CrLitElement)));
+    UserUtilMixin(ShowPasswordMixin(I18nMixinLit(CrLitElement)));
 
 function getUsernamesByOrigin(
     passwords: chrome.passwordsPrivate.PasswordUiEntry[]):
@@ -143,17 +145,12 @@ export class AddPasswordDialogElement extends AddPasswordDialogElementBase {
       username_: {type: String},
       password_: {type: String},
       note_: {type: String},
-      urlCollection_: {type: Object},
+      domainInfo_: {type: Object},
       usernamesBySignonRealm_: {type: Object},
-
-      /**
-       * Error message if the website input is invalid.
-       */
-      websiteErrorMessage_: {type: String},
-
+      isWebsiteRejected_: {type: Boolean},
+      isWebsiteBlurred_: {type: Boolean},
       usernameErrorMessage_: {type: String},
       isPasswordInvalid_: {type: Boolean},
-      canAddPassword_: {type: Boolean},
     };
   }
 
@@ -161,19 +158,21 @@ export class AddPasswordDialogElement extends AddPasswordDialogElementBase {
   protected accessor username_: string = '';
   protected accessor password_: string = '';
   protected accessor note_: string = '';
+  private accessor domainInfo_: DomainInfo|null = null;
   private accessor usernamesBySignonRealm_: Map<string, Set<string>> =
       new Map();
-  protected accessor websiteErrorMessage_: string|null = null;
+  // Whether the `getDomainInfo` lookup found the website invalid.
+  private accessor isWebsiteRejected_: boolean = false;
+  // Whether `#websiteInput` lost focus since its last edit. An empty or
+  // dotless website is reported only then, not while the user types.
+  private accessor isWebsiteBlurred_: boolean = false;
   protected accessor usernameErrorMessage_: string|null = null;
-  protected accessor canAddPassword_: boolean = false;
   protected accessor isPasswordInvalid_: boolean = false;
-  private accessor urlCollection_: chrome.passwordsPrivate.UrlCollection|null =
-      null;
+
   protected readonly storeOptionAccountValue_: string =
       chrome.passwordsPrivate.PasswordStoreSet.ACCOUNT;
   protected readonly storeOptionDeviceValue_: string =
       chrome.passwordsPrivate.PasswordStoreSet.DEVICE;
-
   private setSavedPasswordsListener_: (
       (entries: chrome.passwordsPrivate.PasswordUiEntry[]) => void)|null = null;
 
@@ -204,20 +203,10 @@ export class AddPasswordDialogElement extends AddPasswordDialogElementBase {
 
     const changedPrivateProperties =
         changedProperties as Map<PropertyKey, unknown>;
-    if (changedPrivateProperties.has('urlCollection_') ||
+    if (changedPrivateProperties.has('domainInfo_') ||
         changedPrivateProperties.has('username_') ||
         changedPrivateProperties.has('usernamesBySignonRealm_')) {
       this.usernameErrorMessage_ = this.computeUsernameErrorMessage_();
-    }
-
-    if (changedPrivateProperties.has('websiteErrorMessage_') ||
-        changedPrivateProperties.has('website_') ||
-        changedPrivateProperties.has('urlCollection_') ||
-        changedPrivateProperties.has('username_') ||
-        changedPrivateProperties.has('usernamesBySignonRealm_') ||
-        changedPrivateProperties.has('password_') ||
-        changedPrivateProperties.has('note_')) {
-      this.canAddPassword_ = this.computeCanAddPassword_();
     }
   }
 
@@ -235,22 +224,6 @@ export class AddPasswordDialogElement extends AddPasswordDialogElementBase {
     }
   }
 
-  protected onWebsiteValueChanged_(e: CustomEvent<{value: string}>) {
-    this.website_ = e.detail.value;
-  }
-
-  protected onUsernameValueChanged_(e: CustomEvent<{value: string}>) {
-    this.username_ = e.detail.value;
-  }
-
-  protected onPasswordValueChanged_(e: CustomEvent<{value: string}>) {
-    this.password_ = e.detail.value;
-  }
-
-  protected onNoteValueChanged_(e: CustomEvent<{value: string}>) {
-    this.note_ = e.detail.value;
-  }
-
   protected onCancelClick_() {
     this.closeDialog_();
   }
@@ -265,39 +238,63 @@ export class AddPasswordDialogElement extends AddPasswordDialogElementBase {
    * Helper function that checks whether the entered url is valid.
    */
   protected onWebsiteInput_() {
-    if (this.website_.length === 0) {
-      this.websiteErrorMessage_ = null;
+    const website = this.$.websiteInput.value;
+    this.website_ = website;
+    this.isWebsiteBlurred_ = false;
+    if (website.length === 0) {
+      this.domainInfo_ = null;
+      this.isWebsiteRejected_ = false;
       return;
     }
     PasswordManagerImpl.getInstance()
-        .getUrlCollection(this.website_)
-        .then(urlCollection => {
-          this.urlCollection_ = urlCollection;
-          this.websiteErrorMessage_ =
-              !urlCollection ? this.i18n('notValidWebsite') : null;
-        })
-        .catch(() => this.websiteErrorMessage_ = this.i18n('notValidWebsite'));
+        .getDomainInfo(website)
+        .then(domainInfo => {
+          if (this.website_ !== website) {
+            return;
+          }
+          this.domainInfo_ = domainInfo;
+          this.isWebsiteRejected_ = !domainInfo;
+        });
   }
 
   protected onWebsiteInputBlur_() {
-    if (this.website_.length === 0) {
-      this.websiteErrorMessage_ = '';
-    } else if (!this.websiteErrorMessage_ && !this.website_.includes('.')) {
-      this.websiteErrorMessage_ =
-          this.i18n('missingTLD', `${this.website_}.com`);
-    }
+    this.isWebsiteBlurred_ = true;
+  }
+
+  private isWebsiteMissing_(): boolean {
+    return this.isWebsiteBlurred_ && this.website_.length === 0;
+  }
+
+  // `getDomainInfo()` prepends `https://` to a website typed without a
+  // scheme, so a bare word like "example" is a valid URL. This UI hint
+  // catches the likely forgotten TLD instead. It marks the input invalid,
+  // so valid hosts such as `localhost` are flagged too.
+  private isWebsiteMissingTld_(): boolean {
+    return this.isWebsiteBlurred_ && this.website_.length > 0 &&
+        !this.website_.includes('.');
   }
 
   protected isWebsiteInputInvalid_(): boolean {
-    return this.websiteErrorMessage_ !== null;
+    return this.isWebsiteRejected_ || this.isWebsiteMissing_() ||
+        this.isWebsiteMissingTld_();
   }
 
-  protected showWebsiteError_(): boolean {
-    return !!this.websiteErrorMessage_ && this.websiteErrorMessage_.length > 0;
+  protected getWebsiteErrorMessage_(): string {
+    if (this.isWebsiteRejected_) {
+      return this.i18n('notValidWebsite');
+    }
+    if (this.isWebsiteMissingTld_()) {
+      return this.i18n('missingTLD', `${htmlEscape(this.website_)}.com`);
+    }
+    return '';
+  }
+
+  protected onUsernameInput_() {
+    this.username_ = this.$.usernameInput.value;
   }
 
   private computeUsernameErrorMessage_(): string|null {
-    const signonRealm = this.urlCollection_?.signonRealm;
+    const signonRealm = this.domainInfo_?.signonRealm;
     if (!signonRealm) {
       return null;
     }
@@ -305,7 +302,7 @@ export class AddPasswordDialogElement extends AddPasswordDialogElementBase {
         this.usernamesBySignonRealm_.get(signonRealm)!.has(this.username_)) {
       recordAddCredentialInteraction(AddCredentialFromSettingsUserInteractions
                                          .DUPLICATED_CREDENTIAL_ENTERED);
-      return this.i18n('usernameAlreadyUsed', this.website_);
+      return this.i18n('usernameAlreadyUsed', htmlEscape(this.website_));
     }
     return null;
   }
@@ -315,11 +312,16 @@ export class AddPasswordDialogElement extends AddPasswordDialogElementBase {
   }
 
   protected onPasswordInput_() {
+    this.password_ = this.$.passwordInput.value;
     this.isPasswordInvalid_ = this.password_.length === 0;
   }
 
-  protected onPasswordBlur_() {
-    this.onPasswordInput_();
+  protected onPasswordInputBlur_() {
+    this.isPasswordInvalid_ = this.password_.length === 0;
+  }
+
+  protected onNoteInput_() {
+    this.note_ = this.$.noteInput.value;
   }
 
   protected isNoteInputInvalid_(): boolean {
@@ -342,25 +344,14 @@ export class AddPasswordDialogElement extends AddPasswordDialogElementBase {
             PASSWORD_NOTE_MAX_CHARACTER_COUNT);
   }
 
-  private computeCanAddPassword_(): boolean {
-    if (this.isWebsiteInputInvalid_() || this.website_.length === 0) {
-      return false;
-    }
-    if (this.doesUsernameExistAlready_()) {
-      return false;
-    }
-    if (this.password_.length === 0) {
-      return false;
-    }
-    if (this.isNoteInputInvalid_()) {
-      return false;
-    }
-    return true;
+  protected isAddButtonDisabled_(): boolean {
+    return !this.website_ || !this.password_ || this.isWebsiteInputInvalid_() ||
+        this.doesUsernameExistAlready_() || this.isNoteInputInvalid_();
   }
 
-  protected onAddClick_() {
-    assert(this.computeCanAddPassword_());
-    assert(this.urlCollection_);
+  protected onAddButtonClick_() {
+    assert(!this.isAddButtonDisabled_());
+    assert(this.domainInfo_);
     recordAddCredentialInteraction(
         AddCredentialFromSettingsUserInteractions.CREDENTIAL_ADDED);
     const useAccountStore = this.isAccountStoreUser &&
@@ -371,7 +362,7 @@ export class AddPasswordDialogElement extends AddPasswordDialogElementBase {
 
     PasswordManagerImpl.getInstance()
         .addPassword({
-          url: this.urlCollection_.signonRealm,
+          url: this.domainInfo_.signonRealm,
           username: this.username_,
           password: this.password_,
           note: this.note_,
@@ -384,19 +375,19 @@ export class AddPasswordDialogElement extends AddPasswordDialogElementBase {
   }
 
   protected getViewExistingPasswordAriaDescription_(): string {
-    return this.urlCollection_ ?
+    return this.domainInfo_ ?
         this.i18n(
-            'viewExistingPasswordAriaDescription', this.username_,
-            this.urlCollection_.shown) :
+            'viewExistingPasswordAriaDescription', htmlEscape(this.username_),
+            this.domainInfo_.humanReadableName) :
         '';
   }
 
-  protected onViewExistingPasswordClick_(e: Event) {
+  protected onViewExistingPasswordLinkClick_(e: Event) {
     recordAddCredentialInteraction(
         AddCredentialFromSettingsUserInteractions.DUPLICATE_CREDENTIAL_VIEWED);
     e.preventDefault();
     Router.getInstance().navigateTo(
-        Page.PASSWORD_DETAILS, this.urlCollection_?.shown);
+        Page.PASSWORD_DETAILS, this.domainInfo_?.humanReadableName);
     this.closeDialog_();
   }
 }

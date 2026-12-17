@@ -9,7 +9,6 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/i18n/language_tag.h"
-#include "base/i18n/tag_converters.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/browser_process.h"
@@ -481,9 +480,7 @@ void ShippingAddressEditorViewController::UpdateEditorFields() {
 
   std::vector<std::vector<autofill::AutofillAddressUIComponent>> components;
   autofill::GetAddressComponents(
-      chosen_country_code,
-      base::i18n::GetLanguageTagFromString(state()->GetApplicationLocale())
-          .value_or(base::i18n::GetKnownLanguageTag("und")),
+      chosen_country_code, state()->GetApplicationLocale(),
       /*include_literals=*/false, &components, &language_code_);
 
   // Insert the Country combobox at the top.
@@ -546,7 +543,7 @@ void ShippingAddressEditorViewController::OnDataChanged(bool synchronous) {
 bool ShippingAddressEditorViewController::SaveFieldsToProfile(
     autofill::AutofillProfile* profile,
     bool ignore_errors) {
-  const std::string& locale = state()->GetApplicationLocale();
+  const base::i18n::LanguageTag& locale = state()->GetApplicationLocale();
   // The country must be set first, because the profile uses the country to
   // interpret some of the data (e.g., phone numbers) passed to SetInfo.
   views::Combobox* combobox =

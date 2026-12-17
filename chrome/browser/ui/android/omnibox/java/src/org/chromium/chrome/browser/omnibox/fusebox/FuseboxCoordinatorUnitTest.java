@@ -204,6 +204,7 @@ public class FuseboxCoordinatorUnitTest {
                         mBackPressManager,
                         isForcedPhoneStyleOmnibox);
         coordinator.setUrlTextWrappingSupplier(mUrlTextWrappingSupplier);
+        coordinator.setIsFuseboxGuidedTourModeActiveSupplier(() -> false);
         coordinator.setOnInteractionCompletedCallback(mOnInteractionCompletedCallback);
         return coordinator;
     }
@@ -345,6 +346,8 @@ public class FuseboxCoordinatorUnitTest {
                 Set.of(
                         PageClassification.INSTANT_NTP_WITH_OMNIBOX_AS_STARTING_FOCUS,
                         PageClassification.SEARCH_RESULT_PAGE_NO_SEARCH_TERM_REPLACEMENT,
+                        PageClassification.BLANK,
+                        PageClassification.HOME_PAGE,
                         PageClassification.OTHER));
     }
 
@@ -358,6 +361,8 @@ public class FuseboxCoordinatorUnitTest {
                 Set.of(
                         PageClassification.INSTANT_NTP_WITH_OMNIBOX_AS_STARTING_FOCUS,
                         PageClassification.SEARCH_RESULT_PAGE_NO_SEARCH_TERM_REPLACEMENT,
+                        PageClassification.BLANK,
+                        PageClassification.HOME_PAGE,
                         PageClassification.OTHER,
                         PageClassification.ANDROID_SHORTCUTS_WIDGET));
     }
@@ -412,19 +417,23 @@ public class FuseboxCoordinatorUnitTest {
     @Test
     @EnableFeatures(OmniboxFeatureList.OMNIBOX_MULTIMODAL_INPUT)
     public void testNotifyOmniboxSessionEnded() {
+        mCoordinator.setMediatorForTesting(mMediator);
         mCoordinator.beginInput(mSession);
         RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
+
         mCoordinator.notifyOmniboxSessionEnded(true);
 
         verify(mMetrics).notifyOmniboxSessionEnded(eq(true), anyInt(), anyInt(), anyInt(), any());
+        verify(mMediator).onUserNavigated();
 
         mCoordinator.endInput();
-        clearInvocations(mMetrics);
+        clearInvocations(mMetrics, mMediator);
 
         mCoordinator.beginInput(mSession);
         mCoordinator.notifyOmniboxSessionEnded(false);
 
         verify(mMetrics).notifyOmniboxSessionEnded(eq(false), anyInt(), anyInt(), anyInt(), any());
+        verify(mMediator, never()).onUserNavigated();
     }
 
     @Test

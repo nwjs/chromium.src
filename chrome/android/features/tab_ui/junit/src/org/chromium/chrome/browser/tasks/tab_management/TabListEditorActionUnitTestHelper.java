@@ -16,6 +16,7 @@ import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -59,8 +60,8 @@ public class TabListEditorActionUnitTestHelper {
         }
 
         @Nullable
-        Token getTabGroupId() {
-            return mIsGroup ? new Token(1L, mTabIds[0]) : null;
+        TabGroupId getTabGroupId() {
+            return mIsGroup ? TabGroupId.fromRawToken(new Token(1L, mTabIds[0])) : null;
         }
 
         int[] getTabIds() {

@@ -15,7 +15,6 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -82,7 +81,6 @@ import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.prefs.LocalStatePrefs;
-import org.chromium.chrome.browser.prefs.LocalStatePrefsJni;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.chrome.browser.sync.prefs.CrossDevicePrefTrackerFactory;
@@ -112,7 +110,6 @@ import org.chromium.url.JUnitTestGURLs;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /** Unit tests for {@link CrossDeviceSettingImporter}. */
@@ -137,8 +134,6 @@ public class CrossDeviceSettingImporterUnitTest {
     @Mock private Profile mProfile;
     @Mock private PrefService mPrefService;
     @Mock private HomeModulesConfigManager mHomeModulesConfigManager;
-    @Mock private LocalStatePrefs.Natives mLocalStatePrefsNatives;
-    @Mock private PrefService mLocalPrefService;
     @Mock private CrossDevicePrefTracker mCrossDevicePrefTracker;
     @Mock private CrossDeviceThemeTracker.Natives mCrossDeviceThemeTrackerNatives;
     @Mock private CrossDeviceThemeTracker mCrossDeviceThemeTracker;
@@ -190,7 +185,7 @@ public class CrossDeviceSettingImporterUnitTest {
         NtpCustomizationUtils.setImageFetcherForTesting(mImageFetcher);
         SyncServiceFactory.setInstanceForTesting(mSyncService);
 
-        // Sync and Cross-Device tracker mocks (registered before LocalStatePrefs notifications).
+        // Sync and Cross-Device tracker mocks.
         CrossDevicePrefTrackerFactory.setInstanceForTesting(mCrossDevicePrefTracker);
         CrossDeviceThemeTracker.setInstanceForTesting(mCrossDeviceThemeTrackerNatives);
         when(mCrossDeviceThemeTrackerNatives.getForProfile(mProfile))
@@ -199,11 +194,6 @@ public class CrossDeviceSettingImporterUnitTest {
         NtpSyncedThemeManager.setInstanceForTesting(mNtpSyncedThemeManager);
         when(mNtpSyncedThemeManager.isSyncedThemeReady()).thenReturn(true);
         SyncedSetUpUtilsBridgeJni.setInstanceForTesting(mSyncedSetUpUtilsBridgeNatives);
-
-        // Native pref mocks.
-        LocalStatePrefsJni.setInstanceForTesting(mLocalStatePrefsNatives);
-        when(mLocalStatePrefsNatives.getPrefService()).thenReturn(mLocalPrefService);
-        LocalStatePrefs.setNativePrefsLoadedForTesting(true);
 
         mUserActionTester = new UserActionTester();
         RobolectricUtil.runAllBackgroundAndUi();
@@ -497,7 +487,7 @@ public class CrossDeviceSettingImporterUnitTest {
                         activity1,
                         mModalDialogManagerSupplier,
                         mSnackbarManagerSupplier);
-        when(mLocalPrefService.getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION)).thenReturn(false);
+        LocalStatePrefs.get().setBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, false);
         SyncedSetupSettings toApply =
                 new SyncedSetupSettings(Map.of(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, true));
 
@@ -543,7 +533,7 @@ public class CrossDeviceSettingImporterUnitTest {
 
         // Clicking Apply on the restored snackbar applies settings and shows the Undo snackbar.
         restoredSnackbar.getController().onAction(null);
-        verify(mLocalPrefService).setBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, true);
+        assertTrue(LocalStatePrefs.get().getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION));
         verify(mSnackbarManager, times(3)).showSnackbar(mSnackbarCaptor.capture());
         assertEquals(
                 mActivity.getString(R.string.undo), mSnackbarCaptor.getValue().getActionText());
@@ -783,7 +773,7 @@ public class CrossDeviceSettingImporterUnitTest {
         Map<String, Object> preferencesToApply = new HashMap<>();
         preferencesToApply.put(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, false);
         preferencesToApply.put(Pref.MAGIC_STACK_HOME_MODULE_ENABLED, false);
-        when(mLocalPrefService.getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION)).thenReturn(true);
+        LocalStatePrefs.get().setBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, true);
 
         when(mCrossDevicePrefTracker.getServiceStatus())
                 .thenReturn(ServiceStatus.DEVICE_INFO_TRACKER_MISSING);
@@ -798,8 +788,7 @@ public class CrossDeviceSettingImporterUnitTest {
         snackbar.getController().onAction(null);
 
         // Verify that only the local state preference is changed.
-        verify(mLocalPrefService, atLeastOnce())
-                .setBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, false);
+        assertFalse(LocalStatePrefs.get().getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION));
         verify(mHomeModulesConfigManager, never()).setPrefAllCardsEnabled(any(Boolean.class));
         assertTrue(
                 "The 'Apply' user action for non-NTP settings should be recorded.",
@@ -812,7 +801,7 @@ public class CrossDeviceSettingImporterUnitTest {
     public void testAskToApplySettingImportIfNeeded_NonNtp_noDiffs() {
         Map<String, Object> preferencesToApply = new HashMap<>();
         preferencesToApply.put(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, true);
-        when(mLocalPrefService.getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION)).thenReturn(true);
+        LocalStatePrefs.get().setBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, true);
 
         initializeCrossDeviceSettingImporter()
                 .askToApplySettingImportIfNeeded(mProfile, preferencesToApply, /* nonNtp= */ true);
@@ -825,7 +814,7 @@ public class CrossDeviceSettingImporterUnitTest {
         // Test that when nonNtp=false, omnibox changes still trigger the snackbar.
         Map<String, Object> preferencesToApply = new HashMap<>();
         preferencesToApply.put(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, false);
-        when(mLocalPrefService.getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION)).thenReturn(true);
+        LocalStatePrefs.get().setBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, true);
 
         // Other preferences match current.
         when(mPrefService.isDefaultValuePreference(any(String.class))).thenReturn(true);
@@ -841,7 +830,7 @@ public class CrossDeviceSettingImporterUnitTest {
     public void testRecordAction_UndoRedo() {
         Map<String, Object> preferencesToApply = new HashMap<>();
         preferencesToApply.put(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, false);
-        when(mLocalPrefService.getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION)).thenReturn(true);
+        LocalStatePrefs.get().setBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, true);
 
         initializeCrossDeviceSettingImporter()
                 .askToApplySettingImportIfNeeded(mProfile, preferencesToApply, /* nonNtp= */ true);
@@ -1029,7 +1018,7 @@ public class CrossDeviceSettingImporterUnitTest {
         // Use remote preferences that differ from local.
         SyncedSetUpUtilsBridge.setCrossDeviceSettingsForTesting(
                 Map.of(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, false));
-        when(mLocalPrefService.getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION)).thenReturn(true);
+        LocalStatePrefs.get().setBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, true);
 
         // Simulate tab change to a non-NTP (non-NTP settings import only).
         when(mTab.getUrl()).thenReturn(JUnitTestGURLs.EXAMPLE_URL);
@@ -1073,7 +1062,7 @@ public class CrossDeviceSettingImporterUnitTest {
         ChromeSharedPreferences.getInstance()
                 .writeBoolean(ChromePreferenceKeys.CROSS_DEVICE_IMPORTED_NON_NTP_SETTINGS, true);
 
-        when(mLocalPrefService.getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION)).thenReturn(true);
+        LocalStatePrefs.get().setBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, true);
         when(mTab.getUrl()).thenReturn(JUnitTestGURLs.EXAMPLE_URL);
 
         initializeCrossDeviceSettingImporter()
@@ -1091,7 +1080,7 @@ public class CrossDeviceSettingImporterUnitTest {
         ChromeSharedPreferences.getInstance()
                 .writeBoolean(ChromePreferenceKeys.CROSS_DEVICE_IMPORTED_BOTTOM_OMNIBOX, true);
 
-        when(mLocalPrefService.getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION)).thenReturn(true);
+        LocalStatePrefs.get().setBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, true);
         when(mTab.getUrl()).thenReturn(JUnitTestGURLs.EXAMPLE_URL);
 
         initializeCrossDeviceSettingImporter()
@@ -1114,21 +1103,10 @@ public class CrossDeviceSettingImporterUnitTest {
 
     @Test
     public void testApplyLocalStateSettings_UpdatesAddressBarPreference() {
-        when(mLocalPrefService.hasPrefPath(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION)).thenReturn(true);
-
         Map<String, Object> preferencesToApply = new HashMap<>();
         preferencesToApply.put(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, true);
         // Local state is currently TOP (false).
-        AtomicBoolean isOmniboxInBottomPosition = new AtomicBoolean(false);
-        doAnswer(
-                        (inv) -> {
-                            isOmniboxInBottomPosition.set(inv.getArgument(1));
-                            return null;
-                        })
-                .when(mLocalPrefService)
-                .setBoolean(any(String.class), anyBoolean());
-        when(mLocalPrefService.getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION))
-                .thenAnswer((inv) -> isOmniboxInBottomPosition.get());
+        LocalStatePrefs.get().setBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, false);
         // ChromeSharedPref is currently TOP_SETTINGS.
         ChromeSharedPreferences.getInstance()
                 .writeInt(
@@ -1145,8 +1123,7 @@ public class CrossDeviceSettingImporterUnitTest {
         snackbar.getController().onAction(null);
 
         // Verify that the local state preference is changed.
-        verify(mLocalPrefService, atLeastOnce())
-                .setBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, true);
+        assertTrue(LocalStatePrefs.get().getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION));
 
         // Verify that AddressBarPreference was updated.
         assertEquals(
@@ -1154,97 +1131,6 @@ public class CrossDeviceSettingImporterUnitTest {
                 ToolbarPositionAndSource.BOTTOM_SETTINGS,
                 ChromeSharedPreferences.getInstance()
                         .readInt(ChromePreferenceKeys.TOOLBAR_TOP_ANCHORED));
-    }
-
-    @Test
-    public void testOnTabChange_LocalStateNotReady_WaitsAndThenImports() {
-        ChromeSharedPreferences.getInstance()
-                .writeBoolean(ChromePreferenceKeys.CROSS_DEVICE_IMPORTED_ALL_SETTINGS, false);
-
-        LocalStatePrefs.setNativePrefsLoadedForTesting(false);
-        when(mCrossDevicePrefTracker.getServiceStatus()).thenReturn(ServiceStatus.AVAILABLE);
-
-        // Use remote preferences that differ from local.
-        SyncedSetUpUtilsBridge.setCrossDeviceSettingsForTesting(
-                Map.of(Pref.MAGIC_STACK_HOME_MODULE_ENABLED, false));
-        when(mPrefService.getBoolean(Pref.MAGIC_STACK_HOME_MODULE_ENABLED)).thenReturn(true);
-
-        initializeCrossDeviceSettingImporter().onTabChangeOrGainFocus(mTab);
-
-        // Haven't imported yet.
-        verify(mSnackbarManager, never()).showSnackbar(any());
-        assertTrue(
-                "The preference for having imported all settings should not be set yet.",
-                !ChromeSharedPreferences.getInstance()
-                        .readBoolean(
-                                ChromePreferenceKeys.CROSS_DEVICE_IMPORTED_ALL_SETTINGS, false));
-
-        // Simulate LocalState becoming ready.
-        LocalStatePrefs.setNativePrefsLoadedForTesting(true);
-
-        verify(mSnackbarManager).showSnackbar(any());
-        assertTrue(
-                "The preference for having imported all settings should be set once LocalState"
-                        + " becomes ready.",
-                ChromeSharedPreferences.getInstance()
-                        .readBoolean(
-                                ChromePreferenceKeys.CROSS_DEVICE_IMPORTED_ALL_SETTINGS, false));
-    }
-
-    @Test
-    public void testOnTabChange_TrackerAndLocalStateNotReady_WaitsAndThenImports() {
-        ChromeSharedPreferences.getInstance()
-                .writeBoolean(ChromePreferenceKeys.CROSS_DEVICE_IMPORTED_ALL_SETTINGS, false);
-
-        LocalStatePrefs.setNativePrefsLoadedForTesting(false);
-        when(mCrossDevicePrefTracker.getServiceStatus())
-                .thenReturn(ServiceStatus.WAITING_FOR_INITIAL_SYNC);
-
-        // Use remote preferences that differ from local.
-        SyncedSetUpUtilsBridge.setCrossDeviceSettingsForTesting(
-                Map.of(Pref.MAGIC_STACK_HOME_MODULE_ENABLED, false));
-        when(mPrefService.getBoolean(Pref.MAGIC_STACK_HOME_MODULE_ENABLED)).thenReturn(true);
-
-        initializeCrossDeviceSettingImporter().onTabChangeOrGainFocus(mTab);
-
-        verify(mCrossDevicePrefTracker).addObserver(mPrefTrackerObserverCaptor.capture());
-
-        // Simulate tracker becoming ready.
-        when(mCrossDevicePrefTracker.getServiceStatus()).thenReturn(ServiceStatus.AVAILABLE);
-        mPrefTrackerObserverCaptor.getValue().onServiceStatusChanged(ServiceStatus.AVAILABLE);
-
-        // Still haven't imported yet because LocalState is not ready.
-        verify(mSnackbarManager, never()).showSnackbar(any());
-
-        // Simulate LocalState becoming ready.
-        LocalStatePrefs.setNativePrefsLoadedForTesting(true);
-
-        verify(mSnackbarManager).showSnackbar(any());
-        assertTrue(
-                "The preference for having imported all settings should be set once both tracker"
-                        + " and LocalState become ready.",
-                ChromeSharedPreferences.getInstance()
-                        .readBoolean(
-                                ChromePreferenceKeys.CROSS_DEVICE_IMPORTED_ALL_SETTINGS, false));
-    }
-
-    @Test
-    public void testDestroy_RemovesLocalStateObserver() {
-        LocalStatePrefs.setNativePrefsLoadedForTesting(false);
-        initializeCrossDeviceSettingImporter().onTabChangeOrGainFocus(mTab);
-
-        AtomicBoolean called = new AtomicBoolean(false);
-        LocalStatePrefs.addObserver(() -> called.set(true));
-
-        mCrossDeviceSettingImporter.destroy();
-
-        // Simulate LocalState becoming ready.
-        LocalStatePrefs.setNativePrefsLoadedForTesting(true);
-
-        // The importer's observer should have been removed, so it shouldn't trigger an import.
-        // We check this by verifying that mSnackbarManager.showSnackbar was never called.
-        verify(mSnackbarManager, never()).showSnackbar(any());
-        assertTrue("Our own test observer should still be called.", called.get());
     }
 
     @Test
@@ -1481,11 +1367,10 @@ public class CrossDeviceSettingImporterUnitTest {
 
     @Test
     @EnableFeatures(ChromeFeatureList.XPLAT_SYNCED_SETUP_THEMES)
-    public void testOnTabChange_ThemesEnabled_AllThreeNotReady_WaitsAndThenImports() {
+    public void testOnTabChange_ThemesEnabled_BothTrackersNotReady_WaitsAndThenImports() {
         ChromeSharedPreferences.getInstance()
                 .writeBoolean(ChromePreferenceKeys.CROSS_DEVICE_IMPORTED_ALL_SETTINGS, false);
 
-        LocalStatePrefs.setNativePrefsLoadedForTesting(false);
         when(mCrossDevicePrefTracker.getServiceStatus())
                 .thenReturn(ServiceStatus.WAITING_FOR_INITIAL_SYNC);
         when(mCrossDeviceThemeTracker.getServiceStatus()).thenReturn(INITIALIZING);
@@ -1499,22 +1384,18 @@ public class CrossDeviceSettingImporterUnitTest {
         verify(mCrossDevicePrefTracker).addObserver(mPrefTrackerObserverCaptor.capture());
         verify(mCrossDeviceThemeTracker).addObserver(mThemeTrackerObserverCaptor.capture());
 
-        // Step 1: Pref tracker becomes available, but LocalState and ThemeTracker not ready.
+        // Step 1: Pref tracker becomes available, but ThemeTracker is still not ready.
         when(mCrossDevicePrefTracker.getServiceStatus()).thenReturn(ServiceStatus.AVAILABLE);
         mPrefTrackerObserverCaptor.getValue().onServiceStatusChanged(ServiceStatus.AVAILABLE);
         verify(mSnackbarManager, never()).showSnackbar(any());
 
-        // Step 2: Theme tracker becomes active, but LocalState not ready.
+        // Step 2: Theme tracker becomes active.
         when(mCrossDeviceThemeTracker.getServiceStatus()).thenReturn(ACTIVE);
         mThemeTrackerObserverCaptor.getValue().onStatusChanged(ACTIVE);
-        verify(mSnackbarManager, never()).showSnackbar(any());
-
-        // Step 3: LocalState becomes ready.
-        LocalStatePrefs.setNativePrefsLoadedForTesting(true);
 
         verify(mSnackbarManager).showSnackbar(any());
         assertTrue(
-                "Settings should be marked imported once all three services are ready.",
+                "Settings should be marked imported once both trackers are ready.",
                 ChromeSharedPreferences.getInstance()
                         .readBoolean(
                                 ChromePreferenceKeys.CROSS_DEVICE_IMPORTED_ALL_SETTINGS, false));
@@ -1939,7 +1820,7 @@ public class CrossDeviceSettingImporterUnitTest {
         when(mCrossDevicePrefTracker.getServiceStatus()).thenReturn(ServiceStatus.AVAILABLE);
 
         // Omnibox setting is not changed.
-        when(mLocalPrefService.getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION)).thenReturn(false);
+        LocalStatePrefs.get().setBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, false);
         SyncedSetUpUtilsBridge.setCrossDeviceSettingsForTesting(
                 Map.of(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, false));
 
@@ -1966,7 +1847,7 @@ public class CrossDeviceSettingImporterUnitTest {
         when(mCrossDevicePrefTracker.getServiceStatus()).thenReturn(ServiceStatus.AVAILABLE);
 
         // Omnibox setting is not changed.
-        when(mLocalPrefService.getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION)).thenReturn(false);
+        LocalStatePrefs.get().setBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, false);
         SyncedSetUpUtilsBridge.setCrossDeviceSettingsForTesting(
                 Map.of(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, false));
 
@@ -2076,14 +1957,6 @@ public class CrossDeviceSettingImporterUnitTest {
         CrossDeviceSettingImporter importer = initializeCrossDeviceSettingImporter();
         assertTrue(!importer.isThemeFeatureEnabled());
         assertTrue(!importer.isThemeImportSnackbarEnabled());
-    }
-
-    @Test
-    @DisableFeatures(ChromeFeatureList.NEW_TAB_PAGE_CUSTOMIZATION_V2)
-    @EnableFeatures(ChromeFeatureList.XPLAT_SYNCED_SETUP_THEMES)
-    public void testIsThemeFeatureEnabled_NtpCustomizationV2Disabled_ReturnsFalse() {
-        CrossDeviceSettingImporter importer = initializeCrossDeviceSettingImporter();
-        assertFalse(importer.isThemeFeatureEnabled());
     }
 
     @Test
@@ -2261,7 +2134,7 @@ public class CrossDeviceSettingImporterUnitTest {
         when(mCrossDevicePrefTracker.getServiceStatus()).thenReturn(ServiceStatus.AVAILABLE);
         when(mPrefService.isDefaultValuePreference(any(String.class))).thenReturn(true);
         when(mPrefService.getBoolean(Pref.MAGIC_STACK_HOME_MODULE_ENABLED)).thenReturn(true);
-        when(mLocalPrefService.getBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION)).thenReturn(false);
+        LocalStatePrefs.get().setBoolean(Pref.IS_OMNIBOX_IN_BOTTOM_POSITION, false);
 
         ActivityController<Activity> activityController =
                 Robolectric.buildActivity(Activity.class).setup();
@@ -2498,6 +2371,44 @@ public class CrossDeviceSettingImporterUnitTest {
         // with downloadedAndroidTheme's bitmap, so Redo instead triggers a cross-OS image fetch
         // rather than calling onBackgroundDataChanged synchronously (only 1 call from Undo).
         verify(mNtpCustomizationConfigManager, times(1)).onBackgroundDataChanged(any(), any());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.XPLAT_SYNCED_SETUP_THEMES)
+    public void testRedoSettingImport_SameDailyRefreshCollectionOtherImage_FetchesImage() {
+        // The desktop and this device use the same collection with daily refresh, but show
+        // different images. The import leaves the theme alone, so the desktop image isn't
+        // downloaded at this point.
+        NtpBackgroundDataThemeCollection desktopTheme =
+                createDailyRefreshThemeCollection(
+                        PlatformType.DESKTOP,
+                        "https://example.com/desktop_image.png",
+                        /* bitmap= */ null);
+        NtpBackgroundDataThemeCollection localTheme =
+                createDailyRefreshThemeCollection(
+                        PlatformType.ANDROID,
+                        "https://example.com/local_image.png",
+                        Bitmap.createBitmap(
+                                /* width= */ 1, /* height= */ 1, Bitmap.Config.ARGB_8888));
+        when(mNtpCustomizationConfigManager.getNtpBackgroundData()).thenReturn(localTheme);
+        initializeCrossDeviceSettingImporter()
+                .showOfferUndoSnackbarAfterDialogs(
+                        mProfile,
+                        new CrossDeviceSettingImporter.SyncedSetupSettings(Map.of(), localTheme),
+                        new CrossDeviceSettingImporter.SyncedSetupSettings(Map.of(), desktopTheme),
+                        /* nonNtp= */ false);
+
+        // The user clicks Undo, selects the default theme and then clicks Redo.
+        verify(mSnackbarManager).showSnackbar(mSnackbarCaptor.capture());
+        mSnackbarCaptor.getValue().getController().onAction(/* actionData= */ null);
+        when(mNtpCustomizationConfigManager.getNtpBackgroundData()).thenReturn(null);
+        verify(mSnackbarManager, times(2)).showSnackbar(mSnackbarCaptor.capture());
+        mSnackbarCaptor.getValue().getController().onAction(/* actionData= */ null);
+
+        // Redo now has to apply the desktop theme. Its image was never downloaded, and the bitmap
+        // of the local image must not be used for it, so Redo fetches the desktop image.
+        verify(mNtpCustomizationConfigManager, never()).onBackgroundDataChanged(any(), any());
+        verify(mImageFetcher).fetchImage(any(), any());
     }
 
     @Test
@@ -3135,5 +3046,24 @@ public class CrossDeviceSettingImporterUnitTest {
         when(mNtpSyncedThemeManager.isSyncedThemeReady()).thenReturn(true);
         mNtpSyncedThemeReadinessCallbackCaptor.getValue().run();
         return importer;
+    }
+
+    /**
+     * Returns an image of a theme collection with daily refresh from the given platform. A null
+     * bitmap means the image isn't downloaded on this device.
+     */
+    private static NtpBackgroundDataThemeCollection createDailyRefreshThemeCollection(
+            @PlatformType int platformType, String imageUrl, @Nullable Bitmap bitmap) {
+        return new NtpBackgroundDataThemeCollection(
+                platformType,
+                new CustomBackgroundInfo(
+                        new GURL(imageUrl),
+                        "collection_1",
+                        /* isUploadedImage= */ false,
+                        /* isDailyRefreshEnabled= */ true),
+                /* backgroundImageInfo= */ null,
+                bitmap,
+                /* primaryColor= */ null,
+                /* fileIdHash= */ null);
     }
 }

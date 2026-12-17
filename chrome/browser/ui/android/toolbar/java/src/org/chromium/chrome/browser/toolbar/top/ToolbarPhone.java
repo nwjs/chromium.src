@@ -110,8 +110,6 @@ import org.chromium.components.browser_ui.styles.IncognitoColors;
 import org.chromium.components.browser_ui.widget.animation.CancelAwareAnimatorListener;
 import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.feature_engagement.Tracker;
-import org.chromium.components.omnibox.OmniboxFeatures;
-import org.chromium.components.signin.SigninFeatureMap;
 import org.chromium.ui.accessibility.KeyboardFocusUtil;
 import org.chromium.ui.base.LocalizationUtils;
 import org.chromium.ui.base.ViewUtils;
@@ -732,9 +730,9 @@ public class ToolbarPhone extends ToolbarLayout
     }
 
     /**
-     * @return True if layout bar's unfocused width has changed, potentially causing updates to
-     *     visual elements. If this happens during measurement pass, then toolbar's layout needs to
-     *     be remeasured.
+     * Returns true if the location bar's unfocused width has changed, potentially causing updates
+     * to visual elements. If this happens during measurement pass, then toolbar's layout needs to
+     * be remeasured.
      */
     private boolean updateUnfocusedLocationBarLayoutParams() {
         int leftViewBounds = getViewBoundsLeftOfLocationBar(mVisualState);
@@ -751,9 +749,7 @@ public class ToolbarPhone extends ToolbarLayout
         return false;
     }
 
-    /**
-     * @return The background drawable for the toolbar view.
-     */
+    /** Returns the background drawable for the toolbar view. */
     @VisibleForTesting
     public ColorDrawable getBackgroundDrawable() {
         return mToolbarBackground;
@@ -870,7 +866,7 @@ public class ToolbarPhone extends ToolbarLayout
     }
 
     /**
-     * @return The left bounds of the location bar after accounting for any visible left buttons.
+     * Returns the left bounds of the location bar after accounting for any visible left buttons.
      */
     private int getBoundsAfterAccountingForLeftButton() {
         int padding = mToolbarSidePaddingForNtp;
@@ -908,7 +904,7 @@ public class ToolbarPhone extends ToolbarLayout
     }
 
     /**
-     * @return The right bounds of the location bar after accounting for any visible right buttons.
+     * Returns the right bounds of the location bar after accounting for any visible right buttons.
      */
     private int getBoundsAfterAccountingForRightButtons() {
         int toolbarButtonsContainerWidth = mToolbarButtonsContainer.getMeasuredWidth();
@@ -1138,9 +1134,7 @@ public class ToolbarPhone extends ToolbarLayout
         createAndRunFocusAnimatorRefactored(/* hasFocus= */ false);
     }
 
-    /**
-     * @return True if the toolbar is showing tab switcher assets, including during transitions.
-     */
+    /** Returns true if the toolbar is showing tab switcher assets, including during transitions. */
     public boolean isInTabSwitcherMode() {
         return mTabSwitcherState != STATIC_TAB;
     }
@@ -1184,8 +1178,8 @@ public class ToolbarPhone extends ToolbarLayout
     }
 
     /**
-     * @return The left drawing position for the location bar background when the location bar has
-     *     focus.
+     * Returns the left drawing position for the location bar background when the location bar has
+     * focus.
      */
     private int getFocusedLeftPositionOfLocationBarBackground() {
         return mToolbarSidePadding;
@@ -1208,9 +1202,9 @@ public class ToolbarPhone extends ToolbarLayout
     }
 
     /**
-     * @return The difference in the location bar width when the optional button is hidden rather
-     *     than showing. This is effectively the width of the optional button with some adjustment
-     *     to account for possible padding differences when the button visibility changes.
+     * Returns the difference in the location bar width when the optional button is hidden rather
+     * than shown. This is effectively the width of the optional button with some adjustment to
+     * account for possible padding differences when the button visibility changes.
      */
     @VisibleForTesting
     @NullUnmarked
@@ -1226,8 +1220,8 @@ public class ToolbarPhone extends ToolbarLayout
     }
 
     /**
-     * @return The right drawing position for the location bar background when the location bar has
-     *     focus.
+     * Returns the right drawing position for the location bar background when the location bar has
+     * focus.
      */
     private int getFocusedRightPositionOfLocationBarBackground() {
         return getWidth() - mToolbarSidePadding;
@@ -1285,9 +1279,7 @@ public class ToolbarPhone extends ToolbarLayout
         updateLocationBarLayoutForExpansionAnimation();
     }
 
-    /**
-     * @return The visibility for {@link #mToolbarButtonsContainer}.
-     */
+    /** Returns the visibility for {@link #mToolbarButtonsContainer}. */
     private int getToolbarButtonVisibility() {
         return (mUrlExpansionFraction == 1f) ? INVISIBLE : VISIBLE;
     }
@@ -1336,7 +1328,7 @@ public class ToolbarPhone extends ToolbarLayout
         var profile = getToolbarDataProvider().getProfile();
         if (profile == null
                 || SearchEngineService.getForProfile(profile).shouldShowSearchEngineLogo()) {
-            locationBarBaseTranslationX += getLocationBarOffsetForFocusAnimation(hasFocus());
+            locationBarBaseTranslationX += getLocationBarOffsetForFocusAnimation(urlHasFocus());
         }
 
         boolean isLocationBarRtl = isLocationBarRtl();
@@ -1791,8 +1783,8 @@ public class ToolbarPhone extends ToolbarLayout
     }
 
     /**
-     * @return Whether or not the location bar should be drawing at any particular state of the
-     *     toolbar.
+     * Returns whether or not the location bar should be drawing at any particular state of the
+     * toolbar.
      */
     private boolean shouldDrawLocationBar() {
         // The location bar should have alpha or clip+translation when its not supposed to be
@@ -1949,8 +1941,8 @@ public class ToolbarPhone extends ToolbarLayout
     }
 
     /**
-     * @return Whether the location bar background should be drawn in {@link
-     *     #drawLocationBar(Canvas, long)}.
+     * Returns whether the location bar background should be drawn in {@link
+     * #drawLocationBar(Canvas, long)}.
      */
     private boolean shouldDrawLocationBarBackground() {
         return (mLocationBar.getPhoneCoordinator().getAlpha() > 0
@@ -2150,6 +2142,7 @@ public class ToolbarPhone extends ToolbarLayout
     public void onTintChanged(
             @Nullable ColorStateList tint,
             @Nullable ColorStateList activityFocusTint,
+            float unfocusedAlpha,
             @BrandedColorScheme int brandedColorScheme) {
         if (mOptionalButtonCoordinator != null) {
             mOptionalButtonCoordinator.setBrandedColorScheme(brandedColorScheme);
@@ -2476,20 +2469,6 @@ public class ToolbarPhone extends ToolbarLayout
         // If the refactored animations are enabled, this will instead be set when the transition
         // actually starts (in the next update cycle).
         mUrlFocusChangeInProgress = !ChromeFeatureList.sToolbarPhoneAnimationRefactor.isEnabled();
-        // Hide the optional button immediately when animating in the suggestions list (since other
-        // toolbar buttons are also hidden immediately) or restore it when omnibox focus is lost.
-        // If the animation refactor is enabled, this will instead be handled by the refactored
-        // flow's transitions.
-        // If fusebox is enabled, do not hide the optional button because it causes button alignment
-        // issues.
-        if (animatingSuggestionsListOnNtp()
-                && !ChromeFeatureList.sToolbarPhoneAnimationRefactor.isEnabled()
-                && !OmniboxFeatures.isMultimodalInputEnabled(getContext())) {
-            ButtonData copy = mButtonData;
-            updateOptionalButton(hasFocus ? null : mButtonData);
-            mButtonData = copy;
-        }
-
         if (ChromeFeatureList.sToolbarPhoneAnimationRefactor.isEnabled()) {
             createAndRunFocusAnimatorRefactored(hasFocus);
         } else {
@@ -3023,9 +3002,9 @@ public class ToolbarPhone extends ToolbarLayout
         // Ignore theme color changes while the omnibox is focused, since we want a standard,
         // app-defined color for the toolbar in this scenario, not the site's color. We'll
         // transition back to the site's color on unfocus.
-        if (urlHasFocus() || !isVisualStateValidForBrandColorTransition(mVisualState)) return;
+        if (urlHasFocus() || mVisualState == VisualState.NEW_TAB_NORMAL) return;
 
-        if (!shouldAnimate) {
+        if (!shouldAnimate || !isVisualStateValidForBrandColorTransition(mVisualState)) {
             updateToolbarBackground(finalColor);
             updateModernLocationBarColor(finalLocationBarColor);
             return;
@@ -3122,9 +3101,7 @@ public class ToolbarPhone extends ToolbarLayout
         return !isLocationBarShownInNtp() || mUrlExpansionFraction > 0;
     }
 
-    /**
-     * @return Whether the toolbar hairline should be drawn.
-     */
+    /** Returns whether the toolbar hairline should be drawn. */
     @Override
     protected boolean shouldDrawHairline() {
         // TODO(twellington): Move this hairline state information to ToolbarDataProvider and show
@@ -3220,9 +3197,7 @@ public class ToolbarPhone extends ToolbarLayout
         return VisualState.NORMAL;
     }
 
-    /**
-     * @return The color that progress bar should use.
-     */
+    /** Returns the color that progress bar should use. */
     private @ColorInt int getProgressBarColor() {
         return getToolbarDataProvider().getPrimaryColor();
     }
@@ -3432,10 +3407,9 @@ public class ToolbarPhone extends ToolbarLayout
     }
 
     private void initializeOptionalButton() {
-        // TODO(crbug.com/506984216): Once ToolbarVariationUtils.isNewToolbarUiEnabled() is launched
-        // it should be safe to remove the optional button from the NTP if the identity disc is
-        // ported to a dedicated button. SigninFeatureMap.sSigninLevelUpButton.isEnabled() already
-        // does this, so it is free if both features are enabled.
+        // TODO(crbug.com/506984216): Once ToolbarVariationUtils.isNewToolbarUiEnabled() is
+        // launched, the optional button is no longer shown in the toolbar (it lives in the location
+        // bar), so it can be removed from ToolbarPhone.
 
         if (mOptionalButtonCoordinator == null) {
             ViewStub optionalButtonStub = findViewById(R.id.optional_button_stub);
@@ -3597,7 +3571,7 @@ public class ToolbarPhone extends ToolbarLayout
         }
 
         // Update toolbar.
-        if (shouldShowOptionalButtonInToolbar(buttonData)) {
+        if (shouldShowOptionalButtonInToolbar()) {
             if (mOptionalButtonCoordinator == null) {
                 initializeOptionalButton();
             }
@@ -3699,8 +3673,7 @@ public class ToolbarPhone extends ToolbarLayout
             return 0;
         }
 
-        // On non-NTP pages, there will always be an icon when unfocused.
-        if (!getToolbarDataProvider().getNewTabPageDelegate().isCurrentlyVisible()) return 0;
+        if (!isLocationBarShownInNtp()) return 0;
 
         // This offset is only required when the focus animation is running.
         if (!hasFocus) return 0;
@@ -3781,9 +3754,7 @@ public class ToolbarPhone extends ToolbarLayout
         // behavior is fixed.
     }
 
-    /**
-     * @return The height of the background drawable for the location bar.
-     */
+    /** Returns the height of the background drawable for the location bar. */
     public int getLocationBarBackgroundHeightForTesting() {
         return (mLocationBarBackgroundBounds.bottom + mLocationBarBackgroundNtpOffset.bottom)
                 - (mLocationBarBackgroundBounds.top + mLocationBarBackgroundNtpOffset.top);
@@ -3844,15 +3815,9 @@ public class ToolbarPhone extends ToolbarLayout
         return !isNtp && mIsToolbarUiRefactorEnabled;
     }
 
-    private boolean shouldShowOptionalButtonInToolbar(@Nullable ButtonData buttonData) {
-        boolean isNtp = isNtpVisualState(mVisualState);
-        boolean isSignInLevelUp = SigninFeatureMap.sSigninLevelUpButton.isEnabled();
-        if (mIsToolbarUiRefactorEnabled) {
-            // New IA: Only show the button on the NTP for the identity disk if needed.
-            return isNtp && !isSignInLevelUp && buttonData != null && buttonData.isIdentityDisc();
-        } else {
-            // Old IA: Show in toolbar except for NTP + SignInLevelUpButton which should hide it.
-            return !(isNtp && isSignInLevelUp);
-        }
+    private boolean shouldShowOptionalButtonInToolbar() {
+        // The NTP uses the dedicated signin button, so the optional button is never shown in the
+        // toolbar on the NTP. In the new IA, the optional button lives in the location bar.
+        return !mIsToolbarUiRefactorEnabled && !isNtpVisualState(mVisualState);
     }
 }

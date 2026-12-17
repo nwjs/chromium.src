@@ -17,6 +17,7 @@
 #include "base/containers/to_vector.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/i18n/language_tag.h"
 #include "base/location.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_macros.h"
@@ -122,7 +123,7 @@ std::vector<T> CalculateMinimalIncompatibleTypeSetsImpl(
 
 // Deduplicates mergeable profiles in `profiles_with_action` and marks profiles
 // for DB update or removal in accordance with `profiles_with_action`.
-void DeduplicateProfiles(const std::string& app_locale,
+void DeduplicateProfiles(const base::i18n::LanguageTag& app_locale,
                          std::vector<ProfileWithAction>& profiles_with_action) {
   SCOPED_UMA_HISTOGRAM_TIMER("Autofill.Timing.DeduplicateProfiles");
   const AutofillProfileComparator comparator(app_locale);
@@ -236,7 +237,7 @@ void ApplyProfileActions(
 
 // Applies the deduplication routine to the given `profiles_with_action`.
 void ApplyDeduplicationRoutine(
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     std::vector<ProfileWithAction>& profiles_with_action) {
   const size_t profiles_to_deduplicate_count =
       profiles_with_action.size() -
@@ -280,7 +281,7 @@ void MarkDisusedProfilesForDeletion(
 // including the deduplication routine if it hasn't been run in the current
 // major version or if skipping requirements is enabled.
 std::vector<ProfileWithAction> CleanupAddressData(
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     bool should_run_deduplication,
     std::vector<ProfileWithAction> profiles_with_action) {
   // Disused profiles are marked for cleanup on every browser start.

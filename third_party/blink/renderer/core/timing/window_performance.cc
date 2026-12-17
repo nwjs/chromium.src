@@ -39,6 +39,7 @@
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/no_destructor.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/strcat.h"
 #include "base/time/time.h"
@@ -180,27 +181,28 @@ AtomicString GetFrameSrc(HTMLFrameOwnerElement* frame_owner) {
 }
 
 const AtomicString& SelfKeyword() {
-  DEFINE_STATIC_LOCAL(const AtomicString, kSelfAttribution,
-                      (AtomicString::FromLiteral<"self">()));
-  return kSelfAttribution;
+  static const base::NoDestructor<AtomicString> kSelfAttribution(
+      AtomicString::FromLiteral<"self">());
+  return *kSelfAttribution;
 }
 
 const AtomicString& SameOriginAncestorKeyword() {
-  DEFINE_STATIC_LOCAL(const AtomicString, kSameOriginAncestorAttribution,
-                      (AtomicString::FromLiteral<"same-origin-ancestor">()));
-  return kSameOriginAncestorAttribution;
+  static const base::NoDestructor<AtomicString> kSameOriginAncestorAttribution(
+      AtomicString::FromLiteral<"same-origin-ancestor">());
+  return *kSameOriginAncestorAttribution;
 }
 
 const AtomicString& SameOriginDescendantKeyword() {
-  DEFINE_STATIC_LOCAL(const AtomicString, kSameOriginDescendantAttribution,
-                      (AtomicString::FromLiteral<"same-origin-descendant">()));
-  return kSameOriginDescendantAttribution;
+  static const base::NoDestructor<AtomicString>
+      kSameOriginDescendantAttribution(
+          AtomicString::FromLiteral<"same-origin-descendant">());
+  return *kSameOriginDescendantAttribution;
 }
 
 const AtomicString& SameOriginKeyword() {
-  DEFINE_STATIC_LOCAL(const AtomicString, kSameOriginAttribution,
-                      (AtomicString::FromLiteral<"same-origin">()));
-  return kSameOriginAttribution;
+  static const base::NoDestructor<AtomicString> kSameOriginAttribution(
+      AtomicString::FromLiteral<"same-origin">());
+  return *kSameOriginAttribution;
 }
 
 AtomicString SameOriginAttribution(Frame* observer_frame,
@@ -481,6 +483,10 @@ void WindowPerformance::CreateNavigationTimingInstance(
         loader->GetTiming(), std::move(info->timing));
   }
 
+  if (const auto* counters = PerformanceEntry::GetUseCountersForType(
+          PerformanceEntry::kNavigation)) {
+    UseCounter::Count(GetExecutionContext(), counters->emitted);
+  }
   navigation_timing_ = MakeGarbageCollected<PerformanceNavigationTiming>(
       *DomWindow(), std::move(info), time_origin_,
       NavigationId().web_exposed_id);
@@ -536,17 +542,17 @@ std::pair<AtomicString, DOMWindow*> WindowPerformance::SanitizedAttribution(
   DCHECK(IsMainThread());
   if (has_multiple_contexts) {
     // Unable to attribute, multiple script execution contents were involved.
-    DEFINE_STATIC_LOCAL(const AtomicString, kAmbiguousAttribution,
-                        (AtomicString::FromLiteral<"multiple-contexts">()));
-    return std::make_pair(kAmbiguousAttribution, nullptr);
+    static const base::NoDestructor<AtomicString> kAmbiguousAttribution(
+        AtomicString::FromLiteral<"multiple-contexts">());
+    return std::make_pair(*kAmbiguousAttribution, nullptr);
   }
 
   LocalDOMWindow* window = DynamicTo<LocalDOMWindow>(task_context);
   if (!window || !window->GetFrame()) {
     // Unable to attribute as no script was involved.
-    DEFINE_STATIC_LOCAL(const AtomicString, kUnknownAttribution,
-                        (AtomicString::FromLiteral<"unknown">()));
-    return std::make_pair(kUnknownAttribution, nullptr);
+    static const base::NoDestructor<AtomicString> kUnknownAttribution(
+        AtomicString::FromLiteral<"unknown">());
+    return std::make_pair(*kUnknownAttribution, nullptr);
   }
 
   // Exactly one culprit location, attribute based on origin boundary.
@@ -572,21 +578,21 @@ std::pair<AtomicString, DOMWindow*> WindowPerformance::SanitizedAttribution(
         last_cross_origin_frame = frame;
       }
     }
-    DEFINE_STATIC_LOCAL(
-        const AtomicString, kCrossOriginDescendantAttribution,
-        (AtomicString::FromLiteral<"cross-origin-descendant">()));
-    return std::make_pair(kCrossOriginDescendantAttribution,
+    static const base::NoDestructor<AtomicString>
+        kCrossOriginDescendantAttribution(
+            AtomicString::FromLiteral<"cross-origin-descendant">());
+    return std::make_pair(*kCrossOriginDescendantAttribution,
                           last_cross_origin_frame->DomWindow());
   }
   if (observer_frame->Tree().IsDescendantOf(culprit_frame)) {
-    DEFINE_STATIC_LOCAL(const AtomicString, kCrossOriginAncestorAttribution,
-                        (AtomicString::FromLiteral<"cross-origin-ancestor">()));
-    return std::make_pair(kCrossOriginAncestorAttribution, nullptr);
+    static const base::NoDestructor<AtomicString>
+        kCrossOriginAncestorAttribution(
+            AtomicString::FromLiteral<"cross-origin-ancestor">());
+    return std::make_pair(*kCrossOriginAncestorAttribution, nullptr);
   }
-  DEFINE_STATIC_LOCAL(
-      const AtomicString, kCrossOriginAttribution,
-      (AtomicString::FromLiteral<"cross-origin-unreachable">()));
-  return std::make_pair(kCrossOriginAttribution, nullptr);
+  static const base::NoDestructor<AtomicString> kCrossOriginAttribution(
+      AtomicString::FromLiteral<"cross-origin-unreachable">());
+  return std::make_pair(*kCrossOriginAttribution, nullptr);
 }
 
 void WindowPerformance::markConditional(ScriptState* script_state,
@@ -621,23 +627,24 @@ void WindowPerformance::ReportLongTask(base::TimeTicks start_time,
                                        base::TimeTicks end_time,
                                        ExecutionContext* task_context,
                                        bool has_multiple_contexts) {
-  if (!DomWindow()) {
+  if (!DomWindow() || !DomWindow()->GetFrame()) {
     return;
   }
+  LocalFrame* observer_frame = DomWindow()->GetFrame();
   std::pair<AtomicString, DOMWindow*> attribution =
       WindowPerformance::SanitizedAttribution(
-          task_context, has_multiple_contexts, DomWindow()->GetFrame());
+          task_context, has_multiple_contexts, observer_frame);
   DOMWindow* culprit_dom_window = attribution.second;
-  if (!culprit_dom_window || !culprit_dom_window->GetFrame() ||
-      !CanAccessOrigin(DomWindow()->GetFrame(),
-                       culprit_dom_window->GetFrame()) ||
-      !culprit_dom_window->GetFrame()->DeprecatedLocalOwner()) {
+  Frame* culprit_frame =
+      culprit_dom_window ? culprit_dom_window->GetFrame() : nullptr;
+  HTMLFrameOwnerElement* frame_owner =
+      culprit_frame ? culprit_frame->DeprecatedLocalOwner() : nullptr;
+  if (!frame_owner ||
+      !CanAccessOrigin(observer_frame, frame_owner->GetDocument().GetFrame())) {
     AddLongTaskTiming(start_time, end_time, attribution.first,
                       performance_entry_names::kWindow, g_empty_atom,
                       g_empty_atom, g_empty_atom);
   } else {
-    HTMLFrameOwnerElement* frame_owner =
-        culprit_dom_window->GetFrame()->DeprecatedLocalOwner();
     AddLongTaskTiming(start_time, end_time, attribution.first,
                       GetFrameOwnerType(frame_owner), GetFrameSrc(frame_owner),
                       GetFrameAttribute(frame_owner, html_names::kIdAttr),
@@ -1300,11 +1307,11 @@ void WindowPerformance::ReportEventTimingToPerformanceTimeline(
   // event timings for consumers to read.  Window can be re-attached to a frame.
   CHECK(entry && entry->IsReadyForReporting());
 
-  if (HasObserverFor(PerformanceEntry::kEvent)) {
-    UseCounter::Count(GetExecutionContext(),
-                      WebFeature::kEventTimingExplicitlyRequested);
-    NotifyObserversOfEntry(*entry);
-  }
+  // TODO(crbug.com/546130070): Consider filtering out events < 16ms (the
+  // minimum possible observable durationThreshold) before counting
+  // kEventTimingEntryEmitted. Note that kEventTimingObserved is counted in
+  // PerformanceObserver when an entry passes CanObserve() (or is buffered).
+  NotifyObserversOfEntry(*entry);
 
   // TODO: is 104 a reasonable buffering threshold or should it be
   // relaxed?
@@ -1440,54 +1447,28 @@ void WindowPerformance::AddElementTiming(PerformanceElementTiming* entry) {
   TRACE_EVENT2("loading", "PerformanceElementTiming", "data",
                entry->ToTracedValue(), "frame",
                GetFrameIdForTracing(DomWindow()->GetFrame()));
-  UseCounter::Count(GetExecutionContext(),
-                    WebFeature::kElementTimingEntryEmitted);
-  if (HasObserverFor(PerformanceEntry::kElement)) {
-    NotifyObserversOfEntry(*entry);
-  }
-  if (!IsElementTimingBufferFull()) {
-    AddToElementTimingBuffer(*entry);
-  }
+  NotifyObserversOfEntry(*entry);
+  AddToElementTimingBuffer(*entry);
 }
 
-void WindowPerformance::AddContainerTiming(
-    const DOMPaintTimingInfo& paint_timing_info,
-    const gfx::Rect& rect,
-    uint64_t size,
-    Element* root_element,
-    const AtomicString& identifier,
-    Element* last_painted_element,
-    const DOMPaintTimingInfo& first_paint_timing_info) {
+void WindowPerformance::AddContainerTiming(PerformanceContainerTiming* entry) {
   DCHECK(IsContainerTimingEnabled());
+  CHECK(entry->IsReadyForReporting());
   if (!DomWindow()) {
     return;
   }
 
-  PerformanceContainerTiming* entry = PerformanceContainerTiming::Create(
-      g_empty_atom, paint_timing_info.presentation_time, rect, size,
-      root_element, identifier, last_painted_element,
-      first_paint_timing_info.presentation_time, DomWindow(),
-      NavigationId().web_exposed_id);
   TRACE_EVENT2("loading", "PerformanceContainerTiming", "data",
                entry->ToTracedValue(), "frame",
                GetFrameIdForTracing(DomWindow()->GetFrame()));
-  entry->SetPaintTimingInfo(paint_timing_info);
-  UseCounter::Count(GetExecutionContext(),
-                    WebFeature::kContainerTimingEntryEmitted);
-  if (HasObserverFor(PerformanceEntry::kContainer)) {
-    NotifyObserversOfContainerEntry(*entry);
-  }
-  if (!IsContainerTimingBufferFull()) {
-    AddToContainerTimingBuffer(*entry);
-  }
+  NotifyObserversOfEntry(*entry);
+  AddToContainerTimingBuffer(*entry);
 }
 
 namespace {
 
 // Performance Scroll Timing API: map a compositor scroll input type to the
-// `scrollSource` string defined by the API. Only touchscreen and wheel scrolls
-// emit entries; other input types return a null AtomicString and the caller
-// must skip emission.
+// `scrollSource` string defined by the API.
 AtomicString ScrollInputTypeToScrollSource(ui::ScrollInputType input_type) {
   switch (input_type) {
     case ui::ScrollInputType::kTouchscreen:
@@ -1496,7 +1477,7 @@ AtomicString ScrollInputTypeToScrollSource(ui::ScrollInputType input_type) {
       return AtomicString("wheel");
     case ui::ScrollInputType::kAutoscroll:
     case ui::ScrollInputType::kScrollbar:
-      return g_null_atom;
+      return AtomicString("other");
   }
 }
 
@@ -1513,9 +1494,6 @@ void WindowPerformance::AddScrollTiming(base::TimeTicks start_time,
   }
 
   const AtomicString scroll_source = ScrollInputTypeToScrollSource(input_type);
-  if (scroll_source.IsNull()) {
-    return;
-  }
 
   const DOMHighResTimeStamp start_dom_time =
       MonotonicTimeToDOMHighResTimeStamp(start_time);
@@ -1541,9 +1519,7 @@ void WindowPerformance::AddScrollTiming(base::TimeTicks start_time,
           /*checkerboard_time=*/0.0, exposable_target, DomWindow(),
           NavigationId().web_exposed_id);
 
-  if (HasObserverFor(PerformanceEntry::kScroll)) {
-    NotifyObserversOfEntry(*entry);
-  }
+  NotifyObserversOfEntry(*entry);
   AddToScrollTimingBuffer(*entry);
 }
 
@@ -1564,21 +1540,13 @@ void WindowPerformance::TryReportAsFirstInputTiming(
       PerformanceEventTiming::CreateFirstInputTiming(event_timing_entry);
   CHECK_EQ("first-input", new_first_input_entry->entryType());
 
-  if (HasObserverFor(PerformanceEntry::kFirstInput)) {
-    UseCounter::Count(GetExecutionContext(),
-                      WebFeature::kEventTimingExplicitlyRequested);
-    UseCounter::Count(GetExecutionContext(),
-                      WebFeature::kEventTimingFirstInputExplicitlyRequested);
-    NotifyObserversOfEntry(*new_first_input_entry);
-  }
+  NotifyObserversOfEntry(*new_first_input_entry);
 
   first_input_timing_ = new_first_input_entry;
 }
 
 void WindowPerformance::AddLayoutShiftEntry(LayoutShift* entry) {
-  if (HasObserverFor(PerformanceEntry::kLayoutShift)) {
-    NotifyObserversOfEntry(*entry);
-  }
+  NotifyObserversOfEntry(*entry);
   AddToLayoutShiftBuffer(*entry);
 }
 
@@ -1589,9 +1557,7 @@ void WindowPerformance::AddVisibilityStateEntry(bool is_visible,
       MonotonicTimeToDOMHighResTimeStamp(timestamp), DomWindow(),
       NavigationId().web_exposed_id);
 
-  if (HasObserverFor(PerformanceEntry::kVisibilityState)) {
-    NotifyObserversOfEntry(*entry);
-  }
+  NotifyObserversOfEntry(*entry);
 
   if (visibility_state_buffer_.size() < kDefaultVisibilityStateEntrySize) {
     visibility_state_buffer_.push_back(entry);
@@ -1607,16 +1573,7 @@ PerformanceSoftNavigation* WindowPerformance::AddSoftNavigation(
           MonotonicTimeToDOMHighResTimeStamp(timestamp), paint_timing_info,
           context);
 
-  UseCounter::Count(GetExecutionContext(),
-                    WebFeature::kSoftNavigationEntryEmitted);
-
-  if (HasObserverFor(PerformanceEntry::kSoftNavigation)) {
-    UseCounter::Count(GetExecutionContext(),
-                      WebFeature::kSoftNavigationHeuristics);
-    UseCounter::Count(GetExecutionContext(),
-                      WebFeature::kSoftNavigationObserved);
-    NotifyObserversOfEntry(*entry);
-  }
+  NotifyObserversOfEntry(*entry);
 
   AddSoftNavigationToPerformanceTimeline(entry);
   return entry;
@@ -1776,9 +1733,7 @@ uint64_t WindowPerformance::interactionCount() const {
 
 void WindowPerformance::OnLargestContentfulPaintUpdated(
     LargestContentfulPaint* entry) {
-  if (HasObserverFor(PerformanceEntry::kLargestContentfulPaint)) {
-    NotifyObserversOfEntry(*entry);
-  }
+  NotifyObserversOfEntry(*entry);
   AddLargestContentfulPaint(entry);
   if (LocalDOMWindow* window = DomWindow()) {
     window->document()->OnLargestContentfulPaintUpdated();
@@ -1795,7 +1750,7 @@ void WindowPerformance::OnLargestContentfulPaintUpdated(
   if (element) {
     if (LocalFrame* local_frame = element->GetDocument().GetFrame()) {
       if (LCPCriticalPathPredictor* lcpp = local_frame->GetLCPP()) {
-        std::optional<KURL> maybe_url = std::nullopt;
+        KURL maybe_url;
         if (!entry->url().empty()) {
           maybe_url = KURL(entry->url());
         }
@@ -1807,13 +1762,7 @@ void WindowPerformance::OnLargestContentfulPaintUpdated(
 
 void WindowPerformance::OnInteractionContentfulPaintUpdated(
     InteractionContentfulPaint* entry) {
-  UseCounter::Count(GetExecutionContext(),
-                    WebFeature::kInteractionContentfulPaintEntryEmitted);
-  if (HasObserverFor(PerformanceEntry::kInteractionContentfulPaint)) {
-    UseCounter::Count(GetExecutionContext(),
-                      WebFeature::kInteractionContentfulPaintObserved);
-    NotifyObserversOfEntry(*entry);
-  }
+  NotifyObserversOfEntry(*entry);
   AddInteractionContentfulPaint(entry);
 }
 

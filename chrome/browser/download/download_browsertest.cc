@@ -42,6 +42,7 @@
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/chrome_content_browser_client.h"
 #include "chrome/browser/download/chrome_download_manager_delegate.h"
 #include "chrome/browser/download/download_browsertest_utils.h"
 #include "chrome/browser/download/download_commands.h"
@@ -179,7 +180,6 @@
 #endif
 
 #if BUILDFLAG(ENABLE_PDF)
-#include "base/test/with_feature_override.h"
 #include "chrome/browser/pdf/pdf_extension_test_util.h"
 #include "chrome/browser/pdf/test_mime_handler_stream_manager.h"
 #include "chrome/browser/ui/pdf/chrome_pdf_document_helper_client.h"
@@ -200,29 +200,11 @@ using net::test_server::EmbeddedTestServer;
 
 namespace {
 
-class InnerWebContentsAttachedWaiter : public content::WebContentsObserver {
- public:
-  // Observes navigation for the specified |web_contents|.
-  explicit InnerWebContentsAttachedWaiter(WebContents* web_contents)
-      : content::WebContentsObserver(web_contents) {}
-
-  void InnerWebContentsAttached(
-      WebContents* inner_web_contents,
-      content::RenderFrameHost* render_frame_host) override {
-    run_loop_.Quit();
-  }
-
-  void Wait() { run_loop_.Run(); }
-
- private:
-  base::RunLoop run_loop_{base::RunLoop::Type::kNestableTasksAllowed};
-};
-
 void VerifyNewDownloadId(uint32_t expected_download_id, uint32_t download_id) {
   ASSERT_EQ(expected_download_id, download_id);
 }
 
-class DownloadTestContentBrowserClient : public content::ContentBrowserClient {
+class DownloadTestContentBrowserClient : public ChromeContentBrowserClient {
  public:
   explicit DownloadTestContentBrowserClient(bool must_download)
       : must_download_(must_download) {}
@@ -253,7 +235,7 @@ class CreatedObserver : public content::DownloadManager::Observer {
   }
 
   void Wait() {
-    std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
+    std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> downloads;
     manager_->GetAllDownloads(&downloads);
     if (!downloads.empty())
       return;
@@ -1376,7 +1358,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, DownloadTest_IncognitoRegular) {
   std::string original_contents;
   EXPECT_TRUE(base::ReadFileToString(origin, &original_contents));
 
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> download_items;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> download_items;
   GetDownloads(browser(), &download_items);
   ASSERT_TRUE(download_items.empty());
 
@@ -1795,7 +1777,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, DownloadHistoryDangerCheck) {
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), download_url));
 
   // Validate the download and wait for it to finish.
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> downloads;
   dangerous_observer->WaitForFinished();
   DownloadManagerForBrowser(browser())->GetAllDownloads(&downloads);
   ASSERT_EQ(1u, downloads.size());
@@ -1907,6 +1889,11 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, MAYBE_UserScriptDownload) {
   DownloadTestContentBrowserClient new_client(true);
   content::ContentBrowserClient* old_client =
       SetBrowserClientForTesting(&new_client);
+  base::ScopedClosureRunner restore_client(base::BindOnce(
+      [](content::ContentBrowserClient* client) {
+        SetBrowserClientForTesting(client);
+      },
+      old_client));
   embedded_test_server()->ServeFilesFromDirectory(GetTestDataDirectory());
   ASSERT_TRUE(embedded_test_server()->Start());
   GURL url = embedded_test_server()->GetURL("/" + std::string(kUserScriptPath));
@@ -1920,7 +1907,6 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, MAYBE_UserScriptDownload) {
   observer->WaitForFinished();
   EXPECT_EQ(1u, observer->NumDownloadsSeenInState(DownloadItem::COMPLETE));
   CheckDownloadStates(1, DownloadItem::COMPLETE);
-  SetBrowserClientForTesting(old_client);
 }
 
 // Test to make sure auto-open works.
@@ -1937,7 +1923,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, DISABLED_AutoOpenByUser) {
   DownloadAndWait(browser(), url);
 
   // Find the download and confirm it was opened.
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> downloads;
   DownloadManagerForBrowser(browser())->GetAllDownloads(&downloads);
   ASSERT_EQ(1u, downloads.size());
   EXPECT_EQ(DownloadItem::COMPLETE, downloads[0]->GetState());
@@ -2205,7 +2191,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, DownloadUrlToPath) {
 
   // Temporary are treated as auto-opened, and after that open won't be
   // visible; wait for auto-open and confirm not visible.
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> downloads;
   DownloadManagerForBrowser(browser())->GetAllDownloads(&downloads);
   ASSERT_EQ(1u, downloads.size());
   content::DownloadUpdatedObserver(downloads[0],
@@ -2244,7 +2230,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, TransientDownload) {
   ASSERT_TRUE(CheckDownloadFullPaths(browser(), target_file_full_path,
                                      OriginFile(file)));
 
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> downloads;
   DownloadManagerForBrowser(browser())->GetAllDownloads(&downloads);
   ASSERT_EQ(1u, downloads.size());
   ASSERT_TRUE(downloads[0]->IsTransient());
@@ -2289,9 +2275,7 @@ class DownloadTestSplitCacheEnabled : public DownloadTest {
 };
 
 #if BUILDFLAG(ENABLE_PDF)
-class PdfDownloadTestSplitCacheEnabled
-    : public DownloadTestSplitCacheEnabled,
-      public testing::WithParamInterface<bool> {
+class PdfDownloadTestSplitCacheEnabled : public DownloadTestSplitCacheEnabled {
  public:
   PdfDownloadTestSplitCacheEnabled() {
     // When `kPdfGetSaveDataInBlocks` is enabled, PDFs are saved to disk from
@@ -2299,18 +2283,9 @@ class PdfDownloadTestSplitCacheEnabled
     // the feature is disabled.
     // TODO(crbug.com/394111292): Remove affected tests when the feature is
     // launched.
-    std::vector<base::test::FeatureRef> disabled(
-        {chrome_pdf::features::kPdfGetSaveDataInBlocks});
-    std::vector<base::test::FeatureRef> enabled;
-    if (UseOopif()) {
-      enabled.push_back(chrome_pdf::features::kPdfOopif);
-    } else {
-      disabled.push_back(chrome_pdf::features::kPdfOopif);
-    }
-    pdf_feature_list_.InitWithFeatures(enabled, disabled);
+    pdf_feature_list_.InitAndDisableFeature(
+        chrome_pdf::features::kPdfGetSaveDataInBlocks);
   }
-
-  bool UseOopif() const { return GetParam(); }
 
   pdf::TestMimeHandlerStreamManager* GetTestMimeHandlerStreamManager() {
     return factory_.GetTestMimeHandlerStreamManager(
@@ -2387,7 +2362,7 @@ class PdfDownloadTestSplitCacheEnabled
 };
 
 // Test that the PDF can be saved from the primary frame's context menu.
-IN_PROC_BROWSER_TEST_P(
+IN_PROC_BROWSER_TEST_F(
     PdfDownloadTestSplitCacheEnabled,
     SaveMainFramePdfFromPrimaryFrameContextMenuBrowserInitiatedNavigation) {
   https_test_server()->ServeFilesFromDirectory(GetTestDataDirectory());
@@ -2408,7 +2383,7 @@ IN_PROC_BROWSER_TEST_P(
 
 // Same as above but using a renderer-initiated navigation from a cross-origin
 // document.
-IN_PROC_BROWSER_TEST_P(
+IN_PROC_BROWSER_TEST_F(
     PdfDownloadTestSplitCacheEnabled,
     SaveMainFramePdfFromPrimaryFrameContextMenuRendererInitiatedNavigation) {
   https_test_server()->ServeFilesFromDirectory(GetTestDataDirectory());
@@ -2432,7 +2407,7 @@ IN_PROC_BROWSER_TEST_P(
 }
 
 // Test that the PDF can be saved from the PDf extension frame's context menu.
-IN_PROC_BROWSER_TEST_P(
+IN_PROC_BROWSER_TEST_F(
     PdfDownloadTestSplitCacheEnabled,
     SaveMainFramePdfFromExtensionFrameContextMenuBrowserInitiatedNavigation) {
   https_test_server()->ServeFilesFromDirectory(GetTestDataDirectory());
@@ -2455,7 +2430,7 @@ IN_PROC_BROWSER_TEST_P(
 }
 // Same as above but using a renderer-initiated navigation from a cross-origin
 // document.
-IN_PROC_BROWSER_TEST_P(
+IN_PROC_BROWSER_TEST_F(
     PdfDownloadTestSplitCacheEnabled,
     SaveMainFramePdfFromExtensionFrameContextMenuRendererInitiatedNavigation) {
   https_test_server()->ServeFilesFromDirectory(GetTestDataDirectory());
@@ -2482,7 +2457,7 @@ IN_PROC_BROWSER_TEST_P(
 }
 
 // Test that the PDF can be saved from the PDF content frame's context menu.
-IN_PROC_BROWSER_TEST_P(
+IN_PROC_BROWSER_TEST_F(
     PdfDownloadTestSplitCacheEnabled,
     SaveMainFramePdfFromContentFrameContextMenuBrowserInitiatedNavigation) {
   https_test_server()->ServeFilesFromDirectory(GetTestDataDirectory());
@@ -2506,7 +2481,7 @@ IN_PROC_BROWSER_TEST_P(
 
 // Same as above but using a renderer-initiated navigation from a cross-origin
 // document.
-IN_PROC_BROWSER_TEST_P(
+IN_PROC_BROWSER_TEST_F(
     PdfDownloadTestSplitCacheEnabled,
     SaveMainFramePdfFromContentFrameContextMenuRendererInitiatedNavigation) {
   https_test_server()->ServeFilesFromDirectory(GetTestDataDirectory());
@@ -2532,7 +2507,7 @@ IN_PROC_BROWSER_TEST_P(
       content_host, url, url::Origin::Create(initial_url));
 }
 
-IN_PROC_BROWSER_TEST_P(PdfDownloadTestSplitCacheEnabled,
+IN_PROC_BROWSER_TEST_F(PdfDownloadTestSplitCacheEnabled,
                        SaveSubframePdfFromPdfUIIsolationInfo) {
   https_test_server()->ServeFilesFromDirectory(GetTestDataDirectory());
   ASSERT_TRUE(https_test_server()->Start());
@@ -2561,39 +2536,14 @@ IN_PROC_BROWSER_TEST_P(PdfDownloadTestSplitCacheEnabled,
 
   // Navigate the subframe and get the `RenderFrameHost` needed for
   // `pdf::PDFDocumentHelper`.
-  content::RenderFrameHost* document_frame;
-  if (UseOopif()) {
-    content::NavigateIframeToURL(web_contents,
-                                 /*iframe_id=*/"test", subframe_url);
-    ASSERT_TRUE(
-        GetTestMimeHandlerStreamManager()->WaitUntilPdfLoadedInFirstChild());
+  content::NavigateIframeToURL(web_contents,
+                               /*iframe_id=*/"test", subframe_url);
+  ASSERT_TRUE(
+      GetTestMimeHandlerStreamManager()->WaitUntilPdfLoadedInFirstChild());
 
-    document_frame =
-        pdf_extension_test_util::GetOnlyPdfPluginFrame(web_contents);
-    ASSERT_TRUE(document_frame);
-  } else {
-    InnerWebContentsAttachedWaiter waiter(web_contents);
-
-    content::BeginNavigateIframeToURL(web_contents,
-                                      /*iframe_id=*/"test", subframe_url);
-    waiter.Wait();
-
-    std::vector<content::WebContents*> inner_web_contents_vector =
-        web_contents->GetInnerWebContents();
-    ASSERT_EQ(1u, inner_web_contents_vector.size());
-    content::WebContents* inner_web_contents =
-        inner_web_contents_vector.front();
-
-    // Wait for the page to finish loading.
-    if (inner_web_contents->IsLoading()) {
-      content::TestNavigationObserver inner_navigation_waiter(
-          inner_web_contents);
-      inner_navigation_waiter.Wait();
-      ASSERT_TRUE(!inner_web_contents->IsLoading());
-    }
-
-    document_frame = inner_web_contents->GetPrimaryMainFrame();
-  }
+  content::RenderFrameHost* document_frame =
+      pdf_extension_test_util::GetOnlyPdfPluginFrame(web_contents);
+  ASSERT_TRUE(document_frame);
 
   // Stop the server. This makes sure we really are pulling from the cache for
   // the download request.
@@ -2810,7 +2760,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest,
 }
 
 #if BUILDFLAG(ENABLE_PDF)
-IN_PROC_BROWSER_TEST_P(PdfDownloadTestSplitCacheEnabled,
+IN_PROC_BROWSER_TEST_F(PdfDownloadTestSplitCacheEnabled,
                        SaveSubframePdfFromContextMenuIsolationInfo) {
   https_test_server()->ServeFilesFromDirectory(GetTestDataDirectory());
   ASSERT_TRUE(https_test_server()->Start());
@@ -2837,41 +2787,15 @@ IN_PROC_BROWSER_TEST_P(PdfDownloadTestSplitCacheEnabled,
 
   GURL subframe_url(https_test_server()->GetURL("b.test", "/pdf/test.pdf"));
 
-  // Get the `RenderFrameHost` intended to handle the save. For OOPIF PDF
-  // viewer, this will be the PDF content `RenderFrameHost`. For GuestView PDF
-  // viewer, this will be the PDF extension `RenderFrameHost`.
-  content::RenderFrameHost* target_frame;
-  if (UseOopif()) {
-    content::NavigateIframeToURL(web_contents,
-                                 /*iframe_id=*/"test", subframe_url);
-    ASSERT_TRUE(
-        GetTestMimeHandlerStreamManager()->WaitUntilPdfLoadedInFirstChild());
+  // Get the PDF content `RenderFrameHost` intended to handle the save.
+  content::NavigateIframeToURL(web_contents,
+                               /*iframe_id=*/"test", subframe_url);
+  ASSERT_TRUE(
+      GetTestMimeHandlerStreamManager()->WaitUntilPdfLoadedInFirstChild());
 
-    target_frame = pdf_extension_test_util::GetOnlyPdfPluginFrame(web_contents);
-    ASSERT_TRUE(target_frame);
-  } else {
-    InnerWebContentsAttachedWaiter waiter(web_contents);
-
-    content::BeginNavigateIframeToURL(web_contents,
-                                      /*iframe_id=*/"test", subframe_url);
-    waiter.Wait();
-
-    std::vector<content::WebContents*> inner_web_contents_vector =
-        web_contents->GetInnerWebContents();
-    ASSERT_EQ(1u, inner_web_contents_vector.size());
-    content::WebContents* inner_web_contents =
-        inner_web_contents_vector.front();
-
-    // Wait for the page to finish loading.
-    if (inner_web_contents->IsLoading()) {
-      content::TestNavigationObserver inner_navigation_waiter(
-          inner_web_contents);
-      inner_navigation_waiter.Wait();
-      ASSERT_TRUE(!inner_web_contents->IsLoading());
-    }
-
-    target_frame = inner_web_contents->GetPrimaryMainFrame();
-  }
+  content::RenderFrameHost* target_frame =
+      pdf_extension_test_util::GetOnlyPdfPluginFrame(web_contents);
+  ASSERT_TRUE(target_frame);
 
   // Stop the server. This makes sure we really are pulling from the cache for
   // the download request.
@@ -2929,7 +2853,7 @@ IN_PROC_BROWSER_TEST_P(PdfDownloadTestSplitCacheEnabled,
 // and openable by the browser, and PDFs fit the bill.
 #if (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)) && \
     BUILDFLAG(ENABLE_PDF)
-IN_PROC_BROWSER_TEST_P(PdfDownloadTestSplitCacheEnabled,
+IN_PROC_BROWSER_TEST_F(PdfDownloadTestSplitCacheEnabled,
                        OpenDownloadInMostRecentBrowser) {
   https_test_server()->ServeFilesFromDirectory(GetTestDataDirectory());
   ASSERT_TRUE(https_test_server()->Start());
@@ -2956,7 +2880,7 @@ IN_PROC_BROWSER_TEST_P(PdfDownloadTestSplitCacheEnabled,
           browser()->GetProfile());
   ASSERT_EQ(2u, GlobalBrowserCollection::GetInstance()->GetSize());
 
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> download_items;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> download_items;
   DownloadManagerForBrowser(download_browser)->GetAllDownloads(&download_items);
   ASSERT_EQ(download_items.size(), 1u);
   download::DownloadItem* item = download_items[0];
@@ -2978,16 +2902,6 @@ IN_PROC_BROWSER_TEST_P(PdfDownloadTestSplitCacheEnabled,
       TabStripModel::kNoTab);
 }
 #endif
-
-// TODO(crbug.com/40268279): Stop testing both modes after OOPIF PDF viewer
-// launches.
-INSTANTIATE_TEST_SUITE_P(All,
-                         PdfDownloadTestSplitCacheEnabled,
-                         testing::Bool(),
-                         [](const testing::TestParamInfo<bool>& info) {
-                           return info.param ? "PdfOopifEnabled"
-                                             : "PdfOopifDisabled";
-                         });
 #endif  // BUILDFLAG(ENABLE_PDF)
 
 class DownloadTestWithHistogramTester : public DownloadTest {
@@ -3019,7 +2933,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTestWithHistogramTester,
   embedded_test_server()->ServeFilesFromDirectory(GetTestDataDirectory());
   ASSERT_TRUE(embedded_test_server()->Start());
   EnableFileChooser(true);
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> download_items;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> download_items;
   GetDownloads(browser(), &download_items);
   ASSERT_TRUE(download_items.empty());
 
@@ -3139,7 +3053,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, MAYBE_SaveLargeImage) {
   CheckDownloadStates(1, DownloadItem::COMPLETE);
 
   // Validate that the correct file was downloaded via the context menu.
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> download_items;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> download_items;
   GetDownloads(browser(), &download_items);
   EXPECT_TRUE(DidShowFileChooser());
   ASSERT_EQ(1u, download_items.size());
@@ -3175,7 +3089,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, SavePageNonHTMLViaPost) {
   embedded_test_server()->ServeFilesFromDirectory(GetTestDataDirectory());
   ASSERT_TRUE(embedded_test_server()->Start());
   EnableFileChooser(true);
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> download_items;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> download_items;
   GetDownloads(browser(), &download_items);
   ASSERT_TRUE(download_items.empty());
 
@@ -3257,7 +3171,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, SaveImageInPostPage) {
   embedded_test_server()->ServeFilesFromDirectory(GetTestDataDirectory());
   ASSERT_TRUE(embedded_test_server()->Start());
   EnableFileChooser(true);
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> download_items;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> download_items;
   GetDownloads(browser(), &download_items);
   ASSERT_TRUE(download_items.empty());
 
@@ -3579,7 +3493,7 @@ IN_PROC_BROWSER_TEST_P(DownloadReferrerPolicyTest,
   embedded_test_server()->ServeFilesFromDirectory(GetTestDataDirectory());
   ASSERT_TRUE(embedded_test_server()->Start());
   EnableFileChooser(true);
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> download_items;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> download_items;
   GetDownloads(browser(), &download_items);
   ASSERT_TRUE(download_items.empty());
 
@@ -3658,7 +3572,7 @@ IN_PROC_BROWSER_TEST_P(DownloadReferrerPolicyTest, SaveLinkAsReferrerPolicy) {
       base::BindRepeating(&EchoReferrerRequestHandler));
   ASSERT_TRUE(embedded_test_server()->Start());
   EnableFileChooser(true);
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> download_items;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> download_items;
   GetDownloads(browser(), &download_items);
   ASSERT_TRUE(download_items.empty());
 
@@ -3741,7 +3655,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, SaveLinkAsVsCrossOriginResourcePolicy) {
   EnableFileChooser(true);
 
   // Test's sanity check that initially there are no download items.
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> download_items;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> download_items;
   GetDownloads(browser(), &download_items);
   ASSERT_TRUE(download_items.empty());
 
@@ -3815,7 +3729,7 @@ IN_PROC_BROWSER_TEST_P(DownloadReferrerPolicyTest,
       base::BindRepeating(&EchoReferrerRequestHandler));
   ASSERT_TRUE(embedded_test_server()->Start());
   EnableFileChooser(true);
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> download_items;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> download_items;
   GetDownloads(browser(), &download_items);
   ASSERT_TRUE(download_items.empty());
 
@@ -3900,7 +3814,7 @@ IN_PROC_BROWSER_TEST_P(DownloadReferrerPolicyTest,
   https_test_server()->ServeFilesFromDirectory(GetTestDataDirectory());
   ASSERT_TRUE(https_test_server()->Start());
   EnableFileChooser(true);
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> download_items;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> download_items;
   GetDownloads(browser(), &download_items);
   ASSERT_TRUE(download_items.empty());
 
@@ -4194,7 +4108,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, MAYBE_DownloadTest_CrazyFilenames) {
       L"This is a very very long english sentence with spaces and , and +.zip",
   });
 
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> download_items;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> download_items;
   base::ScopedAllowBlockingForTesting allow_blocking;
   base::FilePath origin_directory =
       GetDownloadDirectory(browser()).Append(FILE_PATH_LITERAL("origin"));
@@ -4236,7 +4150,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, DownloadTest_Remove) {
   ASSERT_TRUE(embedded_test_server()->Start());
   GURL url = embedded_test_server()->GetURL("/downloads/a_zip_file.zip");
 
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> download_items;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> download_items;
   GetDownloads(browser(), &download_items);
   ASSERT_TRUE(download_items.empty());
 
@@ -4310,7 +4224,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, DownloadTest_PercentComplete) {
   progress_waiter->WaitForFinished();
   EXPECT_EQ(1u, progress_waiter->NumDownloadsSeenInState(
       DownloadItem::IN_PROGRESS));
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> download_items;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> download_items;
   GetDownloads(browser(), &download_items);
   ASSERT_EQ(1u, download_items.size());
 
@@ -4537,7 +4451,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, FileExistenceCheckOpeningDownloadsPage) {
   // Download the file and wait.  We do not expect the Select File dialog.
   DownloadAndWait(browser(), url);
 
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> downloads;
   DownloadManagerForBrowser(browser())->GetAllDownloads(&downloads);
   ASSERT_EQ(1u, downloads.size());
   DownloadItem* item = downloads[0];
@@ -4605,7 +4519,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, CrossOriginDownloadNavigatesIframe) {
   ASSERT_EQ(expected_title, title_watcher.WaitAndGetTitle());
 
   // Also verify that there's no download.
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> downloads;
   DownloadManagerForBrowser(browser())->GetAllDownloads(&downloads);
   ASSERT_EQ(0u, downloads.size());
 
@@ -4661,7 +4575,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, DISABLED_DownloadLargeDataURL) {
       1u, completion_observer->NumDownloadsSeenInState(DownloadItem::COMPLETE));
 
   // Validate that the correct file was downloaded via the context menu.
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> download_items;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> download_items;
   GetDownloads(browser(), &download_items);
   ASSERT_EQ(base::FilePath(FILE_PATH_LITERAL("large.png")),
             download_items[0]->GetFileNameToReportUser());
@@ -5055,7 +4969,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest,
   ASSERT_FALSE(browser()->GetProfile()->GetPrefs()->GetBoolean(
       prefs::kSafeBrowsingEnabled));
 
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> downloads;
   DownloadManagerForBrowser(browser())->GetAllDownloads(&downloads);
   ASSERT_EQ(1u, downloads.size());
   DownloadItem* download = downloads[0];
@@ -5087,7 +5001,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, DangerousFileWithSBDisabledBeforeStart) {
       ui_test_utils::BROWSER_TEST_NO_WAIT);
   dangerous_observer->WaitForFinished();
 
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> downloads;
   DownloadManagerForBrowser(browser())->GetAllDownloads(&downloads);
   ASSERT_EQ(1u, downloads.size());
 
@@ -5107,7 +5021,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, SafeSupportedFile) {
 
   DownloadAndWait(browser(), download_url);
 
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> downloads;
   DownloadManagerForBrowser(browser())->GetAllDownloads(&downloads);
   ASSERT_EQ(1u, downloads.size());
 
@@ -5136,7 +5050,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTestWithFakeSafeBrowsing,
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), download_url));
   dangerous_observer->WaitForFinished();
 
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> downloads;
   DownloadManagerForBrowser(browser())->GetAllDownloads(&downloads);
   ASSERT_EQ(1u, downloads.size());
   DownloadItem* download = downloads[0];
@@ -5181,7 +5095,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTestWithFakeSafeBrowsing,
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), download_url));
   dangerous_observer->WaitForFinished();
 
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> downloads;
   DownloadManagerForBrowser(browser())->GetAllDownloads(&downloads);
   ASSERT_EQ(1u, downloads.size());
   DownloadItem* download = downloads[0];
@@ -5225,7 +5139,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTestWithFakeSafeBrowsing,
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), download_url));
   dangerous_observer->WaitForFinished();
 
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> downloads;
   DownloadManagerForBrowser(browser())->GetAllDownloads(&downloads);
   ASSERT_EQ(1u, downloads.size());
   DownloadItem* download = downloads[0];
@@ -5380,7 +5294,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, DownloadTest_History) {
   GURL download_url =
       embedded_test_server()->GetURL("/" + std::string(kDownloadTest1Path));
 
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> downloads;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> downloads;
   content::DownloadManager* manager = DownloadManagerForBrowser(browser());
 
   // Wait for the history to be loaded with a single DownloadItem. Check that
@@ -5546,7 +5460,7 @@ IN_PROC_BROWSER_TEST_F(DownloadTest, DownloadFromWebApp) {
   DownloadAndWait(app_browser, url);
 
   DownloadManager* manager = DownloadManagerForBrowser(app_browser);
-  std::vector<raw_ptr<DownloadItem, VectorExperimental>> all_downloads;
+  std::vector<raw_ptr<DownloadItem, DanglingUntriaged>> all_downloads;
   manager->GetAllDownloads(&all_downloads);
   ASSERT_EQ(all_downloads.size(), 1u);
   auto* web_app_data = DownloadItemWebAppData::Get(all_downloads[0]);

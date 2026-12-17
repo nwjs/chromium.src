@@ -5,6 +5,8 @@
 #import "ios/chrome/browser/cobrowse/model/cobrowse_tab_helper.h"
 
 #import "base/no_destructor.h"
+#import "base/run_loop.h"
+#import "base/task/sequenced_task_runner.h"
 #import "base/test/scoped_feature_list.h"
 #import "components/omnibox/browser/mock_aim_eligibility_service.h"
 #import "components/search_engines/template_url_service.h"
@@ -44,11 +46,10 @@ class CobrowseTabHelperTest : public PlatformTest {
         ios::TemplateURLServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(
         IOSChromeAimEligibilityServiceFactory::GetInstance(),
-        base::BindRepeating([](ProfileIOS* profile)
-                                -> std::unique_ptr<KeyedService> {
+        base::BindOnce([](ProfileIOS& profile) {
           auto service =
               std::make_unique<testing::NiceMock<MockAimEligibilityService>>(
-                  *profile->GetPrefs(),
+                  *profile.GetPrefs(),
                   ios::TemplateURLServiceFactory::GetForProfile(profile),
                   nullptr, IdentityManagerFactory::GetForProfile(profile));
           ON_CALL(*service, IsFuseboxEligible())
@@ -512,4 +513,188 @@ TEST_F(CobrowseTabHelperTest,
   // valid query to an empty query without attachments, simulating the chip tap
   // bug.
   EXPECT_EQ(agent()->GetCobrowseContext(), valid_query_context);
+}
+
+// Tests that a cross-document navigation closes the assistant and terminates
+// the session when `kEphemeralBottomSheet` is enabled.
+TEST_F(CobrowseTabHelperTest,
+       CloseAssistantOnCrossDocumentNavigationWhenEphemeral) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kEphemeralBottomSheet);
+
+  web::FakeWebState* web_state =
+      CreateAndInsertWebState(GURL("https://www.example.com"));
+  web_state->WasShown();
+  agent()->SetSessionActive(true);
+  CobrowseTabHelper* tab_helper = CobrowseTabHelper::FromWebState(web_state);
+
+  web::FakeNavigationContext context;
+  context.SetUrl(GURL("https://www.example.com/next"));
+  context.SetIsSameDocument(false);
+
+  OCMExpect([mock_scene_commands_handler() closeAssistant]);
+
+  tab_helper->DidStartNavigation(web_state, &context);
+
+  [mock_scene_commands_handler() verify];
+  EXPECT_FALSE(agent()->IsSessionActive());
+}
+
+// Tests that a reload closes the assistant and terminates the session when
+// `kEphemeralBottomSheet` is enabled.
+TEST_F(CobrowseTabHelperTest, CloseAssistantOnReloadWhenEphemeral) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kEphemeralBottomSheet);
+
+  web::FakeWebState* web_state =
+      CreateAndInsertWebState(GURL("https://www.example.com"));
+  web_state->WasShown();
+  agent()->SetSessionActive(true);
+  CobrowseTabHelper* tab_helper = CobrowseTabHelper::FromWebState(web_state);
+
+  web::FakeNavigationContext context;
+  context.SetUrl(GURL("https://www.example.com"));
+  context.SetPageTransition(ui::PAGE_TRANSITION_RELOAD);
+  context.SetIsSameDocument(false);
+
+  OCMExpect([mock_scene_commands_handler() closeAssistant]);
+
+  tab_helper->DidStartNavigation(web_state, &context);
+
+  [mock_scene_commands_handler() verify];
+  EXPECT_FALSE(agent()->IsSessionActive());
+}
+
+// Tests that same-document navigations (such as anchor jumps, `pushState`, and
+// `replaceState`) do not close the assistant when `kEphemeralBottomSheet` is
+// enabled.
+TEST_F(CobrowseTabHelperTest,
+       NoCloseAssistantOnSameDocumentNavigationWhenEphemeral) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kEphemeralBottomSheet);
+
+  web::FakeWebState* web_state =
+      CreateAndInsertWebState(GURL("https://www.example.com"));
+  web_state->WasShown();
+  agent()->SetSessionActive(true);
+  CobrowseTabHelper* tab_helper = CobrowseTabHelper::FromWebState(web_state);
+
+  [[mock_scene_commands_handler() reject] closeAssistant];
+
+  // Simulate `pushState` / anchor navigation (`PAGE_TRANSITION_LINK`).
+  web::FakeNavigationContext push_state_context;
+  push_state_context.SetUrl(GURL("https://www.example.com?pushed"));
+  push_state_context.SetPageTransition(ui::PAGE_TRANSITION_LINK);
+  push_state_context.SetIsSameDocument(true);
+  tab_helper->DidStartNavigation(web_state, &push_state_context);
+  EXPECT_TRUE(agent()->IsSessionActive());
+
+  // Simulate `replaceState` (`PAGE_TRANSITION_CLIENT_REDIRECT`).
+  web::FakeNavigationContext replace_state_context;
+  replace_state_context.SetUrl(GURL("https://www.example.com?replaced"));
+  replace_state_context.SetPageTransition(ui::PAGE_TRANSITION_CLIENT_REDIRECT);
+  replace_state_context.SetIsSameDocument(true);
+  tab_helper->DidStartNavigation(web_state, &replace_state_context);
+  EXPECT_TRUE(agent()->IsSessionActive());
+
+  [mock_scene_commands_handler() verify];
+}
+
+// Tests that a same-document back/forward navigation to an entry whose stored
+// transition is `PAGE_TRANSITION_RELOAD` combined with
+// `PAGE_TRANSITION_FORWARD_BACK` does not close the assistant when
+// `kEphemeralBottomSheet` is enabled.
+TEST_F(CobrowseTabHelperTest,
+       NoCloseAssistantOnSameDocumentBackForwardReloadWhenEphemeral) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kEphemeralBottomSheet);
+
+  web::FakeWebState* web_state =
+      CreateAndInsertWebState(GURL("https://www.example.com#section"));
+  web_state->WasShown();
+  agent()->SetSessionActive(true);
+  CobrowseTabHelper* tab_helper = CobrowseTabHelper::FromWebState(web_state);
+
+  web::FakeNavigationContext context;
+  context.SetUrl(GURL("https://www.example.com"));
+  context.SetPageTransition(ui::PageTransitionFromInt(
+      ui::PAGE_TRANSITION_RELOAD | ui::PAGE_TRANSITION_FORWARD_BACK));
+  context.SetIsSameDocument(true);
+
+  [[mock_scene_commands_handler() reject] closeAssistant];
+
+  tab_helper->DidStartNavigation(web_state, &context);
+
+  [mock_scene_commands_handler() verify];
+  EXPECT_TRUE(agent()->IsSessionActive());
+}
+
+// Tests that a cross-document client redirect does not close the assistant when
+// `kEphemeralBottomSheet` is enabled.
+TEST_F(CobrowseTabHelperTest, NoCloseAssistantOnClientRedirectWhenEphemeral) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kEphemeralBottomSheet);
+
+  web::FakeWebState* web_state =
+      CreateAndInsertWebState(GURL("https://www.example.com"));
+  web_state->WasShown();
+  agent()->SetSessionActive(true);
+  CobrowseTabHelper* tab_helper = CobrowseTabHelper::FromWebState(web_state);
+
+  web::FakeNavigationContext context;
+  context.SetUrl(GURL("https://www.example.com/redirected"));
+  context.SetPageTransition(ui::PAGE_TRANSITION_CLIENT_REDIRECT);
+  context.SetIsSameDocument(false);
+
+  [[mock_scene_commands_handler() reject] closeAssistant];
+
+  tab_helper->DidStartNavigation(web_state, &context);
+
+  [mock_scene_commands_handler() verify];
+  EXPECT_TRUE(agent()->IsSessionActive());
+}
+
+// Tests that a cross-document navigation does not close the assistant when
+// `kEphemeralBottomSheet` is disabled.
+TEST_F(CobrowseTabHelperTest,
+       NoCloseAssistantOnNavigationWhenEphemeralDisabled) {
+  web::FakeWebState* web_state =
+      CreateAndInsertWebState(GURL("https://www.example.com"));
+  web_state->WasShown();
+  agent()->SetSessionActive(true);
+  CobrowseTabHelper* tab_helper = CobrowseTabHelper::FromWebState(web_state);
+
+  web::FakeNavigationContext context;
+  context.SetUrl(GURL("https://www.example.com/next"));
+  context.SetIsSameDocument(false);
+
+  [[mock_scene_commands_handler() reject] closeAssistant];
+
+  tab_helper->DidStartNavigation(web_state, &context);
+
+  [mock_scene_commands_handler() verify];
+  EXPECT_TRUE(agent()->IsSessionActive());
+}
+
+// Tests that a pending `ShowAssistant` task posted from `WasShown` does not
+// re-open the assistant if the session was terminated before the task runs.
+TEST_F(CobrowseTabHelperTest, WasShownDoesNotShowAssistantAfterSessionEnded) {
+  web::FakeWebState* web_state =
+      CreateAndInsertWebState(GURL("https://www.example.com"));
+  agent()->SetSessionActive(true);
+
+  [[mock_scene_commands_handler() reject] showAssistant];
+
+  // Showing the WebState posts `ShowAssistant` asynchronously.
+  web_state->WasShown();
+
+  // Terminate the session before the posted task executes.
+  agent()->SetSessionActive(false);
+
+  base::RunLoop run_loop;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, run_loop.QuitClosure());
+  run_loop.Run();
+
+  [mock_scene_commands_handler() verify];
 }

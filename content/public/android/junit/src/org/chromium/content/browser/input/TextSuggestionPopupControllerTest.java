@@ -5,17 +5,26 @@
 package org.chromium.content.browser.input;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.content.Context;
+import android.view.ContextThemeWrapper;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 
 import androidx.test.core.app.ApplicationProvider;
 
+import org.jni_zero.JniRawPtr;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -24,6 +33,7 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
+import org.chromium.base.lifetime.LifetimeAssert;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.content.browser.RenderCoordinatesImpl;
 import org.chromium.content.browser.webcontents.WebContentsImpl;
@@ -31,7 +41,8 @@ import org.chromium.content_public.browser.WebContents.UserDataFactory;
 import org.chromium.ui.base.ViewAndroidDelegate;
 import org.chromium.ui.base.WindowAndroid;
 
-import java.util.Map;
+import java.lang.ref.WeakReference;
+import java.util.Set;
 
 /** Unit tests for {@link TextSuggestionPopupController}. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -45,17 +56,16 @@ public class TextSuggestionPopupControllerTest {
     @Mock private WebContentsImpl mWebContents;
     @Mock private WindowAndroid mWindowAndroid;
     @Mock private RenderCoordinatesImpl mRenderCoordinates;
+    @Mock private TextSuggestionHost.Natives mTextSuggestionHostJniMock;
 
     @Before
     public void setUp() {
         mContext = ApplicationProvider.getApplicationContext();
         mContainerView = new FrameLayout(mContext);
+        TextSuggestionHostJni.setInstanceForTesting(mTextSuggestionHostJniMock);
 
         ViewAndroidDelegate viewDelegate = ViewAndroidDelegate.createBasicDelegate(mContainerView);
-        when(mWebContents.getContext()).thenReturn(mContext);
-        when(mWebContents.getTopLevelNativeWindow()).thenReturn(mWindowAndroid);
         when(mWebContents.getViewAndroidDelegate()).thenReturn(viewDelegate);
-        when(mWebContents.getRenderCoordinates()).thenReturn(mRenderCoordinates);
 
         when(mWebContents.getOrSetUserData(any(), any()))
                 .thenAnswer(
@@ -69,7 +79,8 @@ public class TextSuggestionPopupControllerTest {
 
     @Test
     public void testCalculateYOffset() {
-        when(mRenderCoordinates.getContentOffsetYPix()).thenReturn(50.0f);
+        when(mWebContents.getRenderCoordinates()).thenReturn(mRenderCoordinates);
+        when(mRenderCoordinates.getContentOffsetTopPix()).thenReturn(50.0f);
         mContainerView.layout(0, 0, 100, 1000);
 
         assertEquals(200.0, mController.calculateYOffset(150.0), 0.001);
@@ -82,34 +93,165 @@ public class TextSuggestionPopupControllerTest {
 
     @Test
     public void testDestroyClearsNativePtrsAndHosts() {
-        long nativePtr1 = 111L;
-        long nativePtr2 = 222L;
+        doReturn(mController).when(mWebContents).getOrSetUserData(any(), any());
+        JniRawPtr<TextSuggestionHost.NativeTextSuggestionHostAndroid> nativePtr1 =
+                JniRawPtr.createForTesting(111L);
+        JniRawPtr<TextSuggestionHost.NativeTextSuggestionHostAndroid> nativePtr2 =
+                JniRawPtr.createForTesting(222L);
 
-        TextSuggestionHost host1 = new TextSuggestionHost(nativePtr1, () -> {});
-        TextSuggestionHost host2 = new TextSuggestionHost(nativePtr2, () -> {});
+        TextSuggestionHost host1 =
+                TextSuggestionPopupController.createTextSuggestionHost(mWebContents, nativePtr1);
+        TextSuggestionHost host2 =
+                TextSuggestionPopupController.createTextSuggestionHost(mWebContents, nativePtr2);
+        assertNotNull(host1);
+        assertNotNull(host2);
 
-        // Inject hosts into TextSuggestionPopupController.
-        Map<Long, TextSuggestionHost> map = mController.getTextSuggestionHostsForTesting();
-        map.put(nativePtr1, host1);
-        map.put(nativePtr2, host2);
-
+        Set<TextSuggestionHost> hosts = mController.getTextSuggestionHostsForTesting();
         mController.setLastShownHostForTesting(host1);
 
-        // Verify pre-conditions.
         assertEquals(nativePtr1, host1.getNativePtrForTesting());
         assertEquals(nativePtr2, host2.getNativePtrForTesting());
-        assertEquals(2, map.size());
+        assertEquals(2, hosts.size());
         assertEquals(host1, mController.getLastShownHostForTesting());
 
-        // Call destroy.
         mController.destroy();
 
-        // Verify that native pointers in both hosts are cleared.
-        assertEquals(0, host1.getNativePtrForTesting());
-        assertEquals(0, host2.getNativePtrForTesting());
-
-        // Verify that map and field are cleared.
-        assertTrue(map.isEmpty());
+        assertNull(host1.getNativePtrForTesting());
+        assertNull(host2.getNativePtrForTesting());
+        assertTrue(hosts.isEmpty());
         assertNull(mController.getLastShownHostForTesting());
+    }
+
+    @Test
+    public void testStaleDismissDoesNotInvalidateSubsequentPopup() {
+        when(mWebContents.getContext()).thenReturn(mContext);
+        when(mWebContents.getTopLevelNativeWindow()).thenReturn(mWindowAndroid);
+        when(mWebContents.getRenderCoordinates()).thenReturn(mRenderCoordinates);
+        when(mWindowAndroid.getActivity()).thenReturn(new WeakReference<>(null));
+        doReturn(mController).when(mWebContents).getOrSetUserData(any(), any());
+        mController.onAttachedToWindow();
+
+        JniRawPtr<TextSuggestionHost.NativeTextSuggestionHostAndroid> nativePtr =
+                JniRawPtr.createForTesting(333L);
+        TextSuggestionHost host =
+                TextSuggestionPopupController.createTextSuggestionHost(mWebContents, nativePtr);
+        assertNotNull(host);
+
+        TextSuggestionPopupController.showSpellCheckSuggestionMenu(
+                mWebContents, host, 10.0, 20.0, "teh", new String[] {"the"});
+        SuggestionsPopupWindow firstPopup = mController.getSpellCheckPopupWindowForTesting();
+        assertNotNull(firstPopup);
+
+        TextSuggestionPopupController.showSpellCheckSuggestionMenu(
+                mWebContents, host, 10.0, 20.0, "teh", new String[] {"the"});
+        SuggestionsPopupWindow secondPopup = mController.getSpellCheckPopupWindowForTesting();
+        assertNotNull(secondPopup);
+
+        // Simulate Android firing the first popup's async dismissal after the second menu opens.
+        firstPopup.onDismiss();
+
+        secondPopup.onItemClick(null, null, 0, 0);
+        verify(mTextSuggestionHostJniMock).applySpellCheckSuggestion(eq(nativePtr), eq("the"));
+
+        mController.destroy();
+    }
+
+    @Test
+    public void testCreateTextSuggestionHostWithoutControllerReleasesNativePtr() {
+        WebContentsImpl webContentsWithoutController = mock(WebContentsImpl.class);
+        when(webContentsWithoutController.getOrSetUserData(any(), any())).thenReturn(null);
+
+        JniRawPtr<TextSuggestionHost.NativeTextSuggestionHostAndroid> nativePtr =
+                JniRawPtr.createForTesting(444L);
+        assertNull(
+                TextSuggestionPopupController.createTextSuggestionHost(
+                        webContentsWithoutController, nativePtr));
+        LifetimeAssert.assertAllInstancesDestroyedForTesting();
+    }
+
+    @Test
+    public void testCreateAndShowWithNullContext() {
+        when(mWebContents.getContext()).thenReturn(null);
+        when(mWebContents.getTopLevelNativeWindow()).thenReturn(null);
+
+        TextSuggestionPopupController controller = new TextSuggestionPopupController(mWebContents);
+        doReturn(controller).when(mWebContents).getOrSetUserData(any(), any());
+        controller.onAttachedToWindow();
+
+        JniRawPtr<TextSuggestionHost.NativeTextSuggestionHostAndroid> nativePtr =
+                JniRawPtr.createForTesting(555L);
+        TextSuggestionHost host =
+                TextSuggestionPopupController.createTextSuggestionHost(mWebContents, nativePtr);
+        assertNotNull(host);
+
+        TextSuggestionPopupController.showSpellCheckSuggestionMenu(
+                mWebContents, host, 10.0, 20.0, "teh", new String[] {"the"});
+        TextSuggestionPopupController.showTextSuggestionMenu(
+                mWebContents,
+                host,
+                10.0,
+                20.0,
+                "teh",
+                new SuggestionInfo[] {new SuggestionInfo(1, 0, "", "the", "")});
+
+        assertNull(controller.getSpellCheckPopupWindowForTesting());
+        assertNull(controller.getTextSuggestionsPopupWindowForTesting());
+        verify(mTextSuggestionHostJniMock, times(2)).onSuggestionMenuClosed(eq(nativePtr));
+        controller.destroy();
+    }
+
+    @Test
+    public void testOnWindowAndroidChangedHidesPopupAndUpdatesContext() {
+        Context initialContext = new ContextThemeWrapper(mContext, 0);
+        Context updatedContext = new ContextThemeWrapper(mContext, 0);
+        WindowAndroid newWindowAndroid = mock(WindowAndroid.class);
+        when(mWebContents.getRenderCoordinates()).thenReturn(mRenderCoordinates);
+        when(mWindowAndroid.getActivity()).thenReturn(new WeakReference<>(null));
+        when(newWindowAndroid.getActivity()).thenReturn(new WeakReference<>(null));
+        when(mWebContents.getContext()).thenReturn(initialContext);
+        when(mWebContents.getTopLevelNativeWindow()).thenReturn(mWindowAndroid);
+
+        TextSuggestionPopupController controller = new TextSuggestionPopupController(mWebContents);
+        doReturn(controller).when(mWebContents).getOrSetUserData(any(), any());
+        controller.onAttachedToWindow();
+
+        JniRawPtr<TextSuggestionHost.NativeTextSuggestionHostAndroid> nativePtr =
+                JniRawPtr.createForTesting(666L);
+        TextSuggestionHost host =
+                TextSuggestionPopupController.createTextSuggestionHost(mWebContents, nativePtr);
+        assertNotNull(host);
+
+        TextSuggestionPopupController.showSpellCheckSuggestionMenu(
+                mWebContents, host, 10.0, 20.0, "teh", new String[] {"the"});
+        SuggestionsPopupWindow firstPopup = controller.getSpellCheckPopupWindowForTesting();
+        assertNotNull(firstPopup);
+        assertSame(initialContext, firstPopup.getContentViewForTesting().getContext());
+
+        controller.onWindowAndroidChanged(null);
+        assertNull(controller.getSpellCheckPopupWindowForTesting());
+
+        when(mWebContents.getContext()).thenReturn(updatedContext);
+        when(mWebContents.getTopLevelNativeWindow()).thenReturn(newWindowAndroid);
+        controller.onWindowAndroidChanged(newWindowAndroid);
+
+        TextSuggestionPopupController.showSpellCheckSuggestionMenu(
+                mWebContents, host, 10.0, 20.0, "teh", new String[] {"the"});
+        SuggestionsPopupWindow secondPopup = controller.getSpellCheckPopupWindowForTesting();
+        assertNotNull(secondPopup);
+        assertSame(updatedContext, secondPopup.getContentViewForTesting().getContext());
+
+        TextSuggestionPopupController.showTextSuggestionMenu(
+                mWebContents,
+                host,
+                10.0,
+                20.0,
+                "teh",
+                new SuggestionInfo[] {new SuggestionInfo(1, 0, "", "the", "")});
+        SuggestionsPopupWindow textSuggestionsPopup =
+                controller.getTextSuggestionsPopupWindowForTesting();
+        assertNotNull(textSuggestionsPopup);
+        assertSame(updatedContext, textSuggestionsPopup.getContentViewForTesting().getContext());
+
+        controller.destroy();
     }
 }

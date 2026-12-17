@@ -172,7 +172,8 @@ class FloatingSsoTest : public policy::PolicyTest {
                                   policy::key::kFloatingWorkspaceV2Enabled,
                                   base::Value(policy_value));
     provider_.UpdateChromePolicy(policies_);
-    ASSERT_EQ(ash::floating_workspace_util::IsFloatingWorkspaceV2Enabled(),
+    ASSERT_EQ(ash::floating_workspace_util::IsFloatingWorkspaceEnabled(
+                  CHECK_DEREF(profile()->GetPrefs())),
               policy_value);
   }
 
@@ -227,7 +228,7 @@ class FloatingSsoTest : public policy::PolicyTest {
   }
 
   bool IsFloatingSsoServiceRegistered() {
-    std::vector<raw_ptr<DependencyNode, VectorExperimental>> nodes;
+    std::vector<raw_ptr<DependencyNode, DanglingUntriaged>> nodes;
     const bool success = BrowserContextDependencyManager::GetInstance()
                              ->GetDependencyGraphForTesting()
                              .GetConstructionOrder(&nodes);

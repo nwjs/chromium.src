@@ -5,17 +5,16 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_CLIPBOARD_CLIPBOARD_ITEM_H_
 #define THIRD_PARTY_BLINK_RENDERER_MODULES_CLIPBOARD_CLIPBOARD_ITEM_H_
 
-#include <cstdint>
+#include <stdint.h>
+
 #include <memory>
 #include <optional>
 
 #include "base/metrics/single_sample_metrics.h"
-#include "base/time/time.h"
 #include "third_party/abseil-cpp/absl/numeric/int128.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_blob_string.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_observer.h"
-#include "third_party/blink/renderer/modules/clipboard/clipboard_reader.h"
 #include "third_party/blink/renderer/modules/modules_export.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
@@ -24,8 +23,10 @@
 namespace blink {
 
 class Blob;
-class ScriptState;
 class ExecutionContext;
+class LocalFrame;
+class ScriptState;
+class SystemClipboard;
 template <typename IDLType>
 class ScriptPromiseResolver;
 
@@ -34,8 +35,7 @@ class ScriptPromiseResolver;
 // https://w3c.github.io/clipboard-apis/#clipboard-item-interface
 class MODULES_EXPORT ClipboardItem final
     : public ScriptWrappable,
-      public ExecutionContextLifecycleObserver,
-      public ClipboardReaderResultHandler {
+      public ExecutionContextLifecycleObserver {
   DEFINE_WRAPPERTYPEINFO();
 
  public:
@@ -102,11 +102,8 @@ class MODULES_EXPORT ClipboardItem final
   // ScriptWrappable
   void Trace(Visitor*) const override;
 
-  void OnRead(Blob* blob, const String& mime_type) override;
-  ExecutionContext* GetExecutionContext() const override {
-    return ExecutionContextLifecycleObserver::GetExecutionContext();
-  }
-  LocalFrame* GetLocalFrame() const override;
+  void OnRead(Blob* blob, const String& mime_type);
+  LocalFrame* GetLocalFrame() const;
   SystemClipboard* GetSystemClipboard() const;
 
  private:
@@ -141,10 +138,6 @@ class MODULES_EXPORT ClipboardItem final
   // avoiding the need to record in ContextDestroyed() or pre-finalizers.
   std::unique_ptr<base::SingleSampleMetric> formats_never_read_metric_;
   std::unique_ptr<base::SingleSampleMetric> total_blob_size_kb_metric_;
-  // Tracks the last `getType()` call time per MIME type for telemetry.
-  HashMap<String, base::TimeTicks> last_get_type_calls_;
-  // The time this `ClipboardItem` was created, used for telemetry.
-  base::TimeTicks creation_time_;
 };
 
 }  // namespace blink

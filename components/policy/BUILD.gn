@@ -76,7 +76,7 @@ chrome_settings_proto_path = "$target_gen_dir/proto/chrome_settings.proto"
 
 constants_header_path = "$target_gen_dir/policy_constants.h"
 constants_source_path = "$target_gen_dir/policy_constants.cc"
-if (is_chromeos || is_linux) {
+if (is_chromeos || is_linux || is_mac) {
   constants_mutable_header_path = "$target_gen_dir/policy_constants_mutable.h"
   constants_mutable_source_path = "$target_gen_dir/policy_constants_mutable.cc"
 }
@@ -113,23 +113,6 @@ grit("translate_policy_templates") {
   deps = [ ":generate_policy_templates" ]
   source = policy_templates_grd_file
   inputs = [
-             "//third_party/pyyaml/__init__.py",
-             "//third_party/pyyaml/composer.py",
-             "//third_party/pyyaml/constructor.py",
-             "//third_party/pyyaml/cyaml.py",
-             "//third_party/pyyaml/dumper.py",
-             "//third_party/pyyaml/emitter.py",
-             "//third_party/pyyaml/error.py",
-             "//third_party/pyyaml/events.py",
-             "//third_party/pyyaml/loader.py",
-             "//third_party/pyyaml/nodes.py",
-             "//third_party/pyyaml/parser.py",
-             "//third_party/pyyaml/reader.py",
-             "//third_party/pyyaml/representer.py",
-             "//third_party/pyyaml/resolver.py",
-             "//third_party/pyyaml/scanner.py",
-             "//third_party/pyyaml/serializer.py",
-             "//third_party/pyyaml/tokens.py",
              "resources/policy_templates_de.xtb",
              "resources/policy_templates_es-419.xtb",
              "resources/policy_templates_es.xtb",
@@ -161,9 +144,13 @@ grit("translate_policy_templates") {
   ]
 }
 
-# Generate the various templates and docs (admx, doc, json, etc.)
-action_with_pydeps("policy_templates") {
+python_binary("template_formatter") {
   script = "tools/template_writers/template_formatter.py"
+}
+
+# Generate the various templates and docs (admx, doc, json, etc.)
+python_action("policy_templates") {
+  python_binary = ":template_formatter"
   chrome_version_abspath = "//chrome/VERSION"
   chrome_version_path = rebase_path(chrome_version_abspath, root_build_dir)
   deps = [ ":translate_policy_templates_grit" ]
@@ -314,7 +301,7 @@ static_library("generated") {
   deps = [ "//build:branding_buildflags" ]
 }
 
-if (is_chromeos || is_linux) {
+if (is_chromeos || is_linux || is_mac) {
   static_library("generated_testonly") {
     testonly = true
     sources = [

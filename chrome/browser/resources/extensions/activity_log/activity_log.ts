@@ -98,7 +98,8 @@ export class ExtensionsActivityLogElement extends
     loadTimeData.getString('activityLogStreamTabHeading'),
   ];
 
-  override firstUpdated() {
+  override firstUpdated(changedProperties: PropertyValues<this>) {
+    super.firstUpdated(changedProperties);
     this.addEventListener('view-enter-start', this.onViewEnterStart_);
     this.addEventListener('view-exit-finish', this.onViewExitFinish_);
   }
@@ -176,7 +177,7 @@ export class ExtensionsActivityLogElement extends
     this.selectedSubpage_ = e.detail.value;
   }
 
-  protected onSelectedSubpageChanged_(
+  private onSelectedSubpageChanged_(
       newTab: MaybeActivityLogSubpage, oldTab: MaybeActivityLogSubpage) {
     const activityLogStream =
         this.shadowRoot.querySelector('activity-log-stream');

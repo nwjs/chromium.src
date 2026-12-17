@@ -65,10 +65,6 @@
 #include <windows.h>
 #endif
 
-#if BUILDFLAG(IS_CHROMEOS)
-#include "pdf/flatten_pdf_result.h"
-#endif
-
 #if BUILDFLAG(ENABLE_PDF_INK2)
 #include "pdf/pdf_ink_ids.h"
 #include "pdf/pdf_ink_metrics_handler.h"
@@ -103,9 +99,6 @@ class PDFiumPermissions;
 class Thumbnail;
 enum class AccessibilityScrollAlignment;
 struct AccessibilityActionData;
-struct AccessibilityFocusInfo;
-struct DocumentAttachmentInfo;
-struct DocumentMetadata;
 struct PageCharacterIndex;
 
 #if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
@@ -141,6 +134,9 @@ void InitializeSDK(bool enable_v8,
                    bool enable_xfa,
                    bool use_skia,
                    FontMappingMode font_mapping_mode);
+// Do one time initialization of the SDK for testing, without V8, system font
+// mappers, or unsupported feature handlers.
+void InitializeSDKForTesting(bool use_skia, const char** user_font_paths);
 // Tells the SDK that we're shutting down.
 void ShutdownSDK();
 
@@ -258,6 +254,15 @@ class PDFiumEngine : public DocumentLoader::Client,
   // Returns the text contained on the given page. The caller is responsible for
   // passing a valid `page_index`.
   std::u16string GetPageText(int page_index);
+
+  // Returns the decoded bitmap (with width and height at most
+  // `max_image_dimension`) for the image object at `page_object_index` on the
+  // page at `page_index`. Returns an empty bitmap if `page_index` or
+  // `page_object_index` is out of bounds or not an image. Virtual to support
+  // testing.
+  virtual SkBitmap GetImageBitmap(uint32_t page_index,
+                                  int page_object_index,
+                                  uint32_t max_image_dimension);
 
   // Applies the document layout options proposed by a call to
   // PDFiumEngineClient::ProposeDocumentLayout(), returning the overall size of
@@ -401,9 +406,6 @@ class PDFiumEngine : public DocumentLoader::Client,
 
   bool has_focus() const { return has_focus_; }
 
-  // Returns the focus info of current focus item.
-  AccessibilityFocusInfo GetFocusInfo();
-
   // Returns whether the "/Marked" attribute in the "MarkInfo" dictionary in the
   // PDF's catalog is set to true. This should indicate whether the PDF includes
   // a tree of structural elements which describe the logical organization of
@@ -479,7 +481,7 @@ class PDFiumEngine : public DocumentLoader::Client,
   virtual void UpdateTextActiveAndInvalidate(TextId id, bool active);
 
   // Writes the supplied stroke for the page at `page_index`.  The same `id`
-  // gets used with `UpdateStrokeUsage()`.  Must provide a valid `page_index`.
+  // gets used with `UpdateStrokeActive()`.  Must provide a valid `page_index`.
   // Virtual to support testing.
   virtual void ApplyStroke(int page_index,
                            InkStrokeId id,
@@ -682,6 +684,17 @@ class PDFiumEngine : public DocumentLoader::Client,
                          int page_to_search,
                          AddSearchResultCallback add_result_callback);
 
+  // Highlights case-insensitive matches of non-empty `search_terms`, replacing
+  // any prior highlights. `search_terms` must be non-empty. Returns true if any
+  // match was found.
+  virtual bool FindAndHighlightSearchTerms(
+      base::span<const std::string_view> search_terms);
+
+  // Scrolls to the first search highlight at or after `start_page_index`,
+  // wrapping around if needed. `text_fragment_highlights_` must be non-empty
+  // and sorted by page index.
+  virtual void ScrollToFirstSearchResult(uint32_t start_page_index);
+
   // Sets whether caret browsing is enabled or not. Initializes `caret_` if it
   // is the first time enabling caret browsing mode. If the caret was disabled
   // and is now enabled, then moves the caret to the start of the first visible
@@ -695,6 +708,10 @@ class PDFiumEngine : public DocumentLoader::Client,
 
   base::span<const PDFiumRange> find_results_for_testing() const {
     return find_results_;
+  }
+
+  base::span<const PDFiumRange> text_fragment_highlights_for_testing() const {
+    return text_fragment_highlights_;
   }
 
  private:
@@ -799,7 +816,6 @@ class PDFiumEngine : public DocumentLoader::Client,
   friend class PDFiumEngineTest;
   friend class PDFiumFormFiller;
   friend class PDFiumTestBase;
-  friend class SelectionChangeInvalidator;
 
   gfx::Size plugin_size() const;
 
@@ -1496,7 +1512,7 @@ class PDFiumEngine : public DocumentLoader::Client,
   // state, such as its position, blink interval, etc.
   std::unique_ptr<PdfCaret> caret_;
 
-  // The list of text fragments to highlight on the PDF.
+  // Text fragments or URL `#search=` matches to highlight on the PDF.
   std::vector<PDFiumRange> text_fragment_highlights_;
 
 #if BUILDFLAG(ENABLE_PDF_INK2)

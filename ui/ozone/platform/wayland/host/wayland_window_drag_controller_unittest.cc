@@ -19,15 +19,22 @@
 #include "base/test/mock_callback.h"
 #include "base/time/time.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/cursor/cursor.h"
+#include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
+#include "ui/base/cursor/platform_cursor.h"
 #include "ui/base/dragdrop/drag_drop_types.h"
 #include "ui/base/dragdrop/os_exchange_data.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/event.h"
 #include "ui/events/types/event_type.h"
+#include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/vector2d.h"
 #include "ui/gfx/native_ui_types.h"
+#include "ui/ozone/platform/wayland/host/wayland_cursor_factory.h"
 #include "ui/ozone/platform/wayland/host/wayland_cursor_position.h"
 #include "ui/ozone/platform/wayland/host/wayland_data_device.h"
 #include "ui/ozone/platform/wayland/host/wayland_data_device_manager.h"
@@ -43,6 +50,7 @@
 #include "ui/ozone/platform/wayland/test/mock_pointer.h"
 #include "ui/ozone/platform/wayland/test/mock_surface.h"
 #include "ui/ozone/platform/wayland/test/mock_wayland_platform_window_delegate.h"
+#include "ui/ozone/platform/wayland/test/mock_xdg_toplevel_drag.h"
 #include "ui/ozone/platform/wayland/test/scoped_wl_array.h"
 #include "ui/ozone/platform/wayland/test/test_data_device.h"
 #include "ui/ozone/platform/wayland/test/test_data_device_manager.h"
@@ -59,6 +67,8 @@
 
 using testing::_;
 using testing::Mock;
+using testing::Ne;
+using testing::Return;
 using testing::Values;
 
 namespace ui {
@@ -282,6 +292,54 @@ TEST_P(WaylandWindowDragControllerTest, DragInsideWindowAndDrop) {
   EXPECT_EQ(window_.get(), window_manager()->GetCurrentPointerFocusedWindow());
   EXPECT_EQ(window_->GetWidget(),
             screen_->GetLocalProcessWidgetAtPoint({20, 20}, {}));
+}
+
+// Verifies that, when ui_scale != 1, the dragged window origin is set in UI DIP
+// from motion events, whose location is in Wayland DIP. Otherwise, the origin
+// drifts away from the cursor, eg: with GNOME's "Large Text" accessibility
+// setting.
+TEST_P(WaylandWindowDragControllerTest, UiScale_DetachedMotionSetsOrigin) {
+  ASSERT_TRUE(connection_->IsUiScaleEnabled());
+  connection_->window_manager()->SetFontScale(1.25f);
+  WaylandTestBase::SyncDisplay();
+  ASSERT_EQ(1.25f, window_->applied_state().ui_scale);
+
+  SendPointerEnter(window_.get(), &delegate_);
+  SendPointerPress(window_.get(), &delegate_, BTN_LEFT);
+  EXPECT_TRUE(drag_controller()->StartDragSession(
+      window_->AsWaylandToplevelWindow(), DragEventSource::kMouse));
+  EXPECT_EQ(State::kAttached, drag_controller_state());
+
+  auto* move_loop_handler = GetWmMoveLoopHandler(*window_);
+  ASSERT_TRUE(move_loop_handler);
+
+  bool motion_sent = false;
+  EXPECT_CALL(delegate_, DispatchEvent(_)).WillRepeatedly([&](Event* event) {
+    if (event->type() == EventType::kMouseEntered && !motion_sent) {
+      EXPECT_EQ(State::kDetached, drag_controller_state());
+      motion_sent = true;
+      // Run via a task, as this is in the middle of OnDragEnter().
+      ScheduleTestTask(base::BindOnce(
+          &WaylandWindowDragControllerTest::SendDndMotionForWindowDrag,
+          base::Unretained(this), gfx::Point(100, 100)));
+    }
+  });
+
+  EXPECT_CALL(delegate_, OnBoundsChanged(_))
+      .WillOnce([&](const PlatformWindowDelegate::BoundsChange& change) {
+        EXPECT_EQ(State::kDetached, drag_controller_state());
+        // The motion location is 100,100 in Wayland DIP, ie: 80,80 in UI DIP,
+        // and the drag offset is 10,10 in UI DIP.
+        EXPECT_EQ(gfx::Point(70, 70), window_->GetBoundsInDIP().origin());
+        EXPECT_TRUE(change.origin_changed);
+        SendDndDropAndFinished();
+      });
+
+  // RunMoveLoop() blocks until the dragging session ends.
+  EXPECT_TRUE(move_loop_handler->RunMoveLoop(gfx::Vector2d(10, 10)));
+  Mock::VerifyAndClearExpectations(&delegate_);
+  EXPECT_TRUE(motion_sent);
+  EXPECT_EQ(State::kIdle, drag_controller_state());
 }
 
 // Check the following flow works as expected:
@@ -969,6 +1027,68 @@ TEST_P(WaylandWindowDragControllerTest, DragToOtherWindowSnapDragDrop_TOUCH) {
   EXPECT_FALSE(window_manager()->GetCurrentPointerOrTouchFocusedWindow());
 }
 
+// The cursor must be restored when wl_pointer.enter arrives after the drag
+// controller has already restored pointer focus via wl_data_device.enter.
+TEST_P(WaylandWindowDragControllerTest, RestoreCursorAfterDrag) {
+  SendPointerEnter(window_.get(), &delegate_);
+
+  SkBitmap bitmap;
+  bitmap.allocN32Pixels(16, 16);
+  bitmap.eraseColor(SK_ColorBLACK);
+  WaylandCursorFactory cursor_factory(connection_.get());
+  auto cursor = cursor_factory.CreateImageCursor(
+      mojom::CursorType::kCustom, bitmap, gfx::Point(5, 8), 1.0f);
+
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    EXPECT_CALL(*server->seat()->pointer(), SetCursor(Ne(nullptr), 5, 8));
+    // Send the drag enter explicitly, after the pointer has left the window.
+    server->data_device_manager()
+        ->data_device()
+        ->disable_auto_send_start_drag_events();
+  });
+  window_->SetCursor(cursor);
+  SendPointerPress(window_.get(), &delegate_, BTN_LEFT);
+  SendPointerMotion(window_.get(), &delegate_, {10, 10});
+
+  GetWaylandToplevelExtension(*window_)->StartWindowDraggingSessionIfNeeded(
+      DragEventSource::kMouse, /*allow_system_drag=*/false);
+  ASSERT_EQ(State::kAttached, drag_controller_state());
+  SendPointerLeave(window_.get(), &delegate_);
+  ASSERT_FALSE(window_->HasPointerFocus());
+
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    auto* pointer = server->seat()->pointer();
+    Mock::VerifyAndClearExpectations(pointer);
+    // Pointer leave invalidated the enter serial, so the cursor cannot be set
+    // until a new wl_pointer.enter arrives.
+    EXPECT_CALL(*pointer, SetCursor(_, _, _)).Times(0);
+  });
+
+  EXPECT_CALL(delegate_, DispatchEvent(_)).Times(1);
+  SendDndEnter(window_.get(), {10, 10});
+  ASSERT_TRUE(window_->HasPointerFocus());
+
+  EXPECT_CALL(delegate_, DispatchEvent(_)).Times(1);
+  SendDndMotionForWindowDrag({20, 10});
+  EXPECT_CALL(delegate_, DispatchEvent(_)).Times(1);
+  SendDndDropAndFinished();
+  ASSERT_EQ(State::kIdle, drag_controller_state());
+  ASSERT_TRUE(window_->HasPointerFocus());
+
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    auto* pointer = server->seat()->pointer();
+    Mock::VerifyAndClearExpectations(pointer);
+    EXPECT_CALL(*pointer, SetCursor(Ne(nullptr), 5, 8));
+  });
+
+  // The real enter must restore the cursor without another mouse movement or
+  // an explicit SetCursor call, even though the focused window is unchanged.
+  SendPointerEnter(window_.get(), &delegate_);
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    Mock::VerifyAndClearExpectations(server->seat()->pointer());
+  });
+}
+
 // Verifies wl_data_device::leave events are properly handled and propagated
 // while in window dragging "attached" mode.
 TEST_P(WaylandWindowDragControllerTest, DragExitAttached) {
@@ -1048,6 +1168,127 @@ TEST_P(WaylandWindowDragControllerTest, DragExitAttached_TOUCH) {
 
   EXPECT_CALL(delegate_, DispatchEvent(_)).Times(1);
   SendDndDropAndFinished();
+}
+
+// Verifies wl_data_device::leave events are propagated while in window
+// dragging "detached" mode, such that upper layers stop treating the pointer
+// as being over the window it just left, e.g. when the pointer moves from
+// another window onto the desktop before the drop. Regression test for
+// crbug.com/502159248.
+TEST_P(WaylandWindowDragControllerTest, DragExitTargetWindowWhileDetached) {
+  PlatformWindowInitProperties properties{gfx::Rect{80, 80}};
+  properties.type = PlatformWindowType::kWindow;
+  EXPECT_CALL(delegate_, OnAcceleratedWidgetAvailable(_)).Times(1);
+  auto window_2 =
+      delegate_.CreateWaylandWindow(connection_.get(), std::move(properties));
+  ASSERT_NE(gfx::kNullAcceleratedWidget, window_2->GetWidget());
+
+  auto* source_window = window_.get();
+  auto* target_window = window_2.get();
+
+  SendPointerEnter(source_window, &delegate_);
+  SendPointerPress(source_window, &delegate_, BTN_LEFT);
+  SendPointerMotion(source_window, &delegate_, {10, 10});
+
+  GetWaylandToplevelExtension(*source_window)
+      ->StartWindowDraggingSessionIfNeeded(DragEventSource::kMouse,
+                                           /*allow_system_drag=*/false);
+  EXPECT_EQ(State::kAttached, drag_controller_state());
+
+  auto* move_loop_handler = GetWmMoveLoopHandler(*source_window);
+  ASSERT_TRUE(move_loop_handler);
+
+  enum {
+    kStarted,
+    kEnteredTarget,
+    kDraggingOverTarget,
+    kExitedTarget,
+    kDropping,
+    kDone
+  } test_step = kStarted;
+  int bounds_changes = 0;
+  int bounds_changes_on_exit = 0;
+
+  EXPECT_CALL(delegate_, DispatchEvent(_)).WillRepeatedly([&](Event* event) {
+    EXPECT_TRUE(event->IsMouseEvent());
+    switch (test_step) {
+      case kStarted:
+        EXPECT_EQ(EventType::kMouseEntered, event->type());
+        EXPECT_EQ(State::kDetached, drag_controller_state());
+        // Move the pointer from |source_window| into |target_window|. This is
+        // called from within OnDragEnter, so run it via a task.
+        ScheduleTestTask(base::BindLambdaForTesting([&]() {
+          // Leaving the dragged window itself must neither reset the focus
+          // nor move the dragged window.
+          const int bounds_changes_before_leave = bounds_changes;
+          SendDndLeave();
+          EXPECT_EQ(bounds_changes_before_leave, bounds_changes);
+          EXPECT_EQ(source_window,
+                    window_manager()->GetCurrentPointerOrTouchFocusedWindow());
+          test_step = kEnteredTarget;
+          SendDndEnter(target_window, {10, 10});
+        }));
+        break;
+      case kEnteredTarget:
+        EXPECT_EQ(EventType::kMouseEntered, event->type());
+        EXPECT_EQ(State::kDetached, drag_controller_state());
+        test_step = kDraggingOverTarget;
+        ScheduleTestTask(base::BindLambdaForTesting(
+            [&]() { SendDndMotionForWindowDrag({20, 20}); }));
+        break;
+      case kExitedTarget:
+        EXPECT_EQ(EventType::kMouseExited, event->type());
+        EXPECT_EQ(State::kDetached, drag_controller_state());
+        break;
+      case kDropping:
+        EXPECT_EQ(EventType::kMouseReleased, event->type());
+        EXPECT_EQ(State::kDropped, drag_controller_state());
+        test_step = kDone;
+        break;
+      default:
+        FAIL() << " event=" << event->GetName()
+               << " state=" << drag_controller_state()
+               << " step=" << static_cast<int>(test_step);
+    }
+  });
+
+  EXPECT_CALL(delegate_, OnBoundsChanged(_))
+      .WillRepeatedly([&](const PlatformWindowDelegate::BoundsChange& change) {
+        ++bounds_changes;
+        if (test_step == kExitedTarget) {
+          ++bounds_changes_on_exit;
+          return;
+        }
+        if (test_step != kDraggingOverTarget) {
+          return;
+        }
+        EXPECT_EQ(State::kDetached, drag_controller_state());
+        EXPECT_EQ(target_window->GetWidget(),
+                  screen_->GetLocalProcessWidgetAtPoint(
+                      screen_->GetCursorScreenPoint(), {}));
+
+        // Move the pointer out of |target_window|, e.g. onto the desktop, and
+        // drop there.
+        ScheduleTestTask(base::BindLambdaForTesting([&]() {
+          test_step = kExitedTarget;
+          SendDndLeave();
+          EXPECT_EQ(1, bounds_changes_on_exit);
+          EXPECT_FALSE(
+              window_manager()->GetCurrentPointerOrTouchFocusedWindow());
+          EXPECT_EQ(gfx::kNullAcceleratedWidget,
+                    screen_->GetLocalProcessWidgetAtPoint(
+                        screen_->GetCursorScreenPoint(), {}));
+          test_step = kDropping;
+          SendDndDropAndFinished();
+        }));
+      });
+
+  // RunMoveLoop() blocks until the dragging sessions ends.
+  EXPECT_TRUE(move_loop_handler->RunMoveLoop({}));
+
+  Mock::VerifyAndClearExpectations(&delegate_);
+  EXPECT_EQ(kDone, test_step);
+  EXPECT_EQ(State::kIdle, drag_controller_state());
 }
 
 using BoundsChange = PlatformWindowDelegate::BoundsChange;
@@ -2055,5 +2296,56 @@ TEST_P(WaylandWindowDragControllerTest, TabletPenDragDropWhileProximityOut) {
 INSTANTIATE_TEST_SUITE_P(XdgVersionStableTest,
                          WaylandWindowDragControllerTest,
                          Values(wl::ServerConfig{}));
+
+// Runs window drag tests with the xdg-toplevel-drag-v1 protocol available.
+using WaylandWindowDragControllerXdgToplevelDragTest =
+    WaylandWindowDragControllerTest;
+
+// Verifies that the offset passed to xdg_toplevel_drag_v1.attach is converted
+// from UI DIP to Wayland DIP, and made relative to the window geometry, when
+// ui_scale != 1. Otherwise, the dragged window is offset from the cursor, eg:
+// with GNOME's "Large Text" accessibility setting.
+TEST_P(WaylandWindowDragControllerXdgToplevelDragTest, UiScale_AttachOffset) {
+  ASSERT_TRUE(connection_->toplevel_drag_manager_v1());
+  ASSERT_TRUE(connection_->IsUiScaleEnabled());
+
+  connection_->window_manager()->SetFontScale(1.25f);
+  WaylandTestBase::SyncDisplay();
+  // Latch the new state, as when its frame comes back, since the attach offset
+  // must be relative to the window geometry last sent to the compositor.
+  window_->OnSequencePoint(delegate_.viz_seq());
+  ASSERT_EQ(1.25f, window_->latched_state().ui_scale);
+
+  constexpr gfx::Insets kInsets(10);
+  ON_CALL(delegate_, CalculateInsetsInDIP(_)).WillByDefault(Return(kInsets));
+
+  SendPointerEnter(window_.get(), &delegate_);
+  SendPointerPress(window_.get(), &delegate_, BTN_LEFT);
+  EXPECT_TRUE(drag_controller()->StartDragSession(
+      window_->AsWaylandToplevelWindow(), DragEventSource::kMouse));
+  EXPECT_EQ(State::kAttached, drag_controller_state());
+
+  auto* move_loop_handler = GetWmMoveLoopHandler(*window_);
+  ASSERT_TRUE(move_loop_handler);
+  ScheduleTestTask(base::BindLambdaForTesting([&]() {
+    // The offset is 100,20 in UI DIP, ie: 125,25 in Wayland DIP, and the window
+    // geometry origin is round(10 * 1.25) = 13 in Wayland DIP.
+    PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+      auto* drag = server->xdg_toplevel_drag_manager_v1()->drag();
+      ASSERT_TRUE(drag);
+      EXPECT_EQ(gfx::Vector2d(112, 12), drag->attached_offset());
+    });
+    move_loop_handler->EndMoveLoop();
+    SendDndCancelled();
+  }));
+
+  EXPECT_FALSE(move_loop_handler->RunMoveLoop(gfx::Vector2d(100, 20)));
+  EXPECT_EQ(State::kIdle, drag_controller_state());
+}
+
+INSTANTIATE_TEST_SUITE_P(XdgVersionStableTest,
+                         WaylandWindowDragControllerXdgToplevelDragTest,
+                         Values(wl::ServerConfig{
+                             .supports_xdg_toplevel_drag = true}));
 
 }  // namespace ui

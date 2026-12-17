@@ -386,10 +386,18 @@ enum class AccessPoint : int {
   kPasswordManagerCard = 114,
   // Triggered by an enterprise proxy authentication challenge. iOS only.
   kEnterpriseProxy = 115,
+  // Triggered from the "Sync history to see other device tabs" item in the
+  // "Other device tabs" app menu. Desktop only.
+  kOtherDeviceTabsMenu = 116,
+  // Triggered when accepting the Smart Account Switching startup promo.
+  kAccountSwitchingPromo = 117,
+  // Triggered from the temporary account switching row in the Profile Menu.
+  // Desktop only.
+  kProfileMenuSwitchAccount = 118,
   // Add values above this line with a corresponding label to the
   // "SigninAccessPoint" enum in
   // tools/metrics/histograms/metadata/signin/enums.xml.
-  kMaxValue = kEnterpriseProxy,  // This must be last.
+  kMaxValue = kProfileMenuSwitchAccount,  // This must be last.
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/signin/enums.xml)
 
@@ -689,7 +697,18 @@ enum class SigninFunnelEvent {
   kDefaultAccountSelected = 9,
   kAccountPickerDismissed = 10,
   kAccountAdded = 11,
-  kMaxValue = kAccountAdded,
+  kManagementNoticeShown = 12,
+  kManagementNoticeAccepted = 13,
+  kManagementNoticeDeclined = 14,
+  // The account picker bottom sheet was shown in its collapsed state, with an
+  // account to sign in with. Unlike `kPromoShownWithAccount`, this is also
+  // recorded when the sheet was opened from another sign-in promo or button.
+  kBottomSheetShownWithAccount = 15,
+  // The account picker bottom sheet was shown in its zero-account state, with
+  // no account on the device. Unlike `kPromoShownNoAccount`, this is also
+  // recorded when the sheet was opened from another sign-in promo or button.
+  kBottomSheetShownNoAccount = 16,
+  kMaxValue = kBottomSheetShownNoAccount,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/signin/enums.xml:SigninFunnelEvent)
 
@@ -781,8 +800,8 @@ void LogSignInStarted(AccessPoint access_point,
 void LogSigninPendingOffered(AccessPoint access_point);
 
 // Logs an event reached in the sign-in funnel for a given access point.
-// `access_point` must be one of the access points supported by the funnel (the
-// ones that can show the fullscreen sign-in), otherwise this CHECKs.
+// `access_point` must be one of the access points supported by the funnel,
+// otherwise this CHECKs.
 void LogSigninFunnelEvent(AccessPoint access_point, SigninFunnelEvent event);
 
 #if BUILDFLAG(IS_IOS)

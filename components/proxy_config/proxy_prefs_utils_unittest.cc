@@ -6,7 +6,9 @@
 
 #include <string>
 
+#include "base/json/json_reader.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/values.h"
 #include "build/build_config.h"
 #include "components/enterprise/net/core/features.h"
 #include "components/policy/core/common/management/management_service.h"
@@ -18,9 +20,14 @@
 #include "components/policy/policy_constants.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/proxy_config/pref_proxy_config_tracker_impl.h"
+#include "components/proxy_config/proxy_config_dictionary.h"
 #include "components/proxy_config/proxy_config_pref_names.h"
 #include "net/base/proxy_chain.h"
+#include "net/proxy_resolution/proxy_config_with_annotation.h"
+#include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "url/gurl.h"
+#include "url/scheme_host_port.h"
 #include "url/url_constants.h"
 
 namespace proxy_config {
@@ -148,8 +155,7 @@ TEST_F(ProxyPrefsUtilsTest, ProxyOverrideRuleProxyFromString) {
 
 namespace {
 
-void SetAffiliation(TestingPrefServiceSimple& prefs,
-                    policy::MockPolicyService& policy_service,
+void SetAffiliation(policy::MockPolicyService& policy_service,
                     policy::PolicyMap& policy_map,
                     bool affiliated,
                     int enabled_for_all_users) {
@@ -164,8 +170,10 @@ void SetAffiliation(TestingPrefServiceSimple& prefs,
       .WillRepeatedly(testing::ReturnRef(policy_map));
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || \
     BUILDFLAG(IS_ANDROID)
-  prefs.SetInteger(prefs::kEnableProxyOverrideRulesForAllUsers,
-                   enabled_for_all_users);
+  policy_map.Set(policy::key::kEnableProxyOverrideRulesForAllUsers,
+                 policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_MACHINE,
+                 policy::POLICY_SOURCE_CLOUD,
+                 base::Value(enabled_for_all_users), nullptr);
 #endif
 }
 
@@ -176,18 +184,18 @@ void VerifyUnaffiliatedRestriction(TestingPrefServiceSimple& prefs,
                                    policy::PolicyMap& policy_map,
                                    bool expected_restricted) {
   // Unaffiliated: restricted if `expected_restricted` is true.
-  SetAffiliation(prefs, policy_service, policy_map, /*affiliated=*/false,
+  SetAffiliation(policy_service, policy_map, /*affiliated=*/false,
                  /*enabled_for_all_users=*/0);
   EXPECT_EQ(ProxyOverrideRulesAllowed(&prefs, &policy_service),
             !expected_restricted);
 
   // Unaffiliated but enabled by policy: always allowed.
-  SetAffiliation(prefs, policy_service, policy_map, /*affiliated=*/false,
+  SetAffiliation(policy_service, policy_map, /*affiliated=*/false,
                  /*enabled_for_all_users=*/1);
   EXPECT_TRUE(ProxyOverrideRulesAllowed(&prefs, &policy_service));
 
   // Affiliated: always allowed.
-  SetAffiliation(prefs, policy_service, policy_map, /*affiliated=*/true,
+  SetAffiliation(policy_service, policy_map, /*affiliated=*/true,
                  /*enabled_for_all_users=*/0);
   EXPECT_TRUE(ProxyOverrideRulesAllowed(&prefs, &policy_service));
 }
@@ -206,8 +214,9 @@ TEST_F(ProxyPrefsUtilsTest, ProxyOverrideRulesAllowed) {
 
   // If `kProxyOverrideRules` is not managed by policy or controlled by an
   // extension, it is always allowed.
-  SetAffiliation(prefs, policy_service, policy_map, /*affiliated=*/false,
+  SetAffiliation(policy_service, policy_map, /*affiliated=*/false,
                  /*enabled_for_all_users=*/0);
+  EXPECT_FALSE(IsUserOrExtensionProxyOverrideRules(&prefs));
   EXPECT_TRUE(ProxyOverrideRulesAllowed(&prefs, &policy_service));
 
   // Scenario 1: `kProxyOverrideRules` is controlled by an extension.
@@ -217,10 +226,12 @@ TEST_F(ProxyPrefsUtilsTest, ProxyOverrideRulesAllowed) {
 
   prefs.SetInteger(prefs::kProxyOverrideRulesScope,
                    policy::POLICY_SCOPE_MACHINE);
+  EXPECT_TRUE(IsUserOrExtensionProxyOverrideRules(&prefs));
   VerifyUnaffiliatedRestriction(prefs, policy_service, policy_map,
                                 /*expected_restricted=*/true);
 
   prefs.SetInteger(prefs::kProxyOverrideRulesScope, policy::POLICY_SCOPE_USER);
+  EXPECT_TRUE(IsUserOrExtensionProxyOverrideRules(&prefs));
   VerifyUnaffiliatedRestriction(prefs, policy_service, policy_map,
                                 /*expected_restricted=*/true);
 
@@ -231,12 +242,14 @@ TEST_F(ProxyPrefsUtilsTest, ProxyOverrideRulesAllowed) {
   // If rules are set at the machine scope, they are always allowed.
   prefs.SetInteger(prefs::kProxyOverrideRulesScope,
                    policy::POLICY_SCOPE_MACHINE);
+  EXPECT_FALSE(IsUserOrExtensionProxyOverrideRules(&prefs));
   VerifyUnaffiliatedRestriction(prefs, policy_service, policy_map,
                                 /*expected_restricted=*/false);
 
   // If rules are set at the user scope, they are restricted for unaffiliated
   // users.
   prefs.SetInteger(prefs::kProxyOverrideRulesScope, policy::POLICY_SCOPE_USER);
+  EXPECT_TRUE(IsUserOrExtensionProxyOverrideRules(&prefs));
   VerifyUnaffiliatedRestriction(prefs, policy_service, policy_map,
                                 /*expected_restricted=*/true);
 }
@@ -266,28 +279,51 @@ TEST_F(ProxyPrefsUtilsTest,
   // Blocked for user-scoped policy on a platform/EMM-managed device without
   // CBCM.
   EXPECT_FALSE(ProxyOverrideRulesAllowed(&prefs, &policy_service));
-  EXPECT_FALSE(AreUserProxyOverrideRulesAllowed(&prefs, &policy_service));
+  EXPECT_FALSE(AreUserProxyOverrideRulesAllowed(&policy_service));
 
-  // Allowed when EnableProxyOverrideRulesForAllUsers is set to 1.
+  // User-scoped EnableProxyOverrideRulesForAllUsers=1 is ignored even if
+  // kSimplePolicyMap populated the preference.
+  policy_map.Set(policy::key::kEnableProxyOverrideRulesForAllUsers,
+                 policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_USER,
+                 policy::POLICY_SOURCE_CLOUD, base::Value(1), nullptr);
   prefs.SetInteger(prefs::kEnableProxyOverrideRulesForAllUsers, 1);
+  EXPECT_FALSE(ProxyOverrideRulesAllowed(&prefs, &policy_service));
+  EXPECT_FALSE(AreUserProxyOverrideRulesAllowed(&policy_service));
+
+  // Allowed when EnableProxyOverrideRulesForAllUsers is set to 1 at machine
+  // scope.
+  policy_map.Set(policy::key::kEnableProxyOverrideRulesForAllUsers,
+                 policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_MACHINE,
+                 policy::POLICY_SOURCE_CLOUD, base::Value(1), nullptr);
   EXPECT_TRUE(ProxyOverrideRulesAllowed(&prefs, &policy_service));
-  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&prefs, &policy_service));
+  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&policy_service));
 
   // Allowed when ProxyOverrideRules is set at machine scope even if
   // EnableProxyOverrideRulesForAllUsers is 0.
+  policy_map.Set(policy::key::kEnableProxyOverrideRulesForAllUsers,
+                 policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_MACHINE,
+                 policy::POLICY_SOURCE_CLOUD, base::Value(0), nullptr);
   prefs.SetInteger(prefs::kEnableProxyOverrideRulesForAllUsers, 0);
   prefs.SetInteger(prefs::kProxyOverrideRulesScope,
                    policy::POLICY_SCOPE_MACHINE);
   EXPECT_TRUE(ProxyOverrideRulesAllowed(&prefs, &policy_service));
-  EXPECT_FALSE(AreUserProxyOverrideRulesAllowed(&prefs, &policy_service));
+  EXPECT_FALSE(AreUserProxyOverrideRulesAllowed(&policy_service));
 
   // Blocked for extension-controlled rules when
-  // EnableProxyOverrideRulesForAllUsers is 0, and allowed when it is 1.
+  // EnableProxyOverrideRulesForAllUsers is 0 or user-scoped, and allowed when
+  // it is 1 at machine scope.
   prefs.RemoveManagedPref(prefs::kProxyOverrideRules);
   prefs.SetExtensionPref(prefs::kProxyOverrideRules,
                          base::Value(base::Value::Type::LIST));
   EXPECT_FALSE(ProxyOverrideRulesAllowed(&prefs, &policy_service));
+  policy_map.Set(policy::key::kEnableProxyOverrideRulesForAllUsers,
+                 policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_USER,
+                 policy::POLICY_SOURCE_CLOUD, base::Value(1), nullptr);
   prefs.SetInteger(prefs::kEnableProxyOverrideRulesForAllUsers, 1);
+  EXPECT_FALSE(ProxyOverrideRulesAllowed(&prefs, &policy_service));
+  policy_map.Set(policy::key::kEnableProxyOverrideRulesForAllUsers,
+                 policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_MACHINE,
+                 policy::POLICY_SOURCE_CLOUD, base::Value(1), nullptr);
   EXPECT_TRUE(ProxyOverrideRulesAllowed(&prefs, &policy_service));
 }
 
@@ -317,24 +353,24 @@ TEST_F(ProxyPrefsUtilsTest,
   // Allowed because platform management alone does not make the device managed
   // without the feature.
   EXPECT_TRUE(ProxyOverrideRulesAllowed(&prefs, &policy_service));
-  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&prefs, &policy_service));
+  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&policy_service));
 
   // Extension-controlled rules are also allowed without the feature.
   prefs.RemoveManagedPref(prefs::kProxyOverrideRules);
   prefs.SetExtensionPref(prefs::kProxyOverrideRules,
                          base::Value(base::Value::Type::LIST));
   EXPECT_TRUE(ProxyOverrideRulesAllowed(&prefs, &policy_service));
-  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&prefs, &policy_service));
+  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&policy_service));
 
   // CBCM device affiliation IDs still require an affiliated user, matching the
   // behavior prior to https://crrev.com/c/8618781.
   policy_map.SetDeviceAffiliationIds({"device_id"});
   EXPECT_FALSE(ProxyOverrideRulesAllowed(&prefs, &policy_service));
-  EXPECT_FALSE(AreUserProxyOverrideRulesAllowed(&prefs, &policy_service));
+  EXPECT_FALSE(AreUserProxyOverrideRulesAllowed(&policy_service));
 
   policy_map.SetDeviceAffiliationIds({"user_id"});
   EXPECT_TRUE(ProxyOverrideRulesAllowed(&prefs, &policy_service));
-  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&prefs, &policy_service));
+  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&policy_service));
 }
 
 TEST_F(ProxyPrefsUtilsTest,
@@ -361,14 +397,12 @@ TEST_F(ProxyPrefsUtilsTest,
   // Allowed when the platform only has `COMPUTER_LOCAL` (`LOW` trustworthiness)
   // management and no CBCM affiliation IDs.
   EXPECT_TRUE(ProxyOverrideRulesAllowed(&prefs, &policy_service));
-  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&prefs, &policy_service));
+  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&policy_service));
 }
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) ||
         // BUILDFLAG(IS_ANDROID)
 
 TEST_F(ProxyPrefsUtilsTest, AreUserProxyOverrideRulesAllowed) {
-  TestingPrefServiceSimple prefs;
-  PrefProxyConfigTrackerImpl::RegisterProfilePrefs(prefs.registry());
   testing::NiceMock<policy::MockPolicyService> policy_service;
   policy::PolicyMap policy_map;
 
@@ -376,29 +410,130 @@ TEST_F(ProxyPrefsUtilsTest, AreUserProxyOverrideRulesAllowed) {
   // evaluates user/extension eligibility even when `kProxyOverrideRules` has no
   // value set yet. On ChromeOS, user rules are never blocked by unaffiliation
   // and always return true.
-  SetAffiliation(prefs, policy_service, policy_map, /*affiliated=*/false,
+  SetAffiliation(policy_service, policy_map, /*affiliated=*/false,
                  /*enabled_for_all_users=*/0);
-  EXPECT_EQ(AreUserProxyOverrideRulesAllowed(&prefs, &policy_service),
+  EXPECT_EQ(AreUserProxyOverrideRulesAllowed(&policy_service),
             !(BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) ||
               BUILDFLAG(IS_ANDROID)));
 
-  // Unaffiliated with policy enabled for all users: allowed.
-  SetAffiliation(prefs, policy_service, policy_map, /*affiliated=*/false,
+  // Unaffiliated with machine-scoped policy enabled for all users: allowed.
+  SetAffiliation(policy_service, policy_map, /*affiliated=*/false,
                  /*enabled_for_all_users=*/1);
-  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&prefs, &policy_service));
+  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&policy_service));
 
-  // Affiliated: allowed even when `kEnableProxyOverrideRulesForAllUsers` is 0.
-  SetAffiliation(prefs, policy_service, policy_map, /*affiliated=*/true,
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || \
+    BUILDFLAG(IS_ANDROID)
+  // User-scoped EnableProxyOverrideRulesForAllUsers=1 and null PolicyService
+  // must both fail closed.
+  policy_map.Set(policy::key::kEnableProxyOverrideRulesForAllUsers,
+                 policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_USER,
+                 policy::POLICY_SOURCE_CLOUD, base::Value(1), nullptr);
+  EXPECT_FALSE(AreUserProxyOverrideRulesAllowed(&policy_service));
+  EXPECT_FALSE(AreUserProxyOverrideRulesAllowed(nullptr));
+#endif
+
+  // Affiliated: allowed even when `EnableProxyOverrideRulesForAllUsers` is 0.
+  SetAffiliation(policy_service, policy_map, /*affiliated=*/true,
                  /*enabled_for_all_users=*/0);
-  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&prefs, &policy_service));
+  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&policy_service));
 
   // Unmanaged device (empty device affiliation IDs): allowed.
   policy_map.Clear();
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || \
-    BUILDFLAG(IS_ANDROID)
-  prefs.SetInteger(prefs::kEnableProxyOverrideRulesForAllUsers, 0);
-#endif
-  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&prefs, &policy_service));
+  EXPECT_TRUE(AreUserProxyOverrideRulesAllowed(&policy_service));
+}
+
+TEST_F(ProxyPrefsUtilsTest, ParseProxyOverrideRules) {
+  std::optional<base::Value> parsed = base::JSONReader::Read(
+      R"([
+        {
+          "DestinationMatchers": ["https://*.example.com"],
+          "ExcludeDestinationMatchers": ["https://bypass.example.com"],
+          "ProxyList": ["HTTPS proxy.example.com:443", "DIRECT"],
+          "Conditions": [
+            {
+              "DnsProbe": {
+                "Host": "corp.internal",
+                "Result": "resolved"
+              }
+            }
+          ]
+        },
+        {
+          "DestinationMatchers": ["https://invalid-no-proxy-list.example.com"]
+        }
+      ])",
+      base::JSON_PARSE_RFC);
+  ASSERT_TRUE(parsed && parsed->is_list());
+
+  std::vector<net::ProxyConfig::ProxyOverrideRule> rules =
+      ParseProxyOverrideRules(parsed->GetList());
+  ASSERT_EQ(rules.size(), 1u);
+  EXPECT_TRUE(rules[0].MatchesDestination(GURL("https://app.example.com")));
+  EXPECT_FALSE(rules[0].MatchesDestination(GURL("https://bypass.example.com")));
+  EXPECT_FALSE(rules[0].MatchesDestination(GURL("http://app.example.com")));
+  EXPECT_FALSE(rules[0].MatchesDestination(GURL("https://localhost")));
+  EXPECT_EQ(rules[0].proxy_list.ToPacString(),
+            "HTTPS proxy.example.com:443;DIRECT");
+  ASSERT_EQ(rules[0].dns_conditions.size(), 1u);
+  EXPECT_EQ(rules[0].dns_conditions[0].host,
+            url::SchemeHostPort(url::kHttpScheme, "corp.internal", 80));
+  EXPECT_EQ(rules[0].dns_conditions[0].result,
+            net::ProxyConfig::ProxyOverrideRule::DnsProbeCondition::kResolved);
+}
+
+TEST_F(ProxyPrefsUtilsTest, PrefConfigToNetConfig) {
+  net::ProxyConfigWithAnnotation config;
+
+  // MODE_SYSTEM returns false so callers fall back to OS proxy settings.
+  ProxyConfigDictionary system_dict(ProxyConfigDictionary::CreateSystem());
+  EXPECT_FALSE(PrefConfigToNetConfig(system_dict, TRAFFIC_ANNOTATION_FOR_TESTS,
+                                     &config));
+
+  // MODE_DIRECT returns true with empty proxy rules.
+  ProxyConfigDictionary direct_dict(ProxyConfigDictionary::CreateDirect());
+  config = net::ProxyConfigWithAnnotation::CreateDirect();
+  EXPECT_TRUE(PrefConfigToNetConfig(direct_dict, TRAFFIC_ANNOTATION_FOR_TESTS,
+                                    &config));
+  EXPECT_TRUE(config.value().proxy_rules().empty());
+  EXPECT_FALSE(config.value().auto_detect());
+  EXPECT_FALSE(config.value().has_pac_url());
+
+  // MODE_AUTO_DETECT enables WPAD auto-detection and preserves the annotation.
+  ProxyConfigDictionary auto_detect_dict(
+      ProxyConfigDictionary::CreateAutoDetect());
+  config = net::ProxyConfigWithAnnotation::CreateDirect();
+  EXPECT_TRUE(PrefConfigToNetConfig(auto_detect_dict,
+                                    TRAFFIC_ANNOTATION_FOR_TESTS, &config));
+  EXPECT_TRUE(config.value().auto_detect());
+  EXPECT_FALSE(config.value().has_pac_url());
+  EXPECT_TRUE(config.value().proxy_rules().empty());
+  EXPECT_EQ(config.traffic_annotation(), TRAFFIC_ANNOTATION_FOR_TESTS);
+
+  // MODE_PAC_SCRIPT populates PAC URL, mandatory bit, and traffic annotation.
+  ProxyConfigDictionary pac_dict(ProxyConfigDictionary::CreatePacScript(
+      "https://pac.example.com/wpad.dat", /*pac_mandatory=*/true));
+  config = net::ProxyConfigWithAnnotation::CreateDirect();
+  EXPECT_TRUE(
+      PrefConfigToNetConfig(pac_dict, TRAFFIC_ANNOTATION_FOR_TESTS, &config));
+  EXPECT_EQ(config.value().pac_url(), GURL("https://pac.example.com/wpad.dat"));
+  EXPECT_TRUE(config.value().pac_mandatory());
+  EXPECT_EQ(config.traffic_annotation(), TRAFFIC_ANNOTATION_FOR_TESTS);
+
+  // MODE_FIXED_SERVERS populates proxy rules, bypass list, and annotation.
+  ProxyConfigDictionary fixed_dict(ProxyConfigDictionary::CreateFixedServers(
+      "https://proxy.example.com:8443", "*.internal.example.com"));
+  config = net::ProxyConfigWithAnnotation::CreateDirect();
+  EXPECT_TRUE(
+      PrefConfigToNetConfig(fixed_dict, TRAFFIC_ANNOTATION_FOR_TESTS, &config));
+  EXPECT_EQ(config.value().proxy_rules().type,
+            net::ProxyConfig::ProxyRules::Type::PROXY_LIST);
+  EXPECT_EQ(config.value().proxy_rules().single_proxies.ToPacString(),
+            "HTTPS proxy.example.com:8443");
+  EXPECT_TRUE(config.value().proxy_rules().bypass_rules.Matches(
+      GURL("https://foo.internal.example.com")));
+  EXPECT_FALSE(config.value().proxy_rules().bypass_rules.Matches(
+      GURL("https://external.example.org")));
+  EXPECT_EQ(config.traffic_annotation(), TRAFFIC_ANNOTATION_FOR_TESTS);
 }
 
 }  // namespace proxy_config

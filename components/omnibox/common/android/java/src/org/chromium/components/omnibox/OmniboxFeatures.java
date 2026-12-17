@@ -7,6 +7,7 @@ package org.chromium.components.omnibox;
 import android.content.Context;
 import android.os.Build;
 
+import androidx.annotation.ChecksSdkIntAtLeast;
 import androidx.annotation.IntDef;
 
 import org.chromium.base.ResettersForTesting;
@@ -122,11 +123,6 @@ public class OmniboxFeatures {
 
     public static final CachedFlag sInlineLocationSignaling =
             newFlag(OmniboxFeatureList.INLINE_LOCATION_SIGNALING, FeatureState.ENABLED_IN_TEST);
-
-    public static final CachedFlag sFuseboxAsyncInflation =
-            newFlag(
-                    OmniboxFeatureList.OMNIBOX_FUSEBOX_ASYNC_INFLATION,
-                    FeatureState.ENABLED_IN_TEST);
 
     public static final CachedFlag sEarlyInflation =
             newFlag(OmniboxFeatureList.OMNIBOX_EARLY_INFLATION, FeatureState.ENABLED_IN_TEST);
@@ -282,11 +278,6 @@ public class OmniboxFeatures {
     public static final CachedFlag sPreviewMatchFavicons =
             newFlag(OmniboxFeatureList.EXACT_MATCH_FAVICONS, FeatureState.ENABLED_IN_PROD);
 
-    public static final CachedFlag sServeJavaCachedZeroSuggest =
-            newFlag(
-                    OmniboxFeatureList.SERVE_JAVA_CACHED_ZERO_SUGGEST,
-                    FeatureState.DISABLED_IN_TEST);
-
     public static final CachedFlag sResetSuggestionsScroll =
             newFlag(OmniboxFeatureList.RESET_SUGGESTIONS_SCROLL, FeatureState.DISABLED_IN_PROD);
 
@@ -323,6 +314,24 @@ public class OmniboxFeatures {
      */
     private static final CachedFlag sOmniboxNativeVectorIcons =
             newFlag(OmniboxFeatureList.OMNIBOX_NATIVE_VECTOR_ICONS, FeatureState.DISABLED_IN_PROD);
+
+    /**
+     * Renders Fusebox icons identified by IconResourceIds from the native OmniboxIconSource,
+     * falling back to bundled Android drawables when an icon is unavailable.
+     */
+    private static final CachedFlag sOmniboxFuseboxNativeIcons =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_FUSEBOX_NATIVE_ICONS,
+                    FeatureState.DISABLED_IN_PROD);
+
+    /**
+     * Makes the AI Mode button in the desktop omnibox stateful: it stays visible in AI Mode, and
+     * turns into a send button once there is text or an attachment to submit.
+     */
+    public static final CachedFlag sOmniboxStatefulAiModeButton =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_STATEFUL_AI_MODE_BUTTON,
+                    FeatureState.DISABLED_IN_PROD);
 
     public static final IntCachedFeatureParam sTouchDownTriggerMaxPrefetchesPerSession =
             newIntParam(
@@ -422,6 +431,7 @@ public class OmniboxFeatures {
      * Returns whether off-main-thread (OMT) prefetch of search suggestions upon touch down is
      * enabled on Android.
      */
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.BAKLAVA)
     public static boolean isPrefetchSelectedSuggestionsOmtAndroidEnabled() {
         return sPrefetchSelectedSuggestionsOmtAndroid.isEnabled()
                 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA;
@@ -439,6 +449,11 @@ public class OmniboxFeatures {
     /** Returns whether AI Mode queries submitted from a web page should open in a new tab. */
     public static boolean isAimOpenInNewTabEnabled() {
         return sOmniboxAimOpenInNewTab.isEnabled();
+    }
+
+    /** Returns whether the AI Mode button stays visible in AI Mode and doubles as send button. */
+    public static boolean isStatefulAiModeButtonEnabled() {
+        return OmniboxCapabilities.isDesktopPlatform() && sOmniboxStatefulAiModeButton.isEnabled();
     }
 
     private static @Nullable Boolean sDebounceKeyboardVisibilityForTesting;
@@ -496,6 +511,14 @@ public class OmniboxFeatures {
      */
     public static boolean isNativeVectorIconsEnabled() {
         return sOmniboxNativeVectorIcons.isEnabled();
+    }
+
+    /**
+     * Returns whether Fusebox icons identified by IconResourceIds should be rendered from the
+     * native OmniboxIconSource rather than bundled Android drawables.
+     */
+    public static boolean isFuseboxNativeIconsEnabled() {
+        return sOmniboxFuseboxNativeIcons.isEnabled();
     }
 
     /**

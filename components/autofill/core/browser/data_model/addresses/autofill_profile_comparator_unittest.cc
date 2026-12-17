@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <string_view>
 
+#include "base/containers/flat_set.h"
+#include "base/i18n/language_tag.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/gmock_expected_support.h"
@@ -40,7 +42,8 @@ using i18n_model_definition::kLegacyHierarchyCountryCode;
 using ::testing::IsEmpty;
 using ::testing::Not;
 
-const char kLocale[] = "en-US";
+constexpr base::i18n::LanguageTag kLocale =
+    base::i18n::GetKnownLanguageTag("en-US");
 
 class AutofillProfileComparatorTest : public testing::Test {
  public:
@@ -209,8 +212,7 @@ class AutofillProfileComparatorTest : public testing::Test {
 
 TEST_F(AutofillProfileComparatorTest, UniqueTokens) {
   std::u16string kInput = u"a b a a b";
-  std::vector<std::u16string> tokens = {u"a", u"b"};
-  EXPECT_EQ(std::set<std::u16string_view>(tokens.begin(), tokens.end()),
+  EXPECT_EQ(base::flat_set<std::u16string_view>({u"a", u"b"}),
             comparator_.UniqueTokens(kInput));
 }
 

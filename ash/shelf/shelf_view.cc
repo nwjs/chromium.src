@@ -846,8 +846,9 @@ void ShelfView::OnShelfConfigUpdated() {
   for (size_t i = 0; i < view_model_->view_size(); i++) {
     ShelfAppButton* button =
         static_cast<ShelfAppButton*>(view_model_->view_at(i));
-    if (!button->IsIconSizeCurrent())
-      ShelfItemChanged(i, model_->items()[i]);
+    if (!button->IsIconSizeCurrent()) {
+      button->UpdateMainAndMaybeHostBadgeIconImage();
+    }
   }
 }
 
@@ -1008,7 +1009,7 @@ views::View* ShelfView::CreateViewForItem(const ShelfItem& item) {
     case TYPE_DIALOG: {
       ShelfAppButton* button = new ShelfAppButton(
           this, shelf_button_delegate_ ? shelf_button_delegate_.get() : this);
-      UpdateButton(button, item);
+      UpdateButton(button, item, /*should_update_image=*/true);
       view = button;
       break;
     }
@@ -1023,10 +1024,14 @@ views::View* ShelfView::CreateViewForItem(const ShelfItem& item) {
   return view;
 }
 
-void ShelfView::UpdateButton(ShelfAppButton* button, const ShelfItem& item) {
+void ShelfView::UpdateButton(ShelfAppButton* button,
+                             const ShelfItem& item,
+                             bool should_update_image) {
   button->ReflectItemStatus(item);
-  button->SetMainAndMaybeHostBadgeImage(item.image, item.has_placeholder_icon,
-                                        item.badge_image);
+  if (should_update_image) {
+    button->SetMainAndMaybeHostBadgeImage(item.image, item.has_placeholder_icon,
+                                          item.badge_image);
+  }
   button->SetNotificationBadgeColor(item.notification_badge_color);
   button->GetViewAccessibility().SetName(item.accessible_name);
   // If an empty accessible name of the item is provided, in such a case we want
@@ -1219,7 +1224,10 @@ void ShelfView::EndDrag(bool cancel) {
       AnimateToIdealBounds();
       // TODO(crbug.com/40266934): Remove the check below once the bounds
       // animator works better with zero animation duration.
-      if (!bounds_animator_->GetAnimationDuration().is_zero()) {
+      // SetAnimationDelegate requires an active animation; if the view was
+      // already at its ideal bounds, CancelDrag already restored its opacity.
+      if (!bounds_animator_->GetAnimationDuration().is_zero() &&
+          bounds_animator_->IsAnimating(drag_and_drop_view)) {
         bounds_animator_->SetAnimationDelegate(drag_and_drop_view,
                                                std::move(animation_delegate));
       }
@@ -1477,12 +1485,18 @@ void ShelfView::OnTabletModeChanged() {
 void ShelfView::AnimateToIdealBounds() {
   CalculateIdealBounds();
 
-  for (size_t i = 0; i < view_model_->view_size(); ++i) {
-    View* view = view_model_->view_at(i);
-    bounds_animator_->AnimateViewTo(view, view_model_->ideal_bounds(i));
-    // Now that the item animation starts, we have to make sure that the
-    // padding of the first gets properly transferred to the new first item.
-    view->SetBorder(nullptr);
+  // Only animate when items move or an animation is already in progress, since
+  // BoundsAnimator::AnimateViewTo runs a full-duration animation even when
+  // already at target bounds.
+  if (bounds_animator_->IsAnimating() ||
+      !views::ViewModelUtils::IsAtIdealBounds(*view_model_)) {
+    for (size_t i = 0; i < view_model_->view_size(); ++i) {
+      View* view = view_model_->view_at(i);
+      bounds_animator_->AnimateViewTo(view, view_model_->ideal_bounds(i));
+      // Now that the item animation starts, we have to make sure that the
+      // padding of the first gets properly transferred to the new first item.
+      view->SetBorder(nullptr);
+    }
   }
 
   UpdateSeparatorBounds(/*animate=*/true);
@@ -1520,10 +1534,14 @@ void ShelfView::UpdateSeparatorBounds(bool animate) {
       shelf()->PrimaryAxisValue(kSeparatorThickness, kSeparatorSize),
       shelf()->PrimaryAxisValue(kSeparatorSize, kSeparatorThickness));
 
-  if (animate)
+  // Only animate if the separator moves or is already mid-animation, to avoid
+  // starting a zero-distance animation.
+  if (animate && (separator_->bounds() != separator_bounds ||
+                  bounds_animator_->IsAnimating(separator_))) {
     bounds_animator_->AnimateViewTo(separator_, separator_bounds);
-  else
+  } else {
     separator_->SetBoundsRect(separator_bounds);
+  }
 }
 
 void ShelfView::FadeIn(views::View* view) {
@@ -2255,8 +2273,16 @@ void ShelfView::ShelfItemAdded(int model_index) {
   // TODO(crbug.com/40266934): Remove the check below once the bounds animator
   // works better with zero animation duration.
   if (!bounds_animator_->GetAnimationDuration().is_zero()) {
-    bounds_animator_->SetAnimationDelegate(
-        view, std::make_unique<StartFadeAnimationDelegate>(this, view));
+    if (bounds_animator_->IsAnimating(view)) {
+      // Wait for existing items to finish making space before fading in.
+      bounds_animator_->SetAnimationDelegate(
+          view, std::make_unique<StartFadeAnimationDelegate>(this, view));
+    } else {
+      // No existing items moved (e.g. first item on an empty shelf), so notify
+      // observers and fade in immediately.
+      shelf_->NotifyShelfIconPositionsChanged();
+      FadeIn(view);
+    }
   }
 }
 
@@ -2377,7 +2403,15 @@ void ShelfView::ShelfItemChanged(int model_index, const ShelfItem& old_item) {
     case TYPE_DIALOG: {
       CHECK(views::IsViewClass<ShelfAppButton>(view));
       ShelfAppButton* button = static_cast<ShelfAppButton*>(view);
-      UpdateButton(button, item);
+      // Skip rebuilding the resized and drop-shadowed icon on status or title
+      // updates. Promise apps always update since their icon size and shadow
+      // also depend on installation status and progress.
+      const bool should_update_image =
+          old_item.is_promise_app || item.is_promise_app ||
+          old_item.has_placeholder_icon != item.has_placeholder_icon ||
+          !old_item.image.BackedBySameObjectAs(item.image) ||
+          !old_item.badge_image.BackedBySameObjectAs(item.badge_image);
+      UpdateButton(button, item, should_update_image);
       break;
     }
     case TYPE_UNDEFINED:

@@ -7,11 +7,15 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/files/file_path.h"
+#include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/current_thread.h"
 #include "base/test/mock_callback.h"
 #include "base/test/run_until.h"
@@ -39,12 +43,14 @@
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/test_renderer_host.h"
+#include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/test_support/test_utils.h"
 #include "mojo/public/mojom/base/work_in_progress.mojom.h"
 #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom.h"
 #include "services/on_device_model/public/cpp/features.h"
 #include "services/on_device_model/public/mojom/download_observer.mojom.h"
+#include "services/passage_embeddings/public/mojom/passage_embeddings.mojom.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/mojom/ai/ai_common.mojom.h"
@@ -73,7 +79,19 @@ namespace {
 namespace proto = ::optimization_guide::proto;
 
 class AISemanticEmbedderServiceLauncherForTest
-    : public AISemanticEmbedderServiceLauncher {};
+    : public AISemanticEmbedderServiceLauncher {
+ public:
+  void LaunchService(
+      mojo::PendingReceiver<passage_embeddings::mojom::PassageEmbeddingsService>
+          receiver) override {
+    service_receivers_.push_back(std::move(receiver));
+  }
+
+ private:
+  std::vector<mojo::PendingReceiver<
+      passage_embeddings::mojom::PassageEmbeddingsService>>
+      service_receivers_;
+};
 
 std::vector<blink::mojom::AILanguageCodePtr> MakeLanguageCodeVector(
     const std::vector<std::string>& languages) {
@@ -98,8 +116,9 @@ class TestCreateSemanticEmbedderClient
   TestCreateSemanticEmbedderClient() = default;
   ~TestCreateSemanticEmbedderClient() override = default;
 
-  void OnResult(
-      mojo::PendingRemote<blink::mojom::AISemanticEmbedder> embedder) override {
+  void OnResult(mojo::PendingRemote<blink::mojom::AISemanticEmbedder> embedder,
+                blink::mojom::AISemanticEmbedderInfoPtr info) override {
+    info_ = std::move(info);
     future_.SetValue(std::move(embedder));
   }
 
@@ -122,6 +141,9 @@ class TestCreateSemanticEmbedderClient
     return error_future_;
   }
 
+  // The info delivered with `OnResult()`; null until then.
+  const blink::mojom::AISemanticEmbedderInfoPtr& info() const { return info_; }
+
  private:
   mojo::Receiver<blink::mojom::AIManagerCreateSemanticEmbedderClient> receiver_{
       this};
@@ -129,6 +151,7 @@ class TestCreateSemanticEmbedderClient
       future_;
   base::test::TestFuture<blink::mojom::AIManagerCreateClientError>
       error_future_;
+  blink::mojom::AISemanticEmbedderInfoPtr info_;
 };
 
 class MockDownloadObserver : public on_device_model::mojom::DownloadObserver {
@@ -178,6 +201,11 @@ class AIManagerTest : public AITestUtils::AITestBase {
 
   void SetUp() override {
     AITestUtils::AITestBase::SetUp();
+    ASSERT_TRUE(temp_dir_.CreateUniqueTempDir());
+    ASSERT_TRUE(base::WriteFile(temp_dir_.GetPath().AppendASCII("embeddings"),
+                                "dummy_embeddings"));
+    ASSERT_TRUE(
+        base::WriteFile(temp_dir_.GetPath().AppendASCII("sp"), "dummy_sp"));
     launcher_ = std::make_unique<AISemanticEmbedderServiceLauncherForTest>();
     AISemanticEmbedderServiceLauncher::SetForTesting(launcher_.get());
   }
@@ -191,9 +219,23 @@ class AIManagerTest : public AITestUtils::AITestBase {
     TestingBrowserProcess::GetGlobal()->SetComponentUpdater(nullptr);
 #endif
     AITestUtils::AITestBase::TearDown();
+    // Delete after `TearDown()` joins `ThreadPool` tasks holding model files.
+    ASSERT_TRUE(temp_dir_.Delete());
   }
 
  protected:
+  optimization_guide::ModelInfo GetTestEmbeddingsModelInfo(
+      uint32_t input_window_size = 2048) const {
+    optimization_guide::proto::PassageEmbeddingsModelMetadata metadata;
+    metadata.set_input_window_size(input_window_size);
+    metadata.set_output_size(768);
+    return optimization_guide::ModelInfo{
+        .model_file_path = temp_dir_.GetPath().AppendASCII("embeddings"),
+        .additional_files = {temp_dir_.GetPath().AppendASCII("sp")},
+        .version = 1,
+        .model_metadata = optimization_guide::AnyWrapProto(metadata),
+    };
+  }
   proto::SolutionConfig CreateSolution() override {
     proto::OnDeviceModelExecutionFeatureConfig config;
     config.set_feature(proto::ModelExecutionFeature::
@@ -233,8 +275,18 @@ class AIManagerTest : public AITestUtils::AITestBase {
         .AddUnsafeSolution("prompt_api", "base", CreateSolution())
         .AddUnsafeSolution("writing_assistance_api", "base", CreateSolution())
         .AddUnsafeSolution("summarizer_api", "base", CreateSolution())
-        .AddBaseModel("laya_en_wint8")
-        .AddBaseModel("laya_ml_wint8")
+        .AddBaseModel(
+            "laya_en_wint8",
+            optimization_guide::BaseModelRecipeArgs(
+                proto::BaseModelRecipe::BACKEND_TYPE_GPU,
+                proto::BaseModelRecipe::PERFORMANCE_HINT_HIGHEST_QUALITY, {},
+                100, {proto::BaseModelRecipe::MODEL_INTERFACE_DECISION}))
+        .AddBaseModel(
+            "laya_ml_wint8",
+            optimization_guide::BaseModelRecipeArgs(
+                proto::BaseModelRecipe::BACKEND_TYPE_GPU,
+                proto::BaseModelRecipe::PERFORMANCE_HINT_HIGHEST_QUALITY, {},
+                100, {proto::BaseModelRecipe::MODEL_INTERFACE_DECISION}))
         .AddUnsafeSolution("laya_en_wint8", "laya_en_wint8")
         .AddUnsafeSolution("laya_ml_wint8", "laya_ml_wint8")
         .SetFeatureConfig("prompt_api",
@@ -252,6 +304,7 @@ class AIManagerTest : public AITestUtils::AITestBase {
 #endif
 
  private:
+  base::ScopedTempDir temp_dir_;
   base::test::ScopedFeatureList scoped_feature_list_;
   std::unique_ptr<AISemanticEmbedderServiceLauncherForTest> launcher_;
 
@@ -392,13 +445,7 @@ TEST_F(AIManagerTest, CanCreateSemanticEmbedderCrashLimit) {
   auto* service_launcher = AISemanticEmbedderServiceLauncher::Get();
   service_launcher->RecordSuccessfulUse();
   service_launcher->controller()->MaybeUpdateModelInfo(
-      optimization_guide::ModelInfo{
-          .model_file_path = base::FilePath(FILE_PATH_LITERAL("embeddings")),
-          .additional_files = {base::FilePath(FILE_PATH_LITERAL("sp"))},
-          .version = 1,
-          .model_metadata = optimization_guide::AnyWrapProto(
-              optimization_guide::proto::PassageEmbeddingsModelMetadata()),
-      });
+      GetTestEmbeddingsModelInfo());
 
   // Ensure it's ready.
   EXPECT_TRUE(service_launcher->controller()->IsModelAvailable());
@@ -559,13 +606,7 @@ TEST_F(AIManagerTest, CreateSemanticEmbedderWithoutOptimizationGuide) {
   // make create() fail.
   auto* service_launcher = AISemanticEmbedderServiceLauncher::Get();
   ASSERT_TRUE(service_launcher->controller()->MaybeUpdateModelInfo(
-      optimization_guide::ModelInfo{
-          .model_file_path = base::FilePath(FILE_PATH_LITERAL("embeddings")),
-          .additional_files = {base::FilePath(FILE_PATH_LITERAL("sp"))},
-          .version = 1,
-          .model_metadata = optimization_guide::AnyWrapProto(
-              optimization_guide::proto::PassageEmbeddingsModelMetadata()),
-      }));
+      GetTestEmbeddingsModelInfo()));
 
   TestCreateSemanticEmbedderClient client;
   ai_manager_->CreateSemanticEmbedder(client.BindNewPipeAndPassRemote(),
@@ -797,13 +838,7 @@ TEST_F(AIManagerTest, CanCreateDecisionModelWithEmbeddingGemmaV1Backend) {
   auto* service_launcher = AISemanticEmbedderServiceLauncher::Get();
   service_launcher->RecordSuccessfulUse();
   service_launcher->controller()->MaybeUpdateModelInfo(
-      optimization_guide::ModelInfo{
-          .model_file_path = base::FilePath(FILE_PATH_LITERAL("embeddings")),
-          .additional_files = {base::FilePath(FILE_PATH_LITERAL("sp"))},
-          .version = 1,
-          .model_metadata = optimization_guide::AnyWrapProto(
-              optimization_guide::proto::PassageEmbeddingsModelMetadata()),
-      });
+      GetTestEmbeddingsModelInfo());
   {
     base::test::TestFuture<blink::mojom::ModelAvailabilityCheckResult> future;
     ai_manager_->CanCreateDecisionModel(
@@ -882,6 +917,89 @@ TEST_F(AIManagerTest, CanCreateDecisionModelWithLayaBackend) {
              blink::mojom::ModelAvailabilityCheckResult::kAvailable;
     }));
     EXPECT_TRUE(fake_broker_->component_state().IsRegistered(component_key));
+  }
+}
+
+TEST_F(AIManagerTest, CreateDecisionModelWithLayaBackend) {
+  for (AIManager::DecisionModelBackend backend :
+       {AIManager::DecisionModelBackend::kLayaEnWint8,
+        AIManager::DecisionModelBackend::kLayaMlWint8}) {
+    base::test::ScopedFeatureList feature_list;
+    EnableDecisionModel(feature_list, backend);
+
+    TestCreateDecisionModelClient client;
+    GetAIManagerRemote()->CreateDecisionModel(client.BindNewPipeAndPassRemote(),
+                                              MakeBooleanDecisionModelOptions(),
+                                              /*monitor=*/mojo::NullRemote());
+    auto created = client.result().Take();
+    ASSERT_TRUE(created.has_value());
+    mojo::Remote<blink::mojom::AIDecisionModel> decision_model(
+        std::move(created).value());
+
+    base::test::TestFuture<
+        base::expected<blink::mojom::AIDecisionModelResultPtr,
+                       blink::mojom::AIDecisionModelDecideErrorPtr>>
+        decided;
+    decision_model->Decide("This is true.", decided.GetCallback());
+    auto result = decided.Take();
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result.value()->decisions.size(), 1u);
+    const auto& decision = result.value()->decisions[0];
+    EXPECT_EQ(decision->question_id, "urgent");
+    EXPECT_EQ(decision->top_label, "true");
+    // FakeDecisionModel gives 0.8 to matching option labels ("true") and 0.2
+    // to non-matching options ("false").
+    ASSERT_EQ(decision->probabilities.size(), 2u);
+    EXPECT_FLOAT_EQ(decision->probabilities[0]->probability, 0.8f);
+    EXPECT_FLOAT_EQ(decision->probabilities[1]->probability, 0.2f);
+  }
+}
+
+TEST_F(AIManagerTest, LayaBackendRejectsMoreThanMaxOptions) {
+  base::test::ScopedFeatureList feature_list;
+  EnableDecisionModel(feature_list,
+                      AIManager::DecisionModelBackend::kLayaEnWint8);
+
+  auto make_choice_options = [](size_t num_options) {
+    auto options = blink::mojom::AIDecisionModelCreateOptions::New();
+    auto question = blink::mojom::AIDecisionModelQuestion::New();
+    question->id = "choice";
+    question->prompt = "Pick one";
+    question->type = blink::mojom::AIDecisionModelQuestionType::kChoice;
+    for (size_t i = 0; i < num_options; ++i) {
+      question->options.push_back(blink::mojom::AIDecisionModelOption::New(
+          "opt_" + base::NumberToString(i), std::nullopt));
+    }
+    options->questions.push_back(std::move(question));
+    return options;
+  };
+
+  {
+    base::test::TestFuture<blink::mojom::ModelAvailabilityCheckResult> future;
+    ai_manager_->CanCreateDecisionModel(make_choice_options(16),
+                                        future.GetCallback());
+    EXPECT_EQ(future.Get(),
+              blink::mojom::ModelAvailabilityCheckResult::kDownloadable);
+  }
+  {
+    base::test::TestFuture<blink::mojom::ModelAvailabilityCheckResult> future;
+    ai_manager_->CanCreateDecisionModel(make_choice_options(17),
+                                        future.GetCallback());
+    EXPECT_EQ(future.Get(),
+              blink::mojom::ModelAvailabilityCheckResult::kUnavailableUnknown);
+  }
+  {
+    TestCreateDecisionModelClient client;
+    GetAIManagerRemote()->CreateDecisionModel(client.BindNewPipeAndPassRemote(),
+                                              make_choice_options(17),
+                                              /*monitor=*/mojo::NullRemote());
+    auto created = client.result().Take();
+    ASSERT_FALSE(created.has_value());
+    EXPECT_EQ(created.error(),
+              blink::mojom::AIManagerCreateClientError::kInitialInputTooLarge);
+    ASSERT_TRUE(client.quota_error_info());
+    EXPECT_EQ(client.quota_error_info()->requested, 17u);
+    EXPECT_EQ(client.quota_error_info()->quota, 16u);
   }
 }
 
@@ -978,13 +1096,7 @@ TEST_F(AIManagerTest, CreateDecisionModelWithExplicitBackendOption) {
   auto* service_launcher = AISemanticEmbedderServiceLauncher::Get();
   service_launcher->RecordSuccessfulUse();
   service_launcher->controller()->MaybeUpdateModelInfo(
-      optimization_guide::ModelInfo{
-          .model_file_path = base::FilePath(FILE_PATH_LITERAL("embeddings")),
-          .additional_files = {base::FilePath(FILE_PATH_LITERAL("sp"))},
-          .version = 1,
-          .model_metadata = optimization_guide::AnyWrapProto(
-              optimization_guide::proto::PassageEmbeddingsModelMetadata()),
-      });
+      GetTestEmbeddingsModelInfo());
 
   // Verify availability defaults to the first enabled backend and can be
   // checked per backend.
@@ -1360,16 +1472,29 @@ TEST_F(AIManagerTest, CreateSemanticEmbedderWaitsForModel) {
 
   // Now provide the model.
   service_launcher->controller()->MaybeUpdateModelInfo(
-      optimization_guide::ModelInfo{
-          .model_file_path = base::FilePath(FILE_PATH_LITERAL("embeddings")),
-          .additional_files = {base::FilePath(FILE_PATH_LITERAL("sp"))},
-          .version = 1,
-          .model_metadata = optimization_guide::AnyWrapProto(
-              optimization_guide::proto::PassageEmbeddingsModelMetadata()),
-      });
+      GetTestEmbeddingsModelInfo());
 
-  // It should now be resolved.
+  // It should now be resolved, reporting the model's input window.
   EXPECT_TRUE(client.future().Wait());
+  ASSERT_TRUE(client.info());
+  EXPECT_EQ(client.info()->max_input_tokens, 2048u);
+}
+
+TEST_F(AIManagerTest, CreateSemanticEmbedderReportsInputWindow) {
+  // The model is already available: the direct creation path.
+  auto* service_launcher = AISemanticEmbedderServiceLauncher::Get();
+  service_launcher->controller()->MaybeUpdateModelInfo(
+      GetTestEmbeddingsModelInfo(512));
+  ASSERT_TRUE(service_launcher->controller()->IsModelAvailable());
+
+  TestCreateSemanticEmbedderClient client;
+  ai_manager_->CreateSemanticEmbedder(client.BindNewPipeAndPassRemote(),
+                                      MakeSemanticEmbedderOptions(),
+                                      mojo::NullRemote());
+
+  EXPECT_TRUE(client.future().Wait());
+  ASSERT_TRUE(client.info());
+  EXPECT_EQ(client.info()->max_input_tokens, 512u);
 }
 
 TEST_F(AIManagerTest, CreateSemanticEmbedderDownloadProgress) {
@@ -1420,13 +1545,7 @@ TEST_F(AIManagerTest, CreateSemanticEmbedderDownloadProgress) {
   task_environment()->FastForwardBy(base::Milliseconds(51));
 
   service_launcher->controller()->MaybeUpdateModelInfo(
-      optimization_guide::ModelInfo{
-          .model_file_path = base::FilePath(FILE_PATH_LITERAL("embeddings")),
-          .additional_files = {base::FilePath(FILE_PATH_LITERAL("sp"))},
-          .version = 1,
-          .model_metadata = optimization_guide::AnyWrapProto(
-              optimization_guide::proto::PassageEmbeddingsModelMetadata()),
-      });
+      GetTestEmbeddingsModelInfo());
 
   EXPECT_TRUE(client.future().Wait());
 }

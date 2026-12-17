@@ -139,6 +139,13 @@ Para obtener información detallada sobre los patrones de URL válidos, consulta
 <translation id="1087187152710800704">Rechazar el permiso de Administración de ventanas para todos los sitios de forma predeterminada</translation>
 <translation id="1087437665304381368">Esta política controla solo el modo de desarrollador de <ph name="PRODUCT_OS_NAME" />. Si quieres impedir el acceso a las Opciones para desarrolladores de Android, deberás configurar la política <ph name="DEVELOPER_TOOLS_DISABLED_POLICY_NAME" />.</translation>
 <translation id="1087707496788636333">La lista de políticas de Chrome Enterprise cambia de sitio. Guarda <ph name="POLICY_DOCUMENTATION_URL" /> en tus favoritos.</translation>
+<translation id="1089035308341363573">Esta política dejó de estar disponible. Usa <ph name="WINDOW_MANAGEMENT_ALLOWED_FOR_URLS_POLICY_NAME" /> en su lugar. Si se establece <ph name="WINDOW_MANAGEMENT_ALLOWED_FOR_URLS_POLICY_NAME" />, se ignorará esta política.
+
+Te permite establecer una lista de patrones de URL de sitios que otorgarán automáticamente el permiso de ubicación de ventanas. Esto ampliará la capacidad de los sitios para ver la información sobre las pantallas del dispositivo y utilizarla para abrir y ubicar ventanas o solicitar el modo pantalla completa en pantallas específicas.
+
+Para obtener información detallada sobre los patrones de URL de sitios válidos, consulta https://chromeenterprise.google/policies/url-patterns. Se permite el uso de caracteres comodín (<ph name="WILDCARD_VALUE" />). Esta política solo establece coincidencias basadas en el origen; por lo tanto, se ignoran todas las rutas de acceso que se incluyan en el patrón de URL.
+
+Si no estableces esta política para un sitio, se aplicará la política de <ph name="DEFAULT_WINDOW_MANAGEMENT_SETTING_POLICY_NAME" /> (o la política obsoleta <ph name="DEFAULT_WINDOW_PLACEMENT_SETTING_POLICY_NAME" />, si no se establece <ph name="DEFAULT_WINDOW_MANAGEMENT_SETTING_POLICY_NAME" />) al sitio, si se establece. De lo contrario, el permiso seguirá la configuración predeterminada del navegador y permitirá a los usuarios elegir este permiso para cada sitio.</translation>
 <translation id="1089150222292592899">Autocompletar el nombre de usuario en la página del IdP de SAML</translation>
 <translation id="1090430607214486535">Sensible</translation>
 <translation id="1091765729282771296">Permitir que los sitios soliciten al usuario acceso a un dispositivo HID</translation>
@@ -507,6 +514,15 @@ Cuando la estableces como PromptInTab, cuando vence la autenticación del usuari
 <translation id="1386369130542976774">Especifica los intervalos semanales en los que no se pueden usar los dispositivos ChromeOS</translation>
 <translation id="138847842893090358">Informa el estado de la actualización del SO</translation>
 <translation id="1389138080311956934">Ahorro de memoria máximo.</translation>
+<translation id="1389862042962362405">Impide que se borren manualmente las cookies de <ph name="YOUTUBE_PRODUCT_NAME" />.
+
+Esta política tiene como objetivo impedir que los usuarios accedan a <ph name="YOUTUBE_PRODUCT_NAME" /> sin autorización después de borrar manualmente sus cookies de <ph name="YOUTUBE_PRODUCT_NAME" /> desde la página de configuración del sitio.
+
+Si habilitas la política, se evitará que se borren manualmente las cookies de <ph name="YOUTUBE_PRODUCT_NAME" />.
+
+Si inhabilitas la política o no estableces un valor, las cookies de <ph name="YOUTUBE_PRODUCT_NAME" /> se podrán borrar normalmente.
+
+Nota: Esta política solo impide que se borren manualmente las cookies desde la IU de configuración del sitio. No evita que se borren de forma automática a través de las políticas <ph name="CLEAR_BROWSING_DATA_ON_EXIT_LIST_POLICY_NAME" /> o <ph name="BROWSING_DATA_LIFETIME_POLICY_NAME" />. Los usuarios pueden borrar todas sus cookies a través del diálogo Borrar datos de navegación, independientemente de esta política.</translation>
 <translation id="1390529781843037070">Si habilitas la política o no la estableces, los usuarios podrán realizar impresiones en <ph name="CLOUD_PRINT_NAME" /> desde el diálogo de impresión de <ph name="PRODUCT_NAME" />. <ph name="PRODUCT_NAME" /> puede enviar documentos a <ph name="CLOUD_PRINT_NAME" /> para imprimirlos. Esto no impide que los usuarios envíen trabajos de impresión en sitios web.
 
       Si inhabilitas la política, los usuarios no podrán realizar impresiones en <ph name="CLOUD_PRINT_NAME" /> desde el diálogo de impresión de <ph name="PRODUCT_NAME" />.
@@ -736,11 +752,6 @@ Esta política se puede establecer para la máquina y el usuario. Si se establec
 Para las versiones 155 y anteriores, esta política solo se aplica a nivel de la máquina.</translation>
 <translation id="1486021504508098388">Enviar información sobre la luz de fondo</translation>
 <translation id="1487722536912664411">Permitir que los usuarios usen <ph name="PRODUCT_NAME" /></translation>
-<translation id="1487916040416013623">Si estableces la política, se especificarán los servidores que deben habilitarse para la autenticación integrada, la cual solo está activa cuando <ph name="PRODUCT_NAME" /> recibe un desafío de autenticación de un proxy o de un servidor que se encuentra en la lista autorizada.
-
-      Si no estableces la política, <ph name="PRODUCT_NAME" /> intentará detectar si un servidor se encuentra en la intranet. Solo en ese caso responderá a las solicitudes de IWA. Si se detecta un servidor como Internet, <ph name="PRODUCT_NAME" /> ignorará las solicitudes de IWA que provengan de ese servidor.
-
-      Nota: Los nombres de los servidores se separan con comas. Se permite el uso de caracteres comodín (<ph name="WILDCARD_VALUE" />).</translation>
 <translation id="1488008594883876680">Habilitar la precarga de imágenes de <ph name="ARC_VM" /></translation>
 <translation id="1488724823347505879">Habilitar el uso compartido de apps para Android a aplicaciones web</translation>
 <translation id="1490962807364514840">Tasa de recopilación de telemetría de los contadores de tiempo de ejecución de la CPU en milisegundos</translation>
@@ -797,11 +808,6 @@ Si no estableces la política, su comportamiento se determina según la polític
 <translation id="1523587744262636189">puerto 10080 (puede desbloquearse hasta el 01/04/2022)</translation>
 <translation id="1523774894176285446">Navegador alternativo que se inicia para sitios web configurados</translation>
 <translation id="152657506688053119">Lista de las URL alternativas para el proveedor de búsqueda predeterminado</translation>
-<translation id="1532928374875633053">Te permite establecer una lista de patrones de URL de sitios que otorgarán automáticamente el permiso de ubicación de ventanas. Esto ampliará la capacidad de los sitios para ver la información sobre las pantallas del dispositivo y utilizarla para abrir y ubicar ventanas o solicitar el modo pantalla completa en pantallas específicas.
-
-      Para obtener información detallada sobre los patrones de URL de sitios válidos, consulta https://chromeenterprise.google/policies/url-patterns. Se permite el uso de caracteres comodín (<ph name="WILDCARD_VALUE" />). Esta política solo establece coincidencias basadas en el origen; por lo tanto, se ignoran todas las rutas de acceso que se incluyan en el patrón de URL.
-
-      Si no estableces esta política para un sitio, se aplicará la política de <ph name="DEFAULT_WINDOW_PLACEMENT_SETTING_POLICY_NAME" /> al sitio, si se establece. De lo contrario, el permiso seguirá la configuración predeterminada del navegador y permitirá a los usuarios elegir este permiso para cada sitio.</translation>
 <translation id="1533353321560451784">Vids (compatible a partir de la versión 143)</translation>
 <translation id="1534007181698071943">Permitir que los controladores del evento de descarga estén inhabilitados de forma predeterminada durante la baja</translation>
 <translation id="1534485784652519884">Si estableces la política, podrás especificar una lista de patrones de URL que indiquen los sitios que pueden ejecutar JavaScript.
@@ -979,6 +985,11 @@ La "Entrada del usuario" se define con las APIs del sistema operativo y comprend
       Si estableces la política como falsa, los usuarios no podrán agregar ni configurar sus propias impresoras. Tampoco podrán imprimir documentos con las impresoras configuradas previamente.
       </translation>
 <translation id="1613327425322354195">Informar el estado de seguridad del dispositivo</translation>
+<translation id="1613552398317518165">Esta política dejó de estar disponible y no tiene efecto. Las solicitudes de búsqueda predeterminadas siempre se envían con el método GET, por lo que nunca se aplican los parámetros que especifica esta política. En su lugar, usa <ph name="DEFAULT_SEARCH_PROVIDER_SEARCH_URL_POLICY_NAME" /> para configurar la URL de búsqueda, incluido el marcador de posición <ph name="SEARCH_TERM_MARKER" />.
+
+Los parámetros POST solo se admiten para la búsqueda con imágenes, a través de <ph name="DEFAULT_SEARCH_PROVIDER_IMAGE_URL_POST_PARMS_POLICY_NAME" />.
+
+Anteriormente, si se activaba <ph name="DEFAULT_SEARCH_PROVIDER_ENABLED_POLICY_NAME" />, la finalidad de establecer <ph name="DEFAULT_SEARCH_PROVIDER_SEARCH_URL_POST_PARAMS_POLICY_NAME" /> era especificar los parámetros cuando se buscaba una URL con POST, como pares nombre-valor separados por comas.</translation>
 <translation id="1615221548356595305">Permitir la integración de conexiones HTTP/2 para estos hosts incluso cuando se usan certificados de cliente</translation>
 <translation id="1616280227447957376">Permite continuar desde la página de advertencia de SSL en orígenes específicos</translation>
 <translation id="1617235075406854669">Habilita la eliminación del historial de descargas y del navegador.</translation>
@@ -1452,6 +1463,15 @@ Esto afecta la configuración de <ph name="MAX_CONNECTIONS_PER_PROXY_POLICY_NAME
 En lugar de que estas políticas definan el límite superior, el límite superior es 2 veces sus valores (aunque, de nuevo, el valor esperado en la práctica es más bien 1.2 veces sus valores).
 
 Esta opción está habilitada de forma predeterminada para todos los grupos, pero esta política permite inhabilitar la función específicamente para los grupos de proxy.</translation>
+<translation id="1862891578460546154">Esta política configura el certificado de cliente administrado que se aprovisiona cuando se habilita <ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_USER_POLICY_NAME" />.
+
+El campo <ph name="COMMON_NAME_SOURCE_FIELD" /> especifica la fuente del nombre común (CN) del sujeto del certificado:
+
+- Si no se establece o se establece en <ph name="PROFILE_ID_VALUE" />, el nombre común del sujeto del certificado se especifica como el ID del perfil del navegador.
+
+- Si se establece en <ph name="COMPUTER_NAME_VALUE" />, el nombre común del sujeto del certificado se especifica como el nombre de host de la máquina cuando el usuario dio su consentimiento para compartir los indicadores del dispositivo o está afiliado al navegador administrado. De lo contrario, se usa el ID del perfil del navegador (<ph name="PROFILE_ID_VALUE" />). Nota: Si estableces esta propiedad en <ph name="COMPUTER_NAME_VALUE" />, se usa una propiedad a nivel del dispositivo en un certificado con alcance de perfil, lo que tiene implicaciones de privacidad en dispositivos no administrados o compartidos, ya que el nombre de host de la máquina se incluirá en el certificado.
+
+Esta política no tiene efecto si <ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_USER_POLICY_NAME" /> se inhabilita o no se establece.</translation>
 <translation id="1865417998205858223">Permisos de clave</translation>
 <translation id="1865867000796030567">Si habilitas esta política, el valor de la clave del manifiesto de <ph name="REQUIRED_PLATFORM_VERSION" /> de la aplicación de kiosco sin tiempos de espera con inicio automático se usará como prefijo de la versión de destino de actualización automática.
 
@@ -1714,6 +1734,7 @@ Nota: Esta política no se aplica a las URLs de JavaScript en la página con dat
       Si estableces la política, los usuarios no podrán cambiarla. Si no la estableces, las sugerencias de búsqueda estarán activadas al principio, pero los usuarios podrán desactivarlas en cualquier momento.</translation>
 <translation id="2000937390924915996">No ejecutar la limpieza automática del disco durante el acceso</translation>
 <translation id="2004382785802837840">Inhabilitar la opción de descartar las alertas de contraseña hackeada</translation>
+<translation id="2004512344164086061">Las extensiones instaladas por el usuario están habilitadas de forma predeterminada en el modo Aislado y se pueden inhabilitar</translation>
 <translation id="2005506794355327448">La acción que se debe tomar cuando la tapa esté cerrada.</translation>
 <translation id="2006530844219044261">Administración de energía</translation>
 <translation id="2006954055163088863">Considerar al usuario como inactivo mientras se reproduce un video</translation>
@@ -1862,6 +1883,14 @@ Si estableces la política con el valor "0" o no la estableces, indica que se pu
 Si estableces la política con el valor "1", indica que no se pueden compartir los grupos de pestañas.</translation>
 <translation id="2116169546538119304"> Esta política está obsoleta. Configura las políticas de Kerberos para reutilizar la contraseña de acceso en su lugar.</translation>
 <translation id="2117990069872855599">La URL desde la cual se puede descargar la imagen del avatar.</translation>
+<translation id="2121809456184087198">Les permite a los administradores personalizar el aspecto de las marcas de agua aplicadas por las reglas de Prevención de pérdida de datos (DLP). Esto incluye establecer la opacidad de su relleno o contorno, definir el tamaño de la fuente y establecer la zona horaria de la marca de tiempo. Por el momento, la zona horaria de las marcas de tiempo no se admite en iOS.
+Si no estableces esta política o algunos valores, Chrome usará el comportamiento predeterminado para las marcas de agua.
+Los valores predeterminados en la computadora son los siguientes: opacidad de relleno en 4, opacidad del contorno en 6 y tamaño de fuente en 24. En iOS, los valores predeterminados son los siguientes: opacidad de relleno en 10, opacidad del contorno en 15 y tamaño de fuente en 16. En todas las plataformas, la zona horaria de la marca de tiempo se establece de forma predeterminada en "user_device" (zona horaria local del dispositivo del usuario).
+
+La "Opacidad del relleno" es un porcentaje que va de 0 (completamente transparente) a 100 (completamente opaco).
+La "Opacidad del contorno" es un porcentaje que va del 0 (completamente transparente) al 100 (completamente opaco).
+El valor del "Tamaño de fuente" se especifica en puntos.
+La opción "Zona horaria de la marca de tiempo" especifica el identificador de zona horaria de IANA (p. ej., "America/Toronto") que se usa para dar formato a las marcas de tiempo de las marcas de agua (se admite a partir de Chrome 152), que sigue los nombres de la base de datos de zonas horarias de IANA ( https://www.iana.org/time-zones). Actualmente, esto no se admite en iOS.</translation>
 <translation id="2124881675920287921">Esta política dejó de estar disponible en la versión M82 y se quitó en la versión M85. En su lugar, usa <ph name="SAFE_BROWSING_EXTENDED_REPORTING_ENABLED_POLICY_NAME" />. Si inhabilitas <ph name="SAFE_BROWSING_EXTENDED_REPORTING_OPT_IN_ALLOWED_POLICY_NAME" />, también se inhabilitará <ph name="SAFE_BROWSING_EXTENDED_REPORTING_ENABLED_POLICY_NAME" />. Si habilitas <ph name="SAFE_BROWSING_EXTENDED_REPORTING_OPT_IN_ALLOWED_POLICY_NAME" /> o no estableces esta configuración, no se establecerá <ph name="SAFE_BROWSING_EXTENDED_REPORTING_ENABLED_POLICY_NAME" />.
 
       Si estableces esta política como falsa, los usuarios no podrán enviar parte de la información del sistema ni contenido de páginas a los servidores de Google. Si se establece esta configuración como verdadera o no se establece, los usuarios podrán enviar parte de la información del sistema y el contenido de páginas a la Navegación segura, a fin de detectar apps y sitios peligrosos.
@@ -2276,13 +2305,6 @@ se quitará la implementación anterior.
 NOTA: Solo los procesos del renderizado recién iniciados reflejarán los cambios de esta
 política mientras se esté ejecutando el navegador.</translation>
 <translation id="2354439478396602136">Mostrar recomendaciones de apps en el selector de <ph name="PRODUCT_OS_NAME" /></translation>
-<translation id="2355126045573728327">Si estableces la política, se especificará una lista de nombres de paquetes de aplicaciones de <ph name="ANDROID_NAME" /> (p. ej., <ph name="EXAMPLE_PACKAGE_NAME" />) que se iniciarán automáticamente cuando el usuario acceda a <ph name="PRODUCT_OS_NAME" />.
-
-Las aplicaciones también deben configurarse para instalarse de manera automática a través de <ph name="ARC_POLICY_NAME" />. Se inician automáticamente una vez que se completa la instalación.
-
-Actualmente, solo se inicia la primera aplicación de la lista.
-
-Si no estableces esta política o la dejas vacía, no se iniciará automáticamente ninguna aplicación de <ph name="ANDROID_NAME" /> durante el acceso.</translation>
 <translation id="2355876547176311490">Inhabilitar el uso de servidores de retransmisión por parte del host de acceso remoto</translation>
 <translation id="2358176879566587521">Se quita esta política. No es compatible con esta versión de <ph name="PRODUCT_NAME" />. Obtén más información en https://support.google.com/chrome/a/answer/7643500</translation>
 <translation id="235987002603620567">NewBaseUrlInheritanceBehavior es una función de <ph name="PRODUCT_NAME" /> que hace que los marcos <ph name="ABOUT_BLANK_PAGE" /> y <ph name="ABOUT_SRCDOC_PAGE" /> hereden sistemáticamente sus valores de url base a través de instantáneas de la url base de su iniciador. Para obtener más información, consulta https://chromestatus.com/feature/5161101671530496.
@@ -2445,6 +2467,13 @@ Esta política es una medida temporal para controlar la función y se quitará e
 <translation id="2467181864598429837">Comportamiento predeterminado del navegador</translation>
 <translation id="2467896267442150508">El intervalo de tiempo que se extiende como máximo una semana. Si la hora de inicio es más tarde que la hora de finalización, el intervalo continuará al día siguiente.</translation>
 <translation id="2476249479201711962">Habilitar el acceso al menú contextual del proveedor de búsqueda predeterminado</translation>
+<translation id="247659494993692492">Si estableces la política, se especificarán los servidores que deben permitirse para la autenticación integrada, la cual solo se activa cuando <ph name="PRODUCT_NAME" /> recibe un desafío de autenticación de un proxy o de un servidor que figura en esta lista de permitidos.
+
+      Si no estableces la política, <ph name="PRODUCT_NAME" /> intentará detectar si un servidor se encuentra en la intranet. Solo en ese caso responderá a las solicitudes de IWA. Si se detecta que un servidor está en Internet, <ph name="PRODUCT_NAME" /> ignorará sus solicitudes de IWA.
+
+      Nota: Los nombres de los servidores se separan con comas. Se permite el uso de caracteres comodín (<ph name="WILDCARD_VALUE" />).
+
+      En <ph name="LINUX_OS_NAME" />, <ph name="MAC_OS_NAME" /> y <ph name="PRODUCT_OS_NAME" />, la biblioteca GSSAPI/Kerberos del sistema puede canonicalizar un nombre de host del servidor en un host de entidad de servicio diferente (por ejemplo, mediante búsquedas de CNAME de DNS o PTR de DNS inverso). En ese caso, la autenticación Negotiate fallará, a menos que esta política también permita ese host.</translation>
 <translation id="2478756867046106663">Permite que los sitios que brindan experiencias abusivas abran ventanas o pestañas nuevas</translation>
 <translation id="2479760962196319822">Esta política controla si los usuarios de <ph name="PRODUCT_OS_NAME" /> pueden almacenar datos de forma local o no.
       Si estableces esta política como falsa, se bloqueará el almacenamiento local en <ph name="PRODUCT_OS_NAME" />. Los usuarios no podrán almacenar datos de forma local ni acceder a ningún directorio local.
@@ -2591,6 +2620,19 @@ función de codificación de contenido de <ph name="ZSTANDARD_SHORTNAME" />.</tr
 <translation id="2521581787935130926">Muestra el acceso directo a las aplicaciones en la barra de favoritos.</translation>
 <translation id="2522304491589804974">Configura la lista de elementos permitidos para la instalación de extensiones</translation>
 <translation id="2523511232831599126">Habilitar los atajos de accesibilidad en la pantalla de acceso</translation>
+<translation id="2524400223625951315">Especifica el comportamiento de las extensiones instaladas de manera automática en el modo Aislado.
+
+Esto se aplica a las extensiones configuradas a través de <ph name="EXTENSION_INSTALL_FORCELIST_POLICY_NAME" /> o con el campo <ph name="INSTALLATION_MODE_FIELD" /> establecido en <ph name="FORCE_INSTALLED_VALUE" /> en la política <ph name="EXTENSION_SETTINGS_POLICY_NAME" />. <ph name="ISOLATED_MODE_USER_INSTALLED_EXTENSIONS_SETTINGS_POLICY_NAME" /> controla las extensiones configuradas con <ph name="INSTALLATION_MODE_FIELD" /> establecido en <ph name="NORMAL_INSTALLED_VALUE" />.
+
+Si estableces la política en el valor 0 (siempre habilitada) o no la estableces, las extensiones instaladas de manera automática siempre se habilitarán en el modo Aislado y el usuario no podrá inhabilitarlas.
+
+Si se establece en 1 (habilitado de forma predeterminada), las extensiones instaladas de manera automática se habilitan de forma predeterminada en el modo Aislado y el usuario podrá inhabilitarlas. La elección del usuario tiene prioridad mientras la política permanezca establecida en 1. Fuera del modo Aislado, el usuario no puede inhabilitar las extensiones instaladas de manera automática.
+
+Las extensiones que establecen <ph name="INCOGNITO_MANIFEST_KEY" /> como <ph name="INCOGNITO_NOT_ALLOWED_VALUE" /> en su manifiesto no se pueden ejecutar en el modo Aislado, independientemente de esta política.
+
+Esta política solo tiene efecto cuando se habilita <ph name="ISOLATED_MODE_SETTINGS_POLICY_NAME" />.
+
+Esta política requiere una licencia de <ph name="CHROME_ENTERPRISE_PREMIUM_NAME" /> para que surta efecto.</translation>
 <translation id="252742292004421898">Permitir la API de Direct Sockets en estos sitios</translation>
 <translation id="2528762900096510743">Habilitar el servicio de cierre de sesión automático</translation>
 <translation id="2529880111512635313">Configurar la lista de extensiones y apps que se instalarán obligatoriamente</translation>
@@ -2735,6 +2777,23 @@ NOTA: Esta política tenía un valor predeterminado "verdadero" documentado de f
        Para obtener información detallada sobre los patrones de <ph name="URL_LABEL" /> válidos, consulta https://chromeenterprise.google/policies/url-patterns. Se permite el uso de caracteres comodín (<ph name="WILDCARD_VALUE" />).
 
        Ten en cuenta que esta política estaba habilitada en Android por error, pero esta funcionalidad nunca fue totalmente compatible en ese SO.</translation>
+<translation id="2585054570696570117">Si estableces esta política, se controlará la configuración de la administración de extensiones para <ph name="PRODUCT_NAME" />, incluido cualquier parámetro de configuración controlado por políticas existentes relacionadas con extensiones.
+
+Esta política asigna un ID de extensión o una URL de actualización solo a su configuración específica. Se puede establecer una configuración predeterminada para el ID especial <ph name="DEFAULT_SCOPE" />, que se aplicará a todas las extensiones que no tengan una configuración personalizada en esta política.
+
+Esta política puede anular la configuración por extensión de las políticas heredadas.
+
+Ten en cuenta que cualquier configuración de extensión por ID de <ph name="EXTENSION_INSTALL_FORCELIST_POLICY_NAME" />, <ph name="EXTENSION_INSTALL_ALLOWLIST_POLICY_NAME" />, <ph name="EXTENSION_INSTALL_BLOCKLIST_POLICY_NAME" /> o <ph name="EXTENSION_SETTINGS_POLICY_NAME" /> solo heredará "installation_mode" y "update_url" de la configuración predeterminada de <ph name="DEFAULT_SCOPE" />. No heredará ninguna otra propiedad. Con una URL de actualización, la configuración se aplica a todas las extensiones con la URL de actualización exacta establecida en el manifiesto de la extensión (http://support.google.com/chrome/a?p=Configure_ExtensionSettings_policy). Si estableces la función experimental "override_update_url" como verdadera, se instalará la extensión y se actualizará a través de la URL "update" especificada en la política <ph name="EXTENSION_INSTALL_FORCELIST_POLICY_NAME" /> o en el campo "update_url" de esta política. Se ignorará la función experimental "override_update_url" si "update_url" es una URL de Chrome Web Store.
+
+En las versiones 155 a 158 de <ph name="PRODUCT_NAME" />, si se aplica "runtime_blocked_hosts" a una extensión con el permiso "debugger", se puede inhabilitar por completo "chrome.debugger.attach()" en todos los destinos, por ejemplo, cuando la política <ph name="CHROME_VARIATIONS_POLICY_NAME" /> inhabilita todas las variantes.
+
+A partir de la versión 160 de <ph name="PRODUCT_NAME" />, "blocked_permissions" y "allowed_permissions" también aceptan estos permisos internos, que las extensiones obtienen de las claves de manifiesto: "searchProvider", "homepage" y "startupPages" (solo de "chrome_settings_overrides", <ph name="MS_WIN_NAME" /> y <ph name="MAC_OS_NAME" />), y "newTabPageOverride" (de "chrome_url_overrides").
+
+En instancias de <ph name="MS_WIN_NAME" />, las apps y extensiones que no provengan de Chrome Web Store podrán instalarse de manera automática solo si la instancia está vinculada a un dominio de <ph name="MS_AD_NAME" />, vinculada a <ph name="MS_AAD_NAME" /> o inscrita en <ph name="CHROME_ENTERPRISE_CORE_NAME" />.
+
+En instancias de <ph name="MAC_OS_NAME" />, las apps y extensiones que no provengan de Chrome Web Store podrán instalarse de manera automática solo si la instancia está administrada con MDM, vinculada a un dominio a través de MCX o inscrita en <ph name="CHROME_ENTERPRISE_CORE_NAME" />.
+
+Nota: Esta política solo se aplica a las plataformas que admiten extensiones.</translation>
 <translation id="2585535930727399201">Las extensiones empresariales pueden agregar registros a un archivo de registro del sistema con la API de chrome.systemLog.
 
 Si habilitas la política, los registros se conservarán en el archivo de registro del sistema durante un período limitado.
@@ -2878,6 +2937,7 @@ Si no estableces la política, la recopilación de registros de diagnóstico se 
 <translation id="2672012807430078509">Controlar el uso de NTLM como protocolo de autenticación para las activaciones de archivos compartidos SMB</translation>
 <translation id="2673363037046384711">El usuario final puede habilitar o inhabilitar el modo de alta eficiencia</translation>
 <translation id="2673968385134502798">Juegos</translation>
+<translation id="2675678512339436287">Identificador de zona horaria de IANA (p. ej., "America/Toronto") que se usa para dar formato a las marcas de tiempo de las marcas de agua (se admite a partir de Chrome 152, pero aún no se admite en iOS). La configuración predeterminada es "user_device".</translation>
 <translation id="2678503605767349615">Certificados de cliente obligatorios en todo el dispositivo</translation>
 <translation id="268025561734472010">Esta política controla la integración de Google Developer Program con <ph name="CHROME_DEVTOOLS_NAME" />. El perfil del usuario en Google Developer Program se muestra en <ph name="CHROME_DEVTOOLS_NAME" />, y los usuarios reciben insignias por realizar acciones específicas en <ph name="CHROME_DEVTOOLS_NAME" />.
 
@@ -3113,7 +3173,6 @@ Esta política solo se puede establecer como política del usuario basada en la 
 <translation id="2853757230661166968">Permite que las apps capturen y anulen las combinaciones de teclas predeterminadas del sistema.</translation>
 <translation id="285480231336205327">Habilitar el modo de contraste alto</translation>
 <translation id="285627849510728211">Establecer la configuración para el modo avanzado de carga de la batería durante el día</translation>
-<translation id="2856348870384508185">Inhabilitar las sugerencias de Chrome</translation>
 <translation id="2856932965866813330">Habilitar el uso compartido de credenciales de usuario con otros usuarios</translation>
 <translation id="28600673996840076">Permitir la personalización de la imagen de avatar del usuario desde la foto de perfil de Google o las imágenes locales</translation>
 <translation id="2864207379891420023">Configurar la lista de entidades permitidas para la instalación de extensiones</translation>
@@ -3649,6 +3708,9 @@ Si la inhabilitas o no la estableces, nunca se mostrará el menú de accesibilid
 
       Si no estableces esta política, los usuarios administrados no podrán sincronizar los ajustes de forma predeterminada.</translation>
 <translation id="3136550518935590587">Otorgar permiso automáticamente a estos sitios para que se conecten a dispositivos HID con los IDs de producto y proveedor correspondientes en la pantalla de acceso.</translation>
+<translation id="3137578631182402304">Si activas <ph name="DEFAULT_SEARCH_PROVIDER_ENABLED_POLICY_NAME" />, al establecer <ph name="DEFAULT_SEARCH_PROVIDER_KEYWORD_POLICY_NAME" /> se especificará la palabra clave o el atajo que se utilizará en la barra de direcciones para activar la búsqueda de este proveedor.
+
+      Si no estableces <ph name="DEFAULT_SEARCH_PROVIDER_KEYWORD_POLICY_NAME" />, se usará el nombre de host especificado por la URL de búsqueda como palabra clave.</translation>
 <translation id="3138514192363246220">Inhabilitar la recuperación de metadatos de la carga de páginas y de modelos de aprendizaje automático que mejoran la experiencia de navegación</translation>
 <translation id="3142410959002029864">Si estableces la política, se anulará el modo predeterminado de impresión doble. Si el modo no está disponible, se ignorará esta política.</translation>
 <translation id="3143203373436771188">Cuando navegues a documentos de Office administrados por <ph name="BASIC_EDITOR_NAME" />, abrirlos en <ph name="BASIC_EDITOR_NAME" /></translation>
@@ -3830,6 +3892,13 @@ Esta política es específica para <ph name="PRODUCT_NAME" /> y no afecta a <ph 
 
       Los sitios web configurados se abrirán automáticamente en otro navegador que no sea <ph name="PRODUCT_NAME" />.</translation>
 <translation id="3252724033247471310">Permitir que estos orígenes capturen pestañas del mismo origen</translation>
+<translation id="3253165262360868986">Permite establecer una lista de patrones de URL que especifique en qué sitios las integraciones de la app de Gemini no pueden actuar directamente en las páginas web.
+
+Las URLs que no coinciden con la lista de entidades permitidas ni con la lista de entidades bloqueadas utilizan <ph name="GEMINI_ACT_ON_WEB_SETTINGS_POLICY_NAME" />.
+
+Si una URL coincide con la lista de entidades permitidas y la lista de entidades bloqueadas, el filtro más específico determinará si se permite o se bloquea. Si coinciden filtros igualmente específicos de ambas listas, la lista de entidades permitidas tendrá prioridad.
+
+Para obtener información detallada sobre los patrones de URL válidos, consulta https://support.google.com/chrome/a?p=url_blocklist_filter_format.</translation>
 <translation id="325374928725737694">Si inhabilitas la política, la app web de kiosco no funcionará sin conexión. Se mostrará un mensaje de red al inicio de una sesión de kiosco solo si el dispositivo está sin conexión. De esta forma, se garantiza que el dispositivo esté en línea antes de que se inicie la app correctamente.
 
 Es posible que no se muestre este mensaje de red si se configuró una app para que se inicie automáticamente y <ph name="PROMPT_POLICY_NAME" /> (<ph name="PROMPT_POLICY_URL" />) está inhabilitada.
@@ -3993,6 +4062,7 @@ Si la estableces como falsa o no la estableces, el teclado generará comandos de
 <translation id="3360531283145674884">Permitir que los usuarios utilicen PluginVm</translation>
 <translation id="3362584244602846824">Usar la transición rápida si el punto de acceso inalámbrico lo admite</translation>
 <translation id="3363360928811201045">Agregar restricciones en cuentas administradas</translation>
+<translation id="3364342108825317805">Permitir que el usuario elija</translation>
 <translation id="3364400740222114778">Recuperación de la cuenta</translation>
 <translation id="3366156659815091184">Imprimir desde la plataforma a partir del proceso del servicio</translation>
 <translation id="3367361756115023251">Permite que el usuario acceda con permisos de administrador a los contenedores de Crostini.
@@ -4096,6 +4166,7 @@ Se quitó en Chrome 145 y, en su lugar, se recomienda usar el método requestSto
 
       Si no estableces esta política para un sitio, se aplicará la política de <ph name="DEFAULT_LOCAL_FONTS_SETTING_POLICY_NAME" /> al sitio, si se establece. De lo contrario, el permiso seguirá la configuración predeterminada del navegador y permitirá a los usuarios elegir este permiso para cada sitio.</translation>
 <translation id="3435796032110614169">Permite borrar el historial de trabajos de impresión</translation>
+<translation id="3435849940943480491">Las extensiones instaladas de manera automática siempre están habilitadas en el modo Aislado y no se pueden inhabilitar</translation>
 <translation id="3436217793443508863">El período sin intervención del usuario después del cual se bloquea la pantalla cuando el dispositivo esté funcionando con batería (en milisegundos)</translation>
 <translation id="3437391374720747482">Preferir los métodos de intercambio de claves que satisfagan los requisitos de CNSA 2.0</translation>
 <translation id="3437924696598384725">Permitir que el usuario administre conexiones VPN</translation>
@@ -4312,9 +4383,6 @@ Recuerda que no debes mantener habilitada esta política todo el tiempo, especia
 <translation id="3579976772194405786">Bruschetta</translation>
 <translation id="3580414086211696382">Controla el uso de la API de File System para lectura</translation>
 <translation id="3584194414857209694">Habilita las políticas experimentales</translation>
-<translation id="3584722841530002134">Si estableces la política, se asignarán los servidores a los que <ph name="PRODUCT_NAME" /> puede delegar. Los nombres de los servidores se separan con comas. Se permite el uso de caracteres comodín (<ph name="WILDCARD_VALUE" />).
-
-      Si no estableces la política, <ph name="PRODUCT_NAME" /> no delegará credenciales de usuario, incluso si se detecta un servidor como intranet.</translation>
 <translation id="3585177699591644295">Habilita la función de accesibilidad "Seleccionar para pronunciar"
 
           Si esta política se configura como verdadera, la función estará siempre habilitada.
@@ -4450,14 +4518,6 @@ incluir ambos en los certificados RSA para HTTPS.</translation>
 <translation id="366494444808132420">Permitir las integraciones en Gemini.</translation>
 <translation id="3665437376055221832">Solo notificar al usuario cuando ningún certificado coincide con la selección automática</translation>
 <translation id="3671773704245936868">Inhabilitar el enfoque del teclado destacado</translation>
-<translation id="367258298235646178">Les permite a los administradores personalizar el aspecto de las marcas de agua aplicadas por las reglas de Prevención de pérdida de datos (DLP). Esto incluye establecer la opacidad de su relleno o contorno, definir el tamaño de la fuente y establecer la zona horaria de la marca de tiempo.
-Si no estableces esta política o algunos valores, Chrome usará el comportamiento predeterminado para las marcas de agua.
-Los valores predeterminados en la computadora son los siguientes: opacidad de relleno en 4, opacidad del contorno en 6 y tamaño de fuente en 24. En iOS, los valores predeterminados son los siguientes: opacidad de relleno en 10, opacidad del contorno en 15 y tamaño de fuente en 16. En todas las plataformas, la zona horaria de la marca de tiempo se establece de forma predeterminada en "user_device" (zona horaria local del dispositivo del usuario).
-
-La "Opacidad del relleno" es un porcentaje que va de 0 (completamente transparente) a 100 (completamente opaco).
-La "Opacidad del contorno" es un porcentaje que va del 0 (completamente transparente) al 100 (completamente opaco).
-El valor del "Tamaño de fuente" se especifica en puntos.
-La opción "Zona horaria de la marca de tiempo" especifica el identificador de zona horaria de IANA (p. ej., "America/Toronto") que se usa para dar formato a las marcas de tiempo de la marca de agua (se admite a partir de Chrome 152+), que sigue los nombres de la base de datos de zonas horarias de IANA (https://www.iana.org/time-zones).</translation>
 <translation id="3674010627788940405">No admitir encabezados de solicitudes sin comodín CORS</translation>
 <translation id="3675248815331229366">Si estableces la política, podrás especificar una lista de patrones de URL que indiquen los sitios que no pueden acceder a la ubicación geográfica del usuario y que tampoco pueden solicitarle permiso para hacerlo.
 
@@ -4601,11 +4661,6 @@ Esta política dejará de estar disponible a partir de la versión 144 de <ph na
 <translation id="3758249152301468420">Inhabilitar herramientas para desarrolladores</translation>
 <translation id="3758910737665387561">Permitir que los dispositivos utilicen PluginVm</translation>
 <translation id="3759342194253299115">Permitir que los usuarios activen o desactiven el parámetro de configuración de Fingerprinting Protection de <ph name="PRIVACY_SANDBOX_NAME" /> en el modo Incógnito en sus dispositivos.</translation>
-<translation id="3759650373178711405">A menos que establezcas la política <ph name="RESTORE_ON_STARTUP_POLICY_NAME" /> para restablecer las URL de sesiones anteriores de forma definitiva, la configuración de <ph name="COOKIES_SESSION_ONLY_FOR_URLS_POLICY_NAME" /> te permitirá crear una lista de patrones de URL donde se especifiquen los sitios que pueden y no pueden configurar cookies para una sesión determinada.
-
-      Si no estableces la política, se aplicará <ph name="DEFAULT_COOKIES_SETTINGS_POLICY_NAME" /> para todos los sitios, en caso de haberse establecido. De lo contrario se aplicará la configuración personal del usuario. En el caso de URL que no estén contempladas en los patrones especificados, también se utilizará la configuración predeterminada.
-
-      Si bien no prevalece ninguna política específica, consulta <ph name="COOKIES_BLOCKED_FOR_URLS_POLICY_NAME" /> y <ph name="COOKIES_ALLOWED_FOR_URLS_POLICY_NAME" />. Los patrones de URL entre estas 3 políticas no deben entrar en conflicto.</translation>
 <translation id="3760148113224469113">Solicitar siempre que los usuarios confirmen los mensajes de protocolo externo</translation>
 <translation id="3760231600118073732">Bloquea la sesión actual</translation>
 <translation id="3761222804122755011">WebRTC solo utilizará la interfaz mediante una conexión pública, pero puede conectarse mediante direcciones IP privadas.</translation>
@@ -4734,6 +4789,8 @@ En <ph name="MS_WIN_NAME" />, esta política solo está disponible en instancias
 
 En <ph name="MAC_OS_NAME" />, esta política solo está disponible en instancias administradas con MDM, vinculadas a un dominio a través de MCX o inscritas en <ph name="CHROME_ENTERPRISE_CORE_NAME" />.</translation>
 <translation id="3845318141474759319">Permitir Generative AI Wallpaper sin mejorar los modelos de IA</translation>
+<translation id="3847544623017056918">Predecir las acciones de la red en cualquier red que no sea celular.
+          (Se dio de baja en la versión 50 y se quitó en la versión 52 en plataformas que no son <ph name="IOS_NAME" />. En <ph name="IOS_NAME" />, el valor de configuración 1 restringe la precarga de páginas web a las conexiones Wi-Fi; en otras plataformas, después de la versión 52, se trata como 0; es decir, se predicen las acciones de red en cualquier conexión de red).</translation>
 <translation id="3848302969721895938">Inhabilitar ServiceWorkerAutoPreload</translation>
 <translation id="3849923496599301707">Forzar permisos de apps de Chrome en el modo Kiosco</translation>
 <translation id="3851443303439635700">Controlar el umbral de anidación antes de que la función de JavaScript setTimeout() comience a restringirse</translation>
@@ -4763,15 +4820,6 @@ Ten en cuenta que esta política no tiene efecto si la política <ph name="ENTER
       Cada entrada de la lista contiene un diccionario que debe incluir el ID de extensión en el campo "extension-id" y su URL de actualización en el campo "update-url".</translation>
 <translation id="3869180930654347954">Inhabilitar First-Party Sets para todos los usuarios afectados</translation>
 <translation id="3869566220234507038">Cargar siempre el navegador <ph name="LACROS_ROOTFS_NAME" /> <ph name="LACROS_NAME" /></translation>
-<translation id="3869959969423392506">La política controla si las apps web aisladas (IWA) podrán agregar apps secundarias de forma predeterminada.
-
-Si estableces la política en 1, los orígenes de IWA podrán agregar apps secundarias y omitir los requisitos de gestos del usuario o confirmación del usuario.
-
-Si estableces la política en 2, se impedirá que los orígenes de IWA agreguen apps secundarias.
-
-Si estableces la política en 3 o no la estableces, los orígenes de apps web aisladas podrán agregar apps secundarias con la confirmación del usuario.
-
-Esta política puede anularse para orígenes específicos de apps web aisladas a través de las políticas <ph name="SUB_APPS__WITHOUT_PROMPTS_ALLOWED_FOR_ORIGINS_POLICY_NAME" /> y <ph name="SUB_APPS_WITHOUT_PROMPTS_BLOCKED_FOR_POLICY_NAME" />.</translation>
 <translation id="3870035799352372700">Bloquear el acceso de Asistente de Google al contexto en pantalla durante las interacciones</translation>
 <translation id="3870059789954671543">Habilita la función de accesibilidad para destacar el cursor del teclado en la pantalla de acceso.
 
@@ -4839,7 +4887,6 @@ La política puede combinarse con <ph name="POLICY_CLOUD_POLICY_OVERRIDES_PLATFO
 <translation id="390296766888987595">Mostrar el teclado en pantalla solo si el usuario o la aplicación lo solicita</translation>
 <translation id="3903313632842363082">Inhabilitar los informes de los usuarios del dispositivo</translation>
 <translation id="3904304709151553598">Inhabilitar los informes de los ventiladores del dispositivo</translation>
-<translation id="3905883021371603181">Habilitar la cancelación del eco de audio del sistema</translation>
 <translation id="3907683835264956726">Permite el acceso de usuarios en línea cuando están en una pantalla de bloqueo. Si estableces la política como verdadera, la reautenticación en línea en la pantalla de bloqueo se activará, por ejemplo, mediante la política <ph name="POLICY" />.
       Después de que se cumpla la condición, la reautenticación se aplicará de manera forzosa y de inmediato cuando un usuario esté en la pantalla de acceso o la próxima vez que bloquee la pantalla.
       Si estableces la política como falsa o no la estableces, los usuarios siempre podrán desbloquear la pantalla con sus credenciales locales.</translation>
@@ -4869,6 +4916,11 @@ La política puede combinarse con <ph name="POLICY_CLOUD_POLICY_OVERRIDES_PLATFO
 
       Nota: Esta política debe utilizarse con <ph name="REMOTE_ACCESS_HOST_TOKEN_VALIDATION_URL_POLICY_NAME" />.</translation>
 <translation id="3918339829588313389">Permitir que los usuarios establezcan un PIN poco seguro</translation>
+<translation id="3920151704940430728">Si habilitas la política, se omitirá la búsqueda de CNAME. El nombre del servidor se usará tal como se ingresó al generar el SPN de Kerberos.
+
+Si inhabilitas la política o no la estableces, la búsqueda de CNAME determinará el nombre canónico del servidor al generar el SPN de Kerberos.
+
+Nota: En <ph name="LINUX_OS_NAME" />, <ph name="MAC_OS_NAME" /> y <ph name="PRODUCT_OS_NAME" />, si habilitas esta política, se omitirá la búsqueda de CNAME de <ph name="PRODUCT_NAME" />, pero es posible que la biblioteca GSSAPI/Kerberos del sistema siga canonicalizando el host de la entidad de servicio (por ejemplo, mediante la configuración de DNS de <ph name="KRB5_CONFIG" />). En ese caso, la autenticación Negotiate fallará, a menos que <ph name="AUTH_SERVER_ALLOWLIST_POLICY_NAME" /> permita ese host, y se impedirá la delegación, excepto si <ph name="AUTH_NEGOTIATE_DELEGATE_ALLOWLIST_POLICY_NAME" /> también la permite.</translation>
 <translation id="392227823425989489">Todas las combinaciones de teclas del sistema siempre se activarán según lo esperado.</translation>
 <translation id="3924506460382372403">Inhabilitar los informes del estado de los gráficos del dispositivo</translation>
 <translation id="3925377537407648234">Establecer la resolución de pantalla y el factor de escalas</translation>
@@ -4941,7 +4993,6 @@ Nota: Si el parámetro de configuración no genera métodos de autenticación mu
 <translation id="3989635538409502728">Salir</translation>
 <translation id="3989829840000169163">Bloquear los puntos de extensiones heredados del navegador</translation>
 <translation id="3990391739475801018">Inhabilitar el modo de Ahorro de batería</translation>
-<translation id="3990834929384096140">No aplicar de manera forzosa la cancelación del eco de audio del sistema</translation>
 <translation id="3994043824457743421">Mostrar la notificación del espacio del medio en la página Nueva pestaña</translation>
 <translation id="399433537808390819">Hacer que el Modo de escritorio unificado no esté disponible para el usuario</translation>
 <translation id="3995880046827722248">Inhabilitar Manifest v2</translation>
@@ -5097,9 +5148,6 @@ Para obtener información detallada sobre los patrones válidos de <ph name="URL
 
       Esta política dejó de estar disponible; usa <ph name="DEVICE_PRINTERS_ALLOWLIST_POLICY_NAME" /> en su lugar.</translation>
 <translation id="4088589230932595924">Modo incógnito forzado</translation>
-<translation id="4089849819635523136">Si activas <ph name="DEFAULT_SEARCH_PROVIDER_ENABLED_POLICY_NAME" />, establecer <ph name="DEFAULT_SEARCH_PROVIDER_KEYWORD_POLICY_NAME" /> especificará la palabra clave o el atajo que se utilizará en la barra de direcciones para activar la búsqueda de este proveedor.
-
-      Si no estableces <ph name="DEFAULT_SEARCH_PROVIDER_KEYWORD_POLICY_NAME" />, no se activará el proveedor de búsqueda con ninguna palabra clave.</translation>
 <translation id="4090088362777472639">El hash SHA-256 del playbook de Ansible.</translation>
 <translation id="4091040199847925434">Inhabilitar los informes de información del sistema y el contenido de la página que se usan para ayudar a mejorar la Navegación segura</translation>
 <translation id="4093058072421210667">No permitir la función Inline Image.</translation>
@@ -5374,6 +5422,7 @@ Para obtener más información, consulta https://chromium.googlesource.com/chrom
 
 Esta política se usó para inhabilitar la actualización automática de contenido mixto en iOS. La política dejó de estar disponible y ya no es compatible.</translation>
 <translation id="4252522848899331223">Permitir que el usuario omita la advertencia de Navegación segura</translation>
+<translation id="4256907317578690291">Controla el comportamiento de las extensiones instaladas por el usuario en el modo Aislado</translation>
 <translation id="4261641564041253502">Selecciona automáticamente los certificados de cliente que coincidan con los filtros para los informes de indicadores de seguridad de <ph name="PRODUCT_NAME" />.</translation>
 <translation id="4261820385751181068">Configuración regional de la pantalla de acceso del dispositivo</translation>
 <translation id="4263788921751326798">Inhabilitar los informes de fallos del dispositivo</translation>
@@ -5777,13 +5826,6 @@ Usa un valor mayor al valor predeterminado (128) bajo tu responsabilidad.
 
 Ten en cuenta que los límites aplicados se ven afectados por <ph name="ALLOW_SOCKET_POOL_SIZE_RANDOMIZATION_FOR_PROXIES_POLICY_NAME" />.</translation>
 <translation id="4528981768990874684">Inhabilitar la función <ph name="IP_PROTECTION_NAME" />.</translation>
-<translation id="4529292353296224032">Si habilitas la política, no se permitirá realizar capturas de pantalla con combinaciones de teclas
-ni APIs de extensiones. Si inhabilitas la política o no la estableces, se permitirán las capturas de pantalla.
-
-En las versiones 155 a 158 de <ph name="PRODUCT_NAME" />, habilitar esta política también puede impedir que las extensiones adjunten el depurador a través de "chrome.debugger.attach()", por ejemplo, cuando la política <ph name="CHROME_VARIATIONS_POLICY_NAME" /> inhabilita todas las variantes.
-
-Ten en cuenta que en <ph name="MS_WIN_NAME" />, <ph name="MAC_OS_NAME" /> y <ph name="LINUX_OS_NAME" />,
-esto no impide que se tomen capturas de pantalla con aplicaciones del sistema operativo o de terceros.</translation>
 <translation id="453031441196755904">Esta política es obsoleta.</translation>
 <translation id="4531088355818260318">Esta política permite definir una lista de reglas para inyectar encabezados HTTP personalizados en las solicitudes web que coincidan con patrones de URL específicos. Los encabezados establecidos por esta política tienen prioridad sobre los que estaban presentes inicialmente en la solicitud, así como sobre las modificaciones que intenten realizar los usuarios o las extensiones.
 
@@ -5926,15 +5968,6 @@ En el caso de los dispositivos no administrados, esta política no se aplica, y 
       Si no estableces la política, <ph name="PRODUCT_NAME" /> usará el tamaño predeterminado. Los usuarios podrán cambiar la configuración mediante la función experimental --disk-cache-size.
 
       Nota: El valor especificado en esta política se utiliza como pauta para varios subsistemas del navegador almacenados en caché. Por lo tanto, el uso total del disco destinado al almacenamiento en caché será mayor, pero en la misma proporción que el valor especificado.</translation>
-<translation id="4582488040806837065">Esta política configura el certificado de cliente administrado que se aprovisiona cuando se habilita <ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_USER_POLICY_NAME" />.
-
-El campo <ph name="COMMON_NAME_SOURCE_FIELD" /> especifica la fuente del nombre común (CN) del asunto del certificado:
-
-- Si no se establece o se establece en <ph name="PROFILE_ID_VALUE" />, el nombre común del asunto del certificado se especifica como el ID del perfil del navegador.
-
-- Si se establece en <ph name="COMPUTER_NAME_VALUE" />, el nombre común del asunto del certificado se especifica como el nombre de host de la máquina. Nota: Si estableces esta propiedad en <ph name="COMPUTER_NAME_VALUE" />, se usará una propiedad a nivel del dispositivo en un certificado con alcance de perfil, lo que tiene implicaciones de privacidad en dispositivos no administrados o compartidos, ya que el nombre de host de la máquina se incluirá en el certificado.
-
-Esta política no tiene efecto si <ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_USER_POLICY_NAME" /> está inhabilitada o no se estableció.</translation>
 <translation id="4591366717022345234">Proporcionarles a los usuarios una versión Quick Fix</translation>
 <translation id="4593391169954484940">El hash SHA-256 del archivo.</translation>
 <translation id="4594027034164195984">Permitir que las imágenes de terceros muestren una solicitud de autenticación</translation>
@@ -5955,21 +5988,6 @@ Esta política no tiene efecto si <ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE
       Si la estableces como falsa, el usuario no podrá realizar capturas de paquetes de red en el dispositivo.</translation>
 <translation id="4599810650416623373">Bloquear las optimizaciones de JavaScript en estos sitios</translation>
 <translation id="4600786265870346112">Habilita el cursor grande.</translation>
-<translation id="460264931744856609">Si estableces esta política, se controlará la configuración de la administración de extensiones para <ph name="PRODUCT_NAME" />, incluido cualquier parámetro de configuración controlado por políticas existentes relacionadas con extensiones.
-
-Esta política asigna un ID de extensión o una URL de actualización solo a su configuración específica. Se puede establecer una configuración predeterminada para el ID especial <ph name="DEFAULT_SCOPE" />, que se aplicará a todas las extensiones que no tengan una configuración personalizada en esta política.
-
-Esta política puede anular la configuración por extensión de las políticas heredadas.
-
-Ten en cuenta que cualquier configuración de extensión por ID de <ph name="EXTENSION_INSTALL_FORCELIST_POLICY_NAME" />, <ph name="EXTENSION_INSTALL_ALLOWLIST_POLICY_NAME" />, <ph name="EXTENSION_INSTALL_BLOCKLIST_POLICY_NAME" /> o <ph name="EXTENSION_SETTINGS_POLICY_NAME" /> solo heredará "installation_mode" y "update_url" de la configuración predeterminada de <ph name="DEFAULT_SCOPE" />. No heredará ninguna otra propiedad. Con una URL de actualización, la configuración se aplica a todas las extensiones con la URL de actualización exacta establecida en el manifiesto de la extensión (http://support.google.com/chrome/a?p=Configure_ExtensionSettings_policy). Si estableces la función experimental "override_update_url" como verdadera, se instalará la extensión y se actualizará a través de la URL "update" especificada en la política <ph name="EXTENSION_INSTALL_FORCELIST_POLICY_NAME" /> o en el campo "update_url" de esta política. Se ignorará la función experimental "override_update_url" si "update_url" es una URL de Chrome Web Store.
-
-En las versiones 155 a 158 de <ph name="PRODUCT_NAME" />, si se aplica "runtime_blocked_hosts" a una extensión con el permiso "debugger", se puede inhabilitar por completo "chrome.debugger.attach()" en todos los destinos, por ejemplo, cuando la política <ph name="CHROME_VARIATIONS_POLICY_NAME" /> inhabilita todas las variantes.
-
-En instancias de <ph name="MS_WIN_NAME" />, las apps y extensiones que no provengan de Chrome Web Store podrán instalarse de manera automática solo si la instancia está vinculada a un dominio de <ph name="MS_AD_NAME" />, vinculada a <ph name="MS_AAD_NAME" /> o inscrita en <ph name="CHROME_ENTERPRISE_CORE_NAME" />.
-
-En instancias de <ph name="MAC_OS_NAME" />, las apps y extensiones que no provengan de Chrome Web Store podrán instalarse de manera automática solo si la instancia está administrada con MDM, vinculada a un dominio a través de MCX o inscrita en <ph name="CHROME_ENTERPRISE_CORE_NAME" />.
-
-Nota: Esta política solo se aplica a las plataformas que admiten extensiones.</translation>
 <translation id="4602988345256038309">Permitir las conexiones de asistencia remota a esta máquina</translation>
 <translation id="4605677392792989397">Si estableces la política, se especificará la lista de URLs de acceso empresarial (solo protocolos HTTP y HTTPS). El servicio de protección de contraseñas capturará los hash con sal de las contraseñas de estas URLs y los usará para detectar las contraseñas reutilizadas. Para que <ph name="PRODUCT_NAME" /> capture correctamente los hash con sal de las contraseñas, asegúrate de que tus páginas de acceso cumplan con los lineamientos (https://www.chromium.org/developers/design-documents/create-amazing-password-forms).
 
@@ -6003,21 +6021,7 @@ Comportamiento anterior y heredado: en “beforeunload”, la llamada a “event
 <translation id="46321462262887935">Tratar las teclas de la fila superior como teclas de función, pero permitir que el usuario las modifique</translation>
 <translation id="4635757219046879316">Aplicar, al menos, el modo restringido moderado en <ph name="YOUTUBE_PRODUCT_NAME" /></translation>
 <translation id="4636354638176939375">Inhabilitar la creación de usuarios supervisados</translation>
-<translation id="4637701328641064644">Esta política controla si las URLs de BLOB se particionan durante la recuperación y la navegación.
-Si habilitas esta política o no la estableces, se particionarán las URLs de BLOB.
-Si la inhabilitas, las URLs de BLOB no se particionarán.
-
-Si tienes que utilizar la política, informa un error en
-<ph name="BUG_URL" />
-en el que expliques tu caso de uso. La política está programada para
-ofrecerse a través de la versión 146 de <ph name="PRODUCT_NAME" />,
-después de lo cual se quitará la implementación anterior.
-
-NOTA: Solo los procesos del renderizado recién iniciados reflejarán los cambios de esta
-política mientras se esté ejecutando el navegador.
-
-Para obtener información detallada sobre la partición de almacenamiento de terceros, consulta
-https://developers.google.com/privacy-sandbox/cookies/storage-partitioning.</translation>
+<translation id="4638220930074097125">Seleccionar automáticamente certificados de cliente para las solicitudes de red del sistema</translation>
 <translation id="46383668315040154">Especifica el canal de versiones al que debe asociarse de forma exclusiva este dispositivo.
 
 <ph name="CHROME_OS_RELEASE_CHANNEL_POLICY_NAME" /> solo tiene efecto si estableces <ph name="CHROME_OS_RELEASE_CHANNEL_DELEGATED_POLICY_NAME" /> como falsa.</translation>
@@ -6128,6 +6132,21 @@ Si no se incorporan los datos de navegación existentes al perfil administrado, 
 Si estableces la política como <ph name="BR_UNDER_USER_CONTROL" />, se enviará un mensaje a los usuarios para que acepten o rechacen el uso de los Servicios de ubicación de Google. Si lo aceptan, las apps para Android usarán los servicios para buscar la ubicación del dispositivo y enviarán datos de ubicación anónimos a Google.
 
 Después de la configuración inicial, los usuarios podrán activar o desactivar los Servicios de ubicación de Google.</translation>
+<translation id="4669742017587504409">Especifica el comportamiento de las extensiones instaladas por el usuario en el modo Aislado. Esto se aplica a todas las extensiones que no se instalan de manera automática por política, incluidas las extensiones que se instalan por política, pero que el usuario puede inhabilitar.
+
+Si estableces la política en el valor 0 o no la estableces, las extensiones instaladas por el usuario se habilitarán de forma predeterminada en el modo Aislado y el usuario podrá inhabilitarlas.
+
+Si se establece en 1, las extensiones instaladas por el usuario se inhabilitan de forma predeterminada en el modo Aislado y el usuario podrá habilitarlas.
+
+Si se establece en 2, las extensiones instaladas por el usuario se bloquean en el modo Aislado y el usuario no podrá habilitarlas.
+
+Si estableces el valor en 0 o 1, y un usuario habilitó o inhabilitó explícitamente una extensión en el modo Aislado, la elección del usuario tendrá prioridad sobre la política predeterminada.
+
+Las extensiones que establecen <ph name="INCOGNITO_MANIFEST_KEY" /> en <ph name="INCOGNITO_NOT_ALLOWED_VALUE" /> en su manifiesto no se pueden ejecutar en el modo Aislado, independientemente de esta política.
+
+Esta política solo tiene efecto cuando se habilita <ph name="ISOLATED_MODE_SETTINGS_POLICY_NAME" />.
+
+Esta política requiere una licencia de <ph name="CHROME_ENTERPRISE_PREMIUM_NAME" /> para tener efecto.</translation>
 <translation id="4670865688564083639">Mínimo:</translation>
 <translation id="467236746355332046">Características admitidas</translation>
 <translation id="4672774129073185053">Habilitar la anulación de verificación de accesibilidad de IPv6</translation>
@@ -6200,6 +6219,11 @@ Esta política no tendrá ningún efecto si estableces la política <ph name="DE
 <translation id="4725801978265372736">Solicitar que el nombre del usuario local y el propietario del host de acceso remoto coincidan</translation>
 <translation id="4726228171190098009">No permitir que el dispositivo solicite usar powerwash</translation>
 <translation id="4726895359147376813">Asigna desde IDs persistentes hasta opciones de configuración de VM</translation>
+<translation id="473189306848333308">Esta política dejó de estar disponible y no tiene efecto. Las solicitudes de sugerencias siempre se envían con el método GET, por lo que nunca se aplican los parámetros que especifica esta política. En su lugar, usa <ph name="DEFAULT_SEARCH_PROVIDER_SUGGEST_URL_POLICY_NAME" /> para configurar la URL de sugerencias, incluido el marcador de posición <ph name="SEARCH_TERM_MARKER" />.
+
+Los parámetros POST solo se admiten para la búsqueda con imágenes, a través de <ph name="DEFAULT_SEARCH_PROVIDER_IMAGE_URL_POST_PARMS_POLICY_NAME" />.
+
+Anteriormente, si se activaba <ph name="DEFAULT_SEARCH_PROVIDER_ENABLED_POLICY_NAME" />, la finalidad de establecer <ph name="DEFAULT_SEARCH_PROVIDER_SUGGEST_URL_POST_PARAMS_POLICY_NAME" /> era especificar los parámetros durante la búsqueda de sugerencias con POST, como pares nombre-valor separados por comas.</translation>
 <translation id="4732069502693984686">Habilitar la captura de pantalla automática de varias pantallas</translation>
 <translation id="4733471537137819387">Políticas relacionadas con la autenticación de HTTP integrada</translation>
 <translation id="4737832614429402441">Usar el valor predeterminado para el acuerdo de claves poscuántico en TLS</translation>
@@ -6297,14 +6321,6 @@ Para obtener más información, consulta el artículo del Centro de ayuda: https
       Sin embargo, es posible que los dispositivos que no implementan TLS correctamente no funcionen bien y se desconecten cuando se use TLS 1.3 Early Data. Si esto ocurre, los administradores deben comunicarse con el proveedor para corregirlo.
 
       Esta política es una medida temporal para controlar la función y se quitará después. Es posible que la política se habilite para permitirte buscar errores y que se inhabilite mientras se resuelven.</translation>
-<translation id="4800438168909332958">Habilita la función de cancelación del eco de audio (AEC) del sistema. El AEC del sistema es un cancelador de eco acústico,
-es decir, un módulo de procesamiento de audio que quita la reproducción de audio del sistema (echo) de la señal del micrófono.
-Esta política es temporal y se quitará ni bien se inicie la cancelación del eco de audio del sistema.
-
-  Si estableces esta política como verdadera, la cancelación del eco de audio del sistema estará siempre habilitada.
-
-  Si la estableces como falsa o no la estableces, es posible que la cancelación del eco de audio del sistema siga
-  habilitada debido a su plan de lanzamiento, pero no se aplique de manera forzosa.</translation>
 <translation id="4800865664096110749">Habilitar el flujo de certificación de <ph name="CHROME_ENTERPRISE_DEVICE_TRUST_CONNECTOR" /> para una lista de las URLs en los perfiles administrados</translation>
 <translation id="4801512016965057443">Permitir itinerancia de datos móviles</translation>
 <translation id="4801647366128872782">Especificar las URLs que permiten generar informes sobre la tecnología heredada</translation>
@@ -6313,6 +6329,23 @@ Esta política es temporal y se quitará ni bien se inicie la cancelación del e
 <translation id="4804828344300125154">Reinicia siempre cuando el usuario sale de su cuenta.</translation>
 <translation id="4807950475297505572">Elimina los usuarios que más tiempo hace que no se utilizan hasta que se libere espacio suficiente.</translation>
 <translation id="4808129082654355104">Preferir los algoritmos de cifrado de encriptación específicos para TLS en la pantalla de acceso del dispositivo</translation>
+<translation id="4809022804442831955">Esta política dejó de estar disponible en la versión 160 de <ph name="PRODUCT_NAME" />
+y está programada para ofrecerse hasta la versión 166, después de lo cual
+se quitará la compatibilidad con la política y la implementación sin particiones.
+
+Esta política controla si las URLs de BLOB se particionan durante la recuperación y la navegación.
+Si habilitas esta política o no la estableces, se particionarán las URLs de BLOB.
+Si la inhabilitas, las URLs de Blob no se particionarán.
+
+Si tienes que utilizar la política, informa un error en
+<ph name="BUG_URL" />
+en el que expliques tu caso de uso.
+
+NOTA: Solo los procesos del renderización recién iniciados reflejarán los cambios de esta
+política mientras se esté ejecutando el navegador.
+
+Para obtener información detallada sobre la partición de almacenamiento de terceros, consulta
+https://developers.google.com/privacy-sandbox/cookies/storage-partitioning.</translation>
 <translation id="4812270373673968774">Si estableces la política como "siempre", se ocultará la biblioteca de <ph name="PRODUCT_OS_NAME" /> de forma automática. Si la estableces como "nunca", no se ocultará nunca la biblioteca de forma automática.
 
       Si estableces la política, los usuarios no podrán cambiarla. Si no la estableces, los usuarios podrán decidir si se oculta la biblioteca de forma automática.</translation>
@@ -6521,6 +6554,7 @@ No se recomienda inhabilitar la decodificación de video acelerada por hardware,
 <translation id="4927797103413916381">Si no se inhabilita <ph name="SAFE_BROWSING_ENABLED_POLICY_NAME" />, habilitar la política <ph name="ABUSIVE_EXPERIENCE_INTERVENTION_ENFORCE_POLICY_NAME" /> o no establecerla impide que los sitios que brindan experiencias abusivas abran ventanas o pestañas nuevas.
 
        Si inhabilitas <ph name="SAFE_BROWSING_ENABLED_POLICY_NAME" /> o <ph name="ABUSIVE_EXPERIENCE_INTERVENTION_ENFORCE_POLICY_NAME" />, los sitios que brindan experiencias abusivas podrán abrir ventanas o pestañas nuevas.</translation>
+<translation id="4928435626872799127">Controla el comportamiento de las extensiones instaladas de manera automática en el modo Aislado</translation>
 <translation id="4929721861648439998">Habilita la función de accesibilidad de audio mono en la pantalla de acceso.
 
           Esta función permite cambiar el modo del dispositivo de audio estéreo (opción predeterminada) a mono.
@@ -6673,6 +6707,13 @@ Si estableces la política como una cadena vacía o no la estableces, no se requ
 
 Nota: Esta política dejó de estar disponible. Usa <ph name="ISOLATE_ORIGINS_POLICY_NAME" /> (para dispositivos de alto rendimiento) o <ph name="ISOLATE_ORIGINS_SHORTLIST_POLICY_NAME" /> en su lugar. Esta política solo se aplica a Chrome en <ph name="ANDROID_NAME" /> que se ejecuta en dispositivos con estrictamente más de 1 GB de RAM, en los que no se recomienda configurar ningún aislamiento de procesos en particular.</translation>
 <translation id="4991786313466977061">Controlar la visibilidad de las insignias empresariales</translation>
+<translation id="4991886408515766724">Si estableces la política, podrás especificar una lista de patrones de URL que indiquen qué sitios pueden pedirles a los usuarios permiso para acceder a un dispositivo USB.
+
+      Si no estableces la política, se aplicará <ph name="DEFAULT_WEB_USB_GUARD_SETTING_POLICY_NAME" /> a todos los sitios, en caso de que se haya establecido. De lo contrario, se aplicará la configuración personal de los usuarios.
+
+      Los patrones de URL no deben entrar en conflicto con <ph name="WEB_USB_BLOCKED_FOR_URLS_POLICY_NAME" />. Si una URL se ajusta a ambas políticas, no prevalece ninguna de las dos.
+
+      Para obtener información detallada sobre los patrones de <ph name="URL_LABEL" /> válidos, consulta https://chromeenterprise.google/policies/url-patterns. <ph name="WILDCARD_VALUE" /> no es un valor aceptado para esta política.</translation>
 <translation id="4995123966071996433">No permitir la redirección de puertos a máquinas virtuales Linux</translation>
 <translation id="4996068111491152684">No se usarán las credenciales de acceso de <ph name="PRODUCT_OS_NAME" /> para la autenticación de red.</translation>
 <translation id="4996086761250834365">Permite el análisis del producto de <ph name="PLUGIN_VM_NAME" /></translation>
@@ -7032,6 +7073,15 @@ Esta política admite la actualización dinámica.
 Esta política es una medida temporal y se eliminará en las futuras versiones de <ph name="PRODUCT_NAME" />.</translation>
 <translation id="5212810195096589189">Especifica el permiso de la CLI de VM</translation>
 <translation id="5213038356678567351">Sitios web que nunca deben abrirse en otro navegador</translation>
+<translation id="5213420013031914763">Si habilitas la política, no se permitirá tomar capturas de pantalla con combinaciones de teclas
+ni con APIs de extensiones. Si inhabilitas la política o no la estableces, se permitirán las capturas de pantalla.
+
+En las versiones 155 a 158 de <ph name="PRODUCT_NAME" />, habilitar esta política también puede impedir que las extensiones adjunten el depurador a través de "chrome.debugger.attach()", por ejemplo, cuando la política <ph name="CHROME_VARIATIONS_POLICY_NAME" /> inhabilita todas las variantes.
+
+Ten en cuenta que en <ph name="MS_WIN_NAME" />, <ph name="MAC_OS_NAME" /> y <ph name="LINUX_OS_NAME" />,
+esto no impide que se tomen capturas de pantalla con aplicaciones del sistema operativo o de terceros.
+
+En <ph name="IOS_NAME" />, si habilitas la política, se ocultarán las ventanas de <ph name="PRODUCT_NAME" /> en las capturas y grabaciones de pantalla del sistema, y las capturas de pantalla de página completa dejarán de estar disponibles.</translation>
 <translation id="5216710229085956333">Habilitar la cancelación de ruido de Krisp</translation>
 <translation id="5216815237712190041">Si ningún usuario accedió todavía a su cuenta en el dispositivo, configura una imagen de fondo de pantalla en el dispositivo que se muestra en la pantalla de acceso. Para establecer la política, especifica la URL de donde el dispositivo con ChromeOS puede descargar la imagen de fondo de pantalla y un hash criptográfico para verificar la integridad de la descarga. La imagen debe estar en formato JPEG y el tamaño no debe superar los 16 MB. Se debe poder acceder a la dirección URL sin autenticación previa. La imagen del fondo de pantalla se descarga y queda almacenada en caché. Cada vez que cambie la URL o el hash, se volverá a descargar la imagen.
 
@@ -7141,6 +7191,13 @@ Si no la estableces, el valor predeterminado será 0 grados y los usuarios podr�
 <translation id="528302483493794684">Una configuración de VM. Indica un tipo de VM que el usuario puede instalar, la cual se asociará de manera persistente con el ID de esta configuración y los controles que se aplican a este tipo de VM.</translation>
 <translation id="5283151872467063045">Establecer la preferencia de regiones de datos para el almacenamiento de datos</translation>
 <translation id="5283457834853986457">Inhabilitar el buscador de complementos (obsoleto)</translation>
+<translation id="5284489543069820292">Si estableces la política, se especificará una lista de nombres de paquetes de aplicaciones de <ph name="ANDROID_NAME" /> (p. ej., <ph name="EXAMPLE_PACKAGE_NAME" />) que se iniciarán automáticamente cuando el usuario acceda a <ph name="PRODUCT_OS_NAME" />.
+
+Las aplicaciones de la lista se inician si están instaladas en el dispositivo. Si una aplicación aún no está instalada cuando se accede, se iniciará automáticamente una vez que se complete la instalación. Para garantizar que las aplicaciones estén disponibles, se deben instalar de manera automática a través de <ph name="ARC_POLICY_NAME" />.
+
+Actualmente, solo se inicia la primera aplicación de la lista.
+
+Si no estableces esta política o la dejas vacía, no se iniciará automáticamente ninguna aplicación de <ph name="ANDROID_NAME" /> durante el acceso.</translation>
 <translation id="5285812323239047712">Lista de parámetros de configuración para los servicios de <ph name="PRODUCT_NAME" /> Enterprise Connectors que se aplicarán al Enterprise Connector <ph name="ON_PRINT_ENTERPRISE_CONNECTOR" />, el cual se activa cuando se imprime una página o archivo desde <ph name="PRODUCT_NAME" />.
 
       Los campos <ph name="ENTERPRISE_CONNECTOR_URL_LIST_FIELD" />, <ph name="ENTERPRISE_CONNECTOR_TAGS_FIELD" />, <ph name="ENTERPRISE_CONNECTOR_ENABLE_FIELD" /> y <ph name="ENTERPRISE_CONNECTOR_DISABLE_FIELD" /> se usan para determinar si el conector debe enviar datos para que se analicen cuando se activa una tarea de impresión en una página específica, y qué etiquetas deben incluirse en la solicitud de análisis. Si la solicitud incluye al menos 1 etiqueta, se realizará el análisis.
@@ -7213,6 +7270,7 @@ Nota: Esta política no se aplica a las actualizaciones de HSTS.</translation>
 <translation id="5313663675323027439">Controlar el registro de actividad del DOM de la extensión</translation>
 <translation id="5316856058059940708">Inhabilitar el cursor grande</translation>
 <translation id="5318185076587284965">Habilitar el uso de servidores de retransmisión por parte del host de acceso remoto</translation>
+<translation id="5319829127867277548">Usar la barra de título y los bordes del sistema</translation>
 <translation id="5321624917465764266">Si habilitas la política o no la estableces, podrán borrarse los historiales de navegación y de descargas en Chrome, y los usuarios no podrán cambiar esta configuración.
 
 Si inhabilitas la política, no podrán borrarse los historiales de navegación ni de descargas. Incluso con la política desactivada, no se garantiza la conservación de los historiales de navegación y de descarga. Es posible que los usuarios puedan editar o borrar los archivos de la base de datos del historial directamente, y que el propio navegador pueda caducar o archivar algunos o todos los elementos del historial en cualquier momento.</translation>
@@ -7234,6 +7292,15 @@ Las cuentas administradas no son aptas para unirse a un grupo familiar ni crear 
 <translation id="532848608876725157">Habilitar DNS-over-HTTPS con resguardo inseguro</translation>
 <translation id="5328965694451556034">Informar accesos y salidas</translation>
 <translation id="5329018127554115226">Se inhabilitará el modo de alta eficiencia</translation>
+<translation id="5329329053077644873">La política controla si las apps web aisladas (IWA) podrán agregar apps secundarias de forma predeterminada.
+
+Si estableces la política en 1, los orígenes de las IWA podrán agregar apps secundarias y omitir los requisitos de gesto o confirmación del usuario.
+
+Si estableces la política en 2, se impedirá que los orígenes de las IWA agreguen apps secundarias.
+
+Si estableces la política en 3 o no la estableces, los orígenes de las apps web aisladas podrán agregar apps secundarias con la confirmación del usuario.
+
+Esta política se puede anular para orígenes específicos de apps web aisladas mediante las políticas <ph name="SUB_APPS_WITHOUT_PROMPTS_ALLOWED_FOR_ORIGINS_POLICY_NAME" /> y <ph name="SUB_APPS_WITHOUT_PROMPTS_BLOCKED_FOR_ORIGINS_POLICY_NAME" />.</translation>
 <translation id="5331342092479819688">Permitir los hashes no seguros en los protocolos de enlace TLS</translation>
 <translation id="5331746669335642668">La política de nube de <ph name="PRODUCT_NAME" /> anula la política de la plataforma.</translation>
 <translation id="533287753294126753">Permitir la Comparación de pestañas y mejorar los modelos de IA.</translation>
@@ -7715,6 +7782,15 @@ Si estableces la política como una lista no vacía y hay una extensión en la l
 
 Si no estableces la política o la estableces como una lista vacía, se mostrarán diálogos de confirmación para escanear al usuario cuando se llame a <ph name="GET_SCANNER_LIST_FUNCTION" /> o <ph name="START_SCAN_FUNCTION" />.</translation>
 <translation id="5599461642204007579">Configuración de la administración de <ph name="MS_AD_NAME" /></translation>
+<translation id="5600069914972001816">Controla si las ventanas normales del navegador en <ph name="PRODUCT_NAME" /> usan la barra de título y los bordes del sistema en <ph name="LINUX_OS_NAME" />. Esta política no afecta a las ventanas emergentes, flotantes ni de apps web.
+
+Si habilitas esta política, las ventanas normales del navegador usarán la barra de título y los bordes que proporciona el administrador de ventanas, cuando sea compatible. De lo contrario, <ph name="PRODUCT_NAME" /> seguirá dibujando las decoraciones de la ventana.
+
+Si inhabilitas esta política, <ph name="PRODUCT_NAME" /> dibujará la barra de título y los bordes de las ventanas normales del navegador en lugar del administrador de ventanas.
+
+Si estableces esta política, los usuarios no podrán cambiar este parámetro de configuración.
+
+Si no estableces esta política, los usuarios podrán elegir si quieren usar la barra de título y los bordes del sistema en Configuración &gt; Apariencia o en el menú contextual de la barra de título de la ventana, cuando el administrador de ventanas lo admita.</translation>
 <translation id="5601503069213153581">PIN</translation>
 <translation id="5605676983184673391">Permitir que las apps de Chrome se ejecuten en sesiones de Kiosco.</translation>
 <translation id="5606477661985737162">Configuración de descargas automáticas</translation>
@@ -7923,6 +7999,7 @@ Si no estableces esta política o la inhabilitas, no se recopilarán los registr
 <translation id="5746149754419996562">Habilita la presencia de widgets de consulta rápida en <ph name="PRODUCT_OS_NAME" />. Específicamente, los widgets a los que se puede acceder mediante el chip de fecha en la barra.
 Si habilitas esta política, se habilitarán los widgets de consulta rápida en <ph name="PRODUCT_OS_NAME" />.
 Si la inhabilitas o no la estableces, no se habilitarán los widgets de consulta rápida en <ph name="PRODUCT_OS_NAME" />.</translation>
+<translation id="5748390678919882160">Las extensiones instaladas por el usuario están inhabilitadas de forma predeterminada en el modo Aislado y se pueden habilitar</translation>
 <translation id="5749396052108288586">Esta política es obsoleta. En su lugar, utiliza <ph name="REMOTE_ACCESS_HOST_CLIENT_DOMAIN_LIST_POLICY_NAME" />.</translation>
 <translation id="574983287620584622">Habilita las combinaciones de teclas para las funciones de accesibilidad en la pantalla de acceso</translation>
 <translation id="5755002458331714762"> En 2018, las API de Web Components v0 (Shadow DOM v0, Custom Elements v0 y HTML Imports) dejaron de estar disponibles. Además, se inhabilitaron de forma predeterminada a partir de la versión M80. Esta política permite volver a habilitar estas funciones de forma selectiva hasta la versión M84.
@@ -8107,15 +8184,6 @@ Si ninguna de las entradas tiene un valor de <ph name="CHROMEOS_VERSION_PROPERTY
       Aquí el valor de <ph name="CHROMEOS_VERSION_PROPERTY_NAME" /> puede ser exacto, como "13305.0.0", o el prefijo de una versión, como "13305".
       Los valores <ph name="WARNING_PERIOD_PROPERTY_NAME" /> y <ph name="AUE_WARNING_PERIOD_PROPERTY_NAME" /> son opcionales y se especifican en número de días. El valor predeterminado de esos valores es 0 días, lo que significa que no hay un período de advertencia.
       <ph name="UNMANAGED_USER_RESTRICTED_PROPERTY_NAME" /> es una propiedad opcional cuyo valor predeterminado es falso.</translation>
-<translation id="5876812185674131521">Impide la eliminación manual de las cookies de <ph name="YOUTUBE_PRODUCT_NAME" />.
-
-Esta política tiene como objetivo impedir que los usuarios accedan a <ph name="YOUTUBE_PRODUCT_NAME" /> sin autorización después de borrar manualmente sus cookies de <ph name="YOUTUBE_PRODUCT_NAME" /> desde la página de configuración del sitio.
-
-Si habilitas la política, se evitará que se borren manualmente las cookies de <ph name="YOUTUBE_PRODUCT_NAME" />.
-
-Si inhabilitas la política o no estableces un valor, las cookies de <ph name="YOUTUBE_PRODUCT_NAME" /> se podrán borrar normalmente.
-
-Nota: Esta política solo impide la eliminación manual desde la IU de configuración del sitio. No impide la eliminación automática por parte de las políticas <ph name="CLEAR_BROWSING_DATA_ON_EXIT_LIST_POLICY_NAME" /> o <ph name="BROWSING_DATA_LIFETIME_POLICY_NAME" />. Además, si habilitas la política <ph name="ALLOW_DELETING_BROWSER_HISTORY_POLICY_NAME" />, los usuarios podrán borrar todas sus cookies a través del diálogo Borrar datos de navegación.</translation>
 <translation id="5879014913445067283">Controla la detección de archivos compartidos en la red a través de <ph name="NETBIOS_NAME" /></translation>
 <translation id="588135807064822874">Habilitar Tocar para buscar</translation>
 <translation id="5882345429632338713">Retraso antes de ejecutar otro navegador (milisegundos)</translation>
@@ -8174,25 +8242,11 @@ Esta política solo se puede establecer como política del usuario basada en la 
       Si estableces la política, se controlará la generación de informes de la telemetría de uso de las apps para tipos específicos de apps.
       Si no la estableces, no se informará la telemetría de uso de las apps.</translation>
 <translation id="5897234314586602143">Mostrar encabezados y pies de página en la vista previa de impresión</translation>
-<translation id="5897293532952702216">Te permite establecer una lista de patrones de URL de sitios que rechazarán automáticamente el permiso de ubicación de ventanas. Esto limitará la capacidad de los sitios para ver la información sobre las pantallas del dispositivo y utilizarla para abrir y ubicar ventanas o solicitar el modo pantalla completa en pantallas específicas.
-
-      Para obtener información detallada sobre los patrones de URL de sitios válidos, consulta https://chromeenterprise.google/policies/url-patterns. Se permite el uso de caracteres comodín (<ph name="WILDCARD_VALUE" />). Esta política solo establece coincidencias basadas en el origen; por lo tanto, se ignoran todas las rutas de acceso que se incluyan en el patrón de URL.
-
-      Si no estableces esta política para un sitio, se aplicará la política de <ph name="DEFAULT_WINDOW_PLACEMENT_SETTING_POLICY_NAME" /> al sitio, si se establece. De lo contrario, el permiso seguirá la configuración predeterminada del navegador y permitirá a los usuarios elegir este permiso para cada sitio.</translation>
 <translation id="5897913798715600338">Usar la tecnología de carga rápida para la batería</translation>
 <translation id="5898486742390981550">Cuando varios usuarios accedieron a sus cuentas, solo el usuario principal puede usar las apps de Android.</translation>
 <translation id="5899751601113377553">Impedir que los usuarios utilicen <ph name="LACROS_NAME" /></translation>
 <translation id="5900919753933009463">Informar la configuración de la red</translation>
 <translation id="5901427587865226597">Solo impresión doble</translation>
-<translation id="5903484826174648217">Si habilitas la política, la Navegación segura confiará en los dominios que designes. No comprobará si incluyen recursos peligrosos, como software malicioso, no deseado o de phishing. El servicio de protección de descargas de la Navegación segura no comprobará las descargas alojadas en estos dominios. Su servicio de protección de contraseñas no comprobará que no se reutilicen contraseñas.
-
-Si no estableces la política, se aplicará la protección predeterminada de la Navegación segura en todos los recursos.
-
-Esta política no admite expresiones regulares. Sin embargo, los subdominios de un dominio determinado se incluyen en la lista de entidades permitidas. Los nombres de dominio completamente calificados (FQDN) no son obligatorios.
-
-En <ph name="MS_WIN_NAME" />, esta política solo está disponible en instancias que están vinculadas a un dominio de <ph name="MS_AD_NAME" />, vinculadas a <ph name="MS_AAD_NAME" /> o inscritas en <ph name="CHROME_ENTERPRISE_CORE_NAME" />.
-
-En <ph name="MAC_OS_NAME" />, esta política solo está disponible en instancias administradas con MDM, vinculadas a un dominio a través de MCX o inscritas en <ph name="CHROME_ENTERPRISE_CORE_NAME" />.</translation>
 <translation id="5905114360004248993">Permitir ventanas emergentes en estos sitios</translation>
 <translation id="5905473632148429217">Habilitar las comprobaciones OCSP/CRL en línea</translation>
 <translation id="590591187943862671">Si estableces la política, podrás definir una lista de patrones de URL donde se especifiquen los sitios que pueden pedir a los usuarios acceso de lectura a los archivos o directorios que se encuentren en el sistema de archivos del sistema operativo del host mediante la API de File System.
@@ -8360,6 +8414,11 @@ Esta política dejará de estar disponible a partir de la versión M124.</transl
 <translation id="602318745029752898">Permitir las voces de texto a voz de la red mejorada en Seleccionar para pronunciar</translation>
 <translation id="6026722971789064331">Controla el uso de la API de File System para escritura</translation>
 <translation id="602728333950205286">URL instantánea del proveedor de búsqueda predeterminado</translation>
+<translation id="6029494776986262071">Esta política controla la predicción de red en <ph name="PRODUCT_NAME" />. Rige la carga previa de DNS, la preconexión a TCP y SSL, y la renderización previa de páginas web.
+
+      Si estableces la política, los usuarios no podrán cambiarla. Si no la estableces, se activará la predicción de red, pero el usuario podrá cambiarla.
+
+      En <ph name="IOS_NAME" />, esta política controla la precarga de páginas web en <ph name="PRODUCT_NAME" />. Si se establece en 1, se restringirá la precarga de páginas web a las conexiones Wi-Fi. Si no se configura, la precarga de páginas web se establecerá de forma predeterminada solo a Wi-Fi, y el usuario podrá cambiarla.</translation>
 <translation id="603410445099326293">Parámetros para URL de sugerencia que utiliza POST</translation>
 <translation id="6034341625190551415">Controla la sesión pública y los tipos de cuenta del kiosko.</translation>
 <translation id="6035597431797865964">Permite la sesión de invitado administrada para conservar las propiedades de pantalla</translation>
@@ -8409,6 +8468,15 @@ Si se establece como falsa, no podrán acceder a la función.</translation>
 <translation id="6075316301208933536">Si estableces <ph name="DEVICE_BATTERY_CHARGE_MODE_POLICY_NAME" /> como <ph name="DEVICE_BATTERY_CHARGE_CUSTOM_MODE_NAME" />, la configuración <ph name="DEVICE_BATTERY_CHARGE_CUSTOM_STOP_CHARGING_POLICY_NAME" /> personalizará cuándo la batería deja de cargarse, en función del porcentaje de carga de la batería. <ph name="DEVICE_BATTERY_CHARGE_CUSTOM_START_CHARGING_POLICY_NAME" /> debe estar al menos 5 puntos porcentuales por debajo de <ph name="DEVICE_BATTERY_CHARGE_CUSTOM_STOP_CHARGING_POLICY_NAME" />.
 
       Si no estableces la política, se aplicará el modo de carga de la batería <ph name="DEVICE_BATTERY_CHARGE_STANDARD_MODE_NAME" />.</translation>
+<translation id="6077759101739558312">Si habilitas la política, la Navegación segura confiará en los dominios que designes. No comprobará si incluyen recursos peligrosos, como software no deseado, phishing o malware. El servicio de protección de descargas de la Navegación segura (no compatible con iOS) no comprobará las descargas alojadas en estos dominios. Su servicio de protección de contraseñas no comprobará que no se reutilicen contraseñas.
+
+Si no estableces la política, se aplicará la protección predeterminada de la Navegación segura en todos los recursos.
+
+Esta política no admite expresiones regulares. Sin embargo, los subdominios de un dominio determinado se incluyen en la lista de entidades permitidas. Los nombres de dominio completamente calificados (FQDN) no son obligatorios.
+
+En <ph name="MS_WIN_NAME" />, esta política solo está disponible en instancias que están vinculadas a un dominio de <ph name="MS_AD_NAME" />, vinculadas a <ph name="MS_AAD_NAME" /> o inscritas en <ph name="CHROME_ENTERPRISE_CORE_NAME" />.
+
+En <ph name="MAC_OS_NAME" />, esta política solo está disponible en instancias administradas con MDM, vinculadas a un dominio a través de MCX o inscritas en <ph name="CHROME_ENTERPRISE_CORE_NAME" />.</translation>
 <translation id="6082161804984853051">Si estableces la política, <ph name="PRODUCT_NAME" /> utilizará el directorio que proporciones para guardar los archivos almacenados en caché que se encuentren en el disco, independientemente de si los usuarios especifican la función experimental --disk-cache-dir.
 
       Si no la estableces, <ph name="PRODUCT_NAME" /> utilizará el directorio predeterminado para el almacenamiento en caché, pero los usuarios podrán cambiar esa configuración con la función experimental de la línea de comandos --disk-cache-dir.
@@ -8564,13 +8632,6 @@ Si la inhabilitas, la app de Combinaciones de teclas estará en modo de solo lec
 <translation id="6155350825868160236">Permitir que el usuario decida si se usarán los servicios web de Google para solucionar errores de ortografía</translation>
 <translation id="6155936611791017817">Establece el estado predeterminado del cursor grande en la pantalla de acceso.</translation>
 <translation id="6157537876488211233">Lista separada por comas de las normas de omisión de proxy</translation>
-<translation id="615770784601443240">Si estableces la política, podrás especificar una lista de patrones de URL que indiquen qué sitios pueden pedir a los usuarios permiso para acceder a un dispositivo USB.
-
-      Si no estableces la política, se aplicará <ph name="DEFAULT_WEB_USB_GUARD_SETTING_POLICY_NAME" /> para todos los sitios, en caso de haberse establecido. De lo contrario se aplicará la configuración personal del usuario.
-
-      Los patrones de URL no deben entrar en conflicto con <ph name="WEB_USB_ASK_FOR_URLS_POLICY_NAME" />. Si una URL se ajusta a ambas políticas, no prevalece ninguna de las dos.
-
-      Para obtener información detallada sobre los patrones de <ph name="URL_LABEL" /> válidos, consulta https://chromeenterprise.google/policies/url-patterns. <ph name="WILDCARD_VALUE" /> no es un valor aceptado para esta política.</translation>
 <translation id="6158324314836466367">Indica el nombre de la tienda web de la empresa (en desuso).</translation>
 <translation id="6162385223000257668">Migrar archivos locales a Google Drive y oculta las carpetas locales</translation>
 <translation id="6164441518097008843">Restringir el acceso a una lista de usuarios</translation>
@@ -9126,9 +9187,6 @@ En <ph name="MAC_OS_NAME" />, esta política solo está disponible en instancias
 
 Esta política dejará de estar disponible a partir de la versión 144 de <ph name="PRODUCT_NAME" /> con la baja de los Conjuntos de sitios web relacionados.</translation>
 <translation id="6419001911253110938">Habilitar que se muestre la pantalla de presentación de las funciones basadas en IA en la sesión durante el flujo de acceso</translation>
-<translation id="6421254653839955267">Si habilitas la política, se omitirá la búsqueda de CNAME. Se usará el nombre del servidor tal como se haya introducido al generar el SPN de Kerberos.
-
-Si inhabilitas la política o no la estableces, la búsqueda de CNAME determinará el nombre canónico del servidor al generar el SPN de Kerberos.</translation>
 <translation id="6424485010103067949"><ph name="OMA_URI" />:</translation>
 <translation id="6424486395812679373">Realiza las verificaciones de la Navegación segura en todos los archivos descargados</translation>
 <translation id="6426899507714989471">Inhabilitar la aceleración de gráficos</translation>
@@ -9552,18 +9610,11 @@ Para obtener más información sobre esta función, visita https://github.com/ex
 NOTA: Solo los procesos de renderización recién iniciados reflejarán los cambios de esta política mientras se esté ejecutando el navegador.</translation>
 <translation id="6665670272107384733">Establecer la frecuencia con la que el usuario debe ingresar la contraseña para usar el desbloqueo rápido</translation>
 <translation id="6667586534922258705">Muestra el botón para ver la contraseña en la pantalla de inicio o de bloqueo</translation>
-<translation id="6668559639284945695">Esta política permite volver al comportamiento heredado del alcance de las cookies.
+<translation id="666806063660570600">Si estableces la política en 1, todos los sitios podrán configurar cookies. Si estableces la política en 2, se impedirá que todos los sitios configuren cookies. Si estableces la política en 4, se conservarán las cookies durante la sesión (ten en cuenta que, en el modo en segundo plano, es posible que la sesión no finalice cuando se cierre la última ventana; consulta <ph name="BACKGROUND_MODE_ENABLED_POLICY_NAME" />).
 
-Significa que se puede acceder a las cookies establecidas en un protocolo (p. ej., HTTPS) o puerto específico desde otro.
+Si no estableces la política, se permitirán las cookies y los usuarios podrán cambiar esta configuración.
 
-Si habilitas la política, las cookies no se vincularán a su esquema y puerto de origen.
-
-Si la inhabilitas o no la estableces, las cookies se comportarán con un alcance vinculado al origen.
-
-Esta configuración solo se aplicará a los dominios de nivel superior (p. ej., example.com) y no a los
-subdominios (p. ej., sub.example.com).
-
-Esta política se quitará en el futuro.</translation>
+Las excepciones para patrones de URL específicos se pueden configurar con <ph name="COOKIES_ALLOWED_FOR_URLS_POLICY_NAME" />, <ph name="COOKIES_BLOCKED_FOR_URLS_POLICY_NAME" /> y <ph name="COOKIES_SESSION_ONLY_FOR_URLS_POLICY_NAME" />.</translation>
 <translation id="6669244130218275293">Elige si deseas habilitar la función Fingerprinting Protection de <ph name="PRIVACY_SANDBOX_NAME" /> en el modo Incógnito.</translation>
 <translation id="6669691206059842248">Configurar URLs de redireccionamiento de OAuth adicionales por extensión</translation>
 <translation id="6669700740683748046">Esta función permite ver la URL completa en la barra de direcciones.
@@ -9686,9 +9737,6 @@ Si la estableces como falsa o no la estableces, se usará el comportamiento pred
 Si no estableces la política, su comportamiento se determina según la política <ph name="GEN_AI_DEFAULT_SETTINGS_POLICY_NAME" />.
 
 Para obtener más información sobre el manejo de datos de las funciones potenciadas por IA generativa, consulta https://support.google.com/chrome/a?p=generative_ai_settings.</translation>
-<translation id="6752711782954612641">Si activas <ph name="DEFAULT_SEARCH_PROVIDER_ENABLED_POLICY_NAME" />, establecer <ph name="DEFAULT_SEARCH_PROVIDER_SEARCH_URL_POST_PARAMS_POLICY_NAME" /> especificará los parámetros para la búsqueda de una URL con POST. Se compone de pares de nombre y valor separados por comas. Si un valor es un parámetro de plantilla, como <ph name="SEARCH_TERM_MARKER" />, se reemplazará por datos de términos de búsqueda reales.
-
-      Si no estableces <ph name="DEFAULT_SEARCH_PROVIDER_SEARCH_URL_POST_PARAMS_POLICY_NAME" />, se enviarán solicitudes de búsqueda con el método GET.</translation>
 <translation id="6757413365906304125">Esta política determina el comportamiento para volver a asignar las teclas RePág/AvPág en
 la subpágina "teclas de reasignación". La subpágina "teclas de reasignación" permite a los usuarios
 personalizar las teclas del teclado. Si la habilitas, esta política evita que los usuarios
@@ -10102,11 +10150,29 @@ Para obtener información detallada sobre los patrones de URL válidos, consulta
 Si estableces esta política como <ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_USER_DISABLED" /> (valor 0), el navegador no podrá solicitar el certificado de cliente. Si ya se aprovisionó el certificado de cliente administrado de un perfil debido a que esta política ya estaba habilitada, no se borrará, pero no estará disponible para las conexiones mTLS y no se renovará cuando venza.</translation>
 <translation id="7013484314513229844">Habilitar el inicio con CA</translation>
 <translation id="7014427417852575165">Brindar protección adicional a los usuarios inscritos en el Programa de Protección Avanzada</translation>
+<translation id="7015932415645227254">Te permite especificar una lista de patrones de URL y filtros de certificados para los que <ph name="PRODUCT_OS_NAME" /> selecciona automáticamente un certificado de cliente para todo el dispositivo durante las solicitudes de red del sistema (como la autenticación en un proxy HTTPS de mTLS durante las solicitudes de servicio del sistema), si el servidor o el proxy solicitan un certificado de cliente.
+
+Esta política se suprime durante las sesiones de invitado de usuarios individuales y las sesiones de usuarios no afiliados. Más allá del filtro configurado, solo se seleccionarán los certificados de cliente de todo el dispositivo que se ajusten a la solicitud de certificado del servidor o del proxy. Evita usar patrones de comodines amplios, como <ph name="WILDCARD_VALUE" />, que podrían exponer los certificados de cliente del dispositivo a servidores no deseados en redes públicas o no confiables. Restringe los patrones a hosts de confianza específicos, como el proxy de tu empresa.
+
+A continuación, se incluyen ejemplos de uso del diccionario <ph name="FILTER_PLACEHOLDER" />:
+
+* Si estableces <ph name="FILTER_PLACEHOLDER" /> en <ph name="AUTO_SELECT_CERTIFICATE_FOR_URLS_FILTER_EXAMPLE" />, solo se seleccionarán certificados de cliente emitidos por un certificado con el CommonName <ph name="ISSUER_CN_PLACEHOLDER" />.
+
+* Si <ph name="FILTER_PLACEHOLDER" /> incluye las secciones <ph name="ISSUER_STRING_VALUE" /> y <ph name="SUBJECT_STRING_VALUE" />, solo se seleccionarán certificados de cliente que satisfagan ambas condiciones.
+
+* Si <ph name="FILTER_PLACEHOLDER" /> incluye la sección <ph name="SUBJECT_STRING_VALUE" /> con el valor <ph name="FILTER_STRING_ORGANIZATION" />, el certificado deberá contar con al menos una organización que coincida con el valor indicado para ser elegido.
+
+* Si <ph name="FILTER_PLACEHOLDER" /> incluye una sección <ph name="SUBJECT_STRING_VALUE" /> con el valor <ph name="FILTER_STRING_ORGANIZATIONAL_UNIT" />, el certificado deberá contar con al menos una unidad organizativa que coincida con el valor indicado para ser elegido.
+
+* Si estableces <ph name="FILTER_PLACEHOLDER" /> como <ph name="EMPTY_DICTIONARY" />, no se aplicarán restricciones adicionales a la selección de certificados de cliente más allá de la solicitud de certificado del servidor o del proxy.
+
+Si no estableces esta política o la dejas como una lista vacía, no se seleccionarán automáticamente certificados de cliente para las solicitudes de red del sistema.
+
+Para obtener información detallada sobre los patrones de URL válidos, consulta https://chromeenterprise.google/policies/url-patterns/.</translation>
 <translation id="7016587686120059767">Inhabilitar el modo de invitado</translation>
 <translation id="7019805045859631636">"Fast"</translation>
 <translation id="7021590945154530517">Habilitar la supervisión de estado del dispositivo</translation>
 <translation id="7021952112057614674">Inhabilitar el Modo solo HTTPS</translation>
-<translation id="7025153290982655996">Volver al comportamiento heredado del alcance de las cookies</translation>
 <translation id="7025332601572838001">Configura el comportamiento de las Condiciones del Servicio en la primera ejecución para CCT</translation>
 <translation id="7026351325994257733">Permite sincronizar los ajustes de la red Wi-Fi entre dispositivos con <ph name="PRODUCT_OS_NAME" /> y un teléfono Android conectado</translation>
 <translation id="7026488120383693794">Permitir la memoria caché atrás/adelante para WebSockets</translation>
@@ -10172,9 +10238,17 @@ Ten en cuenta que esta política solo se aplica a los navegadores administrados,
 En <ph name="MS_WIN_NAME" />, esta política solo está disponible en instancias que están vinculadas a un dominio de <ph name="MS_AD_NAME" />, vinculadas a <ph name="MS_AAD_NAME" /> o inscritas en <ph name="CHROME_ENTERPRISE_CORE_NAME" />.
 
 En <ph name="MAC_OS_NAME" />, esta política solo está disponible en instancias administradas con MDM, vinculadas a un dominio a través de MCX o inscritas en <ph name="CHROME_ENTERPRISE_CORE_NAME" />.</translation>
+<translation id="7054215949625146346">Esta política dejó de estar disponible. Usa <ph name="WINDOW_MANAGEMENT_BLOCKED_FOR_URLS_POLICY_NAME" /> en su lugar. Si se establece <ph name="WINDOW_MANAGEMENT_BLOCKED_FOR_URLS_POLICY_NAME" />, se ignorará esta política.
+
+Te permite establecer una lista de patrones de URL de sitios que rechazarán automáticamente el permiso de ubicación de ventanas. Esto limitará la capacidad de los sitios para ver la información sobre las pantallas del dispositivo y utilizarla para abrir y ubicar ventanas o solicitar el modo pantalla completa en pantallas específicas.
+
+Para obtener información detallada sobre los patrones de URL de sitios válidos, consulta https://chromeenterprise.google/policies/url-patterns. Se permite el uso de caracteres comodín (<ph name="WILDCARD_VALUE" />). Esta política solo establece coincidencias basadas en el origen; por lo tanto, se ignoran todas las rutas de acceso que se incluyan en el patrón de URL.
+
+Si no estableces esta política para un sitio, se aplicará la política de <ph name="DEFAULT_WINDOW_MANAGEMENT_SETTING_POLICY_NAME" /> (o la política obsoleta <ph name="DEFAULT_WINDOW_PLACEMENT_SETTING_POLICY_NAME" />, si no se establece <ph name="DEFAULT_WINDOW_MANAGEMENT_SETTING_POLICY_NAME" />) al sitio, si se establece. De lo contrario, el permiso seguirá la configuración predeterminada del navegador y permitirá a los usuarios elegir este permiso para cada sitio.</translation>
 <translation id="7054840304131108563">Inhabilitar las funciones de accesibilidad del procesador</translation>
 <translation id="7055022222176591388">No permitir el complemento de <ph name="FLASH_PLUGIN_NAME" /> desactualizado</translation>
 <translation id="7056040036973126753">Enviar datos de confiabilidad de dominios a Google en función de la política de Métricas del usuario (UMA) de Chrome</translation>
+<translation id="7057522375529097624">Las extensiones instaladas de manera automática están habilitadas de forma predeterminada en el modo Aislado y se pueden inhabilitar</translation>
 <translation id="7062803946218028349">Permitir que se habilite Phone Hub</translation>
 <translation id="7063646777978847358">Esta política controla si se restringen las solicitudes de Background Fetch de los service workers. Si se ve afectada una función que descarga archivos en segundo plano, esta política puede ser pertinente.
 
@@ -10243,7 +10317,6 @@ Si estableces la política, la lista de valores predeterminada se extenderá con
 
       Si estableces el valor "False" para la política o no la estableces, no se enviará la información.
       Si estableces el valor "True", se enviará información sobre los ventiladores del dispositivo.</translation>
-<translation id="7097146706461004834">Las cookies tienen un alcance vinculado al origen</translation>
 <translation id="710003290625031750">Descripción del esquema expandido:</translation>
 <translation id="7101550508196914704">No mostrar accesos directos a aplicaciones en la barra de favoritos</translation>
 <translation id="7105084505972468353">Si estableces la política, esta controlará el tipo de lupa habilitado.
@@ -10698,13 +10771,6 @@ Si inhabilitas esta política o no la estableces, no se permitirá la configurac
           Si estableces esta política, los usuarios no podrán cambiarla ni anularla.
 
           Si no la estableces, la función de corrección de colores estará inhabilitada en un principio, pero el usuario podrá habilitarla en cualquier momento.</translation>
-<translation id="7324627441366994249">Permite establecer una lista de patrones de URL que especifique en qué sitios las integraciones de la app de Gemini no pueden actuar directamente en las páginas web.
-
-Las URLs que no coinciden con la lista de entidades permitidas ni con la lista de entidades bloqueadas utilizan <ph name="GEMINI_ACT_ON_WEB_SETTINGS_POLICY_NAME" />.
-
-Se permiten las URLs que coinciden con la lista de entidades permitidas y la lista de entidades bloqueadas.
-
-Para obtener información detallada sobre los patrones de URL válidos, consulta https://support.google.com/chrome/a?p=url_blocklist_filter_format.</translation>
 <translation id="7325801934761922681">Impedir que Chrome bloquee la navegación a protocolos externos dentro del iframe de la zona de pruebas</translation>
 <translation id="7326394567531622570">Similar a Wipe (valor 2), pero intenta preservar los tokens de acceso para que el usuario no tenga que volver a acceder.</translation>
 <translation id="7331098674887251788">Permite que las integraciones de la app de Gemini actúen directamente en las páginas web.</translation>
@@ -10800,9 +10866,6 @@ NO se recopilan los valores reales de los datos sensibles (como las cookies o lo
 <translation id="7402257017733669351">Impedir que el proceso del navegador cree código dinámico</translation>
 <translation id="7406039009275722824">Si inhabilitas <ph name="CHROME_SYNC_NAME" />, el servicio Copia de seguridad y restablecimiento de Android dejará de funcionar de manera adecuada.</translation>
 <translation id="7406276857470642718">Controla la configuración para los usuarios autenticados mediante SAML con un IdP externo</translation>
-<translation id="7407441173422042771">Esta política controla la predicción de red en <ph name="PRODUCT_NAME" />. Controla la precarga de DNS, la preconexión a TCP y SSL, y la representación previa de páginas web.
-
-      Si estableces la política, los usuarios no podrán cambiarla. Si no la estableces, se activará la predicción de red, pero el usuario podrá cambiarla.</translation>
 <translation id="7408815947231046196">Permitir la copia de seguridad de los datos de <ph name="PRODUCT_NAME" /></translation>
 <translation id="740885188496462583">Habilitar el modo de Ahorro de batería</translation>
 <translation id="7410074797376205571">Permitir que <ph name="CHROME_REMOTE_DESKTOP_PRODUCT_NAME" /> realice solicitudes a la API de WebAuthn que se envíen al proxy a través de un host remoto</translation>
@@ -10940,6 +11003,7 @@ la lectura en voz alta estará habilitada.</translation>
 
       Nota: Este parámetro de configuración solo se aplica a las cuentas nuevas que se agregan en dispositivos <ph name="PRODUCT_OS_NAME" />.
       </translation>
+<translation id="7491451949545325621">Usar la barra de título y los bordes del sistema en Linux</translation>
 <translation id="7491720878670299691">Es la tasa a la que se registran los datos de red y se buscan eventos. El mínimo permitido es 1 minuto.
 
       Si no estableces la política, se aplicará la tasa predeterminada de 1 minuto.</translation>
@@ -11054,6 +11118,13 @@ Si dejas la política vacía, no se permitirán excepciones a <ph name="FLOATING
 
       Si habilitas la política o no la estableces, se habilitará la conversión de unidades de Respuestas rápidas.
       Si inhabilitas la política, se inhabilitará la conversión de unidades de Respuestas rápidas.</translation>
+<translation id="7584167491998111123">Controla si el lector de PDF de <ph name="PRODUCT_NAME" /> usa un iframe fuera del proceso (OOPIF). Esta será la nueva arquitectura del lector de PDF en el futuro, ya que es más simple y facilita la incorporación de nuevas funciones. El lector de PDF GuestView existente es una arquitectura desactualizada y compleja que dejará de estar disponible.
+
+Si habilitas esta política o no la estableces, <ph name="PRODUCT_NAME" /> podrá usar la arquitectura de OOPIF para el lector de PDF. Una vez que decidas habilitarla o, simplemente, no establecerla, <ph name="PRODUCT_NAME" /> decidirá el comportamiento predeterminado.
+
+Si la inhabilitas, <ph name="PRODUCT_NAME" /> solo usará el lector de PDF GuestView existente. Incorpora una página web con un árbol de marcos independiente en otra página web.
+
+Esta política dejó de estar disponible en la versión M152 y se quitó en la versión M160. Se quitó el lector de PDF GuestView, y siempre se usa la arquitectura de iframe fuera del proceso (OOPIF) para el lector de PDF.</translation>
 <translation id="7584363090329234690">Permitir Generative AI VC Background sin mejorar los modelos de IA</translation>
 <translation id="7585312329612243723">Habilitar el flujo de certificación de <ph name="CHROME_ENTERPRISE_DEVICE_TRUST_CONNECTOR" /> para una lista de las URLs en los navegadores administrados</translation>
 <translation id="7586199729147257934">Habilita el aprovisionamiento de certificados de cliente para navegadores administrados</translation>
@@ -11344,11 +11415,6 @@ Nota: Esta política solo se aplica a las plataformas que admiten extensiones.</
       Nota: En iOS, si la política cambia durante una sesión, solo tendrá efecto en el reinicio.</translation>
 <translation id="7753678409577376761">Habilita el punto de entrada de la barra de herramientas para las funciones experimentales del navegador</translation>
 <translation id="7754704193130578113">Preguntar ubicación antes de descargar</translation>
-<translation id="7754893969683595513">Si estableces la política, se especificará el período (expresado en milisegundos) durante el cual se consultará al servicio de administración del dispositivo para obtener la información de política del usuario. Los valores válidos son de 1,800,000 (30 minutos) a 86,400,000 (1 día). Los valores fuera de este rango se ajustarán conforme al límite correspondiente.
-
-      Si no estableces la política, se utilizará el valor predeterminado de 3 horas.
-
-      Nota: Las notificaciones sobre políticas fuerzan una actualización cuando cambia la política, por lo que no es necesario actualizar de manera frecuente. Por lo tanto, si la plataforma admite estas notificaciones, la demora de la actualización será de 24 horas (se ignorarán los valores predeterminados y el de esta política).</translation>
 <translation id="775822241671489040">Controlar el parámetro de configuración "Usar el Selector o la tecla de búsqueda para cambiar el comportamiento de las teclas de función"</translation>
 <translation id="7758378441185523981">Permite la autenticación ambiental para tipos de perfiles.</translation>
 <translation id="776110834126722255">Obsoleto</translation>
@@ -11492,6 +11558,7 @@ Nota: Si se especifica <ph name="DEVICE_LOGIN_SCREEN_SCREEN_MAGNIFIER_TYPE_POLIC
 
       Si la estableces como falsa o no la estableces, los sitios web podrán usar la API de WebGL, pero es posible que la configuración predeterminada del navegador aún requiera que los argumentos de línea de comandos utilicen estas API.</translation>
 <translation id="7848641140449742406">Configuración del SO</translation>
+<translation id="7849432126770032310">Usar decoraciones de ventana de <ph name="PRODUCT_NAME" /></translation>
 <translation id="7850091451640294457">Se inhabilitó la compatibilidad con formularios XFA en PDF</translation>
 <translation id="7850846808758624237">Si habilitas la política, se importará la página principal del navegador predeterminado anterior en la primera ejecución. Si la inhabilitas o no la estableces, no se importará la página principal en la primera ejecución.
 
@@ -11743,6 +11810,11 @@ Esta política anula el comportamiento de <ph name="DEFAULT_SUB_APPS_WITHOUT_PRO
           El valor de la política debe especificarse en milisegundos. Los valores deben ser menores o iguales que la demora de inactividad.</translation>
 <translation id="7992613144342460685">Otorgar el permiso de Ubicación de ventanas a estos sitios</translation>
 <translation id="7995610550667275367">Análisis (compatible a partir de la versión 87)</translation>
+<translation id="7997288303774758253">Si estableces la política, se especificará el período (expresado en milisegundos) durante el cual se consultará al servicio de administración del dispositivo para obtener la información de política del usuario. Los valores válidos son de 1,800,000 (30 minutos) a 86,400,000 (1 día). Los valores fuera de este rango se restringirán al límite respectivo, excepto en Android y iOS, donde los valores superiores a este rango se restringen a 604,800,000 (1 semana).
+
+      Si no estableces la política, se usará el valor predeterminado de 3 horas, o de 1 día en Android y iOS.
+
+      Nota: Las notificaciones sobre políticas fuerzan una actualización cuando cambia la política, por lo que no es necesario actualizar de manera frecuente. Por lo tanto, si la plataforma admite estas notificaciones, la demora de la actualización será de 24 horas (y se ignorarán los valores predeterminados y el de esta política).</translation>
 <translation id="7999023147219236247">Esta política solicita al usuario que otorgue permisos a las apps. PERMISSION_POLICY_UNSPECIFIED: La política no está especificada. Si no se especifican políticas para un permiso en ningún nivel, se usará el comportamiento "PROMPT" de forma predeterminada. PROMPT: Le solicita al usuario que otorgue un permiso. GRANT: Otorga un permiso de forma automática. DENY: Rechaza un permiso de forma automática.</translation>
 <translation id="7999336306414770162">Inhabilitar los informes de los VPD del dispositivo</translation>
 <translation id="7999818120028621358">Habilitar la generación de informes para los eventos de prevención de filtración de datos</translation>
@@ -11841,6 +11913,11 @@ Hay varias políticas que enumeran los orígenes que afectan las solicitudes al 
 <translation id="8062485064082966327">Usa un servicio anónimo de Google para obtener descripciones automáticas de las imágenes sin etiquetar</translation>
 <translation id="8064875716442437829">Habilitar la accesibilidad del procesador</translation>
 <translation id="8066428282805800713">Enviar datos de hardware adicionales en ChromeOS Flex</translation>
+<translation id="8070654368411601340">Si estableces la política, se asignarán los servidores a los que <ph name="PRODUCT_NAME" /> puede delegar. Los nombres de los servidores se separan con comas. Se permite el uso de caracteres comodín (<ph name="WILDCARD_VALUE" />).
+
+      Si no estableces la política, <ph name="PRODUCT_NAME" /> no delegará credenciales de usuario, incluso si se detecta un servidor como intranet.
+
+      En <ph name="LINUX_OS_NAME" />, <ph name="MAC_OS_NAME" /> y <ph name="PRODUCT_OS_NAME" />, cuando esta política permite la delegación a un servidor, la biblioteca GSSAPI/Kerberos del sistema puede canonicalizar el nombre de host del servidor en un host de entidad de servicio diferente (por ejemplo, mediante búsquedas de CNAME de DNS o PTR de DNS inverso). En ese caso, <ph name="PRODUCT_NAME" /> impedirá que se deleguen credenciales a esa entidad de servicio, a menos que esta política también permita ese host.</translation>
 <translation id="8071371098891664137">Si eliges <ph name="PRINTERS_BLOCKLIST" /> para <ph name="PRINTERS_BULK_ACCESS_MODE_POLICY_NAME" />, la configuración de <ph name="PRINTERS_BULK_BLOCKLIST_POLICY_NAME" /> especificará las impresoras que no podrán utilizar los usuarios. El usuario podrá acceder a todas las impresoras, excepto aquellas con los ID mencionados en esta política. Los ID deben coincidir con los valores de los campos <ph name="ID_FIELD" /> o <ph name="GUID_FIELD" /> en el archivo que se especifica en <ph name="PRINTERS_BULK_CONFIGURATION_POLICY_NAME" />.</translation>
 <translation id="8076539570602616846">Restringir las Cuentas de Google aptas para guardar archivos PDF en Google Drive desde el lector de PDF de <ph name="PRODUCT_NAME" /></translation>
 <translation id="8078224178125125527">Si estableces la política, se especificará para qué servidores proxy se permiten todos los esquemas de autenticación de HTTP compatibles con <ph name="PRODUCT_NAME" />, independientemente de la política <ph name="AUTH_SCHEMES_POLICY_NAME" />.
@@ -12010,13 +12087,6 @@ Si el valor se establece como verdadero o no se establece, deben estar en una re
 Si se establece como falso, pueden unirse sin estar en una red administrada.</translation>
 <translation id="8183108371184777472">Impide la ejecución de la ventana del navegador</translation>
 <translation id="8185312100223853315">Etiqueta de perfil</translation>
-<translation id="8186370194423312090">Permite establecer una lista de patrones de URL que especifique en qué sitios las integraciones de la app de Gemini pueden actuar de directamente en las páginas web.
-
-Las URLs que no coinciden con la lista de entidades permitidas ni con la lista de entidades bloqueadas utilizan <ph name="GEMINI_ACT_ON_WEB_SETTINGS_POLICY_NAME" />.
-
-Se permiten las URLs que coinciden con la lista de entidades permitidas y la lista de entidades bloqueadas.
-
-Para obtener información detallada sobre los patrones de URL válidos, consulta https://support.google.com/chrome/a?p=url_blocklist_filter_format.</translation>
 <translation id="8186911565834244165">Permite que los usuarios hagan comentarios</translation>
 <translation id="8190271041226151932">Esta configuración permite las integraciones de la app de Gemini.
 
@@ -12087,24 +12157,6 @@ Consulta el RFC 8828, sección 5.2 (https://tools.ietf.org/html/rfc8828.html#sec
 <translation id="8244525275280476362">Demora de recuperación máxima después de invalidar una política</translation>
 <translation id="8247143534027746614">Bloquear el acceso a una lista de patrones de URL durante la autenticación</translation>
 <translation id="824818544897669723">Inhabilitar la eliminación del historial de descargas y del navegador</translation>
-<translation id="8249289413721808395">Si le asignas a la política el valor "0" (la opción predeterminada), podrás acceder a las <ph name="CHROME_DEVTOOLS_NAME" /> y la Consola de JavaScript. No obstante, no podrás hacerlo en el contexto de extensiones instaladas por una política empresarial ni, a partir de la versión 114 y si es un usuario administrado, de extensiones integradas en el navegador. Si le asignas a la política el valor "1", podrás acceder las <ph name="CHROME_DEVTOOLS_NAME" /> y a la Consola de JavaScript en todos los contextos, incluido el de extensiones instaladas por una política empresarial. Si le asignas a la política el valor "2", no podrás acceder a las <ph name="CHROME_DEVTOOLS_NAME" /> ni inspeccionar elementos de sitios web.
-
-Este parámetro de configuración también desactivará las combinaciones de teclas y las entradas del menú contextual o de cualquier menú que permiten abrir las <ph name="CHROME_DEVTOOLS_NAME" /> o la Consola de JavaScript.
-
-A partir de la versión 99 de <ph name="PRODUCT_NAME" />, esta configuración también controla los puntos de entrada de la función "Ver el código fuente de la página". Si estableces esta política como "DeveloperToolsDisallowed" (valor 2), los usuarios no podrán ver los códigos fuente de las páginas mediante una combinación de teclas ni el menú contextual. Para bloquear la vista de los códigos fuente, debes agregar "view-source:*" a la política <ph name="URL_BLOCKLIST_POLICY_NAME" />.
-
-A partir de la versión 119 de <ph name="PRODUCT_NAME" />, este parámetro de configuración también controla si se puede activar y usar el modo de desarrollador para apps web aisladas.
-
-A partir de la versión 128 de <ph name="PRODUCT_NAME" />, este parámetro de configuración no controla el modo de desarrollador en la página de extensiones si se establece la política <ph name="EXTENSION_DEVELOPER_MODE_SETTINGS_POLICY_NAME" />.
-
-Esta política afecta a <ph name="CHROME_DEVTOOLS_NAME" />, al acceso directo al Protocolo de Herramientas para desarrolladores de Chrome (CDP) (por ejemplo, cuando se inicia con --remote-debugging-port o --remote-debugging-pipe) y al acceso al CDP a través de las APIs de chrome.debugger. Se aplican tanto esta política como la política <ph name="REMOTE_DEBUGGING_ALLOWED_POLICY_NAME" />: <ph name="REMOTE_DEBUGGING_ALLOWED_POLICY_NAME" /> controla si se puede iniciar la depuración remota, mientras que esta política restringe si se pueden inspeccionar los objetivos individuales, incluso cuando se está ejecutando la depuración remota.
-
-Las políticas <ph name="DEVELOPER_TOOLS_AVAILABILITY_ALLOWLIST_POLICY_NAME" /> y <ph name="DEVELOPER_TOOLS_AVAILABILITY_BLOCKLIST_POLICY_NAME" /> tienen prioridad sobre esta política. La disponibilidad de <ph name="CHROME_DEVTOOLS_NAME" /> se determina en el siguiente orden de prioridad:
-
-1. Si una URL coincide con un patrón de la política <ph name="DEVELOPER_TOOLS_AVAILABILITY_ALLOWLIST_POLICY_NAME" />, se permiten las <ph name="CHROME_DEVTOOLS_NAME" />.
-2. Si se establece <ph name="DEVELOPER_TOOLS_AVAILABILITY_ALLOWLIST_POLICY_NAME" /> y no se establece <ph name="DEVELOPER_TOOLS_AVAILABILITY_BLOCKLIST_POLICY_NAME" />, se bloquea cualquier URL que no esté en la lista de entidades permitidas.
-3. Si una URL coincide con un patrón de la política <ph name="DEVELOPER_TOOLS_AVAILABILITY_BLOCKLIST_POLICY_NAME" />, se bloquearán las <ph name="CHROME_DEVTOOLS_NAME" />.
-4. Si no se establece ninguna de las políticas o si una URL no coincide con ninguna de las listas, se usará esta política (<ph name="DEVELOPER_TOOLS_AVAILABILITY_POLICY_NAME" />) como mecanismo de resguardo.</translation>
 <translation id="8250048892729838843">Esta política dejó de estar disponible. Si habilitas la política o no la estableces, los dispositivos tendrán controles de informes detallados.
       Si inhabilitas la política, los dispositivos inscritos no tendrán controles de informes detallados.</translation>
 <translation id="82501412047133986">Esta política dejó de estar disponible en M88; Chrome ya no admite Flash. Si estableces la política, podrás especificar una lista de patrones de URL que indiquen los sitios que no pueden ejecutar el complemento <ph name="FLASH_PLUGIN_NAME" />.
@@ -12167,19 +12219,6 @@ Si se inhabilita, se bloqueará la página.</translation>
 <translation id="8269238942896230153">Las cuentas administradas deben ser cuentas principales y se pueden importar datos de navegación existentes cuando se cree la cuenta.</translation>
 <translation id="8270320981823560179">Drive</translation>
 <translation id="827054846390793641">Habilita la IU relacionada con la conexión en el escritorio host cuando una conexión está activa</translation>
-<translation id="8272422063636310696">Controla si se informará una página que usa tecnologías heredadas en función de su URL.
-
-Si estableces la política, se usarán las URLs cuyo prefijo coincida con una entrada de la lista de entidades permitidas para generar el informe y subirlo. Se ignorarán las URLs que no coincidan.
-Si no estableces la política o la estableces como una lista vacía, no se generará ningún informe.
-
-Los patrones de coincidencia usan un formato similar a los de la política "<ph name="URL_BLOCKLIST_POLICY_NAME" />", que se documentan en https://support.google.com/chrome/a?p=url_blocklist_filter_format. Tienen las siguientes excepciones:
- * No se admiten comodines "*".
- * Se ignoran el esquema, el puerto y la consulta.
- * Se pueden agregar hasta 100 URLs a la lista de entidades permitidas.
-
-Para <ph name="PRODUCT_NAME" />, esta política solo tendrá efecto si la máquina está inscrita en <ph name="CLOUD_MANAGEMENT_ENROLLMENT_TOKEN" />.
-
-Para obtener más información sobre las tecnologías heredadas, visita https://chromestatus.com/features.</translation>
 <translation id="8273183018575414926">Apps web progresivas</translation>
 <translation id="8274603902181597201">Borra el directorio principal de eCryptfs del usuario y crea un nuevo directorio principal ext4 encriptado.</translation>
 <translation id="8274926413890711289">Habilitar los controles de informes detallados</translation>
@@ -12250,6 +12289,23 @@ Para obtener más información sobre las tecnologías heredadas, visita https://
           Si esta política no se configura, se usará "BlockKeygen" y el usuario podrá cambiarla.</translation>
 <translation id="8314214821702356835">Permite que los usuarios reproduzcan contenido multimedia cuando está bloqueado el dispositivo</translation>
 <translation id="8316940611391250886">No permitir certificados que carezcan de una extensión subjectAlternativeName</translation>
+<translation id="8317862469025200834">Controla si se permite que la Navegación segura envíe hashes parciales de URLs
+a Google a través de un proxy mediante Oblivious HTTP para determinar
+si es seguro visitarlas.
+
+El proxy permite que los navegadores suban hashes parciales de URLs a Google
+sin que estén vinculados a la dirección IP del usuario. La política también permite
+que los navegadores suban los hashes parciales de URLs con mayor frecuencia para
+mejorar la calidad de la protección de la Navegación segura.
+
+Esta política se ignorará si la Navegación segura está inhabilitada.
+
+Si habilitas la política o no la configuras, se permitirán las
+búsquedas con proxy de mayor protección.
+
+Si inhabilitas la política, no se permitirán las búsquedas con proxy
+de mayor protección. Los hashes parciales de URLs se subirán a Google directamente con una frecuencia
+mucho menor, lo que reducirá la protección.</translation>
 <translation id="8319678975002906774">Establece los valores de la configuración administrada como los sitios web de orígenes específicos</translation>
 <translation id="8320149248919453401">Modo de carga de la batería</translation>
 <translation id="8320576119308783142">Mostrar el teclado en pantalla cuando corresponda.</translation>
@@ -12280,15 +12336,25 @@ Si no la estableces, el control con gestos faciales estará inicialmente inhabil
       Si se habilita esta política, no se programarán otros procesos en el mismo núcleo de CPU cuando se ejecute el proceso de renderización.
       Si inhabilitas esta política, todos los demás procesos se pueden programar en el mismo núcleo de CPU si se está ejecutando un proceso de renderizador en él.
       Si no se establece esta política, todos los demás procesos se pueden programar en el mismo núcleo de CPU si un proceso de renderizador se está ejecutando en el núcleo. Esta configuración predeterminada puede variar según la versión de <ph name="PRODUCT_NAME" />, las pruebas de campo actualmente en ejecución y la plataforma.</translation>
-<translation id="8337114537412769126">Si activas <ph name="DEFAULT_SEARCH_PROVIDER_ENABLED_POLICY_NAME" />, establecer <ph name="DEFAULT_SEARCH_PROVIDER_SUGGEST_URL_POST_PARAMS_POLICY_NAME" /> especificará los parámetros durante la búsqueda de sugerencias con POST. Se compone de pares de nombre y valor separados por comas. Si un valor es un parámetro de plantilla, como <ph name="SEARCH_TERM_MARKER" />, se reemplazará por datos de términos de búsqueda reales.
-
-      Si no estableces <ph name="DEFAULT_SEARCH_PROVIDER_SUGGEST_URL_POST_PARAMS_POLICY_NAME" />, se enviarán las solicitudes de búsqueda de sugerencias con el método GET.</translation>
 <translation id="8337200442224446773">Impedir la aleatorización del grupo de sockets para los proxies</translation>
 <translation id="8337961007759352651">Las secuencias de comandos para workers (web workers, service workers, etc.) requieren un tipo de MIME de JavaScript, como <ph name="MIMETYPE_TEXT_JAVASCRIPT" />. Se rechazarán las secuencias de comandos para workers con tipos de MIME heredados, como <ph name="MIMETYPE_TEXT_ASCII" />.</translation>
 <translation id="8339089771335211509">WebRTC solo utilizará la interfaz mediante una conexión pública, pero no se conectará mediante direcciones IP privadas.</translation>
 <translation id="8339420913453596618">Se inhabilitó el segundo factor</translation>
 <translation id="8341175887542205077">Inhabilitar la copia de seguridad y el restablecimiento para las máquinas virtuales con Linux</translation>
 <translation id="8344454543174932833">Importar favoritos del navegador predeterminado en la primera ejecución</translation>
+<translation id="8346800453980727307">Controla si se informará una página que usa tecnologías heredadas en función de su URL.
+
+Si estableces la política, se usarán las URLs cuyo prefijo coincida con una entrada de la lista de entidades permitidas para generar el informe y subirlo. Se ignorarán las URLs que no coincidan.
+Si no estableces la política o la estableces como una lista vacía, no se generará ningún informe.
+
+Los patrones de coincidencia usan un formato similar a los de la política "<ph name="URL_BLOCKLIST_POLICY_NAME" />", que se documentan en https://support.google.com/chrome/a?p=url_blocklist_filter_format. Tienen las siguientes excepciones:
+ * No se admiten comodines "*".
+ * Se ignoran el esquema, el puerto y la consulta.
+ * Se pueden agregar hasta 1,000 URLs a la lista de entidades permitidas.
+
+Para <ph name="PRODUCT_NAME" />, esta política solo será válida si la máquina está inscrita en <ph name="CLOUD_MANAGEMENT_ENROLLMENT_TOKEN" />
+
+Para obtener más información sobre las tecnologías heredadas, visita https://chromestatus.com/features.</translation>
 <translation id="8347993687936322631">Ten en cuenta que esta política es obsoleta y se quitará en la versión 85 de <ph name="PRODUCT_OS_NAME" />. En su lugar, utiliza <ph name="POWER_MANAGEMENT_IDLE_SETTINGS_POLICY_NAME" />.
 
           Esta política proporciona un valor de resguardo para las políticas <ph name="IDLE_ACTION_AC_POLICY_NAME" /> y <ph name="IDLE_ACTION_BATTERY_POLICY_NAME" /> más específicas. Cuando se configura esta política, se utiliza su valor si no se establece la política más específica correspondiente.
@@ -12403,6 +12469,13 @@ Si no estableces esta política, se usará el valor predeterminado global para t
 
       Si no estableces la política, se aplicará la tasa predeterminada de 15 minutos.</translation>
 <translation id="8420426128163801949">Permitir que los usuarios activen o desactiven la conexión Bluetooth</translation>
+<translation id="8420679458381299852">Permite establecer una lista de patrones de URL que especifique en qué sitios las integraciones de la app de Gemini pueden actuar directamente en las páginas web.
+
+Las URLs que no coinciden con la lista de entidades permitidas ni con la lista de entidades bloqueadas utilizan <ph name="GEMINI_ACT_ON_WEB_SETTINGS_POLICY_NAME" />.
+
+Si una URL coincide con la lista de entidades permitidas y la lista de entidades bloqueadas, el filtro más específico determinará si se permite o se bloquea. Si coinciden filtros igualmente específicos de ambas listas, la lista de entidades permitidas tendrá prioridad.
+
+Para obtener información detallada sobre los patrones de URL válidos, consulta https://support.google.com/chrome/a?p=url_blocklist_filter_format.</translation>
 <translation id="8421202694245456861">Configurar la función de subtítulos de <ph name="CLASS_TOOLS_NAME" /></translation>
 <translation id="8422658829373743789">Controlar el comportamiento nuevo de envío de eventos en los controles de formularios inhabilitados</translation>
 <translation id="8423237137411858515">Guardar los archivos locales en modo de solo lectura</translation>
@@ -12438,7 +12511,6 @@ las configuren.</translation>
 
       Si se establece la política, se borrarán las instantáneas anteriores según sea necesario para respetar el límite. Si se establece la política como "0", no se realizarán instantáneas.</translation>
 <translation id="8446679541472571487">Mostrar la pantalla de presentación de la IA durante el acceso</translation>
-<translation id="8451205236854734195">Permitir sugerencias de Chrome</translation>
 <translation id="8451988835943702790">Usar la página Nueva pestaña como página principal</translation>
 <translation id="8452787853105404870">Enviar datos de hardware a Google para admitir mejoras en ChromeOS Flex</translation>
 <translation id="8453218444172088993">Inhabilitar la configuración de <ph name="PRIVACY_SANDBOX_NAME" /> de temas de anuncios para los usuarios</translation>
@@ -12703,6 +12775,18 @@ A partir de <ph name="PRODUCT_NAME" /> 147, esta política dejará de estar disp
 <translation id="8598252733604444967">Permitir que se ejecuten las Apps de Chrome instaladas por el administrador.</translation>
 <translation id="859937827887158048">No permitir descargas de actualizaciones automáticas entre pares</translation>
 <translation id="8600280933078435582">Aplicaciones para Linux</translation>
+<translation id="8602170250942247815">Esta política permite volver al comportamiento heredado del alcance de las cookies.
+
+Significa que se puede acceder a las cookies establecidas en un protocolo (p. ej., HTTPS) o puerto específico desde otro.
+
+Si estableces la política con el valor "1", las cookies no se vincularán a su esquema y puerto de origen.
+
+Si la estableces en 0 o no la estableces, las cookies se comportarán con un alcance vinculado al origen.
+
+Esta configuración solo se aplicará a los dominios de nivel superior (p. ej., example.com) y no a los
+subdominios (p. ej., sub.example.com).
+
+La política se eliminará en el futuro.</translation>
 <translation id="8603454805657060638">Si estableces la política, el administrador podrá cambiar la dirección MAC (control de acceso al medio) cuando enchufes un dispositivo al conector. Cuando un conector está enchufado a algunos modelos de dispositivos, la dirección MAC designada para el conector del dispositivo ayuda a identificar el dispositivo de forma predeterminada en Ethernet.
 
       Si seleccionas "DeviceDockMacAddress" o no estableces la política, se usará la dirección MAC designada para el conector del dispositivo.
@@ -13026,8 +13110,6 @@ de forma predeterminada a partir de M119.
 <translation id="8812091410765157924">Solo permitir que se abran ventanas emergentes destinadas a <ph name="BLANK_PAGE_NAME" /> para interactuar con la página que abrió la ventana emergente si esta página habilita esta interacción de forma explícita</translation>
 <translation id="8812631362927615118">Habilitar la autenticación propia cuando se informen los indicadores de seguridad del usuario</translation>
 <translation id="8816370949847593408">En función del estado del lanzamiento de la desactivación, es posible que no se puedan ejecutar las Apps de Chrome.</translation>
-<translation id="8818768076343557335">Predecir las acciones de red en cualquier red que no sea móvil
-          (Dejó de estar disponible en la versión 50 y se quitó en la versión 52. Después de esta versión, si se establece el valor 1, se trata como 0; es decir, se predicen las acciones de red en cualquier conexión de red).</translation>
 <translation id="8820434908768990758">Habilitar el aislamiento de sitios para todos los sitios web, pero permitir que el usuario lo inhabilite</translation>
 <translation id="8821678641132607468">Si habilitas la política, se importará el historial de navegación del navegador predeterminado anterior en la primera ejecución. Si la inhabilitas o no la estableces, no se importará ningún historial de navegación en la primera ejecución.
 
@@ -13092,24 +13174,6 @@ Para obtener información detallada sobre los patrones de <ph name="URL_LABEL" /
 <translation id="8854571659927427063">Si habilitas la política, se importarán los favoritos del navegador predeterminado anterior en la primera ejecución. Si la inhabilitas o no la estableces, no se importará ningún favorito en la primera ejecución.
 
       Los usuarios podrán activar un diálogo de importación; la casilla de verificación correspondiente a los favoritos estará marcada o desmarcada en función del valor de esta política.</translation>
-<translation id="8857793979935465678">Esto controla si se permite que el modo de protección estándar de la Navegación segura
-envíe hashes parciales de URLs a Google a través de un proxy con un Oblivious HTTP
-para determinar si la URL es segura.
-
-El proxy permite que los navegadores suban hashes parciales de URLs a Google
-sin que estén vinculados a la dirección IP del usuario. La política también permite
-que los navegadores suban los hashes parciales de URLs con mayor frecuencia para
-mejorar la calidad de la protección de la Navegación segura.
-
-Se ignorará esta política si la Navegación segura está inhabilitada o se establece en el modo de protección
-mejorada.
-
-Si habilitas la política o no la estableces, se permitirán las
-búsquedas con proxy de mayor protección.
-
-Si inhabilitas la política, no se permitirán las búsquedas
-con proxy de mayor protección. Los hashes parciales de URLs se subirán a Google directamente con una frecuencia mucho
-menor, lo que disminuirá la protección.</translation>
 <translation id="8860342862142842017">Inhabilitar la aplicación del Certificado de transparencia para una lista de hash de subjectPublicKeyInfo</translation>
 <translation id="8860894781631833477">Los usuarios pueden configurar el canal de versiones de <ph name="PRODUCT_OS_NAME" /></translation>
 <translation id="8862086508140571198">Esta política permite establecer una lista de DLC (contenido descargable) para que se descarguen lo antes posible. Los DLC descargados estarán disponibles para todos los usuarios en el dispositivo.
@@ -13332,6 +13396,7 @@ Para obtener más información sobre el manejo de datos de las funciones potenci
 Si habilitas esta política o no la estableces, se habilitarán las integraciones seleccionadas en <ph name="CONTEXTUAL_GOOGLE_INTEGRATIONS_CONFIGURATION" />.
 
 Si la inhabilitas, se inhabilitarán todas las integraciones.</translation>
+<translation id="8990909333443674504">Las extensiones instaladas por el usuario están bloqueadas en el modo Aislado</translation>
 <translation id="8992176907758534924">No permitir que ningún sitio muestre imágenes.</translation>
 <translation id="8994850249590725417">No mostrar las notificaciones de privacidad</translation>
 <translation id="8994954504552592260">Habilita la migración de los dispositivos administrados por <ph name="MS_AD_NAME" /> a la administración en la nube. Esta política permite el comienzo remoto de una migración sin contacto de varios dispositivos pertenecientes a una empresa. Además, la migración será lo más transparente posible para los usuarios finales.
@@ -13427,6 +13492,26 @@ Esta política es una medida temporal y se quitará en la versión M176.</transl
 <translation id="904090524252041302">Una política para controlar si el motor de accesibilidad puede calcular de forma dinámica un filtro para el árbol de accesibilidad en <ph name="PRODUCT_NAME" /> para mejorar el rendimiento.
 Si habilitas la política o no la estableces, el motor de accesibilidad podrá calcular de forma dinámica los modos de filtro del árbol de accesibilidad en <ph name="PRODUCT_NAME" />, lo que podría mejorar el rendimiento.
 Si la inhabilitas, el motor de accesibilidad no podrá calcular de forma dinámica los modos de filtro para el árbol de accesibilidad.</translation>
+<translation id="9045831045345316780">Si le asignas a la política el valor "0" (la opción predeterminada), podrás acceder a las <ph name="CHROME_DEVTOOLS_NAME" /> y a la Consola de JavaScript. No obstante, no podrás hacerlo en el contexto de extensiones instaladas por una política empresarial y, a partir de la versión 114 y si el usuario es administrado, tampoco podrás hacerlo en el contexto de extensiones integradas en el navegador. Si le asignas a la política el valor "1", podrás acceder las <ph name="CHROME_DEVTOOLS_NAME" /> y a la Consola de JavaScript en todos los contextos, incluido el de extensiones instaladas por una política empresarial. Si le asignas a la política el valor "2", no podrás acceder a las <ph name="CHROME_DEVTOOLS_NAME" /> ni inspeccionar elementos de sitios web.
+
+Esta configuración también desactivará las combinaciones de teclas y las entradas del menú contextual o de cualquier menú que permiten abrir las <ph name="CHROME_DEVTOOLS_NAME" /> o la Consola de JavaScript.
+
+A partir de la versión 99 de <ph name="PRODUCT_NAME" />, esta configuración también controla los puntos de entrada de la función "Ver el código fuente de la página". Si estableces esta política como "DeveloperToolsDisallowed" (valor 2), los usuarios no podrán acceder a la vista de los códigos fuente mediante una combinación de teclas ni a través del menú contextual. Para bloquear la vista de los códigos fuente, debes agregar "view-source:*" a la política <ph name="URL_BLOCKLIST_POLICY_NAME" />.
+
+A partir de la versión 119 de <ph name="PRODUCT_NAME" />, este parámetro de configuración también controla si se puede activar y usar el modo de desarrollador para las apps web aisladas.
+
+A partir de la versión 128 de <ph name="PRODUCT_NAME" />, este parámetro de configuración no controla el modo de desarrollador en la página de extensiones si se establece la política <ph name="EXTENSION_DEVELOPER_MODE_SETTINGS_POLICY_NAME" />.
+
+Esta política afecta a las <ph name="CHROME_DEVTOOLS_NAME" />, el acceso directo al Protocolo de herramientas para desarrolladores de Chrome (CDP) (por ejemplo, cuando se inicia con --remote-debugging-port o --remote-debugging-pipe) y el acceso al CDP a través de las APIs de chrome.debugger. Se aplican tanto esta política como la política <ph name="REMOTE_DEBUGGING_ALLOWED_POLICY_NAME" />: <ph name="REMOTE_DEBUGGING_ALLOWED_POLICY_NAME" /> controla si se puede iniciar la depuración remota, mientras que esta política restringe si se pueden inspeccionar los objetivos individuales, incluso cuando se está ejecutando la depuración remota.
+
+Las políticas <ph name="DEVELOPER_TOOLS_AVAILABILITY_ALLOWLIST_POLICY_NAME" /> y <ph name="DEVELOPER_TOOLS_AVAILABILITY_BLOCKLIST_POLICY_NAME" /> tienen prioridad sobre esta política. La disponibilidad de <ph name="CHROME_DEVTOOLS_NAME" /> se determina en el siguiente orden de prioridad:
+
+1. Si una URL coincide con un patrón de la política <ph name="DEVELOPER_TOOLS_AVAILABILITY_ALLOWLIST_POLICY_NAME" />, se permiten las <ph name="CHROME_DEVTOOLS_NAME" />.
+2. Si se establece <ph name="DEVELOPER_TOOLS_AVAILABILITY_ALLOWLIST_POLICY_NAME" /> y no se establece <ph name="DEVELOPER_TOOLS_AVAILABILITY_BLOCKLIST_POLICY_NAME" />, se bloquea cualquier URL que no esté en la lista de entidades permitidas.
+3. Si una URL coincide con un patrón de la política <ph name="DEVELOPER_TOOLS_AVAILABILITY_BLOCKLIST_POLICY_NAME" />, se bloquearán las <ph name="CHROME_DEVTOOLS_NAME" />.
+4. Si no se establece ninguna de las políticas o si una URL no coincide con ninguna de las listas, se usará esta política (<ph name="DEVELOPER_TOOLS_AVAILABILITY_POLICY_NAME" />) como mecanismo de resguardo.
+
+En <ph name="IOS_NAME" />, si estableces esta política en 2, se inhabilita el parámetro de configuración del Inspector web y se impide la inspección de páginas web desde una computadora conectada. Si estableces esta política en 0 o 1, o no la estableces, los usuarios pueden controlar el parámetro de configuración del Inspector web en la configuración de contenido (inhabilitado de forma predeterminada). Los cambios en esta política se aplican a las pestañas que se abran después de que el cambio entre en vigencia. Las páginas web que ya estén abiertas mantendrán su estado actual del Inspector web hasta que se vuelva a abrir la pestaña o se reinicie el navegador.</translation>
 <translation id="9046248916118130378">Si habilitas la política, <ph name="PRODUCT_NAME" /> podrá recopilar registros de textos de WebRTC a partir de los servicios de Google, como Google Meet, y subirlos a Google. Estos registros incluyen información de diagnóstico que permite depurar problemas relacionados con llamadas de video o audio de <ph name="PRODUCT_NAME" />, como metadatos de texto que describen transmisiones entrantes y salientes de WebRTC, entradas de registro específicas de WebRTC y otra información adicional del sistema. Estos registros no incluyen contenido de audio o video de la reunión.
 Si inhabilitas la política, no se subirán esos registros a Google. Los registros se acumularán localmente en el dispositivo del usuario.
 Si no estableces la política, <ph name="PRODUCT_NAME" /> podrá recopilar y subir esos registros de forma predeterminada.</translation>
@@ -13497,14 +13582,6 @@ Nota: Si reinicias el dispositivo, se borrará la memoria caché. Se almacenan e
 <translation id="9087652369391570821">Política de configuración para Chrome Enterprise Connector OnFileTransfer</translation>
 <translation id="9088433379343318874">Habilitar el proveedor de contenido de un usuario supervisado</translation>
 <translation id="9088444059179765143">Configurar el método de detección automática de la zona horaria</translation>
-<translation id="9091741086777905807">Identificador de zona horaria de IANA (p.ej., "America/Toronto") que se usa para dar formato a las marcas de tiempo de las marcas de agua (se admite a partir de Chrome 152). El valor predeterminado es "user_device".</translation>
-<translation id="9094681501120769194">Controla si el lector de PDF de <ph name="PRODUCT_NAME" /> usa un iframe fuera del proceso (OOPIF). Esta será la nueva arquitectura del lector de PDF en el futuro, ya que es más simple y facilita la incorporación de nuevas funciones. El lector de PDF GuestView existente es una arquitectura desactualizada y compleja que dejará de estar disponible.
-
-Si habilitas esta política o no la estableces, <ph name="PRODUCT_NAME" /> podrá usar la arquitectura del lector de PDF de OOPIF. Una vez que la habilites o no la establezcas, <ph name="PRODUCT_NAME" /> decidirá el comportamiento predeterminado.
-
-Si la inhabilitas, <ph name="PRODUCT_NAME" /> usará de forma estricta el lector de PDF GuestView existente. Incorpora una página web con un árbol de marcos independiente en otra página web.
-
-Esta política dejó de estar disponible en la versión M152 y se quitará en la versión M155. Se quitará el lector de PDF GuestView y siempre se usará la arquitectura del lector de PDF de iframe fuera del proceso (OOPIF).</translation>
 <translation id="9095599826504830315">No permitir la Comparación de pestañas.</translation>
 <translation id="9096772739225230999">No informar la configuración de la red</translation>
 <translation id="9098409326885953506">Detecta una ventana queda cubierta y suspende su pintura</translation>

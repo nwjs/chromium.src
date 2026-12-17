@@ -49,6 +49,7 @@ source_set("browser_tests") {
 
   sources = [
     "glic_actor_attempt_otp_filling_browsertest.cc",
+    "glic_actor_conversation_anchor_browsertest.cc",
     "glic_actor_task_lifecycle_browsertest.cc",
     "new_glic_actor_functional_browsertest.h",
   ]
@@ -60,13 +61,17 @@ source_set("browser_tests") {
     "//chrome/browser/actor:test_support",
     "//chrome/browser/affiliations",
     "//chrome/browser/autofill",
+    "//chrome/browser/critical_actions",
     "//chrome/browser/glic",
     "//chrome/browser/glic:glic_metrics",
     "//chrome/browser/glic/test_support",
     "//chrome/common:actor_webui_mojom",
-    "//chrome/test:test_support",
     "//components/affiliations/core/browser:test_support",
+    "//components/critical_actions/core/browser",
+    "//components/keyed_service/content",
     "//components/one_time_tokens/core/browser:test_support",
+    "//components/performance_manager",
+    "//net:test_support",
   ]
 
   if (!is_android) {
@@ -77,6 +82,11 @@ source_set("browser_tests") {
       "glic_actor_functional_browsertest.h",
       "glic_actor_metrics_functional_browsertest.cc",
       "glic_actor_tab_functional_browsertest.cc",
+    ]
+    deps += [
+      "//chrome/browser/actor/ui",
+      "//chrome/test/base:ui_test_utils",
+      "//components/policy/core/common:test_support",
     ]
   }
 }

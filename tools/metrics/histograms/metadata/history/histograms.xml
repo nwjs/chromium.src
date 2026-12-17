@@ -22,25 +22,6 @@ chromium-metrics-reviews@google.com.
 
 <histograms>
 
-<variants name="ClusteringRequestSource">
-  <variant name="" summary="all requests"/>
-  <variant name=".AllKeywordCacheRefresh"
-      summary="only requests for the all-keyword-cache which occurs about
-               once every 2 hours but can vary if e.g. the user isn't
-               interacting with the omnibox"/>
-  <variant name=".NewTabPage"
-      summary="only requests for the Journeys module on load of the New Tab
-               Page"/>
-  <variant name=".ShortKeywordCacheRefresh"
-      summary="only requests for the short-keyword cache which occurs up to
-               once every 10 seconds but can vary if e.g. the user isn't
-               interacting with the omnibox"/>
-  <variant name=".WebUI"
-      summary="only requests for the Journeys this WebUI within History or
-               Side Panel, either query-less or query states, both on load
-               and on scroll"/>
-</variants>
-
 <variants name="HasCriticalActions">
   <variant name="WithCriticalActions"
       summary="results contained local visits and critical actions were
@@ -164,7 +145,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="History.BrowsingHistoryResult.{LocalOrRemote}.{VisitAge}"
-    units="visits" expires_after="2027-03-14">
+    units="visits" expires_after="2027-05-16">
   <owner>treib@chromium.org</owner>
   <owner>src/components/sync/OWNERS</owner>
   <component>1456716</component>
@@ -173,6 +154,11 @@ chromium-metrics-reviews@google.com.
     (i.e. when the page is opened, when the user scrolls to the bottom of the
     available list, and when the user changes the search terms). Records the
     number of {LocalOrRemote} visits from {VisitAge}.
+
+    Counts entries after BrowsingHistoryService merges visits. Since M159,
+    chrome://history queries with QueryOptions::KEEP_ALL_DUPLICATES, so a batch
+    holds a fixed number of visits rather than entries, and Desktop values
+    decrease from M159.
   </summary>
   <token key="LocalOrRemote">
     <variant name="Combined" summary="combined (local and remote)"/>
@@ -459,18 +445,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="History.Clusters.Actions.DidMakeQuery" enum="BooleanQueried"
-    expires_after="2025-06-08">
-  <owner>mcrouse@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    Logged when the user closes the chrome://history/journeys page (e.g. closed
-    tab, navigated in the same tab, or closed browser). Logs whether the user
-    made a query on their history from the journeys page.
-  </summary>
-</histogram>
-
 <histogram name="History.Clusters.Actions.FinalState.Number{Event}"
     units="count" expires_after="never">
 <!-- expires-never: part of vital metric ChromeSearch.Actions -->
@@ -494,19 +468,6 @@ chromium-metrics-reviews@google.com.
         summary="Toggles to from basic history UI"/>
     <variant name="VisibilityToggles" summary="Journeys UI toggles on/off"/>
   </token>
-</histogram>
-
-<histogram name="History.Clusters.Actions.FinalState.WasSuccessful"
-    enum="BooleanSuccess" expires_after="2025-09-14">
-  <owner>mcrouse@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    Logged when the user closes the chrome://history/journeys page (e.g., closed
-    tab, navigated in the same tab, or closed browser). Logs whether the users
-    interaction with the UI was deemed successful or not. Success is defined as
-    a link was clicked, a cluster was opened, or a deletion event occurred.
-  </summary>
 </histogram>
 
 <histogram name="History.Clusters.Actions.InitialState"
@@ -549,27 +510,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram
-    name="History.Clusters.Backend.ClusterSimilarityHeuristicsProcessor.ClusterSearchTermOverriden"
-    enum="Boolean" expires_after="2024-04-28">
-  <owner>sophiechang@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    Logs whether the canonical search term for the cluster was overridden when
-    one was already generated for it. Logged for all but the first search visit
-    in each cluster processed that has multiple search visits when the Journeys
-    UI is shown.
-
-    A cluster can have multiple search visits and we expect that search visits
-    in the same cluster all have the same search term (or no search term at
-    all). However, this does not seem to be true as we have seen crashes in the
-    wild that make this assumption. This metric tracks how often a search visit
-    had non-empty search terms that differed from the search terms of the
-    previous search visit with non-empty search terms in the same cluster.
-  </summary>
-</histogram>
-
 <histogram name="History.Clusters.Backend.ComputeClusters.ThreadTime"
     units="ms" expires_after="2024-04-28">
   <owner>sophiechang@chromium.org</owner>
@@ -583,90 +523,6 @@ chromium-metrics-reviews@google.com.
     visits, which could be triggered from several things, including loading the
     journeys UI, putting a query in the journeys page, etc.
   </summary>
-</histogram>
-
-<histogram name="History.Clusters.Backend.ComputeClustersForUI.ThreadTime"
-    units="ms" expires_after="2024-04-28">
-  <owner>sophiechang@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    Logs the time taken to determine how clusters should be displayed once the
-    initial context clusters have been formed, which is performed on a
-    background worker. This does not include any thread hop or queuing delay.
-    Logged when clusters have been calculated based on any request to cluster
-    visits, which could be triggered from several things, including loading the
-    journeys UI, putting a query in the journeys page, etc. This is a segment
-    within `History.Clusters.Backend.ComputeClusters.ThreadTime`.
-  </summary>
-</histogram>
-
-<histogram
-    name="History.Clusters.Backend.ComputeClusterTriggerability2.ThreadTime"
-    units="ms" expires_after="2024-04-28">
-  <owner>sophiechang@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    Logs the time taken to run the steps during a clustering pass that are
-    required for determinining the triggerability for a cluster, which is
-    performed on a background worker. This does not include any thread hop or
-    queuing delay. Logged when clusters have been calculated based on any
-    request to cluster visits, which could be triggered from several things,
-    including loading the journeys UI, putting a query in the journeys page,
-    etc. This is a segment within
-    `History.Clusters.Backend.ComputeClusters.ThreadTime`.
-  </summary>
-</histogram>
-
-<histogram name="History.Clusters.Backend.ContextClusterer.ThreadTime"
-    units="ms" expires_after="2025-03-09">
-  <owner>sophiechang@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    Logs the time taken to run the initial context clustering pass, which is
-    performed on a background worker. This does not include any thread hop or
-    queuing delay. Logged when clusters have been calculated based on any
-    request to cluster visits, which could be triggered from several things,
-    including loading the journeys UI, putting a query in the journeys page,
-    etc. This is a segment within
-    `History.Clusters.Backend.ComputeClusters.ThreadTime`.
-  </summary>
-</histogram>
-
-<histogram
-    name="History.Clusters.Backend.FilterClusterProcessor.ClusterFilterReason{Source}"
-    enum="ClusterFilterReason" expires_after="2024-12-08">
-  <owner>sophiechang@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    Logs the reason why a cluster was filtered out of the return set for each
-    cluster provided to the clustering backend when invoked by {Source}. Note
-    that a single cluster can log multiple values in this metric if it is
-    ineligible for multiple reasons.
-  </summary>
-  <token key="Source" variants="ClusteringRequestSource"/>
-</histogram>
-
-<histogram
-    name="History.Clusters.Backend.FilterClusterProcessor.NumClusters.{Segment}{Source}"
-    units="counts" expires_after="2024-06-02">
-  <owner>sophiechang@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    Logs the number of clusters {Segment} each time {Source} invokes the
-    clustering backend with a functional filtering configuration. Note that the
-    max count is limited to the size of the initial batch sent to the clustering
-    backend.
-  </summary>
-  <token key="Segment">
-    <variant name="PostFilter" summary="after applying the filtering criteria"/>
-    <variant name="PreFilter" summary="before applying the filtering criteria"/>
-  </token>
-  <token key="Source" variants="ClusteringRequestSource"/>
 </histogram>
 
 <histogram name="History.Clusters.Backend.KeywordCache.AllKeywordsCount"
@@ -694,30 +550,6 @@ chromium-metrics-reviews@google.com.
     clusters have been calculated based on any request to cluster visits, which
     could be triggered from several things, including loading the journeys UI,
     putting a query in the journeys page, etc..
-  </summary>
-</histogram>
-
-<histogram name="History.Clusters.Backend.NumVisitsBelowFold"
-    units="number visits" expires_after="2025-06-08">
-  <owner>sophiechang@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    Logs the number of visits that are &quot;below the fold&quot; in each
-    cluster after hidden and done visits have been culled. Logged for each
-    cluster that is shown to the user in the Journeys WebUI.
-  </summary>
-</histogram>
-
-<histogram name="History.Clusters.Backend.NumVisitsBelowFoldPercentage"
-    units="%" expires_after="2024-04-28">
-  <owner>sophiechang@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    Logs the percentage of visits that are &quot;below the fold&quot; in each
-    cluster after hidden and done visits have been culled. Logged for each
-    cluster that is shown to the user in the Journeys WebUI.
   </summary>
 </histogram>
 
@@ -764,213 +596,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="History.Clusters.Backend.UpdateClusters.Counts.{Segment}"
-    units="count" expires_after="2024-04-28">
-  <owner>manukh@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    Near startup and every 1 hour afterwards, unclustered visits are clustered,
-    and the clusters are persisted in the history DB.
-
-    As needed, both fresh and persisted clusters are fetched. Clusters are
-    fetched for: a) displaying on the Journeys WebUI and b) generating keyword
-    caches to match with omnibox inputs and show journey chips or suggestions in
-    the omnibox.
-
-    Each update consists of multiple batches of 1-3 days. The number of batches
-    depends on how long ago the last update occurred, which could have been 0-90
-    days ago.
-
-    Recorded for every batch of visits clustered; can be recorded more than once
-    every hour.
-
-    {Segment}
-  </summary>
-  <token key="Segment">
-    <variant name="NumClustersReplaced"
-        summary="This slice records the number of clusters included in the
-                 visits and therefore replaced from the DB. Not recorded if
-                 there were 0 visits. Recorded even if there were 0 model
-                 clusters or 0 replaced clusters."/>
-    <variant name="NumClustersReturned"
-        summary="This slice records the number of clusters returned from the
-                 cluster model. Not recorded if there were 0 visits. Recorded
-                 een if there were 0 clusters."/>
-    <variant name="NumVisitsToCluster"
-        summary="This slice records the number of visits returned and sent to
-                 the cluster model. Recorded even if there were 0 visits."/>
-  </token>
-</histogram>
-
-<histogram name="History.Clusters.Backend.UpdateClusters.{Segment}" units="ms"
-    expires_after="2024-03-31">
-  <owner>manukh@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    Near startup and every 1 hour afterwards, unclustered visits are clustered,
-    and the clusters are persisted in the history DB.
-
-    As needed, both fresh and persisted clusters are fetched. Clusters are
-    fetched for: a) displaying on the Journeys WebUI and b) generating keyword
-    caches to match with omnibox inputs and show journey chips or suggestions in
-    the omnibox.
-
-    This histogram records the latency breakdown for updating clusters.
-
-    Recorded for every batch of visits clustered; can be recorded more than once
-    every hour.
-
-    This slice records the time between the main thread requesting and
-    {Segment}.
-  </summary>
-  <token key="Segment">
-    <variant name="ComputeClustersLatency"
-        summary="receiving clusters from the model"/>
-    <variant name="GetAnnotatedVisitsToClusterLatency"
-        summary="receiving annotated visits to cluster (which can include
-                 clustered, unclustered, incomplete, and complete visits)"/>
-    <variant name="PersistClustersLatency"
-        summary="receiving acknowledgement for completion of persisting the
-                 clusters to the history DB"/>
-    <variant name="Total"
-        summary="the main thread being notified that the work was completed"/>
-  </token>
-</histogram>
-
-<histogram
-    name="History.Clusters.Backend.UpdateClusterTriggerability.DidUpdateClusterTriggerability{Segment}"
-    enum="Boolean" expires_after="2024-11-17">
-  <owner>sophiechang@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    On navigation, context clusters are created, grown, and persisted.
-
-    On startup and every 1 hour afterwards, these context clusters have their
-    triggability calculated. Context clusters older than 2 hours are not updated
-    are not re-updated after the initial triggability is calculated. However, if
-    there are unclustered visits (due to visits from before the user had context
-    clustering enabled or synced visits without a cluster ID), they will also be
-    context clustered with their triggerability calculated as well.
-
-    When a user visits the Journeys WebUI, persisted clusters (both those with
-    and without triggerability calculated) are fetched. Clusters are then
-    augmented with appropriate metadata needed for displaying on the Journeys
-    WebUI (e.g. ranking, deduping, labeling).
-
-    When the keyword cache used to match omnibox inputs and show journey chips
-    or suggestions in the omnibox needs updating, context clusters (both those
-    with and without triggerability calculated) are fetched.
-
-    This histogram records whether there was at least one cluster's
-    triggerability was updated {Segment}.
-
-    Recorded for every batch of clusters to be updated; can be recorded more
-    than once every hour (Finch-configurable).
-  </summary>
-  <token key="Segment">
-    <variant name="" summary="during a run of the task"/>
-    <variant name=".AfterFilteredClustersEmpty"
-        summary="after a call to fetch persisted clusters returned only
-                 clusters that have all had their triggerability calculated
-                 already"/>
-  </token>
-</histogram>
-
-<histogram
-    name="History.Clusters.Backend.UpdateClusterTriggerability.HadUnclusteredVisitsToCluster"
-    enum="Boolean" expires_after="2024-06-02">
-  <owner>sophiechang@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    On navigation, context clusters are created, grown, and persisted.
-
-    On startup and every 1 hour afterwards, these context clusters have their
-    triggability calculated. Context clusters older than 2 hours are not updated
-    are not re-updated after the initial triggability is calculated. However, if
-    there are unclustered visits (due to visits from before the user had context
-    clustering enabled or synced visits without a cluster ID), they will also be
-    context clustered with their triggerability calculated as well.
-
-    When a user visits the Journeys WebUI, persisted clusters (both those with
-    and without triggerability calculated) are fetched. Clusters are then
-    augmented with appropriate metadata needed for displaying on the Journeys
-    WebUI (e.g. ranking, deduping, labeling).
-
-    When the keyword cache used to match omnibox inputs and show journey chips
-    or suggestions in the omnibox needs updating, context clusters (both those
-    with and without triggerability calculated) are fetched.
-
-    This histogram records whether there were unclustered visits left to cluster
-    in the first run of this task. When this trends to all false, this
-    additional step can get deleted.
-
-    Recorded for every batch of clusters to be updated; can be recorded more
-    than once every hour.
-  </summary>
-</histogram>
-
-<histogram
-    name="History.Clusters.Backend.UpdateClusterTriggerability.{Segment}"
-    units="ms" expires_after="2025-09-07">
-  <owner>manukh@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    On navigation, context clusters are created, grown, and persisted.
-
-    On startup and every 1 hour afterwards, these context clusters have their
-    triggability calculated. Context clusters older than 2 hours are not updated
-    are not re-updated after the initial triggability is calculated. However, if
-    there are unclustered visits (due to visits from before the user had context
-    clustering enabled or synced visits without a cluster ID), they will also be
-    context clustered with their triggerability calculated as well.
-
-    When a user visits the Journeys WebUI, persisted clusters (both those with
-    and without triggerability calculated) are fetched. Clusters are then
-    augmented with appropriate metadata needed for displaying on the Journeys
-    WebUI (e.g. ranking, deduping, labeling).
-
-    When the keyword cache used to match omnibox inputs and show journey chips
-    or suggestions in the omnibox needs updating, context clusters (both those
-    with and without triggerability calculated) are fetched.
-
-    This histogram records the latency breakdown for updating cluster
-    triggerability.
-
-    Recorded for every batch of clusters to be updated; can be recorded more
-    than once every hour.
-
-    This slice records the time between the main thread requesting and
-    {Segment}.
-  </summary>
-  <token key="Segment">
-    <variant name="ComputeClusterTriggerabilityLatency"
-        summary="receiving cluster triggerability metadata from the model"/>
-    <variant name="ComputeContextClustersLatency"
-        summary="receiving context clusters from unclustered visits from the
-                 model"/>
-    <variant name="GetAnnotatedVisitsToClusterLatency"
-        summary="receiving persisted unclustered visits to compute context
-                 clusters for for"/>
-    <variant name="GetMostRecentPersistedClustersLatency"
-        summary="receiving persisted clusters to compute cluster
-                 triggerability metadata for"/>
-    <variant name="PersistClusterTriggerabilityLatency"
-        summary="receiving acknowledgement for completion of persisting the
-                 cluster triggerability metadata to the history DB"/>
-    <variant name="PersistContextClustersLatency"
-        summary="receiving acknowledgement for completion of persisting the
-                 context clusters formed from unclustered visits to the
-                 history DB"/>
-    <variant name="Total"
-        summary="the main thread being notified that the work was completed"/>
-  </token>
-</histogram>
-
 <histogram
     name="History.Clusters.Backend.WasClusterFiltered.{ClusterFilterReason}"
     enum="BooleanFiltered" expires_after="2024-10-06">
@@ -1000,10 +625,7 @@ chromium-metrics-reviews@google.com.
     considers whether to add the visit to a new cluster or an existing cluster.
 
     This histogram records the processing breakdown for persisting visits to
-    group them into context clusters. Recorded each time {Segment}. The
-    histograms here summed up with the histograms as part of
-    `History.Clusters.ContextClusterer.VisitProcessingLatency` record the total
-    latency for context clustering.
+    group them into context clusters. Recorded each time {Segment}.
   </summary>
   <token key="Segment">
     <variant name="AddVisitsToCluster"
@@ -1015,64 +637,6 @@ chromium-metrics-reviews@google.com.
                  existing visit already part of a cluster and needs to be
                  updated"/>
   </token>
-</histogram>
-
-<histogram
-    name="History.Clusters.ContextClusterer.NumUnpersistedVisitsBeforeClusterPersisted"
-    units="num unpersisted visits" expires_after="2024-06-02">
-  <owner>sophiechang@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    When we decide a new visit belongs to a new cluster, we asyncly reserve a
-    new cluster ID and add the visit to the cluster. When subsequent visits
-    belong to the same cluster, we asyncly add those visits to the cluster. When
-    the latter occurs before the former completes, i.e. when there are multiple
-    visits done that belong in the same cluster before the cluster ID was
-    reserved, we queue those subsequent visits and only add them when the
-    cluster ID is reserved.
-
-    This histogram records the number of visits that were waiting to be
-    persisted while waiting for the persisted ID of the containg cluster to be
-    received. Recorded at most once per cluster that is generated via the
-    navigation graph.
-  </summary>
-</histogram>
-
-<histogram
-    name="History.Clusters.ContextClusterer.VisitProcessingLatency.{Segment}"
-    units="ms" expires_after="2024-10-06">
-  <owner>sophiechang@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    When the user visits a page, `ContextClustererHistoryServiceObserver`
-    considers whether to add the visit to a new cluster or an existing cluster.
-
-    This histogram records the processing breakdown for processing visits to
-    group them into context clusters. Recorded each time {Segment}. The
-    histograms here summed up with the histograms as part of
-    `History.Clusters.ContextClusterer.DbLatency` record the total latency for
-    context clustering.
-  </summary>
-  <token key="Segment">
-    <variant name="CleanUpTimer"
-        summary="a clean-up pass has invoked, roughly once every ten minutes
-                 (Finch-configurable)"/>
-    <variant name="UrlsDeleted" summary="a set of URLs has beeen deleted"/>
-    <variant name="UrlVisited" summary="a URL is visited"/>
-  </token>
-</histogram>
-
-<histogram name="History.Clusters.JourneysEligibleAndEnabledAtSessionStart"
-    enum="BooleanEnabled" expires_after="2025-01-05">
-  <owner>sophiechang@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    Records whether a user that is Journeys eligible has Journeys enabled. This
-    is recorded once at the start of the session.
-  </summary>
 </histogram>
 
 <histogram name="History.Clusters.KeywordCache.Latency" units="ms"
@@ -1092,18 +656,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="History.Clusters.KeywordCache.LoadCachesFromPrefs.Latency"
-    units="ms" expires_after="2025-06-08">
-  <owner>pnoland@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    Records the amount of time spent reading all caches from the pref service
-    and deserializing them. Recorded when these caches are read from prefs,
-    which is once at startup. This is not recorded if the pref service is null.
-  </summary>
-</histogram>
-
 <histogram name="History.Clusters.KeywordCache.ThreadTime" units="ms"
     expires_after="2025-07-06">
   <owner>manukh@chromium.org</owner>
@@ -1115,24 +667,6 @@ chromium-metrics-reviews@google.com.
 
     See History.Clusters.KeywordCache.Latency for the full wall clock time.
   </summary>
-</histogram>
-
-<histogram name="History.Clusters.KeywordCache.WriteCache.{CacheType}.Latency"
-    units="ms" expires_after="2024-10-06">
-  <owner>pnoland@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    Records the amount of time spent serializing and writing a keyword cache to
-    the pref service. Recorded every time a cache is written to prefs, which is
-    every time one is updated. This is not recorded if the pref service is null.
-  </summary>
-  <token key="CacheType">
-    <variant name="All"
-        summary="Records time spent writing the 'all keywords' cache."/>
-    <variant name="Short"
-        summary="Records time spent writing the short keyword cache."/>
-  </token>
 </histogram>
 
 <histogram name="History.Clusters.MaxClusterLabelDuplicates" units="clusters"
@@ -1267,27 +801,6 @@ chromium-metrics-reviews@google.com.
   </token>
 </histogram>
 
-<histogram name="History.Clusters.UpdateClusters.TimeBetweenTasks" units="ms"
-    expires_after="2024-09-01">
-  <owner>manukh@chromium.org</owner>
-  <owner>chrome-journeys@google.com</owner>
-  <component>1457319</component>
-  <summary>
-    The time elapsed between subsequent cluster update tasks
-    (HistoryClustersServiceTaskUpdateClusters). Depending on finch params, this
-    occurs either:
-
-    1) Never (e.g. if updating and persisting clusters is disabled).
-
-    2) OR N time after startup in addition to every M time; where N is typically
-    5-60 minutes, and M is typically 1-12 hours.
-
-    3) OR on keyword refresh request bounded to at most every M time, where M is
-    typically 1-12 hours. Keyword refresh requests occur when the omnibox input
-    looks like a search query and journeys in the omnibox is enabled.
-  </summary>
-</histogram>
-
 <histogram name="History.Clusters.WebUISessionDuration" units="ms"
     expires_after="2025-06-08">
   <owner>manukh@chromium.org</owner>
@@ -1320,7 +833,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="History.DatabaseSqliteError" enum="SqliteLoggedResultCode"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>sophiechang@chromium.org</owner>
   <owner>chrome-journeys@google.com</owner>
   <component>1456716</component>
@@ -1342,7 +855,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="History.DatabaseVersion" enum="HistoryDatabaseVersion"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>jpgravel@chromium.org</owner>
   <owner>etienneb@chromium.org</owner>
   <component>1456716</component>
@@ -1354,7 +867,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="History.DomainCount1Day_V3" units="domains"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>mpearson@chromium.org</owner>
   <owner>mjzhang@chromium.org</owner>
   <owner>chrome-analysis-team@google.com</owner>
@@ -1395,7 +908,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="History.DomainCount1Day_V4" units="domains"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>mpearson@chromium.org</owner>
   <owner>mjzhang@chromium.org</owner>
   <owner>chrome-analysis-team@google.com</owner>
@@ -1600,7 +1113,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="History.Embeddings.Embedder.CpuUsage2" units="1/100 %"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>sophiechang@chromium.org</owner>
   <owner>zekunjiang@google.com</owner>
   <summary>
@@ -1661,7 +1174,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="History.Embeddings.Embedder.EmbeddingsModelLoadDuration"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>sophiechang@chromium.org</owner>
   <owner>zekunjiang@google.com</owner>
   <summary>
@@ -1714,7 +1227,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="History.Embeddings.Embedder.PassageEmbeddingsGenerationDuration"
-    units="ms" expires_after="2027-03-21">
+    units="ms" expires_after="2027-05-23">
   <owner>sophiechang@chromium.org</owner>
   <owner>zekunjiang@google.com</owner>
   <summary>
@@ -1725,7 +1238,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="History.Embeddings.Embedder.PassageEmbeddingsGenerationThreadDuration"
-    units="ms" expires_after="2027-03-21">
+    units="ms" expires_after="2027-05-23">
   <owner>sophiechang@chromium.org</owner>
   <owner>zekunjiang@google.com</owner>
   <summary>
@@ -1911,7 +1424,8 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="History.FaviconDatabaseSizeMB" units="MB" expires_after="M160">
+<histogram name="History.FaviconDatabaseSizeMB" units="MB"
+    expires_after="2027-05-23">
   <owner>pkotwicz@chromium.org</owner>
   <owner>mastiz@chromium.org</owner>
   <component>1456716</component>
@@ -1923,7 +1437,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="History.ForeignVisitsLegacy" units="visits"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>treib@chromium.org</owner>
   <component>1456716</component>
   <summary>
@@ -1936,7 +1450,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="History.ForeignVisitsNotRemapped" units="visits"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>treib@chromium.org</owner>
   <component>1456716</component>
   <summary>
@@ -1949,7 +1463,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="History.ForeignVisitsRemappableFrom" units="visits"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>treib@chromium.org</owner>
   <component>1456716</component>
   <summary>
@@ -1962,7 +1476,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="History.ForeignVisitsRemappableOpener" units="visits"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>treib@chromium.org</owner>
   <component>1456716</component>
   <summary>
@@ -2123,6 +1637,10 @@ chromium-metrics-reviews@google.com.
     Records the backend thread execution duration (in milliseconds) for
     HistoryBackend::QueryHistoryBasic to scan visits, look up URL rows, and
     attach visit content annotations.
+
+    Since M159, chrome://history queries with QueryOptions::KEEP_ALL_DUPLICATES,
+    so the database no longer skips earlier same-day visits to a URL for that
+    query, and Desktop values may change from M159.
   </summary>
 </histogram>
 
@@ -2133,6 +1651,23 @@ chromium-metrics-reviews@google.com.
   <summary>
     Records the number of URLResult items assembled and returned by
     HistoryBackend::QueryHistoryBasic.
+
+    Since M159, chrome://history queries with QueryOptions::KEEP_ALL_DUPLICATES,
+    so results include earlier same-day visits to a URL, and Desktop values
+    increase from M159.
+  </summary>
+</histogram>
+
+<histogram name="History.QueryHistoryText.Duration" units="ms"
+    expires_after="2027-11-15">
+  <owner>kutylbeky@google.com</owner>
+  <owner>kalinino@google.com</owner>
+  <owner>src/components/history/OWNERS</owner>
+  <summary>
+    Records how long a history text search takes on the history backend thread,
+    in milliseconds. A history text search looks for visits whose page title or
+    URL matches a search text. Recorded once per search. History queries without
+    a search text are recorded in History.QueryHistoryBasic.Duration.
   </summary>
 </histogram>
 
@@ -2230,7 +1765,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="History.SyncedJourneys.DatabaseOperationSuccess.{JourneysDbOperation}"
-    enum="BooleanSuccess" expires_after="2027-01-05">
+    enum="BooleanSuccess" expires_after="2027-11-24">
   <owner>hempjudith@google.com</owner>
   <owner>chrome-sequel-dev@google.com</owner>
   <summary>
@@ -2253,7 +1788,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="History.SyncedJourneys.Resolution.Result"
-    enum="SyncedJourneyResolutionResult" expires_after="2027-01-05">
+    enum="SyncedJourneyResolutionResult" expires_after="2027-11-24">
   <owner>hempjudith@google.com</owner>
   <owner>chrome-sequel-dev@google.com</owner>
   <summary>
@@ -2283,7 +1818,7 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="History.URLTableCount" units="URLs" expires_after="2027-03-21">
+<histogram name="History.URLTableCount" units="URLs" expires_after="2027-05-23">
   <owner>mpearson@chromium.org</owner>
   <owner>sky@chromium.org</owner>
   <component>1456716</component>
@@ -2413,7 +1948,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="History.WebHistory.QueryHistoryResultsCount" units="visits"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>treib@chromium.org</owner>
   <owner>src/components/history/OWNERS</owner>
   <component>1456716</component>
@@ -2424,7 +1959,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="History.WebHistory.QueryWebAndAppActivityResult"
-    enum="BooleanOptedIn" expires_after="2027-03-07">
+    enum="BooleanOptedIn" expires_after="2027-05-09">
   <owner>treib@chromium.org</owner>
   <owner>src/components/history/OWNERS</owner>
   <component>1456716</component>
@@ -2452,7 +1987,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="History.WeeklyHostCount" units="hosts"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>mpearson@chromium.org</owner>
   <owner>sky@chromium.org</owner>
   <component>1456716</component>
@@ -2572,6 +2107,20 @@ chromium-metrics-reviews@google.com.
     Recorded for queries where {HasCriticalActions}.
   </summary>
   <token key="HasCriticalActions" variants="HasCriticalActions"/>
+</histogram>
+
+<histogram name="HistoryPage.TimePeriodFilterSelected"
+    enum="HistoryTimePeriodOptionId" expires_after="2027-05-06">
+  <owner>zalmashni@google.com</owner>
+  <owner>rainhard@chromium.org</owner>
+  <owner>chrome-browser-privacy-team@google.com</owner>
+  <summary>
+    Records the time period option the user selected in the time period filter
+    chip on the chrome://history page. Recorded every time the user selects an
+    option in the dropdown, including when switching back to &quot;All
+    time&quot;. Not recorded when the filter is reset via the &quot;Clear
+    all&quot; button.
+  </summary>
 </histogram>
 
 <histogram name="HistoryPage.TimeToFirstVisibleContent" units="ms"

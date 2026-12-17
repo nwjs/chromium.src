@@ -43,7 +43,6 @@
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/text/character.h"
 #include "third_party/blink/renderer/platform/text/text_run.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_names.h"
 #include "third_party/blink/renderer/platform/wtf/text/unicode.h"
 #include "third_party/skia/include/core/SkTextBlob.h"
@@ -199,7 +198,7 @@ wtf_size_t InterceptsFromBlobs(const ShapeResultBloberizer::BlobBuffer& blobs,
       remaining_size = remaining.size();
     }
     const int blob_intervals = blob_info.blob->getIntercepts(
-        bounds_array.data(), offset_intercepts_buffer, &paint);
+        bounds_array, offset_intercepts_buffer, &paint);
     if (check_bounds) {
       CHECK_GE(blob_intervals, 0);
       CHECK_LE(static_cast<size_t>(blob_intervals), remaining_size);

@@ -177,7 +177,7 @@ class PLATFORM_EXPORT FontDescription {
     STACK_ALLOCATED();
 
    public:
-    Size(unsigned keyword, float value, bool is_absolute)
+    Size(wtf_size_t keyword, float value, bool is_absolute)
         : keyword(keyword), is_absolute(is_absolute), value(value) {}
 
     String ToString() const;
@@ -420,7 +420,7 @@ class PLATFORM_EXPORT FontDescription {
     font_variant_alternates_ = std::move(alternates);
   }
   void SetTextRendering(TextRenderingMode rendering) {
-    fields_.text_rendering_ = rendering;
+    fields_.text_rendering_ = std::to_underlying(rendering);
     UpdateTypesettingFeatures();
   }
   void SetOrientation(FontOrientation orientation);
@@ -469,7 +469,7 @@ class PLATFORM_EXPORT FontDescription {
   }
 
   TypesettingFeatures GetTypesettingFeatures() const {
-    return static_cast<TypesettingFeatures>(fields_.typesetting_features_);
+    return TypesettingFeatures::FromEnumBitmask(fields_.typesetting_features_);
   }
 
   static void SetSubpixelPositioning(bool b) {
@@ -588,7 +588,7 @@ class PLATFORM_EXPORT FontDescription {
     uint32_t font_synthesis_style_ : 1;
     uint32_t font_synthesis_small_caps_ : 1;
     uint32_t subpixel_text_position_ : 1;
-    uint32_t typesetting_features_ : 3;
+    uint32_t typesetting_features_ : TypesettingFeatures::kValueCount;
     uint32_t variant_numeric_ : 8;
     uint32_t variant_east_asian_ : 6;
     uint32_t subpixel_ascent_descent_ : 1;

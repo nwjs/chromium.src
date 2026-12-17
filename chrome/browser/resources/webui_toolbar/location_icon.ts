@@ -10,13 +10,13 @@ import './toolbar_chip_button.js';
 import {assertNotReachedCase} from '//resources/js/assert.js';
 import {EventTracker} from '//resources/js/event_tracker.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
-import {isMac} from '//resources/js/platform.js';
 import {TrackedElementManager} from '//resources/js/tracked_element/tracked_element_manager.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 import {DragEventSource} from '//resources/mojo/ui/base/dragdrop/mojom/drag_drop_types.mojom-webui.js';
 import {IconTable} from '/shared/icon_table.js';
 import {TimerHelper} from '/shared/timer_helper.js';
+import {isMacContextClick} from '/shared/toolbar_button.js';
 import {LhsChipIdentifier, SecurityChipRole, SecurityLevel} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
 import type {SecurityChipState} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
 
@@ -92,6 +92,7 @@ export class LocationIconElement extends LocationIconElementBase {
         attribute: 'glow-up-active',
       },
       displayText: {type: String},
+      buttonTabIndex: {type: Number},
     };
   }
 
@@ -112,6 +113,8 @@ export class LocationIconElement extends LocationIconElementBase {
   accessor glowUpEnabled: boolean = loadTimeData.getBoolean('enableGlowUp');
   accessor glowUpActive: boolean = false;
   accessor displayText: string = '';
+
+  accessor buttonTabIndex: number = 0;
 
   private dragStartX_: number = 0;
   private dragStartY_: number = 0;
@@ -214,14 +217,26 @@ export class LocationIconElement extends LocationIconElementBase {
     }, duration);
   }
 
+  protected onMousedown_(e: MouseEvent) {
+    // Like native Views, pressing an unclickable icon, e.g. while the omnibox
+    // is being edited, does not take the focus away from the omnibox, which
+    // would close its suggestions popup.
+    if (!this.clickable) {
+      e.preventDefault();
+    }
+  }
+
   protected onPointerdown_(e: PointerEvent) {
     if (this.activePointerId_ !== null) {
       return;
     }
 
     // Only handle primary (left), auxiliary (middle), and secondary (right)
-    // clicks.
-    if (!this.clickable || ![0, 1, 2].includes(e.button)) {
+    // clicks. Like native LocationIconView::OnMousePressed(), report every
+    // press even while unclickable (editing, empty omnibox, Super G), so
+    // middle-click paste-and-go and drags (which close the omnibox popup) still
+    // work. onClick_() blocks the click, like native IsTriggerableEvent().
+    if (![0, 1, 2].includes(e.button)) {
       return;
     }
 
@@ -234,35 +249,39 @@ export class LocationIconElement extends LocationIconElementBase {
         LhsChipIdentifier.kLocationIcon, isMiddleClick);
 
     // `isDragging_` intentionally outlives pointerup so onClick_() can suppress
-    // the click that may follow a drag; it is only cleared on the next press.
+    // the pointer click that may follow a drag; it is only cleared on the next
+    // press.
     // Reset it for every accepted press, not just left, so a right-click right
     // after a drag still opens Page Info, as in native views.
     this.isDragging_ = false;
 
     if (e.button === 0) {
-      this.dragStartX_ = e.clientX;
-      this.dragStartY_ = e.clientY;
-      this.activePointerId_ = e.pointerId;
-
-      PointerProxyImpl.getInstance().setPointerCapture(
-          this.$.button, e.pointerId);
-
-      this.eventTracker_.add(
-          this.$.button, 'pointermove',
-          (e: PointerEvent) => this.onContainerPointerMove_(e));
-      this.eventTracker_.add(
-          this.$.button, 'pointerup',
-          (e: PointerEvent) => this.onContainerPointerUp_(e));
-      this.eventTracker_.add(
-          this.$.button, 'pointercancel',
-          () => this.onContainerPointerCancel_());
-      this.eventTracker_.add(
-          this.$.button, 'lostpointercapture',
-          () => this.onContainerLostPointerCapture_());
+      this.startDragTracking_(e);
     }
   }
 
-  protected onContainerPointerMove_(e: PointerEvent) {
+  private startDragTracking_(e: PointerEvent) {
+    this.dragStartX_ = e.clientX;
+    this.dragStartY_ = e.clientY;
+    this.activePointerId_ = e.pointerId;
+
+    PointerProxyImpl.getInstance().setPointerCapture(
+        this.$.button, e.pointerId);
+
+    this.eventTracker_.add(
+        this.$.button, 'pointermove',
+        (e: PointerEvent) => this.onContainerPointerMove_(e));
+    this.eventTracker_.add(
+        this.$.button, 'pointerup',
+        (e: PointerEvent) => this.onContainerPointerUp_(e));
+    this.eventTracker_.add(
+        this.$.button, 'pointercancel', () => this.onContainerPointerCancel_());
+    this.eventTracker_.add(
+        this.$.button, 'lostpointercapture',
+        () => this.onContainerLostPointerCapture_());
+  }
+
+  private onContainerPointerMove_(e: PointerEvent) {
     if (this.activePointerId_ === null || this.isDragging_) {
       return;
     }
@@ -279,7 +298,7 @@ export class LocationIconElement extends LocationIconElementBase {
     }
   }
 
-  protected onContainerPointerUp_(e: PointerEvent) {
+  private onContainerPointerUp_(e: PointerEvent) {
     this.finishDrag_();
 
     // Native Mac converts Ctrl+LeftClick into a right click, which opens Page
@@ -287,16 +306,16 @@ export class LocationIconElement extends LocationIconElementBase {
     // suppresses both 'click' and 'auxclick' (the button is still 0), so handle
     // it here. This mirrors Blink's suppression condition, which also checks
     // the modifier on release, so it never double-fires with onClick_.
-    if (isMac && e.button === 0 && e.ctrlKey) {
+    if (isMacContextClick(e)) {
       this.onClick_(e);
     }
   }
 
-  protected onContainerPointerCancel_() {
+  private onContainerPointerCancel_() {
     this.finishDrag_();
   }
 
-  protected onContainerLostPointerCapture_() {
+  private onContainerLostPointerCapture_() {
     this.finishDrag_();
   }
 
@@ -310,16 +329,19 @@ export class LocationIconElement extends LocationIconElementBase {
   }
 
   protected onClick_(e: PointerEvent) {
-    if (this.clickable && !this.isDragging_) {
-      TrackedElementManager.getInstance().notifyElementActivated(this);
-      // Note: 'click' and 'auxclick' events are dispatched using PointerEvents.
-      // Keyboard clicks (Enter/Space) also dispatch PointerEvents, but they
-      // have an empty pointerType (""). We only want to suppress true pointer
-      // interactions (mouse, touch, pen).
-      BrowserProxyImpl.getInstance().toolbarUIHandler.onLhsChipClicked(
-          LhsChipIdentifier.kLocationIcon, e.pointerType !== '',
-          /*state_token=*/ 0);
+    // Note: 'click' and 'auxclick' events are dispatched using PointerEvents.
+    // Keyboard clicks (Enter/Space) have an empty pointerType ("") and no
+    // preceding press, so they are not suppressed after a drag. Pointer clicks,
+    // including those simulated by assistive technology, follow a pointerdown
+    // that clears `isDragging_`, so only the click that may follow a drag is
+    // suppressed.
+    const isPointerClick = e.pointerType !== '';
+    if (!this.clickable || (this.isDragging_ && isPointerClick)) {
+      return;
     }
+    TrackedElementManager.getInstance().notifyElementActivated(this);
+    BrowserProxyImpl.getInstance().toolbarUIHandler.onLhsChipClicked(
+        LhsChipIdentifier.kLocationIcon, isPointerClick, /*state_token=*/ 0);
   }
 
   protected onAuxclick_(e: PointerEvent) {

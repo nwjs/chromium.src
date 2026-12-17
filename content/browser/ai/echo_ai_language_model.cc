@@ -8,19 +8,19 @@
 #include <string_view>
 
 #include "base/containers/to_vector.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/location.h"
-#include "base/notimplemented.h"
 #include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
 #include "base/time/time.h"
-#include "components/optimization_guide/core/optimization_guide_features.h"
 #include "content/browser/ai/echo_ai_manager_impl.h"
 #include "content/public/browser/browser_thread.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+#include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/mojom/ai/ai_common.mojom.h"
 #include "third_party/blink/public/mojom/ai/ai_language_model.mojom.h"
 #include "third_party/blink/public/mojom/ai/model_streaming_responder.mojom.h"
@@ -108,13 +108,15 @@ EchoAILanguageModel::EchoAILanguageModel(
     base::flat_set<blink::mojom::AILanguageModelPromptType> output_types,
     std::vector<blink::mojom::AILanguageModelPromptPtr> initial_prompts,
     uint32_t initial_tokens_size,
-    std::vector<blink::mojom::AILanguageModelToolDeclarationPtr> tools)
+    std::vector<blink::mojom::AILanguageModelToolDeclarationPtr> tools,
+    blink::mojom::AILanguageModelThinkingEffort thinking_effort)
     : current_tokens_(initial_tokens_size),
       sampling_params_(std::move(sampling_params)),
       input_types_(std::move(input_types)),
       output_types_(std::move(output_types)),
       initial_prompts_(std::move(initial_prompts)),
       tools_(std::move(tools)),
+      thinking_effort_(thinking_effort),
       pending_response_(base::StrCat(
           {kResponsePrefix, PromptsToText(initial_prompts_).value_or("")})) {}
 
@@ -231,8 +233,20 @@ void EchoAILanguageModel::DoMockExecution(
 void EchoAILanguageModel::Prompt(
     std::vector<blink::mojom::AILanguageModelPromptPtr> prompts,
     on_device_model::mojom::ResponseConstraintPtr constraint,
+    std::optional<blink::mojom::AILanguageModelThinkingEffort> thinking_effort,
     mojo::PendingRemote<blink::mojom::ModelStreamingResponder>
         pending_responder) {
+  if (thinking_effort.has_value() &&
+      *thinking_effort != blink::mojom::AILanguageModelThinkingEffort::kNone &&
+      !base::FeatureList::IsEnabled(
+          blink::features::kAIPromptAPIThinkingMode)) {
+    mojo::Remote<blink::mojom::ModelStreamingResponder> responder(
+        std::move(pending_responder));
+    responder->OnError(
+        blink::mojom::ModelStreamingResponseStatus::kErrorInvalidRequest,
+        /*quota_error_info=*/nullptr);
+    return;
+  }
   AppendOrPrompt(std::move(prompts), std::move(constraint),
                  std::move(pending_responder),
                  /*generate_response=*/true);
@@ -299,7 +313,8 @@ void EchoAILanguageModel::Fork(
   mojo::MakeSelfOwnedReceiver(
       std::make_unique<EchoAILanguageModel>(
           sampling_params_.Clone(), input_types_, output_types_,
-          std::move(prompts_copy), current_tokens_, std::move(cloned_tools)),
+          std::move(prompts_copy), current_tokens_, std::move(cloned_tools),
+          thinking_effort_),
       language_model.InitWithNewPipeAndPassReceiver());
   client_remote->OnResult(
       std::move(language_model),
@@ -309,7 +324,7 @@ void EchoAILanguageModel::Fork(
           base::ToVector(output_types_),
           /*audio_sample_rate_hz=*/std::nullopt,
           /*audio_channel_count=*/std::nullopt,
-          /*sampling_mode=*/std::nullopt));
+          /*sampling_mode=*/std::nullopt, thinking_effort_));
 }
 
 void EchoAILanguageModel::Destroy() {
@@ -382,9 +397,10 @@ std::optional<std::string> EchoAILanguageModel::PromptsToText(
             return std::nullopt;
           }
           break;
-        default:
-          NOTIMPLEMENTED_LOG_ONCE();
-          break;
+        case blink::mojom::AILanguageModelPromptContent::Tag::kThought:
+          // TODO(crbug.com/546151578): Handle thought inputs in EchoAI.
+          mojo::ReportBadMessage("Thought input is not supported.");
+          return std::nullopt;
       }
     }
   }

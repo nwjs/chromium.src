@@ -43,7 +43,10 @@ import org.chromium.ui.modelutil.PropertyModel;
  * no window is visible, rather than ending it when this window alone stops.
  */
 @NullMarked
-class TtcSessionMediator implements TtcKeyedService.Observer, StartStopWithNativeObserver {
+class TtcSessionMediator
+        implements TtcKeyedService.Observer,
+                StartStopWithNativeObserver,
+                TtcShortcutHandler.Delegate {
     /**
      * How long the pill keeps showing an error after the session ends. The native side ends the
      * session as soon as it reports a fatal error, so without this the error would never be seen.
@@ -71,8 +74,15 @@ class TtcSessionMediator implements TtcKeyedService.Observer, StartStopWithNativ
     // even if the session has already ended.
     private boolean mShowingError;
 
-    // The first run dialog while it is showing, so it can be dismissed if the service goes away.
+    // The first run dialog while it is showing, so it can be dismissed if the service goes away
+    // or a session starts from another window.
     private @Nullable PropertyModel mFreDialog;
+
+    // Handles TTC's keyboard shortcuts in this window while sessions can run.
+    private @Nullable TtcShortcutHandler mShortcutHandler;
+
+    // Whether the hold to speak shortcut started the session, so releasing it ends the session.
+    private boolean mSessionStartedByHold;
 
     /**
      * @param model The pill's model; {@link TtcSessionProperties#VISIBLE} is false until a session
@@ -103,6 +113,14 @@ class TtcSessionMediator implements TtcKeyedService.Observer, StartStopWithNativ
                 TtcSessionProperties.ON_CLICK_LISTENER,
                 v -> {
                     if (mService != null) mService.endSession();
+                });
+        // The voice plate's pause button. The model follows once the native side reports the
+        // change, see onMicMutedChanged().
+        mModel.set(
+                TtcSessionProperties.ON_PAUSE_CLICK_LISTENER,
+                v -> {
+                    if (mService == null) return;
+                    mService.setMicMuted(!mModel.get(TtcSessionProperties.MIC_MUTED));
                 });
         // Before observing the profile, so that the entry point's observers hear about the button
         // once, when the service state is known.
@@ -212,6 +230,32 @@ class TtcSessionMediator implements TtcKeyedService.Observer, StartStopWithNativ
                 });
     }
 
+    // TtcShortcutHandler.Delegate:
+
+    @Override
+    public void onKeyboardShortcut() {
+        toggleSession();
+    }
+
+    @Override
+    public void onHoldToSpeakPressed() {
+        if (mService == null) return;
+        // Holding the shortcut during a session doesn't end it when the shortcut is released.
+        mSessionStartedByHold = !mService.isSessionActive();
+        if (mSessionStartedByHold) toggleSession();
+    }
+
+    @Override
+    public void onHoldToSpeakReleased() {
+        if (!mSessionStartedByHold) return;
+        mSessionStartedByHold = false;
+        // TtcKeyedService#endSession() is a no-op when no session is active, e.g. when the first
+        // run dialog or the microphone permission prompt opened instead. Either one takes focus
+        // while the shortcut is held, and losing focus reports the release right away (see
+        // TtcShortcutHandlerAndroid::StartHolding()).
+        if (mService != null) mService.endSession();
+    }
+
     // StartStopWithNativeObserver:
 
     @Override
@@ -232,22 +276,43 @@ class TtcSessionMediator implements TtcKeyedService.Observer, StartStopWithNativ
         boolean active = state == ServiceState.SESSION_ACTIVE;
         updateEntryPoint(active);
         if (active) {
+            // Each window can show its own first run dialog. A session normally starts only
+            // after one of them is accepted, so this window's dialog is no longer needed.
+            dismissFreDialog();
             clearError();
             mModel.set(TtcSessionProperties.STATUS_TEXT_RES_ID, getSessionStatusTextResId());
             mModel.set(TtcSessionProperties.AUDIO_LEVEL, 0f);
+            // Read from the native session, so that a window that starts showing a session that's
+            // already muted shows it as muted.
+            mModel.set(TtcSessionProperties.MIC_MUTED, mService != null && mService.isMicMuted());
+            mModel.set(
+                    TtcSessionProperties.PAUSE_ENABLED,
+                    mService != null && mService.getSessionLifecycle() == SessionLifecycle.LIVE);
         } else {
+            mModel.set(TtcSessionProperties.MIC_MUTED, false);
+            mModel.set(TtcSessionProperties.PAUSE_ENABLED, false);
             // Leave the error on screen; hideAfterError() hides the pill.
             if (mShowingError) return;
         }
         mModel.set(TtcSessionProperties.VISIBLE, active);
+        updateWaveformMode();
     }
 
     @Override
     public void onSessionLifecycleChanged(@SessionLifecycle int lifecycle) {
+        // Muting is a no-op until the session is live.
+        mModel.set(TtcSessionProperties.PAUSE_ENABLED, lifecycle == SessionLifecycle.LIVE);
+        updateWaveformMode();
         // FINISHED is reported just before SESSION_INACTIVE hides the pill; keep the current text
         // (or error) until then rather than flashing "connecting".
         if (mShowingError || lifecycle == SessionLifecycle.FINISHED) return;
         mModel.set(TtcSessionProperties.STATUS_TEXT_RES_ID, getStatusTextResId(lifecycle));
+    }
+
+    @Override
+    public void onMicMutedChanged(boolean muted) {
+        mModel.set(TtcSessionProperties.MIC_MUTED, muted);
+        updateWaveformMode();
     }
 
     @Override
@@ -258,6 +323,7 @@ class TtcSessionMediator implements TtcKeyedService.Observer, StartStopWithNativ
     @Override
     public void onError(int errorCode) {
         mShowingError = true;
+        updateWaveformMode();
         mModel.set(TtcSessionProperties.STATUS_TEXT_RES_ID, R.string.ttc_session_error);
         mModel.set(TtcSessionProperties.AUDIO_LEVEL, 0f);
         mHandler.removeCallbacks(mHideAfterErrorTask);
@@ -276,6 +342,7 @@ class TtcSessionMediator implements TtcKeyedService.Observer, StartStopWithNativ
                 mModel.set(TtcSessionProperties.VISIBLE, false);
                 updateEntryPoint(false);
             } else {
+                mShortcutHandler = new TtcShortcutHandler(mWindowAndroid, profile, this);
                 mService.addObserver(this);
                 onServiceStateChanged(
                         mService.isSessionActive()
@@ -303,6 +370,11 @@ class TtcSessionMediator implements TtcKeyedService.Observer, StartStopWithNativ
         clearError();
         // A pending first run dialog is for the old profile's service.
         dismissFreDialog();
+        mSessionStartedByHold = false;
+        if (mShortcutHandler != null) {
+            mShortcutHandler.destroy();
+            mShortcutHandler = null;
+        }
         if (mService == null) return;
         mService.getWindowTracker().removeVisibleWindow(this);
         mService.removeObserver(this);
@@ -335,6 +407,7 @@ class TtcSessionMediator implements TtcKeyedService.Observer, StartStopWithNativ
 
     private void hideAfterError() {
         mShowingError = false;
+        updateWaveformMode();
         if (mService != null && mService.isSessionActive()) {
             // A non-fatal error: the session is still running, so go back to its status.
             mModel.set(TtcSessionProperties.STATUS_TEXT_RES_ID, getSessionStatusTextResId());
@@ -363,5 +436,24 @@ class TtcSessionMediator implements TtcKeyedService.Observer, StartStopWithNativ
         if (!mShowingError) return;
         mShowingError = false;
         mHandler.removeCallbacks(mHideAfterErrorTask);
+        updateWaveformMode();
+    }
+
+    /**
+     * Shows bars that follow the microphone while the session is listening: shown, live, unmuted
+     * and not showing an error. This includes while the model speaks, as on desktop. Resting dots
+     * otherwise. The lifecycle is read from the native session, so that a window that starts
+     * showing a session shows its current state.
+     */
+    private void updateWaveformMode() {
+        boolean listening =
+                mModel.get(TtcSessionProperties.VISIBLE)
+                        && !mShowingError
+                        && !mModel.get(TtcSessionProperties.MIC_MUTED)
+                        && mService != null
+                        && mService.getSessionLifecycle() == SessionLifecycle.LIVE;
+        mModel.set(
+                TtcSessionProperties.WAVEFORM_MODE,
+                listening ? TtcWaveformView.Mode.ACTIVE : TtcWaveformView.Mode.IDLE);
     }
 }

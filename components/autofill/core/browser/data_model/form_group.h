@@ -11,6 +11,10 @@
 #include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component.h"
 #include "components/autofill/core/browser/field_types.h"
 
+namespace base::i18n {
+class LanguageTag;
+}  // namespace base::i18n
+
 namespace autofill {
 
 class LogBuffer;
@@ -25,12 +29,12 @@ class FormGroup {
   // appropriate. The field types can then be reported back to the server.  This
   // method is additive on `matching_types`.
   virtual void GetMatchingTypes(std::u16string_view text,
-                                std::string_view app_locale,
+                                const base::i18n::LanguageTag& app_locale,
                                 FieldTypeSet* matching_types) const;
 
   // Returns a set of server field types for which this FormGroup has non-empty
   // data. This method is additive on `non_empty_types`.
-  virtual void GetNonEmptyTypes(std::string_view app_locale,
+  virtual void GetNonEmptyTypes(const base::i18n::LanguageTag& app_locale,
                                 FieldTypeSet* non_empty_types) const;
 
   // Returns the string associated with `type`, without canonicalizing the
@@ -55,8 +59,9 @@ class FormGroup {
 
   // Returns the string that should be auto-filled into a text field given the
   // type of that field, localized to the given `app_locale` if appropriate.
-  virtual std::u16string GetInfo(FieldType type,
-                                 std::string_view app_locale) const = 0;
+  virtual std::u16string GetInfo(
+      FieldType type,
+      const base::i18n::LanguageTag& app_locale) const = 0;
 
   // Returns the verification status associated with the type.
   // Returns kNoStatus if the type does not support a verification status.
@@ -66,13 +71,13 @@ class FormGroup {
   // according to the specified `app_locale` prior to storing, if appropriate.
   bool SetInfo(FieldType type,
                std::u16string_view value,
-               std::string_view app_locale);
+               const base::i18n::LanguageTag& app_locale);
 
   // Same as `SetInfo` but supports a verification status.
   virtual bool SetInfoWithVerificationStatus(
       FieldType type,
       std::u16string_view value,
-      std::string_view app_locale,
+      const base::i18n::LanguageTag& app_locale,
       const VerificationStatus status) = 0;
 
   // Returns true iff the string associated with `type` is nonempty.

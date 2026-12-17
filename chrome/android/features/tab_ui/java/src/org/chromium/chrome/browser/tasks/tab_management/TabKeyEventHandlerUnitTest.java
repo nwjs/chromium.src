@@ -24,10 +24,10 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
-import org.chromium.base.Token;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModel;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.List;
 
@@ -217,7 +217,7 @@ public class TabKeyEventHandlerUnitTest {
         Tab tab0 = addTab();
         Tab tab1 = addTab();
 
-        Token tabGroupId = new Token(tab0.getId(), tab1.getId());
+        TabGroupId tabGroupId = TabGroupId.generateNew();
         when(tab0.getTabGroupId()).thenReturn(tabGroupId);
         when(tab1.getTabGroupId()).thenReturn(tabGroupId);
 

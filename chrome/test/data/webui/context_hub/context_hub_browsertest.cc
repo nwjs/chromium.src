@@ -23,6 +23,14 @@ class ContextHubBrowserTest : public WebUIMochaBrowserTest {
   }
 };
 
+IN_PROC_BROWSER_TEST_F(ContextHubBrowserTest, App) {
+  RunTest("context_hub/app_test.js", "mocha.run()");
+}
+
+IN_PROC_BROWSER_TEST_F(ContextHubBrowserTest, AiTaskbox) {
+  RunTestWithoutTestLoader("context_hub/ai_taskbox_test.js", "mocha.run()");
+}
+
 IN_PROC_BROWSER_TEST_F(ContextHubBrowserTest, TodoItem) {
   RunTestWithoutTestLoader("context_hub/todo_item_test.js", "mocha.run()");
 }
@@ -33,4 +41,14 @@ IN_PROC_BROWSER_TEST_F(ContextHubBrowserTest, Topics) {
 
 IN_PROC_BROWSER_TEST_F(ContextHubBrowserTest, TabGroups) {
   RunTestWithoutTestLoader("context_hub/tab_groups_test.js", "mocha.run()");
+}
+
+IN_PROC_BROWSER_TEST_F(ContextHubBrowserTest, MemoryBanksPaletteSettings) {
+  RunTestWithoutTestLoader("context_hub/memory_banks_palette_settings_test.js",
+                           "mocha.run()");
+}
+
+IN_PROC_BROWSER_TEST_F(ContextHubBrowserTest, MemoryBanksPalette) {
+  RunTestWithoutTestLoader("context_hub/memory_banks_palette_test.js",
+                           "mocha.run()");
 }

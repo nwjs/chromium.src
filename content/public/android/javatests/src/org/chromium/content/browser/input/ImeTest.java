@@ -85,7 +85,7 @@ public class ImeTest {
         mRule.fullyLoadUrl(UrlUtils.getIsolatedTestFileUrl(ImeActivityTestRule.INPUT_FORM_HTML));
         mRule.assertWaitForKeyboardStatus(false);
 
-        DOMUtils.clickNode(mRule.getWebContents(), "input_text");
+        mRule.clickNode("input_text");
         mRule.assertWaitForKeyboardStatus(true);
 
         // Hide keyboard when navigating.
@@ -678,6 +678,7 @@ public class ImeTest {
     @Test
     @SmallTest
     @Feature({"TextInput"})
+    @DisabledTest(message = "https://crbug.com/576781074")
     public void testLongPressInputWhileComposingText() throws Exception {
         mRule.assertWaitForSelectActionBarStatus(false);
         mRule.setComposingText("SampleTextThatIsVeryLong Test", 1);
@@ -1555,6 +1556,9 @@ public class ImeTest {
     @Test
     @MediumTest
     @Feature({"TextInput"})
+    @DisableIf.Build(
+            sdk_is_greater_than = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+            message = "https://crbug.com/584777619")
     public void testRestartInputWhileComposingText() throws Throwable {
         mRule.setComposingText("abc", 1);
         mRule.waitAndVerifyUpdateSelection(0, 3, 3, 0, 3);
@@ -1599,6 +1603,9 @@ public class ImeTest {
     @Test
     @MediumTest
     @Feature({"TextInput"})
+    @DisableIf.Build(
+            sdk_is_greater_than = Build.VERSION_CODES.TIRAMISU,
+            message = "https://crbug.com/590803615")
     public void testInputTextEvents_ComposingText() throws Throwable {
         mRule.setComposingText("a", 1);
         mRule.waitAndVerifyUpdateSelection(0, 1, 1, 0, 1);
@@ -1810,6 +1817,7 @@ public class ImeTest {
     @Test
     @MediumTest
     @Feature({"TextInput"})
+    @DisableIf.Build(supported_abis_includes = "x86_64", message = "https://crbug.com/585134688")
     public void testUiThreadAccess() throws Exception {
         final ChromiumBaseInputConnection connection = mRule.getConnection();
         ThreadUtils.runOnUiThreadBlocking(

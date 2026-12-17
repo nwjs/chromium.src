@@ -5,20 +5,54 @@
 #include "chrome/browser/ttc/core/overlay_controller.h"
 
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "base/check.h"
+#include "base/functional/bind.h"
+#include "build/build_config.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+#include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
+#include "chrome/browser/ui/fullscreen/browser_window_fullscreen_controller.h"
 #include "chrome/browser/ui/views/interaction/browser_elements_views.h"
+#include "chrome/browser/ui/views/ttc/pointer_mark.h"
 #include "chrome/browser/ui/views/ttc/ttc_view.h"
 #include "chrome/browser/ui/views/ttc/ttc_view_delegate.h"
 #include "chrome/browser/ui/views/ttc/ttc_voice_plate.h"
+#include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/web_contents.h"
+#include "ui/base/accelerators/accelerator.h"
+#include "ui/base/accelerators/accelerator_manager.h"
+#include "ui/gfx/geometry/point.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/views/focus/focus_manager.h"
 #include "ui/views/view.h"
+#include "ui/views/widget/widget.h"
+
+#if BUILDFLAG(IS_MAC)
+#include "chrome/browser/ui/fullscreen_util_mac.h"
+#endif  // BUILDFLAG(IS_MAC)
 
 namespace ttc {
 
 namespace {
+
+// Whether fullscreen hides the top container the plate is anchored to. Matches
+// ToastController::ShouldRenderToastOverWebContents().
+bool ShouldRenderOverWebContents(const BrowserWindowInterface* browser) {
+  bool render_over_web_contents =
+      BrowserWindowFullscreenController::From(browser)
+          ->ShouldHideUIForFullscreen();
+#if BUILDFLAG(IS_MAC)
+  // Mac uses immersive mode for all fullscreen, so ShouldHideUIForFullscreen()
+  // is false in tab fullscreen even though the toolbar is hidden.
+  render_over_web_contents |= fullscreen_utils::IsInContentFullscreen(browser);
+#endif  // BUILDFLAG(IS_MAC)
+  return render_over_web_contents;
+}
 
 views::View* GetAnchorView(BrowserWindowInterface* browser) {
   if (!browser) {
@@ -30,6 +64,47 @@ views::View* GetAnchorView(BrowserWindowInterface* browser) {
 }
 
 }  // namespace
+
+// Keeps a hotkey registered with the voice plate of an OverlayController.
+class OverlayController::HotkeyRegistration
+    : public voice::HotkeyRegistrationDelegate::ScopedRegistration {
+ public:
+  HotkeyRegistration(OverlayController& overlay_controller,
+                     const ui::Accelerator& accelerator,
+                     ui::AcceleratorTarget& target)
+      : overlay_controller_(overlay_controller),
+        accelerator_(accelerator),
+        target_(target) {
+    overlay_controller_->hotkey_registrations_.push_back(this);
+    RegisterWith(overlay_controller_->GetVoicePlateFocusManager());
+  }
+  HotkeyRegistration(const HotkeyRegistration&) = delete;
+  HotkeyRegistration& operator=(const HotkeyRegistration&) = delete;
+  ~HotkeyRegistration() override {
+    UnregisterFrom(overlay_controller_->GetVoicePlateFocusManager());
+    std::erase(overlay_controller_->hotkey_registrations_, this);
+  }
+
+  // Both do nothing if `focus_manager` is null.
+  void RegisterWith(views::FocusManager* focus_manager) {
+    if (focus_manager) {
+      focus_manager->RegisterAccelerator(
+          accelerator_,
+          ui::AcceleratorManager::HandlerPriority::kNormalPriority,
+          &(*target_));
+    }
+  }
+  void UnregisterFrom(views::FocusManager* focus_manager) {
+    if (focus_manager) {
+      focus_manager->UnregisterAccelerator(accelerator_, &(*target_));
+    }
+  }
+
+ private:
+  const raw_ref<OverlayController> overlay_controller_;
+  const ui::Accelerator accelerator_;
+  const raw_ref<ui::AcceleratorTarget> target_;
+};
 
 OverlayController::OverlayController(Profile& profile,
                                      TtcViewDelegate& delegate)
@@ -44,12 +119,35 @@ OverlayController::OverlayController(Profile& profile,
   MoveToWindow(browsers->FindTabbedBrowser());
 }
 
-OverlayController::~OverlayController() = default;
+OverlayController::~OverlayController() {
+  CHECK(hotkey_registrations_.empty());
+}
+
+std::unique_ptr<voice::HotkeyRegistrationDelegate::ScopedRegistration>
+OverlayController::Register(const ui::Accelerator& accelerator,
+                            ui::AcceleratorTarget& target) {
+  return std::make_unique<HotkeyRegistration>(*this, accelerator, target);
+}
 
 void OverlayController::ApplyUiState(UiState ui_state) {
   ui_state_ = ui_state;
   for (const std::unique_ptr<TtcView>& view : views_) {
     view->ApplyUiState(ui_state);
+  }
+}
+
+void OverlayController::ShowPointerMarks(base::span<const gfx::Point> points) {
+  pointer_marks_.clear();
+  tabs::TabInterface* tab =
+      anchored_browser_ ? anchored_browser_->GetActiveTabInterface() : nullptr;
+  if (!tab) {
+    return;
+  }
+  content::WebContents* contents = tab->GetContents();
+  const gfx::Point origin = contents->GetContainerBounds().origin();
+  for (const gfx::Point& point : points) {
+    pointer_marks_.push_back(ShowPointerMark(
+        contents->GetNativeView(), origin + point.OffsetFromOrigin()));
   }
 }
 
@@ -80,8 +178,12 @@ void OverlayController::OnBrowserClosed(BrowserWindowInterface* browser) {
     }
   }
 
+  fullscreen_subscription_ = {};
   anchored_browser_ = nullptr;
+  UnregisterHotkeysFromVoicePlate();
+  voice_plate_ = nullptr;
   views_.clear();
+  pointer_marks_.clear();
 
   // No tabbed window is left to show the views in or to supply page context,
   // so end the session rather than keep listening with no UI.
@@ -100,23 +202,62 @@ void OverlayController::MoveToWindow(BrowserWindowInterface* browser) {
     return;
   }
 
+  fullscreen_subscription_ = {};
   anchored_browser_ = browser;
 
   // Re-parenting the existing views turned out to be somewhat fraught, at least
   // on Linux, so we recreate the views on each window move.
+  UnregisterHotkeysFromVoicePlate();
+  voice_plate_ = nullptr;
   views_.clear();
+  pointer_marks_.clear();
   CreateViews(anchor_view);
+
+  fullscreen_subscription_ =
+      ExclusiveAccessManager::From(browser)
+          ->fullscreen_controller()
+          ->RegisterOnFullscreenStateChanged(base::BindRepeating(
+              &OverlayController::OnFullscreenStateChanged,
+              base::Unretained(this)));
 }
 
 void OverlayController::CreateViews(views::View* anchor_view) {
   CHECK(views_.empty());
   // The views are recreated on every window move, so they can't keep state of
   // their own.
-  views_.push_back(std::make_unique<TtcVoicePlate>(anchor_view, *delegate_));
+  auto voice_plate = std::make_unique<TtcVoicePlate>(anchor_view, *delegate_);
+  voice_plate->SetRenderOverWebContents(
+      ShouldRenderOverWebContents(anchored_browser_));
+  voice_plate_ = voice_plate.get();
+  views_.push_back(std::move(voice_plate));
+  RegisterHotkeysWithVoicePlate();
 
   for (const std::unique_ptr<TtcView>& view : views_) {
     view->ApplyUiState(ui_state_);
     view->Show();
+  }
+}
+
+void OverlayController::OnFullscreenStateChanged() {
+  voice_plate_->SetRenderOverWebContents(
+      ShouldRenderOverWebContents(anchored_browser_));
+}
+
+views::FocusManager* OverlayController::GetVoicePlateFocusManager() {
+  views::Widget* const widget =
+      voice_plate_ ? voice_plate_->GetWidget() : nullptr;
+  return widget ? widget->GetFocusManager() : nullptr;
+}
+
+void OverlayController::RegisterHotkeysWithVoicePlate() {
+  for (HotkeyRegistration* registration : hotkey_registrations_) {
+    registration->RegisterWith(GetVoicePlateFocusManager());
+  }
+}
+
+void OverlayController::UnregisterHotkeysFromVoicePlate() {
+  for (HotkeyRegistration* registration : hotkey_registrations_) {
+    registration->UnregisterFrom(GetVoicePlateFocusManager());
   }
 }
 

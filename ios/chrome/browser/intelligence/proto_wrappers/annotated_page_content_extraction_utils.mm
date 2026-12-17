@@ -4,9 +4,13 @@
 
 #import "ios/chrome/browser/intelligence/proto_wrappers/annotated_page_content_extraction_utils.h"
 
+#import <cstdint>
+#import <string_view>
+
 #import "base/check.h"
 #import "base/functional/bind.h"
 #import "base/functional/callback.h"
+#import "base/numerics/safe_conversions.h"
 #import "base/strings/string_number_conversions.h"
 #import "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #import "components/autofill/core/browser/payments/payments_autofill_client.h"
@@ -30,6 +34,10 @@
 // TODO(crbug.com/464473686): Measure interesting error cases.
 
 namespace {
+
+// If a corresponding Blink APC change needs to be done as a follow-up, please
+// add a TODO and/or file a bug to track the work.
+// LINT.IfChange(ConvertAIPageContent)
 
 // APC JSON Keys Used in Extraction.
 constexpr char kAttributeTypeKey[] = "attributeType";
@@ -129,20 +137,32 @@ constexpr char kIsFocusedDocumentKey[] = "isFocusedDocument";
 constexpr int kRedactedFrameReasonCrossSite = 1;
 constexpr int kRedactedFrameReasonCrossOrigin = 2;
 
-// Reads a JS number (double) from a `dict` stored under `key`.
-std::optional<int> ReadJsNumber(const base::DictValue& dict, const char* key) {
-  if (std::optional<double> value = dict.FindDouble(key)) {
-    return static_cast<int>(*value);
+// Returns `value` truncated to `T` when `value` is an integer or double within
+// `T`'s representable range, or `std::nullopt` otherwise.
+template <typename T = int>
+std::optional<T> ReadJsNumber(const base::Value& value) {
+  std::optional<double> double_value = value.GetIfDouble();
+  const bool is_in_range = double_value.has_value() &&
+                           base::IsValueInRangeForNumericType<T>(*double_value);
+  if (!is_in_range) {
+    return std::nullopt;
   }
-  return std::nullopt;
+
+  return base::checked_cast<T>(*double_value);
 }
 
-// Reads a JS number (double) from a `value`.
-std::optional<int> ReadJsNumber(const base::Value& value) {
-  if (std::optional<double> double_value = value.GetIfDouble()) {
-    return static_cast<int>(*double_value);
+// Returns the numeric entry at `key` in `dict` truncated to `T` when within
+// `T`'s representable range, or `std::nullopt` if missing, non-numeric, or out
+// of range.
+template <typename T = int>
+std::optional<T> ReadJsNumber(const base::DictValue& dict,
+                              std::string_view key) {
+  const base::Value* value = dict.Find(key);
+  if (!value) {
+    return std::nullopt;
   }
-  return std::nullopt;
+
+  return ReadJsNumber<T>(*value);
 }
 
 // Reads a token value from the `iframe_data` dictionary under the specified
@@ -286,13 +306,13 @@ void PopulateMediaData(
     }
   }
 
-  if (std::optional<int> duration =
-          ReadJsNumber(media_data, kDurationMillisecondsKey)) {
+  if (std::optional<int64_t> duration =
+          ReadJsNumber<int64_t>(media_data, kDurationMillisecondsKey)) {
     media_data_proto->set_duration_milliseconds(*duration);
   }
 
-  if (std::optional<int> position =
-          ReadJsNumber(media_data, kCurrentPositionMillisecondsKey)) {
+  if (std::optional<int64_t> position =
+          ReadJsNumber<int64_t>(media_data, kCurrentPositionMillisecondsKey)) {
     media_data_proto->set_current_position_milliseconds(*position);
   }
 
@@ -767,6 +787,17 @@ void PopulateGeometry(const base::DictValue& geometry_dict,
     }
   }
 
+  // Fall back to the visible box when the unclipped outer box fails to parse
+  // or overflows `int32` bounds, matching Blink's `ComputeNodeGeometry`.
+  const optimization_guide::proto::Geometry& geometry =
+      node->content_attributes().geometry();
+  const bool should_fallback_to_visible =
+      !geometry.has_outer_bounding_box() && geometry.has_visible_bounding_box();
+  if (should_fallback_to_visible) {
+    *mutable_geometry()->mutable_outer_bounding_box() =
+        geometry.visible_bounding_box();
+  }
+
   if (std::optional<int> css_position =
           ReadJsNumber(geometry_dict, kCssPositionKey)) {
     if (optimization_guide::proto::CssPosition_IsValid(*css_position)) {
@@ -881,27 +912,54 @@ void TranslateGeometry(const FrameTransform& transform,
   fragments->DeleteSubrange(kept_count, fragments->size() - kept_count);
 }
 
+// Clears bounding boxes from `node` and its descendants when an ancestor
+// iframe's origin cannot be represented in main frame coordinates.
+void ClearSubtreeBoundingBoxes(optimization_guide::proto::ContentNode& node) {
+  if (node.content_attributes().has_geometry()) {
+    optimization_guide::proto::Geometry* geometry =
+        node.mutable_content_attributes()->mutable_geometry();
+    geometry->clear_outer_bounding_box();
+    geometry->clear_visible_bounding_box();
+    geometry->clear_fragment_visible_bounding_boxes();
+    if (!geometry->has_css_position()) {
+      node.mutable_content_attributes()->clear_geometry();
+    }
+  }
+
+  for (optimization_guide::proto::ContentNode& child :
+       *node.mutable_children_nodes()) {
+    ClearSubtreeBoundingBoxes(child);
+  }
+}
+
 // Converts the geometry of `node` and its descendants to main frame
 // coordinates. `transform` is null for main frame nodes.
-void TranslateSubtreeGeometries(optimization_guide::proto::ContentNode* node,
+void TranslateSubtreeGeometries(optimization_guide::proto::ContentNode& node,
                                 const FrameTransform* transform) {
-  if (transform && node->content_attributes().has_geometry()) {
+  if (transform && node.content_attributes().has_geometry()) {
     TranslateGeometry(*transform,
-                      node->mutable_content_attributes()->mutable_geometry());
+                      node.mutable_content_attributes()->mutable_geometry());
   }
 
   std::optional<FrameTransform> next_transform;
   const FrameTransform* children_transform = transform;
-  if (node->has_content_attributes() &&
-      node->content_attributes().attribute_type() ==
+  if (node.has_content_attributes() &&
+      node.content_attributes().attribute_type() ==
           optimization_guide::proto::CONTENT_ATTRIBUTE_IFRAME) {
     // `node`'s own geometry was already translated and clipped above, so for
     // nested iframes the offsets and visible areas of all ancestor iframes
     // compose.
     const optimization_guide::proto::Geometry& geometry =
-        node->content_attributes().geometry();
-    // Without iframe geometry, its content has no geometry either.
+        node.content_attributes().geometry();
+    // Without an iframe outer box (either non-actionable mode or an offscreen
+    // iframe whose coordinates overflowed `int32`), descendants cannot be
+    // mapped to main frame coordinates, so strip any frame-local bounding
+    // boxes.
     if (!geometry.has_outer_bounding_box()) {
+      for (optimization_guide::proto::ContentNode& child :
+           *node.mutable_children_nodes()) {
+        ClearSubtreeBoundingBoxes(child);
+      }
       return;
     }
     // The outer box origin stays correct when the iframe is scrolled
@@ -922,8 +980,8 @@ void TranslateSubtreeGeometries(optimization_guide::proto::ContentNode* node,
   }
 
   for (optimization_guide::proto::ContentNode& child :
-       *node->mutable_children_nodes()) {
-    TranslateSubtreeGeometries(&child, children_transform);
+       *node.mutable_children_nodes()) {
+    TranslateSubtreeGeometries(child, children_transform);
   }
 }
 
@@ -1032,11 +1090,11 @@ void PopulateAPCNodeFromContentTree(
                                             kRemoteFrameTokenKey)) {
           // If we have a remote token, it means the content is in another
           // frame (likely cross-origin) and we should register a placeholder.
-          // Populate the placeholder's basic frame metadata (like URL) so that
-          // post-processing can determine if it is cross-site.
-          // Note: This partial metadata will be replaced with full metadata
-          // when resolving placeholders via FrameGrafter, unless the frame is
-          // redacted.
+          // Populate best-effort placeholder `frame_data` for
+          // `include_same_site_only == false`; when `include_same_site_only` is
+          // true, `ResolveCrossSiteFrameContent` either replaces `url` and
+          // `security_origin` from an authoritative committed `WebFrame` or
+          // scrubs them and redacts the placeholder.
           if (std::optional<autofill::RemoteFrameToken> remote =
                   DeserializeFrameIdAsRemoteFrameToken(*token_string)) {
             // Derive the placeholder's initial security origin from its own
@@ -1045,8 +1103,8 @@ void PopulateAPCNodeFromContentTree(
             url::Origin placeholder_origin =
                 ExtractPlaceholderOrigin(*iframe_data, origin);
             // Populate iframe data before registering placeholder to ensure
-            // URL and security origin are available for screenshot_info and
-            // unresolved cross-site redaction.
+            // `frame_data` is marked present on the node, while preserving
+            // best-effort metadata when same-site gating is disabled.
             PopulateIframeData(*iframe_data, destination_node,
                                placeholder_origin, on_frame_extracted);
             grafter.RegisterPlaceholder(*remote, destination_node);
@@ -1313,44 +1371,43 @@ void ResolveCrossSiteFrameContent(
           return;
         }
 
-        // Check for an authoritative committed child WebFrame.
+        // Check for an authoritative committed child `WebFrame`. Never fall
+        // back to the placeholder's `frame_data.security_origin()`, which comes
+        // from the untrusted DOM `src` attribute (or parent origin) and stays
+        // stale across `contentWindow.location` or targeted navigations.
         web::WebFrame* child_frame =
             FindChildWebFrame(remote_token, registrar, web_frames_manager);
-
-        // Enrich the placeholder's frame data with committed origin and URL
-        // if available, preserving data: URL scrubbing.
+        auto* mutable_frame_data = placeholder->mutable_content_attributes()
+                                       ->mutable_iframe_data()
+                                       ->mutable_frame_data();
         if (child_frame) {
-          auto* mutable_frame_data = placeholder->mutable_content_attributes()
-                                         ->mutable_iframe_data()
-                                         ->mutable_frame_data();
+          // Enrich the placeholder's frame data with committed origin and URL
+          // if available, preserving `data:` URL scrubbing.
           if (child_frame->GetUrl().is_valid()) {
             if (child_frame->GetUrl().SchemeIs(url::kDataScheme)) {
               mutable_frame_data->set_url("data:");
             } else {
               mutable_frame_data->set_url(child_frame->GetUrl().spec());
             }
+          } else {
+            mutable_frame_data->clear_url();
           }
+          url::Origin committed_origin = child_frame->GetSecurityOrigin();
           optimization_guide::SecurityOriginSerializer::Serialize(
-              child_frame->GetSecurityOrigin(),
-              mutable_frame_data->mutable_security_origin());
-        }
+              committed_origin, mutable_frame_data->mutable_security_origin());
 
-        const auto& frame_data =
-            placeholder->content_attributes().iframe_data().frame_data();
-        url::Origin frame_origin;
-        if (child_frame) {
-          frame_origin = child_frame->GetSecurityOrigin();
-        } else if (frame_data.has_security_origin()) {
-          frame_origin = frame_data.security_origin().opaque()
-                             ? url::Origin()
-                             : url::Origin::Create(
-                                   GURL(frame_data.security_origin().value()));
-        }
-        // Compare origins using SchemefulSite to determine if the frame is
-        // cross-site. An opaque or invalid origin will not match the main
-        // frame's site, correctly classifying it as cross-site.
-        if (main_frame_site == net::SchemefulSite(frame_origin)) {
-          return;
+          // Only spare an un-grafted placeholder when backed by a committed
+          // same-site `WebFrame`. An opaque origin will not match.
+          if (main_frame_site == net::SchemefulSite(committed_origin)) {
+            return;
+          }
+        } else {
+          // Without an authoritative child `WebFrame`, scrub untrusted
+          // DOM-derived metadata before `RecordCrossSiteIframePlaceholder`
+          // copies `frame_data` into `ScreenshotInfo::IframeInfo` (matching
+          // Desktop's unset URL and origin when `iframe_rfh` is null).
+          mutable_frame_data->clear_url();
+          mutable_frame_data->clear_security_origin();
         }
 
         // Record the cross-site iframe for screenshot redaction before clearing
@@ -1412,10 +1469,10 @@ void ResolveFocusedFrame(
 
 void TranslateIframeNodeGeometries(
     optimization_guide::proto::AnnotatedPageContent* apc) {
-  CHECK(apc);
-  if (!apc->has_root_node()) {
+  if (!apc || !apc->has_root_node()) {
     return;
   }
-  TranslateSubtreeGeometries(apc->mutable_root_node(),
+  TranslateSubtreeGeometries(*apc->mutable_root_node(),
                              /*transform=*/nullptr);
 }
+// LINT.ThenChange(//components/optimization_guide/content/browser/page_content_proto_util.cc:ConvertAIPageContent)

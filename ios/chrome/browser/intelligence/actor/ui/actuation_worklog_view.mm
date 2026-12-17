@@ -39,19 +39,22 @@ ActuationWorklogConnectorVisibility ConnectorVisibility(BOOL top, BOOL bottom) {
 
 }  // namespace
 
+@interface ActuationWorklogView () <ActuationWorklogItemViewDelegate>
+@end
+
 @implementation ActuationWorklogView {
   UIStackView* _mainStackView;
   UIStackView* _itemsStackView;
   ActorToolChipView* _toolChipView;
   UIStackView* _chipContainer;
   NSMutableArray<ActuationWorklogItemView*>* _itemViews;
-  BOOL _collapsed;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
   self = [super initWithFrame:frame];
   if (self) {
     _itemViews = [NSMutableArray array];
+    _actuating = YES;
 
     _itemsStackView = [[UIStackView alloc] init];
     _itemsStackView.axis = UILayoutConstraintAxisVertical;
@@ -77,12 +80,49 @@ ActuationWorklogConnectorVisibility ConnectorVisibility(BOOL top, BOOL bottom) {
     _mainStackView.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:_mainStackView];
 
-    AddSameConstraints(_mainStackView, self);
+    AddSameConstraintsToSides(
+        _mainStackView, self,
+        LayoutSides::kTop | LayoutSides::kLeading | LayoutSides::kBottom);
+    // Gives way while a host measures the view before it has a width (e.g. a
+    // collection view sizing its cell), as the items' fixed insets don't fit in
+    // a zero width.
+    NSLayoutConstraint* trailingConstraint = [_mainStackView.trailingAnchor
+        constraintEqualToAnchor:self.trailingAnchor];
+    trailingConstraint.priority = UILayoutPriorityRequired - 1;
+    trailingConstraint.active = YES;
+
+    // Prefers the smallest height that fits the content, so self-sizing hosts
+    // pinning this view with weaker constraints cannot stretch it.
+    NSLayoutConstraint* hugHeightConstraint =
+        [self.heightAnchor constraintEqualToConstant:0.0];
+    hugHeightConstraint.priority = UILayoutPriorityDefaultLow;
+    hugHeightConstraint.active = YES;
   }
   return self;
 }
 
 #pragma mark - Public
+
+- (void)setCollapsed:(BOOL)collapsed {
+  [self setCollapsed:collapsed animated:NO];
+}
+
+- (void)setActuating:(BOOL)actuating {
+  if (_actuating == actuating) {
+    return;
+  }
+  _actuating = actuating;
+  if (!actuating) {
+    [self setChipVisible:NO];
+  }
+  [UIView transitionWithView:self
+                    duration:kAnimationDuration
+                     options:UIViewAnimationOptionTransitionCrossDissolve
+                  animations:^{
+                    [self updateVisibilityAndConnectors];
+                  }
+                  completion:nil];
+}
 
 - (void)setItems:(NSArray<ActuationWorklogItem*>*)items {
   CHECK(items);
@@ -98,7 +138,7 @@ ActuationWorklogConnectorVisibility ConnectorVisibility(BOOL top, BOOL bottom) {
   for (NSInteger i = 0; i < count; ++i) {
     ActuationWorklogItemView* itemView =
         [[ActuationWorklogItemView alloc] init];
-    itemView.delegate = self.itemDelegate;
+    itemView.delegate = self;
     [itemView configureWithItem:items[i]];
     [_itemViews addObject:itemView];
     [_itemsStackView addArrangedSubview:itemView];
@@ -111,7 +151,7 @@ ActuationWorklogConnectorVisibility ConnectorVisibility(BOOL top, BOOL bottom) {
   CHECK(item);
 
   ActuationWorklogItemView* itemView = [[ActuationWorklogItemView alloc] init];
-  itemView.delegate = self.itemDelegate;
+  itemView.delegate = self;
   [itemView configureWithItem:item];
 
   [_itemViews addObject:itemView];
@@ -159,7 +199,7 @@ ActuationWorklogConnectorVisibility ConnectorVisibility(BOOL top, BOOL bottom) {
 }
 
 - (void)setChip:(ActuationWorklogChip*)chip {
-  if (!chip) {
+  if (!chip || !self.actuating) {
     [self setChipVisible:NO];
     [self updateVisibilityAndConnectors];
     return;
@@ -203,18 +243,20 @@ ActuationWorklogConnectorVisibility ConnectorVisibility(BOOL top, BOOL bottom) {
   _chipContainer.alpha = 0.0;
 }
 
-- (void)handleTapOnView:(ActuationWorklogItemView*)itemView {
+#pragma mark - ActuationWorklogItemViewDelegate
+
+- (void)worklogItemViewDidTapItem:(ActuationWorklogItemView*)itemView {
   if (_itemViews.count > 0 && itemView == _itemViews[0]) {
     [self setCollapsed:!_collapsed animated:YES];
   }
 }
 
-#pragma mark - Private
-
-// Sets the collapsed state without animation.
-- (void)setCollapsed:(BOOL)collapsed {
-  [self setCollapsed:collapsed animated:NO];
+- (void)worklogItemView:(ActuationWorklogItemView*)itemView
+    didTapAccessoryItem:(ActuationWorklogAccessoryItem*)accessoryItem {
+  [self.delegate worklogView:self didTapAccessoryItem:accessoryItem];
 }
+
+#pragma mark - Private
 
 // Sets the collapsed state. If `animated` is set, the view will collapse or
 // expand with optional cross-dissolve animation.
@@ -225,12 +267,11 @@ ActuationWorklogConnectorVisibility ConnectorVisibility(BOOL top, BOOL bottom) {
   _collapsed = collapsed;
 
   if (animated) {
-    __weak __typeof(self) weakSelf = self;
     [UIView transitionWithView:self
                       duration:kAnimationDuration
                        options:UIViewAnimationOptionTransitionCrossDissolve
                     animations:^{
-                      [weakSelf updateVisibilityAndConnectors];
+                      [self updateVisibilityAndConnectors];
                     }
                     completion:nil];
   } else {
@@ -247,15 +288,19 @@ ActuationWorklogConnectorVisibility ConnectorVisibility(BOOL top, BOOL bottom) {
     return;
   }
 
-  ActuationWorklogItemView* lastView = _itemViews.lastObject;
   // Collapsing is only meaningful when multiple items exist in the worklog.
   BOOL shouldCollapse = _collapsed && (count > 1);
-  // Keep the trailing item visible during collapse if it is actively running.
-  BOOL showLast = shouldCollapse && lastView.item.active;
+  BOOL actuating = self.actuating;
+  // Keep the trailing item visible during collapse while it is in progress.
+  // Freeform items aren't timeline steps, so they collapse like past steps.
+  BOOL showLast =
+      shouldCollapse && actuating && [self isTimelineItemAtIndex:count - 1];
   for (NSInteger i = 0; i < count; ++i) {
     ActuationWorklogItemView* view = _itemViews[i];
     BOOL isFirst = (i == 0);
     BOOL isLast = (i == count - 1);
+    // Only the trailing item of an ongoing actuation is in progress.
+    view.current = isLast && actuating;
     // In collapsed mode, only show the header and any active in-progress items.
     BOOL shouldBeVisible = !shouldCollapse || isFirst || (showLast && isLast);
 

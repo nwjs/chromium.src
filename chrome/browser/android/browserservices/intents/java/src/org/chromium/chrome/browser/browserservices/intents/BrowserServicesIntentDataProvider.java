@@ -16,6 +16,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.drawable.Drawable;
+import android.os.Bundle;
 import android.widget.RemoteViews;
 
 import androidx.annotation.ColorInt;
@@ -261,8 +262,7 @@ public abstract class BrowserServicesIntentDataProvider {
     }
 
     /**
-     * @return The URL that should be used from this intent. Must be called only after native has
-     *     loaded.
+     * @return The URL that should be used from this intent.
      */
     public abstract @Nullable String getUrlToLoad();
 
@@ -449,6 +449,18 @@ public abstract class BrowserServicesIntentDataProvider {
      */
     public @CustomTabProfileType int getCustomTabMode() {
         return CustomTabProfileType.REGULAR;
+    }
+
+    /**
+     * Returns whether an Incognito Activity shares the primary OTR profile with Chrome's Incognito
+     * tabs, instead of using its own unique OTR profile. Such an Activity is registered as an
+     * {@code IncognitoTabHost} so that the primary OTR profile outlives it.
+     */
+    public boolean usesPrimaryOtrProfile() {
+        // Incognito popups opened by Chrome share the primary OTR profile with their opener.
+        return getCustomTabMode() == CustomTabProfileType.INCOGNITO
+                && getUiType() == CustomTabsUiType.POPUP
+                && isOpenedByChrome();
     }
 
     /**
@@ -870,10 +882,79 @@ public abstract class BrowserServicesIntentDataProvider {
         return false;
     }
 
+    /** Returns the account ID specified for Tabbed CCT, or null if not present. */
+    public @Nullable String getTabbedCctAccountId() {
+        return null;
+    }
+
+    /**
+     * Returns whether this launch asks to open the Tabbed CCT tab switcher directly instead of
+     * loading a URL.
+     */
+    public boolean shouldOpenTabSwitcherOnLaunch() {
+        return false;
+    }
+
     /**
      * @return The {@link CustomTabIntentDataHolder} for this provider, or null if not applicable.
      */
     public @Nullable CustomTabIntentDataHolder getCustomTabIntentDataHolder() {
+        return null;
+    }
+
+    /** Returns whether a translucent background color was specified in the intent. */
+    public boolean hasTranslucentBackgroundColor() {
+        return false;
+    }
+
+    /** Returns the custom inactivity timeout in minutes, or null if not specified. */
+    public @Nullable Integer getTimeoutMinutes() {
+        return null;
+    }
+
+    /**
+     * Returns the {@link PendingIntent} sent when the inactivity timeout elapses, or null if not
+     * specified.
+     */
+    public @Nullable PendingIntent getTimeoutPendingIntent() {
+        return null;
+    }
+
+    /** Returns the embedder-supplied tab identifier for tab resumption, or null if not set. */
+    public @Nullable String getEmbedderTabId() {
+        return null;
+    }
+
+    /** Returns whether restoring a previously closed tab was requested. */
+    public boolean isRestoreTabRequested() {
+        return false;
+    }
+
+    /** Clears resumption state when a reparented tab takes precedence over tab resumption. */
+    public void clearResumptionExtras() {}
+
+    /** Returns the maximum number of resumption tabs retained, or null to use the default. */
+    public @Nullable Integer getMaxResumptionTabs() {
+        return null;
+    }
+
+    /**
+     * Returns the time-to-live in milliseconds for retained resumption tabs, or null to use the
+     * default.
+     */
+    public @Nullable Long getResumptionTabTtlMs() {
+        return null;
+    }
+
+    /** Returns the FedCM request identifier associated with the intent, or null if not set. */
+    public @Nullable Integer getFedCmId() {
+        return null;
+    }
+
+    /**
+     * Returns internal-only intent extras preserved across Activity recreation, or null if none.
+     */
+    public @Nullable Bundle getInternalExtras() {
         return null;
     }
 }

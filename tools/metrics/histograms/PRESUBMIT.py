@@ -20,9 +20,8 @@ _NEW_HISTOGRAMS_THRESHOLD = 500
 
 # PRESUBMIT infrastructure doesn't guarantee that the cwd() will be on
 # path requiring manual path manipulation to call setup_modules.
-# TODO(crbug.com/488351821): Consider using subprocesses to run actual
-#                            test as recommended by presubmit docs:
-# https://www.chromium.org/developers/how-tos/depottools/presubmit-scripts/
+# CheckBooleansAreEnums and CheckHistogramsChanges run in-process: they read
+# the changed lines and the old file contents from input_api.
 sys.path.append('.')
 import setup_modules  # pylint: disable=unused-import
 
@@ -245,7 +244,7 @@ def ExecuteCheckHistogramFormatting(
   represents a production check rather then a test one. This is why we
   set allow_test_paths to False by default.
   """
-  results = []
+  results: list[Any] = []
   cwd = input_api.PresubmitLocalPath()
   xml_changed = False
 
@@ -278,7 +277,7 @@ def CheckWebViewHistogramsAllowlistOnUpload(
   allowlist_path_override=None,
   xml_paths_override=None,
 ):
-  """Checks that HistogramsAllowlist.java contains valid histograms.
+  """Checks that aw_histograms_allowlist.cc contains valid histograms.
 
   This function is a wrapper around
   ExecuteCheckWebViewHistogramsAllowlistOnUpload that adds caching support.
@@ -301,7 +300,7 @@ def CheckWebViewHistogramsAllowlistOnUpload(
 def ExecuteCheckWebViewHistogramsAllowlistOnUpload(
   input_api, output_api, allowlist_path_override, xml_paths_override
 ):
-  """Checks that HistogramsAllowlist.java contains valid histograms."""
+  """Checks that aw_histograms_allowlist.cc contains valid histograms."""
   xml_filter = lambda f: pathlib.Path(f.LocalPath()).suffix == '.xml'
   xml_files = input_api.AffectedFiles(
     include_deletes=False, file_filter=xml_filter

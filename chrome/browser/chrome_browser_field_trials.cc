@@ -10,7 +10,6 @@
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/features.h"
-#include "base/functional/callback_helpers.h"
 #include "base/metrics/field_trial.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/path_service.h"
@@ -26,7 +25,6 @@
 #include "components/metrics/metrics_features.h"
 #include "components/metrics/metrics_pref_names.h"
 #include "components/metrics/persistent_histograms.h"
-#include "components/password_manager/core/browser/features/password_features.h"
 #include "components/site_isolation/features.h"
 #include "components/variations/feature_overrides.h"
 #include "components/version_info/version_info.h"
@@ -35,6 +33,7 @@
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/background_thread_pool_field_trial.h"
 #include "base/android/bundle_utils.h"
+#include "base/android/device_info.h"
 #include "base/task/thread_pool/environment_config.h"
 #include "build/android_buildflags.h"
 #include "cc/base/features.h"
@@ -71,12 +70,27 @@
 #include "chrome/browser/metrics/client_id_backup_correctness_fix_field_trial.h"
 #endif  // BUILDFLAG(IS_POSIX)
 
-ChromeBrowserFieldTrials::ChromeBrowserFieldTrials(PrefService* local_state)
-    : local_state_(local_state) {
-  CHECK(local_state_, base::NotFatalUntil::M162);
-}
+#if BUILDFLAG(IS_WIN)
+#include "chrome/browser/metrics/chrome_metrics_services_manager_client.h"
+#include "chrome/install_static/install_util.h"
+#endif  // BUILDFLAG(IS_WIN)
+
+ChromeBrowserFieldTrials::ChromeBrowserFieldTrials() = default;
 
 ChromeBrowserFieldTrials::~ChromeBrowserFieldTrials() = default;
+
+void ChromeBrowserFieldTrials::OnVariationsSetupComplete() {
+#if BUILDFLAG(IS_WIN)
+  // Set the registry value so that Crashpad will have the sampling state now
+  // and for subsequent runs. Note that Crashpad uses *both* the registry value
+  // and the value sent from SetUploadConsent() in
+  // ChromeMetricsServicesManagerClient::UpdateRunningServices().
+  // We use IsClientInSampleForCrashes() which checks the feature for whether
+  // crash reports should be sent.
+  install_static::SetCollectStatsInSample(
+      ChromeMetricsServicesManagerClient::IsClientInSampleForCrashes());
+#endif  // BUILDFLAG(IS_WIN)
+}
 
 void ChromeBrowserFieldTrials::SetUpClientSideFieldTrials(
     bool has_seed,
@@ -117,6 +131,7 @@ void ChromeBrowserFieldTrials::SetUpClientSideFieldTrials(
 #endif  // BUILDFLAG(IS_POSIX)
 }
 
+// static
 void ChromeBrowserFieldTrials::RegisterSyntheticTrials() {
 #if BUILDFLAG(IS_ANDROID)
   {
@@ -336,11 +351,6 @@ void ChromeBrowserFieldTrials::RegisterFeatureOverrides(
   // factors.
   feature_overrides.EnableFeature(chrome::android::kAndroidFreLayoutUpdate);
 
-  // Enable Account Picker dialog on Android Desktop.
-  // TODO(crbug.com/553630105): Remove when rollout is complete to all form
-  // factors.
-  feature_overrides.EnableFeature(chrome::android::kAccountPickerDialog);
-
   // Disables the Grid Tab Switcher (Hub layout) on Desktop Android in favor of
   // the desktop tab strip.
   // TODO(crbug.com/545634112): Remove when launched to 100% on Desktop Android.
@@ -381,20 +391,33 @@ void ChromeBrowserFieldTrials::RegisterFeatureOverrides(
   // LFF devices.
   feature_overrides.EnableFeature(features::kAndroidDevToolsFrontend);
 
+  // Enables the bookmark improvements launched on desktop Android.
+  // TODO(crbug.com/587063794): Remove when these are enabled by default for
+  // all form factors.
+  feature_overrides.EnableFeature(
+      chrome::android::kAndroidDesktopBookmarkDialog);
+  feature_overrides.EnableFeature(
+      chrome::android::kAndroidDesktopBookmarkPopup);
+  feature_overrides.EnableFeature(chrome::android::kBookmarksBarContextMenu);
+  feature_overrides.EnableFeature(chrome::android::kBookmarksBarNTP);
+  feature_overrides.EnableFeature(chrome::android::kFlyoutInBookmarksBar);
+
+  // Enables the desktop bookmark layout launched on desktop Android.
+  // TODO(crbug.com/587080894): Remove when this is enabled by default for
+  // all form factors.
+  feature_overrides.EnableFeature(
+      chrome::android::kAndroidDesktopBookmarkLayout);
+
 #endif  // BUILDFLAG(IS_DESKTOP_ANDROID)
   // Desktop-first features which are past incubation should either end up here,
   // or to a finch trial that enables it for all form factors.
+
+  // Sets the default for `kTranslationAPI` to disabled on Android Automotive,
+  // which has tight memory and storage limits. Finch trials and command-line
+  // flags win over this override, so `OnDeviceTranslationInstallerImpl` also
+  // reports Automotive devices as unsupported.
+  if (base::android::device_info::is_automotive()) {
+    feature_overrides.DisableFeature(blink::features::kTranslationAPI);
+  }
 #endif  // BUILDFLAG(IS_ANDROID)
-}
-
-void ChromeBrowserFieldTrials::EnableRuntimeMutableFeatures(
-    base::FeatureList* feature_list) {
-  variations::PlatformFieldTrials::EnableRuntimeMutableFeatures(feature_list);
-
-  // Add calls to enable runtime-mutable features here.
-#if !BUILDFLAG(IS_ANDROID)
-  // Defined on desktop only (see password_features.h).
-  feature_list->EnableRuntimeMutability(
-      password_manager::features::kPasskeyUnlockPromo, base::DoNothing());
-#endif  // !BUILDFLAG(IS_ANDROID)
 }

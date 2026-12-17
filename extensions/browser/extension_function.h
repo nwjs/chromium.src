@@ -20,6 +20,7 @@
 #include "base/process/process.h"
 #include "base/task/sequenced_task_runner_helpers.h"
 #include "base/timer/elapsed_timer.h"
+#include "base/types/optional_util.h"
 #include "base/types/pass_key.h"
 #include "content/public/browser/browser_thread.h"
 #include "extensions/browser/extension_function_histogram_value.h"
@@ -32,9 +33,14 @@
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_id.h"
 #include "extensions/common/features/feature.h"
-#include "extensions/common/mojom/context_type.mojom.h"
-#include "extensions/common/mojom/extra_response_data.mojom.h"
+#include "extensions/common/mojom/context_type.mojom-shared.h"
+#include "extensions/common/mojom/extra_response_data.mojom-forward.h"
+#include "extensions/common/mojom/response_wrapper.mojom-forward.h"
 #include "extensions/common/stack_frame.h"
+#include "mojo/public/cpp/base/big_buffer.h"
+#include "mojo/public/cpp/bindings/pending_remote.h"
+#include "third_party/blink/public/mojom/blob/blob.mojom-forward.h"
+#include "third_party/blink/public/mojom/blob/serialized_blob.mojom-forward.h"
 #include "third_party/blink/public/mojom/devtools/console_message.mojom-forward.h"
 #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom-forward.h"
 #include "third_party/blink/public/mojom/service_worker/service_worker_database.mojom-forward.h"
@@ -147,7 +153,7 @@ class ExtensionFunction : public base::RefCountedThreadSafe<
 
   using ResponseCallback = base::OnceCallback<void(
       ResponseType type,
-      base::ListValue results,
+      extensions::mojom::ResponseWrapperPtr response_wrapper,
       const std::string& error,
       extensions::mojom::ExtraResponseDataPtr response_data)>;
 
@@ -301,6 +307,10 @@ class ExtensionFunction : public base::RefCountedThreadSafe<
 
   // Specifies the raw arguments to the function, as a JSON value.
   void SetArgs(base::ListValue args);
+  // These args are Blobs, which don't fit into a base::Value. The meaning and
+  // ordering of the args is function-dependent.
+  void SetBlobArgs(
+      std::vector<mojo::PendingRemote<blink::mojom::Blob>> blob_args);
 
   // Retrieves the results of the function as a base::ListValue for testing
   // purposes.
@@ -406,11 +416,13 @@ class ExtensionFunction : public base::RefCountedThreadSafe<
   bool did_initialize() const { return did_initialize_; }
   void set_did_initialize() { did_initialize_ = true; }
 
-  ResponseType* response_type() const { return response_type_.get(); }
+  const ResponseType* response_type() const {
+    return base::OptionalToPtr(response_type_);
+  }
 
   // Whether this function has responded.
   bool did_respond() const {
-    return response_type_ != nullptr || should_ignore_did_respond_for_testing;
+    return response_type_.has_value() || should_ignore_did_respond_for_testing;
   }
 
   // Set the browser context which contains the extension that has originated
@@ -485,6 +497,10 @@ class ExtensionFunction : public base::RefCountedThreadSafe<
   ResponseValue NoArguments();
   // Success, a list of arguments `results` to pass to caller.
   ResponseValue ArgumentList(base::ListValue results);
+  // Success, a single argument serialized as UTF-8 JSON in `json` to pass to
+  // caller. Allows large results to be serialized off the UI thread and sent
+  // to the renderer in shared memory.
+  ResponseValue JsonArgument(mojo_base::BigBuffer json);
 
   // Success, a variadic list of arguments to pass to the caller.
   template <typename... Args>
@@ -598,6 +614,10 @@ class ExtensionFunction : public base::RefCountedThreadSafe<
   // Sets the Blobs whose ownership is being transferred to the renderer.
   void SetTransferredBlobs(std::vector<blink::mojom::SerializedBlobPtr> blobs);
 
+  // Takes ownership of the blob argument at `index`. Returns a null remote if
+  // `index` is out of range or the argument is null or has already been taken.
+  mojo::PendingRemote<blink::mojom::Blob> TakeBlobArg(int index);
+
   bool has_args() const { return args_.has_value(); }
 
   // Returns args. They may have been modified via GetMutableArgs() since they
@@ -654,6 +674,11 @@ class ExtensionFunction : public base::RefCountedThreadSafe<
   // RespondNow() methods. In legacy implementations, this is set directly, and
   // should be set before calling SendResponse().
   std::optional<base::ListValue> results_;
+
+  // The single result of the API, serialized as UTF-8 JSON. Populated by
+  // JsonArgument(), mutually exclusive with `results_` (except in
+  // SendResponseImpl() when `preserve_results_for_testing_` is set).
+  std::optional<mojo_base::BigBuffer> results_json_;
 
   // Any detailed error from the API. This should be populated by the derived
   // class before Run() returns.
@@ -729,7 +754,7 @@ class ExtensionFunction : public base::RefCountedThreadSafe<
   std::unique_ptr<extensions::ServiceWorkerKeepalive> service_worker_keepalive_;
 
   // The response type of the function, if the response has been sent.
-  std::unique_ptr<ResponseType> response_type_;
+  std::optional<ResponseType> response_type_;
 
   // If set to true, preserves `results_`, even after SendResponseImpl() was
   // called.
@@ -762,6 +787,9 @@ class ExtensionFunction : public base::RefCountedThreadSafe<
 
   // The blobs transferred to the renderer process.
   std::vector<blink::mojom::SerializedBlobPtr> transferred_blobs_;
+
+  // Blob arguments received with the request.
+  std::vector<mojo::PendingRemote<blink::mojom::Blob>> blob_args_;
 
   // The JS call stack snapshot captured at function invocation time.
   std::optional<extensions::StackTrace> js_callstack_;

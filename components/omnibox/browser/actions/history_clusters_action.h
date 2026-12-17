@@ -5,15 +5,13 @@
 #ifndef COMPONENTS_OMNIBOX_BROWSER_ACTIONS_HISTORY_CLUSTERS_ACTION_H_
 #define COMPONENTS_OMNIBOX_BROWSER_ACTIONS_HISTORY_CLUSTERS_ACTION_H_
 
-#include "build/build_config.h"
-#include "components/history/core/browser/history_types.h"
+#include <string>
+#include <vector>
+
 #include "components/omnibox/browser/actions/omnibox_action.h"
 
 struct AutocompleteMatch;
-
-namespace gfx {
-struct VectorIcon;
-}
+class GURL;
 
 namespace history_clusters {
 
@@ -29,9 +27,9 @@ int TopRelevance(std::vector<AutocompleteMatch>::const_iterator matches_begin,
                  std::vector<AutocompleteMatch>::const_iterator matches_end,
                  TopRelevanceFilter filter);
 
-// Return if the history cluster action or suggestion should be excluded due to
-// matches indicating a nav-intent input. Should only be called if nav-intent
-// filtering is enabled to avoid extra computations.
+// Return if the history cluster suggestion should be excluded due to matches
+// indicating a nav-intent input. Should only be called if nav-intent filtering
+// is enabled to avoid extra computations.
 bool IsNavigationIntent(int top_search_relevance,
                         int top_navigation_relevance,
                         int navigation_intent_score_threshold);
@@ -39,27 +37,18 @@ bool IsNavigationIntent(int top_search_relevance,
 // Gets the Journeys WebUI URL for `query`, i.e. chrome://history/journeys?q=%s.
 GURL GetFullJourneysUrlForQuery(const std::string& query);
 
-// Made public for testing.
-// TODO(crbug.com/356236364): Investigate and remove.
+// Takeover action attached to HistoryClusterProvider and ShortcutsProvider
+// matches to open Journeys and record metrics.
 class HistoryClustersAction : public OmniboxAction {
  public:
-  HistoryClustersAction(
-      const std::string& query,
-      const history::ClusterKeywordData& matched_keyword_data);
+  explicit HistoryClustersAction(const std::string& query);
 
   void RecordActionShown(size_t position, bool executed) const override;
   void Execute(ExecutionContext& context) const override;
   OmniboxActionId ActionId() const override;
-#if defined(SUPPORT_PEDALS_VECTOR_ICONS)
-  const gfx::VectorIcon& GetVectorIcon() const override;
-#endif
 
  private:
   ~HistoryClustersAction() override;
-
-  // Additional data of the matching keyword from the history clustering
-  // service.
-  history::ClusterKeywordData matched_keyword_data_;
 
   // Used to open journeys in side panel with relevant clusters
   std::string query_;

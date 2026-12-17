@@ -13,9 +13,11 @@
 #include <utility>
 #include <vector>
 
+#include "base/base64.h"
 #include "base/format_macros.h"
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
+#include "base/memory/ref_counted.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/strcat.h"
@@ -23,12 +25,13 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
+#include "base/task/bind_post_task.h"
 #include "base/time/time.h"
-#include "base/timer/timer.h"
 #include "base/trace_event/memory_dump_manager.h"
 #include "base/trace_event/trace_event.h"
 #include "base/trace_event/traced_value.h"
 #include "base/trace_event/tracing_agent.h"
+#include "base/unguessable_token.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "content/browser/devtools/devtools_agent_host_impl.h"
@@ -46,8 +49,12 @@
 #include "content/browser/tracing/tracing_controller_impl.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/child_process_host.h"
+#include "content/public/browser/service_process_host.h"
 #include "content/public/browser/tracing_service.h"
 #include "content/public/browser/web_contents.h"
+#include "media/base/video_frame.h"
+#include "media/media_buildflags.h"
 #include "services/resource_coordinator/public/cpp/memory_instrumentation/memory_instrumentation.h"
 #include "services/resource_coordinator/public/mojom/memory_instrumentation/memory_instrumentation.mojom-shared.h"
 #include "services/tracing/public/cpp/perfetto/perfetto_config.h"
@@ -59,6 +66,7 @@
 #include "services/tracing/public/mojom/constants.mojom-forward.h"
 #include "third_party/abseil-cpp/absl/strings/ascii.h"
 #include "third_party/inspector_protocol/crdtp/json.h"
+#include "url/origin.h"
 
 #if BUILDFLAG(IS_WIN)
 #include "components/tracing/common/etw_stack_sampling_win.h"
@@ -102,6 +110,11 @@ constexpr int64_t kScreenshotMemoryBudgetBytes =
     static_cast<int64_t>(kDefaultMaxFrameSize.width()) *
     kDefaultMaxFrameSize.height() * 4 *
     DevToolsTraceableScreenshot::kDefaultMaximumNumberOfScreenshots;
+
+// Maximum time to wait for the DevTools Media Encoding Service to flush and
+// close when stopping tracing. 5 seconds bounds the in-flight encode backlog
+// plus the utility process Mojo round-trip on slow devices.
+constexpr base::TimeDelta kVideoEncodingStopTimeout = base::Seconds(5);
 
 // Convert from camel case to separator + lowercase.
 std::string ConvertFromCamelCase(const std::string& in_str, char separator) {
@@ -211,7 +224,9 @@ void SendProcessReadyInBrowserEvent(const base::UnguessableToken& frame_token,
 
 void FillFrameData(base::trace_event::TracedValue* data,
                    RenderFrameHostImpl* frame_host,
-                   const GURL& url) {
+                   const GURL& url,
+                   const url::Origin& origin,
+                   bool is_in_primary_main_frame) {
   CHECK(frame_host);
   GURL::Replacements strip_fragment;
   strip_fragment.ClearRef();
@@ -220,12 +235,8 @@ void FillFrameData(base::trace_event::TracedValue* data,
   data->SetString("url", std::move(trimmed_url));
   data->SetString("name", frame_host->GetFrameName());
   data->SetBoolean("isOutermostMainFrame", frame_host->IsOutermostMainFrame());
-  // Use FrameTree's primary status since the `frame_host` itself might not be
-  // the primary main RenderFrameHost yet, if this function is called when
-  // `frame_host` is still speculative / pending commit.
-  data->SetBoolean("isInPrimaryMainFrame",
-                   frame_host->IsOutermostMainFrame() &&
-                       frame_host->frame_tree()->is_primary());
+  data->SetBoolean("isInPrimaryMainFrame", is_in_primary_main_frame);
+  data->SetBoolean("isOpaqueOrigin", origin.opaque());
   if (frame_host->GetParent()) {
     data->SetString(
         "parent", frame_host->GetParent()->GetDevToolsFrameToken().ToString());
@@ -312,6 +323,87 @@ void ConvertToTrackEventConfigIfNeeded(perfetto::TraceConfig& trace_config) {
 // perfetto backend.
 static bool g_any_agent_tracing = false;
 
+// Clones a tracing session by its unique session name and reads the clone's
+// trace data. Ref-counted because it's used by callbacks running on the
+// Perfetto SDK's thread, which drop the last reference once reading finished.
+class CloneTraceReader : public base::RefCountedThreadSafe<CloneTraceReader> {
+ public:
+  static void Start(
+      perfetto::BackendType backend_type,
+      const std::string& unique_session_name,
+      base::RepeatingCallback<void(std::unique_ptr<std::string>)> on_data,
+      base::OnceCallback<void(std::optional<std::string> error)> on_done) {
+    auto reader = base::WrapRefCounted(new CloneTraceReader(
+        perfetto::Tracing::NewTrace(backend_type),
+        base::BindPostTask(GetUIThreadTaskRunner({}), std::move(on_data)),
+        base::BindPostTask(GetUIThreadTaskRunner({}), std::move(on_done))));
+    // Finish() hands the session to the UI thread for destruction, so it
+    // outlives this function.
+    perfetto::TracingSession* session = reader->session_.get();
+    session->SetOnErrorCallback([reader](perfetto::TracingError error) {
+      reader->Finish(std::move(error.message));
+    });
+    session->CloneTrace(
+        {.unique_session_name = unique_session_name},
+        [reader](perfetto::TracingSession::CloneTraceCallbackArgs args) {
+          if (reader->finished()) {
+            // Failed while this callback was queued.
+            return;
+          }
+          if (!args.success) {
+            reader->Finish(std::move(args.error));
+            return;
+          }
+          reader->session_->ReadTrace(
+              [reader](perfetto::TracingSession::ReadTraceCallbackArgs args) {
+                if (reader->finished()) {
+                  // Failed while this callback was queued.
+                  return;
+                }
+                if (args.size) {
+                  reader->on_data_.Run(
+                      std::make_unique<std::string>(args.data, args.size));
+                }
+                if (!args.has_more) {
+                  reader->Finish(std::nullopt);
+                }
+              });
+        });
+  }
+
+ private:
+  friend class base::RefCountedThreadSafe<CloneTraceReader>;
+
+  CloneTraceReader(
+      std::unique_ptr<perfetto::TracingSession> session,
+      base::RepeatingCallback<void(std::unique_ptr<std::string>)> on_data,
+      base::OnceCallback<void(std::optional<std::string>)> on_done)
+      : session_(std::move(session)),
+        on_data_(std::move(on_data)),
+        on_done_(std::move(on_done)) {}
+  ~CloneTraceReader() = default;
+
+  // Called on the Perfetto SDK's thread.
+  bool finished() const { return !on_done_; }
+
+  // Called on the Perfetto SDK's thread.
+  void Finish(std::optional<std::string> error) {
+    if (finished()) {
+      // E.g. an error after all data was read.
+      return;
+    }
+    auto on_done = std::move(on_done_);
+    // Destroying the session disconnects it, which releases the callbacks that
+    // reference |this|. Destroy it on the UI thread, where it was created.
+    GetUIThreadTaskRunner({})->DeleteSoon(FROM_HERE, std::move(session_));
+    std::move(on_done).Run(std::move(error));
+  }
+
+  std::unique_ptr<perfetto::TracingSession> session_;
+  const base::RepeatingCallback<void(std::unique_ptr<std::string>)> on_data_;
+  base::OnceCallback<void(std::optional<std::string>)> on_done_;
+};
+
 }  // namespace
 
 class TracingHandler::PerfettoTracingSession {
@@ -321,7 +413,7 @@ class TracingHandler::PerfettoTracingSession {
 
   ~PerfettoTracingSession() { g_any_agent_tracing = false; }
 
-  void EnableTracing(const perfetto::TraceConfig& perfetto_config,
+  void EnableTracing(perfetto::TraceConfig perfetto_config,
                      base::OnceCallback<void(const std::string& /*error_msg*/)>
                          start_callback) {
     CHECK(!tracing_session_, base::NotFatalUntil::M159);
@@ -330,6 +422,14 @@ class TracingHandler::PerfettoTracingSession {
     g_any_agent_tracing = true;
     tracing_active_ = true;
     start_callback_ = std::move(start_callback);
+
+    // A unique session name allows cloning the session (see CloneTrace()).
+    // Chrome's tracing service requires it to be an UnguessableToken.
+    if (perfetto_config.unique_session_name().empty()) {
+      perfetto_config.set_unique_session_name(
+          base::UnguessableToken::Create().ToString());
+    }
+    unique_session_name_ = perfetto_config.unique_session_name();
 
 #if DCHECK_IS_ON()
     last_perfetto_config_ = perfetto_config;
@@ -373,9 +473,12 @@ class TracingHandler::PerfettoTracingSession {
                        base::Unretained(this)));
   }
 
-  void ChangeTraceConfig(const perfetto::TraceConfig& perfetto_config) {
+  void ChangeTraceConfig(perfetto::TraceConfig perfetto_config) {
     if (!tracing_session_)
       return;
+
+    // Keep the session name assigned by EnableTracing().
+    perfetto_config.set_unique_session_name(unique_session_name_);
 
 #if DCHECK_IS_ON()
     // Ensure that the process filter is the only thing that gets changed
@@ -450,6 +553,39 @@ class TracingHandler::PerfettoTracingSession {
   }
 
   bool HasTracingFailed() { return tracing_active_ && !tracing_session_; }
+
+  // Whether the session is recording, i.e. it was started, didn't fail and
+  // isn't being stopped.
+  bool IsRecording() const {
+    return tracing_active_ && tracing_session_ &&
+           !pending_disable_tracing_task_;
+  }
+
+  // Flushes the session's data sources into its trace buffer. |callback| is
+  // run on the UI thread.
+  void Flush(base::OnceCallback<void(bool success)> callback) {
+    CHECK(IsRecording());
+    // Perfetto requires a copyable callback.
+    auto shared_callback = base::MakeRefCounted<
+        base::RefCountedData<base::OnceCallback<void(bool)>>>(
+        base::BindPostTask(GetUIThreadTaskRunner({}), std::move(callback)));
+    tracing_session_->Flush([shared_callback](bool success) {
+      std::move(shared_callback->data).Run(success);
+    });
+  }
+
+  // Clones the session and reads the clone's trace data, i.e. a snapshot of
+  // the data recorded so far (the service flushes data sources before cloning).
+  // |on_data| receives the proto trace data in chunks and |on_done| is run
+  // with an error message on failure, or std::nullopt once all the data was
+  // read. Both are run on the UI thread.
+  void CloneTrace(
+      base::RepeatingCallback<void(std::unique_ptr<std::string>)> on_data,
+      base::OnceCallback<void(std::optional<std::string> error)> on_done) {
+    CHECK(IsRecording());
+    CloneTraceReader::Start(backend_type_, unique_session_name_,
+                            std::move(on_data), std::move(on_done));
+  }
 
   bool HasDataLossOccurred() { return data_loss_; }
 
@@ -540,6 +676,7 @@ class TracingHandler::PerfettoTracingSession {
   }
 
   std::unique_ptr<perfetto::TracingSession> tracing_session_;
+  std::string unique_session_name_;
   const bool use_proto_format_;
   perfetto::BackendType backend_type_ =
       perfetto::BackendType::kUnspecifiedBackend;
@@ -971,11 +1108,10 @@ void TracingHandler::AttemptAdoptStartupSession(
 Response TracingHandler::End() {
   if (!session_) {
     did_initiate_recording_ = false;
-    return Response::ServerError("Tracing is not started");
   }
-
-  if (session_->HasTracingFailed())
-    return Response::ServerError("Tracing failed");
+  if (Response response = CheckIsRecording(); !response.IsSuccess()) {
+    return response;
+  }
 
   scoped_refptr<TracingController::TraceDataEndpoint> endpoint;
   if (return_as_stream_) {
@@ -1034,13 +1170,52 @@ void TracingHandler::OnRecordingEnabled(std::unique_ptr<StartCallback> callback,
 
   SetupTimer(buffer_usage_reporting_interval_);
 
-  bool screenshot_enabled;
+  bitmap_screenshot_enabled_ = false;
   TRACE_EVENT_CATEGORY_GROUP_ENABLED(
-      TRACE_DISABLED_BY_DEFAULT("devtools.screenshot"), &screenshot_enabled);
-  if (screenshot_enabled) {
+      TRACE_DISABLED_BY_DEFAULT("devtools.screenshot"),
+      &bitmap_screenshot_enabled_);
+  bool capture_video = bitmap_screenshot_enabled_;
+  bool video_screenshot_enabled = false;
+  TRACE_EVENT_CATEGORY_GROUP_ENABLED(
+      TRACE_DISABLED_BY_DEFAULT("devtools.video_screenshot"),
+      &video_screenshot_enabled);
+  ResetVideoEncodingService();
+  WebContents* wc = host_ ? host_->GetWebContents() : nullptr;
+  if (video_screenshot_enabled) {
+#if BUILDFLAG(ENABLE_LIBAOM)
+    if (wc) {
+      video_encoding_service_ = content::ServiceProcessHost::Launch<
+          devtools_media_encoding_service::mojom::DevToolsMediaEncodingService>(
+          ServiceProcessHost::Options()
+              .WithDisplayName("DevTools Media Encoding Service")
+#if BUILDFLAG(IS_MAC)
+              .WithChildFlags(ChildProcessHost::CHILD_RENDERER)
+#endif
+              .Pass());
+      auto options =
+          devtools_media_encoding_service::mojom::RecordingOptions::New();
+      options->output =
+          devtools_media_encoding_service::mojom::Output::kEncodedFrames;
+      options->frame_rate = 60;
+      options->latency_mode =
+          devtools_media_encoding_service::mojom::LatencyMode::kQuality;
+      options->keyframe_interval = 60;
+      video_encoding_service_->StartRecording(
+          video_encoding_client_receiver_.BindNewPipeAndPassRemote(),
+          std::move(options));
+      video_encoding_client_receiver_.set_disconnect_handler(base::BindOnce(
+          &TracingHandler::OnClosed, weak_factory_.GetWeakPtr()));
+      capture_video = true;
+    }
+#else
+    // disabled-by-default-devtools.video_screenshot requires libaom.
+#endif
+  }
+
+  if (capture_video) {
     // Reset number of screenshots received, each time tracing begins.
     number_of_screenshots_from_video_consumer_ = 0;
-    if (WebContents* wc = host_ ? host_->GetWebContents() : nullptr) {
+    if (wc) {
       auto* frame_host =
           static_cast<RenderFrameHostImpl*>(wc->GetPrimaryMainFrame());
       video_consumer_->SetFrameSinkId(
@@ -1120,31 +1295,173 @@ void TracingHandler::OnMemoryDumpFinished(
       outcome == memory_instrumentation::mojom::RequestOutcome::kSuccess);
 }
 
-void TracingHandler::OnFrameFromVideoConsumer(
-    scoped_refptr<media::VideoFrame> frame) {
-  if (!IsTracing()) {
+Response TracingHandler::CheckIsRecording() const {
+  if (!session_) {
+    return Response::ServerError("Tracing is not started");
+  }
+  if (session_->HasTracingFailed()) {
+    return Response::ServerError("Tracing failed");
+  }
+  if (!session_->IsRecording() || pending_disable_tracing_endpoint_) {
+    return Response::ServerError("Tracing is already being stopped");
+  }
+  return Response::Success();
+}
+
+void TracingHandler::Clone(std::unique_ptr<CloneCallback> callback) {
+  if (Response response = CheckIsRecording(); !response.IsSuccess()) {
+    callback->sendFailure(std::move(response));
     return;
   }
-  const SkBitmap skbitmap = DevToolsVideoConsumer::GetSkBitmapFromFrame(frame);
-  // This reference_time is an ESTIMATE. It is set by the compositor frame sink
-  // from the `expected_display_time`, which is based on a previously known
-  // frame start PLUS the vsync interval (eg 16.6ms)
-  base::TimeTicks expected_display_time = *frame->metadata().reference_time;
 
-  uint64_t frame_sequence = *frame->metadata().frame_sequence;
-  uint64_t source_id = *frame->metadata().source_id;
+  scoped_refptr<DevToolsStreamFile> stream =
+      DevToolsStreamFile::Create(io_context_, /*binary=*/true);
+  session_->CloneTrace(
+      base::BindRepeating(
+          [](scoped_refptr<DevToolsStreamFile> stream,
+             std::unique_ptr<std::string> data) {
+            stream->Append(std::move(data));
+          },
+          stream),
+      base::BindOnce(&TracingHandler::OnTraceCloned, weak_factory_.GetWeakPtr(),
+                     std::move(callback), stream));
+}
 
-  TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("devtools.screenshot"),
-                      "Screenshot", "expected_display_time",
-                      expected_display_time, "frame_sequence", frame_sequence,
-                      "source_id", source_id, "snapshot",
-                      std::make_unique<DevToolsTraceableScreenshot>(skbitmap));
+void TracingHandler::OnTraceCloned(std::unique_ptr<CloneCallback> callback,
+                                   scoped_refptr<DevToolsStreamFile> stream,
+                                   std::optional<std::string> error) {
+  if (error) {
+    io_context_->Close(stream->handle());
+    callback->sendFailure(Response::ServerError(
+        base::StrCat({"Failed to clone the tracing session: ", *error})));
+    return;
+  }
+  callback->sendSuccess(stream->handle());
+}
+
+void TracingHandler::Flush(std::unique_ptr<FlushCallback> callback) {
+  if (Response response = CheckIsRecording(); !response.IsSuccess()) {
+    callback->sendFailure(std::move(response));
+    return;
+  }
+
+  session_->Flush(
+      base::BindOnce([](std::unique_ptr<FlushCallback> callback,
+                        bool success) { callback->sendSuccess(success); },
+                     std::move(callback)));
+}
+
+void TracingHandler::OnFrameFromVideoConsumer(
+    scoped_refptr<media::VideoFrame> frame) {
+  if (!IsTracing() || !did_initiate_recording_) {
+    return;
+  }
+
+  bool captured = false;
+  if (video_encoding_service_) {
+    captured = EncodeVideoScreenshot(frame);
+  }
+
+  if (bitmap_screenshot_enabled_) {
+    const SkBitmap skbitmap =
+        DevToolsVideoConsumer::GetSkBitmapFromFrame(frame);
+    // This reference_time is an ESTIMATE. It is set by the compositor frame
+    // sink from the `expected_display_time`, which is based on a previously
+    // known frame start PLUS the vsync interval (eg 16.6ms)
+    base::TimeTicks expected_display_time = *frame->metadata().reference_time;
+
+    uint64_t frame_sequence = *frame->metadata().frame_sequence;
+    uint64_t source_id = *frame->metadata().source_id;
+
+    TRACE_EVENT_INSTANT(
+        TRACE_DISABLED_BY_DEFAULT("devtools.screenshot"), "Screenshot",
+        "expected_display_time", expected_display_time, "frame_sequence",
+        frame_sequence, "source_id", source_id, "snapshot",
+        std::make_unique<DevToolsTraceableScreenshot>(skbitmap));
+    captured = true;
+  }
+
+  if (!captured) {
+    return;
+  }
 
   ++number_of_screenshots_from_video_consumer_;
   CHECK(video_consumer_, base::NotFatalUntil::M159);
   if (number_of_screenshots_from_video_consumer_ >= screenshot_max_count_) {
     video_consumer_->StopCapture();
   }
+}
+
+bool TracingHandler::EncodeVideoScreenshot(
+    scoped_refptr<media::VideoFrame> frame) {
+  // Cap in-flight frames holding STORAGE_SHMEM buffers so slow encoding on
+  // low-end devices cannot exhaust FrameSinkVideoCapturerImpl's buffer pool.
+  constexpr size_t kMaxInFlightVideoFrames = 4;
+  if (pending_video_frames_.size() >= kMaxInFlightVideoFrames) {
+    return false;
+  }
+  last_video_frame_size_for_testing_ = frame->visible_rect().size();
+  base::TimeDelta timestamp = frame->timestamp();
+  base::TimeTicks capture_time = TRACE_TIME_TICKS_NOW();
+  pending_video_frames_.push_back({
+      timestamp,
+      capture_time,
+      frame->metadata().reference_time.value_or(capture_time),
+      frame->metadata().frame_sequence.value_or(0),
+      frame->metadata().source_id.value_or(0),
+      frame,
+  });
+
+  video_encoding_service_->RecordVideoFrame(std::move(frame));
+  return true;
+}
+
+void TracingHandler::OnEncodedVideoFrame(const std::vector<uint8_t>& data,
+                                         bool key_frame,
+                                         base::TimeDelta timestamp) {
+  if (!session_) {
+    return;
+  }
+  while (!pending_video_frames_.empty() &&
+         pending_video_frames_.front().timestamp < timestamp) {
+    pending_video_frames_.pop_front();
+  }
+  if (pending_video_frames_.empty() ||
+      pending_video_frames_.front().timestamp != timestamp) {
+    return;
+  }
+  PendingFrameMetadata meta = pending_video_frames_.front();
+  pending_video_frames_.pop_front();
+
+  if (data.empty()) {
+    return;
+  }
+
+  TRACE_EVENT_INSTANT(
+      TRACE_DISABLED_BY_DEFAULT("devtools.video_screenshot"), "Screenshot",
+      meta.capture_time, "expected_display_time", meta.expected_display_time,
+      "frame_sequence", meta.frame_sequence, "source_id", meta.source_id,
+      "key_frame", key_frame, "av1_chunk", base::Base64Encode(data));
+}
+
+void TracingHandler::OnClosed() {
+  auto endpoint = std::move(pending_disable_tracing_endpoint_);
+  if (!bitmap_screenshot_enabled_ && video_consumer_) {
+    video_consumer_->StopCapture();
+  }
+  ResetVideoEncodingService();
+  if (endpoint && session_) {
+    session_->DisableTracing(std::move(endpoint));
+  }
+}
+
+void TracingHandler::ResetVideoEncodingService() {
+  video_encoding_stop_timer_.Stop();
+  video_encoding_service_.reset();
+  video_encoding_client_receiver_.reset();
+  pending_disable_tracing_endpoint_.reset();
+  pending_video_frames_.clear();
+  last_video_frame_size_for_testing_ = gfx::Size();
 }
 
 Response TracingHandler::RecordClockSyncMarker(const std::string& sync_id) {
@@ -1180,14 +1497,25 @@ void TracingHandler::StopTracing(
   CHECK(session_, base::NotFatalUntil::M159);
   buffer_usage_poll_timer_.reset();
   process_set_monitor_.reset();
+  did_initiate_recording_ = false;
+  bitmap_screenshot_enabled_ = false;
+  video_consumer_->StopCapture();
+
+  if (video_encoding_service_ && endpoint) {
+    pending_disable_tracing_endpoint_ = endpoint;
+    video_encoding_stop_timer_.Start(FROM_HERE, kVideoEncodingStopTimeout, this,
+                                     &TracingHandler::OnClosed);
+    video_encoding_service_->StopRecording();
+    return;
+  }
+  ResetVideoEncodingService();
+
   if (endpoint) {
     // Will delete |session_|.
     session_->DisableTracing(std::move(endpoint));
   } else {
     session_.reset();
   }
-  did_initiate_recording_ = false;
-  video_consumer_->StopCapture();
 }
 
 bool TracingHandler::IsTracing() const {
@@ -1205,11 +1533,22 @@ void TracingHandler::EmitFrameTree() {
         frame_host->frame_tree_node()->frame_tree_node_id().value());
     data->SetBoolean("persistentIds", true);
     data->BeginArray("frames");
-    wc->ForEachRenderFrameHost([&data](RenderFrameHost* rfh) {
+    wc->ForEachRenderFrameHostWithAction([&data](RenderFrameHost* rfh) {
+      RenderFrameHost::LifecycleState lifecycle_state =
+          rfh->GetLifecycleState();
+      if (lifecycle_state ==
+              RenderFrameHost::LifecycleState::kInBackForwardCache ||
+          lifecycle_state ==
+              RenderFrameHost::LifecycleState::kPendingDeletion) {
+        return RenderFrameHost::FrameIterationAction::kSkipChildren;
+      }
+      auto* rfh_impl = static_cast<RenderFrameHostImpl*>(rfh);
       data->BeginDictionary();
-      FillFrameData(data.get(), static_cast<RenderFrameHostImpl*>(rfh),
-                    rfh->GetLastCommittedURL());
+      FillFrameData(data.get(), rfh_impl, rfh_impl->GetLastCommittedURL(),
+                    rfh_impl->GetLastCommittedOrigin(),
+                    rfh_impl->IsInPrimaryMainFrame());
       data->EndDictionary();
+      return RenderFrameHost::FrameIterationAction::kContinue;
     });
     data->EndArray();
   }
@@ -1222,8 +1561,10 @@ void TracingHandler::WillInitiatePrerender(FrameTreeNode* frame_tree_node) {
     return;
   }
   auto data = std::make_unique<base::trace_event::TracedValue>();
-  FillFrameData(data.get(), frame_tree_node->current_frame_host(),
-                frame_tree_node->current_url());
+  RenderFrameHostImpl* frame_host = frame_tree_node->current_frame_host();
+  FillFrameData(data.get(), frame_host, frame_tree_node->current_url(),
+                frame_host->GetLastCommittedOrigin(),
+                /*is_in_primary_main_frame=*/false);
   TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
                       "FrameCommittedInBrowser", "data", std::move(data));
 }
@@ -1235,7 +1576,9 @@ void TracingHandler::ReadyToCommitNavigation(
   }
   auto data = std::make_unique<base::trace_event::TracedValue>();
   RenderFrameHostImpl* frame_host = navigation_request->GetRenderFrameHost();
-  FillFrameData(data.get(), frame_host, navigation_request->GetURL());
+  FillFrameData(data.get(), frame_host, navigation_request->GetURL(),
+                navigation_request->GetOriginToCommit().value(),
+                navigation_request->IsInPrimaryMainFrame());
   TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"),
                       "FrameCommittedInBrowser", "data", std::move(data));
   if (frame_host->IsOutermostMainFrame()) {

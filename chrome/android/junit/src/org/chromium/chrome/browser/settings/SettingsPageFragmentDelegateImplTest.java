@@ -8,6 +8,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -15,6 +16,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -72,6 +74,7 @@ import org.chromium.chrome.browser.settings.search.SettingsSearchCoordinator;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
+import org.chromium.components.browser_ui.settings.SettingsNavigation;
 import org.chromium.components.browser_ui.settings.search.PreferenceParser;
 import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler.BackPressResult;
@@ -180,6 +183,7 @@ public class SettingsPageFragmentDelegateImplTest {
     private ViewGroup mContainerView;
     private FrameLayout mFragmentView;
     private SettingsPageFragmentDelegateImpl mDelegate;
+    private SettingsNavigation mHostSettingsNavigation;
 
     @Before
     public void setUp() {
@@ -209,6 +213,16 @@ public class SettingsPageFragmentDelegateImplTest {
         when(mMockSettingsHostFragment.getContainmentHelper()).thenReturn(mockContainmentHelper);
         when(mMockSettingsHostFragment.containsChild(mMultiColumnSettings)).thenReturn(true);
         when(mMockSettingsHostFragment.getMultiColumnSettings()).thenReturn(mMultiColumnSettings);
+        // Let the mock host remember its navigation, which tells who it is bound to.
+        doAnswer(
+                        invocation -> {
+                            mHostSettingsNavigation = invocation.getArgument(0);
+                            return null;
+                        })
+                .when(mMockSettingsHostFragment)
+                .setSettingsNavigation(any());
+        when(mMockSettingsHostFragment.getSettingsNavigation())
+                .thenAnswer(invocation -> mHostSettingsNavigation);
         when(mTab.getId()).thenReturn(TAB_ID);
 
         mDelegate =
@@ -963,6 +977,30 @@ public class SettingsPageFragmentDelegateImplTest {
 
     @Test
     @EnableFeatures(ChromeFeatureList.SETTINGS_IN_TAB_URL_NAV)
+    public void testDestroySettings_HostAdoptedByNewPage_KeepsHostFragment() {
+        mDelegate.initSettings(mContainerView, "", mPadAdjusterGenerator);
+
+        // A new page for the same tab finds the host by its tag and binds to it.
+        var newDelegate =
+                new SettingsPageFragmentDelegateImpl(
+                        mActivity,
+                        mProfile,
+                        mWindowAndroid,
+                        mActivityResultTracker,
+                        mSnackbarManager,
+                        mBottomSheetController,
+                        mModalDialogManager,
+                        mTab);
+        newDelegate.initSettings(new FrameLayout(mActivity), "", mPadAdjusterGenerator);
+
+        mDelegate.destroySettings();
+
+        verify(mMockSettingsHostFragment, never()).setSaveInstanceStateCallback(null);
+        verify(mFragmentTransaction, never()).remove(any());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.SETTINGS_IN_TAB_URL_NAV)
     public void testUpdateForUrl_ShowsFragment() {
         mDelegate.initSettings(mContainerView, "", mPadAdjusterGenerator);
         when(mMockSettingsHostFragment.isAttachedToActivity()).thenReturn(true);
@@ -1295,5 +1333,75 @@ public class SettingsPageFragmentDelegateImplTest {
         root.addView(inner);
         inner.addView(recyclerView);
         assertEquals(recyclerView, SettingsPageFragmentDelegateImpl.findRecyclerView(root));
+    }
+
+    private void verifyBackStackListenersRemovedOnDestroy(
+            FragmentManager hostChildFragmentManager,
+            FragmentManager multiColumnChildFragmentManager) {
+        ArgumentCaptor<FragmentManager.OnBackStackChangedListener> hostListenerCaptor =
+                ArgumentCaptor.forClass(FragmentManager.OnBackStackChangedListener.class);
+        verify(hostChildFragmentManager)
+                .addOnBackStackChangedListener(hostListenerCaptor.capture());
+
+        ArgumentCaptor<FragmentManager.OnBackStackChangedListener> multiColumnListenerCaptor =
+                ArgumentCaptor.forClass(FragmentManager.OnBackStackChangedListener.class);
+        verify(multiColumnChildFragmentManager)
+                .addOnBackStackChangedListener(multiColumnListenerCaptor.capture());
+
+        FragmentManager.OnBackStackChangedListener listener = hostListenerCaptor.getValue();
+        assertNotNull(listener);
+        assertSame(listener, multiColumnListenerCaptor.getValue());
+
+        mDelegate.destroySettings();
+
+        verify(hostChildFragmentManager).removeOnBackStackChangedListener(listener);
+        verify(multiColumnChildFragmentManager).removeOnBackStackChangedListener(listener);
+    }
+
+    @Test
+    public void testDestroySettings_removesBackStackChangedListeners_deferredPath() {
+        FragmentManager hostChildFragmentManager = mock(FragmentManager.class);
+        FragmentManager multiColumnChildFragmentManager = mock(FragmentManager.class);
+        when(mMockSettingsHostFragment.getHostFragmentManager())
+                .thenReturn(hostChildFragmentManager);
+        when(mMultiColumnSettings.getChildFragmentManagerOrNull())
+                .thenReturn(multiColumnChildFragmentManager);
+
+        mDelegate.initSettings(mContainerView, "", mPadAdjusterGenerator);
+        triggerFragmentViewCreated();
+
+        verifyBackStackListenersRemovedOnDestroy(
+                hostChildFragmentManager, multiColumnChildFragmentManager);
+    }
+
+    @Test
+    public void testDestroySettings_removesBackStackChangedListeners_warmPath() {
+        FragmentManager hostChildFragmentManager = mock(FragmentManager.class);
+        FragmentManager multiColumnChildFragmentManager = mock(FragmentManager.class);
+        when(mMockSettingsHostFragment.isAttachedToActivity()).thenReturn(true);
+        when(mMockSettingsHostFragment.getHostFragmentManager())
+                .thenReturn(hostChildFragmentManager);
+        when(mMultiColumnSettings.getView()).thenReturn(mFragmentView);
+        when(mMultiColumnSettings.getChildFragmentManagerOrNull())
+                .thenReturn(multiColumnChildFragmentManager);
+
+        mDelegate.initSettings(mContainerView, "", mPadAdjusterGenerator);
+
+        verifyBackStackListenersRemovedOnDestroy(
+                hostChildFragmentManager, multiColumnChildFragmentManager);
+    }
+
+    @Test
+    public void testDestroySettings_nullChildFragmentManagers_safeCleanup() {
+        when(mMockSettingsHostFragment.isAttachedToActivity()).thenReturn(true);
+        when(mMockSettingsHostFragment.getHostFragmentManager()).thenReturn(null);
+        when(mMultiColumnSettings.getView()).thenReturn(mFragmentView);
+        when(mMultiColumnSettings.getChildFragmentManagerOrNull()).thenReturn(null);
+
+        mDelegate.initSettings(mContainerView, "", mPadAdjusterGenerator);
+        mDelegate.destroySettings();
+
+        verify(mMockSettingsHostFragment, atLeastOnce()).getHostFragmentManager();
+        verify(mMultiColumnSettings).getChildFragmentManagerOrNull();
     }
 }

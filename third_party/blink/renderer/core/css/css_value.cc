@@ -67,6 +67,7 @@
 #include "third_party/blink/renderer/core/css/css_layout_function_value.h"
 #include "third_party/blink/renderer/core/css/css_light_dark_value_pair.h"
 #include "third_party/blink/renderer/core/css/css_math_function_value.h"
+#include "third_party/blink/renderer/core/css/css_mixin_parameter_value.h"
 #include "third_party/blink/renderer/core/css/css_numeric_literal_value.h"
 #include "third_party/blink/renderer/core/css/css_paint_value.h"
 #include "third_party/blink/renderer/core/css/css_palette_mix_value.h"
@@ -123,6 +124,7 @@ CSSValue* CSSValue::Create(const Length& value, float zoom) {
     case Length::kMaxContent:
     case Length::kStretch:
     case Length::kFitContent:
+    case Length::kShrinkContent:
     case Length::kContent:
       return CSSIdentifierValue::Create(value);
     case Length::kPercent:
@@ -160,8 +162,31 @@ bool CSSValue::HasFailedOrCanceledSubresources(ResourceFetcher* fetcher) const {
 }
 
 bool CSSValue::MayContainUrl() const {
-  if (IsValueList()) {
-    return To<CSSValueList>(*this).MayContainUrl();
+  if (const auto* value_list = DynamicTo<CSSValueList>(this)) {
+    return value_list->MayContainUrl();
+  }
+  if (const auto* image_set = DynamicTo<CSSImageSetOptionValue>(this)) {
+    return image_set->GetImage().MayContainUrl();
+  }
+  if (const auto* cursor_image =
+          DynamicTo<cssvalue::CSSCursorImageValue>(this)) {
+    return cursor_image->ImageValue().MayContainUrl();
+  }
+  if (const auto* crossfade = DynamicTo<cssvalue::CSSCrossfadeValue>(this)) {
+    for (const auto& [image, percentage] :
+         crossfade->GetImagesAndPercentages()) {
+      if (image->MayContainUrl()) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (const auto* pair = DynamicTo<CSSLightDarkValuePair>(this)) {
+    return pair->First().MayContainUrl() || pair->Second().MayContainUrl();
+  }
+  if (const auto* reflect = DynamicTo<cssvalue::CSSReflectValue>(this)) {
+    const CSSValue* mask = reflect->Mask();
+    return mask && mask->MayContainUrl();
   }
   return IsImageValue() || IsURIValue();
 }
@@ -385,6 +410,8 @@ bool CSSValue::operator==(const CSSValue& other) const {
         return CompareCSSValues<cssvalue::CSSRelativeColorValue>(*this, other);
       case kRepeatClass:
         return CompareCSSValues<cssvalue::CSSRepeatValue>(*this, other);
+      case kMixinParameterValueClass:
+        return CompareCSSValues<CSSMixinParameterValue>(*this, other);
     }
     NOTREACHED();
   }
@@ -570,6 +597,8 @@ String CSSValue::CssText() const {
       return To<cssvalue::CSSRepeatValue>(this)->CustomCSSText();
     case kTriggerAttachmentClass:
       return To<cssvalue::CSSTriggerAttachmentValue>(this)->CustomCSSText();
+    case kMixinParameterValueClass:
+      return To<CSSMixinParameterValue>(this)->CustomCSSText();
   }
   NOTREACHED();
 }
@@ -619,6 +648,7 @@ uint32_t CSSValue::Hash() const {
     case kRevertClass:
     case kRevertLayerClass:
     case kRevertRuleClass:
+    case kMixinParameterValueClass:
       return HashInt(GetClassType());
     case kMathFunctionClass:
     case kScopedKeywordClass:
@@ -1000,6 +1030,9 @@ void CSSValue::Trace(Visitor* visitor) const {
       To<cssvalue::CSSTriggerAttachmentValue>(this)->TraceAfterDispatch(
           visitor);
       return;
+    case kMixinParameterValueClass:
+      To<CSSMixinParameterValue>(this)->TraceAfterDispatch(visitor);
+      return;
   }
   NOTREACHED();
 }
@@ -1183,6 +1216,8 @@ String CSSValue::ClassTypeToString() const {
       return "kRepeatStyleClass";
     case kTriggerAttachmentClass:
       return "kTriggerAttachmentClass";
+    case kMixinParameterValueClass:
+      return "MixinParameterValueClass";
   }
   NOTREACHED();
 }
@@ -1245,8 +1280,6 @@ bool CSSValue::HasRandomFunctions() const {
       return To<cssvalue::CSSContrastColorValue>(this)->HasRandomFunctions();
     case kPaletteMixClass:
       return To<cssvalue::CSSPaletteMixValue>(this)->HasRandomFunctions();
-    case kCustomIdentClass:
-      return To<CSSCustomIdentValue>(this)->HasRandomFunctions();
     case kValueListClass:
     case kAxisClass:
     case kFunctionClass:
@@ -1368,6 +1401,7 @@ bool CSSValue::HasRandomFunctions() const {
     case kCyclicVariableValueClass:
     case kFlipRevertClass:
     case kKeyframeShorthandClass:
+    case kMixinParameterValueClass:
     case kInitialColorValueClass:
     case kImageSetTypeClass:
     case kGridAutoRepeatClass:
@@ -1375,6 +1409,7 @@ bool CSSValue::HasRandomFunctions() const {
     case kNumericLiteralClass:
     case kSymbolsClass:
     case kIdentifierClass:
+    case kCustomIdentClass:
       return false;
   }
   NOTREACHED();

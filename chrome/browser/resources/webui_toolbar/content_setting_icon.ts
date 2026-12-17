@@ -10,6 +10,7 @@ import {assertNotReachedCase} from '//resources/js/assert.js';
 import {TrackedElementManager} from '//resources/js/tracked_element/tracked_element_manager.js';
 import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
+import {isMacContextClick} from '/shared/toolbar_button.js';
 import type {ContentSettingImageState} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
 import {ContentSettingImageType} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
 
@@ -88,6 +89,7 @@ export class ContentSettingIconElement extends ContentSettingIconElementBase {
       suppressTransitions_: {
         type: Boolean,
       },
+      buttonTabIndex: {type: Number},
     };
   }
 
@@ -97,6 +99,8 @@ export class ContentSettingIconElement extends ContentSettingIconElementBase {
   // fully expanded state when the bubble opens so the chip shows its full,
   // unclipped label rather than freezing partially expanded.
   protected accessor suppressTransitions_: boolean = false;
+
+  accessor buttonTabIndex: number = 0;
 
   private browserProxy_: BrowserProxy = BrowserProxyImpl.getInstance();
   private collapseTimerId_: number|null = null;
@@ -270,7 +274,7 @@ export class ContentSettingIconElement extends ContentSettingIconElementBase {
     return this.state.accessibilityString || this.state.tooltip;
   }
 
-  protected showContentSettingsBubble_(e: PointerEvent) {
+  private showContentSettingsBubble_(e: PointerEvent) {
     TrackedElementManager.getInstance().notifyElementActivated(this);
     // Keyboard synthetic clicks generate PointerEvents with an empty
     // pointerType in WebUI, whereas natural pointer clicks have a valid
@@ -320,8 +324,9 @@ export class ContentSettingIconElement extends ContentSettingIconElementBase {
 
   protected onContextmenu_(e: PointerEvent) {
     // Prevent the default browser context menu on right click. The right click
-    // action is natively handled as opening the bubble, which we process in
-    // onAuxclick_ instead to avoid double-triggering.
+    // action is natively handled as opening the bubble on release, which we
+    // process in onAuxclick_ (or onPointerup_ for Mac Ctrl+LeftClick) instead
+    // to avoid double-triggering.
     e.preventDefault();
   }
 
@@ -343,9 +348,15 @@ export class ContentSettingIconElement extends ContentSettingIconElementBase {
         this.state.type);
   }
 
-  protected onPointerup_() {
+  protected onPointerup_(e: PointerEvent) {
     if (!this.trackedHighlighted && this.shouldShowLabel_) {
       this.startCollapseTimer_(COLLAPSE_HOLD_DURATION_MS);
+    }
+
+    // On Mac, Blink suppresses both 'click' and 'auxclick' for Ctrl+LeftClick,
+    // so handle it here on release to match native views.
+    if (isMacContextClick(e)) {
+      this.showContentSettingsBubble_(e);
     }
   }
 

@@ -10,8 +10,19 @@
 // Returns true if running on an iPhone Duo simulator.
 bool IsDuoSimulator();
 
-// Sends a simulated hinge angle event (0.0 = Closed, 130.0 = Book,
-// 180.0 = Open).
+// Returns true if `size` matches the iPhone Duo cover display (shown when the
+// device is closed) rather than the inner display. Works on device too.
+// TODO(crbug.com/584222905): Remove once a public API to detect this is
+// available.
+bool IsDuoCoverDisplaySize(CGSize size);
+
+// Prepares in-app tracking before setting the simulated hinge angle (0.0 =
+// Closed, 130.0 = Book, 180.0 = Open). Returns true if a posture transition is
+// needed, or false if the window and hinge status are already settled.
+bool PrepareForSimulatedDuoHingeAngle(double angle_in_degrees);
+
+// Sends a simulated hinge angle event via the legacy virtual IOHID service
+// (used when running under Xcode or iOS Simulator < 27.3).
 bool DispatchSimulatedDuoHingeAngle(double angle_in_degrees);
 
 // Returns true if the window and hinge status (`Closed`, `PartiallyOpen`, or
@@ -20,7 +31,8 @@ bool DispatchSimulatedDuoHingeAngle(double angle_in_degrees);
 // only that the hinge status matches the bucket for that angle.
 bool IsSimulatedDuoHingePostureSettled(double angle_in_degrees);
 
-// Sends a simulated device orientation event.
+// Sends a simulated device orientation event via the legacy virtual IOHID
+// service (used when running under Xcode or iOS Simulator < 27.3).
 bool DispatchSimulatedDuoOrientation(UIDeviceOrientation orientation);
 
 // Returns true if the scene and window orientation match `orientation`.

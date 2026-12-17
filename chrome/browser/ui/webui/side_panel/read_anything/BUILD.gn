@@ -2,6 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//pdf/features.gni")
+
 assert(!is_android)
 
 source_set("read_anything") {
@@ -28,6 +30,7 @@ source_set("read_anything") {
     "//components/translate/core/browser",
     "//content/public/browser",
     "//mojo/public/cpp/bindings",
+    "//pdf:buildflags",
     "//ui/webui/resources/cr_components/help_bubble:mojo_bindings",
   ]
   deps = [
@@ -39,10 +42,11 @@ source_set("read_anything") {
     "//chrome/browser/feedback",
     "//chrome/browser/language",
     "//chrome/browser/profiles:profile",
+    "//chrome/browser/readaloud",
     "//chrome/browser/reader_mode",
     "//chrome/browser/resources/side_panel/read_anything:resources",
     "//chrome/browser/resources/side_panel/shared:resources_grit",
-    "//chrome/browser/screen_ai:screen_ai_service_router_factory",
+    "//chrome/browser/screen_ai:main_content_extraction_service_handler",
     "//chrome/browser/speech",
     "//chrome/browser/translate",
     "//chrome/browser/ui:accelerator_table",
@@ -70,6 +74,10 @@ source_set("read_anything") {
     "//ui/webui/resources",
     "//ui/webui/tracked_element",
   ]
+
+  if (enable_pdf) {
+    deps += [ "//components/pdf/browser" ]
+  }
 
   if (is_chromeos) {
     public_deps += [ "//chromeos/ash/components/language_packs" ]
@@ -108,7 +116,6 @@ source_set("unit_tests") {
     "//content/test:test_support",
     "//mojo/public/cpp/bindings",
     "//net",
-    "//pdf:features",
     "//testing/gmock",
     "//testing/gtest",
     "//ui/accessibility",
@@ -124,6 +131,7 @@ source_set("browser_tests") {
     ":read_anything",
     "//chrome/browser/feedback:feedback_enum",
     "//chrome/browser/pdf:pdf_extension_test_utils",
+    "//chrome/browser/readaloud",
     "//chrome/browser/speech",
     "//chrome/browser/translate",
     "//chrome/browser/ui/browser_window",
@@ -136,8 +144,10 @@ source_set("browser_tests") {
     "//chrome/browser/ui/webui/feedback",
     "//chrome/browser/user_education",
     "//chrome/test:test_support",
+    "//chrome/test/base:chrome_test_path_utils",
     "//chrome/test/user_education",
     "//components/language_detection/core",
+    "//components/prefs",
     "//components/translate/content/browser",
     "//components/translate/content/browser:test_support",
     "//components/translate/content/common",
@@ -146,7 +156,7 @@ source_set("browser_tests") {
     "//content/test:test_support",
     "//extensions/browser/mime_handler",
     "//mojo/public/cpp/test_support:test_utils",
-    "//pdf:features",
+    "//services/metrics/public/cpp:metrics_cpp",
     "//testing/gmock",
     "//testing/gtest",
   ]

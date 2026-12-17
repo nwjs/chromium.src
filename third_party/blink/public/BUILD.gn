@@ -318,7 +318,6 @@ source_set("blink_headers") {
     "web/web_frame_load_type.h",
     "web/web_frame_owner_properties.h",
     "web/web_frame_serializer.h",
-    "web/web_frame_serializer_client.h",
     "web/web_frame_widget.h",
     "web/web_heap.h",
     "web/web_history_commit_type.h",
@@ -336,6 +335,7 @@ source_set("blink_headers") {
     "web/web_lifecycle_update.h",
     "web/web_local_frame.h",
     "web/web_local_frame_client.h",
+    "web/web_local_frame_metrics_observer.h",
     "web/web_local_frame_observer.h",
     "web/web_manifest_manager.h",
     "web/web_meaningful_layout.h",
@@ -516,7 +516,7 @@ group("blink_devtools_inspector_resources") {
 
 group("blink_devtools_frontend_resources_files") {
   testonly = true
-  data_deps = [ "$devtools_frontend_path:devtools_all_files" ]
+  data_deps = [ "$devtools_frontend_path:devtools_web_test_files" ]
 }
 
 group("blink_generate_devtools_grd") {

@@ -6,11 +6,14 @@
 #define CHROME_BROWSER_UI_VIEWS_EXTENSIONS_EXTENSIONS_MENU_MAIN_PAGE_VIEW_H_
 
 #include <string_view>
+#include <vector>
 
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "build/branding_buildflags.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/views/extensions/extensions_menu_entry_view.h"
+#include "ui/base/interaction/element_identifier.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/views/layout/flex_layout_view.h"
 #include "ui/views/metadata/view_factory.h"
@@ -18,6 +21,7 @@
 
 namespace views {
 class Label;
+class ScrollView;
 class ToggleButton;
 }  // namespace views
 
@@ -30,8 +34,15 @@ class ExtensionsMenuMainPageView : public views::View {
   METADATA_HEADER(ExtensionsMenuMainPageView, views::View)
 
  public:
-  explicit ExtensionsMenuMainPageView(BrowserWindowInterface* browser,
-                                      ExtensionsMenuHandler* menu_handler);
+  DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kBackButtonElementId);
+
+  // If `on_back_button_clicked` is non-null, renders a back button in the
+  // header and invokes it directly when pressed (callers are responsible for
+  // closing the bubble if desired).
+  explicit ExtensionsMenuMainPageView(
+      BrowserWindowInterface* browser,
+      ExtensionsMenuHandler* menu_handler,
+      base::RepeatingClosure on_back_button_clicked = {});
   ~ExtensionsMenuMainPageView() override;
   ExtensionsMenuMainPageView(const ExtensionsMenuMainPageView&) = delete;
   const ExtensionsMenuMainPageView& operator=(
@@ -49,6 +60,14 @@ class ExtensionsMenuMainPageView : public views::View {
 
   // Returns the menu entry views.
   std::vector<ExtensionsMenuEntryView*> GetMenuEntries() const;
+
+  // Returns the menu entry view for `extension_id`, or nullptr if not found.
+  ExtensionsMenuEntryView* GetMenuEntry(
+      const extensions::ExtensionId& extension_id) const;
+
+  // Scrolls the menu so that the entry for `extension_id` is visible, if it
+  // exists.
+  void ScrollToMenuEntry(const extensions::ExtensionId& extension_id);
 
   // Updates the site settings views with the given parameters.
   void UpdateSiteSettings(
@@ -96,12 +115,15 @@ class ExtensionsMenuMainPageView : public views::View {
   GetExtensionsRequestingAccessForTesting();
   views::View* GetExtensionRequestingAccessEntryForTesting(
       const extensions::ExtensionId& extension_id);
+  views::ScrollView* scroll_view_for_testing() { return scroll_view_; }
 
  private:
-  // Returns the header builder, which contains information about the site.
+  // Returns the header builder, which contains the optional back button, title,
+  // and close button.
   [[nodiscard]] views::Builder<views::FlexLayoutView> CreateHeaderBuilder(
       gfx::Insets margins,
-      views::FlexSpecification stretch_specification);
+      views::FlexSpecification stretch_specification,
+      base::RepeatingClosure on_back_button_clicked);
 
   // Returns the site settings section builder, which contains information and
   // access controls for the site.
@@ -132,6 +154,9 @@ class ExtensionsMenuMainPageView : public views::View {
   raw_ptr<views::Label> site_settings_label_;
   raw_ptr<views::View> site_settings_tooltip_;
   raw_ptr<views::ToggleButton> site_settings_toggle_;
+
+  // Scrollable contents view.
+  raw_ptr<views::ScrollView> scroll_view_ = nullptr;
 
   // Reload section.
   raw_ptr<views::View> reload_section_;

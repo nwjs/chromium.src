@@ -4,32 +4,60 @@
 
 #include "chrome/browser/ui/webui/organizer_panel/organizer_panel_page_handler.h"
 
-#include <string>
+#include <optional>
+#include <string_view>
 #include <utility>
 
 #include "base/check.h"
 #include "base/containers/flat_map.h"
 #include "base/functional/bind.h"
+#include "base/metrics/histogram_functions.h"
+#include "base/strings/strcat.h"
+#include "base/time/time.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/organizer/organizer_panel_controller.h"
 #include "chrome/browser/ui/tabs/organizer/organizer_prefs.h"
-#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/views/tabs/organizer/organizer_panel_host.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_web_ui_controller.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/web_contents.h"
 
+namespace {
+
+// LINT.IfChange(OrganizerAction)
+std::string_view ActionToString(organizer_panel::mojom::Action action) {
+  switch (action) {
+    case organizer_panel::mojom::Action::kCloseTab:
+      return "CloseTab";
+    case organizer_panel::mojom::Action::kOpenCrossDeviceTab:
+      return "OpenCrossDeviceTab";
+    case organizer_panel::mojom::Action::kOpenRecentlyClosedEntry:
+      return "OpenRecentlyClosedEntry";
+    case organizer_panel::mojom::Action::kOpenTabGroup:
+      return "OpenTabGroup";
+    case organizer_panel::mojom::Action::kSwitchTab:
+      return "SwitchTab";
+  }
+}
+// LINT.ThenChange(//chrome/browser/ui/webui/organizer_panel/organizer_panel.mojom:OrganizerAction)
+
+}  // namespace
+
 OrganizerPanelPageHandler::OrganizerPanelPageHandler(
     mojo::PendingReceiver<organizer_panel::mojom::PageHandler> receiver,
     mojo::PendingRemote<organizer_panel::mojom::Page> page,
-    content::WebContents* web_contents)
+    content::WebContents* web_contents,
+    TopChromeWebUIController* webui_controller)
     : receiver_(this, std::move(receiver)),
       page_(std::move(page)),
       web_contents_(web_contents),
+      webui_controller_(webui_controller),
       profile_(Profile::FromBrowserContext(
           web_contents ? web_contents->GetBrowserContext() : nullptr)) {
+  CHECK(webui_controller_);
   CHECK(web_contents_);
   CHECK(profile_);
   pref_change_registrar_.Init(&GetPrefs());
@@ -52,6 +80,12 @@ OrganizerPanelPageHandler::OrganizerPanelPageHandler(
 
 OrganizerPanelPageHandler::~OrganizerPanelPageHandler() = default;
 
+void OrganizerPanelPageHandler::ShowUI() {
+  if (auto embedder = webui_controller_->embedder()) {
+    embedder->ShowUI();
+  }
+}
+
 void OrganizerPanelPageHandler::ClosePanel() {
   BrowserWindowInterface* browser =
       webui::GetBrowserWindowInterface(web_contents_);
@@ -63,40 +97,54 @@ void OrganizerPanelPageHandler::ClosePanel() {
 }
 
 void OrganizerPanelPageHandler::GetSectionState(
-    const std::string& section_id,
+    organizer_panel::mojom::SectionId section_id,
     GetSectionStateCallback callback) {
-  const organizer::SectionState state = organizer::GetSectionState(
-      GetPrefs(), organizer::GetSectionIdFromString(section_id));
+  const organizer::SectionState state =
+      organizer::GetSectionState(GetPrefs(), section_id);
   std::move(callback).Run(organizer_panel::mojom::SectionState::New(
       state.expanded, state.show_all));
 }
 
 void OrganizerPanelPageHandler::SetSectionExpanded(
-    const std::string& section_id,
+    organizer_panel::mojom::SectionId section_id,
     bool expanded) {
-  organizer::SetSectionExpanded(
-      GetPrefs(), organizer::GetSectionIdFromString(section_id), expanded);
+  organizer::SetSectionExpanded(GetPrefs(), section_id, expanded);
 }
 
-void OrganizerPanelPageHandler::SetSectionShowAll(const std::string& section_id,
-                                                  bool show_all) {
-  organizer::SetSectionShowAll(
-      GetPrefs(), organizer::GetSectionIdFromString(section_id), show_all);
+void OrganizerPanelPageHandler::SetSectionShowAll(
+    organizer_panel::mojom::SectionId section_id,
+    bool show_all) {
+  organizer::SetSectionShowAll(GetPrefs(), section_id, show_all);
+}
+
+void OrganizerPanelPageHandler::RecordTimeToAction(
+    organizer_panel::mojom::Action action,
+    bool is_filtered) {
+  BrowserWindowInterface* const browser =
+      webui::GetBrowserWindowInterface(web_contents_);
+  if (!browser) {
+    return;
+  }
+  auto* const controller = OrganizerPanelController::From(browser);
+  if (!controller) {
+    return;
+  }
+  const std::optional<base::TimeDelta> elapsed =
+      controller->GetDisplayedDuration();
+  if (!elapsed.has_value()) {
+    return;
+  }
+  base::UmaHistogramMediumTimes(
+      base::StrCat({"Tabs.Organizer.WebUI.TimeTo", ActionToString(action), "In",
+                    is_filtered ? "Filtered" : "Unfiltered", "List"}),
+      *elapsed);
 }
 
 void OrganizerPanelPageHandler::OnBrowserWindowInterfaceChanged() {
-  vertical_tab_strip_mode_subscription_ = {};
   organizer_panel_subscription_ = {};
   auto* browser = webui::GetBrowserWindowInterface(web_contents_);
   if (!browser) {
     return;
-  }
-  if (auto* controller = tabs::VerticalTabStripStateController::From(browser)) {
-    OnVerticalTabStripModeChanged(controller);
-    vertical_tab_strip_mode_subscription_ =
-        controller->RegisterOnModeChanged(base::BindRepeating(
-            &OrganizerPanelPageHandler::OnVerticalTabStripModeChanged,
-            base::Unretained(this)));
   }
   if (auto* panel_controller = OrganizerPanelController::From(browser)) {
     UpdateInTrayView(panel_controller);
@@ -104,11 +152,6 @@ void OrganizerPanelPageHandler::OnBrowserWindowInterfaceChanged() {
         base::BindRepeating(&OrganizerPanelPageHandler::UpdateInTrayView,
                             base::Unretained(this)));
   }
-}
-
-void OrganizerPanelPageHandler::OnVerticalTabStripModeChanged(
-    tabs::VerticalTabStripStateController* controller) {
-  page_->OnVerticalTabsEnabledChanged(controller->ShouldDisplayVerticalTabs());
 }
 
 void OrganizerPanelPageHandler::UpdateInTrayView(
@@ -127,11 +170,12 @@ void OrganizerPanelPageHandler::UpdateInTrayView(
 
 void OrganizerPanelPageHandler::OnSectionsStateChanged() {
   page_->OnSectionsStateChanged(
-      base::MakeFlatMap<std::string, organizer_panel::mojom::SectionStatePtr>(
+      base::MakeFlatMap<organizer_panel::mojom::SectionId,
+                        organizer_panel::mojom::SectionStatePtr>(
           organizer::GetAllSectionStates(GetPrefs()), {},
           [](const organizer::SectionStateEntry& entry) {
             return std::make_pair(
-                std::string(organizer::GetSectionIdString(entry.section_id)),
+                entry.section_id,
                 organizer_panel::mojom::SectionState::New(
                     entry.state.expanded, entry.state.show_all));
           }));

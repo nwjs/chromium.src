@@ -27,11 +27,11 @@ import android.app.ComponentCaller;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Process;
 import android.provider.Browser;
@@ -74,6 +74,7 @@ import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntent
 import org.chromium.chrome.browser.customtabs.CustomTabActivity;
 import org.chromium.chrome.browser.customtabs.CustomTabIntentDataProvider;
 import org.chromium.chrome.browser.customtabs.CustomTabsConnection;
+import org.chromium.chrome.browser.customtabs.content.WebAppLaunchHandler;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.glic.GlicEnabling;
 import org.chromium.chrome.browser.glic.GlicEnablingJni;
@@ -115,13 +116,28 @@ public class LaunchIntentDispatcherTest {
     private static class TestActivity extends Activity {
         // URI permission mode flags granted to the client (TEST_PID / TEST_UID).
         private final Map<Uri, Integer> mClientUriPermissions = new HashMap<>();
+        private final Map<Uri, Integer> mClientFullUriPermissions = new HashMap<>();
         private ComponentCaller mMockInitialCaller;
 
         @Override
         public int checkUriPermission(Uri uri, int pid, int uid, int modeFlags) {
-            boolean isClient = pid == TEST_PID && uid == TEST_UID;
-            int grantedFlags = isClient ? mClientUriPermissions.getOrDefault(uri, 0) : 0;
-            return (grantedFlags & modeFlags) == modeFlags
+            return checkPermissionMap(
+                    mClientUriPermissions, uri, pid == TEST_PID && uid == TEST_UID, modeFlags);
+        }
+
+        @Override
+        public int checkContentUriPermissionFull(Uri uri, int pid, int uid, int modeFlags) {
+            return checkPermissionMap(
+                    mClientFullUriPermissions,
+                    uri,
+                    (pid == TEST_PID || pid == -1) && uid == TEST_UID,
+                    modeFlags);
+        }
+
+        private static int checkPermissionMap(
+                Map<Uri, Integer> permissions, Uri uri, boolean isClient, int modeFlags) {
+            int grantedFlags = isClient ? permissions.getOrDefault(uri, 0) : 0;
+            return modeFlags != 0 && (grantedFlags & modeFlags) == modeFlags
                     ? PackageManager.PERMISSION_GRANTED
                     : PackageManager.PERMISSION_DENIED;
         }
@@ -166,6 +182,8 @@ public class LaunchIntentDispatcherTest {
         mActivity.setResult(Activity.RESULT_FIRST_USER);
 
         CustomTabsConnection.setInstanceForTesting(mCustomTabsConnection);
+        doReturn(-1).when(mCustomTabsConnection).getClientUidForSession(any());
+        doReturn(-1).when(mCustomTabsConnection).getClientPidForSession(any());
         SessionDataHolder.setInstanceForTesting(mSessionDataHolder);
         ChromeSharedPreferences.getInstance()
                 .removeKey(ChromePreferenceKeys.CUSTOM_TABS_ALWAYS_OPEN_IN_BROWSER);
@@ -173,6 +191,7 @@ public class LaunchIntentDispatcherTest {
 
     @After
     public void tearDown() {
+        WebAppLaunchHandler.clearVerifiedDataForTesting();
         ChromeSharedPreferences.getInstance()
                 .removeKey(ChromePreferenceKeys.CUSTOM_TABS_ALWAYS_OPEN_IN_BROWSER);
         ActorKeyedServiceFactory.setForTesting(null);
@@ -378,16 +397,14 @@ public class LaunchIntentDispatcherTest {
         Intent launchedIntent = shadowOf(mActivity).getNextStartedActivity();
 
         // Verify stashed data
-        Bundle stashedBundle =
-                launchedIntent.getBundleExtra(
-                        CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_HANDLING_DATA);
-        FileHandlingData stashedData = FileHandlingData.fromBundle(stashedBundle);
+        FileHandlingData stashedData =
+                WebAppLaunchHandler.getVerifiedFileHandlingDataForTesting(launchedIntent);
+        assertNotNull(stashedData);
         assertEquals(1, stashedData.uris.size());
         assertEquals(fileUri, stashedData.uris.get(0));
 
-        boolean[] canWrite =
-                launchedIntent.getBooleanArrayExtra(
-                        CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_CAN_WRITE);
+        boolean[] canWrite = WebAppLaunchHandler.getVerifiedFileCanWriteForTesting(launchedIntent);
+        assertNotNull(canWrite);
         assertEquals(1, canWrite.length);
         assertEquals(true, canWrite[0]);
     }
@@ -427,16 +444,14 @@ public class LaunchIntentDispatcherTest {
 
         Intent launchedIntent = shadowOf(mActivity).getNextStartedActivity();
 
-        Bundle stashedBundle =
-                launchedIntent.getBundleExtra(
-                        CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_HANDLING_DATA);
-        FileHandlingData stashedData = FileHandlingData.fromBundle(stashedBundle);
+        FileHandlingData stashedData =
+                WebAppLaunchHandler.getVerifiedFileHandlingDataForTesting(launchedIntent);
+        assertNotNull(stashedData);
         assertEquals(1, stashedData.uris.size());
         assertEquals(fileUri, stashedData.uris.get(0));
 
-        boolean[] canWrite =
-                launchedIntent.getBooleanArrayExtra(
-                        CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_CAN_WRITE);
+        boolean[] canWrite = WebAppLaunchHandler.getVerifiedFileCanWriteForTesting(launchedIntent);
+        assertNotNull(canWrite);
         assertEquals(1, canWrite.length);
         assertEquals(false, canWrite[0]);
     }
@@ -471,16 +486,72 @@ public class LaunchIntentDispatcherTest {
 
         Intent launchedIntent = shadowOf(mActivity).getNextStartedActivity();
 
-        Bundle stashedBundle =
-                launchedIntent.getBundleExtra(
-                        CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_HANDLING_DATA);
-        FileHandlingData stashedData = FileHandlingData.fromBundle(stashedBundle);
+        FileHandlingData stashedData =
+                WebAppLaunchHandler.getVerifiedFileHandlingDataForTesting(launchedIntent);
+        assertNotNull(stashedData);
         assertEquals(0, stashedData.uris.size());
 
-        boolean[] canWrite =
-                launchedIntent.getBooleanArrayExtra(
-                        CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_CAN_WRITE);
-        org.junit.Assert.assertNull(canWrite);
+        boolean[] canWrite = WebAppLaunchHandler.getVerifiedFileCanWriteForTesting(launchedIntent);
+        assertNull(canWrite);
+    }
+
+    @Test
+    public void testFileHandling_WorldReadableProviderWithoutGrantRecord_StashesData() {
+        Uri fileUri = Uri.parse("content://com.google.android.apps.docs.storage.legacy/doc.txt");
+        FileHandlingData fileHandlingData = new FileHandlingData(Arrays.asList(fileUri));
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"));
+        IBinder sessionBinder = mock(IBinder.class);
+        intent.putExtra(CustomTabsIntent.EXTRA_SESSION, sessionBinder);
+        intent.putExtra(
+                TrustedWebActivityIntentBuilder.EXTRA_FILE_HANDLING_DATA,
+                fileHandlingData.toBundle());
+
+        doReturn(null).when(mSessionDataHolder).getActiveHandlerForIntent(any());
+        mockSessionUid();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            ComponentCaller mockCaller = mock(ComponentCaller.class);
+            doReturn(TEST_UID).when(mockCaller).getUid();
+            // ComponentCaller#checkContentUriPermission throws IllegalArgumentException for URIs
+            // passed inside EXTRA_FILE_HANDLING_DATA rather than getData/EXTRA_STREAM/ClipData.
+            when(mockCaller.checkContentUriPermission(eq(fileUri), anyInt()))
+                    .thenThrow(new IllegalArgumentException("URI not in getData/ClipData"));
+            mActivity.mMockInitialCaller = mockCaller;
+            mActivity.mClientFullUriPermissions.put(fileUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } else {
+            PackageManager pm = mActivity.getPackageManager();
+            PackageInfo packageInfo = new PackageInfo();
+            packageInfo.packageName = "com.google.android.apps.docs";
+            ApplicationInfo appInfo = new ApplicationInfo();
+            appInfo.packageName = packageInfo.packageName;
+            appInfo.uid = TEST_UID + 100;
+            packageInfo.applicationInfo = appInfo;
+
+            ProviderInfo providerInfo = new ProviderInfo();
+            providerInfo.packageName = packageInfo.packageName;
+            providerInfo.authority = "com.google.android.apps.docs.storage.legacy";
+            providerInfo.applicationInfo = appInfo;
+            providerInfo.exported = true;
+            providerInfo.writePermission = "com.google.android.apps.docs.WRITE";
+
+            packageInfo.providers = new ProviderInfo[] {providerInfo};
+            shadowOf(pm).installPackage(packageInfo);
+        }
+
+        int result = LaunchIntentDispatcher.dispatchToCustomTabActivity(mActivity, intent);
+        assertEquals(LaunchIntentDispatcher.Action.FINISH_ACTIVITY, result);
+
+        Intent launchedIntent = shadowOf(mActivity).getNextStartedActivity();
+        FileHandlingData stashedData =
+                WebAppLaunchHandler.getVerifiedFileHandlingDataForTesting(launchedIntent);
+        assertNotNull(stashedData);
+        assertEquals(1, stashedData.uris.size());
+        assertEquals(fileUri, stashedData.uris.get(0));
+
+        boolean[] canWrite = WebAppLaunchHandler.getVerifiedFileCanWriteForTesting(launchedIntent);
+        assertNotNull(canWrite);
+        assertEquals(1, canWrite.length);
+        assertEquals(false, canWrite[0]);
     }
 
     @Test
@@ -494,26 +565,19 @@ public class LaunchIntentDispatcherTest {
 
         Intent launchedIntent = shadowOf(mActivity).getNextStartedActivity();
 
-        assertEquals(
-                false,
+        assertFalse(
                 launchedIntent.hasExtra(
-                        CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_HANDLING_DATA));
-        assertEquals(
-                false,
-                launchedIntent.hasExtra(CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_CAN_WRITE));
+                        WebAppLaunchHandler.EXTRA_VERIFIED_FILE_HANDLING_DATA_TOKEN));
+        assertNull(WebAppLaunchHandler.getVerifiedFileHandlingDataForTesting(launchedIntent));
+        assertNull(WebAppLaunchHandler.getVerifiedFileCanWriteForTesting(launchedIntent));
     }
 
     @Test
     public void testFileHandling_StripsSpoofedVerifiedData() {
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"));
         intent.putExtra(CustomTabsIntent.EXTRA_SESSION, (IBinder) null);
-        FileHandlingData spoofedData =
-                new FileHandlingData(Arrays.asList(Uri.parse("content://spoofed/data")));
-        intent.putExtra(
-                CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_HANDLING_DATA,
-                spoofedData.toBundle());
-        intent.putExtra(
-                CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_CAN_WRITE, new boolean[] {true});
+        WebAppLaunchHandler.stashVerifiedFileHandlingDataForTesting(
+                intent, Arrays.asList(Uri.parse("content://spoofed/data")), new boolean[] {true});
 
         doReturn(null).when(mSessionDataHolder).getActiveHandlerForIntent(any());
 
@@ -521,13 +585,11 @@ public class LaunchIntentDispatcherTest {
 
         Intent launchedIntent = shadowOf(mActivity).getNextStartedActivity();
 
-        assertEquals(
-                false,
+        assertFalse(
                 launchedIntent.hasExtra(
-                        CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_HANDLING_DATA));
-        assertEquals(
-                false,
-                launchedIntent.hasExtra(CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_CAN_WRITE));
+                        WebAppLaunchHandler.EXTRA_VERIFIED_FILE_HANDLING_DATA_TOKEN));
+        assertNull(WebAppLaunchHandler.getVerifiedFileHandlingDataForTesting(launchedIntent));
+        assertNull(WebAppLaunchHandler.getVerifiedFileCanWriteForTesting(launchedIntent));
     }
 
     @Test
@@ -538,13 +600,8 @@ public class LaunchIntentDispatcherTest {
                 new FileHandlingData(Arrays.asList(Uri.parse("content://client/data")));
         intent.putExtra(
                 TrustedWebActivityIntentBuilder.EXTRA_FILE_HANDLING_DATA, clientData.toBundle());
-        FileHandlingData spoofedData =
-                new FileHandlingData(Arrays.asList(Uri.parse("content://spoofed/data")));
-        intent.putExtra(
-                CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_HANDLING_DATA,
-                spoofedData.toBundle());
-        intent.putExtra(
-                CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_CAN_WRITE, new boolean[] {true});
+        WebAppLaunchHandler.stashVerifiedFileHandlingDataForTesting(
+                intent, Arrays.asList(Uri.parse("content://spoofed/data")), new boolean[] {true});
 
         doReturn(mSessionHandler).when(mSessionDataHolder).getActiveHandlerForIntent(any());
         doReturn(true).when(mSessionHandler).handleIntent(any());
@@ -562,10 +619,9 @@ public class LaunchIntentDispatcherTest {
 
         assertFalse(
                 deliveredIntent.hasExtra(
-                        CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_HANDLING_DATA));
-        assertFalse(
-                deliveredIntent.hasExtra(
-                        CustomTabIntentDataProvider.EXTRA_VERIFIED_FILE_CAN_WRITE));
+                        WebAppLaunchHandler.EXTRA_VERIFIED_FILE_HANDLING_DATA_TOKEN));
+        assertNull(WebAppLaunchHandler.getVerifiedFileHandlingDataForTesting(deliveredIntent));
+        assertNull(WebAppLaunchHandler.getVerifiedFileCanWriteForTesting(deliveredIntent));
         assertTrue(
                 deliveredIntent.hasExtra(TrustedWebActivityIntentBuilder.EXTRA_FILE_HANDLING_DATA));
     }
@@ -598,10 +654,8 @@ public class LaunchIntentDispatcherTest {
 
         Intent launchedIntent = shadowOf(mActivity).getNextStartedActivity();
 
-        Bundle stashedBundle =
-                launchedIntent.getBundleExtra(
-                        CustomTabIntentDataProvider.EXTRA_VERIFIED_SHARE_DATA);
-        ShareData stashedData = ShareData.fromBundle(stashedBundle);
+        ShareData stashedData = WebAppLaunchHandler.getVerifiedShareDataForTesting(launchedIntent);
+        assertNotNull(stashedData);
         assertEquals("share_title", stashedData.title);
         assertEquals("share_text", stashedData.text);
         assertEquals(1, stashedData.uris.size());
@@ -636,10 +690,8 @@ public class LaunchIntentDispatcherTest {
 
         Intent launchedIntent = shadowOf(mActivity).getNextStartedActivity();
 
-        Bundle stashedBundle =
-                launchedIntent.getBundleExtra(
-                        CustomTabIntentDataProvider.EXTRA_VERIFIED_SHARE_DATA);
-        ShareData stashedData = ShareData.fromBundle(stashedBundle);
+        ShareData stashedData = WebAppLaunchHandler.getVerifiedShareDataForTesting(launchedIntent);
+        assertNotNull(stashedData);
         assertEquals("share_title", stashedData.title);
         assertEquals("share_text", stashedData.text);
         assertEquals(0, stashedData.uris.size());
@@ -656,9 +708,8 @@ public class LaunchIntentDispatcherTest {
 
         Intent launchedIntent = shadowOf(mActivity).getNextStartedActivity();
 
-        assertEquals(
-                false,
-                launchedIntent.hasExtra(CustomTabIntentDataProvider.EXTRA_VERIFIED_SHARE_DATA));
+        assertFalse(launchedIntent.hasExtra(WebAppLaunchHandler.EXTRA_VERIFIED_SHARE_DATA_TOKEN));
+        assertNull(WebAppLaunchHandler.getVerifiedShareDataForTesting(launchedIntent));
     }
 
     @Test
@@ -667,8 +718,7 @@ public class LaunchIntentDispatcherTest {
         intent.putExtra(CustomTabsIntent.EXTRA_SESSION, (IBinder) null);
         ShareData spoofedData =
                 new ShareData("title", "text", Arrays.asList(Uri.parse("content://spoofed/data")));
-        intent.putExtra(
-                CustomTabIntentDataProvider.EXTRA_VERIFIED_SHARE_DATA, spoofedData.toBundle());
+        WebAppLaunchHandler.stashVerifiedShareDataForTesting(intent, spoofedData);
 
         doReturn(null).when(mSessionDataHolder).getActiveHandlerForIntent(any());
 
@@ -676,9 +726,8 @@ public class LaunchIntentDispatcherTest {
 
         Intent launchedIntent = shadowOf(mActivity).getNextStartedActivity();
 
-        assertEquals(
-                false,
-                launchedIntent.hasExtra(CustomTabIntentDataProvider.EXTRA_VERIFIED_SHARE_DATA));
+        assertFalse(launchedIntent.hasExtra(WebAppLaunchHandler.EXTRA_VERIFIED_SHARE_DATA_TOKEN));
+        assertNull(WebAppLaunchHandler.getVerifiedShareDataForTesting(launchedIntent));
     }
 
     @Test
@@ -690,8 +739,7 @@ public class LaunchIntentDispatcherTest {
         intent.putExtra(TrustedWebActivityIntentBuilder.EXTRA_SHARE_DATA, clientData.toBundle());
         ShareData spoofedData =
                 new ShareData("title", "text", Arrays.asList(Uri.parse("content://spoofed/data")));
-        intent.putExtra(
-                CustomTabIntentDataProvider.EXTRA_VERIFIED_SHARE_DATA, spoofedData.toBundle());
+        WebAppLaunchHandler.stashVerifiedShareDataForTesting(intent, spoofedData);
 
         doReturn(mSessionHandler).when(mSessionDataHolder).getActiveHandlerForIntent(any());
         doReturn(true).when(mSessionHandler).handleIntent(any());
@@ -707,8 +755,8 @@ public class LaunchIntentDispatcherTest {
         verify(mSessionHandler).handleIntent(intentCaptor.capture());
         Intent deliveredIntent = intentCaptor.getValue();
 
-        assertFalse(
-                deliveredIntent.hasExtra(CustomTabIntentDataProvider.EXTRA_VERIFIED_SHARE_DATA));
+        assertFalse(deliveredIntent.hasExtra(WebAppLaunchHandler.EXTRA_VERIFIED_SHARE_DATA_TOKEN));
+        assertNull(WebAppLaunchHandler.getVerifiedShareDataForTesting(deliveredIntent));
         assertTrue(deliveredIntent.hasExtra(TrustedWebActivityIntentBuilder.EXTRA_SHARE_DATA));
     }
 
@@ -747,10 +795,8 @@ public class LaunchIntentDispatcherTest {
 
         Intent launchedIntent = shadowOf(mActivity).getNextStartedActivity();
 
-        Bundle stashedBundle =
-                launchedIntent.getBundleExtra(
-                        CustomTabIntentDataProvider.EXTRA_VERIFIED_SHARE_DATA);
-        ShareData stashedData = ShareData.fromBundle(stashedBundle);
+        ShareData stashedData = WebAppLaunchHandler.getVerifiedShareDataForTesting(launchedIntent);
+        assertNotNull(stashedData);
         assertEquals("share_title", stashedData.title);
         assertEquals("share_text", stashedData.text);
         assertEquals(1, stashedData.uris.size());
@@ -801,10 +847,8 @@ public class LaunchIntentDispatcherTest {
 
         Intent launchedIntent = shadowOf(mActivity).getNextStartedActivity();
 
-        Bundle stashedBundle =
-                launchedIntent.getBundleExtra(
-                        CustomTabIntentDataProvider.EXTRA_VERIFIED_SHARE_DATA);
-        ShareData stashedData = ShareData.fromBundle(stashedBundle);
+        ShareData stashedData = WebAppLaunchHandler.getVerifiedShareDataForTesting(launchedIntent);
+        assertNotNull(stashedData);
         assertEquals("share_title", stashedData.title);
         assertEquals("share_text", stashedData.text);
         assertEquals(0, stashedData.uris.size());

@@ -74,6 +74,7 @@ source_set("model") {
     "//components/signin/internal/identity_manager",
     "//components/signin/ios/browser",
     "//components/signin/ios/browser:signin_enabled_datasource",
+    "//components/signin/public/base",
     "//components/signin/public/base:signin_switches",
     "//components/signin/public/identity_manager",
     "//components/signin/public/identity_manager/ios",
@@ -399,6 +400,8 @@ source_set("test_support") {
     "signin_test_util.mm",
   ]
   deps = [
+    ":authentication_service",
+    ":authentication_service_factory",
     ":fake_system_identity_manager",
     ":model",
     ":system_identity",
@@ -411,6 +414,8 @@ source_set("test_support") {
     "//ios/chrome/browser/shared/model/application_context",
     "//ios/chrome/browser/shared/model/profile",
     "//ios/chrome/browser/shared/model/profile/test",
+    "//ios/chrome/browser/sync/model",
+    "//ios/chrome/browser/sync/model:test_support",
   ]
 }
 
@@ -464,6 +469,7 @@ source_set("unit_tests") {
     "pattern_account_restriction_unittest.mm",
     "signin_disabled_browser_agent_unittest.mm",
     "signin_profile_info_updater_unittest.mm",
+    "signin_test_util_unittest.mm",
     "signin_util_unittest.mm",
     "system_account_updater_unittest.mm",
     "system_identity_manager_unittest.mm",
@@ -510,6 +516,7 @@ source_set("unit_tests") {
     "//ios/chrome/browser/shared/model/prefs:browser_prefs",
     "//ios/chrome/browser/shared/model/prefs:pref_names",
     "//ios/chrome/browser/shared/model/profile",
+    "//ios/chrome/browser/shared/model/profile:utils",
     "//ios/chrome/browser/shared/model/profile/test",
     "//ios/chrome/browser/shared/model/web_state_list",
     "//ios/chrome/browser/shared/public/commands",

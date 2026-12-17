@@ -26,6 +26,7 @@
 #include "extensions/common/constants.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_id.h"
+#include "extensions/common/extension_urls.h"
 #include "extensions/common/extensions_client.h"
 #include "extensions/common/manifest.h"
 #include "extensions/common/permissions/permissions_data.h"
@@ -90,6 +91,17 @@ class TabCaptureRegistry::LiveRequest : public content::WebContentsObserver {
            render_frame_id_ == render_frame_id;
   }
 
+  // Returns whether the originally targeted RenderFrameHost is still the
+  // active primary main frame of the observed WebContents.
+  bool IsTargetingCurrentPrimaryMainFrame() const {
+    content::RenderFrameHost* const main_frame =
+        web_contents() ? web_contents()->GetPrimaryMainFrame() : nullptr;
+    return main_frame && main_frame->IsActive() &&
+           WasTargettingRenderFrameID(
+               main_frame->GetProcess()->GetDeprecatedID(),
+               main_frame->GetRoutingID());
+  }
+
   void UpdateCaptureState(TabCaptureState next_capture_state) {
     // This method can get duplicate calls if both audio and video were
     // requested, so return early to avoid duplicate dispatching of status
@@ -114,6 +126,16 @@ class TabCaptureRegistry::LiveRequest : public content::WebContentsObserver {
     is_fullscreened_ = entered_fullscreen;
     if (capture_state_ == tab_capture::TabCaptureState::kActive) {
       registry_->DispatchStatusChangeEvent(this);
+    }
+  }
+
+  // A request that has not been verified yet was authorized for the page shown
+  // when it was added. Drop it when the tab shows a different page, including
+  // when a page is restored from the back/forward cache, so that it can neither
+  // be redeemed for the new page nor block new requests for this tab.
+  void PrimaryPageChanged(content::Page& page) override {
+    if (!is_verified_) {
+      registry_->KillRequest(this);  // Deletes |this|.
     }
   }
 
@@ -220,8 +242,7 @@ std::string TabCaptureRegistry::AddRequest(
 }
 
 bool TabCaptureRegistry::VerifyRequest(int render_process_id,
-                                       int render_frame_id,
-                                       const std::string& extension_id) {
+                                       int render_frame_id) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 
   LiveRequest* const request = FindRequest(render_process_id, render_frame_id);
@@ -235,8 +256,24 @@ bool TabCaptureRegistry::VerifyRequest(int render_process_id,
     return false;
   }
 
+  if (!request->IsTargetingCurrentPrimaryMainFrame()) {
+    // Clean up the unverified request so it cannot remain wedged in kPending.
+    KillRequest(request);
+    return false;
+  }
+
   request->SetIsVerified();
   return true;
+}
+
+void TabCaptureRegistry::KillUnverifiedRequest(int render_process_id,
+                                               int render_frame_id) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+
+  LiveRequest* const request = FindRequest(render_process_id, render_frame_id);
+  if (request && !request->is_verified()) {
+    KillRequest(request);
+  }
 }
 
 void TabCaptureRegistry::OnRequestUpdate(
@@ -372,23 +409,40 @@ bool TabCaptureRegistry::CanCaptureWebContents(
     return true;
   }
 
-  // Non-component extensions may only capture chrome:// URLs if they have been
-  // explicitly granted activeTab permission for the current page view (or are
-  // allowlisted via command line). ActiveTab grants on chrome:// pages are
-  // ephemeral and do not persist across navigations (see
-  // ActiveTabPermissionGranter::DidFinishNavigation); note that
-  // PrimaryPageChanged fires before DidFinishNavigation clears the previous
-  // page's grant, so `is_navigation` unconditionally disallows chrome:// URLs
-  // unless allowlisted.
-  if (origin_url.SchemeIs(content::kChromeUIScheme) &&
-      (is_navigation ||
-       !extension.permissions_data()->HasAPIPermissionForTab(
-           sessions::SessionTabHelper::IdForTab(&target_contents).id(),
-           mojom::APIPermissionID::kTabCaptureForTab)) &&
+  // Restricted URLs (see PermissionsData::IsRestrictedUrl()) are never covered
+  // by the host access that tabCapture implies. Similar to
+  // PermissionsData::CanCaptureVisiblePage(), non-component extensions that
+  // are not allowlisted via command line:
+  // - may capture chrome:// pages, other extensions' chrome-extension:// pages
+  //   and the Chrome Web Store only if they have been explicitly granted
+  //   activeTab for the current page view, and
+  // - may never capture other restricted URLs (such as chrome-untrusted://,
+  //   devtools:// or other non-web schemes).
+  // Opaque origins without a precursor (such as data: URLs) resolve to an
+  // empty `origin_url` and are not treated as restricted here.
+  //
+  // `is_navigation` disallows restricted URLs on any cross-document navigation,
+  // including same-origin navigations and reloads. This is intentionally
+  // stricter than ActiveTabPermissionGranter::DidFinishNavigation, which only
+  // clears grants on same-origin navigations for chrome:// pages, since
+  // PrimaryPageChanged does not expose whether the navigation was same-origin
+  // and fires before DidFinishNavigation clears the previous page's grant.
+  if (!origin_url.is_empty() &&
+      extension.permissions_data()->IsRestrictedUrl(origin_url,
+                                                    /*error=*/nullptr) &&
       base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
           switches::kAllowlistedExtensionID) != extension.id()) {
-    error = tab_capture_errors::kCannotCapturePage;
-    return false;
+    const bool can_be_granted_via_active_tab =
+        origin_url.SchemeIs(content::kChromeUIScheme) ||
+        origin_url.SchemeIs(kExtensionScheme) ||
+        extension_urls::IsWebstoreDomain(origin_url);
+    if (!can_be_granted_via_active_tab || is_navigation ||
+        !extension.permissions_data()->HasAPIPermissionForTab(
+            sessions::SessionTabHelper::IdForTab(&target_contents).id(),
+            mojom::APIPermissionID::kTabCaptureForTab)) {
+      error = tab_capture_errors::kCannotCapturePage;
+      return false;
+    }
   }
 
   if (extension.permissions_data()->IsPolicyBlockedHost(origin_url)) {

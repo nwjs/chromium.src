@@ -70,8 +70,6 @@ struct IntegrityMetadataSet;
 // TODO(yoichio) : Migrate existing ResourceRequest occurrence not using request
 // body to ResourceRequestHead.
 class PLATFORM_EXPORT ResourceRequestHead {
-  DISALLOW_NEW();
-
  public:
   // TODO: Remove this enum from here since it is not used in this class anymore
   enum class RedirectStatus : uint8_t { kFollowedRedirect, kNoRedirect };
@@ -304,8 +302,6 @@ class PLATFORM_EXPORT ResourceRequestHead {
     fetch_retry_options_ = fetch_retry_options;
   }
 
-
-
   // True if service workers should not get events for the request.
   bool GetSkipServiceWorker() const { return skip_service_worker_; }
   void SetSkipServiceWorker(bool skip_service_worker) {
@@ -434,8 +430,6 @@ class PLATFORM_EXPORT ResourceRequestHead {
   }
   bool UpgradeIfInsecure() const { return upgrade_if_insecure_; }
 
-  bool IsRevalidating() const { return is_revalidating_; }
-  void SetIsRevalidating(bool value) { is_revalidating_ = value; }
   const String& RevalidationEtag() const { return revalidation_etag_; }
   void SetRevalidationEtag(const String& etag) { revalidation_etag_ = etag; }
   const String& RevalidationLastModified() const {
@@ -686,9 +680,6 @@ class PLATFORM_EXPORT ResourceRequestHead {
   bool is_form_submission_ : 1;
   bool priority_incremental_ : 1;
   bool upgrade_if_insecure_ : 1;
-  bool is_revalidating_ : 1;
-  String revalidation_etag_;
-  String revalidation_last_modified_;
   bool is_automatic_upgrade_ : 1;
   bool is_from_origin_dirty_style_sheet_ : 1;
   bool is_fetch_like_api_ : 1;
@@ -744,6 +735,8 @@ class PLATFORM_EXPORT ResourceRequestHead {
   String requested_with_header_;
   String client_data_header_;
   String event_source_last_event_id_;
+  String revalidation_etag_;
+  String revalidation_last_modified_;
 
   std::optional<String> devtools_stack_id_;
 
@@ -876,7 +869,6 @@ class PLATFORM_EXPORT ResourceRequest final : public ResourceRequestHead {
   void SetHttpBody(scoped_refptr<EncodedFormData>);
 
   ResourceRequestBody& MutableBody() { return body_; }
-
 
  private:
   ResourceRequestBody body_;

@@ -4,8 +4,12 @@
 
 package org.chromium.chrome.browser.glic;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.content.Context;
@@ -20,10 +24,12 @@ import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.DeviceInfo;
+import org.chromium.base.FeatureOverrides;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.glic.GlicContextMenuUtils.LinkMenuPosition;
 import org.chromium.chrome.browser.profiles.Profile;
 
 /** Unit tests for {@link GlicContextMenuUtils}. */
@@ -32,7 +38,6 @@ import org.chromium.chrome.browser.profiles.Profile;
     ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU,
     ChromeFeatureList.ENABLE_ANDROID_SIDE_PANEL,
     ChromeFeatureList.TAB_BOTTOM_SHEET,
-    ChromeFeatureList.GLIC_SHARE_IMAGE,
 })
 public class GlicContextMenuUtilsUnitTest {
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -53,12 +58,9 @@ public class GlicContextMenuUtilsUnitTest {
         when(mIncognitoProfileMock.isOffTheRecord()).thenReturn(true);
         when(mGlicEnablingJniMock.isReadyForProfile(mProfileMock)).thenReturn(true);
         when(mGlicEnablingJniMock.isReadyForProfile(mIncognitoProfileMock)).thenReturn(false);
-    }
-
-    @Test
-    @DisableFeatures(ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU)
-    public void testIsGlicContextMenuEligible_featureDisabled() {
-        assertFalse(GlicContextMenuUtils.isGlicContextMenuEligible(mProfileMock));
+        when(mGlicEnablingJniMock.isShareImageEnabledForProfile(mProfileMock)).thenReturn(true);
+        when(mGlicEnablingJniMock.isShareImageEnabledForProfile(mIncognitoProfileMock))
+                .thenReturn(false);
     }
 
     @Test
@@ -143,5 +145,83 @@ public class GlicContextMenuUtilsUnitTest {
     public void testShouldShowAskGeminiForImage_signedOutOrIneligible() {
         when(mGlicEnablingJniMock.isReadyForProfile(mProfileMock)).thenReturn(false);
         assertFalse(GlicContextMenuUtils.shouldShowAskGeminiForImage(mProfileMock));
+    }
+
+    @Test
+    public void testShouldShowGeminiOnTabStrip_readyProfile() {
+        assertTrue(GlicContextMenuUtils.shouldShowGeminiOnTabStrip(mProfileMock));
+    }
+
+    @Test
+    public void testShouldShowGeminiOnTabStrip_signedOutOrIneligible() {
+        when(mGlicEnablingJniMock.isReadyForProfile(mProfileMock)).thenReturn(false);
+        assertFalse(GlicContextMenuUtils.shouldShowGeminiOnTabStrip(mProfileMock));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_gemini_on_tab_strip/false")
+    public void testShouldShowGeminiOnTabStrip_paramDisabled() {
+        assertFalse(GlicContextMenuUtils.shouldShowGeminiOnTabStrip(mProfileMock));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":link_menu_position/after_copy")
+    public void testGetAskGeminiLinkMenuPosition_afterCopy() {
+        assertEquals(
+                LinkMenuPosition.AFTER_COPY, GlicContextMenuUtils.getAskGeminiLinkMenuPosition());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":link_menu_position/bottom")
+    public void testGetAskGeminiLinkMenuPosition_bottom() {
+        assertEquals(LinkMenuPosition.BOTTOM, GlicContextMenuUtils.getAskGeminiLinkMenuPosition());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":link_menu_position/unknown")
+    public void testGetAskGeminiLinkMenuPosition_unknownFallsBackToDefault() {
+        assertEquals(LinkMenuPosition.DEFAULT, GlicContextMenuUtils.getAskGeminiLinkMenuPosition());
+    }
+
+    @Test
+    public void testIneligibleProfile_doesNotQueryContextMenuFlag() {
+        setOnlyPrerequisiteFlags(/* tabBottomSheet= */ true);
+        GlicUtils.setIsSidePanelFormFactorForTesting(true);
+        when(mGlicEnablingJniMock.isReadyForProfile(mProfileMock)).thenReturn(false);
+
+        assertFalse(GlicContextMenuUtils.shouldShowAskGeminiForSelection(mProfileMock, mContext));
+        assertFalse(GlicContextMenuUtils.shouldShowAskGeminiForLink(mProfileMock, mContext));
+        assertFalse(GlicContextMenuUtils.shouldShowAskGeminiForPage(mProfileMock, mContext));
+        assertFalse(GlicContextMenuUtils.shouldShowAskGeminiForImage(mProfileMock));
+        assertFalse(GlicContextMenuUtils.shouldShowGeminiOnTabStrip(mProfileMock));
+        verify(mGlicEnablingJniMock, never()).isShareImageEnabledForProfile(any());
+    }
+
+    @Test
+    public void testContainerUnavailable_doesNotQueryContextMenuFlag() {
+        setOnlyPrerequisiteFlags(/* tabBottomSheet= */ false);
+        GlicUtils.setIsSidePanelFormFactorForTesting(false);
+
+        assertFalse(GlicContextMenuUtils.shouldShowAskGeminiForSelection(mProfileMock, mContext));
+        assertFalse(GlicContextMenuUtils.shouldShowAskGeminiForLink(mProfileMock, mContext));
+        assertFalse(GlicContextMenuUtils.shouldShowAskGeminiForPage(mProfileMock, mContext));
+        assertFalse(GlicContextMenuUtils.shouldShowAskGeminiForImage(mProfileMock));
+        verify(mGlicEnablingJniMock, never()).isShareImageEnabledForProfile(any());
+    }
+
+    @Test
+    public void testShareImageDisabled_doesNotQueryContextMenuFlag() {
+        setOnlyPrerequisiteFlags(/* tabBottomSheet= */ true);
+        when(mGlicEnablingJniMock.isShareImageEnabledForProfile(mProfileMock)).thenReturn(false);
+
+        assertFalse(GlicContextMenuUtils.shouldShowAskGeminiForImage(mProfileMock));
+    }
+
+    /** Clears all other flag values, so that querying ClankGlicContextMenu throws. */
+    private static void setOnlyPrerequisiteFlags(boolean tabBottomSheet) {
+        FeatureOverrides.removeAllIncludingAnnotations();
+        FeatureOverrides.newBuilder()
+                .flag(ChromeFeatureList.TAB_BOTTOM_SHEET, tabBottomSheet)
+                .apply();
     }
 }

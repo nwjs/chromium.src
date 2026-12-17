@@ -99,6 +99,7 @@
 #include "testing/platform_test.h"
 #include "third_party/boringssl/src/include/openssl/base.h"
 #include "third_party/boringssl/src/include/openssl/bio.h"
+#include "third_party/boringssl/src/include/openssl/bytestring.h"
 #include "third_party/boringssl/src/include/openssl/evp.h"
 #include "third_party/boringssl/src/include/openssl/hpke.h"
 #include "third_party/boringssl/src/include/openssl/pem.h"
@@ -3656,7 +3657,21 @@ TEST_F(SSLClientSocketTest, SHA1) {
   EXPECT_THAT(rv, IsError(ERR_SSL_VERSION_OR_CIPHER_MISMATCH));
 }
 
+TEST_F(SSLClientSocketFalseStartTest, FalseStartDisabledByDefault) {
+  // Even with ALPN, ECDHE, and an AEAD, TLS 1.2 False Start is disabled by
+  // default.
+  SSLServerConfig server_config;
+  server_config.version_max = SSL_PROTOCOL_VERSION_TLS1_2;
+  server_config.cipher_suite_for_testing = kModernTLS12Cipher;
+  server_config.alpn_protos = {NextProto::kProtoHTTP11};
+  SSLConfig client_config;
+  client_config.alpn_protos.push_back(NextProto::kProtoHTTP11);
+  ASSERT_NO_FATAL_FAILURE(TestFalseStart(server_config, client_config, false));
+}
+
 TEST_F(SSLClientSocketFalseStartTest, FalseStartEnabled) {
+  AddScopedFeatureList().InitAndDisableFeature(
+      features::kSuppressTLS12FalseStart);
   // False Start requires ALPN, ECDHE, and an AEAD.
   SSLServerConfig server_config;
   server_config.version_max = SSL_PROTOCOL_VERSION_TLS1_2;
@@ -3669,6 +3684,8 @@ TEST_F(SSLClientSocketFalseStartTest, FalseStartEnabled) {
 
 // Test that False Start is disabled without ALPN.
 TEST_F(SSLClientSocketFalseStartTest, NoAlpn) {
+  AddScopedFeatureList().InitAndDisableFeature(
+      features::kSuppressTLS12FalseStart);
   SSLServerConfig server_config;
   server_config.version_max = SSL_PROTOCOL_VERSION_TLS1_2;
   server_config.cipher_suite_for_testing = kModernTLS12Cipher;
@@ -3679,6 +3696,8 @@ TEST_F(SSLClientSocketFalseStartTest, NoAlpn) {
 
 // Test that False Start is disabled with plain RSA ciphers.
 TEST_F(SSLClientSocketFalseStartTest, RSA) {
+  AddScopedFeatureList().InitAndDisableFeature(
+      features::kSuppressTLS12FalseStart);
   SSLServerConfig server_config;
   server_config.version_max = SSL_PROTOCOL_VERSION_TLS1_2;
   server_config.cipher_suite_for_testing = kRSACipher;
@@ -3690,6 +3709,8 @@ TEST_F(SSLClientSocketFalseStartTest, RSA) {
 
 // Test that False Start is disabled without an AEAD.
 TEST_F(SSLClientSocketFalseStartTest, NoAEAD) {
+  AddScopedFeatureList().InitAndDisableFeature(
+      features::kSuppressTLS12FalseStart);
   SSLServerConfig server_config;
   server_config.version_max = SSL_PROTOCOL_VERSION_TLS1_2;
   server_config.cipher_suite_for_testing = kCBCCipher;
@@ -3701,6 +3722,8 @@ TEST_F(SSLClientSocketFalseStartTest, NoAEAD) {
 
 // Test that sessions are resumable after receiving the server Finished message.
 TEST_F(SSLClientSocketFalseStartTest, SessionResumption) {
+  AddScopedFeatureList().InitAndDisableFeature(
+      features::kSuppressTLS12FalseStart);
   // Start a server.
   SSLServerConfig server_config;
   server_config.version_max = SSL_PROTOCOL_VERSION_TLS1_2;
@@ -3728,6 +3751,8 @@ TEST_F(SSLClientSocketFalseStartTest, SessionResumption) {
 // deadlock if NewSessionTicket is sufficiently large that neither it nor the
 // client's HTTP/1.1 POST fit in transport windows.
 TEST_F(SSLClientSocketFalseStartTest, CompleteHandshakeWithoutRequest) {
+  AddScopedFeatureList().InitAndDisableFeature(
+      features::kSuppressTLS12FalseStart);
   // Start a server.
   SSLServerConfig server_config;
   server_config.version_max = SSL_PROTOCOL_VERSION_TLS1_2;
@@ -3774,6 +3799,8 @@ TEST_F(SSLClientSocketFalseStartTest, CompleteHandshakeWithoutRequest) {
 // Test that False Started sessions are not resumable before receiving the
 // server Finished message.
 TEST_F(SSLClientSocketFalseStartTest, NoSessionResumptionBeforeFinished) {
+  AddScopedFeatureList().InitAndDisableFeature(
+      features::kSuppressTLS12FalseStart);
   // Start a server.
   SSLServerConfig server_config;
   server_config.version_max = SSL_PROTOCOL_VERSION_TLS1_2;
@@ -3827,6 +3854,8 @@ TEST_F(SSLClientSocketFalseStartTest, NoSessionResumptionBeforeFinished) {
 // Test that False Started sessions are not resumable if the server Finished
 // message was bad.
 TEST_F(SSLClientSocketFalseStartTest, NoSessionResumptionBadFinished) {
+  AddScopedFeatureList().InitAndDisableFeature(
+      features::kSuppressTLS12FalseStart);
   // Start a server.
   SSLServerConfig server_config;
   server_config.version_max = SSL_PROTOCOL_VERSION_TLS1_2;
@@ -4670,6 +4699,20 @@ TEST_F(SSLClientSocketTest, ClientCertSignatureAlgorithm) {
           .client_prefs = {SSL_SIGN_RSA_PSS_RSAE_SHA256},
           .error = ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS,
       },
+      {
+          .name = "TLS 1.2 empty client preferences",
+          .version = SSL_PROTOCOL_VERSION_TLS1_2,
+          .server_prefs = {SSL_SIGN_RSA_PSS_RSAE_SHA256},
+          .client_prefs = {},
+          .error = ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS,
+      },
+      {
+          .name = "TLS 1.3 empty client preferences",
+          .version = SSL_PROTOCOL_VERSION_TLS1_3,
+          .server_prefs = {SSL_SIGN_RSA_PSS_RSAE_SHA256},
+          .client_prefs = {},
+          .error = ERR_SSL_CLIENT_AUTH_NO_COMMON_ALGORITHMS,
+      },
 
       {
           .name = "TLS 1.2 PKCS#1",
@@ -4724,6 +4767,8 @@ TEST_F(SSLClientSocketTest, ClientCertSignatureAlgorithm) {
   };
   for (const auto& test : kTests) {
     SCOPED_TRACE(test.name);
+    log_observer_.Clear();
+    base::HistogramTester histogram_tester;
 
     SSLServerConfig server_config;
     server_config.version_min = test.version;
@@ -4739,13 +4784,34 @@ TEST_F(SSLClientSocketTest, ClientCertSignatureAlgorithm) {
         WrapSSLPrivateKeyWithPreferences(client_key, test.client_prefs));
     int rv;
     ASSERT_TRUE(CreateAndConnectSSLClientSocket(SSLConfig(), &rv));
+    histogram_tester.ExpectUniqueSample(
+        "Net.SSLClientCertSupportedAlgorithmsEmpty", test.client_prefs.empty(),
+        1);
+    auto cert_entries = log_observer_.GetEntriesWithType(
+        NetLogEventType::SSL_CLIENT_CERT_PROVIDED);
+    ASSERT_EQ(1u, cert_entries.size());
+    if (test.client_prefs.empty()) {
+      EXPECT_EQ(0, GetIntegerValueFromParams(cert_entries[0], "cert_count"));
+      EXPECT_EQ(client_key->GetProviderName(),
+                GetStringValueFromParams(cert_entries[0], "provider"));
+      EXPECT_TRUE(GetBooleanValueFromParams(cert_entries[0],
+                                            "empty_algorithm_preferences"));
+    } else {
+      EXPECT_EQ(1, GetIntegerValueFromParams(cert_entries[0], "cert_count"));
+      EXPECT_EQ(std::nullopt,
+                GetOptionalBooleanValueFromParams(
+                    cert_entries[0], "empty_algorithm_preferences"));
+    }
     if (test.error != OK) {
       EXPECT_THAT(rv, IsError(test.error));
+      histogram_tester.ExpectTotalCount("Net.SSLClientCertSignResult", 0);
       continue;
     }
 
     EXPECT_THAT(rv, IsOk());
     EXPECT_TRUE(sock_->IsConnected());
+    histogram_tester.ExpectUniqueSample("Net.SSLClientCertSignResult",
+                                        SSLClientCertSignResult::kSuccess, 1);
 
     // Capture the SSLInfo from the server to get the client's chosen signature
     // algorithm.
@@ -4755,6 +4821,69 @@ TEST_F(SSLClientSocketTest, ClientCertSignatureAlgorithm) {
     EXPECT_EQ(server_ssl_info->peer_signature_algorithm,
               test.expected_signature_algorithm);
   }
+}
+
+// Test explicit signing failures from SSLPrivateKey::Sign and their UMA metric.
+TEST_P(SSLClientSocketVersionTest, ClientCertSignFailed) {
+  SSLServerConfig server_config = GetServerConfig();
+  server_config.client_cert_type = SSLServerConfig::REQUIRE_CLIENT_CERT;
+  ASSERT_TRUE(
+      StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, server_config));
+
+  scoped_refptr<net::X509Certificate> client_cert =
+      ImportCertFromFile(GetTestCertsDirectory(), "client_1.pem");
+  ASSERT_TRUE(client_cert);
+
+  base::HistogramTester histogram_tester;
+  context_->SetClientCertificate(host_port_pair(), client_cert,
+                                 CreateFailSigningSSLPrivateKey());
+  int rv;
+  ASSERT_TRUE(CreateAndConnectSSLClientSocket(SSLConfig(), &rv));
+  EXPECT_THAT(rv, IsError(ERR_SSL_CLIENT_AUTH_SIGNATURE_FAILED));
+  histogram_tester.ExpectUniqueSample("Net.SSLClientCertSignResult",
+                                      SSLClientCertSignResult::kFailed, 1);
+
+  auto entries =
+      log_observer_.GetEntriesWithType(NetLogEventType::SSL_PRIVATE_KEY_OP);
+  ASSERT_EQ(2u, entries.size());
+  EXPECT_EQ(NetLogEventPhase::BEGIN, entries[0].phase);
+  EXPECT_EQ(NetLogEventPhase::END, entries[1].phase);
+  EXPECT_EQ(ERR_SSL_CLIENT_AUTH_SIGNATURE_FAILED,
+            GetIntegerValueFromParams(entries[1], "net_error"));
+  EXPECT_EQ(std::nullopt,
+            GetOptionalBooleanValueFromParams(entries[1], "empty_signature"));
+}
+
+// Test buggy middleware returning OK with a 0-byte signature and its UMA
+// metric.
+TEST_P(SSLClientSocketVersionTest, ClientCertSignEmptySignature) {
+  SSLServerConfig server_config = GetServerConfig();
+  server_config.client_cert_type = SSLServerConfig::REQUIRE_CLIENT_CERT;
+  ASSERT_TRUE(
+      StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, server_config));
+
+  scoped_refptr<net::X509Certificate> client_cert =
+      ImportCertFromFile(GetTestCertsDirectory(), "client_1.pem");
+  ASSERT_TRUE(client_cert);
+
+  base::HistogramTester histogram_tester;
+  context_->SetClientCertificate(host_port_pair(), client_cert,
+                                 CreateEmptySignatureSSLPrivateKey());
+  int rv;
+  ASSERT_TRUE(CreateAndConnectSSLClientSocket(SSLConfig(), &rv));
+  EXPECT_THAT(rv, IsError(ERR_SSL_CLIENT_AUTH_SIGNATURE_FAILED));
+  histogram_tester.ExpectUniqueSample("Net.SSLClientCertSignResult",
+                                      SSLClientCertSignResult::kEmptySignature,
+                                      1);
+
+  auto entries =
+      log_observer_.GetEntriesWithType(NetLogEventType::SSL_PRIVATE_KEY_OP);
+  ASSERT_EQ(2u, entries.size());
+  EXPECT_EQ(NetLogEventPhase::BEGIN, entries[0].phase);
+  EXPECT_EQ(NetLogEventPhase::END, entries[1].phase);
+  EXPECT_EQ(ERR_SSL_CLIENT_AUTH_SIGNATURE_FAILED,
+            GetIntegerValueFromParams(entries[1], "net_error"));
+  EXPECT_TRUE(GetBooleanValueFromParams(entries[1], "empty_signature"));
 }
 #endif  // BUILDFLAG(ENABLE_CLIENT_CERTIFICATES)
 
@@ -6425,30 +6554,46 @@ TEST_F(SSLClientSocketTest, ECHModeOpportunisticUnusableConfig) {
 struct SSLHandshakeDetailsParams {
   bool alpn;
   bool early_data;
+  bool suppress_false_start;
   uint16_t version;
   SSLHandshakeDetails expected_initial;
   SSLHandshakeDetails expected_resume;
 };
 
 const SSLHandshakeDetailsParams kSSLHandshakeDetailsParams[] = {
-    // TLS 1.2 does False Start if ALPN is enabled.
+    // TLS 1.2 does False Start if ALPN is enabled and False Start is not
+    // suppressed.
     {false /* no ALPN */, false /* no early data */,
-     SSL_PROTOCOL_VERSION_TLS1_2, SSLHandshakeDetails::kTLS12Full,
+     true /* suppress False Start */, SSL_PROTOCOL_VERSION_TLS1_2,
+     SSLHandshakeDetails::kTLS12Full, SSLHandshakeDetails::kTLS12Resume},
+    {true /* ALPN */, false /* no early data */,
+     true /* suppress False Start */, SSL_PROTOCOL_VERSION_TLS1_2,
+     SSLHandshakeDetails::kTLS12Full, SSLHandshakeDetails::kTLS12Resume},
+    {false /* no ALPN */, false /* no early data */,
+     false /* allow False Start */, SSL_PROTOCOL_VERSION_TLS1_2,
+     SSLHandshakeDetails::kTLS12Full, SSLHandshakeDetails::kTLS12Resume},
+    {true /* ALPN */, false /* no early data */, false /* allow False Start */,
+     SSL_PROTOCOL_VERSION_TLS1_2, SSLHandshakeDetails::kTLS12FalseStart,
      SSLHandshakeDetails::kTLS12Resume},
-    {true /* ALPN */, false /* no early data */, SSL_PROTOCOL_VERSION_TLS1_2,
-     SSLHandshakeDetails::kTLS12FalseStart, SSLHandshakeDetails::kTLS12Resume},
 
     // TLS 1.3 supports full handshakes, resumption, and 0-RTT.
     {false /* no ALPN */, false /* no early data */,
-     SSL_PROTOCOL_VERSION_TLS1_3, SSLHandshakeDetails::kTLS13Full,
-     SSLHandshakeDetails::kTLS13Resume},
-    {false /* no ALPN */, true /* early data */, SSL_PROTOCOL_VERSION_TLS1_3,
+     true /* suppress False Start */, SSL_PROTOCOL_VERSION_TLS1_3,
+     SSLHandshakeDetails::kTLS13Full, SSLHandshakeDetails::kTLS13Resume},
+    {false /* no ALPN */, true /* early data */,
+     true /* suppress False Start */, SSL_PROTOCOL_VERSION_TLS1_3,
      SSLHandshakeDetails::kTLS13Full, SSLHandshakeDetails::kTLS13Early},
 };
 
 class SSLHandshakeDetailsTest
     : public SSLClientSocketTest,
-      public ::testing::WithParamInterface<SSLHandshakeDetailsParams> {};
+      public ::testing::WithParamInterface<SSLHandshakeDetailsParams> {
+ protected:
+  SSLHandshakeDetailsTest() {
+    AddScopedFeatureList().InitWithFeatureState(
+        features::kSuppressTLS12FalseStart, GetParam().suppress_false_start);
+  }
+};
 
 INSTANTIATE_TEST_SUITE_P(All,
                          SSLHandshakeDetailsTest,
@@ -6794,6 +6939,107 @@ TEST_F(SSLClientSocketTest, PostQuantumKeyExchange) {
   int rv;
   ASSERT_TRUE(CreateAndConnectSSLClientSocket(SSLConfig(), &rv));
   EXPECT_THAT(rv, IsOk());
+}
+
+class SSLClientSocketSupportedGroupsTest
+    : public SSLClientSocketTest,
+      public ::testing::WithParamInterface<std::tuple<uint16_t, bool>> {
+ protected:
+  SSLClientSocketSupportedGroupsTest() {
+    AddScopedFeatureList().InitWithFeatureState(
+        features::kTLSKeyExchangeECCPreferP384, PreferP384());
+  }
+
+  uint16_t TLSVersion() const { return std::get<0>(GetParam()); }
+  bool PreferP384() const { return std::get<1>(GetParam()); }
+
+  // Extracts non-GREASE group IDs from a `supported_groups` or `key_share`
+  // ClientHello extension. Returns `std::nullopt` if the extension is absent.
+  std::optional<std::vector<uint16_t>> ParseGroupsFromExtension(
+      const SSL_CLIENT_HELLO* client_hello,
+      uint16_t extension_type) {
+    const uint8_t* data = nullptr;
+    size_t len = 0;
+    if (!SSL_early_callback_ctx_extension_get(client_hello, extension_type,
+                                              &data, &len)) {
+      return std::nullopt;
+    }
+    CBS cbs, list;
+    CBS_init(&cbs, data, len);
+    if (!CBS_get_u16_length_prefixed(&cbs, &list) || CBS_len(&cbs) != 0) {
+      ADD_FAILURE() << "Malformed extension " << extension_type;
+      return std::nullopt;
+    }
+
+    std::vector<uint16_t> groups;
+    while (CBS_len(&list) != 0) {
+      uint16_t group_id;
+      if (!CBS_get_u16(&list, &group_id)) {
+        ADD_FAILURE() << "Malformed group list in extension " << extension_type;
+        return std::nullopt;
+      }
+      if (extension_type == TLSEXT_TYPE_key_share) {
+        CBS key_exchange;
+        if (!CBS_get_u16_length_prefixed(&list, &key_exchange)) {
+          ADD_FAILURE() << "Malformed key_share entry";
+          return std::nullopt;
+        }
+      }
+      if (SSL_get_group_name(group_id) != nullptr) {
+        groups.push_back(group_id);
+      }
+    }
+    return groups;
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         SSLClientSocketSupportedGroupsTest,
+                         Combine(ValuesIn(GetTLSVersions()), Bool()));
+
+TEST_P(SSLClientSocketSupportedGroupsTest, DefaultGroupsAndKeyShares) {
+  std::optional<std::vector<uint16_t>> supported_groups;
+  std::optional<std::vector<uint16_t>> key_shares;
+
+  SSLServerConfig server_config;
+  server_config.version_min = TLSVersion();
+  server_config.version_max = TLSVersion();
+  server_config.client_hello_callback_for_testing =
+      base::BindLambdaForTesting([&](const SSL_CLIENT_HELLO* client_hello) {
+        supported_groups = ParseGroupsFromExtension(
+            client_hello, TLSEXT_TYPE_supported_groups);
+        key_shares =
+            ParseGroupsFromExtension(client_hello, TLSEXT_TYPE_key_share);
+        return true;
+      });
+  ASSERT_TRUE(
+      StartEmbeddedTestServer(EmbeddedTestServer::CERT_OK, server_config));
+
+  SSLConfig client_config;
+  client_config.version_max_override = TLSVersion();
+  int rv;
+  ASSERT_TRUE(CreateAndConnectSSLClientSocket(client_config, &rv));
+  EXPECT_THAT(rv, IsOk());
+
+  std::vector<uint16_t> expected_groups =
+      PreferP384()
+          ? std::vector<uint16_t>{SSL_GROUP_SECP384R1, SSL_GROUP_X25519,
+                                  SSL_GROUP_SECP256R1}
+          : std::vector<uint16_t>{SSL_GROUP_X25519, SSL_GROUP_SECP256R1,
+                                  SSL_GROUP_SECP384R1};
+  if (TLSVersion() == SSL_PROTOCOL_VERSION_TLS1_3) {
+    expected_groups.insert(expected_groups.begin(), SSL_GROUP_X25519_MLKEM768);
+    std::vector<uint16_t> expected_key_shares =
+        PreferP384()
+            ? std::vector<uint16_t>{SSL_GROUP_X25519_MLKEM768,
+                                    SSL_GROUP_SECP384R1, SSL_GROUP_X25519}
+            : std::vector<uint16_t>{SSL_GROUP_X25519_MLKEM768,
+                                    SSL_GROUP_X25519};
+    EXPECT_EQ(key_shares, expected_key_shares);
+  } else {
+    EXPECT_EQ(key_shares, std::nullopt);
+  }
+  EXPECT_EQ(supported_groups, expected_groups);
 }
 
 // Test that the compliance policy that reorders the cipher preference for TLS

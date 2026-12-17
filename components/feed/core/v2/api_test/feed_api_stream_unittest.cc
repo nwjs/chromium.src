@@ -668,8 +668,6 @@ TEST_F(FeedApiTest, LoadFromNetworkBecauseStoreIsStale_NetworkStaleAge) {
 }
 
 TEST_F(FeedApiTest, LoadFromNetworkBecauseStoreIsExpired_NetworkExpiredAge) {
-  base::HistogramTester histograms;
-
   base::TimeDelta default_content_expiration_threshold =
       GetFeedConfig().content_expiration_threshold;
   base::TimeDelta server_content_expiration_threshold =
@@ -712,9 +710,6 @@ TEST_F(FeedApiTest, LoadFromNetworkBecauseStoreIsExpired_NetworkExpiredAge) {
 
   EXPECT_EQ(LoadStreamStatus::kDataInStoreIsExpired,
             metrics_reporter_->load_stream_from_store_status);
-  histograms.ExpectUniqueTimeSample(
-      "ContentSuggestions.Feed.ContentAgeOnLoad.BlockingRefresh", content_age,
-      1);
 }
 
 TEST_P(FeedStreamTestForAllStreamTypes, LoadFromNetworkBecauseStoreIsStale) {
@@ -741,7 +736,6 @@ TEST_P(FeedStreamTestForAllStreamTypes, LoadFromNetworkBecauseStoreIsStale) {
 
 // Same as LoadFromNetworkBecauseStoreIsStale, but with expired content.
 TEST_F(FeedApiTest, LoadFromNetworkBecauseStoreIsExpired) {
-  base::HistogramTester histograms;
   const base::TimeDelta kContentAge =
       GetFeedConfig().content_expiration_threshold + base::Minutes(1);
   store_->OverwriteStream(
@@ -760,14 +754,10 @@ TEST_F(FeedApiTest, LoadFromNetworkBecauseStoreIsExpired) {
   ASSERT_TRUE(surface.initial_state);
   EXPECT_EQ(LoadStreamStatus::kDataInStoreIsExpired,
             metrics_reporter_->load_stream_from_store_status);
-  histograms.ExpectUniqueTimeSample(
-      "ContentSuggestions.Feed.ContentAgeOnLoad.BlockingRefresh", kContentAge,
-      1);
 }
 
 TEST_F(FeedApiTest, LoadStaleDataBecauseNetworkRequestFails) {
   // Fill the store with stream data that is just barely stale.
-  base::HistogramTester histograms;
   const base::TimeDelta kContentAge =
       GetFeedConfig().stale_content_threshold + base::Minutes(1);
   store_->OverwriteStream(
@@ -787,8 +777,6 @@ TEST_F(FeedApiTest, LoadStaleDataBecauseNetworkRequestFails) {
             metrics_reporter_->load_stream_from_store_status);
   EXPECT_EQ(LoadStreamStatus::kLoadedStaleDataFromStoreDueToNetworkFailure,
             metrics_reporter_->load_stream_status);
-  histograms.ExpectUniqueTimeSample(
-      "ContentSuggestions.Feed.ContentAgeOnLoad.NotRefreshed", kContentAge, 1);
 }
 
 TEST_P(FeedStreamTestForAllStreamTypes, LoadFailsStoredDataIsExpired) {
@@ -3018,6 +3006,80 @@ TEST_F(FeedApiTest, InfoCardTrackingActions) {
                                       .info_card_tracking_state(1)));
 }
 
+TEST_F(FeedApiTest, AccountChangeClearsInfoCardStates) {
+  response_translator_.InjectResponse(MakeTypicalInitialModelState());
+  TestForYouSurface surface(stream_.get());
+  WaitForIdleTaskQueue();
+
+  stream_->ReportInfoCardViewed(surface.GetSurfaceId(), kTestInfoCardType1,
+                                kMinimumViewIntervalSeconds);
+  stream_->ReportInfoCardClicked(surface.GetSurfaceId(), kTestInfoCardType1);
+  stream_->ReportInfoCardDismissedExplicitly(surface.GetSurfaceId(),
+                                             kTestInfoCardType2);
+
+  // Switch accounts; ClearAll() runs and automatically reloads the attached
+  // surface for the new user without leaking User A's info-card states.
+  account_info_ = AccountInfo{GaiaId("user_b_gaia"), "userb@foo"};
+  response_translator_.InjectResponse(MakeTypicalRefreshModelState());
+  stream_->OnSignedIn();
+  WaitForIdleTaskQueue();
+
+  ASSERT_TRUE(network_.query_request_sent.has_value());
+  EXPECT_TRUE(network_.query_request_sent->feed_request()
+                  .feed_query()
+                  .chrome_fulfillment_info()
+                  .info_card_tracking_state()
+                  .empty());
+}
+
+TEST_F(FeedApiTest, ColdStartWrongUserClearsInfoCardAndNoticeCardStates) {
+  StreamModelUpdateRequestGenerator model_generator;
+  model_generator.privacy_notice_fulfilled = true;
+  response_translator_.InjectResponse(model_generator.MakeFirstPage());
+  TestForYouSurface surface(stream_.get());
+  WaitForIdleTaskQueue();
+
+  // Record both info-card and privacy-notice-card interactions for User A,
+  // plus a client instance ID and KV-store entry.
+  std::string notice_slice_id =
+      surface.initial_state->updated_slices(0).slice().slice_id();
+  stream_->ReportOpenAction(GURL(), surface.GetSurfaceId(), notice_slice_id,
+                            OpenActionType::kDefault);
+  stream_->ReportInfoCardViewed(surface.GetSurfaceId(), kTestInfoCardType1,
+                                kMinimumViewIntervalSeconds);
+  stream_->ReportInfoCardDismissedExplicitly(surface.GetSurfaceId(),
+                                             kTestInfoCardType1);
+  std::string user_a_instance_id = prefs::GetClientInstanceId(profile_prefs_);
+  ASSERT_FALSE(user_a_instance_id.empty());
+  CallbackReceiver<PersistentKeyValueStore::Result> put_result;
+  persistent_key_value_store_->Put("user_a_key", "secret", put_result.Bind());
+  put_result.RunUntilCalled();
+  surface.Detach();
+
+  // Simulate Chrome restarting after the primary account changed while
+  // FeedService was not instantiated (no OnSignedOut/OnSignedIn call).
+  account_info_ = AccountInfo{GaiaId("user_b_gaia"), "userb@foo"};
+  network_.query_request_sent.reset();
+  response_translator_.InjectResponse(MakeTypicalInitialModelState());
+  CreateStream();
+
+  TestForYouSurface user_b_surface(stream_.get());
+  WaitForIdleTaskQueue();
+
+  ASSERT_TRUE(network_.query_request_sent.has_value());
+  const auto& fulfillment_info = network_.query_request_sent->feed_request()
+                                     .feed_query()
+                                     .chrome_fulfillment_info();
+  EXPECT_TRUE(fulfillment_info.info_card_tracking_state().empty());
+  EXPECT_FALSE(fulfillment_info.notice_card_acknowledged());
+  EXPECT_NE(user_a_instance_id, prefs::GetClientInstanceId(profile_prefs_));
+
+  base::RunLoop run_loop;
+  CallbackReceiver<PersistentKeyValueStore::Result> kv_result(&run_loop);
+  persistent_key_value_store_->Get("user_a_key", kv_result.Bind());
+  EXPECT_FALSE(kv_result.RunAndGetResult().get_result.has_value());
+}
+
 TEST_F(FeedApiTest, InvalidateFeedCache_CauseRefreshOnNextLoad) {
   // Load the ForYou feed with initial content from the network.
   response_translator_.InjectResponse(MakeTypicalInitialModelState());
@@ -3123,7 +3185,7 @@ TEST_F(FeedCloseRefreshTest, Scroll) {
 
   // Scrolling should cause a refresh to be scheduled.
   stream_->ReportStreamScrolled(surface.GetSurfaceId(), 1);
-  EXPECT_EQ(base::Minutes(30), refresh_scheduler_.scheduled_run_time);
+  EXPECT_EQ(base::Minutes(15), refresh_scheduler_.scheduled_run_time);
 
   refresh_scheduler_.Clear();
 
@@ -3135,7 +3197,7 @@ TEST_F(FeedCloseRefreshTest, Scroll) {
   refresh_scheduler_.Clear();
   task_environment_.FastForwardBy(base::Minutes(5) + base::Seconds(1));
   stream_->ReportStreamScrolled(surface.GetSurfaceId(), 1);
-  EXPECT_EQ(base::Minutes(30), refresh_scheduler_.scheduled_run_time);
+  EXPECT_EQ(base::Minutes(15), refresh_scheduler_.scheduled_run_time);
 }
 
 TEST_F(FeedCloseRefreshTest, Open) {
@@ -3145,7 +3207,7 @@ TEST_F(FeedCloseRefreshTest, Open) {
   // Opening should cause a refresh to be scheduled.
   stream_->ReportOpenAction(GURL("http://example.com"), surface.GetSurfaceId(),
                             "", OpenActionType::kDefault);
-  EXPECT_EQ(base::Minutes(30), refresh_scheduler_.scheduled_run_time);
+  EXPECT_EQ(base::Minutes(15), refresh_scheduler_.scheduled_run_time);
 }
 
 TEST_F(FeedCloseRefreshTest, OpenInNewTab) {
@@ -3155,7 +3217,7 @@ TEST_F(FeedCloseRefreshTest, OpenInNewTab) {
   // Should cause a refresh to be scheduled.
   stream_->ReportOpenAction(GURL("http://example.com"), surface.GetSurfaceId(),
                             "", OpenActionType::kNewTab);
-  EXPECT_EQ(base::Minutes(30), refresh_scheduler_.scheduled_run_time);
+  EXPECT_EQ(base::Minutes(15), refresh_scheduler_.scheduled_run_time);
 }
 
 TEST_F(FeedCloseRefreshTest, ManualRefreshResetsCoalesceTimestamp) {
@@ -3174,7 +3236,7 @@ TEST_F(FeedCloseRefreshTest, ManualRefreshResetsCoalesceTimestamp) {
   // ReportStreamScrolled() should update the schedule.
   stream_->ManualRefresh(surface.GetSurfaceId(), base::DoNothing());
   stream_->ReportStreamScrolled(surface.GetSurfaceId(), 1);
-  EXPECT_EQ(base::Minutes(30), refresh_scheduler_.scheduled_run_time);
+  EXPECT_EQ(base::Minutes(15), refresh_scheduler_.scheduled_run_time);
 }
 
 TEST_F(FeedCloseRefreshTest, ExistingScheduleGetsReplaced) {
@@ -3199,7 +3261,7 @@ TEST_F(FeedCloseRefreshTest, ExistingScheduleGetsReplaced) {
 
   // Should cause a refresh to be scheduled.
   stream_->ReportStreamScrolled(surface.GetSurfaceId(), 1);
-  EXPECT_EQ(base::Minutes(30), refresh_scheduler_.scheduled_run_time);
+  EXPECT_EQ(base::Minutes(15), refresh_scheduler_.scheduled_run_time);
 }
 
 TEST_F(FeedCloseRefreshTest, Retry) {
@@ -3208,11 +3270,11 @@ TEST_F(FeedCloseRefreshTest, Retry) {
   // Update the schedule.
   stream_->ReportOpenAction(GURL("http://example.com"), surface.GetSurfaceId(),
                             "", OpenActionType::kDefault);
-  EXPECT_EQ(base::Minutes(30), refresh_scheduler_.scheduled_run_time);
+  EXPECT_EQ(base::Minutes(15), refresh_scheduler_.scheduled_run_time);
 
   // Simulate an allowed refresh that failed.
   surface.Detach();
-  task_environment_.FastForwardBy(base::Minutes(35));
+  task_environment_.FastForwardBy(base::Minutes(20));
   WaitForIdleTaskQueue();
   refresh_scheduler_.Clear();
   FeedNetwork::RawResponse raw_response;
@@ -3221,24 +3283,24 @@ TEST_F(FeedCloseRefreshTest, Retry) {
   stream_->ExecuteRefreshTask();
   WaitForIdleTaskQueue();
 
-  // The next one should have been scheduled for 60 minutes after the anchor
-  // time, and the clock advanced 35 minutes, so the next one should be
-  // scheduled 25 minutes from now.
+  // The next one should have been scheduled for 30 minutes after the anchor
+  // time, and the clock advanced 20 minutes, so the next one should be
+  // scheduled 10 minutes from now.
   EXPECT_TRUE(refresh_scheduler_.completed);
-  EXPECT_EQ(base::Minutes(25), refresh_scheduler_.scheduled_run_time);
+  EXPECT_EQ(base::Minutes(10), refresh_scheduler_.scheduled_run_time);
 
   // Same thing again. There should be one more scheduled retry.
-  task_environment_.FastForwardBy(base::Minutes(35));
+  task_environment_.FastForwardBy(base::Minutes(20));
   refresh_scheduler_.Clear();
   network_.InjectApiRawResponse<QueryBackgroundFeedDiscoverApi>(raw_response);
   stream_->ExecuteRefreshTask();
   WaitForIdleTaskQueue();
 
-  // The next one should have been scheduled for 90 minutes after the anchor
-  // time, and the clock advanced 70 minutes total, so the next one should be
-  // scheduled 20 minutes from now.
+  // The next one should have been scheduled for 45 minutes after the anchor
+  // time, and the clock advanced 40 minutes total, so the next one should be
+  // scheduled 5 minutes from now.
   EXPECT_TRUE(refresh_scheduler_.completed);
-  EXPECT_EQ(base::Minutes(20), refresh_scheduler_.scheduled_run_time);
+  EXPECT_EQ(base::Minutes(5), refresh_scheduler_.scheduled_run_time);
 }
 
 TEST_F(FeedCloseRefreshTest, RequestType) {
@@ -3249,7 +3311,7 @@ TEST_F(FeedCloseRefreshTest, RequestType) {
   // Opening should cause a refresh to be scheduled.
   stream_->ReportOpenAction(GURL("http://example.com"), surface.GetSurfaceId(),
                             "", OpenActionType::kDefault);
-  EXPECT_EQ(base::Minutes(30), refresh_scheduler_.scheduled_run_time);
+  EXPECT_EQ(base::Minutes(15), refresh_scheduler_.scheduled_run_time);
 
   // Close the surface and unload the model.
   surface.Detach();

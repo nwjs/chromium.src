@@ -11,12 +11,17 @@
 #include <string_view>
 #include <vector>
 
+#include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_import/addresses/autofill_profile_import_process.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
 #include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
+
+namespace base::i18n {
+class LanguageTag;
+}
 
 namespace autofill::autofill_metrics {
 
@@ -72,10 +77,10 @@ enum class AddressProfileImportRequirementMetric {
   kDeprecatedNameRequirementViolated = 29,
 
   // The form is not allowed to contain any synthesized types.
-  kNoSythesizedTypesRequirementFulfilled = 30,
-  kNoSythesizedTypesRequirementViolated = 31,
+  kNoSynthesizedTypesRequirementFulfilled = 30,
+  kNoSynthesizedTypesRequirementViolated = 31,
 
-  kMaxValue = kNoSythesizedTypesRequirementViolated,
+  kMaxValue = kNoSynthesizedTypesRequirementViolated,
 };
 
 // These values are persisted to UMA logs. Entries should not be renumbered
@@ -166,7 +171,7 @@ void LogAddressProfileImportUkm(
     size_t num_edited_fields,
     std::optional<AutofillProfile> import_candidate,
     const std::vector<const AutofillProfile*>& existing_profiles,
-    std::string_view app_locale);
+    const base::i18n::LanguageTag& app_locale);
 
 // Logs the status of an address import requirement defined by type.
 void LogAddressFormImportRequirementMetric(
@@ -175,6 +180,15 @@ void LogAddressFormImportRequirementMetric(
 // Logs the source of the country of a profile.
 void LogAddressFormImportCountrySource(
     const ProfileImportMetadata& profile_import_metadata);
+
+// Logs whether `phone_number_country` and `variations_service_country` match
+// `explicitly_observed_country`.
+// TODO(crbug.com/509874545): Remove temporary metric once
+// `kAutofillComplementCountryUsingPhoneNumber` is launched.
+void LogAddressFormImportCountryMatchesExplicitlyObserved(
+    const AddressCountryCode& explicitly_observed_country,
+    const AddressCountryCode& phone_number_country,
+    const GeoIpCountryCode& variations_service_country);
 
 // Validates the profile import requirements and emits all the results.
 // Additionally, logs country-specific field requirement metrics.
@@ -204,7 +218,7 @@ void LogNewProfileImportDecision(
     const ProfileImportMetadata& profile_import_metadata,
     const std::vector<const AutofillProfile*>& existing_profiles,
     const AutofillProfile& import_candidate,
-    std::string_view app_locale);
+    const base::i18n::LanguageTag& app_locale);
 
 // Logs the user decision for importing a new profile created as a merge of
 // `kAccountNameEmail` with either `kAccountHome` or `kAccountWork` profile.
@@ -218,7 +232,7 @@ void LogProfileUpdateImportDecision(
     AutofillClient::AddressPromptUserDecision decision,
     const std::vector<const AutofillProfile*>& existing_profiles,
     const AutofillProfile& import_candidate,
-    std::string_view app_locale);
+    const base::i18n::LanguageTag& app_locale);
 
 // Logs the user decision for saving a name email profile superset.
 void LogNameEmailSupersetImportDecision(

@@ -73,11 +73,11 @@ class AccountCapabilitiesTestMutator {
   void set_is_subject_to_parental_controls(bool value);
   void set_is_subject_to_parental_controls_via_bundle(bool value);
   void set_is_subject_to_universal_opt_out(bool value);
+  void set_is_trusted_vault_passphrase_eligible(bool value);
 #if BUILDFLAG(IS_IOS)
   void set_must_fetch_apple_age_range_in_chrome(bool value);
 #endif
-  void
-  set_must_show_equally_weighted_buttons_for_private_passes_in_chrome_autofill(
+  void set_must_show_equally_weighted_buttons_for_private_passes_in_autofill(
       bool value);
 #if BUILDFLAG(IS_IOS)
   void set_must_skip_apple_age_range_in_chrome(bool value);

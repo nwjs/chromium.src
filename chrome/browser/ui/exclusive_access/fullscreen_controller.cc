@@ -37,7 +37,12 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
+#include "media/media_buildflags.h"
 #include "services/metrics/public/cpp/metrics_utils.h"
+
+#if BUILDFLAG(ENABLE_MEDIA_REMOTING)
+#include "chrome/browser/media/cast_remoting_connector.h"
+#endif
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
 #include "third_party/blink/public/common/permissions/permission_utils.h"
@@ -215,6 +220,11 @@ void FullscreenController::EnterFullscreenModeForTab(
   CHECK(web_contents, base::NotFatalUntil::M162);
 
   if (MaybeToggleFullscreenWithinTab(web_contents, true)) {
+#if BUILDFLAG(ENABLE_MEDIA_REMOTING)
+    if (auto* connector = CastRemotingConnector::Get(web_contents)) {
+      connector->DidAcquireFullscreen(requesting_frame);
+    }
+#endif
     // During tab capture of fullscreen-within-tab views, the browser window
     // fullscreen state is unchanged, so return now.
     return;
@@ -252,7 +262,9 @@ void FullscreenController::EnterFullscreenModeForTab(
     // the element is in a different process, such as OOPIF, because the
     // renderer doesn't know if an element in other renderer process is in
     // fullscreen.
-    CHECK(tab_fullscreen_, base::NotFatalUntil::M162);
+    // TODO(crbug.com/592587252): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
+    DCHECK(tab_fullscreen_);
 #if BUILDFLAG(IS_ANDROID)
     // On Android it is allowed to change the fullscreen parameters options when
     // in fullscreen.
@@ -278,6 +290,11 @@ void FullscreenController::EnterFullscreenModeForTab(
         requesting_another_screen) {
       EnterFullscreenModeInternal(FullscreenInternalOption::kTab,
                                   requesting_frame, fullscreen_tab_params);
+#if BUILDFLAG(ENABLE_MEDIA_REMOTING)
+      if (auto* connector = CastRemotingConnector::Get(web_contents)) {
+        connector->DidAcquireFullscreen(requesting_frame);
+      }
+#endif
       return;
     }
 
@@ -286,6 +303,12 @@ void FullscreenController::EnterFullscreenModeForTab(
     tab_fullscreen_ = true;
     exclusive_access_manager()->UpdateBubble(base::NullCallback());
   }
+
+#if BUILDFLAG(ENABLE_MEDIA_REMOTING)
+  if (auto* connector = CastRemotingConnector::Get(web_contents)) {
+    connector->DidAcquireFullscreen(requesting_frame);
+  }
+#endif
 
   // This is only a change between Browser and Tab fullscreen. We generate
   // a fullscreen notification now because there is no window change.
@@ -405,6 +428,19 @@ void FullscreenController::OnTabClosing(WebContents* web_contents) {
         /* will_cause_resize */ IsFullscreenCausedByTab());
   } else {
     ExclusiveAccessControllerBase::OnTabClosing(web_contents);
+  }
+}
+
+void FullscreenController::WindowFullscreenStateChanging() {
+  ExclusiveAccessContext* const exclusive_access_context =
+      exclusive_access_manager()->context();
+  bool exiting_fullscreen = !exclusive_access_context->IsFullscreen();
+  if (exiting_fullscreen) {
+    toggled_into_fullscreen_ = false;
+    extension_url_.reset();
+    // `NotifyTabExclusiveAccessLost()` is idempotent so it can be called both
+    // here and in `WindowFullscreenStateChanged()`.
+    NotifyTabExclusiveAccessLost();
   }
 }
 

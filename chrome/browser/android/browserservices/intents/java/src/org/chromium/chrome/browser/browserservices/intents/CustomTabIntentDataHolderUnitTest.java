@@ -22,11 +22,13 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.util.Pair;
 import android.view.WindowManager;
 import android.widget.RemoteViews;
 
 import androidx.browser.auth.AuthTabColorSchemeParams;
 import androidx.browser.auth.AuthTabIntent;
+import androidx.browser.customtabs.CustomContentAction;
 import androidx.browser.customtabs.CustomTabColorSchemeParams;
 import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.browser.trusted.ScreenOrientation;
@@ -39,11 +41,14 @@ import org.junit.runner.RunWith;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.CustomTabsUiType;
+import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.IncognitoCctCallerId;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.TitleVisibility;
+import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.TwaDisclosureUi;
 import org.chromium.chrome.browser.browserservices.intents.CustomButtonParams.ButtonType;
 import org.chromium.chrome.browser.customtabs.CustomButtonParamsImpl;
 import org.chromium.chrome.browser.flags.ActivityType;
 import org.chromium.chrome.browser.flags.CustomTabProfileType;
+import org.chromium.chrome.browser.util.WindowFeatures;
 import org.chromium.components.browser_ui.widget.TintedDrawable;
 
 import java.util.List;
@@ -110,6 +115,9 @@ public class CustomTabIntentDataHolderUnitTest {
         assertFalse(restored.mInteractWithBackground);
         assertFalse(restored.mTabbedCctAllowedByEmbedder);
         assertFalse(restored.mTabbedCctEnabledByEmbedder);
+        assertNull(restored.mTabbedCctAccountId);
+        assertFalse(restored.mTabbedCctOpenTabSwitcher);
+        assertFalse(restored.mDisableAppTabRetention);
         assertNull(restored.mAuthRedirectScheme);
         assertNull(restored.mAuthRedirectHost);
         assertNull(restored.mAuthRedirectPath);
@@ -129,6 +137,31 @@ public class CustomTabIntentDataHolderUnitTest {
         assertNull(restored.mDarkAuthTabColorSchemeParams.getNavigationBarDividerColor());
         assertEquals(Color.TRANSPARENT, restored.mInitialBackgroundColor);
         assertTrue(restored.mCustomButtonParams.isEmpty());
+        assertEquals(CustomTabsIntent.SHARE_STATE_DEFAULT, restored.mShareState);
+        assertFalse(restored.mDefaultShareMenuItem);
+        assertFalse(restored.mOpenInBrowserButtonAllowed);
+        assertTrue(restored.mMenuEntries.isEmpty());
+        assertNull(restored.mUrlToLoad);
+        assertNull(restored.mTranslucentBackgroundColor);
+        assertNull(restored.mClientPackageNameIdentitySharing);
+        assertEquals(TwaDisclosureUi.DEFAULT, restored.mTwaDisclosureUi);
+        assertEquals(CustomTabsIntent.CLOSE_BUTTON_POSITION_DEFAULT, restored.mCloseButtonPosition);
+        assertFalse(restored.mShowSideSheetMaximizeButton);
+        assertEquals(
+                CustomTabsIntent.ACTIVITY_SIDE_SHEET_POSITION_END, restored.mSideSheetPosition);
+        assertTrue(restored.mCustomContentActions.isEmpty());
+        assertEquals(0, restored.mAndroidBrowserHelperVersion);
+        assertNull(restored.mRequestedWindowFeatures);
+        assertNull(restored.mIncognitoCctCallerId);
+        assertEquals(CustomTabsIntent.COLOR_SCHEME_SYSTEM, restored.mColorScheme);
+        assertNull(restored.mTimeoutMinutes);
+        assertNull(restored.mTimeoutPendingIntent);
+        assertNull(restored.mEmbedderTabId);
+        assertFalse(restored.mRestoreTab);
+        assertNull(restored.mMaxResumptionTabs);
+        assertNull(restored.mResumptionTabTtlMs);
+        assertNull(restored.mFedCmId);
+        assertNull(restored.mInternalExtras);
         assertSame(
                 restored.mLightColorSchemeParams,
                 restored.getColorSchemeParams(CustomTabsIntent.COLOR_SCHEME_LIGHT));
@@ -180,6 +213,26 @@ public class CustomTabIntentDataHolderUnitTest {
         PendingIntent swipeUpPi =
                 PendingIntent.getBroadcast(
                         context, 3, new Intent("swipe_up"), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent menuPi =
+                PendingIntent.getActivity(
+                        context, 7, new Intent("menu_1"), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent menuPi2 =
+                PendingIntent.getActivity(
+                        context, 8, new Intent("menu_2"), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent timeoutPi =
+                PendingIntent.getBroadcast(
+                        context, 9, new Intent("timeout_action"), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent internalPi =
+                PendingIntent.getBroadcast(
+                        context, 10, new Intent("test_action"), PendingIntent.FLAG_IMMUTABLE);
+        Bundle nestedBundle = new Bundle();
+        nestedBundle.putString("nested_key", "nested_val");
+        Bundle internalExtras = new Bundle();
+        internalExtras.putString("string_key", "string_val");
+        internalExtras.putBoolean("bool_key", true);
+        internalExtras.putInt("int_key", 24);
+        internalExtras.putParcelable("parcelable_key", internalPi);
+        internalExtras.putBundle("bundle_key", nestedBundle);
         CustomButtonParams shareButton =
                 CustomButtonParamsImpl.createShareButton(context, Color.BLACK);
         CustomButtonParams bottomBarButton =
@@ -247,6 +300,9 @@ public class CustomTabIntentDataHolderUnitTest {
                         .setInteractWithBackground(true)
                         .setTabbedCctAllowedByEmbedder(true)
                         .setTabbedCctEnabledByEmbedder(true)
+                        .setTabbedCctAccountId("account-123")
+                        .setTabbedCctOpenTabSwitcher(true)
+                        .setDisableAppTabRetention(true)
                         .setAuthRedirectScheme("myscheme")
                         .setAuthRedirectHost("auth.example.com")
                         .setAuthRedirectPath("/callback")
@@ -273,6 +329,40 @@ public class CustomTabIntentDataHolderUnitTest {
                                         .build())
                         .setInitialBackgroundColor(0xFF123456)
                         .setCustomButtonParams(List.of(shareButton, bottomBarButton))
+                        .setShareState(CustomTabsIntent.SHARE_STATE_ON)
+                        .setDefaultShareMenuItem(true)
+                        .setOpenInBrowserButtonAllowed(true)
+                        .setMenuEntries(
+                                List.of(
+                                        Pair.create("Menu 1", menuPi),
+                                        Pair.create("Menu 2", menuPi2)))
+                        .setUrlToLoad("https://example.com/load")
+                        .setTranslucentBackgroundColor(0x99112233)
+                        .setClientPackageNameIdentitySharing("com.example.identity")
+                        .setTwaDisclosureUi(TwaDisclosureUi.V2_NOTIFICATION_OR_SNACKBAR)
+                        .setCloseButtonPosition(CustomTabsIntent.CLOSE_BUTTON_POSITION_END)
+                        .setShowSideSheetMaximizeButton(true)
+                        .setSideSheetPosition(CustomTabsIntent.ACTIVITY_SIDE_SHEET_POSITION_START)
+                        .setCustomContentActions(
+                                List.of(
+                                        new CustomContentAction.Builder(
+                                                        11,
+                                                        "Pin Image",
+                                                        menuPi,
+                                                        CustomTabsIntent.CONTENT_TARGET_TYPE_IMAGE)
+                                                .build()))
+                        .setAndroidBrowserHelperVersion(42)
+                        .setRequestedWindowFeatures(new WindowFeatures(10, 20, 300, 400))
+                        .setIncognitoCctCallerId(IncognitoCctCallerId.DOWNLOAD_HOME)
+                        .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
+                        .setTimeoutMinutes(15)
+                        .setTimeoutPendingIntent(timeoutPi)
+                        .setEmbedderTabId("embedder-tab-42")
+                        .setRestoreTab(true)
+                        .setMaxResumptionTabs(30)
+                        .setResumptionTabTtlMs(3_000_000_000L)
+                        .setFedCmId(77)
+                        .setInternalExtras(internalExtras)
                         .build();
 
         CustomTabIntentDataHolder restored = roundTripThroughParcel(original);
@@ -337,6 +427,9 @@ public class CustomTabIntentDataHolderUnitTest {
         assertTrue(restored.mInteractWithBackground);
         assertTrue(restored.mTabbedCctAllowedByEmbedder);
         assertTrue(restored.mTabbedCctEnabledByEmbedder);
+        assertEquals("account-123", restored.mTabbedCctAccountId);
+        assertTrue(restored.mTabbedCctOpenTabSwitcher);
+        assertTrue(restored.mDisableAppTabRetention);
         assertEquals("myscheme", restored.mAuthRedirectScheme);
         assertEquals("auth.example.com", restored.mAuthRedirectHost);
         assertEquals("/callback", restored.mAuthRedirectPath);
@@ -391,6 +484,91 @@ public class CustomTabIntentDataHolderUnitTest {
         assertEquals(ButtonType.OTHER, restoredBottom.getType());
         assertFalse(restoredBottom.getIcon(context) instanceof TintedDrawable);
         assertEquals(swipeUpPi, restoredBottom.getPendingIntent());
+        assertEquals(CustomTabsIntent.SHARE_STATE_ON, restored.mShareState);
+        assertTrue(restored.mDefaultShareMenuItem);
+        assertTrue(restored.mOpenInBrowserButtonAllowed);
+        assertEquals(2, restored.mMenuEntries.size());
+        assertEquals("Menu 1", restored.mMenuEntries.get(0).first);
+        assertEquals(menuPi, restored.mMenuEntries.get(0).second);
+        assertEquals("Menu 2", restored.mMenuEntries.get(1).first);
+        assertEquals(menuPi2, restored.mMenuEntries.get(1).second);
+        assertEquals("https://example.com/load", restored.mUrlToLoad);
+        assertEquals(Integer.valueOf(0x99112233), restored.mTranslucentBackgroundColor);
+        assertEquals("com.example.identity", restored.mClientPackageNameIdentitySharing);
+        assertEquals(TwaDisclosureUi.V2_NOTIFICATION_OR_SNACKBAR, restored.mTwaDisclosureUi);
+        assertEquals(CustomTabsIntent.CLOSE_BUTTON_POSITION_END, restored.mCloseButtonPosition);
+        assertTrue(restored.mShowSideSheetMaximizeButton);
+        assertEquals(
+                CustomTabsIntent.ACTIVITY_SIDE_SHEET_POSITION_START, restored.mSideSheetPosition);
+        assertEquals(1, restored.mCustomContentActions.size());
+        assertEquals(11, restored.mCustomContentActions.get(0).getId());
+        assertEquals("Pin Image", restored.mCustomContentActions.get(0).getLabel());
+        assertEquals(menuPi, restored.mCustomContentActions.get(0).getPendingIntent());
+        assertEquals(
+                CustomTabsIntent.CONTENT_TARGET_TYPE_IMAGE,
+                restored.mCustomContentActions.get(0).getTargetType());
+        assertEquals(42, restored.mAndroidBrowserHelperVersion);
+        assertEquals(new WindowFeatures(10, 20, 300, 400), restored.mRequestedWindowFeatures);
+        assertEquals(
+                Integer.valueOf(IncognitoCctCallerId.DOWNLOAD_HOME),
+                restored.mIncognitoCctCallerId);
+        assertEquals(CustomTabsIntent.COLOR_SCHEME_DARK, restored.mColorScheme);
+        assertEquals(Integer.valueOf(15), restored.mTimeoutMinutes);
+        assertEquals(timeoutPi, restored.mTimeoutPendingIntent);
+        assertEquals("embedder-tab-42", restored.mEmbedderTabId);
+        assertTrue(restored.mRestoreTab);
+        assertEquals(Integer.valueOf(30), restored.mMaxResumptionTabs);
+        assertEquals(Long.valueOf(3_000_000_000L), restored.mResumptionTabTtlMs);
+        assertEquals(Integer.valueOf(77), restored.mFedCmId);
+        assertNotNull(restored.mInternalExtras);
+        assertEquals("string_val", restored.mInternalExtras.getString("string_key"));
+        assertTrue(restored.mInternalExtras.getBoolean("bool_key"));
+        assertEquals(24, restored.mInternalExtras.getInt("int_key"));
+        assertEquals(internalPi, restored.mInternalExtras.getParcelable("parcelable_key"));
+        Bundle restoredNested = restored.mInternalExtras.getBundle("bundle_key");
+        assertNotNull(restoredNested);
+        assertEquals("nested_val", restoredNested.getString("nested_key"));
+    }
+
+    @Test
+    public void testParcelRoundTrip_explicitNullOptionalFields() {
+        CustomTabIntentDataHolder original =
+                new CustomTabIntentDataHolder.Builder()
+                        .setColorScheme(CustomTabsIntent.COLOR_SCHEME_LIGHT)
+                        .setTimeoutMinutes(null)
+                        .setTimeoutPendingIntent(null)
+                        .setEmbedderTabId(null)
+                        .setRestoreTab(false)
+                        .setMaxResumptionTabs(null)
+                        .setResumptionTabTtlMs(null)
+                        .setFedCmId(null)
+                        .setInternalExtras(null)
+                        .build();
+        CustomTabIntentDataHolder restored = roundTripThroughParcel(original);
+
+        assertEquals(CustomTabsIntent.COLOR_SCHEME_LIGHT, restored.mColorScheme);
+        assertNull(restored.mTimeoutMinutes);
+        assertNull(restored.mTimeoutPendingIntent);
+        assertNull(restored.mEmbedderTabId);
+        assertFalse(restored.mRestoreTab);
+        assertNull(restored.mMaxResumptionTabs);
+        assertNull(restored.mResumptionTabTtlMs);
+        assertNull(restored.mFedCmId);
+        assertNull(restored.mInternalExtras);
+    }
+
+    @Test
+    public void testParcelRoundTrip_clearResumptionExtrasSurvives() {
+        CustomTabIntentDataHolder holder =
+                new CustomTabIntentDataHolder.Builder()
+                        .setEmbedderTabId("session-1")
+                        .setRestoreTab(true)
+                        .build();
+        holder.clearResumptionExtras();
+
+        CustomTabIntentDataHolder restored = roundTripThroughParcel(holder);
+        assertNull(restored.mEmbedderTabId);
+        assertFalse(restored.mRestoreTab);
     }
 
     @Test

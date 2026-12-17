@@ -12,6 +12,7 @@ DEFINE_USER_DATA(DownloadToolbarUIController);
 #include <string>
 
 #include "base/functional/bind.h"
+#include "base/i18n/rtl.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
@@ -21,6 +22,7 @@ DEFINE_USER_DATA(DownloadToolbarUIController);
 #include "build/build_config.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/download/bubble/download_bubble_ui_controller.h"
+#include "chrome/browser/download/bubble/download_bubble_utils.h"
 #include "chrome/browser/download/bubble/download_display_controller.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/profiles/profile.h"
@@ -29,9 +31,11 @@ DEFINE_USER_DATA(DownloadToolbarUIController);
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+#include "chrome/browser/ui/bubble_anchor_util.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
+#include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/download/bubble/download_bubble_contents_view.h"
 #include "chrome/browser/ui/views/download/bubble/download_bubble_started_animation_views.h"
@@ -96,6 +100,20 @@ gfx::Insets GetSecurityViewMargin() {
   return gfx::Insets::VH(ChromeLayoutProvider::Get()->GetDistanceMetric(
                              views::DISTANCE_RELATED_CONTROL_VERTICAL),
                          0);
+}
+
+// Returns the rect to anchor the bubble to when the download button is not
+// drawn, e.g. in --app windows, which have no toolbar: the top trailing corner
+// of the contents area.
+gfx::Rect GetNoToolbarAnchorRect(BrowserView* browser_view) {
+  const gfx::Rect contents_bounds =
+      browser_view->contents_container()->GetBoundsInScreen();
+  // The TOP_RIGHT arrow is mirrored to TOP_LEFT in RTL.
+  const int x =
+      base::i18n::IsRTL()
+          ? contents_bounds.x() + bubble_anchor_util::kNoToolbarLeftOffset
+          : contents_bounds.right() - bubble_anchor_util::kNoToolbarLeftOffset;
+  return gfx::Rect(x, contents_bounds.y(), 0, 0);
 }
 
 }  // namespace
@@ -238,6 +256,11 @@ void DownloadToolbarUIController::AnnounceAccessibleAlertNow(
 }
 
 bool DownloadToolbarUIController::IsFullscreenWithParentViewHidden() const {
+  // The controller can outlive the window during teardown.
+  if (!browser_view_) {
+    return false;
+  }
+
 #if BUILDFLAG(IS_MAC)
   if (fullscreen_utils::IsInContentFullscreen(browser_view_->browser())) {
     return true;
@@ -247,8 +270,7 @@ bool DownloadToolbarUIController::IsFullscreenWithParentViewHidden() const {
   // If immersive fullscreen, check if top chrome is visible.
   auto* const controller =
       ImmersiveModeController::From(browser_view_->browser());
-  if (browser_view_ && browser_view_->GetLocationBarView() &&
-      controller->IsEnabled()) {
+  if (browser_view_->GetLocationBarView() && controller->IsEnabled()) {
     return !controller->IsRevealed();
   }
 
@@ -262,9 +284,6 @@ bool DownloadToolbarUIController::ShouldShowExclusiveAccessBubble() const {
   if (!IsFullscreenWithParentViewHidden()) {
     return false;
   }
-  if (!browser_view_) {
-    return false;
-  }
 #if BUILDFLAG(IS_MAC)
   // In content fullscreen, we do not show the download bubble and the toolbar
   // is not visible. Therefore, we must show the ExclusiveAccessBubble notice.
@@ -274,7 +293,9 @@ bool DownloadToolbarUIController::ShouldShowExclusiveAccessBubble() const {
 #endif
   return !ImmersiveModeController::From(browser_view_->browser())
               ->IsEnabled() &&
-         browser_view_->GetExclusiveAccessContext()->CanUserExitFullscreen();
+         ExclusiveAccessManager::From(browser_view_->browser())
+             ->context()
+             ->CanUserExitFullscreen();
 }
 
 void DownloadToolbarUIController::OpenSecuritySubpage(
@@ -644,10 +665,21 @@ void DownloadToolbarUIController::OnBubbleAnchorAssembled(
           ImmersiveModeController::ANIMATE_REVEAL_YES);
     }
   }
+  // The download button is not drawn when the window has no toolbar (e.g.
+  // --app windows). Anchoring to it would place the bubble at the window's
+  // origin, extending past the window's leading edge, so anchor to the top
+  // trailing corner of the contents area instead.
+  views::View* const anchor_view = anchor.value().GetIfView();
+  const bool use_no_toolbar_anchor = anchor_view && !anchor_view->IsDrawn();
   auto bubble_delegate = std::make_unique<views::BubbleDialogDelegate>(
-      anchor.value(), views::BubbleBorder::TOP_RIGHT,
-      views::BubbleBorder::DIALOG_SHADOW,
+      use_no_toolbar_anchor ? views::BubbleAnchor() : anchor.value(),
+      views::BubbleBorder::TOP_RIGHT, views::BubbleBorder::DIALOG_SHADOW,
       /*autosize=*/true);
+  if (use_no_toolbar_anchor) {
+    bubble_delegate->set_parent_window(
+        browser_view_->GetWidget()->GetNativeView());
+    bubble_delegate->SetAnchorRect(GetNoToolbarAnchorRect(browser_view_));
+  }
   bubble_delegate->SetOwnedByWidget(
       views::WidgetDelegate::OwnedByWidgetPassKey());
   bubble_delegate->SetTitle(
@@ -867,8 +899,7 @@ void DownloadToolbarUIController::UpdateIconDormant() {
   // TODO(crbug.com/323962334): This should also check whether the bubble is
   // open once the bubble is added.
   BrowserWindowInterface* last_active =
-      ProfileBrowserCollection::GetForProfile(browser_view_->GetProfile())
-          ->GetLastActiveBrowser();
+      GetLastActiveBrowserForDownloadBubble(browser_view_->GetProfile());
   bool should_update_button_progress =
       last_active && browser_view_->browser() == last_active;
   if (is_dormant_ == !should_update_button_progress) {

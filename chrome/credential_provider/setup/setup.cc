@@ -102,9 +102,6 @@ int APIENTRY wWinMain(HINSTANCE hInstance,
   if (GetGlobalFlagOrDefault(kRegEnableVerboseLogging, 1))
     logging::SetMinLogLevel(logging::LOGGING_VERBOSE);
 
-  // Set GCPW as the default credential provider for the end user.
-  MakeGcpwDefaultCP();
-
   if (cmdline->HasSwitch(switches::kLoggingLevel)) {
     std::string log_level =
         cmdline->GetSwitchValueASCII(switches::kLoggingLevel);
@@ -117,6 +114,16 @@ int APIENTRY wWinMain(HINSTANCE hInstance,
     }
   }
 
+  // Check this after setting up logging, so that the error is logged, but
+  // before changing anything on the machine. SYSTEM passes this check too.
+  if (!::IsUserAnAdmin()) {
+    LOGFN(ERROR) << "Setup must be run with administrative privilege.";
+    return -1;
+  }
+
+  // Set GCPW as the default credential provider for the end user.
+  MakeGcpwDefaultCP();
+
   // Make sure the process exits cleanly on unexpected errors.
   base::EnableTerminationOnHeapCorruption();
   base::EnableTerminationOnOutOfMemory();
@@ -124,12 +131,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance,
   base::win::RegisterInvalidParamHandler();
   base::win::SetupCRT(*base::CommandLine::ForCurrentProcess());
 
-  if (!::IsUserAnAdmin()) {
-    LOGFN(ERROR) << "Setup must be run with administrative privilege.";
-    return -1;
-  }
-
-  credential_provider::ConfigureGcpInstallerCrashReporting(*cmdline);
+  const HRESULT crash_reporting_hr =
+      credential_provider::ConfigureGcpInstallerCrashReporting(*cmdline);
 
   // If the program is being run to either enable or disable stats, do that
   // and exit.
@@ -209,6 +212,14 @@ int APIENTRY wWinMain(HINSTANCE hInstance,
         LOGFN(ERROR) << "DeleteFileAfterReboot hr=" << putHR(last_error_hr);
       }
     }
+  } else if (FAILED(crash_reporting_hr)) {
+    // Only installs are stopped: an uninstall or a stats change goes ahead
+    // without crash reporting.
+    LOGFN(ERROR) << "Not installing: the crash directory could not be created "
+                 << "or secured. Only directories owned by SYSTEM or "
+                 << "Administrators are accepted. hr="
+                 << putHR(crash_reporting_hr);
+    hr = crash_reporting_hr;
   } else {
     hr = credential_provider::DoInstall(gcp_setup_exe_path,
                                         TEXT(CHROME_VERSION_STRING), nullptr);
@@ -229,5 +240,6 @@ int APIENTRY wWinMain(HINSTANCE hInstance,
                 << ". " << time_string;
   }
 
-  return 0;
+  // Report a failed install to the caller, such as Google Update.
+  return (!is_uninstall && FAILED(hr)) ? -1 : 0;
 }

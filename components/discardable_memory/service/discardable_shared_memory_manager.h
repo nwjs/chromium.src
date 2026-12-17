@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "base/byte_size.h"
 #include "base/format_macros.h"
 #include "base/functional/callback.h"
 #include "base/memory/discardable_memory_allocator.h"
@@ -73,7 +74,7 @@ class DISCARDABLE_MEMORY_EXPORT DiscardableSharedMemoryManager
 
   // Overridden from base::DiscardableMemoryAllocator:
   std::unique_ptr<base::DiscardableMemory> AllocateLockedDiscardableMemory(
-      size_t size) override;
+      base::ByteSize size) override;
 
   // Overridden from base::trace_event::MemoryDumpProvider:
   bool OnMemoryDump(const base::trace_event::MemoryDumpArgs& args,
@@ -98,13 +99,13 @@ class DISCARDABLE_MEMORY_EXPORT DiscardableSharedMemoryManager
 
   // The maximum number of bytes of memory that may be allocated. This will
   // cause memory usage to be reduced if currently above |bytes|.
-  void SetMaxBytes(size_t bytes);
+  void SetMaxBytesForTesting(base::ByteSize bytes);
 
   // Reduce memory usage if above current effective maximum bytes.
   void EnforceMemoryPolicy();
 
   // Returns bytes of allocated discardable memory.
-  size_t GetBytesAllocated() const override;
+  base::ByteSize GetAllocatedSize() const override;
 
   void ReleaseFreeMemory() override {
     // Do nothing since we already subscribe to memory pressure notifications.
@@ -153,13 +154,13 @@ class DISCARDABLE_MEMORY_EXPORT DiscardableSharedMemoryManager
       base::UnsafeSharedMemoryRegion* shared_memory_region);
   void DeletedDiscardableSharedMemory(int32_t id, int client_id);
   void ReduceMemoryUsageUntilWithinMaxBytes() EXCLUSIVE_LOCKS_REQUIRED(lock_);
-  void ReduceMemoryUsageUntilWithinBytes(size_t bytes)
+  void ReduceMemoryUsageUntilWithinBytes(base::ByteSize bytes)
       EXCLUSIVE_LOCKS_REQUIRED(lock_);
   void ReleaseMemory(base::DiscardableSharedMemory* memory)
       EXCLUSIVE_LOCKS_REQUIRED(lock_);
-  void BytesAllocatedChanged(size_t new_bytes_allocated) const;
+  void BytesAllocatedChanged(base::ByteSize new_bytes_allocated) const;
 
-  size_t GetEffectiveMaxBytes() const EXCLUSIVE_LOCKS_REQUIRED(lock_);
+  base::ByteSize GetEffectiveMaxBytes() const EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   virtual void ScheduleEnforceMemoryPolicy() EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
@@ -180,10 +181,10 @@ class DISCARDABLE_MEMORY_EXPORT DiscardableSharedMemoryManager
   // a heap. The LRU memory segment always first.
   using MemorySegmentVector = std::vector<scoped_refptr<MemorySegment>>;
   MemorySegmentVector segments_ GUARDED_BY(lock_);
-  size_t default_max_bytes_ GUARDED_BY(lock_);
-  size_t max_bytes_ GUARDED_BY(lock_);
-  size_t effective_max_bytes_ GUARDED_BY(lock_);
-  size_t bytes_allocated_ GUARDED_BY(lock_);
+  base::ByteSize default_max_bytes_ GUARDED_BY(lock_);
+  base::ByteSize max_bytes_ GUARDED_BY(lock_);
+  base::ByteSize effective_max_bytes_ GUARDED_BY(lock_);
+  base::ByteSize bytes_allocated_ GUARDED_BY(lock_);
   scoped_refptr<base::SingleThreadTaskRunner> enforce_memory_policy_task_runner_
       GUARDED_BY(lock_);
   base::RepeatingClosure enforce_memory_policy_callback_ GUARDED_BY(lock_);

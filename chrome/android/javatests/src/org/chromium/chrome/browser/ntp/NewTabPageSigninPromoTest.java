@@ -5,7 +5,6 @@
 package org.chromium.chrome.browser.ntp;
 
 import static androidx.test.espresso.Espresso.onView;
-import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
 import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
@@ -22,8 +21,8 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 
 import static org.chromium.base.test.transit.ViewFinder.waitForNoView;
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
 import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNativeNtpUrl;
-import static org.chromium.ui.test.util.ViewUtils.waitForVisibleView;
 
 import android.text.format.DateUtils;
 import android.widget.TextView;
@@ -51,7 +50,6 @@ import org.chromium.base.test.params.ParameterSet;
 import org.chromium.base.test.params.ParameterizedRunner;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Restriction;
@@ -211,8 +209,6 @@ public class NewTabPageSigninPromoTest {
     @Test
     @MediumTest
     @Feature({"FeedNewTabPage"})
-    // TODO(crbug.com/483105856): Test is flaky on desktop bots.
-    @DisableIf.Device(DeviceFormFactor.DESKTOP)
     public void testSigninPromoLoadingState() {
         openNewTabPage();
         // An account with an unknown hosted domain emulates a long sign-in. This way the loading
@@ -227,22 +223,18 @@ public class NewTabPageSigninPromoTest {
         assertNull(mSigninTestRule.getPrimaryAccount());
 
         onView(withId(R.id.signin_promo_primary_button)).perform(scrollTo());
-        waitForVisibleView(withId(R.id.signin_promo_primary_button));
 
         // Before click: primary button, secondary CTA, and dismiss button are enabled.
-        onView(withId(R.id.signin_promo_primary_button))
-                .check(
-                        matches(
-                                allOf(
-                                        isDisplayed(),
-                                        isEnabled(),
-                                        withText(R.string.sync_promo_continue))));
+        var primaryButton =
+                waitForView(
+                        withId(R.id.signin_promo_primary_button),
+                        withText(R.string.sync_promo_continue));
         onView(withId(R.id.account_picker_selected_account))
                 .check(matches(allOf(isDisplayed(), isEnabled())));
         onView(withId(R.id.signin_promo_dismiss_button))
                 .check(matches(allOf(isDisplayed(), isEnabled())));
 
-        onView(withId(R.id.signin_promo_primary_button)).perform(click());
+        primaryButton.click();
         onView(withId(R.id.signin_promo_primary_button))
                 .check(
                         matches(
@@ -264,8 +256,6 @@ public class NewTabPageSigninPromoTest {
     @Test
     @MediumTest
     @Feature({"FeedNewTabPage"})
-    // TODO(crbug.com/483438567): Test is flaky on desktop bots.
-    @DisableIf.Device(DeviceFormFactor.DESKTOP)
     public void testSeamlessSigninFlow_WithFinalSnackbarUndoSignin() {
         mSigninTestRule.addAccount(TestAccounts.AADC_ADULT_ACCOUNT);
         openNewTabPage();
@@ -275,8 +265,7 @@ public class NewTabPageSigninPromoTest {
         // Click the sign-in button.
         // For landscape mode tests, scroll to ensure button is visible.
         onView(withId(R.id.signin_promo_primary_button)).perform(scrollTo());
-        waitForVisibleView(withId(R.id.signin_promo_primary_button));
-        onView(withId(R.id.signin_promo_primary_button)).perform(click());
+        waitForView(withId(R.id.signin_promo_primary_button)).click();
         // Handle Automotive Device Lock (for Automotive Tests).
         SigninTestUtil.completeDeviceLockIfOnAutomotive(mDeviceLockActivityLauncher);
         // Wait for promo to disappear.

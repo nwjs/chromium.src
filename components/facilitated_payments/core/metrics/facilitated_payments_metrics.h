@@ -83,7 +83,7 @@ enum class A2AFlowExitedReason {
   kFopSelectorClosedByUser = 4,
   // Another type of FOP selected.
   kOtherFopSelected = 5,
-  // The A2A payment flag is not enabled.
+  // Obsolete: flag launched and cleaned up in M159.
   kFlagNotEnabled = 6,
   kMaxValue = kFlagNotEnabled
 };
@@ -324,6 +324,67 @@ using QrCodeHeuristicSignals =
                   QrCodeHeuristicSignal::kFacilitatedPaymentLink,
                   QrCodeHeuristicSignal::kMaxValue>;
 
+// The scheme of a decoded QR code, which selects the variant of
+// `FacilitatedPayments.QrCode.{QrCodeScheme}.ValidationResult` and is recorded
+// in the `FacilitatedPayments.QrCodeDetected` UKM. Mirrors the Rust
+// `PaymentQrCodeScheme`, whose generated C++ name is taken.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+//
+// LINT.IfChange(QrCodeScheme)
+enum class QrCodeScheme {
+  // The QR code is not of a supported payment scheme.
+  kUnknown = 0,
+  kPix = 1,
+  kDuitNow = 2,
+  kPromptPay = 3,
+  kQris = 4,
+  kShopeePay = 5,
+  kMoMo = 6,
+  kMaxValue = kMoMo,
+};
+// LINT.ThenChange(/tools/metrics/histograms/metadata/facilitated_payments/enums.xml:FacilitatedPayments.QrCode.Scheme)
+
+// The validation result of a decoded QR code. Mirrors the Rust
+// `PaymentQrCodeValidationResult`, whose generated C++ name is taken.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+//
+// LINT.IfChange(QrCodeValidationResult)
+enum class QrCodeValidationResult {
+  // A valid code of a scheme other than Pix.
+  kValid = 0,
+  // A valid static Pix code.
+  kValidPixStatic = 1,
+  // A valid dynamic Pix code.
+  kValidPixDynamic = 2,
+  // Not an EMV Merchant-Presented QR code.
+  kNotPaymentCode = 3,
+  // A valid EMV Merchant-Presented QR code of no supported scheme.
+  kUnsupportedScheme = 4,
+  // A data object or template did not parse, or the CRC data object is missing
+  // or not the final data object.
+  kFailedTlvParsing = 5,
+  // The CRC does not match the rest of the code.
+  kFailedCrcCheck = 6,
+  // The additional data field template data object is present but empty.
+  kEmptyAdditionalDataFieldTemplate = 7,
+  kMaxValue = kEmptyAdditionalDataFieldTemplate,
+};
+// LINT.ThenChange(/tools/metrics/histograms/metadata/facilitated_payments/enums.xml:FacilitatedPayments.QrCode.ValidationResult)
+
+// The kind of page element that a QR code was decoded from.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+//
+// LINT.IfChange(QrCodeSourceElementType)
+enum class QrCodeSourceElementType {
+  kImg = 0,
+  kCanvas = 1,
+  kMaxValue = kCanvas,
+};
+// LINT.ThenChange(/tools/metrics/histograms/metadata/facilitated_payments/enums.xml:FacilitatedPayments.QrCode.SourceElementType)
+
 // Converts `PaymentLinkValidator::Scheme` to a string for logging.
 std::string SchemeToString(PaymentLinkValidator::Scheme scheme);
 
@@ -352,6 +413,19 @@ void LogQrCodeHeuristicSignals(QrCodeHeuristicSignals signals,
 // Logs the 1-based index of the decoding pass that first decoded a QR code on
 // a page.
 void LogQrCodeSuccessfulAttemptIndex(int attempt_index);
+
+// Logs the validation `result` of a decoded QR code under its `scheme`.
+void LogQrCodeValidationResult(QrCodeScheme scheme,
+                               QrCodeValidationResult result);
+
+// Logs the `FacilitatedPayments.QrCodeDetected` UKM for a decoded QR code of
+// `scheme` with the validation `result`, on the page of `ukm_source_id`.
+void LogQrCodeDetectedUkm(ukm::SourceId ukm_source_id,
+                          QrCodeScheme scheme,
+                          QrCodeValidationResult result);
+
+// Logs the kind of page element that a decoded QR code came from.
+void LogQrCodeSourceElementType(QrCodeSourceElementType type);
 
 // Log when a given payment link in a certain page for an eWallet push payment
 // flow is detected.

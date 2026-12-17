@@ -120,9 +120,9 @@ class ChromeTranslateClient
                        translate::TranslateErrors error_type,
                        bool triggered_from_menu) override;
   bool IsTranslatableURL(const GURL& url) override;
-  void TriggerPdfTranslation() override;
+  void OnPdfTranslationRequested() override;
   void RevertPdfTranslation() override;
-  void OnSidePanelClosed();
+  void OnReadingModeClosed();
   bool IsReadingModeOpen() const override;
 
 #if !BUILDFLAG(IS_ANDROID)

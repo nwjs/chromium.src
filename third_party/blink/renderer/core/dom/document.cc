@@ -36,10 +36,13 @@
 #include <utility>
 
 #include "base/auto_reset.h"
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/dcheck_is_on.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/i18n/time_formatting.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/single_thread_task_runner.h"
@@ -65,7 +68,6 @@
 #include "services/network/public/mojom/trust_tokens.mojom-blink.h"
 #include "services/network/public/mojom/web_sandbox_flags.mojom-blink.h"
 #include "third_party/blink/public/common/features.h"
-#include "third_party/blink/public/common/permissions_policy/document_policy_features.h"
 #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
 #include "third_party/blink/public/mojom/css/preferred_color_scheme.mojom-blink.h"
 #include "third_party/blink/public/mojom/css/preferred_contrast.mojom-blink.h"
@@ -145,6 +147,7 @@
 #include "third_party/blink/renderer/core/dom/attr.h"
 #include "third_party/blink/renderer/core/dom/beforeunload_event_listener.h"
 #include "third_party/blink/renderer/core/dom/cdata_section.h"
+#include "third_party/blink/renderer/core/dom/child_frame_disconnector.h"
 #include "third_party/blink/renderer/core/dom/column_pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/comment.h"
 #include "third_party/blink/renderer/core/dom/document_data.h"
@@ -187,6 +190,7 @@
 #include "third_party/blink/renderer/core/dom/slot_assignment.h"
 #include "third_party/blink/renderer/core/dom/slot_assignment_engine.h"
 #include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
+#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_in_progress_scope.h"
 #include "third_party/blink/renderer/core/dom/static_node_list.h"
 #include "third_party/blink/renderer/core/dom/text_diff_range.h"
 #include "third_party/blink/renderer/core/dom/transform_source.h"
@@ -251,6 +255,7 @@
 #include "third_party/blink/renderer/core/html/forms/autofill_event.h"
 #include "third_party/blink/renderer/core/html/forms/email_input_type.h"
 #include "third_party/blink/renderer/core/html/forms/form_controller.h"
+#include "third_party/blink/renderer/core/html/forms/html_form_control_element_with_state.h"
 #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_input_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
@@ -360,6 +365,7 @@
 #include "third_party/blink/renderer/core/scroll/scrollbar_theme.h"
 #include "third_party/blink/renderer/core/scroll/snap_event.h"
 #include "third_party/blink/renderer/core/speculation_rules/document_speculation_rules.h"
+#include "third_party/blink/renderer/core/svg/graphics/svg_image.h"
 #include "third_party/blink/renderer/core/svg/svg_document_extensions.h"
 #include "third_party/blink/renderer/core/svg/svg_foreign_object_element.h"
 #include "third_party/blink/renderer/core/svg/svg_script_element.h"
@@ -421,7 +427,6 @@
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/renderer/platform/wtf/hash_functions.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_names.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_visitor.h"
 #include "third_party/blink/renderer/platform/wtf/text/code_point_iterator.h"
@@ -429,6 +434,7 @@
 #include "third_party/blink/renderer/platform/wtf/text/string_buffer.h"
 #include "third_party/blink/renderer/platform/wtf/text/text_encoding_registry.h"
 #include "third_party/blink/renderer/platform/wtf/text/utf16.h"
+#include "third_party/blink/renderer/platform/wtf/wtf.h"
 #include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 
 namespace blink {
@@ -448,10 +454,11 @@ class IntrinsicSizeResizeObserverDelegate : public ResizeObserver::Delegate {
 using WeakDocumentSet = blink::HeapHashSet<blink::WeakMember<blink::Document>>;
 
 WeakDocumentSet& LiveDocumentSet() {
+  DCHECK(IsMainThread());
   using WeakDocumentSetHolder = blink::DisallowNewWrapper<WeakDocumentSet>;
-  DEFINE_STATIC_LOCAL(blink::Persistent<WeakDocumentSetHolder>, holder,
-                      (blink::MakeGarbageCollected<WeakDocumentSetHolder>()));
-  return holder->Value();
+  static base::NoDestructor<Persistent<WeakDocumentSetHolder>> holder(
+      MakeGarbageCollected<WeakDocumentSetHolder>());
+  return (*holder)->Value();
 }
 #endif
 
@@ -528,15 +535,15 @@ bool HasSelectInNameAttribute(Element& element) {
 }
 
 bool IsRoleCombobox(Element& element) {
-  DEFINE_STATIC_LOCAL(const AtomicString, combobox,
-                      (AtomicString::FromLiteral<"combobox">()));
-  return element.getAttribute(html_names::kRoleAttr) == combobox;
+  static const base::NoDestructor<AtomicString> combobox(
+      AtomicString::FromLiteral<"combobox">());
+  return element.getAttribute(html_names::kRoleAttr) == *combobox;
 }
 
 bool IsAriaHasPopupListbox(Element& element) {
-  DEFINE_STATIC_LOCAL(const AtomicString, listbox,
-                      (AtomicString::FromLiteral<"listbox">()));
-  return element.getAttribute(html_names::kAriaHaspopupAttr) == listbox;
+  static const base::NoDestructor<AtomicString> listbox(
+      AtomicString::FromLiteral<"listbox">());
+  return element.getAttribute(html_names::kAriaHaspopupAttr) == *listbox;
 }
 
 // This function is a heuristic to detect synthetic selects.
@@ -1295,21 +1302,6 @@ Location* Document::location() const {
     return nullptr;
 
   return domWindow()->location();
-}
-
-bool Document::DocumentPolicyFeatureObserved(
-    mojom::blink::DocumentPolicyFeature feature) {
-  wtf_size_t feature_index = static_cast<wtf_size_t>(feature);
-  if (parsed_document_policies_.size() == 0) {
-    parsed_document_policies_.resize(
-        static_cast<wtf_size_t>(
-            mojom::blink::DocumentPolicyFeature::kMaxValue) +
-        1);
-  } else if (parsed_document_policies_[feature_index]) {
-    return true;
-  }
-  parsed_document_policies_[feature_index] = true;
-  return false;
 }
 
 void Document::ChildrenChanged(const ChildrenChange& change) {
@@ -2133,13 +2125,24 @@ CaretPosition* Document::caretPositionFromPoint(
     return nullptr;
   }
 
-  Node* anchor_node = position_with_affinity.AnchorNode();
+  Position position = position_with_affinity.GetPosition();
+  Node* anchor_node = position.AnchorNode();
   if (TextControlElement* text_control = EnclosingTextControl(anchor_node)) {
+    HTMLElement* inner_editor = text_control->InnerEditorElement();
+    // Convert to parent-anchored form before checking containment so positions
+    // anchored before/after the inner editor (whose container is the UA
+    // ShadowRoot) or inside other UA shadow subtrees (e.g., autofill
+    // suggestions) are not retained.
+    Position parent_anchored = position.ParentAnchoredEquivalent();
+    Node* container_node = parent_anchored.AnchorNode();
+    if (!inner_editor || !container_node ||
+        !inner_editor->contains(container_node)) {
+      position = inner_editor ? Position::FirstPositionInNode(*inner_editor)
+                              : Position::InParentBeforeNode(*text_control);
+    } else {
+      position = parent_anchored;
+    }
     anchor_node = text_control;
-    CHECK(anchor_node == text_control ||
-          text_control->InnerEditorElement()->contains(anchor_node))
-        << "We should not expose positions in content (e.g., autofill "
-           "suggestions) not in the editor";
   }
   bool adjust_position = false;
   while (anchor_node->IsInShadowTree() &&
@@ -2150,7 +2153,7 @@ CaretPosition* Document::caretPositionFromPoint(
   }
   Position adjusted_position = adjust_position
                                    ? Position::InParentBeforeNode(*anchor_node)
-                                   : position_with_affinity.GetPosition();
+                                   : position;
   CHECK(!adjusted_position.IsNull());
 
   return CreateCaretPosition(adjusted_position.ParentAnchoredEquivalent());
@@ -2245,6 +2248,7 @@ void Document::DispatchDidReceiveTitle() {
   if (IsInMainFrame()) {
     String shortened_title = title_.substr(0, mojom::blink::kMaxTitleChars);
     GetFrame()->GetLocalFrameHostRemote().UpdateTitle(shortened_title);
+    GetPage()->GetChromeClient().UpdateEncoding(EncodingName());
     GetFrame()->GetPage()->GetPageScheduler()->OnTitleOrFaviconUpdated();
   }
   GetFrame()->Client()->DispatchDidReceiveTitle(title_);
@@ -2509,6 +2513,9 @@ Document::CalculateStyleAndLayoutTreeUpdateForThisDocument() const {
   }
 
   if (style_engine_->NeedsStyleRecalc()) {
+    return StyleAndLayoutTreeUpdate::kAnalyzed;
+  }
+  if (style_engine_->HasFlatTreeMovedNodes()) {
     return StyleAndLayoutTreeUpdate::kAnalyzed;
   }
   if (style_engine_->NeedsStyleInvalidation()) {
@@ -2833,6 +2840,8 @@ void Document::UpdateStyleAndLayoutTreeForThisDocument() {
   UpdateUseShadowTreesIfNeeded();
 
   UpdateOverscrollCommandTargets();
+
+  style_engine.DetachDisplayLockedFlatTreeMovedNodesIfNeeded();
 
   style_engine.UpdateActiveStyle();
   style_engine.UpdateCounterStyles();
@@ -3317,6 +3326,15 @@ void Document::UnscheduleUseShadowTreeUpdate(SVGUseElement& element) {
 
 void Document::UpdateUseShadowTreesIfNeeded() {
   ScriptForbiddenScope forbid_script;
+  std::optional<EventDispatchForbiddenScope> forbid_event_dispatch;
+  // Prevent synchronous event dispatch (which can still invoke
+  // `NativeEventListener` such as `Observable` under `ScriptForbiddenScope`)
+  // while rebuilding `<use>` shadow trees. Removable once
+  // `ScriptForbiddenScope` blocks all script execution or
+  // `OmitBlurEventOnElementRemoval` ships.
+  if (RuntimeEnabledFeatures::OmitBlurEventWhenScriptForbiddenEnabled()) {
+    forbid_event_dispatch.emplace();
+  }
 
   // Breadth-first search since nested use elements add to the queue.
   while (!use_elements_needing_update_.empty()) {
@@ -3359,8 +3377,7 @@ void Document::NotifyDisplayLockChangedForSVGResources(const Element& element) {
   // `element` can only be a descendant of an SVG resource target if it has a
   // <foreignObject> flat-tree ancestor.
   const SVGForeignObjectElement* enclosing_foreign_object = nullptr;
-  if (element.isConnected() && !IsFlatTreeTraversalForbidden() &&
-      !IsSlotAssignmentDirty()) {
+  if (element.isConnected() && !IsSlotAssignmentDirty()) {
     if (svg_extensions_ && svg_extensions_->MayContainForeignObjects()) {
       for (const Node& ancestor : FlatTreeTraversal::AncestorsOf(element)) {
         if (const auto* foreign_object =
@@ -3439,9 +3456,6 @@ void Document::Shutdown() {
   // Allowing script execution when the Document is shutting down can make it
   // easy to accidentally violate this condition.
 
-  if (num_canvases_ > 0)
-    UMA_HISTOGRAM_COUNTS_100("Blink.Canvas.NumCanvasesPerPage", num_canvases_);
-
   GetViewportData().Shutdown();
 
   View()->Dispose();
@@ -3518,7 +3532,10 @@ void Document::Shutdown() {
     }
   }
 
-  DetachLayoutTree();
+  {
+    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(*this);
+    DetachLayoutTree();
+  }
   layout_view_ = nullptr;
   DCHECK(!View()->IsAttached());
 
@@ -4024,6 +4041,13 @@ void Document::open(LocalDOMWindow* entered_window,
   }
 
   open();
+
+  // Distinguish parsers created by the web-exposed document.open() (and
+  // implicitly by document.write()) from parsers created by internal callers
+  // of open(), e.g. Document::SetContent() for XHR or DOMParser.
+  if (ScriptableDocumentParser* parser = GetScriptableDocumentParser()) {
+    parser->SetWasCreatedByDocumentOpen(true);
+  }
 }
 
 // https://html.spec.whatwg.org/C/dynamic-markup-insertion.html#document-open-steps
@@ -4483,7 +4507,7 @@ bool Document::ShouldComplete() {
          !fetcher_->BlockingRequestCount() && !IsDelayingLoadEvent() &&
          !javascript_url_task_handle_.IsActive() &&
          load_event_progress_ != kLoadEventInProgress &&
-         AllDescendantsAreComplete(this) && !Fetcher()->IsInRequestResource();
+         AllDescendantsAreComplete(this) && !Fetcher()->IsInitiatingRequest();
 }
 
 void Document::Abort() {
@@ -4511,6 +4535,17 @@ void Document::FetchDictionaryFromLinkHeader() {
 bool Document::CheckCompletedInternal() {
   if (!ShouldComplete())
     return false;
+
+  // Defer completion when script is forbidden (except for isolated SVG images,
+  // which disable script execution and expect synchronous data: URL loads
+  // during style recalc) or during style recalc / layout.
+  if (RuntimeEnabledFeatures::DeferCheckCompletedWhenScriptForbiddenEnabled() &&
+      ((ScriptForbiddenScope::IsScriptForbidden() &&
+        !SVGImage::IsInSVGImage(this)) ||
+       InStyleRecalc() || (View() && View()->IsInPerformLayout()))) {
+    CheckLoadEventSoon();
+    return false;
+  }
 
   if (GetFrame() && !UnloadStarted()) {
     GetFrame()->Client()->RunScriptsAtDocumentIdle();
@@ -4549,10 +4584,6 @@ bool Document::CheckCompletedInternal() {
 
   // No need to repeat if we've already notified this load as finished.
   if (!Loader()->SentDidFinishLoad()) {
-    if (GetFrame()->IsOutermostMainFrame()) {
-      GetViewportData().GetViewportDescription().ReportMobilePageStats(
-          GetFrame());
-    }
     Loader()->SetSentDidFinishLoad();
     GetFrame()->Client()->DispatchDidFinishLoad();
     // RenderFrameObservers may execute script, which could detach this frame.
@@ -4761,9 +4792,8 @@ void Document::DispatchUnloadEvents(
   if (auto* input = DynamicTo<HTMLInputElement>(current_focused_element))
     input->EndEditing();
 
-  if (!will_commit_new_document_in_this_frame && GetFrame() &&
-      !GetFrame()->IsMainFrame() &&
-      RuntimeEnabledFeatures::OmitSubframeDetachmentEventsOnRemovalEnabled()) {
+  if (!will_commit_new_document_in_this_frame &&
+      !ChildFrameDisconnector::ShouldFireUnloadEvents(*this)) {
     load_event_progress_ = kUnloadEventHandled;
     return;
   }
@@ -5891,10 +5921,19 @@ void Document::RemoveFocusedElementOfSubtree(Node& node,
       // computed before clearing the focused element.
       const bool set_pending_focus_reset =
           RuntimeEnabledFeatures::FocusResetEventEnabled() && hasFocus();
+      // Synchronous blur/change dispatch while script is forbidden can still
+      // invoke `NativeEventListener` (e.g. `Observable`) and re-enter callers
+      // that rely on `ScriptForbiddenScope`.
+      const bool should_omit_blur =
+          RuntimeEnabledFeatures::OmitBlurEventOnElementRemovalEnabled() ||
+          (RuntimeEnabledFeatures::OmitBlurEventWhenScriptForbiddenEnabled() &&
+           ScriptForbiddenScope::IsScriptForbidden()) ||
+          (RuntimeEnabledFeatures::
+               OmitBlurEventOnUserAgentShadowElementRemovalEnabled() &&
+           node.IsInUserAgentShadowRoot());
       BlurEventBehavior blur_event_behavior =
-          RuntimeEnabledFeatures::OmitBlurEventOnElementRemovalEnabled()
-              ? BlurEventBehavior::kDropWhenRemoving
-              : BlurEventBehavior::kFire;
+          should_omit_blur ? BlurEventBehavior::kDropWhenRemoving
+                           : BlurEventBehavior::kFire;
       ClearFocusedElement(blur_event_behavior);
       // SetFocusedElement() clears the flag, so set it afterwards. If a
       // (legacy) blur handler moved focus elsewhere, the focused area is no
@@ -6003,6 +6042,12 @@ bool Document::SetFocusedElement(Element* new_focused_element,
     focus_options_ = params.options;
     return true;
   }
+
+  // Focus changes run FocusedElementChangeObservers and dispatch events, so
+  // they must not happen during slot assignment recalc (rule R3 in
+  // slot_assignment.h).
+  SlotAssignmentRecalcInProgressScope::CheckNotActive(
+      SlotAssignmentInvariant::kNoFocusChange);
 
   bool focus_change_blocked = false;
   Element* old_focused_element = focused_element_;
@@ -6843,8 +6888,9 @@ void Document::DispatchMediaQueryListEvents() {
 }
 
 Document::EventFactorySet& Document::EventFactories() {
-  DEFINE_STATIC_LOCAL(EventFactorySet, event_factory, ());
-  return event_factory;
+  DCHECK(IsMainThread());
+  static base::NoDestructor<EventFactorySet> event_factory;
+  return *event_factory;
 }
 
 void Document::RegisterEventFactory(
@@ -6909,6 +6955,8 @@ void Document::AddListenerTypeIfNeeded(const AtomicString& event_type,
     AddListenerType(kTransitionEndListener);
   } else if (event_type == event_type_names::kScroll) {
     AddListenerType(kScrollListener);
+  } else if (event_type == event_type_names::kDOMActivate) {
+    AddListenerType(kDOMActivateListener);
   } else if (event_type == event_type_names::kLoad) {
     if (Node* node = event_target.ToNode()) {
       if (IsA<HTMLStyleElement>(*node)) {
@@ -6974,9 +7022,22 @@ void Document::WillChangeFrameOwnerProperties(
   GetStyleEngine().SetOwnerColorScheme(color_scheme, preferred_color_scheme);
 }
 
-String Document::cookie(ExceptionState& exception_state) const {
+namespace {
+
+constexpr char kCookiesDisabledInWorldMessage[] =
+    "Cookies are disabled in this isolated world.";
+
+}  // namespace
+
+String Document::cookie(ScriptState* script_state,
+                        ExceptionState& exception_state) const {
   if (!dom_window_ || !GetSettings()->GetCookieEnabled())
     return String();
+
+  if (script_state->World().IsRestrictedIsolatedWorld()) {
+    exception_state.ThrowSecurityError(kCookiesDisabledInWorldMessage);
+    return String();
+  }
 
   CountUse(WebFeature::kCookieGet);
 
@@ -7004,9 +7065,16 @@ String Document::cookie(ExceptionState& exception_state) const {
   return cookie_jar_->Cookies();
 }
 
-void Document::setCookie(const String& value, ExceptionState& exception_state) {
+void Document::setCookie(ScriptState* script_state,
+                         const String& value,
+                         ExceptionState& exception_state) {
   if (!dom_window_ || !GetSettings()->GetCookieEnabled())
     return;
+
+  if (script_state->World().IsRestrictedIsolatedWorld()) {
+    exception_state.ThrowSecurityError(kCookiesDisabledInWorldMessage);
+    return;
+  }
 
   UseCounter::Count(*this, WebFeature::kCookieSet);
 
@@ -7061,6 +7129,24 @@ String Document::domain() const {
              ? GetExecutionContext()->GetSecurityOrigin()->Domain()
              : String();
 }
+
+namespace {
+struct FrameOriginState {
+  DISALLOW_NEW();
+
+  void Trace(Visitor* visitor) const { visitor->Trace(frame); }
+
+  Member<LocalFrame> frame;
+  bool was_cross_origin_to_main;
+  bool was_cross_origin_to_parent;
+};
+}  // namespace
+
+}  // namespace blink
+
+WTF_ALLOW_CLEAR_UNUSED_SLOTS_WITH_MEM_FUNCTIONS(blink::FrameOriginState)
+
+namespace blink {
 
 void Document::setDomain(const String& raw_domain,
                          ExceptionState& exception_state) {
@@ -7154,59 +7240,91 @@ void Document::setDomain(const String& raw_domain,
                       dom_window_->GetSecurityOrigin()->Port() == 0
                           ? WebFeature::kDocumentDomainSetWithDefaultPort
                           : WebFeature::kDocumentDomainSetWithNonDefaultPort);
-    bool was_cross_origin_to_nearest_main_frame =
-        GetFrame()->IsCrossOriginToNearestMainFrame();
-    bool was_cross_origin_to_parent_frame =
-        GetFrame()->IsCrossOriginToParentOrOuterDocument();
     SecurityOrigin* security_origin = dom_window_->GetMutableSecurityOrigin();
+
+    // Changing document.domain mutates a SecurityOrigin that may be shared with
+    // other frames (e.g., about:blank or document.open-aliased documents)
+    // within the current page or related pages. Snapshot pre-mutation
+    // cross-origin status for frames whose own, parent's, or nearest main
+    // frame's SecurityOrigin matches `security_origin`, so only frames whose
+    // status changed are invalidated.
+    auto get_security_origin = [](const Frame* frame) -> const SecurityOrigin* {
+      const SecurityContext* security_context =
+          frame ? frame->GetSecurityContext() : nullptr;
+      return security_context ? security_context->GetSecurityOrigin() : nullptr;
+    };
+    HeapVector<FrameOriginState, 16> frames;
+    auto collect_page_frames = [&](Page* page) {
+      if (!page) {
+        return;
+      }
+      const SecurityOrigin* main_origin =
+          get_security_origin(page->MainFrame());
+      if (!main_origin) {
+        return;
+      }
+      for (Frame* frame = page->MainFrame(); frame;
+           frame = frame->Tree().TraverseNext()) {
+        auto* local_frame = DynamicTo<LocalFrame>(frame);
+        if (!local_frame || !local_frame->DomWindow()) {
+          continue;
+        }
+        const SecurityOrigin* own_origin = get_security_origin(local_frame);
+        const Frame* parent = local_frame->Tree().Parent();
+        const SecurityOrigin* parent_origin = get_security_origin(parent);
+        if (!own_origin || (parent && !parent_origin)) {
+          continue;
+        }
+        if (own_origin != security_origin && main_origin != security_origin &&
+            parent_origin != security_origin) {
+          continue;
+        }
+        frames.push_back(FrameOriginState{
+            local_frame,
+            local_frame->IsCrossOriginToNearestMainFrame(),
+            local_frame->IsCrossOriginToParentOrOuterDocument(),
+        });
+      }
+    };
+    if (Page* current_page = GetFrame()->GetPage()) {
+      collect_page_frames(current_page);
+      for (Page* related_page : current_page->RelatedPages()) {
+        collect_page_frames(related_page);
+      }
+    }
+
     security_origin->SetDomainFromDOM(new_domain);
     if (security_origin->aliased_by_document_open()) {
       UseCounter::Count(*this,
                         WebFeature::kDocumentOpenAliasedOriginDocumentDomain);
     }
 
-    bool is_cross_origin_to_nearest_main_frame =
-        GetFrame()->IsCrossOriginToNearestMainFrame();
-    if (FrameScheduler* frame_scheduler = GetFrame()->GetFrameScheduler()) {
-      frame_scheduler->SetCrossOriginToNearestMainFrame(
-          is_cross_origin_to_nearest_main_frame);
-    }
-    if (View() && (was_cross_origin_to_nearest_main_frame !=
-                   is_cross_origin_to_nearest_main_frame)) {
-      View()->CrossOriginToNearestMainFrameChanged();
-    }
-    if (GetFrame()->IsMainFrame()) {
-      // Notify descendants if their cross-origin-to-main-frame status changed.
-      // TODO(pdr): This will notify even if
-      // |Frame::IsCrossOriginToNearestMainFrame| is the same. Track whether
-      // each child was cross-origin to main before and after changing the
-      // domain, and only notify the changed ones.
-      for (Frame* child = GetFrame()->Tree().FirstChild(); child;
-           child = child->Tree().TraverseNext(GetFrame())) {
-        auto* child_local_frame = DynamicTo<LocalFrame>(child);
-        if (child_local_frame && child_local_frame->View())
-          child_local_frame->View()->CrossOriginToNearestMainFrameChanged();
+    // None of the notifications or security origin updates below can run script
+    // or detach frames, and `Member<LocalFrame>` keeps the snapshotted frames
+    // alive across the loop.
+    for (const auto& [frame, was_cross_origin_to_main,
+                      was_cross_origin_to_parent] : frames) {
+      bool is_cross_origin_to_main = frame->IsCrossOriginToNearestMainFrame();
+      if (was_cross_origin_to_main != is_cross_origin_to_main) {
+        if (FrameScheduler* frame_scheduler = frame->GetFrameScheduler()) {
+          frame_scheduler->SetCrossOriginToNearestMainFrame(
+              is_cross_origin_to_main);
+        }
+        if (LocalFrameView* view = frame->View()) {
+          view->CrossOriginToNearestMainFrameChanged();
+        }
+      }
+      if (LocalFrameView* view = frame->View();
+          view && was_cross_origin_to_parent !=
+                      frame->IsCrossOriginToParentOrOuterDocument()) {
+        view->CrossOriginToParentFrameChanged();
+      }
+      if (frame->DomWindow() &&
+          frame->DomWindow()->GetSecurityOrigin() == security_origin) {
+        frame->DomWindow()->GetScriptController().UpdateSecurityOrigin(
+            security_origin);
       }
     }
-
-    if (View() && was_cross_origin_to_parent_frame !=
-                      GetFrame()->IsCrossOriginToParentOrOuterDocument()) {
-      View()->CrossOriginToParentFrameChanged();
-    }
-    // Notify all child frames if their cross-origin-to-parent status changed.
-    // TODO(pdr): This will notify even if
-    // |Frame::IsCrossOriginToParentOrOuterDocument| is the same. Track whether
-    // each child was cross-origin-to-parent before and after changing the
-    // domain, and only notify the changed ones.
-    for (Frame* child = GetFrame()->Tree().FirstChild(); child;
-         child = child->Tree().NextSibling()) {
-      auto* child_local_frame = DynamicTo<LocalFrame>(child);
-      if (child_local_frame && child_local_frame->View())
-        child_local_frame->View()->CrossOriginToParentFrameChanged();
-    }
-
-    dom_window_->GetScriptController().UpdateSecurityOrigin(
-        dom_window_->GetSecurityOrigin());
   }
 }
 
@@ -8847,6 +8965,15 @@ void Document::RemoveFromTopLayerImmediately(Element* element) {
   if (!element->IsInTopLayer()) {
     return;
   }
+  // Remove any ::backdrop from the top layer before notifying observers so
+  // `top_layer_elements_` does not transiently contain a ::backdrop without its
+  // originating element.
+  if (PseudoElement* backdrop =
+          element->GetPseudoElement(PseudoId::kPseudoIdBackdrop,
+                                    /*pseudo_argument=*/g_null_atom)) {
+    CHECK(backdrop->IsInTopLayer());
+    RemoveFromTopLayerImmediately(backdrop);
+  }
   wtf_size_t position = top_layer_elements_.Find(element);
   DCHECK_NE(position, kNotFound);
   top_layer_elements_.EraseAt(position);
@@ -8865,16 +8992,6 @@ void Document::RemoveFromTopLayerImmediately(Element* element) {
   }
 
   probe::TopLayerElementsChanged(this);
-
-  // In case a top layer element is being synchronously removed and re-added,
-  // we need to do the same to the backdrop in order to keep it next to this
-  // element in the top layer list.
-  if (PseudoElement* backdrop =
-          element->GetPseudoElement(PseudoId::kPseudoIdBackdrop,
-                                    /*pseudo_argument=*/g_null_atom)) {
-    CHECK(backdrop->IsInTopLayer());
-    RemoveFromTopLayerImmediately(backdrop);
-  }
 }
 
 std::optional<Document::TopLayerReason> Document::IsScheduledForTopLayerRemoval(
@@ -8981,7 +9098,7 @@ Element* Document::PointerLockElement() const {
 }
 
 void Document::DecrementLoadEventDelayCount() {
-  DCHECK(load_event_delay_count_);
+  CHECK_GT(load_event_delay_count_, 0);
   --load_event_delay_count_;
 
   if (!load_event_delay_count_)
@@ -8989,7 +9106,7 @@ void Document::DecrementLoadEventDelayCount() {
 }
 
 void Document::DecrementLoadEventDelayCountAndCheckLoadEvent() {
-  DCHECK(load_event_delay_count_);
+  CHECK_GT(load_event_delay_count_, 0);
   --load_event_delay_count_;
 
   if (!load_event_delay_count_)
@@ -9743,6 +9860,7 @@ void Document::Trace(Visitor* visitor) const {
   visitor->Trace(property_registry_);
   visitor->Trace(policy_);
   visitor->Trace(slot_assignment_engine_);
+  visitor->Trace(form_controls_needing_suggested_value_clear_);
   visitor->Trace(viewport_data_);
   visitor->Trace(lazy_load_media_observer_);
   visitor->Trace(mime_handler_view_before_unload_event_listener_);
@@ -9784,6 +9902,44 @@ SlotAssignmentEngine& Document::GetSlotAssignmentEngine() {
 bool Document::IsSlotAssignmentDirty() const {
   return slot_assignment_engine_ &&
          slot_assignment_engine_->HasPendingSlotAssignmentRecalc();
+}
+
+void Document::ScheduleClearSuggestedValueForCanvas(
+    HTMLFormControlElementWithState& control) {
+  form_controls_needing_suggested_value_clear_.insert(&control);
+  if (LocalFrameView* view = View()) {
+    view->ScheduleAnimation();
+  }
+}
+
+void Document::UnscheduleClearSuggestedValueForCanvas(
+    HTMLFormControlElementWithState& control) {
+  if (!form_controls_needing_suggested_value_clear_.empty()) {
+    form_controls_needing_suggested_value_clear_.erase(&control);
+  }
+}
+
+bool Document::ClearScheduledSuggestedValuesForCanvas() {
+  if (form_controls_needing_suggested_value_clear_.empty()) {
+    return false;
+  }
+  // Clearing can run script, which can queue more controls.
+  HeapVector<Member<HTMLFormControlElementWithState>> controls;
+  for (HTMLFormControlElementWithState* control :
+       form_controls_needing_suggested_value_clear_) {
+    controls.push_back(control);
+  }
+  form_controls_needing_suggested_value_clear_.clear();
+  bool changed = false;
+  for (HTMLFormControlElementWithState* control : controls) {
+    if (&control->GetDocument() != this) {
+      continue;
+    }
+    if (control->RunScheduledClearSuggestedValueForCanvas()) {
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 bool Document::IsFocusAllowed(FocusTrigger trigger,
@@ -9889,7 +10045,7 @@ void Document::ExecuteJavaScriptUrls() {
                                 &url_to_execute->async_task_context);
     dom_window_->GetScriptController().ExecuteJavaScriptURL(
         url_to_execute->url, network::mojom::CSPDisposition::CHECK,
-        url_to_execute->world.Get());
+        url_to_execute->world.Get(), url_to_execute->initiator_context.Get());
     if (!GetFrame())
       break;
   }
@@ -9897,13 +10053,14 @@ void Document::ExecuteJavaScriptUrls() {
 }
 
 void Document::ProcessJavaScriptUrl(const KURL& url,
-                                    const DOMWrapperWorld* world) {
+                                    const DOMWrapperWorld* world,
+                                    ExecutionContext* initiator_context) {
   DCHECK(url.ProtocolIsJavaScript());
   if (is_initial_empty_document_)
     load_event_progress_ = kLoadEventNotRun;
   GetFrame()->Loader().Progress().ProgressStarted();
   pending_javascript_urls_.push_back(MakeGarbageCollected<PendingJavascriptUrl>(
-      GetExecutionContext(), url, world));
+      GetExecutionContext(), url, world, initiator_context));
   if (!javascript_url_task_handle_.IsActive()) {
     javascript_url_task_handle_ = PostCancellableTask(
         *GetTaskRunner(TaskType::kNetworking), FROM_HERE,
@@ -10236,8 +10393,9 @@ Document::PaintPreviewScope::~PaintPreviewScope() {
 Document::PendingJavascriptUrl::PendingJavascriptUrl(
     ExecutionContext* context,
     const KURL& input_url,
-    const DOMWrapperWorld* world)
-    : url(input_url), world(world) {
+    const DOMWrapperWorld* world,
+    ExecutionContext* initiator_context)
+    : url(input_url), world(world), initiator_context(initiator_context) {
   async_task_context.Schedule(context, "javascriptURL",
                               probe::AsyncTaskContext::StackOptions::kScan);
 }
@@ -10246,6 +10404,7 @@ Document::PendingJavascriptUrl::~PendingJavascriptUrl() = default;
 
 void Document::PendingJavascriptUrl::Trace(Visitor* visitor) const {
   visitor->Trace(world);
+  visitor->Trace(initiator_context);
 }
 
 void Document::ResetAgent(Agent& agent) {

@@ -36,9 +36,12 @@
 #include "chrome/browser/selection/features.h"
 #include "chrome/browser/selection/feedback_zip_builder.h"
 #include "chrome/browser/selection/mojom/action.mojom.h"
+#include "chrome/browser/selection/page_context.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
+#include "chrome/browser/ui/tabs/page_context_eligibility_helper.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/optimization_guide/content/browser/page_context_eligibility_observer.h"
 #include "components/optimization_guide/core/model_execution/optimization_guide_model_execution_error.h"
 #include "components/optimization_guide/core/model_execution/test/mock_remote_model_executor.h"
 #include "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
@@ -184,7 +187,7 @@ class CustomTestTool : public SuggestionTool {
   }
 
   std::unique_ptr<Suggestion> CreateSuggestion(
-      const AreaOfInterest& processed_area,
+      const PageContextWithSelection& context,
       const optimization_guide::proto::SmartSelectionSuggestion&
           server_suggestion) override {
     if (server_suggestion.label().empty()) {
@@ -199,6 +202,22 @@ class CustomTestTool : public SuggestionTool {
   const std::vector<std::string> capabilities_;
 };
 
+class FakePageContextEligibilityHelper
+    : public tabs::PageContextEligibilityHelper {
+ public:
+  explicit FakePageContextEligibilityHelper(
+      tabs::TabInterface& tab,
+      optimization_guide::PageContextEligibilityStatus initial_status =
+          optimization_guide::PageContextEligibilityStatus::kEligible)
+      : tabs::PageContextEligibilityHelper(tab) {
+    SetStatus(initial_status);
+  }
+
+  void SetStatus(optimization_guide::PageContextEligibilityStatus status) {
+    NotifyEligibilityChanged(status);
+  }
+};
+
 class SuggestionServiceUnitTest : public testing::Test {
  public:
   SuggestionServiceUnitTest() {
@@ -206,6 +225,7 @@ class SuggestionServiceUnitTest : public testing::Test {
         variations::prefs::kVariationsGoogleGroups);
     GoogleGroupsManager::RegisterProfilePrefs(source_prefs_.registry());
     google_groups_manager_.emplace(target_prefs_, "Default", source_prefs_);
+    eligibility_helper_.emplace(mock_tab_);
     service_.emplace(&mock_tab_, &mock_model_executor_,
                      &google_groups_manager_.value());
   }
@@ -213,6 +233,9 @@ class SuggestionServiceUnitTest : public testing::Test {
 
  protected:
   tabs::MockTabInterface& mock_tab() { return mock_tab_; }
+  FakePageContextEligibilityHelper& eligibility_helper() {
+    return *eligibility_helper_;
+  }
   optimization_guide::MockRemoteModelExecutor& mock_model_executor() {
     return mock_model_executor_;
   }
@@ -228,6 +251,7 @@ class SuggestionServiceUnitTest : public testing::Test {
   sync_preferences::TestingPrefServiceSyncable source_prefs_;
   std::optional<GoogleGroupsManager> google_groups_manager_;
   tabs::MockTabInterface mock_tab_;
+  std::optional<FakePageContextEligibilityHelper> eligibility_helper_;
   optimization_guide::MockRemoteModelExecutor mock_model_executor_;
   std::optional<SuggestionService> service_;
 };
@@ -276,9 +300,10 @@ TEST_F(SuggestionServiceUnitTest, ServerSuggestionsDisabledByDefault) {
 
   EXPECT_CALL(mock_model_executor(), ExecuteModel).Times(0);
 
-  AreaOfInterest aoi;
+  PageContextWithSelection context;
   SuggestionsFuture future;
-  service().RequestSuggestions(aoi, future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
 
   EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
 
@@ -299,9 +324,10 @@ TEST_F(SuggestionServiceUnitTest,
 
   EXPECT_CALL(mock_model_executor(), ExecuteModel).Times(0);
 
-  AreaOfInterest aoi;
+  PageContextWithSelection context;
   SuggestionsFuture future;
-  service().RequestSuggestions(aoi, future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
 
   EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
 
@@ -315,6 +341,7 @@ TEST_F(SuggestionServiceUnitTest,
   base::test::ScopedFeatureList feature_list{kSmartSelectionServerSuggestions};
 
   tabs::MockTabInterface tab_without_groups;
+  FakePageContextEligibilityHelper eligibility_helper(tab_without_groups);
   SuggestionService service_without_groups(&tab_without_groups,
                                            &mock_model_executor(),
                                            /*google_groups_manager=*/nullptr);
@@ -339,9 +366,10 @@ TEST_F(SuggestionServiceUnitTest,
               /*execution_info=*/nullptr),
           /*log_entry=*/nullptr));
 
-  AreaOfInterest aoi;
+  PageContextWithSelection context;
   SuggestionsFuture future;
-  service_without_groups.RequestSuggestions(aoi, future.GetCallback());
+  service_without_groups.RequestSuggestions(
+      context, /*active_endpoint_id=*/std::nullopt, future.GetCallback());
 
   EXPECT_THAT(std::get<0>(future.Take()),
               ElementsAre(SuggestionWithLabel(u"Server Gemini Action")));
@@ -356,9 +384,10 @@ TEST_F(SuggestionServiceUnitTest,
 
   EXPECT_CALL(mock_model_executor(), ExecuteModel).Times(0);
 
-  AreaOfInterest aoi;
+  PageContextWithSelection context;
   SuggestionsFuture future;
-  service().RequestSuggestions(aoi, future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
 
   EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
 }
@@ -430,13 +459,14 @@ TEST_F(SuggestionServiceUnitTest, RequestSuggestionsWithServerSuggestions) {
                 /*log_entry=*/nullptr);
           });
 
-  AreaOfInterest aoi;
-  aoi.screenshot.allocN32Pixels(50, 50);
-  aoi.screenshot.eraseColor(SK_ColorRED);
-  aoi.bounds = gfx::Rect(10, 20, 30, 40);
+  PageContextWithSelection context;
+  context.page_context.screenshot.allocN32Pixels(50, 50);
+  context.page_context.screenshot.eraseColor(SK_ColorRED);
+  context.area_of_interest.bounds = gfx::Rect(10, 20, 30, 40);
 
   SuggestionsFuture future;
-  service().RequestSuggestions(aoi, future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
 
   EXPECT_THAT(std::get<0>(future.Take()),
               ElementsAre(SuggestionWithLabel(u"Server Gemini Action")));
@@ -494,13 +524,14 @@ TEST_F(SuggestionServiceUnitTest, RequestSuggestionsWithJpegScreenshot) {
                 /*log_entry=*/nullptr);
           });
 
-  AreaOfInterest aoi;
-  aoi.screenshot.allocN32Pixels(50, 50);
-  aoi.screenshot.eraseColor(SK_ColorRED);
-  aoi.bounds = gfx::Rect(10, 20, 30, 40);
+  PageContextWithSelection context;
+  context.page_context.screenshot.allocN32Pixels(50, 50);
+  context.page_context.screenshot.eraseColor(SK_ColorRED);
+  context.area_of_interest.bounds = gfx::Rect(10, 20, 30, 40);
 
   SuggestionsFuture future;
-  service().RequestSuggestions(aoi, future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
   EXPECT_THAT(std::get<0>(future.Take()),
               ElementsAre(SuggestionWithLabel(u"Jpeg Action")));
 
@@ -548,13 +579,14 @@ TEST_F(SuggestionServiceUnitTest, RequestSuggestionsWithoutApc) {
             /*log_entry=*/nullptr);
       });
 
-  AreaOfInterest aoi;
-  aoi.screenshot.allocN32Pixels(50, 50);
-  aoi.screenshot.eraseColor(SK_ColorRED);
-  aoi.bounds = gfx::Rect(10, 20, 30, 40);
+  PageContextWithSelection context;
+  context.page_context.screenshot.allocN32Pixels(50, 50);
+  context.page_context.screenshot.eraseColor(SK_ColorRED);
+  context.area_of_interest.bounds = gfx::Rect(10, 20, 30, 40);
 
   SuggestionsFuture future;
-  service().RequestSuggestions(aoi, future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
 
   EXPECT_THAT(std::get<0>(future.Take()),
               ElementsAre(SuggestionWithLabel(u"Action Without APC")));
@@ -616,13 +648,14 @@ TEST_F(SuggestionServiceUnitTest, RequestSuggestionsWithCroppedScreenshot) {
                 /*log_entry=*/nullptr);
           });
 
-  AreaOfInterest aoi;
-  aoi.screenshot.allocN32Pixels(100, 100);
-  aoi.screenshot.eraseColor(SK_ColorRED);
-  aoi.bounds = gfx::Rect(10, 20, 30, 40);
+  PageContextWithSelection context;
+  context.page_context.screenshot.allocN32Pixels(100, 100);
+  context.page_context.screenshot.eraseColor(SK_ColorRED);
+  context.area_of_interest.bounds = gfx::Rect(10, 20, 30, 40);
 
   SuggestionsFuture future;
-  service().RequestSuggestions(aoi, future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
 
   EXPECT_THAT(std::get<0>(future.Take()),
               ElementsAre(SuggestionWithLabel(u"Cropped Action")));
@@ -682,13 +715,14 @@ TEST_F(SuggestionServiceUnitTest, RequestSuggestionsWithDownscaledScreenshot) {
                 /*log_entry=*/nullptr);
           });
 
-  AreaOfInterest aoi;
-  aoi.screenshot.allocN32Pixels(200, 100);
-  aoi.screenshot.eraseColor(SK_ColorRED);
-  aoi.bounds = gfx::Rect(20, 20, 60, 40);
+  PageContextWithSelection context;
+  context.page_context.screenshot.allocN32Pixels(200, 100);
+  context.page_context.screenshot.eraseColor(SK_ColorRED);
+  context.area_of_interest.bounds = gfx::Rect(20, 20, 60, 40);
 
   SuggestionsFuture future;
-  service().RequestSuggestions(aoi, future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
 
   EXPECT_THAT(std::get<0>(future.Take()),
               ElementsAre(SuggestionWithLabel(u"Downscaled Action")));
@@ -748,13 +782,14 @@ TEST_F(SuggestionServiceUnitTest,
                 /*log_entry=*/nullptr);
           });
 
-  AreaOfInterest aoi;
-  aoi.screenshot.allocN32Pixels(100, 80);
-  aoi.screenshot.eraseColor(SK_ColorRED);
-  aoi.bounds = gfx::Rect(10, 10, 20, 20);
+  PageContextWithSelection context;
+  context.page_context.screenshot.allocN32Pixels(100, 80);
+  context.page_context.screenshot.eraseColor(SK_ColorRED);
+  context.area_of_interest.bounds = gfx::Rect(10, 10, 20, 20);
 
   SuggestionsFuture future;
-  service().RequestSuggestions(aoi, future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
 
   EXPECT_THAT(std::get<0>(future.Take()),
               ElementsAre(SuggestionWithLabel(u"Not Downscaled Action")));
@@ -821,13 +856,14 @@ TEST_F(SuggestionServiceUnitTest, RequestSuggestionsWithCropAndDownscale) {
                 /*log_entry=*/nullptr);
           });
 
-  AreaOfInterest aoi;
-  aoi.screenshot.allocN32Pixels(200, 200);
-  aoi.screenshot.eraseColor(SK_ColorRED);
-  aoi.bounds = gfx::Rect(40, 40, 60, 60);
+  PageContextWithSelection context;
+  context.page_context.screenshot.allocN32Pixels(200, 200);
+  context.page_context.screenshot.eraseColor(SK_ColorRED);
+  context.area_of_interest.bounds = gfx::Rect(40, 40, 60, 60);
 
   SuggestionsFuture future;
-  service().RequestSuggestions(aoi, future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
 
   EXPECT_THAT(
       std::get<0>(future.Take()),
@@ -867,9 +903,10 @@ TEST_F(SuggestionServiceUnitTest, RequestSuggestionsServerError) {
               /*execution_info=*/nullptr),
           /*log_entry=*/nullptr));
 
-  AreaOfInterest aoi;
+  PageContextWithSelection context;
   SuggestionsFuture future;
-  service().RequestSuggestions(aoi, future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
 
   EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
 
@@ -888,6 +925,7 @@ class SuggestionServiceMetricsTest : public ChromeRenderViewHostTestHarness {
         variations::prefs::kVariationsGoogleGroups);
     GoogleGroupsManager::RegisterProfilePrefs(source_prefs_.registry());
     google_groups_manager_.emplace(target_prefs_, "Default", source_prefs_);
+    eligibility_helper_.emplace(mock_tab_);
     service_.emplace(&mock_tab_, &mock_model_executor_,
                      &google_groups_manager_.value());
     service_->RegisterTool(&gemini_tool_);
@@ -896,6 +934,7 @@ class SuggestionServiceMetricsTest : public ChromeRenderViewHostTestHarness {
   void TearDown() override {
     service_->UnregisterTool(&gemini_tool_);
     service_.reset();
+    eligibility_helper_.reset();
     ChromeRenderViewHostTestHarness::TearDown();
   }
 
@@ -925,12 +964,13 @@ class SuggestionServiceMetricsTest : public ChromeRenderViewHostTestHarness {
                     /*execution_info=*/nullptr),
                 /*log_entry=*/nullptr)));
 
-    AreaOfInterest aoi;
-    aoi.screenshot.allocN32Pixels(100, 100);
-    aoi.bounds = gfx::Rect(10, 10, 20, 20);
+    PageContextWithSelection context;
+    context.page_context.screenshot.allocN32Pixels(100, 100);
+    context.area_of_interest.bounds = gfx::Rect(10, 10, 20, 20);
 
     SuggestionsFuture future;
-    service_->RequestSuggestions(aoi, future.GetCallback());
+    service_->RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                                 future.GetCallback());
     task_environment()->AdvanceClock(base::Milliseconds(300));
     EXPECT_THAT(std::get<0>(future.Take()),
                 ElementsAre(SuggestionWithLabel(u"Action")));
@@ -960,6 +1000,7 @@ class SuggestionServiceMetricsTest : public ChromeRenderViewHostTestHarness {
   sync_preferences::TestingPrefServiceSyncable source_prefs_;
   std::optional<GoogleGroupsManager> google_groups_manager_;
   tabs::MockTabInterface mock_tab_;
+  std::optional<FakePageContextEligibilityHelper> eligibility_helper_;
   optimization_guide::MockRemoteModelExecutor mock_model_executor_;
   std::optional<SuggestionService> service_;
   CustomTestTool gemini_tool_{
@@ -1155,16 +1196,19 @@ TEST_F(SuggestionServiceUnitTest, CreateFeedbackZip) {
               /*execution_info=*/nullptr),
           /*log_entry=*/nullptr));
 
-  AreaOfInterest aoi;
-  aoi.screenshot.allocN32Pixels(100, 100);
-  aoi.screenshot.eraseColor(SK_ColorGREEN);
-  aoi.bounds = gfx::Rect(10, 20, 30, 40);
-  aoi.apc.mutable_main_frame_data()->set_title("Feedback Test Page");
-  aoi.apc.mutable_main_frame_data()->set_url("https://example.com/feedback");
-  aoi.selected_text = u"Selected feedback text";
+  PageContextWithSelection context;
+  context.page_context.screenshot.allocN32Pixels(100, 100);
+  context.page_context.screenshot.eraseColor(SK_ColorGREEN);
+  context.area_of_interest.bounds = gfx::Rect(10, 20, 30, 40);
+  context.page_context.apc.mutable_main_frame_data()->set_title(
+      "Feedback Test Page");
+  context.page_context.apc.mutable_main_frame_data()->set_url(
+      "https://example.com/feedback");
+  context.area_of_interest.selected_text = u"Selected feedback text";
 
   SuggestionsFuture suggestions_future;
-  service().RequestSuggestions(aoi, suggestions_future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               suggestions_future.GetCallback());
   auto [suggestions, zip_builder] = suggestions_future.Take();
 
   base::flat_map<std::string, std::string> files = CreateAndUnzip(zip_builder);
@@ -1186,7 +1230,7 @@ TEST_F(SuggestionServiceUnitTest, CreateFeedbackZip) {
 
   optimization_guide::proto::AnnotatedPageContent apc;
   ASSERT_TRUE(apc.ParseFromString(files["apc.pb"]));
-  EXPECT_THAT(apc, EqualsProto(aoi.apc));
+  EXPECT_THAT(apc, EqualsProto(context.page_context.apc));
 
   EXPECT_EQ(files["selection.txt"], "Selected feedback text");
 
@@ -1206,11 +1250,13 @@ TEST_F(SuggestionServiceUnitTest, CreateFeedbackZip) {
   EXPECT_EQ(proto_aoi.selection().y(), 15);
   EXPECT_EQ(proto_aoi.selection().width(), 30);
   EXPECT_EQ(proto_aoi.selection().height(), 40);
-  EXPECT_THAT(proto_aoi.annotated_page_content(), EqualsProto(aoi.apc));
+  EXPECT_THAT(proto_aoi.annotated_page_content(),
+              EqualsProto(context.page_context.apc));
 
   base::DictValue metadata_dict = ParseJsonDict(files["metadata.json"]);
   EXPECT_THAT(metadata_dict, IsSupersetOfValue(R"({
     "page_url": "https://example.com/feedback",
+    "page_context_eligibility": "Eligible",
     "account": {
       "state": "Signed Out",
       "is_signed_in": false,
@@ -1264,13 +1310,14 @@ TEST_F(SuggestionServiceUnitTest, CreateFeedbackZipWithJpeg) {
               /*execution_info=*/nullptr),
           /*log_entry=*/nullptr));
 
-  AreaOfInterest aoi;
-  aoi.screenshot.allocN32Pixels(50, 40);
-  aoi.screenshot.eraseColor(SK_ColorBLUE);
-  aoi.bounds = gfx::Rect(10, 15, 20, 25);
+  PageContextWithSelection context;
+  context.page_context.screenshot.allocN32Pixels(50, 40);
+  context.page_context.screenshot.eraseColor(SK_ColorBLUE);
+  context.area_of_interest.bounds = gfx::Rect(10, 15, 20, 25);
 
   SuggestionsFuture suggestions_future;
-  service().RequestSuggestions(aoi, suggestions_future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               suggestions_future.GetCallback());
   auto [suggestions, zip_builder] = suggestions_future.Take();
 
   base::flat_map<std::string, std::string> files = CreateAndUnzip(zip_builder);
@@ -1343,14 +1390,16 @@ TEST_F(SuggestionServiceUnitTest,
 
   EXPECT_CALL(mock_model_executor(), ExecuteModel).Times(0);
 
-  AreaOfInterest aoi;
-  aoi.screenshot.allocN32Pixels(60, 40);
-  aoi.screenshot.eraseColor(SK_ColorRED);
-  aoi.apc.mutable_main_frame_data()->set_title("Disabled Server Test");
-  aoi.selected_text = u"Disabled server selection";
+  PageContextWithSelection context;
+  context.page_context.screenshot.allocN32Pixels(60, 40);
+  context.page_context.screenshot.eraseColor(SK_ColorRED);
+  context.page_context.apc.mutable_main_frame_data()->set_title(
+      "Disabled Server Test");
+  context.area_of_interest.selected_text = u"Disabled server selection";
 
   SuggestionsFuture suggestions_future;
-  service().RequestSuggestions(aoi, suggestions_future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               suggestions_future.GetCallback());
   auto [suggestions, zip_builder] = suggestions_future.Take();
   EXPECT_THAT(suggestions, IsEmpty());
 
@@ -1366,8 +1415,42 @@ TEST_F(SuggestionServiceUnitTest,
 // `RequestSuggestions` call and produces a valid ZIP archive containing
 // `metadata.json`.
 TEST_F(SuggestionServiceUnitTest, CreateFeedbackZipBeforeAnyRequest) {
-  EXPECT_THAT(CreateAndUnzip(FeedbackZipBuilder()),
-              ElementsAre(Key("metadata.json")));
+  base::flat_map<std::string, std::string> files =
+      CreateAndUnzip(FeedbackZipBuilder());
+  ASSERT_THAT(files, ElementsAre(Key("metadata.json")));
+  EXPECT_FALSE(
+      ParseJsonDict(files["metadata.json"]).Find("page_context_eligibility"));
+}
+
+// Tests that `metadata.json` records the tab's page context eligibility status
+// for each eligibility state and when the helper is missing.
+TEST_F(SuggestionServiceUnitTest,
+       CreateFeedbackZipRecordsPageContextEligibility) {
+  auto get_eligibility_from_zip = [](tabs::TabInterface& tab) {
+    FeedbackZipBuilder zip_builder;
+    zip_builder.SetTab(tab, /*server_suggestions_enabled=*/true);
+    base::flat_map<std::string, std::string> files =
+        CreateAndUnzip(zip_builder);
+    const base::DictValue metadata_dict = ParseJsonDict(files["metadata.json"]);
+    const std::string* const value =
+        metadata_dict.FindString("page_context_eligibility");
+    return value ? *value : std::string();
+  };
+
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kEligible);
+  EXPECT_EQ(get_eligibility_from_zip(mock_tab()), "Eligible");
+
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kNotEligible);
+  EXPECT_EQ(get_eligibility_from_zip(mock_tab()), "Not Eligible");
+
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kUnknown);
+  EXPECT_EQ(get_eligibility_from_zip(mock_tab()), "Unknown");
+
+  tabs::MockTabInterface tab_without_helper;
+  EXPECT_EQ(get_eligibility_from_zip(tab_without_helper), "Missing");
 }
 
 // Tests that overlapping `RequestSuggestions` calls receive isolated
@@ -1393,22 +1476,24 @@ TEST_F(SuggestionServiceUnitTest,
       .WillOnce(MoveArg<3>(&mes_callback_1))
       .WillOnce(MoveArg<3>(&mes_callback_2));
 
-  AreaOfInterest aoi_1;
-  aoi_1.screenshot.allocN32Pixels(10, 10);
-  aoi_1.screenshot.eraseColor(SK_ColorBLUE);
-  aoi_1.selected_text = u"Stale selection";
+  PageContextWithSelection context_1;
+  context_1.page_context.screenshot.allocN32Pixels(10, 10);
+  context_1.page_context.screenshot.eraseColor(SK_ColorBLUE);
+  context_1.area_of_interest.selected_text = u"Stale selection";
 
   SuggestionsFuture future_1;
-  service().RequestSuggestions(aoi_1, future_1.GetCallback());
+  service().RequestSuggestions(context_1, /*active_endpoint_id=*/std::nullopt,
+                               future_1.GetCallback());
   ASSERT_TRUE(base::test::RunUntil([&] { return !mes_callback_1.is_null(); }));
 
-  AreaOfInterest aoi_2;
-  aoi_2.screenshot.allocN32Pixels(10, 10);
-  aoi_2.screenshot.eraseColor(SK_ColorGREEN);
-  aoi_2.selected_text = u"Fresh selection";
+  PageContextWithSelection context_2;
+  context_2.page_context.screenshot.allocN32Pixels(10, 10);
+  context_2.page_context.screenshot.eraseColor(SK_ColorGREEN);
+  context_2.area_of_interest.selected_text = u"Fresh selection";
 
   SuggestionsFuture future_2;
-  service().RequestSuggestions(aoi_2, future_2.GetCallback());
+  service().RequestSuggestions(context_2, /*active_endpoint_id=*/std::nullopt,
+                               future_2.GetCallback());
   ASSERT_TRUE(base::test::RunUntil([&] { return !mes_callback_2.is_null(); }));
 
   // Complete Request 2 first with "Fresh Suggestion".
@@ -1492,15 +1577,17 @@ TEST_F(SuggestionServiceUnitTest, CreateFeedbackZipOnServerError) {
               /*execution_info=*/nullptr),
           /*log_entry=*/nullptr));
 
-  AreaOfInterest aoi;
-  aoi.screenshot.allocN32Pixels(40, 30);
-  aoi.screenshot.eraseColor(SK_ColorGREEN);
-  aoi.bounds = gfx::Rect(5, 5, 20, 15);
-  aoi.apc.mutable_main_frame_data()->set_title("Server Error Page");
-  aoi.selected_text = u"Error selection text";
+  PageContextWithSelection context;
+  context.page_context.screenshot.allocN32Pixels(40, 30);
+  context.page_context.screenshot.eraseColor(SK_ColorGREEN);
+  context.area_of_interest.bounds = gfx::Rect(5, 5, 20, 15);
+  context.page_context.apc.mutable_main_frame_data()->set_title(
+      "Server Error Page");
+  context.area_of_interest.selected_text = u"Error selection text";
 
   SuggestionsFuture suggestions_future;
-  service().RequestSuggestions(aoi, suggestions_future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               suggestions_future.GetCallback());
   auto [suggestions, zip_builder] = suggestions_future.Take();
   EXPECT_THAT(suggestions, IsEmpty());
 
@@ -1637,9 +1724,10 @@ TEST_F(SuggestionServiceUnitTest, RequestSuggestionsPrewarmsWhenNotPrewarmed) {
       PrewarmModelExecution(optimization_guide::ModelBasedCapabilityKey::
                                 kSmartSelectionSuggestions));
 
-  AreaOfInterest aoi;
+  PageContextWithSelection context;
   SuggestionsFuture future;
-  service().RequestSuggestions(aoi, future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
 
   service().UnregisterTool(&gemini_tool);
 }
@@ -1660,9 +1748,10 @@ TEST_F(SuggestionServiceUnitTest,
       SkBitmap(), optimization_guide::proto::AnnotatedPageContent());
 
   // Calling RequestSuggestions right after should not trigger a second prewarm.
-  AreaOfInterest aoi;
+  PageContextWithSelection context;
   SuggestionsFuture future;
-  service().RequestSuggestions(aoi, future.GetCallback());
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
 
   service().UnregisterTool(&gemini_tool);
 }
@@ -1701,6 +1790,182 @@ TEST_F(SuggestionServiceUnitTest,
       .Times(0);
 
   service().MaybePrewarmServerRequest();
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that server suggestions are not requested when the page is ineligible.
+TEST_F(SuggestionServiceUnitTest,
+       ServerSuggestionsNotRequestedWhenPageNotEligible) {
+  base::test::ScopedFeatureList feature_list{kSmartSelectionServerSuggestions};
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kNotEligible);
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  EXPECT_CALL(mock_model_executor(), PrewarmModelExecution).Times(0);
+  EXPECT_CALL(mock_model_executor(), ExecuteModel).Times(0);
+
+  PageContextWithSelection context;
+  SuggestionsFuture future;
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
+
+  EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that server suggestions are not requested when page eligibility is
+// unknown.
+TEST_F(SuggestionServiceUnitTest,
+       ServerSuggestionsNotRequestedWhenPageEligibilityUnknown) {
+  base::test::ScopedFeatureList feature_list{kSmartSelectionServerSuggestions};
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kUnknown);
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  EXPECT_CALL(mock_model_executor(), PrewarmModelExecution).Times(0);
+  EXPECT_CALL(mock_model_executor(), ExecuteModel).Times(0);
+
+  PageContextWithSelection context;
+  SuggestionsFuture future;
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
+
+  EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that server suggestions fail closed when no eligibility helper is
+// attached to the tab.
+TEST_F(SuggestionServiceUnitTest,
+       ServerSuggestionsNotRequestedWhenEligibilityHelperMissing) {
+  base::test::ScopedFeatureList feature_list{kSmartSelectionServerSuggestions};
+
+  tabs::MockTabInterface tab_without_helper;
+  SuggestionService service_without_helper(&tab_without_helper,
+                                           &mock_model_executor(),
+                                           /*google_groups_manager=*/nullptr);
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service_without_helper.RegisterTool(&gemini_tool);
+
+  EXPECT_CALL(mock_model_executor(), PrewarmModelExecution).Times(0);
+  EXPECT_CALL(mock_model_executor(), ExecuteModel).Times(0);
+
+  PageContextWithSelection context;
+  SuggestionsFuture future;
+  service_without_helper.RequestSuggestions(
+      context, /*active_endpoint_id=*/std::nullopt, future.GetCallback());
+
+  EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
+
+  service_without_helper.UnregisterTool(&gemini_tool);
+}
+
+// Tests that prewarming is skipped when the page is ineligible without
+// consuming the prewarm cooldown.
+TEST_F(SuggestionServiceUnitTest,
+       MaybePrewarmServerRequestSkippedWhenPageNotEligible) {
+  base::test::ScopedFeatureList feature_list{kSmartSelectionServerSuggestions};
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kNotEligible);
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  EXPECT_CALL(mock_model_executor(), PrewarmModelExecution).Times(0);
+  service().MaybePrewarmServerRequest();
+
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kEligible);
+  EXPECT_CALL(
+      mock_model_executor(),
+      PrewarmModelExecution(optimization_guide::ModelBasedCapabilityKey::
+                                kSmartSelectionSuggestions));
+  service().MaybePrewarmServerRequest();
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that a request aborted by an eligibility transition during screenshot
+// encoding does not call ExecuteModel.
+TEST_F(SuggestionServiceUnitTest,
+       RequestSuggestionsAbortedBeforeExecuteModelWhenIneligibleDuringEncode) {
+  base::test::ScopedFeatureList feature_list{kSmartSelectionServerSuggestions};
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  EXPECT_CALL(mock_model_executor(), ExecuteModel).Times(0);
+
+  PageContextWithSelection context;
+  context.page_context.screenshot.allocN32Pixels(20, 20);
+  context.page_context.screenshot.eraseColor(SK_ColorRED);
+
+  SuggestionsFuture future;
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kNotEligible);
+
+  EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that a server response is discarded without recording latency metrics
+// if the page becomes ineligible while the RPC is in flight.
+TEST_F(SuggestionServiceUnitTest,
+       RequestSuggestionsDiscardsResponseWhenIneligibleDuringRpc) {
+  base::test::ScopedFeatureList feature_list{kSmartSelectionServerSuggestions};
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  optimization_guide::OptimizationGuideModelExecutionResultCallback
+      mes_callback;
+  EXPECT_CALL(mock_model_executor(),
+              ExecuteModel(optimization_guide::ModelBasedCapabilityKey::
+                               kSmartSelectionSuggestions,
+                           _, _, _))
+      .WillOnce(MoveArg<3>(&mes_callback));
+
+  base::HistogramTester histogram_tester;
+  PageContextWithSelection context;
+  SuggestionsFuture future;
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
+  ASSERT_TRUE(base::test::RunUntil([&] { return !mes_callback.is_null(); }));
+
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kNotEligible);
+
+  optimization_guide::proto::SmartSelectionSuggestionsResponse response;
+  optimization_guide::proto::SmartSelectionSuggestion* const suggestion =
+      response.add_suggestions();
+  suggestion->set_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  suggestion->set_label("Stale Action");
+  std::move(mes_callback)
+      .Run(optimization_guide::OptimizationGuideModelExecutionResult(
+               base::ok(optimization_guide::AnyWrapProto(response)),
+               /*execution_info=*/nullptr),
+           /*log_entry=*/nullptr);
+
+  EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
+  histogram_tester.ExpectTotalCount(
+      "SmartSelection.Suggestions.Latency.EndToEnd", 0);
 
   service().UnregisterTool(&gemini_tool);
 }

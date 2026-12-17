@@ -5,9 +5,14 @@
 #include "chrome/browser/ui/autofill/autofill_ai/autofill_ai_import_string_utils.h"
 
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
+#include "base/check_op.h"
 #include "base/feature_list.h"
 #include "base/notreached.h"
+#include "base/strings/strcat.h"
 #include "build/build_config.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
@@ -16,6 +21,7 @@
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/strings/grit/components_strings.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/gfx/range/range.h"
 
 namespace autofill {
 
@@ -197,6 +203,30 @@ TitleResources GetResourcesForType(EntityTypeName type_name) {
 #endif
 }
 
+#if BUILDFLAG(IS_ANDROID)
+
+// Formats the Wallet notice for Android by wrapping link ranges in `<link>`
+// and `<privacy_link>` tags.
+std::u16string FormatWalletImportPromptNoticeForAndroid(
+    const WalletImportPromptNotice& notice) {
+  CHECK_LE(notice.wallet_link_range.start(), notice.wallet_link_range.end());
+  CHECK_LE(notice.wallet_link_range.end(), notice.text.size());
+  std::u16string_view text = notice.text;
+  std::u16string formatted =
+      base::StrCat({text.substr(0, notice.wallet_link_range.start()), u"<link>",
+                    text.substr(notice.wallet_link_range.start(),
+                                notice.wallet_link_range.length()),
+                    u"</link>", text.substr(notice.wallet_link_range.end())});
+  if (notice.privacy_policy_link_text) {
+    base::StrAppend(&formatted,
+                    {u"\n\n<privacy_link>", *notice.privacy_policy_link_text,
+                     u"</privacy_link>"});
+  }
+  return formatted;
+}
+
+#endif  // BUILDFLAG(IS_ANDROID)
+
 }  // namespace
 
 std::u16string GetPromptTitle(EntityTypeName type_name,
@@ -229,5 +259,90 @@ int GetPrimaryButtonTextId(bool is_save_prompt) {
              ? IDS_AUTOFILL_PREDICTION_IMPROVEMENTS_SAVE_DIALOG_SAVE_BUTTON
              : IDS_AUTOFILL_PREDICTION_IMPROVEMENTS_UPDATE_DIALOG_UPDATE_BUTTON;
 }
+
+int GetWalletNoticeStringId(EntityType entity_type, bool is_save_prompt) {
+  if (!is_save_prompt) {
+    return IDS_AUTOFILL_AI_UPDATE_ENTITY_TO_WALLET_DIALOG_SUBTITLE;
+  }
+  if (GetWalletPassType(entity_type,
+                        EntityInstance::RecordType::kServerWallet) ==
+          EntityInstance::WalletPassType::kPrivate &&
+      base::FeatureList::IsEnabled(
+          features::kAutofillRegionalizedPrivatePassesUxRefine)) {
+    return IDS_AUTOFILL_AI_SAVE_ENTITY_TO_WALLET_DIALOG_SUBTITLE_PRIVATE_PASS;
+  }
+  return IDS_AUTOFILL_AI_SAVE_ENTITY_TO_WALLET_DIALOG_SUBTITLE_NEW;
+}
+
+WalletImportPromptNotice GetWalletImportPromptNotice(
+    int notice_id,
+    const std::u16string& account_email) {
+  WalletImportPromptNotice notice;
+  // Returns the string with `id` and records it as shown in the notice.
+  auto get_string = [&notice](int id) {
+    notice.string_ids.push_back(id);
+    return l10n_util::GetStringUTF16(id);
+  };
+
+  notice.string_ids.push_back(notice_id);
+  const std::u16string google_wallet_text =
+      get_string(IDS_AUTOFILL_GOOGLE_WALLET_TITLE);
+  std::vector<size_t> offsets;
+  switch (notice_id) {
+    case IDS_AUTOFILL_AI_SAVE_ENTITY_TO_WALLET_DIALOG_SUBTITLE_PRIVATE_PASS: {
+      const std::u16string how_info_is_used_text =
+          get_string(IDS_AUTOFILL_HOW_THIS_INFO_IS_USED_ACROSS_GOOGLE_LINK);
+      notice.text = l10n_util::GetStringFUTF16(
+          notice_id, {google_wallet_text, how_info_is_used_text, account_email},
+          &offsets);
+      CHECK_EQ(offsets.size(), 3u);
+      notice.wallet_link_range =
+          gfx::Range(offsets[1], offsets[1] + how_info_is_used_text.size());
+      notice.privacy_policy_link_text =
+          get_string(IDS_AUTOFILL_PRIVACY_POLICY_LINK);
+      return notice;
+    }
+    case IDS_AUTOFILL_AI_SAVE_ENTITY_TO_WALLET_DIALOG_SUBTITLE_NEW: {
+      const std::u16string manage_info_text =
+          get_string(IDS_AUTOFILL_MANAGE_YOUR_INFO_LINK);
+      notice.text =
+          l10n_util::GetStringFUTF16(notice_id,
+                                     {google_wallet_text, manage_info_text,
+                                      google_wallet_text, account_email},
+                                     &offsets);
+      CHECK_EQ(offsets.size(), 4u);
+      notice.wallet_link_range =
+          gfx::Range(offsets[1], offsets[1] + manage_info_text.size());
+      return notice;
+    }
+    case IDS_AUTOFILL_AI_UPDATE_ENTITY_TO_WALLET_DIALOG_SUBTITLE:
+      notice.text = l10n_util::GetStringFUTF16(
+          notice_id, {google_wallet_text, account_email}, &offsets);
+      CHECK_EQ(offsets.size(), 2u);
+      notice.wallet_link_range =
+          gfx::Range(offsets[0], offsets[0] + google_wallet_text.size());
+      return notice;
+    default:
+      NOTREACHED() << "Unsupported Wallet notice: " << notice_id;
+  }
+}
+
+#if BUILDFLAG(IS_ANDROID)
+
+AndroidWalletSourceNotice GetAndroidWalletSourceNotice(
+    EntityType entity_type,
+    bool is_save_prompt,
+    std::u16string_view account_email) {
+  if (account_email.empty()) {
+    return {};
+  }
+  WalletImportPromptNotice notice = GetWalletImportPromptNotice(
+      GetWalletNoticeStringId(entity_type, is_save_prompt),
+      std::u16string(account_email));
+  return {.text = FormatWalletImportPromptNoticeForAndroid(notice),
+          .string_ids = std::move(notice.string_ids)};
+}
+
+#endif  // BUILDFLAG(IS_ANDROID)
 
 }  // namespace autofill

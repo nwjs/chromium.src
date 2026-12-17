@@ -94,6 +94,7 @@
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "url/gurl.h"
 #include "url/origin.h"
+#include "url/url_constants.h"
 
 #if BUILDFLAG(ENABLE_LIBRARY_CDMS)
 #if BUILDFLAG(IS_MAC)
@@ -118,8 +119,14 @@ using testing::UnorderedElementsAreArray;
 namespace {
 static const char* kExampleHost = "example.com";
 static const char* kLocalHost = "localhost";
-static const base::Time kStartTime = base::Time::Now();
-static const base::Time kLastHourTime = kStartTime - base::Hours(1);
+
+// Use a function-local static so the start time is captured when the test runs
+// in the child process rather than during pre-main() static initialization in
+// the TestLauncher fork server.
+base::Time GetStartTime() {
+  static const base::Time kStartTime = base::Time::Now();
+  return kStartTime;
+}
 
 // This enum is used in the place of base::Time because using base::Time
 // as a test param causes problems on Fuchsia. See https://crbug.com/40219262
@@ -147,9 +154,9 @@ std::string ToString(TimeEnum delete_begin_time) {
 base::Time TimeEnumToTime(TimeEnum time) {
   switch (time) {
     case TimeEnum::kStart:
-      return kStartTime;
+      return GetStartTime();
     case TimeEnum::kLastHour:
-      return kLastHourTime;
+      return GetStartTime() - base::Hours(1);
     case TimeEnum::kMax:
       return base::Time::Max();
     default:
@@ -173,6 +180,7 @@ class BrowsingDataRemoverBrowserTest
     : public BrowsingDataRemoverBrowserTestBase {
  public:
   BrowsingDataRemoverBrowserTest() {
+    GetStartTime();
     std::vector<base::test::FeatureRef> enabled_features = {};
     std::vector<base::test::FeatureRef> disabled_features = {};
 #if BUILDFLAG(ENABLE_LIBRARY_CDMS)
@@ -1391,7 +1399,7 @@ IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverBrowserTest,
   // still stored. The time of it's creation should be sometime before
   // this test starts. This license will be for a different origin, and so wont
   // affect HasDataForType, but it still exists.
-  LOG(INFO) << "MediaLicenseTimedDeletion starting @ " << kStartTime;
+  LOG(INFO) << "MediaLicenseTimedDeletion starting @ " << GetStartTime();
   EXPECT_EQ(1, GetSiteDataCount());
 
   GURL url =
@@ -1609,17 +1617,12 @@ IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverBrowserTest,
   HostContentSettingsMapFactory::GetForProfile(GetBrowser()->GetProfile())
       ->SetDefaultContentSetting(ContentSettingsType::COOKIES,
                                  CONTENT_SETTING_SESSION_ONLY);
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(GetBrowser(), GURL(url::kAboutBlankURL)));
 }
 
-// TODO(crbug.com/40925336): Test is flaky on Mac.
-#if BUILDFLAG(IS_MAC)
-#define MAYBE_SessionOnlyStorageRemoved DISABLED_SessionOnlyStorageRemoved
-#else
-#define MAYBE_SessionOnlyStorageRemoved SessionOnlyStorageRemoved
-#endif
 // Restart to delete session only storage.
 IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverBrowserTest,
-                       MAYBE_SessionOnlyStorageRemoved) {
+                       SessionOnlyStorageRemoved) {
   // All cookies should have been deleted.
   ExpectTotalModelCount(0);
   GURL url = embedded_test_server()->GetURL("/browsing_data/site_data.html");
@@ -1660,75 +1663,6 @@ IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverBrowserTest,
                    ->GetClearUserCredentialsCount());
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
-
-IN_PROC_BROWSER_TEST_F(BrowsingDataRemoverBrowserTest,
-                       RelatedWebsiteSetsDeletion) {
-  const GURL kPrimaryUrl("https://subdomain.example.com:112");
-  const GURL kSecondaryUrl("https://subidubi.testsite.com:55");
-
-  HostContentSettingsMap* settings_map =
-      HostContentSettingsMapFactory::GetForProfile(GetProfile());
-
-  // Setting the HostContentSettingsMap's clock to test last_modified of
-  // RuleMetaData below.
-  base::SimpleTestClock test_clock;
-  settings_map->SetClockForTesting(&test_clock);
-  base::ScopedClosureRunner reset_clock(base::BindOnce(
-      &HostContentSettingsMap::SetClockForTesting,
-      base::Unretained(settings_map), base::DefaultClock::GetInstance()));
-  test_clock.SetNow(base::Time::Now());
-
-  // Expected setting for the default grant.
-  const ContentSettingPatternSource kExpectedSettingDefault(
-      ContentSettingsPattern::Wildcard(), ContentSettingsPattern::Wildcard(),
-      content_settings::ContentSettingToValue(CONTENT_SETTING_ASK),
-      content_settings::ProviderType::kDefaultProvider,
-      /*incognito=*/false);
-
-  // Check that there are only default grants.
-  ASSERT_THAT(
-      settings_map->GetSettingsForOneType(ContentSettingsType::STORAGE_ACCESS),
-      UnorderedElementsAre(kExpectedSettingDefault));
-
-  // Set RWS grants.
-  content_settings::ContentSettingConstraints constraints;
-  constraints.set_session_model(content_settings::mojom::SessionModel::DURABLE);
-  constraints.set_decided_by_related_website_sets(true);
-  settings_map->SetContentSettingDefaultScope(
-      kPrimaryUrl, kSecondaryUrl, ContentSettingsType::STORAGE_ACCESS,
-      CONTENT_SETTING_ALLOW, constraints);
-
-  // Check that the grants were set.
-  content_settings::RuleMetaData expected_metadata;
-  expected_metadata.SetFromConstraints(constraints);
-  expected_metadata.set_last_modified(test_clock.Now());
-  EXPECT_THAT(
-      settings_map->GetSettingsForOneType(ContentSettingsType::STORAGE_ACCESS),
-      UnorderedElementsAre(
-          kExpectedSettingDefault,
-          ContentSettingPatternSource(
-              ContentSettingsPattern::FromURLToSchemefulSitePattern(
-                  GURL(kPrimaryUrl)),  // https://[*.]example.com
-              ContentSettingsPattern::FromURLToSchemefulSitePattern(
-                  GURL(kSecondaryUrl)),  // https://[*.]testsite.com
-              content_settings::ContentSettingToValue(CONTENT_SETTING_ALLOW),
-              content_settings::ProviderType::kPrefProvider,
-              /*incognito=*/false, expected_metadata.Clone())));
-
-  // Remove Related Website Sets storage grants.
-  std::unique_ptr<BrowsingDataFilterBuilder> filter_builder =
-      BrowsingDataFilterBuilder::Create(
-          BrowsingDataFilterBuilder::Mode::kDelete);
-  filter_builder->AddOrigin(url::Origin::Create(kPrimaryUrl));
-  RemoveWithFilterAndWait(
-      content::BrowsingDataRemover::DATA_TYPE_RELATED_WEBSITE_SETS_PERMISSIONS,
-      std::move(filter_builder));
-
-  // Check that there's only the default grant left.
-  EXPECT_THAT(
-      settings_map->GetSettingsForOneType(ContentSettingsType::STORAGE_ACCESS),
-      UnorderedElementsAre(kExpectedSettingDefault));
-}
 
 // Some storage backend use a different code path for full deletions and
 // partial deletions, so we need to test both.

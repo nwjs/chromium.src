@@ -38,6 +38,8 @@
 #include "net/base/proxy_chain.h"
 #include "net/base/proxy_server.h"
 #include "net/base/proxy_string_util.h"
+#include "net/base/reconnect_notifier.h"
+#include "net/base/request_priority.h"
 #include "net/base/schemeful_site.h"
 #include "net/base/session_usage.h"
 #include "net/base/test_proxy_delegate.h"
@@ -541,6 +543,8 @@ class HttpStreamFactoryJobControllerTestBase : public TestWithTaskEnvironment {
                                             bool async_quic_session,
                                             bool expect_broken = false,
                                             std::string alternate_host = "");
+  void TestMainJobSucceedsAfterConnectionChangedWithAsyncDnsQuicJob(
+      bool async_quic_session);
   void TestAltJobSucceedsAfterMainJobSucceeded(
       bool alt_job_retried_on_non_default_network,
       bool async_quic_session);
@@ -4183,6 +4187,80 @@ TEST_F(HttpStreamFactoryJobControllerTest,
   TestMainJobSucceedsAfterIgnoredError(ERR_INTERNET_DISCONNECTED, true);
 }
 
+void HttpStreamFactoryJobControllerTestBase::
+    TestMainJobSucceedsAfterConnectionChangedWithAsyncDnsQuicJob(
+        bool async_quic_session) {
+  SetAsyncQuicSession(async_quic_session);
+  AddScopedFeatureList().InitAndEnableFeature(features::kAsyncDnsQuicJob);
+  session_deps_.host_resolver->rules()->AddIPLiteralRule(
+      "www.google.com", "192.168.0.1,192.168.0.2", "");
+
+  quic_data_ = std::make_unique<MockQuicData>(version_);
+  quic_data_->AddConnect(SYNCHRONOUS, ERR_NETWORK_CHANGED);
+
+  // If a second QUIC candidate were attempted, it would fail with a brokenable
+  // error and mark the alternative service broken once TCP succeeds.
+  quic_data2_ = std::make_unique<MockQuicData>(version_);
+  quic_data2_->AddConnect(SYNCHRONOUS, ERR_QUIC_PROTOCOL_ERROR);
+
+  SSLSocketDataProvider ssl_data(ASYNC, OK);
+  session_deps_.socket_factory->AddSSLSocketDataProvider(&ssl_data);
+
+  base::HistogramTester histogram_tester;
+
+  HttpRequestInfo request_info;
+  request_info.method = "GET";
+  request_info.url = GURL("https://www.google.com");
+  job_factory_.set_use_real_jobs();
+  Initialize(request_info);
+
+  // Register TCP data on the dedicated TCP queue after Initialize() so a
+  // second QUIC attempt would consume `quic_data2_` instead of `tcp_data_`.
+  tcp_data_ = std::make_unique<SequencedSocketData>();
+  tcp_data_->set_connect_data(MockConnect(SYNCHRONOUS, OK));
+  session_deps_.socket_factory->AddTcpSocketDataProvider(tcp_data_.get());
+
+  url::SchemeHostPort server(request_info.url);
+  AlternativeService alternative_service(NextProto::kProtoQUIC, server.host(),
+                                         443);
+  SetAlternativeService(request_info, alternative_service);
+
+  request_ = job_controller_->Start(
+      request_delegate_.get(), nullptr, net_log_with_source_,
+      HttpStreamRequest::HTTP_STREAM, DEFAULT_PRIORITY);
+  EXPECT_NE(job_controller_->main_job(), nullptr);
+  EXPECT_NE(job_controller_->alternative_job(), nullptr);
+
+  EXPECT_NE(request_delegate_->WaitForHttpStream(), nullptr);
+  FastForwardBy(base::TimeDelta());
+  request_.reset();
+
+  VerifyBrokenAlternateProtocolMapping(request_info,
+                                       /*should_mark_broken=*/false);
+  histogram_tester.ExpectTotalCount("Net.AlternateServiceFailed", 0);
+  histogram_tester.ExpectUniqueSample(
+      "Net.QuicSession.AsyncDnsJob.AttemptsPerJob.JobFailed", 1, 1);
+  EXPECT_TRUE(HttpStreamFactoryPeer::IsJobControllerDeleted(factory_));
+  DestroySession();
+}
+
+// Verifies that with AsyncDnsQuicJob enabled and multiple resolved addresses,
+// ERR_NETWORK_CHANGED on the first candidate aborts the QUIC job immediately
+// without trying subsequent candidates (which could overwrite the error and
+// mark the alternative service broken).
+TEST_F(HttpStreamFactoryJobControllerTest,
+       MainJobSucceedsAfterConnectionChangedWithAsyncDnsQuicJob) {
+  TestMainJobSucceedsAfterConnectionChangedWithAsyncDnsQuicJob(
+      /*async_quic_session=*/false);
+}
+
+TEST_F(
+    HttpStreamFactoryJobControllerTest,
+    MainJobSucceedsAfterConnectionChangedWithAsyncDnsQuicJobAsyncQuicSession) {
+  TestMainJobSucceedsAfterConnectionChangedWithAsyncDnsQuicJob(
+      /*async_quic_session=*/true);
+}
+
 // Verifies that if the alternative job fails due to a DNS failure,
 // then the alternative service is not marked as broken.
 TEST_F(HttpStreamFactoryJobControllerTest, MainJobSucceedsAfterDnsFailure) {
@@ -5162,6 +5240,8 @@ void HttpStreamFactoryJobControllerTest::
 
   tcp_data_ = std::make_unique<SequencedSocketData>();
   tcp_data_->set_connect_data(MockConnect(ASYNC, ERR_IO_PENDING));
+  tcp_data2_ = std::make_unique<SequencedSocketData>();
+  tcp_data2_->set_connect_data(MockConnect(ASYNC, ERR_IO_PENDING));
 
   HttpRequestInfo request_info;
   request_info.method = "GET";
@@ -8856,10 +8936,40 @@ TEST_F(HttpStreamFactoryJobControllerDnsHttpsAlpnTest, PreconnectDnsAlpnH3) {
   EXPECT_FALSE(job_controller_->alternative_job());
   EXPECT_EQ(HttpStreamFactory::PRECONNECT_DNS_ALPN_H3,
             job_controller_->main_job()->job_type());
+  EXPECT_EQ(IDLE, job_controller_->main_job()->priority());
 
   MakeQuicJobSucceed(0, /*expect_stream_ready=*/false);
 
   base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(HttpStreamFactoryPeer::IsJobControllerDeleted(factory_));
+}
+
+TEST_F(HttpStreamFactoryJobControllerDnsHttpsAlpnTest,
+       PreconnectUsesKeepAliveConfigPriority) {
+  SetPreconnect();
+  PrepareForFirstQuicJob();
+
+  HttpRequestInfo request_info = CreateTestHttpRequestInfo();
+  ConnectionManagementConfig management_config;
+  ConnectionKeepAliveConfig keep_alive_config;
+  keep_alive_config.preconnect_priority = MEDIUM;
+  management_config.keep_alive_config = std::move(keep_alive_config);
+  request_info.connection_management_config = std::move(management_config);
+
+  RegisterMockHttpsRecord();
+
+  Initialize(HttpRequestInfo());
+  CreateJobController(request_info);
+  base::RunLoop run_loop;
+  job_controller_->Preconnect(/*num_streams=*/1, run_loop.QuitClosure());
+  ASSERT_TRUE(job_controller_->main_job());
+  EXPECT_EQ(HttpStreamFactory::PRECONNECT_DNS_ALPN_H3,
+            job_controller_->main_job()->job_type());
+  EXPECT_EQ(MEDIUM, job_controller_->main_job()->priority());
+
+  MakeQuicJobSucceed(0, /*expect_stream_ready=*/false);
+
+  run_loop.Run();
   EXPECT_TRUE(HttpStreamFactoryPeer::IsJobControllerDeleted(factory_));
 }
 

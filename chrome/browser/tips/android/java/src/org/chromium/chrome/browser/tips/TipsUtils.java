@@ -18,11 +18,14 @@ import android.widget.ImageView;
 
 import androidx.annotation.DrawableRes;
 import androidx.annotation.IdRes;
+import androidx.annotation.IntDef;
 import androidx.annotation.StringRes;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.Callback;
 import org.chromium.base.DeviceInfo;
+import org.chromium.base.ThreadUtils;
+import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.shared_preferences.SharedPreferencesManager;
 import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.base.task.PostTask;
@@ -39,7 +42,9 @@ import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
 import org.chromium.chrome.browser.tips.TipsPromoProperties.FeatureTipPromoData;
+import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager.SnackbarController;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConfig;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerBottomSheetStrings;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncConfig;
@@ -55,6 +60,8 @@ import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.base.WindowAndroid;
 
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -70,6 +77,70 @@ public class TipsUtils {
 
     /** The minimum number of hours the app must be backgrounded before showing the promo. */
     @VisibleForTesting public static final int APP_BACKGROUNDED_HOURS_FOR_PROMO = 4;
+
+    /**
+     * Prefix of the histogram recording the outcome of each foreground evaluation of the Tips
+     * opt-in promo. Suffixed with {@link #TRIGGER_OUTCOME_COLD_START_SUFFIX} or {@link
+     * #TRIGGER_OUTCOME_WARM_START_SUFFIX}.
+     */
+    @VisibleForTesting
+    public static final String TRIGGER_OUTCOME_HISTOGRAM_PREFIX =
+            "Notifications.Tips.OptInPromo.TriggerOutcome";
+
+    @VisibleForTesting public static final String TRIGGER_OUTCOME_COLD_START_SUFFIX = ".ColdStart";
+    @VisibleForTesting public static final String TRIGGER_OUTCOME_WARM_START_SUFFIX = ".WarmStart";
+
+    /**
+     * Why a foreground evaluation of the Tips opt-in promo did or did not request the sheet.
+     * Recorded once per evaluation.
+     *
+     * <p>These values are persisted to logs. Entries should not be renumbered and numeric values
+     * should never be reused.
+     */
+    // LINT.IfChange(TipsOptInPromoTriggerOutcome)
+    @IntDef({
+        TipsOptInPromoTriggerOutcome.SHOWN,
+        TipsOptInPromoTriggerOutcome.SKIPPED_FOR_GLIC_PROMO,
+        TipsOptInPromoTriggerOutcome.SKIPPED_FEATURE_DISABLED,
+        TipsOptInPromoTriggerOutcome.SKIPPED_UNSUPPORTED_DEVICE,
+        TipsOptInPromoTriggerOutcome.SKIPPED_APP_NOTIFICATIONS_DISABLED,
+        TipsOptInPromoTriggerOutcome.SKIPPED_CHANNEL_ALREADY_CREATED,
+        TipsOptInPromoTriggerOutcome.SKIPPED_ALREADY_ACCEPTED,
+        TipsOptInPromoTriggerOutcome.SKIPPED_BACKGROUND_TIME_UNKNOWN,
+        TipsOptInPromoTriggerOutcome.SKIPPED_BACKGROUND_TIME_TOO_SHORT,
+        TipsOptInPromoTriggerOutcome.SKIPPED_SHOW_CAP_REACHED,
+        TipsOptInPromoTriggerOutcome.SKIPPED_COOLDOWN_NOT_PASSED,
+        TipsOptInPromoTriggerOutcome.SKIPPED_ACTIVITY_INVALID,
+        TipsOptInPromoTriggerOutcome.SKIPPED_NULL_PROFILE,
+        TipsOptInPromoTriggerOutcome.SKIPPED_BY_FEATURE_ENGAGEMENT,
+        TipsOptInPromoTriggerOutcome.BOTTOM_SHEET_SUPPRESSED,
+        TipsOptInPromoTriggerOutcome.SKIPPED_EXTERNAL_INTENT_LAUNCH,
+        TipsOptInPromoTriggerOutcome.NUM_ENTRIES
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface TipsOptInPromoTriggerOutcome {
+        int SHOWN = 0;
+        int SKIPPED_FOR_GLIC_PROMO = 1;
+        int SKIPPED_FEATURE_DISABLED = 2;
+        int SKIPPED_UNSUPPORTED_DEVICE = 3;
+        int SKIPPED_APP_NOTIFICATIONS_DISABLED = 4;
+        int SKIPPED_CHANNEL_ALREADY_CREATED = 5;
+        int SKIPPED_ALREADY_ACCEPTED = 6;
+        int SKIPPED_BACKGROUND_TIME_UNKNOWN = 7;
+        int SKIPPED_BACKGROUND_TIME_TOO_SHORT = 8;
+        int SKIPPED_SHOW_CAP_REACHED = 9;
+        int SKIPPED_COOLDOWN_NOT_PASSED = 10;
+        int SKIPPED_ACTIVITY_INVALID = 11;
+        int SKIPPED_NULL_PROFILE = 12;
+        int SKIPPED_BY_FEATURE_ENGAGEMENT = 13;
+        int BOTTOM_SHEET_SUPPRESSED = 14;
+        int SKIPPED_EXTERNAL_INTENT_LAUNCH = 15;
+
+        // Be sure to also update enums.xml when updating these values.
+        int NUM_ENTRIES = 16;
+    }
+
+    // LINT.ThenChange(//tools/metrics/histograms/metadata/notifications/enums.xml:TipsNotificationsOptInPromoTriggerOutcome)
 
     // LINT.IfChange(TipsShownPrefs)
     public static final String ENHANCED_SAFE_BROWSING_SHOWN =
@@ -88,6 +159,9 @@ public class TipsUtils {
     public static final String RECENT_TABS_SHOWN = "android.tips.notifications.recent_tabs_shown";
 
     // LINT.ThenChange(//chrome/browser/tips/core/tips_prefs.cc:TipsShownPrefs)
+
+    // Bumped on each eligibility clear/refresh so stale async lookups are discarded.
+    private static int sOptInEligibilityVersion;
 
     /**
      * Assembles a {@link FeatureTipPromoData} object containing required UI and callback
@@ -324,6 +398,10 @@ public class TipsUtils {
         // have started shutting down. Avoid passing it across JNI in that case.
         if (profile.shutdownStarted() || windowAndroid.isDestroyed()) return;
 
+        // Once every tip has been shown there is nothing left to schedule, so stop here. This also
+        // ends the hourly rescheduling loop below for this window.
+        if (!TipsSchedulerBridge.hasRemainingTips(profile)) return;
+
         Map<String, Float> customSignals = collectCustomSignals(windowAndroid);
 
         areTipsNotificationsEnabled(
@@ -388,6 +466,72 @@ public class TipsUtils {
     }
 
     /**
+     * Clears the cached Magic Stack Tips opt-in eligibility pref synchronously without querying the
+     * notification channel or native feature flags.
+     */
+    static void clearTipsNotificationsOptInEligibilityPref(
+            SharedPreferencesManager sharedPreferences) {
+        ThreadUtils.assertOnUiThread();
+        sOptInEligibilityVersion++;
+        writeOptInEligibilityPrefIfChanged(sharedPreferences, false);
+    }
+
+    /**
+     * Refreshes the cached answer to whether the Magic Stack Tips notifications opt-in card can be
+     * shown. Magic Stack ranking needs the answer synchronously, but the channel lookup is async.
+     *
+     * <p>Users who declined the opt-in sheet stay eligible, since a blocked channel still counts as
+     * not enabled: the card is passive and is the only in-app way back after a decline. Users with
+     * app notifications off are not eligible.
+     *
+     * @param sharedPreferences The {@link SharedPreferencesManager} to write the cached state to.
+     */
+    public static void updateTipsNotificationsOptInEligibilityPref(
+            SharedPreferencesManager sharedPreferences) {
+        ThreadUtils.assertOnUiThread();
+        int version = ++sOptInEligibilityVersion;
+        if (!isTipsNotificationsFeatureAvailable()) {
+            writeOptInEligibilityPrefIfChanged(sharedPreferences, false);
+            return;
+        }
+
+        // Accepting is permanent and acceptOptIn() already cleared the pref, so there is nothing
+        // left to refresh.
+        if (sharedPreferences.readBoolean(
+                ChromePreferenceKeys.TIPS_NOTIFICATIONS_OPT_IN_PROMO_ACCEPTED, false)) {
+            return;
+        }
+
+        if (!areAppNotificationsEnabled()) {
+            writeOptInEligibilityPrefIfChanged(sharedPreferences, false);
+            return;
+        }
+
+        areTipsNotificationsEnabled(
+                (enabled) -> {
+                    if (version != sOptInEligibilityVersion) return;
+                    // Read again, since the user may have accepted during the lookup.
+                    boolean accepted =
+                            sharedPreferences.readBoolean(
+                                    ChromePreferenceKeys.TIPS_NOTIFICATIONS_OPT_IN_PROMO_ACCEPTED,
+                                    false);
+                    writeOptInEligibilityPrefIfChanged(
+                            sharedPreferences,
+                            areAppNotificationsEnabled() && !enabled && !accepted);
+                });
+    }
+
+    private static void writeOptInEligibilityPrefIfChanged(
+            SharedPreferencesManager sharedPreferences, boolean eligible) {
+        if (sharedPreferences.readBoolean(
+                        ChromePreferenceKeys.TIPS_NOTIFICATIONS_OPT_IN_ELIGIBLE, false)
+                != eligible) {
+            sharedPreferences.writeBoolean(
+                    ChromePreferenceKeys.TIPS_NOTIFICATIONS_OPT_IN_ELIGIBLE, eligible);
+        }
+    }
+
+    /**
      * Check if both app-level and tips notifications are enabled.
      *
      * @param callback Callback to return the result.
@@ -421,6 +565,60 @@ public class TipsUtils {
                 .getNotificationChannel(
                         ChromeChannelDefinitions.ChannelId.TIPS_V2,
                         (NotificationChannel channel) -> callback.onResult(channel != null));
+    }
+
+    /**
+     * Opts the user in to Tips notifications. Records the acceptance and creates the notification
+     * channel if it doesn't exist. Notifications may still not be fully on afterwards, e.g. because
+     * app-level notifications are off; callers should then send the user to the notification
+     * settings with {@link #launchTipsNotificationsSettings(Context)} if their UI is still around.
+     *
+     * @param context The current context.
+     * @param sharedPreferences The {@link SharedPreferencesManager} to record the acceptance in.
+     * @param onComplete Called with whether Tips notifications are enabled once the opt-in is done.
+     */
+    public static void acceptOptIn(
+            Context context,
+            SharedPreferencesManager sharedPreferences,
+            Callback<Boolean> onComplete) {
+        sharedPreferences.writeBoolean(
+                ChromePreferenceKeys.TIPS_NOTIFICATIONS_OPT_IN_PROMO_ACCEPTED, true);
+        // Accepting opt-in immediately disqualifies the Magic Stack card.
+        sharedPreferences.writeBoolean(
+                ChromePreferenceKeys.TIPS_NOTIFICATIONS_OPT_IN_ELIGIBLE, false);
+        isTipsChannelCreated(
+                channelExists -> {
+                    if (!channelExists) {
+                        // For first time opt-in, initialize the notification channel as enabled.
+                        createNotificationChannel(context);
+                    }
+
+                    // Verify if notifications are fully enabled (both app-level and channel).
+                    areTipsNotificationsEnabled(onComplete);
+                });
+    }
+
+    /**
+     * Shows the snackbar confirming that Tips notifications are on, with an action to manage them.
+     *
+     * @param context The current context.
+     * @param snackbarManager The {@link SnackbarManager} to show the snackbar with.
+     */
+    public static void showOptInSnackbar(Context context, SnackbarManager snackbarManager) {
+        snackbarManager.showSnackbar(
+                Snackbar.make(
+                                context.getString(R.string.tips_opt_in_snackbar_message),
+                                new SnackbarController() {
+                                    @Override
+                                    public void onAction(@Nullable Object actionData) {
+                                        launchTipsNotificationsSettings(context);
+                                    }
+                                },
+                                Snackbar.TYPE_NOTIFICATION,
+                                Snackbar.UMA_TIPS_OPT_IN)
+                        .setAction(
+                                context.getString(R.string.tips_opt_in_snackbar_action_text),
+                                /* actionData= */ null));
     }
 
     /**
@@ -584,7 +782,8 @@ public class TipsUtils {
     }
 
     /**
-     * Checks criteria and potentially shows the Tips opt-in promo bottom sheet.
+     * Checks criteria and potentially shows the Tips opt-in promo bottom sheet. Records the outcome
+     * of the evaluation to {@link #TRIGGER_OUTCOME_HISTOGRAM_PREFIX}.
      *
      * @param activity The current {@link Activity}.
      * @param profile The current {@link Profile}, or null if unavailable.
@@ -592,6 +791,7 @@ public class TipsUtils {
      * @param snackbarManager The {@link SnackbarManager} to use.
      * @param sharedPreferences The {@link SharedPreferencesManager} to use.
      * @param timeSinceLastBackgroundedMs The time since the app was last backgrounded.
+     * @param isColdStart Whether this is the first foreground since the activity was created.
      * @param onShowCallback Callback called when the coordinator is created and shown.
      */
     public static void maybeShowTipsOptInPromo(
@@ -601,87 +801,171 @@ public class TipsUtils {
             SnackbarManager snackbarManager,
             SharedPreferencesManager sharedPreferences,
             long timeSinceLastBackgroundedMs,
+            boolean isColdStart,
             Callback<TipsOptInCoordinator> onShowCallback) {
-        if (isTipsNotificationsFeatureAvailable()) {
-            TipsUtils.areTipsNotificationsEnabled(
-                    (enabled) -> {
-                        if (shouldShowTipsOptInPromo(
-                                enabled, sharedPreferences, timeSinceLastBackgroundedMs)) {
-                            if (!isActivityValid(activity)) {
-                                return;
-                            }
-
-                            Tracker tracker = null;
-                            if (!shouldAlwaysShowOptInPromo()
-                                    && TrackerFactory.isInterruptiveCooldownGroupEnabled()) {
-                                if (profile == null) {
-                                    return;
-                                }
-                                tracker = TrackerFactory.getTrackerForProfile(profile);
-                                FeatureProperties featureProperties =
-                                        new FeatureProperties(
-                                                UiFormat.BOTTOM_SHEET,
-                                                /* isBlockedByCooldownGroup= */ true,
-                                                /* blocksCooldownGroup= */ true);
-                                if (!tracker.shouldTriggerHelpUi(
-                                        FeatureConstants.ANDROID_TIPS_OPT_IN_PROMO_FEATURE,
-                                        featureProperties)) {
-                                    return;
-                                }
-                            }
-
-                            TipsOptInCoordinator coordinator =
-                                    new TipsOptInCoordinator(
-                                            activity,
-                                            bottomSheetController,
-                                            snackbarManager,
-                                            sharedPreferences,
-                                            tracker);
-                            coordinator.showBottomSheet();
-                            onShowCallback.onResult(coordinator);
-                        }
-                    });
+        if (!ChromeFeatureList.sAndroidTipsNotifications.isEnabled()) {
+            recordTipsOptInPromoTriggerOutcome(
+                    TipsOptInPromoTriggerOutcome.SKIPPED_FEATURE_DISABLED, isColdStart);
+            return;
         }
+        if (!isSupportedDeviceType()) {
+            recordTipsOptInPromoTriggerOutcome(
+                    TipsOptInPromoTriggerOutcome.SKIPPED_UNSUPPORTED_DEVICE, isColdStart);
+            return;
+        }
+        // Skip users with Chrome notifications off, since accepting would only send them to
+        // system settings. Checked here to avoid the asynchronous channel lookup.
+        if (!shouldAlwaysShowOptInPromo() && !areAppNotificationsEnabled()) {
+            recordTipsOptInPromoTriggerOutcome(
+                    TipsOptInPromoTriggerOutcome.SKIPPED_APP_NOTIFICATIONS_DISABLED, isColdStart);
+            return;
+        }
+
+        TipsUtils.isTipsChannelCreated(
+                (channelCreated) -> {
+                    @TipsOptInPromoTriggerOutcome
+                    int outcome =
+                            getTipsOptInPromoEligibility(
+                                    channelCreated, sharedPreferences, timeSinceLastBackgroundedMs);
+                    if (outcome != TipsOptInPromoTriggerOutcome.SHOWN) {
+                        recordTipsOptInPromoTriggerOutcome(outcome, isColdStart);
+                        return;
+                    }
+
+                    if (!isActivityValid(activity)) {
+                        recordTipsOptInPromoTriggerOutcome(
+                                TipsOptInPromoTriggerOutcome.SKIPPED_ACTIVITY_INVALID, isColdStart);
+                        return;
+                    }
+
+                    Tracker tracker = null;
+                    if (!shouldAlwaysShowOptInPromo()
+                            && TrackerFactory.isInterruptiveCooldownGroupEnabled()) {
+                        if (profile == null) {
+                            recordTipsOptInPromoTriggerOutcome(
+                                    TipsOptInPromoTriggerOutcome.SKIPPED_NULL_PROFILE, isColdStart);
+                            return;
+                        }
+                        tracker = TrackerFactory.getTrackerForProfile(profile);
+                        FeatureProperties featureProperties =
+                                new FeatureProperties(UiFormat.BOTTOM_SHEET);
+                        if (!tracker.shouldTriggerHelpUi(
+                                FeatureConstants.ANDROID_TIPS_OPT_IN_PROMO_FEATURE,
+                                featureProperties)) {
+                            recordTipsOptInPromoTriggerOutcome(
+                                    TipsOptInPromoTriggerOutcome.SKIPPED_BY_FEATURE_ENGAGEMENT,
+                                    isColdStart);
+                            return;
+                        }
+                    }
+
+                    TipsOptInCoordinator coordinator =
+                            new TipsOptInCoordinator(
+                                    activity,
+                                    bottomSheetController,
+                                    snackbarManager,
+                                    sharedPreferences,
+                                    tracker);
+                    boolean shown = coordinator.showBottomSheet();
+                    recordTipsOptInPromoTriggerOutcome(
+                            shown
+                                    ? TipsOptInPromoTriggerOutcome.SHOWN
+                                    : TipsOptInPromoTriggerOutcome.BOTTOM_SHEET_SUPPRESSED,
+                            isColdStart);
+                    onShowCallback.onResult(coordinator);
+                });
+    }
+
+    /**
+     * Records the outcome of a foreground evaluation of the Tips opt-in promo.
+     *
+     * @param outcome The {@link TipsOptInPromoTriggerOutcome} of the evaluation.
+     * @param isColdStart Whether this is the first foreground since the activity was created.
+     */
+    public static void recordTipsOptInPromoTriggerOutcome(
+            @TipsOptInPromoTriggerOutcome int outcome, boolean isColdStart) {
+        RecordHistogram.recordEnumeratedHistogram(
+                TRIGGER_OUTCOME_HISTOGRAM_PREFIX
+                        + (isColdStart
+                                ? TRIGGER_OUTCOME_COLD_START_SUFFIX
+                                : TRIGGER_OUTCOME_WARM_START_SUFFIX),
+                outcome,
+                TipsOptInPromoTriggerOutcome.NUM_ENTRIES);
     }
 
     private static boolean isActivityValid(Activity activity) {
         return activity != null && !activity.isFinishing() && !activity.isDestroyed();
     }
 
+    /**
+     * Returns whether the Tips opt-in promo should be shown.
+     *
+     * @param tipsChannelCreated Whether the Tips notification channel exists. It's created when the
+     *     user makes a choice, e.g. accepting (enabled) or declining (blocked) the promo.
+     * @param sharedPreferences The {@link SharedPreferencesManager} to use.
+     * @param timeSinceLastBackgroundedMs The time since the app was last backgrounded.
+     */
     @VisibleForTesting
     static boolean shouldShowTipsOptInPromo(
-            boolean notificationsEnabled,
+            boolean tipsChannelCreated,
+            SharedPreferencesManager sharedPreferences,
+            long timeSinceLastBackgroundedMs) {
+        return getTipsOptInPromoEligibility(
+                        tipsChannelCreated, sharedPreferences, timeSinceLastBackgroundedMs)
+                == TipsOptInPromoTriggerOutcome.SHOWN;
+    }
+
+    /**
+     * Evaluates the state-based criteria for the opt-in promo.
+     *
+     * @return {@link TipsOptInPromoTriggerOutcome#SHOWN} if the promo is eligible so far, else the
+     *     skip reason.
+     */
+    private static @TipsOptInPromoTriggerOutcome int getTipsOptInPromoEligibility(
+            boolean tipsChannelCreated,
             SharedPreferencesManager sharedPreferences,
             long timeSinceLastBackgroundedMs) {
         if (shouldAlwaysShowOptInPromo()) {
-            return true;
+            return TipsOptInPromoTriggerOutcome.SHOWN;
         }
 
-        if (notificationsEnabled
-                || sharedPreferences.readBoolean(
-                        ChromePreferenceKeys.TIPS_NOTIFICATIONS_OPT_IN_PROMO_ACCEPTED, false)
-                || timeSinceLastBackgroundedMs
-                        <= TimeUnit.HOURS.toMillis(APP_BACKGROUNDED_HOURS_FOR_PROMO)) {
-            return false;
+        // Skip users who already made a choice.
+        if (tipsChannelCreated) {
+            return TipsOptInPromoTriggerOutcome.SKIPPED_CHANNEL_ALREADY_CREATED;
+        }
+        if (sharedPreferences.readBoolean(
+                ChromePreferenceKeys.TIPS_NOTIFICATIONS_OPT_IN_PROMO_ACCEPTED, false)) {
+            return TipsOptInPromoTriggerOutcome.SKIPPED_ALREADY_ACCEPTED;
+        }
+        if (timeSinceLastBackgroundedMs < 0) {
+            return TipsOptInPromoTriggerOutcome.SKIPPED_BACKGROUND_TIME_UNKNOWN;
+        }
+        if (timeSinceLastBackgroundedMs
+                <= TimeUnit.HOURS.toMillis(APP_BACKGROUNDED_HOURS_FOR_PROMO)) {
+            return TipsOptInPromoTriggerOutcome.SKIPPED_BACKGROUND_TIME_TOO_SHORT;
         }
 
         // When the interruptive IPH cooldown group is enabled, frequency and cooldown limits are
         // enforced by Feature Engagement instead of SharedPreferences.
         if (TrackerFactory.isInterruptiveCooldownGroupEnabled()) {
-            return true;
+            return TipsOptInPromoTriggerOutcome.SHOWN;
+        }
+
+        if (sharedPreferences.readInt(
+                        ChromePreferenceKeys.TIPS_NOTIFICATIONS_OPT_IN_PROMO_SHOW_COUNT, 0)
+                >= getMaxTipsOptInPromoShowCount()) {
+            return TipsOptInPromoTriggerOutcome.SKIPPED_SHOW_CAP_REACHED;
         }
 
         long lastShownTimeMs =
                 sharedPreferences.readLong(
                         ChromePreferenceKeys.TIPS_NOTIFICATIONS_OPT_IN_PROMO_LAST_SHOWN_TIMESTAMP,
                         0);
-        boolean cooldownPassed =
-                (System.currentTimeMillis() - lastShownTimeMs)
-                        >= TimeUnit.DAYS.toMillis(getTipsOptInPromoCooldownDays());
+        if ((System.currentTimeMillis() - lastShownTimeMs)
+                < TimeUnit.DAYS.toMillis(getTipsOptInPromoCooldownDays())) {
+            return TipsOptInPromoTriggerOutcome.SKIPPED_COOLDOWN_NOT_PASSED;
+        }
 
-        return sharedPreferences.readInt(
-                                ChromePreferenceKeys.TIPS_NOTIFICATIONS_OPT_IN_PROMO_SHOW_COUNT, 0)
-                        < getMaxTipsOptInPromoShowCount()
-                && cooldownPassed;
+        return TipsOptInPromoTriggerOutcome.SHOWN;
     }
 }

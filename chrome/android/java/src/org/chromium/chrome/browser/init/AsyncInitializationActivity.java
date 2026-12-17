@@ -22,6 +22,7 @@ import androidx.annotation.CallSuper;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.AconfigFlaggedApiDelegate;
+import org.chromium.base.IntentUtils;
 import org.chromium.base.Log;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.SysUtils;
@@ -122,6 +123,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
 
     private boolean mStartupDelayed;
     private boolean mFirstDrawComplete;
+    private boolean mStateInitialized;
 
     private @Nullable Runnable mOnInflationCompleteCallback;
 
@@ -300,8 +302,11 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     @Override
     public void initializeCompositor() {}
 
+    @CallSuper
     @Override
-    public void initializeState() {}
+    public void initializeState() {
+        mStateInitialized = true;
+    }
 
     @CallSuper
     @Override
@@ -342,7 +347,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
         onPreCreate();
         boolean willCreate = onCreateInternal(savedInstanceState);
         if (!willCreate) {
-            onAbortCreate();
+            onAbortCreate(savedInstanceState);
         } else {
             onPostCreate();
         }
@@ -383,8 +388,11 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     /**
      * Override to perform operations after the activity's creation is aborted by {@link
      * #onCreateInternal}.
+     *
+     * @param savedInstanceState The saved state the framework passed to {@link #onCreate}. An
+     *     aborted launch never exposes it through {@link #getSavedInstanceState()}.
      */
-    protected void onAbortCreate() {}
+    protected void onAbortCreate(@Nullable Bundle savedInstanceState) {}
 
     /**
      * Override to perform operations after the framework successfully calls {@link
@@ -429,6 +437,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
             return false;
         }
 
+        mSavedInstanceState = savedInstanceState;
         if (requiresFirstRunToBeCompleted(intent)
                 && FirstRunFlowSequencer.launch(this, intent, shouldPreferLightweightFre(intent))) {
             abortLaunch(LaunchIntentDispatcher.Action.FINISH_ACTIVITY);
@@ -437,7 +446,6 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
 
         super.onCreate(transformSavedInstanceStateForOnCreate(savedInstanceState));
         mOnCreateTimestampMs = SystemClock.elapsedRealtime();
-        mSavedInstanceState = savedInstanceState;
 
         mWindowAndroid = createWindowAndroid();
         if (isSelfOcclusionTrackingEnabled()) {
@@ -482,6 +490,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     protected void initializeStartupMetrics() {}
 
     private void abortLaunch(@LaunchIntentDispatcher.Action int dispatchAction) {
+        mSavedInstanceState = null;
         super.onCreate(null);
         if (dispatchAction == LaunchIntentDispatcher.Action.FINISH_ACTIVITY) {
             finish();
@@ -702,14 +711,26 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
         mNativeInitializationController.onStop();
     }
 
-    @CallSuper
     @Override
     @SuppressLint("MissingSuperCall") // Empty method in parent Activity class.
-    public void onNewIntent(Intent intent) {
+    public final void onNewIntent(Intent intent) {
         if (intent == null) return;
         if (ShareHelper.isCleanerIntent(intent)) return;
-        mNativeInitializationController.onNewIntent(intent);
-        setIntent(intent);
+        // https://crbug.com/576124265: Don't replace the intent during startup
+        // or we get an inconsistent view of state during startup.
+        if (!mStateInitialized && !IntentUtils.isTrustedIntentFromSelf(intent)
+                && ChromeFeatureList.isEnabled(
+                        ChromeFeatureList.IGNORE_NEW_INTENTS_DURING_STARTUP)) {
+            return;
+        }
+
+        onNewIntent(intent, getIntent());
+    }
+
+    @CallSuper
+    public void onNewIntent(Intent newIntent, Intent oldIntent) {
+        mNativeInitializationController.onNewIntent(newIntent);
+        setIntent(newIntent);
     }
 
     @CallSuper
@@ -837,6 +858,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
     protected abstract OneshotSupplier<ProfileProvider> createProfileProvider();
 
     /** Return a supplier for the ProfileProvider. */
+    @Override
     public OneshotSupplier<ProfileProvider> getProfileProviderSupplier() {
         // TODO(crbug.com/40275690): Convert to a thrown exception if no asserts are discovered.
         assert mProfileProviderSupplier != null;
@@ -1074,5 +1096,9 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
                             getComponentName().flattenToString(),
                             /* hardwareAccelerated= */ true);
         }
+    }
+
+    public void setInitializedForTesting(boolean initialized) {
+        mStateInitialized = initialized;
     }
 }

@@ -6,71 +6,78 @@
 
 #include <algorithm>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
+#include "base/check.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
+#include "base/files/important_file_writer.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/no_destructor.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
+#include "base/types/expected_macros.h"
+#include "base/values.h"
+#include "remoting/base/secure_file_reader.h"
+#include "remoting/host/linux/auto_session_host_type.h"
+#include "remoting/host/linux/custom_host_type.h"
+#include "remoting/host/linux/gdm_managed_host_type.h"
 #include "remoting/host/linux/host_type_environment.h"
+#include "remoting/host/linux/session_routing_config.h"
+#include "remoting/host/linux/unit_session_host_type.h"
 
 namespace remoting {
 namespace {
 
 constexpr char kSingleProcessUnitPrefix[] = "chrome-remote-desktop@";
 
+// Printed when stopping an active single-process host unit.
+constexpr char kSingleProcessUnitStopWarning[] =
+    " Unsaved work in its desktop session will be lost.";
+
+// The key of the host type name in the host type record.
+constexpr char kHostTypeRecordKey[] = "hostType";
+
+// The host type record is much smaller than this.
+constexpr size_t kMaxHostTypeRecordSizeBytes = 4 * 1024;
+
 std::string GetSingleProcessUnit(std::string_view local_user_name) {
   return base::StrCat({kSingleProcessUnitPrefix, local_user_name, ".service"});
 }
 
-// Renames the session routing config file at `path` to `<path>.bak`,
-// overwriting any existing backup, and prints the path of the backup. Does
-// nothing if the file doesn't exist. Returns false on failure.
-bool BackUpSessionRoutingConfig(const base::FilePath& path) {
-  base::FilePath backup_path = path.AddExtension("bak");
-  // rename() replaces `backup_path` atomically, and moves `path` itself if it
-  // is a symlink.
-  base::File::Error error;
-  if (!base::ReplaceFile(path, backup_path, &error)) {
-    if (error == base::File::FILE_ERROR_NOT_FOUND) {
-      return true;
-    }
-    std::cerr << "Failed to move " << path << " to " << backup_path << ": "
-              << base::File::ErrorToString(error) << "\n";
-    return false;
-  }
-  std::cout << "Moved the session routing config file to " << backup_path
-            << "\n";
-  return true;
+bool FileOrSymlinkExists(const base::FilePath& path) {
+  return base::PathExists(path) || base::IsLink(path);
+}
+
+// Returns the error message for an invalid host type record at `path`.
+// `reason` describes what is wrong with it.
+std::string InvalidHostTypeRecordError(const base::FilePath& path,
+                                       std::string_view reason) {
+  return base::StrCat({"The host type record '", path.value(), "' is invalid. ",
+                       reason, "\nFix or delete the file, then try again."});
 }
 
 // Stops and disables `unit` if it is enabled or active. Prints `warning` (may
 // be empty) when stopping an active unit. Returns false on failure.
 bool StopUnit(HostTypeEnvironment& env,
-              const std::string& unit,
+              std::string_view unit,
               std::string_view warning) {
-  bool active = env.IsUnitActive(unit);
-  if (!active && !env.IsUnitEnabled(unit)) {
+  std::string unit_str(unit);
+  bool active = env.IsUnitActive(unit_str);
+  if (!active && !env.IsUnitEnabled(unit_str)) {
     return true;
   }
   if (active) {
     std::cout << "Stopping " << unit << "." << warning << "\n";
   }
-  if (!env.DisableAndStopUnit(unit)) {
+  if (!env.DisableAndStopUnit(unit_str)) {
     std::cerr << "Failed to stop " << unit << ".\n";
-    return false;
-  }
-  return true;
-}
-
-// Enables and starts `unit`. Returns false on failure.
-bool StartUnit(HostTypeEnvironment& env, const std::string& unit) {
-  std::cout << "Starting " << unit << ".\n";
-  if (!env.EnableAndStartUnit(unit)) {
-    std::cerr << "Failed to start " << unit << ".\n";
     return false;
   }
   return true;
@@ -85,7 +92,7 @@ bool StopSingleProcessUnit(const HostTypeContext& context) {
     return true;
   }
   return StopUnit(*context.env, GetSingleProcessUnit(context.local_user_name),
-                  " Unsaved work in its desktop session will be lost.");
+                  kSingleProcessUnitStopWarning);
 }
 
 // Stops and disables the multi-process host unit if it is enabled or active.
@@ -96,9 +103,10 @@ bool StopMultiProcessUnit(HostTypeEnvironment& env) {
 
 // Base class of the single-process host type, whose host unit is
 // `chrome-remote-desktop@<user>.service`. It has no other state. Its
-// SetUpState() stops and disables the multi-process host unit if it is
-// enabled or active, e.g. after the multi-process host was stopped without
-// its stop hook, since both host units can't be used at the same time.
+// SetUpState() stops and disables the multi-process host unit and the session
+// units of all users if they are enabled or active, e.g. after the
+// multi-process host was stopped without its stop hook, since they can't be
+// used at the same time as the single-process host.
 class SingleProcessHostType : public HostType {
  public:
   ~SingleProcessHostType() override;
@@ -106,60 +114,10 @@ class SingleProcessHostType : public HostType {
   std::string_view description() const override;
   bool is_multi_process() const override;
   bool requires_local_user() const override;
-  bool IsCurrent(const HostTypeEnvironment& env,
-                 std::string_view local_user_name) const override;
-  bool HasPerUserUnits(const HostTypeEnvironment& env) const override;
 
  protected:
   bool StartHostUnit(const HostTypeContext& context) const override;
   bool StopHostUnit(const HostTypeContext& context) const override;
-  bool SetUpState(const HostTypeContext& context) const override;
-};
-
-// Base class of the multi-process host types, whose host unit is
-// `chrome-remote-desktop.service`.
-class MultiProcessHostType : public HostType {
- public:
-  ~MultiProcessHostType() override;
-  bool is_multi_process() const override;
-  bool IsCurrent(const HostTypeEnvironment& env,
-                 std::string_view local_user_name) const override;
-
- protected:
-  bool StartHostUnit(const HostTypeContext& context) const override;
-  bool StopHostUnit(const HostTypeContext& context) const override;
-
-  // Returns whether the state of the system (e.g. the session routing config
-  // file) matches this host type, assuming that a multi-process host is
-  // running and that no multi-process host type earlier in the detection
-  // order matched. Performs blocking operations.
-  virtual bool MatchesState(const HostTypeEnvironment& env,
-                            std::string_view local_user_name) const = 0;
-
-  // HostType implementation. Stops and disables the single-process host unit
-  // of the local user if it is enabled or active, e.g. after the
-  // single-process host was stopped without its stop hook, since both host
-  // units can't be used at the same time. Subclasses that override
-  // SetUpState() must call this first.
-  bool SetUpState(const HostTypeContext& context) const override;
-
-  // HostType implementation. Subclasses that override CleanUpState() must
-  // call this first. Backs up the session routing config file.
-  bool CleanUpState(const HostTypeContext& context) const override;
-};
-
-// Multi-process host whose sessions are managed by GDM, which is the case if
-// there is no session routing config file.
-class GdmManagedHostType : public MultiProcessHostType {
- public:
-  ~GdmManagedHostType() override;
-  std::string_view name() const override;
-  std::string_view description() const override;
-  bool requires_local_user() const override;
-
- protected:
-  bool MatchesState(const HostTypeEnvironment& env,
-                    std::string_view local_user_name) const override;
   bool SetUpState(const HostTypeContext& context) const override;
 };
 
@@ -184,26 +142,10 @@ bool SingleProcessHostType::requires_local_user() const {
   return true;
 }
 
-bool SingleProcessHostType::IsCurrent(const HostTypeEnvironment& env,
-                                      std::string_view local_user_name) const {
-  return !local_user_name.empty() &&
-         env.IsUnitActive(GetSingleProcessUnit(local_user_name));
-}
-
-bool SingleProcessHostType::HasPerUserUnits(
-    const HostTypeEnvironment& env) const {
-  // Matches the host unit of any user.
-  return env.HasEnabledOrActiveUnits(
-      base::StrCat({kSingleProcessUnitPrefix, "*.service"}));
-}
-
 bool SingleProcessHostType::StartHostUnit(
     const HostTypeContext& context) const {
-  if (context.local_user_name.empty()) {
-    std::cerr << "Cannot start the single-process host because the local "
-                 "user is unknown.\n";
-    return false;
-  }
+  // Checked by ValidateStartHostHookContext().
+  CHECK(!context.local_user_name.empty());
   return StartUnit(*context.env, GetSingleProcessUnit(context.local_user_name));
 }
 
@@ -212,76 +154,8 @@ bool SingleProcessHostType::StopHostUnit(const HostTypeContext& context) const {
 }
 
 bool SingleProcessHostType::SetUpState(const HostTypeContext& context) const {
-  return StopMultiProcessUnit(*context.env);
-}
-
-// MultiProcessHostType
-
-MultiProcessHostType::~MultiProcessHostType() = default;
-
-bool MultiProcessHostType::is_multi_process() const {
-  return true;
-}
-
-bool MultiProcessHostType::IsCurrent(const HostTypeEnvironment& env,
-                                     std::string_view local_user_name) const {
-  return env.IsUnitActive(kMultiProcessHostUnit) &&
-         MatchesState(env, local_user_name);
-}
-
-bool MultiProcessHostType::StartHostUnit(const HostTypeContext& context) const {
-  return StartUnit(*context.env, kMultiProcessHostUnit);
-}
-
-bool MultiProcessHostType::StopHostUnit(const HostTypeContext& context) const {
-  return StopMultiProcessUnit(*context.env);
-}
-
-bool MultiProcessHostType::SetUpState(const HostTypeContext& context) const {
-  return StopSingleProcessUnit(context);
-}
-
-bool MultiProcessHostType::CleanUpState(const HostTypeContext& context) const {
-  // Kept as a backup, since the file may have been edited by hand.
-  return BackUpSessionRoutingConfig(context.env->GetSessionRoutingConfigPath());
-}
-
-// GdmManagedHostType
-
-GdmManagedHostType::~GdmManagedHostType() = default;
-
-std::string_view GdmManagedHostType::name() const {
-  return "gdm-managed";
-}
-
-std::string_view GdmManagedHostType::description() const {
-  return "GDM-managed multi-process host. This host type only supports GNOME "
-         "49+ in Wayland mode. You will be presented with the login screen "
-         "the first time you connect. Note that it doesn't support running "
-         "multiple hosts for different users.";
-}
-
-bool GdmManagedHostType::requires_local_user() const {
-  return false;
-}
-
-bool GdmManagedHostType::MatchesState(const HostTypeEnvironment& env,
-                                      std::string_view local_user_name) const {
-  // Last in the detection order, so it matches any running multi-process host
-  // that no other host type matched.
-  // TODO(crbug.com/493980875): Only match if the session routing config file
-  // doesn't exist once a host type that matches it exists.
-  return true;
-}
-
-bool GdmManagedHostType::SetUpState(const HostTypeContext& context) const {
-  if (!MultiProcessHostType::SetUpState(context)) {
-    return false;
-  }
-  // GDM only manages the sessions if the session routing config file doesn't
-  // exist. An existing file may have been edited by hand, so it is kept as a
-  // backup.
-  return BackUpSessionRoutingConfig(context.env->GetSessionRoutingConfigPath());
+  return StopMultiProcessUnit(*context.env) &&
+         UnitSessionHostType::StopAllSessionUnits(*context.env);
 }
 
 const SingleProcessHostType& GetSingleProcessHostType() {
@@ -289,8 +163,14 @@ const SingleProcessHostType& GetSingleProcessHostType() {
   return *instance;
 }
 
-const GdmManagedHostType& GetGdmManagedHostType() {
-  static const base::NoDestructor<GdmManagedHostType> instance;
+const HostType& GetX11HostType() {
+  static const base::NoDestructor<UnitSessionHostType> instance(
+      "x11",
+      "Multi-process host. Chrome Remote Desktop starts an X11 desktop "
+      "session for the user, and keeps it running. Requires an installed "
+      "desktop environment that supports X11 (not supported by newer "
+      "versions of GNOME).",
+      "chrome-remote-desktop-x11-session@");
   return *instance;
 }
 
@@ -311,6 +191,9 @@ HostType::GetHostTypes() {
       kHostTypes({
           {GetSingleProcessHostType().name(), &GetSingleProcessHostType()},
           {GetGdmManagedHostType().name(), &GetGdmManagedHostType()},
+          {GetCustomHostType().name(), &GetCustomHostType()},
+          {GetX11HostType().name(), &GetX11HostType()},
+          {GetAutoSessionHostType().name(), &GetAutoSessionHostType()},
       });
   return *kHostTypes;
 }
@@ -340,40 +223,145 @@ void HostType::PrintHostTypeHelp() {
 }
 
 // static
-const HostType* HostType::DetectCurrent(const HostTypeEnvironment& env,
-                                        std::string_view local_user_name) {
-  // A host type is only checked if no host type before it matched.
-  static const HostType* const kHostTypesInDetectionOrder[] = {
-      &GetSingleProcessHostType(),
-      &GetGdmManagedHostType(),
-  };
-  for (const HostType* type : kHostTypesInDetectionOrder) {
-    if (type->IsCurrent(env, local_user_name)) {
-      return type;
-    }
+base::expected<const HostType*, std::string> HostType::GetConfigured(
+    const HostTypeEnvironment& env) {
+  base::FilePath path = env.GetHostTypeRecordPath();
+  // The record decides which host type root sets up, so it must only be
+  // writable by root.
+  auto content = ReadSecureFile(path, env.GetExpectedOwnerUid(),
+                                kMaxHostTypeRecordSizeBytes);
+  if (!content.has_value()) {
+    return base::unexpected(InvalidHostTypeRecordError(
+        path, base::StrCat({"Failed to read it securely: ",
+                            content.error().ToString()})));
   }
+  if (!content->has_value()) {
+    return base::ok(GetFallbackConfigured(env));
+  }
+  std::optional<base::Value> json =
+      base::JSONReader::Read(**content, base::JSON_PARSE_RFC);
+  if (!json.has_value() || !json->is_dict()) {
+    return base::unexpected(
+        InvalidHostTypeRecordError(path, "It is not a JSON dictionary."));
+  }
+  ASSIGN_OR_RETURN(std::string_view name,
+                   json->GetDict().FindStr(kHostTypeRecordKey),
+                   base::unexpected(InvalidHostTypeRecordError(
+                       path, base::StrCat({"It has no string \"",
+                                           kHostTypeRecordKey, "\" field."}))));
+  const HostType* host_type = Find(name);
+  if (!host_type) {
+    return base::unexpected(InvalidHostTypeRecordError(
+        path, base::StrCat({"Unknown host type '", name, "'."})));
+  }
+  return base::ok(host_type);
+}
+
+// static
+const HostType* HostType::GetFallbackConfigured(
+    const HostTypeEnvironment& env) {
+  // gdm-managed requires that there is no session routing config file, while
+  // custom works with any of them.
+  const HostType& multi_process_host_type =
+      FileOrSymlinkExists(env.GetSessionRoutingConfigPath())
+          ? GetCustomHostType()
+          : GetGdmManagedHostType();
+  bool has_multi_process_config = env.MultiProcessConfigExists();
+
+  // 1. The multi-process host config exists and the multi-process host unit
+  //    is enabled.
+  if (has_multi_process_config && env.IsUnitEnabled(kMultiProcessHostUnit)) {
+    return &multi_process_host_type;
+  }
+
+  // 2. Any single-process host unit is enabled or active. It stays enabled
+  //    when the single-process host is stopped or deleted, and takes
+  //    precedence over a multi-process host config that is left over from
+  //    `migrate-host --keep-config`.
+  std::optional<std::vector<std::string>> single_process_units =
+      env.ListEnabledOrActiveUnits(GetSingleProcessUnit("*"));
+  if (single_process_units.has_value() && !single_process_units->empty()) {
+    return &GetSingleProcessHostType();
+  }
+
+  // 3. Neither host unit is enabled. If the multi-process host config exists,
+  //    this is a stopped multi-process host: DaemonController::Stop() disables
+  //    the host unit and keeps the host config.
+  if (has_multi_process_config) {
+    return &multi_process_host_type;
+  }
+
   return nullptr;
 }
 
-bool HostType::HasPerUserUnits(const HostTypeEnvironment& env) const {
-  return false;
+bool HostType::ValidateStartHostHookContext(
+    const HostTypeContext& context) const {
+  if (!requires_local_user()) {
+    return true;
+  }
+  if (context.local_user_name.empty()) {
+    std::cerr << "The " << name() << " host type requires a local user.\n";
+    return false;
+  }
+  if (!IsUserNameSafeForUnitName(context.local_user_name)) {
+    std::cerr << "The " << name() << " host type doesn't support the username '"
+              << context.local_user_name << "'.\n";
+    return false;
+  }
+  return true;
 }
 
-bool HostType::SetUpAndStartHost(const HostTypeContext& context,
-                                 bool keep_existing_setup) const {
-  if (keep_existing_setup) {
-    std::cout << "Keeping the existing " << name() << " setup.\n";
-    return StartHostUnit(context);
+bool HostType::WriteHostTypeRecord(const HostTypeEnvironment& env) const {
+  base::FilePath path = env.GetHostTypeRecordPath();
+  base::FilePath directory = path.DirName();
+  // The directory is also where the multi-process host config is written,
+  // which sets the same mode.
+  if (!base::PathExists(directory)) {
+    base::File::Error error;
+    if (!base::CreateDirectoryAndGetError(directory, &error)) {
+      std::cerr << "Failed to create " << directory << ": "
+                << base::File::ErrorToString(error) << "\n";
+      return false;
+    }
+    if (!base::SetPosixFilePermissions(directory, 0755)) {
+      std::cerr << "Failed to set the permissions of " << directory << ".\n";
+      return false;
+    }
   }
-  if (!RunStartHostHook(context)) {
-    std::cerr << "Failed to start the " << name() << " host.\n";
+  // Never write a record that GetConfigured() would refuse to read.
+  auto directory_check =
+      CheckSecureDirectory(directory, env.GetExpectedOwnerUid());
+  if (!directory_check.has_value()) {
+    std::cerr << "Not writing the host type record " << path << ": "
+              << directory_check.error() << "\n";
+    return false;
+  }
+
+  base::DictValue dict;
+  dict.Set(kHostTypeRecordKey, name());
+  std::optional<std::string> json = base::WriteJson(dict);
+  CHECK(json.has_value());
+  // WriteFileAtomically() writes to a temporary file created with mode 0600 in
+  // the same directory, then renames it over `path` (replacing rather than
+  // following any symlink there). Operating on paths here and in
+  // SetPosixFilePermissions() (which follows symlinks) is fine since the
+  // directory has just been verified to be only writable by its owner.
+  if (!base::ImportantFileWriter::WriteFileAtomically(path, *json)) {
+    std::cerr << "Failed to write the host type record " << path << ".\n";
+    return false;
+  }
+  // Readable by everyone, e.g. by the native messaging host.
+  if (!base::SetPosixFilePermissions(path, 0644)) {
+    std::cerr << "Failed to set the permissions of " << path << ".\n";
     return false;
   }
   return true;
 }
 
 bool HostType::RunStartHostHook(const HostTypeContext& context) const {
-  return SetUpState(context) && StartHostUnit(context);
+  return ValidateStartHostHookContext(context) &&
+         WriteHostTypeRecord(*context.env) && SetUpState(context) &&
+         StartHostUnit(context);
 }
 
 bool HostType::RunStopHostHook(const HostTypeContext& context) const {
@@ -385,6 +373,119 @@ bool HostType::SetUpState(const HostTypeContext& context) const {
 }
 
 bool HostType::CleanUpState(const HostTypeContext& context) const {
+  return true;
+}
+
+// static
+bool HostType::StartUnit(HostTypeEnvironment& env, std::string_view unit) {
+  std::cout << "Starting " << unit << ".\n";
+  if (!env.EnableAndStartUnit(std::string(unit))) {
+    std::cerr << "Failed to start " << unit << ".\n";
+    return false;
+  }
+  return true;
+}
+
+// static
+bool HostType::StopUnitsMatching(HostTypeEnvironment& env,
+                                 std::string_view pattern,
+                                 std::string_view active_unit_warning,
+                                 std::string_view except_unit) {
+  std::optional<std::vector<std::string>> units =
+      env.ListEnabledOrActiveUnits(pattern);
+  if (!units.has_value()) {
+    std::cerr << "Failed to list the units matching " << pattern << ".\n";
+    return false;
+  }
+  for (const std::string& unit : *units) {
+    if (unit != except_unit && !StopUnit(env, unit, active_unit_warning)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// MultiProcessHostType
+
+MultiProcessHostType::MultiProcessHostType() = default;
+
+MultiProcessHostType::~MultiProcessHostType() = default;
+
+// static
+bool MultiProcessHostType::StopAllSingleProcessUnits(HostTypeEnvironment& env) {
+  return StopUnitsMatching(env, GetSingleProcessUnit("*"),
+                           kSingleProcessUnitStopWarning);
+}
+
+// static
+bool MultiProcessHostType::DeleteSessionRoutingConfig(
+    HostTypeEnvironment& env) {
+  base::FilePath path = env.GetSessionRoutingConfigPath();
+  bool existed = FileOrSymlinkExists(path);
+  if (!base::DeleteFile(path)) {
+    std::cerr << "Failed to delete " << path << ".\n";
+    return false;
+  }
+  if (existed) {
+    std::cout << "Deleted the session routing config file " << path << ".\n";
+  }
+  return true;
+}
+
+bool MultiProcessHostType::is_multi_process() const {
+  return true;
+}
+
+bool MultiProcessHostType::StartHostUnit(const HostTypeContext& context) const {
+  return StartUnit(*context.env, kMultiProcessHostUnit);
+}
+
+bool MultiProcessHostType::StopHostUnit(const HostTypeContext& context) const {
+  return StopMultiProcessUnit(*context.env);
+}
+
+bool MultiProcessHostType::SetUpState(const HostTypeContext& context) const {
+  // All users' units are stopped, so that the local user isn't needed, e.g.
+  // after a single-process host was set up for a different user.
+  return StopAllSingleProcessUnits(*context.env) &&
+         UnitSessionHostType::StopAllSessionUnits(*context.env);
+}
+
+bool MultiProcessHostType::CleanUpState(const HostTypeContext& context) const {
+  return DeleteSessionRoutingConfig(*context.env);
+}
+
+// static
+bool MultiProcessHostType::CheckUserNameForSessionRouting(
+    const HostTypeContext& context) {
+  if (!context.is_corp_host &&
+      !SessionRoutingConfig::IsValidUsername(context.local_user_name)) {
+    std::cerr << "Username '" << context.local_user_name
+              << "' is not supported for session routing on this host. Only "
+                 "letters, digits, '_', '.' and '-' are allowed, and the "
+                 "name must not start with '-'.\n";
+    return false;
+  }
+  return true;
+}
+
+// static
+bool MultiProcessHostType::WriteSessionRoutingConfig(
+    const HostTypeContext& context,
+    bool create_remote_user_sessions) {
+  // For corp hosts, omit `sessionUser` so the session user is derived from
+  // the client ID.
+  std::string session_user =
+      context.is_corp_host ? std::string() : context.local_user_name;
+  SessionRoutingConfig config(std::move(session_user),
+                              create_remote_user_sessions,
+                              context.is_corp_host);
+  auto result = config.WriteToFile(context.env->GetSessionRoutingConfigPath());
+  if (!result.has_value()) {
+    std::cerr << "Failed to write the session routing config file: "
+              << result.error() << "\n";
+    return false;
+  }
   return true;
 }
 
@@ -405,8 +506,8 @@ bool IsUserNameSafeForUnitName(std::string_view user_name) {
 }
 
 base::expected<void, std::string> CheckLocalUserForHostTypeSetup(
-    const HostTypeEnvironment& env,
     const HostType& target_host_type,
+    const HostType* current_host_type,
     std::string_view local_user_name) {
   if (!local_user_name.empty()) {
     if (!IsUserNameSafeForUnitName(local_user_name)) {
@@ -420,12 +521,10 @@ base::expected<void, std::string> CheckLocalUserForHostTypeSetup(
         base::StrCat({"A local user is required, since the ",
                       target_host_type.name(), " host type needs one."}));
   }
-  for (const auto& [name, host_type] : HostType::GetHostTypes()) {
-    if (host_type->HasPerUserUnits(env)) {
-      return base::unexpected(
-          "A local user is required, since a per-user Chrome Remote Desktop "
-          "unit is enabled or active.");
-    }
+  if (current_host_type && !current_host_type->is_multi_process()) {
+    return base::unexpected(base::StrCat(
+        {"A local user is required, since the configured ",
+         current_host_type->name(), " host belongs to a local user."}));
   }
   return base::ok();
 }

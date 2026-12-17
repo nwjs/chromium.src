@@ -7,6 +7,7 @@
 
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
+#include "base/time/time.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/contextual_search/contextual_search_context_controller.h"
 #include "components/contextual_search/contextual_search_session_handle.h"
@@ -85,9 +86,10 @@ BASE_DECLARE_FEATURE(kWebUIOmniboxAimPopupDisableAnimation);
 BASE_DECLARE_FEATURE(kWebUIOmniboxFullPopupDoubleClick);
 BASE_DECLARE_FEATURE(kOmniboxEverywhere);
 BASE_DECLARE_FEATURE(kOmniboxEverywhereDeferStatusIcon);
-BASE_DECLARE_FEATURE(kOmniboxEverywherePreHandleMouseDrag);
 BASE_DECLARE_FEATURE(kOmniboxEverywhereDogfoodFeedback);
+BASE_DECLARE_FEATURE(kOmniboxEverywhereSmartChips);
 BASE_DECLARE_FEATURE(kOmniboxEverywhereScreenshotNewWindow);
+BASE_DECLARE_FEATURE(kOmniboxEverywhereNewWindowForAllQueries);
 extern const base::FeatureParam<int>
     kOmniboxEverywhereScreenshotNewWindowWidthParam;
 extern const base::FeatureParam<int>
@@ -106,14 +108,13 @@ BASE_DECLARE_FEATURE(kOmniboxKeepOpenOnFileSelection);
 
 extern const base::FeatureParam<bool> kWebUIOmniboxPopupDebugSxSParam;
 extern const base::FeatureParam<bool> kOmniboxEverywhereProfilePickerParam;
+extern const base::FeatureParam<bool> kOmniboxEverywhereUnboundedParam;
 extern const base::FeatureParam<bool> kOmniboxEverywhereMultilineParam;
 extern const base::FeatureParam<bool>
     kOmniboxEverywhereSingleLineOnInlineAutocompleteParam;
 
 // The serialized base64 encoded `omnibox::NTPComposeboxConfig`.
 extern const base::FeatureParam<std::string> kConfigParam;
-// Whether to enable multi-tab selection in the context menu.
-extern const base::FeatureParam<bool> kContextMenuEnableMultiTabSelection;
 // The maximum number of tab suggestions to show in the composebox context menu.
 extern const base::FeatureParam<int> kContextMenuMaxTabSuggestions;
 // Whether to show image suggestions under the composebox.
@@ -140,6 +141,12 @@ extern const base::FeatureParam<bool> kOmniboxEverywhereSmallFontParam;
 // Controls showing titles under most visited tiles in OmniboxEverywhere.
 extern const base::FeatureParam<bool>
     kOmniboxEverywhereMostVisitedShowTitleParam;
+// Controls showing the New Tab Page promo for OmniboxEverywhere.
+extern const base::FeatureParam<bool> kOmniboxEverywhereNtpPromoParam;
+// Controls how long a screen capture session cached by
+// `CachedScreenSessionStore` may go unused before it is released.
+extern const base::FeatureParam<base::TimeDelta>
+    kOmniboxEverywhereCachedScreenSessionIdleTimeoutParam;
 // Whether or not to show a description in the context menu entrypoint, or just
 // the icon.
 // TODO (crbug.com/509939902): Remove this when finch experiment reference
@@ -161,14 +168,16 @@ extern const base::FeatureParam<bool> kContextButtonHasBackground;
 extern const base::FeatureParam<bool> kContextButtonShapeIsOblong;
 // Whether to show the "Ask about tabs" label for the context menu entrypoint.
 extern const base::FeatureParam<bool> kContextButtonShowSuggestionLabel;
-// If enabled, then the WebUI Omnibox will be rendered in a WebView in the
-// BrowserView.
-extern const base::FeatureParam<bool> kWebUIOmniboxFullPopupUseBrowserView;
 // If enabled, then LocationBarView hosts the Full WebUI Omnibox in a WebView
 // in place of its text field, and the page pops its dropdown out of the
 // toolbar with the Unbounded Element API.
 extern const base::FeatureParam<bool>
     kWebUIOmniboxFullPopupHostUnboundedInLocationBar;
+// For development only: also use the unbounded omnibox with the WebUI location
+// bar, which doesn't host the omnibox yet (crbug.com/584371333). Has no effect
+// unless `kWebUIOmniboxFullPopupHostUnboundedInLocationBar` is enabled too.
+extern const base::FeatureParam<bool>
+    kWebUIOmniboxFullPopupHostUnboundedInWebUILocationBar;
 extern const base::FeatureParam<bool> kWebUIOmniboxFullPopupMultiline;
 // If enabled, the Full WebUI Omnibox shows a button in the input that opens a
 // form to file dogfood feedback.
@@ -187,11 +196,10 @@ bool IsWebUIOmniboxPopupEnabled();
 // Returns true if the webui omnibox should use the WebuiOmniboxFullHandler
 bool ShouldUseWebUIOmniboxFullHandler();
 
-// Returns true if `kWebUIOmniboxInBrowserView` is enabled.
-bool IsWebUIOmniboxInBrowserViewEnabled();
-
 // Returns true if `kWebUIOmniboxFullPopupHostUnboundedInLocationBar` is
-// enabled and Blink's `kUnboundedElement` feature is on.
+// enabled, Blink's `kUnboundedElement` feature is on, and the WebUI location
+// bar is off (only `LocationBarView` can host the omnibox), unless
+// `kWebUIOmniboxFullPopupHostUnboundedInWebUILocationBar` is enabled.
 bool ShouldHostUnboundedOmniboxInLocationBar();
 
 // Returns true if `kWebUIOmniboxDynamicAiModeButton` is enabled and its
@@ -253,10 +261,8 @@ bool IsContentSharingEnabled(
 bool IsCreateImagesEnabled(Profile* profile);
 bool IsDeepSearchEnabled(Profile* profile);
 
-// Returns true if Contextual Tasks experiments are enabled and the user meets
-// the required authentication criteria (signed in with valid credentials and
-// synchronized primary account in cookie jar, or signed-out usage is explicitly
-// allowed).
+// Returns true on non-Android platforms if `profile` is non-null and
+// Contextual Tasks UI is enabled.
 bool AreContextualTasksEligible(Profile* profile);
 
 // Helper to create a QueryControllerConfigParams object from the feature

@@ -94,6 +94,7 @@ if (is_win || is_chromeos || is_mac) {
         "//chrome/browser/ash/file_manager",
         "//chrome/browser/profiles",
         "//chrome/browser/sharesheet",
+        "//chromeos/ash/components/browser_context_helper",
         "//components/prefs",
         "//components/services/app_service",
         "//components/visibility_timer",
@@ -239,8 +240,6 @@ source_set("unit_tests") {
     "//chrome/common",
     "//chrome/test:test_support",
     "//chrome/test/base:chrome_render_view_host_test_harness",
-    "//components/enterprise/isolated_mode",
-    "//components/prefs",
     "//content/public/browser",
     "//content/test:test_support",
     "//testing/gmock",
@@ -253,6 +252,10 @@ source_set("unit_tests") {
 
   if (is_win) {
     deps += [ ":test_support" ]
+  }
+
+  if (is_mac) {
+    deps += [ "//components/enterprise/isolated_mode:test_support" ]
   }
 
   if (is_chromeos) {

@@ -42,9 +42,9 @@ using ::regional_capabilities::SearchEngineChoiceScreenConditions;
 
 std::unique_ptr<KeyedService> BuildRegionalCapabilitiesServiceWithFakeClient(
     country_codes::CountryId country_id,
-    ProfileIOS* profile) {
-  return regional_capabilities::CreateServiceWithFakeClient(
-      *profile->GetPrefs(), country_id);
+    ProfileIOS& profile) {
+  return regional_capabilities::CreateServiceWithFakeClient(*profile.GetPrefs(),
+                                                            country_id);
 }
 
 }  // namespace
@@ -72,8 +72,8 @@ class SearchEngineChoiceUtilTest : public PlatformTest {
         ios::TemplateURLServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(
         ios::RegionalCapabilitiesServiceFactory::GetInstance(),
-        base::BindRepeating(&BuildRegionalCapabilitiesServiceWithFakeClient,
-                            country_codes::CountryId(country_code_)));
+        base::BindOnce(&BuildRegionalCapabilitiesServiceWithFakeClient,
+                       country_codes::CountryId(country_code_)));
     profile_ = std::move(builder).Build();
     template_url_service_ =
         ios::TemplateURLServiceFactory::GetForProfile(profile_.get());

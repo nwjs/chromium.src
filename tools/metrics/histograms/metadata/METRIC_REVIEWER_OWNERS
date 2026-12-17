@@ -3,6 +3,8 @@ evliu@google.com
 jonross@chromium.org
 # account_manager
 sinhak@chromium.org
+# activity_reporter
+sorin@chromium.org
 # android
 ender@google.com
 mthiesse@chromium.org
@@ -349,6 +351,7 @@ smcgruer@chromium.org
 andyphan@chromium.org
 # performance_controls
 agale@chromium.org
+stluong@chromium.org
 # performance_manager
 anthonyvd@chromium.org
 fdoray@chromium.org
@@ -492,6 +495,7 @@ dfried@chromium.org
 dljames@chromium.org
 # toasts
 agale@chromium.org
+stluong@chromium.org
 # translate
 perrier@chromium.org
 curranmax@chromium.org

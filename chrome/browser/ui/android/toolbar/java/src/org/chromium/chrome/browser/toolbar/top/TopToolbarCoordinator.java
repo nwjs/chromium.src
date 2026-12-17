@@ -20,6 +20,7 @@ import androidx.annotation.ColorInt;
 import org.chromium.base.Callback;
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.Log;
+import org.chromium.base.shared_preferences.SharedPreferenceObserver;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.base.supplier.NullableObservableSupplier;
@@ -53,6 +54,8 @@ import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.omnibox.LocationBar;
 import org.chromium.chrome.browser.omnibox.OmniboxStub;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
+import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabObscuringHandler;
@@ -66,6 +69,7 @@ import org.chromium.chrome.browser.toolbar.ToolbarFeatures;
 import org.chromium.chrome.browser.toolbar.ToolbarProgressBar;
 import org.chromium.chrome.browser.toolbar.ToolbarTabController;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant;
+import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarPrefs;
 import org.chromium.chrome.browser.toolbar.back_button.BackButtonCoordinator;
 import org.chromium.chrome.browser.toolbar.download_button.DownloadButtonCoordinator;
 import org.chromium.chrome.browser.toolbar.extensions.ExtensionsToolbarCoordinator;
@@ -90,7 +94,6 @@ import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateMa
 import org.chromium.components.browser_ui.device_lock.DeviceLockActivityLauncher;
 import org.chromium.components.browser_ui.widget.ClipDrawableProgressBar.DrawingInfo;
 import org.chromium.components.feature_engagement.Tracker;
-import org.chromium.components.signin.SigninFeatureMap;
 import org.chromium.ui.base.ActivityResultTracker;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.WindowAndroid;
@@ -185,6 +188,9 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
 
     private final TtcEntryPoint.Observer mTtcEntryPointObserver = this::updateTtcButton;
 
+    /** Follows the toolbar shortcut settings, which decide whether TTC is pinned. */
+    private @Nullable SharedPreferenceObserver mTtcPinnedObserver;
+
     /**
      * Creates a new {@link TopToolbarCoordinator}.
      *
@@ -201,6 +207,7 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
      *     state.
      * @param browsingModeMenuButtonCoordinator Root component for app menu.
      * @param appMenuButtonHelperSupplier For specific handling of the app menu button.
+     * @param tabSwitcherButtonCoordinator Coordinator for the tab switcher button.
      * @param tabCountSupplier Supplier of {@link
      *     org.chromium.chrome.browser.toolbar.CustomTabCount}.
      * @param homepageEnabledSupplier Supplier of whether Home button is enabled.
@@ -219,14 +226,31 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
      *     TabStripTransitionDelegate}.
      * @param tabStripTransitionHandler TabStripTransitionHandler instance.
      * @param onLongClickListener OnLongClickListener for the toolbar.
+     * @param progressBar The {@link ProgressBar} for the toolbar.
+     * @param tabSupplier Supplier of the current tab.
+     * @param toolbarNavControlsEnabledSupplier Supplier for whether toolbar navigation controls are
+     *     enabled.
+     * @param backButtonCoordinator Coordinator for the back navigation button.
+     * @param forwardButtonCoordinator Coordinator for the forward navigation button.
      * @param homeButtonCoordinator The {@link HomeButtonCoordinator} to manage the display and
      *     behavior of the home button.
      * @param topControlsStacker The TopControlsStacker for child objects to check state from.
      * @param browserControlsVisibilityManager BrowserControlsStateProvider instance.
+     * @param incognitoWindowCountSupplier Supplier for the count of incognito windows.
+     * @param profileSupplier Supplier for the current {@link Profile}.
+     * @param omniboxStubSupplier Supplier for the {@link OmniboxStub}.
+     * @param signinAndHistorySyncActivityLauncher Launcher for signin and history sync.
+     * @param windowAndroid The {@link WindowAndroid} instance.
+     * @param activityResultTracker Tracker for activity results.
+     * @param deviceLockActivityLauncher Launcher for device lock activity.
+     * @param bottomSheetController Controller for the bottom sheet.
+     * @param modalDialogManager Manager for modal dialogs.
+     * @param snackbarManager Manager for snackbars.
      * @param onSigninTapped Runnable to be called when the signin button is tapped.
      * @param downloadButtonStateSupplier Supplies the state the download toolbar button should
      *     display.
-     * @param onDownloadButtonClicked Runnable to be called when the download button is tapped.
+     * @param onDownloadButtonClicked Callback invoked when the download button is clicked; receives
+     *     whether the click came from a touchscreen.
      * @param suppressTabStripAtStart if {@code true}, suppress tab strip when Chrome starts.
      * @param omniboxResourceProvider The {@link OmniboxResourceProvider} for Omnibox resources.
      */
@@ -278,7 +302,7 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
             SnackbarManager snackbarManager,
             Runnable onSigninTapped,
             NonNullObservableSupplier<DownloadToolbarButtonState> downloadButtonStateSupplier,
-            Runnable onDownloadButtonClicked,
+            Callback<Boolean> onDownloadButtonClicked,
             boolean suppressTabStripAtStart,
             OmniboxResourceProvider omniboxResourceProvider) {
         mSuppressTabStripAtStart = suppressTabStripAtStart;
@@ -293,29 +317,27 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
                         mToolbarLayout,
                         () -> toolbarDataProvider.getTab());
 
-        if (SigninFeatureMap.sSigninLevelUpButton.isEnabled()) {
-            ViewStub signinButtonStub = mToolbarLayout.findViewById(R.id.signin_button_stub);
-            if (signinButtonStub != null) {
-                mSigninButtonCoordinator =
-                        new SigninButtonCoordinator(
-                                toolbarLayout.getContext(),
-                                windowAndroid,
-                                signinButtonStub,
-                                tabSupplier,
-                                mToolbarLayout::isShowingNtp,
-                                omniboxStubSupplier,
-                                onSigninTapped,
-                                mToolbarLayout::beginButtonTransition,
-                                profileSupplier,
-                                signinAndHistorySyncActivityLauncher,
-                                activityResultTracker,
-                                deviceLockActivityLauncher,
-                                bottomSheetController,
-                                modalDialogManager,
-                                snackbarManager,
-                                normalThemeColorProvider,
-                                incognitoStateProvider);
-            }
+        ViewStub signinButtonStub = mToolbarLayout.findViewById(R.id.signin_button_stub);
+        if (signinButtonStub != null) {
+            mSigninButtonCoordinator =
+                    new SigninButtonCoordinator(
+                            toolbarLayout.getContext(),
+                            windowAndroid,
+                            signinButtonStub,
+                            tabSupplier,
+                            mToolbarLayout::isShowingNtp,
+                            omniboxStubSupplier,
+                            onSigninTapped,
+                            mToolbarLayout::beginButtonTransition,
+                            profileSupplier,
+                            signinAndHistorySyncActivityLauncher,
+                            activityResultTracker,
+                            deviceLockActivityLauncher,
+                            bottomSheetController,
+                            modalDialogManager,
+                            snackbarManager,
+                            normalThemeColorProvider,
+                            incognitoStateProvider);
         }
         if (DownloadFeatures.isDownloadToolbarButtonEnabled()) {
             ViewStub downloadButtonStub = mToolbarLayout.findViewById(R.id.download_button_stub);
@@ -389,6 +411,15 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
             // button should show and handles its clicks.
             mTtcEntryPoint = TtcEntryPoint.from(windowAndroid);
             mTtcEntryPoint.addObserver(mTtcEntryPointObserver);
+            mTtcPinnedObserver =
+                    ChromeSharedPreferences.getInstance()
+                            .observe(
+                                    List.of(
+                                            ChromePreferenceKeys
+                                                    .ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS,
+                                            ChromePreferenceKeys
+                                                    .ADAPTIVE_TOOLBAR_CUSTOMIZATION_ENABLED),
+                                    key -> updateTtcButton());
             updateTtcButton();
         }
         controlContainer.setPostInitializationDependencies(
@@ -640,8 +671,15 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
     private void updateTtcButton() {
         TtcEntryPoint entryPoint = mTtcEntryPoint;
         if (entryPoint == null || !(mToolbarLayout instanceof ToolbarTablet toolbarTablet)) return;
+        // TTC is pinned by choosing it as the toolbar shortcut.
+        boolean isPinned =
+                AdaptiveToolbarPrefs.isCustomizationPreferenceEnabled()
+                        && AdaptiveToolbarPrefs.getCustomizationSetting()
+                                == AdaptiveToolbarButtonVariant.TTC;
         toolbarTablet.setTtcButtonState(
-                entryPoint.shouldShow(), entryPoint.isActive(), v -> entryPoint.toggleSession());
+                entryPoint.shouldShow() && isPinned,
+                entryPoint.isActive(),
+                v -> entryPoint.toggleSession());
     }
 
     /** Cleans up any code as necessary. */
@@ -654,6 +692,10 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
         if (mTtcEntryPoint != null) {
             mTtcEntryPoint.removeObserver(mTtcEntryPointObserver);
             mTtcEntryPoint = null;
+        }
+        if (mTtcPinnedObserver != null) {
+            mTtcPinnedObserver.destroy();
+            mTtcPinnedObserver = null;
         }
         if (mOverlayCoordinator != null) {
             mOverlayCoordinator.destroy();
@@ -723,16 +765,14 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
         mToolbarLayout.onMenuButtonDisabled();
     }
 
-    /**
-     * @return The wrapper for the browsing mode toolbar's menu button.
-     */
+    /** Returns the wrapper for the browsing mode toolbar's menu button. */
     public @Nullable MenuButton getMenuButtonWrapper() {
         return mMenuButtonCoordinator.getMenuButton();
     }
 
     /**
-     * @return The {@link View} representing the download button on the toolbar, or null if not
-     *     inflated or unavailable.
+     * Returns the {@link View} representing the download button on the toolbar, or null if not
+     * inflated or unavailable.
      */
     public @Nullable View getDownloadButtonView() {
         return mDownloadButtonCoordinator != null
@@ -1005,9 +1045,7 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
         mToolbarLayout.finishAnimations();
     }
 
-    /**
-     * @return {@link LocationBar} object this {@link ToolbarLayout} contains.
-     */
+    /** Returns the {@link LocationBar} object this {@link ToolbarLayout} contains. */
     public LocationBar getLocationBar() {
         return mToolbarLayout.getLocationBar();
     }
@@ -1332,9 +1370,7 @@ public class TopToolbarCoordinator implements Toolbar, TopControlLayer {
                 && Boolean.TRUE.equals(mIsGlicPinnedSupplier.get());
     }
 
-    /**
-     * @return The {@link View} representing the Glic action chip on the toolbar.
-     */
+    /** Returns the {@link View} representing the Glic action chip on the toolbar. */
     public @Nullable View getGlicActionChipView() {
         if (mToolbarLayout instanceof ToolbarTablet tabletLayout) {
             return tabletLayout.getGlicActionChipView();

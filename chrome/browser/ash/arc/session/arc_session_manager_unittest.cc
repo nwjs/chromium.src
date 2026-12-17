@@ -19,6 +19,7 @@
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/notreached.h"
 #include "base/observer_list.h"
@@ -56,7 +57,6 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
 #include "chrome/browser/ui/ash/login/fake_login_display_host.h"
-#include "chrome/browser/ui/ash/multi_user/multi_user_util.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
@@ -70,6 +70,9 @@
 #include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
 #include "chromeos/ash/components/dbus/upstart/fake_upstart_client.h"
 #include "chromeos/ash/components/dbus/upstart/upstart_client.h"
+#include "chromeos/ash/components/geolocation/live_location_provider.h"
+#include "chromeos/ash/components/geolocation/location_fetcher.h"
+#include "chromeos/ash/components/geolocation/system_location_provider.h"
 #include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
 #include "chromeos/ash/components/login/auth/auth_events_recorder.h"
 #include "chromeos/ash/components/memory/swap_configuration.h"
@@ -87,6 +90,7 @@
 #include "components/policy/proto/chrome_device_policy.pb.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/testing_pref_service.h"
+#include "components/prefs/testing_pref_store.h"
 #include "components/services/app_service/public/cpp/app_service_registry.h"
 #include "components/session_manager/core/fake_session_manager_delegate.h"
 #include "components/session_manager/core/session_manager.h"
@@ -109,6 +113,8 @@
 #include "google_apis/gaia/gaia_id.h"
 #include "google_apis/gaia/gaia_urls.h"
 #include "net/http/http_status_code.h"
+#include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
+#include "services/network/test/test_url_loader_factory.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/message_center/message_center.h"
 
@@ -215,7 +221,8 @@ class ArcSessionManagerInLoginScreenTest : public testing::Test {
     arc_session_manager_ = CreateTestArcSessionManager(
         std::make_unique<ArcSessionRunner>(
             base::BindRepeating(FakeArcSession::Create)),
-        arc_dlc_installer_.get());
+        arc_dlc_installer_.get(),
+        /*android_management_checker_factory=*/base::NullCallback());
   }
 
   ArcSessionManagerInLoginScreenTest(
@@ -357,7 +364,7 @@ class ArcSessionManagerTestBase : public testing::Test {
     arc_session_manager_ = CreateTestArcSessionManager(
         std::make_unique<ArcSessionRunner>(
             base::BindRepeating(FakeArcSession::Create)),
-        arc_dlc_installer_.get());
+        arc_dlc_installer_.get(), GetAndroidManagementCheckerFactory());
 
     AccountId account_id = SimulateAddUser();
     SimulateUserLogin(account_id);
@@ -461,6 +468,10 @@ class ArcSessionManagerTestBase : public testing::Test {
   }
 
  private:
+  virtual ArcRequirementChecker::AndroidManagementCheckerFactory
+  GetAndroidManagementCheckerFactory() {
+    return base::NullCallback();
+  }
   void StartPreferenceSyncing() const {
     PrefServiceSyncableFromProfile(profile_.get())
         ->GetSyncableService(syncer::PREFERENCES)
@@ -1035,8 +1046,38 @@ TEST_F(ArcSessionManagerTest, Provisioning_Success) {
       ArcProvisioningResult(std::move(result)));
 
   EXPECT_TRUE(prefs->GetBoolean(prefs::kArcSignedIn));
+  EXPECT_TRUE(
+      profile()->GetTestingPrefService()->user_prefs_store()->committed());
   EXPECT_EQ(ArcSessionManager::State::ACTIVE, arc_session_manager()->state());
   EXPECT_TRUE(arc_session_manager()->IsPlaystoreLaunchRequestedForTesting());
+}
+
+TEST_F(ArcSessionManagerTest,
+       Provisioning_UnexpectedStopCommitsClearedArcSignedIn) {
+  session_manager::SessionManager::Get()
+      ->HandleUserSessionStartUpTaskCompleted();
+
+  PrefService* const prefs = profile()->GetPrefs();
+  prefs->SetBoolean(prefs::kArcTermsAccepted, true);
+  prefs->SetBoolean(prefs::kArcSignedIn, true);
+  ASSERT_FALSE(
+      profile()->GetTestingPrefService()->user_prefs_store()->committed());
+
+  arc_session_manager()->SetProfile(profile());
+  arc_session_manager()->Initialize(
+      ConsentAuditorFactory::GetForProfile(profile()));
+  arc_session_manager()->RequestEnable();
+  base::RunLoop().RunUntilIdle();
+  ASSERT_EQ(ArcSessionManager::State::ACTIVE, arc_session_manager()->state());
+
+  arc_session_manager()->OnProvisioningFinished(
+      ArcProvisioningResult(ArcStopReason::CRASH));
+
+  EXPECT_FALSE(prefs->GetBoolean(prefs::kArcSignedIn));
+  EXPECT_TRUE(
+      profile()->GetTestingPrefService()->user_prefs_store()->committed());
+
+  arc_session_manager()->Shutdown();
 }
 
 TEST_F(ArcSessionManagerTest, Provisioning_SigninErrorMetric) {
@@ -1485,6 +1526,8 @@ TEST_F(ArcSessionManagerTest, ClearArcSignedIn) {
   PrefService* const prefs = profile()->GetPrefs();
   ASSERT_TRUE(prefs);
   EXPECT_FALSE(prefs->GetBoolean(prefs::kArcSignedIn));
+  EXPECT_TRUE(
+      profile()->GetTestingPrefService()->user_prefs_store()->committed());
   EXPECT_FALSE(
       arc_session_manager()->GetArcSessionRunnerForTesting()->arc_signed_in());
   EXPECT_FALSE(arc_session_manager()->skipped_terms_of_service_negotiation());
@@ -1688,8 +1731,8 @@ TEST_F(ArcSessionManagerTest, DataCleanUpOnFirstStart) {
       ConsentAuditorFactory::GetForProfile(profile()));
 
   ArcPlayStoreEnabledPreferenceHandler handler(
-      profile(), arc_session_manager(),
-      ConsentAuditorFactory::GetForProfile(profile()));
+      TestingBrowserProcess::GetGlobal()->local_state(), profile(),
+      arc_session_manager(), ConsentAuditorFactory::GetForProfile(profile()));
   handler.Start();
 
   EXPECT_EQ(ArcSessionManager::State::REMOVING_DATA_DIR,
@@ -1729,8 +1772,8 @@ TEST_F(ArcSessionManagerTest, DataCleanUpOnNextStart) {
       ConsentAuditorFactory::GetForProfile(profile()));
 
   ArcPlayStoreEnabledPreferenceHandler handler(
-      profile(), arc_session_manager(),
-      ConsentAuditorFactory::GetForProfile(profile()));
+      TestingBrowserProcess::GetGlobal()->local_state(), profile(),
+      arc_session_manager(), ConsentAuditorFactory::GetForProfile(profile()));
   handler.Start();
 
   EXPECT_EQ(ArcSessionManager::State::REMOVING_DATA_DIR,
@@ -2055,7 +2098,9 @@ TEST_P(ArcSessionManagerPolicyTest, SkippingTerms) {
       ((backup_managed && location_managed) || !is_arc_oobe_optin);
   EXPECT_EQ(ArcSessionManager::State::CHECKING_REQUIREMENTS,
             arc_session_manager()->state());
-  EXPECT_EQ(IsArcOobeOptInActive(), is_arc_oobe_optin);
+  EXPECT_EQ(IsArcOobeOptInActive(
+                CHECK_DEREF(TestingBrowserProcess::GetGlobal()->local_state())),
+            is_arc_oobe_optin);
 
   // Complete provisioning if it's not done yet.
   arc_session_manager()->EmulateRequirementCheckCompletionForTesting();
@@ -2162,6 +2207,21 @@ class ArcSessionOobeOptInNegotiatorTest
     TestingBrowserProcess::GetGlobal()
         ->platform_part()
         ->InitializeComponentManager();
+    TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(
+        test_url_loader_factory_.GetSafeWeakWrapper());
+
+    // SystemLocationProvider is required by TimeZoneResolverManager.
+    ash::SystemLocationProvider::Initialize(
+        std::make_unique<ash::LiveLocationProvider>(
+            std::make_unique<ash::LocationFetcher>(
+                TestingBrowserProcess::GetGlobal()
+                    ->shared_url_loader_factory())));
+
+    // TimeZoneResolverManager is required by FakeLoginDisplayHost when
+    // StartWizard() is used.
+    TestingBrowserProcess::GetGlobal()
+        ->platform_part()
+        ->InitializeTimezoneResolverManager();
 
     ArcSessionManager::SetArcTermsOfServiceOobeNegotiatorEnabledForTesting(
         true);
@@ -2218,6 +2278,9 @@ class ArcSessionOobeOptInNegotiatorTest
     ArcSessionManager::SetArcTermsOfServiceOobeNegotiatorEnabledForTesting(
         false);
 
+    TestingBrowserProcess::GetGlobal()->platform_part()->StartTearDown();
+    ash::SystemLocationProvider::DestroyForTesting();
+    TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(nullptr);
     TestingBrowserProcess::GetGlobal()
         ->platform_part()
         ->ShutdownComponentManager();
@@ -2266,6 +2329,7 @@ class ArcSessionOobeOptInNegotiatorTest
   std::unique_ptr<user_manager::MultiUserSignInPolicyController>
       multi_user_sign_in_policy_controller_;
   std::unique_ptr<ash::FakeLoginDisplayHost> fake_login_display_host_;
+  network::TestURLLoaderFactory test_url_loader_factory_;
 };
 
 INSTANTIATE_TEST_SUITE_P(All,
@@ -2400,7 +2464,9 @@ class ArcSessionRetryTest
       profile()->GetTestingPrefService()->SetManagedPref(
           prefs::kArcLocationServiceEnabled,
           std::make_unique<base::Value>(false));
-      EXPECT_FALSE(arc::IsArcTermsOfServiceNegotiationNeeded(profile()));
+      EXPECT_FALSE(IsArcTermsOfServiceNegotiationNeeded(
+          CHECK_DEREF(TestingBrowserProcess::GetGlobal()->local_state()),
+          profile()));
     }
   }
 
@@ -2566,14 +2632,26 @@ class ArcTransitionToManagedTest
 
     const std::string profile_name = profile()->GetProfileUserName();
     identity_test_environment_.MakeAccountAvailable(profile_name);
-    signin::IdentityManager* identity_manager =
-        identity_test_environment_.identity_manager();
-    CoreAccountId account_id = identity_manager->PickAccountIdForAccount(
-        signin::GetTestGaiaIdForEmail(profile_name), profile_name);
+  }
 
+  bool user_become_managed() const { return GetParam(); }
+
+  bool ShouldArcTransitionToManaged() const { return user_become_managed(); }
+
+ protected:
+  signin::IdentityTestEnvironment identity_test_environment_;
+
+ private:
+  ArcRequirementChecker::AndroidManagementCheckerFactory
+  GetAndroidManagementCheckerFactory() override {
     // Inject a fake AndroidManagementClient to return MANAGED as the result.
-    arc_session_manager()->SetAndroidManagementCheckerFactoryForTesting(
-        base::BindLambdaForTesting([=](Profile* profile, bool retry_on_error) {
+    return base::BindLambdaForTesting(
+        [this](Profile* profile, bool retry_on_error) {
+          const std::string profile_name = profile->GetProfileUserName();
+          signin::IdentityManager* identity_manager =
+              identity_test_environment_.identity_manager();
+          CoreAccountId account_id = identity_manager->PickAccountIdForAccount(
+              signin::GetTestGaiaIdForEmail(profile_name), profile_name);
           auto fake_client =
               std::make_unique<policy::FakeAndroidManagementClient>();
           fake_client->SetResult(
@@ -2582,17 +2660,8 @@ class ArcTransitionToManagedTest
           return std::make_unique<ArcAndroidManagementChecker>(
               profile, identity_manager, account_id, retry_on_error,
               std::move(fake_client));
-        }));
+        });
   }
-
-  bool user_become_managed() const { return GetParam(); }
-
-  bool ShouldArcTransitionToManaged() const {
-    return user_become_managed();
-  }
-
- protected:
-  signin::IdentityTestEnvironment identity_test_environment_;
 };
 
 TEST_P(ArcTransitionToManagedTest, TransitionFlow) {

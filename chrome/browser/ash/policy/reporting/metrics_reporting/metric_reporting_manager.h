@@ -27,14 +27,14 @@
 #include "chrome/browser/ash/settings/device_settings_service.h"
 #include "chrome/browser/chromeos/reporting/user_reporting_settings.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chromeos/ash/components/metrics_reporting/collector_base.h"
+#include "chromeos/ash/components/metrics_reporting/event_driven_telemetry_collector_pool.h"
+#include "chromeos/ash/components/metrics_reporting/metric_event_observer.h"
+#include "chromeos/ash/components/metrics_reporting/metric_event_observer_manager.h"
+#include "chromeos/ash/components/metrics_reporting/metric_report_queue.h"
+#include "chromeos/ash/components/metrics_reporting/periodic_event_collector.h"
 #include "chromeos/ash/services/cros_healthd/public/mojom/cros_healthd_probe.mojom.h"
 #include "components/reporting/client/report_queue_configuration.h"
-#include "components/reporting/metrics/collector_base.h"
-#include "components/reporting/metrics/event_driven_telemetry_collector_pool.h"
-#include "components/reporting/metrics/metric_event_observer.h"
-#include "components/reporting/metrics/metric_event_observer_manager.h"
-#include "components/reporting/metrics/metric_report_queue.h"
-#include "components/reporting/metrics/periodic_event_collector.h"
 #include "components/reporting/proto/synced/metric_data.pb.h"
 #include "components/reporting/proto/synced/record.pb.h"
 #include "components/reporting/util/rate_limiter_interface.h"
@@ -185,8 +185,8 @@ class MetricReportingManager : public policy::ManagedSessionService::Observer,
   void DeviceSettingsUpdated() override;
 
   // EventDrivenTelemetryCollectorPool:
-  std::vector<raw_ptr<CollectorBase, VectorExperimental>>
-  GetTelemetryCollectors(MetricEventType event_type) override;
+  std::vector<raw_ptr<CollectorBase>> GetTelemetryCollectors(
+      MetricEventType event_type) override;
 
   // Can be nullptr of the feature flag is not enabled.
   FatalCrashEventsObserver* fatal_crash_events_observer();
@@ -221,15 +221,9 @@ class MetricReportingManager : public policy::ManagedSessionService::Observer,
  private:
   void Shutdown();
 
-  // Init telemetry samplers that it is allowed to be used even before login.
-  void InitDeviceTelemetrySamplers();
-
   // Init samplers, collectors and event observers that need to start after an
   // affiliated user login with no delay, should only be called once on login.
   void InitOnAffiliatedLogin(Profile* profile);
-
-  // Init telemetry samplers that can only be used in affiliated users sessions.
-  void InitTelemetrySamplersOnAffiliatedLogin();
 
   // Init collectors and event observers that need to start after an affiliated
   // user login with a delay, should only be scheduled once on login.
@@ -379,9 +373,6 @@ class MetricReportingManager : public policy::ManagedSessionService::Observer,
   void InitNetworkPeriodicCollector(const std::string& collector_name,
                                     std::unique_ptr<Sampler> sampler);
 
-  void InitNetworkConfiguredSampler(const std::string& sampler_name,
-                                    std::unique_ptr<Sampler> sampler);
-
   // Initializes app telemetry samplers for the given profile.
   void InitAppCollectors(Profile* profile);
 
@@ -407,8 +398,8 @@ class MetricReportingManager : public policy::ManagedSessionService::Observer,
 
   base::TimeDelta GetUploadDelay() const;
 
-  std::vector<raw_ptr<CollectorBase, VectorExperimental>>
-  GetTelemetryCollectorsFromSetting(std::string_view setting_name);
+  std::vector<raw_ptr<CollectorBase>> GetTelemetryCollectorsFromSetting(
+      std::string_view setting_name);
 
   const raw_ref<::network::NetworkQualityTracker> network_quality_tracker_;
 

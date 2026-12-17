@@ -100,8 +100,8 @@ class BackgroundDownloadServiceTest
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         BackgroundDownloadServiceFactory::GetInstance(),
-        base::BindRepeating(
-            &BackgroundDownloadServiceTest::MakeBackgroundDowloadService,
+        base::BindOnce(
+            &BackgroundDownloadServiceTest::MakeBackgroundDownloadService,
             base::Unretained(this)));
     profile_ = std::move(builder).Build();
 
@@ -143,15 +143,15 @@ class BackgroundDownloadServiceTest
   // Factory for BackgroundDownloadService injecting a FakeClient into the
   // service. A pointer to the FakeClient object is kept in the test fixture
   // instance to allow test cases to manipulate it.
-  std::unique_ptr<KeyedService> MakeBackgroundDowloadService(
-      ProfileIOS* profile) {
+  std::unique_ptr<KeyedService> MakeBackgroundDownloadService(
+      ProfileIOS& profile) {
     DCHECK(!fake_client_);
     auto fake_client = std::make_unique<NiceMock<FakeClient>>();
     fake_client_ = fake_client.get();
     auto clients = std::make_unique<download::DownloadClientMap>();
     clients->emplace(download::DownloadClient::TEST, std::move(fake_client));
     return BackgroundDownloadServiceFactory::GetInstance()
-        ->BuildServiceWithClients(*profile, std::move(clients));
+        ->BuildServiceWithClients(profile, std::move(clients));
   }
 
  private:

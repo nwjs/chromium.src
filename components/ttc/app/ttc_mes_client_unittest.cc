@@ -14,18 +14,23 @@
 #include <vector>
 
 #include "base/containers/span.h"
+#include "base/json/json_reader.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
+#include "base/values.h"
 #include "components/optimization_guide/core/model_execution/remote_model_executor.h"
 #include "components/optimization_guide/core/model_execution/test/mock_remote_model_executor.h"
 #include "components/optimization_guide/proto/features/streaming/ttc.pb.h"
+#include "components/optimization_guide/proto/features/wire/tool_declaration.pb.h"
 #include "components/ttc/app/public/debug_sink.h"
 #include "components/ttc/app/public/error_codes.h"
+#include "components/ttc/app/public/page_context_types.h"
 #include "components/ttc/app/public/tool_types.h"
 #include "components/ttc/app/ttc_backend.h"
 #include "components/ttc/features.h"
@@ -40,7 +45,7 @@ namespace {
 class FakeObserver : public TtcBackend::Observer {
  public:
   void OnBackendInitialized() override {}
-  void OnBackendClosed() override {}
+  void OnBackendClosed() override { ++closed_count_; }
   void OnBackendError(ErrorCode error) override { last_error_ = error; }
   void OnTranscriptions(const std::string& input_transcription,
                         const std::string& output_transcription) override {}
@@ -60,20 +65,33 @@ class FakeObserver : public TtcBackend::Observer {
   void OnUserTurnStateUpdate(UserTurnStateUpdate update) override {
     user_turn_state_updates_.push_back(update);
   }
-  void OnToolCall(const ToolRequest& tool_request,
-                  ToolResponseCallback response_callback) override {
-    last_tool_call_id_ = tool_request.call_id;
-    tool_response_callback_ = std::move(response_callback);
+  void OnToolCallBatch(std::vector<PendingToolCall> tool_calls) override {
+    std::vector<std::string>& batch = tool_call_batches_.emplace_back();
+    for (PendingToolCall& tool_call : tool_calls) {
+      batch.push_back(tool_call.request.call_id);
+      tool_response_callbacks_.push_back(std::move(tool_call.callback));
+    }
   }
   void OnJournalEvent(const ServerJournalEvent& journal_event) override {}
 
   int audio_output_count() const { return audio_output_count_; }
   const std::vector<int16_t>& last_samples() const { return last_samples_; }
   int64_t last_sequence_number() const { return last_sequence_number_; }
+  int closed_count() const { return closed_count_; }
   std::optional<ErrorCode> last_error() const { return last_error_; }
-  const std::string& last_tool_call_id() const { return last_tool_call_id_; }
+  // The call IDs of each batch passed to `OnToolCallBatch()`.
+  const std::vector<std::vector<std::string>>& tool_call_batches() const {
+    return tool_call_batches_;
+  }
+  // Returns the callback of the most recent call passed to
+  // `OnToolCallBatch()`.
   ToolResponseCallback TakeToolResponseCallback() {
-    return std::move(tool_response_callback_);
+    return std::move(tool_response_callbacks_.back());
+  }
+  // Returns the callback of the `index`th call passed to `OnToolCallBatch()`,
+  // counting across batches.
+  ToolResponseCallback TakeToolResponseCallback(size_t index) {
+    return std::move(tool_response_callbacks_.at(index));
   }
   const std::vector<std::pair<ModelTurnStateUpdate, int64_t>>&
   model_turn_state_updates() const {
@@ -84,9 +102,10 @@ class FakeObserver : public TtcBackend::Observer {
   }
 
  private:
-  std::string last_tool_call_id_;
-  ToolResponseCallback tool_response_callback_;
+  std::vector<std::vector<std::string>> tool_call_batches_;
+  std::vector<ToolResponseCallback> tool_response_callbacks_;
   int audio_output_count_ = 0;
+  int closed_count_ = 0;
   std::vector<int16_t> last_samples_;
   int64_t last_sequence_number_ = -1;
   std::optional<ErrorCode> last_error_;
@@ -96,28 +115,27 @@ class FakeObserver : public TtcBackend::Observer {
 };
 
 // Stands in for a live MES session so that Connect() succeeds without any
-// network access.
+// network access. Each frame sent is parsed into `last_sent_frame`, which the
+// caller owns and which must outlive the session.
 class FakeRemoteModelExecutionSession
     : public optimization_guide::RemoteModelExecutionSession {
  public:
+  explicit FakeRemoteModelExecutionSession(
+      std::optional<optimization_guide::proto::TtcClientFrame>& last_sent_frame)
+      : last_sent_frame_(last_sent_frame) {}
+
   void Send(const google::protobuf::MessageLite& message) override {
-    ++sent_frame_count_;
     optimization_guide::proto::TtcClientFrame frame;
     if (frame.ParseFromString(message.SerializeAsString())) {
-      last_sent_frame_ = std::move(frame);
+      *last_sent_frame_ = std::move(frame);
     }
   }
   void AddObserver(Observer* observer) override { observer_ = observer; }
   void RemoveObserver(Observer* observer) override { observer_ = nullptr; }
 
-  const std::optional<optimization_guide::proto::TtcClientFrame>&
-  last_sent_frame() const {
-    return last_sent_frame_;
-  }
-
  private:
-  int sent_frame_count_ = 0;
-  std::optional<optimization_guide::proto::TtcClientFrame> last_sent_frame_;
+  const raw_ref<std::optional<optimization_guide::proto::TtcClientFrame>>
+      last_sent_frame_;
   raw_ptr<Observer> observer_ = nullptr;
 };
 
@@ -152,11 +170,16 @@ class FakeDebugSink : public DebugSink {
               tool_events.push_back(
                   base::StrCat({"response:", response.call_id}));
               last_response_json = response.response_json;
+              last_response_image_mime_type = response.image_mime_type;
+              last_response_image_bytes = response.image_bytes;
             },
             [&](const PlaybackStatus& status) {
-              client_frames.push_back(base::StrCat(
-                  {"playback_status:",
-                   base::NumberToString(status.last_played_sequence_number)}));
+              client_frames.push_back(
+                  base::StrCat({"playback_status:",
+                                base::NumberToString(
+                                    status.playback_progress.InMilliseconds()),
+                                "|", status.playback_complete ? "1" : "0", "|",
+                                base::NumberToString(status.generation_id)}));
             },
             [&](const CloseRequest& close) {
               client_frames.push_back(
@@ -239,6 +262,8 @@ class FakeDebugSink : public DebugSink {
   std::string journal;
   std::vector<std::string> tool_events;
   std::string last_response_json;
+  std::string last_response_image_mime_type;
+  size_t last_response_image_bytes = 0;
 };
 
 // Re-exposes the frame handler so tests can deliver server frames as if they
@@ -292,9 +317,12 @@ optimization_guide::proto::TtcServerFrame MakeUserTurnStateFrame(
 class TtcMesClientTest : public testing::Test {
  public:
   TtcMesClientTest() {
-    ON_CALL(model_executor_, StartStreamingSession).WillByDefault([] {
-      return std::make_unique<FakeRemoteModelExecutionSession>();
-    });
+    ON_CALL(model_executor_, StartStreamingSession)
+        .WillByDefault([this](auto, const auto&, auto callback) {
+          streaming_callback_ = std::move(callback);
+          return std::make_unique<FakeRemoteModelExecutionSession>(
+              last_sent_frame_);
+        });
 
     client_ =
         std::make_unique<TestTtcMesClient>(&model_executor_, &debug_sink_);
@@ -304,12 +332,23 @@ class TtcMesClientTest : public testing::Test {
  protected:
   TestTtcMesClient& client() { return *client_; }
 
+  // The last frame `client_` sent to the server.
+  const optimization_guide::proto::TtcClientFrame& last_sent_frame() {
+    CHECK(last_sent_frame_);
+    return *last_sent_frame_;
+  }
+
   base::test::TaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   FakeDebugSink debug_sink_;
   FakeObserver observer_;
   testing::NiceMock<optimization_guide::MockRemoteModelExecutor>
       model_executor_;
+  optimization_guide::OptimizationGuideModelExecutionStreamingCallback
+      streaming_callback_;
+  // Written by the sessions `client_` creates; declared before `client_` so
+  // that it outlives them.
+  std::optional<optimization_guide::proto::TtcClientFrame> last_sent_frame_;
   std::unique_ptr<TestTtcMesClient> client_;
 };
 
@@ -444,6 +483,69 @@ TEST_F(TtcMesClientTest, CloseStopsSetupTimeout) {
   EXPECT_EQ(observer_.last_error(), std::nullopt);
 }
 
+TEST_F(TtcMesClientTest, CloseSendsCloseSessionRequestWhenConnected) {
+  client().OnConnectionStateChanged(
+      optimization_guide::RemoteModelExecutionSession::ConnectionState::
+          kConnected,
+      /*disconnect_reason=*/std::nullopt);
+
+  client().Close();
+
+  EXPECT_TRUE(last_sent_frame().has_close_request());
+  EXPECT_THAT(debug_sink_.client_frames,
+              testing::ElementsAre("setup_request", "close_request:"));
+}
+
+TEST_F(TtcMesClientTest, CloseBeforeConnectedSendsNoCloseSessionRequest) {
+  client().Close();
+
+  EXPECT_THAT(debug_sink_.client_frames, testing::ElementsAre("setup_request"));
+}
+
+TEST_F(TtcMesClientTest, CloseAfterDisconnectSendsNoCloseSessionRequest) {
+  using Session = optimization_guide::RemoteModelExecutionSession;
+  client().OnConnectionStateChanged(Session::ConnectionState::kConnected,
+                                    /*disconnect_reason=*/std::nullopt);
+  client().OnConnectionStateChanged(Session::ConnectionState::kDisconnected,
+                                    Session::DisconnectReason::kServerClosed);
+
+  client().Close();
+
+  EXPECT_THAT(debug_sink_.client_frames, testing::ElementsAre("setup_request"));
+}
+
+TEST_F(TtcMesClientTest, MapsStreamingErrorsAndStopsSetupTimer) {
+  using Error = optimization_guide::OptimizationGuideModelExecutionError;
+  ASSERT_TRUE(streaming_callback_);
+  auto send_error = [&](Error::ModelExecutionError code) {
+    streaming_callback_.Run(
+        optimization_guide::OptimizationGuideModelStreamingResult(
+            base::unexpected(Error::FromModelExecutionError(code)),
+            /*execution_info=*/nullptr));
+  };
+
+  send_error(Error::ModelExecutionError::kPermissionDenied);
+  EXPECT_EQ(observer_.last_error(), ErrorCode::kPermissionDenied);
+  task_environment_.FastForwardBy(kTtcSetupTimeout.Get());
+  EXPECT_EQ(observer_.last_error(), ErrorCode::kPermissionDenied);
+
+  send_error(Error::ModelExecutionError::kGenericFailure);
+  EXPECT_EQ(observer_.last_error(), ErrorCode::kInternalBackendError);
+}
+
+TEST_F(TtcMesClientTest, DisconnectStopsSetupTimeoutAndSkipsClosedOnError) {
+  using Session = optimization_guide::RemoteModelExecutionSession;
+  client().OnConnectionStateChanged(Session::ConnectionState::kDisconnected,
+                                    Session::DisconnectReason::kError);
+  EXPECT_EQ(observer_.closed_count(), 0);
+  task_environment_.FastForwardBy(kTtcSetupTimeout.Get());
+  EXPECT_EQ(observer_.last_error(), std::nullopt);
+
+  client().OnConnectionStateChanged(Session::ConnectionState::kDisconnected,
+                                    Session::DisconnectReason::kServerClosed);
+  EXPECT_EQ(observer_.closed_count(), 1);
+}
+
 TEST_F(TtcMesClientTest, DebugSinkGetsExactSentAudio) {
   const std::vector<int16_t> pcm = {1, -1, 32767, -32768};
   client().SendAudioChunk(pcm);
@@ -467,19 +569,23 @@ TEST_F(TtcMesClientTest, DebugSinkGetsClientFrames) {
   client().SendTextInput("hi");
   optimization_guide::proto::AnnotatedPageContent apc;
   apc.mutable_main_frame_data()->set_title("page");
-  client().SendContextUpdate(GURL("https://a.test/"), "title", apc);
+  client().SendContextUpdate(SharedPageContext(
+      TabContextInfo(GURL("https://a.test/"), "title", "text/html"), apc));
   std::vector<ToolDefinition> tools(2);
   tools[0].name = "open_tab";
   tools[1].name = "scroll";
   client().SendToolSetUpdate(tools);
-  client().ReportPlaybackStatus(12);
+  client().ReportPlaybackStatus(base::Milliseconds(1250),
+                                /*playback_complete=*/true,
+                                /*generation_id=*/12);
 
-  EXPECT_THAT(debug_sink_.client_frames,
-              testing::ElementsAre(
-                  "text_input:hi",
-                  base::StrCat({"context_update:https://a.test/|",
-                                base::NumberToString(apc.ByteSizeLong())}),
-                  "toolset_update:open_tab,scroll", "playback_status:12"));
+  EXPECT_THAT(
+      debug_sink_.client_frames,
+      testing::ElementsAre(
+          "text_input:hi",
+          base::StrCat({"context_update:https://a.test/|",
+                        base::NumberToString(apc.ByteSizeLong())}),
+          "toolset_update:open_tab,scroll", "playback_status:1250|1|12"));
   EXPECT_EQ(debug_sink_.dropped, 0);
 }
 
@@ -529,7 +635,7 @@ TEST_F(TtcMesClientTest, DebugSinkReportsFrameKinds) {
   client().HandleServerFrame(transcript);
 
   optimization_guide::proto::TtcServerFrame tool;
-  tool.mutable_tool_call()->set_name("open_tab");
+  tool.mutable_tool_call_batch()->add_tool_calls()->set_name("open_tab");
   client().HandleServerFrame(tool);
 
   optimization_guide::proto::TtcServerFrame done;
@@ -550,21 +656,25 @@ TEST_F(TtcMesClientTest, DebugSinkReportsFrameWithoutContentAsUnknown) {
   EXPECT_THAT(debug_sink_.frames, testing::ElementsAre("unknown"));
 }
 
-optimization_guide::proto::TtcServerFrame MakeToolCallFrame(
-    const std::string& call_id,
-    const std::string& arguments_json) {
+optimization_guide::proto::TtcServerFrame MakeToolCallBatchFrame(
+    const std::vector<std::pair<std::string, std::string>>&
+        call_ids_and_arguments) {
   optimization_guide::proto::TtcServerFrame frame;
-  auto* tool_call = frame.mutable_tool_call();
-  tool_call->set_name("navigate");
-  tool_call->set_call_id(call_id);
-  tool_call->set_arguments_json(arguments_json);
+  auto* batch = frame.mutable_tool_call_batch();
+  for (const auto& [call_id, arguments_json] : call_ids_and_arguments) {
+    auto* tool_call = batch->add_tool_calls();
+    tool_call->set_name("navigate");
+    tool_call->set_call_id(call_id);
+    tool_call->set_arguments_json(arguments_json);
+  }
   return frame;
 }
 
 TEST_F(TtcMesClientTest, ToolCallIdIsPropagatedAndReported) {
   client().HandleServerFrame(
-      MakeToolCallFrame("call-1", R"({"url":"https://a.test"})"));
-  EXPECT_EQ(observer_.last_tool_call_id(), "call-1");
+      MakeToolCallBatchFrame({{"call-1", R"({"url":"https://a.test"})"}}));
+  EXPECT_THAT(observer_.tool_call_batches(),
+              testing::ElementsAre(testing::ElementsAre("call-1")));
   ASSERT_EQ(debug_sink_.tool_events.size(), 1u);
   EXPECT_EQ(debug_sink_.tool_events[0],
             R"(received:call-1:navigate:{"url":"https://a.test"})");
@@ -575,9 +685,61 @@ TEST_F(TtcMesClientTest, ToolCallIdIsPropagatedAndReported) {
   EXPECT_FALSE(debug_sink_.last_response_json.empty());
 }
 
+// An image from the tool is sent alongside the JSON result.
+TEST_F(TtcMesClientTest, ToolResponseImageIsSent) {
+  client().HandleServerFrame(MakeToolCallBatchFrame({{"call-1", "{}"}}));
+  base::DictValue result;
+  result.Set("width", 2);
+  observer_.TakeToolResponseCallback().Run(ToolResponse::Success(
+      std::move(result), VisualContent{.image_data = {0xff, 0xd8, 0xff},
+                                       .mime_type = "image/jpeg"}));
+
+  const auto& sent = last_sent_frame().tool_response();
+  ASSERT_TRUE(sent.has_visual_content());
+  EXPECT_EQ(sent.visual_content().image_data(), "\xff\xd8\xff");
+  EXPECT_EQ(sent.visual_content().mime_type(), "image/jpeg");
+  EXPECT_EQ(debug_sink_.last_response_image_mime_type, "image/jpeg");
+  EXPECT_EQ(debug_sink_.last_response_image_bytes, 3u);
+  EXPECT_THAT(debug_sink_.last_response_json, testing::HasSubstr("\"width\""));
+  EXPECT_THAT(debug_sink_.last_response_json, testing::HasSubstr("\"ok\""));
+}
+
+TEST_F(TtcMesClientTest, ToolResponseWithoutImageSendsNoImage) {
+  client().HandleServerFrame(MakeToolCallBatchFrame({{"call-1", "{}"}}));
+  observer_.TakeToolResponseCallback().Run(ToolResponse::Success());
+  EXPECT_FALSE(last_sent_frame().tool_response().has_visual_content());
+  EXPECT_FALSE(debug_sink_.last_response_json.empty());
+  EXPECT_TRUE(debug_sink_.last_response_image_mime_type.empty());
+  EXPECT_EQ(debug_sink_.last_response_image_bytes, 0u);
+}
+
+TEST_F(TtcMesClientTest, ToolResponseWithoutStatusIsSentAsOk) {
+  client().HandleServerFrame(MakeToolCallBatchFrame({{"call-1", "{}"}}));
+  observer_.TakeToolResponseCallback().Run(
+      ToolResponse::Success(base::DictValue().Set("width", 2)));
+
+  EXPECT_EQ(base::JSONReader::ReadDict(
+                last_sent_frame().tool_response().response_json(),
+                base::JSON_PARSE_RFC),
+            base::DictValue().Set("width", 2).Set("status", "ok"));
+}
+
+// A tool's own status, such as get_pointer's "no_active_pointer", reaches the
+// server.
+TEST_F(TtcMesClientTest, ToolResponseKeepsStatusOfTool) {
+  client().HandleServerFrame(MakeToolCallBatchFrame({{"call-1", "{}"}}));
+  observer_.TakeToolResponseCallback().Run(ToolResponse::Success(
+      base::DictValue().Set("status", "no_active_pointer")));
+
+  EXPECT_EQ(base::JSONReader::ReadDict(
+                last_sent_frame().tool_response().response_json(),
+                base::JSON_PARSE_RFC),
+            base::DictValue().Set("status", "no_active_pointer"));
+}
+
 // The error response is the only report of the rejection.
 TEST_F(TtcMesClientTest, ToolCallWithInvalidJsonIsAnsweredWithError) {
-  client().HandleServerFrame(MakeToolCallFrame("call-2", "{not json"));
+  client().HandleServerFrame(MakeToolCallBatchFrame({{"call-2", "{not json"}}));
   EXPECT_THAT(debug_sink_.tool_events,
               testing::ElementsAre("received:call-2:navigate:{not json",
                                    "response:call-2"));
@@ -586,13 +748,56 @@ TEST_F(TtcMesClientTest, ToolCallWithInvalidJsonIsAnsweredWithError) {
 }
 
 TEST_F(TtcMesClientTest, ToolResponseAfterCloseIsOnlyReportedAsDropped) {
-  client().HandleServerFrame(MakeToolCallFrame("call-3", "{}"));
+  client().HandleServerFrame(MakeToolCallBatchFrame({{"call-3", "{}"}}));
   ToolResponseCallback callback = observer_.TakeToolResponseCallback();
   client().Close();
   std::move(callback).Run(ToolResponse::Success());
   EXPECT_THAT(debug_sink_.tool_events,
               testing::ElementsAre("received:call-3:navigate:{}"));
   EXPECT_EQ(debug_sink_.dropped, 1);
+}
+
+// The calls in a batch are passed on together; running them is up to the
+// observer.
+TEST_F(TtcMesClientTest, ToolCallBatchIsPassedOnTogether) {
+  client().HandleServerFrame(
+      MakeToolCallBatchFrame({{"call-a", "{}"}, {"call-b", "{}"}}));
+  client().HandleServerFrame(MakeToolCallBatchFrame({{"call-c", "{}"}}));
+
+  EXPECT_THAT(observer_.tool_call_batches(),
+              testing::ElementsAre(testing::ElementsAre("call-a", "call-b"),
+                                   testing::ElementsAre("call-c")));
+  EXPECT_THAT(debug_sink_.tool_events,
+              testing::ElementsAre("received:call-a:navigate:{}",
+                                   "received:call-b:navigate:{}",
+                                   "received:call-c:navigate:{}"));
+
+  // Each call in a batch is answered with its own call ID.
+  observer_.TakeToolResponseCallback(1).Run(ToolResponse::Success());
+  EXPECT_EQ(debug_sink_.tool_events.back(), "response:call-b");
+  observer_.TakeToolResponseCallback(0).Run(ToolResponse::Success());
+  EXPECT_EQ(debug_sink_.tool_events.back(), "response:call-a");
+}
+
+// A call in a batch with unparsable arguments fails the batch: it and the
+// calls after it are answered with errors without being passed on.
+TEST_F(TtcMesClientTest, ToolCallBatchInvalidJsonAbortsLaterCalls) {
+  client().HandleServerFrame(MakeToolCallBatchFrame(
+      {{"call-a", "{}"}, {"call-b", "{not json"}, {"call-c", "{}"}}));
+
+  EXPECT_THAT(observer_.tool_call_batches(),
+              testing::ElementsAre(testing::ElementsAre("call-a")));
+  EXPECT_THAT(debug_sink_.tool_events,
+              testing::ElementsAre("received:call-a:navigate:{}",
+                                   "received:call-b:navigate:{not json",
+                                   "received:call-c:navigate:{}",
+                                   "response:call-b", "response:call-c"));
+  std::optional<base::DictValue> last_response = base::JSONReader::ReadDict(
+      debug_sink_.last_response_json, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(last_response);
+  EXPECT_EQ(
+      last_response->FindIntByDottedPath("error.code"),
+      static_cast<int>(actor::mojom::ActionResultCode::kActionsCancelled));
 }
 
 TEST_F(TtcMesClientTest, DebugSinkGetsServerErrorDetails) {
@@ -648,8 +853,8 @@ TEST_F(TtcMesClientTest, NullDebugSinkIsSafe) {
   frames.push_back(MakeAudioFrame(std::string("\x01", 1), /*seq=*/2));
   frames.emplace_back().mutable_interrupted();
   frames.emplace_back().mutable_turn_complete();
-  frames.push_back(MakeToolCallFrame("call-1", "{}"));
-  frames.push_back(MakeToolCallFrame("call-2", "{not json"));
+  frames.push_back(MakeToolCallBatchFrame({{"call-1", "{}"}}));
+  frames.push_back(MakeToolCallBatchFrame({{"call-2", "{not json"}}));
   frames.push_back(
       MakeServerErrorFrame(optimization_guide::proto::ServerErrorNotification::
                                ERROR_CODE_INTERNAL_BACKEND_ERROR));
@@ -668,10 +873,12 @@ TEST_F(TtcMesClientTest, NullDebugSinkIsSafe) {
   const std::vector<int16_t> pcm = {1, 2};
   client.SendAudioChunk(pcm);
   client.SendTextInput("hi");
-  client.SendContextUpdate(GURL("https://a.test"), "title",
-                           optimization_guide::proto::AnnotatedPageContent());
+  client.SendContextUpdate(SharedPageContext(
+      TabContextInfo(GURL("https://a.test"), "title", "text/html")));
   client.SendToolSetUpdate(std::vector<ToolDefinition>(1));
-  client.ReportPlaybackStatus(1);
+  client.ReportPlaybackStatus(base::Milliseconds(200),
+                              /*playback_complete=*/false,
+                              /*generation_id=*/1);
   ToolResponseCallback callback = observer.TakeToolResponseCallback();
   ASSERT_TRUE(callback);
   std::move(callback).Run(ToolResponse::Success());
@@ -684,25 +891,59 @@ TEST_F(TtcMesClientTest, NullDebugSinkIsSafe) {
   client.SendAudioChunk(pcm);
 }
 
+TEST_F(TtcMesClientTest, SendContextUpdateMapsRestrictionReasons) {
+  using ProtoContext = optimization_guide::proto::ContextUpdate;
+  const struct {
+    PageRestrictionReason input;
+    ProtoContext::PageRestrictionReason want;
+    const char* want_name;
+  } kCases[] = {
+      {PageRestrictionReason::kOther,
+       ProtoContext::PAGE_RESTRICTION_REASON_OTHER,
+       "PAGE_RESTRICTION_REASON_OTHER"},
+      {PageRestrictionReason::kUnsupportedScheme,
+       ProtoContext::PAGE_RESTRICTION_REASON_UNSUPPORTED_SCHEME,
+       "PAGE_RESTRICTION_REASON_UNSUPPORTED_SCHEME"},
+      {PageRestrictionReason::kEnterprisePolicy,
+       ProtoContext::PAGE_RESTRICTION_REASON_ENTERPRISE_POLICY,
+       "PAGE_RESTRICTION_REASON_ENTERPRISE_POLICY"},
+      {PageRestrictionReason::kSafetyPolicy,
+       ProtoContext::PAGE_RESTRICTION_REASON_SAFETY_POLICY,
+       "PAGE_RESTRICTION_REASON_SAFETY_POLICY"},
+      {PageRestrictionReason::kRendererUnavailable,
+       ProtoContext::PAGE_RESTRICTION_REASON_RENDERER_UNAVAILABLE,
+       "PAGE_RESTRICTION_REASON_RENDERER_UNAVAILABLE"},
+  };
+
+  for (const auto& tc : kCases) {
+    SCOPED_TRACE(tc.want_name);
+    client().SendContextUpdate(RestrictedPageContext{tc.input});
+
+    const auto& sent = last_sent_frame();
+    ASSERT_TRUE(sent.has_context_update());
+    const auto& ctx = sent.context_update();
+    EXPECT_EQ(ctx.restriction_reason(), tc.want);
+    EXPECT_FALSE(ctx.has_active_tab());
+    EXPECT_FALSE(ctx.has_annotated_page_content());
+  }
+}
+
 TEST_F(TtcMesClientTest,
        SetupRequestUsesUnspecifiedModelPreferenceWhenFeatureDisabled) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitAndDisableFeature(kTtcLiveRecipe);
 
-  FakeRemoteModelExecutionSession* session = nullptr;
-  EXPECT_CALL(model_executor_, StartStreamingSession).WillOnce([&session] {
-    auto fake_session = std::make_unique<FakeRemoteModelExecutionSession>();
-    session = fake_session.get();
-    return fake_session;
+  std::optional<optimization_guide::proto::TtcClientFrame> sent;
+  EXPECT_CALL(model_executor_, StartStreamingSession).WillOnce([&sent] {
+    return std::make_unique<FakeRemoteModelExecutionSession>(sent);
   });
 
   TestTtcMesClient local_client(&model_executor_);
   local_client.Connect(&observer_);
 
-  ASSERT_TRUE(session);
-  ASSERT_TRUE(session->last_sent_frame().has_value());
-  ASSERT_TRUE(session->last_sent_frame()->has_setup_request());
-  EXPECT_EQ(session->last_sent_frame()->setup_request().model_preference(),
+  ASSERT_TRUE(sent.has_value());
+  ASSERT_TRUE(sent->has_setup_request());
+  EXPECT_EQ(sent->setup_request().model_preference(),
             optimization_guide::proto::MODEL_PREFERENCE_UNSPECIFIED);
 }
 
@@ -712,20 +953,17 @@ TEST_F(TtcMesClientTest,
   feature_list.InitAndEnableFeatureWithParameters(kTtcLiveRecipe,
                                                   {{"LiveRecipe", "fallback"}});
 
-  FakeRemoteModelExecutionSession* session = nullptr;
-  EXPECT_CALL(model_executor_, StartStreamingSession).WillOnce([&session] {
-    auto fake_session = std::make_unique<FakeRemoteModelExecutionSession>();
-    session = fake_session.get();
-    return fake_session;
+  std::optional<optimization_guide::proto::TtcClientFrame> sent;
+  EXPECT_CALL(model_executor_, StartStreamingSession).WillOnce([&sent] {
+    return std::make_unique<FakeRemoteModelExecutionSession>(sent);
   });
 
   TestTtcMesClient local_client(&model_executor_);
   local_client.Connect(&observer_);
 
-  ASSERT_TRUE(session);
-  ASSERT_TRUE(session->last_sent_frame().has_value());
-  ASSERT_TRUE(session->last_sent_frame()->has_setup_request());
-  EXPECT_EQ(session->last_sent_frame()->setup_request().model_preference(),
+  ASSERT_TRUE(sent.has_value());
+  ASSERT_TRUE(sent->has_setup_request());
+  EXPECT_EQ(sent->setup_request().model_preference(),
             optimization_guide::proto::MODEL_PREFERENCE_FALLBACK);
 }
 
@@ -734,20 +972,17 @@ TEST_F(TtcMesClientTest, SetupRequestUsesDefaultModelPreferenceWhenConfigured) {
   feature_list.InitAndEnableFeatureWithParameters(kTtcLiveRecipe,
                                                   {{"LiveRecipe", "default"}});
 
-  FakeRemoteModelExecutionSession* session = nullptr;
-  EXPECT_CALL(model_executor_, StartStreamingSession).WillOnce([&session] {
-    auto fake_session = std::make_unique<FakeRemoteModelExecutionSession>();
-    session = fake_session.get();
-    return fake_session;
+  std::optional<optimization_guide::proto::TtcClientFrame> sent;
+  EXPECT_CALL(model_executor_, StartStreamingSession).WillOnce([&sent] {
+    return std::make_unique<FakeRemoteModelExecutionSession>(sent);
   });
 
   TestTtcMesClient local_client(&model_executor_);
   local_client.Connect(&observer_);
 
-  ASSERT_TRUE(session);
-  ASSERT_TRUE(session->last_sent_frame().has_value());
-  ASSERT_TRUE(session->last_sent_frame()->has_setup_request());
-  EXPECT_EQ(session->last_sent_frame()->setup_request().model_preference(),
+  ASSERT_TRUE(sent.has_value());
+  ASSERT_TRUE(sent->has_setup_request());
+  EXPECT_EQ(sent->setup_request().model_preference(),
             optimization_guide::proto::MODEL_PREFERENCE_DEFAULT);
 }
 
@@ -767,6 +1002,61 @@ TEST_F(TtcMesClientTest, GetSessionIdTracksSessionStatusAndClose) {
 
   client().Close();
   EXPECT_EQ(client().GetSessionId(), std::nullopt);
+}
+
+TEST_F(TtcMesClientTest, SendContextUpdatePopulatesActiveTab) {
+  client().SendContextUpdate(SharedPageContext(TabContextInfo(
+      GURL("https://a.test/doc.pdf"), "doc.pdf", "application/pdf")));
+
+  const auto& update = last_sent_frame().context_update();
+  EXPECT_EQ(update.active_tab().url(), "https://a.test/doc.pdf");
+  EXPECT_EQ(update.active_tab().title(), "doc.pdf");
+  EXPECT_EQ(update.active_tab().mime_type(), "application/pdf");
+  // Empty page content isn't sent.
+  EXPECT_FALSE(update.has_annotated_page_content());
+}
+
+TEST_F(TtcMesClientTest, SendContextUpdateClearsFieldsForClearedPageContext) {
+  client().SendContextUpdate(ClearedPageContext{});
+
+  const auto& sent = last_sent_frame();
+  ASSERT_TRUE(sent.has_context_update());
+  const auto& ctx = sent.context_update();
+  EXPECT_FALSE(ctx.has_active_tab());
+  EXPECT_FALSE(ctx.has_annotated_page_content());
+  EXPECT_FALSE(ctx.has_restriction_reason());
+  EXPECT_EQ(ctx.restriction_reason(), optimization_guide::proto::ContextUpdate::
+                                          PAGE_RESTRICTION_REASON_UNSPECIFIED);
+  EXPECT_EQ(ctx.ByteSizeLong(), 0u);
+}
+
+TEST_F(TtcMesClientTest, SendToolSetUpdatePopulatesToolDeclaration) {
+  std::vector<ToolDefinition> tools(2);
+  tools[0].name = "open_url";
+  tools[0].description = "Opens a URL.";
+  tools[0].parameters_json_schema =
+      base::DictValue()
+          .Set("type", "object")
+          .Set("properties",
+               base::DictValue().Set("url",
+                                     base::DictValue().Set("type", "string")));
+  tools[1].name = "go_back";
+  tools[1].description = "Navigates back.";
+
+  client().SendToolSetUpdate(tools);
+
+  const auto& active_tools = last_sent_frame().toolset_update().active_tools();
+  ASSERT_EQ(active_tools.size(), 2);
+
+  EXPECT_EQ(active_tools[0].tool_declaration().name(), "open_url");
+  EXPECT_EQ(active_tools[0].tool_declaration().description(), "Opens a URL.");
+  EXPECT_EQ(active_tools[0].tool_declaration().parameters_json_schema(),
+            R"({"properties":{"url":{"type":"string"}},"type":"object"})");
+
+  EXPECT_EQ(active_tools[1].tool_declaration().name(), "go_back");
+  EXPECT_EQ(active_tools[1].tool_declaration().description(),
+            "Navigates back.");
+  EXPECT_FALSE(active_tools[1].tool_declaration().has_parameters_json_schema());
 }
 
 }  // namespace ttc

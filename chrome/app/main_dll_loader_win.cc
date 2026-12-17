@@ -14,6 +14,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "base/base_paths.h"
 #include "base/base_switches.h"
@@ -53,6 +55,7 @@
 #include "chrome/installer/util/update_did_run_state.h"
 #include "chrome/installer/util/util_constants.h"
 #include "components/activity_reporter/buildflags.h"
+#include "components/startup_metric_utils/common/preread_experiment_group.h"
 #include "components/version_info/channel.h"
 #include "content/public/app/sandbox_helper_win.h"
 #include "content/public/common/content_switches.h"
@@ -60,18 +63,22 @@
 
 namespace {
 
+using startup_metric_utils::PrereadExperimentGroup;
+
 class DllPreReader : public base::PlatformThread::Delegate,
                      public base::SelfDeleting {
  public:
-  explicit DllPreReader(const base::FilePath& module,
-                        base::SelfDeletingPassKey key)
-      : SelfDeleting(key), module_(module) {}
+  DllPreReader(std::vector<base::FilePath> modules,
+               base::SelfDeletingPassKey key)
+      : SelfDeleting(key), modules_(std::move(modules)) {}
 
   DllPreReader(const DllPreReader&) = delete;
   DllPreReader& operator=(const DllPreReader&) = delete;
 
   void ThreadMain() override {
-    base::PreReadFile(module_, /*is_executable=*/true, /*sequential=*/false);
+    for (const base::FilePath& module : modules_) {
+      base::PreReadFile(module, /*is_executable=*/true, /*sequential=*/false);
+    }
     // As a non-joinable thread delegate, this class must clean itself up when
     // finished.
     delete this;
@@ -80,15 +87,16 @@ class DllPreReader : public base::PlatformThread::Delegate,
  private:
   ~DllPreReader() override = default;
 
-  base::FilePath module_;
+  std::vector<base::FilePath> modules_;
 };
 
 // The entry point signature of all main modules.
 typedef int (*DLL_MAIN)(HINSTANCE,
                         sandbox::SandboxInterfaceInfo*,
-                        int64_t exe_main_entry_point_ticks,
+                        int64_t exe_entry_point_qpc_delta,
                         int64_t preread_begin_ticks,
-                        int64_t preread_end_ticks);
+                        int64_t preread_end_ticks,
+                        PrereadExperimentGroup preread_group);
 
 // Properties for the main module to be loaded.
 struct ModuleProperties {
@@ -127,16 +135,15 @@ const ModuleProperties& ModulePropertiesFromProcessType(
       chrome::kRendererDll, "ChromeRendererMain",
       ProfileProcessType::kRenderer};
 
-#if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
-  if (process_type == switches::kRendererProcess) {
-    return kRendererProperties;
-  }
-#else
   if (process_type == switches::kRendererProcess &&
-      !GetPatchedRendererPath().empty()) {
+      (!GetPatchedRendererPath().empty()
+#if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
+       || base::CommandLine::ForCurrentProcess()->HasSwitch(
+              switches::kSeparateRendererBinary)
+#endif
+           )) {
     return kRendererProperties;
   }
-#endif
 
   return kOtherProperties;
 }
@@ -152,29 +159,56 @@ std::wstring GetMachineGuid() {
   return value;
 }
 
-// Uses the machine GUID to determine whether preload should be run
-// asynchronously as part of the ParallelPreReadFileMainDllWin synthetic trial.
-// The GUID is used to be stable across sessions. This is important when
-// affecting pre-reading because there is a learning effect for preloading
-// interventions at the OS level.
-bool ShouldPreReadFileAsynchronously() {
-  // The trial only runs on lower channels for now.
-  const version_info::Channel channel = install_static::GetChromeChannel();
-  if (channel != version_info::Channel::CANARY &&
-      channel != version_info::Channel::DEV &&
-      channel != version_info::Channel::BETA) {
-    return false;
-  }
-
-  // Get the machine GUID, in case that fails return false to default to
-  // pre-reading.
+// Uses the machine GUID to assign the client's group in the
+// ParallelPreReadFileMainDllWin synthetic trial (controlling DLL pre-reading
+// mode and, when ENABLE_SEPARATE_RENDERER_BINARY is set, separate renderer
+// binary enrollment). The GUID is used to be stable across sessions because
+// preloading and ALPF interventions have an OS-level learning effect.
+PrereadExperimentGroup GetPreReadExperimentGroup() {
+  // Get the machine GUID, in case that fails return kUnknown to default to
+  // pre-reading outside trial.
   const std::wstring machine_guid = GetMachineGuid();
   if (machine_guid.empty()) {
-    return false;
+    return PrereadExperimentGroup::kUnknown;
   }
 
-  // Returns true for 50% of clients.
-  return base::PersistentHash(base::as_byte_span(machine_guid)) % 2 == 0;
+  const uint32_t hash = base::PersistentHash(base::as_byte_span(machine_guid));
+  // 1% per arm on stable.
+  const version_info::Channel channel = install_static::GetChromeChannel();
+  if (channel == version_info::Channel::STABLE) {
+    switch (hash % 100) {
+      case 0:
+        return PrereadExperimentGroup::kParallel;
+      case 1:
+        return PrereadExperimentGroup::kSynchronous;
+#if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
+      case 2:
+        return PrereadExperimentGroup::kSeparateParallel;
+      case 3:
+        return PrereadExperimentGroup::kSeparateSyncBrowser;
+#endif
+      default:
+        return PrereadExperimentGroup::kUnknown;
+    }
+  }
+
+#if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
+  // 25% per arm on pre-stable channels.
+  switch (hash % 4) {
+    case 0:
+      return PrereadExperimentGroup::kParallel;
+    case 1:
+      return PrereadExperimentGroup::kSynchronous;
+    case 2:
+      return PrereadExperimentGroup::kSeparateParallel;
+    default:
+      return PrereadExperimentGroup::kSeparateSyncBrowser;
+  }
+#else
+  // 50% Parallel, 50% Synchronous on lower channels.
+  return (hash % 2 == 0) ? PrereadExperimentGroup::kParallel
+                         : PrereadExperimentGroup::kSynchronous;
+#endif
 }
 
 #define BUFSIZE MAX_PATH
@@ -221,34 +255,62 @@ base::FilePath GetModulePath(std::wstring_view module_name) {
   return exe_dir.Append(module_name);
 }
 
-// Prefetches and loads |module| after setting the CWD to |module|'s
-// directory. Returns a handle to the loaded module on success, or nullptr on
-// failure.
+// Prefetches and loads `module` after setting the CWD to `module`'s
+// directory. In separate-renderer browser experiment arms, also asynchronously
+// prefetches `chrome_renderer.dll` from `module`'s directory. Returns a handle
+// to the loaded module on success, or nullptr on failure.
 HMODULE LoadModuleWithDirectory(const base::FilePath& module,
                                 const base::CommandLine& cmd_line,
                                 bool is_browser,
                                 base::TimeTicks& preread_begin_ticks,
-                                base::TimeTicks& preread_end_ticks) {
+                                base::TimeTicks& preread_end_ticks,
+                                PrereadExperimentGroup& preread_group) {
   bool restore_directory = false;
   TCHAR Buffer[BUFSIZE];
   if (::GetCurrentDirectoryW(BUFSIZE, Buffer)) {
     restore_directory = true;
   }
   ::SetCurrentDirectoryW(module.DirName().value().c_str());
-  const bool preread_asynchronously = ShouldPreReadFileAsynchronously();
-  const bool synchronous_preread =
-      is_browser ? !preread_asynchronously
-                 : !cmd_line.HasSwitch(switches::kNoPreReadMainDll);
-  const bool asynchronous_preread = is_browser && preread_asynchronously;
-  CHECK(!(synchronous_preread && asynchronous_preread));
+  // Perform group selection for the ParallelPreReadFileMainDllWin field trial
+  // in the browser process. Other processes do not participate in the study.
+  preread_group = is_browser ? GetPreReadExperimentGroup()
+                             : PrereadExperimentGroup::kUnknown;
 
-  if (synchronous_preread) {
+  const bool preread_browser_async =
+      is_browser &&
+      (preread_group == PrereadExperimentGroup::kParallel ||
+       preread_group == PrereadExperimentGroup::kSeparateParallel);
+  const bool preread_main_sync =
+      is_browser ? !preread_browser_async
+                 : !cmd_line.HasSwitch(switches::kNoPreReadMainDll);
+
+  if (preread_main_sync) {
     preread_begin_ticks = base::TimeTicks::Now();
     base::PreReadFile(module, /*is_executable=*/true, /*sequential=*/false);
     preread_end_ticks = base::TimeTicks::Now();
-  } else if (asynchronous_preread) {
+  }
+
+  std::vector<base::FilePath> async_modules;
+  if (preread_browser_async) {
+    async_modules.push_back(module);
+  }
+#if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
+  if (is_browser &&
+      (preread_group == PrereadExperimentGroup::kSeparateParallel ||
+       preread_group == PrereadExperimentGroup::kSeparateSyncBrowser)) {
+    // Pre-read `chrome.dll` before `chrome_renderer.dll` on a single background
+    // thread so browser startup completes its pre-read first. This only
+    // pre-reads the base `chrome_renderer.dll` for
+    // `ENABLE_SEPARATE_RENDERER_BINARY` builds and does not account for
+    // dynamically patched renderers managed by `ChildModuleManager`.
+    // TODO(crbug.com/534570563): Coordinate pre-reading with dynamically
+    // patched renderer DLLs once patches are discovered earlier in startup.
+    async_modules.push_back(module.DirName().Append(chrome::kRendererDll));
+  }
+#endif  // BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
+  if (!async_modules.empty()) {
     base::PlatformThread::CreateNonJoinableWithType(
-        0, base::MakeSelfDeleting<DllPreReader>(module),
+        0, base::MakeSelfDeleting<DllPreReader>(std::move(async_modules)),
         base::ThreadType::kDefault);
   }
 
@@ -266,14 +328,16 @@ HMODULE Load(base::FilePath* module,
              const base::CommandLine& cmd_line,
              bool is_browser,
              base::TimeTicks& preread_begin_ticks,
-             base::TimeTicks& preread_end_ticks) {
+             base::TimeTicks& preread_end_ticks,
+             PrereadExperimentGroup& preread_group) {
   *module = GetModulePath(module_name);
   if (module->empty()) {
     PLOG(ERROR) << "Cannot find module " << module_name;
     return nullptr;
   }
   HMODULE dll = LoadModuleWithDirectory(*module, cmd_line, is_browser,
-                                        preread_begin_ticks, preread_end_ticks);
+                                        preread_begin_ticks, preread_end_ticks,
+                                        preread_group);
   if (!dll) {
     PLOG(ERROR) << "Failed to load NW DLL from " << module->value();
   }
@@ -291,7 +355,7 @@ MainDllLoader::~MainDllLoader() = default;
 // Launching is a matter of loading the right dll and calling the entry point.
 // Derived classes can add custom code in the OnBeforeLaunch callback.
 int MainDllLoader::Launch(HINSTANCE instance,
-                          base::TimeTicks exe_entry_point_ticks) {
+                          base::TimeDelta exe_entry_point_qpc_delta) {
   const base::CommandLine& cmd_line = *base::CommandLine::ForCurrentProcess();
   process_type_ = cmd_line.GetSwitchValueASCII(switches::kProcessType);
 
@@ -304,6 +368,7 @@ int MainDllLoader::Launch(HINSTANCE instance,
 
   base::TimeTicks preread_begin_ticks;
   base::TimeTicks preread_end_ticks;
+  PrereadExperimentGroup preread_group = PrereadExperimentGroup::kUnknown;
 
   // Determine the names of the module to load and its main entrypoint.
   const auto& module_properties =
@@ -316,7 +381,7 @@ int MainDllLoader::Launch(HINSTANCE instance,
   const bool is_browser = process_type_.empty();
   base::FilePath file;
   dll_ = Load(&file, module_properties.module_name, cmd_line, is_browser,
-              preread_begin_ticks, preread_end_ticks);
+              preread_begin_ticks, preread_end_ticks, preread_group);
   if (!dll_)
     return CHROME_RESULT_CODE_MISSING_DATA;
 
@@ -324,12 +389,11 @@ int MainDllLoader::Launch(HINSTANCE instance,
   DLL_MAIN chrome_main = reinterpret_cast<DLL_MAIN>(
       ::GetProcAddress(dll_, module_properties.entrypoint_name.c_str()));
   int rc = chrome_main(instance, &sandbox_info,
-                       exe_entry_point_ticks.ToInternalValue(),
+                       exe_entry_point_qpc_delta.InMicroseconds(),
                        preread_begin_ticks.ToInternalValue(),
-                       preread_end_ticks.ToInternalValue());
+                       preread_end_ticks.ToInternalValue(), preread_group);
   return rc;
 }
-
 
 //=============================================================================
 

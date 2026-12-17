@@ -25,6 +25,7 @@
 #include "base/test/test_suite.h"
 #include "base/threading/platform_thread.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "base/version.h"
 #include "build/build_config.h"
@@ -425,21 +426,19 @@ void AppTestHelper::FirstTaskRun() {
                    WithSwitch(
                        "wait_for_the_installer",
                        WithSwitch(
-                           "expect_success",
+                           "verify_app_logo_loaded",
                            WithSwitch(
-                               "verify_app_logo_loaded",
+                               "always_launch_cmd",
                                WithSwitch(
-                                   "always_launch_cmd",
+                                   "child_window_text_to_find",
                                    WithSwitch(
-                                       "child_window_text_to_find",
+                                       "tag",
                                        WithSwitch(
-                                           "tag",
+                                           "is_silent_install",
                                            WithSwitch(
-                                               "is_silent_install",
-                                               WithSwitch(
-                                                   "app_id",
-                                                   WithSystemScope(Wrap(
-                                                       &InstallUpdaterAndApp)))))))))))))},  // NOLINT
+                                               "app_id",
+                                               WithSystemScope(Wrap(
+                                                   &InstallUpdaterAndApp))))))))))))},  // NOLINT
       {"print_log", WithSystemScope(Wrap(&PrintLog))},
       {"run_wake",
        WithSwitch("version",
@@ -517,6 +516,8 @@ void AppTestHelper::FirstTaskRun() {
       {"delete_legacy_updater", WithSystemScope(Wrap(&DeleteLegacyUpdater))},
       {"expect_prepare_to_run_bundle_success",
        WithSwitch("bundle_path", Wrap(&ExpectPrepareToRunBundleSuccess))},
+      {"quarantine_wake_plist", WithSystemScope(Wrap(&QuarantineWakePlist))},
+      {"expect_wake_job_loaded", WithSystemScope(Wrap(&ExpectWakeJobLoaded))},
       {"expect_cru_registration_checks_for_update",
        WithSwitch(
            "expected_version",
@@ -555,29 +556,27 @@ void AppTestHelper::FirstTaskRun() {
                                         &RunOfflineInstallOsNotSupported)))))},
       {"run_mock_offline_meta_install",
        WithSwitch(
-           "expect_success",
+           "expected_exit_code",
            WithSwitch(
-               "expected_exit_code",
+               "always_launch_cmd",
                WithSwitch(
-                   "always_launch_cmd",
+                   "installer_text",
                    WithSwitch(
-                       "installer_text",
+                       "platform",
                        WithSwitch(
-                           "platform",
+                           "is_silent_install",
                            WithSwitch(
-                               "is_silent_install",
+                               "arguments",
                                WithSwitch(
-                                   "arguments",
+                                   "installer_path",
                                    WithSwitch(
-                                       "installer_path",
+                                       "tag",
                                        WithSwitch(
-                                           "tag",
+                                           "version",
                                            WithSwitch(
-                                               "version",
-                                               WithSwitch(
-                                                   "app_id",
-                                                   WithSystemScope(Wrap(
-                                                       &RunMockOfflineMetaInstall)))))))))))))},  // NOLINT
+                                               "app_id",
+                                               WithSystemScope(Wrap(
+                                                   &RunMockOfflineMetaInstall))))))))))))},  // NOLINT
       {"dm_push_enrollment_token",
        WithSwitch("enrollment_token", Wrap(DMPushEnrollmentToken))},
       {"dm_deregister_device", WithSystemScope(Wrap(&DMDeregisterDevice))},

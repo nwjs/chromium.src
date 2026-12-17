@@ -77,6 +77,11 @@ void InitSkiaGraphiteFeatureParams(const base::Feature* feature) {
           feature, "max_pending_recordings",
           g_skia_graphite_feature_params.max_pending_recordings)
           .Get();
+  g_skia_graphite_feature_params.max_pending_commands =
+      base::FeatureParam<int>(
+          feature, "max_pending_commands",
+          g_skia_graphite_feature_params.max_pending_commands)
+          .Get();
   g_skia_graphite_feature_params.max_time_between_submits =
       base::FeatureParam<base::TimeDelta>(
           feature, "max_time_between_submits",
@@ -119,6 +124,11 @@ void InitSkiaGraphiteFeatureParams(const base::Feature* feature) {
           feature, "triple_buffered_dcomp_root_surface",
           g_skia_graphite_feature_params.triple_buffered_dcomp_root_surface)
           .Get();
+  g_skia_graphite_feature_params.use_draw_for_buggy_depth_clear =
+      base::FeatureParam<bool>(
+          feature, "use_draw_for_buggy_depth_clear",
+          g_skia_graphite_feature_params.use_draw_for_buggy_depth_clear)
+          .Get();
 #endif
 
   GetGraphiteParamsInitFlag().Set();
@@ -147,6 +157,10 @@ BASE_FEATURE(kAggressiveShaderCacheLimits, base::FEATURE_DISABLED_BY_DEFAULT);
 // and using overlays on Android. Also used by webview to disable surface
 // SurfaceControl.
 BASE_FEATURE(kAndroidSurfaceControl, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Launches the GPU process using SandboxedGpuProcessService.
+BASE_FEATURE(kEnableAndroidSandboxedGpuProcess,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Hardware Overlays for WebView.
 BASE_FEATURE(kWebViewSurfaceControl, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -208,10 +222,11 @@ BASE_FEATURE(kSharedImageStubHighPriority, base::FEATURE_DISABLED_BY_DEFAULT);
 // Enable GPU Rasterization by default. This can still be overridden by
 // --enable-gpu-rasterization or --disable-gpu-rasterization.
 // DefaultEnableGpuRasterization has launched on Mac, Windows, ChromeOS,
-// Android and Linux.
+// Android, Fuchsia and Linux.
 BASE_FEATURE(kDefaultEnableGpuRasterization,
 #if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS) || \
-    BUILDFLAG(IS_ANDROID) || BUILDFLAG(USE_WEBGPU_ON_VULKAN_VIA_GL_INTEROP)
+    BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) ||                     \
+    BUILDFLAG(USE_WEBGPU_ON_VULKAN_VIA_GL_INTEROP)
              base::FEATURE_ENABLED_BY_DEFAULT
 #else
              base::FEATURE_DISABLED_BY_DEFAULT
@@ -237,6 +252,17 @@ BASE_FEATURE(kNoUndamagedOverlayPromotion, base::FEATURE_DISABLED_BY_DEFAULT);
 // adjusted to match the one from the browser process every time it changes.
 BASE_FEATURE(kAdjustGpuProcessPriority, base::FEATURE_DISABLED_BY_DEFAULT);
 #endif
+
+// When enabled, caps the initial GPU scheduler priority boost during
+// synchronous command buffer waits (WaitForTokenInRange /
+// WaitForGetOffsetInRange) at kNormal so routine per-frame waits cannot
+// preempt kHigh Viz display tasks, and escalates to kHigh if the wait remains
+// unresolved after `kCommandBufferWaitHighPriorityDelay`.
+BASE_FEATURE(kCapCommandBufferWaitPriority, base::FEATURE_DISABLED_BY_DEFAULT);
+
+const base::FeatureParam<base::TimeDelta> kCommandBufferWaitHighPriorityDelay{
+    &kCapCommandBufferWaitPriority, "high_priority_delay",
+    base::Milliseconds(100)};
 
 // When enabled, Grshader disk cache will be cleared on startup if any cache
 // entry prefix does not match with the current prefix. prefix is made up of
@@ -389,9 +415,11 @@ BASE_FEATURE(kSkiaGraphite,
 BASE_FEATURE(kSkiaGraphiteWinIntel,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Allows CompoundImageBacking to allocate backings during runtime if a
-// compatible backing to serve clients requested usage is not already present.
-BASE_FEATURE(kUseDynamicBackingAllocations, base::FEATURE_ENABLED_BY_DEFAULT);
+#if BUILDFLAG(IS_WIN) && defined(ARCH_CPU_ARM64)
+// Allow Graphite on Windows ARM64 through a field trial before launch. The GPU
+// blocklist still restricts the supported Qualcomm devices and driver versions.
+BASE_FEATURE(kSkiaGraphiteQualcommWindows, base::FEATURE_DISABLED_BY_DEFAULT);
+#endif
 
 // When enabled, this feature allows ClientSharedImage to store and use a
 // scoped_refptr to SharedImageInterface, instead of the raw_ptr as used in
@@ -564,8 +592,7 @@ bool IsSkiaGraphiteSupportedByDevice() {
   // if device would already be using Ganesh/Vulkan.
   return IsUsingVulkan();
 #elif BUILDFLAG(IS_WIN) && defined(ARCH_CPU_ARM64)
-  // Graphite on Windows ARM requires further research.
-  return false;
+  return base::FeatureList::IsEnabled(kSkiaGraphiteQualcommWindows);
 #elif BUILDFLAG(IS_WIN)
   return true;
 #else
@@ -732,6 +759,18 @@ bool IsAndroidSurfaceControlEnabled() {
 
   // On WebView we require thread-safe media to use SurfaceControl
   if (IsUsingThreadSafeMediaForWebView()) {
+    // We decouple experiments between ATV and the rest of the users by using
+    // different flags here.
+    auto& feature = base::android::device_info::is_tv()
+                        ? kWebViewSurfaceControlForTV
+                        : kWebViewSurfaceControl;
+
+    base::FeatureList* feature_list = base::FeatureList::GetInstance();
+    if (feature_list &&
+        feature_list->IsFeatureOverriddenFromCommandLine(feature.name)) {
+      return base::FeatureList::IsEnabled(feature);
+    }
+
     // MediaTek devices have problems of importing overlay-able images to the
     // Vulkan. Don't use SurfaceControl there until this is resolved.
     if (base::StartsWith(base::android::android_info::model(), "mt") &&
@@ -740,16 +779,14 @@ bool IsAndroidSurfaceControlEnabled() {
       return false;
     }
 
-    // We decouple experiments between ATV and the rest of the users by using
-    // different flags here.
-    if (base::android::device_info::is_tv()) {
-      return base::FeatureList::IsEnabled(kWebViewSurfaceControlForTV);
-    } else {
-      return base::FeatureList::IsEnabled(kWebViewSurfaceControl);
-    }
+    return base::FeatureList::IsEnabled(feature);
   }
 
   return base::FeatureList::IsEnabled(kAndroidSurfaceControl);
+}
+
+bool IsAndroidSandboxedGpuProcessEnabled() {
+  return base::FeatureList::IsEnabled(kEnableAndroidSandboxedGpuProcess);
 }
 
 // Many devices do not support more than 1 image to be acquired from the
@@ -880,10 +917,18 @@ const base::FeatureParam<bool> kSendGPUChannelEarlyTopChromeOnly{
     &kSendGPUChannelEarly, "for_topchrome_webui_only", false};
 
 // Enables Ganesh/Vulkan MSAA support on Imagination (PowerVR) GPUs.
-BASE_FEATURE(kVulkanImaginationMSAA, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kVulkanImaginationMSAA, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Kill switch for enforcing exclusive write access.
 BASE_FEATURE(kWrappedSkiaBackingExclusiveAccess,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Kill switch for enforcing WebGPU Buffer usage.
+BASE_FEATURE(kEnforceProduceDawnBufferUsage, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// With kVulkanImaginationMSAA: use discardable (lazily allocated, resolved
+// in-pass) MSAA attachments on Imagination (PowerVR) GPUs.
+BASE_FEATURE(kVulkanImaginationDiscardableMSAA,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 }  // namespace features

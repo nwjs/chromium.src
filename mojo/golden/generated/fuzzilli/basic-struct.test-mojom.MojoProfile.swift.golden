@@ -238,12 +238,65 @@ extension ObjectGroup {
 ///
 /// Generators
 ///
-/// Names of every ObjectGroup registered by this profile.
+/// Names of the ObjectGroups whose `addListener` method registers a listener
+/// on a CallbackRouter.
+private let mojoCallbackReceiverGroups: Set<String> = [
+]
+
+/// Names of the ObjectGroups registered by this profile that the Mojo
+/// generators operate on. The CallbackReceivers are left out: their
+/// `addListener` calls are left to the router listener generators, which build
+/// proper listeners.
 private let mojoTargetGroups = Set(mojoObjectGroups.map { $0.name })
+    .subtracting(mojoCallbackReceiverGroups)
 
 private func isTargetObject(type: ILType) -> Bool {
     guard type.Is(.object()), let group = type.group else { return false }
     return mojoTargetGroups.contains(group)
+}
+
+/// Picks a Mojo variable whose type satisfies `predicate`. It picks an object
+/// group first, and then a variable of that group, so that each interface in
+/// scope gets the same share of picks, regardless of many variables hold it.
+private func findTargetVariable(
+    _ b: ProgramBuilder, where predicate: (ILType) -> Bool
+) -> Variable? {
+    let groups = Set(b.visibleVariables.compactMap { v -> String? in
+        let type = b.type(of: v)
+        return isTargetObject(type: type) && predicate(type) ? type.group : nil
+    })
+    guard let group = groups.randomElement() else { return nil }
+    return b.findVariable {
+        let type = b.type(of: $0)
+        return type.group == group && predicate(type)
+    }
+}
+
+/// Whether `type` is an interface endpoint: a remote or a pending endpoint.
+private func isTransferableEndpoint(type: ILType) -> Bool {
+    guard let group = type.group else { return false }
+    return group.hasSuffix("Remote") || group.hasSuffix("PendingReceiver")
+        || group.hasSuffix("PendingAssociatedReceiver")
+}
+
+/// Sending an endpoint moves its pipe to the other side. Hides the endpoints
+/// among the `arguments` of a call, so that Fuzzilli does not send or call
+/// them again.
+///
+/// TODO(crbug.com/479225937): Hide endpoints in structs, arrays, and unions,
+/// as the current predicate only identifies arguments that are endpoints.
+private func hideSentEndpoints(_ b: ProgramBuilder, in arguments: [Variable]) {
+    for argument in Set(arguments) where isTransferableEndpoint(type: b.type(of: argument)) {
+        b.hide(argument)
+    }
+}
+
+/// Finds or generates arguments for a call with `signature`.
+private func findOrGenerateMojoArguments(
+    _ b: ProgramBuilder, forSignature signature: Signature
+) -> [Variable] {
+    return b.findOrGenerateArguments(
+        forSignature: signature, maxNumberOfVariablesToGenerate: 1000)
 }
 
 /// Mojo variant of the builtin `MethodCallGenerator` that operates only on
@@ -252,14 +305,8 @@ private func isTargetObject(type: ILType) -> Bool {
 /// method calls, generating any arguments that are not available.
 private let MojoMethodCallGenerator = CodeGenerator("MojoMethodCallGenerator") {
     b in
-    // Pick a variable among all Mojo variables with methods
-    var targetVar = b.findVariable {
-        let type = b.type(of: $0)
-        return isTargetObject(type: type) && !type.methods.isEmpty
-    }
-
     // If we can't find a Mojo object in scope, create the Primary remote
-    guard let obj = targetVar else {
+    guard let obj = findTargetVariable(b, where: { !$0.methods.isEmpty }) else {
         let getRemoteFunc = b.createNamedVariable(forBuiltin: "getOrCreatePrimaryRemote")
         b.callFunction(getRemoteFunc, withArgs: [])
         return
@@ -268,7 +315,8 @@ private let MojoMethodCallGenerator = CodeGenerator("MojoMethodCallGenerator") {
     let methodName = b.type(of: obj).randomMethod()!
     let signatures = b.methodSignatures(of: methodName, on: obj)
     let signature = chooseUniform(from: signatures)
-    let arguments = b.findOrGenerateArguments(forSignature: signature, maxNumberOfVariablesToGenerate: 1000)
+    let arguments = findOrGenerateMojoArguments(b, forSignature: signature)
+    hideSentEndpoints(b, in: arguments)
     b.callMethod(methodName, on: obj, withArgs: arguments, guard: false)
 }
 
@@ -279,11 +327,9 @@ private let MojoMethodCallGenerator = CodeGenerator("MojoMethodCallGenerator") {
 private let MojoPropertyRetrievalGenerator = CodeGenerator(
     "MojoPropertyRetrievalGenerator"
 ) { b in
-    let targetVar = b.findVariable { isTargetObject(type: b.type(of: $0)) }
-    guard let obj = targetVar else { return }
+    guard let obj = findTargetVariable(b, where: { !$0.properties.isEmpty }) else { return }
 
-    let propertyName =
-        b.type(of: obj).randomProperty() ?? b.randomCustomPropertyName()
+    let propertyName = b.type(of: obj).randomProperty()!
     b.getProperty(propertyName, of: obj)
 }
 
@@ -357,9 +403,22 @@ let mojoPrimaryProfile = Profile(
         // async functions run to completion (including code after `await`)
         // before the primary remote is closed. The leading `;` stops this from
         // being parsed as a call on the program's last line.
+        //
+        // Errors thrown in async functions do not fail the program on their
+        // own. Without rethrowing them here, Fuzzilli would keep programs,
+        // accepting mutations and minimizations on them. Mojo/API errors are
+        // not rethrown. These errors result from states that, with additional
+        // mutation, may uncover bugs.
         ;(async () => {
-            await Promise.allSettled(mojoAsyncFunctionPromises);
+            const results = await Promise.allSettled(mojoAsyncFunctionPromises);
             if (globalRemote) {globalRemote.$.close()}
+            for (const result of results) {
+                const error = result.reason
+                if (result.status === 'rejected' &&
+                    (error instanceof TypeError || error instanceof ReferenceError)) {
+                    throw result.reason;
+                }
+            }
         })();
         // --- End program suffix ---
         """,

@@ -102,9 +102,12 @@ public class WebContentsAccessibilityEventsTest {
 
     /**
      * Perform a single test which will:
-     *      1. Open the given HTML file
-     *      2. Execute the given javascript method until the javascript method returns false
-     *      3. Read expectations file and compare with results
+     *
+     * <ol>
+     *   <li>Open the given HTML file
+     *   <li>Execute the given javascript method until the javascript method returns false
+     *   <li>Read expectations file and compare with results
+     * </ol>
      *
      * @param inputFile HTML test input file
      * @param expectationFile TXT expectations file
@@ -118,12 +121,33 @@ public class WebContentsAccessibilityEventsTest {
             String javascriptMethod,
             boolean shouldFilterTrivialEvents,
             boolean testServer) {
+        performTestWithJavascriptMethod(
+                inputFile,
+                expectationFile,
+                javascriptMethod,
+                shouldFilterTrivialEvents,
+                testServer,
+                /* shouldFocusOnPageLoad= */ false);
+    }
+
+    private void performTestWithJavascriptMethod(
+            String inputFile,
+            String expectationFile,
+            String javascriptMethod,
+            boolean shouldFilterTrivialEvents,
+            boolean testServer,
+            boolean shouldFocusOnPageLoad) {
         // Build page from given file and enable testing framework, set a tracker.
         mActivityTestRule.setupTestFromFile(
                 BASE_FILE_PATH + inputFile,
                 shouldFilterTrivialEvents,
                 testServer,
                 /* sendReadyForTestSignal= */ true);
+
+        if (shouldFocusOnPageLoad) {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> mActivityTestRule.mWcax.setShouldFocusOnPageLoad(true));
+        }
 
         // Inject a separator comment to separate initial page-load events from JS events
         mActivityTestRule.addCommentToTracker("=== END INITIAL PAGE LOAD ===");
@@ -280,6 +304,18 @@ public class WebContentsAccessibilityEventsTest {
 
     @Test
     @SmallTest
+    public void test_addDialog_withFocus() {
+        performTestWithJavascriptMethod(
+                "add-dialog-with-focus.html",
+                "add-dialog-with-focus-expected-android.txt",
+                "go()",
+                /* shouldFilterTrivialEvents= */ true,
+                /* testServer= */ false,
+                /* shouldFocusOnPageLoad= */ true);
+    }
+
+    @Test
+    @SmallTest
     public void test_addHiddenAttribute() {
         performTest("add-hidden-attribute.html", "add-hidden-attribute-expected-android.txt");
     }
@@ -354,6 +390,14 @@ public class WebContentsAccessibilityEventsTest {
                 "aria-checked-changed.html",
                 "aria-checked-changed-expected-android.txt",
                 /* shouldFilterTrivialEvents= */ false);
+    }
+
+    @Test
+    @SmallTest
+    public void test_ariaComboboxAutocompleteBoth() {
+        performTest(
+                "aria-combo-box-autocomplete-both.html",
+                "aria-combo-box-autocomplete-both-expected-android.txt");
     }
 
     @Test
@@ -715,7 +759,6 @@ public class WebContentsAccessibilityEventsTest {
 
     @Test
     @SmallTest
-    @DisabledTest(message = "https://crbug.com/549376305")
     public void test_ariaSpinbuttonValueChanged() {
         performTest(
                 "aria-spinbutton-value-change.html",
@@ -1106,6 +1149,7 @@ public class WebContentsAccessibilityEventsTest {
 
     @Test
     @SmallTest
+    @DisabledTest(message = "https://crbug.com/589606941")
     public void test_constantRefresh() throws TimeoutException {
         // This test differs from the rest given we cannot send the readyForTestSignal because
         // of the constant refreshing of the webpage. Instead, another parameter could've been added

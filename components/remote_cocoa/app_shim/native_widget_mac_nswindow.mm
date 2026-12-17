@@ -58,19 +58,35 @@ bool AreWindowShadowsDisabled() {
 void OrderChildWindow(NSWindow* child_window,
                       NSWindow* other_window,
                       NSWindowOrderingMode ordering_mode) {
+  const bool keep_toolbar_attached = base::FeatureList::IsEnabled(
+      remote_cocoa::features::kKeepToolbarFullScreenWindowAttachedOnReorder);
   NSWindow* parent = [child_window parentWindow];
   DCHECK(parent);
 
-  // `ordered_children` sorts children windows back to front.
+  // `ordered_children` sorts the reordered child windows back to front.
   NSArray<NSWindow*>* children = [[child_window parentWindow] childWindows];
   std::vector<std::pair<NSInteger, NSWindow*>> ordered_children;
   for (NSWindow* child in children) {
+    // AppKit's `NSToolbarFullScreenWindow` holds internal state like
+    // `_sharesParentFirstResponder` across parent attachment; detaching and
+    // re-adding it strips that state. Skip it when enabled while leaving all
+    // other child windows in the reorder loop.
+    if (keep_toolbar_attached &&
+        remote_cocoa::IsNSToolbarFullScreenWindow(child)) {
+      continue;
+    }
     ordered_children.emplace_back([child orderedIndex], child);
   }
   std::sort(ordered_children.begin(), ordered_children.end(), std::greater<>());
 
+  if (keep_toolbar_attached) {
+    // Stacking relative to a skipped `NSToolbarFullScreenWindow` sibling would
+    // leave `child_window` detached when `ordered_children` is rebuilt.
+    CHECK(!remote_cocoa::IsNSToolbarFullScreenWindow(other_window));
+  }
+
   // If `other_window` is nullptr, place `child_window` in front of (or behind)
-  // all other children windows.
+  // the reordered child windows.
   if (other_window == nullptr) {
     other_window = ordering_mode == NSWindowAbove
                        ? ordered_children.back().second
@@ -85,7 +101,7 @@ void OrderChildWindow(NSWindow* child_window,
   DCHECK(ordering_mode != NSWindowBelow || !relative_to_parent)
       << "Placing a child window behind its parent is not supported.";
 
-  for (NSWindow* child in children) {
+  for (auto [ordered_index, child] : ordered_children) {
     [parent removeChildWindow:child];
   }
 
@@ -95,7 +111,7 @@ void OrderChildWindow(NSWindow* child_window,
     [parent addChildWindow:child_window ordered:NSWindowAbove];
   }
 
-  // Re-parent children windows in the desired order.
+  // Re-parent the reordered child windows in the desired order.
   for (auto [ordered_index, child] : ordered_children) {
     if (child != child_window && child != other_window) {
       [parent addChildWindow:child ordered:NSWindowAbove];
@@ -557,6 +573,36 @@ struct NSEdgeAndCornerThicknesses {
   return constrained;
 }
 
+// Returns whether AppKit's asynchronous frame adjustment callbacks (such as
+// _setFrameAfterMove: and
+// _setFrame:fromAdjustmentToScreen:anchorIfNeeded:animate:) should be
+// suppressed. This is needed in:
+// - Headless mode: positioning is not constrained to physical display bounds.
+// - Live resize (including async live resize): avoids AppKit's asynchronous
+//   move callbacks triggering recursive resize loops during dragging or while
+//   in-flight compositor frames are pending.
+// - Move loops: allows CocoaWindowMoveLoop to drive cross-display tab drags
+//   without stale AppKit callbacks overwriting the calculated position.
+- (BOOL)shouldSuppressAppKitFrameAdjustments {
+  if (self.isHeadless || [self inLiveResize]) {
+    return YES;
+  }
+
+  if (base::FeatureList::IsEnabled(features::kAsyncLiveResize) && _bridge &&
+      _bridge->HasPendingLiveResizeFrame()) {
+    return YES;
+  }
+
+  if (base::FeatureList::IsEnabled(
+          remote_cocoa::features::
+              kSuppressAppKitFrameAdjustmentsDuringMoveLoop) &&
+      _bridge && _bridge->window_move_loop()) {
+    return YES;
+  }
+
+  return NO;
+}
+
 // AppKit calls constrainFrameRect:toScreen: to clamp window frames to screen
 // boundaries. When a window move loop is active, constrain the top edge to
 // respect the menu bar while avoiding AppKit's horizontal snapping across
@@ -584,20 +630,16 @@ struct NSEdgeAndCornerThicknesses {
 // AppKit's internal screen layout manager invokes
 // _setFrame:fromAdjustmentToScreen: and _setFrameAfterMove: asynchronously
 // during screen layout changes or display boundary transitions to adjust the
-// window origin. In headless mode or while CocoaWindowMoveLoop manually drives
-// window positioning during a tab drag, suppress these callbacks so that
-// headless window positioning is not constrained to physical display bounds
-// and stale AppKit callbacks do not overwrite the move loop's calculated
-// position.
+// window origin. In headless mode, during live resize, or while
+// CocoaWindowMoveLoop manually drives window positioning during a tab drag,
+// suppress these callbacks so that headless window positioning is not
+// constrained to physical display bounds and stale AppKit callbacks do not
+// overwrite the move or resize loop's calculated position.
 - (void)_setFrame:(NSRect)frameRect
     fromAdjustmentToScreen:(NSScreen*)screen
             anchorIfNeeded:(const CGPoint*)anchor
                    animate:(BOOL)animate {
-  if (self.isHeadless ||
-      (base::FeatureList::IsEnabled(
-           remote_cocoa::features::
-               kSuppressAppKitFrameAdjustmentsDuringMoveLoop) &&
-       _bridge && _bridge->window_move_loop())) {
+  if ([self shouldSuppressAppKitFrameAdjustments]) {
     return;
   }
   if (_inSetFrameFromAdjustment) {
@@ -613,11 +655,7 @@ struct NSEdgeAndCornerThicknesses {
 }
 
 - (void)_setFrameAfterMove:(NSRect)frameRect {
-  if (self.isHeadless ||
-      (base::FeatureList::IsEnabled(
-           remote_cocoa::features::
-               kSuppressAppKitFrameAdjustmentsDuringMoveLoop) &&
-       _bridge && _bridge->window_move_loop())) {
+  if ([self shouldSuppressAppKitFrameAdjustments]) {
     return;
   }
   if (_inSetFrameFromAdjustment) {

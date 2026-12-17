@@ -26,21 +26,11 @@ typedef NS_ENUM(NSInteger, SettingsSectionIdentifier) {
 // Item types used per Setting section.
 typedef NS_ENUM(NSInteger, SettingsItemType) {
   SettingsItemTypeSignInButton = kItemTypeEnumZero,
-  SettingsItemTypeSigninPromo,
   SettingsItemTypeAccount,
   SettingsItemTypeGoogleServices,
-  SettingsItemTypeHeader,
   SettingsItemTypeSearchEngine,
   SettingsItemTypeManagedDefaultSearchEngine,
-  SettingsItemTypePasswords,
-  SettingsItemTypeAutofillCreditCard,
-  SettingsItemTypeAutofillProfile,
-  SettingsItemTypeIdentityDocs,
-  SettingsItemTypeTravelInfo,
-  SettingsItemTypeShoppingInfo,
-  SettingsItemTypeSuggestionsFromGemini,
   SettingsItemTypeAutofillAndPasswords,
-  SettingsItemTypeAutofillSettings,
   SettingsItemTypeVoiceSearch,
   SettingsItemTypeAddressBar,
   SettingsItemTypeNotifications,
@@ -58,6 +48,7 @@ typedef NS_ENUM(NSInteger, SettingsItemType) {
   SettingsItemTypeButtonCatalog,
   SettingsItemTypeViewControllerCatalog,
   SettingsItemTypeViewCatalog,
+  SettingsItemTypeLottieCatalog,
   SettingsItemTypeArticlesForYou,
   SettingsItemTypeManagedArticlesForYou,
   SettingsItemTypeSafetyCheck,
@@ -108,32 +99,8 @@ extern NSString* const kSettingsBottomOmniboxCellId;
 // The accessibility identifier of the Google services cell.
 extern NSString* const kSettingsGoogleServicesCellId;
 
-// The accessibility identifier of the Passwords cell.
-extern NSString* const kSettingsPasswordsCellId;
-
-// The accessibility identifier of the Payment Methods cell.
-extern NSString* const kSettingsPaymentMethodsCellId;
-
-// The accessibility identifier of the Addresses and More cell.
-extern NSString* const kSettingsAddressesAndMoreCellId;
-
-// The accessibility identifier of the Identity Docs cell.
-extern NSString* const kSettingsIdentityDocsCellId;
-
-// The accessibility identifier of the Travel Info cell.
-extern NSString* const kSettingsTravelInfoCellId;
-
-// The accessibility identifier of the Shopping Info cell.
-extern NSString* const kSettingsShoppingInfoCellId;
-
-// The accessibility identifier of the Suggestions From Gemini cell.
-extern NSString* const kSettingsSuggestionsFromGeminiCellId;
-
 // The accessibility identifier of the Autofill and Passwords cell.
 extern NSString* const kSettingsAutofillAndPasswordsCellId;
-
-// The accessibility identifier of the Autofill Settings cell.
-extern NSString* const kSettingsAutofillSettingsCellId;
 
 // The accessibility identifier of the Privacy cell.
 extern NSString* const kSettingsPrivacyCellId;
@@ -173,6 +140,12 @@ extern NSString* const kSettingsPrivacyNoticeCellId;
 
 // The accessibility identifier of the Preload cell.
 extern NSString* const kSettingsPreloadCellId;
+
+// The accessibility identifier of the Managed Preload cell.
+extern NSString* const kSettingsManagedPreloadCellId;
+
+// The accessibility identifier of the bandwidth settings TableView.
+extern NSString* const kBandwidthSettingsTableViewId;
 
 // The accessibility identifier of the Block Popups cell.
 extern NSString* const kSettingsBlockPopupsCellId;
@@ -251,5 +224,13 @@ extern NSString* const kSettingsDetectUnitsCellId;
 // The accessibility identifier of the default browser passive promo cell.
 extern NSString* const kSettingsDefaultBrowserPassiveCellId;
 
+// The accessibility identifier of the Web Inspector settings TableView.
+extern NSString* const kWebInspectorSettingsTableViewId;
+
+// The accessibility identifier of the Web Inspector switch cell.
+extern NSString* const kSettingsWebInspectorSwitchCellId;
+
+// The accessibility identifier of the Web Inspector managed cell.
+extern NSString* const kSettingsWebInspectorManagedCellId;
 
 #endif  // IOS_CHROME_BROWSER_SETTINGS_UI_BUNDLED_SETTINGS_TABLE_VIEW_CONTROLLER_CONSTANTS_H_

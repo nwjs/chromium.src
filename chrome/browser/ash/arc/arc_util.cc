@@ -7,6 +7,7 @@
 #include <linux/magic.h>
 #include <sys/statfs.h>
 
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -43,7 +44,6 @@
 #include "chrome/browser/ash/login/oobe_configuration.h"
 #include "chrome/browser/ash/login/wizard_controller.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/chromeos/arc/arc_web_contents_data.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -172,8 +172,9 @@ bool IsArcCompatibleFilesystem(const base::FilePath& path) {
 }
 
 FileSystemCompatibilityState GetFileSystemCompatibilityPref(
+    PrefService& local_state,
     const AccountId& account_id) {
-  user_manager::KnownUser known_user(g_browser_process->local_state());
+  user_manager::KnownUser known_user(&local_state);
   if (auto pref = known_user.FindIntPath(account_id,
                                          prefs::kArcCompatibleFilesystemChosen);
       pref) {
@@ -188,8 +189,9 @@ FileSystemCompatibilityState GetFileSystemCompatibilityPref(
 // the mitigation of issues like b/327969092 that unexpectedly clears the pref
 // during the initial sign-in.
 FileSystemCompatibilityState GetFileSystemCompatibilityPrefOptimistic(
+    PrefService& local_state,
     const AccountId& account_id) {
-  user_manager::KnownUser known_user(g_browser_process->local_state());
+  user_manager::KnownUser known_user(&local_state);
   if (auto pref = known_user.FindIntPath(account_id,
                                          prefs::kArcCompatibleFilesystemChosen);
       pref) {
@@ -201,17 +203,19 @@ FileSystemCompatibilityState GetFileSystemCompatibilityPrefOptimistic(
 
 // Stores the result of IsArcCompatibleFilesystem posted back from the blocking
 // task runner.
-void StoreCompatibilityCheckResult(const AccountId& account_id,
+void StoreCompatibilityCheckResult(PrefService& local_state,
+                                   const AccountId& account_id,
                                    base::OnceClosure callback,
                                    bool is_compatible) {
   if (is_compatible) {
-    user_manager::KnownUser known_user(g_browser_process->local_state());
+    user_manager::KnownUser known_user(&local_state);
     known_user.SetIntegerPref(account_id, prefs::kArcCompatibleFilesystemChosen,
                               kFileSystemCompatible);
 
     // TODO(kinaba): Remove this code for accounts without user prefs.
     // See the comment for |g_known_compatible_users| for the detail.
-    if (GetFileSystemCompatibilityPref(account_id) != kFileSystemCompatible) {
+    if (GetFileSystemCompatibilityPref(local_state, account_id) !=
+        kFileSystemCompatible) {
       g_known_compatible_users.Get().insert(account_id);
     }
   }
@@ -449,7 +453,8 @@ void ClearArcAllowedCheckForTesting() {
   g_profile_status_check.Get().clear();
 }
 
-bool IsArcBlockedDueToIncompatibleFileSystem(const Profile* profile) {
+bool IsArcBlockedDueToIncompatibleFileSystem(PrefService& local_state,
+                                             const Profile* profile) {
   const user_manager::User* user =
       ash::ProfileHelper::Get()->GetUserByProfile(profile);
 
@@ -472,14 +477,15 @@ bool IsArcBlockedDueToIncompatibleFileSystem(const Profile* profile) {
   }
 
   // Conducts the actual check, only when running on a real Chrome OS device.
-  return !IsArcCompatibleFileSystemUsedForUser(user);
+  return !IsArcCompatibleFileSystemUsedForUser(local_state, user);
 }
 
 void SetArcBlockedDueToIncompatibleFileSystemForTesting(bool block) {
   g_arc_blocked_due_to_incompatible_filesystem_for_testing = block;
 }
 
-bool IsArcCompatibleFileSystemUsedForUser(const user_manager::User* user) {
+bool IsArcCompatibleFileSystemUsedForUser(PrefService& local_state,
+                                          const user_manager::User* user) {
   // Returns false for profiles not associated with users (like sign-in profile)
   if (!user) {
     return false;
@@ -488,7 +494,8 @@ bool IsArcCompatibleFileSystemUsedForUser(const user_manager::User* user) {
   // ash::UserSessionManager does the actual file system check and stores
   // the result to prefs, so that it survives crash-restart.
   FileSystemCompatibilityState filesystem_compatibility =
-      GetFileSystemCompatibilityPrefOptimistic(user->GetAccountId());
+      GetFileSystemCompatibilityPrefOptimistic(local_state,
+                                               user->GetAccountId());
   const bool is_filesystem_compatible =
       filesystem_compatibility != kFileSystemIncompatible ||
       g_known_compatible_users.Get().count(user->GetAccountId()) != 0;
@@ -576,7 +583,7 @@ bool AreArcAllOptInPreferencesIgnorableForProfile(const Profile* profile) {
   }
 }
 
-bool IsArcOobeOptInActive() {
+bool IsArcOobeOptInActive(PrefService& local_state) {
   // No OOBE is expected in case Play Store is not available.
   if (!IsPlayStoreAvailable()) {
     return false;
@@ -594,14 +601,14 @@ bool IsArcOobeOptInActive() {
   const session_manager::Session* active_session =
       session_manager::SessionManager::Get()->GetActiveSession();
   CHECK(active_session);
-  user_manager::KnownUser known_user(g_browser_process->local_state());
-  return !known_user.GetOnboardingCompletedVersion(active_session->account_id())
+  return !user_manager::KnownUser(&local_state)
+              .GetOnboardingCompletedVersion(active_session->account_id())
               .has_value();
 }
 
-bool IsArcOobeOptInConfigurationBased() {
+bool IsArcOobeOptInConfigurationBased(PrefService& local_state) {
   // Ignore if not applicable.
-  if (!IsArcOobeOptInActive()) {
+  if (!IsArcOobeOptInActive(local_state)) {
     return false;
   }
   // Check that configuration exist.
@@ -622,14 +629,15 @@ bool IsArcOobeOptInConfigurationBased() {
   return *auto_accept;
 }
 
-bool IsArcTermsOfServiceNegotiationNeeded(const Profile* profile) {
+bool IsArcTermsOfServiceNegotiationNeeded(PrefService& local_state,
+                                          const Profile* profile) {
   CHECK(profile, base::NotFatalUntil::M160);
   // Don't show in session ARC OptIn dialog for managed user.
   // For more info see crbug.com/40621882.
   // Skip to show UI asking users to set up ARC OptIn preferences, if all of
   // them are managed by the admin policy. Note that the ToS agreement is anyway
   // not shown in the case of the managed ARC.
-  if (ShouldStartArcSilentlyForManagedProfile(profile) &&
+  if (ShouldStartArcSilentlyForManagedProfile(local_state, profile) &&
       !ShouldShowOptInForTesting()) {
     VLOG(1) << "Skip ARC Terms of Service negotiation for managed user. "
             << "Don't record B&R and GLS if admin leave it as user to decide "
@@ -651,7 +659,7 @@ bool IsArcTermsOfServiceNegotiationNeeded(const Profile* profile) {
   return true;
 }
 
-bool IsArcTermsOfServiceOobeNegotiationNeeded() {
+bool IsArcTermsOfServiceOobeNegotiationNeeded(PrefService& local_state) {
   if (!IsPlayStoreAvailable()) {
     VLOG(1) << "Skip ARC Terms of Service screen because Play Store is not "
                "available on the device.";
@@ -682,7 +690,7 @@ bool IsArcTermsOfServiceOobeNegotiationNeeded() {
     return false;
   }
 
-  if (!IsArcTermsOfServiceNegotiationNeeded(profile)) {
+  if (!IsArcTermsOfServiceNegotiationNeeded(local_state, profile)) {
     VLOG(1) << "Skip ARC Terms of Service screen because it is already "
                "accepted or fully controlled by policy.";
     return false;
@@ -708,9 +716,11 @@ bool IsArcDemoModeSetupFlow() {
 }
 
 void UpdateArcFileSystemCompatibilityPrefIfNeeded(
+    PrefService* local_state,
     const AccountId& account_id,
     const base::FilePath& profile_path,
     base::OnceClosure callback) {
+  CHECK(local_state);
   CHECK(callback, base::NotFatalUntil::M160);
 
   // If ARC is not available, skip the check.
@@ -724,7 +734,8 @@ void UpdateArcFileSystemCompatibilityPrefIfNeeded(
   }
 
   // If the compatibility has been already confirmed, skip the check.
-  if (GetFileSystemCompatibilityPref(account_id) != kFileSystemIncompatible) {
+  if (GetFileSystemCompatibilityPref(*local_state, account_id) !=
+      kFileSystemIncompatible) {
     std::move(callback).Run();
     return;
   }
@@ -735,8 +746,12 @@ void UpdateArcFileSystemCompatibilityPrefIfNeeded(
       {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
        base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
       base::BindOnce(&IsArcCompatibleFilesystem, profile_path),
-      base::BindOnce(&StoreCompatibilityCheckResult, account_id,
-                     std::move(callback)));
+      // `std::ref(*local_state)` is safe because the reply only runs on the
+      // origin sequence before `callback`, and callers guarantee `local_state`
+      // remains valid until `callback` is called or the sequence stops running
+      // tasks on shutdown.
+      base::BindOnce(&StoreCompatibilityCheckResult, std::ref(*local_state),
+                     account_id, std::move(callback)));
 }
 
 ArcManagementTransition GetManagementTransition(const Profile* profile) {
@@ -762,10 +777,11 @@ bool IsPlayStoreAvailable() {
   return ash::demo_mode::IsDeviceInDemoMode();
 }
 
-bool ShouldStartArcSilentlyForManagedProfile(const Profile* profile) {
+bool ShouldStartArcSilentlyForManagedProfile(PrefService& local_state,
+                                             const Profile* profile) {
   return IsArcPlayStoreEnabledPreferenceManagedForProfile(profile) &&
          (AreArcAllOptInPreferencesIgnorableForProfile(profile) ||
-          !IsArcOobeOptInActive());
+          !IsArcOobeOptInActive(local_state));
 }
 
 aura::Window* GetArcWindow(int32_t task_id) {

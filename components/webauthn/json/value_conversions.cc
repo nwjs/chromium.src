@@ -38,10 +38,8 @@ namespace {
 std::string Base64UrlEncode(base::span<const uint8_t> input) {
   // Byte strings, which appear in the WebAuthn IDL as ArrayBuffer or
   // ByteSource, are base64url-encoded without trailing '=' padding.
-  std::string output;
-  base::Base64UrlEncode(input, base::Base64UrlEncodePolicy::OMIT_PADDING,
-                        &output);
-  return output;
+  return base::Base64UrlEncode(input,
+                               base::Base64UrlEncodePolicy::OMIT_PADDING);
 }
 
 bool Base64UrlDecode(std::string_view input, std::string* output) {
@@ -163,7 +161,7 @@ base::Value ToValue(const device::PublicKeyCredentialDescriptor& descriptor) {
   }
   value.Set("id", Base64UrlEncode(descriptor.id));
   base::ListValue transports;
-  for (const device::FidoTransportProtocol& transport : descriptor.transports) {
+  for (device::FidoTransportProtocol transport : descriptor.transports) {
     transports.Append(ToString(transport));
   }
   if (!transports.empty()) {

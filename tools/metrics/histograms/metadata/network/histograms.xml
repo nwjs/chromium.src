@@ -2048,7 +2048,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.DnsProxy.{ProcessType}.Event"
-    enum="DnsProxy.ProcessEvent" expires_after="2027-03-07">
+    enum="DnsProxy.ProcessEvent" expires_after="2027-05-09">
   <owner>garrick@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2171,7 +2171,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Mdns.{ServiceType}" enum="MdnsQueryType"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>nmuggli@google.com</owner>
   <owner>project-bolton@google.com</owner>
   <summary>
@@ -2188,7 +2188,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Multicast.ARC.ActiveTime" units="%"
-    expires_after="2026-12-31">
+    expires_after="2027-11-15">
   <owner>chuweih@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2200,7 +2200,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Multicast.ARC.WiFi.{Protocol}.ActiveCount"
-    units="packets" expires_after="2026-12-31">
+    units="packets" expires_after="2027-11-15">
   <owner>jasongustaman@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2216,7 +2216,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Multicast.ARC.WiFi.{Protocol}.InactiveCount"
-    units="packets" expires_after="2026-12-31">
+    units="packets" expires_after="2027-11-15">
   <owner>jasongustaman@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2232,7 +2232,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Multicast.TotalCount" units="packets"
-    expires_after="2026-12-31">
+    expires_after="2027-11-15">
   <owner>jasongustaman@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2243,7 +2243,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Multicast.{Technology}.ConnectedCount" units="packets"
-    expires_after="2026-12-31">
+    expires_after="2027-11-15">
   <owner>jasongustaman@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2260,7 +2260,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Multicast.{Technology}.{Protocol}.ConnectedCount"
-    units="packets" expires_after="2026-12-31">
+    units="packets" expires_after="2027-11-15">
   <owner>jasongustaman@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -2489,7 +2489,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.SharedDictionary.CreateBrotliSourceStreamWithDictionary"
-    units="microseconds" expires_after="2027-03-07">
+    units="microseconds" expires_after="2027-05-09">
   <owner>pmeenan@chromium.org</owner>
   <owner>blink-network-stack@google.com</owner>
   <summary>
@@ -2521,7 +2521,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="Network.SharedDictionary.DocumentRequestCacheResult"
     enum="SharedDictionaryDocumentRequestCacheResult"
-    expires_after="2027-03-14">
+    expires_after="2027-05-16">
   <owner>pmeenan@chromium.org</owner>
   <owner>blink-network-stack@google.com</owner>
   <summary>
@@ -2906,7 +2906,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Eap.EventCaCertExperiment2"
-    enum="NetworkEapConnectionEvent" expires_after="2027-03-07">
+    enum="NetworkEapConnectionEvent" expires_after="2027-05-09">
   <owner>olsa@google.com</owner>
   <owner>chromeos-commercial-networking@google.com</owner>
   <summary>
@@ -2938,7 +2938,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Ethernet.Driver" enum="EthernetDriver"
-    expires_after="2027-03-07">
+    expires_after="2027-05-23">
   <owner>chuweih@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3133,7 +3133,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Shill.PortalDetector.AttemptsToRedirectFound.{Technology}"
-    units="attempts" expires_after="2027-03-07">
+    units="attempts" expires_after="2027-05-09">
   <owner>hugobenichi@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3258,7 +3258,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.PortalDetector.InitialResult.{Technology}"
-    enum="PortalDetectorResult" expires_after="2027-03-07">
+    enum="PortalDetectorResult" expires_after="2027-05-09">
   <owner>hugobenichi@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3324,7 +3324,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.PortalDetector.{Transition}.{Technology}"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>hugobenichi@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -3359,7 +3359,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.Vpn.Driver" enum="VPNDriver"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -4910,7 +4910,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.{Technology}.DHCPv4ProvisionDurationMillis"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4924,7 +4924,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.{Technology}.DHCPv4RenewRebind"
-    enum="DHCPv4RenewRebind" expires_after="2027-03-07">
+    enum="DHCPv4RenewRebind" expires_after="2027-05-09">
   <owner>chenzikai@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -4936,7 +4936,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Network.Shill.{Technology}.IPType" enum="NetworkIPType"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>jiejiang@chromium.org</owner>
   <owner>cros-device-enablement@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
@@ -4966,7 +4966,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Network.Shill.{Technology}.{DHCPProvisionReason}.DHCPv4ProvisionResult"
-    enum="DHCPv4ProvisionResult" expires_after="2027-03-07">
+    enum="DHCPv4ProvisionResult" expires_after="2027-05-09">
   <owner>chenzikai@google.com</owner>
   <owner>cros-network-metrics@google.com</owner>
   <summary>
@@ -5113,17 +5113,16 @@ chromium-metrics-reviews@google.com.
   <owner>deepakr@chromium.org</owner>
   <owner>net-dev@chromium.org</owner>
   <summary>
-    Whether an HTTP cache clearing request asked for physical eviction (entries
+    Whether an HTTP cache clearing request performed physical eviction (entries
     are removed from the disk cache immediately) or logical invalidation (an
     invalidation filter is registered and matching entries are doomed on
     access).
 
     Recorded once per call to NetworkContext::ClearHttpCache() or
-    NetworkContext::ClearHttpCacheLogically(). Note this is recorded before the
-    LogicalClearHttpCache feature state is consulted, so Logical is recorded
-    even when the feature is disabled and the request falls back to a physical
-    clear. This makes the Logical bucket a count of requests that opted in to
-    logical clearing, independent of experiment arm.
+    NetworkContext::ClearHttpCacheLogically(). From M160, when
+    net::features::kLogicalClearHttpCache is disabled, requests to
+    ClearHttpCacheLogically() fall back to a physical clear and record Physical
+    (prior to M160, Logical was recorded before consulting the feature flag).
   </summary>
 </histogram>
 
@@ -5141,17 +5140,17 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="NetworkService.CorsPreflightMethodAllowed"
-    enum="NetworkServiceCorsPreflightMethodAllowed" expires_after="2023-06-18">
-  <owner>hiroshige@chromium.org</owner>
-  <owner>toyoshim@chromium.org</owner>
+<histogram name="NetworkService.ContentUserAgentSize" units="bytes"
+    expires_after="2027-11-01">
+  <owner>pryor@chromium.org</owner>
+  <owner>chrome-loading@google.com</owner>
   <summary>
-    Whether method or normalized method are allowed in CORS preflight request in
-    PreflightResult::EnsureAllowedCrossOriginMethod(), to measure the impact of
-    https://crbug.com/1228178.
-
-    Logged for preflight requests that have method checked (i.e. those without
-    errors before EnsureAllowedCrossOriginMethod).
+    The size of ResourceRequest::content_user_agent in bytes, before any
+    truncation to at most 512 bytes. Recorded in
+    CorsURLLoaderFactory::IsValidRequest() for requests that set it, only while
+    the AllowUserAgentHeaderFromScript feature is enabled. This helps choose the
+    size limit that keeps CORS-exempt User-Agent values small for cross-origin
+    servers.
   </summary>
 </histogram>
 
@@ -5168,23 +5167,6 @@ chromium-metrics-reviews@google.com.
 
     Note that clients without high-resolution clocks will report 0 for very
     short times.
-  </summary>
-</histogram>
-
-<histogram
-    name="NetworkService.CorsURLLoaderFactory.CreateLoaderAndStart2.ThreadDuration"
-    units="microseconds" expires_after="2025-09-10">
-  <owner>olivier@chromium.org</owner>
-  <owner>cduvall@chromium.org</owner>
-  <summary>
-    Logs the thread time spent in CorsURLLoaderFactory::CreateLoaderAndStart.
-
-    Logged on exiting the function. Subsampled to one out of one thousand times.
-
-    Note that clients without high-resolution clocks will report 0 for very
-    short times.
-
-    Only recorded on clients with thread tick support.
   </summary>
 </histogram>
 
@@ -5248,7 +5230,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="NetworkService.NetworkLoaderCompletionTime2.{Source}"
-    units="ms" expires_after="2027-03-14">
+    units="ms" expires_after="2027-05-16">
   <owner>bashi@chromium.org</owner>
   <owner>blink-network-stack@google.com</owner>
   <summary>
@@ -5315,10 +5297,21 @@ chromium-metrics-reviews@google.com.
   </token>
 </histogram>
 
+<histogram name="NetworkService.Scheduler.IOThread.NumberOfPendingTasks.Total"
+    units="count" expires_after="2027-03-14">
+  <owner>yoichio@chromium.org</owner>
+  <owner>net-dev@chromium.org</owner>
+  <summary>
+    Records the total number of pending tasks across all queues of
+    NetworkServiceScheduler. Recorded with 0.001 probability when a task
+    scheduled on the IO thread starts.
+  </summary>
+</histogram>
+
 <histogram
     name="NetworkService.Scheduler.IOThread.NumberOfPendingTasks.{QueueName}Queue"
-    units="count" expires_after="2027-03-14">
-  <owner>bashi@chromium.org</owner>
+    units="count" expires_after="2027-05-16">
+  <owner>yoichio@chromium.org</owner>
   <owner>net-dev@chromium.org</owner>
   <summary>
     Records the number of pending tasks in {QueueName}Queue of
@@ -5330,8 +5323,8 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="NetworkService.Scheduler.IOThread.QueuingTime.{QueueName}Queue"
-    units="ms" expires_after="2027-03-14">
-  <owner>bashi@chromium.org</owner>
+    units="ms" expires_after="2027-05-16">
+  <owner>yoichio@chromium.org</owner>
   <owner>net-dev@chromium.org</owner>
   <summary>
     Records the queuing time (from post to start processing) of a task posted to
@@ -5343,7 +5336,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="NetworkService.Scheduler.IOThread.TaskOffCpuDuration"
     units="ms" expires_after="2027-12-01">
-  <owner>bashi@chromium.org</owner>
+  <owner>yoichio@chromium.org</owner>
   <owner>net-dev@chromium.org</owner>
   <summary>
     Records the duration spent off-CPU by tasks running on the Network Service
@@ -5354,7 +5347,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="NetworkService.Scheduler.IOThread.TaskOnCpuDuration"
     units="ms" expires_after="2027-12-01">
-  <owner>bashi@chromium.org</owner>
+  <owner>yoichio@chromium.org</owner>
   <owner>net-dev@chromium.org</owner>
   <summary>
     Records the duration spent on-CPU by tasks running on the Network Service IO
@@ -5365,7 +5358,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="NetworkService.Scheduler.IOThread.TaskOnCpuPercentage"
     units="%" expires_after="2027-12-01">
-  <owner>bashi@chromium.org</owner>
+  <owner>yoichio@chromium.org</owner>
   <owner>net-dev@chromium.org</owner>
   <summary>
     Records the percentage of wall time spent on-CPU by tasks running on the

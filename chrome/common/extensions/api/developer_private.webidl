@@ -28,6 +28,8 @@ enum Location {
   "UNKNOWN"
 };
 
+// LINT.IfChange(ViewType)
+
 enum ViewType {
   "APP_WINDOW",
   "BACKGROUND_CONTENTS",
@@ -41,6 +43,7 @@ enum ViewType {
   "EXTENSION_SIDE_PANEL",
   "DEVELOPER_TOOLS"
 };
+// LINT.ThenChange(//tools/typescript/definitions/developer_private.d.ts:ViewType)
 
 enum ErrorType {
   "MANIFEST",
@@ -226,6 +229,7 @@ dictionary ExtensionInfo {
   required AccessModifier incognitoAccess;
   required AccessModifier userScriptsAccess;
   required boolean incognitoAccessPendingChange;
+  required boolean isolatedModeAccessControlledByPolicy;
   required sequence<DOMString> installWarnings;
   required boolean isCommandRegistrationHandledExternally;
   DOMString launchUrl;

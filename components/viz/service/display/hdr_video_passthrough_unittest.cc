@@ -362,5 +362,17 @@ TEST_F(HdrVideoPassthroughTest, MetadataDefaults) {
   EXPECT_FALSE(result.HasCLLI());
 }
 
+// Video is usually limited range YUV, which has no SkColorSpace.
+TEST_F(HdrVideoPassthroughTest, MetadataForLimitedRangeYuv) {
+  const gfx::ColorSpace content_color_space(
+      gfx::ColorSpace::PrimaryID::BT2020, gfx::ColorSpace::TransferID::PQ,
+      gfx::ColorSpace::MatrixID::BT2020_NCL, gfx::ColorSpace::RangeID::LIMITED);
+  const gfx::HDRMetadata result = ComputeHdrVideoPassthroughMetadata(
+      content_color_space, gfx::HDRMetadata(),
+      2 * gfx::ColorSpace::kDefaultSDRWhiteLevel);
+  ASSERT_TRUE(result.HasMDCV());
+  EXPECT_FLOAT_EQ(result.GetMDCV().fMaximumDisplayMasteringLuminance, 2000.f);
+}
+
 }  // namespace
 }  // namespace viz

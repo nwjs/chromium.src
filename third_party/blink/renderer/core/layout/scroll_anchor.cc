@@ -34,8 +34,12 @@ namespace blink {
 
 namespace {
 
-bool IsBlockFragmentationRoot(const LayoutBlockFlow* block_flow) {
-  return block_flow && block_flow->IsFragmentationContextRoot();
+// Return true if this is a block fragmentation context root whose
+// fragmentainers are direct parents of any OOFs participating in the
+// fragmentation context.
+bool IsSpecialBlockFragmentationRoot(const LayoutBlockFlow* block_flow) {
+  return !RuntimeEnabledFeatures::FragmentedOofInCbEnabled() && block_flow &&
+         block_flow->IsFragmentationContextRoot();
 }
 
 gfx::Vector2d ToRoundedVector2d(const LogicalOffset& o) {
@@ -101,7 +105,7 @@ void ScrollAnchor::SetScroller(ScrollableArea* scroller) {
   ClearSelf();
 }
 
-LayoutObject* ScrollAnchor::AnchorObject() const {
+const LayoutObject* ScrollAnchor::AnchorObject() const {
   return LayoutObject::GetWeak(weak_anchor_object_);
 }
 
@@ -297,7 +301,7 @@ static const String UniqueSimpleSelectorAmongSiblings(Element* element) {
 // the root of the document. The computed selectors are chained together with
 // the child combinator(>) to produce a compound selector that is
 // effectively a path through the DOM tree to the node of |anchor_object|.
-static const String ComputeUniqueSelector(LayoutObject* anchor_object) {
+static String ComputeUniqueSelector(const LayoutObject* anchor_object) {
   Node* anchor_node = anchor_object->GetNode();
   DCHECK(anchor_node);
   // The scroll anchor can be a pseudo-element, but pseudo-elements aren't part
@@ -402,7 +406,7 @@ void ScrollAnchor::FindAnchor() {
   if (!found_priority_anchor)
     FindAnchorRecursive(ScrollerLayoutBox(scroller_));
 
-  if (LayoutObject* anchor_object = AnchorObject()) {
+  if (const LayoutObject* anchor_object = AnchorObject()) {
     saved_relative_offset_ =
         ComputeRelativeOffset(anchor_object, scroller_, corner_);
     TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("blink.debug"), "FindAnchor",
@@ -493,7 +497,7 @@ ScrollAnchor::ExamineResult ScrollAnchor::ExaminePriorityCandidate(
 }
 
 ScrollAnchor::WalkStatus ScrollAnchor::FindAnchorRecursive(
-    LayoutObject* candidate) {
+    const LayoutObject* candidate) {
   if (!candidate->EverHadLayout()) {
     return kSkip;
   }
@@ -507,8 +511,8 @@ ScrollAnchor::WalkStatus ScrollAnchor::FindAnchorRecursive(
   if (status == kReturn || status == kSkip)
     return status;
 
-  bool is_block_fragmentation_context_root =
-      IsBlockFragmentationRoot(DynamicTo<LayoutBlockFlow>(candidate));
+  bool is_special_block_fragmentation_context_root =
+      IsSpecialBlockFragmentationRoot(DynamicTo<LayoutBlockFlow>(candidate));
 
   for (LayoutObject* child = candidate->SlowFirstChild(); child;
        child = child->NextSibling()) {
@@ -520,7 +524,7 @@ ScrollAnchor::WalkStatus ScrollAnchor::FindAnchorRecursive(
       // viewport. If this is an NG block fragmentation context root, break now
       // to search for OOFs inside the fragmentainers, which may provide a
       // better anchor.
-      if (is_block_fragmentation_context_root) {
+      if (is_special_block_fragmentation_context_root) {
         status = child_status;
         break;
       }
@@ -538,7 +542,7 @@ ScrollAnchor::WalkStatus ScrollAnchor::FindAnchorRecursive(
 }
 
 ScrollAnchor::WalkStatus ScrollAnchor::FindAnchorInOOFs(
-    LayoutObject* candidate) {
+    const LayoutObject* candidate) {
   auto* layout_block = DynamicTo<LayoutBlock>(candidate);
   if (!layout_block)
     return kSkip;
@@ -554,17 +558,21 @@ ScrollAnchor::WalkStatus ScrollAnchor::FindAnchorInOOFs(
   // may have been deleted (but the fragment may still be around). In such cases
   // the LayoutObject associated with the fragment will be set to nullptr, so we
   // need to check for that.
-  bool is_block_fragmentation_context_root =
-      IsBlockFragmentationRoot(DynamicTo<LayoutBlockFlow>(layout_block));
+  //
+  // TODO(crbug.com/40267498): Remove most of the above comment when the feature
+  // flag is removed. And make sure that what's left of the code here is needed.
+  bool is_special_block_fragmentation_context_root =
+      IsSpecialBlockFragmentationRoot(DynamicTo<LayoutBlockFlow>(layout_block));
   for (const PhysicalBoxFragment& fragment :
        layout_block->PhysicalFragments()) {
     if (!fragment.HasOutOfFlowFragmentChild() &&
-        !is_block_fragmentation_context_root)
+        !is_special_block_fragmentation_context_root) {
       continue;
+    }
 
     for (const PhysicalFragmentLink& child : fragment.Children()) {
       if (child->IsOutOfFlowPositioned()) {
-        LayoutObject* layout_object = child->GetMutableLayoutObject();
+        const LayoutObject* layout_object = child->GetLayoutObject();
         if (layout_object && layout_object->Parent() != candidate) {
           WalkStatus status = FindAnchorRecursive(layout_object);
           if (IsViable(status))
@@ -572,16 +580,17 @@ ScrollAnchor::WalkStatus ScrollAnchor::FindAnchorInOOFs(
         }
         continue;
       }
-      if (!is_block_fragmentation_context_root ||
-          !child->IsFragmentainerBox() || !child->HasOutOfFlowFragmentChild())
+      if (!is_special_block_fragmentation_context_root ||
+          !child->IsFragmentainerBox() || !child->HasOutOfFlowFragmentChild()) {
         continue;
+      }
 
       // Look for OOFs inside a fragmentainer.
       for (const PhysicalFragmentLink& grandchild :
            To<PhysicalBoxFragment>(child.get())->Children()) {
         if (!grandchild->IsOutOfFlowPositioned())
           continue;
-        LayoutObject* layout_object = grandchild->GetMutableLayoutObject();
+        const LayoutObject* layout_object = grandchild->GetLayoutObject();
         if (layout_object) {
           WalkStatus status = FindAnchorRecursive(layout_object);
           if (IsViable(status))
@@ -595,7 +604,7 @@ ScrollAnchor::WalkStatus ScrollAnchor::FindAnchorInOOFs(
 }
 
 bool ScrollAnchor::ComputeScrollAnchorDisablingStyleChanged() {
-  LayoutObject* current = AnchorObject();
+  const LayoutObject* current = AnchorObject();
   if (!current)
     return false;
 
@@ -658,7 +667,7 @@ gfx::Vector2d ScrollAnchor::ComputeAdjustment() const {
   // (For example, anchor moving from 2.4px -> 2.6px is really 2px -> 3px, so we
   // should scroll by 1px instead of 0.2px.) This is true regardless of whether
   // the ScrollableArea actually uses fractional scroll positions.
-  LayoutObject* anchor_object = AnchorObject();
+  const LayoutObject* anchor_object = AnchorObject();
   gfx::Vector2d delta = ToRoundedVector2d(ComputeRelativeOffset(
                             anchor_object, scroller_, corner_)) -
                         ToRoundedVector2d(saved_relative_offset_);
@@ -863,7 +872,7 @@ const SerializedAnchor ScrollAnchor::GetSerializedAnchor() {
     }
   }
 
-  LayoutObject* anchor_object = AnchorObject();
+  const LayoutObject* anchor_object = AnchorObject();
   DCHECK(anchor_object->GetNode());
   SerializedAnchor new_anchor(
       saved_selector_ ? saved_selector_ : ComputeUniqueSelector(anchor_object),
@@ -896,8 +905,8 @@ void ScrollAnchor::Dispose() {
 }
 
 void ScrollAnchor::Clear() {
-  LayoutObject* anchor_object = AnchorObject();
-  LayoutObject* layout_object =
+  const LayoutObject* anchor_object = AnchorObject();
+  const LayoutObject* layout_object =
       anchor_object ? anchor_object : ScrollerLayoutBox(scroller_);
   PaintLayer* layer = nullptr;
   if (LayoutObject* parent = layout_object->Parent())

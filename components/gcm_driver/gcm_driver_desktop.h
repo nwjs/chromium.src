@@ -13,6 +13,7 @@
 
 #include "base/compiler_specific.h"
 #include "base/containers/queue.h"
+#include "base/functional/callback_forward.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
@@ -79,6 +80,7 @@ class GCMDriverDesktop : public GCMDriver, protected InstanceIDHandler {
   void AddAppHandler(const std::string& app_id,
                      GCMAppHandler* handler) override;
   void RemoveAppHandler(const std::string& app_id) override;
+  void WaitForInitialConnectionReady(base::OnceClosure callback) override;
   GCMClient* GetGCMClientForTesting() const override;
   void GetGCMStatistics(GetGCMStatisticsCallback callback,
                         ClearActivityLogs clear_logs) override;
@@ -126,9 +128,6 @@ class GCMDriverDesktop : public GCMDriver, protected InstanceIDHandler {
   class IOWorker;
 
   typedef std::tuple<std::string, std::string, std::string> TokenTuple;
-  struct TokenTupleComparer {
-    bool operator()(const TokenTuple& a, const TokenTuple& b) const;
-  };
 
   void OnOsCryptReady(
       base::OnceCallback<void(scoped_refptr<os_crypt_async::Encryptor>)>
@@ -163,6 +162,7 @@ class GCMDriverDesktop : public GCMDriver, protected InstanceIDHandler {
   void DoDeleteToken(const std::string& app_id,
                      const std::string& authorized_entity,
                      const std::string& scope);
+  void DoWaitForInitialConnectionReady(base::OnceClosure callback);
 
   // Callbacks posted from IO thread to UI thread.
   void MessageReceived(const std::string& app_id,
@@ -171,6 +171,7 @@ class GCMDriverDesktop : public GCMDriver, protected InstanceIDHandler {
   void MessageSendError(const std::string& app_id,
                         const GCMClient::SendErrorDetails& send_error_details);
   void GCMClientReady();
+  void OnInitialConnectionReady(base::OnceClosure callback);
   void OnStoreReset();
   void OnActivityRecorded(const GCMClient::GCMStatistics& stats);
 
@@ -214,10 +215,8 @@ class GCMDriverDesktop : public GCMDriver, protected InstanceIDHandler {
       get_instance_id_data_callbacks_;
 
   // Callbacks for GetToken/DeleteToken.
-  std::map<TokenTuple, GetTokenCallback, TokenTupleComparer>
-      get_token_callbacks_;
-  std::map<TokenTuple, DeleteTokenCallback, TokenTupleComparer>
-      delete_token_callbacks_;
+  std::map<TokenTuple, GetTokenCallback> get_token_callbacks_;
+  std::map<TokenTuple, DeleteTokenCallback> delete_token_callbacks_;
 
   // Used to pass a weak pointer to the IO worker.
   base::WeakPtrFactory<GCMDriverDesktop> weak_ptr_factory_{this};

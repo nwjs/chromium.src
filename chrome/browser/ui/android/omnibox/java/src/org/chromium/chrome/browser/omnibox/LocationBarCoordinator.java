@@ -153,6 +153,7 @@ public class LocationBarCoordinator
     private AutocompleteCoordinator mAutocompleteCoordinator;
     private StatusCoordinator mStatusCoordinator;
     private FuseboxCoordinator mFuseboxCoordinator;
+    private FuseboxGuidedTourController mFuseboxGuidedTourController;
     private final WindowAndroid mWindowAndroid;
     private final Callback<@FuseboxState Integer> mOnFuseboxStateChange =
             this::onFuseboxStateChange;
@@ -335,6 +336,8 @@ public class LocationBarCoordinator
         mFuseboxCoordinator
                 .getPopupStateSupplier()
                 .addSyncObserverAndPostIfNonNull(mOnPopupStateChange);
+        mFuseboxGuidedTourController =
+                new FuseboxGuidedTourController(mFuseboxCoordinator.getPopupStateSupplier());
         NonNullObservableSupplier<Integer> fuseboxLayoutModeSupplier =
                 mFuseboxCoordinator.getFuseboxLayoutModeSupplier();
 
@@ -408,6 +411,7 @@ public class LocationBarCoordinator
                         modalDialogManagerSupplier,
                         mPageZoomIndicatorCoordinator,
                         mFuseboxCoordinator,
+                        mFuseboxGuidedTourController,
                         locationBarEmbedder,
                         omniboxChipManager,
                         scrimHandler,
@@ -437,6 +441,8 @@ public class LocationBarCoordinator
 
         mFuseboxCoordinator.setUrlTextWrappingSupplier(
                 mUrlCoordinator.getUrlTextWrappingSupplier());
+        mFuseboxCoordinator.setIsFuseboxGuidedTourModeActiveSupplier(
+                mFuseboxGuidedTourController::isGuidedTourModeActive);
 
         mAutocompleteCoordinator =
                 new AutocompleteCoordinator(
@@ -475,7 +481,8 @@ public class LocationBarCoordinator
                         browserControlsVisibilityDelegate,
                         fuseboxStateSupplier,
                         fuseboxLayoutModeSupplier,
-                        this::onPlusButtonClicked);
+                        this::onPlusButtonClicked,
+                        mFuseboxGuidedTourController::isGuidedTourModeActive);
         mLocationBarMediator.setCoordinators(
                 mUrlCoordinator, mAutocompleteCoordinator, mStatusCoordinator);
 
@@ -655,6 +662,9 @@ public class LocationBarCoordinator
 
         mOmniboxDropdownEmbedderImpl.destroy();
         mOmniboxDropdownEmbedderImpl = null;
+
+        mFuseboxGuidedTourController.destroy();
+        mFuseboxGuidedTourController = null;
 
         if (mFuseboxCoordinator != null) {
             mFuseboxCoordinator.getFuseboxStateSupplier().removeObserver(mOnFuseboxStateChange);
@@ -866,6 +876,13 @@ public class LocationBarCoordinator
         if (mAutocompleteCoordinator != null) {
             mAutocompleteCoordinator.startAutocompleteForQuery(query);
         }
+    }
+
+    /**
+     * Re-evaluates autocomplete suggestions for the current input state, including zero-suggest.
+     */
+    public void refreshAutocomplete() {
+        mAutocompleteCoordinator.onInputChanged();
     }
 
     @Override
@@ -1249,9 +1266,7 @@ public class LocationBarCoordinator
                 useDefaultUrlActionContainerEndMargin);
     }
 
-    /**
-     * @return The location bar's {@link OmniboxSuggestionsVisualState}.
-     */
+    /** Returns the location bar's {@link OmniboxSuggestionsVisualState}. */
     @Override
     public @Nullable OmniboxSuggestionsVisualState getOmniboxSuggestionsVisualState() {
         return mAutocompleteCoordinator;
@@ -1491,8 +1506,7 @@ public class LocationBarCoordinator
         if (!ToolbarVariationUtils.isToolbarUiRefactorEnabled(mLocationBarLayout.getContext())) {
             return false;
         }
-        // Identity disc is only shown on the NTP toolbar, never inside the location bar.
-        if (mOptionalButtonData == null || mOptionalButtonData.isIdentityDisc()) {
+        if (mOptionalButtonData == null) {
             return false;
         }
         boolean isNtp =

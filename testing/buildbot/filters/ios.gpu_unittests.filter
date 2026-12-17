@@ -2,7 +2,12 @@
 # feature was disabled.
 -GpuChannelExitForContextLostTest.CreateFailsDuringLostContextShutdown_1
 -GpuChannelExitForContextLostTest.CreateFailsDuringLostContextShutdown_2
+-GpuChannelTest.CreateLowPriorityCommandBuffer
 -GpuChannelTest.CreateOffscreenCommandBuffer
+-GpuChannelTest.CreateSharedImageWithMipmapRejected
+-GpuChannelTest.CreateSharedImageWithNullBufferRejected
+-GpuChannelWaitPriorityTest.LowPriorityWaitBoostsToNormalThenEscalatesToHigh
+-GpuChannelWaitPriorityTest.WaitForGetOffsetDoesNotPreemptHighPrioritySequence
 
 # TODO(crbug.com/352379282): These tests have failed since
 # https://crrev.com/c/5690471.
@@ -36,4 +41,5 @@
 # bot.
 -GLES2DecoderPassthroughReadbackResetCheckTest.ReadbackARGBImagePixelsWithResetCheckWorkaroundDoesNotDeny
 -GLES2DecoderPassthroughTest.ContextLostWhenSharedContextRestoreFails
+-GLES2DecoderPassthroughTest.ReadbackARGBImagePixelsRejectsLargeRowBytesAndOverflow
 -GLES2DecoderPassthroughTest.SharedContextCommandRestoresContext

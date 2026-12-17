@@ -137,7 +137,8 @@ export class ExtensionsErrorPageElement extends ExtensionsErrorPageElementBase {
     }
   }
 
-  override firstUpdated() {
+  override firstUpdated(changedProperties: PropertyValues<this>) {
+    super.firstUpdated(changedProperties);
     this.addEventListener('view-enter-start', this.onViewEnterStart_);
     FocusOutlineManager.forDocument(document);
   }
@@ -386,7 +387,7 @@ export class ExtensionsErrorPageElement extends ExtensionsErrorPageElementBase {
     this.onErrorItemAction_(e);
   }
 
-  protected onErrorItemAction_(e: Event) {
+  private onErrorItemAction_(e: Event) {
     if (e.type === 'keydown' &&
         !((e as KeyboardEvent).code === 'Space' ||
           (e as KeyboardEvent).code === 'Enter')) {

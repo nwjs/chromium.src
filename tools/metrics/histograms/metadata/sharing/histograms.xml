@@ -22,6 +22,62 @@ chromium-metrics-reviews@google.com.
 
 <histograms>
 
+<!-- LINT.IfChange(DevicePlatformOrChannel) -->
+
+<variants name="DevicePlatformOrChannel">
+  <variant name="" summary="All platforms"/>
+  <variant name=".Android" summary="Android OS"/>
+  <variant name=".ChromeOS" summary="Chrome OS"/>
+  <variant name=".FcmSenderId" summary="FCM Sender ID channel"/>
+  <variant name=".iOS" summary="iOS"/>
+  <variant name=".IosPush" summary="iOS Push channel"/>
+  <variant name=".Linux" summary="Linux OS"/>
+  <variant name=".Mac" summary="Mac OS"/>
+  <variant name=".Server" summary="Server platform or server channel"/>
+  <variant name=".Unknown" summary="Device type or channel unknown"/>
+  <variant name=".WebRTC" summary="WebRTC channel"/>
+  <variant name=".Windows" summary="Windows OS"/>
+</variants>
+
+<!-- LINT.ThenChange(//components/sharing_message/sharing_metrics.cc:DevicePlatformOrChannel) -->
+
+<!-- LINT.IfChange(PulseIntervalOrSharingMessage) -->
+
+<variants name="PulseIntervalOrSharingMessage">
+  <variant name=""/>
+  <variant name=".ACK_MESSAGE" summary="Ack Message"/>
+  <variant name=".BROWSER_ACTUATOR_DOWNSTREAM_MESSAGE"
+      summary="Browser Actuator Downstream Message"/>
+  <variant name=".CLICK_TO_CALL_MESSAGE" summary="Click To Call Message"/>
+  <variant name=".DESKTOP_TO_MOBILE_PROMO_PUSH_NOTIFICATION"
+      summary="Desktop To Mobile Promo Push Notification"/>
+  <variant name=".DISCOVERY_REQUEST" summary="Discovery Request Message"/>
+  <variant name=".GLIC_EXPERIMENTAL_TRIGGERING"
+      summary="Glic Experimental Triggering Message"/>
+  <variant name=".ONE_TIME_TOKEN_BACKEND_NOTIFICATION"
+      summary="One Time Token Backend Notification"/>
+  <variant name=".OPTIMIZATION_GUIDE_PUSH_NOTIFICATION"
+      summary="Optimization Guide Push Notification Message"/>
+  <variant name=".PEER_CONNECTION_ICE_CANDIDATES_MESSAGE"
+      summary="Peer Connection Ice Candidates Message"/>
+  <variant name=".PEER_CONNECTION_OFFER_MESSAGE"
+      summary="Peer Connection Offer Message"/>
+  <variant name=".PING_MESSAGE" summary="Ping Message"/>
+  <variant name=".PulseIntervalLong" summary="Long pulse interval"/>
+  <variant name=".PulseIntervalMedium" summary="Medium pulse interval"/>
+  <variant name=".PulseIntervalShort" summary="Short pulse interval"/>
+  <variant name=".REMOTE_COPY_MESSAGE" summary="Remote Copy Message"/>
+  <variant name=".SEND_TAB_TO_SELF_PUSH_NOTIFICATION"
+      summary="Send Tab To Self Push Notification"/>
+  <variant name=".SHARED_CLIPBOARD_MESSAGE" summary="Shared Clipboard Message"/>
+  <variant name=".SMS_FETCH_REQUEST" summary="SMS Fetch Request"/>
+  <variant name=".UNKNOWN_MESSAGE" summary="Unknown Message"/>
+  <variant name=".WEB_RTC_SIGNALING_FRAME"
+      summary="Web RTC Signalling Message"/>
+</variants>
+
+<!-- LINT.ThenChange(//components/sharing_message/proto/sharing_message_type.proto:MessageType) -->
+
 <variants name="TextFragmentSource">
 <!-- Should be synced with TextFragmentLinkOpenSource in enums.xml. -->
 
@@ -75,7 +131,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="SharedHighlights.LinkGenerated.Error"
-    enum="LinkGenerationError" expires_after="2027-03-07">
+    enum="LinkGenerationError" expires_after="2027-05-09">
   <owner>jeffreycohen@chromium.org</owner>
   <owner>chrome-shared-highlighting@google.com</owner>
   <summary>
@@ -246,9 +302,10 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.MessageReceivedType" enum="SharingMessageType"
-    expires_after="2027-04-11">
-  <owner>mvanouwerkerk@chromium.org</owner>
+    expires_after="2027-11-20">
+  <owner>rushans@google.com</owner>
   <owner>peter@chromium.org</owner>
+  <owner>mvanouwerkerk@chromium.org</owner>
   <summary>
     The type of SharingMessage (aka the PayloadCase). This is logged when a
     message is received through FCM by the handler in the Sharing service. All
@@ -339,49 +396,21 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Sharing.SendMessageResult{DevicePlatformOrChannel}{PulseIntervalOrSharingMessage}"
-    enum="SharingSendMessageResult" expires_after="2026-04-26">
+    enum="SharingSendMessageResult" expires_after="2027-11-20">
+  <owner>rushans@google.com</owner>
   <owner>peter@chromium.org</owner>
   <owner>knollr@chromium.org</owner>
   <summary>
+    Warning: This histogram was expired from 2026-04-26 to 2026-11-20; data may
+    be missing or incomplete for this period.
+
     Result of sending a SharingMessage by the Sharing service. Logged after the
     send message callback is run. Not logged for sending ack messages.
     {DevicePlatformOrChannel} {PulseIntervalOrSharingMessage}
   </summary>
-  <token key="DevicePlatformOrChannel">
-    <variant name="" summary="All platforms"/>
-    <variant name=".Android" summary="Android OS"/>
-    <variant name=".ChromeOS" summary="Chrome OS"/>
-    <variant name=".FcmSenderId" summary="FCM Sender ID channel"/>
-    <variant name=".iOS" summary="iOS"/>
-    <variant name=".Linux" summary="Linux OS"/>
-    <variant name=".Mac" summary="Mac OS"/>
-    <variant name=".Server" summary="Server platform or server channel"/>
-    <variant name=".Unknown" summary="Device type or channel unknown"/>
-    <variant name=".Windows" summary="Windows OS"/>
-  </token>
-  <token key="PulseIntervalOrSharingMessage">
-    <variant name=""/>
-    <variant name=".ACK_MESSAGE" summary="Ack Message"/>
-    <variant name=".CLICK_TO_CALL_MESSAGE" summary="Click To Call Message"/>
-    <variant name=".DISCOVERY_REQUEST" summary="Discovery Request Message"/>
-    <variant name=".OPTIMIZATION_GUIDE_PUSH_NOTIFICATION"
-        summary="Optimization Guide Push Notification Message"/>
-    <variant name=".PEER_CONNECTION_ICE_CANDIDATES_MESSAGE"
-        summary="Peer Connection Ice Candidates Message"/>
-    <variant name=".PEER_CONNECTION_OFFER_MESSAGE"
-        summary="Peer Connection Offer Message"/>
-    <variant name=".PING_MESSAGE" summary="Ping Message"/>
-    <variant name=".PulseIntervalLong" summary="Long pulse interval"/>
-    <variant name=".PulseIntervalMedium" summary="Medium pulse interval"/>
-    <variant name=".PulseIntervalShort" summary="Short pulse interval"/>
-    <variant name=".REMOTE_COPY_MESSAGE" summary="Remote Copy Message"/>
-    <variant name=".SHARED_CLIPBOARD_MESSAGE"
-        summary="Shared Clipboard Message"/>
-    <variant name=".SMS_FETCH_REQUEST" summary="SMS Fetch Request"/>
-    <variant name=".UNKNOWN_MESSAGE" summary="Unknown Message"/>
-    <variant name=".WEB_RTC_SIGNALING_FRAME"
-        summary="Web RTC Signalling Message"/>
-  </token>
+  <token key="DevicePlatformOrChannel" variants="DevicePlatformOrChannel"/>
+  <token key="PulseIntervalOrSharingMessage"
+      variants="PulseIntervalOrSharingMessage"/>
 </histogram>
 
 <histogram name="Sharing.SendTabToSelf.ActivatedEntryPoint"
@@ -463,7 +492,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.SendTabToSelf.NotificationClicked.HasScrollPosition"
-    enum="Boolean" expires_after="2027-03-04">
+    enum="Boolean" expires_after="2027-05-09">
   <owner>mtatarski@google.com</owner>
   <owner>src/components/sync/OWNERS</owner>
   <summary>
@@ -474,7 +503,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.SendTabToSelf.NotificationStatus"
-    enum="SendTabToSelfNotificationStatus" expires_after="2027-03-21">
+    enum="SendTabToSelfNotificationStatus" expires_after="2027-05-23">
   <owner>jeffreycohen@chromium.org</owner>
   <owner>src/chrome/browser/share/OWNERS</owner>
   <summary>
@@ -529,7 +558,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.SendTabToSelf.Scroll.Volume{RestorationState}"
-    units="pixels" expires_after="2027-03-05">
+    units="pixels" expires_after="2027-05-09">
   <owner>mtatarski@google.com</owner>
   <owner>src/components/sync/OWNERS</owner>
   <summary>
@@ -560,7 +589,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.SendTabToSelf.ScrollPosition.GenerationTime"
-    units="ms" expires_after="2027-03-14">
+    units="ms" expires_after="2027-05-23">
   <owner>mtatarski@google.com</owner>
   <owner>src/components/sync/OWNERS</owner>
   <summary>
@@ -571,7 +600,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.SendTabToSelf.ScrollPosition.SelectorLength"
-    units="characters" expires_after="2027-03-04">
+    units="characters" expires_after="2027-05-09">
   <owner>mtatarski@google.com</owner>
   <owner>src/components/sync/OWNERS</owner>
   <summary>
@@ -614,7 +643,6 @@ chromium-metrics-reviews@google.com.
   <token key="ShareEntryPoint">
     <variant name="" summary="any entry point"/>
     <variant name=".ContentMenu" summary="the context menu on a WebContents"/>
-    <variant name=".Gesture" summary="a physical gesture"/>
     <variant name=".LinkMenu" summary="the context menu on a link"/>
     <variant name=".OmniboxMenu" summary="the context menu on the Omnibox"/>
     <variant name=".ShareMenu" summary="the Share menu in the 3-dot menu"/>
@@ -710,7 +738,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.SharingHubAndroid.CustomAction"
-    enum="ShareCustomAction" expires_after="2027-03-21">
+    enum="ShareCustomAction" expires_after="2027-05-23">
   <owner>wenyufu@chromium.org</owner>
   <owner>src/chrome/browser/share/OWNERS</owner>
   <summary>
@@ -720,7 +748,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.SharingHubAndroid.Opened" enum="ShareOrigin"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>wenyufu@chromium.org</owner>
   <owner>sophey@chromium.org</owner>
   <owner>src/chrome/browser/share/OWNERS</owner>
@@ -742,7 +770,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.SharingHubAndroid.TimeToCustomAction" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>wenyufu@chromium.org</owner>
   <owner>src/chrome/browser/share/OWNERS</owner>
   <summary>
@@ -790,7 +818,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.SmsFetcherAvailableDeviceCount" units="devices"
-    expires_after="2027-03-06">
+    expires_after="2027-05-09">
   <owner>yigu@chromium.org</owner>
   <owner>src/content/browser/sms/OWNERS</owner>
   <summary>
@@ -822,7 +850,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Sharing.{ShareSurface}.ShareContentType"
-    enum="SharingContentTypeAndroid" expires_after="2027-03-21">
+    enum="SharingContentTypeAndroid" expires_after="2027-05-23">
   <owner>wenyufu@chromium.org</owner>
   <owner>src/chrome/browser/share/OWNERS</owner>
   <summary>
@@ -859,7 +887,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="TextFragmentAnchor{TextFragmentSource}.AmbiguousMatch"
-    enum="Boolean" expires_after="2027-03-07">
+    enum="Boolean" expires_after="2027-05-09">
   <owner>bokan@chromium.org</owner>
   <owner>chrome-shared-highlighting@google.com</owner>
   <summary>
@@ -875,7 +903,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="TextFragmentAnchor{TextFragmentSource}.MatchRate" units="%"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>bokan@chromium.org</owner>
   <owner>chrome-shared-highlighting@google.com</owner>
   <summary>
@@ -891,7 +919,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="TextFragmentAnchor{TextFragmentSource}.TimeToScrollIntoView"
-    units="ms" expires_after="2027-03-07">
+    units="ms" expires_after="2027-05-09">
   <owner>bokan@chromium.org</owner>
   <owner>chrome-shared-highlighting@google.com</owner>
   <summary>

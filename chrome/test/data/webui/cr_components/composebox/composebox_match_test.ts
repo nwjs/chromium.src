@@ -9,11 +9,12 @@ import {PageHandlerRemote} from 'chrome://resources/cr_components/composebox/com
 import {BaseLayout} from 'chrome://resources/cr_components/composebox/composebox_match.js';
 import type {ComposeboxMatchElement} from 'chrome://resources/cr_components/composebox/composebox_match.js';
 import {ComposeboxProxyImpl} from 'chrome://resources/cr_components/composebox/composebox_proxy.js';
-import {createAutocompleteMatch} from 'chrome://resources/cr_components/search/autocomplete_match_utils.js';
+import {createAutocompleteMatch, createFormattedString} from 'chrome://resources/cr_components/search/autocomplete_match_utils.js';
+import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {PageCallbackRouter as SearchboxPageCallbackRouter, PageHandlerRemote as SearchboxPageHandlerRemote} from 'chrome://resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
-import {ActionIconType, BadgeType, SecondaryTextPlacement, SuggestStyle} from 'chrome://resources/mojo/components/omnibox/browser/suggest_template_info.mojom-webui.js';
-import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
-import {createSuggestTemplateInfo} from 'chrome://webui-test/cr_components/searchbox/searchbox_test_utils.js';
+import {ActionIconType, BadgeType, ColorType, SecondaryTextPlacement, SuggestStyle} from 'chrome://resources/mojo/components/omnibox/browser/suggest_template_info.mojom-webui.js';
+import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {createFormattedStringFragment, createSuggestTemplateInfo} from 'chrome://webui-test/cr_components/searchbox/searchbox_test_utils.js';
 import {TestMock} from 'chrome://webui-test/test_mock.js';
 import {eventToPromise, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
@@ -24,6 +25,24 @@ function getTextContent(
   const child = element.shadowRoot.querySelector(selector);
   assertTrue(!!child);
   return child.textContent.trim();
+}
+
+function assertInlineSecondaryText(
+    element: ComposeboxMatchElement, primary: string, secondary: string) {
+  assertEquals(
+      'in-front-of-primary-text',
+      element.getAttribute('secondary-text-placement'));
+  const separator = loadTimeData.getString('searchboxSeparator');
+  assertNotEquals('', separator);
+  const separatorEl = element.shadowRoot.querySelector('#separator');
+  assertTrue(!!separatorEl);
+  assertEquals(separator, separatorEl.textContent);
+  assertEquals(
+      primary + separator + secondary,
+      element.$.textContainer.textContent.trim());
+  const container = element.shadowRoot.querySelector<HTMLElement>('.container');
+  assertTrue(!!container);
+  assertEquals(44, container.offsetHeight);
 }
 
 suite('ComposeboxMatch', () => {
@@ -58,6 +77,11 @@ suite('ComposeboxMatch', () => {
 
     const contents = matchElement.$.textContainer;
     assertEquals('test contents', contents.textContent.trim());
+
+    // Text without fragments gets one span without a class attribute.
+    const span = matchElement.shadowRoot.querySelector('#primaryText span');
+    assertTrue(!!span);
+    assertFalse(span.hasAttribute('class'));
   });
 
   test('renders the secondary text below the primary text', async () => {
@@ -96,17 +120,165 @@ suite('ComposeboxMatch', () => {
   });
 
   test('renders no secondary text when the match has none', async () => {
+    for (const secondaryTextPlacement
+             of [SecondaryTextPlacement.kBelowPrimaryText,
+                 SecondaryTextPlacement.kInFrontOfPrimaryText,
+    ]) {
+      matchElement.match = createAutocompleteMatch({
+        suggestTemplate: createSuggestTemplateInfo({
+          primaryText: 'test contents',
+          secondaryText: null,
+          secondaryTextPlacement,
+        }),
+      });
+      await microtasksFinished();
+
+      assertEquals(
+          'test contents', matchElement.$.textContainer.textContent.trim());
+      const separator = matchElement.shadowRoot.querySelector('#separator');
+      assertTrue(!!separator);
+      assertEquals('', separator.textContent);
+      const secondaryText =
+          matchElement.shadowRoot.querySelector('#secondaryText');
+      assertTrue(!!secondaryText);
+      assertEquals('', secondaryText.textContent);
+      // The empty spans don't add a line.
+      const container =
+          matchElement.shadowRoot.querySelector<HTMLElement>('.container');
+      assertTrue(!!container);
+      assertEquals(44, container.offsetHeight);
+    }
+  });
+
+  test(
+      'renders inline secondary text for in-front-of-primary-text placement',
+      async () => {
+        matchElement.style.setProperty(
+            '--color-searchbox-results-foreground-dimmed', 'rgb(0, 128, 0)');
+        matchElement.style.setProperty(
+            '--color-searchbox-results-dim-selected', 'rgb(0, 64, 0)');
+        matchElement.match = createAutocompleteMatch({
+          suggestTemplate: createSuggestTemplateInfo({
+            primaryText: 'test contents',
+            secondaryText: 'test description',
+            secondaryTextPlacement:
+                SecondaryTextPlacement.kInFrontOfPrimaryText,
+          }),
+        });
+        await microtasksFinished();
+
+        assertInlineSecondaryText(
+            matchElement, 'test contents', 'test description');
+
+        const secondaryText =
+            matchElement.shadowRoot.querySelector('#secondaryText');
+        assertTrue(!!secondaryText);
+        assertStyle(secondaryText, 'color', 'rgb(0, 128, 0)');
+        matchElement.toggleAttribute('selected', true);
+        await microtasksFinished();
+        assertStyle(secondaryText, 'color', 'rgb(0, 64, 0)');
+      });
+
+  test('forces single-line inline secondary text in top chrome', async () => {
+    loadTimeData.overrideValues({isTopChromeSearchbox: true});
+    const topChromeMatch = document.createElement('cr-composebox-match');
+    document.body.appendChild(topChromeMatch);
+    try {
+      // The server sends below-primary-text placement to the omnibox too, and
+      // the top-chrome omnibox popup renders it inline on one line.
+      topChromeMatch.match = createAutocompleteMatch({
+        suggestTemplate: createSuggestTemplateInfo({
+          primaryText: 'test contents',
+          secondaryText: 'test description',
+          secondaryTextPlacement: SecondaryTextPlacement.kBelowPrimaryText,
+        }),
+      });
+      await microtasksFinished();
+
+      assertInlineSecondaryText(
+          topChromeMatch, 'test contents', 'test description');
+    } finally {
+      topChromeMatch.remove();
+      loadTimeData.overrideValues({isTopChromeSearchbox: false});
+    }
+  });
+
+  test('styles the match text from its fragments', async () => {
     matchElement.match = createAutocompleteMatch({
       suggestTemplate: createSuggestTemplateInfo({
-        primaryText: 'test contents',
-        secondaryText: null,
+        primaryText: createFormattedString(
+            'hello world',
+            [
+              createFormattedStringFragment({isBolded: true}),
+              createFormattedStringFragment(
+                  {startIndex: 5, color: ColorType.kSuggestActionHigh}),
+            ]),
+        secondaryText: createFormattedString(
+            'subtitle',
+            [
+              createFormattedStringFragment(
+                  {color: ColorType.kSuggestHintText}),
+            ]),
         secondaryTextPlacement: SecondaryTextPlacement.kBelowPrimaryText,
       }),
     });
     await microtasksFinished();
 
-    assertEquals('test contents', getTextContent(matchElement, '#primaryText'));
-    assertEquals('', getTextContent(matchElement, '#secondaryText'));
+    // Each fragment becomes a span with the classes for its color and weight.
+    const primarySpans =
+        matchElement.shadowRoot.querySelectorAll('#primaryText span');
+    assertEquals(2, primarySpans.length);
+    assertEquals('hello', primarySpans[0]!.textContent);
+    assertEquals('bolded', primarySpans[0]!.className);
+    assertStyle(primarySpans[0]!, 'font-weight', '600');
+    assertEquals(' world', primarySpans[1]!.textContent);
+    assertEquals('suggest-action-high', primarySpans[1]!.className);
+    // No whitespace is rendered between the fragments.
+    const primaryText = matchElement.shadowRoot.querySelector('#primaryText');
+    assertTrue(!!primaryText);
+    assertEquals('hello world', primaryText.textContent);
+
+    const secondarySpans =
+        matchElement.shadowRoot.querySelectorAll('#secondaryText span');
+    assertEquals(1, secondarySpans.length);
+    assertEquals('subtitle', secondarySpans[0]!.textContent);
+    assertEquals('suggest-hint-text', secondarySpans[0]!.className);
+  });
+
+  test('colors hint and action high text', async () => {
+    matchElement.style.setProperty(
+        '--color-searchbox-results-foreground-dimmed', 'rgb(0, 128, 0)');
+    matchElement.style.setProperty(
+        '--color-searchbox-results-dim-selected', 'rgb(0, 64, 0)');
+    matchElement.style.setProperty(
+        '--color-searchbox-results-url', 'rgb(0, 0, 255)');
+    matchElement.style.setProperty(
+        '--color-searchbox-results-url-selected', 'rgb(0, 0, 128)');
+    // Check hint text in the primary text, since the secondary text is dimmed
+    // even without it.
+    matchElement.match = createAutocompleteMatch({
+      suggestTemplate: createSuggestTemplateInfo({
+        primaryText: createFormattedString(
+            'hint action',
+            [
+              createFormattedStringFragment(
+                  {color: ColorType.kSuggestHintText}),
+              createFormattedStringFragment(
+                  {startIndex: 5, color: ColorType.kSuggestActionHigh}),
+            ]),
+      }),
+    });
+    await microtasksFinished();
+
+    const spans = matchElement.shadowRoot.querySelectorAll('#primaryText span');
+    assertEquals(2, spans.length);
+    assertStyle(spans[0]!, 'color', 'rgb(0, 128, 0)');
+    assertStyle(spans[1]!, 'color', 'rgb(0, 0, 255)');
+
+    matchElement.toggleAttribute('selected', true);
+    await microtasksFinished();
+    assertStyle(spans[0]!, 'color', 'rgb(0, 64, 0)');
+    assertStyle(spans[1]!, 'color', 'rgb(0, 0, 128)');
   });
 
   test('does not apply two-row styling to rich image matches', async () => {
@@ -138,6 +310,47 @@ suite('ComposeboxMatch', () => {
         matchElement.shadowRoot.querySelector('#secondaryText');
     assertTrue(!!secondaryText);
     assertStyle(secondaryText, 'display', 'none');
+  });
+
+  test('does not apply fragment styles to rich image matches', async () => {
+    matchElement.style.setProperty(
+        '--cr-composebox-image-card-text-color', 'rgb(1, 2, 3)');
+    // Colors that the fragments would give the text in a text row.
+    matchElement.style.setProperty(
+        '--color-searchbox-results-foreground-dimmed', 'rgb(0, 128, 0)');
+    matchElement.style.setProperty(
+        '--color-searchbox-results-url', 'rgb(0, 0, 255)');
+    matchElement.richImageSuggestionsEnabled = true;
+    matchElement.match = createAutocompleteMatch({
+      suggestTemplate: createSuggestTemplateInfo({
+        primaryText: createFormattedString(
+            'bold hint action',
+            [
+              createFormattedStringFragment({isBolded: true}),
+              createFormattedStringFragment(
+                  {startIndex: 5, color: ColorType.kSuggestHintText}),
+              createFormattedStringFragment(
+                  {startIndex: 10, color: ColorType.kSuggestActionHigh}),
+            ]),
+        image: {url: 'https://example.com/image.png', dominantColor: ''},
+        style: SuggestStyle.kRichImage,
+      }),
+    });
+    await microtasksFinished();
+    assertEquals('image', matchElement.getAttribute('base-layout'));
+
+    // The text keeps the weight and color of the image card, also when
+    // selected.
+    const spans = matchElement.shadowRoot.querySelectorAll('#primaryText span');
+    assertEquals(3, spans.length);
+    for (const selected of [false, true]) {
+      matchElement.toggleAttribute('selected', selected);
+      await microtasksFinished();
+      for (const span of spans) {
+        assertStyle(span, 'font-weight', '400');
+        assertStyle(span, 'color', 'rgb(1, 2, 3)');
+      }
+    }
   });
 
   test('clamps the primary text of two-row matches', async () => {
@@ -290,6 +503,14 @@ suite('ComposeboxMatch', () => {
   });
 
   test('remove button takes the place of the action icon', async () => {
+    // Recreate the element with pointer-events disabled before attaching it so
+    // an OS cursor sitting over the window in parallel browser tests cannot
+    // trigger `.container:hover` and hide `#actionIcon`.
+    matchElement.remove();
+    matchElement = document.createElement('cr-composebox-match');
+    matchElement.style.pointerEvents = 'none';
+    document.body.appendChild(matchElement);
+
     matchElement.match = createAutocompleteMatch({supportsDeletion: true});
     await microtasksFinished();
     assertFalse(!!matchElement.shadowRoot.querySelector('#actionIcon'));
@@ -297,10 +518,10 @@ suite('ComposeboxMatch', () => {
     matchElement.match = createAutocompleteMatch({
       supportsDeletion: true,
       suggestTemplate:
-          createSuggestTemplateInfo({actionIcon: ActionIconType.kBlueDot}),
+          createSuggestTemplateInfo({actionIcon: ActionIconType.kDot}),
     });
     await microtasksFinished();
-    let dot = matchElement.shadowRoot.querySelector('#actionIcon.blue-dot');
+    let dot = matchElement.shadowRoot.querySelector('#actionIcon.dot');
     assertTrue(!!dot);
     assertStyle(dot, 'display', 'block');
     const dotRect = dot.getBoundingClientRect();
@@ -319,10 +540,10 @@ suite('ComposeboxMatch', () => {
     // Matches that can't be removed keep the dot.
     matchElement.match = createAutocompleteMatch({
       suggestTemplate:
-          createSuggestTemplateInfo({actionIcon: ActionIconType.kBlueDot}),
+          createSuggestTemplateInfo({actionIcon: ActionIconType.kDot}),
     });
     await microtasksFinished();
-    dot = matchElement.shadowRoot.querySelector('#actionIcon.blue-dot');
+    dot = matchElement.shadowRoot.querySelector('#actionIcon.dot');
     assertTrue(!!dot);
     assertStyle(dot, 'display', 'block');
   });

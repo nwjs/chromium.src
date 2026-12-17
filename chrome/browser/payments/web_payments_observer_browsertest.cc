@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "chrome/browser/payments/web_payments_observer.h"
+#include "components/payments/content/web_payments_observer.h"
 
 #include <string>
 #include <string_view>
@@ -33,10 +33,8 @@ constexpr char kChallengeResponseHistogram[] =
     "Payments.ThreeDSecure.ChallengeResponse";
 
 std::string Base64UrlEncodeString(std::string_view input) {
-  std::string encoded;
-  base::Base64UrlEncode(input, base::Base64UrlEncodePolicy::OMIT_PADDING,
-                        &encoded);
-  return encoded;
+  return base::Base64UrlEncode(input,
+                               base::Base64UrlEncodePolicy::OMIT_PADDING);
 }
 
 std::string CreateCResJson(std::string_view trans_status) {

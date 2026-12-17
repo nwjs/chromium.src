@@ -20,7 +20,7 @@
             {
                 "domain": "Browser",
                 "include": ["getVersion", "getHistograms", "getHistogram", "getBrowserCommandLine", "grantPermissions", "setDownloadBehavior", "cancelDownload", "resetPermissions", "crash", "crashGpuProcess", "setPermission", "getGlobalPrivacyControl", "setGlobalPrivacyControl", "addMockCamera"],
-                "async": ["grantPermissions", "resetPermissions", "setPermission"]
+                "async": ["grantPermissions", "resetPermissions", "setPermission", "addMockCamera"]
             },
             {
                 "domain": "DOM",
@@ -210,7 +210,7 @@
             },
             {
                 "domain": "Tracing",
-                "async": ["start", "getCategories", "requestMemoryDump", "getTrackEventDescriptor"]
+                "async": ["start", "getCategories", "requestMemoryDump", "getTrackEventDescriptor", "clone", "flush"]
             },
             {
                 "domain": "VisualDebugger",
@@ -245,7 +245,8 @@
                     "removeCharacteristic",
                     "addDescriptor",
                     "removeDescriptor",
-                    "simulateGATTDisconnection"
+                    "simulateGATTDisconnection",
+                    "simulateGATTMtuChange"
                 ]
             },
             {

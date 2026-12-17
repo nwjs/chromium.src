@@ -173,8 +173,8 @@ enum {
   kDriveConsentState = 121,
   kAutofillAiPrivateInferenceOptInStatus = 122,
   kAutofillWalletReminderNoticeShown = 123,
-  kAutofillAtMemoryDoubleCtrlTriggerEnabled = 124,
-  kAutofillAtMemoryShortcut = 125,
+  // kAutofillAtMemoryDoubleCtrlTriggerEnabled = 124, (deprecated)
+  // kAutofillAtMemoryShortcut = 125, (deprecated)
   kSubscriptionEligibilitySubscriptionBenefits = 126,
   kCustomLinksInitializedMobile = 127,
   kCustomLinksListMobile = 128,
@@ -186,6 +186,7 @@ enum {
   kSafeBrowsingNoProtectionReminderDismissed = 134,
   kSafeBrowsingNoProtectionReminderLastShown = 135,
   kSafeBrowsingNoProtectionReminderCount = 136,
+  kAutofillOffersAndLoyaltyCardsEnabled = 137,
   // New entries should be added above this line.
   kSubscriptionEligibilityAiSubscriptionTier =
       100338,  // (different ID as it's a move from //chrome)
@@ -205,6 +206,10 @@ constexpr auto kCommonSyncablePrefsAllowlist =
         {autofill::prefs::kAutofillCreditCardEnabled,
          {syncable_prefs_ids::kAutofillCreditCardEnabled, syncer::PREFERENCES,
           PrefSensitivity::kNone, MergeBehavior::kNone,
+          WriteBehavior::kWriteToBoth}},
+        {autofill::prefs::kAutofillOffersAndLoyaltyCardsEnabled,
+         {syncable_prefs_ids::kAutofillOffersAndLoyaltyCardsEnabled,
+          syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone,
           WriteBehavior::kWriteToBoth}},
         {autofill::prefs::kAutofillHasSeenIban,
          {syncable_prefs_ids::kAutofillHasSeenIban, syncer::PREFERENCES,
@@ -609,14 +614,6 @@ constexpr auto kCommonSyncablePrefsAllowlist =
          {syncable_prefs_ids::kAutofillWalletReminderNoticeShown,
           syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone,
           WriteBehavior::kWriteToAccountOnly}},
-        {autofill::prefs::kAutofillAtMemoryDoubleCtrlTriggerEnabled,
-         {syncable_prefs_ids::kAutofillAtMemoryDoubleCtrlTriggerEnabled,
-          syncer::PREFERENCES, PrefSensitivity::kNone, MergeBehavior::kNone,
-          WriteBehavior::kWriteToBoth}},
-        {autofill::prefs::kAutofillAtMemoryShortcut,
-         {syncable_prefs_ids::kAutofillAtMemoryShortcut, syncer::PREFERENCES,
-          PrefSensitivity::kNone, MergeBehavior::kNone,
-          WriteBehavior::kWriteToBoth}},
         {site_token_provider::prefs::kSiteTokenProviderPref,
          {syncable_prefs_ids::kSiteTokenProviderPref,
           syncer::PRIORITY_PREFERENCES,

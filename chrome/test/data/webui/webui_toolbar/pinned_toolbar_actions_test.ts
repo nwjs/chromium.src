@@ -2,13 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'chrome://webui-toolbar.top-chrome/lazy_load.js';
+import 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
-import {AnimationTracker} from 'chrome://webui-toolbar.top-chrome/lazy_load.js';
-import type {PinnedToolbarActionsElement} from 'chrome://webui-toolbar.top-chrome/lazy_load.js';
-import {BrowserProxyImpl, PinnedToolbarAction, PinnedToolbarActionEngagedIndicatorStyle, TrackedElementManager} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+import {AnimationTracker, BrowserProxyImpl, PinnedToolbarAction, PinnedToolbarActionEngagedIndicatorStyle, TrackedElementManager} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+import type {PinnedToolbarActionsElement} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 suite('PinnedToolbarActions', function() {
   let container: PinnedToolbarActionsElement;
@@ -100,6 +99,7 @@ suite('PinnedToolbarActions', function() {
         engagedIndicatorStyle:
             PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
         iconSizeDelta: 0,
+        isContextMenuVisible: false,
       },
       {
         action: 2,  // kShowPasswordsBubbleOrPage
@@ -115,6 +115,7 @@ suite('PinnedToolbarActions', function() {
         engagedIndicatorStyle:
             PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
         iconSizeDelta: 0,
+        isContextMenuVisible: false,
       },
       {
         action: PinnedToolbarAction.kDivider,
@@ -130,6 +131,7 @@ suite('PinnedToolbarActions', function() {
         engagedIndicatorStyle:
             PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
         iconSizeDelta: 0,
+        isContextMenuVisible: false,
       },
     ];
     await microtasksFinished();
@@ -151,6 +153,7 @@ suite('PinnedToolbarActions', function() {
         engagedIndicatorStyle:
             PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
         iconSizeDelta: 0,
+        isContextMenuVisible: false,
       },
       {
         action: PinnedToolbarAction.kDivider,
@@ -166,6 +169,7 @@ suite('PinnedToolbarActions', function() {
         engagedIndicatorStyle:
             PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
         iconSizeDelta: 0,
+        isContextMenuVisible: false,
       },
       {
         action: 3,
@@ -181,6 +185,7 @@ suite('PinnedToolbarActions', function() {
         engagedIndicatorStyle:
             PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
         iconSizeDelta: 0,
+        isContextMenuVisible: false,
       },
     ];
     await microtasksFinished();
@@ -310,6 +315,7 @@ suite('PinnedToolbarActions', function() {
         engagedIndicatorStyle:
             PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
         iconSizeDelta: 0,
+        isContextMenuVisible: false,
       },
       {
         action: 2,
@@ -325,6 +331,7 @@ suite('PinnedToolbarActions', function() {
         engagedIndicatorStyle:
             PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
         iconSizeDelta: 0,
+        isContextMenuVisible: false,
       },
     ];
     await microtasksFinished();
@@ -387,6 +394,7 @@ suite('PinnedToolbarActions', function() {
         engagedIndicatorStyle:
             PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
         iconSizeDelta: 0,
+        isContextMenuVisible: false,
       },
       {
         action: PinnedToolbarAction.kDivider,
@@ -402,6 +410,7 @@ suite('PinnedToolbarActions', function() {
         engagedIndicatorStyle:
             PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
         iconSizeDelta: 0,
+        isContextMenuVisible: false,
       },
       {
         action: 3,
@@ -417,6 +426,7 @@ suite('PinnedToolbarActions', function() {
         engagedIndicatorStyle:
             PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
         iconSizeDelta: 0,
+        isContextMenuVisible: false,
       },
     ];
     await microtasksFinished();
@@ -505,6 +515,7 @@ suite('PinnedToolbarActions', function() {
         engagedIndicatorStyle:
             PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
         iconSizeDelta: 0,
+        isContextMenuVisible: false,
       },
       {
         action: 1,
@@ -520,6 +531,7 @@ suite('PinnedToolbarActions', function() {
         engagedIndicatorStyle:
             PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
         iconSizeDelta: 0,
+        isContextMenuVisible: false,
       },
       {
         action: PinnedToolbarAction.kDivider,
@@ -535,6 +547,7 @@ suite('PinnedToolbarActions', function() {
         engagedIndicatorStyle:
             PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
         iconSizeDelta: 0,
+        isContextMenuVisible: false,
       },
     ];
     await microtasksFinished();

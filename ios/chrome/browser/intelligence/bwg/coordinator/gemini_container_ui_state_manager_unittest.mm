@@ -57,6 +57,18 @@ class GeminiContainerUIStateManagerTest : public PlatformTest {
   }
 
  protected:
+  // Enables `kIOSGeminiBottomSheetMigration` with the given initial input plate
+  // focus param value.
+  void EnableBottomSheetWithInputPlateFocusMode(
+      base::test::ScopedFeatureList& feature_list,
+      const char* mode) {
+    feature_list.InitWithFeaturesAndParameters(
+        {{kAssistantContainer, {}},
+         {kIOSGeminiBottomSheetMigration,
+          {{kIOSGeminiBottomSheetMigrationInitialInputPlateFocusParam, mode}}}},
+        {});
+  }
+
   base::test::TaskEnvironment task_environment_;
   base::test::ScopedFeatureList scoped_feature_list_;
   GeminiContainerUIStateManager* state_manager_;
@@ -136,6 +148,8 @@ TEST_F(GeminiContainerUIStateManagerTest, TestWorklogDisplayMode) {
 // Tests that initial state properties are correctly set upon initialization.
 TEST_F(GeminiContainerUIStateManagerTest, TestInitialProperties) {
   EXPECT_EQ(ios::provider::GeminiViewMode::kUnknown, state_manager_.viewMode);
+  EXPECT_EQ(ios::provider::GeminiViewMode::kUnknown,
+            state_manager_.lastProcessingStatusUpdateViewMode);
   EXPECT_FALSE([state_manager_ isInGeminiLiveMode]);
   EXPECT_EQ(ios::provider::GeminiClientMode::kUnknown,
             state_manager_.processingStatus);
@@ -550,10 +564,15 @@ TEST_F(GeminiContainerUIStateManagerTest, TestUpdateDetent) {
 // Tests that reset restores state manager properties.
 TEST_F(GeminiContainerUIStateManagerTest, TestReset) {
   [state_manager_ setupInitialUIStateWithConversation:NO];
+  [state_manager_
+      transitionToProcessingStatus:ios::provider::GeminiClientMode::kThinking
+                             error:nil];
   state_manager_.hasConversation = YES;
   [state_manager_ handlePersonalizationNoticeVisibilityChanged:YES];
   [state_manager_ reset];
   EXPECT_EQ(ios::provider::GeminiViewMode::kUnknown, state_manager_.viewMode);
+  EXPECT_EQ(ios::provider::GeminiViewMode::kUnknown,
+            state_manager_.lastProcessingStatusUpdateViewMode);
   EXPECT_EQ(ios::provider::GeminiClientMode::kUnknown,
             state_manager_.processingStatus);
   EXPECT_FALSE(state_manager_.hasConversation);
@@ -701,6 +720,62 @@ TEST_F(GeminiContainerUIStateManagerTest,
   EXPECT_FALSE(state_manager_.hasConversation);
 }
 
+// Tests that `lastProcessingStatusUpdateViewMode` only updates when
+// `transitionToProcessingStatus:error:` runs, allowing status updates with an
+// unchanged `processingStatus` to be processed after a mode switch while
+// deduplicating repeated updates within the same mode.
+TEST_F(GeminiContainerUIStateManagerTest,
+       TestLastProcessingStatusUpdateViewModeTracksStatusUpdatesAcrossModes) {
+  [state_manager_ setupInitialUIStateWithConversation:NO];
+  EXPECT_EQ(ios::provider::GeminiViewMode::kFloaty, state_manager_.viewMode);
+  EXPECT_EQ(ios::provider::GeminiClientMode::kDormant,
+            state_manager_.processingStatus);
+  EXPECT_EQ(ios::provider::GeminiViewMode::kUnknown,
+            state_manager_.lastProcessingStatusUpdateViewMode);
+
+  // First `kDormant` update in Floaty records `kFloaty` as the last update
+  // view mode even though `processingStatus` was already `kDormant`.
+  [state_manager_
+      transitionToProcessingStatus:ios::provider::GeminiClientMode::kDormant
+                             error:nil];
+  EXPECT_EQ(ios::provider::GeminiViewMode::kFloaty,
+            state_manager_.lastProcessingStatusUpdateViewMode);
+
+  // Switching to Live mode updates `viewMode` without updating
+  // `lastProcessingStatusUpdateViewMode`.
+  [state_manager_ transitionToMode:ios::provider::GeminiViewMode::kLive];
+  EXPECT_EQ(ios::provider::GeminiViewMode::kLive, state_manager_.viewMode);
+  EXPECT_EQ(ios::provider::GeminiViewMode::kFloaty,
+            state_manager_.lastProcessingStatusUpdateViewMode);
+
+  // Receiving `kDormant` in Live mode updates
+  // `lastProcessingStatusUpdateViewMode` to `kLive`.
+  [state_manager_
+      transitionToProcessingStatus:ios::provider::GeminiClientMode::kDormant
+                             error:nil];
+  EXPECT_EQ(ios::provider::GeminiViewMode::kLive,
+            state_manager_.lastProcessingStatusUpdateViewMode);
+
+  // Switching back to Floaty and receiving `kDormant` with an error processes
+  // the error because `viewMode` changed since the last status update, then
+  // deduplicates a subsequent identical `kDormant` error in Floaty.
+  [state_manager_ transitionToMode:ios::provider::GeminiViewMode::kFloaty];
+  [delegate_ reset];
+  NSError* error = [NSError errorWithDomain:@"TestDomain" code:1 userInfo:nil];
+  [state_manager_
+      transitionToProcessingStatus:ios::provider::GeminiClientMode::kDormant
+                             error:error];
+  EXPECT_EQ(ios::provider::GeminiViewMode::kFloaty,
+            state_manager_.lastProcessingStatusUpdateViewMode);
+  EXPECT_EQ(1, delegate_.changeCount);
+
+  [delegate_ reset];
+  [state_manager_
+      transitionToProcessingStatus:ios::provider::GeminiClientMode::kDormant
+                             error:error];
+  EXPECT_EQ(0, delegate_.changeCount);
+}
+
 // Tests that an auto-submit flow starts minimized without a grabber, stays
 // minimized during `kThinking`, expands to medium on `kResponding`, and falls
 // back to zero state if an error arrives before `kThinking`.
@@ -837,4 +912,117 @@ TEST_F(GeminiContainerUIStateManagerTest,
   [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
                       gemini::EntryPoint::AppSwitcherAISummarization];
   EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
+}
+
+// Tests that `shouldFocusInputPlateOnInitialInvocation` returns NO when
+// `kIOSGeminiBottomSheetMigration` is disabled.
+TEST_F(GeminiContainerUIStateManagerTest,
+       TestShouldFocusInputPlateOnInitialInvocationFeatureDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures({kAssistantContainer},
+                                       {kIOSGeminiBottomSheetMigration});
+
+  [state_manager_ setupInitialUIStateWithConversation:NO];
+  EXPECT_FALSE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+
+  [state_manager_ reset];
+  [state_manager_ setupInitialUIStateWithConversation:YES];
+  EXPECT_FALSE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+}
+
+// Tests that `shouldFocusInputPlateOnInitialInvocation` returns NO for all
+// initial states under the default `never` arm.
+TEST_F(GeminiContainerUIStateManagerTest,
+       TestShouldFocusInputPlateOnInitialInvocationDefaultNever) {
+  [state_manager_ setupInitialUIStateWithConversation:NO];
+  EXPECT_FALSE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+
+  [state_manager_ reset];
+  [state_manager_ setupInitialUIStateWithConversation:YES];
+  EXPECT_FALSE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+
+  [state_manager_ reset];
+  [state_manager_ setupInitialUIStateForAutoSubmit];
+  EXPECT_FALSE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+}
+
+// Tests that `shouldFocusInputPlateOnInitialInvocation` returns YES for
+// non-auto-submit initial states and NO for auto-submit and actuation under the
+// `always` arm.
+TEST_F(GeminiContainerUIStateManagerTest,
+       TestShouldFocusInputPlateOnInitialInvocationAlways) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  EnableBottomSheetWithInputPlateFocusMode(
+      scoped_feature_list,
+      kIOSGeminiBottomSheetMigrationInitialInputPlateFocusAlways);
+
+  [state_manager_ setupInitialUIStateWithConversation:NO];
+  EXPECT_TRUE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+
+  [state_manager_ reset];
+  [state_manager_ setupInitialUIStateWithConversation:YES];
+  EXPECT_TRUE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+
+  [state_manager_ reset];
+  [state_manager_ setupInitialUIStateForAutoSubmit];
+  EXPECT_FALSE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+
+  [state_manager_ reset];
+  [state_manager_ handleActuationStateChanged:YES];
+  [state_manager_ setupInitialUIStateWithConversation:YES];
+  EXPECT_FALSE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+}
+
+// Tests that `shouldFocusInputPlateOnInitialInvocation` returns YES only when
+// starting with a conversation (and not auto-submitting or actuating) under the
+// `with_conversation` arm.
+TEST_F(GeminiContainerUIStateManagerTest,
+       TestShouldFocusInputPlateOnInitialInvocationWithConversation) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  EnableBottomSheetWithInputPlateFocusMode(
+      scoped_feature_list,
+      kIOSGeminiBottomSheetMigrationInitialInputPlateFocusWithConversation);
+
+  [state_manager_ setupInitialUIStateWithConversation:NO];
+  EXPECT_FALSE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+
+  [state_manager_ reset];
+  [state_manager_ setupInitialUIStateWithConversation:YES];
+  EXPECT_TRUE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+
+  [state_manager_ reset];
+  [state_manager_ setupInitialUIStateForAutoSubmit];
+  EXPECT_FALSE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+
+  [state_manager_ reset];
+  [state_manager_ handleActuationStateChanged:YES];
+  [state_manager_ setupInitialUIStateWithConversation:YES];
+  EXPECT_FALSE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+}
+
+// Tests that `shouldFocusInputPlateOnInitialInvocation` returns YES only when
+// starting in zero state (and not auto-submitting or actuating) under the
+// `zero_state_only` arm.
+TEST_F(GeminiContainerUIStateManagerTest,
+       TestShouldFocusInputPlateOnInitialInvocationZeroStateOnly) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  EnableBottomSheetWithInputPlateFocusMode(
+      scoped_feature_list,
+      kIOSGeminiBottomSheetMigrationInitialInputPlateFocusZeroStateOnly);
+
+  [state_manager_ setupInitialUIStateWithConversation:NO];
+  EXPECT_TRUE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+
+  [state_manager_ reset];
+  [state_manager_ setupInitialUIStateWithConversation:YES];
+  EXPECT_FALSE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+
+  [state_manager_ reset];
+  [state_manager_ setupInitialUIStateForAutoSubmit];
+  EXPECT_FALSE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
+
+  [state_manager_ reset];
+  [state_manager_ setupInitialUIStateWithConversation:NO];
+  [state_manager_ handleActuationStateChanged:YES];
+  EXPECT_FALSE(state_manager_.shouldFocusInputPlateOnInitialInvocation);
 }

@@ -507,7 +507,7 @@ This collects each top-level device metric type. For example,
 </histogram>
 
 <histogram name="Cras.DeviceOpenStatus.Input{Device}"
-    enum="CrasDeviceOpenStatus" expires_after="2027-03-07">
+    enum="CrasDeviceOpenStatus" expires_after="2027-05-09">
   <owner>yuhsuan@chromium.org</owner>
   <owner>chromeos-audio@google.com</owner>
   <summary>
@@ -517,7 +517,7 @@ This collects each top-level device metric type. For example,
 </histogram>
 
 <histogram name="Cras.DeviceOpenStatus.Output{Device}"
-    enum="CrasDeviceOpenStatus" expires_after="2027-03-07">
+    enum="CrasDeviceOpenStatus" expires_after="2027-05-09">
   <owner>yuhsuan@chromium.org</owner>
   <owner>chromeos-audio@google.com</owner>
   <summary>
@@ -612,7 +612,7 @@ This collects each top-level device metric type. For example,
 </histogram>
 
 <histogram name="Cras.DeviceTypeInput" enum="CrasDeviceType"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>yuhsuan@chromium.org</owner>
   <owner>chromeos-audio@google.com</owner>
   <summary>
@@ -623,7 +623,7 @@ This collects each top-level device metric type. For example,
 </histogram>
 
 <histogram name="Cras.DeviceTypeOutput" enum="CrasDeviceType"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>yuhsuan@chromium.org</owner>
   <owner>chromeos-audio@google.com</owner>
   <summary>
@@ -858,7 +858,7 @@ This collects each top-level device metric type. For example,
 </histogram>
 
 <histogram name="Cras.InternalSoundcardStatus{Second}"
-    enum="InternalSoundcardStatus" expires_after="2027-03-14">
+    enum="InternalSoundcardStatus" expires_after="2027-05-16">
   <owner>yuhsuan@chromium.org</owner>
   <owner>chromeos-audio@google.com</owner>
   <summary>
@@ -1359,61 +1359,6 @@ This collects each top-level device metric type. For example,
   <summary>
     Logs how many times the audio thread delayed waking up per 10k wakes. Delays
     less than 1ms are ignored.
-  </summary>
-</histogram>
-
-<histogram name="Cras.WebRTC.Audio.ApmCaptureInputLevelAverageRms"
-    units="dBFS (negated)" expires_after="2024-01-14">
-  <owner>hychao@chromium.org</owner>
-  <owner>chromeos-audio@google.com</owner>
-  <summary>
-    This histogram reports the peak RMS of the signal in the output of WebRTC's
-    Audio Processing Module run in CRAS, after all WebRTC audio processing. A
-    new value is reported every 10 seconds, and the peak is the RMS of the
-    strongest 10 ms block over the latest interval. The metric is negated dBFS,
-    meaning that 0 is a full-scale signal, while 127 corresponds to -127 dBFS
-    (very faint).
-  </summary>
-</histogram>
-
-<histogram name="Cras.WebRTC.Audio.ApmCaptureInputLevelPeakRms"
-    units="dBFS (negated)" expires_after="2022-09-20">
-  <owner>hychao@chromium.org</owner>
-  <owner>chromeos-audio@google.com</owner>
-  <summary>
-    This histogram reports the peak RMS of the signal coming in to WebRTC's
-    Audio Processing Module run in CRAS, prior to any WebRTC processing. A new
-    value is reported every 10 seconds, and the peak is the RMS of the strongest
-    10 ms block over the latest interval. The metric is negated dBFS, meaning
-    that 0 is a full-scale signal, while 127 corresponds to -127 dBFS (very
-    faint).
-  </summary>
-</histogram>
-
-<histogram name="Cras.WebRTC.Audio.ApmCaptureOutputLevelAverageRms"
-    units="dBFS (negated)" expires_after="2022-05-01">
-  <owner>hychao@chromium.org</owner>
-  <owner>chromeos-audio@google.com</owner>
-  <summary>
-    This histogram reports the average RMS of the signal in the output of
-    WebRTC's Audio Processing Module run in CRAS, after all audio WebRTC
-    processing. A new value is reported every 10 seconds, and the average is
-    over the latest interval. The metric is negated dBFS, meaning that 0 is a
-    full-scale signal, while 127 corresponds to -127 dBFS (very faint).
-  </summary>
-</histogram>
-
-<histogram name="Cras.WebRTC.Audio.ApmCaptureOutputLevelPeakRms"
-    units="dBFS (negated)" expires_after="2022-05-01">
-  <owner>hychao@chromium.org</owner>
-  <owner>chromeos-audio@google.com</owner>
-  <summary>
-    This histogram reports the peak RMS of the signal in the output of WebRTC's
-    Audio Processing Module run in CRAS, after all WebRTC audio processing. A
-    new value is reported every 10 seconds, and the peak is the RMS of the
-    strongest 10 ms block over the latest interval. The metric is negated dBFS,
-    meaning that 0 is a full-scale signal, while 127 corresponds to -127 dBFS
-    (very faint).
   </summary>
 </histogram>
 

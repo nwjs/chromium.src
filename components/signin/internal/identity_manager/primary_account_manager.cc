@@ -14,7 +14,6 @@
 #include "base/auto_reset.h"
 #include "base/check_deref.h"
 #include "base/command_line.h"
-#include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
@@ -57,6 +56,7 @@ enum class InitializePrefState {
 
 void LogPrimaryAccountChangeMetrics(
     PrimaryAccountChangeEvent event_details,
+    bool is_account_switch,
     metrics::ProfileMetricsService* profile_metrics_service) {
   switch (event_details.GetEventTypeFor(signin::ConsentLevel::kSignin)) {
     case PrimaryAccountChangeEvent::Type::kNone:
@@ -74,12 +74,20 @@ void LogPrimaryAccountChangeMetrics(
       profile_metrics_service->UmaHistogramEnumeration(
           "Signin.SignIn.Completed",
           event_details.GetSetPrimaryAccountAccessPoint().value());
+      profile_metrics_service->UmaHistogramEnumeration(
+          is_account_switch ? "Signin.SignIn.AccountSwitch"
+                            : "Signin.SignIn.Completed2",
+          event_details.GetSetPrimaryAccountAccessPoint().value());
       break;
 
     case PrimaryAccountChangeEvent::Type::kCleared:
       DCHECK(event_details.GetClearPrimaryAccountSource().has_value());
       profile_metrics_service->UmaHistogramEnumeration(
           "Signin.SignOut.Completed",
+          event_details.GetClearPrimaryAccountSource().value());
+      profile_metrics_service->UmaHistogramEnumeration(
+          is_account_switch ? "Signin.SignOut.AccountSwitch"
+                            : "Signin.SignOut.Completed2",
           event_details.GetClearPrimaryAccountSource().value());
       break;
   }
@@ -280,19 +288,6 @@ PrimaryAccountManager::PrimaryAccountManager(
   }
 #endif
 
-  // `prefs::kPrefsThemesSearchEnginesAccountStorageEnabled` is set for sync
-  // users and new signed in users. It is not cleared on sign out.
-  if (base::FeatureList::IsEnabled(
-          switches::kEnablePreferencesAccountStorage)) {
-    if (HasPrimaryAccount(signin::ConsentLevel::kSync)) {
-      scoped_pref_commit.SetBoolean(
-          prefs::kPrefsThemesSearchEnginesAccountStorageEnabled, true);
-    }
-  } else {
-    scoped_pref_commit.ClearPref(
-        prefs::kPrefsThemesSearchEnginesAccountStorageEnabled);
-  }
-
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
   if (HasPrimaryAccount(signin::ConsentLevel::kSignin) &&
       !HasPrimaryAccount(signin::ConsentLevel::kSync)) {
@@ -346,8 +341,6 @@ void PrimaryAccountManager::RegisterProfilePrefs(PrefRegistrySimple* registry) {
   registry->RegisterBooleanPref(prefs::kSigninAllowed, true);
   registry->RegisterBooleanPref(prefs::kSignedInWithCredentialProvider, false);
   registry->RegisterBooleanPref(prefs::kExplicitBrowserSignin, false);
-  registry->RegisterBooleanPref(
-      prefs::kPrefsThemesSearchEnginesAccountStorageEnabled, false);
   registry->RegisterBooleanPref(prefs::kPrimaryAccountSetAfterSigninMigration,
                                 false);
 }
@@ -786,8 +779,6 @@ void PrimaryAccountManager::SetExplicitBrowserSigninPrefs(
         // complete.
         scoped_pref_commit.ClearPref(prefs::kExplicitBrowserSignin);
         // Reset explicit sign-in prefs for the relevant data types.
-        scoped_pref_commit.SetBoolean(
-            prefs::kPrefsThemesSearchEnginesAccountStorageEnabled, false);
         SigninPrefs(*client_->GetPrefs())
             .SetExtensionsExplicitBrowserSignin(current_gaia_id, false);
         SigninPrefs(*client_->GetPrefs())
@@ -797,12 +788,6 @@ void PrimaryAccountManager::SetExplicitBrowserSigninPrefs(
 
       scoped_pref_commit.SetBoolean(prefs::kExplicitBrowserSignin, true);
 #endif
-
-      if (base::FeatureList::IsEnabled(
-              switches::kEnablePreferencesAccountStorage)) {
-        scoped_pref_commit.SetBoolean(
-            prefs::kPrefsThemesSearchEnginesAccountStorageEnabled, true);
-      }
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
       // Record an opt in for the extensions explicit signin feature and use
@@ -866,7 +851,11 @@ void PrimaryAccountManager::FirePrimaryAccountChanged(
              PrimaryAccountChangeEvent::Type::kNone)
       << "PrimaryAccountChangeEvent with no change: " << event_details;
 
-  LogPrimaryAccountChangeMetrics(event_details,
+  bool is_account_switch = false;
+#if BUILDFLAG(IS_IOS)
+  is_account_switch = IsBatchOfPrimaryAccountChangesInProgress();
+#endif  // BUILDFLAG(IS_IOS)
+  LogPrimaryAccountChangeMetrics(event_details, is_account_switch,
                                  &profile_metrics_service_.get());
 
   SetExplicitBrowserSigninPrefs(event_details, scoped_pref_commit);

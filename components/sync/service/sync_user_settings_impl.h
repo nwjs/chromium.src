@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
 #include "build/build_config.h"
@@ -31,6 +32,11 @@ class SyncUserSettingsImpl : public SyncUserSettings, public SyncPrefObserver {
     virtual ~Delegate() = default;
 
     virtual bool IsCustomPassphraseAllowed() const = 0;
+    virtual bool IsTrustedVaultPassphraseAllowed() const = 0;
+    virtual void IsTrustedVaultEnrollmentPossible(
+        base::OnceCallback<void(bool)> callback) = 0;
+    virtual void EnrollInTrustedVault(
+        base::OnceCallback<void(bool)> callback) = 0;
     virtual SyncPrefs::SyncAccountState GetSyncAccountStateForPrefs() const = 0;
     virtual CoreAccountInfo GetSyncAccountInfoForPrefs() const = 0;
 
@@ -99,12 +105,16 @@ class SyncUserSettingsImpl : public SyncUserSettings, public SyncPrefObserver {
   UserSelectableOsTypeSet GetRegisteredSelectableOsTypes() const override;
 #endif  // BUILDFLAG(IS_CHROMEOS)
   bool IsCustomPassphraseAllowed() const override;
+  bool IsTrustedVaultPassphraseAllowed() const override;
   bool IsEncryptEverythingEnabled() const override;
   DataTypeSet GetAllEncryptedDataTypes() const override;
   bool IsPassphraseRequired() const override;
   bool IsPassphraseRequiredForPreferredDataTypes() const override;
   bool IsPassphrasePromptMutedForCurrentProductVersion() const override;
   void MarkPassphrasePromptMutedForCurrentProductVersion() override;
+  void IsTrustedVaultEnrollmentPossible(
+      base::OnceCallback<void(bool)> callback) override;
+  void EnrollInTrustedVault(base::OnceCallback<void(bool)> callback) override;
   bool IsTrustedVaultKeyRequired() const override;
   bool IsKeystoreKeyRequiredForTesting() const override;
   bool IsTrustedVaultKeyRequiredForPreferredDataTypes() const override;

@@ -6,6 +6,7 @@ import 'chrome://resources/cr_elements/cr_button/cr_button.js';
 import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
 import './doodle_icons.html.js';
 
+import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
 import {assert} from 'chrome://resources/js/assert.js';
 import {skColorToRgba} from 'chrome://resources/js/color_utils.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
@@ -21,8 +22,10 @@ import {browserProxyFactory, DoodleImageType} from './new_tab_page.mojom-webui.j
 import {$$} from './utils.js';
 import {WindowProxy} from './window_proxy.js';
 
+const LogoElementBase = I18nMixinLit(CrLitElement);
+
 // Shows the Google logo or a doodle if available.
-export class LogoElement extends CrLitElement {
+export class LogoElement extends LogoElementBase {
   static get is() {
     return 'ntp-logo';
   }
@@ -55,6 +58,7 @@ export class LogoElement extends CrLitElement {
       imageDoodle_: {type: Object},
       showLogo_: {type: Boolean},
       showDoodle_: {type: Boolean},
+      showShareButton_: {type: Boolean},
 
       doodleBoxed_: {
         reflect: true,
@@ -75,7 +79,6 @@ export class LogoElement extends CrLitElement {
       showAnimation_: {type: Boolean},
       showShareDialog_: {type: Boolean},
       imageDoodleTabIndex_: {type: Number},
-      webuiRoundedIconsEnabled_: {type: Boolean},
     };
   }
 
@@ -86,6 +89,7 @@ export class LogoElement extends CrLitElement {
   protected accessor imageDoodle_: ImageDoodle|null = null;
   protected accessor showLogo_: boolean = false;
   protected accessor showDoodle_: boolean = false;
+  protected accessor showShareButton_: boolean = false;
   private accessor doodleBoxed_: boolean = false;
   protected accessor showTightDoodleBoxing_: boolean =
       loadTimeData.getBoolean('animatedDoodlesEnabled');
@@ -95,7 +99,7 @@ export class LogoElement extends CrLitElement {
   private accessor showAnimation_: boolean = false;
   protected accessor showShareDialog_: boolean = false;
   protected accessor imageDoodleTabIndex_: number = -1;
-  protected accessor webuiRoundedIconsEnabled_: boolean =
+  protected readonly webuiRoundedIconsEnabled_: boolean =
       loadTimeData.getBoolean('webuiRoundedIconsEnabled');
 
   private pageHandler_: PageHandlerInterface;
@@ -121,6 +125,10 @@ export class LogoElement extends CrLitElement {
     this.imageUrl_ = this.computeImageUrl_();
     this.showAnimation_ = this.computeShowAnimation_();
     this.showDoodle_ = this.computeShowDoodle_();
+    this.showShareButton_ = this.computeShowShareButton_();
+    if (!this.showShareButton_) {
+      this.showShareDialog_ = false;
+    }
     this.showLogo_ = this.computeShowLogo_();
     this.doodleBoxed_ = this.computeDoodleBoxed_();
     this.imageDoodleTabIndex_ = this.computeImageDoodleTabIndex_();
@@ -170,6 +178,10 @@ export class LogoElement extends CrLitElement {
 
   private computeShowDoodle_(): boolean {
     return !!this.imageDoodle_;
+  }
+
+  private computeShowShareButton_(): boolean {
+    return !!this.imageDoodle_ && !!this.doodle_?.image?.shareUrl;
   }
 
   /**
@@ -241,8 +253,11 @@ export class LogoElement extends CrLitElement {
   }
 
   protected onShare_(e: CustomEvent<DoodleShareChannel>) {
-    const doodleId =
-        new URL(this.doodle_!.image!.onClickUrl!).searchParams.get('ct');
+    const onClickUrl = this.doodle_?.image?.onClickUrl;
+    if (!onClickUrl) {
+      return;
+    }
+    const doodleId = new URL(onClickUrl).searchParams.get('ct');
     if (!doodleId) {
       return;
     }
@@ -263,6 +278,9 @@ export class LogoElement extends CrLitElement {
     // have been loaded yet if the share button is clicked right after the NTP
     // loads. Wait for it to load before stamping the dialog.
     await WindowProxy.getInstance().ensureLazyLoaded();
+    if (!this.showShareButton_) {
+      return;
+    }
     this.showShareDialog_ = true;
   }
 

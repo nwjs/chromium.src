@@ -47,6 +47,13 @@ void GREYAssertErrorNil(NSError* error);
 void GREYAssertErrorNil(NSError* error, NSString* format, ...)
     NS_FORMAT_FUNCTION(2, 3);
 
+// Returns the center of the band of `region` with the greatest clearance
+// outside `excluded` (above, below, left, or right of `excluded`). `excluded`
+// is clipped to `region` so views extending past `region` (e.g., into
+// safe-area insets) still produce an in-bounds point; callers must ensure
+// `excluded` does not cover all of `region`.
+CGPoint PointInRegionOutsideOfRect(CGRect region, CGRect excluded);
+
 }  // namespace chrome_test_util
 
 // Overload of grey_longPressWithDuration() taking a base::TimeDelta.
@@ -259,8 +266,8 @@ id<GREYAction> grey_longPressWithDuration(base::TimeDelta duration);
 // Returns whether the current layout is showing the bottom omnibox.
 - (BOOL)isCurrentLayoutBottomOmnibox;
 
-// Returns whether the Proactive Suggestions Framework feature is enabled.
-- (BOOL)isProactiveSuggestionsFrameworkEnabled;
+// Returns whether the Page Action Menu feature is enabled.
+- (BOOL)isPageActionMenuEnabled;
 
 // Returns the interface orientation of the scene.
 - (UIInterfaceOrientation)interfaceOrientation;
@@ -1057,6 +1064,10 @@ id<GREYAction> grey_longPressWithDuration(base::TimeDelta duration);
 // Returns whether the UseLensToSearchForImage feature is enabled;
 - (BOOL)isUseLensToSearchForImageEnabled;
 
+// Returns whether Lens is available for the current device and default search
+// engine, matching the production Lens availability check.
+- (BOOL)isLensAvailable;
+
 // Returns whether the unfocused omnibox is at the bottom.
 - (BOOL)isUnfocusedOmniboxAtBottom;
 
@@ -1065,6 +1076,9 @@ id<GREYAction> grey_longPressWithDuration(base::TimeDelta duration);
 
 // Returns whether Next Old Design is enabled.
 - (BOOL)isNextOldDesignEnabled;
+
+// Returns whether the 5-button App Bar layout is enabled.
+- (BOOL)isFiveButtonAppBarLayoutEnabled;
 
 // Returns whether overflow menu refactoring on the NTP is enabled.
 - (BOOL)isOverflowMenuNTPRefactorEnabled;

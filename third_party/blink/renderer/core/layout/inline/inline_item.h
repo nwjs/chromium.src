@@ -7,6 +7,8 @@
 
 #include <unicode/ubidi.h>
 
+#include <utility>
+
 #include "base/check_op.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_item_segment.h"
@@ -65,15 +67,15 @@ class CORE_EXPORT InlineItem final : public GarbageCollected<InlineItem> {
   // The constructor and destructor can't be implicit or inlined, because they
   // require full definition of ComputedStyle.
   InlineItem(InlineItemType type,
-             unsigned start,
-             unsigned end,
+             wtf_size_t start,
+             wtf_size_t end,
              LayoutObject* layout_object);
   ~InlineItem();
 
   // Copy constructor adjusting start/end and shape results.
   InlineItem(const InlineItem&,
-             unsigned adjusted_start,
-             unsigned adjusted_end,
+             wtf_size_t adjusted_start,
+             wtf_size_t adjusted_end,
              const ShapeResult*);
   InlineItem(const InlineItem&);
 
@@ -87,7 +89,7 @@ class CORE_EXPORT InlineItem final : public GarbageCollected<InlineItem> {
     return TextType() == TextItemType::kForcedLineBreak;
   }
   void SetTextType(TextItemType text_type) {
-    text_type_ = static_cast<unsigned>(text_type);
+    text_type_ = std::to_underlying(text_type);
   }
   bool IsFloatingOrOutOfFlowPositioned() const {
     return Type() == kFloating || Type() == kOutOfFlowPositioned;
@@ -154,11 +156,11 @@ class CORE_EXPORT InlineItem final : public GarbageCollected<InlineItem> {
     To<LayoutInline>(layout_object_.Get())->SetShouldCreateBoxFragment();
   }
 
-  unsigned StartOffset() const { return start_offset_; }
-  unsigned EndOffset() const { return end_offset_; }
-  unsigned Length() const { return end_offset_ - start_offset_; }
+  wtf_size_t StartOffset() const { return start_offset_; }
+  wtf_size_t EndOffset() const { return end_offset_; }
+  wtf_size_t Length() const { return end_offset_ - start_offset_; }
 
-  bool IsValidOffset(unsigned offset) const;
+  bool IsValidOffset(wtf_size_t offset) const;
 
   TextDirection Direction() const { return DirectionFromLevel(BidiLevel()); }
   UBiDiLevel BidiLevel() const { return static_cast<UBiDiLevel>(bidi_level_); }
@@ -172,14 +174,14 @@ class CORE_EXPORT InlineItem final : public GarbageCollected<InlineItem> {
     return GetLayoutObject() && GetLayoutObject()->IsLayoutTextCombine();
   }
 
-  void SetOffset(unsigned start, unsigned end) {
+  void SetOffset(wtf_size_t start, wtf_size_t end) {
     DCHECK_GE(end, start);
     start_offset_ = start;
     end_offset_ = end;
     // Any modification to the offset will invalidate the shape result.
     shape_result_ = nullptr;
   }
-  void SetEndOffset(unsigned end_offset) {
+  void SetEndOffset(wtf_size_t end_offset) {
     DCHECK_GE(end_offset, start_offset_);
     end_offset_ = end_offset;
     // Any modification to the offset will invalidate the shape result.
@@ -187,7 +189,7 @@ class CORE_EXPORT InlineItem final : public GarbageCollected<InlineItem> {
   }
 
   void SetStyleVariant(StyleVariant style_variant) {
-    style_variant_ = static_cast<unsigned>(style_variant);
+    style_variant_ = std::to_underlying(style_variant);
   }
   StyleVariant GetStyleVariant() const {
     return static_cast<StyleVariant>(style_variant_);
@@ -239,10 +241,10 @@ class CORE_EXPORT InlineItem final : public GarbageCollected<InlineItem> {
     is_end_collapsible_newline_ = is_newline;
   }
 
-  static void Split(InlineItems&, unsigned index, unsigned offset);
+  static void Split(InlineItems&, wtf_size_t index, wtf_size_t offset);
 
   // RunSegmenter properties.
-  unsigned SegmentData() const { return segment_data_; }
+  uint32_t SegmentData() const { return segment_data_; }
   static void SetSegmentData(const RunSegmenter::RunSegmenterRange& range,
                              InlineItems* items);
 
@@ -264,11 +266,11 @@ class CORE_EXPORT InlineItem final : public GarbageCollected<InlineItem> {
       shape_result_ = nullptr;
     bidi_level_ = level;
   }
-  static unsigned SetBidiLevel(InlineItems&,
-                               unsigned index,
-                               unsigned end_offset,
-                               UBiDiLevel,
-                               wtf_size_t num_out_of_flow = 0);
+  static wtf_size_t SetBidiLevel(InlineItems&,
+                                 wtf_size_t index,
+                                 wtf_size_t end_offset,
+                                 UBiDiLevel,
+                                 wtf_size_t num_out_of_flow = 0);
 
   // Update `InlineItem::Index()` for the given list.
   static void UpdateIndex(base::span<Member<InlineItem>> items);
@@ -276,8 +278,8 @@ class CORE_EXPORT InlineItem final : public GarbageCollected<InlineItem> {
   static void CheckIndex(base::span<Member<InlineItem>> items);
 #endif  // EXPENSIVE_DCHECKS_ARE_ON()
 
-  void AssertOffset(unsigned offset) const { DCHECK(IsValidOffset(offset)); }
-  void AssertEndOffset(unsigned offset) const;
+  void AssertOffset(wtf_size_t offset) const { DCHECK(IsValidOffset(offset)); }
+  void AssertEndOffset(wtf_size_t offset) const;
 
   String ToString() const;
 
@@ -286,35 +288,35 @@ class CORE_EXPORT InlineItem final : public GarbageCollected<InlineItem> {
  private:
   void ComputeBoxProperties();
 
-  unsigned start_offset_;
-  unsigned end_offset_;
+  wtf_size_t start_offset_;
+  wtf_size_t end_offset_;
   Member<const ShapeResult> shape_result_{
       nullptr, Member<const ShapeResult>::AtomicInitializerTag{}};
   Member<LayoutObject> layout_object_;
   wtf_size_t index_ = 0;
 
   InlineItemType type_;
-  unsigned text_type_ : 3 = static_cast<unsigned>(TextItemType::kNormal);
-  unsigned style_variant_ : 2 = static_cast<unsigned>(StyleVariant::kStandard);
-  unsigned end_collapse_type_ : 2 = CollapseType::kNotCollapsible;
-  unsigned bidi_level_ : 8 = UBIDI_LTR;  // UBiDiLevel is defined as uint8_t.
+  uint32_t text_type_ : 3 = std::to_underlying(TextItemType::kNormal);
+  uint32_t style_variant_ : 2 = std::to_underlying(StyleVariant::kStandard);
+  uint32_t end_collapse_type_ : 2 = CollapseType::kNotCollapsible;
+  uint32_t bidi_level_ : 8 = UBIDI_LTR;  // UBiDiLevel is defined as uint8_t.
   // |segment_data_| is valid only for |type_ == InlineItem::kText|.
-  unsigned segment_data_ : InlineItemSegment::kSegmentDataBits = 0;
-  unsigned is_empty_item_ : 1 = false;
-  unsigned is_block_level_ : 1 = false;
-  unsigned is_end_collapsible_newline_ : 1 = false;
-  unsigned is_generated_for_line_break_ : 1 = false;
-  unsigned is_unsafe_to_reuse_shape_result_ : 1 = false;
+  uint32_t segment_data_ : InlineItemSegment::kSegmentDataBits = 0;
+  uint32_t is_empty_item_ : 1 = false;
+  uint32_t is_block_level_ : 1 = false;
+  uint32_t is_end_collapsible_newline_ : 1 = false;
+  uint32_t is_generated_for_line_break_ : 1 = false;
+  uint32_t is_unsafe_to_reuse_shape_result_ : 1 = false;
   friend class InlineNode;
   friend class InlineNodeDataEditor;
 };
 
-inline bool InlineItem::IsValidOffset(unsigned offset) const {
+inline bool InlineItem::IsValidOffset(wtf_size_t offset) const {
   return (offset >= start_offset_ && offset < end_offset_) ||
          (start_offset_ == end_offset_ && offset == start_offset_);
 }
 
-inline void InlineItem::AssertEndOffset(unsigned offset) const {
+inline void InlineItem::AssertEndOffset(wtf_size_t offset) const {
   DCHECK_GE(offset, start_offset_);
   DCHECK_LE(offset, end_offset_);
 }

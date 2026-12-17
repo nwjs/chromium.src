@@ -49,6 +49,10 @@
 #include "media/filters/ffmpeg_demuxer.h"
 #endif
 
+#if BUILDFLAG(ENABLE_SYMPHONIA_DEMUXER)
+#include "media/filters/symphonia_demuxer.h"
+#endif
+
 #if BUILDFLAG(ENABLE_FFMPEG_VIDEO_DECODERS)
 #include "media/filters/ffmpeg_video_decoder.h"
 #endif
@@ -245,10 +249,8 @@ std::vector<std::unique_ptr<AudioDecoder>> CreateAudioDecodersForTest(
     DCHECK(!audio_decoders.empty());
   }
 
-  if (base::FeatureList::IsEnabled(kDirectOpusAudioDecoding)) {
-    audio_decoders.push_back(
-        std::make_unique<OpusAudioDecoder>(media_task_runner));
-  }
+  audio_decoders.push_back(
+      std::make_unique<OpusAudioDecoder>(media_task_runner));
 
 #if BUILDFLAG(ENABLE_IAMF_TOOLS)
   if (base::FeatureList::IsEnabled(kIamfAudioDecoding)) {
@@ -690,6 +692,23 @@ bool PipelineIntegrationTestBase::WaitUntilCurrentTimeIsAfter(
 void PipelineIntegrationTestBase::CreateDemuxer(
     std::unique_ptr<DataSource> data_source) {
   data_source_ = std::move(data_source);
+
+#if BUILDFLAG(ENABLE_SYMPHONIA_DEMUXER)
+  if (base::FeatureList::IsEnabled(kSymphoniaDemuxing)) {
+    demuxer_ = std::make_unique<SymphoniaDemuxer>(
+        task_environment_.GetMainThreadTaskRunner(), data_source_.get(),
+        base::BindRepeating(
+            &PipelineIntegrationTestBase::DemuxerEncryptedMediaInitDataCB,
+            base::Unretained(this)),
+        base::BindRepeating(
+            &PipelineIntegrationTestBase::DemuxerMediaTracksUpdatedCB,
+            base::Unretained(this)),
+        media_log_.Clone(),
+        // Exercise SymphoniaDemuxer itself rather than falling back.
+        /*allow_fallback=*/false);
+    return;
+  }
+#endif
 
 #if BUILDFLAG(ENABLE_FFMPEG)
   demuxer_ = std::unique_ptr<Demuxer>(new FFmpegDemuxer(

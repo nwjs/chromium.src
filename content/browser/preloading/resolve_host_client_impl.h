@@ -8,10 +8,10 @@
 #include <optional>
 
 #include "base/functional/bind.h"
-#include "base/time/time.h"
 #include "base/types/optional_ref.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "net/base/address_list.h"
+#include "net/base/request_priority.h"
 #include "net/dns/public/host_resolver_results.h"
 #include "services/network/public/cpp/resolve_host_client_base.h"
 #include "services/network/public/mojom/host_resolver.mojom-forward.h"
@@ -28,7 +28,7 @@ class NetworkContext;
 
 namespace content {
 
-using ResolveHostCallback = base::OnceCallback<void(bool success)>;
+using ResolveHostCallback = base::OnceCallback<void(int result)>;
 
 // This class helps perform the host resolution using the NetworkContext.
 // An instance of this class must be deleted after the callback is invoked.
@@ -41,7 +41,8 @@ class ResolveHostClientImpl : public network::ResolveHostClientBase {
       const net::NetworkAnonymizationKey& network_anonymization_key,
       base::optional_ref<const base::UnguessableToken> network_restrictions_id,
       ResolveHostCallback callback,
-      network::mojom::NetworkContext* network_context);
+      network::mojom::NetworkContext* network_context,
+      net::RequestPriority initial_priority);
 
   ResolveHostClientImpl(const ResolveHostClientImpl&) = delete;
   ResolveHostClientImpl& operator=(const ResolveHostClientImpl&) = delete;
@@ -59,7 +60,6 @@ class ResolveHostClientImpl : public network::ResolveHostClientBase {
   void OnConnectionError();
 
  private:
-  base::TimeTicks resolve_host_start_time_;
   mojo::Receiver<network::mojom::ResolveHostClient> receiver_{this};
   ResolveHostCallback callback_;
 };

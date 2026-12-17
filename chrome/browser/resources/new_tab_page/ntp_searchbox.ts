@@ -39,8 +39,6 @@ import type {Url} from 'chrome://resources/mojo/url/mojom/url.mojom-webui.js';
 import {getCss} from './ntp_searchbox.css.js';
 import {getHtml} from './ntp_searchbox.html.js';
 
-
-
 interface ClickEventDetail {
   button: number;
   ctrlKey: boolean;
@@ -207,8 +205,6 @@ export class NtpSearchboxElement extends NtpSearchboxElementBase implements
       },
       energyEffectAnimationEnabled: {type: Boolean},
       hasUserInput_: {type: Boolean},
-      ntpRealboxDynamicAiModeButtonEnabled_: {type: Boolean},
-      ntpRealboxDynamicAiModeButtonPreventEarlyPaint_: {type: Boolean},
       contextManagementInComposeboxEnabled: {type: Boolean},
       composeboxContextMenuTooltipsEnabled: {type: Boolean},
       keepMenuOpenOnTabSelectForRealbox: {type: Boolean},
@@ -272,9 +268,9 @@ export class NtpSearchboxElement extends NtpSearchboxElementBase implements
       loadTimeData.getBoolean('searchboxVoiceSearch');
   protected accessor searchboxLensSearchEnabled_: boolean =
       loadTimeData.getBoolean('searchboxLensSearch');
-  protected accessor ntpRealboxDynamicAiModeButtonEnabled_: boolean =
+  protected readonly ntpRealboxDynamicAiModeButtonEnabled_: boolean =
       loadTimeData.getBoolean('ntpRealboxDynamicAiModeButton');
-  protected accessor ntpRealboxDynamicAiModeButtonPreventEarlyPaint_: boolean =
+  protected readonly ntpRealboxDynamicAiModeButtonPreventEarlyPaint_: boolean =
       loadTimeData.getBoolean('ntpRealboxDynamicAiModeButtonPreventEarlyPaint');
   protected accessor useWebkitSearchIcons_: boolean = false;
   protected accessor hasUserInput_: boolean = false;
@@ -286,6 +282,7 @@ export class NtpSearchboxElement extends NtpSearchboxElementBase implements
       loadTimeData.getBoolean('composeboxContextDragAndDropEnabled');
   private onTabStripChangedListenerId_: number|null = null;
   private contextMenuOpened_: boolean = false;
+  private contextualEntrypoint_: HTMLElement|null = null;
   private pageHandler_: PageHandlerInterface;
   private autocompleteResultChangedListenerId_: number|null = null;
   private inputStateListenerId_: number|null = null;
@@ -388,7 +385,6 @@ export class NtpSearchboxElement extends NtpSearchboxElementBase implements
     if (performance.getEntriesByName('realbox-creation-start').length > 0) {
       performance.measure('realbox-creation', 'realbox-creation-start');
     }
-    this.initialInputScrollHeight = this.$.input.scrollHeight;
 
     if (this.cyclingPlaceholders) {
       waitForLazyRender().then(async () => {
@@ -406,6 +402,17 @@ export class NtpSearchboxElement extends NtpSearchboxElementBase implements
             Number(config.fadeTextAnimationDuration.microseconds / 1000n));
         this.placeholderCycler_.start();
       });
+    }
+  }
+
+  override updated(changedProperties: PropertyValues<this>) {
+    super.updated(changedProperties);
+
+    const changedPrivateProperties =
+        changedProperties as Map<PropertyKey, unknown>;
+    if (changedProperties.has('ntpRealboxNextEnabled') ||
+        changedPrivateProperties.has('inputState_')) {
+      this.updateContextualEntrypoint_();
     }
   }
 
@@ -614,7 +621,7 @@ export class NtpSearchboxElement extends NtpSearchboxElementBase implements
     this.openComposebox_([attachment]);
   }
 
-  protected async refreshTabSuggestions_(forceRefresh: boolean = false) {
+  private async refreshTabSuggestions_(forceRefresh: boolean = false) {
     // Only refresh tab suggestions if the context menu is opened.
     const requiresRefresh = forceRefresh || this.contextMenuOpened_;
     if (!requiresRefresh ||
@@ -726,7 +733,6 @@ export class NtpSearchboxElement extends NtpSearchboxElementBase implements
                              token: file.token,
                              mimeType: file.mimeType,
                              fileName: file.fileName,
-                             thumbnailUrl: file.thumbnailUrl ?? null,
                              iconUrl: file.iconUrl ?? null,
                            }));
 
@@ -817,7 +823,7 @@ export class NtpSearchboxElement extends NtpSearchboxElementBase implements
     return this.searchboxLayoutMode === 'Compact';
   }
 
-  protected openComposebox_(
+  private openComposebox_(
       uploads: ContextualUpload[] = [], mode: ToolMode = ToolMode.kUnspecified,
       model: ModelMode = ModelMode.kUnspecified, error?: DriveUploadError,
       // Whether to force AI Mode. Ignored without dynamic AIM fulfillment
@@ -864,7 +870,7 @@ export class NtpSearchboxElement extends NtpSearchboxElementBase implements
     this.processFiles_(e.detail.files, ComposeboxContextAddedMethod.COPY_PASTE);
   }
 
-  protected processFiles_(
+  private processFiles_(
       files: FileList|null,
       contextAdditionMethod: ComposeboxContextAddedMethod) {
     if (!files || files.length === 0) {
@@ -911,9 +917,24 @@ export class NtpSearchboxElement extends NtpSearchboxElementBase implements
   }
 
   private shouldSuppressDropdownForMultiline_(numMatches: number): boolean {
-    const inputHasWrapped = this.initialInputScrollHeight > 0 &&
-        this.$.input.scrollHeight > this.initialInputScrollHeight;
-    return inputHasWrapped || numMatches === 1;
+    if (numMatches === 1) {
+      return true;
+    }
+    if (this.initialInputScrollHeight === 0) {
+      // Measure the single-line height with the dropdown hidden and without
+      // mutating `.value`, selection, or undo history.
+      const inputEl = this.$.input.inputElement;
+      const dropdownContainer =
+          this.shadowRoot.querySelector<HTMLElement>('.dropdownContainer')!;
+      dropdownContainer.hidden = true;
+      inputEl.setAttribute('rows', '1');
+      inputEl.style.fieldSizing = 'fixed';
+      this.initialInputScrollHeight = this.$.input.scrollHeight;
+      inputEl.style.fieldSizing = '';
+      inputEl.removeAttribute('rows');
+      dropdownContainer.hidden = false;
+    }
+    return this.$.input.scrollHeight > this.initialInputScrollHeight;
   }
 
   private calculateShowComposeButton_(): boolean {
@@ -934,7 +955,22 @@ export class NtpSearchboxElement extends NtpSearchboxElementBase implements
     return placeholderText || '';
   }
 
-  protected async openTabPicker() {
+  // The app anchors the contextual entrypoint help bubble to the "+", which
+  // only renders once the input state allows an input.
+  private async updateContextualEntrypoint_() {
+    const context =
+        this.shadowRoot.querySelector<ContextualEntrypointAndMenuElement>(
+            '#context');
+    const entrypoint = context ? await context.getEntrypoint() : null;
+    if (entrypoint === this.contextualEntrypoint_) {
+      return;
+    }
+    this.contextualEntrypoint_ = entrypoint;
+    this.dispatchEvent(
+        new CustomEvent('contextual-entrypoint-changed', {detail: entrypoint}));
+  }
+
+  private async openTabPicker() {
     this.shareTabsFlyoutOpen = true;
     await this.refreshTabSuggestions_(/*forceRefresh=*/ true);
     await this.updateComplete;

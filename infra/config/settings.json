@@ -1,9 +1,9 @@
 {
-    "project": "chromium-m159",
-    "project_title": "Chromium M159",
-    "ref": "refs/branch-heads/8154",
-    "chrome_project": "chrome-m159",
-    "dawn_ref": "refs/heads/chromium/8154",
+    "project": "chromium-m160",
+    "project_title": "Chromium M160",
+    "ref": "refs/branch-heads/8195",
+    "chrome_project": "chrome-m160",
+    "dawn_ref": "refs/heads/chromium/8195",
     "is_main": false,
     "platforms": {
         "android": {

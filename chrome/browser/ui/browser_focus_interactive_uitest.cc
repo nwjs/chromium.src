@@ -38,6 +38,7 @@
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/view_ids.h"
 #include "chrome/browser/ui/views/find_bar_view.h"
@@ -61,8 +62,10 @@
 #include "components/omnibox/common/omnibox_features.h"
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tab_groups/tab_group_id.h"
+#include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -250,6 +253,37 @@ class BrowserFocusTest : public InteractiveBrowserTest {
     WaitForInitialWebUIToolbar(browser_interface);
   }
 
+  // Waits for the WebUI toolbar page's focus state and Mojo pipes to settle
+  // with Views focus. No-op when the WebUI toolbar is not enabled.
+  void WaitForWebUIToolbarFocusToSettle() {
+    WebUIToolbarWebView* webui_toolbar = GetWebUIToolbarWebView(browser());
+    if (!webui_toolbar) {
+      return;
+    }
+    // Flushing the pipes is only sufficient once the toolbar page has sent
+    // its omnibox focus notification. The page sends it from the omnibox
+    // input's `focus`/`blur` handler, and Blink only dispatches those events
+    // on the active element once the page itself is focused. That page-level
+    // focus state (RenderWidgetHostImpl::SetPageFocus()) travels over the
+    // widget input pipe, which is not ordered with respect to the frame
+    // interface used by SetInitialFocus() and by the flush below. So when
+    // tab traversal moves Views focus onto the toolbar WebView, the omnibox
+    // element may already be document.activeElement while the page is not
+    // yet focused, and a flush at that point would complete without the
+    // focus notification. Wait for the page's focus state to agree with the
+    // Views focused view first.
+    views::WebView* toolbar_web_view = webui_toolbar->GetWebViewForTesting();
+    const bool toolbar_page_focused =
+        toolbar_web_view->Contains(GetFocusManager()->GetFocusedView());
+    ASSERT_TRUE(base::test::RunUntil([&]() {
+      return content::EvalJs(toolbar_web_view->web_contents(),
+                             "document.hasFocus()")
+                 .ExtractBool() == toolbar_page_focused;
+    })) << "Toolbar page focus did not settle to "
+        << toolbar_page_focused;
+    ASSERT_TRUE(FlushWebUIToolbarPipes(browser()));
+  }
+
   void FocusNextElement(bool reverse) {
     std::vector<content::WebContents*> web_contents = {
         browser()->tab_strip_model()->GetActiveWebContents()};
@@ -270,30 +304,7 @@ class BrowserFocusTest : public InteractiveBrowserTest {
     // by IsViewFocused(VIEW_ID_OMNIBOX) travels over the separate
     // ToolbarUIService pipe. Settle the toolbar pipes so callers observe the
     // state that corresponds to the focus change they just waited for.
-    if (webui_toolbar) {
-      // Flushing the pipes is only sufficient once the toolbar page has sent
-      // its omnibox focus notification. The page sends it from the omnibox
-      // input's `focus`/`blur` handler, and Blink only dispatches those events
-      // on the active element once the page itself is focused. That page-level
-      // focus state (RenderWidgetHostImpl::SetPageFocus()) travels over the
-      // widget input pipe, which is not ordered with respect to the frame
-      // interface used by SetInitialFocus() and by the flush below. So when
-      // tab traversal moves Views focus onto the toolbar WebView, the omnibox
-      // element may already be document.activeElement while the page is not
-      // yet focused, and a flush at that point would complete without the
-      // focus notification. Wait for the page's focus state to agree with the
-      // Views focused view first.
-      views::WebView* toolbar_web_view = webui_toolbar->GetWebViewForTesting();
-      const bool toolbar_page_focused =
-          toolbar_web_view->Contains(GetFocusManager()->GetFocusedView());
-      ASSERT_TRUE(base::test::RunUntil([&]() {
-        return content::EvalJs(toolbar_web_view->web_contents(),
-                               "document.hasFocus()")
-                   .ExtractBool() == toolbar_page_focused;
-      })) << "Toolbar page focus did not settle to "
-          << toolbar_page_focused;
-      ASSERT_TRUE(FlushWebUIToolbarPipes(browser()));
-    }
+    ASSERT_NO_FATAL_FAILURE(WaitForWebUIToolbarFocusToSettle());
   }
 
   void TestFocusTraversal(bool reverse) {
@@ -749,9 +760,9 @@ IN_PROC_BROWSER_TEST_F(BrowserFocusTest, BackgroundBrowserDontStealFocus) {
   ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser()));
 
   // Open a new browser window.
-  BrowserWindowInterface* background_browser =
-      CreateBrowserWindow(BrowserWindowCreateParams(
-          browser()->GetProfile(), /*from_user_gesture=*/true));
+  BrowserWindowInterface* background_browser = CreateBrowserWindowForTesting(
+      BrowserWindowCreateParams(browser()->GetProfile(),
+                                /*from_user_gesture=*/true));
   chrome::AddTabAt(background_browser, GURL(), -1, true);
   background_browser->GetWindow()->Show();
 
@@ -988,6 +999,12 @@ IN_PROC_BROWSER_TEST_F(BrowserFocusTest, NavigateFromOmnibox) {
   ASSERT_TRUE(ui_test_utils::BringBrowserWindowToFront(browser()));
   chrome::FocusLocationBar(browser());
   ui_test_utils::WaitForViewFocus(browser(), VIEW_ID_OMNIBOX, true);
+  // With the WebUI location bar, `FocusLocationBar()` marks the browser-side
+  // edit model focused synchronously while sending the DOM focus request to the
+  // toolbar renderer asynchronously over Mojo. Settle toolbar focus and pipes
+  // before setting text and sending Enter so the key press lands on the focused
+  // `<input>`.
+  ASSERT_NO_FATAL_FAILURE(WaitForWebUIToolbarFocusToSettle());
   OmniboxView* view =
       BrowserWindow::FromBrowser(browser())->GetLocationBar()->GetOmniboxView();
 
@@ -1211,6 +1228,71 @@ IN_PROC_BROWSER_TEST_F(BrowserFocusTest, AppLocationBar) {
                                               false, false, false));
   base::RunLoop().RunUntilIdle();
   ui_test_utils::WaitForViewFocus(app_browser, VIEW_ID_TAB_CONTAINER, true);
+}
+
+// Regression test for crbug.com/40624231.
+IN_PROC_BROWSER_TEST_F(
+    BrowserFocusTest,
+    ClosingBackgroundSameProcessTabRestoresFocusToActiveWebContents) {
+  GURL url(embedded_test_server()->GetURL("/empty.html"));
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  TabStripModel* tab_strip_model = browser()->tab_strip_model();
+  content::WebContents* active_contents =
+      tab_strip_model->GetActiveWebContents();
+  ASSERT_TRUE(active_contents);
+  ASSERT_TRUE(content::ExecJs(
+      active_contents,
+      "document.body.innerHTML = '<input id=\"q\" autofocus>';"));
+  content::ExecuteScriptAsync(active_contents,
+                              R"JS(
+        let popupWin = window.open('', '_blank');
+        popupWin.document.open();
+        popupWin.document.write(
+            '<html><body onload="window.print()">HTML</body></html>');
+        popupWin.document.close();
+      )JS");
+  ASSERT_TRUE(
+      base::test::RunUntil([&]() { return tab_strip_model->count() == 2; }));
+
+  content::WebContents* closing_contents = tab_strip_model->GetWebContentsAt(1);
+  ASSERT_TRUE(closing_contents);
+  ASSERT_TRUE(content::WaitForLoadStop(closing_contents));
+  auto* dialog_manager =
+      web_modal::WebContentsModalDialogManager::FromWebContents(
+          closing_contents);
+  ASSERT_TRUE(dialog_manager);
+  ASSERT_TRUE(
+      base::test::RunUntil([&]() { return dialog_manager->IsDialogActive(); }));
+
+  // Put focus back on the opener and close the popup tab in the background.
+  tab_strip_model->ActivateTabAt(0);
+  ASSERT_EQ(active_contents, tab_strip_model->GetActiveWebContents());
+  ASSERT_EQ(active_contents->GetPrimaryMainFrame()->GetProcess(),
+            closing_contents->GetPrimaryMainFrame()->GetProcess())
+      << "Test relies on active and closing tabs sharing a renderer process.";
+
+  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
+  ASSERT_TRUE(browser_view);
+  views::View* active_webview = browser_view->GetActiveContentsWebView();
+  ASSERT_TRUE(active_webview);
+  views::FocusManager* focus_manager = browser_view->GetFocusManager();
+  ASSERT_TRUE(focus_manager);
+
+  tab_strip_model->CloseWebContentsAt(1, CLOSE_USER_GESTURE);
+  ASSERT_TRUE(
+      base::test::RunUntil([&]() { return tab_strip_model->count() == 1; }));
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    content::RenderWidgetHostView* rwhv =
+        active_contents->GetRenderWidgetHostView();
+    return rwhv && rwhv->HasFocus() &&
+           focus_manager->GetFocusedView() == active_webview;
+  }));
+
+  content::SimulateMouseClickOrTapElementWithId(active_contents, "q");
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return content::EvalJs(active_contents, "document.activeElement.id") == "q";
+  }));
 }
 
 }  // namespace

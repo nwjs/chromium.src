@@ -31,6 +31,17 @@ public class BrowserControlsUtils {
     private static @TriState int sSyncMinHeightWithTotalHeightForTesting;
 
     /**
+     * Returns whether the browser positions the top and bottom browser controls itself instead of
+     * the renderer moving them through OffsetTags. When true, only the content OffsetTag is
+     * registered. True for Controls-in-Browser.
+     */
+    public static boolean isBrowserPositioningControls() {
+        // TODO(peilinwang): Limit CIB to phones, excluding tablets and other large form factors
+        // (desktop, automotive, XR, TV) and make sure the renderer's behavior is consistent.
+        return ChromeFeatureList.sControlsInBrowser.isEnabled();
+    }
+
+    /**
      * Returns the height of the window in pixels based on the window's display and context
      * configuration screenHeightDp.
      *
@@ -139,6 +150,31 @@ public class BrowserControlsUtils {
      */
     public static boolean areBrowserControlsOffScreen(BrowserControlsStateProvider stateProvider) {
         return stateProvider.getBrowserControlHiddenRatio() == 1.0f;
+    }
+
+    /**
+     * Returns whether the scrollable part of the top controls, which holds the toolbar, is fully
+     * scrolled off screen. A non-scrollable strip above it (the min height, for example the
+     * edge-to-edge top scalp or the status indicator) can still be visible. Returns false for
+     * bottom controls, and when the top controls cannot scroll (height <= min height, for example
+     * when {@code TopControlsLockCoordinator} locks them, or when there are no top controls).
+     */
+    public static boolean isTopToolbarScrolledOffScreen(
+            BrowserControlsStateProvider stateProvider) {
+        if (stateProvider.getControlsPosition()
+                != BrowserControlsStateProvider.ControlsPosition.TOP) {
+            return false;
+        }
+        int minHeight = stateProvider.getTopControlsMinHeight();
+        int height = stateProvider.getTopControlsHeight();
+        if (height <= minHeight) return false;
+        // Scrollable layers rest with their bottom at the bottom of the visible min-height strip
+        // (TopControlsStacker#calculateStackLayersOffsets). Use the smaller of the min height and
+        // its animated offset, so that a partly visible toolbar never counts as off screen.
+        // During height animations, the stacker can clamp layers lower than this, but cc resets
+        // the min-height animation when a scroll begins.
+        int visibleMinHeight = Math.min(minHeight, stateProvider.getTopControlsMinHeightOffset());
+        return stateProvider.getTopControlOffset() <= visibleMinHeight - height;
     }
 
     /**

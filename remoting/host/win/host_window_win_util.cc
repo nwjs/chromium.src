@@ -5,9 +5,12 @@
 #include "remoting/host/win/host_window_win_util.h"
 
 #include <shellscalingapi.h>
+#include <wtsapi32.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <iterator>
 #include <optional>
@@ -17,18 +20,78 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/containers/span.h"
 #include "base/logging.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/win/access_token.h"
 #include "base/win/current_module.h"
+#include "base/win/registry.h"
 #include "base/win/scoped_gdi_object.h"
+#include "base/win/scoped_handle.h"
 #include "base/win/scoped_hdc.h"
 #include "base/win/scoped_select_object.h"
+#include "base/win/sid.h"
 
 namespace remoting {
 
 namespace {
 
+constexpr wchar_t kAccessibilityRegistryPath[] =
+    L"Software\\Microsoft\\Accessibility";
+constexpr wchar_t kTextScaleFactorValueName[] = L"TextScaleFactor";
+
 bool g_allow_capture_exclusion_failure_for_testing = false;
+std::optional<bool> g_hotkey_registration_override_for_testing;
+std::optional<double> g_text_scale_override_for_testing;
+
+std::optional<double> ReadTextScaleFactorFromKey(HKEY root_key,
+                                                 const wchar_t* subkey) {
+  DWORD scale_percent = 0;
+  base::win::RegKey key(root_key, subkey, KEY_QUERY_VALUE);
+  if (key.Valid() &&
+      key.ReadValueDW(kTextScaleFactorValueName, &scale_percent) ==
+          ERROR_SUCCESS &&
+      scale_percent > 0) {
+    return static_cast<double>(scale_percent) / 100.0;
+  }
+  return std::nullopt;
+}
+
+std::optional<double> QueryRegistryTextScaleFactor() {
+  DWORD session_id = 0;
+  HANDLE raw_user_token = nullptr;
+  // In Me2Me sessions, `remoting_desktop.exe` runs as `NT AUTHORITY\SYSTEM`
+  // inside the interactive user's WTS session, so `HKEY_CURRENT_USER` points to
+  // `.DEFAULT` rather than the logged-in user's hive. Resolve the session
+  // user's SID via `WTSQueryUserToken()` when privileges permit; once
+  // `HKEY_USERS\<sid>` is loaded, treat that hive as authoritative rather than
+  // falling through to `.DEFAULT` when `TextScaleFactor` is unset or zero.
+  if (ProcessIdToSessionId(GetCurrentProcessId(), &session_id) &&
+      WTSQueryUserToken(session_id, &raw_user_token)) {
+    base::win::ScopedHandle user_token(raw_user_token);
+    if (std::optional<base::win::AccessToken> access_token =
+            base::win::AccessToken::FromToken(std::move(user_token))) {
+      if (std::optional<std::wstring> sid_string =
+              access_token->User().ToSddlString()) {
+        base::win::RegKey user_hive(HKEY_USERS, sid_string->c_str(),
+                                    KEY_QUERY_VALUE);
+        if (user_hive.Valid()) {
+          return ReadTextScaleFactorFromKey(user_hive.Handle(),
+                                            kAccessibilityRegistryPath);
+        }
+      }
+    }
+  }
+
+  // Fall back to `HKEY_CURRENT_USER` when `WTSQueryUserToken()` cannot resolve
+  // a loaded user hive—for example, non-SYSTEM processes
+  // (`ERROR_PRIVILEGE_NOT_HELD` in It2Me hosts and unit tests) and the
+  // pre-login screen (`ERROR_NO_TOKEN`, where `HKEY_CURRENT_USER` maps to
+  // `.DEFAULT`).
+  return ReadTextScaleFactorFromKey(HKEY_CURRENT_USER,
+                                    kAccessibilityRegistryPath);
+}
 
 // Callback for `EnumDisplayMonitors()` that collects the virtual-screen
 // bounding rectangle of each active physical display.
@@ -77,10 +140,102 @@ bool RetryCaptureExclusionWithoutLayeredStyle(HWND hwnd,
   return succeeded;
 }
 
+// Measures the wrapped pixel height of `text` within `max_width` using `font`,
+// returning at least `min_height` when `text` is non-empty.
+int MeasureWrappedTextHeight(HDC dc,
+                             HFONT font,
+                             std::wstring_view text,
+                             int max_width,
+                             int min_height,
+                             UINT draw_text_flags) {
+  if (text.empty()) {
+    return 0;
+  }
+  if (!dc || !font || max_width <= 0) {
+    return min_height;
+  }
+  base::win::ScopedSelectObject select_font(dc, font);
+  RECT calc_rect = {0, 0, max_width, 0};
+  if (DrawTextW(dc, text.data(), static_cast<int>(text.size()), &calc_rect,
+                draw_text_flags | DT_CALCRECT)) {
+    return std::max(min_height,
+                    static_cast<int>(calc_rect.bottom - calc_rect.top));
+  }
+  return min_height;
+}
+
 }  // namespace
 
 int ScaleForDpi(int value, UINT dpi) {
   return MulDiv(value, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI);
+}
+
+double ComputeNonClientMessageFontScale(const LOGFONTW& message_font) {
+  // Only interpret negative `lfHeight` values (character height). Positive
+  // values specify cell height (character height + internal leading) and would
+  // overestimate relative to `kDefaultSystemMessageFontHeightPx`.
+  if (message_font.lfHeight >= 0) {
+    return kMinTextScaleFactor;
+  }
+
+  // `kDefaultSystemMessageFontHeightPx` (12px) assumes Windows' default 9pt
+  // `Segoe UI` baseline (`kDefaultSystemMessageFontFaceName`) at 96 DPI. Guard
+  // against locales or OEM images configured with a different default
+  // `lfMessageFont` typeface whose baseline height at 100% scale may exceed
+  // 12px.
+  base::span<const wchar_t> face(message_font.lfFaceName);
+  std::wstring_view face_name(
+      face.data(),
+      static_cast<size_t>(std::ranges::find(face, L'\0') - face.begin()));
+  if (!base::EqualsCaseInsensitiveASCII(face_name,
+                                        kDefaultSystemMessageFontFaceName)) {
+    return kMinTextScaleFactor;
+  }
+
+  double raw_scale =
+      static_cast<double>(-static_cast<int64_t>(message_font.lfHeight)) /
+      kDefaultSystemMessageFontHeightPx;
+  return std::clamp(raw_scale, kMinTextScaleFactor, kMaxTextScaleFactor);
+}
+
+double GetSystemTextScaleFactor() {
+  if (g_text_scale_override_for_testing.has_value()) {
+    return std::clamp(*g_text_scale_override_for_testing, kMinTextScaleFactor,
+                      kMaxTextScaleFactor);
+  }
+
+  if (std::optional<double> reg_scale = QueryRegistryTextScaleFactor()) {
+    return std::clamp(*reg_scale, kMinTextScaleFactor, kMaxTextScaleFactor);
+  }
+
+  // When `TextScaleFactor` is unset in the registry, consult the
+  // 96-DPI-normalized system message font height on the interactive window
+  // station (`WinSta0`) so custom `Segoe UI` Win32 `MessageFont` sizes (or
+  // logon-time Text Zoom when the registry value is absent) are respected.
+  NONCLIENTMETRICSW metrics = {};
+  metrics.cbSize = sizeof(metrics);
+  if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics),
+                                 &metrics, 0, USER_DEFAULT_SCREEN_DPI)) {
+    return ComputeNonClientMessageFontScale(metrics.lfMessageFont);
+  }
+
+  return kMinTextScaleFactor;
+}
+
+int ScaleForDpiAndTextScale(int value, UINT dpi, double text_scale) {
+  if (dpi == 0) {
+    dpi = USER_DEFAULT_SCREEN_DPI;
+  }
+  double clamped_scale =
+      std::clamp(text_scale, kMinTextScaleFactor, kMaxTextScaleFactor);
+  return std::max(1, base::ClampRound(value * static_cast<double>(dpi) *
+                                      clamped_scale / USER_DEFAULT_SCREEN_DPI));
+}
+
+base::AutoReset<std::optional<double>> ScopedOverrideTextScaleFactorForTesting(
+    double text_scale) {
+  return base::AutoReset<std::optional<double>>(
+      &g_text_scale_override_for_testing, text_scale);
 }
 
 UINT GetMonitorDpi(HMONITOR monitor, HWND hwnd) {
@@ -143,6 +298,34 @@ bool ApplyCaptureExclusion(HWND hwnd) {
 base::AutoReset<bool> ScopedAllowCaptureExclusionFailureForTesting() {
   return base::AutoReset<bool>(&g_allow_capture_exclusion_failure_for_testing,
                                true);
+}
+
+bool RegisterDisconnectHotKey(HWND hwnd) {
+  if (!hwnd) {
+    SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+    return false;
+  }
+  if (g_hotkey_registration_override_for_testing.has_value()) {
+    if (!*g_hotkey_registration_override_for_testing) {
+      SetLastError(ERROR_HOTKEY_ALREADY_REGISTERED);
+    }
+    return *g_hotkey_registration_override_for_testing;
+  }
+  return RegisterHotKey(hwnd, kDisconnectHotkeyId, MOD_ALT | MOD_CONTROL,
+                        VK_ESCAPE) != FALSE;
+}
+
+void UnregisterDisconnectHotKey(HWND hwnd) {
+  if (!hwnd || g_hotkey_registration_override_for_testing.has_value()) {
+    return;
+  }
+  UnregisterHotKey(hwnd, kDisconnectHotkeyId);
+}
+
+base::AutoReset<std::optional<bool>> ScopedOverrideHotKeyRegistrationForTesting(
+    bool succeed) {
+  return base::AutoReset<std::optional<bool>>(
+      &g_hotkey_registration_override_for_testing, succeed);
 }
 
 std::vector<RECT> GetActiveMonitorRects() {
@@ -220,6 +403,42 @@ bool GetControlTextWidth(HWND control,
   return true;
 }
 
+bool MeasureControlWrappedText(HWND control,
+                               std::wstring_view text,
+                               bool is_rtl,
+                               LONG max_width,
+                               SIZE* text_size) {
+  DCHECK(text_size);
+  if (!control || text.empty() || max_width <= 0) {
+    return false;
+  }
+
+  base::win::ScopedGetDC dc(control);
+  if (!dc) {
+    return false;
+  }
+
+  HFONT font = reinterpret_cast<HFONT>(SendMessage(control, WM_GETFONT, 0, 0));
+  std::optional<base::win::ScopedSelectObject> select_font;
+  if (font) {
+    select_font.emplace(dc, font);
+  }
+
+  RECT rect = {0, 0, max_width, 0};
+  UINT flags = DT_CALCRECT | DT_WORDBREAK | DT_EXTERNALLEADING | DT_NOPREFIX;
+  if (is_rtl) {
+    flags |= DT_RTLREADING;
+  }
+  if (!DrawTextW(dc, text.data(), static_cast<int>(text.size()), &rect,
+                 flags)) {
+    return false;
+  }
+
+  text_size->cx = rect.right - rect.left;
+  text_size->cy = rect.bottom - rect.top;
+  return true;
+}
+
 std::wstring LoadModuleString(UINT resource_id) {
   const wchar_t* string_ptr = nullptr;
   int length = LoadStringW(CURRENT_MODULE(), resource_id,
@@ -253,6 +472,82 @@ base::win::ScopedGDIObject<HFONT> CreateOverlayFont(int pixel_height,
   logfont.lfCharSet = DEFAULT_CHARSET;
   logfont.lfQuality = CLEARTYPE_QUALITY;
   return base::win::ScopedGDIObject<HFONT>(CreateFontIndirectW(&logfont));
+}
+
+UINT GetBackdropDrawTextFlags(bool is_rtl) {
+  UINT flags = DT_CENTER | DT_WORDBREAK | DT_EDITCONTROL | DT_EXTERNALLEADING |
+               DT_NOPREFIX;
+  if (is_rtl) {
+    flags |= DT_RTLREADING;
+  }
+  return flags;
+}
+
+BackdropContentLayout ComputeBackdropContentLayout(HDC dc,
+                                                   int client_width,
+                                                   int client_height,
+                                                   UINT dpi,
+                                                   double text_scale,
+                                                   bool is_rtl,
+                                                   BackdropTextBlock title,
+                                                   BackdropTextBlock body,
+                                                   BackdropTextBlock hint) {
+  if (dpi == 0) {
+    dpi = USER_DEFAULT_SCREEN_DPI;
+  }
+
+  BackdropContentLayout layout;
+  layout.draw_text_flags = GetBackdropDrawTextFlags(is_rtl);
+  // Keep vertical spacing and icon size DPI-only so enlarged accessibility text
+  // preserves screen space rather than compounding margins.
+  int spacing = ScaleForDpi(kBaseVerticalSpacing, dpi);
+  layout.icon_size = ScaleForDpi(kBaseIconSize, dpi);
+
+  int center_x = client_width / 2;
+  int center_y = client_height / 2;
+  layout.max_text_width = std::max(
+      1, (client_width * kMaxTextWidthNumerator) / kMaxTextWidthDenominator);
+  layout.text_left = center_x - layout.max_text_width / 2;
+  layout.text_right = layout.text_left + layout.max_text_width;
+
+  // Use the unpadded scaled font pixel size as the fallback minimum height for
+  // each non-empty block so single-line and multi-line sharing messages
+  // maintain a uniform `spacing / 2` visual gap above `hint.text`.
+  layout.title_height = MeasureWrappedTextHeight(
+      dc, title.font, title.text, layout.max_text_width,
+      ScaleForDpiAndTextScale(kBaseTitleFontSize, dpi, text_scale),
+      layout.draw_text_flags);
+  layout.body_height = MeasureWrappedTextHeight(
+      dc, body.font, body.text, layout.max_text_width,
+      ScaleForDpiAndTextScale(kBaseBodyFontSize, dpi, text_scale),
+      layout.draw_text_flags);
+  layout.hint_height = MeasureWrappedTextHeight(
+      dc, hint.font, hint.text, layout.max_text_width,
+      ScaleForDpiAndTextScale(kBaseHintFontSize, dpi, text_scale),
+      layout.draw_text_flags);
+  layout.hint_gap =
+      (layout.body_height > 0 && layout.hint_height > 0) ? (spacing / 2) : 0;
+  layout.below_center_height =
+      layout.body_height + layout.hint_gap + layout.hint_height;
+
+  int title_bottom = center_y - spacing;
+  int icon_top =
+      title_bottom - layout.title_height - spacing - layout.icon_size;
+  if (client_height > 0 && icon_top < spacing) {
+    int shift_down = spacing - icon_top;
+    icon_top = spacing;
+    title_bottom += shift_down;
+    center_y += shift_down;
+  }
+
+  layout.icon_left = center_x - layout.icon_size / 2;
+  layout.icon_top = icon_top;
+  layout.title_bottom = title_bottom;
+  layout.title_top = title_bottom - layout.title_height;
+  layout.center_y = center_y;
+  layout.body_top = center_y;
+  layout.hint_top = center_y + layout.body_height + layout.hint_gap;
+  return layout;
 }
 
 }  // namespace remoting

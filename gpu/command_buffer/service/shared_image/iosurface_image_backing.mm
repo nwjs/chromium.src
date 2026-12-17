@@ -509,12 +509,8 @@ IOSurfaceImageBacking::SkiaGaneshRepresentation::BeginWriteAccess(
   for (int plane_index = 0; plane_index < format().NumberOfPlanes();
        plane_index++) {
     // Use the color type per plane for multiplanar formats.
-    SkColorType sk_color_type =
+    const SkColorType sk_color_type =
         viz::ToClosestSkColorType(format(), plane_index);
-    // Gray is not a renderable single channel format, but alpha is.
-    if (sk_color_type == kGray_8_SkColorType) {
-      sk_color_type = kAlpha_8_SkColorType;
-    }
     auto surface = SkSurfaces::WrapBackendTexture(
         context_state_->gr_context(),
         promise_textures_[plane_index]->backendTexture(), surface_origin(),
@@ -677,8 +673,10 @@ bool IOSurfaceImageBacking::OverlayRepresentation::IsInUseByWindowServer()
     const {
   // IOSurfaceIsInUse() will always return true if the IOSurface is wrapped in
   // a CVPixelBuffer. Ignore the signal for such IOSurfaces (which are the
-  // ones output by hardware video decode and video capture).
-  if (backing()->usage().Has(SHARED_IMAGE_USAGE_MACOS_VIDEO_TOOLBOX)) {
+  // ones output by hardware video decode and video capture, and the ones
+  // handed to the hardware video encoder).
+  if (backing()->usage().HasAny(SHARED_IMAGE_USAGE_VIDEO_DECODE |
+                                SHARED_IMAGE_USAGE_VIDEO_ENCODE_ACCELERATOR)) {
     return false;
   }
 
@@ -931,8 +929,10 @@ void IOSurfaceImageBacking::DawnRepresentation::EndAccess() {
   wgpu::SharedTextureMemoryMetalEndAccessState metal_end_access_state = {};
   end_access_state.nextInChain = &metal_end_access_state;
 
-  CHECK_EQ(shared_texture_memory_.EndAccess(texture_, &end_access_state),
-           wgpu::Status::Success);
+  if (shared_texture_memory_.EndAccess(texture_, &end_access_state) !=
+      wgpu::Status::Success) {
+    LOG(ERROR) << "SharedTextureMemory::EndAccess() failed";
+  }
   CHECK(end_access_state.fenceCount == end_access_state.signaledValueCount);
 
   if (end_access_state.initialized) {

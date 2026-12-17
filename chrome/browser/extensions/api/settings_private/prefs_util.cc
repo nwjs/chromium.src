@@ -11,7 +11,6 @@
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "build/chromeos_buildflags.h"
-#include "chrome/browser/accessibility/tree_fixing/pref_names.h"
 #include "chrome/browser/autofill/generated_find_and_fill_with_gemini_pref.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
@@ -84,11 +83,13 @@
 #include "extensions/common/extension.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
+#include "ash/constants/ash_features.h"
 #include "ash/constants/ash_login_pref_names.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
 #include "ash/public/cpp/ambient/ambient_prefs.h"
 #include "base/check_deref.h"
+#include "base/feature_list.h"
 #include "chrome/browser/ash/app_restore/full_restore_prefs.h"
 #include "chrome/browser/ash/bruschetta/bruschetta_pref_names.h"
 #include "chrome/browser/ash/crostini/crostini_pref_names.h"
@@ -159,12 +160,6 @@ bool IsSettingReadOnly(const std::string& pref_name) {
   // download.default_directory is used to display the directory location and
   // for policy indicators, but should not be changed directly.
   if (pref_name == prefs::kDownloadDefaultDirectory) {
-    return true;
-  }
-
-  // The pref is only used for deciding when to display a data logging
-  // disclaimer - users cannot change it directly.
-  if (pref_name == optimization_guide::prefs::kFindAndFillWithGeminiSettings) {
     return true;
   }
 
@@ -250,13 +245,11 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
     BUILDFLAG(IS_CHROMEOS)
   (*s_allowlist)[autofill::prefs::kAutofillBnplEnabled] =
       settings_api::PrefType::kBoolean;
-  (*s_allowlist)[autofill::prefs::kAutofillAtMemoryDoubleCtrlTriggerEnabled] =
-      settings_api::PrefType::kBoolean;
-  (*s_allowlist)[autofill::prefs::kAutofillAtMemoryShortcut] =
-      settings_api::PrefType::kString;
   (*s_allowlist)[autofill::prefs::kAutofillAiIdentityEntitiesEnabled] =
       settings_api::PrefType::kBoolean;
   (*s_allowlist)[autofill::prefs::kAutofillAiShoppingEntitiesEnabled] =
+      settings_api::PrefType::kBoolean;
+  (*s_allowlist)[autofill::prefs::kAutofillOffersAndLoyaltyCardsEnabled] =
       settings_api::PrefType::kBoolean;
   (*s_allowlist)[autofill::prefs::kAutofillAiOptInStatus] =
       settings_api::PrefType::kBoolean;
@@ -267,8 +260,6 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
       settings_api::PrefType::kBoolean;
   (*s_allowlist)[autofill::kGeneratedFindAndFillWithGeminiPref] =
       settings_api::PrefType::kBoolean;
-  (*s_allowlist)[optimization_guide::prefs::kFindAndFillWithGeminiSettings] =
-      settings_api::PrefType::kNumber;
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
         // BUILDFLAG(IS_CHROMEOS)
   (*s_allowlist)[payments::kCanMakePaymentEnabled] =
@@ -436,14 +427,6 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
   (*s_allowlist)[::prefs::kDnsOverHttpsMode] = settings_api::PrefType::kString;
   (*s_allowlist)[::prefs::kDnsOverHttpsTemplates] =
       settings_api::PrefType::kString;
-  (*s_allowlist)[::prefs::kDnsOverHttpsAutomaticModeFallbackToDoh] =
-      settings_api::PrefType::kBoolean;
-#if BUILDFLAG(IS_CHROMEOS)
-  (*s_allowlist)[ash::prefs::kDnsOverHttpsSalt] =
-      settings_api::PrefType::kString;
-  (*s_allowlist)[ash::prefs::kDnsOverHttpsTemplatesWithIdentifiers] =
-      settings_api::PrefType::kString;
-#endif
 
   // Privacy Guide
   (*s_allowlist)[::prefs::kPrivacyGuideViewed] =
@@ -664,10 +647,6 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
       settings_api::PrefType::kBoolean;
   (*s_allowlist)[::prefs::kLiveTranslateTargetLanguageCode] =
       settings_api::PrefType::kString;
-  (*s_allowlist)[::prefs::kAccessibilityAXTreeFixingEnabled] =
-      settings_api::PrefType::kBoolean;
-  (*s_allowlist)[::prefs::kAccessibilityMainNodeAnnotationsEnabled] =
-      settings_api::PrefType::kBoolean;
 #endif
 #if defined(USE_AURA)
   (*s_allowlist)[::prefs::kOverscrollHistoryNavigationEnabled] =
@@ -1396,8 +1375,6 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
       settings_api::PrefType::kNumber;
 
   // Glic prefs
-  (*s_allowlist)[glic::prefs::kGlicAssistantSelection] =
-      settings_api::PrefType::kNumber;
   (*s_allowlist)[glic::prefs::kGlicPinnedToTabstrip] =
       settings_api::PrefType::kBoolean;
   (*s_allowlist)[glic::prefs::kGlicLauncherEnabled] =
@@ -1429,6 +1406,8 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
 
   // Dictation / Voice typing prefs
   (*s_allowlist)[prefs::kVoiceTypingHotkey] = settings_api::PrefType::kString;
+  (*s_allowlist)[prefs::kVoiceTypingPressAndHoldHotkey] =
+      settings_api::PrefType::kString;
 
   return *s_allowlist;
 }
@@ -1815,6 +1794,16 @@ bool PrefsUtil::IsPrefUserModifiable(const std::string& pref_name) {
 #if BUILDFLAG(IS_CHROMEOS)
   if (pref_name == ash::prefs::kUserTimezone &&
       !settings_private::IsTimezoneChangeAllowed(profile_)) {
+    return false;
+  }
+
+  // `local_state` is shared by all users, so user-set secure DNS settings must
+  // not be stored there.
+  if ((pref_name == prefs::kDnsOverHttpsMode ||
+       pref_name == prefs::kDnsOverHttpsTemplates) &&
+      FindServiceForPref(pref_name) == g_browser_process->local_state() &&
+      base::FeatureList::IsEnabled(
+          ash::features::kKeepUserSecureDnsOutOfLocalState)) {
     return false;
   }
 #endif

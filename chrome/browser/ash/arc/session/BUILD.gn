@@ -74,6 +74,7 @@ static_library("service_launcher") {
     "//components/prefs",
     "//media:media_buildflags",
     "//mojo/public/cpp/bindings",
+    "//services/network/public/cpp",
 
     # Deps for allow_circular_includes_from.
     "//chrome/browser/ash/login/session",
@@ -130,7 +131,6 @@ static_library("session") {
     "//chrome/browser/ash/policy/arc",
     "//chrome/browser/ash/policy/core",
     "//chrome/browser/ash/policy/handlers",
-    "//chrome/browser/net",
     "//chrome/browser/policy",
     "//chrome/browser/prefs:util",
     "//chrome/browser/ui:browser_commands",
@@ -140,6 +140,7 @@ static_library("session") {
     "//chromeos/ash/components/dbus/arc",
     "//chromeos/ash/components/dbus/concierge",
     "//chromeos/ash/components/dbus/concierge:concierge_proto",
+    "//chromeos/ash/components/dbus/cryptohome:cryptohome_proto",
     "//chromeos/ash/components/dbus/dlcservice",
     "//chromeos/ash/components/dbus/session_manager",
     "//chromeos/ash/components/dbus/spaced",
@@ -161,6 +162,7 @@ static_library("session") {
     "//components/session_manager/core",
     "//components/sync_preferences",
     "//components/user_manager",
+    "//services/network/public/cpp",
     "//ui/message_center",
   ]
 
@@ -190,6 +192,7 @@ source_set("unit_tests") {
   deps = [
     ":session",
     "//ash/public/cpp",
+    "//ash/strings",
     "//base",
     "//base/test:test_support",
     "//chrome/app/vector_icons",
@@ -211,7 +214,6 @@ source_set("unit_tests") {
     "//chrome/browser/prefs:util",
     "//chrome/browser/signin",
     "//chrome/browser/ui/ash/login:test_support",
-    "//chrome/browser/ui/ash/multi_user",
     "//chrome/test:test_support",
     "//chrome/test/base:testing_browser_process",
     "//chromeos/ash/components/browser_context_helper",
@@ -220,6 +222,7 @@ source_set("unit_tests") {
     "//chromeos/ash/components/dbus/resourced",
     "//chromeos/ash/components/dbus/spaced",
     "//chromeos/ash/components/dbus/upstart",
+    "//chromeos/ash/components/geolocation",
     "//chromeos/ash/components/memory",
     "//chromeos/ash/components/signin:test_support",
     "//chromeos/ash/experiences/arc",
@@ -233,6 +236,8 @@ source_set("unit_tests") {
     "//components/user_manager",
     "//components/user_manager:multi_user",
     "//content/test:test_support",
+    "//services/network:test_support",
+    "//services/network/public/cpp",
     "//testing/gtest",
     "//ui/base",
     "//ui/message_center",

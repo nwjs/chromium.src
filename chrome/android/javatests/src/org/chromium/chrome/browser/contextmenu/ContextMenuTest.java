@@ -24,11 +24,17 @@ import static org.chromium.ui.listmenu.ListMenuItemProperties.TITLE;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Point;
+import android.graphics.Rect;
 import android.os.Build.VERSION;
 import android.os.Build.VERSION_CODES;
 import android.text.TextUtils;
 import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowInsets;
 
+import androidx.core.graphics.Insets;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.test.filters.LargeTest;
 import androidx.test.filters.MediumTest;
 import androidx.test.filters.SmallTest;
@@ -55,6 +61,7 @@ import org.chromium.base.ServiceLoaderUtil;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.TriState;
 import org.chromium.base.supplier.SupplierUtils;
+import org.chromium.base.test.transit.Triggers;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.CloseableOnMainThread;
@@ -99,6 +106,7 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabModelObserver;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.chrome.test.util.browser.contextmenu.ContextMenuUtils;
 import org.chromium.components.browser_ui.modaldialog.ModalDialogView;
@@ -498,7 +506,6 @@ public class ContextMenuTest {
 
     @Test
     @MediumTest
-    @DisabledTest(message = "https://crbug.com/430777988")
     public void testDismissContextMenuOnClick() throws TimeoutException {
         Tab tab = mActivityTestRule.getActivityTab();
         mMenuCoordinator = ContextMenuUtils.openContextMenu(tab, "testImage");
@@ -509,11 +516,49 @@ public class ContextMenuTest {
                 },
                 "Context menu did not have window focus");
 
-        TestTouchUtils.singleClickView(
-                InstrumentationRegistry.getInstrumentation(),
-                tab.getView(),
-                tab.getView().getWidth() - 5,
-                tab.getView().getHeight() - 5);
+        View tabView = tab.getView();
+        Assert.assertNotNull("Tab view is null", tabView);
+        Point clickPoint =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            int[] tabLoc = new int[2];
+                            tabView.getLocationOnScreen(tabLoc);
+                            Rect safeRect =
+                                    new Rect(
+                                            tabLoc[0],
+                                            tabLoc[1],
+                                            tabLoc[0] + tabView.getWidth(),
+                                            tabLoc[1] + tabView.getHeight());
+                            View decorView =
+                                    mActivityTestRule.getActivity().getWindow().getDecorView();
+                            WindowInsets rootInsets = decorView.getRootWindowInsets();
+                            if (rootInsets != null) {
+                                int[] decorLoc = new int[2];
+                                decorView.getLocationOnScreen(decorLoc);
+                                Insets systemInsets =
+                                        WindowInsetsCompat.toWindowInsetsCompat(
+                                                        rootInsets, decorView)
+                                                .getInsets(
+                                                        WindowInsetsCompat.Type.systemBars()
+                                                                | WindowInsetsCompat.Type
+                                                                        .displayCutout());
+                                if (!safeRect.intersect(
+                                        decorLoc[0] + systemInsets.left,
+                                        decorLoc[1] + systemInsets.top,
+                                        decorLoc[0] + decorView.getWidth() - systemInsets.right,
+                                        decorLoc[1]
+                                                + decorView.getHeight()
+                                                - systemInsets.bottom)) {
+                                    safeRect.setEmpty();
+                                }
+                            }
+                            Assert.assertTrue(
+                                    "Safe touch area is too small: " + safeRect,
+                                    safeRect.width() > 10 && safeRect.height() > 10);
+                            return new Point(safeRect.right - 5, safeRect.bottom - 5);
+                        });
+        TestTouchUtils.singleClick(
+                InstrumentationRegistry.getInstrumentation(), clickPoint.x, clickPoint.y);
 
         CriteriaHelper.pollUiThread(
                 () -> {
@@ -1080,10 +1125,10 @@ public class ContextMenuTest {
         when(mItemDelegate.getPageTitle()).thenReturn("");
         when(mItemDelegate.getWebContents()).thenReturn(tab.getWebContents());
         ContextMenuHelper contextMenuHelper =
-                ContextMenuHelper.createForTesting(0, tab.getWebContents());
+                ContextMenuHelper.createForTesting(tab.getWebContents());
         ContextMenuParams params =
                 new ContextMenuParams(
-                        0,
+                        null,
                         mMenuModelBridge,
                         ContextMenuDataMediaType.NONE,
                         ContextMenuDataMediaFlags.MEDIA_NONE,
@@ -1360,16 +1405,13 @@ public class ContextMenuTest {
                         () -> !TabUtils.isUsingDesktopUserAgent(tab.getWebContents()));
 
         if (needsSwitch) {
-            ChromeTabUtils.waitForTabPageLoaded(
-                    tab,
-                    mTestUrl,
-                    () ->
-                            ThreadUtils.runOnUiThreadBlocking(
-                                    () ->
-                                            TabUtils.switchUserAgent(
-                                                    tab, /* switchToDesktop= */ true)));
+            // Switching the user agent reloads the same URL.
+            Triggers.runOnUiThreadTo(
+                            () -> TabUtils.switchUserAgent(tab, /* switchToDesktop= */ true))
+                    .reach(WebPageStation.at(mTestUrl).loadedIn(tab));
+        } else {
+            ChromeTabUtils.waitForInteractable(tab);
         }
-        ChromeTabUtils.waitForInteractable(tab);
         mActivityTestRule.assertWaitForPageScaleFactorMatch(PAGE_SCALE_FACTOR);
     }
 
@@ -1443,7 +1485,8 @@ public class ContextMenuTest {
         // TODO(crbug.com/568761242): Remove the SDK check once the minimum SDK is Android R+.
         return addItemsIf(
                 VERSION.SDK_INT >= VERSION_CODES.R
-                        && PictureInPicture.isEnabled(mActivityTestRule.getActivity()),
+                        && ThreadUtils.runOnUiThreadBlocking(
+                                () -> PictureInPicture.isEnabled(mActivityTestRule.getActivity())),
                 baseItems,
                 new Integer[] {R.id.contextmenu_picture_in_picture});
     }

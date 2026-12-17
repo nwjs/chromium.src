@@ -27,7 +27,7 @@
 namespace {
 
 std::unique_ptr<KeyedService> BuildTestInProcessClassificationService(
-    ProfileIOS* profile) {
+    ProfileIOS& profile) {
   static base::NoDestructor<
       optimization_guide::TestOptimizationGuideModelProvider>
       test_model_provider;
@@ -46,7 +46,7 @@ class OnDevicePageClassificationServiceTest : public PlatformTest {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         InProcessCategoryClassificationServiceFactory::GetInstance(),
-        base::BindRepeating(&BuildTestInProcessClassificationService));
+        base::BindOnce(&BuildTestInProcessClassificationService));
     profile_ = std::move(builder).Build();
 
     in_process_service_ =
@@ -144,7 +144,7 @@ TEST_F(OnDevicePageClassificationServiceTest,
 
   EXPECT_FALSE(future.IsReady());
 
-  in_process_service_->OnPassageEmbedderLoadedForTesting(1, 768,
+  in_process_service_->OnPassageEmbedderLoadedForTesting(1, 768, 512,
                                                          /*success=*/true);
 
   EXPECT_TRUE(future.Get().has_value());

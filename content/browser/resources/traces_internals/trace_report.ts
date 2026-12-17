@@ -6,6 +6,7 @@ import '//resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import '//resources/cr_elements/icons.html.js';
 import './icons.html.js';
 
+import {assertNotReachedCase} from '//resources/js/assert.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import type {BigBuffer} from '//resources/mojo/mojo/public/mojom/base/big_buffer.mojom-webui.js';
 import type {Time} from '//resources/mojo/mojo/public/mojom/base/time.mojom-webui.js';
@@ -41,8 +42,8 @@ export class TraceReportElement extends CrLitElement {
 
   private traceReportProxy_: BrowserProxy = browserProxyFactory.getInstance();
 
-  protected accessor trace: ClientTraceReport|null = null;
-  protected accessor isHeader: boolean = false;
+  accessor trace: ClientTraceReport|null = null;
+  accessor isHeader: boolean = false;
   protected accessor isLoading: boolean = false;
 
   protected onCopyUuidClick_(): void {
@@ -72,7 +73,7 @@ export class TraceReportElement extends CrLitElement {
     return `${displayedSize.toFixed(2)} ${sizes[i]}`;
   }
 
-  protected getSkipReason_(trace: ClientTraceReport): string {
+  private getSkipReason_(trace: ClientTraceReport): string {
     // Keep this in sync with the values of SkipUploadReason in
     // tracereport.mojom
     const skipReasonMap: string[] = [
@@ -229,7 +230,7 @@ export class TraceReportElement extends CrLitElement {
       case ReportUploadState.kUploaded:
         return 'state-success';
       default:
-        return '';
+        assertNotReachedCase(trace.uploadState);
     }
   }
 
@@ -244,7 +245,7 @@ export class TraceReportElement extends CrLitElement {
       case ReportUploadState.kUploaded:
         return `Uploaded: ${this.dateToString_(trace.uploadTime)}`;
       default:
-        return '';
+        assertNotReachedCase(trace.uploadState);
     }
   }
 }

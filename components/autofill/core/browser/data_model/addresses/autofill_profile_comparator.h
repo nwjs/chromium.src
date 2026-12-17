@@ -6,11 +6,12 @@
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_DATA_MODEL_ADDRESSES_AUTOFILL_PROFILE_COMPARATOR_H_
 
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "base/containers/flat_set.h"
+#include "base/i18n/language_tag.h"
 #include "components/autofill/core/browser/autofill_type.h"
 #include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/data_model/addresses/address.h"
@@ -36,7 +37,7 @@ struct ProfileValueDifference {
 // A utility class to assist in the comparison of AutofillProfile data.
 class AutofillProfileComparator {
  public:
-  explicit AutofillProfileComparator(std::string_view app_locale);
+  explicit AutofillProfileComparator(const base::i18n::LanguageTag& app_locale);
 
   AutofillProfileComparator(const AutofillProfileComparator&) = delete;
   AutofillProfileComparator& operator=(const AutofillProfileComparator&) =
@@ -74,7 +75,7 @@ class AutofillProfileComparator {
   static bool ProfilesHaveDifferentSettingsVisibleValues(
       const AutofillProfile& p1,
       const AutofillProfile& p2,
-      const std::string& app_locale);
+      const base::i18n::LanguageTag& app_locale);
 
   // Get the difference in 'types' of two profiles. The difference is determined
   // with respect to the provided `app_locale`.
@@ -82,14 +83,15 @@ class AutofillProfileComparator {
       const AutofillProfile& first_profile,
       const AutofillProfile& second_profile,
       FieldTypeSet types,
-      const std::string& app_locale);
+      const base::i18n::LanguageTag& app_locale);
 
   // Get the difference of two profiles for settings-visible values.
   // The difference is determined with respect to the provided `app_locale`.
   static std::vector<ProfileValueDifference>
-  GetSettingsVisibleProfileDifference(const AutofillProfile& first_profile,
-                                      const AutofillProfile& second_profile,
-                                      const std::string& app_locale);
+  GetSettingsVisibleProfileDifference(
+      const AutofillProfile& first_profile,
+      const AutofillProfile& second_profile,
+      const base::i18n::LanguageTag& app_locale);
 
   // Merges the email addresses in `new_profile` and `old_profile`. Returns an
   // `EmailInfo` on success or `std::nullopt` if the merge fails.
@@ -145,7 +147,7 @@ class AutofillProfileComparator {
       const AutofillProfile& b) const;
 
   // App locale used when this comparator instance was created.
-  const std::string app_locale() const { return app_locale_; }
+  const base::i18n::LanguageTag& app_locale() const { return app_locale_; }
 
  protected:
   // The result type returned by CompareTokens.
@@ -156,9 +158,13 @@ class AutofillProfileComparator {
     S2_CONTAINS_S1,
   };
 
-  // Returns the set of unique tokens in `s`. Note that the string data backing
-  // `s` is expected to have a lifetime which exceeds the call to UniqueTokens.
-  static std::set<std::u16string_view> UniqueTokens(std::u16string_view s);
+  // Returns the sorted set of unique tokens in `s`. Uses `base::flat_set`
+  // rather than an unordered set (such as `absl::flat_hash_set`) because
+  // callers (e.g., `CompareTokens()`) require sorted iteration order for
+  // `std::includes()`. Note that the string data backing `s` is expected to
+  // have a lifetime which exceeds the call to UniqueTokens.
+  static base::flat_set<std::u16string_view> UniqueTokens(
+      std::u16string_view s);
 
   // Compares the unique tokens in s1 and s2.
   static CompareTokensResult CompareTokens(std::u16string_view s1,
@@ -171,7 +177,7 @@ class AutofillProfileComparator {
                                         const AutofillProfile& p2) const;
 
  private:
-  const std::string app_locale_;
+  const base::i18n::LanguageTag app_locale_;
 };
 
 }  // namespace autofill

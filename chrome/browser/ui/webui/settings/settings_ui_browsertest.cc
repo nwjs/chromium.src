@@ -25,10 +25,12 @@
 #include "chrome/browser/ui/webui/settings/search/mojom/settings_search.mojom.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/url_constants.h"
+#include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/autofill/core/browser/payments/payments_service_url.h"
+#include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/prefs/pref_service.h"
 #include "components/sync/base/command_line_switches.h"
@@ -45,7 +47,7 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "url/gurl.h"
 
-typedef InProcessBrowserTest SettingsUITest;
+using SettingsUITest = InProcessBrowserTest;
 
 using ::testing::_;
 using ui_test_utils::NavigateToURL;
@@ -109,12 +111,20 @@ class SettingsUITestDisableSync : public SettingsUITest {
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
-// Regression test for crbug.com/484893496.
-// This mainly intends to check that `CreateBatchUploadPromoHandler()` does not
-// crash when the sync service is null.
+// Regression test for crbug.com/484893496 and crbug.com/578427565.
+// Checks that opening Settings when SyncService is null does not crash or log
+// console errors (e.g. from an unbound BatchUploadPromoHandler Mojo pipe).
 IN_PROC_BROWSER_TEST_F(
     SettingsUITestDisableSync,
     CreateBatchUploadPromoHandlerWithoutSyncServiceDoesNotCrash) {
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  content::WebContentsConsoleObserver console_observer(web_contents);
+  console_observer.SetFilter(base::BindRepeating(
+      [](const content::WebContentsConsoleObserver::Message& message) {
+        return message.log_level == blink::mojom::ConsoleMessageLevel::kError;
+      }));
+
   ASSERT_TRUE(
       NavigateToURL(browser(), GURL(base::StrCat({chrome::kChromeUISettingsURL,
                                                   chrome::kPeopleSubPage}))));
@@ -124,16 +134,37 @@ IN_PROC_BROWSER_TEST_F(
 
   // Wait for sync controls to load which would initialize the batch upload
   // service if the sync service was not null.
+  ASSERT_TRUE(content::ExecJs(web_contents,
+                              R"((async () => {
+                           await customElements.whenDefined(
+                               'settings-sync-controls');
+                           await new Promise(r => setTimeout(r, 0));
+                         })())"));
+
+  EXPECT_FALSE(
+      content::EvalJs(
+          web_contents,
+          "import('chrome://resources/js/load_time_data.js').then(m => "
+          "m.loadTimeData.getBoolean('showBatchUploadPromo'))")
+          .ExtractBool());
+
+  // Also navigate to the account subpage where the batch upload promo is
+  // initialized, and verify no console errors or service creation occur.
   ASSERT_TRUE(
-      content::ExecJs(browser()->GetTabStripModel()->GetActiveWebContents(),
-                      R"((() => {
-                           return customElements.whenDefined(
-                              'settings-sync-controls');
+      NavigateToURL(browser(), GURL(base::StrCat({chrome::kChromeUISettingsURL,
+                                                  chrome::kAccountSubPage}))));
+  ASSERT_TRUE(content::ExecJs(web_contents,
+                              R"((async () => {
+                           await customElements.whenDefined(
+                               'settings-sync-controls');
+                           await new Promise(r => setTimeout(r, 0));
                          })())"));
 
   EXPECT_EQ(nullptr,
             BatchUploadServiceFactory::GetForProfile(browser()->GetProfile(),
                                                      /*create=*/false));
+  EXPECT_TRUE(console_observer.messages().empty())
+      << "Unexpected console error: " << console_observer.GetMessageAt(0);
 }
 
 IN_PROC_BROWSER_TEST_F(SettingsUITest, GoogleSearchAiModeWorkspaceUrl) {
@@ -177,6 +208,62 @@ IN_PROC_BROWSER_TEST_F(SettingsUITest, GoogleSearchAiModeRestrictedUrl) {
 
   EXPECT_EQ(url_val, "https://myactivity.google.com/myactivity");
 }
+
+struct GmailOtpFillingTestParam {
+  std::string test_name;
+  bool actor_otp_enabled = false;
+  bool autofill_otp_suggestions_enabled = false;
+  bool expected_toggle_enabled = false;
+};
+
+// Tests that the Gmail OTP filling settings toggle is available when either
+// Actor OTP filling or Autofill Gmail OTP suggestions is enabled.
+class SettingsUIGmailOtpFillingTest
+    : public SettingsUITest,
+      public testing::WithParamInterface<GmailOtpFillingTestParam> {
+ public:
+  SettingsUIGmailOtpFillingTest() {
+    scoped_feature_list_.InitWithFeatureStates(
+        {{features::kGlicActorAutofillOneTimePassword,
+          GetParam().actor_otp_enabled},
+         {autofill::features::kAutofillShowGmailOtpSuggestions,
+          GetParam().autofill_otp_suggestions_enabled}});
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_P(SettingsUIGmailOtpFillingTest, ToggleAvailability) {
+  ASSERT_TRUE(NavigateToURL(browser(), GURL(chrome::kChromeUISettingsURL)));
+
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+
+  // Wait for settings UI to be loaded.
+  ASSERT_TRUE(content::ExecJs(web_contents,
+                              "customElements.whenDefined('settings-ui');"));
+
+  EXPECT_EQ(GetParam().expected_toggle_enabled,
+            content::EvalJs(
+                web_contents,
+                "import('chrome://resources/js/load_time_data.js').then(m => "
+                "m.loadTimeData.getBoolean('autofillGmailOtpFillingEnabled'))")
+                .ExtractBool());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    SettingsUIGmailOtpFillingTest,
+    testing::Values(GmailOtpFillingTestParam{"BothDisabled", false, false,
+                                             false},
+                    GmailOtpFillingTestParam{"ActorOtpOnly", true, false, true},
+                    GmailOtpFillingTestParam{"AutofillOtpSuggestionsOnly",
+                                             false, true, true},
+                    GmailOtpFillingTestParam{"BothEnabled", true, true, true}),
+    [](const testing::TestParamInfo<GmailOtpFillingTestParam>& info) {
+      return info.param.test_name;
+    });
 
 class SettingsUITestGlicDisabledButAnchored : public SettingsUITest {
  public:

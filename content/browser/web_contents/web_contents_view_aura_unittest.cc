@@ -13,6 +13,7 @@
 #include "base/containers/span.h"
 #include "base/files/file_util.h"
 #include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -139,6 +140,14 @@ void UpdateLeftMouseState(aura::Window* target,
 
 class TestDragDropClient : public aura::client::DragDropClient {
  public:
+  explicit TestDragDropClient(aura::Window* root_window)
+      : root_window_(root_window) {
+    aura::client::SetDragDropClient(root_window, this);
+  }
+  ~TestDragDropClient() override {
+    aura::client::SetDragDropClient(root_window_, nullptr);
+  }
+
   // aura::client::DragDropClient:
   DragOperation StartDragAndDrop(std::unique_ptr<ui::OSExchangeData> data,
                                  aura::Window* root_window,
@@ -171,6 +180,7 @@ class TestDragDropClient : public aura::client::DragDropClient {
   }
 
  private:
+  raw_ptr<aura::Window> root_window_ = nullptr;
   bool drag_in_progress_ = false;
   std::unique_ptr<ui::OSExchangeData> drag_drop_data_;
   gfx::Point last_screen_location_;
@@ -371,6 +381,73 @@ TEST_F(WebContentsViewAuraTest, ShowHideParent) {
   EXPECT_EQ(web_contents()->GetVisibility(), content::Visibility::HIDDEN);
   root_window()->Show();
   EXPECT_EQ(web_contents()->GetVisibility(), content::Visibility::VISIBLE);
+}
+
+// The host window and the WindowTreeHost are observed for bounds changes only
+// while the view's window is visible, whether it is the window itself or an
+// ancestor that is hidden.
+TEST_F(WebContentsViewAuraTest, ObservesHostsOnlyWhileVisible) {
+  WebContentsViewAura* view = GetView();
+  EXPECT_TRUE(view->IsObservingHostWindowForTesting());
+  EXPECT_TRUE(view->IsObservingWindowTreeHostForTesting());
+
+  GetNativeView()->Hide();
+  EXPECT_FALSE(view->IsObservingHostWindowForTesting());
+  EXPECT_FALSE(view->IsObservingWindowTreeHostForTesting());
+  GetNativeView()->Show();
+  EXPECT_TRUE(view->IsObservingHostWindowForTesting());
+  EXPECT_TRUE(view->IsObservingWindowTreeHostForTesting());
+
+  root_window()->Hide();
+  EXPECT_FALSE(view->IsObservingHostWindowForTesting());
+  EXPECT_FALSE(view->IsObservingWindowTreeHostForTesting());
+  root_window()->Show();
+  EXPECT_TRUE(view->IsObservingHostWindowForTesting());
+  EXPECT_TRUE(view->IsObservingWindowTreeHostForTesting());
+
+  // Out of the window tree there is nothing to observe, visible or not.
+  root_window()->RemoveChild(GetNativeView());
+  EXPECT_FALSE(view->IsObservingHostWindowForTesting());
+  EXPECT_FALSE(view->IsObservingWindowTreeHostForTesting());
+  root_window()->AddChild(GetNativeView());
+  EXPECT_TRUE(view->IsObservingHostWindowForTesting());
+  EXPECT_TRUE(view->IsObservingWindowTreeHostForTesting());
+}
+
+// A hidden WebContents that is still rendered, because it is captured or has
+// picture-in-picture content for instance, keeps its widget shown, and the
+// renderer keeps taking screen rects. RenderWidgetHostViewAura shows the
+// widget's window, a child of the view's window, for exactly as long as that
+// lasts, so the hosts are observed while a child window is shown even though
+// the view's window is hidden.
+TEST_F(WebContentsViewAuraTest, ObservesHostsWhileWidgetWindowShown) {
+  WebContentsViewAura* view = GetView();
+  // The test RenderWidgetHostView's window is not a child of the view's
+  // window, unlike one made by RenderWidgetHostViewAura::InitAsChild().
+  aura::Window* const widget_window =
+      web_contents()->GetRenderWidgetHostView()->GetNativeView();
+  widget_window->Hide();
+  GetNativeView()->AddChild(widget_window);
+
+  GetNativeView()->Hide();
+  EXPECT_FALSE(view->IsObservingHostWindowForTesting());
+  EXPECT_FALSE(view->IsObservingWindowTreeHostForTesting());
+
+  widget_window->Show();
+  EXPECT_TRUE(view->IsObservingHostWindowForTesting());
+  EXPECT_TRUE(view->IsObservingWindowTreeHostForTesting());
+
+  widget_window->Hide();
+  EXPECT_FALSE(view->IsObservingHostWindowForTesting());
+  EXPECT_FALSE(view->IsObservingWindowTreeHostForTesting());
+
+  // A visible view's window is observed whatever the state of its widget.
+  GetNativeView()->Show();
+  EXPECT_TRUE(view->IsObservingHostWindowForTesting());
+  EXPECT_TRUE(view->IsObservingWindowTreeHostForTesting());
+
+  GetNativeView()->RemoveChild(widget_window);
+  widget_window->Show();
 }
 
 TEST_F(WebContentsViewAuraTest, WebContentsDestroyedDuringClick) {
@@ -1123,8 +1200,7 @@ TEST_F(WebContentsViewAuraTest, StartDragging) {
   NavigateAndCommit(GURL(kGmailUrl));
   FocusWebContentsOnMainFrame();
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   WebContentsViewAura* view = GetView();
   // This condition is needed to avoid calling WebContentsViewAura::EndDrag
@@ -1232,8 +1308,7 @@ TEST_F(WebContentsViewAuraTest, StartDraggingBlockedByPolicy) {
   BlockDragContentBrowserClient block_drag_client;
   ContentBrowserClient* old_client = SetBrowserClientForTesting(&block_drag_client);
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   WebContentsViewAura* view = GetView();
   view->drag_in_progress_ = true;
@@ -1292,8 +1367,7 @@ TEST_F(WebContentsViewAuraTest, StartDraggingUsesUserBrowserContext) {
   OffTheRecordUserContentBrowserClient browser_client;
   ScopedContentBrowserClientSetting browser_client_setting(&browser_client);
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   WebContentsViewAura* view = GetView();
   view->drag_in_progress_ = true;
@@ -1377,8 +1451,7 @@ TEST_F(WebContentsViewAuraTest, StartDragFromPrivilegedWebContents) {
   const char kGoogleUrl[] = "https://google.com/";
   NavigateAndCommit(GURL(kGoogleUrl));
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   // Mark the Web Contents as native UI.
   WebContentsViewAura* view = GetView();
@@ -1410,8 +1483,7 @@ TEST_F(WebContentsViewAuraTest, RejectDragFromHiddenWebContents) {
 
   NavigateAndCommit(GURL(kGoogleUrl));
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   // Mark the Web Contents as native UI.
   WebContentsViewAura* view = GetView();
@@ -1439,8 +1511,7 @@ TEST_F(WebContentsViewAuraTest, ClampMouseLocationToBrowserObservedPoint) {
 
   NavigateAndCommit(GURL(kGoogleUrl));
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   // Mark the Web Contents as native UI.
   WebContentsViewAura* view = GetView();
@@ -1484,8 +1555,7 @@ TEST_F(WebContentsViewAuraTest, ClampMouseLocationToBrowserObservedPoint) {
 TEST_F(WebContentsViewAuraTest, ClampTouchLocationToBrowserObservedPoint) {
   NavigateAndCommit(GURL("https://example.com/"));
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   WebContentsViewAura* view = GetView();
   view->drag_in_progress_ = true;
@@ -1523,8 +1593,7 @@ TEST_F(WebContentsViewAuraTest, ClampTouchLocationToBrowserObservedPoint) {
 TEST_F(WebContentsViewAuraTest, TouchDragRequiresTouchOnWebContents) {
   NavigateAndCommit(GURL("https://example.com/"));
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   WebContentsViewAura* view = GetView();
   // Needed to avoid calling WebContentsViewAura::EndDrag, which results in
@@ -1565,8 +1634,7 @@ TEST_F(WebContentsViewAuraTest, TouchDragRequiresTouchOnWebContents) {
 TEST_F(WebContentsViewAuraTest, StartDraggingMouseRequiresLeftButton) {
   NavigateAndCommit(GURL("https://google.com/"));
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   WebContentsViewAura* view = GetView();
   aura::Env* const env = aura::Env::GetInstance();
@@ -1616,8 +1684,7 @@ TEST_F(WebContentsViewAuraTest, StartDraggingMouseRequiresLeftButton) {
 TEST_F(WebContentsViewAuraTest, MouseDragRequiresPressOnWebContents) {
   NavigateAndCommit(GURL("https://example.com/"));
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   WebContentsViewAura* view = GetView();
   // Needed to avoid calling WebContentsViewAura::EndDrag, which results in
@@ -1670,8 +1737,7 @@ TEST_F(WebContentsViewAuraTest, MouseDragRequiresPressOnWebContents) {
 TEST_F(WebContentsViewAuraTest, RefusedDragDoesNotBlockSubsequentDrags) {
   NavigateAndCommit(GURL("https://google.com/"));
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   WebContentsViewAura* view = GetView();
   aura::Env* const env = aura::Env::GetInstance();
@@ -1733,8 +1799,7 @@ TEST_F(WebContentsViewAuraTest, EmptyTextInDropDataIsNonNullInOSExchangeData) {
   std::u16string empty_string;
   NavigateAndCommit(GURL(kGoogleUrl));
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   // Mark the Web Contents as native UI.
   WebContentsViewAura* view = GetView();
@@ -1768,8 +1833,7 @@ TEST_F(WebContentsViewAuraTest,
   std::u16string empty_string;
   NavigateAndCommit(GURL(kGoogleUrl));
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   // Mark the Web Contents as native UI.
   WebContentsViewAura* view = GetView();
@@ -1805,8 +1869,7 @@ TEST_F(WebContentsViewAuraTest,
 
   NavigateAndCommit(GURL(kGoogleUrl));
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   // Mark the Web Contents as native UI.
   WebContentsViewAura* view = GetView();
@@ -1843,8 +1906,7 @@ TEST_F(WebContentsViewAuraTest, EndDragIsCalledAfterAsyncDrop) {
   drop_data.text = empty_string;
   drop_data.url_infos = {ui::ClipboardUrlInfo{GURL(kGoogleUrl), u""}};
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   // Mark the Web Contents as native UI.
   WebContentsViewAura* view = GetView();
@@ -1911,15 +1973,15 @@ class MockWebContentsViewAura : public WebContentsViewAura {
   // `RenderWidgetHostViewBase::TransformPointToCoordSpaceForView` which will
   // result NOTREACHED being called.
   void EndDrag(base::WeakPtr<RenderWidgetHostImpl> source_rwh_weak_ptr,
-               ui::mojom::DragOperation op) override {}
+               ui::mojom::DragOperation op,
+               bool drag_started) override {}
 };
 
 TEST_F(WebContentsViewAuraTest, StartDragBlockedByPolicy) {
   const char kGoogleUrl[] = "https://google.com/";
   NavigateAndCommit(GURL(kGoogleUrl));
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   MockWebContentsViewAura mock_view(
       static_cast<WebContentsImpl*>(web_contents()), nullptr);
@@ -1946,8 +2008,7 @@ TEST_F(WebContentsViewAuraTest, StartDragAllowedByPolicy) {
   const char kGoogleUrl[] = "https://google.com/";
   NavigateAndCommit(GURL(kGoogleUrl));
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   MockWebContentsViewAura mock_view(
       static_cast<WebContentsImpl*>(web_contents()), nullptr);
@@ -2054,11 +2115,13 @@ class TestDragEndedFrameWidget : public FakeFrameWidget {
     std::move(callback).Run();
   }
 
-  void DragSourceEndedAt(const gfx::PointF& client_point,
-                         const gfx::PointF& screen_point,
+  void DragSourceEndedAt(const std::optional<gfx::PointF>& client_point,
+                         const std::optional<gfx::PointF>& screen_point,
                          ui::mojom::DragOperation operation,
                          base::OnceClosure callback) override {
     drag_source_ended_at_called_ = true;
+    last_drag_source_ended_client_point_ = client_point;
+    last_drag_source_ended_screen_point_ = screen_point;
     operation_ = operation;
     std::move(callback).Run();
   }
@@ -2075,6 +2138,14 @@ class TestDragEndedFrameWidget : public FakeFrameWidget {
   }
   bool drag_source_ended_at_called() const {
     return drag_source_ended_at_called_;
+  }
+  const std::optional<gfx::PointF>& last_drag_source_ended_client_point()
+      const {
+    return last_drag_source_ended_client_point_;
+  }
+  const std::optional<gfx::PointF>& last_drag_source_ended_screen_point()
+      const {
+    return last_drag_source_ended_screen_point_;
   }
   bool system_drag_ended_called() const { return system_drag_ended_called_; }
   bool drag_target_drag_over_called() const {
@@ -2096,6 +2167,8 @@ class TestDragEndedFrameWidget : public FakeFrameWidget {
 
  private:
   bool drag_source_ended_at_called_ = false;
+  std::optional<gfx::PointF> last_drag_source_ended_client_point_;
+  std::optional<gfx::PointF> last_drag_source_ended_screen_point_;
   bool system_drag_ended_called_ = false;
   bool drag_target_drag_over_called_ = false;
   bool delay_next_drag_target_drag_over_ = false;
@@ -2107,13 +2180,12 @@ class TestDragEndedFrameWidget : public FakeFrameWidget {
 
 // Tests that if the user releases the mouse before WebContentsViewAura::
 // StartDragging is called, the drag is aborted and WebContents is notified via
-// SystemDragEnded and DragSourceEndedAt.
+// SystemDragEnded and DragSourceEndedAt without leaking cursor coordinates.
 TEST_F(WebContentsViewAuraTest, StartDraggingMouseReleasedEndsDrag) {
   const char kGoogleUrl[] = "https://google.com/";
   NavigateAndCommit(GURL(kGoogleUrl));
 
-  TestDragDropClient drag_drop_client;
-  aura::client::SetDragDropClient(root_window(), &drag_drop_client);
+  TestDragDropClient drag_drop_client(root_window());
 
   TestDragEndedWebContentsDelegate delegate;
   web_contents()->SetDelegate(&delegate);
@@ -2146,6 +2218,146 @@ TEST_F(WebContentsViewAuraTest, StartDraggingMouseReleasedEndsDrag) {
 
   run_loop.Run();
   EXPECT_TRUE(frame_widget.drag_source_ended_at_called());
+  EXPECT_EQ(std::nullopt, frame_widget.last_drag_source_ended_client_point());
+  EXPECT_EQ(std::nullopt, frame_widget.last_drag_source_ended_screen_point());
+  EXPECT_EQ(ui::mojom::DragOperation::kNone, frame_widget.operation());
+  EXPECT_TRUE(frame_widget.system_drag_ended_called());
+
+  web_contents()->SetDelegate(nullptr);
+}
+
+// Tests that if StartDragging is called for a touch drag without an active
+// touch press on the web contents, the drag is aborted and DragSourceEndedAt
+// is sent without cursor coordinates.
+TEST_F(WebContentsViewAuraTest,
+       StartDraggingTouchNotPressedEndsDragWithoutCoordinates) {
+  const char kGoogleUrl[] = "https://google.com/";
+  NavigateAndCommit(GURL(kGoogleUrl));
+
+  TestDragDropClient drag_drop_client(root_window());
+
+  TestDragEndedWebContentsDelegate delegate;
+  web_contents()->SetDelegate(&delegate);
+
+  TestDragEndedFrameWidget frame_widget(
+      BindFakeFrameWidgetInterfaces(main_rfh()));
+  base::RunLoop run_loop;
+  frame_widget.set_quit_closure(run_loop.QuitClosure());
+
+  WebContentsViewAura* view = GetView();
+
+  DropData drop_data;
+  drop_data.url_infos = {ui::ClipboardUrlInfo{GURL(kGoogleUrl), u""}};
+
+  view->StartDragging(*main_rfh(), drop_data,
+                      blink::DragOperationsMask::kDragOperationCopy,
+                      gfx::ImageSkia(), gfx::Vector2d(), gfx::Rect(),
+                      blink::mojom::DragEventSourceInfo(
+                          gfx::Point(), ui::mojom::DragEventSource::kTouch));
+
+  EXPECT_FALSE(drag_drop_client.GetDragDropData());
+  EXPECT_FALSE(view->drag_security_info_.did_initiate());
+  EXPECT_TRUE(delegate.handle_drag_ended_called());
+
+  run_loop.Run();
+  EXPECT_TRUE(frame_widget.drag_source_ended_at_called());
+  EXPECT_EQ(std::nullopt, frame_widget.last_drag_source_ended_client_point());
+  EXPECT_EQ(std::nullopt, frame_widget.last_drag_source_ended_screen_point());
+  EXPECT_EQ(ui::mojom::DragOperation::kNone, frame_widget.operation());
+  EXPECT_TRUE(frame_widget.system_drag_ended_called());
+
+  web_contents()->SetDelegate(nullptr);
+}
+
+// Tests that if StartDragging is called while the view is hidden, the drag is
+// aborted and DragSourceEndedAt is sent without cursor coordinates.
+TEST_F(WebContentsViewAuraTest,
+       StartDraggingHiddenViewEndsDragWithoutCoordinates) {
+  const char kGoogleUrl[] = "https://google.com/";
+  NavigateAndCommit(GURL(kGoogleUrl));
+
+  TestDragDropClient drag_drop_client(root_window());
+
+  TestDragEndedWebContentsDelegate delegate;
+  web_contents()->SetDelegate(&delegate);
+
+  TestDragEndedFrameWidget frame_widget(
+      BindFakeFrameWidgetInterfaces(main_rfh()));
+  base::RunLoop run_loop;
+  frame_widget.set_quit_closure(run_loop.QuitClosure());
+
+  WebContentsViewAura* view = GetView();
+  aura::Env::GetInstance()->SetLastMouseLocation(
+      view->GetContentNativeView()->GetBoundsInScreen().CenterPoint());
+  UpdateLeftMouseState(view->GetContentNativeView(),
+                       ui::EventType::kMousePressed);
+  view->GetContentNativeView()->Hide();
+
+  DropData drop_data;
+  drop_data.url_infos = {ui::ClipboardUrlInfo{GURL(kGoogleUrl), u""}};
+
+  view->StartDragging(*main_rfh(), drop_data,
+                      blink::DragOperationsMask::kDragOperationCopy,
+                      gfx::ImageSkia(), gfx::Vector2d(), gfx::Rect(),
+                      blink::mojom::DragEventSourceInfo(
+                          gfx::Point(), ui::mojom::DragEventSource::kMouse));
+
+  EXPECT_FALSE(drag_drop_client.GetDragDropData());
+  EXPECT_FALSE(view->drag_security_info_.did_initiate());
+  EXPECT_TRUE(delegate.handle_drag_ended_called());
+
+  run_loop.Run();
+  EXPECT_TRUE(frame_widget.drag_source_ended_at_called());
+  EXPECT_EQ(std::nullopt, frame_widget.last_drag_source_ended_client_point());
+  EXPECT_EQ(std::nullopt, frame_widget.last_drag_source_ended_screen_point());
+  EXPECT_EQ(ui::mojom::DragOperation::kNone, frame_widget.operation());
+  EXPECT_TRUE(frame_widget.system_drag_ended_called());
+
+  web_contents()->SetDelegate(nullptr);
+}
+
+// Tests that if StartDragging is called when the trusted pointer location is
+// outside the view bounds, the drag is aborted and DragSourceEndedAt is sent
+// without cursor coordinates.
+TEST_F(WebContentsViewAuraTest,
+       StartDraggingOutsideBoundsEndsDragWithoutCoordinates) {
+  const char kGoogleUrl[] = "https://google.com/";
+  NavigateAndCommit(GURL(kGoogleUrl));
+
+  TestDragDropClient drag_drop_client(root_window());
+
+  TestDragEndedWebContentsDelegate delegate;
+  web_contents()->SetDelegate(&delegate);
+
+  TestDragEndedFrameWidget frame_widget(
+      BindFakeFrameWidgetInterfaces(main_rfh()));
+  base::RunLoop run_loop;
+  frame_widget.set_quit_closure(run_loop.QuitClosure());
+
+  WebContentsViewAura* view = GetView();
+  const gfx::Rect bounds = view->GetContentNativeView()->GetBoundsInScreen();
+  aura::Env::GetInstance()->SetLastMouseLocation(
+      gfx::Point(bounds.right() + 50, bounds.bottom() + 50));
+  UpdateLeftMouseState(view->GetContentNativeView(),
+                       ui::EventType::kMousePressed);
+
+  DropData drop_data;
+  drop_data.url_infos = {ui::ClipboardUrlInfo{GURL(kGoogleUrl), u""}};
+
+  view->StartDragging(*main_rfh(), drop_data,
+                      blink::DragOperationsMask::kDragOperationCopy,
+                      gfx::ImageSkia(), gfx::Vector2d(), gfx::Rect(),
+                      blink::mojom::DragEventSourceInfo(
+                          gfx::Point(), ui::mojom::DragEventSource::kMouse));
+
+  EXPECT_FALSE(drag_drop_client.GetDragDropData());
+  EXPECT_FALSE(view->drag_security_info_.did_initiate());
+  EXPECT_TRUE(delegate.handle_drag_ended_called());
+
+  run_loop.Run();
+  EXPECT_TRUE(frame_widget.drag_source_ended_at_called());
+  EXPECT_EQ(std::nullopt, frame_widget.last_drag_source_ended_client_point());
+  EXPECT_EQ(std::nullopt, frame_widget.last_drag_source_ended_screen_point());
   EXPECT_EQ(ui::mojom::DragOperation::kNone, frame_widget.operation());
   EXPECT_TRUE(frame_widget.system_drag_ended_called());
 
@@ -2181,6 +2393,8 @@ TEST_F(WebContentsViewAuraSessionIdTest,
   EXPECT_FALSE(view->drag_security_info_.did_initiate());
   EXPECT_TRUE(delegate.handle_drag_ended_called());
   EXPECT_TRUE(frame_widget.drag_source_ended_at_called());
+  EXPECT_TRUE(frame_widget.last_drag_source_ended_client_point().has_value());
+  EXPECT_TRUE(frame_widget.last_drag_source_ended_screen_point().has_value());
   EXPECT_TRUE(frame_widget.system_drag_ended_called());
 
   view->end_drag_runner_.RunAndReset();

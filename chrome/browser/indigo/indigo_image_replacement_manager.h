@@ -12,6 +12,7 @@
 #include "base/callback_list.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "base/token.h"
 #include "base/types/expected.h"
 #include "base/types/id_type.h"
 #include "base/types/pass_key.h"
@@ -19,8 +20,9 @@
 #include "chrome/browser/indigo/indigo_image_replacement.h"
 #include "content/public/browser/page_user_data.h"
 #include "crypto/sha2.h"
-#include "mojo/public/cpp/bindings/pending_remote.h"
-#include "mojo/public/cpp/bindings/receiver_set.h"
+#include "mojo/public/cpp/bindings/associated_receiver_set.h"
+#include "mojo/public/cpp/bindings/pending_associated_remote.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "third_party/blink/public/mojom/image_replacement/image_replacement.mojom.h"
 #include "ui/gfx/geometry/quad_f.h"
 #include "ui/gfx/geometry/rect.h"
@@ -68,7 +70,8 @@ class IndigoImageReplacementManager
       const IndigoImageReplacementManager&) = delete;
 
   void RegisterImageReplacement(
-      mojo::PendingRemote<blink::mojom::ImageReplacement> image_replacement,
+      mojo::PendingAssociatedRemote<blink::mojom::ImageReplacement>
+          image_replacement,
       bool is_primary);
   IndigoImageReplacement* GetImageReplacementForFrame(
       const content::RenderFrameHost& rfh);
@@ -97,6 +100,8 @@ class IndigoImageReplacementManager
   void ClearCachedImage();
 
   std::optional<base::Token> GetPrimaryTrackedElementId() const;
+  // Returns the tracked element ids of all live replacements.
+  absl::flat_hash_set<base::Token> GetTrackedReplacementIds() const;
   std::optional<InvocationId> active_invocation_id() const {
     return active_invocation_id_;
   }
@@ -123,6 +128,7 @@ class IndigoImageReplacementManager
   void NotifyReplacementsReady(bool is_cache_hit);
   void CancelActiveRequest();
   void OnReceiverDisconnected();
+  void ResetState();
   void Reset(ResetType reset_type);
   void ShowErrorToast(IndigoTransformationResult result);
 
@@ -133,7 +139,8 @@ class IndigoImageReplacementManager
 
   void RecordImageDisplayed();
 
-  mojo::ReceiverSet<blink::mojom::ImageReplacementHost, IndigoImageReplacement>
+  mojo::AssociatedReceiverSet<blink::mojom::ImageReplacementHost,
+                              IndigoImageReplacement>
       receivers_;
   std::optional<mojo::ReceiverId> primary_receiver_id_;
   std::optional<std::array<uint8_t, crypto::kSHA256Length>>

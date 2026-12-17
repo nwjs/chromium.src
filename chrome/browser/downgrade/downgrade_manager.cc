@@ -32,7 +32,6 @@
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_switches.h"
 #include "components/version_info/version_info.h"
-#include "content/public/browser/browser_thread.h"
 
 #if BUILDFLAG(IS_WIN)
 #include "chrome/installer/util/install_util.h"
@@ -185,22 +184,25 @@ bool DowngradeManager::PrepareUserDataDirectoryForCurrentVersion(
     return false;
 
   const base::Version& current_version = version_info::GetVersion();
+  // Return before `UserDataSnapshotEnabled()` to avoid synchronous OS
+  // enterprise device checks on warm same-version startups.
+  if (current_version == *last_version) {
+    return false;
+  }
 
   const bool user_data_snapshot_enabled =
       delegate->UserDataSnapshotEnabled() || g_snapshots_enabled_for_testing;
 
   if (!user_data_snapshot_enabled) {
-    if (current_version >= *last_version)
-      return false;  // Same version or upgrade.
+    if (current_version > *last_version) {
+      return false;  // Upgrade.
+    }
 
     type_ = GetDowngradeType(user_data_dir, current_version, *last_version);
     CHECK(type_ == Type::kAdministrativeWipe || type_ == Type::kUnsupported,
           base::NotFatalUntil::M161);
     return type_ == Type::kAdministrativeWipe;
   }
-
-  if (current_version == *last_version)
-    return false;  // Nothing to do if the version has not changed.
 
   if (current_version < *last_version) {
     type_ = GetDowngradeTypeWithSnapshot(user_data_dir, current_version,
@@ -239,15 +241,11 @@ void DowngradeManager::DeleteMovedUserDataSoon(
     const base::FilePath& user_data_dir,
     DowngradeManagerDelegate* delegate) {
   CHECK(!user_data_dir.empty(), base::NotFatalUntil::M161);
-  // IWYU note: base/location.h and base/task/task_traits.h are guaranteed to be
-  // available via base/task/thread_pool.h.
-  content::BrowserThread::PostBestEffortTask(
-      FROM_HERE,
-      base::ThreadPool::CreateTaskRunner(
-          {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
-           base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN}),
-      base::BindOnce(&DeleteMovedUserData, user_data_dir,
-                     delegate->GetDiskCacheDir()));
+  base::ThreadPool::PostTask(FROM_HERE,
+                             {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+                              base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
+                             base::BindOnce(&DeleteMovedUserData, user_data_dir,
+                                            delegate->GetDiskCacheDir()));
 }
 
 void DowngradeManager::ProcessDowngrade(const base::FilePath& user_data_dir,

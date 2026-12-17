@@ -94,8 +94,8 @@ class SaasUsageTabHelperTest : public PlatformTest {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         SaasUsageReportingControllerFactoryIOS::GetInstance(),
-        base::BindRepeating(&SaasUsageTabHelperTest::BuildMockController,
-                            base::Unretained(this)));
+        base::BindOnce(&SaasUsageTabHelperTest::BuildMockController,
+                       base::Unretained(this)));
     profile_ = std::move(builder).Build();
 
     web_state_.SetBrowserState(profile_.get());
@@ -115,7 +115,7 @@ class SaasUsageTabHelperTest : public PlatformTest {
     PlatformTest::TearDown();
   }
 
-  std::unique_ptr<KeyedService> BuildMockController(ProfileIOS* profile) {
+  std::unique_ptr<KeyedService> BuildMockController(ProfileIOS& profile) {
     auto controller = std::make_unique<MockSaasUsageReportingController>(
         &testing_pref_service_);
     mock_controller_ = controller.get();

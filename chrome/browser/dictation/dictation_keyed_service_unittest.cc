@@ -11,10 +11,10 @@
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/dictation/dictation_keyed_service_factory.h"
+#include "chrome/browser/dictation/dom_target.h"
 #include "chrome/browser/dictation/metrics.h"
 #include "chrome/browser/dictation/reviewing_page_status_ui_controller.h"
 #include "chrome/browser/dictation/scoped_global_hotkey.h"
-#include "chrome/browser/dictation/target.h"
 #include "chrome/browser/dictation/test_util.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_profile.h"
@@ -187,6 +187,22 @@ TEST_F(DictationKeyedServiceTest, HotkeyManagerLifecycle) {
   EXPECT_NE(service_->hotkey_manager_for_testing(), nullptr);
 }
 
+TEST_F(DictationKeyedServiceTest, ShouldShowSettingsPage) {
+  EXPECT_TRUE(service_->ShouldShowSettingsPage());
+
+  profile_.GetPrefs()->SetBoolean(prefs::kPrefDictationOnboardingCompleted,
+                                  false);
+  EXPECT_FALSE(service_->ShouldShowSettingsPage());
+  EXPECT_TRUE(service_->ShouldShowContextMenuItem());
+
+  profile_.GetPrefs()->SetBoolean(prefs::kPrefDictationOnboardingCompleted,
+                                  true);
+  EXPECT_TRUE(service_->ShouldShowSettingsPage());
+
+  profile_.GetPrefs()->SetInteger(prefs::kVoiceTypingSettings, 2);
+  EXPECT_FALSE(service_->ShouldShowSettingsPage());
+}
+
 TEST_F(DictationKeyedServiceTest, GlobalHotkeyRegisteredOnlyWhileListening) {
   EXPECT_EQ(global_hotkey(), nullptr);
   EXPECT_FALSE(global_listener().IsListeningFor(hotkey()));
@@ -261,6 +277,61 @@ TEST_F(DictationKeyedServiceTest, TabChangedCallbackNotified) {
   service_->session_controller()->EndSessionSynchronously();
   EXPECT_EQ(callback_count, 3);
   EXPECT_EQ(service_->GetActiveDictationTab(), nullptr);
+}
+
+TEST_F(DictationKeyedServiceTest, UiSuppressingTabIndicatorSkipsTabCallbacks) {
+  service_->set_ui_policy(/*show_tab_indicator=*/false,
+                          /*register_global_hotkey=*/true);
+
+  int callback_count = 0;
+  base::CallbackListSubscription subscription =
+      service_->AddDictationTabChangedCallback(base::BindLambdaForTesting(
+          [&callback_count](tabs::TabInterface* tab) { callback_count++; }));
+
+  EXPECT_EQ(callback_count, 1);
+  EXPECT_EQ(service_->GetActiveDictationTab(), nullptr);
+
+  StartContextMenuSession();
+  ASSERT_NE(service_->session_controller(), nullptr);
+  EXPECT_EQ(callback_count, 1);
+  EXPECT_EQ(service_->GetActiveDictationTab(), nullptr);
+
+  service_->session_controller()->EndSessionSynchronously();
+  EXPECT_EQ(callback_count, 1);
+  EXPECT_EQ(service_->GetActiveDictationTab(), nullptr);
+}
+
+TEST_F(DictationKeyedServiceTest,
+       UiSuppressingGlobalHotkeyDoesNotRegisterGlobalHotkey) {
+  service_->set_ui_policy(/*show_tab_indicator=*/true,
+                          /*register_global_hotkey=*/false);
+
+  StartContextMenuSession();
+  SessionController* controller = service_->session_controller();
+  ASSERT_NE(controller, nullptr);
+  ASSERT_EQ(controller->GetState(), SessionState::kStreamInitializing);
+  EXPECT_EQ(global_hotkey(), nullptr);
+  EXPECT_FALSE(global_listener().IsListeningFor(hotkey()));
+
+  // Transitioning into kTranscribing must also keep the global hotkey
+  // unregistered.
+  auto* stream_provider =
+      static_cast<MockStreamProvider*>(controller->attached_stream_provider());
+  ASSERT_NE(stream_provider, nullptr);
+  ON_CALL(*stream_provider, GetState())
+      .WillByDefault(
+          testing::Return(StreamProvider::StreamState::kTranscribing));
+  controller->DidUpdateStreamProviderState(
+      *stream_provider, StreamProvider::StreamState::kInitializing);
+  ASSERT_EQ(controller->GetState(), SessionState::kTranscribing);
+  EXPECT_EQ(global_hotkey(), nullptr);
+  EXPECT_FALSE(global_listener().IsListeningFor(hotkey()));
+
+  // Triggering a hotkey update via shortcut pref change while the session is
+  // listening must still keep the global hotkey unregistered.
+  profile_.GetPrefs()->SetString(prefs::kVoiceTypingHotkey, "Alt+Shift+D");
+  EXPECT_EQ(global_hotkey(), nullptr);
+  EXPECT_FALSE(global_listener().IsListeningFor(hotkey()));
 }
 
 TEST_F(DictationKeyedServiceTest, SessionEndedCallbackNotifiedWithTarget) {

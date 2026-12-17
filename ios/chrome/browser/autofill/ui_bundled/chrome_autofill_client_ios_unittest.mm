@@ -11,6 +11,8 @@
 #import "base/functional/callback_helpers.h"
 #import "base/memory/raw_ptr.h"
 #import "base/strings/utf_string_conversions.h"
+#import "base/test/gtest_util.h"
+#import "base/test/mock_callback.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/test/test_future.h"
 #import "base/test/values_test_util.h"
@@ -24,6 +26,7 @@
 #import "components/autofill/core/browser/integrators/password_form_classification.h"
 #import "components/autofill/core/browser/suggestions/suggestion.h"
 #import "components/autofill/core/browser/suggestions/suggestion_type.h"
+#import "components/autofill/core/browser/test_utils/entity_data_test_util.h"
 #import "components/autofill/core/browser/ui/mock_autofill_suggestion_delegate.h"
 #import "components/autofill/core/common/autofill_debug_features.h"
 #import "components/autofill/core/common/autofill_features.h"
@@ -38,16 +41,23 @@
 #import "components/autofill/ios/browser/form_suggestion.h"
 #import "components/autofill/ios/browser/test_autofill_client_ios.h"
 #import "components/autofill/ios/browser/test_autofill_manager_injector.h"
+#import "components/autofill/ios/common/features.h"
 #import "components/infobars/core/infobar.h"
 #import "components/infobars/core/infobar_delegate.h"
 #import "components/infobars/core/infobar_manager.h"
 #import "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #import "components/personal_context/core/mock_personal_context_eligibility_service.h"
+#import "components/signin/public/identity_manager/account_capabilities_test_mutator.h"
+#import "components/signin/public/identity_manager/identity_manager.h"
+#import "components/signin/public/identity_manager/identity_test_utils.h"
 #import "ios/chrome/browser/affiliations/model/ios_chrome_affiliation_service_factory.h"
+#import "ios/chrome/browser/autofill/autofill_ai/public/save_entity_params.h"
 #import "ios/chrome/browser/autofill/model/autofill_agent_delegate.h"
+#import "ios/chrome/browser/autofill/model/autofill_ai_save_entity_infobar_delegate_ios.h"
 #import "ios/chrome/browser/autofill/model/autofill_policy_service_factory.h"
 #import "ios/chrome/browser/infobars/model/infobar_manager_impl.h"
 #import "ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h"
+#import "ios/chrome/browser/intelligence/actor/public/actor_control_state.h"
 #import "ios/chrome/browser/intelligence/bwg/model/fake_gemini_service.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_service_factory.h"
 #import "ios/chrome/browser/intelligence/bwg/utils/gemini_prefs.h"
@@ -55,12 +65,21 @@
 #import "ios/chrome/browser/intelligence/proto_wrappers/page_context_extractor_java_script_feature.h"
 #import "ios/chrome/browser/personal_context/model/ios_personal_context_eligibility_service_factory.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
+#import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
+#import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
 #import "ios/chrome/browser/shared/public/commands/autofill_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/form_input_accessory_commands.h"
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
+#import "ios/chrome/browser/signin/model/authentication_service.h"
+#import "ios/chrome/browser/signin/model/authentication_service_factory.h"
+#import "ios/chrome/browser/signin/model/fake_system_identity.h"
+#import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
+#import "ios/chrome/browser/signin/model/identity_manager_factory.h"
+#import "ios/chrome/browser/sync/model/sync_service_factory.h"
+#import "ios/chrome/browser/sync/model/test_sync_service_utils.h"
 #import "ios/chrome/browser/web/model/chrome_web_client.h"
 #import "ios/chrome/browser/webdata_services/model/web_data_service_factory.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
@@ -102,7 +121,18 @@ class TestAutofillManager : public BrowserAutofillManager {
                                          base::Seconds(2));
   }
 
+  void OnFormsSeen(std::vector<FormData> updated_forms,
+                   std::vector<FormGlobalId> removed_form_ids,
+                   RendererEventPassKey pass_key) override {
+    ++forms_seen_count_;
+    BrowserAutofillManager::OnFormsSeen(std::move(updated_forms),
+                                        std::move(removed_form_ids), pass_key);
+  }
+
+  int forms_seen_count() const { return forms_seen_count_; }
+
  private:
+  int forms_seen_count_ = 0;
   TestAutofillManagerWaiter waiter_{*this, {AutofillManagerEvent::kFormsSeen}};
 };
 
@@ -114,21 +144,23 @@ class ChromeAutofillClientIOSTest : public PlatformTest {
       : web_client_(std::make_unique<ChromeWebClient>()) {
     scene_state_ = [[SceneState alloc] init];
     TestProfileIOS::Builder builder;
+    builder.AddTestingFactory(
+        AuthenticationServiceFactory::GetInstance(),
+        AuthenticationServiceFactory::GetDefaultFactory());
+    builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
+                              base::BindOnce(&CreateTestSyncService));
     builder.AddTestingFactory(ios::WebDataServiceFactory::GetInstance(),
                               ios::WebDataServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(
         IOSChromeAffiliationServiceFactory::GetInstance(),
-        base::BindOnce([](ProfileIOS*) -> std::unique_ptr<KeyedService> {
-          return std::make_unique<affiliations::FakeAffiliationService>();
-        }));
+        base::BindOnce(
+            &std::make_unique<affiliations::FakeAffiliationService>));
     builder.AddTestingFactory(
         GeminiServiceFactory::GetInstance(),
-        base::BindRepeating([](ProfileIOS*) -> std::unique_ptr<KeyedService> {
-          return std::make_unique<FakeGeminiService>();
-        }));
+        base::BindOnce(&std::make_unique<FakeGeminiService>));
     builder.AddTestingFactory(
         IOSPersonalContextEligibilityServiceFactory::GetInstance(),
-        base::BindRepeating([](ProfileIOS*) -> std::unique_ptr<KeyedService> {
+        base::BindOnce([](ProfileIOS&) {
           auto service = std::make_unique<
               testing::NiceMock<MockPersonalContextEligibilityService>>();
           ON_CALL(*service, GetEligibilityState())
@@ -136,11 +168,11 @@ class ChromeAutofillClientIOSTest : public PlatformTest {
                   testing::Return(PersonalContextEligibilityState::kEligible));
           return service;
         }));
-    profile_ = std::move(builder).Build();
+    profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
 
-    browser_ = std::make_unique<TestBrowser>(profile_.get(), scene_state_);
+    browser_ = std::make_unique<TestBrowser>(profile_, scene_state_);
 
-    web::WebState::CreateParams params(profile_.get());
+    web::WebState::CreateParams params(profile_);
     web_state_ = web::WebState::Create(params);
     web_state_->GetView();
     web_state_->SetKeepRenderProcessAlive(true);
@@ -166,7 +198,7 @@ class ChromeAutofillClientIOSTest : public PlatformTest {
     InfoBarManagerImpl::CreateForWebState(web_state_.get());
     autofill_client_ =
         std::make_unique<WithFakedFromWebState<ChromeAutofillClientIOS>>(
-            profile_.get(), web_state_.get(),
+            profile_, web_state_.get(),
             InfoBarManagerImpl::FromWebState(web_state_.get()), autofill_agent);
     autofill_manager_injector_ =
         std::make_unique<TestAutofillManagerInjectorIOS<TestAutofillManager>>(
@@ -220,16 +252,64 @@ class ChromeAutofillClientIOSTest : public PlatformTest {
   id autofill_agent_delegate_;
   id mock_snackbar_handler_;
 
-  TestProfileIOS* profile() { return profile_.get(); }
+  TestProfileIOS* profile() { return profile_; }
+
+  void SignInFakeUserWithUnknownCapabilities() {
+    FakeSystemIdentity* fake_identity = [FakeSystemIdentity fakeIdentity1];
+    FakeSystemIdentityManager* system_identity_manager =
+        FakeSystemIdentityManager::FromSystemIdentityManager(
+            GetApplicationContext()->GetSystemIdentityManager());
+    system_identity_manager->AddIdentityWithUnknownCapabilities(fake_identity);
+    AuthenticationService* auth_service =
+        AuthenticationServiceFactory::GetForProfile(profile());
+    auth_service->SignIn(fake_identity,
+                         signin_metrics::AccessPoint::kStartPage);
+  }
+
+  void SetMustShowEquallyWeightedButtonsCapability(bool value) {
+    signin::IdentityManager* identity_manager =
+        IdentityManagerFactory::GetForProfile(profile());
+    CoreAccountInfo core_account_info =
+        identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin);
+    AccountInfo account_info =
+        identity_manager->FindExtendedAccountInfo(core_account_info);
+    AccountCapabilitiesTestMutator mutator(&account_info);
+    mutator
+        .set_must_show_equally_weighted_buttons_for_private_passes_in_autofill(
+            value);
+    signin::UpdateAccountInfoForAccount(identity_manager, account_info);
+  }
+
+  // Shows the entity import bubble and returns the extracted
+  // `SaveEntityParams` if an infobar was displayed, or `std::nullopt` if the
+  // prompt was suppressed.
+  std::optional<SaveEntityParams> ShowEntityImportBubbleAndGetParams(
+      EntityInstance entity,
+      AutofillClient::EntityImportPromptResultCallback callback =
+          base::DoNothing()) {
+    client().ShowEntityImportBubble(
+        std::move(entity), /*old_entity=*/std::nullopt,
+        /*save_is_synchronous=*/true, /*public_passes_notice=*/{},
+        std::move(callback));
+    infobars::InfoBarManager* infobar_manager =
+        InfoBarManagerImpl::FromWebState(web_state());
+    if (infobar_manager->infobars().empty()) {
+      return std::nullopt;
+    }
+    auto* delegate = static_cast<AutofillAiSaveEntityInfoBarDelegateIOS*>(
+        infobar_manager->infobars()[0]->delegate());
+    return delegate->ExtractParams();
+  }
 
  private:
   web::WebTaskEnvironment task_environment_;
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
+  TestProfileManagerIOS profile_manager_;
   test::AutofillUnitTestEnvironment autofill_environment_{
       {.disable_server_communication = true}};
 
   web::ScopedTestingWebClient web_client_;
-  std::unique_ptr<TestProfileIOS> profile_;
+  raw_ptr<TestProfileIOS> profile_;
   std::unique_ptr<web::WebState> web_state_;
   // Declared after `web_state_` so that the agent, which holds a raw_ptr to the
   // profile's `PrefService`, is released before the profile goes away.
@@ -578,28 +658,32 @@ TEST_F(ChromeAutofillClientIOSTest, IsTabInActorMode_ForceActorMode) {
   EXPECT_TRUE(client().IsTabInActorMode());
 }
 
-// Test that `IsTabInActorMode` gets the actuation state from `ActorTabHelper`.
+// Tests that `IsTabInActorMode` gets the control state from `ActorTabHelper`.
 TEST_F(ChromeAutofillClientIOSTest, IsTabInActorMode_ActorTabHelper) {
   ActorTabHelper* actor_tab_helper = ActorTabHelper::FromWebState(web_state());
   ASSERT_TRUE(actor_tab_helper);
 
   EXPECT_FALSE(client().IsTabInActorMode());
 
-  actor_tab_helper->SetActuating(true);
+  actor_tab_helper->SetControlState(actor::ActorControlState::kActorControlled);
   EXPECT_TRUE(client().IsTabInActorMode());
 
-  actor_tab_helper->SetActuating(false);
+  actor_tab_helper->SetControlState(actor::ActorControlState::kUserControlled);
+  EXPECT_TRUE(client().IsTabInActorMode());
+
+  actor_tab_helper->SetControlState(actor::ActorControlState::kInactive);
   EXPECT_FALSE(client().IsTabInActorMode());
 }
 
-// Test that `IsTabInActorMode` returns false when `ActorTabHelper` is not
+// Tests that `IsTabInActorMode` returns false when `ActorTabHelper` is not
 // attached.
 TEST_F(ChromeAutofillClientIOSTest, IsTabInActorMode_NoActorTabHelper) {
   web_state()->RemoveUserData(ActorTabHelper::UserDataKey());
   EXPECT_FALSE(client().IsTabInActorMode());
 }
 
-// Test that `OnActorTaskStateChange` reparses known forms when actuating.
+// Tests that `OnActorTaskStateChange` reparses known forms when entering actor
+// mode.
 TEST_F(ChromeAutofillClientIOSTest, OnActorTaskStateChange_ReparsesForms) {
   ActorTabHelper* actor_tab_helper = ActorTabHelper::FromWebState(web_state());
   ASSERT_TRUE(actor_tab_helper);
@@ -607,9 +691,56 @@ TEST_F(ChromeAutofillClientIOSTest, OnActorTaskStateChange_ReparsesForms) {
   NSString* html = @"<form><input name='name'><input name='address'></form>";
   ASSERT_TRUE(LoadHtmlAndWaitForFormsSeen(html, 1));
 
-  actor_tab_helper->SetActuating(true);
+  actor_tab_helper->SetControlState(actor::ActorControlState::kActorControlled);
   ASSERT_TRUE(main_frame_manager()->waiter().Wait(1));
   EXPECT_TRUE(client().IsTabInActorMode());
+}
+
+// Tests that `OnActorTaskStateChange` reparses known forms when entering
+// `kUserControlled` from `kInactive`.
+TEST_F(ChromeAutofillClientIOSTest,
+       OnActorTaskStateChange_ReparsesFormsOnUserControlled) {
+  ActorTabHelper* actor_tab_helper = ActorTabHelper::FromWebState(web_state());
+  ASSERT_TRUE(actor_tab_helper);
+
+  NSString* html = @"<form><input name='name'><input name='address'></form>";
+  ASSERT_TRUE(LoadHtmlAndWaitForFormsSeen(html, 1));
+
+  actor_tab_helper->SetControlState(actor::ActorControlState::kUserControlled);
+  ASSERT_TRUE(main_frame_manager()->waiter().Wait(1));
+  EXPECT_TRUE(client().IsTabInActorMode());
+}
+
+// Tests that `OnActorTaskStateChange` does not reparse forms within actor mode
+// or when exiting it, and reparses when re-entering.
+TEST_F(ChromeAutofillClientIOSTest,
+       OnActorTaskStateChange_DoesNotReparseWithinActorMode) {
+  ActorTabHelper* actor_tab_helper = ActorTabHelper::FromWebState(web_state());
+  ASSERT_TRUE(actor_tab_helper);
+
+  NSString* html = @"<form><input name='name'><input name='address'></form>";
+  ASSERT_TRUE(LoadHtmlAndWaitForFormsSeen(html, 1));
+
+  actor_tab_helper->SetControlState(actor::ActorControlState::kActorControlled);
+  ASSERT_TRUE(main_frame_manager()->waiter().Wait(1));
+  const int forms_seen_before = main_frame_manager()->forms_seen_count();
+
+  actor_tab_helper->SetControlState(actor::ActorControlState::kUserControlled);
+  actor_tab_helper->SetControlState(actor::ActorControlState::kActorControlled);
+  actor_tab_helper->SetControlState(actor::ActorControlState::kInactive);
+
+  // Flush the extraction pipeline with one sentinel scan; any scan triggered by
+  // the transitions above would increment `forms_seen_count()` beyond 1.
+  base::test::TestFuture<bool> sentinel_done;
+  main_frame_manager()->TriggerFormExtractionInAllFrames(
+      /*force=*/true, sentinel_done.GetCallback());
+  ASSERT_TRUE(sentinel_done.Wait());
+  ASSERT_TRUE(main_frame_manager()->waiter().Wait(1));
+  EXPECT_EQ(main_frame_manager()->forms_seen_count(), forms_seen_before + 1);
+
+  actor_tab_helper->SetControlState(actor::ActorControlState::kActorControlled);
+  ASSERT_TRUE(main_frame_manager()->waiter().Wait(1));
+  EXPECT_EQ(main_frame_manager()->forms_seen_count(), forms_seen_before + 2);
 }
 
 // Test that `GetPersonalContextEntityMetadataManager` returns the manager for
@@ -910,19 +1041,259 @@ TEST_F(ChromeAutofillClientIOSTest,
             PersonalContextEligibilityState::kDisabledNotEligible);
 }
 
-// Tests that `GetAtMemoryManager` creates an `AtMemoryManager` when AtMemory
-// Search UI is enabled and returns `nullptr` when disabled.
-TEST_F(ChromeAutofillClientIOSTest, GetAtMemoryManager) {
-  base::test::ScopedFeatureList feature_list{features::kAutofillAtMemory};
+// Tests that `ShowAutofillSuggestions`, `UpdateAutofillSuggestions`, and
+// `HideSuggestions` delegate to `AutofillSuggestionControllerIOS` when the BAM
+// suggestion flow is enabled.
+TEST_F(ChromeAutofillClientIOSTest,
+       ShowAndHideSuggestions_BAMSuggestionFlowEnabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kAutofillSuggestionPipelineIOS,
+      {{kAutofillSuggestionPipelineStageParamName, "1"}});
 
-  EXPECT_EQ(client().GetAtMemoryManager(), nullptr);
+  const FormGlobalId form_id = test::MakeFormGlobalId();
+  const FieldGlobalId field_id = test::MakeFieldGlobalId();
 
-  gemini::UpdateUserConsentPrefs(true, profile()->GetPrefs());
-  AtMemoryManager* manager = client().GetAtMemoryManager();
-  EXPECT_EQ(client().GetAtMemoryManager(), manager);
+  AutofillClient::PopupOpenArgs open_args;
+  open_args.form_id = form_id;
+  open_args.field_id = field_id;
+  open_args.suggestions = {Suggestion(u"Alice", SuggestionType::kAddressEntry)};
 
-  gemini::UpdateUserConsentPrefs(false, profile()->GetPrefs());
-  EXPECT_EQ(client().GetAtMemoryManager(), nullptr);
+  testing::NiceMock<MockAutofillSuggestionDelegate> delegate;
+  EXPECT_CALL(delegate, OnSuggestionsShown).Times(1);
+  AutofillClient::SuggestionUiSessionId session_id =
+      client().ShowAutofillSuggestions(open_args, delegate.GetWeakPtr());
+
+  EXPECT_TRUE(client().suggestion_controller().is_showing());
+  EXPECT_EQ(session_id, client().GetSessionIdForCurrentAutofillSuggestions());
+  ASSERT_EQ(1U, client().GetAutofillSuggestions().size());
+  EXPECT_EQ(u"Alice", client().GetAutofillSuggestions()[0].main_text.value);
+
+  NSArray<FormSuggestion*>* suggestions = LastSuggestionsSentToKeyboard();
+  ASSERT_EQ(1U, suggestions.count);
+  EXPECT_EQ(SuggestionType::kAddressEntry, suggestions[0].type);
+  EXPECT_TRUE([@"Alice" isEqualToString:suggestions[0].value]);
+
+  client().HideSuggestions(SuggestionHidingReason::kUserAborted,
+                           /*product=*/std::nullopt);
+  EXPECT_FALSE(client().suggestion_controller().is_showing());
+  EXPECT_FALSE(
+      client().GetSessionIdForCurrentAutofillSuggestions().has_value());
+}
+
+// Tests that `UpdateAutofillSuggestions` hides the suggestions as stale when
+// the updated `main_filling_product` doesn't match the showing one.
+TEST_F(ChromeAutofillClientIOSTest,
+       UpdateSuggestions_ProductMismatchHidesAsStale_BAMSuggestionFlowEnabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kAutofillSuggestionPipelineIOS,
+      {{kAutofillSuggestionPipelineStageParamName, "1"}});
+
+  AutofillClient::PopupOpenArgs open_args;
+  open_args.form_id = test::MakeFormGlobalId();
+  open_args.field_id = test::MakeFieldGlobalId();
+  open_args.suggestions = {
+      Suggestion(u"John Doe", SuggestionType::kAddressEntry)};
+
+  testing::NiceMock<MockAutofillSuggestionDelegate> delegate;
+  ON_CALL(delegate, GetMainFillingProduct)
+      .WillByDefault(testing::Return(FillingProduct::kAddress));
+  EXPECT_CALL(delegate,
+              OnSuggestionsHidden(SuggestionHidingReason::kStaleData));
+  client().ShowAutofillSuggestions(open_args, delegate.GetWeakPtr());
+  ASSERT_TRUE(client().suggestion_controller().is_showing());
+
+  client().UpdateAutofillSuggestions(
+      {Suggestion(u"4111", SuggestionType::kCreditCardEntry)},
+      FillingProduct::kCreditCard,
+      AutofillSuggestionTriggerSource::kFormControlElementClicked,
+      AutofillSuggestionsIgnoreFocusLoss(false));
+
+  EXPECT_FALSE(client().suggestion_controller().is_showing());
+  EXPECT_EQ(0U, LastSuggestionsSentToKeyboard().count);
+}
+
+// Tests that `UpdateAutofillSuggestions` updates the controller when the
+// `main_filling_product` matches the showing one.
+TEST_F(ChromeAutofillClientIOSTest,
+       UpdateSuggestions_ProductMatchUpdates_BAMSuggestionFlowEnabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kAutofillSuggestionPipelineIOS,
+      {{kAutofillSuggestionPipelineStageParamName, "1"}});
+
+  AutofillClient::PopupOpenArgs open_args;
+  open_args.form_id = test::MakeFormGlobalId();
+  open_args.field_id = test::MakeFieldGlobalId();
+  open_args.suggestions = {
+      Suggestion(u"John Doe", SuggestionType::kAddressEntry)};
+
+  testing::NiceMock<MockAutofillSuggestionDelegate> delegate;
+  ON_CALL(delegate, GetMainFillingProduct)
+      .WillByDefault(testing::Return(FillingProduct::kAddress));
+  client().ShowAutofillSuggestions(open_args, delegate.GetWeakPtr());
+
+  client().UpdateAutofillSuggestions(
+      {Suggestion(u"Jane Doe", SuggestionType::kAddressEntry)},
+      FillingProduct::kAddress,
+      AutofillSuggestionTriggerSource::kFormControlElementClicked,
+      AutofillSuggestionsIgnoreFocusLoss(false));
+
+  ASSERT_TRUE(client().suggestion_controller().is_showing());
+  ASSERT_EQ(1U, client().GetAutofillSuggestions().size());
+  EXPECT_EQ(u"Jane Doe", client().GetAutofillSuggestions()[0].main_text.value);
+}
+
+// Tests that `ShowAutofillSuggestions` with empty suggestions hides the
+// suggestions and returns a valid session ID without crashing.
+TEST_F(ChromeAutofillClientIOSTest,
+       ShowAutofillSuggestions_EmptySuggestionsHides_BAMSuggestionFlowEnabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kAutofillSuggestionPipelineIOS,
+      {{kAutofillSuggestionPipelineStageParamName, "1"}});
+
+  AutofillClient::PopupOpenArgs open_args;
+  open_args.form_id = test::MakeFormGlobalId();
+  open_args.field_id = test::MakeFieldGlobalId();
+  open_args.suggestions = {
+      Suggestion(u"John Doe", SuggestionType::kAddressEntry)};
+
+  testing::NiceMock<MockAutofillSuggestionDelegate> delegate;
+  client().ShowAutofillSuggestions(open_args, delegate.GetWeakPtr());
+  ASSERT_TRUE(client().suggestion_controller().is_showing());
+  ASSERT_EQ(1U, LastSuggestionsSentToKeyboard().count);
+
+  open_args.suggestions = {};
+  EXPECT_CALL(delegate,
+              OnSuggestionsHidden(SuggestionHidingReason::kNoSuggestions));
+  client().ShowAutofillSuggestions(open_args, delegate.GetWeakPtr());
+
+  EXPECT_FALSE(client().suggestion_controller().is_showing());
+  EXPECT_EQ(std::nullopt, client().suggestion_controller().GetUiSessionId());
+  EXPECT_EQ(0U, LastSuggestionsSentToKeyboard().count);
+}
+
+// Tests that `UpdateAutofillSuggestions` with empty suggestions hides the
+// active suggestions and notifies the bridge.
+TEST_F(ChromeAutofillClientIOSTest,
+       UpdateSuggestions_EmptySuggestionsHides_BAMSuggestionFlowEnabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kAutofillSuggestionPipelineIOS,
+      {{kAutofillSuggestionPipelineStageParamName, "1"}});
+
+  AutofillClient::PopupOpenArgs open_args;
+  open_args.form_id = test::MakeFormGlobalId();
+  open_args.field_id = test::MakeFieldGlobalId();
+  open_args.suggestions = {
+      Suggestion(u"John Doe", SuggestionType::kAddressEntry)};
+
+  testing::NiceMock<MockAutofillSuggestionDelegate> delegate;
+  ON_CALL(delegate, GetMainFillingProduct)
+      .WillByDefault(testing::Return(FillingProduct::kAddress));
+  client().ShowAutofillSuggestions(open_args, delegate.GetWeakPtr());
+  ASSERT_TRUE(client().suggestion_controller().is_showing());
+  ASSERT_EQ(1U, LastSuggestionsSentToKeyboard().count);
+
+  EXPECT_CALL(delegate,
+              OnSuggestionsHidden(SuggestionHidingReason::kNoSuggestions));
+  client().UpdateAutofillSuggestions(
+      {}, FillingProduct::kAddress,
+      AutofillSuggestionTriggerSource::kFormControlElementClicked,
+      AutofillSuggestionsIgnoreFocusLoss(false));
+
+  EXPECT_FALSE(client().suggestion_controller().is_showing());
+  EXPECT_EQ(std::nullopt, client().suggestion_controller().GetUiSessionId());
+  EXPECT_EQ(0U, LastSuggestionsSentToKeyboard().count);
+}
+
+// Tests that `HideSuggestions` with a `product` filter only hides the showing
+// suggestions when the product matches theirs, even if the delegate is gone.
+TEST_F(ChromeAutofillClientIOSTest,
+       HideSuggestions_ProductFilter_BAMSuggestionFlowEnabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kAutofillSuggestionPipelineIOS,
+      {{kAutofillSuggestionPipelineStageParamName, "1"}});
+
+  AutofillClient::PopupOpenArgs open_args;
+  open_args.form_id = test::MakeFormGlobalId();
+  open_args.field_id = test::MakeFieldGlobalId();
+  open_args.suggestions = {
+      Suggestion(u"John Doe", SuggestionType::kAddressEntry)};
+
+  auto delegate =
+      std::make_unique<testing::NiceMock<MockAutofillSuggestionDelegate>>();
+  ON_CALL(*delegate, GetMainFillingProduct)
+      .WillByDefault(testing::Return(FillingProduct::kAddress));
+  client().ShowAutofillSuggestions(open_args, delegate->GetWeakPtr());
+  ASSERT_TRUE(client().suggestion_controller().is_showing());
+  delegate.reset();
+
+  client().HideSuggestions(SuggestionHidingReason::kUserAborted,
+                           FillingProduct::kCreditCard);
+  EXPECT_TRUE(client().suggestion_controller().is_showing());
+
+  client().HideSuggestions(SuggestionHidingReason::kUserAborted,
+                           FillingProduct::kAddress);
+  EXPECT_FALSE(client().suggestion_controller().is_showing());
+}
+
+class ChromeAutofillClientIOSPrivatePassRecordTypeTest
+    : public ChromeAutofillClientIOSTest,
+      public testing::WithParamInterface<EntityInstance::RecordType> {};
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    ChromeAutofillClientIOSPrivatePassRecordTypeTest,
+    testing::Values(EntityInstance::RecordType::kLocal,
+                    EntityInstance::RecordType::kServerWallet));
+
+// Tests that `ShowEntityImportBubble()` enables the explicit decline button
+// when the account capability is true for private passes.
+TEST_P(ChromeAutofillClientIOSPrivatePassRecordTypeTest,
+       ShowEntityImportBubble_RefinedUxWhenCapabilityTrueForPrivatePass) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillRegionalizedPrivatePassesUxRefine};
+  SignInFakeUserWithUnknownCapabilities();
+  SetMustShowEquallyWeightedButtonsCapability(true);
+
+  std::optional<SaveEntityParams> params = ShowEntityImportBubbleAndGetParams(
+      test::GetPassportEntityInstance({.record_type = GetParam()}));
+  ASSERT_TRUE(params.has_value());
+  EXPECT_TRUE(params->show_explicit_decline_button);
+}
+
+// Tests that `ShowEntityImportBubble()` keeps the explicit decline button
+// disabled when the account capability is false for private passes.
+TEST_P(ChromeAutofillClientIOSPrivatePassRecordTypeTest,
+       ShowEntityImportBubble_StandardUxWhenCapabilityFalseForPrivatePass) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillRegionalizedPrivatePassesUxRefine};
+  SignInFakeUserWithUnknownCapabilities();
+  SetMustShowEquallyWeightedButtonsCapability(false);
+
+  std::optional<SaveEntityParams> params = ShowEntityImportBubbleAndGetParams(
+      test::GetPassportEntityInstance({.record_type = GetParam()}));
+  ASSERT_TRUE(params.has_value());
+  EXPECT_FALSE(params->show_explicit_decline_button);
+}
+
+// Tests that `ShowEntityImportBubble()` keeps the explicit decline button
+// disabled when `kAutofillRegionalizedPrivatePassesUxRefine` is disabled.
+TEST_P(ChromeAutofillClientIOSPrivatePassRecordTypeTest,
+       ShowEntityImportBubble_StandardUxWhenFlagDisabledForPrivatePass) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kAutofillRegionalizedPrivatePassesUxRefine);
+  SignInFakeUserWithUnknownCapabilities();
+
+  std::optional<SaveEntityParams> params = ShowEntityImportBubbleAndGetParams(
+      test::GetPassportEntityInstance({.record_type = GetParam()}));
+  ASSERT_TRUE(params.has_value());
+  EXPECT_FALSE(params->show_explicit_decline_button);
 }
 
 }  // namespace autofill

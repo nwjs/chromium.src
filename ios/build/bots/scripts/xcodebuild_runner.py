@@ -5,6 +5,7 @@
 """Test runner for running tests using xcodebuild."""
 
 import collections
+import contextlib
 import glob
 import json
 import logging
@@ -44,7 +45,7 @@ import measures  # noqa: E402
 
 LOGGER = logging.getLogger(__name__)
 MAXIMUM_TESTS_PER_SHARD_FOR_RERUN = 20
-XTDEVICE_FOLDER = os.path.expanduser('~/Library/Developer/XCTestDevices')
+XTDEVICE_FOLDER = iossim_util.SIMULATOR_XCTEST_DEVICES_PATH
 
 
 def _tests_decided_at_runtime(app_name):
@@ -54,6 +55,14 @@ def _tests_decided_at_runtime(app_name):
   """
   suite_name_fragments = ['ios_chrome_multitasking_eg', '_flaky_eg']
   return any(fragment in app_name for fragment in suite_name_fragments)
+
+
+def _is_ios_26_version(version: str | None) -> bool:
+  """Returns whether `version` represents an iOS 26.x runtime."""
+  if not isinstance(version, str):
+    return False
+  major = version.strip().split('.', 1)[0].split('-', 1)[0]
+  return major == '26'
 
 
 def terminate_process(proc):
@@ -160,6 +169,14 @@ class LaunchCommand(object):
     if getattr(self.test_runner, 'benchmark_name', None):
       self.test_runner.save_perf_samples()
 
+  def _should_reset_base_simulator_for_clones(self, clones: int) -> bool:
+    """Returns whether to clear the runner app and shut down the base sim."""
+    return (
+      clones > 1
+      and self.egtests_app.platform_type == constants.IOSPlatformType.IPHONEOS
+      and _is_ios_26_version(getattr(self.test_runner, 'version', None))
+    )
+
   def launch(self):
     """Launches tests using xcodebuild."""
     overall_launch_command_result = ResultCollection()
@@ -193,6 +210,20 @@ class LaunchCommand(object):
         # ideally this should be the last step before running tests, because
         # it boots the simulator.
         iossim_util.disable_simulator_keyboard_tutorial(self.udid)
+
+        if self._should_reset_base_simulator_for_clones(clones):
+          # On iOS 26.x, `backboardd` kills and restarts `SpringBoard` ~1s into
+          # clone boot, triggering a 4-5s launchd respawn throttle. When
+          # `-enumerate-tests` leaves the test runner installed on the booted
+          # base simulator, Clone 2 runs a fast Patch Update that overlaps
+          # `SpringBoard`'s delayed respawn and fails preflight with
+          # `SBMainWorkspace: Busy`. Uninstalling the runner app and shutting
+          # down the base simulator flushes `lsd` state cleanly so clones run a
+          # fresh install after `SpringBoard` is ready.
+          bundle_id = test_apps.get_bundle_id(self.egtests_app.test_app_path)
+          if bundle_id:
+            iossim_util.uninstall_app(self.udid, bundle_id)
+          iossim_util.shutdown_simulator_by_udid(self.udid)
       elif attempt > 0 and isinstance(self.test_runner, DeviceXcodeTestRunner):
         # Uninstall apps on physical devices before retrying to terminate any
         # orphaned runner or host app processes left behind by a previous hung
@@ -210,7 +241,13 @@ class LaunchCommand(object):
         'Start test attempt #%d for command [%s]'
         % (attempt, ' '.join(cmd_list))
       )
-      output = self.launch_attempt(cmd_list)
+      watch_ctx = (
+        iossim_util.watch_simulator_clones_for_daemon_disabling(XTDEVICE_FOLDER)
+        if clones > 1 and iossim_util.is_device_with_udid_simulator(self.udid)
+        else contextlib.nullcontext()
+      )
+      with watch_ctx:
+        output = self.launch_attempt(cmd_list)
 
       if xcode_util.using_xcode_16_or_higher():
         result = Xcode16LogParser.collect_test_results(outdir_attempt, output)
@@ -382,13 +419,20 @@ class SimulatorParallelTestRunner(test_runner.SimulatorTestRunner):
       return 'AppleTVSimulator.platform'
     return 'iPhoneSimulator.platform'
 
-  def _create_xctest_run_enum_tests(self, include_disabled: bool) -> str:
+  def _create_xctest_run_enum_tests(
+    self, include_disabled: bool = False
+  ) -> str:
     """Creates xctestrun file used for enumerating tests.
 
     Returns:
       A path to the generated xctestrun file.
     """
     test_app = self.get_launch_test_app()
+    # Clear test filters so enumeration inspects the full bundle even after
+    # resolve_eg_test_cases() populates self.test_cases (e.g. when shard 0
+    # enumerates disabled tests with method-level OnlyTestIdentifiers).
+    test_app.included_tests = []
+    test_app.excluded_tests = []
     xctestrun_data = test_app.fill_xctestrun_node(include_disabled)
 
     xctestrun = os.path.join(self.out_dir, 'enumerate_tests.xctestrun')

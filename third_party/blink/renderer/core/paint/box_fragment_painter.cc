@@ -6,10 +6,12 @@
 
 #include <algorithm>
 #include <numeric>
+#include <optional>
 #include <ranges>
 #include <vector>
 
 #include "base/feature_list.h"
+#include "base/no_destructor.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/renderer/core/css/css_font_selector.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
@@ -31,6 +33,7 @@
 #include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
 #include "third_party/blink/renderer/core/layout/inline/physical_line_box_fragment.h"
 #include "third_party/blink/renderer/core/layout/layout_inline.h"
+#include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
 #include "third_party/blink/renderer/core/layout/layout_text_combine.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
 #include "third_party/blink/renderer/core/layout/outline_utils.h"
@@ -38,7 +41,7 @@
 #include "third_party/blink/renderer/core/layout/pointer_events_hit_rules.h"
 #include "third_party/blink/renderer/core/layout/table/layout_table.h"
 #include "third_party/blink/renderer/core/layout/table/layout_table_cell.h"
-#include "third_party/blink/renderer/core/overscroll/overscroll_area_tracker.h"
+#include "third_party/blink/renderer/core/overscroll/overscroll_utils.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/paint/border_shape_utils.h"
 #include "third_party/blink/renderer/core/paint/box_background_paint_context.h"
@@ -80,6 +83,7 @@
 #include "third_party/blink/renderer/platform/graphics/paint/display_item_cache_skipper.h"
 #include "third_party/blink/renderer/platform/graphics/paint/drawing_recorder.h"
 #include "third_party/blink/renderer/platform/graphics/paint/scoped_display_item_fragment.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/text/text_run.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/skia/include/utils/SkParsePath.h"
@@ -150,7 +154,7 @@ inline bool IsVisibleToPaint(const FragmentItem& item,
 
 inline bool IsVisibleToHitTest(const ComputedStyle& style,
                                const HitTestRequest& request) {
-  return request.IgnorePointerEventsNone() ||
+  return request.IgnorePointerEvents() ||
          style.UsedPointerEvents() != EPointerEvents::kNone;
 }
 
@@ -517,6 +521,20 @@ bool ShouldDeferLineBoxHitToBackground(const PhysicalBoxFragment& container,
          nullptr;
 }
 
+PhysicalRect ApplyContainerFiltersToLineBoxRect(
+    const PhysicalBoxFragment& container,
+    PhysicalRect rect,
+    const PhysicalOffset& item_offset) {
+  DCHECK(RuntimeEnabledFeatures::FirstLineBoxDecorationInkOverflowEnabled());
+  if (const auto* box_model =
+          DynamicTo<LayoutBoxModelObject>(container.GetLayoutObject())) {
+    rect.Move(item_offset);
+    rect = box_model->ApplyFiltersToRect(rect);
+    rect.Move(-item_offset);
+  }
+  return rect;
+}
+
 // Builds the font used by the ad label: `font_size`px regular-weight
 // `sans-serif`. The generic family is resolved through `font_selector`, so it
 // maps to the document's configured sans-serif font just as
@@ -611,6 +629,9 @@ String BoxFragmentPainter::AdLabelText(AdLabelTypes labels) {
       case AdLabelType::kPopup:
         builder.Append("popup");
         break;
+      case AdLabelType::kPrestitial:
+        builder.Append("prestitial");
+        break;
       case AdLabelType::kSticky:
         builder.Append("sticky");
         break;
@@ -673,14 +694,17 @@ void BoxFragmentPainter::PaintAdHighlightIfNeeded(
                      SkBlendMode::kHardLight);
   }
 
-  // Ads detected as a notable kind (popup, sticky, video) get an additional
-  // label in the top-right corner of the highlight listing those kinds, e.g.
-  // "sticky" or "popup, video". An ad of several kinds gets one combined label,
-  // not one per kind.
+  // Ads detected as a notable kind (popup, prestitial, sticky, video) get an
+  // additional label in the top-right corner of the highlight listing those
+  // kinds, e.g. "sticky" or "popup, prestitial". An ad of several kinds gets
+  // one combined label, not one per kind.
   if (base::FeatureList::IsEnabled(features::kAdHighlightLabel)) {
     AdLabelTypes labels;
     if (element->IsOverlayPopupAd()) {
       labels.Put(AdLabelType::kPopup);
+    }
+    if (element->IsPrestitialAd()) {
+      labels.Put(AdLabelType::kPrestitial);
     }
     if (element->IsStickyAd()) {
       labels.Put(AdLabelType::kSticky);
@@ -697,10 +721,7 @@ void BoxFragmentPainter::PaintAdHighlightIfNeeded(
 
   // Paint an "AD" text overlay.
   {
-    DEFINE_STATIC_LOCAL(SkPath, ad_label_path, ());
-
-    // Check if we have parsed the path yet.
-    if (ad_label_path.isEmpty()) {
+    static const base::NoDestructor<SkPath> ad_label_path([]() {
       const char kAdLabelSvgPath[] =
           "M36.6 62H21.9l-2.3 6.6H10.1L23.6 32.2h11.2L48.4 "
           "68.7H38.9zm-12.3-6.7h10L 29.3 40.8zM62.6 39.3v22.2h3.4q5.7 0 "
@@ -708,11 +729,12 @@ void BoxFragmentPainter::PaintAdHighlightIfNeeded(
           "12.4 1.2 4.1 1.2 7 4 2.5 2.5 3.8 5.7 1.2 3.2 1.2 7.3 0 4.1-1.2 "
           "7.4-1.3 3.2-3.8 5.7-3 2.8-7 4-4.1 1.2-12.3 1.2h-9.9z";
 
-      bool success =
-          SkParsePath::FromSVGString(kAdLabelSvgPath, &ad_label_path);
+      SkPath path;
+      bool success = SkParsePath::FromSVGString(kAdLabelSvgPath, &path);
 
       DCHECK(success) << "Internal Ad Highlight SVG string failed to parse.";
-    }
+      return path;
+    }());
 
     // Calculate the scale and offset to fit the 100x100 SVG path within
     // the element's paint_rect, matching CSS
@@ -755,7 +777,7 @@ void BoxFragmentPainter::PaintAdHighlightIfNeeded(
     // Apply the transform and draw the path.
     GraphicsContextStateSaver state_saver(context);
     context.ConcatCTM(transform);
-    context.DrawPath(ad_label_path, ad_label_flags, AutoDarkMode::Disabled());
+    context.DrawPath(*ad_label_path, ad_label_flags, AutoDarkMode::Disabled());
   }
 }
 
@@ -1938,7 +1960,7 @@ void BoxFragmentPainter::PaintBoxDecorationBackgroundForBlockInInline(
 void BoxFragmentPainter::PaintBackground(
     const PaintInfo& paint_info,
     const PhysicalRect& paint_rect,
-    const Color& background_color,
+    const AnimatedColor& background_color,
     BackgroundBleedAvoidance bleed_avoidance) {
   const auto& layout_box = To<LayoutBox>(*box_fragment_.GetLayoutObject());
   if (layout_box.BackgroundTransfersToView())
@@ -1947,7 +1969,7 @@ void BoxFragmentPainter::PaintBackground(
     return;
 
   const ComputedStyle* style_to_use = &box_fragment_.Style();
-  Color background_color_to_use = background_color;
+  AnimatedColor background_color_to_use = background_color;
   if (box_fragment_.GetBoxType() == PhysicalFragment::kPageBorderBox) {
     // The page border box fragment paints the document background.
     // See https://drafts.csswg.org/css-page-3/#painting
@@ -2304,6 +2326,9 @@ void BoxFragmentPainter::PaintTextClipMask(const PaintInfo& paint_info,
                                            const gfx::Rect& mask_rect,
                                            const PhysicalOffset& paint_offset,
                                            bool object_has_multiple_boxes) {
+  ScopedPaintTimingDetectorBlockPaintHook
+      scoped_paint_timing_detector_block_paint_hook;
+  scoped_paint_timing_detector_block_paint_hook.ResetTop();
   PaintInfo mask_paint_info(paint_info.context, CullRect(mask_rect),
                             PaintPhase::kTextClip,
                             paint_info.DescendantPaintingBlocked(),
@@ -2372,7 +2397,7 @@ PhysicalRect BoxFragmentPainter::AdjustRectForScrolledContent(
 }
 
 BoxPainterBase::FillLayerInfo BoxFragmentPainter::GetFillLayerInfo(
-    const Color& color,
+    const AnimatedColor& color,
     const FillLayer& bg_layer,
     BackgroundBleedAvoidance bleed_avoidance,
     bool is_painting_background_in_contents_space,
@@ -2529,8 +2554,9 @@ bool BoxFragmentPainter::NodeAtPoint(const HitTestContext& hit_test,
       hit_test_self =
           hit_test.result->GetHitTestRequest().IsHitTestVisualOverflow();
     } else if (fragment.IsSvgText()) {
-      pointer_events_bounding_box =
-          fragment.Style().UsedPointerEvents() == EPointerEvents::kBoundingBox;
+      pointer_events_bounding_box = PointerEventsHitRules::CanHitBoundingBox(
+          hit_test.result->GetHitTestRequest(),
+          fragment.Style().UsedPointerEvents());
       hit_test_self =
           pointer_events_bounding_box ||
           hit_test.result->GetHitTestRequest().IsHitTestVisualOverflow();
@@ -2685,7 +2711,18 @@ bool BoxFragmentPainter::HitTestLineBoxFragment(
     const InlineBackwardCursor& cursor,
     const PhysicalOffset& physical_offset) {
   DCHECK_EQ(cursor.Current()->LineBoxFragment(), &fragment);
+  const ComputedStyle* first_line_style = nullptr;
   PhysicalRect overflow_rect = cursor.Current().InkOverflowRect();
+  if (hit_test.result->GetHitTestRequest().IsHitTestVisualOverflow() &&
+      RuntimeEnabledFeatures::FirstLineBoxDecorationInkOverflowEnabled())
+      [[unlikely]] {
+    first_line_style = fragment.FirstLineBoxDecorationStyle();
+    if (first_line_style) {
+      overflow_rect = ApplyContainerFiltersToLineBoxRect(
+          box_fragment_, overflow_rect,
+          cursor.Current().OffsetInContainerFragment());
+    }
+  }
   overflow_rect.Move(physical_offset);
   if (!hit_test.location.Intersects(overflow_rect))
     return false;
@@ -2722,11 +2759,52 @@ bool BoxFragmentPainter::HitTestLineBoxFragment(
     return false;
   }
 
+  if (first_line_style && !box_fragment_.IsHiddenDueToLayout() &&
+      !cursor.Current().IsHiddenDueToLayout() &&
+      IsVisibleToHitTest(*first_line_style,
+                         hit_test.result->GetHitTestRequest())) [[unlikely]] {
+    DCHECK(RuntimeEnabledFeatures::FirstLineBoxDecorationInkOverflowEnabled());
+    // Occlusion hit-testing (`kHitTestVisualOverflow`) must see everything the
+    // line box paints, including `::first-line` backgrounds and box-shadows
+    // that extend outside `fragment.Size()`. Ordinary pointer hit-testing keeps
+    // testing `fragment.Size()` only.
+    if (std::optional<PhysicalRect> first_line_overflow =
+            fragment.FirstLineBoxInkOverflow(*first_line_style)) {
+      const PhysicalOffset item_offset =
+          cursor.Current().OffsetInContainerFragment();
+      PhysicalRect first_line_bounds = ApplyContainerFiltersToLineBoxRect(
+          box_fragment_, *first_line_overflow, item_offset);
+      first_line_bounds.Move(physical_offset);
+      if (hit_test.location.Intersects(first_line_bounds)) {
+        // Painted `::first-line` box decorations draw in
+        // `PaintPhase::kForeground` above `PaintPhase::kFloat` and apply to
+        // block-in-inline wrappers as well, so return directly without yielding
+        // to floating descendants or `IsBlockInInline()`.
+        Node* node = fragment.NodeForHitTest();
+        if (!node) {
+          // An anonymous `LayoutBlockFlow` may inherit `::first-line` style
+          // from its parent block (`FirstLineStyleParentBlock()`). Walk up to
+          // the enclosing DOM node so list-based occlusion callbacks record the
+          // originating element.
+          for (const LayoutObject* parent = fragment.ContainerLayoutObject();
+               parent && !node; parent = parent->Parent()) {
+            node = parent->NodeForHitTest();
+          }
+        }
+        return hit_test.AddNodeToResultWithContentOffset(
+            node, box_fragment_, first_line_bounds,
+            physical_offset - item_offset);
+      }
+    }
+  }
+
   if (!IsVisibleToHitTest(box_fragment_, hit_test.result->GetHitTestRequest()))
     return false;
 
   const PhysicalOffset overflow_location =
-      cursor.Current().SelfInkOverflowRect().offset + physical_offset;
+      RuntimeEnabledFeatures::FirstLineBoxDecorationInkOverflowEnabled()
+          ? physical_offset
+          : cursor.Current().SelfInkOverflowRect().offset + physical_offset;
   if (HitTestClippedOutByBorder(hit_test.location, overflow_location))
     return false;
 
@@ -2845,12 +2923,16 @@ bool BoxFragmentPainter::HitTestChildBoxItem(
   }
 
   DCHECK(cursor.ContainerFragment().IsSvgText());
-  if (item.Style().UsedPointerEvents() != EPointerEvents::kBoundingBox)
+  if (!PointerEventsHitRules::CanHitBoundingBox(
+          hit_test.result->GetHitTestRequest(),
+          item.Style().UsedPointerEvents())) {
     return false;
+  }
   // Now hit test ourselves.
   if (hit_test.phase != HitTestPhase::kForeground ||
-      !IsVisibleToHitTest(item, hit_test.result->GetHitTestRequest()))
+      item.IsHiddenDueToLayout()) {
     return false;
+  }
   // In SVG <text>, we should not refer to the geometry of kBox
   // FragmentItems because they don't have final values.
   auto bounds_rect =
@@ -3253,16 +3335,12 @@ gfx::Vector2d BoxFragmentPainter::PixelSnappedOverscrollOffset() const {
   gfx::Vector2d offset;
   const auto* layout_object = box_fragment_.GetLayoutObject();
   CHECK(layout_object);
-  if (auto* tracker =
-          To<Element>(layout_object->GetNode())->GetOverscrollAreaTracker()) {
-    for (const Element* element : tracker->DOMSortedElements()) {
-      PseudoElement* pseudo =
-          element->GetPseudoElement(kPseudoIdOverscrollAreaParent);
-      if (LayoutBox* layout_box = pseudo ? pseudo->GetLayoutBox() : nullptr) {
-        offset += layout_box->GetScrollableArea()->PixelSnappedScrollOffset();
-      }
-    }
-  }
+  OverscrollUtils::ForEachPushAreaParent(
+      *To<Element>(layout_object->GetNode()),
+      [&](const LayoutBox& area_parent_box) {
+        offset +=
+            area_parent_box.GetScrollableArea()->PixelSnappedScrollOffset();
+      });
   return offset;
 }
 

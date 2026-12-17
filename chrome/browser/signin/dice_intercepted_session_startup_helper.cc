@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/check_op.h"
@@ -18,8 +19,10 @@
 #include "base/strings/strcat.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/account_reconcilor_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/common/webui_url_constants.h"
@@ -41,21 +44,72 @@
 
 namespace {
 
+using DestinationUrlResolution =
+    DiceInterceptedSessionStartupHelper::DestinationUrlResolution;
 using NewProfileOAuthMultiLoginResult =
     DiceInterceptedSessionStartupHelper::NewProfileOAuthMultiLoginResult;
 
-// Returns true for an HTTPS google.<TLD> or youtube.<TLD> URL without
-// credentials that isn't on the Gaia origin.
-bool IsAllowedContinueURL(const GURL& continue_url) {
-  return continue_url.is_valid() && continue_url.SchemeIs(url::kHttpsScheme) &&
-         !continue_url.has_username() && !continue_url.has_password() &&
-         !gaia::HasGaiaSchemeHostPort(continue_url) &&
-         (google_util::IsGoogleDomainUrl(
-              continue_url, google_util::ALLOW_SUBDOMAIN,
-              google_util::DISALLOW_NON_STANDARD_PORTS) ||
-          google_util::IsYoutubeDomainUrl(
-              continue_url, google_util::ALLOW_SUBDOMAIN,
-              google_util::DISALLOW_NON_STANDARD_PORTS));
+// Classifies the `continue` URL extracted from an intercepted Gaia URL.
+// `HasGaiaSchemeHostPort()` precedes the domain/port check so a custom
+// `--gaia-url` origin is classified as same-origin Gaia rather than generic
+// disallowed.
+DestinationUrlResolution ClassifyContinueUrl(const GURL& continue_url) {
+  if (!continue_url.is_valid() || !continue_url.SchemeIs(url::kHttpsScheme) ||
+      continue_url.has_username() || continue_url.has_password()) {
+    return DestinationUrlResolution::kGaiaDisallowedContinueFallbackToNtp;
+  }
+  if (gaia::HasGaiaSchemeHostPort(continue_url)) {
+    return DestinationUrlResolution::kGaiaSameOriginContinueFallbackToNtp;
+  }
+  if (!google_util::IsGoogleDomainUrl(
+          continue_url, google_util::ALLOW_SUBDOMAIN,
+          google_util::DISALLOW_NON_STANDARD_PORTS) &&
+      !google_util::IsYoutubeDomainUrl(
+          continue_url, google_util::ALLOW_SUBDOMAIN,
+          google_util::DISALLOW_NON_STANDARD_PORTS)) {
+    return DestinationUrlResolution::kGaiaDisallowedContinueFallbackToNtp;
+  }
+  return DestinationUrlResolution::kGaiaAllowedContinueUrl;
+}
+
+// Returns the URL to open in the destination profile for `intercepted_url` and
+// the resolution bucket to record.
+std::pair<GURL, DestinationUrlResolution> ResolveDestinationUrl(
+    const GURL& intercepted_url) {
+  if (!intercepted_url.is_valid()) {
+    return {chrome::ChromeUINewTabURLAsGURL(),
+            DestinationUrlResolution::kInvalidUrlFallbackToNtp};
+  }
+  if (!base::FeatureList::IsEnabled(switches::kDiceInterceptSanitizeGaiaUrl)) {
+    return {intercepted_url,
+            DestinationUrlResolution::kSanitizationDisabledKeepUrl};
+  }
+  if (!gaia::HasGaiaSchemeHostPort(intercepted_url)) {
+    // Only standard HTTP(S) web navigations represent external web sessions
+    // intended to be transferred across profile boundaries. Non-HTTP(S) schemes
+    // (such as `chrome://` internal pages, `data:`, or `javascript:`) can carry
+    // profile-specific internal state or script execution across the profile
+    // boundary, so they fall back to the New Tab Page in the destination
+    // profile.
+    if (intercepted_url.SchemeIsHTTPOrHTTPS()) {
+      return {intercepted_url,
+              DestinationUrlResolution::kNonGaiaHttpOrHttpsKeepUrl};
+    }
+    return {chrome::ChromeUINewTabURLAsGURL(),
+            DestinationUrlResolution::kNonGaiaNonHttpOrHttpsFallbackToNtp};
+  }
+  std::string continue_spec;
+  if (!net::GetValueForKeyInQuery(intercepted_url, "continue",
+                                  &continue_spec)) {
+    return {chrome::ChromeUINewTabURLAsGURL(),
+            DestinationUrlResolution::kGaiaWithoutContinueFallbackToNtp};
+  }
+  GURL continue_url(continue_spec);
+  DestinationUrlResolution resolution = ClassifyContinueUrl(continue_url);
+  if (resolution == DestinationUrlResolution::kGaiaAllowedContinueUrl) {
+    return {std::move(continue_url), resolution};
+  }
+  return {chrome::ChromeUINewTabURLAsGURL(), resolution};
 }
 
 // Returns true if |account_id| is signed in the cookies.
@@ -130,14 +184,18 @@ DiceInterceptedSessionStartupHelper::DiceInterceptedSessionStartupHelper(
     : profile_(profile),
       use_multilogin_(is_new_profile),
       account_id_(account_id) {
-  if (tab_to_move)
+  if (tab_to_move) {
+    CHECK_NE(Profile::FromBrowserContext(tab_to_move->GetBrowserContext()),
+             profile);
     web_contents_ = tab_to_move->GetWeakPtr();
+  }
 }
 
 DiceInterceptedSessionStartupHelper::~DiceInterceptedSessionStartupHelper() =
     default;
 
-void DiceInterceptedSessionStartupHelper::Startup(base::OnceClosure callback) {
+void DiceInterceptedSessionStartupHelper::Startup(
+    base::OnceCallback<void(BrowserWindowInterface*)> callback) {
   callback_ = std::move(callback);
 
   // Wait until the account is set in cookies of the newly created profile
@@ -181,31 +239,10 @@ void DiceInterceptedSessionStartupHelper::Startup(base::OnceClosure callback) {
 // static
 GURL DiceInterceptedSessionStartupHelper::GetDestinationURLForInterceptedTab(
     const GURL& intercepted_url) {
-  if (!intercepted_url.is_valid()) {
-    return chrome::ChromeUINewTabURLAsGURL();
-  }
-  if (!base::FeatureList::IsEnabled(switches::kDiceInterceptSanitizeGaiaUrl)) {
-    return intercepted_url;
-  }
-  if (!gaia::HasGaiaSchemeHostPort(intercepted_url)) {
-    // Only standard HTTP(S) web navigations represent external web sessions
-    // intended to be transferred across profile boundaries. Non-HTTP(S) schemes
-    // (such as chrome:// internal pages, data:, or javascript:) can carry
-    // profile-specific internal state or script execution across the profile
-    // boundary, so they fall back to the New Tab Page in the destination
-    // profile.
-    return intercepted_url.SchemeIsHTTPOrHTTPS()
-               ? intercepted_url
-               : chrome::ChromeUINewTabURLAsGURL();
-  }
-  std::string continue_spec;
-  if (!net::GetValueForKeyInQuery(intercepted_url, "continue",
-                                  &continue_spec)) {
-    return chrome::ChromeUINewTabURLAsGURL();
-  }
-  GURL continue_url(continue_spec);
-  return IsAllowedContinueURL(continue_url) ? continue_url
-                                            : chrome::ChromeUINewTabURLAsGURL();
+  auto [destination_url, resolution] = ResolveDestinationUrl(intercepted_url);
+  base::UmaHistogramEnumeration(kSigninInterceptDestinationUrlResolution,
+                                resolution);
+  return destination_url;
 }
 
 void DiceInterceptedSessionStartupHelper::OnAccountsInCookieUpdated(
@@ -322,19 +359,27 @@ void DiceInterceptedSessionStartupHelper::PerformMoveTab() {
   reconcilor_lock_.reset();
 
   GURL url_to_open = chrome::ChromeUINewTabURLAsGURL();
-  // If the intercepted web contents is still alive, close it now.
   if (web_contents_) {
     url_to_open = GetDestinationURLForInterceptedTab(
         web_contents_->GetLastCommittedURL());
-    web_contents_->Close();
   }
 
-  // Open a new browser.
+  // Open a new browser before closing the intercepted web contents so that
+  // closing the last tab of the last open browser window does not trigger
+  // browser shutdown before the new browser window is created.
   NavigateParams params(profile_, url_to_open,
                         ui::PAGE_TRANSITION_AUTO_BOOKMARK);
   Navigate(&params);
+  base::WeakPtr<BrowserWindowInterface> browser =
+      params.browser ? params.browser->GetWeakPtr() : nullptr;
+
+  // If a browser was opened and the intercepted web contents is still alive,
+  // close it now.
+  if (browser && web_contents_) {
+    web_contents_->Close();
+  }
 
   if (callback_) {
-    std::move(callback_).Run();
+    std::move(callback_).Run(browser.get());
   }
 }

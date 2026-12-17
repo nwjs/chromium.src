@@ -40,6 +40,7 @@
 #include "ui/native_theme/native_theme_observer.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/input_event_activation_protector.h"
+#include "ui/views/input_protection/input_protection_event_handler.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/widget/native_widget_delegate.h"
 #include "ui/views/window/client_view.h"
@@ -80,7 +81,6 @@ class BubbleLocking;
 namespace views {
 
 class DesktopWindowTreeHost;
-class InputProtectionEventHandler;
 class NativeWidget;
 class SublevelManager;
 class TooltipManager;
@@ -166,7 +166,7 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
 
  public:
   METADATA_HEADER_BASE(Widget);
-  using Widgets = std::set<raw_ptr<Widget, SetExperimental>>;
+  using Widgets = std::set<raw_ptr<Widget, DanglingUntriaged>>;
   using ShapeRects = std::vector<gfx::Rect>;
   using PaintAsActiveCallbackList = base::RepeatingClosureList;
 
@@ -1397,6 +1397,8 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // caller must configure the provided protector with the desired policies. A
   // `custom_protector` may only be provided when first enabling protection.
   //
+  // `widget_identifier` optionally identifies this widget for metrics.
+  //
   // Enabling this also activates occlusion protection for non-located events
   // (e.g. keyboard action keys like Space or Return) in
   // `OccludedWidgetInputProtector` (whereas unprotected widgets only check
@@ -1404,8 +1406,10 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   //
   // See ui/views/input_protection/README.md for details on how this works.
   void EnableInputEventActivationProtection(
-      std::unique_ptr<InputEventActivationProtector> custom_protector =
-          nullptr);
+      std::unique_ptr<InputEventActivationProtector> custom_protector = nullptr,
+      std::optional<
+          InputProtectionEventHandler::InputProtectionWidgetIdentifier>
+          widget_identifier = std::nullopt);
 
   // Returns true if input event activation protection is enabled.
   bool IsInputEventActivationProtectionEnabled() const;
@@ -1539,6 +1543,11 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // Called to enable or disable screenshots of this widget.
   void SetAllowScreenshots(bool allow);
   bool AreScreenshotsAllowed();
+
+  // Registers `callback` to be called with the new value whenever
+  // SetAllowScreenshots() is called.
+  base::CallbackListSubscription RegisterAllowScreenshotsChangedCallback(
+      base::RepeatingCallback<void(bool)> callback);
 
 #if BUILDFLAG(IS_WIN)
   // Called to exclude this window from screen capture.
@@ -1765,6 +1774,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
 
   // Callbacks to notify when the ShouldPaintAsActive() changes.
   PaintAsActiveCallbackList paint_as_active_callbacks_;
+
+  // Callbacks to notify when SetAllowScreenshots() is called.
+  base::RepeatingCallbackList<void(bool)> allow_screenshots_changed_callbacks_;
 
   // Lock on the parent widget when this widget is active.
   // When this widget is destroyed, the lock is automatically released.

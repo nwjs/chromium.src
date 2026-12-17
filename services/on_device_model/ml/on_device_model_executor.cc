@@ -16,6 +16,8 @@
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/containers/unique_ptr_adapters.h"
+#include "base/feature_list.h"
+#include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
 #include "base/memory/raw_ref.h"
@@ -76,6 +78,19 @@ const base::FeatureParam<bool> kAllowFp16{
 const base::FeatureParam<bool> kUseGpuIrModel{
     &optimization_guide::features::kOptimizationGuideModelExecution,
     "on_device_model_use_gpu_ir_model", false};
+
+// Returns the audio encoder CPU thread count to pass to ChromeML, or 0 to keep
+// the backend default.
+uint32_t GetAudioCpuNumThreads() {
+  static constexpr int kMaxAudioCpuNumThreads = 16;
+  if (!base::FeatureList::IsEnabled(
+          on_device_model::features::kOnDeviceModelAudioCpuThreads)) {
+    return 0;
+  }
+  return base::checked_cast<uint32_t>(std::clamp(
+      on_device_model::features::kOnDeviceModelAudioCpuNumThreads.Get(), 0,
+      kMaxAudioCpuNumThreads));
+}
 
 // Helper to bind object methods as weak task-posting callback functions.
 template <typename R, typename C, typename... Args>
@@ -239,6 +254,13 @@ class Responder final {
                   &Responder::OnError, weak_ptr,
                   on_device_model::mojom::GenerateError::kInvalidConstraint));
           return;
+        case ChromeMLExecutionStatus::kContextWindowExceeded:
+          DCHECK(!output->text);
+          task_runner->PostTask(
+              FROM_HERE, base::BindOnce(&Responder::OnError, weak_ptr,
+                                        on_device_model::mojom::GenerateError::
+                                            kContextWindowExceeded));
+          return;
       }
 
       task_runner->PostTask(
@@ -386,6 +408,17 @@ class AsrStreamResponder final {
       session_->AsrAddAudioChunk(std::move(data));
     }
   }
+
+  void EndStream() {
+    if (!session_ || !responder_ || !responder_.is_connected()) {
+      Cancel();
+      return;
+    }
+    SessionAccessor::Ptr session = std::move(session_);
+    session->EndAsrStream(base::BindOnce(&AsrStreamResponder::OnStreamEnded,
+                                         weak_ptr_factory_.GetWeakPtr()));
+  }
+
   ChromeMLASRStreamOutputFn CreateOutputFn() {
     return [weak_ptr = weak_ptr_factory_.GetWeakPtr(),
             task_runner = base::SequencedTaskRunner::GetCurrentDefault()](
@@ -419,8 +452,16 @@ class AsrStreamResponder final {
 
  private:
   void Cancel() { session_ = nullptr; }
+  void OnStreamEnded() {
+    if (responder_) {
+      responder_->OnComplete();
+      responder_.reset();
+    }
+  }
   void OnOutput(std::vector<odmm::SpeechRecognitionResultPtr> output) {
-    responder_->OnResponse(std::move(output));
+    if (responder_) {
+      responder_->OnResponse(std::move(output));
+    }
   }
   mojo::Remote<odmm::AsrStreamResponder> responder_;
   SessionAccessor::Ptr session_;
@@ -696,6 +737,13 @@ void SessionImpl::AsrAddAudioChunk(odmm::AudioDataPtr data) {
   asr_responder_->AddAudioChunk(std::move(data));
 }
 
+void SessionImpl::AsrEndStream() {
+  TRACE_EVENT("optimization_guide", "SessionImpl::AsrEndStream");
+  if (asr_responder_) {
+    asr_responder_->EndStream();
+  }
+}
+
 void SessionImpl::Hint(on_device_model::mojom::HintOptionsPtr options) {
   TRACE_EVENT("optimization_guide", "SessionImpl::Hint");
   session_->Hint(std::move(options), executor_->GetConstraintFactory());
@@ -866,6 +914,8 @@ LoadModelResult OnDeviceModelExecutor::Init(
   }
   // TODO(crbug.com/461547475): Determine whether weight caches should be used
   // for GPU or just CPU only (right now GPU weight cache is behind a flag).
+  const bool enable_speculative_decoding = base::FeatureList::IsEnabled(
+      on_device_model::features::kOnDeviceModelSpeculativeDecoding);
   bool enable_cache_file =
       params->backend_type == ml::ModelBackendType::kCpuBackend ||
       base::FeatureList::IsEnabled(
@@ -873,6 +923,10 @@ LoadModelResult OnDeviceModelExecutor::Init(
   data.cache_file = enable_cache_file && assets.cache.IsValid()
                         ? assets.cache.TakePlatformFile()
                         : base::kInvalidPlatformFile;
+  if (enable_speculative_decoding && enable_cache_file &&
+      assets.mtp_drafter_cache.IsValid()) {
+    data.mtp_drafter_cache_file = assets.mtp_drafter_cache.TakePlatformFile();
+  }
   if (assets.encoder_cache.IsValid()) {
     data.encoder_cache_file = assets.encoder_cache.TakePlatformFile();
   }
@@ -881,18 +935,24 @@ LoadModelResult OnDeviceModelExecutor::Init(
   }
   // TODO(crbug.com/461547475): GPU cache is experimental for now, remove
   // once feature flag is no longer needed.
-  if (base::FeatureList::IsEnabled(
+  const bool enable_program_cache =
+      base::FeatureList::IsEnabled(
           on_device_model::features::kOnDeviceModelGpuProgramCache) &&
-      params->backend_type == ml::ModelBackendType::kGpuBackend &&
-      assets.program_cache.IsValid()) {
+      params->backend_type == ml::ModelBackendType::kGpuBackend;
+  if (enable_program_cache && assets.program_cache.IsValid()) {
     data.program_cache_file = assets.program_cache.TakePlatformFile();
+  }
+  if (enable_speculative_decoding && enable_program_cache &&
+      assets.mtp_drafter_program_cache.IsValid()) {
+    data.mtp_drafter_program_cache_file =
+        assets.mtp_drafter_program_cache.TakePlatformFile();
   }
   ChromeMLModelDescriptor descriptor = {
       .backend_type = params->backend_type,
       .model_data = &data,
       .max_tokens = max_tokens_,
       .temperature = 0.0f,
-      .top_k = optimization_guide::features::GetOnDeviceModelMaxTopK(),
+      .top_k = on_device_model::features::GetOnDeviceModelMaxTopK(),
       .adaptation_ranks = params->adaptation_ranks.data(),
       .adaptation_ranks_size = params->adaptation_ranks.size(),
       .prefer_texture_weights = kPreferTextureWeights.Get(),
@@ -902,6 +962,7 @@ LoadModelResult OnDeviceModelExecutor::Init(
       .use_gpu_ir_model = kUseGpuIrModel.Get(),
       .performance_hint = params->performance_hint,
       .vram_mb = params->vram_mb,
+      .audio_cpu_num_threads = GetAudioCpuNumThreads(),
   };
 
   // `SessionCreateModel` may take a long time to load the model. Deactivate

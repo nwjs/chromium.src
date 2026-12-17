@@ -1062,28 +1062,35 @@ targets.binaries.console_test_launcher(
 
 targets.binaries.generated_script(
     name = "devtools_api_tests",
-    label = "//third_party/devtools-frontend/src/test/api:devtools_api_tests",
+    label = "//:devtools_api_tests",
     skip_usage_check = True,
     module_scheme = "mocha",
 )
 
 targets.binaries.generated_script(
     name = "devtools_e2e_tests",
-    label = "//third_party/devtools-frontend/src/test/e2e:devtools_e2e_tests",
+    label = "//:devtools_e2e_tests",
     skip_usage_check = True,
     module_scheme = "mocha",
 )
 
 targets.binaries.generated_script(
     name = "devtools_node_unit_tests",
-    label = "//third_party/devtools-frontend/src/test/unit:devtools_node_unit_tests",
+    label = "//:devtools_node_unit_tests",
+    skip_usage_check = True,
+    module_scheme = "mocha",
+)
+
+targets.binaries.generated_script(
+    name = "devtools_script_tests",
+    label = "//:devtools_script_tests",
     skip_usage_check = True,
     module_scheme = "mocha",
 )
 
 targets.binaries.generated_script(
     name = "devtools_unit_tests",
-    label = "//third_party/devtools-frontend/src/test/unit:devtools_unit_tests",
+    label = "//:devtools_unit_tests",
     skip_usage_check = True,
     module_scheme = "mocha",
 )
@@ -1865,6 +1872,12 @@ targets.binaries.generated_script(
 )
 
 targets.binaries.generated_script(
+    name = "litert_conversation_e2e_tests",
+    label = "//components/optimization_guide/internal/testing:litert_conversation_e2e_tests",
+    module_scheme = "flat",
+)
+
+targets.binaries.generated_script(
     name = "litert_lm_advanced_main_legacy_tests",
     label = "//components/optimization_guide/internal/testing:litert_lm_advanced_main_legacy_tests",
     module_scheme = "flat",
@@ -1898,6 +1911,8 @@ targets.binaries.generated_script(
 targets.binaries.console_test_launcher(
     name = "openscreen_unittests",
     label = "//chrome/browser/media/router:openscreen_unittests",
+    # All references have been moved to starlark
+    skip_usage_check = True,
     module_scheme = "gtest",
 )
 
@@ -1997,7 +2012,7 @@ targets.binaries.script(
         "--ui-test-action-timeout=60000",
         "--ui-test-action-max-timeout=60000",
         "--test-launcher-timeout=60000",
-        "--gtest_filter=*/TabCapturePerformanceTest.*:*/CastV2PerformanceTest.*",
+        "--gtest_filter=*TabCapturePerformanceTest.*",
     ],
 )
 
@@ -2943,6 +2958,14 @@ targets.binaries.console_test_launcher(
     args = [
         "--test-launcher-timeout=400000",
     ],
+    module_scheme = "gtest",
+)
+
+targets.binaries.generated_script(
+    name = "zucchini_dex_integration_test",
+    label = "//components/zucchini:zucchini_dex_integration_test",
+    # All references have been moved to starlark
+    skip_usage_check = True,
     module_scheme = "gtest",
 )
 

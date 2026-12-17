@@ -49,6 +49,7 @@ chromium-metrics-reviews@google.com.
   <int value="17" label="Bolt"/>
   <int value="18" label="Image Create"/>
   <int value="19" label="Prompt Suggestion"/>
+  <int value="20" label="Schedule Auto"/>
 </enum>
 
 <!-- LINT.ThenChange(//components/omnibox/browser/suggest_template_info.mojom:IconType) -->
@@ -293,21 +294,6 @@ chromium-metrics-reviews@google.com.
   <int value="6" label="URL blocked for supervised user"/>
 </enum>
 
-<!-- LINT.IfChange(NtpActionChips) -->
-
-<enum name="NtpActionChips">
-  <summary>
-    Buttons (action chips) on the composeplate of the Android New Tab Page.
-    Mirrors NewTabPageUtils.ActionChips.
-  </summary>
-  <int value="0" label="AI Mode button (default)"/>
-  <int value="1" label="Incognito button"/>
-  <int value="2" label="Create image button"/>
-  <int value="3" label="Gallery button"/>
-</enum>
-
-<!-- LINT.ThenChange(//chrome/android/java/src/org/chromium/chrome/browser/ntp/NewTabPageUtils.java:ActionChips) -->
-
 <enum name="NTPBackgroundImageSource">
   <int value="0" label="No image"/>
   <int value="1" label="First party (NTP) theme without refresh daily enabled"/>
@@ -402,6 +388,23 @@ chromium-metrics-reviews@google.com.
   <int value="1967788069" label="solidcolors_for_NTP">Colors for NTP</int>
 </enum>
 
+<!-- LINT.IfChange(NtpComposeplateViewButtonType) -->
+
+<enum name="NtpComposeplateViewButtonType">
+  <summary>
+    Buttons on the composeplate of the Android New Tab Page. Mirrors
+    ComposeplateMetricsUtils.ComposeplateViewButtonType.
+  </summary>
+  <int value="0" label="AI Mode button"/>
+  <int value="1" label="Incognito button"/>
+  <int value="2" label="Create image button"/>
+  <int value="3" label="Add image button"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/composeplate/android/java/src/org/chromium/chrome/browser/composeplate/ComposeplateMetricsUtils.java:ComposeplateViewButtonType) -->
+
+<!-- LINT.IfChange(NtpCustomizationBottomSheetType) -->
+
 <enum name="NtpCustomizationBottomSheetType">
   <summary/>
   <int value="0" label="Main Bottom Sheet"/>
@@ -418,6 +421,10 @@ chromium-metrics-reviews@google.com.
   <int value="11" label="Theme History Scrollable List"/>
 </enum>
 
+<!-- LINT.ThenChange(//chrome/browser/ntp_customization/java/src/org/chromium/chrome/browser/ntp_customization/NtpCustomizationCoordinator.java:BottomSheetType) -->
+
+<!-- LINT.IfChange(NtpCustomizationEntryPoint) -->
+
 <enum name="NtpCustomizationEntryPoint">
   <summary/>
   <int value="0" label="App Menu"/>
@@ -425,11 +432,19 @@ chromium-metrics-reviews@google.com.
   <int value="2" label="Customization button on NTP for tablet"/>
 </enum>
 
+<!-- LINT.ThenChange(//chrome/browser/ntp_customization/java/src/org/chromium/chrome/browser/ntp_customization/NtpCustomizationCoordinator.java:EntryPointType) -->
+
+<!-- LINT.IfChange(NtpCustomizationThemeTipButtonType) -->
+
 <enum name="NtpCustomizationThemeTipButtonType">
   <summary>Click actions on the NTP theme tip bottom sheet.</summary>
   <int value="0" label="Customize"/>
   <int value="1" label="Cancel"/>
 </enum>
+
+<!-- LINT.ThenChange(//chrome/browser/ntp_customization/java/src/org/chromium/chrome/browser/ntp_customization/theme/tip/NtpThemeTipCoordinator.java:ThemeTipButtonType) -->
+
+<!-- LINT.IfChange(NtpCustomizationThemeUploadImagePreviewInteractions) -->
 
 <enum name="NtpCustomizationThemeUploadImagePreviewInteractions">
   <summary/>
@@ -439,6 +454,8 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="Rotate screen"/>
   <int value="4" label="Rotate screen and pinch to resize"/>
 </enum>
+
+<!-- LINT.ThenChange(//chrome/browser/ntp_customization/java/src/org/chromium/chrome/browser/ntp_customization/theme/upload_image/UploadImagePreviewCoordinator.java:PreviewInteractionType) -->
 
 <enum name="NTPCustomizeChromeBackgroundAction">
   <int value="0"
@@ -496,7 +513,7 @@ chromium-metrics-reviews@google.com.
   <int value="21" label="Chrome color clicked"/>
   <int value="22" label="Custom color clicked"/>
   <int value="23" label="Show footer toggle clicked"/>
-  <int value="24" label="Show action chips toggle clicked"/>
+  <int value="24" label="(Obsolete) Show action chips toggle clicked"/>
 </enum>
 
 <enum name="NTPCustomizedFeatures">

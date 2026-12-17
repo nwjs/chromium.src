@@ -144,30 +144,18 @@ def _maybe_create_license_file_symlink(
         os.symlink(rel_target, license_symlink_path)
 
 
-def _map_rust_license_path_to_directory(license_file_path: str) -> str:
-    """Returns the canonical path of the parent directory that includes
-    the LICENSE file for rust crates.
-
-    :param license_file_path: This is the filepath found in the README.chromium
-    and the expected format is //some/path/license_file
-    """
-    if not license_file_path.startswith("//"):
-        raise ValueError(
-            f"Rust third-party crate's `License File` is expected to be absolute path "
-            f"(Absolute GN labels are expected to start with //), "
-            f"but found {license_file_path}"
-        )
-    return license_file_path[2 : license_file_path.rfind("/")]
-
-
 def get_all_readme(repo_path: str):
     """Fetches all README.chromium files under |repo_path|."""
     return glob.glob("**/README.chromium", root_dir=repo_path, recursive=True)
 
 
-def get_all_readme_through_gn(repo_path: str, targets: Set[str]):
+def get_all_readme_through_gn(
+    repo_path: str, targets: Set[str], include_build_tool_deps: bool = True
+):
     processed_build_files_path = set()
-    for build_file_path in _get_all_build_files_path(repo_path, targets):
+    for build_file_path in _get_all_build_files_path(
+        repo_path, targets, include_build_tool_deps=include_build_tool_deps
+    ):
         processed_build_files_path.add(
             os.path.dirname(os.path.relpath(build_file_path, repo_path))
         )
@@ -189,21 +177,31 @@ def get_all_readme_through_gn(repo_path: str, targets: Set[str]):
     return readme_files | constants.INCLUDED_README
 
 
-def _get_build_files_paths(repo_path, targets, arch):
+def _get_build_files_paths(
+    repo_path, targets, arch, include_build_tool_deps=True
+):
     with tempfile.TemporaryDirectory(dir=_OUT_DIR) as gn_out_dir:
         cronet_utils.gn(
             gn_out_dir, ' '.join(cronet_utils.get_gn_args_for_aosp(arch))
         )
         return cronet_utils.get_transitive_deps_build_files(
-            repo_path, gn_out_dir, targets
+            repo_path,
+            gn_out_dir,
+            targets,
+            include_build_tool_deps=include_build_tool_deps,
         )
 
 
-def _get_all_build_files_path(repo_path: str, targets: Set[str]) -> Set[str]:
+def _get_all_build_files_path(
+    repo_path: str, targets: Set[str], include_build_tool_deps: bool = True
+) -> Set[str]:
     all_build_files_path = set()
     with multiprocessing.dummy.Pool(len(cronet_utils.ARCHS)) as pool:
         results = [
-            pool.apply_async(_get_build_files_paths, (repo_path, targets, arch))
+            pool.apply_async(
+                _get_build_files_paths,
+                (repo_path, targets, arch, include_build_tool_deps),
+            )
             for arch in cronet_utils.ARCHS
         ]
         for result in results:
@@ -299,7 +297,9 @@ def update_license(
             # in a different directory than where the src/LICENSE is stored.
             license_directory = os.path.join(
                 repo_path,
-                _map_rust_license_path_to_directory(license_file_path),
+                license_utils.get_rust_crate_license_directory(
+                    license_file_path
+                ),
             )
 
         # Map license_directory to dest_path
@@ -348,8 +348,13 @@ def update_license(
 
     readme_for_top_level = None
     if reachable_through_dependencies:
+        # Exclude build-time host tools from the shipped top-level aggregated
+        # LICENSE, while keeping their per-directory METADATA/LICENSE files
+        # above for third-party host tools imported into AOSP.
         readme_for_top_level = get_all_readme_through_gn(
-            repo_path, _TARGETS_TO_AGGREGATE_LICENSE_FOR_TRANSITIVELY
+            repo_path,
+            _TARGETS_TO_AGGREGATE_LICENSE_FOR_TRANSITIVELY,
+            include_build_tool_deps=False,
         )
     else:
         readme_for_top_level = get_all_readme(repo_path)

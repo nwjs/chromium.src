@@ -68,6 +68,23 @@ WaylandPointer::~WaylandPointer() {
   delegate_->ReleasePressedPointerButtons(nullptr, EventTimeForNow());
 }
 
+std::optional<uint32_t> WaylandPointer::GetCursorSerial() const {
+  auto serial =
+      connection_->serial_tracker().GetSerial(wl::SerialType::kMouseEnter);
+  if (!serial) {
+    return std::nullopt;
+  }
+  return serial->value;
+}
+
+void WaylandPointer::SetCursorSurface(uint32_t serial,
+                                      wl_surface* surface,
+                                      int32_t hotspot_x_dip,
+                                      int32_t hotspot_y_dip) {
+  wl_pointer_set_cursor(obj_.get(), serial, surface, hotspot_x_dip,
+                        hotspot_y_dip);
+}
+
 // static
 void WaylandPointer::OnEnter(void* data,
                              wl_pointer* pointer,
@@ -86,6 +103,12 @@ void WaylandPointer::OnEnter(void* data,
                       window ? window->GetBoundsInDIP().ToString() : "null");
   if (!window) {
     return;
+  }
+  // Drag-and-drop can synthesize pointer focus before wl_pointer.enter. In
+  // that case the delegate will not change focus, so restore the cursor here
+  // using the new enter serial.
+  if (window->HasPointerFocus()) {
+    window->OnPointerFocusChanged(true);
   }
   self->delegate_->OnPointerFocusChanged(
       window,

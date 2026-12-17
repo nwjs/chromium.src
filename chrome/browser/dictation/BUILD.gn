@@ -16,14 +16,16 @@ source_set("metrics") {
 
 source_set("dictation") {
   public = [
-    "application_registration_delegate.h",
+    "callback_target.h",
     "connector_component_extension.h",
     "dictation_keyed_service.h",
     "dictation_keyed_service_factory.h",
     "dictation_multiplexer.h",
+    "dom_target.h",
     "format_transcription.h",
     "hotkey_manager.h",
     "logging.h",
+    "noop_session_ui.h",
     "onboarding_manager.h",
     "reviewing_page_status_ui_controller.h",
     "scoped_global_hotkey.h",
@@ -38,8 +40,11 @@ source_set("dictation") {
   ]
   public_deps = [
     ":features",
+    ":metrics",
     "//base",
     "//chrome/browser/profiles:profile",
+    "//chrome/browser/voice/hotkeys",
+    "//components/tabs:public",
     "//content/public/browser",
     "//mojo/public/cpp/bindings",
     "//services/device/public/mojom",
@@ -47,15 +52,15 @@ source_set("dictation") {
     "//ui/base/accelerators/global_accelerator_listener",
   ]
   deps = [
-    ":metrics",
     "//chrome/browser/ui/views/dictation",
     "//components/prefs",
+    "//ui/views",
   ]
 }
 
 source_set("impl") {
   sources = [
-    "application_registration_delegate.cc",
+    "callback_target.cc",
     "connector_component_extension.cc",
     "dictation_context.cc",
     "dictation_context.h",
@@ -64,11 +69,13 @@ source_set("impl") {
     "dictation_keyed_service.cc",
     "dictation_keyed_service_factory.cc",
     "dictation_multiplexer.cc",
+    "dom_target.cc",
     "format_transcription.cc",
     "hotkey_manager.cc",
     "listener_stream_provider.cc",
     "listener_stream_provider.h",
     "logging.cc",
+    "noop_session_ui.cc",
     "onboarding_manager.cc",
     "reviewing_page_status_ui_controller.cc",
     "scoped_global_hotkey.cc",
@@ -90,6 +97,7 @@ source_set("impl") {
     "//chrome/browser/glic",
     "//chrome/browser/optimization_guide",
     "//chrome/browser/page_content_annotations:fetcher",
+    "//chrome/browser/search",
     "//chrome/browser/ui:accelerator_table",
     "//chrome/browser/ui:browser_element_identifiers",
     "//chrome/browser/ui/browser_window",
@@ -102,6 +110,7 @@ source_set("impl") {
     "//chrome/browser/ui/webui:webui_util",
     "//chrome/common/extensions/api",
     "//components/feature_engagement/public",
+    "//components/input",
     "//components/optimization_guide/content/browser",
     "//components/optimization_guide/core",
     "//components/optimization_guide/proto:optimization_guide_proto",
@@ -153,11 +162,15 @@ source_set("test_support") {
     "//chrome/browser/extensions:test_support",
     "//chrome/browser/optimization_guide",
     "//chrome/common:constants",
+    "//chrome/test/base:chrome_test_utils",
+    "//components/input",
     "//components/optimization_guide/core",
     "//components/optimization_guide/proto:optimization_guide_proto",
     "//components/prefs",
     "//content/test:test_support",
     "//extensions/browser:test_support",
+    "//third_party/blink/public/common",
+    "//ui/events:dom_keycode_converter",
   ]
 }
 
@@ -168,6 +181,7 @@ source_set("unit_tests") {
     "dictation_page_eligibility_unittest.cc",
     "format_transcription_unittest.cc",
     "hotkey_manager_unittest.cc",
+    "listener_stream_provider_unittest.cc",
     "logging_unittest.cc",
     "scoped_global_hotkey_unittest.cc",
     "session_controller_unittest.cc",
@@ -183,8 +197,10 @@ source_set("unit_tests") {
     "//chrome/browser/optimization_guide:test_support",
     "//chrome/browser/ui:accelerator_table",
     "//chrome/browser/ui:test_support",
+    "//chrome/browser/voice/hotkeys:test_support",
     "//chrome/test:test_support",
     "//chrome/test/base:chrome_render_view_host_test_harness",
+    "//components/input",
     "//components/optimization_guide/core",
     "//components/optimization_guide/proto:optimization_guide_proto",
     "//components/prefs",
@@ -214,6 +230,7 @@ source_set("browser_tests") {
     ":impl",
     ":metrics",
     ":test_support",
+    "//chrome/browser/content_settings:content_settings_factory",
     "//chrome/browser/feature_engagement",
     "//chrome/browser/glic/browser_ui",
     "//chrome/browser/glic/browser_ui:glow",
@@ -229,7 +246,10 @@ source_set("browser_tests") {
     "//chrome/browser/ui/views/dictation",
     "//chrome/browser/ui/views/tabs:tab",
     "//chrome/browser/user_education",
+    "//chrome/common:constants",
     "//chrome/test:test_support",
+    "//components/content_settings/core/browser",
+    "//components/content_settings/core/common",
     "//components/feature_engagement/public",
     "//components/feature_engagement/test:test_support",
     "//components/optimization_guide/core",
@@ -250,6 +270,7 @@ source_set("interactive_ui_tests") {
   sources = [
     "dictation_global_hotkey_interactive_uitest.cc",
     "dictation_onboarding_interactive_uitest.cc",
+    "hotkeys_interactive_uitest.cc",
     "session_ui_impl_interactive_uitest.cc",
   ]
   deps = [

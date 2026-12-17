@@ -31,12 +31,29 @@ class SessionViewDelegate {
   // Returns the session's current lifecycle state.
   virtual SessionLifecycle GetSessionLifecycle() const = 0;
 
-  // Returns whether the user's microphone is muted. False unless the session
-  // is live.
+  // Mutes or unmutes the user's microphone. Returns whether the state changed.
+  virtual bool SetMicMuted(bool muted) = 0;
+
+  // Returns whether the user muted the microphone in TTC, as opposed to the OS
+  // or hardware muting it (see `SessionController::OnSystemMicMuteChanged()`).
   virtual bool IsMicMuted() const = 0;
 
   // Returns the party currently speaking.
   virtual Speaker GetSpeaker() const = 0;
+
+  // Returns whether the session is recording an in-memory debug trace that can
+  // be saved to disk. Only used for developer debugging. Ideally trace saving
+  // would be independent of a session, but it lives here for now since we don't
+  // have another convenient UI surface outside of the session.
+  virtual bool CanSaveDebugTrace() const = 0;
+
+  // Prompts the user to save a snapshot of the session's in-memory debug trace
+  // to disk. Only used for developer debugging.
+  virtual void SaveDebugTrace() = 0;
+
+  // Resolves the pending HOTL confirmation asynchronously. Does nothing if no
+  // confirmation is pending.
+  virtual void AnswerHotlConfirmationAsync(bool approved) = 0;
 };
 
 }  // namespace ttc

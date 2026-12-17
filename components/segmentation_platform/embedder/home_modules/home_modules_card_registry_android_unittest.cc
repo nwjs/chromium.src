@@ -9,16 +9,21 @@
 #include <vector>
 
 #include "base/test/scoped_feature_list.h"
+#include "components/omnibox/browser/omnibox_pref_names.h"
+#include "components/omnibox/common/omnibox_features.h"
+#include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/segmentation_platform/embedder/home_modules/auxiliary_search_promo.h"
 #include "components/segmentation_platform/embedder/home_modules/constants.h"
 #include "components/segmentation_platform/embedder/home_modules/default_browser_promo.h"
+#include "components/segmentation_platform/embedder/home_modules/fusebox_promo.h"
 #include "components/segmentation_platform/embedder/home_modules/history_sync_promo.h"
 #include "components/segmentation_platform/embedder/home_modules/home_modules_card_registry.h"
 #include "components/segmentation_platform/embedder/home_modules/quick_delete_promo.h"
 #include "components/segmentation_platform/embedder/home_modules/tab_group_promo.h"
 #include "components/segmentation_platform/embedder/home_modules/tab_group_sync_promo.h"
 #include "components/segmentation_platform/embedder/home_modules/test_utils.h"
+#include "components/segmentation_platform/embedder/home_modules/tips_notifications_promo.h"
 #include "components/segmentation_platform/public/constants.h"
 #include "components/segmentation_platform/public/features.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -37,6 +42,8 @@ class HomeModulesCardRegistryAndroidTest : public testing::Test {
         profile_pref_service_.registry());
     HomeModulesCardRegistryAndroid::RegisterLocalStatePrefs(
         local_state_pref_service_.registry());
+    profile_pref_service_.registry()->RegisterBooleanPref(
+        omnibox::kFuseboxAimQuerySubmitted, false);
   }
 
  protected:
@@ -232,6 +239,71 @@ TEST_F(HomeModulesCardRegistryAndroidTest, TestHistorySyncPromoCardDisabled) {
   ExpectCardNotRegistered(
       registry_.get(), kHistorySyncPromo,
       {kHistorySyncPromoShownCount, "educational_tip_shown_count"});
+}
+
+// Tests that the Registry registers the TipsNotificationsPromo card when its
+// feature is enabled.
+TEST_F(HomeModulesCardRegistryAndroidTest,
+       TestTipsNotificationsPromoCardEnabled) {
+  feature_list_.InitWithFeatures({features::kAndroidTipsNotifications}, {});
+  registry_ = HomeModulesCardRegistry::Create(&profile_pref_service_,
+                                              &local_state_pref_service_);
+
+  EXPECT_GE(registry_->all_cards_input_size(), 3u);
+  ExpectCardRegistered(registry_.get(), kTipsNotificationsPromo,
+                       {kTipsNotificationsPromoShownCount,
+                        kIsEligibleToTipsOptIn, kEducationalTipShownCount});
+}
+
+// Tests that the Registry won't register the TipsNotificationsPromo card when
+// it is disabled because of user's impression history.
+TEST_F(HomeModulesCardRegistryAndroidTest,
+       TestTipsNotificationsPromoCardDisabled) {
+  feature_list_.InitWithFeatures({features::kAndroidTipsNotifications}, {});
+
+  // Simulate showing the card across enough sessions to reach its max limit.
+  for (int i = 0; i < kSingleEphemeralCardMaxImpressions; ++i) {
+    auto card =
+        std::make_unique<TipsNotificationsPromo>(&profile_pref_service_);
+    card->OnShow(&profile_pref_service_, &local_state_pref_service_);
+  }
+
+  registry_ = HomeModulesCardRegistry::Create(&profile_pref_service_,
+                                              &local_state_pref_service_);
+
+  ExpectCardNotRegistered(registry_.get(), kTipsNotificationsPromo,
+                          {kTipsNotificationsPromoShownCount,
+                           kIsEligibleToTipsOptIn, kEducationalTipShownCount});
+}
+
+// Tests that the Registry registers the FuseboxPromo card when the feature is
+// enabled and the card is under the impression limit.
+TEST_F(HomeModulesCardRegistryAndroidTest, TestFuseboxPromoCardEnabled) {
+  feature_list_.InitAndEnableFeature(omnibox::kOmniboxFuseboxUserEdGuidedTour);
+  registry_ = HomeModulesCardRegistry::Create(&profile_pref_service_,
+                                              &local_state_pref_service_);
+
+  EXPECT_GE(registry_->all_cards_input_size(), 3u);
+  ExpectCardRegistered(
+      registry_.get(), kFuseboxPromo,
+      {kFuseboxPromoShownCount, kEducationalTipShownCount, kIsFuseboxEligible});
+}
+
+// Tests that the Registry won't register the FuseboxPromo card when it is
+// disabled because of user's impression history.
+TEST_F(HomeModulesCardRegistryAndroidTest, TestFuseboxPromoCardDisabled) {
+  feature_list_.InitAndEnableFeature(omnibox::kOmniboxFuseboxUserEdGuidedTour);
+  for (int i = 0; i < kSingleEphemeralCardMaxImpressions; ++i) {
+    auto card = std::make_unique<FuseboxPromo>(&profile_pref_service_);
+    card->OnShow(&profile_pref_service_, &local_state_pref_service_);
+  }
+
+  registry_ = HomeModulesCardRegistry::Create(&profile_pref_service_,
+                                              &local_state_pref_service_);
+
+  ExpectCardNotRegistered(
+      registry_.get(), kFuseboxPromo,
+      {kFuseboxPromoShownCount, kEducationalTipShownCount, kIsFuseboxEligible});
 }
 
 }  // namespace segmentation_platform::home_modules

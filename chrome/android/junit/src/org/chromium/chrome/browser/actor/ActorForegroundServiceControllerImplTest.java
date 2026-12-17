@@ -136,17 +136,9 @@ public class ActorForegroundServiceControllerImplTest {
         mController.startAndBindService(() -> {});
         mController.getServiceConnectionForTesting().onServiceConnected(null, mBinder);
 
-        mController.startOrUpdateForegroundService(
-                /* newNotificationId= */ 1,
-                mNotification,
-                /* oldNotificationId= */ 2,
-                /* killOldNotification= */ true);
+        mController.startOrUpdateForegroundService(/* newNotificationId= */ 1, mNotification);
         verify(mServiceImpl)
-                .startOrUpdateForegroundService(
-                        /* newNotificationId= */ 1,
-                        mNotification,
-                        /* oldNotificationId= */ 2,
-                        /* killOldNotification= */ true);
+                .startOrUpdateForegroundService(/* newNotificationId= */ 1, mNotification);
 
         mController.stopActorForegroundService(/* flags= */ ServiceCompat.STOP_FOREGROUND_REMOVE);
         verify(mServiceImpl)
@@ -363,16 +355,6 @@ public class ActorForegroundServiceControllerImplTest {
     }
 
     @Test
-    public void testIsActivityVisibleForTabs_WithTabs_SilencesWhenTabInActivity() {
-        int tabId = 123;
-        ApplicationStatus.onStateChangeForTesting(mChromeActivity, ActivityState.CREATED);
-        ApplicationStatus.onStateChangeForTesting(mChromeActivity, ActivityState.RESUMED);
-        when(mTabModelSelector.getTabById(tabId)).thenReturn(mTab);
-
-        assertTrue(mController.isActivityVisibleForTabs(Collections.singleton(tabId)));
-    }
-
-    @Test
     public void testIsActivityVisibleForTabs_WithTabs_NoSilenceWhenTabNotInActivity() {
         int tabId = 123;
         ApplicationStatus.onStateChangeForTesting(mChromeActivity, ActivityState.CREATED);
@@ -537,6 +519,7 @@ public class ActorForegroundServiceControllerImplTest {
         ActorKeyedServiceFactory.setForTesting(null);
     }
 
+    // TODO(crbug.com/585092074): Move this test to a dedicated ActorTaskTest.
     @Test
     public void testActorTask_getTargetTabId() {
         long nativeTaskPtr = 123L;
@@ -638,6 +621,16 @@ public class ActorForegroundServiceControllerImplTest {
         assertTrue(
                 intent.getBooleanExtra(GlicIntentConstants.EXTRA_GLIC_PENDING_ACTOR_TASK, false));
         assertTrue(IntentHandler.wasIntentSenderChrome(intent));
+    }
+
+    @Test
+    public void testOnTaskCompleted_DelegatesToBackgroundManager() {
+        ActorKeyedService service = mock(ActorKeyedService.class);
+        mController.setBackgroundManagerForTesting(mMockBackgroundManager);
+
+        mController.onTaskCompleted(service, 123);
+
+        verify(mMockBackgroundManager).onTaskCompleted(service, 123);
     }
 
     public ServiceConnection getServiceConnectionForTesting() {

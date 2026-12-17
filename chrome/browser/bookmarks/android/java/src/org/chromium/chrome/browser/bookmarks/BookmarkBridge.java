@@ -151,9 +151,7 @@ class BookmarkBridge {
         mObservers.removeObserver(observer);
     }
 
-    /**
-     * @return Whether or not the underlying bookmark model is loaded.
-     */
+    /** Returns whether the underlying bookmark model is loaded. */
     public boolean isBookmarkModelLoaded() {
         return mIsNativeBookmarkModelLoaded;
     }
@@ -162,6 +160,7 @@ class BookmarkBridge {
      * Schedules a runnable to run after the bookmark model is loaded. If the model is already
      * loaded, executes the runnable immediately. If not, also kick off partner bookmark reading.
      *
+     * @param runAfterModelLoaded The runnable to run once the bookmark model is loaded.
      * @return Whether the given runnable is executed synchronously.
      */
     public boolean finishLoadingBookmarkModel(final Runnable runAfterModelLoaded) {
@@ -223,8 +222,8 @@ class BookmarkBridge {
     }
 
     /**
-     * @return The top level folders, including special folders (managed bookmarks, reading list,
-     *     partner bookmarks). Will show empty folder according to the logic in BookmarkClient.
+     * Returns the top level folders, including special folders (managed bookmarks, reading list,
+     * partner bookmarks). Will show empty folder according to the logic in BookmarkClient.
      */
     public List<BookmarkId> getTopLevelFolderIds() {
         return getTopLevelFolderIds(/* forceVisibleMask= */ BookmarkNodeMaskBit.NONE);
@@ -297,13 +296,13 @@ class BookmarkBridge {
     }
 
     /**
-     * Populates folderList with BookmarkIds of folders users can move bookmarks to and all folders
-     * have corresponding depth value in depthList. Folders having depths of 0 will be shown as
-     * top-layered folders. These include "Desktop Folder" itself as well as all children of
-     * "mobile" and "other". Children of 0-depth folders have depth of 1, and so on.
+     * Populates {@code folderList} with {@link BookmarkId}s of folders users can move bookmarks to,
+     * with corresponding depth values in {@code depthList}. The Mobile, Desktop (Bookmarks bar),
+     * and Other folders are included at depth 0 in fixed order; their direct child folders have
+     * depth 1, and so on.
      *
-     * <p>The result list will be sorted alphabetically by title. "mobile", "other", root node,
-     * managed folder, partner folder are NOT included as results.
+     * <p>Child folders within each parent are sorted alphabetically by title. The root node,
+     * managed folders, and partner folders are excluded.
      */
     @VisibleForTesting
     public void getAllFoldersWithDepths(List<BookmarkId> folderList, List<Integer> depthList) {
@@ -420,7 +419,8 @@ class BookmarkBridge {
     }
 
     /**
-     * @return BookmarkId representing special account "desktop" folder, namely "bookmark bar".
+     * Returns the BookmarkId representing the special account "desktop" folder, namely "bookmark
+     * bar".
      */
     public @Nullable BookmarkId getAccountDesktopFolderId() {
         ThreadUtils.assertOnUiThread();
@@ -435,6 +435,7 @@ class BookmarkBridge {
      * the exception of nodes added to the Managed Bookmarks folder, whose GUIDs are re-assigned at
      * start-up every time.
      *
+     * @param id The {@link BookmarkId} of the node to look up.
      * @return Bookmark GUID of the given node.
      */
     public @Nullable String getBookmarkGuidByIdForTesting(BookmarkId id) {
@@ -445,9 +446,7 @@ class BookmarkBridge {
                 .getBookmarkGuidByIdForTesting(mNativeBookmarkBridge, id.getId(), id.getType());
     }
 
-    /**
-     * @return The number of children that the given node has.
-     */
+    /** Returns the number of children that the given node has. */
     public int getChildCount(BookmarkId id) {
         ThreadUtils.assertOnUiThread();
         if (mNativeBookmarkBridge == 0) return 0;
@@ -457,9 +456,10 @@ class BookmarkBridge {
     }
 
     /**
-     * Reads sub-folder IDs, sub-bookmark IDs, or both of the given folder.
+     * Reads the available and reachable child IDs of the given folder.
      *
-     * @return Child IDs of the given folder, with the specified type.
+     * @param id The {@link BookmarkId} of the folder whose children are read.
+     * @return Available and reachable child IDs of the given folder.
      */
     public List<BookmarkId> getChildIds(BookmarkId id) {
         ThreadUtils.assertOnUiThread();
@@ -543,10 +543,10 @@ class BookmarkBridge {
     }
 
     /**
-     * Synchronously gets a list of bookmarks of the given type
+     * Synchronously gets a list of bookmarks of the given type.
      *
-     * @param powerBookmarkType The type of power bookmark type to search for (or null for all).
-     * @return List of bookmark IDs that are related to the given query.
+     * @param powerBookmarkType The {@link PowerBookmarkType} to match.
+     * @return List of bookmark IDs matching {@code powerBookmarkType}.
      */
     public List<BookmarkId> getBookmarksOfType(PowerBookmarkType powerBookmarkType) {
         ThreadUtils.assertOnUiThread();
@@ -637,7 +637,7 @@ class BookmarkBridge {
     }
 
     /**
-     * @return Whether the given bookmark exist in the current bookmark model, e.g., not deleted.
+     * Returns whether the given bookmark exists in the current bookmark model, e.g., not deleted.
      */
     public boolean doesBookmarkExist(@Nullable BookmarkId id) {
         ThreadUtils.assertOnUiThread();
@@ -653,6 +653,7 @@ class BookmarkBridge {
      * Check whether the given folder should be visible. This is for top permanent folders that we
      * want to hide when there is no child.
      *
+     * @param id The {@link BookmarkId} of the folder to check.
      * @return Whether the given folder should be visible.
      */
     public boolean isFolderVisible(BookmarkId id) {
@@ -672,6 +673,30 @@ class BookmarkBridge {
         ThreadUtils.assertOnUiThread();
         if (mNativeBookmarkBridge == 0) return;
         BookmarkBridgeJni.get().deleteBookmark(mNativeBookmarkBridge, bookmarkId);
+    }
+
+    /**
+     * Copies the specified bookmark or folder to the clipboard.
+     *
+     * @param bookmarkId The ID of the bookmark or folder to copy.
+     * @param isOffTheRecord Whether the copy was initiated from an incognito profile.
+     */
+    public void copyToClipboard(BookmarkId bookmarkId, boolean isOffTheRecord) {
+        ThreadUtils.assertOnUiThread();
+        if (mNativeBookmarkBridge == 0 || !mIsNativeBookmarkModelLoaded) return;
+        BookmarkBridgeJni.get().copyToClipboard(mNativeBookmarkBridge, bookmarkId, isOffTheRecord);
+    }
+
+    /**
+     * Copies the specified bookmark or folder to the clipboard and removes it from the model.
+     *
+     * @param bookmarkId The ID of the bookmark or folder to cut.
+     * @param isOffTheRecord Whether the cut was initiated from an incognito profile.
+     */
+    public void cutToClipboard(BookmarkId bookmarkId, boolean isOffTheRecord) {
+        ThreadUtils.assertOnUiThread();
+        if (mNativeBookmarkBridge == 0 || !mIsNativeBookmarkModelLoaded) return;
+        BookmarkBridgeJni.get().cutToClipboard(mNativeBookmarkBridge, bookmarkId, isOffTheRecord);
     }
 
     /**
@@ -1158,6 +1183,12 @@ class BookmarkBridge {
                 @JniType("std::u16string") String title);
 
         void deleteBookmark(long nativeBookmarkBridge, BookmarkId bookmarkId);
+
+        void copyToClipboard(
+                long nativeBookmarkBridge, BookmarkId bookmarkId, boolean isOffTheRecord);
+
+        void cutToClipboard(
+                long nativeBookmarkBridge, BookmarkId bookmarkId, boolean isOffTheRecord);
 
         void removeAllUserBookmarks(long nativeBookmarkBridge);
 

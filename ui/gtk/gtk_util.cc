@@ -23,6 +23,7 @@
 #include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_tokenizer.h"
 #include "base/strings/string_util.h"
@@ -38,6 +39,7 @@
 #include "ui/gtk/gtk_types.h"
 #include "ui/gtk/gtk_ui.h"
 #include "ui/gtk/gtk_ui_platform.h"
+#include "ui/gtk/nav_button_provider_gtk.h"
 #include "ui/linux/linux_ui.h"
 #include "ui/ozone/public/ozone_platform.h"
 #include "ui/views/widget/desktop_aura/desktop_window_tree_host_linux.h"
@@ -749,6 +751,20 @@ std::string GetGtkSettingsStringProperty(GtkSettings* settings,
   return prop_value;
 }
 
+std::vector<std::string> GetThemeChangedSignals(GtkSettings* settings) {
+  std::vector<std::string> signals = {
+      "notify::gtk-theme-name", "notify::gtk-application-prefer-dark-theme"};
+  // GTK 4.20+ binds these to the media features of the theme's CSS provider,
+  // so changing them restyles the theme directly.
+  for (const char* property :
+       {"gtk-interface-color-scheme", "gtk-interface-contrast"}) {
+    if (g_object_class_find_property(G_OBJECT_GET_CLASS(settings), property)) {
+      signals.push_back(base::StrCat({"notify::", property}));
+    }
+  }
+  return signals;
+}
+
 GtkIconTheme* GetDefaultIconTheme() {
   return GtkCheckVersion(4)
              ? gtk_icon_theme_get_for_display(gdk_display_get_default())
@@ -765,11 +781,13 @@ base::ScopedClosureRunner PrependIconThemeSearchPathForTesting(
   gint n_elements = 0;
   gtk_icon_theme_get_search_path(theme, &search_path, &n_elements);
   gtk_icon_theme_prepend_search_path(theme, path.value().c_str());
+  NavButtonProviderGtk::ClearIconCacheForTesting();  // IN-TEST
   return base::ScopedClosureRunner(base::BindOnce(
       [](GtkIconTheme* theme, gchar** search_path, gint n_elements) {
         gtk_icon_theme_set_search_path(
             theme, const_cast<const gchar**>(search_path), n_elements);
         g_strfreev(search_path);
+        NavButtonProviderGtk::ClearIconCacheForTesting();  // IN-TEST
       },
       theme, search_path, n_elements));
 }
@@ -895,7 +913,7 @@ GdkTexture* GetTextureFromRenderNode(GskRenderNode* node) {
     case GSK_TEXTURE_NODE:
       return gsk_texture_node_get_texture(node);
     case GSK_TEXTURE_SCALE_NODE:
-      return gsk_texture_node_get_texture(node);
+      return gsk_texture_scale_node_get_texture(node);
     default:
       break;
   }

@@ -2,21 +2,25 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "content/browser/site_per_process_browsertest.h"
-
 #include "build/build_config.h"
 #include "content/browser/renderer_host/cross_process_frame_connector.h"
 #include "content/browser/renderer_host/frame_tree.h"
 #include "content/browser/renderer_host/render_frame_proxy_host.h"
+#include "content/browser/site_per_process_browsertest.h"
 #include "content/common/features.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/content_browser_test_utils.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "content/shell/browser/shell.h"
 #include "content/test/render_document_feature.h"
 #include "content/test/render_widget_host_visibility_observer.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+
+#if BUILDFLAG(IS_WIN)
+#include "ui/base/ui_base_features.h"
+#endif
 
 namespace content {
 
@@ -59,8 +63,16 @@ class SitePerProcessBrowserTestWithoutSadFrameTabReload
     : public SitePerProcessBrowserTest {
  public:
   SitePerProcessBrowserTestWithoutSadFrameTabReload() {
-    feature_list_.InitAndDisableFeature(
-        features::kReloadHiddenTabsWithCrashedSubframes);
+    std::vector<base::test::FeatureRef> disabled_features = {
+        features::kReloadHiddenTabsWithCrashedSubframes};
+#if BUILDFLAG(IS_WIN)
+    // Native window occlusion is calculated asynchronously on Windows, so an
+    // occlusion update can arrive after a test calls
+    // UpdateWebContentsVisibility(Visibility::HIDDEN) and make the WebContents
+    // visible again.
+    disabled_features.push_back(features::kCalculateNativeWinOcclusion);
+#endif
+    feature_list_.InitWithFeatures(/*enabled_features=*/{}, disabled_features);
   }
 
  private:
@@ -226,10 +238,17 @@ class SitePerProcessBrowserTestWithSadFrameTabReload
     : public SitePerProcessBrowserTest {
  public:
   SitePerProcessBrowserTestWithSadFrameTabReload() {
-    // Disable the feature to mark hidden tabs with sad frames for reload, since
-    // it makes the scenario for which this test collects metrics impossible.
-    feature_list_.InitAndEnableFeature(
-        features::kReloadHiddenTabsWithCrashedSubframes);
+    std::vector<base::test::FeatureRef> disabled_features;
+#if BUILDFLAG(IS_WIN)
+    // Native window occlusion is calculated asynchronously on Windows, so an
+    // occlusion update can arrive after a test calls
+    // UpdateWebContentsVisibility(Visibility::HIDDEN) and make the WebContents
+    // visible again.
+    disabled_features.push_back(features::kCalculateNativeWinOcclusion);
+#endif
+    feature_list_.InitWithFeatures(
+        /*enabled_features=*/{features::kReloadHiddenTabsWithCrashedSubframes},
+        disabled_features);
   }
 
   void CrashProcess(FrameTreeNode* ftn) {
@@ -293,8 +312,9 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTestWithSadFrameTabReload,
   // Show the WebContents.  This should trigger a reload of the main frame.
   {
     base::HistogramTester histograms;
+    TestNavigationObserver reload_observer(web_contents());
     web_contents()->UpdateWebContentsVisibility(Visibility::VISIBLE);
-    EXPECT_TRUE(WaitForLoadStop(web_contents()));
+    reload_observer.Wait();
     histograms.ExpectUniqueSample(
         "Navigation.LoadIfNecessaryType",
         NavigationControllerImpl::NeedsReloadType::kCrashedSubframe, 1);

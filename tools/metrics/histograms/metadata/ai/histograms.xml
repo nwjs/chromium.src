@@ -127,7 +127,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="AI.LanguageModel.APIUsage.{LanguageModelFunctionName}.OptionsType"
-    enum="LanguageModelCreateOptionsType" expires_after="2027-03-16">
+    enum="LanguageModelCreateOptionsType" expires_after="2027-05-23">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -142,7 +142,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="AI.LanguageModel.APIUsage.{LanguageModelFunctionName}.SamplingMode"
-    enum="AILanguageModelSamplingMode" expires_after="2027-03-16">
+    enum="AILanguageModelSamplingMode" expires_after="2027-05-23">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -157,7 +157,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="AI.LanguageModel.APIUsage.{LanguageModelFunctionName}.TemperatureX1000"
-    units="tempX1000" expires_after="2027-03-16">
+    units="tempX1000" expires_after="2027-05-23">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -172,8 +172,23 @@ chromium-metrics-reviews@google.com.
   <token key="LanguageModelFunctionName" variants="LanguageModelFunctionName"/>
 </histogram>
 
+<histogram
+    name="AI.LanguageModel.APIUsage.{LanguageModelFunctionName}.ThinkingEffort"
+    enum="AILanguageModelThinkingEffort" expires_after="2027-09-20">
+  <owner>iahouma@google.com</owner>
+  <owner>ohjerry@google.com</owner>
+  <owner>chrome-chia-dev@google.com</owner>
+  <owner>src/chrome/browser/ai/OWNERS</owner>
+  <summary>
+    Records the `thinkingEffort` option passed to `LanguageModel.create()` or
+    `LanguageModel.availability()`. Recorded only when `thinkingEffort` is
+    explicitly specified.
+  </summary>
+  <token key="LanguageModelFunctionName" variants="LanguageModelFunctionName"/>
+</histogram>
+
 <histogram name="AI.LanguageModel.APIUsage.{LanguageModelFunctionName}.TopK"
-    units="tokens" expires_after="2027-03-16">
+    units="tokens" expires_after="2027-05-23">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -206,7 +221,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="AI.LanguageModel.APIUsage.{LanguageModelFunctionName}.{LanguageModelExpectedInputOrOutput}.Type"
-    enum="LanguageModelInputType" expires_after="2027-03-16">
+    enum="LanguageModelInputType" expires_after="2027-05-23">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -355,6 +370,19 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="AI.Session.LanguageModel.ThinkingEffort"
+    enum="AILanguageModelThinkingEffort" expires_after="2027-09-20">
+  <owner>iahouma@google.com</owner>
+  <owner>ohjerry@google.com</owner>
+  <owner>chrome-chia-dev@google.com</owner>
+  <owner>src/chrome/browser/ai/OWNERS</owner>
+  <summary>
+    Records the effective thinking effort tier (from per prompt options or the
+    session default) each time a `LanguageModel` session starts generating a
+    prompt response (not recorded for `append()` calls).
+  </summary>
+</histogram>
+
 <histogram name="AI.Session.{SessionType}.ContextTime" units="ms"
     expires_after="2027-03-16">
   <owner>iahouma@google.com</owner>
@@ -369,7 +397,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="AI.Session.{SessionType}.ContextTokens" units="tokens"
-    expires_after="2027-03-16">
+    expires_after="2027-05-23">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -382,7 +410,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="AI.Session.{SessionType}.Crashed" enum="BooleanYesNo"
-    expires_after="2027-03-16">
+    expires_after="2027-05-16">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -395,7 +423,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="AI.Session.{SessionType}.FirstResponseTime" units="ms"
-    expires_after="2027-03-16">
+    expires_after="2027-05-23">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -408,7 +436,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="AI.Session.{SessionType}.PromptRequestSize" units="characters"
-    expires_after="2027-03-16">
+    expires_after="2027-05-23">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -421,7 +449,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="AI.Session.{SessionType}.PromptResponseCallbackCount"
-    units="times" expires_after="2027-03-16">
+    units="times" expires_after="2027-05-23">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -434,7 +462,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="AI.Session.{SessionType}.PromptResponseSize"
-    units="characters" expires_after="2027-03-16">
+    units="characters" expires_after="2027-11-15">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -447,7 +475,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="AI.Session.{SessionType}.PromptResponseStatus"
-    enum="AIModelStreamingResponseStatus" expires_after="2027-03-16">
+    enum="AIModelStreamingResponseStatus" expires_after="2027-05-16">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -460,7 +488,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="AI.Session.{SessionType}.ResponseCompleteTime" units="ms"
-    expires_after="2027-03-16">
+    expires_after="2027-05-23">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -502,7 +530,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="AI.Summarizer.APIUsage.{WritingAssistanceFunctionName}.CoreOptionType"
-    enum="WritingAssistanceMetricsOptionType" expires_after="2027-03-16">
+    enum="WritingAssistanceMetricsOptionType" expires_after="2027-05-23">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -516,7 +544,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="AI.Translation.LoadTranslateKitErrorCode"
-    enum="WinGetLastError" expires_after="2027-03-16">
+    enum="WinGetLastError" expires_after="2027-11-15">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>evliu@google.com</owner>
@@ -531,7 +559,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="AI.Translation.LoadTranslateKitResult"
-    enum="LoadTranslateKitResult" expires_after="2027-03-16">
+    enum="LoadTranslateKitResult" expires_after="2027-05-16">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>evliu@google.com</owner>
@@ -545,8 +573,48 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="AI.Translation.ModelReloadSuccess" enum="BooleanSuccess"
+    expires_after="2027-11-15">
+  <owner>jaeone@google.com</owner>
+  <owner>chrome-chia-dev@google.com</owner>
+  <owner>src/chrome/browser/ai/OWNERS</owner>
+  <summary>
+    Records whether the translation service could load the TranslateKit model of
+    a translator again after it unloaded it, for idle time or memory pressure.
+    Logged on the first translation after each unload. A failure makes that
+    translation fail. See on_device_translation::TranslateKitClient.
+  </summary>
+</histogram>
+
+<histogram name="AI.Translation.ModelReloadTime" units="ms"
+    expires_after="2027-11-15">
+  <owner>jaeone@google.com</owner>
+  <owner>chrome-chia-dev@google.com</owner>
+  <owner>src/chrome/browser/ai/OWNERS</owner>
+  <summary>
+    Records how long the translation service took to load the TranslateKit model
+    of a translator again after it unloaded it, for idle time or memory
+    pressure. Logged on the first translation after each unload, only when the
+    load works. The translation waits for the load. See
+    on_device_translation::TranslateKitClient.
+  </summary>
+</histogram>
+
+<histogram name="AI.Translation.ModelUnloadReason"
+    enum="TranslateKitModelUnloadReason" expires_after="2027-11-15">
+  <owner>jaeone@google.com</owner>
+  <owner>chrome-chia-dev@google.com</owner>
+  <owner>src/chrome/browser/ai/OWNERS</owner>
+  <summary>
+    Records why the translation service unloaded the TranslateKit model of a
+    translator. The service keeps the translator of a language pair after a page
+    destroys it, so this also counts translators that no page holds. Logged once
+    for each model that unloads. See on_device_translation::TranslateKitClient.
+  </summary>
+</histogram>
+
 <histogram name="AI.{SessionType}.AvailabilityV2" enum="Availability"
-    expires_after="2027-03-16">
+    expires_after="2027-05-16">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -560,7 +628,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="AI.{WritingAssistanceType}.APIUsage.{WritingAssistanceFunctionName}.CoreOptionFormat"
-    enum="WritingAssistanceMetricsOptionFormat" expires_after="2027-03-16">
+    enum="WritingAssistanceMetricsOptionFormat" expires_after="2027-05-23">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -576,7 +644,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="AI.{WritingAssistanceType}.APIUsage.{WritingAssistanceFunctionName}.CoreOptionLength"
-    enum="WritingAssistanceMetricsOptionLength" expires_after="2027-03-16">
+    enum="WritingAssistanceMetricsOptionLength" expires_after="2027-05-23">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>
@@ -608,7 +676,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="AI.{WritingAssistanceType}.APIUsage.{WritingAssistanceFunctionName}.{LanguageMetric}"
-    enum="LocaleCodeBCP47" expires_after="2027-03-16">
+    enum="LocaleCodeBCP47" expires_after="2027-05-23">
   <owner>iahouma@google.com</owner>
   <owner>ohjerry@google.com</owner>
   <owner>chrome-chia-dev@google.com</owner>

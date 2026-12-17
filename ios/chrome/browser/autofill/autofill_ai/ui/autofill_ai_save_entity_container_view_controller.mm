@@ -4,6 +4,7 @@
 
 #import "ios/chrome/browser/autofill/autofill_ai/ui/autofill_ai_save_entity_container_view_controller.h"
 
+#import "base/i18n/language_tag.h"
 #import "base/strings/sys_string_conversions.h"
 #import "components/strings/grit/components_strings.h"
 #import "ios/chrome/browser/autofill/autofill_ai/public/autofill_ai_constants.h"
@@ -124,9 +125,12 @@ constexpr CGFloat kButtonStackVerticalMargin = 16;
 
 - (void)setNewEntity:(autofill::EntityInstance)newEntity
             oldEntity:(std::optional<autofill::EntityInstance>)oldEntity
-    saveIsSynchronous:(BOOL)saveIsSynchronous {
+    saveIsSynchronous:(BOOL)saveIsSynchronous
+            appLocale:(const base::i18n::LanguageTag&)appLocale {
   // Forward the data to the table view controller for display.
-  [_tableViewController setNewEntity:newEntity oldEntity:oldEntity];
+  [_tableViewController setNewEntity:newEntity
+                           oldEntity:oldEntity
+                           appLocale:appLocale];
 
   autofill::EntityTypeName typeName = newEntity.type().name();
   NSString* titleString =
@@ -205,8 +209,11 @@ constexpr CGFloat kButtonStackVerticalMargin = 16;
 
 #pragma mark - Private
 
-// Updates navigation and action buttons based on `_showsExplicitDeclineButton`.
+// Updates navigation and action buttons, including the `_saveButton` style,
+// based on `_showsExplicitDeclineButton`.
 - (void)updateLayoutForExplicitDeclineButton {
+  _saveButton.style = _showsExplicitDeclineButton ? ChromeButtonStyleTertiary
+                                                  : ChromeButtonStylePrimary;
   if (_showsExplicitDeclineButton) {
     self.navigationItem.leftBarButtonItem = nil;
     if (!_noThanksButton) {
@@ -238,7 +245,7 @@ constexpr CGFloat kButtonStackVerticalMargin = 16;
 // Creates the sticky "No thanks" action button.
 - (ChromeButton*)createNoThanksButton {
   ChromeButton* button =
-      [[ChromeButton alloc] initWithStyle:ChromeButtonStylePrimary];
+      [[ChromeButton alloc] initWithStyle:ChromeButtonStyleTertiary];
   button.enabled = _saveButton ? _saveButton.enabled : YES;
   [button
       setTitle:

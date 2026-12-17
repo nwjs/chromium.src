@@ -42,21 +42,19 @@ export class SettingsPayOverTimeIssuerListEntryElement extends CrLitElement {
   static override get properties() {
     return {
       payOverTimeIssuer: {type: Object},
-
-      autofillEnableWalletBrandingEnabled_: {type: Boolean},
-
-      autofillEnableGradientGoogleLogosEnabled_: {type: Boolean},
     };
   }
 
   accessor payOverTimeIssuer:
       chrome.autofillPrivate.PayOverTimeIssuerEntry = {};
 
-  private accessor autofillEnableWalletBrandingEnabled_: boolean =
+  private readonly autofillEnableWalletBrandingEnabled_: boolean =
       loadTimeData.getBoolean('autofillEnableWalletBranding');
 
-  private accessor autofillEnableGradientGoogleLogosEnabled_: boolean =
+  // <if expr="_google_chrome">
+  private readonly autofillEnableGradientGoogleLogosEnabled_: boolean =
       loadTimeData.getBoolean('autofillEnableGradientGoogleLogos');
+  // </if>
 
   /**
    * When the provided `imageSrc` points toward an issuer's default logo art,
@@ -84,6 +82,7 @@ export class SettingsPayOverTimeIssuerListEntryElement extends CrLitElement {
         loadTimeData.getString('managePaymentMethodsUrl'));
   }
 
+  // <if expr="_google_chrome">
   protected getGooglePayLightModeLogoSrcSet_(): string {
     const logoId = this.autofillEnableGradientGoogleLogosEnabled_ ?
         'chrome://theme/IDR_AUTOFILL_GOOGLE_PAY_WITH_GRADIENT_SMALL' :
@@ -97,6 +96,7 @@ export class SettingsPayOverTimeIssuerListEntryElement extends CrLitElement {
         'chrome://theme/IDR_AUTOFILL_GOOGLE_PAY_DARK_SMALL';
     return getScaledSrcSet(logoId);
   }
+  // </if>
 }
 
 declare global {

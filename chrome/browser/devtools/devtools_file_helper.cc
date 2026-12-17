@@ -4,7 +4,9 @@
 
 #include "chrome/browser/devtools/devtools_file_helper.h"
 
+#include <algorithm>
 #include <set>
+#include <string_view>
 #include <vector>
 
 #include "base/base64.h"
@@ -12,13 +14,18 @@
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
+#include "base/json/string_escape.h"
 #include "base/json/values_util.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversion_utils.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
+#include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/devtools_file_watcher.h"
 #include "chrome/browser/download/download_prefs.h"
@@ -122,6 +129,70 @@ void AppendToFile(const base::FilePath& path, const std::string& content) {
   }
 }
 
+constexpr bool IsBidiControlCharacter(base_icu::UChar32 code_point) {
+  return code_point == 0x061C ||
+         (code_point >= 0x200E && code_point <= 0x200F) ||
+         (code_point >= 0x202A && code_point <= 0x202E) ||
+         (code_point >= 0x2066 && code_point <= 0x2069);
+}
+
+constexpr bool IsDisallowedUnicodeFormatOrSeparator(
+    base_icu::UChar32 code_point) {
+  // Reject zero-width space, line/paragraph separators, word joiner, and
+  // BOM/ZWNBSP, while preserving U+200C (ZWNJ) and U+200D (ZWJ) for valid
+  // orthography and emoji sequences.
+  return code_point == 0x200B || code_point == 0x2028 || code_point == 0x2029 ||
+         code_point == 0x2060 || code_point == 0xFEFF;
+}
+
+bool IsValidLocalAbsoluteDirectoryPath(std::string_view file_system_path) {
+  if (file_system_path.empty()) {
+    return false;
+  }
+  for (size_t index = 0; index < file_system_path.size(); ++index) {
+    base_icu::UChar32 code_point = 0;
+    if (!base::ReadUnicodeCharacter(file_system_path, &index, &code_point) ||
+        base::IsUnicodeControl(code_point) ||
+        IsBidiControlCharacter(code_point) ||
+        IsDisallowedUnicodeFormatOrSeparator(code_point)) {
+      return false;
+    }
+  }
+
+  std::u16string trimmed;
+  if (base::TrimWhitespace(base::UTF8ToUTF16(file_system_path), base::TRIM_ALL,
+                           &trimmed) != base::TRIM_NONE ||
+      trimmed.empty()) {
+    return false;
+  }
+
+  base::FilePath path = base::FilePath::FromUTF8Unsafe(file_system_path);
+  if (!path.IsAbsolute() || path.IsNetwork() || path.ReferencesParent() ||
+      path.StripTrailingSeparators() == path.DirName()) {
+    return false;
+  }
+
+  const std::vector<base::FilePath::StringType> components =
+      path.GetComponents();
+  if (std::ranges::contains(
+          components,
+          base::FilePath::StringViewType(base::FilePath::kCurrentDirectory))) {
+    return false;
+  }
+#if BUILDFLAG(IS_WIN)
+  if (file_system_path.find(':', 2) != std::string_view::npos ||
+      std::ranges::any_of(
+          components, [](const base::FilePath::StringType& component) {
+            return !component.empty() &&
+                   (component.back() == FILE_PATH_LITERAL('.') ||
+                    component.back() == FILE_PATH_LITERAL(' '));
+          })) {
+    return false;
+  }
+#endif
+  return true;
+}
+
 }  // namespace
 
 DevToolsFileHelper::FileSystem::FileSystem() = default;
@@ -161,22 +232,28 @@ void DevToolsFileHelper::Save(const std::string& url,
                               SelectFileCallback select_file_callback,
                               SaveCallback save_callback,
                               CanceledCallback canceled_callback) {
+  if (user_mediated_saves_only_) {
+    save_as = true;
+  }
   auto it = saved_files_.find(url);
   if (it != saved_files_.end() && !save_as) {
-    SaveToFileSelected(url, content, is_base64, std::move(save_callback),
+    SaveToFileSelected(url, content, is_base64,
+                       /*expected_user_mediated_saves_only=*/false,
+                       std::move(save_callback), base::DoNothing(),
                        ui::SelectedFileInfo(it->second));
     return;
   }
 
-  const base::DictValue& file_map =
-      profile_->GetPrefs()->GetDict(prefs::kDevToolsEditedFiles);
   base::FilePath initial_path;
-
-  if (const base::Value* path_value =
-          file_map.Find(devtools::Md5OfUrlAsHexForDevTools(url))) {
-    std::optional<base::FilePath> path = base::ValueToFilePath(*path_value);
-    if (path) {
-      initial_path = std::move(*path);
+  if (!user_mediated_saves_only_) {
+    const base::DictValue& file_map =
+        profile_->GetPrefs()->GetDict(prefs::kDevToolsEditedFiles);
+    if (const base::Value* path_value =
+            file_map.Find(devtools::Md5OfUrlAsHexForDevTools(url))) {
+      std::optional<base::FilePath> path = base::ValueToFilePath(*path_value);
+      if (path) {
+        initial_path = std::move(*path);
+      }
     }
   }
 
@@ -205,11 +282,14 @@ void DevToolsFileHelper::Save(const std::string& url,
     }
   }
 
+  auto [cancel_on_dialog, cancel_on_stale] =
+      base::SplitOnceCallback(std::move(canceled_callback));
   std::move(select_file_callback)
       .Run(base::BindOnce(&DevToolsFileHelper::SaveToFileSelected,
                           weak_factory_.GetWeakPtr(), url, content, is_base64,
-                          std::move(save_callback)),
-           std::move(canceled_callback), initial_path);
+                          user_mediated_saves_only_, std::move(save_callback),
+                          std::move(cancel_on_stale)),
+           std::move(cancel_on_dialog), initial_path);
 }
 
 void DevToolsFileHelper::Append(const std::string& url,
@@ -224,30 +304,47 @@ void DevToolsFileHelper::Append(const std::string& url,
       std::move(callback));
 }
 
+void DevToolsFileHelper::RestrictToUserMediatedSaves() {
+  if (user_mediated_saves_only_) {
+    return;
+  }
+  user_mediated_saves_only_ = true;
+  saved_files_.clear();
+}
+
 void DevToolsFileHelper::SaveToFileSelected(
     const std::string& url,
     std::string content,
     bool is_base64,
+    bool expected_user_mediated_saves_only,
     SaveCallback callback,
+    CanceledCallback canceled_callback,
     const ui::SelectedFileInfo& file_info) {
+  if (expected_user_mediated_saves_only != user_mediated_saves_only_) {
+    std::move(canceled_callback).Run();
+    return;
+  }
   GetLastSavePath() = file_info.path();
   saved_files_[url] = file_info;
 
-  ScopedDictPrefUpdate update(profile_->GetPrefs(),
-                              prefs::kDevToolsEditedFiles);
-  base::DictValue& files_map = update.Get();
+  if (!user_mediated_saves_only_) {
+    ScopedDictPrefUpdate update(profile_->GetPrefs(),
+                                prefs::kDevToolsEditedFiles);
+    base::DictValue& files_map = update.Get();
 
 #if BUILDFLAG(IS_ANDROID)
-  // On Android, the selected file path can be a content URL that isn't supposed
-  // to be shown to the user. In that case, store the display name instead.
-  base::FilePath path_in_prefs = file_info.display_name.empty()
-                                     ? file_info.path()
-                                     : base::FilePath(file_info.display_name);
+    // On Android, the selected file path can be a content URL that isn't
+    // supposed to be shown to the user. In that case, store the display name
+    // instead.
+    base::FilePath path_in_prefs = file_info.display_name.empty()
+                                       ? file_info.path()
+                                       : base::FilePath(file_info.display_name);
 #else
-  base::FilePath path_in_prefs = file_info.path();
+    base::FilePath path_in_prefs = file_info.path();
 #endif  // BUILDFLAG(IS_ANDROID)
-  files_map.Set(devtools::Md5OfUrlAsHexForDevTools(url),
-                base::FilePathToValue(path_in_prefs));
+    files_map.Set(devtools::Md5OfUrlAsHexForDevTools(url),
+                  base::FilePathToValue(path_in_prefs));
+  }
 
   std::string file_system_path = file_info.path().AsUTF8Unsafe();
   // Run 'SaveCallback' only once we have actually written the file, but
@@ -302,31 +399,27 @@ void DevToolsFileHelper::ConnectAutomaticFileSystem(
     ConnectCallback connect_callback) {
   CHECK(file_system_uuid.is_valid(), base::NotFatalUntil::M161);
 
-  // Reject unsafe network, relative, or parent-referencing paths synchronously
-  // to avoid performing any filesystem existence/presence checks.
-  base::FilePath path = base::FilePath::FromUTF8Unsafe(file_system_path);
-  if (!path.IsAbsolute() || path.IsNetwork() || path.ReferencesParent()) {
-    LOG(ERROR) << "Rejected automatic file system " << file_system_path
-               << " with UUID " << file_system_uuid
-               << " (not a safe local absolute path).";
+  // Reject invalid, root, network, relative, or dot-referencing paths
+  // synchronously to avoid performing any filesystem existence/presence checks.
+  if (!IsValidLocalAbsoluteDirectoryPath(file_system_path)) {
+    LOG(ERROR) << "Rejected automatic file system "
+               << base::GetQuotedJSONString(file_system_path) << " with UUID "
+               << file_system_uuid << " (not a safe local absolute path).";
     std::move(connect_callback).Run(false);
     FailedToAddFileSystem(kIllegalPath);
     return;
   }
+  base::FilePath path = base::FilePath::FromUTF8Unsafe(file_system_path);
 
   auto* permission_context =
       FileSystemAccessPermissionContextFactory::GetForProfile(profile_);
   if (permission_context) {
     content::PathInfo path_info(path);
-    // TODO(crbug.com/545006893): DevTools automatic file systems can write to
-    // disk, but currently use AccessTrigger::kProgrammaticRead. Investigate
-    // updating this to a write trigger. This CL is a pure refactoring so we
-    // avoid making behavioral changes here.
     permission_context->ConfirmSensitiveEntryAccess(
         url::Origin(), path_info,
         content::FileSystemAccessPermissionContext::HandleType::kDirectory,
         content::FileSystemAccessPermissionContext::AccessTrigger::
-            kProgrammaticRead,
+            kProgrammaticWrite,
         content::GlobalRenderFrameHostId(),
         base::BindOnce(
             &DevToolsFileHelper::CheckBlocklistAndConnectAutomaticFileSystem,
@@ -568,9 +661,11 @@ bool DevToolsFileHelper::IsFileInFileSystem(const std::string& file_path) {
   if (path.ReferencesParent()) {
     return false;
   }
+  path = path.NormalizePathSeparators().StripTrailingSeparators();
   for (const auto& pair : file_system_paths_) {
-    base::FilePath file_system_path =
-        base::FilePath::FromUTF8Unsafe(pair.first);
+    base::FilePath file_system_path = base::FilePath::FromUTF8Unsafe(pair.first)
+                                          .NormalizePathSeparators()
+                                          .StripTrailingSeparators();
     if (file_system_path == path || file_system_path.IsParent(path)) {
       return true;
     }

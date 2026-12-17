@@ -52,8 +52,11 @@ interface PageElementTypes {
   locationMismatchHelpButton: HTMLButtonElement;
   ineligibleAccountHelpButton: HTMLButtonElement;
   ineligibleAccountPanel: HTMLElement;
-  relaunchRequiredPanel: HTMLElement;
+  providerChangePanel: HTMLElement;
+  providerChangeHeadline: HTMLElement;
+  providerChangeBody: HTMLElement;
   relaunchButton: HTMLButtonElement;
+  continueButton: HTMLButtonElement;
 }
 
 const $: PageElementTypes = new Proxy({}, {
@@ -64,7 +67,32 @@ const $: PageElementTypes = new Proxy({}, {
 
 type PanelId = 'loadingPanel'|'guestPanel'|'offlinePanel'|'errorPanel'|
     'unavailablePanel'|'ineligibleAccountPanel'|'disabledByAdminPanel'|
-    'signInPanel'|'locationMismatchPanel'|'relaunchRequiredPanel';
+    'signInPanel'|'locationMismatchPanel'|'providerChangePanel';
+
+type ProviderChangeState =
+    WebUiState.kPendingProviderChangeGeminiToGeic|
+    WebUiState.kProviderSwitchNoticeGeicToGemini;
+
+interface ProviderChangePanel {
+  header: string;
+  body: string;
+  // Whether to show the continue button instead of the relaunch button.
+  showContinueButton: boolean;
+}
+
+const PROVIDER_CHANGE_PANELS:
+    Record<ProviderChangeState, ProviderChangePanel> = {
+      [WebUiState.kPendingProviderChangeGeminiToGeic]: {
+        header: 'relaunchRequiredGeminiToGeicNoticeHeader',
+        body: 'relaunchRequiredGeminiToGeicNotice',
+        showContinueButton: false,
+      },
+      [WebUiState.kProviderSwitchNoticeGeicToGemini]: {
+        header: 'providerSwitchNoticeGeicToGeminiHeader',
+        body: 'providerSwitchNoticeGeicToGemini',
+        showContinueButton: true,
+      },
+    };
 
 interface StateDescriptor {
   onEnter?: () => void;
@@ -135,10 +163,16 @@ export class GlicAppController implements WebviewDelegate {
   // change was pending. Fixed for the page's lifetime, and takes priority over
   // the profile ready state.
   private hasPendingProviderChange = false;
+  // Whether the instance that adopted this page has a provider switch to tell
+  // the user about. Cleared when the user continues, and takes priority over
+  // the profile ready state until then.
+  private hasProviderSwitchNotice = false;
 
   // Loading stage, affects metrics only.
   private loadingStage: LoadingStage = LoadingStage.NOT_LOADING;
   private loadingStageStartTimestampMs?: DOMHighResTimeStamp;
+
+  private maxWaitTimeMs = kMaxWaitTimeMs;
 
   private panelStateKind: PanelStateKind = PanelStateKind.kHidden;
 
@@ -219,6 +253,9 @@ export class GlicAppController implements WebviewDelegate {
     $.relaunchButton.addEventListener('click', () => {
       this.browserProxy.pageHandler.relaunchForProviderChange();
     });
+    $.continueButton.addEventListener('click', () => {
+      this.continueFromProviderSwitchNotice();
+    });
     $.showError.addEventListener('click', () => {
       this.showPanel('guestPanel');
     });
@@ -240,8 +277,8 @@ export class GlicAppController implements WebviewDelegate {
         });
 
     this.browserProxy.preloadPageCallbackRouter.onGuestProcessGone.addListener(
-        () => {
-          this.webviewError('guest process gone');
+        (reason: ClientLoadErrorReason) => {
+          this.onGuestProcessGone(reason);
         });
 
     if (kShowErrorAllowed) {
@@ -262,11 +299,9 @@ export class GlicAppController implements WebviewDelegate {
     this.initializeIcons_();
   }
 
-  webviewError(reason: string): void {
-    console.warn(`webview exit. reason: ${reason}`);
-    this.setErrorState(
-        WebUiErrorReason.WEBVIEW_ERROR,
-        ClientLoadErrorReason.kGuestProcessGone);
+  onGuestProcessGone(reason: ClientLoadErrorReason): void {
+    console.warn(`guest process gone. reason: ${reason}`);
+    this.setErrorState(WebUiErrorReason.WEBVIEW_ERROR, reason);
   }
 
   onGuestNavigationStarted(): void {
@@ -351,10 +386,24 @@ export class GlicAppController implements WebviewDelegate {
           }
         }
         break;
+      case GuestPageType.kOffline:
+        this.setErrorState(
+            WebUiErrorReason.LOAD_ERROR, ClientLoadErrorReason.kOffline);
+        break;
       case GuestPageType.kLoadError:
         this.setErrorState(
             WebUiErrorReason.LOAD_ERROR,
             ClientLoadErrorReason.kGuestLoadFailed);
+        break;
+      case GuestPageType.kHttpClientError:
+        this.setErrorState(
+            WebUiErrorReason.LOAD_ERROR,
+            ClientLoadErrorReason.kGuestHttpClientError);
+        break;
+      case GuestPageType.kHttpServerError:
+        this.setErrorState(
+            WebUiErrorReason.LOAD_ERROR,
+            ClientLoadErrorReason.kGuestHttpServerError);
         break;
       case GuestPageType.kOriginBlocked:
         this.setErrorState(
@@ -363,6 +412,9 @@ export class GlicAppController implements WebviewDelegate {
         break;
       case GuestPageType.kDisabledByAdmin:
         this.webviewDeniedByAdmin();
+        break;
+      case GuestPageType.kSignInRequired:
+        this.setState(WebUiState.kSignIn);
         break;
       default:
         assertNotReachedCase(type);
@@ -447,6 +499,7 @@ export class GlicAppController implements WebviewDelegate {
       case WebUiState.kLocationMismatch:
       case WebUiState.kIneligibleAccount:
       case WebUiState.kPendingProviderChangeGeminiToGeic:
+      case WebUiState.kProviderSwitchNoticeGeicToGemini:
         return true;
       default:
         assertNotReachedCase(state);
@@ -622,7 +675,20 @@ export class GlicAppController implements WebviewDelegate {
         onEnter:
             () => {
               this.destroyWebview();
-              this.showPanel('relaunchRequiredPanel');
+              this.showProviderChangePanel(
+                  WebUiState.kPendingProviderChangeGeminiToGeic);
+            },
+      },
+    ],
+    [
+      WebUiState.kProviderSwitchNoticeGeicToGemini,
+      {
+        clientLoadErrorReason: ClientLoadErrorReason.kProviderSwitchNotice,
+        onEnter:
+            () => {
+              this.destroyWebview();
+              this.showProviderChangePanel(
+                  WebUiState.kProviderSwitchNoticeGeicToGemini);
             },
       },
     ],
@@ -758,6 +824,10 @@ export class GlicAppController implements WebviewDelegate {
       this.setState(WebUiState.kPendingProviderChangeGeminiToGeic);
       return;
     }
+    if (this.hasProviderSwitchNotice) {
+      this.setState(WebUiState.kProviderSwitchNoticeGeicToGemini);
+      return;
+    }
 
     const readyState = this.profileReadyState;
     assert(readyState !== undefined);
@@ -889,7 +959,7 @@ export class GlicAppController implements WebviewDelegate {
 
   private startClientLoadTimeout(): void {
     // The web client is not yet ready, so wait for the remainder of
-    // `kMaxWaitTimeMs`. Switch to error state at that time unless interrupted
+    // `maxWaitTimeMs`. Switch to error state at that time unless interrupted
     // by `webClientReady`.
     this.loadingTimer = setTimeout(() => {
       console.warn('Exceeded timeout waiting for client to load');
@@ -903,7 +973,22 @@ export class GlicAppController implements WebviewDelegate {
             LoadingStage.MAX_VALUE + 1);
       }
       this.trackLoadingStageEnd();
-    }, Math.max(0, kMaxWaitTimeMs - kMinHoldLoadingTimeMs));
+    }, Math.max(0, this.maxWaitTimeMs - kMinHoldLoadingTimeMs));
+  }
+
+  expireClientLoadTimeoutForTesting(): void {
+    assert(
+        this.state === WebUiState.kBeginLoad ||
+        this.state === WebUiState.kShowLoading ||
+        this.state === WebUiState.kFinishLoading ||
+        this.state === WebUiState.kGuestLoaded);
+    this.maxWaitTimeMs = 0;
+    if ((this.state === WebUiState.kFinishLoading ||
+         this.state === WebUiState.kGuestLoaded) &&
+        this.loadingTimer !== undefined) {
+      this.cancelTimeout();
+      this.startClientLoadTimeout();
+    }
   }
 
   // Show one webUI panel and hide the others. The widget is resized to fit the
@@ -917,12 +1002,17 @@ export class GlicAppController implements WebviewDelegate {
     const panelStateKindSection = getRequiredElement('localPanels');
     panelStateKindSection.classList.toggle('hidden', id === 'guestPanel');
 
-    // Focus the webview when the guest panel is shown.
+    // Focus the webview when the guest panel is shown, or the provider-change
+    // dialog panel so screen readers announce it.
     // b/475260887: webview.focus() won't focus the client page if the
     // <webview> element is invisible (due to an ancestor element having
     // display: none or HTML hidden attribute).
     if (id === 'guestPanel') {
       this.webview?.focus();
+    } else if (
+        id === 'providerChangePanel' &&
+        !$.providerChangePanel.contains(document.activeElement)) {
+      $.providerChangePanel.focus();
     }
   }
 
@@ -972,7 +1062,7 @@ export class GlicAppController implements WebviewDelegate {
             WebUiErrorReason.TIMEOUT_WARMED,
             ClientLoadErrorReason.kWarmedTimeout);
       }
-    }, kMaxWaitTimeMs);
+    }, this.maxWaitTimeMs);
   }
 
   webClientStateChanged(state: WebClientState): void {
@@ -1048,6 +1138,46 @@ export class GlicAppController implements WebviewDelegate {
   showPendingProviderChange(): void {
     this.hasPendingProviderChange = true;
     this.setState(WebUiState.kPendingProviderChangeGeminiToGeic);
+  }
+
+  // Called when this page is adopted by an instance that has a provider switch
+  // to tell the user about.
+  showProviderSwitchNotice(): void {
+    this.hasProviderSwitchNotice = true;
+    this.setState(WebUiState.kProviderSwitchNoticeGeicToGemini);
+  }
+
+  // Called when the user continues from the provider switch notice. Loads the
+  // client.
+  private continueFromProviderSwitchNotice(): void {
+    // Ignore a repeated click while the panel is still showing.
+    if (!this.hasProviderSwitchNotice) {
+      return;
+    }
+    this.browserProxy.pageHandler.acknowledgeProviderSwitchNotice();
+    this.hideProviderSwitchNotice();
+  }
+
+  // Called when the provider switch notice is no longer due, e.g. because the
+  // user continued from it in another instance. Loads the client.
+  hideProviderSwitchNotice(): void {
+    if (!this.hasProviderSwitchNotice) {
+      return;
+    }
+    this.hasProviderSwitchNotice = false;
+    this.reload();
+  }
+
+  // Shows the relaunch panel, which is shared by the relaunch prompt and the
+  // provider switch notice. Sets the text and both buttons every time, since
+  // the panel is reused.
+  private showProviderChangePanel(state: ProviderChangeState): void {
+    const {header, body, showContinueButton} = PROVIDER_CHANGE_PANELS[state];
+    $.providerChangeHeadline.textContent = loadTimeData.getString(header);
+    $.providerChangeBody.textContent = loadTimeData.getString(body);
+    $.relaunchButton.hidden = showContinueButton;
+    $.continueButton.hidden = !showContinueButton;
+    this.showPanel('providerChangePanel');
   }
 
   clientReadyStateChanged(ready: boolean): void {
@@ -1136,8 +1266,9 @@ export class GlicAppController implements WebviewDelegate {
       this.profileReadyInitialState.resolve();
       return;
     }
-    // The relaunch panel takes priority over the profile ready state.
-    if (this.hasPendingProviderChange) {
+    // The relaunch panel and the provider switch notice take priority over the
+    // profile ready state.
+    if (this.hasPendingProviderChange || this.hasProviderSwitchNotice) {
       return;
     }
     switch (this.profileReadyState) {

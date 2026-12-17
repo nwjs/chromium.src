@@ -495,6 +495,19 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
   // Return the nearest fragmentation context root, if any.
   LayoutBox* ContainingFragmentationContextRoot() const;
 
+  class InLayoutScope {
+    STACK_ALLOCATED();
+
+   public:
+    explicit InLayoutScope(LayoutObject* obj) : object_(obj) {
+      object_->SetBeingLaidOut(true);
+    }
+    ~InLayoutScope() { object_->SetBeingLaidOut(false); }
+
+   private:
+    LayoutObject* object_;
+  };
+
 #if DCHECK_IS_ON()
   void SetHasAXObject(bool flag) {
     NOT_DESTROYED();
@@ -1255,6 +1268,10 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
     NOT_DESTROYED();
     return false;
   }
+  virtual bool IsSVGRect() const {
+    NOT_DESTROYED();
+    return false;
+  }
   virtual bool IsSVGTextPath() const {
     NOT_DESTROYED();
     return false;
@@ -1580,6 +1597,17 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
     NOT_DESTROYED();
     return IsBox() && Style().EffectiveOverscrollContainerType() !=
                           EOverscrollContainerType::kNone;
+  }
+
+  // True if this is the document's primary <body> overscroll container and is
+  // scrolled/moved by the root scroller, so its
+  // ::-internal-overscroll-area-parent children reparent the LayoutView rather
+  // than forcing layout containment on the body (see
+  // StyleAdjuster::AdjustComputedStyle()).
+  bool OverscrollAreasReparentView() const {
+    NOT_DESTROYED();
+    return IsOverscrollContainer() &&
+           !Style().HasLayoutContainmentForOverscrollContainer();
   }
 
   bool IsContentMovingOverscrollContainer() const {
@@ -2484,6 +2512,17 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
   // boundaries.
   gfx::Rect AbsoluteBoundingBoxRectForUnboundedElement() const;
 
+  // Returns the frame-coordinate bounds constraining an unbounded element due
+  // to ancestor frame Permissions Policy, fenced frames, or unprivileged top
+  // frame viewport clamping, or std::nullopt if unconstrained.
+  std::optional<gfx::Rect> UnboundedFrameConstrainingBounds() const;
+
+  // Returns the frame-coordinate bounds used for CSS anchor positioning
+  // fallbacks and overflow clamping of an active unbounded element, combining
+  // `UnboundedFrameConstrainingBounds()` with the display's available work
+  // area.
+  std::optional<gfx::Rect> UnboundedAnchorConstrainingBounds() const;
+
   // These two functions also handle inlines without content for which the
   // location of the result rect (which may be empty) should be the absolute
   // location of the inline. This is especially useful to get the bounding
@@ -2727,7 +2766,7 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
   bool VisibleToHitTestRequest(const HitTestRequest& request) const {
     NOT_DESTROYED();
     return Style().Visibility() == EVisibility::kVisible &&
-           (request.IgnorePointerEventsNone() ||
+           (request.IgnorePointerEvents() ||
             Style().UsedPointerEvents() != EPointerEvents::kNone);
   }
 
@@ -3091,6 +3130,10 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
     should_inherit_container_timing_root_ = should_inherit;
   }
 
+  // The value of PhysicalFragment::IsHiddenDueToLayout() has changed for this
+  // object’s fragments.
+  void MarkIsHiddenDueToLayoutChanged();
+
   // Painters can use const methods only, except for these explicitly declared
   // methods.
   class CORE_EXPORT MutableForPainting {
@@ -3164,9 +3207,15 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
       layout_object_.needs_paint_property_update_ = true;
     }
 
+    // Same as LayoutObject::AddSubtreePaintPropertyUpdateReason(), but does not
+    // mark self or ancestors as needing a paint property update.
     void AddSubtreePaintPropertyUpdateReason(
         SubtreePaintPropertyUpdateReason reason) {
-      layout_object_.AddSubtreePaintPropertyUpdateReason(reason);
+      DCHECK(!layout_object_.GetDocument().InvalidationDisallowed());
+      DCHECK_LE(static_cast<unsigned>(reason),
+                1u << (kSubtreePaintPropertyUpdateReasonsBitfieldWidth - 1));
+      layout_object_.subtree_paint_property_update_reasons_ |=
+          static_cast<unsigned>(reason);
     }
 
     void UpdateInsideBlockingTouchEventHandler(bool inside) {
@@ -3275,7 +3324,7 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
     return descendant_needs_paint_property_update_;
   }
 
-  bool ScrollAnchorDisablingStyleChanged() {
+  bool ScrollAnchorDisablingStyleChanged() const {
     NOT_DESTROYED();
     return scroll_anchor_disabling_style_changed_;
   }
@@ -3335,6 +3384,19 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
     NOT_DESTROYED();
     auto* context = GetDisplayLockContext();
     return context && !context->ShouldPaintChildren();
+  }
+
+  void SetBeingLaidOut(bool b) {
+    NOT_DESTROYED();
+    if (RuntimeEnabledFeatures::ReentrantLayoutCheckEnabled()) {
+      CHECK_NE(being_laid_out_, b);
+    }
+    being_laid_out_ = b;
+  }
+
+  bool BeingLaidOut() const {
+    NOT_DESTROYED();
+    return being_laid_out_;
   }
 
   bool BeingDestroyed() const {
@@ -3984,6 +4046,9 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
   // Indicates whether this object has been added as a first line image
   // observer.
   unsigned registered_as_first_line_image_observer_ : 1 = false;
+
+  // True if currently inside BlockNode::Layout().
+  unsigned being_laid_out_ : 1 = false;
 
   // True before calling `WillBeDestroyed()`.
   unsigned being_destroyed_ : 1 = false;

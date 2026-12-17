@@ -16,7 +16,9 @@ import org.chromium.components.browser_ui.widget.chips.ChipView;
 import org.chromium.components.browser_ui.widget.textbubble.TextBubble;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.FeatureConstants;
+import org.chromium.components.feature_engagement.FeatureProperties;
 import org.chromium.components.feature_engagement.Tracker;
+import org.chromium.components.feature_engagement.UiFormat;
 import org.chromium.ui.widget.RectProvider;
 import org.chromium.ui.widget.ViewRectProvider;
 
@@ -26,19 +28,16 @@ import org.chromium.ui.widget.ViewRectProvider;
  * keep any state or perform any logic.
  */
 @NullMarked
-public class KeyboardAccessoryIphUtils {
+class KeyboardAccessoryIphUtils {
     /**
      * Emits a filling event that matches the given feature. Noop if no tracker is available yet.
      *
      * @param tracker The {@link Tracker} associated with the current session.
      * @param feature The feature to emit a filling event for. Fails if no event to emit.
      */
-    public static void emitFillingEvent(Tracker tracker, String feature) {
+    static void emitFillingEvent(Tracker tracker, String feature) {
         if (!tracker.isInitialized()) return;
         switch (feature) {
-            case FeatureConstants.KEYBOARD_ACCESSORY_AT_MEMORY_FEATURE:
-                tracker.notifyEvent(EventConstants.KEYBOARD_ACCESSORY_AT_MEMORY_USED);
-                return;
             case FeatureConstants.KEYBOARD_ACCESSORY_AUTOFILL_AI_SPII_DISCLAIMER_FEATURE:
                 tracker.notifyEvent(
                         EventConstants.KEYBOARD_ACCESSORY_AUTOFILL_AI_SPII_DISCLAIMER_USED);
@@ -153,7 +152,10 @@ public class KeyboardAccessoryIphUtils {
             Runnable dismissCallback) {
         if (tracker == null) return null;
         if (!tracker.isInitialized()) return null;
-        if (!tracker.shouldTriggerHelpUi(feature)) return null; // This call records the IPH intent.
+        FeatureProperties featureProperties = new FeatureProperties(UiFormat.BLUE_BUBBLE);
+        if (!tracker.shouldTriggerHelpUi(feature, featureProperties)) {
+            return null; // This call records the IPH intent.
+        }
         int maxWidthPx =
                 context.getResources()
                         .getDimensionPixelSize(R.dimen.keyboard_accessory_iph_bubble_max_width);
@@ -214,8 +216,6 @@ public class KeyboardAccessoryIphUtils {
                 return R.string.iph_keyboard_accessory_account_name_email_suggestion;
             case FeatureConstants.KEYBOARD_ACCESSORY_AUTOFILL_AI_VALUABLES_FEATURE:
                 return R.string.iph_keyboard_accessory_autofill_ai_valuables_iph;
-            case FeatureConstants.KEYBOARD_ACCESSORY_AT_MEMORY_FEATURE:
-                return R.string.iph_keyboard_accessory_at_memory;
         }
         assert false : "Unknown help text for feature: " + feature;
         return 0;

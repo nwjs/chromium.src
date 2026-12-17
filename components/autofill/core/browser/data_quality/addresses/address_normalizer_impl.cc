@@ -15,6 +15,7 @@
 #include "base/check_op.h"
 #include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
+#include "base/i18n/language_tag.h"
 #include "base/location.h"
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
@@ -54,7 +55,7 @@ using DeleteOnTaskRunnerStorageUniquePtr =
     std::unique_ptr<Storage, base::OnTaskRunnerDeleter>;
 
 bool NormalizeProfileWithValidator(AutofillProfile* profile,
-                                   const std::string& app_locale,
+                                   const base::i18n::LanguageTag& app_locale,
                                    AddressValidator* address_validator) {
   DCHECK(address_validator);
 
@@ -80,7 +81,7 @@ bool NormalizeProfileWithValidator(AutofillProfile* profile,
 // phone number if formatting was not possible (or already optimal).
 void FormatPhoneNumberToE164(AutofillProfile* profile,
                              const std::string& region_code,
-                             const std::string& app_locale) {
+                             const base::i18n::LanguageTag& app_locale) {
   const std::string formatted_number = i18n::FormatPhoneForResponse(
       base::UTF16ToUTF8(profile->GetInfo(PHONE_HOME_WHOLE_NUMBER, app_locale)),
       region_code);
@@ -118,7 +119,7 @@ void OnAddressNormalized(jni_zero::ScopedJavaGlobalRef<jobject> jdelegate,
 class AddressNormalizerImpl::NormalizationRequest {
  public:
   NormalizationRequest(const AutofillProfile& profile,
-                       const std::string& app_locale,
+                       const base::i18n::LanguageTag& app_locale,
                        int timeout_seconds,
                        AddressNormalizer::NormalizationCallback callback)
       : profile_(profile),
@@ -170,16 +171,17 @@ class AddressNormalizerImpl::NormalizationRequest {
 
  private:
   AutofillProfile profile_;
-  const std::string app_locale_;
+  const base::i18n::LanguageTag app_locale_;
   AddressNormalizer::NormalizationCallback callback_;
 
   bool has_responded_ = false;
   base::WeakPtrFactory<NormalizationRequest> weak_ptr_factory_{this};
 };
 
-AddressNormalizerImpl::AddressNormalizerImpl(std::unique_ptr<Source> source,
-                                             std::unique_ptr<Storage> storage,
-                                             const std::string& app_locale)
+AddressNormalizerImpl::AddressNormalizerImpl(
+    std::unique_ptr<Source> source,
+    std::unique_ptr<Storage> storage,
+    const base::i18n::LanguageTag& app_locale)
     : app_locale_(app_locale) {
   // |address_validator_| is created in the background. Once initialized, it
   // will run any pending normalization.

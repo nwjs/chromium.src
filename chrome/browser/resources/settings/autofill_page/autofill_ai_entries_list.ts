@@ -30,7 +30,7 @@ import type {CrActionMenuElement} from 'chrome://resources/cr_elements/cr_action
 import type {CrLazyRenderLitElement} from 'chrome://resources/cr_elements/cr_lazy_render/cr_lazy_render_lit.js';
 import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
 import {WebUiListenerMixinLit} from 'chrome://resources/cr_elements/web_ui_listener_mixin_lit.js';
-import {assert} from 'chrome://resources/js/assert.js';
+import {assert, assertNotReachedCase} from 'chrome://resources/js/assert.js';
 import {OpenWindowProxyImpl} from 'chrome://resources/js/open_window_proxy.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
@@ -79,14 +79,6 @@ export class SettingsAutofillAiEntriesListElement extends
 
   static override get properties() {
     return {
-      /**
-       Controls whether the user can use Autofill AI. For example this can be
-       false if the extensions API disables the feature.
-       Specifically in this file, it controls whether users can add new
-       entities.
-      */
-      canEnableOrDisableAutofillAi_: {type: Boolean},
-
       allowedEntityTypes: {type: Object},
 
       listTitle: {type: String},
@@ -136,14 +128,6 @@ export class SettingsAutofillAiEntriesListElement extends
       activeEntityInstanceDeleteTitle_: {type: String},
 
       entityInstances_: {type: Array},
-
-      /**
-        If true, Autofill AI does not depend on whether Autofill for addresses
-        is enabled.
-      */
-      autofillSettingsEnterprisePolicyEnabled_: {type: Boolean},
-
-      autofillEnableGradientGoogleLogos_: {type: Boolean},
     };
   }
 
@@ -162,11 +146,23 @@ export class SettingsAutofillAiEntriesListElement extends
   protected accessor showRemoveEntityInstanceDialog_: boolean = false;
   protected accessor activeEntityInstanceDeleteTitle_: string = '';
   protected accessor entityInstances_: EntityInstanceWithLabels[] = [];
-  private accessor autofillSettingsEnterprisePolicyEnabled_: boolean =
+  /**
+   * If true, Autofill AI does not depend on whether Autofill for addresses
+   * is enabled.
+   */
+  private readonly autofillSettingsEnterprisePolicyEnabled_: boolean =
       loadTimeData.getBoolean('AutofillSettingsEnterprisePolicyEnabled');
-  protected accessor autofillEnableGradientGoogleLogos_: boolean =
+  // <if expr="_google_chrome">
+  protected readonly autofillEnableGradientGoogleLogos_: boolean =
       loadTimeData.getBoolean('autofillEnableGradientGoogleLogos');
-  private accessor canEnableOrDisableAutofillAi_: boolean =
+  // </if>
+  /**
+   * Controls whether the user can use Autofill AI. For example this can be
+   * false if the extensions API disables the feature.
+   * Specifically in this file, it controls whether users can add new
+   * entities.
+   */
+  private readonly canEnableOrDisableAutofillAi_: boolean =
       loadTimeData.getBoolean('canEnableOrDisableAutofillAi');
   private activeEntityInstanceGuid_: string|null = null;
   private metricsBrowserProxy_: MetricsBrowserProxy =
@@ -457,6 +453,7 @@ export class SettingsAutofillAiEntriesListElement extends
     return this.allowNewEntitiesAdditionPref?.value ?? true;
   }
 
+  // <if expr="_google_chrome">
   /**
    * This function returns a string that can be used in a srcset to scale
    * the provided `url` based on the user's screen resolution.
@@ -464,8 +461,9 @@ export class SettingsAutofillAiEntriesListElement extends
   protected getScaledSrcSet_(url: string): string {
     return `${url} 1x, ${url}@2x 2x`;
   }
+  // </if>
 
-  protected typeNameToIconName_(name: EntityTypeName): string|undefined {
+  protected typeNameToIconName_(name: EntityTypeName): string {
     switch (name) {
       case EntityTypeName.kDriversLicense:
         return 'settings20:id-card';
@@ -486,7 +484,7 @@ export class SettingsAutofillAiEntriesListElement extends
       case EntityTypeName.kVehicle:
         return 'settings20:directions-car';
       default:
-        return undefined;
+        assertNotReachedCase(name);
     }
   }
 }

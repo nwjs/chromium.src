@@ -69,11 +69,6 @@ BOOL DeviceSupportsAuthentication() {
                               error:nil];
 }
 
-std::unique_ptr<KeyedService> BuildFeatureEngagementMockTracker(
-    ProfileIOS* profile) {
-  return std::make_unique<feature_engagement::test::MockTracker>();
-}
-
 class PrivacyTableViewControllerTest
     : public LegacyChromeTableViewControllerTest,
       public testing::WithParamInterface<std::tuple<IncognitoModePrefs, bool>> {
@@ -85,16 +80,14 @@ class PrivacyTableViewControllerTest
 
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestSyncService));
+                              base::BindOnce(&CreateTestSyncService));
     builder.AddTestingFactory(
         feature_engagement::TrackerFactory::GetInstance(),
-        base::BindOnce(&BuildFeatureEngagementMockTracker));
+        base::BindOnce(
+            &std::make_unique<feature_engagement::test::MockTracker>));
     builder.AddTestingFactory(
         ExtensionServiceFactory::GetInstance(),
-        base::BindRepeating(
-            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
-              return std::make_unique<FakeExtensionService>();
-            }));
+        base::BindOnce(&std::make_unique<FakeExtensionService>));
     profile_ = std::move(builder).Build();
 
     test_sync_service()->SetSignedOut();
@@ -132,6 +125,14 @@ class PrivacyTableViewControllerTest
   LegacyChromeTableViewController* InstantiateController() override {
     return [[PrivacyTableViewController alloc] initWithBrowser:browser_.get()
                                         reauthenticationModule:nil];
+  }
+
+  // Calls `settingsWillBeDismissed` on the current controller, so that it stops
+  // observing prefs, and resets it.
+  void DismissAndResetController() {
+    [base::apple::ObjCCastStrict<PrivacyTableViewController>(controller())
+        settingsWillBeDismissed];
+    ResetController();
   }
 
   syncer::TestSyncService* test_sync_service() {
@@ -368,7 +369,7 @@ TEST_P(PrivacyTableViewControllerTest, TestUniversalOptOutVisibility) {
   }
 
   // Hidden when user is eligible but features are disabled.
-  ResetController();
+  DismissAndResetController();
   profile_->GetPrefs()->SetBoolean(
       universal_optout::prefs::kUniversalOptOutEligible, true);
   {
@@ -390,7 +391,7 @@ TEST_P(PrivacyTableViewControllerTest, TestUniversalOptOutVisibility) {
 
   // When user is eligible and kUniversalOptOut is enabled, but
   // kUniversalOptOutExtension is disabled.
-  ResetController();
+  DismissAndResetController();
   {
     base::HistogramTester histogram_tester;
     base::test::ScopedFeatureList feature_list;
@@ -411,7 +412,7 @@ TEST_P(PrivacyTableViewControllerTest, TestUniversalOptOutVisibility) {
   }
 
   // Visible when user is eligible and features are enabled (on iOS 18.4+).
-  ResetController();
+  DismissAndResetController();
   {
     base::HistogramTester histogram_tester;
     base::test::ScopedFeatureList feature_list;
@@ -436,7 +437,7 @@ TEST_P(PrivacyTableViewControllerTest, TestUniversalOptOutVisibility) {
   }
 
   // Hidden when eligible and features enabled, but eligibility is forced off.
-  ResetController();
+  DismissAndResetController();
   {
     [[NSUserDefaults standardUserDefaults]
         setInteger:static_cast<NSInteger>(
@@ -463,7 +464,7 @@ TEST_P(PrivacyTableViewControllerTest, TestUniversalOptOutVisibility) {
 
   // Visible when ineligible and features enabled, but eligibility is forced on
   // (on iOS 18.4+).
-  ResetController();
+  DismissAndResetController();
   profile_->GetPrefs()->SetBoolean(
       universal_optout::prefs::kUniversalOptOutEligible, false);
   {
@@ -616,6 +617,52 @@ TEST_P(PrivacyTableViewControllerTest,
   // Simulate load error when settings feature is disabled.
   fake_service->SetHasGPCLoadError(true);
   EXPECT_FALSE(HasUniversalOptOutItem());
+}
+
+// Tests that the Lockdown Mode row displays "On" whenever either OS Lockdown
+// Mode or Browser Lockdown Mode is enabled, and updates dynamically on changes.
+TEST_P(PrivacyTableViewControllerTest,
+       TestLockdownModeDetailTextReflectsOSLockdownMode) {
+  PrefService* localState = GetApplicationContext()->GetLocalState();
+  ASSERT_FALSE(localState->GetBoolean(prefs::kBrowserLockdownModeEnabled));
+  ASSERT_FALSE(localState->GetBoolean(prefs::kOSLockdownModeEnabled));
+
+  CreateController();
+  CheckController();
+  const int lockdownSection = NumberOfSections() - 1;
+
+  // Baseline: both browser and OS Lockdown Mode are disabled -> "Off".
+  CheckTextCellTextAndDetailText(
+      l10n_util::GetNSString(IDS_IOS_LOCKDOWN_MODE_TITLE),
+      l10n_util::GetNSString(IDS_IOS_SETTING_OFF), lockdownSection, 0);
+
+  // Enabling OS Lockdown Mode updates the row dynamically to "On".
+  localState->SetBoolean(prefs::kOSLockdownModeEnabled, true);
+  CheckTextCellTextAndDetailText(
+      l10n_util::GetNSString(IDS_IOS_LOCKDOWN_MODE_TITLE),
+      l10n_util::GetNSString(IDS_IOS_SETTING_ON), lockdownSection, 0);
+
+  // Recreating the controller while only OS Lockdown Mode is enabled also shows
+  // "On" initially.
+  DismissAndResetController();
+  CreateController();
+  CheckController();
+  CheckTextCellTextAndDetailText(
+      l10n_util::GetNSString(IDS_IOS_LOCKDOWN_MODE_TITLE),
+      l10n_util::GetNSString(IDS_IOS_SETTING_ON), lockdownSection, 0);
+
+  // Disabling OS Lockdown Mode while Browser Lockdown Mode is enabled keeps
+  // the row "On", and disabling both returns it to "Off".
+  localState->SetBoolean(prefs::kBrowserLockdownModeEnabled, true);
+  localState->SetBoolean(prefs::kOSLockdownModeEnabled, false);
+  CheckTextCellTextAndDetailText(
+      l10n_util::GetNSString(IDS_IOS_LOCKDOWN_MODE_TITLE),
+      l10n_util::GetNSString(IDS_IOS_SETTING_ON), lockdownSection, 0);
+
+  localState->SetBoolean(prefs::kBrowserLockdownModeEnabled, false);
+  CheckTextCellTextAndDetailText(
+      l10n_util::GetNSString(IDS_IOS_LOCKDOWN_MODE_TITLE),
+      l10n_util::GetNSString(IDS_IOS_SETTING_OFF), lockdownSection, 0);
 }
 
 INSTANTIATE_TEST_SUITE_P(

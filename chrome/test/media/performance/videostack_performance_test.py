@@ -25,6 +25,8 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as ec
 
 import common
+import perf_config
+import test_results
 
 # Must follow common, which puts these modules on sys.path.
 from repeating_log import RepeatingLog
@@ -40,6 +42,7 @@ CHROME_OPTIONS = [
     "--disable-gpu-sandbox",
     # Launches Chrome in fullscreen mode to prevent scrollbar clipping.
     "--start-fullscreen",
+    f"--disable-features={','.join(common.CHROME_DISABLED_FEATURES)}",
 ]
 
 
@@ -94,6 +97,12 @@ def run_performance_test(video_file: str, driver: webdriver, args):
     Returns:
         subprocess.Popen: The Popen object for the ffmpeg recording process.
     """
+    original_video = os.path.join(common.server.VIDEO_DIR, video_file)
+    if not os.path.isfile(original_video):
+        raise FileNotFoundError(
+            f"Reference video not found on host: {original_video}"
+        )
+
     # force video output to mp4
     output_file = os.path.join(
         common.RECORDINGS_DIR, video_file.replace('.webm', '.mp4')
@@ -220,7 +229,7 @@ def run_performance_test(video_file: str, driver: webdriver, args):
         logging.info("recording finished.")
 
         results = common.video_analyzer.from_original_video(
-            output_file, f"/usr/local/cipd/videostack_videos_30s/{video_file}"
+            output_file, original_video
         )
 
         if not results:
@@ -239,7 +248,6 @@ def run_performance_test(video_file: str, driver: webdriver, args):
         for metric in common.METRICS:
             record(metric)
 
-        original_video = f"/usr/local/cipd/videostack_videos_30s/{video_file}"
         common.calculate_psnr_ssim(video_file, output_file, original_video)
 
         logging.warning('Video analysis result of %s: %s', video_file, results)
@@ -259,6 +267,18 @@ def run_performance_test(video_file: str, driver: webdriver, args):
     return rec_proc_local
 
 
+def run_video_case(video_name, driver, args):
+    """Plays and records one video, then stops the recording."""
+    rec_proc = None
+    try:
+        rec_proc = run_performance_test(video_name, driver, args)
+    except Exception:
+        logging.exception("Error during video %s test", video_name)
+        raise
+    finally:
+        common.teardown_recording_process(rec_proc)
+
+
 def main():
     """
     Runs the performance testing suite for all videos.
@@ -273,7 +293,13 @@ def main():
         int: The exit code for the script, typically 0 for success.
     """
     logging.getLogger().setLevel(logging.INFO)
+    reporter = test_results.TestReporter.from_argv()
+    with reporter:
+        return _run_tests(reporter)
 
+
+def _run_tests(reporter):
+    """Sets up the sender, then runs and reports each video."""
     parser = argparse.ArgumentParser(
         description="Performance test for media played on a laptop.",
     )
@@ -301,24 +327,47 @@ def main():
     tunnel_proc = None
     actual_version = None
 
+    reporter.plan(
+        [test_results.SETUP_CASE] + [video['name'] for video in common.VIDEOS]
+    )
+
+    # TODO(b/512198717): Enable HEVC tests on ChromeOS.
+    # Currently these tests are rendering a blank white screen, so we skip
+    # them to bring up the other cros tests. Reported up front so that they
+    # read as deliberate skips even if an earlier case fails.
+    def is_disabled(video):
+        return args.sender_os == 'cros' and 'HEVC' in video['name']
+
+    for video in common.VIDEOS:
+        if is_disabled(video):
+            reporter.skip(
+                video['name'], "HEVC is disabled on ChromeOS (b/512198717)."
+            )
+
+    first_clip_error = None
     try:
-        driver, tunnel_proc, actual_version = setup_test_environment(args, cv)
+        with reporter.case(test_results.SETUP_CASE):
+            driver, tunnel_proc, actual_version = setup_test_environment(
+                args, cv
+            )
         for video in common.VIDEOS:
-            # TODO(b/512198717): Enable HEVC tests on ChromeOS.
-            # Currently these tests are rendering a blank white screen, so we
-            # skip them to bring up the other cros tests.
-            if args.sender_os == 'cros' and 'HEVC' in video['name']:
+            if is_disabled(video):
                 logging.info("Skipping HEVC on ChromeOS: %s", video['name'])
                 continue
             logging.info("Starting test for video: %s", video['name'])
-            rec_proc = None
             try:
-                rec_proc = run_performance_test(video['name'], driver, args)
-            except Exception:
-                logging.exception("Error during video %s test", video['name'])
+                with reporter.case(video['name']):
+                    run_video_case(video['name'], driver, args)
+            except common.RemoteDeviceError:
                 raise
-            finally:
-                common.teardown_recording_process(rec_proc)
+            except Exception as e:
+                # `reporter.case()` already recorded FAIL for this clip.
+                # Continue so the remaining videos still run, then re-raise
+                # after the loop.
+                if first_clip_error is None:
+                    first_clip_error = e
+        if first_clip_error is not None:
+            raise first_clip_error
     finally:
         common.teardown_test_environment(driver, tunnel_proc, args)
         # Last, since it raises if the upload fails.
@@ -326,5 +375,6 @@ def main():
 
 
 if __name__ == '__main__':
+    perf_config.reexec_with_crossbench_python(__file__)
     with common.StartProcess(common.server.start, [common.SERVER_PORT], True):
         sys.exit(main())

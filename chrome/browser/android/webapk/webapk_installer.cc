@@ -53,6 +53,7 @@
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "third_party/blink/public/mojom/devtools/console_message.mojom.h"
+#include "third_party/jni_zero/jni_zero.h"
 #include "ui/android/color_utils_android.h"
 #include "ui/gfx/android/java_bitmap.h"
 #include "ui/gfx/codec/png_codec.h"
@@ -265,8 +266,7 @@ WebApkInstaller::WebApkInstaller(content::BrowserContext* browser_context)
 
 void WebApkInstaller::CreateJavaRef() {
   JNIEnv* env = base::android::AttachCurrentThread();
-  java_ref_.Reset(
-      Java_WebApkInstaller_create(env, reinterpret_cast<intptr_t>(this)));
+  java_ref_.Reset(Java_WebApkInstaller_create(env, jni_zero::MakeRaw(this)));
 }
 
 void WebApkInstaller::InstallAsync(content::WebContents* web_contents,
@@ -384,6 +384,7 @@ void WebApkInstaller::OnReadUpdateRequest(
             "  * the ABI and Android OS version of the device that made the "
             "request"
           destination: GOOGLE_OWNED_SERVICE
+          api_service_name: "webapk.googleapis.com"
         }
         policy {
           cookies_allowed: NO
@@ -520,6 +521,7 @@ void WebApkInstaller::OnInstallProtoBuilt(
             "  * the ABI and Android OS version of the device that made the "
             "request"
           destination: GOOGLE_OWNED_SERVICE
+          api_service_name: "webapk.googleapis.com"
         }
         policy {
           cookies_allowed: NO

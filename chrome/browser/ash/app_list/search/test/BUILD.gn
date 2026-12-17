@@ -37,6 +37,7 @@ static_library("test_support") {
     "//chrome/browser/ash/app_list/search/ranking",
     "//chrome/test:test_support",
     "//chrome/test/base:testing_browser_process",
+    "//chromeos/ash/components/browser_context_helper",
     "//testing/gmock",
     "//testing/gtest",
   ]
@@ -59,7 +60,6 @@ static_library("browser_test_support") {
     "//chrome/browser/ash/app_list/search",
     "//chrome/browser/ash/app_list/test:test_support",
     "//chrome/browser/ash/file_manager",
-    "//chrome/test:test_support_ui",
     "//content/test:test_support",
   ]
 }

@@ -7,6 +7,7 @@
 #include <wayland-server-protocol.h>
 #include <wayland-server.h>
 
+#include <algorithm>
 #include <memory>
 
 #include "base/memory/raw_ptr.h"
@@ -17,6 +18,7 @@
 #include "ui/display/display.h"
 #include "ui/display/display_observer.h"
 #include "ui/display/display_switches.h"
+#include "ui/gfx/font_render_params.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/native_ui_types.h"
@@ -28,6 +30,7 @@
 #include "ui/ozone/platform/wayland/test/mock_surface.h"
 #include "ui/ozone/platform/wayland/test/mock_wayland_platform_window_delegate.h"
 #include "ui/ozone/platform/wayland/test/test_output.h"
+#include "ui/ozone/platform/wayland/test/test_touch.h"
 #include "ui/ozone/platform/wayland/test/test_wayland_server_thread.h"
 #include "ui/ozone/platform/wayland/test/wayland_connection_test_api.h"
 #include "ui/ozone/platform/wayland/test/wayland_test.h"
@@ -1012,6 +1015,49 @@ TEST_P(WaylandScreenTest, GetCursorScreenPoint) {
   EXPECT_EQ(gfx::Point(1912, 1071), platform_screen_->GetCursorScreenPoint());
 }
 
+// Touch must only override the cursor screen point while the touch point is
+// down. Regression test for https://crbug.com/40934709.
+TEST_P(WaylandScreenTest, GetCursorScreenPointWithTouch) {
+  const uint32_t surface_id = window_->root_surface()->get_surface_id();
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    wl_seat_send_capabilities(
+        server->seat()->resource(),
+        WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_TOUCH);
+  });
+  ASSERT_TRUE(connection_->seat()->pointer());
+  ASSERT_TRUE(connection_->seat()->touch());
+
+  PostToServerAndWait([surface_id](wl::TestWaylandServerThread* server) {
+    wl::MockPointer* pointer = server->seat()->pointer();
+    auto* surface = server->GetObject<wl::MockSurface>(surface_id);
+    wl_pointer_send_enter(pointer->resource(), server->GetNextSerial(),
+                          surface->resource(), 0, 0);
+    wl_pointer_send_motion(pointer->resource(), server->GetNextTime(),
+                           wl_fixed_from_int(10), wl_fixed_from_int(20));
+    wl_pointer_send_frame(pointer->resource());
+  });
+  EXPECT_EQ(gfx::Point(10, 20), platform_screen_->GetCursorScreenPoint());
+
+  PostToServerAndWait([surface_id](wl::TestWaylandServerThread* server) {
+    auto* surface = server->GetObject<wl::MockSurface>(surface_id);
+    wl_touch_send_down(server->seat()->touch()->resource(),
+                       server->GetNextSerial(), server->GetNextTime(),
+                       surface->resource(), /*id=*/0, wl_fixed_from_int(50),
+                       wl_fixed_from_int(60));
+    wl_touch_send_frame(server->seat()->touch()->resource());
+  });
+  // The touch point is reported while it is down.
+  EXPECT_EQ(gfx::Point(50, 60), platform_screen_->GetCursorScreenPoint());
+
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    wl_touch_send_up(server->seat()->touch()->resource(),
+                     server->GetNextSerial(), server->GetNextTime(), /*id=*/0);
+    wl_touch_send_frame(server->seat()->touch()->resource());
+  });
+  // Once released, the last pointer location is reported again.
+  EXPECT_EQ(gfx::Point(10, 20), platform_screen_->GetCursorScreenPoint());
+}
+
 class WaylandScreenTestNoFractionalScale : public WaylandScreenTest {
  public:
   WaylandScreenTestNoFractionalScale() = default;
@@ -1212,6 +1258,96 @@ TEST_P(WaylandScreenTest, OutputStateIsConsistentWhenNotifyingObservers) {
   });
 }
 
+using WaylandScreenTestXdgOutput = WaylandScreenTest;
+
+// Mutter with its logical monitor layout mode disabled advertises xdg-output
+// logical bounds in physical pixels along with wl_output.scale. The display
+// bounds must still be in DIPs.
+//
+// Regression test for https://crbug.com/415794355.
+TEST_P(WaylandScreenTestXdgOutput, LogicalBoundsInPhysicalPixels) {
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    auto* output = server->output();
+    output->SetPhysicalAndLogicalBounds(gfx::Rect(0, 0, 3840, 2160));
+    output->SetScale(2);
+    output->Flush();
+  });
+
+  display::Display primary_display = platform_screen_->GetPrimaryDisplay();
+  EXPECT_EQ(2.f, primary_display.device_scale_factor());
+  EXPECT_EQ(gfx::Rect(0, 0, 1920, 1080), primary_display.bounds());
+  EXPECT_EQ(gfx::Size(3840, 2160), primary_display.GetSizeInPixel());
+
+  // The logical position of a second output is in physical pixels too.
+  wl::TestOutput* output2 = nullptr;
+  PostToServerAndWait([&output2](wl::TestWaylandServerThread* server) {
+    wl::TestOutputMetrics metrics(gfx::Rect(3840, 0, 3840, 2160));
+    metrics.wl_scale = 2;
+    output2 = server->CreateAndInitializeOutput(std::move(metrics));
+    ASSERT_TRUE(output2);
+  });
+  WaitForAllDisplaysReady();
+
+  const auto& displays = platform_screen_->GetAllDisplays();
+  ASSERT_EQ(2u, displays.size());
+  const auto second_display =
+      std::ranges::find_if_not(displays, [&](const display::Display& d) {
+        return d.id() == primary_display.id();
+      });
+  ASSERT_NE(second_display, displays.end());
+  EXPECT_EQ(2.f, second_display->device_scale_factor());
+  EXPECT_EQ(gfx::Rect(1920, 0, 1920, 1080), second_display->bounds());
+
+  // A rotated output advertises the transposed mode size as its logical size.
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    auto* output = server->output();
+    output->SetPanelTransform(WL_OUTPUT_TRANSFORM_90);
+    output->ApplyLogicalTranspose();
+    output->Flush();
+  });
+
+  primary_display = platform_screen_->GetPrimaryDisplay();
+  EXPECT_EQ(2.f, primary_display.device_scale_factor());
+  EXPECT_EQ(gfx::Rect(0, 0, 1080, 1920), primary_display.bounds());
+
+  PostToServerAndWait([&output2](wl::TestWaylandServerThread* server) {
+    output2->DestroyGlobal();
+    output2 = nullptr;
+  });
+}
+
+// Compositors that scale their global compositor space advertise xdg-output
+// logical bounds in DIPs, which are used as is.
+TEST_P(WaylandScreenTestXdgOutput, LogicalBoundsInDips) {
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    auto* output = server->output();
+    output->SetPhysicalAndLogicalBounds(gfx::Rect(0, 0, 3840, 2160));
+    output->SetLogicalSize(gfx::Size(1920, 1080));
+    output->SetScale(2);
+    output->Flush();
+  });
+
+  const display::Display display = platform_screen_->GetPrimaryDisplay();
+  EXPECT_EQ(2.f, display.device_scale_factor());
+  EXPECT_EQ(gfx::Rect(0, 0, 1920, 1080), display.bounds());
+}
+
+// The primary display's scale is used for font render params, so that
+// fractional scales get subpixel glyph positioning (crbug.com/329543540).
+TEST_P(WaylandScreenTestXdgOutput, SetsFontRenderParamsDeviceScaleFactor) {
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    auto* output = server->output();
+    output->SetPhysicalAndLogicalBounds(gfx::Rect(0, 0, 1280, 800));
+    output->SetLogicalSize(gfx::Size(1024, 640));
+    output->SetScale(2);
+    output->Flush();
+  });
+
+  EXPECT_EQ(1.25f, platform_screen_->GetPrimaryDisplay().device_scale_factor());
+  EXPECT_EQ(1.25f, gfx::GetFontRenderParamsDeviceScaleFactor());
+  gfx::SetFontRenderParamsDeviceScaleFactor(1.0f);
+}
+
 INSTANTIATE_TEST_SUITE_P(XdgVersionStableTest,
                          WaylandScreenTest,
                          Values(wl::ServerConfig{}));
@@ -1219,5 +1355,9 @@ INSTANTIATE_TEST_SUITE_P(XdgVersionStableTest,
                          WaylandScreenTestNoFractionalScale,
                          Values(wl::ServerConfig{
                              .supports_viewporter_surface_scaling = false}));
+
+INSTANTIATE_TEST_SUITE_P(XdgVersionStableTest,
+                         WaylandScreenTestXdgOutput,
+                         Values(wl::ServerConfig{.supports_xdg_output = true}));
 
 }  // namespace ui

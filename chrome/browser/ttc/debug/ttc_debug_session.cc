@@ -10,6 +10,7 @@
 #include <utility>
 #include <variant>
 
+#include "base/check_op.h"
 #include "base/functional/bind.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
@@ -53,21 +54,8 @@ std::string FormatAge(const std::optional<double>& t, double now) {
   return base::StringPrintf("%.1f s ago", (now - *t) / 1000.0);
 }
 
-// Appends `more` to `text`, keeping `text` within `max_length` bytes. Once the
-// limit is reached, an ellipsis is added and later text is dropped.
-void AppendTruncated(std::string& text,
-                     std::string_view more,
-                     size_t max_length) {
-  const size_t limit = max_length - kEllipsis.size();
-  if (text.size() >= limit) {
-    return;
-  }
-  if (text.size() + more.size() <= limit) {
-    text.append(more);
-    return;
-  }
-  text.append(base::TruncateUTF8ToByteSize(more, limit - text.size()));
-  text.append(kEllipsis);
+std::string NoResponseKey(int turn_index) {
+  return base::StrCat({"no_response:", base::NumberToString(turn_index)});
 }
 
 }  // namespace
@@ -91,10 +79,12 @@ TtcDebugSession::TtcDebugSession(SessionJournal* journal,
       clock_(clock),
       start_time_(clock->NowTicks()),
       watchdog_(clock),
+      detector_timer_(clock),
       recorder_(audio_cap_bytes),
       flush_timer_(clock) {
   AddEvent(EventKind::kSessionStarted);
   LogToJournal("TtcDebugSessionStarted", "");
+  MaybeStartDetectorTimer();
 }
 
 TtcDebugSession::~TtcDebugSession() {
@@ -117,6 +107,19 @@ void TtcDebugSession::TruncateInPlace(std::string& text, size_t max_length) {
   if (text.size() > max_length) {
     text = Truncate(text, max_length);
   }
+}
+
+bool TtcDebugSession::TextBudget::Take(size_t bytes) {
+  if (bytes > capacity_ - used_) {
+    return false;
+  }
+  used_ += bytes;
+  return true;
+}
+
+void TtcDebugSession::TextBudget::Release(size_t bytes) {
+  CHECK_LE(bytes, used_);
+  used_ -= bytes;
 }
 
 // static
@@ -194,6 +197,18 @@ std::string_view TtcDebugSession::EventKindName(EventKind kind) {
       return "items_truncated";
     case EventKind::kSessionEnded:
       return "session_ended";
+    case EventKind::kToolStart:
+      return "tool_start";
+    case EventKind::kToolEnd:
+      return "tool_end";
+    case EventKind::kIssue:
+      return "issue";
+    case EventKind::kActor:
+      return "actor";
+    case EventKind::kServerJournal:
+      return "server_journal";
+    case EventKind::kContextSent:
+      return "context_sent";
   }
 }
 
@@ -224,12 +239,34 @@ void TtcDebugSession::End() {
   if (ended_) {
     return;
   }
-  AddEvent(EventKind::kSessionEnded);
   Turn* turn = OpenTurn();
   CloseOpenTurn(turn && turn->first_audio_ms ? TurnStatus::kOk
                                              : TurnStatus::kNoAudio);
+  // Tool calls cut off by the end of the session would otherwise look like
+  // they're still running.
+  for (ToolCall& tool_call : tool_calls_) {
+    const bool in_flight = tool_call.status == ToolStatus::kPending ||
+                           tool_call.status == ToolStatus::kRunning;
+    const bool checking = tool_call.effect == ToolEffect::kChecking;
+    if (in_flight) {
+      tool_call.status = ToolStatus::kInterrupted;
+    }
+    if (checking) {
+      tool_call.effect = ToolEffect::kNotChecked;
+      SetToolCallText(tool_call, tool_call.effect_detail,
+                      "The session ended before the effect was seen.");
+    }
+    if (in_flight || checking) {
+      MarkToolCallChanged(tool_call);
+    }
+  }
+  // Last, so that it stays the last event: closing the turn and the tool calls
+  // can add events, e.g. when the effect note spends a text budget.
+  AddEvent(EventKind::kSessionEnded);
   ended_ = true;
+  ended_ms_ = NowMs();
   watchdog_.Stop();
+  detector_timer_.Stop();
   journal_ = nullptr;
   Flush();
 }
@@ -330,6 +367,35 @@ void TtcDebugSession::CloseOpenTurn(TurnStatus status) {
                                : "none"));
 }
 
+void TtcDebugSession::AppendTranscript(Turn& turn,
+                                       std::string& transcript,
+                                       std::string_view text) {
+  if (turn.text_dropped) {
+    return;
+  }
+  // The transcript stays within kMaxTranscriptLength, with an ellipsis once
+  // that is reached. The budget is checked before the transcript grows, so
+  // text that doesn't fit allocates nothing.
+  const size_t limit = kMaxTranscriptLength - kEllipsis.size();
+  if (transcript.size() >= limit) {
+    return;
+  }
+  const bool fits_turn = text.size() <= limit - transcript.size();
+  const std::string_view piece =
+      fits_turn ? text
+                : base::TruncateUTF8ToByteSize(text, limit - transcript.size());
+  const size_t added = piece.size() + (fits_turn ? 0 : kEllipsis.size());
+  if (!transcript_text_.Take(added)) {
+    turn.text_dropped = true;
+    DropItem("transcripts");
+    return;
+  }
+  transcript.append(piece);
+  if (!fits_turn) {
+    transcript.append(kEllipsis);
+  }
+}
+
 void TtcDebugSession::MarkTurnChanged(const Turn& turn) {
   // Observers fetch the full state when they start observing.
   if (observers_.empty()) {
@@ -357,12 +423,21 @@ void TtcDebugSession::OnServerActivity() {
     // new one.
     no_response_suspected_ = false;
     no_response_detail_.clear();
+    ResolveIssue(NoResponseKey(no_response_turn_));
     if (!turns_.empty() && turns_.back().index == no_response_turn_ &&
         turns_.back().status == TurnStatus::kNoResponse) {
       turns_.back().status = TurnStatus::kOpen;
       MarkTurnChanged(turns_.back());
     }
     no_response_turn_ = 0;
+  }
+  // The model reacted to the last tool response.
+  if (awaiting_follow_up_) {
+    ToolCall& tool_call = tool_calls_[*awaiting_follow_up_ - 1];
+    tool_call.model_followed_up = true;
+    MarkToolCallChanged(tool_call);
+    ResolveIssue(ToolIssueKey("model_silent_after_tool", tool_call.id));
+    awaiting_follow_up_.reset();
   }
 }
 
@@ -388,6 +463,20 @@ void TtcDebugSession::OnWatchdogFired() {
       FormatAge(last_server_frame_ms_, now).c_str());
   AddEvent(EventKind::kNoResponseSuspected, 0, no_response_detail_);
   LogToJournal("TtcNoResponseSuspected", no_response_detail_);
+  RaiseIssue(
+      NoResponseKey(no_response_turn_),
+      {.severity = IssueSeverity::kError,
+       .category = IssueCategory::kModel,
+       .title = "No response after speech",
+       .detail = base::StringPrintf(
+           "You stopped speaking and nothing came back from the server "
+           "within %lld s: no transcript, audio, tool call or turn "
+           "completion.",
+           static_cast<long long>(kNoResponseTimeout.InSeconds())),
+       .evidence = {
+           {"chunks_sent", base::NumberToString(chunks_sent_)},
+           {"transport", transport_connected_ ? "connected" : "disconnected"},
+           {"last_server_frame", FormatAge(last_server_frame_ms_, now)}}});
   CloseOpenTurn(TurnStatus::kNoResponse);
 }
 
@@ -455,6 +544,15 @@ void TtcDebugSession::OnMicLevel(float rms) {
   }
 }
 
+void TtcDebugSession::OnOutputVolume(bool muted, std::optional<float> level) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (ended_) {
+    return;
+  }
+  output_muted_ = muted;
+  output_level_ = level;
+}
+
 void TtcDebugSession::OnClientFrame(const ClientFrame& frame) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (ended_) {
@@ -470,20 +568,27 @@ void TtcDebugSession::OnClientFrame(const ClientFrame& frame) {
     recorder_.Append(Stream::kInput, now, audio->pcm);
     MaybeReportCapReached();
   } else if (const auto* status = std::get_if<PlaybackStatus>(&frame)) {
-    // Sent for each chunk played.
-    const double now = NowMs();
-    ++audio_chunks_played_;
-    last_playback_ms_ = now;
-    AddEvent(EventKind::kPlayback,
-             static_cast<float>(status->last_played_sequence_number));
-    // Playback lags behind the server, so the turn may have closed already.
-    if (!turns_.empty()) {
-      Turn& turn = turns_.back();
-      if (turn.first_audio_ms && !turn.first_playback_ms) {
-        turn.first_playback_ms = now;
-        MarkTurnChanged(turn);
+    if (status->playback_progress.is_positive()) {
+      const double now = NowMs();
+      ++audio_chunks_played_;
+      last_playback_ms_ = now;
+      AddEvent(EventKind::kPlayback,
+               static_cast<float>(status->playback_progress.InMillisecondsF()));
+      // Playback lags behind the server, so the turn may have closed already.
+      if (!turns_.empty()) {
+        Turn& turn = turns_.back();
+        if (turn.first_audio_ms && !turn.first_playback_ms) {
+          turn.first_playback_ms = now;
+          MarkTurnChanged(turn);
+        }
       }
     }
+  } else if (const auto* context = std::get_if<ContextUpdate>(&frame)) {
+    HandleContextUpdate(*context);
+  } else if (const auto* response = std::get_if<ToolCallResponse>(&frame)) {
+    // Client frames are only reported once they are sent.
+    OnToolResponseSent(response->call_id, /*sent=*/true,
+                       response->response_json);
   }
 }
 
@@ -503,6 +608,14 @@ void TtcDebugSession::OnFrameDropped() {
   ++frames_dropped_;
   last_frame_dropped_ms_ = NowMs();
   AddEvent(EventKind::kFrameDropped);
+  RaiseIssue(
+      "frames_dropped",
+      {.severity = IssueSeverity::kError,
+       .category = IssueCategory::kTransport,
+       .title = "Frames dropped: no session",
+       .detail = "The client tried to send to the server without a "
+                 "streaming session, so the data was lost.",
+       .evidence = {{"total_dropped", base::NumberToString(frames_dropped_)}}});
 }
 
 void TtcDebugSession::OnTransportStateChanged(bool connected) {
@@ -514,6 +627,9 @@ void TtcDebugSession::OnTransportStateChanged(bool connected) {
   ever_connected_ |= connected;
   AddEvent(EventKind::kTransport, connected ? 1.0f : 0.0f,
            connected ? "connected" : "disconnected");
+  if (connected) {
+    ResolveIssue("transport_lost");
+  }
 }
 
 void TtcDebugSession::OnServerFrame(const ServerFrame& frame) {
@@ -537,6 +653,21 @@ void TtcDebugSession::AddServerFrameEvent(std::string_view kind,
 void TtcDebugSession::HandleFrame(const SessionStatus& status) {
   AddServerFrameEvent("session_status", status.state);
   server_session_id_ = Truncate(status.server_session_id);
+  if (status.state.empty() || status.state == "STATE_CONNECTED" ||
+      status.state == "STATE_UNSPECIFIED") {
+    return;
+  }
+  // The title stays the same for every occurrence; what changes goes into the
+  // detail.
+  RaiseIssue("session_rejected",
+             {.severity = IssueSeverity::kError,
+              .category = IssueCategory::kServer,
+              .title = "Session not connected",
+              .detail = base::StrCat(
+                  {"The server didn't accept the session (", status.state, ")",
+                   status.diagnostic.empty() ? "." : ": ", status.diagnostic}),
+              .evidence = {{"state", status.state},
+                           {"diagnostic", status.diagnostic}}});
 }
 
 void TtcDebugSession::HandleFrame(const AudioOutput& audio) {
@@ -581,12 +712,10 @@ void TtcDebugSession::HandleFrame(const Transcript& transcript) {
     if (!turn->first_transcript_ms) {
       turn->first_transcript_ms = now;
     }
-    AppendTruncated(turn->input_transcript, transcript.text,
-                    kMaxTranscriptLength);
+    AppendTranscript(*turn, turn->input_transcript, transcript.text);
     MarkTurnChanged(*turn);
   } else if (Turn* turn = OpenTurn()) {
-    AppendTruncated(turn->output_transcript, transcript.text,
-                    kMaxTranscriptLength);
+    AppendTranscript(*turn, turn->output_transcript, transcript.text);
     MarkTurnChanged(*turn);
   }
 }
@@ -620,6 +749,14 @@ void TtcDebugSession::HandleFrame(const Interrupted& interrupted) {
 void TtcDebugSession::HandleFrame(const DebugSink::ToolCall& frame) {
   AddServerFrameEvent("tool_call", frame.name);
   OnServerActivity();
+  ToolCall* tool_call = FindOrCreateToolCall(frame.call_id, frame.name);
+  if (!tool_call) {
+    return;
+  }
+  SetToolCallText(*tool_call, tool_call->arguments_json, frame.arguments_json);
+  AddEvent(EventKind::kToolStart, static_cast<float>(tool_call->id),
+           base::StrCat({tool_call->name, " ", tool_call->arguments_json}));
+  MarkToolCallChanged(*tool_call);
 }
 
 void TtcDebugSession::HandleFrame(const ServerError& error) {
@@ -628,14 +765,52 @@ void TtcDebugSession::HandleFrame(const ServerError& error) {
   last_error_ = Truncate(error.message.empty()
                              ? error.code
                              : base::StrCat({error.code, ": ", error.message}));
+  if (error.code == "MalformedAudioChunk") {
+    RaiseIssue("malformed_audio",
+               {.severity = IssueSeverity::kWarning,
+                .category = IssueCategory::kServer,
+                .title = "Malformed audio from the server",
+                .detail = "An audio chunk wasn't a whole number of PCM16 "
+                          "samples and was discarded.",
+                .evidence = {{"detail", error.message}}});
+    return;
+  }
+  RaiseIssue(base::StrCat({"server_error:", error.code}),
+             {.severity = IssueSeverity::kError,
+              .category = IssueCategory::kServer,
+              .title = base::StrCat({"Server error: ", error.code}),
+              .detail = error.message.empty()
+                            ? std::string("The server reported an error.")
+                            : error.message,
+              .evidence = {{"code", error.code}, {"message", error.message}}});
 }
 
 void TtcDebugSession::HandleFrame(const GoAway& go_away) {
   AddServerFrameEvent("go_away");
+  RaiseIssue("go_away",
+             {.severity = IssueSeverity::kWarning,
+              .category = IssueCategory::kServer,
+              .title = "Server is ending the session",
+              .detail = base::StringPrintf(
+                  "The server asked the client to "
+                  "disconnect within %lld ms.",
+                  static_cast<long long>(go_away.time_left_ms)),
+              .evidence = {{"time_left_ms",
+                            base::NumberToString(go_away.time_left_ms)}}});
 }
 
 void TtcDebugSession::HandleFrame(const ServerJournalEvent& event) {
   AddServerFrameEvent("journal", event.name);
+  std::string details;
+  for (const ServerJournalEvent::Details& detail : event.details) {
+    if (!details.empty()) {
+      details += "; ";
+    }
+    base::StrAppend(&details, {detail.key, "=", detail.value});
+  }
+  AddEvent(
+      EventKind::kServerJournal, 0,
+      details.empty() ? event.name : base::StrCat({event.name, ": ", details}));
 }
 
 void TtcDebugSession::HandleFrame(const ModelTurnState& state) {
@@ -660,6 +835,16 @@ void TtcDebugSession::OnRenderError() {
   last_render_error_ms_ = NowMs();
   last_error_ = "audio render error";
   AddEvent(EventKind::kError, 0, last_error_);
+  RaiseIssue("playback_render_error",
+             {.severity = IssueSeverity::kError,
+              .category = IssueCategory::kAudio,
+              .title = "Audio output device error",
+              .detail = "The playback device reported an error, so the reply "
+                        "may not be audible.",
+              .evidence = {{"audio_chunks_received",
+                            base::NumberToString(audio_chunks_received_)},
+                           {"audio_chunks_played",
+                            base::NumberToString(audio_chunks_played_)}}});
 }
 
 void TtcDebugSession::OnError(std::string_view error) {
@@ -669,12 +854,20 @@ void TtcDebugSession::OnError(std::string_view error) {
   }
   last_error_ = Truncate(error);
   AddEvent(EventKind::kError, 0, last_error_);
+  RaiseIssue(base::StrCat({"session_error:", error}),
+             {.severity = IssueSeverity::kError,
+              .category = IssueCategory::kServer,
+              .title = base::StrCat({"Session error: ", error}),
+              .detail = "The TTC session reported an error.",
+              .evidence = {{"error", last_error_}}});
 }
 
 TtcDebugSession::Snapshot TtcDebugSession::GetSnapshot() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   Snapshot snapshot;
-  snapshot.now_ms = NowMs();
+  // An ended session's time stops at its end, so that it keeps showing how
+  // long it lasted.
+  snapshot.now_ms = ended_ms_.value_or(NowMs());
   snapshot.ended = ended_;
   snapshot.transport_connected = transport_connected_;
   snapshot.server_session_id = server_session_id_;
@@ -692,6 +885,15 @@ TtcDebugSession::Snapshot TtcDebugSession::GetSnapshot() const {
   snapshot.audio_cap_bytes = recorder_.cap_bytes();
   snapshot.audio_cap_reached = recorder_.cap_reached();
   snapshot.dropped_items = dropped_items_;
+  snapshot.frequent_events_truncated = frequent_events_truncated_;
+  snapshot.events_truncated = events_truncated_;
+  for (const Issue& issue : issues_) {
+    if (issue.resolved) {
+      continue;
+    }
+    snapshot.open_errors += issue.severity == IssueSeverity::kError;
+    snapshot.open_warnings += issue.severity == IssueSeverity::kWarning;
+  }
   ComputeStages(snapshot);
   return snapshot;
 }
@@ -799,25 +1001,19 @@ void TtcDebugSession::ComputeStages(Snapshot& snapshot) const {
     if (Within(last_render_error_ms_, now, kErrorWindow)) {
       health = Health::kError;
       base::StrAppend(&detail, {", render error"});
-    } else if (Within(last_playback_ms_, now, kActivityWindow)) {
-      health = Health::kOk;
     } else if (live && HasUnplayedAudio() &&
                now - *last_audio_received_ms_ >
                    kPlaybackStallTimeout.InMillisecondsF()) {
       health = Health::kWarning;
       base::StrAppend(&detail, {", audio received but not played"});
+    } else if (output_muted_) {
+      health = Health::kWarning;
+      base::StrAppend(&detail, {", muted"});
+    } else if (Within(last_playback_ms_, now, kActivityWindow)) {
+      health = Health::kOk;
     }
     set(Stage::kSpeaker, health, std::move(detail));
   }
-}
-
-bool TtcDebugSession::HasUnplayedAudio() const {
-  if (!last_audio_received_ms_) {
-    return false;
-  }
-  const double received = *last_audio_received_ms_;
-  return (!last_playback_ms_ || *last_playback_ms_ < received) &&
-         (!last_interrupted_ms_ || *last_interrupted_ms_ < received);
 }
 
 base::DictValue TtcDebugSession::ToValue() const {
@@ -844,6 +1040,8 @@ base::DictValue TtcDebugSession::ToValue() const {
   snap.Set("audio_bytes", static_cast<double>(snapshot.audio_bytes));
   snap.Set("audio_cap_bytes", static_cast<double>(snapshot.audio_cap_bytes));
   snap.Set("audio_cap_reached", snapshot.audio_cap_reached);
+  snap.Set("open_errors", snapshot.open_errors);
+  snap.Set("open_warnings", snapshot.open_warnings);
   snap.Set("dropped_items", static_cast<double>(snapshot.dropped_items));
   base::ListValue stages;
   for (size_t i = 0; i < kStageCount; ++i) {
@@ -895,9 +1093,11 @@ base::DictValue TtcDebugSession::ToValue() const {
     }
     t.Set("input_transcript", turn.input_transcript);
     t.Set("output_transcript", turn.output_transcript);
+    t.Set("text_dropped", turn.text_dropped);
     turns.Append(std::move(t));
   }
   dict.Set("turns", std::move(turns));
+  AppendProblemsToValue(dict);
   return dict;
 }
 
@@ -908,6 +1108,8 @@ void TtcDebugSession::AddObserver(Observer* observer) {
     // happens from now on.
     first_unflushed_event_ = events_.size();
     changed_turns_.clear();
+    changed_tool_calls_.clear();
+    changed_issues_.clear();
   } else {
     // Sends the others what they haven't had yet, so that the new observer's
     // first update doesn't repeat what it fetched with the state.
@@ -938,6 +1140,8 @@ void TtcDebugSession::Flush() {
   if (observers_.empty()) {
     first_unflushed_event_ = events_.size();
     changed_turns_.clear();
+    changed_tool_calls_.clear();
+    changed_issues_.clear();
     return;
   }
   Update update;
@@ -949,6 +1153,14 @@ void TtcDebugSession::Flush() {
     update.changed_turns.push_back(turns_[index - 1]);
   }
   changed_turns_.clear();
+  for (int id : changed_tool_calls_) {
+    update.changed_tool_calls.push_back(tool_calls_[id - 1]);
+  }
+  changed_tool_calls_.clear();
+  for (int id : changed_issues_) {
+    update.changed_issues.push_back(issues_[id - 1]);
+  }
+  changed_issues_.clear();
 
   update.snapshot = GetSnapshot();
   for (Observer& observer : observers_) {

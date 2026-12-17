@@ -9,7 +9,6 @@
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/functional/callback_helpers.h"
-#include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "cc/test/pixel_comparator.h"
 #include "cc/test/pixel_test_utils.h"
@@ -398,17 +397,12 @@ TEST_P(WrappedSkImageBackingFactoryTest, AccessExclusivity) {
 }
 
 // Verify that WrappedSkImageBacking and WrappedSkImageBackingFactory enforce
-// access stream and context compatibility checks under
-// kUseDynamicBackingAllocations.
+// access stream and context compatibility checks.
 TEST_P(WrappedSkImageBackingFactoryTest,
        SupportsAccessAndIsSupportedForAccessStream) {
   if (GetGrContextType() != GrContextType::kGL) {
     GTEST_SKIP() << "Test is specific to Ganesh (GL)";
   }
-
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      features::kUseDynamicBackingAllocations);
 
   auto format = GetFormat();
   AccessParams params;
@@ -486,10 +480,6 @@ TEST_P(WrappedSkImageBackingFactoryTest,
     GTEST_SKIP() << "Test is scoped to RGBA_8888";
   }
 
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      features::kUseDynamicBackingAllocations);
-
   SharedImageFactory factory(gpu_preferences_, gpu_workarounds_,
                              GpuFeatureInfo(), context_state_.get(),
                              &shared_image_manager_, nullptr,
@@ -497,15 +487,23 @@ TEST_P(WrappedSkImageBackingFactoryTest,
 
   auto mailbox = Mailbox::Generate();
   gfx::Size size(100, 100);
-  SharedImageUsageSet usage = SHARED_IMAGE_USAGE_RASTER_READ |
-                              SHARED_IMAGE_USAGE_RASTER_WRITE |
-                              SHARED_IMAGE_USAGE_DISPLAY_READ;
+  // GLES2 usage is required by SharedImageManager::ProduceGLTexture*().
+  SharedImageUsageSet usage =
+      SHARED_IMAGE_USAGE_RASTER_READ | SHARED_IMAGE_USAGE_RASTER_WRITE |
+      SHARED_IMAGE_USAGE_DISPLAY_READ | SHARED_IMAGE_USAGE_GLES2_READ;
 
+  // WrappedSkImageBackingFactory doesn't advertise GLES2 usage with Ganesh, so
+  // SharedImageFactory wouldn't pick it for `usage`. Register it as the testing
+  // factory to force the initial backing to be a WrappedSkImageBacking, then
+  // unregister it so that the dynamic allocation below goes through the real
+  // backing factories.
+  factory.RegisterSharedImageBackingFactoryForTesting(backing_factory_.get());
   bool created = factory.CreateSharedImage(
       mailbox,
       SharedImageInfo(format, size, kColorSpace, kSurfaceOrigin,
                       kPremul_SkAlphaType, usage, "TestLabel"),
       gpu::kNullSurfaceHandle);
+  factory.RegisterSharedImageBackingFactoryForTesting(nullptr);
   ASSERT_TRUE(created);
 
   // Initialize pixel data via Skia representation while context_state_ is
@@ -620,13 +618,11 @@ class CompoundImageBackingWithWrappedSkImageTest
       return;
     }
     if (!context_state_->graphite_shared_context()) {
-      // TODO(crbug.com/577947820): WrappedSkImageBacking does not implement
-      // SupportsAccess() for kUseDynamicBackingAllocations.
+      // TODO(crbug.com/577947820): Support Ganesh WrappedSkImageBacking in this
+      // test.
       GTEST_SKIP()
           << "Requires WrappedSkImageBacking::SupportsAccess() on Ganesh";
     }
-    scoped_feature_list_.InitAndEnableFeature(
-        features::kUseDynamicBackingAllocations);
     factory_ = std::make_unique<SharedImageFactory>(
         gpu_preferences_, gpu_workarounds_, GpuFeatureInfo(),
         context_state_.get(), &shared_image_manager_, nullptr,
@@ -678,7 +674,6 @@ class CompoundImageBackingWithWrappedSkImageTest
     device_context->Unmap(staging_texture.Get(), 0);
   }
 
-  base::test::ScopedFeatureList scoped_feature_list_;
   std::unique_ptr<SharedImageFactory> factory_;
 };
 
@@ -785,6 +780,26 @@ INSTANTIATE_TEST_SUITE_P(
                                      GrContextType::kGraphiteDawn)),
     TestParamToString);
 #endif  // BUILDFLAG(IS_WIN)
+
+class WrappedSkImageBackingFactoryUnsupportedFormatTest
+    : public WrappedSkImageBackingFactoryTest {};
+
+TEST_P(WrappedSkImageBackingFactoryUnsupportedFormatTest,
+       CanCreateSharedImage) {
+  EXPECT_FALSE(backing_factory_->CanCreateSharedImage(
+      kUsage, GetFormat(), gfx::Size(100, 100), /*thread_safe=*/false,
+      gfx::EMPTY_BUFFER, gr_context_type(), {}));
+}
+
+// Y210 has no SkColorType at the image size: each texel of its packed 4:2:2
+// layout holds two pixels.
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    WrappedSkImageBackingFactoryUnsupportedFormatTest,
+    testing::Combine(testing::Values(viz::SinglePlaneFormat::kY210),
+                     testing::Values(GrContextType::kGL,
+                                     GrContextType::kGraphiteDawn)),
+    TestParamToString);
 
 }  // namespace
 }  // namespace gpu

@@ -18,13 +18,10 @@ namespace blink {
 
 std::unique_ptr<ThreadedWorkletObjectProxy> ThreadedWorkletObjectProxy::Create(
     ThreadedWorkletMessagingProxy* messaging_proxy_weak_ptr,
-    ParentExecutionContextTaskRunners* parent_execution_context_task_runners,
-    scoped_refptr<base::SingleThreadTaskRunner>
-        parent_agent_group_task_runner) {
+    ParentExecutionContextTaskRunners* parent_execution_context_task_runners) {
   DCHECK(messaging_proxy_weak_ptr);
   return base::WrapUnique(new ThreadedWorkletObjectProxy(
-      messaging_proxy_weak_ptr, parent_execution_context_task_runners,
-      std::move(parent_agent_group_task_runner)));
+      messaging_proxy_weak_ptr, parent_execution_context_task_runners));
 }
 
 ThreadedWorkletObjectProxy::~ThreadedWorkletObjectProxy() = default;
@@ -48,12 +45,29 @@ void ThreadedWorkletObjectProxy::FetchAndInvokeScript(
       std::move(outside_settings_task_runner), pending_tasks);
 }
 
+void ThreadedWorkletObjectProxy::FreezeOnWorkletThread(
+    WorkerThread* worker_thread,
+    bool is_in_back_forward_cache) {
+  DCHECK(worker_thread->IsCurrentThread());
+  if (auto* global_scope =
+          DynamicTo<WorkletGlobalScope>(worker_thread->GlobalScope())) {
+    global_scope->Freeze(is_in_back_forward_cache);
+  }
+}
+
+void ThreadedWorkletObjectProxy::ResumeOnWorkletThread(
+    WorkerThread* worker_thread) {
+  DCHECK(worker_thread->IsCurrentThread());
+  if (auto* global_scope =
+          DynamicTo<WorkletGlobalScope>(worker_thread->GlobalScope())) {
+    global_scope->Resume();
+  }
+}
+
 ThreadedWorkletObjectProxy::ThreadedWorkletObjectProxy(
     ThreadedWorkletMessagingProxy* messaging_proxy_weak_ptr,
-    ParentExecutionContextTaskRunners* parent_execution_context_task_runners,
-    scoped_refptr<base::SingleThreadTaskRunner> parent_agent_group_task_runner)
-    : ThreadedObjectProxyBase(parent_execution_context_task_runners,
-                              std::move(parent_agent_group_task_runner)),
+    ParentExecutionContextTaskRunners* parent_execution_context_task_runners)
+    : ThreadedObjectProxyBase(parent_execution_context_task_runners),
       messaging_proxy_weak_ptr_(messaging_proxy_weak_ptr) {}
 
 CrossThreadWeakPersistent<ThreadedMessagingProxyBase>

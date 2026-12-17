@@ -19,14 +19,68 @@
 #include "base/memory/ptr_util.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
-#include "base/metrics/histogram_macros.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/thread_annotations.h"
+#include "base/time/time.h"
 #include "media/base/android/media_codec_util.h"
 #include "media/base/android/media_format_color_space.h"
 #include "media/base/media_switches.h"
 
 namespace media {
+
+namespace {
+
+// Threshold for detecting sub-VSync consecutive output buffer releases (~half
+// of a 16.67 ms 60 Hz VSync period). Fixed to 60 Hz because CodecWrapperImpl
+// operates at the MediaCodec layer without display refresh-rate state and 60 Hz
+// is the standard TV/HDMI cadence; callers analyzing 50/90/120 Hz displays can
+// inspect the continuous Media.CodecOutputBuffer.ReleaseInterval.* histogram.
+constexpr base::TimeDelta kSubVsyncReleaseThreshold = base::Milliseconds(8);
+
+// Probes per window (codec creation, Flush(), or non-empty format change).
+// Sampling a few frames catches transient startup/reconfiguration failures
+// without adding per-frame JNI overhead during steady playback.
+constexpr int kOutputFrameProbeCount = 3;
+
+// Lifetime probe cap per codec instance. Bounds total JNI overhead and prevents
+// decoders that emit frequent same-size format changes or repeated flushes from
+// skewing UMA distributions.
+constexpr int kMaxOutputFrameProbesPerCodec = 15;
+
+// Whether an OutputFrame's buffer could replace the Surface path for a frame
+// with `visible_rect`. Checks intrinsic properties before size and GPU usage
+// so protected or BLOB buffers (which have height 1) are attributed accurately.
+// Missing COMPOSER_OVERLAY is not a failure: the buffer can still be
+// GPU-composited, and callers inspect output_frame_desc() for overlay support.
+OutputFrameStatus ValidateOutputFrame(const AHardwareBuffer_Desc& desc,
+                                      const gfx::Rect& visible_rect) {
+  if (desc.usage & AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT) {
+    return OutputFrameStatus::kProtectedBuffer;
+  }
+  if (desc.format == AHARDWAREBUFFER_FORMAT_BLOB) {
+    return OutputFrameStatus::kUnsupportedFormat;
+  }
+  if (!base::IsValueInRangeForNumericType<int>(desc.width) ||
+      !base::IsValueInRangeForNumericType<int>(desc.height)) {
+    return OutputFrameStatus::kInvalidSize;
+  }
+  // The visible rect, crop offsets included, must fit in [0, width) x
+  // [0, height).
+  const gfx::Rect buffer_rect(base::checked_cast<int>(desc.width),
+                              base::checked_cast<int>(desc.height));
+  if (buffer_rect.IsEmpty() || visible_rect.IsEmpty() ||
+      !buffer_rect.Contains(visible_rect)) {
+    return OutputFrameStatus::kInvalidSize;
+  }
+  if (!(desc.usage & AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE)) {
+    return OutputFrameStatus::kNotGpuSampleable;
+  }
+  return OutputFrameStatus::kOk;
+}
+
+}  // namespace
 
 BASE_FEATURE(kFallbackToMediaFormatCodedSizeOnTV,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -41,7 +95,8 @@ class CodecWrapperImpl : public base::RefCountedThreadSafe<CodecWrapperImpl> {
   CodecWrapperImpl(CodecSurfacePair codec_surface_pair,
                    CodecWrapper::OutputReleasedCB output_buffer_release_cb,
                    const gfx::Size& initial_expected_size,
-                   std::optional<gfx::Size> coded_size_alignment);
+                   std::optional<gfx::Size> coded_size_alignment,
+                   OutputFrameMode output_frame_mode);
   CodecWrapperImpl(const CodecWrapperImpl&) = delete;
   CodecWrapperImpl& operator=(const CodecWrapperImpl&) = delete;
 
@@ -85,7 +140,9 @@ class CodecWrapperImpl : public base::RefCountedThreadSafe<CodecWrapperImpl> {
   friend base::RefCountedThreadSafe<CodecWrapperImpl>;
   ~CodecWrapperImpl();
 
-  void DiscardOutputBuffers_Locked();
+  void DiscardOutputBuffers_Locked() EXCLUSIVE_LOCKS_REQUIRED(lock_);
+  void ProbeOutputFrame_Locked(int index, CodecOutputBuffer& buffer)
+      EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   // |lock_| protects access to all member variables.
   mutable base::Lock lock_;
@@ -124,8 +181,22 @@ class CodecWrapperImpl : public base::RefCountedThreadSafe<CodecWrapperImpl> {
   // Most recently reported color space.
   MediaFormatColorSpace color_space_;
 
+  // Whether Media.CodecWrapper.IsOverlayBacked has been recorded for the
+  // current `surface_bundle_`. Reset on SetSurface() so each configured surface
+  // is recorded at most once, on its first rendered output buffer.
+  bool surface_mode_recorded_ GUARDED_BY(lock_) = false;
+
+  // Reset on Flush(), DiscardOutputBuffers(), and SetSurface() so inter-frame
+  // release deltas are only measured within a continuous surface session.
+  std::optional<base::TimeTicks> last_render_release_time_ GUARDED_BY(lock_);
+
   // The alignment to use for width, height when guessing coded size.
   const std::optional<gfx::Size> coded_size_alignment_;
+
+  const OutputFrameMode output_frame_mode_;
+  int probe_frames_left_ GUARDED_BY(lock_) = kOutputFrameProbeCount;
+  int total_probes_left_ GUARDED_BY(lock_) = kMaxOutputFrameProbesPerCodec;
+  bool awaiting_first_output_frame_of_format_ GUARDED_BY(lock_) = true;
 };
 
 CodecOutputBuffer::CodecOutputBuffer(
@@ -218,14 +289,17 @@ CodecWrapperImpl::CodecWrapperImpl(
     CodecSurfacePair codec_surface_pair,
     CodecWrapper::OutputReleasedCB output_buffer_release_cb,
     const gfx::Size& initial_expected_size,
-    std::optional<gfx::Size> coded_size_alignment)
+    std::optional<gfx::Size> coded_size_alignment,
+    OutputFrameMode output_frame_mode)
     : codec_(std::move(codec_surface_pair.first)),
       surface_bundle_(std::move(codec_surface_pair.second)),
       media_format_output_size_(initial_expected_size),
       visible_rect_(initial_expected_size),
       output_buffer_release_cb_(std::move(output_buffer_release_cb)),
-      coded_size_alignment_(coded_size_alignment) {
+      coded_size_alignment_(coded_size_alignment),
+      output_frame_mode_(output_frame_mode) {
   CHECK(codec_);
+  CHECK(surface_bundle_);
   DVLOG(2) << __func__;
 }
 
@@ -272,6 +346,7 @@ void CodecWrapperImpl::DiscardOutputBuffers_Locked() {
   for (auto& kv : buffer_ids_)
     codec_->ReleaseOutputBuffer(kv.second, false);
   buffer_ids_.clear();
+  last_render_release_time_.reset();
 }
 
 bool CodecWrapperImpl::Flush() {
@@ -282,6 +357,7 @@ bool CodecWrapperImpl::Flush() {
   // Dequeued buffers are invalidated by flushing.
   buffer_ids_.clear();
   owned_input_buffer_.reset();
+  last_render_release_time_.reset();
   MediaCodecResult result = codec_->Flush();
   if (result.code() == MediaCodecResult::Codes::kError) {
     state_ = State::kError;
@@ -289,6 +365,9 @@ bool CodecWrapperImpl::Flush() {
   }
   state_ = State::kFlushed;
   elided_eos_pending_ = false;
+  // Re-probe after a flush (within total_probes_left_), since Flush() can
+  // reset codec buffer state, without marking the format as new.
+  probe_frames_left_ = kOutputFrameProbeCount;
   return true;
 }
 
@@ -389,10 +468,11 @@ CodecWrapperImpl::DequeueStatus CodecWrapperImpl::DequeueOutputBuffer(
   // OUTPUT_FORMAT_CHANGED and OUTPUT_BUFFERS_CHANGED statuses to our caller.
   for (int attempt = 0; attempt < 3; ++attempt) {
     int index = -1;
-    size_t unused;
+    size_t unused = 0;
+    size_t size = 0;
     bool eos = false;
     MediaCodecResult result =
-        codec_->DequeueOutputBuffer(base::TimeDelta(), &index, &unused, &unused,
+        codec_->DequeueOutputBuffer(base::TimeDelta(), &index, &unused, &size,
                                     presentation_time, &eos, nullptr);
     switch (result.code()) {
       case MediaCodecResult::Codes::kOk: {
@@ -413,6 +493,14 @@ CodecWrapperImpl::DequeueStatus CodecWrapperImpl::DequeueOutputBuffer(
         *codec_buffer = base::WrapUnique(new CodecOutputBuffer(
             this, buffer_id, media_format_output_size_, visible_rect_,
             color_space_, coded_size_alignment_));
+        // Probe only non-empty buffers (empty buffers have no AHardwareBuffer)
+        // while both the current window and per-codec lifetime budgets remain.
+        const bool has_probe_budget =
+            probe_frames_left_ > 0 && total_probes_left_ > 0;
+        if (output_frame_mode_ == OutputFrameMode::kProbe && has_probe_budget &&
+            size > 0) {
+          ProbeOutputFrame_Locked(index, **codec_buffer);
+        }
         return DequeueStatus::Codes::kOk;
       }
       case MediaCodecResult::Codes::kTryAgainLater: {
@@ -442,6 +530,8 @@ CodecWrapperImpl::DequeueStatus CodecWrapperImpl::DequeueOutputBuffer(
         if (!temp_size.IsEmpty()) {
           media_format_output_size_ = temp_size;
           visible_rect_ = visible_rect;
+          probe_frames_left_ = kOutputFrameProbeCount;
+          awaiting_first_output_frame_of_format_ = true;
         }
 
         bool error = codec_->GetOutputColorSpace(&color_space_) ==
@@ -453,7 +543,6 @@ CodecWrapperImpl::DequeueStatus CodecWrapperImpl::DequeueOutputBuffer(
                    << " r: " << color_space_.range
                    << " t: " << color_space_.transfer;
         }
-        UMA_HISTOGRAM_BOOLEAN("Media.Android.GetColorSpaceError", error);
         // If we fail to get a color space after we have gotten a valid size,
         // reset the color space. The higher levels of the stack will decide
         // the color space (e.g, based on the container settings).
@@ -476,11 +565,42 @@ CodecWrapperImpl::DequeueStatus CodecWrapperImpl::DequeueOutputBuffer(
           "Failed to dequeue after multiple attempts."};
 }
 
+void CodecWrapperImpl::ProbeOutputFrame_Locked(int index,
+                                               CodecOutputBuffer& buffer) {
+  lock_.AssertAcquired();
+  --probe_frames_left_;
+  --total_probes_left_;
+
+  const base::TimeTicks start_time = base::TimeTicks::Now();
+  auto result = codec_->GetOutputFrame(index);
+  base::UmaHistogramCustomMicrosecondsTimes(
+      "Media.Android.MediaCodec.OutputFrame.GetOutputFrameTime",
+      base::TimeTicks::Now() - start_time, base::Microseconds(1),
+      base::Seconds(1), 50);
+
+  OutputFrameStatus status = OutputFrameStatus::kOk;
+  if (!result.has_value()) {
+    status = result.error();
+  } else if (!result->is_valid()) {
+    status = OutputFrameStatus::kJniFailure;
+  } else {
+    const AHardwareBuffer_Desc desc = result->Describe();
+    buffer.output_frame_desc_ = desc;
+    buffer.is_first_output_frame_of_format_ =
+        awaiting_first_output_frame_of_format_;
+    awaiting_first_output_frame_of_format_ = false;
+    status = ValidateOutputFrame(desc, visible_rect_);
+  }
+  buffer.output_frame_status_ = status;
+  // |result| drops the AHardwareBuffer reference here. The codec buffer is
+  // released later, as for any other buffer.
+}
+
 bool CodecWrapperImpl::SetSurface(
     scoped_refptr<CodecSurfaceBundle> surface_bundle) {
   DVLOG(2) << __func__;
   base::AutoLock l(lock_);
-  DCHECK(surface_bundle);
+  CHECK(surface_bundle);
   DCHECK(codec_ && state_ != State::kError);
 
   if (!codec_->SetSurface(surface_bundle->GetJavaSurface())) {
@@ -488,6 +608,8 @@ bool CodecWrapperImpl::SetSurface(
     return false;
   }
   surface_bundle_ = std::move(surface_bundle);
+  surface_mode_recorded_ = false;
+  last_render_release_time_.reset();
   return true;
 }
 
@@ -510,6 +632,38 @@ bool CodecWrapperImpl::ReleaseCodecOutputBuffer(int64_t id, bool render) {
     return false;
   }
 
+  if (render) {
+    CHECK(surface_bundle_);
+    const bool is_overlay = surface_bundle_->overlay() != nullptr;
+    if (!surface_mode_recorded_) {
+      surface_mode_recorded_ = true;
+      base::UmaHistogramBoolean("Media.CodecWrapper.IsOverlayBacked",
+                                is_overlay);
+    }
+
+    const base::TimeTicks now = base::TimeTicks::Now();
+    if (last_render_release_time_.has_value()) {
+      const base::TimeDelta delta = now - *last_render_release_time_;
+      const bool sub_vsync_collision = delta < kSubVsyncReleaseThreshold;
+      if (is_overlay) {
+        base::UmaHistogramBoolean(
+            "Media.CodecOutputBuffer.SubVsyncRelease.Overlay",
+            sub_vsync_collision);
+        base::UmaHistogramCustomTimes(
+            "Media.CodecOutputBuffer.ReleaseInterval.Overlay", delta,
+            base::Milliseconds(1), base::Milliseconds(200), 50);
+      } else {
+        base::UmaHistogramBoolean(
+            "Media.CodecOutputBuffer.SubVsyncRelease.TextureOwner",
+            sub_vsync_collision);
+        base::UmaHistogramCustomTimes(
+            "Media.CodecOutputBuffer.ReleaseInterval.TextureOwner", delta,
+            base::Milliseconds(1), base::Milliseconds(200), 50);
+      }
+    }
+    last_render_release_time_ = now;
+  }
+
   codec_->ReleaseOutputBuffer(buffer_it->second, render);
   buffer_ids_.erase(buffer_it);
   if (output_buffer_release_cb_) {
@@ -523,12 +677,14 @@ bool CodecWrapperImpl::ReleaseCodecOutputBuffer(int64_t id, bool render) {
 CodecWrapper::CodecWrapper(CodecSurfacePair codec_surface_pair,
                            OutputReleasedCB output_buffer_release_cb,
                            const gfx::Size& initial_expected_size,
-                           std::optional<gfx::Size> coded_size_alignment)
+                           std::optional<gfx::Size> coded_size_alignment,
+                           OutputFrameMode output_frame_mode)
     : impl_(base::MakeRefCounted<CodecWrapperImpl>(
           std::move(codec_surface_pair),
           std::move(output_buffer_release_cb),
           initial_expected_size,
-          coded_size_alignment)) {}
+          coded_size_alignment,
+          output_frame_mode)) {}
 
 CodecWrapper::~CodecWrapper() {
   // The codec must have already been taken.
@@ -587,6 +743,13 @@ scoped_refptr<CodecSurfaceBundle> CodecWrapper::SurfaceBundle() {
 
 size_t CodecWrapper::GetUnreleasedOutputBufferCount() const {
   return impl_->GetUnreleasedOutputBufferCount();
+}
+
+// static
+OutputFrameStatus CodecWrapper::ValidateOutputFrameDescForTesting(
+    const AHardwareBuffer_Desc& desc,
+    const gfx::Rect& visible_rect) {
+  return ValidateOutputFrame(desc, visible_rect);
 }
 
 }  // namespace media

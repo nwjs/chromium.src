@@ -30,6 +30,7 @@
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_selections.h"
 #include "chrome/browser/push_messaging/push_messaging_app_identifier.h"
 #include "chrome/browser/push_messaging/push_messaging_service_factory.h"
 #include "chrome/browser/push_messaging/push_messaging_unsubscribed_entry.h"
@@ -55,6 +56,7 @@
 #include "components/push_messaging/push_messaging_features.h"
 #include "components/push_messaging/push_messaging_utils.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/child_process_host.h"
 #include "content/public/browser/devtools_background_services_context.h"
 #include "content/public/browser/permission_controller.h"
@@ -135,8 +137,36 @@ const char kNotificationsPermissionRevocationGracePeriodDate[] =
     "notifications_permission_revocation_grace_period";
 #endif
 
-void RecordDeliveryStatus(blink::mojom::PushEventStatus status) {
+void RecordDeliveryStatus(const std::string& app_id,
+                          blink::mojom::PushEventStatus status) {
   UMA_HISTOGRAM_ENUMERATION("PushMessaging.DeliveryStatus", status);
+  base::UmaHistogramEnumeration(
+      push_messaging::AppIdentifier::UseInstanceID(app_id)
+          ? "Notifications.PushMessaging.DeliveryStatus.InstanceID"
+          : "Notifications.PushMessaging.DeliveryStatus.Legacy",
+      status);
+}
+
+void RecordStoredSubscriptionCounts(Profile* profile) {
+  int instance_id_count = 0;
+  int legacy_count = 0;
+  for (const push_messaging::AppIdentifier& identifier :
+       PushMessagingAppIdentifier::GetAll(profile)) {
+    if (identifier.is_null()) {
+      continue;
+    }
+    if (push_messaging::AppIdentifier::UseInstanceID(identifier.app_id())) {
+      ++instance_id_count;
+    } else {
+      ++legacy_count;
+    }
+  }
+  base::UmaHistogramCounts1000(
+      "Notifications.PushMessaging.StoredSubscriptionCount.InstanceID",
+      instance_id_count);
+  base::UmaHistogramCounts1000(
+      "Notifications.PushMessaging.StoredSubscriptionCount.Legacy",
+      legacy_count);
 }
 
 void RecordUnsubscribeReason(blink::mojom::PushUnregistrationReason reason) {
@@ -198,6 +228,14 @@ void PushMessagingServiceImpl::InitializeForProfile(Profile* profile) {
   if (!profile || profile->IsOffTheRecord())
     return;
 
+  // Record only for regular user profiles. Guest, System, and ChromeOS
+  // internal profiles do not hold user subscriptions in practice and would
+  // add (0, 0) samples.
+  if (ProfileSelections::BuildForRegularProfile().ApplyProfileSelection(
+          profile)) {
+    RecordStoredSubscriptionCounts(profile);
+  }
+
   int count = PushMessagingAppIdentifier::GetCount(profile);
   if (count <= 0)
     return;
@@ -228,13 +266,14 @@ void PushMessagingServiceImpl::RemoveExpiredSubscriptions() {
           FROM_HERE, barrier_closure);
       continue;
     }
-    content::BrowserThread::PostBestEffortTask(
-        FROM_HERE, base::SingleThreadTaskRunner::GetCurrentDefault(),
-        base::BindOnce(
-            &PushMessagingServiceImpl::UnexpectedChange,
-            weak_factory_.GetWeakPtr(), identifier,
-            blink::mojom::PushUnregistrationReason::SUBSCRIPTION_EXPIRED,
-            barrier_closure));
+    content::GetUIThreadTaskRunner({base::TaskPriority::BEST_EFFORT})
+        ->PostTask(
+            FROM_HERE,
+            base::BindOnce(
+                &PushMessagingServiceImpl::UnexpectedChange,
+                weak_factory_.GetWeakPtr(), identifier,
+                blink::mojom::PushUnregistrationReason::SUBSCRIPTION_EXPIRED,
+                barrier_closure));
   }
 }
 
@@ -580,7 +619,7 @@ void PushMessagingServiceImpl::DeliverMessageCallback(
     const gcm::IncomingMessage& message,
     bool did_enqueue_message,
     blink::mojom::PushEventStatus status) {
-  RecordDeliveryStatus(status);
+  RecordDeliveryStatus(app_id, status);
 
   // Note: It's important that |message_handled_callback| is run or passed to
   // another function before this function returns.
@@ -619,7 +658,7 @@ void PushMessagingServiceImpl::DeliverMessageCallback(
         app_identifier.is_null()
             ? -1 /* kInvalidServiceWorkerRegistrationId */
             : app_identifier.service_worker_registration_id(),
-        app_id, message.sender_id,
+        app_id,
         base::BindOnce(&UnregisterCallbackToClosure,
                        completion_closure_runner.Release()));
 
@@ -1186,15 +1225,14 @@ void PushMessagingServiceImpl::GetSubscriptionInfo(
                      weak_factory_.GetWeakPtr(), app_id, sender_id, endpoint,
                      expiration_time, user_visible_only, std::move(callback));
 
-  if (push_messaging::AppIdentifier::UseInstanceID(app_id)) {
-    GetInstanceIDDriver()->GetInstanceID(app_id)->ValidateToken(
-        push_messaging::NormalizeSenderInfo(sender_id), kGCMScope,
-        subscription_id, std::move(validate_cb));
-  } else {
-    GetGCMDriver()->ValidateRegistration(
-        app_id, {push_messaging::NormalizeSenderInfo(sender_id)},
-        subscription_id, std::move(validate_cb));
-  }
+  // A legacy (non-InstanceID) app_id is validated through InstanceID as well.
+  // It only has an InstanceID token if the site subscribed again after the
+  // migration to InstanceID, because the subscribe path reuses the stored
+  // app_id. On Android, ValidateToken() always returns true, like
+  // GCMDriver::ValidateRegistration() did.
+  GetInstanceIDDriver()->GetInstanceID(app_id)->ValidateToken(
+      push_messaging::NormalizeSenderInfo(sender_id), kGCMScope,
+      subscription_id, std::move(validate_cb));
 }
 
 void PushMessagingServiceImpl::DidValidateSubscription(
@@ -1244,7 +1282,6 @@ void PushMessagingServiceImpl::Unsubscribe(
     blink::mojom::PushUnregistrationReason reason,
     const GURL& requesting_origin,
     int64_t service_worker_registration_id,
-    const std::string& sender_id,
     UnregisterCallback callback) {
   push_messaging::AppIdentifier app_identifier =
       PushMessagingAppIdentifier::FindByServiceWorker(
@@ -1253,7 +1290,7 @@ void PushMessagingServiceImpl::Unsubscribe(
   UnsubscribeInternal(
       reason, requesting_origin, service_worker_registration_id,
       app_identifier.is_null() ? std::string() : app_identifier.app_id(),
-      sender_id, std::move(callback));
+      std::move(callback));
 }
 
 void PushMessagingServiceImpl::UnsubscribeInternal(
@@ -1261,7 +1298,6 @@ void PushMessagingServiceImpl::UnsubscribeInternal(
     const GURL& origin,
     int64_t service_worker_registration_id,
     const std::string& app_id,
-    const std::string& sender_id,
     UnregisterCallback callback) {
   DCHECK(!app_id.empty() || (!origin.is_empty() &&
                              service_worker_registration_id !=
@@ -1274,13 +1310,13 @@ void PushMessagingServiceImpl::UnsubscribeInternal(
       service_worker_registration_id ==
           -1 /* kInvalidServiceWorkerRegistrationId */) {
     // Can't clear Service Worker database.
-    DidClearPushSubscriptionId(reason, app_id, sender_id, std::move(callback));
+    DidClearPushSubscriptionId(reason, app_id, std::move(callback));
     return;
   }
   ClearPushSubscriptionId(
       profile_, origin, service_worker_registration_id,
       base::BindOnce(&PushMessagingServiceImpl::DidClearPushSubscriptionId,
-                     weak_factory_.GetWeakPtr(), reason, app_id, sender_id,
+                     weak_factory_.GetWeakPtr(), reason, app_id,
                      std::move(callback)));
 
   origins_requesting_user_visible_requirement_bypass.erase(origin);
@@ -1289,11 +1325,10 @@ void PushMessagingServiceImpl::UnsubscribeInternal(
 void PushMessagingServiceImpl::DidClearPushSubscriptionId(
     blink::mojom::PushUnregistrationReason reason,
     const std::string& app_id,
-    const std::string& sender_id,
     UnregisterCallback callback) {
   if (app_id.empty()) {
     // Without an |app_id|, we can neither delete the subscription from the
-    // push_messaging::AppIdentifier map, nor unsubscribe with the GCM Driver.
+    // push_messaging::AppIdentifier map, nor delete the InstanceID.
     std::move(callback).Run(
         blink::mojom::PushUnregistrationStatus::SUCCESS_WAS_NOT_REGISTERED);
     return;
@@ -1343,54 +1378,32 @@ void PushMessagingServiceImpl::DidClearPushSubscriptionId(
     }
   }
 
-  // Run the unsubscribe callback *before* asking the InstanceIDDriver/GCMDriver
-  // to unsubscribe, since that's a slow process involving network retries, and
+  // Run the unsubscribe callback *before* asking the InstanceIDDriver to
+  // unsubscribe, since that's a slow process involving network retries, and
   // by this point enough local state has been deleted that the subscription is
   // inactive. Note that DeliverMessageCallback automatically unsubscribes if
   // messages are later received for a subscription that was locally deleted,
   // so as long as messages keep getting sent to it, the unsubscription should
-  // eventually reach GCM servers even if this particular attempt fails.
+  // eventually reach GCM servers even if this particular attempt fails. For a
+  // legacy (non-InstanceID) app_id without an InstanceID token, nothing is sent
+  // to the GCM servers. Chrome drops later messages for it, because the app_id
+  // is unknown.
   std::move(callback).Run(
       was_subscribed
           ? blink::mojom::PushUnregistrationStatus::SUCCESS_UNREGISTERED
           : blink::mojom::PushUnregistrationStatus::SUCCESS_WAS_NOT_REGISTERED);
 
-  if (push_messaging::AppIdentifier::UseInstanceID(app_id)) {
-    GetInstanceIDDriver()->GetInstanceID(app_id)->DeleteID(
-        base::BindOnce(&PushMessagingServiceImpl::DidDeleteID,
-                       weak_factory_.GetWeakPtr(), app_id, was_subscribed));
-
-  } else {
-    auto unregister_callback =
-        base::BindOnce(&PushMessagingServiceImpl::DidUnregister,
-                       weak_factory_.GetWeakPtr(), was_subscribed);
-#if BUILDFLAG(IS_ANDROID)
-    // On Android the backend is different, and requires the original sender_id.
-    // DidGetSenderIdUnexpectedUnsubscribe and
-    // DidDeleteServiceWorkerRegistration sometimes call us with an empty one.
-    if (sender_id.empty()) {
-      std::move(unregister_callback).Run(gcm::GCMClient::INVALID_PARAMETER);
-    } else {
-      GetGCMDriver()->UnregisterWithSenderId(
-          app_id, push_messaging::NormalizeSenderInfo(sender_id),
-          std::move(unregister_callback));
-    }
-#else
-    GetGCMDriver()->Unregister(app_id, std::move(unregister_callback));
-#endif
-  }
-}
-
-void PushMessagingServiceImpl::DidUnregister(bool was_subscribed,
-                                             gcm::GCMClient::Result result) {
-  DidUnsubscribe(std::string() /* app_id_when_instance_id */, was_subscribed);
+  // DeleteID() also removes the encryption keys of a legacy (non-InstanceID)
+  // app_id, which are stored with an empty authorized entity.
+  GetInstanceIDDriver()->GetInstanceID(app_id)->DeleteID(
+      base::BindOnce(&PushMessagingServiceImpl::DidDeleteID,
+                     weak_factory_.GetWeakPtr(), app_id, was_subscribed));
 }
 
 void PushMessagingServiceImpl::DidDeleteID(const std::string& app_id,
                                            bool was_subscribed,
                                            InstanceID::Result result) {
-  // DidUnsubscribe must be run asynchronously when passing a non-empty
-  // |app_id_when_instance_id|, since it calls
+  // DidUnsubscribe must be run asynchronously, since it calls
   // InstanceIDDriver::RemoveInstanceID which deletes the InstanceID itself.
   // Calling that immediately would cause a use-after-free in our caller.
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -1399,11 +1412,9 @@ void PushMessagingServiceImpl::DidDeleteID(const std::string& app_id,
                      weak_factory_.GetWeakPtr(), app_id, was_subscribed));
 }
 
-void PushMessagingServiceImpl::DidUnsubscribe(
-    const std::string& app_id_when_instance_id,
-    bool was_subscribed) {
-  if (!app_id_when_instance_id.empty())
-    GetInstanceIDDriver()->RemoveInstanceID(app_id_when_instance_id);
+void PushMessagingServiceImpl::DidUnsubscribe(const std::string& app_id,
+                                              bool was_subscribed) {
+  GetInstanceIDDriver()->RemoveInstanceID(app_id);
 
   if (was_subscribed)
     DecreasePushSubscriptionCount(1, false /* was_pending */);
@@ -1432,13 +1443,9 @@ void PushMessagingServiceImpl::DidDeleteServiceWorkerRegistration(
       service_worker_unregistered_callback_for_testing_.Run();
     return;
   }
-  // Note this will not fully unsubscribe pre-InstanceID subscriptions on
-  // Android from GCM, as that requires a sender_id. (Ideally we'd fetch it
-  // from the SWDB in some "before_unregistered" SWObserver event.)
   UnsubscribeInternal(
       blink::mojom::PushUnregistrationReason::SERVICE_WORKER_UNREGISTERED,
       origin, service_worker_registration_id, app_identifier.app_id(),
-      std::string() /* sender_id */,
       base::BindOnce(&UnregisterCallbackToClosure,
                      service_worker_unregistered_callback_for_testing_.is_null()
                          ? base::DoNothing()
@@ -1465,14 +1472,11 @@ void PushMessagingServiceImpl::DidDeleteServiceWorkerDatabase() {
           : service_worker_database_wiped_callback_for_testing_);
 
   for (const push_messaging::AppIdentifier& app_identifier : app_identifiers) {
-    // Note this will not fully unsubscribe pre-InstanceID subscriptions on
-    // Android from GCM, as that requires a sender_id. We can't fetch those from
-    // the Service Worker database anymore as it's been deleted.
     UnsubscribeInternal(
         blink::mojom::PushUnregistrationReason::SERVICE_WORKER_DATABASE_WIPED,
         app_identifier.origin(),
         app_identifier.service_worker_registration_id(),
-        app_identifier.app_id(), std::string() /* sender_id */,
+        app_identifier.app_id(),
         base::BindOnce(&UnregisterCallbackToClosure, completed_closure));
   }
 }
@@ -1576,29 +1580,9 @@ void PushMessagingServiceImpl::UnexpectedUnsubscribe(
     const push_messaging::AppIdentifier& app_identifier,
     blink::mojom::PushUnregistrationReason reason,
     UnregisterCallback unregister_callback) {
-  // When `pushsubscriptionchange` is supported by default, get |sender_id| from
-  // GetPushSubscriptionFromAppIdentifier callback and do not get the info from
-  // IO twice
-  bool need_sender_id = false;
-#if BUILDFLAG(IS_ANDROID)
-  need_sender_id =
-      !push_messaging::AppIdentifier::UseInstanceID(app_identifier.app_id());
-#endif
-    if (need_sender_id) {
-      GetSenderId(
-          profile_, app_identifier.origin(),
-          app_identifier.service_worker_registration_id(),
-          base::BindOnce(
-              &PushMessagingServiceImpl::DidGetSenderIdUnexpectedUnsubscribe,
-              weak_factory_.GetWeakPtr(), app_identifier, reason,
-              std::move(unregister_callback)));
-    } else {
-      UnsubscribeInternal(reason, app_identifier.origin(),
-                          app_identifier.service_worker_registration_id(),
-                          app_identifier.app_id(),
-                          std::string() /* sender_id */,
-                          std::move(unregister_callback));
-    }
+  UnsubscribeInternal(reason, app_identifier.origin(),
+                      app_identifier.service_worker_registration_id(),
+                      app_identifier.app_id(), std::move(unregister_callback));
 }
 
 void PushMessagingServiceImpl::GetPushSubscriptionFromAppIdentifier(
@@ -1682,23 +1666,6 @@ void PushMessagingServiceImpl::FirePushSubscriptionChangeForAppIdentifier(
       std::move(old_subscription));
 }
 
-void PushMessagingServiceImpl::DidGetSenderIdUnexpectedUnsubscribe(
-    const push_messaging::AppIdentifier& app_identifier,
-    blink::mojom::PushUnregistrationReason reason,
-    UnregisterCallback callback,
-    const std::string& sender_id) {
-  // Unsubscribe the push_messaging::AppIdentifier with the push service.
-  // It's possible for GetSenderId to have failed and sender_id to be empty, if
-  // cookies (and the SW database) for an origin got cleared before permissions
-  // are cleared for the origin. In that case for legacy GCM registrations on
-  // Android, Unsubscribe will just delete the app identifier to block future
-  // messages.
-  // TODO(johnme): Auto-unregister before SW DB is cleared (crbug.com/40378791).
-  UnsubscribeInternal(reason, app_identifier.origin(),
-                      app_identifier.service_worker_registration_id(),
-                      app_identifier.app_id(), sender_id, std::move(callback));
-}
-
 void PushMessagingServiceImpl::SetContentSettingChangedCallbackForTesting(
     base::RepeatingClosure callback) {
   content_setting_changed_callback_for_testing_ = std::move(callback);
@@ -1767,8 +1734,7 @@ void PushMessagingServiceImpl::StartRefresh(
           old_app_identifier.service_worker_registration_id(),
           std::nullopt /* expiration_time */);
 
-  refresher_.Refresh(old_app_identifier, new_app_identifier.app_id(),
-                     sender_id);
+  refresher_.Refresh(old_app_identifier, new_app_identifier.app_id());
 
   UpdateSubscription(
       new_app_identifier,
@@ -1874,15 +1840,13 @@ void PushMessagingServiceImpl::DidUpdateSubscription(
 // PushMessagingRefresher::Observer methods ------------------------------------
 
 void PushMessagingServiceImpl::OnOldSubscriptionExpired(
-    const std::string& app_id,
-    const std::string& sender_id) {
+    const std::string& app_id) {
   // Unsubscribe without clearing SW database, since values of the new
   // subscription are already saved there.
   // After unsubscribing, the refresher will get notified.
   UnsubscribeInternal(
       blink::mojom::PushUnregistrationReason::REFRESH_FINISHED,
       GURL() /* origin */, -1 /* service_worker_registration_id */, app_id,
-      sender_id,
       base::BindOnce(&UnregisterCallbackToClosure,
                      base::BindOnce(&PushMessagingRefresher::OnUnsubscribed,
                                     refresher_.GetWeakPtr(), app_id)));
@@ -1914,13 +1878,17 @@ bool PushMessagingServiceImpl::IsPermissionSet(const GURL& origin,
 void PushMessagingServiceImpl::GetEncryptionInfoForAppId(
     const std::string& app_id,
     const std::string& sender_id,
-    gcm::GCMEncryptionProvider::EncryptionInfoCallback callback) {
-  if (push_messaging::AppIdentifier::UseInstanceID(app_id)) {
-    GetInstanceIDDriver()->GetInstanceID(app_id)->GetEncryptionInfo(
-        push_messaging::NormalizeSenderInfo(sender_id), std::move(callback));
-  } else {
-    GetGCMDriver()->GetEncryptionInfo(app_id, std::move(callback));
-  }
+    InstanceID::GetEncryptionInfoCallback callback) {
+  // A legacy (non-InstanceID) app_id stores its encryption keys with an empty
+  // authorized entity. Keep using these keys, because the app server already
+  // has the public key. This has the same effect as the deprecated
+  // GCMDriver::GetEncryptionInfo().
+  const std::string authorized_entity =
+      push_messaging::AppIdentifier::UseInstanceID(app_id)
+          ? push_messaging::NormalizeSenderInfo(sender_id)
+          : std::string();
+  GetInstanceIDDriver()->GetInstanceID(app_id)->GetEncryptionInfo(
+      authorized_entity, std::move(callback));
 }
 
 gcm::GCMDriver* PushMessagingServiceImpl::GetGCMDriver() const {

@@ -19,7 +19,6 @@
 #include "ui/ozone/public/platform_menu_utils.h"
 #include "ui/ozone/public/platform_screen.h"
 #include "ui/ozone/public/platform_session_manager.h"
-#include "ui/ozone/public/platform_user_input_monitor.h"
 
 namespace ui {
 
@@ -51,10 +50,6 @@ OzonePlatform::PlatformRuntimeProperties::SupportsForTest
 OzonePlatform::PlatformRuntimeProperties::SupportsForTest OzonePlatform::
     PlatformRuntimeProperties::override_supports_per_window_scaling_for_test =
         OzonePlatform::PlatformRuntimeProperties::SupportsForTest::kNotSet;
-
-OzonePlatform::PlatformProperties::SupportsForTest OzonePlatform::
-    PlatformProperties::override_set_parent_for_non_top_level_windows_for_test =
-        OzonePlatform::PlatformProperties::SupportsForTest::kNotSet;
 
 OzonePlatform::PlatformProperties::PlatformProperties() = default;
 OzonePlatform::PlatformProperties::~PlatformProperties() = default;
@@ -176,6 +171,16 @@ bool OzonePlatform::ShouldUseCustomFrame() {
   return GetPlatformProperties().custom_frame_pref_default;
 }
 
+base::CallbackListSubscription
+OzonePlatform::RegisterCustomFramePrefDefaultChangedCallback(
+    base::RepeatingClosure callback) {
+  return custom_frame_pref_default_changed_callbacks_.Add(std::move(callback));
+}
+
+void OzonePlatform::NotifyCustomFramePrefDefaultChanged() {
+  custom_frame_pref_default_changed_callbacks_.Notify();
+}
+
 const OzonePlatform::PlatformProperties&
 OzonePlatform::GetPlatformProperties() {
   static const base::NoDestructor<OzonePlatform::PlatformProperties> properties;
@@ -195,12 +200,6 @@ void OzonePlatform::AddInterfaces(mojo::BinderMap* binders) {}
 void OzonePlatform::AfterSandboxEntry() {
   // This should not be called in single-process mode.
   CHECK(!single_process_, base::NotFatalUntil::M163);
-}
-
-std::unique_ptr<PlatformUserInputMonitor>
-OzonePlatform::GetPlatformUserInputMonitor(
-    const scoped_refptr<base::SingleThreadTaskRunner>& io_task_runner) {
-  return {};
 }
 
 void OzonePlatform::PostCreateMainMessageLoop(

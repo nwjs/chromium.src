@@ -47,6 +47,7 @@ import org.chromium.content_public.browser.WebContents;
 import org.chromium.net.NetworkChangeNotifier;
 import org.chromium.ui.base.PageTransition;
 import org.chromium.ui.base.WindowAndroid;
+import org.chromium.url.GURL;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -405,6 +406,7 @@ public class OfflinePageUtils {
      *
      * @param offlinePageBridge Bridge to native code for offline pages use.
      * @param offlinePage Page to check for shareability.
+     * @param uri The URI of the offline page to be shared.
      * @return true if this page can be shared.
      */
     public static boolean isOfflinePageShareable(
@@ -610,7 +612,8 @@ public class OfflinePageUtils {
     }
 
     /**
-     * @return True if an offline preview is being shown.
+     * Returns whether an offline preview is being shown.
+     *
      * @param tab The current tab.
      */
     public static boolean isShowingOfflinePreview(Tab tab) {
@@ -703,6 +706,7 @@ public class OfflinePageUtils {
     /**
      * Reloads specified webContents, which should allow to open an online version of the page.
      *
+     * @param webContents The WebContents to be reloaded.
      * @param loadUrlDelegate The delegate to load a page (e.g., WebContents, Tab).
      */
     public static void reload(WebContents webContents, OfflinePageLoadUrlDelegate loadUrlDelegate) {
@@ -727,7 +731,20 @@ public class OfflinePageUtils {
             return;
         }
 
-        LoadUrlParams params = new LoadUrlParams(offlinePage.getUrl(), transitionTypeForReload);
+        // An untrusted offline page is a local archive, so loading its own URL again would only
+        // show the same offline content. Navigate to the online URL the archive claims to have been
+        // saved from when there is one, without granting browser-initiated privileges
+        // (SameSite=Strict cookies, Sec-Fetch-Site: none) to untrusted archive contents.
+        OfflinePageBridge offlinePageBridge =
+                getInstance().getOfflinePageBridge(Profile.fromWebContents(webContents));
+        GURL onlineUrl =
+                offlinePageBridge == null
+                        ? GURL.emptyGURL()
+                        : offlinePageBridge.getUntrustedOnlineUrl(webContents);
+        LoadUrlParams params =
+                GURL.isEmptyOrInvalid(onlineUrl)
+                        ? new LoadUrlParams(offlinePage.getUrl(), transitionTypeForReload)
+                        : LoadUrlParams.createOpaqueRendererInitiatedParams(onlineUrl);
         loadUrlDelegate.loadUrl(params);
     }
 
@@ -744,16 +761,6 @@ public class OfflinePageUtils {
         RecentTabTracker(TabModelSelector selector) {
             super(selector);
             mTabModelSelector = selector;
-        }
-
-        @Override
-        public void willCloseTab(Tab tab, boolean didCloseAlone) {
-            Profile profile = mTabModelSelector.getModel(tab.isIncognito()).getProfile();
-            OfflinePageBridge bridge = OfflinePageBridge.getForProfile(profile);
-            if (bridge == null) return;
-
-            WebContents webContents = tab.getWebContents();
-            if (webContents != null) bridge.willCloseTab(webContents);
         }
 
         @Override

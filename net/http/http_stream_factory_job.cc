@@ -25,8 +25,8 @@
 #include "net/base/proxy_chain.h"
 #include "net/base/proxy_delegate.h"
 #include "net/base/reconnect_notifier.h"
+#include "net/base/scheduler/task_runner.h"
 #include "net/base/session_usage.h"
-#include "net/base/task/task_runner.h"
 #include "net/base/url_util.h"
 #include "net/cert/cert_verifier.h"
 #include "net/dns/public/secure_dns_policy.h"
@@ -532,6 +532,8 @@ void HttpStreamFactory::Job::OnNeedsClientAuthCallback(
   DCHECK_NE(job_type_, PRECONNECT_DNS_ALPN_H3);
   DCHECK(!spdy_session_request_);
 
+  MaybeCopyConnectionAttemptsFromHandle();
+
   delegate_->OnNeedsClientAuth(this, cert_info);
   // |this| may be deleted after this call.
 }
@@ -680,6 +682,12 @@ int HttpStreamFactory::Job::DoStart() {
   if (!IsPortAllowedForScheme(destination_.port(),
                               request_info_.url.scheme())) {
     return ERR_UNSAFE_PORT;
+  }
+
+  // Main gate for proxy port restrictions on HTTP/HTTPS/WS/WSS requests. The
+  // ConnectJob checks are defense-in-depth for direct ConnectJob callers.
+  if (!IsProxyChainPortAllowed(proxy_info_.proxy_chain())) {
+    return ReconsiderProxyAfterError(ERR_PROXY_CONNECTION_FAILED);
   }
 
   next_state_ = STATE_WAIT;

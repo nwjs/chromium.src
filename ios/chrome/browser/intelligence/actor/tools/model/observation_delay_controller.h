@@ -6,6 +6,7 @@
 #define IOS_CHROME_BROWSER_INTELLIGENCE_ACTOR_TOOLS_MODEL_OBSERVATION_DELAY_CONTROLLER_H_
 
 #import <memory>
+#import <optional>
 #import <ostream>
 #import <string_view>
 #import <vector>
@@ -14,6 +15,7 @@
 #import "base/memory/weak_ptr.h"
 #import "base/scoped_observation.h"
 #import "base/time/time.h"
+#import "base/timer/timer.h"
 #import "ios/chrome/browser/intelligence/actor/public/actor_types.h"
 #import "ios/web/public/web_state_observer.h"
 
@@ -29,6 +31,7 @@ namespace actor {
 class AggregatedJournal;
 class PageStabilityMonitor;
 class ObservationDelayMetrics;
+struct ToolExecutionResult;
 
 // Observes a page during tool-use and determines when the page has settled
 // after an action and is ready for an observation.
@@ -83,6 +86,12 @@ class ObservationDelayController : public web::WebStateObserver {
     state_change_testing_callback_ = std::move(callback);
   }
 
+  // Pauses the observation delay timeout while waiting on the user.
+  void Pause();
+
+  // Resumes the observation delay timeout with its remaining budget.
+  void Resume();
+
  private:
   friend class ObservationDelayControllerTest;
 
@@ -112,9 +121,15 @@ class ObservationDelayController : public web::WebStateObserver {
   // Uses the PageStabilityMonitor to wait for the page to be stable.
   void WaitForPageStability();
 
+  // Invoked when `PageStabilityMonitor` finishes waiting for stability.
+  void OnPageStable();
+
   // Triggers JavaScript-based Largest Contentful Paint (LCP) observation on
   // `web_frame_` and waits up to the configured timeout for LCP completion.
   void DelayForLcp();
+
+  // Invoked when `WaitForLcp()` finishes waiting or times out.
+  void OnLcpDelayFinished(ToolExecutionResult result);
 
   // Returns whether the controller should delay for LCP after page stability.
   bool ShouldDelayForLcp() const;
@@ -143,6 +158,11 @@ class ObservationDelayController : public web::WebStateObserver {
   std::vector<State> state_history_ = {state_};
   Result result_ = Result::kOk;
   size_t navigation_count_ = 0;
+
+  // Timer that enforces the overall observation delay timeout.
+  base::OneShotTimer timeout_timer_;
+  // Remaining timeout duration saved when `Pause()` stops `timeout_timer_`.
+  std::optional<base::TimeDelta> paused_timeout_remaining_;
 
   std::unique_ptr<PageStabilityMonitor> page_stability_monitor_;
 

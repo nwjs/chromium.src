@@ -6,7 +6,6 @@
 #define MEDIA_FILTERS_SOURCE_BUFFER_STATE_H_
 
 #include "base/functional/bind.h"
-#include "base/memory/memory_pressure_listener.h"
 #include "base/memory/raw_ptr.h"
 #include "base/time/time.h"
 #include "media/base/audio_codecs.h"
@@ -116,6 +115,10 @@ class MEDIA_EXPORT SourceBufferState {
 
   // Returns true if currently parsing a media segment, or false otherwise.
   bool parsing_media_segment() const { return parsing_media_segment_; }
+
+  // Returns true if the underlying StreamParser still holds incomplete box,
+  // packet, or frame bytes awaiting more data.
+  bool HasUnparsedData() const;
 
   // Returns the 'Generate Timestamps Flag' for this SourceBuffer's byte stream
   // format parser as described in the MSE Byte Stream Format Registry.

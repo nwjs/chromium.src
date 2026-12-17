@@ -7,6 +7,7 @@
 
 #include <string>
 
+#include "base/containers/span.h"
 #include "base/observer_list_types.h"
 #include "chrome/browser/ttc/app/public/audio_envelope.h"
 #include "chrome/browser/ttc/core/states.h"
@@ -15,11 +16,24 @@
 
 class Profile;
 
+namespace gfx {
+class Point;
+}  // namespace gfx
+
 namespace ttc {
 
 class Conversation;
 class DebugSink;
+struct HotlConfirmationArgs;
 class SessionJournal;
+
+// Why the user might not hear the model's replies.
+enum class SpeakerVolumeWarning {
+  // The system muted the output.
+  kMuted,
+  // The output volume is below `kTtcSpeakerVolumeMinPercent`.
+  kLow,
+};
 
 // High-level lifecycle coordinator for a TTC session. Manages the lifetime
 // of the session UI (SessionView) and the model interaction (Conversation).
@@ -42,10 +56,34 @@ class SessionController {
                                          const std::string& model_transcript) {}
     virtual void OnModelAudioEnvelopeReady(const AudioEnvelope& envelope) {}
     virtual void OnUserAudioLevelUpdate(float audio_level) {}
-    // The user's microphone was muted or unmuted.
+    // TTC's own microphone control (`SessionControllerImpl::SetMicMuted()`)
+    // muted or unmuted the session: TTC stops or resumes capturing audio.
     virtual void OnMicMutedChanged(bool muted) {}
     // The party currently speaking changed.
     virtual void OnSpeakerChanged(Speaker speaker) {}
+    // Microphone capture started or stopped.
+    virtual void OnMicCaptureChanged(bool capturing) {}
+    // The OS or hardware muted or unmuted the microphone. Capture keeps
+    // running, so audio levels continue at zero while muted. See
+    // `SessionController::OnSystemMicMuteChanged()`.
+    virtual void OnSystemMicMuteChanged(bool muted, bool at_stream_start) {}
+    // The user might not hear the model because of the system's output
+    // volume. Only reported while the session is live. Muting is reported when
+    // the session goes live muted and each time the system mutes the output
+    // after that. Low volume is reported at most once per session, when the
+    // model speaks.
+    virtual void OnSpeakerVolumeWarning(SpeakerVolumeWarning warning) {}
+    // The get_pointer tool told the model that the user is pointing at
+    // `points`, in DIPs relative to the top left of the voice-focused
+    // contents.
+    virtual void OnPointerLocationsReported(
+        base::span<const gfx::Point> points) {}
+    // The session asked the user to confirm `args`, or ended that
+    // confirmation. Observers must not synchronously cancel or answer the
+    // confirmation (post changes via `AnswerHotlConfirmationAsync()` instead).
+    virtual void OnHotlConfirmationRequested(const HotlConfirmationArgs& args) {
+    }
+    virtual void OnHotlConfirmationEnded() {}
   };
 
   virtual ~SessionController() = default;
@@ -80,10 +118,15 @@ class SessionController {
   // Sets the current lifecycle state of this session.
   virtual void SetSessionLifecycle(SessionLifecycle lifecycle) = 0;
 
-  // Runs a tool (using parameters provided in `tool_request`) and calls
-  // `tool_response_callback` with the result (or an error).
-  virtual void ProcessToolCall(const ToolRequest& tool_request,
-                               ToolResponseCallback tool_response_callback) = 0;
+  // Sets the server-assigned session ID for this session.
+  virtual void SetSessionId(const std::string& session_id) = 0;
+
+  // Runs the tools in `tool_calls` in order, calling each call's callback with
+  // its result (or an error). Once a call fails, the later ones aren't run and
+  // are answered with errors. The whole batch is rejected with errors if an
+  // earlier batch hasn't finished yet. `tool_calls` must not be empty.
+  virtual void ProcessToolCallBatch(
+      std::vector<PendingToolCall> tool_calls) = 0;
 
   // Returns a list of available tools to use for this session.
   virtual std::vector<ToolDefinition> GetToolDefinitions() = 0;
@@ -91,6 +134,18 @@ class SessionController {
   // Called when the level (loudness) of the user's captured microphone audio
   // changes. `audio_level` is normalized to the [0, 1] range.
   virtual void UserAudioLevelUpdate(float audio_level) = 0;
+
+  // Called by `Conversation` when microphone capture starts or stops.
+  virtual void OnMicCaptureChanged(bool capturing) = 0;
+
+  // Called by `Conversation` when the system mutes or unmutes the microphone,
+  // e.g. with a hardware switch. Capture keeps running while muted, so audio
+  // capture callbacks and audio level updates continue, at zero. TTC's own mute
+  // (`SessionControllerImpl::SetMicMuted()`, reported as
+  // `Observer::OnMicMutedChanged()`) stops capture instead and doesn't call
+  // this. `at_stream_start` is true when the microphone was already muted as
+  // capture started.
+  virtual void OnSystemMicMuteChanged(bool muted, bool at_stream_start) = 0;
 
   // Called by `Conversation` to notify about model turn lifecycle and
   // transcripts.

@@ -7,10 +7,12 @@
 #include "base/functional/callback.h"
 #include "base/notreached.h"
 #include "base/task/single_thread_task_runner.h"
-#include "chrome/android/chrome_jni_headers/ExclusiveAccessContext_jni.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/android/exclusive_access/exclusive_access_bubble_android.h"
 #include "content/public/browser/web_contents.h"
+#include "third_party/jni_zero/jni_zero.h"
+
+#include "chrome/android/chrome_jni_headers/ExclusiveAccessContext_jni.h"
 
 ExclusiveAccessContextAndroid::ExclusiveAccessContextAndroid(
     JNIEnv* env,
@@ -18,8 +20,8 @@ ExclusiveAccessContextAndroid::ExclusiveAccessContextAndroid(
     const jni_zero::JavaRef<jobject>& j_fullscreen_manager,
     const jni_zero::JavaRef<jobject>& j_activity_tab_provider) {
   java_context_.Reset(Java_ExclusiveAccessContext_create(
-      env, reinterpret_cast<int64_t>(this), j_window_android,
-      j_fullscreen_manager, j_activity_tab_provider));
+      env, jni_zero::MakeRaw(this),
+      j_window_android, j_fullscreen_manager, j_activity_tab_provider));
 }
 
 ExclusiveAccessContextAndroid::ExclusiveAccessContextAndroid() = default;
@@ -107,6 +109,14 @@ void ExclusiveAccessContextAndroid::UpdateExclusiveAccessBubble(
     return;
   }
 
+  if (suppress_bubble_updates_) {
+    if (first_hide_callback) {
+      std::move(first_hide_callback)
+          .Run(ExclusiveAccessBubbleHideReason::kNotShown);
+    }
+    return;
+  }
+
   if (exclusive_access_bubble_) {
     if (exclusive_access_bubble_destruction_task_id_) {
       // We previously posted a destruction task, but now we want to reuse the
@@ -131,6 +141,12 @@ void ExclusiveAccessContextAndroid::DestroyAnyExclusiveAccessBubble() {
 
 bool ExclusiveAccessContextAndroid::IsExclusiveAccessBubbleDisplayed() const {
   return exclusive_access_bubble_ && exclusive_access_bubble_->IsVisible();
+}
+
+void ExclusiveAccessContextAndroid::HideExclusiveAccessBubble() {
+  if (exclusive_access_bubble_) {
+    exclusive_access_bubble_->HideImmediately();
+  }
 }
 
 void ExclusiveAccessContextAndroid::OnExclusiveAccessUserInput() {
@@ -181,6 +197,10 @@ void ExclusiveAccessContextAndroid::ForceActiveTab(
     JNIEnv* env,
     const jni_zero::JavaRef<jobject>& j_tab) {
   Java_ExclusiveAccessContext_forceActiveTab(env, java_context_, j_tab);
+}
+
+base::AutoReset<bool> ExclusiveAccessContextAndroid::SuppressBubbleUpdates() {
+  return base::AutoReset<bool>(&suppress_bubble_updates_, true);
 }
 
 DEFINE_JNI(ExclusiveAccessContext)

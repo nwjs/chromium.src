@@ -2,8 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'chrome://resources/cr_components/searchbox/searchbox_input.js';
-
+import {adjustUrlEmphasisForEdit} from 'chrome://resources/cr_components/searchbox/searchbox_input.js';
 import type {SearchboxInputElement} from 'chrome://resources/cr_components/searchbox/searchbox_input.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {KeywordType, UrlDeemphasisMode} from 'chrome://resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
@@ -967,20 +966,225 @@ suite('SearchboxInputTest', () => {
     assertTrue(multiSpaced.getBoundingClientRect().width > singleSpacedWidth);
   });
 
-  test('Clears urlEmphasis on setInput when value changes', async () => {
+  test('Clears urlEmphasis on setInput when edit invalidates it', async () => {
     input = await createInput({urlEmphasisEnabled: true});
+    input.setInput({text: 'https://oldurl.com', inline: ''});
     input.urlEmphasis = {
       textIsUrl: true,
       deemphasisMode: UrlDeemphasisMode.kAllButHost,
-      schemeRange: {start: 0, end: 8},
+      schemeRange: {start: 0, end: 5},
       hostRange: {start: 8, end: 18},
       schemeStrikeThrough: false,
       schemeDangerous: false,
     };
     await input.updateComplete;
 
-    input.setInput({text: 'https://newurl.com', inline: ''});
+    input.setInput({text: 'https://', inline: ''});
     assertEquals(null, input.urlEmphasis);
+  });
+
+  // Until the browser sends the emphasis for the edited text, the previous
+  // emphasis is carried over so that deemphasized text doesn't flicker.
+  test('Keeps URL emphasis in mirror element while typing', async () => {
+    input = await createInput({urlEmphasisEnabled: true});
+    input.setInput({text: 'https://example.com', inline: ''});
+    input.urlEmphasis = {
+      textIsUrl: true,
+      deemphasisMode: UrlDeemphasisMode.kAllButHost,
+      schemeRange: {start: 0, end: 5},
+      hostRange: {start: 8, end: 19},
+      schemeStrikeThrough: false,
+      schemeDangerous: false,
+    };
+    await input.updateComplete;
+
+    // Editing a pathless host shifts its end while keeping the scheme dimmed.
+    input.setInput({text: 'https://example.co', inline: ''});
+    const mirror = input.shadowRoot.querySelector<HTMLElement>('#mirror');
+    assertTrue(!!mirror);
+    // The mirror is updated synchronously, before the next render.
+    let spans = mirror.querySelectorAll('span');
+    assertDeepEquals(
+        ['https', '://', 'example.co'],
+        Array.from(spans, span => span.textContent));
+    assertTrue(spans[0]!.classList.contains('dimmed'));
+    assertTrue(spans[1]!.classList.contains('dimmed'));
+    assertFalse(spans[2]!.classList.contains('dimmed'));
+
+    // Typing in the path keeps both the scheme and path deemphasized.
+    input.setInput({text: 'https://example.co/a', inline: ''});
+    input.urlEmphasis = {
+      textIsUrl: true,
+      deemphasisMode: UrlDeemphasisMode.kAllButHost,
+      schemeRange: {start: 0, end: 5},
+      hostRange: {start: 8, end: 18},
+      schemeStrikeThrough: false,
+      schemeDangerous: false,
+    };
+    await input.updateComplete;
+    input.setInput({text: 'https://example.co/ab', inline: ''});
+    spans = mirror.querySelectorAll('span');
+    assertDeepEquals(
+        ['https', '://', 'example.co', '/ab'],
+        Array.from(spans, span => span.textContent));
+    assertTrue(spans[0]!.classList.contains('dimmed'));
+    assertTrue(spans[1]!.classList.contains('dimmed'));
+    assertFalse(spans[2]!.classList.contains('dimmed'));
+    assertTrue(spans[3]!.classList.contains('dimmed'));
+  });
+
+  test('Adjusts URL emphasis for edits', () => {
+    const emphasis = {
+      textIsUrl: true,
+      deemphasisMode: UrlDeemphasisMode.kAllButHost,
+      schemeRange: {start: 0, end: 5},
+      hostRange: {start: 8, end: 19},
+      schemeStrikeThrough: true,
+      schemeDangerous: true,
+    };
+    const oldText = 'https://example.com/path';
+
+    // Unchanged text keeps emphasis (including security styling) as is.
+    assertEquals(
+        emphasis, adjustUrlEmphasisForEdit(emphasis, oldText, oldText));
+
+    // Edits after `hostRange.end` when a tail exists keep ranges and drop
+    // security styling.
+    const expectedPathEditEmphasis = {
+      ...emphasis,
+      schemeStrikeThrough: false,
+      schemeDangerous: false,
+    };
+    assertDeepEquals(
+        expectedPathEditEmphasis,
+        adjustUrlEmphasisForEdit(emphasis, oldText, 'https://example.com/pat'));
+    assertDeepEquals(
+        expectedPathEditEmphasis,
+        adjustUrlEmphasisForEdit(
+            emphasis, oldText, 'https://example.com/apath'));
+    assertDeepEquals(
+        expectedPathEditEmphasis,
+        adjustUrlEmphasisForEdit(
+            emphasis, oldText, 'https://example.com/path/more'));
+    assertDeepEquals(
+        expectedPathEditEmphasis,
+        adjustUrlEmphasisForEdit(emphasis, oldText, 'https://example.com'));
+
+    // Edits in the host shift `hostRange.end` and drop the security styling.
+    assertDeepEquals(
+        {
+          ...emphasis,
+          hostRange: {start: 8, end: 20},
+          schemeStrikeThrough: false,
+          schemeDangerous: false,
+        },
+        adjustUrlEmphasisForEdit(
+            emphasis, oldText, 'https://examples.com/path'));
+    assertDeepEquals(
+        {start: 8, end: 22},
+        adjustUrlEmphasisForEdit(
+            emphasis, oldText, 'https://example.com.uk/path')
+            ?.hostRange);
+    assertDeepEquals(
+        {start: 8, end: 14},
+        adjustUrlEmphasisForEdit(emphasis, oldText, 'https://ex.com/path')
+            ?.hostRange);
+    assertDeepEquals(
+        {start: 8, end: 23},
+        adjustUrlEmphasisForEdit(
+            emphasis, 'https://example.com', 'https://www.example.com')
+            ?.hostRange);
+    assertDeepEquals(
+        {start: 8, end: 18},
+        adjustUrlEmphasisForEdit(
+            emphasis, 'https://example.com', 'https://example.co')
+            ?.hostRange);
+    assertDeepEquals(
+        {start: 8, end: 20},
+        adjustUrlEmphasisForEdit(
+            emphasis, 'https://example.com', 'https://example.com/')
+            ?.hostRange);
+
+    // Edits overlapping the scheme null `schemeRange` and shift `hostRange`.
+    assertDeepEquals(
+        {
+          ...emphasis,
+          schemeRange: null,
+          hostRange: {start: 7, end: 18},
+          schemeStrikeThrough: false,
+          schemeDangerous: false,
+        },
+        adjustUrlEmphasisForEdit(emphasis, oldText, 'http://example.com/path'));
+
+    // Edits in the separator keep `schemeRange` and shift `hostRange`.
+    assertDeepEquals(
+        {
+          ...emphasis,
+          schemeRange: {start: 0, end: 5},
+          hostRange: {start: 7, end: 18},
+          schemeStrikeThrough: false,
+          schemeDangerous: false,
+        },
+        adjustUrlEmphasisForEdit(emphasis, oldText, 'https:/example.com/path'));
+
+    // Edits before `schemeRange` shift both `schemeRange` and `hostRange`.
+    const viewSourceEmphasis = {
+      textIsUrl: true,
+      deemphasisMode: UrlDeemphasisMode.kAllButHost,
+      schemeRange: {start: 12, end: 17},
+      hostRange: {start: 20, end: 31},
+      schemeStrikeThrough: false,
+      schemeDangerous: false,
+    };
+    assertDeepEquals(
+        {
+          ...viewSourceEmphasis,
+          schemeRange: {start: 11, end: 16},
+          hostRange: {start: 19, end: 30},
+        },
+        adjustUrlEmphasisForEdit(
+            viewSourceEmphasis, 'view-source:https://example.com',
+            'view-sourc:https://example.com'));
+
+    // Hostless `data:` URLs preserve `schemeRange` across payload edits, and
+    // clear emphasis if the scheme itself is edited.
+    const dataEmphasis = {
+      textIsUrl: true,
+      deemphasisMode: UrlDeemphasisMode.kAllButScheme,
+      schemeRange: {start: 0, end: 4},
+      hostRange: null,
+      schemeStrikeThrough: false,
+      schemeDangerous: false,
+    };
+    assertDeepEquals(
+        dataEmphasis,
+        adjustUrlEmphasisForEdit(
+            dataEmphasis, 'data:text/html,foo', 'data:text/plain,foo'));
+    assertDeepEquals(
+        dataEmphasis, adjustUrlEmphasisForEdit(dataEmphasis, 'data', 'data:'));
+    assertEquals(
+        null,
+        adjustUrlEmphasisForEdit(
+            dataEmphasis, 'data:text/html,foo', 'dat:text/html,foo'));
+
+    // Edits spanning across `hostRange` boundaries, replacing the text, or
+    // emptying the host clear the emphasis.
+    assertEquals(
+        null,
+        adjustUrlEmphasisForEdit(emphasis, oldText, 'https://example.co'));
+    assertEquals(
+        null, adjustUrlEmphasisForEdit(emphasis, oldText, 'https:com/path'));
+    assertEquals(null, adjustUrlEmphasisForEdit(emphasis, oldText, 'foo'));
+    assertEquals(null, adjustUrlEmphasisForEdit(emphasis, oldText, 'https://'));
+    assertEquals(
+        null, adjustUrlEmphasisForEdit(emphasis, oldText, 'https:///path'));
+
+    // Without URL emphasis, there's nothing to carry over.
+    assertEquals(null, adjustUrlEmphasisForEdit(null, oldText, oldText + 'x'));
+    assertEquals(
+        null,
+        adjustUrlEmphasisForEdit(
+            {...emphasis, textIsUrl: false}, oldText, oldText + 'x'));
   });
 
   // Like the native omnibox, the additional text (e.g. the URL of a page whose
@@ -1032,7 +1236,7 @@ suite('SearchboxInputTest', () => {
     });
     input.inputElement.dispatchEvent(keydownEvent);
     assertTrue(keydownEvent.defaultPrevented);
-    assertEquals('king ', input.lastInput()!.text);
+    assertEquals('king ', input.lastInput().text);
     assertEquals(
         ' - en.wikipedia.org/wiki/King_Arthur',
         mirror.querySelector('#additionalText')?.textContent);
@@ -1081,7 +1285,95 @@ suite('SearchboxInputTest', () => {
     assertEquals('king Arthur - Wikipedia', mirror.textContent);
     // The input itself is unchanged.
     assertEquals('king Arthur - Wikipedia', input.inputElement.value);
-    assertEquals(' Arthur - Wikipedia', input.lastInput()!.inline);
+    assertEquals(' Arthur - Wikipedia', input.lastInput().inline);
+  });
+
+  // Returns a `KeyboardEvent` using `target` to populate `composedPath`.
+  function keydown(
+      init: KeyboardEventInit,
+      target: EventTarget = input.inputElement): KeyboardEvent {
+    const e = new KeyboardEvent('keydown', init);
+    e.composedPath = () => [target];
+    return e;
+  }
+
+  // Right and End conditionally accept the additional text.
+  test(
+      'Accepts additional text with ArrowRight or End at the end', async () => {
+        input = await createInput({urlEmphasisEnabled: true});
+        input.setInput({
+          text: '123',
+          inline: '',
+          additionalText: ' - abc.com/123',
+        });
+        await input.updateComplete;
+        input.setSelectionRange(3, 3);
+        for (const key of ['ArrowRight', 'End']) {
+          assertTrue(input.shouldAcceptAdditionalText(keydown({key})));
+        }
+
+        // Not for other keys.
+        for (const key of ['ArrowLeft', 'Home', 'a']) {
+          assertFalse(input.shouldAcceptAdditionalText(keydown({key})));
+        }
+
+        // Not with modifiers.
+        for (const modifier
+                 of [{shiftKey: true}, {ctrlKey: true}, {altKey: true},
+                     {metaKey: true}]) {
+          assertFalse(input.shouldAcceptAdditionalText(
+              keydown({key: 'ArrowRight', ...modifier})));
+        }
+
+        // Not during IME composition.
+        assertFalse(input.shouldAcceptAdditionalText(
+            keydown({key: 'End', isComposing: true})));
+
+        // Not for keys pressed outside the input, e.g. on a slotted button.
+        assertFalse(input.shouldAcceptAdditionalText(
+            keydown({key: 'ArrowRight'}, input)));
+
+        // Not when the caret isn't at the end.
+        input.setSelectionRange(2, 2);
+        assertFalse(
+            input.shouldAcceptAdditionalText(keydown({key: 'ArrowRight'})));
+
+        // Not when text is selected.
+        input.setSelectionRange(2, 3);
+        assertFalse(input.shouldAcceptAdditionalText(keydown({key: 'End'})));
+      });
+
+  test('Does not accept additional text unless shown alone', async () => {
+    input = await createInput({urlEmphasisEnabled: true});
+    function shouldAccept(): boolean {
+      const length = input.inputElement.value.length;
+      input.setSelectionRange(length, length);
+      return input.shouldAcceptAdditionalText(keydown({key: 'End'}));
+    }
+
+    // Not without additional text.
+    input.setInput({text: '123', inline: ''});
+    await input.updateComplete;
+    assertFalse(shouldAccept());
+
+    // Not with inline autocompletion, which Right and End accept instead.
+    input.setInput({
+      text: 'king',
+      inline: ' Arthur - Wikipedia',
+      additionalText: ' - en.wikipedia.org/wiki/King_Arthur',
+    });
+    await input.updateComplete;
+    assertFalse(shouldAccept());
+
+    // Not if the additional text isn't shown, i.e. without the #mirror.
+    input = await createInput({urlEmphasisEnabled: false});
+    input.setInput({
+      text: '123',
+      inline: '',
+      additionalText: ' - abc.com/123',
+    });
+    await input.updateComplete;
+    assertFalse(shouldAccept());
   });
 
   // Like the native omnibox's additional text label, additional text that

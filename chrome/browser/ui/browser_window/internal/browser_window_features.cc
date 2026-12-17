@@ -6,7 +6,6 @@
 
 #include <memory>
 
-#include "base/check_is_test.h"
 #include "base/containers/to_vector.h"
 #include "base/feature_list.h"
 #include "base/memory/ptr_util.h"
@@ -35,8 +34,11 @@
 #include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
+#include "chrome/browser/glic/selection/selection_toolbar_controller.h"
 #include "chrome/browser/lens/region_search/lens_region_search_controller.h"
 #include "chrome/browser/media/router/media_router_feature.h"
+#include "chrome/browser/metrics/critical_user_journeys/critical_user_journey_service_factory.h"
+#include "chrome/browser/metrics/critical_user_journeys/features.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/ai_mode_button_service_factory.h"
 #include "chrome/browser/sessions/session_service_factory.h"
@@ -72,6 +74,8 @@
 #include "chrome/browser/ui/context_highlight/context_highlight_window_feature.h"
 #include "chrome/browser/ui/contextual_search/searchbox_context_data.h"
 #include "chrome/browser/ui/desktop_to_mobile_promos/ios_promo_controller.h"
+#include "chrome/browser/ui/exclusive_access/browser_view_exclusive_access_context.h"
+#include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/extensions/extension_installed_watcher.h"
 #include "chrome/browser/ui/extensions/extension_side_panel_manager.h"
@@ -100,6 +104,7 @@
 #include "chrome/browser/ui/tabs/saved_tab_groups/session_service_tab_group_sync_observer.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/shared_tab_group_feedback_controller.h"
 #include "chrome/browser/ui/tabs/split_tab_highlight_controller.h"
+#include "chrome/browser/ui/tabs/split_view_cuj_controller.h"
 #include "chrome/browser/ui/tabs/split_view_iph_controller.h"
 #include "chrome/browser/ui/tabs/tab_drag_api/desktop_tab_drag_impl/tab_drag_window_adapter_impl.h"
 #include "chrome/browser/ui/tabs/tab_drag_api/tab_drag_service_feature.h"
@@ -110,10 +115,12 @@
 #include "chrome/browser/ui/tabs/tab_strip_api/controllers/tab_strip_ui_controller_injector_impl.h"
 #include "chrome/browser/ui/tabs/tab_strip_api/tab_strip_model_impl/tab_strip_model_injector.h"
 #include "chrome/browser/ui/tabs/tab_strip_api/tab_strip_service_feature.h"
+#include "chrome/browser/ui/tabs/tab_strip_focus_announcer.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_prefs.h"
 #include "chrome/browser/ui/tabs/vertical_tab_iph_controller.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller_impl.h"
+#include "chrome/browser/ui/toasts/toast_controller.h"
 #include "chrome/browser/ui/toasts/toast_features.h"
 #include "chrome/browser/ui/toasts/toast_service.h"
 #include "chrome/browser/ui/toolbar/avatar_toolbar_iph_controller.h"
@@ -145,6 +152,7 @@
 #include "chrome/browser/ui/views/location_bar/zoom_bubble_manager_views.h"
 #include "chrome/browser/ui/views/media_router/cast_browser_controller.h"
 #include "chrome/browser/ui/views/new_tab_footer/footer_controller.h"
+#include "chrome/browser/ui/views/omnibox/omnibox_latency_tracker.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_popup_closer.h"
 #include "chrome/browser/ui/views/profiles/profile_customization_bubble_sync_controller.h"
 #include "chrome/browser/ui/views/profiles/profile_menu_coordinator.h"
@@ -248,6 +256,10 @@
 #if defined(USE_AURA)
 #include "chrome/browser/ui/overscroll_pref_manager.h"
 #endif  // defined(USE_AURA)
+
+#if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
+#include "chrome/browser/ai/ai_page_action_controller.h"
+#endif
 
 BrowserWindowFeatures::BrowserWindowFeatures() = default;
 BrowserWindowFeatures::~BrowserWindowFeatures() = default;
@@ -586,6 +598,13 @@ void BrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
         glic_iph_controller_ =
             GetUserDataFactory().CreateInstance<glic::GlicIphController>(
                 *browser, browser, *glic_service);
+        if (glic::SelectionToolbarController::IsToolbarActionRegistered(
+                *browser)) {
+          glic_selection_toolbar_controller_ =
+              GetUserDataFactory()
+                  .CreateInstance<glic::SelectionToolbarController>(
+                      *browser, *browser, *glic_service);
+        }
         glic_split_button_controller_ =
             std::make_unique<glic::GlicSplitButtonController>(browser,
                                                               glic_service);
@@ -613,6 +632,12 @@ void BrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
       session_service_tab_group_sync_observer_ =
           std::make_unique<tab_groups::SessionServiceTabGroupSyncObserver>(
               profile, browser->GetTabStripModel(), browser->GetSessionID());
+    }
+
+    if (metrics::CriticalUserJourneyServiceFactory::GetForProfile(profile) &&
+        base::FeatureList::IsEnabled(metrics::kSplitViewJourney)) {
+      split_view_cuj_controller_ =
+          std::make_unique<SplitViewCujController>(browser);
     }
 
     std::optional<bool> restored_state_collapsed =
@@ -784,19 +809,23 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
             *browser, browser_, browser_view->GetContentsContainerViews());
   }
 
-  // Must be before exclusive_access_manager_ (whose construction calls
-  // BrowserWindow::FromBrowser(browser)->GetExclusiveAccessContext(), which
-  // resolves to this WebUI-specific implementation for WebUIBrowserWindow).
-  if (webui_browser_window) {
-    webui_browser_exclusive_access_context_ =
+  // Must be before exclusive_access_manager_, which borrows this context.
+  // TestBrowserWindow has no UI context. Custom windows are restricted to
+  // tests by the Browser constructor.
+  if (browser_view) {
+    exclusive_access_context_ =
+        GetUserDataFactory().CreateInstance<BrowserViewExclusiveAccessContext>(
+            *browser, *browser, *browser_view);
+  } else if (webui_browser_window) {
+    exclusive_access_context_ =
         GetUserDataFactory().CreateInstance<WebUIBrowserExclusiveAccessContext>(
-            *browser, browser->GetProfile(), browser_,
+            *browser, browser->GetProfile(), browser,
             browser->GetTabStripModel(), webui_browser_window->widget(),
             webui_browser_window);
   }
 
   exclusive_access_manager_ = std::make_unique<ExclusiveAccessManager>(
-      browser, BrowserWindow::FromBrowser(browser)->GetExclusiveAccessContext(),
+      browser, exclusive_access_context_.get(),
       browser_command_controller_.get(), bookmark_bar_controller_.get());
 
   // Must be after exclusive_access_manager_,
@@ -844,12 +873,14 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
             *browser, webui_browser_window, browser->GetUnownedUserDataHost());
   }
 
-  // Must be after exclusive_access_manager_.
+  // The host borrows the manager, context, and window fullscreen controller,
+  // which must all outlive it.
   if (browser_view) {
     fullscreen_control_host_ =
         GetUserDataFactory().CreateInstance<FullscreenControlHost>(
             *browser, browser_view, exclusive_access_manager_.get(),
-            browser->GetUnownedUserDataHost());
+            *BrowserViewExclusiveAccessContext::From(browser),
+            *fullscreen_controller_, browser->GetUnownedUserDataHost());
   }
 
   incognito_clear_browsing_data_dialog_coordinator_ =
@@ -937,7 +968,7 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
 
   reading_list_side_panel_coordinator_ =
       GetUserDataFactory().CreateInstance<ReadingListSidePanelCoordinator>(
-          *browser, browser, profile, browser->GetTabStripModel());
+          *browser, browser, profile);
 
   if (browser_view) {
     skills_ui_window_controller_ =
@@ -953,6 +984,9 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
       browser->GetType() == BrowserWindowInterface::Type::TYPE_APP) {
     toast_service_ =
         GetUserDataFactory().CreateInstance<ToastService>(*browser, browser);
+    toast_controller_ = GetUserDataFactory().CreateInstance<ToastController>(
+        *browser, browser, toast_service_->toast_registry());
+    toast_controller_->Init();
   }
 
   upgrade_notification_controller_ =
@@ -1024,6 +1058,15 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
       }
     }
 
+#if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
+    if (browser_view && profile->IsRegularProfile() &&
+        base::FeatureList::IsEnabled(kOnDeviceAiPageAction)) {
+      ai_page_action_controller_ =
+          GetUserDataFactory().CreateInstance<AIPageActionController>(*browser,
+                                                                      *browser);
+    }
+#endif
+
     if (browser_view) {
       if (media_router::MediaRouterEnabled(
               browser_view->browser()->GetProfile())) {
@@ -1071,6 +1114,13 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
       memory_saver_opt_in_iph_controller_ =
           GetUserDataFactory().CreateInstance<MemorySaverOptInIPHController>(
               *browser_, browser_);
+    }
+
+    // Only a `LocationBarView` can end the omnibox latency journeys.
+    if (browser_view && browser_view->GetLocationBarView()) {
+      omnibox_latency_tracker_ =
+          GetUserDataFactory().CreateInstance<OmniboxLatencyTracker>(*browser,
+                                                                     *browser);
     }
 
     if (browser->GetTabStripModel()->SupportsTabGroups() &&
@@ -1139,6 +1189,9 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
 
     if (browser->GetTabStripModel()->SupportsTabGroups() &&
         base::FeatureList::IsEnabled(features::kTabGroupsFocusing)) {
+      tab_strip_focus_announcer_ =
+          GetUserDataFactory().CreateInstance<TabStripFocusAnnouncer>(*browser,
+                                                                      browser);
       tab_group_focus_iph_controller_ =
           GetUserDataFactory().CreateInstance<TabGroupFocusIphController>(
               *browser, browser);
@@ -1174,6 +1227,7 @@ void BrowserWindowFeatures::TearDownPreBrowserWindowDestruction() {
 
   // TYPE_NORMAL members.
   tab_group_focus_iph_controller_.reset();
+  tab_strip_focus_announcer_.reset();
   send_tab_to_self_iph_controller_.reset();
   vertical_tab_iph_controller_.reset();
   ttc_entrypoint_controller_.reset();
@@ -1185,12 +1239,16 @@ void BrowserWindowFeatures::TearDownPreBrowserWindowDestruction() {
   if (shared_tab_group_feedback_controller_) {
     shared_tab_group_feedback_controller_->TearDown();
   }
+  omnibox_latency_tracker_.reset();
   memory_saver_opt_in_iph_controller_.reset();
   ios_promo_controller_.reset();
   if (chrome_labs_coordinator_) {
     chrome_labs_coordinator_->TearDown();
   }
   cast_browser_controller_.reset();
+#if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
+  ai_page_action_controller_.reset();
+#endif
   ai_mode_page_action_controller_.reset();
   if (actor_ui_window_controller_) {
     actor_ui_window_controller_->TearDown();
@@ -1211,6 +1269,8 @@ void BrowserWindowFeatures::TearDownPreBrowserWindowDestruction() {
     user_education_->TearDown();
   }
   upgrade_notification_controller_.reset();
+  // The controller borrows the registry owned by the service.
+  toast_controller_.reset();
   toast_service_.reset();
   synced_window_delegate_.reset();
   skills_ui_window_controller_.reset();
@@ -1248,9 +1308,8 @@ void BrowserWindowFeatures::TearDownPreBrowserWindowDestruction() {
 #endif
   browser_web_contents_delegate_.reset();
   exclusive_access_manager_.reset();
-  // Must be after exclusive_access_manager_ (which holds a reference to this
-  // context for WebUI browser windows).
-  webui_browser_exclusive_access_context_.reset();
+  // Must be after exclusive_access_manager_, which borrows this context.
+  exclusive_access_context_.reset();
   if (devtools_ui_controller_) {
     devtools_ui_controller_->TearDown();
   }
@@ -1270,8 +1329,10 @@ void BrowserWindowFeatures::TearDownPreBrowserWindowDestruction() {
   // Init (reverse).
 
   // TYPE_NORMAL members.
-  glic_iph_controller_.reset();
+  split_view_cuj_controller_.reset();
   glic_split_button_controller_.reset();
+  glic_selection_toolbar_controller_.reset();
+  glic_iph_controller_.reset();
   initial_web_ui_manager_.reset();
   ai_overlay_dialog_controller_.reset();
 

@@ -4,6 +4,7 @@
 
 #include "chrome/browser/actor/tools/page_tool.h"
 
+#include <optional>
 #include <variant>
 
 #include "base/functional/bind.h"
@@ -41,16 +42,11 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
-#include "pdf/buildflags.h"
 #include "third_party/abseil-cpp/absl/strings/str_format.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/point_conversions.h"
-
-#if BUILDFLAG(ENABLE_PDF)
-#include "pdf/pdf_features.h"
-#endif  // BUILDFLAG(ENABLE_PDF)
 
 namespace actor {
 
@@ -65,50 +61,6 @@ using optimization_guide::proto::AnnotatedPageContent;
 using ::tabs::TabHandle;
 
 namespace {
-
-// Perform validation based on APC hit test for coordinate based target to
-// compare the candidate frame with the target frame identified in last
-// observation.
-bool ValidateTargetFrameCandidate(
-    const PageTarget& target,
-    RenderFrameHost* candidate_frame,
-    WebContents& web_contents,
-    base::optional_ref<const TargetNodeInfo> target_node_info) {
-  // Frame validation is performed only when targeting using coordinates.
-  CHECK(std::holds_alternative<gfx::Point>(target));
-
-  if (!target_node_info) {
-    return false;
-  }
-
-  RenderFrameHost* apc_target_frame =
-      optimization_guide::GetRenderFrameForDocumentIdentifier(
-          web_contents,
-          target_node_info->document_identifier.serialized_token());
-
-  // Only return the candidate if its RenderWidgetHost matches the target
-  // and it's also a local root frame(i.e. has no parent or parent has
-  // a different RenderWidgetHost)
-  if (apc_target_frame && apc_target_frame->GetRenderWidgetHost() ==
-                              candidate_frame->GetRenderWidgetHost()) {
-    return true;
-  }
-
-#if BUILDFLAG(ENABLE_PDF)
-  // TODO(b/458776473): Remove once PdfOopif is shipped. The APC is sent
-  // correctly for these pages.
-  if (base::FeatureList::IsEnabled(kActorBypassTOUValidationForGuestView) &&
-      !base::FeatureList::IsEnabled(chrome_pdf::features::kPdfOopif) &&
-      apc_target_frame && !candidate_frame->GetParent() &&
-      !candidate_frame->IsFencedFrameRoot() &&
-      candidate_frame->GetParentOrOuterDocumentOrEmbedder() ==
-          apc_target_frame) {
-    return true;
-  }
-#endif
-
-  return false;
-}
 
 mojom::ActionResultPtr ValidateTargetInLastApc(
     const PageToolRequest& request,
@@ -152,8 +104,10 @@ mojom::ActionResultPtr ValidateTargetInLastApc(
 }
 
 // Helper function to create ObservedToolTarget mojom struct from
-// TargetNodeInfo struct.
-mojom::ObservedToolTargetPtr ToMojoObservedToolTarget(
+// TargetNodeInfo struct. Returns nullptr if `observed_target_node_info` is not
+// present, or std::nullopt if observed geometry cannot be transformed into
+// `target_frame`'s view coordinate space.
+std::optional<mojom::ObservedToolTargetPtr> ToMojoObservedToolTarget(
     base::optional_ref<const optimization_guide::TargetNodeInfo>
         observed_target_node_info,
     RenderFrameHost& target_frame) {
@@ -171,53 +125,36 @@ mojom::ObservedToolTargetPtr ToMojoObservedToolTarget(
         content_attributes.common_ancestor_dom_node_id();
   }
   if (content_attributes.has_geometry()) {
+    content::RenderWidgetHostView* view = target_frame.GetView();
+    if (!view) {
+      return std::nullopt;
+    }
+    // Transform to frame's widget coordinate space.
+    auto transform_box = [view](const auto& box) -> std::optional<gfx::Rect> {
+      std::optional<gfx::PointF> origin =
+          view->TryTransformRootPointToViewCoordSpace(
+              gfx::PointF(box.x(), box.y()));
+      if (!origin.has_value()) {
+        return std::nullopt;
+      }
+      return gfx::Rect(gfx::ToRoundedPoint(*origin),
+                       {box.width(), box.height()});
+    };
+    const auto& geometry = content_attributes.geometry();
+    std::optional<gfx::Rect> outer_box =
+        transform_box(geometry.outer_bounding_box());
+    std::optional<gfx::Rect> visible_box =
+        transform_box(geometry.visible_bounding_box());
+    if (!outer_box.has_value() || !visible_box.has_value()) {
+      return std::nullopt;
+    }
     observed_target->node_attribute->geometry =
         blink::mojom::AIPageContentGeometry::New();
-    // Transform to frame's widget coordinate space.
-    const gfx::Point outer_box_origin_point = gfx::ToRoundedPoint(
-        target_frame.GetView()->TransformRootPointToViewCoordSpace(gfx::PointF(
-            content_attributes.geometry().outer_bounding_box().x(),
-            content_attributes.geometry().outer_bounding_box().y())));
-    observed_target->node_attribute->geometry->outer_bounding_box = gfx::Rect(
-        outer_box_origin_point,
-        {content_attributes.geometry().outer_bounding_box().width(),
-         content_attributes.geometry().outer_bounding_box().height()});
-    const gfx::Point visible_box_origin_point = gfx::ToRoundedPoint(
-        target_frame.GetView()->TransformRootPointToViewCoordSpace(gfx::PointF(
-            content_attributes.geometry().visible_bounding_box().x(),
-            content_attributes.geometry().visible_bounding_box().y())));
-    observed_target->node_attribute->geometry->visible_bounding_box = gfx::Rect(
-        visible_box_origin_point,
-        {content_attributes.geometry().visible_bounding_box().width(),
-         content_attributes.geometry().visible_bounding_box().height()});
+    observed_target->node_attribute->geometry->outer_bounding_box = *outer_box;
+    observed_target->node_attribute->geometry->visible_bounding_box =
+        *visible_box;
   }
   return observed_target;
-}
-
-// Returns the most specific frame targeted by `target`, which may be a
-// descendant of `local_root` rendered in the same process. For DOM node
-// targets this is the document named by the target; for coordinate targets it
-// is the document hit in the last observation, if that document is rendered by
-// `local_root`'s widget. Falls back to `local_root`.
-RenderFrameHost& GetMostSpecificTargetFrame(
-    const PageTarget& target,
-    RenderFrameHost& local_root,
-    WebContents& web_contents,
-    base::optional_ref<const TargetNodeInfo> observed_target_node_info) {
-  RenderFrameHost* frame = nullptr;
-  if (const DomNode* node = std::get_if<DomNode>(&target)) {
-    frame = optimization_guide::GetRenderFrameForDocumentIdentifier(
-        web_contents, node->document_identifier);
-  } else if (observed_target_node_info) {
-    frame = optimization_guide::GetRenderFrameForDocumentIdentifier(
-        web_contents,
-        observed_target_node_info->document_identifier.serialized_token());
-  }
-  if (!frame ||
-      frame->GetRenderWidgetHost() != local_root.GetRenderWidgetHost()) {
-    return local_root;
-  }
-  return *frame;
 }
 
 }  // namespace
@@ -273,7 +210,7 @@ PageTool::PageTool(TaskId task_id,
 
 PageTool::~PageTool() = default;
 
-void PageTool::Validate(ToolCallback callback) {
+void PageTool::Validate(DeprecatedToolCallback callback) {
   bool validation_supported =
       base::FeatureList::IsEnabled(
           features::kGlicActorSplitValidateAndExecute) &&
@@ -304,6 +241,7 @@ void PageTool::Validate(ToolCallback callback) {
     last_observation = tab_data->GetLastObservedPageContent();
   }
 
+  mojom::ToolInvocationPtr invocation;
   if (validation_supported) {
     base::expected<RenderFrameHost*, mojom::ActionResultPtr> target_frame =
         ComputeObservedTargetAndValidateFrame(last_observation, frame);
@@ -314,16 +252,20 @@ void PageTool::Validate(ToolCallback callback) {
           base::BindOnce(std::move(callback), std::move(target_frame).error()));
       return;
     }
-  }
 
-  target_document_ = frame->GetWeakDocumentPtr();
-  if (validation_supported) {
+    invocation = CreateToolInvocation(*frame);
+    if (!invocation) {
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(
+              std::move(callback),
+              MakeResult(mojom::ActionResultCode::
+                             kFrameLocationChangedSinceObservation)));
+      return;
+    }
     frame->GetRemoteAssociatedInterfaces()->GetInterface(&chrome_render_frame_);
   }
-  mojom::ToolInvocationPtr invocation;
-  if (validation_supported) {
-    invocation = CreateToolInvocation(*frame);
-  }
+  target_document_ = frame->GetWeakDocumentPtr();
 
   // Skip content scanning if no text is being sent to the renderer.
   std::string text = request_->GetTextContentSentToRenderer();
@@ -332,7 +274,7 @@ void PageTool::Validate(ToolCallback callback) {
       // If the renderer connection drops (e.g. frame detached during
       // tool initialization), ensure the callback is invoked with
       // kFrameWentAway.
-      ToolCallback wrapped_callback =
+      DeprecatedToolCallback wrapped_callback =
           mojo::WrapCallbackWithDefaultInvokeIfNotRun(
               std::move(callback),
               MakeResult(mojom::ActionResultCode::kFrameWentAway));
@@ -358,13 +300,15 @@ void PageTool::Validate(ToolCallback callback) {
   // If the enterprise scan drops this callback (e.g. frame/content torn down
   // midscan and the warn dialog is destroyed), resolve as kFrameWentAway
   // instead of hanging the action indefinitely.
-  ToolCallback wrapped_callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-      std::move(callback), MakeResult(mojom::ActionResultCode::kFrameWentAway));
+  DeprecatedToolCallback wrapped_callback =
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+          std::move(callback),
+          MakeResult(mojom::ActionResultCode::kFrameWentAway));
 
   checker.ValidateContentSentToRenderer(
       frame, text,
       base::BindOnce(
-          [](base::WeakPtr<PageTool> self, ToolCallback callback,
+          [](base::WeakPtr<PageTool> self, DeprecatedToolCallback callback,
              mojom::ToolInvocationPtr invocation, bool validation_supported,
              std::unique_ptr<AggregatedJournal::PendingAsyncEntry> trace_entry,
              EnterprisePolicyChecker::ContentValidationReason reason) {
@@ -411,7 +355,7 @@ void PageTool::Validate(ToolCallback callback) {
           std::move(invocation), validation_supported, std::move(trace_entry)));
 }
 
-void PageTool::OnInitializeToolComplete(ToolCallback callback,
+void PageTool::OnInitializeToolComplete(DeprecatedToolCallback callback,
                                         mojom::InitializeToolResultPtr result) {
   if (result->is_error_result()) {
     mojom::ActionResultPtr error_result = std::move(result->get_error_result());
@@ -461,7 +405,8 @@ mojom::ActionResultPtr PageTool::TimeOfUseValidation(
   journal().Log(
       JournalURL(), task_id(), "TimeOfUseValidation",
       JournalDetailsBuilder()
-          .Add("tab_handle", actor_surface_handle_.GetTabHandle().raw_value())
+          .AddActorSurface(actor_surface_handle_.raw_value(),
+                           actor_surface_handle_.GetTabHandle().raw_value())
           .Build());
 
   RenderFrameHost* frame =
@@ -531,6 +476,12 @@ PageTool::ComputeObservedTargetAndValidateFrame(
     }
   }
 
+  if (!ToMojo(request_->GetTarget(), *frame) ||
+      !request_->ToMojoToolAction(*frame)) {
+    return base::unexpected(MakeResult(
+        mojom::ActionResultCode::kFrameLocationChangedSinceObservation));
+  }
+
   std::optional<TargetNodeInfo> observed_target_node_info =
       FindLastObservedNodeForActionTarget(
           last_observation, request_->GetTarget(), actor_surface_handle_);
@@ -575,8 +526,13 @@ PageTool::ComputeObservedTargetAndValidateFrame(
     }
   }
 
-  observed_target_ =
+  std::optional<mojom::ObservedToolTargetPtr> observed_target =
       ToMojoObservedToolTarget(observed_target_node_info, *frame);
+  if (!observed_target.has_value()) {
+    return base::unexpected(MakeResult(
+        mojom::ActionResultCode::kFrameLocationChangedSinceObservation));
+  }
+  observed_target_ = std::move(*observed_target);
   return &GetMostSpecificTargetFrame(request_->GetTarget(), *frame,
                                      *web_contents, observed_target_node_info);
 }
@@ -585,6 +541,9 @@ mojom::ToolInvocationPtr PageTool::CreateToolInvocation(
     content::RenderFrameHost& frame) {
   auto invocation = actor::mojom::ToolInvocation::New();
   invocation->action = request_->ToMojoToolAction(frame);
+  if (!invocation->action) {
+    return nullptr;
+  }
 
   // For coordinate targets, the model supplies `coordinate_dip` in the local
   // root's DIP coordinate space (see actor.mojom.ToolTarget.coordinate_dip).
@@ -594,25 +553,19 @@ mojom::ToolInvocationPtr PageTool::CreateToolInvocation(
   // into that frame's view coordinate space. The transformed coordinate is
   // still in DIPs; the renderer will later convert DIPs to device pixels
   // (BlinkSpace) for hit testing via WebFrameWidget::DIPsToBlinkSpace().
-  if (std::holds_alternative<gfx::Point>(request_->GetTarget())) {
-    PageTarget transformed_target =
-        gfx::ToRoundedPoint(frame.GetView()->TransformRootPointToViewCoordSpace(
-            gfx::PointF(std::get<gfx::Point>(request_->GetTarget()))));
-    invocation->target = ToMojo(transformed_target);
-  } else {
-    invocation->target = ToMojo(request_->GetTarget());
+  invocation->target = ToMojo(request_->GetTarget(), frame);
+  if (!invocation->target) {
+    return nullptr;
   }
 
   invocation->observed_target = std::move(observed_target_);
 
   invocation->task_id = task_id();
 
-  // ToolRequest params are checked for validity at creation.
-  CHECK(invocation->action);
   return invocation;
 }
 
-void PageTool::Invoke(ToolCallback callback) {
+void PageTool::Invoke(DeprecatedToolCallback callback) {
   // Frame was validated in TimeOfUseValidation.
   CHECK(GetFrame());
   RenderFrameHost& frame = *GetFrame();
@@ -671,6 +624,11 @@ void PageTool::Invoke(ToolCallback callback) {
                                   weak_ptr_factory_.GetWeakPtr()));
   } else {
     auto invocation = CreateToolInvocation(frame);
+    if (!invocation) {
+      FinishInvoke(MakeResult(
+          mojom::ActionResultCode::kFrameLocationChangedSinceObservation));
+      return;
+    }
     chrome_render_frame_->InvokeTool(
         std::move(invocation), base::BindOnce(&PageTool::FinishInvoke,
                                               weak_ptr_factory_.GetWeakPtr()));
@@ -679,10 +637,12 @@ void PageTool::Invoke(ToolCallback callback) {
 
 void PageTool::Cancel() {
   if (chrome_render_frame_.is_bound()) {
-    journal().Log(JournalURL(), task_id(), "PageTool::Cancel",
-                  JournalDetailsBuilder()
-                      .Add("tab_handle", actor_surface_handle_.GetTabHandle())
-                      .Build());
+    journal().Log(
+        JournalURL(), task_id(), "PageTool::Cancel",
+        JournalDetailsBuilder()
+            .AddActorSurface(actor_surface_handle_.raw_value(),
+                             actor_surface_handle_.GetTabHandle().raw_value())
+            .Build());
 
     chrome_render_frame_->CancelTool(task_id());
   }
@@ -727,6 +687,10 @@ ActorSurfaceHandle PageTool::GetTargetActorSurface() const {
   return actor_surface_handle_;
 }
 
+content::RenderFrameHost* PageTool::GetTargetFrame() const {
+  return GetFrame();
+}
+
 void PageTool::OnRenderFrameHostChanged() {
   // Return error if tab itself is closed or the WebContents hosted in the tab
   // is being destroyed.
@@ -751,10 +715,12 @@ void PageTool::OnRenderFrameGone() {
 
 void PageTool::OnTimeout() {
   if (chrome_render_frame_.is_bound()) {
-    journal().Log(JournalURL(), task_id(), "PageTool::OnTimeout",
-                  JournalDetailsBuilder()
-                      .Add("tab_handle", actor_surface_handle_.GetTabHandle())
-                      .Build());
+    journal().Log(
+        JournalURL(), task_id(), "PageTool::OnTimeout",
+        JournalDetailsBuilder()
+            .AddActorSurface(actor_surface_handle_.raw_value(),
+                             actor_surface_handle_.GetTabHandle().raw_value())
+            .Build());
 
     chrome_render_frame_->CancelTool(task_id());
   }

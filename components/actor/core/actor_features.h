@@ -14,8 +14,6 @@
 
 namespace actor {
 
-BASE_DECLARE_FEATURE(kActorBypassTOUValidationForGuestView);
-
 // Temporary migration flag: when enabled, a tab-backed ActorSurface uses its
 // TabHandle value as its ActorSurfaceHandle (> 0), and headless surfaces
 // allocate negative handles (< 0) so the two ranges never collide. When
@@ -53,11 +51,6 @@ BASE_DECLARE_FEATURE_PARAM(bool, kGlicConfirmNavigationToNewOrigins);
 // relying on the web client making a server call.
 // kGlicConfirmNavigationToNewOrigins must be enabled for this feature to work.
 BASE_DECLARE_FEATURE_PARAM(bool, kGlicPromptUserForNavigationToNewOrigins);
-// Toggles whether we are in "dark launch" mode where we ask the server for
-// validation in the background but only log the response.
-// If kGlicConfirmNavigationToNewOrigins is enabled, it overrides this parameter
-// and performs active gating (blocking the navigation).
-BASE_DECLARE_FEATURE_PARAM(bool, kGlicConfirmNavigationToNewOriginsDarkLaunch);
 // Toggles whether novel origin gating is based on site (true) or origin
 // (false).
 BASE_DECLARE_FEATURE_PARAM(bool, kGlicNavigationGatingUseSiteNotOrigin);
@@ -134,8 +127,7 @@ extern const base::FeatureParam<base::TimeDelta>
 // chooser request with files downloaded from model-provided URLs instead of
 // showing the native file picker.
 BASE_DECLARE_FEATURE(kGlicActorFileUploadTool);
-// Maximum size, in bytes, of a single downloaded file. Capped by
-// network::SimpleURLLoader::kMaxBoundedStringDownloadSize.
+// Maximum size, in bytes, of a single downloaded file.
 extern const base::FeatureParam<int> kGlicActorFileUploadToolMaxFileSizeBytes;
 // How long the tool waits for the page to open a file chooser after the target
 // element is clicked before giving up and tearing down the staged files.
@@ -143,10 +135,24 @@ extern const base::FeatureParam<base::TimeDelta>
     kGlicActorFileUploadToolTimeout;
 // Comma-separated list of hosts whose files are downloaded with the user's
 // credentials (cookies). These hosts only serve a file to the user who uploaded
-// it, so an anonymous request is rejected. Files on any other host are
-// downloaded without credentials.
+// it, so an anonymous request is rejected. Files on any other host are only
+// accepted if kGlicActorFileUploadToolCredentialedHostsOnly is disabled, and
+// are then downloaded without credentials.
+// TODO(b/591338666): Move the hardcoded list of hosts to a service that can be
+// updated without Finch.
 extern const base::FeatureParam<std::string>
     kGlicActorFileUploadToolCredentialedHosts;
+// Restricts the file upload tool to files on the hosts listed in
+// kGlicActorFileUploadToolCredentialedHosts. Enabled by default; disabling it
+// also lets files on any other host be uploaded.
+BASE_DECLARE_FEATURE(kGlicActorFileUploadToolCredentialedHostsOnly);
+
+// Suppresses file choosers opened by a page while an actor task controls its
+// tab, e.g. because the actor clicked an `<input type=file>`, instead of
+// showing the native file picker. The action that opened the chooser fails
+// with `kFilePickerBlocked`. Choosers answered by the file upload tool are not
+// affected.
+BASE_DECLARE_FEATURE(kGlicActorBlockFilePicker);
 
 BASE_DECLARE_FEATURE(kGlicActorTransientTasks);
 extern const base::FeatureParam<bool> kGlicActorTransientTasksForceTransient;
@@ -177,6 +183,10 @@ BASE_DECLARE_FEATURE(kActorExecuteJsTool);
 // on the action result.
 BASE_DECLARE_FEATURE(kActorInterceptJavaScriptDialogs);
 
+// When enabled, the isolated world that `ExecuteJsTool` runs scripts in gets a
+// restrictive Content Security Policy. Checked in the renderer.
+BASE_DECLARE_FEATURE(kActorExecuteJsIsolatedWorldCsp);
+
 // Guards the new Actor Task invocation source completion metrics.
 BASE_DECLARE_FEATURE(kActorRecordInvocationSourceCompletionMetrics);
 
@@ -196,6 +206,13 @@ extern const base::FeatureParam<base::TimeDelta> kActorObservationDelayLcp;
 extern const base::FeatureParam<base::TimeDelta>
     kActorObservationDelayAutofillPredictionsTimeout;
 
+// When enabled, defers page stabilization across consecutive same-tab,
+// same-local-root page actions in a bundle and waits once at the end of the
+// bundle (or at a bundle boundary).
+BASE_DECLARE_FEATURE(kActorStabilizeOncePerBundle);
+extern const base::FeatureParam<bool>
+    kActorBundleSameDocumentNavigationIsBoundary;
+
 // Tool execution delay and timeout parameters for Actor.
 BASE_DECLARE_FEATURE(kActorPageToolTimeout);
 extern const base::FeatureParam<base::TimeDelta> kActorPageToolTimeoutParam;
@@ -205,6 +222,11 @@ extern const base::FeatureParam<base::TimeDelta> kActorClickDelayParam;
 
 BASE_DECLARE_FEATURE(kActorTypeToolEnterDelay);
 extern const base::FeatureParam<base::TimeDelta> kActorTypeToolEnterDelayParam;
+
+// Throttles frame delivery for offscreen-rendered pages on Android to
+// `kActorOffscreenFrameInterval`.
+BASE_DECLARE_FEATURE(kActorThrottleOffscreenFrameRate);
+BASE_DECLARE_FEATURE_PARAM(base::TimeDelta, kActorOffscreenFrameInterval);
 
 }  // namespace actor
 

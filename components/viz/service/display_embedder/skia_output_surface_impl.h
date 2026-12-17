@@ -126,7 +126,6 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
                                  const gfx::Size& surface_size,
                                  SharedImageFormat format,
                                  RenderPassAlphaType alpha_type,
-                                 skgpu::Mipmapped mipmap,
                                  bool scanout_dcomp_surface,
                                  const gfx::ColorSpace& color_space,
                                  bool is_overlay,
@@ -143,7 +142,6 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
       const AggregatedRenderPassId& id,
       const gfx::Size& size,
       SharedImageFormat format,
-      bool mipmap,
       const gfx::ColorSpace& color_space,
       const gpu::Mailbox& mailbox) override;
 
@@ -167,9 +165,6 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
                                  gpu::SharedImageUsageSet usage,
                                  std::string_view debug_label,
                                  gpu::SurfaceHandle surface_handle) override;
-  gpu::Mailbox CreateSolidColorSharedImage(
-      const SkColor4f& color,
-      const gfx::ColorSpace& color_space) override;
   void DestroySharedImage(const gpu::Mailbox& mailbox) override;
   void SetSharedImagePurgeable(const gpu::Mailbox& mailbox,
                                bool purgeable) override;
@@ -227,7 +222,6 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
       const gfx::Size& surface_size,
       SkColorType color_type,
       SkAlphaType alpha_type,
-      skgpu::Mipmapped mipmap,
       sk_sp<SkColorSpace> color_space,
       bool is_overlay,
       bool scanout_dcomp_surface) const;
@@ -235,7 +229,6 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
       const gfx::Size& surface_size,
       SkColorType color_type,
       SkAlphaType alpha_type,
-      skgpu::Mipmapped mipmap,
       sk_sp<SkColorSpace> color_space) const;
   void DidSwapBuffersComplete(gpu::SwapBuffersCompleteParams params,
                               const gfx::Size& pixel_size,
@@ -269,13 +262,17 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
                                                int plane_index);
   skgpu::graphite::TextureInfo GetGraphitePromiseTextureInfo(
       ImageContextImpl* image_context,
-      int plane_index,
-      bool mipmap);
+      int plane_index);
 
   void MakePromiseSkImageSinglePlane(ImageContextImpl* image_context,
-                                     bool mipmapped,
                                      bool force_rgbx);
   void MakePromiseSkImageMultiPlane(ImageContextImpl* image_context);
+
+  // Creates a YUV-sampled promise image for packed single-plane YUV formats
+  // (Y210), whose textures are sampled through aliased formats of the same bit
+  // layout. Ganesh only for now: with Graphite no image is created, so the
+  // quad isn't drawn.
+  void MakePromiseSkImagePackedYuv(ImageContextImpl* image_context);
   void ContextLost();
   void RecreateRootDDLRecorder();
 
@@ -283,8 +280,7 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
   bool needs_swap_size_notifications_ = false;
 
   // Images for current frame or render pass.
-  std::vector<raw_ptr<ImageContextImpl, VectorExperimental>>
-      images_in_current_paint_;
+  std::vector<raw_ptr<ImageContextImpl>> images_in_current_paint_;
 
   SEQUENCE_CHECKER(sequence_checker_);
 

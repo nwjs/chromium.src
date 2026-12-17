@@ -26,16 +26,11 @@ import org.junit.runners.Parameterized.UseParametersRunnerFactory;
 
 import org.chromium.android_webview.AwBrowserProcess;
 import org.chromium.android_webview.AwContents;
-import org.chromium.android_webview.AwMinidumpUploader;
 import org.chromium.android_webview.AwWindowCoverageTracker;
-import org.chromium.android_webview.common.AwFeatureMap;
-import org.chromium.android_webview.common.AwFeatures;
 import org.chromium.android_webview.common.PlatformServiceBridge;
-import org.chromium.android_webview.metrics.AndroidMetricsLogConsumer;
 import org.chromium.android_webview.metrics.AndroidMetricsLogUploader;
 import org.chromium.android_webview.metrics.AwMetricsServiceClient;
 import org.chromium.android_webview.metrics.InstallerPackageType;
-import org.chromium.android_webview.metrics.MetricsFilteringDecorator;
 import org.chromium.base.ApkInfo;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.ThreadUtils;
@@ -45,6 +40,7 @@ import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
+import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Feature;
 import org.chromium.components.metrics.ChromeUserMetricsExtensionProtos.ChromeUserMetricsExtension;
 import org.chromium.components.metrics.MetricsSwitches;
@@ -71,6 +67,7 @@ import java.util.concurrent.TimeUnit;
 @RunWith(Parameterized.class)
 @UseParametersRunnerFactory(AwJUnit4ClassRunnerWithParameters.Factory.class)
 @CommandLineFlags.Add({MetricsSwitches.FORCE_ENABLE_METRICS_REPORTING}) // Override sampling logic
+@DoNotBatch(reason = "needsBrowserProcessStarted false and @Batch are incompatible")
 public class AwMetricsIntegrationTest extends AwParameterizedTest {
     @Rule public AwActivityTestRule mRule;
 
@@ -82,40 +79,47 @@ public class AwMetricsIntegrationTest extends AwParameterizedTest {
     // Some short interval, arbitrarily chosen.
     private static final long UPLOAD_INTERVAL_MS = 10;
 
+    // Upper bound on page loads used to wake the MetricsService while waiting for GPU info to be
+    // collected. GPU info is available shortly after the renderer establishes its first GPU
+    // channel, so in practice this takes 1-2 attempts.
+    private static final int MAX_GPU_INFO_ATTEMPTS = 10;
+
     public AwMetricsIntegrationTest(AwSettingsMutation param) {
-        this.mRule = new AwActivityTestRule(param.getMutation());
+        this.mRule =
+                new AwActivityTestRule(param.getMutation()) {
+                    @Override
+                    public boolean needsBrowserProcessStarted() {
+                        return false;
+                    }
+                };
     }
 
     @Before
     public void setUp() throws Exception {
-        // Kick off the metrics consent-fetching process.
-        // MetricsTestPlatformServiceBridge mocks out user consent for when we
-        // query it with
-        // AwMinidumpUploader.handleMinidumpsAndSetMetricsConsent(), so metrics
-        // consent is guaranteed to be granted.
+        // MetricsTestPlatformServiceBridge mocks out user consent for the single consent query that
+        // StartupTasks issues, so it has to be injected before the browser process starts. The
+        // answer is deferred because granting consent kicks off the metrics service, and the
+        // service has to be configured first (see below).
         mPlatformServiceBridge = new MetricsTestPlatformServiceBridge();
+        mPlatformServiceBridge.deferMetricsConsent();
         PlatformServiceBridge.injectInstance(mPlatformServiceBridge);
+
+        mRule.startBrowserProcess();
+
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     // Explicitly send the data to PlatformServiceBridge and avoid sending the data
                     // via MetricsUploadService to avoid unexpected failures due to service
                     // connections, IPCs ... etc in tests as testing the service behaviour is
                     // outside the scope of these integeration tests.
-                    AndroidMetricsLogConsumer directUploader =
+                    AndroidMetricsLogUploader.setConsumer(
                             data -> {
                                 PlatformServiceBridge.getInstance().logMetrics(data);
                                 return HttpURLConnection.HTTP_OK;
-                            };
-                    boolean useCppFiltering =
-                            AwFeatureMap.isEnabled(AwFeatures.WEBVIEW_CPP_METRICS_FILTERING);
-                    AndroidMetricsLogConsumer consumer =
-                            useCppFiltering
-                                    ? directUploader
-                                    : new MetricsFilteringDecorator(directUploader);
-                    AndroidMetricsLogUploader.setConsumer(consumer);
+                            });
 
-                    // Need to configure the metrics delay first, because
-                    // handleMinidumpsAndSetMetricsConsent() triggers MetricsService initialization.
+                    // Need to configure the metrics delay first, because granting consent triggers
+                    // MetricsService initialization.
                     // The first upload for each test case will be triggered with minimal latency,
                     // and subsequent uploads (for tests cases which need them) will be scheduled
                     // every UPLOAD_INTERVAL_MS. We use programmatic hooks (instead of commandline
@@ -135,8 +139,7 @@ public class AwMetricsIntegrationTest extends AwParameterizedTest {
                     AwMetricsServiceClient.setFastStartupForTesting(true);
                     AwMetricsServiceClient.setUploadIntervalForTesting(UPLOAD_INTERVAL_MS);
 
-                    AwMinidumpUploader.handleMinidumpsAndSetMetricsConsent(
-                            /* updateMetricsConsent= */ true);
+                    mPlatformServiceBridge.grantDeferredMetricsConsent();
                 });
 
         // Creat WebView after initializing metrics consent to ensure startup metrics are captured.
@@ -261,17 +264,43 @@ public class AwMetricsIntegrationTest extends AwParameterizedTest {
     @MediumTest
     @Feature({"AndroidWebView"})
     public void testMetadata_hardwareGpu() throws Throwable {
-        ChromeUserMetricsExtension log = mPlatformServiceBridge.waitForNextMetricsLog();
-        SystemProfileProto systemProfile = log.getSystemProfile();
-        assertTrue(
-                "Should have some hardware.gpu.driver_version",
-                systemProfile.getHardware().getGpu().hasDriverVersion());
-        assertTrue(
-                "Should have some hardware.gpu.gl_vendor",
-                systemProfile.getHardware().getGpu().hasGlVendor());
-        assertTrue(
-                "Should have some hardware.gpu.gl_renderer",
-                systemProfile.getHardware().getGpu().hasGlRenderer());
+        // GPU info is collected asynchronously by the GPU service, and GPUMetricsProvider leaves
+        // hardware.gpu unset (rather than filling it with empty placeholder values) in any log
+        // built before that collection has finished. Collection races with the first metrics
+        // log: depending on the process mode and on timing, the first log may or may not carry
+        // hardware.gpu. So this test makes no assumption about which log first carries it; it
+        // waits for one that does and then verifies it holds real values.
+        // GPU info is collected in the background after WebView's GPU thread starts up, and
+        // GPUMetricsProvider leaves hardware.gpu unset (rather than filling it with empty
+        // placeholder values) in any log built before that. The first log is built very early
+        // (right after setUp() turns on metrics), so it may or may not have GPU info yet, in either
+        // single- or multi-process mode. So this test doesn't check a specific log: it loads pages
+        // until a log with hardware.gpu arrives and then verifies it holds real values.
+        SystemProfileProto.Hardware.Graphics gpu = waitForLogWithGpuInfo();
+        assertTrue("Should have some hardware.gpu.driver_version", gpu.hasDriverVersion());
+        assertTrue("Should have some hardware.gpu.gl_vendor", gpu.hasGlVendor());
+        assertTrue("Should have some hardware.gpu.gl_renderer", gpu.hasGlRenderer());
+        // GPUInfo::IsInitialized() requires a non-empty gl_vendor, so this is a real value now.
+        assertNotEquals("", gpu.getGlVendor());
+    }
+
+    /**
+     * Drives the GPU service by loading pages (each page load also wakes the MetricsService up for
+     * another log) until a log carrying hardware.gpu arrives.
+     */
+    private SystemProfileProto.Hardware.Graphics waitForLogWithGpuInfo() throws Exception {
+        for (int attempt = 0; attempt < MAX_GPU_INFO_ATTEMPTS; attempt++) {
+            mRule.loadUrlAsync(mAwContents, "about:blank");
+            ChromeUserMetricsExtension log = mPlatformServiceBridge.waitForNextMetricsLog();
+            SystemProfileProto.Hardware hardware = log.getSystemProfile().getHardware();
+            if (hardware.hasGpu()) {
+                return hardware.getGpu();
+            }
+        }
+        throw new AssertionError(
+                "No metrics log contained hardware.gpu after "
+                        + MAX_GPU_INFO_ATTEMPTS
+                        + " page loads");
     }
 
     @Test

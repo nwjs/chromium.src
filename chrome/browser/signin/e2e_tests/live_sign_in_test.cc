@@ -355,6 +355,9 @@ IN_PROC_BROWSER_TEST_F(LiveSignInTest, MANUAL_CancelSync) {
   EXPECT_FALSE(sync_service()->IsSyncFeatureEnabled());
 }
 
+// Verifies that all supported account capabilities are fetched on sign-in for
+// both primary adult and secondary minor accounts, and spot-checks a capability
+// whose value differs between adult and minor accounts.
 IN_PROC_BROWSER_TEST_F(LiveSignInTest,
                        MANUAL_AccountCapabilities_FetchedOnSignIn) {
   // Test primary adult account.
@@ -371,7 +374,7 @@ IN_PROC_BROWSER_TEST_F(LiveSignInTest,
     ASSERT_TRUE(
         gaia::AreEmailsSame(core_account_info.email, test_account->user));
 
-    capabilities_observer.WaitForAllCapabilitiesToBeKnown(
+    capabilities_observer.WaitForCapabilitiesFetchAndExpectAllKnown(
         core_account_info.account_id);
     AccountInfo account_info =
         identity_manager()->FindExtendedAccountInfoByAccountId(
@@ -396,7 +399,7 @@ IN_PROC_BROWSER_TEST_F(LiveSignInTest,
             test_account->user);
     ASSERT_FALSE(secondary_account_info.IsEmpty());
 
-    capabilities_observer.WaitForAllCapabilitiesToBeKnown(
+    capabilities_observer.WaitForCapabilitiesFetchAndExpectAllKnown(
         secondary_account_info.GetAccountId());
     AccountInfo account_info =
         identity_manager()->FindExtendedAccountInfoByAccountId(
@@ -894,7 +897,7 @@ IN_PROC_BROWSER_TEST_F(LiveSignInReauthSkipIdentifierPageTest,
   EXPECT_TRUE(net::GetValueForKeyInQuery(reauth_url, "ptc", &ptc_value));
   EXPECT_EQ("1", ptc_value);
   histogram_tester.ExpectUniqueSample(
-      "Signin.Reauth.ProceedToChallengeResult",
+      "Signin.Reauth.ProceedToChallengeResult2",
       ReauthProceedToChallengeResult::kProceedToChallenge, 1);
 
   // Verify that real Gaia skips the identifier page (auto-advancing through
@@ -957,7 +960,7 @@ IN_PROC_BROWSER_TEST_F(LiveSignInReauthSkipIdentifierPageTest,
   EXPECT_TRUE(net::GetValueForKeyInQuery(reauth_url, "ptc", &ptc_value));
   EXPECT_EQ("1", ptc_value);
   histogram_tester.ExpectUniqueSample(
-      "Signin.Reauth.ProceedToChallengeResult",
+      "Signin.Reauth.ProceedToChallengeResult2",
       ReauthProceedToChallengeResult::kAccountNotInCookies, 1);
 
   // Without the account in cookies, Gaia falls back to `/v3/signin/identifier`
@@ -1027,7 +1030,7 @@ IN_PROC_BROWSER_TEST_F(LiveSignInReauthSkipIdentifierPageTest,
   std::string ptc_value;
   EXPECT_FALSE(net::GetValueForKeyInQuery(reauth_url, "ptc", &ptc_value));
   histogram_tester.ExpectUniqueSample(
-      "Signin.Reauth.ProceedToChallengeResult",
+      "Signin.Reauth.ProceedToChallengeResult2",
       ReauthProceedToChallengeResult::kAddSessionFallbackValidSession, 1);
 
   sign_in_functions.SignInFromCurrentPage(reauth_tab, *test_account,

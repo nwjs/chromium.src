@@ -7,7 +7,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
+#include "base/containers/to_vector.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -26,6 +28,7 @@
 #include "components/password_manager/core/browser/password_feature_manager.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_interface.h"
+#include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_manager_util.h"
 #include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_ui_utils.h"
@@ -58,6 +61,11 @@ CredentialManagerImpl::~CredentialManagerImpl() {
 void CredentialManagerImpl::Store(const CredentialInfo& credential,
                                   StoreCallback callback) {
   const url::Origin origin = GetOrigin();
+  const bool was_returned_by_get =
+      MatchesLastReturnedCredential(credential, origin);
+  // Don't keep the returned credential in memory past a `Store()` call.
+  last_returned_credential_.reset();
+
   if (password_manager_util::IsLoggingActive(client_)) {
     CredentialManagerLogger(client_->GetCurrentLogManager())
         .LogStoreCredential(origin, credential.type);
@@ -96,7 +104,8 @@ void CredentialManagerImpl::Store(const CredentialInfo& credential,
       observed_digest, client_, /*should_migrate_http_passwords=*/false);
   form_fetcher->set_filter_grouped_credentials(false);
   form_manager_ = std::make_unique<CredentialManagerPasswordFormManager>(
-      client_, std::move(form), this, nullptr, std::move(form_fetcher));
+      client_, std::move(form), this, /*form_saver=*/nullptr,
+      std::move(form_fetcher), was_returned_by_get);
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
   if (!last_submitted_form_) {
     return;
@@ -170,8 +179,8 @@ void CredentialManagerImpl::Get(CredentialMediationRequirement mediation,
     return;
   }
 
-  // Return an empty credential if the current page has TLS errors, or if the
-  // page is being prerendered.
+  // Return an empty credential if the current page has TLS errors, ran
+  // untrusted active content, or is being prerendered.
   if (!client_->IsFillingEnabled(GetOrigin())) {
     std::move(callback).Run(CredentialManagerError::SUCCESS, CredentialInfo());
     LogCredentialManagerGetResult(
@@ -195,14 +204,20 @@ void CredentialManagerImpl::Get(CredentialMediationRequirement mediation,
         metrics_util::CredentialManagerGetResult::kNoneZeroClickOff, mediation);
     return;
   }
+  if (!federations.empty()) {
+    metrics_util::LogCredentialManagerFederatedCredentialGet(
+        metrics_util::CredentialManagerFederatedCredentialGet::kRequested);
+  }
   pending_request_ = std::make_unique<CredentialManagerPendingRequestTask>(
       this, base::BindOnce(&RunGetCallback, std::move(callback)), mediation,
-      include_passwords, federations, GetSynthesizedFormForOrigin());
+      include_passwords, base::ToVector(federations, &url::Origin::Create),
+      GetSynthesizedFormForOrigin());
 }
 
 void CredentialManagerImpl::ResetAfterDisconnecting() {
   CancelBiometricReauthIfOngoing();
   pending_request_.reset();
+  last_returned_credential_.reset();
 }
 
 bool CredentialManagerImpl::IsZeroClickAllowed() const {
@@ -226,6 +241,10 @@ void CredentialManagerImpl::SendCredential(SendCredentialCallback send_callback,
     CredentialManagerLogger(client_->GetCurrentLogManager())
         .LogSendCredential(GetOrigin(), info.type);
   }
+  CHECK(pending_request_);
+  if (info.type != CredentialType::CREDENTIAL_TYPE_EMPTY) {
+    last_returned_credential_.emplace(pending_request_->origin(), info);
+  }
   std::move(send_callback).Run(info);
   pending_request_.reset();
 }
@@ -234,14 +253,22 @@ void CredentialManagerImpl::SendPasswordForm(
     SendCredentialCallback send_callback,
     CredentialMediationRequirement mediation,
     const PasswordForm* form) {
-  CredentialInfo info;
-  if (form) {
-    info = PasswordFormToCredentialInfo(*form);
+  if (form && client_->IsFillingEnabled(GetOrigin())) {
     PasswordStoreInterface* store = form->IsUsingAccountStore()
                                         ? GetAccountPasswordStore()
                                         : GetProfilePasswordStore();
     if (store) {
-      if (form->skip_zero_click && IsZeroClickAllowed()) {
+      // Selecting a credential in `AccountChooser` normally opts it into future
+      // zero-click auto-sign-in (`skip_zero_click = false`). However,
+      // `AccountChooser` does not display password-sharing sender attribution
+      // or mark `sharing_notification_displayed`, so keep `skip_zero_click`
+      // enabled across all store backends until the user has been notified of
+      // the shared credential.
+      const bool is_unnotified_shared_credential =
+          form->type == PasswordForm::Type::kReceivedViaSharing &&
+          !form->sharing_notification_displayed;
+      if (form->skip_zero_click && !is_unnotified_shared_credential &&
+          IsZeroClickAllowed()) {
         PasswordForm update_form = *form;
         update_form.skip_zero_click = false;
         store->UpdateLogin(
@@ -283,7 +310,7 @@ void CredentialManagerImpl::SendPasswordForm(
 #endif
       auto on_reauth_completed = base::BindOnce(
           &CredentialManagerImpl::OnReauthCompleted,
-          weak_ptr_factory_.GetWeakPtr(), std::move(send_callback), info);
+          weak_ptr_factory_.GetWeakPtr(), std::move(send_callback), *form);
 
       authenticator_->AuthenticateWithMessage(
           message, metrics_util::TimeCallbackMediumTimes(
@@ -291,13 +318,18 @@ void CredentialManagerImpl::SendPasswordForm(
                        "PasswordManager.PasswordFilling.AuthenticationTime2"));
       return;
     }
-  } else {
+
+    SendAccountChooserCredential(std::move(send_callback), *form);
+    return;
+  }
+
+  if (!form) {
     base::RecordAction(
         base::UserMetricsAction("CredentialManager_AccountChooser_Dismissed"));
-    metrics_util::LogCredentialManagerGetResult(
-        metrics_util::CredentialManagerGetResult::kNone, mediation);
   }
-  SendCredential(std::move(send_callback), info);
+  metrics_util::LogCredentialManagerGetResult(
+      metrics_util::CredentialManagerGetResult::kNone, mediation);
+  SendCredential(std::move(send_callback), CredentialInfo());
 }
 
 PasswordManagerClient* CredentialManagerImpl::client() const {
@@ -322,12 +354,28 @@ void CredentialManagerImpl::CancelBiometricReauthIfOngoing() {
 
 void CredentialManagerImpl::OnReauthCompleted(
     SendCredentialCallback send_callback,
-    CredentialInfo info,
+    PasswordForm form,
     bool auth_succeeded) {
   authenticator_.reset();
-  if (!auth_succeeded) {
+  if (!auth_succeeded || !client_->IsFillingEnabled(GetOrigin())) {
+    if (form.IsFederatedCredential()) {
+      metrics_util::LogCredentialManagerFederatedCredentialGet(
+          metrics_util::CredentialManagerFederatedCredentialGet::kReauthFailed);
+    }
     SendCredential(std::move(send_callback), CredentialInfo());
     return;
+  }
+  SendAccountChooserCredential(std::move(send_callback), form);
+}
+
+void CredentialManagerImpl::SendAccountChooserCredential(
+    SendCredentialCallback send_callback,
+    const PasswordForm& form) {
+  CredentialInfo info = PasswordFormToCredentialInfo(form);
+  if (info.type == CredentialType::CREDENTIAL_TYPE_FEDERATED) {
+    metrics_util::LogCredentialManagerFederatedCredentialGet(
+        metrics_util::CredentialManagerFederatedCredentialGet::
+            kReturnedViaAccountChooser);
   }
   SendCredential(std::move(send_callback), info);
 }
@@ -337,32 +385,72 @@ void CredentialManagerImpl::DoneRequiringUserMediation() {
   pending_require_user_mediation_.reset();
 }
 
+bool CredentialManagerImpl::MatchesLastReturnedCredential(
+    const CredentialInfo& credential,
+    const url::Origin& origin) const {
+  if (!last_returned_credential_ ||
+      !last_returned_credential_->first.IsSameOriginWith(origin) ||
+      last_returned_credential_->second.type != credential.type ||
+      last_returned_credential_->second.id != credential.id) {
+    return false;
+  }
+  switch (credential.type) {
+    case CredentialType::CREDENTIAL_TYPE_EMPTY:
+      return false;
+    case CredentialType::CREDENTIAL_TYPE_PASSWORD:
+      return last_returned_credential_->second.password == credential.password;
+    case CredentialType::CREDENTIAL_TYPE_FEDERATED:
+      return last_returned_credential_->second.federation ==
+             credential.federation;
+  }
+}
+
 void CredentialManagerImpl::OnProvisionalSaveComplete() {
   DCHECK(form_manager_);
   const PasswordForm& form = form_manager_->GetPendingCredentials();
-  DCHECK(client_->IsSavingAndFillingEnabled(GetOrigin(), form.url));
   last_submitted_form_ = std::nullopt;
+  // Saving can become disabled while the async store fetch is in flight (for
+  // example, if the page runs untrusted active content). Note that resetting
+  // `form_manager_` here synchronously destroys the calling
+  // `CredentialManagerPasswordFormManager` and its owned `FormFetcherImpl`
+  // inside `OnFetchCompleted()`.
+  if (!client_->IsSavingAndFillingEnabled(GetOrigin(), form.url)) {
+    form_manager_.reset();
+    return;
+  }
 
   if (form.federation_origin.IsValid()) {
     // If this is a federated credential, check it against the federated matches
-    // produced by the PasswordFormManager. If a match is found, update it and
-    // return.
+    // produced by the PasswordFormManager. Only save silently if an exact match
+    // already exists for this origin, or if `Get()` returned this credential to
+    // the origin; otherwise saving a non-exact match (e.g. PSL or grouped)
+    // would silently create a copy for the current origin.
     for (const password_manager::StoredCredential& match :
          form_manager_->GetFormFetcher()->GetFederatedMatches()) {
       if (match.username_value == form.username_value &&
-          match.federation_origin == form.federation_origin) {
+          match.federation_origin == form.federation_origin &&
+          (GetMatchType(match) == GetLoginMatchType::kExact ||
+           form_manager_->was_returned_by_get())) {
         form_manager_->Save();
         return;
       }
     }
-  } else if (form.match_type) {
-    // Otherwise, if this is not a new password credential, update the existing
-    // credential prompting confirmation helium bubble to the user. This will
-    // also update the 'skip_zero_click' state, as we've gotten an explicit
-    // signal that the page understands the credential management API and so can
-    // be trusted to notify us when they sign the user out.
-    // In case the existing match is non-exact, save credential for the current
-    // website automatically.
+  } else if (form.match_type &&
+             (!password_manager_util::IsCredentialWeakMatch(form) ||
+              form_manager_->was_returned_by_get())) {
+    // Otherwise, update an existing exact or affiliated password credential and
+    // show an update confirmation if the password changed. Affiliated matches
+    // are mutually declared and do not create a copy for the current origin.
+    // This also updates the 'skip_zero_click' state, as we've gotten an
+    // explicit signal that the page understands the credential management API
+    // and so can be trusted to notify us when they sign the user out.
+    //
+    // A weak match (PSL or grouped) is only copied to the current origin
+    // silently if `Get()` returned it to this origin before, e.g. after the
+    // user picked it in the account chooser. Otherwise the page supplied the
+    // username and password itself, and a silent copy would reveal whether its
+    // guess matches a credential saved for another origin. Such credentials
+    // fall through to the save prompt below.
     bool is_update_confirmation = form_manager_->IsPasswordUpdate();
     form_manager_->Save();
     if (is_update_confirmation) {

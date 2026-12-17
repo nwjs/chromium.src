@@ -80,7 +80,6 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
   protected lastViewportPosition: Point|null = null;
   protected originalUrl: string = '';
   protected paramsParser: OpenPdfParamsParser|null = null;
-  protected pdfOopifEnabled: boolean = false;
   accessor showErrorDialog: boolean = false;
   protected accessor strings: LoadTimeDataRaw|undefined;
   protected tracker: EventTracker = new EventTracker();
@@ -88,7 +87,6 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
   private initialLoadComplete_: boolean = false;
   private loaded_: PromiseResolver<void>|null = null;
   private loadState_: LoadState = LoadState.LOADING;
-  private overrideSendScriptingMessageForTest_: boolean = false;
   private parentOrigin_: string|null = null;
   private parentWindow_: WindowProxy|null = null;
   private plugin_: HTMLEmbedElement|null = null;
@@ -130,28 +128,17 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
     const javascript = this.browserApi!.getStreamInfo().javascript || 'block';
     plugin.setAttribute('javascript', javascript);
 
-    if (this.browserApi!.getStreamInfo().embedded) {
-      plugin.setAttribute(
-          'top-level-url', this.browserApi!.getStreamInfo().tabUrl!);
-    } else {
+    if (!this.browserApi!.getStreamInfo().embedded) {
       plugin.toggleAttribute('full-frame', true);
     }
 
     // Pass the attributes for loading PDF plugin through the `pdfViewerPrivate`
-    // API if OOPIF PDF is enabled, or the `mimeHandlerPrivate` API.
-    const attributesForLoading:
-        chrome.mimeHandlerPrivate.PdfPluginAttributes = {
-      backgroundColor: this.getBackgroundColor(),
-      allowJavascript: javascript === 'allow',
-    };
-
-    // PDF viewer only, as Print Preview doesn't set PDF plugin attributes.
-    if (this.pdfOopifEnabled) {
-      if (chrome.pdfViewerPrivate) {
-        chrome.pdfViewerPrivate.setPdfPluginAttributes(attributesForLoading);
-      }
-    } else if (chrome.mimeHandlerPrivate) {
-      chrome.mimeHandlerPrivate.setPdfPluginAttributes(attributesForLoading);
+    // API. PDF viewer only, as Print Preview doesn't set PDF plugin attributes.
+    if (chrome.pdfViewerPrivate) {
+      chrome.pdfViewerPrivate.setPdfPluginAttributes({
+        backgroundColor: this.getBackgroundColor(),
+        allowJavascript: javascript === 'allow',
+      });
     }
 
     return plugin;
@@ -171,8 +158,6 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
       content: HTMLElement) {
     this.browserApi = browserApi;
     this.originalUrl = this.browserApi.getStreamInfo().originalUrl;
-    this.pdfOopifEnabled =
-        document.documentElement.hasAttribute('pdfOopifEnabled');
 
     record(UserAction.DOCUMENT_OPENED);
 
@@ -338,6 +323,10 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
       return true;
     }
 
+    if (!this.shouldHandleScriptingMessage(message)) {
+      return false;
+    }
+
     if (this.parentWindow_ !== message.source) {
       this.parentWindow_ = message.source as WindowProxy;
       this.parentOrigin_ = message.origin;
@@ -346,8 +335,26 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
         this.sendDocumentLoadedMessage();
       }
     }
-    return false;
+
+    return this.handleAuthorizedScriptingMessage(message);
   }
+
+  /**
+   * Returns whether `message` comes from a sender allowed to dispatch the
+   * requested scripting command. Defaults to allowing only same-origin
+   * messages; subclasses may override to allow additional senders.
+   */
+  protected shouldHandleScriptingMessage(message: MessageEvent): boolean {
+    return message.origin === window.location.origin;
+  }
+
+  /**
+   * Dispatches a scripting message that has already passed
+   * `shouldHandleScriptingMessage()`.
+   * @return Whether the message was handled.
+   */
+  protected abstract handleAuthorizedScriptingMessage(message: MessageEvent):
+      boolean;
 
   /**
    * @return Whether the message was delayed and added to the queue.
@@ -379,13 +386,6 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
     this.paramsParser!.setPageCount(documentDimensions.pageDimensions.length);
     this.paramsParser!.setViewportDimensions(this.viewport_!.size);
     this.isUserInitiatedEvent = true;
-  }
-
-  /**
-   * @return True if OOPIF PDF is enabled, false otherwise.
-   */
-  get isPdfOopifEnabled(): boolean {
-    return this.pdfOopifEnabled;
   }
 
   /**
@@ -495,10 +495,6 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
     this.isUserInitiatedEvent = userInitiated;
   }
 
-  overrideSendScriptingMessageForTest() {
-    this.overrideSendScriptingMessageForTest_ = true;
-  }
-
   /**
    * Send a scripting message outside the extension (typically to
    * PdfScriptingApi in a page containing the extension).
@@ -554,20 +550,6 @@ export abstract class PdfViewerBaseElement extends HelpBubbleCrLitElementBase {
   protected onZoomOut() {
     this.viewport_!.zoomOut();
     record(UserAction.ZOOM_OUT);
-  }
-
-  /** Handles a selected text reply from the current controller. */
-  protected handleSelectedTextReply(message: SelectedTextData) {
-    if (this.overrideSendScriptingMessageForTest_) {
-      this.overrideSendScriptingMessageForTest_ = false;
-      try {
-        this.sendScriptingMessage(message);
-      } finally {
-        this.parentWindow_!.postMessage('flush', '*');
-      }
-      return;
-    }
-    this.sendScriptingMessage(message);
   }
 
   protected rotateClockwise() {

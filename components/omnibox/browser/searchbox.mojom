@@ -207,11 +207,6 @@ struct FileAttachment {
   // from a trusted Google domain by DrivePickerSanitizer in the trusted
   // browser process before being populated here.
   url.mojom.Url? icon_url;
-  // The URL of the file thumbnail, if available. This is currently only
-  // populated for Google Drive files. The URL is validated to originate
-  // from a trusted Google domain by DrivePickerSanitizer in the trusted
-  // browser process before being populated here.
-  url.mojom.Url? thumbnail_url;
 };
 
 // The source/origin of a tab attachment. Used to track how a tab was
@@ -284,6 +279,19 @@ struct FreState {
   array<string> current_hotkey_tokens;
 };
 
+// Branding for the default search engine (DSE), computed in the browser so
+// the page never decides which engine is in use.
+struct SearchEngineInfo {
+  // Localized placeholder, e.g. "Search Bing or type a URL".
+  string placeholder_text;
+  // WebUI resource path (e.g. the Google G) or a chrome://favicon2 URL. A
+  // string rather than url.mojom.Url because resource paths are relative
+  // (e.g. "//resources/...").
+  string icon_path;
+  // Dark-mode variant of `icon_path` (e.g. the monochrome Google G).
+  string dark_mode_icon_path;
+};
+
 // Information about a contextual input.
 struct SelectedFileInfo {
   // Name of the file.
@@ -296,27 +304,26 @@ struct SelectedFileInfo {
   bool is_deletable;
   // Time that the file was selected at.
   mojo_base.mojom.JSTime selection_time;
-  // The URL of the file thumbnail, if available. This is currently only
-  // populated for Google Drive files. The URL is validated to originate
-  // from a trusted Google domain by DrivePickerSanitizer in the trusted
-  // browser process before being populated here.
-  url.mojom.Url? thumbnail_url;
 };
 
 // Indicates whether a suggestion group is in the primary or the secondary
 // column of suggestions. See //third_party/omnibox_proto/groups.proto.
+// LINT.IfChange(SideType)
 enum SideType {
   kDefaultPrimary = 0,
   kSecondary = 1,
 };
+// LINT.ThenChange(//third_party/omnibox_proto/groups.proto:SideType)
 
 // Indicates whether a suggestion group should be rendered vertically or
 // horizontally. See //third_party/omnibox_proto/groups.proto.
+// LINT.IfChange(RenderType)
 enum RenderType {
   kDefaultVertical = 0,
   kHorizontal = 1,
   kGrid = 2,
 };
+// LINT.ThenChange(//third_party/omnibox_proto/groups.proto:RenderType)
 
 struct SuggestionGroup {
   mojo_base.mojom.String16 header;  // Header for suggestion group.
@@ -433,7 +440,6 @@ struct DriveFile {
   mojo_base.mojom.UnguessableToken token;
   string mime_type;
   string file_name;
-  string? thumbnail_url;
   url.mojom.Url? icon_url;
 };
 
@@ -811,6 +817,10 @@ interface Page {
   // showing or being hidden.
   OnPermissionPromptChanged(bool is_showing, gfx.mojom.Size prompt_size);
 
+  // Notifies the page of the normalized speech recognition audio level in
+  // [0.0, 1.0], where 0.0 represents silence or the ambient noise floor.
+  OnSpeechAudioLevelChanged(float level);
+
   // Sets the tab IDs that should be shown as selected before tabs are selected.
   SetRestoredTabIds(array<int32> ids);
 
@@ -822,4 +832,9 @@ interface Page {
 
   // Notifies the page of updated profile information (avatar URL, name, email).
   UpdateProfileInfo(url.mojom.Url avatar_url, string name, string email);
+
+  // Notifies the page of the default search engine's branding. `info` is null
+  // when there is no default search engine (e.g. disabled by policy). Used by
+  // Omnibox Everywhere.
+  SetSearchEngineInfo(SearchEngineInfo? info);
 };

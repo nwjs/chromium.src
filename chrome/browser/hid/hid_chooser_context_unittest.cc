@@ -146,6 +146,9 @@ class HidChooserContextTestBase {
 
   HidChooserContext* context() { return context_; }
   TestingProfile* profile() { return profile_; }
+  TestingProfileManager* testing_profile_manager() {
+    return testing_profile_manager_.get();
+  }
   permissions::MockPermissionObserver& permission_observer() {
     return permission_observer_;
   }
@@ -755,6 +758,49 @@ TEST_F(HidChooserContextTest, AddChangeRemoveDevice) {
   ASSERT_FALSE(context()->GetDeviceInfo(kTestGuid));
 }
 
+TEST_F(HidChooserContextTest, GetDeviceInfoBeforeInitialization) {
+  TestingProfile* uninitialized_profile =
+      testing_profile_manager()->CreateTestingProfile(
+          "uninitialized@example.com");
+  HidChooserContext* uninitialized_context =
+      HidChooserContextFactory::GetForProfile(uninitialized_profile);
+
+  // Before HidManager initialization, GetDeviceInfo() returns nullptr.
+  EXPECT_FALSE(uninitialized_context->is_initialized_for_testing());
+  EXPECT_EQ(nullptr, uninitialized_context->GetDeviceInfo("non-existent-guid"));
+
+  // Also check while GetDevicesAndSetClient() is in flight.
+  device::FakeHidManager fake_hid_manager;
+  mojo::PendingRemote<device::mojom::HidManager> hid_manager;
+  fake_hid_manager.Bind(hid_manager.InitWithNewPipeAndPassReceiver());
+
+  base::test::TestFuture<std::vector<device::mojom::HidDeviceInfoPtr>> future;
+  uninitialized_context->SetHidManagerForTesting(std::move(hid_manager),
+                                                 future.GetCallback());
+  EXPECT_FALSE(uninitialized_context->is_initialized_for_testing());
+  EXPECT_EQ(nullptr, uninitialized_context->GetDeviceInfo("non-existent-guid"));
+
+  EXPECT_TRUE(future.Wait());
+  EXPECT_TRUE(uninitialized_context->is_initialized_for_testing());
+  EXPECT_EQ(nullptr, uninitialized_context->GetDeviceInfo("non-existent-guid"));
+}
+
+TEST_F(HidChooserContextTest, ConnectionErrorResetsInitializedState) {
+  const char kTestGuid[] = "guid";
+  auto device = ConnectDeviceBlocking(CreateDeviceWithOneCollection(kTestGuid));
+  ASSERT_TRUE(context()->GetDeviceInfo(kTestGuid));
+  EXPECT_TRUE(context()->is_initialized_for_testing());
+
+  base::RunLoop loop;
+  EXPECT_CALL(device_observer(), OnHidManagerConnectionError())
+      .WillOnce(RunClosure(loop.QuitClosure()));
+  SimulateHidManagerConnectionError();
+  loop.Run();
+
+  EXPECT_FALSE(context()->is_initialized_for_testing());
+  EXPECT_EQ(nullptr, context()->GetDeviceInfo(kTestGuid));
+}
+
 namespace {
 
 struct BlocklistTestData {
@@ -1305,12 +1351,13 @@ TEST_F(HidChooserContextTest, ClearBrowsingDataEphemeralDevice) {
   EXPECT_TRUE(context()->HasDevicePermission(kOrigin, *device));
 
   // Simulate Clear Browsing Data.
-  // Clearing HID_CHOOSER_DATA triggers one OnObjectPermissionChanged call
-  // from NotifyPermissionRevoked().
+  // Clearing `HID_CHOOSER_DATA` and `HID_GUARD` each trigger one
+  // `OnObjectPermissionChanged()` call.
   EXPECT_CALL(permission_observer(),
               OnObjectPermissionChanged(
                   std::make_optional(ContentSettingsType::HID_GUARD),
-                  ContentSettingsType::HID_CHOOSER_DATA));
+                  ContentSettingsType::HID_CHOOSER_DATA))
+      .Times(2);
   EXPECT_CALL(permission_observer(), OnPermissionRevoked(kOrigin));
 
   auto* map = HostContentSettingsMapFactory::GetForProfile(profile());
@@ -1336,17 +1383,22 @@ TEST_F(HidChooserContextTest, ClearBrowsingDataRegressionFromBlock) {
   EXPECT_TRUE(context()->HasDevicePermission(kOrigin, *device));
 
   // Block the origin via guard setting.
-  SetContentSettingDefaultForOrigin(kOrigin, CONTENT_SETTING_BLOCK);
-  EXPECT_FALSE(context()->HasDevicePermission(kOrigin, *device));
-
-  // Simulate Clear Browsing Data.
-  // Clearing HID_CHOOSER_DATA triggers one OnObjectPermissionChanged call
-  // from NotifyPermissionRevoked().
   EXPECT_CALL(permission_observer(),
               OnObjectPermissionChanged(
                   std::make_optional(ContentSettingsType::HID_GUARD),
                   ContentSettingsType::HID_CHOOSER_DATA));
   EXPECT_CALL(permission_observer(), OnPermissionRevoked(kOrigin));
+  SetContentSettingDefaultForOrigin(kOrigin, CONTENT_SETTING_BLOCK);
+  EXPECT_FALSE(context()->HasDevicePermission(kOrigin, *device));
+
+  // Simulate Clear Browsing Data.
+  // Clearing `HID_CHOOSER_DATA` and `HID_GUARD` each trigger one
+  // `OnObjectPermissionChanged()` call.
+  EXPECT_CALL(permission_observer(),
+              OnObjectPermissionChanged(
+                  std::make_optional(ContentSettingsType::HID_GUARD),
+                  ContentSettingsType::HID_CHOOSER_DATA))
+      .Times(2);
 
   auto* map = HostContentSettingsMapFactory::GetForProfile(profile());
   map->ClearSettingsForOneTypeWithPredicate(

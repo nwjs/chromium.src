@@ -5,36 +5,44 @@
 package org.chromium.chrome.browser.ui.android.webid;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
+import static org.robolectric.Shadows.shadowOf;
 
 import static java.util.Arrays.asList;
 
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.text.Spanned;
 import android.text.style.ClickableSpan;
 import android.view.View;
 import android.widget.TextView;
 
+import androidx.annotation.StringRes;
 import androidx.recyclerview.widget.RecyclerView;
 
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.robolectric.ParameterizedRobolectricTestRunner;
+import org.robolectric.ParameterizedRobolectricTestRunner.Parameter;
 import org.robolectric.ParameterizedRobolectricTestRunner.Parameters;
 
 import org.chromium.base.CallbackUtils;
+import org.chromium.base.FeatureOverrides;
 import org.chromium.base.test.BaseRobolectricTestRule;
 import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.ScalableTimeout;
 import org.chromium.blink.mojom.RpContext;
 import org.chromium.blink.mojom.RpMode;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.ui.android.webid.AccountSelectionProperties.AccountProperties;
 import org.chromium.chrome.browser.ui.android.webid.AccountSelectionProperties.ButtonData;
 import org.chromium.chrome.browser.ui.android.webid.AccountSelectionProperties.ContinueButtonProperties;
@@ -52,21 +60,43 @@ import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.widget.ButtonCompat;
 import org.chromium.url.GURL;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * View tests for the Account Selection component ensure that model changes are reflected in the
- * sheet. This class is parameterized to run all tests for each RP mode.
+ * sheet. This class is parameterized to run all tests for each RP mode, with {@code
+ * FedCmPermissionUiWithContainer} and {@code FedCmIdpLinks} each disabled and enabled.
  */
 @RunWith(ParameterizedRobolectricTestRunner.class)
 public class AccountSelectionViewTest extends AccountSelectionJUnitTestBase {
     @Parameters
-    public static Collection<Object> data() {
-        return Arrays.asList(new Object[] {RpMode.PASSIVE, RpMode.ACTIVE});
+    public static Collection<Object[]> data() {
+        return Arrays.asList(
+                new Object[][] {
+                    {RpMode.PASSIVE, false, false},
+                    {RpMode.PASSIVE, true, false},
+                    {RpMode.PASSIVE, false, true},
+                    {RpMode.PASSIVE, true, true},
+                    {RpMode.ACTIVE, false, false},
+                    {RpMode.ACTIVE, true, false},
+                    {RpMode.ACTIVE, false, true},
+                    {RpMode.ACTIVE, true, true}
+                });
     }
+
+    /** Whether {@code FedCmPermissionUiWithContainer} is enabled. */
+    @Parameter(1)
+    public boolean mPermissionUiWithContainer;
+
+    /** Whether {@code FedCmIdpLinks} is enabled. */
+    @Parameter(2)
+    public boolean mIdpLinks;
 
     @Rule(order = -2)
     public BaseRobolectricTestRule mBaseRule = new BaseRobolectricTestRule();
@@ -184,6 +214,15 @@ public class AccountSelectionViewTest extends AccountSelectionJUnitTestBase {
                                     TEST_IDP_ETLD_PLUS_ONE)
                             .replaceAll(LINK_TAG_REGEX, "");
         }
+    }
+
+    @Before
+    @Override
+    public void setUp() {
+        FeatureOverrides.overrideFlag(
+                ChromeFeatureList.FED_CM_PERMISSION_UI_WITH_CONTAINER, mPermissionUiWithContainer);
+        FeatureOverrides.overrideFlag(ChromeFeatureList.FED_CM_IDP_LINKS, mIdpLinks);
+        super.setUp();
     }
 
     @Test
@@ -370,6 +409,158 @@ public class AccountSelectionViewTest extends AccountSelectionJUnitTestBase {
         ClickableSpan[] spans =
                 spannedString.getSpans(0, spannedString.length(), ClickableSpan.class);
         assertEquals("Expected two clickable links", 2, spans.length);
+
+        // Only the active mode sheet shows the text next to an icon in a container, and only with
+        // `FedCmPermissionUiWithContainer` or `FedCmIdpLinks` enabled.
+        View container = mContentView.findViewById(R.id.user_data_sharing_consent_container);
+        if (mRpMode == RpMode.ACTIVE && (mPermissionUiWithContainer || mIdpLinks)) {
+            View row = container.findViewById(R.id.user_data_sharing_consent_row);
+            assertEquals(row, consent.getParent());
+            assertEquals(
+                    R.drawable.account_selection_active_mode_consent_container_background,
+                    shadowOf(row.getBackground()).getCreatedFromResId());
+            assertTrue(row.findViewById(R.id.user_data_sharing_consent_icon).isShown());
+            // The consent item has no identity provider links, so their row is hidden.
+            assertFalse(container.findViewById(R.id.idp_links_row).isShown());
+        } else {
+            assertNull(container);
+        }
+
+        // The container, if any, is hidden along with the text.
+        mModel.set(ItemProperties.DATA_SHARING_CONSENT, null);
+        assertFalse(consent.isShown());
+        if (container != null) {
+            assertFalse(container.isShown());
+        }
+    }
+
+    /**
+     * Tests that the active mode container shows the identity provider's links in a second row
+     * below the disclosure text, for whichever of its account management page, privacy policy and
+     * terms of service it has. Other sheets have no such row.
+     */
+    @Test
+    public void testIdpLinksDisplayed() {
+        if (mRpMode == RpMode.ACTIVE && (mPermissionUiWithContainer || mIdpLinks)) {
+            GURL empty = GURL.emptyGURL();
+            checkIdpLinksRow(
+                    mTestIdpAccountManagementUrl,
+                    mTestIdpPrivacyPolicyUrl,
+                    mTestIdpTermsOfServiceUrl,
+                    R.string.account_selection_idp_links);
+            checkIdpLinksRow(
+                    mTestIdpAccountManagementUrl,
+                    mTestIdpPrivacyPolicyUrl,
+                    empty,
+                    R.string.account_selection_idp_links_no_tos);
+            checkIdpLinksRow(
+                    mTestIdpAccountManagementUrl,
+                    empty,
+                    mTestIdpTermsOfServiceUrl,
+                    R.string.account_selection_idp_links_no_pp);
+            checkIdpLinksRow(
+                    mTestIdpAccountManagementUrl,
+                    empty,
+                    empty,
+                    R.string.account_selection_idp_links_no_pp_or_tos);
+            checkIdpLinksRow(
+                    empty,
+                    mTestIdpPrivacyPolicyUrl,
+                    mTestIdpTermsOfServiceUrl,
+                    R.string.account_selection_idp_links_no_account_management);
+            checkIdpLinksRow(
+                    empty,
+                    mTestIdpPrivacyPolicyUrl,
+                    empty,
+                    R.string.account_selection_idp_links_no_account_management_or_tos);
+            checkIdpLinksRow(
+                    empty,
+                    empty,
+                    mTestIdpTermsOfServiceUrl,
+                    R.string.account_selection_idp_links_no_account_management_or_pp);
+
+            // Without any links, the row is hidden, and all the corners of the disclosure text's
+            // row are rounded again.
+            mModel.set(
+                    ItemProperties.DATA_SHARING_CONSENT,
+                    buildDataSharingConsentItem(mTestEtldPlusOne2));
+            assertFalse(mContentView.findViewById(R.id.idp_links_row).isShown());
+            assertEquals(
+                    R.drawable.account_selection_active_mode_consent_container_background,
+                    shadowOf(
+                                    mContentView
+                                            .findViewById(R.id.user_data_sharing_consent_row)
+                                            .getBackground())
+                            .getCreatedFromResId());
+        } else {
+            // Only the active mode container has a row for the identity provider's links.
+            mModel.set(
+                    ItemProperties.DATA_SHARING_CONSENT,
+                    buildDataSharingConsentItem(
+                            mTestEtldPlusOne2,
+                            mTestIdpAccountManagementUrl,
+                            mTestIdpPrivacyPolicyUrl,
+                            mTestIdpTermsOfServiceUrl,
+                            url -> {}));
+            assertNull(mContentView.findViewById(R.id.idp_links_row));
+        }
+    }
+
+    /**
+     * Shows the disclosure text with the given identity provider links, and checks that their row
+     * has the `expectedTextId` text, with a link to each non-empty URL in order.
+     */
+    private void checkIdpLinksRow(
+            GURL accountManagementUrl,
+            GURL privacyPolicyUrl,
+            GURL termsOfServiceUrl,
+            @StringRes int expectedTextId) {
+        List<GURL> clickedUrls = new ArrayList<>();
+        mModel.set(
+                ItemProperties.DATA_SHARING_CONSENT,
+                buildDataSharingConsentItem(
+                        mTestEtldPlusOne2,
+                        accountManagementUrl,
+                        privacyPolicyUrl,
+                        termsOfServiceUrl,
+                        clickedUrls::add));
+
+        View row = mContentView.findViewById(R.id.idp_links_row);
+        assertTrue(row.isShown());
+        assertTrue(row.findViewById(R.id.idp_links_icon).isShown());
+        assertEquals(
+                R.drawable.account_selection_active_mode_consent_container_bottom_background,
+                shadowOf(row.getBackground()).getCreatedFromResId());
+        // Only the top corners of the disclosure text's row are rounded.
+        assertEquals(
+                R.drawable.account_selection_active_mode_consent_container_top_background,
+                shadowOf(
+                                mContentView
+                                        .findViewById(R.id.user_data_sharing_consent_row)
+                                        .getBackground())
+                        .getCreatedFromResId());
+
+        TextView idpLinks = row.findViewById(R.id.idp_links);
+        assertEquals(
+                mResources
+                        .getString(expectedTextId, mTestEtldPlusOne2)
+                        .replaceAll(LINK_TAG_REGEX, ""),
+                idpLinks.getText().toString());
+
+        // Clicking each link, in order, calls the click callback for that link.
+        Spanned text = (Spanned) idpLinks.getText();
+        ClickableSpan[] spans = text.getSpans(0, text.length(), ClickableSpan.class);
+        Arrays.sort(spans, (a, b) -> text.getSpanStart(a) - text.getSpanStart(b));
+        for (ClickableSpan span : spans) {
+            span.onClick(idpLinks);
+        }
+        List<GURL> expectedUrls = new ArrayList<>();
+        for (GURL url : Arrays.asList(accountManagementUrl, privacyPolicyUrl, termsOfServiceUrl)) {
+            if (!url.isEmpty()) {
+                expectedUrls.add(url);
+            }
+        }
+        assertEquals(expectedUrls, clickedUrls);
     }
 
     /** Tests that the brand foreground and the brand icon are used in the "Continue" button. */
@@ -383,6 +574,9 @@ public class AccountSelectionViewTest extends AccountSelectionJUnitTestBase {
                         null,
                         mTestConfigUrl,
                         mTestLoginUrl,
+                        /* accountManagementUrl= */ GURL.emptyGURL(),
+                        /* privacyPolicyUrl= */ GURL.emptyGURL(),
+                        /* termsOfServiceUrl= */ GURL.emptyGURL(),
                         false);
 
         mModel.set(
@@ -622,6 +816,20 @@ public class AccountSelectionViewTest extends AccountSelectionJUnitTestBase {
     }
 
     private PropertyModel buildDataSharingConsentItem(String idpEtldPlusOne) {
+        return buildDataSharingConsentItem(
+                idpEtldPlusOne, GURL.emptyGURL(), GURL.emptyGURL(), GURL.emptyGURL(), url -> {});
+    }
+
+    /**
+     * Returns the disclosure text with the given identity provider links, where clicking each link
+     * calls {@code idpLinkClickCallback} with the URL of that link.
+     */
+    private PropertyModel buildDataSharingConsentItem(
+            String idpEtldPlusOne,
+            GURL idpAccountManagementUrl,
+            GURL idpPrivacyPolicyUrl,
+            GURL idpTermsOfServiceUrl,
+            Consumer<GURL> idpLinkClickCallback) {
         DataSharingConsentProperties.Properties properties =
                 new DataSharingConsentProperties.Properties(
                         idpEtldPlusOne,
@@ -629,6 +837,12 @@ public class AccountSelectionViewTest extends AccountSelectionJUnitTestBase {
                         new GURL("https://www.two.com/"),
                         context -> {},
                         context -> {},
+                        idpAccountManagementUrl,
+                        idpPrivacyPolicyUrl,
+                        idpTermsOfServiceUrl,
+                        context -> idpLinkClickCallback.accept(idpAccountManagementUrl),
+                        context -> idpLinkClickCallback.accept(idpPrivacyPolicyUrl),
+                        context -> idpLinkClickCallback.accept(idpTermsOfServiceUrl),
                         /* setFocusViewCallback= */ null,
                         DEFAULT_DISCLOSURE_FIELDS);
 
@@ -670,5 +884,42 @@ public class AccountSelectionViewTest extends AccountSelectionJUnitTestBase {
                 "Incorrect subtitle",
                 "rp.com embeds content from iframe.com",
                 subtitle.getText().toString());
+    }
+
+    @Test
+    public void testIsValidBrandIcon() {
+        int minSize = AccountSelectionBridge.getBrandIconMinimumSize(mRpMode);
+        assertTrue(minSize > 1);
+
+        assertFalse(
+                AccountSelectionViewBinder.isValidBrandIcon(
+                        /* bitmap= */ null, mRpMode, /* shouldCircleCrop= */ true));
+        assertFalse(
+                AccountSelectionViewBinder.isValidBrandIcon(
+                        /* bitmap= */ null, mRpMode, /* shouldCircleCrop= */ false));
+
+        Bitmap nonSquare = Bitmap.createBitmap(minSize, minSize + 1, Bitmap.Config.ARGB_8888);
+        assertFalse(
+                AccountSelectionViewBinder.isValidBrandIcon(
+                        nonSquare, mRpMode, /* shouldCircleCrop= */ true));
+        assertFalse(
+                AccountSelectionViewBinder.isValidBrandIcon(
+                        nonSquare, mRpMode, /* shouldCircleCrop= */ false));
+
+        Bitmap tooSmall = Bitmap.createBitmap(minSize - 1, minSize - 1, Bitmap.Config.ARGB_8888);
+        assertFalse(
+                AccountSelectionViewBinder.isValidBrandIcon(
+                        tooSmall, mRpMode, /* shouldCircleCrop= */ true));
+        assertTrue(
+                AccountSelectionViewBinder.isValidBrandIcon(
+                        tooSmall, mRpMode, /* shouldCircleCrop= */ false));
+
+        Bitmap validSquare = Bitmap.createBitmap(minSize, minSize, Bitmap.Config.ARGB_8888);
+        assertTrue(
+                AccountSelectionViewBinder.isValidBrandIcon(
+                        validSquare, mRpMode, /* shouldCircleCrop= */ true));
+        assertTrue(
+                AccountSelectionViewBinder.isValidBrandIcon(
+                        validSquare, mRpMode, /* shouldCircleCrop= */ false));
     }
 }

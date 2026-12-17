@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "base/functional/callback_forward.h"
 #include "base/time/time.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync/base/passphrase_enums.h"
@@ -112,6 +113,12 @@ class SyncUserSettings {
   // Whether the user is allowed to set a custom passphrase to encrypt all
   // their Sync data. For example, child accounts aren't allowed to do.
   virtual bool IsCustomPassphraseAllowed() const = 0;
+  // Whether the user is allowed to switch to a Trusted Vault passphrase (i.e.
+  // on-device encryption). For example, this returns false for ineligible
+  // accounts, when not using a keystore passphrase, or when local Sync is
+  // enabled. If false, UI entry points and promos for Trusted Vault enrollment
+  // should not be shown.
+  virtual bool IsTrustedVaultPassphraseAllowed() const = 0;
 
   // Whether an explicit passphrase is in use, which means either a custom
   // passphrase or a legacy frozen implicit passphrase.
@@ -124,6 +131,26 @@ class SyncUserSettings {
   // Passphrase prompt mute-state getter and setter, used on Android.
   virtual bool IsPassphrasePromptMutedForCurrentProductVersion() const = 0;
   virtual void MarkPassphrasePromptMutedForCurrentProductVersion() = 0;
+
+  // Asynchronously determines whether the user's account capabilities, Sync
+  // passphrase state (`kKeystorePassphrase` without crypto errors), and local
+  // Trusted Vault state allow non-interactive opt-in / enrollment into Trusted
+  // Vault (`kTrustedVaultPassphrase`) encryption. Note that this is scoped to
+  // account and encryption eligibility and does not check whether encrypted
+  // data types (such as passwords) are currently selected. Invokes `callback`
+  // asynchronously with the result upon completion (or with `false` if Sync
+  // transport is not active).
+  virtual void IsTrustedVaultEnrollmentPossible(
+      base::OnceCallback<void(bool)> callback) = 0;
+
+  // Asynchronously enrolls the user's account in Trusted Vault
+  // (`kTrustedVaultPassphrase`) encryption and transitions Sync encryption to
+  // the newly generated key. Invokes `callback` asynchronously with `true` once
+  // enrollment and the local Nigori transition succeed, or `false` if Sync
+  // transport is not active, local eligibility prerequisites are not met,
+  // enrollment fails, or the transition does not complete.
+  virtual void EnrollInTrustedVault(
+      base::OnceCallback<void(bool)> callback) = 0;
 
   // NOTE: All of the state below may only be queried or modified if the Sync
   // engine is initialized.

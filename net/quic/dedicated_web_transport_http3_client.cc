@@ -20,6 +20,7 @@
 #include "base/strings/string_view_util.h"
 #include "base/task/single_thread_task_runner.h"
 #include "net/base/address_list.h"
+#include "net/base/features.h"
 #include "net/base/port_util.h"
 #include "net/base/request_priority.h"
 #include "net/base/url_util.h"
@@ -210,7 +211,8 @@ class ConnectStream : public quic::QuicSpdyClientStream {
 
   void OnClose() override {
     quic::QuicSpdyClientStream::OnClose();
-    if (fin_received() && fin_sent()) {
+    if ((web_transport() != nullptr && web_transport()->close_received()) ||
+        fin_sent()) {
       // Clean close.
       return;
     }
@@ -260,13 +262,8 @@ class DedicatedWebTransportHttp3ClientSession
 
   quic::WebTransportHttp3VersionSet LocallySupportedWebTransportVersions()
       const override {
-    quic::WebTransportHttp3VersionSet versions =
-        quic::WebTransportHttp3VersionSet(
-            {quic::WebTransportHttp3Version::kDraft02});
-    if (base::FeatureList::IsEnabled(features::kEnableWebTransportDraft07)) {
-      versions.Set(quic::WebTransportHttp3Version::kDraft07);
-    }
-    return versions;
+    return quic::WebTransportHttp3VersionSet(
+        {quic::WebTransportHttp3Version::kDraft02});
   }
 
   quic::HttpDatagramSupport LocalHttpDatagramSupport() override {
@@ -462,7 +459,13 @@ void AdjustSendAlgorithm(quic::QuicConnection& connection,
   // Otherwise, apply the per-connection hint from the application.
   switch (hint) {
     case WebTransportParameters::CongestionControlHint::kDefault:
-      // Keep the default algorithm (Cubic); no change needed.
+      // Keep the default algorithm (Cubic or Prague-Cubic).
+      if (base::FeatureList::IsEnabled(features::kQuicDefaultPragueCubic) &&
+          connection.sent_packet_manager()
+                  .GetSendAlgorithm()
+                  ->GetCongestionControlType() == quic::kCubicBytes) {
+        connection.sent_packet_manager().SetSendAlgorithm(quic::kPragueCubic);
+      }
       break;
     case WebTransportParameters::CongestionControlHint::kThroughput:
       // BBRv2 provides improved bandwidth estimation and better coexistence

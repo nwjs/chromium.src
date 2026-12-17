@@ -106,11 +106,8 @@ class SendTabToSelfBrowserAgentTest : public PlatformTest {
     TestProfileIOS::Builder test_profile_builder;
     test_profile_builder.AddTestingFactory(
         SendTabToSelfSyncServiceFactory::GetInstance(),
-        base::BindRepeating(
-            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
-              return std::make_unique<
-                  send_tab_to_self::StubSendTabToSelfSyncService>();
-            }));
+        base::BindOnce(
+            &std::make_unique<send_tab_to_self::StubSendTabToSelfSyncService>));
 
     profile_ = std::move(test_profile_builder).Build();
     browser_ = std::make_unique<TestBrowser>(profile_.get());
@@ -211,7 +208,7 @@ class SendTabToSelfBrowserAgentTest : public PlatformTest {
   std::vector<std::unique_ptr<web::NavigationItem>> navigation_items_;
 
   // All infobar managers created during tests, for ease of clean-up.
-  std::vector<infobars::InfoBarManager*> infobar_managers_;
+  std::vector<raw_ptr<infobars::InfoBarManager>> infobar_managers_;
   id mock_scene_commands_;
 };
 

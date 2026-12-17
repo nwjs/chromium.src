@@ -5,16 +5,15 @@
 // clang-format off
 import 'chrome://history/history.js';
 
-import type {HistoryAppElement, HistoryFilterChipsElement} from 'chrome://history/history.js';
-import {BrowserProxyImpl, CrRouter, TimePeriodOptionId} from 'chrome://history/history.js';
+import type {CrChipElement, HistoryAppElement, HistoryFilterChipsElement} from 'chrome://history/history.js';
+import {BrowserProxyImpl, CrRouter, historyClustersBrowserProxyFactory, PageHandlerRemote, TimePeriodOptionId} from 'chrome://history/history.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {assertDeepEquals, assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {TestMock} from 'chrome://webui-test/test_mock.js';
 import {eventToPromise, isChildVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 import {COLORS_CSS_SELECTOR} from 'chrome://resources/cr_components/color_change_listener/colors_css_updater.js';
 // <if expr="not is_chromeos">
-import {webUIListenerCallback} from 'chrome://resources/js/cr.js';
 import {AccessPoint, HistorySignInState, SyncState} from 'chrome://history/history.js';
-
 // </if>
 
 import {TestHistoryBrowserProxy} from './test_browser_proxy.js';
@@ -69,15 +68,12 @@ suite('HistoryAppTest', function() {
 
 // <if expr="not is_chromeos">
 // history sync promo is not shown for ChromeOS.
-suite('HistoryAppUnoPhase2FollowUpTest', () => {
+suite('HistoryAppHistorySyncPromoTest', () => {
   let element: HistoryAppElement;
   let browserProxy: TestHistoryBrowserProxy;
 
   setup(() => {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
-    loadTimeData.overrideValues({
-      unoPhase2FollowUp: true,
-    });
     browserProxy = new TestHistoryBrowserProxy();
     BrowserProxyImpl.setInstance(browserProxy);
     browserProxy.handler.setResultFor(
@@ -96,11 +92,12 @@ suite('HistoryAppUnoPhase2FollowUpTest', () => {
   });
 
   test('ShowsHistorySyncPromoElementWhenDataIsTrue', async () => {
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGNED_IN,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_OFF,
+    browserProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignedIn,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kTurnedOff,
     });
+    await browserProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
 
     assertTrue(
@@ -111,7 +108,7 @@ suite('HistoryAppUnoPhase2FollowUpTest', () => {
     browserProxy.handler.setResultFor(
         'shouldShowHistoryPageHistorySyncPromo',
         Promise.resolve({shouldShow: false}));
-    // Re-create the element to pick up the new loadTimeData.
+    // Re-create the element to pick up the updated handler response.
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     element = document.createElement('history-app');
     document.body.appendChild(element);
@@ -123,11 +120,12 @@ suite('HistoryAppUnoPhase2FollowUpTest', () => {
   });
 
   test('HidesHistorySyncPromoElementWhenHistorySyncIsDisabled', async () => {
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGNED_IN,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.DISABLED,
+    browserProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignedIn,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kDisabled,
     });
+    await browserProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
 
     assertFalse(
@@ -136,11 +134,12 @@ suite('HistoryAppUnoPhase2FollowUpTest', () => {
   });
 
   test('HistorySyncPromoElementSignedIn', async () => {
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGNED_IN,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_OFF,
+    browserProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignedIn,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kTurnedOff,
     });
+    await browserProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
     const historySyncPromo =
         element.shadowRoot.querySelector('history-sync-promo');
@@ -167,11 +166,12 @@ suite('HistoryAppUnoPhase2FollowUpTest', () => {
   });
 
   test('HistorySyncPromoElementPendingSignInWithHistorySyncOn', async () => {
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGN_IN_PENDING,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_ON,
+    browserProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignInPending,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kTurnedOn,
     });
+    await browserProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
     const historySyncPromo =
         element.shadowRoot.querySelector('history-sync-promo');
@@ -182,10 +182,11 @@ suite('HistoryAppUnoPhase2FollowUpTest', () => {
     assertTrue(isChildVisible(
         historySyncPromo, '#sign-in-pending-syncing-history-description'));
     assertTrue(isChildVisible(historySyncPromo, '#verify-its-you-button'));
-    assertEquals(1, browserProxy.getCallCount('recordSigninPendingOffered'));
+    assertEquals(
+        1, browserProxy.handler.getCallCount('recordSigninPendingOffered'));
     assertEquals(
         AccessPoint.kHistoryPage,
-        await browserProxy.whenCalled('recordSigninPendingOffered'));
+        await browserProxy.handler.whenCalled('recordSigninPendingOffered'));
 
     // The other states promo elements should not be visible.
     assertFalse(isChildVisible(historySyncPromo, '#signed-out-description'));
@@ -196,11 +197,12 @@ suite('HistoryAppUnoPhase2FollowUpTest', () => {
   });
 
   test('HistorySyncPromoElementPendingSignInWithHistorySyncOff', async () => {
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGN_IN_PENDING,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_OFF,
+    browserProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignInPending,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kTurnedOff,
     });
+    await browserProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
     const historySyncPromo =
         element.shadowRoot.querySelector('history-sync-promo');
@@ -221,11 +223,12 @@ suite('HistoryAppUnoPhase2FollowUpTest', () => {
   });
 
   test('HistorySyncPromoElementWebOnlySignIn', async () => {
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.WEB_ONLY_SIGNED_IN,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_OFF,
+    browserProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kWebOnlySignedIn,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kTurnedOff,
     });
+    await browserProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
     const historySyncPromo =
         element.shadowRoot.querySelector('history-sync-promo');
@@ -251,11 +254,12 @@ suite('HistoryAppUnoPhase2FollowUpTest', () => {
   });
 
   test('HistorySyncPromoElementSignedOut', async () => {
-    webUIListenerCallback('history-identity-state-changed', {
-      signIn: HistorySignInState.SIGNED_OUT,
-      tabsSync: SyncState.TURNED_OFF,
-      historySync: SyncState.TURNED_OFF,
+    browserProxy.pageRemote.onIdentityStateChanged({
+      signIn: HistorySignInState.kSignedOut,
+      tabsSync: SyncState.kTurnedOff,
+      historySync: SyncState.kTurnedOff,
     });
+    await browserProxy.pageRemote.$.flushForTesting();
     await microtasksFinished();
     const historySyncPromo =
         element.shadowRoot.querySelector('history-sync-promo');
@@ -304,10 +308,18 @@ suite('HistoryFilterChipsVisibility', function() {
     return microtasksFinished();
   }
 
+  function resetQueryHistory(term: string = '') {
+    browserProxy.handler.resetResolver('queryHistory');
+    browserProxy.handler.setResultFor('queryHistory', Promise.resolve({
+      results: {info: createHistoryInfo(term), value: []},
+    }));
+  }
+
   test('FilterChipsNotVisible_AllFiltersOff', async () => {
     loadTimeData.overrideValues({
       isGlicWebActuationAvailable: false,
       isBrowsingHistoryFilterByDeviceEnabled: false,
+      isBrowsingHistoryFilterByDomainEnabled: false,
       isBrowsingHistoryFilterByTimePeriodEnabled: false,
     });
     browserProxy.handler.setResultFor(
@@ -326,6 +338,7 @@ suite('HistoryFilterChipsVisibility', function() {
     loadTimeData.overrideValues({
       isGlicWebActuationAvailable: true,
       isBrowsingHistoryFilterByDeviceEnabled: false,
+      isBrowsingHistoryFilterByDomainEnabled: false,
       isBrowsingHistoryFilterByTimePeriodEnabled: false,
     });
     // Re-create the element to pick up the new loadTimeData.
@@ -337,6 +350,7 @@ suite('HistoryFilterChipsVisibility', function() {
     loadTimeData.overrideValues({
       isGlicWebActuationAvailable: false,
       isBrowsingHistoryFilterByDeviceEnabled: true,
+      isBrowsingHistoryFilterByDomainEnabled: false,
       isBrowsingHistoryFilterByTimePeriodEnabled: false,
     });
     browserProxy.handler.setResultFor(
@@ -357,6 +371,7 @@ suite('HistoryFilterChipsVisibility', function() {
     loadTimeData.overrideValues({
       isGlicWebActuationAvailable: false,
       isBrowsingHistoryFilterByDeviceEnabled: true,
+      isBrowsingHistoryFilterByDomainEnabled: false,
       isBrowsingHistoryFilterByTimePeriodEnabled: false,
     });
     browserProxy.handler.setResultFor(
@@ -374,6 +389,7 @@ suite('HistoryFilterChipsVisibility', function() {
     loadTimeData.overrideValues({
       isGlicWebActuationAvailable: false,
       isBrowsingHistoryFilterByDeviceEnabled: false,
+      isBrowsingHistoryFilterByDomainEnabled: false,
       isBrowsingHistoryFilterByTimePeriodEnabled: true,
     });
     browserProxy.handler.setResultFor('getTimePeriodOptions', Promise.resolve({
@@ -395,6 +411,7 @@ suite('HistoryFilterChipsVisibility', function() {
     loadTimeData.overrideValues({
       isGlicWebActuationAvailable: false,
       isBrowsingHistoryFilterByDeviceEnabled: false,
+      isBrowsingHistoryFilterByDomainEnabled: false,
       isBrowsingHistoryFilterByTimePeriodEnabled: false,
     });
     browserProxy.handler.setResultFor('getTimePeriodOptions', Promise.resolve({
@@ -411,10 +428,96 @@ suite('HistoryFilterChipsVisibility', function() {
     assertFalse(isChildVisible(element, '#historyFilterChips'));
   });
 
+  test('FilterChipsVisibility_DomainFilterOnly', async () => {
+    loadTimeData.overrideValues({
+      isGlicWebActuationAvailable: false,
+      isBrowsingHistoryFilterByDeviceEnabled: false,
+      isBrowsingHistoryFilterByDomainEnabled: true,
+      isBrowsingHistoryFilterByTimePeriodEnabled: false,
+    });
+    await createPage();
+
+    // Ephemeral domain chip is hidden until a domain is selected.
+    assertFalse(isChildVisible(element, '#historyFilterChips'));
+
+    element.$.history.fire('domain-filter-selected', {domain: 'example.com'});
+    await microtasksFinished();
+
+    assertTrue(isChildVisible(element, '#historyFilterChips'));
+    const filterChips =
+        element.shadowRoot.querySelector<HistoryFilterChipsElement>(
+            '#historyFilterChips');
+    assertTrue(!!filterChips);
+    assertTrue(filterChips.showDomainFilter);
+    assertEquals('example.com', filterChips.domain);
+
+    // Clearing the domain hides the container when no other filters are shown.
+    filterChips.fire('filter-changed', {
+      userVisits: true,
+      actorVisits: true,
+      clientIds: [],
+      timePeriodOptionId: TimePeriodOptionId.kAllTime,
+      domain: '',
+    });
+    await microtasksFinished();
+    assertFalse(isChildVisible(element, '#historyFilterChips'));
+  });
+
+  test('DomainFilterVisibilityWithOtherFilters', async () => {
+    loadTimeData.overrideValues({
+      isGlicWebActuationAvailable: true,
+      isBrowsingHistoryFilterByDeviceEnabled: false,
+      isBrowsingHistoryFilterByDomainEnabled: true,
+      isBrowsingHistoryFilterByTimePeriodEnabled: false,
+    });
+    await createPage();
+
+    const filterChips =
+        element.shadowRoot.querySelector<HistoryFilterChipsElement>(
+            '#historyFilterChips');
+    assertTrue(!!filterChips);
+    assertFalse(filterChips.showDomainFilter);
+
+    element.$.history.fire('domain-filter-selected', {domain: 'example.com'});
+    await microtasksFinished();
+    assertTrue(filterChips.showDomainFilter);
+    assertEquals('example.com', filterChips.domain);
+
+    // Clearing the domain hides only the domain filter while keeping the
+    // container visible for other filters.
+    filterChips.fire('filter-changed', {
+      userVisits: true,
+      actorVisits: true,
+      clientIds: [],
+      timePeriodOptionId: TimePeriodOptionId.kAllTime,
+      domain: '',
+    });
+    await microtasksFinished();
+    assertTrue(isChildVisible(element, '#historyFilterChips'));
+    assertFalse(filterChips.showDomainFilter);
+    assertEquals('', filterChips.domain);
+  });
+
+  test('FilterChipsNotVisible_DomainFilterDisabled', async () => {
+    loadTimeData.overrideValues({
+      isGlicWebActuationAvailable: false,
+      isBrowsingHistoryFilterByDeviceEnabled: false,
+      isBrowsingHistoryFilterByDomainEnabled: false,
+      isBrowsingHistoryFilterByTimePeriodEnabled: false,
+    });
+    await createPage();
+
+    element.$.history.fire('domain-filter-selected', {domain: 'example.com'});
+    await microtasksFinished();
+
+    assertFalse(isChildVisible(element, '#historyFilterChips'));
+  });
+
   test('PropagatesFilterChanges', async () => {
     loadTimeData.overrideValues({
       isGlicWebActuationAvailable: true,
       isBrowsingHistoryFilterByDeviceEnabled: true,
+      isBrowsingHistoryFilterByDomainEnabled: false,
       isBrowsingHistoryFilterByTimePeriodEnabled: false,
     });
     await createPage();
@@ -429,6 +532,7 @@ suite('HistoryFilterChipsVisibility', function() {
       includeActorVisits: boolean,
       clientIds: string[],
       timePeriodOptionId: TimePeriodOptionId,
+      domain: string,
     }>>('change-query', element);
 
     filterChips.dispatchEvent(new CustomEvent('filter-changed', {
@@ -437,6 +541,7 @@ suite('HistoryFilterChipsVisibility', function() {
         actorVisits: true,
         clientIds: ['device_1', 'device_2'],
         timePeriodOptionId: TimePeriodOptionId.kYesterday,
+        domain: 'example.com',
       },
       bubbles: true,
       composed: true,
@@ -450,6 +555,7 @@ suite('HistoryFilterChipsVisibility', function() {
     assertDeepEquals(['device_1', 'device_2'], event.detail.clientIds);
     assertEquals(
         TimePeriodOptionId.kYesterday, event.detail.timePeriodOptionId);
+    assertEquals('example.com', event.detail.domain);
     assertEquals('', event.detail.search);
   });
 
@@ -457,6 +563,7 @@ suite('HistoryFilterChipsVisibility', function() {
     loadTimeData.overrideValues({
       isGlicWebActuationAvailable: false,
       isBrowsingHistoryFilterByDeviceEnabled: false,
+      isBrowsingHistoryFilterByDomainEnabled: false,
       isBrowsingHistoryFilterByTimePeriodEnabled: true,
     });
     browserProxy.handler.setResultFor('getTimePeriodOptions', Promise.resolve({
@@ -487,10 +594,7 @@ suite('HistoryFilterChipsVisibility', function() {
         '#timePeriodSelect');
     assertTrue(!!select);
 
-    browserProxy.handler.resetResolver('queryHistory');
-    browserProxy.handler.setResultFor('queryHistory', Promise.resolve({
-      results: {info: createHistoryInfo(''), value: []},
-    }));
+    resetQueryHistory();
     select.value = String(TimePeriodOptionId.kYesterday);
     select.dispatchEvent(new Event('change'));
 
@@ -500,10 +604,79 @@ suite('HistoryFilterChipsVisibility', function() {
     assertDeepEquals({internalValue: BigInt(2000)}, args[3]);  // endTime
   });
 
+  test('DomainSelectionIsPassedToQuery', async () => {
+    loadTimeData.overrideValues({
+      isGlicWebActuationAvailable: false,
+      isBrowsingHistoryFilterByDeviceEnabled: false,
+      isBrowsingHistoryFilterByDomainEnabled: true,
+      isBrowsingHistoryFilterByTimePeriodEnabled: false,
+    });
+    await createPage();
+
+    // Selecting a domain passes it to queryHistory.
+    resetQueryHistory();
+    element.$.history.fire('domain-filter-selected', {domain: 'example.com'});
+    let args = await browserProxy.handler.whenCalled('queryHistory');
+    assertEquals('example.com', args[7]);  // domain
+    await microtasksFinished();
+
+    // Clearing the domain passes an empty domain to queryHistory.
+    const filterChips =
+        element.shadowRoot.querySelector<HistoryFilterChipsElement>(
+            '#historyFilterChips');
+    assertTrue(!!filterChips);
+    resetQueryHistory();
+    filterChips.fire('filter-changed', {
+      userVisits: true,
+      actorVisits: true,
+      clientIds: [],
+      timePeriodOptionId: TimePeriodOptionId.kAllTime,
+      domain: '',
+    });
+    args = await browserProxy.handler.whenCalled('queryHistory');
+    assertEquals('', args[7]);
+  });
+
+  // TODO(crbug.com/584210521): Revisit whether this test is needed. It is
+  // mostly defensive: the domain used to be passed via the search query
+  // ("host:"), so it checks that the domain filter and search stay independent.
+  test('DomainFilterPreservesSearchTerm', async () => {
+    loadTimeData.overrideValues({
+      isGlicWebActuationAvailable: false,
+      isBrowsingHistoryFilterByDeviceEnabled: false,
+      isBrowsingHistoryFilterByDomainEnabled: true,
+      isBrowsingHistoryFilterByTimePeriodEnabled: false,
+    });
+    await createPage();
+
+    // Selecting a domain passes it to queryHistory with an empty search query.
+    resetQueryHistory();
+    element.$.history.fire('domain-filter-selected', {domain: 'example.com'});
+    let args = await browserProxy.handler.whenCalled('queryHistory');
+    assertEquals('', args[0]);             // query
+    assertEquals('example.com', args[7]);  // domain
+
+    // Updating the search query preserves the active domain.
+    resetQueryHistory('test');
+    element.fire('change-query', {search: 'test'});
+    args = await browserProxy.handler.whenCalled('queryHistory');
+    assertEquals('test', args[0]);
+    assertEquals('example.com', args[7]);
+    await microtasksFinished();
+
+    // Selecting a new domain preserves the active search query.
+    resetQueryHistory('test');
+    element.$.history.fire('domain-filter-selected', {domain: 'chromium.org'});
+    args = await browserProxy.handler.whenCalled('queryHistory');
+    assertEquals('test', args[0]);
+    assertEquals('chromium.org', args[7]);
+  });
+
   test('HidesFilterChipsOnGroupedView', async () => {
     loadTimeData.overrideValues({
       isGlicWebActuationAvailable: true,
       isBrowsingHistoryFilterByDeviceEnabled: true,
+      isBrowsingHistoryFilterByDomainEnabled: true,
       isBrowsingHistoryFilterByTimePeriodEnabled: true,
     });
     browserProxy.handler.setResultFor(
@@ -532,6 +705,8 @@ suite('HistoryFilterChipsVisibility', function() {
     loadTimeData.overrideValues({
       isGlicWebActuationAvailable: true,
       isBrowsingHistoryFilterByDeviceEnabled: true,
+      isBrowsingHistoryFilterByDomainEnabled: true,
+      isBrowsingHistoryFilterByTimePeriodEnabled: true,
     });
     browserProxy.handler.setResultFor(
         'getSyncedDevicesForFiltering', Promise.resolve({
@@ -542,6 +717,7 @@ suite('HistoryFilterChipsVisibility', function() {
         }));
     await createPage();
 
+    // Selected filters are preserved when switching views.
     let filterChips =
         element.shadowRoot.querySelector<HistoryFilterChipsElement>(
             '#historyFilterChips');
@@ -551,6 +727,7 @@ suite('HistoryFilterChipsVisibility', function() {
       actorVisits: true,
       clientIds: ['id2', 'id3'],
       timePeriodOptionId: TimePeriodOptionId.kLastWeek,
+      domain: 'example.com',
     });
     await microtasksFinished();
 
@@ -568,6 +745,32 @@ suite('HistoryFilterChipsVisibility', function() {
     assertDeepEquals(['id2', 'id3'], filterChips.clientIds);
     assertEquals(
         TimePeriodOptionId.kLastWeek, filterChips.selectedTimePeriodOptionId);
+    assertEquals('example.com', filterChips.domain);
+    assertTrue(filterChips.showDomainFilter);
+
+    // Cleared filters are preserved when switching views.
+    const clearAllButton =
+        filterChips.shadowRoot.querySelector<HTMLElement>('#clearAllButton');
+    assertTrue(!!clearAllButton);
+    clearAllButton.click();
+    await microtasksFinished();
+
+    element.$.router.selectedPage = 'grouped';
+    await microtasksFinished();
+
+    element.$.router.selectedPage = 'history';
+    await microtasksFinished();
+
+    filterChips = element.shadowRoot.querySelector<HistoryFilterChipsElement>(
+        '#historyFilterChips');
+    assertTrue(!!filterChips);
+    assertTrue(filterChips.userVisits);
+    assertTrue(filterChips.actorVisits);
+    assertDeepEquals([], filterChips.clientIds);
+    assertEquals(
+        TimePeriodOptionId.kAllTime, filterChips.selectedTimePeriodOptionId);
+    assertEquals('', filterChips.domain);
+    assertFalse(filterChips.showDomainFilter);
   });
 });
 
@@ -608,6 +811,127 @@ suite('WebuiRefresh2026', function() {
     assertEquals(null, document.body.querySelector(COLORS_CSS_SELECTOR));
   });
   // </if>
+});
+
+// Tests the group view button, which switches between the by-date and the
+// by-group view when HistoryPageRefresh is enabled.
+suite('GroupViewButton', function() {
+  let element: HistoryAppElement;
+  let browserProxy: TestHistoryBrowserProxy;
+
+  setup(() => {
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    loadTimeData.overrideValues({
+      isHistoryClustersEnabled: true,
+      isHistoryClustersVisible: true,
+      lastSelectedTab: 0,
+    });
+    const clustersHandler = TestMock.fromClass(PageHandlerRemote);
+    const {instance} =
+        historyClustersBrowserProxyFactory.createForTest(clustersHandler);
+    historyClustersBrowserProxyFactory.setInstance(instance);
+
+    browserProxy = new TestHistoryBrowserProxy();
+    BrowserProxyImpl.setInstance(browserProxy);
+
+    window.history.replaceState({}, '', '/');
+    CrRouter.resetForTesting();
+    element = document.createElement('history-app');
+    document.body.appendChild(element);
+    return microtasksFinished();
+  });
+
+  test('TogglesView', async () => {
+    // With HistoryPageRefresh, the views are switched with the group view
+    // button, which sits in the controls row, not with <cr-tabs>.
+    assertEquals(null, element.shadowRoot.querySelector('cr-tabs'));
+    const groupViewButton =
+        element.shadowRoot.querySelector<CrChipElement>('#groupViewButton');
+    assertTrue(!!groupViewButton);
+    assertTrue(isChildVisible(element, '#groupViewButton'));
+    assertFalse(groupViewButton.selected);
+    const icon = groupViewButton.querySelector('cr-icon');
+    assertTrue(!!icon);
+    assertEquals('history20:grid-view', icon.icon);
+
+    // Clicking the button switches to the grouped view.
+    browserProxy.handler.resetResolver('setLastSelectedTab');
+    groupViewButton.click();
+    await microtasksFinished();
+
+    assertTrue(groupViewButton.selected);
+    assertTrue(isChildVisible(element, '#groupViewButton'));
+    assertEquals('cr:check', icon.icon);
+    assertEquals('chrome://history/grouped', window.location.href);
+    assertEquals(
+        1, await browserProxy.handler.whenCalled('setLastSelectedTab'));
+
+    // Clicking the button again switches back to the by-date view.
+    browserProxy.handler.resetResolver('setLastSelectedTab');
+    groupViewButton.click();
+    await microtasksFinished();
+
+    assertFalse(groupViewButton.selected);
+    assertEquals('history20:grid-view', icon.icon);
+    assertEquals('chrome://history/', window.location.href);
+    assertEquals(
+        0, await browserProxy.handler.whenCalled('setLastSelectedTab'));
+  });
+});
+
+// Tests the pre-HistoryPageRefresh UI, where the by-date and by-group views are
+// switched with <cr-tabs> instead of the group view button. Clean-up together
+// with features::kHistoryPageRefresh.
+suite('HistoryPageRefreshDisabled', function() {
+  let element: HistoryAppElement;
+  let browserProxy: TestHistoryBrowserProxy;
+
+  setup(() => {
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    loadTimeData.overrideValues({
+      isHistoryClustersEnabled: true,
+      isHistoryClustersVisible: true,
+      lastSelectedTab: 0,
+    });
+    const clustersHandler = TestMock.fromClass(PageHandlerRemote);
+    const {instance} =
+        historyClustersBrowserProxyFactory.createForTest(clustersHandler);
+    historyClustersBrowserProxyFactory.setInstance(instance);
+
+    browserProxy = new TestHistoryBrowserProxy();
+    BrowserProxyImpl.setInstance(browserProxy);
+
+    window.history.replaceState({}, '', '/');
+    CrRouter.resetForTesting();
+    element = document.createElement('history-app');
+    document.body.appendChild(element);
+    return microtasksFinished();
+  });
+
+  test('TabsToggleView', async () => {
+    assertEquals(null, element.shadowRoot.querySelector('#groupViewButton'));
+    const tabs = element.shadowRoot.querySelector('cr-tabs');
+    assertTrue(!!tabs);
+    assertEquals(0, tabs.selected);
+
+    // Selecting the second tab switches to the grouped view.
+    browserProxy.handler.resetResolver('setLastSelectedTab');
+    tabs.selected = 1;
+    await microtasksFinished();
+    assertEquals('chrome://history/grouped', window.location.href);
+    assertEquals('grouped', element.$.contentSideBar.$.menu.selected);
+    assertEquals(
+        1, await browserProxy.handler.whenCalled('setLastSelectedTab'));
+
+    // Selecting the first tab switches back to the by-date view.
+    browserProxy.handler.resetResolver('setLastSelectedTab');
+    tabs.selected = 0;
+    await microtasksFinished();
+    assertEquals('chrome://history/', window.location.href);
+    assertEquals('history', element.$.contentSideBar.$.menu.selected);
+    assertEquals(
+        0, await browserProxy.handler.whenCalled('setLastSelectedTab'));
+  });
 });
 
 // <if expr="is_android">

@@ -206,6 +206,8 @@ const CGFloat kBackgroundImageAnimationDuration = 0.2;
   BOOL _aimImageGenerationAllowed;
   // Whether attaching images to an AIM search query is allowed.
   BOOL _aimAttachImagesAllowed;
+  // Whether incognito mode is allowed.
+  BOOL _incognitoAllowed;
   // Tracks whether the NTP was scrolled to the top before a size transition.
   BOOL _scrolledToTop;
   // Constraints for the feed top section promo.
@@ -240,6 +242,7 @@ const CGFloat kBackgroundImageAnimationDuration = 0.2;
     _shiftTileStartTime = -1;
     _appearing = YES;
     _scrolledToTop = YES;
+    _incognitoAllowed = YES;
   }
   return self;
 }
@@ -253,20 +256,21 @@ const CGFloat kBackgroundImageAnimationDuration = 0.2;
 
   self.view.accessibilityIdentifier = kNTPViewIdentifier;
 
-  _quickActionsViewController =
-      [[NewTabPageQuickActionsViewController alloc] init];
-  _quickActionsViewController.layoutGuideCenter = self.layoutGuideCenter;
-  _quickActionsViewController.NTPShortcutsHandler = self.NTPShortcutsHandler;
-  [_quickActionsViewController setAIMTitle:_aimTitle
-                                      icon:_aimIcon
-                        accessibilityLabel:_aimAccessibilityLabel];
+  if (AreNTPQuickActionsEnabled()) {
+    _quickActionsViewController =
+        [[NewTabPageQuickActionsViewController alloc] init];
+    _quickActionsViewController.layoutGuideCenter = self.layoutGuideCenter;
+    _quickActionsViewController.NTPShortcutsHandler = self.NTPShortcutsHandler;
+    [_quickActionsViewController setIncognitoAllowed:_incognitoAllowed];
+    [_quickActionsViewController setAIMTitle:_aimTitle
+                                        icon:_aimIcon
+                          accessibilityLabel:_aimAccessibilityLabel];
 
-  AimButtonRefactorArm arm = GetAimButtonRefactorArm();
-  if (arm == AimButtonRefactorArm::kImageGenerationQuickAction ||
-      arm == AimButtonRefactorArm::kAttachImageQuickAction) {
-    [_quickActionsViewController
-        setAIMImageGenerationAllowed:_aimImageGenerationAllowed
-                 attachImagesAllowed:_aimAttachImagesAllowed];
+    if (AreAimMerchandisingQuickActionsEnabled()) {
+      [_quickActionsViewController
+          setAIMImageGenerationAllowed:_aimImageGenerationAllowed
+                   attachImagesAllowed:_aimAttachImagesAllowed];
+    }
   }
 
   // TODO(crbug.com/40799579): Remove this when bug is fixed.
@@ -947,9 +951,7 @@ const CGFloat kBackgroundImageAnimationDuration = 0.2;
 
 - (void)setAIMImageGenerationAllowed:(BOOL)imageGenerationAllowed
                  attachImagesAllowed:(BOOL)attachmentsAllowed {
-  AimButtonRefactorArm arm = GetAimButtonRefactorArm();
-  CHECK(arm == AimButtonRefactorArm::kImageGenerationQuickAction ||
-        arm == AimButtonRefactorArm::kAttachImageQuickAction);
+  CHECK(AreAimMerchandisingQuickActionsEnabled());
   _aimImageGenerationAllowed = imageGenerationAllowed;
   _aimAttachImagesAllowed = attachmentsAllowed;
   [_quickActionsViewController
@@ -967,6 +969,7 @@ const CGFloat kBackgroundImageAnimationDuration = 0.2;
     case AimButtonRefactorArm::kFocusComposeboxAimQuickAction:
     case AimButtonRefactorArm::kImageGenerationQuickAction:
     case AimButtonRefactorArm::kAttachImageQuickAction:
+    case AimButtonRefactorArm::kGenerateAndAttachQuickActions:
     case AimButtonRefactorArm::kDisabled:
       [_quickActionsViewController setAIMTitle:_aimTitle
                                           icon:_aimIcon
@@ -983,6 +986,15 @@ const CGFloat kBackgroundImageAnimationDuration = 0.2;
       break;
   }
 }
+
+- (void)setIncognitoAllowed:(BOOL)allowed {
+  if (_incognitoAllowed == allowed) {
+    return;
+  }
+  _incognitoAllowed = allowed;
+  [_quickActionsViewController setIncognitoAllowed:allowed];
+}
+
 - (void)setOmniboxInBottomPosition:(BOOL)isBottomOmnibox {
   if (_isBottomOmnibox == isBottomOmnibox) {
     return;
@@ -1355,8 +1367,6 @@ const CGFloat kBackgroundImageAnimationDuration = 0.2;
     [_contentSuggestionsViewController setAIMTitle:_aimTitle
                                               icon:_aimIcon
                                 accessibilityLabel:_aimAccessibilityLabel];
-    _contentSuggestionsViewController.NTPShortcutsHandler =
-        self.NTPShortcutsHandler;
   }
 }
 
@@ -1364,10 +1374,6 @@ const CGFloat kBackgroundImageAnimationDuration = 0.2;
     (id<NewTabPageShortcutsHandler>)NTPShortcutsHandler {
   _NTPShortcutsHandler = NTPShortcutsHandler;
   _quickActionsViewController.NTPShortcutsHandler = NTPShortcutsHandler;
-  if (GetAimButtonRefactorArm() == AimButtonRefactorArm::kAimAsModule) {
-    self.contentSuggestionsViewController.NTPShortcutsHandler =
-        NTPShortcutsHandler;
-  }
 }
 
 - (void)setLayoutGuideCenter:(LayoutGuideCenter*)layoutGuideCenter {
@@ -1377,20 +1383,7 @@ const CGFloat kBackgroundImageAnimationDuration = 0.2;
 
 // Whether the quick actions button row is visible.
 - (BOOL)quickActionsVisible {
-  if (!_isAIMAllowed || !IsAimEnabledInNtp()) {
-    return NO;
-  }
-  switch (GetAimButtonRefactorArm()) {
-    case AimButtonRefactorArm::kFocusComposeboxAimQuickAction:
-    case AimButtonRefactorArm::kImageGenerationQuickAction:
-    case AimButtonRefactorArm::kAttachImageQuickAction:
-    case AimButtonRefactorArm::kDisabled:
-      return YES;
-    case AimButtonRefactorArm::kAimAsModule:
-    case AimButtonRefactorArm::kAimAsMvt:
-    case AimButtonRefactorArm::kNoChips:
-      return NO;
-  }
+  return _isAIMAllowed && AreNTPQuickActionsEnabled();
 }
 
 // Applies the horizontal constraints for the quick actions row.

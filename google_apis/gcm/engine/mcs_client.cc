@@ -5,11 +5,16 @@
 #include "google_apis/gcm/engine/mcs_client.h"
 
 #include <stddef.h>
+
 #include <set>
 #include <utility>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/containers/circular_deque.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/location.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
@@ -17,6 +22,7 @@
 #include "base/time/clock.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "google_apis/gcm/base/gcm_features.h"
 #include "google_apis/gcm/base/mcs_util.h"
 #include "google_apis/gcm/base/socket_stream.h"
 #include "google_apis/gcm/engine/connection_factory.h"
@@ -37,9 +43,6 @@ const char kGCMFromField[] = "gcm@android.com";
 // MCS status message types.
 // TODO(zea): handle these at the GCMClient layer.
 const char kIdleNotification[] = "IdleNotification";
-// const char kAlwaysShowOnIdle[] = "ShowAwayOnIdle";
-// const char kPowerNotification[] = "PowerNotification";
-// const char kDataActiveNotification[] = "DataActiveNotification";
 
 // The number of unacked messages to allow before sending a stream ack.
 // Applies to both incoming and outgoing messages.
@@ -138,20 +141,6 @@ int MCSClient::GetResendQueueSize() const {
   return to_resend_.size();
 }
 
-std::string MCSClient::GetStateString() const {
-  switch (state_) {
-    case UNINITIALIZED:
-      return "UNINITIALIZED";
-    case LOADED:
-      return "LOADED";
-    case CONNECTING:
-      return "CONNECTING";
-    case CONNECTED:
-      return "CONNECTED";
-  }
-  NOTREACHED();
-}
-
 MCSClient::MCSClient(const std::string& version_string,
                      base::Clock* clock,
                      ConnectionFactory* connection_factory,
@@ -174,21 +163,24 @@ MCSClient::MCSClient(const std::string& version_string,
       heartbeat_manager_(
           std::move(base::SingleThreadTaskRunner::GetCurrentDefault()),
           std::move(io_task_runner)),
+      initial_connection_readiness_state_(
+          base::FeatureList::IsEnabled(
+              features::kGCMWaitForInitialConnectionReady)
+              ? InitialConnectionReadinessState::kWaitingForLogin
+              : InitialConnectionReadinessState::kReady),
       recorder_(recorder) {
   DCHECK(io_task_runner_);
 }
 
 MCSClient::~MCSClient() = default;
 
-void MCSClient::Initialize(
-    const OnMessageReceivedCallback& message_received_callback,
-    const OnMessageSentCallback& message_sent_callback,
-    std::unique_ptr<GCMStore::LoadResult> load_result) {
+void MCSClient::Initialize(Delegate* delegate,
+                           std::unique_ptr<GCMStore::LoadResult> load_result) {
   DCHECK_EQ(state_, UNINITIALIZED);
+  CHECK(delegate);
 
   state_ = LOADED;
-  message_received_callback_ = message_received_callback;
-  message_sent_callback_ = message_sent_callback;
+  delegate_ = delegate;
 
   connection_factory_->Initialize(
       base::BindRepeating(&MCSClient::ResetStateAndBuildLoginRequest,
@@ -366,6 +358,17 @@ void MCSClient::SendMessage(const MCSMessage& message) {
   MaybeSendMessage();
 }
 
+void MCSClient::WaitForInitialConnectionReady(base::OnceClosure callback) {
+  DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
+  CHECK(callback);
+  if (initial_connection_readiness_state_ ==
+      InitialConnectionReadinessState::kReady) {
+    std::move(callback).Run();
+    return;
+  }
+  initial_connection_ready_callbacks_.push_back(std::move(callback));
+}
+
 void MCSClient::ResetStateAndBuildLoginRequest(
     mcs_proto::LoginRequest* request) {
   DCHECK(android_id_);
@@ -448,10 +451,26 @@ void MCSClient::ResetStateAndBuildLoginRequest(
            << " pending outgoing messages.";
 
   state_ = CONNECTING;
+  if (initial_connection_readiness_state_ ==
+      InitialConnectionReadinessState::kWaitingForPostLoginHeartbeatAck) {
+    initial_connection_readiness_state_ =
+        InitialConnectionReadinessState::kWaitingForLogin;
+  }
 }
 
 void MCSClient::SendHeartbeat() {
-  SendMessage(MCSMessage(kHeartbeatPingTag, mcs_proto::HeartbeatPing()));
+  // Enqueue directly onto `to_send_` instead of calling `SendMessage()`, which
+  // drops `ttl == 0` packets whenever `ConnectionHandlerImpl::CanSendMessage()`
+  // is temporarily false while `SocketOutputStream` is `FLUSHING` an earlier
+  // packet. `ResetStateAndBuildLoginRequest()` already drops `ttl == 0` packets
+  // on disconnect.
+  auto packet_info = std::make_unique<ReliablePacketInfo>();
+  packet_info->tag = kHeartbeatPingTag;
+  packet_info->protobuf = std::make_unique<mcs_proto::HeartbeatPing>();
+  to_send_.push_back(std::move(packet_info));
+  io_task_runner_->PostTask(FROM_HERE,
+                            base::BindOnce(&MCSClient::MaybeSendMessage,
+                                           weak_ptr_factory_.GetWeakPtr()));
 }
 
 void MCSClient::OnGCMUpdateFinished(bool success) {
@@ -619,8 +638,15 @@ void MCSClient::HandlePacketFromWire(
     SendMessage(MCSMessage(kIqStanzaTag, BuildStreamAck()));
   }
 
-  // The connection is alive, treat this message as a heartbeat ack.
-  heartbeat_manager_.OnHeartbeatAcked();
+  // The connection is alive, treat this message as a heartbeat ack unless
+  // waiting for the post-login `HeartbeatAck`, in which case keep the ack
+  // timeout armed until the explicit `HeartbeatAck` arrives after any queued
+  // server messages.
+  if (initial_connection_readiness_state_ !=
+          InitialConnectionReadinessState::kWaitingForPostLoginHeartbeatAck ||
+      tag == kHeartbeatAckTag) {
+    heartbeat_manager_.OnHeartbeatAcked();
+  }
 
   switch (tag) {
     case kLoginResponseTag: {
@@ -651,7 +677,8 @@ void MCSClient::HandlePacketFromWire(
 
       // Pass the login response on up.
       io_task_runner_->PostTask(
-          FROM_HERE, base::BindOnce(message_received_callback_,
+          FROM_HERE, base::BindOnce(&MCSClient::DeliverMessageToDelegate,
+                                    weak_ptr_factory_.GetWeakPtr(),
                                     MCSMessage(tag, std::move(protobuf))));
 
       // If there are pending messages, attempt to send one.
@@ -666,6 +693,14 @@ void MCSClient::HandlePacketFromWire(
                               weak_ptr_factory_.GetWeakPtr()),
           base::BindRepeating(&MCSClient::OnConnectionResetByHeartbeat,
                               weak_ptr_factory_.GetWeakPtr()));
+      if (initial_connection_readiness_state_ ==
+          InitialConnectionReadinessState::kWaitingForLogin) {
+        // Send an immediate `HeartbeatPing` so the server's `HeartbeatAck`
+        // follows any messages already queued for this client at login time.
+        initial_connection_readiness_state_ =
+            InitialConnectionReadinessState::kWaitingForPostLoginHeartbeatAck;
+        heartbeat_manager_.SendImmediateHeartbeat();
+      }
       return;
     }
     case kHeartbeatPingTag:
@@ -676,11 +711,19 @@ void MCSClient::HandlePacketFromWire(
     case kHeartbeatAckTag:
       DCHECK_GE(stream_id_in_, 1U);
       DVLOG(1) << "Received heartbeat ack.";
-      // Do nothing else, all messages act as heartbeat acks.
+      if (initial_connection_readiness_state_ ==
+          InitialConnectionReadinessState::kWaitingForPostLoginHeartbeatAck) {
+        NotifyInitialConnectionReady();
+      }
       return;
     case kCloseTag:
       LOG(ERROR) << "Received close command, resetting connection.";
       state_ = LOADED;
+      if (initial_connection_readiness_state_ ==
+          InitialConnectionReadinessState::kWaitingForPostLoginHeartbeatAck) {
+        initial_connection_readiness_state_ =
+            InitialConnectionReadinessState::kWaitingForLogin;
+      }
       connection_factory_->SignalConnectionReset(
           ConnectionFactory::CLOSE_COMMAND);
       return;
@@ -718,7 +761,8 @@ void MCSClient::HandlePacketFromWire(
 
       DCHECK(protobuf.get());
       io_task_runner_->PostTask(
-          FROM_HERE, base::BindOnce(message_received_callback_,
+          FROM_HERE, base::BindOnce(&MCSClient::DeliverMessageToDelegate,
+                                    weak_ptr_factory_.GetWeakPtr(),
                                     MCSMessage(tag, std::move(protobuf))));
       return;
     }
@@ -731,12 +775,10 @@ void MCSClient::HandlePacketFromWire(
 
 void MCSClient::HandleStreamAck(StreamId last_stream_id_received) {
   PersistentIdList acked_outgoing_persistent_ids;
-  StreamIdList acked_outgoing_stream_ids;
   while (!to_resend_.empty() &&
          to_resend_.front()->stream_id <= last_stream_id_received) {
     const MCSPacketInternal& outgoing_packet = to_resend_.front();
     acked_outgoing_persistent_ids.push_back(outgoing_packet->persistent_id);
-    acked_outgoing_stream_ids.push_back(outgoing_packet->stream_id);
     NotifyMessageSendStatus(*outgoing_packet->protobuf, SENT);
     to_resend_.pop_front();
   }
@@ -857,6 +899,31 @@ void MCSClient::OnConnectionResetByHeartbeat(
   connection_factory_->SignalConnectionReset(reason);
 }
 
+void MCSClient::DeliverMessageToDelegate(const MCSMessage& message) {
+  delegate_->OnMessageReceivedFromMCS(message);
+}
+
+void MCSClient::NotifyInitialConnectionReady() {
+  CHECK_EQ(initial_connection_readiness_state_,
+           InitialConnectionReadinessState::kWaitingForPostLoginHeartbeatAck);
+  initial_connection_readiness_state_ =
+      InitialConnectionReadinessState::kReadyPendingDelivery;
+  // Post to `io_task_runner_` so any `DeliverMessageToDelegate()` tasks posted
+  // for queued `DataMessageStanza` packets received ahead of `HeartbeatAck` run
+  // strictly before readiness callbacks are invoked.
+  io_task_runner_->PostTask(
+      FROM_HERE, base::BindOnce(&MCSClient::DeliverInitialConnectionReady,
+                                weak_ptr_factory_.GetWeakPtr()));
+}
+
+void MCSClient::DeliverInitialConnectionReady() {
+  initial_connection_readiness_state_ = InitialConnectionReadinessState::kReady;
+  for (base::OnceClosure& callback :
+       std::exchange(initial_connection_ready_callbacks_, {})) {
+    std::move(callback).Run();
+  }
+}
+
 void MCSClient::NotifyMessageSendStatus(
     const google::protobuf::MessageLite& protobuf,
     MessageSendStatus status) {
@@ -869,8 +936,8 @@ void MCSClient::NotifyMessageSendStatus(
       data_message_stanza->category(), data_message_stanza->to(),
       data_message_stanza->id(), status, protobuf.ByteSizeLong(),
       data_message_stanza->ttl());
-  message_sent_callback_.Run(data_message_stanza->category(),
-                             data_message_stanza->id(), status);
+  delegate_->OnMessageSentToMCS(data_message_stanza->category(),
+                                data_message_stanza->id(), status);
 }
 
 MCSClient::MCSPacketInternal MCSClient::PopMessageForSend() {

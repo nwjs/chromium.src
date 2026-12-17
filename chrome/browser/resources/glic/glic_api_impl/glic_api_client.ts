@@ -9,6 +9,8 @@ import type {PageMetadata as PageMetadataMojo} from '../ai_page_content_metadata
 import {ContentSettingsType} from '../content_settings_types.mojom-webui.js';
 import {enumFromClient, enumToClient} from '../enum_conversions.js';
 import {                                               //
+  ActionFirstSuggestionsHandlerReceiver,               //
+  AssistantTarget as AssistantTargetMojo,              //
   CaptureRegionObserverReceiver,                       //
   PinCandidatesObserverReceiver,                       //
   PromptType as PromptTypeMojo,                        //
@@ -21,10 +23,12 @@ import {                                               //
   WebClientReceiver,                                   //
 } from '../glic.mojom-webui.js';
 import type {                                                          //
+             ActuationLocalityState as ActuationLocalityStateMojo,     //
              AdditionalContext as AdditionalContextMojo,               //
              CaptureRegionErrorReason as CaptureRegionErrorReasonMojo, //
              CaptureRegionObserverInterface,                           //
              CaptureRegionResult as CaptureRegionResultMojo,           //
+             DataTransferActionsBlockedNotice as DataTransferActionsBlockedNoticeMojo, //
              FileUploadPolicyState as FileUploadPolicyStateMojo,       //
              FocusedTabData as FocusedTabDataMojo,                     //
              GeminiEnterpriseSettings as GeminiEnterpriseSettingsMojo, //
@@ -40,96 +44,109 @@ import type {                                                          //
              WebClientInterface,                                       //
 } from '../glic.mojom-webui.js';
 import {CaptureRegionErrorReason, ClientCapabilities, HostCapability, ResponseStopCause} from '../glic_api/glic_api.js';
-import type {                            //
-             ActivateTabOptions,         //
-             AdditionalContext,          //
-             CaptureRegionParams,        //
-             CaptureRegionResult,        //
-             ChromeVersion,              //
-             ClientErrorDialogType,      //
-             ConversationInfo,           //
-             CounterAbuseVerdict,        //
-             CreateTabOptions,           //
-             FileUploadPolicyState,      //
-             FocusedTabData,             //
-             FormFactor,                 //
-             GeicBrowserHost,            //
-             GeminiEnterpriseSettings,   //
-             GetPinCandidatesOptions,    //
-             GlicBrowserHost,            //
-             GlicBrowserHostMetrics,     //
-             GlicClientStorage,          //
-             GlicHostRegistry,           //
-             GlicWebClient,              //
-             ImageBytesResult,           //
-             MicrophoneStatus,           //
-             Observable,                 //
-             ObservableValue,            //
-             OnResponseStoppedDetails,   //
-             OpenPanelInfo,              //
-             OpenPinnedTabPickerOptions, //
-             OpenSettingsOptions,        //
-             PageMetadata,               //
-             PanelOpeningData,           //
-             PanelState,                 //
-             PinCandidate,               //
-             PinTabsOptions,             //
-             Platform,                   //
-             PromptType,                 //
-             ResizeWindowOptions,        //
-             SendTabToSelfDevice,        //
-             TabContextOptions,          //
-             TabContextResult,           //
-             TabData,                    //
-             TooltipImpressionType,      //
-             UnpinTabsOptions,           //
-             UserProfileInfo,            //
-             WebClientMode,              //
-             ZeroStateSuggestions,       //
+import type {                                  //
+             ActionFirstSuggestions,           //
+             ActivateTabOptions,               //
+             ActuationLocalityState,           //
+             AdditionalContext,                //
+             CaptureRegionParams,              //
+             CaptureRegionResult,              //
+             ChromeVersion,                    //
+             ClientErrorDialogType,            //
+             ConversationInfo,                 //
+             CounterAbuseVerdict,              //
+             CreateTabOptions,                 //
+             DataTransferActionsBlockedNotice, //
+             DrivePickerOptions,               //
+             DrivePickerResult,                //
+             FileUploadPolicyState,            //
+             FocusedTabData,                   //
+             FormFactor,                       //
+             GeicBrowserHost,                  //
+             GeminiEnterpriseSettings,         //
+             GetPinCandidatesOptions,          //
+             GlicBrowserHost,                  //
+             GlicBrowserHostMetrics,           //
+             GlicClientStorage,                //
+             GlicHostRegistry,                 //
+             GlicWebClient,                    //
+             ImageBytesResult,                 //
+             MicrophoneStatus,                 //
+             Observable,                       //
+             ObservableValue,                  //
+             OnResponseStoppedDetails,         //
+             OpenPanelInfo,                    //
+             OpenPinnedTabPickerOptions,       //
+             OpenSettingsOptions,              //
+             PageMetadata,                     //
+             PanelOpeningData,                 //
+             PanelState,                       //
+             PinCandidate,                     //
+             PinTabsOptions,                   //
+             Platform,                         //
+             PromptType,                       //
+             ResizeWindowOptions,              //
+             ScriptToolRejection,              //
+             SendTabToSelfDevice,              //
+             SwitchAssistantOptions,           //
+             SwitchAssistantResponse,          //
+             TabContextOptions,                //
+             TabContextResult,                 //
+             TabData,                          //
+             TooltipImpressionType,            //
+             UnpinTabsOptions,                 //
+             UserProfileInfo,                  //
+             WebClientMode,                    //
+             ZeroStateSuggestions,             //
 } from '../glic_api/glic_api.js';
 import {ObservableValue as ObservableValueImpl, Subject} from '../observable.js';
 
 import {GlicBrowserHostActor} from './actor/actor_client.js';
 import {GlicBrowserHostAnnotation} from './annotation/annotation_client.js';
-import {                              //
-  additionalContextToClient,          //
-  bitmapN32ToRGBAImage,               //
-  captureRegionResultToClient,        //
-  conversationInfoFromClient,         //
-  conversionSettings,                 //
-  counterAbuseVerdictFromClient,      //
-  createTabOptionsFromClient,         //
-  fileUploadPolicyStateToClient,      //
-  focusedTabDataToClient,             //
-  getPinCandidatesOptionsFromClient,  //
-  idFromClient,                       //
-  idToClient,                         //
-  imageBytesResultToClient,           //
-  invokeOptionsToClient,              //
-  microphoneStatusToMojo,             //
-  openPinnedTabPickerOptionsToMojo,   //
-  optionalFromClient,                 //
-  pageMetadataToClient,               //
-  panelOpeningDataToClient,           //
-  panelStateToClient,                 //
-  pinCandidateToClient,               //
-  pinTabsOptionsToMojo,               //
-  replaceProperties,                  //
-  sendTabToSelfDeviceToClient,        //
-  tabContextOptionsFromClient,        //
-  tabContextToClient,                 //
-  tabDataToClient,                    //
-  timeDeltaFromClient,                //
-  unpinTabsOptionsToMojo,             //
-  urlFromClient,                      //
-  urlToClient,                        //
-  webClientModeToMojo,                //
+import {                                     //
+  actionFirstSuggestionsToClient,            //
+  actuationLocalityStateToClient,            //
+  additionalContextToClient,                 //
+  bitmapN32ToRGBAImage,                      //
+  captureRegionResultToClient,               //
+  conversationInfoFromClient,                //
+  conversionSettings,                        //
+  counterAbuseVerdictFromClient,             //
+  createTabOptionsFromClient,                //
+  dataTransferActionsBlockedNoticeToClient,  //
+  drivePickerOptionsFromClient,              //
+  drivePickerResultToClient,                 //
+  fileUploadPolicyStateToClient,             //
+  focusedTabDataToClient,                    //
+  getPinCandidatesOptionsFromClient,         //
+  idFromClient,                              //
+  idToClient,                                //
+  imageBytesResultToClient,                  //
+  invokeOptionsToClient,                     //
+  microphoneStatusToMojo,                    //
+  openPinnedTabPickerOptionsToMojo,          //
+  optionalFromClient,                        //
+  pageMetadataToClient,                      //
+  panelOpeningDataToClient,                  //
+  panelStateToClient,                        //
+  pinCandidateToClient,                      //
+  pinTabsOptionsToMojo,                      //
+  replaceProperties,                         //
+  sendTabToSelfDeviceToClient,               //
+  tabContextOptionsFromClient,               //
+  tabContextToClient,                        //
+  tabDataToClient,                           //
+  timeDeltaFromClient,                       //
+  unpinTabsOptionsToMojo,                    //
+  urlFromClient,                             //
+  urlToClient,                               //
+  webClientModeToMojo,                       //
 } from './conversions.js';
 import {GlicBrowserHostExperimentalTriggering} from './experimental_triggering/experimental_triggering_client.js';
 import {GlicBrowserHostGeic} from './geic/geic_client.js';
 import {assertNever, createDelegationProxy, ErrorWithReasonImpl} from './glic_client_common.js';
 import {rgbaImageToBlob} from './image_utils.js';
-import {maybeWrapWithLogging} from './mojo_logging.js';
+import {wrapMojoRemote} from './mojo_remote.js';
 import {TabObservable, TabObservableSet} from './observable_set_by_tab_id.js';
 import {GlicBrowserHostSkills} from './skills/skills_client.js';
 import {GlicBrowserHostTools} from './tools/tools_client.js';
@@ -189,6 +206,8 @@ export class GlicBrowserHostImpl implements GlicBrowserHost,
   private platform?: Platform;
   private formFactor?: FormFactor;
   private panelState = ObservableValueImpl.withNoValue<PanelState>();
+  private actuationLocalityState =
+      ObservableValueImpl.withNoValue<ActuationLocalityState>();
   canAttachPanelValue = ObservableValueImpl.withNoValue<boolean>();
   private focusedTabStateV2 = ObservableValueImpl.withNoValue<FocusedTabData>();
   // @deprecated Legacy settings no longer populated; returns undefined.
@@ -219,6 +238,30 @@ export class GlicBrowserHostImpl implements GlicBrowserHost,
   private cachedUserProfile?: Promise<UserProfileInfo>;
   private enableCachedGetUserProfileInfo?: boolean;
   pinnedTabs = ObservableValueImpl.withNoValue<TabData[]>();
+  private actionFirstSuggestionsReceiver?:
+      ActionFirstSuggestionsHandlerReceiver;
+  private actionFirstSuggestions =
+      ObservableValueImpl.withNoValue<ActionFirstSuggestions|undefined>(
+          (isActive: boolean) => {
+            // Closing the pipe ends the subscription in Chrome.
+            this.actionFirstSuggestionsReceiver?.$.close();
+            this.actionFirstSuggestionsReceiver = undefined;
+            if (!isActive) {
+              // New subscribers should wait for a fresh value.
+              this.actionFirstSuggestions.reset();
+              return;
+            }
+            this.actionFirstSuggestionsReceiver =
+                new ActionFirstSuggestionsHandlerReceiver({
+                  onActionFirstSuggestionsChanged: (suggestions) => {
+                    this.actionFirstSuggestions.assignAndSignal(
+                        actionFirstSuggestionsToClient(suggestions));
+                  },
+                });
+            this.handler.subscribeToActionFirstSuggestions(
+                this.actionFirstSuggestionsReceiver.$
+                    .bindNewPipeAndPassRemote());
+          });
   pinCandidates: PinCandidatesObservable|undefined;
   captureRegionObservable?: CaptureRegionObservable;
   private cachedPinnedTabs: TabData[]|undefined = undefined;
@@ -226,26 +269,23 @@ export class GlicBrowserHostImpl implements GlicBrowserHost,
 
   private hostCapabilities: Set<HostCapability> = new Set();
   readonly additionalContextSubject = new Subject<AdditionalContext>();
-  pageMetadataObservers: Map<string, ObservableValueImpl<PageMetadata>> =
-      new Map();
-
+  readonly dataTransferActionsBlockedNoticesSubject =
+      new Subject<DataTransferActionsBlockedNotice>();
+  private readonly pageMetadataObservableSet: PageMetadataObservableSet;
   private readonly getTabByIdObservableSet: TabDataObservableSet;
   private readonly getTabFaviconByIdObservableSet: TabFaviconObservableSet;
   notifyPanelWillOpenCompleted = Promise.withResolvers<void>();
   private panelOpenState = PanelOpenState.CLOSED;
 
   private handler: WebClientHandlerRemote;
-  private isDestroyed = false;
 
   constructor(
       public webClient: GlicWebClient,
   ) {
-    this.handler = maybeWrapWithLogging(
-        new WebClientHandlerRemote(), {prefix: 'WebClientHandler'});
+    this.handler = wrapMojoRemote(
+        new WebClientHandlerRemote(),
+        {prefix: 'WebClientHandler', hangOnDisconnect: true});
     this.handler.onConnectionError.addListener(() => {
-      if (this.isDestroyed) {
-        return;
-      }
       console.warn(`Mojo connection error in glic host`);
     });
     const receiver = this.handler.$.bindNewPipeAndPassReceiver();
@@ -258,6 +298,8 @@ export class GlicBrowserHostImpl implements GlicBrowserHost,
     this.toolsClient = new GlicBrowserHostTools();
     this.geicClient = new GlicBrowserHostGeic();
 
+    this.pageMetadataObservableSet =
+        new PageMetadataObservableSet(this.handler);
     this.getTabByIdObservableSet = new TabDataObservableSet(this.handler);
     this.getTabFaviconByIdObservableSet =
         new TabFaviconObservableSet(this.handler);
@@ -295,22 +337,6 @@ export class GlicBrowserHostImpl implements GlicBrowserHost,
     return this.handler;
   }
 
-  destroy() {
-    this.isDestroyed = true;
-    this.pinCandidates?.setObsolete();
-    this.actorClient.destroyActor();
-    this.skillsClient.destroySkills();
-    this.toolsClient.destroyTools();
-    this.annotationClient.destroyAnnotation();
-    this.geicClient.destroy();
-    this.suggestionsClient.destroySuggestions();
-    this.experimentalTriggeringClient.destroy();
-    if (this.webClientReceiver) {
-      this.webClientReceiver.$.close();
-      this.webClientReceiver = undefined;
-    }
-  }
-
   async webClientCreated(clientCapabilities: Set<ClientCapabilities>) {
     conversionSettings.omitFaviconInTabData =
         clientCapabilities.has(ClientCapabilities.IGNORES_TAB_DATA_FAVICONS);
@@ -331,6 +357,7 @@ export class GlicBrowserHostImpl implements GlicBrowserHost,
         state.geminiEnterpriseSettings ?? undefined);
     this.zoomLevel.assignAndSignal(state.zoomFactor);
     this.panelState.assignAndSignal(panelStateToClient(state.panelState));
+    this.applyInitialActuationLocalityState(state.actuationLocality);
     this.focusedTabStateV2.assignAndSignal(
         focusedTabDataToClient(state.focusedTabData));
     this.permissionStateMicrophone.assignAndSignal(
@@ -379,6 +406,9 @@ export class GlicBrowserHostImpl implements GlicBrowserHost,
       this.clientStorage.initialize(state.clientStorage);
     } else {
       this.getClientStorage = undefined;
+    }
+    if (!state.enableActionFirstSuggestions) {
+      this.getActionFirstSuggestions = undefined;
     }
 
     // Set the method to undefined since it's gated behind a mojo
@@ -444,6 +474,10 @@ export class GlicBrowserHostImpl implements GlicBrowserHost,
     if (!this.hostCapabilities.has(HostCapability.SEND_TAB_TO_SELF)) {
       // MOJO_RUNTIME_FEATURE_GATED GetSendTabToSelfDevices
       this.getSendTabToSelfDevices = undefined;
+    }
+
+    if (!this.hostCapabilities.has(HostCapability.DRIVE_PICKER)) {
+      this.showDrivePicker = undefined;
     }
   }
 
@@ -619,29 +653,35 @@ export class GlicBrowserHostImpl implements GlicBrowserHost,
 
   notifyPageMetadataChanged(tabId: number, metadata: PageMetadataMojo|null):
       void {
-    const tabIdStr = idToClient(tabId);
-    const observable = this.pageMetadataObservers.get(tabIdStr);
-    if (!observable) {
-      return;
-    }
-
-    const clientMetadata = pageMetadataToClient(metadata);
-    if (clientMetadata) {
-      observable.assignAndSignal(clientMetadata);
-    } else {
-      if (!observable.isStopped()) {
-        observable.complete();
-      }
-      this.pageMetadataObservers.delete(tabIdStr);
-    }
+    this.pageMetadataObservableSet.notifyPageMetadataChanged(tabId, metadata);
   }
 
   notifyAdditionalContext(context: AdditionalContextMojo): void {
     this.additionalContextSubject.next(additionalContextToClient(context));
   }
 
+  notifyDataTransferActionsBlocked(
+      notice: DataTransferActionsBlockedNoticeMojo): void {
+    this.dataTransferActionsBlockedNoticesSubject.next(
+        dataTransferActionsBlockedNoticeToClient(notice));
+  }
+
   notifyActOnWebCapabilityChanged(canActOnWeb: boolean): void {
     this.actorClient.actOnWebCapabilityValue.assignAndSignal(canActOnWeb);
+  }
+
+  // Guards against a `NotifyActuationLocalityChanged` push on the `WebClient`
+  // pipe arriving before `WebClientCreated()` resolves on `WebClientHandler`.
+  applyInitialActuationLocalityState(state: ActuationLocalityStateMojo): void {
+    if (this.actuationLocalityState.getCurrentValue() === undefined) {
+      this.actuationLocalityState.assignAndSignal(
+          actuationLocalityStateToClient(state));
+    }
+  }
+
+  notifyActuationLocalityChanged(state: ActuationLocalityStateMojo): void {
+    this.actuationLocalityState.assignAndSignal(
+        actuationLocalityStateToClient(state));
   }
 
   notifyOnboardingCompletedChanged(completed: boolean): void {
@@ -726,6 +766,10 @@ export class GlicBrowserHostImpl implements GlicBrowserHost,
     this.handler.processCounterAbuseVerdict(idFromClient(tabId), mojoVerdict);
   }
 
+  reportScriptToolRejections(_rejections: ScriptToolRejection[]): void {
+    // TODO(b/567266220): Forward rejections to WebClientHandler.
+  }
+
   async closePanel(): Promise<void> {
     this.handler.closePanel();
   }
@@ -747,6 +791,13 @@ export class GlicBrowserHostImpl implements GlicBrowserHost,
 
   showProfilePicker(): void {
     this.handler.showProfilePicker();
+  }
+
+  async showDrivePicker?
+      (options: DrivePickerOptions): Promise<DrivePickerResult> {
+    const {result} = await this.handler.showDrivePicker(
+        drivePickerOptionsFromClient(options));
+    return drivePickerResultToClient(result);
   }
 
   async getSendTabToSelfDevices?(): Promise<SendTabToSelfDevice[]> {
@@ -889,6 +940,10 @@ export class GlicBrowserHostImpl implements GlicBrowserHost,
 
   getPanelState?(): ObservableValueImpl<PanelState> {
     return this.panelState;
+  }
+
+  getActuationLocalityState?(): ObservableValueImpl<ActuationLocalityState> {
+    return this.actuationLocalityState;
   }
 
   panelActive(): ObservableValueImpl<boolean> {
@@ -1054,8 +1109,27 @@ export class GlicBrowserHostImpl implements GlicBrowserHost,
     return this.clientStorage;
   }
 
+  getActionFirstSuggestions?
+      (): ObservableValue<ActionFirstSuggestions|undefined> {
+    return this.actionFirstSuggestions;
+  }
+
   getGeicClient(): GeicBrowserHost {
     return this.geicClient;
+  }
+
+  // `options` and `target` are typed as required, but untyped JS callers may
+  // omit them. Fall back to kUnknown (rejected by the browser) rather than
+  // sending null for a non-nullable mojo field, which would close the pipe.
+  // Unrecognized numeric targets (e.g. from a newer web client) are passed
+  // through as-is; the browser deserializes them to kUnknown because
+  // `AssistantTarget` is [Extensible], and rejects them.
+  async switchAssistant?
+      (options: SwitchAssistantOptions): Promise<SwitchAssistantResponse> {
+    const {response} = await this.handler.switchAssistant({
+      target: enumFromClient(options?.target) ?? AssistantTargetMojo.kUnknown,
+    });
+    return {result: enumToClient(response.result)};
   }
 
   setSyntheticExperimentState(trialName: string, groupName: string): void {
@@ -1156,41 +1230,26 @@ export class GlicBrowserHostImpl implements GlicBrowserHost,
     return this.additionalContextSubject;
   }
 
+  getDataTransferActionsBlockedNotices?
+      (): Observable<DataTransferActionsBlockedNotice> {
+    return this.dataTransferActionsBlockedNoticesSubject;
+  }
+
   getHostCapabilities(): Set<HostCapability> {
     return this.hostCapabilities;
   }
 
   getPageMetadata?
       (tabId: string, names: string[]): ObservableValueImpl<PageMetadata> {
-    if (this.pageMetadataObservers.has(tabId)) {
-      // Currently, we assume that names do not change and keep only
-      // one observer per tabId.
-      return this.pageMetadataObservers.get(tabId)!;
-    }
-
-    if (names.length === 0) {
-      throw Error('names must not be empty');
-    }
-
-    const observableValue = ObservableValueImpl.withNoValue<PageMetadata>(
-        async (isActive: boolean) => {
-          // If the client subscribes to an Observable with an invalid tabId,
-          // it will emit nothing, even if the tab later becomes valid.
-          const {success} = await this.handler.subscribeToPageMetadata(
-              idFromClient(tabId), isActive ? names : []);
-          if (!success) {
-            if (!observableValue.isStopped()) {
-              observableValue.complete();
-            }
-            this.pageMetadataObservers.delete(tabId);
-          }
-        });
-    this.pageMetadataObservers.set(tabId, observableValue);
-    return observableValue;
+    return this.pageMetadataObservableSet.getObservable(tabId, names);
   }
 
   setOnboardingCompleted?(): void {
     this.handler.setOnboardingCompleted();
+  }
+
+  async setGuestUrlQueryParam(key: string, value: string|null): Promise<void> {
+    await this.handler.setGuestUrlQueryParam(key, value ?? null);
   }
 
   isOnboardingCompleted?(): ObservableValue<boolean> {
@@ -1205,6 +1264,10 @@ class GlicBrowserHostMetricsImpl implements GlicBrowserHostMetrics {
     this.handler.onOptinImpression();
   }
 
+  onOptinRejected(): void {
+    this.handler.onOptinRejected();
+  }
+
   onInputFocused(): void {
     this.handler.onInputFocused();
   }
@@ -1213,6 +1276,10 @@ class GlicBrowserHostMetricsImpl implements GlicBrowserHostMetrics {
     this.handler.onUserInputSubmitted(
         webClientModeToMojo(mode),
         enumFromClient(promptType) ?? PromptTypeMojo.kUnspecified);
+  }
+
+  onUserInputHeldForOnboarding(): void {
+    this.handler.onUserInputHeldForOnboarding();
   }
 
   onReaction(reactionType: number): void {
@@ -1630,5 +1697,158 @@ export class TabFaviconObservable extends TabObservable<Blob|undefined>
       }
     }
     this.assignAndSignal(blob);
+  }
+}
+
+export interface PageMetadataHandler {
+  subscribeToPageMetadata(tabId: number, names: string[]):
+      Promise<{success: boolean}>;
+}
+
+// Kept separate from `TabObservableSet` because `getPageMetadata()` requires
+// validating and passing `names` on initial creation, and updates arrive over
+// `WebClient.notifyPageMetadataChanged()` (requiring a non-creating lookup by
+// `tabId`) rather than on a per-tab Mojo receiver.
+export class PageMetadataObservableSet {
+  private observables = new Map<string, PageMetadataObservable>();
+
+  constructor(private handler: PageMetadataHandler) {}
+
+  getObservable(tabId: string, names: string[]):
+      ObservableValueImpl<PageMetadata> {
+    const existing = this.observables.get(tabId);
+    if (existing) {
+      // Currently, we assume that names do not change and keep only
+      // one observer per tabId.
+      return existing;
+    }
+
+    if (names.length === 0) {
+      throw Error('names must not be empty');
+    }
+
+    const observable =
+        new PageMetadataObservable(tabId, names, this.handler, () => {
+          if (this.observables.get(tabId) === observable) {
+            this.observables.delete(tabId);
+          }
+        });
+    this.observables.set(tabId, observable);
+    return observable;
+  }
+
+  notifyPageMetadataChanged(tabId: number, metadata: PageMetadataMojo|null):
+      void {
+    const tabIdStr = idToClient(tabId);
+    const observable = this.observables.get(tabIdStr);
+    if (!observable) {
+      return;
+    }
+
+    const clientMetadata = pageMetadataToClient(metadata);
+    if (clientMetadata) {
+      observable.onMetadataChanged(clientMetadata);
+    } else {
+      observable.complete();
+    }
+  }
+}
+
+// Kept separate from `TabObservable` so that unsubscribing resets the stored
+// value and tears down the browser observer synchronously rather than after a
+// debounce delay. Because `PageMetadataManager` drops mid-navigation `nullptr`
+// updates, retaining the prior value across a grace window would replay stale
+// metadata from the previous page if a client unsubscribes and re-subscribes
+// while a navigation is in flight.
+class PageMetadataObservable extends ObservableValueImpl<PageMetadata> {
+  private readonly names: string[];
+  private subscriptionState: 'unsubscribed'|'subscribed'|'unsubscribing'|
+      'completed' = 'unsubscribed';
+  private wantsSubscription = false;
+
+  constructor(
+      private readonly tabId: string, names: readonly string[],
+      private readonly handler: PageMetadataHandler,
+      private readonly onComplete: () => void) {
+    super(/*isSet=*/ false);
+    this.names = [...names];
+  }
+
+  onMetadataChanged(metadata: PageMetadata): void {
+    if (this.subscriptionState !== 'subscribed' || this.isStopped()) {
+      return;
+    }
+    this.assignAndSignal(metadata);
+  }
+
+  protected override activeSubscriptionChanged(hasActiveSubscription: boolean):
+      void {
+    super.activeSubscriptionChanged(hasActiveSubscription);
+    if (this.subscriptionState === 'completed' || this.isStopped()) {
+      this.wantsSubscription = false;
+      return;
+    }
+    this.wantsSubscription = hasActiveSubscription;
+    if (hasActiveSubscription) {
+      this.maybeSubscribe();
+      return;
+    }
+    this.reset();
+    if (this.subscriptionState !== 'subscribed') {
+      return;
+    }
+    this.subscriptionState = 'unsubscribing';
+    // Passing [] unsubscribes on the host. Defer any re-subscription until this
+    // resolves so in-flight updates from the prior browser observer are ignored
+    // (full ordering across the separate WebClient and WebClientHandler Mojo
+    // pipes would require a subscription ID or per-subscription receiver).
+    this.handler.subscribeToPageMetadata(idFromClient(this.tabId), [])
+        .then(
+            ({success}) => {
+              if (this.subscriptionState !== 'unsubscribing') {
+                return;
+              }
+              this.subscriptionState = 'unsubscribed';
+              if (!success) {
+                this.complete();
+                return;
+              }
+              this.maybeSubscribe();
+            },
+            () => {
+              this.complete();
+            });
+  }
+
+  private maybeSubscribe(): void {
+    if (!this.wantsSubscription || this.subscriptionState !== 'unsubscribed' ||
+        this.isStopped()) {
+      return;
+    }
+    this.subscriptionState = 'subscribed';
+    // If the client subscribes to an Observable with an invalid tabId,
+    // it will emit nothing, even if the tab later becomes valid.
+    this.handler
+        .subscribeToPageMetadata(idFromClient(this.tabId), [...this.names])
+        .then(
+            ({success}) => {
+              if (!success) {
+                this.complete();
+              }
+            },
+            () => {
+              this.complete();
+            });
+  }
+
+  override complete(): void {
+    if (this.subscriptionState === 'completed' || this.isStopped()) {
+      return;
+    }
+    this.subscriptionState = 'completed';
+    this.wantsSubscription = false;
+    this.reset();
+    this.onComplete();
+    super.complete();
   }
 }

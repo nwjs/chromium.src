@@ -114,8 +114,10 @@ IOSWebAuthnCredentialsDelegate::GetWeakPtr() {
 
 void IOSWebAuthnCredentialsDelegate::OnCredentialsReceived(
     std::vector<password_manager::PasskeyCredential> credentials,
-    const std::string& passkey_request_id) {
-  if (!credentials.empty() && !passkeys_after_fill_recorded_) {
+    const std::string& passkey_request_id,
+    bool is_conditional) {
+  if (is_conditional && !credentials.empty() &&
+      !passkeys_after_fill_recorded_) {
     passkeys_after_fill_recorded_ = true;
     base::UmaHistogramBoolean(
         "PasswordManager.PasskeysArrivedAfterAutofillDisplay",
@@ -124,6 +126,19 @@ void IOSWebAuthnCredentialsDelegate::OnCredentialsReceived(
 
   passkeys_ = std::move(credentials);
   passkey_request_id_ = passkey_request_id;
+  passkey_selected_ = false;
+  NotifyClientsOfPasskeyAvailability();
+}
+
+void IOSWebAuthnCredentialsDelegate::ClearCredentialsForRequest(
+    const std::string& passkey_request_id) {
+  if (passkey_request_id.empty() || passkey_request_id_ != passkey_request_id) {
+    return;
+  }
+
+  passkeys_.reset();
+  passkey_request_id_.clear();
+  verified_backend_ids_.clear();
   passkey_selected_ = false;
   NotifyClientsOfPasskeyAvailability();
 }

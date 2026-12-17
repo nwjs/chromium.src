@@ -2,58 +2,52 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {html} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+import {html, nothing} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
 import type {LhsGhostLoaderElement} from './lhs_ghost_loader.js';
 
 export function getHtml(this: LhsGhostLoaderElement) {
   // clang-format off
   return html`<!--_html_template_start_-->
-<div class="ghost-header" aria-hidden="true">
-  <div class="ghost-logo">
-    <div class="ghost-wordmark">
-      ${this.shimmerDelaysMs_.logo.map(delay => html`
-        <div class="ghost-shimmer"
-            style="--loading-bar-delay: ${delay}ms;">
-        </div>`)}
+<ntp-lhs-expanded-header id="header">
+  ${!this.hideLogo ? html`
+    <div class="ghost-logo" aria-hidden="true">
+      <div class="ghost-wordmark">
+        ${this.shimmerDelaysMs_.logo.map(item => html`
+          <div class="ghost-shimmer" style="--loading-bar-delay: ${item}ms;">
+          </div>
+        `)}
+      </div>
     </div>
-  </div>
-  <div class="ghost-close-button">
+  ` : nothing}
+</ntp-lhs-expanded-header>
+<div class="ghost-actions" aria-hidden="true">
+  <div class="ghost-button">
     <div class="ghost-icon">
-      ${this.shimmerDelaysMs_.logo.map(delay => html`
-        <div class="ghost-shimmer"
-            style="--loading-bar-delay: ${delay}ms;">
-        </div>`)}
+      ${this.shimmerDelaysMs_.newThread.map(item => html`
+        <div class="ghost-shimmer" style="--loading-bar-delay: ${item}ms;">
+        </div>
+      `)}
+    </div>
+    <div class="ghost-label new-thread">
+      ${this.shimmerDelaysMs_.newThread.map(item => html`
+        <div class="ghost-shimmer" style="--loading-bar-delay: ${item}ms;">
+        </div>
+      `)}
     </div>
   </div>
-  <div class="ghost-actions">
-    <div class="ghost-button">
-      <div class="ghost-icon">
-        ${this.shimmerDelaysMs_.newThread.map(delay => html`
-          <div class="ghost-shimmer"
-              style="--loading-bar-delay: ${delay}ms;">
-          </div>`)}
-      </div>
-      <div class="ghost-label new-thread">
-        ${this.shimmerDelaysMs_.newThread.map(delay => html`
-          <div class="ghost-shimmer"
-              style="--loading-bar-delay: ${delay}ms;">
-          </div>`)}
-      </div>
+  <div class="ghost-button">
+    <div class="ghost-icon">
+      ${this.shimmerDelaysMs_.searchThreads.map(item => html`
+        <div class="ghost-shimmer" style="--loading-bar-delay: ${item}ms;">
+        </div>
+      `)}
     </div>
-    <div class="ghost-button">
-      <div class="ghost-icon">
-        ${this.shimmerDelaysMs_.searchThreads.map(delay => html`
-          <div class="ghost-shimmer"
-              style="--loading-bar-delay: ${delay}ms;">
-          </div>`)}
-      </div>
-      <div class="ghost-label search-threads">
-        ${this.shimmerDelaysMs_.searchThreads.map(delay => html`
-          <div class="ghost-shimmer"
-              style="--loading-bar-delay: ${delay}ms;">
-          </div>`)}
-      </div>
+    <div class="ghost-label search-threads">
+      ${this.shimmerDelaysMs_.searchThreads.map(item => html`
+        <div class="ghost-shimmer" style="--loading-bar-delay: ${item}ms;">
+        </div>
+      `)}
     </div>
   </div>
 </div>
@@ -65,25 +59,26 @@ export function getHtml(this: LhsGhostLoaderElement) {
                  height: ${bar.height};
                  border-radius: ${bar.borderRadius};">
         ${bar.layerDelaysMs.map(delay => html`
-          <div class="ghost-shimmer"
-              style="--loading-bar-delay: ${delay}ms;">
-          </div>`)}
+          <div class="ghost-shimmer" style="--loading-bar-delay: ${delay}ms;">
+          </div>
+        `)}
       </div>
-    </div>`)}
+    </div>
+  `)}
 </div>
 <div class="ghost-footer" aria-hidden="true">
   <div class="ghost-button">
     <div class="ghost-icon">
-      ${this.shimmerDelaysMs_.settings.map(delay => html`
-        <div class="ghost-shimmer"
-            style="--loading-bar-delay: ${delay}ms;">
-        </div>`)}
+      ${this.shimmerDelaysMs_.settings.map(item => html`
+        <div class="ghost-shimmer" style="--loading-bar-delay: ${item}ms;">
+        </div>
+      `)}
     </div>
     <div class="ghost-label settings">
-      ${this.shimmerDelaysMs_.settings.map(delay => html`
-        <div class="ghost-shimmer"
-            style="--loading-bar-delay: ${delay}ms;">
-        </div>`)}
+      ${this.shimmerDelaysMs_.settings.map(item => html`
+        <div class="ghost-shimmer" style="--loading-bar-delay: ${item}ms;">
+        </div>
+      `)}
     </div>
   </div>
 </div>

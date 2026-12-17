@@ -27,6 +27,7 @@
 <translation id="1062138828266376352">No s'ha canviat el PIN. Comprova la connexió a Internet i torna-ho a provar.</translation>
 <translation id="1063070031224282617">Tria on vols desar <ph name="BEGIN_BOLD" /><ph name="FILENAME" /><ph name="END_BOLD" /> (<ph name="FILE_SIZE" />)</translation>
 <translation id="1063300264396686489">Obre automàticament grups de pestanyes d'altres dispositius</translation>
+<translation id="1064922761238321287">Obre els enllaços aquí</translation>
 <translation id="1072476005125066234">Resenyes basades en els teus interessos</translation>
 <translation id="1072679792409426431">El teu administrador l'ha desactivat</translation>
 <translation id="1074827084851510304">Estàs a punt de suprimir {password_count} contrasenyes i la llista de llocs web i aplicacions per als quals has triat que no es desi mai la informació d'inici de sessió. No se suprimiran els comptes que hagis creat per a llocs web i aplicacions.</translation>
@@ -149,6 +150,7 @@
 <translation id="1408847409015257906">Toca Privadesa i seguretat.</translation>
 <translation id="1411386976162024013">Cerca visual de Lens</translation>
 <translation id="1414315029670184034">No permetis que els llocs web utilitzin la càmera</translation>
+<translation id="141484693809490782"><ph name="WEBSITE" /> vol baixar un fitxer i obrir-lo al teu Wallet.</translation>
 <translation id="1426410128494586442">Sí</translation>
 <translation id="1430915738399379752">Imprimeix</translation>
 <translation id="1433478348197382180">Mode de lectura</translation>
@@ -167,7 +169,6 @@
 <ph name="BEGIN_LINK" />Més informació<ph name="END_LINK" /></translation>
 <translation id="147259385261660284">des que s'ha completat l'acció Crea un grup de pestanyes</translation>
 <translation id="147982357559798527">S'ha canviat</translation>
-<translation id="1481450969185702334">Cerca i emplena</translation>
 <translation id="1483493594462132177">Envia</translation>
 <translation id="1486096554574027028">Cerca contrasenyes</translation>
 <translation id="1491277525950327607">Fes doble toc per canviar la configuració</translation>
@@ -199,6 +200,7 @@
 <translation id="1547610699249301703">Comparteix contrasenyes</translation>
 <translation id="1554043146674176775">Desactiva el mode IA</translation>
 <translation id="1554477036522844996">Finestra nova</translation>
+<translation id="1555014818414775661">Afegeix imatges</translation>
 <translation id="1557806604681757705">del teu ordinador</translation>
 <translation id="1558391695376153246">Tanca pestanyes d'incògnit</translation>
 <translation id="1560153516220021659">Botó replegat de la barra d'eines secundària</translation>
@@ -225,6 +227,7 @@
 <translation id="1621729191093924223">Les funcions que necessiten un micròfon no funcionaran</translation>
 <translation id="1622717322707146952">Selecciona Afegeix a Google Calendar o Afegeix a Calendari d'Apple.</translation>
 <translation id="1629162218487290695">Verifica la teva identitat…</translation>
+<translation id="1633084385573994059">No utilitzis aquest lloc web</translation>
 <translation id="1634520742547161889">MM/AA</translation>
 <translation id="1636234353664774105">Obtén indicacions fins a la teva destinació amb instruccions pas a pas amb la funció de navegació</translation>
 <translation id="1641113438599504367">Navegació segura</translation>
@@ -260,7 +263,6 @@
 <translation id="1739364174357629566">Actualitza el número de viatger conegut</translation>
 <translation id="1740468249224277719">Feu doble toc per instal·lar l'aplicació.</translation>
 <translation id="1740650426894359238">Canvia de perfil</translation>
-<translation id="1741219894094057085">Rellotge intel·ligent</translation>
 <translation id="1743244221910283364">Descarta els canvis</translation>
 <translation id="1748975028205587434">Selecciona el fitxer</translation>
 <translation id="1749733017156547309">Has d'introduir una contrasenya</translation>
@@ -284,7 +286,6 @@
 <translation id="1810976980198522421">Cancel·la</translation>
 <translation id="1815941218935345331">Codi d'accés</translation>
 <translation id="1818687879307252150">{count,plural, =0{Cap contrasenya en perill}=1{{count} contrasenya en perill}other{{count} contrasenyes en perill}}</translation>
-<translation id="1819374301217551116">Seguiment de preus i estadístiques</translation>
 <translation id="1820195936249950412">Inicia la sessió amb un compte vàlid</translation>
 <translation id="1820259098641718022">S'ha afegit a la llista de lectura</translation>
 <translation id="1823768272150895732">Tipus de lletra</translation>
@@ -383,9 +384,11 @@
 <translation id="2089180529062519164">Activa el micròfon</translation>
 <translation id="2096239473850415494">No s'ha pogut baixar</translation>
 <translation id="2096716221239095980">Suprimeix totes les dades</translation>
+<translation id="2097502812000646256">Els permisos per a <ph name="SITE_DOMAIN" /> es restabliran a desactivats quan surtis d'aquest lloc web</translation>
 <translation id="2102396546234652240">No permetis que els llocs web utilitzin el micròfon</translation>
 <translation id="2104436223719117661">Cerques del moment</translation>
 <translation id="21133533946938348">Fixa la pestanya</translation>
+<translation id="2113761902638026426">Vols permetre que Gemini vagi a <ph name="SITE_DOMAIN" />?</translation>
 <translation id="2117650889962717098">Mantén la navegació privada canviant al mode d'incògnit</translation>
 <translation id="2119636449201577317">Obre a…</translation>
 <translation id="2119962645034852864">Alguns serveis no estan disponibles per al teu compte</translation>
@@ -413,7 +416,6 @@
 <translation id="2199562093267256223">Aquesta acció suprimirà el grup de tots els dispositius amb què s'hagi iniciat la sessió a <ph name="USER_EMAIL" />.</translation>
 <translation id="2202084845446535117">Cap compte de correu electrònic</translation>
 <translation id="2214453882118345682">Compra, tradueix i identifica el que veus amb la càmera.</translation>
-<translation id="2216366330550244277">Ves a la pàgina d'un producte</translation>
 <translation id="2218389616572918761">Els llocs web poden demanar permís per utilitzar el micròfon</translation>
 <translation id="2219935992754556187">Chrome protegeix les teves dades sensibles amb Face ID</translation>
 <translation id="2220529011494928058">Informa d'un problema</translation>
@@ -423,7 +425,6 @@
 <translation id="2236949375853147973">La meva activitat</translation>
 <translation id="2237869114829007407">Obtén una visió general i informació clau de qualsevol pàgina o tema</translation>
 <translation id="2240256190924001613">Perfil de configuració disponible</translation>
-<translation id="2244080985779413662">Aquest lloc web vol baixar un fitxer i obrir-lo a Wallet.</translation>
 <translation id="2245007488813216650">S'està traduint…</translation>
 <translation id="2246445006133863463">Et permet xatejar amb Gemini amb la veu</translation>
 <translation id="2249119578464404734">A la part superior de la pantalla, toca la icona de cerca</translation>
@@ -539,7 +540,6 @@
 <translation id="2584994295315085351">Obre una pestanya nova quan tornis a Chrome després de 4 hores</translation>
 <translation id="2592917252160773942">Els llocs web poden demanar permís per utilitzar la càmera</translation>
 <translation id="2593272815202181319">Monospace</translation>
-<translation id="2601778637777010194">Fes un seguiment de les baixades de preu dels productes</translation>
 <translation id="2602372807870028932">Se suprimirà la informació seleccionada que s'ha desat en aquest dispositiu</translation>
 <translation id="260378315836159338">A la part superior de la pantalla, toca +</translation>
 <translation id="2612625650119459859">S'ha completat "Fixar una pestanya".</translation>
@@ -564,7 +564,6 @@
 <translation id="2664621323652615289">Atura</translation>
 <translation id="2666092431469916601">Superior</translation>
 <translation id="2669454659051515572">Qualsevol persona que utilitzi aquest dispositiu pot veure els fitxers baixats</translation>
-<translation id="2671316366021598595">"<ph name="SITE_DOMAIN" />" no té permís per accedir a la càmera</translation>
 <translation id="2671423594960767771">Comparteix el grup</translation>
 <translation id="2672512470874391563"><ph name="OWNER_NAME" /> • <ph name="DEVICE_NAME" /></translation>
 <translation id="2673183423393669407">Paga a terminis</translation>
@@ -655,6 +654,7 @@
 <translation id="2969979262385602596">No s'ha pogut iniciar la sessió. Torneu-ho a provar més tard.</translation>
 <translation id="2975761176769946178">Has d'introduir un URL</translation>
 <translation id="297667759942911166">Col·labora en grups de pestanyes</translation>
+<translation id="2986080119218811913">Torna a <ph name="ACTOR_NAME" /></translation>
 <translation id="298696743524648170">Per utilitzar Gemini a Chrome, inicia la sessió a Chrome amb el teu Compte de Google</translation>
 <translation id="2987670534697681860">Verifica la teva identitat per accedir a totes les teves contrasenyes en aquest dispositiu.</translation>
 <translation id="2989523299700148168">Visitats últimament</translation>
@@ -769,6 +769,7 @@
 <translation id="3350976670663926380">Els canvis s'han desat</translation>
 <translation id="3353037916374303415"><ph name="EMAIL" />. Aquest compte està gestionat.</translation>
 <translation id="3365529507898144230">Desa a Fotos</translation>
+<translation id="3371168305258344914">Gemini està a punt de dur a terme accions en un lloc web que pot tenir informació sensible teva</translation>
 <translation id="3371831930909698441">El Traductor està disponible. Tens opcions a la part inferior de la pantalla</translation>
 <translation id="3377063233124932127">Ara, les adreces d'interès, les contrasenyes i altres dades desades es troben a la part superior.</translation>
 <translation id="3378214228000661758">Crea una clau d'accés per a</translation>
@@ -823,6 +824,7 @@
 <translation id="3533436815740441613">Pestanya nova</translation>
 <translation id="3534738261102690620">Demana a Gemini</translation>
 <translation id="3540141921715814660">Afegeix a Adreces d'interès</translation>
+<translation id="3543157674386493176"><ph name="SITE_DOMAIN" /> té permís per utilitzar el micròfon sempre que visitis aquest lloc web</translation>
 <translation id="3546122170015471515">Previsualització de Maps a Google.com</translation>
 <translation id="3547356470684043247">Llegeix les avaluacions dels clients sobre productes, serveis o experiències per ajudar-te a prendre decisions</translation>
 <translation id="3547933853190131743">Cerca amb el mode IA</translation>
@@ -914,7 +916,7 @@
 <translation id="3857113360369572832">Obre la <ph name="BEGIN_BOLD" />configuració de Safari<ph name="END_BOLD" /></translation>
 <translation id="3858860766373142691">Nom</translation>
 <translation id="386224966259596343">Tindràs l'oportunitat de desar aquesta informació a Wallet la propera vegada que emplenis un formulari rellevant.</translation>
-<translation id="3868495844258915202">Mostra l'URL complet</translation>
+<translation id="3870931306085184145">No hi ha cap contrasenya desada per a <ph name="DOMAIN" /></translation>
 <translation id="3875783148670536197">Mostra'm com</translation>
 <translation id="3878657761594430423">Ansa del full</translation>
 <translation id="3884810423191119660">Desa les contrasenyes de manera segura per poder iniciar la sessió fàcilment en llocs web i aplicacions</translation>
@@ -972,7 +974,6 @@
 <translation id="4004204301268239848">Les contrasenyes es desen al Compte de Google perquè les puguis utilitzar en tots els dispositius.</translation>
 <translation id="4007463141047732631">Edita el grup</translation>
 <translation id="4011489366247192265">De</translation>
-<translation id="4014099645251211155">Pregunta sobre qualsevol cosa de la pàgina amb Gemini a Chrome</translation>
 <translation id="4017599800655151880">Miniatura</translation>
 <translation id="4018440314314549819">Emplena automàticament les contrasenyes desades</translation>
 <translation id="4021447724486050609">Actualitza el navegador</translation>
@@ -1003,7 +1004,6 @@
 <translation id="4133265950310064865">Protecció millorada</translation>
 <translation id="4145507240503767005"><ph name="SEARCH_ENGINE_NAME" />, <ph name="SEARCH_ENGINE_DOMAIN" /></translation>
 <translation id="4147897805161313378">Google Fotos</translation>
-<translation id="4148023517926189160">Aquest lloc web vol baixar un fitxer i afegir-lo al teu calendari.</translation>
 <translation id="4152011295694446843">Trobaràs les adreces d'interès aquí</translation>
 <translation id="4154753961803534698">Cerca amb la càmera</translation>
 <translation id="4158491215857439601">Gestor de contrasenyes</translation>
@@ -1102,7 +1102,6 @@
 <translation id="443295142249850475">Els títols de pàgina i els URL de les pestanyes obertes s'utilitzen per fer-te suggeriments rellevants.</translation>
 <translation id="4439968635693513370">Planifica el teu cap de setmana amb</translation>
 <translation id="4442550905108052454">Obre <ph name="BEGIN_BOLD" />Configuració<ph name="END_BOLD" /></translation>
-<translation id="4444574452810111637">{count,plural, =1{{count} resultat disponible.}other{{count} resultats disponibles.}}</translation>
 <translation id="4445840280797509738">Més opcions per a <ph name="CELL_ACCESSIBILITY_LABEL" /></translation>
 <translation id="4455710003856931944">Pots fer lliscar la vora per anar enrere o endavant.</translation>
 <translation id="4460014764210899310">Desagrupa</translation>
@@ -1124,7 +1123,6 @@
 <translation id="4509345063551561634">Ubicació:</translation>
 <translation id="4517684186578051919">Informació del dispositiu</translation>
 <translation id="4520798012560649652">Més informació sobre el mode d'incògnit</translation>
-<translation id="4524737913322680818">Compra, planifica i fes més coses amb Gemini a Chrome</translation>
 <translation id="452503091941773389">{count,plural, =1{{count} adreça d'interès}other{{count} adreces d'interès}}</translation>
 <translation id="4525629404718770519">Mostra les previsualitzacions dels enllaços</translation>
 <translation id="452750746583162491">Revisa les teves dades sincronitzades</translation>
@@ -1191,7 +1189,6 @@
 <translation id="4719927025381752090">Proposa traduir aquest idioma</translation>
 <translation id="4720530280568305198">La teva selecció s'ha obert en una pestanya nova</translation>
 <translation id="4720782081196952026">Redueix la mida del text</translation>
-<translation id="472259426228234149">Preu 100 $ - 180 $</translation>
 <translation id="4735849923335729414">Inicia la sessió com a <ph name="EMAIL" />, gestionat per la teva organització.</translation>
 <translation id="473775607612524610">Actualitza</translation>
 <translation id="4738968082443868320">Google Drive</translation>
@@ -1245,6 +1242,7 @@
 <translation id="4869146460927742717">Posició de la barra d'adreces</translation>
 <translation id="4870911314065352661">Vols tancar totes les pestanyes?</translation>
 <translation id="4872664437015695612">Obre a les baixades</translation>
+<translation id="4875498861824207343">Has respost</translation>
 <translation id="4876237378696925987">Comença</translation>
 <translation id="4876305945144899064">Sense nom d'usuari</translation>
 <translation id="4876665338492917862">Obert: <ph name="LAST_OPENING_DATE" /></translation>
@@ -1255,6 +1253,7 @@
 <translation id="4884937942297374058">La protecció millorada està desactivada</translation>
 <translation id="4887391901725877182">Subtítols</translation>
 <translation id="488785315393301722">Mostra els detalls</translation>
+<translation id="488838826386625696">La teva destinació d'enllaç preferida</translation>
 <translation id="4889521386764567563">Perfil actual</translation>
 <translation id="4893713555726946316">Amaga l'opció Cerca a la pàgina</translation>
 <translation id="4894963374040315706">Això et permet fer cerques amb la veu</translation>
@@ -1291,6 +1290,7 @@
 <translation id="499122600724363620"><ph name="NAME" />, <ph name="EMAIL" />, gestionat per la teva organització.</translation>
 <translation id="4991383000638469704"><ph name="USER_NAME" />, <ph name="EMAIL" />. <ph name="AI_TIER" />.</translation>
 <translation id="4992255726304765516">Grup de pestanyes de color <ph name="COLOR" /></translation>
+<translation id="500126251490468002">El gestor de contrasenyes de Google no té cap contrasenya per a aquest lloc web. Torna a <ph name="ACTOR_NAME" /> per iniciar la sessió o afegeix una contrasenya al gestor de contrasenyes de Google.</translation>
 <translation id="5005498671520578047">Copia la contrasenya</translation>
 <translation id="5007392906805964215">Revisa</translation>
 <translation id="5009127379503001909">Continua navegant</translation>
@@ -1300,6 +1300,7 @@
 <translation id="5020732097997376541">Toca la icona de Lens</translation>
 <translation id="5021500396464456616">Contacta amb la persona que t'ha enviat aquest enllaç</translation>
 <translation id="503173149952522259">Mantén premut per fixar aquesta pestanya</translation>
+<translation id="5032446794387264213"><ph name="SITE_DOMAIN" /> no té permís per accedir al micròfon</translation>
 <translation id="5039804452771397117">Permet</translation>
 <translation id="5050042263972837708">Nom del grup</translation>
 <translation id="5050810143224996149">Comparteix la contrasenya</translation>
@@ -1313,7 +1314,6 @@
 <translation id="5061202435354361813">Millora la teva navegació</translation>
 <translation id="5062321486222145940">Instal. de Google Drive</translation>
 <translation id="5067540696062462445">Baixades</translation>
-<translation id="5070314445039955096">Els permisos per a "<ph name="SITE_DOMAIN" />" es restabliran a desactivats quan surtis d'aquest lloc web</translation>
 <translation id="507187271399539513">{count,plural, =1{{position} d’{count} forma de pagament}other{{position} de {count} formes de pagament}}</translation>
 <translation id="5075939510584558547">Desa sense encriptació</translation>
 <translation id="5076534614343816664">Seguiment de preus</translation>
@@ -1331,7 +1331,6 @@
 <translation id="5116347248003317626">No permetis que els llocs web utilitzin la teva ubicació</translation>
 <translation id="5118462200606189584">Afegeix un compte…</translation>
 <translation id="5118764316110575523">Desactivat</translation>
-<translation id="5119329531859909472">Per fer un seguiment del producte, toca Fes un seguiment</translation>
 <translation id="5121618895923301719">Ja estàs fent el seguiment d'aquest producte. Aquesta pàgina s'ha desat a <ph name="BEGIN_LINK" />Adreces d'interès per a mòbils<ph name="END_LINK" />.</translation>
 <translation id="512533434554095351">Tens diversos problemes relacionats amb les contrasenyes.</translation>
 <translation id="5126335625961252141">de la teva tauleta</translation>
@@ -1394,11 +1393,9 @@
 <translation id="5282340693022193851">Per rebre notificacions de seguiment de preus, activa-les a la configuració d'iOS.</translation>
 <translation id="528857768909044842">Els grups de pestanyes es desen aquí</translation>
 <translation id="5294624619177114121">Notificacions al mòbil</translation>
-<translation id="5295239312320826323">Vols suprimir el compte <ph name="USER_EMAIL" />?</translation>
 <translation id="5300589172476337783">Mostra</translation>
 <translation id="5311061401280561833">S'ha permès l'accés a la càmera i al micròfon</translation>
 <translation id="5313967007315987356">Afegeix un lloc web</translation>
-<translation id="5315029634103634221">Gemini és una IA i pot cometre errors. <ph name="BEGIN_LINK" />Més informació sobre les dades rellevants que s'envien a Google<ph name="END_LINK" /></translation>
 <translation id="5315870524563628285">No hi ha res per importar</translation>
 <translation id="5316356981864168850"><ph name="INDEX" /> de <ph name="NUM_SUGGESTIONS" /></translation>
 <translation id="5316823130598991834">Inicia la sessió a <ph name="SITE_DOMAIN" /></translation>
@@ -1412,7 +1409,6 @@
 <translation id="5351613737248079168">Has d'haver iniciat la sessió per utilitzar Level Up</translation>
 <translation id="5352128922772839949">Desa el fitxer</translation>
 <translation id="5355191726083956201">La protecció millorada està activada</translation>
-<translation id="5355871759168485600">"<ph name="SITE_DOMAIN" />" té permís per utilitzar el micròfon sempre que visitis aquest lloc web</translation>
 <translation id="5359436665022446585">Millor obertura d'enllaços</translation>
 <translation id="536067926684072644">Mostra adreces d'interès</translation>
 <translation id="5364647308446127983">{count,plural, =1{No s'ha pogut importar {count} clau d'accés}other{No s'han pogut importar {count} claus d'accés}}</translation>
@@ -1424,7 +1420,6 @@
 <translation id="5414763847370083940">Rebràs una alerta si el preu baixa en qualsevol lloc web.</translation>
 <translation id="5415289094036440596">Les claus d'accés no es poden compartir</translation>
 <translation id="5416455648658732408">Mou a un grup de pestanyes</translation>
-<translation id="5423269318075950257">Fes un seguiment del preu</translation>
 <translation id="542659109038405424">A</translation>
 <translation id="5429624150850059322">Quan tornis, les pestanyes estaran desenfocades fins que toquis per continuar</translation>
 <translation id="5431239785743546285">Pàgines que has llegit</translation>
@@ -1486,6 +1481,7 @@ Handoff també ha d'estar activat a la secció General de Configuració, i els v
 <translation id="5612225021788368236">Tanca la promoció del navegador predeterminat</translation>
 <translation id="561269594905823128">Toca <ph name="BEGIN_BOLD" />Selecciona el fitxer<ph name="END_BOLD" /></translation>
 <translation id="5613297089029360427">Ordena per més recents</translation>
+<translation id="561349411957324076">Finalitzat</translation>
 <translation id="5614553682702429503">Vols desar la contrasenya?</translation>
 <translation id="5617769621178348890">Obre a l'aplicació Fitxers</translation>
 <translation id="5619871095170816857">Aquesta targeta mostra la darrera pestanya oberta que s'ha utilitzat en tots els dispositius sincronitzats durant les darreres 24 hores.</translation>
@@ -1514,10 +1510,12 @@ Handoff també ha d'estar activat a la secció General de Configuració, i els v
 <translation id="567881659373499783">Versió <ph name="PRODUCT_VERSION" /></translation>
 <translation id="5683499062697987550">Per utilitzar i desar contrasenyes al teu Compte de Google, verifica la teva identitat.</translation>
 <translation id="5684761169742812828">Aquesta contrasenya ha quedat exposada en una violació de les dades a Internet. Si no tens temps per canviar-la ara, Google et recomana que conservis aquest advertiment com a recordatori.</translation>
+<translation id="5691020463738411542">Sincronitza les preferències de navegació segura entre dispositius</translation>
 <translation id="5694848685995373177">S'ha desat a Drive per a <ph name="USER_EMAIL" />.</translation>
 <translation id="570209299585559496">Pots canviar la visualització predeterminada dels llocs web a la visualització per a ordinadors anant a la configuració i, després, a la configuració del contingut</translation>
 <translation id="5702108177581350218">Si comparteixes una còpia del teu nom d'usuari i de la teva contrasenya, el membre de la família podrà emplenar-los amb el gestor de contrasenyes de Google.</translation>
 <translation id="5704908597376970822">No es pot iniciar la sessió.</translation>
+<translation id="5705806772157965834">La tasca ha finalitzat</translation>
 <translation id="5709005673595820640">{count,plural, =1{Tens {count} contrasenya reutilitzada que podria posar en perill la teva seguretat. Corregeix el problema per protegir-te.}other{Tens {count} contrasenyes reutilitzades que podrien posar en perill la teva seguretat. Corregeix el problema per protegir-te.}}</translation>
 <translation id="57094364128775171">Suggereix una contrasenya segura…</translation>
 <translation id="5718049162805123412">Hauries de canviar-les ara</translation>
@@ -1591,6 +1589,7 @@ Handoff també ha d'estar activat a la secció General de Configuració, i els v
 <translation id="5948605885471592910">Consulta i gestiona tot el que tens obert</translation>
 <translation id="5952641243319721872">Confirmes que vols descartar la selecció?</translation>
 <translation id="5956112131836209882">Pestanya del grup de pestanyes. <ph name="TAB_INDEX_IN_GROUP" /> de <ph name="NUMBER_OF_TABS_IN_GROUP" />.</translation>
+<translation id="595662449352471176">Inicia la tasca</translation>
 <translation id="595769230373966252">Cerca amb <ph name="SEARCH_PROVIDER" /></translation>
 <translation id="5963694076845073027">Obre els enllaços aquí la propera vegada</translation>
 <translation id="5963939892571022323">No es pot crear un enllaç al text marcat.</translation>
@@ -1763,6 +1762,7 @@ Handoff també ha d'estar activat a la secció General de Configuració, i els v
 <translation id="6436318499800111867">Compartit amb mi: <ph name="SHARED_WITH_ME_DATE" /></translation>
 <translation id="6442327260099531031"><ph name="BEGIN_LINK" />Respecta la privadesa dels altres<ph name="END_LINK" /> i demana'ls permís abans de gravar-los o incloure'ls en un xat Live.</translation>
 <translation id="6442697326824312960">Deixa de fixar la pestanya</translation>
+<translation id="6442784376230121293">"<ph name="RESPONSE" />"</translation>
 <translation id="6443118737398455446">La data de caducitat no és vàlida</translation>
 <translation id="6444435711855078002">Més opcions</translation>
 <translation id="6445051938772793705">País</translation>
@@ -1786,6 +1786,7 @@ Handoff també ha d'estar activat a la secció General de Configuració, i els v
 <translation id="6504541289630702018">Accedeix fàcilment als teus grups de pestanyes d'escriptori</translation>
 <translation id="6505334220040167806">Replega el grup de pestanyes.</translation>
 <translation id="6506996418997555004">Comparteix el grup de pestanyes "<ph name="GROUP_NAME" />"</translation>
+<translation id="650770261448122895">Cerca el que veus amb Lens</translation>
 <translation id="6507973708545996744">Inicia la sessió per accedir a la llista de lectura en tots els teus dispositius.</translation>
 <translation id="6518133107902771759">Verifica</translation>
 <translation id="6523575793810663688">Mostra'm com</translation>
@@ -1800,6 +1801,7 @@ Handoff també ha d'estar activat a la secció General de Configuració, i els v
 <translation id="6537746030088321027">exemple.cat</translation>
 <translation id="6538776393003671043">Chrome t'oferirà desar aquest element a Google Wallet la propera vegada que l'utilitzis</translation>
 <translation id="6543899060872618437">Tramita compres més ràpidament amb l'emplenament automàtic en tots els teus dispositius</translation>
+<translation id="6545387723662397265">Obre els enllaços aquí automàticament.</translation>
 <translation id="6550675742724504774">Opcions</translation>
 <translation id="6550891580932862748">No et protegeix contra baixades, extensions ni llocs web perillosos. La configuració de Navegació segura en altres productes de Google no es veurà afectada.</translation>
 <translation id="6556501700899673703">Lexend</translation>
@@ -1808,6 +1810,7 @@ Handoff també ha d'estar activat a la secció General de Configuració, i els v
 <translation id="656065428026159829">Mostra'n més</translation>
 <translation id="6565899972286925956">Crea qualsevol cosa</translation>
 <translation id="6571070086367343653">Edita la targeta de crèdit</translation>
+<translation id="6571502147204686607">Protegeix-te de llocs web no segurs</translation>
 <translation id="6574092468346088891">Activa les notificacions de Comprovació de seguretat</translation>
 <translation id="6579867704846662339">Pots triar si vols obrir els URL entrants d'altres aplicacions en incògnit.</translation>
 <translation id="6585618849026997638">Afegeix adreces d'interès per tornar a pàgines que consideris importants</translation>
@@ -1958,7 +1961,6 @@ Per continuar des de l'ordinador, canvia a <ph name="OTHER_EMAIL" />. Obtindràs
 <translation id="6989636517316575338">Pregunta sobre qualsevol pàgina</translation>
 <translation id="6990519590575500580">FaceTime</translation>
 <translation id="6998236305642926573">Totes les tasques</translation>
-<translation id="6998251471716094661">Fes un seguiment dels preus dels productes i rep alertes quan el preu baixi en qualsevol lloc web</translation>
 <translation id="7004032350256606903">La teva organització requereix que naveguis de manera privada.
 <ph name="BEGIN_LINK" />Més informació<ph name="END_LINK" /></translation>
 <translation id="7005768247344091502">Estableix com a predeterminat a Configuració…</translation>
@@ -1982,7 +1984,6 @@ Per continuar des de l'ordinador, canvia a <ph name="OTHER_EMAIL" />. Obtindràs
 <translation id="7082853213442715471">Quan està activat, determinades tecnologies web es bloquegen, la qual cosa pot fer que alguns llocs web es carreguin més lentament o no funcionin correctament.</translation>
 <translation id="7091023926159231962">{count,plural, =1{No s'ha pogut importar {count} contrasenya}other{No s'han pogut importar {count} contrasenyes}}</translation>
 <translation id="7095110968493193530">Ves al gestor de contrasenyes de Google per a <ph name="EMAIL" /></translation>
-<translation id="7097046145876891318">A la barra d'adreces, toca l'historial de preus per veure els canvis de preu al llarg del temps</translation>
 <translation id="7102005569666697658">S'està baixant… (<ph name="FILE_SIZE" />)</translation>
 <translation id="7104701424653979232">Menú → Configuració → Formes de pagament</translation>
 <translation id="7108338896283013870">Amaga</translation>
@@ -2001,8 +2002,10 @@ Per continuar des de l'ordinador, canvia a <ph name="OTHER_EMAIL" />. Obtindràs
 <translation id="7149893636342594995">24 darreres hores</translation>
 <translation id="7151361008641622036">{count,plural, =1{Has organitzat 1 pestanya}other{Has organitzat # pestanyes}}</translation>
 <translation id="7154417656353909837">Suprimeix les adreces</translation>
+<translation id="715826717368497238">Millor junts</translation>
 <translation id="7161230316646448869">Sincronitza les adreces d'interès, l'historial i altres elements en tots els dispositius</translation>
 <translation id="7165323152084385463">VIN</translation>
+<translation id="7171738306460065883"><ph name="SITE_DOMAIN" /> té permís per utilitzar la càmera sempre que visitis aquest lloc web</translation>
 <translation id="7173114856073700355">Obre Configuració</translation>
 <translation id="7173721738069475737">{count,plural, =1{S'ha desat l'adreça d'interès}other{S'han desat {count} adreces d'interès}}</translation>
 <translation id="7176183551031110427">Redueix el zoom</translation>
@@ -2048,7 +2051,6 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="7313347584264171202">Trobaràs les pestanyes d'incògnit aquí</translation>
 <translation id="7318555235645532245">S'ha completat "Entra al mode d'incògnit".</translation>
 <translation id="7322186060879266048">{count,plural, =1{Hi ha {count} opció d'emplenament automàtic disponible a sobre del teclat.}other{Hi ha {count} opcions d'emplenament automàtic disponibles a sobre del teclat.}}</translation>
-<translation id="7328162502911382168">(<ph name="COUNT" />)</translation>
 <translation id="7336264872878993241"><ph name="PERCENT" /> per cent baixat</translation>
 <translation id="7345061034321640811">No es permet la importació</translation>
 <translation id="7346922058131593019">En què vols treballar, <ph name="USER_FIRST_NAME" />?</translation>
@@ -2084,7 +2086,6 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="7435356471928173109">Desactivada per l'administrador</translation>
 <translation id="7437712592381799950">Pots lliscar cap amunt per veure més contingut adaptat a tu.</translation>
 <translation id="7438473148803748807">Tothom perdrà immediatament l'accés al grup de pestanyes <ph name="GROUP_NAME" /> i es desactivaran tots els enllaços d'invitació</translation>
-<translation id="7445682342344043969">S'han bloquejat les finestres emergents</translation>
 <translation id="7450486349221991286">Actualitza el vehicle</translation>
 <translation id="7451023311965289370">{count,plural, =1{L'adreça d'interès s'ha desat a {title}}other{Les adreces d'interès s'han desat a {title}"}}</translation>
 <translation id="7451404862887877229">Toca Privadesa i seguretat i, a continuació, Navegació segura</translation>
@@ -2093,6 +2094,7 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="7458706065921255639">Personalització i enllaçaments</translation>
 <translation id="745899714366929493">Tot el dia</translation>
 <translation id="7460698861522306757">Sol·licita el lloc web per a mòbils</translation>
+<translation id="746106463537553249">El millor de Google, dissenyat per a iPad</translation>
 <translation id="7464143666517313304">Se suprimiran les adreces desades en aquest dispositiu.</translation>
 <translation id="7468373585447318060">Estigues al corrent de les baixades de preu en tots els productes que segueixes.</translation>
 <translation id="746872191028309255">Compra el que veus amb la càmera o la galeria de fotos.</translation>
@@ -2145,7 +2147,6 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="7603852183842204213">Finestres emergents bloquejades (<ph name="NUMBER_OF_BLOCKED_POPUPS" />)</translation>
 <translation id="7605594153474022051">La sincronització no funciona</translation>
 <translation id="760667371114328991">Desactiva les notificacions de Comprovació de seguretat</translation>
-<translation id="7612619742409846846">Has iniciat la sessió a Google com a</translation>
 <translation id="7612849887607288481">Obre el menú de prototips d'IA</translation>
 <translation id="7618220760967055820">Tria quin botó vols que es mostri a la barra d'eines</translation>
 <translation id="7620522820075868385">Cancel·la</translation>
@@ -2196,12 +2197,13 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="7758789811447313947">Tema violeta</translation>
 <translation id="7759809451544302770">Opcional</translation>
 <translation id="7765158879357617694">Mou</translation>
+<translation id="7767218770008406619">Navegació més ràpida entre aplicacions</translation>
 <translation id="7768507955883790804">Aquesta opció de configuració s'aplica automàticament als llocs web quan els visites</translation>
 <translation id="7772032839648071052">Confirmeu la frase de contrasenya</translation>
 <translation id="7772948288262733182">Et donem la benvinguda de nou</translation>
 <translation id="777637629667389858">Quan tens la sessió iniciada, et protegeix en tots els serveis de Google.</translation>
 <translation id="7776604279034196531">Accedeix al mode de lectura des de la barra d'adreces quan estigui disponible</translation>
-<translation id="7780992949171378848">Envia una sol·licitud de desactivació als llocs web pel que fa a l'ús de les teves dades</translation>
+<translation id="7780992949171378848">Envia una sol·licitud de desactivació als llocs web pel que fa a l'ús de les meves dades</translation>
 <translation id="7781829728241885113">Ahir</translation>
 <translation id="7788474973847076315">Fes una foto</translation>
 <translation id="7788868432173225918">Ignora la visualització ampliada</translation>
@@ -2249,6 +2251,7 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="7921559948846049514">Tria un tema, un color o més per al fons</translation>
 <translation id="792357691529995513">No s'ha trobat cap problema</translation>
 <translation id="7925108652071887026">Dades d'emplenament automàtic</translation>
+<translation id="7926290435065552539">Protegeix les teves contrasenyes</translation>
 <translation id="7926975587469166629">Àlies de la targeta</translation>
 <translation id="792762900715361006">Fes una foto o un vídeo</translation>
 <translation id="7927711904086083099">Sense seleccionar</translation>
@@ -2336,7 +2339,6 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="8157532349231307196"><ph name="NUMBER_OF_ACCOUNTS" /> comptes</translation>
 <translation id="8161614462829037225">Desbloqueja amb <ph name="BIOMETRIC_AUTHENITCATION_TYPE" /></translation>
 <translation id="8173034266693057059">Llargada</translation>
-<translation id="8181328232274170248">"<ph name="SITE_DOMAIN" />" té permís per utilitzar la càmera sempre que visitis aquest lloc web</translation>
 <translation id="8182037667962849780">{count,plural, =1{Per a {website_1}}=2{Per a {website_1} i {website_2}}=3{Per a {website_1}, {website_2} i 1 més}other{Per a {website_1}, {website_2} i {more_count} més}}</translation>
 <translation id="8184895727539791845">Per permetre que Gemini utilitzi la càmera, activa-la a la configuració d'iOS</translation>
 <translation id="8185076488803799132">Importa</translation>
@@ -2386,6 +2388,7 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="8299417921174340354">Per utilitzar les contrasenyes, primer has d'establir un codi d'accés al dispositiu.</translation>
 <translation id="8307481894409578819">Aquest fitxer no s'ha pogut penjar</translation>
 <translation id="8311561577623915832"><ph name="EMAIL" />. <ph name="MANAGED_STATUS" />. <ph name="AI_TIER" />.</translation>
+<translation id="8317979391645758996">Obre ràpidament enllaços a YouTube, Maps i més</translation>
 <translation id="8319076807703933069">Cerca nova</translation>
 <translation id="8319282042900445670">S'ha configurat un recordatori per a les <ph name="TIME" /> del dia <ph name="DATE" /></translation>
 <translation id="8320212361750431956">Activitat recent</translation>
@@ -2427,6 +2430,7 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="8439758443371991593">Amaga l'opció Afegeix a la llista de lectura</translation>
 <translation id="8443986842926457191">L'URL conté més de 2.048 caràcters</translation>
 <translation id="8449869326050867919">S'ha compartit la contrasenya</translation>
+<translation id="8473367210869452063">Per interaccionar amb aquest lloc web, atura la tasca actual o espera que Gemini acabi de treballar</translation>
 <translation id="8473815223723723001">Edita la imatge amb Gemini</translation>
 <translation id="8473863474539038330">Adreces i més</translation>
 <translation id="8474378002946546633">Permet les notificacions</translation>
@@ -2483,7 +2487,6 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="8609743333007776886">Afegeix ${url} a les adreces d'interès</translation>
 <translation id="8611922158252451755">Tothom que tingui l'enllaç podrà editar totes les pestanyes, així que comparteix el grup amb seny. L'enllaç caducarà d'aquí a 48 hores.</translation>
 <translation id="8614671330774943747">Ves al selector de pestanyes</translation>
-<translation id="862367213447108001">Mostra sempre les finestres emergents en aquest lloc web</translation>
 <translation id="8625706492572042370">Edita la pantalla d'inici</translation>
 <translation id="8626461470051201604">OCSP</translation>
 <translation id="8631370184731241854">Pestanyes d'incògnit bloquejades</translation>
@@ -2507,7 +2510,6 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="8674716540979958118">Tens contrasenyes en perill.</translation>
 <translation id="8679900250380464358">Afegeix a la llista de lectura</translation>
 <translation id="8680787084697685621">Les dades d'inici de sessió del compte no estan actualitzades.</translation>
-<translation id="868648444055742370">"<ph name="SITE_DOMAIN" />" no té permís per accedir al micròfon</translation>
 <translation id="8690752723634292147">Confirma la supressió</translation>
 <translation id="8692107307702113268">La contrasenya té més de 1.000 caràcters</translation>
 <translation id="8692689525339542358">Obtén protecció contra baixades, extensions i llocs web perillosos.</translation>
@@ -2519,6 +2521,7 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="8706806585855470492">Podràs compartir grups de pestanyes, unir-t'hi i col·laborar-hi</translation>
 <translation id="8709409604518538305">Les pestanyes s'han tancat</translation>
 <translation id="8712637175834984815">Entesos</translation>
+<translation id="8717444419717043666">Desa fàcilment a Drive i Fotos</translation>
 <translation id="8717519179050551968">Enganxa menys, navega més</translation>
 <translation id="8717864919010420084">Copia l'enllaç</translation>
 <translation id="8722229818691036192">Comptes d'aquest dispositiu</translation>
@@ -2530,6 +2533,7 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="8730621377337864115">Fet</translation>
 <translation id="8731268612289859741">Codi de seguretat</translation>
 <translation id="87371078663613140">Explora les opcions a la barra de menú</translation>
+<translation id="8737778096770727055">El millor de Google, dissenyat per a iPhone</translation>
 <translation id="8739546376441802490">El lloc web fixat ja existeix</translation>
 <translation id="8741627442233023406">{count,plural, =1{Revisa la pestanya…}other{Revisa totes les pestanyes…}}</translation>
 <translation id="8741995161408053644">És possible que el vostre compte de Google tingui altres formes de l'historial de navegació a <ph name="BEGIN_LINK" />history.google.com<ph name="END_LINK" />.</translation>
@@ -2564,6 +2568,7 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="882557203579758546">Cerca a la pàgina…</translation>
 <translation id="8829809207373502270">Aquesta clau d'accés ja no funciona. S'ha suprimit de <ph name="WEBSITE" /> i aviat se suprimirà d'aquí. <ph name="BEGIN_LINK" />Sobre les claus d'accés<ph name="END_LINK" /></translation>
 <translation id="8831208860914609320">Tanca totes les inactives</translation>
+<translation id="8834584302364387913"><ph name="SITE_DOMAIN" /> no té permís per accedir a la càmera</translation>
 <translation id="8837654851594567190">Ordena per editor</translation>
 <translation id="884351711508006491">La teva informació es desa al dispositiu.</translation>
 <translation id="8844136307393039959">Baixada de preu en el producte que segueixes</translation>
@@ -2590,6 +2595,7 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="8909459547399237818">Selecciona Gestor de contrasenyes i, a continuació, toca Afegeix un widget</translation>
 <translation id="891282356902782456">La contrasenya només es desarà en aquest dispositiu. Per utilitzar-la en altres dispositius, desa-la al teu Compte de Google <ph name="EMAIL" />.</translation>
 <translation id="8915916167043355778">Tanca-ho tot</translation>
+<translation id="8917404568798356367"><ph name="WEBSITE" /> vol baixar un fitxer i afegir-lo al teu calendari.</translation>
 <translation id="892185197271200809">Tothom perdrà immediatament l'accés al grup de pestanyes "<ph name="GROUP_NAME" />" i se suprimirà de tots els dispositius</translation>
 <translation id="8923178205567790913">Contrasenyes</translation>
 <translation id="8926498511977337209">Navegar d'incògnit</translation>
@@ -2665,6 +2671,7 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="9144230693397287797">Rep notificacions dels recordatoris que estableixis i de les pestanyes d'altres dispositius</translation>
 <translation id="914781932147356857">Marca-ho tot com a…</translation>
 <translation id="9148126808321036104">Torna a iniciar la sessió</translation>
+<translation id="914964947703922647">Revisa la tasca</translation>
 <translation id="9149866541089851383">Edita...</translation>
 <translation id="9152637745605628097">Tria entre temes i colors, o penja una imatge</translation>
 <translation id="9153159728062222866">Omet la funció Copia i enganxa</translation>
@@ -2677,6 +2684,7 @@ Pots reiniciar Level Up en qualsevol moment.</translation>
 <translation id="9186762474139509529">Inicia el registre</translation>
 <translation id="9191031968346938109">Afegeix a…</translation>
 <translation id="9200875785104711666">Fa <ph name="TIME" /> d</translation>
+<translation id="9203093465376646297">La tasca continua</translation>
 <translation id="9203116392574189331">Handoff</translation>
 <translation id="9203951165704618409">Mou la barra d'adreces de la part superior a la inferior per gaudir d'una experiència de navegació personalitzada.</translation>
 <translation id="9205189991633470489">Bloqueig d'incògnit</translation>

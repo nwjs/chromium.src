@@ -5,33 +5,41 @@
 #ifndef CHROME_BROWSER_ENTERPRISE_NET_TEST_ENTERPRISE_PROXY_BROWSERTEST_BASE_H_
 #define CHROME_BROWSER_ENTERPRISE_NET_TEST_ENTERPRISE_PROXY_BROWSERTEST_BASE_H_
 
+#include <cstddef>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include "base/callback_list.h"
 #include "base/containers/flat_map.h"
 #include "base/functional/callback_forward.h"
+#include "base/synchronization/lock.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/thread_annotations.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "chrome/browser/enterprise/net/test/test_connect_proxy.h"
 #include "chrome/browser/enterprise/test/management_context_mixin.h"
-#include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
 #include "chrome/test/base/mixin_based_in_process_browser_test.h"
-#include "chrome/test/base/platform_browser_test.h"
 #include "components/enterprise/net/core/auth_scope_metadata.h"
 #include "components/enterprise/net/core/features.h"
 #include "components/enterprise/net/core/scoped_extra_allowed_domains_for_testing.h"
 #include "components/enterprise/net/core/types.h"
-#include "components/keyed_service/content/browser_context_dependency_manager.h"
-#include "components/signin/public/identity_manager/identity_test_environment.h"
+#include "google_apis/gaia/fake_gaia.h"
+#include "net/base/host_port_pair.h"
+#include "net/http/http_status_code.h"
 #include "net/log/net_log_event_type.h"
 #include "net/log/test_net_log.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
+#include "url/gurl.h"
+
+namespace base {
+class CommandLine;
+}  // namespace base
 
 namespace enterprise {
 class ProfileIdService;
@@ -42,34 +50,107 @@ class EnterpriseProxyErrorService;
 class EnterpriseProxyService;
 }  // namespace enterprise_net
 
+namespace signin {
+class IdentityManager;
+}  // namespace signin
+
 namespace enterprise::test {
 
+class TestAuthHelper;
+
+// Primary PvD configuration domain; routes `kDestinationHost` (and its
+// subdomains) through `default_proxy_server_` with OAuth bearer auth.
 inline constexpr char kTestPvdDomain[] = "pvd.example.com";
+// Secondary PvD domain that also matches `kDestinationHost`, but without proxy
+// auth (used to verify first-matching PvD precedence and multi-PvD merging).
+inline constexpr char kUnauthenticatedPvdDomain[] = "unauth-pvd.example.com";
+// Secondary PvD domain that routes `kSecondaryDestinationHost` with proxy auth.
+inline constexpr char kSecondaryPvdDomain[] = "secondary-pvd.example.com";
+// PvD and origin host under a distinct registrable domain (`separate-site.com`
+// vs. `example.com`) so navigations get a fresh `NetworkAnonymizationKey` that
+// cannot reuse pooled sockets or cached proxy auth from `kDestinationHost`.
+inline constexpr char kSeparateSiteHost[] = "destination.separate-site.com";
+
+// Target origin hosts served by `origin_server_`.
 inline constexpr char kDestinationHost[] = "destination.example.com";
+inline constexpr char kDestinationSubdomainHost[] =
+    "sub.destination.example.com";
+inline constexpr char kSecondaryDestinationHost[] =
+    "secondary-destination.example.com";
+inline constexpr char kPorOnlyDestinationHost[] = "por-only.example.com";
+inline constexpr char kAddedDestinationHost[] = "added.example.com";
+inline constexpr char kRetainedDestinationHost[] = "retained.example.com";
+inline constexpr char kRemovedDestinationHost[] = "removed.example.com";
 inline constexpr char kUnmatchedHost[] = "unmatched.foo.com";
+
+// CONNECT proxy hostnames served by `TestConnectProxy`.
+inline constexpr char kDefaultProxyHost[] = "proxy1.example.com";
+inline constexpr char kSecondaryProxyHost[] = "proxy2.example.com";
+inline constexpr char kTertiaryProxyHost[] = "proxy3.example.com";
+
+// FakeGaia / enterprise IdP hosts and default managed account constants.
+inline constexpr char kGaiaHost[] = "gaia.example.com";
+inline constexpr char kIdpHost[] = "idp.example.com";
+inline constexpr char kManagedUserEmail[] = "user@managed.com";
+inline constexpr char kManagedHostedDomain[] = "managed.com";
 inline constexpr char kAuthScope[] = "cloud_secure_gateway";
 inline constexpr char kExpectedAccessToken[] = "access_token";
 
+// End-to-end browsertest fixture for Enterprise Proxy (`Secure Gateway`).
+// Uses the real `//net` stack with dedicated HTTPS servers (`pvd_server_` with
+// deferrable responses, `default_proxy_server_`, and `origin_server_`) and
+// realistic auth via `TestAuthHelper`.
 class EnterpriseProxyBrowserTestBase : public MixinBasedPlatformBrowserTest {
  public:
   explicit EnterpriseProxyBrowserTestBase(const ManagementContext& context);
   ~EnterpriseProxyBrowserTestBase() override;
 
+  // MixinBasedPlatformBrowserTest:
+  void SetUp() override;
+  void SetUpCommandLine(base::CommandLine* command_line) override;
   void SetUpInProcessBrowserTestFixture() override;
   void SetUpOnMainThread() override;
   void TearDownOnMainThread() override;
 
-  signin::IdentityTestEnvironment* identity_test_env() {
-    return identity_test_env_adaptor_
-               ? identity_test_env_adaptor_->identity_test_env()
-               : nullptr;
-  }
+  signin::IdentityManager* GetIdentityManager();
+
+  // Signs in a managed primary account via `TestAuthHelper`.
+  void SignInPrimaryAccount(
+      const std::string& email = kManagedUserEmail,
+      const std::string& hosted_domain = kManagedHostedDomain);
+
+  // Invalidates primary account credentials so the next OAuth2 token fetch for
+  // `cloud_secure_gateway` fails with `INVALID_GAIA_CREDENTIALS`
+  // (`TokenFetchError::kInvalidCredentials` -> `"sign_in_required"`).
+  void InvalidatePrimaryAccountCredentials();
+
+  // Restores valid primary account credentials after invalidation so subsequent
+  // re-authentication or retry navigations succeed end-to-end.
+  void RestorePrimaryAccountCredentials();
+
+  // Evicts any cached OAuth2 access token for `kSecureGatewayService` so the
+  // next challenge or authenticated PvD fetch triggers a fresh token request.
+  void EvictCachedProxyAccessToken();
+
+  // Returns the number of OAuth2 access token fetch requests issued for
+  // `cloud_secure_gateway`.
+  size_t GetTokenFetchRequestCount() const;
+
+  // Returns how many times the OS credential-update flow (e.g. Android
+  // `AccountManagerFacade.updateCredentials`) was invoked.
+  size_t GetUpdateCredentialsCount() const;
 
   // Sets the "ProxyProvisioningDomains" policy at the user (cloud) scope.
   void SetUserProxyProvisioningDomains(base::ListValue domains);
 
   // Sets the "ProxyProvisioningDomains" policy at the machine (device) scope.
   void SetMachineProxyProvisioningDomains(base::ListValue domains);
+
+  // Sets the "ProxyOverrideRules" policy at the user (cloud) scope.
+  void SetUserProxyOverrideRules(base::ListValue rules);
+
+  // Sets the "ProxySettings" policy at the user (cloud) scope.
+  void SetUserProxySettings(base::DictValue settings);
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
     BUILDFLAG(IS_ANDROID)
@@ -86,6 +167,13 @@ class EnterpriseProxyBrowserTestBase : public MixinBasedPlatformBrowserTest {
                                 const std::vector<std::string>& match_domains,
                                 bool require_auth = true);
 
+  std::string BuildMultiProxyPvdJson(
+      const std::string& domain_id,
+      const std::vector<std::pair<std::string, std::string>>& proxies,
+      const std::vector<std::string>& proxy_order,
+      const std::vector<std::string>& match_domains,
+      bool require_auth = true);
+
   enterprise_net::EnterpriseProxyService* GetEnterpriseProxyService();
   enterprise_net::EnterpriseProxyErrorService* GetEnterpriseProxyErrorService();
   enterprise::ProfileIdService* GetProfileIdService();
@@ -94,85 +182,136 @@ class EnterpriseProxyBrowserTestBase : public MixinBasedPlatformBrowserTest {
 
   void WaitForDynamicRoutesReady();
 
-  // Overrides the HTTP response for the PvD configuration endpoint
-  // (/.well-known/pvd) to simulate server errors, 404s, or malformed JSON.
+  // URL builders for the separated test servers.
+  GURL GetOriginURL(std::string_view host, std::string_view path) const;
+  GURL GetPvdURL(std::string_view host,
+                 std::string_view path = "/.well-known/pvd") const;
+  GURL GetIdpURL(std::string_view path = "/idp/login") const;
+
+  // Creates and starts an additional HTTPS forward proxy server configured to
+  // tunnel to all `origin_server_` destinations.
+  std::unique_ptr<TestConnectProxy> CreateProxyServer(
+      std::string hostname = kSecondaryProxyHost);
+
+  TestConnectProxy& default_proxy_server() { return *default_proxy_server_; }
+  const TestConnectProxy& default_proxy_server() const {
+    return *default_proxy_server_;
+  }
+
+  // Configures a custom JSON payload for a specific PvD domain on
+  // `pvd_server_`.
+  void SetPvdJsonForDomain(const std::string& domain, std::string json);
+
+  // Overrides the HTTP response for all `/.well-known/pvd` requests on
+  // `pvd_server_` to simulate server errors, 404s, or malformed JSON.
   void SetPvdResponseOverride(
       net::HttpStatusCode code,
       const std::string& content = "",
       const std::string& content_type = "application/json");
 
-  // Configures whether the mock proxy server challenges CONNECT requests with
-  // HTTP 407 (Proxy Authentication Required) or allows them directly.
+  // Controls deferring `/.well-known/pvd` HTTP responses on `pvd_server_` so
+  // tests can verify `NetworkService` pausing while `is_update_in_progress` is
+  // true across Mojo.
+  void SetDeferPvdResponses(bool defer);
+  size_t deferred_pvd_request_count() const;
+  void WaitForDeferredPvdRequests(size_t expected_count);
+  void ReleaseDeferredPvdResponses();
+
+  // Convenience forwarders to `default_proxy_server()`.
   void SetRequireProxyAuth(bool require_auth);
-
-  // Configures the realm returned in the mock proxy's HTTP 407
-  // `Proxy-Authenticate: Basic realm="..."` challenge header (e.g. standard
-  // auth realm vs disguised error codes such as "403" or "502").
   void SetProxyChallengeRealm(const std::string& realm);
-
-  bool was_proxy_accessed() const { return was_proxy_accessed_; }
-  bool was_auth_header_received() const { return was_auth_header_received_; }
-  const std::string& last_received_auth_header() const {
-    return last_received_auth_header_;
+  bool was_proxy_accessed() const {
+    return default_proxy_server_ && default_proxy_server_->was_accessed();
   }
-  const net::test_server::HttpRequest::HeaderMap& last_pvd_request_headers()
-      const {
-    return last_pvd_request_headers_;
+  bool was_auth_header_received() const {
+    return default_proxy_server_ &&
+           default_proxy_server_->was_auth_header_received();
+  }
+  std::string last_received_auth_header() const {
+    return default_proxy_server_
+               ? default_proxy_server_->last_received_auth_header()
+               : std::string();
   }
 
- protected:
-  void OnWillCreateBrowserContextServices(content::BrowserContext* context);
-  // Handles proxy CONNECT tunnel requests to `https_server_` when acting as
-  // the mock forward proxy, challenging with HTTP 407.
-  std::unique_ptr<net::test_server::HttpResponse> HandleAuthRequest(
-      const net::test_server::HttpRequest& request);
+  // Server request telemetry accessors.
+  net::test_server::HttpRequest::HeaderMap last_pvd_request_headers() const;
+  net::test_server::HttpRequest::HeaderMap last_origin_request_headers() const;
+  size_t pvd_request_count() const;
+  size_t GetPvdRequestCountForDomain(const std::string& domain) const;
+  size_t origin_request_count() const;
+  size_t idp_page_request_count() const;
 
-  // Handles HTTP requests to the PvD configuration endpoint
-  // (`/.well-known/pvd`).
+ private:
+  std::vector<net::HostPortPair> GetAllProxiedDestinations() const;
+
   std::unique_ptr<net::test_server::HttpResponse> HandlePvdRequest(
       const net::test_server::HttpRequest& request);
-
-  // Handles HTTP requests to target web pages (`/simple.html` for proxied
-  // requests, `/direct.html` for direct bypass requests).
-  std::unique_ptr<net::test_server::HttpResponse> HandleWebPageRequest(
+  std::unique_ptr<net::test_server::HttpResponse> HandleOriginRequest(
       const net::test_server::HttpRequest& request);
 
   base::test::ScopedFeatureList scoped_feature_list_;
+  // Whether the test's `ManagementContext` simulates OS/platform-level
+  // management (selects platform vs. cloud machine policies in
+  // `SetEnableForAllUsers()`).
   const bool is_platform_managed_ = false;
   std::unique_ptr<ManagementContextMixin> management_context_mixin_;
-  net::EmbeddedTestServer https_server_{net::EmbeddedTestServer::TYPE_HTTPS};
+  std::unique_ptr<TestAuthHelper> auth_helper_;
+
+  // Captures `NetLog` events (e.g. `ENTERPRISE_PROXY_NETWORK_PAUSE` and
+  // `ENTERPRISE_PROXY_AUTH_CHALLENGE_RECEIVED`) for test assertions.
   net::RecordingNetLogObserver net_log_observer_;
 
-  std::unique_ptr<IdentityTestEnvironmentProfileAdaptor>
-      identity_test_env_adaptor_;
-  // Subscription to BrowserContextDependencyManager callback used to register
-  // testing factory overrides (e.g. IdentityTestEnvironment) before services
-  // are created on the profile.
-  base::CallbackListSubscription create_services_subscription_;
+  // Active OAuth2 access token served for the signed-in account.
+  std::string current_access_token_ = kExpectedAccessToken;
 
-  // Optional overrides for the PvD HTTP endpoint (/.well-known/pvd) response.
-  std::optional<net::HttpStatusCode> pvd_response_override_code_;
-  std::string pvd_response_override_content_;
-  std::string pvd_response_override_content_type_;
-
-  // Controls whether the mock proxy server challenges CONNECT requests with
-  // 407.
-  bool require_proxy_auth_ = true;
-  // The realm returned in the Proxy-Authenticate header. Can be a normal realm
-  // or a disguised error code (e.g. "403", "502").
-  std::string proxy_challenge_realm_ = "cloud_secure_gateway";
-
-  // Tracks whether any CONNECT request reached the mock proxy.
-  bool was_proxy_accessed_ = false;
-  // Tracks whether a Proxy-Authorization header was received by the proxy.
-  bool was_auth_header_received_ = false;
-  // The value of the last received Proxy-Authorization header.
-  std::string last_received_auth_header_;
-  // The HTTP headers received on the last request to `/.well-known/pvd`.
-  net::test_server::HttpRequest::HeaderMap last_pvd_request_headers_;
-
+  // Allowlists synthetic test domains for PvD and proxy OAuth token fetches.
   std::unique_ptr<enterprise_net::ScopedExtraAllowedDomainsForTesting>
       scoped_extra_domains_;
+
+  // Guards `pvd_server_` and `origin_server_` override state and request
+  // telemetry accessed across `EmbeddedTestServer` IO threads and the main test
+  // thread. Declared before the servers below so `~EmbeddedTestServer()` joins
+  // its IO thread before `server_lock_` and its guarded fields are destroyed.
+  mutable base::Lock server_lock_;
+
+  // When set via `SetPvdResponseOverride()`, `HandlePvdRequest()` returns this
+  // status code, body, and `Content-Type` instead of the default PvD JSON.
+  std::optional<net::HttpStatusCode> pvd_response_override_code_
+      GUARDED_BY(server_lock_);
+  std::string pvd_response_override_content_ GUARDED_BY(server_lock_);
+  std::string pvd_response_override_content_type_ GUARDED_BY(server_lock_);
+  // Per-domain custom PvD JSON payloads set via `SetPvdJsonForDomain()`.
+  std::map<std::string, std::string> pvd_json_by_domain_
+      GUARDED_BY(server_lock_);
+  // Headers from the most recent `/.well-known/pvd` request on `pvd_server_`.
+  net::test_server::HttpRequest::HeaderMap last_pvd_request_headers_
+      GUARDED_BY(server_lock_);
+  // Total `/.well-known/pvd` requests handled by `pvd_server_` (overall and
+  // broken down by normalized `Host` header).
+  size_t pvd_request_count_ GUARDED_BY(server_lock_) = 0;
+  std::map<std::string, size_t> pvd_request_count_by_domain_
+      GUARDED_BY(server_lock_);
+
+  // When true, `HandlePvdRequest()` holds `/.well-known/pvd` responses in
+  // flight until `ReleaseDeferredPvdResponses()` runs the queued callbacks.
+  bool defer_pvd_responses_ GUARDED_BY(server_lock_) = false;
+  std::vector<base::OnceClosure> deferred_pvd_release_callbacks_
+      GUARDED_BY(server_lock_);
+
+  // Total `/simple.html` and `/direct.html` requests handled by
+  // `origin_server_`, and headers from the most recent handled request.
+  size_t origin_request_count_ GUARDED_BY(server_lock_) = 0;
+  net::test_server::HttpRequest::HeaderMap last_origin_request_headers_
+      GUARDED_BY(server_lock_);
+  // Total `/idp/login` requests handled by `origin_server_`.
+  size_t idp_page_request_count_ GUARDED_BY(server_lock_) = 0;
+
+  FakeGaia fake_gaia_;
+
+  // Separated HTTPS test servers for realistic E2E routing isolation.
+  std::unique_ptr<TestConnectProxy> default_proxy_server_;
+  net::EmbeddedTestServer origin_server_{net::EmbeddedTestServer::TYPE_HTTPS};
+  net::EmbeddedTestServer pvd_server_{net::EmbeddedTestServer::TYPE_HTTPS};
 };
 
 }  // namespace enterprise::test

@@ -5,6 +5,7 @@
 #include "chrome/browser/ui/webui/signin/profile_picker_handler.h"
 
 #include <algorithm>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -377,6 +378,10 @@ void ProfilePickerHandler::OnJavascriptAllowed() {
 }
 void ProfilePickerHandler::OnJavascriptDisallowed() {
   profile_attributes_storage_observation_.Reset();
+  gather_profile_statistics_weak_factory_.InvalidateWeakPtrs();
+  profile_statistics_keep_alive_.reset();
+  main_view_initialized_ = false;
+  pending_locked_profile_switch_path_.reset();
   weak_factory_.InvalidateWeakPtrs();
 }
 
@@ -384,6 +389,12 @@ void ProfilePickerHandler::HandleMainViewInitialize(
     const base::ListValue& args) {
   AllowJavascript();
   PushProfilesList();
+  main_view_initialized_ = true;
+  if (pending_locked_profile_switch_path_.has_value()) {
+    base::FilePath profile_path =
+        *std::exchange(pending_locked_profile_switch_path_, std::nullopt);
+    LaunchLockedProfileByPath(profile_path);
+  }
 }
 
 void ProfilePickerHandler::HandleLaunchSelectedProfile(
@@ -484,10 +495,53 @@ void ProfilePickerHandler::TryLaunchLockedProfile(
   OnResetPickerButtons(false);
 }
 
-void ProfilePickerHandler::OnProfileLoadedForSwitchToReauth(Profile* profile) {
-  if (!profile) {
+void ProfilePickerHandler::TryLaunchLockedProfileWhenInitialized(
+    const base::FilePath& profile_path) {
+  if (main_view_initialized_) {
+    LaunchLockedProfileByPath(profile_path);
     return;
   }
+  pending_locked_profile_switch_path_ = profile_path;
+}
+
+void ProfilePickerHandler::LaunchLockedProfileByPath(
+    const base::FilePath& profile_path) {
+  ProfileAttributesEntry* entry =
+      g_browser_process->profile_manager()
+          ->GetProfileAttributesStorage()
+          .GetProfileAttributesWithPath(profile_path);
+  if (!entry || entry->IsOmitted() || !entry->IsSigninRequired()) {
+    return;
+  }
+  TryLaunchLockedProfile(*entry);
+}
+
+void ProfilePickerHandler::OnProfileLoadedForSwitchToReauth(Profile* profile) {
+  if (!profile) {
+    OnResetPickerButtons(false);
+    return;
+  }
+  CHECK(signin_util::IsForceSigninEnabled());
+
+  ProfileAttributesEntry& entry =
+      CHECK_DEREF(g_browser_process->profile_manager()
+                      ->GetProfileAttributesStorage()
+                      .GetProfileAttributesWithPath(profile->GetPath()));
+  CHECK(entry.IsSigninRequired());
+
+  // Loading the profile initializes `IdentityManager`, `AccountsPolicyManager`,
+  // and `SigninProfileAttributesUpdater`, which may clear the primary account
+  // (e.g. if `RestrictSigninToPattern` or `SigninAllowed` disallows it, or if
+  // `ProfileAttributesStorage` was out of sync with the profile prefs). If the
+  // GAIA ID or email is now missing, reauth cannot proceed.
+  if (entry.GetGAIAId().empty() || entry.GetUserName().empty()) {
+    DisplaySigninErrorDialog(
+        /*profile_path=*/base::FilePath(),
+        ForceSigninUIError::ReauthNotAllowed());
+    OnResetPickerButtons(false);
+    return;
+  }
+
   ProfilePicker::SwitchToReauth(
       profile,
       base::BindOnce(&ProfilePickerHandler::OnResetPickerButtons,
@@ -526,6 +580,14 @@ void ProfilePickerHandler::DisplayForceSigninErrorDialog(
   FireWebUIListener("display-signin-error-dialog", base::Value(title),
                     base::Value(body),
                     base::Value(profile_path.AsUTF16Unsafe()));
+}
+
+void ProfilePickerHandler::ResetPickerButtons() {
+  if (!IsJavascriptAllowed()) {
+    return;
+  }
+  FireWebUIListener("load-signin-finished", base::Value(false));
+  FireWebUIListener("reset-picker-buttons", base::Value(false));
 }
 
 void ProfilePickerHandler::HandleLaunchGuestProfile(
@@ -659,6 +721,19 @@ void ProfilePickerHandler::HandleConfirmProfileSwitch(
     return;
   }
 
+  ProfileAttributesEntry* entry =
+      g_browser_process->profile_manager()
+          ->GetProfileAttributesStorage()
+          .GetProfileAttributesWithPath(*profile_path);
+  if (!entry || entry->IsOmitted()) {
+    return;
+  }
+
+  if (entry->IsSigninRequired()) {
+    ProfilePicker::ConfirmProfileSwitchToLockedProfile(*profile_path);
+    return;
+  }
+
   // TODO(crbug.com/40751337): remove the profile used for the sign-in
   // flow.
   ProfilePicker::PickProfile(
@@ -715,19 +790,20 @@ void ProfilePickerHandler::HandleRemoveProfile(const base::ListValue& args) {
   }
 
   RecordProfilePickerAction(ProfilePickerAction::kDeleteProfile);
-  // TODO(crbug.com/576442273): CHECK-exclusion: Convert to a CHECK once we are
-  // confident it won't be triggered.
-  DCHECK(profile_statistics_keep_alive_);
 
-  // Deleting the profile may delete `this` (see See
-  // https://crbug.com/40934491), if the profile picker was shown in a tab. Keep
-  // the `ScopedProfileKeepAlive` until the end of the function, to avoid the
-  // profile being unloaded and reloaded.
+  // Cancel any in-flight `LoadProfileByPath()` or `GatherStatistics()`
+  // callbacks so `GatherProfileStatistics()` cannot create a new keep-alive
+  // after profile removal has started. `profile_statistics_keep_alive_` may be
+  // null if the user confirmed deletion before an unloaded profile finished
+  // loading from disk (or if loading failed).
+  gather_profile_statistics_weak_factory_.InvalidateWeakPtrs();
+
+  // Keep the `ScopedProfileKeepAlive` until the end of the function so the
+  // profile is not unloaded and reloaded while deletion starts.
   std::unique_ptr<ScopedProfileKeepAlive> profile_statistics_keep_alive =
       std::move(profile_statistics_keep_alive_);
   webui::DeleteProfileAtPath(*profile_path,
                              ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
-  // Do not use `this` after this point, it may be deleted.
 }
 
 namespace {
@@ -783,7 +859,11 @@ void ProfilePickerHandler::HandleOnLearnMoreClicked(
 void ProfilePickerHandler::HandleCloseProfileStatistics(
     const base::ListValue& args) {
   CHECK_EQ(0U, args.size());
-  CHECK(profile_statistics_keep_alive_, base::NotFatalUntil::M162);
+  // Cancel any in-flight `LoadProfileByPath()` or `GatherStatistics()`
+  // callbacks so `GatherProfileStatistics()` cannot create a keep-alive after
+  // the dialog was closed. `profile_statistics_keep_alive_` may be null if the
+  // dialog was closed before an unloaded profile finished loading from disk.
+  gather_profile_statistics_weak_factory_.InvalidateWeakPtrs();
   profile_statistics_keep_alive_.reset();
 }
 
@@ -798,6 +878,9 @@ void ProfilePickerHandler::HandleGetProfileStatistics(
     return;
   }
 
+  gather_profile_statistics_weak_factory_.InvalidateWeakPtrs();
+  profile_statistics_keep_alive_.reset();
+
   Profile* profile =
       g_browser_process->profile_manager()->GetProfileByPath(*profile_path);
 
@@ -807,7 +890,7 @@ void ProfilePickerHandler::HandleGetProfileStatistics(
     g_browser_process->profile_manager()->LoadProfileByPath(
         *profile_path, false,
         base::BindOnce(&ProfilePickerHandler::GatherProfileStatistics,
-                       weak_factory_.GetWeakPtr()));
+                       gather_profile_statistics_weak_factory_.GetWeakPtr()));
   }
 }
 
@@ -821,7 +904,8 @@ void ProfilePickerHandler::GatherProfileStatistics(Profile* profile) {
 
   ProfileStatisticsFactory::GetForProfile(profile)->GatherStatistics(
       base::BindRepeating(&ProfilePickerHandler::OnProfileStatisticsReceived,
-                          weak_factory_.GetWeakPtr(), profile->GetPath()));
+                          gather_profile_statistics_weak_factory_.GetWeakPtr(),
+                          profile->GetPath()));
 }
 
 void ProfilePickerHandler::OnProfileStatisticsReceived(

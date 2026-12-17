@@ -204,6 +204,11 @@ std::unique_ptr<KeyedService> BuildMockAimServiceEligibilityServiceInstance(
           /*url_loader_factory=*/nullptr, /*identity_manager=*/nullptr,
           AimEligibilityService::Configuration{});
 
+  // The mock treats every URL as an AI Mode URL by default, and AI Mode pages
+  // cannot be picked in the tab picker.
+  ON_CALL(*mock_aim_eligibility_service, IsAimUrl(testing::_, testing::_))
+      .WillByDefault(testing::Return(false));
+
   auto* config = &mock_aim_eligibility_service->config();
 
   auto* image_input_config = config->add_input_type_configs();
@@ -337,11 +342,8 @@ class NtpRealboxUiTestBase
                                   base::FieldTrialParams());
 
     if (compose_button_enabled) {
-      base::FieldTrialParams composebox_params;
-      composebox_params[ntp_composebox::kContextMenuEnableMultiTabSelection
-                            .name] = "true";
       enabled_features.emplace_back(ntp_composebox::kNtpComposebox,
-                                    composebox_params);
+                                    base::FieldTrialParams());
     }
 
     return enabled_features;

@@ -497,6 +497,8 @@ fn test_unions() -> anyhow::Result<()> {
 
     validate_parsing_failure::<BaseUnion>("[u4]16 [u4]99 [u8]0")?;
     validate_parsing_failure::<BaseUnion>("[u4]16 [u4]6 [u8]0")?;
+    validate_parsing_failure::<BaseUnion>("[u4]16 [u4]5 [u8]0xFFFFFFFFFFFFFFF8")?;
+    validate_parsing_failure::<BaseUnion>("[u4]16 [u4]5 [u8]16")?;
 
     // NestedUnion
     validate_parsing(NestedUnion::n(99), "[u4]16 [u4]0 [u8]99")?;
@@ -759,6 +761,14 @@ fn test_array_parsing() -> anyhow::Result<()> {
             "[u4]16 [u4]0 [u8]40",
         ),
     )?;
+
+    // Untrusted headers claiming more elements than fit in size_in_bytes or
+    // remaining data
+    validate_parsing_failure::<Vec<u8>>("[u4]16 [u4]0xFFFFFFFF")?;
+    validate_parsing_failure::<Vec<bool>>("[u4]16 [u4]0xFFFFFFFF")?;
+    validate_parsing_failure::<Vec<Option<u8>>>("[u4]16 [u4]0xFFFFFFFF")?;
+    validate_parsing_failure::<Vec<u64>>("[u4]0xFFFFFFF8 [u4]0x1FFFFFFD")?;
+    validate_parsing_failure::<Vec<i16>>("[u4]10 [u4]4 [s2]1 [s2]2 [s2]3 [s2]4")?;
 
     Ok(())
 }

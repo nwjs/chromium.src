@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 
+#include "base/i18n/language_tag.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/mock_callback.h"
 #include "base/test/values_test_util.h"
@@ -15,6 +16,7 @@
 #include "components/autofill/core/browser/payments/payments_request_details.h"
 #include "components/autofill/core/browser/payments/payments_requests/get_details_for_update_card_request_test_api.h"
 #include "components/autofill/core/browser/payments/payments_requests/payments_request.h"
+#include "components/autofill/core/browser/payments/payments_requests/payments_request_constants.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace autofill::payments {
@@ -28,7 +30,8 @@ constexpr char kTestContextToken[] = "test_context_token_12345";
 class GetDetailsForUpdateCardRequestTest : public testing::Test {
  public:
   void SetUp() override {
-    request_details_.app_locale = kTestAppLocale;
+    request_details_.app_locale =
+        base::i18n::GetKnownLanguageTag(kTestAppLocale);
     request_details_.billing_customer_number = kTestBillingCustomerNumber;
     request_details_.instrument_id = kTestInstrumentId;
   }
@@ -139,6 +142,13 @@ TEST_F(GetDetailsForUpdateCardRequestTest, RespondToDelegate) {
 
   request->RespondToDelegate(
       PaymentsAutofillClient::PaymentsRpcResult::kSuccess);
+}
+
+TEST_F(GetDetailsForUpdateCardRequestTest, HasTimeout) {
+  std::unique_ptr<GetDetailsForUpdateCardRequest> request = CreateRequest();
+
+  EXPECT_EQ(request->GetHistogramName(), "GetDetailsForUpdateCardRequest");
+  EXPECT_EQ(request->GetTimeout(), kUploadCardRequestTimeout);
 }
 
 }  // namespace

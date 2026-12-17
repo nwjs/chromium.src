@@ -11,11 +11,15 @@
 #include "base/android/jni_weak_ref.h"
 #include "base/android/scoped_java_ref.h"
 #include "base/containers/flat_map.h"
+#include "base/feature_list.h"
+#include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/thumbnail/cc/thumbnail_cache.h"
 #include "components/sessions/core/session_id.h"
 #include "content/public/browser/render_widget_host_view.h"
+#include "third_party/skia/include/core/SkBitmap.h"
 
 class TabAndroid;
 
@@ -23,6 +27,9 @@ namespace cc::slim {
 class Layer;
 }
 
+namespace content {
+class WebContents;
+}
 
 namespace ui {
 class UIResourceProvider;
@@ -30,13 +37,14 @@ class UIResourceProvider;
 
 namespace android {
 
+BASE_DECLARE_FEATURE(kDeferTabSwitchThumbnailCapture);
+
 class ThumbnailLayer;
 
 // A native component of the Java TabContentManager class.
 class TabContentManager : public thumbnail::ThumbnailCacheObserver {
  public:
-  using JavaBitmapCallback =
-      base::OnceCallback<void(const base::android::JavaRef<jobject>&)>;
+  using BitmapCallback = base::OnceCallback<void(SkBitmap)>;
 
   static TabContentManager* FromJavaObject(
       const base::android::JavaRef<jobject>& jobj);
@@ -56,9 +64,11 @@ class TabContentManager : public thumbnail::ThumbnailCacheObserver {
   void SetUIResourceProvider(
       base::WeakPtr<ui::UIResourceProvider> ui_resource_provider);
 
-  // Get the live layer from the cache.
+  // Get the live layer from the cache. `tab_id` must not be
+  // `TabAndroid::kInvalidTabId`.
   scoped_refptr<cc::slim::Layer> GetLiveLayer(int tab_id);
 
+  // `tab_id` must not be `TabAndroid::kInvalidTabId`.
   TabAndroid* GetTab(int tab_id);
 
   // Returns the static ThumbnailLayer for a `tab_id`. Note that the lifecycle
@@ -67,7 +77,7 @@ class TabContentManager : public thumbnail::ThumbnailCacheObserver {
   // UpdateVisibleIds is called with all the Tab IDs that are required for
   // before calling GetStaticLayer. ThumbnailLayer's should not be retained as
   // their lifecycle is managed by this class.
-  ThumbnailLayer* GetStaticLayer(int tab_id);
+  virtual ThumbnailLayer* GetStaticLayer(int tab_id);
 
   // JNI methods.
 
@@ -78,9 +88,10 @@ class TabContentManager : public thumbnail::ThumbnailCacheObserver {
   void CaptureThumbnail(TabAndroid* tab_android,
                         float thumbnail_scale,
                         bool return_bitmap,
-                        JavaBitmapCallback callback);
+                        bool defer_until_next_frame,
+                        BitmapCallback callback);
   void CacheTabWithBitmap(TabAndroid* tab_android,
-                          const base::android::JavaRef<jobject>& bitmap,
+                          SkBitmap bitmap,
                           float thumbnail_scale);
   void InvalidateIfChanged(int32_t tab_id, const GURL& url);
   void NativeRemoveTabThumbnail(int tab_id);
@@ -89,7 +100,7 @@ class TabContentManager : public thumbnail::ThumbnailCacheObserver {
   void OnUIResourcesWereEvicted();
   void WaitForJpegTabThumbnail(int32_t tab_id,
                                base::OnceCallback<void(bool)> callback);
-  void GetEtc1TabThumbnail(int32_t tab_id, JavaBitmapCallback callback);
+  void GetEtc1TabThumbnail(int32_t tab_id, BitmapCallback callback);
   void SetCaptureMinRequestTimeForTesting(int32_t time_ms);
   bool IsTabCaptureInFlightForTesting(int32_t tab_id);
 
@@ -99,6 +110,9 @@ class TabContentManager : public thumbnail::ThumbnailCacheObserver {
 
  private:
   friend class TabContentManagerTest;
+
+  using CopyFromSurfaceCallback = base::RepeatingCallback<void(
+      base::OnceCallback<void(const content::CopyFromSurfaceResult&)>)>;
 
   class TabReadbackRequest;
   using ThumbnailLayerMap = base::flat_map<int, scoped_refptr<ThumbnailLayer>>;
@@ -114,12 +128,26 @@ class TabContentManager : public thumbnail::ThumbnailCacheObserver {
                           thumbnail::ThumbnailCaptureTracker* tracker);
   void OnTabReadback(int tab_id,
                      ThumbnailCaptureTrackerPtr tracker,
-                     JavaBitmapCallback callback,
-                     bool return_bitmap,
                      float thumbnail_scale,
                      const SkBitmap& bitmap);
+  void CacheThumbnailBitmap(int tab_id,
+                            ThumbnailCaptureTrackerPtr tracker,
+                            float thumbnail_scale,
+                            const SkBitmap& bitmap);
+  std::unique_ptr<TabReadbackRequest> TakePendingReadback(
+      TabReadbackRequestMap::iterator it,
+      base::ScopedClosureRunner* notify_dropped);
+  void StartTabReadbackRequest(int tab_id,
+                               content::WebContents* web_contents,
+                               float thumbnail_scale,
+                               bool return_bitmap,
+                               bool defer_until_next_frame,
+                               BitmapCallback callback);
 
-  void SendThumbnailToJava(JavaBitmapCallback callback,
+  void SeedDeferredReadbackForTesting(int tab_id, BitmapCallback callback);
+  void SetCopyFromSurfaceForTesting(CopyFromSurfaceCallback callback);
+
+  void SendThumbnailToJava(BitmapCallback callback,
                            bool need_downsampling,
                            bool result,
                            const SkBitmap& bitmap);
@@ -130,6 +158,7 @@ class TabContentManager : public thumbnail::ThumbnailCacheObserver {
   thumbnail::ThumbnailCache thumbnail_cache_;
   ThumbnailLayerMap static_layer_cache_;
   TabReadbackRequestMap pending_tab_readbacks_;
+  CopyFromSurfaceCallback copy_from_surface_for_testing_;
 
   JavaObjectWeakGlobalRef weak_java_tab_content_manager_;
   base::WeakPtrFactory<TabContentManager> weak_factory_{this};

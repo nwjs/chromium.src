@@ -26,6 +26,7 @@ class MockEmailVerificationPopupView : public EmailVerificationPopupView {
   MOCK_METHOD(void, Hide, (), (override));
   MOCK_METHOD(void, ShowLoadingState, (), (override));
   MOCK_METHOD(bool, OverlapsWithPictureInPictureWindow, (), (const, override));
+  MOCK_METHOD(bool, IsActive, (), (const, override));
 
   base::WeakPtr<MockEmailVerificationPopupView> GetWeakPtr() {
     return weak_ptr_factory_.GetWeakPtr();
@@ -38,8 +39,14 @@ class MockEmailVerificationPopupView : public EmailVerificationPopupView {
     std::move(decision_callback_).Run(confirmed);
   }
 
+  void set_settings_link_callback(base::RepeatingClosure callback) {
+    settings_link_callback_ = std::move(callback);
+  }
+  void RunSettingsLinkCallback() { settings_link_callback_.Run(); }
+
  private:
   base::OnceCallback<void(bool)> decision_callback_;
+  base::RepeatingClosure settings_link_callback_;
   base::WeakPtrFactory<MockEmailVerificationPopupView> weak_ptr_factory_{this};
 };
 

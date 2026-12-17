@@ -174,10 +174,11 @@ GpuFeatureStatus GetGpuRasterizationFeatureStatus(
 
   // Enable gpu rasterization for vulkan, unless it is overridden by
   // commandline.
+  auto* feature_list = base::FeatureList::GetInstance();
   if (features::IsUsingVulkan() &&
-      !base::FeatureList::GetInstance()->IsFeatureOverriddenFromCommandLine(
-          features::kDefaultEnableGpuRasterization.name,
-          base::FeatureList::OVERRIDE_DISABLE_FEATURE)) {
+      (!feature_list || !feature_list->IsFeatureOverriddenFromCommandLine(
+                            features::kDefaultEnableGpuRasterization.name,
+                            base::FeatureList::OVERRIDE_DISABLE_FEATURE))) {
     return kGpuFeatureStatusEnabled;
   }
 
@@ -467,20 +468,6 @@ uint32_t EstimateAmountOfTotalDiskSpaceMB() {
     }
   }
   return static_cast<uint32_t>(sum.InMiB());
-}
-
-// Only record Nvidia GPUs.
-void RecordGpuHistogram(uint32_t vendor_id, uint32_t device_id) {
-  switch (vendor_id) {
-    case 0x10de:
-      base::SparseHistogram::FactoryGet(
-          "GPU.MultiGpu.Nvidia", base::HistogramBase::kUmaTargetedHistogramFlag)
-          ->Add(device_id);
-      break;
-    default:
-      // Do nothing if it's not Nvidia.
-      break;
-  }
 }
 
 // Only record Intel NPU.
@@ -1218,28 +1205,14 @@ void RecordDevicePerfInfoHistograms() {
   UMA_HISTOGRAM_COUNTS_1000("Hardware.TotalDiskSpace",
                             device_perf_info->total_disk_space_mb / 1024);
 #if BUILDFLAG(IS_WIN)
-  UMA_HISTOGRAM_COUNTS_100("Memory.Total.SystemCommitLimit",
-                           device_perf_info->system_commit_limit_mb / 1024);
   UMA_HISTOGRAM_ENUMERATION("GPU.D3D11FeatureLevel",
                             ConvertToHistogramD3D11FeatureLevel(
                                 device_perf_info->d3d11_feature_level));
-  UMA_HISTOGRAM_ENUMERATION("GPU.HasDiscreteGpu",
-                            device_perf_info->has_discrete_gpu);
 #endif  // BUILDFLAG(IS_WIN)
   UMA_HISTOGRAM_ENUMERATION("GPU.IntelGpuGeneration",
                             device_perf_info->intel_gpu_generation);
   UMA_HISTOGRAM_BOOLEAN("GPU.SoftwareRendering",
                         device_perf_info->software_rendering);
-}
-
-void RecordDiscreteGpuHistograms(const GPUInfo& gpu_info) {
-  if (gpu_info.GpuCount() < 2)
-    return;
-  // To simplify logic, if there are multiple GPUs identified on a device,
-  // assume Nvidia is the discrete GPU.
-  RecordGpuHistogram(gpu_info.gpu.vendor_id, gpu_info.gpu.device_id);
-  for (const auto& gpu : gpu_info.secondary_gpus)
-    RecordGpuHistogram(gpu.vendor_id, gpu.device_id);
 }
 
 void RecordNpuHistograms(const GPUInfo& gpu_info) {

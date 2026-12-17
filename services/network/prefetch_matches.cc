@@ -64,6 +64,7 @@ namespace {
   DO_FIELD(referrer_policy) __VA_ARGS__                            \
   DO_FIELD(headers) __VA_ARGS__                                    \
   DO_FIELD(cors_exempt_headers) __VA_ARGS__                        \
+  DO_FIELD(content_user_agent) __VA_ARGS__                         \
   DO_FIELD(load_flags) __VA_ARGS__                                 \
   DO_FIELD(resource_type) __VA_ARGS__                              \
   DO_FIELD(priority) __VA_ARGS__                                   \
@@ -90,7 +91,6 @@ namespace {
   DO_FIELD(is_reload_navigation) __VA_ARGS__                       \
   DO_FIELD(previews_state) __VA_ARGS__                             \
   DO_FIELD(upgrade_if_insecure) __VA_ARGS__                        \
-  DO_FIELD(is_revalidating) __VA_ARGS__                            \
   DO_FIELD(revalidation_etag) __VA_ARGS__                           \
   DO_FIELD(revalidation_last_modified) __VA_ARGS__                  \
   DO_FIELD(throttling_profile_id) __VA_ARGS__                      \
@@ -188,7 +188,7 @@ enum class FieldsForUma {
   kTransitionType = 36,
   kPreviewsState = 37,
   kUpgradeIfInsecure = 38,
-  kIsRevalidating = 39,
+  // DEPRECATED: kIsRevalidating = 39,
   kThrottlingProfileId = 40,
   // DEPRECATED: kCustomProxyPreCacheHeaders = 41,
   // DEPRECATED: kCustomProxyPostCacheHeaders = 42,
@@ -219,7 +219,8 @@ enum class FieldsForUma {
   kIsReloadNavigation = 68,
   kRevalidationEtag = 69,
   kRevalidationLastModified = 70,
-  kMaxValue = kRevalidationLastModified,
+  kContentUserAgent = 71,
+  kMaxValue = kContentUserAgent,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/network/enums.xml:PrefetchMatchesResourceRequestField)
 
@@ -237,6 +238,7 @@ constexpr auto kUmaEnumMap = base::MakeFixedFlatMap<Fields, FieldsForUma>({
     {Fields::kreferrer_policy, FieldsForUma::kReferrerPolicy},
     {Fields::kheaders, FieldsForUma::kHeaders},
     {Fields::kcors_exempt_headers, FieldsForUma::kCorsExemptHeaders},
+    {Fields::kcontent_user_agent, FieldsForUma::kContentUserAgent},
     {Fields::kload_flags, FieldsForUma::kLoadFlags},
     {Fields::kresource_type, FieldsForUma::kResourceType},
     {Fields::kpriority, FieldsForUma::kPriority},
@@ -264,7 +266,6 @@ constexpr auto kUmaEnumMap = base::MakeFixedFlatMap<Fields, FieldsForUma>({
     {Fields::kis_reload_navigation, FieldsForUma::kIsReloadNavigation},
     {Fields::kpreviews_state, FieldsForUma::kPreviewsState},
     {Fields::kupgrade_if_insecure, FieldsForUma::kUpgradeIfInsecure},
-    {Fields::kis_revalidating, FieldsForUma::kIsRevalidating},
     {Fields::krevalidation_etag, FieldsForUma::kRevalidationEtag},
     {Fields::krevalidation_last_modified,
      FieldsForUma::kRevalidationLastModified},

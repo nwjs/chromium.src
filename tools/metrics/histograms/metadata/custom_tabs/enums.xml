@@ -173,7 +173,7 @@ chromium-metrics-reviews@google.com.
 
 <enum name="CustomTabsOpenType">
   <int value="0" label="New"/>
-  <int value="1" label="Omnibox"/>
+  <int value="1" label="(Obsolete) Omnibox. Removed 2026/11."/>
   <int value="2" label="RestoreOk"/>
   <int value="3" label="RestoreFail"/>
 </enum>
@@ -211,16 +211,6 @@ chromium-metrics-reviews@google.com.
   <int value="0" label="Annotated Page Content"/>
   <int value="1" label="PDF"/>
   <int value="2" label="Screenshot"/>
-</enum>
-
-<enum name="CustomTabsParallelRequestStatusOnStart">
-  <int value="0" label="No Parallel Request was requested"/>
-  <int value="1" label="Parallel request successfully started"/>
-  <int value="2" label="Failure: Chrome was not initialized"/>
-  <int value="3" label="Failure: Calling application not authorized"/>
-  <int value="4" label="Failure: Invalid URL"/>
-  <int value="5" label="Failure: Invalid referrer"/>
-  <int value="6" label="Failure: Invalid referrer for the calling session"/>
 </enum>
 
 <enum name="CustomTabsPartialCustomTabType">
@@ -264,36 +254,9 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//chrome/android/java/src/org/chromium/chrome/browser/customtabs/content/CustomTabActivityNavigationController.java:FinishReason) -->
 
-<enum name="GoogleBottomBarButtonEvent">
-  <int value="0" label="Unknown button"/>
-  <int value="1" label="Chrome Page Insights button"/>
-  <int value="2" label="Embedder Page Insights button"/>
-  <int value="3" label="Disabled Save button"/>
-  <int value="4" label="Embedder Save button"/>
-  <int value="5" label="Chrome Share button"/>
-  <int value="6" label="Embedder Share button"/>
-  <int value="7" label="Embedder Custom button"/>
-  <int value="8" label="Embedder Search button"/>
-  <int value="9" label="Chrome Search button"/>
-  <int value="10" label="Embedder Home button"/>
-  <int value="11" label="Chrome Home button"/>
-  <int value="12" label="Searchbox Home button"/>
-  <int value="13" label="Searchbox Search entrypoint"/>
-  <int value="14" label="Searchbox Voice Search button"/>
-  <int value="15" label="Searchbox Lens button"/>
-</enum>
-
 <enum name="GoogleBottomBarCreatedEvent">
   <int value="0" label="Even layout"/>
   <int value="1" label="Spotlight layout"/>
-</enum>
-
-<enum name="GoogleBottomBarVariantCreatedEvent">
-  <int value="0" label="Unknown variant"/>
-  <int value="1" label="No variant"/>
-  <int value="2" label="Double decker"/>
-  <int value="3" label="Single decker"/>
-  <int value="4" label="Single decker with right buttons"/>
 </enum>
 
 <enum name="IncognitoCCTCallerId">

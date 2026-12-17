@@ -29,6 +29,12 @@ _webui_code_cache_paks = [
   "$root_gen_dir/chrome/webui_toolbar_code_cache_resources.pak",
   "$root_gen_dir/ui/webui/resources/webui_code_cache_resources.pak",
 ]
+if (enable_webui_ntp) {
+  _webui_code_cache_paks += [
+    "$root_gen_dir/chrome/new_tab_page_code_cache_resources.pak",
+    "$root_gen_dir/chrome/new_tab_page_eager_code_cache_resources.pak",
+  ]
+}
 _webui_code_cache_pak_deps = [
   "//chrome/browser/resources:code_cache_resources",
   "//ui/webui/resources:code_cache_resources",
@@ -96,12 +102,12 @@ template("chrome_repack_percent") {
     if (is_chromeos) {
       sources += [
         "$root_gen_dir/ash/login/resources/login_resources_${percent}_percent.pak",
-        "$root_gen_dir/chrome/chromeos_app_icon_resources_${percent}_percent.pak",
+        "$root_gen_dir/ash/resources/ash_scaled_resources_${percent}_percent.pak",
         "$root_gen_dir/ui/chromeos/resources/ui_chromeos_resources_${percent}_percent.pak",
       ]
       deps += [
         "//ash/login/resources",
-        "//chrome/browser/resources/chromeos:app_icon_resources",
+        "//ash/resources:scaled_resources",
         "//ui/chromeos/resources",
       ]
       if (is_chrome_branded) {
@@ -227,13 +233,13 @@ template("chrome_extra_paks") {
       ]
     }
 
-    if (enable_webui_tabstrip_ntb) {
+    if (is_android) {
       sources += [ "$root_gen_dir/chrome/tabstrip_ntb_resources.pak" ]
     }
 
     # tabstrip_ntb bundles these when optimize_webui=true, so Android only
     # needs them in unbundled builds.
-    if (!is_android || (enable_webui_tabstrip_ntb && !optimize_webui)) {
+    if (!is_android || !optimize_webui) {
       sources += [ "$root_gen_dir/chrome/tab_strip_api_resources.pak" ]
     }
 
@@ -245,7 +251,6 @@ template("chrome_extra_paks") {
         "$root_gen_dir/chrome/actor_overlay_resources.pak",
         "$root_gen_dir/chrome/app_service_internals_resources.pak",
         "$root_gen_dir/chrome/autofill_ml_internals_resources.pak",
-        "$root_gen_dir/chrome/bookmarks_resources.pak",
         "$root_gen_dir/chrome/browser/actor/resources/actor_browser_resources.pak",
         "$root_gen_dir/chrome/browser/actor/resources/actor_common_resources.pak",
         "$root_gen_dir/chrome/browser/indigo/resources/indigo_browser_resources.pak",
@@ -254,7 +259,6 @@ template("chrome_extra_paks") {
         "$root_gen_dir/chrome/craft_resources.pak",
         "$root_gen_dir/chrome/data_sharing_resources.pak",
         "$root_gen_dir/chrome/dev_ui_resources.pak",
-        "$root_gen_dir/chrome/downloads_resources.pak",
         "$root_gen_dir/chrome/drive_picker_host_resources.pak",
         "$root_gen_dir/chrome/drive_picker_host_untrusted_resources.pak",
         "$root_gen_dir/chrome/feedback_resources.pak",
@@ -373,6 +377,7 @@ template("chrome_extra_paks") {
         "$root_gen_dir/ash/webui/file_manager/resources/file_manager_swa_resources.pak",
         "$root_gen_dir/ash/webui/file_manager/untrusted_resources/file_manager_untrusted_resources.pak",
         "$root_gen_dir/ash/webui/growth_internals_resources.pak",
+        "$root_gen_dir/ash/webui/office_fallback_resources.pak",
         "$root_gen_dir/ash/webui/recorder_app_ui/resources/recorder_app_resources.pak",
         "$root_gen_dir/ash/wm/overview/birch/resources/coral_resources.pak",
         "$root_gen_dir/chrome/account_manager_resources.pak",
@@ -380,7 +385,6 @@ template("chrome_extra_paks") {
         "$root_gen_dir/chrome/app_install_resources.pak",
         "$root_gen_dir/chrome/bluetooth_pairing_dialog_resources.pak",
         "$root_gen_dir/chrome/cloud_upload_resources.pak",
-        "$root_gen_dir/chrome/common/chromeos/extensions/chromeos_system_extensions_resources.pak",
         "$root_gen_dir/chrome/cros_styles_resources.pak",
         "$root_gen_dir/chrome/crostini_installer_resources.pak",
         "$root_gen_dir/chrome/cryptohome_resources.pak",
@@ -405,7 +409,6 @@ template("chrome_extra_paks") {
         "$root_gen_dir/chrome/nearby_share_dialog_resources.pak",
         "$root_gen_dir/chrome/network_ui_resources.pak",
         "$root_gen_dir/chrome/notification_tester_resources.pak",
-        "$root_gen_dir/chrome/office_fallback_resources.pak",
         "$root_gen_dir/chrome/office_web_app_resources.pak",
         "$root_gen_dir/chrome/oobe_resources.pak",
         "$root_gen_dir/chrome/orca_resources.pak",
@@ -424,6 +427,7 @@ template("chrome_extra_paks") {
         "$root_gen_dir/chromeos/ash/ash_resources.pak",
         "$root_gen_dir/chromeos/ash/components/emoji/emoji.pak",
         "$root_gen_dir/chromeos/ash/experiences/extensions/chromeos_extensions_resources.pak",
+        "$root_gen_dir/chromeos/ash/experiences/extensions/common/telemetry/chromeos_system_extensions_resources.pak",
         "$root_gen_dir/chromeos/chromeos_boca_app_bundle_resources.pak",
         "$root_gen_dir/chromeos/chromeos_help_app_bundle_resources.pak",
         "$root_gen_dir/chromeos/chromeos_help_app_kids_magazine_bundle_resources.pak",
@@ -485,10 +489,10 @@ template("chrome_extra_paks") {
         "//ash/webui/vc_background_ui/resources",
         "//ash/wm/overview/birch/resources:coral_resources",
         "//chrome/browser/resources:office_web_app_resources",
-        "//chrome/common/chromeos/extensions:resources",
         "//chromeos/ash/components/emoji:resources",
         "//chromeos/ash/experiences/arc/input_overlay/resources",
         "//chromeos/ash/experiences/extensions:resources",
+        "//chromeos/ash/experiences/extensions/common/telemetry:resources",
         "//chromeos/ash/resources",
         "//ui/chromeos/styles:cros_styles_resources",
         "//ui/file_manager:file_manager_gen_resources",
@@ -590,6 +594,16 @@ template("chrome_extra_paks") {
       deps += [ "//chrome/browser/resources/certificate_viewer:resources" ]
     }
 
+    if (enable_webui_bookmarks) {
+      sources += [ "$root_gen_dir/chrome/bookmarks_resources.pak" ]
+      deps += [ "//chrome/browser/resources/bookmarks:resources" ]
+    }
+
+    if (enable_webui_downloads) {
+      sources += [ "$root_gen_dir/chrome/downloads_resources.pak" ]
+      deps += [ "//chrome/browser/resources/downloads:resources" ]
+    }
+
     if (enable_webui_history) {
       sources += [ "$root_gen_dir/chrome/history_resources.pak" ]
       deps += [ "//chrome/browser/resources/history:resources" ]
@@ -610,7 +624,6 @@ template("chrome_extra_paks") {
         "$root_gen_dir/chrome/app_home_resources.pak",
         "$root_gen_dir/chrome/app_settings_resources.pak",
         "$root_gen_dir/chrome/browser_switch_resources.pak",
-        "$root_gen_dir/chrome/on_device_translation_internals_resources.pak",
         "$root_gen_dir/chrome/signin_history_sync_optin_resources.pak",
         "$root_gen_dir/chrome/updater_resources.pak",
       ]
@@ -658,7 +671,7 @@ template("chrome_extra_paks") {
       deps += [ "//chrome/browser/resources/default_browser/visual_guided_setter:resources" ]
     }
 
-    if (safe_browsing_mode == 1) {
+    if (safe_browsing_mode != 0) {
       sources += [ "$root_gen_dir/chrome/reset_password_resources.pak" ]
       deps += [ "//chrome/browser/resources/reset_password:resources" ]
     }

@@ -13,6 +13,7 @@
 
 #include "base/check.h"
 #include "base/functional/callback_forward.h"
+#include "base/i18n/language_tag.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/notreached.h"
@@ -287,7 +288,7 @@ optional<ModelError> AutofillProfileInitialSyncDifferenceTracker::FlushToSync(
 
 optional<ModelError>
 AutofillProfileInitialSyncDifferenceTracker::MergeSimilarEntriesForInitialSync(
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   if (!GetLocalOnlyEntries()) {
     return ModelError(
         FROM_HERE,

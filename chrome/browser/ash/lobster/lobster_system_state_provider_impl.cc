@@ -99,7 +99,6 @@ specialized_features::FeatureAccessConfig CreateFeatureAccessConfig() {
     return config;
   }
 
-  config.feature_flag = &ash::features::kLobster;
   config.feature_management_flag = &ash::features::kFeatureManagementLobster;
   config.capability_callback =
       base::BindRepeating([](AccountCapabilities capabilities) {
@@ -182,14 +181,6 @@ ash::LobsterSystemState LobsterSystemStateProviderImpl::GetSystemState(
   if (!IsInputTypeAllowed(text_input_context.text_input_type)) {
     system_state.status = ash::LobsterStatus::kBlocked;
     system_state.failed_checks.Put(ash::LobsterSystemCheck::kInvalidInputField);
-  }
-
-  if (!ash::features::IsLobsterEnabledForManagedUsers() &&
-      pref_->IsManagedPreference(
-          ash::prefs::kLobsterEnterprisePolicySettings)) {
-    system_state.status = ash::LobsterStatus::kBlocked;
-    system_state.failed_checks.Put(
-        ash::LobsterSystemCheck::kForcedDisabledOnManagedUsers);
   }
 
   if (pref_->GetInteger(ash::prefs::kLobsterEnterprisePolicySettings) ==

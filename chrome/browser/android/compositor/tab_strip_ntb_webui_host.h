@@ -33,6 +33,8 @@ class TabStripService;
 
 namespace android {
 
+class TabStripWindowTracker;
+
 // Native counterpart of the Java NtbWebUiCoordinator. Owns the
 // TabStripService and the WebContents that renders
 // chrome://tabstrip-ntb.top-chrome/, and exposes its compositor layer so that
@@ -55,6 +57,10 @@ class TabStripNtbWebUiHost
   // TabStripService. Must be called at most once, with a TabModel belonging to
   // the same Profile passed at construction.
   void SetTabModel(TabModel* tab_model);
+  // Starts loading the WebUI. It should be called once the WebContents is
+  // attached to its WindowAndroid, so that the first load uses the window's
+  // ColorProvider.
+  void StartLoad();
   void Resize(int32_t width_px, int32_t height_px);
   void SetButtonVisible(bool visible);
   // Returns the hosted WebContents. It stays owned by this object.
@@ -69,6 +75,9 @@ class TabStripNtbWebUiHost
                               content::RenderFrameHost* new_host) override;
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override;
+  void DidFinishNavigation(
+      content::NavigationHandle* navigation_handle) override;
+  void DOMContentLoaded(content::RenderFrameHost* render_frame_host) override;
   void OnFirstContentfulPaintInPrimaryMainFrame(
       base::TimeTicks presentation_time) override;
 
@@ -89,18 +98,26 @@ class TabStripNtbWebUiHost
   void OnTabModelRemoved(TabModel* tab_model) override;
 
  private:
-  void LoadWebUi();
   void Reset();
 
   // The TabModel the service operates on. Null until SetTabModel() is called
   // or after Reset().
   raw_ptr<TabModel> tab_model_ = nullptr;
   base::TimeTicks activity_creation_time_;
+  // Registers this window with the per-profile window count. Null after
+  // Reset(), so that a host without a WebContents no longer counts.
+  std::unique_ptr<TabStripWindowTracker> window_tracker_;
   bool recorded_first_paint_ = false;
   // How many times the NTB WebUI renderer has exited. Cleared after
   // `kCrashRecoverResetInterval` has passed without a crash.
   uint32_t crash_count_ = 0;
   base::TimeTicks last_crash_time_;
+  // Milestones of the load that produces the first paint, used to record the
+  // startup phase histograms at first paint. Cleared if the renderer exits
+  // before first paint, so that the reload is measured instead.
+  base::TimeTicks navigation_start_time_;
+  base::TimeTicks commit_time_;
+  base::TimeTicks dom_content_loaded_time_;
   base::android::ScopedJavaGlobalRef<jobject> java_coordinator_;
   // Declared before |web_contents_| so that it is destroyed after it. Null
   // once |tab_model_| is destroyed.

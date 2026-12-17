@@ -637,9 +637,7 @@ class SearchJourneyCueBrowserTest : public SearchJourneyRestoreBrowserTest {
  public:
   SearchJourneyCueBrowserTest() {
     cueing_feature_list_.InitWithFeatures(
-        {contextual_cueing::kContextualCueingV2,
-         contextual_cueing::kContextualCueingV2MultiSource},
-        {});
+        {contextual_cueing::kContextualCueingV2}, {});
   }
 
  protected:
@@ -1187,11 +1185,6 @@ class FakeNonAbaCueTarget : public contextual_cueing::CueTarget {
       std::move(generate_callback).Run(std::move(cue));
     });
     std::move(callback).Run(/*eligible=*/true, std::move(generator));
-  }
-  bool IsPageEligible(
-      const page_content_annotations::PageContentAnnotationsResult& result,
-      content::WebContents* active_web_contents) const override {
-    return false;
   }
   void OnAnchoredMessageClicked(contextual_cueing::CueActionData) override {}
   void OnEditPrompt(contextual_cueing::CueActionData) override {}

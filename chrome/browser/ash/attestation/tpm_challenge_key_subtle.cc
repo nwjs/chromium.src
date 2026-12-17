@@ -40,6 +40,7 @@
 #include "chromeos/dbus/tpm_manager/tpm_manager_client.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_service.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 
 namespace ash {
 namespace attestation {
@@ -174,7 +175,9 @@ std::string GetKeyNameWithDefault(VerifiedAccessFlow flow_type,
 
 TpmChallengeKeySubtleImpl::TpmChallengeKeySubtleImpl()
     : default_attestation_flow_(std::make_unique<AttestationFlowAdaptive>(
-          std::make_unique<AttestationCAClient>())),
+          // TODO(crbug.com/404129439): Avoid using g_browser_process.
+          std::make_unique<AttestationCAClient>(
+              g_browser_process->shared_url_loader_factory()))),
       attestation_flow_(default_attestation_flow_.get()) {
   policy::DeviceCloudPolicyManagerAsh* manager =
       g_browser_process->platform_part()
@@ -716,7 +719,9 @@ void TpmChallengeKeySubtleImpl::SignChallengeCallback(
 void TpmChallengeKeySubtleImpl::StartRegisterKeyStep(
     TpmChallengeKeyCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  CHECK(callback_.is_null(), base::NotFatalUntil::M161);
+  // TODO(crbug.com/589420061): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(callback_.is_null());
   CHECK(will_register_key_, base::NotFatalUntil::M161);
 
   callback_ = std::move(callback);

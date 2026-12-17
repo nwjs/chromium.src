@@ -15,6 +15,7 @@
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/tab_list/tab_removed_reason.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/sessions/session_tab_group_utils.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/sessions/content/session_tab_helper.h"
@@ -33,7 +34,8 @@ void UpdateTabGroupSessionMetadata(Profile& profile,
                                    TabStripModel& tab_strip_model,
                                    SessionID session_id,
                                    const tab_groups::TabGroupId& group_id) {
-  if (!tab_strip_model.IsPersistableTabGroup(group_id)) {
+  if (!session_tab_group_utils::IsPersistableTabGroup(tab_strip_model,
+                                                      group_id)) {
     return;
   }
   SessionService* const session_service =
@@ -51,7 +53,8 @@ void UpdateTabGroupSessionMetadata(Profile& profile,
 void PromoteClosedTabsForGroup(Profile& profile,
                                TabStripModel& tab_strip_model,
                                const tab_groups::TabGroupId& group_id) {
-  if (!tab_strip_model.IsPersistableTabGroup(group_id)) {
+  if (!session_tab_group_utils::IsPersistableTabGroup(tab_strip_model,
+                                                      group_id)) {
     return;
   }
   sessions::TabRestoreService* const tab_restore_service =
@@ -264,19 +267,19 @@ void SessionServiceBrowserHelper::OnTabGroupChanged(
   }
 }
 
-void SessionServiceBrowserHelper::OnTabPinnedStateChanged(
-    tabs::TabInterface* tab,
-    int index) {
+void SessionServiceBrowserHelper::OnTabPinnedStateChanged(tabs::TabHandle tab) {
   // See comment in `OnTabGroupChanged`.
   // TODO(crbug.com/575984047): CHECK-exclusion: Convert to a CHECK once we are
   // confident it won't be triggered.
   DCHECK(!IsRelevantToAppSessionService(browser_type_));
+  tabs::TabInterface* tab_interface = tab.Get();
   SessionService* session_service =
       SessionServiceFactory::GetForProfileIfExisting(&*profile_);
-  if (session_service) {
+  if (session_service && tab_interface) {
     session_service->SetPinnedState(
-        session_id_, sessions::SessionTabHelper::IdForTab(tab->GetContents()),
-        tab->IsPinned());
+        session_id_,
+        sessions::SessionTabHelper::IdForTab(tab_interface->GetContents()),
+        tab_interface->IsPinned());
   }
 }
 
@@ -284,9 +287,10 @@ void SessionServiceBrowserHelper::TabGroupedStateChanged(
     TabStripModel* tab_strip_model,
     std::optional<tab_groups::TabGroupId> old_group,
     std::optional<tab_groups::TabGroupId> new_group,
-    tabs::TabInterface* tab,
-    int index) {
-  UpdateTabGroupSessionDataForTab(tab, new_group);
+    tabs::TabHandle tab) {
+  if (tabs::TabInterface* tab_interface = tab.Get()) {
+    UpdateTabGroupSessionDataForTab(tab_interface, new_group);
+  }
 }
 
 void SessionServiceBrowserHelper::OnSplitTabChanged(
@@ -358,7 +362,8 @@ void SessionServiceBrowserHelper::SyncHistoryWithTabs(int index) {
 
         session_service->SetTabGroup(
             session_id_, tab_id,
-            tab_strip_model_->GetPersistableTabGroupForTab(current_index));
+            session_tab_group_utils::GetPersistableTabGroupForTab(
+                *tab_strip_model_, current_index));
       }
     }
     current_index++;
@@ -371,7 +376,8 @@ void SessionServiceBrowserHelper::UpdateTabGroupSessionDataForTab(
   // See comment in `OnTabGroupChanged`.
   CHECK(!IsRelevantToAppSessionService(browser_type_),
         base::NotFatalUntil::M162);
-  if (group.has_value() && !tab_strip_model_->IsPersistableTabGroup(*group)) {
+  if (group.has_value() && !session_tab_group_utils::IsPersistableTabGroup(
+                               *tab_strip_model_, *group)) {
     group = std::nullopt;
   }
   SessionService* const session_service =
@@ -388,8 +394,9 @@ void SessionServiceBrowserHelper::UpdateTabGroupSessionDataForTab(
 void SessionServiceBrowserHelper::UpdateSplitTabSessionData(
     tabs::TabInterface* tab,
     std::optional<split_tabs::SplitTabId> split_id) {
-  CHECK(!IsRelevantToAppSessionService(browser_type_),
-        base::NotFatalUntil::M162);
+  // TODO(crbug.com/587922488): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!IsRelevantToAppSessionService(browser_type_));
   SessionService* const session_service =
       SessionServiceFactory::GetForProfile(&*profile_);
   if (!session_service) {

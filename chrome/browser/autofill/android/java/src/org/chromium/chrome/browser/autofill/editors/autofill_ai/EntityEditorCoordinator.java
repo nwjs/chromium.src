@@ -12,6 +12,7 @@ import androidx.fragment.app.FragmentActivity;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.autofill.PersonalDataManagerFactory;
+import org.chromium.chrome.browser.autofill.autofill_ai.EntityDataManagerFactory;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.components.autofill.autofill_ai.DetailsForUpsertPass;
@@ -32,7 +33,7 @@ public class EntityEditorCoordinator {
          * The user committed changes by pressing the "Done" button.
          *
          * @param entityInstance the entity instance with all updates applied.
-         * @param descriptionStringId the resource ID of the string used to describe the storage
+         * @param descriptionStringIds the resource IDs of the strings used to describe the storage
          *     used.
          * @param acceptButtonStringId the resource ID of the string used as the accept button for
          *     the consent.
@@ -41,14 +42,9 @@ public class EntityEditorCoordinator {
          */
         default void onDone(
                 EntityInstance entityInstance,
-                int descriptionStringId,
+                int[] descriptionStringIds,
                 int acceptButtonStringId,
-                byte @Nullable [] legalMessageToken) {
-            onDone(entityInstance, descriptionStringId, acceptButtonStringId);
-        }
-
-        default void onDone(
-                EntityInstance entityInstance, int descriptionStringId, int acceptButtonStringId) {}
+                byte @Nullable [] legalMessageToken) {}
 
         /**
          * The user has confirmed deletion of this entity instance.
@@ -63,6 +59,9 @@ public class EntityEditorCoordinator {
          * (when the entity is a private pass).
          */
         default void onOpenGoogleWallet(boolean isPrivateEntity) {}
+
+        /** The user clicked the "Privacy Policy" link in the source notice. */
+        default void onOpenPrivacyPolicy() {}
     }
 
     /**
@@ -87,6 +86,7 @@ public class EntityEditorCoordinator {
                         profile,
                         assumeNonNull(IdentityServicesProvider.get().getIdentityManager(profile)),
                         PersonalDataManagerFactory.getForProfile(profile),
+                        EntityDataManagerFactory.getForProfile(profile),
                         entityInstance,
                         detailsForUpsertPass != null
                                 ? detailsForUpsertPass.getLegalMessageLines()
@@ -108,20 +108,6 @@ public class EntityEditorCoordinator {
         PropertyModelChangeProcessor.create(
                 mEditorModel, mEditorView, EntityEditorViewBinder::bindEditorDialogView);
         mEditorModel.set(VISIBLE, true);
-    }
-
-    /**
-     * Check if current editor dialog is visible to the user.
-     *
-     * @return true if this editor is visible to the user, false otherwise.
-     */
-    public boolean isShowing() {
-        return mEditorView.isShowing();
-    }
-
-    /** Dismiss currently visible editor dialog. */
-    public void dismiss() {
-        mEditorView.dismiss();
     }
 
     EntityEditorView getEntityEditorViewForTest() {

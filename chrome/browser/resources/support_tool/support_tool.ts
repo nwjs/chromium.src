@@ -15,6 +15,7 @@ import type {CrButtonElement} from 'chrome://resources/cr_elements/cr_button/cr_
 import type {CrToastElement} from 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
 import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
 import {WebUiListenerMixinLit} from 'chrome://resources/cr_elements/web_ui_listener_mixin_lit.js';
+import {assertNotReachedCase} from 'chrome://resources/js/assert.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
@@ -110,27 +111,27 @@ export class SupportToolElement extends SupportToolElementBase {
     }
   }
 
-  protected onDataExportStarted_() {
+  private onDataExportStarted_() {
     this.selectedPage_ = SupportToolPageIndex.EXPORT_SPINNER;
   }
 
-  protected onDataCollectionCompleted_(piiItems: PiiDataItem[]) {
+  private onDataCollectionCompleted_(piiItems: PiiDataItem[]) {
     this.$.piiSelection.updateDetectedPiiItems(piiItems);
     this.selectedPage_ = SupportToolPageIndex.PII_SELECTION;
   }
 
-  protected onDataCollectionCancelled_() {
+  private onDataCollectionCancelled_() {
     // Change the selected page into issue details page so they user can restart
     // data collection if they want.
     this.selectedPage_ = SupportToolPageIndex.ISSUE_DETAILS;
   }
 
-  protected displayError_(errorMessage: string) {
+  private displayError_(errorMessage: string) {
     this.errorMessage_ = errorMessage;
     this.$.errorMessageToast.show();
   }
 
-  protected onDataExportCompleted_(result: DataExportResult) {
+  private onDataExportCompleted_(result: DataExportResult) {
     if (result.success) {
       // Show the exported data path to user in data export page if the data
       // export is successful.
@@ -144,7 +145,7 @@ export class SupportToolElement extends SupportToolElementBase {
     }
   }
 
-  protected onDataCollectionStart_(result: StartDataCollectionResult) {
+  private onDataCollectionStart_(result: StartDataCollectionResult) {
     if (result.success) {
       this.selectedPage_ = SupportToolPageIndex.SPINNER;
     } else {
@@ -208,7 +209,7 @@ export class SupportToolElement extends SupportToolElementBase {
         this.$.dataExportDone.ensureFocusOnPageHeader();
         break;
       default:
-        break;
+        assertNotReachedCase(this.selectedPage_);
     }
   }
 }

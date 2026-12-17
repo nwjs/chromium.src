@@ -21,6 +21,49 @@ namespace blink {
 
 namespace {
 
+const GridLanesItemData& FirstPlacedItemInLane(
+    const GridLaneData& lane_data,
+    const GridLanesGapGeometryState& state) {
+  CHECK(!lane_data.item_data.empty());
+  const auto* item = (state.is_fill_reverse ? lane_data.item_data.back()
+                                            : lane_data.item_data.front())
+                         .Get();
+  while (!item->items_densely_packed_above.empty()) {
+    const auto& packed_items = item->items_densely_packed_above;
+    item = (state.is_fill_reverse ? packed_items.back() : packed_items.front())
+               .Get();
+  }
+  return *item;
+}
+
+// https://github.com/w3c/csswg-drafts/issues/14684#issuecomment-6928803010,
+//  a spanning item has a preceding gutter in every spanned track if any spanned
+//  track has an earlier item.
+bool HasPrecedingItemInSpannedLanes(const GridLanesItemData& item,
+                                    const GridLanesDataVector& grid_lanes,
+                                    GridTrackSizingDirection direction,
+                                    const GridLanesGapGeometryState& state) {
+  const wtf_size_t span_size = item.item->SpanSize(direction);
+  if (span_size <= 1) {
+    return false;
+  }
+  // Update the cached state on the shared placement data as lanes are
+  // traversed.
+  std::optional<bool>& cached =
+      item.grid_lanes_placement_data->has_preceding_item_in_spanned_lanes;
+  if (cached.has_value()) {
+    return *cached;
+  }
+  cached = std::ranges::any_of(
+      base::span(grid_lanes)
+          .subspan(item.item->StartLine(direction), span_size),
+      [&](const GridLaneData& lane_data) {
+        return FirstPlacedItemInLane(lane_data, state)
+                   .grid_lanes_placement_data != item.grid_lanes_placement_data;
+      });
+  return *cached;
+}
+
 // Maps a forward stacking-axis offset, measured from the start of placement, to
 // its final offset after fill-reverse and content alignment.
 LayoutUnit FinalStackingOffset(LayoutUnit forward_offset,
@@ -78,30 +121,6 @@ void AppendEmptyOpening(const TrackOpeningCoordinates& opening,
   CHECK(lane_openings.empty() ||
         opening.start_position >= lane_openings.back().end_position);
   lane_openings.push_back(opening);
-}
-
-// Adds cross gaps at an item's final border-box start and end. Items with
-// available alignment space use kItemStart/kItemEnd; all others use the
-// occupancy-only types.
-void AppendOccupancyCrossGaps(const TrackOpeningCoordinates& bounds,
-                             bool has_alignment_space,
-                             GridTrackSizingDirection direction,
-                             LayoutUnit grid_axis_offset,
-                             Vector<CrossGap>& cross_gaps) {
-  const LogicalOffset start =
-      direction == kForColumns
-          ? LogicalOffset(grid_axis_offset, bounds.start_position)
-          : LogicalOffset(bounds.start_position, grid_axis_offset);
-  const LogicalOffset end =
-      direction == kForColumns
-          ? LogicalOffset(grid_axis_offset, bounds.end_position)
-          : LogicalOffset(bounds.end_position, grid_axis_offset);
-  cross_gaps.emplace_back(
-      start, has_alignment_space ? CrossGap::Type::kItemStart
-                                 : CrossGap::Type::kOccupiedStart);
-  cross_gaps.emplace_back(
-      end, has_alignment_space ? CrossGap::Type::kItemEnd
-                               : CrossGap::Type::kOccupiedEnd);
 }
 
 auto CrossGapLess(GridTrackSizingDirection direction) {
@@ -177,6 +196,48 @@ class LaneGutterCursor {
   wtf_size_t index_ = 0;
 };
 
+// Rejects boundaries outside the content or covered by gutters in this lane
+// or its neighbors.
+class LaneBoundaryFilter {
+  STACK_ALLOCATED();
+
+ public:
+  LaneBoundaryFilter(const Vector<CrossGap>& own_gutters,
+                     const Vector<CrossGap>* before_gutters,
+                     const Vector<CrossGap>* after_gutters,
+                     GridTrackSizingDirection direction,
+                     LayoutUnit half_width,
+                     LayoutUnit content_start,
+                     LayoutUnit content_end)
+      : own_(&own_gutters, direction, half_width, content_start, content_end),
+        before_(before_gutters,
+                direction,
+                half_width,
+                content_start,
+                content_end),
+        after_(after_gutters,
+               direction,
+               half_width,
+               content_start,
+               content_end),
+        content_start_(content_start),
+        content_end_(content_end) {}
+
+  bool IsNeeded(LayoutUnit offset) {
+    // Own gutters cover both sides. A neighboring gutter covers only its side.
+    return offset > content_start_ && offset < content_end_ &&
+           !own_.Covers(offset) &&
+           !(before_.Covers(offset) && after_.Covers(offset));
+  }
+
+ private:
+  LaneGutterCursor own_;
+  LaneGutterCursor before_;
+  LaneGutterCursor after_;
+  LayoutUnit content_start_;
+  LayoutUnit content_end_;
+};
+
 }  // namespace
 
 GridLanesGapAccumulator::GridLanesGapAccumulator(const ComputedStyle& style)
@@ -195,6 +256,9 @@ void GridLanesGapAccumulator::BuildMainGaps(
     const GridLayoutTrackCollection& grid_axis_tracks) {
   collapsed_track_indexes_ = &grid_axis_tracks.CollapsedTrackIndexes();
   raw_track_count_ = grid_axis_tracks.EndLineOfImplicitGrid();
+  const GridTrackSizingDirection grid_axis_direction =
+      grid_axis_tracks.Direction();
+  gap_geometry_->SetMainDirection(grid_axis_direction);
   const GridTrackGapData gap_data = BuildGridTrackGapData(
       grid_axis_tracks, GridTrackGapType::kMain, *gap_geometry_);
   const wtf_size_t track_count = UncollapsedTrackCount();
@@ -204,9 +268,6 @@ void GridLanesGapAccumulator::BuildMainGaps(
 
   const LayoutUnit gutter_size = grid_axis_tracks.GutterSize();
 
-  const GridTrackSizingDirection grid_axis_direction =
-      grid_axis_tracks.Direction();
-  gap_geometry_->SetMainDirection(grid_axis_direction);
   if (grid_axis_direction == kForColumns) {
     gap_geometry_->SetInlineGapSize(gutter_size);
     gap_geometry_->SetContentInlineOffsets(gap_data.content_start,
@@ -333,11 +394,49 @@ LogicalRect GridLanesGapAccumulator::FinalItemBounds(
   return {child.offset, fragment.Size()};
 }
 
+Vector<TrackOpeningCoordinates>
+GridLanesGapAccumulator::SpannerBlockedIntervals(
+    const LaneItems& lane_items,
+    const GridLanesGapGeometryState& state,
+    const BoxFragmentBuilder& builder) const {
+  Vector<TrackOpeningCoordinates> intervals;
+  bool is_sorted = true;
+  const auto direction = gap_geometry_->GetMainDirection();
+  const bool is_for_columns = direction == kForColumns;
+  for (const auto& item : lane_items) {
+    // Only non-start entries span the main gap before this lane.
+    if (item->is_item_start) {
+      continue;
+    }
+    const auto item_bounds = FinalItemBounds(*item, builder);
+    TrackOpeningCoordinates bounds{
+        is_for_columns ? item_bounds.BlockStartOffset()
+                       : item_bounds.InlineStartOffset(),
+        is_for_columns ? item_bounds.BlockEndOffset()
+                       : item_bounds.InlineEndOffset()};
+    bounds.start_position -= state.stacking_gap;
+    bounds.end_position += state.stacking_gap;
+    if (!intervals.empty() &&
+        bounds.start_position < intervals.back().start_position) {
+      is_sorted = false;
+    }
+    intervals.push_back(bounds);
+  }
+  if (!is_sorted) {
+    std::ranges::sort(intervals, {}, &TrackOpeningCoordinates::start_position);
+  }
+  DCHECK(std::ranges::is_sorted(intervals, {},
+                                &TrackOpeningCoordinates::start_position));
+  return intervals;
+}
+
 Vector<CrossGap> GridLanesGapAccumulator::BuildArtificialCrossGaps(
     const LaneItems& lane_items,
     wtf_size_t compact_track_index,
+    const Vector<Vector<CrossGap>>& lane_gutters,
     const GridLanesGapGeometryState& state,
-    const BoxFragmentBuilder& builder) {
+    const BoxFragmentBuilder& builder,
+    Vector<GridLanesOccupancyEvent>& occupancy) {
   const auto direction = gap_geometry_->GetMainDirection();
   const auto cross_direction = OppositeDirection(direction);
   const bool is_for_columns = direction == kForColumns;
@@ -345,16 +444,10 @@ Vector<CrossGap> GridLanesGapAccumulator::BuildArtificialCrossGaps(
       gap_geometry_->GridAxisOffsetForLaneBoundary(compact_track_index);
   const LayoutUnit lane_end =
       gap_geometry_->GridAxisOffsetForLaneBoundary(compact_track_index + 1);
-  const auto make_boundary = [&](LayoutUnit offset, CrossGap::Type type) {
-    return CrossGap(direction == kForColumns
-                        ? LogicalOffset(grid_axis_offset, offset)
-                        : LogicalOffset(offset, grid_axis_offset),
-                    type);
-  };
-  Vector<CrossGap> occupied_edges;
-  occupied_edges.ReserveInitialCapacity(2 * lane_items.size());
-  Vector<CrossGap> spanner_starts;
-  Vector<CrossGap> spanner_ends;
+  using Kind = GridLanesOccupancyEvent::Kind;
+  occupancy.ReserveInitialCapacity(2 * lane_items.size());
+  Vector<LayoutUnit> spanner_starts;
+  Vector<LayoutUnit> spanner_ends;
   const auto& alignment_items =
       items_with_alignment_space_[compact_track_index];
   wtf_size_t alignment_item_index = 0;
@@ -391,101 +484,97 @@ Vector<CrossGap> GridLanesGapAccumulator::BuildArtificialCrossGaps(
     if (is_spanner) {
       // Record the stacking-axis clearance: one stacking gap before and after
       // the spanner's final border box.
-      spanner_starts.push_back(
-          make_boundary(bounds.start_position - state.stacking_gap,
-                        CrossGap::Type::kSpannerBoundary));
-      spanner_ends.push_back(
-          make_boundary(bounds.end_position + state.stacking_gap,
-                        CrossGap::Type::kSpannerBoundary));
+      spanner_starts.push_back(bounds.start_position - state.stacking_gap);
+      spanner_ends.push_back(bounds.end_position + state.stacking_gap);
     }
 
     if (!occupies_lane) {
       continue;
     }
-    AppendOccupancyCrossGaps(bounds, has_alignment_space, direction,
-                             grid_axis_offset, occupied_edges);
+    occupancy.push_back(GridLanesOccupancyEvent{
+        bounds.start_position,
+        has_alignment_space ? Kind::kItemStart : Kind::kOccupiedStart});
+    occupancy.push_back(GridLanesOccupancyEvent{
+        bounds.end_position,
+        has_alignment_space ? Kind::kItemEnd : Kind::kOccupiedEnd});
   }
   CHECK_EQ(alignment_item_index, alignment_items.size());
-  // Start and end streams are checked separately: overlapping boxes can have
-  // ordered starts but disordered ends. Applying the same stacking gap to
-  // every offset in a stream cannot change its order.
-  EnsureCrossGapsOrdered(spanner_starts, cross_direction);
-  EnsureCrossGapsOrdered(spanner_ends, cross_direction);
-  // Final alignment, negative margins, and overlap can reorder individual
-  // item edges. Sort only when the final cross-gap order is inverted.
-  EnsureCrossGapsOrdered(occupied_edges, cross_direction);
+  const LayoutUnit content_start = is_for_columns
+                                       ? gap_geometry_->GetContentBlockStart()
+                                       : gap_geometry_->GetContentInlineStart();
+  const LayoutUnit content_end = is_for_columns
+                                     ? gap_geometry_->GetContentBlockEnd()
+                                     : gap_geometry_->GetContentInlineEnd();
+  const auto occupancy_less = [](const GridLanesOccupancyEvent& a,
+                                 const GridLanesOccupancyEvent& b) {
+    return std::pair{a.offset, a.kind} < std::pair{b.offset, b.kind};
+  };
+  if (!std::ranges::is_sorted(occupancy, occupancy_less)) {
+    std::ranges::sort(occupancy, occupancy_less);
+  }
+  const auto& own_gutters = lane_gutters.at(compact_track_index);
+  const auto* before_gutters = compact_track_index > 0
+                                   ? &lane_gutters[compact_track_index - 1]
+                                   : nullptr;
+  const auto* after_gutters = compact_track_index + 1 < lane_gutters.size()
+                                  ? &lane_gutters[compact_track_index + 1]
+                                  : nullptr;
+  LaneBoundaryFilter item_filter(own_gutters, before_gutters, after_gutters,
+                                 cross_direction, state.stacking_gap / 2,
+                                 content_start, content_end);
+  Vector<CrossGap> item_boundaries;
+  for (const auto& event : occupancy) {
+    const bool is_start = event.kind == Kind::kItemStart;
+    if (!is_start && event.kind != Kind::kItemEnd) {
+      continue;
+    }
+    if (item_filter.IsNeeded(event.offset)) {
+      item_boundaries.emplace_back(
+          is_for_columns ? LogicalOffset(grid_axis_offset, event.offset)
+                         : LogicalOffset(event.offset, grid_axis_offset),
+          is_start ? CrossGap::Type::kItemStart : CrossGap::Type::kItemEnd);
+    }
+  }
+  DCHECK(std::ranges::is_sorted(occupancy, occupancy_less));
+
+  const auto build_spanner_boundaries = [&](Vector<LayoutUnit>& offsets) {
+    // Overlapping boxes can have ordered starts but disordered ends.
+    if (!std::ranges::is_sorted(offsets)) {
+      std::ranges::sort(offsets);
+    }
+    LaneBoundaryFilter filter(own_gutters, before_gutters, after_gutters,
+                              cross_direction, state.stacking_gap / 2,
+                              content_start, content_end);
+    Vector<CrossGap> boundaries;
+    for (const LayoutUnit offset : offsets) {
+      if (filter.IsNeeded(offset)) {
+        boundaries.emplace_back(is_for_columns
+                                    ? LogicalOffset(grid_axis_offset, offset)
+                                    : LogicalOffset(offset, grid_axis_offset),
+                                CrossGap::Type::kSpannerBoundary);
+      }
+    }
+    return boundaries;
+  };
+  const auto start_boundaries = build_spanner_boundaries(spanner_starts);
+  const auto end_boundaries = build_spanner_boundaries(spanner_ends);
   return MergeCrossGaps(
-      occupied_edges,
-      MergeCrossGaps(spanner_starts, spanner_ends, cross_direction),
+      item_boundaries,
+      MergeCrossGaps(start_boundaries, end_boundaries, cross_direction),
       cross_direction);
 }
 
-void GridLanesGapAccumulator::FilterArtificialCrossGaps(
-    Vector<CrossGap>& boundaries,
-    wtf_size_t compact_track_index,
-    const Vector<Vector<CrossGap>>& lane_gutters,
-    LayoutUnit stacking_gap) const {
-  const auto direction = OppositeDirection(gap_geometry_->GetMainDirection());
-  const LayoutUnit content_start = direction == kForRows
-                                       ? gap_geometry_->GetContentBlockStart()
-                                       : gap_geometry_->GetContentInlineStart();
-  const LayoutUnit content_end = direction == kForRows
-                                     ? gap_geometry_->GetContentBlockEnd()
-                                     : gap_geometry_->GetContentInlineEnd();
-  const LayoutUnit half_width = stacking_gap / 2;
-  CHECK_LT(compact_track_index, lane_gutters.size());
-  LaneGutterCursor own(&lane_gutters[compact_track_index], direction,
-                       half_width, content_start, content_end);
-  LaneGutterCursor before(compact_track_index > 0
-                              ? &lane_gutters[compact_track_index - 1]
-                              : nullptr,
-                          direction, half_width, content_start, content_end);
-  LaneGutterCursor after(compact_track_index + 1 < lane_gutters.size()
-                             ? &lane_gutters[compact_track_index + 1]
-                             : nullptr,
-                         direction, half_width, content_start, content_end);
-
-  wtf_size_t kept_count = 0;
-  for (wtf_size_t i = 0; i < boundaries.size(); ++i) {
-    auto& boundary = boundaries[i];
-    const bool needs_gutter_check =
-        boundary.GetType() != CrossGap::Type::kOccupiedStart &&
-        boundary.GetType() != CrossGap::Type::kOccupiedEnd;
-    // Occupancy-only cross gaps are kept regardless of gutter coverage.
-    if (needs_gutter_check) {
-      const LayoutUnit offset = boundary.GetGapOffset(direction);
-      // A boundary in this lane's gutter is redundant on both sides. A
-      // neighboring gutter covers only that neighbor's side, so keep the
-      // boundary if the other adjacent main gap still needs it.
-      const bool is_covered =
-          own.Covers(offset) || (before.Covers(offset) && after.Covers(offset));
-      if (offset <= content_start || offset >= content_end || is_covered) {
-        if (boundary.GetType() == CrossGap::Type::kItemStart) {
-          boundary.SetType(CrossGap::Type::kOccupiedStart);
-        } else if (boundary.GetType() == CrossGap::Type::kItemEnd) {
-          boundary.SetType(CrossGap::Type::kOccupiedEnd);
-        } else {
-          // A redundant spanner boundary has no occupancy to retain.
-          continue;
-        }
-      }
-    }
-    if (kept_count != i) {
-      boundaries[kept_count] = boundary;
-    }
-    ++kept_count;
-  }
-  boundaries.Shrink(kept_count);
-  EnsureCrossGapsOrdered(boundaries, direction);
-  DCHECK(std::ranges::is_sorted(boundaries, CrossGapLess(direction)));
-}
-
 void GridLanesGapAccumulator::AppendLaneCrossGaps(
-    const Vector<CrossGap>& lane_cross_gaps,
+    const Vector<CrossGap>& gutters,
+    const Vector<CrossGap>& boundaries,
     wtf_size_t compact_track_index) {
-  for (const auto& gap : lane_cross_gaps) {
+  wtf_size_t paintable_gap_count = 0;
+  const auto append_gap = [&](const CrossGap& gap) {
     const wtf_size_t cross_gap_index = gap_geometry_->CrossGapCount();
     gap_geometry_->AddCrossGap(gap.GetGapOffset(), gap.GetType());
+    if (!gap.IsArtificial()) {
+      ++paintable_gap_count;
+    }
     if (compact_track_index < gap_geometry_->MainGapCount()) {
       gap_geometry_->MainGapAt(compact_track_index)
           .IncrementRangeOfCrossGapsBefore(cross_gap_index);
@@ -494,7 +583,25 @@ void GridLanesGapAccumulator::AppendLaneCrossGaps(
       gap_geometry_->MainGapAt(compact_track_index - 1)
           .IncrementRangeOfCrossGapsAfter(cross_gap_index);
     }
+  };
+  const auto less =
+      CrossGapLess(OppositeDirection(gap_geometry_->GetMainDirection()));
+  wtf_size_t gutter_index = 0;
+  wtf_size_t boundary_index = 0;
+  while (gutter_index < gutters.size() && boundary_index < boundaries.size()) {
+    if (less(boundaries[boundary_index], gutters[gutter_index])) {
+      append_gap(boundaries[boundary_index++]);
+    } else {
+      append_gap(gutters[gutter_index++]);
+    }
   }
+  while (gutter_index < gutters.size()) {
+    append_gap(gutters[gutter_index++]);
+  }
+  while (boundary_index < boundaries.size()) {
+    append_gap(boundaries[boundary_index++]);
+  }
+  gap_geometry_->AddCrossGapDecorationSlots(paintable_gap_count);
 }
 
 void GridLanesGapAccumulator::RecordLaneEntry(
@@ -521,16 +628,24 @@ void GridLanesGapAccumulator::RecordLaneEntry(
 
 void GridLanesGapAccumulator::RecordLaneItemTree(
     GridLanesItemData& item,
+    const GridLanesDataVector& grid_lanes,
     bool contains_last_item_in_lane,
     wtf_size_t compact_track_index,
     const GridLanesGapGeometryState& state,
     LaneItems& lane_items,
     Vector<CrossGap>& lane_cross_gaps) {
+  const auto resolve_preceding_gap = [&](bool has_preceding_item_in_lane) {
+    return has_preceding_item_in_lane ||
+           HasPrecedingItemInSpannedLanes(
+               item, grid_lanes, gap_geometry_->GetMainDirection(), state);
+  };
+
   if (state.is_fill_reverse) {
-    const bool has_preceding_gap =
-        !contains_last_item_in_lane || !item.items_densely_packed_above.empty();
-    RecordLaneEntry(item, has_preceding_gap, compact_track_index, state,
-                    lane_items, lane_cross_gaps);
+    RecordLaneEntry(
+        item,
+        resolve_preceding_gap(!contains_last_item_in_lane ||
+                              !item.items_densely_packed_above.empty()),
+        compact_track_index, state, lane_items, lane_cross_gaps);
   }
 
   const auto& densely_packed_items = item.items_densely_packed_above;
@@ -538,41 +653,70 @@ void GridLanesGapAccumulator::RecordLaneItemTree(
        ++child_index) {
     bool contains_last_item = contains_last_item_in_lane;
     contains_last_item &= child_index == densely_packed_items.size() - 1;
-    RecordLaneItemTree(*densely_packed_items[child_index], contains_last_item,
-                       compact_track_index, state, lane_items, lane_cross_gaps);
+    RecordLaneItemTree(*densely_packed_items[child_index], grid_lanes,
+                       contains_last_item, compact_track_index, state,
+                       lane_items, lane_cross_gaps);
   }
 
   if (!state.is_fill_reverse) {
-    RecordLaneEntry(item,
-                    /*has_preceding_gap=*/!lane_items.empty(),
+    RecordLaneEntry(item, resolve_preceding_gap(!lane_items.empty()),
                     compact_track_index, state, lane_items, lane_cross_gaps);
   }
 }
 
 void GridLanesGapAccumulator::RecordMainGapSegmentStates(
     wtf_size_t main_gap_index,
-    const LaneItems& before_items,
-    const LaneItems& after_items) {
-  if (before_items.empty() || after_items.empty()) {
+    const LaneItems& lane_items,
+    const GridLanesGapGeometryState& state,
+    const BoxFragmentBuilder& builder) {
+  const auto blocked_intervals =
+      SpannerBlockedIntervals(lane_items, state, builder);
+  if (blocked_intervals.empty()) {
     return;
   }
-
+  const bool is_for_columns = gap_geometry_->GetMainDirection() == kForColumns;
   MainGap& main_gap = gap_geometry_->MainGapAt(main_gap_index);
   GridLanesMainGapSegmentWalker walker(*gap_geometry_, main_gap_index);
   wtf_size_t segment_index = 0;
+  wtf_size_t blocked_interval_index = 0;
   std::optional<wtf_size_t> blocked_run_start;
+  const LayoutUnit content_start = is_for_columns
+                                       ? gap_geometry_->GetContentBlockStart()
+                                       : gap_geometry_->GetContentInlineStart();
+  const LayoutUnit content_end = is_for_columns
+                                     ? gap_geometry_->GetContentBlockEnd()
+                                     : gap_geometry_->GetContentInlineEnd();
+  LayoutUnit previous_offset = content_start;
+  LayoutUnit previous_half_width;
 
   // Walk through the gap decoration segments for this `MainGap` to mark the
   // segments that are blocked by a spanner.
   while (const auto segment = walker.Next()) {
-    CHECK_LT(segment->before_occupant_index, before_items.size());
-    CHECK_LT(segment->after_occupant_index, after_items.size());
-    // Entries in adjacent lanes share placement data only when one item spans
-    // both lanes, so the segment is blocked.
+    // Only genuine interior gutters shorten the segment at their edges.
+    LayoutUnit maybe_half_width;
+    if (segment->end_type == CrossGap::Type::kGutter &&
+        segment->end_offset != content_end) {
+      maybe_half_width = state.stacking_gap / 2;
+    }
+    LayoutUnit start = previous_offset + previous_half_width;
+    LayoutUnit end = segment->end_offset - maybe_half_width;
+    // Gutters can overlap, touch, or reach a content edge. When trimming leaves
+    // no positive-length segment, retain blocked state using untrimmed offsets.
+    if (start >= end) {
+      DCHECK_LE(previous_offset, segment->end_offset);
+      DCHECK(start == end || segment->continues_overlap_window ||
+             previous_offset == content_start ||
+             segment->end_offset == content_end);
+      start = previous_offset;
+      end = segment->end_offset;
+    }
+    while (blocked_interval_index < blocked_intervals.size() &&
+           blocked_intervals[blocked_interval_index].end_position <= start) {
+      ++blocked_interval_index;
+    }
     const bool is_blocked =
-        before_items[segment->before_occupant_index]
-            ->grid_lanes_placement_data ==
-        after_items[segment->after_occupant_index]->grid_lanes_placement_data;
+        blocked_interval_index < blocked_intervals.size() &&
+        blocked_intervals[blocked_interval_index].start_position < end;
 
     if (is_blocked) {
       if (!blocked_run_start) {
@@ -586,6 +730,8 @@ void GridLanesGapAccumulator::RecordMainGapSegmentStates(
     }
 
     ++segment_index;
+    previous_offset = segment->end_offset;
+    previous_half_width = maybe_half_width;
   }
 
   if (blocked_run_start) {
@@ -619,13 +765,13 @@ void GridLanesGapAccumulator::CollectLaneEntries(
     const auto& items = lane_data.item_data;
     for (wtf_size_t item_index = 0; item_index < items.size(); ++item_index) {
       RecordLaneItemTree(
-          *items[item_index],
+          *items[item_index], grid_lanes,
           /*contains_last_item_in_lane=*/item_index == items.size() - 1,
           compact_track_index, state, items_in_lane, gutters_in_lane);
     }
 
-    DCHECK_EQ(gutters_in_lane.size(),
-              items_in_lane.empty() ? 0u : items_in_lane.size() - 1);
+    CHECK_LE(gutters_in_lane.size(), items_in_lane.size());
+    CHECK_GE(gutters_in_lane.size() + 1, items_in_lane.size());
     EnsureCrossGapsOrdered(
         gutters_in_lane, OppositeDirection(gap_geometry_->GetMainDirection()));
   }
@@ -636,10 +782,15 @@ void GridLanesGapAccumulator::CollectLaneEntries(
 void GridLanesGapAccumulator::BuildCrossGaps(
     const GridLanesDataVector& grid_lanes,
     const GridLanesGapGeometryState& state,
-    const BoxFragmentBuilder&) {
+    const BoxFragmentBuilder& builder) {
+  GridLanesItemOccupancy item_occupancy(HasMainGaps() ? UncollapsedTrackCount()
+                                                      : 0);
   // Placement is skipped when the container has no in-flow items. Main gaps
   // still exist, but there is no lane graph from which to build cross gaps.
   if (grid_lanes.empty()) {
+    if (HasMainGaps()) {
+      gap_geometry_->SetItemOccupancy(std::move(item_occupancy));
+    }
     return;
   }
 
@@ -649,12 +800,22 @@ void GridLanesGapAccumulator::BuildCrossGaps(
 
   for (wtf_size_t compact_track_index = 0;
        compact_track_index < lane_items.size(); ++compact_track_index) {
-    AppendLaneCrossGaps(lane_gutters[compact_track_index], compact_track_index);
-    if (compact_track_index > 0) {
-      RecordMainGapSegmentStates(compact_track_index - 1,
-                                 lane_items[compact_track_index - 1],
-                                 lane_items[compact_track_index]);
+    const auto& items_in_lane = lane_items[compact_track_index];
+    Vector<CrossGap> boundaries;
+    if (HasMainGaps()) {
+      boundaries = BuildArtificialCrossGaps(
+          items_in_lane, compact_track_index, lane_gutters, state, builder,
+          item_occupancy[compact_track_index]);
     }
+    AppendLaneCrossGaps(lane_gutters[compact_track_index], boundaries,
+                        compact_track_index);
+    if (compact_track_index > 0) {
+      RecordMainGapSegmentStates(compact_track_index - 1, items_in_lane, state,
+                                 builder);
+    }
+  }
+  if (HasMainGaps()) {
+    gap_geometry_->SetItemOccupancy(std::move(item_occupancy));
   }
 }
 

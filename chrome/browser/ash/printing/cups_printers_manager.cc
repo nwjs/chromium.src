@@ -20,6 +20,7 @@
 #include "base/memory/raw_ref.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/observer_list.h"
+#include "base/rand_util.h"
 #include "base/scoped_observation.h"
 #include "base/sequence_checker.h"
 #include "base/strings/string_util.h"
@@ -490,7 +491,7 @@ class CupsPrintersManagerImpl
     }
 
     // Choose a random int between the selected interval.
-    return interval.first + (rand() % (interval.second - interval.first + 1));
+    return base::RandIntInclusive(interval.first, interval.second);
   }
 
   // Starts printer status requests for all Saved and recently used printers
@@ -1294,7 +1295,8 @@ std::unique_ptr<CupsPrintersManager> CupsPrintersManager::Create(
     PrefService& local_state,
     const ApplicationLocaleStorage* application_locale_storage,
     scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
-    Profile* profile) {
+    Profile* profile,
+    const policy::PolicyService* policy_service) {
   return std::make_unique<CupsPrintersManagerImpl>(
       application_locale_storage,
       SyncedPrintersManagerFactory::GetInstance()->GetForBrowserContext(
@@ -1304,7 +1306,8 @@ std::unique_ptr<CupsPrintersManager> CupsPrintersManager::Create(
       DlcserviceClient::Get(),
       UsbPrinterNotificationController::Create(profile),
       PrintServersManager::Create(local_state, profile),
-      EnterprisePrintersProvider::Create(CrosSettings::Get(), profile),
+      EnterprisePrintersProvider::Create(CrosSettings::Get(), profile,
+                                         policy_service),
       PrinterEventTrackerFactory::GetInstance()->GetForBrowserContext(profile),
       profile->GetPrefs());
 }

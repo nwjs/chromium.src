@@ -14,6 +14,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
+#include "cc/paint/paint_canvas.h"
 #include "cc/paint/paint_image.h"
 #include "components/viz/common/gpu/raster_context_provider.h"
 #include "components/viz/common/resources/shared_image_format.h"
@@ -23,10 +24,8 @@
 #include "gpu/command_buffer/common/sync_token.h"
 #include "gpu/ipc/client/client_shared_image_interface.h"
 #include "third_party/blink/public/platform/web_graphics_shared_image_interface_provider.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/exported_canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/flush_for_image_listener.h"
-#include "third_party/blink/renderer/platform/graphics/memory_managed_paint_recorder.h"
 #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
 #include "third_party/blink/renderer/platform/graphics/web_graphics_context_3d_provider_wrapper.h"
 #include "third_party/blink/renderer/platform/instrumentation/canvas_memory_dump_provider.h"
@@ -35,7 +34,6 @@
 #include "third_party/skia/include/core/SkRefCnt.h"
 
 namespace cc {
-class PaintCanvas;
 class SkiaPaintCanvas;
 }  // namespace cc
 
@@ -58,7 +56,6 @@ class WebGraphicsSharedImageInterfaceProvider;
 
 class PLATFORM_EXPORT CanvasNon2DResourceProvider
     : public CanvasMemoryDumpClient,
-      public CanvasResourceSharedImage::Client,
       public FlushForImageObserver,
       public WebGraphicsContext3DProviderWrapper::DestructionObserver,
       public viz::ContextLostObserver,
@@ -70,7 +67,6 @@ class PLATFORM_EXPORT CanvasNon2DResourceProvider
       SkAlphaType alpha_type,
       const gfx::ColorSpace& color_space,
       const gfx::HDRMetadata& hdr_metadata,
-      base::WeakPtr<WebGraphicsContext3DProviderWrapper>,
       gpu::SharedImageUsageSet shared_image_usage_flags,
       base::OnceClosure context_lost_callback = {});
 
@@ -98,6 +94,11 @@ class PLATFORM_EXPORT CanvasNon2DResourceProvider
     return color_space_;
   }
   SkAlphaType GetAlphaTypeForTesting() const { return alpha_type_; }
+  // Returns the remembered `SkImage::uniqueID()` for the latest software
+  // snapshot, or `0u` if invalidated.
+  uint64_t GetSnapshotSkImageIdForTesting() const {
+    return snapshot_sk_image_id_;
+  }
 
   base::ByteSize EstimatedSizeInBytes() const;
 
@@ -127,6 +128,8 @@ class PLATFORM_EXPORT CanvasNon2DResourceProvider
   void EndExternalWrite(const gpu::SyncToken& external_write_sync_token);
 
  private:
+  class Resource;
+
   CanvasNon2DResourceProvider(
       gfx::Size,
       viz::SharedImageFormat,
@@ -142,33 +145,23 @@ class PLATFORM_EXPORT CanvasNon2DResourceProvider
                               const gfx::ColorSpace&,
                               const gfx::HDRMetadata&,
                               WebGraphicsSharedImageInterfaceProvider*,
+                              sk_sp<SkSurface>,
                               base::OnceClosure context_lost_callback = {});
 
   gpu::raster::RasterInterface* RasterInterface() const;
   CanvasImageProvider* GetOrCreateImageProvider();
-  void ClearUnusedResources();
   bool IsGpuContextLost() const;
-
-  SkSurface* GetSkSurface() const;
 
   // WebGraphicsContext3DProviderWrapper::DestructionObserver implementation.
   void OnContextDestroyed() override;
 
-  void OnResourceRefReturned(
-      scoped_refptr<CanvasResourceSharedImage>&& resource) override;
-  void OnDestroyResource() override { --num_inflight_resources_; }
   void OnMemoryDump(base::trace_event::ProcessMemoryDump* pmd) override;
   size_t GetSize() const override;
 
-
-  SkSurfaceProps GetSkSurfaceProps() const;
-
-  scoped_refptr<CanvasResourceSharedImage> NewOrRecycledResource();
+  scoped_refptr<Resource> NewOrRecycledResource();
 
   // FlushForImageObserver implementation:
   void OnFlushForImage(cc::PaintImage::ContentId content_id) override;
-
-  sk_sp<SkSurface> CreateSkSurface() const;
 
   base::WeakPtr<CanvasNon2DResourceProvider> CreateWeakPtr();
 
@@ -178,12 +171,6 @@ class PLATFORM_EXPORT CanvasNon2DResourceProvider
   // The maximum number of in-flight resources waiting to be used for
   // recycling.
   static constexpr int kMaxRecycledCanvasResources = 3;
-
- private:
-  base::WeakPtr<WebGraphicsContext3DProviderWrapper> ContextProviderWrapper()
-      const {
-    return context_provider_wrapper_;
-  }
 
   // viz::ContextLostObserver implementation.
   void OnContextLost() override;
@@ -195,9 +182,10 @@ class PLATFORM_EXPORT CanvasNon2DResourceProvider
   void FlushRecording(cc::PaintRecord last_recording);
 
   void EnsureResourceReadyForDraw();
+  void UploadSoftwareRenderingResults(gpu::ClientImage& resource);
 
   scoped_refptr<ExportedCanvasResource> CreateExportedResource(
-      scoped_refptr<CanvasResourceSharedImage> resource);
+      scoped_refptr<Resource> resource);
 
   const gfx::Size size_;
   const viz::SharedImageFormat format_;
@@ -208,7 +196,7 @@ class PLATFORM_EXPORT CanvasNon2DResourceProvider
 
   const bool is_software_;
 
-  mutable sk_sp<SkSurface> surface_;
+  sk_sp<SkSurface> surface_;
   uint64_t snapshot_sk_image_id_ = 0u;
   const cc::PaintImage::Id snapshot_paint_image_id_;
   cc::PaintImage::ContentId snapshot_paint_image_content_id_ =
@@ -216,13 +204,12 @@ class PLATFORM_EXPORT CanvasNon2DResourceProvider
 
   std::unique_ptr<CanvasImageProvider> canvas_image_provider_;
   std::unique_ptr<cc::SkiaPaintCanvas> skia_canvas_;
-  std::unique_ptr<MemoryManagedPaintRecorder> recorder_for_external_draws_;
 
   // If this instance is single-buffered or |resource_recycling_enabled_| is
   // false, |image_pool_| will not recycle resources.
-  std::unique_ptr<gpu::SharedImagePool<CanvasResourceSharedImage>> image_pool_;
+  std::unique_ptr<gpu::SharedImagePool<Resource>> image_pool_;
 
-  scoped_refptr<CanvasResourceSharedImage> resource_;
+  scoped_refptr<Resource> resource_;
 
   cc::PaintImage::ContentId cached_content_id_ =
       cc::PaintImage::kInvalidContentId;
@@ -241,9 +228,6 @@ class PLATFORM_EXPORT CanvasNon2DResourceProvider
   // notified after the shared `WebGraphicsContext3DProviderWrapper` instance is
   // recreated.
   scoped_refptr<viz::RasterContextProvider> raster_context_provider_;
-
-  int num_inflight_resources_ = 0;
-  int max_inflight_resources_ = 0;
 
   base::WeakPtrFactory<CanvasNon2DResourceProvider> weak_ptr_factory_{this};
 };

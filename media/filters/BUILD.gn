@@ -169,8 +169,6 @@ source_set("filters") {
       "ffmpeg_glue.h",
       "in_memory_url_protocol.cc",
       "in_memory_url_protocol.h",
-      "media_file_checker.cc",
-      "media_file_checker.h",
     ]
   }
 
@@ -194,8 +192,12 @@ source_set("filters") {
     sources += [
       "symphonia_data_source_bridge.cc",
       "symphonia_data_source_bridge.h",
+      "symphonia_demuxer.cc",
+      "symphonia_demuxer.h",
       "symphonia_demuxer_stream.cc",
       "symphonia_demuxer_stream.h",
+      "symphonia_demuxer_util.cc",
+      "symphonia_demuxer_util.h",
     ]
     deps += [ ":symphonia_demuxer_bridge" ]
   }
@@ -208,14 +210,27 @@ source_set("filters") {
     deps += [ "//third_party/libvpx" ]
   }
 
+  if (enable_dav1d_decoder || enable_dav2d_decoder) {
+    sources += [
+      "davxd_video_decoder_base.cc",
+      "davxd_video_decoder_base.h",
+    ]
+  }
+
   if (enable_dav1d_decoder) {
     sources += [
       "dav1d_video_decoder.cc",
       "dav1d_video_decoder.h",
-      "davxd_video_decoder_base.cc",
-      "davxd_video_decoder_base.h",
     ]
     deps += [ "//third_party/dav1d" ]
+  }
+
+  if (enable_dav2d_decoder) {
+    sources += [
+      "dav2d_video_decoder.cc",
+      "dav2d_video_decoder.h",
+    ]
+    deps += [ "//third_party/dav2d" ]
   }
 
   if (media_use_ffmpeg) {
@@ -240,6 +255,13 @@ source_set("filters") {
         "ffmpeg_video_decoder.cc",
         "ffmpeg_video_decoder.h",
       ]
+
+      if (proprietary_codecs) {
+        sources += [
+          "h264_feature_tracker.cc",
+          "h264_feature_tracker.h",
+        ]
+      }
     }
 
     if (is_android) {
@@ -348,11 +370,16 @@ static_library("test_support") {
   sources = [
     "fake_video_decoder.cc",
     "fake_video_decoder.h",
+    "mock_demuxer_manager_client.cc",
+    "mock_demuxer_manager_client.h",
   ]
 
   deps = [
     "//base/test:test_support",
+    "//media",
     "//media/base:test_support",
+    "//testing/gmock",
+    "//url",
   ]
 }
 
@@ -420,14 +447,14 @@ source_set("unit_tests") {
     # Even if FFmpeg is enabled on Android we don't want these.
     # TODO(watk): Refactor tests that could be made to run on Android.
     if (!is_android) {
-      sources += [
-        "audio_video_metadata_extractor_unittest.cc",
-        "media_file_checker_unittest.cc",
-      ]
+      sources += [ "audio_video_metadata_extractor_unittest.cc" ]
     }
 
     if (enable_ffmpeg_video_decoders && proprietary_codecs) {
-      sources += [ "ffmpeg_video_decoder_unittest.cc" ]
+      sources += [
+        "ffmpeg_video_decoder_unittest.cc",
+        "h264_feature_tracker_unittest.cc",
+      ]
     }
   }
 
@@ -438,6 +465,10 @@ source_set("unit_tests") {
 
   if (enable_dav1d_decoder) {
     sources += [ "dav1d_video_decoder_unittest.cc" ]
+  }
+
+  if (enable_dav2d_decoder) {
+    sources += [ "dav2d_video_decoder_unittest.cc" ]
   }
 
   if (is_win || use_vaapi) {
@@ -461,6 +492,7 @@ source_set("unit_tests") {
 
   if (enable_hls_demuxer) {
     sources += [
+      "demuxer_manager_unittest.cc",
       "hls_data_source_provider_impl_unittest.cc",
       "hls_data_source_provider_unittest.cc",
       "hls_manifest_demuxer_engine_unittest.cc",
@@ -487,8 +519,13 @@ source_set("unit_tests") {
     sources += [
       "symphonia_data_source_bridge_unittest.cc",
       "symphonia_demuxer_stream_unittest.cc",
+      "symphonia_demuxer_unittest.cc",
+      "symphonia_demuxer_util_unittest.cc",
     ]
-    deps += [ ":symphonia_demuxer_bridge_unittests" ]
+    deps += [
+      ":symphonia_demuxer_bridge",
+      ":symphonia_demuxer_bridge_unittests",
+    ]
   }
 
   if (media_use_ffmpeg) {

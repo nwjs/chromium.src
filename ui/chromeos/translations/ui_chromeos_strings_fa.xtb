@@ -78,6 +78,7 @@
 <translation id="1620510694547887537">دوربین</translation>
 <translation id="162175252992296058">پرتغالی با صفحه‌کلید بین‌المللی امریکایی</translation>
 <translation id="1629521517399325891">گواهینامه کاربر برای اصالت‌سنجی شبکه دردسترس نیست.</translation>
+<translation id="1639239467298939599">در حال بارگیری</translation>
 <translation id="1641780993263690097">چینی (پین‌یین)</translation>
 <translation id="164969095109328410">‏دستگاه Chrome</translation>
 <translation id="1661207570040737402">‏از کل فضای ذخیره‌سازی درایو مشترک Google Workspace استفاده کرده‌اید.</translation>
@@ -240,6 +241,7 @@
 <translation id="2819519502129272135">همگام‌سازی فایل خاموش است</translation>
 <translation id="2820957248982571256">درحال اسکن کردن…</translation>
 <translation id="2830077785865012357">چینی (ژوئین)</translation>
+<translation id="2838379631617906747">درحال نصب</translation>
 <translation id="2843806747483486897">تغییر پیش‌فرض...</translation>
 <translation id="2873951654529031587">حذف‌شده‌ها</translation>
 <translation id="2887314858867008269">کلماک امریکایی</translation>
@@ -558,7 +560,6 @@
 <translation id="5305688511332277257">چیزی نصب نشده است</translation>
 <translation id="5317780077021120954">ذخیره</translation>
 <translation id="5318819489018851358">‏هم‌رسانی با Linux</translation>
-<translation id="5330145655348521461">این فایل‌ها در میز کار دیگری باز شده‌اند. به <ph name="USER_NAME" /> ‏(<ph name="MAIL_ADDRESS" />) بروید تا آن را مشاهده کنید.</translation>
 <translation id="5330512191124428349">دریافت اطلاعات</translation>
 <translation id="535792325654997756">شخصی با گربه</translation>
 <translation id="5358764674931277">نرخ فریم</translation>
@@ -699,7 +700,6 @@
 <translation id="636254897931573416">مقدار واردشده برای «مطابقت پسوند دامنه» نامعتبر است</translation>
 <translation id="6364301859968397756">فضای ذخیره‌سازی سازمان پر است</translation>
 <translation id="6367976544441405720">ون</translation>
-<translation id="637062427944097960">این فایل در میز کار دیگری باز شده است. به <ph name="USER_NAME" /> ‏(<ph name="MAIL_ADDRESS" />) بروید تا آن را مشاهده کنید.</translation>
 <translation id="6394388407447716302">فقط خواندنی</translation>
 <translation id="6395575651121294044"><ph name="NUMBER_OF_FILES" /> مورد</translation>
 <translation id="6407769893376380348">‏<ph name="FILE_NAME" /> منتقل نشد زیر رمزگذاری شده است.</translation>
@@ -1021,6 +1021,7 @@
 <translation id="8639391553632924850"><ph name="INPUT_LABEL" /> - درگاه</translation>
 <translation id="8656407365183407932">فایل‌های آفلاین شما باید برداشته می‌شدند</translation>
 <translation id="8656768832129462377">بررسی نکنید</translation>
+<translation id="8662978096466608964">‏Chrome نمی‌تواند کاغذدیواری را تنظیم کند.</translation>
 <translation id="8688591111840995413">گذرواژه بد</translation>
 <translation id="8698464937041809063">‏طراحی Google </translation>
 <translation id="8698877009525468705">این فایل محرمانه است و مشمول محدودیت‌های خط‌مشی سرپرست است.</translation>

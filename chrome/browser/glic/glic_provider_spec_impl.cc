@@ -14,7 +14,12 @@
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
+#include "base/types/optional_util.h"
 #include "build/build_config.h"
+#include "chrome/browser/glic/gemini_enterprise/geic_enabling.h"
+#include "chrome/browser/glic/gemini_enterprise/geic_guest_url.h"
+#include "chrome/browser/glic/gemini_enterprise/geic_sign_in_controller.h"
+#include "chrome/browser/glic/gemini_enterprise/geic_url_allowlist.h"
 #include "chrome/browser/glic/glic_fre_store_impl.h"
 #include "chrome/browser/glic/host/guest_util.h"
 #include "chrome/browser/glic/public/features.h"
@@ -40,6 +45,13 @@
 #include "net/base/url_util.h"
 #include "pdf/buildflags.h"
 #include "url/gurl.h"
+#include "url/origin.h"
+
+#if BUILDFLAG(IS_ANDROID)
+#include "components/guest_view/common/guest_view_features.h"  // nogncheck
+#else
+#include "components/omnibox/common/omnibox_features.h"
+#endif
 
 namespace glic {
 
@@ -74,12 +86,14 @@ namespace {
 // Appended by `GetLocalizedGuestURL()` from Chrome's UI locale.
 constexpr char kLocaleParam[] = "hl";
 
-// Returns `guest_url` without `hl`, so the key survives UI language changes.
-// Other params may identify the GE instance, so they are kept. Persisted; must
-// not change.
+// Returns `guest_url` without `hl` or `idp`, so the key survives UI language
+// changes and migrating between direct and BYOID-wrapped URLs. Other params may
+// identify the GE instance, so they are kept. Persisted; must not change.
 std::string GuestUrlToKey(const GURL& guest_url) {
   GURL key =
       net::AppendOrReplaceQueryParameter(guest_url, kLocaleParam, std::nullopt);
+  key = net::AppendOrReplaceQueryParameter(
+      key, geic::kWorkforceProviderQueryParam, std::nullopt);
   if (key.query().empty()) {
     // AppendOrReplaceQueryParameter() always sets a query, so drop the empty
     // "?" it leaves when no other params remain.
@@ -148,8 +162,10 @@ class GeminiGlicProviderSpec final : public GlicProviderSpec {
   }
   std::string_view GetMetricsInfix() const override { return "Consumer"; }
   bool IsActuationSupported() const override { return true; }
-  bool RequiresNoWebview() const override { return false; }
-  GURL GetGuestUrl(Profile* profile) const override {
+  bool RequiresNoWebview() const override {
+    return base::FeatureList::IsEnabled(features::kGlicCic);
+  }
+  GURL GetUnlocalizedGuestUrl(Profile* profile) const override {
     auto* command_line = base::CommandLine::ForCurrentProcess();
     bool has_glic_guest_url =
         command_line->HasSwitch(::switches::kGlicGuestURL);
@@ -162,8 +178,16 @@ class GeminiGlicProviderSpec final : public GlicProviderSpec {
       LOG(ERROR) << "No glic guest url";
       return GURL();
     }
-    return GetLocalizedGuestURL(MaybeAppendAuthUser(url, profile));
+    return MaybeAppendAuthUser(url, profile);
   }
+  GURL GetGuestUrl(Profile* profile) const override {
+    GURL url = GetUnlocalizedGuestUrl(profile);
+    return url.is_empty() ? url : GetLocalizedGuestURL(url);
+  }
+  GURL CanonicalizeGuestNavigationUrl(const GURL& url) const override {
+    return url.is_valid() ? url : GURL();
+  }
+  const GeicSpec* GetGeicSpec() const override { return nullptr; }
   bool SupportsAnchoredEntryPoint() const override { return true; }
   const GlicFreStore& GetFreStore() const override { return *fre_store_; }
   std::string GetGuestUrlKey() const override {
@@ -175,18 +199,23 @@ class GeminiGlicProviderSpec final : public GlicProviderSpec {
     }
     return std::string(guest_url.host());
   }
+  GlicProviderKey GetProviderKeyImpl() const override {
+    return GlicProviderKey::Gemini();
+  }
   bool MigratesWebviewLocalStorage() const override { return true; }
   bool RequiresGeminiAccountEligibility() const override { return true; }
+  bool UsesGeicSignIn() const override { return false; }
   bool SupportsFeature(GlicFeature feature) const override {
+    // If a new `GlicFeature` is gated by a feature flag, declare the flag in
+    // `provider_features.h` and check it here, so that any call site that
+    // requires a feature check goes through the spec.
     switch (feature) {
       case GlicFeature::kLive:
         // TODO(crbug.com/578498098): Return features::kGlicLiveMode once
         // callers that skip the flag are updated.
         return true;
       case GlicFeature::kShareImage:
-        // TODO(crbug.com/578498098): Return features::kGlicShareImage once
-        // share_image_allowed checks the flag.
-        return true;
+        return base::FeatureList::IsEnabled(features::kGlicShareImage);
       case GlicFeature::kOsEntryPoints:
         // No flag: OS entry points are controlled by prefs.
         return true;
@@ -222,15 +251,47 @@ class GeminiGlicProviderSpec final : public GlicProviderSpec {
       case GlicFeature::kAutofill:
       case GlicFeature::kAiOverlay:
       case GlicFeature::kPersonalContext:
+      case GlicFeature::kGeminiAppsActivity:
         return true;
+      case GlicFeature::kTextSelectionContextMenu:
+        return base::FeatureList::IsEnabled(
+            features::kGlicTextSelectionContextMenu);
+      case GlicFeature::kSmartSuggestionContextMenu:
+        // The flag stays in features.h because it also keys the item's New
+        // Badge, but the menu only checks this spec.
+        return base::FeatureList::IsEnabled(
+            features::kGlicSuggestionContextMenu);
       case GlicFeature::kSkills:
+#if BUILDFLAG(IS_ANDROID)
+        // Android only supports the WebView V2 UI, which relies on <webview>
+        // handling autosize in logical pixels: the host page is generally
+        // zoomed on Android (the OS font scale is folded into the default
+        // zoom).
+        if (!base::FeatureList::IsEnabled(
+                ::features::kSkillsWebViewV2Enabled) ||
+            !base::FeatureList::IsEnabled(
+                guest_view::kGuestViewAutoSizeInLogicalPixels)) {
+          return false;
+        }
+#endif
         return base::FeatureList::IsEnabled(::features::kSkillsEnabled);
       case GlicFeature::kMarketingAutoOpen:
         return base::FeatureList::IsEnabled(features::kGlicMarketingAutoOpen);
       case GlicFeature::kIndigoOpenGlic:
         return base::FeatureList::IsEnabled(features::kIndigoOpenGlic);
       case GlicFeature::kDynamicChromeTools:
+#if !BUILDFLAG(IS_ANDROID)
         return base::FeatureList::IsEnabled(features::kGlicDynamicChromeTools);
+#else
+        return false;
+#endif  // !BUILDFLAG(IS_ANDROID)
+      case GlicFeature::kDrivePicker:
+#if BUILDFLAG(IS_ANDROID)
+        return false;
+#else
+        return base::FeatureList::IsEnabled(features::kGlicDrivePicker) &&
+               base::FeatureList::IsEnabled(omnibox::kDrivePickerV2Scope);
+#endif
     }
     NOTREACHED();
   }
@@ -264,17 +325,32 @@ class GeminiGlicProviderSpec final : public GlicProviderSpec {
     return features::PopulateMarketingAutoOpenFeatureParams(
         features::kGlicMarketingAutoOpen);
   }
+  GlicTextSelectionContextMenuFeatureParams
+  GetTextSelectionContextMenuFeatureParams() const override {
+    return features::PopulateTextSelectionContextMenuFeatureParams(
+        features::kGlicTextSelectionContextMenu);
+  }
   bool SupportsSsr() const override {
     return base::FeatureList::IsEnabled(features::kGlicSsr);
   }
+  bool SupportsApiBundleResource() const override {
+    return base::FeatureList::IsEnabled(features::kGlicApiBundleResource) ||
+           base::FeatureList::IsEnabled(features::kGlicCic);
+  }
   bool PinOnBindEnabled() const override { return true; }
+  bool CanSwitchToProvider(Profile& profile,
+                           GlicProvider target) const override {
+    return target == GlicProvider::kGeminiEnterprise &&
+           geic::CanSwitchBetweenGeminiProvidersInSettings(&profile);
+  }
 
  private:
   const bool can_switch_between_gemini_providers_;
   const std::unique_ptr<GlicFreStore> fre_store_ = CreateGeminiFreStore();
 };
 
-class GeminiEnterpriseGlicProviderSpec final : public GlicProviderSpec {
+class GeminiEnterpriseGlicProviderSpec final : public GlicProviderSpec,
+                                               public GeicSpec {
  public:
   explicit GeminiEnterpriseGlicProviderSpec(GeicProviderInitOptions options)
       : guest_url_(std::move(options.guest_url)),
@@ -300,27 +376,85 @@ class GeminiEnterpriseGlicProviderSpec final : public GlicProviderSpec {
     return base::FeatureList::IsEnabled(features::kGeicActuation);
   }
   bool RequiresNoWebview() const override { return true; }
-  GURL GetGuestUrl(Profile* profile) const override {
-    if (guest_url_.is_empty()) {
+  GURL GetUnlocalizedGuestUrl(Profile* profile) const override {
+    if (!guest_url_) {
       VLOG(1) << "GEiC is enabled but no guest URL was provided.";
       return GURL();
     }
-    return GetLocalizedGuestURL(guest_url_);
+    GURL url = guest_url_->url();
+    if (const GeicSignInController* controller =
+            GeicSignInController::GetIfExists(profile)) {
+      url = controller->ResolveGuestUrl(std::move(url));
+    }
+    return url;
   }
-  // The anchored error state shows consumer copy and help links.
-  // TODO(b/576834093): Support anchoring with GEiC error states.
-  bool SupportsAnchoredEntryPoint() const override { return false; }
+  GURL GetGuestUrl(Profile* profile) const override {
+    GURL url = GetUnlocalizedGuestUrl(profile);
+    return url.is_empty() ? url : GetLocalizedGuestURL(url);
+  }
+  GURL CanonicalizeGuestNavigationUrl(const GURL& url) const override {
+    if (!url.is_valid()) {
+      return GURL();
+    }
+    const url::Origin url_origin = url::Origin::Create(url);
+    const bool is_same_origin_as_guest =
+        guest_url_ &&
+        url_origin.IsSameOriginWith(url::Origin::Create(guest_url_->url()));
+    if (!geic::IsAllowedGeminiEnterpriseHost(url) &&
+        !geic::IsAllowedGeminiEnterprisePreProductionHost(url) &&
+        !is_same_origin_as_guest) {
+      return url;
+    }
+    GURL canonical = geic::CanonicalizeGuestUrl(url);
+    if (!canonical.is_valid() || canonical == url) {
+      return canonical;
+    }
+    // Restore `idp` from `guest_url_` if the server redirect stripped it.
+    if (is_same_origin_as_guest) {
+      std::string guest_idp;
+      std::string existing_idp;
+      if (net::GetValueForKeyInQuery(guest_url_->url(),
+                                     geic::kWorkforceProviderQueryParam,
+                                     &guest_idp) &&
+          !guest_idp.empty() &&
+          (!net::GetValueForKeyInQuery(
+               canonical, geic::kWorkforceProviderQueryParam, &existing_idp) ||
+           existing_idp.empty())) {
+        canonical = net::AppendOrReplaceQueryParameter(
+            canonical, geic::kWorkforceProviderQueryParam, guest_idp);
+      }
+    }
+    return canonical;
+  }
+  const GeicSpec* GetGeicSpec() const override { return this; }
+  // Without `features::kGeicFre`, every GEiC profile reads as consented (see
+  // `GeminiEnterpriseGlicFreStore::GetStatus()`), so anchoring would also show
+  // the entry point to profiles that never onboarded.
+  // TODO(b/589847184): The anchored error state uses the consumer copy and help
+  // link; switch to Gemini Enterprise ones.
+  bool SupportsAnchoredEntryPoint() const override {
+    return base::FeatureList::IsEnabled(features::kGeicFre) &&
+           base::FeatureList::IsEnabled(
+               features::kGeicAnchorEntryPointForOnboardedUsers);
+  }
   const GlicFreStore& GetFreStore() const override { return *fre_store_; }
   std::string GetGuestUrlKey() const override {
     // GE profiles are only latched with a valid guest URL (see
     // `GlicProviderLatchFactory`).
-    CHECK(guest_url_.is_valid());
-    return GuestUrlToKey(guest_url_);
+    CHECK(guest_url_.has_value());
+    return GuestUrlToKey(guest_url_->url());
+  }
+  GlicProviderKey GetProviderKeyImpl() const override {
+    return GlicProviderKey::GeminiEnterprise(GetGuestUrlKey());
   }
   // GEiC only loads in NoWebview mode, so it never used the webview partition.
   bool MigratesWebviewLocalStorage() const override { return false; }
   bool RequiresGeminiAccountEligibility() const override { return false; }
+  bool UsesGeicSignIn() const override { return true; }
   bool SupportsFeature(GlicFeature feature) const override {
+    // If a new `GlicFeature` is gated by a feature flag, declare the flag in
+    // `provider_features.h` and check it here, so that any call site that
+    // requires a feature check goes through the spec.
     switch (feature) {
       case GlicFeature::kLive:
       case GlicFeature::kShareImage:
@@ -342,6 +476,10 @@ class GeminiEnterpriseGlicProviderSpec final : public GlicProviderSpec {
       case GlicFeature::kAiOverlay:
       case GlicFeature::kDynamicChromeTools:
       case GlicFeature::kPersonalContext:
+      case GlicFeature::kTextSelectionContextMenu:
+      case GlicFeature::kDrivePicker:
+      case GlicFeature::kSmartSuggestionContextMenu:
+      case GlicFeature::kGeminiAppsActivity:
         return false;
     }
     NOTREACHED();
@@ -365,17 +503,37 @@ class GeminiEnterpriseGlicProviderSpec final : public GlicProviderSpec {
       const override {
     return {};
   }
+  GlicTextSelectionContextMenuFeatureParams
+  GetTextSelectionContextMenuFeatureParams() const override {
+    return {};
+  }
   // TODO(b/576365433): Enable `kGeicSsr` once the webapp supports it.
   bool SupportsSsr() const override {
     return base::FeatureList::IsEnabled(features::kGeicSsr);
   }
-  // GEiC uses explicit single-tab attachment; tabs created via CreateTab or
-  // link clicks (e.g. Send feedback, Help, citations) should not be auto-pinned
-  // as shared tab context.
-  bool PinOnBindEnabled() const override { return false; }
+  bool SupportsApiBundleResource() const override {
+    return base::FeatureList::IsEnabled(features::kGeicApiBundleResource) ||
+           base::FeatureList::IsEnabled(features::kGlicCic);
+  }
+  // Whether tabs created via `CreateTab()` or link clicks are auto-pinned as
+  // shared tab context. Gated by `kGeicPinOnBind` for rollout parity with
+  // consumer Gemini.
+  bool PinOnBindEnabled() const override {
+    return base::FeatureList::IsEnabled(features::kGeicPinOnBind);
+  }
+  bool CanSwitchToProvider(Profile& profile,
+                           GlicProvider target) const override {
+    return target == GlicProvider::kGemini &&
+           geic::CanSwitchBetweenGeminiProvidersInSettings(&profile);
+  }
+
+  // GeicSpec impl.
+  const geic::GeicGuestUrl* GetGeicGuestUrl() const override {
+    return base::OptionalToPtr(guest_url_);
+  }
 
  private:
-  const GURL guest_url_;
+  const std::optional<geic::GeicGuestUrl> guest_url_;
   const bool can_switch_between_gemini_providers_;
   const std::unique_ptr<GlicFreStore> fre_store_ =
       CreateGeminiEnterpriseFreStore();

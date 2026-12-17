@@ -28,6 +28,7 @@ import org.chromium.base.Callback;
 import org.chromium.base.Log;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.task.PostTask;
+import org.chromium.base.task.TaskTraits;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.actor.ActorKeyedService;
@@ -40,12 +41,14 @@ import org.chromium.chrome.browser.actor.ActorUtils;
 import org.chromium.chrome.browser.actor.StoppedReason;
 import org.chromium.chrome.browser.actor.background_tabs.OffscreenRenderingManager;
 import org.chromium.chrome.browser.actor.foreground_service.ActorForegroundServiceManager;
+import org.chromium.chrome.browser.actor.notifications.ActorBroadcastReceiver;
 import org.chromium.chrome.browser.actor.notifications.ActorNotificationFactory;
 import org.chromium.chrome.browser.actor.ui.R;
 import org.chromium.chrome.browser.notifications.NotificationConstants;
 import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.chrome.browser.profiles.ProfileIntentUtils;
+import org.chromium.chrome.browser.profiles.ProfileTokenUtils;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabId;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
@@ -53,7 +56,6 @@ import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
@@ -117,10 +119,12 @@ public class ActorPictureInPictureController
         mToggleGlicCallback = toggleGlicCallback;
         mLastNormalSizeBeforePip = lastNormalSizeBeforePip;
         mOnPipChangedCallback = onPipChangedCallback;
-        // Initialize the AndroidX PiP delegate.
-        // Activity extends ComponentActivity, so this is valid.
+        // Use a sequenced runner so async setPictureInPictureParams IPCs stay off the UI thread
+        // while preserving FIFO order.
         mPipDelegate =
-                new BasicPictureInPicture(activity, PostTask.getBackgroundUserVisibleExecutor());
+                new BasicPictureInPicture(
+                        activity,
+                        PostTask.createSequencedTaskRunner(TaskTraits.USER_VISIBLE_MAY_BLOCK));
         mPipDelegate.addOnPictureInPictureEventListener(
                 ContextCompat.getMainExecutor(activity), this);
         updatePipState();
@@ -160,28 +164,22 @@ public class ActorPictureInPictureController
         TabModelSelector selector = mTabModelSelectorSupplier.get();
         if (selector == null) return null;
 
-        int tabId = getActiveTaskLastActedTabId();
+        int tabId = getActiveTaskLastActuatedTabId();
         return (tabId != Tab.INVALID_TAB_ID) ? selector.getTabById(tabId) : null;
     }
 
     /**
-     * Returns the ID of a tab recently acted upon by the current active task. Currently, Actor
-     * tasks are limited to a single tab per action, so this method returns the only available ID.
-     * If multiple tabs are present, an arbitrary ID from the set is returned.
+     * Returns the ID of the tab most recently acted upon by the current active task, or {@link
+     * Tab#INVALID_TAB_ID} if none exists.
      */
-    public int getActiveTaskLastActedTabId() {
-        // TODO(crbug.com/496226553): Update this to identify the specific active tab
-        // if ActorTask begins supporting multi-tab actions.
+    public @TabId int getActiveTaskLastActuatedTabId() {
         maybeGetActorService();
         if (mActorService == null) return Tab.INVALID_TAB_ID;
 
         ActorTask task = mActorService.getCurrentActiveTask();
         if (task == null) return Tab.INVALID_TAB_ID;
 
-        Set<Integer> tabIds = task.getLastActedTabs();
-
-        // Assume that there is only one tab ID in the set returned by task.getLastActedTabs().
-        return !tabIds.isEmpty() ? tabIds.iterator().next() : Tab.INVALID_TAB_ID;
+        return task.getLastActuatedTabId();
     }
 
     /** Lazily retrieves the ActorKeyedService and registers this observer. */
@@ -242,7 +240,7 @@ public class ActorPictureInPictureController
         }
 
         if (mInActorPiP && mPipOverlayCoordinator != null) {
-            updatePipOverlayStatus(newState);
+            mPipOverlayCoordinator.updateStatus(newState);
         }
     }
 
@@ -280,15 +278,6 @@ public class ActorPictureInPictureController
             mHandler.removeCallbacks(mExitPipRunnable);
             mExitPipRunnable = null;
         }
-    }
-
-    void updatePipOverlayStatus(@ActorTaskState int newState) {
-        if (!mInActorPiP || mPipOverlayCoordinator == null) return;
-
-        maybeGetActorService();
-        if (mActorService == null) return;
-        mPipOverlayCoordinator.updateStatus(newState);
-        updatePipState();
     }
 
     private void updatePausePlayActions() {
@@ -432,7 +421,7 @@ public class ActorPictureInPictureController
         TabModelSelector selector = mTabModelSelectorSupplier.get();
         if (selector == null) return;
 
-        int tabId = getActiveTaskLastActedTabId();
+        int tabId = getActiveTaskLastActuatedTabId();
         Tab tab = (tabId != Tab.INVALID_TAB_ID) ? selector.getTabById(tabId) : null;
 
         if (tab != null) {
@@ -487,6 +476,7 @@ public class ActorPictureInPictureController
             mActorService.removeObserver(this);
             mActorService = null;
         }
+        mPipDelegate.removeOnPictureInPictureEventListener(this);
         // If the activity is finishing/destroyed, the OS will sweep up PiP parameters
         // automatically.
         if (!mActivity.isFinishing() && !mActivity.isDestroyed()) {
@@ -497,11 +487,11 @@ public class ActorPictureInPictureController
 
     @VisibleForTesting
     Intent createIntentForPauseResumeAction(@ActorTaskId int taskId, String actionName) {
-        Intent intent = new Intent(actionName).setPackage(mActivity.getPackageName());
+        Intent intent = new Intent(mActivity, ActorBroadcastReceiver.class).setAction(actionName);
 
         Profile profile = mProfileSupplier.get();
         if (profile != null) {
-            ProfileIntentUtils.addProfileToIntent(profile, intent);
+            ProfileTokenUtils.addProfileToIntent(profile, intent);
         }
 
         intent.putExtra(NotificationConstants.EXTRA_ACTOR_TASK_ID, taskId);
@@ -526,7 +516,8 @@ public class ActorPictureInPictureController
             ActorTask task = service.getCurrentActiveTask();
             if (task != null) {
                 mPipOverlayCoordinator.updateTitle(task.getTitle());
-                updatePipOverlayStatus(task.getState());
+                mPipOverlayCoordinator.updateStatus(task.getState());
+                updatePipState();
             }
         }
     }

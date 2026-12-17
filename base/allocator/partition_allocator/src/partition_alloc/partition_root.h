@@ -173,8 +173,6 @@ struct PartitionOptions {
   ThreadIsolationOption thread_isolation;
 #endif
 
-  EnableToggle tighter_aligned_alloc_bound = kDisabled;
-
   // When enabled, any allocation freed through this partition root is
   // sanitized (overwritten with a quarantine pattern) and permanently leaked
   // without returning its slot to the freelist. Cannot be used with
@@ -188,14 +186,6 @@ constexpr PartitionOptions::PartitionOptions() = default;
 constexpr PartitionOptions::PartitionOptions(const PartitionOptions& other) =
     default;
 constexpr PartitionOptions::~PartitionOptions() = default;
-
-// When/if free lists should be "straightened" when calling
-// PartitionRoot::PurgeMemory(..., accounting_only=false).
-enum class StraightenLargerSlotSpanFreeListsMode {
-  kNever,
-  kOnlyWhenUnprovisioning,
-  kAlways,
-};
 
 // Never instantiate a PartitionRoot directly, instead use
 // PartitionAllocator.
@@ -284,7 +274,6 @@ class alignas(internal::kPartitionCachelineSize)
     std::ptrdiff_t metadata_offset_ = 0;
 #endif
 
-    bool use_tighter_aligned_alloc_bound = false;
     bool allow_giga_allocations = false;
   };
 
@@ -644,12 +633,6 @@ class alignas(internal::kPartitionCachelineSize)
   void ResetForTesting(bool allow_leaks);
   void ResetBookkeepingForTesting();
   void SetGlobalEmptySlotSpanRingIndexForTesting(int16_t index);
-  void SetUseTighterAlignedAllocBoundForTesting(bool enable) {
-    settings_.use_tighter_aligned_alloc_bound = enable;
-  }
-  bool use_tighter_aligned_alloc_bound_for_testing() const {
-    return settings_.use_tighter_aligned_alloc_bound;
-  }
 
   PA_ALWAYS_INLINE BucketDistribution GetBucketDistribution() const;
 
@@ -790,13 +773,6 @@ class alignas(internal::kPartitionCachelineSize)
     max_empty_slot_spans_dirty_bytes_shift_ = 0;
   }
 
-  // Enables/disables the free list straightening for larger slot spans in
-  // PurgeMemory().
-  static void SetStraightenLargerSlotSpanFreeListsMode(
-      StraightenLargerSlotSpanFreeListsMode new_value);
-  // Enables/disables the free list sorting for smaller slot spans in
-  // PurgeMemory().
-  static void SetSortSmallerSlotSpanFreeListsEnabled(bool new_value);
   // Enables/disables the sorting of active slot spans in PurgeMemory().
   static void SetSortActiveSlotSpansEnabled(bool new_value);
 
@@ -812,9 +788,6 @@ class alignas(internal::kPartitionCachelineSize)
   PA_ALWAYS_INLINE static size_t GetMinProvisioningSize() {
     return min_provisioning_size_.load(std::memory_order_relaxed);
   }
-
-  PA_ALWAYS_INLINE static StraightenLargerSlotSpanFreeListsMode
-  GetStraightenLargerSlotSpanFreeListsMode();
 
   PA_NOINLINE void ReconfigureSchedulerLoopQuarantineForCurrentThread(
       const internal::SchedulerLoopQuarantineConfig& config);
@@ -835,10 +808,6 @@ class alignas(internal::kPartitionCachelineSize)
       internal::BucketSizeDetails size_details);
 
  private:
-  static inline StraightenLargerSlotSpanFreeListsMode
-      straighten_larger_slot_span_free_lists_ =
-          StraightenLargerSlotSpanFreeListsMode::kOnlyWhenUnprovisioning;
-  static inline bool sort_smaller_slot_span_free_lists_ = true;
   static inline bool sort_active_slot_spans_ = false;
   static inline std::atomic<size_t> min_provisioning_size_ = 0;
 
@@ -954,7 +923,8 @@ class alignas(internal::kPartitionCachelineSize)
   bool TryReallocInPlaceForNormalBuckets(void* object,
                                          SlotSpanMetadata* slot_span,
                                          size_t new_size)
-      PA_LOCKS_EXCLUDED(thread_cache_construction_lock_);
+      PA_LOCKS_EXCLUDED(internal::PartitionRootLock(this),
+                        thread_cache_construction_lock_);
   bool TryReallocInPlaceForDirectMap(SlotSpanMetadata* slot_span,
                                      size_t requested_size)
       PA_EXCLUSIVE_LOCKS_REQUIRED(internal::PartitionRootLock(this));
@@ -1017,7 +987,6 @@ class alignas(internal::kPartitionCachelineSize)
 #endif  // PA_CONFIG(USE_PARTITION_ROOT_ENUMERATOR)
 
   std::atomic<uint64_t> intended_leak_size_;
-  std::atomic<uint64_t> total_aligned_alloc_wasted_bytes_{0};
 
   friend class internal::ThreadCache;
   template <internal::QuarantineTarget>

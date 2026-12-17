@@ -1,9 +1,69 @@
-/// Names of every ObjectGroup registered by this profile.
+/// Names of the ObjectGroups whose `addListener` method registers a listener
+/// on a CallbackRouter.
+private let mojoCallbackReceiverGroups: Set<String> = [
+{%- for receiver in js_implemented_interfaces %}
+    {%- for method in receiver.methods %}
+    ObjectGroup.{{(method|callback_receiver_name)|to_camel(True)}}.name,
+    {%- endfor %}
+{%- endfor %}
+]
+
+/// Names of the ObjectGroups registered by this profile that the Mojo
+/// generators operate on. The CallbackReceivers are left out: their
+/// `addListener` calls are left to the router listener generators, which build
+/// proper listeners.
 private let mojoTargetGroups = Set(mojoObjectGroups.map { $0.name })
+    .subtracting(mojoCallbackReceiverGroups)
 
 private func isTargetObject(type: ILType) -> Bool {
     guard type.Is(.object()), let group = type.group else { return false }
     return mojoTargetGroups.contains(group)
+}
+
+/// Picks a Mojo variable whose type satisfies `predicate`. It picks an object
+/// group first, and then a variable of that group, so that each interface in
+/// scope gets the same share of picks, regardless of many variables hold it.
+private func findTargetVariable(
+    _ b: ProgramBuilder, where predicate: (ILType) -> Bool
+) -> Variable? {
+    let groups = Set(b.visibleVariables.compactMap { v -> String? in
+        let type = b.type(of: v)
+        return isTargetObject(type: type) && predicate(type) ? type.group : nil
+    })
+    guard let group = groups.randomElement() else { return nil }
+    return b.findVariable {
+        let type = b.type(of: $0)
+        return type.group == group && predicate(type)
+    }
+}
+
+{# TODO(crbug.com/479225937): Use a set like mojoCallbackReceiverGroups instead
+    of .hasSuffix calls -#}
+/// Whether `type` is an interface endpoint: a remote or a pending endpoint.
+private func isTransferableEndpoint(type: ILType) -> Bool {
+    guard let group = type.group else { return false }
+    return group.hasSuffix("Remote") || group.hasSuffix("PendingReceiver")
+        || group.hasSuffix("PendingAssociatedReceiver")
+}
+
+/// Sending an endpoint moves its pipe to the other side. Hides the endpoints
+/// among the `arguments` of a call, so that Fuzzilli does not send or call
+/// them again.
+///
+/// TODO(crbug.com/479225937): Hide endpoints in structs, arrays, and unions,
+/// as the current predicate only identifies arguments that are endpoints.
+private func hideSentEndpoints(_ b: ProgramBuilder, in arguments: [Variable]) {
+    for argument in Set(arguments) where isTransferableEndpoint(type: b.type(of: argument)) {
+        b.hide(argument)
+    }
+}
+
+/// Finds or generates arguments for a call with `signature`.
+private func findOrGenerateMojoArguments(
+    _ b: ProgramBuilder, forSignature signature: Signature
+) -> [Variable] {
+    return b.findOrGenerateArguments(
+        forSignature: signature, maxNumberOfVariablesToGenerate: 1000)
 }
 
 /// Mojo variant of the builtin `MethodCallGenerator` that operates only on
@@ -12,14 +72,8 @@ private func isTargetObject(type: ILType) -> Bool {
 /// method calls, generating any arguments that are not available.
 private let MojoMethodCallGenerator = CodeGenerator("MojoMethodCallGenerator") {
     b in
-    // Pick a variable among all Mojo variables with methods
-    var targetVar = b.findVariable {
-        let type = b.type(of: $0)
-        return isTargetObject(type: type) && !type.methods.isEmpty
-    }
-
     // If we can't find a Mojo object in scope, create the {{primary.name}} remote
-    guard let obj = targetVar else {
+    guard let obj = findTargetVariable(b, where: { !$0.methods.isEmpty }) else {
         let getRemoteFunc = b.createNamedVariable(forBuiltin: "getOrCreatePrimaryRemote")
         b.callFunction(getRemoteFunc, withArgs: [])
         return
@@ -28,7 +82,8 @@ private let MojoMethodCallGenerator = CodeGenerator("MojoMethodCallGenerator") {
     let methodName = b.type(of: obj).randomMethod()!
     let signatures = b.methodSignatures(of: methodName, on: obj)
     let signature = chooseUniform(from: signatures)
-    let arguments = b.findOrGenerateArguments(forSignature: signature, maxNumberOfVariablesToGenerate: 1000)
+    let arguments = findOrGenerateMojoArguments(b, forSignature: signature)
+    hideSentEndpoints(b, in: arguments)
     b.callMethod(methodName, on: obj, withArgs: arguments, guard: false)
 }
 
@@ -39,15 +94,13 @@ private let MojoMethodCallGenerator = CodeGenerator("MojoMethodCallGenerator") {
 private let MojoPropertyRetrievalGenerator = CodeGenerator(
     "MojoPropertyRetrievalGenerator"
 ) { b in
-    let targetVar = b.findVariable { isTargetObject(type: b.type(of: $0)) }
-    guard let obj = targetVar else { return }
+    guard let obj = findTargetVariable(b, where: { !$0.properties.isEmpty }) else { return }
 
-    let propertyName =
-        b.type(of: obj).randomProperty() ?? b.randomCustomPropertyName()
+    let propertyName = b.type(of: obj).randomProperty()!
     b.getProperty(propertyName, of: obj)
 }
 
-{%- for receiver in interface_receivers %}
+{%- for receiver in js_implemented_interfaces %}
     {%- if receiver.methods %}
 
 /// Generates a call to add a callback to the {{
@@ -80,4 +133,82 @@ private let Mojo{{receiver|format_unique_name}}RouterListenerGenerator = CodeGen
     b.callMethod("addListener", on: listenerHost, withArgs: [callback])
 }
     {%- endif %}
+{%- endfor %}
+{%- if mojo_response_chains %}
+
+/// Awaits a call to `method` on `remote` and returns the remote at `path` in
+/// the reply. Replies may hold null structs, unset union fields and null
+/// remotes, so the call and the property retrievals use optional chaining: the
+/// rest of the chain gets `undefined` instead of throwing.
+private func awaitRemoteChain(
+    _ b: ProgramBuilder, _ method: String, on remote: Variable, at path: [String]
+) -> Variable {
+    let signature = b.methodSignatures(of: method, on: remote)[0]
+    let arguments = findOrGenerateMojoArguments(b, forSignature: signature)
+    hideSentEndpoints(b, in: arguments)
+    var value = b.await(b.callMethod(
+        method, on: remote, withArgs: arguments, guard: false, isReceiverOptional: true))
+    for property in path {
+        value = b.getProperty(property, of: value, isReceiverOptional: true)
+    }
+    return value
+}
+
+/// Calls `method` on `remote`, passing at `index` a receiver for a new remote
+/// built with `constructor`, and returns the new remote.
+private func passReceiver(
+    _ b: ProgramBuilder, _ method: String, on remote: Variable, at index: Int,
+    constructor: String, bind: String
+) -> Variable {
+    let newRemote = b.construct(b.createNamedVariable(forBuiltin: constructor), withArgs: [])
+    let receiver = b.callMethod(bind, on: b.getProperty("$", of: newRemote), withArgs: [])
+    let signature = b.methodSignatures(of: method, on: remote)[0]
+    var arguments = findOrGenerateMojoArguments(b, forSignature: signature)
+    arguments[index] = receiver
+    hideSentEndpoints(b, in: arguments)
+    b.callMethod(method, on: remote, withArgs: arguments, guard: false)
+    return newRemote
+}
+{%- endif %}
+{%- for chain in mojo_response_chains %}
+    {%- if loop.first %}
+/// Follows a chain of calls from a remote that culminates in a remote. Each call
+/// either returns a remote in its reply, or takes a receiver for a new remote.
+/// There may also be remotes retrieved along the chain, which Fuzzilli can
+/// interact with as well.
+///
+    {%- endif %}
+/// Chain{{loop.index}}:
+    {%- for step in chain %}
+        {%- if step|is_reply_step %}
+///   {{step.method.interface.name}}.{{step.method.name}}().{{step.path|join(".")}}
+        {%- else %}
+///   {{step.method.interface.name}}.{{step.method.name}}({{step.remote.name}} receiver)
+        {%- endif %}
+    {%- endfor %}
+    {%- set root = chain[0].method.interface %}
+    {%- set from_primary = root|format_unique_name == primary|format_unique_name %}
+    {%- if from_primary %}
+private let MojoReplyChain{{loop.index}}Generator = CodeGenerator(
+    "MojoReplyChain{{loop.index}}Generator", inContext: .single(.async)
+) { b{% if not from_primary %}, root{% endif %} in
+    var remote = b.callFunction(
+        b.createNamedVariable(forBuiltin: "getOrCreatePrimaryRemote"), withArgs: [])
+    {%- else %}
+private let MojoReplyChain{{loop.index}}Generator = CodeGenerator(
+    "MojoReplyChain{{loop.index}}Generator", inContext: .single(.async),
+    inputs: .required(.{{root|format_il_type}})
+) { b{% if not from_primary %}, root{% endif %} in
+    var remote = root
+    {%- endif %}
+    {%- for step in chain %}
+        {%- if step|is_reply_step %}
+    remote = awaitRemoteChain(b, "{{step.method.name}}", on: remote, at: ["{{step.path|join('", "')}}"])
+        {%- else %}
+    remote = passReceiver(
+        b, "{{step.method.name}}", on: remote, at: {{step.param_index}},
+        constructor: "{{step.remote|fully_qualified_name}}Remote", bind: "{{step.bind_function}}")
+        {%- endif %}
+    {%- endfor %}
+}
 {%- endfor %}

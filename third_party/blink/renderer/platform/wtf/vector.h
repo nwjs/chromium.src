@@ -51,7 +51,6 @@
 #include "third_party/blink/renderer/platform/wtf/hash_table_deleted_value_type.h"
 #include "third_party/blink/renderer/platform/wtf/sanitizers.h"
 #include "third_party/blink/renderer/platform/wtf/stack_util.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/type_traits.h"
 #include "third_party/blink/renderer/platform/wtf/vector_traits.h"
 #include "third_party/blink/renderer/platform/wtf/wtf_buildflags.h"
@@ -583,6 +582,15 @@ class GC_PLUGIN_IGNORE("crbug.com/428987863") VectorBufferBase {
 
   void AcquireBuffer(VectorBufferBase&& other) {
     AsAtomicPtr(&buffer_)->store(other.buffer_, std::memory_order_relaxed);
+    // The concurrent marker may load |buffer_| and trace the new backing before
+    // the write barrier below runs (the barrier then bails out because the
+    // backing is already marked). The elements were moved into that backing
+    // without barriers, so they must be visible to every thread that can
+    // observe the new pointer.
+    AsAtomicPtr(&buffer_)->store(other.buffer_,
+                                 Allocator::kIsGarbageCollected
+                                     ? std::memory_order_release
+                                     : std::memory_order_relaxed);
     Allocator::BackingWriteBarrier(&buffer_);
     capacity_ = other.capacity_;
   }
@@ -1245,15 +1253,9 @@ class GC_PLUGIN_IGNORE("crbug.com/428987863") UncheckedIterator {
   ALWAYS_INLINE void CheckModifications() const {
     if constexpr (kCheckModifications) {
       if (modification_state_.modifications_ptr) {
-#if DCHECK_IS_ON()
-        DCHECK_EQ(modification_state_.captured_modifications,
-                  *modification_state_.modifications_ptr)
-            << "Vector modified while being iterated.";
-#else
         CHECK_EQ(modification_state_.captured_modifications,
                  *modification_state_.modifications_ptr)
             << "Vector modified while being iterated.";
-#endif
       }
     }
   }
@@ -2112,6 +2114,9 @@ void Vector<T, kInlineCapacity, Allocator>::assign(Range&& other, Proj proj) {
       Shrink(other_size);
     }
     TypeOperations::Destruct(data(), DataEnd());
+    if constexpr (!VectorTraits<T>::kCanInitializeWithMemset) {
+      UNSAFE_BUFFERS(ClearUnusedSlots(data(), DataEnd()));
+    }
   }
 
   MARKING_AWARE_ANNOTATE_CHANGE_SIZE(Allocator, data(), capacity(), size_,
@@ -2675,6 +2680,11 @@ inline void Vector<T, kInlineCapacity, Allocator>::EraseAt(
   UNSAFE_TODO({
     T* spot = data() + position;
     spot->~T();
+    if constexpr (!VectorTraits<T>::kCanInitializeWithMemset) {
+      if (spot + 1 < DataEnd()) {
+        ClearUnusedSlots(spot, spot + 1);
+      }
+    }
     TypeOperations::MoveOverlapping(
         spot + 1, DataEnd(), spot, VectorOperationOrigin::kRegularModification);
     ClearUnusedSlots(DataEnd() - 1, DataEnd());
@@ -2717,6 +2727,12 @@ inline void Vector<T, kInlineCapacity, Allocator>::EraseAt(wtf_size_t position,
     T* begin_spot = data() + position;
     T* end_spot = begin_spot + length;
     TypeOperations::Destruct(begin_spot, end_spot);
+    if constexpr (!VectorTraits<T>::kCanInitializeWithMemset) {
+      T* overwrite_end = std::min(end_spot, DataEnd() - length);
+      if (begin_spot < overwrite_end) {
+        ClearUnusedSlots(begin_spot, overwrite_end);
+      }
+    }
     TypeOperations::MoveOverlapping(
         end_spot, DataEnd(), begin_spot,
         VectorOperationOrigin::kRegularModification);

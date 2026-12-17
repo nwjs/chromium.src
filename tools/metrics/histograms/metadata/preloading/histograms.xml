@@ -31,6 +31,7 @@ chromium-metrics-reviews@google.com.
   <variant name="Forward" summary="Initiated by a forward navigation"/>
   <variant name="LinkClick" summary="Initiated by a link click"/>
   <variant name="NewTabPage" summary="Initiated from NewTabPage"/>
+  <variant name="NewTabPageRealbox" summary="Initiated from NewTabPageRealbox"/>
   <variant name="OmniboxDefaultSearchEngine"
       summary="Initiated from OmniboxDefaultSearchEngine"/>
   <variant name="OmniboxDirectUrlInput"
@@ -65,6 +66,7 @@ chromium-metrics-reviews@google.com.
   <variant name="Forward" summary="Initiated by a forward navigation"/>
   <variant name="LinkClick" summary="Initiated by a link click"/>
   <variant name="NewTabPage" summary="Initiated from NewTabPage"/>
+  <variant name="NewTabPageRealbox" summary="Initiated from NewTabPageRealbox"/>
   <variant name="OmniboxDefaultSearchEngine"
       summary="Initiated from OmniboxDefaultSearchEngine"/>
   <variant name="OmniboxDirectUrlInput"
@@ -82,6 +84,8 @@ chromium-metrics-reviews@google.com.
   <variant name="Loading" summary=""/>
   <variant name="SizeExceeded" summary=""/>
 </variants>
+
+<!-- LINT.IfChange(PreloadingPredictor) -->
 
 <variants name="PreloadingPredictor">
   <variant name="BackButtonHover"
@@ -127,6 +131,7 @@ chromium-metrics-reviews@google.com.
   <variant name="OmniboxTouchDownPredirector"
       summary="When the preloading URL is predicted from the default search
                suggest due to the user touching down on an Omnibox Search
+               suggestion or pressing the Enter key down to open the default
                suggestion."/>
   <variant name="PointerDownOnAnchor"
       summary="When a pointerdown event happens on a HTTP/HTTPS anchor."/>
@@ -159,6 +164,8 @@ chromium-metrics-reviews@google.com.
       summary="When preloading is triggered by a deterministic viewport-based
                heuristic."/>
 </variants>
+
+<!-- LINT.ThenChange() -->
 
 <variants name="PreloadingType">
   <variant name="NoStatePrefetch" summary=""/>
@@ -296,20 +303,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Preloading.Experimental.UpdateSpeculationCandidatesReason"
-    enum="PreloadingUpdateSpeculationCandidatesReason"
-    expires_after="2024-09-29">
-  <owner>taiyo@chromium.org</owner>
-  <owner>chrome-prerendering@google.com</owner>
-  <summary>
-    This metric counts the number of the update of speculation rules preloading,
-    classified by the reason for updates. Currently, this is introduced to
-    measure the overall impact of BFCache retrigger(crbug.com/1449163). This
-    metric is recorded when UpdateSpeculationCandidates is called on
-    DocumentSpeculationRules.
-  </summary>
-</histogram>
-
 <histogram
     name="Preloading.Experimental.{ExperimentalPreloadingPrediction}.{GroundTruth}"
     units="param" expires_after="2025-04-13">
@@ -387,7 +380,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Preloading.Prefetch.PrefetchDataPipeTeeDtorState"
-    enum="PrefetchDataPipeTeeState" expires_after="2027-03-21">
+    enum="PrefetchDataPipeTeeState" expires_after="2027-05-23">
   <owner>kenoss@chromium.org</owner>
   <owner>chrome-prerendering@google.com</owner>
   <summary>
@@ -411,6 +404,21 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Preloading.Prefetch.PrefetchService.ServiceCreationTime"
+    units="microseconds" expires_after="2027-05-10">
+  <owner>hiroshige@chromium.org</owner>
+  <owner>taiyo@chromium.org</owner>
+  <owner>chrome-prerendering@google.com</owner>
+  <summary>
+    Records the time taken by `PrefetchService` creation, when
+    `BrowserContextImpl::GetPrefetchService()` creates a `PrefetchService` for a
+    `BrowserContext` (i.e. at most once per `BrowserContext`). Used to evaluate
+    the cost of creating `PrefetchService` at different timings.
+
+    Only recorded on clients with high-resolution clocks.
+  </summary>
+</histogram>
+
 <histogram name="Preloading.Prefetch.PrefetchStatus"
     enum="PrefetchProxyPrefetchStatus" expires_after="2027-05-02">
   <owner>adithyas@chromium.org</owner>
@@ -423,15 +431,51 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram
+    name="Preloading.Prefetch.PrePrefetch.EagerPrefetchServiceCreationTime"
+    units="microseconds" expires_after="2027-05-10">
+  <owner>hiroshige@chromium.org</owner>
+  <owner>taiyo@chromium.org</owner>
+  <owner>chrome-prerendering@google.com</owner>
+  <summary>
+    Records the time taken by `BrowserContextImpl::GetPrefetchService()` called
+    in `PrePrefetchService::Create()`, which creates `PrefetchService` (if not
+    yet created) when the `PrePrefetchServiceCreatesPrefetchService` feature is
+    enabled. Used to evaluate the cost of creating `PrefetchService` in
+    `PrePrefetchService::Create()` (e.g. during
+    `android_webview::AwBrowserContext` construction).
+
+    Only recorded on clients with high-resolution clocks.
+  </summary>
+</histogram>
+
+<histogram
     name="Preloading.Prefetch.PrePrefetch.PrePrefetchServiceThreadBlockTime"
     units="ms" expires_after="2027-04-18">
   <owner>taiyo@chromium.org</owner>
   <owner>chrome-prerendering@google.com</owner>
   <summary>
     Records the time spent blocking the thread on
-    `PrePrefetchServiceImpl::StartPrePrefetchRequestInternal()` waiting for
+    `PrePrefetchServiceImpl::PostStartPrePrefetchRequestAndWait()` waiting for
     `PrePrefetchServiceCore::StartPrePrefetchRequest` to complete execution on
     its core sequence task runner.
+  </summary>
+</histogram>
+
+<histogram name="Preloading.Prefetch.PrePrefetch.ServiceCreationTime"
+    units="microseconds" expires_after="2027-05-10">
+  <owner>hiroshige@chromium.org</owner>
+  <owner>taiyo@chromium.org</owner>
+  <owner>chrome-prerendering@google.com</owner>
+  <summary>
+    Records the time taken by `PrePrefetchService::Create()` on the UI thread
+    (i.e. creating `PrePrefetchServiceImpl`, including its `URLLoaderFactory`
+    and pre-calculated headers, and also `PrefetchService` when the
+    `PrePrefetchServiceCreatesPrefetchService` feature is enabled). Recorded
+    once per `PrePrefetchService::Create()` call, which is used e.g. during
+    `android_webview::AwBrowserContext` construction. Used to evaluate the
+    impact of creating `PrefetchService` in `PrePrefetchService::Create()`.
+
+    Only recorded on clients with high-resolution clocks.
   </summary>
 </histogram>
 
@@ -443,19 +487,6 @@ chromium-metrics-reviews@google.com.
     Records the outcome of starting a PrePrefetch request (i.e. whether
     `PrePrefetchContainer` is started or failed and the reason why). Recorded
     during `PrePrefetchServiceCore::StartPrePrefetchRequest()`.
-  </summary>
-</histogram>
-
-<histogram name="Preloading.PrefetchBCGSwap.RelatedActiveContents"
-    units="contents" expires_after="2024-06-30">
-  <owner>jbroman@chromium.org</owner>
-  <owner>portals-team@google.com</owner>
-  <summary>
-    Records the number of active contents in the same BrowsingInstance as a
-    frame which is, or would be, swapped to a new one due to use of a cross-site
-    prefetch, when this determination is being made on navigation. The
-    proportion of these which is greater than 1 is a rough upper bound for the
-    cases where this might be observable due to an opener relationship.
   </summary>
 </histogram>
 
@@ -473,7 +504,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="Preloading.{PreloadingType}.Attempt.{PreloadingPredictor}.Precision"
-    enum="PredictorConfusionMatrix" expires_after="2027-03-14">
+    enum="PredictorConfusionMatrix" expires_after="2027-05-23">
   <owner>isaboori@google.com</owner>
   <owner>spelchat@chromium.org</owner>
   <owner>sreejakshetty@chromium.org</owner>
@@ -657,7 +688,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="{PreloadServingMetricsPrefix}.PrefetchMatchMetrics.ExistsPaopThen.PotentialCandidateCollectResultAndServableStateAndMatcherAction"
-    units="code" expires_after="2027-03-21">
+    units="code" expires_after="2027-05-23">
   <owner>kenoss@chromium.org</owner>
   <owner>chrome-prerendering@google.com</owner>
   <summary>

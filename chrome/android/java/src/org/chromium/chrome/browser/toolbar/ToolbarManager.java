@@ -8,7 +8,6 @@ import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
 import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS;
 
-import android.app.Activity;
 import android.content.ComponentCallbacks;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -28,7 +27,6 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.View.OnAttachStateChangeListener;
 import android.view.View.OnClickListener;
-import android.view.View.OnLayoutChangeListener;
 import android.view.View.OnLongClickListener;
 import android.view.ViewGroup;
 import android.view.ViewStub;
@@ -39,6 +37,7 @@ import androidx.annotation.VisibleForTesting;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.coordinatorlayout.widget.CoordinatorLayout;
 
+import org.chromium.base.ApplicationStatus;
 import org.chromium.base.Callback;
 import org.chromium.base.CallbackController;
 import org.chromium.base.CallbackUtils;
@@ -68,6 +67,7 @@ import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ActivityTabProvider;
 import org.chromium.chrome.browser.ActivityTabProvider.ActivityTabTabObserver;
 import org.chromium.chrome.browser.IntentHandler;
+import org.chromium.chrome.browser.app.download.DownloadTrayDelegateImpl;
 import org.chromium.chrome.browser.back_press.BackPressManager;
 import org.chromium.chrome.browser.back_press.BackPressMetrics;
 import org.chromium.chrome.browser.back_press.BackPressMetrics.NavigationDirection;
@@ -75,7 +75,6 @@ import org.chromium.chrome.browser.back_press.BackPressMetrics.PredictiveGesture
 import org.chromium.chrome.browser.bookmarks.BookmarkModel;
 import org.chromium.chrome.browser.bookmarks.BookmarkModelObserver;
 import org.chromium.chrome.browser.bookmarks.TabBookmarker;
-import org.chromium.chrome.browser.bottombar.BottomBarContainerCoordinator;
 import org.chromium.chrome.browser.browser_controls.BottomControlsStacker;
 import org.chromium.chrome.browser.browser_controls.BottomControlsStacker.LayerType;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsSizer;
@@ -95,6 +94,7 @@ import org.chromium.chrome.browser.download.DownloadStateModel;
 import org.chromium.chrome.browser.download.DownloadToolbarButtonController;
 import org.chromium.chrome.browser.download.DownloadToolbarButtonState;
 import org.chromium.chrome.browser.download.items.OfflineContentAggregatorFactory;
+import org.chromium.chrome.browser.download.tray.DownloadTrayCoordinator;
 import org.chromium.chrome.browser.ephemeraltab.EphemeralTabCoordinator;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.findinpage.FindToolbarManager;
@@ -237,6 +237,7 @@ import org.chromium.chrome.browser.ui.appmenu.AppMenuCoordinator;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuDelegate;
 import org.chromium.chrome.browser.ui.appmenu.MenuButtonDelegate;
 import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
+import org.chromium.chrome.browser.ui.bottombar.BottomBarContainerCoordinator;
 import org.chromium.chrome.browser.ui.bottombar.BottomBarEducationDialogCoordinator;
 import org.chromium.chrome.browser.ui.bottombar.BottomBarHostManager;
 import org.chromium.chrome.browser.ui.bottombar.BottomBarMetrics;
@@ -244,6 +245,7 @@ import org.chromium.chrome.browser.ui.bottombar.BottomBarUtils;
 import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask;
 import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTaskFeatureKey;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
+import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils;
 import org.chromium.chrome.browser.ui.edge_to_edge.TopInsetProvider;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.native_page.NativePage;
@@ -467,6 +469,7 @@ public class ToolbarManager
 
     private @Nullable DownloadStateModel mDownloadStateModel;
     private @Nullable DownloadToolbarButtonController mDownloadToolbarButtonController;
+    private @Nullable DownloadTrayCoordinator mDownloadTrayCoordinator;
     private final Callback<DownloadToolbarButtonState> mDownloadButtonStateObserver =
             mDownloadButtonStateSupplier::set;
 
@@ -1119,13 +1122,9 @@ public class ToolbarManager
         }
 
         NavigationPopup.HistoryDelegate historyDelegate =
-                (tab) -> {
-                    WindowAndroid windowAndroidFromTab = tab.getWindowAndroid();
-                    assumeNonNull(windowAndroidFromTab);
-                    Activity activityFromTab = windowAndroidFromTab.getActivity().get();
-                    assert activityFromTab != null;
-                    HistoryManagerUtils.showHistoryManager(activityFromTab, tab, tab.getProfile());
-                };
+                (tab) ->
+                        HistoryManagerUtils.showHistoryManager(
+                                tab.getWindowAndroid(), tab, tab.getProfile());
 
         View homeButton = controlContainer.findViewById(R.id.home_button);
         if (homeButton != null) {
@@ -1731,8 +1730,6 @@ public class ToolbarManager
 
         mBrowserControlsObserver =
                 new BrowserControlsStateProvider.Observer() {
-                    private @Nullable OnLayoutChangeListener mLayoutChangeListener;
-
                     @Override
                     public void onControlsOffsetChanged(
                             int topOffset,
@@ -1743,37 +1740,34 @@ public class ToolbarManager
                             boolean bottomControlsMinHeightChanged,
                             boolean requestNewFrame,
                             boolean isVisibilityForced) {
-                        // Controls need to be offset to match the composited layer, which is
-                        // anchored below the minimum height. In other words, the top of the toolbar
-                        // composited layer is anchored at the bottom of the minimum height.
-                        // https://crbug.com/40736668 wait until the background is cleared so that
-                        // the height won't be measured by the background image.
-                        if (mControlContainer.getBackground() == null) {
-                            setControlContainerTopMargin(getToolbarExtraYOffset());
-                        } else if (mLayoutChangeListener == null) {
-                            mLayoutChangeListener =
-                                    (view,
-                                            left,
-                                            top,
-                                            right,
-                                            bottom,
-                                            oldLeft,
-                                            oldTop,
-                                            oldRight,
-                                            oldBottom) -> {
-                                        if (mControlContainer.getBackground() == null) {
-                                            setControlContainerTopMargin(getToolbarExtraYOffset());
-                                            mControlContainer.removeOnLayoutChangeListener(
-                                                    mLayoutChangeListener);
-                                            mLayoutChangeListener = null;
-                                        }
-                                    };
-                            mControlContainer.addOnLayoutChangeListener(mLayoutChangeListener);
+                        // Offset the control container to align with the composited toolbar layer
+                        // below any visible top control layers stacked above the tab strip (e.g.,
+                        // top scalp, status indicator).
+                        mControlContainer.setTopMargin(getToolbarExtraYOffset());
+                    }
+
+                    @Override
+                    public void onTopControlsHeightChanged(
+                            int topControlsHeight, int topControlsMinHeight) {
+                        // If height animations are enabled, #onControlsOffsetChanged will update
+                        // the margin once animation frames arrive; updating synchronously here
+                        // would jump the visible toolbar before the animation starts.
+                        if (EdgeToEdgeUtils.isTopEdgeToEdgeEnabled()
+                                && !mBrowserControlsSizer
+                                        .shouldAnimateBrowserControlsHeightChanges()) {
+                            mControlContainer.setTopMargin(getToolbarExtraYOffset());
                         }
                     }
 
                     @Override
                     public void onControlsPositionChanged(@ControlsPosition int controlsPosition) {
+                        // Update even when #shouldAnimateBrowserControlsHeightChanges() is true:
+                        // during animated position switches, ToolbarPositionController hides
+                        // mControlContainer first and BrowserControlsManager#setControlsPosition
+                        // skips #onControlsOffsetChanged.
+                        if (EdgeToEdgeUtils.isTopEdgeToEdgeEnabled()) {
+                            mControlContainer.setTopMargin(getToolbarExtraYOffset());
+                        }
                         Tab currentTab = mActivityTabProvider.get();
                         applyIncognitoNtpAccessibilityOrder(currentTab);
                     }
@@ -2606,9 +2600,10 @@ public class ToolbarManager
         assert mBottomUiThemeColorProvider != null : "BottomUiThemeColorProvider should be set";
         mTabGroupUiOneshotSupplier =
                 new TabGroupUiOneshotSupplier(
-                        mActivityTabProvider,
+                        mActivityTabProvider.asObservable(),
                         mTabModelSelector,
                         mActivity,
+                        mWindowAndroid,
                         tabGroupUiContainer.findViewById(R.id.bottom_container_slot),
                         mBrowserControlsSizer,
                         mScrimManager,
@@ -2771,6 +2766,7 @@ public class ToolbarManager
             newTabModel.set(
                     ActionProperties.ON_PRESS_CALLBACK,
                     v -> {
+                        RecordUserAction.record("Android.BottomBar.NewTab");
                         TabCreatorUtil.launchNtp(
                                 mTabCreatorManager.getTabCreator(
                                         tabModelSelector.isIncognitoSelected()));
@@ -2971,22 +2967,41 @@ public class ToolbarManager
 
         PictureInPictureWindowManagerBridge.initializeWithNative();
 
-        if (DownloadFeatures.isDownloadToolbarButtonEnabled()) {
-            // The offline content aggregator requires native, so the model and controller are
-            // created here and bridged to the toolbar via mDownloadButtonStateSupplier.
+        if (DownloadFeatures.isDownloadToolbarButtonEnabled()
+                && mToolbarLayout instanceof ToolbarTablet) {
+            // Only ToolbarTablet has the download button stub, and the offline content aggregator
+            // requires native, so the download model, controller and tray are created here.
             mDownloadStateModel = new DownloadStateModel(OfflineContentAggregatorFactory.get());
             mDownloadToolbarButtonController =
-                    new DownloadToolbarButtonController(mDownloadStateModel);
+                    new DownloadToolbarButtonController(
+                            mDownloadStateModel, mIncognitoStateProvider);
             mDownloadToolbarButtonController
                     .getStateSupplier()
                     .addSyncObserverAndCall(mDownloadButtonStateObserver);
+            mDownloadTrayCoordinator =
+                    new DownloadTrayCoordinator(
+                            mActivity,
+                            mDownloadStateModel,
+                            this::getDownloadButtonView,
+                            // As on desktop (the profile's last active browser), only the last
+                            // focused window pops up the tray; unlike window focus, this still
+                            // holds while e.g. the app menu is open.
+                            () -> ApplicationStatus.getLastTrackedFocusedActivity() == mActivity,
+                            mIncognitoStateProvider::isIncognitoSelected,
+                            mDownloadToolbarButtonController::markActioned,
+                            new DownloadTrayDelegateImpl(mActivity));
         }
 
         TraceEvent.end("ToolbarManager.initializeWithNative");
     }
 
-    private void onDownloadButtonClicked() {
-        // TODO(crbug.com/564646561): Open the downloads UI.
+    private void onDownloadButtonClicked(boolean openedByTouch) {
+        if (mDownloadToolbarButtonController != null) {
+            mDownloadToolbarButtonController.recordButtonClicked();
+        }
+        if (mDownloadTrayCoordinator != null) {
+            mDownloadTrayCoordinator.toggleFullTray(openedByTouch);
+        }
         if (mDownloadToolbarButtonController != null) {
             mDownloadToolbarButtonController.markActioned();
         }
@@ -3029,7 +3044,6 @@ public class ToolbarManager
     /**
      * Returns the download button view, or null if the button is not present or not yet inflated.
      */
-    // TODO(crbug.com/564646561): Use this view to anchor the downloads tray.
     public @Nullable View getDownloadButtonView() {
         return mToolbar.getDownloadButtonView();
     }
@@ -3209,6 +3223,11 @@ public class ToolbarManager
 
         if (mHomeButtonCoordinator != null) {
             mHomeButtonCoordinator.destroy();
+        }
+
+        if (mDownloadTrayCoordinator != null) {
+            mDownloadTrayCoordinator.destroy();
+            mDownloadTrayCoordinator = null;
         }
 
         if (mDownloadToolbarButtonController != null) {
@@ -3441,6 +3460,7 @@ public class ToolbarManager
     public void onTintChanged(
             @Nullable ColorStateList tint,
             @Nullable ColorStateList activityFocusTint,
+            float unfocusedAlpha,
             @BrandedColorScheme int brandedColorScheme) {
         updateBookmarkButtonStatus();
 
@@ -3823,7 +3843,6 @@ public class ToolbarManager
             OmniboxStub omniboxStub = mLocationBar.getOmniboxStub();
             assert omniboxStub != null;
             ntp.setOmniboxStub(omniboxStub);
-            mLocationBarModel.notifyNtpStartedLoading();
         }
 
         checkIfNtpShowingWithNoPendingLoad();
@@ -3902,22 +3921,6 @@ public class ToolbarManager
         if (!mIsTablet) return;
 
         mLocationBar.maybeShowOrClearCursorInLocationBar();
-    }
-
-    /**
-     * Sets the top margin for the control container.
-     *
-     * @param margin The margin in pixels.
-     */
-    private void setControlContainerTopMargin(int margin) {
-        final ViewGroup.MarginLayoutParams layoutParams =
-                ((ViewGroup.MarginLayoutParams) mControlContainer.getLayoutParams());
-        if (layoutParams.topMargin == margin) {
-            return;
-        }
-
-        layoutParams.topMargin = margin;
-        mControlContainer.setLayoutParams(layoutParams);
     }
 
     @VisibleForTesting
@@ -4234,6 +4237,10 @@ public class ToolbarManager
 
     @Nullable HubExitNavigationHelper getHubExitNavigationHelperForTesting() {
         return mHubExitNavigationHelper;
+    }
+
+    BrowserControlsStateProvider.Observer getBrowserControlsObserverForTesting() {
+        return mBrowserControlsObserver;
     }
 
     private static class WebappRegistryAppInstalledDelegate

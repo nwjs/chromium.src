@@ -8,13 +8,17 @@
 
 #include <memory>
 #include <set>
+#include <string_view>
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/metrics/histogram_functions.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/to_string.h"
 #include "base/task/sequenced_task_runner.h"
@@ -29,8 +33,10 @@
 #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
 #include "chrome/browser/ui/browser_init_state.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_collection.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+#include "chrome/browser/ui/sessions/session_tab_group_utils.h"
 #include "chrome/browser/ui/startup/startup_browser_creator.h"
 #include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
@@ -83,9 +89,6 @@ using sessions::ContentSerializedNavigationBuilder;
 using sessions::SerializedNavigationEntry;
 
 namespace {
-
-// Every kWritesPerReset commands triggers recreating the file.
-const int kWritesPerReset = 250;
 
 // User data key for WebContents to derive their types.
 const void* const kSessionServiceBaseUserDataKey =
@@ -155,6 +158,17 @@ class SessionServiceBaseUserData : public base::SupportsUserData::Data {
   const BrowserWindowInterface::Type type_;
 };
 
+std::string_view ResetReasonToString(SessionServiceBase::ResetReason reason) {
+  switch (reason) {
+    case SessionServiceBase::ResetReason::kServiceStartup:
+      return "ServiceStartup";
+    case SessionServiceBase::ResetReason::kNavigationIndexOutOfRange:
+      return "NavigationIndexOutOfRange";
+    case SessionServiceBase::ResetReason::kWebAppReparenting:
+      return "WebAppReparenting";
+  }
+}
+
 }  // namespace
 
 // SessionServiceBase
@@ -162,7 +176,7 @@ class SessionServiceBaseUserData : public base::SupportsUserData::Data {
 // Note: This is protected as it is only intended to be called by child classes
 SessionServiceBase::SessionServiceBase(Profile* profile,
                                        SessionServiceType type)
-    : profile_(profile) {
+    : profile_(profile), type_(type) {
   // Covert SessionServiceType to backend CSM::SessionType enum.
   sessions::CommandStorageManager::SessionType backend_type =
       type == SessionServiceType::kSessionRestore
@@ -226,7 +240,19 @@ void SessionServiceBase::SetWindowVisibleOnAllWorkspaces(
       window_id, visible_on_all_workspaces));
 }
 
-void SessionServiceBase::ResetFromCurrentBrowsers() {
+void SessionServiceBase::ResetFromCurrentBrowsers(ResetReason reason) {
+  if (is_saving_enabled_) {
+    if (type_ == SessionServiceType::kSessionRestore) {
+      base::UmaHistogramBoolean(
+          base::StrCat({"Session.ResetFromCurrentBrowsers.",
+                        ResetReasonToString(reason), ".HasPendingTabCloses"}),
+          HasPendingTabCloses());
+    }
+    ScheduleResetCommands();
+  }
+}
+
+void SessionServiceBase::ResetFromCurrentBrowsersForTesting() {
   if (is_saving_enabled_) {
     ScheduleResetCommands();
   }
@@ -250,6 +276,12 @@ void SessionServiceBase::SetWindowBounds(
 
   ScheduleCommand(
       sessions::CreateSetWindowBoundsCommand(window_id, bounds, show_state));
+}
+
+void SessionServiceBase::SaveNow(base::OnceClosure done_callback) {
+  CHECK(done_callback);
+  CHECK(command_storage_manager_);
+  command_storage_manager_->SaveNow(std::move(done_callback));
 }
 
 void SessionServiceBase::SetWindowWorkspace(SessionID window_id,
@@ -277,7 +309,13 @@ void SessionServiceBase::TabInserted(WebContents* contents) {
   sessions::SessionTabHelper* session_tab_helper =
       sessions::SessionTabHelper::FromWebContents(contents);
   if (!ShouldTrackChangesToWindow(session_tab_helper->window_id())) {
+    RecordUntrackedWindowChange(session_tab_helper->window_id());
     return;
+  }
+  RecordTrackedWindowChange(session_tab_helper->window_id());
+  if (windows_empty_at_last_rebuild_.erase(session_tab_helper->window_id())) {
+    base::UmaHistogramBoolean(
+        "Session.Counterfactual.EmptyWindowTabWouldHaveBeenLost", true);
   }
   SetTabWindow(session_tab_helper->window_id(),
                session_tab_helper->session_id());
@@ -338,8 +376,10 @@ void SessionServiceBase::TabRestored(WebContents* tab, bool pinned) {
 void SessionServiceBase::SetSelectedTabInWindow(SessionID window_id,
                                                 int index) {
   if (!ShouldTrackChangesToWindow(window_id)) {
+    RecordUntrackedWindowChange(window_id);
     return;
   }
+  RecordTrackedWindowChange(window_id);
 
   auto it = last_selected_tab_in_window_.find(window_id);
   if (it != last_selected_tab_in_window_.end() && it->second == index) {
@@ -445,11 +485,25 @@ void SessionServiceBase::SetSelectedNavigationIndex(SessionID window_id,
   auto it = tab_to_available_range_.find(tab_id);
   if (it != tab_to_available_range_.end()) {
     std::pair<int, int>& range = it->second;
-    if (index < range.first || index > range.second) {
+    // The range is inclusive; second+1 is the entry being committed,
+    // and its UpdateTabNavigation comes right after.
+    if (index < range.first || index > range.second + 1) {
       // The new index is outside the range of what we've archived, schedule
       // a reset.
-      ResetFromCurrentBrowsers();
+      ResetFromCurrentBrowsers(ResetReason::kNavigationIndexOutOfRange);
       return;
+    }
+    // The old code rewrote the file on a tab's second step past its
+    // rebuild-time bound, which reset every tab's bound.
+    if (index == range.second + 1 &&
+        !tabs_past_rebuild_bound_.insert(tab_id).second) {
+      tabs_past_rebuild_bound_.clear();
+      // A rewrite that is already pending would have absorbed the old one.
+      if (!command_storage_manager_->pending_reset() &&
+          !rebuild_on_next_save_) {
+        base::UmaHistogramBoolean("Session.Counterfactual.FullRewriteAvoided",
+                                  true);
+      }
     }
   }
   ScheduleCommand(
@@ -460,10 +514,14 @@ void SessionServiceBase::UpdateTabNavigation(
     SessionID window_id,
     SessionID tab_id,
     const SerializedNavigationEntry& navigation) {
-  if (!ShouldTrackURLForRestore(navigation.virtual_url()) ||
-      !ShouldTrackChangesToWindow(window_id)) {
+  if (!ShouldTrackURLForRestore(navigation.virtual_url())) {
     return;
   }
+  if (!ShouldTrackChangesToWindow(window_id)) {
+    RecordUntrackedWindowChange(window_id);
+    return;
+  }
+  RecordTrackedWindowChange(window_id);
 
   auto it = tab_to_available_range_.find(tab_id);
   if (it != tab_to_available_range_.end()) {
@@ -540,7 +598,7 @@ base::Value SessionServiceBase::ToDebugValue() const {
         result.EnsureDict("tab_to_available_range")
             ->EnsureDict(base::NumberToString(id.id()));
     range_dict->Set("first", range.first);
-    range_dict->Set("second", range.first);
+    range_dict->Set("second", range.second);
   }
   result.Set("rebuild_on_next_save", rebuild_on_next_save_);
   for (const auto& [id, tab_index] : last_selected_tab_in_window_) {
@@ -629,7 +687,7 @@ void SessionServiceBase::BuildCommandsForTab(
   const int pending_index = tab->GetController().GetPendingEntryIndex();
   if (tab_to_available_range) {
     (*tab_to_available_range)[session_id] =
-        std::pair<int, int>(min_index, max_index);
+        std::pair<int, int>(min_index, max_index - 1);
   }
 
   command_storage_manager()->AppendRebuildCommand(
@@ -740,7 +798,8 @@ void SessionServiceBase::BuildCommandsForBrowser(
 
     for (const tab_groups::TabGroupId& group_id :
          group_model->ListTabGroups()) {
-      if (!tab_strip->IsPersistableTabGroup(group_id)) {
+      if (!session_tab_group_utils::IsPersistableTabGroup(*tab_strip,
+                                                          group_id)) {
         continue;
       }
       const tab_groups::TabGroupVisualData* visual_data =
@@ -770,7 +829,7 @@ void SessionServiceBase::BuildCommandsForBrowser(
   if (base::FeatureList::IsEnabled(features::kTabGroupsFocusing) &&
       tab_strip->SupportsTabGroups()) {
     std::optional<tab_groups::TabGroupId> focused_group =
-        tab_strip->GetPersistableFocusedGroup();
+        session_tab_group_utils::GetPersistableFocusedGroup(*tab_strip);
     if (focused_group.has_value()) {
       command_storage_manager()->AppendRebuildCommand(
           sessions::CreateAddWindowExtraDataCommand(
@@ -799,7 +858,8 @@ void SessionServiceBase::BuildCommandsForBrowser(
     WebContents* tab = tab_interface->GetContents();
     CHECK(tab, base::NotFatalUntil::M163);
     const std::optional<tab_groups::TabGroupId> group_id =
-        tab_strip->GetPersistableTabGroupForTab(index);
+        session_tab_group_utils::GetPersistableTabGroupForTab(*tab_strip,
+                                                              index);
     const std::optional<split_tabs::SplitTabId> split_id =
         tab_strip->GetSplitForTab(index);
 
@@ -815,6 +875,10 @@ void SessionServiceBase::BuildCommandsForBrowser(
 void SessionServiceBase::BuildCommandsFromBrowsers(
     IdToRange* tab_to_available_range,
     std::set<SessionID>* windows_to_track) {
+  windows_empty_at_last_rebuild_.clear();
+  tracked_windows_recorded_.clear();
+  untracked_windows_recorded_.clear();
+  tabs_past_rebuild_bound_.clear();
   CHECK(is_saving_enabled_, base::NotFatalUntil::M163);
   // The platform session id is only written once, when the platform session is
   // initialized, so it has to be carried over when the commands are rebuilt.
@@ -826,13 +890,13 @@ void SessionServiceBase::BuildCommandsFromBrowsers(
   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
       [this, tab_to_available_range,
        windows_to_track](BrowserWindowInterface* browser) {
-        // Make sure the browser has tabs and a window. When a browser is closed
-        // the destructor is not necessarily run immediately. This means it's
-        // possible for us to get a handle to a browser that is about to be
-        // removed. If the tab count is 0 or the window is NULL, the browser is
-        // about to be deleted, so we ignore it.
-        if (ShouldTrackBrowser(browser) &&
-            browser->GetTabStripModel()->count() && browser->GetWindow()) {
+        // Skip browsers without a window; they are about to be deleted.
+        // Include browsers with no tabs yet (e.g. a window created for a tab
+        // drag) so they stay tracked; restore drops windows that end up empty.
+        if (ShouldTrackBrowser(browser) && browser->GetWindow()) {
+          if (browser->GetTabStripModel()->empty()) {
+            windows_empty_at_last_rebuild_.insert(browser->GetSessionID());
+          }
           BuildCommandsForBrowser(browser, tab_to_available_range,
                                   windows_to_track);
         }
@@ -855,16 +919,49 @@ void SessionServiceBase::ScheduleCommand(
   command_storage_manager_->ScheduleCommand(std::move(command));
   // Don't schedule a reset on tab closed/window closed. Otherwise we may
   // lose tabs/windows we want to restore from if we exit right after this.
+  // Defer the reset to the next save rather than performing it synchronously,
+  // preventing snapshots of incomplete state during window creation or
+  // teardown.
   if (!command_storage_manager_->pending_reset() &&
       command_storage_manager_->commands_since_reset() >= kWritesPerReset &&
       !is_closing_command) {
-    ScheduleResetCommands();
+    if (!rebuild_on_next_save_) {
+      base::UmaHistogramBoolean(
+          "Session.Counterfactual.RebuildWouldHaveDroppedTabs",
+          HasPendingTabCloses());
+    }
+    rebuild_on_next_save_ = true;
   }
   DidScheduleCommand();
 }
 
 bool SessionServiceBase::ShouldTrackChangesToWindow(SessionID window_id) const {
   return windows_tracking_.contains(window_id);
+}
+
+void SessionServiceBase::RecordTrackedWindowChange(SessionID window_id) {
+  if (tracked_windows_recorded_.insert(window_id).second) {
+    base::UmaHistogramBoolean(
+        "Session.WindowTracking.UntrackedTrackableWindowChangeDropped", false);
+  }
+}
+
+void SessionServiceBase::RecordUntrackedWindowChange(SessionID window_id) {
+  if (!window_id.is_valid() || !profile()->AllowsBrowserWindows() ||
+      untracked_windows_recorded_.contains(window_id)) {
+    return;
+  }
+  ProfileBrowserCollection* collection =
+      ProfileBrowserCollection::GetForProfile(profile());
+  if (!collection) {
+    return;
+  }
+  BrowserWindowInterface* browser = collection->FindBrowserWithID(window_id);
+  if (browser && ShouldTrackBrowser(browser) && browser->GetWindow()) {
+    untracked_windows_recorded_.insert(window_id);
+    base::UmaHistogramBoolean(
+        "Session.WindowTracking.UntrackedTrackableWindowChangeDropped", true);
+  }
 }
 
 bool SessionServiceBase::ShouldTrackBrowser(
@@ -905,6 +1002,10 @@ bool SessionServiceBase::ShouldTrackBrowser(
 
   return ShouldRestoreWindowOfType(
       WindowTypeForBrowserType(browser->GetType()));
+}
+
+bool SessionServiceBase::HasPendingTabCloses() const {
+  return false;
 }
 
 bool SessionServiceBase::ShouldDeleteSessionStorageOnTabClosing(

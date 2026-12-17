@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "base/containers/flat_map.h"
+#include "base/i18n/language_tag.h"
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_normalization_util.h"
@@ -21,7 +22,7 @@
 namespace autofill {
 
 void FormGroup::GetMatchingTypes(std::u16string_view text,
-                                 std::string_view app_locale,
+                                 const base::i18n::LanguageTag& app_locale,
                                  FieldTypeSet* matching_types) const {
   if (text.empty()) {
     matching_types->insert(EMPTY_TYPE);
@@ -47,7 +48,7 @@ void FormGroup::GetMatchingTypes(std::u16string_view text,
   }
 }
 
-void FormGroup::GetNonEmptyTypes(std::string_view app_locale,
+void FormGroup::GetNonEmptyTypes(const base::i18n::LanguageTag& app_locale,
                                  FieldTypeSet* non_empty_types) const {
   for (FieldType type : GetSupportedTypes()) {
     if (!GetInfo(type, app_locale).empty()) {
@@ -62,7 +63,7 @@ bool FormGroup::HasRawInfo(FieldType type) const {
 
 bool FormGroup::SetInfo(FieldType type,
                         std::u16string_view value,
-                        std::string_view app_locale) {
+                        const base::i18n::LanguageTag& app_locale) {
   return SetInfoWithVerificationStatus(type, value, app_locale,
                                        VerificationStatus::kNoStatus);
 }
@@ -70,7 +71,7 @@ bool FormGroup::SetInfo(FieldType type,
 bool FormGroup::HasInfo(FieldType type) const {
   // Use "en-US" as a placeholder locale. We are only interested in emptiness,
   // not in the presentation of the string.
-  return !GetInfo(type, "en-US").empty();
+  return !GetInfo(type, base::i18n::GetKnownLanguageTag("en-US")).empty();
 }
 
 void FormGroup::SetRawInfo(FieldType type, std::u16string_view value) {

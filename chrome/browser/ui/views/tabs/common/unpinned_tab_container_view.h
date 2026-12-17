@@ -69,13 +69,14 @@ class UnpinnedTabContainerView
         const views::View* child) const;
   };
 
+  // views::View:
+  void Layout(PassKey) override;
+  void OnPaint(gfx::Canvas* canvas) override;
+
   // TabCollectionAnimatingLayoutManager::Delegate:
-  bool IsDragging() const override;
-  bool IsViewDragging(const views::View& child_view) const override;
   bool ShouldSnapToTarget(const views::View& child_view) const override;
   bool ShouldAnimateOpacityForAddAndRemove(
       const views::View& child_view) const override;
-  bool ShouldAnimateLayout() override;
 
   // DraggedTabsContainer:
   DraggedTabsContainer& GetTabDragTarget(
@@ -91,6 +92,10 @@ class UnpinnedTabContainerView
   // Returns the total preferred width of all visible children at standard size,
   // ignoring any active tab closing mode override.
   int GetUnconstrainedPreferredWidth() const;
+
+  // Returns the union of the areas scheduled to be repainted since the last
+  // call, and resets it.
+  gfx::Rect TakeScheduledPaintRectForTesting();
 
   // Runs `callback` when horizontal paint is scheduled in the leading overlap.
   base::CallbackListSubscription RegisterLeadingEdgePaintScheduledCallback(
@@ -137,6 +142,8 @@ class UnpinnedTabContainerView
   base::CallbackListSubscription collapsed_state_changed_subscription_;
   base::CallbackListSubscription focus_animation_subscription_;
   base::RepeatingClosureList leading_edge_paint_scheduled_callbacks_;
+
+  gfx::Rect scheduled_paint_rect_for_testing_;
 };
 
 #endif  // CHROME_BROWSER_UI_VIEWS_TABS_COMMON_UNPINNED_TAB_CONTAINER_VIEW_H_

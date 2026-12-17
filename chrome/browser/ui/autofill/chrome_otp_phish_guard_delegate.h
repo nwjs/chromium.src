@@ -28,15 +28,14 @@ class ChromeOtpPhishGuardDelegate : public OtpPhishGuardDelegate {
   ~ChromeOtpPhishGuardDelegate() override;
 
   // OtpPhishGuardDelegate:
-  void StartOtpPhishGuardCheck(
-      LocalFrameToken frame_to_fill,
-      base::OnceCallback<void(bool)> callback) override;
+  void StartOtpPhishGuardCheck(LocalFrameToken frame_to_fill,
+                               VerdictCallback callback) override;
 
  private:
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
   void OnSafeBrowsingCheckComplete(const GURL& main_frame_url,
-                                   base::OnceCallback<void(bool)> callback,
-                                   bool is_malicious);
+                                   VerdictCallback callback,
+                                   OneTimeTokensPhishGuardVerdict verdict);
 #endif
 
   const raw_ref<content::WebContents> web_contents_;

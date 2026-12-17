@@ -32,7 +32,6 @@
 #include <string_view>
 #include <utility>
 
-#include "base/memory/memory_pressure_listener.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "base/unguessable_token.h"
@@ -80,6 +79,7 @@ class CodeCacheHost;
 class DetachableConsoleLogger;
 class DetachableUseCounter;
 class DetachableResourceFetcherProperties;
+class DOMWrapperWorld;
 class FetchContext;
 class FrameOrWorkerScheduler;
 class MHTMLArchive;
@@ -151,9 +151,9 @@ class PLATFORM_EXPORT ResourceFetcher
   // Returns whether this fetcher is detached from the associated context.
   bool IsDetached() const;
 
-  // Returns whether RequestResource or EmulateLoadStartedForInspector are being
-  // called.
-  bool IsInRequestResource() const { return is_in_request_resource_; }
+  // Returns whether RequestResource, StartLoad, or
+  // EmulateLoadStartedForInspector is being called.
+  bool IsInitiatingRequest() const { return is_initiating_request_; }
 
   // Returns the observer object associated with this fetcher.
   ResourceLoadObserver* GetResourceLoadObserver() {
@@ -282,9 +282,14 @@ class PLATFORM_EXPORT ResourceFetcher
   // API. `crossorigin` is the reflected crossorigin attribute value.
   // Preconnects are deduped by (origin, crossorigin); a duplicate that arrives
   // via Early Hints upgrades the existing entry's `early_hints` flag to true.
+  // `initiator_world` is the world that triggered the preconnect (nullptr is
+  // treated as the main world). Preconnects triggered by isolated worlds (e.g.
+  // by extension content scripts) are not recorded, as they must not be
+  // exposed to the page.
   void RecordPreconnect(const KURL& url,
                         CrossOriginAttributeValue crossorigin,
-                        bool early_hints);
+                        bool early_hints,
+                        const DOMWrapperWorld* initiator_world);
 
   // Returns a map keyed by (origin, crossorigin) to PreconnectInfo for all
   // developer-initiated preconnects.
@@ -344,7 +349,7 @@ class PLATFORM_EXPORT ResourceFetcher
   void UpdateImagePrioritiesAndSpeculativeDecodes();
 
   // Returns whether the given resource is contained as a preloaded resource.
-  bool ContainsAsPreload(Resource*) const;
+  bool ContainsAsPreloadForTesting(Resource*) const;
 
   void RemovePreload(Resource*);
 
@@ -531,6 +536,12 @@ class PLATFORM_EXPORT ResourceFetcher
   void InsertAsPreloadIfNecessary(Resource*,
                                   const FetchParameters& params,
                                   ResourceType);
+  // Records a <link rel=preload> of `url` in `preload_records_` for the
+  // SpeculationMeasurement API, unless `params` was initiated by an isolated
+  // world.
+  void RecordLinkPreload(const KURL& url,
+                         ResourceType,
+                         const FetchParameters& params);
 
   bool IsImageResourceDisallowedToBeReused(const Resource&) const;
 
@@ -589,9 +600,8 @@ class PLATFORM_EXPORT ResourceFetcher
   void RemoveResourceLoader(ResourceLoader*);
 
   void DidLoadResourceFromMemoryCache(Resource*,
-                                      const ResourceRequest&,
-                                      bool is_static_data,
-                                      RenderBlockingBehavior);
+                                      const FetchParameters&,
+                                      bool is_static_data);
 
   DeferPolicy GetDeferPolicy(ResourceType, const FetchParameters& params) const;
 
@@ -605,8 +615,7 @@ class PLATFORM_EXPORT ResourceFetcher
                                                             Resource*,
                                                             DeferPolicy);
 
-  void UpdateMemoryCacheStats(Resource*,
-                              RevalidationPolicyForMetrics,
+  void UpdateMemoryCacheStats(RevalidationPolicyForMetrics,
                               const FetchParameters&,
                               const ResourceFactory&,
                               bool is_static_data) const;
@@ -742,7 +751,7 @@ class PLATFORM_EXPORT ResourceFetcher
   Member<ContextLifecycleNotifier> context_lifecycle_notifier_;
 
   // This is not in the bit field below because we want to use AutoReset.
-  bool is_in_request_resource_ = false;
+  bool is_initiating_request_ = false;
 
   bool auto_load_images_ : 1;
   bool allow_stale_resources_ : 1;

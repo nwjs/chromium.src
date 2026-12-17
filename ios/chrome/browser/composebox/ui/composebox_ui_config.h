@@ -25,17 +25,26 @@
 @property(nonatomic, readonly, copy) NSString* hintText;
 // The icon for the menu entry.
 @property(nonatomic, readonly, strong) UIImage* icon;
+// The icon for the active tool chip, if distinct from `icon`.
+@property(nonatomic, readonly, strong) UIImage* chipIcon;
 
 // Creates a new instance without an icon.
 - (instancetype)initWithMenuLabel:(NSString*)menuLabel
                         chipLabel:(NSString*)chipLabel
                          hintText:(NSString*)hintText;
 
-// Creates a new instance.
+// Creates a new instance with a menu icon.
 - (instancetype)initWithMenuLabel:(NSString*)menuLabel
                         chipLabel:(NSString*)chipLabel
                          hintText:(NSString*)hintText
                              icon:(UIImage*)icon;
+
+// Creates a new instance with distinct menu and chip icons.
+- (instancetype)initWithMenuLabel:(NSString*)menuLabel
+                        chipLabel:(NSString*)chipLabel
+                         hintText:(NSString*)hintText
+                             icon:(UIImage*)icon
+                         chipIcon:(UIImage*)chipIcon;
 
 @end
 
@@ -55,6 +64,16 @@
 
 // The title of the attachments section.
 @property(nonatomic, readonly, copy) NSString* attachmentsSectionHeader;
+
+// Whether the composebox currently has attachments.
+@property(nonatomic, assign) BOOL hasAttachments;
+
+// The default search engine name, used for the regular-search placeholder when
+// attachments are present.
+@property(nonatomic, copy) NSString* defaultSearchEngineName;
+
+// Whether submitting the composition opens AI Mode.
+@property(nonatomic, assign) BOOL willFulfillInAIM;
 
 // Creates a new instance with local fallback strings and icons.
 + (instancetype)localFallbackUIConfig;
@@ -85,6 +104,9 @@
 
 // Returns the menu icon for the given tool.
 - (UIImage*)iconForTool:(ComposeboxMode)tool;
+
+// Returns the active chip icon for the given tool.
+- (UIImage*)chipIconForTool:(ComposeboxMode)tool;
 
 // Returns the string for the given attachment option.
 - (NSString*)stringForAttachmentOption:(ComposeboxAttachmentOption)option;

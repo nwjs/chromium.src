@@ -151,6 +151,10 @@ class WaylandWindow : public PlatformWindow,
   bool HasPointerFocus() const;
   bool HasKeyboardFocus() const;
 
+  // Returns the cursor set with SetCursor(), or nullptr if there is none or it
+  // hasn't finished loading.
+  scoped_refptr<BitmapCursor> GetLoadedCursor() const;
+
   // The methods set or return whether this window has touch focus and should
   // dispatch touch events.
   void set_touch_focus(bool focus) { has_touch_focus_ = focus; }
@@ -169,13 +173,37 @@ class WaylandWindow : public PlatformWindow,
   // popups parented to bubbles are tracked by the bubble.
   void HideChildPopups();
 
+  // Returns true if one of this window's direct child bubbles is a visible
+  // security surface. Nested bubbles are not considered, matching the sibling
+  // restacking done by `WaylandBubble`.
+  bool HasVisibleSecuritySurfaceBubble() const;
+
   // Called only by `WaylandBubble`s that are managed in this instance's
   // `child_bubbles_` list.
   void AddBubble(WaylandBubble* window);
   void RemoveBubble(WaylandBubble* window);
-  void ActivateBubble(WaylandBubble* window);
 
-  WaylandBubble* active_bubble() { return active_bubble_; }
+  const std::vector<raw_ptr<WaylandBubble>>& child_bubbles() const {
+    return child_bubbles_;
+  }
+  bool shutting_down() const { return shutting_down_; }
+
+  // Takes over a child bubble's `subsurface` and/or `surface`, deferring their
+  // destruction until this window's in-flight applied state request commits:
+  // - If `surface` is null and `subsurface` is non-null, the child is hiding.
+  //   When nothing is in flight, `subsurface` is returned so the caller can
+  //   destroy it after detaching its buffer in `Hide()`.
+  // - If `subsurface` is null and `surface` is non-null, the child is being
+  //   destroyed after hiding.
+  // - If both are non-null, the child is being destroyed directly.
+  // - If both are null, the child is showing again; destroy its pending
+  //   subsurface immediately.
+  // TODO(crbug.com/409838505): Remove this workaround once Mutter unmaps and
+  // removes destroyed subsurfaces while the parent window actor is frozen.
+  wl::Object<wl_subsurface> RemoveChildSubsurface(
+      gfx::AcceleratedWidget child,
+      std::unique_ptr<WaylandSurface> surface,
+      wl::Object<wl_subsurface> subsurface);
 
   // Tentatively determines and returns the scale factor for this window based
   // on its currently entered wl_outputs, see GetPreferredEnteredOutputId()
@@ -259,6 +287,7 @@ class WaylandWindow : public PlatformWindow,
   int64_t GetVizSequenceIdForAppliedState() const override;
   int64_t GetVizSequenceIdForLatchedState() const override;
   void SetLatchImmediately(bool latch_immediately) override;
+  void ActivateWithinToplevel() override;
 
   // EventTarget:
   bool CanAcceptEvent(const Event& event) override;
@@ -309,7 +338,7 @@ class WaylandWindow : public PlatformWindow,
   virtual void OnSequencePoint(int64_t seq) = 0;
 
   // Called after `root_surface_` commits a frame for `seq`.
-  virtual void OnFrameCommitted(int64_t seq) {}
+  virtual void OnFrameCommitted(int64_t seq);
 
   // Called by shell surfaces to indicate that this window can start submitting
   // frames. Updating state based on configure is handled separately to this.
@@ -363,6 +392,7 @@ class WaylandWindow : public PlatformWindow,
 
   // Returns a root parent window within the same hierarchy.
   WaylandWindow* GetRootParentWindow();
+  const WaylandWindow* GetRootParentWindow() const;
 
   // Returns a top most child window within the same hierarchy.
   WaylandWindow* GetTopMostChildWindow();
@@ -393,6 +423,9 @@ class WaylandWindow : public PlatformWindow,
   // activation status of delegate()->OnActivationChanged() as bubble.
   virtual bool IsActive() const;
   virtual bool IsSuspended() const;
+  // Called by WaylandFrameManager when its frame callback occlusion state
+  // changes.
+  virtual void OnFrameCallbackOcclusionChanged();
 
   // WaylandWindow can be any type of object - WaylandBubble,
   // WaylandToplevelWindow, WaylandPopup. The following methods cast itself to
@@ -401,6 +434,7 @@ class WaylandWindow : public PlatformWindow,
   virtual WaylandBubble* AsWaylandBubble();
   virtual WaylandPopup* AsWaylandPopup();
   virtual WaylandToplevelWindow* AsWaylandToplevelWindow();
+  virtual const WaylandToplevelWindow* AsWaylandToplevelWindow() const;
 
   scoped_refptr<base::SingleThreadTaskRunner> ui_task_runner() {
     return ui_task_runner_;
@@ -431,9 +465,6 @@ class WaylandWindow : public PlatformWindow,
 
   WaylandConnection* connection() { return connection_; }
   const WaylandConnection* connection() const { return connection_; }
-  const std::vector<raw_ptr<WaylandBubble>>& child_bubbles() {
-    return child_bubbles_;
-  }
 
   // Update the bounds of the window in DIP. Unlike SetBoundInDIP, it will not
   // send a request to the compositor even if the screen coordinate is enabled.
@@ -441,9 +472,6 @@ class WaylandWindow : public PlatformWindow,
 
   // Updates mask for this window.
   virtual void UpdateWindowMask() = 0;
-
-  // Returns false while bubble activation must be rejected.
-  virtual bool CanActivateBubble() const;
 
   // [Deprecated]
   // If the given |bounds_px| violates size constraints set for this window,
@@ -572,10 +600,23 @@ class WaylandWindow : public PlatformWindow,
   // create a StateRequest for this pending State.
   PendingConfigureState pending_configure_state_;
 
+  void set_shutting_down() { shutting_down_ = true; }
+
+  // Drag controllers might need to take ownership of the dnd origin surface
+  // when its associated window gets closed in the middle of the session (e.g:
+  // in the process of being snapped into a tab strip) to prevent the drag
+  // session from getting cancelled abruptly by the Wayland compositor, and
+  // `WaylandBubble` may transfer its surface to its parent window on
+  // destruction. Surface ownership is allowed to be transferred only when the
+  // window is already under destruction (i.e: |shutting_down_| is set).
+  std::unique_ptr<WaylandSurface> TakeWaylandSurface();
+
  private:
   friend class WaylandBufferManagerViewportTest;
   friend class BlockableWaylandToplevelWindow;
   friend class WaylandWindowManager;
+  friend WaylandWindowDragController;
+  friend WaylandDataDragController;
 
   FRIEND_TEST_ALL_PREFIXES(WaylandScreenTest, SetWindowScale);
   FRIEND_TEST_ALL_PREFIXES(WaylandBufferManagerTest, CanSubmitOverlayPriority);
@@ -593,17 +634,6 @@ class WaylandWindow : public PlatformWindow,
   // Additional initialization of derived classes.
   virtual bool OnInitialize(PlatformWindowInitProperties properties,
                             PlatformWindowDelegate::State* state) = 0;
-
-  // Drag controllers might need to take ownership of the dnd origin surface
-  // when its associated window gets closed in the middle of the session (e.g:
-  // in the process of being snapped into a tab strip) to prevent the drag
-  // session from getting cancelled abruptly by the Wayland compositor. Surface
-  // ownership is allowed to be transferred only when the window is already
-  // under destruction (i.e: |shutting_down_| is set) which can be done, for
-  // example, by implementing |WaylandWindowObserver::OnWindowRemoved|.
-  friend WaylandWindowDragController;
-  friend WaylandDataDragController;
-  std::unique_ptr<WaylandSurface> TakeWaylandSurface();
 
   void UpdateCursorShape(scoped_refptr<BitmapCursor> cursor);
 
@@ -633,6 +663,29 @@ class WaylandWindow : public PlatformWindow,
     bool from_client = false;
   };
 
+  // Holds a hidden or destroyed child bubble's subsurface (and surface if the
+  // bubble was destroyed) until `root_surface_` commits the frame for
+  // `after_seq`.
+  // TODO(crbug.com/409838505): Remove this workaround once Mutter unmaps and
+  // removes destroyed subsurfaces while the parent window actor is frozen.
+  struct PendingSubsurfaceDestroy {
+    PendingSubsurfaceDestroy(int64_t after_seq,
+                             gfx::AcceleratedWidget child_widget,
+                             std::unique_ptr<WaylandSurface> surface,
+                             wl::Object<wl_subsurface> subsurface);
+    PendingSubsurfaceDestroy(PendingSubsurfaceDestroy&&) noexcept;
+    PendingSubsurfaceDestroy& operator=(PendingSubsurfaceDestroy&&) noexcept;
+    ~PendingSubsurfaceDestroy();
+
+    int64_t after_seq;
+    gfx::AcceleratedWidget child_widget;
+    // Null while the child is alive and owns its wl_surface.
+    std::unique_ptr<WaylandSurface> surface;
+    wl::Object<wl_subsurface> subsurface;
+  };
+
+  std::optional<int64_t> GetInFlightAppliedVizSeq();
+
   // Latches the given request. This must be called after the frame
   // corresponding to the request is received. This acks the request and updates
   // any window state that should be based on the currently latched state.
@@ -646,12 +699,6 @@ class WaylandWindow : public PlatformWindow,
   // AcceleratedWidget for this window. This will be unique even over time.
   gfx::AcceleratedWidget accelerated_widget_;
 
-  // `active_bubble_` represents the WaylandBubble that should take activation
-  // when this WaylandWindow has activation from wayland server. It can be set
-  // on a WaylandWindow regardless of whether or not this WaylandWindow has
-  // activation. If this WaylandWindow has activation the bubble is considered
-  // the active WaylandWindow in the window hierarchy.
-  raw_ptr<WaylandBubble> active_bubble_ = nullptr;
   std::vector<raw_ptr<WaylandBubble>> child_bubbles_;
 
   // |root_surface_| is a surface for the opaque background. Its z-order is
@@ -670,10 +717,8 @@ class WaylandWindow : public PlatformWindow,
   // |subsurface_stack_above_| refers to subsurfaces that are stacked above the
   // primary. These include the subsurfaces to be hidden as well.
   // Subsurface at the front of the list is the closest to the primary.
-  std::list<raw_ptr<WaylandSubsurface, CtnExperimental>>
-      subsurface_stack_above_;
-  std::list<raw_ptr<WaylandSubsurface, CtnExperimental>>
-      subsurface_stack_below_;
+  std::list<raw_ptr<WaylandSubsurface>> subsurface_stack_above_;
+  std::list<raw_ptr<WaylandSubsurface>> subsurface_stack_below_;
 
   // The stack of sub-surfaces currently committed. This list is altered when
   // the subsurface arrangement are played back by WaylandFrameManager.
@@ -766,6 +811,7 @@ class WaylandWindow : public PlatformWindow,
   // process with the appropriate viz sequence number, ack_configure request
   // with |serial| will be sent to the Wayland compositor if needed.
   base::circular_deque<StateRequest> in_flight_requests_;
+  std::vector<PendingSubsurfaceDestroy> pending_subsurface_destroys_;
 
   // Until all tests work properly with full asynchronicity, we latch
   // immediately based on the value of `UseTestConfigForPlatformWindows()`.

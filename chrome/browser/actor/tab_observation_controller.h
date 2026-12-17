@@ -17,6 +17,7 @@
 #include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/tab_observation_strategy.h"
 #include "chrome/browser/actor/tools/observation_delay_controller.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/common/actor/action_result.h"
 #include "components/actor/core/aggregated_journal.h"
 #include "components/actor/core/task_id.h"
@@ -67,7 +68,7 @@ class TabObservationController {
       TaskId task_id,
       base::TimeTicks start_time,
       bool skip_async_observation_information,
-      std::vector<actor::ActionResultWithLatencyInfo> action_results,
+      std::vector<actor::ToolResultWithLatencyInfo> action_results,
       TabObservationStrategy observation_strategy,
       DoneCallback done_callback);
 
@@ -100,6 +101,10 @@ class TabObservationController {
 #if BUILDFLAG(IS_ANDROID)
   void PopulateAndroidOffscreenWindowObservations(ActorTask* task);
 #endif
+  // Adds a virtual window observation for each headless page `task` last acted
+  // on.
+  void PopulateHeadlessWindowObservations(ActorTask* task);
+
   std::vector<ActorSurfaceHandle> PopulateTabObservations(ActorTask* task);
   void StartFetchingObservations(
       const std::vector<ActorSurfaceHandle>& tabs_to_fetch);
@@ -115,7 +120,7 @@ class TabObservationController {
   void OnAllObservationsDone();
 
   // Crash and retry handling.
-  bool ReloadCrashedTab(ActorSurface& crashed_tab);
+  bool ReloadCrashedSurface(ActorSurface& crashed_surface);
   void OnReloadDone(ActorSurfaceHandle actor_surface_handle,
                     ObservationDelayController::Result reload_result);
   void ScheduleRetry();
@@ -129,7 +134,7 @@ class TabObservationController {
   TaskId task_id_;
   base::TimeTicks start_time_;
   bool skip_async_observation_information_;
-  std::vector<actor::ActionResultWithLatencyInfo> action_results_;
+  std::vector<actor::ToolResultWithLatencyInfo> action_results_;
   TabObservationStrategy observation_strategy_;
   DoneCallback done_callback_;
 

@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
@@ -45,7 +46,17 @@
 
 namespace media {
 
+BASE_FEATURE(kResetExcessiveAudioRenderingDelay,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 namespace {
+// Hardware and OS audio output latency is typically <500ms (and at most ~4-6s
+// on deep-buffered sinks such as Cast AUDIO_PREFETCH or multizone group audio).
+// Delays beyond 20s indicate a corrupt OS/HAL timestamp (such as a 32-bit
+// unsigned frame position wraparound producing ~24.85h at 48kHz, or a standby
+// clock jump).
+constexpr base::TimeDelta kMaxPlausibleRenderingDelay = base::Seconds(20);
+
 perfetto::NamedTrack GetTracingTrack(const AudioRendererImpl* renderer) {
   return perfetto::NamedTrack::FromPointer("media::AudioRendererImpl",
                                            renderer);
@@ -68,6 +79,12 @@ ChannelLayoutConfig DefaultDecoderTargetLayout(
   return hw_params.IsValid()
              ? hw_params.channel_layout_config()
              : ChannelLayoutConfig::FromLayout<CHANNEL_LAYOUT_NONE>();
+}
+
+// Decoders like IamfAudioDecoder render directly to the target layout, so the
+// renderer does not need to match or widen to the stream layout.
+bool DecoderHandlesMixing(const AudioDecoderConfig& stream_config) {
+  return stream_config.codec() == AudioCodec::kIAMF;
 }
 
 OutputConfig ComputeBitstreamOutputConfig(
@@ -123,9 +140,13 @@ OutputConfig ComputeStreamOutputConfig(const AudioDecoderConfig& stream_config,
                                        int preferred_buffer_size) {
   OutputConfig result;
   result.target_output_layout = DefaultDecoderTargetLayout(hw_params);
+  const bool use_target_layout =
+      DecoderHandlesMixing(stream_config) &&
+      result.target_output_layout.channel_layout() != CHANNEL_LAYOUT_NONE;
   result.params = AudioParameters(
       AudioParameters::AUDIO_PCM_LOW_LATENCY,
-      {stream_config.channel_layout(), stream_config.channels()},
+      use_target_layout ? result.target_output_layout
+                        : stream_config.channel_layout_config(),
       stream_config.samples_per_second(), preferred_buffer_size);
   return result;
 }
@@ -198,6 +219,7 @@ OutputConfig ComputeHardwareOutputConfig(
   ChannelLayoutConfig stream_layout_config =
       stream_config.channel_layout_config();
   const bool use_stream_channel_layout =
+      !DecoderHandlesMixing(stream_config) &&
       hw_channel_layout.channels() <= stream_layout_config.channels();
 
   ChannelLayoutConfig renderer_channel_layout_config =
@@ -1381,6 +1403,14 @@ int AudioRendererImpl::Render(base::TimeDelta delay,
         << "Large rendering delay (" << delay.InSecondsF()
         << "s) detected; video may stall or be otherwise out of sync with "
            "audio.";
+    // Reset implausibly large delays to zero so `frames_delayed` cannot
+    // overflow `int` in `AudioClock` or freeze video for hours.
+    // TODO(crbug.com/579139544): Revisit once AudioTimestampHelper's
+    // TimeToFrames() and FramesToTime() saturate without overflow.
+    if (delay > kMaxPlausibleRenderingDelay &&
+        base::FeatureList::IsEnabled(kResetExcessiveAudioRenderingDelay)) {
+      delay = base::TimeDelta();
+    }
   }
 
   int frames_written = 0;

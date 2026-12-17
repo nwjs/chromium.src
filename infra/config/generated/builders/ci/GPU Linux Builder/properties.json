@@ -10,11 +10,12 @@
             "builder_id": {
               "bucket": "ci",
               "builder": "GPU Linux Builder",
-              "project": "chromium-m159"
+              "project": "chromium-m160"
             },
             "builder_spec": {
               "builder_group": "chromium.gpu",
               "execution_mode": "COMPILE_AND_TEST",
+              "gn_check_generated": true,
               "legacy_chromium_config": {
                 "apply_configs": [
                   "mb"
@@ -27,7 +28,8 @@
               "legacy_gclient_config": {
                 "apply_configs": [
                   "use_clang_coverage",
-                  "chromium_with_telemetry_dependencies"
+                  "chromium_with_telemetry_dependencies",
+                  "checkout_snap_runtime"
                 ],
                 "config": "chromium"
               }
@@ -37,7 +39,7 @@
             "builder_id": {
               "bucket": "ci",
               "builder": "Linux Release (NVIDIA)",
-              "project": "chromium-m159"
+              "project": "chromium-m160"
             },
             "builder_spec": {
               "builder_group": "chromium.gpu",
@@ -60,7 +62,7 @@
               "parent": {
                 "bucket": "ci",
                 "builder": "GPU Linux Builder",
-                "project": "chromium-m159"
+                "project": "chromium-m160"
               }
             }
           }
@@ -70,14 +72,14 @@
         {
           "bucket": "ci",
           "builder": "GPU Linux Builder",
-          "project": "chromium-m159"
+          "project": "chromium-m160"
         }
       ],
       "builder_ids_in_scope_for_testing": [
         {
           "bucket": "ci",
           "builder": "Linux Release (NVIDIA)",
-          "project": "chromium-m159"
+          "project": "chromium-m160"
         }
       ],
       "mirroring_builder_group_and_names": [

@@ -5,16 +5,22 @@
 #include "chrome/browser/autofill/android/entity_data_manager_android.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <ranges>
+#include <string>
 #include <variant>
+#include <vector>
 
 #include "base/android/callback_android.h"
 #include "base/android/jni_android.h"
 #include "base/android/jni_array.h"
 #include "base/android/jni_string.h"
+#include "base/check.h"
 #include "base/check_deref.h"
+#include "base/containers/span.h"
 #include "base/containers/to_vector.h"
+#include "base/i18n/language_tag.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/account_settings/account_setting_service_factory.h"
 #include "chrome/browser/autofill/android/details_for_upsert_pass_android.h"
@@ -25,13 +31,16 @@
 #include "chrome/browser/autofill/wallet_pass_access_manager_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/consent_auditor/consent_auditor_factory.h"
+#include "chrome/browser/global_features.h"
 #include "chrome/browser/metrics/variations/google_groups_manager_factory.h"
 #include "chrome/browser/personal_context/personal_context_eligibility_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/subscription_eligibility/subscription_eligibility_service_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
+#include "chrome/browser/ui/autofill/autofill_ai/autofill_ai_import_string_utils.h"
 #include "components/account_settings/account_setting_service.h"
+#include "components/application_locale_storage/application_locale_storage.h"
 #include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/data_manager/autofill_ai/entity_data_manager.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
@@ -141,6 +150,19 @@ JNI_EntityDataManager_GetPersonalContextManageConnectedAppsUrl(JNIEnv* env) {
   return personal_context::kPersonalContextConnectedAppsURL;
 }
 
+static base::android::ScopedJavaLocalRef<jobject>
+JNI_EntityDataManager_GetWalletSaveEntityNotice(
+    JNIEnv* env,
+    int32_t entity_type,
+    const std::u16string& account_email) {
+  std::optional<EntityTypeName> type_name = ToSafeEntityTypeName(entity_type);
+  CHECK(type_name);
+  AndroidWalletSourceNotice notice = GetAndroidWalletSourceNotice(
+      EntityType(*type_name), /*is_save_prompt=*/true, account_email);
+  return Java_WalletSourceNotice_Constructor(env, notice.text,
+                                             notice.string_ids);
+}
+
 static int64_t JNI_EntityDataManager_Init(JNIEnv* env,
                                           const jni_zero::JavaRef<jobject>& obj,
                                           Profile* profile) {
@@ -246,7 +268,7 @@ void EntityDataManagerAndroid::RemoveEntityInstance(JNIEnv* env,
 void EntityDataManagerAndroid::AddOrUpdateEntityInstance(
     JNIEnv* env,
     const jni_zero::JavaRef<jobject>& jEntity,
-    int32_t description_string_id,
+    base::span<const int32_t> description_string_ids,
     int32_t accept_button_string_id,
     const jni_zero::JavaRef<jbyteArray>& j_legal_message_token,
     base::OnceClosure on_local_save_fallback) {
@@ -270,7 +292,7 @@ void EntityDataManagerAndroid::AddOrUpdateEntityInstance(
   }
 
   AddOrUpdateEntityInstance(std::move(entity_instance), targeted_record_type,
-                            description_string_id, accept_button_string_id,
+                            description_string_ids, accept_button_string_id,
                             std::move(legal_message_token),
                             std::move(on_local_save_fallback));
 }
@@ -278,7 +300,8 @@ void EntityDataManagerAndroid::AddOrUpdateEntityInstance(
 void EntityDataManagerAndroid::PreloadDetailsForUpsertPass(JNIEnv* env,
                                                            int entity_type) {
   std::optional<EntityTypeName> type_name = ToSafeEntityTypeName(entity_type);
-  if (!type_name || !wallet_pass_access_manager_) {
+  if (!type_name || !wallet_pass_access_manager_ ||
+      !IsEntityTypeEligibleForUpsertPass(EntityType(*type_name))) {
     return;
   }
   wallet_pass_access_manager_->PreloadDetailsForUpsertPass(
@@ -290,7 +313,8 @@ EntityDataManagerAndroid::ExtractPreloadedDetailsForUpsertPass(
     JNIEnv* env,
     int entity_type) {
   std::optional<EntityTypeName> type_name = ToSafeEntityTypeName(entity_type);
-  if (!type_name || !wallet_pass_access_manager_) {
+  if (!type_name || !wallet_pass_access_manager_ ||
+      !IsEntityTypeEligibleForUpsertPass(EntityType(*type_name))) {
     return std::nullopt;
   }
   std::optional<WalletPassAccessManager::GetDetailsForUpsertPassResponse>
@@ -305,7 +329,7 @@ EntityDataManagerAndroid::ExtractPreloadedDetailsForUpsertPass(
 void EntityDataManagerAndroid::AddOrUpdateEntityInstance(
     EntityInstance entity_instance,
     EntityInstance::RecordType targeted_record_type,
-    int description_string_id,
+    base::span<const int32_t> description_string_ids,
     int accept_button_string_id,
     std::optional<std::string> legal_message_token,
     base::OnceClosure on_local_save_fallback) {
@@ -331,7 +355,7 @@ void EntityDataManagerAndroid::AddOrUpdateEntityInstance(
       if (base::FeatureList::IsEnabled(
               wallet::features::kWalletApiPrivatePassesConsent)) {
         session_id = RecordWalletPrivatePassConsent(
-            description_string_id, accept_button_string_id, *consent_auditor_,
+            description_string_ids, accept_button_string_id, *consent_auditor_,
             *identity_manager_);
       }
       wallet_pass_access_manager_->SaveWalletEntityInstance(
@@ -379,7 +403,9 @@ EntityDataManagerAndroid::GetEntitiesWithLabels(JNIEnv* env) {
                              {},
                              /*only_disambiguating_types=*/
                              false, /*obfuscate_sensitive_types=*/true,
-                             g_browser_process->GetApplicationLocale());
+                             g_browser_process->GetFeatures()
+                                 ->application_locale_storage()
+                                 ->GetTag());
     CHECK_EQ(entities_of_type.size(), labels.size());
 
     for (const auto [entity, label] :
@@ -544,6 +570,15 @@ bool EntityDataManagerAndroid::IsEligibleForWalletNotice(
       static_cast<EntityInstance::RecordType>(record_type));
 }
 
+bool EntityDataManagerAndroid::MustShowEquallyWeightedButtons(
+    JNIEnv* env,
+    int entity_type) const {
+  std::optional<EntityTypeName> type_name = ToSafeEntityTypeName(entity_type);
+  CHECK(type_name);
+  return autofill::MustShowEquallyWeightedButtons(identity_manager_,
+                                                  EntityType(*type_name));
+}
+
 bool EntityDataManagerAndroid::RunMayPerformAutofillAiAction(
     AutofillAiAction action,
     std::optional<EntityType> entity_type) const {
@@ -566,6 +601,13 @@ bool EntityDataManagerAndroid::IsEligibleForWalletStorage(
     EntityType entity_type) const {
   return RunMayPerformAutofillAiAction(AutofillAiAction::kImportToWallet,
                                        entity_type);
+}
+
+bool EntityDataManagerAndroid::IsEntityTypeEligibleForUpsertPass(
+    EntityType entity_type) const {
+  return IsEligibleForWalletStorage(entity_type) &&
+         autofill::IsEligibleForWalletNotice(
+             entity_type, EntityInstance::RecordType::kServerWallet);
 }
 
 void EntityDataManagerAndroid::OnSavePrivatePassToWalletFinished(

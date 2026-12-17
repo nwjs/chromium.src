@@ -50,7 +50,6 @@ source_set("unit_tests") {
     ":features",
     "//base",
     "//chrome/browser/enterprise:impl",
-    "//chrome/test:test_support",
     "//chrome/test/base:testing_browser_process",
     "//testing/gtest",
   ]
@@ -77,6 +76,11 @@ source_set("unit_tests") {
       "platform_auth_navigation_throttle_unittest.cc",
       "platform_auth_provider_manager_unittest.cc",
     ]
+    deps += [
+      "//chrome/test/base:testing_profile",
+      "//components/sync_preferences:test_support",
+      "//content/test:test_support",
+    ]
   }
 
   if (is_mac) {
@@ -84,6 +88,7 @@ source_set("unit_tests") {
       "extensible_enterprise_sso_entra_unittest.mm",
       "extensible_enterprise_sso_metadata_unittest.cc",
       "extensible_enterprise_sso_prefs_handler_unittest.cc",
+      "extensible_enterprise_sso_provider_mac_unittest.mm",
       "platform_auth_proxying_url_loader_factory_unittest.cc",
       "scoped_cf_prefs_observer_override.cc",
       "scoped_cf_prefs_observer_override.h",
@@ -91,6 +96,9 @@ source_set("unit_tests") {
     deps += [
       "//chrome/test/base:testing_browser_process",
       "//components/enterprise/platform_auth:enterprise_platform_auth",
+      "//components/prefs:test_support",
+      "//net/traffic_annotation:test_support",
+      "//services/network:test_support",
       "//third_party/ocmock",
       "//url",
     ]
@@ -108,30 +116,36 @@ if (!is_android) {
       "//base",
       "//chrome/browser/enterprise:impl",
       "//chrome/browser/ui/browser_window",
-      "//chrome/test:test_support",
       "//content/test:test_support",
       "//testing/gmock",
     ]
 
     if (is_win || is_mac) {
       sources += [
+        "platform_auth_navigation_throttle_browsertest.cc",
         "platform_auth_policy_observer_browsertest.cc",
         "platform_auth_provider_manager_browsertest.cc",
       ]
       deps += [
         ":test_utils",
         "//chrome/browser/ui:browser_tabstrip",
+        "//chrome/test/base:chrome_test_utils",
+        "//chrome/test/base:platform_browser_test",
+        "//components/policy/core/common:test_support",
+        "//net:test_support",
       ]
     }
 
     if (is_mac) {
       sources += [
         "extensible_enterprise_sso_okta_browsertest.mm",
+        "extensible_enterprise_sso_origin_filtering_browsertest.mm",
         "extensible_enterprise_sso_provider_mac_browsertest.mm",
         "scoped_cf_prefs_observer_override.cc",
         "scoped_cf_prefs_observer_override.h",
       ]
       deps += [
+        "//chrome/test/base:ui_test_utils",
         "//components/enterprise/platform_auth:enterprise_platform_auth",
         "//third_party/ocmock",
       ]
@@ -146,6 +160,7 @@ if (is_android) {
 
     sources = [
       "entra_sso_android_browsertest.cc",
+      "platform_auth_navigation_throttle_browsertest.cc",
       "platform_auth_policy_observer_browsertest.cc",
       "platform_auth_provider_manager_browsertest.cc",
     ]
@@ -155,9 +170,10 @@ if (is_android) {
       "//base",
       "//chrome/android:chrome_jni_headers",
       "//chrome/browser/enterprise:impl",
-      "//chrome/test:test_support",
       "//chrome/test/base:chrome_test_utils",
+      "//components/policy/core/common:test_support",
       "//content/test:test_support",
+      "//net:test_support",
       "//testing/gmock",
     ]
   }

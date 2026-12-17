@@ -4,14 +4,17 @@
 
 #include "chrome/browser/dictation/session_ui_impl.h"
 
+#include <memory>
+
+#include "base/check.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/dictation/dictation_interactive_browser_test_base.h"
 #include "chrome/browser/dictation/dictation_keyed_service.h"
+#include "chrome/browser/dictation/dom_target.h"
 #include "chrome/browser/dictation/listener_stream_provider.h"
 #include "chrome/browser/dictation/metrics.h"
 #include "chrome/browser/dictation/session_state.h"
 #include "chrome/browser/dictation/session_ui.h"
-#include "chrome/browser/dictation/target.h"
 #include "chrome/browser/dictation/test_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -47,18 +50,44 @@ namespace dictation {
 
 class SessionStateObserver : public ui::test::StateObserver<SessionState> {
  public:
-  explicit SessionStateObserver(SessionController* controller) {
-    subscription_ = controller->AddSessionStateChangedCallback(
-        base::BindRepeating(&SessionStateObserver::OnStateObserverStateChanged,
+  explicit SessionStateObserver(DictationKeyedService* service) {
+    CHECK(service);
+    SessionController* controller = service->session_controller();
+    CHECK(controller);
+    initial_state_ = controller->GetState();
+    state_subscription_ = controller->AddSessionStateChangedCallback(
+        base::BindRepeating(&SessionStateObserver::OnSessionStateChanged,
+                            base::Unretained(this)));
+    tab_subscription_ = service->AddDictationTabChangedCallback(
+        base::BindRepeating(&SessionStateObserver::OnDictationTabChanged,
                             base::Unretained(this)));
   }
 
   SessionState GetStateObserverInitialState() const override {
-    return SessionState::kInactive;
+    return initial_state_;
   }
 
  private:
-  base::CallbackListSubscription subscription_;
+  void OnSessionStateChanged(SessionState state) {
+    if (state == SessionState::kEnded) {
+      // Wait for DictationKeyedService::EndSession() to finish resetting the
+      // session (which notifies OnDictationTabChanged(nullptr)) before
+      // reporting kEnded, so subsequent test steps see session_controller() as
+      // null and UI views as closed.
+      return;
+    }
+    OnStateObserverStateChanged(state);
+  }
+
+  void OnDictationTabChanged(tabs::TabInterface* tab) {
+    if (!tab) {
+      OnStateObserverStateChanged(SessionState::kEnded);
+    }
+  }
+
+  SessionState initial_state_ = SessionState::kInactive;
+  base::CallbackListSubscription state_subscription_;
+  base::CallbackListSubscription tab_subscription_;
 };
 
 DECLARE_STATE_IDENTIFIER_VALUE(SessionStateObserver, kSessionStateIdentifier);
@@ -93,9 +122,8 @@ class DictationSessionUiImplBrowserTest
   }
 
   auto ObserveSessionStateChanges() {
-    return ObserveState(kSessionStateIdentifier, [this]() {
-      return dictation_service().session_controller();
-    });
+    return ObserveState(kSessionStateIdentifier,
+                        [this]() { return &dictation_service(); });
   }
 
   auto WaitForSessionState(SessionState state) {
@@ -137,7 +165,8 @@ class DictationSessionUiImplBrowserTest
   auto StartDictationStream(DictationStreamStartTrigger trigger) {
     return Do([this, trigger]() {
       dictation_service().session_controller()->StartDictationStream(
-          DefaultInPageTarget(web_contents()), trigger, base::TimeTicks::Now());
+          std::make_unique<DomTarget>(DefaultInPageTarget(web_contents())),
+          trigger, base::TimeTicks::Now());
     });
   }
 
@@ -339,9 +368,8 @@ IN_PROC_BROWSER_TEST_F(DictationSessionUiImplBrowserTest,
   // clang-format on
 }
 
-// TODO(b/581316985): Reenable this
 IN_PROC_BROWSER_TEST_F(DictationSessionUiImplBrowserTest,
-                       DISABLED_BackgroundTabActivationEndsSession) {
+                       BackgroundTabActivationEndsSession) {
   // Add a second tab with the first tab in the foreground.
   ASSERT_TRUE(AddTabAtIndex(1, GURL("about:blank"), ui::PAGE_TRANSITION_TYPED));
   browser()->GetTabStripModel()->ActivateTabAt(0);
@@ -370,7 +398,7 @@ IN_PROC_BROWSER_TEST_F(DictationSessionUiImplBrowserTest,
 
     // Once the finalization completes the session should be ended.
     ExtensionAPISetStreamState(ExtensionStreamState::kComplete),
-    WaitForSessionState(SessionState::kInactive),
+    WaitForSessionState(SessionState::kEnded),
     CheckHasSession(false),
 
     // Switch back to the first tab and ensure the UI does not reappear.
@@ -659,7 +687,7 @@ IN_PROC_BROWSER_TEST_F(DictationSessionUiImplBrowserTest,
     CheckElementWithinBounds(DictationOverlayView::kViewElementIdForTesting,
                              target_bounds),
     ExtensionAPISetStreamState(ExtensionStreamState::kComplete),
-    WaitForSessionState(SessionState::kInactive),
+    WaitForSessionState(SessionState::kEnded),
     InAnyContext(WaitForHide(DictationOverlayView::kViewElementIdForTesting))
   );
   // clang-format on
@@ -681,7 +709,7 @@ IN_PROC_BROWSER_TEST_F(DictationSessionUiImplBrowserTest,
     ExtensionAPISetStreamState(ExtensionStreamState::kTranscribing),
     WaitForSessionState(SessionState::kTranscribing),
     ExtensionAPISetStreamState(ExtensionStreamState::kComplete),
-    WaitForSessionState(SessionState::kInactive),
+    WaitForSessionState(SessionState::kEnded),
     InAnyContext(WaitForHide(DictationOverlayView::kViewElementIdForTesting)),
     CheckHasSession(false)
   );
@@ -808,9 +836,9 @@ IN_PROC_BROWSER_TEST_F(DictationSessionUiImplBrowserTest,
         DictationOverlayView::kWaveformElementIdForTesting,
         &views::View::GetEnabled, false)),
 
-    // Transition to kInactive: session ends and overlay hides.
+    // Transition to kEnded: session ends and overlay hides.
     ExtensionAPISetStreamState(ExtensionStreamState::kComplete),
-    WaitForSessionState(SessionState::kInactive),
+    WaitForSessionState(SessionState::kEnded),
     InAnyContext(WaitForHide(DictationOverlayView::kViewElementIdForTesting))
   );
   // clang-format on
@@ -866,7 +894,7 @@ IN_PROC_BROWSER_TEST_F(DictationSessionUiImplBrowserTest,
     CheckResult(GetSessionState(), SessionState::kFinalizing),
 
     ExtensionAPISetStreamState(ExtensionStreamState::kComplete),
-    WaitForSessionState(SessionState::kInactive),
+    WaitForSessionState(SessionState::kEnded),
     InAnyContext(WaitForHide(DictationOverlayView::kViewElementIdForTesting))
   );
   // clang-format on

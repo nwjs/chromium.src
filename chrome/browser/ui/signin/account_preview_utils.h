@@ -76,6 +76,18 @@ std::u16string GetAccountPreviewBookmarkManagerPromoTitle(
 std::u16string GetAccountPreviewPasswordManagerPromoTitle(
     const AccountPreviewDataService::AccountPreviewPreference& preference);
 
+// Returns a formatted label for the remote device row inside the recommended
+// account card of the Smart Account Switching startup prompt bubble based on
+// the account preview preference, or std::nullopt if no supported remote
+// device form factor is available.
+std::optional<std::u16string> GetAccountPreviewAccountSwitchingDeviceLabel(
+    const AccountPreviewDataService::AccountPreviewPreference& preference);
+
+// Returns a formatted label for the Profile Menu "Change back to [Account]"
+// row.
+std::u16string GetAccountSwitchingProfileMenuButtonLabel(
+    std::string_view email);
+
 }  // namespace signin
 
 #endif  // CHROME_BROWSER_UI_SIGNIN_ACCOUNT_PREVIEW_UTILS_H_

@@ -5,14 +5,18 @@
 #ifndef COMPONENTS_OPTIMIZATION_GUIDE_CORE_MODEL_EXECUTION_MANIFEST_BROKER_TEST_TEST_MANIFEST_ASSET_MANAGER_COMPONENT_STATE_H_
 #define COMPONENTS_OPTIMIZATION_GUIDE_CORE_MODEL_EXECUTION_MANIFEST_BROKER_TEST_TEST_MANIFEST_ASSET_MANAGER_COMPONENT_STATE_H_
 
+#include <stddef.h>
+
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "base/byte_size.h"
 #include "base/callback_list.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/files/file_path.h"
+#include "base/functional/callback.h"
 #include "base/logging.h"
 #include "base/memory/weak_ptr.h"
 #include "base/test/run_until.h"
@@ -21,6 +25,8 @@
 #include "components/optimization_guide/core/model_execution/manifest_broker/test/manifest_component_directory.h"
 #include "components/optimization_guide/core/model_execution/test/fake_component_update_service.h"
 #include "components/optimization_guide/core/model_execution/test/fake_model_assets.h"
+#include "components/update_client/update_client.h"
+#include "components/update_client/update_client_errors.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 
@@ -82,8 +88,6 @@ class TestManifestAssetManagerComponentState final {
 
     // The last target that was registered.
     InstallTarget target;
-    // The manager to send callbacks to.
-    base::WeakPtr<ManifestAssetManagerDelegate::AssetManager> manager;
     // Whether the manager is expecting OnInstallerRegistered to be called.
     bool pending_registration = false;
     // Whether the manager is expecting OnAssetUninstalled to be called.
@@ -112,6 +116,23 @@ class TestManifestAssetManagerComponentState final {
     free_disk_space_ = free_space_bytes;
   }
 
+  void SetStagingFreeDiskSpace(base::ByteSize staging_free_space_bytes) {
+    staging_free_disk_space_ = staging_free_space_bytes;
+  }
+
+  const std::vector<bool>& disk_space_priority_changes() const {
+    return disk_space_priority_changes_;
+  }
+  void ClearDiskSpacePriorityChanges() { disk_space_priority_changes_.clear(); }
+
+  void SetDeferDiskSpaceCallbacks(bool defer) {
+    defer_disk_space_callbacks_ = defer;
+  }
+  size_t pending_disk_space_checks() const {
+    return pending_disk_space_callbacks_.size();
+  }
+  void RunPendingDiskSpaceCallbacks();
+
   // If true, OnInstallerRegistered and OnAssetUninstalled will be deferred
   // instead of called immediately on registration/uninstallation.
   void SetDeferRegistrationCallbacks(bool defer) {
@@ -125,6 +146,12 @@ class TestManifestAssetManagerComponentState final {
 
   // Indicates how downloads should behave.
   void SetDownloadScenario(DownloadScenario scenario);
+
+  // If set, `RequestUpdate()` immediately posts `OnUpdateRequestComplete` with
+  // `error` instead of completing the download.
+  void SetOnDemandUpdateError(std::optional<update_client::Error> error) {
+    on_demand_update_error_ = error;
+  }
 
   // Methods for making components installable.
   // These will also cause installations to complete based on the download
@@ -147,6 +174,11 @@ class TestManifestAssetManagerComponentState final {
   // manager (e.g. the component updater unregistering it): removes the
   // installed component and notifies the manager.
   void SimulateExternalUninstall(const std::string& public_key);
+  // Simulates an on-demand download failing or being cancelled (e.g. due to a
+  // metered network policy block or mid-download network switch).
+  void SimulateDownloadFailed(const std::string& public_key);
+  // Simulates switching between a metered and unmetered network connection.
+  void SetConnectionMetered(bool is_metered);
   // Returns how many times RegisterOnDemandComponent was called for
   // `public_key`.
   int GetRegistrationCount(const std::string& public_key) const;
@@ -184,6 +216,15 @@ class TestManifestAssetManagerComponentState final {
     return component_update_service_;
   }
 
+  void SendUpdateEvent(const std::string& public_key,
+                       update_client::ComponentState state,
+                       update_client::ErrorCategory error_category =
+                           update_client::ErrorCategory::kNone,
+                       int error_code = 0);
+
+  void SendUpdateRequestComplete(const std::string& public_key,
+                                 update_client::Error error);
+
   bool WaitForDownloadObserver() const {
     return base::test::RunUntil(
         [&]() { return component_update_service_.HasObserver(); });
@@ -192,6 +233,7 @@ class TestManifestAssetManagerComponentState final {
   void UpdateDownloadProgress(const std::string& public_key,
                               uint64_t downloaded_bytes,
                               uint64_t total_bytes);
+
  private:
   class DelegateImpl;
 
@@ -200,12 +242,20 @@ class TestManifestAssetManagerComponentState final {
 
   // The simulated network behavior.
   DownloadScenario download_scenario_ = DownloadScenario::kHealthy;
+  std::optional<update_client::Error> on_demand_update_error_;
   // The contents we are pretending that server has available for download.
   absl::flat_hash_map<InstallTarget, InstallableComponent>
       installable_components_;
 
   // The amount of free disk space we are pretending is available.
   base::ByteSize free_disk_space_ = base::GiB(30);
+  // The amount of staging free disk space we are pretending is available.
+  base::ByteSize staging_free_disk_space_ = base::GiB(30);
+  // Effective disk-check priority changes, in order.
+  std::vector<bool> disk_space_priority_changes_;
+  bool defer_disk_space_callbacks_ = false;
+  std::vector<base::OnceCallback<void(std::optional<base::ByteSize>)>>
+      pending_disk_space_callbacks_;
   // The directories that we are pretending that the component updater has
   // installed, keyed by public key.
   absl::flat_hash_map<std::string, InstallableComponent> installed_components_;
@@ -214,10 +264,11 @@ class TestManifestAssetManagerComponentState final {
 
   // Whether to defer calling OnInstallerRegistered/OnAssetUninstalled.
   bool defer_registration_callbacks_ = false;
+  // Whether the simulated network connection is metered.
+  bool is_connection_metered_ = false;
   // The simulated state of CUS registrations for on-demand components.
   absl::flat_hash_map<std::string, Registration> registrations_;
-  // The manager most recently seen by the delegate. Used to deliver
-  // notifications for keys the manager never registered.
+  // The manager registered with the delegate via `SetAssetManager()`.
   base::WeakPtr<ManifestAssetManagerDelegate::AssetManager> manager_;
 
   // All registrations for the Manifest component.

@@ -35,6 +35,7 @@
 #include "device/vr/public/mojom/vr_service.mojom.h"
 #include "device/vr/public/mojom/xr_session.mojom.h"
 #include "device/vr/util/transform_utils.h"
+#include "gpu/command_buffer/client/client_shared_image.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
@@ -107,7 +108,7 @@ ArCoreGlCreateSessionResult::ArCoreGlCreateSessionResult(
     ArCoreGlCreateSessionResult&& other) = default;
 
 ArCoreGlInitializeResult::ArCoreGlInitializeResult(
-    std::unordered_set<device::mojom::XRSessionFeature> enabled_features,
+    XRSessionFeatureSet enabled_features,
     std::optional<device::mojom::XRDepthConfig> depth_configuration,
     viz::FrameSinkId frame_sink_id)
     : enabled_features(enabled_features),
@@ -132,6 +133,7 @@ ArCoreGl::ArCoreGl(std::unique_ptr<ArImageTransport> ar_image_transport)
 ArCoreGl::~ArCoreGl() {
   DVLOG(1) << __func__;
   DCHECK(IsOnGlThread());
+  fence_helper_.reset();
   ar_image_transport_->DestroySharedBuffers(webxr_.get());
   ar_image_transport_.reset();
 
@@ -162,10 +164,8 @@ void ArCoreGl::Initialize(
     ui::WindowAndroid* root_window,
     const gfx::Size& frame_size,
     display::Display::Rotation display_rotation,
-    const std::unordered_set<device::mojom::XRSessionFeature>&
-        required_features,
-    const std::unordered_set<device::mojom::XRSessionFeature>&
-        optional_features,
+    XRSessionFeatureSet required_features,
+    XRSessionFeatureSet optional_features,
     const std::vector<device::mojom::XRTrackedImagePtr>& tracked_images,
     device::mojom::XRDepthOptionsPtr depth_options,
     ArCoreGlInitializeCallback callback) {
@@ -224,10 +224,9 @@ void ArCoreGl::Initialize(
 
   device::DomOverlaySetup dom_setup = device::DomOverlaySetup::kNone;
   if (CanRenderDOMContent()) {
-    if (required_features.contains(
-            device::mojom::XRSessionFeature::DOM_OVERLAY)) {
+    if (required_features.Has(device::mojom::XRSessionFeature::DOM_OVERLAY)) {
       dom_setup = device::DomOverlaySetup::kRequired;
-    } else if (optional_features.contains(
+    } else if (optional_features.Has(
                    device::mojom::XRSessionFeature::DOM_OVERLAY)) {
       dom_setup = device::DomOverlaySetup::kOptional;
     }
@@ -253,7 +252,7 @@ void ArCoreGl::Initialize(
   // Set whether or not the session produces frames with WebGPU based on in the
   // 'webgpu' feature was requested.
   const bool webgpu_session =
-      enabled_features_.contains(device::mojom::XRSessionFeature::WEBGPU);
+      enabled_features_.Has(device::mojom::XRSessionFeature::WEBGPU);
 
   DVLOG(3) << "ar_image_transport_->Initialize()...";
   ar_image_transport_->Initialize(
@@ -346,7 +345,7 @@ void ArCoreGl::OnArCompositorInitialized(bool initialized) {
   if (CanRenderDOMContent() &&
       IsFeatureEnabled(device::mojom::XRSessionFeature::DOM_OVERLAY) &&
       !ar_compositor_->CanCompositeDomContent()) {
-    enabled_features_.erase(device::mojom::XRSessionFeature::DOM_OVERLAY);
+    enabled_features_.Remove(device::mojom::XRSessionFeature::DOM_OVERLAY);
   }
 
   OnInitialized();
@@ -951,10 +950,14 @@ void ArCoreGl::FinishRenderingFrame(WebXrFrame* frame) {
     // don't need to try to do anything fancy with regards to the ordering of
     // the tokens.
     viz::ContextProvider* provider = ar_image_transport_->GetContextProvider();
+    if (!fence_helper_) {
+      fence_helper_ =
+          std::make_unique<gpu::SharedImageFenceHelper>(provider->ContextGL());
+    }
     for (const auto& reclaimed_buffer : reclaimed_buffers) {
       gpu::ClientSharedImage::CreateGpuFenceForSyncTokens(
           {reclaimed_buffer->shared_image},
-          {reclaimed_buffer->reclaimed_sync_token}, provider->ContextGL(),
+          {reclaimed_buffer->reclaimed_sync_token}, fence_helper_.get(),
           provider->ContextSupport(), barrier_callback);
       reclaimed_buffer->reclaimed_sync_token.Clear();
     }
@@ -1706,7 +1709,7 @@ std::vector<mojom::XRInputSourceStatePtr> ArCoreGl::GetInputSourceStates() {
 }
 
 bool ArCoreGl::IsFeatureEnabled(mojom::XRSessionFeature feature) {
-  return enabled_features_.contains(feature);
+  return enabled_features_.Has(feature);
 }
 
 void ArCoreGl::Pause() {

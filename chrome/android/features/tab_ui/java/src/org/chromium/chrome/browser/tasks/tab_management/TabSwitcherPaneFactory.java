@@ -41,6 +41,7 @@ import org.chromium.chrome.browser.tab_ui.undo_tab_close_snackbar.UndoBarThrottl
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.chrome.browser.tabwindow.TabWindowManager;
 import org.chromium.chrome.browser.tasks.tab_management.archived_tabs_auto_delete_promo.ArchivedTabsAutoDeletePromoManager;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
@@ -50,6 +51,7 @@ import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateMa
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.browser_ui.widget.scrim.ScrimManager;
 import org.chromium.components.tab_group_sync.TabGroupUiActionHandler;
+import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.dragdrop.DragAndDropDelegate;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 
@@ -65,6 +67,7 @@ public class TabSwitcherPaneFactory {
      * Creates a {@link TabSwitcher} and {@link Pane} for the Hub.
      *
      * @param activity The {@link Activity} that hosts the pane.
+     * @param windowAndroid The {@link WindowAndroid} for the activity.
      * @param lifecycleDispatcher The lifecycle dispatcher for the activity.
      * @param profileProviderSupplier The supplier for profiles.
      * @param tabModelSelector For access to {@link TabModel}.
@@ -104,10 +107,12 @@ public class TabSwitcherPaneFactory {
      * @param multiInstanceManager An instance of the {@link MultiInstanceManager}.
      * @param dragDropDelegate {@link DragAndDropDelegate} to initiate tab drag and drop.
      * @param dragHandlerManager Manages back press during tab switcher drag and drop.
+     * @param tabWindowManagerSupplier Supplier for the {@link TabWindowManager}.
      * @return A {@link Pair} of the created {@link TabSwitcher} and {@link Pane}.
      */
     public static Pair<TabSwitcher, Pane> createTabSwitcherPane(
             Activity activity,
+            WindowAndroid windowAndroid,
             ActivityLifecycleDispatcher lifecycleDispatcher,
             OneshotSupplier<ProfileProvider> profileProviderSupplier,
             TabModelSelector tabModelSelector,
@@ -139,7 +144,8 @@ public class TabSwitcherPaneFactory {
             NonNullObservableSupplier<Boolean> xrSpaceModeObservableSupplier,
             @Nullable MultiInstanceManager multiInstanceManager,
             @Nullable DragAndDropDelegate dragDropDelegate,
-            TabSwitcherBackPressHandlerManager dragHandlerManager) {
+            TabSwitcherBackPressHandlerManager dragHandlerManager,
+            Supplier<TabWindowManager> tabWindowManagerSupplier) {
         TabGroupCreationUiDelegate tabGroupCreationUiDelegate =
                 new TabGroupCreationUiDelegate(
                         activity,
@@ -156,7 +162,8 @@ public class TabSwitcherPaneFactory {
                             multiInstanceManager,
                             dragDropDelegate,
                             dragHandlerManager,
-                            /* fadeDragShadow= */ true);
+                            /* fadeDragShadow= */ true,
+                            tabWindowManagerSupplier);
             tabSwitcherDragHandler.setTabModelSelector(tabModelSelector);
             if (!backPressManager.has(BackPressHandler.Type.CANCEL_TAB_SWITCHER_DRAG)) {
                 backPressManager.addHandler(
@@ -169,6 +176,7 @@ public class TabSwitcherPaneFactory {
         TabSwitcherPaneCoordinatorFactory factory =
                 new TabSwitcherPaneCoordinatorFactory(
                         activity,
+                        windowAndroid,
                         lifecycleDispatcher,
                         profileProviderSupplier,
                         tabModelSelector,
@@ -190,7 +198,8 @@ public class TabSwitcherPaneFactory {
                         () -> assumeNonNull(hubManagerSupplier.get()).getPaneManager(),
                         tabGroupUiActionHandlerSupplier,
                         layoutStateProviderSupplier,
-                        tabSwitcherDragHandler);
+                        tabSwitcherDragHandler,
+                        tabWindowManagerSupplier);
         OneshotSupplierImpl<Profile> profileSupplier = new OneshotSupplierImpl<>();
         Handler handler = new Handler();
         profileProviderSupplier.onAvailable(

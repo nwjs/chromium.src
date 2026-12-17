@@ -4,9 +4,10 @@
 
 #include "third_party/blink/renderer/modules/webcodecs/background_readback.h"
 
+#include <optional>
+
 #include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
-#include "base/numerics/safe_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/task_traits.h"
 #include "base/threading/thread_checker.h"
@@ -20,6 +21,7 @@
 #include "media/base/video_frame_pool.h"
 #include "media/base/video_util.h"
 #include "media/base/wait_and_replace_sync_token_client.h"
+#include "skia/ext/skia_utils_base.h"
 #include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_audio_data_init.h"
 #include "third_party/blink/renderer/modules/webcodecs/video_frame_rect_util.h"
@@ -32,6 +34,7 @@
 #include "third_party/blink/renderer/platform/wtf/thread_safe_ref_counted.h"
 #include "third_party/libyuv/include/libyuv/planar_functions.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
+#include "third_party/skia/include/core/SkPixmap.h"
 
 namespace {
 bool PrefersExternalSampler(const media::VideoFrame& frame) {
@@ -54,7 +57,7 @@ bool CanUseRgbReadback(const media::VideoFrame& frame,
 // Disabled by default because ReadbackYUVPixelsAsync() currently performs slow
 // YUVA->RGB->I420 shader passes and requires main-thread UV interleaving for
 // NV12 frames (see crbug.com/565210897).
-BASE_FEATURE(kWebCodecsAsyncYuvReadback, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kWebCodecsAsyncYuvReadback, base::FEATURE_ENABLED_BY_DEFAULT);
 
 bool CanUseYuvReadback(const media::VideoFrame& frame,
                        const media::VideoFrame& dest_frame) {
@@ -93,14 +96,6 @@ bool CanUseYuvReadback(const media::VideoFrame& frame,
   return true;
 }
 
-SkImageInfo GetImageInfoForFrame(const media::VideoFrame& frame,
-                                 const gfx::Size& size) {
-  SkColorType color_type =
-      SkColorTypeForPlane(frame.format(), media::VideoFrame::Plane::kARGB);
-  SkAlphaType alpha_type = kUnpremul_SkAlphaType;
-  return SkImageInfo::Make(size.width(), size.height(), color_type, alpha_type);
-}
-
 gpu::raster::RasterInterface* GetSharedGpuRasterInterface() {
   auto wrapper = blink::SharedGpuContext::ContextProviderWrapper();
   if (wrapper) {
@@ -112,9 +107,7 @@ gpu::raster::RasterInterface* GetSharedGpuRasterInterface() {
 void ClearGLError() {
   auto wrapper = blink::SharedGpuContext::GetExistingContextProviderWrapper();
   if (wrapper && !wrapper->ContextProvider().IsContextLost()) {
-    if (auto* ri = wrapper->ContextProvider().RasterInterface()) {
-      ri->GetError();
-    }
+    wrapper->ContextProvider().RasterInterface()->GetError();
   }
 }
 
@@ -215,6 +208,20 @@ bool BackgroundReadback::CopyMappablePlanes(const media::VideoFrame& src_frame,
     return false;
   }
   media::internals::CopyVisiblePlanes(src_frame, dest_frame);
+
+  // Make the padding byte of RGBX and BGRX opaque.
+  // TODO(https://crbug.com/589781111): This is skipped if the stride is not a
+  // multiple of the pixel size, which SkPixmap can't represent.
+  if (dest_frame.format() == media::PIXEL_FORMAT_XRGB ||
+      dest_frame.format() == media::PIXEL_FORMAT_XBGR) {
+    if (const auto pixmap = dest_frame.GetWritableVisibleRGBPlanePixmap()) {
+      const SkPixmap pixmap_with_alpha(
+          pixmap->info().makeColorType(
+              skia::SkColorTypeWithAlpha(pixmap->colorType()).value()),
+          pixmap->addr(), pixmap->rowBytes());
+      CHECK(pixmap_with_alpha.readPixels(*pixmap));
+    }
+  }
   return true;
 }
 
@@ -289,13 +296,8 @@ void BackgroundReadback::ReadbackRGBTextureBackedFrameToMemory(
     ReadbackToFrameDoneCallback result_cb) {
   DCHECK(CanUseRgbReadback(*txt_frame));
 
-  SkImageInfo info =
-      GetImageInfoForFrame(*txt_frame, txt_frame->visible_rect().size());
-  const auto format = media::VideoPixelFormatFromSkColorType(
-      info.colorType(), media::IsOpaque(txt_frame->format()));
-
   auto result = result_frame_pool_.CreateFrame(
-      format, txt_frame->coded_size(), txt_frame->visible_rect(),
+      txt_frame->format(), txt_frame->coded_size(), txt_frame->visible_rect(),
       txt_frame->natural_size(), txt_frame->timestamp());
 
   auto* ri = GetSharedGpuRasterInterface();
@@ -303,17 +305,13 @@ void BackgroundReadback::ReadbackRGBTextureBackedFrameToMemory(
     base::BindPostTask(task_runner_, std::move(result_cb)).Run(nullptr);
     return;
   }
+  const SkPixmap dst_pixmap =
+      result->GetWritableVisibleRGBPlanePixmap().value_or(SkPixmap());
 
   TRACE_EVENT_BEGIN("media", "ReadbackRGBTextureBackedFrameToMemory",
                     perfetto::NamedTrack::FromPointer(
                         "blink::BackgroundReadback", txt_frame.get()),
                     "timestamp", txt_frame->timestamp());
-
-  base::span<uint8_t> dst_pixels =
-      result->GetWritableVisiblePlaneData(media::VideoFrame::Plane::kARGB);
-  int rgba_stride =
-      static_cast<int>(result->stride(media::VideoFrame::Plane::kARGB));
-  DCHECK_GT(rgba_stride, 0);
 
   gfx::Point src_point = txt_frame->visible_rect().origin();
   auto shared_image = txt_frame->shared_image();
@@ -324,9 +322,7 @@ void BackgroundReadback::ReadbackRGBTextureBackedFrameToMemory(
 
   gfx::Size texture_size = txt_frame->coded_size();
   ri->ReadbackARGBPixelsAsync(
-      shared_image->mailbox(), shared_image->GetTextureTarget(), origin,
-      texture_size, src_point, info, base::saturated_cast<GLuint>(rgba_stride),
-      dst_pixels,
+      shared_image->mailbox(), origin, texture_size, src_point, dst_pixmap,
       blink::BindOnce(&BackgroundReadback::OnARGBPixelsFrameReadCompleted,
                       MakeUnwrappingCrossThreadWeakHandle(this),
                       std::move(result_cb), txt_frame, std::move(result)));
@@ -374,20 +370,9 @@ void BackgroundReadback::ReadbackRGBTextureBackedFrame(
     return;
   }
 
-  base::span<uint8_t> dst_pixels =
-      dest_frame->GetWritableVisiblePlaneData(media::VideoFrame::Plane::kARGB);
-  int rgba_stride = base::checked_cast<int>(
-      dest_frame->stride(media::VideoFrame::Plane::kARGB));
-  const size_t visible_rows =
-      base::checked_cast<size_t>(dest_frame->visible_rect().height());
-  base::CheckedNumeric<size_t> required_bytes = 0;
-  if (visible_rows > 0) {
-    required_bytes =
-        base::CheckedNumeric<size_t>(rgba_stride) * (visible_rows - 1) +
-        dest_frame->GetVisibleRowBytes(media::VideoFrame::Plane::kARGB);
-  }
-  if (rgba_stride <= 0 || !required_bytes.IsValid() ||
-      required_bytes.ValueOrDie() > dst_pixels.size()) {
+  const std::optional<SkPixmap> dst_pixmap =
+      dest_frame->GetWritableVisibleRGBPlanePixmap();
+  if (!dst_pixmap) {
     DLOG(ERROR) << "Buffer is not sufficiently large for readback";
     base::BindPostTask(task_runner_, std::move(done_cb)).Run(false);
     return;
@@ -397,9 +382,6 @@ void BackgroundReadback::ReadbackRGBTextureBackedFrame(
                     perfetto::NamedTrack::FromPointer(
                         "blink::BackgroundReadback", txt_frame.get()),
                     "timestamp", txt_frame->timestamp());
-
-  SkImageInfo info =
-      GetImageInfoForFrame(*txt_frame, txt_frame->visible_rect().size());
   gfx::Point src_point = txt_frame->visible_rect().origin();
   auto shared_image = txt_frame->shared_image();
   auto origin = shared_image->surface_origin();
@@ -412,10 +394,8 @@ void BackgroundReadback::ReadbackRGBTextureBackedFrame(
                       dest_frame, std::move(done_cb));
 
   gfx::Size texture_size = txt_frame->coded_size();
-  ri->ReadbackARGBPixelsAsync(
-      shared_image->mailbox(), shared_image->GetTextureTarget(), origin,
-      texture_size, src_point, info, base::saturated_cast<GLuint>(rgba_stride),
-      dst_pixels, std::move(completion_cb));
+  ri->ReadbackARGBPixelsAsync(shared_image->mailbox(), origin, texture_size,
+                              src_point, *dst_pixmap, std::move(completion_cb));
   media::WaitAndReplaceSyncTokenClient client(ri, std::move(ri_access));
   txt_frame->UpdateReleaseSyncToken(&client);
 }
@@ -480,21 +460,10 @@ void BackgroundReadback::ReadbackYUVTextureBackedFrame(
                       dest_frame, triplanar_frame, std::move(done_cb));
 
   ri->ReadbackYUVPixelsAsync(
-      shared_image->mailbox(), shared_image->GetTextureTarget(),
-      txt_frame->visible_rect(), gfx::Rect(txt_frame->visible_rect().size()),
+      shared_image->mailbox(), txt_frame->visible_rect(),
       shared_image->surface_origin() != kTopLeft_GrSurfaceOrigin,
-      base::checked_cast<int>(
-          triplanar_frame->stride(media::VideoFrame::Plane::kY)),
-      triplanar_frame->GetWritableVisiblePlaneData(
-          media::VideoFrame::Plane::kY),
-      base::checked_cast<int>(
-          triplanar_frame->stride(media::VideoFrame::Plane::kU)),
-      triplanar_frame->GetWritableVisiblePlaneData(
-          media::VideoFrame::Plane::kU),
-      base::checked_cast<int>(
-          triplanar_frame->stride(media::VideoFrame::Plane::kV)),
-      triplanar_frame->GetWritableVisiblePlaneData(
-          media::VideoFrame::Plane::kV),
+      triplanar_frame->GetWritableVisibleSkYUVAPixmaps(),
+      triplanar_frame->ColorSpace().GetAsFullRangeRGB().ToSkColorSpace(),
       base::DoNothing(), std::move(completion_cb));
 
   media::WaitAndReplaceSyncTokenClient client(ri, std::move(ri_access));

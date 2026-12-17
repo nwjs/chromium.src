@@ -230,11 +230,7 @@ class MediaCodecUtil {
         CodecCreationInfo info = createDecoder(mime, isSecure ? CodecType.SECURE : CodecType.ANY);
         if (info == null || info.mediaCodec == null) return false;
 
-        try {
-            info.mediaCodec.release();
-        } catch (IllegalStateException e) {
-            Log.e(TAG, "Cannot release media codec", e);
-        }
+        releaseMediaCodec(info.mediaCodec);
         return true;
     }
 
@@ -327,6 +323,8 @@ class MediaCodecUtil {
                                     /* requireSoftwareCodec= */ true,
                                     /* requireHardwareCodec= */ false,
                                     /* requireSecure= */ false);
+                    if (decoderName.isEmpty()) return result;
+
                     result.mediaCodec = MediaCodec.createByCodecName(decoderName);
                 } else if (mime.equals(MediaFormat.MIMETYPE_AUDIO_RAW)) {
                     result.mediaCodec = MediaCodec.createByCodecName("OMX.google.raw.decoder");
@@ -338,6 +336,7 @@ class MediaCodecUtil {
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed to create MediaCodec: %s, codecType: %d", mime, codecType, e);
+            releaseMediaCodec(result.mediaCodec);
             result.mediaCodec = null;
         }
         return result;
@@ -345,22 +344,35 @@ class MediaCodecUtil {
 
     /**
      * Create MediaCodec decoder with the given name.
+     *
      * @param mime MIME type of the media.
      * @param decoderName name of the decoder.
      * @return CodecCreationInfo object
      */
     static CodecCreationInfo createDecoderByName(String mime, String decoderName) {
         CodecCreationInfo result = new CodecCreationInfo();
+        if (decoderName.isEmpty()) return result;
+
         try {
             result.mediaCodec = MediaCodec.createByCodecName(decoderName);
             result.supportsAdaptivePlayback =
                     codecSupportsAdaptivePlayback(result.mediaCodec, mime);
         } catch (Exception e) {
             Log.e(TAG, "Failed to create MediaCodec by decoder name %s", decoderName, e);
+            releaseMediaCodec(result.mediaCodec);
             result.mediaCodec = null;
         }
 
         return result;
+    }
+
+    private static void releaseMediaCodec(@Nullable MediaCodec mediaCodec) {
+        if (mediaCodec == null) return;
+        try {
+            mediaCodec.release();
+        } catch (Exception e) {
+            Log.e(TAG, "Cannot release media codec", e);
+        }
     }
 
     /**

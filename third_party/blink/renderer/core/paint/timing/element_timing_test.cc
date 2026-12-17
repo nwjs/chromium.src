@@ -18,6 +18,7 @@
 #include "third_party/blink/renderer/core/timing/performance_element_timing.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
 #include "third_party/blink/renderer/platform/testing/paint_test_configurations.h"
+#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 
 using testing::AllOf;
@@ -374,6 +375,47 @@ TEST_P(ElementTimingTest, VideoImage_ExplicitPosterRecordedWhenDefaultSet) {
   EXPECT_EQ(RecordedImagesSize(), 0u);
 }
 
+TEST_P(ElementTimingTest,
+       VideoImage_DefaultPosterIgnoredAfterCrossPageAdoption) {
+  auto other_page = std::make_unique<DummyPageHolder>(gfx::Size(800, 600));
+  other_page->GetDocument().GetSettings()->SetDefaultVideoPosterURL(
+      AtomicString(LARGE_IMAGE));
+  other_page->GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <video id="target" elementtiming="video-et" width="100" height="100"></video>
+  )HTML");
+  other_page->GetFrameView().UpdateAllLifecyclePhasesForTest();
+  test::RunPendingTasks();
+  other_page->GetFrameView().UpdateAllLifecyclePhasesForTest();
+
+  GetDocument().GetSettings()->SetDefaultVideoPosterURL(
+      AtomicString(SIMPLE_IMAGE));
+  Element* video_element =
+      other_page->GetDocument().getElementById(AtomicString("target"));
+  ASSERT_TRUE(video_element);
+  GetDocument().body()->appendChild(video_element);
+  test::RunPendingTasks();
+  SimulateRenderingAndPresentationTime();
+
+  EXPECT_EQ(RecordedImagesSize(), 0u);
+  EXPECT_THAT(GetElementTimingEntries(), IsEmpty());
+}
+
+TEST_P(ElementTimingTest,
+       VideoImage_DefaultPosterIgnoredWhenSettingsChangedAfterCreation) {
+  GetDocument().GetSettings()->SetDefaultVideoPosterURL(
+      AtomicString(LARGE_IMAGE));
+  SetBodyInnerHTML(R"HTML(
+    <video id="target" elementtiming="video-et" width="100" height="100"></video>
+  )HTML");
+  GetDocument().GetSettings()->SetDefaultVideoPosterURL(
+      AtomicString(SIMPLE_IMAGE));
+  test::RunPendingTasks();
+  SimulateRenderingAndPresentationTime();
+
+  EXPECT_EQ(RecordedImagesSize(), 0u);
+  EXPECT_THAT(GetElementTimingEntries(), IsEmpty());
+}
+
 TEST_P(ElementTimingTest, TextElementTimingBasic) {
   SetMainFrameBodyContent(R"HTML(
     <p id="target" elementtiming="paragraph">Sample paragraph text</p>
@@ -399,6 +441,30 @@ TEST_P(ElementTimingTest, TextElementTimingInShadowTreeIgnored) {
   EXPECT_THAT(GetElementTimingEntries(), IsEmpty());
 }
 
+TEST_P(ElementTimingTest,
+       TextElementTimingIgnoresChildIframeBackgroundClipText) {
+  SetMainFrameBodyContent(R"HTML(
+    <div id="wrapper" elementtiming="wrapper-et">
+      <iframe width="200" height="200"></iframe>
+    </div>
+    <p id="parent-text" elementtiming="parent-et">Parent text</p>
+  )HTML");
+  SetChildFrameBodyContent(R"HTML(
+    <style>
+      h1 {
+        background: linear-gradient(90deg, red, blue);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+    </style>
+    <h1>Child clipped heading</h1>
+  )HTML");
+  SimulateRenderingAndPresentationTime();
+
+  EXPECT_THAT(GetElementTimingEntries(), ElementsAre(ForId("parent-text")));
+}
+
 TEST_P(ElementTimingTest, ElementAndContainerTimingDecoupled) {
   SetMainFrameBodyContent(R"HTML(
     <p containertiming="foo">Sample paragraph text</p>
@@ -408,6 +474,21 @@ TEST_P(ElementTimingTest, ElementAndContainerTimingDecoupled) {
   SimulateRenderingAndPresentationTime();
 
   EXPECT_THAT(GetElementTimingEntries(), IsEmpty());
+}
+
+// Container timing stops recording after input, but element timing does not.
+TEST_P(ElementTimingTest, ContinuesAfterInputUnderContainerTiming) {
+  ScopedContainerTimingForTest container_timing(true);
+  SetMainFrameBodyContent(R"HTML(
+    <div containertiming="root">
+      <img id="target" elementtiming="et" style="width: 100px; height: 100px;"/>
+    </div>
+  )HTML");
+  SimulateKeyDown();
+  SetImageContent("target", 100, 100);
+  SimulateRenderingAndPresentationTime();
+
+  EXPECT_THAT(GetElementTimingEntries(), ElementsAre(ForId("target")));
 }
 
 TEST_P(ElementTimingTest,
@@ -428,15 +509,20 @@ TEST_P(ElementTimingTest,
   SimulateRendering();
   test::RunPendingTasks();
 
-  // Run GC. This should collect `target`, but an entry should still be emitted
-  // because the frame was presented.
+  // Run GC. `target` is still held strongly by the `TextRecord` queued for LCP
+  // until presentation time.
+  // TODO(crbug.com/454082773): Move `EXPECT_FALSE(target)` back here once LCP
+  // candidates are evaluated at paint time.
   ThreadState::Current()->CollectAllGarbageForTesting();
-  EXPECT_FALSE(target);
 
   SimulatePresentationTime();
 
   EXPECT_THAT(GetElementTimingEntries(),
               ElementsAre(AllOf(ForId("target"), ForElement(nullptr))));
+
+  // Ensure `target` is collected after presentation completes.
+  ThreadState::Current()->CollectAllGarbageForTesting();
+  EXPECT_FALSE(target);
 }
 
 TEST_P(ElementTimingTest,
@@ -454,15 +540,20 @@ TEST_P(ElementTimingTest,
   GetElementById("target")->remove();
   // Run any pending tasks to clear references to the target node.
   test::RunPendingTasks();
-  // Run GC. This should collect `target`, but an entry should still be emitted
-  // because the frame was presented.
+  // Run GC. `target` is still held strongly by the `ImageRecord` queued for LCP
+  // until presentation time.
+  // TODO(crbug.com/454082773): Move `EXPECT_FALSE(target)` back here once LCP
+  // candidates are evaluated at paint time.
   ThreadState::Current()->CollectAllGarbageForTesting();
-  EXPECT_FALSE(target);
 
   SimulatePresentationTime();
 
   EXPECT_THAT(GetElementTimingEntries(),
               ElementsAre(AllOf(ForId("target"), ForElement(nullptr))));
+
+  // Ensure `target` is collected after presentation completes.
+  ThreadState::Current()->CollectAllGarbageForTesting();
+  EXPECT_FALSE(target);
 }
 
 TEST_P(ElementTimingTest, AttributeChangedBetweenPaintAndPresentation) {

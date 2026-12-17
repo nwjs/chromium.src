@@ -65,11 +65,11 @@ class AppListModelUpdater {
   // For SearchModel:
   virtual void SetSearchEngineIsGoogle(bool is_google) {}
   virtual void PublishSearchResults(
-      const std::vector<raw_ptr<ChromeSearchResult, VectorExperimental>>&
+      const std::vector<raw_ptr<ChromeSearchResult, DanglingUntriaged>>&
           results,
       const std::vector<ash::AppListSearchResultCategory>& categories) {}
   virtual void ClearSearchResults() {}
-  virtual std::vector<raw_ptr<ChromeSearchResult, VectorExperimental>>
+  virtual std::vector<raw_ptr<ChromeSearchResult, DanglingUntriaged>>
   GetPublishedSearchResultsForTest();
 
   // Item field setters only used by ChromeAppListItem and its derived classes.
@@ -97,10 +97,6 @@ class AppListModelUpdater {
   virtual void SetSearchResultMetadata(
       const std::string& id,
       std::unique_ptr<ash::SearchResultMetadata> metadata) {}
-  virtual void SetSearchResultIcon(const std::string& id,
-                                   const gfx::ImageSkia& icon) {}
-  virtual void SetSearchResultBadgeIcon(const std::string& id,
-                                        const gfx::ImageSkia& badge_icon) {}
   virtual void ActivateChromeItem(const std::string& id, int event_flags) {}
   virtual void LoadAppIcon(const std::string& id) {}
   virtual void UpdateProgress(const std::string& id, float progress) {}
@@ -122,7 +118,6 @@ class AppListModelUpdater {
       app_list::AppListSyncableService::SyncItem* sync_item,
       bool update_name,
       bool update_folder) {}
-  virtual void NotifyProcessSyncChangesFinished() {}
 
   using GetMenuModelCallback =
       base::OnceCallback<void(std::unique_ptr<ui::SimpleMenuModel>)>;

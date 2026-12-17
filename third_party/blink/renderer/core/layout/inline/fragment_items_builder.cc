@@ -10,6 +10,7 @@
 #include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
 #include "third_party/blink/renderer/core/layout/svg/svg_text_layout_algorithm.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
 
@@ -52,12 +53,12 @@ FragmentItemsBuilder::~FragmentItemsBuilder() {
   // Delete leftovers that were associated, but were not added. Clear() is
   // explicitly called here for memory performance.
   DCHECK(line_container_pool_);
-  line_container_pool_->Clear();
   for (const auto& i : line_container_map_) {
     if (i.value != line_container_pool_) {
       i.value->Clear();
     }
   }
+  LogicalLineContainer::ReleaseScratch(line_container_pool_);
 }
 
 void FragmentItemsBuilder::ReleaseCurrentLogicalLineContainer() {
@@ -149,6 +150,14 @@ void FragmentItemsBuilder::AddLine(const PhysicalLineBoxFragment& line_fragment,
     const wtf_size_t annotation_line_start_index = items_.size();
     const LayoutUnit line_height = annotation_line.metrics.LineHeight();
     if (!annotation_line->FirstInFlowChild()) {
+      if (RuntimeEnabledFeatures::RubyDeferFloatsEnabled()) {
+        if (line_fragment.IsHiddenDueToLayout()) {
+          for (auto& item : *annotation_line.line_items) {
+            item.is_hidden_due_to_layout = true;
+          }
+        }
+        AddItems(base::span(*annotation_line.line_items));
+      }
       continue;
     }
 
@@ -208,7 +217,7 @@ void FragmentItemsBuilder::AddItems(base::span<LogicalLineItem> child_span) {
       continue;
     }
 
-    const unsigned children_count = child.children_count;
+    const wtf_size_t children_count = child.children_count;
     // Children of inline boxes are flattened and added to |items_|, with the
     // count of descendant items to preserve the tree structure.
     //
@@ -314,7 +323,8 @@ FragmentItemsBuilder::AddPreviousItems(const PhysicalBoxFragment& container,
     }
 
     last_break_token = break_token;
-    container_builder->AddChild(*line_fragment, item_offset);
+    container_builder->AddChild(*line_fragment, item_offset,
+                                /*margins=*/BoxStrut());
     used_block_size += ToLogicalSize(item.Size(), writing_mode).block_size;
 
     items_.emplace_back(item_offset, item);
@@ -389,7 +399,7 @@ void FragmentItemsBuilder::ConvertToPhysical(const PhysicalSize& outer_size) {
     // because they may have different directions from the block. To do
     // this, their offsets are relative to their containing line box.
     if (item->Type() == FragmentItem::kLine) {
-      unsigned descendants_count = item->DescendantsCount();
+      wtf_size_t descendants_count = item->DescendantsCount();
       DCHECK(descendants_count);
       if (descendants_count) {
         const PhysicalRect line_box_bounds = item->RectInContainerFragment();

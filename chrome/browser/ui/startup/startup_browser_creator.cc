@@ -14,9 +14,12 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 
 #include "apps/switches.h"
+#include "base/auto_reset.h"
+#include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/feature_list.h"
@@ -80,6 +83,7 @@
 #include "chrome/browser/ui/startup/startup_types.h"
 #include "chrome/browser/ui/startup/web_app_startup_utils.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/waap/initial_webui_profile_service.h"
 #include "chrome/browser/ui/web_applications/web_app_ui_manager_impl.h"
 #include "chrome/browser/web_applications/web_app_ui_manager.h"
 #include "chrome/browser/web_applications/web_app_utils.h"
@@ -154,6 +158,10 @@
 #include "chrome/credential_provider/common/gcp_strings.h"
 #endif  // BUILDFLAG(IS_WIN)
 
+#if BUILDFLAG(IS_LINUX)
+#include "base/nix/xdg_util.h"
+#endif
+
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 #include "chrome/browser/headless/headless_mode_util.h"
 #include "chrome/browser/ui/startup/web_app_info_recorder_utils.h"
@@ -204,7 +212,9 @@ bool CanOpenProfileOnStartup(StartupProfileInfo profile_info) {
   Profile* profile = profile_info.profile;
 
   // System profiles are not available.
-  CHECK(!profile->IsSystemProfile(), base::NotFatalUntil::M162);
+  // TODO(crbug.com/588594401): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!profile->IsSystemProfile());
 
   // Profiles that require signin are not available.
   ProfileAttributesEntry* entry =
@@ -408,6 +418,24 @@ bool CanOpenWebApp(Profile* profile) {
          apps::AppServiceProxyFactory::IsAppServiceAvailableForProfile(profile);
 }
 
+// Opens `url` in an app window for the --app switch: a standalone window with
+// no tab strip that isn't associated with an installed web app.
+bool LaunchAppShortcutWindow(const base::CommandLine& command_line,
+                             chrome::startup::IsFirstRun is_first_run,
+                             const GURL& url,
+                             Profile* profile) {
+  const content::WebContents* web_contents =
+      apps::OpenExtensionAppShortcutWindow(profile, url);
+  if (!web_contents) {
+    return false;
+  }
+  web_app::startup::FinalizeWebAppLaunch(
+      web_app::startup::OpenMode::kInWindowByUrl, command_line, is_first_run,
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents),
+      apps::LaunchContainer::kLaunchContainerWindow);
+  return true;
+}
+
 // Handles the --app switch.
 bool MaybeLaunchAppShortcutWindow(const base::CommandLine& command_line,
                                   const base::FilePath& cur_dir,
@@ -437,17 +465,21 @@ bool MaybeLaunchAppShortcutWindow(const base::CommandLine& command_line,
         content::ChildProcessSecurityPolicy::GetInstance();
     if (url.SchemeIsHTTPOrHTTPS() || url.SchemeIs(url::kFileScheme) ||
         policy->IsWebSafeScheme(url.GetScheme())) {
-      const content::WebContents* web_contents =
-          apps::OpenExtensionAppShortcutWindow(profile, url);
-      if (web_contents) {
-        web_app::startup::FinalizeWebAppLaunch(
-            web_app::startup::OpenMode::kInWindowByUrl, command_line,
-            is_first_run,
-            GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
-                web_contents),
-            apps::LaunchContainer::kLaunchContainerWindow);
+#if !BUILDFLAG(IS_CHROMEOS)
+      // Open the URL in an installed web app whose scope contains it, so the
+      // window gets the app's identity (e.g. taskbar grouping). Hosted
+      // extension apps keep using the shortcut window path.
+      if (CanOpenWebApp(profile) && !extensions::ExtensionRegistry::Get(profile)
+                                         ->enabled_extensions()
+                                         .GetAppByURL(url)) {
+        web_app::startup::HandleWebAppLaunchByUrl(
+            command_line, cur_dir, profile, is_first_run, url,
+            base::BindOnce(base::IgnoreResult(&LaunchAppShortcutWindow),
+                           command_line, is_first_run, url));
         return true;
       }
+#endif  // !BUILDFLAG(IS_CHROMEOS)
+      return LaunchAppShortcutWindow(command_line, is_first_run, url, profile);
     }
   }
   return false;
@@ -813,6 +845,13 @@ void StartupBrowserCreator::LaunchBrowser(
     }
 #endif
 
+    // `TopChromeWebUIProfile` exists by now, and the startup window does not.
+    if (process_startup == chrome::startup::IsProcessStartup::kYes &&
+        restore_tabbed_browser &&
+        GlobalBrowserCollection::GetInstance()->IsEmpty()) {
+      InitialWebUIProfileService::MaybeBuildStartupSpare(*profile);
+    }
+
     StartupBrowserCreatorImpl lwp(cur_dir, command_line, this, is_first_run);
     lwp.Launch(profile,
                in_synchronous_profile_launch_
@@ -821,8 +860,21 @@ void StartupBrowserCreator::LaunchBrowser(
                restore_tabbed_browser);
   }
   in_synchronous_profile_launch_ = false;
+#if BUILDFLAG(IS_LINUX)
+  if (!launching_last_opened_profiles_) {
+    DiscardLeftoverActivationTokenIfNeeded();
+  }
+#endif
   ProfileLaunchObserver::AddLaunched(profile);
 }
+
+#if BUILDFLAG(IS_LINUX)
+void StartupBrowserCreator::DiscardLeftoverActivationTokenIfNeeded() {
+  if (std::exchange(discard_activation_token_after_launch_, false)) {
+    std::ignore = base::nix::TakeXdgActivationToken();
+  }
+}
+#endif
 
 void StartupBrowserCreator::LaunchBrowserForLastProfiles(
     const base::CommandLine& command_line,
@@ -894,7 +946,8 @@ void StartupBrowserCreator::LaunchBrowserForLastProfiles(
                                      : profile;
 #if BUILDFLAG(IS_CHROMEOS)
       if (process_startup == chrome::startup::IsProcessStartup::kYes) {
-        if (ash::floating_workspace_util::IsFloatingWorkspaceV2Enabled() ||
+        const PrefService& prefs = CHECK_DEREF(profile->GetPrefs());
+        if (ash::floating_workspace_util::IsFloatingWorkspaceEnabled(prefs) ||
             ash::floating_workspace_util::IsFloatingSsoEnabled(
                 profile_to_open)) {
           // Calling `GetForProfile` here ensures that
@@ -907,7 +960,7 @@ void StartupBrowserCreator::LaunchBrowserForLastProfiles(
         }
         // If floating workspace is responsible for restore, stop here before
         // entering the FullRestoreService code path.
-        if (ash::floating_workspace_util::ShouldHandleRestartRestore()) {
+        if (ash::floating_workspace_util::ShouldHandleRestartRestore(prefs)) {
           return;
         }
         // If FullRestoreService is available for the profile (i.e. the full
@@ -1549,6 +1602,11 @@ void StartupBrowserCreator::ProcessLastOpenedProfiles(
                                                  switch_pair.second);
   }
 
+#if BUILDFLAG(IS_LINUX)
+  base::AutoReset<bool> launching_last_opened_profiles(
+      &launching_last_opened_profiles_, true);
+#endif
+
   // Launch the profiles in the order they became active.
   for (Profile* profile : last_opened_profiles) {
     CHECK(!profile->IsGuestSession(), base::NotFatalUntil::M162);
@@ -1589,6 +1647,12 @@ void StartupBrowserCreator::ProcessLastOpenedProfiles(
     // We've launched at least one browser.
     process_startup = chrome::startup::IsProcessStartup::kNo;
   }
+
+#if BUILDFLAG(IS_LINUX)
+  // Only discard the launch token once every profile has had a chance to open
+  // a new window that consumes it.
+  DiscardLeftoverActivationTokenIfNeeded();
+#endif
 
 // Set the |last_used_profile| to activate if a browser is launched for at
 // least one profile. Otherwise, show UserManager.
@@ -1683,6 +1747,24 @@ void StartupBrowserCreator::ProcessCommandLineWithProfile(
 }
 
 // static
+void StartupBrowserCreator::OnGuestProfileLoadedForAlreadyRunning(
+    const base::CommandLine& command_line,
+    const base::FilePath& cur_dir,
+    const StartupProfilePathInfo& profile_path_info,
+    Profile* guest_profile) {
+  if (!guest_profile) {
+    LOG(ERROR) << "Failed to load the Guest profile.";
+    return;
+  }
+  // Start over now that the Guest profile is loaded. Passing the Guest profile
+  // straight to `ProcessCommandLineWithProfile()` would not work:
+  // `profile_path_info` still points at the default profile, which may need
+  // loading, and the startup checks only accept a Guest profile when a Guest
+  // window is already open. The second pass finds the loaded Guest profile.
+  ProcessCommandLineAlreadyRunning(command_line, cur_dir, profile_path_info);
+}
+
+// static
 void StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
     const base::CommandLine& command_line,
     const base::FilePath& cur_dir,
@@ -1691,9 +1773,24 @@ void StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
     return;
   }
 
+  ProfileManager* profile_manager = g_browser_process->profile_manager();
+
+  // `GetPrivateProfileIfRequested()` opens the Guest profile synchronously
+  // when Guest mode is requested. Blocking is not allowed once the browser is
+  // running, so load the Guest profile asynchronously first if needed.
+  const base::FilePath guest_path = ProfileManager::GetGuestProfilePath();
+  if (profiles::IsGuestModeRequested(command_line,
+                                     g_browser_process->local_state(),
+                                     /*show_warning=*/false) &&
+      !profile_manager->GetProfileByPath(guest_path)) {
+    profile_manager->CreateProfileAsync(
+        guest_path, base::BindOnce(&OnGuestProfileLoadedForAlreadyRunning,
+                                   command_line, cur_dir, profile_path_info));
+    return;
+  }
+
   Profile* profile = nullptr;
   if (profile_path_info.mode == StartupProfileMode::kBrowserWindow) {
-    ProfileManager* profile_manager = g_browser_process->profile_manager();
     profile = profile_manager->GetProfileByPath(profile_path_info.path);
     // The profile isn't loaded yet and so needs to be loaded asynchronously.
     if (!profile) {

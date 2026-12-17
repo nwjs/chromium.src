@@ -20,7 +20,10 @@ enum class SiteIsolationDisabledReason {
   kDisabledByEmbedder = 3,
   kNotEnabledByDefault = 4,
   kUnknownReason = 5,
-  kMaxValue = kUnknownReason,
+  // Site isolation is enabled for all sites except ads. See
+  // SiteIsolationPolicy::UseDedicatedProcessesForAllSitesExceptAds().
+  kAdsExcludedFromSiteIsolation = 6,
+  kMaxValue = kAdsExcludedFromSiteIsolation,
 };
 
 class BrowserContext;
@@ -39,6 +42,13 @@ class CONTENT_EXPORT SiteIsolationPolicy {
 
   // Returns true if every site should be placed in a dedicated process.
   static bool UseDedicatedProcessesForAllSites();
+
+  // Returns true if every site except ads should be placed in a dedicated
+  // process (features::kExcludeAdsFromSiteIsolation). This mode is only an
+  // upgrade from partial site isolation: it is never true when
+  // UseDedicatedProcessesForAllSites() is true, so that no user who has full
+  // site isolation loses it.
+  static bool UseDedicatedProcessesForAllSitesExceptAds();
 
   // Returns true if sandboxed iframes should be isolated.
   static bool AreIsolatedSandboxedIframesEnabled();
@@ -87,6 +97,18 @@ class CONTENT_EXPORT SiteIsolationPolicy {
   // kOriginAgentClusterDefaultEnabled are enabled, and if there is no
   // enterprise policy forbidding it.
   static bool AreOriginAgentClustersEnabledByDefault(
+      BrowserContext* browser_context);
+
+  // Returns true if ads without an Origin-Agent-Cluster header are excluded
+  // from origin-keyed processes by default. A user (including the command line)
+  // or enterprise override of origin-keyed processes turns this off, unless
+  // kExcludeAdsFromOriginIsolation is also overridden from the command line.
+  // The result can change mid-session, since it reads enterprise policy prefs
+  // that can be updated dynamically. Callers that must stay consistent with an
+  // earlier decision (e.g., an existing process lock) should store that
+  // decision instead of calling this again; see NavigationRequest's frozen ad
+  // decision and SiteInfo::GetAgentClusterKeyForURL().
+  static bool AreAdsExcludedFromOriginKeyedProcesses(
       BrowserContext* browser_context);
 
   // Returns true if Cross-Origin-Opener-Policy headers may be used as

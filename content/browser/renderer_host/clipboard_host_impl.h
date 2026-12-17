@@ -34,6 +34,7 @@ class StorageKey;
 namespace ui {
 class ScopedClipboardWriter;
 struct ClipboardMetadata;
+struct ClipboardUrlInfo;
 }  // namespace ui
 
 namespace content {
@@ -104,9 +105,10 @@ class CONTENT_EXPORT ClipboardHostImpl : public blink::mojom::ClipboardHost,
     virtual void OnTextCopiedToClipboard(const std::u16string& copied_text) = 0;
 
 #if BUILDFLAG(IS_CHROMEOS)
-    // The Files app pastes its own custom formats alongside files, where a
-    // web page gets only the file list.
-    virtual bool IncludeAllTypesWhenFilesPresent() = 0;
+    // Whether this context may use the Files app's `fs/*` DataTransfer custom
+    // types: write them, and read all clipboard formats alongside files where
+    // a web page gets only the file list.
+    virtual bool CanUseFileSystemCustomData() const = 0;
 #endif
   };
 
@@ -199,6 +201,10 @@ class CONTENT_EXPORT ClipboardHostImpl : public blink::mojom::ClipboardHost,
                            WriteBookmark_InvalidUrl_DoesNotCrash);
   FRIEND_TEST_ALL_PREFIXES(ClipboardHostImplWriteTest, WriteBookmark_EmptyUrl);
   FRIEND_TEST_ALL_PREFIXES(ClipboardHostImplWriteTest, WriteBookmark_FileUrl);
+  FRIEND_TEST_ALL_PREFIXES(ClipboardHostImplWriteTest,
+                           WriteBookmark_AskedOfPolicy);
+  FRIEND_TEST_ALL_PREFIXES(ClipboardHostImplWriteTest,
+                           WriteBookmark_DroppedUrlNotAskedOfPolicy);
   FRIEND_TEST_ALL_PREFIXES(ClipboardHostImplWriteTest, WriteBitmap);
   FRIEND_TEST_ALL_PREFIXES(ClipboardHostImplWriteTest, WriteBitmap_Empty);
   FRIEND_TEST_ALL_PREFIXES(ClipboardHostImplWriteTest,
@@ -215,6 +221,11 @@ class CONTENT_EXPORT ClipboardHostImpl : public blink::mojom::ClipboardHost,
   FRIEND_TEST_ALL_PREFIXES(ClipboardHostImplAsyncWriteTest, WriteHtml);
   FRIEND_TEST_ALL_PREFIXES(ClipboardHostImplAsyncWriteTest, WriteTextAndHtml);
   FRIEND_TEST_ALL_PREFIXES(ClipboardHostImplAsyncWriteTest, ConcurrentWrites);
+  FRIEND_TEST_ALL_PREFIXES(ClipboardHostImplAsyncWriteTest, WriteBookmark);
+  FRIEND_TEST_ALL_PREFIXES(ClipboardHostImplAsyncWriteTest,
+                           WriteBookmark_PolicyReplaced);
+  FRIEND_TEST_ALL_PREFIXES(ClipboardHostImplAsyncWriteTest,
+                           WriteBookmark_PolicyBlocked);
   FRIEND_TEST_ALL_PREFIXES(ClipboardHostImplChangeTest, AddClipboardListener);
   FRIEND_TEST_ALL_PREFIXES(ClipboardHostImplChangeTest,
                            ClipboardListenerDisconnect);
@@ -252,6 +263,18 @@ class CONTENT_EXPORT ClipboardHostImpl : public blink::mojom::ClipboardHost,
   // This method can be called asynchronously.
   virtual void OnCopyHtmlAllowedResult(
       const GURL& source_url,
+      const ui::ClipboardFormatType& data_type,
+      const ClipboardPasteData& data,
+      std::optional<std::u16string> replacement_data);
+
+  // Does the same thing as the previous functions for the bookmark given to
+  // `WriteBookmark()`. `ClipboardPasteData` has no field for a bookmark, so
+  // `url_info` carries it and `data` only its text form, which is empty when
+  // the policy blocked the copy without a replacement.
+  //
+  // This method can be called asynchronously.
+  virtual void OnCopyBookmarkAllowedResult(
+      const ui::ClipboardUrlInfo& url_info,
       const ui::ClipboardFormatType& data_type,
       const ClipboardPasteData& data,
       std::optional<std::u16string> replacement_data);

@@ -4,6 +4,7 @@
 
 import("//build/config/android/rules.gni")
 import("//chrome/android/features/android_library_factory_tmpl.gni")
+import("//third_party/jni_zero/jni_zero.gni")
 
 android_library("java") {
   resources_package = "org.chromium.chrome.browser.tabmodel"
@@ -31,12 +32,18 @@ android_library("java") {
     "android/java/src/org/chromium/chrome/browser/tabmodel/MismatchedIndicesHandler.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/MultiTabMetadata.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/NextTabPolicy.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/NextTabSelectionUtil.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/OverridableTabCount.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/PassthroughTabRemover.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/PassthroughTabUngrouper.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/PendingTabClosureManager.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/PersistentStoreMigrationManager.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/PinnedTabClosureManager.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/PinnedTabClosureManagerFactory.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/RecordingTabCreator.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/RecordingTabCreatorManager.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/SettableLookAheadObservableSupplier.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/SplitTabData.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/StubTabModel.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/SupportedProfileType.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabCloseType.java",
@@ -56,6 +63,7 @@ android_library("java") {
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabList.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModel.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelActionListener.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelDelegate.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelInitializer.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelInternal.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelObserver.java",
@@ -63,14 +71,17 @@ android_library("java") {
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelOrderControllerImpl.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelSelector.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelSelectorObserver.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelSelectorProfileSupplier.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelSelectorSupplier.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelSelectorTabModelObserver.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelSelectorTabObserver.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelSelectorTabRegistrationObserver.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelUtils.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabOrchestratorType.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistenceFileInfo.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistenceUtils.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistentStore.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/TabPinnerActionListener.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabRemover.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabReparentingParams.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabUngrouper.java",
@@ -78,6 +89,7 @@ android_library("java") {
     "android/java/src/org/chromium/chrome/browser/tabmodel/undo/UndoClosureSnapshot.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/undo/UndoClosureSnapshotFactory.java",
   ]
+  srcjar_deps = [ ":jni_headers" ]
   deps = [
     "//base:base_java",
     "//base:tristate_java",
@@ -88,12 +100,14 @@ android_library("java") {
     "//chrome/browser/tab_group_sync:factory_java",
     "//chrome/browser/tab_group_sync:features_java",
     "//chrome/browser/ui/android/native_page:java",
+    "//chrome/browser/ui/android/strings:ui_strings_grd",
     "//chrome/browser/url_constants/android:java",
     "//components/browser_ui/util/android:java",
     "//components/browser_ui/widget/android:java",
     "//components/embedder_support/android:util_java",
     "//components/external_intents/android:java",
     "//components/saved_tab_groups/public:java",
+    "//components/split_tabs:split_tabs_java",
     "//components/tab_groups:tab_groups_java",
     "//components/tabs/public/android:java",
     "//content/public/android:content_java",
@@ -127,10 +141,14 @@ robolectric_library("junit") {
     "android/java/src/org/chromium/chrome/browser/tabmodel/IncognitoStateProviderUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/IncognitoTabModelImplUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/MultiTabMetadataUnitTest.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/NextTabSelectionUtilUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/OverridableTabCountUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/PassthroughTabRemoverUnitTest.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/PendingTabClosureManagerTest.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/PinnedTabClosureManagerUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/RecordingTabCreatorManagerUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/RecordingTabCreatorUnitTest.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/SettableLookAheadObservableSupplierUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/StubTabModelUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabClosureParamsUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabClosureParamsUtilsUnitTest.java",
@@ -140,10 +158,12 @@ robolectric_library("junit") {
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabGroupUtilsUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabGroupVisualDataStoreUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelOrderControllerImplUnitTest.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelSelectorProfileSupplierTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelSelectorTabModelObserverUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelSelectorTabObserverUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelSelectorTabRegistrationObserverUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/TabModelUtilsUnitTest.java",
+    "android/java/src/org/chromium/chrome/browser/tabmodel/TabPinnerActionListenerUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/undo/UndoClosureSnapshotFactoryUnitTest.java",
     "android/java/src/org/chromium/chrome/browser/tabmodel/undo/UndoClosureSnapshotUnitTest.java",
   ]
@@ -174,6 +194,7 @@ robolectric_library("junit") {
     "//components/browser_ui/widget/android:java",
     "//components/browser_ui/widget/android:test_support_java",
     "//components/saved_tab_groups/public:java",
+    "//components/split_tabs:split_tabs_java",
     "//components/tab_groups:tab_groups_java",
     "//content/public/android:content_full_java",
     "//third_party/androidx:androidx_annotation_annotation_java",
@@ -202,5 +223,15 @@ robolectric_library("test_support_java") {
     "//content/public/android:content_full_java",
     "//third_party/mockito:mockito_java",
     "//url:url_java",
+  ]
+}
+
+generate_jni("jni_headers") {
+  visibility = [
+    ":*",
+    "//chrome/browser/ui/android/tab_model",
+  ]
+  sources = [
+    "android/java/src/org/chromium/chrome/browser/tabmodel/SplitTabData.java",
   ]
 }

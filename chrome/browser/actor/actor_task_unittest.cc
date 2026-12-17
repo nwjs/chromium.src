@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 
+#include "base/callback_list.h"
 #include "base/memory/weak_ptr.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -20,6 +21,7 @@
 #include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_surface_registry.h"
 #include "chrome/browser/actor/actor_surface_tab_helper.h"
+#include "chrome/browser/actor/actor_task_options.h"
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/execution_engine.h"
 #include "chrome/browser/actor/tools/fake_tool_request.h"
@@ -41,6 +43,7 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/unowned_user_data/unowned_user_data_host.h"
+#include "url/gurl.h"
 
 namespace actor {
 
@@ -79,31 +82,33 @@ class ActorTaskTest : public testing::Test {
     auto mock_ui_event_dispatcher =
         std::make_unique<testing::NiceMock<ui::MockUiEventDispatcher>>();
     mock_ui_event_dispatcher_ = mock_ui_event_dispatcher.get();
+    ConfigureMockDispatcher(*mock_ui_event_dispatcher_);
 
-    ON_CALL(*mock_ui_event_dispatcher_, OnPreTool)
+    auto* service = ActorKeyedService::Get(profile_.get());
+    ActorTaskOptions options;
+    options.delegate = mock_delegate_.GetWeakPtr();
+    TaskId task_id = service->CreateTaskForTesting(
+        std::move(mock_ui_event_dispatcher), TestTaskSourceInfo(),
+        NoEnterprisePolicyChecker(), std::move(options));
+    task_ = service->GetTask(task_id);
+  }
+
+  void ConfigureMockDispatcher(ui::MockUiEventDispatcher& dispatcher) {
+    ON_CALL(dispatcher, OnPreTool)
         .WillByDefault([](const ToolRequest&,
                           ui::UiEventDispatcher::UiCompleteCallback callback) {
           std::move(callback).Run(MakeOkResult());
         });
-
-    ON_CALL(*mock_ui_event_dispatcher_, OnPostTool)
+    ON_CALL(dispatcher, OnPostTool)
         .WillByDefault([](const ToolRequest&,
                           ui::UiEventDispatcher::UiCompleteCallback callback) {
           std::move(callback).Run(MakeOkResult());
         });
-
-    ON_CALL(*mock_ui_event_dispatcher_, OnActorTaskAsyncChange)
+    ON_CALL(dispatcher, OnActorTaskAsyncChange)
         .WillByDefault([](const ui::UiEventDispatcher::ActorTaskAsyncChange&,
                           ui::UiEventDispatcher::UiCompleteCallback callback) {
           std::move(callback).Run(MakeOkResult());
         });
-
-    auto* service = ActorKeyedService::Get(profile_.get());
-    TaskId task_id = service->CreateTaskForTesting(
-        std::move(mock_ui_event_dispatcher), TestTaskSourceInfo(),
-        NoEnterprisePolicyChecker(), /*options=*/nullptr,
-        mock_delegate_.GetWeakPtr());
-    task_ = service->GetTask(task_id);
   }
 
   void ExpectStateChangeNotification(ActorTask::State new_state) {
@@ -194,9 +199,64 @@ class ActorTaskTest : public testing::Test {
                   OnActorTaskSyncChange(
                       VariantWith<ui::UiEventDispatcher::RemoveTab>(_)))
           .Times(testing::AnyNumber());
-      service->StopTask(task_->id(), ActorTask::StoppedReason::kTaskComplete);
+    }
+    for (TaskId task_id :
+         service->FindTaskIdsInActive([](const ActorTask&) { return true; })) {
+      service->StopTask(task_id, ActorTask::StoppedReason::kTaskComplete);
     }
     service->ResetForTesting();
+  }
+
+  ActorTask* CreateAdditionalTask(
+      ui::MockUiEventDispatcher** out_dispatcher = nullptr,
+      ActorTaskOptions options = {}) {
+    auto dispatcher =
+        std::make_unique<testing::NiceMock<ui::MockUiEventDispatcher>>();
+    ConfigureMockDispatcher(*dispatcher);
+    if (out_dispatcher) {
+      *out_dispatcher = dispatcher.get();
+    }
+    auto* service = ActorKeyedService::Get(profile_.get());
+    options.delegate = mock_delegate_.GetWeakPtr();
+    TaskId task_id = service->CreateTaskForTesting(
+        std::move(dispatcher), TestTaskSourceInfo(),
+        NoEnterprisePolicyChecker(), std::move(options));
+    return service->GetTask(task_id);
+  }
+
+  std::unique_ptr<content::WebContents> CreateTestWebContents() {
+    content::WebContents::CreateParams params(profile_.get());
+    params.enable_wake_locks = false;
+    return base::WrapUnique(
+        content::WebContentsTester::CreateTestWebContents(params));
+  }
+
+  mojom::ActionResultCode AddTabAndGetCode(ActorTask& task,
+                                           tabs::TabHandle tab_handle,
+                                           bool stop_task_on_detach = true) {
+    base::test::TestFuture<mojom::ActionResultPtr> future;
+    task.AddTab(tab_handle, stop_task_on_detach, future.GetCallback());
+    return future.Take()->code;
+  }
+
+  mojom::ActionResultCode ActOnTabAndGetCode(ActorTask& task,
+                                             tabs::TabHandle tab_handle,
+                                             bool* out_invoked = nullptr) {
+    std::vector<std::unique_ptr<ToolRequest>> actions;
+    actions.push_back(std::make_unique<FakeToolRequest>(
+        base::BindLambdaForTesting(
+            [out_invoked](DeprecatedToolCallback callback) {
+              if (out_invoked) {
+                *out_invoked = true;
+              }
+              std::move(callback).Run(MakeOkResult());
+            }),
+        /*on_destroy=*/base::DoNothing(),
+        ActorSurfaceHandle::From(tab_handle)));
+    ActResultFuture future;
+    task.Act(std::move(actions), future.GetCallback());
+    EXPECT_TRUE(future.Wait());
+    return future.Get()[0].tool_result.deprecated_action_result()->code;
   }
 
   std::unique_ptr<tabs::MockTabInterface> CreateCrossProfileMockTab(
@@ -215,6 +275,7 @@ class ActorTaskTest : public testing::Test {
 
  protected:
   content::BrowserTaskEnvironment task_environment_;
+  content::RenderViewHostTestEnabler rvh_test_enabler_;
   base::test::ScopedFeatureList scoped_feature_list_;
   std::unique_ptr<TestingProfile> profile_;
   std::unique_ptr<TestingProfile> other_profile_;
@@ -230,9 +291,9 @@ TEST_F(ActorTaskTest, CustomToolInterruptsWithUserControl) {
 
   // 2. Perform an action using the fake tool.
   std::vector<std::unique_ptr<ToolRequest>> actions;
-  base::test::TestFuture<ToolCallback> on_invoke_future;
+  base::test::TestFuture<DeprecatedToolCallback> on_invoke_future;
   actions.push_back(std::make_unique<FakeToolRequest>(
-      base::BindLambdaForTesting([&](ToolCallback callback) {
+      base::BindLambdaForTesting([&](DeprecatedToolCallback callback) {
         task_->GetExecutionEngine().InterruptFromTool(
             /*retain_user_control=*/true);
         on_invoke_future.SetValue(std::move(callback));
@@ -307,6 +368,82 @@ TEST_F(ActorTaskTest, BasicGetters) {
   EXPECT_NE(task_->GetWeakPtr(), nullptr);
 }
 
+TEST_F(ActorTaskTest, SetSourceIdBackfillsSourceInfo) {
+  EXPECT_FALSE(task_->source_info().id.has_value());
+
+  task_->SetSourceId("initial-id");
+  EXPECT_EQ(task_->source_info().id, "initial-id");
+
+  // Idempotent backfill with the same ID succeeds.
+  task_->SetSourceId("initial-id");
+  EXPECT_EQ(task_->source_info().id, "initial-id");
+}
+
+TEST_F(ActorTaskTest,
+       TaskSurfacesChangedCallbackNotifiesOnTabChangesAndSkipsStopTeardown) {
+  EXPECT_CALL(mock_delegate_, OnTabAddedToTask).Times(testing::AnyNumber());
+  EXPECT_CALL(mock_delegate_, OnTaskTabsVisibilityChanged)
+      .Times(testing::AnyNumber());
+
+  auto web_contents1 = CreateTestWebContents();
+  TestTabState tab1(web_contents1.get());
+  auto web_contents2 = CreateTestWebContents();
+  TestTabState tab2(web_contents2.get());
+
+  int update_count = 0;
+  base::CallbackListSubscription sub =
+      ActorKeyedService::Get(profile_.get())
+          ->AddTaskSurfacesChangedCallback(
+              base::BindLambdaForTesting([&](ActorTask& updated) {
+                EXPECT_EQ(updated.id(), task_->id());
+                ++update_count;
+              }));
+
+  AddTabAndVerify(tab1.tab);
+  EXPECT_EQ(update_count, 1);
+
+  // Re-adding the same last-actuated tab does not fire a redundant update.
+  {
+    base::test::TestFuture<mojom::ActionResultPtr> future;
+    task_->AddTab(tab1.tab.GetHandle(), /*stop_task_on_detach=*/false,
+                  future.GetCallback());
+    ExpectOkResult(future);
+  }
+  EXPECT_EQ(update_count, 1);
+
+  // Adding a second tab notifies, and switching `last_actuated_tab_` back to
+  // `tab1` notifies as well.
+  AddTabAndVerify(tab2.tab);
+  EXPECT_EQ(update_count, 2);
+  {
+    base::test::TestFuture<mojom::ActionResultPtr> future;
+    task_->AddTab(tab1.tab.GetHandle(), /*stop_task_on_detach=*/false,
+                  future.GetCallback());
+    ExpectOkResult(future);
+  }
+  EXPECT_EQ(update_count, 3);
+
+  // Removing a tab while active notifies.
+  RemoveTabAndVerify(tab1.tab);
+  EXPECT_EQ(update_count, 4);
+
+  // Promoting a controlled surface notifies even when tab visibility does not
+  // change.
+  ExpectStateChangeNotification(ActorTask::State::kPausedByActor);
+  task_->Pause(/*from_actor=*/true);
+  task_->OnActorSurfacePromoted(ActorSurfaceHandle::From(tab2.tab.GetHandle()));
+  EXPECT_EQ(update_count, 5);
+
+  // `Stop()` removes remaining tabs during teardown without emitting
+  // intermediate `TaskSurfacesChanged` notifications.
+  ExpectTabRemovedNotification(tab2.tab.GetHandle());
+  EXPECT_CALL(
+      *mock_ui_event_dispatcher_,
+      OnActorTaskSyncChange(VariantWith<ui::UiEventDispatcher::StopTask>(_)));
+  task_->Stop(ActorTask::StoppedReason::kTaskComplete);
+  EXPECT_EQ(update_count, 5);
+}
+
 TEST_F(ActorTaskTest, SetStepProgressSendsEveryUpdateToUi) {
   using UpdateTaskStepProgress = ui::UiEventDispatcher::UpdateTaskStepProgress;
   EXPECT_CALL(
@@ -331,6 +468,15 @@ TEST_F(ActorTaskTest, SetStepProgressSendsEveryUpdateToUi) {
   task_->SetStepProgress("Searching");
   task_->SetStepProgress("Adding to cart");
   task_->SetStepProgress("");
+}
+
+TEST_F(ActorTaskTest, OnActRequestedSendsSyncChangeToUi) {
+  using ActRequested = ui::UiEventDispatcher::ActRequested;
+  EXPECT_CALL(*mock_ui_event_dispatcher_,
+              OnActorTaskSyncChange(VariantWith<ActRequested>(
+                  Field(&ActRequested::task_id, Eq(task_->id())))))
+      .Times(1);
+  task_->OnActRequested();
 }
 
 TEST_F(ActorTaskTest, SetStepProgressUpdatesStateBeforeUiEvent) {
@@ -583,7 +729,7 @@ TEST_F(ActorTaskTest, AdditionalTabObservations) {
 TEST_F(ActorTaskTest, CancelOngoingActions) {
   // Perform an action using FakeToolRequest.
   std::vector<std::unique_ptr<ToolRequest>> actions;
-  base::test::TestFuture<ToolCallback> on_invoke_future;
+  base::test::TestFuture<DeprecatedToolCallback> on_invoke_future;
   actions.push_back(
       std::make_unique<FakeToolRequest>(on_invoke_future.GetCallback(),
                                         /*on_destroy=*/base::DoNothing()));
@@ -607,7 +753,8 @@ TEST_F(ActorTaskTest, CancelOngoingActions) {
 
   // Verify the callback was invoked with task paused result.
   ASSERT_TRUE(future.Wait());
-  EXPECT_EQ(future.Get()[0].result->code, mojom::ActionResultCode::kTaskPaused);
+  EXPECT_EQ(future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kTaskPaused);
 }
 
 TEST_F(ActorTaskTest, ActEdgeCases) {
@@ -620,7 +767,7 @@ TEST_F(ActorTaskTest, ActEdgeCases) {
   ActResultFuture future_paused;
   task_->Act(std::move(actions), future_paused.GetCallback());
   ASSERT_TRUE(future_paused.Wait());
-  EXPECT_EQ(future_paused.Get()[0].result->code,
+  EXPECT_EQ(future_paused.Get()[0].tool_result.deprecated_action_result()->code,
             mojom::ActionResultCode::kTaskPaused);
 
   // Resume so we can stop it.
@@ -635,8 +782,9 @@ TEST_F(ActorTaskTest, ActEdgeCases) {
   ActResultFuture future_completed;
   task_->Act(std::move(actions_completed), future_completed.GetCallback());
   ASSERT_TRUE(future_completed.Wait());
-  EXPECT_EQ(future_completed.Get()[0].result->code,
-            mojom::ActionResultCode::kTaskWentAway);
+  EXPECT_EQ(
+      future_completed.Get()[0].tool_result.deprecated_action_result()->code,
+      mojom::ActionResultCode::kTaskWentAway);
 }
 
 TEST_F(ActorTaskTest, PauseEdgeCases) {
@@ -671,12 +819,12 @@ TEST_F(ActorTaskTest, InterruptEdgeCases) {
 TEST_F(ActorTaskTest, MultipleActions) {
   // 1. Perform multiple actions using FakeToolRequest.
   std::vector<std::unique_ptr<ToolRequest>> actions;
-  base::test::TestFuture<ToolCallback> on_invoke_future_1;
+  base::test::TestFuture<DeprecatedToolCallback> on_invoke_future_1;
   actions.push_back(
       std::make_unique<FakeToolRequest>(on_invoke_future_1.GetCallback(),
                                         /*on_destroy=*/base::DoNothing()));
 
-  base::test::TestFuture<ToolCallback> on_invoke_future_2;
+  base::test::TestFuture<DeprecatedToolCallback> on_invoke_future_2;
   actions.push_back(
       std::make_unique<FakeToolRequest>(on_invoke_future_2.GetCallback(),
                                         /*on_destroy=*/base::DoNothing()));
@@ -702,8 +850,138 @@ TEST_F(ActorTaskTest, MultipleActions) {
   // Verify the callback was invoked and both actions succeeded.
   ASSERT_TRUE(future.Wait());
   EXPECT_EQ(future.Get().size(), 2u);
-  EXPECT_EQ(future.Get()[0].result->code, mojom::ActionResultCode::kOk);
-  EXPECT_EQ(future.Get()[1].result->code, mojom::ActionResultCode::kOk);
+  EXPECT_EQ(future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kOk);
+  EXPECT_EQ(future.Get()[1].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kOk);
+}
+
+// Returns a single action that is never expected to start.
+std::vector<std::unique_ptr<ToolRequest>> MakeActionsNotExpectedToStart(
+    ActorSurfaceHandle actor_surface_handle) {
+  std::vector<std::unique_ptr<ToolRequest>> actions;
+  actions.push_back(std::make_unique<FakeToolRequest>(
+      base::BindOnce(
+          [](DeprecatedToolCallback) { ADD_FAILURE() << "Tool invoked"; }),
+      /*on_destroy=*/base::DoNothing(), actor_surface_handle));
+  return actions;
+}
+
+// `on_actions_accepted` runs once the task has entered `kActing` for the
+// actions, before the first of them is invoked.
+TEST_F(ActorTaskTest, OnActionsAcceptedRunsBeforeFirstTool) {
+  std::vector<std::unique_ptr<ToolRequest>> actions;
+  base::test::TestFuture<DeprecatedToolCallback> on_invoke_future;
+  actions.push_back(
+      std::make_unique<FakeToolRequest>(on_invoke_future.GetCallback(),
+                                        /*on_destroy=*/base::DoNothing()));
+
+  bool accepted = false;
+  ActResultFuture future;
+  task_->Act(std::move(actions), base::BindLambdaForTesting([&] {
+               EXPECT_EQ(task_->GetState(), ActorTask::State::kActing);
+               EXPECT_FALSE(on_invoke_future.IsReady());
+               accepted = true;
+             }),
+             future.GetCallback());
+
+  ASSERT_TRUE(on_invoke_future.Wait());
+  EXPECT_TRUE(accepted);
+  std::move(on_invoke_future.Take()).Run(MakeOkResult());
+  ASSERT_TRUE(future.Wait());
+  EXPECT_EQ(future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kOk);
+}
+
+// If `on_actions_accepted` stops the task, the actions don't start and the
+// call reports that the task went away.
+TEST_F(ActorTaskTest, OnActionsAcceptedCanStopTask) {
+  ActResultFuture future;
+  task_->Act(MakeActionsNotExpectedToStart(ActorSurfaceHandle::Null()),
+             base::BindLambdaForTesting(
+                 [&] { task_->Stop(ActorTask::StoppedReason::kTaskComplete); }),
+             future.GetCallback());
+  ASSERT_TRUE(future.Wait());
+  EXPECT_EQ(future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kTaskWentAway);
+  // Run pending tasks, in case the actions start asynchronously. This also
+  // deletes the stopped task, along with its UI event dispatcher.
+  task_ = nullptr;
+  mock_ui_event_dispatcher_ = nullptr;
+  task_environment_.FastForwardBy(base::Seconds(1));
+}
+
+// If `on_actions_accepted` pauses the task, the actions don't start and the
+// call reports that the task was paused.
+TEST_F(ActorTaskTest, OnActionsAcceptedCanPauseTask) {
+  ActResultFuture future;
+  task_->Act(
+      MakeActionsNotExpectedToStart(ActorSurfaceHandle::Null()),
+      base::BindLambdaForTesting([&] { task_->Pause(/*from_actor=*/true); }),
+      future.GetCallback());
+  ASSERT_TRUE(future.Wait());
+  EXPECT_EQ(future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kTaskPaused);
+  // Run pending tasks, in case the actions start asynchronously.
+  task_environment_.FastForwardBy(base::Seconds(1));
+  ExpectState(ActorTask::State::kPausedByActor);
+}
+
+TEST_F(ActorTaskTest, OnActionsAcceptedNotRunWhenPausedOrStopped) {
+  task_->Pause(/*from_actor=*/true);
+  ActResultFuture paused_future;
+  task_->Act(MakeActionsNotExpectedToStart(ActorSurfaceHandle::Null()),
+             base::MakeExpectedNotRunClosure(FROM_HERE),
+             paused_future.GetCallback());
+  ASSERT_TRUE(paused_future.Wait());
+  EXPECT_EQ(paused_future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kTaskPaused);
+
+  task_->Resume();
+  task_->Stop(ActorTask::StoppedReason::kTaskComplete);
+  ActResultFuture stopped_future;
+  task_->Act(MakeActionsNotExpectedToStart(ActorSurfaceHandle::Null()),
+             base::MakeExpectedNotRunClosure(FROM_HERE),
+             stopped_future.GetCallback());
+  ASSERT_TRUE(stopped_future.Wait());
+  EXPECT_EQ(
+      stopped_future.Get()[0].tool_result.deprecated_action_result()->code,
+      mojom::ActionResultCode::kTaskWentAway);
+}
+
+TEST_F(ActorTaskTest, OnActionsAcceptedNotRunWhenAddingTabFails) {
+  ActResultFuture future;
+  // The handle resolves to no surface, so adding it fails.
+  task_->Act(
+      MakeActionsNotExpectedToStart(ActorSurfaceHandle::CreateForTesting()),
+      base::MakeExpectedNotRunClosure(FROM_HERE), future.GetCallback());
+  ASSERT_TRUE(future.Wait());
+  EXPECT_EQ(future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kTabWentAway);
+}
+
+// The execution engine rejects actions while it is still executing earlier
+// ones.
+TEST_F(ActorTaskTest, OnActionsAcceptedNotRunWhileOtherActionsInProgress) {
+  std::vector<std::unique_ptr<ToolRequest>> first_actions;
+  base::test::TestFuture<DeprecatedToolCallback> on_invoke_future;
+  first_actions.push_back(
+      std::make_unique<FakeToolRequest>(on_invoke_future.GetCallback(),
+                                        /*on_destroy=*/base::DoNothing()));
+  base::test::TestFuture<void> first_accepted;
+  ActResultFuture first_future;
+  task_->Act(std::move(first_actions), first_accepted.GetCallback(),
+             first_future.GetCallback());
+  ASSERT_TRUE(on_invoke_future.Wait());
+  EXPECT_TRUE(first_accepted.IsReady());
+
+  ActResultFuture second_future;
+  task_->Act(MakeActionsNotExpectedToStart(ActorSurfaceHandle::Null()),
+             base::MakeExpectedNotRunClosure(FROM_HERE),
+             second_future.GetCallback());
+  ASSERT_TRUE(second_future.Wait());
+  EXPECT_EQ(second_future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kExecutionEngineExistingAction);
 }
 
 class ActorTaskCompletionMetricsTest : public testing::Test {
@@ -738,20 +1016,22 @@ TEST_F(ActorTaskCompletionMetricsTest,
        InvocationSourceCompletionMetrics_UniversalCart) {
   base::HistogramTester histograms;
 
-  auto task_options = actor::webui::mojom::TaskOptions::New();
-  task_options->title = "Completion Metrics Task";
+  ActorTaskOptions options;
+  options.webui_task_options = actor::webui::mojom::TaskOptions::New();
+  options.webui_task_options->title = "Completion Metrics Task";
+  options.delegate = mock_delegate_.GetWeakPtr();
+  options.glic_initial_invocation_source =
+      glic::mojom::InvocationSource::kUniversalCart;
 
   auto* service = ActorKeyedService::Get(profile_.get());
   auto mock_ui_event_dispatcher =
       std::make_unique<testing::NiceMock<ui::MockUiEventDispatcher>>();
   TaskId task_id = service->CreateTaskForTesting(
       std::move(mock_ui_event_dispatcher), TestTaskSourceInfo(),
-      NoEnterprisePolicyChecker(), std::move(task_options),
-      mock_delegate_.GetWeakPtr(),
-      glic::mojom::InvocationSource::kUniversalCart);
+      NoEnterprisePolicyChecker(), std::move(options));
   ActorTask* task = service->GetTask(task_id);
   ASSERT_NE(task, nullptr);
-  EXPECT_EQ(task->initial_invocation_source(),
+  EXPECT_EQ(task->glic_initial_invocation_source(),
             glic::mojom::InvocationSource::kUniversalCart);
 
   base::test::ScopedFeatureList feature_list;
@@ -770,19 +1050,22 @@ TEST_F(ActorTaskCompletionMetricsTest,
        InvocationSourceCompletionMetrics_Other) {
   base::HistogramTester histograms;
 
-  auto task_options = actor::webui::mojom::TaskOptions::New();
-  task_options->title = "Completion Metrics Task";
+  ActorTaskOptions options;
+  options.webui_task_options = actor::webui::mojom::TaskOptions::New();
+  options.webui_task_options->title = "Completion Metrics Task";
+  options.delegate = mock_delegate_.GetWeakPtr();
+  options.glic_initial_invocation_source =
+      glic::mojom::InvocationSource::kOsButton;
 
   auto* service = ActorKeyedService::Get(profile_.get());
   auto mock_ui_event_dispatcher =
       std::make_unique<testing::NiceMock<ui::MockUiEventDispatcher>>();
   TaskId task_id = service->CreateTaskForTesting(
       std::move(mock_ui_event_dispatcher), TestTaskSourceInfo(),
-      NoEnterprisePolicyChecker(), std::move(task_options),
-      mock_delegate_.GetWeakPtr(), glic::mojom::InvocationSource::kOsButton);
+      NoEnterprisePolicyChecker(), std::move(options));
   ActorTask* task = service->GetTask(task_id);
   ASSERT_NE(task, nullptr);
-  EXPECT_EQ(task->initial_invocation_source(),
+  EXPECT_EQ(task->glic_initial_invocation_source(),
             glic::mojom::InvocationSource::kOsButton);
 
   base::test::ScopedFeatureList feature_list;
@@ -801,17 +1084,19 @@ TEST_F(ActorTaskCompletionMetricsTest,
        InvocationSourceCompletionMetrics_Disabled) {
   base::HistogramTester histograms;
 
-  auto task_options = actor::webui::mojom::TaskOptions::New();
-  task_options->title = "Completion Metrics Task";
+  ActorTaskOptions options;
+  options.webui_task_options = actor::webui::mojom::TaskOptions::New();
+  options.webui_task_options->title = "Completion Metrics Task";
+  options.delegate = mock_delegate_.GetWeakPtr();
+  options.glic_initial_invocation_source =
+      glic::mojom::InvocationSource::kUniversalCart;
 
   auto* service = ActorKeyedService::Get(profile_.get());
   auto mock_ui_event_dispatcher =
       std::make_unique<testing::NiceMock<ui::MockUiEventDispatcher>>();
   TaskId task_id = service->CreateTaskForTesting(
       std::move(mock_ui_event_dispatcher), TestTaskSourceInfo(),
-      NoEnterprisePolicyChecker(), std::move(task_options),
-      mock_delegate_.GetWeakPtr(),
-      glic::mojom::InvocationSource::kUniversalCart);
+      NoEnterprisePolicyChecker(), std::move(options));
   ActorTask* task = service->GetTask(task_id);
   ASSERT_NE(task, nullptr);
 
@@ -831,19 +1116,20 @@ TEST_F(ActorTaskCompletionMetricsTest,
        InvocationSourceCompletionMetrics_DefaultInvocationSource) {
   base::HistogramTester histograms;
 
-  auto task_options = actor::webui::mojom::TaskOptions::New();
-  task_options->title = "Completion Metrics Task";
+  ActorTaskOptions options;
+  options.webui_task_options = actor::webui::mojom::TaskOptions::New();
+  options.webui_task_options->title = "Completion Metrics Task";
+  options.delegate = mock_delegate_.GetWeakPtr();
 
   auto* service = ActorKeyedService::Get(profile_.get());
   auto mock_ui_event_dispatcher =
       std::make_unique<testing::NiceMock<ui::MockUiEventDispatcher>>();
   TaskId task_id = service->CreateTaskForTesting(
       std::move(mock_ui_event_dispatcher), TestTaskSourceInfo(),
-      NoEnterprisePolicyChecker(), std::move(task_options),
-      mock_delegate_.GetWeakPtr());
+      NoEnterprisePolicyChecker(), std::move(options));
   ActorTask* task = service->GetTask(task_id);
   ASSERT_NE(task, nullptr);
-  EXPECT_EQ(task->initial_invocation_source(), std::nullopt);
+  EXPECT_EQ(task->glic_initial_invocation_source(), std::nullopt);
 
   base::test::ScopedFeatureList feature_list;
   feature_list.InitAndEnableFeature(
@@ -972,8 +1258,7 @@ class ActorTaskSurfaceTest : public ActorTaskTest {
  public:
   void SetUp() override {
     ActorTaskTest::SetUp();
-    web_contents_ = content::WebContentsTester::CreateTestWebContents(
-        profile_.get(), nullptr);
+    web_contents_ = CreateTestWebContents();
     ON_CALL(mock_tab_, GetContents)
         .WillByDefault(::testing::Return(web_contents_.get()));
     ON_CALL(mock_tab_, GetProfile)
@@ -986,7 +1271,6 @@ class ActorTaskSurfaceTest : public ActorTaskTest {
     return *ActorKeyedService::Get(profile_.get());
   }
 
-  content::RenderViewHostTestEnabler rvh_test_enabler_;
   std::unique_ptr<content::WebContents> web_contents_;
   tabs::MockTabInterface mock_tab_;
 };
@@ -1171,6 +1455,428 @@ TEST_F(ActorTaskSurfaceTest, DroppingSurfaceWithoutTabAfterShutdown) {
   EXPECT_TRUE(watcher.IsDestroyed());
 
   headless.reset();
+}
+
+// A call whose tab is still being added is superseded by a later call, so only
+// the later call's `on_actions_accepted` runs.
+TEST_F(ActorTaskTest, OnActionsAcceptedNotRunWhenSuperseded) {
+  // The first call waits for its tab to be added, which completes
+  // asynchronously. Its actions never start, so the tab needs no WebContents.
+  tabs::MockTabInterface mock_tab;
+  ON_CALL(mock_tab, GetProfile)
+      .WillByDefault(::testing::Return(profile_.get()));
+  registry().OnTabCreated(mock_tab);
+  ActResultFuture first_future;
+  task_->Act(MakeActionsNotExpectedToStart(
+                 ActorSurfaceHandle::From(mock_tab.GetHandle())),
+             base::MakeExpectedNotRunClosure(FROM_HERE),
+             first_future.GetCallback());
+
+  // The second call has no tab to add, so it starts its actions right away.
+  // Not running actions on a tab keeps its WebContents from being captured,
+  // which would take a wake lock whose asynchronous D-Bus reply can arrive
+  // after the test ends.
+  std::vector<std::unique_ptr<ToolRequest>> second_actions;
+  base::test::TestFuture<DeprecatedToolCallback> on_invoke_future;
+  second_actions.push_back(
+      std::make_unique<FakeToolRequest>(on_invoke_future.GetCallback(),
+                                        /*on_destroy=*/base::DoNothing()));
+  base::test::TestFuture<void> second_accepted;
+  ActResultFuture second_future;
+  task_->Act(std::move(second_actions), second_accepted.GetCallback(),
+             second_future.GetCallback());
+
+  ASSERT_TRUE(on_invoke_future.Wait());
+  EXPECT_TRUE(second_accepted.IsReady());
+  std::move(on_invoke_future.Take()).Run(MakeOkResult());
+  ASSERT_TRUE(second_future.Wait());
+  EXPECT_EQ(second_future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kOk);
+
+  // The first call's tab addition was posted before anything the second call
+  // posted, so it has completed by now. Its actions still never start.
+  EXPECT_FALSE(first_future.IsReady());
+
+  // Stop the task while `mock_tab` is still alive.
+  task_->Stop(ActorTask::StoppedReason::kTaskComplete);
+}
+
+TEST_F(ActorTaskTest, AddTab_RejectsTabOwnedByAnotherActiveOrPausedTask) {
+  tabs::MockTabInterface tab;
+  AddTabAndVerify(tab);
+
+  EXPECT_EQ(AddTabAndGetCode(*task_, tab.GetHandle()),
+            mojom::ActionResultCode::kOk);
+
+  ui::MockUiEventDispatcher* second_dispatcher = nullptr;
+  ActorTask* second_task = CreateAdditionalTask(&second_dispatcher);
+  ASSERT_NE(second_task, nullptr);
+  EXPECT_CALL(
+      *second_dispatcher,
+      OnActorTaskAsyncChange(
+          VariantWith<ui::UiEventDispatcher::AddTab>(Field(
+              &ui::UiEventDispatcher::AddTab::handle, Eq(tab.GetHandle()))),
+          _))
+      .Times(0);
+
+  EXPECT_EQ(AddTabAndGetCode(*second_task, tab.GetHandle()),
+            mojom::ActionResultCode::kTabOwnedByAnotherTask);
+  EXPECT_FALSE(second_task->HasTab(tab.GetHandle()));
+  EXPECT_TRUE(second_task->GetTabs().empty());
+  EXPECT_EQ(second_task->GetLastActuatedTabHandle(), tabs::TabHandle::Null());
+
+  ExpectStateChangeNotification(ActorTask::State::kPausedByActor);
+  task_->Pause(/*from_actor=*/true);
+  ASSERT_TRUE(task_->IsUnderUserControl());
+
+  EXPECT_EQ(AddTabAndGetCode(*second_task, tab.GetHandle()),
+            mojom::ActionResultCode::kTabOwnedByAnotherTask);
+  EXPECT_FALSE(second_task->HasTab(tab.GetHandle()));
+}
+
+TEST_F(ActorTaskSurfaceTest,
+       AddActorSurface_RejectsHeadlessSurfaceOwnedByAnotherTask) {
+  ScopedHeadlessActorSurface headless = service().CreateHeadlessActorSurface();
+  const ActorSurfaceHandle actor_surface_handle =
+      headless.actor_surface_handle();
+
+  base::test::TestFuture<mojom::ActionResultPtr> first_future;
+  task_->AddActorSurface(actor_surface_handle, /*stop_task_on_detach=*/true,
+                         first_future.GetCallback());
+  ExpectOkResult(first_future);
+
+  ActorTask* second_task = CreateAdditionalTask();
+  ASSERT_NE(second_task, nullptr);
+
+  base::test::TestFuture<mojom::ActionResultPtr> second_future;
+  second_task->AddActorSurface(actor_surface_handle,
+                               /*stop_task_on_detach=*/true,
+                               second_future.GetCallback());
+  EXPECT_EQ(second_future.Take()->code,
+            mojom::ActionResultCode::kTabOwnedByAnotherTask);
+  EXPECT_FALSE(second_task->HasActorSurface(actor_surface_handle));
+}
+
+TEST_F(ActorTaskTest, Act_RejectsTabOwnedByAnotherTaskOnTurn1AndTurn2) {
+  auto web_contents1 = CreateTestWebContents();
+  content::WebContentsTester::For(web_contents1.get())
+      ->NavigateAndCommit(GURL("about:blank"));
+  TestTabState tab1(web_contents1.get());
+  AddTabAndVerify(tab1.tab);
+
+  auto web_contents2 = CreateTestWebContents();
+  content::WebContentsTester::For(web_contents2.get())
+      ->NavigateAndCommit(GURL("about:blank"));
+  TestTabState tab2(web_contents2.get());
+
+  ActorTask* second_task = CreateAdditionalTask();
+  ASSERT_NE(second_task, nullptr);
+  ASSERT_EQ(second_task->GetState(), ActorTask::State::kCreated);
+
+  bool turn1_invoked = false;
+  EXPECT_EQ(
+      ActOnTabAndGetCode(*second_task, tab1.tab.GetHandle(), &turn1_invoked),
+      mojom::ActionResultCode::kTabOwnedByAnotherTask);
+  EXPECT_FALSE(turn1_invoked);
+  EXPECT_EQ(second_task->GetState(), ActorTask::State::kCreated);
+  EXPECT_FALSE(second_task->HasTab(tab1.tab.GetHandle()));
+
+  EXPECT_EQ(ActOnTabAndGetCode(*second_task, tab2.tab.GetHandle()),
+            mojom::ActionResultCode::kOk);
+  EXPECT_EQ(second_task->GetState(), ActorTask::State::kReflecting);
+  EXPECT_TRUE(second_task->HasTab(tab2.tab.GetHandle()));
+
+  bool turn2_invoked = false;
+  EXPECT_EQ(
+      ActOnTabAndGetCode(*second_task, tab1.tab.GetHandle(), &turn2_invoked),
+      mojom::ActionResultCode::kTabOwnedByAnotherTask);
+  EXPECT_FALSE(turn2_invoked);
+  EXPECT_EQ(second_task->GetState(), ActorTask::State::kReflecting);
+  EXPECT_FALSE(second_task->HasTab(tab1.tab.GetHandle()));
+}
+
+TEST_F(ActorTaskTest, Pause_WhileAddingTabsInReflecting) {
+  auto web_contents = CreateTestWebContents();
+  content::WebContentsTester::For(web_contents.get())
+      ->NavigateAndCommit(GURL("about:blank"));
+  TestTabState tab_state(web_contents.get());
+  tabs::TabHandle tab_handle = tab_state.tab.GetHandle();
+
+  ExpectTabAddedNotification(tab_handle);
+  EXPECT_EQ(ActOnTabAndGetCode(*task_, tab_handle),
+            mojom::ActionResultCode::kOk);
+  ASSERT_EQ(task_->GetState(), ActorTask::State::kReflecting);
+
+  std::vector<std::unique_ptr<ToolRequest>> actions;
+  actions.push_back(std::make_unique<FakeToolRequest>(
+      base::DoNothing(), /*on_destroy=*/base::DoNothing(),
+      ActorSurfaceHandle::From(tab_handle)));
+  ActResultFuture act_future;
+  task_->Act(std::move(actions), act_future.GetCallback());
+  task_->Pause(/*from_actor=*/true);
+  ASSERT_TRUE(act_future.Wait());
+  EXPECT_EQ(act_future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kTaskPaused);
+}
+
+TEST_F(ActorTaskTest, Stop_WhileAddingTabsInReflecting) {
+  auto web_contents = CreateTestWebContents();
+  content::WebContentsTester::For(web_contents.get())
+      ->NavigateAndCommit(GURL("about:blank"));
+  TestTabState tab_state(web_contents.get());
+  tabs::TabHandle tab_handle = tab_state.tab.GetHandle();
+
+  ExpectTabAddedNotification(tab_handle);
+  EXPECT_EQ(ActOnTabAndGetCode(*task_, tab_handle),
+            mojom::ActionResultCode::kOk);
+  ASSERT_EQ(task_->GetState(), ActorTask::State::kReflecting);
+
+  std::vector<std::unique_ptr<ToolRequest>> actions;
+  actions.push_back(std::make_unique<FakeToolRequest>(
+      base::DoNothing(), /*on_destroy=*/base::DoNothing(),
+      ActorSurfaceHandle::From(tab_handle)));
+  ActResultFuture act_future;
+  task_->Act(std::move(actions), act_future.GetCallback());
+  task_->Stop(ActorTask::StoppedReason::kTaskComplete);
+  ASSERT_TRUE(act_future.Wait());
+  EXPECT_EQ(act_future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kTaskWentAway);
+}
+
+TEST_F(ActorTaskTest, AddTab_SucceedsAfterOwningTaskRemovesTabOrStops) {
+  tabs::MockTabInterface tab;
+  AddTabAndVerify(tab);
+
+  ActorTask* second_task = CreateAdditionalTask();
+  ASSERT_NE(second_task, nullptr);
+
+  RemoveTabAndVerify(tab);
+
+  EXPECT_EQ(AddTabAndGetCode(*second_task, tab.GetHandle()),
+            mojom::ActionResultCode::kOk);
+  EXPECT_TRUE(second_task->HasTab(tab.GetHandle()));
+
+  ActorTask* third_task = CreateAdditionalTask();
+  ASSERT_NE(third_task, nullptr);
+
+  ActorKeyedService::Get(profile_.get())
+      ->StopTask(second_task->id(), ActorTask::StoppedReason::kTaskComplete);
+
+  EXPECT_EQ(AddTabAndGetCode(*third_task, tab.GetHandle()),
+            mojom::ActionResultCode::kOk);
+  EXPECT_TRUE(third_task->HasTab(tab.GetHandle()));
+}
+
+TEST_F(ActorTaskTest, Act_StaysActingWhenCallbackStartsAnotherAct) {
+  base::test::TestFuture<DeprecatedToolCallback> second_invoke_future;
+  ActResultFuture second_future;
+
+  std::vector<std::unique_ptr<ToolRequest>> first_actions;
+  first_actions.push_back(std::make_unique<FakeToolRequest>(
+      base::BindOnce([](DeprecatedToolCallback callback) {
+        std::move(callback).Run(MakeOkResult());
+      }),
+      /*on_destroy=*/base::DoNothing()));
+  base::test::TestFuture<void> first_finished;
+  task_->Act(std::move(first_actions),
+             base::BindLambdaForTesting(
+                 [&](std::vector<ToolResultWithLatencyInfo> results,
+                     TabObservationStrategy strategy) {
+                   std::vector<std::unique_ptr<ToolRequest>> second_actions;
+                   second_actions.push_back(std::make_unique<FakeToolRequest>(
+                       second_invoke_future.GetCallback(),
+                       /*on_destroy=*/base::DoNothing()));
+                   task_->Act(std::move(second_actions),
+                              second_future.GetCallback());
+                   first_finished.SetValue();
+                 }));
+  ASSERT_TRUE(first_finished.Wait());
+
+  ASSERT_TRUE(second_invoke_future.Wait());
+  EXPECT_EQ(task_->GetState(), ActorTask::State::kActing);
+
+  second_invoke_future.Take().Run(MakeOkResult());
+  ASSERT_TRUE(second_future.Wait());
+  EXPECT_EQ(second_future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kOk);
+  EXPECT_EQ(task_->GetState(), ActorTask::State::kReflecting);
+}
+
+TEST_F(ActorTaskTest, Act_RemovesTabsOnCompletionWhenNotRetainingTabs) {
+  auto web_contents = CreateTestWebContents();
+  content::WebContentsTester::For(web_contents.get())
+      ->NavigateAndCommit(GURL("about:blank"));
+  TestTabState tab_state(web_contents.get());
+  tabs::TabHandle tab_handle = tab_state.tab.GetHandle();
+
+  ActorTaskOptions options;
+  options.retain_tabs_after_act = false;
+  ActorTask* non_retaining_task =
+      CreateAdditionalTask(/*out_dispatcher=*/nullptr, std::move(options));
+  ASSERT_NE(non_retaining_task, nullptr);
+
+  base::test::TestFuture<DeprecatedToolCallback> on_invoke_future;
+  std::vector<std::unique_ptr<ToolRequest>> actions;
+  actions.push_back(std::make_unique<FakeToolRequest>(
+      on_invoke_future.GetCallback(), /*on_destroy=*/base::DoNothing(),
+      ActorSurfaceHandle::From(tab_handle)));
+
+  bool had_tab_in_callback = true;
+  ActResultFuture act_future;
+  non_retaining_task->Act(
+      std::move(actions),
+      base::BindLambdaForTesting(
+          [&](std::vector<ToolResultWithLatencyInfo> results,
+              TabObservationStrategy strategy) {
+            had_tab_in_callback = non_retaining_task->HasTab(tab_handle);
+            act_future.GetCallback().Run(std::move(results),
+                                         std::move(strategy));
+          }));
+  ASSERT_TRUE(on_invoke_future.Wait());
+  EXPECT_TRUE(non_retaining_task->IsActingOnTab(tab_handle));
+  EXPECT_TRUE(web_contents->IsBeingCaptured());
+  EXPECT_EQ(AddTabAndGetCode(*task_, tab_handle),
+            mojom::ActionResultCode::kTabOwnedByAnotherTask);
+
+  on_invoke_future.Take().Run(MakeOkResult());
+  ASSERT_TRUE(act_future.Wait());
+  EXPECT_EQ(act_future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kOk);
+  EXPECT_FALSE(had_tab_in_callback);
+  EXPECT_EQ(non_retaining_task->GetState(), ActorTask::State::kReflecting);
+  EXPECT_TRUE(non_retaining_task->GetTabs().empty());
+  EXPECT_FALSE(web_contents->IsBeingCaptured());
+
+  ExpectTabAddedNotification(tab_handle);
+  EXPECT_EQ(AddTabAndGetCode(*task_, tab_handle), mojom::ActionResultCode::kOk);
+  EXPECT_EQ(ActOnTabAndGetCode(*non_retaining_task, tab_handle),
+            mojom::ActionResultCode::kTabOwnedByAnotherTask);
+}
+
+TEST_F(ActorTaskTest, Act_RemovesAddedTabsOnEarlyAddFailureWhenNotRetaining) {
+  tabs::MockTabInterface owned_tab;
+  AddTabAndVerify(owned_tab);
+
+  auto web_contents = CreateTestWebContents();
+  content::WebContentsTester::For(web_contents.get())
+      ->NavigateAndCommit(GURL("about:blank"));
+  TestTabState free_tab(web_contents.get());
+
+  ActorTaskOptions options;
+  options.retain_tabs_after_act = false;
+  ActorTask* non_retaining_task =
+      CreateAdditionalTask(/*out_dispatcher=*/nullptr, std::move(options));
+  ASSERT_NE(non_retaining_task, nullptr);
+
+  std::vector<std::unique_ptr<ToolRequest>> actions;
+  for (tabs::TabHandle tab_handle :
+       {free_tab.tab.GetHandle(), owned_tab.GetHandle()}) {
+    actions.push_back(std::make_unique<FakeToolRequest>(
+        base::BindRepeating(
+            [](DeprecatedToolCallback) { ADD_FAILURE() << "Tool invoked"; }),
+        /*on_destroy=*/base::DoNothing(),
+        ActorSurfaceHandle::From(tab_handle)));
+  }
+  ActResultFuture act_future;
+  non_retaining_task->Act(std::move(actions), act_future.GetCallback());
+  ASSERT_TRUE(act_future.Wait());
+  EXPECT_EQ(act_future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kTabOwnedByAnotherTask);
+  EXPECT_TRUE(non_retaining_task->GetTabs().empty());
+  EXPECT_FALSE(web_contents->IsBeingCaptured());
+}
+
+TEST_F(ActorTaskTest, Act_ClearsAdditionalTabObservationsWhenNotRetaining) {
+  base::test::ScopedFeatureList feature_list(
+      kGlicActorLoadAndExtractContentTool);
+
+  ActorTaskOptions options;
+  options.retain_tabs_after_act = false;
+  ActorTask* non_retaining_task =
+      CreateAdditionalTask(/*out_dispatcher=*/nullptr, std::move(options));
+  ASSERT_NE(non_retaining_task, nullptr);
+
+  for (ActorTask* task : {task_.get(), non_retaining_task}) {
+    std::vector<std::unique_ptr<ToolRequest>> actions;
+    actions.push_back(std::make_unique<FakeToolRequest>(
+        base::BindLambdaForTesting([task](DeprecatedToolCallback callback) {
+          task->AddAdditionalTabObservations(
+              {optimization_guide::proto::TabObservation()});
+          std::move(callback).Run(MakeOkResult());
+        }),
+        /*on_destroy=*/base::DoNothing()));
+    ActResultFuture act_future;
+    task->Act(std::move(actions), act_future.GetCallback());
+    ASSERT_TRUE(act_future.Wait());
+  }
+
+  EXPECT_EQ(task_->GetAdditionalTabObservations().size(), 1u);
+  EXPECT_TRUE(non_retaining_task->GetAdditionalTabObservations().empty());
+}
+
+TEST_F(ActorTaskTest, Pause_RemovesTabsWhenNotRetainingTabs) {
+  auto web_contents = CreateTestWebContents();
+  content::WebContentsTester::For(web_contents.get())
+      ->NavigateAndCommit(GURL("about:blank"));
+  TestTabState tab_state(web_contents.get());
+  tabs::TabHandle tab_handle = tab_state.tab.GetHandle();
+
+  ActorTaskOptions options;
+  options.retain_tabs_after_act = false;
+  ActorTask* non_retaining_task =
+      CreateAdditionalTask(/*out_dispatcher=*/nullptr, std::move(options));
+  ASSERT_NE(non_retaining_task, nullptr);
+
+  base::test::TestFuture<DeprecatedToolCallback> on_invoke_future;
+  std::vector<std::unique_ptr<ToolRequest>> actions;
+  actions.push_back(std::make_unique<FakeToolRequest>(
+      on_invoke_future.GetCallback(), /*on_destroy=*/base::DoNothing(),
+      ActorSurfaceHandle::From(tab_handle)));
+
+  ActResultFuture act_future;
+  non_retaining_task->Act(std::move(actions), act_future.GetCallback());
+  ASSERT_TRUE(on_invoke_future.Wait());
+  EXPECT_TRUE(non_retaining_task->HasTab(tab_handle));
+
+  non_retaining_task->Pause(/*from_actor=*/true);
+  ASSERT_TRUE(act_future.Wait());
+  EXPECT_EQ(act_future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kTaskPaused);
+  EXPECT_FALSE(non_retaining_task->HasTab(tab_handle));
+  EXPECT_FALSE(web_contents->IsBeingCaptured());
+
+  non_retaining_task->Resume();
+  EXPECT_FALSE(non_retaining_task->HasTab(tab_handle));
+  EXPECT_FALSE(web_contents->IsBeingCaptured());
+}
+
+TEST_F(ActorTaskTest, Pause_RemovesTabsBeingAddedWhenNotRetainingTabs) {
+  auto web_contents = CreateTestWebContents();
+  content::WebContentsTester::For(web_contents.get())
+      ->NavigateAndCommit(GURL("about:blank"));
+  TestTabState tab_state(web_contents.get());
+  tabs::TabHandle tab_handle = tab_state.tab.GetHandle();
+
+  ActorTaskOptions options;
+  options.retain_tabs_after_act = false;
+  ActorTask* non_retaining_task =
+      CreateAdditionalTask(/*out_dispatcher=*/nullptr, std::move(options));
+  ASSERT_NE(non_retaining_task, nullptr);
+
+  std::vector<std::unique_ptr<ToolRequest>> actions;
+  actions.push_back(std::make_unique<FakeToolRequest>(
+      base::DoNothing(), /*on_destroy=*/base::DoNothing(),
+      ActorSurfaceHandle::From(tab_handle)));
+  ActResultFuture act_future;
+  non_retaining_task->Act(std::move(actions), act_future.GetCallback());
+  ASSERT_EQ(non_retaining_task->GetState(), ActorTask::State::kCreated);
+  ASSERT_TRUE(non_retaining_task->HasTab(tab_handle));
+
+  non_retaining_task->Pause(/*from_actor=*/true);
+  ASSERT_TRUE(act_future.Wait());
+  EXPECT_EQ(act_future.Get()[0].tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kTaskPaused);
+  EXPECT_FALSE(non_retaining_task->HasTab(tab_handle));
 }
 
 }  // namespace

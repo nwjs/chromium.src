@@ -79,7 +79,6 @@ export class FilterBarElement extends CrLitElement {
       filterMenuState: {type: String},
       menuHost: {type: String},
       focusReturnElement: {type: Object},
-      webuiRoundedIconsEnabled_: {type: Boolean},
     };
   }
 
@@ -88,8 +87,8 @@ export class FilterBarElement extends CrLitElement {
   accessor filterSettings: FilterSettings = createDefaultFilterSettings();
   protected accessor filterOrder: FilterCategory[] = [];
   protected accessor filterMenuState: FilterMenuState = 'closed';
-  protected accessor menuHost: 'chip'|'input' = 'input';
-  protected accessor webuiRoundedIconsEnabled_: boolean =
+  private accessor menuHost: 'chip'|'input' = 'input';
+  protected readonly webuiRoundedIconsEnabled_: boolean =
       loadTimeData.getBoolean('webuiRoundedIconsEnabled');
 
   private accessor focusReturnElement: HTMLElement|null = null;
@@ -156,7 +155,6 @@ export class FilterBarElement extends CrLitElement {
     }
   }
 
-
   protected async onRemoveFilterClick(e: Event) {
     const category = getFilterCategoryForTarget(e.currentTarget as HTMLElement);
     this.updateFilterOrder(category, false);
@@ -218,19 +216,19 @@ export class FilterBarElement extends CrLitElement {
     }
   }
 
-  protected editFilter(category: FilterCategory) {
+  private editFilter(category: FilterCategory) {
     this.focusReturnElement = this.shadowRoot.activeElement as HTMLElement;
     this.menuHost = 'chip';
     this.filterMenuState = category;
   }
 
-  protected closeFilterMenu() {
+  private closeFilterMenu() {
     this.filterMenuState = 'closed';
     this.focusReturnElement?.focus();
     this.focusReturnElement = null;
   }
 
-  protected updateFilterOrder(category: FilterCategory, active: boolean) {
+  private updateFilterOrder(category: FilterCategory, active: boolean) {
     const index = this.filterOrder.indexOf(category);
     if (active && index === -1) {
       this.filterOrder = [...this.filterOrder, category];
@@ -282,7 +280,7 @@ export class FilterBarElement extends CrLitElement {
     await this.onFiltersChanged(FilterCategory.DATE);
   }
 
-  protected getDateFilterString(): string {
+  private getDateFilterString(): string {
     const format = (d: Date) => formatDateDigits(d);
     const start = this.filterSettings.startDate ?
         format(this.filterSettings.startDate) :

@@ -15,6 +15,7 @@
 #include "base/observer_list_types.h"
 #include "base/time/time.h"
 #include "base/unguessable_token.h"
+#include "build/build_config.h"
 #include "components/performance_manager/public/graph/node.h"
 #include "components/performance_manager/public/graph/node_set_view.h"
 #include "components/performance_manager/public/mojom/lifecycle.mojom.h"
@@ -117,20 +118,36 @@ class PageNode : public TypedNode<PageNode> {
   // See PageNodeObserver::OnIsVisibleChanged.
   virtual bool IsVisible() const = 0;
 
-  // Returns the time of the last visibility change. It is always well defined
-  // as the visibility property is set at node creation.
-  virtual base::TimeTicks GetLastVisibilityChangeTime() const = 0;
+  struct VisibilityState {
+    bool is_visible;
+    // Time at which the page transitioned to `is_visible`. Already updated when
+    // `PageNodeObserver::OnIsVisibleChanged()` is invoked.
+    base::TimeTicks last_change_time;
+
+    friend bool operator==(const VisibilityState&,
+                           const VisibilityState&) = default;
+  };
+  virtual VisibilityState GetVisibilityState() const = 0;
 
   // Returns true if this page is currently audible, false otherwise.
   // See PageNodeObserver::OnIsAudibleChanged.
   virtual bool IsAudible() const = 0;
 
-  // Returns the time since the last audible change. Unlike
-  // GetLastVisibilityChangeTime(), this returns nullopt for a node which has
-  // never been audible. If a node is audible when created, it is considered to
-  // change from inaudible to audible at that point.
-  virtual std::optional<base::TimeDelta> GetTimeSinceLastAudibleChange()
-      const = 0;
+  // Returns the page's current audible state and the time at which it
+  // transitioned to that state. Unlike GetVisibilityState().last_change_time,
+  // `last_change_time` is nullopt for a node which has never been audible. If a
+  // node is audible when created, it is considered to change from inaudible to
+  // audible at that point.
+  struct AudibleState {
+    bool is_audible;
+    // Time at which the page transitioned to `is_audible`, or nullopt if the
+    // page has never been audible. Already updated when
+    // `PageNodeObserver::OnIsAudibleChanged()` is invoked.
+    std::optional<base::TimeTicks> last_change_time;
+
+    friend bool operator==(const AudibleState&, const AudibleState&) = default;
+  };
+  virtual AudibleState GetAudibleState() const = 0;
 
   // Returns true if this page is displaying content in a picture-in-picture
   // window, false otherwise.
@@ -157,6 +174,14 @@ class PageNode : public TypedNode<PageNode> {
   // page loaded.
   // See PageNodeObserver::OnIsUserOrBrowserInitiatedLoadChanged.
   virtual bool IsUserOrBrowserInitiatedLoad() const = 0;
+
+#if BUILDFLAG(IS_ANDROID)
+  // Returns true if the current (or most recent) top-level navigation is to a
+  // chrome-native:// URL (rendered natively in the browser process rather than
+  // by the renderer).
+  // See PageNodeObserver::OnIsNativePageLoadChanged.
+  virtual bool IsNativePageLoad() const = 0;
+#endif
 
   // Returns the UKM source ID associated with the URL of the main frame of
   // this page.
@@ -323,17 +348,9 @@ class PageNodeObserver : public base::CheckedObserver {
   virtual void OnIsFocusedChanged(const PageNode* page_node) {}
 
   // Invoked when the IsVisible property changes.
-  //
-  // GetLastVisibilityChangeTime() will return the time of the previous
-  // IsVisible change. After all observers have fired it will return the time of
-  // this property change.
   virtual void OnIsVisibleChanged(const PageNode* page_node) {}
 
   // Invoked when the IsAudible property changes.
-  //
-  // GetTimeSinceLastAudibleChange() will return the time since the previous
-  // IsAudible change. After all observers have fired it will return the time of
-  // this property change.
   virtual void OnIsAudibleChanged(const PageNode* page_node) {}
 
   // Invoked when the HasPictureInPicture property changes.
@@ -350,6 +367,11 @@ class PageNodeObserver : public base::CheckedObserver {
   // Invoked when the IsUserOrBrowserInitiatedLoad property changes.
   virtual void OnIsUserOrBrowserInitiatedLoadChanged(
       const PageNode* page_node) {}
+
+#if BUILDFLAG(IS_ANDROID)
+  // Invoked when the IsNativePageLoad property changes.
+  virtual void OnIsNativePageLoadChanged(const PageNode* page_node) {}
+#endif
 
   // Invoked when the UkmSourceId property changes.
   virtual void OnUkmSourceIdChanged(const PageNode* page_node) {}

@@ -13,6 +13,7 @@
 #import "components/signin/core/browser/account_reconcilor.h"
 #import "components/signin/ios/browser/account_consistency_service.h"
 #import "components/signin/public/base/consent_level.h"
+#import "components/signin/public/base/signin_metrics.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_coordinator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_utils.h"
@@ -24,9 +25,9 @@
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/profile_manager_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
-#import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
+#import "ios/chrome/browser/shared/public/commands/primary_account_reauth_commands.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/scene_sign_in_commands.h"
 #import "ios/chrome/browser/shared/public/commands/settings_commands.h"
@@ -148,7 +149,8 @@ void AccountConsistencyBrowserAgent::OnShowConsistencyPromo(
       reconcilor->GetState());
   [scene_sign_in_handler_
       showWebSigninPromoFromViewController:base_view_controller_
-                                       URL:url];
+                                       URL:url
+                            prefilledEmail:nil];
 }
 
 void AccountConsistencyBrowserAgent::OnAddAccount(
@@ -168,7 +170,7 @@ void AccountConsistencyBrowserAgent::OnAddAccount(
   }
 
   if (prefilled_email.empty()) {
-    OnAddUnkwownAccount(url);
+    OnAddUnknownAccount(url);
   } else {
     OnAddPrefilledAccount(url, prefilled_email);
   }
@@ -186,14 +188,7 @@ void AccountConsistencyBrowserAgent::OnAddPrefilledAccount(
   if (!email_in_identity_on_device) {
     // No account with this email is on the device. Let’s ask the user to add
     // the account.
-    id<BrowserCoordinatorCommands> browser_coordinator_handler =
-        HandlerForProtocol(browser_->GetCommandDispatcher(),
-                           BrowserCoordinatorCommands);
-    signin_metrics::AccessPoint access_point =
-        signin_metrics::AccessPoint::kAccountConsistencyService;
-    [browser_coordinator_handler
-        showAddAccountWithAccessPoint:access_point
-                       prefilledEmail:base::SysUTF8ToNSString(prefilled_email)];
+    ShowAddAccount(base::SysUTF8ToNSString(prefilled_email));
     return;
   }
   if (HasPrimaryAccount()) {
@@ -205,11 +200,13 @@ void AccountConsistencyBrowserAgent::OnAddPrefilledAccount(
     // select the account in the account consistency view.
     [scene_sign_in_handler_
         showWebSigninPromoFromViewController:base_view_controller_
-                                         URL:url];
+                                         URL:url
+                              prefilledEmail:base::SysUTF8ToNSString(
+                                                 prefilled_email)];
   }
 }
 
-void AccountConsistencyBrowserAgent::OnAddUnkwownAccount(const GURL& url) {
+void AccountConsistencyBrowserAgent::OnAddUnknownAccount(const GURL& url) {
   size_t num_profiles = GetApplicationContext()
                             ->GetProfileManager()
                             ->GetProfileAttributesStorage()
@@ -219,13 +216,7 @@ void AccountConsistencyBrowserAgent::OnAddUnkwownAccount(const GURL& url) {
   if (num_profiles > 1 && HasPrimaryAccount()) {
     ShowAccountMenu(url);
   } else {
-    id<BrowserCoordinatorCommands> browser_coordinator_handler =
-        HandlerForProtocol(browser_->GetCommandDispatcher(),
-                           BrowserCoordinatorCommands);
-    signin_metrics::AccessPoint access_point =
-        signin_metrics::AccessPoint::kAccountConsistencyService;
-    [browser_coordinator_handler showAddAccountWithAccessPoint:access_point
-                                                prefilledEmail:nil];
+    ShowAddAccount(nil);
   }
 }
 
@@ -273,6 +264,20 @@ bool AccountConsistencyBrowserAgent::HasPrimaryAccount() const {
 
 void AccountConsistencyBrowserAgent::ShowAccountMenu(const GURL& url) {
   [application_handler_ showAccountMenuFromWebWithURL:url];
+}
+
+void AccountConsistencyBrowserAgent::ShowAddAccount(NSString* prefilled_email) {
+  // TODO(crbug.com/588895765): Pass the continuation `url` from
+  // `OnAddAccount()` and navigate to it after sign-in, as `ShowAccountMenu()`
+  // does.
+  id<PrimaryAccountReauthCommands> primary_account_reauth_handler =
+      HandlerForProtocol(browser_->GetCommandDispatcher(),
+                         PrimaryAccountReauthCommands);
+  signin_metrics::AccessPoint access_point =
+      signin_metrics::AccessPoint::kAccountConsistencyService;
+  [primary_account_reauth_handler
+      showAddAccountWithAccessPoint:access_point
+                     prefilledEmail:prefilled_email];
 }
 
 bool AccountConsistencyBrowserAgent::IsActiveWebState(

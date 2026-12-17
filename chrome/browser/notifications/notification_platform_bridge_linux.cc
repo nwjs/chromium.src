@@ -30,6 +30,7 @@
 #include "base/files/scoped_file.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/i18n/number_formatting.h"
 #include "base/logging.h"
@@ -53,9 +54,15 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/lifetime/termination_notification.h"
 #include "chrome/browser/notifications/notification_display_service_impl.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/shell_integration_linux.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
+#include "chrome/browser/web_applications/os_integration/web_app_shortcut_linux.h"
+#include "chrome/browser/web_applications/web_app_filter.h"
+#include "chrome/browser/web_applications/web_app_provider.h"
+#include "chrome/browser/web_applications/web_app_registrar.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/notifications/notification_operation.h"
 #include "chrome/grit/branded_strings.h"
@@ -65,6 +72,7 @@
 #include "components/dbus/utils/call_method.h"
 #include "components/dbus/utils/check_for_service_and_start.h"
 #include "components/dbus/utils/connect_to_signal.h"
+#include "components/dbus/utils/name_has_owner.h"
 #include "components/dbus/utils/read_value.h"
 #include "components/dbus/utils/variant.h"
 #include "components/dbus/xdg/portal.h"
@@ -82,6 +90,14 @@
 #include "ui/gfx/image/image_skia.h"
 #include "ui/message_center/public/cpp/notification.h"
 #include "url/origin.h"
+
+#if defined(USE_GSETTINGS)
+#include <gio/gio.h>
+
+#include "ui/base/glib/gsettings.h"
+#include "ui/base/glib/scoped_gobject.h"
+#include "ui/base/glib/scoped_gsignal.h"
+#endif
 
 namespace {
 
@@ -132,6 +148,17 @@ const char kCloseButtonId[] = "close";
 const char kDefaultButtonId[] = "default";
 const char kInlineReplyButtonId[] = "inline-reply";
 const char kSettingsButtonId[] = "settings";
+
+// The server name GNOME Shell reports in GetServerInformation.
+constexpr char kGnomeShellServerName[] = "gnome-shell";
+
+#if defined(USE_GSETTINGS)
+// GNOME Shell disables notification banners (Do Not Disturb) by setting this
+// key to false.
+constexpr char kGnomeNotificationsSchema[] = "org.gnome.desktop.notifications";
+constexpr char kGnomeShowBannersKey[] = "show-banners";
+constexpr char kGnomeShowBannersSignal[] = "changed::show-banners";
+#endif
 
 // Max image size; specified in the FDO notification specification.
 const int kMaxImageWidth = 200;
@@ -184,6 +211,9 @@ struct NotificationResources {
 
   // Sealed memfd holding icon PNG bytes used for Portal v2+ notifications.
   base::ScopedFD icon_fd;
+
+  // Desktop entry ID (without ".desktop") for an installed web app, if found.
+  std::string web_app_desktop_entry;
 };
 
 std::u16string CreateNotificationTitle(
@@ -235,6 +265,7 @@ uint8_t NotificationPriorityToFdoUrgency(int priority) {
       return URGENCY_LOW;
     case message_center::HIGH_PRIORITY:
     case message_center::MAX_PRIORITY:
+    case message_center::SYSTEM_PRIORITY:
       return URGENCY_CRITICAL;
     case message_center::DEFAULT_PRIORITY:
       return URGENCY_NORMAL;
@@ -300,14 +331,30 @@ bool ShouldAddCloseButton(const std::string& server_name,
          server_version.CompareToWildcardString("3.8.0") < 0;
 }
 
+bool ShouldOmitAppIconForImagePath(const std::string& server_name) {
+  // When both `app_icon` and a different `image-path` are given, Cinnamon
+  // shows `app_icon` as the small notification icon and `image-path` as a
+  // large (125px) body image, which makes the site icon look oversized.  With
+  // an empty `app_icon`, Cinnamon uses `image-path` as the small icon instead
+  // (https://crbug.com/512509741).
+  return server_name == "cinnamon";
+}
+
 bool ShouldMarkPersistentNotificationsAsCritical(
-    const std::string& server_name) {
+    const std::string& server_name,
+    std::optional<bool> gnome_show_banners) {
+  // GNOME Shell shows critical notifications even when banners are disabled
+  // (Do Not Disturb), so don't mark notifications as critical while DND is on.
+  if (server_name == kGnomeShellServerName &&
+      !gnome_show_banners.value_or(true)) {
+    return false;
+  }
   // Gnome-based desktops intentionally disregard the notification timeout
   // and hide a notification automatically unless it is marked as critical.
   // https://github.com/linuxmint/Cinnamon/issues/7179
-  // For this reason, we mark a notification that should not time out as
-  // critical unless we are on KDE Plasma or Raspberry Pi (wf-panel-pi)
-  // which follows the notification spec.
+  // For this reason, mark a notification that should not time out as
+  // critical unless on KDE Plasma or Raspberry Pi (wf-panel-pi), which follow
+  // the notification spec.
   return server_name != "Plasma" && server_name != "wf-panel-pi";
 }
 
@@ -350,8 +397,15 @@ bool WriteImageFile(scoped_refptr<base::RefCountedMemory> image,
 NotificationResources WriteNotificationResourceFiles(
     scoped_refptr<base::RefCountedMemory> logo,
     scoped_refptr<base::RefCountedMemory> icon,
-    scoped_refptr<base::RefCountedMemory> image) {
+    scoped_refptr<base::RefCountedMemory> image,
+    const base::FilePath& profile_path,
+    const std::string& web_app_id) {
   NotificationResources result;
+  if (!profile_path.empty() && !web_app_id.empty()) {
+    std::unique_ptr<base::Environment> env = base::Environment::Create();
+    result.web_app_desktop_entry = web_app::GetInstalledAppDesktopEntryId(
+        env.get(), profile_path, web_app_id);
+  }
   base::ScopedTempDir temp_dir;
   if (!temp_dir.CreateUniqueTempDir()) {
     return result;
@@ -359,7 +413,9 @@ NotificationResources WriteNotificationResourceFiles(
 
   const base::FilePath dir_path = temp_dir.GetPath();
 
-  result.has_logo = WriteImageFile(logo, dir_path.Append("logo.png"));
+  if (result.web_app_desktop_entry.empty()) {
+    result.has_logo = WriteImageFile(logo, dir_path.Append("logo.png"));
+  }
   result.has_icon = WriteImageFile(icon, dir_path.Append("icon.png"));
   result.has_image = WriteImageFile(image, dir_path.Append("image.png"));
   if (result.has_icon) {
@@ -389,6 +445,9 @@ NotificationResources WriteNotificationResourceFiles(
 
 }  // namespace
 
+BASE_FEATURE(kLinuxWebAppNotificationAttribution,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // static
 std::unique_ptr<NotificationPlatformBridge>
 NotificationPlatformBridge::Create() {
@@ -413,8 +472,18 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
     on_app_terminating_subscription_ =
         browser_shutdown::AddAppTerminatingCallback(base::BindOnce(
             &NotificationPlatformBridgeLinuxImpl::OnAppTerminating,
-            weak_factory_.GetWeakPtr()));
+            bridge_weak_factory_.GetWeakPtr()));
   }
+
+#if defined(USE_GSETTINGS)
+  using GSettingsFactory = base::OnceCallback<ScopedGObject<GSettings>()>;
+
+  NotificationPlatformBridgeLinuxImpl(scoped_refptr<dbus::Bus> bus,
+                                      GSettingsFactory gsettings_factory)
+      : NotificationPlatformBridgeLinuxImpl(std::move(bus)) {
+    gsettings_factory_ = std::move(gsettings_factory);
+  }
+#endif
 
   NotificationPlatformBridgeLinuxImpl(
       const NotificationPlatformBridgeLinuxImpl&) = delete;
@@ -463,13 +532,20 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
     }
 
     // Prepare resource files.
-    gfx::Image icon(copy_notification->icon().Rasterize(nullptr));
+    // Vector icons (e.g. from ui::ImageModel::FromVectorIcon()) need a
+    // ColorProvider to resolve their color ids.
+    gfx::Image icon(copy_notification->icon().Rasterize(
+        ThemeServiceFactory::GetForProfile(profile)->GetColorProvider()));
     gfx::Image notification_icon = using_portal_
                                        ? ResizeImageToPortalMaxSize(icon)
                                        : ResizeImageToFdoMaxSize(icon);
 
     gfx::Image product_logo;
     gfx::Image notification_image;
+    base::FilePath profile_path;
+    std::string web_app_id;
+    std::string web_app_name;
+    std::string per_profile_desktop_entry;
     if (!using_portal_) {
       product_logo =
           gfx::Image(*ui::ResourceBundle::GetSharedInstance().GetImageSkiaNamed(
@@ -480,18 +556,44 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
         notification_image =
             ResizeImageToFdoMaxSize(copy_notification->image());
       }
+      if (base::FeatureList::IsEnabled(kLinuxWebAppNotificationAttribution) &&
+          !is_incognito &&
+          copy_notification->notifier_id().web_app_id.has_value() &&
+          !copy_notification->notifier_id().web_app_id->empty()) {
+        const std::string& candidate_web_app_id =
+            *copy_notification->notifier_id().web_app_id;
+        auto* provider = web_app::WebAppProvider::GetForWebApps(profile);
+        if (provider && provider->is_registry_ready() &&
+            provider->registrar_unsafe().AppMatches(
+                candidate_web_app_id,
+                web_app::WebAppFilter::SupportsOsNotifications())) {
+          profile_path = profile->GetPath();
+          web_app_id = candidate_web_app_id;
+          web_app_name =
+              provider->registrar_unsafe().GetAppShortName(web_app_id);
+          if (web_app_name.empty() &&
+              copy_notification->notifier_id().title.has_value()) {
+            web_app_name =
+                base::UTF16ToUTF8(*copy_notification->notifier_id().title);
+          }
+        }
+      }
+      per_profile_desktop_entry =
+          shell_integration_linux::GetInstalledPerProfileDesktopId(
+              profile->GetOriginalProfile()->GetPath());
     }
 
     file_task_runner_->PostTaskAndReplyWithResult(
         FROM_HERE,
-        base::BindOnce(&WriteNotificationResourceFiles,
-                       product_logo.As1xPNGBytes(),
-                       notification_icon.As1xPNGBytes(),
-                       notification_image.As1xPNGBytes()),
+        base::BindOnce(
+            &WriteNotificationResourceFiles, product_logo.As1xPNGBytes(),
+            notification_icon.As1xPNGBytes(), notification_image.As1xPNGBytes(),
+            std::move(profile_path), std::move(web_app_id)),
         base::BindOnce(
             &NotificationPlatformBridgeLinuxImpl::OnFilesWrittenForDisplay,
             weak_factory_.GetWeakPtr(), notification_type, profile_id,
-            is_incognito, std::move(copy_notification), data->dbus_id));
+            is_incognito, std::move(copy_notification), std::move(web_app_name),
+            std::move(per_profile_desktop_entry)));
   }
 
   void Close(Profile* profile, const std::string& notification_id) override {
@@ -539,9 +641,31 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
     }
   }
 
+  base::CallbackListSubscription AddAvailableCallback(
+      base::RepeatingClosure callback) override {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+    return available_callbacks_.Add(std::move(callback));
+  }
+
   void DisplayServiceShutDown(Profile* profile) override {}
 
   void CleanUp() {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+    ResetConnection();
+    if (bus_ && !server_owner_changed_callback_.is_null()) {
+      bus_->UnlistenForServiceOwnerChange(kFreedesktopNotificationsName,
+                                          server_owner_changed_callback_);
+    }
+    server_owner_changed_callback_.Reset();
+    bus_.reset();
+#if defined(USE_GSETTINGS)
+    gsettings_factory_.Reset();
+#endif
+  }
+
+  // Drops the state of the current connection, but keeps `bus_` so the
+  // connection can be set up again.
+  void ResetConnection() {
     CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
     if (using_portal_ && notification_proxy_) {
       for (const auto& pair : notifications_) {
@@ -554,11 +678,21 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
       }
     }
     notification_proxy_ = nullptr;
-    bus_.reset();
     notifications_.clear();
     using_portal_ = false;
     portal_version_ = kPortalMinVersion;
+    capabilities_.clear();
+    server_name_.clear();
+    gnome_show_banners_.reset();
+#if defined(USE_GSETTINGS)
+    show_banners_signal_.Reset();
+    notification_settings_.Reset();
+#endif
     weak_factory_.InvalidateWeakPtrs();
+  }
+
+  void SetGnomeShowBannersForTesting(std::optional<bool> show_banners) {
+    gnome_show_banners_ = show_banners;
   }
 
  private:
@@ -584,6 +718,15 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
     // first "Notify" message completes (for org.freedesktop.Notifications).
     uint32_t dbus_id = 0;
 
+    // Nonzero while a "Notify" call for this notification is awaiting its
+    // reply. Identifies that call, so a reply for a notification that was
+    // closed (and possibly shown again with the same ID) can be recognized.
+    uint64_t notify_request_id = 0;
+
+    // Whether an update arrived in `notification` and `files` while a "Notify"
+    // call was in flight. It is sent once the reply provides the ID to replace.
+    bool queued = false;
+
     // The ID used by org.freedesktop.portal.Notification.
     std::string portal_id;
 
@@ -593,7 +736,8 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
     const std::string profile_id;
     const bool is_incognito;
 
-    // Copy of notification for retry if AddNotification fails.
+    // Copy of notification for retry if AddNotification fails, or the latest
+    // queued update while a "Notify" call is in flight.
     std::unique_ptr<message_center::Notification> notification;
 
     // Index of button marked with im.reply-with-text, if any.
@@ -613,6 +757,12 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
     // The number of buttons for the portal path.
     size_t portal_button_count = 0;
 
+    // Short name of the originating web app, if any.
+    std::string web_app_name;
+
+    // Installed per-profile desktop entry ID, if any.
+    std::string per_profile_desktop_entry;
+
     // Temporary resource files associated with the notification that
     // should be cleaned up when the notification is closed or on
     // shutdown.
@@ -627,7 +777,8 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
 
   void OnServiceStarted(std::optional<bool> service_started) {
     CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
-    if (!service_started.value_or(false)) {
+    server_started_ = service_started.value_or(false);
+    if (!server_started_) {
       InitPortal(ConnectionInitializationStatusCode::
                      NATIVE_NOTIFICATIONS_NOT_SUPPORTED);
       return;
@@ -673,6 +824,39 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
             weak_factory_.GetWeakPtr()));
   }
 
+  // Reads and watches org.gnome.desktop.notifications show-banners.  If the
+  // schema or key is missing, `gnome_show_banners_` stays nullopt and
+  // persistent notifications keep being marked as critical.
+  void WatchGnomeShowBanners() {
+#if defined(USE_GSETTINGS)
+    if (notification_settings_ || !gsettings_factory_) {
+      return;
+    }
+    ScopedGObject<GSettings> settings = std::move(gsettings_factory_).Run();
+    if (!ui::GSettingsHasKey(settings.get(), kGnomeShowBannersKey,
+                             G_VARIANT_TYPE_BOOLEAN)) {
+      return;
+    }
+    notification_settings_ = std::move(settings);
+    show_banners_signal_ = ScopedGSignal(
+        notification_settings_.get(), kGnomeShowBannersSignal,
+        base::BindRepeating(
+            &NotificationPlatformBridgeLinuxImpl::OnGnomeShowBannersChanged,
+            weak_factory_.GetWeakPtr()));
+    // GSettings only emits "changed" for keys that have been read.
+    OnGnomeShowBannersChanged(notification_settings_.get(),
+                              kGnomeShowBannersKey);
+#endif
+  }
+
+#if defined(USE_GSETTINGS)
+  void OnGnomeShowBannersChanged(GSettings* settings, const char* key) {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+    gnome_show_banners_ =
+        g_settings_get_boolean(settings, kGnomeShowBannersKey) != FALSE;
+  }
+#endif
+
   void OnGetServerInfoResponse(
       dbus_utils::
           CallMethodResult<std::string, std::string, std::string, std::string>
@@ -683,6 +867,9 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
           result.value();
       server_name_ = std::move(server_name);
       server_version_ = base::Version(std::move(server_version));
+    }
+    if (server_name_ == kGnomeShellServerName) {
+      WatchGnomeShowBanners();
     }
 
     connected_signals_barrier_ = base::BarrierClosure(
@@ -836,7 +1023,8 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
       const std::string& profile_id,
       bool is_incognito,
       std::unique_ptr<message_center::Notification> notification,
-      uint32_t dbus_id,
+      std::string web_app_name,
+      std::string per_profile_desktop_entry,
       NotificationResources files) {
     CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
@@ -848,7 +1036,10 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
       }
       return;
     }
+
     data->files = std::move(files);
+    data->web_app_name = std::move(web_app_name);
+    data->per_profile_desktop_entry = std::move(per_profile_desktop_entry);
 
     if (using_portal_) {
       DisplayPortal(notification_type, profile_id, is_incognito,
@@ -856,16 +1047,47 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
       return;
     }
 
+    if (data->notify_request_id) {
+      // The ID to replace isn't known until the server replies to the
+      // in-flight "Notify" call. Sending now would create a second
+      // notification, so keep only the latest update until then.
+      data->notification = std::move(notification);
+      data->queued = true;
+      return;
+    }
+
+    SendNotify(data, std::move(notification));
+  }
+
+  // Makes the "Notify" call to D-Bus, replacing `data->dbus_id` if set.
+  void SendNotify(NotificationData* data,
+                  std::unique_ptr<message_center::Notification> notification) {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+    CHECK(!data->notify_request_id);
+    CHECK(!data->queued);
+
+    const bool has_web_app_desktop_entry =
+        !data->files.web_app_desktop_entry.empty();
+    // Use the nw.js package "product_string" override when set, otherwise the
+    // localized product name.
     std::string product_string = l10n_util::GetStringUTF8(IDS_PRODUCT_NAME);
     std::string* str = nw::package()->root()->FindString("product_string");
     if (str)
       product_string = *str;
-    std::string app_name(product_string);
+    // `app_name` may be blank, in which case servers fall back to the name in
+    // the web app's desktop entry.
+    std::string app_name = has_web_app_desktop_entry ? data->web_app_name
+                                                     : product_string;
 
-    std::string app_icon(
-        data->files.has_logo
-            ? "file://" + data->files.dir_path.Append("logo.png").value()
-            : "");
+    // Let servers use the icon from the web app's or profile's desktop entry.
+    const bool has_custom_desktop_entry =
+        has_web_app_desktop_entry || !data->per_profile_desktop_entry.empty();
+    std::string app_icon;
+    if (!has_custom_desktop_entry && data->files.has_logo &&
+        !(data->files.has_icon &&
+          ShouldOmitAppIconForImagePath(server_name_))) {
+      app_icon = "file://" + data->files.dir_path.Append("logo.png").value();
+    }
 
     std::string summary(
         base::UTF16ToUTF8(CreateNotificationTitle(*notification)));
@@ -985,7 +1207,8 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
 
     uint8_t urgency =
         notification->never_timeout() &&
-                ShouldMarkPersistentNotificationsAsCritical(server_name_)
+                ShouldMarkPersistentNotificationsAsCritical(server_name_,
+                                                            gnome_show_banners_)
             ? URGENCY_CRITICAL
             : NotificationPriorityToFdoUrgency(notification->priority());
     hints.emplace("urgency", dbus_utils::Variant::Wrap<"y">(urgency));
@@ -994,15 +1217,22 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
       hints.emplace("suppress-sound", dbus_utils::Variant::Wrap<"b">(true));
     }
 
-    std::unique_ptr<base::Environment> env = base::Environment::Create();
-    base::FilePath desktop_file(chrome::GetDesktopName(env.get()));
-    static const char kDesktopFileSuffix[] = ".desktop";
-    CHECK(base::EndsWith(desktop_file.value(), kDesktopFileSuffix,
-                         base::CompareCase::SENSITIVE),
-          base::NotFatalUntil::M161);
-    desktop_file = desktop_file.RemoveFinalExtension();
+    std::string desktop_entry;
+    if (has_web_app_desktop_entry) {
+      desktop_entry = data->files.web_app_desktop_entry;
+    } else if (!data->per_profile_desktop_entry.empty()) {
+      desktop_entry = data->per_profile_desktop_entry;
+    } else {
+      std::unique_ptr<base::Environment> env = base::Environment::Create();
+      base::FilePath desktop_file(chrome::GetDesktopName(env.get()));
+      static const char kDesktopFileSuffix[] = ".desktop";
+      CHECK(base::EndsWith(desktop_file.value(), kDesktopFileSuffix,
+                           base::CompareCase::SENSITIVE),
+            base::NotFatalUntil::M161);
+      desktop_entry = desktop_file.RemoveFinalExtension().value();
+    }
     hints.emplace("desktop-entry",
-                  dbus_utils::Variant::Wrap<"s">(desktop_file.value()));
+                  dbus_utils::Variant::Wrap<"s">(std::move(desktop_entry)));
 
     if (data->files.has_icon) {
       const base::FilePath icon_path = data->files.dir_path.Append("icon.png");
@@ -1031,14 +1261,16 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
                                  ? kExpireTimeoutDefault
                                  : kExpireTimeout;
 
+    data->notify_request_id = next_notify_request_id_++;
     dbus_utils::CallMethod<"susssasa{sv}i", "u">(
         notification_proxy_, kFreedesktopNotificationsName, kMethodNotify,
         base::BindOnce(&NotificationPlatformBridgeLinuxImpl::OnNotifyResponse,
-                       weak_factory_.GetWeakPtr(), notification->id(),
-                       profile_id, is_incognito),
-        std::move(app_name), dbus_id, std::move(app_icon), std::move(summary),
-        std::move(body_str), std::move(actions), std::move(hints),
-        expire_timeout);
+                       weak_factory_.GetWeakPtr(), data->notification_id,
+                       data->profile_id, data->is_incognito,
+                       data->notify_request_id),
+        std::move(app_name), data->dbus_id, std::move(app_icon),
+        std::move(summary), std::move(body_str), std::move(actions),
+        std::move(hints), expire_timeout);
   }
 
   void DisplayPortal(NotificationHandler::Type notification_type,
@@ -1151,6 +1383,7 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
         priority_str = "high";
         break;
       case message_center::MAX_PRIORITY:
+      case message_center::SYSTEM_PRIORITY:
         priority_str = "urgent";
         break;
       case message_center::DEFAULT_PRIORITY:
@@ -1269,17 +1502,34 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
   void OnNotifyResponse(const std::string& notification_id,
                         const std::string& profile_id,
                         bool is_incognito,
+                        uint64_t notify_request_id,
                         dbus_utils::CallMethodResult<uint32_t> result) {
     CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+    uint32_t dbus_id = 0;
+    if (result.has_value()) {
+      auto& [id] = result.value();
+      dbus_id = id;
+    }
     NotificationData* data =
         FindNotificationData(notification_id, profile_id, is_incognito);
-    if (!data) {
+    if (!data || data->notify_request_id != notify_request_id) {
+      // The notification was closed while the call was in flight (and may
+      // have been shown again with the same ID since). The server shows it
+      // anyway, so close it there too.
+      if (dbus_id && notification_proxy_) {
+        dbus_utils::CallMethod<"u", "">(
+            notification_proxy_, kFreedesktopNotificationsName,
+            kMethodCloseNotification,
+            base::BindOnce([](dbus_utils::CallMethodResult<>) {}), dbus_id);
+      }
       return;
     }
-    data->dbus_id = 0;
-    if (result.has_value()) {
-      auto& [dbus_id] = result.value();
-      data->dbus_id = dbus_id;
+    data->notify_request_id = 0;
+    data->dbus_id = dbus_id;
+    if (data->queued) {
+      data->queued = false;
+      SendNotify(data, std::move(data->notification));
+      return;
     }
     if (!data->dbus_id) {
       // There was some sort of error with creating the notification.
@@ -1301,7 +1551,9 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
               kMethodRemoveNotification,
               base::BindOnce([](dbus_utils::CallMethodResult<>) {}),
               data->portal_id);
-        } else {
+        } else if (data->dbus_id) {
+          // Without a server ID, the first "Notify" call is still in flight;
+          // OnNotifyResponse() closes the notification once it replies.
           dbus_utils::CallMethod<"u", "">(
               notification_proxy_, kFreedesktopNotificationsName,
               kMethodCloseNotification,
@@ -1580,9 +1832,55 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
       std::move(callback).Run(success);
     }
     on_connected_callbacks_.clear();
-    if (!success) {
-      CleanUp();
+    if (success) {
+      available_callbacks_.Notify();
+    } else {
+      ResetConnection();
+      WatchForServer();
     }
+  }
+
+  // Sets up the connection again once a notification server appears, e.g.
+  // when the server starts after the browser.
+  void WatchForServer() {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+    CHECK(bus_);
+    CHECK(server_owner_changed_callback_.is_null());
+    server_owner_changed_callback_ = base::BindRepeating(
+        &NotificationPlatformBridgeLinuxImpl::OnServerOwnerChanged,
+        bridge_weak_factory_.GetWeakPtr());
+    bus_->ListenForServiceOwnerChange(kFreedesktopNotificationsName,
+                                      server_owner_changed_callback_);
+    if (!server_started_) {
+      // The server may have started after the initial check.
+      dbus_utils::NameHasOwner(
+          bus_.get(), kFreedesktopNotificationsName,
+          base::BindOnce(&NotificationPlatformBridgeLinuxImpl::OnNameHasOwner,
+                         bridge_weak_factory_.GetWeakPtr()));
+    }
+  }
+
+  void OnNameHasOwner(std::optional<bool> has_owner) {
+    if (has_owner.value_or(false)) {
+      RetryInit();
+    }
+  }
+
+  void OnServerOwnerChanged(const std::string& owner) {
+    if (!owner.empty()) {
+      RetryInit();
+    }
+  }
+
+  void RetryInit() {
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+    if (server_owner_changed_callback_.is_null()) {
+      return;
+    }
+    bus_->UnlistenForServiceOwnerChange(kFreedesktopNotificationsName,
+                                        server_owner_changed_callback_);
+    server_owner_changed_callback_.Reset();
+    Init();
   }
 
   void OnSignalConnected(const std::string& interface_name,
@@ -1617,6 +1915,15 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
   // SetReadyCallback().
   std::optional<bool> connected_;
   std::vector<NotificationBridgeReadyCallback> on_connected_callbacks_;
+  base::RepeatingClosureList available_callbacks_;
+
+  // Whether org.freedesktop.Notifications had an owner or was started during
+  // the last connection attempt.
+  bool server_started_ = false;
+
+  // Set while waiting for a notification server after a failed connection
+  // attempt.
+  dbus::Bus::ServiceOwnerChangeCallback server_owner_changed_callback_;
 
   // Notification servers very rarely have the 'body-images'
   // capability, so try to avoid an image copy if possible.
@@ -1656,20 +1963,68 @@ class NotificationPlatformBridgeLinuxImpl : public NotificationPlatformBridge {
 
   UnorderedUniqueSet<NotificationData> notifications_;
 
+  // Identifies the next "Notify" call (see NotificationData).
+  uint64_t next_notify_request_id_ = 1;
+
+  // The value of show-banners, or nullopt if unknown or not on GNOME Shell.
+  std::optional<bool> gnome_show_banners_;
+
+#if defined(USE_GSETTINGS)
+  GSettingsFactory gsettings_factory_;
+  ScopedGObject<GSettings> notification_settings_;
+  ScopedGSignal show_banners_signal_;
+#endif
+
+  // For callbacks that belong to one connection attempt. Invalidated by
+  // ResetConnection().
   base::WeakPtrFactory<NotificationPlatformBridgeLinuxImpl> weak_factory_{this};
+  // For callbacks that outlive a connection attempt.
+  base::WeakPtrFactory<NotificationPlatformBridgeLinuxImpl>
+      bridge_weak_factory_{this};
 };
 
 NotificationPlatformBridgeLinux::NotificationPlatformBridgeLinux()
-    : NotificationPlatformBridgeLinux(
-          dbus_thread_linux::GetSharedSessionBus()) {}
+#if defined(USE_GSETTINGS)
+    : impl_(std::make_unique<NotificationPlatformBridgeLinuxImpl>(
+          dbus_thread_linux::GetSharedSessionBus(),
+          base::BindOnce(
+              [] { return ui::GSettingsNew(kGnomeNotificationsSchema); }))) {
+#else
+    : impl_(std::make_unique<NotificationPlatformBridgeLinuxImpl>(
+          dbus_thread_linux::GetSharedSessionBus())) {
+#endif
+  impl_->Init();
+}
 
 NotificationPlatformBridgeLinux::NotificationPlatformBridgeLinux(
     scoped_refptr<dbus::Bus> bus)
-    : impl_(std::make_unique<NotificationPlatformBridgeLinuxImpl>(bus)) {
+    : NotificationPlatformBridgeLinux(std::move(bus),
+                                      /*notification_settings=*/nullptr) {}
+
+NotificationPlatformBridgeLinux::NotificationPlatformBridgeLinux(
+    scoped_refptr<dbus::Bus> bus,
+    GSettings* notification_settings)
+#if defined(USE_GSETTINGS)
+    : impl_(std::make_unique<NotificationPlatformBridgeLinuxImpl>(
+          std::move(bus),
+          notification_settings
+              ? base::BindOnce(
+                    [](ScopedGObject<GSettings> settings) { return settings; },
+                    WrapGObject(notification_settings))
+              : NotificationPlatformBridgeLinuxImpl::GSettingsFactory())) {
+#else
+    : impl_(std::make_unique<NotificationPlatformBridgeLinuxImpl>(
+          std::move(bus))) {
+#endif
   impl_->Init();
 }
 
 NotificationPlatformBridgeLinux::~NotificationPlatformBridgeLinux() = default;
+
+void NotificationPlatformBridgeLinux::SetGnomeShowBannersForTesting(
+    std::optional<bool> show_banners) {
+  impl_->SetGnomeShowBannersForTesting(show_banners);  // IN-TEST
+}
 
 void NotificationPlatformBridgeLinux::Display(
     NotificationHandler::Type notification_type,
@@ -1701,6 +2056,12 @@ void NotificationPlatformBridgeLinux::GetDisplayedForOrigin(
 void NotificationPlatformBridgeLinux::SetReadyCallback(
     NotificationBridgeReadyCallback callback) {
   impl_->SetReadyCallback(std::move(callback));
+}
+
+base::CallbackListSubscription
+NotificationPlatformBridgeLinux::AddAvailableCallback(
+    base::RepeatingClosure callback) {
+  return impl_->AddAvailableCallback(std::move(callback));
 }
 
 void NotificationPlatformBridgeLinux::DisplayServiceShutDown(Profile* profile) {

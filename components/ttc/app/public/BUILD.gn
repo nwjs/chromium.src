@@ -9,6 +9,7 @@ source_set("public") {
     "conversation.h",
     "debug_sink.h",
     "error_codes.h",
+    "page_context_types.h",
     "server_journal_event.h",
     "session_journal.h",
     "tool_types.h",
@@ -16,13 +17,25 @@ source_set("public") {
   ]
   sources = [
     "error_codes.cc",
+    "page_context_types.cc",
     "server_journal_event.cc",
     "tool_types.cc",
   ]
   public_deps = [
     "//base",
+    "//components/actor/core:journal",
     "//components/actor/public/mojom:mojo_bindings",
     "//components/actor/public/mojom:mojo_bindings_shared",
+    "//components/optimization_guide/proto:optimization_guide_proto",
     "//url",
+  ]
+}
+
+source_set("test_support") {
+  testonly = true
+  public = [ "test_utils.h" ]
+  public_deps = [
+    ":public",
+    "//testing/gmock",
   ]
 }

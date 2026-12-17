@@ -38,9 +38,9 @@
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_utils.h"
 #include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
 #include "chrome/browser/ui/webui/ash/settings/pages/printing/server_printer_url_util.h"
-#include "chrome/grit/generated_resources.h"
 #include "chromeos/ash/components/browser_delegate/browser_controller.h"
 #include "chromeos/ash/components/browser_delegate/browser_delegate.h"
+#include "chromeos/ash/experiences/settings_ui/resources/grit/ash_settings_strings.h"
 #include "chromeos/printing/cups_printer_status.h"
 #include "chromeos/printing/ppd_line_reader.h"
 #include "chromeos/printing/printer_configuration.h"
@@ -577,10 +577,10 @@ void CupsPrintersHandler::WriteAndDisplayPpdFile(
   // To make sure an appropriate filename is created, remove any dir separators
   // and characters that are significant in URL syntax (the path is later turned
   // into a file:// URL).
-  std::string sanitized_name = printer_name;
+  std::string sanitized_name = printer_name + " PPD";
   base::ReplaceChars(sanitized_name, "/\\#?%", "_", &sanitized_name);
   const base::FilePath ppd_file_path_base =
-      downloads_path.Append(sanitized_name).AddExtension("ppd");
+      downloads_path.Append(sanitized_name).AddExtension("txt");
 
   // Use USER_BLOCKING here since the user is expecting a new web page to load
   // after clicking the View PPD link.

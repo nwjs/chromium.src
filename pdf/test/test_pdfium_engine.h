@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "base/containers/span.h"
@@ -99,6 +100,8 @@ class TestPDFiumEngine : public PDFiumEngine {
   int GetNumberOfPages() const override;
 
   MOCK_METHOD(bool, IsPageVisible, (int), (const override));
+
+  MOCK_METHOD(SkBitmap, GetImageBitmap, (uint32_t, int, uint32_t), (override));
 
   MOCK_METHOD(gfx::Rect, GetPageContentsRect, (int), (override));
 
@@ -217,6 +220,13 @@ class TestPDFiumEngine : public PDFiumEngine {
               (override));
 
   MOCK_METHOD(void, ScrollToFirstTextFragment, (bool), (override));
+
+  MOCK_METHOD(bool,
+              FindAndHighlightSearchTerms,
+              (base::span<const std::string_view>),
+              (override));
+
+  MOCK_METHOD(void, ScrollToFirstSearchResult, (uint32_t), (override));
 
   MOCK_METHOD(void, RemoveTextFragments, (), (override));
 

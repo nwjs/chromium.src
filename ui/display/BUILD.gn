@@ -330,6 +330,7 @@ test("display_unittests") {
     "mojom/display_mojom_traits_unittest.cc",
     "mojom/screen_infos_mojom_traits_unittest.cc",
     "screen_unittest.cc",
+    "types/display_snapshot_unittest.cc",
     "unified_desktop_utils_unittest.cc",
     "util/display_util_unittest.cc",
     "util/edid_parser_unittest.cc",
@@ -337,6 +338,7 @@ test("display_unittests") {
 
   if (is_win) {
     sources += [
+      "win/display_info_unittest.cc",
       "win/scaling_util_unittest.cc",
       "win/screen_win_headless_unittest.cc",
       "win/screen_win_unittest.cc",
@@ -346,6 +348,14 @@ test("display_unittests") {
   if (is_mac) {
     sources += [ "mac/display_link_mac_unittest.mm" ]
     frameworks = [ "CoreGraphics.framework" ]
+  }
+
+  if (is_ios) {
+    sources += [ "ios/screen_ios_unittest.mm" ]
+    frameworks = [
+      "Foundation.framework",
+      "UIKit.framework",
+    ]
   }
 
   deps = [
@@ -374,6 +384,10 @@ test("display_unittests") {
     sources += [ "display_change_notifier_unittest.cc" ]
   }
 
+  if (is_ios) {
+    deps += [ "//build:ios_buildflags" ]
+  }
+
   if (is_win) {
     deps += [ "//components/headless/screen_info" ]
   }
@@ -386,6 +400,7 @@ test("display_unittests") {
       "manager/content_protection_manager_unittest.cc",
       "manager/display_change_observer_unittest.cc",
       "manager/display_configurator_unittest.cc",
+      "manager/display_id_unittest.cc",
       "manager/display_port_observer_unittest.cc",
       "manager/display_properties_parser_unittest.cc",
       "manager/json_converter_unittest.cc",

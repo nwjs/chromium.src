@@ -58,8 +58,16 @@ if (fuzzing_engine_supports_custom_main && !is_android) {
       deps += [ "//chrome:packed_resources" ]
     }
     public_deps = [
-      "//chrome/test:test_support",
+      "//chrome/browser/preloading:test_support",
+      "//chrome/browser/ui/tabs:tab_strip",
+      "//chrome/renderer",
       "//chrome/test/base:chrome_test_launcher",
+      "//chrome/test/base:in_process_browser_test",
+      "//chrome/test/base:ui_test_utils",
+      "//content/public/app",
+      "//content/public/renderer",
+      "//content/test:test_support",
+      "//net:test_support",
     ]
   }
 
@@ -90,10 +98,12 @@ if (!is_android) {
 
   in_process_fuzzer("js_in_process_fuzzer") {
     sources = [ "js_in_process_fuzzer.cc" ]
+    data = [ "//chrome/test/data/simple.html" ]
     deps = [
       ":in_process_fuzzer_buildflags",
       ":js_in_process_fuzzer_utils",
       "//chrome/browser",
+      "//net:test_support",
       "//services/webnn/public/mojom:features",
     ]
     if (enable_mojom_fuzzer) {
@@ -248,7 +258,10 @@ if (!is_android) {
       ]
       centipede_options = [ "timeout=90" ]
       proto_source = "atspi_in_process_fuzzer.proto"
-      deps = [ "//sql" ]
+      deps = [
+        "//sql",
+        "//sql:test_support",
+      ]
     }
   }
 }

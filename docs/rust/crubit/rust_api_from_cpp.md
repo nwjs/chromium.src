@@ -14,11 +14,12 @@ Crubit, including Crubit availability in projects other than Chromium.
 
 ## Availability
 
-`rust_api_from_cpp` support is currently considered experimental and unstable.
-The `rust_api_from_cpp` GN template can only be used when the
-`enable_rust_api_from_cpp` GN arg is `true`.  It defaults to `false` (see
-`//build/config/rust.gni`), but can be set to `true` in `args.gn` for local
-experimentation.
+`rust_api_from_cpp` is enabled in Chromium builds (see
+`enable_rust_api_from_cpp` in `//build/config/rust.gni`), so that it can be
+used for experimentation.  It is **not yet officially supported**: the Rust in
+Chrome team is currently testing it in `//content`.  Until official support is
+announced, expect that some C++ constructs don't get Rust bindings yet, and
+that the generated Rust APIs may change.
 
 TODO(https://crbug.com/40226863): Edit this section once we officially declare
 and announce support for using `rust_api_from_cpp`.
@@ -109,7 +110,7 @@ inspected in `<out_dir>/gen/some/dir/foo_rs_api.rs`.  For example:
 $ head -3 out/rel/gen/build/rust/tests/test_rust_api_from_cpp/self_contained_target_rs_api.rs
 // Automatically @generated Rust bindings for the following C++ target:
 // //build/rust/tests/test_rust_api_from_cpp:self_contained_target_rs_api
-// Features: supported, types
+// Features: ...
 ```
 
 ## Specifying binding dependencies
@@ -242,16 +243,37 @@ movable.  For more details please see the following sections of the Crubit book:
 * ["Rust-movable classes"](https://crubit.rs/cpp/classes_and_structs.html#rust_movable)
   (generic introduction)
 * ["Making types Rust-movable"](https://crubit.rs/cpp/cookbook#rust_movable)
-  (tips for making a C++ object Rust-movable).  Some extra notes about
-  `TRIVIAL_ABI`:
-    - Note that in Chromium `TRIVIAL_ABI` from `base/compiler_specific.h`
-      should be used instead of the equivalent Abseil macro.
-    - Note that Crubit docs and
+  (tips for making a C++ object Rust-movable).
+    - In Chromium `TRIVIAL_ABI` from `base/compiler_specific.h`
+      should be used instead of the equivalent Abseil macro that is mentioned
+      in Crubit docs.
+    - Crubit docs and
       [Clang docs](https://clang.llvm.org/docs/AttributeReference.html#trivial-abi:~:text=objects%20that%20contain%20pointers%20to%20themselves%20or%20otherwise%20depend%20on%20their%20address%20(or%20the%20address%20or%20their%20subobjects)
-      point out that misusing `TRIVIAL_ABI` can lead to
+      point out that misusing `TRIVIAL_ABI` and
+      `CRUBIT_UNSAFE_BITWISE_RELOCATABLE` can lead to
       Undefined Behavior (UB) - e.g. when the attribute is applied to
       objects that are not
       [bitwise-relocatable (as defined by Crubit)](https://github.com/google/crubit/blob/4fd627869b9e9becbf4c041f7a511102c2db4ce1/docs/design/bitwise_relocatable.md?plain=1#L35-L52).
+      [A separate technical note](https://docs.google.com/document/d/1Bw3j_2JI4MeF8xDPb8pkQX2_6hNhCmqfragmENwLy8k/edit?usp=sharing)
+      discusses safety guardrails that are being added to Chromium to prevent
+      misuse (and justification why the remaining risk is small and acceptable).
+    - It is okay to annotate `std::string` fields in Chromium with
+      `CRUBIT_BITWISE_RELOCATABLE_STD_STRING_ONLY_ON_LIBCXX`.  In particular,
+      `docs/toolchain_support.md`
+      [says](https://source.chromium.org/chromium/chromium/src/+/main:docs/toolchain_support.md;l=12-20;drc=beb265c95efca57a10dd9c107239e4394226e559):
+      that Chromium supports "a single [...] STL implementation (`libc++`)"
+      and relies on "trivially-relocatable `std::string` implementation".
+    - Quick cheat sheet / decision tree:
+        - Smart pointers: Use `TRIVIAL_ABI` (ABI of passing values via registers
+          makes sense for pointers and potentially for other small types;  this
+          also helps with performance of `std::vector<TSmartPointer>`).
+        - Value types (likely to be passed by value and/or stored as local
+          variables): consider marking them as
+          `CRUBIT_UNSAFE_BITWISE_RELOCATABLE` if feasible and safe. See
+          https://crrev.com/c/8758812 for an example of how `GURL` and
+          `url::Origin` were made Rust-movable.
+        - Other C++ types - don't make them Rust movable unless
+          Rust ergonomics or the overhead of heap-allocation are unacceptable.
 * `ctor` crate documentation (support for in-place construction and mutation of
   Rust types like ones that were originally defined in C++):
     - ["Quick guide"](https://crubit.rs/types/non_rust_movable/intro_short.html)
@@ -421,47 +443,61 @@ section above).
 
 `rust_api_from_cpp` parses `public_headers` (and all headers that they
 `#include`, directly or transitively) when it generates the bindings.  Therefore
-GN dependencies need to be declared correctly and completely: all these headers
-need to be (transitively) provided by `bindings_target`.
+all these headers need to be (transitively) provided by `bindings_target`.
+`gn check` can help to find missing dependencies.
+`check_includes_strict = true` (see
+[`build_performance.md`](./build_performance.md)) also makes `gn check` report
+public headers that `#include` headers from private `deps`.
 
-This is stricter than what Chromium needed in the past:
+Correct dependencies can expose a dependency cycle when Rust code is added in
+the middle of a C++ target, and this Rust code calls back into the same C++
+target.  For example, `//base` has such Rust code (it uses `cxx` rather than
+Crubit, but the dependencies are the same):
 
-* Many Chromium targets are big and monolithic (e.g. `//chrome/browser` or
-  `//content/browser`).
-* GN does not enforce correct dependencies as strictly as some other build
-  systems:
-  * `gn check` ignores generated files by default (see `--check-generated` in
-    the [GN reference for `gn check`](https://gn.googlesource.com/gn/+/main/docs/reference.md#cmd_check)).
-    https://crbug.com/558554239 tracks fixing the violations in generated
-    files (see `no_check_generated_targets` in [`//.gn`](../../../.gn)).
-  * By default `gn check` allows public headers to `#include` headers from
-    private `deps`.  Targets can opt into stricter checks with
-    `check_includes_strict = true` (see
-    [`build_performance.md`](./build_performance.md)).
+* `logging::InitLogging` (in `base/logging.cc`, in `//base`) calls the Rust
+  function `init_rust_logging` (in `base/logging/rust_logger/lib.rs`, in
+  `//base/logging/rust_logger`).  Therefore `//base` depends on
+  `//base/logging/rust_logger`.
+* Rust code that logs (e.g. `log::info!(...)`) ends up in `print_rust_log.rs`,
+  which calls the C++ function `logging::internal::print_rust_log` (in
+  `base/logging/rust_logger/print_rust_log_ffi.cc`, in `//base`).  This
+  function uses `logging::LogMessage` from `base/logging.h`.  Therefore
+  `//base/logging/rust_logger` needs headers from `//base`, but it can't
+  depend on `//base`.
 
-[`cxx`](https://cxx.rs) does not read C++ headers when it generates its
-bindings.  The headers are used only later, when the generated `.cc` file is
-compiled.  Therefore `cxx` bindings may compile even if their dependencies are
-missing (e.g. because a generated header was already generated for another
-target).  This can cause flaky builds.  For example,
-`no_check_generated_targets` (see above) has several `..._cxx_generated`
-entries, because `gn check --check-generated` reports missing dependencies in
-the C++ files generated by `cxx`.  When you replace `cxx` with
-`rust_api_from_cpp`, you may have to add the missing dependencies.
+`cxx` doesn't parse C++ headers when it generates bindings, so missing
+dependencies of `cxx` bindings can go unnoticed (see
+`no_check_generated_targets` in [`//.gn`](/.gn)).  Crubit parses the headers,
+so these dependencies have to be declared.  Therefore a migration from `cxx` to
+Crubit may expose pre-existing dependency problems like the one above.
 
-This is mostly a problem when Rust is added in the middle of a big target.  For
-example, if C++ code in `//content/browser` calls Rust, and this Rust code calls
-other C++ APIs from `//content/browser`, then GN reports a dependency cycle.
-To fix this, move the C++ APIs that Rust calls into a separate, smaller target
-(see also the "Modularity" section in
-[`chrome_browser_design_principles.md`](../../chrome_browser_design_principles.md#modularity)).
-There is no such problem when Rust only calls C++ APIs from lower layers (e.g.
-from `//base`), unless the bindings of these APIs are also used by Rust code
-inside the lower layer.
+There is no cycle when Rust only calls C++ APIs from lower layers (e.g. when
+Rust code in `//content/browser` calls APIs from `//base`).
 
-Smaller targets with correct dependencies are good for Chromium even without
-Rust.  They make API boundaries clearer, and they can make builds faster and
-more reliable.
+There are three ways to fix a dependency cycle:
+
+* Restructure the code, so that Rust doesn't call back into the big target.
+  For example, C++ can pass in the data that Rust needs, or pass a callback.
+* Move the C++ APIs that Rust calls out of the big target, into a separate,
+  smaller target.  Then both the Rust code and the big target can depend on the
+  smaller target (see also the "Modularity" section in
+  [`chrome_browser_design_principles.md`](../../chrome_browser_design_principles.md#modularity)).
+  Smaller targets are good for Chromium even without Rust.  They make API
+  boundaries clearer, and they can make builds faster and more reliable.
+* As a fallback, move the headers of the big target into a separate,
+  headers-only `source_set("..._headers")`, and let the Rust code (and its
+  bindings) depend on it, instead of on the big target.  See
+  [`build/rust/tests/test_rust_api_from_cpp/mutual_recursion/README.md`](/build/rust/tests/test_rust_api_from_cpp/mutual_recursion/README.md)
+  for an example and for more details.  This option has some downsides:
+  * The dependency on the big target is hidden: every executable that uses
+    the Rust code has to depend on the big target, or linking fails.  Narrow
+    `visibility` of the headers-only target (and of the Rust code) helps to
+    prevent such link errors.
+  * Some GN attributes (e.g. `sources`, `deps`, `public_configs`, or
+    `..._IMPLEMENTATION` defines) have to be split between, or kept
+    consistent across, the big target and the headers-only target.
+  * The deps of the headers-only target can't depend on the big target either
+    (so sometimes the same technique has to be applied to these deps too).
 
 ### Different bindings on different target platforms
 

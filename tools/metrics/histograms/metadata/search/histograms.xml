@@ -525,7 +525,7 @@ https://chromium.googlesource.com/chromium/src/tools/+/HEAD/metrics/histograms/R
 </histogram>
 
 <histogram name="Search.ChoiceScreenDefaultSearchEngineType2{Profile}"
-    enum="OmniboxSearchEngineType" expires_after="2027-03-07">
+    enum="OmniboxSearchEngineType" expires_after="2027-05-09">
   <owner>dgn@chromium.org</owner>
   <owner>chrome-regionalcapabilities@google.com</owner>
   <summary>
@@ -542,7 +542,7 @@ https://chromium.googlesource.com/chromium/src/tools/+/HEAD/metrics/histograms/R
 </histogram>
 
 <histogram name="Search.ChoiceScreenDefaultSearchEngineType{Profile}"
-    enum="OmniboxSearchEngineType" expires_after="2027-03-07">
+    enum="OmniboxSearchEngineType" expires_after="2027-05-09">
   <owner>dgn@chromium.org</owner>
   <owner>chrome-regionalcapabilities@google.com</owner>
   <summary>
@@ -577,7 +577,7 @@ https://chromium.googlesource.com/chromium/src/tools/+/HEAD/metrics/histograms/R
 </histogram>
 
 <histogram name="Search.ChoiceScreenNavigationConditions{Context}{Profile}"
-    enum="SearchEngineChoiceScreenConditions" expires_after="2027-03-07">
+    enum="SearchEngineChoiceScreenConditions" expires_after="2027-05-09">
   <owner>dgn@chromium.org</owner>
   <owner>ljjlee@chromium.org</owner>
   <owner>chrome-regionalcapabilities@google.com</owner>
@@ -597,7 +597,7 @@ https://chromium.googlesource.com/chromium/src/tools/+/HEAD/metrics/histograms/R
 </histogram>
 
 <histogram name="Search.ChoiceScreenProfileInitConditions{Context}{Profile}"
-    enum="SearchEngineChoiceScreenConditions" expires_after="2027-03-07">
+    enum="SearchEngineChoiceScreenConditions" expires_after="2027-05-09">
   <owner>dgn@chromium.org</owner>
   <owner>ljjlee@chromium.org</owner>
   <owner>chrome-regionalcapabilities@google.com</owner>
@@ -639,7 +639,7 @@ https://chromium.googlesource.com/chromium/src/tools/+/HEAD/metrics/histograms/R
 </histogram>
 
 <histogram name="Search.ChoiceScreenShowedEngineAt.Index{Index}{Profile}"
-    enum="OmniboxSearchEngineType" expires_after="2027-03-07">
+    enum="OmniboxSearchEngineType" expires_after="2027-05-09">
   <owner>dgn@chromium.org</owner>
   <owner>chrome-regionalcapabilities@google.com</owner>
   <summary>
@@ -1108,7 +1108,7 @@ https://chromium.googlesource.com/chromium/src/tools/+/HEAD/metrics/histograms/R
 </histogram>
 
 <histogram name="Search.DefaultSearchEngineMirrored" enum="Boolean"
-    expires_after="2027-03-14">
+    expires_after="2027-05-23">
   <owner>davidbienvenu@chromium.org</owner>
   <owner>wfh@chromium.org</owner>
   <summary>
@@ -1537,7 +1537,7 @@ https://chromium.googlesource.com/chromium/src/tools/+/HEAD/metrics/histograms/R
 </histogram>
 
 <histogram name="Search.iOS.SelectDefaultSearchEngine"
-    enum="OmniboxSearchEngineType" expires_after="2026-11-29">
+    enum="OmniboxSearchEngineType" expires_after="2027-05-29">
   <owner>gambard@chromium.org</owner>
   <summary>
     When an iOS user changes the default search engine in chrome Settings,
@@ -1611,7 +1611,7 @@ https://chromium.googlesource.com/chromium/src/tools/+/HEAD/metrics/histograms/R
 </histogram>
 
 <histogram name="Search.OsDefaultsChoice.DialogShownAttempt" units="attempts"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>dgn@chromium.org</owner>
   <owner>triploblastic@google.com</owner>
   <owner>chrome-regionalcapabilities@google.com</owner>
@@ -1631,7 +1631,7 @@ https://chromium.googlesource.com/chromium/src/tools/+/HEAD/metrics/histograms/R
 </histogram>
 
 <histogram name="Search.OsDefaultsChoice.DialogStatusChange"
-    enum="OsDefaultsChoiceDialogStatus" expires_after="2027-03-07">
+    enum="OsDefaultsChoiceDialogStatus" expires_after="2027-05-09">
   <owner>dgn@chromium.org</owner>
   <owner>triploblastic@google.com</owner>
   <owner>chrome-regionalcapabilities@google.com</owner>
@@ -1649,7 +1649,7 @@ https://chromium.googlesource.com/chromium/src/tools/+/HEAD/metrics/histograms/R
 </histogram>
 
 <histogram name="Search.OsDefaultsChoice.DialogStatusOnAppOpen"
-    enum="OsDefaultsChoiceDialogStatus" expires_after="2027-03-07">
+    enum="OsDefaultsChoiceDialogStatus" expires_after="2027-05-09">
   <owner>dgn@chromium.org</owner>
   <owner>triploblastic@google.com</owner>
   <owner>chrome-regionalcapabilities@google.com</owner>
@@ -1660,7 +1660,7 @@ https://chromium.googlesource.com/chromium/src/tools/+/HEAD/metrics/histograms/R
 </histogram>
 
 <histogram name="Search.OsDefaultsChoice.DialogSuppressionStatus"
-    enum="OsDefaultsChoiceDialogSuppressionStatus" expires_after="2027-03-07">
+    enum="OsDefaultsChoiceDialogSuppressionStatus" expires_after="2027-05-09">
   <owner>dgn@chromium.org</owner>
   <owner>triploblastic@google.com</owner>
   <owner>chrome-regionalcapabilities@google.com</owner>
@@ -1697,7 +1697,7 @@ https://chromium.googlesource.com/chromium/src/tools/+/HEAD/metrics/histograms/R
 </histogram>
 
 <histogram name="Search.OseSplitYahooJapan.Count{Timing}{Profile}"
-    units="engines" expires_after="2027-03-14">
+    units="engines" expires_after="2027-05-23">
   <owner>dgn@chromium.org</owner>
   <owner>chrome-regionalcapabilities@google.com</owner>
   <summary>
@@ -2162,16 +2162,32 @@ https://chromium.googlesource.com/chromium/src/tools/+/HEAD/metrics/histograms/R
   </summary>
 </histogram>
 
-<histogram name="Search.SearchProviderOverrideStatus"
-    enum="SearchProviderOverrideStatus" expires_after="2027-03-21">
+<histogram name="Search.SearchProviderOverrideStatus2"
+    enum="SearchProviderOverrideStatus" expires_after="2027-05-09">
   <owner>dgn@chromium.org</owner>
-  <owner>droger@chromium.org</owner>
+  <owner>chrome-regionalcapabilities@google.com</owner>
   <summary>
-    The status of the preference where the search engine overrides provided by
-    the Chrome distribution channel are loaded. It is recorded every time we put
-    together a list of built-in search engines providers, which can happen
-    multiple times per run, when initially loading search engines for the
-    omnibox, showing a search engine choice screen or settings screen, etc.
+    The status of the `search_provider_overrides` preference used by Chrome
+    distribution channels to configure search engine overrides, indicating
+    whether the preference is unset, empty/invalid, or contains at least one
+    valid search engine definition (regardless of whether overrides are
+    ignored). Recorded once per `DefaultSearchManager` initialization for
+    profiles with a backing `PrefService`.
+  </summary>
+</histogram>
+
+<histogram name="Search.Session.ProviderState" enum="Boolean"
+    expires_after="2027-05-02">
+  <owner>musalmaan@chromium.org</owner>
+  <owner>yeroshkin@chromium.org</owner>
+  <owner>chrome-desktop-ui-waterloo@google.com</owner>
+  <summary>
+    Records the session state configuration when the session service finishes
+    initializing during profile startup. This tracks whether the active session
+    provider state is present in the startup report evaluation.
+
+    Recorded once per profile at startup after the configuration list is loaded
+    and evaluated.
   </summary>
 </histogram>
 

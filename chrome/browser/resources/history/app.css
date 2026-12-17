@@ -65,6 +65,21 @@
   width: 100%;
 }
 
+#historyControls {
+  align-items: center;
+  box-sizing: border-box;
+  display: flex;
+  gap: 8px;
+  margin: 16px auto 8px;
+  max-width: var(--cluster-max-width);
+  padding: 0 16px;
+  width: 100%;
+}
+
+#groupViewButton {
+  margin-inline-start: auto;
+}
+
 #tabsScrollContainer {
   overflow: auto;
   height: 100%;
@@ -78,9 +93,10 @@
   position-anchor: --main-container;
 }
 
-<if expr="is_android">
 cr-drawer {
+<if expr="is_android">
   --cr-drawer-background-color: var(--color-sys-surface-container,
       var(--md-background-color));
-}
 </if>
+  --cr-drawer-width: var(--side-bar-width);
+}

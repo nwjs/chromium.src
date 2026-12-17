@@ -6,9 +6,11 @@
 #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_LOADER_FETCH_RESPONSE_BODY_LOADER_H_
 
 #include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/memory/scoped_refptr.h"
 #include "mojo/public/cpp/system/data_pipe.h"
 #include "third_party/blink/public/mojom/navigation/renderer_eviction_reason.mojom-blink-forward.h"
+#include "third_party/blink/renderer/platform/back_forward_cache_buffer_limit_tracker.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/member.h"
 #include "third_party/blink/renderer/platform/loader/fetch/bytes_consumer.h"
@@ -23,6 +25,9 @@ class SingleThreadTaskRunner;
 }  // namespace base
 
 namespace blink {
+
+PLATFORM_EXPORT BASE_DECLARE_FEATURE(
+    kPreventReentrantResponseBodyLoaderStateChange);
 
 class BackForwardCacheLoaderHelper;
 class ResponseBodyLoader;
@@ -118,6 +123,10 @@ class PLATFORM_EXPORT ResponseBodyLoader final
   // passed and drained as bytes consumer.
   void EvictFromBackForwardCacheIfDrainedAsBytesConsumer();
 
+  // Releases any process-wide BFCache buffered bytes tracked by this loader.
+  // Safe to call from pre-finalizers (does not allocate).
+  void ResetBackForwardCacheBufferedBytes();
+
   void Trace(Visitor*) const override;
 
  private:
@@ -143,21 +152,27 @@ class PLATFORM_EXPORT ResponseBodyLoader final
   void OnStateChange() override;
   String DebugName() const override { return "ResponseBodyLoader"; }
 
+  bool IsAbortedOrFinished() const;
+
   const scoped_refptr<base::SingleThreadTaskRunner> task_runner_;
   Member<Buffer> body_buffer_;
   Member<BytesConsumer> bytes_consumer_;
   Member<DelegatingBytesConsumer> delegating_bytes_consumer_;
   const Member<ResponseBodyLoaderClient> client_;
   WeakMember<BackForwardCacheLoaderHelper> back_forward_cache_loader_helper_;
+  BackForwardCacheBufferLimitTracker::ScopedBufferedBytes
+      bfcache_buffered_bytes_;
   LoaderFreezeMode suspended_state_ = LoaderFreezeMode::kNone;
   bool started_ = false;
   bool aborted_ = false;
+  bool finished_ = false;
   bool drained_as_datapipe_ = false;
   bool drained_as_bytes_consumer_ = false;
   bool finish_signal_is_pending_ = false;
   bool fail_signal_is_pending_ = false;
   bool cancel_signal_is_pending_ = false;
   bool in_two_phase_read_ = false;
+  bool in_on_state_change_ = false;
 };
 
 }  // namespace blink

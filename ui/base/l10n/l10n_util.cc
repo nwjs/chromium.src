@@ -23,8 +23,6 @@
 #include "base/i18n/language_tag.h"
 #include "base/i18n/language_tag_matcher.h"
 #include "base/i18n/legacy_language_tag_helpers.h"
-#include "base/i18n/message_formatter.h"
-#include "base/i18n/number_formatting.h"
 #include "base/i18n/rtl.h"
 #include "base/i18n/string_compare.h"
 #include "base/i18n/tag_converters.h"
@@ -34,7 +32,6 @@
 #include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
@@ -82,20 +79,6 @@ bool IsResourceBundleLocale(const LanguageTag& locale) {
       locale, ui::ResourceBundle::Gender::kDefault);
 }
 
-// On Linux, the text layout engine Pango determines paragraph directionality
-// by looking at the first strongly-directional character in the text. This
-// means text such as "Google Chrome foo bar..." will be layed out LTR even
-// if "foo bar" is RTL. So this function prepends the necessary RLM in such
-// cases.
-void AdjustParagraphDirectionality(std::u16string* paragraph) {
-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_ANDROID)
-  if (base::i18n::IsRTL() &&
-      base::i18n::StringContainsStrongRTLChars(*paragraph)) {
-    paragraph->insert(0, 1, char16_t{base::i18n::kRightToLeftMark});
-  }
-#endif
-}
-
 std::u16string GetDisplayNameForLocaleInternal(
     const base::i18n::LanguageTag& locale,
     const base::i18n::LanguageTag& display_locale) {
@@ -131,6 +114,22 @@ std::u16string GetDisplayNameForLocaleInternal(
 #endif  // BUILDFLAG(IS_IOS)
 }
 
+// Returns true if a display name for `locale` is available in the locale
+// `display_locale`.
+bool IsLocaleNameTranslated(const LanguageTag& locale,
+                            const LanguageTag& display_locale) {
+  std::u16string display_name =
+      GetDisplayNameForLocale(locale, display_locale, /*is_for_ui=*/false);
+  // Because ICU sets the error code to U_USING_DEFAULT_WARNING whether or not
+  // uloc_getDisplayName returns the actual translation or the default
+  // value (locale code), it is necessary to rely on this hack to tell whether
+  // the translation is available or not.  If ICU doesn't have a translated
+  // name for this locale, GetDisplayNameForLocale will just return the
+  // locale code.
+  return !base::IsStringASCII(display_name) ||
+         base::UTF16ToASCII(display_name) != locale.tag_string();
+}
+
 // Use --lang and the app pref on Windows.  On Linux, only look at the LC_*/LANG
 // environment variables.
 std::vector<LanguageTag> GetCandidates() {
@@ -140,8 +139,7 @@ std::vector<LanguageTag> GetCandidates() {
   candidates = l10n_util::GetLocaleOverrides();
   if (candidates.empty()) {
     // If no override was set, defer to ICU
-    return {base::i18n::IcuLocaleConverter::GetInstance().ToLanguageTag(
-        icu::Locale::getDefault())};
+    return {base::i18n::GetDefaultIcuLocale()};
   }
 #elif BUILDFLAG(IS_ANDROID)
   // On Android, query java.util.Locale for the default locale.
@@ -180,27 +178,23 @@ std::optional<LanguageTag> GetPreferredTag(std::string_view preferred_locale) {
 
 }  // namespace
 
-std::optional<LanguageTag> CheckAndResolveLocale(const LanguageTag& locale,
-                                                 CheckLocaleMode mode) {
-  if (mode == CheckLocaleMode::kVerifyLocalizationDataExists &&
-      IsResourceBundleLocale(locale)) {
+std::optional<LanguageTag> CheckAndResolveLocale(const LanguageTag& locale) {
+  if (IsResourceBundleLocale(locale)) {
     return locale;
   }
 
   std::optional<LanguageTag> matched =
       ui_l10n::GetPlatformLanguageMatcher().Match(locale);
-  if (!matched || (mode == CheckLocaleMode::kVerifyLocalizationDataExists &&
-                   !IsResourceBundleLocale(*matched))) {
+  if (!matched || !IsResourceBundleLocale(*matched)) {
     return std::nullopt;
   }
   return matched;
 }
 
-std::optional<std::string> CheckAndResolveLocale(std::string_view locale,
-                                                 CheckLocaleMode mode) {
+std::optional<std::string> CheckAndResolveLocale(std::string_view locale) {
   return GetLanguageTagFromString(locale).and_then(
-      [mode](const LanguageTag& language_tag) {
-        return CheckAndResolveLocale(language_tag, mode)
+      [](const LanguageTag& language_tag) {
+        return CheckAndResolveLocale(language_tag)
             .transform([](const LanguageTag& resolved) {
               return std::string(resolved.tag_string());
             });
@@ -213,8 +207,8 @@ std::string GetApplicationLocaleInternal(std::string_view pref_locale) {
   // If `preferred_tag`, it attempts to get a match for it, even if it is not
   // exact.
   if (preferred_tag) {
-    if (std::optional<LanguageTag> resolved = CheckAndResolveLocale(
-            *preferred_tag, CheckLocaleMode::kVerifyLocalizationDataExists)) {
+    if (std::optional<LanguageTag> resolved =
+            CheckAndResolveLocale(*preferred_tag)) {
       return std::string(resolved->tag_string());
     }
   }
@@ -230,9 +224,8 @@ std::string GetApplicationLocaleInternal(std::string_view pref_locale) {
     // If there was a match using `CheckAndResolveLocale`, it is stored but not
     // returned yet because the priority is to find a candidate that has an
     // exact match with a `ResourceBundle` locale.
-    if (std::optional<LanguageTag> resolved = CheckAndResolveLocale(
-            candidate, CheckLocaleMode::kVerifyLocalizationDataExists);
-        resolved) {
+    if (std::optional<LanguageTag> resolved =
+            CheckAndResolveLocale(candidate)) {
       return std::string(resolved->tag_string());
     }
   }
@@ -252,20 +245,6 @@ std::string GetApplicationLocale(std::string_view pref_locale,
     }
   }
   return locale;
-}
-
-bool IsLocaleNameTranslated(std::string_view locale,
-                            std::string_view display_locale) {
-  std::u16string display_name =
-      l10n_util::GetDisplayNameForLocale(locale, display_locale, false);
-  // Because ICU sets the error code to U_USING_DEFAULT_WARNING whether or not
-  // uloc_getDisplayName returns the actual translation or the default
-  // value (locale code), it is necessary to rely on this hack to tell whether
-  // the translation is available or not.  If ICU doesn't have a translated
-  // name for this locale, GetDisplayNameForLocale will just return the
-  // locale code.
-  return !base::IsStringASCII(display_name) ||
-      base::UTF16ToASCII(display_name) != locale;
 }
 
 std::u16string GetDisplayNameForLocale(const LanguageTag& locale,
@@ -301,8 +280,8 @@ std::u16string GetDisplayNameForLocale(std::string_view locale,
 
 #if !BUILDFLAG(IS_IOS)
 std::u16string GetDisplayNameForCountry(std::string_view country_code,
-                                        std::string_view display_locale) {
-  if (display_locale.empty()) {
+                                        const LanguageTag& display_locale) {
+  if (display_locale == GetKnownLanguageTag("und")) {
     return std::u16string();
   }
   std::optional<LanguageTag> und_with_country =
@@ -312,9 +291,7 @@ std::u16string GetDisplayNameForCountry(std::string_view country_code,
   }
 
   icu::Locale icu_display_locale =
-      IcuLocaleConverter::GetInstance().FromLanguageTag(
-          GetLanguageTagFromString(display_locale)
-              .value_or(GetKnownLanguageTag("en-US")));
+      IcuLocaleConverter::GetInstance().FromLanguageTag(display_locale);
   icu::UnicodeString display_country;
   IcuLocaleConverter::GetInstance()
       .FromLanguageTag(*und_with_country)
@@ -323,196 +300,27 @@ std::u16string GetDisplayNameForCountry(std::string_view country_code,
 }
 #endif  // !BUILDFLAG(IS_IOS)
 
-std::string GetStringUTF8(int message_id) {
-  return base::UTF16ToUTF8(GetStringUTF16(message_id));
-}
-
-std::u16string GetStringUTF16(int message_id) {
-  ui::ResourceBundle& rb = ui::ResourceBundle::GetSharedInstance();
-  std::u16string str = rb.GetLocalizedString(message_id);
-  AdjustParagraphDirectionality(&str);
-
-  return str;
-}
-
-std::u16string FormatString(const std::u16string& format_string,
-                            const std::vector<std::u16string>& replacements,
-                            std::vector<size_t>* offsets) {
-#if DCHECK_IS_ON()
-  // Make sure every replacement string is being used, so one is not inserted
-  // silently.
-  //
-  // $9 is the highest allowed placeholder.
-  for (size_t i = 0; i < 9; ++i) {
-    bool placeholder_should_exist = i < replacements.size();
-
-    std::u16string placeholder = u"$";
-    placeholder += static_cast<char16_t>('1' + static_cast<char>(i));
-    size_t pos = format_string.find(placeholder);
-    if (placeholder_should_exist) {
-      DCHECK_NE(std::string::npos, pos) << " Didn't find a " << placeholder
-                                        << " placeholder in " << format_string;
-    } else {
-      DCHECK_EQ(std::string::npos, pos)
-          << " Unexpectedly found a " << placeholder << " placeholder in "
-          << format_string;
-    }
-  }
-#endif
-
-  // AdjustParagraphDirectionality() may append extra characters. Therefore,
-  // it's important to AdjustParagraphDirectionality() before computing the
-  // offsets in ReplaceStringPlaceholders(). Otherwise, offsets might be wrong.
-  std::u16string formatted = format_string;
-  AdjustParagraphDirectionality(&formatted);
-  return base::ReplaceStringPlaceholders(formatted, replacements, offsets);
-}
-
-std::u16string GetStringFUTF16(int message_id,
-                               const std::vector<std::u16string>& replacements,
-                               std::vector<size_t>* offsets) {
-  // TODO(tc): saving a string copy here would be possible if the raw string
-  // would be taken as a std::string_view and calling ReplaceStringPlaceholders
-  // with a std::string_view format string and std::u16string substitution
-  // strings was possible. In practice, the strings should be relatively short.
-  ui::ResourceBundle& rb = ui::ResourceBundle::GetSharedInstance();
-  const std::u16string& format_string = rb.GetLocalizedString(message_id);
-  return FormatString(format_string, replacements, offsets);
-}
-
-std::string GetStringFUTF8(int message_id, const std::u16string& a) {
-  return base::UTF16ToUTF8(GetStringFUTF16(message_id, a));
-}
-
-std::string GetStringFUTF8(int message_id,
-                           const std::u16string& a,
-                           const std::u16string& b) {
-  return base::UTF16ToUTF8(GetStringFUTF16(message_id, a, b));
-}
-
-std::string GetStringFUTF8(int message_id,
-                           const std::u16string& a,
-                           const std::u16string& b,
-                           const std::u16string& c) {
-  return base::UTF16ToUTF8(GetStringFUTF16(message_id, a, b, c));
-}
-
-std::string GetStringFUTF8(int message_id,
-                           const std::u16string& a,
-                           const std::u16string& b,
-                           const std::u16string& c,
-                           const std::u16string& d) {
-  return base::UTF16ToUTF8(GetStringFUTF16(message_id, a, b, c, d));
-}
-
-std::u16string GetStringFUTF16(int message_id, const std::u16string& a) {
-  std::vector<std::u16string> replacements = {a};
-  return GetStringFUTF16(message_id, replacements, nullptr);
-}
-
-std::u16string GetStringFUTF16(int message_id,
-                               const std::u16string& a,
-                               const std::u16string& b) {
-  return GetStringFUTF16(message_id, a, b, nullptr);
-}
-
-std::u16string GetStringFUTF16(int message_id,
-                               const std::u16string& a,
-                               const std::u16string& b,
-                               const std::u16string& c) {
-  std::vector<std::u16string> replacements = {a, b, c};
-  return GetStringFUTF16(message_id, replacements, nullptr);
-}
-
-std::u16string GetStringFUTF16(int message_id,
-                               const std::u16string& a,
-                               const std::u16string& b,
-                               const std::u16string& c,
-                               const std::u16string& d) {
-  std::vector<std::u16string> replacements = {a, b, c, d};
-  return GetStringFUTF16(message_id, replacements, nullptr);
-}
-
-std::u16string GetStringFUTF16(int message_id,
-                               const std::u16string& a,
-                               const std::u16string& b,
-                               const std::u16string& c,
-                               const std::u16string& d,
-                               const std::u16string& e) {
-  std::vector<std::u16string> replacements = {a, b, c, d, e};
-  return GetStringFUTF16(message_id, replacements, nullptr);
-}
-
-std::u16string GetStringFUTF16(int message_id,
-                               const std::u16string& a,
-                               size_t* offset) {
-  CHECK(offset, base::NotFatalUntil::M163);
-  std::vector<size_t> offsets;
-  std::vector<std::u16string> replacements = {a};
-  std::u16string result = GetStringFUTF16(message_id, replacements, &offsets);
-  CHECK_EQ(1u, offsets.size(), base::NotFatalUntil::M163);
-  *offset = offsets[0];
-  return result;
-}
-
-std::u16string GetStringFUTF16(int message_id,
-                               const std::u16string& a,
-                               const std::u16string& b,
-                               std::vector<size_t>* offsets) {
-  std::vector<std::u16string> replacements = {a, b};
-  return GetStringFUTF16(message_id, replacements, offsets);
-}
-
-std::u16string GetStringFUTF16Int(int message_id, int a) {
-  return GetStringFUTF16(message_id, base::FormatNumber(a));
-}
-
-std::u16string GetStringFUTF16Int(int message_id, int64_t a) {
-  return GetStringFUTF16(message_id, base::FormatNumber(a));
-}
-
-std::u16string GetPluralStringFUTF16(int message_id, int number) {
-  return base::i18n::MessageFormatter::FormatWithNumberedArgs(
-      GetStringUTF16(message_id), number);
-}
-
-std::string GetPluralStringFUTF8(int message_id, int number) {
-  return base::UTF16ToUTF8(GetPluralStringFUTF16(message_id, number));
-}
-
-std::u16string GetSingleOrMultipleStringUTF16(int message_id,
-                                              bool is_multiple) {
-  return base::i18n::MessageFormatter::FormatWithNumberedArgs(
-      GetStringUTF16(message_id), is_multiple ? "multiple" : "single");
-}
-
 void SortStrings16(const std::string& locale,
                    std::vector<std::u16string>* strings) {
   SortVectorWithStringKey(locale, strings, false);
 }
 
-bool IsUserFacingUILocale(std::string_view locale) {
+bool IsUserFacingUILocale(const LanguageTag& locale) {
   // As there are many callers of IsUserFacingUILocale and
   // GetUserFacingUILocaleList from threads where I/O is prohibited, do not
   // perform I/O here.
-  const std::optional<std::string> resolved_locale =
-      l10n_util::CheckAndResolveLocale(locale,
-                                       CheckLocaleMode::kUseKnownLocalesList);
-  if (!resolved_locale) {
+  std::optional<LanguageTag> matched =
+      ui_l10n::GetPlatformLanguageMatcher().Match(locale);
+  if (!matched) {
     return false;
   }
 
   // Locales that have strings on disk should always be shown to the user.
-  if (resolved_locale == locale) {
+  if (*matched == locale) {
     return true;
   }
 
-  std::optional<base::i18n::LanguageTag> language_tag =
-      base::i18n::GetLanguageTagFromString(locale);
-  if (!language_tag) {
-    return false;
-  }
-  const std::string_view language = language_tag->language_subtag();
+  const std::string_view language = locale.language_subtag();
 
   // Chinese locales (other than the ones that have strings on disk) should not
   // be shown.
@@ -533,7 +341,7 @@ const std::vector<std::string>& GetUserFacingUILocaleList() {
   static base::NoDestructor<std::vector<std::string>> available_locales([] {
     std::vector<std::string> locales;
     for (const LanguageTag& tag : GetAcceptLanguageTags()) {
-      if (IsUserFacingUILocale(tag.tag_string())) {
+      if (IsUserFacingUILocale(tag)) {
         locales.emplace_back(tag.tag_string());
       }
     }
@@ -545,9 +353,14 @@ const std::vector<std::string>& GetUserFacingUILocaleList() {
 
 std::vector<std::string> GetAcceptLanguagesForLocale(
     std::string_view display_locale) {
+  // If `display_locale` is not a valid language tag, no language is filtered
+  // out.
+  std::optional<LanguageTag> display_locale_tag =
+      GetLanguageTagFromString(display_locale);
   std::vector<std::string> result;
   for (const LanguageTag& tag : GetAcceptLanguageTags()) {
-    if (!l10n_util::IsLocaleNameTranslated(tag.tag_string(), display_locale)) {
+    if (display_locale_tag &&
+        !IsLocaleNameTranslated(tag, *display_locale_tag)) {
       // TODO(jungshik) : Put them at the end of the list with language codes
       // enclosed by brackets instead of skipping.
       continue;
@@ -561,8 +374,7 @@ std::vector<LanguageTag> GetAcceptLanguageTagsForLocale(
     const LanguageTag& display_locale) {
   std::vector<LanguageTag> result;
   for (const LanguageTag& tag : GetAcceptLanguageTags()) {
-    if (!l10n_util::IsLocaleNameTranslated(tag.tag_string(),
-                                           display_locale.tag_string())) {
+    if (!IsLocaleNameTranslated(tag, display_locale)) {
       continue;
     }
     result.push_back(tag);
@@ -576,19 +388,10 @@ void GetAcceptLanguages(std::vector<std::string>* locale_codes) {
   }
 }
 
-bool IsPossibleAcceptLanguage(std::string_view locale) {
-  std::optional<LanguageTag> tag = GetLanguageTagFromString(locale);
-  if (!tag) {
-    return false;
-  }
-
-  return GetAcceptLanguageMatcher().Match(*tag).has_value();
-}
-
-bool IsAcceptLanguageDisplayable(std::string_view display_locale,
-                                 std::string_view locale) {
-  return IsPossibleAcceptLanguage(locale) &&
-         l10n_util::IsLocaleNameTranslated(locale, display_locale);
+bool IsAcceptLanguageDisplayable(const LanguageTag& display_locale,
+                                 const LanguageTag& locale) {
+  return GetAcceptLanguageMatcher().Match(locale).has_value() &&
+         IsLocaleNameTranslated(locale, display_locale);
 }
 
 std::vector<LanguageTag> KeepAcceptedLanguages(
@@ -600,13 +403,6 @@ std::vector<LanguageTag> KeepAcceptedLanguages(
         return GetAcceptLanguageMatcher().Match(language).has_value();
       });
   return filtered_languages;
-}
-
-int GetLocalizedContentsWidthInPixels(int pixel_resource_id) {
-  int width = 0;
-  base::StringToInt(l10n_util::GetStringUTF8(pixel_resource_id), &width);
-  CHECK_GT(width, 0, base::NotFatalUntil::M163);
-  return width;
 }
 
 std::vector<std::string_view> GetAcceptLanguageListForTesting() {

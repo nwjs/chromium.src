@@ -11,7 +11,9 @@
 #include <vector>
 
 #include "base/base64.h"
+#include "base/check.h"
 #include "base/check_is_test.h"
+#include "base/check_op.h"
 #include "base/containers/fixed_flat_map.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
@@ -54,6 +56,8 @@ constexpr auto kAnnotationTypes =
         {manta::anchovy::kTypeLabel, mojom::AnnotationType::kLabel},
     });
 
+// Traffic annotation for legacy image annotation requests when
+// `features::kImageDescriptionsAlternateRouting` is disabled.
 net::NetworkTrafficAnnotationTag GetTrafficAnnotation() {
   return net::DefineNetworkTrafficAnnotation("image_annotation", R"(
         semantics {
@@ -77,6 +81,83 @@ net::NetworkTrafficAnnotationTag GetTrafficAnnotation() {
                 "the data."
           destination: GOOGLE_OWNED_SERVICE
           api_service_name: "ckintersect-pa.googleapis.com"
+          internal {
+            contacts {
+              email: "chrome-a11y-core@google.com"
+            }
+            contacts {
+              owners: "//services/image_annotation/OWNERS"
+            }
+            contacts {
+              owners: "//ui/accessibility/OWNERS"
+            }
+          }
+          user_data {
+            type: IMAGE
+            type: SENSITIVE_URL
+            type: WEB_CONTENT
+          }
+          last_reviewed: "2026-11-18"
+        }
+        policy {
+          cookies_allowed: NO
+          setting:
+            "You can enable or disable this feature via the context menu "
+            "for images, or via 'Get Image Descriptions' in Chrome's "
+            "settings under Accessibility. This feature is disabled by default."
+          chrome_policy {
+            AccessibilityImageLabelsEnabled {
+              AccessibilityImageLabelsEnabled: false
+            }
+          }
+        })");
+}
+
+// Traffic annotation for Manta image description requests when
+// `features::kImageDescriptionsAlternateRouting` is enabled.
+net::NetworkTrafficAnnotationTag GetMantaTrafficAnnotation() {
+  return net::DefineNetworkTrafficAnnotation("image_annotation_manta", R"(
+        semantics {
+          sender: "Get Image Descriptions from Google"
+          description:
+            "Chrome can provide image descriptions (including generated "
+            "captions, detected objects, and extracted text) to screen "
+            "readers for visually-impaired users by sending images to "
+            "Google's servers. When image labeling is enabled for a page, "
+            "Chrome sends the pixels of eligible images on the page along "
+            "with the requested description language to Google's servers, "
+            "and makes the returned descriptions accessible to screen "
+            "reading software."
+          trigger:
+            "A page containing unlabeled images is loaded for a user who has "
+            "image descriptions enabled (automatically via Accessibility "
+            "settings or once via the context menu)."
+          data:
+            "Image pixels, the requested description language code, and "
+            "Chrome client metadata (version, channel, and application "
+            "locale). Image URLs, page URLs, cookies, and user identifiers "
+            "are not sent."
+          destination: GOOGLE_OWNED_SERVICE
+          api_service_name: "aratea-pa.googleapis.com"
+          internal {
+            contacts {
+              email: "chrome-a11y-core@google.com"
+            }
+            contacts {
+              owners: "//services/image_annotation/OWNERS"
+            }
+            contacts {
+              owners: "//components/manta/anchovy/OWNERS"
+            }
+            contacts {
+              owners: "//ui/accessibility/OWNERS"
+            }
+          }
+          user_data {
+            type: IMAGE
+            type: WEB_CONTENT
+          }
+          last_reviewed: "2026-11-18"
         }
         policy {
           cookies_allowed: NO
@@ -501,26 +582,20 @@ std::map<std::string, mojom::AnnotateImageResultPtr> UnpackJsonResponse(
 
 mojom::AnnotationPtr CreateAnnotationFromMantaResponse(
     const base::DictValue& result_data) {
-  auto* text = result_data.FindString("text");
+  // The caller validates that `text`, `type` (in `kAnnotationTypes`), and a
+  // non-negative `score` are present before calling this helper.
+  // Uncalibrated model scores > 1.0 are clamped to [0.0, 1.0].
+  const auto* text = result_data.FindString("text");
   CHECK(text);
-
-  auto* type = result_data.FindString("type");
+  const auto* type = result_data.FindString("type");
   CHECK(type);
-  auto score = result_data.FindDouble("score");
+  const auto score = result_data.FindDouble("score");
   CHECK(score.has_value());
 
-  std::optional<mojom::AnnotationType> annotation_type;
+  auto itr = kAnnotationTypes.find(*type);
+  CHECK(itr != kAnnotationTypes.end());
 
-  if (auto itr = kAnnotationTypes.find(*type); itr != kAnnotationTypes.end()) {
-    annotation_type = itr->second;
-  }
-
-  CHECK(annotation_type.has_value());
-
-  auto annotation =
-      mojom::Annotation::New(annotation_type.value(), score.value(), *text);
-
-  return annotation;
+  return mojom::Annotation::New(itr->second, std::min(*score, 1.0), *text);
 }
 
 }  // namespace
@@ -533,6 +608,18 @@ static_assert(Annotator::kDescMaxAspectRatio > 0.0,
               "Description engine must accept images of some aspect ratios.");
 static_assert(Annotator::kIconMinDimension > 0,
               "Icon engine must accept images of some sizes.");
+static_assert(Annotator::kOcrMinDimension > 0,
+              "OCR engine must accept images of some sizes.");
+static_assert(Annotator::kOcrMaxAspectRatio > 0.0,
+              "OCR engine must accept images of some aspect ratios.");
+static_assert(Annotator::kDescMinDimension >= Annotator::kOcrMinDimension &&
+                  Annotator::kIconMinDimension >= Annotator::kOcrMinDimension &&
+                  Annotator::kDescMaxAspectRatio <=
+                      Annotator::kOcrMaxAspectRatio &&
+                  Annotator::kIconMaxAspectRatio <=
+                      Annotator::kOcrMaxAspectRatio,
+              "Description and icon policies must stay within the OCR size and "
+              "aspect-ratio floor.");
 
 Annotator::ClientRequestInfo::ClientRequestInfo(
     mojo::PendingRemote<mojom::ImageProcessor> in_image_processor,
@@ -572,6 +659,9 @@ Annotator::ServerRequestInfo::ServerRequestInfo(
       icon_requested(in_icon_requested),
       image_bytes(in_image_bytes) {}
 
+Annotator::ServerRequestInfo::ServerRequestInfo(ServerRequestInfo&& other) =
+    default;
+
 Annotator::ServerRequestInfo& Annotator::ServerRequestInfo::operator=(
     ServerRequestInfo&& other) = default;
 
@@ -597,18 +687,26 @@ Annotator::Annotator(
       min_ocr_confidence_(min_ocr_confidence),
       server_languages_({"cs", "de", "en", "es", "fi", "fr", "hi", "hr", "id",
                          "it", "iw", "nl", "no", "pt", "ru", "sv", "tr"}) {
+  CHECK_GE(batch_size_, 1);
   server_request_timer_ = std::make_unique<base::RepeatingTimer>(
       FROM_HERE, throttle,
       base::BindRepeating(&Annotator::SendRequestBatchToServer,
                           weak_factory_.GetWeakPtr()));
-  FetchServerLanguages();
+  // Do not query the legacy languages endpoint when using Manta.
+  if (!features::IsImageDescriptionsAlternateRoutingEnabled()) {
+    FetchServerLanguages();
+  }
 }
 
 Annotator::~Annotator() {
   // Report any clients still connected at service shutdown.
+  const bool use_manta = features::IsImageDescriptionsAlternateRoutingEnabled();
   for (const auto& request_info_kv : request_infos_) {
     for ([[maybe_unused]] const auto& unused : request_info_kv.second) {
       ReportClientResult(ClientResult::kShutdown);
+      if (use_manta) {
+        ReportMantaImageResult(MantaImageResult::kShutdown);
+      }
     }
   }
 }
@@ -708,6 +806,23 @@ bool Annotator::IsWithinIconPolicy(const int32_t width, const int32_t height) {
   const double aspect_ratio = static_cast<double>(width) / height;
   if (aspect_ratio < 1.0 / kIconMaxAspectRatio ||
       aspect_ratio > kIconMaxAspectRatio) {
+    return false;
+  }
+
+  return true;
+}
+
+// static
+bool Annotator::IsWithinOcrPolicy(const int32_t width, const int32_t height) {
+  if (width < kOcrMinDimension || height < kOcrMinDimension) {
+    return false;
+  }
+
+  // Can't be 0 or inf because `kOcrMinDimension` is guaranteed positive (via a
+  // static_assert).
+  const double aspect_ratio = static_cast<double>(width) / height;
+  if (aspect_ratio < 1.0 / kOcrMaxAspectRatio ||
+      aspect_ratio > kOcrMaxAspectRatio) {
     return false;
   }
 
@@ -820,10 +935,24 @@ void Annotator::OnJpgImageDataReceived(
   // Local processing is no longer ongoing.
   local_processors_.erase(request_key);
 
+  const bool desc_requested = IsWithinDescPolicy(width, height);
+  const bool icon_requested = IsWithinIconPolicy(width, height);
+  const bool ocr_requested = IsWithinOcrPolicy(width, height);
+  if (features::IsImageDescriptionsAlternateRoutingEnabled() &&
+      !desc_requested && !icon_requested && !ocr_requested) {
+    // The Manta server skips all signals for images outside the description,
+    // icon, and OCR size/aspect-ratio policies (< 16x16 px or > 200:1 aspect
+    // ratio). Fail ineligible images immediately without buffering
+    // `image_bytes` or occupying a batch throttle slot.
+    ReportImageRequestIncludesDesc(false);
+    ReportImageRequestIncludesIcon(false);
+    ProcessResult(request_key, {}, MantaImageResult::kSkippedByPolicy);
+    return;
+  }
+
   // Schedule a server request for this image.
-  server_request_queue_.emplace_front(
-      request_key, IsWithinDescPolicy(width, height),
-      IsWithinIconPolicy(width, height), image_bytes);
+  server_request_queue_.emplace_front(request_key, desc_requested,
+                                      icon_requested, image_bytes);
   pending_requests_.insert(request_key);
 
   // Start sending batches to the server.
@@ -838,129 +967,299 @@ void Annotator::SendRequestBatchToServer() {
     return;
   }
 
+  // Use anchovy if the flag is enabled.
+  if (features::IsImageDescriptionsAlternateRoutingEnabled()) {
+    CHECK(anchovy_provider_);
+
+    // Cap each popped slice at both the configured `batch_size_` and the
+    // server's 100-image per-request ceiling; any remaining entries stay in
+    // `server_request_queue_` for subsequent timer ticks.
+    const size_t batch_count = std::min({server_request_queue_.size(),
+                                         static_cast<size_t>(batch_size_),
+                                         manta::anchovy::kMaxBatchSize});
+    // `OnJpgImageDataReceived` pushes via `emplace_front`, so `back()` is the
+    // oldest queued request. Pop in FIFO order into a local vector upfront
+    // before invoking any provider or client callbacks.
+    std::vector<ServerRequestInfo> batch;
+    batch.reserve(batch_count);
+    for (size_t i = 0; i < batch_count; ++i) {
+      batch.push_back(std::move(server_request_queue_.back()));
+      server_request_queue_.pop_back();
+    }
+
+    using LanguageGroup =
+        std::pair<std::string, std::vector<const ServerRequestInfo*>>;
+    std::vector<LanguageGroup> language_groups;
+    for (const auto& request_info : batch) {
+      // Manta requests forward images eligible for captions, icons, or OCR so
+      // the server can select signals from the encoded image dimensions.
+      ReportImageRequestIncludesDesc(request_info.desc_requested);
+      ReportImageRequestIncludesIcon(request_info.icon_requested);
+
+      // Group eligible requests by exact `desc_lang_tag` in chronological
+      // arrival order because each Manta request carries a single shared
+      // language context.
+      auto group_it = std::ranges::find(language_groups,
+                                        request_info.request_key.desc_lang_tag,
+                                        &LanguageGroup::first);
+      if (group_it == language_groups.end()) {
+        language_groups.emplace_back(
+            request_info.request_key.desc_lang_tag,
+            std::vector<const ServerRequestInfo*>{&request_info});
+      } else {
+        group_it->second.push_back(&request_info);
+      }
+    }
+
+    for (const auto& [lang_tag, group_items] : language_groups) {
+      manta::anchovy::ImageDescriptionBatchRequest batch_request(lang_tag);
+      batch_request.images.reserve(group_items.size());
+      std::vector<RequestKey> group_keys;
+      group_keys.reserve(group_items.size());
+
+      for (size_t i = 0; i < group_items.size(); ++i) {
+        // Populate per-request decimal indices ("0".."K-1") rather than sending
+        // visited image URLs (`source_id`) in `tag`.
+        batch_request.images.emplace_back(base::NumberToString(i),
+                                          group_items[i]->image_bytes);
+        group_keys.push_back(group_items[i]->request_key);
+      }
+
+      const base::Time now = base::Time::Now();
+      anchovy_provider_->GetImageDescriptions(
+          batch_request, GetMantaTrafficAnnotation(),
+          base::BindOnce(&Annotator::OnMantaBatchResponseReceived,
+                         weak_factory_.GetWeakPtr(), std::move(group_keys),
+                         now));
+    }
+    return;
+  }
+
   // Take last n elements (or all elements if there are less than n).
   const auto begin =
       server_request_queue_.end() -
       std::min<size_t>(server_request_queue_.size(), batch_size_);
   const auto end = server_request_queue_.end();
 
-  // Use anchovy if the flag is enabled.
-
-  if (features::IsImageDescriptionsAlternateRoutingEnabled()) {
-    CHECK(anchovy_provider_);
-    // The set of request keys relevant for this request.
-    std::set<RequestKey> request_keys;
-    for (std::deque<ServerRequestInfo>::iterator it = begin; it != end; it++) {
-      request_keys.insert(it->request_key);
-      manta::anchovy::ImageDescriptionRequest request = {
-          it->request_key.source_id, it->request_key.desc_lang_tag,
-          it->image_bytes};
-      const auto now = base::Time::Now();
-      anchovy_provider_->GetImageDescription(
-          request, GetTrafficAnnotation(),
-          base::BindOnce(&Annotator::OnMantaResponseReceived,
-                         weak_factory_.GetWeakPtr(), it->request_key, now));
-    }
-  } else {
-    // The set of request keys relevant for this request.
-    std::set<RequestKey> request_keys;
-    for (std::deque<ServerRequestInfo>::iterator it = begin; it != end; it++) {
-      request_keys.insert(it->request_key);
-    }
-
-    // Kick off server communication.
-    std::unique_ptr<network::SimpleURLLoader> url_loader =
-        MakeRequestLoader(pixels_server_url_, api_key_);
-    url_loader->AttachStringForUpload(FormatJsonRequest(begin, end),
-                                      "application/json");
-    ongoing_server_requests_.push_back(std::move(url_loader));
-    ongoing_server_requests_.back()->DownloadToString(
-        url_loader_factory_.get(),
-        base::BindOnce(&Annotator::OnServerResponseReceived,
-                       weak_factory_.GetWeakPtr(), request_keys,
-                       --ongoing_server_requests_.end()),
-        kImageAnnotationMaxResponseSize);
+  // The set of request keys relevant for this request.
+  std::set<RequestKey> request_keys;
+  for (std::deque<ServerRequestInfo>::iterator it = begin; it != end; it++) {
+    request_keys.insert(it->request_key);
   }
+
+  // Kick off server communication.
+  std::unique_ptr<network::SimpleURLLoader> url_loader =
+      MakeRequestLoader(pixels_server_url_, api_key_);
+  url_loader->AttachStringForUpload(FormatJsonRequest(begin, end),
+                                    "application/json");
+  ongoing_server_requests_.push_back(std::move(url_loader));
+  ongoing_server_requests_.back()->DownloadToString(
+      url_loader_factory_.get(),
+      base::BindOnce(&Annotator::OnServerResponseReceived,
+                     weak_factory_.GetWeakPtr(), request_keys,
+                     --ongoing_server_requests_.end()),
+      kImageAnnotationMaxResponseSize);
 
   server_request_queue_.erase(begin, end);
 }
 
-void Annotator::OnMantaResponseReceived(const RequestKey& request_key,
-                                        const base::Time request_time,
-                                        base::DictValue dict,
-                                        manta::MantaStatus status) {
-  const auto now = base::Time::Now();
-  const auto delta = now - request_time;
-  ReportServerLatency(delta);
+std::vector<mojom::AnnotationPtr> Annotator::ExtractMantaAnnotations(
+    const base::ListValue& results_list) const {
+  // Candidate selection and scoring overview:
+  // 1. Each response entry is bucketed into one of five categories: ICON (UI
+  //    icon enum identifier), PRIMARY_CAPTION (full conceptual sentence),
+  //    SECONDARY_CAPTION (noun-phrase appendix), LABEL (single-word
+  //    object/entity tag), or OCR (extracted text). Within each bucket, only
+  //    the entry with the highest non-negative score is retained (first entry
+  //    wins ties; scores > 1.0 are clamped to 1.0 for averaging, histograms,
+  //    and Mojo output; OCR entries must meet `min_ocr_confidence_`).
+  // 2. If an ICON candidate is present, it takes precedence over captions and
+  //    labels (suppressing PRIMARY_CAPTION, SECONDARY_CAPTION, and LABEL, and
+  //    skipping `ReportDescAnnotation`, matching legacy icon handling).
+  // 3. Otherwise, PRIMARY_CAPTION takes priority over LABEL even if a LABEL
+  //    has a higher raw confidence score:
+  //    - If both PRIMARY_CAPTION and SECONDARY_CAPTION are present, their texts
+  //      are joined with a newline and their clamped scores are averaged.
+  //    - If only PRIMARY_CAPTION is present, it is used directly.
+  //    - If no PRIMARY_CAPTION is present, any orphan SECONDARY_CAPTION is
+  //      ignored and the highest-scoring LABEL is used as a fallback.
+  // 4. The highest-scoring OCR annotation (if any) is emitted after any icon
+  //    or description annotation, and UMA metrics are reported once for each
+  //    emitted description or OCR annotation.
+  const base::DictValue* best_icon = nullptr;
+  std::optional<double> best_icon_score;
+  const base::DictValue* best_primary_caption = nullptr;
+  std::optional<double> best_primary_caption_score;
+  const base::DictValue* best_secondary_caption = nullptr;
+  std::optional<double> best_secondary_caption_score;
+  const base::DictValue* best_label = nullptr;
+  std::optional<double> best_label_score;
+  const base::DictValue* best_ocr = nullptr;
+  std::optional<double> best_ocr_score;
 
-  if (dict.empty()) {
-    ProcessResult(request_key, {});
-    return;
-  }
+  for (const auto& result : results_list) {
+    const auto* result_dict = result.GetIfDict();
+    if (!result_dict) {
+      continue;
+    }
+    const auto* text = result_dict->FindString("text");
+    const auto* type = result_dict->FindString("type");
+    const auto score = result_dict->FindDouble("score");
+    if (!text || text->empty() || !type || !score.has_value() || *score < 0.0) {
+      continue;
+    }
 
-  auto* results_list = dict.FindList("results");
-
-  if (!results_list || results_list->size() == 0) {
-    ProcessResult(request_key, {});
-    return;
-  }
-
-  if (status.status_code == manta::MantaStatusCode::kOk) {
-    // Find the result with the best score.
-    base::DictValue* best = nullptr;
-    std::optional<double> best_score;
-
-    // Store OCR values separately.
-    base::DictValue* best_ocr = nullptr;
-    std::optional<double> best_ocr_score;
-
-    for (auto& result : *results_list) {
-      auto* result_dict = result.GetIfDict();
-      CHECK(result_dict);
-      auto score = result_dict->FindDouble("score");
-      CHECK(score.has_value());
-      auto* type = result_dict->FindString("type");
-      CHECK(type);
-
-      // The better score in image descriptions is the larger number.
-      if (*type == manta::anchovy::kTypeOcr) {
-        ReportOcrAnnotation(*score, false);
-        if (!best_ocr_score.has_value() || *score > *best_ocr_score) {
-          best_ocr_score = score;
-          best_ocr = result_dict;
-        }
-      } else if (auto itr = kAnnotationTypes.find(*type);
-                 itr != kAnnotationTypes.end()) {
-        // Ignore unrecognized or standalone secondary caption types rather than
-        // failing CHECK(annotation_type.has_value()) downstream.
-        ReportDescAnnotation(itr->second, *score, false);
-        if (!best_score.has_value() || *score > *best_score) {
-          best_score = score;
-          best = result_dict;
-        }
+    if (*type == manta::anchovy::kTypeOcr) {
+      // Enforce the minimum OCR confidence threshold before accepting OCR text
+      // (comparing as float because `OutputData::score` is a wire float).
+      if (static_cast<float>(*score) <
+          static_cast<float>(min_ocr_confidence_)) {
+        continue;
+      }
+      if (!best_ocr_score.has_value() || *score > *best_ocr_score) {
+        best_ocr_score = score;
+        best_ocr = result_dict;
+      }
+    } else if (*type == manta::anchovy::kTypeIcon) {
+      // Keep the highest-scoring icon candidate (first entry wins ties).
+      if (!best_icon_score.has_value() || *score > *best_icon_score) {
+        best_icon_score = score;
+        best_icon = result_dict;
+      }
+    } else if (*type == manta::anchovy::kTypePrimaryCaption ||
+               *type == manta::anchovy::kTypeCaption) {
+      if (!best_primary_caption_score.has_value() ||
+          *score > *best_primary_caption_score) {
+        best_primary_caption_score = score;
+        best_primary_caption = result_dict;
+      }
+    } else if (*type == manta::anchovy::kTypeSecondaryCaption) {
+      if (!best_secondary_caption_score.has_value() ||
+          *score > *best_secondary_caption_score) {
+        best_secondary_caption_score = score;
+        best_secondary_caption = result_dict;
+      }
+    } else if (*type == manta::anchovy::kTypeLabel) {
+      if (!best_label_score.has_value() || *score > *best_label_score) {
+        best_label_score = score;
+        best_label = result_dict;
       }
     }
+  }
 
-    std::vector<mojom::AnnotationPtr> annotations;
+  std::vector<mojom::AnnotationPtr> annotations;
+  if (best_icon) {
+    // Suppress captions and labels (matching legacy icon precedence), and
+    // intentionally emit the icon before OCR for consistency with
+    // caption-before-OCR (legacy `UnpackJsonResponse` appended the icon after
+    // OCR). Construct the icon directly rather than adding `kIcon` to
+    // legacy-shared `kAnnotationTypes`, and skip `ReportDescAnnotation`, which
+    // only supports OCR, Label, and Caption.
+    const std::string* icon_text = best_icon->FindString("text");
+    CHECK(icon_text);
+    annotations.push_back(
+        mojom::Annotation::New(mojom::AnnotationType::kIcon,
+                               std::min(*best_icon_score, 1.0), *icon_text));
+  } else if (best_primary_caption) {
+    if (best_secondary_caption) {
+      // Join the primary conceptual caption and secondary noun-phrase appendix
+      // with a newline and average their clamped scores, matching the legacy
+      // server.
+      const std::string* primary_text =
+          best_primary_caption->FindString("text");
+      const std::string* secondary_text =
+          best_secondary_caption->FindString("text");
+      const double avg_score = (std::min(*best_primary_caption_score, 1.0) +
+                                std::min(*best_secondary_caption_score, 1.0)) /
+                               2.0;
+      ReportDescAnnotation(mojom::AnnotationType::kCaption, avg_score, false);
+      annotations.push_back(
+          mojom::Annotation::New(mojom::AnnotationType::kCaption, avg_score,
+                                 *primary_text + "\n" + *secondary_text));
+    } else {
+      // Emit the primary caption directly when no secondary caption is present.
+      mojom::AnnotationPtr annotation =
+          CreateAnnotationFromMantaResponse(*best_primary_caption);
+      ReportDescAnnotation(annotation->type, annotation->score, false);
+      annotations.push_back(std::move(annotation));
+    }
+  } else if (best_label) {
+    // Fall back to the highest-scoring label only when no primary caption is
+    // available (ignoring any orphan secondary caption).
+    mojom::AnnotationPtr annotation =
+        CreateAnnotationFromMantaResponse(*best_label);
+    ReportDescAnnotation(annotation->type, annotation->score, false);
+    annotations.push_back(std::move(annotation));
+  }
 
-    if (best) {
-      annotations.push_back(CreateAnnotationFromMantaResponse(*best));
+  if (best_ocr) {
+    // Emit the highest-scoring OCR annotation after any icon or description.
+    mojom::AnnotationPtr annotation =
+        CreateAnnotationFromMantaResponse(*best_ocr);
+    ReportOcrAnnotation(annotation->score, false);
+    annotations.push_back(std::move(annotation));
+  }
+
+  return annotations;
+}
+
+void Annotator::OnMantaBatchResponseReceived(
+    std::vector<RequestKey> request_keys,
+    const base::Time request_time,
+    base::DictValue dict,
+    manta::MantaStatus status) {
+  // Record latency once per HTTP batch response rather than per image.
+  ReportServerLatency(base::Time::Now() - request_time);
+
+  const std::set<RequestKey> all_keys(request_keys.begin(), request_keys.end());
+
+  // Check for a non-OK Manta status first so failed batch requests are logged
+  // and every queued image in the batch resolves cleanly in ProcessResults().
+  if (status.status_code != manta::MantaStatusCode::kOk) {
+    DVLOG(1) << "Manta image annotation batch request failed with status: "
+             << base::ToString(status.status_code);
+    ProcessResults(all_keys, {}, MantaImageResult::kRequestFailed);
+    return;
+  }
+
+  const base::DictValue* results_by_tag =
+      dict.FindDict(manta::anchovy::kResultsByTagKey);
+  if (!results_by_tag || results_by_tag->empty()) {
+    ProcessResults(all_keys, {}, MantaImageResult::kEmptyResponse);
+    return;
+  }
+
+  std::map<std::string, mojom::AnnotateImageResultPtr> results;
+  std::set<RequestKey> filtered_keys;
+  for (size_t i = 0; i < request_keys.size(); ++i) {
+    // `SendRequestBatchToServer` sent `request_keys[i]` with tag `"i"`, and
+    // `AnchovyProtoHelper` groups all candidates echoed with tag `"i"` under
+    // `results_by_tag["i"]`. Look up only expected indices ("0".."K-1"),
+    // ignoring any extraneous or untagged entries returned by the server.
+    const base::ListValue* tag_results =
+        results_by_tag->FindList(base::NumberToString(i));
+    if (!tag_results || tag_results->empty()) {
+      continue;
     }
 
-    if (best_ocr) {
-      annotations.push_back(CreateAnnotationFromMantaResponse(*best_ocr));
+    std::vector<mojom::AnnotationPtr> annotations =
+        ExtractMantaAnnotations(*tag_results);
+    // Only populate and cache results for images that yielded at least one
+    // valid annotation; omitted or fully filtered tags remain absent from
+    // `results` so ProcessResult() resolves them with kFailure without caching.
+    if (!annotations.empty()) {
+      results[request_keys[i].MakeImageId()] =
+          mojom::AnnotateImageResult::NewAnnotations(std::move(annotations));
+    } else {
+      filtered_keys.insert(request_keys[i]);
     }
+  }
 
-    // Add all annotations for the image.
-    std::string image_id = request_key.MakeImageId();
-    std::map<std::string, mojom::AnnotateImageResultPtr> results;
-    results[image_id] =
-        mojom::AnnotateImageResult::NewAnnotations(std::move(annotations));
-    // Process the result from manta.
-    ProcessResult(request_key, std::move(results));
-  } else {
-    LOG(ERROR) << "\nRequest for: " << request_key.source_id << " Failed: \n"
-               << base::ToString(status.status_code);
+  for (const auto& request_key : all_keys) {
+    ProcessResult(request_key, results,
+                  filtered_keys.contains(request_key)
+                      ? MantaImageResult::kAllCandidatesFiltered
+                      : MantaImageResult::kEmptyResponse);
   }
 }
 
@@ -1007,7 +1306,8 @@ void Annotator::OnServerResponseReceived(
 
 void Annotator::ProcessResult(
     const RequestKey& request_key,
-    const std::map<std::string, mojom::AnnotateImageResultPtr>& results) {
+    const std::map<std::string, mojom::AnnotateImageResultPtr>& results,
+    const std::optional<MantaImageResult> manta_failure_result) {
   pending_requests_.erase(request_key);
 
   // The lookup will be successful if there is a valid result (i.e. not an
@@ -1038,21 +1338,31 @@ void Annotator::ProcessResult(
   const auto client_result = result_lookup != results.end()
                                  ? ClientResult::kSucceeded
                                  : ClientResult::kFailed;
+  const std::optional<MantaImageResult> manta_result =
+      result_lookup != results.end()
+          ? (manta_failure_result.has_value()
+                 ? std::optional(MantaImageResult::kSucceeded)
+                 : std::nullopt)
+          : manta_failure_result;
 
   // Notify clients of success or failure.
   for (auto& info : request_info_it->second) {
     std::move(info.callback).Run(image_result.Clone());
     ReportClientResult(client_result);
+    if (manta_result.has_value()) {
+      ReportMantaImageResult(*manta_result);
+    }
   }
   request_infos_.erase(request_info_it);
 }
 
 void Annotator::ProcessResults(
     const std::set<RequestKey>& request_keys,
-    const std::map<std::string, mojom::AnnotateImageResultPtr>& results) {
+    const std::map<std::string, mojom::AnnotateImageResultPtr>& results,
+    const std::optional<MantaImageResult> manta_failure_result) {
   // Process each request key for which we expect to have results.
   for (const RequestKey& request_key : request_keys) {
-    ProcessResult(request_key, results);
+    ProcessResult(request_key, results, manta_failure_result);
   }
 }
 
@@ -1070,6 +1380,10 @@ void Annotator::RemoveRequestInfo(
   // Notify client of cancellation / failure.
   ReportClientResult(canceled ? ClientResult::kCanceled
                               : ClientResult::kFailed);
+  if (features::IsImageDescriptionsAlternateRoutingEnabled()) {
+    ReportMantaImageResult(canceled ? MantaImageResult::kCanceled
+                                    : MantaImageResult::kLocalProcessingFailed);
+  }
   std::move(request_info_it->callback)
       .Run(mojom::AnnotateImageResult::NewErrorCode(
           canceled ? mojom::AnnotateImageError::kCanceled

@@ -22,9 +22,6 @@ bool RenderViewHostDelegate::IsGuest() {
   return false;
 }
 
-std::optional<SkColor> RenderViewHostDelegate::GetBaseBackgroundColor() {
-  return std::nullopt;
-}
 
 bool RenderViewHostDelegate::GetSkipBlockingParser() {
   return skip_blocking_parser_;

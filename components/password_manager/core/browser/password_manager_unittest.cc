@@ -54,7 +54,8 @@
 #include "components/password_manager/core/browser/mock_webauthn_credentials_delegate.h"
 #include "components/password_manager/core/browser/password_autofill_manager.h"
 #include "components/password_manager/core/browser/password_bubble_experiment.h"
-#include "components/password_manager/core/browser/password_change_service_interface.h"
+#include "components/password_manager/core/browser/password_change/mock_password_change_service.h"
+#include "components/password_manager/core/browser/password_change/password_change_service_interface.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_form_manager.h"
 #include "components/password_manager/core/browser/password_form_manager_for_ui.h"
@@ -64,6 +65,7 @@
 #include "components/password_manager/core/browser/password_manager_driver.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_manager_test_utils.h"
+#include "components/password_manager/core/browser/password_store/actionable_error.h"
 #include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/test_password_store.h"
@@ -193,20 +195,6 @@ class MockStoreResultFilter : public StubCredentialsFilter {
   MOCK_CONST_METHOD1(ShouldSaveGaiaPasswordHash, bool(const PasswordForm&));
   MOCK_CONST_METHOD1(ShouldSaveEnterprisePasswordHash,
                      bool(const PasswordForm&));
-};
-
-class MockPasswordChangeService : public PasswordChangeServiceInterface {
- public:
-  MOCK_METHOD(bool, IsPasswordChangeAvailable, (), (const, override));
-  MOCK_METHOD(bool,
-              IsPasswordChangeSupported,
-              (const PasswordForm&, bool),
-              (const, override));
-  MOCK_METHOD(void,
-              RecordLoginAttemptQuality,
-              (password_manager::LogInWithChangedPasswordOutcome, const GURL&),
-              (const, override));
-  MOCK_METHOD(void, AddChangePasswordUrlOverride, (const GURL&), (override));
 };
 
 class MockPasswordManagerClient : public StubPasswordManagerClient {
@@ -445,7 +433,7 @@ void SanitizeFormData(FormData* form) {
 const ukm::mojom::UkmEntry* GetMetricEntry(
     const ukm::TestUkmRecorder& test_ukm_recorder,
     std::string_view entry) {
-  std::vector<raw_ptr<const ukm::mojom::UkmEntry, VectorExperimental>>
+  std::vector<raw_ptr<const ukm::mojom::UkmEntry, DanglingUntriaged>>
       ukm_entries = test_ukm_recorder.GetEntriesByName(entry);
   EXPECT_EQ(1u, ukm_entries.size());
   return ukm_entries[0];
@@ -2283,7 +2271,140 @@ TEST_P(PasswordManagerTest, SavingBlockedByTrustedVaultErrorMetric) {
   histogram_tester.ExpectUniqueSample(
       "PasswordManager.SavingBlockedByTrustedVaultErrorOnSuccessfulLogin",
       expected_saving_blocked_by_trusted_vault_error, 1);
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.SavingBlockedByPassphraseErrorOnSuccessfulLogin", false,
+      1);
+#else
+  histogram_tester.ExpectTotalCount(
+      "PasswordManager.SavingBlockedByPassphraseErrorOnSuccessfulLogin", 0);
+#endif
 }
+
+TEST_P(PasswordManagerTest, SavingBlockedByPassphraseErrorMetric) {
+  base::test::ScopedFeatureList feature_list{
+      password_manager::features::
+          kPasswordSaveInContextPassphraseErrorResolution};
+
+  syncer::TestSyncService sync_service;
+  ON_CALL(client_, GetSyncService()).WillByDefault(Return(&sync_service));
+
+  if (ShouldEnableAccountStorage()) {
+    ON_CALL(*client_.GetPasswordFeatureManager(), IsAccountStorageActive())
+        .WillByDefault(Return(true));
+    account_store_->SetError(ActionableError::kNeedsPassphrase);
+  } else {
+    store_->SetError(ActionableError::kNeedsPassphrase);
+  }
+
+  FormData observed_form = MakeSimpleFormData();
+  manager()->OnPasswordFormsParsed(&driver_, {observed_form});
+  manager()->OnPasswordFormsRendered(&driver_, {observed_form});
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return manager()->HaveFormManagersReceivedData(&driver_); }));
+
+  manager()->OnPasswordFormSubmitted(&driver_, observed_form);
+
+  base::HistogramTester histogram_tester;
+  EXPECT_CALL(client_, IsSavingAndFillingEnabled).WillRepeatedly(Return(true));
+  manager()->OnPasswordFormsRendered(&driver_, {});
+
+  // On platforms other than Android, `IsAbleToSavePasswords()` currently only
+  // checks the profile store.
+  bool expected_able_to_save = ShouldEnableAccountStorage();
+#if BUILDFLAG(IS_ANDROID)
+  expected_able_to_save = false;
+#endif
+
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.AbleToSavePasswordsOnSuccessfulLogin",
+      expected_able_to_save, 1);
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.SavingBlockedByPassphraseErrorOnSuccessfulLogin", true,
+      1);
+#else
+  // Passphrase error resolution in context is desktop-only.
+  histogram_tester.ExpectTotalCount(
+      "PasswordManager.SavingBlockedByPassphraseErrorOnSuccessfulLogin", 0);
+#endif
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.SavingBlockedByTrustedVaultErrorOnSuccessfulLogin",
+      false, 1);
+}
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+TEST_P(PasswordManagerTest,
+       SavingBlockedByPassphraseErrorWhenFeatureEnabledPromptsToSave) {
+  base::test::ScopedFeatureList feature_list{
+      password_manager::features::
+          kPasswordSaveInContextPassphraseErrorResolution};
+
+  syncer::TestSyncService sync_service;
+  ON_CALL(client_, GetSyncService()).WillByDefault(Return(&sync_service));
+  store_->SetError(ActionableError::kNeedsPassphrase);
+  if (ShouldEnableAccountStorage()) {
+    ON_CALL(*client_.GetPasswordFeatureManager(), IsAccountStorageActive())
+        .WillByDefault(Return(true));
+    account_store_->SetError(ActionableError::kNeedsPassphrase);
+  }
+
+  FormData observed_form = MakeSimpleFormData();
+  manager()->OnPasswordFormsParsed(&driver_, {observed_form});
+  manager()->OnPasswordFormsRendered(&driver_, {observed_form});
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return manager()->HaveFormManagersReceivedData(&driver_); }));
+
+  EXPECT_CALL(client_, IsSavingAndFillingEnabled).WillRepeatedly(Return(true));
+  manager()->OnPasswordFormSubmitted(&driver_, observed_form);
+
+  base::HistogramTester histogram_tester;
+  EXPECT_CALL(client_, PromptUserToSaveOrUpdatePassword);
+  manager()->OnPasswordFormsRendered(&driver_, {});
+
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.AbleToSavePasswordsOnSuccessfulLogin", false, 1);
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.SavingBlockedByPassphraseErrorOnSuccessfulLogin", true,
+      1);
+}
+
+TEST_P(PasswordManagerTest,
+       SavingBlockedByPassphraseErrorWhenFeatureDisabledDoesNotPrompt) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      password_manager::features::
+          kPasswordSaveInContextPassphraseErrorResolution);
+
+  syncer::TestSyncService sync_service;
+  ON_CALL(client_, GetSyncService()).WillByDefault(Return(&sync_service));
+  store_->SetError(ActionableError::kNeedsPassphrase);
+  if (ShouldEnableAccountStorage()) {
+    ON_CALL(*client_.GetPasswordFeatureManager(), IsAccountStorageActive())
+        .WillByDefault(Return(true));
+    account_store_->SetError(ActionableError::kNeedsPassphrase);
+  }
+
+  FormData observed_form = MakeSimpleFormData();
+  manager()->OnPasswordFormsParsed(&driver_, {observed_form});
+  manager()->OnPasswordFormsRendered(&driver_, {observed_form});
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return manager()->HaveFormManagersReceivedData(&driver_); }));
+
+  EXPECT_CALL(client_, IsSavingAndFillingEnabled).WillRepeatedly(Return(true));
+  manager()->OnPasswordFormSubmitted(&driver_, observed_form);
+
+  base::HistogramTester histogram_tester;
+  EXPECT_CALL(client_, PromptUserToSaveOrUpdatePassword).Times(0);
+  manager()->OnPasswordFormsRendered(&driver_, {});
+
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.AbleToSavePasswordsOnSuccessfulLogin", false, 1);
+  histogram_tester.ExpectUniqueSample(
+      "PasswordManager.SavingBlockedByPassphraseErrorOnSuccessfulLogin", false,
+      1);
+}
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 
 TEST_P(PasswordManagerTest,
        MetricsReportedLogInFailedWithPrimaryPasswordChangeSubmission) {
@@ -3708,8 +3829,6 @@ TEST_P(PasswordManagerTest, PasswordGenerationPresavePassword) {
                FormFetcher::State::NOT_WAITING;
   }));
 
-  base::HistogramTester histogram_tester;
-
   // The user accepts a generated password.
   form.password_value = PasswordString(u"password");
   manager()->OnPresaveGeneratedPassword(&driver_, form.form_data,
@@ -3735,8 +3854,6 @@ TEST_P(PasswordManagerTest, PasswordGenerationPresavePassword) {
       GetAllLoginsSync(store_.get()),
       ElementsAre(Pair(sanitized_updated_form.signon_realm,
                        ElementsAre(FormMatches(sanitized_updated_form)))));
-  histogram_tester.ExpectUniqueSample(
-      "PasswordManager.GeneratedFormHasNoFormManager", false, 2);
 
   // The user removes the generated password.
   manager()->OnPasswordNoLongerGenerated(&driver_, updated_form.form_data);
@@ -3745,15 +3862,12 @@ TEST_P(PasswordManagerTest, PasswordGenerationPresavePassword) {
 }
 
 TEST_P(PasswordManagerTest, PasswordGenerationPresavePassword_NoFormManager) {
-  // Checks that GeneratedFormHasNoFormManager metric is sent if there is no
-  // corresponding PasswordFormManager for the given form. It should be uncommon
-  // case.
+  // Checks that nothing is presaved if there is no corresponding
+  // `PasswordFormManager` for the given form. It should be an uncommon case.
   std::vector<FormData> observed;
   manager()->OnPasswordFormsParsed(&driver_, observed);
   manager()->OnPasswordFormsRendered(&driver_, observed);
   task_environment_.RunUntilIdle();
-
-  base::HistogramTester histogram_tester;
 
   // The user accepts a generated password.
   FormData form_data(MakeSignUpFormData());
@@ -3765,8 +3879,6 @@ TEST_P(PasswordManagerTest, PasswordGenerationPresavePassword_NoFormManager) {
                                         form_data.fields()[1].value());
   task_environment_.RunUntilIdle();
   EXPECT_TRUE(GetAllLoginsSync(store_.get()).empty());
-  histogram_tester.ExpectUniqueSample(
-      "PasswordManager.GeneratedFormHasNoFormManager", true, 1);
 }
 
 TEST_P(PasswordManagerTest, PasswordGenerationPresavePasswordAndLogin) {
@@ -3862,6 +3974,7 @@ TEST_P(PasswordManagerTest, GenerationTriggersFormManagerCreation) {
   EXPECT_TRUE(form.fields()[1].IsPasswordInputElement());
   PasswordString generated_password;
 
+  ON_CALL(client_, IsSavingAndFillingEnabled).WillByDefault(Return(true));
   EXPECT_CALL(driver_, GeneratedPasswordAccepted)
       .WillOnce(SaveArg<0>(&generated_password));
   manager()->OnGeneratedPasswordAccepted(&driver_, form,
@@ -3870,6 +3983,50 @@ TEST_P(PasswordManagerTest, GenerationTriggersFormManagerCreation) {
 
   EXPECT_THAT(manager()->form_managers(), SizeIs(1));
   EXPECT_EQ(generated_password, u"generated_password");
+}
+
+// Tests that generation callbacks after `IsSavingAndFillingEnabled` turns false
+// mid-page neither accept a new password nor delete a presaved one.
+TEST_P(PasswordManagerTest, GenerationIgnoredWhenSavingDisabledMidPage) {
+  FormData form(MakeSignUpFormData());
+  manager()->OnPasswordFormsParsed(&driver_, {form});
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return manager()->HaveFormManagersReceivedData(&driver_); }));
+
+  bool saving_enabled = true;
+  ON_CALL(client_, IsSavingAndFillingEnabled)
+      .WillByDefault(testing::ReturnPointee(&saving_enabled));
+  manager()->OnPresaveGeneratedPassword(&driver_, form,
+                                        form.fields()[1].value());
+  ASSERT_FALSE(GetAllLoginsSync(store_.get()).empty());
+
+  saving_enabled = false;
+  EXPECT_CALL(driver_, GeneratedPasswordAccepted).Times(0);
+  manager()->SetGenerationElementAndTypeForForm(
+      &driver_, form.renderer_id(), form.fields()[1].renderer_id(),
+      autofill::password_generation::PasswordGenerationType::kAutomatic);
+  manager()->OnGeneratedPasswordAccepted(&driver_, form,
+                                         form.fields()[1].renderer_id(),
+                                         PasswordString(u"generated_password"));
+  manager()->OnPasswordNoLongerGenerated(&driver_, form);
+  EXPECT_FALSE(GetAllLoginsSync(store_.get()).empty());
+}
+
+// Tests that an existing `PasswordFormManager` stops sending fill data when
+// `IsFillingEnabled` turns false during the store fetch or before a refill.
+TEST_P(PasswordManagerTest, FillingBlockedWhenFillingDisabledAfterFormParsed) {
+  store_->AddLogin(FromPasswordForm(MakeSavedForm()));
+  const FormData form(MakeSimpleFormData());
+  bool filling_enabled = true;
+  ON_CALL(client_, IsFillingEnabled)
+      .WillByDefault(testing::ReturnPointee(&filling_enabled));
+
+  EXPECT_CALL(driver_, PropagateFillDataOnParsingCompletion).Times(0);
+  manager()->OnPasswordFormsParsed(&driver_, {form});
+  filling_enabled = false;
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return manager()->HaveFormManagersReceivedData(&driver_); }));
+  manager()->OnPasswordFormsParsed(&driver_, {form});
 }
 
 TEST_P(PasswordManagerTest, UpdateFormManagers) {
@@ -7295,7 +7452,8 @@ TEST_P(PasswordManagerTest, HatsSurveyNotTriggeredAfterAutomaticFilling) {
 TEST_P(PasswordManagerTest, MarksHasPasswordFormForFirstCctPageLoad) {
   ukm::TestAutoSetUkmRecorder test_ukm_recorder;
   auto first_cct_page_recorder =
-      std::make_unique<FirstCctPageLoadPasswordsUkmRecorder>(ukm::SourceId(1));
+      std::make_unique<FirstCctPageLoadPasswordsUkmRecorder>(
+          static_cast<ukm::SourceId>(1));
 
   ON_CALL(client_, GetFirstCctPageLoadUkmRecorder)
       .WillByDefault(Return(first_cct_page_recorder.get()));

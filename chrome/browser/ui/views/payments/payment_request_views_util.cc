@@ -7,6 +7,7 @@
 #include <memory>
 #include <utility>
 
+#include "base/i18n/language_tag.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/ui/views/chrome_typography.h"
 #include "chrome/browser/ui/views/payments/payment_request_dialog_view_ids.h"
@@ -140,7 +141,7 @@ std::unique_ptr<views::View> GetBaseProfileLabel(
 // GetBaseProfileLabel() for more documentation.
 std::unique_ptr<views::View> GetShippingAddressLabel(
     AddressStyleType type,
-    const std::string& locale,
+    const base::i18n::LanguageTag& locale,
     const autofill::AutofillProfile& profile,
     std::u16string* accessible_content,
     bool enabled) {
@@ -254,7 +255,7 @@ std::unique_ptr<views::View> CreateProductLogoFooterView() {
 
 std::unique_ptr<views::View> GetShippingAddressLabelWithMissingInfo(
     AddressStyleType type,
-    const std::string& locale,
+    const base::i18n::LanguageTag& locale,
     const autofill::AutofillProfile& profile,
     const PaymentsProfileComparator& comp,
     std::u16string* accessible_content,
@@ -276,7 +277,7 @@ std::unique_ptr<views::View> GetShippingAddressLabelWithMissingInfo(
 // TODO(anthonyvd): unit test the label layout.
 std::unique_ptr<views::View> GetContactInfoLabel(
     AddressStyleType type,
-    const std::string& locale,
+    const base::i18n::LanguageTag& locale,
     const autofill::AutofillProfile& profile,
     bool request_payer_name,
     bool request_payer_email,

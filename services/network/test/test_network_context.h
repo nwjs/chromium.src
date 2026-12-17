@@ -79,6 +79,7 @@ class TestNetworkContext : public mojom::NetworkContext {
       const net::CookieSettingOverrides& cookie_setting_overrides,
       const net::CookieSettingOverrides& devtools_cookie_setting_overrides,
       bool prefer_bound_cookie_context,
+      bool is_storage_access_potentially_allowed,
       mojo::PendingRemote<mojom::CookieAccessObserver> observer) override {}
   void GetRestrictedDeviceBoundSessionManager(
       mojo::PendingReceiver<mojom::RestrictedDeviceBoundSessionManager>
@@ -175,11 +176,14 @@ class TestNetworkContext : public mojom::NetworkContext {
       std::vector<mojom::MatchedNetworkConditionsPtr>) override {}
   void SetSocketLayerNetworkConditions(
       const base::UnguessableToken& throttling_profile_id,
+      const base::UnguessableToken& throttling_client_id,
+      uint64_t client_order,
       base::TimeDelta latency,
       double download_throughput_bytes_per_second,
       double upload_throughput_bytes_per_second) override {}
   void ClearSocketLayerNetworkConditions(
-      const base::UnguessableToken& throttling_profile_id) override {}
+      const base::UnguessableToken& throttling_profile_id,
+      const base::UnguessableToken& throttling_client_id) override {}
   void SetAcceptLanguage(const std::string& new_accept_language) override {}
   void SetEnableReferrers(bool enable_referrers) override {}
 #if BUILDFLAG(IS_CT_SUPPORTED)
@@ -395,6 +399,8 @@ class TestNetworkContext : public mojom::NetworkContext {
       ClearSharedDictionaryCacheForIsolationKeyCallback callback) override {}
   void ClearSharedDictionarySessionOnlyData(
       ClearSharedDictionarySessionOnlyDataCallback callback) override {}
+  void ClearDeviceBoundSessionsSessionOnlyData(
+      ClearDeviceBoundSessionsSessionOnlyDataCallback callback) override {}
 #if BUILDFLAG(ENABLE_DISK_CACHE_SQL_BACKEND)
   void RegisterHttpCacheClient(
       const net::NetworkIsolationKey& key,

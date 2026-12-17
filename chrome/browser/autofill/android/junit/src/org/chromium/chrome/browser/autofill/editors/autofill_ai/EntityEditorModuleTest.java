@@ -34,6 +34,7 @@ import static org.chromium.chrome.browser.autofill.editors.common.field.FieldPro
 import static org.chromium.chrome.browser.autofill.editors.common.field.FieldProperties.VALUE_CHANGED_CALLBACK;
 import static org.chromium.chrome.browser.autofill.editors.common.text_field.TextFieldProperties.TEXT_FIELD_TYPE;
 import static org.chromium.chrome.browser.autofill.editors.utils.TestUtils.setDropdownValue;
+import static org.chromium.components.autofill.autofill_ai.utils.TestUtils.getSaveWalletSourceNotice;
 
 import android.app.Activity;
 import android.graphics.drawable.ColorDrawable;
@@ -41,8 +42,10 @@ import android.graphics.drawable.Drawable;
 import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.ClickableSpan;
+import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -55,6 +58,7 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.mockito.quality.Strictness;
 import org.robolectric.Robolectric;
+import org.robolectric.Shadows;
 
 import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
@@ -67,6 +71,10 @@ import org.chromium.chrome.browser.autofill.AutofillProfileBridge;
 import org.chromium.chrome.browser.autofill.AutofillProfileBridgeJni;
 import org.chromium.chrome.browser.autofill.PersonalDataManager;
 import org.chromium.chrome.browser.autofill.PersonalDataManagerFactory;
+import org.chromium.chrome.browser.autofill.autofill_ai.EntityDataManager;
+import org.chromium.chrome.browser.autofill.autofill_ai.EntityDataManager.WalletSourceNotice;
+import org.chromium.chrome.browser.autofill.autofill_ai.EntityDataManagerFactory;
+import org.chromium.chrome.browser.autofill.autofill_ai.EntityDataManagerJni;
 import org.chromium.chrome.browser.autofill.editors.autofill_ai.EntityEditorCoordinator.Delegate;
 import org.chromium.chrome.browser.autofill.editors.common.EditorComponentsProperties.EditorItem;
 import org.chromium.chrome.browser.autofill.editors.common.EditorComponentsProperties.ItemType;
@@ -92,6 +100,7 @@ import org.chromium.components.autofill.autofill_ai.EntityInstance;
 import org.chromium.components.autofill.autofill_ai.EntityType;
 import org.chromium.components.autofill.autofill_ai.EntityTypeName;
 import org.chromium.components.autofill.autofill_ai.RecordType;
+import org.chromium.components.autofill.autofill_ai.utils.TestUtils;
 import org.chromium.components.autofill.payments.LegalMessageLine;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.signin.base.AccountInfo;
@@ -109,10 +118,12 @@ import java.util.List;
 @RunWith(BaseRobolectricTestRunner.class)
 @EnableFeatures({
     ChromeFeatureList.AUTOFILL_AI_WITH_DATA_SCHEMA,
-    ChromeFeatureList.AUTOFILL_AI_USE_MATERIAL_DATE_PICKER_IN_ENTITY_EDITOR
+    ChromeFeatureList.AUTOFILL_AI_USE_MATERIAL_DATE_PICKER_IN_ENTITY_EDITOR,
+    ChromeFeatureList.AUTOFILL_ENABLE_GRADIENT_GOOGLE_LOGOS
 })
 public class EntityEditorModuleTest {
     private static final String USER_EMAIL = "example@gmail.com";
+    private static final int[] WALLET_SOURCE_NOTICE_STRING_IDS = new int[] {101, 102, 103};
     private static final AttributeType PASSPORT_NAME_ATTRIBUTE_TYPE =
             new AttributeType(
                     /* typeName= */ AttributeTypeName.PASSPORT_NAME,
@@ -306,11 +317,14 @@ public class EntityEditorModuleTest {
     @Mock private HelpAndFeedbackLauncher mHelpAndFeedbackLauncher;
 
     @Mock private PersonalDataManager mPersonalDataManager;
+    @Mock private EntityDataManager mEntityDataManager;
     @Mock private AutofillProfileBridge.Natives mAutofillProfileBridgeJni;
+    @Mock private EntityDataManager.Natives mEntityDataManagerJni;
 
     @Captor private ArgumentCaptor<EntityInstance> mEntityInstanceCaptor;
 
     private TestActivity mActivity;
+    private String mWalletSourceNoticeText;
     private EntityEditorCoordinator mCoordinator;
     private View mContainerView;
 
@@ -319,10 +333,19 @@ public class EntityEditorModuleTest {
         IdentityServicesProvider.setIdentityManagerForTesting(mIdentityManager);
         when(mAutofillProfileBridgeJni.getSupportedCountries()).thenReturn(mSupportedCountries);
         AutofillProfileBridgeJni.setInstanceForTesting(mAutofillProfileBridgeJni);
+        EntityDataManagerJni.setInstanceForTesting(mEntityDataManagerJni);
+        EntityDataManagerFactory.setInstanceForTesting(mEntityDataManager);
         PersonalDataManagerFactory.setInstanceForTesting(mPersonalDataManager);
         HelpAndFeedbackLauncherFactory.setInstanceForTesting(mHelpAndFeedbackLauncher);
 
         mActivity = Robolectric.buildActivity(TestActivity.class).setup().get();
+        mWalletSourceNoticeText =
+                getSaveWalletSourceNotice(
+                        mActivity.getString(R.string.autofill_google_wallet_title), USER_EMAIL);
+        when(mEntityDataManagerJni.getWalletSaveEntityNotice(anyInt(), any()))
+                .thenReturn(
+                        new WalletSourceNotice(
+                                mWalletSourceNoticeText, WALLET_SOURCE_NOTICE_STRING_IDS));
     }
 
     @Test
@@ -388,15 +411,38 @@ public class EntityEditorModuleTest {
     }
 
     @Test
+    @EnableFeatures(ChromeFeatureList.AUTOFILL_ENABLE_GRADIENT_GOOGLE_LOGOS)
     public void testShowEditorDialogForNewWalletEntity() {
         when(mPersonalDataManager.getDefaultCountryCodeForNewAddress()).thenReturn("US");
         showEditorDialog(NEW_WALLET_PASSPORT);
         EditorDialogToolbar toolbar = mContainerView.findViewById(R.id.action_bar);
         assertEquals(PASSPORT_TYPE.getAddEntityTypeString(), toolbar.getTitle());
         assertTrue(toolbar.getBrandingIconForTest().isVisible());
+        ImageView brandingIcon = (ImageView) toolbar.getBrandingIconForTest().getActionView();
         assertEquals(
                 mActivity.getString(R.string.autofill_google_wallet_title),
-                toolbar.getBrandingIconForTest().getActionView().getContentDescription());
+                brandingIcon.getContentDescription());
+        assertEquals(
+                R.drawable.googlewallet_icon_with_gradient,
+                Shadows.shadowOf(brandingIcon.getDrawable()).getCreatedFromResId());
+        assertTrue(mCoordinator.getEditorModelForTest().get(EntityEditorProperties.VISIBLE));
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.AUTOFILL_ENABLE_GRADIENT_GOOGLE_LOGOS)
+    public void testShowEditorDialogForNewWalletEntityWithGradientGoogleLogosDisabled() {
+        when(mPersonalDataManager.getDefaultCountryCodeForNewAddress()).thenReturn("US");
+        showEditorDialog(NEW_WALLET_PASSPORT);
+        EditorDialogToolbar toolbar = mContainerView.findViewById(R.id.action_bar);
+        assertEquals(PASSPORT_TYPE.getAddEntityTypeString(), toolbar.getTitle());
+        assertTrue(toolbar.getBrandingIconForTest().isVisible());
+        ImageView brandingIcon = (ImageView) toolbar.getBrandingIconForTest().getActionView();
+        assertEquals(
+                mActivity.getString(R.string.autofill_google_wallet_title),
+                brandingIcon.getContentDescription());
+        assertEquals(
+                R.drawable.google_wallet_24dp,
+                Shadows.shadowOf(brandingIcon.getDrawable()).getCreatedFromResId());
         assertTrue(mCoordinator.getEditorModelForTest().get(EntityEditorProperties.VISIBLE));
     }
 
@@ -416,6 +462,56 @@ public class EntityEditorModuleTest {
         showEditorDialog(LOCAL_PASSPORT);
         mContainerView.findViewById(R.id.payments_edit_cancel_button).performClick();
         assertFalse(mCoordinator.getEditorModelForTest().get(EntityEditorProperties.VISIBLE));
+    }
+
+    /**
+     * Tests that the default button style has a filled Done button and a non-filled Cancel button.
+     */
+    @Test
+    public void testButtonStyles_Default() {
+        when(mPersonalDataManager.getDefaultCountryCodeForNewAddress()).thenReturn("US");
+        when(mEntityDataManager.mustShowEquallyWeightedButtons(EntityTypeName.PASSPORT))
+                .thenReturn(false);
+        showEditorDialog(LOCAL_PASSPORT);
+
+        PropertyModel model = mCoordinator.getEditorModelForTest();
+        assertFalse(model.get(EntityEditorProperties.EQUALLY_WEIGHTED_BUTTONS));
+
+        View doneButton = mContainerView.findViewById(R.id.editor_dialog_done_button);
+        View cancelButton = mContainerView.findViewById(R.id.payments_edit_cancel_button);
+        assertEquals(R.style.FilledButton, resolveButtonStyle(doneButton));
+        assertEquals(R.style.TextButton, resolveButtonStyle(cancelButton));
+    }
+
+    /** Tests that both buttons are filled if equally-weighted buttons must be shown. */
+    @Test
+    public void testButtonStyles_EquallyWeighted() {
+        when(mPersonalDataManager.getDefaultCountryCodeForNewAddress()).thenReturn("US");
+        when(mEntityDataManager.mustShowEquallyWeightedButtons(EntityTypeName.PASSPORT))
+                .thenReturn(true);
+        showEditorDialog(LOCAL_PASSPORT);
+
+        PropertyModel model = mCoordinator.getEditorModelForTest();
+        assertTrue(model.get(EntityEditorProperties.EQUALLY_WEIGHTED_BUTTONS));
+
+        View doneButton = mContainerView.findViewById(R.id.editor_dialog_done_button);
+        View cancelButton = mContainerView.findViewById(R.id.payments_edit_cancel_button);
+        assertEquals(R.style.FilledButton, resolveButtonStyle(doneButton));
+        assertEquals(R.style.FilledButton, resolveButtonStyle(cancelButton));
+
+        cancelButton.performClick();
+        assertFalse(model.get(EntityEditorProperties.VISIBLE));
+    }
+
+    /** Returns the resource ID of the current style for the given button. */
+    private static int resolveButtonStyle(View button) {
+        TypedValue buttonStyle = new TypedValue();
+        assertTrue(
+                button.getContext()
+                        .getTheme()
+                        .resolveAttribute(
+                                android.R.attr.buttonStyle, buttonStyle, /* resolveRefs= */ true));
+        return buttonStyle.resourceId;
     }
 
     @Test
@@ -523,18 +619,13 @@ public class EntityEditorModuleTest {
         when(mIdentityManager.getPrimaryAccountInfo()).thenReturn(mAccountInfo);
         showEditorDialog(WALLET_PASSPORT);
 
-        String walletTitle = mActivity.getString(R.string.autofill_google_wallet_title);
         String expectedNoticeText =
-                mActivity
-                        .getString(R.string.autofill_ai_save_entity_in_wallet_source_notice)
-                        .replace("$1", walletTitle)
-                        .replace("$2", walletTitle)
-                        .replace("$3", USER_EMAIL)
-                        .replace("<link>", "")
-                        .replace("</link>", "");
+                mWalletSourceNoticeText.replace("<link>", "").replace("</link>", "");
 
         PropertyModel model = mCoordinator.getEditorModelForTest();
         verifySourceNotice(model.get(EntityEditorProperties.EDITOR_FIELDS), expectedNoticeText);
+        verify(mEntityDataManagerJni)
+                .getWalletSaveEntityNotice(EntityTypeName.PASSPORT, USER_EMAIL);
     }
 
     @Test
@@ -554,15 +645,8 @@ public class EntityEditorModuleTest {
         showEditorDialog(NEW_WALLET_VEHICLE, response);
         shownWatcher.assertExpected();
 
-        String walletTitle = mActivity.getString(R.string.autofill_google_wallet_title);
         String expectedSourceNotice =
-                mActivity
-                        .getString(R.string.autofill_ai_save_entity_in_wallet_source_notice)
-                        .replace("$1", walletTitle)
-                        .replace("$2", walletTitle)
-                        .replace("$3", USER_EMAIL)
-                        .replace("<link>", "")
-                        .replace("</link>", "");
+                mWalletSourceNoticeText.replace("<link>", "").replace("</link>", "");
 
         String expectedFullText = expectedSourceNotice + "\n\nLegal disclaimer with link.";
         PropertyModel model = mCoordinator.getEditorModelForTest();
@@ -601,7 +685,11 @@ public class EntityEditorModuleTest {
 
         mContainerView.findViewById(R.id.editor_dialog_done_button).performClick();
         verify(mDelegate)
-                .onDone(mEntityInstanceCaptor.capture(), anyInt(), anyInt(), eq(legalMessageToken));
+                .onDone(
+                        mEntityInstanceCaptor.capture(),
+                        eq(WALLET_SOURCE_NOTICE_STRING_IDS),
+                        eq(R.string.done),
+                        eq(legalMessageToken));
         histogramWatcher.assertExpected();
     }
 
@@ -625,7 +713,12 @@ public class EntityEditorModuleTest {
         editorFields.get(4).model.set(VALUE, "XYZ123");
 
         mContainerView.findViewById(R.id.editor_dialog_done_button).performClick();
-        verify(mDelegate).onDone(mEntityInstanceCaptor.capture(), anyInt(), anyInt(), eq(null));
+        verify(mDelegate)
+                .onDone(
+                        mEntityInstanceCaptor.capture(),
+                        eq(WALLET_SOURCE_NOTICE_STRING_IDS),
+                        eq(R.string.done),
+                        eq(null));
         histogramWatcher.assertExpected();
     }
 
@@ -651,6 +744,48 @@ public class EntityEditorModuleTest {
 
         clickSourceNoticeLink();
         verify(mDelegate).onOpenGoogleWallet(true);
+    }
+
+    // Tests that a Wallet notice with `<privacy_link>` renders both links and routes clicks.
+    @Test
+    public void testWalletEntitySourceNotice_WithPrivacyPolicyLink() {
+        when(mIdentityManager.getPrimaryAccountInfo()).thenReturn(mAccountInfo);
+        String walletTitle = mActivity.getString(R.string.autofill_google_wallet_title);
+        String rawNotice = TestUtils.getPrivatePassSaveWalletSourceNotice(walletTitle, USER_EMAIL);
+        when(mEntityDataManagerJni.getWalletSaveEntityNotice(EntityTypeName.PASSPORT, USER_EMAIL))
+                .thenReturn(new WalletSourceNotice(rawNotice, WALLET_SOURCE_NOTICE_STRING_IDS));
+        showEditorDialog(PRIVATE_WALLET_PASSPORT);
+
+        ListModel<EditorItem> editorFields =
+                mCoordinator.getEditorModelForTest().get(EntityEditorProperties.EDITOR_FIELDS);
+        verifySourceNotice(
+                editorFields,
+                rawNotice
+                        .replace("<link>", "")
+                        .replace("</link>", "")
+                        .replace("<privacy_link>", "")
+                        .replace("</privacy_link>", ""));
+
+        Spanned noticeText = (Spanned) getSourceNoticeText(editorFields);
+        ClickableSpan[] spans = noticeText.getSpans(0, noticeText.length(), ClickableSpan.class);
+        assertEquals(2, spans.length);
+        assertEquals(
+                "how this info is used across Google",
+                noticeText
+                        .subSequence(
+                                noticeText.getSpanStart(spans[0]), noticeText.getSpanEnd(spans[0]))
+                        .toString());
+        assertEquals(
+                "Privacy Policy",
+                noticeText
+                        .subSequence(
+                                noticeText.getSpanStart(spans[1]), noticeText.getSpanEnd(spans[1]))
+                        .toString());
+
+        spans[0].onClick(null);
+        verify(mDelegate).onOpenGoogleWallet(true);
+        spans[1].onClick(null);
+        verify(mDelegate).onOpenPrivacyPolicy();
     }
 
     @Test
@@ -688,7 +823,7 @@ public class EntityEditorModuleTest {
         passportCountryItem.model.set(VALUE, "Germany");
 
         mContainerView.findViewById(R.id.editor_dialog_done_button).performClick();
-        verify(mDelegate).onDone(mEntityInstanceCaptor.capture(), anyInt(), anyInt(), any());
+        verify(mDelegate).onDone(mEntityInstanceCaptor.capture(), any(), anyInt(), any());
         EntityInstance updatedEntityInstance = mEntityInstanceCaptor.getValue();
 
         AttributeInstance passportName =
@@ -739,7 +874,7 @@ public class EntityEditorModuleTest {
                 DateFieldView.getMonthName(mActivity, /* month= */ 6));
         mContainerView.findViewById(R.id.editor_dialog_done_button).performClick();
         // Only the month is set, the date is not valid yet.
-        verify(mDelegate, times(0)).onDone(any(), anyInt(), anyInt(), any());
+        verify(mDelegate, times(0)).onDone(any(), any(), anyInt(), any());
         assertFalse(TextUtils.isEmpty(issueDateItem.model.get(ERROR_MESSAGE)));
         // The source notice is only show for required fields.
         assertFalse(sourceNoticeItem.model.get(NOTICE_VISIBLE));
@@ -747,7 +882,7 @@ public class EntityEditorModuleTest {
         setDropdownValue(issueDate.getDayPickerForTest(), "20");
         mContainerView.findViewById(R.id.editor_dialog_done_button).performClick();
         // Only the month and day are set, the date is not valid yet.
-        verify(mDelegate, times(0)).onDone(any(), anyInt(), anyInt(), any());
+        verify(mDelegate, times(0)).onDone(any(), any(), anyInt(), any());
         assertFalse(TextUtils.isEmpty(issueDateItem.model.get(ERROR_MESSAGE)));
         // The source notice is only show for required fields.
         assertFalse(sourceNoticeItem.model.get(NOTICE_VISIBLE));
@@ -755,7 +890,7 @@ public class EntityEditorModuleTest {
         setDropdownValue(issueDate.getYearPickerForTest(), "2026");
         mContainerView.findViewById(R.id.editor_dialog_done_button).performClick();
         // The date is completely valid, the editor should be closed now.
-        verify(mDelegate).onDone(mEntityInstanceCaptor.capture(), anyInt(), anyInt(), any());
+        verify(mDelegate).onDone(mEntityInstanceCaptor.capture(), any(), anyInt(), any());
 
         EntityInstance updatedEntityInstance = mEntityInstanceCaptor.getValue();
         AttributeInstance passportIssueDate =
@@ -811,7 +946,7 @@ public class EntityEditorModuleTest {
 
         mContainerView.findViewById(R.id.editor_dialog_done_button).performClick();
         // The passport number field is required, it's not possible to leave it empty.
-        verify(mDelegate, times(0)).onDone(any(), anyInt(), anyInt(), any());
+        verify(mDelegate, times(0)).onDone(any(), any(), anyInt(), any());
         assertFalse(TextUtils.isEmpty(passportNumberItem.model.get(ERROR_MESSAGE)));
         assertFalse(TextUtils.isEmpty(issueDateItem.model.get(ERROR_MESSAGE)));
         assertTrue(sourceNoticeItem.model.get(NOTICE_VISIBLE));
@@ -828,7 +963,7 @@ public class EntityEditorModuleTest {
         setDropdownValue(
                 issueDate.getMonthPickerForTest(), DateFieldView.getMonthDropdownHint(mActivity));
         mContainerView.findViewById(R.id.editor_dialog_done_button).performClick();
-        verify(mDelegate).onDone(mEntityInstanceCaptor.capture(), anyInt(), anyInt(), any());
+        verify(mDelegate).onDone(mEntityInstanceCaptor.capture(), any(), anyInt(), any());
 
         EntityInstance updatedEntityInstance = mEntityInstanceCaptor.getValue();
         // The name attribute should not be added to the entity because it wasn't set before.
@@ -897,7 +1032,7 @@ public class EntityEditorModuleTest {
 
         mContainerView.findViewById(R.id.editor_dialog_done_button).performClick();
         // The passport number field is required, it's not possible to leave it empty.
-        verify(mDelegate, times(0)).onDone(any(), anyInt(), anyInt(), any());
+        verify(mDelegate, times(0)).onDone(any(), any(), anyInt(), any());
         assertFalse(TextUtils.isEmpty(passportIssueDate.model.get(ERROR_MESSAGE)));
         assertFalse(TextUtils.isEmpty(passportExpirationDate.model.get(ERROR_MESSAGE)));
         assertTrue(sourceNotice.model.get(NOTICE_VISIBLE));
@@ -915,7 +1050,7 @@ public class EntityEditorModuleTest {
         assertFalse(sourceNotice.model.get(NOTICE_VISIBLE));
 
         mContainerView.findViewById(R.id.editor_dialog_done_button).performClick();
-        verify(mDelegate).onDone(mEntityInstanceCaptor.capture(), anyInt(), anyInt(), any());
+        verify(mDelegate).onDone(mEntityInstanceCaptor.capture(), any(), anyInt(), any());
 
         EntityInstance updatedEntityInstance = mEntityInstanceCaptor.getValue();
         // The name attribute should not be added to the entity because it wasn't set before.
@@ -952,7 +1087,7 @@ public class EntityEditorModuleTest {
 
         mContainerView.findViewById(R.id.editor_dialog_done_button).performClick();
         // The entity should not be saved because all required fields are left empty.
-        verify(mDelegate, times(0)).onDone(any(), anyInt(), anyInt(), any());
+        verify(mDelegate, times(0)).onDone(any(), any(), anyInt(), any());
         assertFalse(TextUtils.isEmpty(vehicleLicensePlate.model.get(ERROR_MESSAGE)));
         assertFalse(TextUtils.isEmpty(vehicleIdentificationNumber.model.get(ERROR_MESSAGE)));
         assertTrue(sourceNotice.model.get(NOTICE_VISIBLE));
@@ -974,7 +1109,7 @@ public class EntityEditorModuleTest {
         // Click the "Done" button and make sure that the editor is closed because only one required
         // attribute is required to save the entity.
         mContainerView.findViewById(R.id.editor_dialog_done_button).performClick();
-        verify(mDelegate).onDone(mEntityInstanceCaptor.capture(), anyInt(), anyInt(), any());
+        verify(mDelegate).onDone(mEntityInstanceCaptor.capture(), any(), anyInt(), any());
 
         EntityInstance updatedEntityInstance = mEntityInstanceCaptor.getValue();
         // The name attribute should not be added to the entity because it wasn't set before.
@@ -1037,7 +1172,7 @@ public class EntityEditorModuleTest {
 
         mContainerView.findViewById(R.id.editor_dialog_done_button).performClick();
         // The entity should not be saved because all required fields are left empty.
-        verify(mDelegate, times(0)).onDone(any(), anyInt(), anyInt(), any());
+        verify(mDelegate, times(0)).onDone(any(), any(), anyInt(), any());
         assertFalse(TextUtils.isEmpty(passportNameItem.model.get(ERROR_MESSAGE)));
         assertFalse(TextUtils.isEmpty(passportNumberItem.model.get(ERROR_MESSAGE)));
         assertFalse(TextUtils.isEmpty(passportIssueDateItem.model.get(ERROR_MESSAGE)));
@@ -1054,7 +1189,7 @@ public class EntityEditorModuleTest {
 
         passportNumberItem.model.set(VALUE, "AA123456BB");
         mContainerView.findViewById(R.id.editor_dialog_done_button).performClick();
-        verify(mDelegate).onDone(mEntityInstanceCaptor.capture(), anyInt(), anyInt(), any());
+        verify(mDelegate).onDone(mEntityInstanceCaptor.capture(), any(), anyInt(), any());
 
         EntityInstance updatedEntityInstance = mEntityInstanceCaptor.getValue();
         assertTrue(updatedEntityInstance.hasAttribute(PASSPORT_NUMBER_ATTRIBUTE_TYPE));
@@ -1112,7 +1247,7 @@ public class EntityEditorModuleTest {
         // Click the "Done" button and make sure that the editor is closed because there are no
         // required fields in the provided entity.
         mContainerView.findViewById(R.id.editor_dialog_done_button).performClick();
-        verify(mDelegate).onDone(mEntityInstanceCaptor.capture(), anyInt(), anyInt(), any());
+        verify(mDelegate).onDone(mEntityInstanceCaptor.capture(), any(), anyInt(), any());
     }
 
     private void showEditorDialog(EntityInstance entityInstance) {
@@ -1232,17 +1367,18 @@ public class EntityEditorModuleTest {
         spans[0].onClick(null);
     }
 
-    private void clickSourceNoticeLink() {
-        PropertyModel model = mCoordinator.getEditorModelForTest();
-        ListModel<EditorItem> editorFields = model.get(EntityEditorProperties.EDITOR_FIELDS);
-
+    private CharSequence getSourceNoticeText(ListModel<EditorItem> editorFields) {
         for (EditorItem item : editorFields) {
             if (item.type == NOTICE && item.model.get(SHOW_BACKGROUND)) {
-                CharSequence noticeText = item.model.get(NOTICE_TEXT);
-                clickClickableSpan(noticeText);
-                return;
+                return item.model.get(NOTICE_TEXT);
             }
         }
         fail("Source notice not found");
+        return "";
+    }
+
+    private void clickSourceNoticeLink() {
+        PropertyModel model = mCoordinator.getEditorModelForTest();
+        clickClickableSpan(getSourceNoticeText(model.get(EntityEditorProperties.EDITOR_FIELDS)));
     }
 }

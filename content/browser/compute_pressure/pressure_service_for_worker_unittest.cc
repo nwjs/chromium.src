@@ -157,6 +157,7 @@ class PressureServiceForDedicatedWorkerTest
         network::GetTestNetworkRestrictionsId(),
         mojo::PendingReceiver<blink::mojom::DedicatedWorkerHost>(),
         net::StorageAccessApiStatus::kNone);
+    worker_host_->MarkScriptLoadStartedForTesting();
     mojo::Receiver<blink::mojom::BrowserInterfaceBroker>& bib =
         worker_host_->browser_interface_broker_receiver_for_testing();
     blink::mojom::BrowserInterfaceBroker* broker = bib.internal_state()->impl();
@@ -294,7 +295,8 @@ class PressureServiceForSharedWorkerTest
     worker_host_ = std::make_unique<SharedWorkerHost>(
         worker_service_.get(), instance, rfh->GetSiteInstance(),
         std::vector<network::mojom::ContentSecurityPolicyPtr>(),
-        base::MakeRefCounted<PolicyContainerHost>());
+        base::MakeRefCounted<PolicyContainerHost>(),
+        net::StorageAccessApiStatus::kNone);
     AddClient(receiver_.InitWithNewPipeAndPassRemote(), rfh->GetGlobalId(),
               blink::MessagePortChannel(port_pair_.TakePort0()));
     mojo::Receiver<blink::mojom::BrowserInterfaceBroker>& bib =

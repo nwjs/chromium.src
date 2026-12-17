@@ -5,10 +5,12 @@
 #include "third_party/blink/renderer/core/inspector/devtools_session.h"
 
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/compiler_specific.h"
+#include "base/containers/fixed_flat_set.h"
 #include "base/notimplemented.h"
 #include "base/notreached.h"
 #include "base/task/sequenced_task_runner.h"
@@ -42,10 +44,32 @@ namespace {
 const char kV8StateKey[] = "v8";
 const char kSessionId[] = "sessionId";
 
-bool ShouldInterruptForMethod(const String& method) {
-  return method != "Debugger.evaluateOnCallFrame" &&
-         method != "Runtime.evaluate" && method != "Runtime.callFunctionOn" &&
-         method != "Runtime.getProperties" && method != "Runtime.runScript";
+// Allow-list of Chrome DevTools Protocol methods that are safe to dispatch by
+// interrupting V8 execution on the target thread.
+//
+// SECURITY NOTE: V8 interrupt callbacks run at stack check points (such as
+// optimized loop back-edges) that JIT compilers model as having no JS heap
+// writes. Only methods proven not to execute arbitrary page JavaScript (no
+// getters, Proxy traps, Error.prepareStackTrace, toString/valueOf, or
+// microtasks) may be listed here.
+bool ShouldInterruptForMethod(std::string_view method) {
+  static constexpr auto kInterruptMethods =
+      base::MakeFixedFlatSet<std::string_view>({
+          "Debugger.getPossibleBreakpoints",
+          "Debugger.getScriptSource",
+          "Debugger.getStackTrace",
+          "Debugger.pause",
+          "Debugger.removeBreakpoint",
+          "Debugger.resume",
+          "Debugger.setBreakpoint",
+          "Debugger.setBreakpointByUrl",
+          "Debugger.setBreakpointsActive",
+          "Emulation.setScriptExecutionDisabled",
+          "Page.crash",
+          "Performance.getMetrics",
+          "Runtime.terminateExecution",
+      });
+  return kInterruptMethods.contains(method);
 }
 
 std::vector<uint8_t> Get8BitStringFrom(v8_inspector::StringBuffer* msg) {
@@ -147,7 +171,7 @@ class DevToolsSession::IOSession : public mojom::blink::DevToolsSession {
     // and be run immediately. Only methods that do not run JS code are safe.
     Vector<uint8_t> message_copy;
     message_copy.append_range(message);
-    if (ShouldInterruptForMethod(method)) {
+    if (ShouldInterruptForMethod(StringUtf8Adaptor(method).AsStringView())) {
       inspector_task_runner_->AppendTask(CrossThreadBindOnce(
           &::blink::DevToolsSession::DispatchProtocolCommandImpl,
           MakeUnwrappingCrossThreadWeakHandle(session_), call_id, method,
@@ -165,8 +189,6 @@ class DevToolsSession::IOSession : public mojom::blink::DevToolsSession {
         CrossThreadBindOnce(&::blink::DevToolsSession::UnpauseAndTerminate,
                             MakeUnwrappingCrossThreadWeakHandle(session_)));
   }
-
-
 
  private:
   scoped_refptr<base::SingleThreadTaskRunner> io_task_runner_;
@@ -265,8 +287,7 @@ bool DevToolsSession::IsDetached() {
 void DevToolsSession::Append(InspectorAgent* agent) {
   agents_.push_back(agent);
   agent->Init(agent_->probe_sink_.Get(), inspector_backend_dispatcher_.get(),
-              &session_state_, v8_session_,
-              ClientIsTrusted(client_is_trusted_));
+              &session_state_, v8_session_);
 }
 
 void DevToolsSession::Detach() {
@@ -526,7 +547,5 @@ void DevToolsSession::UnpauseAndTerminate() {
   v8_session_->setSkipAllPausesForInternalUse(true);
   v8_session_->resume(true /* terminate on resume */);
 }
-
-
 
 }  // namespace blink

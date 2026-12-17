@@ -41,6 +41,7 @@
 #include "extensions/browser/events/lazy_event_dispatch_util.h"
 #include "extensions/browser/extension_api_frame_id_map.h"
 #include "extensions/browser/extension_host.h"
+#include "extensions/browser/extension_pref_names.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/extensions_browser_client.h"
@@ -261,6 +262,24 @@ bool ExtensionContextMatchesFilter(
   return true;
 }
 
+// Returns true if `extension` is service worker-based and its worker hasn't
+// run since the extension was last installed or updated. Installing or
+// updating clears the extension's persisted event listeners (see
+// `ExtensionPrefs::FinishExtensionInfoPrefs()`). Only the worker's next run
+// registers them again, so lifecycle events wait for the worker while this is
+// true.
+bool ServiceWorkerHasNotRunSinceInstallOrUpdate(
+    content::BrowserContext* context,
+    const Extension& extension) {
+  if (!BackgroundInfo::IsServiceWorkerBased(&extension)) {
+    return false;
+  }
+  bool has_started = false;
+  ExtensionPrefs::Get(context)->ReadPrefAsBoolean(
+      extension.id(), kPrefHasStartedServiceWorker, &has_started);
+  return !has_started;
+}
+
 }  // namespace
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -360,10 +379,15 @@ void RuntimeAPI::OnExtensionLoaded(content::BrowserContext* browser_context,
   // gathered enough data to analyze usage.
   RecordUninstallURLHistogram(browser_context, extension->id());
 
-  bool nw_skip = (extension->id() == nw::GetMainExtensionId() && !first_run::IsChromeFirstRun());
+  if (startup_complete_) {
+    return;
+  }
+
+  const bool nw_skip = (extension->id() == nw::GetMainExtensionId() &&
+                        !first_run::IsChromeFirstRun());
+
   if (dispatch_chrome_updated_event_) {
-    // Dispatch `runtime.onInstalled` (with reason `"chrome_update"`) and
-    // `runtime.onExtensionLoaded` (with reason `kBrowserUpdate`) when the
+    // Dispatch `runtime.onInstalled` (with reason `"chrome_update"`) when the
     // browser has been updated to a new version.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&RuntimeEventRouter::DispatchOnInstalledEvent,
@@ -371,28 +395,32 @@ void RuntimeAPI::OnExtensionLoaded(content::BrowserContext* browser_context,
                                       static_cast<void*>(browser_context_)),
                                   extension->id(), base::Version(), true,
                                   nw_skip));
+  }
 
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            &RuntimeEventRouter::DispatchOnExtensionLoadedEvent,
-            base::UnsafeDangling(static_cast<void*>(browser_context_)),
-            extension->id(), api::runtime::OnLoadedReason::kBrowserUpdate,
-            /*previous_version=*/std::nullopt));
+  // `kInstall` and `kUpdate` take precedence over `kBrowserUpdate` and
+  // `kStartup`. `LazyEventDispatchUtil` and `RuntimeAPI` observe
+  // `ExtensionRegistry` separately, so either one may see the load first. This
+  // check handles the order where `LazyEventDispatchUtil` calls
+  // `OnExtensionInstalledAndLoaded()` before this method runs. The erase in
+  // `OnExtensionInstalledAndLoaded()` handles the other order.
+  if (pending_install_load_versions_.contains(extension->id())) {
     return;
   }
 
-  if (!startup_complete_) {
-    // Dispatch `runtime.onExtensionLoaded` with reason `kStartup` when the
-    // extension is loaded during initial browser startup.
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            &RuntimeEventRouter::DispatchOnExtensionLoadedEvent,
-            base::UnsafeDangling(static_cast<void*>(browser_context_)),
-            extension->id(), api::runtime::OnLoadedReason::kStartup,
-            /*previous_version=*/std::nullopt));
-  }
+  // Dispatch `runtime.onExtensionLoaded` with reason `kBrowserUpdate` after a
+  // browser update, or `kStartup` otherwise. Pick the reason now, because
+  // `OnExtensionsReady()` can reset the browser update flag before the task
+  // runs. If this load also enables the extension, `OnExtensionEnabled()`
+  // cancels this event before the task runs, so only `kEnable` is dispatched.
+  const api::runtime::OnLoadedReason reason =
+      dispatch_chrome_updated_event_
+          ? api::runtime::OnLoadedReason::kBrowserUpdate
+          : api::runtime::OnLoadedReason::kStartup;
+  pending_startup_load_extensions_.insert(extension->id());
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&RuntimeAPI::MaybeDispatchStartupLoadedEvent,
+                     weak_ptr_factory_.GetWeakPtr(), extension->id(), reason));
 }
 
 void RuntimeAPI::OnExtensionUnloaded(content::BrowserContext* browser_context,
@@ -402,40 +430,62 @@ void RuntimeAPI::OnExtensionUnloaded(content::BrowserContext* browser_context,
   // `MaybeDispatchInstallOrUpdateLoadedEvent()` task hasn't run yet:
   // - If the extension stays unloaded, that pending `kInstall` or `kUpdate`
   //   event wouldn't be dispatched anyway, since the extension isn't enabled.
-  // - If the extension is re-enabled before that task runs, a stale entry
-  //   would make `OnExtensionEnabled()` skip `kEnable`, so `kEnable` is
-  //   dispatched instead.
+  // - If the extension loads again before that task runs, a stale entry would
+  //   make that load skip its own event (such as `kEnable`, `kReload`, or
+  //   `kStartup`) and dispatch the old `kInstall` or `kUpdate` instead.
   pending_install_load_versions_.erase(extension->id());
+  // Likewise drop any pending `kStartup` or `kBrowserUpdate` event, so that a
+  // later enable gets only `kEnable` and an extension that stays unloaded gets
+  // nothing.
+  pending_startup_load_extensions_.erase(extension->id());
 }
 
 void RuntimeAPI::OnExtensionEnabled(content::BrowserContext* browser_context,
                                     const Extension* extension) {
-  // If the extension was installed or updated while it was disabled (including
-  // when the update itself disabled it), the same
+  // If the extension is enabled during browser startup, the same
   // `ExtensionRegistrar::EnableExtension()` call already ran
-  // `OnExtensionInstalledAndLoaded()` when it loaded the extension, before
-  // notifying that it was enabled. That queued a `kInstall` or `kUpdate`
-  // `runtime.onExtensionLoaded` event and recorded it in
-  // `pending_install_load_versions_`.
-  const bool installed_or_updated_while_disabled =
+  // `OnExtensionLoaded()`, which posted a `kStartup` or `kBrowserUpdate`
+  // `runtime.onExtensionLoaded` event. `kEnable` takes precedence over both,
+  // so drop that event.
+  pending_startup_load_extensions_.erase(extension->id());
+
+  // If the extension was installed or updated while it wasn't enabled (while
+  // disabled, including when the update itself disabled it, or while
+  // blocklisted or blocked), the `ExtensionRegistrar` call that loaded it again
+  // already ran `OnExtensionInstalledAndLoaded()`, before notifying that it was
+  // enabled. That queued a `kInstall` or `kUpdate` `runtime.onExtensionLoaded`
+  // event and recorded it in `pending_install_load_versions_`.
+  const bool installed_or_updated_while_not_enabled =
       pending_install_load_versions_.contains(extension->id());
 
+  // Installing or updating an extension clears its persisted event listeners
+  // (see `ExtensionPrefs::FinishExtensionInfoPrefs()`). So enable events
+  // must wait until the background context registers them again. Each term
+  // covers one case:
+  // - `installed_or_updated_while_not_enabled` covers an install or update
+  //   that is still pending. In this case only `runtime.onEnabled` waits,
+  //   because `runtime.onExtensionLoaded` with reason `kEnable` is skipped
+  //   (see below).
+  // - `ServiceWorkerHasNotRunSinceInstallOrUpdate()` covers service
+  //   workers, including when the pending install entry was cleared before
+  //   this enable.
+  const bool wait_for_lazy_context =
+      installed_or_updated_while_not_enabled ||
+      ServiceWorkerHasNotRunSinceInstallOrUpdate(browser_context_, *extension);
+
   // Dispatch `runtime.onEnabled` when the extension is re-enabled from a
-  // disabled state. Installing or updating the extension cleared its persisted
-  // event listeners (see `ExtensionPrefs::FinishExtensionInfoPrefs()`), so in
-  // that case wait for its background context to register them again.
+  // disabled state, or re-added as enabled after it was blocklisted or
+  // blocked.
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(&RuntimeEventRouter::DispatchOnEnabledEvent,
                      base::UnsafeDangling(static_cast<void*>(browser_context_)),
-                     extension->id(),
-                     /*wait_for_lazy_context=*/
-                     installed_or_updated_while_disabled));
+                     extension->id(), wait_for_lazy_context));
 
   // `kInstall` and `kUpdate` take precedence over `kEnable` (see
   // `RuntimeEventRouter::DispatchOnExtensionLoadedEvent()` in runtime_api.h),
   // so skip `kEnable`.
-  if (installed_or_updated_while_disabled) {
+  if (installed_or_updated_while_not_enabled) {
     return;
   }
 
@@ -446,19 +496,32 @@ void RuntimeAPI::OnExtensionEnabled(content::BrowserContext* browser_context,
       base::BindOnce(&RuntimeEventRouter::DispatchOnExtensionLoadedEvent,
                      base::UnsafeDangling(static_cast<void*>(browser_context_)),
                      extension->id(), api::runtime::OnLoadedReason::kEnable,
-                     /*previous_version=*/extension->version().GetString()));
+                     /*previous_version=*/extension->version().GetString(),
+                     wait_for_lazy_context));
 }
 
 void RuntimeAPI::OnExtensionReloaded(content::BrowserContext* browser_context,
                                      const Extension* extension) {
+  // An unpacked extension is reloaded through the install path, which already
+  // ran `OnExtensionInstalledAndLoaded()` and queued a `kUpdate`
+  // `runtime.onExtensionLoaded` event. `kUpdate` takes precedence over
+  // `kReload`, so don't dispatch `kReload` too.
+  if (pending_install_load_versions_.contains(extension->id())) {
+    return;
+  }
+
   // Dispatch `runtime.onExtensionLoaded` with reason `kReload` when the
-  // extension is reloaded.
+  // extension is reloaded. Wait for the service worker if it hasn't run since
+  // the last install or update.
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(&RuntimeEventRouter::DispatchOnExtensionLoadedEvent,
                      base::UnsafeDangling(static_cast<void*>(browser_context_)),
                      extension->id(), api::runtime::OnLoadedReason::kReload,
-                     /*previous_version=*/std::nullopt));
+                     /*previous_version=*/std::nullopt,
+                     /*wait_for_lazy_context=*/
+                     ServiceWorkerHasNotRunSinceInstallOrUpdate(
+                         browser_context_, *extension)));
 }
 
 void RuntimeAPI::OnExtensionUninstalled(
@@ -778,7 +841,8 @@ void RuntimeEventRouter::DispatchOnExtensionLoadedEvent(
     MayBeDangling<void> context_id,
     const ExtensionId& extension_id,
     api::runtime::OnLoadedReason reason,
-    const std::optional<std::string>& previous_version) {
+    const std::optional<std::string>& previous_version,
+    bool wait_for_lazy_context) {
   if (!ExtensionsBrowserClient::Get()->IsValidContext(context_id.get())) {
     return;
   }
@@ -796,17 +860,15 @@ void RuntimeEventRouter::DispatchOnExtensionLoadedEvent(
     return;
   }
 
-  // On fresh install or update, the background script / service worker is
-  // woken up by `runtime.onInstalled` and may still be executing its top-level
-  // script to register event listeners. Wait until the background context is
-  // ready before checking `ExtensionHasEventListener`.
-  if ((reason == api::runtime::OnLoadedReason::kInstall ||
-       reason == api::runtime::OnLoadedReason::kUpdate) &&
+  // Wait until the background context is ready, so that listeners it registers
+  // while starting up are found below.
+  if (wait_for_lazy_context &&
       QueueUntilLazyContextIsReady(
           context, extension,
           base::BindOnce(&RuntimeEventRouter::DispatchOnExtensionLoadedEvent,
                          base::UnsafeDangling(context_id.get()), extension_id,
-                         reason, previous_version))) {
+                         reason, previous_version,
+                         /*wait_for_lazy_context=*/false))) {
     return;
   }
 
@@ -944,6 +1006,10 @@ void RuntimeAPI::OnExtensionInstalledAndLoaded(
   // dispatch `kEnable`.
   pending_install_load_versions_.insert_or_assign(extension->id(),
                                                   previous_version);
+  // `kInstall` and `kUpdate` take precedence over `kBrowserUpdate` and
+  // `kStartup`, so drop any of those that `OnExtensionLoaded()` posted for the
+  // same load during browser startup.
+  pending_startup_load_extensions_.erase(extension->id());
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(&RuntimeAPI::MaybeDispatchInstallOrUpdateLoadedEvent,
@@ -973,8 +1039,33 @@ void RuntimeAPI::MaybeDispatchInstallOrUpdateLoadedEvent(
           : std::nullopt;
 
   RuntimeEventRouter::DispatchOnExtensionLoadedEvent(
-      browser_context_.get(), extension_id, loaded_reason,
-      previous_version_str);
+      browser_context_.get(), extension_id, loaded_reason, previous_version_str,
+      /*wait_for_lazy_context=*/true);
+}
+
+void RuntimeAPI::MaybeDispatchStartupLoadedEvent(
+    const ExtensionId& extension_id,
+    api::runtime::OnLoadedReason reason) {
+  if (!pending_startup_load_extensions_.erase(extension_id)) {
+    // `OnExtensionEnabled()`, `OnExtensionInstalledAndLoaded()`, or
+    // `OnExtensionUnloaded()` dropped the event.
+    return;
+  }
+
+  // The extension is still enabled, since an unload would have removed it from
+  // `pending_startup_load_extensions_` above.
+  const Extension* extension = ExtensionRegistry::Get(browser_context_)
+                                   ->enabled_extensions()
+                                   .GetByID(extension_id);
+  CHECK(extension);
+
+  // Wait for the service worker if it hasn't run since the last install or
+  // update, for example because Chrome exited before the worker started.
+  RuntimeEventRouter::DispatchOnExtensionLoadedEvent(
+      browser_context_.get(), extension_id, reason,
+      /*previous_version=*/std::nullopt,
+      /*wait_for_lazy_context=*/
+      ServiceWorkerHasNotRunSinceInstallOrUpdate(browser_context_, *extension));
 }
 
 ExtensionFunction::ResponseAction RuntimeGetBackgroundPageFunction::Run() {

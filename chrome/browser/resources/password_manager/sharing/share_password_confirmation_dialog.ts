@@ -4,34 +4,33 @@
 
 import 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
 import 'chrome://resources/cr_elements/cr_button/cr_button.js';
-import './metrics_utils.js';
 import './share_password_dialog_header.js';
 import './share_password_group_avatar.js';
 import '../site_favicon.js';
 
+import type {CrButtonElement} from 'chrome://resources/cr_elements/cr_button/cr_button.js';
 import type {CrDialogElement} from 'chrome://resources/cr_elements/cr_dialog/cr_dialog.js';
 import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
-import {assert, assertNotReached} from 'chrome://resources/js/assert.js';
+import {assert, assertNotReachedCase} from 'chrome://resources/js/assert.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
 import type {PasswordManagerProxy} from '../password_manager_proxy.js';
-import {PasswordManagerImpl} from '../password_manager_proxy.js';
-import {UserUtilMixinLit} from '../user_utils_mixin_lit.js';
+import {createEmptyPasswordUiEntry, PasswordManagerImpl} from '../password_manager_proxy.js';
+import {UserUtilMixin} from '../user_utils_mixin.js';
 
 import {PasswordSharingActions, recordPasswordSharingInteraction} from './metrics_utils.js';
 import {getCss} from './share_password_confirmation_dialog.css.js';
 import {getHtml} from './share_password_confirmation_dialog.html.js';
+import type {SharePasswordDialogHeaderElement} from './share_password_dialog_header.js';
 
 export interface SharePasswordConfirmationDialogElement {
   $: {
     animation: HTMLElement,
-    header: HTMLElement,
-    cancel: HTMLElement,
-    done: HTMLElement,
+    header: SharePasswordDialogHeaderElement,
+    cancel: CrButtonElement,
+    done: CrButtonElement,
     dialog: CrDialogElement,
-    senderAvatar: HTMLImageElement,
-    recipientAvatar: HTMLElement,
     description: HTMLElement,
     footerDescription: HTMLElement,
   };
@@ -47,7 +46,7 @@ export enum ConfirmationDialogStage {
 }
 
 const SharePasswordConfirmationDialogElementBase =
-    UserUtilMixinLit(I18nMixinLit(CrLitElement));
+    UserUtilMixin(I18nMixinLit(CrLitElement));
 
 export class SharePasswordConfirmationDialogElement extends
     SharePasswordConfirmationDialogElementBase {
@@ -73,11 +72,12 @@ export class SharePasswordConfirmationDialogElement extends
     };
   }
 
-  accessor password: chrome.passwordsPrivate.PasswordUiEntry;
+  accessor password: chrome.passwordsPrivate.PasswordUiEntry =
+      createEmptyPasswordUiEntry();
   accessor passwordName: string = '';
   accessor iconUrl: string = '';
   accessor recipients: chrome.passwordsPrivate.RecipientInfo[] = [];
-  protected accessor dialogStage_: ConfirmationDialogStage =
+  private accessor dialogStage_: ConfirmationDialogStage =
       ConfirmationDialogStage.LOADING;
   private passwordManager_: PasswordManagerProxy =
       PasswordManagerImpl.getInstance();
@@ -138,7 +138,7 @@ export class SharePasswordConfirmationDialogElement extends
       case ConfirmationDialogStage.SUCCESS:
         return this.i18n('shareDialogSuccessTitle');
       default:
-        assertNotReached();
+        assertNotReachedCase(this.dialogStage_);
     }
   }
 
@@ -155,7 +155,7 @@ export class SharePasswordConfirmationDialogElement extends
     return this.i18nAdvanced(
         'sharePasswordConfirmationDescriptionSingleRecipient', {
           substitutions: [
-            this.recipients[0].displayName,
+            this.recipients[0]!.displayName,
             this.passwordName,
           ],
         });

@@ -331,7 +331,7 @@ std::unique_ptr<proto::Configuration> ReadComponentFile(
 // service.
 void MaybeLogGetHintRequestInfo(
     proto::RequestContext request_context,
-    const base::flat_set<proto::OptimizationType>& requested_optimization_types,
+    OptimizationTypeSet requested_optimization_types,
     const std::vector<GURL>& urls_to_fetch,
     const std::vector<std::string>& hosts_to_fetch,
     OptimizationGuideLogger* optimization_guide_logger) {
@@ -347,7 +347,8 @@ void MaybeLogGetHintRequestInfo(
                          "Registered Optimization Types: ");
   if (optimization_guide_logger->ShouldEnableDebugLogs()) {
     std::vector<std::string> pieces = {"Optimization Type:"};
-    for (const auto& optimization_type : requested_optimization_types) {
+    for (proto::OptimizationType optimization_type :
+         requested_optimization_types) {
       pieces.push_back(
           base::StrCat({" ", proto::OptimizationType_Name(optimization_type)}));
     }
@@ -631,7 +632,7 @@ void HintsManager::ProcessOptimizationFilterSet(
         optimization_filters_[filter.optimization_type()];
 
     // Do not put anything in memory that we don't have registered.
-    if (!registered_optimization_types_.contains(filter.optimization_type())) {
+    if (!registered_optimization_types_.Has(filter.optimization_type())) {
       continue;
     }
 
@@ -1149,22 +1150,21 @@ void HintsManager::OnHintLoaded(base::OnceClosure callback,
 }
 
 void HintsManager::RegisterOptimizationTypes(
-    const std::vector<proto::OptimizationType>& optimization_types) {
+    OptimizationTypeSet optimization_types) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   bool should_load_new_optimization_filter = false;
 
   ScopedDictPrefUpdate previously_registered_opt_types(
       pref_service_, prefs::kPreviouslyRegisteredOptimizationTypes);
-  for (const auto optimization_type : optimization_types) {
+  for (proto::OptimizationType optimization_type : optimization_types) {
     if (optimization_type == proto::TYPE_UNSPECIFIED) {
       continue;
     }
 
-    if (registered_optimization_types_.find(optimization_type) !=
-        registered_optimization_types_.end()) {
+    if (registered_optimization_types_.Has(optimization_type)) {
       continue;
     }
-    registered_optimization_types_.insert(optimization_type);
+    registered_optimization_types_.Put(optimization_type);
 
     if (optimization_guide_logger_->ShouldEnableDebugLogs()) {
       OPTIMIZATION_GUIDE_LOGGER(
@@ -1237,11 +1237,11 @@ bool HintsManager::HasLoadedOptimizationBlocklist(
 base::flat_map<proto::OptimizationType, OptimizationGuideDecisionWithMetadata>
 HintsManager::GetDecisionsWithCachedInformationForURLAndOptimizationTypes(
     const GURL& url,
-    const base::flat_set<proto::OptimizationType>& optimization_types) {
+    OptimizationTypeSet optimization_types) {
   base::flat_map<proto::OptimizationType, OptimizationGuideDecisionWithMetadata>
       decisions;
 
-  for (const auto optimization_type : optimization_types) {
+  for (proto::OptimizationType optimization_type : optimization_types) {
     OptimizationMetadata metadata;
     OptimizationTypeDecision type_decision =
         CanApplyOptimization(url, optimization_type, &metadata);
@@ -1255,7 +1255,7 @@ HintsManager::GetDecisionsWithCachedInformationForURLAndOptimizationTypes(
 
 void HintsManager::CanApplyOptimizationOnDemand(
     const std::vector<GURL>& urls,
-    const base::flat_set<proto::OptimizationType>& optimization_types,
+    OptimizationTypeSet optimization_types,
     proto::RequestContext request_context,
     OnDemandOptimizationGuideDecisionRepeatingCallback callback,
     std::optional<proto::RequestContextMetadata> request_context_metadata) {
@@ -1311,8 +1311,7 @@ void HintsManager::CanApplyOptimizationOnDemand(
 void HintsManager::FetchOptimizationGuideServiceBatchHints(
     const InsertionOrderedSet<std::string>& hosts,
     const InsertionOrderedSet<GURL>& urls,
-    const base::flat_set<optimization_guide::proto::OptimizationType>&
-        optimization_types,
+    OptimizationTypeSet optimization_types,
     optimization_guide::proto::RequestContext request_context,
     OnDemandOptimizationGuideDecisionRepeatingCallback callback,
     std::optional<proto::RequestContextMetadata> request_context_metadata,
@@ -1361,7 +1360,7 @@ void HintsManager::CanApplyOptimization(
 void HintsManager::ProcessAndInvokeOnDemandHintsCallbacks(
     std::unique_ptr<proto::GetHintsResponse> response,
     const base::flat_set<GURL>& requested_urls,
-    const base::flat_set<proto::OptimizationType>& optimization_types,
+    OptimizationTypeSet optimization_types,
     OnDemandOptimizationGuideDecisionRepeatingCallback callback) {
   // TODO(b/266694081): Reintroduce client side in memory cache sharded by
   // context and store here.
@@ -1405,7 +1404,7 @@ void HintsManager::ProcessAndInvokeOnDemandHintsCallbacks(
                    OptimizationGuideDecisionWithMetadata>
         decisions;
 
-    for (const auto optimization_type : optimization_types) {
+    for (proto::OptimizationType optimization_type : optimization_types) {
       OptimizationMetadata metadata;
       OptimizationTypeDecision type_decision = CanApplyOptimization(
           /*is_on_demand_request=*/true, url, optimization_type, url_keyed_hint,
@@ -1430,7 +1429,7 @@ void HintsManager::OnBatchUpdateHintsFetched(
     const base::flat_set<std::string>& hosts_requested,
     const base::flat_set<GURL>& urls_requested,
     const base::flat_set<GURL>& urls_with_pending_callback,
-    const base::flat_set<proto::OptimizationType>& optimization_types,
+    OptimizationTypeSet optimization_types,
     OnDemandOptimizationGuideDecisionRepeatingCallback callback,
     std::optional<std::unique_ptr<proto::GetHintsResponse>>
         get_hints_response) {
@@ -1490,7 +1489,7 @@ void HintsManager::OnBatchUpdateHintsFetched(
 
 void HintsManager::OnBatchUpdateHintsStored(
     const base::flat_set<GURL>& urls,
-    const base::flat_set<proto::OptimizationType>& optimization_types,
+    OptimizationTypeSet optimization_types,
     OnDemandOptimizationGuideDecisionRepeatingCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
@@ -1528,7 +1527,7 @@ void HintsManager::CleanUpBatchUpdateHintsFetcher(int32_t request_id) {
 
 void HintsManager::InvokeOnDemandHintsCallbackForURL(
     const GURL& url,
-    const base::flat_set<proto::OptimizationType>& optimization_types,
+    OptimizationTypeSet optimization_types,
     OnDemandOptimizationGuideDecisionRepeatingCallback callback) {
   base::flat_map<proto::OptimizationType, OptimizationGuideDecisionWithMetadata>
       decisions = GetDecisionsWithCachedInformationForURLAndOptimizationTypes(
@@ -1593,8 +1592,7 @@ OptimizationTypeDecision HintsManager::CanApplyOptimization(
   }
 
   bool is_optimization_type_registered =
-      registered_optimization_types_.find(optimization_type) !=
-      registered_optimization_types_.end();
+      registered_optimization_types_.Has(optimization_type);
 
   // If type is not registered AND neither hint is passed in, we probably do not
   // have a hint, so just return.
@@ -1743,24 +1741,33 @@ void HintsManager::OnReadyToInvokeRegisteredCallbacks(
     return;
   }
 
-  for (auto& opt_type_and_callbacks : callbacks_it->second) {
-    proto::OptimizationType opt_type = opt_type_and_callbacks.first;
-
-    for (auto& callback : opt_type_and_callbacks.second) {
-      OptimizationMetadata metadata;
-      OptimizationTypeDecision type_decision =
-          CanApplyOptimization(navigation_url, opt_type, &metadata);
-      OptimizationGuideDecision decision =
-          GetOptimizationGuideDecisionFromOptimizationTypeDecision(
-              type_decision);
-      base::UmaHistogramEnumeration(
-          base::StrCat({"OptimizationGuide.ApplyDecision.",
-                        GetStringNameForOptimizationType(opt_type)}),
-          type_decision);
-      std::move(callback).Run(decision, metadata);
+  // Evaluate decisions and gather bound callbacks before erasing the entry and
+  // invoking them, so callbacks see a consistent decision snapshot and cannot
+  // invalidate `registered_callbacks_` iterators.
+  std::vector<base::OnceClosure> closures;
+  for (auto& [opt_type, callbacks] : callbacks_it->second) {
+    if (callbacks.empty()) {
+      continue;
+    }
+    OptimizationMetadata metadata;
+    OptimizationTypeDecision type_decision =
+        CanApplyOptimization(navigation_url, opt_type, &metadata);
+    OptimizationGuideDecision decision =
+        GetOptimizationGuideDecisionFromOptimizationTypeDecision(type_decision);
+    const std::string histogram_name =
+        base::StrCat({"OptimizationGuide.ApplyDecision.",
+                      GetStringNameForOptimizationType(opt_type)});
+    for (auto& callback : callbacks) {
+      base::UmaHistogramEnumeration(histogram_name, type_decision);
+      closures.push_back(
+          base::BindOnce(std::move(callback), decision, metadata));
     }
   }
   registered_callbacks_.erase(callbacks_it);
+
+  for (auto& closure : closures) {
+    std::move(closure).Run();
+  }
 }
 
 bool HintsManager::HasOptimizationTypeToFetchFor() {
@@ -1768,7 +1775,8 @@ bool HintsManager::HasOptimizationTypeToFetchFor() {
     return false;
   }
 
-  for (const auto& optimization_type : registered_optimization_types_) {
+  for (proto::OptimizationType optimization_type :
+       registered_optimization_types_) {
     if (!optimization_filters_.contains(optimization_type)) {
       return true;
     }
@@ -2002,8 +2010,7 @@ void HintsManager::AddHintForTesting(
 
 void HintsManager::AddHintWithMultipleOptimizationsForTesting(
     const GURL& url,
-    const std::vector<optimization_guide::proto::OptimizationType>&
-        optimization_types) {
+    OptimizationTypeSet optimization_types) {
   std::unique_ptr<proto::Hint> hint = std::make_unique<proto::Hint>();
   hint->set_key(url.spec());
   proto::PageHint* page_hint = hint->add_page_hints();

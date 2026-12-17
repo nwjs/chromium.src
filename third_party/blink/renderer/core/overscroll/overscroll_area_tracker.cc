@@ -11,6 +11,7 @@
 #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
 #include "third_party/blink/renderer/core/dom/node.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/html/html_capability_element_base.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/layout/layout_box.h"
@@ -160,7 +161,8 @@ const VectorOf<Element>& OverscrollAreaTracker::DOMSortedElements() {
 bool OverscrollAreaTracker::ShouldBeOverscrollArea(Element& element) {
   if (!element.FastHasAttribute(html_names::kOverscrollareaAttr) ||
       !RuntimeEnabledFeatures::OverscrollAreasEnabled(
-          element.GetExecutionContext())) {
+          element.GetExecutionContext()) ||
+      IsA<HTMLCapabilityElementBase>(element)) {
     return false;
   }
   const ComputedStyle* parent_style = element.ParentComputedStyle();
@@ -309,18 +311,19 @@ bool OverscrollAreaTracker::ShouldRemoveInertness(const Element* invoker,
 }
 
 void OverscrollAreaTracker::RemoveAllOverscroll() {
-  for (auto& member : overscroll_members_) {
+  VectorOf<Element> members;
+  members.swap(overscroll_members_);
+  needs_dom_sort_ = false;
+  for (auto& member : members) {
     member->ClearOverscrollContainer();
   }
-  overscroll_members_.clear();
-  needs_dom_sort_ = false;
 }
 
 void OverscrollAreaTracker::RemoveOverscroll(Element* element) {
   CHECK_EQ(element->GetOverscrollContainer(), container_);
-  element->ClearOverscrollContainer();
   Erase(overscroll_members_, element);
   needs_dom_sort_ = needs_dom_sort_ && overscroll_members_.size() > 1;
+  element->ClearOverscrollContainer();
 }
 
 void OverscrollAreaTracker::ToggleArea(Element* overscroll_area) {
@@ -374,22 +377,44 @@ void OverscrollAreaTracker::OpenArea(Element* overscroll_area) {
   const PhysicalSize box_size =
       overscroll_area_object->PhysicalContentBoxRect().size;
 
-  float min_x_offset = std::min(target_rect.x() - scroll_origin.x(), 0.f);
-  float min_y_offset = std::min(target_rect.y() - scroll_origin.y(), 0.f);
-  float max_x_offset = std::max(
-      target_rect.right() - box_size.width.ToFloat() - scroll_origin.x(), 0.f);
-  float max_y_offset = std::max(
-      target_rect.bottom() - box_size.height.ToFloat() - scroll_origin.y(),
-      0.f);
+  // `[min(start, end), max(start, end)]` is the range of scroll offsets that
+  // align `target_rect` with `box_size` (or cover `box_size` when `target_rect`
+  // is larger). Clamping 0 to this range yields the minimal scroll from the
+  // origin to open the area: 0 on the non-opening axis (even if the area
+  // overflows that axis) and the adjacent edge offset on the opening axis.
+  float start_x = target_rect.x() - scroll_origin.x();
+  float end_x =
+      target_rect.right() - box_size.width.ToFloat() - scroll_origin.x();
+  float start_y = target_rect.y() - scroll_origin.y();
+  float end_y =
+      target_rect.bottom() - box_size.height.ToFloat() - scroll_origin.y();
+
+  float open_x =
+      std::clamp(0.f, std::min(start_x, end_x), std::max(start_x, end_x));
+  float open_y =
+      std::clamp(0.f, std::min(start_y, end_y), std::max(start_y, end_y));
 
   ScrollOffset new_offset;
-  if (std::max(-min_x_offset, max_x_offset) >
-      std::max(-min_y_offset, max_y_offset)) {
-    new_offset.set_x(-min_x_offset >= max_x_offset ? min_x_offset
-                                                   : max_x_offset);
+  if (open_x != 0.f || open_y != 0.f) {
+    if (std::abs(open_x) > std::abs(open_y)) {
+      new_offset.set_x(open_x);
+    } else {
+      new_offset.set_y(open_y);
+    }
   } else {
-    new_offset.set_y(-min_y_offset >= max_y_offset ? min_y_offset
-                                                   : max_y_offset);
+    // Fallback when `target_rect` already surrounds the origin on both axes.
+    float min_x_offset = std::min(start_x, 0.f);
+    float min_y_offset = std::min(start_y, 0.f);
+    float max_x_offset = std::max(end_x, 0.f);
+    float max_y_offset = std::max(end_y, 0.f);
+    if (std::max(-min_x_offset, max_x_offset) >
+        std::max(-min_y_offset, max_y_offset)) {
+      new_offset.set_x(-min_x_offset >= max_x_offset ? min_x_offset
+                                                     : max_x_offset);
+    } else {
+      new_offset.set_y(-min_y_offset >= max_y_offset ? min_y_offset
+                                                     : max_y_offset);
+    }
   }
 
   ScrollTo(scrollable_area, new_offset);
@@ -406,7 +431,15 @@ void OverscrollAreaTracker::CloseArea(Element* overscroll_area) {
 }
 
 void OverscrollAreaTracker::CloseAllAreas() {
-  for (auto& member : overscroll_members_) {
+  // CloseArea() scrolls synchronously, which can update draggable regions or
+  // slot assignments and run script or flat-tree updates that remove areas
+  // from, or free the backing of, `overscroll_members_`. Iterate over a
+  // snapshot and skip areas that are no longer tracked by this container.
+  const VectorOf<Element> members(overscroll_members_);
+  for (Element* member : members) {
+    if (member->GetOverscrollContainer() != container_) {
+      continue;
+    }
     CloseArea(member);
   }
 }

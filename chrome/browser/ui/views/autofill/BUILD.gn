@@ -139,9 +139,12 @@ source_set("update_address_profile_view") {
   ]
   deps = [
     ":autofill_bubble_utils",
+    "//base/i18n:language_tag",
     "//chrome/app/vector_icons",
     "//chrome/browser:browser_process",
+    "//chrome/browser:global_features",
     "//chrome/browser/ui/views:layout_provider",
+    "//components/application_locale_storage",
     "//components/autofill/core/browser",
     "//components/strings:components_strings",
     "//components/vector_icons",
@@ -158,6 +161,7 @@ if (enable_dice_support) {
     sources = [ "address_sign_in_promo_view.cc" ]
     public_deps = [
       ":address_bubble_base_view",
+      "//base",
       "//chrome/browser/ui/autofill",
       "//ui/base/metadata",
     ]
@@ -165,6 +169,7 @@ if (enable_dice_support) {
       "//chrome/browser:resources",
       "//chrome/browser/signin",
       "//chrome/browser/ui/signin",
+      "//components/autofill/core/browser",
       "//components/signin/public/base",
       "//components/strings:components_strings",
       "//ui/base",
@@ -193,40 +198,6 @@ source_set("autofill_field_promo_view_impl_impl") {
     "//content/public/browser",
     "//ui/base",
     "//ui/gfx",
-    "//ui/views",
-  ]
-}
-
-source_set("at_memory_promo_bubble_view") {
-  public = [ "at_memory_promo_bubble_view.h" ]
-  public_deps = [
-    ":autofill_location_bar_bubble",
-    "//components/user_education/common",
-    "//ui/base/metadata",
-  ]
-}
-
-source_set("at_memory_promo_bubble_view_impl") {
-  sources = [ "at_memory_promo_bubble_view.cc" ]
-  public_deps = [ ":at_memory_promo_bubble_view" ]
-  deps = [
-    "//base",
-    "//chrome/app/theme:theme_resources",
-    "//chrome/browser/profiles:profile",
-    "//chrome/browser/ui/actions:actions_headers",
-    "//chrome/browser/ui/browser_window",
-    "//chrome/browser/ui/navigator",
-    "//chrome/browser/ui/views:layout_provider",
-    "//chrome/browser/ui/views/frame:browser_view_header",
-    "//chrome/browser/ui/views/frame:toolbar_button_provider",
-    "//chrome/browser/ui/views/user_education",
-    "//components/personal_context/core",
-    "//components/strings:components_strings",
-    "//components/user_education/common",
-    "//content/public/browser",
-    "//ui/base",
-    "//ui/base/metadata",
-    "//ui/base/mojom:ui_base_types",
     "//ui/views",
   ]
 }
@@ -302,7 +273,9 @@ source_set("unit_tests") {
     ":edit_address_profile_view",
     ":save_address_profile_view",
     ":update_address_profile_view",
+    "//base/i18n:language_tag",
     "//chrome/test:test_support",
+    "//components/application_locale_storage",
   ]
 }
 

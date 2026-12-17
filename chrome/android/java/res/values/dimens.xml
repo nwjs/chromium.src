@@ -10,8 +10,6 @@ found in the LICENSE file.
     <dimen name="toolbar_swipe_space_between_tabs">30dp</dimen>
     <!-- TabSwitcher - The minimum distance from the edge to commit a toolbar side swap. -->
     <dimen name="toolbar_swipe_commit_distance">90dp</dimen>
-    <!-- Toolbar IPH dimens. -->
-    <dimen name="toolbar_iph_y_inset">4dp</dimen>
 
     <!-- Tab title -->
     <dimen name="border_texture_title_fade">24dp</dimen>                    <!-- 40px hdpi -->
@@ -216,11 +214,6 @@ found in the LICENSE file.
     <dimen name="improved_bookmark_favicon_text_size">18dp</dimen>
 
     <!-- Bookmarks Desktop Layout dimensions -->
-    <dimen name="bookmark_desktop_navigation_pane_width">280dp</dimen>
-    <dimen name="bookmark_desktop_navigation_header_top_margin">24dp</dimen>
-    <dimen name="bookmark_desktop_navigation_header_start_margin">16dp</dimen>
-    <dimen name="bookmark_desktop_navigation_header_end_margin">16dp</dimen>
-    <dimen name="bookmark_desktop_navigation_header_bottom_margin">36dp</dimen>
     <dimen name="bookmark_desktop_content_padding">24dp</dimen>
 
      <!-- Improved bookmark row properties. -->
@@ -350,19 +343,6 @@ found in the LICENSE file.
 
     <!--  Used as a margin to force the shadow view to overlap other views. -->
     <dimen name="legacy_sync_promo_view_padding">16dp</dimen>
-    <!-- 18dp padding is added to each side of the remove button to limit the image width to 20dp (56dp - 2 * 18dp). -->
-    <dimen name="history_item_remove_button_lateral_padding">18dp</dimen>
-    <dimen name="history_item_leading_padding">2dp</dimen>
-    <dimen name="history_item_spark_size">18dp</dimen>
-    <!--
-        Calculated to align the spark center with the favicon bottom-right corner.
-        Favicon right edge = list_item_default_margin(16dp) + list_item_start_icon_width(36dp) = 52dp.
-        Spark margin start = 52dp - (history_item_spark_size(18dp) / 2) = 43dp.
-    -->
-    <dimen name="history_item_spark_margin_start">43dp</dimen>
-    <!-- Calculated using list_item_min_height(64dp) / 2. -->
-    <dimen name="history_item_spark_margin_top">32dp</dimen>
-    <dimen name="history_item_spark_padding">4dp</dimen>
 
     <!-- Context Menu Dimensions -->
     <!-- Prevent the chip from reaching the edges of the screen for long translations. -->
@@ -386,9 +366,9 @@ found in the LICENSE file.
     <dimen name="navigation_bubble_text_bottom_padding">5dp</dimen>
     <dimen name="navigation_bubble_text_start_padding">2dp</dimen>
     <dimen name="navigation_bubble_text_end_padding">8dp</dimen>
-    <dimen name="navigation_sheet_content_top_padding">18dp</dimen>
+    <dimen name="navigation_sheet_content_top_padding">8dp</dimen>
     <dimen name="navigation_sheet_content_bottom_padding">4dp</dimen>
-    <dimen name="navigation_sheet_peek_height">120dp</dimen>
+    <dimen name="navigation_sheet_peek_height">110dp</dimen>
 
     <!-- RadioButtonWithDescriptionLayout dimensions -->
     <dimen name="radio_button_accessory_view_padding_start">60dp</dimen>
@@ -478,11 +458,6 @@ found in the LICENSE file.
     <dimen name="autofill_bottom_sheet_loading_view_bottom_margin">64dp</dimen>
     <dimen name="autofill_bottom_sheet_logo_height">32dp</dimen>
     <dimen name="autofill_bottom_sheet_google_pay_pill_width">36dp</dimen>
-
-    <!-- Autofill "save card" anchored dialog dimensions. -->
-    <dimen name="anchored_dialog_elevation">3dp</dimen>
-    <dimen name="anchored_dialog_margin">18dp</dimen>
-    <dimen name="anchored_dialog_width">412dp</dimen>
 
     <!-- Autofill "virtual card number enrollment" bottom sheet dimensions. -->
     <dimen name="autofill_bottom_sheet_illustration_min_height">93dp</dimen>

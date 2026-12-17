@@ -287,10 +287,6 @@ bool GreaterThanOrEqualWithinTimeTolerance(const AnimationTimeDelta& a,
   return a_ms > b_ms;
 }
 
-constexpr const char* AnimationTraceCategories() {
-  return "blink.animations,devtools.timeline,benchmark,rail";
-}
-
 class ScopedCommitStylesTiming {
   STACK_ALLOCATED();
 
@@ -428,14 +424,18 @@ Animation::Animation(ExecutionContext* execution_context,
       compositor_pending_(false),
       compositor_group_(PendingAnimations::kCompositorGroupAutoAssign),
       effect_suppressed_(false),
-      compositor_property_animations_have_no_effect_(false),
-      animation_has_no_effect_(false) {
+      compositor_property_animations_have_no_effect_(false) {
   if (execution_context && !execution_context->IsContextDestroyed())
     SetExecutionContext(execution_context);
 
   if (content_) {
     if (content_->GetAnimation()) {
       content_->GetAnimation()->setEffect(nullptr);
+      content_->SetIgnoreCssTimingProperties();
+      if (KeyframeEffect* keyframe_effect =
+              DynamicTo<KeyframeEffect>(content_.Get())) {
+        keyframe_effect->SetIgnoreCSSKeyframes();
+      }
     }
     content_->Attach(this);
   }
@@ -738,6 +738,18 @@ V8AnimationPlayState Animation::playState() const {
   return V8AnimationPlayState(CalculateAnimationPlayState());
 }
 
+bool Animation::CalculateAnimationHasNoEffect(
+    const KeyframeEffect* keyframe_effect) const {
+  // A static effect has no visible change until a phase boundary, so it
+  // doesn't need main thread ticks even if it can't be composited for
+  // another reason, e.g. because it affects an !important property.
+  return compositor_property_animations_have_no_effect_ &&
+         (compositing_decision_.disposition ==
+              CompositorAnimations::kAnimationHasNoVisibleChange ||
+          (RuntimeEnabledFeatures::SkipTickingStaticAnimationsEnabled() &&
+           HasOnlyStaticProperties(keyframe_effect)));
+}
+
 bool Animation::PreCommit(
     int compositor_group,
     const PaintArtifactCompositor* paint_artifact_compositor,
@@ -869,19 +881,14 @@ bool Animation::PreCommit(
       compositor_property_animations_have_no_effect_ =
           compositing_decision_.disposition &
           CompositorAnimations::kAnimationHasNoVisibleChange;
-      // A static effect has no visible change until a phase boundary, so it
-      // doesn't need main thread ticks even if it can't be composited for
-      // another reason, e.g. because it affects an !important property.
-      animation_has_no_effect_ =
-          compositing_decision_.disposition ==
-              CompositorAnimations::kAnimationHasNoVisibleChange ||
-          (compositor_property_animations_have_no_effect_ &&
-           RuntimeEnabledFeatures::SkipTickingStaticAnimationsEnabled() &&
-           HasOnlyStaticProperties(keyframe_effect));
+      animation_has_no_effect_ = CalculateAnimationHasNoEffect(keyframe_effect);
       compositing_decision_.ReportHistogramsAndTracing(*this);
 
       DCHECK_EQ(V8AnimationPlayState::Enum::kRunning,
                 CalculateAnimationPlayState());
+    } else {
+      animation_has_no_effect_ = CalculateAnimationHasNoEffect(
+          DynamicTo<KeyframeEffect>(content_.Get()));
     }
   }
 
@@ -2644,7 +2651,7 @@ std::optional<base::TimeDelta> Animation::ComputeCompositorHoldTime() const {
 void AnimationCompositingDecisionState::Reset(
     bool force_enable_tracing_for_test) {
   disposition = CompositorAnimations::kUnchecked;
-  if (TRACE_EVENT_CATEGORY_ENABLED(AnimationTraceCategories()) ||
+  if (TRACE_EVENT_CATEGORY_ENABLED(Animation::AnimationTraceCategories()) ||
       force_enable_tracing_for_test) {
     specific_reasons = MakeGarbageCollected<CompositingDecisionDetailsMap>();
   } else {
@@ -2679,7 +2686,7 @@ void AnimationCompositingDecisionState::ReportHistogramsAndTracing(
 
   if (specific_reasons) {
     TRACE_EVENT_INSTANT(
-        AnimationTraceCategories(), "Animation",
+        Animation::AnimationTraceCategories(), "Animation",
         perfetto::NamedTrack::FromPointer("blink::Animation", &animation),
         "data", [&](perfetto::TracedValue context) {
           inspector_animation_compositor_event::Data(
@@ -2826,9 +2833,11 @@ void Animation::SetCompositorPending(CompositorPendingReason reason) {
   // composited via a native paint worklet. If reset, it forces Paint to
   // re-evaluate whether to paint with a native paint worklet.
   if (reason == CompositorPendingReason::kPaintWorkletImageCreated ||
-      reason == CompositorPendingReason::kPendingDowngrade ||
-      reason == CompositorPendingReason::kPendingSafeRestart) {
+      reason == CompositorPendingReason::kPendingDowngrade) {
     reason = CompositorPendingReason::kPendingRestart;
+    // Composited paint status has already be set so we can skip the update.
+  } else if (reason == CompositorPendingReason::kPendingSafeRestart) {
+    reason = CompositorPendingReason::kPendingEffectChange;
     // Composited paint status has already be set so we can skip the update.
   } else {
     UpdateCompositedPaintStatus(reason);
@@ -3577,7 +3586,7 @@ bool Animation::StartTriggeredAnimationOnCompositor(
   }
 
   if (has_cc_animation) {
-    return true;
+    return HasActiveAnimationsOnCompositor();
   }
 
   // We would like to avoid the CheckCanComposite check as it can be expensive.
@@ -3765,21 +3774,21 @@ void Animation::NotifyProbe() {
 
     if (!was_active && is_active) {
       TRACE_EVENT_BEGIN(
-          AnimationTraceCategories(), "Animation",
+          Animation::AnimationTraceCategories(), "Animation",
           perfetto::NamedTrack::FromPointer("blink::Animation", this), "data",
           [&](perfetto::TracedValue context) {
             inspector_animation_event::Data(std::move(context), *this);
           });
     } else if (was_active && !is_active) {
       TRACE_EVENT_END(
-          AnimationTraceCategories(),
+          Animation::AnimationTraceCategories(),
           perfetto::NamedTrack::FromPointer("blink::Animation", this),
           "endData", [&](perfetto::TracedValue context) {
             inspector_animation_state_event::Data(std::move(context), *this);
           });
     } else {
       TRACE_EVENT_INSTANT(
-          AnimationTraceCategories(), "Animation",
+          Animation::AnimationTraceCategories(), "Animation",
           perfetto::NamedTrack::FromPointer("blink::Animation", this), "data",
           [&](perfetto::TracedValue context) {
             inspector_animation_state_event::Data(std::move(context), *this);

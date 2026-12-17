@@ -56,7 +56,7 @@ class ScriptContextSet : public ScriptContextSetIterable {
   // This may also include invalid contexts. TODO(kalman): Useful?
   size_t size() const { return contexts_.size(); }
 
-  const std::set<raw_ptr<ScriptContext, SetExperimental>>& contexts() const { return contexts_; }
+  const std::set<raw_ptr<ScriptContext>>& contexts() const { return contexts_; }
   // Creates and starts managing a new ScriptContext. Ownership is held.
   // Returns a weak reference to the new ScriptContext.
   ScriptContext* Register(blink::WebLocalFrame* frame,
@@ -138,7 +138,7 @@ class ScriptContextSet : public ScriptContextSetIterable {
   raw_ptr<ExtensionIdSet> active_extension_ids_;
 
   // The set of all ScriptContexts we own.
-  std::set<raw_ptr<ScriptContext, SetExperimental>> contexts_;
+  std::set<raw_ptr<ScriptContext>> contexts_;
 };
 
 }  // namespace extensions

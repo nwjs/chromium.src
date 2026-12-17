@@ -48,9 +48,10 @@
 #include "net/cert/x509_util_apple.h"
 #include "ui/accelerated_widget_mac/window_resize_helper_mac.h"
 #include "ui/base/cocoa/animation_utils.h"
+#import "ui/base/cocoa/appkit_utils.h"
 #import "ui/base/cocoa/constrained_window/constrained_window_animation.h"
 #include "ui/base/cocoa/cursor_utils.h"
-#include "ui/base/cocoa/drag_permission.h"
+#include "ui/base/cocoa/drag_coordinator.h"
 #include "ui/base/cocoa/remote_accessibility_api.h"
 #import "ui/base/cocoa/window_size_constants.h"
 #include "ui/base/emoji/emoji_panel_helper.h"
@@ -584,6 +585,12 @@ void NativeWidgetNSWindowBridge::ShowCertificateViewer(
 }
 
 void NativeWidgetNSWindowBridge::StackAbove(uint64_t sibling_id) {
+  // `OrderChildren()` orders the window in above its parent once it attaches,
+  // but doesn't keep the order of children stacked while unattached.
+  if (IsUnattachedChildWindow()) {
+    return;
+  }
+
   NativeWidgetNSWindowBridge* sibling_bridge =
       NativeWidgetNSWindowBridge::GetFromId(sibling_id);
   if (!sibling_bridge) {
@@ -599,6 +606,12 @@ void NativeWidgetNSWindowBridge::StackAbove(uint64_t sibling_id) {
 }
 
 void NativeWidgetNSWindowBridge::StackAtTop() {
+  // `OrderChildren()` orders the window in above its parent once it attaches,
+  // but doesn't keep the order of children stacked while unattached.
+  if (IsUnattachedChildWindow()) {
+    return;
+  }
+
   [window_ orderWindowByShuffling:NSWindowAbove relativeTo:0];
 }
 
@@ -1034,7 +1047,7 @@ void NativeWidgetNSWindowBridge::SetVisibilityState(
     // parent is not on the active space). Ordering an unattached child window
     // with NSWindowCollectionBehaviorTransient onto the screen causes it to
     // appear detached on the currently active space.
-    if (!parent_ || [window_ parentWindow]) {
+    if (!IsUnattachedChildWindow()) {
       // Activate the app before `makeKeyAndOrderFront:`. If the order is
       // reversed while the app is inactive, AppKit will not send
       // NSWindowDidBecomeKeyNotification, causing Widget::IsActive() to
@@ -1634,7 +1647,7 @@ void NativeWidgetNSWindowBridge::OnScreenOrBackingPropertiesChanged() {
 void NativeWidgetNSWindowBridge::OnWindowKeyStatusChangedTo(bool is_key) {
   host_->OnWindowKeyStatusChanged(
       is_key, [window_ contentView] == [window_ firstResponder],
-      [NSApp isFullKeyboardAccessEnabled]);
+      ui::IsFullKeyboardAccessEnabled());
   // If the window just became key, this is a good chance to add child windows
   // from when the window wasn't on the current space.
   if (is_key)
@@ -1695,8 +1708,14 @@ void NativeWidgetNSWindowBridge::InitCompositorView(
   UpdateWindowDisplay();
   UpdateWindowGeometry();
 
-  // Inform the browser of the CGWindowID for this NSWindow.
-  std::move(callback).Run([window_ windowNumber]);
+  // Inform the browser of the CGWindowID for this NSWindow. `-[NSWindow
+  // windowNumber]` returns <= 0 (e.g. -1) when the window does not have a
+  // WindowServer window device; normalize that to `kCGNullWindowID` (0) instead
+  // of truncating -1 to `0xffffffff`.
+  const NSInteger window_number = [window_ windowNumber];
+  std::move(callback).Run(window_number > 0
+                              ? static_cast<uint32_t>(window_number)
+                              : kCGNullWindowID);
 }
 
 void NativeWidgetNSWindowBridge::SortSubviews(
@@ -2338,6 +2357,10 @@ void NativeWidgetNSWindowBridge::OrderChildren() {
   }
 }
 
+bool NativeWidgetNSWindowBridge::IsUnattachedChildWindow() const {
+  return parent_ && !window_.parentWindow && !IsWindowModalSheet();
+}
+
 void NativeWidgetNSWindowBridge::RemoveOrDestroyChildren() {
   // TODO(tapted): Implement unowned child windows if required.
   while (!child_windows_.empty()) {
@@ -2456,6 +2479,10 @@ bool NativeWidgetNSWindowBridge::SendWindowFrameChangeToHost(
 
   host_->OnWindowGeometryChanged(window_in_screen, content_in_screen);
   return content_dip_size_changed;
+}
+
+bool NativeWidgetNSWindowBridge::HasPendingLiveResizeFrame() const {
+  return live_resize_.pending_window_frame.has_value();
 }
 
 void NativeWidgetNSWindowBridge::UpdateWindowDisplay() {

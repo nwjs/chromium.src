@@ -59,7 +59,6 @@ export class SpeedPageElement extends SpeedPageElementBase {
       numericUncheckedValues_: {type: Array},
       cpuPerformanceInfo_: {type: Object},
       cpuPerformanceModelLabel_: {type: String},
-      cpuPerformanceEnabled_: {type: Boolean},
       cpuPerformanceTierOptions_: {type: Array},
       settingsRefresh2026Enabled_: {type: Boolean},
       preloadingStatePref_: {type: Object},
@@ -68,7 +67,7 @@ export class SpeedPageElement extends SpeedPageElementBase {
 
   protected accessor cpuPerformanceInfo_: CpuPerformanceInfo|null = null;
   protected accessor cpuPerformanceModelLabel_: string = '';
-  protected accessor cpuPerformanceEnabled_: boolean =
+  protected readonly cpuPerformanceEnabled_: boolean =
       loadTimeData.getBoolean('cpuPerformanceEnabled');
   protected accessor settingsRefresh2026Enabled_: boolean =
       loadTimeData.getString('settingsRefresh2026') !== '';
@@ -133,7 +132,6 @@ export class SpeedPageElement extends SpeedPageElementBase {
         });
   }
 
-
   protected isPreloadingEnabled_(): boolean {
     if (!this.preloadingStatePref_) {
       return false;
@@ -161,7 +159,7 @@ export class SpeedPageElement extends SpeedPageElementBase {
 
   protected showSendFeedbackButton_(): boolean {
     // <if expr="_google_chrome">
-    return true;
+    return !this.settingsRefresh2026Enabled_;
     // </if>
     // <if expr="not _google_chrome">
     return false;

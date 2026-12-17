@@ -190,7 +190,16 @@ const base::FeatureParam<bool> kRenderedOutOfViewIsNotVisible{
     &kPMProcessPriorityPolicy, "rendered_out_of_view_is_not_visible", false};
 
 const base::FeatureParam<bool> kRendererHighInitialPriority{
-    &kPMProcessPriorityPolicy, "renderer_high_initial_priority", false};
+    &kPMProcessPriorityPolicy, "renderer_high_initial_priority",
+#if BUILDFLAG(IS_ANDROID)
+    false
+#else
+    true
+#endif
+};
+
+const base::FeatureParam<bool> kAudibleFrameUserVisiblePriority{
+    &kPMProcessPriorityPolicy, "audible_frame_user_visible_priority", false};
 
 BASE_FEATURE(kSubframeNotVisibleIfParentNotVisible,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -381,8 +390,10 @@ BASE_FEATURE(kUseLoadingStateToDetectBackgroundTitleOrFaviconUpdate,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGlicActuationPriorityVoter, base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE(kPMWithheldFromViewVoter, base::FEATURE_DISABLED_BY_DEFAULT);
-BASE_FEATURE(kPMSidePanelLoadingVoter, base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_RUNTIME_MUTABLE_FEATURE(kPMWithheldFromViewVoter,
+                             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_RUNTIME_MUTABLE_FEATURE(kPMSidePanelLoadingVoter,
+                             base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kIgnoreMediaQueryFaviconUpdates, base::FEATURE_ENABLED_BY_DEFAULT);
 

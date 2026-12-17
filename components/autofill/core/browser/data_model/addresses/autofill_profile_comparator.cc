@@ -8,14 +8,16 @@
 
 #include <algorithm>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/check.h"
 #include "base/check_op.h"
+#include "base/containers/flat_set.h"
 #include "base/feature_list.h"
+#include "base/i18n/language_tag.h"
 #include "base/logging.h"
 #include "base/notreached.h"
 #include "base/strings/string_split.h"
@@ -52,8 +54,8 @@ constexpr char16_t kSpace[] = u" ";
 }  // namespace
 
 AutofillProfileComparator::AutofillProfileComparator(
-    std::string_view app_locale)
-    : app_locale_(app_locale.data(), app_locale.size()) {}
+    const base::i18n::LanguageTag& app_locale)
+    : app_locale_(app_locale) {}
 
 AutofillProfileComparator::~AutofillProfileComparator() = default;
 
@@ -62,7 +64,7 @@ AutofillProfileComparator::GetProfileDifference(
     const AutofillProfile& first_profile,
     const AutofillProfile& second_profile,
     FieldTypeSet types,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   std::vector<ProfileValueDifference> difference;
   difference.reserve(types.size());
 
@@ -82,7 +84,7 @@ std::vector<ProfileValueDifference>
 AutofillProfileComparator::GetSettingsVisibleProfileDifference(
     const AutofillProfile& first_profile,
     const AutofillProfile& second_profile,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   FieldTypeSet types = first_profile.GetUserVisibleTypes();
   types.insert_all(second_profile.GetUserVisibleTypes());
   return GetProfileDifference(first_profile, second_profile, types, app_locale);
@@ -443,7 +445,7 @@ AutofillProfileComparator::NonMergeableSettingVisibleTypes(
 bool AutofillProfileComparator::ProfilesHaveDifferentSettingsVisibleValues(
     const AutofillProfile& p1,
     const AutofillProfile& p2,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   FieldTypeSet visible_types = p1.GetUserVisibleTypes();
   visible_types.insert_all(p2.GetUserVisibleTypes());
   // Return true if at least one value corresponding to the settings visible
@@ -466,21 +468,21 @@ bool AutofillProfileComparator::ProfilesHaveDifferentSettingsVisibleValues(
 }
 
 // static
-std::set<std::u16string_view> AutofillProfileComparator::UniqueTokens(
+base::flat_set<std::u16string_view> AutofillProfileComparator::UniqueTokens(
     std::u16string_view s) {
   std::vector<std::u16string_view> tokens = base::SplitStringPiece(
       s, kSpace, base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
-  return std::set<std::u16string_view>(tokens.begin(), tokens.end());
+  return base::flat_set<std::u16string_view>(std::move(tokens));
 }
 
 // static
 AutofillProfileComparator::CompareTokensResult
 AutofillProfileComparator::CompareTokens(std::u16string_view s1,
                                          std::u16string_view s2) {
-  // Note: std::include() expects the items in each range to be in sorted order,
-  // hence the use of std::set<>.
-  std::set<std::u16string_view> t1 = UniqueTokens(s1);
-  std::set<std::u16string_view> t2 = UniqueTokens(s2);
+  // Note: std::includes() expects the items in each range to be in sorted
+  // order, hence the use of base::flat_set<>.
+  base::flat_set<std::u16string_view> t1 = UniqueTokens(s1);
+  base::flat_set<std::u16string_view> t2 = UniqueTokens(s2);
 
   // Does `s1` contain all of the tokens in `s2`? As a special case, return 0 if
   // the two sets are exactly the same.

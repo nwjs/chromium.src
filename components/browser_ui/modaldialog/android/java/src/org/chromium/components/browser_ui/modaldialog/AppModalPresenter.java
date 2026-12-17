@@ -80,12 +80,10 @@ public class AppModalPresenter extends ModalDialogManager.Presenter {
                 assumeNonNull(mDialog)
                         .setCanceledOnTouchOutside(
                                 model.get(ModalDialogProperties.CANCEL_ON_TOUCH_OUTSIDE));
-            } else if (ModalDialogProperties.APP_MODAL_DIALOG_BACK_PRESS_HANDLER == propertyKey) {
+            } else if (ModalDialogProperties.BACK_PRESS_HANDLER == propertyKey) {
                 assumeNonNull(mDialog)
                         .getOnBackPressedDispatcher()
-                        .addCallback(
-                                model.get(
-                                        ModalDialogProperties.APP_MODAL_DIALOG_BACK_PRESS_HANDLER));
+                        .addCallback(model.get(ModalDialogProperties.BACK_PRESS_HANDLER));
             } else {
                 super.bind(model, view, propertyKey);
             }
@@ -129,6 +127,12 @@ public class AppModalPresenter extends ModalDialogManager.Presenter {
                 R.style.ThemeOverlay_BrowserUI_ModalDialog_FilledNegativeButton_Fullscreen,
                 R.style.ThemeOverlay_BrowserUI_ModalDialog_FilledNegativeButton_DialogWhenLarge,
                 R.style.ThemeOverlay_BrowserUI_ModalDialog_FilledNegativeButton_Fullscreen_Dark
+            },
+            {
+                R.style.ThemeOverlay_BrowserUI_ModalDialog_FilledButtons,
+                R.style.ThemeOverlay_BrowserUI_ModalDialog_FilledButtons_Fullscreen,
+                R.style.ThemeOverlay_BrowserUI_ModalDialog_FilledButtons_DialogWhenLarge,
+                R.style.ThemeOverlay_BrowserUI_ModalDialog_FilledButtons_Fullscreen_Dark
             }
         };
         int dialogIndex = 0;
@@ -149,6 +153,9 @@ public class AppModalPresenter extends ModalDialogManager.Presenter {
         } else if (buttonStyle
                 == ModalDialogProperties.ButtonStyles.PRIMARY_OUTLINE_NEGATIVE_FILLED) {
             buttonIndex = 2;
+        } else if (buttonStyle
+                == ModalDialogProperties.ButtonStyles.PRIMARY_FILLED_NEGATIVE_FILLED) {
+            buttonIndex = 3;
         }
         mDialog = new ComponentDialog(mContext, styles[buttonIndex][dialogIndex]);
         if (mIsEdgeToEdgeEverywhereEnabled) {
@@ -231,8 +238,7 @@ public class AppModalPresenter extends ModalDialogManager.Presenter {
     @Override
     protected void removeDialogView(@Nullable PropertyModel model) {
         if (model != null) {
-            OnBackPressedCallback callback =
-                    model.get(ModalDialogProperties.APP_MODAL_DIALOG_BACK_PRESS_HANDLER);
+            OnBackPressedCallback callback = model.get(ModalDialogProperties.BACK_PRESS_HANDLER);
             if (callback != null) {
                 callback.remove();
             }
@@ -259,6 +265,11 @@ public class AppModalPresenter extends ModalDialogManager.Presenter {
         if (mEdgeToEdgeStateSupplier != null) {
             mEdgeToEdgeStateSupplier.removeObserver(mEdgeToEdgeStateObserver);
         }
+    }
+
+    @Override
+    protected void replayButtonTapProtection() {
+        if (mDialogView != null) mDialogView.replayButtonTapProtection();
     }
 
     @Override

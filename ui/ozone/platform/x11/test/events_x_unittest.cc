@@ -23,6 +23,8 @@
 #include "ui/events/features.h"
 #include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/events/keycodes/dom/keycode_converter.h"
+#include "ui/events/keycodes/keyboard_code_conversion_x.h"
+#include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/events/test/events_test_utils.h"
 #include "ui/events/test/events_test_utils_x11.h"
 #include "ui/events/test/keyboard_layout.h"
@@ -33,6 +35,8 @@
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/x/connection.h"
 #include "ui/gfx/x/event.h"
+#include "ui/gfx/x/keyboard_state.h"
+#include "ui/gfx/x/keysyms/keysyms.h"
 #include "ui/gfx/x/xproto.h"
 
 namespace ui {
@@ -179,6 +183,41 @@ TEST_F(EventsXTest, ButtonEvents) {
   EXPECT_LT(offset.x(), 0);
 
   // TODO(derat): Test XInput code.
+}
+
+TEST_F(EventsXTest, BackForwardButtonEvents) {
+  x11::Event event;
+  constexpr gfx::Point kLocation(5, 10);
+
+  // X buttons 8 and 11 (BTN_SIDE and BTN_BACK) are back; 9 and 10 (BTN_EXTRA
+  // and BTN_FORWARD) are forward.
+  constexpr struct {
+    int button;
+    int flag;
+  } kCases[] = {
+      {8, ui::EF_BACK_MOUSE_BUTTON},
+      {9, ui::EF_FORWARD_MOUSE_BUTTON},
+      {10, ui::EF_FORWARD_MOUSE_BUTTON},
+      {11, ui::EF_BACK_MOUSE_BUTTON},
+  };
+  for (const auto& test_case : kCases) {
+    SCOPED_TRACE(test_case.button);
+
+    InitButtonEvent(&event, true, kLocation, test_case.button, {});
+    EXPECT_EQ(ui::EventType::kMousePressed, ui::EventTypeFromXEvent(event));
+    EXPECT_EQ(test_case.flag, ui::EventFlagsFromXEvent(event));
+    EXPECT_EQ(test_case.flag, ui::GetChangedMouseButtonFlagsFromXEvent(event));
+
+    InitButtonEvent(&event, false, kLocation, test_case.button, {});
+    EXPECT_EQ(ui::EventType::kMouseReleased, ui::EventTypeFromXEvent(event));
+    EXPECT_EQ(test_case.flag, ui::EventFlagsFromXEvent(event));
+    EXPECT_EQ(test_case.flag, ui::GetChangedMouseButtonFlagsFromXEvent(event));
+  }
+
+  // Buttons beyond 11 have no event flag.
+  InitButtonEvent(&event, true, kLocation, 12, {});
+  EXPECT_EQ(ui::EventType::kMousePressed, ui::EventTypeFromXEvent(event));
+  EXPECT_EQ(ui::EF_NONE, ui::GetChangedMouseButtonFlagsFromXEvent(event));
 }
 
 TEST_F(EventsXTest, AvoidExtraEventsOnWheelRelease) {
@@ -358,6 +397,67 @@ TEST_F(EventsXTest, TouchEventBasic) {
   EXPECT_FLOAT_EQ(pointer_details.force, 0.f);
 }
 
+// A touchscreen attached to a master pointer is a slave pointer device. Touch
+// events for it are delivered with the master as deviceid and the touchscreen
+// as sourceid, so both must be known as touch devices
+// (https://crbug.com/40770176).
+TEST_F(EventsXTest, SlavePointerTouchscreen) {
+  constexpr auto kMasterPointer = static_cast<x11::Input::DeviceId>(2);
+  constexpr auto kMasterKeyboard = static_cast<x11::Input::DeviceId>(3);
+  constexpr auto kMouse = static_cast<x11::Input::DeviceId>(9);
+  constexpr auto kTouchscreen = static_cast<x11::Input::DeviceId>(10);
+
+  x11::Input::DeviceClass touch_class;
+  touch_class.sourceid = kTouchscreen;
+  touch_class.touch = x11::Input::DeviceClass::Touch{
+      .mode = x11::Input::TouchMode::Direct, .num_touches = 10};
+
+  TouchFactory* factory = TouchFactory::GetInstance();
+  factory->SetXI2DeviceListForTest({
+      {.deviceid = kMasterPointer,
+       .type = x11::Input::DeviceType::MasterPointer,
+       .attachment = kMasterKeyboard},
+      {.deviceid = kMasterKeyboard,
+       .type = x11::Input::DeviceType::MasterKeyboard,
+       .attachment = kMasterPointer},
+      {.deviceid = kMouse,
+       .type = x11::Input::DeviceType::SlavePointer,
+       .attachment = kMasterPointer},
+      {.deviceid = kTouchscreen,
+       .type = x11::Input::DeviceType::SlavePointer,
+       .attachment = kMasterPointer,
+       .classes = {touch_class}},
+  });
+
+  EXPECT_TRUE(factory->IsTouchDevice(kMasterPointer));
+  EXPECT_TRUE(factory->IsMultiTouchDevice(kMasterPointer));
+  EXPECT_TRUE(factory->IsTouchDevice(kTouchscreen));
+  EXPECT_FALSE(factory->IsMultiTouchDevice(kTouchscreen));
+  EXPECT_FALSE(factory->IsTouchDevice(kMouse));
+  EXPECT_EQ(EventPointerType::kTouch,
+            factory->GetTouchDevicePointerType(kTouchscreen));
+
+  // Only the copy of the touch event that comes from the master is processed.
+  x11::Input::DeviceEvent from_master;
+  from_master.opcode = x11::Input::DeviceEvent::TouchBegin;
+  from_master.deviceid = kMasterPointer;
+  from_master.sourceid = kTouchscreen;
+  EXPECT_TRUE(factory->ShouldProcessDeviceEvent(from_master));
+
+  x11::Input::DeviceEvent from_slave = from_master;
+  from_slave.deviceid = kTouchscreen;
+  EXPECT_FALSE(factory->ShouldProcessDeviceEvent(from_slave));
+
+  // Pointer events emulated from the touchscreen are touch events.
+  ui::ScopedXI2Event scoped_xevent;
+  scoped_xevent.InitGenericButtonEvent(
+      static_cast<int>(kMasterPointer), EventType::kMousePressed,
+      gfx::Point(10, 10), EF_LEFT_MOUSE_BUTTON);
+  x11::Event* xev = scoped_xevent;
+  xev->As<x11::Input::DeviceEvent>()->sourceid = kTouchscreen;
+  EXPECT_EQ(EventType::kTouchPressed, EventTypeFromXEvent(*xev));
+}
+
 int GetTouchIdForTrackingId(uint32_t tracking_id) {
   int slot = 0;
   bool success =
@@ -464,6 +564,52 @@ TEST_F(EventsXTest, DisableKeyboard) {
   EXPECT_EQ(ui::EventType::kKeyPressed, ui::EventTypeFromXEvent(*xev));
 }
 
+// Verifies that key events from every master keyboard are processed when MPX
+// is used (e.g. after `xinput create-master`), and that key events from slave
+// keyboards are still ignored. https://crbug.com/573208179
+TEST_F(EventsXTest, MultipleMasterKeyboards) {
+  using DeviceId = x11::Input::DeviceId;
+  using DeviceType = x11::Input::DeviceType;
+  constexpr int kCorePointer = 2;
+  constexpr int kCoreKeyboard = 3;
+  constexpr int kCoreSlaveKeyboard = 6;
+  constexpr int kNewPointer = 16;
+  constexpr int kNewKeyboard = 17;
+  constexpr int kNewSlaveKeyboard = 19;
+  auto device = [](int id, DeviceType type, int attachment) {
+    x11::Input::XIDeviceInfo info;
+    info.deviceid = static_cast<DeviceId>(id);
+    info.type = type;
+    info.attachment = static_cast<DeviceId>(attachment);
+    info.enabled = true;
+    return info;
+  };
+  TouchFactory::GetInstance()->SetXI2DeviceListForTest({
+      device(kCorePointer, DeviceType::MasterPointer, kCoreKeyboard),
+      device(kCoreKeyboard, DeviceType::MasterKeyboard, kCorePointer),
+      device(kCoreSlaveKeyboard, DeviceType::SlaveKeyboard, kCoreKeyboard),
+      device(kNewPointer, DeviceType::MasterPointer, kNewKeyboard),
+      device(kNewKeyboard, DeviceType::MasterKeyboard, kNewPointer),
+      device(kNewSlaveKeyboard, DeviceType::SlaveKeyboard, kNewKeyboard),
+  });
+
+  ScopedXI2Event xev;
+  xev.InitGenericKeyEvent(kCoreKeyboard, kCoreSlaveKeyboard,
+                          EventType::kKeyPressed, VKEY_A, 0);
+  EXPECT_EQ(EventType::kKeyPressed, EventTypeFromXEvent(*xev));
+  xev.InitGenericKeyEvent(kNewKeyboard, kNewSlaveKeyboard,
+                          EventType::kKeyPressed, VKEY_A, 0);
+  EXPECT_EQ(EventType::kKeyPressed, EventTypeFromXEvent(*xev));
+
+  // Events reported by the slave devices themselves are duplicates.
+  xev.InitGenericKeyEvent(kCoreSlaveKeyboard, kCoreSlaveKeyboard,
+                          EventType::kKeyPressed, VKEY_A, 0);
+  EXPECT_EQ(EventType::kUnknown, EventTypeFromXEvent(*xev));
+  xev.InitGenericKeyEvent(kNewSlaveKeyboard, kNewSlaveKeyboard,
+                          EventType::kKeyPressed, VKEY_A, 0);
+  EXPECT_EQ(EventType::kUnknown, EventTypeFromXEvent(*xev));
+}
+
 // Verifies that the type of events from a disabled mouse is
 // EventType::kUnknown.
 TEST_F(EventsXTest, DisableMouse) {
@@ -534,6 +680,76 @@ TEST_F(EventsXTest, ImeFabricatedKeyEvents) {
       EXPECT_FALSE(key_event->flags() & ui::EF_IME_FABRICATED_KEY);
     }
   }
+}
+
+// A layout whose key types give Control its own level, like QWERTY shortcut
+// layers on Dvorak-style layouts: <AD02> is "v", but Control+<AD02> is "w".
+// <AC01> is "a" with or without Control. <AC02> is bound to VoidSymbol.
+class ControlLevelKeyboardState : public x11::KeyboardState {
+ public:
+  static constexpr int kAd02 = 25;
+  static constexpr int kAc01 = 38;
+  static constexpr int kAc02 = 39;
+
+  x11::KeyCode KeysymToKeycode(uint32_t keysym) const override { return {}; }
+  uint32_t KeycodeToKeysym(x11::KeyCode keycode,
+                           uint32_t modifiers) const override {
+    // Latin-1 keysyms equal their code points.
+    if (static_cast<int>(keycode) == kAc01) {
+      return 'a';
+    }
+    if (static_cast<int>(keycode) == kAc02) {
+      return XK_VoidSymbol;
+    }
+    if (static_cast<int>(keycode) != kAd02) {
+      return 0;  // NoSymbol
+    }
+    return modifiers & static_cast<uint32_t>(x11::KeyButMask::Control) ? 'w'
+                                                                       : 'v';
+  }
+
+ private:
+  void UpdateMapping() override {}
+};
+
+TEST_F(EventsXTest, ControlLevelKeyboardCode) {
+  auto* connection = x11::Connection::Get();
+  auto old_state = connection->SetKeyboardStateForTesting(
+      std::make_unique<ControlLevelKeyboardState>());
+
+  x11::Event x_event;
+  InitKeyEvent(&x_event, true, ControlLevelKeyboardState::kAd02, {});
+  EXPECT_EQ(VKEY_V, KeyboardCodeFromXKeyEvent(x_event));
+  InitKeyEvent(&x_event, true, ControlLevelKeyboardState::kAd02,
+               x11::KeyButMask::Control);
+  EXPECT_EQ(VKEY_W, KeyboardCodeFromXKeyEvent(x_event));
+
+  // Keys without a Control level are unaffected by Control.
+  InitKeyEvent(&x_event, true, ControlLevelKeyboardState::kAc01, {});
+  EXPECT_EQ(VKEY_A, KeyboardCodeFromXKeyEvent(x_event));
+  InitKeyEvent(&x_event, true, ControlLevelKeyboardState::kAc01,
+               x11::KeyButMask::Control);
+  EXPECT_EQ(VKEY_A, KeyboardCodeFromXKeyEvent(x_event));
+
+  connection->SetKeyboardStateForTesting(std::move(old_state));
+}
+
+// Keys left without a keysym (e.g. `xmodmap -e 'keycode 166 ='`) or bound to
+// VoidSymbol must not fall back to the VKEY of their hardware keycode.
+TEST_F(EventsXTest, UnmappedKeyHasNoKeyboardCode) {
+  auto* connection = x11::Connection::Get();
+  auto old_state = connection->SetKeyboardStateForTesting(
+      std::make_unique<ControlLevelKeyboardState>());
+
+  // <I166> (KEY_BACK) has no keysym here, and <AC02> ("s" on US layouts) is
+  // VoidSymbol.
+  x11::Event x_event;
+  InitKeyEvent(&x_event, true, 166, {});
+  EXPECT_EQ(VKEY_UNKNOWN, KeyboardCodeFromXKeyEvent(x_event));
+  InitKeyEvent(&x_event, true, ControlLevelKeyboardState::kAc02, {});
+  EXPECT_EQ(VKEY_UNKNOWN, KeyboardCodeFromXKeyEvent(x_event));
+
+  connection->SetKeyboardStateForTesting(std::move(old_state));
 }
 #endif
 

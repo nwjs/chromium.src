@@ -8,6 +8,7 @@ import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
+import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.ViewMatchers.hasSibling;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withChild;
@@ -30,10 +31,16 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import android.view.View;
+
 import androidx.preference.Preference;
+import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceScreen;
 import androidx.test.InstrumentationRegistry;
+import androidx.test.filters.LargeTest;
 import androidx.test.filters.SmallTest;
+
+import leakcanary.AppWatcher;
 
 import org.junit.Assume;
 import org.junit.Before;
@@ -50,10 +57,13 @@ import org.chromium.base.test.params.ParameterAnnotations.UseRunnerDelegate;
 import org.chromium.base.test.params.ParameterProvider;
 import org.chromium.base.test.params.ParameterSet;
 import org.chromium.base.test.params.ParameterizedRunner;
+import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.Batch;
+import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.LeakCanaryChecker.LeakCheckHook;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.settings.SettingsActivity;
@@ -72,6 +82,7 @@ import org.chromium.components.browser_ui.site_settings.GeolocationSetting;
 import org.chromium.components.browser_ui.site_settings.PermissionInfo;
 import org.chromium.components.browser_ui.site_settings.PermissionSetting;
 import org.chromium.components.browser_ui.site_settings.SingleWebsiteSettings;
+import org.chromium.components.browser_ui.site_settings.SiteSettingsCategory;
 import org.chromium.components.browser_ui.site_settings.SiteSettingsDelegate;
 import org.chromium.components.browser_ui.site_settings.SiteSettingsUtil;
 import org.chromium.components.browser_ui.site_settings.Website;
@@ -1489,5 +1500,63 @@ public class SingleWebsiteSettingsTest {
             String origin, String embedder, @ContentSetting int setting) {
         return createWebsiteWithStorageAccessPermission(
                 origin, embedder, setting, ProviderType.NONE);
+    }
+
+    @Test
+    @LargeTest
+    public void singleWebsiteSettingsClearAndResetTest() {
+        mCtaTestRule.startOnBlankPage();
+        SettingsActivity settingsActivity =
+                SiteSettingsTestUtils.startAllSitesSettings(SiteSettingsCategory.Type.ALL_SITES);
+        try {
+            openAndResetSingleWebsiteSettings(settingsActivity);
+            new LeakCheckHook().onAfterTestClass(SingleWebsiteSettingsTest.class);
+        } finally {
+            ApplicationTestUtils.finishActivity(settingsActivity);
+        }
+    }
+
+    private static void openAndResetSingleWebsiteSettings(SettingsActivity settingsActivity) {
+        Website site = new Website(WebsiteAddress.create(EXAMPLE_ADDRESS), null);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    Preference sitePref = new Preference(settingsActivity);
+                    sitePref.setFragment(SingleWebsiteSettings.class.getName());
+                    sitePref.getExtras().putSerializable(SingleWebsiteSettings.EXTRA_SITE, site);
+                    ((PreferenceFragmentCompat) settingsActivity.getMainFragment())
+                            .onPreferenceTreeClick(sitePref);
+                });
+        CriteriaHelper.pollUiThread(
+                () -> settingsActivity.getMainFragment() instanceof SingleWebsiteSettings);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    SingleWebsiteSettings singleWebsite =
+                            (SingleWebsiteSettings) settingsActivity.getMainFragment();
+                    Preference resetPref =
+                            singleWebsite.findPreference(SingleWebsiteSettings.PREF_RESET_SITE);
+                    singleWebsite.onPreferenceClick(resetPref);
+                });
+        AppWatcher.INSTANCE.getObjectWatcher().clearWatchedObjects();
+        View[] dialogRootView = new View[1];
+        onView(withText(R.string.website_reset))
+                .inRoot(isDialog())
+                .check(
+                        (view, noViewFoundException) -> {
+                            if (noViewFoundException != null) {
+                                throw noViewFoundException;
+                            }
+                            dialogRootView[0] = view.getRootView();
+                        })
+                .perform(click());
+        CriteriaHelper.pollUiThread(
+                () -> !(settingsActivity.getMainFragment() instanceof SingleWebsiteSettings));
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        assertNotNull("Confirmation dialog root view should be captured.", dialogRootView[0]);
+        AppWatcher.INSTANCE
+                .getObjectWatcher()
+                .expectWeaklyReachable(
+                        dialogRootView[0],
+                        "SingleWebsiteSettings.mConfirmationDialog view hierarchy");
+        dialogRootView[0] = null;
     }
 }

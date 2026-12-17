@@ -3,7 +3,6 @@
 // found in the LICENSE file.
 
 import 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
-import 'chrome://webui-toolbar.top-chrome/lazy_load.js';
 
 import {assertEquals, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
@@ -104,14 +103,18 @@ suite('IPH', function() {
     hostWithHighlight.classList.add('help-anchor-highlight');
     await microtasksFinished();
 
+    const prefersReducedMotion =
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     assertEquals(
         'rgba(0, 0, 0, 0)',
         window.getComputedStyle(visualTarget).backgroundColor,
         `Button ${tagName} should suppress its background during the IPH`);
     assertEquals(
-        'pulse',
+        prefersReducedMotion ? 'none' : 'pulse',
         window.getComputedStyle(visualTarget, '::before').animationName,
-        `Button ${tagName} should pulse when help-anchor-highlight is active`);
+        `Button ${tagName} should ${
+            prefersReducedMotion ? 'suppress pulse' : 'pulse'} when ` +
+            `help-anchor-highlight is active`);
     assertEquals(
         '1', window.getComputedStyle(visualTarget, '::before').opacity,
         `Button ${tagName} pulse layer should have opacity: 1`);
@@ -183,14 +186,14 @@ suite('IPH', function() {
 
   test('SplitTabsButton', async () => {
     await testIPH('split-tabs-button', (el) => {
-      el.state = {isCurrentTabSplit: false};
+      el.state = {...el.state, isCurrentTabSplit: false};
     });
   });
 
   test('SplitTabsButtonEngaged', async () => {
     // Native SplitTabsToolbarButton keeps the engaged color during the IPH.
     await testIPH('split-tabs-button', (el) => {
-      el.state = {isCurrentTabSplit: true};
+      el.state = {...el.state, isCurrentTabSplit: true};
     }, /*expectIconRecolor=*/ false);
   });
 

@@ -339,13 +339,6 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::Create(
   bool collect_metrics =
       base::ShouldRecordSubsampledMetric(kHistogramSampleProbability);
 
-  if (collect_metrics) {
-    // We record this metric before checking validity because the presence of an
-    // HTAB will invalidate the ParsedCookie.
-    base::UmaHistogramBoolean("Cookie.NameOrValueHtab.Subsampled",
-                              parsed_cookie.HasInternalHtab());
-  }
-
   if (!parsed_cookie.IsValid()) {
     DVLOG(net::cookie_util::kVlogSetCookies)
         << "WARNING: Couldn't parse cookie";
@@ -354,15 +347,6 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::Create(
     // attributes.
     // TODO(chlily): Log metrics.
     return nullptr;
-  }
-
-  if (collect_metrics) {
-    // Record warning for non-ASCII octecs in the Domain attribute.
-    // This should lead to rejection of the cookie in the future.
-    base::UmaHistogramBoolean(
-        "Cookie.DomainHasNonASCII.Subsampled",
-        parsed_cookie.Domain() &&
-            !base::IsStringASCII(parsed_cookie.Domain().value()));
   }
 
   // Record some histograms about nameless cookies. (See also
@@ -404,10 +388,6 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::Create(
   bool is_cookie_prefix_valid =
       cookie_util::IsCookiePrefixValid(prefix, url, parsed_cookie);
 
-  if (collect_metrics) {
-    base::UmaHistogramEnumeration("Cookie.CookiePrefix.Subsampled", prefix);
-  }
-
   if (parsed_cookie.Name() == "") {
     is_cookie_prefix_valid =
         !cookie_util::HasHiddenPrefixName(parsed_cookie.Value());
@@ -443,7 +423,7 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::Create(
   if (!status->IsInclude())
     return nullptr;
 
-  auto [samesite, samesite_string] = parsed_cookie.SameSite();
+  CookieSameSite samesite = parsed_cookie.SameSite().first;
 
   // The next two sections set the source_scheme_ and source_port_. Normally
   // these are taken directly from the url's scheme and port but if the url
@@ -511,8 +491,6 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::Create(
     return nullptr;
   }
 
-  RecordCookieSameSiteAttributeValueHistogram(samesite_string);
-
   // Record histograms about nameless cookies if the cookie was created
   // successfully.
   std::optional<NamelessCookieLineParseType> nameless_parse_type =
@@ -530,13 +508,6 @@ std::unique_ptr<CanonicalCookie> CanonicalCookie::Create(
   }
 
   if (collect_metrics) {
-    // These metrics capture whether or not a cookie has a Non-ASCII character
-    // in it, except if kDisallowNonAsciiCookies is enabled.
-    base::UmaHistogramBoolean("Cookie.HasNonASCII.Name.Subsampled",
-                              !base::IsStringASCII(parsed_cookie.Name()));
-    base::UmaHistogramBoolean("Cookie.HasNonASCII.Value.Subsampled",
-                              !base::IsStringASCII(parsed_cookie.Value()));
-
     // Check for "__" prefixed names, excluding the cookie prefixes.
     bool name_prefixed_with_underscores =
         (prefix == CookiePrefix::kNone) &&
@@ -929,16 +900,10 @@ bool CanonicalCookie::IsWebEquivalentTo(const CanonicalCookie& other) const {
 
 void CanonicalCookie::PostIncludeForRequestURL(
     const CookieAccessResult& access_result,
-    const CookieOptions& options_used,
-    CookieOptions::SameSiteCookieContext::ContextType
-        cookie_inclusion_context_used) const {
+    const CookieOptions& options_used) const {
   if (!base::ShouldRecordSubsampledMetric(kHistogramSampleProbability)) {
     return;
   }
-
-  base::UmaHistogramEnumeration(
-      "Cookie.RequestSameSiteContext", cookie_inclusion_context_used,
-      CookieOptions::SameSiteCookieContext::ContextType::COUNT);
 
   if (access_result.status.IsInclude()) {
     base::UmaHistogramEnumeration(
@@ -973,12 +938,6 @@ void CanonicalCookie::PostIsSetPermittedInContext(
     const CookieOptions& options_used) const {
   if (!base::ShouldRecordSubsampledMetric(kHistogramSampleProbability)) {
     return;
-  }
-
-  if (access_result.status.IsInclude()) {
-    base::UmaHistogramEnumeration(
-        "Cookie.IncludedResponseEffectiveSameSite.Subsampled",
-        access_result.effective_same_site, CookieEffectiveSameSite::COUNT);
   }
 
   using ContextRedirectTypeBug1221316 = CookieOptions::SameSiteCookieContext::

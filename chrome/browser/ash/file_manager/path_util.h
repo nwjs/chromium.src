@@ -13,6 +13,9 @@
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "chrome/browser/ash/guest_os/guest_id.h"
+// TODO(crbug.com/438315645): Remove this transitional include, after the
+// callers of the functions moved to the header include it directly.
+#include "chromeos/ash/components/file_manager/path_util.h"  // IWYU pragma: export
 #include "storage/browser/file_system/file_system_url.h"
 
 class GURL;
@@ -81,16 +84,6 @@ extern const char kShareCacheMountPointName[];
 // chrome:// URL or the legacy Chrome App chrome-extension:// URL.
 const url::Origin& GetFilesAppOrigin();
 
-// Gets the absolute path for the 'Downloads' folder for the `user`.
-// The `user`'s home directory must be mounted, i.e., `user.username_hash()`
-// must not be empty.
-base::FilePath GetDownloadsFolder(const user_manager::User& user);
-
-// Gets the absolute path for the 'MyFiles' folder for the `user`.
-// The `user`'s home directory must be mounted, i.e., `user.username_hash()`
-// must not be empty.
-base::FilePath GetMyFilesFolder(const user_manager::User& user);
-
 // DEPRECATED: Use GetDownloadsFolder(const user_manager::User&) instead.
 // Gets the absolute path for the 'Downloads' folder for the |profile|.
 base::FilePath GetDownloadsFolderForProfile(Profile* profile);
@@ -127,18 +120,6 @@ bool MigratePathFromOldFormat(Profile* profile,
                               const base::FilePath& old_path,
                               base::FilePath* new_path);
 
-// Converts |old_path| in <cryptohome>/Downloads[/*] to |new_path| in
-// <cryptohome/MyFiles/Downloads[*].  Returns true if path is changed else
-// returns false if |old_path| was not inside Downloads, and |new_path| is
-// undefined.
-//
-// Introduced in M73.  This code updates values stored in prefs.
-// TODO(crbug.com/41430020) Remove this when no users are running M72 or
-// earlier.
-bool MigrateFromDownloadsToMyFiles(Profile* profile,
-                                   const base::FilePath& old_path,
-                                   base::FilePath* new_path);
-
 // Convers |old_path| in /special/drive-<hash> to |new_path| in
 // /media/fuse/drivefs-<id>. Returns true if path is changed else
 // returns false if |old_path| was not inside Drive, and |new_path| is
@@ -147,16 +128,10 @@ bool MigrateToDriveFs(Profile* profile,
                       const base::FilePath& old_path,
                       base::FilePath* new_path);
 
-// The canonical mount point name for "Downloads" folder of the `user`.
-std::string GetDownloadsMountPointName(const user_manager::User& user);
-
 // DEPRECATED: Use GetDownloadsMountPointName(const user_manager::User&)
 // instead.
 // The canonical mount point name for "Downloads" folder.
 std::string GetDownloadsMountPointName(Profile* profile);
-
-// The canonical mount point name for "ShareCache" folder of the `user`.
-std::string GetShareCacheMountPointName(const user_manager::User& user);
 
 // DEPRECATED: Use GetShareCacheMountPointName(const user_manager::User&)
 // instead.

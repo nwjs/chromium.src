@@ -98,8 +98,9 @@ struct CONTENT_EXPORT NativeAppRequestOptions {
 };
 
 // The metadata about the identity provider that will be used to display a FedCM
-// dialog. This data is extracted from the config file which is fetched when the
-// FedCM API is invoked.
+// dialog. This data is extracted from the config file, except for the identity
+// provider's links, which come from its well-known file. Both files are fetched
+// when the FedCM API is invoked.
 struct CONTENT_EXPORT IdentityProviderMetadata {
   IdentityProviderMetadata();
   IdentityProviderMetadata(const IdentityProviderMetadata& other);
@@ -127,8 +128,8 @@ struct CONTENT_EXPORT IdentityProviderMetadata {
   // This will be an empty image if fetching failed.
   gfx::Image brand_decoded_icon;
   // The identity provider's account management page, privacy policy and terms
-  // of service, parsed from the config file. Each is empty if it's missing,
-  // isn't HTTP(S) or isn't same-site with `config_url`.
+  // of service, parsed from its well-known file. Each is empty if it's missing,
+  // isn't an absolute HTTP(S) URL or isn't same-site with `config_url`.
   GURL account_management_url;
   GURL privacy_policy_url;
   GURL terms_of_service_url;
@@ -229,11 +230,12 @@ class CONTENT_EXPORT IdentityRequestDialogController {
     // The RP's privacy policy and terms of service.
     PRIVACY_POLICY,
     TERMS_OF_SERVICE,
-    // Any of the identity provider's links: its account management page,
-    // privacy policy or terms of service.
-    // TODO(crbug.com/581372729): Replace with one value per link, so that
-    // ShowUrl() and DevTools can tell the links apart, e.g. for metrics.
-    IDP_LINK,
+    // The identity provider's account management page, privacy policy and
+    // terms of service.
+    // TODO(crbug.com/590120554): Support these in DevTools' `FedCm.openUrl`.
+    IDP_ACCOUNT_MANAGEMENT,
+    IDP_PRIVACY_POLICY,
+    IDP_TERMS_OF_SERVICE,
   };
 
   // The volume of the dialog to show when in passive mode.
@@ -381,6 +383,15 @@ class CONTENT_EXPORT IdentityRequestDialogController {
   // Only to be called after a dialog is shown.
   virtual std::string GetTitle() const;
   virtual std::optional<std::string> GetSubtitle() const;
+
+  // Returns whether the accounts of the current request were shown in the
+  // ambient bubble, which only desktop has. This is true once the bubble is
+  // requested, even if it is shown later, and stays true for the rest of the
+  // request, e.g. in the modal dialog that follows the bubble. It becomes
+  // false if the bubble is cancelled before the user accepts it, e.g. when the
+  // regular UI replaces it. While it is true, closing any UI of the request
+  // doesn't embargo the relying party.
+  virtual bool IsAmbientBubbleUsed() const;
 
   // Open a popup or similar that shows the specified URL.
   virtual void ShowUrl(LinkType type, const GURL& url);

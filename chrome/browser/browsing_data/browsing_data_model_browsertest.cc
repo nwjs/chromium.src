@@ -24,7 +24,6 @@
 #include "base/threading/platform_thread.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_model_delegate.h"
 #include "chrome/browser/media/clear_key_cdm_test_helper.h"
-#include "chrome/browser/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations_mixin.h"
 #include "chrome/browser/privacy_sandbox/privacy_sandbox_settings_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -36,7 +35,7 @@
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/chrome_test_utils.h"
-#include "chrome/test/base/mixin_based_in_process_browser_test.h"
+#include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/browsing_data/content/browsing_data_model_test_util.h"
 #include "components/browsing_data/content/browsing_data_test_util.h"
@@ -49,7 +48,6 @@
 #include "components/policy/core/common/mock_configuration_policy_provider.h"
 #include "components/policy/policy_constants.h"
 #include "components/prefs/pref_service.h"
-#include "components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.h"
 #include "components/privacy_sandbox/privacy_sandbox_settings.h"
 #include "components/services/storage/public/mojom/local_storage_control.mojom.h"
 #include "components/services/storage/public/mojom/storage_usage_info.mojom.h"
@@ -379,7 +377,7 @@ using browsing_data_test_util::HasDataForType;
 using browsing_data_test_util::SetDataForType;
 
 class BrowsingDataModelBrowserTest
-    : public MixinBasedInProcessBrowserTest,
+    : public InProcessBrowserTest,
       public ::testing::WithParamInterface<bool> {
  public:
   BrowsingDataModelBrowserTest() {
@@ -428,14 +426,10 @@ class BrowsingDataModelBrowserTest
         /*is_initialization_complete_return=*/true,
         /*is_first_policy_load_complete_return=*/true);
     policy::BrowserPolicyConnector::SetPolicyProviderForTesting(&provider_);
-    MixinBasedInProcessBrowserTest::SetUpInProcessBrowserTestFixture();
+    InProcessBrowserTest::SetUpInProcessBrowserTestFixture();
   }
 
   void SetUpOnMainThread() override {
-    // Mark all Privacy Sandbox APIs as attested since the test cases are
-    // testing behaviors not related to attestations.
-    privacy_sandbox::PrivacySandboxAttestations::GetInstance()
-        ->SetAllPrivacySandboxAttestedForTesting(true);
     host_resolver()->AddRule("*", "127.0.0.1");
     https_server_ = std::make_unique<net::EmbeddedTestServer>(
         net::test_server::EmbeddedTestServer::TYPE_HTTPS);
@@ -482,6 +476,14 @@ class BrowsingDataModelBrowserTest
     return browsing_data_model.Take();
   }
 
+  // Sets a cookie from script. `document.cookie` writes reach the network
+  // service asynchronously, so read the cookie back from the page to make
+  // sure the write is committed before the cookie store is queried.
+  void SetCookieAndWait() {
+    SetDataForType("Cookie", web_contents());
+    ASSERT_TRUE(HasDataForType("Cookie", web_contents()));
+  }
+
   content::StoragePartition* default_storage_partition() {
     return browser()->GetProfile()->GetDefaultStoragePartition();
   }
@@ -517,8 +519,6 @@ class BrowsingDataModelBrowserTest
 
  protected:
   std::unique_ptr<net::EmbeddedTestServer> https_server_;
-  privacy_sandbox::PrivacySandboxAttestationsMixin
-      privacy_sandbox_attestations_mixin_{&mixin_host_};
 
   web_app::OsIntegrationTestOverrideBlockingRegistration faked_os_integration_;
   base::test::ScopedFeatureList feature_list_;
@@ -1387,7 +1387,7 @@ IN_PROC_BROWSER_TEST_F(BrowsingDataModelBrowserTest,
       browser(), https_test_server()->GetURL(kYouTubeHost,
                                              "/browsing_data/site_data.html")));
 
-  SetDataForType("Cookie", web_contents());
+  SetCookieAndWait();
 
   std::unique_ptr<BrowsingDataModel> browsing_data_model =
       BuildBrowsingDataModel();
@@ -1417,7 +1417,7 @@ IN_PROC_BROWSER_TEST_F(BrowsingDataModelBrowserTest,
       browser(), https_test_server()->GetURL(kYouTubeHost,
                                              "/browsing_data/site_data.html")));
 
-  SetDataForType("Cookie", web_contents());
+  SetCookieAndWait();
 
   std::unique_ptr<BrowsingDataModel> browsing_data_model =
       BuildBrowsingDataModel();
@@ -1442,7 +1442,7 @@ IN_PROC_BROWSER_TEST_F(BrowsingDataModelBrowserTest, CookiesHandledCorrectly) {
   ValidateBrowsingDataEntries(browsing_data_model.get(), {});
   ASSERT_EQ(browsing_data_model->size(), 0u);
 
-  SetDataForType("Cookie", web_contents());
+  SetCookieAndWait();
 
   // Ensure that cookie is fetched.
   browsing_data_model = BuildBrowsingDataModel();

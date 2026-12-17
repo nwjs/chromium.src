@@ -9,12 +9,12 @@
 #include <iterator>
 #include <map>
 #include <optional>
-#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/check_is_test.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
@@ -38,10 +38,13 @@
 #include "content/public/renderer/render_thread.h"
 #include "pdf/page_character_index.h"
 #include "pdf/pdf_accessibility_action_handler.h"
+#include "pdf/pdf_accessibility_image_fetcher.h"
+#include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
 #include "third_party/blink/public/web/web_element.h"
 #include "third_party/blink/public/web/web_local_frame.h"
 #include "third_party/blink/public/web/web_plugin_container.h"
 #include "third_party/icu/source/common/unicode/uchar.h"
+#include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/ax_action_data.h"
 #include "ui/accessibility/ax_enums.mojom.h"
@@ -62,9 +65,12 @@
 
 namespace pdf {
 
-namespace ranges = std::ranges;
-
 namespace {
+
+// Maximum width or height (in pixels) for bitmaps returned by
+// GetImageForNode(). Caps the memory sent over IPC per image while keeping
+// good resolution for Reading Mode.
+constexpr uint32_t kMaxImageDimension = 4096;
 
 // Returns the character offset within the text run if `page_char_index` falls
 // within [start_char_index, start_char_index + len], or std::nullopt otherwise.
@@ -323,16 +329,28 @@ void RecordHeaderFooterRepetitionMetrics(const ui::AXNode* root) {
 PdfAccessibilityTree::PdfAccessibilityTree(
     content::RenderFrame* render_frame,
     chrome_pdf::PdfAccessibilityActionHandler* action_handler,
+    chrome_pdf::PdfAccessibilityImageFetcher* image_fetcher,
     blink::WebPluginContainer* plugin_container)
     : content::RenderFrameObserver(render_frame),
+      blink::WebLocalFrameObserver(render_frame->GetWebFrame()),
       action_handler_(action_handler),
+      image_fetcher_(image_fetcher),
       plugin_container_(plugin_container) {
   DCHECK(render_frame);
   DCHECK(action_handler_);
+  CHECK(image_fetcher_);
+  render_frame->GetAssociatedInterfaceRegistry()
+      ->AddInterface<mojom::PdfAccessibilityImageProvider>(base::BindRepeating(
+          &PdfAccessibilityTree::BindAccessibilityImageProvider,
+          weak_ptr_factory_.GetWeakPtr()));
   MaybeHandleAccessibilityChange(/*always_load_or_reload_accessibility=*/false);
 }
 
 PdfAccessibilityTree::~PdfAccessibilityTree() {
+  if (render_frame()) {
+    render_frame()->GetAssociatedInterfaceRegistry()->RemoveInterface(
+        mojom::PdfAccessibilityImageProvider::Name_);
+  }
   UpdateDependentObjects(/*set_this=*/false);
 }
 
@@ -464,7 +482,6 @@ void PdfAccessibilityTree::DoSetAccessibilityViewportInfo(
   CHECK_GT(scale_, 0);
   scroll_ = gfx::PointF(viewport_info.scroll).OffsetFromOrigin();
   offset_ = gfx::PointF(viewport_info.offset).OffsetFromOrigin();
-  orientation_ = viewport_info.orientation;
   selection_ = viewport_info.selection;
 
   auto obj = GetPluginContainerAXObject();
@@ -589,6 +606,17 @@ void PdfAccessibilityTree::OnHasSearchifyText() {
 }
 #endif  // BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
 
+void PdfAccessibilityTree::GetImageForNode(int32_t ax_node_id,
+                                           GetImageForNodeCallback callback) {
+  std::optional<ImageInfo> info = GetImageInfo(ax_node_id);
+  if (!info) {
+    std::move(callback).Run(SkBitmap());
+    return;
+  }
+  std::move(callback).Run(image_fetcher_->GetImageBitmap(
+      info->page_index, info->page_object_index, kMaxImageDimension));
+}
+
 void PdfAccessibilityTree::DoSetAccessibilityPageInfo(
     const chrome_pdf::AccessibilityPageInfo& page_info,
     const std::vector<chrome_pdf::AccessibilityTextRunInfo>& text_runs,
@@ -633,6 +661,7 @@ void PdfAccessibilityTree::DoSetAccessibilityPageInfo(
       banner_node_.reset();
       status_node_.reset();
       status_node_text_.reset();
+      node_id_to_image_info_.clear();
     }
     return;
   }
@@ -727,7 +756,7 @@ void PdfAccessibilityTree::AddPageContent(
       /*mark_headings_using_heuristic=*/!is_tagged_, text_runs, chars,
       page_objects, page_info, page_index, page_structure_tree, doc_node_.get(),
       &(*obj), &nodes_, &node_id_to_page_char_index_,
-      &node_id_to_annotation_info_);
+      &node_id_to_annotation_info_, &node_id_to_image_info_);
   tree_builder.BuildPageTree();
 }
 
@@ -937,7 +966,7 @@ bool PdfAccessibilityTree::FindCharacterOffset(
   if (node.GetRole() == ax::mojom::Role::kStaticText &&
       !node.GetAllChildren().empty()) {
     uint32_t remaining_offset = char_offset_in_node;
-    const std::vector<raw_ptr<ui::AXNode, VectorExperimental>>& children =
+    const std::vector<raw_ptr<ui::AXNode, DanglingUntriaged>>& children =
         node.GetAllChildren();
     for (size_t i = 0; i < children.size(); ++i) {
       ui::AXNode* child = children[i];
@@ -977,6 +1006,7 @@ void PdfAccessibilityTree::ClearAccessibilityNodes() {
   nodes_.clear();
   node_id_to_page_char_index_.clear();
   node_id_to_annotation_info_.clear();
+  node_id_to_image_info_.clear();
 }
 
 std::optional<blink::WebAXObject>
@@ -1032,6 +1062,10 @@ bool PdfAccessibilityTree::GetTreeData(ui::AXTreeData* tree_data) const {
   }
 
   tree_data->tree_id = render_frame()->GetWebFrame()->GetAXTreeID();
+  // The PDF's content is loaded once all of its pages are in the tree. This is
+  // always set, since otherwise the embedding document's tree data, which is
+  // loaded before the PDF, could be used.
+  tree_data->loaded = next_page_index_ == page_count_;
   tree_data->focus_id = tree_data_.focus_id;
   tree_data->sel_is_backward = tree_data_.sel_is_backward;
   tree_data->sel_anchor_object_id = tree_data_.sel_anchor_object_id;
@@ -1162,6 +1196,15 @@ PdfAccessibilityTree::GetPdfAnnotationInfoFromAXNode(int32_t ax_node_id) const {
   return AnnotationInfo(iter->second.page_index, iter->second.annotation_index);
 }
 
+std::optional<PdfAccessibilityTree::ImageInfo>
+PdfAccessibilityTree::GetImageInfo(int32_t ax_node_id) const {
+  auto it = node_id_to_image_info_.find(ax_node_id);
+  if (it == node_id_to_image_info_.end()) {
+    return std::nullopt;
+  }
+  return it->second;
+}
+
 void PdfAccessibilityTree::MaybeHandleAccessibilityChange(
     bool always_load_or_reload_accessibility) {
   // This call ensures Blink accessibility always knows about us after it gets
@@ -1214,6 +1257,13 @@ bool PdfAccessibilityTree::UpdateDependentObjects(bool set_this) {
   }
 
   return success;
+}
+
+void PdfAccessibilityTree::BindAccessibilityImageProvider(
+    mojo::PendingAssociatedReceiver<mojom::PdfAccessibilityImageProvider>
+        receiver) {
+  image_provider_receiver_.reset();
+  image_provider_receiver_.Bind(std::move(receiver));
 }
 
 void PdfAccessibilityTree::ForcePluginAXObjectForTesting(

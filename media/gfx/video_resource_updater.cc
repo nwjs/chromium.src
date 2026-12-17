@@ -118,6 +118,7 @@ VideoFrameResourceType ExternalResourceTypeForHardware(
     case PIXEL_FORMAT_P410LE:
     case PIXEL_FORMAT_RGBAF16:
     case PIXEL_FORMAT_Y410:
+    case PIXEL_FORMAT_Y210:
       return VideoFrameResourceType::RGB;
 
     case PIXEL_FORMAT_UYVY:
@@ -305,6 +306,7 @@ viz::SharedImageFormat VideoPixelFormatToMultiPlanarSharedImageFormat(
     case PIXEL_FORMAT_BGRA:
     case PIXEL_FORMAT_RGBAF16:
     case PIXEL_FORMAT_Y410:
+    case PIXEL_FORMAT_Y210:
     case PIXEL_FORMAT_UNKNOWN:
       NOTREACHED();
   }
@@ -1003,10 +1005,8 @@ bool VideoResourceUpdater::WriteRGBPixelsToTexture(
       hardware_resource->shared_image()->alpha_type(),
       hardware_resource->shared_image()->color_space().ToSkColorSpace());
   SkPixmap pixmap(info, source_pixels, bytes_per_row);
-  ri->WritePixels(
-      hardware_resource->shared_image()->mailbox(), /*dst_x_offset=*/0,
-      /*dst_y_offset=*/0, hardware_resource->shared_image()->GetTextureTarget(),
-      pixmap);
+  ri->WritePixels(hardware_resource->shared_image()->mailbox(),
+                  /*dst_x_offset=*/0, /*dst_y_offset=*/0, pixmap);
 
   gpu::SyncToken ri_sync_token =
       gpu::RasterScopedAccess::EndAccess(std::move(ri_access));

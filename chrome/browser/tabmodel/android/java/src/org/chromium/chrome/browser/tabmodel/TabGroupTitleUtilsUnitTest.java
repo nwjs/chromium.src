@@ -30,6 +30,7 @@ import org.mockito.junit.MockitoRule;
 import org.chromium.base.Token;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -37,7 +38,8 @@ import java.util.List;
 /** Tests for {@link TabGroupTitleUtils}. */
 @RunWith(BaseRobolectricTestRunner.class)
 public class TabGroupTitleUtilsUnitTest {
-    private static final Token TAB_GROUP_ID = new Token(34789L, 3784L);
+    private static final TabGroupId TAB_GROUP_ID =
+            TabGroupId.fromRawToken(new Token(34789L, 3784L));
 
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -173,8 +175,10 @@ public class TabGroupTitleUtilsUnitTest {
         assertTrue(
                 TabGroupTitleUtils.getDisplayableTitle(mContext, mTabModel, TAB_GROUP_ID)
                         .contains("0"));
-        assertTrue(TabGroupTitleUtils.getDisplayableTitle(mContext, mTabModel, null).contains("0"));
+        assertTrue(
+                TabGroupTitleUtils.getDisplayableTitle(mContext, mTabModel, (TabGroupId) null)
+                        .contains("0"));
 
-        verify(mTabModel, never()).getTabsInGroup(any());
+        verify(mTabModel, never()).getTabsInGroup((TabGroupId) any());
     }
 }

@@ -24,7 +24,9 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/recently_audible_helper.h"
+#include "chrome/browser/ui/tab_ui_helper.h"
 #include "chrome/browser/ui/tabs/alert/tab_alert_controller.h"
+#include "chrome/browser/ui/tabs/saved_tab_groups/tab_group_sync_service_initialized_observer.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_change_type.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
@@ -55,6 +57,7 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/data_sharing/public/features.h"
+#include "components/saved_tab_groups/public/tab_group_sync_service.h"
 #include "components/tabs/public/tab_alert.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -69,7 +72,6 @@
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_test_api.h"
 #include "ui/events/base_event_utils.h"
-#include "ui/events/test/event_generator.h"
 #include "ui/gfx/animation/animation_test_api.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/color_utils.h"
@@ -370,11 +372,11 @@ IN_PROC_BROWSER_TEST_P(TabViewTest, IconDataChanged) {
 
   // After setting the tab as needing attention, expect the attention indicator
   // to be showing.
-  tab_strip_model()->SetTabNeedsAttention(web_contents, true);
+  tabs::TabInterface* tab = tab_strip_model()->GetTabAtIndex(0);
+  TabUIHelper::From(tab)->SetNeedsAttention(true);
   EXPECT_TRUE(icon->GetShowingAttentionIndicator());
 
   // After discarding the tab, the icon should show the discard indicator.
-  tabs::TabInterface* tab = tab_strip_model()->GetTabAtIndex(0);
   performance_manager::user_tuning::UserPerformanceTuningManager::GetInstance()
       ->DiscardPageForTesting(tab->GetContents());
   EXPECT_TRUE(base::test::RunUntil(
@@ -664,7 +666,7 @@ IN_PROC_BROWSER_TEST_P(TabViewTest, LogsTabCloseMetrics) {
   base::UserActionTester user_action_tester;
 
   AppendTab();
-  TabCollectionNode* tab_node = unpinned_collection_node()->GetNodeForHandle(
+  TabCollectionNode* tab_node = root_node()->GetNodeForHandle(
       tab_strip_model()->GetActiveTab()->GetHandle());
   TabCloseButton* close_button =
       views::AsViewClass<TabView>(tab_node->view())->close_button_for_testing();
@@ -684,7 +686,7 @@ IN_PROC_BROWSER_TEST_P(TabViewTest, LogsTabCloseMetrics_AudioIndicator) {
       ->SetCurrentlyAudibleForTesting();
   tab_strip_model()->ActivateTabAt(0);
 
-  TabCollectionNode* tab_node = unpinned_collection_node()->GetNodeForHandle(
+  TabCollectionNode* tab_node = root_node()->GetNodeForHandle(
       tab_strip_model()->GetActiveTab()->GetHandle());
   TabCloseButton* close_button =
       views::AsViewClass<TabView>(tab_node->view())->close_button_for_testing();
@@ -716,7 +718,7 @@ IN_PROC_BROWSER_TEST_P(TabViewTest, LogsTabCloseMetrics_RecordingIndicator) {
       /*screen_capture_ids=*/{}, content::MediaStreamUI::StateChangeCallback());
   tab_strip_model()->ActivateTabAt(0);
 
-  TabCollectionNode* tab_node = unpinned_collection_node()->GetNodeForHandle(
+  TabCollectionNode* tab_node = root_node()->GetNodeForHandle(
       tab_strip_model()->GetActiveTab()->GetHandle());
   TabCloseButton* close_button =
       views::AsViewClass<TabView>(tab_node->view())->close_button_for_testing();
@@ -732,10 +734,8 @@ IN_PROC_BROWSER_TEST_P(TabViewTest, LogsTabCloseMetrics_SplitView) {
   base::UserActionTester user_action_tester;
 
   AppendSplitTab();
-  TabCollectionNode* tab_node =
-      unpinned_collection_node()
-          ->GetChildNodeOfType(TabCollectionNode::Type::SPLIT)
-          ->GetNodeForHandle(tab_strip_model()->GetActiveTab()->GetHandle());
+  TabCollectionNode* tab_node = root_node()->GetNodeForHandle(
+      tab_strip_model()->GetActiveTab()->GetHandle());
   TabCloseButton* close_button =
       views::AsViewClass<TabView>(tab_node->view())->close_button_for_testing();
   WaitForLayout(tab_node->view());
@@ -749,12 +749,10 @@ IN_PROC_BROWSER_TEST_P(TabViewTest, LogsTabCloseMetrics_SplitView) {
   user_action_tester.ResetCounts();
 
   AppendSplitTab();
-  tab_node = unpinned_collection_node()
-                 ->GetChildNodeOfType(TabCollectionNode::Type::SPLIT)
-                 ->GetNodeForHandle(
-                     tab_strip_model()
-                         ->GetTabAtIndex(tab_strip_model()->active_index() + 1)
-                         ->GetHandle());
+  tab_node = root_node()->GetNodeForHandle(
+      tab_strip_model()
+          ->GetTabAtIndex(tab_strip_model()->active_index() + 1)
+          ->GetHandle());
   close_button =
       views::AsViewClass<TabView>(tab_node->view())->close_button_for_testing();
   WaitForLayout(tab_node->view());
@@ -780,9 +778,9 @@ IN_PROC_BROWSER_TEST_P(TabViewTest,
   SplitTabView* split_tab_view =
       views::AsViewClass<SplitTabView>(split_tab_node->view());
   TabView* tab_1_view = views::AsViewClass<TabView>(
-      split_tab_node->GetNodeForHandle(tab_1->GetHandle())->view());
+      root_node()->GetNodeForHandle(tab_1->GetHandle())->view());
   TabView* tab_2_view = views::AsViewClass<TabView>(
-      split_tab_node->GetNodeForHandle(tab_2->GetHandle())->view());
+      root_node()->GetNodeForHandle(tab_2->GetHandle())->view());
   views::View* expected_anchor_1 =
       GetParam() == TabStripOrientation::kVertical
           ? static_cast<views::View*>(split_tab_view)
@@ -817,17 +815,13 @@ IN_PROC_BROWSER_TEST_P(TabViewTest,
   tabs::TabInterface* tab_2 = tab_strip_model()->GetTabAtIndex(2);
 
   TabView* tab_0_target = AsViewClass<TabView>(
-      unpinned_collection_node()->GetNodeForHandle(tab_0->GetHandle())->view());
-
-  TabCollectionNode* split_tab_node =
-      unpinned_collection_node()->GetChildNodeOfType(
-          TabCollectionNode::Type::SPLIT);
+      root_node()->GetNodeForHandle(tab_0->GetHandle())->view());
 
   TabView* tab_1_target = AsViewClass<TabView>(
-      split_tab_node->GetNodeForHandle(tab_1->GetHandle())->view());
+      root_node()->GetNodeForHandle(tab_1->GetHandle())->view());
 
   TabView* tab_2_target = AsViewClass<TabView>(
-      split_tab_node->GetNodeForHandle(tab_2->GetHandle())->view());
+      root_node()->GetNodeForHandle(tab_2->GetHandle())->view());
 
   // Show hover card for each tab and then check that we set the
   // target tab is set correctly.
@@ -1283,6 +1277,16 @@ class TabViewDataSharingEnabledTest : public TabViewTest {
     return enabled;
   }
 
+  void SetUpOnMainThread() override {
+    TabViewTest::SetUpOnMainThread();
+    if (tab_groups::TabGroupSyncService* service =
+            tab_groups::TabGroupSyncServiceFactory::GetForProfile(
+                browser()->GetProfile())) {
+      tab_groups::TabGroupSyncServiceInitializedObserver observer(service);
+      ASSERT_TRUE(observer.Wait());
+    }
+  }
+
  private:
   // Disable animations so that tabs can be immediately clicked after being
   // added to a group.
@@ -1315,11 +1319,9 @@ IN_PROC_BROWSER_TEST_P(TabViewDataSharingEnabledTest, LogsTabSwitchMetrics) {
 
   // Get the view for the initial tab that is in a group.
   tabs::TabInterface* tab = tab_strip_model()->GetTabAtIndex(0);
-  TabCollectionNode* tab_node =
-      unpinned_collection_node()
-          ->GetChildNodeOfType(TabCollectionNode::Type::GROUP)
-          ->GetNodeForHandle(tab->GetHandle());
-  TabView* tab_view = views::AsViewClass<TabView>(tab_node->view());
+  TabCollectionNode* tab_node = root_node()->GetNodeForHandle(tab->GetHandle());
+  views::View* tab_view = tab_node->view();
+  ASSERT_TRUE(views::IsViewClass<TabView>(tab_view));
 
   // Ensure that the group is a saved tab group.
   tab_groups::TabGroupSyncService* tab_group_service =
@@ -1336,12 +1338,16 @@ IN_PROC_BROWSER_TEST_P(TabViewDataSharingEnabledTest, LogsTabSwitchMetrics) {
                    "TabGroups.Shared.SwitchGroupedTab"));
   ASSERT_EQ(0, user_action_tester.GetActionCount("SwitchTab_Click"));
 
-  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
-  ui::test::EventGenerator event_generator(
-      views::GetRootWindow(browser_view->GetWidget()),
-      browser_view->GetNativeWindow());
-  event_generator.MoveMouseTo(tab_view->GetBoundsInScreen().CenterPoint());
-  event_generator.ClickLeftButton();
+  ui::MouseEvent press_event(ui::EventType::kMousePressed, gfx::Point(0, 0),
+                             gfx::Point(0, 0), ui::EventTimeForNow(),
+                             ui::EF_LEFT_MOUSE_BUTTON,
+                             ui::EF_LEFT_MOUSE_BUTTON);
+  tab_view->OnMousePressed(press_event);
+  ui::MouseEvent release_event(ui::EventType::kMouseReleased, gfx::Point(0, 0),
+                               gfx::Point(0, 0), ui::EventTimeForNow(),
+                               ui::EF_LEFT_MOUSE_BUTTON,
+                               ui::EF_LEFT_MOUSE_BUTTON);
+  tab_view->OnMouseReleased(release_event);
 
   EXPECT_EQ(0, tab_strip_model()->active_index());
   histogram_tester.ExpectBucketCount("TabStrip.Tab.Views.ActivationAction",
@@ -2354,11 +2360,20 @@ IN_PROC_BROWSER_TEST_F(HorizontalTabViewTest,
   const views::View* alert = GetAlertIndicator(tab_view);
   const int original_spacing = close->x() - alert->bounds().right();
 
-  tab_view->SetBounds(0, 0, 90, height);
+  const int insets_width = tab_view->GetInsets().width();
+  const int close_button_width =
+      GetLayoutConstant(LayoutConstant::kTabCloseButtonSize) +
+      GetLayoutConstant(LayoutConstant::kTabAfterTitlePadding);
+  const int alert_icon_width = alert->GetPreferredSize().width();
+  const int min_width_for_close_and_alert =
+      insets_width + close_button_width + alert_icon_width;
+
+  tab_view->SetBounds(
+      0, 0, min_width_for_close_and_alert + gfx::kFaviconSize - 1, height);
   LayoutTab(tab_view);
   EXPECT_FALSE(tab_view->GetTabIconForTesting()->GetVisible());
 
-  tab_view->SetBounds(0, 0, 76, height);
+  tab_view->SetBounds(0, 0, min_width_for_close_and_alert, height);
   LayoutTab(tab_view);
   EXPECT_TRUE(close->GetVisible());
   EXPECT_TRUE(alert->GetVisible());
@@ -2366,7 +2381,7 @@ IN_PROC_BROWSER_TEST_F(HorizontalTabViewTest,
   // The alert indicator moves closer because the extra padding is gone.
   EXPECT_LT(close->x() - alert->bounds().right(), original_spacing);
 
-  tab_view->SetBounds(0, 0, 75, height);
+  tab_view->SetBounds(0, 0, min_width_for_close_and_alert - 1, height);
   LayoutTab(tab_view);
   EXPECT_TRUE(close->GetVisible());
   EXPECT_FALSE(alert->GetVisible());

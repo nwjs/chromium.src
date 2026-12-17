@@ -9,11 +9,11 @@
 
 #include <array>
 #include <concepts>
-#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -174,18 +174,23 @@ SecurityStatusOr<T> GetNCryptProperty(NCRYPT_HANDLE handle, LPCWSTR property) {
   return base::ok(value);
 }
 
-// Sets a DWORD-valued property. NCryptSetProperty sends sizeof(value) bytes,
-// and the Platform Crypto Provider expects four for the properties set here.
-// `value` must be exactly a DWORD, so a wider or narrower integer fails to
-// compile instead of being silently converted.
+// Sets a property to a DWORD or to a wide string literal, which is sent with
+// its terminating null. NCryptSetProperty sends sizeof(value) bytes, and the
+// Platform Crypto Provider expects four for the DWORD properties set here.
+// `value` must be exactly a DWORD or a `wchar_t` array, so a wider or narrower
+// integer or a pointer fails to compile instead of being silently converted.
 template <typename T>
 SecurityStatusOr<void> SetNCryptProperty(NCRYPT_HANDLE handle,
                                          LPCWSTR property,
-                                         T value)
-  requires std::same_as<DWORD, T>
+                                         const T& value)
+  requires std::same_as<DWORD, T> ||
+           (std::is_bounded_array_v<T> &&
+            std::same_as<wchar_t, std::remove_extent_t<T>>)
 {
   SECURITY_STATUS status = NCryptSetProperty(
-      handle, property, reinterpret_cast<PBYTE>(&value), sizeof(value), 0);
+      handle, property,
+      const_cast<PBYTE>(reinterpret_cast<const BYTE*>(&value)), sizeof(value),
+      0);
   return SUCCEEDED(status) ? SecurityStatusOr<void>()
                            : base::unexpected(status);
 }
@@ -330,10 +335,84 @@ SecurityStatusOr<std::vector<uint8_t>> ExportKey(NCRYPT_KEY_HANDLE key,
   return output;
 }
 
+// Returns whether the provider of `provider_type` can create an ML-DSA-65 key
+// with `creation_flags` and sign with it, or the first step that failed.
+internal::WinMldsaSupport ProbeMldsaSupport(ProviderType provider_type,
+                                            DWORD creation_flags) {
+  using internal::WinMldsaSupport;
+  base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
+                                                base::BlockingType::WILL_BLOCK);
+  // Each provider loads its own DLLs, so boost on every call.
+  SCOPED_MAY_LOAD_LIBRARY_AT_BACKGROUND_PRIORITY_REPEATEDLY();
+
+  ScopedNCryptProvider provider;
+  if (FAILED(NCryptOpenStorageProvider(
+          ScopedNCryptProvider::Receiver(provider).get(),
+          GetWindowsIdentifierForProvider(provider_type), /*flags=*/0))) {
+    return WinMldsaSupport::kProviderUnavailable;
+  }
+  if (FAILED(NCryptIsAlgSupported(provider.get(), NCRYPT_MLDSA_ALGORITHM,
+                                  /*flags=*/0))) {
+    return WinMldsaSupport::kAlgorithmNotSupported;
+  }
+
+  // A null key name makes the key ephemeral, so the probe leaves nothing
+  // behind.
+  ScopedNCryptKey key;
+  if (FAILED(NCryptCreatePersistedKey(
+          provider.get(), ScopedNCryptKey::Receiver(key).get(),
+          NCRYPT_MLDSA_ALGORITHM, /*pszKeyName=*/nullptr,
+          /*dwLegacyKeySpec=*/0, creation_flags))) {
+    return WinMldsaSupport::kKeyCreationFailed;
+  }
+  if (!SetNCryptProperty(key.get(), NCRYPT_PARAMETER_SET_NAME_PROPERTY,
+                         BCRYPT_MLDSA_PARAMETER_SET_65) ||
+      FAILED(NCryptFinalizeKey(key.get(), NCRYPT_SILENT_FLAG))) {
+    return WinMldsaSupport::kKeyCreationFailed;
+  }
+
+  // ML-DSA signs the message itself, so `NCryptSignHash()` takes it in place of
+  // a hash. Null padding info selects pure ML-DSA with an empty context.
+  std::array<uint8_t, 4> message = {1, 2, 3, 4};
+  DWORD signature_size = 0;
+  if (FAILED(NCryptSignHash(key.get(), /*pPaddingInfo=*/nullptr, message.data(),
+                            message.size(), /*pbSignature=*/nullptr,
+                            /*cbSignature=*/0, &signature_size,
+                            NCRYPT_SILENT_FLAG))) {
+    return WinMldsaSupport::kSigningFailed;
+  }
+  std::vector<uint8_t> signature(signature_size);
+  if (FAILED(NCryptSignHash(key.get(), /*pPaddingInfo=*/nullptr, message.data(),
+                            message.size(), signature.data(), signature.size(),
+                            &signature_size, NCRYPT_SILENT_FLAG))) {
+    return WinMldsaSupport::kSigningFailed;
+  }
+  signature.resize(signature_size);
+
+  // The blob is a `BCRYPT_PQDSA_KEY_BLOB` header, followed by the parameter set
+  // name and the raw public key.
+  // https://learn.microsoft.com/en-us/windows/win32/seccng/bcrypt/ns-bcrypt-bcrypt_pqdsa_key_blob
+  ASSIGN_OR_RETURN(const std::vector<uint8_t> blob,
+                   ExportKey(key.get(), BCRYPT_PQDSA_PUBLIC_BLOB),
+                   WinMldsaSupport::kPublicKeyExportFailed);
+  base::SpanReader reader(base::span{blob});
+  const auto header = reader.ReadNativeEndian<BCRYPT_PQDSA_KEY_BLOB>();
+  if (!header || !reader.Skip(header->cbParameterSet)) {
+    return WinMldsaSupport::kPublicKeyExportFailed;
+  }
+  ASSIGN_OR_RETURN(
+      const keypair::PublicKey public_key,
+      keypair::PublicKey::FromMldsa65PublicKey(reader.remaining_span()),
+      WinMldsaSupport::kPublicKeyExportFailed);
+
+  return sign::Verify(sign::MLDSA_65, public_key, message, signature)
+             ? WinMldsaSupport::kSupported
+             : WinMldsaSupport::kVerificationFailed;
+}
+
 std::optional<std::vector<uint8_t>> GetP256ECDSASPKI(NCRYPT_KEY_HANDLE key) {
   ASSIGN_OR_RETURN(const std::vector<uint8_t> pub_key,
-                   ExportKey(key, BCRYPT_ECCPUBLIC_BLOB),
-                   [](auto) { return std::nullopt; });
+                   ExportKey(key, BCRYPT_ECCPUBLIC_BLOB), std::nullopt);
 
   // The exported key is a `BCRYPT_ECCKEY_BLOB` followed by the bytes of the
   // public key itself.
@@ -369,8 +448,7 @@ std::optional<std::vector<uint8_t>> GetP256ECDSASPKI(NCRYPT_KEY_HANDLE key) {
 
 std::optional<std::vector<uint8_t>> GetRSASPKI(NCRYPT_KEY_HANDLE key) {
   ASSIGN_OR_RETURN(const std::vector<uint8_t> pub_key,
-                   ExportKey(key, BCRYPT_RSAPUBLIC_BLOB),
-                   [](auto) { return std::nullopt; });
+                   ExportKey(key, BCRYPT_RSAPUBLIC_BLOB), std::nullopt);
 
   // The exported key is a `BCRYPT_RSAKEY_BLOB` followed by the bytes of the
   // key itself.
@@ -991,10 +1069,11 @@ std::optional<AttestationStatement> ParseWebAuthnAttestationStatement(
   }
 
   ASSIGN_OR_RETURN(base::span certify_info, reader.Read(header.cbCertifyInfo));
-  ASSIGN_OR_RETURN(
-      std::vector tpmt_signature,
-      reader.Read(header.cbSignature)
-          .and_then(std::bind_front(ConvertRawToTpmtSignature, alg)));
+  ASSIGN_OR_RETURN(std::vector tpmt_signature,
+                   reader.Read(header.cbSignature)
+                       .and_then([alg](base::span<const uint8_t> raw_sig) {
+                         return ConvertRawToTpmtSignature(alg, raw_sig);
+                       }));
   ASSIGN_OR_RETURN(base::span tpm_public, reader.Read(header.cbTpmPublic));
 
   return AttestationStatement{
@@ -1261,11 +1340,11 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
 
     ASSIGN_OR_RETURN(sign::SignatureKind algo,
                      GetBestSupported(provider.get(), acceptable_algorithms),
-                     [] { return nullptr; });
+                     nullptr);
 
     ASSIGN_OR_RETURN(KeyDetails key_details,
                      GenerateKeyImpl(provider.get(), algo, KeyUsage::kSigning),
-                     [] { return nullptr; });
+                     nullptr);
 
     switch (algo) {
       case sign::ECDSA_SHA256:
@@ -1320,7 +1399,7 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
 
     ASSIGN_OR_RETURN(sign::SignatureKind algo,
                      GetBestSupported(provider.get(), acceptable_algorithms),
-                     [] { return nullptr; });
+                     nullptr);
 
     switch (algo) {
       case sign::ECDSA_SHA256:
@@ -1363,7 +1442,7 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
                                       tpm::BuildCreateEcdsaAikCommand(
                                           kEccSrkHandle, hash_kind),
                                       kMaxTpmResponseSize, algo),
-                     [] { return nullptr; });
+                     nullptr);
 
     // 3. Parse the TPM2_Create response to extract the public and private key
     // areas, falling back to a transient SRK if the persistent one is missing.
@@ -1374,7 +1453,7 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
                                return CreateAikUnderTransientSrk(
                                    error, h_context, algo);
                              })),
-                     [] { return nullptr; });
+                     nullptr);
 
     // 4. Build a BCRYPT_OPAQUE_KEY_BLOB (PCP_KEY_BLOB_WIN8) from the
     // TPM2_Create output and import it to obtain a functional key handle.
@@ -1390,7 +1469,7 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
       sign::SignatureKind algo) {
     ASSIGN_OR_RETURN(KeyDetails key_details,
                      GenerateKeyImpl(provider, algo, KeyUsage::kAttestation),
-                     [] { return nullptr; });
+                     nullptr);
 
     return std::make_unique<AttestationKeyWin>(provider_type_,
                                                std::move(key_details));
@@ -1545,8 +1624,7 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
   std::unique_ptr<UnexportableSigningKey> FromWrappedSigningKeySlowly(
       base::span<const uint8_t> wrapped) override {
     ASSIGN_OR_RETURN(KeyDetails key,
-                     FromWrappedKeyImpl(wrapped, KeyUsage::kSigning),
-                     [] { return nullptr; });
+                     FromWrappedKeyImpl(wrapped, KeyUsage::kSigning), nullptr);
 
     switch (key.algo) {
       case sign::ECDSA_SHA256:
@@ -1563,7 +1641,7 @@ class UnexportableKeyProviderWin : public UnexportableKeyProvider {
       base::span<const uint8_t> wrapped) override {
     ASSIGN_OR_RETURN(KeyDetails key,
                      FromWrappedKeyImpl(wrapped, KeyUsage::kAttestation),
-                     [] { return nullptr; });
+                     nullptr);
 
     return std::make_unique<AttestationKeyWin>(provider_type_, std::move(key));
   }
@@ -1624,6 +1702,19 @@ internal::WinKeyHardwareSupport GetKeyHardwareSupportWin() {
 std::unique_ptr<UnexportableKeyProvider>
 GetMicrosoftSoftwareUnexportableKeyProviderWin() {
   return std::make_unique<UnexportableKeyProviderWin>(ProviderType::kSoftware);
+}
+
+internal::WinMldsaSupport GetTpmMldsaSupportWin() {
+  return ProbeMldsaSupport(ProviderType::kTPM, /*creation_flags=*/0);
+}
+
+internal::WinMldsaSupport GetMicrosoftSoftwareMldsaSupportWin() {
+  return ProbeMldsaSupport(ProviderType::kSoftware, /*creation_flags=*/0);
+}
+
+internal::WinMldsaSupport GetMicrosoftSoftwareVbsMldsaSupportWin() {
+  return ProbeMldsaSupport(ProviderType::kSoftware,
+                           NCRYPT_USE_VIRTUAL_ISOLATION_FLAG);
 }
 
 }  // namespace crypto

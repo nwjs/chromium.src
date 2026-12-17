@@ -59,6 +59,7 @@ import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.CloseWindowAppSource;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.NewWindowAppSource;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.PersistedInstanceType;
+import org.chromium.chrome.browser.recent_tabs.RecentlyClosedEntriesManagerTrackerFactory;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
@@ -67,15 +68,15 @@ import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.browser.tabmodel.TabPersistenceUtils;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
 import org.chromium.chrome.browser.tabwindow.WindowId;
-import org.chromium.chrome.browser.ui.desktop_windowing.AppHeaderUtils;
 import org.chromium.chrome.browser.util.AndroidTaskUtils;
 import org.chromium.chrome.browser.util.MultiInstanceUtils;
-import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
+import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.messages.MessageBannerProperties;
 import org.chromium.components.messages.MessageDispatcher;
 import org.chromium.components.messages.MessageIdentifier;
 import org.chromium.components.messages.PrimaryActionClickBehavior;
 import org.chromium.components.ukm.UkmRecorder;
+import org.chromium.components.url_formatter.UrlFormatter;
 import org.chromium.ui.display.DisplayAndroid;
 import org.chromium.ui.display.DisplayUtil;
 import org.chromium.ui.modelutil.PropertyModel;
@@ -84,6 +85,7 @@ import org.chromium.ui.widget.Toast;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -103,14 +105,6 @@ public class MultiWindowUtils implements ActivityStateListener {
 
     public static final String PERSISTENT_STATE_ID = "persistent_state_id";
 
-    static final String HISTOGRAM_NUM_ACTIVITIES_DESKTOP_WINDOW =
-            "Android.MultiInstance.NumActivities.DesktopWindow";
-    static final String HISTOGRAM_NUM_INSTANCES_DESKTOP_WINDOW =
-            "Android.MultiInstance.NumInstances.DesktopWindow";
-    static final String HISTOGRAM_NUM_ACTIVITIES_DESKTOP_WINDOW_INCOGNITO =
-            "Android.MultiInstance.NumActivities.DesktopWindow.Incognito";
-    static final String HISTOGRAM_NUM_INSTANCES_DESKTOP_WINDOW_INCOGNITO =
-            "Android.MultiInstance.NumInstances.DesktopWindow.Incognito";
     static final String HISTOGRAM_PERSISTENT_STATE_ID_VERIFICATION =
             "Android.MultiInstance.PersistAcrossReboots.IdVerification";
     static final String HISTOGRAM_LAUNCH_IN_INSTANCE_EARLY_FAILURE =
@@ -1485,56 +1479,6 @@ public class MultiWindowUtils implements ActivityStateListener {
     }
 
     /**
-     * Record the number of running ChromeTabbedActivity's as well as the total number of Chrome
-     * instances when a new ChromeTabbedActivity is created in a desktop window.
-     *
-     * @param isColdStart Whether app startup is a cold start.
-     */
-    public static void maybeRecordDesktopWindowCountHistograms(
-            @Nullable DesktopWindowStateManager desktopWindowStateManager,
-            boolean isColdStart) {
-        if (!isMultiInstanceApi31Enabled()) return;
-
-        // Emit the histogram only for an activity that starts in a desktop window.
-        if (!AppHeaderUtils.isAppInDesktopWindow(desktopWindowStateManager)) return;
-
-        // Emit the histogram only for a newly created activity that is cold-started.
-        if (!isColdStart) return;
-
-        Set<Integer> appTaskIds = getAllAppTaskIds(ContextUtils.getApplicationContext());
-
-        // Emit histograms for running activity count.
-        RecordHistogram.recordExactLinearHistogram(
-                HISTOGRAM_NUM_ACTIVITIES_DESKTOP_WINDOW,
-                getRunningTabbedActivityCount(),
-                TabWindowManager.MAX_SELECTORS_1000 + 1);
-
-        // Emit histograms for total instance count.
-        RecordHistogram.recordExactLinearHistogram(
-                HISTOGRAM_NUM_INSTANCES_DESKTOP_WINDOW,
-                getInstanceCount(PersistedInstanceType.ANY, appTaskIds),
-                TabWindowManager.MAX_SELECTORS_1000 + 1);
-
-        // Emit histograms for running Incognito activity count.
-        if (IncognitoUtils.shouldOpenIncognitoAsWindow()) {
-            RecordHistogram.recordExactLinearHistogram(
-                    HISTOGRAM_NUM_ACTIVITIES_DESKTOP_WINDOW_INCOGNITO,
-                    getInstanceCount(
-                            PersistedInstanceType.ACTIVE | PersistedInstanceType.OFF_THE_RECORD,
-                            appTaskIds),
-                    TabWindowManager.MAX_SELECTORS_1000 + 1);
-        }
-
-        // Emit histograms for total Incognito instance count.
-        if (IncognitoUtils.shouldOpenIncognitoAsWindow()) {
-            RecordHistogram.recordExactLinearHistogram(
-                    HISTOGRAM_NUM_INSTANCES_DESKTOP_WINDOW_INCOGNITO,
-                    getInstanceCount(PersistedInstanceType.OFF_THE_RECORD, appTaskIds),
-                    TabWindowManager.MAX_SELECTORS_1000 + 1);
-        }
-    }
-
-    /**
      * Records count of tabs with shared preference before Chrome is paused and becomes invisible to
      * the user. The value stored is only used for relaunching chrome and it may not be accurate if
      * Chrome remains active in the foreground or background without being terminated.
@@ -1692,12 +1636,12 @@ public class MultiWindowUtils implements ActivityStateListener {
     }
 
     /**
-     * Returns whether the On startup settings UI feature is enabled.
+     * Returns whether the On startup settings UI feature is enabled on desktop.
      *
      * @return {@code true} if the feature is enabled; {@code false} otherwise.
      */
-    public static boolean isOnStartupSettingsUiEnabled() {
-        return ChromeFeatureList.sOnStartupSettingsUi.isEnabled() && DeviceInfo.isDesktop();
+    public static boolean isOnStartupSettingsUiDesktopEnabled() {
+        return ChromeFeatureList.sOnStartupSettingsUiDesktop.isEnabled() && DeviceInfo.isDesktop();
     }
 
     /**
@@ -1707,7 +1651,7 @@ public class MultiWindowUtils implements ActivityStateListener {
      * @return {@code true} if supported; {@code false} otherwise.
      */
     public static boolean isRestoreOnStartupPrefSupported() {
-        return isRestoreOnStartupPrefSyncEnabled() || isOnStartupSettingsUiEnabled();
+        return isRestoreOnStartupPrefSyncEnabled() || isOnStartupSettingsUiDesktopEnabled();
     }
 
     /**
@@ -1753,11 +1697,115 @@ public class MultiWindowUtils implements ActivityStateListener {
             ActivityManager.RecentTaskInfo info = AndroidTaskUtils.getTaskInfoFromTask(task);
             if (info != null) results.put(info.taskId, info);
         }
+        // ActivityManager#getAppTasks() can omit the task of a tabbed activity that was launched
+        // into split-screen mode or just created. Treat the tasks of running, non-finishing tabbed
+        // activities as live so their persisted instance-task mappings are not dropped as invalid.
+        for (Activity activity : ApplicationStatus.getRunningActivities()) {
+            if (!(activity instanceof ChromeTabbedActivity) || activity.isFinishing()) continue;
+            int taskId = activity.getTaskId();
+            if (taskId != INVALID_TASK_ID && !results.containsKey(taskId)) {
+                results.put(taskId, null);
+            }
+        }
         return results;
     }
 
     /* package */ static boolean hasNoNormalTabs(int windowId) {
         return ChromeMultiInstancePersistentStore.readNormalTabCount(windowId) == 0;
+    }
+
+    /* package */ static boolean hasRestorableRegularTabs(int instanceId) {
+        int normalTabCount = ChromeMultiInstancePersistentStore.readNormalTabCount(instanceId);
+
+        if (normalTabCount > 1) return true;
+        if (normalTabCount == 0) return false;
+
+        String activeUrl = ChromeMultiInstancePersistentStore.readActiveTabUrl(instanceId);
+        return !UrlUtilities.isNtpUrl(UrlFormatter.fixupUrl(activeUrl));
+    }
+
+    /**
+     * Notifies the Recent Tabs UI of instance closures. This method is expected to be called upon
+     * initial reception of a user, system or app initiated signal to close instances.
+     *
+     * @param instanceIds The list of ids of the instances that were closed.
+     * @param isPermanentDeletion Whether the instances are permanently deleted.
+     */
+    /* package */ static void notifyInstancesClosed(
+            List<Integer> instanceIds, boolean isPermanentDeletion) {
+        // Note that instance state (for e.g. taskId) may not be updated if a live activity for the
+        // closed instance was finished, because activity destruction is asynchronous.
+        // We will create an InstanceInfo synchronously with adequate information about the closed
+        // instance, without relying on completion of an asynchronous activity destruction that may
+        // be initiated during this time.
+        List<InstanceInfo> instanceInfoList = new ArrayList<>();
+        for (int instanceId : instanceIds) {
+            // Do not update the Recent Tabs page if the closed window has no restorable regular
+            // tabs.
+            if (!hasRestorableRegularTabs(instanceId)) {
+                continue;
+            }
+            long lastAccessedTime =
+                    ChromeMultiInstancePersistentStore.readLastAccessedTime(instanceId);
+            long persistedClosureTime =
+                    ChromeMultiInstancePersistentStore.readClosureTime(instanceId);
+            long closureTime = persistedClosureTime;
+            if (!isPermanentDeletion) {
+                // Resolve fallback closureTime for non-permanent closures and skip instances
+                // without a valid timestamp.
+                closureTime = persistedClosureTime > 0 ? persistedClosureTime : lastAccessedTime;
+                if (closureTime <= 0) {
+                    continue;
+                }
+            }
+            InstanceInfo instanceInfo =
+                    new InstanceInfo(
+                            instanceId,
+                            /* taskId= */ INVALID_TASK_ID,
+                            InstanceInfo.Type.OTHER,
+                            assumeNonNull(
+                                    ChromeMultiInstancePersistentStore.readActiveTabUrl(
+                                            instanceId)),
+                            assumeNonNull(
+                                    ChromeMultiInstancePersistentStore.readActiveTabTitle(
+                                            instanceId)),
+                            ChromeMultiInstancePersistentStore.readCustomTitle(instanceId),
+                            ChromeMultiInstancePersistentStore.readNormalTabCount(instanceId),
+                            ChromeMultiInstancePersistentStore.readIncognitoTabCount(instanceId),
+                            ChromeMultiInstancePersistentStore.readIncognitoSelected(instanceId),
+                            lastAccessedTime,
+                            closureTime);
+            instanceInfoList.add(instanceInfo);
+        }
+
+        if (!instanceInfoList.isEmpty()) {
+            if (!isPermanentDeletion) {
+                sortRecentlyClosedInstances(instanceInfoList);
+            }
+            RecentlyClosedEntriesManagerTrackerFactory.getInstance()
+                    .onInstancesClosed(instanceInfoList, isPermanentDeletion);
+        }
+    }
+
+    /* package */ static void sortRecentlyClosedInstances(List<InstanceInfo> instances) {
+        instances.sort(
+                (info1, info2) ->
+                        compareRecentlyClosedTimestamps(
+                                info1.closureTime,
+                                info1.lastAccessedTime,
+                                info2.closureTime,
+                                info2.lastAccessedTime));
+    }
+
+    /* package */ static int compareRecentlyClosedTimestamps(
+            long closureTime1, long lastAccessedTime1, long closureTime2, long lastAccessedTime2) {
+        long resolvedClosureTime1 = closureTime1 > 0 ? closureTime1 : lastAccessedTime1;
+        long resolvedClosureTime2 = closureTime2 > 0 ? closureTime2 : lastAccessedTime2;
+        int closureComparison = Long.compare(resolvedClosureTime2, resolvedClosureTime1);
+        if (closureComparison != 0) {
+            return closureComparison;
+        }
+        return Long.compare(lastAccessedTime2, lastAccessedTime1);
     }
 
     /* package */ static Map<Integer, AppTask> getAppTasksById(Context context) {

@@ -19,8 +19,11 @@
 #include "components/lens/lens_overlay_mime_type.h"
 #include "components/omnibox/common/composebox_features.h"
 #include "components/omnibox/common/input_state.h"
+#include "net/base/url_util.h"
+#include "third_party/omnibox_proto/aim_eligibility_response.pb.h"
 #include "third_party/omnibox_proto/tool_config.pb.h"
 #include "third_party/omnibox_proto/url_param.pb.h"
+#include "url/gurl.h"
 
 namespace contextual_search {
 
@@ -41,6 +44,15 @@ bool ParamsRouteToAim(const UrlParams& params) {
   return it != params.end() && it->second == kAimUdmValue;
 }
 
+// AIM needs `udm=50`, or `nem` instead of `udm`.
+void AddAimParam(UrlParams& params) {
+  if (params.contains(kNemKey)) {
+    params.erase(kUdmKey);
+  } else {
+    params[kUdmKey] = kAimUdmValue;
+  }
+}
+
 // Adds `to_merge` to `params`, replacing params with the same key.
 void MergeParams(
     UrlParams& params,
@@ -52,7 +64,7 @@ void MergeParams(
 
 // Returns the config for `tool`, or null if there's none.
 const omnibox::ToolConfig* FindToolConfig(const omnibox::InputState& state,
-                                          omnibox::ToolMode tool) {
+                                          omnibox::ToolKey tool) {
   auto it =
       std::ranges::find(state.tool_configs, tool, &omnibox::ToolConfig::tool);
   return it != state.tool_configs.end() ? &*it : nullptr;
@@ -60,7 +72,7 @@ const omnibox::ToolConfig* FindToolConfig(const omnibox::InputState& state,
 
 // Returns the config for `model`, or null if there's none.
 const omnibox::ModelConfig* FindModelConfig(const omnibox::InputState& state,
-                                            omnibox::ModelMode model) {
+                                            omnibox::ModelKey model) {
   auto it = std::ranges::find(state.model_configs, model,
                               &omnibox::ModelConfig::model);
   return it != state.model_configs.end() ? &*it : nullptr;
@@ -134,6 +146,18 @@ SrpInputMode SrpInputModeFromFeatureParams() {
       .value_or(SrpInputMode::kSingleImage);
 }
 
+std::optional<SrpInputMode> ServerSrpInputModeFromResponse(
+    const omnibox::AimEligibilityResponse& response) {
+  if (!response.has_srp_input_mode()) {
+    return std::nullopt;
+  }
+  if (!omnibox::AimEligibilityResponse::SrpInputMode_IsValid(
+          response.srp_input_mode())) {
+    return SrpInputMode::kAnyCombinationAllTypes;
+  }
+  return static_cast<SrpInputMode>(response.srp_input_mode());
+}
+
 AttachmentCounts CountAttachments(const std::vector<FileInfo>& file_infos,
                                   size_t pending_tab_count) {
   AttachmentCounts counts;
@@ -200,10 +224,6 @@ FulfillmentDecision ComputeFulfillment(const omnibox::InputState& state,
   // A tool goes by its params, or to AIM if it has no config.
   const bool tool_needs_aim =
       has_tool && (!tool_config || ParamsRouteToAim(params));
-  // A tool with attachments (e.g. editing an image) isn't currently supported
-  // by AIO on SRP, so it goes to AIM.
-  const bool tool_with_attachments =
-      has_tool && attachments != AttachmentCounts();
   const bool attachments_need_aim =
       !AttachmentsCanGoToSrp(attachments, eligible);
 
@@ -211,8 +231,7 @@ FulfillmentDecision ComputeFulfillment(const omnibox::InputState& state,
   decision.will_fulfill_in_aim =
       !has_valid_config ||
       // Whether AI Mode was activated by the current composition.
-      aim_mode_active || tool_needs_aim || tool_with_attachments ||
-      attachments_need_aim;
+      aim_mode_active || tool_needs_aim || attachments_need_aim;
   if (!decision.will_fulfill_in_aim) {
     decision.url_params = std::move(params);
     return decision;
@@ -229,14 +248,36 @@ FulfillmentDecision ComputeFulfillment(const omnibox::InputState& state,
       MergeParams(params, model_config->aim_url_params());
     }
   }
-  // AIM needs `udm=50`, or `nem` instead of `udm`.
-  if (params.contains(kNemKey)) {
-    params.erase(kUdmKey);
-  } else {
-    params[kUdmKey] = kAimUdmValue;
-  }
+  AddAimParam(params);
   decision.url_params = std::move(params);
   return decision;
+}
+
+FulfillmentDecision ResolveSubmitFulfillment(
+    const FulfillmentDecision& decision,
+    UrlParams submit_params) {
+  FulfillmentDecision resolved = decision;
+  resolved.will_fulfill_in_aim =
+      decision.will_fulfill_in_aim || ParamsRouteToAim(submit_params);
+  for (const auto& [key, value] : decision.url_params) {
+    submit_params[key] = value;
+  }
+  if (resolved.will_fulfill_in_aim) {
+    AddAimParam(submit_params);
+  }
+  resolved.url_params = std::move(submit_params);
+  return resolved;
+}
+
+bool UrlRoutesToAim(const GURL& url) {
+  UrlParams params;
+  for (const char* key : {kUdmKey, kNemKey}) {
+    std::string value;
+    if (net::GetValueForKeyInQuery(url, key, &value)) {
+      params[key] = std::move(value);
+    }
+  }
+  return ParamsRouteToAim(params);
 }
 
 }  // namespace contextual_search

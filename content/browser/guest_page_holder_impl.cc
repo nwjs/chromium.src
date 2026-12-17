@@ -184,6 +184,10 @@ void GuestPageHolderImpl::SetFocusedFrame(FrameTreeNode* node,
   owner_web_contents_->SetFocusedFrame(node, source);
 }
 
+void GuestPageHolderImpl::DidChangeFocusedFrame() {
+  owner_web_contents_->DidChangeFocusedFrame();
+}
+
 FrameTree* GuestPageHolderImpl::GetOwnedDocumentPictureInPictureFrameTree() {
   return nullptr;
 }
@@ -212,8 +216,9 @@ void GuestPageHolderImpl::NotifyNavigationListPruned(
 
 void GuestPageHolderImpl::NotifyNavigationEntriesDeleted() {}
 
-void GuestPageHolderImpl::ActivateAndShowRepostFormWarningDialog() {
+bool GuestPageHolderImpl::ActivateAndShowRepostFormWarningDialog() {
   NOTIMPLEMENTED();
+  return false;
 }
 
 bool GuestPageHolderImpl::ShouldPreserveAbortedURLs() {

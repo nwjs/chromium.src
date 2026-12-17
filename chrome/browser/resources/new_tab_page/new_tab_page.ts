@@ -19,6 +19,7 @@ export {SearchboxMatchElement} from 'chrome://resources/cr_components/searchbox/
 export type {CrA11yAnnouncerMessagesSentEvent} from 'chrome://resources/cr_elements/cr_a11y_announcer/cr_a11y_announcer.js';
 export type {CrAutoImgElement} from 'chrome://resources/cr_elements/cr_auto_img/cr_auto_img.js';
 export type {CrIconElement} from 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
+export {TooltipPosition} from 'chrome://resources/cr_elements/cr_tooltip/cr_tooltip.js';
 export {browserProxyFactory as browserCommandProxyFactory} from 'chrome://resources/js/browser_command.mojom-webui.js';
 export {BrowserProxyImpl} from 'chrome://resources/js/metrics_reporter/browser_proxy.js';
 export {MetricsReporterImpl} from 'chrome://resources/js/metrics_reporter/metrics_reporter.js';
@@ -33,6 +34,8 @@ export {C2PA_MARKER, hasC2paMetadata, MAX_C2PA_PIXELS, MAX_C2PA_SEARCH_BYTES, pr
 export type {ProcessedFile} from './image_processor.js';
 export {LeftHandSideElement, NtpLhsMessageType} from './left_hand_side.js';
 export {LhsBrandmarkElement} from './lhs_brandmark.js';
+export {LhsErrorViewElement} from './lhs_error_view.js';
+export {LhsExpandedHeaderElement} from './lhs_expanded_header.js';
 export {LogoElement} from './logo.js';
 export {recordBoolean, recordDuration, recordEnumeration, recordLinearValue, recordLogValue, recordOccurrence, recordPerdecage, recordSmallCount, recordSparseValueWithPersistentHash, recordThreadsRailExpandedAction, recordVoiceAction, ThreadsRailExpandedAction, VoiceAction, VoiceError} from './metrics_utils.js';
 export {NtpSearchboxElement} from './ntp_searchbox.js';
@@ -46,7 +49,7 @@ export type {ActionChip, PageRemote as ActionChipsPageRemote, TabInfo} from './a
 export {ActionChipsHandlerRemote, browserProxyFactory as actionChipsProxyFactory} from './action_chips.mojom-webui.js';
 export type {CalendarEvent, Attachment} from './calendar_data.mojom-webui.js';
 export type {Promo as NtpPromo, NtpPromoHandlerInterface} from './ntp_promo.mojom-webui.js';
-export {browserProxyFactory as ntpPromoProxyFactory} from './ntp_promo.mojom-webui.js';
+export {BrowserPromoType, browserProxyFactory as ntpPromoProxyFactory, ShowNtpPromosResult} from './ntp_promo.mojom-webui.js';
 export type {CustomizeChromePageRemote} from './customize_chrome.mojom-webui.js';
 export {CustomizeChromeSection} from './customize_chrome.mojom-webui.js';
 export type {CustomizeButtonsDocumentRemote} from './customize_buttons.mojom-webui.js';
@@ -64,6 +67,8 @@ export {PageHandlerRemote as TabGroupsPageHandlerRemote} from './tab_groups.mojo
 export {Color} from './tab_group_types.mojom-webui.js';
 export type {URLVisit} from './url_visit_types.mojom-webui.js';
 export {DecorationType, FormFactor, VisitSource} from './url_visit_types.mojom-webui.js';
+export type {PageRemote as WidgetPlatformPageRemote, WidgetLayoutItem, WidgetPlatformState, WidgetSize} from './widget_platform.mojom-webui.js';
+export {browserProxyFactory as widgetPlatformProxyFactory, PageHandlerRemote as WidgetPlatformPageHandlerRemote} from './widget_platform.mojom-webui.js';
 // <if expr="not is_official_build">
 export {FooHandlerRemote} from './foo.mojom-webui.js';
 // </if>

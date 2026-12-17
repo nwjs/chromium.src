@@ -133,6 +133,14 @@ class EslintTsTest(unittest.TestCase):
 
     _EXPECTED_STRING = "@webui-eslint/lit-property-accessor"
     self.assertTrue(_EXPECTED_STRING in str(context.exception))
+
+    _LOAD_TIME_DATA_BOOLEAN_ERROR = (
+      "Property '%(propName)s' in class 'SomeElement' is initialized from a "
+      "static loadTimeData boolean and should not be a reactive Lit property. "
+      "Remove it from 'properties()', remove 'accessor', and mark it as "
+      "'readonly' instead"
+    )
+
     errors = [
       "Missing 'accessor' keyword when declaring Lit reactive property 'prop2' in class 'SomeElement'",
       "Unnecessary 'accessor' keyword when declaring regular (non Lit reactive) property 'prop3' in class 'SomeElement'",
@@ -141,11 +149,31 @@ class EslintTsTest(unittest.TestCase):
       "Property type mismatch: propMismatchedString is declared as String reactive property but is typed as number",
       "Property type mismatch: propMismatchedNumber is declared as Number reactive property but is typed as string",
       "Missing class member declaration for Lit reactive property 'propMissingNumber'",
+      _LOAD_TIME_DATA_BOOLEAN_ERROR % {'propName': 'propLoadTimeBoolean_'},
+      _LOAD_TIME_DATA_BOOLEAN_ERROR
+      % {'propName': 'propNegatedLoadTimeBoolean_'},
+      _LOAD_TIME_DATA_BOOLEAN_ERROR
+      % {'propName': 'propCompoundLoadTimeBoolean_'},
     ]
     non_errors = [
       "Property type mismatch: propEnumString is declared as String reactive property",
       "Property type mismatch: propEnumNumber is declared as Number reactive property",
       "Property type mismatch: propObjectType is declared as Object reactive property",
+      _LOAD_TIME_DATA_BOOLEAN_ERROR
+      % {'propName': 'propReadonlyLoadTimeBoolean_'},
+      _LOAD_TIME_DATA_BOOLEAN_ERROR % {'propName': 'propPublicLoadTimeBoolean'},
+      _LOAD_TIME_DATA_BOOLEAN_ERROR
+      % {'propName': 'propReflectedLoadTimeBoolean_'},
+      _LOAD_TIME_DATA_BOOLEAN_ERROR
+      % {'propName': 'propNotifiedLoadTimeBoolean_'},
+      _LOAD_TIME_DATA_BOOLEAN_ERROR
+      % {'propName': 'propReassignedLoadTimeBoolean_'},
+      _LOAD_TIME_DATA_BOOLEAN_ERROR % {'propName': 'propLoadTimeString_'},
+      _LOAD_TIME_DATA_BOOLEAN_ERROR % {'propName': 'propLiteralBoolean_'},
+      _LOAD_TIME_DATA_BOOLEAN_ERROR
+      % {'propName': 'propOverriddenLoadTimeBoolean_'},
+      _LOAD_TIME_DATA_BOOLEAN_ERROR
+      % {'propName': 'propDynamicLoadTimeBoolean_'},
     ]
     for e in errors:
       self.assertTrue(e in str(context.exception))
@@ -825,6 +853,68 @@ class EslintTsTest(unittest.TestCase):
       f"Didn't find expected error: {_INVALID_TERNARY_ALTERNATE_ERROR}",
     )
 
+  def testWebUiEslintPlugin_LitElementTemplateStructure_LoopVariables(self):
+    with self.assertRaises(RuntimeError) as context:
+      self._run_test(
+        [
+          "with_webui_plugin_lit_element_template_structure_loop_violations.html.ts"
+        ]
+      )
+
+    _EXPECTED_STRING = "@webui-eslint/lit-element-template-structure"
+    self.assertTrue(
+      _EXPECTED_STRING in str(context.exception),
+      f"Exception was: {context.exception}",
+    )
+
+    _LOOP_VAR_ERROR = "Loop variable '%(variableName)s' in non-nested template loop should be named 'item' (or '_item' / '_' if unused)"
+    _LOOP_INDEX_ERROR = "Loop index variable '%(variableName)s' in non-nested template loop should be named 'index' (or '_index' / '_' if unused)"
+    _SHADOWED_VAR_ERROR = "Nested loop variable '%(variableName)s' shadows an enclosing loop variable. Use a distinct name to avoid confusion"
+
+    output = str(context.exception)
+    expected_errors = [
+      _LOOP_VAR_ERROR % {'variableName': 'entry'},
+      _LOOP_INDEX_ERROR % {'variableName': 'idx'},
+      _LOOP_VAR_ERROR % {'variableName': '_entry'},
+      _LOOP_INDEX_ERROR % {'variableName': '_i'},
+      _LOOP_VAR_ERROR % {'variableName': 'badFnItem'},
+      _LOOP_VAR_ERROR % {'variableName': 'outerWithTextMap'},
+      _LOOP_VAR_ERROR % {'variableName': 'row'},
+      _LOOP_INDEX_ERROR % {'variableName': 'i'},
+      _LOOP_VAR_ERROR % {'variableName': 'badAsyncItem'},
+      _LOOP_INDEX_ERROR % {'variableName': 'badAsyncIdx'},
+      _SHADOWED_VAR_ERROR % {'variableName': 'item'},
+      _SHADOWED_VAR_ERROR % {'variableName': 'index'},
+      _SHADOWED_VAR_ERROR % {'variableName': 'asyncOuter'},
+    ]
+    for e in expected_errors:
+      self.assertTrue(e in output, f"Didn't find expected error: {e}\n{output}")
+
+    self.assertEqual(2, output.count(_LOOP_VAR_ERROR % {'variableName': 'row'}))
+
+    non_errors = [
+      _LOOP_VAR_ERROR % {'variableName': 'group'},
+      _LOOP_INDEX_ERROR % {'variableName': 'groupIndex'},
+      _LOOP_VAR_ERROR % {'variableName': 'child'},
+      _LOOP_INDEX_ERROR % {'variableName': 'childIndex'},
+      _LOOP_VAR_ERROR % {'variableName': 'subItem'},
+      _LOOP_VAR_ERROR % {'variableName': 'labelItem'},
+      _LOOP_VAR_ERROR % {'variableName': 'c'},
+      _LOOP_VAR_ERROR % {'variableName': 'nestedDestructured'},
+      _LOOP_VAR_ERROR % {'variableName': 'nestedEmpty'},
+      _LOOP_VAR_ERROR % {'variableName': 'outerWithUnusedIndex'},
+      _LOOP_VAR_ERROR % {'variableName': 'innerWithUnusedIndex'},
+      _SHADOWED_VAR_ERROR % {'variableName': '_index'},
+      _LOOP_VAR_ERROR % {'variableName': 'item'},
+      _LOOP_VAR_ERROR % {'variableName': '_item'},
+      _LOOP_VAR_ERROR % {'variableName': '_'},
+      _LOOP_INDEX_ERROR % {'variableName': 'index'},
+      _LOOP_INDEX_ERROR % {'variableName': '_index'},
+      _LOOP_INDEX_ERROR % {'variableName': '_'},
+    ]
+    for e in non_errors:
+      self.assertFalse(e in output, f"Found unexpected error: {e}\n{output}")
+
   def testWebUiEslintPlugin_LitReactiveProperties(self):
     with self.assertRaises(RuntimeError) as context:
       self._run_test(
@@ -998,9 +1088,13 @@ class EslintTsTest(unittest.TestCase):
 
     _INVALID_PROPERTY_EXPRESSION_ERROR = "Invalid property expression: '.%(propertyName)s=' only works with '${...}' rvalues. Use attribute expression '%(dashCaseName)s=\"...\"' for a static value, or '.%(propertyName)s=\"${...}\"' for a dynamic binding"
 
+    _BOOLEAN_PROPERTY_ATTRIBUTE_BINDING_ERROR = "Boolean property '%(propertyName)s' on element '%(tagName)s' can't be bound using a plain Lit attribute expression '%(attributeName)s=\"${...}\"'. Use either boolean attribute expression '?%(attributeName)s=\"${...}\"' or property expression '.%(propertyName)s=\"${...}\"' instead"
+
     _PROPERTY_TYPE_MISMATCH_ERROR = "Property type mismatch: '%(propertyName)s' is declared as '%(declaredType)s' reactive property but is typed as '%(tsType)s'"
 
     _BINDING_TYPE_MISMATCH_ERROR = "Type mismatch in property binding: Property '%(propertyName)s' on element '%(tagName)s' expects type '%(expectedType)s', but was provided '%(providedType)s'"
+
+    _ATTRIBUTE_BINDING_TYPE_MISMATCH_ERROR = "Type mismatch in attribute binding: Property '%(propertyName)s' on element '%(tagName)s' expects type '%(expectedType)s', but was provided '%(providedType)s'"
 
     _PROPERTY_NOT_FOUND_ERROR = (
       "Property '%(propertyName)s' was not found on element '%(tagName)s'"
@@ -1011,6 +1105,8 @@ class EslintTsTest(unittest.TestCase):
     _LISTENER_NOT_CALLABLE_ERROR = (
       "Event listener for '@%(eventName)s' must be callable"
     )
+
+    _NON_PUBLIC_PROPERTY_BINDING_ERROR = "Cannot bind to '%(visibility)s' property '%(propertyName)s' on element '%(tagName)s'. Make it public instead"
 
     # The following strings *should* appear in the error output.
     errors = [
@@ -1172,6 +1268,83 @@ class EslintTsTest(unittest.TestCase):
         'expectedType': 'boolean',
         'providedType': 'string',
       },
+      _BOOLEAN_PROPERTY_ATTRIBUTE_BINDING_ERROR
+      % {
+        'propertyName': 'fooBoolean',
+        'tagName': 'hello-world-child',
+        'attributeName': 'foo-boolean',
+      },
+      _BOOLEAN_PROPERTY_ATTRIBUTE_BINDING_ERROR
+      % {
+        'propertyName': 'readOnly',
+        'tagName': 'input',
+        'attributeName': 'readonly',
+      },
+      _ATTRIBUTE_BINDING_TYPE_MISMATCH_ERROR
+      % {
+        'propertyName': 'fooNumber',
+        'tagName': 'hello-world-child',
+        'expectedType': 'number',
+        'providedType': 'boolean',
+      },
+      _INCORRECT_ATTRIBUTE_ERROR
+      % {
+        'attributeName': 'foo-array',
+        'propertyName': 'fooArray',
+        'propertyExpression': '.fooArray=',
+      },
+      _INCORRECT_ATTRIBUTE_ERROR
+      % {
+        'attributeName': 'foo-object',
+        'propertyName': 'fooObject',
+        'propertyExpression': '.fooObject=',
+      },
+      _PROPERTY_NOT_FOUND_ERROR
+      % {
+        'propertyName': 'afterStaticGt',
+        'tagName': 'hello-world-child',
+      },
+      _PROPERTY_NOT_FOUND_ERROR
+      % {
+        'propertyName': 'afterDynamicGt',
+        'tagName': 'hello-world-child',
+      },
+      _NON_PUBLIC_PROPERTY_BINDING_ERROR
+      % {
+        'visibility': 'protected',
+        'propertyName': 'protectedProp',
+        'tagName': 'hello-world-child',
+      },
+      _NON_PUBLIC_PROPERTY_BINDING_ERROR
+      % {
+        'visibility': 'protected',
+        'propertyName': 'protectedAttr',
+        'tagName': 'hello-world-child',
+      },
+      _NON_PUBLIC_PROPERTY_BINDING_ERROR
+      % {
+        'visibility': 'protected',
+        'propertyName': 'protectedBool',
+        'tagName': 'hello-world-child',
+      },
+      _NON_PUBLIC_PROPERTY_BINDING_ERROR
+      % {
+        'visibility': 'private',
+        'propertyName': 'privateProp_',
+        'tagName': 'hello-world-child',
+      },
+      _NON_PUBLIC_PROPERTY_BINDING_ERROR
+      % {
+        'visibility': 'private',
+        'propertyName': 'privateAttr_',
+        'tagName': 'hello-world-child',
+      },
+      _NON_PUBLIC_PROPERTY_BINDING_ERROR
+      % {
+        'visibility': 'private',
+        'propertyName': 'privateBool_',
+        'tagName': 'hello-world-child',
+      },
     ]
     for e in errors:
       self.assertTrue(
@@ -1259,6 +1432,72 @@ class EslintTsTest(unittest.TestCase):
         'tagName': 'hello-world-child',
         'expectedType': 'string',
         'providedType': 'string',
+      },
+      _ATTRIBUTE_BINDING_TYPE_MISMATCH_ERROR
+      % {
+        'propertyName': 'fooNumber',
+        'tagName': 'hello-world-child',
+        'expectedType': 'number',
+        'providedType': 'number',
+      },
+      _ATTRIBUTE_BINDING_TYPE_MISMATCH_ERROR
+      % {
+        'propertyName': 'fooString',
+        'tagName': 'hello-world-child',
+        'expectedType': 'string',
+        'providedType': 'number',
+      },
+      _ATTRIBUTE_BINDING_TYPE_MISMATCH_ERROR
+      % {
+        'propertyName': 'tabIndex',
+        'tagName': 'input',
+        'expectedType': 'number',
+        'providedType': 'string',
+      },
+      _INVALID_BOOLEAN_ATTRIBUTE_EXPRESSION_ERROR
+      % {
+        'attributeName': 'private-bool',
+        'dashCaseName': 'private-bool',
+      },
+      _INVALID_BOOLEAN_ATTRIBUTE_EXPRESSION_ERROR
+      % {
+        'attributeName': 'private-bool_',
+        'dashCaseName': 'private-bool_',
+      },
+      _INCORRECT_ATTRIBUTE_ERROR
+      % {
+        'attributeName': 'part',
+        'propertyName': 'part',
+        'propertyExpression': '.part=',
+      },
+      _INCORRECT_ATTRIBUTE_ERROR
+      % {
+        'attributeName': 'sandbox',
+        'propertyName': 'sandbox',
+        'propertyExpression': '.sandbox=',
+      },
+      _INCORRECT_ATTRIBUTE_ERROR
+      % {
+        'attributeName': 'foo',
+        'propertyName': 'limits',
+        'propertyExpression': '.foo=',
+      },
+      _INCORRECT_ATTRIBUTE_ERROR
+      % {
+        'attributeName': 'bar',
+        'propertyName': 'limits',
+        'propertyExpression': '.bar=',
+      },
+      _INCORRECT_ATTRIBUTE_ERROR
+      % {
+        'attributeName': 'private-attr_',
+        'propertyName': 'this.getLabels()',
+        'propertyExpression': '.privateAttr_=',
+      },
+      _NO_FALSE_BINDING_ERROR
+      % {
+        'attributeName': 'private-bool_',
+        'propertyName': 'privateBool_',
       },
     ]
     for e in non_errors:
@@ -1568,6 +1807,237 @@ class EslintTsTest(unittest.TestCase):
         'elementExpr': 'anyElement',
         'id': 'myButton',
         'queryExpr': "anyElement.shadowRoot.querySelector('#myButton')",
+      },
+    ]
+    for e in non_errors:
+      self.assertFalse(
+        e in str(context.exception), f'Found unexpected error: {e}'
+      )
+
+  def testWebUiEslintPlugin_LitMemberVisibility(self):
+    with self.assertRaises(RuntimeError) as context:
+      self._run_test(
+        [
+          "with_webui_plugin_lit_member_visibility_violations.ts",
+          "with_webui_plugin_lit_member_visibility_violations.html.ts",
+          "with_webui_plugin_lit_member_visibility_violations_sub.html.ts",
+          "with_webui_plugin_lit_member_visibility_violations_no_template_file.ts",
+        ]
+      )
+
+    _EXPECTED_STRING = "@webui-eslint/lit-member-visibility"
+    self.assertTrue(_EXPECTED_STRING in str(context.exception))
+    self.assertNotIn(
+      "@webui-eslint/lit-reactive-properties", str(context.exception)
+    )
+    self.assertNotIn(
+      "@webui-eslint/lit-property-accessor", str(context.exception)
+    )
+
+    _UNNECESSARY_PROTECTED_PROPERTY_ERROR = "Property '%(propertyName)s' in class '%(className)s' is marked 'protected' but is not referenced in the HTML template. Mark it as 'private' instead"
+    _UNNECESSARY_PROTECTED_METHOD_ERROR = "%(methodType)s '%(methodName)s' in class '%(className)s' is marked 'protected' but is not referenced in the HTML template. Mark it as 'private' instead"
+
+    class_name = 'WithWebuiPluginLitMemberVisibilityViolationsElement'
+    inline_class_name = 'InlineTemplateDummyTestElement'
+    no_template_class_name = 'NoTemplateDummyTestElement'
+    extended_parent_class_name = 'ExtendedConcreteParentElement'
+    extended_child_class_name = 'ExtendedConcreteChildElement'
+
+    errors = [
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'unusedProtectedAccessor_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'unusedProtectedProp_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Method',
+        'methodName': 'unusedProtectedMethod_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Getter',
+        'methodName': 'unusedProtectedGetter_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Setter',
+        'methodName': 'unusedProtectedSetter_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'unusedProtectedInlineAccessor_',
+        'className': inline_class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Method',
+        'methodName': 'unusedProtectedInlineMethod_',
+        'className': inline_class_name,
+      },
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'unusedProtectedNoTemplateProp_',
+        'className': no_template_class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Method',
+        'methodName': 'unusedProtectedNoTemplateMethod_',
+        'className': no_template_class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Method',
+        'methodName': 'unusedChildProtectedMethod_',
+        'className': extended_child_class_name,
+      },
+    ]
+    for e in errors:
+      self.assertTrue(
+        e in str(context.exception), f"Didn't find expected error: {e}"
+      )
+
+    non_errors = [
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'usedProtectedAccessor_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'usedInSubTemplateAccessor_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'usedProtectedProp_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'usedInNestedExpr_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'reflectedProtectedAccessor_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'privateAccessor_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'publicAccessor',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'baseProtectedProp_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'unusedBaseProp_',
+        'className': 'BaseDummyElement',
+      },
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'mixinProp_',
+        'className': 'DummyMixin',
+      },
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'usedProtectedInlineAccessor_',
+        'className': inline_class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Method',
+        'methodName': 'constructor',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Method',
+        'methodName': 'baseProtectedMethod_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Method',
+        'methodName': 'baseAbstractMethod_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Method',
+        'methodName': 'onButtonClick_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Method',
+        'methodName': 'usedProtectedMethod_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Method',
+        'methodName': 'usedInSubTemplateMethod_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Getter',
+        'methodName': 'usedProtectedInlineGetter_',
+        'className': inline_class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Method',
+        'methodName': 'privateMethod_',
+        'className': class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Method',
+        'methodName': 'mixinMethod_',
+        'className': 'DummyMixin',
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Method',
+        'methodName': 'usedProtectedInlineMethod_',
+        'className': inline_class_name,
+      },
+      _UNNECESSARY_PROTECTED_PROPERTY_ERROR
+      % {
+        'propertyName': 'parentProtectedProp_',
+        'className': extended_parent_class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Method',
+        'methodName': 'parentProtectedMethod_',
+        'className': extended_parent_class_name,
+      },
+      _UNNECESSARY_PROTECTED_METHOD_ERROR
+      % {
+        'methodType': 'Method',
+        'methodName': 'exprParentMethod_',
+        'className': 'ExtendedViaExprParentElement',
       },
     ]
     for e in non_errors:

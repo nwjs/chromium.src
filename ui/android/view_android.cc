@@ -5,11 +5,13 @@
 #include "ui/android/view_android.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 
 #include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
+#include "base/check_op.h"
 #include "base/containers/adapters.h"
 #include "base/memory/raw_ptr.h"
 #include "cc/slim/layer.h"
@@ -29,6 +31,7 @@
 #include "ui/events/android/motion_event_android.h"
 #include "ui/gfx/android/java_bitmap.h"
 #include "ui/gfx/geometry/point.h"
+#include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/size.h"
 #include "url/gurl.h"
 
@@ -216,6 +219,10 @@ void ViewAndroid::AddChild(ViewAndroid* child) {
     child->DispatchOnSizeChanged();
   }
 
+  if (GetTotalContentOffsetX() != 0.f) {
+    child->NotifyContentOffsetXChanged();
+  }
+
   if (GetWindowAndroid()) {
     child->OnAttachedToWindow();
   }
@@ -297,7 +304,8 @@ void ViewAndroid::SetAnchorRect(const JavaRef<jobject>& anchor,
   }
 
   float dip_scale = GetDipScale();
-  int left_margin = std::round(content_offset_x() + bounds_dip.x() * dip_scale);
+  int left_margin =
+      std::round(GetTotalContentOffsetX() + bounds_dip.x() * dip_scale);
   // Note that content_offset() is in CSS scale and bounds_dip is in DIP scale
   // (i.e., CSS pixels * page scale factor), but the height of browser control
   // is not affected by page scale factor. Thus, content_offset() in CSS scale
@@ -319,6 +327,21 @@ ScopedJavaLocalRef<jobject> ViewAndroid::GetContainerView() {
   return Java_ViewAndroidDelegate_getContainerView(env, delegate);
 }
 
+namespace {
+
+gfx::Point JavaIntPairToPoint(JNIEnv* env,
+                              const JavaRef<jintArray>& j_location) {
+  CHECK(j_location);
+  std::array<jint, 2> location = {0, 0};
+  const auto expected_len = static_cast<jsize>(location.size());
+  CHECK_EQ(env->GetArrayLength(j_location.obj()), expected_len);
+  env->GetIntArrayRegion(j_location.obj(), 0, expected_len, location.data());
+  jni_zero::CheckException(env);
+  return gfx::Point(location[0], location[1]);
+}
+
+}  // namespace
+
 gfx::Point ViewAndroid::GetLocationOfContainerViewInWindow() {
   JNIEnv* env = AttachCurrentThread();
   ScopedJavaLocalRef<jobject> delegate(GetViewAndroidDelegate(env));
@@ -326,25 +349,21 @@ gfx::Point ViewAndroid::GetLocationOfContainerViewInWindow() {
     return gfx::Point();
   }
 
-  gfx::Point result(
-      Java_ViewAndroidDelegate_getXLocationOfContainerViewInWindow(env,
-                                                                   delegate),
-      Java_ViewAndroidDelegate_getYLocationOfContainerViewInWindow(env,
-                                                                   delegate));
-
-  return result;
+  return JavaIntPairToPoint(
+      env, Java_ViewAndroidDelegate_getLocationOfContainerViewInWindow(
+               env, delegate));
 }
 
 gfx::PointF ViewAndroid::GetLocationOnScreen(float x, float y) {
   JNIEnv* env = AttachCurrentThread();
   ScopedJavaLocalRef<jobject> delegate(GetViewAndroidDelegate(env));
   if (delegate.is_null()) {
-    return gfx::PointF();
+    return gfx::PointF(x, y);
   }
 
-  float loc_x = Java_ViewAndroidDelegate_getXLocationOnScreen(env, delegate);
-  float loc_y = Java_ViewAndroidDelegate_getYLocationOnScreen(env, delegate);
-  return gfx::PointF(x + loc_x, y + loc_y);
+  const gfx::Point location = JavaIntPairToPoint(
+      env, Java_ViewAndroidDelegate_getLocationOnScreen(env, delegate));
+  return gfx::PointF(x + location.x(), y + location.y());
 }
 
 void ViewAndroid::RemoveAllChildren(bool attached_to_window) {
@@ -358,9 +377,13 @@ void ViewAndroid::RemoveAllChildren(bool attached_to_window) {
     auto it = std::ranges::find(children_, child);
     if (it != children_.end()) {
       CHECK_EQ(child->parent_, this);
+      const bool had_parent_offset_x = GetTotalContentOffsetX() != 0.f;
       child->parent_ = nullptr;
       StepIteratorsOver(it);
       children_.erase(it);
+      if (had_parent_offset_x) {
+        child->NotifyContentOffsetXChanged();
+      }
     }
   }
 }
@@ -372,13 +395,17 @@ void ViewAndroid::RemoveChild(ViewAndroid* child) {
   if (GetWindowAndroid()) {
     child->OnDetachedFromWindow();
   }
-  std::list<raw_ptr<ViewAndroid, CtnExperimental>>::iterator it =
+  std::list<raw_ptr<ViewAndroid>>::iterator it =
       std::ranges::find(children_, child);
   CHECK(it != children_.end());
 
+  const bool had_parent_offset_x = GetTotalContentOffsetX() != 0.f;
   StepIteratorsOver(it);
   children_.erase(it);
   child->parent_ = nullptr;
+  if (had_parent_offset_x) {
+    child->NotifyContentOffsetXChanged();
+  }
 }
 
 void ViewAndroid::AddObserver(ViewAndroidObserver* observer) {
@@ -465,6 +492,29 @@ void ViewAndroid::OnDetachedFromWindow() {
   observer_list_.Notify(&ViewAndroidObserver::OnDetachedFromWindow);
   for (ScopedChildrenIter it(this); ViewAndroid* child = it.GetNext();) {
     child->OnDetachedFromWindow();
+  }
+}
+
+float ViewAndroid::GetTotalContentOffsetX() const {
+  float offset_x = 0.f;
+  for (const ViewAndroid* view = this; view; view = view->parent_) {
+    offset_x += view->content_offset_x_;
+  }
+  return offset_x;
+}
+
+void ViewAndroid::set_content_offset_x(float content_offset_x) {
+  if (content_offset_x_ == content_offset_x) {
+    return;
+  }
+  content_offset_x_ = content_offset_x;
+  NotifyContentOffsetXChanged();
+}
+
+void ViewAndroid::NotifyContentOffsetXChanged() {
+  observer_list_.Notify(&ViewAndroidObserver::OnContentOffsetXChanged);
+  for (ScopedChildrenIter it(this); ViewAndroid* child = it.GetNext();) {
+    child->NotifyContentOffsetXChanged();
   }
 }
 
@@ -652,6 +702,19 @@ void ViewAndroid::OnVerticalScrollDirectionChanged(bool direction_up,
   }
   Java_ViewAndroidDelegate_onVerticalScrollDirectionChanged(
       env, delegate, direction_up, current_scroll_ratio);
+}
+
+void ViewAndroid::OnBrowserControlsSnapHintChanged(
+    int action,
+    float slowness,
+    bool is_scroll_end_or_inertial) {
+  JNIEnv* env = AttachCurrentThread();
+  ScopedJavaLocalRef<jobject> delegate(GetViewAndroidDelegate(env));
+  if (delegate.is_null()) {
+    return;
+  }
+  Java_ViewAndroidDelegate_onBrowserControlsSnapHintChanged(
+      env, delegate, action, slowness, is_scroll_end_or_inertial);
 }
 
 void ViewAndroid::OnSizeChanged(int width, int height) {
@@ -1001,7 +1064,7 @@ void ViewAndroid::ScopedChildrenIter::ViewDestroyed() {
 }
 
 void ViewAndroid::StepIteratorsOver(
-    std::list<raw_ptr<ViewAndroid, CtnExperimental>>::iterator child_it) {
+    std::list<raw_ptr<ViewAndroid>>::iterator child_it) {
   for (auto* node = active_iters_.head(); node != active_iters_.end();
        node = node->next()) {
     if (node->value()->it_ == child_it) {

@@ -25,6 +25,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "components/google/core/common/google_util.h"
 #include "components/language/core/browser/url_language_histogram.h"
 #include "components/translate/content/browser/content_record_page_language.h"
@@ -212,6 +213,7 @@ void ContentTranslateDriver::TranslatePage(int page_seq_no,
   if (agents.empty()) {
     return;
   }
+  PageAgents& page_agents = translate_agents_[page_seq_no];
 
   // Use a BarrierCallback to aggregate results from all agents and call
   // OnAllPagesTranslated once all agents have finished translating.
@@ -221,6 +223,10 @@ void ContentTranslateDriver::TranslatePage(int page_seq_no,
                      weak_pointer_factory_.GetWeakPtr()));
 
   for (mojom::TranslateAgent* agent : agents) {
+    (agent == page_agents.main_agent.get()
+         ? page_agents.main_agent_translated
+         : page_agents.side_panel_agent_translated) = true;
+
     // Create a callback for each agent from the barrier callback.
     auto single_agent_callback = base::BindOnce(
         [](base::RepeatingCallback<void(TranslationResult)> barrier,
@@ -252,11 +258,14 @@ void ContentTranslateDriver::RevertTranslation(int page_seq_no) {
   if (it == translate_agents_.end())
     return;  // This page has navigated away.
 
-  if (it->second.main_agent.is_bound()) {
+  // Untranslated agents lack the injected translate script (NOTREACHED).
+  if (it->second.main_agent.is_bound() &&
+      std::exchange(it->second.main_agent_translated, false)) {
     it->second.main_agent->RevertTranslation();
   }
 
-  if (it->second.side_panel_agent.is_bound()) {
+  if (it->second.side_panel_agent.is_bound() &&
+      std::exchange(it->second.side_panel_agent_translated, false)) {
     it->second.side_panel_agent->RevertTranslation();
   }
 }
@@ -401,16 +410,6 @@ void ContentTranslateDriver::DidFinishNavigation(
 
   InitiateTranslationIfReload(navigation_handle);
 
-  if (navigation_handle->IsPrerenderedPageActivation()) {
-    // Set it to NULL time, and do not report the LanguageDeterminedDuration
-    // metric in this case.
-    // The browser defers the RegisterPage() message on a prerendering page, so
-    // this kind of data is noisy and should be filtered out.
-    finish_navigation_time_ = base::TimeTicks();
-  } else {
-    finish_navigation_time_ = base::TimeTicks::Now();
-  }
-
   // Let the LanguageState clear its state.
   const bool reload =
       navigation_handle->GetReloadType() != content::ReloadType::NONE ||
@@ -465,15 +464,12 @@ void ContentTranslateDriver::RegisterPage(
   if (!web_contents()) {
     return;
   }
-  base::TimeTicks language_determined_time = base::TimeTicks::Now();
 
   int page_seq_no = UpdatePageSequenceNumber();
   if (IsReadingModeSidePanel(details.url)) {
     BindSidePanelTranslateAgent(page_seq_no, std::move(translate_agent));
     return;
   }
-  ReportLanguageDeterminedDuration(finish_navigation_time_,
-                                   language_determined_time);
 
   // If we have a language histogram (i.e. we're not in incognito), update it
   // with the detected language of every page visited.
@@ -484,7 +480,8 @@ void ContentTranslateDriver::RegisterPage(
   BindMainTranslateAgent(page_seq_no, std::move(translate_agent));
 
   translate_manager_->GetLanguageState()->LanguageDetermined(
-      details.adopted_language, page_level_translation_criteria_met);
+      details.adopted_language, page_level_translation_criteria_met,
+      GetLanguageTagFromString(details.html_root_language));
 
   if (IsPdfTranslation()) {
 #if BUILDFLAG(ENABLE_PDF)
@@ -590,6 +587,8 @@ int ContentTranslateDriver::UpdatePageSequenceNumber() {
           it->second.side_panel_agent.is_bound()) {
         PageAgents& new_agents = translate_agents_[active_page_seq_no_];
         new_agents.side_panel_agent = std::move(it->second.side_panel_agent);
+        new_agents.side_panel_agent_translated =
+            std::exchange(it->second.side_panel_agent_translated, false);
         new_agents.side_panel_agent.set_disconnect_handler(
             base::BindOnce(&ContentTranslateDriver::OnSidePanelAway,
                            base::Unretained(this), active_page_seq_no_));
@@ -607,6 +606,7 @@ void ContentTranslateDriver::BindSidePanelTranslateAgent(
     mojo::PendingRemote<mojom::TranslateAgent> translate_agent) {
   auto& agents = translate_agents_[page_seq_no];
   agents.side_panel_agent.reset();
+  agents.side_panel_agent_translated = false;
   agents.side_panel_agent.Bind(std::move(translate_agent));
   // Use a specific disconnect handler that doesn't erase the whole entry.
   // base::Unretained(this) is safe here because `side_panel_agent` is owned
@@ -622,6 +622,7 @@ void ContentTranslateDriver::BindMainTranslateAgent(
     mojo::PendingRemote<mojom::TranslateAgent> translate_agent) {
   auto& agents = translate_agents_[page_seq_no];
   agents.main_agent.reset();
+  agents.main_agent_translated = false;
   agents.main_agent.Bind(std::move(translate_agent));
   // base::Unretained(this) is safe here because `main_agent` is owned by
   // `translate_agents_`, which is owned by `this`. The callback is destroyed

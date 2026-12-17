@@ -21,6 +21,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/child_process_id.h"
 #include "media/base/audio_parameters.h"
 #include "media/mojo/mojom/audio_processing.mojom.h"
 #include "ui/gfx/geometry/size.h"
@@ -75,7 +76,7 @@ ForwardingAudioStreamFactory::Core::AsWeakPtr() {
 }
 
 void ForwardingAudioStreamFactory::Core::CreateInputStream(
-    int render_process_id,
+    ChildProcessId render_process_id,
     int render_frame_id,
     const base::UnguessableToken& session_id,
     const std::string& device_id,
@@ -114,7 +115,7 @@ void ForwardingAudioStreamFactory::Core::AssociateInputAndOutputForAec(
 }
 
 void ForwardingAudioStreamFactory::Core::CreateOutputStream(
-    int render_process_id,
+    ChildProcessId render_process_id,
     int render_frame_id,
     const GlobalRenderFrameHostToken& main_frame_token,
     const std::string& device_id,
@@ -135,7 +136,7 @@ void ForwardingAudioStreamFactory::Core::CreateOutputStream(
 }
 
 void ForwardingAudioStreamFactory::Core::CreateLoopbackStream(
-    int render_process_id,
+    ChildProcessId render_process_id,
     int render_frame_id,
     const base::UnguessableToken& session_id,
     AudioStreamBroker::LoopbackSource* loopback_source,
@@ -343,12 +344,11 @@ void ForwardingAudioStreamFactory::RenderFrameDeleted(
   // Unretained is safe since the destruction of |core_| will be posted to the
   // IO thread later.
   GetIOThreadTaskRunner({})->PostTask(
-      FROM_HERE,
-      base::BindOnce(&Core::CleanupOrReparentStreamsBelongingTo,
-                     base::Unretained(core_.get()),
-                     render_frame_host->GetProcess()->GetDeprecatedID(),
-                     render_frame_host->GetRoutingID(),
-                     fallback_render_frame_id));
+      FROM_HERE, base::BindOnce(&Core::CleanupOrReparentStreamsBelongingTo,
+                                base::Unretained(core_.get()),
+                                render_frame_host->GetProcess()->GetID(),
+                                render_frame_host->GetRoutingID(),
+                                fallback_render_frame_id));
 }
 
 void ForwardingAudioStreamFactory::OverrideAudioStreamFactoryBinderForTesting(
@@ -357,7 +357,7 @@ void ForwardingAudioStreamFactory::OverrideAudioStreamFactoryBinderForTesting(
 }
 
 void ForwardingAudioStreamFactory::Core::CleanupOrReparentStreamsBelongingTo(
-    int render_process_id,
+    ChildProcessId render_process_id,
     int render_frame_id,
     std::optional<int> fallback_render_frame_id) {
   CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M160);

@@ -21,6 +21,7 @@
 #import "base/task/sequenced_task_runner.h"
 #import "base/task/single_thread_task_runner.h"
 #import "base/time/time.h"
+#import "components/enterprise/net/core/utils.h"
 #import "components/prefs/pref_service.h"
 #import "components/signin/ios/browser/account_consistency_service.h"
 #import "components/signin/ios/browser/manage_accounts_delegate.h"
@@ -224,6 +225,20 @@ class PrerenderBrowserAgent::Delegate final
                       ClientCertAuthCallback callback) final {
     agent_->ScheduleCancelPrerender();
     std::move(callback).Run(nil);
+  }
+
+  void OnProxyAuthChallenge(web::WebState* web_state,
+                            NSURLProtectionSpace* protection_space,
+                            NSURLCredential* proposed_credential,
+                            NSURLResponse* failure_response,
+                            ProxyAuthCallback callback) final
+      API_AVAILABLE(ios(18.1)) {
+    agent_->ScheduleCancelPrerender();
+    // Cancel the proxy authentication challenge.
+    std::move(callback).Run(/*username=*/nil, /*password=*/nil,
+                            [NSError errorWithDomain:NSURLErrorDomain
+                                                code:NSURLErrorCancelled
+                                            userInfo:nil]);
   }
 
   UIView* GetWebViewContainer(web::WebState* web_state) final {
@@ -651,6 +666,19 @@ bool PrerenderBrowserAgent::Enabled() const {
       !ios::device_util::RamIsAtLeast512Mb() ||
       net::NetworkChangeNotifier::IsOffline() ||
       supervised_user::IsSubjectToParentalControls(profile)) {
+    return false;
+  }
+
+  // Prerendering deallocates `WKWebView`s mid-load as the user types. When a
+  // Secure Gateway proxy's 407 challenge arrives after the requesting
+  // `WKWebView` is gone, WebKit rejects it without asking Chrome, and iOS
+  // shows a system "Proxy Authentication Required" alert
+  // (https://bugs.webkit.org/show_bug.cgi?id=332970).
+  // TODO(crbug.com/590205418): Remove once the WebKit fix ships in all
+  // supported iOS versions, or once there is a better way to handle
+  // prerendering for proxied URLs (e.g. disabling it only for URLs matching
+  // Secure Gateway's routing rules).
+  if (enterprise_net::IsSecureGatewayEnabled(profile->GetPrefs())) {
     return false;
   }
 

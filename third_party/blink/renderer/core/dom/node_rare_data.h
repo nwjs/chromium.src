@@ -200,6 +200,7 @@ class CORE_EXPORT NodeRareData final : public GarbageCollected<NodeRareData> {
       const AtomicString& document_transition_tag = g_null_atom) const;
   bool HasAnyPseudos() const;
   bool HasScrollButtonOrMarkerGroupPseudos() const;
+  bool HasAXIncludedPseudos() const;
   PseudoElementData::PseudoElementVector GetPseudoElements() const;
 
   [[nodiscard]] RareDataUpdate<void> AddColumnPseudoElement(
@@ -424,6 +425,8 @@ class CORE_EXPORT NodeRareData final : public GarbageCollected<NodeRareData> {
   }
   bool MayBeImplicitAnchor() const { return flags_.may_be_implicit_anchor; }
   void SetMayBeImplicitAnchor() { flags_.may_be_implicit_anchor = true; }
+  [[nodiscard]] RareDataUpdate<void> SetImplicitAnchor(Element* element);
+  Element* GetImplicitAnchor() const;
 
   FocusgroupData GetFocusgroupData() const;
   [[nodiscard]] RareDataUpdate<void> SetFocusgroupData(FocusgroupData data);
@@ -583,7 +586,7 @@ class CORE_EXPORT NodeRareData final : public GarbageCollected<NodeRareData> {
     kIsValue = 21,
     kSavedLayerScrollOffset = 22,
     kAnchorPositionScrollData = 23,
-    kMayBeImplicitAnchor = 24,
+    kImplicitAnchor = 24,
     kLastRememberedBlockSize = 25,
     kLastRememberedInlineSize = 26,
     kRestrictionTargetId = 27,
@@ -644,7 +647,12 @@ class CORE_EXPORT NodeRareData final : public GarbageCollected<NodeRareData> {
     return UNSAFE_BUFFERS(ArrayBase()[GetFieldIndex(field_id)]);
   }
 
-  NodeRareDataField* GetField(FieldId field_id) const;
+  NodeRareDataField* GetField(FieldId field_id) const {
+    if (HasField(field_id)) {
+      return ArraySlot(field_id);
+    }
+    return nullptr;
+  }
   [[nodiscard]] NodeRareData* SetField(FieldId field_id,
                                        NodeRareDataField* field);
   void SetFieldToNullIfExists(FieldId field_id);

@@ -25,7 +25,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PersistableBundle;
-import android.os.SystemClock;
 import android.text.format.DateUtils;
 import android.util.Pair;
 import android.util.Size;
@@ -57,6 +56,7 @@ import org.chromium.base.IntentUtils;
 import org.chromium.base.Log;
 import org.chromium.base.MathUtils;
 import org.chromium.base.PowerMonitor;
+import org.chromium.base.ThreadUtils;
 import org.chromium.base.TraceEvent;
 import org.chromium.base.UnownedUserDataHost;
 import org.chromium.base.memory.MemoryPurgeManager;
@@ -86,7 +86,6 @@ import org.chromium.chrome.browser.ChromeKeyboardVisibilityDelegate;
 import org.chromium.chrome.browser.ChromeWindow;
 import org.chromium.chrome.browser.ConfirmQuitHelper;
 import org.chromium.chrome.browser.DeferredStartupHandler;
-import org.chromium.chrome.browser.GracefulShutdownService;
 import org.chromium.chrome.browser.GracefulShutdownServiceImpl;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.KeyboardShortcuts;
@@ -198,6 +197,8 @@ import org.chromium.chrome.browser.settings.SettingsTabUtil;
 import org.chromium.chrome.browser.share.ShareDelegate;
 import org.chromium.chrome.browser.share.ShareDelegateImpl;
 import org.chromium.chrome.browser.share.ShareDelegateSupplier;
+import org.chromium.chrome.browser.shortcuts.BrowserCommandDelegate;
+import org.chromium.chrome.browser.shortcuts.BrowserShortcutManager;
 import org.chromium.chrome.browser.signin.SigninAndHistorySyncActivityLauncherImpl;
 import org.chromium.chrome.browser.stylus_handwriting.StylusWritingCoordinator;
 import org.chromium.chrome.browser.tab.RequestDesktopUtils;
@@ -211,6 +212,7 @@ import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab.TabState;
 import org.chromium.chrome.browser.tab.TabUtils;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
+import org.chromium.chrome.browser.tabmodel.AsyncTabParams;
 import org.chromium.chrome.browser.tabmodel.PinnedTabClosureManagerFactory;
 import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
 import org.chromium.chrome.browser.tabmodel.TabClosingSource;
@@ -232,6 +234,7 @@ import org.chromium.chrome.browser.toolbar.ToolbarManager;
 import org.chromium.chrome.browser.translate.TranslateBridge;
 import org.chromium.chrome.browser.ui.BottomContainer;
 import org.chromium.chrome.browser.ui.ChromeActivitySnackbarHelper;
+import org.chromium.chrome.browser.ui.ExclusiveAccessManager;
 import org.chromium.chrome.browser.ui.RootUiCoordinator;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuBlocker;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuDelegate;
@@ -267,6 +270,7 @@ import org.chromium.components.browser_ui.widget.textbubble.TextBubbleBackPressH
 import org.chromium.components.cached_flags.CachedFlagsSafeMode;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.embedder_support.util.UrlUtilities;
+import org.chromium.components.embedder_support.view.ContentView;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.components.page_info.PageInfoController.OpenedFromSource;
@@ -292,6 +296,7 @@ import org.chromium.ui.base.ActivityWindowAndroid;
 import org.chromium.ui.base.ApplicationViewportInsetTracker;
 import org.chromium.ui.base.Clipboard;
 import org.chromium.ui.base.DeviceFormFactor;
+import org.chromium.ui.base.KeyEventPreHandleResult;
 import org.chromium.ui.base.PageTransition;
 import org.chromium.ui.base.UiAndroidFeatureList;
 import org.chromium.ui.base.WindowAndroid;
@@ -328,6 +333,9 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
                 UmaActivityObserver.UmaSessionAwareActivity {
     public static final String UNFOLD_LATENCY_BEGIN_TIMESTAMP = "unfold_latency_begin_timestamp";
     public static final String IS_FROM_RECREATING = "is_from_recreating";
+
+    /** Saved-state key carrying {@link #mRecreationToken} to the recreated activity. */
+    private static final String RECREATION_TOKEN = "recreation_token";
 
     private static final String TAG = "ChromeActivity";
     private static final int CONTENT_VIS_DELAY_MS = 5;
@@ -420,6 +428,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
     private SettableMonotonicObservableSupplier<TabContentManager> mTabContentManagerSupplier =
             ObservableSuppliers.createMonotonic();
     private @Nullable TabContentManager mTabContentManager;
+    private @Nullable TabContentManagerHandler mTabContentManagerHandler;
 
     private UmaActivityObserver mUmaActivityObserver;
 
@@ -448,16 +457,12 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
             ObservableSuppliers.createMonotonic();
     private @Nullable ChromeActivitySnackbarHelper mChromeActivitySnackbarHelper;
 
-    // Timestamp in ms when initial layout inflation begins
-    private long mInflateInitialLayoutBeginMs;
-    // Timestamp in ms when initial layout inflation ends
-    private long mInflateInitialLayoutEndMs;
-
     /** Whether or not a PolicyChangeListener was added. */
     private boolean mDidAddPolicyChangeListener;
 
     private StartupMetricsTracker mStartupMetricsTracker;
     private @Nullable AcceleratorManager mAcceleratorManager;
+    private @Nullable BrowserShortcutManager mBrowserShortcutManager;
 
     /** Whether or not the activity is in started state. */
     private boolean mStarted;
@@ -470,6 +475,13 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
 
     /** Track whether {@link #mTabReparentingController} has prepared tab reparenting. */
     private boolean mIsTabReparentingPrepared;
+
+    /**
+     * Token of the activity recreation this activity takes part in, either as the activity that
+     * parked its tabs or as the activity recreated from it. Tabs parked under it that are still
+     * parked when this activity is destroyed while finishing are destroyed with it.
+     */
+    private long mRecreationToken = AsyncTabParams.NO_RECREATION_TOKEN;
 
     /** Listen to display change and start tab-reparenting if necessary. */
     private @Nullable DisplayAndroidObserver mDisplayAndroidObserver;
@@ -484,6 +496,14 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
     // {@link onPictureInPictureModeChanged} from the platform.  This might disagree with the value
     // returned by {@link isInPictureInPictureMode}.
     private boolean mLastPictureInPictureModeForTesting;
+
+    /**
+     * Whether this Activity is currently in Picture-in-Picture mode, updated via {@link
+     * #onPictureInPictureModeChanged} and synced with {@link #isInPictureInPictureMode()} on
+     * startup.
+     */
+    private final SettableNonNullObservableSupplier<Boolean> mInPictureInPictureModeSupplier =
+            ObservableSuppliers.createNonNull(false);
 
     private @Nullable TextBubbleBackPressHandler mTextBubbleBackPressHandler;
     private @Nullable SelectionPopupBackPressHandler mSelectionPopupBackPressHandler;
@@ -544,9 +564,12 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
     }
 
     @Override
-    protected void onAbortCreate() {
-        super.onAbortCreate();
+    protected void onAbortCreate(@Nullable Bundle savedInstanceState) {
+        super.onAbortCreate(savedInstanceState);
         CachedFlagsSafeMode.getInstance().onPauseCheckpoint();
+        // An aborted launch discards the saved instance state, so this is the only chance to
+        // inherit the token.
+        maybeReadRecreationToken(savedInstanceState);
     }
 
     @Override
@@ -591,6 +614,8 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
     @Initializer
     @Override
     public void performPreInflationStartup() {
+        // Read before subclasses reset the saved instance state.
+        maybeReadRecreationToken(getSavedInstanceState());
         mUmaActivityObserver =
                 new UmaActivityObserver(this, getLifecycleDispatcher(), getActivityType());
         setupUnownedUserDataSuppliers();
@@ -642,7 +667,15 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
                 });
 
         super.performPreInflationStartup();
-        mAcceleratorManager = AcceleratorManager.getOrCreate(assertNonNull(getWindowAndroid()));
+        var windowAndroid = assertNonNull(getWindowAndroid());
+        mAcceleratorManager = AcceleratorManager.getOrCreate(windowAndroid);
+        ChromeWindowColorProviderDelegate.attach(
+                getLifecycleDispatcher(),
+                windowAndroid,
+                getProfileProviderSupplier(),
+                getNightModeStateProvider(),
+                shouldApplyBrowserThemeToWindow(),
+                isIncognitoWindow());
 
         // Force a partner customizations refresh if it has yet to be initialized.  This can happen
         // if Chrome is killed and you refocus a previous activity from Android recents, which does
@@ -740,6 +773,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
             assert windowAndroid != null;
             var modalDialogManager = getModalDialogManager();
             assert modalDialogManager != null;
+            mInPictureInPictureModeSupplier.set(isInPictureInPictureMode());
             SnackbarManager snackbarManager =
                     new SnackbarManager(
                             this,
@@ -747,7 +781,8 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
                             windowAndroid,
                             mChromeActivitySnackbarHelper.getBottomMarginSupplier(),
                             modalDialogManager,
-                            getFullscreenManager().getPersistentFullscreenModeSupplier());
+                            getFullscreenManager().getPersistentFullscreenModeSupplier(),
+                            mInPictureInPictureModeSupplier);
 
             mSnackbarManagerSupplier.set(snackbarManager);
             mChromeActivitySnackbarHelper.setSnackbarManager(snackbarManager);
@@ -878,7 +913,6 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
      */
     @Override
     protected final void triggerLayoutInflation() {
-        mInflateInitialLayoutBeginMs = SystemClock.elapsedRealtime();
         try (TraceEvent _ = TraceEvent.scoped("ChromeActivity.triggerLayoutInflation")) {
             SelectionPopupController.setShouldGetReadbackViewFromWindowAndroid();
             SelectionPopupController.setAllowSurfaceControlMagnifier();
@@ -964,8 +998,6 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
 
     @Override
     protected void onInitialLayoutInflationComplete() {
-        mInflateInitialLayoutEndMs = SystemClock.elapsedRealtime();
-
         mRootUiCoordinator.getStatusBarColorController().updateStatusBarColor();
 
         ViewGroup rootView = (ViewGroup) getWindow().getDecorView().getRootView();
@@ -1263,13 +1295,25 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
         return true;
     }
 
+    private boolean isIncognitoReauthPending(Tab tab) {
+        if (tab.isIncognitoBranded() && mRootUiCoordinator != null) {
+            var incognitoReauthController =
+                    mRootUiCoordinator.getIncognitoReauthControllerSupplier().get();
+            return incognitoReauthController != null
+                    && incognitoReauthController.isIncognitoReauthPending();
+        }
+        return false;
+    }
+
     private void onActivityShown() {
         maybeRemoveWindowBackground();
 
         Tab tab = getActivityTab();
-        if (tab != null) {
-            if (tab.isHidden() && shouldShowTabOnActivityShown()) {
-                tab.show(TabSelectionType.FROM_USER);
+        if (tab != null && !isIncognitoReauthPending(tab)) {
+            if (tab.isHidden()) {
+                if (shouldShowTabOnActivityShown()) {
+                    tab.show(TabSelectionType.FROM_USER);
+                }
             } else {
                 // The visible Tab's renderer process may have died after the activity was
                 // paused. Ensure that it's restored appropriately.
@@ -1447,10 +1491,13 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
 
         super.onTopResumedActivityChangedWithNative(isTopResumedActivity);
 
-        View view = isTopResumedActivity ? getWindow().getDecorView() : null;
-        InputHintChecker.setView(view);
-
         if (isTopResumedActivity) {
+            // Intentionally retain the DecorView across top-resumed focus loss so
+            // pending input can still yield the UI thread while this window remains
+            // visible (e.g. behind a translucent dialog or in multi-window mode).
+            // InputHintChecker holds the View via a weak reference and overwrites it
+            // when another ChromeActivity becomes top-resumed.
+            InputHintChecker.setView(getWindow().getDecorView());
             ProfileManager.onProfileActivated(getOriginalProfile());
         }
     }
@@ -1589,6 +1636,12 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
         super.onPictureInPictureUiStateChanged(pipState);
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
         if (isActivityFinishingOrDestroyed()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
+                && pipState.isTransitioningToPip()) {
+            // Hide the notice before the transition starts, so that it is not visible while the
+            // window animates into picture-in-picture.
+            hideExclusiveAccessBubble();
+        }
         FullscreenVideoPictureInPictureController controller =
                 ensureFullscreenVideoPictureInPictureController();
         if (controller != null) {
@@ -1603,6 +1656,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
     @Override
     public void onPictureInPictureModeChanged(boolean inPicture, Configuration newConfig) {
         super.onPictureInPictureModeChanged(inPicture, newConfig);
+        mInPictureInPictureModeSupplier.set(inPicture);
         Log.i(
                 TAG,
                 "Picture in picture mode changed, inPicture: %b custom tabs: %b",
@@ -1610,6 +1664,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
                 wasInPictureInPictureForMinimizedCustomTabs());
         if (wasInPictureInPictureForMinimizedCustomTabs()) return;
         if (inPicture) {
+            hideExclusiveAccessBubble();
             mLastPictureInPictureModeForTesting = true;
             maybeCreateActorPipController();
             if (mActorPipController != null && mActorPipController.shouldEnterPip()) return;
@@ -1628,6 +1683,17 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
             }
             mLastPictureInPictureModeForTesting = false;
         }
+    }
+
+    /**
+     * Hides the exclusive access notice (e.g. the fullscreen exit instructions), which must not
+     * cover the content of a picture-in-picture window.
+     */
+    private void hideExclusiveAccessBubble() {
+        if (mRootUiCoordinator == null) return;
+        ExclusiveAccessManager exclusiveAccessManager =
+                mRootUiCoordinator.getExclusiveAccessManager();
+        if (exclusiveAccessManager != null) exclusiveAccessManager.hideExclusiveAccessBubble();
     }
 
     /**
@@ -1650,6 +1716,11 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
         return mLastPictureInPictureModeForTesting;
     }
 
+    /** Returns a supplier indicating whether this activity is in Picture-in-Picture mode. */
+    public NonNullObservableSupplier<Boolean> getInPictureInPictureModeSupplier() {
+        return mInPictureInPictureModeSupplier;
+    }
+
     @Override
     public void onPauseWithNative() {
         // Cancel any pending hold-to-quit timer and reset state when moving to the background.
@@ -1658,7 +1729,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
         mLaunchCause = LaunchCauseMetrics.LaunchCause.UNINITIALIZED;
         Tab tab = getActivityTab();
         if (tab != null) {
-            getTabContentManager().cacheTabThumbnail(tab);
+            getTabContentManager().cacheTabThumbnail(tab, /* deferUntilNextFrame= */ false);
         }
         getManualFillingComponent().onPause();
         super.onPauseWithNative();
@@ -1762,9 +1833,6 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
                         () -> {
                             if (isActivityFinishingOrDestroyed()) return;
                             if (getToolbarManager() != null) {
-                                RecordHistogram.recordTimesHistogram(
-                                        "MobileStartup.ToolbarInflationTime." + simpleName,
-                                        mInflateInitialLayoutEndMs - mInflateInitialLayoutBeginMs);
                                 getToolbarManager()
                                         .onDeferredStartup(getOnCreateTimestampMs(), simpleName);
                             }
@@ -1896,6 +1964,13 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
 
     @Override
     public void onProvideAssistContent(AssistContent outContent) {
+        if (!ThreadUtils.runningOnUiThread()) {
+            // It is suspected that with some vendor modification, this can be called on the input
+            // connection thread, which in chrome is not the UI thread. If it is the case, then it
+            // should be safe to simply block on the UI thread. See crbug.com/577164526 for details.
+            ThreadUtils.runOnUiThreadBlocking(() -> onProvideAssistContent(outContent));
+            return;
+        }
         Tab tab = getActivityTab();
         // No information is provided in incognito mode and overview mode.
         if (tab != null && !tab.isOffTheRecord() && !isInOverviewMode()) {
@@ -1962,6 +2037,9 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
                     UNFOLD_LATENCY_BEGIN_TIMESTAMP, getOnPauseBeforeFoldRecreateTimestampMs());
         }
         outState.putBoolean(IS_FROM_RECREATING, mIsRecreating);
+        if (mRecreationToken != AsyncTabParams.NO_RECREATION_TOKEN) {
+            outState.putLong(RECREATION_TOKEN, mRecreationToken);
+        }
         mRootUiCoordinator.onSaveInstanceState(outState);
     }
 
@@ -2054,6 +2132,11 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
             mDidAddPolicyChangeListener = false;
         }
 
+        if (mTabContentManagerHandler != null) {
+            mTabContentManagerHandler.destroy();
+            mTabContentManagerHandler = null;
+        }
+
         if (mTabContentManager != null) {
             mTabContentManager.destroy();
             mTabContentManager = null;
@@ -2082,9 +2165,10 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
         }
 
         @TabDestroyStatus int status = destroyTabModels();
-        if (ChromeFeatureList.sTabAndroidGracefulShutdown.isEnabled()
-                && status == TabDestroyStatus.SLOW_SHUTDOWN
-                && GracefulShutdownService.isLastActivityDying()) {
+        // After destroyTabModels(): the models skip tabs that are still parked, and detaching a
+        // parked tab from a live model would leave its pending-closure state inconsistent.
+        destroyOrphanedReparentingTabs();
+        if (status == TabDestroyStatus.SLOW_SHUTDOWN) {
             GracefulShutdownServiceImpl.maybeStartGracefulShutdown(
                     ContextUtils.getApplicationContext());
         }
@@ -2150,6 +2234,39 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
     }
 
     /**
+     * Inherits the recreation token from the given saved instance state, if this activity was
+     * recreated by an activity that parked its tabs and has no token yet.
+     */
+    private void maybeReadRecreationToken(@Nullable Bundle savedInstanceState) {
+        if (mRecreationToken != AsyncTabParams.NO_RECREATION_TOKEN) return;
+        if (savedInstanceState == null) return;
+        mRecreationToken =
+                savedInstanceState.getLong(RECREATION_TOKEN, AsyncTabParams.NO_RECREATION_TOKEN);
+    }
+
+    /**
+     * Destroys the tabs parked for this activity's recreation that no activity adopted. Only runs
+     * when this activity is finishing: on a relaunch, the next activity inherits the token and
+     * adopts the tabs.
+     */
+    private void destroyOrphanedReparentingTabs() {
+        if (!isFinishing()) return;
+        // An activity finished during onCreate() never runs performPreInflationStartup().
+        maybeReadRecreationToken(getSavedInstanceState());
+        if (mRecreationToken == AsyncTabParams.NO_RECREATION_TOKEN) return;
+        if (!ChromeFeatureList.sDestroyOrphanedReparentingTabs.isEnabled()) return;
+        int destroyed =
+                AsyncTabParamsManagerSingleton.getInstance()
+                        .destroyParamsForRecreation(mRecreationToken);
+        if (destroyed > 0) {
+            Log.i(
+                    TAG,
+                    "#onDestroy, destroyed %d tabs parked for an abandoned recreation",
+                    destroyed);
+        }
+    }
+
+    /**
      * Override this to perform destruction tasks. Note that by the time this is called, the {@link
      * CompositorViewHolder} will be destroyed, but the {@link WindowAndroid} and {@link
      * TabModelSelector} will not.
@@ -2158,6 +2275,12 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
      * {@link WindowAndroid}.
      */
     protected void onDestroyInternal() {
+        // Must be destroyed before mAcceleratorManager so native ~BrowserShortcutManagerAndroid()
+        // can unregister its accelerators from ui::AcceleratorManagerAndroid before it is freed.
+        if (mBrowserShortcutManager != null) {
+            mBrowserShortcutManager.destroy();
+            mBrowserShortcutManager = null;
+        }
         if (mAcceleratorManager != null) {
             mAcceleratorManager.destroy();
             mAcceleratorManager = null;
@@ -2179,41 +2302,77 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
                 && getSavedInstanceState().getBoolean(IS_FROM_RECREATING, false);
     }
 
-    /**
-     * Helper method to explicitly process hardware accelerators (e.g. Alt+G) bypassing the standard
-     * dispatchKeyEvent flow. This is necessary when focus is in an input field and the IME has
-     * bypassed normal View dispatch, allowing the accelerator manager to still intercept shortcuts.
-     *
-     * @param event The KeyEvent to process.
-     * @return true if the event was handled and consumed as an accelerator.
-     */
-    protected boolean processAccelerator(KeyEvent event) {
-        return mAcceleratorManager != null && mAcceleratorManager.processKeyEvent(event);
+    /** Returns whether the active tab is visible for keyboard shortcut handling. */
+    protected boolean isCurrentTabVisible() {
+        return true;
+    }
+
+    /** Returns whether multi-tab and full browser window commands are supported. */
+    protected boolean supportsTabbedBrowserCommands() {
+        return false;
     }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (mAcceleratorManager != null && mAcceleratorManager.processKeyEvent(event)) {
+        if (UiAndroidFeatureList.sAndroidUnifiedKeyboardShortcuts.isEnabled()) {
+            if (mBrowserShortcutManager != null
+                    && !(getCurrentFocus() instanceof ContentView)
+                    && mBrowserShortcutManager.preHandleKeyEvent(event)
+                            == KeyEventPreHandleResult.HANDLED) {
+                return true;
+            }
+        } else if (mAcceleratorManager != null && mAcceleratorManager.processKeyEvent(event)) {
             return true;
+        }
+        // When ContentView is not focused (e.g. on NTP or native pages), key events bypass
+        // WebContents's PreHandleKeyboardEvent pipeline. Forward Escape to ExclusiveAccessManager
+        // so long-pressing Esc still exits immersive mode.
+        if (ChromeFeatureList.sAndroidZoomImmersive.isEnabled()
+                && !(getCurrentFocus() instanceof ContentView)
+                && mRootUiCoordinator != null) {
+            ExclusiveAccessManager exclusiveAccessManager =
+                    mRootUiCoordinator.getExclusiveAccessManager();
+            if (exclusiveAccessManager != null
+                    && exclusiveAccessManager.preHandleEscapeKeyEvent(event)) {
+                return true;
+            }
         }
         return super.dispatchKeyEvent(event);
     }
 
     @Override
-    public boolean preHandleKeyboardEvent(KeyEvent event) {
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        // Execute non-reserved browser shortcuts after focused Android Views and web content
+        // decline the event.
+        if (UiAndroidFeatureList.sAndroidUnifiedKeyboardShortcuts.isEnabled()
+                && mBrowserShortcutManager != null
+                && mBrowserShortcutManager.handleKeyEvent(event)) {
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public @KeyEventPreHandleResult int preHandleKeyboardEvent(KeyEvent event) {
         if (!ChromeFeatureList.isEnabled(ChromeFeatureList.UNIVERSAL_KEYBOARD_HANDLING)) {
-            return false;
+            return KeyEventPreHandleResult.NOT_HANDLED;
         }
 
         if (!didFinishNativeInitialization()) {
-            return false;
+            return KeyEventPreHandleResult.NOT_HANDLED;
         }
 
         // First evaluate hardware accelerators (e.g. Alt+G, user-customizable shortcuts,
         // or extensions shortcuts) that may have bypassed dispatchKeyEvent because the soft
         // keyboard (IME) is active and intercepting hardware keys.
-        if (processAccelerator(event)) {
-            return true;
+        if (UiAndroidFeatureList.sAndroidUnifiedKeyboardShortcuts.isEnabled()) {
+            @KeyEventPreHandleResult
+            int result = assumeNonNull(mBrowserShortcutManager).preHandleKeyEvent(event);
+            if (result != KeyEventPreHandleResult.NOT_HANDLED) {
+                return result;
+            }
+        } else if (assumeNonNull(mAcceleratorManager).processKeyEvent(event)) {
+            return KeyEventPreHandleResult.HANDLED;
         }
 
         // If the soft keyboard (IME) is active, Android may bypass Activity.dispatchKeyEvent()
@@ -2228,7 +2387,9 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
                         getFullscreenManager(),
                         /* menuOrKeyboardActionController= */ this,
                         /* context= */ this);
-        return Boolean.TRUE.equals(dispatchResult);
+        return Boolean.TRUE.equals(dispatchResult)
+                ? KeyEventPreHandleResult.HANDLED
+                : KeyEventPreHandleResult.NOT_HANDLED;
     }
 
     @Override
@@ -2363,25 +2524,36 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
 
         getProfileProviderSupplier().runSyncOrOnAvailable(this::initializeManualFillingComponent);
 
-        if (ChromeFeatureList.sEnableAndroidEnterpriseScreenshotProtection.isEnabled()) {
-            mScreenshotProtectionControllerSupplier.set(
-                    new ScreenshotProtectionController(
-                            this,
-                            mActivityTabProvider.asObservable(),
-                            getTabModelSelector(),
-                            isCustomTab(),
-                            SupplierUtils.upcast(
-                                    mLayoutManagerSupplier, LayoutStateProvider.class)));
-        }
+        mScreenshotProtectionControllerSupplier.set(
+                new ScreenshotProtectionController(
+                        this,
+                        mActivityTabProvider.asObservable(),
+                        getTabModelSelector(),
+                        isCustomTab(),
+                        SupplierUtils.upcast(mLayoutManagerSupplier, LayoutStateProvider.class)));
         mTabReparentingControllerSupplier.set(
                 new TabReparentingController(
                         this::getTabModelSelector,
                         AsyncTabParamsManagerSingleton.getInstance(),
                         () -> mTabModelOrchestrator.destroyTabPersistentStore()));
 
-        // This must be initialized after initialization of tab reparenting controller.
         var windowAndroid = getWindowAndroid();
         assumeNonNull(windowAndroid);
+
+        if (UiAndroidFeatureList.sAndroidUnifiedKeyboardShortcuts.isEnabled()) {
+            mBrowserShortcutManager =
+                    new BrowserShortcutManager(
+                            windowAndroid,
+                            new BrowserCommandDelegate(
+                                    this::isCurrentTabVisible,
+                                    () -> getFullscreenManager().getPersistentFullscreenMode(),
+                                    supportsTabbedBrowserCommands(),
+                                    this::getTabModelSelector,
+                                    getModalDialogManagerSupplier(),
+                                    /* menuOrKeyboardActionController= */ this));
+        }
+
+        // This must be initialized after initialization of tab reparenting controller.
         DisplayAndroid display = windowAndroid.getDisplay();
         mDisplayAndroidObserver =
                 new DisplayAndroidObserver() {
@@ -2563,10 +2735,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
         return mEdgeToEdgeControllerSupplier;
     }
 
-    /**
-     * Returns a supplier of the {@link ScreenshotProtectionController} instance, if enabled from
-     * the EnableAndroidEnterpriseScreenshotProtection flag
-     */
+    /** Returns a supplier of the {@link ScreenshotProtectionController} instance. */
     public MonotonicObservableSupplier<ScreenshotProtectionController>
             getScreenshotProtectionController() {
         return mScreenshotProtectionControllerSupplier;
@@ -2602,12 +2771,15 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
 
     /**
      * Sets the {@link TabContentManager} owned by this {@link ChromeActivity}.
+     *
      * @param tabContentManager A {@link TabContentManager} instance.
      */
     private void setTabContentManager(TabContentManager tabContentManager) {
+        assert mTabContentManagerHandler == null;
         mTabContentManager = tabContentManager;
-        TabContentManagerHandler.create(
-                tabContentManager, getFullscreenManager(), getTabModelSelector());
+        mTabContentManagerHandler =
+                TabContentManagerHandler.create(
+                        tabContentManager, getFullscreenManager(), getTabModelSelector());
         mTabContentManagerSupplier.set(tabContentManager);
     }
 
@@ -2726,6 +2898,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
         insetSupplier.setKeyboardAccessoryInsetSupplier(
                 getManualFillingComponent().getBottomInsetSupplier());
         compositorViewHolder.setApplicationViewportInsetSupplier(insetSupplier);
+        compositorViewHolder.setInsetObserver(getInsetObserver());
 
         compositorViewHolder.setToolbarThemeColorProvider(
                 mRootUiCoordinator.getToolbarThemeColorProvider());
@@ -3149,7 +3322,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
                 NewTabPageUma.recordAction(NewTabPageUma.ACTION_OPENED_HISTORY_MANAGER);
             }
             RecordUserAction.record("MobileMenuHistory");
-            HistoryManagerUtils.showHistoryManager(this, currentTab, currentProfile);
+            HistoryManagerUtils.showHistoryManager(getWindowAndroid(), currentTab, currentProfile);
             return true;
         }
 
@@ -3263,7 +3436,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
 
         if (id == R.id.bookmark_this_page_id || id == R.id.bookmark_this_page_menu_id) {
             var bookmarker = assumeNonNull(mTabBookmarkerSupplier.get());
-            bookmarker.addOrEditBookmark(currentTab);
+            bookmarker.addOrEditBookmark(currentTab, /* anchorView= */ null);
             TrackerFactory.getTrackerForProfile(currentTab.getProfile())
                     .notifyEvent(EventConstants.APP_MENU_BOOKMARK_STAR_ICON_PRESSED);
             if (id == R.id.bookmark_this_page_id) {
@@ -3284,7 +3457,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
                                     AppMenuPropertiesDelegateImpl.BOOKMARK_ID_BUNDLE_KEY));
             BookmarkOpener opener =
                     new BookmarkOpenerImpl(
-                            mBookmarkModelSupplier,
+                            mTabModelProfileSupplier,
                             this,
                             getComponentName(),
                             /* multiInstanceManager= */ null,
@@ -3328,7 +3501,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
 
         if (id == R.id.enable_price_tracking_menu_id) {
             var bookmarker = assumeNonNull(mTabBookmarkerSupplier.get());
-            bookmarker.startOrModifyPriceTracking(currentTab);
+            bookmarker.startOrModifyPriceTracking(currentTab, /* anchorView= */ null);
             RecordUserAction.record("MobileMenuEnablePriceTracking");
             TrackerFactory.getTrackerForProfile(currentTab.getProfile())
                     .notifyEvent(EventConstants.SHOPPING_LIST_PRICE_TRACK_FROM_MENU);
@@ -3697,6 +3870,19 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
         return mRootUiCoordinator.getReadAloudControllerSupplier().asNonNull().get();
     }
 
+    /**
+     * Returns whether this activity window should apply the profile's Chrome browser theme to its
+     * {@link WindowAndroid}'s {@code ColorProvider}.
+     */
+    protected boolean shouldApplyBrowserThemeToWindow() {
+        return true;
+    }
+
+    /** Returns whether this activity is dedicated to an Incognito-branded window. */
+    public boolean isIncognitoWindow() {
+        return false;
+    }
+
     // NightModeStateProvider.Observer implementation.
     @Override
     public void onNightModeStateChanged() {
@@ -3747,30 +3933,39 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
                     mConfig != null ? mConfig.densityDpi : -1,
                     getResources().getConfiguration().densityDpi);
         }
-        if (mTabReparentingControllerSupplier.get() != null && !mIsTabReparentingPrepared) {
+        if (!isFinishing()
+                && mTabReparentingControllerSupplier.get() != null
+                && !mIsTabReparentingPrepared) {
             // Must happen before tabs are detached, since detaching destroys tab-scoped views
             // (e.g. the side panel's ThinWebView), losing their focus.
             mRootUiCoordinator.prepareUiState();
-            mTabReparentingControllerSupplier.get().prepareTabsForReparenting();
-            mIsTabReparentingPrepared = true;
-            if (!isFinishing()) {
-                mIsRecreatingForTabletModeChange = tabletMode.changed;
-                // Store the OnPause timestamp before recreation to capture unfold latency metric
-                // only if the activity is currently not in stopped state, to not capture the time
-                // when system was suspended. Hence, unfolding instances where Chrome wasn't in
-                // foreground are not captured in this metric.
-                if (tabletMode.isTablet
-                        && tabletMode.changed
-                        && ApplicationStatus.getStateForActivity(this) != ActivityState.STOPPED) {
-                    super.setOnPauseBeforeFoldRecreateTimestampMs();
-                }
-                recreate();
-                assert mShowContentRunnable != null;
-                mHandler.removeCallbacks(mShowContentRunnable);
-                return true;
+            // Reuse an inherited token, so that tabs parked for an earlier recreation that this
+            // activity has not adopted yet stay owned by this lineage.
+            if (mRecreationToken == AsyncTabParams.NO_RECREATION_TOKEN) {
+                mRecreationToken = TabReparentingController.newRecreationToken();
             }
+            mTabReparentingControllerSupplier.get().prepareTabsForReparenting(mRecreationToken);
+            mIsTabReparentingPrepared = true;
+            mIsRecreatingForTabletModeChange = tabletMode.changed;
+            // Store the OnPause timestamp before recreation to capture unfold latency metric
+            // only if the activity is currently not in stopped state, to not capture the time
+            // when system was suspended. Hence, unfolding instances where Chrome wasn't in
+            // foreground are not captured in this metric.
+            if (tabletMode.isTablet
+                    && tabletMode.changed
+                    && ApplicationStatus.getStateForActivity(this) != ActivityState.STOPPED) {
+                super.setOnPauseBeforeFoldRecreateTimestampMs();
+            }
+            recreate();
+            assert mShowContentRunnable != null;
+            mHandler.removeCallbacks(mShowContentRunnable);
+            return true;
         }
         return false;
+    }
+
+    public void setTabReparentingControllerForTesting(TabReparentingController controller) {
+        mTabReparentingControllerSupplier.set(controller);
     }
 
     public @Nullable BookmarkModel getBookmarkModelForTesting() {

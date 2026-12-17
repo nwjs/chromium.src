@@ -8,6 +8,10 @@
 
 # Do not skip wpt_internal tests on blink_wpt_tests
 wpt_internal/*
+# Keep the C++ ICO intrinsic-size/layout regression with its Rust-enabled
+# wpt_internal base test in blink_wpt_tests during runner migration.
+# No content_shell-specific APIs are required.
+virtual/ico-cpp/wpt_internal/*
 virtual/digital-credentials-fake-ui/wpt_internal/*
 virtual/threaded/wpt_internal/*
 virtual/background-fetch-service-worker-allowed/wpt_internal/*
@@ -27,6 +31,7 @@ virtual/global-privacy-control-force/wpt_internal/*
 # wpt_internal tests only run in blink_wpt_tests, which runs the tests in
 # content_shell.filter.
 virtual/composite-hover-text-decoration/wpt_internal/*
+virtual/webaudio-destination-resampler/wpt_internal/*
 
 # Blocklisted tests fail unexpectedly on headless shell for at least one
 # platform, so continue running them on content shell.
@@ -44,21 +49,17 @@ external/wpt/css/css-color/composited-filters-under-opacity.html
 external/wpt/css/css-color/deprecated-sameas-010.html
 external/wpt/css/css-color/filters-under-will-change-opacity.html
 external/wpt/css/css-color/system-color-consistency.html
-external/wpt/css/css-color/system-color-hightlights-vs-getSelection-001.html
-external/wpt/css/css-color/system-color-hightlights-vs-getSelection-002.html
 external/wpt/css/css-color/system-color-support.html
 external/wpt/css/css-contain/content-visibility/content-visibility-vs-scrollIntoView-001.html
 external/wpt/css/css-contain/content-visibility/content-visibility-with-top-layer-008.html
 external/wpt/css/css-fonts/fallback-url-to-local.html
 external/wpt/css/css-fonts/font-display/font-display-change.html
 external/wpt/css/css-fonts/font-display/font-display-preload.html
-external/wpt/css/css-fonts/matching/font-unicode-PUA.html
 external/wpt/css/css-fonts/system-ui-mixed.html
 external/wpt/css/css-layout-api/fallback-intrinsic-sizes/constructor-error.https.html
 external/wpt/css/css-layout-api/fallback-layout/constructor-error.https.html
 external/wpt/css/cssom-view/range-bounding-client-rect-with-display-contents.html
 external/wpt/css/css-overflow/line-clamp/block-ellipsis-bidi-002.html
-external/wpt/css/css-pseudo/active-selection-014.html
 external/wpt/css/css-pseudo/first-letter-001.html
 external/wpt/css/css-pseudo/highlight-cascade/highlight-cascade-008.html
 external/wpt/css/css-pseudo/highlight-cascade/highlight-currentcolor-painting-properties-001.html
@@ -123,13 +124,9 @@ external/wpt/editing/other/typing-around-link-element-at-non-collapsed-selection
 external/wpt/editing/plaintext-only/paste.https.html*
 external/wpt/event-timing/modal-dialog-interrupt-paint.html
 external/wpt/event-timing/selection-autoscroll.html
-external/wpt/fedcm/fedcm-disconnect-errors.https.html
 external/wpt/fedcm/fedcm-disconnect-iframe.sub.https.html
 external/wpt/fedcm/fedcm-iframe.https.html
 external/wpt/fedcm/fedcm-manifest-not-in-list.https.html
-external/wpt/fedcm/fedcm-multi-idp/fedcm-multi-idp-mediation-optional.https.html
-external/wpt/fedcm/fedcm-multi-idp/fedcm-multi-idp-mediation-silent.https.html
-external/wpt/fedcm/fedcm-not-observed-by-service-worker.https.html
 external/wpt/fedcm/third-party-iframe/fedcm-third-party-iframe-active-mode.https.html
 external/wpt/fedcm/third-party-iframe/fedcm-third-party-iframe.https.html
 # https://github.com/web-platform-tests/wpt/issues/48078
@@ -147,11 +144,8 @@ external/wpt/html/browsers/browsing-the-web/overlapping-navigations-and-traversa
 external/wpt/html/browsers/browsing-the-web/unloading-documents/prompt/004.html
 external/wpt/html/browsers/browsing-the-web/unloading-documents/prompt-and-unload-script-closeable.html
 external/wpt/html/browsers/origin/cross-origin-objects/cross-origin-objects.html
-external/wpt/html/browsers/the-window-object/open-close/open-features-is-popup-condition.html*
-external/wpt/html/browsers/the-window-object/open-close/open-features-non-integer-width.html
-external/wpt/html/browsers/the-window-object/open-close/open-features-non-integer-innerwidth.html
-external/wpt/html/browsers/the-window-object/open-close/open-features-tokenization*
-external/wpt/html/browsers/the-window-object/window-open-popup-behavior.html
+external/wpt/html/browsers/the-window-object/open-close/open-features-tokenization-screenx-screeny.html
+external/wpt/html/browsers/the-window-object/open-close/open-features-tokenization-top-left.html
 external/wpt/html/canvas/element/filters/2d.filter.canvasFilterObject.dropShadow.tentative.html
 external/wpt/html/canvas/element/filters/2d.filter.layers.dropShadow.tentative.html
 external/wpt/html/canvas/element/manual/filters/svg-filter-lh-rlh.html
@@ -160,18 +154,9 @@ external/wpt/html/canvas/offscreen/filters/2d.filter.canvasFilterObject.dropShad
 external/wpt/html/canvas/offscreen/filters/2d.filter.layers.dropShadow.tentative.html
 external/wpt/html/canvas/offscreen/filters/2d.filter.layers.dropShadow.tentative.w.html
 external/wpt/html/cross-origin-opener-policy/javascript-url.https.html*
-external/wpt/html/interaction/focus/focusgroup/tentative/grid-navigation/rowspan.html
-external/wpt/html/interaction/focus/the-autofocus-attribute/first-reconnected.html
-external/wpt/html/interaction/focus/the-autofocus-attribute/not-on-first-task.html
-external/wpt/html/interaction/focus/the-autofocus-attribute/queue-non-focusable.html
 external/wpt/html/links/stylesheet/quirk-origin-check-recursive-import.html
-external/wpt/html/rendering/non-replaced-elements/form-controls/select-sizing-001.html
-external/wpt/html/rendering/non-replaced-elements/form-controls/text-transform.html
-external/wpt/html/rendering/pixel-length-attributes.html
 external/wpt/html/rendering/widgets/baseline-alignment-and-overflow.tentative.html
 external/wpt/html/rendering/widgets/input-time-content-size.html
-external/wpt/html/rendering/widgets/textarea-scrollbar-sizing-*
-external/wpt/html/rendering/widgets/the-select-element/option-empty-label-to-empty-string.html
 external/wpt/html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-iframe-loading-lazy-nav-form-submit.html
 external/wpt/html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-iframe-loading-lazy-nav-link-click-fragment.html
 external/wpt/html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-iframe-loading-lazy-nav-meta-refresh.optional.html
@@ -209,9 +194,6 @@ external/wpt/html/semantics/scripting-1/the-script-element/module/dynamic-import
 external/wpt/html/semantics/scripting-1/the-script-element/module/dynamic-import/microtasks/basic.any.html
 external/wpt/html/semantics/scripting-1/the-script-element/moving-between-documents/*
 external/wpt/html/semantics/text-level-semantics/the-bdi-element/*
-external/wpt/html/webappapis/microtask-queuing/queue-microtask-exceptions.any.*
-external/wpt/html/webappapis/scripting/events/event-handler-all-global-events.html
-external/wpt/html/webappapis/scripting/events/event-handler-onmove-02.tentative.html
 external/wpt/html/webappapis/scripting/processing-model-2/runtime-error-in-setInterval.html
 external/wpt/html/webappapis/scripting/processing-model-2/runtime-error-in-setTimeout.html
 external/wpt/inert/inert-iframe-hittest.html
@@ -259,31 +241,16 @@ external/wpt/service-workers/service-worker/fetch-event-referrer-policy.https.ht
 external/wpt/service-workers/service-worker/navigate-window.https.html
 external/wpt/service-workers/service-worker/partitioned-matchAll.tentative.https.html
 external/wpt/shadow-dom/accesskey.tentative.html
-external/wpt/shadow-dom/Document-caretPositionFromPoint.tentative.html
-external/wpt/shadow-dom/focus/focus-pseudo-on-shadow-host-1.html
-external/wpt/shadow-dom/focus/focus-pseudo-on-shadow-host-2.html
-external/wpt/shadow-dom/focus-navigation/delegatesFocus-highlight-sibling.html
-external/wpt/shadow-dom/focus-navigation/focus-navigation-slot-fallback.html
 external/wpt/shadow-dom/focus-navigation/reading-flow/grid-order-with-iframe.html
-external/wpt/shadow-dom/reference-target/tentative/*
+external/wpt/shadow-dom/reference-target/tentative/label-descendant.html
+external/wpt/shadow-dom/reference-target/tentative/label-for.html
+external/wpt/shadow-dom/reference-target/tentative/label-lifetime.html
 external/wpt/speech-api/SpeechSynthesisEvent-properties.html
 external/wpt/speech-api/SpeechSynthesis-pause-resume.tentative.html
 external/wpt/speech-api/SpeechSynthesis-speak-events.html
 external/wpt/speech-api/SpeechSynthesis-speak-twice.html
-external/wpt/svg/extensibility/foreignObject/position-svg-root-in-foreign-object.html
-external/wpt/svg/interact/scripted/svg-pointer-events-bbox.html
-external/wpt/svg/layout/svg-use-symbol-*
-external/wpt/svg/linking/reftests/view-viewbox-override.html
-external/wpt/svg/painting/color-mix-currentcolor-fill-stroke-repaint.html
-external/wpt/svg/render/reftests/blending-svg-foreign-object.html
-external/wpt/svg/render/reftests/blending-svg-root.html
 external/wpt/svg/shapes/reftests/pathlength-002.svg
-external/wpt/svg/text/reftests/text-bidi-controls-anchors-1.svg
-external/wpt/svg/text/reftests/text-bidi-controls-anchors-2.svg
 external/wpt/svg/text/reftests/textpath-letter-spacing-01.svg
-external/wpt/svg/text/scripted/getcharnumatposition.html
-external/wpt/svg/text/scripted/getcharnumatposition-slr.tentative.html
-external/wpt/svg/text/scripted/getstartpositionofchar.html
 external/wpt/trusted-types/trusted-types-navigation.html
 external/wpt/uievents/interface/keyboard-accesskey-click-event.html
 external/wpt/video-rvfc/request-video-frame-callback-webrtc.https.html
@@ -380,6 +347,7 @@ external/wpt/html/semantics/popovers/popover-focus-2.html
 external/wpt/html/semantics/interestfor/interestfor-invoker-descendants.tentative.html
 # Touch long-press is disabled in TouchEmulator under headless_shell.
 external/wpt/html/semantics/interestfor/interestfor-pseudo-element.tentative.html
+external/wpt/selection/longpress-selection.html
 
 # These reftests fail on Mac headless_shell when OS overlay scrollbars are
 # enabled because headless_shell runs with --disable-features=ScrollbarAnimations,
@@ -391,14 +359,15 @@ external/wpt/css/css-contain/content-visibility/content-visibility-096.html
 external/wpt/css/css-contain/content-visibility/content-visibility-097.html
 external/wpt/css/css-flexbox/scrollbars-auto.html
 external/wpt/css/css-flexbox/scrollbars.html
-external/wpt/css/css-grid/grid-lanes/overflow/grid-lanes-overflow-reverse-001.html
-external/wpt/css/css-grid/grid-lanes/overflow/grid-lanes-overflow-reverse-002.html
-external/wpt/css/css-grid/grid-lanes/overflow/grid-lanes-overflow-reverse-004.html
-external/wpt/css/css-grid/grid-lanes/overflow/grid-lanes-overflow-reverse-baseline-001.html
-external/wpt/css/css-grid/grid-lanes/overflow/grid-lanes-overflow-reverse-baseline-002.html
+external/wpt/css/css-grid/grid-lanes/overflow/grid-lanes-overflow-reverse-001.tentative.html
+external/wpt/css/css-grid/grid-lanes/overflow/grid-lanes-overflow-reverse-002.tentative.html
+external/wpt/css/css-grid/grid-lanes/overflow/grid-lanes-overflow-reverse-004.tentative.html
+external/wpt/css/css-grid/grid-lanes/overflow/grid-lanes-overflow-reverse-baseline-001.tentative.html
+external/wpt/css/css-grid/grid-lanes/overflow/grid-lanes-overflow-reverse-baseline-002.tentative.html
 
-virtual/composite-clip-path-animation/external/wpt/css/css-masking/clip-path/animations/clip-path-animation*
-virtual/composite-clip-path-animation/external/wpt/css/css-masking/clip-path/animations/clip-path-transition*
+virtual/composite-clip-path-animation/external/wpt/css/css-masking/clip-path/animations/clip-path-animation-linear-easing.html
+virtual/composite-clip-path-animation/external/wpt/css/css-masking/clip-path/animations/clip-path-animation-neutral-keyframe-update.html
+virtual/composite-clip-path-animation/external/wpt/css/css-masking/clip-path/animations/clip-path-animation-neutral-keyframe.html
 virtual/dark-color-scheme/external/wpt/css/css-color/system-color-consistency.html
 virtual/dialog-close-when-open-removed-disabled/external/wpt/html/semantics/interactive-elements/the-dialog-element/dialog-canceling.html
 virtual/dialog-close-when-open-removed-disabled/external/wpt/html/semantics/interactive-elements/the-dialog-element/top-layer-stacking.tentative.html
@@ -406,7 +375,6 @@ virtual/disable-css-line-clamp/external/wpt/css/css-overflow/line-clamp/webkit-l
 virtual/disable-css-line-clamp/external/wpt/css/css-overflow/line-clamp/webkit-line-clamp-025.html
 virtual/disable-css-line-clamp/external/wpt/css/css-overflow/line-clamp/webkit-line-clamp-036.html
 virtual/fedcm-accounts-push/external/wpt/fedcm/fedcm-accounts-push/fedcm-identity-discovery.tentative.sub.https.html
-virtual/fedcm-register/external/wpt/fedcm/fedcm-register/fedcm-no-registered-idps.https.html
 virtual/fenced-frame-mparch/external/wpt/fenced-frame/history-length-fenced-navigations-replace-do-not-contribute-to-joint.https.html
 virtual/fenced-frame-mparch/external/wpt/fenced-frame/history-length-outer-page-navigation-not-reflected-in-fenced.https.html
 virtual/fenced-frame-mparch/external/wpt/fenced-frame/key-scrolling.https.html
@@ -415,8 +383,6 @@ virtual/fenced-frame-mparch/external/wpt/fenced-frame/permission-api-denied.http
 virtual/fenced-frame-mparch/external/wpt/fenced-frame/resize-lock*
 virtual/gpu-rasterization/external/wpt/css/css-images/object-fit-*
 virtual/gpu-rasterization/external/wpt/css/css-images/object-view-box-fit-*
-virtual/main-thread-clip-path-animation/external/wpt/css/css-masking/clip-path/animations/clip-path-animation-custom-timing-function.html
-virtual/main-thread-clip-path-animation/external/wpt/css/css-masking/clip-path/animations/clip-path-animation-fixed-position-rounding-error.html
 virtual/media-foundation-for-clear-dcomp/external/wpt/media-source/last-frame-dimensions.html
 virtual/media-foundation-for-clear-dcomp/external/wpt/media-source/mediasource-config-change-mp4-v-bitrate.html
 virtual/media-foundation-for-clear-dcomp/external/wpt/media-source/mediasource-config-change-mp4-v-framerate.html
@@ -429,8 +395,6 @@ virtual/no-auto-wpt-origin-isolation/external/wpt/html/semantics/embedded-conten
 virtual/no-auto-wpt-origin-isolation/external/wpt/html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-reload-navigation-reload.html
 virtual/no-auto-wpt-origin-isolation/external/wpt/html/semantics/embedded-content/the-iframe-element/iframe_sandbox_navigation_download_allow_downloads.sub.tentative.html
 virtual/no-auto-wpt-origin-isolation/external/wpt/html/semantics/embedded-content/the-iframe-element/iframe_sandbox_window_open_download_allow_downloads.tentative.html
-virtual/no-forced-frame-updates/external/wpt/html/browsers/browsing-the-web/history-traversal/pagereveal/order-in-bfcache-restore-iframe.html
-virtual/no-forced-frame-updates/external/wpt/html/dom/render-blocking/element-render-blocking-036.html
 virtual/produce-compile-hints/external/wpt/html/semantics/scripting-1/the-script-element/module/dynamic-import/delay-load-event.html
 virtual/produce-compile-hints/external/wpt/html/semantics/scripting-1/the-script-element/module/dynamic-import/microtasks/basic.any.html
 virtual/produce-compile-hints/external/wpt/html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-*
@@ -462,16 +426,6 @@ external/wpt/speculation-rules/prerender/restriction-screen-capture.https.html?t
 virtual/prefetch-cancel-unrelated-prefetch/external/wpt/speculation-rules/prerender/restriction-screen-capture.https.html?target_hint=_blank
 virtual/speech-with-unified-autoplay/external/wpt/speech-api/SpeechSynthesis*
 virtual/third-party-storage-partitioning/external/wpt/service-workers/service-worker/partitioned-matchAll.tentative.https.html
-virtual/threaded/external/wpt/css/css-backgrounds/background-attachment-fixed-inline-002.html
-virtual/threaded/external/wpt/css/css-backgrounds/background-clip/clip-text-*
-virtual/threaded/external/wpt/css/css-backgrounds/background-clip-padding-box-with-border-radius.html
-virtual/threaded/external/wpt/css/css-backgrounds/background-image-centered-with-border-radius.html
-virtual/threaded/external/wpt/css/css-backgrounds/background-image-with-border-radius-fidelity.html
-virtual/threaded/external/wpt/css/css-backgrounds/background-repeat-space-7.html
-virtual/threaded/external/wpt/css/css-backgrounds/background-size-029.html
-virtual/threaded/external/wpt/css/css-backgrounds/background-size/background-size-cover.xht
-virtual/threaded/external/wpt/css/css-backgrounds/border-bottom-left-radius-010.xht
-virtual/threaded/external/wpt/css/css-backgrounds/table-cell-background-local-003.html
 virtual/threaded/external/wpt/css/css-view-transitions/*
 virtual/threaded-composited-iframes/external/wpt/is-input-pending/tentative/*
 virtual/threaded-prefer-compositing/external/wpt/css/cssom-view/range-bounding-client-rect-with-display-contents.html

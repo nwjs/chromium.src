@@ -50,7 +50,6 @@
 #include "third_party/blink/renderer/core/css_value_keywords.h"
 #include "third_party/blink/renderer/core/style_property_shorthand.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 
@@ -1505,31 +1504,27 @@ String StylePropertySerializer::FontValue() const {
       return g_empty_string;
     }
 
-    if (RuntimeEnabledFeatures::CSSFontSizeAdjustEnabled()) {
-      int font_size_adjust_property_index =
-          property_set_.FindPropertyIndex(GetCSSPropertyFontSizeAdjust());
-      DCHECK_NE(font_size_adjust_property_index, -1);
-      PropertyValueForSerializer font_size_adjust_property =
-          property_set_.PropertyAt(font_size_adjust_property_index);
-      const CSSValue& size_adjust_value = font_size_adjust_property.Value();
-      if (IsPropertyNonInitial(size_adjust_value, CSSValueID::kNone) ||
-          size_adjust_value.IsNumericLiteralValue()) {
-        return g_empty_string;
-      }
+    int font_size_adjust_property_index =
+        property_set_.FindPropertyIndex(GetCSSPropertyFontSizeAdjust());
+    DCHECK_NE(font_size_adjust_property_index, -1);
+    PropertyValueForSerializer font_size_adjust_property =
+        property_set_.PropertyAt(font_size_adjust_property_index);
+    const CSSValue& size_adjust_value = font_size_adjust_property.Value();
+    if (IsPropertyNonInitial(size_adjust_value, CSSValueID::kNone) ||
+        size_adjust_value.IsNumericLiteralValue()) {
+      return g_empty_string;
     }
 
-    if (RuntimeEnabledFeatures::FontLanguageOverrideEnabled()) {
-      int font_language_override_property_index =
-          property_set_.FindPropertyIndex(GetCSSPropertyFontLanguageOverride());
-      DCHECK_NE(font_language_override_property_index, -1);
-      PropertyValueForSerializer font_language_override_property =
-          property_set_.PropertyAt(font_language_override_property_index);
-      const CSSValue& language_override_value =
-          font_language_override_property.Value();
-      if (IsPropertyNonInitial(language_override_value, CSSValueID::kNormal) ||
-          language_override_value.IsStringValue()) {
-        return g_empty_string;
-      }
+    int font_language_override_property_index =
+        property_set_.FindPropertyIndex(GetCSSPropertyFontLanguageOverride());
+    DCHECK_NE(font_language_override_property_index, -1);
+    PropertyValueForSerializer font_language_override_property =
+        property_set_.PropertyAt(font_language_override_property_index);
+    const CSSValue& language_override_value =
+        font_language_override_property.Value();
+    if (IsPropertyNonInitial(language_override_value, CSSValueID::kNormal) ||
+        language_override_value.IsStringValue()) {
+      return g_empty_string;
     }
 
   const StylePropertyShorthand& shorthand = fontShorthand();

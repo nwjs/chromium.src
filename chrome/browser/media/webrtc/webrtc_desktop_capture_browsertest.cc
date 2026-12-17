@@ -25,7 +25,6 @@
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tab_sharing/tab_sharing_infobar_delegate.h"
-#include "chrome/browser/ui/tabs/tab_change_type.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_switches.h"
@@ -149,19 +148,6 @@ class InfobarUIChangeObserver : public TabStripModelObserver {
             observers_[contents]->SetCallback(barrier_closure_);
           }
         }
-      }
-    }
-  }
-  void OnTabChangedAt(tabs::TabInterface* tab,
-                      TabChangeType change_type) override {
-    if (observers_.find(tab->GetContents()) == observers_.end()) {
-      observers_[tab->GetContents()] =
-          std::make_unique<InfoBarChangeObserver>(base::BindOnce(
-              &InfobarUIChangeObserver::EraseObserver, base::Unretained(this)));
-      GetInfoBarManager(tab->GetContents())
-          ->AddObserver(observers_[tab->GetContents()].get());
-      if (!barrier_closure_.is_null()) {
-        observers_[tab->GetContents()]->SetCallback(barrier_closure_);
       }
     }
   }

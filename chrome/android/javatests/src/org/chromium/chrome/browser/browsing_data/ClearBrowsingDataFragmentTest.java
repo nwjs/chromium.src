@@ -32,6 +32,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
+
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.Context;
@@ -47,6 +49,7 @@ import android.widget.TextView;
 import androidx.appcompat.app.AlertDialog;
 import androidx.collection.ArraySet;
 import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentManager;
 import androidx.preference.CheckBoxPreference;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceScreen;
@@ -119,17 +122,16 @@ import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.util.browser.signin.SigninTestRule;
-import org.chromium.components.browser_ui.settings.SettingsCustomTabLauncher;
 import org.chromium.components.browser_ui.settings.SettingsNavigation;
 import org.chromium.components.browser_ui.settings.SpinnerPreference;
 import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
+import org.chromium.components.browser_ui.util.CustomTabLauncher;
 import org.chromium.components.browsing_data.DeleteBrowsingDataAction;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.search_engines.TemplateUrl;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.signin.test.util.TestAccounts;
 import org.chromium.components.sync.DataType;
-import org.chromium.ui.test.util.ViewUtils;
 
 import java.util.Arrays;
 import java.util.List;
@@ -159,7 +161,7 @@ public class ClearBrowsingDataFragmentTest {
 
     @Mock private SettingsIndexData mSearchIndexDataMock;
 
-    @Mock private SettingsCustomTabLauncher mCustomTabLauncherMock;
+    @Mock private CustomTabLauncher mCustomTabLauncherMock;
 
     @Mock private TemplateUrlService mTemplateUrlServiceMock;
 
@@ -257,7 +259,7 @@ public class ClearBrowsingDataFragmentTest {
         final ClearBrowsingDataFragment preferences =
                 (ClearBrowsingDataFragment) startPreferences().getMainFragment();
         if (!SettingsInTab.shouldOpenSettingsInTab()) {
-            ViewUtils.waitForVisibleView(withId(R.id.menu_id_targeted_help));
+            waitForView(withId(R.id.menu_id_targeted_help));
         }
 
         onView(allOf(withId(R.id.recycler_view), isDescendantOfA(withId(R.id.preferences_detail))))
@@ -292,7 +294,7 @@ public class ClearBrowsingDataFragmentTest {
         final ClearBrowsingDataFragment preferences =
                 (ClearBrowsingDataFragment) startPreferences().getMainFragment();
         if (!SettingsInTab.shouldOpenSettingsInTab()) {
-            ViewUtils.waitForVisibleView(withId(R.id.menu_id_targeted_help));
+            waitForView(withId(R.id.menu_id_targeted_help));
         }
 
         onView(allOf(withId(R.id.recycler_view), isDescendantOfA(withId(R.id.preferences_detail))))
@@ -511,10 +513,9 @@ public class ClearBrowsingDataFragmentTest {
     public void testTitleShown() {
         startPreferences();
         if (!SettingsInTab.shouldOpenSettingsInTab()) {
-            ViewUtils.waitForVisibleView(withId(R.id.menu_id_targeted_help));
+            waitForView(withId(R.id.menu_id_targeted_help));
         }
-        ViewUtils.waitForVisibleView(
-                allOf(withText(R.string.clear_browsing_data_title), isDisplayed()));
+        waitForView(withText(R.string.clear_browsing_data_title));
     }
 
     @Test
@@ -548,6 +549,11 @@ public class ClearBrowsingDataFragmentTest {
                 .removeEntry(
                         indexProvider.getUniqueId(
                                 ClearBrowsingDataFragment.PREF_SEARCH_HISTORY_LINK_OUT));
+        verify(mSearchIndexDataMock)
+                .removeEntry(
+                        indexProvider.getUniqueId(
+                                ClearBrowsingDataFragment
+                                        .PREF_SEARCH_HISTORY_LINK_OUT_OTHER_DSE));
         verify(mSearchIndexDataMock)
                 .removeEntry(
                         indexProvider.getUniqueId(
@@ -909,6 +915,60 @@ public class ClearBrowsingDataFragmentTest {
                         eq(DEFAULT_TIME_PERIOD),
                         eq(keepDomains),
                         eq(ignoredDomains));
+    }
+
+    /**
+     * Tests that clicking clear twice, before the important sites dialog appears, shows the dialog
+     * only once, as a child of the page, and that confirming it clears only once. Two dialogs,
+     * shown alongside the page, let one outlive the page once the other cleared and finished it.
+     * Regression test for b/580100671.
+     */
+    @Test
+    @MediumTest
+    @Feature({"SiteEngagement"})
+    public void testImportantSitesDialogShownOnce() throws Exception {
+        mSigninTestRule.addAccountThenSignin(TestAccounts.ACCOUNT1);
+        markOriginsAsImportant(new String[] {"http://www.facebook.com", "https://www.google.com"});
+        setDataTypesToClear(DialogOption.CLEAR_HISTORY, DialogOption.CLEAR_CACHE);
+
+        ClearBrowsingDataFragment fragment =
+                (ClearBrowsingDataFragment) startPreferences().getMainFragment();
+        Profile expectedProfile = fragment.getProfile();
+
+        // Click twice in one task, so that the second click lands before the first dialog shows.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    clickClearButton(fragment);
+                    clickClearButton(fragment);
+                });
+        waitForImportantDialogToShow(fragment, 2);
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    FragmentManager activityFragmentManager =
+                            fragment.requireActivity().getSupportFragmentManager();
+                    assertEquals(1, countImportantSitesDialogs(activityFragmentManager));
+                    assertEquals(1, countImportantSitesDialogs(fragment.getChildFragmentManager()));
+                });
+
+        ThreadUtils.runOnUiThreadBlocking(
+                getPressButtonInImportantDialogRunnable(fragment, AlertDialog.BUTTON_POSITIVE));
+        waitForProgressToComplete(fragment);
+        mCallbackHelper.waitForOnly();
+        verify(mBrowsingDataBridgeMock, times(1))
+                .clearBrowsingData(eq(expectedProfile), any(), any(), anyInt(), any(), any());
+    }
+
+    /** Counts the important sites dialogs in {@code fragmentManager} and its descendants. */
+    private static int countImportantSitesDialogs(FragmentManager fragmentManager) {
+        int count = 0;
+        for (Fragment fragment : fragmentManager.getFragments()) {
+            if (fragment instanceof ConfirmImportantSitesDialogFragment) ++count;
+            if (fragment.isAdded()) {
+                count += countImportantSitesDialogs(fragment.getChildFragmentManager());
+            }
+        }
+        return count;
     }
 
     @Test

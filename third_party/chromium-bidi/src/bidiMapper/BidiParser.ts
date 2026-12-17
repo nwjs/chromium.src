@@ -20,8 +20,10 @@ import type {
   Bluetooth,
   Browser,
   BrowsingContext,
-  Cdp,
+  GoogCdp,
+  GoogSession,
   Emulation,
+  GoogBrowsingContext,
   Input,
   Network,
   Permissions,
@@ -71,6 +73,9 @@ export interface BidiCommandParameterParser {
   parseSimulateGattDisconnectionParameters(
     params: unknown,
   ): Bluetooth.SimulateGattDisconnectionParameters;
+  parseSimulateGattMtuChangeParameters(
+    params: unknown,
+  ): Bluetooth.SimulateGattMtuChangeParameters;
   parseSimulatePreconnectedPeripheralParameters(
     params: unknown,
   ): Bluetooth.SimulatePreconnectedPeripheralParameters;
@@ -132,9 +137,16 @@ export interface BidiCommandParameterParser {
 
   // CDP module
   // keep-sorted start block=yes
-  parseGetSessionParams(params: unknown): Cdp.GetSessionParameters;
-  parseResolveRealmParams(params: unknown): Cdp.ResolveRealmParameters;
-  parseSendCommandParams(params: unknown): Cdp.SendCommandParameters;
+  parseGetSessionParams(params: unknown): GoogCdp.GetSessionParameters;
+  parseResolveRealmParams(params: unknown): GoogCdp.ResolveRealmParameters;
+  parseSendCommandParams(params: unknown): GoogCdp.SendCommandParameters;
+  // keep-sorted end
+
+  // Goog BrowsingContext module
+  // keep-sorted start block=yes
+  parseGetAccessibilityTreeParams(
+    params: unknown,
+  ): GoogBrowsingContext.GetAccessibilityTreeParameters;
   // keep-sorted end
 
   // Emulation module
@@ -251,6 +263,7 @@ export interface BidiCommandParameterParser {
 
   // Session module
   // keep-sorted start block=yes
+  parseSetAclParams(params: unknown): GoogSession.SetAclParameters;
   parseSubscribeParams(params: unknown): Session.SubscribeParameters;
   parseUnsubscribeParams(params: unknown): Session.UnsubscribeParameters;
   // keep-sorted end

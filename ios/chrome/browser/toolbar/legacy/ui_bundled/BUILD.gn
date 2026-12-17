@@ -48,6 +48,7 @@ source_set("coordinator") {
     "//ios/chrome/browser/broadcaster/ui_bundled",
     "//ios/chrome/browser/bubble/model",
     "//ios/chrome/browser/bubble/ui_bundled",
+    "//ios/chrome/browser/bubble/ui_bundled:bubble_view",
     "//ios/chrome/browser/collaboration/model/messaging",
     "//ios/chrome/browser/composebox/public:animation",
     "//ios/chrome/browser/contextual_panel/model",
@@ -99,6 +100,7 @@ source_set("coordinator") {
     "//ios/chrome/browser/shared/public/features:system_flags",
     "//ios/chrome/browser/shared/ui/symbols",
     "//ios/chrome/browser/shared/ui/util",
+    "//ios/chrome/browser/shared/ui/util:util_swift",
     "//ios/chrome/browser/toolbar/legacy/ui_bundled/buttons",
     "//ios/chrome/browser/toolbar/legacy/ui_bundled/public",
     "//ios/chrome/browser/toolbar/legacy/ui_bundled/public:constants",
@@ -193,6 +195,7 @@ source_set("unit_tests") {
 
   sources = [
     "adaptive_toolbar_mediator_unittest.mm",
+    "primary_toolbar_view_controller_unittest.mm",
     "secondary_toolbar_view_controller_unittest.mm",
   ]
   deps = [
@@ -240,10 +243,13 @@ source_set("unit_tests") {
     "//ios/chrome/browser/toolbar/legacy/ui_bundled/buttons",
     "//ios/chrome/browser/toolbar/legacy/ui_bundled/fullscreen",
     "//ios/chrome/browser/toolbar/legacy/ui_bundled/public",
+    "//ios/chrome/browser/toolbar/legacy/ui_bundled/public:constants",
     "//ios/chrome/browser/toolbar/legacy/ui_bundled/test",
+    "//ios/chrome/browser/toolbar/ui:height_delegate",
     "//ios/chrome/browser/web/model",
     "//ios/chrome/browser/web/model/web_view_proxy",
     "//ios/chrome/test:test_support",
+    "//ios/chrome/test/app:test_support",
     "//ios/chrome/test/providers/voice_search",
     "//ios/public/provider/chrome/browser/voice_search:voice_search_api",
     "//ios/web",

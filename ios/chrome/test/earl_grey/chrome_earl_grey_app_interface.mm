@@ -19,6 +19,7 @@
 #import "base/files/file_util.h"
 #import "base/ios/ios_util.h"
 #import "base/json/json_writer.h"
+#import "base/logging.h"
 #import "base/no_destructor.h"
 #import "base/path_service.h"
 #import "base/strings/string_number_conversions.h"
@@ -61,6 +62,7 @@
 #import "ios/chrome/browser/first_run/public/first_run_util.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/intents/model/intents_constants.h"
+#import "ios/chrome/browser/lens/ui_bundled/lens_availability.h"
 #import "ios/chrome/browser/ntp/model/new_tab_page_util.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
 #import "ios/chrome/browser/popup_menu/overflow_menu/public/features.h"
@@ -324,6 +326,73 @@ NSError* CanStartLoadingURL(SceneState* scene_state,
   }
 
   return nil;
+}
+
+// Accessibility identifier assigned to the kept primary window so subsequent
+// new windows receive unique sequential identifiers.
+NSString* const kPrimaryWindowAccessibilityIdentifier = @"0";
+
+// Returns the scene with an attached `UIWindowScene` from `scenes`, preferring
+// the primary window (`kPrimaryWindowAccessibilityIdentifier`), or `nil` if no
+// scene in `scenes` has an attached `UIWindowScene`.
+SceneState* SelectAttachedScene(NSArray<SceneState*>* scenes) {
+  SceneState* fallback = nil;
+  for (SceneState* state in scenes) {
+    if (!state.scene) {
+      continue;
+    }
+    if ([state.window.accessibilityIdentifier
+            isEqualToString:kPrimaryWindowAccessibilityIdentifier]) {
+      return state;
+    }
+    if (!fallback) {
+      fallback = state;
+    }
+  }
+  return fallback;
+}
+
+// Selects the scene to keep when closing extra windows, preferring the
+// foreground active scene, then foreground scenes (primary window first), then
+// any connected scene with an attached `UIWindowScene`, or `nil` if none
+// exists.
+SceneState* SelectSceneToKeep(AppState* app_state) {
+  if (app_state.foregroundActiveScene.scene) {
+    return app_state.foregroundActiveScene;
+  }
+  return SelectAttachedScene(app_state.foregroundScenes)
+             ?: SelectAttachedScene(app_state.connectedScenes);
+}
+
+// Collects all `UISceneSession`s from both `openSessions` and
+// `connectedScenes`. On iOS 26 iPad devices, `openSessions` has been observed
+// to omit a connected scene's session.
+NSSet<UISceneSession*>* AllSceneSessions() {
+  NSMutableSet<UISceneSession*>* sessions =
+      [NSMutableSet setWithSet:UIApplication.sharedApplication.openSessions];
+  for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+    if (scene.session) {
+      [sessions addObject:scene.session];
+    }
+  }
+  return sessions;
+}
+
+// Appends every `UIContextMenuInteraction` attached to `view` or its
+// descendants (including hidden views, such as `ContextMenuPresenter`'s anchor
+// button) to `interactions`.
+void CollectContextMenuInteractions(
+    UIView* view,
+    NSMutableArray<UIContextMenuInteraction*>* interactions) {
+  for (id<UIInteraction> interaction in view.interactions) {
+    if (UIContextMenuInteraction* context_menu_interaction =
+            base::apple::ObjCCast<UIContextMenuInteraction>(interaction)) {
+      [interactions addObject:context_menu_interaction];
+    }
+  }
+  for (UIView* subview in view.subviews) {
+    CollectContextMenuInteractions(subview, interactions);
+  }
 }
 
 }  // namespace
@@ -955,10 +1024,8 @@ NSError* CanStartLoadingURL(SceneState* scene_state,
 }
 
 + (NSUInteger)windowCount [[nodiscard]] {
-  // If the scene API is in use, return the count of open sessions and
-  // connected scenes.
-  return std::max(UIApplication.sharedApplication.openSessions.count,
-                  UIApplication.sharedApplication.connectedScenes.count);
+  // Returns the count of all tracked sessions and connected scenes.
+  return AllSceneSessions().count;
 }
 
 + (NSUInteger)foregroundWindowCount [[nodiscard]] {
@@ -1051,31 +1118,73 @@ NSError* CanStartLoadingURL(SceneState* scene_state,
   }
 }
 
++ (NSString*)windowStateDebugDescription {
+  NSMutableArray<NSString*>* scene_descriptions = [NSMutableArray array];
+  for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+    UIWindowScene* window_scene = base::apple::ObjCCast<UIWindowScene>(scene);
+    UIWindow* window = window_scene.windows.firstObject;
+    [scene_descriptions
+        addObject:[NSString stringWithFormat:
+                                @"%@ winID=%@ wins=%lu hidden=%d frame=%@",
+                                scene, window.accessibilityIdentifier,
+                                static_cast<unsigned long>(
+                                    window_scene.windows.count),
+                                window.hidden,
+                                NSStringFromCGRect(window.frame)]];
+  }
+  NSMutableArray<NSString*>* session_descriptions = [NSMutableArray array];
+  for (UISceneSession* session in UIApplication.sharedApplication
+           .openSessions) {
+    [session_descriptions
+        addObject:[NSString stringWithFormat:@"%@(%p)",
+                                             session.persistentIdentifier,
+                                             session.scene]];
+  }
+  return [NSString
+      stringWithFormat:@"connectedScenes=[%@] openSessions=[%@]",
+                       [scene_descriptions componentsJoinedByString:@"; "],
+                       [session_descriptions componentsJoinedByString:@", "]];
+}
+
 + (void)closeAllExtraWindows {
   if (!base::ios::IsMultipleScenesSupported()) {
     return;
   }
-  SceneState* foreground_scene_state =
-      chrome_test_util::GetMainController().appState.foregroundActiveScene;
+  SceneState* scene_to_keep =
+      SelectSceneToKeep(chrome_test_util::GetMainController().appState);
+  if (!scene_to_keep.scene) {
+    return;
+  }
   // New windows get an accessibilityIdentifier equal to the number of windows
   // when they are created.
   // Renumber the remaining window to avoid conflicts with future windows.
-  foreground_scene_state.window.accessibilityIdentifier = @"0";
-  NSSet<UISceneSession*>* sessions =
-      UIApplication.sharedApplication.openSessions;
+  scene_to_keep.window.accessibilityIdentifier =
+      kPrimaryWindowAccessibilityIdentifier;
+  NSSet<UISceneSession*>* sessions = AllSceneSessions();
   if (sessions.count <= 1) {
     return;
   }
   for (UISceneSession* session in sessions) {
-    if (foreground_scene_state.scene == session.scene) {
+    if (scene_to_keep.scene.session == session) {
       continue;
     }
+    NSString* session_id = session.persistentIdentifier;
     UIWindowSceneDestructionRequestOptions* options =
         [[UIWindowSceneDestructionRequestOptions alloc] init];
     options.windowDismissalAnimation = UIWindowSceneDismissalAnimationStandard;
-    [UIApplication.sharedApplication requestSceneSessionDestruction:session
-                                                            options:options
-                                                       errorHandler:nil];
+    [UIApplication.sharedApplication
+        requestSceneSessionDestruction:session
+                               options:options
+                          errorHandler:^(NSError* error) {
+                            if (error) {
+                              LOG(ERROR)
+                                  << "closeAllExtraWindows "
+                                     "requestSceneSessionDestruction("
+                                  << base::SysNSStringToUTF8(session_id)
+                                  << ") error: "
+                                  << base::SysNSStringToUTF8(error.description);
+                            }
+                          }];
   }
 }
 
@@ -1164,6 +1273,10 @@ NSError* CanStartLoadingURL(SceneState* scene_state,
 
 + (BOOL)isDuoSimulator {
   return IsDuoSimulator();
+}
+
++ (BOOL)prepareForSimulatedDuoHingeAngle:(double)angleInDegrees {
+  return PrepareForSimulatedDuoHingeAngle(angleInDegrees);
 }
 
 + (BOOL)dispatchSimulatedDuoHingeAngle:(double)angleInDegrees {
@@ -1823,8 +1936,8 @@ NSError* CanStartLoadingURL(SceneState* scene_state,
   return base::FeatureList::IsEnabled(metrics::kDemographicMetricsReporting);
 }
 
-+ (BOOL)isProactiveSuggestionsFrameworkEnabled {
-  return IsProactiveSuggestionsFrameworkEnabled();
++ (BOOL)isPageActionMenuEnabled {
+  return IsPageActionMenuEnabled();
 }
 
 + (BOOL)appHasLaunchSwitch:(NSString*)launchSwitch {
@@ -1861,6 +1974,12 @@ NSError* CanStartLoadingURL(SceneState* scene_state,
          search_engines::SupportsSearchImageWithLens(service);
 }
 
++ (BOOL)isLensAvailable {
+  return lens_availability::IsLensAvailable(
+      ios::TemplateURLServiceFactory::GetForProfile(
+          chrome_test_util::GetOriginalProfile()));
+}
+
 + (BOOL)isCurrentLayoutBottomOmnibox {
   return IsCurrentLayoutBottomOmnibox(chrome_test_util::GetCurrentBrowser());
 }
@@ -1871,6 +1990,10 @@ NSError* CanStartLoadingURL(SceneState* scene_state,
 
 + (BOOL)isNextOldDesignEnabled {
   return IsNextOldDesignEnabled();
+}
+
++ (BOOL)isFiveButtonAppBarLayoutEnabled {
+  return IsFiveButtonAppBarLayoutEnabled();
 }
 
 + (BOOL)isOverflowMenuNTPRefactorEnabled {
@@ -2263,6 +2386,86 @@ NSError* CanStartLoadingURL(SceneState* scene_state,
   return InAppWaiter::Get().PrepareCondition(^bool {
     return ![self isViewAnimatingWithAccessibilityID:expectedID];
   });
+}
+
+#pragma mark - UI Utilities
+
++ (id<GREYAction>)actionToReadScreenFrame:(EDORemoteVariable*)outFrame
+                                 safeArea:(EDORemoteVariable*)outSafeArea {
+  return [GREYActionBlock
+      actionWithName:@"Read view screen bounds"
+         constraints:grey_kindOfClass([UIView class])
+        performBlock:^BOOL(id element, __strong NSError** errorOrNil) {
+          UIView* view = base::apple::ObjCCastStrict<UIView>(element);
+          UIWindow* window = view.window;
+          if (!window || !window.screen || CGRectIsEmpty(window.bounds)) {
+            if (errorOrNil) {
+              *errorOrNil = testing::NSErrorWithLocalizedDescription(
+                  @"Matched view has no valid window or screen.");
+            }
+            return NO;
+          }
+          CGRect safeBounds =
+              UIEdgeInsetsInsetRect(window.bounds, window.safeAreaInsets);
+          if (CGRectIsEmpty(safeBounds)) {
+            if (errorOrNil) {
+              *errorOrNil = testing::NSErrorWithLocalizedDescription(
+                  @"Owning window has an empty safe area.");
+            }
+            return NO;
+          }
+          CGRect viewBounds = [view convertRect:view.bounds toView:window];
+          if (CGRectIsNull(viewBounds) || CGRectIsEmpty(viewBounds)) {
+            if (errorOrNil) {
+              *errorOrNil = testing::NSErrorWithLocalizedDescription(
+                  @"Matched view has an empty frame.");
+            }
+            return NO;
+          }
+          id<UICoordinateSpace> screenSpace = window.screen.coordinateSpace;
+          outFrame.object =
+              [NSValue valueWithCGRect:[window convertRect:viewBounds
+                                           toCoordinateSpace:screenSpace]];
+          outSafeArea.object =
+              [NSValue valueWithCGRect:[window convertRect:safeBounds
+                                           toCoordinateSpace:screenSpace]];
+          return YES;
+        }];
+}
+
++ (id<GREYAction>)actionToDismissContextMenu {
+  return [GREYActionBlock
+      actionWithName:@"Dismiss context menu"
+         constraints:grey_kindOfClass([UIView class])
+        performBlock:^BOOL(id element, __strong NSError** errorOrNil) {
+          UIView* view = base::apple::ObjCCastStrict<UIView>(element);
+          UIWindow* window = view.window;
+          if (!window) {
+            if (errorOrNil) {
+              *errorOrNil = testing::NSErrorWithLocalizedDescription(
+                  @"Matched view has no valid window.");
+            }
+            return NO;
+          }
+          NSArray<UIWindow*>* windows =
+              window.windowScene ? window.windowScene.windows : @[ window ];
+          NSMutableArray<UIContextMenuInteraction*>* interactions =
+              [[NSMutableArray alloc] init];
+          for (UIWindow* sceneWindow in windows) {
+            CollectContextMenuInteractions(sceneWindow, interactions);
+          }
+          if (interactions.count == 0) {
+            if (errorOrNil) {
+              *errorOrNil = testing::NSErrorWithLocalizedDescription(
+                  @"No UIContextMenuInteraction found in window scene.");
+            }
+            return NO;
+          }
+          for (UIContextMenuInteraction* interaction in interactions) {
+            [interaction dismissMenu];
+          }
+          return YES;
+        }];
 }
 
 @end

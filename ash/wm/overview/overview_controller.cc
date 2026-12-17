@@ -69,7 +69,7 @@ constexpr base::TimeDelta kOcclusionPauseDurationForEnd =
 OverviewEnterExitType MaybeOverrideEnterExitType(
     OverviewEnterExitType original_type,
     bool enter,
-    const std::vector<raw_ptr<aura::Window, VectorExperimental>>& windows) {
+    const std::vector<raw_ptr<aura::Window, DanglingUntriaged>>& windows) {
   if (original_type != OverviewEnterExitType::kNormal) {
     return original_type;
   }
@@ -250,6 +250,19 @@ void OverviewController::DelayedUpdateRoundedCornersAndShadow() {
                      weak_ptr_factory_.GetWeakPtr()));
 }
 
+void OverviewController::AddDecorationHider(aura::Window* window) {
+  decoration_hiders_.emplace_back(window);
+}
+
+void OverviewController::RemoveDecorationHider(const aura::Window* window) {
+  CHECK(window);
+  auto it = std::ranges::find(decoration_hiders_, window,
+                              &ScopedDecorationHider::window);
+  if (it != decoration_hiders_.end()) {
+    decoration_hiders_.erase(it);
+  }
+}
+
 void OverviewController::AddExitAnimationObserver(
     std::unique_ptr<DelayedAnimationObserver> animation_observer) {
   // No delayed animations should be created when overview mode is set to exit
@@ -324,7 +337,7 @@ void OverviewController::ToggleOverview(OverviewEnterExitType type) {
     return w == wm::GetTransientRoot(w) &&
            !WindowState::Get(w)->IsUserPositionable();
   };
-  std::vector<raw_ptr<aura::Window, VectorExperimental>> hide_windows(
+  std::vector<raw_ptr<aura::Window, DanglingUntriaged>> hide_windows(
       windows.size());
   auto end = std::ranges::copy_if(windows, hide_windows.begin(),
                                   should_hide_for_overview)
@@ -371,8 +384,8 @@ void OverviewController::ToggleOverview(OverviewEnterExitType type) {
       // windows without animations to prevent them from getting maximized
       // during overview exit. Minimized widgets will get created in their
       // place, and those widgets will fade out of overview.
-      std::vector<raw_ptr<aura::Window, VectorExperimental>>
-          windows_to_minimize(windows.size());
+      std::vector<raw_ptr<aura::Window, DanglingUntriaged>> windows_to_minimize(
+          windows.size());
       auto it = std::ranges::copy_if(
                     windows, windows_to_minimize.begin(),
                     [](aura::Window* window) {
@@ -468,6 +481,12 @@ void OverviewController::ToggleOverview(OverviewEnterExitType type) {
     // animation is complete.
     enter_pauser_ = PauseOcclusionTracker(kOcclusionPauseDurationForStart);
 
+    // Keep any hiders from a canceled exit alive until `Init()` creates the new
+    // session's hiders, so windows re-entering overview keep their decorations
+    // hidden without interruption while `decoration_hiders_` only holds the new
+    // session's hiders.
+    auto previous_decoration_hiders = std::move(decoration_hiders_);
+
     overview_session_ = std::make_unique<OverviewSession>(this);
     // We may want to slide in the overview grid in some cases, even if not
     // explicitly stated.
@@ -480,6 +499,7 @@ void OverviewController::ToggleOverview(OverviewEnterExitType type) {
     overview_session_->Init(
         windows, hide_windows,
         overview_window_occlusion_calculator_.GetCalculator());
+    previous_decoration_hiders.clear();
 
     overview_session_->UpdateFrameThrottling();
 
@@ -541,6 +561,11 @@ void OverviewController::OnStartingAnimationComplete(bool canceled) {
 }
 
 void OverviewController::OnEndingAnimationComplete(bool canceled) {
+  if (!canceled) {
+    // Show the decorations of the windows that were in overview.
+    decoration_hiders_.clear();
+  }
+
   for (auto& observer : observers_)
     observer.OnOverviewModeEndingAnimationComplete(canceled);
 

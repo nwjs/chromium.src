@@ -30,6 +30,7 @@ import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutGroupTit
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.components.tab_groups.TabGroupColorId;
 import org.chromium.components.tab_groups.TabGroupColorPickerUtils;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.util.StyleUtils;
 
 /** A factory that creates text and favicon bitmaps. */
@@ -40,7 +41,7 @@ public class TitleBitmapFactory {
     // Canvas#drawText() seems to fail when trying to draw 4100 or more characters.
     // See https://crbug.com/40432863/ for more details. Only ~30 characters are displayed in the
     // tab strip.
-    private static final int MAX_NUM_TITLE_CHAR = 100;
+    @VisibleForTesting static final int MAX_NUM_TITLE_CHAR = 100;
 
     private final Canvas mCanvas;
     private final Paint mFaviconPaint;
@@ -214,8 +215,8 @@ public class TitleBitmapFactory {
      */
     public @Nullable Bitmap getGroupTitleBitmap(
             TabModel tabModel, Context context, Token groupId, String title) {
-        if (!tabModel.containsTabGroup(groupId)) return null;
-        @TabGroupColorId int colorId = tabModel.getTabGroupColor(groupId);
+        if (!tabModel.containsTabGroup(TabGroupId.fromOptionalToken(groupId))) return null;
+        @TabGroupColorId int colorId = tabModel.getTabGroupColor(TabGroupId.fromRawToken(groupId));
         @ColorInt
         int color =
                 TabGroupColorPickerUtils.getTabGroupColorPickerItemTextColor(
@@ -298,7 +299,13 @@ public class TitleBitmapFactory {
     }
 
     private int getTitleWidth(String titleString, TextPaint textPaint) {
-        return (int) Math.ceil(Layout.getDesiredWidth(titleString, textPaint));
+        return (int)
+                Math.ceil(
+                        Layout.getDesiredWidth(
+                                titleString,
+                                /* start= */ 0,
+                                Math.min(MAX_NUM_TITLE_CHAR, titleString.length()),
+                                textPaint));
     }
 
     @VisibleForTesting

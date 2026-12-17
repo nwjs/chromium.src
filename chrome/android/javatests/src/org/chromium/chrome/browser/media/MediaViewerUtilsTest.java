@@ -23,10 +23,12 @@ import org.junit.runner.RunWith;
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.R;
+import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.CustomTabsUiType;
 import org.chromium.chrome.browser.customtabs.CustomTabActivityTestRule;
 import org.chromium.chrome.browser.customtabs.CustomTabIntentDataProvider;
@@ -72,6 +74,7 @@ public class MediaViewerUtilsTest {
                         "image/png",
                         /* allowExternalAppHandlers= */ false,
                         /* allowShareAction= */ true,
+                        /* isIncognito= */ false,
                         mCustomTabActivityTestRule.getActivity());
         mCustomTabActivityTestRule.startCustomTabActivityWithIntent(intent);
         Assert.assertFalse(ColorUtils.inNightMode(mCustomTabActivityTestRule.getActivity()));
@@ -80,6 +83,7 @@ public class MediaViewerUtilsTest {
     @Test
     @MediumTest
     @DisableFeatures(ChromeFeatureList.OPEN_DOWNLOAD_IN_NEW_TAB)
+    @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/589759487
     public void testCustomTabActivityInDarkMode() throws Exception {
         mCustomTabActivityTestRule.startCustomTabActivityWithIntent(
                 CustomTabsIntentTestUtils.createMinimalCustomTabIntentWithTheme(
@@ -95,6 +99,7 @@ public class MediaViewerUtilsTest {
                         "image/png",
                         /* allowExternalAppHandlers= */ false,
                         /* allowShareAction= */ true,
+                        /* isIncognito= */ false,
                         mCustomTabActivityTestRule.getActivity());
         mCustomTabActivityTestRule.startCustomTabActivityWithIntent(intent);
         Assert.assertTrue(ColorUtils.inNightMode(mCustomTabActivityTestRule.getActivity()));
@@ -112,6 +117,7 @@ public class MediaViewerUtilsTest {
                         "image/png",
                         /* allowExternalAppHandlers= */ false,
                         /* allowShareAction= */ false,
+                        /* isIncognito= */ false,
                         InstrumentationRegistry.getInstrumentation().getContext());
         mCustomTabActivityTestRule.startCustomTabActivityWithIntent(intent);
 
@@ -142,10 +148,13 @@ public class MediaViewerUtilsTest {
                         "image/png",
                         /* allowExternalAppHandlers= */ false,
                         /* allowShareAction= */ true,
+                        /* isIncognito= */ false,
                         InstrumentationRegistry.getInstrumentation().getContext());
         Assert.assertEquals(
                 ChromeLauncherActivity.class.getName(), intent.getComponent().getClassName());
         Assert.assertTrue(intent.getBooleanExtra(Browser.EXTRA_CREATE_NEW_TAB, false));
+        Assert.assertFalse(
+                intent.getBooleanExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_TAB, true));
         Assert.assertFalse(intent.hasExtra(CustomTabIntentDataProvider.EXTRA_UI_TYPE));
         Assert.assertEquals(
                 0,
@@ -167,6 +176,7 @@ public class MediaViewerUtilsTest {
                         "image/png",
                         /* allowExternalAppHandlers= */ false,
                         /* allowShareAction= */ true,
+                        /* isIncognito= */ false,
                         InstrumentationRegistry.getInstrumentation().getContext());
         Assert.assertEquals(
                 ChromeLauncherActivity.class.getName(), intent.getComponent().getClassName());

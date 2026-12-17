@@ -10,6 +10,7 @@
 #import <set>
 
 #import "base/callback_list.h"
+#import "base/functional/bind.h"
 #import "base/memory/raw_ptr.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/metrics/user_metrics.h"
@@ -36,6 +37,7 @@
 #import "ios/chrome/browser/fullscreen/public/fullscreen_metrics.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_ui_element.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_ui_updater.h"
+#import "ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h"
 #import "ios/chrome/browser/intelligence/bwg/metrics/gemini_metrics.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_browser_agent.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_browser_agent_observer_bridge.h"
@@ -189,6 +191,7 @@ inline LayoutStateAssistantPassKey PassKey() {
       _incognitoFullscreenObserver;
   raw_ptr<WebNavigationBrowserAgent> _regularNavigationBrowserAgent;
   raw_ptr<WebNavigationBrowserAgent> _incognitoNavigationBrowserAgent;
+  base::CallbackListSubscription _activeWebStateControlSubscription;
   raw_ptr<TabBasedIPHBrowserAgent> _regularTabBasedIPHAgent;
   raw_ptr<TabBasedIPHBrowserAgent> _incognitoTabBasedIPHAgent;
   raw_ptr<PrefService> _prefService;
@@ -508,6 +511,7 @@ inline LayoutStateAssistantPassKey PassKey() {
   _regularFullscreenHandler = nil;
   _incognitoFullscreenHandler = nil;
   if (IsFiveButtonAppBarLayoutEnabled()) {
+    _activeWebStateControlSubscription = {};
     _regularNavigationBrowserAgent = nullptr;
     _incognitoNavigationBrowserAgent = nullptr;
     _regularTabBasedIPHAgent = nullptr;
@@ -593,6 +597,13 @@ inline LayoutStateAssistantPassKey PassKey() {
   [self updateConsumer];
 }
 
+- (void)webStateRealized:(web::WebState*)webState {
+  [self updateActiveWebStateControlObservation];
+  if (IsFiveButtonAppBarLayoutEnabled()) {
+    [self updateConsumer];
+  }
+}
+
 #pragma mark - WebStateListObserving
 
 - (void)didChangeWebStateList:(WebStateList*)webStateList
@@ -610,8 +621,11 @@ inline LayoutStateAssistantPassKey PassKey() {
     return;
   }
 
-  if (status.active_web_state_change() && !_tabGridState.tabGridVisible) {
-    self.currentTabGroup = GetGroupForActiveWebState(webStateList);
+  if (status.active_web_state_change()) {
+    if (!_tabGridState.tabGridVisible) {
+      self.currentTabGroup = GetGroupForActiveWebState(webStateList);
+    }
+    [self updateActiveWebStateControlObservation];
   }
 
   [self updateConsumer];
@@ -621,6 +635,7 @@ inline LayoutStateAssistantPassKey PassKey() {
   if (!_tabGridState.tabGridVisible) {
     self.currentTabGroup = GetGroupForActiveWebState(webStateList);
   }
+  [self updateActiveWebStateControlObservation];
   [self updateConsumer];
 }
 
@@ -686,6 +701,22 @@ inline LayoutStateAssistantPassKey PassKey() {
 }
 
 - (void)willExitTabGrid {
+  // When opening the first incognito tab from the empty incognito grid,
+  // `tabGridVisible` transitions to NO before `incognitoContentVisible`
+  // becomes YES. Skip updating here so the App Bar does not briefly switch back
+  // to regular mode and exhibit a state flicker before
+  // `willEnterIncognitoForState:` fires immediately afterward.
+  BOOL exitingIncognitoGridWithNewTab =
+      self.currentWebStateList &&
+      self.currentWebStateList == _incognitoWebStateList &&
+      _tabGridState.currentPage == TabGridPageIncognitoTabs &&
+      !_incognitoState.incognitoContentVisible &&
+      !self.currentWebStateList->empty();
+
+  if (exitingIncognitoGridWithNewTab) {
+    return;
+  }
+
   self.currentTabGroup = GetGroupForActiveWebState(self.currentWebStateList);
   [self updateForIncognitoVisible:_incognitoState.incognitoContentVisible];
 }
@@ -831,21 +862,17 @@ inline LayoutStateAssistantPassKey PassKey() {
 
 - (void)navigateBack {
   CHECK(IsFiveButtonAppBarLayoutEnabled(), base::NotFatalUntil::M163);
-  if (!self.currentWebStateList) {
-    return;
-  }
-  BOOL incognito = self.currentWebStateList == _incognitoWebStateList;
   WebNavigationBrowserAgent* navigationBrowserAgent =
-      incognito ? _incognitoNavigationBrowserAgent
-                : _regularNavigationBrowserAgent;
-
-  if (!navigationBrowserAgent) {
+      [self currentNavigationBrowserAgent];
+  if (!navigationBrowserAgent || !navigationBrowserAgent->CanGoBack()) {
     return;
   }
   navigationBrowserAgent->GoBack();
 
   TabBasedIPHBrowserAgent* tabBasedIPHAgent =
-      incognito ? _incognitoTabBasedIPHAgent : _regularTabBasedIPHAgent;
+      self.currentWebStateList == _incognitoWebStateList
+          ? _incognitoTabBasedIPHAgent
+          : _regularTabBasedIPHAgent;
   if (tabBasedIPHAgent) {
     tabBasedIPHAgent->NotifyBackForwardButtonTap();
   }
@@ -853,21 +880,17 @@ inline LayoutStateAssistantPassKey PassKey() {
 
 - (void)navigateForward {
   CHECK(IsFiveButtonAppBarLayoutEnabled(), base::NotFatalUntil::M163);
-  if (!self.currentWebStateList) {
-    return;
-  }
-  BOOL incognito = self.currentWebStateList == _incognitoWebStateList;
   WebNavigationBrowserAgent* navigationBrowserAgent =
-      incognito ? _incognitoNavigationBrowserAgent
-                : _regularNavigationBrowserAgent;
-
-  if (!navigationBrowserAgent) {
+      [self currentNavigationBrowserAgent];
+  if (!navigationBrowserAgent || !navigationBrowserAgent->CanGoForward()) {
     return;
   }
   navigationBrowserAgent->GoForward();
 
   TabBasedIPHBrowserAgent* tabBasedIPHAgent =
-      incognito ? _incognitoTabBasedIPHAgent : _regularTabBasedIPHAgent;
+      self.currentWebStateList == _incognitoWebStateList
+          ? _incognitoTabBasedIPHAgent
+          : _regularTabBasedIPHAgent;
   if (tabBasedIPHAgent) {
     tabBasedIPHAgent->NotifyBackForwardButtonTap();
   }
@@ -894,6 +917,11 @@ inline LayoutStateAssistantPassKey PassKey() {
   }
   web::WebState* activeWebState = [self activeWebState];
   if (!activeWebState) {
+    return;
+  }
+  // The history menu navigates through `NavigationManager` directly, so block
+  // it explicitly while an actor controls `activeWebState`.
+  if (ActorTabHelper::IsActorControlled(activeWebState)) {
     return;
   }
 
@@ -983,6 +1011,7 @@ inline LayoutStateAssistantPassKey PassKey() {
   if (_currentWebStateList) {
     _currentWebStateList->RemoveObserver(_observerBridge.get());
     if (IsFiveButtonAppBarLayoutEnabled()) {
+      _activeWebStateControlSubscription = {};
       _activeWebStateObservationForwarder.reset();
     }
   }
@@ -1000,6 +1029,7 @@ inline LayoutStateAssistantPassKey PassKey() {
       _activeWebStateObservationForwarder =
           std::make_unique<ActiveWebStateObservationForwarder>(
               _currentWebStateList, _webStateObserver.get());
+      [self updateActiveWebStateControlObservation];
     }
   }
   [self updateConsumer];
@@ -1061,19 +1091,34 @@ inline LayoutStateAssistantPassKey PassKey() {
   [self.consumer setTabGroupVisible:isTabGroupVisible];
   [self.consumer
       setInTabGroup:GetGroupForActiveWebState(self.currentWebStateList)];
+  BOOL actorControlled = !_tabGridState.tabGridVisible && !incognito &&
+                         ActorTabHelper::IsActorControlled(activeWebState);
+  [self.consumer setActorControlled:actorControlled];
   if (IsFiveButtonAppBarLayoutEnabled()) {
     WebNavigationBrowserAgent* navigationBrowserAgent =
-        incognito ? _incognitoNavigationBrowserAgent
-                  : _regularNavigationBrowserAgent;
-    if (activeWebState && navigationBrowserAgent) {
-      [self.consumer
-          setCanNavigateBack:navigationBrowserAgent->CanGoBack(activeWebState)
-                     forward:navigationBrowserAgent->CanGoForward(
-                                 activeWebState)];
-    }
+        [self currentNavigationBrowserAgent];
+    BOOL canNavigateBack = navigationBrowserAgent &&
+                           navigationBrowserAgent->CanGoBack(activeWebState);
+    BOOL canNavigateForward =
+        navigationBrowserAgent &&
+        navigationBrowserAgent->CanGoForward(activeWebState);
+    [self.consumer setCanNavigateBack:canNavigateBack
+                              forward:canNavigateForward];
   }
   [self updateAssistantButton];
   [self updateButtonsForCurrentTabGridPage];
+}
+
+// Subscribes to actor control state changes on the active WebState.
+- (void)updateActiveWebStateControlObservation {
+  if (!IsFiveButtonAppBarLayoutEnabled()) {
+    return;
+  }
+  __weak __typeof(self) weakSelf = self;
+  _activeWebStateControlSubscription = ActorTabHelper::ObserveControlState(
+      [self activeWebState], base::BindRepeating(^{
+        [weakSelf updateConsumer];
+      }));
 }
 
 // Updates the button menus on the consumer.
@@ -1094,17 +1139,17 @@ inline LayoutStateAssistantPassKey PassKey() {
   }
 
   if (IsFiveButtonAppBarLayoutEnabled()) {
-    if (activeWebState) {
+    if (activeWebState && activeWebState->IsRealized()) {
+      web::NavigationManager* navigationManager =
+          activeWebState->GetNavigationManager();
       [self.consumer
                 setMenu:[buttonMenuFactory
-                            menuForNavigationButton:activeWebState
-                                                        ->GetNavigationManager()
+                            menuForNavigationButton:navigationManager
                                                         ->GetBackwardItems()]
           forButtonType:AppBarButtonTypeBack];
       [self.consumer
                 setMenu:[buttonMenuFactory
-                            menuForNavigationButton:activeWebState
-                                                        ->GetNavigationManager()
+                            menuForNavigationButton:navigationManager
                                                         ->GetForwardItems()]
           forButtonType:AppBarButtonTypeForward];
     }
@@ -1223,6 +1268,17 @@ inline LayoutStateAssistantPassKey PassKey() {
   return self.currentWebStateList->GetActiveWebState();
 }
 
+// Returns the `WebNavigationBrowserAgent` for `currentWebStateList`, or
+// `nullptr` if no web state list is active.
+- (WebNavigationBrowserAgent*)currentNavigationBrowserAgent {
+  if (!self.currentWebStateList) {
+    return nullptr;
+  }
+  return self.currentWebStateList == _incognitoWebStateList
+             ? _incognitoNavigationBrowserAgent
+             : _regularNavigationBrowserAgent;
+}
+
 // Returns whether the account entry point can be used: the user is either
 // signed in or allowed to sign in.
 - (BOOL)isAccountEligible {
@@ -1270,6 +1326,7 @@ inline LayoutStateAssistantPassKey PassKey() {
   BOOL highlighted = NO;
   BOOL enabled = YES;
   UIImage* avatar = nil;
+  BOOL incognitoActive = [self isIncognitoActive];
   switch (state) {
     case AppBarAssistantButtonState::kAsk:
       highlighted =
@@ -1279,7 +1336,9 @@ inline LayoutStateAssistantPassKey PassKey() {
       if (_authenticationService && !_authenticationService->SigninEnabled()) {
         enabled = NO;
       }
-      avatar = [self avatarForPrimaryIdentity];
+      if (!incognitoActive) {
+        avatar = [self avatarForPrimaryIdentity];
+      }
       break;
     case AppBarAssistantButtonState::kAIM:
       if (_tabGridState.tabGridVisible) {
@@ -1302,7 +1361,7 @@ inline LayoutStateAssistantPassKey PassKey() {
     enabled = signedIn || _authenticationService->SigninEnabled();
   }
 
-  if ([self isIncognitoActive] && state != AppBarAssistantButtonState::kAsk) {
+  if (incognitoActive && state != AppBarAssistantButtonState::kAsk) {
     enabled = NO;
   }
   [self.consumer setAssistantButtonState:state

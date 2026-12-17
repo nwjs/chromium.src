@@ -5,7 +5,6 @@
 package org.chromium.chrome.browser.backup;
 
 import static org.chromium.build.NullUtil.assertNonNull;
-import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.app.backup.BackupDataInput;
 import android.app.backup.BackupDataOutput;
@@ -23,12 +22,14 @@ import org.jni_zero.NativeMethods;
 
 import org.chromium.base.ApiCompatibilityUtils;
 import org.chromium.base.Callback;
-import org.chromium.base.ContextUtils;
 import org.chromium.base.Log;
 import org.chromium.base.PathUtils;
 import org.chromium.base.metrics.RecordHistogram;
+import org.chromium.base.shared_preferences.SharedPreferencesManager;
 import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
+import org.chromium.build.annotations.EnsuresNonNullIf;
+import org.chromium.build.annotations.MonotonicNonNull;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.base.SplitCompatApplication;
@@ -37,6 +38,7 @@ import org.chromium.chrome.browser.firstrun.FirstRunStatus;
 import org.chromium.chrome.browser.init.AsyncInitTaskRunner;
 import org.chromium.chrome.browser.init.ChromeBrowserInitializer;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
+import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
@@ -72,7 +74,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 /** Backup agent for Chrome, using Android key/value backup. */
-@SuppressWarnings("UseSharedPreferencesManagerFromChromeCheck")
 @NullMarked
 public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
     private static final String ANDROID_DEFAULT_PREFIX = "AndroidDefault.";
@@ -143,11 +144,16 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
 
     // LINT.ThenChange(/tools/metrics/histograms/metadata/android/enums.xml:AndroidRestoreResult)
 
-    @VisibleForTesting static final String RESTORE_STATUS = "android_restore_status";
-    private static final String RESTORE_STATUS_RECORDED = "android_restore_status_recorded";
+    @VisibleForTesting
+    static final String RESTORE_STATUS = ChromePreferenceKeys.BACKUP_RESTORE_STATUS;
+
+    private static final String RESTORE_STATUS_RECORDED =
+            ChromePreferenceKeys.BACKUP_RESTORE_STATUS_RECORDED;
 
     // Keep track of backup failures, so that we give up in the end on persistent problems.
-    @VisibleForTesting static final String BACKUP_FAILURE_COUNT = "android_backup_failure_count";
+    @VisibleForTesting
+    static final String BACKUP_FAILURE_COUNT = ChromePreferenceKeys.BACKUP_FAILURE_COUNT;
+
     @VisibleForTesting static final int MAX_BACKUP_FAILURES = 5;
 
     // Bool entries from SharedPreferences that should be backed up / restored.
@@ -187,6 +193,10 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
     @VisibleForTesting public static final int HISTOGRAM_SPARE_FILE_SIZE = 4 * 1024 * 1024;
 
     // LINT.ThenChange(/components/metrics/persistent_histograms.cc)
+
+    private @MonotonicNonNull Profile mProfile;
+    private @MonotonicNonNull IdentityManager mIdentityManager;
+    private @MonotonicNonNull SigninManager mSigninManager;
 
     /**
      * Class to save and restore the backup state, used to decide if backups are needed. Since the
@@ -236,10 +246,8 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
         }
     }
 
-    // TODO (aberent) Refactor the tests to use a mocked ChromeBrowserInitializer, and make this
-    // private again.
-    @VisibleForTesting
-    boolean initializeBrowser() {
+    @EnsuresNonNullIf({"mProfile", "mIdentityManager", "mSigninManager"})
+    private boolean initializeBrowser() {
         // Workaround for https://crbug.com/40518724. The backup agent is sometimes being started in
         // a child process, before the child process loads its native library. If backup then loads
         // the native library the child process is left in a very confused state and crashes.
@@ -248,6 +256,9 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
             return false;
         }
         ChromeBrowserInitializer.getInstance().handleSynchronousStartup();
+        mProfile = ProfileManager.getLastUsedRegularProfile();
+        mSigninManager = assertNonNull(IdentityServicesProvider.get().getSigninManager(mProfile));
+        mIdentityManager = mSigninManager.getIdentityManager();
         return true;
     }
 
@@ -280,13 +291,9 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
                             // immediately, so by the time it does Chrome may not be running.
                             if (!initializeBrowser()) return false;
 
-                            Profile profile = ProfileManager.getLastUsedRegularProfile();
-                            IdentityManager identityManager =
-                                    IdentityServicesProvider.get().getIdentityManager(profile);
-                            assumeNonNull(identityManager);
-                            signedInAccount.set(identityManager.getPrimaryAccountInfo());
+                            signedInAccount.set(mIdentityManager.getPrimaryAccountInfo());
 
-                            PrefService prefService = UserPrefs.get(profile);
+                            PrefService prefService = UserPrefs.get(mProfile);
                             for (PrefBackupSerializer serializer : NATIVE_PREFS_SERIALIZERS) {
                                 for (Pair<String, byte[]> serializedNameAndValue :
                                         serializer.serializeAllowlistedPrefs(prefService)) {
@@ -297,18 +304,18 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
 
                             return true;
                         });
-        SharedPreferences sharedPrefs = ContextUtils.getAppSharedPreferences();
+        SharedPreferencesManager sharedPrefs = ChromeSharedPreferences.getInstance();
 
         if (!nativePrefsRead) {
             // Something went wrong reading the native preferences, skip the backup, but try again
             // later.
-            int backupFailureCount = sharedPrefs.getInt(BACKUP_FAILURE_COUNT, 0) + 1;
+            int backupFailureCount = sharedPrefs.readInt(BACKUP_FAILURE_COUNT, 0) + 1;
             if (backupFailureCount >= MAX_BACKUP_FAILURES) {
                 // Too many re-tries, give up and force an unconditional backup next time one is
                 // requested.
                 return;
             }
-            sharedPrefs.edit().putInt(BACKUP_FAILURE_COUNT, backupFailureCount).apply();
+            sharedPrefs.writeInt(BACKUP_FAILURE_COUNT, backupFailureCount);
             if (oldState != null) {
                 try {
                     // Copy the old state to the new state, so that next time Chrome only does a
@@ -326,13 +333,13 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
         }
 
         // The backup is going to work, clear the failure count.
-        sharedPrefs.edit().remove(BACKUP_FAILURE_COUNT).apply();
+        sharedPrefs.removeKey(BACKUP_FAILURE_COUNT);
 
         // Add the Android boolean prefs.
         for (String prefName : BACKUP_ANDROID_BOOL_PREFS) {
             if (sharedPrefs.contains(prefName)) {
                 backupNames.add(ANDROID_DEFAULT_PREFIX + prefName);
-                backupValues.add(booleanToBytes(sharedPrefs.getBoolean(prefName, false)));
+                backupValues.add(booleanToBytes(sharedPrefs.readBoolean(prefName, false)));
             }
         }
 
@@ -386,7 +393,6 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
 
         // Check that the user hasn't already seen FRE (not sure if this can ever happen, but if it
         // does then restoring the backup will overwrite the user's choices).
-        SharedPreferences sharedPrefs = ContextUtils.getAppSharedPreferences();
         if (FirstRunStatus.getFirstRunFlowComplete()
                 || FirstRunStatus.getLightweightFirstRunFlowComplete()) {
             setRestoreStatus(RestoreStatus.RESTORE_AFTER_FIRST_RUN);
@@ -474,6 +480,9 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
             setRestoreStatus(RestoreStatus.BROWSER_STARTUP_FAILED);
             return;
         }
+        assertNonNull(mProfile);
+        assertNonNull(mIdentityManager);
+        assertNonNull(mSigninManager);
 
         final CountDownLatch accountsLatch = new CountDownLatch(1);
         PostTask.runSynchronously(
@@ -515,8 +524,7 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
         PostTask.runSynchronously(
                 TaskTraits.UI_DEFAULT,
                 () -> {
-                    PrefService prefService =
-                            UserPrefs.get(ProfileManager.getLastUsedRegularProfile());
+                    PrefService prefService = UserPrefs.get(mProfile);
                     for (int i = 0; i < backupNames.size(); i++) {
                         for (PrefBackupSerializer s : NATIVE_PREFS_SERIALIZERS) {
                             if (s.tryDeserialize(
@@ -533,7 +541,7 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
                 });
 
         // Now that everything looks good so restore the Android preferences.
-        SharedPreferences.Editor editor = sharedPrefs.edit();
+        SharedPreferences.Editor editor = ChromeSharedPreferences.getInstance().getEditor();
 
         // Only restore preferences that we know about.
         int prefixLength = ANDROID_DEFAULT_PREFIX.length();
@@ -549,14 +557,7 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
 
         boolean hasPrimaryAccount =
                 PostTask.runSynchronously(
-                        TaskTraits.UI_DEFAULT,
-                        () -> {
-                            Profile profile = ProfileManager.getLastUsedRegularProfile();
-                            return assertNonNull(
-                                            IdentityServicesProvider.get()
-                                                    .getIdentityManager(profile))
-                                    .hasPrimaryAccount();
-                        });
+                        TaskTraits.UI_DEFAULT, () -> mIdentityManager.hasPrimaryAccount());
         if (!hasPrimaryAccount) {
             editor.apply();
             signInAndWaitForResult(signedInAccountInfo);
@@ -656,7 +657,7 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
         return AccountManagerFacadeProvider.getInstance().getAccounts().getResult();
     }
 
-    private static void signInAndWaitForResult(AccountInfo accountInfo) {
+    private void signInAndWaitForResult(AccountInfo accountInfo) {
         final CountDownLatch latch = new CountDownLatch(1);
         SigninManager.SignInCallback signInCallback =
                 new SigninManager.SignInCallback() {
@@ -695,17 +696,13 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
         }
     }
 
-    private static void signIn(AccountInfo accountInfo, SigninManager.SignInCallback callback) {
+    private void signIn(AccountInfo accountInfo, SigninManager.SignInCallback callback) {
+        assertNonNull(mIdentityManager);
+        assertNonNull(mSigninManager);
         PostTask.runSynchronously(
                 TaskTraits.UI_DEFAULT,
                 () -> {
-                    Profile profile = ProfileManager.getLastUsedRegularProfile();
-                    SigninManager signinManager =
-                            assertNonNull(IdentityServicesProvider.get().getSigninManager(profile));
-                    IdentityManager identityManager =
-                            assertNonNull(
-                                    IdentityServicesProvider.get().getIdentityManager(profile));
-                    if (identityManager.hasPrimaryAccount()) {
+                    if (mIdentityManager.hasPrimaryAccount()) {
                         // This may happen if the user is supervised as they will be signed in via
                         // {@link SigninChecker}.
                         callback.onSignInAborted();
@@ -717,17 +714,19 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
                                 // If restoring a managed account, the user most likely already
                                 // accepted account management previously and we don't have the
                                 // ability to re-show the confirmation dialog here anyways.
-                                if (isManaged) signinManager.setUserAcceptedAccountManagement(true);
-                                signinManager.runAfterOperationInProgress(
+                                if (isManaged) {
+                                    mSigninManager.setUserAcceptedAccountManagement(true);
+                                }
+                                mSigninManager.runAfterOperationInProgress(
                                         () ->
-                                                signinManager.signin(
+                                                mSigninManager.signin(
                                                         accountInfo,
                                                         SigninAccessPoint
                                                                 .POST_DEVICE_RESTORE_BACKGROUND_SIGNIN,
                                                         callback));
                             };
 
-                    signinManager.isAccountManaged(accountInfo, accountManagedCallback);
+                    mSigninManager.isAccountManaged(accountInfo, accountManagedCallback);
                 });
     }
 
@@ -738,8 +737,8 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
      */
     @VisibleForTesting
     static @RestoreStatus int getRestoreStatus() {
-        return ContextUtils.getAppSharedPreferences()
-                .getInt(RESTORE_STATUS, RestoreStatus.NO_RESTORE);
+        return ChromeSharedPreferences.getInstance()
+                .readInt(RESTORE_STATUS, RestoreStatus.NO_RESTORE);
     }
 
     /**
@@ -753,7 +752,7 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
         assert status != RestoreStatus.DEPRECATED_RESTORE_STATUS_RECORDED
                 && status != RestoreStatus.DEPRECATED_SIGNIN_TIMED_OUT;
 
-        ContextUtils.getAppSharedPreferences().edit().putInt(RESTORE_STATUS, status).apply();
+        ChromeSharedPreferences.getInstance().writeInt(RESTORE_STATUS, status);
         if (isRestoreStatusRecorded()) {
             setRestoreStatusRecorded(false);
         }
@@ -766,7 +765,7 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
      */
     @VisibleForTesting
     static boolean isRestoreStatusRecorded() {
-        return ContextUtils.getAppSharedPreferences().getBoolean(RESTORE_STATUS_RECORDED, false);
+        return ChromeSharedPreferences.getInstance().readBoolean(RESTORE_STATUS_RECORDED, false);
     }
 
     /**
@@ -776,10 +775,7 @@ public class ChromeBackupAgentImpl extends SplitCompatBackupAgent.Impl {
      */
     @VisibleForTesting
     static void setRestoreStatusRecorded(boolean isRecorded) {
-        ContextUtils.getAppSharedPreferences()
-                .edit()
-                .putBoolean(RESTORE_STATUS_RECORDED, isRecorded)
-                .apply();
+        ChromeSharedPreferences.getInstance().writeBoolean(RESTORE_STATUS_RECORDED, isRecorded);
     }
 
     /** Record the restore histogram. To be called from Chrome itself once it is running. */

@@ -7,7 +7,7 @@
 #include <memory>
 #include <string>
 #include <utility>
-#include <variant>
+#include <vector>
 
 #include "base/containers/flat_map.h"
 #include "base/memory/raw_ptr.h"
@@ -369,7 +369,6 @@ constexpr int kTestRendererBlinkGCFragmentation = 10;
 constexpr int kTestRendererSharedMemoryFootprint = 135;
 constexpr int kNativeLibraryResidentMemoryFootprint = 27560;
 constexpr int kNativeLibraryResidentNotOrderedCodeFootprint = 12345;
-constexpr int kNativeLibraryNotResidentOrderedCodeFootprint = 23456;
 constexpr int kTestRendererResidentSet = 110;
 constexpr base::ProcessId kTestRendererPid201 = 201;
 constexpr base::ProcessId kTestRendererPid202 = 202;
@@ -637,15 +636,18 @@ class ProcessMemoryMetricsEmitterTest
   ~ProcessMemoryMetricsEmitterTest() override = default;
 
  protected:
-  // TestNodeWrapper<NodeType> classes don't have a common base class, so they
-  // need to be held in a variant.
-  using AnyNodeWrapper = std::variant<TestNodeWrapper<FrameNodeImpl>,
-                                      TestNodeWrapper<PageNodeImpl>,
-                                      TestNodeWrapper<TestProcessNodeImpl>>;
+  // Group graph nodes by type so C++ reverse member destruction order tears
+  // down frame nodes before page and process nodes, independent of
+  // std::vector's element destruction order.
+  struct TestGraphNodes {
+    std::vector<TestNodeWrapper<TestProcessNodeImpl>> process_nodes;
+    std::vector<TestNodeWrapper<PageNodeImpl>> page_nodes;
+    std::vector<TestNodeWrapper<FrameNodeImpl>> frame_nodes;
+  };
 
   // Creates a set of graph nodes for complex tests.
-  std::vector<AnyNodeWrapper> CreateTestGraphNodes() {
-    std::vector<AnyNodeWrapper> nodes;
+  TestGraphNodes CreateTestGraphNodes() {
+    TestGraphNodes nodes;
 
     // Process 200 always has no URLs. Tests don't call PopulateRendererMetrics
     // for this PID so it should never appear in memory dumps. (This tests that
@@ -655,7 +657,7 @@ class ProcessMemoryMetricsEmitterTest
     {
       auto process_node = CreateNode<TestProcessNodeImpl>();
       process_node->SetProcessWithPid(200);
-      nodes.push_back(std::move(process_node));
+      nodes.process_nodes.push_back(std::move(process_node));
     }
 
     // Process kTestRendererPid201 always has 1 URL
@@ -672,9 +674,9 @@ class ProcessMemoryMetricsEmitterTest
       auto frame_node =
           CreateFrameNodeAutoId(process_node.get(), page_node.get());
 
-      nodes.push_back(std::move(process_node));
-      nodes.push_back(std::move(page_node));
-      nodes.push_back(std::move(frame_node));
+      nodes.frame_nodes.push_back(std::move(frame_node));
+      nodes.page_nodes.push_back(std::move(page_node));
+      nodes.process_nodes.push_back(std::move(process_node));
     }
 
     // Process kTestRendererPid202 always has 2 URL
@@ -698,11 +700,11 @@ class ProcessMemoryMetricsEmitterTest
       auto frame_node2 =
           CreateFrameNodeAutoId(process_node.get(), page_node2.get());
 
-      nodes.push_back(std::move(process_node));
-      nodes.push_back(std::move(page_node1));
-      nodes.push_back(std::move(frame_node1));
-      nodes.push_back(std::move(page_node2));
-      nodes.push_back(std::move(frame_node2));
+      nodes.frame_nodes.push_back(std::move(frame_node1));
+      nodes.page_nodes.push_back(std::move(page_node1));
+      nodes.frame_nodes.push_back(std::move(frame_node2));
+      nodes.page_nodes.push_back(std::move(page_node2));
+      nodes.process_nodes.push_back(std::move(process_node));
     }
 
     return nodes;
@@ -1066,7 +1068,7 @@ TEST_F(ProcessMemoryMetricsEmitterTest, NetworkServiceHistogramsAreRecorded) {
                          "devtools/durable_message_collectors", "size",
                          14 * kMiB);
 
-  std::vector<AnyNodeWrapper> graph_nodes = CreateTestGraphNodes();
+  TestGraphNodes graph_nodes = CreateTestGraphNodes();
   auto emitter =
       base::MakeRefCounted<ProcessMemoryMetricsEmitterFake>(test_ukm_recorder_);
   emitter->ReceivedMemoryDump(
@@ -1130,8 +1132,6 @@ TEST_F(ProcessMemoryMetricsEmitterTest, RendererAndTotalHistogramsAreRecorded) {
 
   global_dump->aggregated_metrics->native_library_resident_kb =
       kNativeLibraryResidentMemoryFootprint;
-  global_dump->aggregated_metrics->native_library_not_resident_ordered_kb =
-      kNativeLibraryNotResidentOrderedCodeFootprint;
   global_dump->aggregated_metrics->native_library_resident_not_ordered_kb =
       kNativeLibraryResidentNotOrderedCodeFootprint;
 
@@ -1149,9 +1149,7 @@ TEST_F(ProcessMemoryMetricsEmitterTest, RendererAndTotalHistogramsAreRecorded) {
   histograms.ExpectTotalCount("Memory.Total.SharedMemoryFootprint", 0);
   histograms.ExpectTotalCount("Memory.Total.ResidentSet", 0);
   histograms.ExpectTotalCount(
-      "Memory.NativeLibrary.MappedAndResidentMemoryFootprint3", 0);
-  histograms.ExpectTotalCount(
-      "Memory.NativeLibrary.NotResidentOrderedCodeMemoryFootprint", 0);
+      "Memory.NativeLibrary.MappedAndResidentMemoryFootprint4", 0);
   histograms.ExpectTotalCount(
       "Memory.NativeLibrary.ResidentNotOrderedCodeMemoryFootprint", 0);
 #if BUILDFLAG(IS_ANDROID)
@@ -1220,11 +1218,8 @@ TEST_F(ProcessMemoryMetricsEmitterTest, RendererAndTotalHistogramsAreRecorded) {
   histograms.ExpectUniqueSample("Memory.Total.TileMemory", 12 + 22, 1);
 
   histograms.ExpectUniqueSample(
-      "Memory.NativeLibrary.MappedAndResidentMemoryFootprint3",
+      "Memory.NativeLibrary.MappedAndResidentMemoryFootprint4",
       kNativeLibraryResidentMemoryFootprint, 1);
-  histograms.ExpectUniqueSample(
-      "Memory.NativeLibrary.NotResidentOrderedCodeMemoryFootprint",
-      kNativeLibraryNotResidentOrderedCodeFootprint, 1);
   histograms.ExpectUniqueSample(
       "Memory.NativeLibrary.ResidentNotOrderedCodeMemoryFootprint",
       kNativeLibraryResidentNotOrderedCodeFootprint, 1);

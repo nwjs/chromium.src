@@ -117,70 +117,302 @@ if (is_android) {
     deps = [
       "//base:base_java",
       "//chrome/browser/flags:java",
+      "//third_party/androidx:androidx_annotation_annotation_java",
     ]
   }
 
   android_library("java") {
-    srcjar_deps = [ ":jni_headers" ]
+    srcjar_deps = [
+      ":jni_headers",
+      "//components/history/core/browser:time_period_option_id_java",
+    ]
     sources = [
+      "java/src/org/chromium/chrome/browser/history/AppHistoryInfoHeaderPref.java",
+      "java/src/org/chromium/chrome/browser/history/AppHistoryUmaRecorder.java",
+      "java/src/org/chromium/chrome/browser/history/AppInfoCache.java",
+      "java/src/org/chromium/chrome/browser/history/AppSpecificHistoryIphController.java",
+      "java/src/org/chromium/chrome/browser/history/BrowserHistoryInfoHeaderPref.java",
+      "java/src/org/chromium/chrome/browser/history/BrowsingHistoryBridge.java",
+      "java/src/org/chromium/chrome/browser/history/CriticalAction.java",
+      "java/src/org/chromium/chrome/browser/history/CriticalActionsCoordinator.java",
+      "java/src/org/chromium/chrome/browser/history/CriticalActionsExpansionAnimator.java",
+      "java/src/org/chromium/chrome/browser/history/CriticalActionsMediator.java",
+      "java/src/org/chromium/chrome/browser/history/CriticalActionsProperties.java",
+      "java/src/org/chromium/chrome/browser/history/CriticalActionsViewBinder.java",
       "java/src/org/chromium/chrome/browser/history/FilterSheetContent.java",
       "java/src/org/chromium/chrome/browser/history/FilterSheetCoordinator.java",
       "java/src/org/chromium/chrome/browser/history/FilterSheetMediator.java",
       "java/src/org/chromium/chrome/browser/history/FilterSheetProperties.java",
       "java/src/org/chromium/chrome/browser/history/FilterSheetViewBinder.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryAdapter.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryContentManager.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryDeletionBridge.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryDeletionInfo.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryDesktopNavigationCoordinator.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryDesktopNavigationMediator.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryFilterChip.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryItem.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryItemView.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryManager.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryManagerToolbar.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryPage.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryPane.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryProvider.java",
       "java/src/org/chromium/chrome/browser/history/HistoryTabHelper.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryUmaRecorder.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryUrlOpener.java",
+      "java/src/org/chromium/chrome/browser/history/IncognitoHistoryDisclaimerCoordinator.java",
+      "java/src/org/chromium/chrome/browser/history/InfoHeaderPref.java",
+      "java/src/org/chromium/chrome/browser/history/QueryOptions.java",
     ]
 
     deps = [
+      ":features_java",
       ":java_resources",
       "//base:base_java",
+      "//chrome/app:java_strings_grd",
+      "//chrome/browser/back_press/android:java",
+      "//chrome/browser/feature_engagement:java",
       "//chrome/browser/flags:java",
+      "//chrome/browser/glic:public_java",
+      "//chrome/browser/hub:java",
+      "//chrome/browser/hub:pane_base_java",
+      "//chrome/browser/incognito:java",
+      "//chrome/browser/preferences:java",
+      "//chrome/browser/preferences:pref_service_java",
+      "//chrome/browser/profiles/android:java",
+      "//chrome/browser/search_engines/android:java",
+      "//chrome/browser/settings:java",
+      "//chrome/browser/signin/services/android:java",
       "//chrome/browser/tab:java",
+      "//chrome/browser/tabmodel:java",
+      "//chrome/browser/ui/android/actions:java",
+      "//chrome/browser/ui/android/favicon:java",
+      "//chrome/browser/ui/android/native_page:java",
+      "//chrome/browser/ui/android/signin:java",
+      "//chrome/browser/ui/messages/android:java",
+      "//chrome/browser/url_constants/android:java",
+      "//chrome/browser/user_education:java",
+      "//chrome/browser/util:java",
       "//components/browser_ui/bottomsheet/android:java",
+      "//components/browser_ui/device_lock/android:java",
+      "//components/browser_ui/settings/android:java",
+      "//components/browser_ui/util/android:java",
+      "//components/browser_ui/widget/android:java",
+      "//components/browsing_data/core:java",
+      "//components/critical_actions/core/browser:critical_actions_enums_java",
+      "//components/embedder_support/android:util_java",
+      "//components/favicon/android:java",
+      "//components/feature_engagement/public:public_java",
+      "//components/prefs/android:java",
+      "//components/search_engines/android:java",
+      "//components/user_prefs/android:java",
       "//content/public/android:content_java",
       "//third_party/androidx:androidx_annotation_annotation_java",
+      "//third_party/androidx:androidx_appcompat_appcompat_java",
+      "//third_party/androidx:androidx_appcompat_appcompat_resources_java",
+      "//third_party/androidx:androidx_core_core_java",
       "//third_party/androidx:androidx_recyclerview_recyclerview_java",
+      "//third_party/androidx:androidx_vectordrawable_vectordrawable_java",
       "//third_party/jni_zero:jni_zero_java",
       "//ui/android:ui_full_java",
+      "//ui/android:ui_utils_java",
+      "//ui/edge_to_edge:java",
+      "//url:gurl_java",
     ]
     resources_package = "org.chromium.chrome.browser.history"
   }
 
   generate_jni("jni_headers") {
-    sources =
-        [ "java/src/org/chromium/chrome/browser/history/HistoryTabHelper.java" ]
+    sources = [
+      "java/src/org/chromium/chrome/browser/history/BrowsingHistoryBridge.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryDeletionBridge.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryDeletionInfo.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryTabHelper.java",
+    ]
   }
 
   android_resources("java_resources") {
     sources = [
+      "java/res/drawable/history_app_empty_state_illustration.xml",
+      "java/res/drawable/history_empty_state_illustration.xml",
+      "java/res/drawable/ic_block_red.xml",
+      "java/res/drawable/incognito_history_placeholder_image.xml",
+      "java/res/layout/date_view.xml",
       "java/res/layout/filter_sheet_content.xml",
       "java/res/layout/filter_sheet_header.xml",
+      "java/res/layout/history_clear_browsing_data_header.xml",
+      "java/res/layout/history_filter_chips.xml",
+      "java/res/layout/history_item_critical_action.xml",
+      "java/res/layout/history_item_critical_actions.xml",
+      "java/res/layout/history_item_view.xml",
+      "java/res/layout/history_main.xml",
+      "java/res/layout/history_main_desktop.xml",
+      "java/res/layout/history_privacy_disclaimer_header.xml",
+      "java/res/layout/history_toolbar.xml",
+      "java/res/layout/incognito_history_disclaimer_popup.xml",
+      "java/res/layout/incognito_history_placeholder.xml",
+      "java/res/layout/open_full_chrome_history_header.xml",
+      "java/res/menu/app_specific_history_manager_menu.xml",
+      "java/res/menu/history_manager_menu.xml",
+      "java/res/values/dimens.xml",
+      "java/res/values/ids.xml",
+      "java/res/values/styles.xml",
     ]
     deps = [
+      "//chrome/app:java_strings_grd",
+      "//chrome/browser/ui/android/favicon:java_resources",
       "//chrome/browser/ui/android/strings:ui_strings_grd",
+      "//chrome/browser/ui/android/theme:java_resources",
+      "//components/browser_ui/site_settings/android:java_resources",
+      "//components/browser_ui/styles/android:java_resources",
+      "//components/browser_ui/theme/android:java_resources",
       "//components/browser_ui/widget/android:java_resources",
+      "//ui/android:ui_java_resources",
+    ]
+  }
+
+  android_library("test_support_java") {
+    testonly = true
+    sources = [
+      "java/src/org/chromium/chrome/browser/history/HistoryTestUtils.java",
+      "java/src/org/chromium/chrome/browser/history/StubbedHistoryProvider.java",
+      "java/src/org/chromium/chrome/browser/history/TestBrowsingHistoryObserver.java",
+    ]
+    deps = [
+      ":java",
+      "//base:base_java",
+      "//base:base_java_test_support",
+      "//chrome/browser/tab:java",
+      "//components/browser_ui/widget/android:java",
+      "//components/critical_actions/core/browser:critical_actions_enums_java",
+      "//third_party/junit",
+      "//url:gurl_java",
+      "//url:gurl_junit_test_support",
     ]
   }
 
   robolectric_library("junit") {
     resources_package = "org.chromium.chrome.browser.history"
 
-    sources = [ "java/src/org/chromium/chrome/browser/history/FilterSheetCoordinatorTest.java" ]
+    sources = [
+      "java/src/org/chromium/chrome/browser/history/AppSpecificHistoryIphControllerUnitTest.java",
+      "java/src/org/chromium/chrome/browser/history/BrowsingHistoryBridgeTest.java",
+      "java/src/org/chromium/chrome/browser/history/CriticalActionsCoordinatorTest.java",
+      "java/src/org/chromium/chrome/browser/history/CriticalActionsExpansionAnimatorTest.java",
+      "java/src/org/chromium/chrome/browser/history/CriticalActionsMediatorTest.java",
+      "java/src/org/chromium/chrome/browser/history/CriticalActionsViewBinderTest.java",
+      "java/src/org/chromium/chrome/browser/history/FilterSheetCoordinatorTest.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryAdapterAccessibilityTest.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryAdapterTest.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryContentManagerUnitTest.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryDeletionBridgeTest.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryDesktopNavigationMediatorUnitTest.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryFeaturesUnitTest.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryFilterChipUnitTest.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryPaneUnitTest.java",
+      "java/src/org/chromium/chrome/browser/history/IncognitoHistoryDisclaimerCoordinatorAnchorUnitTest.java",
+      "java/src/org/chromium/chrome/browser/history/IncognitoHistoryDisclaimerCoordinatorUnitTest.java",
+    ]
 
     deps = [
+      ":features_java",
       ":java",
       ":java_resources",
+      ":test_support_java",
       "//base:base_java",
+      "//base:base_java_test_support",
       "//base:base_junit_test_support",
-      "//chrome/android:chrome_app_java_resources",
+      "//chrome/browser/feature_engagement:java",
+      "//chrome/browser/flags:java",
+      "//chrome/browser/glic:public_java",
+      "//chrome/browser/hub:java",
+      "//chrome/browser/incognito:java",
+      "//chrome/browser/profiles/android:java",
+      "//chrome/browser/signin/services/android:java",
+      "//chrome/browser/sync/android:java",
+      "//chrome/browser/tab:java",
+      "//chrome/browser/tabmodel:java",
+      "//chrome/browser/ui/android/signin:java",
+      "//chrome/browser/ui/messages/android:java",
+      "//chrome/browser/user_education:java",
       "//components/browser_ui/bottomsheet/android:java",
+      "//components/browser_ui/device_lock/android:java",
       "//components/browser_ui/theme/android:java_resources",
+      "//components/browser_ui/widget/android:java",
+      "//components/browsing_data/core:java",
+      "//components/critical_actions/core/browser:critical_actions_enums_java",
+      "//components/favicon/android:java",
+      "//components/feature_engagement/public:public_java",
+      "//components/prefs/android:java",
+      "//components/signin/public/android:java",
+      "//components/signin/public/android:signin_java_test_support",
+      "//components/sync/android:sync_java",
+      "//components/user_prefs/android:java",
+      "//content/public/android:content_full_java",
+      "//third_party/androidx:androidx_appcompat_appcompat_resources_java",
+      "//third_party/androidx:androidx_recyclerview_recyclerview_java",
       "//third_party/androidx:androidx_test_core_java",
       "//third_party/androidx:androidx_test_ext_junit_java",
       "//third_party/junit",
       "//third_party/mockito:mockito_java",
       "//ui/android:ui_java_test_support",
       "//ui/android:ui_no_recycler_view_java",
+      "//url:gurl_java",
+    ]
+
+    # Java deps resolve through subtargets, so assert on the header jar rather
+    # than the //chrome/android:chrome_java group.
+    assert_no_deps = [ "//chrome/android:chrome_java__header" ]
+  }
+
+  android_library("javatests") {
+    testonly = true
+    resources_package = "org.chromium.chrome"
+
+    sources = [
+      "java/src/org/chromium/chrome/browser/history/HistoryPageOnLffTest.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryPaneTest.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryTabHelperTest.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryTest.java",
+      "java/src/org/chromium/chrome/browser/history/HistoryWebUiRenderTest.java",
+    ]
+
+    deps = [
+      ":java",
+      ":java_resources",
+      "//base:base_java",
+      "//base:base_java_test_support",
+      "//base/test:public_transit_java",
+      "//chrome/android:chrome_app_java_resources",
+      "//chrome/android:chrome_java",
+      "//chrome/android/javatests:chrome_test_java_helper",
+      "//chrome/browser/flags:java",
+      "//chrome/browser/profiles/android:java",
+      "//chrome/browser/tab:java",
+      "//chrome/browser/tabmodel:java",
+      "//chrome/browser/ui/android/edge_to_edge:java",
+      "//chrome/browser/ui/android/favicon:java",
+      "//chrome/browser/ui/android/night_mode:night_mode_java_test_support",
+      "//chrome/browser/url_constants/android:java",
+      "//chrome/test/android:chrome_java_integration_test_support",
+      "//chrome/test/android:chrome_java_test_support_common",
+      "//chrome/test/android:chrome_java_transit",
+      "//components/browsing_data/core:java",
+      "//components/embedder_support/android:util_java",
+      "//components/signin/public/android:signin_java_test_support",
+      "//components/sync/android:sync_java",
+      "//content/public/android:content_full_java",
+      "//content/public/test/android:content_java_test_support",
+      "//third_party/android_deps:espresso_java",
+      "//third_party/androidx:androidx_recyclerview_recyclerview_java",
+      "//third_party/androidx:androidx_test_monitor_java",
+      "//third_party/androidx:androidx_test_runner_java",
+      "//third_party/hamcrest:hamcrest_library_java",
+      "//third_party/junit",
+      "//ui/android:ui_java_test_support",
+      "//ui/android:ui_no_recycler_view_java",
+      "//url:gurl_java",
     ]
   }
 }
@@ -205,6 +437,7 @@ source_set("test_support") {
 source_set("unit_tests") {
   testonly = true
   sources = [
+    "history_service_factory_unittest.cc",
     "history_tab_helper_unittest.cc",
     "history_utils_unittest.cc",
     "top_sites_factory_unittest.cc",
@@ -214,8 +447,10 @@ source_set("unit_tests") {
     "//base",
     "//base/test:test_support",
     "//chrome/app/resources:locale_settings",
+    "//chrome/browser:after_startup_task_utils",
     "//chrome/browser/actor",
     "//chrome/browser/actor:test_support",
+    "//chrome/browser/renderer_host",
     "//chrome/browser/search_engines",
     "//chrome/browser/search_engines:test_support",
     "//chrome/common:chrome_features",
@@ -262,8 +497,10 @@ if (!is_android) {
       "//base/test:test_support",
       "//chrome/app:command_ids",
       "//chrome/browser",
+      "//chrome/browser:after_startup_task_utils",
       "//chrome/browser/actor",
       "//chrome/browser/actor:test_support",
+      "//chrome/browser/favicon",
       "//chrome/browser/profiles:profile",
       "//chrome/browser/renderer_host",
       "//chrome/browser/search_engines",
@@ -275,7 +512,12 @@ if (!is_android) {
       "//chrome/common",
       "//chrome/test:test_support",
       "//chrome/test/base:browser_test_waiters",
+      "//chrome/test/base:chrome_test_path_utils",
+      "//chrome/test/base:chrome_test_utils",
       "//components/actor/core",
+      "//components/download/public/common:public",
+      "//components/favicon/core",
+      "//components/favicon_base",
       "//components/history/core/browser",
       "//components/history/core/common",
       "//components/history/core/test",

@@ -40,8 +40,10 @@ luci.bucket(
             roles = acl.SCHEDULER_TRIGGERER,
             groups = "project-chromium-scheduler-triggerers",
         ),
-        acl.entry(
-            roles = acl.SCHEDULER_OWNER,
+    ],
+    bindings = [
+        luci.binding(
+            roles = "role/scheduler.operator",
             groups = [
                 "mdb/chrome-troopers",
             ],
@@ -97,7 +99,11 @@ ci.defaults.set(
     resultdb_enable = False,
     service_account = "chromium-build-perf-ci-builder@chops-service-accounts.iam.gserviceaccount.com",
     siso_configs = [],
-    siso_experiments = ["no-fallback"],
+    siso_experiments = [
+        "no-fallback",
+        # TODO(575621006): Remove once auto-restat-content is enabled by default in Siso.
+        "auto-restat-content",
+    ],
 )
 
 consoles.console_view(
@@ -370,7 +376,8 @@ ci_build_perf_builder(
     ),
     siso_configs = ["builder"],
     # TODO(333491525): enable no-fallback once OOM fallback mitigated.
-    siso_experiments = [],
+    # TODO(575621006): Remove once auto-restat-content is enabled by default in Siso.
+    siso_experiments = ["auto-restat-content"],
     siso_limits = "fastlocal=0",
     # Enabling local profiler hangs windows builders (http://b/476821630). So set cloud explicitly here.
     siso_profile_mode = "cloud",
@@ -494,8 +501,6 @@ def developer_build_perf_builder(description_html, **kwargs):
         description_html = description_html + "<br>Build stats are shown in <a href=\"http://shortn/_wiYV1BraSr\">http://shortn/_wiYV1BraSr</a>." +
                            "<br>This is also used to compare build performance between w/ and w/o clang modules.",
         executable = "recipe:chrome_build/build_perf_developer",
-        # developer build usually interactive and not-batch build.
-        siso_disable_batch_mode = True,
         siso_project = siso.project.DEFAULT_UNTRUSTED,
         shadow_siso_project = None,
         properties = props,

@@ -99,9 +99,6 @@ TEST(StringImplTest, ToAsciiLower) {
   static const UChar kTestWithNonAsciiCapitalized[2] = {0x0041,
                                                         0x00e1};  // A\xE1
 
-  // Make sure we support scoped_refptr<StringImpl>.
-  scoped_refptr<StringImpl> isolated_ref = test_string_impl->IsolatedCopy();
-  DCHECK(isolated_ref->HasOneRef());
   EXPECT_TRUE(Equal(
       StringImpl::Create(kTestWithNonAscii).get(),
       StringImpl::Create(kTestWithNonAsciiCapitalized)->ToAsciiLower().get()));
@@ -181,9 +178,6 @@ TEST(StringImplTest, ToAsciiUpper) {
   static const UChar kTestWithNonAsciiCapitalized[2] = {0x0041,
                                                         0x00e1};  // A\xE1
 
-  // Make sure we support scoped_refptr<StringImpl>.
-  scoped_refptr<StringImpl> isolated_ref = test_string_impl->IsolatedCopy();
-  DCHECK(isolated_ref->HasOneRef());
   EXPECT_TRUE(
       Equal(StringImpl::Create(kTestWithNonAsciiCapitalized).get(),
             StringImpl::Create(kTestWithNonAscii)->ToAsciiUpper().get()));
@@ -339,6 +333,7 @@ TEST(StringImplTest, StaticAsciiStringImpl) {
       "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
 
   const StringImpl* short_impl = kShort.AsStringImpl();
+  static_assert(kShort.AsStringImpl()->IsStatic());
   EXPECT_TRUE(short_impl->IsStatic());
   EXPECT_TRUE(short_impl->Is8Bit());
   EXPECT_FALSE(short_impl->IsAtomic());
@@ -480,6 +475,25 @@ TEST(StringImplTest, StaticAsciiStringImpl) {
   EXPECT_EQ(cur, kTable.b.AsStringImpl());
   cur = StringImpl::NextStaticStringImpl(cur);
   EXPECT_EQ(cur, kTable.c.AsStringImpl());
+}
+
+TEST(StringImplTest, Bytes) {
+  static constexpr auto kStatic = MakeStaticStringImpl("abc");
+  static_assert(kStatic.AsStringImpl()->Bytes() != nullptr);
+  static_assert(StringImpl::g_global_empty.Bytes() != nullptr);
+  EXPECT_EQ(kStatic.AsStringImpl()->Bytes(), kStatic.data_.data());
+
+  scoped_refptr<StringImpl> impl8 =
+      StringImpl::Create(base::span_from_cstring("hello"));
+  EXPECT_EQ(impl8->Bytes(), impl8->Span8().data());
+  EXPECT_EQ(impl8->Bytes(), impl8->RawByteSpan().data());
+
+  scoped_refptr<StringImpl> impl16 = StringImpl::Create(u"\u3042\u3044");
+  EXPECT_EQ(impl16->Bytes(), impl16->Span16().data());
+  EXPECT_EQ(impl16->Bytes(), impl16->RawByteSpan().data());
+
+  EXPECT_EQ(StringImpl::empty_->Bytes(),
+            StringImpl::empty_->RawByteSpan().data());
 }
 
 }  // namespace blink

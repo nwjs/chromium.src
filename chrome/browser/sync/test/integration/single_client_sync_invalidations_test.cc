@@ -10,6 +10,7 @@
 #include "chrome/browser/sync/device_info_sync_service_factory.h"
 #include "chrome/browser/sync/sync_invalidations_service_factory.h"
 #include "chrome/browser/sync/test/integration/bookmarks_helper.h"
+#include "chrome/browser/sync/test/integration/committed_all_nudged_changes_checker.h"
 #include "chrome/browser/sync/test/integration/device_info_helper.h"
 #include "chrome/browser/sync/test/integration/fake_server_match_status_checker.h"
 #include "chrome/browser/sync/test/integration/single_client_status_change_checker.h"
@@ -21,6 +22,7 @@
 #include "components/sync/base/data_type.h"
 #include "components/sync/base/time.h"
 #include "components/sync/engine/cycle/sync_cycle_snapshot.h"
+#include "components/sync/engine/sync_status.h"
 #include "components/sync/invalidations/sync_invalidations_service.h"
 #include "components/sync/protocol/data_type_progress_marker.pb.h"
 #include "components/sync/protocol/device_info_specifics.pb.h"
@@ -166,7 +168,8 @@ class GetUpdatesFailureChecker : public SingleClientStatusChangeChecker {
 class NotificationHintChecker
     : public fake_server::FakeServerMatchStatusChecker {
  public:
-  explicit NotificationHintChecker(DataType type) : type_(type) {}
+  NotificationHintChecker(fake_server::FakeServer* fake_server, DataType type)
+      : FakeServerMatchStatusChecker(fake_server), type_(type) {}
 
   bool IsExitConditionSatisfied(std::ostream* os) override {
     *os << "Waiting for a notification hint for "
@@ -279,42 +282,43 @@ class SingleClientSyncInvalidationsTest
 
   ~SingleClientSyncInvalidationsTest() override = default;
 
+  // SyncTest:
+  bool TestUsesSelfNotifications() override { return false; }
+  SyncTest::SetupSyncMode GetSetupSyncMode() const override {
+    return GetParam();
+  }
+
   [[nodiscard]] bool SetupSync() {
     if (!SyncTest::SetupSync()) {
       return false;
     }
 
-    // Wait for committing DeviceInfo with sharing_fields, it may happen
-    // asynchronously due to FCM token registration.
+    // Wait for committing DeviceInfo with sharing_fields and standalone
+    // invalidation fields, which may happen asynchronously due to FCM token
+    // registration.
     if (!device_info_helper::WaitForFullDeviceInfoCommitted(
-            GetLocalCacheGuid())) {
+            GetFakeServer(), GetLocalCacheGuid()) ||
+        !ServerDeviceInfoMatchChecker(
+             GetFakeServer(),
+             Contains(AllOf(HasCacheGuid(GetLocalCacheGuid()),
+                            InterestedDataTypesContain(syncer::BOOKMARKS),
+                            HasInstanceIdToken())))
+             .Wait()) {
       return false;
     }
 
-    // Wait for the client to download the committed DeviceInfo reflection and
-    // settle into a quiescent state.
-    //
-    // This is required because invalidation optimization flags (e.g.
-    // `devices_fcm_registration_tokens` in commit messages) are dropped
-    // whenever `DEVICE_INFO` is updated during a sync cycle (see
-    // `Syncer::GetInvalidationInfo()`).
-    //
-    // For example:
-    // 1. Local DeviceInfo with sharing fields is committed to FakeServer.
-    // 2. FakeServer generates a DEVICE_INFO invalidation.
-    // 3. If a test immediately modifies a data type (e.g. adding a bookmark),
-    //    the resulting sync cycle will download the pending DEVICE_INFO update
-    //    during GetUpdates before committing the bookmark.
-    // 4. Because DEVICE_INFO was updated in that cycle, the optimization flags
-    //    and FCM registration tokens will be omitted from the bookmark commit.
-    //
-    // AwaitQuiescence() ensures this download cycle completes before the test
-    // executes any subsequent commits.
-    return AwaitQuiescence();
-  }
+    if (!CommittedAllNudgedChangesChecker(GetSyncService(0)).Wait()) {
+      return false;
+    }
 
-  SyncTest::SetupSyncMode GetSetupSyncMode() const override {
-    return GetParam();
+    // Download the committed local DeviceInfo reflection before returning,
+    // because `Syncer::GetInvalidationInfo()` drops optimization flags (such
+    // as `devices_fcm_registration_tokens`) in any sync cycle that receives a
+    // `DEVICE_INFO` update during its pre-commit `GetUpdates`. With reflection
+    // blocking enabled, no self-invalidation is sent for the local DeviceInfo
+    // commit, so trigger an explicit refresh to advance `DEVICE_INFO`'s
+    // progress marker.
+    return GetClient(0)->TriggerRefreshAndWait({syncer::DEVICE_INFO});
   }
 
   // Injects a test DeviceInfo entity to the fake server.
@@ -377,6 +381,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
   // The local device should eventually be committed to the server.
   EXPECT_TRUE(
       ServerDeviceInfoMatchChecker(
+          GetFakeServer(),
           ElementsAre(AllOf(InterestedDataTypesAre(interested_data_types),
                             HasInstanceIdToken(fcm_token))))
           .Wait());
@@ -422,6 +427,53 @@ IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
 }
 
 IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
+                       ShouldNotDeliverSelfInvalidationOnLocalCommit) {
+  ASSERT_TRUE(SetupSync());
+
+  // Neither startup commits during `SetupSync()` nor subsequent local commits
+  // should deliver self-invalidations when reflection blocking is enabled
+  // (`!TestUsesSelfNotifications()`).
+  syncer::SyncStatus status;
+  ASSERT_TRUE(GetSyncService(0)->QueryDetailedSyncStatusForDebugging(&status));
+  ASSERT_EQ(status.notifications_received, 0);
+
+  const std::vector<sync_pb::SyncEntity> server_device_infos_before =
+      GetFakeServer()->GetSyncEntitiesByDataType(syncer::DEVICE_INFO);
+  ASSERT_THAT(server_device_infos_before, SizeIs(1));
+  const int64_t last_updated_timestamp = server_device_infos_before.front()
+                                             .specifics()
+                                             .device_info()
+                                             .last_updated_timestamp();
+
+  DeviceInfoSyncServiceFactory::GetForProfile(GetProfile(0))
+      ->GetDeviceInfoTracker()
+      ->ForcePulseForTest();
+  ASSERT_TRUE(ServerDeviceInfoMatchChecker(
+                  GetFakeServer(),
+                  ElementsAre(HasBeenUpdatedAfter(last_updated_timestamp)))
+                  .Wait());
+
+  ASSERT_TRUE(GetSyncService(0)->QueryDetailedSyncStatusForDebugging(&status));
+  EXPECT_EQ(status.notifications_received, 0);
+
+  // Inject a server-side change for a *different* data type (`BOOKMARKS`) and
+  // wait both for its notification hint to reach `FakeServer` and for the
+  // bookmark to be applied locally. Because invalidations are delivered in FIFO
+  // order and a `DEVICE_INFO` self-invalidation cannot populate `BOOKMARKS`'s
+  // notification hint, this acts as a deterministic barrier proving no async
+  // self-invalidation from the local `DEVICE_INFO` commit was in flight either.
+  const base::Uuid remote_bookmark_uuid = InjectSyncedBookmark(GetFakeServer());
+  ASSERT_TRUE(
+      NotificationHintChecker(GetFakeServer(), syncer::BOOKMARKS).Wait());
+  ASSERT_TRUE(bookmarks_helper::BookmarksUuidChecker(/*profile=*/0,
+                                                     remote_bookmark_uuid)
+                  .Wait());
+
+  ASSERT_TRUE(GetSyncService(0)->QueryDetailedSyncStatusForDebugging(&status));
+  EXPECT_EQ(status.notifications_received, 1);
+}
+
+IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
                        ShouldPopulateFCMRegistrationTokens) {
   const std::u16string kTitle = u"title";
   const std::string kRemoteDeviceCacheGuid = "other_cache_guid";
@@ -437,7 +489,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
   // Commit a new bookmark to check if the next commit message has FCM
   // registration tokens.
   AddFolder(0, GetBookmarkBarNode(0, GetStoreType()), 0, kTitle);
-  ASSERT_TRUE(ServerBookmarksEqualityChecker({{kTitle, GURL()}},
+  ASSERT_TRUE(ServerBookmarksEqualityChecker(GetFakeServer(),
+                                             {{kTitle, GURL()}},
                                              /*cryptographer=*/nullptr)
                   .Wait());
 
@@ -472,7 +525,8 @@ IN_PROC_BROWSER_TEST_P(
   // Commit a new bookmark to check if the next commit message has FCM
   // registration tokens.
   AddFolder(0, GetBookmarkBarNode(0, GetStoreType()), 0, kTitle);
-  ASSERT_TRUE(ServerBookmarksEqualityChecker({{kTitle, GURL()}},
+  ASSERT_TRUE(ServerBookmarksEqualityChecker(GetFakeServer(),
+                                             {{kTitle, GURL()}},
                                              /*cryptographer=*/nullptr)
                   .Wait());
 
@@ -557,6 +611,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
 
   // Wait until DeviceInfo is updated.
   ASSERT_TRUE(ServerDeviceInfoMatchChecker(
+                  GetFakeServer(),
                   ElementsAre(HasBeenUpdatedAfter(last_updated_timestamp)))
                   .Wait());
 
@@ -564,16 +619,17 @@ IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
   // more GetUpdates request if it was triggered.
   const std::u16string kTitle1 = u"Title 1";
   AddFolder(0, GetBookmarkBarNode(0, GetStoreType()), 0, kTitle1);
-  ASSERT_TRUE(ServerBookmarksEqualityChecker({{kTitle1, GURL()}},
+  ASSERT_TRUE(ServerBookmarksEqualityChecker(GetFakeServer(),
+                                             {{kTitle1, GURL()}},
                                              /*cryptographer=*/nullptr)
                   .Wait());
 
   const std::u16string kTitle2 = u"Title 2";
   AddFolder(0, GetBookmarkBarNode(0, GetStoreType()), 0, kTitle2);
-  ASSERT_TRUE(
-      ServerBookmarksEqualityChecker({{kTitle1, GURL()}, {kTitle2, GURL()}},
-                                     /*cryptographer=*/nullptr)
-          .Wait());
+  ASSERT_TRUE(ServerBookmarksEqualityChecker(
+                  GetFakeServer(), {{kTitle1, GURL()}, {kTitle2, GURL()}},
+                  /*cryptographer=*/nullptr)
+                  .Wait());
 
   EXPECT_EQ(0u, observer.num_nudged_get_updates_for_data_type());
 }
@@ -633,7 +689,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
   // has to be triggered right after we loaded persisted invalidations.
   GetSyncService(0)->TriggerRefresh(
       syncer::SyncService::TriggerRefreshSource::kUnknown, {syncer::BOOKMARKS});
-  EXPECT_TRUE(NotificationHintChecker(syncer::BOOKMARKS).Wait());
+  EXPECT_TRUE(
+      NotificationHintChecker(GetFakeServer(), syncer::BOOKMARKS).Wait());
 }
 
 IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
@@ -675,7 +732,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
   GetSyncService(0)->TriggerRefresh(
       syncer::SyncService::TriggerRefreshSource::kUnknown,
       {syncer::DEVICE_INFO});
-  EXPECT_TRUE(NotificationHintChecker(syncer::DEVICE_INFO).Wait());
+  EXPECT_TRUE(
+      NotificationHintChecker(GetFakeServer(), syncer::DEVICE_INFO).Wait());
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
 
@@ -686,6 +744,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
   // The local device should eventually be committed to the server. BOOKMARKS
   // should be included in interested types, since it's enabled by default.
   EXPECT_TRUE(ServerDeviceInfoMatchChecker(
+                  GetFakeServer(),
                   ElementsAre(InterestedDataTypesContain(syncer::BOOKMARKS)))
                   .Wait());
 
@@ -696,6 +755,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
   // should not be included in interested types, as it was disabled.
   EXPECT_TRUE(
       ServerDeviceInfoMatchChecker(
+          GetFakeServer(),
           ElementsAre(Not(InterestedDataTypesContain(syncer::BOOKMARKS))))
           .Wait());
 
@@ -707,6 +767,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
   // The local device should eventually be committed to the server. BOOKMARKS
   // should now be included in interested types.
   EXPECT_TRUE(ServerDeviceInfoMatchChecker(
+                  GetFakeServer(),
                   ElementsAre(InterestedDataTypesContain(syncer::BOOKMARKS)))
                   .Wait());
   // The bookmark should get synced now.
@@ -734,9 +795,9 @@ IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
   const std::string old_token =
       *SyncInvalidationsServiceFactory::GetForProfile(GetProfile(0))
            ->GetFCMRegistrationToken();
-  EXPECT_TRUE(
-      ServerDeviceInfoMatchChecker(ElementsAre(HasInstanceIdToken(old_token)))
-          .Wait());
+  EXPECT_TRUE(ServerDeviceInfoMatchChecker(
+                  GetFakeServer(), ElementsAre(HasInstanceIdToken(old_token)))
+                  .Wait());
 
   // Sign out. The FCM token should be cleared.
   GetClient(0)->SignOutPrimaryAccount();
@@ -755,9 +816,9 @@ IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
   EXPECT_FALSE(new_token.empty());
   // The new device info (including the new FCM token) should eventually be
   // committed to the server.
-  EXPECT_TRUE(
-      ServerDeviceInfoMatchChecker(Contains(HasInstanceIdToken(new_token)))
-          .Wait());
+  EXPECT_TRUE(ServerDeviceInfoMatchChecker(
+                  GetFakeServer(), Contains(HasInstanceIdToken(new_token)))
+                  .Wait());
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
@@ -769,6 +830,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientSyncInvalidationsTest,
   // server.
   ASSERT_TRUE(
       ServerDeviceInfoMatchChecker(
+          GetFakeServer(),
           ElementsAre(AllOf(InterestedDataTypesContain(syncer::BOOKMARKS),
                             HasInstanceIdToken())))
           .Wait());

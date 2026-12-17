@@ -22,6 +22,8 @@ struct CookieParams {
   bool valid;
   bool signed_out;
   bool verified;
+  std::string display_name;
+  std::string photo_url;
 };
 
 std::string GenerateOAuth2MintTokenConsentResult(
@@ -41,6 +43,10 @@ std::string CreateListAccountsResponseInBinaryFormat(
 // platforms).
 std::unique_ptr<DeviceManagementErrorDetails>
 CreateFakeDeviceManagementErrorDetails();
+
+// Creates an unsigned fake OAuth2 JWT ID token containing the `sub` (`gaia_id`)
+// claim for testing.
+std::string CreateFakeIdToken(const GaiaId& gaia_id);
 
 }  // namespace gaia
 

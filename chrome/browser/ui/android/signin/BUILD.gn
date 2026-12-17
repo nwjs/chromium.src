@@ -65,6 +65,8 @@ android_library("java") {
   ]
   sources = [
     "java/src/org/chromium/chrome/browser/ui/signin/AccountPreviewPreferenceStringUtils.java",
+    "java/src/org/chromium/chrome/browser/ui/signin/AiTierPillDrawable.java",
+    "java/src/org/chromium/chrome/browser/ui/signin/AiTierPillUtils.java",
     "java/src/org/chromium/chrome/browser/ui/signin/BottomSheetSigninAndHistorySyncConfig.java",
     "java/src/org/chromium/chrome/browser/ui/signin/BottomSheetSigninAndHistorySyncCoordinator.java",
     "java/src/org/chromium/chrome/browser/ui/signin/BottomSheetSigninAndHistorySyncCoordinatorSupplier.java",
@@ -119,9 +121,14 @@ android_library("java") {
     "java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FreManagementNoticeDialogHelper.java",
     "java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninConfig.java",
     "java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninCoordinator.java",
+    "java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninEffect.java",
+    "java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninEvent.java",
     "java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninLoadPoint.java",
     "java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninMediator.java",
+    "java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninMediatorLegacy.java",
     "java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninProperties.java",
+    "java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninReducer.java",
+    "java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninState.java",
     "java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninView.java",
     "java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninViewBinder.java",
     "java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/UMADialogCoordinator.java",
@@ -230,6 +237,8 @@ robolectric_library("junit") {
     "java/src/org/chromium/chrome/browser/ui/signin/signin_promo/SigninPromoDelegateTest.java",
     "java/src/org/chromium/chrome/browser/ui/signin/signin_promo/SigninPromoMediatorTest.java",
     "junit/src/org/chromium/chrome/browser/ui/signin/AccountPreviewPreferenceStringUtilsUnitTest.java",
+    "junit/src/org/chromium/chrome/browser/ui/signin/AiTierPillDrawableUnitTest.java",
+    "junit/src/org/chromium/chrome/browser/ui/signin/AiTierPillUtilsTest.java",
     "junit/src/org/chromium/chrome/browser/ui/signin/AiTierRingDimensTest.java",
     "junit/src/org/chromium/chrome/browser/ui/signin/BottomSheetSigninAndHistorySyncConfigTest.java",
     "junit/src/org/chromium/chrome/browser/ui/signin/ForcedSigninControllerTest.java",
@@ -247,6 +256,7 @@ robolectric_library("junit") {
     "junit/src/org/chromium/chrome/browser/ui/signin/account_picker/WebSigninAccountPickerDelegateTest.java",
     "junit/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FreManagementNoticeDialogHelperTest.java",
     "junit/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninMediatorTest.java",
+    "junit/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninReducerTest.java",
     "junit/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninViewBinderTest.java",
   ]
   deps = [
@@ -256,6 +266,7 @@ robolectric_library("junit") {
     "//base:base_java_test_support",
     "//base:base_java_test_support_uncommon",
     "//base:base_junit_test_support",
+    "//base:service_loader_java",
     "//base:supplier_java",
     "//chrome/browser/android/lifecycle:java",
     "//chrome/browser/feature_engagement:java",
@@ -264,6 +275,7 @@ robolectric_library("junit") {
     "//chrome/browser/prefs/android:java",
     "//chrome/browser/privacy:privacy_preference_manager_java",
     "//chrome/browser/profiles/android:java",
+    "//chrome/browser/profiles/android:test_support_java",
     "//chrome/browser/signin/services/android:java",
     "//chrome/browser/sync/android:java",
     "//chrome/browser/tab:java",
@@ -332,6 +344,7 @@ android_library("javatests") {
     "//chrome/browser/password_manager/android:java",
     "//chrome/browser/preferences:java",
     "//chrome/browser/profiles/android:java",
+    "//chrome/browser/profiles/android:test_support_java",
     "//chrome/browser/signin/services/android:java",
     "//chrome/browser/sync/android:java",
     "//chrome/browser/ui/android/enterprise_signals_disclaimer:java",
@@ -378,6 +391,7 @@ android_library("unit_device_javatests") {
   testonly = true
   resources_package = "org.chromium.chrome.browser.ui.signin"
   sources = [
+    "java/src/org/chromium/chrome/browser/ui/signin/AiTierPillDrawableRenderTest.java",
     "java/src/org/chromium/chrome/browser/ui/signin/ConfirmManagedSyncDataDialogTest.java",
     "java/src/org/chromium/chrome/browser/ui/signin/account_picker/AccountPickerDialogTest.java",
     "java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/UMADialogTest.java",
@@ -399,6 +413,7 @@ android_library("unit_device_javatests") {
     "//chrome/test/android:chrome_java_integration_test_support",
     "//components/browser_ui/modaldialog/android:java",
     "//components/browser_ui/styles/android:java",
+    "//components/browser_ui/theme/android:java_resources",
     "//components/externalauth/android:java",
     "//components/prefs/android:java",
     "//components/signin/core/browser:signin_enums_java",

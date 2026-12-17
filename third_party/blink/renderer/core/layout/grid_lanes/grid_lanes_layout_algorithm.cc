@@ -4,6 +4,9 @@
 
 #include "third_party/blink/renderer/core/layout/grid_lanes/grid_lanes_layout_algorithm.h"
 
+#include <algorithm>
+
+#include "base/containers/span.h"
 #include "base/notreached.h"
 #include "third_party/blink/renderer/core/layout/fragmentation_utils.h"
 #include "third_party/blink/renderer/core/layout/grid/grid_baseline_accumulator.h"
@@ -26,7 +29,63 @@
 
 namespace blink {
 
+// Per-item layout state shared by row and column fragmentation. Columns commit
+// results immediately; rows retain them until whole-row break decisions are
+// complete, and reuse this state when relayout is needed for row expansion.
+struct GridLanesFragmentationItem {
+  DISALLOW_NEW();
+
+  GridLanesFragmentationItem(const GridLanesItemData* data,
+                             const BlockBreakToken* token,
+                             wtf_size_t lane_idx)
+      : data(data), token(token), lane_idx(lane_idx) {}
+
+  void Trace(Visitor* visitor) const {
+    visitor->Trace(data);
+    visitor->Trace(token);
+    visitor->Trace(result);
+  }
+  Member<const GridLanesItemData> data;
+  Member<const BlockBreakToken> token;
+  Member<const LayoutResult> result;
+  LogicalOffset offset;
+  LogicalRect area;
+  wtf_size_t lane_idx;
+  bool min_block_size_should_encompass_intrinsic_size = false;
+};
+
+struct GridLanesPlacedItem {
+  DISALLOW_NEW();
+
+  GridLanesPlacedItem(const LayoutResult* result,
+                      const LogicalOffset& offset,
+                      const BoxStrut& margins)
+      : result(result), offset(offset), margins(margins) {}
+
+  void Trace(Visitor* visitor) const { visitor->Trace(result); }
+
+  Member<const LayoutResult> result;
+  LogicalOffset offset;
+  BoxStrut margins;
+};
+
 namespace {
+
+struct ReadingFlowItem {
+  DISALLOW_NEW();
+
+ public:
+  void Trace(Visitor* visitor) const { visitor->Trace(item); }
+
+  Member<GridItemData> item;
+  LayoutUnit end_offset;
+  LayoutUnit stacking_size;
+};
+
+struct ReadingLane {
+  wtf_size_t next_item_idx = 0;
+  wtf_size_t end_idx = 0;
+};
 
 LayoutUnit StackingAxisGap(const ComputedStyle& style,
                            LogicalSize percentage_resolution_size) {
@@ -64,6 +123,17 @@ GridSizingTree BuildAndSizeSubgridSizingTree(
   return sizing_tree;
 }
 
+wtf_size_t FindRowGroupEnd(
+    const HeapVector<GridLanesFragmentationItem>& row_items,
+    wtf_size_t begin) {
+  const wtf_size_t row_idx = row_items[begin].lane_idx;
+  wtf_size_t end = begin + 1;
+  while (end < row_items.size() && row_items[end].lane_idx == row_idx) {
+    ++end;
+  }
+  return end;
+}
+
 }  // namespace
 
 GridLanesLayoutAlgorithm::GridLanesLayoutAlgorithm(
@@ -97,6 +167,17 @@ GridLanesLayoutAlgorithm::GridLanesLayoutAlgorithm(
             grid_lanes_max_available_size_.block_size =
                 (block_size - BorderScrollbarPadding().BlockSum())
                     .ClampNegativeToZero();
+  }
+}
+
+void GridLanesLayoutAlgorithm::SetupRelayoutData(
+    const GridLanesLayoutAlgorithm& previous,
+    RelayoutType relayout_type) {
+  LayoutAlgorithm::SetupRelayoutData(previous, relayout_type);
+  if (relayout_type == kRelayoutWithNewRowSizes) {
+    CHECK(previous.row_growth_relayout_state_);
+    row_growth_relayout_state_ = previous.row_growth_relayout_state_;
+    stacking_axis_size_ = previous.stacking_axis_size_;
   }
 }
 
@@ -231,6 +312,111 @@ MinMaxSizesResult GridLanesLayoutAlgorithm::ComputeMinMaxSizes(
   return {intrinsic_sizes, depends_on_block_constraints};
 }
 
+LayoutUnit GridLanesLayoutAlgorithm::ComputeSubgridStackingSize(
+    const GridSizingSubtree& sizing_subtree,
+    SizingConstraint sizing_constraint) {
+  CHECK(sizing_subtree.HasValidRootFor(Node()));
+  const auto direction = Style().GridLanesTrackSizingDirection();
+  auto& layout_data = sizing_subtree.LayoutData();
+  CHECK(layout_data.HasSubgriddedAxis(direction));
+  const auto& tracks =
+      direction == kForColumns ? layout_data.Columns() : layout_data.Rows();
+  if (tracks.HasIndefiniteSet()) {
+    sizing_subtree.SetSubgridHasIndefiniteStandaloneAxis();
+    if (sizing_constraint == SizingConstraint::kLayout) {
+      // Layout measurement cannot use unresolved inherited geometry.
+      sizing_constraint = SizingConstraint::kMaxContent;
+    }
+  }
+
+  bool must_invalidate_placement_cache = false;
+  auto* items = Node().ConstructGridItems(Node().CachedLineResolver(),
+                                          &must_invalidate_placement_cache);
+  CHECK(!must_invalidate_placement_cache);
+  if (items->IsEmpty()) {
+    return LayoutUnit();
+  }
+
+  GridLanesRunningPositions running_positions(
+      tracks, Style(),
+      ResolveFitToleranceForGridLanes(Style(), grid_lanes_available_size_));
+  const auto stacking_gap =
+      StackingAxisGap(Style(), grid_lanes_available_size_);
+  RunGridLanesPlacementPhase(
+      *items, &sizing_subtree, /*layout_subtree=*/nullptr, layout_data,
+      sizing_constraint, stacking_gap, PlacementPhase::kMeasureSubgridStacking,
+      /*baseline_accumulator=*/nullptr, running_positions);
+  return running_positions.GetStackingAxisSizeForSpan(
+             GridSpan::TranslatedDefiniteGridSpan(
+                 /*start_line=*/0,
+                 /*end_line=*/tracks.EndLineOfImplicitGrid())) -
+         stacking_gap;
+}
+
+LayoutUnit GridLanesLayoutAlgorithm::ComputeSubgridItemStackingSize(
+    const GridSizingSubtree& child_subtree,
+    const SubgriddedItemData& item,
+    const ConstraintSpace& space,
+    SizingConstraint sizing_constraint) {
+  const auto& node = item->node;
+  auto MinMaxSizesFunc = [&](SizeType type) -> MinMaxSizesResult {
+    if (item.IsSubgrid()) {
+      return ComputeMinMaxSizesForSubgrid(node, child_subtree, space);
+    }
+    return node.ComputeMinMaxSizes(node.Style().GetWritingMode(), type, space,
+                                   MinMaxSizesInput::UnconstrainedUntriaged());
+  };
+  const bool is_inline_stacking_axis =
+      (Style().GridLanesTrackSizingDirection() == kForColumns) !=
+      item->is_parallel_with_root_grid;
+  if (is_inline_stacking_axis) {
+    const auto sizes =
+        ComputeMinAndMaxContentContributionForSelf(node, space, MinMaxSizesFunc)
+            .sizes;
+    return sizing_constraint == SizingConstraint::kMinContent ? sizes.min_size
+                                                              : sizes.max_size;
+  }
+  if (item.IsSubgrid()) {
+    return ComputeBlockSizeForSubgrid(child_subtree, *item, space,
+                                      sizing_constraint);
+  }
+
+  const LayoutResult* result;
+  if (space.AvailableSize().inline_size == kIndefiniteSize) {
+    const auto sizes =
+        ComputeMinAndMaxContentContributionForSelf(node, space, MinMaxSizesFunc)
+            .sizes;
+    const auto fallback_space = CreateConstraintSpaceForMeasure(
+        item, /*opt_fixed_inline_size=*/sizes.max_size,
+        /*make_grid_axis_definite=*/true, /*is_for_min_max_sizing=*/true,
+        /*opt_layout_subtree=*/nullptr, /*is_for_subgrid_stacking=*/true);
+    result = LayoutGridItemForMeasure(*item, fallback_space, sizing_constraint);
+  } else {
+    result = LayoutGridItemForMeasure(*item, space, sizing_constraint);
+  }
+  return LogicalBoxFragment(
+             node.Style().GetWritingDirection(),
+             To<PhysicalBoxFragment>(result->GetPhysicalFragment()))
+      .BlockSize();
+}
+
+MinMaxSizesResult GridLanesLayoutAlgorithm::ComputeSubgridMinMaxSizes(
+    const GridSizingSubtree& sizing_subtree) {
+  CHECK_EQ(Style().GridLanesTrackSizingDirection(), kForRows);
+  const auto size = ComputeSubgridStackingSize(sizing_subtree,
+                                               SizingConstraint::kMaxContent) +
+                    BorderScrollbarPadding().InlineSum();
+  return {{size, size}, !sizing_subtree.GetGridItems().IsEmpty()};
+}
+
+LayoutUnit GridLanesLayoutAlgorithm::ComputeSubgridIntrinsicBlockSize(
+    const GridSizingSubtree& sizing_subtree,
+    SizingConstraint sizing_constraint) {
+  CHECK_EQ(Style().GridLanesTrackSizingDirection(), kForColumns);
+  return ComputeSubgridStackingSize(sizing_subtree, sizing_constraint) +
+         BorderScrollbarPadding().BlockSum();
+}
+
 void GridLanesLayoutAlgorithm::ApplyTrackReverseOverflowShift(
     GridLayoutData* layout_data,
     LayoutUnit total_intrinsic_block_size) {
@@ -270,21 +456,46 @@ void GridLanesLayoutAlgorithm::ApplyTrackReverseOverflowShift(
   }
 }
 
-const LayoutResult* GridLanesLayoutAlgorithm::Layout() {
-  const LayoutResult* result = LayoutInternal();
-  if (result->Status() == LayoutResult::kNeedsEarlierBreak) {
+const LayoutResult* GridLanesLayoutAlgorithm::FinishLayout(
+    const LayoutResult* result) {
+  const LayoutResult::EStatus status = result->Status();
+  if (status != LayoutResult::kNeedsEarlierBreak &&
+      status != LayoutResult::kDisableFragmentation) {
+    return result;
+  }
+
+  // Clear only the row-growth bit so the full relayout can start its own
+  // row-growth retries without inheriting the prepared state.
+  relayout_mode_ &= ~kRelayoutWithNewRowSizes;
+  if (status == LayoutResult::kNeedsEarlierBreak) {
     return RelayoutAndBreakEarlier<GridLanesLayoutAlgorithm>(
         *result->GetEarlyBreak(), &column_early_breaks_);
   }
-  if (result->Status() == LayoutResult::kDisableFragmentation) {
-    // This container is clipped, and we reached the block-end. Lay the rest out
-    // as one fragment.
-    return RelayoutWithoutFragmentation<GridLanesLayoutAlgorithm>();
-  }
-  return result;
+
+  // This container is clipped, and we reached the block-end. Lay the rest out
+  // as one fragment.
+  return RelayoutWithoutFragmentation<GridLanesLayoutAlgorithm>();
 }
 
-const LayoutResult* GridLanesLayoutAlgorithm::LayoutInternal() {
+struct GridLanesLayoutAlgorithm::FragmentationState {
+  STACK_ALLOCATED();
+
+ public:
+  GridLanesDataVector& grid_lanes;
+  const GridLayoutSubtree& grid_layout_subtree;
+  GridLayoutData& layout_data;
+  GridSizingTree* sizing_tree;
+  const GridItems* grid_items;
+  LayoutUnit total_intrinsic_block_size;
+  HeapVector<Member<LayoutBox>>& oof_children;
+  wtf_size_t first_eligible_row_idx = 0;
+};
+
+const LayoutResult* GridLanesLayoutAlgorithm::Layout() {
+  if (row_growth_relayout_state_) {
+    return LayoutFragmented(*row_growth_relayout_state_);
+  }
+
   HeapVector<Member<LayoutBox>> oof_children;
   const auto& node = Node();
   const auto& border_scrollbar_padding = BorderScrollbarPadding();
@@ -293,16 +504,11 @@ const LayoutResult* GridLanesLayoutAlgorithm::LayoutInternal() {
   const bool is_for_columns = grid_axis_direction == kForColumns;
 
   LayoutUnit total_intrinsic_block_size;
-  LayoutUnit previously_consumed_block_size;
-  if (GetBreakToken()) {
-    previously_consumed_block_size = GetBreakToken()->ConsumedBlockSize();
-  }
-
   GridLanesDataVector grid_lanes;
   const GridLayoutSubtree* grid_layout_subtree = nullptr;
   GridLayoutData* layout_data = nullptr;
   std::optional<GridLanesGapAccumulator> gap_accumulator;
-  std::optional<GridLanesGapGeometryState> gap_geometry_state;
+  GridLanesGapGeometryState gap_geometry_state;
 
   GridItems* grid_items = nullptr;
   std::optional<GridSizingTree> sizing_tree;
@@ -345,6 +551,8 @@ const LayoutResult* GridLanesLayoutAlgorithm::LayoutInternal() {
         !InvolvedInBlockFragmentation(container_builder_)) {
       gap_accumulator.emplace(style);
       gap_accumulator->BuildMainGaps(track_collection);
+      gap_geometry_state.stacking_gap =
+          StackingAxisGap(style, grid_lanes_available_size_);
     }
     const bool has_main_gap_decorations =
         gap_accumulator && gap_accumulator->HasMainGaps();
@@ -355,18 +563,14 @@ const LayoutResult* GridLanesLayoutAlgorithm::LayoutInternal() {
           ResolveFitToleranceForGridLanes(style, grid_lanes_available_size_),
           grid_items->HasStackingAxisAlignment(), has_main_gap_decorations);
 
-      const bool is_stacking_axis_reading_flow =
-          style.ReadingFlow() == EReadingFlow::kGridLanesTrack;
+      const bool has_visual_reading_flow =
+          style.ReadingFlow() == EReadingFlow::kGridLanesTrack ||
+          style.ReadingFlow() == EReadingFlow::kGridLanesFlow;
       GridLanesDataVector* out_grid_lanes =
           (InvolvedInBlockFragmentation(container_builder_) ||
-           gap_accumulator || is_stacking_axis_reading_flow)
+           gap_accumulator || has_visual_reading_flow)
               ? &grid_lanes
               : nullptr;
-      GridLanesGapGeometryState* out_gap_geometry_state = nullptr;
-      if (gap_accumulator) {
-        out_gap_geometry_state = &gap_geometry_state.emplace();
-      }
-
       // For standalone grid-lanes, `sizing_subtree` remains the single source
       // of truth during placement. A grid-lanes subgrid has no local sizing
       // tree and instead uses finalized geometry inherited through
@@ -379,12 +583,11 @@ const LayoutResult* GridLanesLayoutAlgorithm::LayoutInternal() {
           *grid_items, sizing_subtree ? &sizing_subtree : nullptr,
           grid_layout_subtree, *layout_data, running_positions,
           &total_intrinsic_block_size, SizingConstraint::kLayout,
-          out_grid_lanes, out_gap_geometry_state);
+          out_grid_lanes, gap_accumulator ? &gap_geometry_state : nullptr);
 
-      SetReadingFlowNodes(*grid_items, grid_lanes);
       if (has_main_gap_decorations) {
         gap_accumulator->CaptureEmptyOpenings(running_positions,
-                                              *gap_geometry_state);
+                                              gap_geometry_state);
       }
     }
 
@@ -409,29 +612,108 @@ const LayoutResult* GridLanesLayoutAlgorithm::LayoutInternal() {
           MakeGarbageCollected<GridLayoutSubtree>(sizing_tree->FinalizeTree());
     }
 
-    intrinsic_block_size_ = border_scrollbar_padding.block_start;
-    if (PlaceGridLanesItemsForFragmentation(grid_lanes, *grid_layout_subtree,
-                                            &total_intrinsic_block_size) ==
-        BreakStatus::kNeedsEarlierBreak) {
-      return container_builder_.Abort(LayoutResult::kNeedsEarlierBreak);
+    FragmentationState state{
+        grid_lanes,   *grid_layout_subtree,
+        *layout_data, sizing_tree ? &*sizing_tree : nullptr,
+        grid_items,   total_intrinsic_block_size,
+        oof_children};
+    const LayoutResult* result = LayoutFragmented(state);
+    // Retry from this algorithm each time so every pass gets a fresh builder
+    // without nesting row-growth relayouts.
+    while (result->Status() ==
+           LayoutResult::kNeedsRelayoutWithGridLanesRowGrowth) {
+      row_growth_relayout_state_ = &state;
+      result = Relayout<GridLanesLayoutAlgorithm>(kRelayoutWithNewRowSizes);
+      row_growth_relayout_state_ = nullptr;
     }
-
-    if (grid_lanes.empty() && node.HasLineIfEmpty()) {
-      intrinsic_block_size_ =
-          (total_intrinsic_block_size - border_scrollbar_padding.block_end -
-           previously_consumed_block_size)
-              .ClampNegativeToZero();
-    }
-
-    intrinsic_block_size_ += border_scrollbar_padding.block_end;
-    intrinsic_block_size_ = ClampIntrinsicBlockSize(
-        GetConstraintSpace(), node, GetBreakToken(), border_scrollbar_padding,
-        intrinsic_block_size_);
-  } else {
-    intrinsic_block_size_ = total_intrinsic_block_size;
+    return result;
   }
 
-  const auto block_size = ComputeBlockSizeForFragment(
+  if (grid_items && !grid_items->IsEmpty()) {
+    SetReadingFlowNodes(*grid_items, grid_lanes);
+  }
+  intrinsic_block_size_ = total_intrinsic_block_size;
+  const LayoutUnit block_size =
+      SetFinalFragmentGeometry(*layout_data, total_intrinsic_block_size);
+#if DCHECK_IS_ON()
+  container_builder_.CheckNoBlockFragmentation();
+#endif
+
+  if (gap_accumulator) {
+    // Final stacking-axis content box, now that the block size is resolved.
+    // For row containers the stacking axis is inline and already definite.
+    const LayoutUnit final_stacking_size =
+        is_for_columns ? block_size : container_builder_.InlineSize();
+    const LayoutUnit content_box_start =
+        is_for_columns ? border_scrollbar_padding.block_start
+                       : border_scrollbar_padding.inline_start;
+    const LayoutUnit content_box_end =
+        final_stacking_size - (is_for_columns
+                                   ? border_scrollbar_padding.block_end
+                                   : border_scrollbar_padding.inline_end);
+
+    // `MainGap`s span the final container content box (or the content when it
+    // overflows). Explicit stacking-axis content alignment uses the bounds
+    // captured during placement.
+    LayoutUnit stacking_content_start = content_box_start;
+    LayoutUnit stacking_content_end =
+        std::max(content_box_end, content_box_start + stacking_axis_size_);
+    if (const auto& bounds = gap_geometry_state.explicit_content_bounds) {
+      stacking_content_start = bounds->start;
+      stacking_content_end = bounds->end;
+    }
+
+    container_builder_.SetGapGeometry(gap_accumulator->FinalizeGapGeometry(
+        grid_lanes, gap_geometry_state, stacking_content_start,
+        stacking_content_end, container_builder_));
+  }
+
+  return FinishLayout(BuildFragment(
+      *layout_data, sizing_tree ? &*sizing_tree : nullptr, grid_layout_subtree,
+      grid_lanes, total_intrinsic_block_size, block_size, oof_children));
+}
+
+const LayoutResult* GridLanesLayoutAlgorithm::LayoutFragmented(
+    FragmentationState& state) {
+  const LayoutResult::EStatus pass_result = PlaceGridLanesItemsForFragmentation(
+      state.grid_lanes, state.grid_layout_subtree,
+      &state.first_eligible_row_idx, &state.total_intrinsic_block_size);
+  if (pass_result != LayoutResult::kSuccess) {
+    return FinishLayout(container_builder_.Abort(pass_result));
+  }
+
+  if (state.grid_items && !state.grid_items->IsEmpty()) {
+    SetReadingFlowNodes(*state.grid_items, state.grid_lanes);
+  }
+  const auto& padding = BorderScrollbarPadding();
+  const auto* token = GetBreakToken();
+  if (state.grid_lanes.empty() && Node().HasLineIfEmpty()) {
+    const LayoutUnit consumed =
+        token ? token->ConsumedBlockSize() : LayoutUnit();
+    intrinsic_block_size_ =
+        (state.total_intrinsic_block_size - padding.block_end - consumed)
+            .ClampNegativeToZero();
+  }
+  intrinsic_block_size_ =
+      ClampIntrinsicBlockSize(GetConstraintSpace(), Node(), token, padding,
+                              intrinsic_block_size_ + padding.block_end);
+  const LayoutUnit block_size = SetFinalFragmentGeometry(
+      state.layout_data, state.total_intrinsic_block_size);
+  if (FinishFragmentation(&container_builder_) ==
+      BreakStatus::kDisableFragmentation) {
+    return FinishLayout(
+        container_builder_.Abort(LayoutResult::kDisableFragmentation));
+  }
+  return FinishLayout(BuildFragment(
+      state.layout_data, state.sizing_tree, &state.grid_layout_subtree,
+      state.grid_lanes, state.total_intrinsic_block_size, block_size,
+      state.oof_children));
+}
+
+LayoutUnit GridLanesLayoutAlgorithm::SetFinalFragmentGeometry(
+    const GridLayoutData& layout_data,
+    LayoutUnit total_intrinsic_block_size) {
+  const LayoutUnit block_size = ComputeBlockSizeForFragment(
       GetConstraintSpace(), Node(), BorderPadding(),
       contain_intrinsic_block_size_.value_or(total_intrinsic_block_size),
       container_builder_.InlineSize());
@@ -442,9 +724,11 @@ const LayoutResult* GridLanesLayoutAlgorithm::LayoutInternal() {
   // track area, matching grid's behavior. The grid axis dimension comes from
   // the track sizes, and the stacking axis dimension comes from the placed
   // items.
-  if (node.IsScrollContainer()) {
+  if (Node().IsScrollContainer()) {
+    const bool is_for_columns =
+        Style().GridLanesTrackSizingDirection() == kForColumns;
     const auto& track_collection =
-        is_for_columns ? layout_data->Columns() : layout_data->Rows();
+        is_for_columns ? layout_data.Columns() : layout_data.Rows();
 
     LogicalOffset offset;
     LogicalSize size;
@@ -461,66 +745,24 @@ const LayoutResult* GridLanesLayoutAlgorithm::LayoutInternal() {
     container_builder_.SetInflowBounds(LogicalRect(offset, size));
   }
   container_builder_.SetMayHaveDescendantAboveBlockStart(false);
+  return block_size;
+}
 
-  if (InvolvedInBlockFragmentation(container_builder_)) {
-    BreakStatus status = FinishFragmentation(&container_builder_);
-    if (status == BreakStatus::kDisableFragmentation) {
-      return container_builder_.Abort(LayoutResult::kDisableFragmentation);
-    }
-  } else {
-#if DCHECK_IS_ON()
-    // If we're not participating in a fragmentation context, no block
-    // fragmentation related fields should have been set.
-    container_builder_.CheckNoBlockFragmentation();
-#endif
-
-    if (gap_accumulator) {
-      CHECK_EQ(gap_geometry_state.has_value(), !grid_items->IsEmpty());
-
-      // Final stacking-axis content box, now that the block size is resolved.
-      // For row containers the stacking axis is inline and already definite.
-      const LayoutUnit final_stacking_size =
-          is_for_columns ? block_size : container_builder_.InlineSize();
-      const LayoutUnit content_box_start =
-          is_for_columns ? border_scrollbar_padding.block_start
-                         : border_scrollbar_padding.inline_start;
-      const LayoutUnit content_box_end =
-          final_stacking_size - (is_for_columns
-                                     ? border_scrollbar_padding.block_end
-                                     : border_scrollbar_padding.inline_end);
-
-      // `MainGap`s span the final container content box (or the content when it
-      // overflows). Explicit stacking-axis content alignment uses the bounds
-      // captured during placement.
-      LayoutUnit stacking_content_start = content_box_start;
-      LayoutUnit stacking_content_end =
-          std::max(content_box_end, content_box_start + stacking_axis_size_);
-      GridLanesGapGeometryState state;
-      if (gap_geometry_state) {
-        state = *gap_geometry_state;
-        if (const auto& bounds = state.explicit_content_bounds) {
-          stacking_content_start = bounds->start;
-          stacking_content_end = bounds->end;
-        }
-      } else {
-        // No items means no `CrossGap`s, so only the stacking-axis gutter size
-        // is read from `state`.
-        state.stacking_gap = StackingAxisGap(style, grid_lanes_available_size_);
-      }
-
-      container_builder_.SetGapGeometry(gap_accumulator->FinalizeGapGeometry(
-          grid_lanes, state, stacking_content_start, stacking_content_end,
-          container_builder_));
-    }
-  }
-
+const LayoutResult* GridLanesLayoutAlgorithm::BuildFragment(
+    GridLayoutData& layout_data,
+    GridSizingTree* sizing_tree,
+    const GridLayoutSubtree* grid_layout_subtree,
+    GridLanesDataVector& grid_lanes,
+    LayoutUnit total_intrinsic_block_size,
+    LayoutUnit block_size,
+    HeapVector<Member<LayoutBox>>& oof_children) {
   // Place out-of-flow items after setting the intrinsic block size, since
   // out-of-flow items don't contribute to the intrinsic size of the container.
   if (!oof_children.empty()) {
-    PlaceOutOfFlowItems(*layout_data, block_size, oof_children);
+    PlaceOutOfFlowItems(layout_data, block_size, oof_children);
   }
 
-  container_builder_.SetGridLayoutData(layout_data);
+  container_builder_.SetGridLayoutData(&layout_data);
 
   if (sizing_tree) {
     sizing_tree->ReleaseTrackSizingData();
@@ -548,9 +790,9 @@ void GridLanesLayoutAlgorithm::SetReadingFlowNodes(
   const EReadingFlow reading_flow = style.ReadingFlow();
   const bool is_for_columns =
       style.GridLanesTrackSizingDirection() == kForColumns;
-  // TODO(celestepan): Handle reading-flow: grid-lanes-flow across the tracks.
   if (reading_flow != EReadingFlow::kGridLanesOrder &&
-      reading_flow != EReadingFlow::kGridLanesTrack) {
+      reading_flow != EReadingFlow::kGridLanesTrack &&
+      reading_flow != EReadingFlow::kGridLanesFlow) {
     return;
   }
 
@@ -568,22 +810,136 @@ void GridLanesLayoutAlgorithm::SetReadingFlowNodes(
       add_item_to_reading_flow_nodes(item);
     }
   } else {
-    // TODO(celestepan): Support reading-flow that follows flow order rather
-    // than visual order.
-    GridLanesItemIterator item_iterator(
-        grid_lanes, /*break_token=*/nullptr,
-        style.IsReverseGridLanesFillDirection()
-            ? GridLanesItemIterator::kPreorder
-            : GridLanesItemIterator::kPostorder,
-        GridLanesItemIterator::kStackingAxisReadingFlow, is_for_columns);
-    for (auto entry = item_iterator.NextEntry(); !entry.IsNull();
-         entry = item_iterator.NextEntry()) {
-      if (!entry.grid_lanes_item) {
-        // This is an out-of-flow positioned element that's resumed after a
-        // break.
-        continue;
+    GridLanesItemIterator item_iterator(grid_lanes, /*break_token=*/nullptr,
+                                        style.IsReverseGridLanesFillDirection()
+                                            ? GridLanesItemIterator::kPreorder
+                                            : GridLanesItemIterator::kPostorder,
+                                        GridLanesItemIterator::kReadingFlow,
+                                        is_for_columns);
+    if (reading_flow == EReadingFlow::kGridLanesTrack) {
+      for (auto entry = item_iterator.NextEntry(); !entry.IsNull();
+           entry = item_iterator.NextEntry()) {
+        if (!entry.grid_lanes_item) {
+          // This is an out-of-flow positioned element that's resumed after a
+          // break.
+          continue;
+        }
+        add_item_to_reading_flow_nodes(*entry.grid_lanes_item->item);
       }
-      add_item_to_reading_flow_nodes(*entry.grid_lanes_item->item);
+    } else {
+      // A list of all the items (in kGridLanesTrack order), along with the
+      // additional information that will be needed to determine their
+      // kGridLanesFlow reading flow order.
+      HeapVector<ReadingFlowItem> items;
+      items.ReserveInitialCapacity(grid_items.Size());
+
+      // A map from lane index to the next item to process and the exclusive end
+      // of that lane's items.
+      Vector<ReadingLane> reading_lanes(grid_lanes.size());
+
+      // An ordered list of all the lanes (identified by index) that have items
+      // not yet added to the reading flow.
+      Vector<wtf_size_t> active_lanes;
+      active_lanes.ReserveInitialCapacity(grid_lanes.size());
+
+      // Run through all the items in kGridLanesTrack order, populating all of
+      // the above variables.
+      for (auto entry = item_iterator.NextEntry(); !entry.IsNull();
+           entry = item_iterator.NextEntry()) {
+        if (!entry.grid_lanes_item) {
+          // Token-only entries are resumed out-of-flow descendants.
+          continue;
+        }
+        const wtf_size_t lane_idx = entry.grid_lane_idx;
+        auto& reading_lane = reading_lanes[lane_idx];
+        // If this entry will be the first item in its lane (i.e. the lane has
+        // no 'end' yet), record the planned item index as the 'next' item in
+        // the lane, and mark the lane as active.
+        if (reading_lane.end_idx == 0) {
+          reading_lane.next_item_idx = items.size();
+          active_lanes.push_back(lane_idx);
+        }
+
+        // Fetch the relevant placement data for this item - namely, using the
+        // logical stacking axis (block for columns, inline for rows), the
+        // stacking size of the item (for later determining overlap percentages)
+        // and the end offset of the item (for later determining reading flow
+        // region divisions).
+        const auto& data = *entry.grid_lanes_item->grid_lanes_placement_data;
+        LogicalOffset offset;
+        LayoutUnit stacking_size;
+        if (GetConstraintSpace().HasBlockFragmentation()) {
+          // The collection pass retains geometry before fragmentation, so we
+          // can use that here.
+          offset = data.placement_data.offset;
+          stacking_size = data.stacking_axis_length;
+        } else {
+          // Use the final child geometry, including deferred fill-reverse and
+          // stacking-axis self-alignment.
+          const auto& child =
+              container_builder_.Children()[data.builder_child_index];
+          offset = child.offset;
+          const LogicalBoxFragment fragment(
+              container_builder_.GetWritingDirection(),
+              To<PhysicalBoxFragment>(*child.fragment));
+          stacking_size =
+              is_for_columns ? fragment.BlockSize() : fragment.InlineSize();
+        }
+        const LayoutUnit start =
+            is_for_columns ? offset.block_offset : offset.inline_offset;
+        const LayoutUnit end = start + stacking_size;
+
+        items.push_back(
+            ReadingFlowItem{entry.grid_lanes_item->item, end, stacking_size});
+
+        // Mark the end of this lane assuming this was the last item in the
+        // lane. If there are more items in this lane, this value will be
+        // updated as they are reached.
+        reading_lane.end_idx = items.size();
+      }
+
+      while (!active_lanes.empty()) {
+        LayoutUnit region_end_offset = LayoutUnit::Min();
+        // Look at the next unhandled item in each lane and bump out the
+        // `region_end_offset` to the furthest one out. This establishes our
+        // reading region.
+        for (wtf_size_t lane_idx : active_lanes) {
+          const auto& reading_lane = reading_lanes[lane_idx];
+          region_end_offset = std::max(
+              region_end_offset, items[reading_lane.next_item_idx].end_offset);
+        }
+
+        // Go through each lane, add the first item, and continue adding
+        // additional items to the reading flow until we find one that extends
+        // more than 1/3 past the current reading region (or we reach the end of
+        // the lane). This is a provisional heuristic, pending resolution of
+        // https://github.com/w3c/csswg-drafts/issues/5675.
+        wtf_size_t active_lane_count = 0;
+        for (wtf_size_t lane_idx : active_lanes) {
+          auto& reading_lane = reading_lanes[lane_idx];
+          bool is_first = true;
+          for (auto& index = reading_lane.next_item_idx;
+               index < reading_lane.end_idx; ++index) {
+            if (!is_first) {
+              const auto& item = items[index];
+              const LayoutUnit overflow =
+                  (item.end_offset - region_end_offset).ClampNegativeToZero();
+              // Compare in raw units to keep the exact 1/3 boundary. A
+              // zero-sized item beyond region_end_offset also fails this test.
+              if (int64_t{overflow.RawValue()} * 3 >
+                  int64_t{item.stacking_size.RawValue()}) {
+                break;
+              }
+            }
+            add_item_to_reading_flow_nodes(*items[index].item);
+            is_first = false;
+          }
+          if (reading_lane.next_item_idx < reading_lane.end_idx) {
+            active_lanes[active_lane_count++] = lane_idx;
+          }
+        }
+        active_lanes.Shrink(active_lane_count);
+      }
     }
   }
   container_builder_.SetReadingFlowNodes(reading_flow_nodes);
@@ -865,6 +1221,10 @@ void GridLanesLayoutAlgorithm::PlaceGridLanesItems(
   // support reading-flow.
   const bool is_fragmentation_collection =
       out_grid_lanes && InvolvedInBlockFragmentation(container_builder_);
+  HeapVector<GridLanesPlacedItem> placed_items;
+  if (!is_fragmentation_collection) {
+    placed_items.ReserveInitialCapacity(grid_items.Size());
+  }
   if (out_gap_geometry_state) {
     CHECK(out_grid_lanes);
     CHECK(!is_fragmentation_collection);
@@ -896,28 +1256,15 @@ void GridLanesLayoutAlgorithm::PlaceGridLanesItems(
   }
   CHECK(baseline_accumulator);
 
-  // Run a final placement pass of all items and add their layout results to
-  // the container. This is the second placement pass if there are any items
-  // requiring baseline alignment, and the only placement pass otherwise. Item
-  // layout results are only added to the container during this final placement
-  // pass, ensuring all alignment and baseline information is available before
-  // items are positioned.
+  // Run a final placement pass of all items. This is the second placement pass
+  // if there are any items requiring baseline alignment, and the only
+  // placement pass otherwise. Keep layout results pending until all alignment
+  // is known, so the final fragment is propagated to the builder exactly once.
   RunGridLanesPlacementPhase(
       grid_items, sizing_subtree, layout_subtree, layout_data,
       sizing_constraint, stacking_axis_gap, PlacementPhase::kFinalPlacement,
-      baseline_accumulator, running_positions, out_grid_lanes);
-
-  // Propagate baselines after normal placement. During fragmentation
-  // collection this pass only collects data for a later per-fragment placement
-  // pass, which handles baselines itself for items in the current fragment.
-  if (!is_fragmentation_collection) {
-    if (auto first_baseline = baseline_accumulator->FirstBaseline()) {
-      container_builder_.SetFirstBaseline(*first_baseline);
-    }
-    if (auto last_baseline = baseline_accumulator->LastBaseline()) {
-      container_builder_.SetLastBaseline(*last_baseline);
-    }
-  }
+      baseline_accumulator, running_positions, out_grid_lanes,
+      is_fragmentation_collection ? nullptr : &placed_items);
 
   // Determine intrinsic size of the grid-lanes container. For the stacking
   // axis, remove the last gap that was added, since there is no item after it.
@@ -960,7 +1307,7 @@ void GridLanesLayoutAlgorithm::PlaceGridLanesItems(
   // Apply content alignment/justification. This is an additional offset
   // determined by the intrinsic inline or block size of the grid-lanes
   // container, so it must occur after that has been determined. This must also
-  // occur after the container baselines have been set.
+  // occur after the container baselines have been calculated.
   // We track the translation applied so that `GapGeometryState` can use it to
   // compute the final bounds for gap decorations.
   LayoutUnit content_alignment_translation;
@@ -985,23 +1332,6 @@ void GridLanesLayoutAlgorithm::PlaceGridLanesItems(
     const LayoutUnit border_scrollbar_padding_start =
         is_for_columns ? BorderScrollbarPadding().block_start
                        : BorderScrollbarPadding().inline_start;
-    std::optional<BoxFragmentBuilder::AdditionalOffsetAdjustment>
-        additional_offset_adjustment;
-    if (is_deferred_fill_reverse) {
-      additional_offset_adjustment.emplace(blink::BindRepeating(
-          [](WritingDirectionMode writing_direction, bool is_block_direction,
-             LayoutUnit stacking_axis_size,
-             LayoutUnit border_scrollbar_padding_start,
-             LogicalFragmentLink& child) {
-            child.ReverseChildOffset(writing_direction, is_block_direction,
-                                     stacking_axis_size,
-                                     border_scrollbar_padding_start);
-          },
-          container_builder_.GetWritingDirection(),
-          /*is_block_direction=*/is_for_columns, effective_stacking_axis_size,
-          border_scrollbar_padding_start));
-    }
-
     if (is_fragmentation_collection) {
       // When `out_grid_lanes` is provided, this is the pre-fragmentation
       // collection pass that computes stitched-container placement without
@@ -1015,9 +1345,29 @@ void GridLanesLayoutAlgorithm::PlaceGridLanesItems(
                                           /*is_block_direction=*/is_for_columns,
                                           *out_grid_lanes);
     } else {
-      container_builder_.MoveChildrenInDirection(
-          align_content_offset, /*is_block_direction=*/is_for_columns,
-          additional_offset_adjustment);
+      for (GridLanesPlacedItem& placed_item : placed_items) {
+        LayoutUnit& item_offset = is_for_columns
+                                      ? placed_item.offset.block_offset
+                                      : placed_item.offset.inline_offset;
+        if (is_deferred_fill_reverse) {
+          const LogicalBoxFragment fragment(
+              container_builder_.GetWritingDirection(),
+              To<PhysicalBoxFragment>(
+                  placed_item.result->GetPhysicalFragment()));
+          const LayoutUnit item_size =
+              is_for_columns ? fragment.BlockSize() : fragment.InlineSize();
+          const LayoutUnit margin_start =
+              is_for_columns ? placed_item.margins.block_start
+                             : placed_item.margins.inline_start;
+          const LayoutUnit margin_end = is_for_columns
+                                            ? placed_item.margins.block_end
+                                            : placed_item.margins.inline_end;
+          item_offset = CalculateReverseChildOffset(
+              item_offset, item_size, effective_stacking_axis_size,
+              border_scrollbar_padding_start, margin_start, margin_end);
+        }
+        item_offset += align_content_offset;
+      }
     }
   }
 
@@ -1033,34 +1383,159 @@ void GridLanesLayoutAlgorithm::PlaceGridLanesItems(
     running_positions.FinalizeTrackOpenings(effective_stacking_axis_size,
                                             stacking_axis_gap);
   }
-  ApplyStackingAxisAlignment(running_positions, out_grid_lanes);
+  ApplyStackingAxisAlignment(
+      running_positions, out_grid_lanes,
+      is_fragmentation_collection ? nullptr : &placed_items);
 
-  const bool is_stacking_axis_reading_flow =
-      style.ReadingFlow() == EReadingFlow::kGridLanesTrack;
+  if (!is_fragmentation_collection) {
+    for (const GridLanesPlacedItem& placed_item : placed_items) {
+      container_builder_.AddResult(*placed_item.result, placed_item.offset,
+                                   placed_item.margins);
+    }
+
+    const LayoutUnit baseline_offset =
+        is_for_columns ? content_alignment_translation : LayoutUnit();
+    if (auto first_baseline = baseline_accumulator->FirstBaseline()) {
+      container_builder_.SetFirstBaseline(*first_baseline + baseline_offset);
+    }
+    if (auto last_baseline = baseline_accumulator->LastBaseline()) {
+      container_builder_.SetLastBaseline(*last_baseline + baseline_offset);
+    }
+  }
+
+  const bool has_visual_reading_flow =
+      style.ReadingFlow() == EReadingFlow::kGridLanesTrack ||
+      style.ReadingFlow() == EReadingFlow::kGridLanesFlow;
 
   // Gap-decoration data requires processing items in stacking order to ensure
   // proper decoration assignment, and column fragmentation requires processing
   // items in the correct order in the block (stacking) axis. If the stacking
   // order is reversed with 'fill-reverse', reverse the stored item order in
-  // `out_grid_lanes`, as well. Stacking-axis reading-flow also needs reversed
+  // `out_grid_lanes`, as well. Visual reading-flow also needs reversed
   // lane data for preorder traversal.
   if (out_grid_lanes && is_fill_reverse &&
       (out_gap_geometry_state ||
        (is_fragmentation_collection && is_for_columns) ||
-       is_stacking_axis_reading_flow)) {
+       has_visual_reading_flow)) {
     ReverseGridLanesItemOrder(*out_grid_lanes);
   }
 }
 
-BreakStatus GridLanesLayoutAlgorithm::PlaceGridLanesItemsForFragmentation(
+GridLanesFragmentationItem GridLanesLayoutAlgorithm::LayoutItemForFragmentation(
+    const GridLanesItemData& grid_lanes_item,
+    const BlockBreakToken* item_break_token,
+    wtf_size_t grid_lane_idx,
+    LogicalOffset item_offset,
+    const EarlyBreak* item_early_break,
+    const GridLanesDataVector& grid_lanes,
+    const GridLayoutSubtree& layout_subtree,
+    Vector<EBreakBetween>& row_break_between) {
+  const bool is_columns =
+      Style().GridLanesTrackSizingDirection() == kForColumns;
+  GridLayoutData& layout_data = *layout_subtree.LayoutData();
+  const auto container_writing_mode = GetConstraintSpace().GetWritingMode();
+  const LayoutUnit previously_consumed_block_size =
+      IsBreakInside(GetBreakToken()) ? GetBreakToken()->ConsumedBlockSize()
+                                     : LayoutUnit();
+  const LayoutUnit stitched_offset =
+      IsBreakInside(GetBreakToken()) ? previously_consumed_block_size -
+                                           BorderScrollbarPadding().block_start
+                                     : LayoutUnit();
+
+  GridLanesFragmentationItem item_fragment(&grid_lanes_item, item_break_token,
+                                           grid_lane_idx);
+  const GridItemData& item = *grid_lanes_item.item;
+  LogicalRect containing_grid_area;
+  LayoutUnit area_expansion;
+  LayoutUnit unavailable_block_size;
+  if (!is_columns) {
+    const GridSpan& span = item.Span(kForRows);
+    const GridLaneData& start_state = grid_lanes[span.StartLine()];
+    const GridLaneData& end_state = grid_lanes[span.EndLine() - 1];
+    area_expansion = end_state.item_offset_adjustment +
+                     end_state.row_block_size_adjustment -
+                     start_state.item_offset_adjustment;
+    item_offset = grid_lanes_item.PlacementData().offset;
+    item_offset.block_offset +=
+        start_state.item_offset_adjustment - stitched_offset;
+    // A negative unavailable size adds growth across the item's row span.
+    unavailable_block_size = -area_expansion;
+    if (IsBreakInside(item_break_token)) {
+      // Parallel monolithic overflow may advance the container farther than
+      // this child. Exclude that consumed overflow from its remaining size.
+      unavailable_block_size +=
+          previously_consumed_block_size -
+          (grid_lanes_item.PlacementData().offset.block_offset +
+           start_state.item_offset_adjustment +
+           item_break_token->ConsumedBlockSize());
+      item_offset.block_offset = BorderScrollbarPadding().block_start;
+    }
+  }
+
+  item_fragment.min_block_size_should_encompass_intrinsic_size =
+      MinBlockSizeShouldEncompassIntrinsicSize(
+          item, Style(),
+          grid_lanes_item.PlacementData()
+              .has_descendant_that_depends_on_percentage_block_size,
+          is_columns ? nullptr : &layout_data.Rows());
+  LogicalSize fixed_available_size = kIndefiniteLogicalSize;
+  if (const auto stretch_size = grid_lanes_item.StretchSizeInStackingAxis()) {
+    (is_columns ? fixed_available_size.block_size
+                : fixed_available_size.inline_size) = *stretch_size;
+  }
+  item_fragment.offset = item_offset;
+  const ConstraintSpace child_space = CreateConstraintSpaceForLayout(
+      SubgriddedItemData(item, &layout_data, container_writing_mode),
+      grid_lanes_item.grid_lanes_placement_data->subgrid_layout_subtree.Get(),
+      &containing_grid_area, unavailable_block_size,
+      item_fragment.min_block_size_should_encompass_intrinsic_size,
+      item_offset.block_offset,
+      /*opt_fixed_inline_size=*/std::nullopt, fixed_available_size);
+  if (!is_columns) {
+    containing_grid_area.size.block_size += area_expansion;
+    containing_grid_area.offset.block_offset +=
+        grid_lanes[item.Span(kForRows).StartLine()].item_offset_adjustment -
+        stitched_offset;
+  }
+  item_fragment.area = containing_grid_area;
+  // A line-type early break identifies a row, not a line in a child.
+  if (item_early_break && item_early_break->Type() != EarlyBreak::kBlock) {
+    CHECK(!is_columns);
+    item_early_break = nullptr;
+  }
+  item_fragment.result = item.node.Layout(
+      child_space,
+      ::blink::GetFragmentationLayoutInputForChild(
+          item.node, item_break_token, item_early_break, container_builder_));
+  CHECK_EQ(item_fragment.result->Status(), LayoutResult::kSuccess);
+  if (!is_columns) {
+    const GridSpan& span = item.Span(kForRows);
+    row_break_between[span.StartLine()] = JoinFragmentainerBreakValues(
+        row_break_between[span.StartLine()],
+        JoinFragmentainerBreakValues(
+            item.node.Style().BreakBefore(),
+            item_fragment.result->InitialBreakBefore()));
+    row_break_between[span.EndLine()] = JoinFragmentainerBreakValues(
+        row_break_between[span.EndLine()],
+        JoinFragmentainerBreakValues(item.node.Style().BreakAfter(),
+                                     item_fragment.result->FinalBreakAfter()));
+  }
+  return item_fragment;
+}
+
+LayoutResult::EStatus
+GridLanesLayoutAlgorithm::PlaceGridLanesItemsForFragmentation(
     GridLanesDataVector& grid_lanes,
     const GridLayoutSubtree& layout_subtree,
+    wtf_size_t* first_eligible_row_idx,
     LayoutUnit* total_intrinsic_block_size) {
   DCHECK(InvolvedInBlockFragmentation(container_builder_));
   CHECK(total_intrinsic_block_size);
 
+  intrinsic_block_size_ = BorderScrollbarPadding().block_start;
   const auto grid_axis_direction = Style().GridLanesTrackSizingDirection();
   const bool is_columns = grid_axis_direction == kForColumns;
+  const auto& space = GetConstraintSpace();
   const LayoutUnit fragmentainer_space = FragmentainerSpaceLeftForChildren();
 
   // Densely packed items are stored as children of the item below their
@@ -1092,8 +1567,6 @@ BreakStatus GridLanesLayoutAlgorithm::PlaceGridLanesItemsForFragmentation(
   const LayoutUnit stacking_axis_gap =
       StackingAxisGap(Style(), grid_lanes_available_size_);
 
-  // TODO(almaher): Properly handle break rules for rows.
-
   LayoutUnit previously_consumed_block_size;
   LayoutUnit offset_in_stitched_container;
   if (IsBreakInside(GetBreakToken())) {
@@ -1107,13 +1580,16 @@ BreakStatus GridLanesLayoutAlgorithm::PlaceGridLanesItemsForFragmentation(
 
   // TODO(almaher): Add logic for baseline accumulation.
 
-  GridLayoutData& layout_data = *layout_subtree.LayoutData();
-
-  const auto container_writing_mode = GetConstraintSpace().GetWritingMode();
   const auto container_writing_direction =
       GetConstraintSpace().GetWritingDirection();
 
-  wtf_size_t previous_grid_lane_idx = kNotFound;
+  const LayoutUnit stitched_offset =
+      IsBreakInside(GetBreakToken()) ? previously_consumed_block_size -
+                                           BorderScrollbarPadding().block_start
+                                     : LayoutUnit();
+  HeapVector<GridLanesFragmentationItem> row_items;
+  Vector<EBreakBetween> row_break_between(
+      is_columns ? 0 : grid_lanes.size() + 1, EBreakBetween::kAuto);
 
   for (auto entry = item_iterator.NextEntry(); !entry.IsNull();
        entry = item_iterator.NextEntry()) {
@@ -1140,102 +1616,86 @@ BreakStatus GridLanesLayoutAlgorithm::PlaceGridLanesItemsForFragmentation(
     // item itself is laid out once.
     const GridSpan& lane_span = item.Span(grid_axis_direction);
 
-    const bool is_first_item_in_lane = grid_lane_idx != previous_grid_lane_idx;
-
     // A child break in a parallel flow doesn't affect whether we should
     // break here or not. But if the break happened in the same flow, we'll now
     // just finish layout of the fragment. No more siblings should be processed.
-    //
-    // For row lanes, unlike row flex lines, a break in a previous row
-    // doesn't necessarily prevent the current row from being laid out, given
-    // that track sizes may be independent of their items and a grid lanes items
-    // may span more than one lane. As a result, we need to wait until we later
-    // have the row offset to determine when to skip to the next fragment.
-    if (is_columns) {
-      if (HasBreakInsideInSpannedLanes(lane_span,
-                                       has_inflow_child_break_inside_lane)) {
-        // A lane this item spans has content that resumes in a later
-        // fragmentainer, so this item has to wait for it. Everything after this
-        // item in the lanes it spans has to wait, too.
-        container_builder_.AddBreakBeforeChild(item.node, std::nullopt,
-                                               /*is_forced_break=*/false);
-        MarkBreakInsideInSpannedLanes(lane_span,
-                                      has_inflow_child_break_inside_lane);
-        continue;
-      }
+    if (is_columns && HasBreakInsideInSpannedLanes(
+                          lane_span, has_inflow_child_break_inside_lane)) {
+      // A lane this item spans has content that resumes in a later
+      // fragmentainer, so this item has to wait for it. Everything after this
+      // item in the lanes it spans has to wait, too.
+      container_builder_.AddBreakBeforeChild(item.node, std::nullopt,
+                                             /*is_forced_break=*/false);
+      MarkBreakInsideInSpannedLanes(lane_span,
+                                    has_inflow_child_break_inside_lane);
+      continue;
     }
-
-    // TODO(almaher): When fragmented grid-lanes subgrids are supported, persist
-    // each subgrid item's index in the finalized child-subtree sequence and use
-    // it to select the corresponding child from `layout_subtree`.
-    const GridLayoutSubtree* child_layout_subtree = nullptr;
-
-    // TODO(almaher): We will need to add logic here for row expansion once row
-    // rule break support is implemented.
 
     const GridLanesItemPlacementData& grid_lanes_placement_data =
         *grid_lanes_item->grid_lanes_placement_data;
-    LogicalOffset offset = grid_lanes_item->PlacementData().offset;
-    if (IsBreakInside(item_break_token)) {
-      offset.block_offset = BorderScrollbarPadding().block_start;
-    } else if (IsBreakInside(GetBreakToken())) {
-      // Convert block offsets from stitched-container coordinates to offsets
-      // relative to the current fragment.
-      offset.block_offset -=
-          offset_in_stitched_container - BorderScrollbarPadding().block_start;
-
-      if (is_columns && lane_span.SpanSize() > 1) {
-        const LayoutUnit spanner_block_start =
-            offset.block_offset -
-            grid_lanes_item->grid_lanes_placement_data->margin_block_start;
-
-        // A spanner was placed below the items above it in every lane it
-        // spans, but those items may have expanded since. Push the spanner
-        // down by however far they now reach past its original margin-box
-        // start, minus the gap. A lane that ended above the spanner absorbs its
-        // expansion in that space.
-        //
-        // Lanes with no content in this fragment never push the spanner.
-        //
-        // TODO(almaher): Once gap suppression is implemented, test that case
-        // with spanners to ensure expansion works across fragmentainer
-        // boundaries as appropriate in such cases.
-        LayoutUnit spanner_offset_adjustment =
-            item_break_token && item_break_token->IsBreakBefore()
-                ? (BorderScrollbarPadding().block_start - offset.block_offset)
-                      .ClampNegativeToZero()
-                : LayoutUnit();
-        for (wtf_size_t lane_idx = lane_span.StartLine();
-             lane_idx < lane_span.EndLine(); ++lane_idx) {
-          spanner_offset_adjustment =
-              std::max(spanner_offset_adjustment,
-                       column_break_info[lane_idx].column_intrinsic_block_size +
-                           stacking_axis_gap - spanner_block_start);
-        }
-        SetItemOffsetAdjustmentInSpannedLanes(
-            lane_span, spanner_offset_adjustment, grid_lanes);
-      }
-
-      offset.block_offset += grid_lanes[grid_lane_idx].item_offset_adjustment;
-
-      // TODO(almaher): Further adjustments will eventually be needed for rows.
-    }
-
     // Only forced tokens guarantee that a break has already been honored.
     // Unforced break-before tokens may only defer an item.
     const bool is_resuming_forced_break =
         item_break_token && item_break_token->IsForcedBreak();
-    if (is_columns && is_resuming_forced_break) {
-      // Forced breaks preserve the item's start margin in the next fragment.
-      const LayoutUnit block_start =
-          BorderScrollbarPadding().block_start +
-          grid_lanes_placement_data.margin_block_start;
-      SetItemOffsetAdjustmentInSpannedLanes(
-          lane_span,
-          grid_lanes[grid_lane_idx].item_offset_adjustment + block_start -
-              offset.block_offset,
-          grid_lanes);
-      offset.block_offset = block_start;
+    LogicalOffset item_offset;
+    if (is_columns) {
+      item_offset = grid_lanes_item->PlacementData().offset;
+      if (IsBreakInside(item_break_token)) {
+        item_offset.block_offset = BorderScrollbarPadding().block_start;
+      } else if (IsBreakInside(GetBreakToken())) {
+        // Convert block offsets from stitched-container coordinates to offsets
+        // relative to the current fragment.
+        item_offset.block_offset -=
+            offset_in_stitched_container - BorderScrollbarPadding().block_start;
+
+        if (lane_span.SpanSize() > 1) {
+          const LayoutUnit spanner_block_start =
+              item_offset.block_offset -
+              grid_lanes_item->grid_lanes_placement_data->margin_block_start;
+
+          // A spanner was placed below the items above it in every lane it
+          // spans, but those items may have expanded since. Push the spanner
+          // down by however far they now reach past its original margin-box
+          // start, minus the gap. A lane that ended above the spanner absorbs
+          // its expansion in that space.
+          //
+          // Lanes with no content in this fragment never push the spanner.
+          //
+          // TODO(almaher): Once gap suppression is implemented, test that case
+          // with spanners to ensure expansion works across fragmentainer
+          // boundaries as appropriate in such cases.
+          LayoutUnit spanner_offset_adjustment =
+              item_break_token && item_break_token->IsBreakBefore()
+                  ? (BorderScrollbarPadding().block_start -
+                     item_offset.block_offset)
+                        .ClampNegativeToZero()
+                  : LayoutUnit();
+          for (wtf_size_t lane_idx = lane_span.StartLine();
+               lane_idx < lane_span.EndLine(); ++lane_idx) {
+            spanner_offset_adjustment = std::max(
+                spanner_offset_adjustment,
+                column_break_info[lane_idx].column_intrinsic_block_size +
+                    stacking_axis_gap - spanner_block_start);
+          }
+          SetItemOffsetAdjustmentInSpannedLanes(
+              lane_span, spanner_offset_adjustment, grid_lanes);
+        }
+
+        item_offset.block_offset +=
+            grid_lanes[grid_lane_idx].item_offset_adjustment;
+      }
+      if (is_resuming_forced_break) {
+        // Forced breaks preserve the item's start margin in the next fragment.
+        const LayoutUnit block_start =
+            BorderScrollbarPadding().block_start +
+            grid_lanes_placement_data.margin_block_start;
+        SetItemOffsetAdjustmentInSpannedLanes(
+            lane_span,
+            grid_lanes[grid_lane_idx].item_offset_adjustment + block_start -
+                item_offset.block_offset,
+            grid_lanes);
+        item_offset.block_offset = block_start;
+      }
     }
 
     const LayoutUnit item_offset_adjustment =
@@ -1259,8 +1719,9 @@ BreakStatus GridLanesLayoutAlgorithm::PlaceGridLanesItemsForFragmentation(
       MarkBreakInsideInSpannedLanes(lane_span,
                                     has_inflow_child_break_inside_lane);
       if (fragmentainer_space != kIndefiniteSize) {
-        const LayoutUnit adjustment =
-            item_offset_adjustment + fragmentainer_space - offset.block_offset;
+        const LayoutUnit adjustment = item_offset_adjustment +
+                                      fragmentainer_space -
+                                      item_offset.block_offset;
         SetItemOffsetAdjustmentInSpannedLanes(lane_span, adjustment,
                                               grid_lanes);
         intrinsic_block_size_ =
@@ -1276,77 +1737,17 @@ BreakStatus GridLanesLayoutAlgorithm::PlaceGridLanesItemsForFragmentation(
       continue;
     }
 
-    // TODO(almaher): We will likely need logic here similar to grid for
-    // `cross_size_adjustments_`.
-
-    // TODO(almaher): Apply any necessary grid-axis adjustments here in the case
-    // of row containers.
-
-    // TODO(almaher): Compute unavailable block size for resumed items when
-    // sibling monolithic overflow expanded the container in an earlier
-    // fragment.
-
-    const bool min_block_size_should_encompass_intrinsic_size =
-        MinBlockSizeShouldEncompassIntrinsicSize(
-            item, Style(),
-            grid_lanes_item->PlacementData()
-                .has_descendant_that_depends_on_percentage_block_size,
-            is_columns ? nullptr : &layout_data.Rows());
-
-    LogicalSize fixed_available_size = kIndefiniteLogicalSize;
-    if (const auto stretch_size =
-            grid_lanes_item->StretchSizeInStackingAxis()) {
-      (is_columns ? fixed_available_size.block_size
-                  : fixed_available_size.inline_size) = *stretch_size;
+    const auto item_fragment = LayoutItemForFragmentation(
+        *grid_lanes_item, item_break_token, grid_lane_idx, item_offset,
+        item_early_break, grid_lanes, layout_subtree, row_break_between);
+    const LayoutResult* layout_result = item_fragment.result.Get();
+    if (!is_columns) {
+      // A row's parallel items must all be measured before choosing its break.
+      row_items.push_back(item_fragment);
+      continue;
     }
 
-    LogicalRect containing_grid_area;
-    const ConstraintSpace child_space = CreateConstraintSpaceForLayout(
-        SubgriddedItemData(item, &layout_data, container_writing_mode),
-        child_layout_subtree, &containing_grid_area,
-        /*unavailable_block_size=*/LayoutUnit(),
-        min_block_size_should_encompass_intrinsic_size, offset.block_offset,
-        /*opt_fixed_inline_size=*/std::nullopt, fixed_available_size);
-
-    // Unlike flex lines, row tracks may be sized independently of their items.
-    // As a result of this and spanner support, a grid lanes item may fragment
-    // past its row's block-end without preventing a later row whose track
-    // starts in this fragment from being laid out. However, if the row block
-    // start offset lives outside this fragment, we can stop processing more
-    // items in this fragment.
-    //
-    // TODO(almaher): We may be able to get rid of this optimization block
-    // completely once we add support for break before rows. This would allow us
-    // to just handle this logic via a break before instead.
-    if (!is_columns && is_first_item_in_lane && !item_break_token) {
-      LayoutUnit row_block_offset = containing_grid_area.offset.block_offset;
-      if (IsBreakInside(GetBreakToken())) {
-        // TODO(almaher): This adjustment will eventually need to account for
-        // row expansion.
-        const LayoutUnit row_offset_adjustment =
-            offset_in_stitched_container - BorderScrollbarPadding().block_start;
-        row_block_offset -= row_offset_adjustment;
-      }
-
-      if (fragmentainer_space != kIndefiniteSize &&
-          row_block_offset >= fragmentainer_space) {
-        // If the previously processed row has a continuation, it will provide
-        // the break token needed to resume this row in the next fragmentainer.
-        if (previous_grid_lane_idx != kNotFound &&
-            grid_lanes[previous_grid_lane_idx].has_unfinished_items) {
-          break;
-        }
-      }
-    }
-
-    FragmentationLayoutInput fragmentation =
-        ::blink::GetFragmentationLayoutInputForChild(
-            item.node, item_break_token, item_early_break, container_builder_);
-    const LayoutResult* layout_result =
-        item.node.Layout(child_space, fragmentation);
-    DCHECK_EQ(layout_result->Status(), LayoutResult::kSuccess);
-
-    if (is_columns && GetConstraintSpace().HasBlockFragmentation()) {
+    if (space.HasBlockFragmentation()) {
       // Before a spanner we may break in any of its lanes. After it, all lanes
       // share the breakpoint found before or inside the spanner.
       ColumnBreakInfo break_info = column_break_info[grid_lane_idx];
@@ -1366,7 +1767,7 @@ BreakStatus GridLanesLayoutAlgorithm::PlaceGridLanesItemsForFragmentation(
       if (!item_early_break) {
         bool has_container_separation =
             !IsBreakInside(item_break_token) &&
-            offset.block_offset > BorderScrollbarPadding().block_start;
+            item_offset.block_offset > BorderScrollbarPadding().block_start;
         for (wtf_size_t lane_idx = lane_span.StartLine();
              !has_container_separation && lane_idx < lane_span.EndLine();
              ++lane_idx) {
@@ -1374,7 +1775,7 @@ BreakStatus GridLanesLayoutAlgorithm::PlaceGridLanesItemsForFragmentation(
         }
         const BreakStatus status = ::blink::BreakBeforeChildIfNeeded(
             item.node, *layout_result,
-            FragmentainerOffsetForChildren() + offset.block_offset,
+            FragmentainerOffsetForChildren() + item_offset.block_offset,
             FragmentainerCapacityForChildren(),
             has_container_separation && !is_resuming_forced_break,
             &container_builder_, /*is_row_item=*/false, &break_info);
@@ -1408,90 +1809,68 @@ BreakStatus GridLanesLayoutAlgorithm::PlaceGridLanesItemsForFragmentation(
     const bool is_at_block_end =
         !physical_fragment.GetBreakToken() ||
         physical_fragment.GetBreakToken()->IsAtBlockEnd();
-    LayoutUnit item_block_end = offset.block_offset + fragment.BlockSize();
+    LayoutUnit item_block_end = item_offset.block_offset + fragment.BlockSize();
     if (is_at_block_end) {
       // Add the margin only when reaching the block-end for the first time.
       // Overflow may keep fragmenting after the item's own box has finished.
       if (!item_break_token || !item_break_token->IsAtBlockEnd()) {
         item_block_end += grid_lanes_placement_data.margin_block_end;
       }
-    } else if (is_columns) {
+    } else {
       // A spanner occupies every lane it spans, so its break defers the rest of
       // the content in all of them.
       MarkBreakInsideInSpannedLanes(lane_span,
                                     has_inflow_child_break_inside_lane);
-    } else {
-      // A row spanner is owned by its first lane. Later lanes can still start
-      // independent items while the spanner resumes in another fragmentainer.
-      has_inflow_child_break_inside_lane[grid_lane_idx] = true;
     }
 
     // This item may have expanded due to fragmentation. Record how large the
     // shift was (if any). Only do this if the item has reached its block end.
-    if (is_columns) {
-      // TODO(almaher): Handle cloned block decorations here.
+    // TODO(almaher): Handle cloned block decorations here.
 
-      // Record the expansion when the item first reaches its block end, rather
-      // than waiting until it has no break token, like flex does. If its
-      // content overflows into the next fragmentainer, later items in its lanes
-      // are still laid out in this one, so they need the expansion now to
-      // avoid overlapping the item. An item resuming at its block end was
-      // already accounted for in an earlier fragment.
-      if (is_at_block_end &&
-          !(item_break_token && item_break_token->IsAtBlockEnd())) {
-        const LayoutUnit consumed_block_size =
-            item_break_token ? item_break_token->ConsumedBlockSize()
-                             : LayoutUnit();
-        const LayoutUnit expansion = consumed_block_size +
-                                     fragment.BlockSize() -
-                                     grid_lanes_placement_data.total_block_size;
-        if (expansion > LayoutUnit()) {
-          SetItemOffsetAdjustmentInSpannedLanes(
-              lane_span,
-              grid_lanes[grid_lane_idx].item_offset_adjustment + expansion,
-              grid_lanes);
-        }
+    // Record the expansion when the item first reaches its block end, rather
+    // than waiting until it has no break token, like flex does. If its
+    // content overflows into the next fragmentainer, later items in its lanes
+    // are still laid out in this one, so they need the expansion now to
+    // avoid overlapping the item. An item resuming at its block end was
+    // already accounted for in an earlier fragment.
+    if (is_at_block_end &&
+        !(item_break_token && item_break_token->IsAtBlockEnd())) {
+      const LayoutUnit consumed_block_size =
+          item_break_token ? item_break_token->ConsumedBlockSize()
+                           : LayoutUnit();
+      const LayoutUnit expansion = consumed_block_size + fragment.BlockSize() -
+                                   grid_lanes_placement_data.total_block_size;
+      if (expansion > LayoutUnit()) {
+        SetItemOffsetAdjustmentInSpannedLanes(
+            lane_span,
+            grid_lanes[grid_lane_idx].item_offset_adjustment + expansion,
+            grid_lanes);
       }
     }
-    // TODO(almaher): Handle row expansion here, including cloned block-start
-    // decorations.
+    intrinsic_block_size_ = std::max(item_block_end, intrinsic_block_size_);
 
-    // In the case of rows, the intrinsic block size is based on the track sizes
-    // rather than the items, so calculate it at the end.
-    if (is_columns) {
-      intrinsic_block_size_ = std::max(item_block_end, intrinsic_block_size_);
-
-      for (wtf_size_t lane_idx = lane_span.StartLine();
-           lane_idx < lane_span.EndLine(); ++lane_idx) {
-        ColumnBreakInfo& current_column_break_info =
-            column_break_info[lane_idx];
-        current_column_break_info.column_intrinsic_block_size =
-            std::max(item_block_end,
-                     current_column_break_info.column_intrinsic_block_size);
-        has_processed_item_in_lane[lane_idx] = true;
-      }
+    for (wtf_size_t lane_idx = lane_span.StartLine();
+         lane_idx < lane_span.EndLine(); ++lane_idx) {
+      ColumnBreakInfo& current_column_break_info = column_break_info[lane_idx];
+      current_column_break_info.column_intrinsic_block_size =
+          std::max(item_block_end,
+                   current_column_break_info.column_intrinsic_block_size);
+      has_processed_item_in_lane[lane_idx] = true;
     }
 
-    container_builder_.AddResult(*layout_result, offset);
-    previous_grid_lane_idx = grid_lane_idx;
+    container_builder_.AddResult(
+        *layout_result, item_offset,
+        grid_lanes_placement_data.placement_data.margins);
 
-    if (is_columns) {
-      for (wtf_size_t lane = lane_span.StartLine(); lane < lane_span.EndLine();
-           ++lane) {
-        column_break_info[lane].break_after =
-            container_builder_.PreviousBreakAfter();
-      }
+    for (wtf_size_t lane = lane_span.StartLine(); lane < lane_span.EndLine();
+         ++lane) {
+      column_break_info[lane].break_after =
+          container_builder_.PreviousBreakAfter();
     }
 
     // TODO(almaher): Baseline accumulation logic should happen here.
 
-    // In a row container, an item may complete layout before an earlier
-    // item in the same lane because that item fragmented. In such cases, we
-    // also need to check if the next item to be processed is in the same lane,
-    // as well, to tell it if is the last item in the lane in the current
-    // fragmentainer.
-    if (entry.is_last_item_in_lane ||
-        (!is_columns && !item_iterator.HasNextItemInLane(grid_lane_idx))) {
+    if (entry.is_last_item_in_lane) {
       if (!has_inflow_child_break_inside_lane[grid_lane_idx]) {
         grid_lanes[grid_lane_idx].has_unfinished_items = false;
       }
@@ -1505,63 +1884,269 @@ BreakStatus GridLanesLayoutAlgorithm::PlaceGridLanesItemsForFragmentation(
     for (const EarlyBreak* breakpoint : column_early_breaks_) {
       if (breakpoint) {
         container_builder_.SetEarlyBreak(breakpoint);
-        return BreakStatus::kNeedsEarlierBreak;
+        return LayoutResult::kNeedsEarlierBreak;
       }
     }
     NOTREACHED();
   }
 
-  // TODO(almaher): Relayout for stretched items if needed. Important
-  // for row expansion, but also for expansion for items stretched in
-  // the stacking axis for columns.
-
-  // The intrinsic block size of a row container is based on the track sizes
-  // rather than the items in the tracks.
-  if (!is_columns) {
-    LayoutUnit remaining_intrinsic_block_size =
-        *total_intrinsic_block_size - BorderScrollbarPadding().block_end;
-
-    // TODO(almaher): Include row expansion in the calculation.
-    if (IsBreakInside(GetBreakToken())) {
-      remaining_intrinsic_block_size -=
-          offset_in_stitched_container - BorderScrollbarPadding().block_start;
+  if (is_columns) {
+    // TODO(kschmi): Relayout for items stretched in the stacking axis if
+    // needed.
+    if (!container_builder_.HasInflowChildBreakInside() &&
+        !item_iterator.NextEntry().grid_lanes_item) {
+      container_builder_.SetHasSeenAllChildren();
     }
-
-    remaining_intrinsic_block_size =
-        remaining_intrinsic_block_size.ClampNegativeToZero();
-    intrinsic_block_size_ =
-        std::max(intrinsic_block_size_, remaining_intrinsic_block_size);
-
-    // The row geometry above spans every row left in the stitched container,
-    // but rows that don't fit here are resumed in a later fragment. Limit this
-    // fragment to the space left in the fragmentainer.
-    //
-    // TODO(almaher): Make sure this works for monolithic content overflow.
-    if (fragmentainer_space != kIndefiniteSize) {
-      intrinsic_block_size_ =
-          std::min(intrinsic_block_size_, fragmentainer_space);
-    }
+    // TODO(kschmi): Set first/last baseline on the container.
+    *total_intrinsic_block_size =
+        std::max(*total_intrinsic_block_size,
+                 intrinsic_block_size_ + previously_consumed_block_size +
+                     BorderScrollbarPadding().block_end);
+    return LayoutResult::kSuccess;
   }
 
-  if (!container_builder_.HasInflowChildBreakInside() &&
-      !item_iterator.NextEntry().grid_lanes_item) {
+  return FinishRowFragmentation(row_items, row_break_between, grid_lanes,
+                                first_eligible_row_idx, stitched_offset,
+                                total_intrinsic_block_size);
+}
+
+LayoutUnit GridLanesLayoutAlgorithm::CalculateRowExpansion(
+    base::span<const GridLanesFragmentationItem> row_items,
+    LayoutUnit fragmentainer_space) const {
+  const auto container_writing_direction =
+      GetConstraintSpace().GetWritingDirection();
+  LayoutUnit row_expansion;
+  for (const GridLanesFragmentationItem& entry : row_items) {
+    const LayoutUnit area_block_end = entry.area.BlockEndOffset();
+    if (!entry.min_block_size_should_encompass_intrinsic_size ||
+        entry.area.offset.block_offset >= fragmentainer_space ||
+        area_block_end > fragmentainer_space ||
+        (entry.token && entry.token->IsAtBlockEnd())) {
+      continue;
+    }
+    const auto& physical_fragment =
+        To<PhysicalBoxFragment>(entry.result->GetPhysicalFragment());
+    const auto* token = physical_fragment.GetBreakToken();
+    const LogicalBoxFragment fragment(container_writing_direction,
+                                      physical_fragment);
+    const LayoutUnit item_block_end =
+        entry.offset.block_offset + fragment.BlockSize() +
+        entry.data->grid_lanes_placement_data->margin_block_end;
+    const LayoutUnit item_expansion = CalculateRowExpansionForFragmentation(
+        fragmentainer_space, area_block_end, item_block_end,
+        token && !token->IsAtBlockEnd());
+    row_expansion = std::max(row_expansion, item_expansion);
+  }
+  return row_expansion;
+}
+
+GridLanesLayoutAlgorithm::RowFragmentationDecision
+GridLanesLayoutAlgorithm::EvaluateRowsForFragmentation(
+    const HeapVector<GridLanesFragmentationItem>& row_items,
+    const Vector<EBreakBetween>& row_break_between,
+    wtf_size_t first_eligible_row_idx) {
+  const auto& space = GetConstraintSpace();
+  // Clipped overflow may resume with fragmentation disabled. Commit its
+  // remaining items without selecting any more row breaks.
+  if (!space.HasBlockFragmentation()) {
+    return {};
+  }
+  const LayoutUnit fragmentainer_space = FragmentainerSpaceLeftForChildren();
+  ColumnBreakInfo break_info;
+  for (wtf_size_t begin = 0; begin < row_items.size();) {
+    const wtf_size_t row_idx = row_items[begin].lane_idx;
+    // Group parallel items in this row so they share a break decision.
+    const wtf_size_t end = FindRowGroupEnd(row_items, begin);
+    const auto items_in_row = base::span(row_items).subspan(begin, end - begin);
+    // If any parallel item is continuing, the row has already started.
+    const bool is_resumed_row = std::ranges::any_of(
+        items_in_row,
+        [](const auto& entry) { return IsBreakInside(entry.token); });
+    const LayoutUnit row_offset = row_items[begin].area.offset.block_offset;
+    const bool has_separation =
+        !is_resumed_row && row_offset > BorderScrollbarPadding().block_start;
+    // Use the row's track position, since negative margins may place its
+    // items inside this fragment.
+    const bool is_row_outside_fragment =
+        !is_resumed_row && fragmentainer_space != kIndefiniteSize &&
+        row_offset >= fragmentainer_space;
+    // Alignment may put an item below its row start. Moving that row to
+    // another fragment cannot help once the row is at the fragment start.
+    const bool must_keep_row_for_progress =
+        !has_separation &&
+        FragmentainerOffsetForChildren() + row_offset <= LayoutUnit();
+    const EBreakBetween break_between = row_break_between[row_idx];
+    if (early_break_ && early_break_->Type() == EarlyBreak::kLine &&
+        static_cast<wtf_size_t>(early_break_->LineNumber()) == row_idx) {
+      return {.breakpoint = Breakpoint(row_idx, row_offset,
+                                       /*is_forced_break=*/false)};
+    }
+    if (has_separation && IsForcedBreakValue(space, break_between)) {
+      container_builder_.SetHasForcedBreak();
+      return {.breakpoint = Breakpoint(row_idx, row_offset,
+                                       /*is_forced_break=*/true)};
+    }
+
+    // Check this row's parallel items against the same break appeal. The
+    // outer loop advances begin to end, so the per-row scans are linear
+    // overall.
+    container_builder_.SetPreviousBreakAfter(break_between);
+    const BreakAppeal appeal = CalculateBreakAppealBefore(
+        space, LayoutResult::kSuccess, break_between, has_separation,
+        /*breakable_at_start_of_container=*/false);
+    if (!early_break_) {
+      for (const GridLanesFragmentationItem& entry : items_in_row) {
+        const LayoutUnit fragmentainer_offset =
+            FragmentainerOffsetForChildren() + entry.offset.block_offset;
+        // Let MovePastBreakpoint record fragmentation bookkeeping even when
+        // this row must stay to make progress.
+        if ((!is_row_outside_fragment &&
+             ::blink::MovePastBreakpoint(space, entry.data->item->node,
+                                         *entry.result, fragmentainer_offset,
+                                         FragmentainerCapacityForChildren(),
+                                         appeal, &container_builder_,
+                                         /*is_row_item=*/true, &break_info)) ||
+            must_keep_row_for_progress) {
+          continue;
+        }
+        PropagateSpaceShortage(entry.result, fragmentainer_offset,
+                               FragmentainerCapacityForChildren(),
+                               &container_builder_);
+        if (break_info.early_break &&
+            break_info.early_break->GetBreakAppeal() > appeal) {
+          return {.early_break = break_info.early_break};
+        }
+        return {.breakpoint = Breakpoint(row_idx, row_offset,
+                                         /*is_forced_break=*/false, appeal)};
+      }
+    }
+    if (row_idx >= first_eligible_row_idx &&
+        fragmentainer_space != kIndefiniteSize) {
+      const LayoutUnit growth =
+          CalculateRowExpansion(items_in_row, fragmentainer_space);
+      if (growth > LayoutUnit()) {
+        return {.expansion = RowExpansion{row_idx, growth}};
+      }
+    }
+    if (has_separation) {
+      if (!break_info.early_break ||
+          appeal >= break_info.early_break->GetBreakAppeal()) {
+        break_info.early_break =
+            MakeGarbageCollected<EarlyBreak>(static_cast<int>(row_idx), appeal);
+      }
+    }
+    begin = end;
+  }
+  return {};
+}
+
+LayoutResult::EStatus GridLanesLayoutAlgorithm::FinishRowFragmentation(
+    const HeapVector<GridLanesFragmentationItem>& row_items,
+    const Vector<EBreakBetween>& row_break_between,
+    GridLanesDataVector& grid_lanes,
+    wtf_size_t* first_eligible_row_idx,
+    LayoutUnit stitched_offset,
+    LayoutUnit* total_intrinsic_block_size) {
+  const auto& space = GetConstraintSpace();
+  const LayoutUnit fragmentainer_space = FragmentainerSpaceLeftForChildren();
+  const auto container_writing_direction = space.GetWritingDirection();
+  auto [breakpoint, early_break, expansion] = EvaluateRowsForFragmentation(
+      row_items, row_break_between, *first_eligible_row_idx);
+  // Expand in increasing order, at most once per row in this fragment. The
+  // next pass gets the new size, but none of this pass's break bookkeeping.
+  if (expansion) {
+    auto [row, amount] = *expansion;
+    grid_lanes[row].row_block_size_adjustment += amount;
+    *first_eligible_row_idx = row + 1;
+    for (wtf_size_t later_row = *first_eligible_row_idx;
+         later_row < grid_lanes.size(); ++later_row) {
+      grid_lanes[later_row].item_offset_adjustment += amount;
+    }
+    *total_intrinsic_block_size += amount;
+    return LayoutResult::kNeedsRelayoutWithGridLanesRowGrowth;
+  }
+  if (!early_break_ && breakpoint && !breakpoint->is_forced_break &&
+      breakpoint->row < *first_eligible_row_idx) {
+    // Growth can make a parallel item prefer breaking before the row. Preserve
+    // that breakpoint but relayout so deferred growth doesn't resize spanners
+    // in the current fragment.
+    early_break = MakeGarbageCollected<EarlyBreak>(
+        static_cast<int>(breakpoint->row), breakpoint->appeal);
+  }
+  if (early_break) {
+    container_builder_.SetEarlyBreak(early_break);
+    return LayoutResult::kNeedsEarlierBreak;
+  }
+
+  if (breakpoint && fragmentainer_space != kIndefiniteSize) {
+    // Shift the deferred row and later rows past the unused fragmentainer
+    // space.
+    const LayoutUnit shift =
+        (fragmentainer_space - breakpoint->row_offset).ClampNegativeToZero();
+    for (wtf_size_t row = breakpoint->row; row < grid_lanes.size(); ++row) {
+      grid_lanes[row].item_offset_adjustment += shift;
+    }
+    *total_intrinsic_block_size += shift;
+  }
+
+  LayoutUnit max_item_block_end;
+  GridBaselineAccumulator baseline_accumulator(Style().GetFontBaseline());
+  // Commit rows before the breakpoint and defer every owning item in its row.
+  // Any continuing parallel item keeps its lane unfinished.
+  Vector<bool> has_continuation(grid_lanes.size(), false);
+  for (const GridLanesFragmentationItem& entry : row_items) {
+    if (breakpoint) {
+      if (entry.lane_idx == breakpoint->row) {
+        container_builder_.AddBreakBeforeChild(entry.data->item->node,
+                                               kBreakAppealPerfect,
+                                               breakpoint->is_forced_break);
+      }
+      if (entry.lane_idx >= breakpoint->row) {
+        continue;
+      }
+    }
+    const auto& physical_fragment =
+        To<PhysicalBoxFragment>(entry.result->GetPhysicalFragment());
+    const LogicalBoxFragment fragment(container_writing_direction,
+                                      physical_fragment);
+    max_item_block_end = std::max(
+        max_item_block_end, entry.offset.block_offset + fragment.BlockSize());
+    has_continuation[entry.lane_idx] |= !!physical_fragment.GetBreakToken();
+    grid_lanes[entry.lane_idx].has_unfinished_items =
+        has_continuation[entry.lane_idx];
+    container_builder_.AddResult(*entry.result, entry.offset,
+                                 entry.data->PlacementData().margins);
+    baseline_accumulator.Accumulate(*entry.data->item, fragment,
+                                    entry.offset.block_offset);
+  }
+  if (auto first_baseline = baseline_accumulator.FirstBaseline()) {
+    container_builder_.SetFirstBaseline(*first_baseline);
+  }
+  if (auto last_baseline = baseline_accumulator.LastBaseline()) {
+    container_builder_.SetLastBaseline(*last_baseline);
+  }
+  if (!breakpoint && !container_builder_.HasInflowChildBreakInside()) {
     container_builder_.SetHasSeenAllChildren();
   }
-
-  // TODO(almaher): Set first/last baseline on the container.
-
-  // Update `total_intrinsic_block_size` in case things expanded.
-  *total_intrinsic_block_size =
-      std::max(*total_intrinsic_block_size,
-               intrinsic_block_size_ + previously_consumed_block_size +
-                   BorderScrollbarPadding().block_end);
-
-  return BreakStatus::kContinue;
+  container_builder_.SetInitialBreakBefore(row_break_between.front());
+  container_builder_.SetPreviousBreakAfter(row_break_between.back());
+  intrinsic_block_size_ = (*total_intrinsic_block_size -
+                           BorderScrollbarPadding().block_end - stitched_offset)
+                              .ClampNegativeToZero();
+  if (fragmentainer_space != kIndefiniteSize) {
+    intrinsic_block_size_ =
+        std::min(intrinsic_block_size_, fragmentainer_space);
+  }
+  // Encompass monolithic overflow so resumed children can compensate for the
+  // container having consumed more block size than they have.
+  intrinsic_block_size_ = std::max(intrinsic_block_size_, max_item_block_end);
+  return LayoutResult::kSuccess;
 }
 
 void GridLanesLayoutAlgorithm::ApplyStackingAxisAlignment(
     GridLanesRunningPositions& running_positions,
-    GridLanesDataVector* grid_lanes) {
+    GridLanesDataVector* grid_lanes,
+    HeapVector<GridLanesPlacedItem>* placed_items) {
   if (!running_positions.IsStackingAxisAlignmentSet()) {
     return;
   }
@@ -1582,12 +2167,18 @@ void GridLanesLayoutAlgorithm::ApplyStackingAxisAlignment(
     GridLanesItemPlacementData* grid_lanes_placement_data =
         FindGridLanesItemPlacementData(item, grid_axis_direction,
                                        candidate->item_index_path, grid_lanes);
-    // With a lane graph, use the stored builder index. Otherwise, the candidate
-    // index already identifies the builder child.
-    const wtf_size_t builder_child_index =
+    // With a lane graph, use the stored item index. Otherwise, the candidate
+    // index already identifies the placed item.
+    const wtf_size_t placed_item_index =
         grid_lanes_placement_data
             ? grid_lanes_placement_data->builder_child_index
             : candidate->item_index_path.front();
+    GridLanesPlacedItem* placed_item = nullptr;
+    if (!is_fragmentation_collection) {
+      CHECK(placed_items);
+      CHECK_LT(placed_item_index, placed_items->size());
+      placed_item = &(*placed_items)[placed_item_index];
+    }
 
     const auto& item_style = item.node.Style();
     const StyleSelfAlignmentData normal_value(ItemPosition::kNormal,
@@ -1613,7 +2204,7 @@ void GridLanesLayoutAlgorithm::ApplyStackingAxisAlignment(
       LogicalOffset item_offset =
           is_fragmentation_collection
               ? grid_lanes_placement_data->placement_data.offset
-              : container_builder_.Children()[builder_child_index].offset;
+              : placed_item->offset;
       if (is_fill_reverse) {
         // In `fill-reverse`, items have been reflected to the end of the
         // container, so stretching should grow the item toward the container
@@ -1631,6 +2222,8 @@ void GridLanesLayoutAlgorithm::ApplyStackingAxisAlignment(
         grid_lanes_placement_data->stretch_size_in_stacking_axis =
             candidate->original_stacking_size +
             candidate->AvailableAlignmentSpace();
+        grid_lanes_placement_data->stacking_axis_length =
+            *grid_lanes_placement_data->stretch_size_in_stacking_axis;
 
         // For columns, the stacking axis is the block axis, so the stretched
         // size is the item's total block size before fragmentation.
@@ -1652,8 +2245,7 @@ void GridLanesLayoutAlgorithm::ApplyStackingAxisAlignment(
       // track sizing, and that might change the placement of the subgridded
       // item such that it no longer is in a position where it needs to be
       // stretched.
-      RelayoutStackingAxisStretchItem(*candidate, builder_child_index,
-                                      item_offset);
+      RelayoutStackingAxisStretchItem(*candidate, *placed_item, item_offset);
       continue;
     }
 
@@ -1706,14 +2298,11 @@ void GridLanesLayoutAlgorithm::ApplyStackingAxisAlignment(
               signed_offset_adjustment;
         }
       } else {
-        LogicalOffset adjusted_offset =
-            container_builder_.Children()[builder_child_index].offset;
         if (is_for_columns) {
-          adjusted_offset.block_offset += signed_offset_adjustment;
+          placed_item->offset.block_offset += signed_offset_adjustment;
         } else {
-          adjusted_offset.inline_offset += signed_offset_adjustment;
+          placed_item->offset.inline_offset += signed_offset_adjustment;
         }
-        container_builder_.SetChildOffset(builder_child_index, adjusted_offset);
       }
     }
   }
@@ -1721,15 +2310,15 @@ void GridLanesLayoutAlgorithm::ApplyStackingAxisAlignment(
 
 ConstraintSpace GridLanesLayoutAlgorithm::CreateConstraintSpaceForStretch(
     const AlignmentCandidate& candidate,
-    wtf_size_t builder_child_index) {
+    const GridLanesPlacedItem& placed_item) {
   const auto grid_axis_direction = Style().GridLanesTrackSizingDirection();
   const bool is_for_columns = grid_axis_direction == kForColumns;
   const LayoutUnit stretched_size =
       candidate.original_stacking_size + candidate.AvailableAlignmentSpace();
 
-  // Get the original fragment from the builder for its grid-axis size.
-  const auto& fragment = To<PhysicalBoxFragment>(
-      *container_builder_.Children()[builder_child_index].fragment);
+  // Get the original fragment for its grid-axis size.
+  const auto& fragment =
+      To<PhysicalBoxFragment>(placed_item.result->GetPhysicalFragment());
   const LogicalBoxFragment original_fragment(
       GetConstraintSpace().GetWritingDirection(), fragment);
 
@@ -1747,17 +2336,13 @@ ConstraintSpace GridLanesLayoutAlgorithm::CreateConstraintSpaceForStretch(
 
 void GridLanesLayoutAlgorithm::RelayoutStackingAxisStretchItem(
     const AlignmentCandidate& candidate,
-    wtf_size_t builder_child_index,
+    GridLanesPlacedItem& placed_item,
     const LogicalOffset item_offset) {
   const ConstraintSpace stretched_space =
-      CreateConstraintSpaceForStretch(candidate, builder_child_index);
+      CreateConstraintSpaceForStretch(candidate, placed_item);
 
-  const LayoutResult* stretched_result =
-      candidate.item->node.Layout(stretched_space);
-
-  container_builder_.ReplaceChild(builder_child_index,
-                                  stretched_result->GetPhysicalFragment(),
-                                  item_offset);
+  placed_item.result = candidate.item->node.Layout(stretched_space);
+  placed_item.offset = item_offset;
 }
 
 void GridLanesLayoutAlgorithm::RunGridLanesPlacementPhase(
@@ -1770,10 +2355,18 @@ void GridLanesLayoutAlgorithm::RunGridLanesPlacementPhase(
     PlacementPhase placement_phase,
     BaselineAccumulator* baseline_accumulator,
     GridLanesRunningPositions& running_positions,
-    GridLanesDataVector* out_grid_lanes) {
-  const bool is_for_layout = sizing_constraint == SizingConstraint::kLayout;
+    GridLanesDataVector* out_grid_lanes,
+    HeapVector<GridLanesPlacedItem>* out_placed_items) {
+  const bool is_for_subgrid_stacking =
+      placement_phase == PlacementPhase::kMeasureSubgridStacking;
+  const bool is_for_layout = sizing_constraint == SizingConstraint::kLayout &&
+                             !is_for_subgrid_stacking;
   CHECK(sizing_subtree || layout_subtree);
   CHECK(!sizing_subtree || !layout_subtree);
+  if (is_for_subgrid_stacking) {
+    CHECK(sizing_subtree);
+    CHECK(!out_grid_lanes);
+  }
   const bool is_fragmentation_collection =
       out_grid_lanes && InvolvedInBlockFragmentation(container_builder_);
 
@@ -1804,10 +2397,10 @@ void GridLanesLayoutAlgorithm::RunGridLanesPlacementPhase(
 
   // During the `kCalculateBaselines` pass, subgrid layout is skipped to
   // avoid corrupting cached placement data. The sibling iterator is only
-  // walked during the final placement pass.
+  // walked during final placement or sizing-only stacking measurement.
   GridSizingSubtree next_subgrid_sizing_subtree;
   GridLayoutSubtree* next_subgrid_layout_subtree = nullptr;
-  if (placement_phase == PlacementPhase::kFinalPlacement) {
+  if (placement_phase != PlacementPhase::kCalculateBaselines) {
     if (sizing_subtree) {
       next_subgrid_sizing_subtree = sizing_subtree->FirstChild();
     } else {
@@ -1821,7 +2414,7 @@ void GridLanesLayoutAlgorithm::RunGridLanesPlacementPhase(
     GridLayoutSubtree* child_layout_subtree = nullptr;
     const bool is_subgrid = grid_lanes_item.IsSubgrid();
     if (is_subgrid) {
-      if (placement_phase == PlacementPhase::kFinalPlacement) {
+      if (placement_phase != PlacementPhase::kCalculateBaselines) {
         // Standalone grid-lanes layout has sizing state; grid-lanes subgrids
         // instead use finalized geometry inherited from their parent.
         if (sizing_subtree) {
@@ -1868,8 +2461,8 @@ void GridLanesLayoutAlgorithm::RunGridLanesPlacementPhase(
 
     if (child_sizing_subtree && needs_resolved_placement) {
       // The updates are written to the sizing tree's `GridLayoutData`, which is
-      // the single source of truth. A fresh layout subtree is finalized from it
-      // below, so the subgrid's layout sees the resolved data.
+      // the single source of truth. Final placement finalizes a fresh layout
+      // subtree below; sizing-only measurement keeps using the sizing tree.
       const GridTrackSizingDirection subgrid_axis_direction =
           grid_lanes_item.RelativeDirectionInSubgrid(grid_axis_direction);
 
@@ -1904,12 +2497,12 @@ void GridLanesLayoutAlgorithm::RunGridLanesPlacementPhase(
 
     // Finalize a fresh layout subtree for this subgrid from the sizing tree,
     // reflecting any updates made for auto placed subgrids.
-    if (child_sizing_subtree) {
+    if (child_sizing_subtree && !is_for_subgrid_stacking) {
       child_layout_subtree = MakeGarbageCollected<GridLayoutSubtree>(
           child_sizing_subtree.FinalizeTree());
     }
-    if (is_subgrid && grid_lanes_item.node.IsGridLanes() &&
-        grid_lanes_item.is_auto_placed) {
+    if (!is_for_subgrid_stacking && is_subgrid &&
+        grid_lanes_item.node.IsGridLanes() && grid_lanes_item.is_auto_placed) {
       // Descendants were sized before this subgrid's final position was known.
       // Their inherited tracks may need updating even if their own positions
       // within this subgrid are explicit.
@@ -1960,7 +2553,8 @@ void GridLanesLayoutAlgorithm::RunGridLanesPlacementPhase(
         !is_subgrid || (grid_lanes_item.node.IsGridLanes()
                             ? child_layout_subtree != nullptr
                             : static_cast<bool>(child_sizing_subtree));
-    if (!is_for_layout && can_calculate_inline_contribution) {
+    if (!is_for_layout && !is_for_subgrid_stacking &&
+        can_calculate_inline_contribution) {
       opt_fixed_inline_size = CalculateItemInlineContribution(
           child_sizing_subtree, subgridded_item, *sizing_constraint,
           child_layout_subtree);
@@ -1977,21 +2571,26 @@ void GridLanesLayoutAlgorithm::RunGridLanesPlacementPhase(
             : CreateConstraintSpaceForMeasure(
                   subgridded_item, opt_fixed_inline_size,
                   /*make_grid_axis_definite=*/true,
-                  /*is_for_min_max_sizing=*/true, child_layout_subtree);
+                  /*is_for_min_max_sizing=*/true, child_layout_subtree,
+                  is_for_subgrid_stacking);
 
     const auto& item_node = grid_lanes_item.node;
     const auto& item_style = item_node.Style();
-    const LayoutResult* result =
-        is_for_layout ? item_node.Layout(space)
-                      : LayoutGridItemForMeasure(grid_lanes_item, space,
-                                                 *sizing_constraint);
-
-    const auto& physical_fragment =
-        To<PhysicalBoxFragment>(result->GetPhysicalFragment());
-    const LogicalBoxFragment fragment(container_writing_direction,
-                                      physical_fragment);
-    const LayoutUnit stacking_size =
-        is_for_columns ? fragment.BlockSize() : fragment.InlineSize();
+    const LayoutResult* result = nullptr;
+    LayoutUnit stacking_size;
+    if (is_for_subgrid_stacking) {
+      stacking_size = ComputeSubgridItemStackingSize(
+          child_sizing_subtree, subgridded_item, space, *sizing_constraint);
+    } else {
+      result = is_for_layout ? item_node.Layout(space)
+                             : LayoutGridItemForMeasure(grid_lanes_item, space,
+                                                        *sizing_constraint);
+      const LogicalBoxFragment fragment(
+          container_writing_direction,
+          To<PhysicalBoxFragment>(result->GetPhysicalFragment()));
+      stacking_size =
+          is_for_columns ? fragment.BlockSize() : fragment.InlineSize();
+    }
 
     // Margins can affect the visual placement of the item, but should not cause
     // the running position to move backwards. If the margin size is greater
@@ -2000,19 +2599,22 @@ void GridLanesLayoutAlgorithm::RunGridLanesPlacementPhase(
     // stacking axis.
     auto margins = ComputeMarginsFor(space, item_style, container_space);
     LayoutUnit fragment_size =
-        is_for_columns ? fragment.BlockSize() + margins.BlockSum()
-                       : fragment.InlineSize() + margins.InlineSum();
+        stacking_size +
+        (is_for_columns ? margins.BlockSum() : margins.InlineSum());
     const LayoutUnit visual_stacking_axis_size =
         fragment_size + stacking_axis_gap;
     const LayoutUnit fragment_stacking_axis_contribution =
         visual_stacking_axis_size.ClampNegativeToZero();
 
-    // Without a lane graph this indexes the child that will be added to the
-    // container builder. With a lane graph (gap decorations or fragmentation
-    // collection), the item's path in its start lane is determined later, after
-    // dense placement has selected an opening.
-    wtf_size_t item_index =
-        out_grid_lanes ? kNotFound : container_builder_.Children().size();
+    // The stacking-axis size measurement and baseline calculation passes do not
+    // collect placed items, so they use `kNotFound` instead of an item index.
+    // Otherwise, without a lane graph, use the next index in `out_placed_items`
+    // (which matches its eventual index in `container_builder_`). With a lane
+    // graph (gap decorations or fragmentation collection), the item's path in
+    // its start lane is determined after dense placement selects an opening.
+    wtf_size_t item_index = out_grid_lanes || !out_placed_items
+                                ? kNotFound
+                                : out_placed_items->size();
 
     // If dense packing is set, we need to figure out if the item can possibly
     // fit into any previous track openings. If it can, then we need to adjust
@@ -2057,6 +2659,10 @@ void GridLanesLayoutAlgorithm::RunGridLanesPlacementPhase(
     // since baseline alignment needs to know the track's baseline to properly
     // align items within their grid areas.
     if (placement_phase == PlacementPhase::kFinalPlacement) {
+      const auto& physical_fragment =
+          To<PhysicalBoxFragment>(result->GetPhysicalFragment());
+      const LogicalBoxFragment fragment(container_writing_direction,
+                                        physical_fragment);
       // `start_offset_in_stacking_axis` specifies where in the stacking axis
       // the item should be placed, so we need to adjust the `containing_rect`
       // in the stacking axis to accommodate the newly placed item.
@@ -2167,6 +2773,16 @@ void GridLanesLayoutAlgorithm::RunGridLanesPlacementPhase(
       }
     }
 
+    // Sizing-only measurement needs placement state, not final fragments or
+    // alignment, and may still have unresolved inherited subgrid geometry.
+    if (is_for_subgrid_stacking) {
+      continue;
+    }
+    const auto& physical_fragment =
+        To<PhysicalBoxFragment>(result->GetPhysicalFragment());
+    const LogicalBoxFragment fragment(container_writing_direction,
+                                      physical_fragment);
+
     if (placement_phase == PlacementPhase::kCalculateBaselines) {
       // In the baseline calculation pass, skip items without baseline
       // alignment since they don't contribute to track baselines. This check
@@ -2227,7 +2843,7 @@ void GridLanesLayoutAlgorithm::RunGridLanesPlacementPhase(
         auto* grid_lanes_placement_data =
             MakeGarbageCollected<GridLanesItemPlacementData>(
                 GridItemPlacementData(
-                    placement_offset,
+                    placement_offset, margins,
                     result->HasDescendantThatDependsOnPercentageBlockSize()),
                 margins.block_start, margins.block_end);
 
@@ -2235,14 +2851,22 @@ void GridLanesLayoutAlgorithm::RunGridLanesPlacementPhase(
         // fill-reverse and content alignment later.
         grid_lanes_placement_data->forward_stacking_start =
             start_offset_in_stacking_axis;
+        grid_lanes_placement_data->stacking_axis_length = stacking_size;
 
         if (is_fragmentation_collection) {
           grid_lanes_placement_data->total_block_size = fragment.BlockSize();
+          // TODO(kschmi): Update inherited row geometry when fragmentation
+          // expands or shifts rows before passing it to a subgrid.
+          if (is_for_columns) {
+            grid_lanes_placement_data->subgrid_layout_subtree =
+                child_layout_subtree;
+          }
         } else {
-          // Save the child index before `AddResult` appends it. Self-alignment
-          // uses this index to update the child.
+          // Save the child index before appending to `out_placed_items`.
+          // Self-alignment and post-layout consumers use this index.
+          CHECK(out_placed_items);
           grid_lanes_placement_data->builder_child_index =
-              container_builder_.Children().size();
+              out_placed_items->size();
         }
         AddItemToGridLanesData(grid_lanes_item, grid_lanes_placement_data,
                                parent_item_index_path_per_lane,
@@ -2250,12 +2874,11 @@ void GridLanesLayoutAlgorithm::RunGridLanesPlacementPhase(
       }
 
       if (!is_fragmentation_collection) {
-        // Items are only added to the container in the final placement pass.
-        // During the baseline calculation pass, we only compute and store track
-        // baselines without adding items, since baseline information is needed
-        // before items can be properly aligned and placed.
-        container_builder_.AddResult(*result, containing_grid_area.offset,
-                                     margins);
+        // Items are collected in the final placement pass and added to the
+        // builder once all alignment and stretch relayouts are complete.
+        CHECK(out_placed_items);
+        out_placed_items->emplace_back(result, containing_grid_area.offset,
+                                       margins);
         baseline_accumulator->Accumulate(
             grid_lanes_item, fragment, containing_grid_area.offset.block_offset,
             start_offset_in_stacking_axis, item_moved_to_earlier_opening);
@@ -3053,7 +3676,7 @@ GridSizingTree GridLanesLayoutAlgorithm::ComputeGridLanesSizingTree(
           constraint_space, Node(), GetBreakToken(), BorderScrollbarPadding(),
           intrinsic_block_size);
 
-      const auto block_size = ComputeBlockSizeForFragment(
+      const LayoutUnit block_size = ComputeBlockSizeForFragment(
           constraint_space, Node(), BorderPadding(), intrinsic_block_size,
           container_builder_.InlineSize());
 
@@ -3112,23 +3735,24 @@ GridSizingTree GridLanesLayoutAlgorithm::ComputeGridLanesSizingTree(
         /*only_for_grid_axis=*/needs_additional_pass_for_column_subtree);
   }
 
-  // Resolve deferred nested-subgrid baselines bottom-up so that each subgrid
-  // sees finalized children before the final top-down alignment reads them.
-  if (sizing_constraint == SizingConstraint::kLayout &&
-      sizing_tree.HasDeferredSubgridBaseline()) {
-    ForEachSubgrid</*skip_grid_lanes_subgrids=*/true>(
-        GridSizingSubtree(&sizing_tree), *this,
-        [&](const GridLayoutAlgorithm& subgrid_algorithm,
-            const GridSizingSubtree& subgrid_subtree,
-            const SubgriddedItemData& /*subgrid_data*/) {
-          subgrid_algorithm.ResolveBaselinesInStandaloneAxes(
-              subgrid_subtree, &sizing_tree, SizingConstraint::kLayout,
-              /*is_measure_after_layout=*/true);
-        });
-  }
+  if (sizing_constraint == SizingConstraint::kLayout) {
+    // Resolve deferred nested-subgrid baselines bottom-up so that each subgrid
+    // sees finalized children before the final top-down alignment reads them.
+    if (sizing_tree.HasDeferredSubgridBaseline()) {
+      ForEachSubgrid</*skip_grid_lanes_subgrids=*/true>(
+          GridSizingSubtree(&sizing_tree), *this,
+          [&](const GridLayoutAlgorithm& subgrid_algorithm,
+              const GridSizingSubtree& subgrid_subtree,
+              const SubgriddedItemData& /*subgrid_data*/) {
+            subgrid_algorithm.ResolveBaselinesInStandaloneAxes(
+                subgrid_subtree, &sizing_tree, SizingConstraint::kLayout,
+                /*is_measure_after_layout=*/true);
+          });
+    }
 
-  if (sizing_tree.HasBaselines()) {
-    CompleteFinalBaselineAlignment(&sizing_tree);
+    if (sizing_tree.HasBaselines()) {
+      CompleteFinalBaselineAlignment(&sizing_tree);
+    }
   }
 
   auto& sizing_collection =
@@ -3905,8 +4529,6 @@ ConstraintSpace GridLanesLayoutAlgorithm::CreateConstraintSpace(
   return builder.ToConstraintSpace();
 }
 
-// TODO(almaher): `unavailable_block_size` isn't used yet, but it will likely be
-// needed for fragmentation support.
 ConstraintSpace GridLanesLayoutAlgorithm::CreateConstraintSpaceForLayout(
     const SubgriddedItemData& subgridded_item,
     const GridLayoutSubtree* opt_layout_subtree,
@@ -3930,11 +4552,18 @@ ConstraintSpace GridLanesLayoutAlgorithm::CreateConstraintSpaceForLayout(
   LayoutUnit start_offset;
   grid_axis_size =
       subgridded_item->CalculateAvailableSize(track_collection, &start_offset);
-
   if (containing_grid_area) {
     is_for_columns ? containing_grid_area->offset.inline_offset = start_offset
                    : containing_grid_area->offset.block_offset = start_offset;
     containing_grid_area->size = containing_size;
+  }
+
+  // Compensate the child constraints for consumed overflow without changing
+  // the row geometry returned above.
+  if (!is_for_columns) {
+    containing_size.block_size =
+        (containing_size.block_size - unavailable_block_size)
+            .ClampNegativeToZero();
   }
 
   // Unlike grid, in grid-lanes, we are only constrained by the final track
@@ -3992,7 +4621,8 @@ ConstraintSpace GridLanesLayoutAlgorithm::CreateConstraintSpaceForMeasure(
     std::optional<LayoutUnit> opt_fixed_inline_size,
     bool make_grid_axis_definite,
     bool is_for_min_max_sizing,
-    const GridLayoutSubtree* opt_layout_subtree) const {
+    const GridLayoutSubtree* opt_layout_subtree,
+    bool is_for_subgrid_stacking) const {
   LogicalSize containing_size = grid_lanes_available_size_;
   const auto writing_mode = GetConstraintSpace().GetWritingMode();
   const auto grid_axis_direction = Style().GridLanesTrackSizingDirection();
@@ -4004,11 +4634,10 @@ ConstraintSpace GridLanesLayoutAlgorithm::CreateConstraintSpaceForMeasure(
   if (grid_axis_direction == kForColumns) {
     containing_size.inline_size = kIndefiniteSize;
 
-    // Only set a definite inline size if the item is orthogonal because the
-    // block and inline constraints get swapped for such items later on, and
-    // unlike the inline constraint, the block constraint can be definite in
-    // a measure pass.
-    if (make_grid_axis_definite && !is_parallel_with_root_grid) {
+    // Inline intrinsic measurement needs an indefinite inline size. Measuring
+    // a subgrid's stacking extent instead preserves its inherited grid axis.
+    if (make_grid_axis_definite &&
+        (!is_parallel_with_root_grid || is_for_subgrid_stacking)) {
       LayoutUnit start_offset;
       containing_size.inline_size = subgridded_item->CalculateAvailableSize(
           subgridded_item.Columns(writing_mode), &start_offset);
@@ -4037,10 +4666,10 @@ ConstraintSpace GridLanesLayoutAlgorithm::CreateConstraintSpaceForMeasure(
     }
     containing_size.block_size = kIndefiniteSize;
 
-    // Don't set a definite block size if the item is orthogonal because the
-    // block and inline constraints get swapped later on for such items, and the
-    // inline constraint should always be indefinite in a measure pass.
-    if (make_grid_axis_definite && is_parallel_with_root_grid) {
+    // Keep an orthogonal item's inline size indefinite for inline intrinsic
+    // measurement, but preserve inherited tracks for subgrid stacking.
+    if (make_grid_axis_definite &&
+        (is_parallel_with_root_grid || is_for_subgrid_stacking)) {
       LayoutUnit start_offset;
       containing_size.block_size = subgridded_item->CalculateAvailableSize(
           subgridded_item.Rows(writing_mode), &start_offset);
@@ -4145,3 +4774,8 @@ LogicalRect GridLanesLayoutAlgorithm::ComputeOutOfFlowItemContainingRect(
 }
 
 }  // namespace blink
+
+WTF_ALLOW_CLEAR_UNUSED_SLOTS_WITH_MEM_FUNCTIONS(
+    blink::GridLanesFragmentationItem)
+WTF_ALLOW_CLEAR_UNUSED_SLOTS_WITH_MEM_FUNCTIONS(blink::GridLanesPlacedItem)
+WTF_ALLOW_CLEAR_UNUSED_SLOTS_WITH_MEM_FUNCTIONS(blink::ReadingFlowItem)

@@ -13,6 +13,7 @@
 #include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/launchpad/features.h"
 #include "chrome/browser/new_tab_page/modules/modules_constants.h"
 #include "chrome/browser/new_tab_page/prefs/ntp_pref_names.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
@@ -146,8 +147,9 @@ class NewTabPageUtilEnableFlagBrowserTest : public NewTabPageUtilBrowserTest {
  public:
   NewTabPageUtilEnableFlagBrowserTest() {
     features().InitWithFeatures(
-        {ntp_features::kNtpChromeCartModule, ntp_features::kNtpDriveModule,
-         ntp_features::kNtpCalendarModule,
+        {launchpad::features::kLaunchpad, ntp_features::kNtpChromeCartModule,
+         ntp_features::kNtpDriveModule, ntp_features::kNtpCalendarModule,
+         ntp_features::kNtpLaunchpadWidget,
          ntp_features::kNtpMicrosoftAuthenticationModule,
          ntp_features::kNtpOutlookCalendarModule,
          ntp_features::kNtpSharepointModule},
@@ -159,11 +161,12 @@ class NewTabPageUtilDisableFlagBrowserTest : public NewTabPageUtilBrowserTest {
  public:
   NewTabPageUtilDisableFlagBrowserTest() {
     features().InitWithFeatures(
-        {}, {ntp_features::kNtpChromeCartModule, ntp_features::kNtpDriveModule,
-             ntp_features::kNtpCalendarModule,
-             ntp_features::kNtpMicrosoftAuthenticationModule,
-             ntp_features::kNtpOutlookCalendarModule,
-             ntp_features::kNtpSharepointModule});
+        {},
+        {ntp_features::kNtpChromeCartModule, ntp_features::kNtpDriveModule,
+         ntp_features::kNtpCalendarModule, ntp_features::kNtpLaunchpadWidget,
+         ntp_features::kNtpMicrosoftAuthenticationModule,
+         ntp_features::kNtpOutlookCalendarModule,
+         ntp_features::kNtpSharepointModule});
   }
 };
 
@@ -278,6 +281,42 @@ IN_PROC_BROWSER_TEST_P(NewTabPageUtilEnableFlagBrowserTest,
   CheckInternalsLog(std::string(ntp_features::kNtpCalendarModule.name) +
                     (GetParam() ? " disabled: account not managed"
                                 : " disabled: not signed in"));
+}
+
+IN_PROC_BROWSER_TEST_P(NewTabPageUtilBrowserTest, DisableLaunchpadWidgetByToT) {
+  EXPECT_FALSE(
+      IsLaunchpadWidgetEnabled(/*is_managed_profile=*/false, GetProfile()));
+  CheckInternalsLog(std::string(ntp_features::kNtpLaunchpadWidget.name) +
+                    (GetParam() ? " disabled: default feature flag value"
+                                : " disabled: not signed in"));
+}
+
+IN_PROC_BROWSER_TEST_P(NewTabPageUtilEnableFlagBrowserTest,
+                       EnableLaunchpadWidgetByFlag) {
+  EXPECT_EQ(
+      IsLaunchpadWidgetEnabled(/*is_managed_profile=*/false, GetProfile()),
+      GetParam());
+  CheckInternalsLog(std::string(ntp_features::kNtpLaunchpadWidget.name) +
+                    (GetParam() ? " enabled: feature flag forced on"
+                                : " disabled: not signed in"));
+}
+
+IN_PROC_BROWSER_TEST_P(NewTabPageUtilDisableFlagBrowserTest,
+                       DisableLaunchpadWidgetByFlag) {
+  EXPECT_FALSE(
+      IsLaunchpadWidgetEnabled(/*is_managed_profile=*/false, GetProfile()));
+  CheckInternalsLog(std::string(ntp_features::kNtpLaunchpadWidget.name) +
+                    (GetParam() ? " disabled: feature flag forced off"
+                                : " disabled: not signed in"));
+}
+
+IN_PROC_BROWSER_TEST_P(NewTabPageUtilEnableFlagBrowserTest,
+                       LaunchpadWidgetIsManaged) {
+  EXPECT_FALSE(
+      IsLaunchpadWidgetEnabled(/*is_managed_profile=*/true, GetProfile()));
+  CheckInternalsLog(
+      std::string(ntp_features::kNtpLaunchpadWidget.name) +
+      (GetParam() ? " disabled: managed account" : " disabled: not signed in"));
 }
 
 // TODO(b:502297163): Enable on Android once the NTPSharepointCardVisible

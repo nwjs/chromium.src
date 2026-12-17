@@ -16,8 +16,11 @@ enum class TrailingIconType {
   kRefineQuery,
   /// Open existing tab icon type.
   kOpenExistingTab,
-  /// Blue dot icon type. The dot is only an indicator and isn't tappable.
-  kBlueDot,
+  /// Navigation arrow icon type. The arrow is only an indicator and isn't
+  /// tappable.
+  kNavigationArrow,
+  /// Dot icon type. The dot is only an indicator and isn't tappable.
+  kDot,
 };
 
 // Trailing button view used in the omnibox popup row.

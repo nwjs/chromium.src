@@ -34,6 +34,7 @@ class AccountsInCookieJarInfo;
 namespace trusted_vault {
 
 class EnrollmentHandler;
+struct TrustedVaultKeyAndVersion;
 
 // Provides interfaces to store/remove keys to/from file storage.
 // This class performs expensive operations and expected to be run from
@@ -43,7 +44,7 @@ class StandaloneTrustedVaultBackend
     : public TrustedVaultDegradedRecoverabilityHandler::Observer {
  public:
   using FetchKeysCallback = base::OnceCallback<void(
-      const std::vector<std::vector<uint8_t>>& vault_keys)>;
+      const std::vector<TrustedVaultKeyAndVersion>& vault_keys)>;
   using EnrollCallback =
       base::OnceCallback<void(const std::vector<uint8_t>& new_shared_key,
                               int new_key_version)>;
@@ -194,13 +195,12 @@ class StandaloneTrustedVaultBackend
               SecurityDomainId security_domain,
               EnrollCallback cb);
 
-  void ClearLocalDataForAccount(const CoreAccountInfo& account_info);
+  void ClearLocalDataForAccount(const CoreAccountInfo& account_info,
+                                SecurityDomainId security_domain);
 
   std::optional<CoreAccountInfo> GetPrimaryAccountForTesting() const;
 
   std::vector<uint8_t> GetLastAddedRecoveryMethodPublicKeyForTesting() const;
-  int GetLastKeyVersionForTesting(const GaiaId& gaia_id,
-                                  SecurityDomainId security_domain);
 
   bool HasPendingTrustedRecoveryMethodForTesting() const;
 
@@ -264,10 +264,16 @@ class StandaloneTrustedVaultBackend
                                     TrustedVaultRegistrationStatus status,
                                     int unused_epoch);
 
+  void OnCanEnrollCompleted(SecurityDomainId security_domain,
+                            base::OnceCallback<void(bool)> cb,
+                            bool can_enroll,
+                            TrustedVaultCanEnrollOutcomeForUMA outcome);
+
   void OnEnrolled(SecurityDomainId security_domain,
                   EnrollCallback cb,
                   const std::vector<uint8_t>& new_shared_key,
-                  int new_key_version);
+                  int new_key_version,
+                  TrustedVaultEnrollOutcomeForUMA outcome);
 
   // Invokes |callback| with currently available keys for |gaia_id|.
   void FulfillFetchKeys(
@@ -415,7 +421,10 @@ class StandaloneTrustedVaultBackend
 
   std::vector<base::OnceClosure> idle_callbacks_for_testing_;
 
-  base::WeakPtrFactory<StandaloneTrustedVaultBackend> weak_ptr_factory_{this};
+  // Used for callbacks tied to `primary_account_`. Invalidated whenever
+  // `primary_account_` changes in `SetPrimaryAccount()`.
+  base::WeakPtrFactory<StandaloneTrustedVaultBackend>
+      primary_account_weak_ptr_factory_{this};
 };
 
 }  // namespace trusted_vault

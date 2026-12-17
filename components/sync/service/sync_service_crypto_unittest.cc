@@ -4,21 +4,27 @@
 
 #include "components/sync/service/sync_service_crypto.h"
 
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include "base/base64.h"
 #include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/scoped_observation.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/task_environment.h"
 #include "base/test/test_future.h"
+#include "base/time/time.h"
 #include "components/os_crypt/async/browser/os_crypt_async.h"
 #include "components/os_crypt/async/browser/test_utils.h"
 #include "components/os_crypt/async/common/encryptor.h"
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/sync/base/custom_passphrase_bootstrap_token.h"
+#include "components/sync/base/passphrase_enums.h"
 #include "components/sync/base/time.h"
 #include "components/sync/engine/sync_status.h"
 #include "components/sync/model/crypto/nigori.h"
@@ -170,6 +176,7 @@ class SyncServiceCryptoTest : public testing::Test {
         kSyncingAccount.gaia, &trusted_vault_client_, trigger);
   }
 
+  base::test::SingleThreadTaskEnvironment task_environment_;
   std::optional<PassphraseType> passphrase_type_;
 
   testing::NiceMock<MockDelegate> delegate_;
@@ -700,7 +707,7 @@ TEST_F(SyncServiceCryptoTest, ShouldReadInvalidTrustedVaultKeysFromClient) {
   std::move(add_keys_cb).Run();
 
   EXPECT_TRUE(crypto_.IsTrustedVaultKeyRequired());
-  EXPECT_THAT(trusted_vault_client_.keys_marked_as_stale_count(), Eq(1));
+  EXPECT_THAT(trusted_vault_client_.keys_marked_as_stale_count(), Eq(2));
   EXPECT_THAT(trusted_vault_client_.fetch_count(), Eq(2));
 }
 
@@ -806,7 +813,7 @@ TEST_F(SyncServiceCryptoTest, ShouldRefetchTrustedVaultKeysWhenChangeObserved) {
   ASSERT_THAT(trusted_vault_client_.keys_marked_as_stale_count(), Eq(1));
   ASSERT_THAT(trusted_vault_client_.fetch_count(), Eq(2));
   ASSERT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
-  ASSERT_THAT(trusted_vault_client_.keys_marked_as_stale_count(), Eq(1));
+  ASSERT_THAT(trusted_vault_client_.keys_marked_as_stale_count(), Eq(2));
   ASSERT_TRUE(crypto_.IsTrustedVaultKeyRequired());
 
   // Mimic server-side key reset and a new retrieval.
@@ -819,7 +826,7 @@ TEST_F(SyncServiceCryptoTest, ShouldRefetchTrustedVaultKeysWhenChangeObserved) {
   EXPECT_CALL(delegate_, ReconfigureDataTypesDueToCrypto());
   EXPECT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
   EXPECT_FALSE(crypto_.IsTrustedVaultKeyRequired());
-  EXPECT_THAT(trusted_vault_client_.keys_marked_as_stale_count(), Eq(1));
+  EXPECT_THAT(trusted_vault_client_.keys_marked_as_stale_count(), Eq(2));
 }
 
 // Same as above but the new keys become available during an ongoing FetchKeys()
@@ -1162,6 +1169,7 @@ TEST_F(SyncServiceCryptoTest,
   ASSERT_TRUE(crypto_.IsTrustedVaultKeyRequiredStateKnown());
   ASSERT_FALSE(crypto_.IsTrustedVaultKeyRequired());
   ASSERT_FALSE(crypto_.IsPassphraseRequired());
+  ASSERT_THAT(trusted_vault_client_.GetPendingRequestCount(), Eq(1));
 
   // Reset all in-memory `crypto_` state, including engine pointer. Passphrase
   // type will remain kTrustedVaultPassphrase, because it is cached by delegate.
@@ -1172,6 +1180,358 @@ TEST_F(SyncServiceCryptoTest,
   // There is an ongoing GetIsRecoverabilityRequest(), mimic its completion.
   // Main expectation: no crashes.
   EXPECT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+}
+
+TEST_F(SyncServiceCryptoTest, ShouldIgnoreFetchKeysCompletionAfterReset) {
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+  crypto_.OnTrustedVaultKeyRequired();
+  ASSERT_THAT(trusted_vault_client_.GetPendingRequestCount(), Eq(1));
+  ASSERT_FALSE(crypto_.IsTrustedVaultKeyRequired());
+
+  // Reset `crypto_` while `FetchKeys()` is in flight, and mimic a new engine
+  // starting initialization so `crypto_` re-enters `kFetchingTrustedVaultKeys`
+  // before `SetSyncEngine()` is called.
+  crypto_.Reset();
+  crypto_.OnTrustedVaultKeyRequired();
+  ASSERT_THAT(trusted_vault_client_.GetPendingRequestCount(), Eq(1));
+  ASSERT_FALSE(crypto_.IsTrustedVaultKeyRequired());
+  ASSERT_TRUE(VerifyAndClearExpectations());
+
+  // Completing the stale `FetchKeys()` request from before `Reset()` must be a
+  // no-op and must not notify `delegate_` or call `engine_`.
+  EXPECT_CALL(delegate_, CryptoStateChanged()).Times(0);
+  EXPECT_CALL(delegate_, CryptoRequiredUserActionChanged()).Times(0);
+  EXPECT_CALL(delegate_, ReconfigureDataTypesDueToCrypto()).Times(0);
+  EXPECT_CALL(engine_, AddTrustedVaultDecryptionKeys).Times(0);
+  EXPECT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+  EXPECT_FALSE(crypto_.IsTrustedVaultKeyRequired());
+}
+
+TEST_F(SyncServiceCryptoTest,
+       ShouldDelegateIsTrustedVaultEnrollmentPossibleToClient) {
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+
+  trusted_vault_client_.SetCanEnroll(false);
+  {
+    base::test::TestFuture<bool> future;
+    crypto_.IsTrustedVaultEnrollmentPossible(future.GetCallback());
+    ASSERT_EQ(trusted_vault_client_.can_enroll_call_count(), 1);
+    EXPECT_FALSE(future.IsReady());
+    ASSERT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+    EXPECT_FALSE(future.Get());
+  }
+
+  trusted_vault_client_.SetCanEnroll(true);
+  {
+    base::test::TestFuture<bool> future;
+    crypto_.IsTrustedVaultEnrollmentPossible(future.GetCallback());
+    ASSERT_EQ(trusted_vault_client_.can_enroll_call_count(), 2);
+    EXPECT_FALSE(future.IsReady());
+    ASSERT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+    EXPECT_TRUE(future.Get());
+  }
+}
+
+TEST_F(SyncServiceCryptoTest,
+       ShouldCoalesceConcurrentIsTrustedVaultEnrollmentPossibleCalls) {
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+  trusted_vault_client_.SetCanEnroll(true);
+
+  base::test::TestFuture<bool> future1;
+  base::test::TestFuture<bool> future2;
+  crypto_.IsTrustedVaultEnrollmentPossible(future1.GetCallback());
+  crypto_.IsTrustedVaultEnrollmentPossible(future2.GetCallback());
+  EXPECT_EQ(trusted_vault_client_.can_enroll_call_count(), 1);
+  EXPECT_FALSE(future1.IsReady());
+  EXPECT_FALSE(future2.IsReady());
+
+  ASSERT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+  EXPECT_TRUE(future1.Get());
+  EXPECT_TRUE(future2.Get());
+}
+
+TEST_F(SyncServiceCryptoTest,
+       ShouldReportTrustedVaultEnrollmentNotPossibleWhenUserActionRequired) {
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+  crypto_.OnKeystoreKeysRequired();
+  trusted_vault_client_.SetCanEnroll(true);
+
+  base::test::TestFuture<bool> future;
+  crypto_.IsTrustedVaultEnrollmentPossible(future.GetCallback());
+  EXPECT_EQ(trusted_vault_client_.can_enroll_call_count(), 0);
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_F(
+    SyncServiceCryptoTest,
+    ShouldReportTrustedVaultEnrollmentNotPossibleWhenUserActionBecomesRequiredWhileCanEnrollInFlight) {
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+  trusted_vault_client_.SetCanEnroll(true);
+
+  base::test::TestFuture<bool> future;
+  crypto_.IsTrustedVaultEnrollmentPossible(future.GetCallback());
+  ASSERT_EQ(trusted_vault_client_.can_enroll_call_count(), 1);
+
+  crypto_.OnKeystoreKeysRequired();
+  ASSERT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_F(
+    SyncServiceCryptoTest,
+    ShouldReportTrustedVaultEnrollmentNotPossibleWhenPassphraseTypeChangesWhileCanEnrollInFlight) {
+  crypto_.OnPassphraseTypeChanged(PassphraseType::kKeystorePassphrase,
+                                  base::Time::Now());
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+  trusted_vault_client_.SetCanEnroll(true);
+
+  base::test::TestFuture<bool> future;
+  crypto_.IsTrustedVaultEnrollmentPossible(future.GetCallback());
+  ASSERT_EQ(trusted_vault_client_.can_enroll_call_count(), 1);
+
+  crypto_.OnPassphraseTypeChanged(PassphraseType::kCustomPassphrase,
+                                  base::Time::Now());
+  ASSERT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_F(SyncServiceCryptoTest,
+       ShouldResolveIsTrustedVaultEnrollmentPossibleFalseOnReset) {
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+  trusted_vault_client_.SetCanEnroll(true);
+
+  base::test::TestFuture<bool> future;
+  crypto_.IsTrustedVaultEnrollmentPossible(future.GetCallback());
+  ASSERT_EQ(trusted_vault_client_.can_enroll_call_count(), 1);
+
+  crypto_.Reset();
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+
+  // Completing the stale in-flight client request after `Reset()` must be a
+  // safe no-op.
+  EXPECT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+}
+
+TEST_F(SyncServiceCryptoTest,
+       ShouldEnrollAndSetTrustedVaultEncryptionPassphrase) {
+  crypto_.OnPassphraseTypeChanged(PassphraseType::kKeystorePassphrase,
+                                  base::Time::Now());
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+  const int initial_recoverability_calls =
+      trusted_vault_client_.get_is_recoverablity_degraded_call_count();
+
+  base::test::TestFuture<bool> enroll_future;
+  crypto_.EnrollInTrustedVault(enroll_future.GetCallback());
+  ASSERT_EQ(trusted_vault_client_.enroll_call_count(), 1);
+  EXPECT_FALSE(enroll_future.IsReady());
+
+  std::vector<uint8_t> passed_key;
+  int passed_version = -1;
+  base::OnceCallback<void(bool)> engine_done_cb;
+  EXPECT_CALL(engine_, SetTrustedVaultEncryptionPassphrase)
+      .WillOnce([&](const std::vector<uint8_t>& key, int version,
+                    base::OnceCallback<void(bool)> done_cb) {
+        passed_key = key;
+        passed_version = version;
+        engine_done_cb = std::move(done_cb);
+      });
+
+  ASSERT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+  ASSERT_FALSE(engine_done_cb.is_null());
+  const std::vector<std::vector<uint8_t>> stored_keys =
+      trusted_vault_client_.GetStoredKeys(kSyncingAccount.gaia);
+  ASSERT_EQ(stored_keys.size(), 1u);
+  EXPECT_FALSE(passed_key.empty());
+  EXPECT_EQ(passed_key, stored_keys.back());
+  EXPECT_EQ(passed_version, 1);
+  EXPECT_FALSE(enroll_future.IsReady());
+
+  // `OnPassphraseTypeChanged` alone must not prematurely resolve enrollment
+  // before `SetTrustedVaultEncryptionPassphrase()` completes.
+  crypto_.OnPassphraseTypeChanged(PassphraseType::kTrustedVaultPassphrase,
+                                  base::Time::Now());
+  EXPECT_FALSE(enroll_future.IsReady());
+  EXPECT_EQ(trusted_vault_client_.get_is_recoverablity_degraded_call_count(),
+            initial_recoverability_calls);
+
+  // Completing `SetTrustedVaultEncryptionPassphrase()` refreshes recoverability
+  // and resolves the enrollment callback to `true`.
+  std::move(engine_done_cb).Run(true);
+  EXPECT_TRUE(enroll_future.Get());
+  EXPECT_EQ(trusted_vault_client_.get_is_recoverablity_degraded_call_count(),
+            initial_recoverability_calls + 1);
+}
+
+TEST_F(SyncServiceCryptoTest,
+       ShouldCoalesceConcurrentEnrollInTrustedVaultCalls) {
+  crypto_.OnPassphraseTypeChanged(PassphraseType::kKeystorePassphrase,
+                                  base::Time::Now());
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+
+  base::test::TestFuture<bool> future1;
+  base::test::TestFuture<bool> future2;
+  crypto_.EnrollInTrustedVault(future1.GetCallback());
+  crypto_.EnrollInTrustedVault(future2.GetCallback());
+  EXPECT_EQ(trusted_vault_client_.enroll_call_count(), 1);
+
+  base::OnceCallback<void(bool)> engine_done_cb;
+  EXPECT_CALL(engine_, SetTrustedVaultEncryptionPassphrase)
+      .WillOnce([&engine_done_cb](const std::vector<uint8_t>&, int,
+                                  base::OnceCallback<void(bool)> done_cb) {
+        engine_done_cb = std::move(done_cb);
+      });
+  ASSERT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+  ASSERT_FALSE(engine_done_cb.is_null());
+
+  base::test::TestFuture<bool> future3;
+  crypto_.EnrollInTrustedVault(future3.GetCallback());
+  EXPECT_EQ(trusted_vault_client_.enroll_call_count(), 1);
+  EXPECT_FALSE(future1.IsReady());
+  EXPECT_FALSE(future2.IsReady());
+  EXPECT_FALSE(future3.IsReady());
+
+  std::move(engine_done_cb).Run(true);
+  EXPECT_TRUE(future1.Get());
+  EXPECT_TRUE(future2.Get());
+  EXPECT_TRUE(future3.Get());
+}
+
+TEST_F(SyncServiceCryptoTest, ShouldFailEnrollWhenUserActionRequired) {
+  crypto_.OnPassphraseTypeChanged(PassphraseType::kKeystorePassphrase,
+                                  base::Time::Now());
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+  crypto_.OnKeystoreKeysRequired();
+  EXPECT_CALL(engine_, SetTrustedVaultEncryptionPassphrase).Times(0);
+
+  base::test::TestFuture<bool> future;
+  crypto_.EnrollInTrustedVault(future.GetCallback());
+  EXPECT_EQ(trusted_vault_client_.enroll_call_count(), 0);
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_F(
+    SyncServiceCryptoTest,
+    ShouldFailEnrollWhenUserActionBecomesRequiredWhileClientEnrollmentInFlight) {
+  crypto_.OnPassphraseTypeChanged(PassphraseType::kKeystorePassphrase,
+                                  base::Time::Now());
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+  EXPECT_CALL(engine_, SetTrustedVaultEncryptionPassphrase).Times(0);
+
+  base::test::TestFuture<bool> future;
+  crypto_.EnrollInTrustedVault(future.GetCallback());
+  ASSERT_EQ(trusted_vault_client_.enroll_call_count(), 1);
+
+  crypto_.OnKeystoreKeysRequired();
+  ASSERT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_F(SyncServiceCryptoTest,
+       ShouldFailEnrollWhenPassphraseTypeChangesWhileClientEnrollmentInFlight) {
+  crypto_.OnPassphraseTypeChanged(PassphraseType::kKeystorePassphrase,
+                                  base::Time::Now());
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+  EXPECT_CALL(engine_, SetTrustedVaultEncryptionPassphrase).Times(0);
+
+  base::test::TestFuture<bool> future;
+  crypto_.EnrollInTrustedVault(future.GetCallback());
+  ASSERT_EQ(trusted_vault_client_.enroll_call_count(), 1);
+
+  crypto_.OnPassphraseTypeChanged(PassphraseType::kCustomPassphrase,
+                                  base::Time::Now());
+  ASSERT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_F(SyncServiceCryptoTest, ShouldFailEnrollWhenClientEnrollmentFails) {
+  crypto_.OnPassphraseTypeChanged(PassphraseType::kKeystorePassphrase,
+                                  base::Time::Now());
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+  trusted_vault_client_.SetEnrollSuccess(false);
+  EXPECT_CALL(engine_, SetTrustedVaultEncryptionPassphrase).Times(0);
+
+  base::test::TestFuture<bool> future;
+  crypto_.EnrollInTrustedVault(future.GetCallback());
+  ASSERT_EQ(trusted_vault_client_.enroll_call_count(), 1);
+  ASSERT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+  EXPECT_FALSE(future.Get());
+}
+
+TEST_F(SyncServiceCryptoTest,
+       ShouldFailEnrollWhenResetWhileClientEnrollmentInFlight) {
+  crypto_.OnPassphraseTypeChanged(PassphraseType::kKeystorePassphrase,
+                                  base::Time::Now());
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+  EXPECT_CALL(engine_, SetTrustedVaultEncryptionPassphrase).Times(0);
+
+  base::test::TestFuture<bool> future;
+  crypto_.EnrollInTrustedVault(future.GetCallback());
+  ASSERT_EQ(trusted_vault_client_.enroll_call_count(), 1);
+
+  crypto_.Reset();
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+  EXPECT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+}
+
+TEST_F(SyncServiceCryptoTest,
+       ShouldFailEnrollWhenSetTrustedVaultEncryptionPassphraseFails) {
+  crypto_.OnPassphraseTypeChanged(PassphraseType::kKeystorePassphrase,
+                                  base::Time::Now());
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+  const int initial_recoverability_calls =
+      trusted_vault_client_.get_is_recoverablity_degraded_call_count();
+
+  base::test::TestFuture<bool> future;
+  crypto_.EnrollInTrustedVault(future.GetCallback());
+  ASSERT_EQ(trusted_vault_client_.enroll_call_count(), 1);
+
+  base::OnceCallback<void(bool)> engine_done_cb;
+  EXPECT_CALL(engine_, SetTrustedVaultEncryptionPassphrase)
+      .WillOnce([&engine_done_cb](const std::vector<uint8_t>&, int,
+                                  base::OnceCallback<void(bool)> done_cb) {
+        engine_done_cb = std::move(done_cb);
+      });
+  ASSERT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+  ASSERT_FALSE(engine_done_cb.is_null());
+
+  std::move(engine_done_cb).Run(false);
+  EXPECT_FALSE(future.Get());
+  EXPECT_EQ(trusted_vault_client_.get_is_recoverablity_degraded_call_count(),
+            initial_recoverability_calls);
+}
+
+TEST_F(
+    SyncServiceCryptoTest,
+    ShouldFailEnrollWhenResetWhileSetTrustedVaultEncryptionPassphraseInFlight) {
+  crypto_.OnPassphraseTypeChanged(PassphraseType::kKeystorePassphrase,
+                                  base::Time::Now());
+  crypto_.SetSyncEngine(kSyncingAccount, &engine_);
+  const int initial_recoverability_calls =
+      trusted_vault_client_.get_is_recoverablity_degraded_call_count();
+
+  base::test::TestFuture<bool> future;
+  crypto_.EnrollInTrustedVault(future.GetCallback());
+  ASSERT_EQ(trusted_vault_client_.enroll_call_count(), 1);
+
+  base::OnceCallback<void(bool)> engine_done_cb;
+  EXPECT_CALL(engine_, SetTrustedVaultEncryptionPassphrase)
+      .WillOnce([&engine_done_cb](const std::vector<uint8_t>&, int,
+                                  base::OnceCallback<void(bool)> done_cb) {
+        engine_done_cb = std::move(done_cb);
+      });
+  ASSERT_TRUE(trusted_vault_client_.CompleteAllPendingRequests());
+  ASSERT_FALSE(engine_done_cb.is_null());
+
+  crypto_.Reset();
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(future.Get());
+  std::move(engine_done_cb).Run(true);
+  EXPECT_EQ(trusted_vault_client_.get_is_recoverablity_degraded_call_count(),
+            initial_recoverability_calls);
 }
 
 }  // namespace

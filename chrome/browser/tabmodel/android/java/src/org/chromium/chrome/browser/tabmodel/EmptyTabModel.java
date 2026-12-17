@@ -11,7 +11,6 @@ import androidx.annotation.VisibleForTesting;
 
 import org.jni_zero.JniPtr;
 
-import org.chromium.base.Token;
 import org.chromium.base.supplier.LazyOneshotSupplier;
 import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.base.supplier.NullableObservableSupplier;
@@ -25,7 +24,10 @@ import org.chromium.chrome.browser.tab.TabDestroyStatus;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tabmodel.NextTabPolicy.NextTabPolicySupplier;
+import org.chromium.components.split_tabs.SplitTabId;
+import org.chromium.components.split_tabs.SplitTabVisualData;
 import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.components.tabs.TabStripCollection;
 
 import java.util.Collections;
@@ -271,7 +273,7 @@ public class EmptyTabModel implements IncognitoTabModelInternal {
     public void notifyDidActiveStateChange(boolean active) {}
 
     @Override
-    public void notifyWillRemoveTabGroup(Token tabGroupId) {}
+    public void notifyWillRemoveTabGroup(TabGroupId tabGroupId) {}
 
     @Override
     public void broadcastSessionRestoreComplete() {}
@@ -367,12 +369,12 @@ public class EmptyTabModel implements IncognitoTabModelInternal {
     }
 
     @Override
-    public int getTabCountForGroup(@Nullable Token tabGroupId) {
+    public int getTabCountForGroup(@Nullable TabGroupId tabGroupId) {
         return 0;
     }
 
     @Override
-    public boolean containsTabGroup(@Nullable Token tabGroupId) {
+    public boolean containsTabGroup(@Nullable TabGroupId tabGroupId) {
         return false;
     }
 
@@ -382,7 +384,7 @@ public class EmptyTabModel implements IncognitoTabModelInternal {
     }
 
     @Override
-    public List<Tab> getTabsInGroup(@Nullable Token tabGroupId) {
+    public List<Tab> getTabsInGroup(@Nullable TabGroupId tabGroupId) {
         return Collections.emptyList();
     }
 
@@ -397,18 +399,18 @@ public class EmptyTabModel implements IncognitoTabModelInternal {
     }
 
     @Override
-    public int getGroupLastShownTabId(@Nullable Token tabGroupId) {
+    public int getGroupLastShownTabId(@Nullable TabGroupId tabGroupId) {
         return Tab.INVALID_TAB_ID;
     }
 
     @Override
-    public void moveGroupToIndex(Token tabGroupId, int newIndex) {}
+    public void moveGroupToIndex(TabGroupId tabGroupId, int newIndex) {}
 
     @Override
     public void createSingleTabGroup(Tab tab) {}
 
     @Override
-    public void createTabGroupForTabGroupSync(List<Tab> tabs, Token tabGroupId) {}
+    public void createTabGroupForTabGroupSync(List<Tab> tabs, TabGroupId tabGroupId) {}
 
     @Override
     public void mergeListOfTabsToGroup(
@@ -417,7 +419,7 @@ public class EmptyTabModel implements IncognitoTabModelInternal {
     @Override
     public void mergeListOfTabsToExistingGroup(
             List<Tab> tabs,
-            Token destinationGroupId,
+            TabGroupId destinationGroupId,
             @Nullable Integer indexInGroup,
             @TabGroupMergeNotificationType int notify) {}
 
@@ -433,7 +435,7 @@ public class EmptyTabModel implements IncognitoTabModelInternal {
     public void undoGroupOperationExpired(UndoGroupMetadata undoGroupMetadata) {}
 
     @Override
-    public Set<Token> getAllTabGroupIds() {
+    public Set<TabGroupId> getAllTabGroupIds() {
         return Collections.emptySet();
     }
 
@@ -443,48 +445,66 @@ public class EmptyTabModel implements IncognitoTabModelInternal {
     }
 
     @Override
-    public boolean isTabGroupHiding(@Nullable Token tabGroupId) {
+    public boolean isTabGroupHiding(@Nullable TabGroupId tabGroupId) {
         return false;
     }
 
     @Override
-    public LazyOneshotSupplier<Set<Token>> getLazyAllTabGroupIds(
+    public LazyOneshotSupplier<Set<TabGroupId>> getLazyAllTabGroupIds(
             List<Tab> tabsToExclude, boolean includePendingClosures) {
         return LazyOneshotSupplier.fromValue(Collections.emptySet());
     }
 
     @Override
-    public String getTabGroupTitle(Token tabGroupId) {
+    public String getTabGroupTitle(TabGroupId tabGroupId) {
         return UNSET_TAB_GROUP_TITLE;
     }
 
     @Override
-    public void setTabGroupTitle(Token tabGroupId, @Nullable String title) {}
+    public void setTabGroupTitle(TabGroupId tabGroupId, @Nullable String title) {}
 
     @Override
-    public void deleteTabGroupTitle(Token tabGroupId) {}
+    public void deleteTabGroupTitle(TabGroupId tabGroupId) {}
 
     @Override
-    public int getTabGroupColor(Token tabGroupId) {
+    public int getTabGroupColor(TabGroupId tabGroupId) {
         return TabGroupColorId.GREY;
     }
 
     @Override
-    public int getTabGroupColorWithFallback(Token tabGroupId) {
+    public int getTabGroupColorWithFallback(TabGroupId tabGroupId) {
         return TabGroupColorId.GREY;
     }
 
     @Override
-    public void setTabGroupColor(Token tabGroupId, int color) {}
+    public void setTabGroupColor(TabGroupId tabGroupId, int color) {}
 
     @Override
-    public boolean getTabGroupCollapsed(Token tabGroupId) {
+    public boolean getTabGroupCollapsed(TabGroupId tabGroupId) {
         return false;
     }
 
     @Override
-    public void setTabGroupCollapsed(Token tabGroupId, boolean isCollapsed, boolean animate) {}
+    public void setTabGroupCollapsed(TabGroupId tabGroupId, boolean isCollapsed, boolean animate) {}
 
     @Override
     public void moveTabOutOfGroupInDirection(int sourceTabId, boolean trailing) {}
+
+    @Override
+    public @Nullable SplitTabId createSplit(List<Tab> tabs, SplitTabVisualData visualData) {
+        return null;
+    }
+
+    @Override
+    public void unsplit(SplitTabId splitTabId) {}
+
+    @Override
+    public @Nullable SplitTabData getSplitTabData(SplitTabId splitTabId) {
+        return null;
+    }
+
+    @Override
+    public Set<SplitTabId> listSplits() {
+        return Collections.emptySet();
+    }
 }

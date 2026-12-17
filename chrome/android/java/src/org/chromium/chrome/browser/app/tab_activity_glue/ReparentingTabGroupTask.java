@@ -20,8 +20,10 @@ import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.crash.ChromePureJavaExceptionReporter;
 import org.chromium.chrome.browser.document.ChromeLauncherActivity;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tabmodel.AsyncTabParams;
 import org.chromium.chrome.browser.tabmodel.TabGroupMetadata;
 import org.chromium.chrome.browser.tabmodel.TabReparentingParams;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.WindowAndroid;
 
 import java.util.List;
@@ -107,7 +109,7 @@ public class ReparentingTabGroupTask {
      *     launching the new host activity. This intent's URI and action will be overridden. This
      *     may be null if no intent customization is needed.
      * @param finalizeCallback A callback that will be called after the tab group is attached to the
-     *     new host activity in {@link #attachAndFinishReparenting}.
+     *     new host activity in {@link ReparentingTask#finish}.
      */
     public void setupIntent(Intent intent, @Nullable Runnable finalizeCallback) {
         // 1. Create a new Intent if none is provided.
@@ -124,14 +126,21 @@ public class ReparentingTabGroupTask {
                 TabWindowManagerSingleton.getInstance()
                         .getGroupedTabsByWindow(
                                 mTabGroupMetadata.sourceWindowId,
-                                mTabGroupMetadata.tabGroupId,
+                                TabGroupId.fromRawToken(mTabGroupMetadata.tabGroupId),
                                 mTabGroupMetadata.isIncognito);
         if (groupedTabs == null || groupedTabs.isEmpty()) return;
         mTabs = groupedTabs;
         mOriginalWindow = groupedTabs.get(0).getWindowAndroidChecked();
         for (Tab tab : groupedTabs) {
             AsyncTabParamsManagerSingleton.getInstance()
-                    .add(tab.getId(), new TabReparentingParams(tab, finalizeCallback));
+                    .add(
+                            tab.getId(),
+                            new TabReparentingParams(
+                                    tab,
+                                    /* sourceSelector= */ null,
+                                    /* shouldReload= */ false,
+                                    finalizeCallback,
+                                    /* recreationToken= */ AsyncTabParams.NO_RECREATION_TOKEN));
             ReparentingTask.from(tab).detach();
         }
 

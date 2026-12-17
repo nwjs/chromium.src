@@ -5,6 +5,9 @@
 #include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
 
 #include <algorithm>
+#include <optional>
+#include <string>
+#include <utility>
 
 #include "base/check.h"
 #include "base/containers/fixed_flat_map.h"
@@ -13,6 +16,7 @@
 #include "base/metrics/user_metrics.h"
 #include "base/metrics/user_metrics_action.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/timer/elapsed_timer.h"
 #include "base/uuid.h"
@@ -24,6 +28,8 @@
 #include "chrome/browser/contextual_tasks/contextual_tasks_panel_host.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_interface.h"
+#include "chrome/browser/contextual_tasks/contextual_tasks_ui_service.h"
+#include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_factory.h"
 #include "chrome/browser/contextual_tasks/entry_point_eligibility_manager.h"
 #include "chrome/browser/contextual_tasks/site_exclusion_detail.h"
 #include "chrome/browser/profiles/profile.h"
@@ -32,7 +38,11 @@
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/page_context_eligibility_helper.h"
 #include "chrome/browser/ui/webui/new_tab_page/composebox/variations/composebox_fieldtrial.h"
+#include "components/optimization_guide/content/browser/page_context_eligibility_observer.h"
+#include "components/search_engines/util.h"  // For IsAimURL(), IsAimZeroStateURL().
+#include "components/sessions/content/session_tab_helper.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
@@ -56,7 +66,6 @@
 #include "components/lens/lens_overlay_mime_type.h"
 #include "components/omnibox/common/composebox_features.h"
 #include "components/omnibox/common/omnibox_features.h"
-#include "components/sessions/content/session_tab_helper.h"
 #include "components/sessions/core/session_id.h"
 #include "components/strings/grit/components_strings.h"
 #include "ui/actions/actions.h"
@@ -101,6 +110,26 @@
 #endif
 
 namespace contextual_tasks {
+
+namespace {
+
+// Returns true if `url` is an AI Mode page. `IsAiUrl()` also covers AI Mode
+// hosts that `IsAimURL()` does not know about (e.g. g.ai and a forced embedded
+// page host).
+bool IsAiModeUrl(const GURL& url, content::BrowserContext* browser_context) {
+  if (IsAimURL(url) || IsAimZeroStateURL(url)) {
+    return true;
+  }
+  if (!browser_context) {
+    return false;
+  }
+  ContextualTasksUiService* ui_service =
+      ContextualTasksUiServiceFactory::GetForBrowserContextIfExists(
+          browser_context);
+  return ui_service && ui_service->IsAiUrl(url);
+}
+
+}  // namespace
 
 std::vector<contextual_search::TabInfo> ToRestoredTabInfos(
     const ContextualTaskContext* context) {
@@ -151,15 +180,35 @@ std::optional<std::string> GetAiModeThreadId(const GURL& url) {
 void UpdateAiModeThreadForTask(ContextualTasksService& service,
                                const base::Uuid& task_id,
                                const std::string& thread_id,
-                               const GURL& url) {
-  std::string query;
+                               const GURL& url,
+                               std::optional<std::string> synced_title) {
+  std::optional<std::string> title = std::move(synced_title);
+  if (title.has_value() && title->empty()) {
+    title.reset();
+  }
+  if (!title.has_value()) {
+    std::optional<ContextualTask> existing_task =
+        service.GetTaskFromServerId(ThreadType::kAiMode, thread_id);
+    const bool has_existing_title = existing_task &&
+                                    existing_task->GetThread() &&
+                                    !existing_task->GetThread()->title.empty();
+    if (!has_existing_title) {
+      std::string query;
+      if (net::GetValueForKeyInQuery(url, "q", &query)) {
+        std::string trimmed = base::UTF16ToUTF8(
+            base::TrimWhitespace(base::UTF8ToUTF16(query), base::TRIM_ALL));
+        if (!trimmed.empty()) {
+          title = std::move(trimmed);
+        }
+      }
+    }
+  }
   std::string mstk;
-  net::GetValueForKeyInQuery(url, "q", &query);
-  service.UpdateThreadForTask(
-      task_id, ThreadType::kAiMode, thread_id,
-      net::GetValueForKeyInQuery(url, "mstk", &mstk) ? std::make_optional(mstk)
-                                                     : std::nullopt,
-      query.empty() ? std::nullopt : std::make_optional(query));
+  service.UpdateThreadForTask(task_id, ThreadType::kAiMode, thread_id,
+                              net::GetValueForKeyInQuery(url, "mstk", &mstk)
+                                  ? std::make_optional(mstk)
+                                  : std::nullopt,
+                              title);
 }
 
 std::unique_ptr<
@@ -416,7 +465,8 @@ void RecordTabAddedMetric(
 
 #if !BUILDFLAG(IS_ANDROID)
 void RemoveTabUnderline(int32_t tab_id,
-                        BrowserWindowInterface* browser_window_interface) {
+                        BrowserWindowInterface* browser_window_interface,
+                        content::WebContents* source_web_contents) {
   if (base::FeatureList::IsEnabled(omnibox::kContextManagementInComposebox) ||
       IsContextualTasksSidePanelRearchitectureEnabled()) {
     const tabs::TabHandle handle = tabs::TabHandle(tab_id);
@@ -427,7 +477,7 @@ void RemoveTabUnderline(int32_t tab_id,
             : (tab ? tab->GetBrowserWindowInterface() : nullptr);
     if (browser_window) {
       if (auto* provider = ActiveTaskContextProvider::From(browser_window)) {
-        provider->RemoveLocalTabUnderline(handle);
+        provider->RemoveLocalTabUnderline(handle, source_web_contents);
       }
     }
   }
@@ -481,7 +531,8 @@ CaptureAndUploadTabContext(
                                    ? browser_window_interface
                                    : tab->GetBrowserWindowInterface()) {
       if (auto* provider = ActiveTaskContextProvider::From(browser_window)) {
-        provider->AddLocalTabUnderline(handle);
+        provider->AddLocalTabUnderline(
+            handle, user_data ? &user_data->GetWebContents() : nullptr);
       }
     }
   }
@@ -491,42 +542,70 @@ CaptureAndUploadTabContext(
     user_data->OnTabContextUploadStarted(context_token);
   }
 
-  tab_contextualization_controller->GetPageContext(base::BindOnce(
-      [](base::UnguessableToken context_token,
-         base::WeakPtr<contextual_search::ContextualSearchSessionHandle>
-             session_handle,
-         base::WeakPtr<ContextualTasksWebContentsUserData> user_data,
-         base::RepeatingClosure on_context_uploaded,
-         std::unique_ptr<lens::ContextualInputData> page_content_data) {
-        if (!session_handle) {
-          return;
-        }
-        auto uploaded_context_tokens =
-            session_handle->GetUploadedContextTokens();
-        if (std::ranges::find(uploaded_context_tokens, context_token) ==
-            uploaded_context_tokens.end()) {
-          return;
-        }
-        if (!page_content_data) {
-          if (user_data) {
-            user_data->OnContextUploadStatusChanged(
-                context_token, lens::MimeType::kUnknown,
-                contextual_search::ContextUploadStatus::kValidationFailed,
-                contextual_search::ContextUploadErrorType::
-                    kBrowserProcessingError);
-          }
-          return;
-        }
-        session_handle->StartTabContextUploadFlow(context_token,
-                                                  std::move(page_content_data),
-                                                  CreateImageEncodingOptions());
-        if (on_context_uploaded) {
-          on_context_uploaded.Run();
-        }
-      },
-      context_token, session_handle->AsWeakPtr(),
-      user_data ? user_data->AsWeakPtr() : nullptr,
-      std::move(on_context_uploaded)));
+  session_handle->RegisterPendingTabContextCapture(
+      context_token,
+      base::BindOnce(
+          [](int32_t tab_id, base::UnguessableToken context_token) {
+            if (tabs::TabInterface* tab = tabs::TabHandle(tab_id).Get()) {
+              if (auto* controller =
+                      lens::TabContextualizationController::From(tab)) {
+                controller->CancelPageContextRequest(context_token);
+              }
+            }
+          },
+          tab_id, context_token),
+      base::BindOnce(
+          [](int32_t tab_id,
+             base::WeakPtr<ContextualTasksWebContentsUserData> user_data,
+             base::UnguessableToken context_token) {
+            if (user_data) {
+              RemoveTabUnderline(tab_id, user_data->GetBrowserWindowInterface(),
+                                 &user_data->GetWebContents());
+              user_data->DeleteContext(context_token);
+              user_data->NotifyExtensionFramesTabContextUpdated();
+            }
+          },
+          tab_id, user_data ? user_data->AsWeakPtr() : nullptr, context_token));
+
+  tab_contextualization_controller->GetPageContext(
+      base::BindOnce(
+          [](base::UnguessableToken context_token,
+             base::WeakPtr<contextual_search::ContextualSearchSessionHandle>
+                 session_handle,
+             base::WeakPtr<ContextualTasksWebContentsUserData> user_data,
+             base::RepeatingClosure on_context_uploaded,
+             std::unique_ptr<lens::ContextualInputData> page_content_data) {
+            if (!session_handle) {
+              return;
+            }
+            session_handle->CompletePendingTabContextCapture(context_token);
+            auto uploaded_context_tokens =
+                session_handle->GetUploadedContextTokens();
+            if (std::ranges::find(uploaded_context_tokens, context_token) ==
+                uploaded_context_tokens.end()) {
+              return;
+            }
+            if (!page_content_data) {
+              if (user_data) {
+                user_data->OnContextUploadStatusChanged(
+                    context_token, lens::MimeType::kUnknown,
+                    contextual_search::ContextUploadStatus::kValidationFailed,
+                    contextual_search::ContextUploadErrorType::
+                        kBrowserProcessingError);
+              }
+              return;
+            }
+            session_handle->StartTabContextUploadFlow(
+                context_token, std::move(page_content_data),
+                CreateImageEncodingOptions());
+            if (on_context_uploaded) {
+              on_context_uploaded.Run();
+            }
+          },
+          context_token, session_handle->AsWeakPtr(),
+          user_data ? user_data->AsWeakPtr() : nullptr,
+          std::move(on_context_uploaded)),
+      context_token);
 
   return base::ok(context_token);
 }
@@ -548,6 +627,14 @@ bool IsValidUrlForSuggestedTab(const GURL& url,
   }
 
   CHECK(profile);
+
+  // AI Mode pages cannot be picked in the tab picker (see
+  // `ContextualSearchboxHandler::GetRecentTabInfos()`), so they are not
+  // auto-suggested either.
+  if (IsAiModeUrl(url, profile)) {
+    return false;
+  }
+
   base::ElapsedTimer timer;
   // Since site exclusions are expected to be rare, it is generally faster
   // and simpler to use list-like key processing instead of allocating with
@@ -574,8 +661,8 @@ PrepareClientToAimRequestInfo(
     const std::string& query,
     contextual_search::ContextualSearchSessionHandle* session_handle,
     AimMessagePoster* message_poster,
-    omnibox::ToolMode active_tool,
-    omnibox::ModelMode active_model,
+    omnibox::ToolKey active_tool,
+    omnibox::ModelKey active_model,
     std::optional<int64_t> active_tab_context_id,
     std::optional<base::UnguessableToken> overlay_token,
     bool is_voice_search,
@@ -690,6 +777,48 @@ bool IsUrlValidForContextSharing(const GURL& url) {
   return !url.SchemeIs(content::kChromeUIScheme) &&
          !url.SchemeIs(content::kChromeUIUntrustedScheme) &&
          !url.SchemeIs("chrome-extension");
+}
+
+bool IsRecentTabSelectable(
+    tabs::TabInterface& tab,
+    const GURL& url,
+    const base::flat_set<SessionID>& always_include_tab_ids,
+    bool exclude_page_context_ineligible_tabs) {
+  // Never list blank or invalid URLs.
+  if (!url.is_valid() || url.IsAboutBlank()) {
+    return false;
+  }
+
+  // Keep tabs already attached to the session so users can deselect them.
+  if (!always_include_tab_ids.empty() && tab.GetContents() &&
+      always_include_tab_ids.contains(
+          sessions::SessionTabHelper::IdForTab(tab.GetContents()))) {
+    return true;
+  }
+
+  // AI Mode pages cannot be added as context. One that is already attached to
+  // the session stays listed above so that it can be deselected.
+  content::WebContents* contents = tab.GetContents();
+  if (IsAiModeUrl(url, contents ? contents->GetBrowserContext() : nullptr)) {
+    return false;
+  }
+
+  // Exclude unattached internal pages and, when requested, tabs whose last
+  // known eligibility is not `kEligible`. Using the last known result keeps the
+  // picker steady while a reloaded page is `kUnknown`, and tabs that have
+  // never resolved stay hidden until they do.
+  if (!IsUrlValidForContextSharing(url)) {
+    return false;
+  }
+  if (exclude_page_context_ineligible_tabs) {
+    auto* eligibility_helper = tabs::PageContextEligibilityHelper::From(&tab);
+    if (!eligibility_helper ||
+        eligibility_helper->GetLastKnownPageContextEligibility() !=
+            optimization_guide::PageContextEligibilityStatus::kEligible) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // static

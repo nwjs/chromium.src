@@ -39,7 +39,6 @@ import org.chromium.base.ApplicationStatus;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.IntentUtils;
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.Token;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
@@ -76,6 +75,7 @@ import org.chromium.chrome.test.transit.ntp.IncognitoNewTabPageStation;
 import org.chromium.chrome.test.transit.ntp.RegularNewTabPageStation;
 import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.util.FullscreenTestUtils;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.WindowResizePrecheckResult;
 import org.chromium.ui.display.DisplayUtil;
@@ -1232,12 +1232,12 @@ public class ChromeAndroidTaskIntegrationTest {
         TabModel sourceModel = sourceActivity.getTabModelSelector().getModel(/* incognito= */ true);
         Tab tab = ThreadUtils.runOnUiThreadBlocking(() -> assumeNonNull(sourceModel.getTabAt(0)));
         int tabId = tab.getId();
-        Token tabGroupId =
+        TabGroupId tabGroupId =
                 ThreadUtils.runOnUiThreadBlocking(
                         () -> {
                             assertEquals(1, sourceModel.getCount());
                             sourceModel.createSingleTabGroup(tab);
-                            Token groupId = assumeNonNull(tab.getTabGroupId());
+                            TabGroupId groupId = assumeNonNull(tab.getTabGroupId());
                             assertTrue(
                                     ((TabModelSelectorImpl) sourceActivity.getTabModelSelector())
                                             .moveTabGroupToWindow(

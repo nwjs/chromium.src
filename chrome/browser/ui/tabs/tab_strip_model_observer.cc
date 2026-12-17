@@ -244,8 +244,12 @@ SplitTabChange::SplitTabChange(TabStripModel* model,
 SplitTabChange::AddedChange::AddedChange(
     const std::vector<std::pair<tabs::TabInterface*, int>>& tabs,
     SplitTabAddReason reason,
-    const split_tabs::SplitTabVisualData& visual_data)
-    : tabs_(tabs), reason_(reason), visual_data_(visual_data) {}
+    const split_tabs::SplitTabVisualData& visual_data,
+    std::optional<split_tabs::SplitTabCreatedSource> source)
+    : tabs_(tabs),
+      reason_(reason),
+      visual_data_(visual_data),
+      source_(source) {}
 SplitTabChange::AddedChange::~AddedChange() = default;
 SplitTabChange::AddedChange::AddedChange(const SplitTabChange::AddedChange&) =
     default;
@@ -338,8 +342,8 @@ const SplitTabChange::RemovedChange* SplitTabChange::GetRemovedChange() const {
 TabStripModelObserver::TabStripModelObserver() = default;
 
 TabStripModelObserver::~TabStripModelObserver() {
-  std::set<raw_ptr<TabStripModel, SetExperimental>> models(
-      observed_models_.begin(), observed_models_.end());
+  std::set<raw_ptr<TabStripModel>> models(observed_models_.begin(),
+                                          observed_models_.end());
   for (TabStripModel* model : models) {
     model->RemoveObserver(this);
   }
@@ -352,26 +356,31 @@ void TabStripModelObserver::OnTabStripModelChanged(
 
 void TabStripModelObserver::OnTabWillBeAdded() {}
 
-void TabStripModelObserver::OnTabWillBeRemoved(tabs::TabInterface* tab,
-                                               int index) {}
+void TabStripModelObserver::OnTabWillBeRemoved(tabs::TabHandle tab) {}
 
-void TabStripModelObserver::OnTabCloseCancelled(const tabs::TabInterface* tab) {
+void TabStripModelObserver::OnTabCloseCancelled(tabs::TabHandle tab) {}
+
+void TabStripModelObserver::OnTabChanged(tabs::TabHandle tab,
+                                         TabChangeType change_type) {
+  if (tabs::TabInterface* tab_ptr = tab.Get()) {
+    OnTabChangedAt(tab_ptr, change_type);
+  }
 }
 
 void TabStripModelObserver::OnTabChangedAt(tabs::TabInterface* tab,
                                            TabChangeType change_type) {}
 
-void TabStripModelObserver::OnTabPinnedStateChanged(tabs::TabInterface* tab,
-                                                    int index) {}
+void TabStripModelObserver::OnTabPinnedStateChanged(tabs::TabHandle tab) {}
 
-void TabStripModelObserver::OnTabBlockedStateChanged(tabs::TabInterface* tab) {}
+void TabStripModelObserver::OnTabBlockedStateChanged(tabs::TabHandle tab) {}
+
+void TabStripModelObserver::OnTabAudioChanged(tabs::TabInterface* tab) {}
 
 void TabStripModelObserver::TabGroupedStateChanged(
     TabStripModel* tab_strip_model,
     std::optional<tab_groups::TabGroupId> old_group,
     std::optional<tab_groups::TabGroupId> new_group,
-    tabs::TabInterface* tab,
-    int index) {}
+    tabs::TabHandle tab) {}
 
 void TabStripModelObserver::OnTabGroupChanged(const TabGroupChange& change) {}
 

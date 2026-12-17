@@ -40,7 +40,8 @@ public class DownloadButtonCoordinator extends ToolbarChildButton {
      * @param viewStub The {@link ViewStub} to inflate the download button view from.
      * @param themeColorProvider The provider for theme colors.
      * @param incognitoStateProvider The provider for incognito state.
-     * @param onButtonClickedRunnable Runnable invoked when the download button is clicked.
+     * @param onButtonClickedCallback Callback invoked when the download button is clicked; receives
+     *     whether the click came from a touchscreen.
      * @param onVisibilityChangedRunnable Runnable invoked when button visibility changes.
      * @param stateSupplier Supplies the state the button should display.
      */
@@ -49,7 +50,7 @@ public class DownloadButtonCoordinator extends ToolbarChildButton {
             ViewStub viewStub,
             ThemeColorProvider themeColorProvider,
             IncognitoStateProvider incognitoStateProvider,
-            Runnable onButtonClickedRunnable,
+            Callback<Boolean> onButtonClickedCallback,
             Runnable onVisibilityChangedRunnable,
             NonNullObservableSupplier<DownloadToolbarButtonState> stateSupplier) {
         super(context, themeColorProvider, incognitoStateProvider);
@@ -63,7 +64,7 @@ public class DownloadButtonCoordinator extends ToolbarChildButton {
                         .build();
         mMediator =
                 new DownloadButtonMediator(
-                        context, mModel, themeColorProvider, onButtonClickedRunnable);
+                        context, mModel, themeColorProvider, onButtonClickedCallback);
         mStateSupplier = stateSupplier;
         mStateSupplier.addSyncObserverAndCall(mStateObserver);
     }
@@ -135,8 +136,8 @@ public class DownloadButtonCoordinator extends ToolbarChildButton {
     public void onTintChanged(
             @Nullable ColorStateList tint,
             @Nullable ColorStateList activityFocusTint,
+            float unfocusedAlpha,
             @BrandedColorScheme int brandedColorScheme) {
-        super.onTintChanged(tint, activityFocusTint, brandedColorScheme);
         // Use activityFocusTint so the icon dims when Chrome loses window focus (e.g.
         // multi-window).
         if (mMediator != null && activityFocusTint != null) {

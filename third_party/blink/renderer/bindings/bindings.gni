@@ -23,6 +23,9 @@ blink_core_sources_bindings =
                     "core/v8/async_iterable.h",
                     "core/v8/async_iterator_base.cc",
                     "core/v8/async_iterator_base.h",
+                    "core/v8/async_sequence.cc",
+                    "core/v8/async_sequence.h",
+                    "core/v8/async_sequence_iterator.h",
                     "core/v8/binding_security.cc",
                     "core/v8/binding_security.h",
                     "core/v8/boxed_v8_module.h",
@@ -96,6 +99,7 @@ blink_core_sources_bindings =
                     "core/v8/script_function.h",
                     "core/v8/script_iterator.cc",
                     "core/v8/script_iterator.h",
+                    "core/v8/script_promise.cc",
                     "core/v8/script_promise.h",
                     "core/v8/script_promise_property.h",
                     "core/v8/script_promise_resolver.cc",
@@ -149,7 +153,6 @@ blink_core_sources_bindings =
                     "core/v8/v8_compile_hints_for_streaming.h",
                     "core/v8/v8_context_snapshot.cc",
                     "core/v8/v8_context_snapshot.h",
-                    "core/v8/v8_ctype_traits.h",
                     "core/v8/v8_custom_element_constructor_hash.h",
                     "core/v8/v8_event_listener_info.h",
                     "core/v8/v8_gc_controller.cc",
@@ -228,6 +231,7 @@ blink_modules_sources_bindings = get_path_info(
 bindings_unittest_files = get_path_info(
         [
           "core/v8/activity_logger_test.cc",
+          "core/v8/async_sequence_test.cc",
           "core/v8/bigint_test.cc",
           "core/v8/binding_security_test.cc",
           "core/v8/boxed_v8_module_test.cc",

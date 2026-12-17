@@ -5,6 +5,7 @@
 #ifndef CONTENT_BROWSER_BLUETOOTH_WEB_BLUETOOTH_SERVICE_IMPL_H_
 #define CONTENT_BROWSER_BLUETOOTH_WEB_BLUETOOTH_SERVICE_IMPL_H_
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -258,6 +259,15 @@ class CONTENT_EXPORT WebBluetoothServiceImpl
       const std::string& characteristic_instance_id,
       const std::vector<uint8_t>& value);
 
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_CHROMEOS) || \
+    BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+  // BluetoothAdapter::Observer:
+  void DeviceMTUChanged(device::BluetoothAdapter* adapter,
+                        device::BluetoothDevice* device,
+                        uint16_t mtu) override;
+#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_APPLE) ||
+        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
+
   // WebBluetoothService methods:
   void GetAvailability(GetAvailabilityCallback callback) override;
   void RequestDevice(blink::mojom::WebBluetoothRequestDeviceOptionsPtr options,
@@ -376,8 +386,10 @@ class CONTENT_EXPORT WebBluetoothServiceImpl
       RemoteServerGetPrimaryServicesCallback callback,
       device::BluetoothDevice* device);
 
-  // Callback for BluetoothDeviceChooserController::GetDevice.
-  void OnGetDevice(RequestDeviceCallback callback,
+  // Callback for BluetoothDeviceChooserController::GetDevice. `request_id`
+  // identifies the controller instance that initiated the request.
+  void OnGetDevice(uint64_t request_id,
+                   RequestDeviceCallback callback,
                    blink::mojom::WebBluetoothResult result,
                    blink::mojom::WebBluetoothRequestDeviceOptionsPtr options,
                    const std::string& device_id);
@@ -530,6 +542,11 @@ class CONTENT_EXPORT WebBluetoothServiceImpl
 
   // Used to open a BluetoothChooser and start a device discovery session.
   std::unique_ptr<BluetoothDeviceChooserController> device_chooser_controller_;
+
+  // Monotonically increasing identifier for `device_chooser_controller_` so a
+  // delayed callback from a superseded request does not reset a newer active
+  // chooser.
+  uint64_t device_chooser_request_id_ = 0;
 
   // Used to open a BluetoothScanningPrompt.
   std::unique_ptr<BluetoothDeviceScanningPromptController>

@@ -54,8 +54,6 @@
 #include "chrome/browser/ash/policy/status_collector/managed_session_service.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/ash/settings/device_settings_service.h"
-#include "chrome/browser/chromeos/reporting/metric_default_utils.h"
-#include "chrome/browser/chromeos/reporting/metric_reporting_prefs.h"
 #include "chrome/browser/chromeos/reporting/network/network_bandwidth_sampler.h"
 #include "chrome/browser/chromeos/reporting/user_reporting_settings.h"
 #include "chrome/browser/chromeos/reporting/websites/website_events_observer.h"
@@ -64,22 +62,24 @@
 #include "chrome/browser/chromeos/reporting/websites/website_usage_telemetry_periodic_collector_ash.h"
 #include "chrome/browser/chromeos/reporting/websites/website_usage_telemetry_sampler.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chromeos/ash/components/metrics_reporting/collector_base.h"
+#include "chromeos/ash/components/metrics_reporting/delayed_sampler.h"
+#include "chromeos/ash/components/metrics_reporting/manual_collector.h"
+#include "chromeos/ash/components/metrics_reporting/metric_default_utils.h"
+#include "chromeos/ash/components/metrics_reporting/metric_event_observer.h"
+#include "chromeos/ash/components/metrics_reporting/metric_event_observer_manager.h"
+#include "chromeos/ash/components/metrics_reporting/metric_report_queue.h"
+#include "chromeos/ash/components/metrics_reporting/metric_reporting_prefs.h"
+#include "chromeos/ash/components/metrics_reporting/one_shot_collector.h"
+#include "chromeos/ash/components/metrics_reporting/periodic_collector.h"
+#include "chromeos/ash/components/metrics_reporting/periodic_event_collector.h"
+#include "chromeos/ash/components/metrics_reporting/sampler.h"
 #include "chromeos/ash/components/settings/cros_settings.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
 #include "chromeos/ash/services/cros_healthd/public/mojom/cros_healthd_probe.mojom-shared.h"
 #include "components/policy/proto/device_management_backend.pb.h"
 #include "components/reporting/client/report_queue_configuration.h"
 #include "components/reporting/client/report_queue_factory.h"
-#include "components/reporting/metrics/collector_base.h"
-#include "components/reporting/metrics/delayed_sampler.h"
-#include "components/reporting/metrics/manual_collector.h"
-#include "components/reporting/metrics/metric_event_observer.h"
-#include "components/reporting/metrics/metric_event_observer_manager.h"
-#include "components/reporting/metrics/metric_report_queue.h"
-#include "components/reporting/metrics/one_shot_collector.h"
-#include "components/reporting/metrics/periodic_collector.h"
-#include "components/reporting/metrics/periodic_event_collector.h"
-#include "components/reporting/metrics/sampler.h"
 #include "components/reporting/proto/synced/metric_data.pb.h"
 #include "components/reporting/proto/synced/record.pb.h"
 #include "components/reporting/proto/synced/record_constants.pb.h"
@@ -350,7 +350,7 @@ void MetricReportingManager::DeviceSettingsUpdated() {
   }
 }
 
-std::vector<raw_ptr<CollectorBase, VectorExperimental>>
+std::vector<raw_ptr<CollectorBase>>
 MetricReportingManager::GetTelemetryCollectors(MetricEventType event_type) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   switch (event_type) {
@@ -973,7 +973,7 @@ void MetricReportingManager::InitKioskHeartbeatTelemetryCollector() {
   samplers_.push_back(std::move(heartbeat_sampler));
 }
 
-std::vector<raw_ptr<CollectorBase, VectorExperimental>>
+std::vector<raw_ptr<CollectorBase>>
 MetricReportingManager::GetTelemetryCollectorsFromSetting(
     std::string_view setting_name) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -985,7 +985,7 @@ MetricReportingManager::GetTelemetryCollectorsFromSetting(
     return {};
   }
 
-  std::vector<raw_ptr<CollectorBase, VectorExperimental>> samplers;
+  std::vector<raw_ptr<CollectorBase>> samplers;
   for (const base::Value& telemetry : *telemetry_list) {
     if (samplers.size() == telemetry_collectors_.size()) {
       // All samplers are already used, remaining telemetry names would be

@@ -23,14 +23,10 @@ export function getHtml(this: SettingsAutofillAiAddOrEditDialogElement) {
       ` : html`
         <div class="title-icon-container">
           <picture id="branding-image">
-            <source
-                srcset="${this.getScaledSrcSet_(
-                    'chrome://theme/IDR_AUTOFILL_GOOGLE_WALLET_DARK')}"
+            <source srcset="${this.getWalletDarkModeLogoSrcSet_()}"
                 media="(prefers-color-scheme: dark)">
-            <img
-                srcset="${this.getScaledSrcSet_(
-                    'chrome://theme/IDR_AUTOFILL_GOOGLE_WALLET')}"
-                alt="" role="presentation">
+            <img srcset="${this.getWalletLightModeLogoSrcSet_()}" alt=""
+                role="presentation">
           </picture>
         </div>
       `}
@@ -165,6 +161,7 @@ export function getHtml(this: SettingsAutofillAiAddOrEditDialogElement) {
           chrome.autofillPrivate.AttributeTypeDataType.STRING) ?
           html`
         <cr-input id="attribute-instance-field" type="text"
+            class="${this.settingsRefresh2026Enabled_ ? 'stroked' : ''}"
             label="${this.computeInputLabel_(attributeInstanceItem)}"
             .value="${attributeInstanceItem.value as string}"
             data-index="${index}" spellcheck="false" maxlength="1000"
@@ -174,17 +171,37 @@ export function getHtml(this: SettingsAutofillAiAddOrEditDialogElement) {
         </cr-input>
       ` : ''}
     `)}
-    <div id="footer" ?hidden="${this.shouldHideFooterText_()}"
-        @click="${this.onFooterClick_}" .innerHTML="${this.footerText_}">
+    <div id="footer" ?hidden="${!this.shouldShowFooter_()}">
+      ${this.shouldShowWalletNotice_() ? html`
+        <div .innerHTML="${this.walletNoticeHtml_}"></div>
+        ${this.privacyPolicyLinkText_ ? html`
+          <div>
+            <a target="_blank" href="$i18n{googlePrivacyPolicyUrl}">
+              ${this.privacyPolicyLinkText_}
+            </a>
+          </div>
+        ` : ''}
+        ${this.shouldShowLegalMessage_() ? html`
+          <div id="legal-message" @click="${this.onLegalMessageClick_}"
+              .innerHTML="${this.legalMessageHtml_}">
+          </div>
+        ` : ''}
+      ` : html`
+        <div>$i18n{autofillAiSaveOrUpdateLocalEntitySourceNotice}</div>
+      `}
     </div>
   </div>
   <div slot="button-container">
-    <cr-button class="cancel-button" @click="${this.onCancelClick_}"
-        ?disabled="${this.saveInProgress_}">
+    <cr-button
+        class="cancel-button ${
+            this.mustShowEquallyWeightedButtons_() ? 'tonal-button' : ''}"
+        @click="${this.onCancelClick_}" ?disabled="${this.saveInProgress_}">
       $i18n{cancel}
     </cr-button>
-    <cr-button class="action-button" ?disabled="${!this.canSave_}"
-        @click="${this.onConfirmClick_}">
+    <cr-button
+        class="action-button ${
+            this.mustShowEquallyWeightedButtons_() ? 'tonal-button' : ''}"
+        ?disabled="${!this.canSave_}" @click="${this.onConfirmClick_}">
       <div class="spinner" ?hidden="${!this.shouldShowSpinner_()}"></div>
 
       <span ?hidden="${this.shouldShowSpinner_()}">

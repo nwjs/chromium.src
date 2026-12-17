@@ -115,8 +115,8 @@ if (is_win) {
       ":visual_guided_setter",
       "//base",
       "//base/test:test_support",
-      "//chrome/browser:shell_integration",
       "//chrome/browser/default_browser",
+      "//chrome/browser/default_browser:test_support",
       "//chrome/browser/ui/startup/default_browser_prompt",
       "//chrome/test:test_support",
       "//content/test:test_support",
@@ -145,7 +145,7 @@ if (is_win) {
       "//chrome/browser/ui/navigator",
       "//chrome/browser/ui/tabs:tab_strip_model_observer",
       "//chrome/test:test_support",
-      "//chrome/test:test_support_ui",
+      "//chrome/test/interaction",
       "//content/public/browser",
       "//content/test:test_support",
       "//ui/base/interaction",
@@ -183,7 +183,8 @@ source_set("browser_tests") {
 
     deps += [
       ":visual_guided_setter",
-      "//chrome/test:test_support_ui",
+      "//chrome/test/base:in_process_browser_test",
+      "//chrome/test/base:ui_test_utils",
     ]
   }
 }

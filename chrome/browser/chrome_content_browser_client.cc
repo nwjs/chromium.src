@@ -228,10 +228,13 @@
 #include "chrome/browser/ui/startup/url_util.h"
 #include "chrome/browser/ui/tab_contents/chrome_web_contents_view_delegate.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/waap/waap_utils.h"
 #include "chrome/browser/ui/webid/identity_dialog_controller.h"
 #include "chrome/browser/ui/webui/chrome_web_ui_controller_factory.h"
 #include "chrome/browser/ui/webui/internal_debug_pages_disabled/internal_debug_pages_disabled_ui.h"
 #include "chrome/browser/ui/webui/log_web_ui_url.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
+#include "chrome/browser/ui/webui/webui_url_utils.h"
 #include "chrome/browser/universal_web_contents_observers.h"
 #include "chrome/browser/usb/chrome_usb_delegate.h"
 #include "chrome/browser/vr/vr_tab_helper.h"
@@ -259,7 +262,6 @@
 #include "chrome/common/secure_origin_allowlist.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/common/webui_url_constants.h"
-#include "chrome/common/webui_url_utils.h"
 #include "chrome/installer/util/google_update_settings.h"
 #include "components/actor/core/actor_features.h"
 #include "components/autofill/core/common/autofill_features.h"
@@ -349,7 +351,6 @@
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/hashprefix_realtime/hash_realtime_utils.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
-#include "components/search/ntp_features.h"
 #include "components/search_engines/search_engines_switches.h"
 #include "components/security_state/core/security_state.h"
 #include "components/site_isolation/features.h"
@@ -457,13 +458,13 @@
 #include "services/network/public/mojom/web_transport.mojom.h"
 #include "services/network/public/mojom/websocket.mojom.h"
 #include "storage/browser/file_system/in_memory_file_system_backend.h"
-#include "third_party/blink/public/common/chrome_debug_urls.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/loader/url_loader_throttle.h"
 #include "third_party/blink/public/common/manifest/manifest.h"
 #include "third_party/blink/public/common/mime_util/mime_util.h"
 #include "third_party/blink/public/common/navigation/navigation_policy.h"
 #include "third_party/blink/public/common/permissions/permission_utils.h"
+#include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/common/switches.h"
 #include "third_party/blink/public/mojom/navigation/navigation_params.mojom-forward.h"
 #include "third_party/blink/public/mojom/navigation/navigation_params.mojom.h"
@@ -487,7 +488,6 @@
 #include "url/url_constants.h"
 
 #if BUILDFLAG(IS_WIN)
-#include "base/files/file_util.h"
 #include "base/strings/string_tokenizer.h"
 #include "base/version.h"
 #include "base/win/win_util.h"
@@ -500,12 +500,13 @@
 #include "chrome/install_static/install_util.h"
 #include "chrome/installer/util/isolation_support.h"
 #include "chrome/services/util_win/public/mojom/util_win.mojom.h"
+#include "components/app_launch_prefetch/app_launch_prefetch.h"
+#if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
+#include "components/startup_metric_utils/common/preread_experiment_group.h"
+#include "components/startup_metric_utils/common/startup_metric_utils.h"
+#endif
 #include "content/public/browser/tracing_service.h"
 #include "sandbox/win/src/sandbox_policy.h"
-#include "services/webnn/public/cpp/webnn_buildflags.h"
-#if BUILDFLAG(WEBNN_USE_WEBGPU_ACCELERATOR)
-#include "services/webnn/public/mojom/features.mojom-features.h"
-#endif
 #elif BUILDFLAG(IS_MAC)
 #include "base/apple/foundation_util.h"
 #include "chrome/browser/browser_process_platform_part_mac.h"
@@ -521,6 +522,7 @@
 #include "ash/constants/ash_switches.h"
 #include "ash/public/cpp/tablet_mode.h"
 #include "ash/webui/camera_app_ui/url_constants.h"
+#include "ash/webui/file_manager/url_constants.h"
 #include "ash/webui/help_app_ui/url_constants.h"
 #include "ash/webui/media_app_ui/url_constants.h"
 #include "ash/webui/print_management/url_constants.h"
@@ -547,7 +549,6 @@
 #include "chrome/common/webui_url_constants.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
 #include "chromeos/ash/components/http_auth_dialog/http_auth_dialog.h"
-#include "chromeos/ash/components/settings/cros_settings.h"
 #include "chromeos/ash/services/network_health/public/cpp/network_health_helper.h"
 #include "components/user_manager/user.h"
 #include "components/user_manager/user_manager.h"
@@ -574,6 +575,7 @@
 #include "chrome/common/chrome_descriptors_android.h"
 #include "components/browser_ui/accessibility/android/font_size_prefs_android.h"
 #include "components/crash/content/browser/child_exit_observer_android.h"
+#include "components/payments/content/android/payment_handler_window_android.h"
 #include "components/viz/common/features.h"
 #include "content/public/browser/android/java_interfaces.h"
 #include "services/service_manager/public/cpp/interface_provider.h"
@@ -585,12 +587,10 @@
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/actor/actor_keyed_service_factory.h"
-#include "chrome/browser/child_module/child_module_manager.h"
 #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
 #include "chrome/browser/digital_credentials/digital_identity_provider_desktop.h"
 #include "chrome/browser/direct_sockets/chrome_direct_sockets_delegate.h"
 #include "chrome/browser/glic/public/features.h"
-#include "chrome/browser/global_features.h"
 #include "chrome/browser/headless/headless_command_processor.h"
 #include "chrome/browser/indigo/onboarding/indigo_onboarding_dialog.h"
 #include "chrome/browser/loader/features.h"
@@ -604,9 +604,7 @@
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
-#include "chrome/browser/ui/waap/waap_utils.h"
 #include "chrome/browser/ui/webui/chrome_content_browser_client_webui_part.h"
-#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/browser/ui/webui/util/webui_util_desktop.h"
 #include "chrome/browser/web_applications/isolated_web_apps/chrome_content_browser_client_isolated_web_apps_part.h"
 #include "chrome/browser/web_applications/isolated_web_apps/isolated_web_app_error_page.h"
@@ -636,6 +634,11 @@
 #include "third_party/blink/public/mojom/installedapp/related_application.mojom.h"
 #endif  // !BUILDFLAG(IS_ANDROID)
 
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+#include "chrome/browser/child_module/child_module_manager.h"
+#include "chrome/browser/global_features.h"
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/constants/webui_url_constants.h"
 #include "ash/shell.h"
@@ -649,8 +652,8 @@
 #include "chrome/browser/media/webrtc/multi_capture/multi_capture_usage_indicator_service_factory.h"
 #include "chrome/browser/policy/system_features_disable_list_policy_handler.h"
 #include "chrome/browser/web_applications/chromeos_web_app_experiments.h"
-#include "chrome/common/chromeos/extensions/chromeos_system_extension_info.h"
 #include "chromeos/ash/components/quickoffice/quickoffice_prefs.h"
+#include "chromeos/ash/experiences/extensions/common/telemetry/chromeos_system_extension_info.h"
 #include "chromeos/components/kiosk/kiosk_utils.h"
 #include "chromeos/constants/chromeos_features.h"
 #include "third_party/cros_system_api/switches/chrome_switches.h"
@@ -695,6 +698,7 @@
 #include "chrome/browser/extensions/chrome_content_browser_client_extensions_part.h"
 #include "chrome/browser/extensions/chrome_extension_cookies.h"
 #include "chrome/browser/extensions/extension_util.h"
+#include "chrome/common/extensions/webui_origin_access.h"
 #include "extensions/browser/api/web_request/web_request_api.h"
 #include "extensions/browser/extension_config_map.h"
 #include "extensions/browser/extension_config_map_factory.h"
@@ -787,6 +791,7 @@
 #if BUILDFLAG(ENABLE_OFFLINE_PAGES)
 #include "chrome/browser/offline_pages/offline_page_tab_helper.h"
 #include "chrome/browser/offline_pages/offline_page_url_loader_request_interceptor.h"
+#include "chrome/browser/offline_pages/offline_page_url_loader_throttle.h"
 #endif
 
 #if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
@@ -880,6 +885,16 @@ using plugins::ChromeContentBrowserClientPluginsPart;
 using web_app::ChromeContentBrowserClientIsolatedWebAppsPart;
 #endif
 
+#if BUILDFLAG(IS_WIN)
+namespace features {
+// When enabled, renderer processes loading a separate renderer DLL (either via
+// `SeparateRendererBinary` or Dynamic Patching) use dedicated Windows App
+// Launch PreFetch (ALPF) `/prefetch` buckets instead of sharing buckets with
+// `chrome.dll` renderers.
+BASE_FEATURE(kSeparateRendererAlpfBucket, base::FEATURE_ENABLED_BY_DEFAULT);
+}  // namespace features
+#endif
+
 namespace {
 
 const char kAIManagerUserDataKey[] = "ai_manager";
@@ -902,18 +917,20 @@ BASE_FEATURE(kPrefetchRequestIntegrityHeaders,
 #endif
 
 // Returns the profile whose prefs are used to compute WebPreferences for
-// `web_contents`, which is its user profile, see webui::GetUserProfile(). A
-// WebContents in TopChromeWebUIProfile must have its user profile set before
-// its WebPreferences are first computed, see webui::SetUserProfile().
+// `web_contents`, which is its user profile, see webui::GetUserProfile().
+// Returns null only for the WebUI toolbar in TopChromeWebUIProfile, which may
+// load before its user profile is set, see webui::SetUserProfile(). Any other
+// WebContents in TopChromeWebUIProfile must set its user profile before its
+// WebPreferences are first computed.
 Profile* GetProfileForWebPreferences(content::WebContents* web_contents) {
-#if BUILDFLAG(IS_ANDROID)
-  // There is no TopChromeWebUIProfile on Android.
-  return Profile::FromBrowserContext(web_contents->GetBrowserContext());
-#else
   Profile* profile = webui::GetUserProfile(web_contents);
-  CHECK(profile);
+  if (!profile) {
+    const content::SecurityPrincipal& principal =
+        web_contents->GetSiteInstance()->GetSecurityPrincipal();
+    CHECK(principal.SchemeIs(content::kChromeUIScheme) &&
+          principal.GetHost() == chrome::kChromeUIWebUIToolbarHost);
+  }
   return profile;
-#endif  // BUILDFLAG(IS_ANDROID)
 }
 
 // Cached version of the locale so we can return the locale on the I/O
@@ -1037,6 +1054,9 @@ blink::mojom::AutoplayPolicy DetermineWebContentsAutoplayPolicy(
   using PolicyStatus = AutoplayPolicyStatusObserver::PolicyStatus;
 
   Profile* profile = GetProfileForWebPreferences(web_contents);
+  if (!profile) {
+    return current_policy;
+  }
   PrefService* prefs = profile->GetPrefs();
 
   AutoplayPolicyStatusObserver* observer =
@@ -1408,23 +1428,106 @@ void MaybeAppendSecureOriginsAllowlistSwitch(base::CommandLine* cmdline) {
   }
 }
 
-#if BUILDFLAG(IS_WIN) && !defined(COMPONENT_BUILD) && \
-    !defined(ADDRESS_SANITIZER)
+#if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY) && \
+    (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX))
+#if BUILDFLAG(IS_WIN)
+bool IsInSeparateRendererPrereadArm() {
+  const startup_metric_utils::PrereadExperimentGroup group =
+      startup_metric_utils::GetCommon().preread_group();
+  return group ==
+             startup_metric_utils::PrereadExperimentGroup::kSeparateParallel ||
+         group ==
+             startup_metric_utils::PrereadExperimentGroup::kSeparateSyncBrowser;
+}
+#endif  // BUILDFLAG(IS_WIN)
+
+// Returns true if renderer processes should use the separate renderer binary.
+// On Windows, `PrereadExperimentGroup` controls default enrollment (baseline
+// arms stay on `chrome.dll` unless `SeparateRendererBinary` is overridden on
+// the command line, while separate-renderer arms use `chrome_renderer.dll`
+// unless disabled via Finch or the command line). Check `preread_group()`
+// before `FeatureList::IsEnabled()` so non-separate arms do not activate the
+// `kSeparateRendererBinary` field trial.
+// TODO(crbug.com/592021137): Pass `--enable-features=SeparateRendererBinary` in
+// `tools/pgo/generate_profile.py` when `--separate-renderer-pgo` is enabled so
+// Windows PGO runs do not depend on `MachineGuid` cohort bucketing.
+bool ShouldUseSeparateRendererBinary() {
+#if BUILDFLAG(IS_WIN)
+  base::FeatureList* const feature_list = base::FeatureList::GetInstance();
+  if (feature_list->IsFeatureOverriddenFromCommandLine(
+          features::kSeparateRendererBinary.name)) {
+    return feature_list->IsFeatureOverriddenFromCommandLine(
+        features::kSeparateRendererBinary.name,
+        base::FeatureList::OVERRIDE_ENABLE_FEATURE);
+  }
+  return IsInSeparateRendererPrereadArm() &&
+         base::FeatureList::IsEnabled(features::kSeparateRendererBinary);
+#else
+  return base::FeatureList::IsEnabled(features::kSeparateRendererBinary);
+#endif
+}
+#endif  // BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY) &&
+        // (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX))
+
+#if BUILDFLAG(IS_WIN)
+#if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY) || \
+    (!defined(COMPONENT_BUILD) && !defined(ADDRESS_SANITIZER))
 // Returns true if the current process was launched from `chrome.exe`.
 bool IsLaunchedFromChromeExe() {
   base::FilePath exe_path;
   return base::PathService::Get(base::FILE_EXE, &exe_path) &&
          exe_path.BaseName().value() == chrome::kBrowserProcessExecutableName;
 }
+#endif
 
+// Selects the renderer module for `process` (recording any staged dynamic
+// patch on `ChildModuleManager` once per launch) and appends the switches
+// instructing `chrome.exe` which renderer DLL to load. `process` may be null.
+void SelectAndAppendRendererModuleSwitches(
+    base::CommandLine& command_line,
+    content::RenderProcessHost* process) {
+  if (process) {
+    if (child_module::ChildModuleManager* child_module_manager =
+            g_browser_process->GetFeatures()->child_module_manager()) {
+      if (base::optional_ref<const child_module::ChildModuleManager::Module>
+              module = child_module_manager->SelectModuleForProcess(
+                  process->GetID())) {
+        command_line.AppendSwitchASCII(switches::kChildModuleVersion,
+                                       module->version.GetString());
+        // The renderer cannot compute the user path component identifying the
+        // directory that holds the patch, so provide it.
+        command_line.AppendSwitchPath(
+            switches::kChildModuleUserPathComponent,
+            child_module::GetUserPathComponentFromRendererBinaryPath(
+                module->renderer_binary_path));
+        return;
+      }
+    }
+  }
+#if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
+  if (IsLaunchedFromChromeExe() && ShouldUseSeparateRendererBinary()) {
+    command_line.AppendSwitch(switches::kSeparateRendererBinary);
+  }
+#endif
+}
+
+bool HasSeparateRendererModuleSwitches(const base::CommandLine& command_line) {
+  return command_line.HasSwitch(switches::kChildModuleVersion)
+#if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
+         || command_line.HasSwitch(switches::kSeparateRendererBinary)
+#endif
+      ;
+}
+
+#if !defined(COMPONENT_BUILD) && !defined(ADDRESS_SANITIZER)
 // Returns the full path to `module_name` in the current module's directory
 // (which is the versioned sub-directory for proper installs, or the executable
 // directory for dev builds). The identified file is not guaranteed to exist.
 base::FilePath GetModulePath(std::wstring_view module_name) {
   return base::PathService::CheckedGet(base::DIR_MODULE).Append(module_name);
 }
-#endif  // BUILDFLAG(IS_WIN) && !defined(COMPONENT_BUILD) &&
-        // !defined(ADDRESS_SANITIZER)
+#endif  // !defined(COMPONENT_BUILD) && !defined(ADDRESS_SANITIZER)
+#endif  // BUILDFLAG(IS_WIN)
 
 void MaybeAddCondition(
     std::unique_ptr<content::CommitDeferringCondition> maybe_condition,
@@ -1573,6 +1676,28 @@ std::optional<GURL> GetIwaCustomManifestUrl(
 }
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE) && !BUILDFLAG(IS_ANDROID)
 
+// Returns whether WebUIs at `site_url` load build-time bundled V8 code caches.
+// The code cache opt-in and the V8 flag override policy share this predicate
+// because V8 rejects bundled bytecode in a process that allows flag overrides.
+bool IsWebUIBundledCodeCacheEnabledForSite(const GURL& site_url) {
+  if (!base::FeatureList::IsEnabled(features::kWebUIBundledCodeCache)) {
+    return false;
+  }
+  if (::IsTopChromeWebUIURL(site_url)) {
+    return true;
+  }
+#if BUILDFLAG(ENABLE_WEBUI_GENERATE_CODE_CACHE) && !BUILDFLAG(IS_ANDROID) && \
+    BUILDFLAG(ENABLE_WEBUI_NTP)
+  return site_url.SchemeIs(content::kChromeUIScheme) &&
+         site_url.host() == chrome::kChromeUINewTabPageHost &&
+         base::FeatureList::IsEnabled(
+             features::kWebUIBundledCodeCacheForNewTabPage);
+#else
+  return false;
+#endif  // BUILDFLAG(ENABLE_WEBUI_GENERATE_CODE_CACHE) &&
+        // !BUILDFLAG(IS_ANDROID) && BUILDFLAG(ENABLE_WEBUI_NTP)
+}
+
 }  // namespace
 
 // static
@@ -1712,15 +1837,11 @@ void ChromeContentBrowserClient::RegisterProfilePrefs(
   registry->RegisterBooleanPref(prefs::kDataUrlInSvgUseEnabled, false);
   registry->RegisterBooleanPref(prefs::kPartitionedBlobUrlUsage, true);
 
-  registry->RegisterBooleanPref(policy::policy_prefs::kXSLTEnabled, false);
   registry->RegisterBooleanPref(prefs::kXSLTDeprecationBannerSuppressed, false);
 
   registry->RegisterBooleanPref(
       policy::policy_prefs::kCSSCustomStateDeprecatedSyntaxEnabled,
       /*default_value=*/false);
-
-  registry->RegisterBooleanPref(
-      policy::policy_prefs::kStandardizedBrowserZoomEnabled, true);
 
   registry->RegisterBooleanPref(
       policy::policy_prefs::
@@ -1743,7 +1864,6 @@ void ChromeContentBrowserClient::RegisterProfilePrefs(
       policy::policy_prefs::kProtectedContentIdentifiersAllowed, true);
 #endif
 
-  registry->RegisterBooleanPref(prefs::kWebAudioOutputBufferingEnabled, false);
   registry->RegisterBooleanPref(prefs::kSharedWorkerBlobURLFixEnabled, true);
   registry->RegisterBooleanPref(prefs::kDataUrlInWebWorkerOpaqueOriginEnabled,
                                 true);
@@ -1762,6 +1882,11 @@ void ChromeContentBrowserClient::RegisterProfilePrefs(
 
   registry->RegisterIntegerPref(prefs::kCpuPerformanceTierOverride,
                                 prefs::kCpuPerformanceTierOverrideNone);
+
+  for (const auto& entry :
+       blink::features::GetEnterprisePolicyFeatureEntries()) {
+    registry->RegisterBooleanPref(entry.pref_name, false);
+  }
 }
 
 // static
@@ -2371,16 +2496,15 @@ bool ChromeContentBrowserClient::ShouldAllowMojoJsBindingsForFrame(
     return true;
   }
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-  const GURL& site_url = render_frame_host.GetSiteInstance()
-                             ->GetSecurityPrincipal()
-                             .GetDeprecatedSiteURL();
-  if (site_url.SchemeIs(extensions::kExtensionScheme)) {
+  const content::SecurityPrincipal& security_principal =
+      render_frame_host.GetSiteInstance()->GetSecurityPrincipal();
+  if (security_principal.SchemeIs(extensions::kExtensionScheme)) {
     content::BrowserContext* browser_context =
         render_frame_host.GetBrowserContext();
     const extensions::Extension* extension =
         extensions::ExtensionRegistry::Get(browser_context)
             ->enabled_extensions()
-            .GetByID(site_url.GetHost());
+            .GetByID(extensions::ExtensionId(security_principal.GetHost()));
     if (!extension) {
       return false;
     }
@@ -2462,15 +2586,6 @@ void ChromeContentBrowserClient::OverrideNavigationParams(
     // Use AUTO_BOOKMARK for clicks on tiles of the new tab page,
     // consistent with native implementations like Android's.
     *transition = ui::PAGE_TRANSITION_AUTO_BOOKMARK;
-    if (!base::FeatureList::IsEnabled(
-            ntp_features::kNtpDisableBrowserInitiatedLinks)) {
-      // Reset the renderer-initiated flag, referrer, and initiator origin so
-      // that security features (like Sec-Fetch-Site and SameSite-cookies)
-      // treat the navigation as browser-initiated.
-      *is_renderer_initiated = false;
-      *referrer = content::Referrer();
-      *initiator_origin = std::nullopt;
-    }
   }
 }
 
@@ -2608,35 +2723,34 @@ bool ChromeContentBrowserClient::ShouldTryToUseExistingProcessHost(
   // PDF extension should use new process, or there is a loop of IPC
   // message BrowserPluginHostMsg_SetFocus and InputMsg_SetFocus
   // #4335
-
   if (url.SchemeIs(extensions::kExtensionScheme)) {
-    if (url.host() == nw::GetMainExtensionId() && !content::RenderProcessHostImpl::main_host()) {
-      return false; //other extensions could load before the main
-                    //extension NWJS#5483
-    }
-    if (url.host() == extension_misc::kPdfExtensionId)
+    if (url.host() == nw::GetMainExtensionId() &&
+        !content::RenderProcessHostImpl::main_host()) {
+      // other extensions could load before the main extension NWJS#5483
       return false;
+    }
+    if (url.host() == extension_misc::kPdfExtensionId) {
+      return false;
+    }
   }
 
   // other extensions loading before nw app: case 6324 broken after
   // https://chromium-review.googlesource.com/c/chromium/src/+/6691579
   // https://chromium-review.googlesource.com/c/chromium/src/+/6006321
   // as the url is empty
-  if (url.is_empty() && !content::RenderProcessHostImpl::main_host())
+  if (url.is_empty() && !content::RenderProcessHostImpl::main_host()) {
     return false;
-
-  if (nw::PinningRenderer())
-    return true;
-  else
-    return false;
-#if 0
-  // Top Chrome WebUI should try to share a RenderProcessHost with other
-  // existing Top Chrome WebUI.
-  if (::IsTopChromeWebUIURL(url)) {
-    return true;
   }
 
-  return false;
+  return nw::PinningRenderer();
+
+#if 0
+  // WebUIs whose WebUIConfig specifies a `process_lock_host()` (e.g. Top Chrome
+  // WebUIs) should try to share a RenderProcessHost with other existing WebUIs
+  // that use the same process lock host.
+  return content::WebUIConfigMap::GetInstance()
+      .GetProcessLockHost(url)
+      .has_value();
 #endif
 }
 
@@ -2670,9 +2784,7 @@ void ChromeContentBrowserClient::SiteInstanceGotProcessAndSite(
     return;
   }
 
-  const GURL& site_url =
-      site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL();
-  if (search::IsNTPURL(site_url)) {
+  if (search::IsNTPSecurityPrincipal(site_instance->GetSecurityPrincipal())) {
     site_instance->GetProcess()->SetUserData(search::kIsNTPProcessKey,
                                              std::make_unique<NTPUserData>());
   }
@@ -2911,11 +3023,9 @@ bool ChromeContentBrowserClient::ShouldUrlUseApplicationIsolationLevel(
   return false;
 }
 
-#if !BUILDFLAG(IS_ANDROID)
 bool ChromeContentBrowserClient::IsInitialWebUIURL(const GURL& url) {
   return waap::IsForInitialWebUI(url);
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 bool ChromeContentBrowserClient::IsTopChromeWebUIURL(const GURL& url) {
   return ::IsTopChromeWebUIURL(url);
@@ -3034,11 +3144,15 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
     command_line->AppendSwitch(blink::switches::kDataUrlInSvgUseEnabled);
   }
 
-  if (prefs->FindPreference(policy::policy_prefs::kXSLTEnabled)->IsManaged()) {
-    command_line->AppendSwitchASCII(
-        blink::switches::kXSLTEnabledPolicy,
-        prefs->GetBoolean(policy::policy_prefs::kXSLTEnabled) ? "true"
-                                                              : "false");
+  for (const auto& entry :
+       blink::features::GetEnterprisePolicyFeatureEntries()) {
+    if (const PrefService::Preference* pref =
+            prefs->FindPreference(entry.pref_name);
+        pref && pref->IsManaged()) {
+      command_line->AppendSwitchASCII(
+          entry.switch_name,
+          prefs->GetBoolean(entry.pref_name) ? "true" : "false");
+    }
   }
 
   if (prefs
@@ -3057,11 +3171,6 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
     command_line->AppendSwitch(blink::switches::kDisableBlobUrlPartitioning);
   }
 
-  if (!prefs->GetBoolean(
-          policy::policy_prefs::kStandardizedBrowserZoomEnabled)) {
-    command_line->AppendSwitch(
-        blink::switches::kDisableStandardizedBrowserZoom);
-  }
   if (prefs->GetBoolean(
           policy::policy_prefs::kCSSCustomStateDeprecatedSyntaxEnabled)) {
     command_line->AppendSwitch(
@@ -3079,11 +3188,6 @@ void AppendExtraCommandLineSwitchesFromPrefs(base::CommandLine* command_line,
               kLocalNetworkAccessPermissionsPolicyDefaultEnabled)) {
     command_line->AppendSwitch(
         network::switches::kLocalNetworkAccessPermissionsPolicyDefaultEnabled);
-  }
-
-  if (prefs->GetBoolean(prefs::kWebAudioOutputBufferingEnabled)) {
-    command_line->AppendSwitch(
-        blink::switches::kWebAudioBypassOutputBufferingOptOut);
   }
 
   if (!prefs->GetBoolean(
@@ -3245,23 +3349,7 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
 #endif
 
 #if BUILDFLAG(IS_WIN)
-    if (process) {
-      if (child_module::ChildModuleManager* child_module_manager =
-              g_browser_process->GetFeatures()->child_module_manager()) {
-        if (base::optional_ref<const child_module::ChildModuleManager::Module>
-                module = child_module_manager->SelectModuleForProcess(
-                    process->GetID())) {
-          command_line->AppendSwitchASCII(switches::kChildModuleVersion,
-                                          module->version.GetString());
-          // The renderer cannot compute the user path component identifying the
-          // directory that holds the patch, so provide it.
-          command_line->AppendSwitchPath(
-              switches::kChildModuleUserPathComponent,
-              child_module::GetUserPathComponentFromRendererBinaryPath(
-                  module->renderer_binary_path));
-        }
-      }
-    }
+    SelectAndAppendRendererModuleSwitches(*command_line, process);
 #endif
 
     MaybeCopyDisableWebRtcEncryptionSwitch(command_line, browser_command_line,
@@ -3347,7 +3435,7 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
         switches::kEnableExperimentalWebAssemblyFeatures,
         embedder_support::kOriginTrialDisabledFeatures,
         embedder_support::kOriginTrialPublicKey,
-        switches::kReaderModeHeuristics,
+        switches::kDistillerHeuristics,
         sync_tab_context::kTabContextAllowedOriginSwitch,
         translate::switches::kTranslateSecurityOrigin,
     };
@@ -3393,11 +3481,18 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
 #endif
 
 #if BUILDFLAG(IS_WIN)
-  if (!performance_manager::ShouldPreReadDllInChild()) {
+#if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
+  const bool suppress_child_preread_during_startup =
+      process_type == switches::kRendererProcess &&
+      command_line->HasSwitch(switches::kSeparateRendererBinary) &&
+      IsInSeparateRendererPrereadArm();
+#else
+  constexpr bool suppress_child_preread_during_startup = false;
+#endif
+  if (!performance_manager::ShouldPreReadDllInChild(
+          suppress_child_preread_during_startup)) {
     command_line->AppendSwitch(switches::kNoPreReadMainDll);
   }
-
-  base::TimeTicks::MaybeAddHighResolutionTimeTicksSwitch(command_line);
 #endif
 
   ThreadProfilerConfiguration::Get()->AppendCommandLineSwitchForChildProcess(
@@ -4000,6 +4095,10 @@ ChromeContentBrowserClient::GetGeolocationSystemPermissionManager() {
 
 #if BUILDFLAG(IS_WIN)
 bool ChromeContentBrowserClient::SystemMayPromptForVideoCapture() {
+  base::UmaHistogramBoolean(
+      "Media.VideoCapture.Win.CameraPermissionCacheInitialized",
+      system_permission_settings::HasInitializedPermissionState(
+          ContentSettingsType::MEDIASTREAM_CAMERA));
   // CanPrompt() is hard-coded to false for camera permission on Windows. So we
   // check both the allowed and denied states to determine if the system may
   // prompt.
@@ -4045,22 +4144,6 @@ std::string ChromeContentBrowserClient::GetWebUIHostnameForCodeCacheMetrics(
   return webui::GetWebUIHostnameForCodeCacheMetrics(webui_url);
 #else
   return ContentBrowserClient::GetWebUIHostnameForCodeCacheMetrics(webui_url);
-#endif
-}
-
-bool ChromeContentBrowserClient::IsWebUIBundledCodeCachingEnabled(
-    const GURL& webui_lock_url) const {
-  // Enable bundled code caching only for top-chrome WebUI hosts.
-  return base::FeatureList::IsEnabled(features::kWebUIBundledCodeCache) &&
-         ::IsTopChromeWebUIURL(webui_lock_url);
-}
-
-base::flat_map<GURL, int>
-ChromeContentBrowserClient::GetWebUIResourceUrlToCodeCacheMap() const {
-#if !BUILDFLAG(IS_ANDROID)
-  return webui::GetWebUIResourceUrlToCodeCacheMap();
-#else
-  return ContentBrowserClient::GetWebUIResourceUrlToCodeCacheMap();
 #endif
 }
 
@@ -4198,8 +4281,21 @@ GetPreferredColorScheme(const WebPreferences& web_prefs,
   preferred_root_scrollbar_color_scheme =
       web_prefs.preferred_root_scrollbar_color_scheme;
 
-  if (auto* theme_client =
-          night_mode::WebContentsThemeClient::FromWebContents(web_contents)) {
+  // WebUI pages use ColorProvider tokens (chrome://theme/colors.css), so
+  // Blink's `prefers-color-scheme` and form controls must match the
+  // WebContents' ColorProvider (`GetColorMode()`). Non-WebUI web pages use the
+  // Activity Context's Android night mode (`IsNightModeEnabled()`) instead: in
+  // Incognito tabs inside a light-mode Activity, the ColorProvider is forced
+  // dark for WebUI while regular websites still see light mode.
+  if (security_principal.IsWebUI()) {
+    preferred_color_scheme =
+        web_contents->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark
+            ? blink::mojom::PreferredColorScheme::kDark
+            : blink::mojom::PreferredColorScheme::kLight;
+    preferred_root_scrollbar_color_scheme = preferred_color_scheme;
+  } else if (auto* theme_client =
+                 night_mode::WebContentsThemeClient::FromWebContents(
+                     web_contents)) {
     preferred_color_scheme = theme_client->IsNightModeEnabled()
                                  ? blink::mojom::PreferredColorScheme::kDark
                                  : blink::mojom::PreferredColorScheme::kLight;
@@ -4826,26 +4922,15 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
     WebContents* web_contents,
     content::SiteInstance& main_frame_site,
     WebPreferences* web_prefs) {
-  Profile* profile = GetProfileForWebPreferences(web_contents);
-  PrefService* prefs = profile->GetPrefs();
-
-// Fill font preferences. These are not registered on Android unless we're built
-// with extensions (the chrome.fontSettings API can change these).
-// - http://crbug.com/40337093, http://crbug.com/41304476.
-#if !BUILDFLAG(IS_ANDROID) || BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
-  bool is_initial_webui = false;
-#if !BUILDFLAG(IS_ANDROID)
-  is_initial_webui =
+  const bool is_initial_webui =
       waap::IsForInitialWebUI(main_frame_site.GetSecurityPrincipal());
-#endif
-  // Enabling the FontFamilyCache needs some KeyedService that might not be
-  // available for some irregular profiles, like the System Profile.
   if (is_initial_webui) {
     // Initial WebUI uses the browser UI font from text_defaults.css and
     // layout_constants_v0.css rather than user web-content font preferences.
     // Clearing the default generic font maps avoids populating FontFamilyCache
     // during startup prewarming and prevents prewarming or loading unused
-    // default web fonts such as "Times New Roman".
+    // default web fonts such as "Times New Roman". This does not depend on the
+    // user profile, so binding one later does not change fonts.
     web_prefs->standard_font_family_map.clear();
     web_prefs->fixed_font_family_map.clear();
     web_prefs->serif_font_family_map.clear();
@@ -4853,7 +4938,24 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
     web_prefs->cursive_font_family_map.clear();
     web_prefs->fantasy_font_family_map.clear();
     web_prefs->math_font_family_map.clear();
-  } else if (!AreKeyedServicesDisabledForProfileByDefault(profile)) {
+  }
+
+  Profile* profile = GetProfileForWebPreferences(web_contents);
+  // A WebContents in TopChromeWebUIProfile keeps the default WebPreferences
+  // until its user profile is bound, which recomputes them.
+  if (!profile) {
+    return;
+  }
+  PrefService* prefs = profile->GetPrefs();
+
+// Fill font preferences. These are not registered on Android unless we're built
+// with extensions (the chrome.fontSettings API can change these).
+// - http://crbug.com/40337093, http://crbug.com/41304476.
+#if !BUILDFLAG(IS_ANDROID) || BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
+  // Enabling the FontFamilyCache needs some KeyedService that might not be
+  // available for some irregular profiles, like the System Profile.
+  if (!is_initial_webui &&
+      !AreKeyedServicesDisabledForProfileByDefault(profile)) {
     FontFamilyCache::FillFontFamilyMap(profile,
                                        prefs::kWebKitStandardFontFamilyMap,
                                        &web_prefs->standard_font_family_map);
@@ -5269,6 +5371,10 @@ bool ChromeContentBrowserClient::OverrideWebPreferencesAfterNavigation(
         web_contents, main_frame_site, web_prefs);
   }
 
+  if (!profile) {
+    return prefs_changed;
+  }
+
   const auto old_in_forced_colors = web_prefs->in_forced_colors;
   const auto old_is_forced_colors_disabled =
       web_prefs->is_forced_colors_disabled;
@@ -5320,8 +5426,11 @@ bool ChromeContentBrowserClient::
     WebPreferencesNeedUpdateForColorRelatedStateChanges(
         WebContents& web_contents,
         const SiteInstance& main_frame_site) const {
-  const WebPreferences& prefs = web_contents.GetOrCreateWebPreferences();
   Profile* profile = GetProfileForWebPreferences(&web_contents);
+  if (!profile) {
+    return false;
+  }
+  const WebPreferences& prefs = web_contents.GetOrCreateWebPreferences();
   const PrefService& pref_service = *profile->GetPrefs();
   return GetPreferredContrast(pref_service) != prefs.preferred_contrast ||
          GetForcedColorsForWebContent(&web_contents, pref_service) !=
@@ -5338,8 +5447,11 @@ bool ChromeContentBrowserClient::
 ui::ColorProviderKey::ForcedColors
 ChromeContentBrowserClient::GetForcedColorsForWebContents(
     WebContents& web_contents) const {
-  return PageColorsController::GetEffectivePageColors(
-             *GetProfileForWebPreferences(&web_contents)->GetPrefs())
+  Profile* profile = GetProfileForWebPreferences(&web_contents);
+  if (!profile) {
+    return ui::ColorProviderKey::ForcedColors::kNone;
+  }
+  return PageColorsController::GetEffectivePageColors(*profile->GetPrefs())
       .forced_colors;
 }
 
@@ -5360,9 +5472,9 @@ void ChromeContentBrowserClient::BrowserURLHandlerCreated(
                           BrowserURLHandler::null_handler());
 
 #if BUILDFLAG(IS_ANDROID)
-  // Handler to rewrite chrome://newtab on Android.
+  // Handler to rewrite chrome://newtab and chrome-native:// URLs on Android.
   handler->AddHandlerPair(&chrome::android::HandleAndroidNativePageURL,
-                          BrowserURLHandler::null_handler());
+                          &chrome::android::HandleAndroidNativePageURLReverse);
 #else   // BUILDFLAG(IS_ANDROID)
   // Handler to rewrite chrome://newtab for InstantExtended.
   handler->AddHandlerPair(&search::HandleNewTabURLRewrite,
@@ -5709,23 +5821,6 @@ bool ChromeContentBrowserClient::PreSpawnChild(
   if (result != sandbox::SBOX_ALL_OK) {
     return false;
   }
-
-  // Allow loading the WebNN WebGPU accelerator for renderers when the feature
-  // is enabled.
-#if BUILDFLAG(WEBNN_USE_WEBGPU_ACCELERATOR)
-  if (sandbox_type == sandbox::mojom::Sandbox::kRenderer &&
-      base::FeatureList::IsEnabled(
-          webnn::mojom::features::kWebNNLiteRTGpuInRenderer)) {
-    const base::FilePath accelerator_path =
-        GetModulePath(L"libLiteRtWebGpuAccelerator.dll");
-    if (base::PathExists(accelerator_path)) {
-      result = config->AllowExtraDll(accelerator_path.value());
-      if (result != sandbox::SBOX_ALL_OK) {
-        return false;
-      }
-    }
-  }
-#endif
 #endif  // !defined(COMPONENT_BUILD) && !defined(ADDRESS_SANITIZER)
   return true;
 }
@@ -5760,15 +5855,34 @@ ChromeContentBrowserClient::GetRendererSandboxPolicyExtension(
   }
 
 #if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
-  return RendererSandboxPolicyExtension{
-      .extra_dll = GetModulePath(chrome::kRendererDll),
-  };
-#else
+  if (ShouldUseSeparateRendererBinary()) {
+    return RendererSandboxPolicyExtension{
+        .extra_dll = GetModulePath(chrome::kRendererDll),
+    };
+  }
+#endif
   return RendererSandboxPolicyExtension{
       .extra_dll = GetModulePath(chrome::kBrowserResourcesDll),
   };
-#endif
 #endif  // defined(COMPONENT_BUILD) || defined(ADDRESS_SANITIZER)
+}
+
+app_launch_prefetch::SubprocessType
+ChromeContentBrowserClient::GetRendererSubprocessType(
+    const base::CommandLine& command_line) {
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  const bool is_extension =
+      command_line.HasSwitch(extensions::switches::kExtensionProcess);
+#else
+  constexpr bool is_extension = false;
+#endif
+  using app_launch_prefetch::SubprocessType;
+  if (HasSeparateRendererModuleSwitches(command_line) &&
+      base::FeatureList::IsEnabled(features::kSeparateRendererAlpfBucket)) {
+    return is_extension ? SubprocessType::kExtensionChildModule
+                        : SubprocessType::kRendererChildModule;
+  }
+  return is_extension ? SubprocessType::kExtension : SubprocessType::kRenderer;
 }
 
 // Note: Only use sparingly to add Chrome specific sandbox functionality here.
@@ -5965,19 +6079,6 @@ ChromeContentBrowserClient::CreateScreenEnumerator() const {
   return std::make_unique<ChromeScreenEnumerator>();
 }
 
-bool ChromeContentBrowserClient::EnforceSystemAudioEchoCancellation() {
-  // TODO(b/270042522): This is a short term solution to enforce the system
-  // audio cancellation.
-#if BUILDFLAG(IS_CHROMEOS) && BUILDFLAG(USE_CRAS)
-  bool system_aec_enabled = false;
-  ash::CrosSettings::Get()->GetBoolean(ash::kDeviceSystemAecEnabled,
-                                       &system_aec_enabled);
-  return system_aec_enabled;
-#else
-  return false;
-#endif
-}
-
 std::unique_ptr<content::DevToolsManagerDelegate>
 ChromeContentBrowserClient::CreateDevToolsManagerDelegate() {
 #if BUILDFLAG(IS_ANDROID)
@@ -6142,20 +6243,22 @@ void ChromeContentBrowserClient::CreateMediaRemoter(
     content::RenderFrameHost* render_frame_host,
     mojo::PendingRemote<media::mojom::RemotingSource> source,
     mojo::PendingReceiver<media::mojom::Remoter> receiver) {
-  CHECK(render_frame_host, base::NotFatalUntil::M163);
+  CHECK(render_frame_host);
+  if (!render_frame_host->IsActive()) {
+    return;
+  }
   auto* const contents =
       content::WebContents::FromRenderFrameHost(render_frame_host);
   if (!contents) {
     return;
   }
-  // A null connector means Media Router is disabled for this profile, in which
-  // case no remoting path is available for this source.
-  auto* const cast_connector = CastRemotingConnector::Get(contents);
-  if (!cast_connector) {
-    return;
-  }
   // The remoting paths that can serve this source, in order of preference.
-  std::vector<RemotingBridge::Client*> clients = {cast_connector};
+  std::vector<RemotingBridge::Client*> clients;
+  if (!render_frame_host->IsNestedWithinFencedFrame()) {
+    if (auto* const cast_connector = CastRemotingConnector::Get(contents)) {
+      clients.push_back(cast_connector);
+    }
+  }
 #if BUILDFLAG(ENABLE_MEDIA_REMOTING_REDIRECTION)
   // Without the provider there is no route to start redirection, so the
   // connector would never have a session to offer.
@@ -6163,8 +6266,12 @@ void ChromeContentBrowserClient::CreateMediaRemoter(
     clients.push_back(RedirectionConnector::Get());
   }
 #endif
+  if (clients.empty()) {
+    return;
+  }
   RemotingBridge::CreateMediaRemoter(clients, std::move(source),
-                                     std::move(receiver));
+                                     std::move(receiver),
+                                     render_frame_host->GetGlobalId());
 }
 #endif  // BUILDFLAG(ENABLE_MEDIA_REMOTING)
 
@@ -6373,10 +6480,18 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
   CHECK(profile, base::NotFatalUntil::M163);
 
   // TopChromeWebUIProfile only hosts Top Chrome WebUIs, and does not have the
-  // keyed services and prefs that the throttles below depend on.
+  // keyed services and prefs that the throttles below depend on. Its requests
+  // never carry the internal X-Chrome-offline header either.
   if (profile->IsTopChromeWebUIProfile()) {
     return result;
   }
+
+#if BUILDFLAG(ENABLE_OFFLINE_PAGES)
+  // Strip internal X-Chrome-offline headers before network dispatch or
+  // redirect.
+  result.push_back(
+      std::make_unique<offline_pages::OfflinePageURLLoaderThrottle>());
+#endif
 
   ChromeNavigationUIData* chrome_navigation_ui_data =
       static_cast<ChromeNavigationUIData*>(navigation_ui_data);
@@ -6589,14 +6704,6 @@ ChromeContentBrowserClient::CreateNonNetworkNavigationURLLoaderFactory(
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 namespace {
-// Components of chrome that are implemented as extensions are allowed to use
-// chrome://resources/ URLs in workers.
-bool ExtensionWorkerHasAccessToChromeResources(
-    const extensions::Extension* extension) {
-  return extension && extension->is_extension() &&
-         Manifest::IsComponentLocation(extension->location());
-}
-
 void AddChromeSchemeFactoriesForWorker(
     content::BrowserContext* browser_context,
     const std::optional<url::Origin>& request_initiator,
@@ -6617,10 +6724,16 @@ void AddChromeSchemeFactoriesForWorker(
       registry->enabled_extensions().GetExtensionOrAppByURL(
           request_initiator->GetURL());
 
+  if (!extension) {
+    return;
+  }
+
   // Support for chrome:// scheme if appropriate for workers.
-  if (ExtensionWorkerHasAccessToChromeResources(extension)) {
-    std::vector<std::string> allowed_webui_hosts = {
-        content::kChromeUIResourcesHost};
+  // The allowed hosts are defined by extensions::GetAllowedWebUIOrigins().
+  std::vector<std::string> allowed_webui_hosts =
+      extensions::GetAllowedChromeUIHosts(*extension,
+                                          extensions::WebUIOriginUse::kWorker);
+  if (!allowed_webui_hosts.empty()) {
     factories->emplace(content::kChromeUIScheme,
                        content::CreateWebUIURLLoaderFactoryForWorker(
                            browser_context, content::kChromeUIScheme,
@@ -6917,34 +7030,11 @@ void ChromeContentBrowserClient::AddChromeSchemeFactories(
     return;
   }
 
-  std::vector<std::string> allowed_webui_hosts;
   // Support for chrome:// scheme if appropriate.
-  if ((extension->is_extension() || extension->is_platform_app()) &&
-      Manifest::IsComponentLocation(extension->location())) {
-    // Components of chrome that are implemented as extensions or platform apps
-    // are allowed to use chrome://resources/ and chrome://theme/ URLs.
-    allowed_webui_hosts.emplace_back(content::kChromeUIResourcesHost);
-    allowed_webui_hosts.emplace_back(chrome::kChromeUIThemeHost);
-    // For testing purposes chrome://webui-test/ is also allowed.
-    allowed_webui_hosts.emplace_back(chrome::kChromeUIWebUITestHost);
-    // chrome://image/ is only allowed for component extensions that explicitly
-    // declare it in their manifest's host permissions.
-    if (extension->permissions_data()->HasHostPermission(
-            GURL(chrome::kChromeUIImageURL))) {
-      allowed_webui_hosts.emplace_back(chrome::kChromeUIImageHost);
-    }
-  }
-  if (extension->is_extension() || extension->is_legacy_packaged_app() ||
-      (extension->is_platform_app() &&
-       Manifest::IsComponentLocation(extension->location()))) {
-    // Extensions, legacy packaged apps, and component platform apps are allowed
-    // to use chrome://favicon/, chrome://extension-icon/ and chrome://app-icon
-    // URLs. Hosted apps are not allowed because they are served via web servers
-    // (and are generally never given access to Chrome APIs).
-    allowed_webui_hosts.emplace_back(chrome::kChromeUIExtensionIconHost);
-    allowed_webui_hosts.emplace_back(chrome::kChromeUIFaviconHost);
-    allowed_webui_hosts.emplace_back(chrome::kChromeUIAppIconHost);
-  }
+  // The allowed hosts are defined by extensions::GetAllowedWebUIOrigins().
+  std::vector<std::string> allowed_webui_hosts =
+      extensions::GetAllowedChromeUIHosts(
+          *extension, extensions::WebUIOriginUse::kFrameSubresource);
   if (!allowed_webui_hosts.empty()) {
     factories->emplace(
         content::kChromeUIScheme,
@@ -7043,8 +7133,9 @@ void ChromeContentBrowserClient::
         render_process_id, browser_context, extension, factories);
   }
 
-  // This logic should match
-  // ChromeExtensionWebContentsObserver::RenderFrameCreated.
+  // The chrome:// hosts allowed here and the ChildProcessSecurityPolicy grants
+  // in ChromeExtensionWebContentsObserver::SetUpRenderFrameHost are both
+  // defined by extensions::GetAllowedWebUIOrigins().
   if (web_contents) {
     AddChromeSchemeFactories(render_process_id, frame_host, web_contents,
                              extension, factories);
@@ -7127,7 +7218,8 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
 #if BUILDFLAG(ENABLE_GUEST_VIEW)
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
   if (contextual_tasks::IsContextualTasksUIEnabled()) {
-    contextual_tasks::MaybeInterceptURLLoaderFactory(frame, factory_builder);
+    contextual_tasks::MaybeInterceptURLLoaderFactory(frame, type,
+                                                     factory_builder);
   }
 #else   // !BUILDFLAG (ENABLE_EXTENSIONS_CORE)
   guest_view::MaybeInterceptURLLoaderFactoryForSlimWebView(
@@ -7138,8 +7230,11 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
   if (type == URLLoaderFactoryType::kDocumentSubResource) {
     contextual_tasks::ContextualTasksSubresourceProxyingURLLoaderFactory::
         MaybeProxyRequest(browser_context, isolation_info, factory_builder);
-    glic::GlicSubresourceProxyingURLLoaderFactory::MaybeProxyRequest(
-        frame, factory_builder);
+  }
+
+  if (is_for_network_service) {
+    glic::MaybeProxyURLLoaderFactory(frame, type, request_initiator,
+                                     factory_builder);
   }
 
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
@@ -7249,7 +7344,8 @@ ChromeContentBrowserClient::
 }
 
 bool ChromeContentBrowserClient::WillInterceptWebSocket(
-    content::RenderFrameHost* frame) {
+    content::RenderFrameHost* frame,
+    content::BrowserContext* browser_context) {
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
   if (!frame) {
     return false;
@@ -7454,12 +7550,12 @@ bool ChromeContentBrowserClient::AllowRenderingMhtmlOverHttp(
     content::NavigationUIData* navigation_ui_data) {
 #if BUILDFLAG(ENABLE_OFFLINE_PAGES)
   // It is OK to load the saved offline copy, in MHTML format.
-  ChromeNavigationUIData* chrome_navigation_ui_data =
-      static_cast<ChromeNavigationUIData*>(navigation_ui_data);
+  const ChromeNavigationUIData* chrome_navigation_ui_data =
+      static_cast<const ChromeNavigationUIData*>(navigation_ui_data);
   if (!chrome_navigation_ui_data) {
     return false;
   }
-  offline_pages::OfflinePageNavigationUIData* offline_page_data =
+  const offline_pages::OfflinePageNavigationUIData* offline_page_data =
       chrome_navigation_ui_data->GetOfflinePageNavigationUIData();
   return offline_page_data && offline_page_data->is_offline_page();
 #else
@@ -7477,6 +7573,11 @@ bool ChromeContentBrowserClient::ShouldForceDownloadResource(
   // it instead.
   if (browser_context) {
     Profile* profile = Profile::FromBrowserContext(browser_context);
+    // TopChromeWebUIProfile only hosts Top Chrome WebUIs, which never load
+    // Office files, and has no QuickOffice prefs.
+    if (profile->IsTopChromeWebUIProfile()) {
+      return false;
+    }
     bool force_download = profile->GetPrefs()->GetBoolean(
         quickoffice::kQuickOfficeForceFileDownloadEnabled);
     if (force_download) {
@@ -7909,6 +8010,29 @@ bool ChromeContentBrowserClient::HandleWebUI(
     replacements.SetPathStr(chrome::kChromeUISearchSettingsPath);
     *url = url->ReplaceComponents(replacements);
   }
+
+  if (features::IsSettingsRefresh2026Enabled() &&
+      url->SchemeIs(content::kChromeUIScheme) &&
+      url->host() == chrome::kChromeUISettingsHost) {
+    static constexpr auto kSettingsRedirects =
+        base::MakeFixedFlatMap<std::string_view, std::string_view>({
+            {chrome::kPeopleSubPage, "/"},
+            {chrome::kDefaultBrowserSubPage, "/"},
+            {chrome::kOnStartupSubPage, chrome::kGeneralSubPage},
+            {chrome::kDownloadsSubPage, chrome::kGeneralSubPage},
+            {chrome::kSystemSubPage, chrome::kGeneralSubPage},
+            {chrome::kResetSubPage, chrome::kGeneralSubPage},
+            {chrome::kFontsSubPage, chrome::kAccessibilityFontSubPage},
+        });
+    const std::string_view sub_page =
+        base::TrimString(url->path(), "/", base::TRIM_ALL);
+    const auto it = kSettingsRedirects.find(sub_page);
+    if (it != kSettingsRedirects.end()) {
+      GURL::Replacements replacements;
+      replacements.SetPathStr(it->second);
+      *url = url->ReplaceComponents(replacements);
+    }
+  }
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
         // BUILDFLAG(IS_CHROMEOS)
 
@@ -7972,6 +8096,18 @@ bool ChromeContentBrowserClient::ShowPaymentHandlerWindow(
     const std::optional<gfx::Size>& preferred_web_contents_size,
     base::OnceCallback<void(bool, int, int)> callback) {
 #if BUILDFLAG(IS_ANDROID)
+  if (base::FeatureList::IsEnabled(
+          blink::features::kPaymentHandlerStaticCustomSize)) {
+    // Android only uses the height; the sheet is always full width.
+    payments::android::ShowPaymentHandlerWindow(
+        url,
+        preferred_web_contents_size
+            ? std::make_optional(preferred_web_contents_size->height())
+            : std::nullopt,
+        std::move(callback));
+    return true;
+  }
+  // Fall back to opening the window via ServiceTabLauncher.
   return false;
 #else
   payments::PaymentRequestDisplayManagerFactory::GetInstance()
@@ -8336,16 +8472,26 @@ void ChromeContentBrowserClient::GetMediaDeviceIDSalt(
     const net::SiteForCookies& site_for_cookies,
     const blink::StorageKey& storage_key,
     base::OnceCallback<void(bool, const std::string&)> callback) {
+  base::WeakPtr<content::BrowserContext> browser_context =
+      rfh->GetBrowserContext()->GetWeakPtr();
+  const std::string ephemeral_salt = browser_context->UniqueId();
+  if (browser_context->ShutdownStarted()) {
+    // Use a per-document ephemeral salt while shutting down.
+    std::move(callback).Run(/*are_persistent_device_ids_allowed=*/false,
+                            ephemeral_salt);
+    return;
+  }
+
   GURL url = rfh->GetLastCommittedURL();
   url::Origin top_frame_origin = rfh->GetMainFrame()->GetLastCommittedOrigin();
-  content::BrowserContext* browser_context = rfh->GetBrowserContext();
+  const blink::StorageKey rfh_storage_key = rfh->GetStorageKey();
 
   // Persistent MediaDevice IDs are allowed iff cookies are allowed. A browser
   // context without cookie settings, e.g. TopChromeWebUIProfile, gets an
   // ephemeral salt.
   scoped_refptr<content_settings::CookieSettings> cookie_settings =
       CookieSettingsFactory::GetForProfile(
-          Profile::FromBrowserContext(browser_context));
+          Profile::FromBrowserContext(browser_context.get()));
   bool allowed = cookie_settings && cookie_settings->IsFullCookieAccessAllowed(
                                         url, site_for_cookies, top_frame_origin,
                                         net::CookieSettingOverrides(),
@@ -8353,16 +8499,28 @@ void ChromeContentBrowserClient::GetMediaDeviceIDSalt(
   ChromeBrowsingDataModelDelegate::BrowsingDataAccessed(
       rfh, storage_key,
       ChromeBrowsingDataModelDelegate::StorageType::kMediaDeviceSalt, !allowed);
-  media_device_salt::MediaDeviceSaltService* salt_service =
-      MediaDeviceSaltServiceFactory::GetInstance()->GetForBrowserContext(
-          browser_context);
-  if (!allowed || !salt_service) {
-    // Use ephemeral salt.
-    std::move(callback).Run(allowed, browser_context->UniqueId());
+  // `rfh` (and `storage_key` if it references `rfh`) as well as
+  // `browser_context` may have been destroyed (or started shutting down)
+  // during `BrowsingDataAccessed()`.
+  if (!allowed || !browser_context || browser_context->ShutdownStarted()) {
+    // Use a per-document ephemeral salt.
+    std::move(callback).Run(/*are_persistent_device_ids_allowed=*/false,
+                            ephemeral_salt);
     return;
   }
 
-  salt_service->GetSalt(rfh->GetStorageKey(),
+  media_device_salt::MediaDeviceSaltService* salt_service =
+      MediaDeviceSaltServiceFactory::GetForBrowserContext(
+          browser_context.get());
+  if (!salt_service) {
+    // Use a session-scoped ephemeral salt when there is no salt service
+    // (e.g. off-the-record profiles).
+    std::move(callback).Run(/*are_persistent_device_ids_allowed=*/true,
+                            ephemeral_salt);
+    return;
+  }
+
+  salt_service->GetSalt(rfh_storage_key,
                         base::BindOnce(std::move(callback), allowed));
 }
 
@@ -8392,14 +8550,12 @@ ChromeContentBrowserClient::MaybeOverrideSourceURLForClipboardAccess(
 
 content::BrowserContext* ChromeContentBrowserClient::GetUserBrowserContext(
     content::WebContents& web_contents) {
-#if !BUILDFLAG(IS_ANDROID)
   // When the WebContents of a Top Chrome WebUI is in TopChromeWebUIProfile,
   // which is shared by the windows of all profiles, return its user profile.
   // Otherwise, this is the profile of the WebContents.
   if (Profile* user_profile = webui::GetUserProfile(&web_contents)) {
     return user_profile;
   }
-#endif  // !BUILDFLAG(IS_ANDROID)
   return web_contents.GetBrowserContext();
 }
 
@@ -8488,6 +8644,15 @@ bool ChromeContentBrowserClient::IsClipboardAllowedForServiceWorker(
   return false;
 #endif
 }
+
+#if BUILDFLAG(IS_CHROMEOS)
+bool ChromeContentBrowserClient::CanUseFileSystemCustomData(
+    const url::Origin& origin) const {
+  static const base::NoDestructor<url::Origin> kFileManagerOrigin(
+      url::Origin::Create(GURL(ash::file_manager::kChromeUIFileManagerURL)));
+  return origin.IsSameOriginWith(*kFileManagerOrigin);
+}
+#endif
 
 void ChromeContentBrowserClient::IsClipboardPasteAllowedByPolicy(
     const content::ClipboardEndpoint& source,
@@ -8641,10 +8806,12 @@ void ChromeContentBrowserClient::
             Profile::FromBrowserContext(process->GetBrowserContext()));
     const extensions::Extension* extension =
         registry->enabled_extensions().GetExtensionOrAppByURL(script_url);
-    if (ExtensionWorkerHasAccessToChromeResources(extension)) {
+    if (extension) {
       auto* policy = content::ChildProcessSecurityPolicy::GetInstance();
-      policy->GrantRequestOrigin(
-          child_id, url::Origin::Create(GURL(blink::kChromeUIResourcesURL)));
+      for (const url::Origin& origin : extensions::GetAllowedWebUIOrigins(
+               *extension, extensions::WebUIOriginUse::kWorker)) {
+        policy->GrantRequestOrigin(child_id, origin);
+      }
     }
   }
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
@@ -8808,9 +8975,7 @@ bool ChromeContentBrowserClient::AreV8OptimizationsEnabledForSite(
 
 bool ChromeContentBrowserClient::DisallowV8FeatureFlagOverridesForSite(
     const GURL& site_url) {
-  // Disable V8 feature flag overrides specifically for top-chrome WebUI URLs.
-  return base::FeatureList::IsEnabled(features::kWebUIBundledCodeCache) &&
-         ::IsTopChromeWebUIURL(site_url);
+  return IsWebUIBundledCodeCacheEnabledForSite(site_url);
 }
 
 ukm::UkmService* ChromeContentBrowserClient::GetUkmService() {
@@ -9318,11 +9483,13 @@ base::FilePath ChromeContentBrowserClient::GetChildProcessPath(
       }
     }
 #if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
-    CHECK(no_zygote)
-        << "--no-zygote is required when running separate renderer binary";
-    base::FilePath child_path;
-    if (base::PathService::Get(base::DIR_EXE, &child_path)) {
-      return child_path.Append(chrome::kRendererProcessExecutableName);
+    if (ShouldUseSeparateRendererBinary()) {
+      CHECK(no_zygote)
+          << "--no-zygote is required when running separate renderer binary";
+      base::FilePath child_path;
+      if (base::PathService::Get(base::DIR_EXE, &child_path)) {
+        return child_path.Append(chrome::kRendererProcessExecutableName);
+      }
     }
 #endif  // BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY)
   }
@@ -9334,12 +9501,8 @@ base::FilePath ChromeContentBrowserClient::GetChildProcessPath(
     if (!base::apple::AmIBundled()) {
       return base::FilePath();
     }
-    std::string_view child_suffix =
-        base::FeatureList::IsEnabled(features::kAperitifHelpers)
-            ? " (Aperitif Alerts)"
-            : chrome::kMacHelperSuffixAlerts;
-    std::string child_base_name =
-        base::StrCat({chrome::kHelperProcessExecutableName, child_suffix});
+    std::string child_base_name = base::StrCat(
+        {chrome::kHelperProcessExecutableName, chrome::kMacHelperSuffixAlerts});
     // Parallel to SetUpBundleOverrides(), helper executables reside in the
     // "Helpers" directory within the versioned framework bundle as
     // `<child_base_name>.app/Contents/MacOS/<child_base_name>`.
@@ -9534,17 +9697,35 @@ ChromeContentBrowserClient::GetContainerPolicyOverrideForCommit(
   if (!commit_origin) {
     return std::nullopt;
   }
+  // `GetOutermostMimeHandlerExtensionFrame()` only identifies the extension
+  // frame slot, not the document committing into it. Only apply the override to
+  // the initial commit of the registered handler extension's URL and origin;
+  // otherwise a non-handler or subsequent document in this frame could use
+  // permissions granted to the embedder.
+  content::RenderFrameHost* parent_host = rfh->GetParent();
+  content::FrameTreeNodeId frame_tree_node_id = rfh->GetFrameTreeNodeId();
+  auto* manager =
+      extensions::mime_handler::MimeHandlerStreamManager::FromRenderFrameHost(
+          rfh);
+  CHECK(manager);
+  if (manager->DidExtensionFrameFinishNavigation(parent_host) ||
+      !manager->IsExtensionFrameTreeNodeIdForUrl(
+          parent_host, frame_tree_node_id, navigation_handle.GetURL()) ||
+      !manager->IsExtensionFrameTreeNodeIdForUrl(
+          parent_host, frame_tree_node_id, commit_origin->GetURL())) {
+    return std::nullopt;
+  }
   // The MIME handler extension RFH is a cross-origin iframe of the
   // embedder, so `EnableForSelf` features (the schema default for most
   // of the catalog) would be blocked without an explicit `allow`
-  // attribute. Grant every feature so the extension document has the
-  // same starting set as a top-level extension context, and can
-  // delegate to its own cross-origin children via `allow="..."`.
+  // attribute. Scope every feature to `*commit_origin` so the extension
+  // document has the same starting set as a top-level extension context
+  // and can delegate to its own cross-origin children via `allow="..."`.
   network::ParsedPermissionsPolicy policy;
   for (const auto& [feature, _] :
        network::GetPermissionsPolicyFeatureList(*commit_origin)) {
     network::ParsedPermissionsPolicyDeclaration decl(feature);
-    decl.matches_all_origins = true;
+    decl.self_if_matches = *commit_origin;
     policy.push_back(std::move(decl));
   }
   return policy;

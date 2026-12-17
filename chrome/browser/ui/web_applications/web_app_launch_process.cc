@@ -22,6 +22,7 @@
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
+#include "chrome/browser/ui/waap/window_creation.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/share_target_utils.h"
 #include "chrome/browser/ui/web_applications/web_app_launch_navigation_handle_user_data.h"
@@ -52,6 +53,62 @@
 namespace web_app {
 
 namespace {
+
+bool IsUserInitiatedLaunchSource(apps::LaunchSource source) {
+  switch (source) {
+    // User-initiated sources.
+    case apps::LaunchSource::kFromAppListGrid:
+    case apps::LaunchSource::kFromAppListGridContextMenu:
+    case apps::LaunchSource::kFromAppListQuery:
+    case apps::LaunchSource::kFromAppListQueryContextMenu:
+    case apps::LaunchSource::kFromAppListRecommendation:
+    case apps::LaunchSource::kFromParentalControls:
+    case apps::LaunchSource::kFromShelf:
+    case apps::LaunchSource::kFromFileManager:
+    case apps::LaunchSource::kFromLink:
+    case apps::LaunchSource::kFromOmnibox:
+    case apps::LaunchSource::kFromKeyboard:
+    case apps::LaunchSource::kFromMenu:
+    case apps::LaunchSource::kFromInstalledNotification:
+    case apps::LaunchSource::kFromSharesheet:
+    case apps::LaunchSource::kFromReleaseNotesNotification:
+    case apps::LaunchSource::kFromSmartTextContextMenu:
+    case apps::LaunchSource::kFromDiscoverTabNotification:
+    case apps::LaunchSource::kFromNewTabPage:
+    case apps::LaunchSource::kFromIntentUrl:
+    case apps::LaunchSource::kFromProtocolHandler:
+    case apps::LaunchSource::kFromUrlHandler:
+    case apps::LaunchSource::kFromLockScreen:
+    case apps::LaunchSource::kFromAppHomePage:
+    case apps::LaunchSource::kFromProfileMenu:
+    case apps::LaunchSource::kFromSysTrayCalendar:
+    case apps::LaunchSource::kFromInstaller:
+    case apps::LaunchSource::kFromWebInstallApi:
+      return true;
+
+    // Programmatic / system sources.
+    case apps::LaunchSource::kFromOsLogin:
+    case apps::LaunchSource::kFromCommandLine:
+    case apps::LaunchSource::kFromSparky:
+    case apps::LaunchSource::kFromFirstRun:
+    case apps::LaunchSource::kFromWelcomeTour:
+    case apps::LaunchSource::kFromFocusMode:
+    case apps::LaunchSource::kUnknown:
+    case apps::LaunchSource::kFromChromeInternal:
+    case apps::LaunchSource::kFromOtherApp:
+    case apps::LaunchSource::kFromTest:
+    case apps::LaunchSource::kFromArc:
+    case apps::LaunchSource::kFromFullRestore:
+    case apps::LaunchSource::kFromManagementApi:
+    case apps::LaunchSource::kFromKiosk:
+    case apps::LaunchSource::kFromBackgroundMode:
+    case apps::LaunchSource::kFromReparenting:
+    case apps::LaunchSource::kFromNavigationCapturing:
+    case apps::LaunchSource::kFromMigration:
+      return false;
+  }
+  NOTREACHED();
+}
 
 // Returns the most recently activated tabbed (TYPE_NORMAL) browser for
 // `profile`, filtered by `display_id` when it is not kInvalidDisplayId.
@@ -314,6 +371,8 @@ content::WebContents* WebAppLaunchProcess::Run() {
       // current page is now being used for this app launch.
       existing_tab->Stop();
       launch_params.set_started_new_navigation(false);
+      launch_params.set_user_initiated(
+          IsUserInitiatedLaunchSource(params_->launch_source));
       WebAppLaunchNavigationHandleUserData::DispatchLaunchParams(
           existing_tab, std::move(launch_params), params_->container,
           params_->launch_source);
@@ -494,9 +553,11 @@ BrowserWindowInterface* WebAppLaunchProcess::MaybeFindBrowserForLaunch() const {
 
 BrowserWindowInterface* WebAppLaunchProcess::CreateBrowserForLaunch() {
   if (params_->container == apps::LaunchContainer::kLaunchContainerTab) {
-    return CreateBrowserWindow(BrowserWindowCreateParams(
-        BrowserWindowInterface::TYPE_NORMAL, &profile_.get(),
-        /*from_user_gesture=*/true));
+    return waap::CreateBrowserWindowAndRecordCreationSource(
+        BrowserWindowCreateParams(BrowserWindowInterface::TYPE_NORMAL,
+                                  &profile_.get(),
+                                  /*from_user_gesture=*/true),
+        waap::NewWindowCreationSource::kLaunch);
   }
 
   BrowserWindowCreateParams browser_params = web_app::CreateParamsForApp(

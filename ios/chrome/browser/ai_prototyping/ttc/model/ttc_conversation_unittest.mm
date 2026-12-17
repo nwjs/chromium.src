@@ -18,6 +18,7 @@
 #import "components/actor/public/mojom/actor_types.mojom.h"
 #import "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #import "components/ttc/app/public/error_codes.h"
+#import "components/ttc/app/public/test_utils.h"
 #import "components/ttc/app/test_utils.h"
 #import "components/ttc/app/ttc_backend.h"
 #import "ios/chrome/browser/ai_prototyping/ttc/model/audio/ttc_audio_controller.h"
@@ -343,14 +344,14 @@ TEST_F(TtcConversationTest, TestSendContextUpdateForwardsToBackend) {
   optimization_guide::proto::AnnotatedPageContent apc;
   apc.mutable_main_frame_data()->set_title("Article Title");
   EXPECT_CALL(*mock_backend_,
-              SendContextUpdate(
-                  url, "Article Title",
+              SendContextUpdate(ttc::SharedContextIs(
+                  ttc::TabContextIs(url, "Article Title"),
                   testing::ResultOf(
                       [](const optimization_guide::proto::AnnotatedPageContent&
                              forwarded_apc) {
                         return forwarded_apc.main_frame_data().title();
                       },
-                      "Article Title")))
+                      "Article Title"))))
       .Times(1);
   conversation_->SendContextUpdate(url, "Article Title", apc);
 }
@@ -385,7 +386,9 @@ TEST_F(TtcConversationTest, TestBackendToolCallForwardsToDelegate) {
   base::test::TestFuture<ttc::ToolResponse> future;
   ttc::ToolRequest request{ttc::kToolGoBack, base::DictValue()};
 
-  mock_backend_->observer()->OnToolCall(request, future.GetCallback());
+  std::vector<ttc::PendingToolCall> batch;
+  batch.emplace_back(std::move(request), future.GetCallback());
+  mock_backend_->observer()->OnToolCallBatch(std::move(batch));
 
   ASSERT_TRUE(delegate_.last_tool_request().has_value());
   EXPECT_EQ(delegate_.last_tool_request()->name, ttc::kToolGoBack);
@@ -402,7 +405,9 @@ TEST_F(TtcConversationTest,
   base::test::TestFuture<ttc::ToolResponse> future;
   ttc::ToolRequest request{ttc::kToolGoBack, base::DictValue()};
 
-  mock_backend_->observer()->OnToolCall(request, future.GetCallback());
+  std::vector<ttc::PendingToolCall> batch;
+  batch.emplace_back(std::move(request), future.GetCallback());
+  mock_backend_->observer()->OnToolCallBatch(std::move(batch));
 
   const ttc::ToolResponse& response = future.Get();
   ASSERT_FALSE(response.Ok());

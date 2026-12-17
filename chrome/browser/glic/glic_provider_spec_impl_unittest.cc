@@ -20,13 +20,17 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
+#if !BUILDFLAG(IS_ANDROID)
+#include "components/omnibox/common/omnibox_features.h"
+#endif
+
 namespace glic {
 namespace {
 
 TEST(GlicProviderSpecImplTest, PromoBodyStringId) {
-  EXPECT_EQ(CreateGlicProviderSpec(GlicProvider::kGemini, {})
-                ->GetPromoBodyStringId(),
-            IDS_GLIC_PROMO_BODY);
+  EXPECT_EQ(
+      CreateGlicProviderSpec(GlicProvider::kGemini, {})->GetPromoBodyStringId(),
+      IDS_GLIC_PROMO_BODY);
   EXPECT_EQ(CreateGlicProviderSpec(GlicProvider::kGeminiEnterprise, {})
                 ->GetPromoBodyStringId(),
             IDS_GEIC_PROMO_BODY);
@@ -63,11 +67,159 @@ TEST(GlicProviderSpecImplTest, GeminiEnterpriseSupportsSsrFollowsGeicSsr) {
   }
 }
 
+// kGeicAnchorEntryPointForOnboardedUsers only applies to Gemini Enterprise.
+TEST(GlicProviderSpecImplTest, GeminiSupportsAnchoredEntryPoint) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {},
+      {features::kGeicAnchorEntryPointForOnboardedUsers, features::kGeicFre});
+  EXPECT_TRUE(CreateGlicProviderSpec(GlicProvider::kGemini, {})
+                  ->SupportsAnchoredEntryPoint());
+}
+
+TEST(GlicProviderSpecImplTest,
+     GeminiEnterpriseSupportsAnchoredEntryPointFollowsGeicFlags) {
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures(
+        {features::kGeicAnchorEntryPointForOnboardedUsers, features::kGeicFre},
+        {});
+    EXPECT_TRUE(CreateGlicProviderSpec(GlicProvider::kGeminiEnterprise, {})
+                    ->SupportsAnchoredEntryPoint());
+  }
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures(
+        {features::kGeicFre},
+        {features::kGeicAnchorEntryPointForOnboardedUsers});
+    EXPECT_FALSE(CreateGlicProviderSpec(GlicProvider::kGeminiEnterprise, {})
+                     ->SupportsAnchoredEntryPoint());
+  }
+  // Without kGeicFre, every GEiC profile reads as consented.
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures(
+        {features::kGeicAnchorEntryPointForOnboardedUsers},
+        {features::kGeicFre});
+    EXPECT_FALSE(CreateGlicProviderSpec(GlicProvider::kGeminiEnterprise, {})
+                     ->SupportsAnchoredEntryPoint());
+  }
+}
+
+TEST(GlicProviderSpecImplTest, GeminiRequiresNoWebviewWhenGlicCicEnabled) {
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndDisableFeature(features::kGlicCic);
+    EXPECT_FALSE(
+        CreateGlicProviderSpec(GlicProvider::kGemini, {})->RequiresNoWebview());
+  }
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndEnableFeature(features::kGlicCic);
+    EXPECT_TRUE(
+        CreateGlicProviderSpec(GlicProvider::kGemini, {})->RequiresNoWebview());
+  }
+}
+
+TEST(GlicProviderSpecImplTest,
+     GeminiSupportsApiBundleResourceFollowsGlicApiBundleResource) {
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures({features::kGlicApiBundleResource},
+                                  {features::kGeicApiBundleResource});
+    EXPECT_TRUE(CreateGlicProviderSpec(GlicProvider::kGemini, {})
+                    ->SupportsApiBundleResource());
+  }
+  // kGeicApiBundleResource only applies to Gemini Enterprise.
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures(
+        {features::kGeicApiBundleResource},
+        {features::kGlicApiBundleResource, features::kGlicCic});
+    EXPECT_FALSE(CreateGlicProviderSpec(GlicProvider::kGemini, {})
+                     ->SupportsApiBundleResource());
+  }
+  // Enabling kGlicCic also enables the API bundle resource.
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures(
+        {features::kGlicCic},
+        {features::kGlicApiBundleResource, features::kGeicApiBundleResource});
+    EXPECT_TRUE(CreateGlicProviderSpec(GlicProvider::kGemini, {})
+                    ->SupportsApiBundleResource());
+  }
+}
+
+TEST(GlicProviderSpecImplTest,
+     GeminiEnterpriseSupportsApiBundleResourceFollowsGeicApiBundleResource) {
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures({features::kGeicApiBundleResource},
+                                  {features::kGlicApiBundleResource});
+    EXPECT_TRUE(CreateGlicProviderSpec(GlicProvider::kGeminiEnterprise, {})
+                    ->SupportsApiBundleResource());
+  }
+  // kGlicApiBundleResource only applies to consumer Gemini.
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures(
+        {features::kGlicApiBundleResource},
+        {features::kGeicApiBundleResource, features::kGlicCic});
+    EXPECT_FALSE(CreateGlicProviderSpec(GlicProvider::kGeminiEnterprise, {})
+                     ->SupportsApiBundleResource());
+  }
+  // Enabling kGlicCic also enables the API bundle resource.
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures(
+        {features::kGlicCic},
+        {features::kGlicApiBundleResource, features::kGeicApiBundleResource});
+    EXPECT_TRUE(CreateGlicProviderSpec(GlicProvider::kGeminiEnterprise, {})
+                    ->SupportsApiBundleResource());
+  }
+}
+
 TEST(GlicProviderSpecImplTest, OnlyGeminiSupportsOsEntryPoints) {
   EXPECT_TRUE(CreateGlicProviderSpec(GlicProvider::kGemini, {})
                   ->SupportsFeature(GlicFeature::kOsEntryPoints));
   EXPECT_FALSE(CreateGlicProviderSpec(GlicProvider::kGeminiEnterprise, {})
                    ->SupportsFeature(GlicFeature::kOsEntryPoints));
+}
+
+TEST(GlicProviderSpecImplTest, GeminiPinOnBindEnabledAlwaysTrue) {
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndDisableFeature(features::kGeicPinOnBind);
+    EXPECT_TRUE(
+        CreateGlicProviderSpec(GlicProvider::kGemini, {})->PinOnBindEnabled());
+  }
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndEnableFeature(features::kGeicPinOnBind);
+    EXPECT_TRUE(
+        CreateGlicProviderSpec(GlicProvider::kGemini, {})->PinOnBindEnabled());
+  }
+}
+
+TEST(GlicProviderSpecImplTest, GeminiEnterprisePinOnBindDisabledByDefault) {
+  EXPECT_FALSE(CreateGlicProviderSpec(GlicProvider::kGeminiEnterprise, {})
+                   ->PinOnBindEnabled());
+}
+
+TEST(GlicProviderSpecImplTest,
+     GeminiEnterprisePinOnBindEnabledFollowsGeicPinOnBind) {
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndDisableFeature(features::kGeicPinOnBind);
+    EXPECT_FALSE(CreateGlicProviderSpec(GlicProvider::kGeminiEnterprise, {})
+                     ->PinOnBindEnabled());
+  }
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndEnableFeature(features::kGeicPinOnBind);
+    EXPECT_TRUE(CreateGlicProviderSpec(GlicProvider::kGeminiEnterprise, {})
+                    ->PinOnBindEnabled());
+  }
 }
 
 bool GeminiSupportsFeature(GlicFeature feature) {
@@ -91,12 +243,15 @@ void ExpectGeminiFeatureFollowsFlag(GlicFeature feature,
   }
 }
 
-TEST(GlicProviderSpecImplTest, GeminiSupportsLiveAndShareImageWithoutFlags) {
+TEST(GlicProviderSpecImplTest, GeminiSupportsLiveWithoutFlag) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {}, {features::kGlicLiveMode, features::kGlicShareImage});
+  feature_list.InitAndDisableFeature(features::kGlicLiveMode);
   EXPECT_TRUE(GeminiSupportsFeature(GlicFeature::kLive));
-  EXPECT_TRUE(GeminiSupportsFeature(GlicFeature::kShareImage));
+}
+
+TEST(GlicProviderSpecImplTest, GeminiShareImageFollowsGlicShareImage) {
+  ExpectGeminiFeatureFollowsFlag(GlicFeature::kShareImage,
+                                 features::kGlicShareImage);
 }
 
 TEST(GlicProviderSpecImplTest,
@@ -154,9 +309,42 @@ TEST(GlicProviderSpecImplTest,
   }
 }
 
+TEST(GlicProviderSpecImplTest, OnlyGeminiSupportsGeminiAppsActivity) {
+  EXPECT_TRUE(GeminiSupportsFeature(GlicFeature::kGeminiAppsActivity));
+  EXPECT_FALSE(CreateGlicProviderSpec(GlicProvider::kGeminiEnterprise, {})
+                   ->SupportsFeature(GlicFeature::kGeminiAppsActivity));
+}
+
+TEST(GlicProviderSpecImplTest,
+     GeminiSmartSuggestionContextMenuFollowsGlicSuggestionContextMenu) {
+  ExpectGeminiFeatureFollowsFlag(GlicFeature::kSmartSuggestionContextMenu,
+                                 features::kGlicSuggestionContextMenu);
+}
+
 TEST(GlicProviderSpecImplTest, GeminiSkillsFollowsSkillsEnabled) {
+#if BUILDFLAG(IS_ANDROID)
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures(
+        {::features::kSkillsEnabled, ::features::kSkillsWebViewV2Enabled}, {});
+    EXPECT_TRUE(GeminiSupportsFeature(GlicFeature::kSkills));
+  }
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures({::features::kSkillsEnabled},
+                                  {::features::kSkillsWebViewV2Enabled});
+    EXPECT_FALSE(GeminiSupportsFeature(GlicFeature::kSkills));
+  }
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures({::features::kSkillsWebViewV2Enabled},
+                                  {::features::kSkillsEnabled});
+    EXPECT_FALSE(GeminiSupportsFeature(GlicFeature::kSkills));
+  }
+#else
   ExpectGeminiFeatureFollowsFlag(GlicFeature::kSkills,
                                  ::features::kSkillsEnabled);
+#endif
 }
 
 TEST(GlicProviderSpecImplTest, GeminiIndigoFollowsIndigoOpenGlic) {
@@ -164,10 +352,57 @@ TEST(GlicProviderSpecImplTest, GeminiIndigoFollowsIndigoOpenGlic) {
                                  features::kIndigoOpenGlic);
 }
 
+#if !BUILDFLAG(IS_ANDROID)
+TEST(GlicProviderSpecImplTest,
+     GeminiDynamicChromeToolsFollowsGlicDynamicChromeTools) {
+  ExpectGeminiFeatureFollowsFlag(GlicFeature::kDynamicChromeTools,
+                                 features::kGlicDynamicChromeTools);
+}
+#else
+TEST(GlicProviderSpecImplTest, GeminiDoesNotSupportDynamicChromeTools) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kGlicDynamicChromeTools);
+  EXPECT_FALSE(GeminiSupportsFeature(GlicFeature::kDynamicChromeTools));
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
 TEST(GlicProviderSpecImplTest,
      GeminiMarketingAutoOpenFollowsGlicMarketingAutoOpen) {
   ExpectGeminiFeatureFollowsFlag(GlicFeature::kMarketingAutoOpen,
                                  features::kGlicMarketingAutoOpen);
+}
+
+TEST(GlicProviderSpecImplTest,
+     GeminiTextSelectionContextMenuFollowsGlicTextSelectionContextMenu) {
+  ExpectGeminiFeatureFollowsFlag(GlicFeature::kTextSelectionContextMenu,
+                                 features::kGlicTextSelectionContextMenu);
+}
+
+TEST(GlicProviderSpecImplTest, GeminiDrivePickerFollowsGlicDrivePicker) {
+#if BUILDFLAG(IS_ANDROID)
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kGlicDrivePicker);
+  EXPECT_FALSE(GeminiSupportsFeature(GlicFeature::kDrivePicker));
+#else
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures(
+        {features::kGlicDrivePicker, omnibox::kDrivePickerV2Scope}, {});
+    EXPECT_TRUE(GeminiSupportsFeature(GlicFeature::kDrivePicker));
+  }
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures({features::kGlicDrivePicker},
+                                  {omnibox::kDrivePickerV2Scope});
+    EXPECT_FALSE(GeminiSupportsFeature(GlicFeature::kDrivePicker));
+  }
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures({omnibox::kDrivePickerV2Scope},
+                                  {features::kGlicDrivePicker});
+    EXPECT_FALSE(GeminiSupportsFeature(GlicFeature::kDrivePicker));
+  }
+#endif
 }
 
 TEST(GlicProviderSpecImplTest, GeminiEnterpriseSupportsNoFeatures) {
@@ -175,12 +410,20 @@ TEST(GlicProviderSpecImplTest, GeminiEnterpriseSupportsNoFeatures) {
       features::kGlicLiveMode,
       features::kGlicShareImage,
       features::kGlicExperimentalTriggering,
+      features::kGlicDynamicChromeTools,
       features::kAutoOpenGlicForPdf,
       features::kGlicSelectionPrompt,
       features::kGlicCaptureRegion,
+      features::kGlicTextSelectionContextMenu,
+      features::kGlicDrivePicker,
+      features::kGlicSuggestionContextMenu,
       ::features::kSkillsEnabled,
+      ::features::kSkillsWebViewV2Enabled,
       features::kIndigoOpenGlic,
       features::kGlicMarketingAutoOpen,
+#if !BUILDFLAG(IS_ANDROID)
+      omnibox::kDrivePickerV2Scope,
+#endif
 #if BUILDFLAG(ENABLE_PDF)
       features::kPdfGlicSummarize,
 #endif
@@ -273,6 +516,89 @@ TEST(GlicProviderSpecImplTest, SelectionInlineCueFeatureParams) {
   EXPECT_TRUE(geic_params.auto_send_prompt);
   EXPECT_EQ(geic_params.cta, GlicSelectionInlineCueFeatureParams::kCtaExplain);
   EXPECT_TRUE(geic_params.default_blocked_sites.empty());
+}
+
+TEST(GlicProviderSpecImplTest, TextSelectionContextMenuFeatureParams) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      features::kGlicTextSelectionContextMenu,
+      {{features::kGlicTextSelectionContextMenuMessageFirstFreParam, "true"},
+       {features::kGlicTextSelectionContextMenuAutoSubmitParam, "true"}});
+
+  GlicTextSelectionContextMenuFeatureParams gemini_params =
+      CreateGlicProviderSpec(GlicProvider::kGemini, {})
+          ->GetTextSelectionContextMenuFeatureParams();
+  EXPECT_TRUE(gemini_params.message_first_fre);
+  EXPECT_TRUE(gemini_params.auto_submit);
+
+  GlicTextSelectionContextMenuFeatureParams geic_params =
+      CreateGlicProviderSpec(GlicProvider::kGeminiEnterprise, {})
+          ->GetTextSelectionContextMenuFeatureParams();
+  EXPECT_FALSE(geic_params.message_first_fre);
+  EXPECT_FALSE(geic_params.auto_submit);
+}
+
+TEST(GlicProviderSpecImplTest, CanonicalizeGuestNavigationUrl) {
+  auto gemini_spec = CreateGlicProviderSpec(GlicProvider::kGemini, {});
+  EXPECT_EQ(gemini_spec->CanonicalizeGuestNavigationUrl(GURL("not a url")),
+            GURL());
+  EXPECT_EQ(gemini_spec->CanonicalizeGuestNavigationUrl(
+                GURL("https://business.gemini.google/home/cid/abc123")),
+            GURL("https://business.gemini.google/home/cid/abc123"));
+
+  auto geic_spec = CreateGlicProviderSpec(
+      GlicProvider::kGeminiEnterprise,
+      {.guest_url =
+           geic::GeicGuestUrl::FromPolicy("https://business.gemini.google/")
+               .value()});
+  EXPECT_EQ(geic_spec->CanonicalizeGuestNavigationUrl(GURL("not a url")),
+            GURL());
+  EXPECT_EQ(geic_spec->CanonicalizeGuestNavigationUrl(GURL(
+                "https://business.gemini.google/home/cid/abc123?csesidx=1")),
+            GURL("https://business.gemini.google/side-panel?"
+                 "csesidx=1&configId=abc123"));
+  EXPECT_EQ(geic_spec->CanonicalizeGuestNavigationUrl(
+                GURL("https://business.gemini.google/work/cid/abc123")),
+            GURL("https://business.gemini.google/work/cid/abc123/side-panel"));
+  // Non-GE login/SSO hosts are never rewritten even if their path resembles a
+  // GE landing route.
+  EXPECT_EQ(geic_spec->CanonicalizeGuestNavigationUrl(
+                GURL("https://login.corp.google.com/home/cid/abc123")),
+            GURL("https://login.corp.google.com/home/cid/abc123"));
+
+  // Custom local dev origin (`--geic-allow-any-guest-url`) matches its own
+  // configured guest origin.
+  auto custom_dev_spec = CreateGlicProviderSpec(
+      GlicProvider::kGeminiEnterprise,
+      {.guest_url = geic::GeicGuestUrl::FromSwitch("http://localhost:8001/",
+                                                   /*allow_any_http_url=*/true)
+                        .value()});
+  EXPECT_EQ(custom_dev_spec->CanonicalizeGuestNavigationUrl(
+                GURL("http://localhost:8001/home/cid/dev123")),
+            GURL("http://localhost:8001/side-panel?configId=dev123"));
+
+  // BYOID Auth Portal URL wrapping a bare root URL preserves `idp` across
+  // server redirects that strip `idp`.
+  auto byoid_spec = CreateGlicProviderSpec(
+      GlicProvider::kGeminiEnterprise,
+      {.guest_url =
+           geic::GeicGuestUrl::FromPolicy(
+               "https://auth.business.gemini.google/signin/locations/global/"
+               "workforcePools/biz-pool/providers/biz-idp?"
+               "continueUrl=https%3A%2F%2Fbusiness.gemini.google%2F")
+               .value()});
+  EXPECT_EQ(byoid_spec->CanonicalizeGuestNavigationUrl(
+                GURL("https://business.gemini.google/home/cid/abc123?"
+                     "csesidx=1&mods=")),
+            GURL("https://business.gemini.google/side-panel?csesidx=1&mods=&"
+                 "configId=abc123&idp=locations%2Fglobal%2FworkforcePools%2F"
+                 "biz-pool%2Fproviders%2Fbiz-idp"));
+  EXPECT_EQ(byoid_spec->CanonicalizeGuestNavigationUrl(
+                GURL("https://business.gemini.google/home/cid/abc123?"
+                     "csesidx=1&idp=")),
+            GURL("https://business.gemini.google/side-panel?csesidx=1&"
+                 "idp=locations%2Fglobal%2FworkforcePools%2F"
+                 "biz-pool%2Fproviders%2Fbiz-idp&configId=abc123"));
 }
 
 }  // namespace

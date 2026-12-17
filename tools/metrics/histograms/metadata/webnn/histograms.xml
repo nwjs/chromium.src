@@ -120,6 +120,24 @@ chromium-metrics-reviews@google.com.
   <summary>Records what device type WebNN is running on.</summary>
 </histogram>
 
+<histogram name="WebNN.Graph.Devices.{DeviceType}" enum="GraphDevicesUma"
+    expires_after="2027-06-27">
+  <owner>phillis@chromium.org</owner>
+  <owner>reillyg@chromium.org</owner>
+  <owner>src/services/webnn/OWNERS</owner>
+  <summary>
+    Records the combination of hardware devices that a compiled WebNN graph will
+    execute on, for a context created with {DeviceType}. Logged once per MLGraph
+    when graph compilation succeeds and the backend reports a non-empty list of
+    execution devices.
+  </summary>
+  <token key="DeviceType">
+    <variant name="CPU" summary="CPU device"/>
+    <variant name="GPU" summary="GPU device"/>
+    <variant name="NPU" summary="NPU device"/>
+  </token>
+</histogram>
+
 <histogram name="WebNN.MLTensor.TimingMs.Read" units="ms"
     expires_after="2027-06-27">
   <owner>reillyg@chromium.org</owner>
@@ -128,7 +146,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebNN.Operator" enum="MLGraphOperatorUma"
-    expires_after="2027-01-03">
+    expires_after="2028-01-03">
   <owner>reillyg@chromium.org</owner>
   <owner>src/services/webnn/OWNERS</owner>
   <summary>
@@ -148,7 +166,9 @@ chromium-metrics-reviews@google.com.
     process for an execution provider that compiles into an EPContext model
     (defense-in-depth at the Compiler-to-GPU trust boundary). Emitted once per
     validated model, whether it is accepted or rejected. A model is accepted
-    only if it carries exactly one EPContext node and nothing else.
+    only if it carries at most one node, which must be an EPContext node that
+    sets embed_mode to 1; it has no nodes when constant folding reduces the
+    whole graph to initializers.
   </summary>
 </histogram>
 

@@ -9,7 +9,6 @@ import android.content.Context;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.Callback;
-import org.chromium.base.Token;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.data_sharing.DataSharingTabGroupUtils;
@@ -21,6 +20,7 @@ import org.chromium.chrome.browser.tabmodel.TabModelActionListener.DialogType;
 import org.chromium.chrome.browser.tabmodel.TabModelRemover.TabModelRemoverFlowHandler;
 import org.chromium.components.browser_ui.widget.ActionConfirmationResult;
 import org.chromium.components.data_sharing.member_role.MemberRole;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 
 import java.util.Collections;
@@ -61,7 +61,7 @@ public class TabUngrouperImpl implements TabUngrouper {
 
     @Override
     public void ungroupTabGroup(
-            Token tabGroupId,
+            TabGroupId tabGroupId,
             boolean trailing,
             boolean allowDialog,
             @Nullable TabModelActionListener listener) {
@@ -194,7 +194,7 @@ public class TabUngrouperImpl implements TabUngrouper {
                 listener.willPerformActionOrShowDialog(DialogType.NONE, /* willSkipDialog= */ true);
             }
             if (mIsTabGroup && !newTabsToUngroup.isEmpty()) {
-                Token tabGroupId = newTabsToUngroup.get(0).getTabGroupId();
+                TabGroupId tabGroupId = newTabsToUngroup.get(0).getTabGroupId();
                 if (tabGroupId != null
                         && tabModel.getTabCountForGroup(tabGroupId) == newTabsToUngroup.size()) {
                     tabModel.notifyWillRemoveTabGroup(tabGroupId);

@@ -436,16 +436,42 @@ TEST_F(RemoteActorCredentialBottomSheetViewControllerTest,
       ConfigurationAtRow(0).title);
 }
 
-// Tests that the first row has a checkmark when the suggestions arrive after
-// the view has loaded.
+// Tests that a single suggestion arriving after the view has loaded has a
+// checkmark and isn't selectable.
 TEST_F(RemoteActorCredentialBottomSheetViewControllerTest,
        SelectedRowHasCheckmark) {
   [view_controller_ setDomain:base::SysUTF16ToNSString(kTestDomain)];
   [view_controller_ loadViewIfNeeded];
-  [view_controller_ setSuggestions:@[
-    PasswordSuggestion(@"user1"), PasswordSuggestion(@"user2")
-  ]];
+  [view_controller_ setSuggestions:@[ PasswordSuggestion(@"user1") ]];
 
+  UITableView* table_view = TableView();
+  ASSERT_TRUE(table_view);
+  UITableViewCell* cell = CellAtRow(0);
+  EXPECT_EQ(UITableViewCellAccessoryCheckmark, cell.accessoryType);
+
+  [table_view.delegate tableView:table_view
+                 willDisplayCell:cell
+               forRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+  EXPECT_FALSE(cell.userInteractionEnabled);
+}
+
+// Tests that selecting another row moves the checkmark to it.
+TEST_F(RemoteActorCredentialBottomSheetViewControllerTest,
+       SelectingAnotherRowMovesCheckmark) {
+  LoadViewWithSuggestions(
+      @[ PasswordSuggestion(@"user1"), PasswordSuggestion(@"user2") ]);
+  UITableView* table_view = TableView();
+  ASSERT_TRUE(table_view);
+  EXPECT_EQ(UITableViewCellAccessoryCheckmark, CellAtRow(0).accessoryType);
+  EXPECT_EQ(UITableViewCellAccessoryNone, CellAtRow(1).accessoryType);
+
+  [table_view.delegate tableView:table_view
+         didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:1 inSection:0]];
+  EXPECT_EQ(UITableViewCellAccessoryNone, CellAtRow(0).accessoryType);
+  EXPECT_EQ(UITableViewCellAccessoryCheckmark, CellAtRow(1).accessoryType);
+
+  [table_view.delegate tableView:table_view
+         didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
   EXPECT_EQ(UITableViewCellAccessoryCheckmark, CellAtRow(0).accessoryType);
   EXPECT_EQ(UITableViewCellAccessoryNone, CellAtRow(1).accessoryType);
 }
@@ -527,108 +553,22 @@ TEST_F(RemoteActorCredentialBottomSheetViewControllerTest,
   OCMExpect([mutator_ didCancel]);
   [view_controller_.actionHandler confirmationAlertPrimaryAction];
 }
-// Tests that entering the loading state before `viewDidLoad` preserves the
-// primary button accessibility label and keeps the cancel button enabled.
+
+// Tests that finishing the confirmation VoiceOver announcement notifies the
+// mutator.
 TEST_F(RemoteActorCredentialBottomSheetViewControllerTest,
-       TestLoadingBeforeViewLoadedPreservesAccessibilityLabelAndCancelEnabled) {
-  [view_controller_ setDomain:base::SysUTF16ToNSString(kTestDomain)];
-  [view_controller_ setSuggestions:@[ PasswordSuggestion(@"user") ]];
-  [view_controller_ setLoading:YES];
-
-  [view_controller_ loadViewIfNeeded];
-
-  ChromeButton* primary_button = chrome_test_util::FindViewById<ChromeButton>(
-      view_controller_.view, kButtonStackPrimaryActionAccessibilityIdentifier);
-  ChromeButton* secondary_button = chrome_test_util::FindViewById<ChromeButton>(
-      view_controller_.view,
-      kButtonStackSecondaryActionAccessibilityIdentifier);
-  ASSERT_TRUE(primary_button);
-  ASSERT_TRUE(secondary_button);
-  EXPECT_FALSE(primary_button.enabled);
-  EXPECT_TRUE(secondary_button.enabled);
-  EXPECT_EQ(ChromeButtonStylePrimary, primary_button.style);
-  EXPECT_EQ(PrimaryButtonImageSpinner, primary_button.primaryButtonImage);
-  EXPECT_NSEQ(
-      l10n_util::GetNSString(IDS_IOS_PASSWORD_SHARING_STATUS_PROGRESS_TITLE),
-      primary_button.accessibilityLabel);
-}
-
-// Tests that entering the confirmation state before `viewDidLoad` sets the
-// primary button accessibility label and disables the cancel button.
-TEST_F(
-    RemoteActorCredentialBottomSheetViewControllerTest,
-    TestShowConfirmationStateBeforeViewLoadedSetsAccessibilityLabelAndDisablesCancel) {
-  [view_controller_ setDomain:base::SysUTF16ToNSString(kTestDomain)];
-  [view_controller_ setSuggestions:@[ PasswordSuggestion(@"user") ]];
+       TestConfirmationAnnouncementCompletionNotifiesMutator) {
+  LoadViewWithSuggestions(@[ PasswordSuggestion(@"user") ]);
   [view_controller_ showConfirmationState];
 
-  [view_controller_ loadViewIfNeeded];
-
-  ChromeButton* primary_button = chrome_test_util::FindViewById<ChromeButton>(
-      view_controller_.view, kButtonStackPrimaryActionAccessibilityIdentifier);
-  ChromeButton* secondary_button = chrome_test_util::FindViewById<ChromeButton>(
-      view_controller_.view,
-      kButtonStackSecondaryActionAccessibilityIdentifier);
-  ASSERT_TRUE(primary_button);
-  ASSERT_TRUE(secondary_button);
-  EXPECT_FALSE(primary_button.enabled);
-  EXPECT_FALSE(secondary_button.enabled);
-  EXPECT_EQ(ChromeButtonStylePrimary, primary_button.style);
-  EXPECT_EQ(PrimaryButtonImageCheckmark, primary_button.primaryButtonImage);
-  EXPECT_NSEQ(l10n_util::GetNSString(IDS_IOS_PASSWORD_SHARING_SUCCESS_TITLE),
-              primary_button.accessibilityLabel);
-}
-
-// Tests that enabling auto-sharing before loading the view displays the
-// progress title and omits the subtitle even if the domain arrives afterward.
-TEST_F(RemoteActorCredentialBottomSheetViewControllerTest,
-       TestShowAutoSharingStateBeforeLoadUpdatesTitleAndHidesSubtitle) {
-  [view_controller_ showAutoSharingState];
-  [view_controller_ setDomain:@"example.com"];
-  [view_controller_
-      setSuggestions:@[ PasswordSuggestion(@"saved_user@example.com") ]];
-  [view_controller_ loadViewIfNeeded];
-
-  EXPECT_NSEQ(
-      view_controller_.titleLabel.text,
-      l10n_util::GetNSString(IDS_IOS_PASSWORD_SHARING_STATUS_PROGRESS_TITLE));
-  EXPECT_FALSE(view_controller_.subtitleString);
-  EXPECT_FALSE(SubtitleTextView(view_controller_.view));
-}
-
-// Tests that enabling auto-sharing after loading the view replaces the consent
-// title with the progress title and hides the subtitle.
-TEST_F(RemoteActorCredentialBottomSheetViewControllerTest,
-       TestShowAutoSharingStateAfterLoadUpdatesTitleAndHidesSubtitle) {
-  LoadViewWithSuggestions(@[ PasswordSuggestion(@"saved_user@example.com") ]);
-  UITextView* subtitle_view = SubtitleTextView(view_controller_.view);
-  ASSERT_TRUE(subtitle_view);
-  EXPECT_FALSE(subtitle_view.hidden);
-
-  [view_controller_ showAutoSharingState];
-  [view_controller_ setLoading:YES];
-
-  EXPECT_NSEQ(
-      view_controller_.titleLabel.text,
-      l10n_util::GetNSString(IDS_IOS_PASSWORD_SHARING_STATUS_PROGRESS_TITLE));
-  EXPECT_FALSE(view_controller_.subtitleString);
-  EXPECT_TRUE(subtitle_view.hidden);
-  EXPECT_FALSE(subtitle_view.selectable);
-  EXPECT_EQ(subtitle_view.delegate, nil);
-}
-
-// Tests that entering loading state manually without auto-sharing keeps the
-// consent title and visible subtitle.
-TEST_F(RemoteActorCredentialBottomSheetViewControllerTest,
-       TestManualLoadingKeepsConsentTitleAndSubtitle) {
-  LoadViewWithSuggestions(@[ PasswordSuggestion(@"saved_user@example.com") ]);
-  UITextView* subtitle_view = SubtitleTextView(view_controller_.view);
-  ASSERT_TRUE(subtitle_view);
-
-  [view_controller_ setLoading:YES];
-
-  EXPECT_NSEQ(view_controller_.titleLabel.text, ExpectedTitle(kTestDomain));
-  EXPECT_NSEQ(view_controller_.subtitleString, ExpectedSubtitle());
-  EXPECT_FALSE(subtitle_view.hidden);
-  EXPECT_TRUE(subtitle_view.selectable);
+  OCMExpect([mutator_ didFinishConfirmationAnnouncement]);
+  [[NSNotificationCenter defaultCenter]
+      postNotificationName:UIAccessibilityAnnouncementDidFinishNotification
+                    object:nil
+                  userInfo:@{
+                    UIAccessibilityAnnouncementKeyStringValue :
+                        l10n_util::GetNSString(
+                            IDS_IOS_PASSWORD_SHARING_SUCCESS_TITLE),
+                    UIAccessibilityAnnouncementKeyWasSuccessful : @YES,
+                  }];
 }

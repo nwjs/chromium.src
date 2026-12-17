@@ -9,6 +9,7 @@ import("//build/config/android/rules.gni")
 import("//build/config/coverage/coverage.gni")
 import("//build/config/cronet/config.gni")
 import("//build/config/gclient_args.gni")
+import("//build/config/python.gni")
 import("//build/config/zip.gni")
 import("//build/util/lastchange.gni")
 import("//build/util/process_version.gni")
@@ -256,6 +257,11 @@ shared_library("cronet") {
     "//base",
     "//net",
   ]
+
+  # Cronet target binaries must not link ICU (b/431972096). Qualify with
+  # $default_toolchain so build-time host tools (e.g. tld_cleanup) may still
+  # use ICU in $host_toolchain.
+  assert_no_deps = [ "//third_party/icu/*($default_toolchain)" ]
 }
 
 sizes_test("cronet_sizes") {
@@ -1209,6 +1215,10 @@ cronet_package_apk("cronet_package_with_nativejava_apk") {
   proguard_configs = [ "cronet_package_proguard.cfg" ]
 }
 
+python_binary("jar_src_py") {
+  script = "//components/cronet/tools/jar_src.py"
+}
+
 # Generates a source jar.
 #
 # The main purpose of us packaging source jars is for downstream consumers to be
@@ -1223,11 +1233,11 @@ cronet_package_apk("cronet_package_with_nativejava_apk") {
 # jar unless we take extra steps to post-process it. See also
 # https://crbug.com/498920641 for some context.
 template("jar_src") {
-  action_with_pydeps(target_name) {
+  python_action(target_name) {
     _rebased_src_search_dirs =
         rebase_path(invoker.src_search_dirs, root_build_dir)
 
-    script = "//components/cronet/tools/jar_src.py"
+    python_binary = ":jar_src_py"
     depfile = "$target_gen_dir/$target_name.d"
     outputs = [ invoker.jar_path ]
     args = [
@@ -1792,6 +1802,7 @@ android_library("cronet_javatests") {
     "test/javatests/src/org/chromium/net/CronetUrlRequestHTTPSTest.java",
     "test/javatests/src/org/chromium/net/CronetUrlRequestTest.java",
     "test/javatests/src/org/chromium/net/DiskStorageTest.java",
+    "test/javatests/src/org/chromium/net/DroppingConnectionCallback.java",
     "test/javatests/src/org/chromium/net/ExperimentalOptionsTest.java",
     "test/javatests/src/org/chromium/net/ExperimentalOptionsTranslationTest.java",
     "test/javatests/src/org/chromium/net/ExperimentalOptionsTranslationTestUtil.java",
@@ -1982,7 +1993,6 @@ instrumentation_test_apk(
            "//third_party/android_sdk:android_test_mock_java",
            "//third_party/google-truth:google_truth_java",
            "//third_party/junit",
-           "//third_party/netty4:netty_all_java",
          ] + cronet_tests_androidx_common_srcs
 
   if (!is_java_debug) {
@@ -2019,7 +2029,6 @@ instrumentation_test_apk(
            "//third_party/google-truth:google_truth_java",
            "//third_party/jni_zero:jni_zero_java",
            "//third_party/junit",
-           "//third_party/netty4:netty_all_java",
          ] + cronet_tests_androidx_common_srcs
 
   if (!is_java_debug) {
@@ -2044,7 +2053,7 @@ cronet_instrumentation_test_apk("cronet_smoketests_apk") {
   apk_name = "CronetSmokeTestInstrumentation"
   android_manifest = "test/javatests/AndroidManifest.xml"
   shared_libraries = [ ":cronet" ]
-  loadable_modules = [ "$root_out_dir/libnetty-tcnative.so" ]
+  additional_apks = [ "//net/android:net_test_support_apk" ]
 
   # Make sure not to depend on :cronet so we don't accidentally load it in the
   # tests, this is especially tricky because we manipulate a global state in the
@@ -2064,11 +2073,10 @@ cronet_instrumentation_test_apk("cronet_smoketests_apk") {
            ":cronet_test_apk_resources",
            "//base:base_java",
            "//base:base_java_test_support",
+           "//net/android:net_java_test_support",
            "//third_party/android_sdk:android_test_mock_java",
            "//third_party/google-truth:google_truth_java",
            "//third_party/junit",
-           "//third_party/netty-tcnative:netty-tcnative-so",
-           "//third_party/netty4:netty_all_java",
          ] + cronet_tests_androidx_common_srcs
   data = [ "//net/data/ssl/" ]
   proguard_enabled = true
@@ -2227,6 +2235,7 @@ action("generate_licenses") {
     "//components/cronet/android:cronet_non_test_package",
     "--gn-out-dir",
     ".",
+    "--exclude-build-tool-deps",
   ]
 }
 
@@ -2317,6 +2326,7 @@ copy("cronet_package_copy_test_files") {
     "//net/data/ssl/certificates/cronet-quic-leaf-cert.key.pkcs8.pem",
     "//net/data/ssl/certificates/cronet-quic-root.pem",
     "//net/data/ssl/certificates/expired_cert.pem",
+    "//net/data/ssl/certificates/localhost_cert.pem",
     "//net/data/ssl/certificates/ok_cert.pem",
     "//net/data/ssl/certificates/quic-chain.pem",
     "//net/data/ssl/certificates/quic-leaf-cert.key",
@@ -2387,6 +2397,7 @@ action("api_static_checks") {
 
 GN2BP_SOURCES = [
   "//components/cronet/gn2bp/action_sanitizers.py",
+  "//components/cronet/gn2bp/arguments.py",
   "//components/cronet/gn2bp/common.py",
   "//components/cronet/gn2bp/context.py",
   "//components/cronet/gn2bp/copybara_diff3.sh",
@@ -2417,14 +2428,8 @@ LICENSE_SOURCES = [
   "//components/cronet/license/metadata_dictionary.py",
 ]
 
-script_test("generate_build_script_test") {
-  script = "//testing/scripts/run_isolated_script_test.py"
-  data = [ "//components/cronet/gn2bp/tests/generate_build_scripts_output_test.py" ] + GN2BP_SOURCES
-  args = [ "@WrappedPath(" + rebase_path(
-               "//components/cronet/gn2bp/tests/generate_build_scripts_output_test.py",
-               root_build_dir) + ")" ]
-}
-
+# Root target groups queried via `gn desc` by
+# //components/cronet/gn2bp/targets.py. Keep even without in-GN dependents.
 group("gn2bp_production_targets") {
   deps = [
     ":cronet",
@@ -2453,25 +2458,11 @@ group("gn2bp_test_targets") {
 }
 
 action("cronet_gn2bp_aosp_feedback_loop") {
-  # This is only added here to allow GN2BP to depend on
-  # test-only libraries. See below for more information
-  testonly = true
   script = "//components/cronet/gn2bp/run_gn2bp.py"
   sources = GN2BP_SOURCES + LICENSE_SOURCES + [
               "$_gclient_path",
               "//components/cronet/gn2bp/copy.bara.sky",
             ]
-  deps = [
-    # This dependency exists to work around the issue of the gn2bp trybot
-    # skipping CLs that touch Cronet code but not gn2bp itself.
-    # TODO(https://crbug.com/414789446): this is a hack. It forces the
-    # bot to pointlessly build Cronet. Surely there is a cleaner way.
-    # This is still prone to failure if we decide to run GN2BP against
-    # a change that does not affect these particular targets.
-    ":cronet_non_test_package",
-    ":gn2bp_production_targets",
-    ":gn2bp_test_targets",
-  ]
   _stamp_path = "$target_gen_dir/$target_name.stamp"
   args = [
     # Do not specify the channel via --channel`. Doing so risks misconfiguring

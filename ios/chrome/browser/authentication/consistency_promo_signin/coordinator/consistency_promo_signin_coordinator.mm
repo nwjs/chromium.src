@@ -8,7 +8,6 @@
 #import <optional>
 #import <utility>
 
-#import "base/check_deref.h"
 #import "base/metrics/user_metrics.h"
 #import "base/strings/sys_string_conversions.h"
 #import "components/prefs/pref_service.h"
@@ -84,6 +83,8 @@
   // Block to confirm the user actually wants to change profile.
   // Can be nil, which means the user always accepts.
   SigninChangeProfileConfirmationBlock _confirmChangeProfile;
+  // Email to pre-select, if any.
+  NSString* _prefilledEmail;
 }
 
 #pragma mark - Public
@@ -93,6 +94,7 @@
                        browser:(Browser*)browser
                   contextStyle:(SigninContextStyle)contextStyle
                    accessPoint:(signin_metrics::AccessPoint)accessPoint
+                prefilledEmail:(NSString*)prefilledEmail
           confirmChangeProfile:
               (SigninChangeProfileConfirmationBlock)confirmChangeProfile
           prepareChangeProfile:(ProceduralBlock)prepareChangeProfile
@@ -106,6 +108,7 @@
     _continuationProvider = continuationProvider;
     _confirmChangeProfile = [confirmChangeProfile copy];
     _prepareChangeProfile = [prepareChangeProfile copy];
+    _prefilledEmail = [prefilledEmail copy];
   }
   return self;
 }
@@ -147,7 +150,9 @@
                     identityManager:identityManager
                   accountReconcilor:accountReconcilor
                     userPrefService:profile->GetPrefs()
-                        accessPoint:self.accessPoint];
+                        accessPoint:self.accessPoint
+               prepareChangeProfile:_prepareChangeProfile
+               continuationProvider:_continuationProvider];
   self.consistencyPromoSigninMediator.delegate = self;
   // Create ConsistencySheetNavigationController so it can be giving as the base
   // view controller for the account coordinator.
@@ -162,7 +167,8 @@
       initWithBaseViewController:self.navigationController
                          browser:self.browser
                     contextStyle:self.contextStyle
-                     accessPoint:self.accessPoint];
+                     accessPoint:self.accessPoint
+                  prefilledEmail:_prefilledEmail];
   self.defaultAccountCoordinator.delegate = self;
   self.defaultAccountCoordinator.layoutDelegate = self;
   [self.defaultAccountCoordinator start];
@@ -219,6 +225,7 @@
 - (void)stopAnimated:(BOOL)animated {
   _confirmChangeProfile = nil;
   _prepareChangeProfile = nil;
+  _continuationProvider.Reset();
   [self stopAlertCoordinator];
   [self stopAddAccountCoordinatorAnimated:animated];
   if (self.navigationController) {
@@ -264,7 +271,6 @@
 }
 
 - (void)startReauthFlowWithIdentity:(id<SystemIdentity>)identity {
-  // TODO(crbug.com/391342053): Add logging.
   CoreAccountInfo account;
   account.gaia = identity.gaiaId;
   account.email = base::SysNSStringToUTF8(identity.userEmail);
@@ -678,22 +684,11 @@
                         signinAccount:(const CoreAccountId&)signin_account
                          withCallback:
                              (const base::RepeatingCallback<void(
-                                  signin::WebSigninTracker::Result)>*)callback
+                                  signin::WebSigninTracker::Result)>&)callback
                           withTimeout:
                               (const std::optional<base::TimeDelta>&)timeout {
   return std::make_unique<signin::WebSigninTracker>(
-      identityManager, accountReconcilor, signin_account, CHECK_DEREF(callback),
-      timeout);
-}
-
-- (ChangeProfileContinuation)changeProfileContinuation {
-  if (_prepareChangeProfile) {
-    _prepareChangeProfile();
-  };
-  // TODO(crbug.com/375605572): Store the provider in the mediator.
-  // This currently can’t be done, because OCMock raise exception when a mocked
-  // method gets a parameter whose type is a once or repeating callback.
-  return _continuationProvider.Run();
+      identityManager, accountReconcilor, signin_account, callback, timeout);
 }
 
 #pragma mark - NSObject

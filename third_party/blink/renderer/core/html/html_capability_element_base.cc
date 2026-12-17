@@ -67,7 +67,6 @@
 #include "third_party/blink/renderer/platform/text/platform_locale.h"
 #include "third_party/blink/renderer/platform/web_test_support.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
-#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
@@ -385,8 +384,10 @@ void HTMLCapabilityElementBase::RemovedFrom(ContainerNode& insertion_point) {
   }
   intersection_rect_ = std::nullopt;
   if (is_cache_registered_) {
-    CachedPermissionStatus::From(GetExecutionContext())
-        ->UnregisterClient(this, permission_descriptors_);
+    if (ExecutionContext* context = GetExecutionContext()) {
+      CachedPermissionStatus::From(context)->UnregisterClient(
+          this, permission_descriptors_);
+    }
     is_cache_registered_ = false;
   }
   EnsureUnregisterPageEmbeddedPermissionControl();
@@ -505,7 +506,9 @@ bool HTMLCapabilityElementBase::IsIconOnly() const {
           GetDocument().GetExecutionContext())) {
     return false;
   }
-  return EqualIgnoringAsciiCase(FastGetAttribute(html_names::kDisplaymodeAttr),
+  return EqualIgnoringAsciiCase(FastGetAttribute(html_names::kDisplayhintAttr),
+                                "icon-only") ||
+         EqualIgnoringAsciiCase(FastGetAttribute(html_names::kDisplaymodeAttr),
                                 "icon-only");
 }
 
@@ -743,7 +746,8 @@ void HTMLCapabilityElementBase::ParseAttribute(
 
   if (params.name == html_names::kPreciselocationAttr) {
     SetPreciseLocation(params.new_value != nullptr);
-  } else if (params.name == html_names::kDisplaymodeAttr) {
+  } else if (params.name == html_names::kDisplayhintAttr ||
+             params.name == html_names::kDisplaymodeAttr) {
     if (!IsHTMLInstallElement() && !IsHTMLUserMediaElement() &&
         RuntimeEnabledFeatures::CapabilityElementIconOnlyModeEnabled(
             GetDocument().GetExecutionContext()) &&

@@ -257,6 +257,15 @@ MultiStep GlicActorUiTest::CreateTask(
       Do([this, buffer_raw, title = std::string(title)]() {
         WebContents* glic_contents = GetGlicContents();
         EvalJsResult result = EvalJs(glic_contents, JsReplace(R"JS(
+                // Stub the navigation confirmation request handler to always
+                // allow navigation.
+                const handler = client.browser
+                    .selectNavigationConfirmationRequestHandler?.();
+                if (!window._navConfirmationSubscribed && handler) {
+                  window._navConfirmationSubscribed = true;
+                  handler.subscribe(req => req.onConfirmationDecision(
+                      {response: {permissionGranted: true}}));
+                }
                 (async () => {
                   try {
                     const id = await client.browser.createTask({title: $1});
@@ -680,8 +689,8 @@ MultiStep GlicActorUiTest::GetPageContextForActorTab() {
                 annotated_page_content_ =
                     std::make_unique<AnnotatedPageContent>(
                         serialized_apc.As<AnnotatedPageContent>().value());
-                actor::ActorTabData* tab_data =
-                    actor::ActorTabData::From(tab_handle_.Get());
+                actor::ActorTabData* tab_data = actor::ActorTabData::From(
+                    actor::ActorSurfaceHandle::From(tab_handle_));
                 if (tab_data) {
                   tab_data->DidObserveContent(*annotated_page_content_,
                                               actor::ApcSource::kActor);

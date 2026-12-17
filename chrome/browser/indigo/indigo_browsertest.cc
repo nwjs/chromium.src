@@ -19,6 +19,7 @@
 #include "chrome/browser/contextual_cueing/contextual_cueing_service_factory.h"
 #include "chrome/browser/contextual_cueing/cue_target.h"
 #include "chrome/browser/contextual_cueing/features.h"
+#include "chrome/browser/country_locale_filter/country_locale_filter.h"
 #include "chrome/browser/indigo/fake_api.h"
 #include "chrome/browser/indigo/indigo_image_replacement_manager.h"
 #include "chrome/browser/indigo/indigo_metrics.h"
@@ -47,6 +48,7 @@
 #include "chrome/browser/ui/views/indigo/indigo_toolbar.h"
 #include "chrome/browser/ui/views/page_action/anchored_message_view.h"
 #include "chrome/common/chrome_features.h"
+#include "chrome/common/chrome_isolated_world_ids.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "chrome/test/interaction/tracked_element_webcontents.h"
@@ -61,7 +63,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
-#include "mojo/public/cpp/bindings/receiver.h"
+#include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "net/base/url_util.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
@@ -215,16 +217,18 @@ class IndigoBrowserTestMixin : public T {
            fake_api_.GetGenerateUrl().spec()},
           {features::kIndigoSkipEnterpriseCheck.name, "true"}}},
         {blink::features::kImageReplacement, {}}};
+    if (ToolbarFollowsReplacedImage()) {
+      enabled_features.push_back(
+          {features::kIndigoToolbarFollowsReplacedImage, {}});
+    }
     std::vector<base::test::FeatureRef> disabled_features;
     if (IsContextualCuesMode()) {
       // Makes Contextual Cueing ask its cue targets, including Indigo's, for a
       // cue on every page, and show the cues without backing off.
       enabled_features.push_back(
           {contextual_cueing::kContextualCueingV2,
-           {{contextual_cueing::kDisableCueBackoff.name, "true"}}});
-      enabled_features.push_back(
-          {contextual_cueing::kContextualCueingV2MultiSource,
-           {{contextual_cueing::kAnnotationTimeout.name, "3s"}}});
+           {{contextual_cueing::kDisableCueBackoff.name, "true"},
+            {contextual_cueing::kAnnotationTimeout.name, "3s"}}});
       enabled_features.push_back({features::kIndigoContextualCueingV2, {}});
       // Lets Contextual Cueing show cues without checking whether the account
       // is subject to age restrictions.
@@ -455,7 +459,12 @@ class IndigoBrowserTestMixin : public T {
   // showing them itself (legacy mode).
   virtual bool IsContextualCuesMode() const = 0;
 
+  virtual bool ToolbarFollowsReplacedImage() const { return false; }
+
   base::test::ScopedFeatureList scoped_feature_list_;
+  // Make the region deterministic, regardless of where the test runs.
+  ScopedRegionSignalsOverrideForTesting region_override_{
+      TestRegion::kUSEnglish};
   FakeApi fake_api_;
 
  private:
@@ -521,13 +530,14 @@ IN_PROC_BROWSER_TEST_P(IndigoBrowserTest, CloseResetsReplacements) {
   class FakeImageReplacement : public blink::mojom::ImageReplacement {
    public:
     void StartReplacement(
-        mojo::PendingRemote<blink::mojom::ImageReplacementHost> host,
+        mojo::PendingAssociatedRemote<blink::mojom::ImageReplacementHost> host,
         std::optional<int32_t> tracked_element_feature_id) override {}
     void RenderReplacement() override {}
   };
 
   FakeImageReplacement fake_replacement;
-  mojo::Receiver<blink::mojom::ImageReplacement> receiver(&fake_replacement);
+  mojo::AssociatedReceiver<blink::mojom::ImageReplacement> receiver(
+      &fake_replacement);
   base::test::TestFuture<void> disconnect_future;
 
   RunTestSequence(
@@ -542,7 +552,7 @@ IN_PROC_BROWSER_TEST_P(IndigoBrowserTest, CloseResetsReplacements) {
             auto* manager = IndigoImageReplacementManager::GetOrCreateForPage(
                 web_contents->GetPrimaryPage());
             manager->RegisterImageReplacement(
-                receiver.BindNewPipeAndPassRemote(),
+                receiver.BindNewEndpointAndPassDedicatedRemote(),
                 /*is_primary=*/false);
             receiver.set_disconnect_handler(disconnect_future.GetCallback());
           })),
@@ -893,6 +903,59 @@ IN_PROC_BROWSER_TEST_P(IndigoBrowserTest, ToolbarPositioningTransform) {
 
       WaitForState(kToolbarBoundsState,
                    IsCloseToTopRightOf(std::ref(image_bounds))),
+      StopObservingState(kToolbarBoundsState));
+}
+
+class IndigoToolbarFollowsReplacedImageBrowserTest : public IndigoBrowserTest {
+ protected:
+  bool ToolbarFollowsReplacedImage() const override { return true; }
+};
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         IndigoToolbarFollowsReplacedImageBrowserTest,
+                         testing::Bool(),
+                         &DescribeIndigoMode);
+
+IN_PROC_BROWSER_TEST_P(IndigoToolbarFollowsReplacedImageBrowserTest,
+                       ToolbarFollowsMirrorOfReplacedImage) {
+  const GURL url = embedded_test_server()->GetURL("/image.html");
+  raw_ptr<views::View> toolbar_view = nullptr;
+  // The clone is 100px lower than the original image.
+  gfx::Rect image_bounds{50, 150, 200, 200};
+
+  RunTestSequence(
+      NavigateAndClickAnchoredMessage(url),
+      AfterShow(IndigoToolbar::kToolbarElementId,
+                base::BindLambdaForTesting([&](ui::TrackedElement* el) {
+                  toolbar_view = AsView(el);
+                })));
+
+  // Some sites re-create the image, e.g. on resize. The content script then
+  // starts a mirror replacement on the new element.
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  ASSERT_TRUE(content::ExecJs(web_contents, R"(
+      const img = document.getElementById('target_image');
+      const clone = img.cloneNode();
+      clone.style.top = '150px';
+      img.replaceWith(clone);)"));
+  ASSERT_TRUE(content::ExecJs(
+      web_contents,
+      "window.indigo.startImageReplacement("
+      "    document.getElementById('target_image'), {disposition: 'mirror'});",
+      content::EXECUTE_SCRIPT_DEFAULT_OPTIONS, ISOLATED_WORLD_ID_INDIGO));
+
+  RunTestSequence(
+      ObserveState(kToolbarBoundsState, std::ref(toolbar_view)),
+      WithElement(kWebContentsId,
+                  base::BindLambdaForTesting([&](ui::TrackedElement* el) {
+                    auto* contents = el->AsA<TrackedElementWebContents>();
+                    views::WebView* web_view = contents->owner()->GetWebView();
+                    views::View::ConvertRectToScreen(web_view, &image_bounds);
+                  })),
+      WaitForState(kToolbarBoundsState,
+                   IsCloseToTopRightOf(std::ref(image_bounds))),
+      EnsurePresent(IndigoToolbar::kToolbarElementId),
       StopObservingState(kToolbarBoundsState));
 }
 

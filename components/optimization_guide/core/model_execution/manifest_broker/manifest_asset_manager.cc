@@ -4,40 +4,42 @@
 
 #include "components/optimization_guide/core/model_execution/manifest_broker/manifest_asset_manager.h"
 
+#include <algorithm>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/byte_size.h"
 #include "base/containers/flat_map.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
-#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/json/values_util.h"
-#include "base/logging.h"
 #include "base/memory/weak_ptr.h"
+#include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/power_monitor/power_monitor.h"
+#include "base/notreached.h"
 #include "base/sequence_checker.h"
-#include "base/strings/string_number_conversions.h"
+#include "base/strings/strcat.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/thread_annotations.h"
 #include "base/time/time.h"
-#include "base/values.h"
+#include "base/trace_event/trace_event.h"
 #include "base/version.h"
 #include "build/branding_buildflags.h"
 #include "components/optimization_guide/core/model_execution/component_download_observer.h"
+#include "components/optimization_guide/core/model_execution/manifest_broker/disk_space_status.h"
 #include "components/optimization_guide/core/model_execution/manifest_broker/manifest.h"
 #include "components/optimization_guide/core/model_execution/on_device_model_download_progress_manager.h"
 #include "components/optimization_guide/core/model_execution/on_device_model_names.h"
 #include "components/optimization_guide/core/model_execution/on_device_prefs.h"
-#include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/public/mojom/model_broker_debug.mojom.h"
 #include "components/prefs/pref_service.h"
-#include "components/prefs/scoped_user_pref_update.h"
 #include "components/update_client/crx_update_item.h"
+#include "components/update_client/update_client.h"
+#include "components/update_client/update_client_errors.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 
 namespace optimization_guide {
@@ -56,257 +58,151 @@ namespace {
 // Delay to give consumers time to unload the model before it's deleted.
 constexpr base::TimeDelta kUninstallDelay = base::Seconds(1);
 
-// Keys for the ledger dictionary.
-constexpr char kAssetIdKey[] = "asset_id";
-constexpr char kRequestedVersionKey[] = "requested_version";
+// Whether `component_update_service` is currently downloading or installing an
+// update for `crx_id`. False if `component_update_service` is null or the
+// component is unknown.
+// Note: only the component updater's state is consulted, so a requested
+// download is reported as `kDownloadable` (or `kReady` for an update) until
+// the updater actually starts on it.
+bool IsComponentUpdateInProgress(
+    component_updater::ComponentUpdateService* component_update_service,
+    const std::string& crx_id) {
+  if (!component_update_service) {
+    return false;
+  }
+  component_updater::CrxUpdateItem item;
+  if (!component_update_service->GetComponentDetails(crx_id, &item)) {
+    return false;
+  }
+  // See class comment: components/update_client/component.h
+  switch (item.state) {
+    case update_client::ComponentState::kCanUpdate:
+    case update_client::ComponentState::kDownloading:
+    case update_client::ComponentState::kDecompressing:
+    case update_client::ComponentState::kPatching:
+    case update_client::ComponentState::kUpdating:
+      return true;
+    case update_client::ComponentState::kNew:
+    case update_client::ComponentState::kChecking:
+    case update_client::ComponentState::kUpdated:
+    case update_client::ComponentState::kUpToDate:
+    case update_client::ComponentState::kUpdateError:
+    case update_client::ComponentState::kRun:
+      return false;
+  }
+}
 
-// We use a dummy "requested version" for the ledger when we've started an
-// uninstall of a version. This means it may still require cleanup, but we
-// can't treat it as an installation of any real version.
-constexpr char kUninstallingVersion[] = "uninstalling";
+bool IsBaseModelAsset(const Manifest& manifest, std::string_view asset_id) {
+  return std::ranges::any_of(
+      manifest.GetRecipes().base_models(), [&](const auto& entry) {
+        return entry.second.weights_file().asset_id() == asset_id;
+      });
+}
+
+// LINT.IfChange(OnDeviceModelUpdateErrorCategory)
+std::string_view ErrorCategoryToHistogramVariant(
+    update_client::ErrorCategory category) {
+  switch (category) {
+    case update_client::ErrorCategory::kNone:
+      NOTREACHED();
+    case update_client::ErrorCategory::kDownload:
+      return "Download";
+    case update_client::ErrorCategory::kUnpack:
+      return "Unpack";
+    case update_client::ErrorCategory::kInstall:
+      return "Install";
+    case update_client::ErrorCategory::kService:
+      return "Service";
+    case update_client::ErrorCategory::kUpdateCheck:
+      return "UpdateCheck";
+    case update_client::ErrorCategory::kInstaller:
+      return "Installer";
+  }
+}
+// LINT.ThenChange(//tools/metrics/histograms/metadata/optimization/histograms.xml:OnDeviceModelUpdateErrorCategory)
+
+std::optional<ManifestAssetManager::UpdateAttemptOutcome>
+ClassifyUpdateAttemptOutcome(update_client::ComponentState state,
+                             update_client::ErrorCategory error_category,
+                             int error_code) {
+  switch (state) {
+    case update_client::ComponentState::kUpdated:
+      return ManifestAssetManager::UpdateAttemptOutcome::kSucceeded;
+    case update_client::ComponentState::kUpToDate:
+      return ManifestAssetManager::UpdateAttemptOutcome::kUpToDate;
+    case update_client::ComponentState::kUpdateError:
+      break;
+    case update_client::ComponentState::kNew:
+    case update_client::ComponentState::kChecking:
+    case update_client::ComponentState::kCanUpdate:
+    case update_client::ComponentState::kDownloading:
+    case update_client::ComponentState::kDecompressing:
+    case update_client::ComponentState::kPatching:
+    case update_client::ComponentState::kUpdating:
+    case update_client::ComponentState::kRun:
+      return std::nullopt;
+  }
+
+  if (error_category == update_client::ErrorCategory::kDownload &&
+      error_code ==
+          static_cast<int>(update_client::CrxDownloaderError::DISK_FULL)) {
+    return ManifestAssetManager::UpdateAttemptOutcome::kDiskFull;
+  }
+  if ((error_category == update_client::ErrorCategory::kDownload &&
+       error_code ==
+           static_cast<int>(update_client::CrxDownloaderError::CANCELLED)) ||
+      (error_category == update_client::ErrorCategory::kService &&
+       error_code ==
+           static_cast<int>(update_client::ServiceError::CANCELLED))) {
+    return ManifestAssetManager::UpdateAttemptOutcome::kCancelled;
+  }
+  if (error_category == update_client::ErrorCategory::kService &&
+      error_code ==
+          static_cast<int>(update_client::ServiceError::UPDATE_DISABLED)) {
+    return ManifestAssetManager::UpdateAttemptOutcome::kPolicyOrMeteredSkipped;
+  }
+  if (error_category == update_client::ErrorCategory::kInstall &&
+      error_code ==
+          static_cast<int>(
+              update_client::InstallError::CLEAN_INSTALL_DIR_FAILED)) {
+    return ManifestAssetManager::UpdateAttemptOutcome::kCleanInstallDirFailed;
+  }
+
+  switch (error_category) {
+    case update_client::ErrorCategory::kDownload:
+      return ManifestAssetManager::UpdateAttemptOutcome::kDownloadError;
+    case update_client::ErrorCategory::kUnpack:
+      return ManifestAssetManager::UpdateAttemptOutcome::kUnpackError;
+    case update_client::ErrorCategory::kInstall:
+    case update_client::ErrorCategory::kInstaller:
+      return ManifestAssetManager::UpdateAttemptOutcome::kInstallError;
+    case update_client::ErrorCategory::kUpdateCheck:
+      return ManifestAssetManager::UpdateAttemptOutcome::kUpdateCheckError;
+    case update_client::ErrorCategory::kService:
+      return ManifestAssetManager::UpdateAttemptOutcome::kServiceError;
+    case update_client::ErrorCategory::kNone:
+      NOTREACHED();
+  }
+}
 
 }  // namespace
-
-ManifestAssetManager::ComponentContext::ComponentContext() = default;
-ManifestAssetManager::ComponentContext::~ComponentContext() = default;
-ManifestAssetManager::ComponentContext::ComponentContext(
-    const ComponentContext&) = default;
-ManifestAssetManager::ComponentContext&
-ManifestAssetManager::ComponentContext::operator=(const ComponentContext&) =
-    default;
-
-bool ManifestAssetManager::ComponentContext::NeedsCleanup() const {
-  return !requested_version_.empty();
-}
-
-ManifestSolutionFactory::AssetState
-ManifestAssetManager::ComponentContext::AsAssetState(
-    const std::string& version) const {
-  if (state_ == ComponentState::kReady && install_dir_.has_value() &&
-      version_.has_value() && version_->GetString() == version) {
-    return ManifestSolutionFactory::AssetInfo{.path = *install_dir_};
-  }
-  return base::unexpected(
-      ManifestSolutionFactory::AssetUnavailableReason::kNotDownloaded);
-}
-
-mojom::BrokerAssetState
-ManifestAssetManager::ComponentContext::ToBrokerAssetState() const {
-  switch (state_) {
-    case ComponentState::kNotRegistered:
-      return mojom::BrokerAssetState::kNotInstalled;
-    case ComponentState::kRegistering:
-      return mojom::BrokerAssetState::kRegistering;
-    case ComponentState::kRegistered:
-      return mojom::BrokerAssetState::kNotInstalled;
-    case ComponentState::kOnDemandDownloading:
-      return mojom::BrokerAssetState::kForegroundInstalling;
-    case ComponentState::kReady:
-      return mojom::BrokerAssetState::kReady;
-    case ComponentState::kUninstalling:
-      return mojom::BrokerAssetState::kUninstalling;
-  }
-}
-
-mojom::BrokerAssetInfoPtr
-ManifestAssetManager::ComponentContext::ToBrokerAssetInfo(
-    const proto::OnDemandComponent* target) const {
-  auto asset_info = mojom::BrokerAssetInfo::New();
-  asset_info->name = asset_id_;
-  if (target) {
-    asset_info->version = target->target_version();
-  } else {
-    asset_info->version = requested_version_;
-  }
-  asset_info->state = ToBrokerAssetState();
-  if (version_.has_value() && requested_version_ != version_->GetString()) {
-    asset_info->error =
-        base::StrCat({"Mismatched version: ", version_->GetString()});
-  }
-  return asset_info;
-}
-
-void ManifestAssetManager::ComponentContext::SetAssetId(
-    const std::string& asset_id) {
-  asset_id_ = asset_id;
-}
-
-void ManifestAssetManager::ComponentContext::SetUninstallComplete() {
-  // A registration could be mid-flight if this was uninstalled externally.
-  // We still expect the new registration to finish in that case.
-  if (state_ != ComponentState::kRegistering) {
-    state_ = ComponentState::kNotRegistered;
-    requested_version_ = "";
-  }
-  install_dir_ = std::nullopt;
-  version_ = std::nullopt;
-}
-
-void ManifestAssetManager::ComponentContext::SetRegistering(
-    const std::string& target_version) {
-  CHECK(state_ != ComponentState::kRegistering &&
-        state_ != ComponentState::kUninstalling);
-  state_ = ComponentState::kRegistering;
-  requested_version_ = target_version;
-  install_dir_ = std::nullopt;
-  version_ = std::nullopt;
-}
-
-void ManifestAssetManager::ComponentContext::SetRegistered() {
-  CHECK(state_ == ComponentState::kRegistering ||
-        state_ == ComponentState::kReady);
-  state_ = ComponentState::kRegistered;
-}
-
-void ManifestAssetManager::ComponentContext::SetOnDemandDownloading() {
-  CHECK_EQ(state_, ComponentState::kRegistered);
-  state_ = ComponentState::kOnDemandDownloading;
-}
-
-void ManifestAssetManager::ComponentContext::SetReadySoon() {
-  CHECK(state_ == ComponentState::kReady ||
-        state_ == ComponentState::kRegistering);
-  state_ = ComponentState::kReady;
-}
-
-void ManifestAssetManager::ComponentContext::SetReady(
-    const base::FilePath& install_dir,
-    const base::Version& version) {
-  CHECK(state_ == ComponentState::kReady ||
-        state_ == ComponentState::kRegistering ||
-        state_ == ComponentState::kRegistered ||
-        state_ == ComponentState::kOnDemandDownloading);
-  state_ = ComponentState::kReady;
-  install_dir_ = install_dir;
-  version_ = version;
-}
-
-void ManifestAssetManager::ComponentContext::SetUninstalling() {
-  CHECK(state_ != ComponentState::kRegistering &&
-        state_ != ComponentState::kUninstalling);
-  state_ = ComponentState::kUninstalling;
-  requested_version_ = kUninstallingVersion;
-  install_dir_ = std::nullopt;
-  version_ = std::nullopt;
-}
-
-void ManifestAssetManager::ComponentContext::SetOrphaned(
-    const std::optional<base::Version>& version) {
-  CHECK_EQ(state_, ComponentState::kNotRegistered);
-  CHECK(requested_version_.empty());
-  CHECK(!version || version->IsValid());
-  requested_version_ =
-      version ? version->GetString() : std::string(kUninstallingVersion);
-}
-
-ManifestAssetManager::ComponentContext
-ManifestAssetManager::ComponentContext::FromValue(
-    const base::DictValue& value) {
-  ComponentContext context;
-  if (const std::string* id = value.FindString(kAssetIdKey)) {
-    context.asset_id_ = *id;
-  }
-  if (const std::string* v = value.FindString(kRequestedVersionKey)) {
-    context.requested_version_ = *v;
-  }
-  return context;
-}
-
-base::DictValue ManifestAssetManager::ComponentContext::ToValue() const {
-  base::DictValue dict;
-  dict.Set(kAssetIdKey, asset_id_);
-  dict.Set(kRequestedVersionKey, requested_version_);
-  return dict;
-}
-
-ManifestAssetManager::AssetLedger::AssetLedger(PrefService& local_state)
-    : local_state_(local_state) {}
-
-ManifestAssetManager::AssetLedger::~AssetLedger() = default;
-
-void ManifestAssetManager::AssetLedger::Load() {
-  component_contexts_.clear();
-  const base::DictValue& ledger_dict = local_state_->GetDict(
-      model_execution::prefs::localstate::kManifestAssetLedger);
-  for (auto it : ledger_dict) {
-    const std::string& public_key = it.first;
-    const base::DictValue* entry_dict = it.second.GetIfDict();
-    if (!entry_dict) {
-      continue;
-    }
-    component_contexts_.emplace(public_key,
-                                ComponentContext::FromValue(*entry_dict));
-  }
-}
-
-const ManifestAssetManager::ComponentContext*
-ManifestAssetManager::AssetLedger::GetContext(
-    const std::string& public_key) const {
-  auto it = contexts().find(public_key);
-  if (it == component_contexts_.end()) {
-    return nullptr;
-  }
-  return &it->second;
-}
-
-ManifestAssetManager::ComponentContext*
-ManifestAssetManager::AssetLedger::GetContext(const std::string& public_key) {
-  return GetContextImpl(public_key, /*create_if_missing=*/false);
-}
-
-ManifestAssetManager::ComponentContext*
-ManifestAssetManager::AssetLedger::GetOrCreateContext(
-    const std::string& public_key) {
-  return GetContextImpl(public_key, /*create_if_missing=*/true);
-}
-
-ManifestAssetManager::ComponentContext*
-ManifestAssetManager::AssetLedger::GetContextImpl(const std::string& public_key,
-                                                  bool create_if_missing) {
-  auto it = component_contexts_.find(public_key);
-  if (it == component_contexts_.end()) {
-    if (create_if_missing) {
-      return &component_contexts_[public_key];
-    }
-    return nullptr;
-  }
-  return &it->second;
-}
-
-void ManifestAssetManager::AssetLedger::SaveContexts(
-    const std::vector<std::string>& public_keys) {
-  ScopedDictPrefUpdate update(
-      local_state_.get(),
-      model_execution::prefs::localstate::kManifestAssetLedger);
-  for (const std::string& public_key : public_keys) {
-    const ComponentContext* context = GetContext(public_key);
-    if (!context) {
-      continue;
-    }
-    update->Set(public_key, context->ToValue());
-  }
-}
-
-void ManifestAssetManager::AssetLedger::RemoveContext(
-    const std::string& public_key) {
-  component_contexts_.erase(public_key);
-  ScopedDictPrefUpdate update(
-      &*local_state_, model_execution::prefs::localstate::kManifestAssetLedger);
-  update->Remove(public_key);
-}
 
 ManifestAssetManager::ManifestAssetManager(
     PrefService& local_state,
     UsageTracker& usage_tracker,
     ManifestAssetManagerDelegate& delegate,
     component_updater::ComponentUpdateService* component_update_service,
+    base::ObserverList<OnDeviceModelControl::Observer>& model_observers,
     std::unique_ptr<ManifestSolutionFactory> factory)
     : local_state_(local_state),
       usage_tracker_(usage_tracker),
       delegate_(delegate),
       component_update_service_(component_update_service),
+      model_observers_(model_observers),
       ledger_(local_state),
       disk_space_status_(delegate) {
+  delegate_->SetAssetManager(weak_ptr_factory_.GetWeakPtr());
+
   // Load persistent state from the ledger immediately on startup.
   ledger_.Load();
 
@@ -336,6 +232,56 @@ ManifestAssetManager::~ManifestAssetManager() {
   TRACE_EVENT("optimization_guide",
               "ManifestAssetManager::~ManifestAssetManager",
               perfetto::TerminatingFlow::FromPointer(this));
+  delegate_->SetDiskSpaceCheckPriority(
+      ManifestMonitorDelegate::DiskSpaceCheckReason::kAssetRegistration,
+      /*user_visible=*/false);
+}
+
+void ManifestAssetManager::RecordRegistrationMode(const std::string& asset_id,
+                                                  RegistrationMode mode) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!IsBaseModelAsset(factory_->manifest(), asset_id)) {
+    return;
+  }
+  base::UmaHistogramEnumeration(
+      base::StrCat({"OptimizationGuide.ModelExecution."
+                    "OnDeviceModelRegistrationMode.",
+                    ConvertComponentKeyToUmaModelName(asset_id)}),
+      mode);
+}
+
+void ManifestAssetManager::OnAssetUpdateEvent(
+    const std::string& public_key,
+    update_client::ComponentState state,
+    update_client::ErrorCategory error_category,
+    int error_code) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  std::optional<UpdateAttemptOutcome> outcome =
+      ClassifyUpdateAttemptOutcome(state, error_category, error_code);
+  if (!outcome) {
+    return;
+  }
+  const ComponentContext* context = ledger_.GetContext(public_key);
+  if (!context || context->state() == ComponentState::kNotRegistered ||
+      context->state() == ComponentState::kUninstalling ||
+      !IsBaseModelAsset(factory_->manifest(), context->asset_id())) {
+    return;
+  }
+  std::string model_name =
+      ConvertComponentKeyToUmaModelName(context->asset_id());
+  base::UmaHistogramEnumeration(
+      base::StrCat({"OptimizationGuide.ModelExecution."
+                    "OnDeviceModelUpdateAttemptOutcome.",
+                    model_name}),
+      *outcome);
+  if (state == update_client::ComponentState::kUpdateError) {
+    base::UmaHistogramSparse(
+        base::StrCat({"OptimizationGuide.ModelExecution."
+                      "OnDeviceModelUpdateErrorCode.",
+                      ErrorCategoryToHistogramVariant(error_category), ".",
+                      model_name}),
+        error_code);
+  }
 }
 
 std::optional<std::string> ManifestAssetManager::GetCrxIdForAsset(
@@ -443,11 +389,21 @@ void ManifestAssetManager::UpdateSolutionFactory(
                                  .path = factory_->manifest().GetDirectory()});
 
   // Make sure the ledger tracks all assets in the new manifest.
+  std::vector<std::string> keys_to_save;
   for (const auto& [asset_id, component] :
        factory_->manifest().GetAssets().on_demand_components()) {
     ComponentContext& context =
         *ledger_.GetOrCreateContext(component.public_key());
+    if (context.asset_id() != asset_id &&
+        (context.NeedsCleanup() ||
+         context.install_state() !=
+             OnDeviceModelControl::ModelInstallState::kNeverInstalled)) {
+      keys_to_save.push_back(component.public_key());
+    }
     context.SetAssetId(asset_id);
+  }
+  if (!keys_to_save.empty()) {
+    ledger_.SaveContexts(keys_to_save);
   }
 
   RecomputeAssetPriorities();
@@ -463,9 +419,9 @@ void ManifestAssetManager::RefreshSolutions() {
 void ManifestAssetManager::OnPriorityIncrease(
     const std::string& use_case_name,
     UsageTracker::Priority previous_priority) {
-  TRACE_EVENT("optimization_guide",
-              "ManifestAssetManager::OnPriorityIncrease",
-              perfetto::Flow::FromPointer(this), "use_case_name", use_case_name);
+  TRACE_EVENT("optimization_guide", "ManifestAssetManager::OnPriorityIncrease",
+              perfetto::Flow::FromPointer(this), "use_case_name",
+              use_case_name);
   RecomputeAssetPriorities();
 }
 
@@ -484,14 +440,50 @@ void ManifestAssetManager::UninstallAllAssets() {
   RecomputeAssetPriorities();
 }
 
-void ManifestAssetManager::UninstallCapability(
-    const Manifest::AssetId& model_asset_id) {
+void ManifestAssetManager::InstallCapability(OnDeviceBaseModel base_model) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  for (const auto& use_case_name :
-       factory_->manifest().GetUseCasesRequiringAsset(model_asset_id)) {
-    usage_tracker_->RequestUninstall(use_case_name);
+  if (base_model == OnDeviceBaseModel::kUnknown) {
+    return;
   }
-  RecomputeAssetPriorities();
+  for (const auto& [asset_id, component] :
+       factory_->manifest().GetAssets().on_demand_components()) {
+    if (ConvertComponentKeyToEnum(asset_id) != base_model ||
+        ComputeModelStatus(ledger_.GetContext(component.public_key()),
+                           component) !=
+            OnDeviceModelControl::ModelStatus::kDownloadable) {
+      continue;
+    }
+    for (const auto& use_case_name :
+         factory_->manifest().GetUseCasesRequiringAsset(asset_id)) {
+      usage_tracker_->RaisePriority(use_case_name,
+                                    UsageTracker::Priority::kUserBlocking);
+    }
+  }
+}
+
+void ManifestAssetManager::UninstallCapability(OnDeviceBaseModel base_model) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (base_model == OnDeviceBaseModel::kUnknown) {
+    return;
+  }
+  bool any_uninstalled = false;
+  for (const auto& [asset_id, component] :
+       factory_->manifest().GetAssets().on_demand_components()) {
+    if (ConvertComponentKeyToEnum(asset_id) != base_model ||
+        ComputeModelStatus(ledger_.GetContext(component.public_key()),
+                           component) !=
+            OnDeviceModelControl::ModelStatus::kReady) {
+      continue;
+    }
+    for (const auto& use_case_name :
+         factory_->manifest().GetUseCasesRequiringAsset(asset_id)) {
+      usage_tracker_->RequestUninstall(use_case_name);
+      any_uninstalled = true;
+    }
+  }
+  if (any_uninstalled) {
+    RecomputeAssetPriorities();
+  }
 }
 
 bool ManifestAssetManager::IsEvictionEnabled() const {
@@ -536,17 +528,35 @@ void ManifestAssetManager::OnDiskSpaceEvaluated() {
   UpdateRegistrations();
 }
 
-bool ManifestAssetManager::CanSupportProactiveDownload() const {
+void ManifestAssetManager::MaybeRecordDemandedInstallStagingFreeDiskSpace(
+    const ComponentContext& context,
+    const proto::OnDemandComponent* component,
+    const std::string& version,
+    bool is_already_installed) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!base::FeatureList::IsEnabled(
-          features::kOnDeviceModelBackgroundDownload)) {
-    return false;
+  if (is_already_installed || !component ||
+      component->target_version() != version ||
+      !disk_space_status_.IsSufficientForOnDemandInstall() ||
+      !ShouldRetain(context)) {
+    return;
   }
-  if (!base::PowerMonitor::GetInstance()->IsInitialized() ||
-      base::PowerMonitor::GetInstance()->IsOnBatteryPower()) {
-    return false;
+  // Restrict to large (O(GiB)) general purpose base models so smaller asset
+  // (e.g. classifier, adaptations) downloads do not dilute staging-space
+  // metrics.
+  if (!IsBaseModelAsset(factory_->manifest(), context.asset_id()) ||
+      GetOnDeviceModelCategory(ConvertComponentKeyToEnum(context.asset_id())) !=
+          OnDeviceModelCategory::kGeneralPurpose) {
+    return;
   }
-  return disk_space_status_.IsSufficientForBackgroundInstall();
+  delegate_->GetStagingFreeDiskSpace(
+      base::BindOnce([](std::optional<base::ByteSize> free_space) {
+        if (free_space.has_value()) {
+          base::UmaHistogramCounts10M(
+              "OptimizationGuide.OnDeviceModel."
+              "StagingFreeDiskSpaceAtDemandedInstall",
+              free_space->InMiB());
+        }
+      }));
 }
 
 bool ManifestAssetManager::ShouldRetain(const ComponentContext& context) const {
@@ -578,10 +588,7 @@ bool ManifestAssetManager::ShouldRegisterNewVersion(
     return false;
   }
   return asset_priorities_.IsAtLeast(AssetPriority::kBestEffort,
-                                     context.asset_id()) ||
-         (CanSupportProactiveDownload() &&
-          asset_priorities_.IsAtLeast(AssetPriority::kSpeculative,
-                                      context.asset_id()));
+                                     context.asset_id());
 }
 
 bool ManifestAssetManager::ShouldInstallOrRetain(
@@ -639,7 +646,7 @@ void ManifestAssetManager::RecordEvictableAssetsCount() const {
       evictable_assets_count);
 }
 
-void ManifestAssetManager::RecordUninstallReason(
+Manifest::UninstallReason ManifestAssetManager::RecordUninstallReason(
     const ComponentContext& context,
     const proto::OnDemandComponent* component) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -655,13 +662,36 @@ void ManifestAssetManager::RecordUninstallReason(
       "OptimizationGuide.ModelExecution.OnDeviceModelUninstallReason." +
           ConvertComponentKeyToUmaModelName(context.asset_id()),
       log_reason);
+  return log_reason;
+}
+
+bool ManifestAssetManager::AnyAssetIsUserBlockingAndNotReady() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  for (const auto& [asset_id, component] :
+       factory_->manifest().GetAssets().on_demand_components()) {
+    if (!asset_priorities_.IsAtLeast(AssetPriority::kUserBlocking, asset_id)) {
+      continue;
+    }
+    const auto* context = ledger_.GetContext(component.public_key());
+    CHECK(context);
+    if (!context->IsReadyFor(component.target_version())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void ManifestAssetManager::UpdateRegistrations() {
   TRACE_EVENT("optimization_guide", "ManifestAssetManager::UpdateRegistrations",
               perfetto::Flow::FromPointer(this));
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!disk_space_status_.IsFresh()) {
+  const bool needs_disk_evaluation = !disk_space_status_.IsFresh();
+  const bool needs_foreground_evaluation =
+      needs_disk_evaluation && AnyAssetIsUserBlockingAndNotReady();
+  delegate_->SetDiskSpaceCheckPriority(
+      ManifestMonitorDelegate::DiskSpaceCheckReason::kAssetRegistration,
+      needs_foreground_evaluation);
+  if (needs_disk_evaluation) {
     // Don't do anything yet, just refresh the disk space status.
     if (!disk_space_status_.IsEvaluationPending()) {
       disk_space_status_.EnsureEvaluated(
@@ -685,8 +715,7 @@ void ManifestAssetManager::UpdateRegistrations() {
         factory_->manifest().GetAssetByPublicKey(public_key);
     if (!ShouldInstallOrRetain(context, component)) {
       if (context.NeedsCleanup()) {
-        RecordUninstallReason(context, component);
-        context.SetUninstalling();
+        context.SetUninstalling(RecordUninstallReason(context, component));
 
         keys_to_save.push_back(public_key);
         // Uninstall the component which will delete the model files, after a
@@ -708,8 +737,7 @@ void ManifestAssetManager::UpdateRegistrations() {
       context.SetRegistering(component->target_version());
       keys_to_save.push_back(public_key);
       delegate_->RegisterOnDemandComponent(
-          public_key, component->target_version(), context.asset_id(),
-          weak_ptr_factory_.GetWeakPtr());
+          public_key, component->target_version(), context.asset_id());
       // Defer calling NotifyFactory until registration completes (via
       // InstallerRegistered or OnAssetReady), because the asset may already be
       // present on disk.
@@ -730,9 +758,15 @@ void ManifestAssetManager::UpdateRegistrations() {
     if (context.state() == ComponentState::kRegistered) {
       if (ShouldRequestForegroundDownload(context)) {
         context.SetOnDemandDownloading();
+        RecordRegistrationMode(context.asset_id(),
+                               RegistrationMode::kForegroundOnDemand);
         // This doesn't change a persistent state, so it's okay to not save.
         delegate_->RequestUpdate(public_key,
                                  /*is_background=*/false);
+      } else if (!context.passive_registration_logged()) {
+        context.set_passive_registration_logged();
+        RecordRegistrationMode(context.asset_id(),
+                               RegistrationMode::kPassiveBackground);
       }
       continue;
     }
@@ -748,7 +782,7 @@ void ManifestAssetManager::UninstallComponent(const std::string& public_key) {
   TRACE_EVENT("optimization_guide", "ManifestAssetManager::UninstallComponent",
               perfetto::Flow::FromPointer(this), "public_key", public_key);
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  delegate_->Uninstall(public_key, weak_ptr_factory_.GetWeakPtr());
+  delegate_->Uninstall(public_key);
 }
 
 void ManifestAssetManager::OnAssetUninstalled(const std::string& public_key) {
@@ -763,19 +797,19 @@ void ManifestAssetManager::OnAssetUninstalled(const std::string& public_key) {
   }
   // The uninstall may have been requested by this manager or by something
   // else (e.g. the component updater unregistering the component).
-  context->SetUninstallComplete();
+  const bool was_installed = context->SetUninstallComplete();
+  ledger_.SaveContexts({public_key});
   const proto::OnDemandComponent* component =
       factory_->manifest().GetAssetByPublicKey(public_key);
   if (component) {
-    // The manifest might need this component. Keep tracking it in the ledger,
-    // and check if we should install it again.
-    ledger_.SaveContexts({public_key});
     UpdateRegistrations();
-    return;
   }
-  // The component is not in the manifest or on disk, so we can remove it from
-  // the ledger.
-  ledger_.RemoveContext(public_key);
+  const OnDeviceBaseModel model_enum =
+      ConvertComponentKeyToEnum(context->asset_id());
+  if (was_installed && model_enum != OnDeviceBaseModel::kUnknown) {
+    model_observers_->Notify(
+        &OnDeviceModelControl::Observer::OnModelUninstalled, model_enum);
+  }
 }
 
 void ManifestAssetManager::InstallerRegistered(const std::string& public_key,
@@ -803,6 +837,8 @@ void ManifestAssetManager::InstallerRegistered(const std::string& public_key,
 
   const proto::OnDemandComponent* component =
       factory_->manifest().GetAssetByPublicKey(public_key);
+  MaybeRecordDemandedInstallStagingFreeDiskSpace(*context, component, version,
+                                                 is_already_installed);
   if (component) {
     if (component->target_version() != version) {
       // We know we don't have the right version.
@@ -831,7 +867,12 @@ void ManifestAssetManager::OnAssetReady(const std::string& public_key,
   bool is_new_installation =
       (context->state() == ComponentState::kRegistered ||
        context->state() == ComponentState::kOnDemandDownloading);
-  context->SetReady(install_dir, version);
+  const OnDeviceModelControl::ModelInstallState previous_install_state =
+      context->SetReady(install_dir, version);
+  if (previous_install_state !=
+      OnDeviceModelControl::ModelInstallState::kInstalled) {
+    ledger_.SaveContexts({public_key});
+  }
 
   OnDeviceBaseModel model_enum = ConvertComponentKeyToEnum(context->asset_id());
   base::UmaHistogramEnumeration(
@@ -842,6 +883,33 @@ void ManifestAssetManager::OnAssetReady(const std::string& public_key,
   }
 
   NotifyFactory(public_key, *context);
+  if (is_new_installation && model_enum != OnDeviceBaseModel::kUnknown &&
+      previous_install_state !=
+          OnDeviceModelControl::ModelInstallState::kInstalled) {
+    model_observers_->Notify(&OnDeviceModelControl::Observer::OnModelInstalled,
+                             model_enum);
+  }
+}
+
+void ManifestAssetManager::OnUpdateRequestComplete(
+    const std::string& public_key,
+    update_client::Error error) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const ComponentContext* context = ledger_.GetContext(public_key);
+  if (!context || context->state() == ComponentState::kNotRegistered ||
+      context->state() == ComponentState::kUninstalling ||
+      !IsBaseModelAsset(factory_->manifest(), context->asset_id())) {
+    return;
+  }
+  base::UmaHistogramEnumeration(
+      base::StrCat({"OptimizationGuide.ModelExecution."
+                    "OnDeviceModelOnDemandUpdateResult.",
+                    ConvertComponentKeyToUmaModelName(context->asset_id())}),
+      error);
+}
+
+void ManifestAssetManager::OnMeteredConnectionChanged() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 }
 
 void ManifestAssetManager::NotifyFactory(const std::string& public_key,
@@ -859,6 +927,32 @@ void ManifestAssetManager::NotifyFactory(const std::string& public_key,
                              context.AsAssetState(component->target_version()));
 }
 
+OnDeviceModelControl::ModelStatus ManifestAssetManager::ComputeModelStatus(
+    const ComponentContext* context,
+    const proto::OnDemandComponent& component) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!context ||
+      !asset_priorities_.IsAtLeast(AssetPriority::kEvictable,
+                                   context->asset_id()) ||
+      context->state() == ComponentState::kNotRegistered ||
+      context->state() == ComponentState::kUninstalling) {
+    return OnDeviceModelControl::ModelStatus::kDownloadable;
+  }
+  if (context->IsReadyFor(component.target_version())) {
+    return OnDeviceModelControl::ModelStatus::kReady;
+  }
+  const std::optional<std::string> crx_id =
+      GetCrxIdFromPublicKeyHex(component.public_key());
+  const bool in_progress =
+      crx_id && IsComponentUpdateInProgress(component_update_service_, *crx_id);
+  if (context->has_installed_version()) {
+    return in_progress ? OnDeviceModelControl::ModelStatus::kUpdating
+                       : OnDeviceModelControl::ModelStatus::kReady;
+  }
+  return in_progress ? OnDeviceModelControl::ModelStatus::kDownloading
+                     : OnDeviceModelControl::ModelStatus::kDownloadable;
+}
+
 std::vector<mojom::BrokerAssetInfoPtr> ManifestAssetManager::GetBrokerAssets()
     const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -866,6 +960,9 @@ std::vector<mojom::BrokerAssetInfoPtr> ManifestAssetManager::GetBrokerAssets()
   for (const auto& [public_key, context] : ledger_.contexts()) {
     const proto::OnDemandComponent* component =
         factory_->manifest().GetAssetByPublicKey(public_key);
+    if (!component && !context.NeedsCleanup()) {
+      continue;
+    }
     auto asset_info = context.ToBrokerAssetInfo(component);
 
     // Fetch initial download progress if available.
@@ -891,15 +988,17 @@ ManifestAssetManager::GetBrokerModels() const {
   return factory_->GetBrokerModels();
 }
 
-std::vector<std::pair<OnDeviceBaseModel, base::FilePath>>
-ManifestAssetManager::GetInstalledBaseModels() const {
+std::vector<std::pair<OnDeviceModelControl::ModelInfo, base::FilePath>>
+ManifestAssetManager::GetBaseModels() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!factory_) {
     return {};
   }
 
   const Manifest& manifest = factory_->manifest();
-  base::flat_map<OnDeviceBaseModel, base::FilePath> models_by_base_model;
+  base::flat_map<OnDeviceBaseModel,
+                 std::pair<OnDeviceModelControl::ModelInfo, base::FilePath>>
+      models_by_base_model;
 
   for (const auto& [_, recipe] : manifest.GetRecipes().base_models()) {
     const Manifest::AssetId& asset_id = recipe.weights_file().asset_id();
@@ -914,15 +1013,34 @@ ManifestAssetManager::GetInstalledBaseModels() const {
     }
     const ComponentContext* context =
         ledger_.GetContext(component->public_key());
-    if (!context || context->state() != ComponentState::kReady ||
-        !context->install_dir().has_value() ||
-        !asset_priorities_.IsAtLeast(AssetPriority::kEvictable, asset_id)) {
-      continue;
-    }
-    models_by_base_model.emplace(base_model, *context->install_dir());
+    OnDeviceModelControl::ModelStatus status =
+        ComputeModelStatus(context, *component);
+    base::FilePath install_dir =
+        status == OnDeviceModelControl::ModelStatus::kReady
+            ? *context->install_dir()
+            : base::FilePath();
+    models_by_base_model.emplace(
+        base_model, std::make_pair(
+                        OnDeviceModelControl::ModelInfo{
+                            .base_model = base_model,
+                            .status = status,
+                        },
+                        std::move(install_dir)));
   }
 
-  return std::move(models_by_base_model).extract();
+  std::vector<std::pair<OnDeviceModelControl::ModelInfo, base::FilePath>>
+      result;
+  result.reserve(models_by_base_model.size());
+  for (auto& [_, entry] : models_by_base_model) {
+    result.push_back(std::move(entry));
+  }
+  return result;
+}
+
+OnDeviceModelControl::ModelInstallState
+ManifestAssetManager::GetModelInstallState(const PrefService& local_state,
+                                           OnDeviceBaseModel base_model) {
+  return AssetLedger::GetModelInstallState(local_state, base_model);
 }
 
 }  // namespace optimization_guide

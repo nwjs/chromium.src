@@ -28,10 +28,24 @@ std::string ViewportIntersectionToString(
   switch (viewport_intersection) {
     case ViewportIntersection::kUnknown:
       return "Unknown";
-    case ViewportIntersection::kNotIntersecting:
-      return "Not intersecting";
+    case ViewportIntersection::kNotRendered:
+      return "Not rendered";
+    case ViewportIntersection::kRenderedOutOfViewport:
+      return "Rendered out of viewport";
     case ViewportIntersection::kIntersecting:
       return "Intersecting";
+  }
+  NOTREACHED();
+}
+
+std::string ViewportIntersectionAreaToString(ViewportIntersectionArea area) {
+  switch (area) {
+    case ViewportIntersectionArea::kUnknown:
+      return "Unknown";
+    case ViewportIntersectionArea::kSmallOrNone:
+      return "Small or none";
+    case ViewportIntersectionArea::kLarge:
+      return "Large";
   }
   NOTREACHED();
 }
@@ -91,7 +105,9 @@ base::DictValue FrameNodeImplDescriber::DescribeFrameNodeData(
   ret.Set("viewport_intersection",
           ViewportIntersectionToString(impl->GetViewportIntersection()));
   ret.Set("visibility", impl->visibility_->ToString());
-  ret.Set("is_intersecting_large_area", impl->IsIntersectingLargeArea());
+  ret.Set(
+      "viewport_intersection_area",
+      ViewportIntersectionAreaToString(impl->GetViewportIntersectionArea()));
   ret.Set("is_important", impl->is_important_.value());
   ret.Set("resource_context", impl->GetResourceContext().ToString());
 

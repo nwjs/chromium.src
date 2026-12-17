@@ -15,7 +15,7 @@
 
 # TODO(crbug.com/40279447): Requires an additional custom "set bounds using mouse emulation"
 # implementation similar to what was introduced in https://crrev.com/c/4738688.
--TabDragging/DetachToBrowserTabDragControllerTest.DragDirectlyToSecondWindow/*
+-TabDragging/DetachToBrowserTabDragController*Test.DragDirectlyToSecondWindow/*
 
 # TODO(crbug.com/373738727): Extremely flaky on the bot, locally only sometimes times out.
 -BookmarkBarViewTest4.ContextMenus
@@ -84,11 +84,16 @@
 
 # These cannot work because they rely on receiving key events during a DnD session, which isn't
 # possible on Linux Wayland.
--TabDragging/DetachToBrowserTabDragControllerTest.KeyPressShouldEndDragTest/*
--TabDragging/DetachToBrowserTabDragControllerTest.Revert*
+-TabDragging/DetachToBrowserTabDragController*Test.KeyPressShouldEndDragTest/*
+-TabDragging/DetachToBrowserTabDragController*Test.Revert*
 
 # TODO(crbug.com/40800718): Enable once the xdg desktop portal backed implementation is in place.
 -EyeDropperViewAuraInteractiveTest.*
 
 # Fail on try bot due to DCHECKs being enabled there
 -AnimationTimingTestSuiteInstantiation/PictureInPictureBrowserFrameViewTest.TestAnimationTiming/*
+
+# TODO(crbug.com/586671479): Times out waiting for the target window to become
+# active.
+-All/FullWebUIOmniboxInteractiveTest.SwitchToTabFromClosingNtpActivatesOtherWindow/*
+-All/FullWebUIOmniboxInteractiveTest.WindowDeactivationKeepsInlineAutocompletion/*

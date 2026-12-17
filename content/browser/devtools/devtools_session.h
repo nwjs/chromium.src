@@ -7,9 +7,11 @@
 
 #include <list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <type_traits>
 
+#include "base/callback_list.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
@@ -62,9 +64,14 @@ class DevToolsSession : public protocol::FrontendChannel,
                         public content::DevToolsAgentHostClientChannel {
  public:
   static int GetRootSessionCount();
+  // Validates |message| that the renderer sent for the session
+  // |expected_session_id|. |expected_call_id| is the Mojo call id of a
+  // response, or std::nullopt for a notification. A response must have a
+  // top-level `id` that is equal to |expected_call_id|. A notification must
+  // not have a top-level `id`.
   static CONTENT_EXPORT bool ValidateMessage(
       const std::string& expected_session_id,
-      const bool expected_has_id,
+      std::optional<int> expected_call_id,
       base::span<const uint8_t> message,
       bool expect_cbor);
 
@@ -94,6 +101,11 @@ class DevToolsSession : public protocol::FrontendChannel,
   void SetRuntimeResumeCallback(base::OnceClosure runtime_resume);
   bool IsWaitingForDebuggerOnStart() const;
   void Dispose();
+
+  // Runs `callback` when this session is disposed (e.g. when its client
+  // disconnects), unless the returned subscription is destroyed before that.
+  base::CallbackListSubscription RegisterDisposeCallback(
+      base::OnceClosure callback);
 
   // content::DevToolsAgentHostClientChannel implementation.
   content::DevToolsAgentHost* GetAgentHost() override;
@@ -231,12 +243,14 @@ class DevToolsSession : public protocol::FrontendChannel,
                    crdtp::span<uint8_t> message,
                    std::string_view fallthrough_data);
 
+  // |call_id| is the Mojo call id of a response, or std::nullopt for a
+  // notification.
   static void DispatchProtocolResponseOrNotification(
       DevToolsAgentHostClient* client,
       DevToolsAgentHostImpl* agent_host,
       blink::mojom::DevToolsMessagePtr message,
       const std::string& session_id,
-      const bool& is_notification);
+      std::optional<int> call_id);
 
   // Merges the |updates| received from the renderer into session_state_cookie_.
   void ApplySessionStateUpdates(
@@ -295,7 +309,7 @@ class DevToolsSession : public protocol::FrontendChannel,
   // |session_state_cookie_| is nullptr before first attach.
   blink::mojom::DevToolsSessionStatePtr session_state_cookie_;
 
-  base::flat_map<std::string, raw_ptr<DevToolsSession, CtnExperimental>>
+  base::flat_map<std::string, raw_ptr<DevToolsSession, DanglingUntriaged>>
       child_sessions_;
   base::OnceClosure runtime_resume_;
   raw_ptr<DevToolsExternalAgentProxyDelegate> proxy_delegate_ = nullptr;
@@ -307,6 +321,7 @@ class DevToolsSession : public protocol::FrontendChannel,
       durable_message_collector_;
   base::RepeatingCallback<void(base::span<const uint8_t>)>
       handle_command_callback_;
+  base::OnceClosureList dispose_callbacks_;
 
   base::WeakPtrFactory<DevToolsSession> weak_factory_{this};
 };

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "base/callback_list.h"
+#include "base/containers/stack.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
@@ -28,13 +29,13 @@
 #include "chrome/browser/actor/tab_observation_strategy.h"
 #include "chrome/browser/actor/tools/tool_controller.h"
 #include "chrome/browser/actor/tools/tool_delegate.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/common/actor.mojom-forward.h"
 #include "chrome/common/buildflags.h"
 #include "components/actor/core/aggregated_journal.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/autofill/core/browser/integrators/actor/actor_form_filling_types.h"
 #include "components/origin_gating/core/client_tool.h"
-#include "components/origin_gating/core/origin_gating_cache.h"
 #include "components/origin_gating/core/origin_gating_checker.h"
 #include "components/origin_gating/core/origin_gating_registration.h"
 #include "components/origin_gating/core/origin_gating_service.h"
@@ -78,11 +79,10 @@ class Origin;
 
 namespace actor {
 
-struct ActionResultWithLatencyInfo;
 class ActorSurface;
 class ActorTask;
 class AutofillSelectionDialogEventHandler;
-struct InterceptedJavaScriptDialog;
+class ExecutionEngineDispatcher;
 class ToolRequest;
 namespace ui {
 class UiEventDispatcher;
@@ -104,6 +104,8 @@ class ExecutionEngine : public ToolDelegate,
   //     |___________________________________________|______________|
   //
   // Complete may also be reached directly from other states in case of error.
+  // Nested dispatchers (i.e. composite tools) can recover from a failed tool
+  // call so all states can return to StartAction for that case.
   // LINT.IfChange(State)
   enum class State {
     kInit = 0,
@@ -149,9 +151,9 @@ class ExecutionEngine : public ToolDelegate,
     kAllowBySafetyChecksDisabled = 9,
     // Blocked because the destination was an error document.
     kBlockByTabErrorDocument = 10,
-    // Blocked by SafeBrowsing tab observer.
-    kBlockByTabSafeBrowsingObserver = 11,
-    kMaxValue = kBlockByTabSafeBrowsingObserver,
+    // Deprecated: Blocked by SafeBrowsing tab observer.
+    kDeprecatedBlockByTabSafeBrowsingObserver = 11,
+    kMaxValue = kDeprecatedBlockByTabSafeBrowsingObserver,
   };
   // LINT.ThenChange(//tools/metrics/histograms/metadata/actor/enums.xml:GatingDecision)
 
@@ -207,27 +209,39 @@ class ExecutionEngine : public ToolDelegate,
   ExecutionEngine& operator=(const ExecutionEngine&) = delete;
   ~ExecutionEngine() override;
 
-  // Cancels any ongoing actions.
-  void CancelOngoingActions(mojom::ActionResultCode reason);
+  // Cancels a call to Act. Immediately ends any in progress ToolRequests and
+  // calls the ActCallback. No-op if no Act is in progress.
+  void CancelOngoingAct(mojom::ActionResultCode reason);
 
-  // Notifies ongoing actions that they have been paused.
-  void PauseOngoingActions();
+  // Notifies an in progress tool invoke that it is paused.
+  // CAUTION: The name here is misleading, this method only sends a
+  // notification to the tool that a pause has occurred, it doesn't actually
+  // pause anything by itself.
+  void PauseOngoingAct();
 
   // If there is an ongoing tool request, treat it as having failed with the
   // given reason.
   void FailCurrentTool(mojom::ActionResultCode reason) override;
 
-  // Performs the given tool actions and invokes the callback when completed.
+  // Performs the given tool requests and invokes the callback when completed.
+  // `on_tools_accepted`, which may be null, runs once `requests` are accepted,
+  // right before the first of them starts. It doesn't run if `requests` are
+  // rejected because an act sequence is already in progress. If it stops or
+  // pauses the task, or destroys this engine, `requests` don't start.
   using ActCallback =
-      base::OnceCallback<void(std::vector<ActionResultWithLatencyInfo>,
+      base::OnceCallback<void(std::vector<ToolResultWithLatencyInfo>,
                               TabObservationStrategy)>;
-  void Act(std::vector<std::unique_ptr<ToolRequest>>&& actions,
+  void Act(std::vector<std::unique_ptr<ToolRequest>>&& requests,
+           base::OnceClosure on_tools_accepted,
            ActCallback callback);
 
-  // Invalidated anytime `action_sequence_` is reset.
-  base::WeakPtr<ExecutionEngine> GetActionSequenceWeakPtr();
+  // Invalidated anytime an in-progress Act call is completed (success or
+  // failure).
+  base::WeakPtr<ExecutionEngine> GetActSequenceWeakPtr();
 
-  bool HasActionSequence() const;
+  // This returns true from when a call to Act is made until the caller
+  // receives a reply.
+  bool IsExecutingActCall() const;
 
   // ToolDelegate:
   Profile& GetProfile() override;
@@ -258,6 +272,7 @@ class ExecutionEngine : public ToolDelegate,
       GmailOtpOptInCallback callback) override;
   void RequestToShowGmailOtpConfirmationDialog(
       const std::string& verification_code,
+      const std::string& sender_address,
       GmailOtpConfirmationCallback callback) override;
   void InterruptFromTool() override;
   void InterruptFromTool(bool retain_user_control) override;
@@ -328,6 +343,10 @@ class ExecutionEngine : public ToolDelegate,
 
   void DidUninterruptTask();
 
+  void set_tool_invoke_callback_for_testing(base::OnceClosure callback) {
+    tool_invoke_callback_for_testing_ = std::move(callback);
+  }
+
   void set_tool_invoke_complete_callback_for_testing(
       base::OnceClosure callback) {
     tool_invoke_complete_callback_for_testing_ = std::move(callback);
@@ -373,45 +392,49 @@ class ExecutionEngine : public ToolDelegate,
 
   void SetState(State state);
 
-  // Starts the next action by calling SafetyChecksForNextAction(). Must only be
-  // called if there is a next action.
-  void KickOffNextAction();
+  // Performs safety checks for the current tool request. This is asynchronous.
+  void SafetyChecksForExecutingTool();
 
-  // Performs safety checks for next action. This is asynchronous.
-  void SafetyChecksForNextAction();
-
-  // Performs synchronous safety checks for the next action. If everything
-  // passes calls tool_controller_.Invoke().
+  // Performs synchronous safety checks for the current ToolRequest. If
+  // everything passes calls tool_controller_.Invoke().
   void DidFinishAsyncSafetyChecks(const url::Origin& committed_origin,
                                   mojom::ActionResultCode result_code);
 
-  // Synchronously executes the next action. There are several types of actions,
-  // including renderer-scoped actions, tab-scoped actions, and global actions.
-  void ExecuteNextAction();
+  // Synchronously invokes the currently executing tool_request
+  void InvokeCurrentToolRequest();
 
-  // Called each time an action finishes.
+  // Called each time a new Tool is created and finishes Validate
   void PostToolCreate(mojom::ActionResultPtr result);
+  // Called when the task delegate finishes `DidToolValidation()`.
+  void PostDelegateToolValidation(
+      std::unique_ptr<AggregatedJournal::PendingAsyncEntry> journal_entry,
+      mojom::ActionResultPtr result);
   void FinishedUiPreInvoke(mojom::ActionResultPtr result);
-  void FinishedToolInvoke(mojom::ActionResultPtr result);
+  void FinishedToolInvoke(ToolResult tool_result);
   void FinishToolInvokeWithDialogs(
-      mojom::ActionResultPtr result,
+      ToolResult tool_result,
       std::vector<InterceptedJavaScriptDialog> javascript_dialogs);
-  void FinishedUiPostInvoke(mojom::ActionResultPtr result);
+  void FinishedUiPostInvoke(ToolResultWithLatencyInfo execute_result,
+                            mojom::ActionResultPtr ui_result);
 
-  void CompleteActions(mojom::ActionResultPtr result,
-                       std::optional<size_t> action_index);
-  void CompleteActions(
-      mojom::ActionResultPtr result,
-      std::optional<size_t> action_index,
-      std::vector<InterceptedJavaScriptDialog> javascript_dialogs);
-
-  // Returns the next action that will be started when ExecuteNextAction is
-  // reached.
-  const ToolRequest& GetNextAction() const;
-
-  // Maps an index in `action_sequence_` to an index in `action_results_` by
-  // counting how many original (non-follow-up) actions preceded it.
-  size_t GetResultIndexForAction(size_t action_index) const;
+  ExecutionEngineDispatcher& CurrentDispatcher();
+  const ExecutionEngineDispatcher& CurrentDispatcher() const;
+  bool IsExecutingBaseDispatcher() const;
+  bool IsExecutingNestedDispatcher() const;
+  void ProcessNextFromDispatcher();
+  // Starts the next ToolRequest by calling SafetyChecksForExecutingTool(). Must
+  // only be called if there is a next ToolRequest.
+  void StartExecutingNewRequest();
+  // Records Action.ResultCode.AfterSkippedWait for the in-progress ToolRequest
+  // if it started while a skipped stabilization wait was pending. Called
+  // wherever a ToolRequest's result is reported to the dispatcher.
+  void MaybeRecordActionResultCodeAfterSkippedWait(
+      const ToolResult& tool_result);
+  void ReportResultAndStartNext(
+      ToolResult tool_result,
+      std::vector<InterceptedJavaScriptDialog> javascript_dialogs = {});
+  void CompleteActCall(std::vector<ToolResultWithLatencyInfo> results);
+  void RetryCompleteActCallWhenObservationSettled();
 
   // Processes the affiliation service results for the given `source_origin`.
   // and saves it into `affiliated_origin_map_`.
@@ -420,10 +443,9 @@ class ExecutionEngine : public ToolDelegate,
                               const std::vector<affiliations::Facet>& results,
                               bool success);
 
-  // Returns the index / action that was last executed and is still in progress.
-  // It is an error to call this when an action is not in progress.
-  size_t InProgressActionIndex() const;
-  const ToolRequest& GetInProgressAction() const;
+  // Returns the ToolRequest that was last executed and is still in progress. It
+  // is an error to call this when a ToolRequest is not in progress.
+  const ToolRequest& GetInProgressToolRequest() const;
 
   // Returns the surface `request` validates against, looked up in this task's
   // profile. Returns null if the surface is gone or belongs to another profile.
@@ -432,15 +454,23 @@ class ExecutionEngine : public ToolDelegate,
   ActorSurface* GetSurfaceForValidation(const ToolRequest& request);
 
   // Returns the WebContents whose JavaScriptDialogInterceptor corresponds to
-  // `action` (its explicit validation surface, or the task's most recently
-  // actuated surface when `action` has no target surface).
+  // `request` (its explicit validation surface, or the task's most recently
+  // actuated surface when `request` has no target surface).
   content::WebContents* GetWebContentsForDialogAttachment(
-      const ToolRequest& action);
+      const ToolRequest& request);
 
-  // Drains and returns any JavaScript dialogs intercepted on `action`'s
-  // WebContents during this action.
+  // Drains and returns any JavaScript dialogs intercepted on `request`'s
+  // WebContents during this request.
   std::vector<InterceptedJavaScriptDialog> TakeInterceptedJavaScriptDialogs(
-      const ToolRequest& action);
+      const ToolRequest& request);
+
+  // Returns the shared PageStabilityConfig to defer observation for the
+  // currently executing ToolRequest when `kActorStabilizeOncePerBundle` is
+  // enabled and the next queued ToolRequest can reuse the same observation
+  // delayer; returns `std::nullopt` if the current ToolRequest must wait
+  // immediately.
+  std::optional<ObservationDelayController::PageStabilityConfig>
+  GetDeferredObservationConfig() const;
 
   void LogNavigationGating(const url::Origin& source,
                            base::optional_ref<const url::Origin> initiator,
@@ -506,8 +536,6 @@ class ExecutionEngine : public ToolDelegate,
 
   State state_ = State::kInit;
 
-  static std::optional<base::TimeDelta> action_observation_delay_for_testing_;
-
   // Owns `this`.
   const base::raw_ref<ActorTask> task_;
 
@@ -527,13 +555,32 @@ class ExecutionEngine : public ToolDelegate,
 
   base::flat_map<url::Origin, url::Origin> affiliated_origin_map_;
 
-  std::vector<std::unique_ptr<ToolRequest>> action_sequence_;
+  // ExecutionEngine gets the next ToolRequest to run from a Dispatcher. This
+  // allows bundling multiple ToolRequests into a single call to Act. A
+  // dispatcher is simply a source of ToolRequests from which ExecutionEngine
+  // can request GetNext (and feed back the invocation result before requesting
+  // the next ToolRequest).
+  //
+  // Dispatchers are kept on a stack so that they can be nested. Certain
+  // "composite" tools are implemented as a dispatcher, bundling together
+  // multiple simple ToolRequests to implement more complex behaviors. When a
+  // composite tool is executed its dispatcher is pushed onto the stack so it
+  // becomes the new source of ToolRequests. When it completes it is popped off
+  // the stack.
+  //
+  // The bottom of the stack is special: it is always a BaseDispatcher type
+  // implemented by ExecutionEngine itself. It is used to wrap the incoming
+  // vector<ToolRequests> that's provided to Act. When it is popped the call to
+  // Act is completed.
+  base::stack<std::unique_ptr<ExecutionEngineDispatcher>> dispatchers_;
+  std::unique_ptr<ToolRequest> executing_request_;
+  // Only set after `CompleteActCall` is invoked; needed because async
+  // observation deferral there can require re-calling `CompleteActCall` on
+  // completion or from cancellation.
+  std::optional<std::vector<ToolResultWithLatencyInfo>> completed_results_;
   ActCallback act_callback_;
 
-  // The index of the next action that will be started when ExecuteNextAction is
-  // reached.
-  size_t next_action_index_ = 0;
-  base::TimeTicks action_start_time_;
+  base::TimeTicks current_request_start_time_;
 
   // The raw navigation ID of the page before the tool was invoked.
   int64_t pre_invoke_navigation_id_ = 0;
@@ -542,18 +589,20 @@ class ExecutionEngine : public ToolDelegate,
   // completes.
   std::optional<mojom::ActionResultCode> external_tool_failure_reason_;
 
-  // The results for actions so far.
-  std::vector<ActionResultWithLatencyInfo> action_results_;
+  // True while `CompleteActCall()` is draining a pending deferred observation.
+  // Prevents `TabsCanOpenNewWebContents()` and `FailCurrentTool()` from
+  // treating a tool as still in progress.
+  bool is_settling_pending_observation_ = false;
+
+  // True if a skipped page-stabilization wait from an earlier ToolRequest in
+  // the bundle was still pending when the in-progress ToolRequest started.
+  bool tool_request_started_after_skipped_wait_ = false;
 
   // Manages the registration lifetime of this engine's OriginGatingChecker with
   // the OriginGatingService. Automatically unregisters the checker upon
   // destruction.
   std::unique_ptr<origin_gating::OriginGatingRegistration>
       origin_gating_registration_;
-
-  // This will allow us to store already-recorded origins to avoid duplication
-  // of dark launch metrics.
-  origin_gating::OriginGatingCache dark_launch_origin_gating_cache_;
 
   TabObservationStrategy observation_strategy_;
 
@@ -568,12 +617,14 @@ class ExecutionEngine : public ToolDelegate,
 
   base::ObserverList<StateObserver> observers_;
 
-  base::OnceCallbackList<void(bool /*success*/)>
-      action_sequence_ended_callbacks_;
+  base::OnceCallbackList<void(bool /*success*/)> act_sequence_ended_callbacks_;
 
   // If a tool finishes while the task is in a waiting state, the finish
   // callback and processing is deferred until the task is resumed.
   base::OnceClosure deferred_finish_tool_invoke_;
+
+  // Run right after the current tool is invoked.
+  base::OnceClosure tool_invoke_callback_for_testing_;
 
   base::OnceClosure tool_invoke_complete_callback_for_testing_;
 
@@ -584,12 +635,12 @@ class ExecutionEngine : public ToolDelegate,
 
   // Normally, a WeakPtrFactory only invalidates its WeakPtrs when the object is
   // destroyed. However, this class can invalidate WeakPtrs any time a new set
-  // of actions is passed in. This effectively cancels any ongoing async
-  // actions.
-  base::WeakPtrFactory<ExecutionEngine> actions_weak_ptr_factory_{this};
+  // of ToolRequests is passed in. This effectively cancels any ongoing async
+  // ToolRequests.
+  base::WeakPtrFactory<ExecutionEngine> act_sequence_weak_ptr_factory_{this};
 
   // WeakPtrFactory for consumers that care about the lifetime of this instance,
-  // rather than of a particular action sequence.
+  // rather than of a particular act sequence.
   base::WeakPtrFactory<ExecutionEngine> weak_ptr_factory_{this};
 };
 

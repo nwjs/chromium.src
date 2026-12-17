@@ -18,7 +18,7 @@
 #include "chrome/browser/ash/arc/input_overlay/ui/touch_point.h"
 #include "chrome/browser/ash/arc/input_overlay/ui/ui_utils.h"
 #include "chrome/browser/ash/arc/input_overlay/util.h"
-#include "chromeos/strings/grit/chromeos_strings.h"
+#include "chromeos/resources/grit/chromeos_strings.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -222,12 +222,12 @@ END_METADATA
 
 }  // namespace
 
-std::vector<raw_ptr<ActionLabel, VectorExperimental>> ActionLabel::Show(
+std::vector<raw_ptr<ActionLabel>> ActionLabel::Show(
     views::View* parent,
     ActionType action_type,
     const InputElement& input_element,
     TapLabelPosition label_position) {
-  std::vector<raw_ptr<ActionLabel, VectorExperimental>> labels;
+  std::vector<raw_ptr<ActionLabel>> labels;
   gfx::Size touch_point_size;
 
   switch (action_type) {

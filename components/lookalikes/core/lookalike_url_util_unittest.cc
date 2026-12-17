@@ -4,12 +4,11 @@
 
 #include "components/lookalikes/core/lookalike_url_util.h"
 
-#include <array>
-#include <string_view>
-
 #include "base/functional/bind.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "build/build_config.h"
+#include "components/lookalikes/core/lookalike_test_psl-reversed-inc.cc"
 #include "components/lookalikes/core/safety_tip_test_utils.h"
 #include "components/lookalikes/core/safety_tips_config.h"
 #include "components/url_formatter/spoof_checks/common_words/common_words_test-inc.cc"
@@ -18,6 +17,7 @@
 #include "components/url_formatter/spoof_checks/top_domains/test_domains_trie.h"
 #include "components/url_formatter/spoof_checks/top_domains/test_top_bucket_domains.h"
 #include "components/version_info/channel.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 using lookalikes::ComboSquattingParams;
@@ -32,13 +32,13 @@ using version_info::Channel;
 namespace {
 // Tests lists for Combo Squatting. Some of these entries are intended to test
 // for various edge cases and aren't realistic for production.
-constexpr std::array<std::string_view, 2> kBrandNames[] = {
+constexpr ComboSquattingParams::BrandAndSkeleton kBrandNames[] = {
     {"google", "google"},
     {"youtube", "youtube"},
     {"sample", "sarnple"},
     {"example", "exarnple"},
     {"vices", "vices"}};
-constexpr std::string_view kPopularKeywords[] = {
+constexpr ComboSquattingParams::PopularKeyword kPopularKeywords[] = {
     "online", "login", "account", "arnple", "services", "test", "security"};
 const ComboSquattingParams kComboSquattingParams{kBrandNames, kPopularKeywords};
 
@@ -56,10 +56,10 @@ std::string TargetEmbeddingTypeToString(TargetEmbeddingType type) {
   NOTREACHED();
 }
 
-// These tests do not use the production top domain list. This is to avoid
-// having to adjust the tests when the top domain list is updated. Instead,
-// these tests use the data in `test_domains.list` and `common_words_test.gpref`
-// files.
+// These tests do not use the production top domain list or Public Suffix List.
+// This is to avoid having to adjust the tests when those lists are updated.
+// Instead, these tests use the data in `test_domains.list`,
+// `common_words_test.gperf`, and `lookalike_test_psl.gperf`.
 class LookalikeUrlUtilTest : public testing::Test {
  protected:
   void SetUp() override {
@@ -84,6 +84,10 @@ class LookalikeUrlUtilTest : public testing::Test {
     lookalikes::ResetTopBucketDomainsParamsForTesting();
     url_formatter::IDNSpoofChecker::RestoreTrieParamsForTesting();
   }
+
+ private:
+  net::registry_controlled_domains::ScopedFindDomainGraphForTesting scoped_psl_{
+      lookalikes::test_psl::kDafsa};
 };
 
 TEST_F(LookalikeUrlUtilTest, IsEditDistanceAtMostOne) {
@@ -496,6 +500,89 @@ TEST_F(LookalikeUrlUtilTest, TargetEmbeddingIgnoresComponentWordlist) {
   EXPECT_EQ(embedding_type, TargetEmbeddingType::kNone);
 }
 
+TEST_F(LookalikeUrlUtilTest, GetMatchingDomainPrioritizesMoreSevereMatches) {
+  const std::vector<DomainInfo> kEngagedSites = {
+      GetDomainInfo(GURL("https://site1.com")),
+      GetDomainInfo(GURL("https://test-site.com")),
+      GetDomainInfo(GURL("https://abcde-site1.com")),
+  };
+  lookalikes::InitializeBlankLookalikeAllowlistForTesting();
+  const auto* config_proto = lookalikes::GetSafetyTipsRemoteConfigProto();
+  const auto in_target_allowlist = base::BindRepeating(&IsGoogleScholar);
+
+  const struct TestCase {
+    const char* url;
+    const char* expected_matched_domain;
+    LookalikeUrlMatchType expected_match_type;
+  } kTestCases[] = {
+      // Non-top-bucket IDN match without target embedding returns the Top 5k
+      // skeleton match (Safety Tip).
+      {"https://googlé.sk", "google.sk",
+       LookalikeUrlMatchType::kSkeletonMatchTop5k},
+
+  // Regression test for crbug.com/581401481: Non-top-bucket IDN skeleton
+  // match (Safety Tip) on the eTLD+1 must not shadow a target-embedding
+  // match (interstitial on non-iOS) on the full hostname.
+#if BUILDFLAG(IS_IOS)
+      {"https://youtube.com.googlé.sk", "google.sk",
+       LookalikeUrlMatchType::kSkeletonMatchTop5k},
+#else
+      {"https://youtube.com.googlé.sk", "youtube.com",
+       LookalikeUrlMatchType::kTargetEmbedding},
+#endif
+
+      // An allowlisted target embedding must not clobber the earlier Top 5k
+      // skeleton match on the eTLD+1.
+      {"https://scholar.google.com.googlé.sk", "google.sk",
+       LookalikeUrlMatchType::kSkeletonMatchTop5k},
+
+      // When an earlier heuristic already triggers an interstitial, its match
+      // is kept over a later interstitial match.
+      {"https://youtube.com.googlé.com", "google.com",
+       LookalikeUrlMatchType::kSkeletonMatchTop500},
+      {"https://youtube.com.sité1.com", "site1.com",
+       LookalikeUrlMatchType::kSkeletonMatchSiteEngagement},
+
+      // When two heuristics have equal non-interstitial severity (both
+      // `kShowSafetyTip`: engaged edit distance against `abcde-site1.com` and
+      // tail target embedding against `site1.com`), the earlier heuristic match
+      // is preserved.
+      {"https://abxde-site1.com", "abcde-site1.com",
+       LookalikeUrlMatchType::kEditDistanceSiteEngagement},
+
+  // Edit-distance and character-swap matches on the eTLD+1 (metrics-only or
+  // Safety Tip) also must not shadow target-embedding interstitials.
+#if BUILDFLAG(IS_IOS)
+      {"https://youtube.com.goooglé.com", "google.com",
+       LookalikeUrlMatchType::kEditDistance},
+      {"https://youtube.com.goolge.com", "google.com",
+       LookalikeUrlMatchType::kCharacterSwapTop500},
+      {"https://youtube.com.best-sité.com", "test-site.com",
+       LookalikeUrlMatchType::kEditDistanceSiteEngagement},
+#else
+      {"https://youtube.com.goooglé.com", "youtube.com",
+       LookalikeUrlMatchType::kTargetEmbedding},
+      {"https://youtube.com.goolge.com", "youtube.com",
+       LookalikeUrlMatchType::kTargetEmbedding},
+      {"https://youtube.com.best-sité.com", "youtube.com",
+       LookalikeUrlMatchType::kTargetEmbedding},
+#endif
+  };
+
+  for (const TestCase& test_case : kTestCases) {
+    std::string matched_domain;
+    LookalikeUrlMatchType match_type = LookalikeUrlMatchType::kNone;
+    EXPECT_TRUE(GetMatchingDomain(GetDomainInfo(GURL(test_case.url)),
+                                  kEngagedSites, in_target_allowlist,
+                                  config_proto, &matched_domain, &match_type))
+        << "for " << test_case.url;
+    EXPECT_EQ(test_case.expected_matched_domain, matched_domain)
+        << "for " << test_case.url;
+    EXPECT_EQ(test_case.expected_match_type, match_type)
+        << "for " << test_case.url;
+  }
+}
+
 TEST_F(LookalikeUrlUtilTest, GetETLDPlusOneHandlesSpecialRegistries) {
   const struct GetETLDPlusOneTestCase {
     const std::string hostname;
@@ -708,6 +795,10 @@ class ComboSquattingTest : public testing::Test {
   void TearDown() override {
     lookalikes::ResetComboSquattingParamsForTesting();
   }
+
+ private:
+  net::registry_controlled_domains::ScopedFindDomainGraphForTesting scoped_psl_{
+      lookalikes::test_psl::kDafsa};
 };
 
 // Test for Combo Squatting check of domains.
@@ -861,4 +952,59 @@ TEST_F(LookalikeUrlUtilTest, RecordUMAFromMatchTypeIsolated) {
   histograms.ExpectTotalCount(lookalikes::kInterstitialHistogramName, 0);
   histograms.ExpectTotalCount(lookalikes::kIncognitoInterstitialHistogramName,
                               0);
+}
+
+TEST_F(LookalikeUrlUtilTest, GetUrlForLookalikeChecks) {
+  // Standard HTTP(S) URLs are returned unchanged.
+  const GURL kHttpsUrl("https://example.com/path?query=1");
+  EXPECT_EQ(kHttpsUrl, lookalikes::GetUrlForLookalikeChecks(kHttpsUrl));
+  const GURL kHttpPortUrl("http://example.com:8080/path");
+  EXPECT_EQ(kHttpPortUrl, lookalikes::GetUrlForLookalikeChecks(kHttpPortUrl));
+
+  // Nested blob: and filesystem: URLs unwrap to their inner origin's URL,
+  // preserving scheme and port.
+  EXPECT_EQ(
+      GURL("https://example.com/"),
+      lookalikes::GetUrlForLookalikeChecks(
+          GURL("blob:https://example.com/52ef8006-dc23-4613-a7b8-c74cf80b3f")));
+  EXPECT_EQ(GURL("http://example.com:8080/"),
+            lookalikes::GetUrlForLookalikeChecks(
+                GURL("blob:http://example.com:8080/1234-5678")));
+  EXPECT_EQ(GURL("https://example.com/"),
+            lookalikes::GetUrlForLookalikeChecks(
+                GURL("filesystem:https://example.com/temporary/file.html")));
+  EXPECT_EQ(GURL("http://example.com:8080/"),
+            lookalikes::GetUrlForLookalikeChecks(GURL(
+                "filesystem:http://example.com:8080/persistent/file.html")));
+
+  // Non-HTTP(S) inner origins unwrap to non-HTTP(S) URLs; opaque inner origins
+  // (e.g. blob:null/...) remain valid non-HTTP(S) URLs.
+  const GURL kBlobFileUrl("blob:file:///tmp/1234");
+  EXPECT_FALSE(
+      lookalikes::GetUrlForLookalikeChecks(kBlobFileUrl).SchemeIsHTTPOrHTTPS());
+  const GURL kOpaqueBlobUrl("blob:null/52ef8006-dc23-4613-a7b8-c74cf80b3f34");
+  EXPECT_EQ(kOpaqueBlobUrl,
+            lookalikes::GetUrlForLookalikeChecks(kOpaqueBlobUrl));
+  EXPECT_FALSE(lookalikes::GetUrlForLookalikeChecks(kOpaqueBlobUrl)
+                   .SchemeIsHTTPOrHTTPS());
+
+  // Other schemes and invalid URLs are returned unchanged.
+  const GURL kDataUrl("data:text/html,hello");
+  EXPECT_EQ(kDataUrl, lookalikes::GetUrlForLookalikeChecks(kDataUrl));
+  const GURL kAboutUrl("about:blank");
+  EXPECT_EQ(kAboutUrl, lookalikes::GetUrlForLookalikeChecks(kAboutUrl));
+  EXPECT_EQ(GURL(), lookalikes::GetUrlForLookalikeChecks(GURL()));
+
+  // GetDomainInfo, GetConsoleMessage, and GetSuggestedURL use the unwrapped
+  // inner URL/hostname.
+  const GURL kLookalikeBlobUrl("blob:https://googlé.com/1234-5678");
+  EXPECT_EQ("xn--googl-fsa.com", GetDomainInfo(kLookalikeBlobUrl).hostname);
+  EXPECT_NE(std::string::npos,
+            lookalikes::GetConsoleMessage(kLookalikeBlobUrl,
+                                          /*is_new_heuristic=*/false)
+                .find("xn--googl-fsa.com"));
+  EXPECT_EQ(
+      GURL("https://google.com/"),
+      lookalikes::GetSuggestedURL(LookalikeUrlMatchType::kSkeletonMatchTop500,
+                                  kLookalikeBlobUrl, "google.com"));
 }

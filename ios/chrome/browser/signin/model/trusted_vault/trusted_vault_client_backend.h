@@ -7,8 +7,9 @@
 
 #import <UIKit/UIKit.h>
 
+#import <cstdint>
 #import <map>
-#import <string>
+#import <optional>
 #import <vector>
 
 #import "base/functional/callback_forward.h"
@@ -18,15 +19,15 @@
 #import "components/trusted_vault/trusted_vault_client.h"
 #import "components/trusted_vault/trusted_vault_server_constants.h"
 
+namespace trusted_vault {
+struct TrustedVaultKeyAndVersion;
+}  // namespace trusted_vault
+
 @protocol SystemIdentity;
 
 // Abstract class to manage shared keys.
 class TrustedVaultClientBackend : public KeyedService {
  public:
-  // Helper types representing a key and a list of key respectively.
-  using SharedKey = std::vector<uint8_t>;
-  using SharedKeyList = std::vector<SharedKey>;
-
   // A public key.
   using PublicKey = std::vector<uint8_t>;
 
@@ -34,7 +35,8 @@ class TrustedVaultClientBackend : public KeyedService {
   using Observer = trusted_vault::TrustedVaultClient::Observer;
 
   // Types for the different callbacks.
-  using KeysFetchedCallback = base::OnceCallback<void(const SharedKeyList&)>;
+  using KeysWithVersionsFetchedCallback = base::OnceCallback<void(
+      const std::vector<trusted_vault::TrustedVaultKeyAndVersion>&)>;
   using CompletionBlock = void (^)(BOOL success, NSError* error);
   using GetPublicKeyCallback = base::OnceCallback<void(const PublicKey&)>;
   using CancelDialogCallback =
@@ -55,11 +57,11 @@ class TrustedVaultClientBackend : public KeyedService {
   void RemoveObserver(Observer* observer,
                       trusted_vault::SecurityDomainId security_domain_id);
 
-  // Asynchronously fetches the shared keys for `identity` and invokes
-  // `callback` with the fetched keys.
+  // Asynchronously fetches the shared keys and their versions for `identity`
+  // and invokes `completion` with the fetched keys.
   virtual void FetchKeys(id<SystemIdentity> identity,
                          trusted_vault::SecurityDomainId security_domain_id,
-                         KeysFetchedCallback completion) = 0;
+                         KeysWithVersionsFetchedCallback completion) = 0;
 
   // Invoked when the result of FetchKeys() contains keys that are not
   // up-to-date. During the execution, before `callback` is invoked, the

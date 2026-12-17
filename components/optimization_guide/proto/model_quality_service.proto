@@ -13,6 +13,7 @@ import "components/optimization_guide/proto/features/annotation_reducer_one_p_re
 import "components/optimization_guide/proto/features/annotation_reducer_query_classifier.proto";
 import "components/optimization_guide/proto/features/at_memory.proto";
 import "components/optimization_guide/proto/features/atmem_query_analyzer.proto";
+import "components/optimization_guide/proto/features/agentic_autofill.proto";
 import "components/optimization_guide/proto/features/bling_prototyping.proto";
 import "components/optimization_guide/proto/features/classify_api.proto";
 import "components/optimization_guide/proto/features/compose.proto";
@@ -38,6 +39,7 @@ import "components/optimization_guide/proto/features/proofreader_api.proto";
 import "components/optimization_guide/proto/features/quick_answers.proto";
 import "components/optimization_guide/proto/features/read_aloud_generate_text.proto";
 import "components/optimization_guide/proto/features/read_aloud_synthesize.proto";
+import "components/optimization_guide/proto/features/record_replay.proto";
 import "components/optimization_guide/proto/features/scam_detection.proto";
 import "components/optimization_guide/proto/features/skills.proto";
 import "components/optimization_guide/proto/features/smart_selection_suggestions.proto";
@@ -153,6 +155,10 @@ message LogAiDataRequest {
     SmartSelectionSuggestionsLoggingData smart_selection_suggestions = 48;
 
     QuickAnswersLoggingData quick_answers = 49;
+
+    AgenticAutofillLoggingData agentic_autofill = 50;
+
+    RecordReplayLoggingData record_replay = 51;
 
     DefaultLoggingData default = 1000;
   }

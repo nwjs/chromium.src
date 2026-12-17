@@ -13,6 +13,7 @@
 
 #include "base/command_line.h"
 #include "base/files/file_path.h"
+#include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/strcat.h"
@@ -148,14 +149,12 @@ class WebPageReplayServerWrapper {
   bool Stop();
 
  private:
-  bool RunWebPageReplayCmdAndWaitForExit(
-      const std::vector<std::string>& args,
-      const base::TimeDelta& timeout = base::Seconds(5));
   bool RunWebPageReplayCmd(const std::vector<std::string>& args);
 
   std::string cmd_name() { return start_as_replay_ ? "replay" : "record"; }
   // The Web Page Replay server that serves the captured sites.
   base::Process web_page_replay_server_;
+  base::ScopedTempDir replay_archive_temp_dir_;
 
   int host_http_port_;
   int host_https_port_;
@@ -319,10 +318,6 @@ class TestRecipeReplayer {
   WebPageReplayServerWrapper* web_page_replay_server_wrapper();
   content::WebContents* GetWebContents();
   void CleanupSiteData();
-  bool StartWebPageReplayServer(base::Process* web_page_replay_server,
-                                const base::FilePath& capture_file_path,
-                                const bool start_as_replay = true);
-  bool StopWebPageReplayServer(base::Process* web_page_replay_server);
   bool ReplayRecordedActions(
       const base::FilePath& recipe_file_path,
       const std::optional<base::FilePath>& command_file_path);

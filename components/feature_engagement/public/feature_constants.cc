@@ -68,6 +68,9 @@ BASE_FEATURE(kIPHCriticalActionAppMenuFeature,
 BASE_FEATURE(kIPHCriticalActionFilterChipFeature,
              "IPH_CriticalActionFilterChip",
              base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kIPHDelightDinoBookmarkFeature,
+             "IPH_DelightDinoBookmark",
+             base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kIPHDesktopSharedHighlightingFeature,
              "IPH_DesktopSharedHighlighting",
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -151,10 +154,9 @@ BASE_FEATURE(kIPHGlicTrustFirstOnboardingShortcutSnoozePromoFeature,
 BASE_FEATURE(kIPHGlicTryItFeature,
              "IPH_GlicTryIt",
              base::FEATURE_DISABLED_BY_DEFAULT);
-// TODO(b:575858329): Enable by default once the triggering details are final.
 BASE_FEATURE(kIPHIndigoContextMenuSnoozeFeature,
              "IPH_IndigoContextMenuSnooze",
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kIPHIndigoContextMenuToastFeature,
              "IPH_IndigoContextMenuToast",
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -372,6 +374,9 @@ BASE_FEATURE(kIPHBookmarkBarSimplifiedFeature,
         // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+BASE_FEATURE(kIPHExtensionsManageSiteAccessTutorial,
+             "IPH_ExtensionsManageSiteAccessTutorial",
+             base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kIPHExtensionsPinnedByDefaultFeature,
              "IPH_ExtensionsPinnedByDefault",
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -591,9 +596,6 @@ BASE_FEATURE(kIPHGestureUserEducation,
 BASE_FEATURE(kIPHGlicPromoAndroidFeature,
              "IPH_GlicPromoAndroid",
              base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE(kIPHIdentityDiscFeature,
-             "IPH_IdentityDisc",
-             base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kIPHIncognitoIndicatorCloseAllWindows,
              "IPH_IncognitoIndicatorCloseAllWindows",
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -623,6 +625,12 @@ BASE_FEATURE(kIPHNewTabPageThemeCustomizationFeature,
              base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kIPHNewTabPageThemeCustomizationMagicStackFeature,
              "IPH_NewTabPageThemeCustomizationMagicStack",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kIPHNtpFuseboxAnimationFeature,
+             "IPH_NtpFuseboxAnimation",
+             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kIPHOnStartupSettingsNewLabel,
+             "IPH_OnStartupSettingsNewLabel",
              base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kIPHPageInfoFeature,
              "IPH_PageInfo",
@@ -812,8 +820,8 @@ BASE_FEATURE(kIPHiOSPromoLevelUpFeature, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kIPHiOSPromoEphemeralThemeFeature,
              "IPH_iOSPromoEphemeralTheme",
              base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE(kIPHiOSPromoAccountSwitchingFeature,
-             "IPH_iOSPromoAccountSwitching",
+BASE_FEATURE(kIPHAccountSwitchingPromoFeature,
+             "IPH_AccountSwitchingPromo",
              base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kIPHiOSPromoSigninFullscreenFeature,
              "IPH_iOSPromoSigninFullscreen",
@@ -988,10 +996,6 @@ BASE_FEATURE(kIPHiOSBackgroundNewBadge,
              "IPH_iOSBackgroundNewBadge",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-BASE_FEATURE(kIPHiOSOneTimeDefaultBrowserNotificationFeature,
-             "IPH_iOSOneTimeDefaultBrowserNotification",
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kIPHiOSAIHubNewBadge,
              "IPH_iOSAIHubNewBadge",
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -1024,11 +1028,11 @@ BASE_FEATURE(kIPHiOSGeminiImageRemixFeature,
 
 BASE_FEATURE(kIPHiOSNewIAPromoFeature,
              "IPH_iOSNewIAPromoFeature",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kIPHiOSBottomOmniboxFeature,
              "IPH_iOSBottomOmniboxFeature",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kIPHiOSGeminiExternalAppStoreEvent,
              "IPH_iOSGeminiExternalAppStoreEvent",
@@ -1046,9 +1050,6 @@ BASE_FEATURE(kIPHiOSActiveDaysTrackingFeature,
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
     BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
-BASE_FEATURE(kIPHAutofillAtMemoryFeature,
-             "IPH_AutofillAtMemory",
-             base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kIPHAutofillBnplAffirmOrZipSuggestionFeature,
              "IPH_AutofillBnplAffirmOrZipSuggestion",
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -1093,9 +1094,14 @@ BASE_FEATURE(kIPHAutofillEnableLoyaltyCardsFeature,
 BASE_FEATURE(kIPHAutofillOmniboxPaymentChipFeature,
              "IPH_AutofillOmniboxPaymentChip",
              base::FEATURE_ENABLED_BY_DEFAULT);
+// TODO(crbug.com/584827355): Revisit whether to show this IPH. When the promo
+// code field is outside the viewport, the bubble is anchored at the top left of
+// the page, because `AutofillFieldPromoViewImpl` shows it even if the field
+// bounds do not intersect the web contents bounds. Likely fix: don't show the
+// IPH if that intersection is empty.
 BASE_FEATURE(kIPHAutofillWalletDirectOffersFeature,
              "IPH_AutofillWalletDirectOffers",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+             base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) ||
         // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) ||
         // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
@@ -1154,6 +1160,9 @@ BASE_FEATURE(kIPHiOSTabGroupsDesktopFeature,
              base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kIPHiOSPriceTrackingDesktopFeature,
              "IPH_iOSPriceTrackingDesktop",
+             base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kIPHiOSSafetyPromoDesktopFeature,
+             "IPH_iOSSafetyPromoDesktop",
              base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // !BUILDFLAG(IS_ANDROID)
 

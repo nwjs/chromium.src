@@ -29,6 +29,7 @@
 #include "base/dcheck_is_on.h"
 #include "base/functional/function_ref.h"
 #include "base/types/pass_key.h"
+#include "build/build_config.h"
 #include "third_party/blink/public/common/input/pointer_id.h"
 #include "third_party/blink/public/common/metrics/document_update_reason.h"
 #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
@@ -317,7 +318,18 @@ struct GetAnimationsOptionsResolved {
 typedef HashMap<AtomicString, std::pair<SpecificTrustedType, AtomicString>>
     AttrNameToTrustedType;
 
+// The MSVC ABI does not place derived class members in base class tail
+// padding. On 64-bit Windows, Element is packed to 4 bytes so that subclasses
+// that only add 32-bit members (such as most SVG elements) aren't padded to 8
+// bytes at each level. This doesn't misalign tag_name_, Element's only 64-bit
+// member; see the static_assert in the constructor.
+#if BUILDFLAG(IS_WIN) && defined(ARCH_CPU_64_BITS)
+#pragma pack(push, 4)
+#endif
 class CORE_EXPORT Element : public ContainerNode {
+#if BUILDFLAG(IS_WIN) && defined(ARCH_CPU_64_BITS)
+#pragma pack(pop)
+#endif
   DEFINE_WRAPPERTYPEINFO();
 
  public:
@@ -1146,7 +1158,11 @@ class CORE_EXPORT Element : public ContainerNode {
   ShadowRoot& EnsureUserAgentShadowRoot(
       SlotAssignmentMode = SlotAssignmentMode::kNamed);
 
-  // Implements manual slot assignment for user agent shadow roots.
+  // Implements manual slot assignment for user agent shadow roots. Called
+  // during pass 1 of slot assignment recalc, so implementations must only call
+  // HTMLSlotElement::SetManuallyAssignedNodesForRecalc(), and must not read
+  // the flat tree, mutate the DOM, or run script. See the rules and
+  // "Recalc hooks" in slot_assignment.h.
   virtual void ManuallyAssignSlots() { DCHECK(false); }
 
   // Returns the Element’s ComputedStyle. If the ComputedStyle is not already
@@ -1194,6 +1210,10 @@ class CORE_EXPORT Element : public ContainerNode {
   // Called when `IsInCanvasSubtree()` changes, or when content should be
   // invalidated *as if* `IsInCanvasSubtree()` changed (e.g., when showing
   // or hiding a popover).
+  // This is reachable from slot assignment recalc (via FlatTreeParentChanged()
+  // and RemovedFromFlatTree()), so overrides must follow "Recalc hooks" in
+  // slot_assignment.h: no script, no DOM mutation, no focus change. Post a
+  // task for anything else.
   virtual void DidChangeIsInCanvasSubtree(CanvasSubtreePropagation);
 #if DCHECK_IS_ON()
   void VerifySubtreeIsInCanvas(bool value);
@@ -1300,6 +1320,7 @@ class CORE_EXPORT Element : public ContainerNode {
   void FocusStateChanged();
   void FocusVisibleStateChanged();
   void FocusWithinStateChanged();
+  void UpdateFocusWithinAfterMove(Element* old_focus_within_parent);
   void ActiveViewTransitionStateChanged();
   void ActiveViewTransitionTypeStateChanged();
   void OverscrollTargetStateChanged();
@@ -1530,7 +1551,12 @@ class CORE_EXPORT Element : public ContainerNode {
     kFocus,
     kBlur,
   };
-  void HandleInterestForHoverOrFocus(InterestSource source);
+  // For `InterestSource::kDeHover`, `newly_hovered_node` is the node that is
+  // gaining hover (i.e. the `relatedTarget` of the `pointerout` event), if
+  // any. Flat tree inclusive ancestors of `newly_hovered_node` remain hovered,
+  // so they are skipped.
+  void HandleInterestForHoverOrFocus(InterestSource source,
+                                     Node* newly_hovered_node = nullptr);
 
   // Returns true if any of its (non-inclusive) flat tree descendants is
   // keyboard focusable. Note that this is quite slow, since it traverses the
@@ -1655,6 +1681,11 @@ class CORE_EXPORT Element : public ContainerNode {
   // Returns true if this element contains any ::scroll-button or
   // ::scroll-marker-group pseudos.
   bool HasScrollButtonOrMarkerGroupPseudos() const;
+  // Returns true if this element contains any pseudo-elements whose originating
+  // element must be included in the accessibility tree.
+  bool HasAXIncludedPseudos() const {
+    return RareData() && HasAXIncludedPseudosInternal();
+  }
   // Returns true if this element contains an ::interest-button pseudo.
   bool HasInterestButtonPseudo() const;
 
@@ -1763,6 +1794,10 @@ class CORE_EXPORT Element : public ContainerNode {
   // https://html.spec.whatwg.org/C/#reset-the-insertion-mode-appropriately
   virtual bool HasNonInBodyInsertionMode() const { return false; }
 
+  // 3.2.5.2.5 Phrasing content
+  // https://html.spec.whatwg.org/multipage/dom.html#phrasing-content
+  bool IsPhrasingContent() const;
+
   bool CanContainRangeEndPoint() const override { return true; }
 
   // Used for disabled form elements; if true, prevents mouse events from being
@@ -1859,6 +1894,9 @@ class CORE_EXPORT Element : public ContainerNode {
 
   ElementAnimations* GetElementAnimations() const;
   ElementAnimations& EnsureElementAnimations();
+  void SetPseudoElement(PseudoId,
+                        PseudoElement*,
+                        const AtomicString& pseudo_argument = g_null_atom);
   bool HasAnimations() const;
 
   void SynchronizeAttribute(const AtomicString& local_name) const {
@@ -1959,6 +1997,11 @@ class CORE_EXPORT Element : public ContainerNode {
   // Marks this element as an overlay popup ad.
   void SetIsOverlayPopupAd();
 
+  // Marks this element as a prestitial ad: an overlay popup ad that appeared
+  // while the page was still loading and before the user interacted with it.
+  // The element must already be marked as an overlay popup ad.
+  void SetIsPrestitialAd();
+
   // Returns true if the element is considered ad-related.
   bool IsAdRelated() const;
 
@@ -1971,6 +2014,9 @@ class CORE_EXPORT Element : public ContainerNode {
 
   // Returns true if the element is an overlay popup ad.
   bool IsOverlayPopupAd() const;
+
+  // Returns true if the element is a prestitial ad. Implies IsOverlayPopupAd().
+  bool IsPrestitialAd() const;
 
   // Returns the `AdProvenance` if the element is ad-related, or `std::nullopt`
   // otherwise.
@@ -2084,8 +2130,6 @@ class CORE_EXPORT Element : public ContainerNode {
 
   bool IsDocumentElement() const;
 
-  bool IsReplacedElementRespectingCSSOverflow() const;
-
   void RemovePopoverData();
   PopoverData& EnsurePopoverData();
   PopoverData* GetPopoverData() const;
@@ -2102,7 +2146,8 @@ class CORE_EXPORT Element : public ContainerNode {
   void RemoveInterestInvokerTargetData();
   InterestInvokerTargetData& EnsureInterestInvokerTargetData();
   InterestInvokerTargetData* GetInterestInvokerTargetData() const;
-  void HandlePointerEventsForInterestFor(const AtomicString& event_type);
+  void HandlePointerEventsForInterestFor(const AtomicString& event_type,
+                                         Node* newly_hovered_node);
   void HandleFocusEventsForInterestFor(FocusEvent* focus_event);
 
   void DefaultEventHandler(Event&) override;
@@ -2532,10 +2577,6 @@ class CORE_EXPORT Element : public ContainerNode {
   void UpdateBackdropPseudoElement(const StyleRecalcChange,
                                    const StyleRecalcContext&);
 
-  bool ShouldUpdateOverscrollBackdropPseudoElement(const StyleRecalcChange);
-  void UpdateOverscrollBackdropPseudoElement(const StyleRecalcChange,
-                                             const StyleRecalcContext&);
-
   void UpdateFirstLetterPseudoElement(StyleUpdatePhase,
                                       const StyleRecalcContext&);
 
@@ -2698,6 +2739,7 @@ class CORE_EXPORT Element : public ContainerNode {
   virtual int DefaultTabIndex() const;
 
   bool WasLastFocusFromUserGestureInternal() const;
+  bool HasAXIncludedPseudosInternal() const;
 
   inline void UpdateCallbackSelectors(const ComputedStyle* old_style,
                                       const ComputedStyle* new_style);

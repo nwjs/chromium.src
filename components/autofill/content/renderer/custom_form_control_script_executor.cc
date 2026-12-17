@@ -20,18 +20,17 @@
 #include "base/containers/map_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/memory/weak_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/no_destructor.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/strcat.h"
 #include "components/autofill/content/renderer/custom_form_control_util.h"
 #include "components/autofill/content/renderer/form_autofill_util.h"
 #include "components/autofill/core/common/form_field_data.h"
+#include "content/public/common/isolated_world_ids.h"
 #include "content/public/renderer/render_frame.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
-#include "third_party/blink/public/platform/web_isolated_world_info.h"
-#include "third_party/blink/public/platform/web_security_origin.h"
 #include "third_party/blink/public/platform/web_string.h"
 #include "third_party/blink/public/web/web_document.h"
 #include "third_party/blink/public/web/web_element.h"
@@ -39,7 +38,6 @@
 #include "third_party/blink/public/web/web_form_element.h"
 #include "third_party/blink/public/web/web_local_frame.h"
 #include "third_party/blink/public/web/web_script_source.h"
-#include "url/origin.h"
 #include "v8/include/v8-container.h"
 #include "v8/include/v8-context.h"
 #include "v8/include/v8-exception.h"
@@ -66,12 +64,13 @@ namespace {
 //   })())(undefined)
 //
 // - The inner function keeps the script's top-level declarations local, so
-//   that they don't become globals of the isolated world, which would leak
-//   into scripts loaded later for the same document.
+//   that they don't become globals of the main world, where they could clash
+//   with the page's globals and leak into scripts loaded later for the same
+//   document.
 // - The outer function's parameter shadows the entry point's name, so that if
 //   `script` doesn't declare it, the lookup doesn't fall through to the
-//   world's global object, which would find a function that an earlier script
-//   for the same document assigned to `window.createCustomFormControlManager`.
+//   global object, which would find a function that the page or an earlier
+//   script assigned to `window.createCustomFormControlManager`.
 // - The two functions are separate scopes, so that a script that declares the
 //   entry point with `let` or `const` doesn't fail with a SyntaxError for
 //   redeclaring the outer function's parameter.
@@ -101,21 +100,17 @@ bool IsManager(v8::Local<v8::Value> value) {
 // When the promise settles, V8 runs a reaction (`OnPromiseFulfilled()` or
 // `OnPromiseRejected()`) that only knows the call id, and uses this map to find
 // the executor. The reaction can't point to the executor directly, since the
-// executor may be destroyed before the promise settles. It can't hold a
-// `WeakPtr` either: its data can only be a V8 value, so the `WeakPtr` would
-// need a separate C++ allocation, which V8 doesn't free when it
-// garbage-collects the reaction (e.g. after the context is released). So the
-// map is static, outliving all executors, and executors erase their entry when
-// the call ends or when they are destroyed. A reaction for a call that ended
-// finds no entry and does nothing.
+// executor may be destroyed before the promise settles. Instead, the map is
+// static, outliving all executors, and executors erase their entry when the
+// call ends. A reaction for a call that ended finds no entry and does nothing.
 //
 // Call ids come from `g_next_call_id`, which only increases, so an id is never
 // reused. The reactions get the id as a `Number`, which represents integers up
 // to 2^53 exactly. Both are only used on the renderer's main thread.
-std::map<uint64_t, base::WeakPtr<CustomFormControlScriptExecutor>>&
+std::map<uint64_t, raw_ref<CustomFormControlScriptExecutor>>&
 GetCallsAwaitingPromise() {
   static base::NoDestructor<
-      std::map<uint64_t, base::WeakPtr<CustomFormControlScriptExecutor>>>
+      std::map<uint64_t, raw_ref<CustomFormControlScriptExecutor>>>
       calls;
   return *calls;
 }
@@ -126,10 +121,10 @@ uint64_t g_next_call_id = 1;
 // ended.
 CustomFormControlScriptExecutor* GetWaitingExecutor(
     const v8::FunctionCallbackInfo<v8::Value>& info) {
-  base::WeakPtr<CustomFormControlScriptExecutor>* executor = base::FindOrNull(
+  raw_ref<CustomFormControlScriptExecutor>* executor = base::FindOrNull(
       GetCallsAwaitingPromise(),
-      static_cast<uint64_t>(info.DataV2().As<v8::Number>()->Value()));
-  return executor ? executor->get() : nullptr;
+      static_cast<uint64_t>(info.Data().As<v8::Number>()->Value()));
+  return executor ? &executor->get() : nullptr;
 }
 
 // Returns the isolate of `render_frame`, or null if the frame is gone.
@@ -143,34 +138,6 @@ v8::Isolate* GetIsolate(content::RenderFrame* render_frame) {
 blink::WebDocument GetDocument(content::RenderFrame* render_frame) {
   return render_frame ? render_frame->GetWebFrame()->GetDocument()
                       : blink::WebDocument();
-}
-
-// Sets the Content Security Policy, origin and name of the isolated world, once
-// per renderer process. These are global to the renderer process, so they also
-// apply to the world's contexts in other frames. Must always be called with the
-// same `world_id`.
-void EnsureIsolatedWorldSetUp(int32_t world_id) {
-  // Only accessed on the renderer main thread.
-  static std::optional<int32_t> last_used_world_id;
-  if (last_used_world_id) {
-    CHECK_EQ(*last_used_world_id, world_id);
-    return;
-  }
-  last_used_world_id = world_id;
-
-  // No eval, no script loading, no network requests.
-  static constexpr char kWorldCsp[] =
-      "default-src 'none'; script-src 'none'; connect-src 'none'";
-  blink::WebIsolatedWorldInfo info;
-  // An isolated world's origin can only add to what its requests may access
-  // (e.g. for extensions); requests are still made with the page's origin. An
-  // opaque origin adds nothing. Blink requires an origin to set a Content
-  // Security Policy.
-  info.security_origin = blink::WebSecurityOrigin(url::Origin());
-  info.content_security_policy = blink::WebString::FromUtf8(kWorldCsp);
-  info.human_readable_name =
-      blink::WebString::FromUtf8("Autofill custom form controls");
-  blink::SetIsolatedWorldInfo(world_id, info);
 }
 
 v8::MaybeLocal<v8::Value> GetProperty(v8::Isolate* isolate,
@@ -237,6 +204,25 @@ blink::WebElement GetElementProperty(v8::Isolate* isolate,
   return blink::WebElement::FromV8Value(isolate, val);
 }
 
+// Transforms `obj` into a `SelectOption`. Returns `std::nullopt` if `text`
+// isn't a string.
+std::optional<SelectOption> ParseSelectOption(v8::Isolate* isolate,
+                                              v8::Local<v8::Context> context,
+                                              v8::Local<v8::Object> obj) {
+  std::optional<std::u16string> text =
+      GetStringProperty(isolate, context, obj, "text");
+  if (!text) {
+    return std::nullopt;
+  }
+  std::optional<std::u16string> value =
+      GetStringProperty(isolate, context, obj, "value");
+  return SelectOption{
+      // Like for standard form controls, default the value to the text.
+      .value = std::move(value).value_or(*text),
+      .text = *std::move(text),
+  };
+}
+
 // Transforms `item` into a `CustomFormControl`, if it is valid.
 // `item` follows the schema at http://shortn/_gxfEg4OfoT.
 std::optional<CustomFormControl> ParseCustomFormControl(
@@ -263,18 +249,10 @@ std::optional<CustomFormControl> ParseCustomFormControl(
   v8::Local<v8::Object> current_value_obj;
   if (GetObjectProperty(isolate, context, obj, "currentValue")
           .ToLocal(&current_value_obj)) {
-    std::optional<std::u16string> text =
-        GetStringProperty(isolate, context, current_value_obj, "text");
-    if (!text) {
+    current_option = ParseSelectOption(isolate, context, current_value_obj);
+    if (!current_option) {
       return std::nullopt;
     }
-    std::optional<std::u16string> value =
-        GetStringProperty(isolate, context, current_value_obj, "value");
-    current_option = SelectOption{
-        // Like for standard form controls, default the value to the text.
-        .value = std::move(value).value_or(*text),
-        .text = *std::move(text),
-    };
   }
 
   return CustomFormControl{
@@ -284,6 +262,74 @@ std::optional<CustomFormControl> ParseCustomFormControl(
       .label = GetStringProperty(isolate, context, obj, "label"),
       .current_option = std::move(current_option),
   };
+}
+
+// Transforms `result`, the result of `extractOptions()`, into
+// `CustomFormControlOptions`. Returns `std::nullopt` if `options` isn't an
+// array or a getter of `result` throws. Skips invalid entries of `options`.
+std::optional<CustomFormControlOptions> ParseCustomFormControlOptions(
+    v8::Isolate* isolate,
+    v8::Local<v8::Context> context,
+    v8::Local<v8::Value> result) {
+  if (!result->IsObject()) {
+    return std::nullopt;
+  }
+  v8::Local<v8::Object> obj = result.As<v8::Object>();
+  v8::TryCatch try_catch(isolate);
+  v8::Local<v8::Value> options;
+  if (!GetProperty(isolate, context, obj, "options").ToLocal(&options) ||
+      !options->IsArray()) {
+    return std::nullopt;
+  }
+  std::optional<bool> popover_needs_to_be_closed =
+      GetBoolProperty(isolate, context, obj, "popoverNeedsToBeClosed");
+  if (try_catch.HasCaught()) {
+    return std::nullopt;
+  }
+  CustomFormControlOptions extracted{
+      .popover_needs_to_be_closed = popover_needs_to_be_closed.value_or(false),
+  };
+  v8::Local<v8::Array> array = options.As<v8::Array>();
+  const uint32_t length = array->Length();
+  for (uint32_t i = 0; i < length; ++i) {
+    v8::TryCatch item_try_catch(isolate);
+    v8::Local<v8::Value> item;
+    if (!array->Get(context, i).ToLocal(&item) || !item->IsObject()) {
+      continue;
+    }
+    std::optional<SelectOption> option =
+        ParseSelectOption(isolate, context, item.As<v8::Object>());
+    if (option && !item_try_catch.HasCaught()) {
+      extracted.options.push_back(*std::move(option));
+    }
+  }
+  return extracted;
+}
+
+// Transforms `result`, the result of `setValue()`, into a
+// `CustomFormControlSetValueResult`. Returns `kExecutionError` if its `status`
+// isn't one of the statuses of the manager contract or its getter throws.
+CustomFormControlSetValueResult ParseSetValueResult(
+    v8::Isolate* isolate,
+    v8::Local<v8::Context> context,
+    v8::Local<v8::Value> result) {
+  using enum CustomFormControlSetValueResult;
+  if (!result->IsObject()) {
+    return kExecutionError;
+  }
+  v8::TryCatch try_catch(isolate);
+  std::optional<std::u16string> status =
+      GetStringProperty(isolate, context, result.As<v8::Object>(), "status");
+  if (try_catch.HasCaught() || !status) {
+    return kExecutionError;
+  }
+  if (*status == u"OK") {
+    return kOk;
+  }
+  if (*status == u"OPTION_NOT_FOUND") {
+    return kOptionNotFound;
+  }
+  return kExecutionError;
 }
 
 }  // namespace
@@ -296,20 +342,11 @@ struct CustomFormControlScriptExecutor::PendingCall {
 };
 
 CustomFormControlScriptExecutor::CustomFormControlScriptExecutor(
-    content::RenderFrame& render_frame,
-    int32_t world_id)
-    : content::RenderFrameObserver(&render_frame), world_id_(world_id) {
-  CHECK_GT(world_id_, blink::kMainDOMWorldId);
-  CHECK(!blink::IsEqualOrExceedEmbedderWorldIdLimit(world_id_));
-  // Before any script runs in the world.
-  EnsureIsolatedWorldSetUp(world_id_);
-}
+    content::RenderFrame* render_frame)
+    : content::RenderFrameObserver(render_frame) {}
 
 CustomFormControlScriptExecutor::~CustomFormControlScriptExecutor() {
-  // The promise can no longer finish the call.
-  if (pending_call_) {
-    RunPendingCallback(nullptr, {}, {});
-  }
+  CHECK(!pending_call_);  // OnDestruct() runs the pending call.
 }
 
 bool CustomFormControlScriptExecutor::LoadScript(std::string_view script) {
@@ -317,40 +354,21 @@ bool CustomFormControlScriptExecutor::LoadScript(std::string_view script) {
   // The promise that `pending_call_` awaits belongs to the dropped manager, so
   // the call fails.
   if (pending_call_) {
-    base::WeakPtr<CustomFormControlScriptExecutor> weak_this =
-        weak_ptr_factory_.GetWeakPtr();
     RunPendingCallback(GetIsolate(render_frame()), {}, {});
-    // The callback may destroy the executor.
-    if (!weak_this) {
-      return false;
-    }
   }
   if (!render_frame()) {
     return false;
   }
 
   blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
-  // All worlds of the frame, including the page's main world, share the
-  // frame's isolate (the renderer main thread's V8 instance); each world has
-  // its own context in it. `world_id_` selects the isolated world's context, so
-  // the script doesn't share globals with the page.
   v8::Isolate* isolate = frame->GetAgentGroupScheduler()->Isolate();
   v8::HandleScope handle_scope(isolate);
   // Running the script may detach the frame, e.g. through event handlers of the
   // page that the script triggers, or by calling `frameElement.remove()` in an
-  // iframe. That releases the world's script context and destroys the
-  // `RenderFrame`, and the creator may then even destroy this executor.
-  base::WeakPtr<CustomFormControlScriptExecutor> weak_this =
-      weak_ptr_factory_.GetWeakPtr();
-  v8::Local<v8::Value> manager =
-      frame->ExecuteScriptInIsolatedWorldAndReturnValue(
-          world_id_,
-          blink::WebScriptSource(
-              blink::WebString::FromUtf8(WrapScript(script))),
-          blink::BackForwardCacheAware::kAllow);
-  if (!weak_this) {
-    return false;
-  }
+  // iframe. That releases the main world's script context and destroys the
+  // `RenderFrame`.
+  v8::Local<v8::Value> manager = frame->ExecuteScriptAndReturnValue(
+      blink::WebScriptSource(blink::WebString::FromUtf8(WrapScript(script))));
   // Don't keep a manager of a released context: if the script detached the
   // frame, `WillReleaseScriptContext()` has already run and wouldn't drop it.
   // (Navigations that the script starts commit asynchronously, after this
@@ -458,8 +476,7 @@ void CustomFormControlScriptExecutor::CallFunction(
     return;
   }
   v8::HandleScope handle_scope(isolate);
-  v8::Local<v8::Context> context =
-      frame->GetScriptContextFromWorldId(isolate, world_id_);
+  v8::Local<v8::Context> context = frame->MainWorldScriptContext();
   if (context.IsEmpty()) {
     std::move(callback).Run(isolate, {}, {});
     return;
@@ -565,14 +582,14 @@ void CustomFormControlScriptExecutor::SetCallbackForPromise(
     return;
   }
   pending_call_ = std::make_unique<PendingCall>(call_id, std::move(callback));
-  GetCallsAwaitingPromise()[call_id] = weak_ptr_factory_.GetWeakPtr();
+  GetCallsAwaitingPromise().emplace(call_id, *this);
 }
 
 // static
 void CustomFormControlScriptExecutor::OnPromiseFulfilled(
     const v8::FunctionCallbackInfo<v8::Value>& info) {
   if (CustomFormControlScriptExecutor* executor = GetWaitingExecutor(info)) {
-    // The reactions run in the isolated world's context.
+    // The reactions run in the main world's context.
     executor->RunPendingCallback(
         info.GetIsolate(), info.GetIsolate()->GetCurrentContext(), info[0]);
   }
@@ -591,8 +608,7 @@ void CustomFormControlScriptExecutor::RunPendingCallback(
     v8::Local<v8::Context> context,
     v8::MaybeLocal<v8::Value> value) {
   GetCallsAwaitingPromise().erase(pending_call_->id);
-  // Reset before running the callback, which may make another call or, unless
-  // this runs from the destructor, destroy this executor.
+  // Reset before running the callback, which may make another call.
   ResultCallback callback = std::move(pending_call_->callback);
   pending_call_.reset();
   std::move(callback).Run(isolate, context, value);
@@ -613,10 +629,51 @@ void CustomFormControlScriptExecutor::ClosePopover(
                    std::move(callback)));
 }
 
+void CustomFormControlScriptExecutor::ExtractOptions(
+    const blink::WebNode& node,
+    base::OnceCallback<void(std::optional<CustomFormControlOptions>)>
+        callback) {
+  CallFunction(
+      MayReturnPromise(true), "extractOptions", {node},
+      base::BindOnce(
+          [](base::OnceCallback<void(std::optional<CustomFormControlOptions>)>
+                 callback,
+             v8::Isolate* isolate, v8::Local<v8::Context> context,
+             v8::MaybeLocal<v8::Value> maybe_result) {
+            std::optional<CustomFormControlOptions> options;
+            v8::Local<v8::Value> result;
+            if (maybe_result.ToLocal(&result)) {
+              options = ParseCustomFormControlOptions(isolate, context, result);
+            }
+            std::move(callback).Run(std::move(options));
+          },
+          std::move(callback)));
+}
+
+void CustomFormControlScriptExecutor::SetValue(
+    const blink::WebNode& node,
+    SelectOption option,
+    base::OnceCallback<void(CustomFormControlSetValueResult)> callback) {
+  CallFunction(
+      MayReturnPromise(true), "setValue",
+      {node, std::move(option.value), std::move(option.text)},
+      base::BindOnce(
+          [](base::OnceCallback<void(CustomFormControlSetValueResult)> callback,
+             v8::Isolate* isolate, v8::Local<v8::Context> context,
+             v8::MaybeLocal<v8::Value> maybe_result) {
+            v8::Local<v8::Value> result;
+            std::move(callback).Run(
+                maybe_result.ToLocal(&result)
+                    ? ParseSetValueResult(isolate, context, result)
+                    : CustomFormControlSetValueResult::kExecutionError);
+          },
+          std::move(callback)));
+}
+
 void CustomFormControlScriptExecutor::WillReleaseScriptContext(
     v8::Local<v8::Context> context,
     int32_t world_id) {
-  if (world_id == world_id_) {
+  if (world_id == content::ISOLATED_WORLD_ID_GLOBAL) {
     manager_.Reset();
     // The promise of a pending call can no longer settle.
     if (pending_call_) {

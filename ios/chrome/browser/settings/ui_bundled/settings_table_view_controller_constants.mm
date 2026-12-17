@@ -21,20 +21,8 @@ NSString* const kSettingsVoiceSearchCellId = @"kSettingsVoiceSearchCellId";
 NSString* const kSettingsBottomOmniboxCellId = @"kSettingsBottomOmniboxCellId";
 NSString* const kSettingsGoogleServicesCellId =
     @"kSettingsGoogleServicesCellId";
-NSString* const kSettingsPasswordsCellId = @"kSettingsPasswordsCellId";
-NSString* const kSettingsPaymentMethodsCellId =
-    @"kSettingsPaymentMethodsCellId";
-NSString* const kSettingsAddressesAndMoreCellId =
-    @"kSettingsAddressesAndMoreCellId";
-NSString* const kSettingsIdentityDocsCellId = @"kSettingsIdentityDocsCellId";
-NSString* const kSettingsTravelInfoCellId = @"kSettingsTravelInfoCellId";
-NSString* const kSettingsShoppingInfoCellId = @"kSettingsShoppingInfoCellId";
-NSString* const kSettingsSuggestionsFromGeminiCellId =
-    @"kSettingsSuggestionsFromGeminiCellId";
 NSString* const kSettingsAutofillAndPasswordsCellId =
     @"kSettingsAutofillAndPasswordsCellId";
-NSString* const kSettingsAutofillSettingsCellId =
-    @"kSettingsAutofillSettingsCellId";
 NSString* const kSettingsPrivacyCellId = @"kSettingsPrivacyCellId";
 NSString* const kSettingsArticleSuggestionsCellId =
     @"kSettingsArticleSuggestionsCellId";
@@ -53,6 +41,8 @@ NSString* const kSettingsOpenSourceLicencesCellId =
 NSString* const kSettingsTOSCellId = @"kSettingsTOSCellId";
 NSString* const kSettingsPrivacyNoticeCellId = @"kSettingsPrivacyNoticeCellId";
 NSString* const kSettingsPreloadCellId = @"kSettingsPreloadCellId";
+NSString* const kSettingsManagedPreloadCellId = @"SettingsManagedPreloadCellId";
+NSString* const kBandwidthSettingsTableViewId = @"BandwidthSettingsTableViewId";
 NSString* const kSettingsBlockPopupsCellId = @"kSettingsBlockPopupsCellId";
 NSString* const kSettingsShowLinkPreviewCellId =
     @"kSettingsShowLinkPreviewCellId";
@@ -89,3 +79,9 @@ NSString* const kSettingsDetectUnitsCellId = @"kSettingsDetectUnitsCellId";
 NSString* const kSettingsSafetyCheckCellId = @"SettingsSafetyCheckCellId";
 NSString* const kSettingsDefaultBrowserPassiveCellId =
     @"kSettingsDefaultBrowserPassiveCellId";
+NSString* const kWebInspectorSettingsTableViewId =
+    @"WebInspectorSettingsTableViewId";
+NSString* const kSettingsWebInspectorSwitchCellId =
+    @"SettingsWebInspectorSwitchCellId";
+NSString* const kSettingsWebInspectorManagedCellId =
+    @"SettingsWebInspectorManagedCellId";

@@ -99,6 +99,29 @@ PerProfileDesktopEntryChangedCallbacks() {
 }
 
 #if defined(USE_GLIB)
+// xdg-desktop-menu (xdg-utils, at least up to 1.2.1) does not parse desktop
+// files as key files when it collects the MIME types to register as default
+// associations: it treats the text after the substring "MimeType=" on any line
+// as a MIME type list. Desktop files therefore must not contain that substring
+// anywhere other than at the start of the actual MimeType key, since other
+// values may contain text from web content (page titles, app names, URLs).
+constexpr std::string_view kMimeTypeKey = "MimeType=";
+
+// Breaks up every occurrence of `kMimeTypeKey` in `contents` that is not the
+// key at the start of a line. The inserted U+200B ZERO WIDTH SPACE leaves
+// names visually unchanged. Exec arguments are handled earlier by
+// QuoteArgForDesktopFileExec(), which preserves their meaning.
+std::string NeutralizeMimeTypeKeyInValues(std::string_view contents) {
+  std::vector<std::string> lines = base::SplitString(
+      contents, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
+  for (std::string& line : lines) {
+    size_t offset = line.starts_with(kMimeTypeKey) ? kMimeTypeKey.size() : 0;
+    base::ReplaceSubstringsAfterOffset(&line, offset, kMimeTypeKey,
+                                       "MimeType\xE2\x80\x8B=");
+  }
+  return base::JoinString(lines, "\n");
+}
+
 struct GKeyFileDataDeleter {
   void operator()(gchar* data) { g_free(data); }
 };
@@ -118,12 +141,32 @@ std::string GetFileContents(GKeyFile* key_file) {
     // remove it to avoid double-newline after the shebang.
     data_view.remove_prefix(1);
   }
-  return std::string(data_view);
+  return NeutralizeMimeTypeKeyInValues(data_view);
 }
 #endif
 
-// We delegate the difficulty of setting the default browser and default url
-// scheme handler in Linux desktop environments to an xdg utility, xdg-settings.
+// Delegates setting and querying the default browser and default url scheme
+// handler in Linux desktop environments to an xdg utility, xdg-settings.
+//
+// Runs `xdg-settings` with `args`, with `BROWSER` removed from its
+// environment via `env -u`. In xdg-settings's generic backend, a non-empty
+// `BROWSER` overrides `mimeapps.list` on `get`/`check` and makes `set` fail,
+// even though graphical URL openers (`xdg-open` when `$DISPLAY` or
+// `$WAYLAND_DISPLAY` is set, GIO, Qt, and `xdg-desktop-portal`) resolve
+// `x-scheme-handler/http(s)` from `mimeapps.list` before falling back to
+// `BROWSER`.
+//
+// Returns true if xdg-settings launched and exited with `EXIT_SUCCESS`. If
+// `output` is non-null, stdout is captured into `*output` (even on failure).
+bool RunXdgSettings(std::vector<std::string> args,
+                    std::string* output = nullptr) {
+  args.insert(args.begin(), {"env", "-u", "BROWSER", kXdgSettings});
+  if (output) {
+    return base::GetAppOutput(args, output);
+  }
+  int exit_code;
+  return LaunchXdgUtility(args, &exit_code) && exit_code == EXIT_SUCCESS;
+}
 
 // If |scheme| is empty this function sets Chrome as the default browser,
 // otherwise it sets Chrome as the default handler application for |scheme|.
@@ -134,7 +177,6 @@ bool SetDefaultWebClient(const std::string& scheme) {
   std::unique_ptr<base::Environment> env(base::Environment::Create());
 
   std::vector<std::string> argv;
-  argv.push_back(kXdgSettings);
   argv.push_back("set");
   if (scheme.empty()) {
     argv.push_back(kXdgSettingsDefaultBrowser);
@@ -144,10 +186,7 @@ bool SetDefaultWebClient(const std::string& scheme) {
   }
   argv.push_back(chrome::GetDesktopName(env.get()));
 
-  int exit_code;
-  bool ran_ok = LaunchXdgUtility(argv, &exit_code);
-
-  return ran_ok && exit_code == EXIT_SUCCESS;
+  return RunXdgSettings(argv);
 #endif
 }
 
@@ -165,7 +204,6 @@ shell_integration::DefaultWebClientState GetIsDefaultWebClient(
   std::unique_ptr<base::Environment> env(base::Environment::Create());
 
   std::vector<std::string> argv;
-  argv.push_back(kXdgSettings);
   argv.push_back("check");
   if (scheme.empty()) {
     argv.push_back(kXdgSettingsDefaultBrowser);
@@ -176,12 +214,8 @@ shell_integration::DefaultWebClientState GetIsDefaultWebClient(
   argv.push_back(chrome::GetDesktopName(env.get()));
 
   std::string reply;
-  int success_code;
-  bool ran_ok = base::GetAppOutputWithExitCode(base::CommandLine(argv), &reply,
-                                               &success_code);
-
-  if (!ran_ok || success_code != EXIT_SUCCESS) {
-    // xdg-settings failed: we can't determine or set the default browser.
+  if (!RunXdgSettings(argv, &reply)) {
+    // xdg-settings failed: can't determine or set the default browser.
     return shell_integration::UNKNOWN_DEFAULT;
   }
 
@@ -211,8 +245,14 @@ std::string GetDesktopBaseName(const std::string& desktop_file_name) {
 std::string QuoteArgForDesktopFileExec(const std::string& arg) {
   // http://standards.freedesktop.org/desktop-entry-spec/latest/ar01s06.html
 
-  // Literal % characters must be escaped as %%.
+  // The only arguments that can contain web-controlled text are URLs. Percent-
+  // encode the "M" of any "MimeType=" in them, which keeps the URL equivalent,
+  // so that xdg-desktop-menu doesn't read the Exec line as a MIME type list
+  // (see kMimeTypeKey).
   std::string arg_copy = arg;
+  base::ReplaceSubstringsAfterOffset(&arg_copy, 0, kMimeTypeKey, "%4DimeType=");
+
+  // Literal % characters must be escaped as %%.
   RE2::GlobalReplace(&arg_copy, "%", "%%");
 
   // Quoting is only necessary if the argument has a reserved character.
@@ -299,15 +339,11 @@ base::FilePath GetDesktopFileForDefaultSchemeHandler(base::Environment* env,
   base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
                                                 base::BlockingType::MAY_BLOCK);
 
-  std::vector<std::string> argv;
-  argv.push_back(shell_integration_linux::kXdgSettings);
-  argv.push_back("get");
-  argv.push_back(shell_integration_linux::kXdgSettingsDefaultSchemeHandler);
-  argv.push_back(url.GetScheme());
-  argv.push_back(chrome::GetDesktopName(env));
-
   std::string desktop_file_name;
-  if (base::GetAppOutput(base::CommandLine(argv), &desktop_file_name) &&
+  if (RunXdgSettings(
+          {"get", shell_integration_linux::kXdgSettingsDefaultSchemeHandler,
+           url.GetScheme(), chrome::GetDesktopName(env)},
+          &desktop_file_name) &&
       desktop_file_name.find(".desktop") != std::string::npos) {
     // Remove trailing newline
     desktop_file_name.erase(desktop_file_name.length() - 1, 1);
@@ -375,18 +411,13 @@ bool LaunchXdgUtility(const std::vector<std::string>& argv, int* exit_code) {
   // the original files are owned by another user (e.g. root, which can happen
   // if they are updated within sudo), mv will prompt the user to confirm if
   // standard input is a terminal (otherwise it just does it). So make sure it's
-  // not, to avoid locking everything up waiting for mv.
+  // not, to avoid locking everything up waiting for mv. `base::LaunchProcess()`
+  // redirects stdin to /dev/null.
   *exit_code = EXIT_FAILURE;
-  int devnull = open("/dev/null", O_RDONLY);
-  if (devnull < 0)
+  base::Process process = base::LaunchProcess(argv, base::LaunchOptions());
+  if (!process.IsValid()) {
     return false;
-
-  base::LaunchOptions options;
-  options.fds_to_remap.push_back(std::make_pair(devnull, STDIN_FILENO));
-  base::Process process = base::LaunchProcess(argv, options);
-  close(devnull);
-  if (!process.IsValid())
-    return false;
+  }
   LaunchXdgUtilityScopedAllowBaseSyncPrimitives allow_base_sync_primitives;
   return process.WaitForExit(exit_code);
 }
@@ -560,6 +591,15 @@ std::string GetProgramClassClass(const base::CommandLine& command_line,
 #endif
 }
 
+std::string GetProgramClassClassForDesktopId(
+    const base::CommandLine& command_line,
+    const std::string& desktop_id) {
+  if (command_line.HasSwitch(switches::kWmClass)) {
+    return command_line.GetSwitchValueASCII(switches::kWmClass);
+  }
+  return desktop_id;
+}
+
 std::string GetPerProfileDesktopId(const base::FilePath& profile_path,
                                    const base::FilePath& default_user_data_dir,
                                    const std::string& desktop_file_name) {
@@ -596,6 +636,11 @@ std::string GetProgramClassClass() {
   std::unique_ptr<base::Environment> env(base::Environment::Create());
   return internal::GetProgramClassClass(*base::CommandLine::ForCurrentProcess(),
                                         chrome::GetDesktopName(env.get()));
+}
+
+std::string GetProgramClassClassForDesktopId(const std::string& desktop_id) {
+  return internal::GetProgramClassClassForDesktopId(
+      *base::CommandLine::ForCurrentProcess(), desktop_id);
 }
 
 std::string GetIconName() {
@@ -1101,14 +1146,10 @@ DefaultWebClientState GetDefaultBrowser() {
 }
 
 bool IsFirefoxDefaultBrowser() {
-  std::vector<std::string> argv;
-  argv.push_back(shell_integration_linux::kXdgSettings);
-  argv.push_back("get");
-  argv.push_back(shell_integration_linux::kXdgSettingsDefaultBrowser);
-
   std::string browser;
-  // We don't care about the return value here.
-  base::GetAppOutput(base::CommandLine(argv), &browser);
+  // Return value is ignored here.
+  shell_integration_linux::RunXdgSettings(
+      {"get", shell_integration_linux::kXdgSettingsDefaultBrowser}, &browser);
   return browser.find("irefox") != std::string::npos;
 }
 

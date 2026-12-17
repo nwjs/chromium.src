@@ -12,12 +12,14 @@
 #import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/test/test_future.h"
+#import "base/values.h"
 #import "components/enterprise/browser/controller/fake_browser_dm_token_storage.h"
 #import "components/enterprise/connectors/core/connectors_prefs.h"
 #import "components/enterprise/connectors/core/reporting_constants.h"
 #import "components/enterprise/data_controls/core/browser/prefs.h"
 #import "components/enterprise/data_controls/core/browser/test_utils.h"
 #import "components/enterprise/data_protection/data_protection_url_lookup_service.h"
+#import "components/policy/core/common/policy_pref_names.h"
 #import "components/prefs/pref_registry_simple.h"
 #import "components/prefs/testing_pref_service.h"
 #import "components/safe_browsing/core/browser/realtime/chrome_enterprise_url_lookup_service.h"
@@ -25,6 +27,7 @@
 #import "components/safe_browsing/core/browser/realtime/url_lookup_service.h"
 #import "components/safe_browsing/core/browser/realtime/url_lookup_service_base.h"
 #import "components/safe_browsing/core/common/proto/realtimeapi.pb.h"
+#import "components/sync_preferences/testing_pref_service_syncable.h"
 #import "ios/chrome/browser/enterprise/data_controls/model/ios_rules_service.h"
 #import "ios/chrome/browser/enterprise/data_controls/model/ios_rules_service_factory.h"
 #import "ios/chrome/browser/enterprise/data_protection/model/data_protection_tab_helper_observer.h"
@@ -150,12 +153,6 @@ class TestDataProtectionTabHelperObserver
   bool state_changed_called_ = false;
 };
 
-std::unique_ptr<KeyedService> CreateDataProtectionUrlLookupService(
-    ProfileIOS* profile) {
-  return std::make_unique<
-      enterprise_data_protection::DataProtectionUrlLookupService>();
-}
-
 }  // namespace
 
 class DataProtectionTabHelperTest : public PlatformTest {
@@ -170,12 +167,12 @@ class DataProtectionTabHelperTest : public PlatformTest {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         ChromeEnterpriseRealTimeUrlLookupServiceFactory::GetInstance(),
-        base::BindRepeating(
-            &DataProtectionTabHelperTest::CreateFakeRealTimeUrlLookupService,
-            base::Unretained(this)));
+        base::BindOnce(&std::make_unique<FakeRealTimeUrlLookupService>));
     builder.AddTestingFactory(
         DataProtectionUrlLookupServiceFactory::GetInstance(),
-        base::BindRepeating(&CreateDataProtectionUrlLookupService));
+        base::BindOnce(
+            &std::make_unique<
+                enterprise_data_protection::DataProtectionUrlLookupService>));
     builder.SetSharedURLLoaderFactory(
         test_url_loader_factory_.GetSafeWeakWrapper());
     profile_ = std::move(builder).Build();
@@ -205,11 +202,6 @@ class DataProtectionTabHelperTest : public PlatformTest {
   ~DataProtectionTabHelperTest() override {
     tab_helper()->RemoveObserver(&observer_);
     policy::BrowserDMTokenStorage::SetForTesting(nullptr);
-  }
-
-  std::unique_ptr<KeyedService> CreateFakeRealTimeUrlLookupService(
-      ProfileIOS* profile) {
-    return std::make_unique<FakeRealTimeUrlLookupService>();
   }
 
   DataProtectionTabHelper* tab_helper() {
@@ -254,6 +246,11 @@ class DataProtectionTabHelperTest : public PlatformTest {
                                 ]
                               })",
                                                        url_pattern.c_str())});
+  }
+
+  void SetDisableScreenshotsPolicy(bool disabled) {
+    profile_->GetTestingPrefService()->SetManagedPref(
+        policy::policy_prefs::kDisableScreenshots, base::Value(disabled));
   }
 
   web::WebTaskEnvironment task_environment_;
@@ -842,4 +839,242 @@ TEST_F(DataProtectionTabHelperTest, WatermarkObserverNotifiedOnStateChange) {
                                   DataProtectionTabHelper::Enabled{}),
                               "");
   EXPECT_TRUE(observer_.watermark_text().empty());
+}
+
+// Tests that enabling the `DisableScreenshots` policy enables screenshot
+// protection immediately (even on NTP URLs), notifies observers on toggle, and
+// does not trigger real-time lookups or record Data Controls metrics.
+TEST_F(DataProtectionTabHelperTest,
+       DisableScreenshotsPolicyBlocksWithoutNavigationOrMetrics) {
+  base::HistogramTester histogram_tester;
+  EXPECT_FALSE(tab_helper()->IsScreenshotProtectionEnabled());
+
+  SetDisableScreenshotsPolicy(true);
+  EXPECT_TRUE(observer_.Wait());
+  EXPECT_TRUE(tab_helper()->IsScreenshotProtectionEnabled());
+
+  // Navigating to `chrome://newtab` (skipped by Data Controls and real-time
+  // lookups) keeps screenshot protection enabled without recording metrics.
+  std::unique_ptr<web::FakeNavigationContext> ntp_context =
+      CreateNavigationContext(GURL(kChromeUINewTabURL));
+  tab_helper()->DidStartNavigation(web_state_.get(), ntp_context.get());
+  tab_helper()->DidFinishNavigation(web_state_.get(), ntp_context.get());
+  EXPECT_TRUE(tab_helper()->IsScreenshotProtectionEnabled());
+  EXPECT_EQ(fake_rt_lookup_service_->start_lookup_count(), 0u);
+  histogram_tester.ExpectTotalCount(
+      DataProtectionTabHelper::kScreenshotBlockSourceHistogram, 0);
+
+  SetDisableScreenshotsPolicy(false);
+  EXPECT_FALSE(observer_.Wait());
+  EXPECT_FALSE(tab_helper()->IsScreenshotProtectionEnabled());
+}
+
+// Tests that enabling the `DisableScreenshots` policy enables screenshot
+// protection for an Incognito tab and notifies observers on toggle.
+TEST_F(DataProtectionTabHelperTest, DisableScreenshotsPolicyBlocksInIncognito) {
+  ProfileIOS* incognito_profile = profile_->GetOffTheRecordProfile();
+  auto incognito_web_state =
+      std::make_unique<web::FakeWebState>(web::WebStateID::NewUnique());
+  incognito_web_state->SetBrowserState(incognito_profile);
+  OverlayRequestQueue::CreateForWebState(incognito_web_state.get());
+  DataProtectionTabHelper::CreateForWebState(incognito_web_state.get());
+  DataProtectionTabHelper* incognito_tab_helper =
+      DataProtectionTabHelper::FromWebState(incognito_web_state.get());
+  ASSERT_TRUE(incognito_tab_helper);
+
+  TestDataProtectionTabHelperObserver incognito_observer;
+  incognito_tab_helper->AddObserver(&incognito_observer);
+
+  EXPECT_FALSE(incognito_tab_helper->IsScreenshotProtectionEnabled());
+
+  SetDisableScreenshotsPolicy(true);
+  EXPECT_TRUE(observer_.Wait());
+  EXPECT_TRUE(incognito_observer.Wait());
+  EXPECT_TRUE(incognito_tab_helper->IsScreenshotProtectionEnabled());
+
+  SetDisableScreenshotsPolicy(false);
+  EXPECT_FALSE(observer_.Wait());
+  EXPECT_FALSE(incognito_observer.Wait());
+  EXPECT_FALSE(incognito_tab_helper->IsScreenshotProtectionEnabled());
+
+  incognito_tab_helper->RemoveObserver(&incognito_observer);
+}
+
+// Tests that disabling the `DisableScreenshots` policy keeps screenshot
+// protection enabled when the committed URL is still blocked by Data Controls.
+TEST_F(DataProtectionTabHelperTest,
+       DisableScreenshotsPolicyClearedKeepsDataControlsProtection) {
+  SetScreenshotBlockRule(kProtectedUrl);
+  std::unique_ptr<web::FakeNavigationContext> context =
+      CreateNavigationContext(GURL(kProtectedUrl));
+  tab_helper()->DidStartNavigation(web_state_.get(), context.get());
+  tab_helper()->DidFinishNavigation(web_state_.get(), context.get());
+  EXPECT_TRUE(observer_.Wait());
+  EXPECT_TRUE(tab_helper()->IsScreenshotProtectionEnabled());
+
+  SetDisableScreenshotsPolicy(true);
+  EXPECT_TRUE(tab_helper()->IsScreenshotProtectionEnabled());
+
+  SetDisableScreenshotsPolicy(false);
+  EXPECT_TRUE(tab_helper()->IsScreenshotProtectionEnabled());
+}
+
+// Tests that enabling the `DisableScreenshots` policy is a no-op when the
+// `kDisableScreenshotsPolicyIOS` kill switch is disabled.
+TEST_F(DataProtectionTabHelperTest, DisableScreenshotsPolicyKillSwitchOff) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(kDisableScreenshotsPolicyIOS);
+
+  SetDisableScreenshotsPolicy(true);
+  EXPECT_FALSE(tab_helper()->IsScreenshotProtectionEnabled());
+}
+
+// Tests that same-document navigations keep the existing watermark while the
+// real-time lookup is pending, and update/clear it once the verdict arrives.
+TEST_F(DataProtectionTabHelperTest, SameDocumentNavigationPreservesWatermark) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kEnableEnterpriseWatermarkingIOS);
+
+  OverlayRequestQueue* queue = OverlayRequestQueue::FromWebState(
+      web_state_.get(), OverlayModality::kWatermark);
+
+  // Initial cross-document navigation to a watermarked URL.
+  auto initial_context =
+      CreateNavigationContext(GURL("https://protected.com/page1"));
+  tab_helper()->DidStartNavigation(web_state_.get(), initial_context.get());
+  tab_helper()->DidFinishNavigation(web_state_.get(), initial_context.get());
+  EXPECT_TRUE(observer_.Wait());
+
+  auto initial_response = std::make_unique<safe_browsing::RTLookupResponse>();
+  auto* initial_rule = initial_response->add_threat_info()
+                           ->mutable_matched_url_navigation_rule();
+  initial_rule->set_block_screenshot(true);
+  initial_rule->mutable_watermark_message()->set_watermark_message(
+      "Initial Watermark");
+  fake_rt_lookup_service_->RunResponseCallback(std::move(initial_response));
+
+  ASSERT_EQ(queue->size(), 1u);
+  OverlayRequest* first_request = queue->GetRequest(0);
+  EXPECT_THAT(tab_helper()->GetWatermarkText(),
+              ::testing::HasSubstr("Initial Watermark"));
+
+  // Synchronous same-document navigation (e.g. pushState) to a second route.
+  auto same_doc_context =
+      CreateNavigationContext(GURL("https://protected.com/page2"));
+  same_doc_context->SetIsSameDocument(true);
+  tab_helper()->DidStartNavigation(web_state_.get(), same_doc_context.get());
+  tab_helper()->DidFinishNavigation(web_state_.get(), same_doc_context.get());
+
+  // Watermark and overlay request must stay intact while the lookup is pending.
+  ASSERT_EQ(queue->size(), 1u);
+  EXPECT_EQ(queue->GetRequest(0), first_request);
+  EXPECT_THAT(tab_helper()->GetWatermarkText(),
+              ::testing::HasSubstr("Initial Watermark"));
+  EXPECT_THAT(observer_.watermark_text(),
+              ::testing::HasSubstr("Initial Watermark"));
+
+  // Complete lookup with no watermark (unprotected SPA route); watermark
+  // clears.
+  auto unprotected_response =
+      std::make_unique<safe_browsing::RTLookupResponse>();
+  unprotected_response->add_threat_info()
+      ->mutable_matched_url_navigation_rule()
+      ->set_block_screenshot(false);
+  fake_rt_lookup_service_->RunResponseCallback(std::move(unprotected_response));
+
+  EXPECT_FALSE(observer_.Wait());
+  EXPECT_EQ(queue->size(), 0u);
+  EXPECT_TRUE(tab_helper()->GetWatermarkText().empty());
+  EXPECT_TRUE(observer_.watermark_text().empty());
+}
+
+// Tests that same-document navigations clear the previous watermark if the
+// real-time lookup for the new URL fails (matching Desktop and cross-document
+// lookup failure behavior).
+TEST_F(DataProtectionTabHelperTest,
+       SameDocumentNavigationLookupFailureClearsWatermark) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kEnableEnterpriseWatermarkingIOS);
+
+  OverlayRequestQueue* queue = OverlayRequestQueue::FromWebState(
+      web_state_.get(), OverlayModality::kWatermark);
+
+  auto initial_context =
+      CreateNavigationContext(GURL("https://protected.com/page1"));
+  tab_helper()->DidStartNavigation(web_state_.get(), initial_context.get());
+  tab_helper()->DidFinishNavigation(web_state_.get(), initial_context.get());
+  EXPECT_TRUE(observer_.Wait());
+
+  auto initial_response = std::make_unique<safe_browsing::RTLookupResponse>();
+  auto* initial_rule = initial_response->add_threat_info()
+                           ->mutable_matched_url_navigation_rule();
+  initial_rule->set_block_screenshot(true);
+  initial_rule->mutable_watermark_message()->set_watermark_message(
+      "Initial Watermark");
+  fake_rt_lookup_service_->RunResponseCallback(std::move(initial_response));
+  ASSERT_EQ(queue->size(), 1u);
+
+  // Same-document navigation whose real-time lookup fails.
+  auto same_doc_context =
+      CreateNavigationContext(GURL("https://protected.com/page2"));
+  same_doc_context->SetIsSameDocument(true);
+  tab_helper()->DidStartNavigation(web_state_.get(), same_doc_context.get());
+  tab_helper()->DidFinishNavigation(web_state_.get(), same_doc_context.get());
+
+  // Preserved while lookup is pending.
+  EXPECT_EQ(queue->size(), 1u);
+
+  // Cleared once the lookup for the new URL fails.
+  fake_rt_lookup_service_->set_is_rt_lookup_successful(false);
+  fake_rt_lookup_service_->RunResponseCallback(nullptr);
+
+  EXPECT_EQ(queue->size(), 0u);
+  EXPECT_TRUE(tab_helper()->GetWatermarkText().empty());
+  EXPECT_TRUE(observer_.watermark_text().empty());
+}
+
+// Tests that if a prior navigation's lookup completes while an asynchronous
+// same-document navigation is between DidStartNavigation and
+// DidFinishNavigation, committing the same-document navigation preserves the
+// newly arrived watermark rather than overwriting it with a stale empty state.
+TEST_F(DataProtectionTabHelperTest,
+       SameDocumentAsyncCommitUsesLatestCommittedWatermark) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kEnableEnterpriseWatermarkingIOS);
+  OverlayRequestQueue* queue = OverlayRequestQueue::FromWebState(
+      web_state_.get(), OverlayModality::kWatermark);
+
+  // Initial navigation commits while its lookup (#1) is still in flight.
+  auto initial_context =
+      CreateNavigationContext(GURL("https://protected.com/page1"));
+  tab_helper()->DidStartNavigation(web_state_.get(), initial_context.get());
+  tab_helper()->DidFinishNavigation(web_state_.get(), initial_context.get());
+  EXPECT_TRUE(observer_.Wait());
+  EXPECT_TRUE(tab_helper()->GetWatermarkText().empty());
+
+  // Start an async same-document navigation (e.g. back/forward #fragment)
+  // before lookup #1 completes.
+  auto same_doc_context =
+      CreateNavigationContext(GURL("https://protected.com/page1#section"));
+  same_doc_context->SetIsSameDocument(true);
+  tab_helper()->DidStartNavigation(web_state_.get(), same_doc_context.get());
+
+  // Lookup #1 arrives before `same_doc_context` finishes committing.
+  auto initial_response = std::make_unique<safe_browsing::RTLookupResponse>();
+  auto* initial_rule = initial_response->add_threat_info()
+                           ->mutable_matched_url_navigation_rule();
+  initial_rule->set_block_screenshot(true);
+  initial_rule->mutable_watermark_message()->set_watermark_message(
+      "Initial Watermark");
+  fake_rt_lookup_service_->RunResponseCallback(std::move(initial_response));
+  ASSERT_EQ(queue->size(), 1u);
+  EXPECT_THAT(tab_helper()->GetWatermarkText(),
+              ::testing::HasSubstr("Initial Watermark"));
+
+  // Finish committing `same_doc_context` while lookup #2 is still pending; the
+  // newly arrived watermark from lookup #1 must be preserved.
+  tab_helper()->DidFinishNavigation(web_state_.get(), same_doc_context.get());
+  EXPECT_EQ(queue->size(), 1u);
+  EXPECT_THAT(tab_helper()->GetWatermarkText(),
+              ::testing::HasSubstr("Initial Watermark"));
 }

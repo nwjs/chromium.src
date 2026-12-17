@@ -61,6 +61,7 @@ import org.chromium.chrome.browser.tabmodel.TabCreator;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
+import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot;
 import org.chromium.chrome.browser.tasks.tab_management.ArchivedTabsIphMessageCardViewModel;
 import org.chromium.chrome.browser.tasks.tab_management.MessageCardViewProperties;
 import org.chromium.chrome.browser.tasks.tab_management.ResizableMessageCardViewBinder;
@@ -104,6 +105,7 @@ import org.chromium.components.browser_ui.widget.FadingShadowView;
 import org.chromium.components.browser_ui.widget.StrictButtonPressController.ButtonClickResult;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
+import org.chromium.components.tab_group_sync.OpeningSource;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_group_sync.TabGroupUiActionHandler;
@@ -491,6 +493,7 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
     private final TabArchiveSettings mTabArchiveSettings;
     private final ModalDialogManager mModalDialogManager;
     private final SavedTabGroupUndoBarController mUndoBarController;
+    private final Callback<UndoClosureSnapshot> mUndoClosureObserver;
     private final ActionConfirmationDialog mActionConfirmationDialog;
     private final ViewGroup mDialogView;
     private final ViewGroup mTabSwitcherView;
@@ -579,6 +582,8 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
                                         LeaseReason.ARCHIVED_TABS_DIALOG),
                         /* snackbarManageable= */ this,
                         tabGroupSyncService);
+        mUndoClosureObserver = mUndoBarController::onUndoableClosure;
+        mArchivedTabModelOrchestrator.addUndoClosureObserver(mUndoClosureObserver);
         mTabSwitcherView = tabSwitcherView;
 
         // Inflate the dialog view and hook it up
@@ -626,6 +631,7 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
             mTabListEditorCoordinator.getController().hide();
             tearDownTabListEditorCoordinator();
         }
+        mArchivedTabModelOrchestrator.removeUndoClosureObserver(mUndoClosureObserver);
         mUndoBarController.destroy();
         hideInternal();
 
@@ -1034,7 +1040,9 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
                         /* itemPickerSelectionHandler= */ null,
                         mUndoBarController,
                         TabComponentId.ARCHIVED_TABS_DIALOG,
-                        TabListEditorCoordinator.UNLIMITED_SELECTION);
+                        TabListEditorCoordinator.UNLIMITED_SELECTION,
+                        // Saved tab groups aren't supported on the data provider path yet.
+                        /* dataProvider= */ null);
     }
 
     @VisibleForTesting
@@ -1116,7 +1124,9 @@ public class ArchivedTabsDialogCoordinator implements SnackbarManager.SnackbarMa
                         /* updateTimestamp= */ true,
                         /* areTabsBeingOpened= */ false);
         for (String syncId : tabGroupSyncIds) {
-            mTabGroupUiActionHandlerSupplier.get().openTabGroup(syncId);
+            mTabGroupUiActionHandlerSupplier
+                    .get()
+                    .openTabGroup(syncId, OpeningSource.OPENED_FROM_REVISIT_UI);
             if (mTabListEditorCoordinator != null) {
                 mTabListEditorCoordinator.removeListItem(
                         UiType.TAB_GROUP,

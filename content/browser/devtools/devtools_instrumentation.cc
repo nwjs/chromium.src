@@ -11,8 +11,6 @@
 #include "base/notreached.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
-#include "base/strings/to_string.h"
-#include "base/strings/utf_string_conversions.h"
 #include "base/trace_event/traced_value.h"
 #include "base/unguessable_token.h"
 #include "components/download/public/common/download_create_info.h"
@@ -67,8 +65,10 @@
 #include "net/ssl/ssl_info.h"
 #include "services/network/public/cpp/devtools_observer_util.h"
 #include "services/network/public/cpp/headers_matcher.h"
+#include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/url_loader_factory_builder.h"
 #include "services/network/public/mojom/devtools_observer.mojom.h"
+#include "services/network/public/mojom/fetch_api.mojom-shared.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom.h"
 #include "third_party/blink/public/mojom/navigation/navigation_params.mojom.h"
@@ -80,7 +80,6 @@ namespace {
 
 const char kExampleBrowserProcessDeprecation[] =
     "ExampleBrowserProcessDeprecation";
-const char kRelatedWebsiteSets[] = "RelatedWebsiteSets";
 
 template <typename Handler, typename... MethodArgs, typename... Args>
 void DispatchToAgents(DevToolsAgentHostImpl* host,
@@ -653,8 +652,6 @@ const char* DeprecationIssueTypeToProtocol(
   switch (error_type) {
     case blink::mojom::DeprecationIssueType::kExampleBrowserProcessDeprecation:
       return kExampleBrowserProcessDeprecation;
-    case blink::mojom::DeprecationIssueType::kRelatedWebsiteSets:
-      return kRelatedWebsiteSets;
   }
 }
 
@@ -758,6 +755,30 @@ void UpdateChildFrameTrees(FrameTreeNode* ftn, bool update_target_info) {
   if (auto* agent_host = WebContentsDevToolsAgentHost::GetFor(
           WebContentsImpl::FromFrameTreeNode(ftn))) {
     agent_host->UpdateChildFrameTrees(update_target_info);
+  }
+}
+
+const char* WebIdDestinationToResourceType(
+    network::mojom::RequestDestination destination) {
+  switch (destination) {
+    case network::mojom::RequestDestination::kWebIdentity:
+      return protocol::Network::ResourceTypeEnum::FedCM;
+    case network::mojom::RequestDestination::kEmailVerification:
+      return protocol::Network::ResourceTypeEnum::EmailVerification;
+    default:
+      NOTREACHED();
+  }
+}
+
+const char* WebIdDestinationToInitiatorType(
+    network::mojom::RequestDestination destination) {
+  switch (destination) {
+    case network::mojom::RequestDestination::kWebIdentity:
+      return protocol::Network::Initiator::TypeEnum::FedCM;
+    case network::mojom::RequestDestination::kEmailVerification:
+      return protocol::Network::Initiator::TypeEnum::EmailVerification;
+    default:
+      NOTREACHED();
   }
 }
 
@@ -1563,6 +1584,10 @@ void CreateAndAddNavigationThrottles(NavigationThrottleRegistry& registry) {
     for (DevToolsAgentHostImpl* host : BrowserDevToolsAgentHost::Instances()) {
       host->auto_attacher()->CreateAndAddNavigationThrottles(registry);
     }
+    if (auto* agent_host = WebContentsDevToolsAgentHost::GetFor(
+            WebContentsImpl::FromFrameTreeNode(frame_tree_node))) {
+      agent_host->auto_attacher()->CreateAndAddNavigationThrottles(registry);
+    }
   }
 }
 
@@ -1829,25 +1854,6 @@ void ApplyExtraHeadersForWebSocket(
     scoped_refptr<DevToolsAgentHostImpl> worker_agent_host =
         DevToolsAgentHostImpl::GetForId(devtools_worker_token->ToString());
     apply_overrides(worker_agent_host.get());
-  }
-}
-
-void ApplyAuctionNetworkRequestOverrides(
-    FrameTreeNode* frame_tree_node,
-    network::ResourceRequest* request,
-    bool* network_instrumentation_enabled) {
-  bool disable_cache = false;
-  DevToolsAgentHostImpl* agent_host =
-      GetDevToolsAgentHostForNetworkOverrides(frame_tree_node);
-  if (!agent_host) {
-    return;
-  }
-  ApplyNetworkRequestOverrides(agent_host, request->url, &request->headers,
-                               &disable_cache, network_instrumentation_enabled,
-                               &request->skip_service_worker, nullptr, nullptr,
-                               nullptr);
-  if (disable_cache) {
-    request->load_flags = net::LOAD_BYPASS_CACHE;
   }
 }
 
@@ -2166,72 +2172,6 @@ WillCreateURLLoaderFactoryParams::ForWorkerMainScript(
   // the ancestor frame for the worker.
   return WillCreateURLLoaderFactoryParams::ForFrame(
       &ancestor_render_frame_host);
-}
-
-void OnAuctionWorkletNetworkRequestWillBeSent(
-    FrameTreeNodeId frame_tree_node_id,
-    const network::ResourceRequest& request,
-    base::TimeTicks timestamp) {
-  if (request.devtools_request_id->empty()) {
-    return;
-  }
-
-  network::mojom::URLRequestDevToolsInfoPtr request_info =
-      network::ExtractDevToolsInfo(request);
-
-  GURL initiator_url;
-  if (request.request_initiator.has_value()) {
-    initiator_url = request.request_initiator->GetURL();
-  }
-  // if we cannot get the loader_id from the parent, use an empty string.
-  std::string loader_id = "";
-  if (frame_tree_node_id) {
-    FrameTreeNode* ftn = FrameTreeNode::GloballyFindByID(frame_tree_node_id);
-
-    if (ftn == nullptr) {
-      return;
-    }
-    const std::optional<base::UnguessableToken>& devtools_navigation_token =
-        ftn->current_frame_host()->GetDevToolsNavigationToken();
-
-    if (devtools_navigation_token.has_value()) {
-      loader_id = devtools_navigation_token->ToString();
-    }
-
-    DispatchToAgents(
-        frame_tree_node_id, &protocol::NetworkHandler::RequestSent,
-        /*request_id=*/request.devtools_request_id.value(),
-        /*loader_id=*/loader_id, request.headers, *request_info,
-        /*initiator_type=*/protocol::Network::Initiator::TypeEnum::Other,
-        initiator_url,
-        /*initiator_devtools_request_id=*/"", /*frame_token=*/std::nullopt,
-        timestamp);
-  }
-}
-
-void OnAuctionWorkletNetworkResponseReceived(
-    FrameTreeNodeId frame_tree_node_id,
-    const std::string& request_id,
-    const std::string& loader_id,
-    const GURL& request_url,
-    const network::mojom::URLResponseHead& headers) {
-  network::mojom::URLResponseHeadDevToolsInfoPtr head_info =
-      network::ExtractDevToolsInfo(headers);
-  DispatchToAgents(frame_tree_node_id,
-                   &protocol::NetworkHandler::ResponseReceived, request_id,
-                   loader_id, request_url,
-                   /*resource_type=*/protocol::Network::ResourceTypeEnum::Other,
-                   *head_info, base::ToString(frame_tree_node_id));
-}
-
-void OnAuctionWorkletNetworkRequestComplete(
-    FrameTreeNodeId frame_tree_node_id,
-    const std::string& request_id,
-    const network::URLLoaderCompletionStatus& status) {
-  DispatchToAgents(frame_tree_node_id,
-                   &protocol::NetworkHandler::LoadingComplete, request_id,
-                   /*resource_type=*/protocol::Network::ResourceTypeEnum::Other,
-                   status);
 }
 
 void OnNavigationRequestWillBeSent(
@@ -3031,49 +2971,6 @@ void OnWorkerMainScriptRequestWillBeSent(
                    ancestor_frame_host.devtools_frame_token(), timestamp);
 }
 
-void LogWorkletMessage(RenderFrameHostImpl& frame_host,
-                       blink::mojom::ConsoleMessageLevel log_level,
-                       const std::string& message) {
-  FrameTreeNode* ftn = frame_host.frame_tree_node();
-  if (!ftn) {
-    return;
-  }
-
-  std::string log_level_string;
-  switch (log_level) {
-    case blink::mojom::ConsoleMessageLevel::kVerbose:
-      log_level_string = protocol::Log::LogEntry::LevelEnum::Verbose;
-      break;
-    case blink::mojom::ConsoleMessageLevel::kInfo:
-      log_level_string = protocol::Log::LogEntry::LevelEnum::Info;
-      break;
-    case blink::mojom::ConsoleMessageLevel::kWarning:
-      log_level_string = protocol::Log::LogEntry::LevelEnum::Warning;
-      break;
-    case blink::mojom::ConsoleMessageLevel::kError:
-      log_level_string = protocol::Log::LogEntry::LevelEnum::Error;
-      break;
-  }
-
-  CHECK(!log_level_string.empty(), base::NotFatalUntil::M159);
-
-  auto entry =
-      protocol::Log::LogEntry::Create()
-          .SetSource(protocol::Log::LogEntry::SourceEnum::Other)
-          .SetLevel(log_level_string)
-          .SetText(message)
-          .SetTimestamp(base::Time::Now().InMillisecondsFSinceUnixEpoch())
-          .Build();
-  DispatchToAgents(ftn, &protocol::LogHandler::EntryAdded, entry.get());
-
-  // Manually trigger RenderFrameHostImpl::DidAddMessageToConsole, so that the
-  // observer behavior aligns more with the observer behavior for the regular
-  // devtools logging path from the renderer.
-  frame_host.DidAddMessageToConsole(log_level, base::UTF8ToUTF16(message),
-                                    /*line_no=*/0, /*source_id=*/{},
-                                    /*untrusted_stack_trace=*/{});
-}
-
 void ApplyNetworkContextParamsOverrides(
     BrowserContext* browser_context,
     network::mojom::NetworkContextParams* context_params) {
@@ -3143,7 +3040,7 @@ void DidCloseFedCmDialog(RenderFrameHost& render_frame_host) {
   DispatchToAgents(ftn, &protocol::FedCmHandler::DidCloseDialog);
 }
 
-void WillSendFedCmNetworkRequest(
+void WillSendWebIdNetworkRequest(
     FrameTreeNodeId frame_tree_node_id,
     const network::ResourceRequest& request,
     const std::optional<std::string>& request_body) {
@@ -3168,16 +3065,19 @@ void WillSendFedCmNetworkRequest(
     initiator_url = request.request_initiator->GetURL();
   }
 
-  DispatchToAgents(frame_tree_node_id,
-                   &protocol::NetworkHandler::FedCmRequestWillBeSent,
+  DispatchToAgents(ftn, &protocol::NetworkHandler::WebIdRequestWillBeSent,
                    request.devtools_request_id.value(),
                    loader_id.value().ToString(), request, request_body,
-                   initiator_url, frame_token, base::TimeTicks::Now());
+                   initiator_url,
+                   WebIdDestinationToInitiatorType(request.destination),
+                   WebIdDestinationToResourceType(request.destination),
+                   frame_token, base::TimeTicks::Now());
 }
 
-void DidReceiveFedCmNetworkResponse(
+void DidReceiveWebIdNetworkResponse(
     FrameTreeNodeId frame_tree_node_id,
     const std::string& devtools_request_id,
+    network::mojom::RequestDestination destination,
     const GURL& url,
     const network::mojom::URLResponseHead* response_head,
     const std::string& response_body,
@@ -3195,6 +3095,8 @@ void DidReceiveFedCmNetworkResponse(
     return;
   }
 
+  const char* resource_type = WebIdDestinationToResourceType(destination);
+
   if (response_head) {
     network::mojom::URLResponseHeadDevToolsInfoPtr head_info =
         network::ExtractDevToolsInfo(*response_head);
@@ -3202,23 +3104,19 @@ void DidReceiveFedCmNetworkResponse(
     std::optional<base::UnguessableToken> frame_token =
         ftn->current_frame_host()->devtools_frame_token();
 
-    DispatchToAgents(frame_tree_node_id,
-                     &protocol::NetworkHandler::ResponseReceived,
+    DispatchToAgents(ftn, &protocol::NetworkHandler::ResponseReceived,
                      devtools_request_id, loader_id.value().ToString(), url,
-                     protocol::Network::ResourceTypeEnum::FedCM, *head_info,
-                     frame_token.value().ToString());
+                     resource_type, *head_info, frame_token.value().ToString());
   }
 
   if (status.error_code == net::OK) {
-    DispatchToAgents(frame_tree_node_id,
-                     &protocol::NetworkHandler::BodyDataReceived,
+    DispatchToAgents(ftn, &protocol::NetworkHandler::BodyDataReceived,
                      devtools_request_id, response_body,
                      /*is_base64_encoded=*/false);
   }
 
-  DispatchToAgents(
-      frame_tree_node_id, &protocol::NetworkHandler::LoadingComplete,
-      devtools_request_id, protocol::Network::ResourceTypeEnum::FedCM, status);
+  DispatchToAgents(ftn, &protocol::NetworkHandler::LoadingComplete,
+                   devtools_request_id, resource_type, status);
 }
 
 void OnFencedFrameReportRequestSent(

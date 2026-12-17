@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
@@ -114,6 +115,8 @@ class BrowserAutofillManager : public AutofillManager {
     explicit MetricsState(BrowserAutofillManager* owner);
     ~MetricsState();
 
+    const raw_ref<BrowserAutofillManager> owner;
+
     // The address and credit card event loggers are used to emit key and funnel
     // metrics.
     autofill_metrics::AddressFormEventLogger address_form_event_logger;
@@ -162,6 +165,8 @@ class BrowserAutofillManager : public AutofillManager {
   BrowserAutofillManager(const BrowserAutofillManager&) = delete;
   BrowserAutofillManager& operator=(const BrowserAutofillManager&) = delete;
 
+  // This calls into its owning AutofillDriver. That is known and accepted.
+  // See crbug.com/587056767 for pros and cons.
   ~BrowserAutofillManager() override;
 
   // Fills or previews the form corresponding to `form_id` with the information
@@ -292,6 +297,15 @@ class BrowserAutofillManager : public AutofillManager {
       AutofillTriggerSource trigger_source,
       std::optional<RefillTriggerReason> refill_trigger_reason);
 
+  // Notifies observers that the values of a form fill or preview of `form_id`
+  // have been sent to the renderer. See
+  // `Observer::OnFillOrPreviewFormSentToRenderer()`.
+  void OnFillOrPreviewFormSentToRenderer(
+      mojom::ActionPersistence action_persistence,
+      FormGlobalId form_id,
+      FieldGlobalId trigger_field_id,
+      const base::flat_set<FieldGlobalId>& sent_field_ids);
+
   // Handles post-filling logic of `field_type_used`, like logging field
   // metrics.
   void OnDidFillOrPreviewField(mojom::ActionPersistence action_persistence,
@@ -317,13 +331,6 @@ class BrowserAutofillManager : public AutofillManager {
   virtual void LogAndRecordLoyaltyCardFill(const LoyaltyCard& loyalty_card,
                                            const FormGlobalId& form_id,
                                            const FieldGlobalId& field_id);
-
-  // Reports whether a document collects phone numbers, uses one time code, uses
-  // WebOTP. There are cases that the reporting is not expected:
-  //   1. some unit tests do not set necessary members,
-  //   |browser_autofill_manager_|
-  //   2. there is no form and WebOTP is not used
-  void ReportAutofillWebOTPMetrics(bool used_web_otp) override;
 
   TouchToFillPaymentMethodDelegate* touch_to_fill_payment_method_delegate() {
     return touch_to_fill_payment_method_delegate_.get();
@@ -395,7 +402,9 @@ class BrowserAutofillManager : public AutofillManager {
       const FormData& form,
       const FieldGlobalId& field_id,
       const std::u16string& old_value) override;
-  void OnLoadedServerPredictionsImpl(
+  void OnFieldTypesDeterminedImpl(base::span<const FormGlobalId> forms,
+                                  FieldTypeSource source) override;
+  void HandleLoadedServerPredictionsForAutofillAi(
       base::span<const raw_ref<FormStructure>> forms) override;
   void OnDidDetectJavaScriptAutofillImpl(
       const FormData& form,
@@ -438,6 +447,12 @@ class BrowserAutofillManager : public AutofillManager {
   // Updates event loggers with information about data stored for Autofill. Some
   // loggers require a form of interest, and `form` specifies that.
   void UpdateLoggersReadinessData(const FormStructure* form);
+
+  // Clones the cached `FormStructure` matching `form.global_id()` and updates
+  // it with `form`'s latest field data, preserving query-time form signatures.
+  // Returns `nullptr` if `form` is not in the cache.
+  std::unique_ptr<FormStructure> CloneAndUpdateCachedForm(
+      const FormData& form) const;
 
   // Creates a FormStructure using the FormData received from the renderer. Will
   // return an empty scoped_ptr if the data should not be processed for upload
@@ -537,6 +552,8 @@ class BrowserAutofillManager : public AutofillManager {
       base::ScopedClosureRunner scoped_on_after,
       std::vector<SuggestionGenerator::ReturnedSuggestions>
           returned_suggestions);
+
+  void CancelSuggestionGenerator(FillingProduct product);
 
   // Returns true if TouchToFill is already showing, otherwise checks whether or
   // not to show it and returns true if it was shown and false otherwise.
@@ -668,15 +685,6 @@ class BrowserAutofillManager : public AutofillManager {
                                AutofillTriggerSource trigger_source,
                                bool is_refill);
 
-  // Updates Autofill Ai's model cache after server predictions were loaded.
-  void HandleLoadedServerPredictionsForAutofillAi(
-      base::span<const raw_ref<FormStructure>> forms);
-
-  // Retrieves the Autofill AI predictions for `form` in `cache` and adds them
-  // to `form`'s fields, then runs rationalization and sectioning.
-  void AddCachedAutofillAiPredictions(const AutofillAiModelCache& cache,
-                                      FormStructure& form);
-
   // Calls `OnDidIdentifyForms()` on all appropriate form event loggers,
   // depending on the form types of the `form_structure`.
   void OnDidIdentifyFormForMetrics(
@@ -747,12 +755,13 @@ class BrowserAutofillManager : public AutofillManager {
 
   std::u16string last_unlocked_credit_card_cvc_;
 
-  // Contains a list of suggestion generators. This must be declared near the
-  // bottom of the class (after members like `bnpl_manager_` and
-  // `amount_extraction_manager_`) to ensure it is destroyed first, as some
-  // generators take class members from BrowserAutofillManager into their
-  // constructors to set as class members.
-  std::vector<std::unique_ptr<SuggestionGenerator>> suggestion_generators_;
+  // Maps each active `FillingProduct` to its `SuggestionGenerator`. This must
+  // be declared near the bottom of the class (after members like
+  // `bnpl_manager_` and `amount_extraction_manager_`) to ensure it is destroyed
+  // first, as some generators take class members from BrowserAutofillManager
+  // into their constructors to set as class members.
+  base::flat_map<FillingProduct, std::unique_ptr<SuggestionGenerator>>
+      suggestion_generators_;
 
   // Handles general Address on typing feature management, mainly the logic
   // behind its strike database.
@@ -765,6 +774,11 @@ class BrowserAutofillManager : public AutofillManager {
   // kAutofillNewSuggestionGeneration.
   base::WeakPtrFactory<BrowserAutofillManager>
       generate_suggestions_and_maybe_show_ui_phase2_weak_ptr_factory_{this};
+
+  // Invalidated whenever a suggestion generation cycle starts, completes, or
+  // resets so callbacks from a superseded cycle cannot mutate a newer cycle.
+  base::WeakPtrFactory<BrowserAutofillManager>
+      suggestion_generation_weak_ptr_factory_{this};
 
   base::WeakPtrFactory<BrowserAutofillManager> weak_ptr_factory_{this};
 };

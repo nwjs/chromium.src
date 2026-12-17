@@ -56,7 +56,7 @@
 #include "third_party/webrtc/modules/desktop_capture/mouse_cursor.h"
 #include "ui/events/types/event_type.h"
 
-#if BUILDFLAG(IS_POSIX)
+#if BUILDFLAG(IS_LINUX)
 #include "remoting/host/security_key/security_key_auth_handler_posix.h"
 #endif
 
@@ -151,6 +151,7 @@ void DesktopSessionAgent::OnAssociatedInterfaceRequest(
       LOG(ERROR) << "Receiver already bound for associated interface: "
                  << mojom::DesktopSessionAgent::Name_;
       delegate_->CrashNetworkProcess(base::Location::Current());
+      return;
     }
 
     mojo::PendingAssociatedReceiver<mojom::DesktopSessionAgent>
@@ -281,43 +282,12 @@ void DesktopSessionAgent::Start(
   network_channel_->GetRemoteAssociatedInterface(
       &desktop_session_state_handler_);
 
-#if BUILDFLAG(IS_POSIX)
-  if (options.enable_security_key()) {
-    const base::FilePath& socket_name =
-        SecurityKeyAuthHandlerPosix::GetSecurityKeySocketName();
-    if (!socket_name.empty()) {
-      // Since all socket operations in SecurityKeyAuthHandlerPosix are done on
-      // the caller's sequence, we wrap it with a SequenceBound to run it on the
-      // IO thread.
-      security_key_auth_handler_ =
-          base::SequenceBound<SecurityKeyAuthHandlerPosix>(io_task_runner_);
-
-      // We pass `base::Unretained(this)` as the `client_id` token. This is
-      // safe because the handler only uses it as an opaque key for
-      // comparison and never dereferences it.
-      security_key_auth_handler_
-          .AsyncCall(&SecurityKeyAuthHandler::SetSendMessageCallback)
-          .WithArgs(base::BindPostTaskToCurrentDefault(base::BindRepeating(
-                        &DesktopSessionAgent::OnSecurityKeyMessage,
-                        weak_factory_.GetWeakPtr())),
-                    base::Unretained(this));
-
-      security_key_auth_handler_.AsyncCall(
-          &SecurityKeyAuthHandler::CreateSecurityKeyConnection);
-    } else {
-      LOG(WARNING) << "Security key forwarding is enabled, but the socket name "
-                   << "is empty (e.g. XDG_RUNTIME_DIR is not set). "
-                   << "Forwarding will be disabled.";
-    }
-  }
-#endif
-
   // Create a desktop environment for the new session.
   delegate_->desktop_environment_factory().Create(
       weak_factory_.GetWeakPtr(), /* client_session_events= */ nullptr, options,
       base::BindOnce(&DesktopSessionAgent::OnDesktopEnvironmentCreated,
                      weak_factory_.GetWeakPtr(), resolution,
-                     std::move(callback)));
+                     options.enable_security_key(), std::move(callback)));
 }
 
 void DesktopSessionAgent::OnMouseCursor(
@@ -407,10 +377,20 @@ void DesktopSessionAgent::Stop() {
 
     session_file_operations_handler_.reset();
 
-    // Ensure that any pressed keys or buttons are released.
-    input_tracker_->ReleaseAll();
-    input_tracker_.reset();
+    if (input_tracker_) {
+      // Ensure that any pressed keys or buttons are released.
+      input_tracker_->ReleaseAll();
+      input_tracker_.reset();
+    }
 
+    // The desktop environment owns in-session UI such as the privacy overlay,
+    // which must stay up until capture and input injection have stopped. It
+    // is reset before `input_injector_` and `video_capturers_` below, which is
+    // only safe because its `HostWindowProxy` posts the window's destruction
+    // to the UI task runner, and in the desktop process the UI task runner is
+    // also the caller task runner, so that task cannot run until `Stop()`
+    // returns. `network_channel_` is also closed above, so no further remote
+    // input or frames are exchanged.
     desktop_environment_.reset();
     action_executor_.reset();
     clipboard_adapter_.reset();
@@ -497,6 +477,11 @@ void DesktopSessionAgent::InjectSendAttentionSequence() {
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
   CHECK(started_);
 
+  if (!action_executor_) {
+    LOG(WARNING) << "ActionExecutor is not available; ignoring SAS.";
+    return;
+  }
+
   protocol::ActionRequest request;
   request.set_action(protocol::ActionRequest::SEND_ATTENTION_SEQUENCE);
   action_executor_->ExecuteAction(request);
@@ -505,6 +490,12 @@ void DesktopSessionAgent::InjectSendAttentionSequence() {
 void DesktopSessionAgent::LockWorkstation() {
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
   CHECK(started_);
+
+  if (!action_executor_) {
+    LOG(WARNING)
+        << "ActionExecutor is not available; ignoring LockWorkstation.";
+    return;
+  }
 
   protocol::ActionRequest request;
   request.set_action(protocol::ActionRequest::LOCK_WORKSTATION);
@@ -557,6 +548,11 @@ void DesktopSessionAgent::StopAudioCapturer() {
 void DesktopSessionAgent::SetUpUrlForwarder() {
   DCHECK(caller_task_runner_->BelongsToCurrentThread());
   CHECK(started_);
+
+  if (!url_forwarder_configurator_) {
+    OnUrlForwarderSetUpStateChanged(SetUpUrlForwarderResponse::FAILED);
+    return;
+  }
 
   url_forwarder_configurator_->SetUpUrlForwarder(base::BindRepeating(
       &DesktopSessionAgent::OnUrlForwarderSetUpStateChanged, this));
@@ -628,12 +624,58 @@ void DesktopSessionAgent::SetAudioInjectorSampleInfo(
 
 void DesktopSessionAgent::OnDesktopEnvironmentCreated(
     const ScreenResolution& resolution,
+    [[maybe_unused]] bool enable_security_key,
     StartCallback callback,
     std::unique_ptr<DesktopEnvironment> desktop_environment) {
-  // TODO(rkjnsn): Handle null desktop_environment once multiprocess is
-  // is supported on platforms where remote desktop session creation can fail.
+  if (!desktop_environment) {
+    LOG(ERROR) << "Failed to create desktop environment.";
+    DisconnectSession(ErrorCode::HOST_CONFIGURATION_ERROR,
+                      "Failed to create desktop environment.", FROM_HERE);
+    weak_factory_.InvalidateWeakPtrs();
+    desktop_session_event_handler_.reset();
+    // Reset the receiver before dropping `callback` so Mojo does not raise an
+    // error or trip the dropped-response-callback DCHECK. `DisconnectSession()`
+    // was already queued on the same associated channel and will be delivered
+    // first.
+    desktop_session_agent_.reset();
+    if (delegate_) {
+      delegate_->OnDesktopEnvironmentCreated(/*success=*/false);
+    }
+    return;
+  }
 
   desktop_environment_ = std::move(desktop_environment);
+
+#if BUILDFLAG(IS_LINUX)
+  if (enable_security_key) {
+    const base::FilePath& socket_name =
+        SecurityKeyAuthHandlerPosix::GetSecurityKeySocketName();
+    if (!socket_name.empty()) {
+      // Since all socket operations in SecurityKeyAuthHandlerPosix are done on
+      // the caller's sequence, we wrap it with a SequenceBound to run it on the
+      // IO thread.
+      security_key_auth_handler_ =
+          base::SequenceBound<SecurityKeyAuthHandlerPosix>(io_task_runner_);
+
+      // We pass `base::Unretained(this)` as the `client_id` token. This is
+      // safe because the handler only uses it as an opaque key for
+      // comparison and never dereferences it.
+      security_key_auth_handler_
+          .AsyncCall(&SecurityKeyAuthHandler::SetSendMessageCallback)
+          .WithArgs(base::BindPostTaskToCurrentDefault(base::BindRepeating(
+                        &DesktopSessionAgent::OnSecurityKeyMessage,
+                        weak_factory_.GetWeakPtr())),
+                    base::Unretained(this));
+
+      security_key_auth_handler_.AsyncCall(
+          &SecurityKeyAuthHandler::CreateSecurityKeyConnection);
+    } else {
+      LOG(WARNING) << "Security key forwarding is enabled, but the socket name "
+                   << "is empty (e.g. XDG_RUNTIME_DIR is not set). "
+                   << "Forwarding will be disabled.";
+    }
+  }
+#endif
 
   // Create the session controller and set the initial screen resolution.
   screen_controls_ = desktop_environment_->CreateScreenControls();
@@ -706,18 +748,25 @@ void DesktopSessionAgent::OnDesktopEnvironmentCreated(
   session_file_operations_handler_.emplace(
       desktop_environment_->CreateFileOperations());
 
+  // CreateUrlForwarderConfigurator() returns nullptr on platforms that do not
+  // support remote_open_url (such as macOS).
   url_forwarder_configurator_ =
       desktop_environment_->CreateUrlForwarderConfigurator();
 
   // Check and report the initial URL forwarder setup state.
-  url_forwarder_configurator_->IsUrlForwarderSetUp(base::BindOnce(
-      &DesktopSessionAgent::OnCheckUrlForwarderSetUpResult, this));
+  if (url_forwarder_configurator_) {
+    url_forwarder_configurator_->IsUrlForwarderSetUp(base::BindOnce(
+        &DesktopSessionAgent::OnCheckUrlForwarderSetUpResult, this));
+  }
 
   webauthn_state_change_notifier_ =
       desktop_environment_->CreateRemoteWebAuthnStateChangeNotifier();
 
   std::move(callback).Run(
       desktop_session_control_.BindNewEndpointAndPassRemote());
+  if (delegate_) {
+    delegate_->OnDesktopEnvironmentCreated(/*success=*/true);
+  }
 }
 
 void DesktopSessionAgent::OnCheckUrlForwarderSetUpResult(bool is_set_up) {

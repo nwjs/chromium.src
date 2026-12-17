@@ -10,6 +10,7 @@
 #include <map>
 #include <set>
 #include <utility>
+#include <vector>
 
 #include "base/containers/span.h"
 #include "base/feature_list.h"
@@ -37,6 +38,7 @@
 #include "components/sync/base/time.h"
 #include "components/sync/engine/bookmark_update_preprocessing.h"
 #include "components/sync/engine/cancelation_signal.h"
+#include "components/sync/engine/commit_and_get_updates_types.h"
 #include "components/sync/engine/commit_contribution.h"
 #include "components/sync/engine/commit_contribution_impl.h"
 #include "components/sync/engine/cycle/entity_change_metric_recording.h"
@@ -114,8 +116,9 @@ class CommitQueueProxy : public CommitQueue {
 void MaybeAdaptClientTagIfMissing(DataType data_type,
                                   syncer::EntityData& data) {
   CHECK(!data.specifics.has_encrypted());
-  if (!data.client_tag_hash.value().empty()) {
-    // Client tag hash is already set, nothing to do.
+  if (!data.client_tag_hash.value().empty() || data.is_deleted()) {
+    // Client tag hash is already set, or the entity is a deletion (which has
+    // no specifics from which to infer a client tag).
     return;
   }
   // Server does not send any client tags for wallet data entities or valuable
@@ -192,13 +195,15 @@ std::string GetEncryptionKeyName(const sync_pb::SyncEntity& entity) {
 // parameter. The cryptographer must know the decryption key, i.e.
 // cryptographer.CanDecrypt(specifics.encrypted()) must return true.
 //
-// Returns false if the decryption failed. There are no guarantees about the
-// contents of `out` when that happens.
+// Returns false if the decryption failed or if the decrypted specifics do not
+// match `data_type`. There are no guarantees about the contents of `out` when
+// that happens.
 //
 // In theory, this should never fail. Only corrupt or invalid entries could
 // cause this to fail, and no clients are known to create such entries. The
 // failure case is an attempt to be defensive against bad input.
 bool DecryptSpecifics(const Cryptographer& cryptographer,
+                      DataType data_type,
                       const sync_pb::EntitySpecifics& in,
                       sync_pb::EntitySpecifics* out) {
   // Passwords and password sharing invitations have their own encryption
@@ -211,6 +216,15 @@ bool DecryptSpecifics(const Cryptographer& cryptographer,
 
   if (!cryptographer.Decrypt(in.encrypted(), out)) {
     DLOG(ERROR) << "Failed to decrypt a decryptable specifics";
+    return false;
+  }
+  if (out->has_encrypted()) {
+    DLOG(ERROR) << "Decrypted specifics still has encrypted field set";
+    return false;
+  }
+  if (GetDataTypeFromSpecifics(*out) != data_type) {
+    DLOG(ERROR) << "Decrypted specifics data type does not match "
+                << DataTypeToDebugString(data_type);
     return false;
   }
   return true;
@@ -448,8 +462,8 @@ void DataTypeWorker::OnCryptographerChange() {
   // Always try to decrypt, regardless of `encryption_enabled_`. This might
   // add some elements to `pending_updates_`.
   DecryptStoredEntities();
-  bool had_oudated_key_name = UpdateTypeEncryptionKeyName();
-  if (had_oudated_key_name || !pending_updates_.empty()) {
+  bool had_outdated_key_name = UpdateTypeEncryptionKeyName();
+  if (had_outdated_key_name || !pending_updates_.empty()) {
     // Push the newly decrypted updates and/or the new key name to the
     // processor.
     SendPendingUpdatesToProcessorIfReady();
@@ -678,7 +692,8 @@ DataTypeWorker::DecryptionStatus DataTypeWorker::PopulateUpdateResponseData(
     if (!cryptographer.CanDecrypt(specifics.encrypted())) {
       return DECRYPTION_PENDING;
     }
-    if (!DecryptSpecifics(cryptographer, specifics, &data.specifics)) {
+    if (!DecryptSpecifics(cryptographer, data_type, specifics,
+                          &data.specifics)) {
       return FAILED_TO_DECRYPT;
     }
     specifics_were_encrypted = true;

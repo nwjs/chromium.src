@@ -29,6 +29,7 @@
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_cookie_init.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_cookie_list_item.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_cookie_store_delete_options.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
@@ -36,6 +37,7 @@
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/mojo/heap_mojo_remote.h"
+#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 #include "url/origin.h"
@@ -58,7 +60,6 @@ class CookieStoreTest : public testing::Test {
 
   void TearDown() override {
     EXPECT_EQ(std::string(), bad_message_);
-    mojo::SetDefaultProcessErrorHandler(base::NullCallback());
   }
 
   CookieStore* CreateCookieStore(const V8TestingScope& scope) {
@@ -100,10 +101,8 @@ class CookieStoreTest : public testing::Test {
             /*devtools_cookies_setting_overrides=*/
             net::CookieSettingOverrides(),
             /*prefer_bound_cookie_context=*/false,
-            /*cookie_observer=*/mojo::NullRemote())) {
-    mojo::SetDefaultProcessErrorHandler(base::BindRepeating(
-        &CookieStoreTest::OnBadMessage, base::Unretained(this)));
-  }
+            /*is_storage_access_potentially_allowed=*/true,
+            /*cookie_observer=*/mojo::NullRemote())) {}
 
   HeapMojoRemote<network::mojom::blink::RestrictedCookieManager>
   CreateRemoteAndInstallReceiver(const V8TestingScope& scope) {
@@ -131,6 +130,9 @@ class CookieStoreTest : public testing::Test {
   network::CookieSettings cookie_settings_;
   std::unique_ptr<network::RestrictedCookieManager> backend_;
   std::string bad_message_;
+  mojo::ScopedDefaultProcessErrorHandlerForTesting error_handler_{
+      base::BindRepeating(&CookieStoreTest::OnBadMessage,
+                          base::Unretained(this))};
 };
 
 class CookieEventListener : public NativeEventListener {
@@ -524,6 +526,124 @@ TEST_F(CookieStoreTest, EmptyPathUseCounter_NonEmptyPath) {
 
   EXPECT_FALSE(v8_testing_scope.GetDocument().IsUseCounted(
       WebFeature::kCookieStoreEmptyPath));
+}
+
+TEST_F(CookieStoreTest, SetWithPathWithoutTrailingSlash) {
+  V8TestingScope v8_testing_scope((KURL(kDefaultUrl)));
+  CookieStore* cookie_store = CreateCookieStore(v8_testing_scope);
+
+  ScriptState* script_state = v8_testing_scope.GetScriptState();
+  ASSERT_TRUE(script_state);
+  ExceptionState exception_state(v8_testing_scope.GetIsolate());
+
+  EXPECT_THAT(GetAllCookies(), IsEmpty());
+
+  CookieInit* set_options = CookieInit::Create();
+  set_options->setName("cookie-name");
+  set_options->setValue("cookie-value");
+  set_options->setPath("/dashboard");
+
+  ScriptPromise<IDLUndefined> promise =
+      cookie_store->set(script_state, set_options, exception_state);
+  ScriptPromiseTester promise_tester(script_state, promise);
+  promise_tester.WaitUntilSettled();
+  EXPECT_FALSE(exception_state.HadException());
+  EXPECT_TRUE(promise_tester.IsFulfilled());
+  EXPECT_THAT(
+      GetAllCookies(),
+      ElementsAre(AllOf(
+          net::MatchesCookieNameValue("cookie-name", "cookie-value"),
+          Property("Path", &net::CanonicalCookie::Path, "/dashboard"))));
+}
+
+TEST_F(CookieStoreTest, SetWithPathWithoutTrailingSlash_FeatureDisabled) {
+  ScopedCookieStoreAPINoTrailingSlashInPathForTest feature_disabled(false);
+  V8TestingScope v8_testing_scope((KURL(kDefaultUrl)));
+  CookieStore* cookie_store = CreateCookieStore(v8_testing_scope);
+
+  ScriptState* script_state = v8_testing_scope.GetScriptState();
+  ASSERT_TRUE(script_state);
+  ExceptionState exception_state(v8_testing_scope.GetIsolate());
+
+  EXPECT_THAT(GetAllCookies(), IsEmpty());
+
+  CookieInit* set_options = CookieInit::Create();
+  set_options->setName("cookie-name");
+  set_options->setValue("cookie-value");
+  set_options->setPath("/dashboard");
+
+  ScriptPromise<IDLUndefined> promise =
+      cookie_store->set(script_state, set_options, exception_state);
+  ScriptPromiseTester promise_tester(script_state, promise);
+  promise_tester.WaitUntilSettled();
+  EXPECT_FALSE(exception_state.HadException());
+  EXPECT_TRUE(promise_tester.IsFulfilled());
+  EXPECT_THAT(
+      GetAllCookies(),
+      ElementsAre(AllOf(
+          net::MatchesCookieNameValue("cookie-name", "cookie-value"),
+          Property("Path", &net::CanonicalCookie::Path, "/dashboard/"))));
+}
+
+TEST_F(CookieStoreTest, DeleteWithPathWithoutTrailingSlash) {
+  V8TestingScope v8_testing_scope((KURL(kDefaultUrl)));
+  CookieStore* cookie_store = CreateCookieStore(v8_testing_scope);
+
+  ScriptState* script_state = v8_testing_scope.GetScriptState();
+  ASSERT_TRUE(script_state);
+  ExceptionState exception_state(v8_testing_scope.GetIsolate());
+
+  SetCookie("cookie-name=cookie-value; Path=/dashboard");
+  EXPECT_THAT(
+      GetAllCookies(),
+      ElementsAre(AllOf(
+          net::MatchesCookieNameValue("cookie-name", "cookie-value"),
+          Property("Path", &net::CanonicalCookie::Path, "/dashboard"))));
+
+  CookieStoreDeleteOptions* delete_options = CookieStoreDeleteOptions::Create();
+  delete_options->setName("cookie-name");
+  delete_options->setPath("/dashboard");
+
+  ScriptPromise<IDLUndefined> promise =
+      cookie_store->Delete(script_state, delete_options, exception_state);
+  ScriptPromiseTester promise_tester(script_state, promise);
+  promise_tester.WaitUntilSettled();
+  EXPECT_FALSE(exception_state.HadException());
+  EXPECT_TRUE(promise_tester.IsFulfilled());
+  EXPECT_THAT(GetAllCookies(), IsEmpty());
+}
+
+TEST_F(CookieStoreTest, DeleteWithPathWithoutTrailingSlash_FeatureDisabled) {
+  ScopedCookieStoreAPINoTrailingSlashInPathForTest feature_disabled(false);
+  V8TestingScope v8_testing_scope((KURL(kDefaultUrl)));
+  CookieStore* cookie_store = CreateCookieStore(v8_testing_scope);
+
+  ScriptState* script_state = v8_testing_scope.GetScriptState();
+  ASSERT_TRUE(script_state);
+  ExceptionState exception_state(v8_testing_scope.GetIsolate());
+
+  SetCookie("cookie-name=cookie-value; Path=/dashboard");
+  EXPECT_THAT(
+      GetAllCookies(),
+      ElementsAre(AllOf(
+          net::MatchesCookieNameValue("cookie-name", "cookie-value"),
+          Property("Path", &net::CanonicalCookie::Path, "/dashboard"))));
+
+  CookieStoreDeleteOptions* delete_options = CookieStoreDeleteOptions::Create();
+  delete_options->setName("cookie-name");
+  delete_options->setPath("/dashboard");
+
+  ScriptPromise<IDLUndefined> promise =
+      cookie_store->Delete(script_state, delete_options, exception_state);
+  ScriptPromiseTester promise_tester(script_state, promise);
+  promise_tester.WaitUntilSettled();
+  EXPECT_FALSE(exception_state.HadException());
+  EXPECT_TRUE(promise_tester.IsFulfilled());
+  EXPECT_THAT(
+      GetAllCookies(),
+      ElementsAre(AllOf(
+          net::MatchesCookieNameValue("cookie-name", "cookie-value"),
+          Property("Path", &net::CanonicalCookie::Path, "/dashboard"))));
 }
 
 TEST_F(CookieStoreTest, MaxAgeFeatureDisabled) {

@@ -25,14 +25,13 @@
 #include "chrome/browser/ash/login/demo_mode/demo_session.h"
 #include "chrome/browser/ash/system_web_apps/apps/personalization_app/personalization_app_utils.h"
 #include "chrome/browser/ash/wallpaper_handlers/wallpaper_fetcher_delegate.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/feedback/show_feedback_page.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/ash/wallpaper/wallpaper_controller_client_impl.h"
 #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chromeos/ash/components/demo_mode/utils/demo_session_utils.h"
-#include "chromeos/strings/grit/chromeos_strings.h"
+#include "chromeos/resources/grit/chromeos_strings.h"
 #include "components/feedback/feedback_constants.h"
 #include "components/manta/manta_service.h"
 #include "components/manta/manta_status.h"
@@ -108,14 +107,16 @@ void PersonalizationAppSeaPenProviderBase::BindInterface(
   sea_pen_receiver_.Bind(std::move(receiver));
 }
 
-bool PersonalizationAppSeaPenProviderBase::IsEligibleForSeaPen() {
-  return ::ash::personalization_app::IsEligibleForSeaPen(profile_);
+bool PersonalizationAppSeaPenProviderBase::IsEligibleForSeaPen(
+    const variations::VariationsService& variations_service) {
+  return personalization_app::IsEligibleForSeaPen(variations_service, profile_);
 }
 
-bool PersonalizationAppSeaPenProviderBase::IsEligibleForSeaPenTextInput() {
-  // TODO(crbug.com/404133902): Avoid using g_browser_process.
-  return ::ash::personalization_app::IsEligibleForSeaPenTextInput(
-      profile_, g_browser_process->GetApplicationLocale());
+bool PersonalizationAppSeaPenProviderBase::IsEligibleForSeaPenTextInput(
+    const base::i18n::LanguageTag& app_locale,
+    const variations::VariationsService& variations_service) {
+  return personalization_app::IsEligibleForSeaPenTextInput(
+      app_locale, variations_service, profile_);
 }
 
 bool PersonalizationAppSeaPenProviderBase::IsManagedSeaPenEnabled() {

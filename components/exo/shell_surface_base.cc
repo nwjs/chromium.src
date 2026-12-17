@@ -557,6 +557,10 @@ void ShellSurfaceBase::SetSystemModal(bool system_modal) {
     return;
 
   if (system_modal) {
+    if (is_menu_) {
+      LOG(ERROR) << "Cannot set system modal on a menu surface";
+      return;
+    }
     SecurityDelegate* security = GetSecurityDelegate();
     if (!security || !security->CanSetSystemModal()) {
       return;
@@ -1023,6 +1027,10 @@ void ShellSurfaceBase::SetPersistable(bool persistable) {
 }
 
 void ShellSurfaceBase::SetMenu() {
+  if (system_modal_) {
+    LOG(ERROR) << "Cannot set menu on a system modal surface";
+    return;
+  }
   is_menu_ = true;
 }
 
@@ -1557,7 +1565,7 @@ void ShellSurfaceBase::OnCaptureChanged(aura::Window* lost_capture,
   // Use index instead of iterator because the vector grows during the
   // iteration.
   for (size_t i = 0; i < all.size(); ++i) {
-    const std::vector<raw_ptr<aura::Window, VectorExperimental>>& children =
+    const std::vector<raw_ptr<aura::Window, DanglingUntriaged>>& children =
         wm::GetTransientChildren(all[i].first);
     for (aura::Window* child : children) {
       const bool to_close =
@@ -2174,10 +2182,18 @@ void ShellSurfaceBase::UpdateShadow() {
     // Surfaces that can't be activated are usually menus and tooltips. Use a
     // small style shadow for them.
     if (!CanActivate()) {
-      decoration->GetSourceAs<ui::decoration::Shadow>()->SetElevation(
-          wm::kShadowElevationMenuOrTooltip);
+      if (auto* shadow = wm::DecorationController::GetShadowForWindow(window)) {
+        shadow->SetElevation(wm::kShadowElevationMenuOrTooltip);
+      }
     }
 
+    UpdateShadowRoundedCorners();
+  } else if (wm::DecorationController::GetHighlightBorderForWindow(window)) {
+    if (!window->GetProperty(aura::client::kUseWindowBoundsForShadow)) {
+      decoration->SetContentBounds(shadow_bounds_.has_value()
+                                       ? GetShadowBounds()
+                                       : gfx::Rect(window->bounds().size()));
+    }
     UpdateShadowRoundedCorners();
   }
 

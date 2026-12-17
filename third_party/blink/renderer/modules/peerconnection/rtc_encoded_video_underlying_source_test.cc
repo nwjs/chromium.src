@@ -6,6 +6,8 @@
 
 #include <memory>
 
+#include "base/run_loop.h"
+#include "base/task/thread_pool.h"
 #include "base/test/mock_callback.h"
 #include "base/test/scoped_feature_list.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -221,6 +223,270 @@ TEST_F(RTCEncodedVideoUnderlyingSourceTest,
   EXPECT_CALL(disconnect_callback_, Run()).Times(1);
   EXPECT_EQ(optimizer.PerformInProcessOptimization(v8_scope.GetScriptState()),
             nullptr);
+}
+
+TEST_F(RTCEncodedVideoUnderlyingSourceTest,
+       PendingKeyFrameRequestResolvedOnKeyFrame) {
+  V8TestingScope v8_scope;
+  ScriptState* script_state = v8_scope.GetScriptState();
+  auto* source = CreateSource(script_state);
+  ReadableStream::CreateWithCountQueueingStrategy(script_state, source, 0);
+
+  auto* resolver =
+      MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+  ScriptPromiseTester promise_tester(script_state, resolver->Promise());
+  source->AddPendingKeyFrameRequest({g_empty_string}, resolver);
+
+  // Delta frame should not resolve the pending keyframe request.
+  auto delta_frame =
+      std::make_unique<testing::NiceMock<MockTransformableVideoFrame>>();
+  ON_CALL(*delta_frame, IsKeyFrame()).WillByDefault(testing::Return(false));
+  source->OnFrameFromSource(std::move(delta_frame));
+  v8_scope.PerformMicrotaskCheckpoint();
+  EXPECT_FALSE(promise_tester.IsFulfilled());
+
+  // Keyframe should resolve the pending request.
+  auto key_frame =
+      std::make_unique<testing::NiceMock<MockTransformableVideoFrame>>();
+  ON_CALL(*key_frame, IsKeyFrame()).WillByDefault(testing::Return(true));
+  source->OnFrameFromSource(std::move(key_frame));
+  promise_tester.WaitUntilSettled();
+  EXPECT_TRUE(promise_tester.IsFulfilled());
+
+  EXPECT_CALL(disconnect_callback_, Run());
+  source->Close();
+}
+
+TEST_F(RTCEncodedVideoUnderlyingSourceTest, PendingKeyFrameRequestMatchesRid) {
+  V8TestingScope v8_scope;
+  ScriptState* script_state = v8_scope.GetScriptState();
+  auto* source = CreateSource(script_state);
+  ReadableStream::CreateWithCountQueueingStrategy(script_state, source, 0);
+
+  auto* resolver =
+      MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+  ScriptPromiseTester promise_tester(script_state, resolver->Promise());
+  source->AddPendingKeyFrameRequest({"1"}, resolver);
+
+  // Keyframe for rid "0" should not resolve the request for rid "1".
+  auto frame_rid0 =
+      std::make_unique<testing::NiceMock<MockTransformableVideoFrame>>();
+  ON_CALL(*frame_rid0, IsKeyFrame()).WillByDefault(testing::Return(true));
+  ON_CALL(*frame_rid0, Rid())
+      .WillByDefault(testing::Return(std::optional<std::string>("0")));
+  source->OnFrameFromSource(std::move(frame_rid0));
+  v8_scope.PerformMicrotaskCheckpoint();
+  EXPECT_FALSE(promise_tester.IsFulfilled());
+
+  // Keyframe for rid "1" should resolve the request.
+  auto frame_rid1 =
+      std::make_unique<testing::NiceMock<MockTransformableVideoFrame>>();
+  ON_CALL(*frame_rid1, IsKeyFrame()).WillByDefault(testing::Return(true));
+  ON_CALL(*frame_rid1, Rid())
+      .WillByDefault(testing::Return(std::optional<std::string>("1")));
+  source->OnFrameFromSource(std::move(frame_rid1));
+  promise_tester.WaitUntilSettled();
+  EXPECT_TRUE(promise_tester.IsFulfilled());
+
+  EXPECT_CALL(disconnect_callback_, Run());
+  source->Close();
+}
+
+TEST_F(RTCEncodedVideoUnderlyingSourceTest,
+       PendingKeyFrameRequestWaitsForAllRids) {
+  V8TestingScope v8_scope;
+  ScriptState* script_state = v8_scope.GetScriptState();
+  auto* source = CreateSource(script_state);
+  ReadableStream::CreateWithCountQueueingStrategy(script_state, source, 0);
+
+  auto* resolver =
+      MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+  ScriptPromiseTester promise_tester(script_state, resolver->Promise());
+  source->AddPendingKeyFrameRequest({"0", "1"}, resolver);
+
+  // Keyframe for rid "0" removes "0" but leaves the request pending for "1".
+  auto frame_rid0 =
+      std::make_unique<testing::NiceMock<MockTransformableVideoFrame>>();
+  ON_CALL(*frame_rid0, IsKeyFrame()).WillByDefault(testing::Return(true));
+  ON_CALL(*frame_rid0, Rid())
+      .WillByDefault(testing::Return(std::optional<std::string>("0")));
+  source->OnFrameFromSource(std::move(frame_rid0));
+  v8_scope.PerformMicrotaskCheckpoint();
+  EXPECT_FALSE(promise_tester.IsFulfilled());
+
+  // Delta frame for rid "1" does not resolve the request.
+  auto delta_rid1 =
+      std::make_unique<testing::NiceMock<MockTransformableVideoFrame>>();
+  ON_CALL(*delta_rid1, IsKeyFrame()).WillByDefault(testing::Return(false));
+  ON_CALL(*delta_rid1, Rid())
+      .WillByDefault(testing::Return(std::optional<std::string>("1")));
+  source->OnFrameFromSource(std::move(delta_rid1));
+  v8_scope.PerformMicrotaskCheckpoint();
+  EXPECT_FALSE(promise_tester.IsFulfilled());
+
+  // Keyframe for rid "1" completes the set and resolves the request.
+  auto frame_rid1 =
+      std::make_unique<testing::NiceMock<MockTransformableVideoFrame>>();
+  ON_CALL(*frame_rid1, IsKeyFrame()).WillByDefault(testing::Return(true));
+  ON_CALL(*frame_rid1, Rid())
+      .WillByDefault(testing::Return(std::optional<std::string>("1")));
+  source->OnFrameFromSource(std::move(frame_rid1));
+  promise_tester.WaitUntilSettled();
+  EXPECT_TRUE(promise_tester.IsFulfilled());
+
+  EXPECT_CALL(disconnect_callback_, Run());
+  source->Close();
+}
+
+TEST_F(RTCEncodedVideoUnderlyingSourceTest,
+       OverlappingPendingKeyFrameRequestsResolveIndependently) {
+  V8TestingScope v8_scope;
+  ScriptState* script_state = v8_scope.GetScriptState();
+  auto* source = CreateSource(script_state);
+  ReadableStream::CreateWithCountQueueingStrategy(script_state, source, 0);
+
+  auto* resolver1 =
+      MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+  ScriptPromiseTester tester1(script_state, resolver1->Promise());
+  source->AddPendingKeyFrameRequest({"0"}, resolver1);
+
+  auto* resolver2 =
+      MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+  ScriptPromiseTester tester2(script_state, resolver2->Promise());
+  source->AddPendingKeyFrameRequest({"0", "1"}, resolver2);
+
+  // Keyframe for rid "0" resolves the {"0"} request, while {"0", "1"} remains
+  // pending waiting for "1".
+  auto frame_rid0 =
+      std::make_unique<testing::NiceMock<MockTransformableVideoFrame>>();
+  ON_CALL(*frame_rid0, IsKeyFrame()).WillByDefault(testing::Return(true));
+  ON_CALL(*frame_rid0, Rid())
+      .WillByDefault(testing::Return(std::optional<std::string>("0")));
+  source->OnFrameFromSource(std::move(frame_rid0));
+  tester1.WaitUntilSettled();
+  EXPECT_TRUE(tester1.IsFulfilled());
+  EXPECT_FALSE(tester2.IsFulfilled());
+
+  // Keyframe for rid "1" resolves the {"0", "1"} request.
+  auto frame_rid1 =
+      std::make_unique<testing::NiceMock<MockTransformableVideoFrame>>();
+  ON_CALL(*frame_rid1, IsKeyFrame()).WillByDefault(testing::Return(true));
+  ON_CALL(*frame_rid1, Rid())
+      .WillByDefault(testing::Return(std::optional<std::string>("1")));
+  source->OnFrameFromSource(std::move(frame_rid1));
+  tester2.WaitUntilSettled();
+  EXPECT_TRUE(tester2.IsFulfilled());
+
+  EXPECT_CALL(disconnect_callback_, Run());
+  source->Close();
+}
+
+TEST_F(RTCEncodedVideoUnderlyingSourceTest,
+       PendingKeyFrameRequestDetachedOnCancelAndAfterClose) {
+  V8TestingScope v8_scope;
+  ScriptState* script_state = v8_scope.GetScriptState();
+  auto* source = CreateSource(script_state);
+  auto* stream =
+      ReadableStream::CreateWithCountQueueingStrategy(script_state, source, 0);
+
+  auto* resolver1 =
+      MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+  ScriptPromiseTester tester1(script_state, resolver1->Promise());
+  source->AddPendingKeyFrameRequest({g_empty_string}, resolver1);
+
+  EXPECT_CALL(disconnect_callback_, Run());
+  stream->cancel(script_state, v8_scope.GetExceptionState());
+  v8_scope.PerformMicrotaskCheckpoint();
+
+  // Adding a request after Cancel() detaches immediately.
+  auto* resolver2 =
+      MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+  ScriptPromiseTester tester2(script_state, resolver2->Promise());
+  source->AddPendingKeyFrameRequest({g_empty_string}, resolver2);
+
+  resolver1 = nullptr;
+  resolver2 = nullptr;
+  ThreadState::Current()->CollectAllGarbageForTesting();
+  v8_scope.PerformMicrotaskCheckpoint();
+  EXPECT_FALSE(tester1.IsFulfilled());
+  EXPECT_FALSE(tester1.IsRejected());
+  EXPECT_FALSE(tester2.IsFulfilled());
+  EXPECT_FALSE(tester2.IsRejected());
+}
+
+TEST_F(RTCEncodedVideoUnderlyingSourceTest, RemovePendingKeyFrameRequest) {
+  V8TestingScope v8_scope;
+  ScriptState* script_state = v8_scope.GetScriptState();
+  auto* source = CreateSource(script_state);
+  ReadableStream::CreateWithCountQueueingStrategy(script_state, source, 0);
+
+  auto* resolver =
+      MakeGarbageCollected<ScriptPromiseResolver<IDLUndefined>>(script_state);
+  source->AddPendingKeyFrameRequest({"0"}, resolver);
+  EXPECT_TRUE(source->RemovePendingKeyFrameRequest(resolver));
+  EXPECT_FALSE(source->RemovePendingKeyFrameRequest(resolver));
+  resolver->Detach();
+
+  EXPECT_CALL(disconnect_callback_, Run());
+  source->Close();
+}
+
+TEST_F(RTCEncodedVideoUnderlyingSourceTest,
+       TransformerCallbackDropsFrameOnWrongThread) {
+  auto background_runner = base::ThreadPool::CreateSingleThreadTaskRunner({});
+
+  CrossThreadRepeatingFunction<void(
+      std::unique_ptr<webrtc::TransformableVideoFrameInterface>)>
+      callback;
+  {
+    V8TestingScope v8_scope;
+    ScriptState* script_state = v8_scope.GetScriptState();
+    auto* source = CreateSource(script_state);
+    auto* stream = ReadableStream::CreateWithCountQueueingStrategy(script_state,
+                                                                   source, 0);
+    callback = source->CreateTransformerCallback();
+
+    NonThrowableExceptionState exception_state;
+    auto* reader =
+        stream->GetDefaultReaderForTesting(script_state, exception_state);
+    ScriptPromiseTester read_tester(
+        script_state, reader->read(script_state, exception_state));
+
+    // Invoking on a different thread must drop the frame without touching the
+    // source (unwrapping the CrossThreadHandle on a non-creation thread would
+    // hit a CHECK).
+    base::RunLoop wrong_thread_loop;
+    background_runner->PostTaskAndReply(
+        FROM_HERE,
+        base::BindOnce(
+            [](decltype(callback)* cb) {
+              cb->Run(std::make_unique<MockTransformableVideoFrame>());
+            },
+            base::Unretained(&callback)),
+        wrong_thread_loop.QuitClosure());
+    wrong_thread_loop.Run();
+    EXPECT_FALSE(read_tester.IsFulfilled());
+
+    // Invoking on the creation thread delivers the frame normally.
+    callback.Run(std::make_unique<MockTransformableVideoFrame>());
+    read_tester.WaitUntilSettled();
+    EXPECT_TRUE(read_tester.IsFulfilled());
+
+    EXPECT_CALL(disconnect_callback_, Run());
+  }
+
+  // Invoking on a different thread after the context has been destroyed must
+  // still safely drop the frame without dereferencing the source.
+  base::RunLoop after_destroy_loop;
+  background_runner->PostTaskAndReply(
+      FROM_HERE,
+      base::BindOnce(
+          [](decltype(callback)* cb) {
+            cb->Run(std::make_unique<MockTransformableVideoFrame>());
+          },
+          base::Unretained(&callback)),
+      after_destroy_loop.QuitClosure());
+  after_destroy_loop.Run();
 }
 
 }  // namespace blink

@@ -28,6 +28,8 @@ pkg.depend(
         repo = "infra/chromium",
         ref = "refs/heads/main",
         path = "starlark-libs/chromium-luci",
-        revision = "1ac486c7d3604e72ef386ec198865877529c342b",
+        # LINT.IfChange(chromium_luci_revision)
+        revision = "0c94eca41017b13a587598dcf9db7d378477304d",
+        # LINT.ThenChange(//infra/config/PACKAGE.star:chromium_luci_revision)
     ),
 )

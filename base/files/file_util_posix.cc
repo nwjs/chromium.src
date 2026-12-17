@@ -88,7 +88,7 @@ namespace {
 // which it replaces in place with a unique suffix.
 constexpr size_t kMkstempSuffixLength = 6u;
 
-#if BUILDFLAG(IS_MAC)
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 // Helper for VerifyPathControlledByUser.
 bool VerifySpecificPathControlledByUser(const FilePath& path,
                                         uid_t owner_uid,
@@ -708,6 +708,54 @@ bool IsVisibleToUser(const FilePath& path) {
 }
 
 #endif  // BUILDFLAG(IS_CHROMEOS)
+
+#if BUILDFLAG(IS_ANDROID)
+int ReadAndroidFileStream(void* cookie, char* buf, int size) {
+  if (size < 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  auto* file = static_cast<File*>(cookie);
+  ssize_t bytes_read;
+  int saved_errno = 0;
+  {
+    ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
+    bytes_read = HANDLE_EINTR(
+        read(file->GetPlatformFile(), buf, checked_cast<size_t>(size)));
+    if (bytes_read < 0) {
+      saved_errno = errno;
+    }
+  }
+  if (bytes_read < 0) {
+    errno = saved_errno;
+    return -1;
+  }
+  return checked_cast<int>(bytes_read);
+}
+
+fpos64_t SeekAndroidFileStream(void* cookie, fpos64_t offset, int whence) {
+  auto* file = static_cast<File*>(cookie);
+  fpos64_t pos;
+  int saved_errno = 0;
+  {
+    ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
+    pos = lseek64(file->GetPlatformFile(), offset, whence);
+    if (pos == static_cast<fpos64_t>(-1)) {
+      saved_errno = errno;
+    }
+  }
+  if (pos == static_cast<fpos64_t>(-1)) {
+    errno = saved_errno;
+  }
+  return pos;
+}
+
+int CloseAndroidFileStream(void* cookie) {
+  std::unique_ptr<File> file(static_cast<File*>(cookie));
+  file->Close();
+  return 0;
+}
+#endif  // BUILDFLAG(IS_ANDROID)
 
 }  // namespace
 
@@ -1356,17 +1404,27 @@ FILE* OpenFile(const FilePath& filename, base::cstring_view mode) {
   FILE* result = nullptr;
 #if BUILDFLAG(IS_ANDROID)
   if (filename.IsContentUri() || filename.IsVirtualDocumentPath()) {
-    std::optional<FilePath> content_uri = base::ResolveToContentUri(filename);
-    if (!content_uri) {
+    // TODO(crbug.com/428129200): Support modes other than read-only.
+    if (mode != "r" && mode != "rb") {
       return nullptr;
     }
-    // TODO(crbug.com/428129200): use mode.
-    int fd = internal::ContentUriGetFd(internal::OpenContentUri(
-        *content_uri, File::FLAG_OPEN | File::FLAG_READ));
-    if (fd < 0) {
+    auto file =
+        std::make_unique<File>(filename, File::FLAG_OPEN | File::FLAG_READ);
+    if (!file->IsValid()) {
       return nullptr;
     }
-    return fdopen(fd, mode.c_str());
+    // Wrap `File` with `funopen64()` so `java_parcel_file_descriptor_` stays
+    // open until `fclose()` runs; closing it early drops the provider
+    // connection and fires `OnCloseListener` while reads are still in flight.
+    // `writefn` is null because only read-only modes are accepted above.
+    FILE* stream =
+        funopen64(file.get(), &ReadAndroidFileStream, /*writefn=*/nullptr,
+                  &SeekAndroidFileStream, &CloseAndroidFileStream);
+    if (!stream) {
+      return nullptr;
+    }
+    file.release();
+    return stream;
   }
 #endif
 #if BUILDFLAG(IS_APPLE)
@@ -1605,7 +1663,7 @@ bool SetCurrentDirectory(const FilePath& path) {
   return chdir(path.value().c_str()) == 0;
 }
 
-#if BUILDFLAG(IS_MAC)
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 bool VerifyPathControlledByUser(const FilePath& base,
                                 const FilePath& path,
                                 uid_t owner_uid,
@@ -1643,7 +1701,9 @@ bool VerifyPathControlledByUser(const FilePath& base,
   }
   return true;
 }
+#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
+#if BUILDFLAG(IS_MAC)
 bool VerifyPathControlledByAdmin(const FilePath& path) {
   constexpr unsigned kRootUid = 0;
   const FilePath kFileSystemRoot("/");

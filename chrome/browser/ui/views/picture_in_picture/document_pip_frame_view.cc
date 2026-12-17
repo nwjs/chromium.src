@@ -37,10 +37,9 @@
 #include "components/security_state/core/security_state.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h"
-#include "components/webapps/isolated_web_apps/scheme.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_constants.h"
-#include "extensions/buildflags/buildflags.h"
 #include "media/base/media_switches.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/hit_test.h"
@@ -75,10 +74,13 @@
 #include "ui/views/widget/widget_delegate.h"
 #include "ui/views/window/window_shape.h"
 #include "url/gurl.h"
+#include "url/origin.h"
+#include "url/scheme_host_port.h"
+#include "url/url_constants.h"
 
-#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-#include "extensions/common/constants.h"
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+#if BUILDFLAG(IS_CHROMEOS)
+#include "chrome/browser/ui/views/picture_in_picture/picture_in_picture_pin_button.h"
+#endif
 
 namespace {
 
@@ -272,11 +274,46 @@ class DocumentPipFrameView::LocationBarModelDelegateImpl
 bool DocumentPipFrameView::LocationBarModelDelegateImpl::GetURL(
     GURL* url) const {
   CHECK(url);
-  if (content::WebContents* const web_contents = GetActiveWebContents()) {
-    *url = web_contents->GetLastCommittedURL();
+  content::WebContents* const web_contents = GetActiveWebContents();
+  if (!web_contents) {
+    return false;
+  }
+
+  const GURL& committed_url = web_contents->GetLastCommittedURL();
+  if (committed_url.IsStandard() && !committed_url.SchemeIsFileSystem()) {
+    *url = committed_url;
     return true;
   }
-  return false;
+
+  // For non-standard URLs (such as blob: or about:blank) and filesystem: URLs,
+  // kFormatUrlTrimAfterHost does not trim the path, query, or fragment. Use the
+  // committed origin's tuple (or precursor tuple if opaque) so the title bar
+  // displays the responsible origin rather than untrimmed URL content.
+  if (content::RenderFrameHost* const main_frame =
+          web_contents->GetPrimaryMainFrame()) {
+    const url::SchemeHostPort& tuple =
+        main_frame->GetLastCommittedOrigin().GetTupleOrPrecursorTupleIfOpaque();
+    if (tuple.IsValid()) {
+      *url = tuple.GetURL();
+      return true;
+    }
+  }
+
+  const url::Origin committed_origin = url::Origin::Create(committed_url);
+  const url::SchemeHostPort& url_tuple =
+      committed_origin.GetTupleOrPrecursorTupleIfOpaque();
+  if (url_tuple.IsValid()) {
+    *url = url_tuple.GetURL();
+    return true;
+  }
+
+  if (committed_url.is_empty()) {
+    *url = GURL();
+    return true;
+  }
+  *url = GURL(committed_url.IsAboutSrcdoc() ? url::kAboutSrcdocURL
+                                            : url::kAboutBlankURL);
+  return true;
 }
 
 bool DocumentPipFrameView::LocationBarModelDelegateImpl::
@@ -447,6 +484,20 @@ DocumentPipFrameView::DocumentPipFrameView(DocumentPipHost* host)
         button_container_view_->AddChildView(std::move(image_view)));
   }
 
+#if BUILDFLAG(IS_CHROMEOS)
+  // Create the pin button, which toggles the window manager's auto layout of
+  // the PiP window. Wrap it in a fixed-size placeholder for the same reason as
+  // the back-to-tab button below.
+  if (PictureInPicturePinButton::IsEnabled()) {
+    auto pin_wrapper = std::make_unique<views::View>();
+    pin_wrapper->SetUseDefaultFillLayout(true);
+    pin_button_ = pin_wrapper->AddChildView(
+        std::make_unique<PictureInPicturePinButton>());
+    pin_wrapper->SetPreferredSize(pin_button_->GetPreferredSize());
+    button_container_view_->AddChildView(std::move(pin_wrapper));
+  }
+#endif
+
   // Create the back-to-tab button if allowed.
 
   if (!disallow_return_to_opener) {
@@ -520,6 +571,11 @@ DocumentPipFrameView::DocumentPipFrameView(DocumentPipHost* host)
   // animated, and starts in the active state.
   animation_controller_ = std::make_unique<PipTopBarAnimationController>(
       this, back_to_tab_button_, close_image_button_, content_setting_views_);
+#if BUILDFLAG(IS_CHROMEOS)
+  if (pin_button_) {
+    animation_controller_->SetPinButton(pin_button_);
+  }
+#endif
 
   // If the window manager wants us to display an overlay, get it. In practice
   // this is the auto-PiP Allow / Block content-setting UI, shown when a site
@@ -601,6 +657,12 @@ int DocumentPipFrameView::NonClientHitTest(const gfx::Point& point) {
   // hidden, so gate on the top bar's active state to avoid hit-testing the
   // hidden buttons.
   const bool top_bar_active = animation_controller_->is_top_bar_active();
+#if BUILDFLAG(IS_CHROMEOS)
+  if (pin_button_ && top_bar_active &&
+      ConvertControlBoundsToFrame(pin_button_).Contains(point)) {
+    return HTCLIENT;
+  }
+#endif
   if (back_to_tab_button_ && top_bar_active &&
       ConvertControlBoundsToFrame(back_to_tab_button_).Contains(point)) {
     return HTCLIENT;
@@ -840,22 +902,14 @@ void DocumentPipFrameView::UpdateOriginAndSecurity() {
   window_title_->SetText(url_text);
   origin_chip_->GetViewAccessibility().SetDescription(url_text);
 
-  // Pick the elision direction by scheme, mirroring
-  // PictureInPictureBrowserFrameView. For file URLs we elide the tail, since
-  // the file name/query can be crafted to look like an origin (spoofing). For
-  // HTTPS URLs we elide the head, since everything but the origin is removed
-  // for display, so a long origin could otherwise be pushed out of view.
-  gfx::ElideBehavior elide_behavior =
-      url.SchemeIsFile() ? gfx::ELIDE_TAIL : gfx::ELIDE_HEAD;
-  // Extension and isolated-app URLs are like file URLs: the tail is the
-  // spoofable part, so elide it.
-#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-  if (url.SchemeIs(extensions::kExtensionScheme) ||
-      url.SchemeIs(webapps::kIsolatedAppScheme)) {
-    elide_behavior = gfx::ELIDE_TAIL;
-  }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-  window_title_->SetElideBehavior(elide_behavior);
+  // Only head-elide hierarchical HTTP/HTTPS URLs, where kFormatUrlTrimAfterHost
+  // strips everything after the host/port and the registrable domain is at the
+  // end. For all other schemes (e.g. file:, chrome:, chrome-extension:,
+  // isolated-app:, about:), elide the tail so that a crafted suffix cannot
+  // spoof an origin. Mirrors PictureInPictureBrowserFrameView.
+  window_title_->SetElideBehavior(
+      (url.SchemeIsHTTPOrHTTPS() && !url.GetHost().empty()) ? gfx::ELIDE_HEAD
+                                                            : gfx::ELIDE_TAIL);
 
   const security_state::SecurityLevel security_level =
       location_bar_model_->GetSecurityLevel();

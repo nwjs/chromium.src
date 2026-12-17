@@ -59,7 +59,7 @@ webauthn::DeviceAuthFetchResult ErrorResult() {
 }
 
 std::unique_ptr<KeyedService> BuildMockDeviceAuthorizationService(
-    ProfileIOS* profile) {
+    ProfileIOS& profile) {
   auto service = std::make_unique<webauthn::MockDeviceAuthorizationService>();
   ON_CALL(*service, GetOrFetchKeys)
       .WillByDefault(RunOnceCallbackRepeatedly<0>(ErrorResult()));
@@ -79,11 +79,11 @@ class DeviceAuthorizationProfileAgentTest : public PlatformTest {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         IdentityManagerFactory::GetInstance(),
-        base::BindRepeating(IdentityTestEnvironmentBrowserStateAdaptor::
-                                BuildIdentityManagerForTests));
+        base::BindOnce(&IdentityTestEnvironmentBrowserStateAdaptor::
+                           BuildIdentityManagerForTests));
     builder.AddTestingFactory(
         IOSDeviceAuthorizationServiceFactory::GetInstance(),
-        base::BindRepeating(&BuildMockDeviceAuthorizationService));
+        base::BindOnce(&BuildMockDeviceAuthorizationService));
     profile_ = std::move(builder).Build();
   }
 

@@ -11,14 +11,19 @@
 
 namespace default_browser {
 
+FakeDefaultBrowserSetter::FakeDefaultBrowserSetter(
+    DefaultBrowserState state,
+    DefaultBrowserSetterType type)
+    : state_(state), type_(type) {}
+
 DefaultBrowserSetterType FakeDefaultBrowserSetter::GetType() const {
-  return DefaultBrowserSetterType::kShellIntegration;
+  return type_;
 }
 
 void FakeDefaultBrowserSetter::Execute(
     DefaultBrowserSetterCompletionCallback on_complete,
     const ExecuteParams& /*params*/) {
-  std::move(on_complete).Run(DefaultBrowserState::IS_DEFAULT);
+  std::move(on_complete).Run(state_);
 }
 
 }  // namespace default_browser

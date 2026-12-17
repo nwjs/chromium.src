@@ -84,6 +84,7 @@ export class LocationBarElement extends CrLitElement implements
       isPopupOpen: {type: Boolean},
       touchUi: {type: Boolean},
       waitForState: {type: Boolean},
+      chipsKeyboardNavigable: {type: Boolean},
     };
   }
 
@@ -105,9 +106,12 @@ export class LocationBarElement extends CrLitElement implements
   // state arrives shows the empty location bar.
   accessor waitForState: boolean = false;
 
+  accessor chipsKeyboardNavigable: boolean = true;
+
   private browserProxy_: BrowserProxy = BrowserProxyImpl.getInstance();
   private focusState_: boolean = false;
   private contentRendered_: boolean = false;
+  private onWindowFocus_ = () => this.updateFocusWithin_(/*forceNotify=*/ true);
 
   override connectedCallback() {
     super.connectedCallback();
@@ -115,8 +119,15 @@ export class LocationBarElement extends CrLitElement implements
     // specifically want the events from child elements.
     this.addEventListener('focusin', this.onFocusin_.bind(this));
     this.addEventListener('focusout', this.onFocusout_.bind(this));
-    // We also need blur for document losing focus.
-    this.addEventListener('blur', this.onBlur_.bind(this));
+    // Blink suppresses focusin/focusout while the document is unfocused and
+    // dispatches window focus on regain. Re-check DOM focus then so a focus
+    // move while unfocused is still reported.
+    window.addEventListener('focus', this.onWindowFocus_);
+  }
+
+  override disconnectedCallback() {
+    window.removeEventListener('focus', this.onWindowFocus_);
+    super.disconnectedCallback();
   }
 
   override willUpdate(changedProperties: PropertyValues<this>): void {
@@ -177,10 +188,6 @@ export class LocationBarElement extends CrLitElement implements
     this.updateFocusWithin_();
   }
 
-  private onBlur_() {
-    this.updateFocusWithin_();
-  }
-
   /**
    * Calculates the maximum width of the location bar's content area, taking
    * into account the current size of all other controls on the toolbar and the
@@ -202,7 +209,12 @@ export class LocationBarElement extends CrLitElement implements
       return 0;
     }
     const toolbarApp = shadowRoot.host as ToolbarAppElement;
-    const availableWidth = toolbarApp.getAvailableWidth() + this.clientWidth;
+    // Use `getBoundingClientRect().width` to get the exact fractional width
+    // rather than the rounded `clientWidth`, to match getAvailableWidth(). With
+    // `box-sizing: border-box` and no border, this is the same as the value
+    // `style.width` is set to.
+    const availableWidth =
+        toolbarApp.getAvailableWidth() + this.getBoundingClientRect().width;
     // Always consider at least the minimum required width available.
     return Math.max(availableWidth, LocationBarElement.LOCATION_BAR_MIN_WIDTH);
   }
@@ -245,10 +257,16 @@ export class LocationBarElement extends CrLitElement implements
     this.style.width = `${this.getMaxAvailableWidth()}px`;
   }
 
-  private updateFocusWithin_() {
-    const hasFocus =
-        document.hasFocus() && (this.shadowRoot.activeElement !== null);
-    if (hasFocus !== this.focusState_) {
+  private updateFocusWithin_(forceNotify: boolean = false) {
+    // Track only DOM focus within this shadow root; the browser side combines
+    // this with Views focus on the toolbar WebView, avoiding stale async Mojo
+    // blurs when the document loses focus. Force-notify `true` on `window`
+    // focus because C++ does not immediately restore `focus_within_` on all
+    // toolbar WebView focus gains (such as mouse clicks or keyboard traversal
+    // that may target another control), so we must re-send `true` if DOM focus
+    // was already inside `<location-bar>`.
+    const hasFocus = this.shadowRoot.activeElement !== null;
+    if (hasFocus !== this.focusState_ || (forceNotify && hasFocus)) {
       this.focusState_ = hasFocus;
       this.browserProxy_.toolbarUIHandler.onLocationBarFocusWithinChanged(
           hasFocus);
@@ -274,7 +292,7 @@ export class LocationBarElement extends CrLitElement implements
   protected clearPressHandler_: PressHandler = new PressHandler(
       /*onLongPress=*/ () => {},
       /*onShortPress=*/ () => this.clearInput_(),
-      /*enableContextMenu=*/ false,
+      /*canLongPress=*/ () => false,
   );
 
   private clearInput_() {
@@ -292,6 +310,22 @@ export class LocationBarElement extends CrLitElement implements
   protected isPermissionDashboardVisible_(): boolean {
     const dashboard = this.locationBarState.lhsChipsState.permissionDashboard;
     return dashboard.indicatorChip.isVisible || dashboard.requestChip.isVisible;
+  }
+
+  protected chipTabIndex_(): number {
+    return this.chipsKeyboardNavigable ? 0 : -1;
+  }
+
+  protected permissionBubblesKeyboardNavigable_(): boolean {
+    // <if expr="not is_macosx">
+    return true;
+    // </if>
+
+    // <if expr="is_macosx">
+    // On Mac, permission bubbles can only be tabbed to if keyboard navigation
+    // is on.
+    return this.chipsKeyboardNavigable;
+    // </if>
   }
 }
 

@@ -6,24 +6,31 @@ package org.chromium.chrome.browser.download.tray;
 
 import static org.chromium.build.NullUtil.assumeNonNull;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.InputDevice;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 
+import androidx.annotation.LayoutRes;
 import androidx.annotation.VisibleForTesting;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 import org.chromium.base.lifetime.Destroyable;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.download.DownloadStateModel;
 import org.chromium.chrome.browser.download.R;
+import org.chromium.chrome.browser.download.tray.DownloadTrayMetrics.Action;
+import org.chromium.chrome.browser.download.tray.DownloadTrayMetrics.CompletionPopupCloseReason;
 import org.chromium.ui.accessibility.AccessibilityState;
-import org.chromium.ui.modelutil.PropertyKey;
-import org.chromium.ui.modelutil.PropertyModel;
-import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
+import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
+import org.chromium.ui.modelutil.SimpleRecyclerViewAdapter;
 import org.chromium.ui.widget.AnchoredPopupWindow;
 import org.chromium.ui.widget.ViewRectProvider;
 
@@ -32,8 +39,8 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
- * Entry point for the download toolbar button tray. Shows a popup anchored to the toolbar button
- * when a download completes, mirroring the desktop download bubble's partial view.
+ * Entry point for the download toolbar button tray. Shows a popup listing completed downloads,
+ * anchored to the toolbar button, mirroring the desktop download bubble.
  */
 @NullMarked
 public class DownloadTrayCoordinator implements DownloadTrayMediator.PopupController, Destroyable {
@@ -46,17 +53,21 @@ public class DownloadTrayCoordinator implements DownloadTrayMediator.PopupContro
     private final Context mContext;
     private final DownloadTrayMediator mMediator;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
-    private final Runnable mAutoDismissRunnable = this::dismiss;
+    private final Runnable mAutoDismissRunnable = this::onAutoDismiss;
+    private final Runnable mShowActionsForTouchRunnable = () -> setShowActionsForTouch(true);
 
     private @Nullable AnchoredPopupWindow mPopup;
-    private @Nullable PropertyModelChangeProcessor<PropertyModel, View, PropertyKey>
-            mRowChangeProcessor;
+    private @Nullable SimpleRecyclerViewAdapter mAdapter;
+    private @Nullable RecyclerView mList;
+    private boolean mShowActionsForTouch;
 
     /**
      * @param context The context used to inflate the tray.
      * @param model The model to observe for download state changes.
      * @param anchorSupplier Supplies the view to anchor popups to, or null if unavailable.
-     * @param isWindowFocused Whether this window has focus; only the focused window shows popups.
+     * @param isWindowFocused Whether this is the window the user last focused; only that window
+     *     shows popups.
+     * @param isIncognitoSelected Whether this window is showing incognito tabs.
      * @param onActioned Invoked when the user acts on a download from the tray.
      * @param delegate Performs actions that need dependencies outside the download module.
      */
@@ -65,6 +76,7 @@ public class DownloadTrayCoordinator implements DownloadTrayMediator.PopupContro
             DownloadStateModel model,
             Supplier<@Nullable View> anchorSupplier,
             BooleanSupplier isWindowFocused,
+            BooleanSupplier isIncognitoSelected,
             Runnable onActioned,
             DownloadTrayDelegate delegate) {
         mContext = context;
@@ -74,6 +86,7 @@ public class DownloadTrayCoordinator implements DownloadTrayMediator.PopupContro
                         model,
                         anchorSupplier,
                         isWindowFocused,
+                        isIncognitoSelected,
                         onActioned,
                         delegate,
                         /* popupController= */ this);
@@ -85,28 +98,111 @@ public class DownloadTrayCoordinator implements DownloadTrayMediator.PopupContro
         mMediator.destroy();
     }
 
+    /** Opens or closes the full tray; see {@link DownloadTrayMediator#toggleFullTray(boolean)}. */
+    public void toggleFullTray(boolean openedByTouch) {
+        mMediator.toggleFullTray(openedByTouch);
+    }
+
     // DownloadTrayMediator.PopupController implementation:
 
     @Override
-    public boolean showCompletion(View anchor, PropertyModel row) {
+    public boolean showCompletions(View anchor, ModelList rows) {
+        if (!showPopup(
+                anchor,
+                themedContext -> buildList(themedContext, R.layout.download_tray_popup, rows),
+                /* focusable= */ false,
+                /* openedByTouch= */ false)) {
+            return false;
+        }
+        // Leave the popup up for screen reader users, who need time to find it, as desktop does.
+        if (!AccessibilityState.isTouchExplorationEnabled()) {
+            mHandler.postDelayed(mAutoDismissRunnable, AUTO_DISMISS_MS);
+        }
+        return true;
+    }
+
+    @Override
+    public boolean showFullTray(View anchor, ModelList rows, boolean openedByTouch) {
+        return showPopup(
+                anchor,
+                themedContext -> buildFullTray(themedContext, rows),
+                /* focusable= */ true,
+                openedByTouch);
+    }
+
+    /**
+     * Shows a popup with {@code content} anchored to {@code anchor}, replacing any shown popup.
+     *
+     * @param focusable Whether the popup takes focus, for keyboard access and Escape to close it.
+     *     Only for popups the user opened, so one opening on its own leaves keystrokes to the page.
+     * @param openedByTouch Whether the popup was opened via touchscreen.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private boolean showPopup(
+            View anchor,
+            AnchoredPopupWindow.ViewBuilder content,
+            boolean focusable,
+            boolean openedByTouch) {
         dismiss();
-        ViewRectProvider anchorRectProvider = new ViewRectProvider(anchor);
+        mShowActionsForTouch = openedByTouch;
+        // AnchoredPopupWindow dismisses on anchor hide without exposing the reason; intercept here
+        // to label completion-popup metrics.
+        ViewRectProvider anchorRectProvider =
+                new ViewRectProvider(anchor) {
+                    @Override
+                    protected void notifyRectHidden() {
+                        mMediator.recordCompletionPopupClosed(
+                                CompletionPopupCloseReason.ANCHOR_HIDDEN);
+                        super.notifyRectHidden();
+                    }
+                };
         mPopup =
                 new AnchoredPopupWindow.Builder(
                                 mContext,
                                 anchor.getRootView(),
                                 assumeNonNull(mContext.getDrawable(R.drawable.menu_bg_tinted)),
-                                themedContext -> buildRow(themedContext, row),
+                                content,
                                 anchorRectProvider)
                         .setDesiredContentWidth(
                                 mContext.getResources()
                                         .getDimensionPixelSize(R.dimen.download_tray_popup_width))
                         .setPreferredVerticalOrientation(
                                 AnchoredPopupWindow.VerticalOrientation.BELOW)
-                        // Outside taps dismiss; taps on the row are handled by the row itself.
-                        .setDismissOnTouchInteraction(true)
+                        .setFocusable(focusable)
+                        // As desktop's download bubble, taps outside close it and still reach what
+                        // they're on; taps inside are the content's.
+                        .setOutsideTouchable(true)
+                        // A tap on the toolbar button is left to the button, which toggles the
+                        // tray, so the popup doesn't close here only for that tap to reopen it.
+                        // It clicks nothing itself, so ClickableViewAccessibility is suppressed.
+                        .setTouchInterceptor(
+                                (v, event) -> {
+                                    if (event.getActionMasked() == MotionEvent.ACTION_DOWN
+                                            && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
+                                            && !mShowActionsForTouch) {
+                                        // Post so any row receiving this tap finishes dispatch
+                                        // first (avoiding accidental clicks on previously hidden
+                                        // buttons), while taps on the header, footer, or list
+                                        // reveal row actions for touch.
+                                        mHandler.removeCallbacks(mShowActionsForTouchRunnable);
+                                        mHandler.post(mShowActionsForTouchRunnable);
+                                    }
+                                    if (event.getAction() != MotionEvent.ACTION_OUTSIDE) {
+                                        return false;
+                                    }
+                                    if (isOnView(anchor, event.getRawX(), event.getRawY())) {
+                                        return true;
+                                    }
+                                    mMediator.recordCompletionPopupClosed(
+                                            CompletionPopupCloseReason.DISMISSED_OUTSIDE);
+                                    return false;
+                                })
                         .setDismissOnScreenSizeChange(true)
-                        .addOnDismissListener(this::onPopupDismissed)
+                        .addOnDismissListener(
+                                () -> {
+                                    anchor.setSelected(false);
+                                    onPopupDismissed();
+                                })
                         .build();
         mPopup.show();
         if (!mPopup.isShowing()) {
@@ -118,11 +214,8 @@ public class DownloadTrayCoordinator implements DownloadTrayMediator.PopupContro
             onPopupDismissed();
             return false;
         }
-
-        // Leave the popup up for screen reader users, who need time to find it, as desktop does.
-        if (!AccessibilityState.isTouchExplorationEnabled()) {
-            mHandler.postDelayed(mAutoDismissRunnable, AUTO_DISMISS_MS);
-        }
+        // As desktop highlights its download button while the bubble it opened shows.
+        anchor.setSelected(focusable);
         return true;
     }
 
@@ -131,29 +224,89 @@ public class DownloadTrayCoordinator implements DownloadTrayMediator.PopupContro
         if (mPopup != null) mPopup.dismiss();
     }
 
-    private View buildRow(Context themedContext, PropertyModel row) {
-        View view =
-                LayoutInflater.from(themedContext)
-                        .inflate(R.layout.download_tray_item_row, /* root= */ null);
-        mRowChangeProcessor =
-                PropertyModelChangeProcessor.create(row, view, DownloadTrayItemViewBinder::bind);
+    private void onAutoDismiss() {
+        mMediator.recordCompletionPopupClosed(CompletionPopupCloseReason.AUTO_DISMISSED);
+        dismiss();
+    }
+
+    /** Inflates {@code layout}, which contains the tray's list, and binds {@code rows} to it. */
+    private View buildList(Context themedContext, @LayoutRes int layout, ModelList rows) {
+        View content = LayoutInflater.from(themedContext).inflate(layout, /* root= */ null);
+        RecyclerView list = content.findViewById(R.id.download_tray_list);
+        mList = list;
+        list.setLayoutManager(new LinearLayoutManager(themedContext));
+        // The adapter keeps each row's view bound to its model while the popup shows.
+        mAdapter = new SimpleRecyclerViewAdapter(rows);
+        mAdapter.registerType(
+                DownloadTrayItemProperties.ROW_TYPE,
+                this::buildRow,
+                DownloadTrayItemViewBinder::bind);
+        list.setAdapter(mAdapter);
+        return content;
+    }
+
+    private View buildFullTray(Context themedContext, ModelList rows) {
+        View content = buildList(themedContext, R.layout.download_tray_full_tray, rows);
+        content.findViewById(R.id.download_tray_close)
+                .setOnClickListener(
+                        v -> {
+                            DownloadTrayMetrics.recordAction(Action.CLOSE);
+                            dismiss();
+                        });
+        content.findViewById(R.id.download_tray_full_history)
+                .setOnClickListener(v -> mMediator.onFullHistoryClicked());
+        return content;
+    }
+
+    private View buildRow(ViewGroup parent) {
+        DownloadTrayItemView row =
+                (DownloadTrayItemView)
+                        LayoutInflater.from(parent.getContext())
+                                .inflate(
+                                        R.layout.download_tray_item_row,
+                                        parent,
+                                        /* attachToRoot= */ false);
+        row.setShowActionsForTouchController(
+                () -> mShowActionsForTouch, this::setShowActionsForTouch);
         // As on desktop (DownloadBubblePartialView::OnMouseEntered), once the mouse enters the
         // popup it stays until dismissed, so it doesn't close under a pointer about to click it.
-        view.setOnHoverListener(
+        // Rows consume hover events, so the listener goes on each row rather than the list.
+        row.setOnHoverListener(
                 (v, event) -> {
                     if (event.getActionMasked() == MotionEvent.ACTION_HOVER_ENTER) {
                         mHandler.removeCallbacks(mAutoDismissRunnable);
                     }
                     return false;
                 });
-        return view;
+        return row;
+    }
+
+    /**
+     * Switches tray-wide touch-action visibility. Returning to pointer mode happens when a
+     * non-touchscreen hover or press reaches a row (not on header/footer hover).
+     */
+    private void setShowActionsForTouch(boolean showActionsForTouch) {
+        mHandler.removeCallbacks(mShowActionsForTouchRunnable);
+        if (mShowActionsForTouch == showActionsForTouch) return;
+        mShowActionsForTouch = showActionsForTouch;
+        if (mList == null) return;
+        // Only attached children are updated; off-screen recycled rows re-read the state in
+        // onAttachedToWindow().
+        for (int i = 0; i < mList.getChildCount(); i++) {
+            if (mList.getChildAt(i) instanceof DownloadTrayItemView row) {
+                row.onShowActionsForTouchChanged();
+            }
+        }
     }
 
     private void onPopupDismissed() {
         mHandler.removeCallbacks(mAutoDismissRunnable);
-        if (mRowChangeProcessor != null) {
-            mRowChangeProcessor.destroy();
-            mRowChangeProcessor = null;
+        mHandler.removeCallbacks(mShowActionsForTouchRunnable);
+        mShowActionsForTouch = false;
+        mList = null;
+        if (mAdapter != null) {
+            mAdapter.destroy();
+            mAdapter = null;
         }
         mPopup = null;
         mMediator.onDismissed();
@@ -161,5 +314,15 @@ public class DownloadTrayCoordinator implements DownloadTrayMediator.PopupContro
 
     @Nullable AnchoredPopupWindow getPopupForTesting() {
         return mPopup;
+    }
+
+    /** Whether the screen position ({@code x}, {@code y}) is on {@code view}. */
+    private static boolean isOnView(View view, float x, float y) {
+        int[] location = new int[2];
+        view.getLocationOnScreen(location);
+        return x >= location[0]
+                && x < location[0] + view.getWidth()
+                && y >= location[1]
+                && y < location[1] + view.getHeight();
     }
 }

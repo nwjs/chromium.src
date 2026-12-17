@@ -50,6 +50,16 @@ base::optional_ref<const network::PermissionsPolicy> GetPermissionsPolicy(
   const auto* const loader = URLLoader::ForRequest(request);
   return loader ? loader->GetPermissionsPolicy() : std::nullopt;
 }
+
+// Returns whether storage access is potentially allowed for `request`.
+// `loader` is null for non-URLLoader URLRequests (such as WebSocket handshakes,
+// which clamp `storage_access_api_status` in the browser process and do not
+// compute `StorageAccessStatus` or use Storage Access Headers), where returning
+// true is safe.
+bool IsStorageAccessPotentiallyAllowed(const net::URLRequest& request) {
+  const auto* const loader = URLLoader::ForRequest(request);
+  return !loader || loader->is_storage_access_potentially_allowed();
+}
 }  // namespace
 
 NetworkServiceNetworkDelegate::NetworkServiceNetworkDelegate(
@@ -151,7 +161,7 @@ int NetworkServiceNetworkDelegate::OnHeadersReceived(
   if (web_socket) {
     chain->AddResult(web_socket->OnHeadersReceived(
         chain->CreateCallback(), original_response_headers,
-        override_response_headers, preserve_fragment_on_redirect_url,
+        override_response_headers, endpoint, preserve_fragment_on_redirect_url,
         ssl_info));
   }
 #endif  // BUILDFLAG(ENABLE_WEBSOCKETS)
@@ -208,7 +218,8 @@ NetworkServiceNetworkDelegate::OnGetStorageAccessStatus(
             redirect_info->new_url, redirect_info->new_site_for_cookies,
             request.isolation_info().top_frame_origin(),
             request.cookie_setting_overrides(), request.cookie_partition_key(),
-            GetPermissionsPolicy(request));
+            GetPermissionsPolicy(request),
+            IsStorageAccessPotentiallyAllowed(request));
   }
   return network_context_->cookie_manager()
       ->cookie_settings()
@@ -216,7 +227,8 @@ NetworkServiceNetworkDelegate::OnGetStorageAccessStatus(
                               request.isolation_info().top_frame_origin(),
                               request.cookie_setting_overrides(),
                               request.cookie_partition_key(),
-                              GetPermissionsPolicy(request));
+                              GetPermissionsPolicy(request),
+                              IsStorageAccessPotentiallyAllowed(request));
 }
 
 bool NetworkServiceNetworkDelegate::OnAnnotateAndMoveUserBlockedCookies(
@@ -428,6 +440,15 @@ int NetworkServiceNetworkDelegate::HandleClearSiteDataHeader(
           request->url(), request->isolation_info().site_for_cookies(),
           request->isolation_info().top_frame_origin(),
           request->cookie_setting_overrides());
+  const bool allow_partitioned_cookies =
+      !request->cookie_setting_overrides().Has(
+          net::CookieSettingOverride::kForceDisablePartitionedCookies);
+  const bool allow_unpartitioned_cookies =
+      privacy_settings == net::NetworkDelegate::PrivacySetting::kStateAllowed &&
+      !net::CookiePartitionKey::HasNonce(request->cookie_partition_key());
+  if (!allow_partitioned_cookies && !allow_unpartitioned_cookies) {
+    return net::OK;
+  }
   bool partitioned_state_allowed_only =
       privacy_settings ==
       net::NetworkDelegate::PrivacySetting::kPartitionedStateAllowedOnly;
@@ -439,7 +460,9 @@ int NetworkServiceNetworkDelegate::HandleClearSiteDataHeader(
                 *request->isolation_info().top_frame_origin()))
           : std::nullopt,
       request->isolation_info().nonce(), *header_value, request->load_flags(),
-      request->cookie_partition_key(), partitioned_state_allowed_only,
+      allow_partitioned_cookies ? request->cookie_partition_key()
+                                : std::nullopt,
+      partitioned_state_allowed_only,
       base::BindOnce(&NetworkServiceNetworkDelegate::FinishedClearSiteData,
                      weak_ptr_factory_.GetWeakPtr(), request->GetWeakPtr(),
                      std::move(callback)));

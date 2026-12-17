@@ -84,6 +84,7 @@ class PdfViewWebPluginClient : public chrome_pdf::PdfViewWebPlugin::Client {
   std::unique_ptr<chrome_pdf::PdfAccessibilityDataHandler>
   CreateAccessibilityDataHandler(
       chrome_pdf::PdfAccessibilityActionHandler* action_handler,
+      chrome_pdf::PdfAccessibilityImageFetcher* image_fetcher,
       blink::WebPluginContainer* plugin_element) override;
 #if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
   void GetOcrMaxImageDimension(
@@ -102,6 +103,12 @@ class PdfViewWebPluginClient : public chrome_pdf::PdfViewWebPlugin::Client {
   void OnOcrDisconnected();
   void ConnectOcrIfNeeded();
 #endif
+
+  void DoTextSelectionChanged(const blink::WebString& selection_text,
+                              uint32_t offset,
+                              const gfx::Range& range);
+  void DoUpdateTextInputState();
+  void DoUpdateSelectionBounds();
 
   const raw_ptr<content::RenderFrame> render_frame_;
 

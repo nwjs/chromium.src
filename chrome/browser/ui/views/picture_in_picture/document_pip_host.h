@@ -15,6 +15,7 @@
 #include "base/scoped_observation.h"
 #include "base/timer/elapsed_timer.h"
 #include "build/build_config.h"
+#include "chrome/browser/picture_in_picture/document_pip_show_mode.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window.h"
 #include "chrome/browser/ui/views/picture_in_picture/pip_child_dialog_observer_helper.h"
 #include "components/web_modal/modal_dialog_host.h"
@@ -26,6 +27,7 @@
 #include "extensions/buildflags/buildflags.h"
 #include "third_party/blink/public/mojom/picture_in_picture_window_options/picture_in_picture_window_options.mojom.h"
 #include "ui/base/mojom/window_open_disposition.mojom-forward.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/views/view_observer.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_observer.h"
@@ -76,17 +78,25 @@ class DocumentPipHost : public content::WebContentsUserData<DocumentPipHost>,
 
   ~DocumentPipHost() override;
 
-  // Creates the PiP widget for the given child WebContents and shows it. Can be
-  // called multiple times over the host's lifetime — each call opens a new PiP
-  // window after the previous one has been closed via ClosePipWindow(). The
-  // child WebContents ownership is transferred to the widget's WebView.
-  // `initial_bounds` is the outer window bounds in screen coordinates,
-  // pre-computed for the opener's display so the window opens on the same
-  // monitor as the opener.
-  void CreateAndShowPipWindow(
+  // Creates the PiP widget for the given child WebContents and shows it.
+  //
+  // - Can be called multiple times over the host's lifetime. Each call opens a
+  //   new PiP window after the previous one has been closed via
+  //   ClosePipWindow(). Does nothing if a window is already open.
+  // - Ownership of `child_web_contents` is transferred to the widget's WebView.
+  // - `initial_bounds` is the outer window bounds in screen coordinates,
+  //   pre-computed for the opener's display so the window opens on the same
+  //   monitor as the opener.
+  // - `show_mode` controls window activation and content focus, and is applied
+  //   entirely within this call. See DocumentPipShowMode.
+  // Returns false if an existing widget prevents accepting this opening.
+  // Once accepted, the contents view records the creation result once the
+  // window is first presented.
+  bool CreateAndShowPipWindow(
       std::unique_ptr<content::WebContents> child_web_contents,
       blink::mojom::PictureInPictureWindowOptions pip_options,
-      const gfx::Rect& initial_bounds);
+      const gfx::Rect& initial_bounds,
+      DocumentPipShowMode show_mode);
 
   // Tears down the currently open PiP widget (and its child WebContents). The
   // host stays attached to the opener WebContents so a later
@@ -268,6 +278,11 @@ class DocumentPipHost : public content::WebContentsUserData<DocumentPipHost>,
   void OnWidgetVisibilityChanged(views::Widget* widget, bool visible) override;
   void OnWidgetDestroying(views::Widget* widget) override;
 
+  // Forwarded from DocumentPipWidgetDelegate when the user begins or ends an
+  // interactive window move or resize.
+  void OnWindowBeginUserBoundsChange();
+  void OnWindowEndUserBoundsChange();
+
   // views::ViewObserver:
   void OnViewBoundsChanged(views::View* observed_view) override;
   void OnViewIsDeleting(views::View* observed_view) override;
@@ -312,6 +327,11 @@ class DocumentPipHost : public content::WebContentsUserData<DocumentPipHost>,
 
   // Gives keyboard focus to the child WebContents hosted by the PiP widget.
   void FocusChildWebContents();
+
+  // Notifies `window_controller_` of `widget_bounds` if an interactive user
+  // move/resize is not in progress and the bounds changed since the last
+  // notification. Mirrors BrowserView::TryNotifyWindowBoundsChanged().
+  void TryNotifyWindowBoundsChanged(const gfx::Rect& widget_bounds);
 
   // Owned by the current PiP window; null when no window is open. Only used
   // from within this class; tests reach it via
@@ -374,6 +394,8 @@ class DocumentPipHost : public content::WebContentsUserData<DocumentPipHost>,
   std::unique_ptr<PictureInPictureTucker> tucker_;
   bool is_tucking_forced_ = false;
   bool restore_focus_on_activation_ = false;
+  bool interactive_resize_in_progress_ = false;
+  std::optional<gfx::Rect> last_widget_bounds_;
 
   base::ScopedObservation<views::Widget, views::WidgetObserver>
       widget_observation_{this};

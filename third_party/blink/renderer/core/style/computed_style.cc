@@ -32,6 +32,7 @@
 #include "base/compiler_specific.h"
 #include "base/debug/alias.h"
 #include "base/memory/values_equivalent.h"
+#include "base/no_destructor.h"
 #include "base/numerics/clamped_math.h"
 #include "build/build_config.h"
 #include "cc/input/overscroll_behavior.h"
@@ -41,6 +42,7 @@
 #include "third_party/blink/renderer/core/animation/css/css_transition_data.h"
 #include "third_party/blink/renderer/core/css/css_paint_value.h"
 #include "third_party/blink/renderer/core/css/css_primitive_value.h"
+#include "third_party/blink/renderer/core/css/css_private_bindings.h"
 #include "third_party/blink/renderer/core/css/css_property_equality.h"
 #include "third_party/blink/renderer/core/css/css_property_names.h"
 #include "third_party/blink/renderer/core/css/properties/computed_style_utils.h"
@@ -50,6 +52,8 @@
 #include "third_party/blink/renderer/core/css/properties/longhands.h"
 #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
 #include "third_party/blink/renderer/core/dom/document.h"
+#include "third_party/blink/renderer/core/dom/dom_node_ids.h"
+#include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
@@ -67,6 +71,7 @@
 #include "third_party/blink/renderer/core/layout/map_coordinates_flags.h"
 #include "third_party/blink/renderer/core/paint/compositing/compositing_reason_finder.h"
 #include "third_party/blink/renderer/core/paint/contoured_border_geometry.h"
+#include "third_party/blink/renderer/core/style/animated_color.h"
 #include "third_party/blink/renderer/core/style/applied_text_decoration.h"
 #include "third_party/blink/renderer/core/style/basic_shapes.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
@@ -105,6 +110,7 @@
 #include "third_party/blink/renderer/platform/transforms/scale_transform_operation.h"
 #include "third_party/blink/renderer/platform/transforms/translate_transform_operation.h"
 #include "third_party/blink/renderer/platform/wtf/assertions.h"
+#include "third_party/blink/renderer/platform/wtf/leak_annotations.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
 #include "third_party/blink/renderer/platform/wtf/size_assertions.h"
 #include "third_party/blink/renderer/platform/wtf/text/case_map.h"
@@ -180,10 +186,9 @@ PseudoElementStyleCache& ComputedStyle::EnsurePseudoElementStyleCache() const {
 }
 
 const ComputedStyle& ComputedStyle::GetInitialStyleSingleton() {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(
-      ThreadSpecific<Persistent<const ComputedStyle>>,
-      thread_specific_initial_style, ());
-  Persistent<const ComputedStyle>& persistent = *thread_specific_initial_style;
+  static base::NoDestructor<ThreadSpecific<Persistent<const ComputedStyle>>>
+      thread_specific_initial_style;
+  Persistent<const ComputedStyle>& persistent = **thread_specific_initial_style;
   if (!persistent) [[unlikely]] {
     persistent = MakeGarbageCollected<ComputedStyle>(PassKey());
     LEAK_SANITIZER_IGNORE_OBJECT(&persistent);
@@ -971,18 +976,10 @@ bool ComputedStyle::DiffNeedsFullLayout(const Document& document,
     return true;
   }
 
-  if (field_diff & kGapDecorations) {
-    bool column_rule_style_changed_from_none =
-        ColumnRuleStyle() ==
-            ComputedStyleInitialValues::InitialColumnRuleStyle() &&
-        other.ColumnRuleStyle() !=
-            ComputedStyleInitialValues::InitialColumnRuleStyle();
-    bool row_rule_style_changed_from_none =
-        RowRuleStyle() == ComputedStyleInitialValues::InitialRowRuleStyle() &&
-        other.RowRuleStyle() !=
-            ComputedStyleInitialValues::InitialRowRuleStyle();
-    if (column_rule_style_changed_from_none ||
-        row_rule_style_changed_from_none) {
+  if ((field_diff & (kGapDecorations | kCurrentcolor)) &&
+      other.MaybeHasGapDecorations()) {
+    if ((!HasColumnRule() && other.HasColumnRule()) ||
+        (!HasRowRule() && other.HasRowRule())) {
       return true;
     }
   }
@@ -1206,6 +1203,11 @@ bool ComputedStyle::DiffNeedsRecomputeVisualOverflow(
   }
 
   if ((field_diff & kBorderImage) && !BorderVisualOverflowEqual(other)) {
+    return true;
+  }
+
+  if ((field_diff & kBorderWidth) &&
+      (HasBorderShape() || other.HasBorderShape())) {
     return true;
   }
 
@@ -1819,15 +1821,15 @@ const AtomicString& ComputedStyle::HyphenString() const {
   }
 
   // FIXME: This should depend on locale.
-  DEFINE_STATIC_LOCAL(AtomicString, hyphen_minus_string,
-                      (base::span_from_ref(uchar::kHyphenMinus)));
-  DEFINE_STATIC_LOCAL(AtomicString, hyphen_string,
-                      (base::span_from_ref(uchar::kHyphen)));
+  static base::NoDestructor<AtomicString> hyphen_minus_string{
+      base::span_from_ref(uchar::kHyphenMinus)};
+  static base::NoDestructor<AtomicString> hyphen_string{
+      base::span_from_ref(uchar::kHyphen)};
   const SimpleFontData* primary_font = GetFont()->PrimaryFont();
   DCHECK(primary_font);
   return primary_font && primary_font->GlyphForCharacter(uchar::kHyphen)
-             ? hyphen_string
-             : hyphen_minus_string;
+             ? *hyphen_string
+             : *hyphen_minus_string;
 }
 
 ETextAlign ComputedStyle::GetTextAlign(bool is_last_line) const {
@@ -2042,51 +2044,49 @@ const AtomicString& ComputedStyle::TextEmphasisMarkString() const {
     case TextEmphasisMark::kCustom:
       return TextEmphasisCustomMark();
     case TextEmphasisMark::kDot: {
-      DEFINE_STATIC_LOCAL(AtomicString, filled_dot_string,
-                          (base::span_from_ref(uchar::kBullet)));
-      DEFINE_STATIC_LOCAL(AtomicString, open_dot_string,
-                          (base::span_from_ref(uchar::kWhiteBullet)));
+      static base::NoDestructor<AtomicString> filled_dot_string{
+          base::span_from_ref(uchar::kBullet)};
+      static base::NoDestructor<AtomicString> open_dot_string{
+          base::span_from_ref(uchar::kWhiteBullet)};
       return GetTextEmphasisFill() == TextEmphasisFill::kFilled
-                 ? filled_dot_string
-                 : open_dot_string;
+                 ? *filled_dot_string
+                 : *open_dot_string;
     }
     case TextEmphasisMark::kCircle: {
-      DEFINE_STATIC_LOCAL(AtomicString, filled_circle_string,
-                          (base::span_from_ref(uchar::kBlackCircle)));
-      DEFINE_STATIC_LOCAL(AtomicString, open_circle_string,
-                          (base::span_from_ref(uchar::kWhiteCircle)));
+      static base::NoDestructor<AtomicString> filled_circle_string{
+          base::span_from_ref(uchar::kBlackCircle)};
+      static base::NoDestructor<AtomicString> open_circle_string{
+          base::span_from_ref(uchar::kWhiteCircle)};
       return GetTextEmphasisFill() == TextEmphasisFill::kFilled
-                 ? filled_circle_string
-                 : open_circle_string;
+                 ? *filled_circle_string
+                 : *open_circle_string;
     }
     case TextEmphasisMark::kDoubleCircle: {
-      DEFINE_STATIC_LOCAL(AtomicString, filled_double_circle_string,
-                          (base::span_from_ref(uchar::kFisheye)));
-      DEFINE_STATIC_LOCAL(AtomicString, open_double_circle_string,
-                          (base::span_from_ref(uchar::kBullseye)));
+      static base::NoDestructor<AtomicString> filled_double_circle_string{
+          base::span_from_ref(uchar::kFisheye)};
+      static base::NoDestructor<AtomicString> open_double_circle_string{
+          base::span_from_ref(uchar::kBullseye)};
       return GetTextEmphasisFill() == TextEmphasisFill::kFilled
-                 ? filled_double_circle_string
-                 : open_double_circle_string;
+                 ? *filled_double_circle_string
+                 : *open_double_circle_string;
     }
     case TextEmphasisMark::kTriangle: {
-      DEFINE_STATIC_LOCAL(
-          AtomicString, filled_triangle_string,
-          (base::span_from_ref(uchar::kBlackUpPointingTriangle)));
-      DEFINE_STATIC_LOCAL(
-          AtomicString, open_triangle_string,
-          (base::span_from_ref(uchar::kWhiteUpPointingTriangle)));
+      static base::NoDestructor<AtomicString> filled_triangle_string{
+          base::span_from_ref(uchar::kBlackUpPointingTriangle)};
+      static base::NoDestructor<AtomicString> open_triangle_string{
+          base::span_from_ref(uchar::kWhiteUpPointingTriangle)};
       return GetTextEmphasisFill() == TextEmphasisFill::kFilled
-                 ? filled_triangle_string
-                 : open_triangle_string;
+                 ? *filled_triangle_string
+                 : *open_triangle_string;
     }
     case TextEmphasisMark::kSesame: {
-      DEFINE_STATIC_LOCAL(AtomicString, filled_sesame_string,
-                          (base::span_from_ref(uchar::kSesameDot)));
-      DEFINE_STATIC_LOCAL(AtomicString, open_sesame_string,
-                          (base::span_from_ref(uchar::kWhiteSesameDot)));
+      static base::NoDestructor<AtomicString> filled_sesame_string{
+          base::span_from_ref(uchar::kSesameDot)};
+      static base::NoDestructor<AtomicString> open_sesame_string{
+          base::span_from_ref(uchar::kWhiteSesameDot)};
       return GetTextEmphasisFill() == TextEmphasisFill::kFilled
-                 ? filled_sesame_string
-                 : open_sesame_string;
+                 ? *filled_sesame_string
+                 : *open_sesame_string;
     }
     case TextEmphasisMark::kAuto:
       NOTREACHED();
@@ -2212,10 +2212,103 @@ TextDecorationLine ComputedStyle::TextDecorationsInEffect() const {
   TextDecorationLine decorations = GetTextDecorationLine();
   if (const auto* base_decorations = BaseTextDecorationData()) {
     for (const AppliedTextDecoration& decoration : *base_decorations) {
-      decorations |= decoration.Lines();
+      if (decoration.IsInEffect()) {
+        decorations |= decoration.Lines();
+      }
     }
   }
   return decorations;
+}
+
+namespace {
+
+// Returns the decoration of the text-decoration properties of `style`.
+AppliedTextDecoration TextDecorationOf(const ComputedStyle& style) {
+  const Longhand& color_property = GetCSSPropertyTextDecorationColor();
+  Color unvisited_color = color_property.ColorIncludingFallback(false, style);
+  Color visited_color = unvisited_color;
+  if (style.InsideLink() != EInsideLink::kNotInsideLink) {
+    const CSSProperty* visited_property = color_property.GetVisitedProperty();
+    DCHECK(visited_property);
+    Color raw_visited =
+        To<Longhand>(*visited_property).ColorIncludingFallback(true, style);
+    visited_color = Color::FromColorSpace(
+        raw_visited.GetColorSpace(), raw_visited.Param0(), raw_visited.Param1(),
+        raw_visited.Param2(), unvisited_color.Alpha());
+  }
+  return AppliedTextDecoration(
+      style.GetTextDecorationLine(), style.TextDecorationStyle(),
+      unvisited_color, visited_color,
+      style.InsideLink() == EInsideLink::kInsideVisitedLink,
+      style.GetTextDecorationThickness(), style.TextUnderlineOffset(),
+      style.GetTextDecorationInset(), style.BoxDecorationBreak());
+}
+
+}  // namespace
+
+// static
+bool ComputedStyle::IsVisibleTextDecoration(TextDecorationLine line,
+                                            const StyleColor& color) {
+  return line != TextDecorationLine::kNone &&
+         !(color.IsAbsoluteColor() && color.GetColor().IsFullyTransparent());
+}
+
+bool ComputedStyle::PrecomputedHoverChangesTextDecoration(
+    const ComputedStyle& hover_style) const {
+  // Nothing changes if neither style shows the decoration.
+  if (!IsVisibleTextDecoration(GetTextDecorationLine(),
+                               TextDecorationColor()) &&
+      !IsVisibleTextDecoration(hover_style.GetTextDecorationLine(),
+                               hover_style.TextDecorationColor())) {
+    return false;
+  }
+  if (GetTextDecorationLine() != hover_style.GetTextDecorationLine()) {
+    return true;
+  }
+  const Longhand& color = GetCSSPropertyTextDecorationColor();
+  if (color.ColorIncludingFallback(false, *this) !=
+      color.ColorIncludingFallback(false, hover_style)) {
+    return true;
+  }
+  if (InsideLink() != EInsideLink::kNotInsideLink) {
+    const Longhand& visited_color =
+        To<Longhand>(*color.GetVisitedProperty());
+    if (visited_color.ColorIncludingFallback(true, *this) !=
+        visited_color.ColorIncludingFallback(true, hover_style)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void ComputedStyle::CachePrecomputedHoverTextDecoration(
+    Element& element) const {
+  const ComputedStyle* hover_style =
+      GetCachedPseudoElementStyle(kPseudoIdPrecomputedHover);
+  CHECK(hover_style);
+  if (!PrecomputedHoverChangesTextDecoration(*hover_style)) {
+    return;
+  }
+  const bool is_current_visible =
+      IsVisibleTextDecoration(GetTextDecorationLine(), TextDecorationColor());
+  // If only the precomputed style shows the decoration (see
+  // `StyleResolver::ValidPrecomputedHoverDiff()`), the decoration is that of
+  // the precomputed style, transparent until it applies.
+  const bool use_precomputed_decoration =
+      !is_current_visible &&
+      IsVisibleTextDecoration(hover_style->GetTextDecorationLine(),
+                              hover_style->TextDecorationColor());
+  AppliedTextDecoration decoration =
+      TextDecorationOf(use_precomputed_decoration ? *hover_style : *this);
+  if (use_precomputed_decoration) {
+    decoration.SetColor(Color::kTransparent);
+  }
+  decoration.SetPrecomputedHoverState(
+      {.is_current_visible = is_current_visible,
+       .source_id = DOMNodeIds::IdForNode(&element)});
+  EnsureCachedData().precomputed_hover_text_decoration_ =
+      std::make_unique<StyleCachedData::PrecomputedHoverTextDecoration>(
+          decoration);
 }
 
 AppliedTextDecorationVector* ComputedStyle::EnsureAppliedTextDecorationsCache()
@@ -2231,15 +2324,17 @@ AppliedTextDecorationVector* ComputedStyle::EnsureAppliedTextDecorationsCache()
       decorations->ReserveInitialCapacity(base_decorations->size() + 1u);
       *decorations = *base_decorations;
     }
-    // TODO(crbug.com/571157138): If only the precomputed :hover style adds the
-    // decoration, give it the lines of that style, transparent until the box
-    // is hovered.
-    decorations->emplace_back(
-        GetTextDecorationLine(), TextDecorationStyle(),
-        VisitedDependentColor(GetCSSPropertyTextDecorationColor()),
-        GetTextDecorationThickness(), TextUnderlineOffset(),
-        GetTextDecorationInset(), BoxDecorationBreak());
+    // A decoration that the precomputed :hover style changes is built when the
+    // style is resolved, as only then is its source known (see
+    // CachePrecomputedHoverTextDecoration()).
+    const StyleCachedData::PrecomputedHoverTextDecoration* hover_decoration =
+        cached_data_ ? cached_data_->precomputed_hover_text_decoration_.get()
+                     : nullptr;
+    decorations->push_back(hover_decoration ? hover_decoration->decoration
+                                            : TextDecorationOf(*this));
     EnsureCachedData().applied_text_decorations_ = decorations;
+    // The list is only built once, so the decoration is no longer needed.
+    cached_data_->precomputed_hover_text_decoration_.reset();
   }
 
   return cached_data_->applied_text_decorations_.Get();
@@ -2247,11 +2342,11 @@ AppliedTextDecorationVector* ComputedStyle::EnsureAppliedTextDecorationsCache()
 
 const AppliedTextDecorationVector& ComputedStyle::AppliedTextDecorations()
     const {
-  DEFINE_STATIC_LOCAL(Persistent<AppliedTextDecorationVector>, empty,
-                      (MakeGarbageCollected<AppliedTextDecorationVector>()));
+  static base::NoDestructor<Persistent<AppliedTextDecorationVector>> empty(
+      MakeGarbageCollected<AppliedTextDecorationVector>());
   CHECK(IsMainThread());
   if (!HasAppliedTextDecorations()) {
-    return *empty;
+    return **empty;
   }
 
   if (!IsDecoratingBoxIncludingPrecomputedHover()) {
@@ -2270,6 +2365,7 @@ static bool HasInitialVariables(const StyleInitialData* initial_data) {
 
 bool ComputedStyle::HasVariables() const {
   return !InheritedVariables().IsEmpty() ||
+         !InheritedPrivateVariables().IsEmpty() ||
          !NonInheritedVariables().IsEmpty() ||
          HasInitialVariables(InitialData());
 }
@@ -2314,11 +2410,11 @@ const ComputedGridTrackList& ComputedStyle::ComputedGridTemplate(
     return *track_list;
   }
   // If `track_list` is null, that means it is the initial value.
-  DEFINE_STATIC_LOCAL(
-      Persistent<ComputedGridTrackList>, default_track_list,
-      (MakeGarbageCollected<ComputedGridTrackList>(ComputedGridTrackList())));
+  static base::NoDestructor<Persistent<ComputedGridTrackList>>
+      default_track_list(
+          MakeGarbageCollected<ComputedGridTrackList>(ComputedGridTrackList()));
   CHECK(IsMainThread());
-  return *default_track_list;
+  return **default_track_list;
 }
 
 bool ComputedStyle::HasPropertyDependingOnCurrentColor() const {
@@ -2342,6 +2438,10 @@ CSSVariableData* GetVariableDataInternal(const T& style_or_builder,
             style_or_builder.InheritedVariablesInternal().GetData(name)) {
       return *data;
     }
+    if (auto data =
+            style_or_builder.InheritedPrivateVariables().GetData(name)) {
+      return *data;
+    }
   }
   if (!inherited_hint.value_or(false)) {
     if (auto data =
@@ -2362,6 +2462,10 @@ const CSSValue* GetVariableValue(
     std::optional<bool> inherited_hint = std::nullopt) {
   if (inherited_hint.value_or(true)) {
     if (auto data = style_or_builder.InheritedVariables().GetValue(name)) {
+      return *data;
+    }
+    if (auto data =
+            style_or_builder.InheritedPrivateVariables().GetValue(name)) {
       return *data;
     }
   }
@@ -2519,6 +2623,12 @@ bool ComputedStyle::HasBackground() const {
   if (HasCurrentBackgroundColorAnimation()) {
     return true;
   }
+  // When background color could change on the compositor thread, trigger
+  // repaint even if transparent to collect the artifacts needed to update it.
+  if (RuntimeEnabledFeatures::CompositeColorAnimationEnabled() &&
+      GetAnimatedSource(CSSPropertyID::kBackgroundColor).IsValid()) {
+    return true;
+  }
   return HasBackgroundImage();
 }
 
@@ -2645,14 +2755,6 @@ blink::Color ComputedStyle::VisitedDependentContextPaint(
                                visited_color.Param0(), visited_color.Param1(),
                                visited_color.Param2(),
                                unvisited_color.Alpha());
-}
-
-blink::Color ComputedStyle::ResolvedColor(const StyleColor& color,
-                                          bool* is_current_color) const {
-  bool visited_link = (InsideLink() == EInsideLink::kInsideVisitedLink);
-  blink::Color current_color =
-      visited_link ? GetInternalVisitedCurrentColor() : GetCurrentColor();
-  return color.Resolve(current_color, UsedColorScheme(), is_current_color);
 }
 
 TextEmphasisMark ComputedStyle::GetTextEmphasisMark() const {
@@ -3098,6 +3200,25 @@ AnimatedSource ComputedStyle::GetAnimatedSource(CSSPropertyID property) const {
   return sources.Get(*tracked);
 }
 
+AnimatedColor ComputedStyle::VisitedDependentAnimatedColor(
+    const Longhand& color_property) const {
+  // Resolve the color, which paint keeps as the fallback when animated.
+  const blink::Color color = VisitedDependentColor(color_property);
+  if (!RuntimeEnabledFeatures::CompositeColorAnimationEnabled()) {
+    return color;
+  }
+
+  // Return the plain color when no animation drives this property.
+  const AnimatedSource source = GetAnimatedSource(color_property.PropertyID());
+  if (!source.IsValid()) {
+    return color;
+  }
+
+  // Valid sources only exist for properties in AnimatedSourceProperty.
+  return AnimatedColor(color, source,
+                       *GetAnimatedSourceProperty(color_property.PropertyID()));
+}
+
 ComputedStyleBuilder::ComputedStyleBuilder(const ComputedStyle& style)
     : ComputedStyleBuilderBase(style) {}
 
@@ -3149,9 +3270,14 @@ void ComputedStyleBuilder::PropagateIndependentInheritedProperties(
     const ComputedStyle& parent_style) {
   ComputedStyleBuilderBase::PropagateIndependentInheritedProperties(
       parent_style);
-  if (!HasVariableReference() && !HasVariableDeclaration() &&
-      InheritedVariablesInternal() != parent_style.InheritedVariables()) {
-    SetInheritedVariablesInternal(parent_style.InheritedVariablesInternal());
+  if (!HasVariableReference() && !HasVariableDeclaration()) {
+    if (InheritedVariablesInternal() != parent_style.InheritedVariables()) {
+      SetInheritedVariablesInternal(parent_style.InheritedVariablesInternal());
+    }
+    if (InheritedPrivateVariables() !=
+        parent_style.InheritedPrivateVariables()) {
+      SetInheritedPrivateVariables(parent_style.InheritedPrivateVariables());
+    }
   }
 }
 
@@ -3365,6 +3491,32 @@ CSSVariableData* ComputedStyleBuilder::GetVariableData(
     const AtomicString& name,
     bool is_inherited_property) const {
   return blink::GetVariableDataInternal(*this, name, is_inherited_property);
+}
+
+// TODO(crbug.com/579829752): Add non-inherited private storage and route writes
+// by is_inherited_property when private @property registrations are supported.
+void ComputedStyleBuilder::SetVariableData(const AtomicString& name,
+                                           CSSVariableData* value,
+                                           bool is_inherited_property) {
+  if (CSSPrivateBindings::IsPrivateName(name)) {
+    MutableInheritedPrivateVariablesInternal().SetData(name, value);
+  } else if (is_inherited_property) {
+    MutableInheritedVariables().SetData(name, value);
+  } else {
+    MutableNonInheritedVariables().SetData(name, value);
+  }
+}
+
+void ComputedStyleBuilder::SetVariableValue(const AtomicString& name,
+                                            const CSSValue* value,
+                                            bool is_inherited_property) {
+  if (CSSPrivateBindings::IsPrivateName(name)) {
+    MutableInheritedPrivateVariablesInternal().SetValue(name, value);
+  } else if (is_inherited_property) {
+    MutableInheritedVariables().SetValue(name, value);
+  } else {
+    MutableNonInheritedVariables().SetValue(name, value);
+  }
 }
 
 STATIC_ASSERT_ENUM(cc::OverscrollBehavior::Type::kAuto,

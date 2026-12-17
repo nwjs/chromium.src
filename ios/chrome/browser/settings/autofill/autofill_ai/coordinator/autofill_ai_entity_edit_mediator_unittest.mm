@@ -5,10 +5,12 @@
 #import "ios/chrome/browser/settings/autofill/autofill_ai/coordinator/autofill_ai_entity_edit_mediator.h"
 
 #import "base/apple/foundation_util.h"
+#import "base/i18n/language_tag.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/bind.h"
 #import "base/test/ios/wait_util.h"
 #import "base/test/metrics/histogram_tester.h"
+#import "components/autofill/core/browser/country_type.h"
 #import "components/autofill/core/browser/data_manager/autofill_ai/entity_data_manager.h"
 #import "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 #import "components/autofill/core/browser/integrators/autofill_ai/metrics/autofill_ai_metrics.h"
@@ -18,7 +20,11 @@
 #import "components/autofill/core/common/autofill_features.h"
 #import "components/consent_auditor/fake_consent_auditor.h"
 #import "components/signin/public/base/consent_level.h"
+#import "components/signin/public/identity_manager/account_capabilities_test_mutator.h"
 #import "components/signin/public/identity_manager/identity_test_environment.h"
+#import "components/signin/public/identity_manager/identity_test_utils.h"
+#import "components/strings/grit/components_strings.h"
+#import "components/sync/protocol/user_consent_types.pb.h"
 #import "components/sync/test/test_sync_service.h"
 #import "components/wallet/core/common/wallet_features.h"
 #import "ios/chrome/browser/autofill/autofill_ai/public/autofill_ai_ui_util.h"
@@ -35,6 +41,7 @@
 #import "ios/chrome/browser/webdata_services/model/web_data_service_factory.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/web/public/test/web_task_environment.h"
+#import "testing/gmock/include/gmock/gmock.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
@@ -69,7 +76,7 @@ class AutofillAIEntityEditMediatorTest : public PlatformTest {
     builder.AddTestingFactory(ios::WebDataServiceFactory::GetInstance(),
                               ios::WebDataServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestSyncService));
+                              base::BindOnce(&CreateTestSyncService));
 
     profile_ = std::move(builder).Build();
     entity_data_manager_ =
@@ -95,6 +102,23 @@ class AutofillAIEntityEditMediatorTest : public PlatformTest {
     PlatformTest::TearDown();
   }
 
+  // Sets the account capability determining whether equally weighted buttons
+  // must be shown for private passes.
+  void SetMustShowEquallyWeightedButtonsCapability(bool value) {
+    CoreAccountInfo core_account_info =
+        identity_test_env_.identity_manager()->GetPrimaryAccountInfo(
+            signin::ConsentLevel::kSignin);
+    AccountInfo account_info =
+        identity_test_env_.identity_manager()->FindExtendedAccountInfo(
+            core_account_info);
+    AccountCapabilitiesTestMutator mutator(&account_info);
+    mutator
+        .set_must_show_equally_weighted_buttons_for_private_passes_in_autofill(
+            value);
+    signin::UpdateAccountInfoForAccount(identity_test_env_.identity_manager(),
+                                        account_info);
+  }
+
   // Helper method to create a mediator with a given entity instance and mode.
   void CreateMediator(
       autofill::EntityInstance instance,
@@ -107,7 +131,9 @@ class AutofillAIEntityEditMediatorTest : public PlatformTest {
                 consentAuditor:&fake_consent_auditor_
                identityManager:identity_test_env_.identity_manager()
                   reauthModule:mockReauthModule_
-                     userEmail:@"test@example.com"];
+                     userEmail:@"test@example.com"
+                     appLocale:base::i18n::GetKnownLanguageTag("en-US")
+              geoIpCountryCode:autofill::GeoIpCountryCode("US")];
     mediator_.consumer = consumer_;
     mediator_.delegate = fake_delegate_;
   }
@@ -273,6 +299,63 @@ TEST_F(AutofillAIEntityEditMediatorTest, SaveWalletEligibleEntity_Success) {
 
   histogram_tester.ExpectUniqueSample("Autofill.Ai.EntityUpdatedFromSettings",
                                       autofill::EntityTypeName::kPassport, 1);
+}
+
+// Tests that saving a private pass to Wallet with the refined UX enabled
+// records the IDs of all strings shown in the private pass notice as consent.
+TEST_F(AutofillAIEntityEditMediatorTest,
+       SaveWalletEligibleEntity_WithRefinedUx_RecordsFullConsent) {
+  base::test::ScopedFeatureList feature_list(
+      autofill::features::kAutofillRegionalizedPrivatePassesUxRefine);
+  CreateMediator(autofill::test::MaskEntityInstance(
+      autofill::test::GetPassportEntityInstance(
+          {.record_type =
+               autofill::EntityInstance::RecordType::kServerWallet})));
+  fake_delegate_.canPerformWalletSave = YES;
+
+  sync_pb::UserConsentTypes::WalletPrivatePassConsent consent;
+  EXPECT_CALL(fake_consent_auditor_, RecordWalletPrivatePassConsent)
+      .WillOnce(testing::SaveArg<2>(&consent));
+  EXPECT_CALL(*mock_wallet_pass_manager_, SaveWalletEntityInstance);
+
+  [mediator_ saveEntityInstance];
+
+  EXPECT_THAT(
+      consent.description_grd_ids(),
+      testing::ElementsAre(
+          IDS_AUTOFILL_AI_SAVE_ENTITY_TO_WALLET_DIALOG_SUBTITLE_PRIVATE_PASS,
+          IDS_AUTOFILL_GOOGLE_WALLET_TITLE,
+          IDS_AUTOFILL_HOW_THIS_INFO_IS_USED_ACROSS_GOOGLE_LINK,
+          IDS_AUTOFILL_PRIVACY_POLICY_LINK));
+  EXPECT_EQ(consent.confirmation_grd_id(),
+            autofill::GetSaveEntityAcceptButtonStringId());
+}
+
+// Tests that saving a private pass to Wallet with the refined UX disabled
+// records the IDs of all strings shown in the standard notice as consent.
+TEST_F(AutofillAIEntityEditMediatorTest,
+       SaveWalletEligibleEntity_WithoutRefinedUx_RecordsFullConsent) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      autofill::features::kAutofillRegionalizedPrivatePassesUxRefine);
+  CreateMediator(autofill::test::MaskEntityInstance(
+      autofill::test::GetPassportEntityInstance(
+          {.record_type =
+               autofill::EntityInstance::RecordType::kServerWallet})));
+  fake_delegate_.canPerformWalletSave = YES;
+
+  sync_pb::UserConsentTypes::WalletPrivatePassConsent consent;
+  EXPECT_CALL(fake_consent_auditor_, RecordWalletPrivatePassConsent)
+      .WillOnce(testing::SaveArg<2>(&consent));
+  EXPECT_CALL(*mock_wallet_pass_manager_, SaveWalletEntityInstance);
+
+  [mediator_ saveEntityInstance];
+
+  EXPECT_THAT(consent.description_grd_ids(),
+              testing::ElementsAre(
+                  IDS_AUTOFILL_AI_SAVE_ENTITY_TO_WALLET_DIALOG_SUBTITLE_NEW,
+                  IDS_AUTOFILL_GOOGLE_WALLET_TITLE,
+                  IDS_AUTOFILL_MANAGE_YOUR_INFO_LINK));
 }
 
 // Tests that if the Wallet API fails to save, the mediator falls back to saving
@@ -752,4 +835,86 @@ TEST_F(AutofillAIEntityEditMediatorTest,
 
   CreateMediator(std::move(wallet_instance),
                  AutofillAIEntityEditMode::kViewAndEdit);
+}
+
+// Tests that creating a private pass shows the explicit decline button when the
+// regional refinement feature is enabled and the account capability is true.
+TEST_F(AutofillAIEntityEditMediatorTest,
+       PrivatePass_CreateMode_ShowsExplicitDeclineButton_WhenCapabilityTrue) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillRegionalizedPrivatePassesUxRefine};
+  SetMustShowEquallyWeightedButtonsCapability(true);
+
+  CreateMediator(autofill::test::GetPassportEntityInstance(),
+                 AutofillAIEntityEditMode::kCreate);
+  EXPECT_TRUE(consumer_.showsExplicitDeclineButton);
+}
+
+// Tests that creating a private pass shows the explicit decline button when the
+// account capability is unknown, since `MustShowEquallyWeightedButtons()`
+// treats an unknown capability as requiring equally weighted buttons.
+TEST_F(
+    AutofillAIEntityEditMediatorTest,
+    PrivatePass_CreateMode_ShowsExplicitDeclineButton_WhenCapabilityUnknown) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillRegionalizedPrivatePassesUxRefine};
+
+  CreateMediator(autofill::test::GetPassportEntityInstance(),
+                 AutofillAIEntityEditMode::kCreate);
+  EXPECT_TRUE(consumer_.showsExplicitDeclineButton);
+}
+
+// Tests that creating a private pass keeps the explicit decline button disabled
+// when the account capability is false.
+TEST_F(AutofillAIEntityEditMediatorTest,
+       PrivatePass_CreateMode_HidesExplicitDeclineButton_WhenCapabilityFalse) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillRegionalizedPrivatePassesUxRefine};
+  SetMustShowEquallyWeightedButtonsCapability(false);
+
+  CreateMediator(autofill::test::GetPassportEntityInstance(),
+                 AutofillAIEntityEditMode::kCreate);
+  EXPECT_FALSE(consumer_.showsExplicitDeclineButton);
+}
+
+// Tests that creating a private pass keeps the explicit decline button disabled
+// when the feature flag is disabled.
+TEST_F(AutofillAIEntityEditMediatorTest,
+       PrivatePass_CreateMode_HidesExplicitDeclineButton_WhenFlagDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      autofill::features::kAutofillRegionalizedPrivatePassesUxRefine);
+  SetMustShowEquallyWeightedButtonsCapability(true);
+
+  CreateMediator(autofill::test::GetPassportEntityInstance(),
+                 AutofillAIEntityEditMode::kCreate);
+  EXPECT_FALSE(consumer_.showsExplicitDeclineButton);
+}
+
+// Tests that creating a public pass keeps the explicit decline button disabled
+// even when the capability is true.
+TEST_F(
+    AutofillAIEntityEditMediatorTest,
+    PublicPass_CreateMode_HidesExplicitDeclineButton_EvenWhenCapabilityTrue) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillRegionalizedPrivatePassesUxRefine};
+  SetMustShowEquallyWeightedButtonsCapability(true);
+
+  CreateMediator(autofill::test::GetFlightReservationEntityInstance(),
+                 AutofillAIEntityEditMode::kCreate);
+  EXPECT_FALSE(consumer_.showsExplicitDeclineButton);
+}
+
+// Tests that viewing or editing an existing private pass keeps the explicit
+// decline button disabled even when the capability is true.
+TEST_F(
+    AutofillAIEntityEditMediatorTest,
+    PrivatePass_ViewAndEditMode_HidesExplicitDeclineButton_EvenWhenCapabilityTrue) {
+  base::test::ScopedFeatureList feature_list{
+      autofill::features::kAutofillRegionalizedPrivatePassesUxRefine};
+  SetMustShowEquallyWeightedButtonsCapability(true);
+
+  CreateMediator(autofill::test::GetPassportEntityInstance(),
+                 AutofillAIEntityEditMode::kViewAndEdit);
+  EXPECT_FALSE(consumer_.showsExplicitDeclineButton);
 }

@@ -38,6 +38,7 @@
 #include "base/task/thread_pool.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/time/time.h"
+#include "base/types/expected_macros.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "components/policy/policy_constants.h"
@@ -155,9 +156,7 @@
 #endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(IS_APPLE)
-#include "remoting/host/audio_capturer_mac.h"
 #include "remoting/host/mac/agent_process_broker_client.h"
-#include "remoting/host/mac/permission_utils.h"
 #endif  // BUILDFLAG(IS_APPLE)
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
@@ -191,16 +190,6 @@
 #endif  // BUILDFLAG(IS_LINUX)
 
 using remoting::protocol::PairingRegistry;
-
-#if BUILDFLAG(IS_APPLE)
-
-// The following creates a section that tells Mac OS X that it is OK to let us
-// inject input in the login screen. Just the name of the section is important,
-// not its contents.
-__attribute__((used)) __attribute__((section(
-    "__CGPreLoginApp,__cgpreloginapp"))) static const char magic_section[] = "";
-
-#endif  // BUILDFLAG(IS_APPLE)
 
 namespace remoting {
 
@@ -464,7 +453,7 @@ class HostProcess : public ConfigWatcher::Delegate,
 
   // HeartbeatSender::Delegate implementation.
   void OnFirstHeartbeatSuccessful() override;
-  void OnUpdateHostOwner(const std::string& host_owner) override;
+  void OnUpdateHostOwner(std::string_view host_owner) override;
   void OnUpdateRequireSessionAuthorization(bool require_session_auth) override;
   void OnHostNotFound() override;
   void OnAuthFailed() override;
@@ -633,28 +622,18 @@ class HostProcess : public ConfigWatcher::Delegate,
 
   raw_ptr<ShutdownWatchdog> shutdown_watchdog_;
 
-// On Mac, `remoting_host_control_` is bound by the BindRemotingHostControl IPC,
-// so it's a regular mojo receiver, while on other platforms, this is bound by
-// the legacy OnAssociatedInterfaceRequest, which requires using an associated
-// receiver.
 #if BUILDFLAG(IS_MAC)
-  mojo::Receiver<mojom::RemotingHostControl> remoting_host_control_{this};
-#else
-  mojo::AssociatedReceiver<mojom::RemotingHostControl> remoting_host_control_{
+  // On Mac in single-process mode, `legacy_remoting_host_control_` is bound by
+  // BindRemotingHostControl(), so it uses a regular mojo receiver.
+  mojo::Receiver<mojom::RemotingHostControl> legacy_remoting_host_control_{
       this};
 #endif
 #if BUILDFLAG(REMOTING_MULTI_PROCESS)
+  mojo::AssociatedReceiver<mojom::RemotingHostControl> remoting_host_control_{
+      this};
   mojo::AssociatedReceiver<mojom::WorkerProcessControl> worker_process_control_{
       this};
 #endif
-
-#if BUILDFLAG(IS_APPLE)
-  // When using the command line option to check the Accessibility or Screen
-  // Recording permission, these track the permission state and indicate that
-  // the host should exit immediately with the result.
-  bool checking_permission_state_ = false;
-  bool permission_granted_ = false;
-#endif  // BUILDFLAG(IS_APPLE)
 };
 
 HostProcess::HostProcess(std::unique_ptr<ChromotingHostContext> context,
@@ -668,7 +647,7 @@ HostProcess::HostProcess(std::unique_ptr<ChromotingHostContext> context,
       exit_code_out_(exit_code_out),
       shutdown_watchdog_(shutdown_watchdog) {
 #if BUILDFLAG(REMOTING_MULTI_PROCESS)
-#if BUILDFLAG(IS_LINUX)
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
   enable_peer_connection_process_ = multi_process_;
 #elif BUILDFLAG(IS_WIN)
   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
@@ -688,12 +667,6 @@ HostProcess::HostProcess(std::unique_ptr<ChromotingHostContext> context,
   // And remove the same line from me2me_desktop_environment.cc.
 
   StartOnUiThread();
-
-#if BUILDFLAG(IS_APPLE)
-  if (checking_permission_state_) {
-    *exit_code_out = (permission_granted_ ? EXIT_SUCCESS : EXIT_FAILURE);
-  }
-#endif
 }
 
 HostProcess::~HostProcess() {
@@ -712,36 +685,6 @@ HostProcess::~HostProcess() {
 }
 
 bool HostProcess::InitWithCommandLine(const base::CommandLine* cmd_line) {
-#if BUILDFLAG(IS_APPLE)
-  if (cmd_line->HasSwitch(kCheckAccessibilityPermissionSwitchName)) {
-    checking_permission_state_ = true;
-    permission_granted_ = mac::CanInjectInput();
-    return false;
-  }
-  if (cmd_line->HasSwitch(kCheckScreenRecordingPermissionSwitchName)) {
-    checking_permission_state_ = true;
-    permission_granted_ = mac::CanRecordScreen();
-    if (!permission_granted_) {
-      // This adds the host bundle to the list of apps under Security & Privacy
-      // -> Screen Recording. This may also show a system prompt (if the bundle
-      // was not previously in the list).
-      mac::RequestScreenCapturePermission();
-    }
-    return false;
-  }
-  if (cmd_line->HasSwitch(kListAudioDevicesSwitchName)) {
-    std::vector<AudioCapturerMac::AudioDeviceInfo> audio_devices =
-        AudioCapturerMac::GetAudioDevices();
-    printf("Audio devices:\n");
-    for (const auto& audio_device : audio_devices) {
-      printf("\n");
-      printf("  Device name: %s\n", audio_device.device_name.c_str());
-      printf("  Device UID: %s\n", audio_device.device_uid.c_str());
-    }
-    return false;
-  }
-#endif  // BUILDFLAG(IS_APPLE)
-
   // Mojo keeps the task runner passed to it alive forever, so an
   // AutoThreadTaskRunner should not be passed to it. Otherwise, the process may
   // never shut down cleanly.
@@ -985,9 +928,7 @@ void HostProcess::SigUsr2Handler(int signal_number) {
 bool HostProcess::CheckAccessPermission(std::string_view user_email_view) {
   // |user_email_view| may already be in a canonical form but we transform it
   // just in case so that it matches the format we use in |host_owner_emails_|.
-  // TODO: joedow - Add an overload for GetCanonicalEmail() which takes a
-  // std::string_view.
-  auto canonical_email = GetCanonicalEmail(std::string(user_email_view));
+  auto canonical_email = GetCanonicalEmail(user_email_view);
   auto email_parts = base::SplitStringOnce(canonical_email, '@');
   if (!email_parts) {
     LOG(ERROR) << "Unexpected email address format: " << user_email_view;
@@ -1245,9 +1186,12 @@ void HostProcess::StartOnUiThread() {
     remoting::SecurityKeyAuthHandlerPosix::SetSecurityKeySocketName(
         security_key_socket_name);
     desktop_environment_options_.set_enable_security_key(true);
-  } else if (multi_process_) {
+  }
+#if BUILDFLAG(IS_LINUX)
+  else if (multi_process_) {
     desktop_environment_options_.set_enable_security_key(true);
   }
+#endif  // BUILDFLAG(IS_LINUX)
 #elif BUILDFLAG(IS_WIN)
   desktop_environment_options_.set_enable_security_key(true);
 #endif
@@ -1286,8 +1230,11 @@ void HostProcess::ShutdownOnUiThread() {
   daemon_channel_.reset();
 
   // Release the remotes after the daemon channel has been closed.
-  remoting_host_control_.reset();
+#if BUILDFLAG(IS_MAC)
+  legacy_remoting_host_control_.reset();
+#endif
 #if BUILDFLAG(REMOTING_MULTI_PROCESS)
+  remoting_host_control_.reset();
   worker_process_control_.reset();
 #endif
 
@@ -1321,7 +1268,7 @@ void HostProcess::OnFirstHeartbeatSuccessful() {
 #endif
 }
 
-void HostProcess::OnUpdateHostOwner(const std::string& owner_email) {
+void HostProcess::OnUpdateHostOwner(std::string_view owner_email) {
   DCHECK(context_->network_task_runner()->BelongsToCurrentThread());
   DCHECK(!owner_email.empty());
 
@@ -1388,8 +1335,9 @@ void HostProcess::BindRemotingHostControl(
                                   std::move(receiver)));
     return;
   }
-  DCHECK(!remoting_host_control_.is_bound());
-  remoting_host_control_.Bind(std::move(receiver));
+  DCHECK(!multi_process_);
+  DCHECK(!legacy_remoting_host_control_.is_bound());
+  legacy_remoting_host_control_.Bind(std::move(receiver));
 }
 
 #endif
@@ -1520,27 +1468,27 @@ void HostProcess::SetRequiredUsernameOnDaemonProcess() {
 bool HostProcess::ApplyConfig(const base::DictValue& config) {
   DCHECK(context_->network_task_runner()->BelongsToCurrentThread());
 
-  const std::string* host_id = config.FindString(kHostIdConfigPath);
-  if (!host_id) {
-    LOG(ERROR) << "Host config is missing a required path: `"
-               << kHostIdConfigPath << "`";
-    return false;
-  }
-  host_id_ = *host_id;
+  ASSIGN_OR_RETURN(std::string_view host_id, config.FindStr(kHostIdConfigPath),
+                   [] {
+                     LOG(ERROR) << "Host config is missing a required path: `"
+                                << kHostIdConfigPath << "`";
+                     return false;
+                   });
+  host_id_ = host_id;
 
-  const std::string* key_base64 = config.FindString(kPrivateKeyConfigPath);
-  if (!key_base64) {
-    LOG(ERROR) << "Host config is missing a required path: `"
-               << kPrivateKeyConfigPath << "`";
-    return false;
-  }
+  ASSIGN_OR_RETURN(std::string_view key_base64,
+                   config.FindStr(kPrivateKeyConfigPath), [] {
+                     LOG(ERROR) << "Host config is missing a required path: `"
+                                << kPrivateKeyConfigPath << "`";
+                     return false;
+                   });
 
-  bool generate_private_key = *key_base64 == "generate";
+  bool generate_private_key = key_base64 == "generate";
   if (generate_private_key) {
     HOST_LOG << "private_key is set to 'generate', generating a new key pair.";
     key_pair_ = RsaKeyPair::Generate();
   } else {
-    key_pair_ = RsaKeyPair::FromString(*key_base64);
+    key_pair_ = RsaKeyPair::FromString(key_base64);
   }
   if (!key_pair_.get()) {
     LOG(ERROR) << "Host config has an invalid value for path: `"
@@ -1549,43 +1497,40 @@ bool HostProcess::ApplyConfig(const base::DictValue& config) {
   }
 
   // Retrieve the service account used for signaling and backend requests.
-  const std::string* service_account_email =
-      config.FindString(kServiceAccountConfigPath);
-  if (!service_account_email) {
-    LOG(ERROR) << "Host config is missing a required path: `"
-               << kServiceAccountConfigPath << "`";
-    return false;
-  }
-  service_account_email_ = *service_account_email;
+  ASSIGN_OR_RETURN(std::string_view service_account_email,
+                   config.FindStr(kServiceAccountConfigPath), [] {
+                     LOG(ERROR) << "Host config is missing a required path: `"
+                                << kServiceAccountConfigPath << "`";
+                     return false;
+                   });
+  service_account_email_ = service_account_email;
 
   // Retrieve robot account credentials for session signaling.
-  const std::string* oauth_refresh_token =
-      config.FindString(kOAuthRefreshTokenConfigPath);
-  if (!oauth_refresh_token) {
-    LOG(ERROR) << "Host config is missing a required path: `"
-               << kOAuthRefreshTokenConfigPath << "`";
-    return false;
-  }
-  oauth_refresh_token_ = *oauth_refresh_token;
+  ASSIGN_OR_RETURN(std::string_view oauth_refresh_token,
+                   config.FindStr(kOAuthRefreshTokenConfigPath), [] {
+                     LOG(ERROR) << "Host config is missing a required path: `"
+                                << kOAuthRefreshTokenConfigPath << "`";
+                     return false;
+                   });
+  oauth_refresh_token_ = oauth_refresh_token;
 
   // Retrieve the host_owner field value.
-  const std::string* host_owner = config.FindString(kHostOwnerConfigPath);
-  if (!host_owner) {
-    LOG(ERROR) << "Host config is missing a required path: `"
-               << kHostOwnerConfigPath << "`";
-    return false;
-  }
-  OnUpdateHostOwner(*host_owner);
+  ASSIGN_OR_RETURN(std::string_view host_owner,
+                   config.FindStr(kHostOwnerConfigPath), [] {
+                     LOG(ERROR) << "Host config is missing a required path: `"
+                                << kHostOwnerConfigPath << "`";
+                     return false;
+                   });
+  OnUpdateHostOwner(host_owner);
 
-  auto* host_type_hint = config.FindString(kHostTypeHintPath);
-  is_cloud_host_ = (host_type_hint && *host_type_hint == kCloudHostTypeHint);
+  is_cloud_host_ = config.FindStr(kHostTypeHintPath) == kCloudHostTypeHint;
   is_corp_host_ = IsCorpHostConfig(config);
 
   require_session_authorization_ =
       config.FindBool(kRequireSessionAuthorizationPath).value_or(false);
 
-  const std::string* host_secret_hash =
-      config.FindString(kHostSecretHashConfigPath);
+  std::optional<std::string_view> host_secret_hash =
+      config.FindStr(kHostSecretHashConfigPath);
   if (require_session_authorization_) {
     HOST_LOG << "Host config specifies that Session Authorization is required.";
     HOST_LOG << "PIN authentication is disabled.";
@@ -1747,7 +1692,7 @@ bool HostProcess::OnHostDomainListPolicyUpdate(
 
   host_domain_list_.clear();
   for (const auto& value : *list) {
-    host_domain_list_.push_back(value.GetString());
+    host_domain_list_.emplace_back(value.GetStr());
   }
 
   ApplyHostDomainListPolicy();
@@ -1766,7 +1711,7 @@ bool HostProcess::OnClientDomainListPolicyUpdate(
 
   client_domain_list_.clear();
   for (const auto& value : *list) {
-    client_domain_list_.push_back(value.GetString());
+    client_domain_list_.emplace_back(value.GetStr());
   }
 
   return true;
@@ -2018,7 +1963,7 @@ void HostProcess::StartHost() {
   DCHECK(!host_);
 
 #if BUILDFLAG(IS_MAC)
-  if (!agent_process_broker_client_) {
+  if (!multi_process_ && !agent_process_broker_client_) {
     HOST_LOG << "Suspending process to wait for broker outcome";
     SetState(HOST_SUSPENDED);
     ConnectAgentProcessBroker();
@@ -2226,8 +2171,17 @@ void HostProcess::StartHost() {
   }
 #endif
 
+#if BUILDFLAG(IS_MAC)
+  // TODO(crbug.com/499082867): Move HostPowerSaveBlocker to DaemonProcessMac
+  // in multi-process mode since the Network process runs sandboxed.
+  if (!multi_process_) {
+    power_save_blocker_ = std::make_unique<HostPowerSaveBlocker>(
+        host_->status_monitor(), context_->ui_task_runner());
+  }
+#else
   power_save_blocker_ = std::make_unique<HostPowerSaveBlocker>(
       host_->status_monitor(), context_->ui_task_runner());
+#endif
 
   ftl_host_change_notification_listener_ =
       std::make_unique<FtlHostChangeNotificationListener>(
@@ -2480,7 +2434,15 @@ int HostProcessMain(bool multi_process) {
   base::ThreadPoolInstance::CreateAndStartWithDefaultParams("Me2Me");
 
   // Create the main task executor and start helper threads.
-  base::SingleThreadTaskExecutor main_task_executor(base::MessagePumpType::UI,
+  base::MessagePumpType message_pump_type = base::MessagePumpType::UI;
+#if BUILDFLAG(IS_MAC)
+  if (multi_process) {
+    // Avoid initializing NSApplication in the headless multi-process network
+    // worker.
+    message_pump_type = base::MessagePumpType::NS_RUNLOOP;
+  }
+#endif
+  base::SingleThreadTaskExecutor main_task_executor(message_pump_type,
                                                     /*is_main_thread=*/true);
   base::RunLoop run_loop;
   std::unique_ptr<ChromotingHostContext> context =

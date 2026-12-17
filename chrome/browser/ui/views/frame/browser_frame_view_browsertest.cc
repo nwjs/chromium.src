@@ -16,8 +16,8 @@
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/page_action/page_action_icon_type.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/views/location_bar/custom_tab_bar_view.h"
 #include "chrome/browser/ui/views/page_action/page_action_view.h"
@@ -36,6 +36,7 @@
 #include "components/autofill/core/browser/foundations/browser_autofill_manager.h"
 #include "components/autofill/core/browser/foundations/test_autofill_manager_waiter.h"
 #include "components/autofill/core/browser/payments/credit_card_save_manager.h"
+#include "components/autofill/core/common/autofill_test_util.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_navigation_observer.h"
@@ -46,6 +47,11 @@
 #include "ui/color/color_provider.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/native_theme/mock_os_settings_provider.h"
+
+#if BUILDFLAG(IS_LINUX)
+#include "chrome/browser/ui/views/frame/browser_frame_view_linux_native.h"
+#include "ui/views/view_utils.h"
+#endif
 
 namespace {
 
@@ -130,6 +136,7 @@ class BrowserFrameViewBrowserTest : public extensions::ExtensionBrowserTest {
       nullptr;
   raw_ptr<content::WebContents, AcrossTasksDanglingUntriaged> web_contents_ =
       nullptr;
+  autofill::test::AutofillBrowserTestEnvironment autofill_test_environment_;
   autofill::TestAutofillManagerInjector<TestAutofillManager>
       autofill_manager_injector_;
 
@@ -248,6 +255,31 @@ IN_PROC_BROWSER_TEST_F(BrowserFrameViewBrowserTest, IncognitoIsCorrectColor) {
 
   incognito_browser->GetWindow()->Close();
 }
+
+#if BUILDFLAG(IS_LINUX)
+// Incognito windows ignore the toolkit theme for their colors, so they must not
+// use the toolkit's frame and caption buttons either; otherwise the toolkit's
+// caption buttons are drawn on the dark incognito frame and can be invisible.
+IN_PROC_BROWSER_TEST_F(BrowserFrameViewBrowserTest,
+                       IncognitoDoesNotUseNativeFrame) {
+  Profile* profile = browser()->GetProfile();
+  ThemeServiceFactory::GetForProfile(profile)->UseSystemTheme();
+
+  BrowserWindowInterface* regular_browser = CreateBrowser(profile);
+  if (!views::IsViewClass<BrowserFrameViewLinuxNative>(
+          BrowserView::GetBrowserViewForBrowser(regular_browser)
+              ->browser_widget()
+              ->GetFrameView())) {
+    GTEST_SKIP() << "The toolkit does not provide native caption buttons.";
+  }
+
+  BrowserWindowInterface* incognito_browser = CreateIncognitoBrowser(profile);
+  EXPECT_FALSE(views::IsViewClass<BrowserFrameViewLinuxNative>(
+      BrowserView::GetBrowserViewForBrowser(incognito_browser)
+          ->browser_widget()
+          ->GetFrameView()));
+}
+#endif  // BUILDFLAG(IS_LINUX)
 
 // Checks that the title bar for hosted app windows is hidden when in fullscreen
 // for tab mode.
@@ -421,9 +453,8 @@ class SaveCardOfferObserver
   base::RunLoop run_loop_;
 };
 
-// TODO(crbug.com/40866991): Test is flaky.
-// Tests that hosted app frames reflect the theme color set by HTML meta tags.
-IN_PROC_BROWSER_TEST_F(BrowserFrameViewBrowserTest, DISABLED_SaveCardIcon) {
+// Tests that the save card page action icon is shown in hosted app frames.
+IN_PROC_BROWSER_TEST_F(BrowserFrameViewBrowserTest, SaveCardIcon) {
   InstallAndLaunchBookmarkApp(embedded_test_server()->GetURL(
       "/autofill/credit_card_upload_form_address_and_cc.html"));
   ASSERT_TRUE(autofill_manager_injector_[web_contents_]->WaitForFormsSeen(1));
@@ -435,17 +466,16 @@ IN_PROC_BROWSER_TEST_F(BrowserFrameViewBrowserTest, DISABLED_SaveCardIcon) {
   nav_observer.Wait();
   offer_observer.Wait();
 
+  // Web app windows always host page actions in the Views-based
+  // WebAppFrameToolbarView, even when the WebUI location bar is enabled for
+  // tabbed browser windows.
+  auto* icon = static_cast<page_actions::PageActionView*>(
+      app_browser_view_->toolbar_button_provider()->GetPageActionViewInterface(
+          kActionShowPaymentsBubbleOrPage));
+  ASSERT_TRUE(icon);
+  EXPECT_TRUE(GetAppFrameView()->Contains(icon));
   page_actions::PageActionTestAccessor page_action_accessor(
       app_browser_view_->browser(), kActionShowPaymentsBubbleOrPage);
-  // TODO(crbug.com/562475756): In WebUI, the page action is rendered in the
-  // WebUI DOM rather than as a views::View descendant of BrowserFrameView.
-  if (!features::IsWebUILocationBarEnabled()) {
-    auto* icon = static_cast<page_actions::PageActionView*>(
-        app_browser_view_->toolbar_button_provider()
-            ->GetPageActionViewInterface(kActionShowPaymentsBubbleOrPage));
-    ASSERT_TRUE(icon);
-    EXPECT_TRUE(GetAppFrameView()->Contains(icon));
-  }
   EXPECT_TRUE(page_action_accessor.GetVisible());
 }
 
@@ -504,11 +534,11 @@ IN_PROC_BROWSER_TEST_F(BrowserFrameViewTabbedTest, MAYBE_HitTestTabstrip) {
 
   const gfx::Rect frame_bounds = frame_view->bounds();
 
-  gfx::RectF tabstrip_bounds_in_frame_coords(
-      browser_view->horizontal_tab_strip_for_testing()->GetLocalBounds());
-  views::View::ConvertRectToTarget(
-      browser_view->horizontal_tab_strip_for_testing(), frame_view,
-      &tabstrip_bounds_in_frame_coords);
+  views::View* const tabstrip_view =
+      browser_view->tab_strip_view()->GetTabStripView();
+  gfx::RectF tabstrip_bounds_in_frame_coords(tabstrip_view->GetLocalBounds());
+  views::View::ConvertRectToTarget(tabstrip_view, frame_view,
+                                   &tabstrip_bounds_in_frame_coords);
   const gfx::Rect tabstrip_bounds =
       gfx::ToEnclosingRect(tabstrip_bounds_in_frame_coords);
   EXPECT_FALSE(tabstrip_bounds.IsEmpty());

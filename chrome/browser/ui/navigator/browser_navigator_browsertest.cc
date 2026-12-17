@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "base/compiler_specific.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -17,6 +18,7 @@
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/file_system_access/file_system_access_features.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager_uma_helper.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/renderer_host/chrome_navigation_ui_data.h"
@@ -48,6 +50,8 @@
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.h"
 #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/url_constants.h"
@@ -65,6 +69,7 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
@@ -94,6 +99,8 @@
 #include "ui/display/screen_base.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/point_conversions.h"
+#include "ui/gfx/text_constants.h"
+#include "ui/views/controls/label.h"
 
 #if BUILDFLAG(ENABLE_CAPTIVE_PORTAL_DETECTION)
 #include "components/captive_portal/content/captive_portal_tab_helper.h"
@@ -205,7 +212,7 @@ bool BrowserNavigatorTest::OpenPOSTURLInNewForegroundTabAndGetTitle(
 BrowserWindowInterface* BrowserNavigatorTest::CreateEmptyBrowserForType(
     BrowserWindowInterface::Type type,
     Profile* profile) {
-  BrowserWindowInterface* browser = CreateBrowserWindow(
+  BrowserWindowInterface* browser = CreateBrowserWindowForTesting(
       BrowserWindowCreateParams(type, profile, /*from_user_gesture=*/true));
   chrome::AddTabAt(browser, GURL(), -1, true);
   return browser;
@@ -2066,6 +2073,20 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   EXPECT_EQ(base::UTF8ToUTF16(expected_url), omnibox_view->GetText());
 }
 
+using DocumentPipCreateResult =
+    PictureInPictureWindowManagerUmaHelper::DocumentPipCreateResult;
+
+void ExpectCreateResult(const base::HistogramTester& histogram_tester,
+                        DocumentPipCreateResult result) {
+  histogram_tester.ExpectBucketCount(
+      "Media.DocumentPictureInPicture.CreateResult",
+      DocumentPipCreateResult::kAttempt, 1);
+  histogram_tester.ExpectBucketCount(
+      "Media.DocumentPictureInPicture.CreateResult", result, 1);
+  histogram_tester.ExpectTotalCount(
+      "Media.DocumentPictureInPicture.CreateResult", 2);
+}
+
 // Dual-mode fixture for the Document Picture-in-Picture creation tests. The
 // bool parameter toggles `kDocumentPipStandaloneWindow`, so each test runs
 // against both the legacy Browser-backed path (param == false) and the
@@ -2195,6 +2216,7 @@ IN_PROC_BROWSER_TEST_P(BrowserNavigatorPictureInPictureTest,
 
 IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
                        Disposition_PictureInPicture_CantFromAnotherPip) {
+  base::HistogramTester histogram_tester;
   // Make sure that attempting to open a picture in picture window from a
   // picture in picture window fails.
   BrowserWindowInterface* pip = CreateEmptyBrowserForType(
@@ -2213,6 +2235,7 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   Navigate(&params);
 
   EXPECT_EQ(params.browser, nullptr);
+  ExpectCreateResult(histogram_tester, DocumentPipCreateResult::kInvalidOpener);
 }
 
 IN_PROC_BROWSER_TEST_P(
@@ -2249,9 +2272,11 @@ IN_PROC_BROWSER_TEST_P(
   second_params.disposition = WindowOpenDisposition::kNewPictureInPicture;
   second_params.source_contents = pip_child;
   second_params.contents_to_insert = WebContents::Create(web_contents_params);
+  base::HistogramTester histogram_tester;
   EXPECT_EQ(nullptr, Navigate(&second_params));
   EXPECT_EQ(nullptr, second_params.browser);
   EXPECT_EQ(pip_child, manager->GetChildWebContents());
+  ExpectCreateResult(histogram_tester, DocumentPipCreateResult::kInvalidOpener);
 
   manager->ExitPictureInPicture();
 }
@@ -2259,6 +2284,7 @@ IN_PROC_BROWSER_TEST_P(
 IN_PROC_BROWSER_TEST_F(
     BrowserNavigatorTest,
     Disposition_PictureInPicture_CantWithoutASourceContents) {
+  base::HistogramTester histogram_tester;
   // Opening a picture-in-picture window without a source contents should fail.
   BrowserWindowInterface* pip = CreateEmptyBrowserForType(
       BrowserWindowInterface::TYPE_FLOATING, browser()->GetProfile());
@@ -2267,10 +2293,12 @@ IN_PROC_BROWSER_TEST_F(
   params.source_contents = nullptr;
 
   EXPECT_EQ(nullptr, Navigate(&params));
+  ExpectCreateResult(histogram_tester, DocumentPipCreateResult::kInvalidOpener);
 }
 
 IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
                        Disposition_PictureInPicture_CantFromAboutBlank) {
+  base::HistogramTester histogram_tester;
   // Disallow document PiP windows from opening from a window with about:blank
   // in the omnibox
   BrowserWindowInterface* pip = CreateEmptyBrowserForType(
@@ -2282,6 +2310,37 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   EXPECT_TRUE(tab->GetLastCommittedURL().IsAboutBlank());
   params.source_contents = tab;
   EXPECT_EQ(nullptr, Navigate(&params));
+  ExpectCreateResult(histogram_tester,
+                     DocumentPipCreateResult::kUnsupportedOpenerUrl);
+}
+
+IN_PROC_BROWSER_TEST_P(BrowserNavigatorPictureInPictureTest,
+                       Disposition_PictureInPicture_MissingOptions) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), embedded_test_server()->GetURL("/simple.html")));
+  WebContents* opener = browser()->GetTabStripModel()->GetActiveWebContents();
+  base::HistogramTester histogram_tester;
+  NavigateParams params(
+      browser(),
+      WebContents::Create(WebContents::CreateParams(browser()->GetProfile())));
+  params.disposition = WindowOpenDisposition::kNewPictureInPicture;
+  params.source_contents = opener;
+  EXPECT_EQ(nullptr, Navigate(&params));
+  EXPECT_EQ(nullptr, params.browser);
+  ExpectCreateResult(histogram_tester,
+                     DocumentPipCreateResult::kMissingPipOptions);
+  auto* manager = PictureInPictureWindowManager::GetInstance();
+  EXPECT_EQ(nullptr, manager->GetWebContents());
+  EXPECT_EQ(nullptr, manager->GetChildWebContents());
+}
+
+IN_PROC_BROWSER_TEST_P(BrowserNavigatorPictureInPictureTest,
+                       NonPipNavigationDoesNotRecordCreateResult) {
+  base::HistogramTester histogram_tester;
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL("about:blank")));
+  histogram_tester.ExpectTotalCount(
+      "Media.DocumentPictureInPicture.CreateResult", 0);
 }
 
 class BrowserNavigatorStandalonePictureInPictureTest
@@ -2322,11 +2381,13 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
       browser(), embedded_test_server()->GetURL("/title1.html")));
 
+  base::HistogramTester histogram_tester;
   NavigateParams params = MakeStandalonePipNavigateParams();
   WebContents* child = params.contents_to_insert.get();
   params.source_contents = nullptr;
 
   EXPECT_EQ(nullptr, Navigate(&params));
+  ExpectCreateResult(histogram_tester, DocumentPipCreateResult::kInvalidOpener);
   EXPECT_EQ(nullptr, params.source_contents);
   EXPECT_EQ(browser(), params.browser);
   EXPECT_EQ(nullptr, params.navigated_or_inserted_contents);
@@ -2349,11 +2410,14 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorStandalonePictureInPictureTest,
                        Disposition_PictureInPicture_CantFromAboutBlank) {
   WebContents* opener = browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(opener->GetLastCommittedURL().IsAboutBlank());
+  base::HistogramTester histogram_tester;
   NavigateParams params = MakeStandalonePipNavigateParams();
   WebContents* child = params.contents_to_insert.get();
   params.source_contents = opener;
 
   EXPECT_EQ(nullptr, Navigate(&params));
+  ExpectCreateResult(histogram_tester,
+                     DocumentPipCreateResult::kUnsupportedOpenerUrl);
   EXPECT_EQ(opener, params.source_contents);
   EXPECT_EQ(browser(), params.browser);
   EXPECT_EQ(nullptr, params.navigated_or_inserted_contents);
@@ -2427,6 +2491,43 @@ IN_PROC_BROWSER_TEST_P(BrowserNavigatorPictureInPictureTest,
       params.browser));
   EXPECT_NE(BrowserInitState::From(params.browser)->create_params().app_name,
             std::string());
+}
+
+IN_PROC_BROWSER_TEST_P(
+    BrowserNavigatorPictureInPictureTest,
+    Disposition_PictureInPicture_DisallowedWhenIncognitoForced) {
+  auto pip_options = blink::mojom::PictureInPictureWindowOptions::New();
+  WebContents::CreateParams web_contents_params(browser()->GetProfile());
+  web_contents_params.picture_in_picture_options = *pip_options;
+
+  net::EmbeddedTestServer https_server(net::EmbeddedTestServer::TYPE_HTTPS);
+  ASSERT_TRUE(https_server.Start());
+  WebContents* tab = browser()->GetTabStripModel()->GetActiveWebContents();
+  const GURL url = https_server.GetURL("/simple.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  IncognitoModePrefs::SetAvailability(
+      browser()->GetProfile()->GetPrefs(),
+      policy::IncognitoModeAvailability::kForced);
+
+  base::HistogramTester histogram_tester;
+  NavigateParams params = MakeNavigateParams(browser());
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewPictureInPicture;
+  params.source_contents = tab;
+  params.contents_to_insert = WebContents::Create(web_contents_params);
+  WebContents* child = params.contents_to_insert.get();
+  const size_t browser_count =
+      GlobalBrowserCollection::GetInstance()->GetSize();
+
+  EXPECT_EQ(nullptr, Navigate(&params));
+  EXPECT_EQ(nullptr, params.browser);
+  EXPECT_EQ(nullptr, params.navigated_or_inserted_contents);
+  EXPECT_EQ(child, params.contents_to_insert.get());
+  EXPECT_EQ(browser_count, GlobalBrowserCollection::GetInstance()->GetSize());
+  ExpectCreateResult(histogram_tester, DocumentPipCreateResult::kInvalidOpener);
+  auto* manager = PictureInPictureWindowManager::GetInstance();
+  EXPECT_EQ(nullptr, manager->GetWebContents());
+  EXPECT_EQ(nullptr, manager->GetChildWebContents());
 }
 
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -2771,6 +2872,11 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
                   blink::WebInputEvent::Modifiers::kAltKey;
 #endif
 
+  // The renderer drops input while it defers commits or main frame updates
+  // (e.g. paint holding until first contentful paint). Wait for a frame to be
+  // submitted so the click below is not dropped.
+  content::WaitForCopyableViewInWebContents(old_contents);
+
   content::WebContentsAddedObserver new_contents_observer;
   content::SimulateMouseClickAt(old_contents, modifiers,
                                 blink::WebMouseEvent::Button::kLeft, center);
@@ -3064,6 +3170,77 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTest,
   EXPECT_FALSE(tab_strip_model->IsTabSelected(2));
 }
 
+// Verifies that re-issuing an in-flight main-frame navigation via
+// `OpenURLParams::FromNavigationHandle()` and `WebContents::OpenURL()` (which
+// populates an explicit primary main frame `FrameTreeNodeId` and routes
+// through `Navigate()` -> `LoadURLParamsFromNavigateParams()`) preserves
+// allowlisted `ChromeNavigationUIData` fields while resetting single-attempt
+// caller-supplied fields.
+IN_PROC_BROWSER_TEST_F(
+    BrowserNavigatorTest,
+    ReissuedMainFrameNavigationCarriesAllowlistedNavigationUIData) {
+  constexpr int64_t kBookmarkId = 42;
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL initial_url = embedded_test_server()->GetURL("/title1.html");
+  const GURL reissued_url = embedded_test_server()->GetURL("/title2.html");
+
+  content::WebContents* active_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ASSERT_NE(nullptr, active_contents);
+
+  content::TestNavigationManager initial_navigation(active_contents,
+                                                    initial_url);
+  NavigateParams initial_params(MakeNavigateParams());
+  initial_params.url = initial_url;
+  initial_params.disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
+  initial_params.navigation_ui_data =
+      std::make_unique<ChromeNavigationUIData>();
+  initial_params.navigation_ui_data->set_bookmark_id(kBookmarkId);
+  initial_params.navigation_ui_data->set_force_no_https_upgrade(true);
+#if !BUILDFLAG(IS_ANDROID)
+  initial_params.navigation_ui_data->set_navigation_initiated_from_sync(true);
+#endif
+  Navigate(&initial_params);
+
+  ASSERT_TRUE(initial_navigation.WaitForRequestStart());
+  content::NavigationHandle* initial_handle =
+      initial_navigation.GetNavigationHandle();
+  ASSERT_NE(nullptr, initial_handle);
+  const auto* initial_ui_data = static_cast<const ChromeNavigationUIData*>(
+      initial_handle->GetNavigationUIData());
+  ASSERT_NE(nullptr, initial_ui_data);
+  EXPECT_EQ(kBookmarkId, initial_ui_data->bookmark_id());
+  EXPECT_FALSE(initial_ui_data->is_using_https_as_default_scheme());
+  EXPECT_TRUE(initial_ui_data->force_no_https_upgrade());
+#if !BUILDFLAG(IS_ANDROID)
+  EXPECT_TRUE(initial_ui_data->navigation_initiated_from_sync());
+#endif
+
+  content::OpenURLParams reissued_open_url_params =
+      content::OpenURLParams::FromNavigationHandle(initial_handle);
+  reissued_open_url_params.url = reissued_url;
+  EXPECT_EQ(active_contents->GetPrimaryMainFrame()->GetFrameTreeNodeId(),
+            reissued_open_url_params.frame_tree_node_id);
+
+  ASSERT_TRUE(initial_navigation.WaitForNavigationFinished());
+
+  TestNavigationUIDataObserver reissued_observer(reissued_url);
+  active_contents->OpenURL(reissued_open_url_params,
+                           /*navigation_handle_callback=*/{});
+  reissued_observer.Wait();
+  EXPECT_TRUE(reissued_observer.last_navigation_succeeded());
+
+  const ChromeNavigationUIData* reissued_ui_data =
+      reissued_observer.last_navigation_ui_data();
+  ASSERT_NE(nullptr, reissued_ui_data);
+  EXPECT_EQ(std::nullopt, reissued_ui_data->bookmark_id());
+  EXPECT_FALSE(reissued_ui_data->is_using_https_as_default_scheme());
+  EXPECT_FALSE(reissued_ui_data->force_no_https_upgrade());
+#if !BUILDFLAG(IS_ANDROID)
+  EXPECT_TRUE(reissued_ui_data->navigation_initiated_from_sync());
+#endif
+}
+
 class BrowserNavigatorTestAlwaysOnTop : public BrowserNavigatorTest {
  public:
   BrowserNavigatorTestAlwaysOnTop() {
@@ -3206,18 +3383,29 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTestAlwaysOnTop,
       content::EvalJs(popup_contents, "window.outerWidth",
                       content::EXECUTE_SCRIPT_NO_USER_GESTURE)
           .ExtractInt();
+  // The window manager may apply a resize in several steps (e.g. on Wayland),
+  // so the first 'resize' event can report an intermediate outerWidth. Wait
+  // for the final width instead.
+  ASSERT_TRUE(content::ExecJs(popup_contents, R"(
+    window.waitForOuterWidth = width => new Promise(resolve => {
+      const check = () => {
+        if (window.outerWidth === width) {
+          resolve(width);
+        } else {
+          setTimeout(check, 10);
+        }
+      };
+      check();
+    });
+  )",
+                              content::EXECUTE_SCRIPT_NO_USER_GESTURE));
   EXPECT_EQ(initial_outer_width + 40,
             content::EvalJs(
                 popup_contents,
-                "new Promise(resolve => {"
-                "  window.addEventListener('resize', () => "
-                "resolve(window.outerWidth),"
-                "                          {once: true});"
-                "  window.resizeTo(window.outerWidth + 40, window.outerHeight);"
-                "  if (navigator.userActivation.isActive) {"
-                "    resolve(-1);"
-                "  }"
-                "});"));
+                content::JsReplace("window.resizeTo($1, window.outerHeight);"
+                                   "navigator.userActivation.isActive ? -1 : "
+                                   "    waitForOuterWidth($1);",
+                                   initial_outer_width + 40)));
   EXPECT_EQ(
       "NotAllowedError",
       content::EvalJs(
@@ -3226,21 +3414,89 @@ IN_PROC_BROWSER_TEST_F(BrowserNavigatorTestAlwaysOnTop,
           content::EXECUTE_SCRIPT_NO_USER_GESTURE));
 
   EXPECT_EQ(initial_outer_width + 60,
-            content::EvalJs(popup_contents,
-                            "new Promise(resolve => {"
-                            "  window.addEventListener('resize', () => "
-                            "resolve(window.outerWidth),"
-                            "                          {once: true});"
-                            "  window.resizeBy(20, 0);"
-                            "  if (navigator.userActivation.isActive) {"
-                            "    resolve(-1);"
-                            "  }"
-                            "});"));
+            content::EvalJs(
+                popup_contents,
+                content::JsReplace("window.resizeBy(20, 0);"
+                                   "navigator.userActivation.isActive ? -1 : "
+                                   "    waitForOuterWidth($1);",
+                                   initial_outer_width + 60)));
   EXPECT_EQ("NotAllowedError",
             content::EvalJs(
                 popup_contents,
                 "try { window.resizeBy(10, 10); 'ok'; } catch (e) { e.name; }",
                 content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+}
+
+// Regression test for crbug.com/581893387: Always-on-top popups navigated to
+// blob: or about:blank URLs with attacker-controlled fragments must display
+// the precursor origin's host (and never the fragment or blob UUID), and update
+// the title bar elide behavior when navigating between HTTP/HTTPS and other
+// schemes.
+IN_PROC_BROWSER_TEST_F(BrowserNavigatorTestAlwaysOnTop,
+                       AlwaysOnTopPopupTitleBarPreventsBlobFragmentSpoof) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL opener_url(embedded_test_server()->GetURL("/title1.html"));
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), opener_url));
+
+  HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile())
+      ->SetContentSettingDefaultScope(opener_url, opener_url,
+                                      ContentSettingsType::WINDOW_MANAGEMENT,
+                                      CONTENT_SETTING_ALLOW);
+
+  content::WebContents* opener_contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+
+  ui_test_utils::BrowserCreatedObserver observer;
+  content::TestNavigationObserver nav_observer(nullptr);
+  nav_observer.StartWatchingNewWebContents();
+  ASSERT_TRUE(content::ExecJs(
+      opener_contents,
+      "const b = new Blob(['<h1>hi</h1>'], {type: 'text/html'});"
+      "const u = URL.createObjectURL(b) + "
+      "'#________________________________________accounts.google.com';"
+      "window.open(u, 'spoof_popup', "
+      "'alwaysontop=true,width=340,height=420');"));
+  BrowserWindowInterface* popup_browser = observer.Wait();
+  ASSERT_TRUE(popup_browser);
+  nav_observer.Wait();
+
+  EXPECT_EQ(popup_browser->GetType(),
+            BrowserWindowInterface::Type::TYPE_FLOATING);
+
+  BrowserView* popup_browser_view =
+      BrowserView::GetBrowserViewForBrowser(popup_browser);
+  ASSERT_TRUE(popup_browser_view);
+  auto* pip_frame_view = static_cast<PictureInPictureBrowserFrameView*>(
+      popup_browser_view->browser_widget()->GetFrameView());
+  ASSERT_TRUE(pip_frame_view);
+  views::Label* title_label = pip_frame_view->GetWindowTitleForTesting();
+  ASSERT_TRUE(title_label);
+
+  const std::u16string expected_origin_host = base::UTF8ToUTF16(
+      base::StrCat({opener_url.GetHost(), ":", opener_url.GetPort()}));
+  EXPECT_EQ(expected_origin_host, title_label->GetText());
+  EXPECT_EQ(gfx::ELIDE_HEAD, title_label->GetElideBehavior());
+
+  // Live fragment mutations on the blob: URL must also keep showing only the
+  // precursor host.
+  content::WebContents* popup_contents =
+      popup_browser->GetActiveTabInterface()->GetContents();
+  ASSERT_TRUE(popup_contents);
+  ASSERT_TRUE(content::ExecJs(
+      popup_contents,
+      "location.hash = "
+      "'________________________________________login.microsoftonline.com';"));
+  EXPECT_EQ(expected_origin_host, title_label->GetText());
+  EXPECT_EQ(gfx::ELIDE_HEAD, title_label->GetElideBehavior());
+
+  // Navigating the popup to a standalone about:blank URL with a fragment
+  // (browser-initiated, opaque origin without precursor) must strip the
+  // fragment and switch to tail-elision.
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      popup_browser,
+      GURL("about:blank#________________________________________example.com")));
+  EXPECT_EQ(u"about:blank", title_label->GetText());
+  EXPECT_EQ(gfx::ELIDE_TAIL, title_label->GetElideBehavior());
 }
 
 }  // namespace

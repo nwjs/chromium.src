@@ -33,6 +33,10 @@ class LenientMockFrameNodeObserver : public FrameNodeObserver {
                const ProcessNode*,
                const FrameNode*),
               (override));
+  MOCK_METHOD(void,
+              OnParentOrOuterDocumentChanged,
+              (const FrameNode*, const FrameNode*),
+              (override));
   MOCK_METHOD(void, OnIsActiveChanged, (const FrameNode*), (override));
   MOCK_METHOD(void, OnNetworkAlmostIdleChanged, (const FrameNode*), (override));
   MOCK_METHOD(void,
@@ -82,7 +86,7 @@ class LenientMockFrameNodeObserver : public FrameNodeObserver {
               (const FrameNode*, FrameNode::Visibility),
               (override));
   MOCK_METHOD(void,
-              OnIsIntersectingLargeAreaChanged,
+              OnViewportIntersectionAreaChanged,
               (const FrameNode*),
               (override));
   MOCK_METHOD(void, OnIsImportantChanged, (const FrameNode*), (override));

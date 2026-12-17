@@ -8,8 +8,10 @@
 #include <array>
 #include <optional>
 #include <utility>
+#include <variant>
 
 #include "base/command_line.h"
+#include "base/containers/adapters.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
@@ -18,6 +20,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
+#include "base/strings/escape.h"
 #include "base/strings/pattern.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
@@ -25,13 +28,19 @@
 #include "base/strings/string_util.h"
 #include "base/supports_user_data.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/tick_clock.h"
+#include "base/time/time.h"
+#include "base/values.h"
 #include "base/version_info/version_info.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/glic/actor/glic_actor_policy_checker.h"
 #include "chrome/browser/glic/common/glic_navigation.h"
+#include "chrome/browser/glic/gemini_enterprise/geic_sign_in_controller.h"
+#include "chrome/browser/glic/gemini_enterprise/geic_url_allowlist.h"
 #include "chrome/browser/glic/glic_hotkey.h"
 #include "chrome/browser/glic/glic_pref_names.h"
+#include "chrome/browser/glic/host/glic_assistant_switcher.h"
 #include "chrome/browser/glic/host/glic_client_data_storage.h"
 #include "chrome/browser/glic/host/glic_features.mojom.h"
 #include "chrome/browser/glic/host/glic_guest_observer.h"
@@ -43,6 +52,7 @@
 #include "chrome/browser/glic/public/features.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/glic/public/glic_feature.h"
+#include "chrome/browser/glic/public/glic_instance.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
 #include "chrome/browser/glic/public/glic_provider_spec.h"
@@ -50,6 +60,8 @@
 #include "chrome/browser/glic/suggestions/contextual_cueing_features.h"
 #include "chrome/browser/permissions/system/system_permission_settings.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
+#include "chrome/browser/signin/signin_ui_util.h"
 #include "chrome/browser/skills/skills_service_factory.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/prefs/prefs_tab_helper.h"
@@ -67,6 +79,10 @@
 #include "components/optimization_guide/content/browser/page_context_eligibility.h"
 #include "components/origin_matcher/origin_matcher.h"
 #include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
+#include "components/signin/public/base/consent_level.h"
+#include "components/signin/public/base/signin_metrics.h"
+#include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/skills/features.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_context.h"
@@ -86,6 +102,7 @@
 #include "net/base/url_util.h"
 #include "pdf/buildflags.h"
 #include "printing/buildflags/buildflags.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
@@ -111,6 +128,7 @@
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/device_info.h"
+#include "chrome/browser/glic/android/settings/glic_navigation_utils_android.h"
 #include "ui/android/event_forwarder.h"
 #include "ui/android/view_android.h"
 #endif
@@ -128,13 +146,15 @@
 #if BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
 #include "chrome/browser/enterprise/data_controls/data_controls_dialog_factory.h"
 #include "components/enterprise/data_controls/content/browser/last_replaced_clipboard_data.h"
+#endif  // BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
 
-#if BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(ENTERPRISE_DATA_CONTROLS) && BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/enterprise/data_controls/android_data_controls_dialog_factory.h"
-#else
+#endif  // BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(ENTERPRISE_DATA_CONTROLS) && !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/enterprise/data_controls/desktop_data_controls_dialog_factory.h"
 #endif  // BUILDFLAG(IS_ANDROID)
-#endif  // BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
 
 namespace glic {
 
@@ -302,9 +322,16 @@ void PrepareGlicGuestWebContents(content::WebContents& guest_contents,
                                  GlicWebContentsManager& contents_manager) {
   GlicGuestObserver::CreateForWebContents(guest_contents, contents_manager);
 
-  if (guest_contents.GetPrimaryMainFrame()) {
-    GlicProcessUserData::MarkProcess(
-        guest_contents.GetPrimaryMainFrame()->GetProcess());
+  content::RenderFrameHost* rfh = guest_contents.GetPrimaryMainFrame();
+  if (GlicKeyedService::IsNoWebviewEnabled(
+          guest_contents.GetBrowserContext())) {
+    if (rfh && rfh->GetProcess()->IsPrivileged()) {
+      GlicProcessUserData::MarkProcess(rfh->GetProcess());
+    }
+  } else {
+    if (rfh && rfh->GetProcess()->IsForGuestsOnly()) {
+      GlicProcessUserData::MarkProcess(rfh->GetProcess());
+    }
   }
 
   PrefsTabHelper::CreateForWebContents(&guest_contents);
@@ -453,9 +480,136 @@ GlicWebClientManager* GetWebClientManagerForWebContents(
   return nullptr;
 }
 
+namespace {
+
+constexpr size_t kMaxGuestUrlQueryParamsCount = 32;
+constexpr size_t kMaxGuestUrlQueryParamLength = 256;
+
+// Browser-managed query parameters that cannot be overridden by the web client:
+// `hl` (UI locale), `authuser` (signed-in account email), and `configId` /
+// `location` / `idp` / `csesidx` (Gemini Enterprise in Chrome routing and auth
+// parameters).
+bool IsReservedGuestUrlQueryParamKey(std::string_view key) {
+  return key == "hl" || key == "authuser" || key == "configId" ||
+         key == "location" || key == geic::kWorkforceProviderQueryParam ||
+         key == geic::kSessionIndexQueryParam;
+}
+
+bool IsValidGuestUrlQueryParamKey(std::string_view key) {
+  return !key.empty() && key.size() <= kMaxGuestUrlQueryParamLength &&
+         !IsReservedGuestUrlQueryParamKey(key) &&
+         base::IsStringUTF8AllowingNoncharacters(key);
+}
+
+bool IsValidGuestUrlQueryParam(std::string_view key, std::string_view value) {
+  return IsValidGuestUrlQueryParamKey(key) &&
+         value.size() <= kMaxGuestUrlQueryParamLength &&
+         base::IsStringUTF8AllowingNoncharacters(value);
+}
+
+// `net::QueryIterator` only exposes `GetUnescapedValue()`, not an unescaped key
+// getter, so keys are unescaped with the same rules to avoid double-escaping
+// when `net::AppendOrReplaceQueryParameter()` re-encodes them.
+std::string UnescapeQueryComponent(std::string_view input) {
+  return base::UnescapeURLComponent(
+      input, base::UnescapeRule::SPACES | base::UnescapeRule::PATH_SEPARATORS |
+                 base::UnescapeRule::URL_SPECIAL_CHARS_EXCEPT_PATH_SEPARATORS |
+                 base::UnescapeRule::REPLACE_PLUS_WITH_SPACE);
+}
+
+}  // namespace
+
+GURL ApplyGuestUrlQueryParams(content::BrowserContext* browser_context,
+                              GURL url) {
+  if (!url.is_valid() ||
+      !base::FeatureList::IsEnabled(features::kGlicGuestUrlQueryParams)) {
+    return url;
+  }
+  Profile* profile = Profile::FromBrowserContext(browser_context);
+  const std::string guest_url_key =
+      GetGlicProviderSpec(profile).GetGuestUrlKey();
+  const base::DictValue* query_params =
+      profile->GetPrefs()
+          ->GetDict(prefs::kGlicGuestUrlQueryParams)
+          .FindDict(guest_url_key);
+  if (!query_params) {
+    return url;
+  }
+  for (const auto [key, value] : *query_params) {
+    if (value.is_string() && !IsReservedGuestUrlQueryParamKey(key)) {
+      url = net::AppendOrReplaceQueryParameter(url, key, value.GetString());
+    }
+  }
+  return url;
+}
+
 GURL GetGuestURL(content::BrowserContext* browser_context) {
   Profile* profile = Profile::FromBrowserContext(browser_context);
-  return GetGlicProviderSpec(profile).GetGuestUrl(profile);
+  return ApplyGuestUrlQueryParams(
+      browser_context, GetGlicProviderSpec(profile).GetGuestUrl(profile));
+}
+
+void SetGuestUrlQueryParam(content::BrowserContext* browser_context,
+                           std::string_view key,
+                           std::optional<std::string_view> value) {
+  if (!base::FeatureList::IsEnabled(features::kGlicGuestUrlQueryParams) ||
+      (value.has_value() ? !IsValidGuestUrlQueryParam(key, *value)
+                         : !IsValidGuestUrlQueryParamKey(key))) {
+    return;
+  }
+  Profile* profile = Profile::FromBrowserContext(browser_context);
+  const std::string guest_url_key =
+      GetGlicProviderSpec(profile).GetGuestUrlKey();
+  ScopedDictPrefUpdate update(profile->GetPrefs(),
+                              prefs::kGlicGuestUrlQueryParams);
+  base::DictValue* provider_dict = update->EnsureDict(guest_url_key);
+  if (value.has_value()) {
+    if (!provider_dict->contains(key) &&
+        provider_dict->size() >= kMaxGuestUrlQueryParamsCount) {
+      return;
+    }
+    provider_dict->Set(key, *value);
+  } else {
+    provider_dict->Remove(key);
+    if (provider_dict->empty()) {
+      update->Remove(guest_url_key);
+    }
+  }
+}
+
+void SetGuestUrlQueryParamsFromString(content::BrowserContext* browser_context,
+                                      std::string_view query_params) {
+  if (!base::FeatureList::IsEnabled(features::kGlicGuestUrlQueryParams)) {
+    return;
+  }
+  Profile* profile = Profile::FromBrowserContext(browser_context);
+  if (query_params.starts_with('?')) {
+    query_params.remove_prefix(1);
+  }
+  GURL::Replacements replacements;
+  replacements.SetQueryStr(query_params);
+  GURL url = GURL("https://example.com").ReplaceComponents(replacements);
+  base::DictValue dict;
+  for (net::QueryIterator it(url); !it.IsAtEnd(); it.Advance()) {
+    std::string key = UnescapeQueryComponent(it.GetKey());
+    const std::string& value = it.GetUnescapedValue();
+    if (!IsValidGuestUrlQueryParam(key, value)) {
+      continue;
+    }
+    if (!dict.contains(key) && dict.size() >= kMaxGuestUrlQueryParamsCount) {
+      continue;
+    }
+    dict.Set(key, value);
+  }
+  const std::string guest_url_key =
+      GetGlicProviderSpec(profile).GetGuestUrlKey();
+  ScopedDictPrefUpdate update(profile->GetPrefs(),
+                              prefs::kGlicGuestUrlQueryParams);
+  if (dict.empty()) {
+    update->Remove(guest_url_key);
+  } else {
+    update->Set(guest_url_key, std::move(dict));
+  }
 }
 
 base::TimeDelta GetMaxLoadingTime() {
@@ -504,12 +658,95 @@ bool IsOriginAllowedGlicApi(const url::Origin& origin,
   return cached_matcher->Matches(api_allowed_origins, origin);
 }
 
+bool IsPairedWorkforceAuthOrigin(const url::Origin& origin,
+                                 content::BrowserContext* browser_context) {
+  if (!browser_context || origin.opaque()) {
+    return false;
+  }
+  return geic::IsPairedWorkforceAuthPortalOrigin(origin,
+                                                 GetGuestURL(browser_context));
+}
+
+GURL GetLastWorkforceAuthPortalUrl(
+    content::NavigationHandle& navigation_handle) {
+  content::BrowserContext* browser_context =
+      navigation_handle.GetWebContents()->GetBrowserContext();
+  const std::vector<GURL>& chain = navigation_handle.GetRedirectChain();
+  for (const GURL& url : base::Reversed(chain)) {
+    if (url.SchemeIsHTTPOrHTTPS() &&
+        IsPairedWorkforceAuthOrigin(url::Origin::Create(url),
+                                    browser_context)) {
+      return url;
+    }
+  }
+  return GURL();
+}
+
+BlockedGuestNavigation ClassifyBlockedGuestNavigation(
+    content::NavigationHandle& navigation_handle) {
+  if (IsAdminBlockedUrl(navigation_handle.GetURL())) {
+    return {mojom::GuestPageType::kDisabledByAdmin, GURL()};
+  }
+  GURL workforce_auth_url = GetLastWorkforceAuthPortalUrl(navigation_handle);
+  if (workforce_auth_url.is_valid()) {
+    return {mojom::GuestPageType::kSignInRequired,
+            std::move(workforce_auth_url)};
+  }
+  return {mojom::GuestPageType::kOriginBlocked, GURL()};
+}
+
+base::CallbackListSubscription RegisterGlicSignInCompletedCallback(
+    Profile* profile,
+    base::RepeatingClosure on_geic_sign_in_completed) {
+  if (!profile || !GetGlicProviderSpec(profile).UsesGeicSignIn()) {
+    return {};
+  }
+  return GeicSignInController::GetForProfile(profile)
+      ->RegisterSignInCompletedCallback(std::move(on_geic_sign_in_completed));
+}
+
+void StartGlicSignIn(Profile* profile,
+                     content::WebContents* contents,
+                     base::OnceClosure on_geic_sign_in_completed) {
+  if (!profile) {
+    return;
+  }
+  if (GetGlicProviderSpec(profile).UsesGeicSignIn()) {
+    GeicSignInController::GetForProfile(profile)->StartSignIn(
+        GetGuestURL(profile), std::move(on_geic_sign_in_completed));
+    return;
+  }
+  auto* identity_manager = IdentityManagerFactory::GetForProfile(profile);
+  std::string email;
+  if (identity_manager) {
+    email =
+        identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSignin)
+            .email;
+  }
+#if !BUILDFLAG(IS_ANDROID)
+  signin_ui_util::ShowReauthForAccount(
+      profile, email, signin_metrics::AccessPoint::kGlicLaunchButton);
+#else
+  glic::ShowSignIn(profile, contents);
+#endif
+}
+
 bool IsGuestOriginAllowed(const url::Origin& origin,
                           content::BrowserContext* browser_context) {
   if (origin.opaque()) {
     return false;
   }
   if (IsOriginAllowedGlicApi(origin, browser_context)) {
+    return true;
+  }
+
+  // Allow 302 redirect transit through the Workforce Identity Auth Portal
+  // paired with the guest URL (e.g. auth.cloud.google /select-session,
+  // /refreshcookies, /submit) when GlicGuestNavigationThrottle is active.
+  // GlicGuestNavigationThrottle::WillProcessResponse prevents any document on
+  // this origin from committing in the guest.
+  if (base::FeatureList::IsEnabled(features::kGlicDisconnectedWebview) &&
+      IsPairedWorkforceAuthOrigin(origin, browser_context)) {
     return true;
   }
 
@@ -668,9 +905,15 @@ GURL GetLocalizedGuestURL(const GURL& guest_url) {
   if (net::GetValueForKeyInQuery(guest_url, "hl", &unused_output)) {
     return guest_url;
   }
-  std::string application_locale = g_browser_process->GetApplicationLocale();
-  std::string google_locale = google_util::GetGoogleLocale(application_locale);
-  return net::AppendQueryParameter(guest_url, "hl", google_locale);
+  std::string locale;
+  if (PrefService* local_state = g_browser_process->local_state()) {
+    locale = local_state->GetString(prefs::kGlicUiLocaleOverride);
+  }
+  if (locale.empty()) {
+    locale = g_browser_process->GetApplicationLocale();
+  }
+  return net::AppendQueryParameter(guest_url, "hl",
+                                   google_util::GetGoogleLocale(locale));
 }
 
 bool IsGlicWebUI(const content::WebContents* web_contents) {
@@ -937,6 +1180,10 @@ void PopulateGlobalClientInitialState(mojom::WebClientInitialState* state,
     state->host_capabilities.push_back(mojom::HostCapability::kInvoke);
   }
 
+  if (GetGlicProviderSpec(profile).SupportsFeature(GlicFeature::kDrivePicker)) {
+    state->host_capabilities.push_back(mojom::HostCapability::kDrivePicker);
+  }
+
   if (GetOnboardingArm(profile) == "2") {
     state->host_capabilities.push_back(
         mojom::HostCapability::kTrustFirstOnboardingArm2);
@@ -977,6 +1224,9 @@ void PopulateGlobalClientInitialState(mojom::WebClientInitialState* state,
     state->host_capabilities.push_back(
         mojom::HostCapability::kGetModelQualityClientId);
   }
+  if (CanSwitchToAnyAssistant(*profile)) {
+    state->host_capabilities.push_back(mojom::HostCapability::kSwitchAssistant);
+  }
   state->enable_capture_region =
       GetGlicProviderSpec(profile).SupportsFeature(GlicFeature::kCaptureRegion);
   state->can_act_on_web = false;
@@ -1014,9 +1264,13 @@ void PopulateGlobalClientInitialState(mojom::WebClientInitialState* state,
   state->enable_client_storage =
       glic_service && glic_service->IsNoWebviewEnabled() &&
       base::FeatureList::IsEnabled(features::kGlicClientDataStorage);
+  state->actuation_locality =
+      mojom::ActuationLocalityState::NewNotLocal(std::monostate{});
   if (state->enable_client_storage && glic_service) {
     state->client_storage = glic_service->client_data_storage().GetAll();
   }
+  state->enable_action_first_suggestions =
+      base::FeatureList::IsEnabled(features::kGlicActionFirstSuggestions);
 }
 
 double GetZoomFactor(PrefService* pref_service) {
@@ -1138,6 +1392,25 @@ class GlicClipboardEligibilityMonitor : public ui::ClipboardObserver {
 
   bool HasPendingForTesting() const { return pending_eligibility_.has_value(); }
 
+  bool ShouldEmitBlockedPasteNotice(
+      const InstanceId& instance_id,
+      const ui::ClipboardSequenceNumberToken& seqno) {
+    static constexpr base::TimeDelta kPasteNoticeBurstWindow =
+        base::Milliseconds(500);
+    const base::TimeTicks now =
+        tick_clock_ ? tick_clock_->NowTicks() : base::TimeTicks::Now();
+    absl::erase_if(recent_blocked_paste_notices_, [&](const auto& entry) {
+      return now - entry.second >= kPasteNoticeBurstWindow;
+    });
+    auto [it, inserted] =
+        recent_blocked_paste_notices_.insert({{instance_id, seqno}, now});
+    return inserted;
+  }
+
+  void SetTickClockForTesting(const base::TickClock* clock) {
+    tick_clock_ = clock;
+  }
+
   void SetSeqnoForTesting(ui::ClipboardSequenceNumberToken seqno) {
     if (pending_eligibility_.has_value()) {
       SetEligibilityForSeqno(seqno, *pending_eligibility_);
@@ -1148,6 +1421,8 @@ class GlicClipboardEligibilityMonitor : public ui::ClipboardObserver {
     ClearPending();
     last_seqno_.reset();
     last_eligibility_.reset();
+    recent_blocked_paste_notices_.clear();
+    tick_clock_ = nullptr;
   }
 
  private:
@@ -1209,8 +1484,17 @@ class GlicClipboardEligibilityMonitor : public ui::ClipboardObserver {
   std::optional<ui::ClipboardSequenceNumberToken> pending_baseline_seqno_;
   std::optional<ui::ClipboardSequenceNumberToken> last_seqno_;
   std::optional<bool> last_eligibility_;
+  absl::flat_hash_map<std::pair<InstanceId, ui::ClipboardSequenceNumberToken>,
+                      base::TimeTicks>
+      recent_blocked_paste_notices_;
+  raw_ptr<const base::TickClock> tick_clock_ = nullptr;
 };
 
+namespace {
+
+// Evaluates the copy-time page context eligibility for `source`. Returns
+// `std::nullopt` if paste eligibility checks are disabled or `source` does not
+// correspond to a tab frame.
 std::optional<bool> GetClipboardCopyEligibility(
     const content::ClipboardEndpoint& source) {
   if (!base::FeatureList::IsEnabled(features::kGlicPasteEligibilityCheck) ||
@@ -1246,36 +1530,13 @@ std::optional<bool> GetClipboardCopyEligibility(
   return status == optimization_guide::PageContextEligibilityStatus::kEligible;
 }
 
-void StageClipboardCopyEligibility(std::optional<bool> is_eligible,
-                                   bool clear_at_end_of_task) {
-  GlicClipboardEligibilityMonitor::GetInstance()->StageCopyEligibility(
-      is_eligible, clear_at_end_of_task);
-}
-
-bool HasPendingClipboardCopyEligibilityForTesting() {
-  return GlicClipboardEligibilityMonitor::GetInstance()
-      ->HasPendingForTesting();  // IN-TEST
-}
-
+// Directly binds `is_eligible` to `seqno` and clears any pending staged copy
+// eligibility.
 void SetClipboardEligibilityForSeqno(ui::ClipboardSequenceNumberToken seqno,
                                      bool is_eligible) {
   GlicClipboardEligibilityMonitor::GetInstance()->SetEligibilityForSeqno(
       seqno, is_eligible);
 }
-
-void OnBeforeClipboardCopy(const content::ClipboardEndpoint& source) {
-  if (!base::FeatureList::IsEnabled(features::kGlicPasteEligibilityCheck) ||
-      !base::FeatureList::IsEnabled(features::kGlicWebPasteEligibilityCheck)) {
-    return;
-  }
-
-  // Stash (or clear, for non-tab/OS sources) the copy-time eligibility status
-  // in the global monitor so it binds to the resulting clipboard sequence
-  // number without leaking stale pending state across unrelated copies.
-  StageClipboardCopyEligibility(GetClipboardCopyEligibility(source));
-}
-
-namespace {
 
 class PendingClipboardCopyCleanup {
  public:
@@ -1319,7 +1580,7 @@ void ShowPasteBlockDialogIfNeeded(content::WebContents* web_contents) {
 }
 
 bool ShouldBlockPasteForRestrictedCopyImpl(
-    bool has_source_browser_context,
+    content::BrowserContext* source_browser_context,
     content::WebContents* destination_web_contents,
     const ui::ClipboardSequenceNumberToken& seqno) {
   if (!destination_web_contents || !IsGlicGuest(destination_web_contents) ||
@@ -1333,8 +1594,22 @@ bool ShouldBlockPasteForRestrictedCopyImpl(
       return true;
     case data_controls::CopyRestrictionLevel::kOngoingScan:
       return true;
-    case data_controls::CopyRestrictionLevel::kKeptInManagedChrome:
-      if (!has_source_browser_context) {
+    case data_controls::CopyRestrictionLevel::kKeptInManagedBrowser:
+      // The data can be pasted anywhere in the browser as long as the source
+      // `BrowserContext` that the policy was applied to is still alive, which
+      // keeps that policy applicable.
+      if (!source_browser_context) {
+        ShowPasteBlockDialogIfNeeded(destination_web_contents);
+        return true;
+      }
+      return false;
+    case data_controls::CopyRestrictionLevel::kKeptInManagedProfile:
+      // The data can only be pasted into the profile it was copied from, so
+      // the source `BrowserContext` must still be alive and be the one Glic
+      // runs in. Pasting into another profile's Glic is blocked, like pasting
+      // into another profile's tabs is.
+      if (source_browser_context !=
+          destination_web_contents->GetBrowserContext()) {
         ShowPasteBlockDialogIfNeeded(destination_web_contents);
         return true;
       }
@@ -1346,6 +1621,29 @@ bool ShouldBlockPasteForRestrictedCopyImpl(
 #endif  // BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
 
 }  // namespace
+
+void StageClipboardCopyEligibility(std::optional<bool> is_eligible,
+                                   bool clear_at_end_of_task) {
+  GlicClipboardEligibilityMonitor::GetInstance()->StageCopyEligibility(
+      is_eligible, clear_at_end_of_task);
+}
+
+bool HasPendingClipboardCopyEligibilityForTesting() {
+  return GlicClipboardEligibilityMonitor::GetInstance()
+      ->HasPendingForTesting();  // IN-TEST
+}
+
+void OnBeforeClipboardCopy(const content::ClipboardEndpoint& source) {
+  if (!base::FeatureList::IsEnabled(features::kGlicPasteEligibilityCheck) ||
+      !base::FeatureList::IsEnabled(features::kGlicWebPasteEligibilityCheck)) {
+    return;
+  }
+
+  // Stash (or clear, for non-tab/OS sources) the copy-time eligibility status
+  // in the global monitor so it binds to the resulting clipboard sequence
+  // number without leaking stale pending state across unrelated copies.
+  StageClipboardCopyEligibility(GetClipboardCopyEligibility(source));
+}
 
 content::ContentBrowserClient::IsClipboardCopyAllowedCallback
 WrapClipboardCopyAllowedCallback(
@@ -1419,14 +1717,17 @@ void ResetClipboardEligibilityMonitorForTesting() {
   GlicClipboardEligibilityMonitor::GetInstance()->ResetForTesting();  // IN-TEST
 }
 
+void SetBlockedPasteNoticeClockForTesting(const base::TickClock* clock) {
+  // IN-TEST
+  GlicClipboardEligibilityMonitor::GetInstance()->SetTickClockForTesting(clock);
+}
+
 bool IsClipboardPasteAllowed(const content::ClipboardEndpoint& source,
                              const content::ClipboardEndpoint& destination,
                              const ui::ClipboardMetadata& metadata) {
   if (!base::FeatureList::IsEnabled(features::kGlicPasteEligibilityCheck)) {
     return false;
   }
-
-  std::string_view source_suffix = source.web_contents() ? "Web" : "OS";
 
   if (!source.web_contents()) {
     // Allow pastes from external (OS) sources. We do not have sufficient
@@ -1444,11 +1745,40 @@ bool IsClipboardPasteAllowed(const content::ClipboardEndpoint& source,
     return true;
   }
 
-  if (source.browser_context() != destination.browser_context()) {
-    base::UmaHistogramEnumeration(
-        base::StrCat({"Glic.Paste.FailedEligibilityReason.", source_suffix}),
-        GlicPasteFailedEligibilityReason::kCrossProfile);
-    return false;
+  auto notify_and_fail =
+      [&](GlicPasteFailedEligibilityReason reason,
+          mojom::DataTransferActionsBlockedReason notice_reason) {
+        // Justification: Static clipboard paste eligibility hook without
+        // GlicInstance metrics context; preserves existing
+        // Glic.Paste.FailedEligibilityReason.Web histogram.
+        base::UmaHistogramEnumeration("Glic.Paste.FailedEligibilityReason.Web",
+                                      reason);
+        if (content::WebContents* dest_guest = destination.web_contents()) {
+          if (GlicKeyedService* service =
+                  GlicKeyedServiceFactory::GetGlicKeyedService(
+                      dest_guest->GetBrowserContext(),
+                      /*create=*/false)) {
+            if (GlicInstance* instance =
+                    service->instance_coordinator()
+                        .GetInstanceWithGlicWebContents(dest_guest)) {
+              if (GlicClipboardEligibilityMonitor::GetInstance()
+                      ->ShouldEmitBlockedPasteNotice(instance->id(),
+                                                     metadata.seqno)) {
+                instance->NotifyDataTransferActionsBlocked(
+                    mojom::DataTransferActionsBlockedNotice::New(
+                        mojom::DataTransferAction::kPaste, notice_reason));
+              }
+            }
+          }
+        }
+        return false;
+      };
+
+  if (!base::FeatureList::IsEnabled(features::kGlicCrossProfileTransfer) &&
+      source.browser_context() != destination.browser_context()) {
+    return notify_and_fail(
+        GlicPasteFailedEligibilityReason::kCrossProfile,
+        mojom::DataTransferActionsBlockedReason::kCrossProfile);
   }
 
 #if BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
@@ -1465,20 +1795,18 @@ bool IsClipboardPasteAllowed(const content::ClipboardEndpoint& source,
 
   if (was_eligible.has_value()) {
     if (!*was_eligible) {
-      base::UmaHistogramEnumeration(
-          base::StrCat({"Glic.Paste.FailedEligibilityReason.", source_suffix}),
-          GlicPasteFailedEligibilityReason::kPageContextIneligible);
-      return false;
+      return notify_and_fail(
+          GlicPasteFailedEligibilityReason::kPageContextIneligible,
+          mojom::DataTransferActionsBlockedReason::kIneligiblePageContext);
     }
     return true;
   }
 
   // If there's no matching sequence number, it means the copy was from
   // an unknown source (or the monitor missed it), so we fail the paste.
-  base::UmaHistogramEnumeration(
-      base::StrCat({"Glic.Paste.FailedEligibilityReason.", source_suffix}),
-      GlicPasteFailedEligibilityReason::kPageContextInvalidated);
-  return false;
+  return notify_and_fail(
+      GlicPasteFailedEligibilityReason::kPageContextInvalidated,
+      mojom::DataTransferActionsBlockedReason::kUnsupportedOrExpiredSource);
 }
 
 bool MaybeBlockPasteForRestrictedCopy(
@@ -1487,8 +1815,7 @@ bool MaybeBlockPasteForRestrictedCopy(
     const ui::ClipboardMetadata& metadata) {
 #if BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
   return ShouldBlockPasteForRestrictedCopyImpl(
-      /*has_source_browser_context=*/source.browser_context() != nullptr,
-      destination.web_contents(), metadata.seqno);
+      source.browser_context(), destination.web_contents(), metadata.seqno);
 #else
   return false;
 #endif  // BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
@@ -1519,9 +1846,8 @@ WrapClipboardPasteAllowedCallback(
          std::optional<content::ClipboardPasteData> allowed_data) {
         if (allowed_data.has_value() &&
             ShouldBlockPasteForRestrictedCopyImpl(
-                /*has_source_browser_context=*/static_cast<bool>(
-                    source_browser_context),
-                destination_web_contents.get(), seqno)) {
+                source_browser_context.get(), destination_web_contents.get(),
+                seqno)) {
           std::move(inner_callback).Run(std::nullopt);
           return;
         }

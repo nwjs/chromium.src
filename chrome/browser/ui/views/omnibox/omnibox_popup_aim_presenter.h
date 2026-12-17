@@ -52,6 +52,8 @@ class OmniboxPopupAimPresenter
     return is_restoring_focus_after_file_selection_;
   }
 
+  void ResetWidgetObservationForTesting() { widget_observation_.Reset(); }
+
  protected:
   // OmniboxPopupPresenterBase overrides:
   void LogResultToContentReadyMetric(base::TimeTicks result_ready_time,
@@ -61,6 +63,7 @@ class OmniboxPopupAimPresenter
       std::unique_ptr<WebUIContentsWrapperT<OmniboxPopupUI>> contents) override;
   WebUIContentCreationStrategy GetDeferredWebUIContentCreationStrategy()
       const override;
+  bool ShouldDeferPrewarmUntilFirstTabPaint() const override;
 
  private:
   // views::WidgetObserver:

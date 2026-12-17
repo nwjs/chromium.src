@@ -44,7 +44,6 @@ static_library("accessibility") {
     "//chrome/browser/ui:singleton_tabs",
     "//chrome/browser/ui/ash/keyboard",
     "//chrome/browser/ui/aura/accessibility",
-    "//chrome/common",
     "//chromeos/ash/components/browser_context_helper",
     "//chromeos/ash/components/dbus/upstart",
     "//chromeos/ash/components/language_packs",
@@ -52,7 +51,8 @@ static_library("accessibility") {
     "//chromeos/ash/experiences/settings_ui",
     "//chromeos/ash/resources:resources_grit",
     "//chromeos/dbus/power",
-    "//chromeos/strings",
+    "//chromeos/resources:strings",
+    "//components/account_id",
     "//components/application_locale_storage",
     "//components/input",
     "//components/language/core/browser",
@@ -142,7 +142,6 @@ static_library("test_support") {
   public_deps = [
     "//chrome/browser/extensions",
     "//chrome/test:test_support",
-    "//chrome/test:test_support_ui",
     "//ui/events:test_support",
   ]
 }
@@ -215,6 +214,7 @@ source_set("browser_tests") {
     "//chrome/browser/extensions/api/braille_display_private:controller",
     "//chrome/browser/speech",
     "//chrome/browser/speech:test_support",
+    "//chrome/browser/ui:browser_element_identifiers",
     "//chrome/browser/ui:browser_window_header",
     "//chrome/browser/ui:settings_window_manager_chromeos",
     "//chrome/browser/ui:ui_features",
@@ -224,6 +224,7 @@ source_set("browser_tests") {
     "//chrome/browser/ui/ash/shelf",
     "//chrome/browser/ui/aura/accessibility",
     "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/interaction",
     "//chrome/test:test_support",
     "//chromeos/ash/components/browser_context_helper",
     "//chromeos/ash/experiences/extensions/browser/speech:speech_recognition_constants",
@@ -233,6 +234,8 @@ source_set("browser_tests") {
     "//ui/base/clipboard:clipboard_test_support",
     "//ui/base/mojom:ui_base_types",
     "//ui/events:test_support",
+    "//ui/views/controls/webview",
+    "//ui/webui/tracked_element",
   ]
 }
 

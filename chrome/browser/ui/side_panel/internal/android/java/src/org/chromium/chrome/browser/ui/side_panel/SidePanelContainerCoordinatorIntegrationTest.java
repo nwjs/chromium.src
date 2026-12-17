@@ -96,8 +96,8 @@ public class SidePanelContainerCoordinatorIntegrationTest {
     @Rule
     public RenderTestRule mRenderTestRule =
             RenderTestRule.Builder.withPublicCorpus()
-                    .setRevision(4)
-                    .setDescription("Side panel header aligned with UX spec")
+                    .setRevision(5)
+                    .setDescription("Dev feature header shows an icon")
                     .setBugComponent(RenderTestRule.Component.UI_BROWSER_TOP_CHROME_SIDE_PANEL)
                     .build();
 
@@ -134,7 +134,8 @@ public class SidePanelContainerCoordinatorIntegrationTest {
         TextView titleView = containerView.findViewById(R.id.side_panel_title);
         assertNotNull(titleView);
         assertEquals("Developer Panel", titleView.getText().toString());
-        assertEquals(View.GONE, containerView.findViewById(R.id.side_panel_icon).getVisibility());
+        assertEquals(
+                View.VISIBLE, containerView.findViewById(R.id.side_panel_icon).getVisibility());
     }
 
     @Test
@@ -599,8 +600,7 @@ public class SidePanelContainerCoordinatorIntegrationTest {
                 dialogFacility
                         .positiveButtonElement
                         .clickTo()
-                        .exitFacilityAnd()
-                        .enterFacility(new UndoSnackbarFacility<>("tabs closed"));
+                        .replaceFacility(new UndoSnackbarFacility<>("tabs closed"));
 
         // Assert: The side panel is closed in the 0-tab GTS state.
         waitForContainerViewClose(coordinator);
@@ -652,8 +652,7 @@ public class SidePanelContainerCoordinatorIntegrationTest {
                 dialogFacility
                         .positiveButtonElement
                         .clickTo()
-                        .exitFacilityAnd()
-                        .enterFacility(new UndoSnackbarFacility<>("tabs closed"));
+                        .replaceFacility(new UndoSnackbarFacility<>("tabs closed"));
 
         // Assert: The side panel is closed in the 0-tab GTS state.
         waitForContainerViewClose(coordinator);
@@ -1018,7 +1017,6 @@ public class SidePanelContainerCoordinatorIntegrationTest {
 
     @Test
     @MediumTest
-    @EnableFeatures(ChromeFeatureList.ENABLE_ANDROID_SIDE_PANEL_MANUAL_RESIZING)
     public void resizePanel_restoresPersistedWidthWhenReopened() {
         // Arrange: Show the side panel, and resize it.
         var coordinator = getSidePanelContainerCoordinator();
@@ -1040,7 +1038,6 @@ public class SidePanelContainerCoordinatorIntegrationTest {
 
     @Test
     @MediumTest
-    @EnableFeatures(ChromeFeatureList.ENABLE_ANDROID_SIDE_PANEL_MANUAL_RESIZING)
     public void replacePanelContent_restoresEachEntrysPersistedWidth() {
         // Arrange: Show the side panel for the dev entry, and resize it.
         var coordinator = getSidePanelContainerCoordinator();
@@ -1168,7 +1165,7 @@ public class SidePanelContainerCoordinatorIntegrationTest {
         // Each side has its own resize handle, so also match the side panel's content description.
         View handleView =
                 ViewFinder.waitForView(
-                                withId(R.id.side_ui_resize_handle),
+                                withId(R.id.side_ui_resize_handle_strip),
                                 withContentDescription(
                                         R.string.accessibility_side_panel_resize_handle))
                         .getView();

@@ -19,6 +19,7 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
 import android.util.FloatProperty;
 import android.view.KeyEvent;
@@ -139,6 +140,7 @@ import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.components.webapps.AddToHomescreenCoordinator;
 import org.chromium.components.webapps.AppBannerManager;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.omnibox.mojom.NavigationPredictor;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.DeviceInput;
 import org.chromium.ui.base.KeyNavigationUtil;
@@ -256,6 +258,7 @@ public class LocationBarMediator
             ObservableSuppliers.createNonNull(false);
     private final Supplier<@Nullable ModalDialogManager> mModalDialogManagerSupplier;
     private final FuseboxCoordinator mFuseboxCoordinator;
+    private final FuseboxGuidedTourController mFuseboxGuidedTourController;
     private final Callback<@AutocompleteRequestType Integer> mAutocompleteRequestTypeObserver =
             this::onAutocompleteRequestTypeChanged;
     private final Callback<@DisplayState Integer> mDisplayStateObserver =
@@ -297,6 +300,9 @@ public class LocationBarMediator
     private int mIndexInToolbar;
     private @Nullable View mDropdown;
     private boolean mIsReparenting;
+    // Whether a navigation started from the current input session is under way and that session
+    // has not been ended yet.
+    private boolean mIsLoadingUrlFromCurrentInput;
     private boolean mDeferredFocusCurrentTab;
     private VoiceRecognitionHandler mVoiceRecognitionHandler;
     private StatusCoordinator mStatusCoordinator;
@@ -340,6 +346,8 @@ public class LocationBarMediator
     // is aim-eligible, but not every AIM-eligible client is Fusebox-eligible. AIM-but-not-Fusebox
     // clients get AIM UI affordances, e.g. the activation chip, but not Fusebox ones.
     private boolean mIsFuseboxEligible;
+    private @Nullable Drawable mAiModeButtonIcon;
+    private boolean mTintAiModeButtonIcon;
     private @BrandedColorScheme int mBrandedColorScheme = BrandedColorScheme.APP_DEFAULT;
     // TODO(https://crbug.com/481357849): Remove this.
     private boolean mHasEverUpdatedBrandedColorScheme;
@@ -373,6 +381,7 @@ public class LocationBarMediator
             Supplier<@Nullable ModalDialogManager> modalDialogManagerSupplier,
             @Nullable PageZoomIndicatorCoordinator pageZoomIndicatorCoordinator,
             FuseboxCoordinator fuseboxCoordinator,
+            FuseboxGuidedTourController fuseboxGuidedTourController,
             LocationBarEmbedder locationBarEmbedder,
             @Nullable OmniboxChipManager omniboxChipManager,
             @Nullable LocationBarFocusScrimHandler scrimHandler,
@@ -384,6 +393,7 @@ public class LocationBarMediator
         mResourceProvider = resourceProvider;
         mLocationBarEmbedder = locationBarEmbedder;
         mFuseboxCoordinator = fuseboxCoordinator;
+        mFuseboxGuidedTourController = fuseboxGuidedTourController;
         mLocationBarDataProvider.addObserver(this);
         mEmbedderUiOverrides = embedderUiOverrides;
         mProfileSupplier = profileSupplier;
@@ -478,9 +488,7 @@ public class LocationBarMediator
                                 mLocationBarLayout::setFuseboxLayoutMode));
         mFuseboxCoordinator
                 .getHasAttachmentsSupplier()
-                .addSyncObserver(
-                        mCallbackController.makeCancelable(
-                                (present) -> updateNavigateButtonVisibility()));
+                .addSyncObserver(mCallbackController.makeCancelable(this::onHasAttachmentsChanged));
         mFuseboxCoordinator.setOnInteractionCompletedCallback(this::onFuseboxInteractionCompleted);
         mLocationBarLayout
                 .getActivationChip()
@@ -762,17 +770,19 @@ public class LocationBarMediator
 
         if (!mUrlFocusedWithoutAnimations) handleUrlFocusAnimation(hasFocus);
 
-        if (hasFocus
-                && mCurrentInput != null
-                && displayStateEquals(DisplayState.DRAFTING_NO_FOCUS)) {
-            mCurrentInput.setSelection(TextSelection.SELECT_ALL);
-            pushUrlBarDataFromCurrentInput();
-        }
-
-        // DisplayState transition. Upgrade to at least DRAFTING because we have focus now.
         if (mCurrentInput != null && hasFocus) {
+            boolean wasDraftingNoFocus = displayStateEquals(DisplayState.DRAFTING_NO_FOCUS);
+            if (wasDraftingNoFocus) {
+                mCurrentInput.setSelection(TextSelection.SELECT_ALL);
+            }
+            // DisplayState transition. Upgrade to at least DRAFTING because we have focus now.
             if (mCurrentInput.getDisplayState() != DisplayState.SUGGESTIONS) {
                 mCurrentInput.setDisplayState(DisplayState.DRAFTING);
+            }
+            // Push after the transition: what the UrlBar shows and reports to Autofill services
+            // depends on the display state.
+            if (wasDraftingNoFocus) {
+                pushUrlBarDataFromCurrentInput();
             }
         }
 
@@ -1154,7 +1164,12 @@ public class LocationBarMediator
             // side is initialized
             assert mNativeInitialized : "Loading URL before native side initialized";
 
-            if (mNavigator.loadUrl(omniboxLoadUrlParams)) {
+            // The navigation may be reported through onUrlChanged() before the input session is
+            // ended by the task posted below.
+            mIsLoadingUrlFromCurrentInput = mCurrentInput != null;
+            if (!mNavigator.loadUrl(omniboxLoadUrlParams)) {
+                mIsLoadingUrlFromCurrentInput = false;
+            } else {
                 // Without the following postDelayedTask, focusCurrentTab runs on the critical path
                 // of navigation. The following code postpones running focusCurrentTab and
                 // prioritizes running navigation code.
@@ -1281,13 +1296,7 @@ public class LocationBarMediator
                 mCurrentInput.setRequestType(AutocompleteRequestType.AI_MODE);
                 clearText();
             } else {
-                // Return to conventional search in standby with the original URL.
-                mCurrentInput
-                        .setRequestType(AutocompleteRequestType.SEARCH)
-                        .restoreInitialInput()
-                        .setAutocompleteState(AutocompleteState.STANDBY)
-                        .setDisplayState(DisplayState.DRAFTING);
-                pushUrlBarDataFromCurrentInput();
+                exitAiMode();
             }
         } else {
             clearText();
@@ -1295,6 +1304,17 @@ public class LocationBarMediator
 
         updateButtonVisibility();
         mUrlCoordinator.requestAccessibilityFocus();
+    }
+
+    /** Returns to conventional search in standby with the original URL. */
+    @RequiresNonNull("mCurrentInput")
+    private void exitAiMode() {
+        mCurrentInput
+                .setRequestType(AutocompleteRequestType.SEARCH)
+                .restoreInitialInput()
+                .setAutocompleteState(AutocompleteState.STANDBY)
+                .setDisplayState(DisplayState.DRAFTING);
+        pushUrlBarDataFromCurrentInput();
     }
 
     private void clearText() {
@@ -1517,11 +1537,6 @@ public class LocationBarMediator
 
         connectObservers();
         updateButtonVisibility();
-
-        // Serve the cached suggestions while we wait for Profile.
-        if (mCurrentInput.isInCacheableContext() && mAutocompleteCoordinator != null) {
-            mAutocompleteCoordinator.serveCachedZeroSuggest(mCurrentInput);
-        }
     }
 
     /**
@@ -1709,8 +1724,14 @@ public class LocationBarMediator
         assertNonNull(mToolbarParent)
                 .addView(mLocationBarLayout, mIndexInToolbar, marginLayoutParams);
         if (mLocationBarLayout.isInLayout()) {
-            PostTask.postDelayedTask(
-                    TaskTraits.UI_USER_VISIBLE, () -> mLocationBarLayout.removeView(mDropdown), 0);
+            LocationBarLayout locationBarLayout = mLocationBarLayout;
+            View dropdown = mDropdown;
+            if (dropdown != null) {
+                PostTask.postDelayedTask(
+                        TaskTraits.UI_USER_VISIBLE,
+                        () -> locationBarLayout.removeView(dropdown),
+                        0);
+            }
         } else {
             mLocationBarLayout.removeView(mDropdown);
         }
@@ -1861,9 +1882,10 @@ public class LocationBarMediator
     }
 
     /**
-     * @param button The {@link View} of the button to show. Returns An animator to run for the
-     *     given view when showing buttons in the unfocused location bar. This should also be used
-     *     to create animators for showing toolbar buttons.
+     * Returns an animator to run for the given view when showing buttons in the unfocused location
+     * bar. This should also be used to create animators for showing toolbar buttons.
+     *
+     * @param button The {@link View} of the button to show.
      * @return Animator for showing the button during tablet unfocus.
      */
     /* package */ ObjectAnimator createShowButtonAnimatorForTablet(View button) {
@@ -1879,9 +1901,10 @@ public class LocationBarMediator
     }
 
     /**
-     * @param button The {@link View} of the button to hide. Returns An animator to run for the
-     *     given view when hiding buttons in the unfocused location bar. This should also be used to
-     *     create animators for hiding toolbar buttons.
+     * Returns an animator to run for the given view when hiding buttons in the unfocused location
+     * bar. This should also be used to create animators for hiding toolbar buttons.
+     *
+     * @param button The {@link View} of the button to hide.
      * @return Animator for hiding the button during tablet unfocus.
      */
     /* package */ ObjectAnimator createHideButtonAnimatorForTablet(View button) {
@@ -2118,6 +2141,7 @@ public class LocationBarMediator
     private void endInputAndFocusCurrentTab() {
         try (TraceEvent traceEvent =
                 TraceEvent.scoped("LocationBarMediator.endInputAndFocusCurrentTab")) {
+            mIsLoadingUrlFromCurrentInput = false;
             assert mLocationBarDataProvider != null;
             if (!mLocationBarDataProvider.hasTab()) return;
 
@@ -2168,6 +2192,8 @@ public class LocationBarMediator
         mLocationBarLayout.setDeleteButtonTint(
                 ThemeUtils.getThemedToolbarIconTint(mContext, mBrandedColorScheme));
         mLocationBarLayout.updateVisualsForState();
+        // The button's icons take on the text color only when set, so re-apply them.
+        updateAiModeButtonIcons(computeAiModeButtonState());
         mUrlCoordinator.setBrandedColorScheme(mBrandedColorScheme);
         // This sets spans inside the data object that override the color.
         updateUrl();
@@ -2274,7 +2300,9 @@ public class LocationBarMediator
                         && !OmniboxCapabilities.hasDesktopExperience(mContext);
         if (isParentedToSuggestionsContainer()) {
             showDeleteButton |=
-                    (mCurrentInput != null && !mCurrentInput.isConventionalRequestType());
+                    mCurrentInput != null
+                            && !mCurrentInput.isConventionalRequestType()
+                            && !OmniboxFeatures.isStatefulAiModeButtonEnabled();
         }
 
         if (mPreviousDeleteButtonVisible == null
@@ -2366,6 +2394,11 @@ public class LocationBarMediator
         mLocationBarLayout.onFuseboxStateChanged(state);
     }
 
+    private void onHasAttachmentsChanged(boolean hasAttachments) {
+        updateNavigateButtonVisibility();
+        updateActivationChip();
+    }
+
     private void onFuseboxInteractionCompleted(boolean actionTaken) {
         AutocompleteInput currentInput = mCurrentInput;
         if (currentInput == null
@@ -2386,12 +2419,15 @@ public class LocationBarMediator
     }
 
     private void updateNavigateButtonVisibility() {
-        boolean hasTextOrAttachments =
-                !TextUtils.isEmpty(mUrlCoordinator.getTextWithAutocomplete())
-                        || mFuseboxCoordinator.getHasAttachmentsSupplier().get();
         boolean isExpandedFusebox =
                 mFuseboxCoordinator.getFuseboxStateSupplier().get() == FuseboxState.EXPANDED;
-        boolean navigateButtonVisible = mUrlHasFocus && isExpandedFusebox && hasTextOrAttachments;
+        // The navigate button is the original send button. In VISIBLE_SEND, the stateful AI Mode
+        // button takes its place.
+        boolean navigateButtonVisible =
+                mUrlHasFocus
+                        && isExpandedFusebox
+                        && hasTextOrAttachments()
+                        && computeAiModeButtonState() != AiModeButtonState.VISIBLE_SEND;
         mLocationBarLayout.setNavigateButtonVisibility(navigateButtonVisible);
     }
 
@@ -2553,8 +2589,8 @@ public class LocationBarMediator
     }
 
     /**
-     * @return Whether the Omnibox is focused on a desktop. Lens and mic buttons should be
-     *     suppressed if the Omnibox is focused and the device is in desktop mode.
+     * Returns whether the Omnibox is focused on a desktop. Lens and mic buttons should be
+     * suppressed if the Omnibox is focused and the device is in desktop mode.
      */
     @EnsuresNonNullIf("mCurrentInput")
     private boolean isUrlBarFocusedOnDesktop() {
@@ -2850,7 +2886,8 @@ public class LocationBarMediator
             if (KeyNavigationUtil.isEnter(event)
                     && mSelectionController.getSelectedView() == mUrlBarSelectableView
                     && OmniboxFeatures.sOmniboxSearchPrefetchOnEnterKeyDown.isEnabled()) {
-                mAutocompleteCoordinator.prefetchDefaultMatch(event.getEventTime());
+                mAutocompleteCoordinator.prefetchDefaultMatch(
+                        event.getEventTime(), NavigationPredictor.ENTER_KEY_DOWN);
             }
             mSelectionController.getSelectedView().handleActivationEvent(event);
             return true;
@@ -2904,7 +2941,9 @@ public class LocationBarMediator
     private void onWindowFocusChanged(boolean windowHasFocus) {
         updateShowFocusRing();
         updateActivationChip();
-        if (windowHasFocus) maybeShowOrClearCursorInLocationBar();
+        // Regaining window focus (e.g. after a popup closes) is not a new input request. Only
+        // place the cursor when the location bar is not already attached to a session.
+        if (windowHasFocus && mCurrentInput == null) maybeShowOrClearCursorInLocationBar();
     }
 
     private void onLocationBarSelectionChanged() {
@@ -2998,11 +3037,6 @@ public class LocationBarMediator
     }
 
     @Override
-    public void onNtpStartedLoading() {
-        mLocationBarLayout.onNtpStartedLoading();
-    }
-
-    @Override
     public void onPrimaryColorChanged() {
         // Compute |mBrandedColorScheme| first.
         updateBrandedColorScheme();
@@ -3016,6 +3050,14 @@ public class LocationBarMediator
 
         // Restore the saved tab state.
         FuseboxSessionState state = FuseboxSessionState.from(mLocationBarDataProvider);
+        // Input retained across tab switches is assumed to be the user's own. Initial text that was
+        // never edited is instead a rendering of the page the session started on, so it must not
+        // be restored once the tab shows a different page. End such a session and let the
+        // subsequent onUrlChanged() present the current page.
+        if (state != null
+                && state.isInitialInputForOtherPage(mLocationBarDataProvider.getCurrentGurl())) {
+            state.deactivate();
+        }
         if (state != null && state.isSessionActive()) {
             AutocompleteInput input = state.getAutocompleteInput();
             input.setFocusReason(OmniboxFocusReason.LOCATION_BAR_STATE_RESTORATION);
@@ -3057,6 +3099,7 @@ public class LocationBarMediator
             if (displayStateEquals(DisplayState.DRAFTING_NO_FOCUS)) {
                 endInput();
             }
+            refreshPageMetadataOfCurrentInput();
             updateUrl();
         }
 
@@ -3067,6 +3110,19 @@ public class LocationBarMediator
 
         updateOmniboxPrerender();
         updateButtonVisibility();
+    }
+
+    /**
+     * Makes the current input session describe the page the tab shows now.
+     *
+     * <p>A session outlives navigations of its tab, and its page classification, URL and title are
+     * read for as long as it lasts, so they have to follow the tab. The one exception is a
+     * navigation started from the session itself: that session is about to end, and what it records
+     * when it ends belongs to the page it was used on, not to its destination.
+     */
+    private void refreshPageMetadataOfCurrentInput() {
+        if (mCurrentInput == null || mIsLoadingUrlFromCurrentInput) return;
+        FuseboxSessionState.applyPageMetadata(mCurrentInput, mLocationBarDataProvider);
     }
 
     @Override
@@ -3139,6 +3195,9 @@ public class LocationBarMediator
             return;
         }
 
+        // Set guided tour mode before applyAutocompleteInput() so it is active before Fusebox
+        // enters COMPACT (including when transitioning out of DRAFTING_NO_FOCUS).
+        mFuseboxGuidedTourController.beginInput(input.getFocusReason());
         state.applyAutocompleteInput(input);
 
         if (!mUrlHasFocus) {
@@ -3223,6 +3282,7 @@ public class LocationBarMediator
                     false, /* animate= */ OmniboxCapabilities.areAnimationsEnabled());
         }
         disconnectObservers(input);
+        mFuseboxGuidedTourController.endInput();
         mFuseboxCoordinator.endInput();
         mHintTextUpdater.endInput();
         mIsTextWrapping = false;
@@ -3238,6 +3298,7 @@ public class LocationBarMediator
     @Override
     public void endInput() {
         mUrlFocusedWithoutAnimations = false;
+        mIsLoadingUrlFromCurrentInput = false;
         if (mAutocompleteCoordinator == null || mCurrentInput == null || mIsReparenting) return;
 
         FuseboxSessionState state = FuseboxSessionState.from(mLocationBarDataProvider);
@@ -3657,6 +3718,7 @@ public class LocationBarMediator
                         || mIsTextWrapping;
         if (shouldBeCompact == mLocationBarLayout.isActivationChipCompact()) return;
         mLocationBarLayout.setActivationChipCompact(shouldBeCompact);
+        updateAiModeButtonIcons(computeAiModeButtonState());
     }
 
     private void onTextWrappingChanged(boolean isTextWrapping) {
@@ -3785,48 +3847,117 @@ public class LocationBarMediator
                         && ComposeboxQueryControllerBridge.isFuseboxEligibleForProfile(
                                 assumeNonNull(mProfileSupplier.get()));
         mAiModeButtonUiConfig = config;
-        ChipView activationChip = mLocationBarLayout.getActivationChip();
-        activationChip.setText(config != null ? config.text : "");
-        activationChip.setContentDescription(config != null ? config.a11yLabel : null);
-        activationChip.setTooltipText(config != null ? config.tooltip : null);
+        mLocationBarLayout.getActivationChip().setText(config != null ? config.text : "");
         updateActivationChip();
         updateAlwaysShowAiModeCallback();
     }
 
+    /** Caches the AI Mode button's icon whenever the search engine supplies a new one. */
     private void onAiModeButtonIconChanged(StatusIconResource icon) {
-        mLocationBarLayout
-                .getActivationChip()
-                .setIconWithTint(
-                        icon.getDrawable(mContext),
-                        /* tintWithTextColor= */ icon.getIconRes() != 0);
+        mAiModeButtonIcon = icon.getDrawable(mContext);
+        mTintAiModeButtonIcon = icon.getIconRes() != 0;
+        updateAiModeButtonIcons(computeAiModeButtonState());
+    }
+
+    private void updateAiModeButtonIcons(@AiModeButtonState int state) {
+        if (mAiModeButtonIcon == null) return;
+        mLocationBarLayout.setAiModeButtonIcons(
+                mAiModeButtonIcon, mTintAiModeButtonIcon, state == AiModeButtonState.VISIBLE_SEND);
     }
 
     /* package */ void updateActivationChip() {
-        boolean showActivationChip =
-                (mIsFuseboxEligible || mAiModeButtonUiConfig != null)
-                        && mCurrentInput != null
-                        && mWindowHasFocusSupplier.get()
-                        && mFuseboxCoordinator.getFuseboxLayoutModeSupplier().get()
-                                == FuseboxLayoutMode.SUGGESTIONS_POPOVER
-                        && mCurrentInput.getRequestType() == AutocompleteRequestType.SEARCH
-                        && mCurrentInput.getSiteSearchData() == null
-                        && (mCurrentInput.getPreviewMatchUrl() == null
-                                || mCurrentInput.isInZeroPrefixContext())
-                        && mCurrentInput.getDisplayState() != DisplayState.DRAFTING_NO_FOCUS;
-        Profile profile = mProfileSupplier.get();
-        if (profile != null
-                && profile.getNativeBrowserContextPointer() != 0
-                && !UserPrefs.get(profile).getBoolean(Pref.SHOW_AI_MODE_OMNIBOX_BUTTON)) {
-            showActivationChip = false;
-        }
-        mLocationBarLayout.setActivationChipVisibility(showActivationChip);
-        mActivationChipVisibilitySupplier.set(showActivationChip);
-        updateUrlBarAccessibilityOrder(showActivationChip);
+        @AiModeButtonState int state = computeAiModeButtonState();
+        mLocationBarLayout.setAiModeButtonState(state);
+        updateAiModeButtonIcons(state);
+        updateAiModeButtonLabels(state);
+        mActivationChipVisibilitySupplier.set(state != AiModeButtonState.HIDDEN);
+        updateUrlBarAccessibilityOrder(state != AiModeButtonState.HIDDEN);
         updateActivationChipCompact();
     }
 
+    /**
+     * Derives how the AI Mode button should be presented from the current request type and whether
+     * there is content to submit. Without {@link OmniboxFeatures#isStatefulAiModeButtonEnabled()},
+     * the button is only ever {@link AiModeButtonState#HIDDEN} or {@link
+     * AiModeButtonState#VISIBLE_INACTIVE}.
+     */
+    /* package */ @AiModeButtonState
+    int computeAiModeButtonState() {
+        if (!isAiModeButtonEligible()) return AiModeButtonState.HIDDEN;
+
+        @AutocompleteRequestType int requestType = mCurrentInput.getRequestType();
+        if (requestType == AutocompleteRequestType.SEARCH) {
+            return AiModeButtonState.VISIBLE_INACTIVE;
+        }
+        if (OmniboxFeatures.isStatefulAiModeButtonEnabled()
+                && ToolModeUtils.isAimRequest(requestType)) {
+            return hasTextOrAttachments()
+                    ? AiModeButtonState.VISIBLE_SEND
+                    : AiModeButtonState.VISIBLE_ACTIVE;
+        }
+        // AI Mode without the stateful button, or any other request type.
+        return AiModeButtonState.HIDDEN;
+    }
+
+    /** Returns whether the AI Mode button may be shown at all, regardless of the request type. */
+    @EnsuresNonNullIf("mCurrentInput")
+    private boolean isAiModeButtonEligible() {
+        if (!(mIsFuseboxEligible || mAiModeButtonUiConfig != null)
+                || mCurrentInput == null
+                || !mWindowHasFocusSupplier.get()
+                || mFuseboxCoordinator.getFuseboxLayoutModeSupplier().get()
+                        != FuseboxLayoutMode.SUGGESTIONS_POPOVER
+                || mCurrentInput.getSiteSearchData() != null
+                || (mCurrentInput.getPreviewMatchUrl() != null
+                        && !mCurrentInput.isInZeroPrefixContext())
+                || mCurrentInput.getDisplayState() == DisplayState.DRAFTING_NO_FOCUS) {
+            return false;
+        }
+        boolean isOneStepAimAccessEnabled = ChromeFeatureList.sOneStepAimAccess.isEnabled();
+        if (!PageClassificationUtils.isFuseboxSupportedPageClassification(
+                mCurrentInput.getRawPageClassification(), isOneStepAimAccessEnabled)) {
+            return false;
+        }
+        Profile profile = mProfileSupplier.get();
+        return profile == null
+                || profile.getNativeBrowserContextPointer() == 0
+                || UserPrefs.get(profile).getBoolean(Pref.SHOW_AI_MODE_OMNIBOX_BUTTON);
+    }
+
+    private boolean hasTextOrAttachments() {
+        return !TextUtils.isEmpty(mUrlCoordinator.getTextWithAutocomplete())
+                || mFuseboxCoordinator.getHasAttachmentsSupplier().get();
+    }
+
+    /**
+     * Updates the AI Mode button's accessibility label and tooltip to describe its click action.
+     */
+    private void updateAiModeButtonLabels(@AiModeButtonState int state) {
+        @Nullable String label;
+        @Nullable String tooltip;
+        switch (state) {
+            case AiModeButtonState.VISIBLE_SEND -> {
+                label = mResourceProvider.getString(R.string.ntp_compose_send_a11y_label);
+                tooltip = label;
+            }
+            case AiModeButtonState.VISIBLE_ACTIVE -> {
+                label = mResourceProvider.getString(R.string.ntp_compose_exit_a11y_label);
+                tooltip = label;
+            }
+            default -> {
+                label = mAiModeButtonUiConfig != null ? mAiModeButtonUiConfig.a11yLabel : null;
+                tooltip = mAiModeButtonUiConfig != null ? mAiModeButtonUiConfig.tooltip : null;
+            }
+        }
+        ChipView activationChip = mLocationBarLayout.getActivationChip();
+        activationChip.setContentDescription(label);
+        activationChip.setTooltipText(tooltip);
+    }
+
     /* package */ void onActivationChipSelectionChanged(boolean selected) {
-        if (selected && mCurrentInput != null) {
+        boolean previewsAiMode =
+                selected && mCurrentInput != null && mCurrentInput.isConventionalRequestType();
+        if (previewsAiMode) {
             if (displayStateEquals(DisplayState.SUGGESTIONS)
                     && isUrlBarTextUnchanged()
                     && !TextUtils.isEmpty(mUrlCoordinator.getTextWithoutAutocomplete())) {
@@ -3877,6 +4008,16 @@ public class LocationBarMediator
     void onActivationChipClicked(boolean viaKeyboard) {
         if (mCurrentInput == null) return;
 
+        switch (computeAiModeButtonState()) {
+            case AiModeButtonState.VISIBLE_INACTIVE -> enterAiMode(viaKeyboard);
+            // Unlike the delete button, exits even with a custom tool active, matching desktop.
+            case AiModeButtonState.VISIBLE_ACTIVE -> exitAiMode();
+            case AiModeButtonState.VISIBLE_SEND -> mUrlCoordinator.dispatchGoEvent();
+        }
+    }
+
+    @RequiresNonNull("mCurrentInput")
+    private void enterAiMode(boolean viaKeyboard) {
         boolean userTextPresent =
                 !isUrlBarTextUnchanged()
                         && (!TextUtils.isEmpty(mCurrentInput.getUserText())

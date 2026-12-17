@@ -29,7 +29,7 @@
 namespace payments {
 
 PaymentResponseHelper::PaymentResponseHelper(
-    std::string app_locale,
+    const base::i18n::LanguageTag& app_locale,
     base::WeakPtr<PaymentRequestSpec> spec,
     base::WeakPtr<PaymentApp> selected_app,
     base::WeakPtr<PaymentRequestDelegate> payment_request_delegate,
@@ -37,7 +37,7 @@ PaymentResponseHelper::PaymentResponseHelper(
     autofill::AutofillProfile* selected_contact_profile,
     base::WeakPtr<JourneyLogger> journey_logger,
     base::WeakPtr<Delegate> delegate)
-    : app_locale_(std::move(app_locale)),
+    : app_locale_(app_locale),
       spec_(spec),
       delegate_(delegate),
       journey_logger_(journey_logger),

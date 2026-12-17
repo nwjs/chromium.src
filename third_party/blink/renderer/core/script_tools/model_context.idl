@@ -42,7 +42,8 @@ dictionary ModelContextGetToolOptions {
 [
     Exposed=Window,
     SecureContext,
-    RuntimeEnabled=WebMCP
+    RuntimeEnabled=WebMCP,
+    ImplementedAs=DOMModelContext
 ] interface ModelContext : EventTarget {
   [CallWith=ScriptState, MeasureAs=ModelContextRegisterTool] Promise<undefined> registerTool(ModelContextTool tool, optional ModelContextRegisterToolOptions options = {});
   [CallWith=ScriptState, MeasureAs=ModelContextGetTools] Promise<sequence<Tool>> getTools(optional ModelContextGetToolOptions options = {});
@@ -55,7 +56,7 @@ dictionary ModelContextGetToolOptions {
       DOMString token,
       ToolExecuteCallback callback
   );
-  [CallWith=ScriptState, RaisesException, RuntimeEnabled=WebMCPWaitForToolsUntil] undefined waitForToolsUntil(Promise<any> promise);
+  [CallWith=ScriptState, RaisesException] undefined waitForToolsUntil(Promise<any> promise);
   attribute EventHandler ontoolchange;
   attribute EventHandler ontoolactivated;
   attribute EventHandler ontoolcancel;

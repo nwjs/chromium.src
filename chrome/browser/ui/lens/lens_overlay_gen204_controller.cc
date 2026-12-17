@@ -39,7 +39,6 @@ constexpr int kMaxDownloadBytes = 1024 * 1024;
 // Task completion ids.
 constexpr int kCopyAsImageTaskCompletionID = 233325;
 constexpr int kCopyTextTaskCompletionID = 198153;
-constexpr int kSaveAsImageTaskCompletionID = 233326;
 constexpr int kSelectTextTaskCompletionID = 198157;
 constexpr int kTranslateTaskCompletionID = 198158;
 
@@ -89,6 +88,7 @@ constexpr net::NetworkTrafficAnnotationTag kTrafficAnnotationTag =
             "(e.g. the  user selected text) and timestamp data is sent, "
             "along with basic state information from the query controller."
           destination: GOOGLE_OWNED_SERVICE
+          api_service_name: "lensfrontend-pa.googleapis.com"
           internal {
             contacts {
               email: "hujasonx@google.com"
@@ -152,11 +152,8 @@ std::string LatencyIdForType(LatencyType latency_type) {
 std::string EncodeRequestId(const lens::LensOverlayRequestId& request_id) {
   std::string serialized_request_id;
   CHECK(request_id.SerializeToString(&serialized_request_id));
-  std::string encoded_request_id;
-  base::Base64UrlEncode(serialized_request_id,
-                        base::Base64UrlEncodePolicy::OMIT_PADDING,
-                        &encoded_request_id);
-  return encoded_request_id;
+  return base::Base64UrlEncode(serialized_request_id,
+                               base::Base64UrlEncodePolicy::OMIT_PADDING);
 }
 
 }  // namespace
@@ -238,9 +235,6 @@ void LensOverlayGen204Controller::SendTaskCompletionGen204IfEnabled(
         break;
       case mojom::UserAction::kCopyAsImage:
         task_id = kCopyAsImageTaskCompletionID;
-        break;
-      case mojom::UserAction::kSaveAsImage:
-        task_id = kSaveAsImageTaskCompletionID;
         break;
       default:
         // Other user actions should not send an associated gen204 ping.

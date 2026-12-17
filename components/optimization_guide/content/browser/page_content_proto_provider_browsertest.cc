@@ -11,7 +11,6 @@
 #include <utility>
 #include <vector>
 
-#include "base/android/device_info.h"
 #include "base/containers/flat_map.h"
 #include "base/functional/bind.h"
 #include "base/run_loop.h"
@@ -53,6 +52,10 @@
 #include "ui/display/display_switches.h"
 #include "url/gurl.h"
 #include "url/origin.h"
+
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/device_info.h"
+#endif
 
 namespace optimization_guide {
 
@@ -609,6 +612,8 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest, ForLabel) {
           optimization_guide::proto::CLICKABILITY_REASON_CLICKABLE_CONTROL));
 
   const auto& label = ActionableContentRootNode().children_nodes()[1];
+  EXPECT_EQ(label.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_LABEL);
   ASSERT_TRUE(label.content_attributes().has_interaction_info());
   EXPECT_TRUE(label.content_attributes()
                   .interaction_info()
@@ -769,6 +774,8 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderBrowserTest,
           optimization_guide::proto::CLICKABILITY_REASON_CLICKABLE_CONTROL));
 
   const auto& label = ActionableContentRootNode().children_nodes()[1];
+  EXPECT_EQ(label.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_LABEL);
   ASSERT_TRUE(label.content_attributes().has_interaction_info());
   const auto& label_interaction = label.content_attributes().interaction_info();
   EXPECT_TRUE(label_interaction.clickability_reasons().empty());
@@ -2753,8 +2760,13 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderPopupBrowserTest,
       content::ChildFrameAt(web_contents()->GetPrimaryMainFrame(), 0);
 
   content::ShowPopupWidgetWaiter new_popup_waiter(web_contents(), iframe);
-  ASSERT_TRUE(content::ExecJs(
-      iframe, "document.getElementById('select_input').showPicker();"));
+  // Focus the <select> first, since the browser only shows popups created by
+  // the focused frame.
+  ASSERT_TRUE(content::ExecJs(iframe, R"(
+      const select = document.getElementById('select_input');
+      select.focus();
+      select.showPicker();
+  )"));
   new_popup_waiter.Wait();
 
   LoadData(GetActionableAIPageContentOptions());
@@ -2916,8 +2928,13 @@ IN_PROC_BROWSER_TEST_F(PageContentProtoProviderPopupBrowserTest,
       content::ChildFrameAt(web_contents()->GetPrimaryMainFrame(), 0);
 
   content::ShowPopupWidgetWaiter new_popup_waiter(web_contents(), iframe);
-  ASSERT_TRUE(content::ExecJs(
-      iframe, "document.getElementById('select_input').showPicker();"));
+  // Focus the <select> first, since the browser only shows popups created by
+  // the focused frame.
+  ASSERT_TRUE(content::ExecJs(iframe, R"(
+      const select = document.getElementById('select_input');
+      select.focus();
+      select.showPicker();
+  )"));
   new_popup_waiter.Wait();
 
   auto request = CreateDefaultNodeIdAllowlistPolicyOptionsForTest();

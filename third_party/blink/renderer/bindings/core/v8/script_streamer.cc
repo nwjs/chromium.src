@@ -18,6 +18,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/sequence_checker.h"
@@ -703,11 +704,8 @@ void RecordStartedStreamingHistogram(ScriptSchedulingType type,
   StreamedBoolean streamed = did_use_streamer ? StreamedBoolean::kStreamed
                                               : StreamedBoolean::kNotStreamed;
   switch (type) {
-    case ScriptSchedulingType::kParserBlocking: {
-      UMA_HISTOGRAM_ENUMERATION(
-          "WebCore.Scripts.ParsingBlocking.StartedStreaming", streamed);
+    case ScriptSchedulingType::kParserBlocking:
       break;
-    }
     case ScriptSchedulingType::kDefer: {
       UMA_HISTOGRAM_ENUMERATION("WebCore.Scripts.Deferred.StartedStreaming",
                                 streamed);
@@ -1449,7 +1447,6 @@ void BackgroundInlineScriptStreamer::Run() {
 v8::ScriptCompiler::StreamedSource* BackgroundInlineScriptStreamer::Source(
     v8::ScriptType expected_type) {
   TRACE_EVENT0("blink", "BackgroundInlineScriptStreamer::Source");
-  SCOPED_UMA_HISTOGRAM_TIMER_MICROS("WebCore.Scripts.InlineStreamerWaitTime");
   DCHECK(IsMainThread());
   DCHECK_EQ(expected_type, v8::ScriptType::kClassic);
   // Make sure the script has finished compiling in the background. See comment
@@ -1993,9 +1990,8 @@ BackgroundResourceScriptStreamer::BackgroundProcessorFactory::Create() && {
 void BackgroundJSStreamManager::SetState(BackgroundStreamingState state) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   using S = BackgroundStreamingState;
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(
-      base::StateTransitions<S>, transitions,
-      ({
+  static base::NoDestructor<base::StateTransitions<S>> transitions(
+      base::StateTransitions<S>({
           {S::kResponseReceived,
            {// The mime type of the response is not supported, or the received
             // metadata contains code cache.
@@ -2038,7 +2034,7 @@ void BackgroundJSStreamManager::SetState(BackgroundStreamingState state) {
            {// Received the result from the script decoder.
             S::kFinished}},
       }));
-  CHECK_STATE_TRANSITION(&transitions, state_, state);
+  CHECK_STATE_TRANSITION(transitions.get(), state_, state);
   state_ = state;
 }
 

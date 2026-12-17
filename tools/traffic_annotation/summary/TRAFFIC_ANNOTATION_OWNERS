@@ -2,20 +2,19 @@
 # Eastern Time
 nicolaso@chromium.org
 
+# Temporary for API annotation project bulk approvals
+jani@google.com
+
 # Central European Time
 # Please pick a random reviewer:
 #
-# cat tools/traffic_annotation/summary/TRAFFIC_ANNOTATION_OWNERS \
-#   | tail -n+11 | shuf | head -n 1
+# sed -nE '/^# Central European Time/,/^\s*$/p' \
+#   tools/traffic_annotation/summary/TRAFFIC_ANNOTATION_OWNERS \
+#   | grep -vE '^\s*(#|$)' | shuf -n 1
 #
 dullweber@chromium.org
-harrisonsean@chromium.org
 mkwst@chromium.org
 msramek@chromium.org
 olesiamarukhno@google.com
 radchuk@google.com
-rainhard@chromium.org
 sideyilmaz@chromium.org
-
-# Temporary for API annotation project bulk approvals
-jani@google.com

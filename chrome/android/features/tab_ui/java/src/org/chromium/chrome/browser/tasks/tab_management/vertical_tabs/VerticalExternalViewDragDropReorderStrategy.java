@@ -23,6 +23,7 @@ import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tasks.tab_management.TabDragHandlerBase;
 import org.chromium.chrome.browser.tasks.tab_management.TabListModel;
 import org.chromium.chrome.browser.tasks.tab_management.TabProperties;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.LocalizationUtils;
 import org.chromium.ui.dragdrop.DragDropGlobalState;
 import org.chromium.ui.modelutil.PropertyModel;
@@ -86,67 +87,6 @@ public class VerticalExternalViewDragDropReorderStrategy {
             this.insertBefore = insertBefore;
             this.isGroupTopOrBottomBoundary = isGroupTopOrBottomBoundary;
             this.anchorBounds = anchorBounds;
-        }
-
-        @Override
-        public boolean equals(@Nullable Object obj) {
-            if (this == obj) return true;
-            if (!(obj instanceof DropTargetResult that)) return false;
-            return targetType == that.targetType
-                    && destTabIndex == that.destTabIndex
-                    && Objects.equals(destGroupId, that.destGroupId)
-                    && isPinned == that.isPinned
-                    && isZeroPinnedState == that.isZeroPinnedState
-                    && isZeroNormalTabsState == that.isZeroNormalTabsState
-                    && adapterPosition == that.adapterPosition
-                    && insertBefore == that.insertBefore
-                    && isGroupTopOrBottomBoundary == that.isGroupTopOrBottomBoundary
-                    && Objects.equals(targetViewHolder, that.targetViewHolder)
-                    && Objects.equals(anchorBounds, that.anchorBounds);
-        }
-
-        @Override
-        public int hashCode() {
-            return Objects.hash(
-                    targetType,
-                    destTabIndex,
-                    destGroupId,
-                    isPinned,
-                    isZeroPinnedState,
-                    isZeroNormalTabsState,
-                    targetViewHolder,
-                    adapterPosition,
-                    insertBefore,
-                    isGroupTopOrBottomBoundary,
-                    anchorBounds);
-        }
-
-        @Override
-        public String toString() {
-            return "DropTargetResult{"
-                    + "targetType="
-                    + targetType
-                    + ", destTabIndex="
-                    + destTabIndex
-                    + ", destGroupId="
-                    + destGroupId
-                    + ", isPinned="
-                    + isPinned
-                    + ", isZeroPinnedState="
-                    + isZeroPinnedState
-                    + ", isZeroNormalTabsState="
-                    + isZeroNormalTabsState
-                    + ", targetViewHolder="
-                    + targetViewHolder
-                    + ", adapterPosition="
-                    + adapterPosition
-                    + ", insertBefore="
-                    + insertBefore
-                    + ", isGroupTopOrBottomBoundary="
-                    + isGroupTopOrBottomBoundary
-                    + ", anchorBounds="
-                    + anchorBounds
-                    + '}';
         }
     }
 
@@ -320,7 +260,7 @@ public class VerticalExternalViewDragDropReorderStrategy {
     private static TabGroupRange getTabGroupRange(
             TabModel tabModel, @Nullable Token groupId, int firstNonPinnedIndex) {
         if (groupId != null) {
-            List<Tab> groupTabs = tabModel.getTabsInGroup(groupId);
+            List<Tab> groupTabs = tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId));
             if (!groupTabs.isEmpty()) {
                 int firstIndex = TabGroupUtils.getFirstTabModelIndexForList(tabModel, groupTabs);
                 int lastIndex = TabGroupUtils.getLastTabModelIndexForList(tabModel, groupTabs);
@@ -383,7 +323,8 @@ public class VerticalExternalViewDragDropReorderStrategy {
             PropertyModel model = mModelList.get(i).model;
             Token groupId = getGroupId(model);
             if (groupId != null) {
-                List<Tab> groupTabs = tabModel.getTabsInGroup(groupId);
+                List<Tab> groupTabs =
+                        tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId));
                 if (!groupTabs.isEmpty()) {
                     return TabGroupUtils.getLastTabModelIndexForList(tabModel, groupTabs) + 1;
                 }
@@ -405,7 +346,8 @@ public class VerticalExternalViewDragDropReorderStrategy {
             PropertyModel model = mModelList.get(i).model;
             Token groupId = getGroupId(model);
             if (groupId != null) {
-                List<Tab> groupTabs = tabModel.getTabsInGroup(groupId);
+                List<Tab> groupTabs =
+                        tabModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId));
                 if (!groupTabs.isEmpty()) {
                     return TabGroupUtils.getFirstTabModelIndexForList(tabModel, groupTabs);
                 }

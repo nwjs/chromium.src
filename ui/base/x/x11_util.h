@@ -71,9 +71,12 @@ COMPONENT_EXPORT(UI_BASE_X) bool QueryShmSupport();
 COMPONENT_EXPORT(UI_BASE_X)
 int CoalescePendingMotionEvents(const x11::Event& xev, x11::Event* last_event);
 
-// Sets whether |window| should use the OS window frame.
+// Sets the _MOTIF_WM_HINTS of |window|: whether it should use the OS window
+// frame, and whether the window manager may maximize it.
 COMPONENT_EXPORT(UI_BASE_X)
-void SetUseOSWindowFrame(x11::Window window, bool use_os_window_frame);
+void SetMotifWmHints(x11::Window window,
+                     bool use_os_window_frame,
+                     bool can_maximize);
 
 // These functions do not cache their results --------------------------
 
@@ -126,13 +129,15 @@ void SetWMSpecState(x11::Window window,
 // move/resize mode.  As per NET_WM_MOVERESIZE spec, |location| is the position
 // in pixels (relative to the root window) of mouse button press, and
 // |direction| indicates whether this is a move or resize event, and if it is a
-// resize event, which edges of the window the size grip applies to.
+// resize event, which edges of the window the size grip applies to. |button|
+// is the pointer button that is held, or 0 if unknown.
 COMPONENT_EXPORT(UI_BASE_X)
 void DoWMMoveResize(x11::Connection* connection,
                     x11::Window root_window,
                     x11::Window window,
                     const gfx::Point& location_px,
-                    int direction);
+                    int direction,
+                    uint32_t button = 0);
 
 // Checks if the window manager has set a specific state.
 COMPONENT_EXPORT(UI_BASE_X)
@@ -224,9 +229,6 @@ COMPONENT_EXPORT(UI_BASE_X) UMALinuxWindowManager GetWindowManagerUMA();
 // Returns a buest-effort guess as to whether |window_manager| is tiling (true)
 // or stacking (false).
 COMPONENT_EXPORT(UI_BASE_X) bool IsWmTiling(WindowManagerName window_manager);
-
-// Returns true if a given window is in full-screen mode.
-COMPONENT_EXPORT(UI_BASE_X) bool IsX11WindowFullScreen(x11::Window window);
 
 // Suspends or resumes the X screen saver, and returns whether the operation was
 // successful.  Must be called on the UI thread. If called multiple times with

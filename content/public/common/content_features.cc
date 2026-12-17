@@ -34,11 +34,6 @@ BASE_FEATURE(kDebugTopChromeWebUI, base::FEATURE_DISABLED_BY_DEFAULT);
 // IME sends composition texts.
 BASE_FEATURE(kAndroidCaptureKeyEvents, base::FEATURE_ENABLED_BY_DEFAULT);
 
-#if BUILDFLAG(IS_MAC)
-// Enables Aperitif helper executables.
-BASE_FEATURE(kAperitifHelpers, base::FEATURE_ENABLED_BY_DEFAULT);
-#endif
-
 // DevTools frontend for Android.
 BASE_FEATURE(kAndroidDevToolsFrontend, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -516,7 +511,7 @@ BASE_FEATURE(kFencedFramesEnforceFocus, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enforces a minimum top-level window size for file chooser dialogs to mitigate
 // UI occlusion spoofing (see crbug.com/479258455).
-BASE_FEATURE(kFileChooserMinWindowSize, base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kFileChooserMinWindowSize, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // This is a kill switch for focusing the RenderWidgetHostViewAndroid on
 // ActionDown on every touch sequence if not focused already, please see
@@ -587,18 +582,6 @@ BASE_FEATURE_PARAM(std::string,
 // the WebUI implementation of top chrome. Individual features will be
 // additionally gated by this flag.
 BASE_FEATURE(kInitialWebUI, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// If enabled, the initial WebUI will not share processes with other WebUIs,
-// including non-initial topchrome WebUIs. Process sharing will still happen
-// between initial WebUIs.
-// NOTE: This is explicitly not enabled by default, and exists only as a
-// pre-emptive killswitch if other topchrome WebUIs are incompatible with the
-// optimizations done for the initial WebUI.
-BASE_FEATURE_PARAM(bool,
-                   kInitialWebUIUseSeparateProcess,
-                   &features::kInitialWebUI,
-                   "use_separate_process",
-                   false);
 
 // If enabled, the initial WebUI GPU stream is set to UI priority.
 BASE_FEATURE_PARAM(bool,
@@ -825,6 +808,11 @@ BASE_FEATURE(kPopulateUnattachedAuraScreenInfo,
 BASE_FEATURE(kPreconnectManagerDirectFastPath,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
+// If enabled, PreconnectManager::StartPreconnectUrl bypasses UI-thread host
+// preresolve and may be called from non-UI threads using
+// CrossThreadNetworkContext.
+BASE_FEATURE(kPreconnectOffTheMainThread, base::FEATURE_DISABLED_BY_DEFAULT);
+
 // If enabled, avoids prewarm/prerender contention when
 // `kPreferWarmRendererProcess` is enabled by requiring prerender processes to
 // be ready and have completed loading before being considered warm for
@@ -875,11 +863,19 @@ const base::FeatureParam<bool>
 
 // If true, `PrefetchStreamingURLLoader` uses the prefetch timeout (see
 // `PrefetchTimeoutDuration()`) also for a prefetch ahead of an imminent
-// navigation.
+// navigation, unless overridden by a positive `prefetch_loader_timeout`.
 const base::FeatureParam<bool>
     kPrefetchAheadOfImminentNavigationUsePrefetchLoaderTimeout{
         &kPrefetchAheadOfImminentNavigation, "use_prefetch_loader_timeout",
         false};
+
+// If positive, overrides the `PrefetchStreamingURLLoader` timeout (see
+// `PrefetchTimeoutDuration()`) for a prefetch ahead of an imminent navigation.
+// Takes precedence over `use_prefetch_loader_timeout`.
+const base::FeatureParam<base::TimeDelta>
+    kPrefetchAheadOfImminentNavigationPrefetchLoaderTimeout{
+        &kPrefetchAheadOfImminentNavigation, "prefetch_loader_timeout",
+        base::Seconds(0)};
 
 // Allow starting prefetch request from off the main thread. Please see
 // crbug.com/452389538 for more details.
@@ -893,7 +889,7 @@ const base::FeatureParam<bool>
 const base::FeatureParam<bool>
     kPrefetchOffTheMainThreadCheckWillCreateURLLoaderFactory{
         &kPrefetchOffTheMainThread, "check_will_create_url_loader_factory",
-        false};
+        true};
 
 // Kill switch for attaching browser-initiated privacy request headers
 // (`Sec-GPC` and `DNT`) to prefetch requests.
@@ -966,6 +962,16 @@ BASE_FEATURE(kOriginKeyedProcessesByDefault, base::FEATURE_DISABLED_BY_DEFAULT);
 // Ads can still opt into origin-keyed processes by using the
 // Origin-Agent-Cluster: ?1 header.
 BASE_FEATURE(kExcludeAdsFromOriginIsolation, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// When full site isolation is not enabled (e.g., on Android phones that use
+// partial site isolation), enables a mode that puts every site except ads in a
+// dedicated process. See
+// SiteIsolationPolicy::UseDedicatedProcessesForAllSitesExceptAds(). Subframes
+// tagged as ads by the ad host filter are placed in the BrowsingInstance's
+// default SiteInstanceGroup. Exclusion is per site and per BrowsingInstance, so
+// all documents of an excluded site in that BrowsingInstance share a process.
+// This is a no-op when full site isolation is enabled.
+BASE_FEATURE(kExcludeAdsFromSiteIsolation, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Fires the `pushsubscriptionchange` event defined here:
 // https://w3c.github.io/push-api/#the-pushsubscriptionchange-event
@@ -1457,10 +1463,6 @@ BASE_FEATURE(kWebUICodeCache, base::FEATURE_DISABLED_BY_DEFAULT);
 // Enables build-time generated resource-bundled code caches for WebUI pages.
 // See crbug.com/375509504 for details.
 BASE_FEATURE(kWebUIBundledCodeCache, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Enables populating the WebUI URL to code cache resource map.
-const base::FeatureParam<bool> kWebUIBundledCodeCacheGenerateResourceMap{
-    &kWebUIBundledCodeCache, "WebUIBundledCodeCacheGenerateResourceMap", true};
 
 #if !BUILDFLAG(IS_ANDROID)
 // Reports WebUI Javascript errors to the crash server on all desktop platforms.

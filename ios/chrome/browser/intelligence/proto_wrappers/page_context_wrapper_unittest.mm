@@ -17,6 +17,7 @@
 #import "base/containers/extend.h"
 #import "base/containers/span.h"
 #import "base/files/scoped_temp_dir.h"
+#import "base/functional/callback_helpers.h"
 #import "base/no_destructor.h"
 #import "base/run_loop.h"
 #import "base/strings/strcat.h"
@@ -33,6 +34,7 @@
 #import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/test/test_future.h"
+#import "base/test/test_timeouts.h"
 #import "base/test/values_test_util.h"
 #import "base/time/time.h"
 #import "components/autofill/core/browser/foundations/browser_autofill_manager.h"
@@ -78,6 +80,7 @@
 #import "ios/web/public/js_messaging/content_world.h"
 #import "ios/web/public/js_messaging/java_script_feature.h"
 #import "ios/web/public/js_messaging/web_frames_manager.h"
+#import "ios/web/public/navigation/navigation_manager.h"
 #import "ios/web/public/test/fakes/fake_web_client.h"
 #import "ios/web/public/test/fakes/fake_web_frame.h"
 #import "ios/web/public/test/fakes/fake_web_frames_manager.h"
@@ -100,6 +103,7 @@
 #import "third_party/ocmock/OCMock/OCMock.h"
 #import "ui/base/test/ios/ui_image_test_utils.h"
 #import "url/origin.h"
+#import "url/url_constants.h"
 
 // TODO(crbug.com/458081684): Move away from all autofill dependencies once
 // the migration in ios/web is done for frame registration.
@@ -128,11 +132,25 @@
 // verify viewport insetting logic without full WebState realization.
 @interface FakeCRWWebViewScrollViewProxy : CRWWebViewScrollViewProxy
 @property(nonatomic, assign) UIEdgeInsets testContentInset;
+@property(nonatomic, assign) CGFloat testZoomScale;
 @end
 
 @implementation FakeCRWWebViewScrollViewProxy
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    _testZoomScale = 1.0;
+  }
+
+  return self;
+}
+
 - (UIEdgeInsets)adjustedContentInset {
   return _testContentInset;
+}
+
+- (CGFloat)zoomScale {
+  return self.testZoomScale;
 }
 @end
 
@@ -4765,9 +4783,11 @@ class PageContextWrapperViewportGeometryTest : public PageContextWrapperTest {
                        CGPoint content_offset = CGPointZero) {
     UIScrollView* scroll_view =
         [web_state()->GetWebViewProxy().scrollViewProxy asUIScrollView];
-    // Waits for the zoom scale and its layer tree presentation update to
-    // finish before applying `content_offset`, so an in-flight zoom commit
-    // does not reset the scroll offset.
+    // Wait for `window.visualViewport.scale` and `ZoomScale()` to settle before
+    // calling `WaitForPresentationUpdate()` so mid-zoom snapshots do not revert
+    // `UIScrollView.zoomScale`. Waiting for the presentation update before
+    // applying `content_offset` prevents an in-flight zoom commit from
+    // resetting the scroll offset.
     ASSERT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
         base::test::ios::kWaitForActionTimeout, ^{
           if (std::fabs(ZoomScale() - target_zoom_scale) >
@@ -4775,32 +4795,38 @@ class PageContextWrapperViewportGeometryTest : public PageContextWrapperTest {
             [scroll_view setZoomScale:target_zoom_scale animated:NO];
             base::RunLoop().RunUntilIdle();
           }
-          return WaitForPresentationUpdate() &&
-                 std::fabs(ZoomScale() - target_zoom_scale) <=
+          const double visual_viewport_scale =
+              EvaluateNumber("window.visualViewport.scale");
+          return std::fabs(visual_viewport_scale - target_zoom_scale) <=
                      kZoomScaleTolerance &&
-                 std::fabs(EvaluateNumber("window.visualViewport.scale") -
-                           target_zoom_scale) <= kZoomScaleTolerance;
+                 std::fabs(ZoomScale() - target_zoom_scale) <=
+                     kZoomScaleTolerance;
         }));
+    ASSERT_TRUE(WaitForPresentationUpdate());
     const double expected_page_left = content_offset.x / target_zoom_scale;
     const double expected_page_top = content_offset.y / target_zoom_scale;
     ASSERT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
         base::test::ios::kWaitForActionTimeout, ^{
+          if (std::fabs(ZoomScale() - target_zoom_scale) >
+              kZoomScaleTolerance) {
+            [scroll_view setZoomScale:target_zoom_scale animated:NO];
+          }
           const UIEdgeInsets insets = scroll_view.adjustedContentInset;
           [scroll_view
               setContentOffset:CGPointMake(content_offset.x - insets.left,
                                            content_offset.y - insets.top)
                       animated:NO];
           base::RunLoop().RunUntilIdle();
-          return WaitForPresentationUpdate() &&
-                 std::fabs(ZoomScale() - target_zoom_scale) <=
-                     kZoomScaleTolerance &&
-                 std::fabs(EvaluateNumber("window.visualViewport.pageLeft") -
+          return std::fabs(EvaluateNumber("window.visualViewport.pageLeft") -
                            expected_page_left) <=
                      kVisualViewportWidthRoundingTolerance &&
                  std::fabs(EvaluateNumber("window.visualViewport.pageTop") -
                            expected_page_top) <=
-                     kVisualViewportWidthRoundingTolerance;
+                     kVisualViewportWidthRoundingTolerance &&
+                 std::fabs(ZoomScale() - target_zoom_scale) <=
+                     kZoomScaleTolerance;
         }));
+    ASSERT_TRUE(WaitForPresentationUpdate());
   }
 
   // Loads a standards-mode page without a `<meta name="viewport">` tag. WebKit
@@ -5375,9 +5401,8 @@ TEST_P(PageContextWrapperViewportGeometryTest,
 // rounding `visualViewport` dimensions to whole pixels) rather than being
 // divided by `visualViewport.scale`, and zooming in from rest scales
 // `viewport_geometry` down to the zoomed `visualViewport` dimensions.
-// TODO(crbug.com/584794136): Re-enable once ZoomPageToScale() is deflaked.
 TEST_P(PageContextWrapperViewportGeometryTest,
-       DISABLED_DesktopLayoutPageAtRestAndZoomedMatchesVisualViewport) {
+       DesktopLayoutPageAtRestAndZoomedMatchesVisualViewport) {
   ASSERT_NO_FATAL_FAILURE(LoadDesktopLayoutPage(ZoomablePageBody()));
   const CGFloat resting_zoom_scale = ZoomScale();
   const double layout_width =
@@ -7959,7 +7984,7 @@ TEST_P(PageContextWrapperTest, PopulatePageContext_ApcV2_LabelForDomNodeId) {
   const auto& input_node = root.children_nodes(1);
 
   ASSERT_EQ(label_node.content_attributes().attribute_type(),
-            optimization_guide::proto::CONTENT_ATTRIBUTE_CONTAINER);
+            optimization_guide::proto::CONTENT_ATTRIBUTE_LABEL);
   ASSERT_EQ(input_node.content_attributes().attribute_type(),
             optimization_guide::proto::CONTENT_ATTRIBUTE_FORM_CONTROL);
 
@@ -7979,6 +8004,81 @@ TEST_P(PageContextWrapperTest, PopulatePageContext_ApcV2_LabelForDomNodeId) {
                     .text_data()
                     .text_content(),
             "My Label");
+}
+
+// Tests that <legend>, <caption>, <figcaption>, and <label> emit
+// CONTENT_ATTRIBUTE_LABEL, while explicit ARIA form-control roles take
+// precedence.
+TEST_P(PageContextWrapperTest,
+       PopulatePageContext_ApcV2_LabelLegendCaptionFigcaptionAndAriaRoles) {
+  if (!IsRefactored()) {
+    return;
+  }
+  auto page_structure = HtmlPage(
+      "LabelsAndRoles",
+      RawHtml("<fieldset><legend>Legend text</legend></fieldset>"
+              "<table><caption>Table caption</caption>"
+              "<tr><td>Cell</td></tr></table>"
+              "<figure><figcaption>Figure caption</figcaption></figure>"
+              "<label role='checkbox'>Check</label>"
+              "<label role='region'>Region label</label>"));
+  std::string main_html = page_helper_->Build(page_structure);
+  web::test::LoadHtml(base::SysUTF8ToNSString(main_html),
+                      test_server_.GetURL(kMainPagePath), web_state());
+
+  PageContextWrapperConfig config =
+      PageContextWrapperConfigBuilder().SetUseRichExtraction(true).Build();
+
+  PageContextWrapperCallbackResponse response = RunPageContextWrapperWithConfig(
+      web_state(), config, ^(PageContextWrapper* wrapper) {
+        wrapper.shouldGetAnnotatedPageContent = YES;
+      });
+
+  ASSERT_TRUE(response.has_value());
+  const auto& root = response.value()->annotated_page_content().root_node();
+  ASSERT_EQ(root.children_nodes_size(), 5);
+
+  const auto& fieldset_node = root.children_nodes(0);
+  ASSERT_EQ(fieldset_node.children_nodes_size(), 1);
+  EXPECT_EQ(
+      fieldset_node.children_nodes(0).content_attributes().attribute_type(),
+      optimization_guide::proto::CONTENT_ATTRIBUTE_LABEL);
+  EXPECT_TRUE(fieldset_node.children_nodes(0)
+                  .content_attributes()
+                  .annotated_roles()
+                  .empty());
+
+  const auto& table_node = root.children_nodes(1);
+  ASSERT_EQ(table_node.children_nodes_size(), 2);
+  EXPECT_EQ(table_node.content_attributes().table_data().table_name(),
+            "Table caption");
+  EXPECT_EQ(table_node.children_nodes(0).content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_LABEL);
+  EXPECT_TRUE(table_node.children_nodes(0)
+                  .content_attributes()
+                  .annotated_roles()
+                  .empty());
+
+  const auto& figure_node = root.children_nodes(2);
+  ASSERT_EQ(figure_node.children_nodes_size(), 1);
+  EXPECT_EQ(figure_node.children_nodes(0).content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_LABEL);
+  EXPECT_TRUE(figure_node.children_nodes(0)
+                  .content_attributes()
+                  .annotated_roles()
+                  .empty());
+
+  EXPECT_EQ(root.children_nodes(3).content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_FORM_CONTROL);
+  EXPECT_TRUE(
+      root.children_nodes(3).content_attributes().annotated_roles().empty());
+
+  const auto& region_label = root.children_nodes(4);
+  EXPECT_EQ(region_label.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_LABEL);
+  EXPECT_THAT(
+      region_label.content_attributes().annotated_roles(),
+      testing::Contains(optimization_guide::proto::ANNOTATED_ROLE_SECTION));
 }
 
 // Tests that ARIA roles and content-visibility are correctly populated in the
@@ -9852,6 +9952,230 @@ TEST_P(PageContextWrapperTest, ExtractPageContext_SameSiteOnly) {
   }
 }
 
+// Tests that when a same-site iframe is initially extracted/registered and then
+// navigated cross-site via `contentWindow.location`, a subsequent extraction
+// with `include_same_site_only` enabled redacts the navigated iframe, scrubs
+// its unverified `screenshot_info` URL and `security_origin`, and keeps an
+// un-navigated same-site sibling grafted.
+TEST_P(PageContextWrapperTest,
+       ExtractPageContext_SameSiteIframeNavigatedCrossSiteViaLocationRedacted) {
+  if (!IsRefactored()) {
+    GTEST_SKIP()
+        << "Frame grafter not supported for the non-refactored APC wrapper";
+  }
+
+  auto page_structure = HtmlPage(
+      "Main", Paragraph("Main frame text"),
+      Iframe(TestOrigin::kCrossA,
+             HtmlPage("Subdomain", Paragraph("Initial same-site text")),
+             "navigated_frame"),
+      Iframe(TestOrigin::kCrossA,
+             HtmlPage("SiblingSubdomain", Paragraph("Staying same-site text")),
+             "staying_frame"),
+      Iframe(TestOrigin::kCrossB,
+             HtmlPage("CrossSite", Paragraph("Cross-site target text")),
+             "cross_site_target"));
+
+  std::string main_html = page_helper_->Build(page_structure);
+  GURL subdomain_url = page_helper_->GetUrlForId("navigated_frame");
+  GURL cross_site_url = page_helper_->GetUrlForId("cross_site_target");
+  GURL resolved_cross_site_url =
+      xorigin_test_server_b_.GetURL("localhost", cross_site_url.path());
+  base::ReplaceSubstringsAfterOffset(&main_html, 0, cross_site_url.spec(),
+                                     resolved_cross_site_url.spec());
+
+  // Commit `about:blank` under a generous timeout so WebKit's processes are
+  // running before `LoadHtml`, whose fixed `kWaitForPageLoadTimeout` waits can
+  // expire on this cold start under coverage instrumentation. `LoadHtml` skips
+  // its own `about:blank` load once the navigation manager has an item.
+  web_state()->GetNavigationManager()->LoadURLWithParams(
+      web::NavigationManager::WebLoadParams(GURL(url::kAboutBlankURL)));
+  ASSERT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+      TestTimeouts::action_max_timeout(), /*run_message_loop=*/true, ^bool {
+        return web_state()->GetNavigationManager()->GetLastCommittedItem() &&
+               !web_state()->IsLoading();
+      }));
+
+  GURL main_url = test_server_.GetURL(kMainPagePath);
+  web::test::LoadHtml(base::SysUTF8ToNSString(main_html), main_url,
+                      web_state());
+
+  auto* frames_manager =
+      web_state()->GetWebFramesManager(web::ContentWorld::kIsolatedWorld);
+  ASSERT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+      base::test::ios::kWaitForPageLoadTimeout, /*run_message_loop=*/true,
+      ^bool {
+        return frames_manager->GetAllWebFrames().size() == 4;
+      }));
+
+  PageContextWrapperConfigBuilder config_builder;
+  config_builder.SetGraftCrossOriginFrameContent(true);
+  config_builder.SetIncludeSameSiteOnly(true);
+  config_builder.SetUseRichExtraction(true);
+  PageContextWrapperConfig config = config_builder.Build();
+
+  // Run a throwaway extraction so the extractor assigns each iframe its remote
+  // token and starts registration, then wait until the parent frame has
+  // processed `registerAsChildFrameAck` (`FRAME_REGISTERED == 10`) for every
+  // iframe. Each iframe keeps its token across extractions, so the checked
+  // extraction below does not race the wrapper's short registration timeout,
+  // and no in-flight watchdog retry can re-register the navigated iframe's
+  // token to the cross-site document later.
+  ASSERT_TRUE(RunPageContextWrapperWithConfig(
+                  web_state(), config,
+                  ^(PageContextWrapper* wrapper) {
+                    wrapper.shouldGetAnnotatedPageContent = YES;
+                  })
+                  .has_value());
+  ASSERT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+      TestTimeouts::action_max_timeout(), /*run_message_loop=*/true, ^bool {
+        id all_registered = CallJavascript(
+            "(() => {"
+            "  if (!window.__gCrWeb?.hasRegisteredApi("
+            "          'remoteFrameRegistration')) {"
+            "    return false;"
+            "  }"
+            "  const api = "
+            "window.__gCrWeb.getRegisteredApi('remoteFrameRegistration');"
+            "  if (!api.hasProperty('registrationLogbook')) {"
+            "    return false;"
+            "  }"
+            "  const logbook = api.getProperty('registrationLogbook');"
+            "  const iframes = [...document.querySelectorAll('iframe')];"
+            "  return iframes.length === 3 && iframes.every(iframe => {"
+            "    const token = "
+            "iframe.getAttribute('__gCrChildFrameRemoteToken');"
+            "    return token && logbook.get(token) === 10;"
+            "  });"
+            "})()");
+        return [all_registered isEqual:@YES];
+      }));
+
+  PageContextWrapperCallbackResponse initial_response =
+      RunPageContextWrapperWithConfig(
+          web_state(), config, ^(PageContextWrapper* wrapper) {
+            wrapper.shouldGetAnnotatedPageContent = YES;
+          });
+  ASSERT_TRUE(initial_response.has_value());
+  const auto& initial_root =
+      initial_response.value()->annotated_page_content().root_node();
+  ASSERT_EQ(initial_root.children_nodes_size(), 4);
+  const auto& initial_iframe_node = initial_root.children_nodes(1);
+  EXPECT_TRUE(
+      initial_iframe_node.content_attributes().iframe_data().has_frame_data());
+  EXPECT_EQ(
+      initial_iframe_node.content_attributes().iframe_data().frame_data().url(),
+      subdomain_url.spec());
+  ASSERT_EQ(initial_iframe_node.children_nodes_size(), 1);
+
+  std::optional<autofill::RemoteFrameToken> navigated_remote_token =
+      DeserializeFrameIdAsRemoteFrameToken(
+          initial_iframe_node.content_attributes()
+              .iframe_data()
+              .frame_data()
+              .document_identifier()
+              .serialized_token());
+  ASSERT_TRUE(navigated_remote_token.has_value());
+  autofill::ChildFrameRegistrar* registrar =
+      autofill::ChildFrameRegistrar::FromWebState(web_state());
+  ASSERT_TRUE(registrar);
+  EXPECT_TRUE(registrar->LookupChildFrame(*navigated_remote_token).has_value());
+
+  // Navigate the first iframe cross-site via `contentWindow.location.replace`,
+  // leaving its DOM `src` attribute pointing to the initial same-site URL
+  // without pushing a subframe `WKBackForwardListItem` over `LoadHtml`'s item.
+  CallJavascript(base::StrCat({"window.frames[0].location.replace('",
+                               resolved_cross_site_url.spec(), "'); true;"}));
+
+  // Wait until the cross-site navigation commits and
+  // `WebFrameBecameUnavailable` evicts the initial frame mapping from
+  // `ChildFrameRegistrar`.
+  ASSERT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+      base::test::ios::kWaitForPageLoadTimeout, /*run_message_loop=*/true,
+      ^bool {
+        if (registrar->LookupChildFrame(*navigated_remote_token).has_value()) {
+          return false;
+        }
+        size_t cross_site_frame_count = 0;
+        for (web::WebFrame* frame : frames_manager->GetAllWebFrames()) {
+          if (!frame->IsMainFrame() &&
+              frame->GetUrl() == resolved_cross_site_url) {
+            ++cross_site_frame_count;
+          }
+        }
+        return cross_site_frame_count == 2;
+      }));
+
+  PageContextWrapperCallbackResponse second_response =
+      RunPageContextWrapperWithConfig(
+          web_state(), config, ^(PageContextWrapper* wrapper) {
+            wrapper.shouldGetAnnotatedPageContent = YES;
+            wrapper.shouldGetSnapshot = YES;
+          });
+  ASSERT_TRUE(second_response.has_value())
+      << "error=" << static_cast<int>(second_response.error());
+  const auto& second_context = *second_response.value();
+  EXPECT_TRUE(second_context.has_tab_screenshot());
+
+  const auto& annotated_page_content = second_context.annotated_page_content();
+  const auto& root_node = annotated_page_content.root_node();
+  ASSERT_EQ(root_node.children_nodes_size(), 4);
+
+  // 1. Navigated iframe must fail closed to `REASON_CROSS_SITE` with no grafted
+  // children despite its stale same-site DOM `src` attribute.
+  const auto& navigated_node = root_node.children_nodes(1);
+  EXPECT_EQ(navigated_node.content_attributes().attribute_type(),
+            optimization_guide::proto::CONTENT_ATTRIBUTE_IFRAME);
+  EXPECT_FALSE(
+      navigated_node.content_attributes().iframe_data().has_frame_data());
+  EXPECT_EQ(navigated_node.content_attributes()
+                .iframe_data()
+                .redacted_frame_metadata()
+                .reason(),
+            optimization_guide::proto::
+                IframeData_RedactedFrameMetadata_Reason_REASON_CROSS_SITE);
+  EXPECT_EQ(navigated_node.children_nodes_size(), 0);
+
+  // 2. Un-navigated same-site sibling must remain grafted and unredacted.
+  const auto& staying_node = root_node.children_nodes(2);
+  EXPECT_TRUE(staying_node.content_attributes().iframe_data().has_frame_data());
+  EXPECT_FALSE(staying_node.content_attributes()
+                   .iframe_data()
+                   .has_redacted_frame_metadata());
+  ASSERT_EQ(staying_node.children_nodes_size(), 1);
+  ASSERT_EQ(staying_node.children_nodes(0).children_nodes_size(), 1);
+  ASSERT_EQ(
+      staying_node.children_nodes(0).children_nodes(0).children_nodes_size(),
+      1);
+  EXPECT_EQ(staying_node.children_nodes(0)
+                .children_nodes(0)
+                .children_nodes(0)
+                .content_attributes()
+                .text_data()
+                .text_content(),
+            "Staying same-site text");
+
+  // 3. `screenshot_info` must record both cross-site iframes (and not the
+  // same-site sibling), scrubbing `url` and `security_origin` on the unmapped
+  // navigated iframe while preserving committed metadata on the mapped one.
+  const auto& screenshot_info =
+      annotated_page_content.gemini_in_chrome_page_metadata().screenshot_info();
+  ASSERT_EQ(screenshot_info.iframe_info_size(), 2);
+
+  const auto& navigated_info = screenshot_info.iframe_info(0);
+  EXPECT_GT(navigated_info.bounding_box().width(), 0);
+  EXPECT_GT(navigated_info.bounding_box().height(), 0);
+  EXPECT_TRUE(navigated_info.bounding_box().is_screenshot_relative());
+  EXPECT_FALSE(navigated_info.has_url());
+  EXPECT_FALSE(navigated_info.has_security_origin());
+
+  const auto& mapped_cross_site_info = screenshot_info.iframe_info(1);
+  EXPECT_EQ(mapped_cross_site_info.url(), resolved_cross_site_url.spec());
+  EXPECT_FALSE(mapped_cross_site_info.security_origin().opaque());
+  EXPECT_EQ(mapped_cross_site_info.security_origin().value(),
+            url::Origin::Create(resolved_cross_site_url).Serialize());
+}
+
 // Tests that when `include_same_site_only` is disabled.
 // 1. Same-site cross-origin subdomain iframes are extracted and grafted.
 // 2. Cross-site iframes are ALSO extracted and grafted (not skipped/redacted).
@@ -10006,6 +10330,61 @@ TEST_P(PageContextWrapperTest, ImageRedaction_EmptyArray) {
   ASSERT_TRUE(
       base::Base64Decode(page_context->tab_screenshot(), &screenshot_data));
   EXPECT_GT(screenshot_data.length(), 0u);
+}
+
+// Tests that screenshot encoding ignores non-finite or non-positive `zoomScale`
+// values and saturates overflowing `screenshot_size` and zoomed `iframe_info`
+// bounding boxes to `int32` bounds.
+TEST_P(PageContextWrapperTest,
+       ScreenshotIframeInfoZoomScalingSaturatesAndIgnoresNonFiniteScale) {
+  FakeCRWWebViewProxy* fake_proxy = [[FakeCRWWebViewProxy alloc] init];
+  FakeCRWWebViewScrollViewProxy* fake_scroll_proxy =
+      [[FakeCRWWebViewScrollViewProxy alloc] init];
+  fake_proxy.scrollViewProxy = fake_scroll_proxy;
+  fake_web_state()->SetWebViewProxy((id<CRWWebViewProxy>)fake_proxy);
+
+  PageContextWrapper* wrapper =
+      [[PageContextWrapper alloc] initWithWebState:fake_web_state()
+                                completionCallback:base::DoNothing()];
+  optimization_guide::proto::ScreenshotInfo* screenshot_info =
+      [wrapper pageContextForTesting]
+          ->mutable_annotated_page_content()
+          ->mutable_gemini_in_chrome_page_metadata()
+          ->mutable_screenshot_info();
+  optimization_guide::proto::BoundingRect* box =
+      screenshot_info->add_iframe_info()->mutable_bounding_box();
+  box->set_x(1500000000);
+  box->set_y(-1500000000);
+  box->set_width(1200000000);
+  box->set_height(100);
+
+  UIImage* test_image = CreateTestImage(CGSizeMake(100, 80), 2.0);
+  UIImage* oversized_point_image =
+      [UIImage imageWithCGImage:test_image.CGImage
+                          scale:1.0e-10
+                    orientation:UIImageOrientationUp];
+
+  for (CGFloat invalid_scale : {std::numeric_limits<CGFloat>::infinity(),
+                                std::numeric_limits<CGFloat>::quiet_NaN(),
+                                CGFloat{0.0}, CGFloat{-2.0}}) {
+    fake_scroll_proxy.testZoomScale = invalid_scale;
+    [wrapper encodeImageAndSetTabScreenshotForTesting:oversized_point_image];
+    EXPECT_EQ(screenshot_info->screenshot_size().width(), 2147483647);
+    EXPECT_EQ(screenshot_info->screenshot_size().height(), 2147483647);
+    EXPECT_EQ(box->x(), 1500000000);
+    EXPECT_EQ(box->y(), -1500000000);
+    EXPECT_EQ(box->width(), 1200000000);
+    EXPECT_EQ(box->height(), 100);
+  }
+
+  fake_scroll_proxy.testZoomScale = 2.0;
+  [wrapper encodeImageAndSetTabScreenshotForTesting:test_image];
+  EXPECT_EQ(screenshot_info->screenshot_size().width(), 100);
+  EXPECT_EQ(screenshot_info->screenshot_size().height(), 80);
+  EXPECT_EQ(box->x(), 2147483647);
+  EXPECT_EQ(box->y(), -2147483648);
+  EXPECT_EQ(box->width(), 2147483647);
+  EXPECT_EQ(box->height(), 200);
 }
 
 // Test that redaction bounding boxes extending outside image boundaries do not

@@ -43,6 +43,10 @@ BASE_DECLARE_FEATURE(kDlpScanPastedImages);
 BASE_DECLARE_FEATURE(kGlicBulkDataEntrySupport);
 
 #if BUILDFLAG(IS_ANDROID)
+// Controls whether pasted text is scanned by enterprise content analysis on
+// Android when the OnBulkDataEntryEnterpriseConnector policy is set.
+BASE_DECLARE_FEATURE(kEnableBulkDataEntryAndroid);
+
 // Controls whether files attached to web pages (file picker, drag-and-drop)
 // are scanned by enterprise content analysis on Clank.
 BASE_DECLARE_FEATURE(kEnableFileAttachedEnterpriseScanOnClank);
@@ -92,6 +96,11 @@ BASE_DECLARE_FEATURE_PARAM(int, kCdpAttributionMaxPendingExtractions);
 // controlling the tab when the reported action happened (in-browser agent
 // attribution). See crbug.com/570683671.
 BASE_DECLARE_FEATURE(kEnterpriseGlicActorAttribution);
+
+// Controls UI improvements for admin-defined custom messages shown on
+// enterprise warn and block dialogs and pages, such as keeping the buttons
+// visible when the message is long and showing the company logo.
+BASE_DECLARE_FEATURE(kEnterpriseCustomMessageImprovements);
 
 }  // namespace enterprise_connectors
 

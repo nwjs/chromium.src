@@ -15,6 +15,7 @@ source_set("prefs") {
     "//chrome/browser/new_tab_page/prefs",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/ui/omnibox",
+    "//chrome/common:constants",
     "//components/ntp_tiles",
     "//components/omnibox/browser",
     "//components/pref_registry",
@@ -63,6 +64,7 @@ source_set("omnibox_everywhere") {
     "//chrome/browser/ui/webui/top_chrome",
     "//components/feature_engagement/public",
     "//components/prefs",
+    "//components/search_engines",
     "//components/user_education/common",
     "//third_party/blink/public/common:headers",
     "//ui/base/accelerators/global_accelerator_listener",
@@ -98,6 +100,7 @@ source_set("impl") {
   public_deps = [ ":omnibox_everywhere" ]
   deps = [
     ":prefs",
+    "desktop_windows",
     "//build:branding_buildflags",
     "//chrome/app:branded_strings",
     "//chrome/app:generated_resources",
@@ -120,6 +123,7 @@ source_set("impl") {
     "//chrome/browser/ui/omnibox",
     "//chrome/browser/ui/profiles",
     "//chrome/browser/ui/webui:webui_util",
+    "//chrome/browser/ui/webui/cr_components/searchbox",
     "//chrome/browser/ui/webui/omnibox_everywhere",
     "//chrome/browser/ui/webui/omnibox_popup",
     "//chrome/browser/ui/webui/omnibox_popup:dogfood_feedback",
@@ -152,10 +156,6 @@ source_set("impl") {
     deps += [ "//components/remote_cocoa/app_shim" ]
   }
   if (use_aura) {
-    sources += [
-      "omnibox_everywhere_event_handler_aura.cc",
-      "omnibox_everywhere_event_handler_aura.h",
-    ]
     deps += [
       "//ui/aura",
       "//ui/events",
@@ -188,9 +188,6 @@ if (is_mac || is_win) {
       "omnibox_everywhere_widget_delegate_unittest.cc",
       "omnibox_everywhere_window_drag_controller_unittest.cc",
     ]
-    if (use_aura) {
-      sources += [ "omnibox_everywhere_event_handler_aura_unittest.cc" ]
-    }
     if (is_win) {
       sources += [ "omnibox_everywhere_shortcut_win_unittest.cc" ]
     }
@@ -211,9 +208,11 @@ if (is_mac || is_win) {
       "//chrome/browser/background/omnibox_everywhere",
       "//chrome/browser/new_tab_page/prefs",
       "//chrome/browser/search_engines:test_support",
+      "//chrome/browser/status_icons",
       "//chrome/browser/themes",
       "//chrome/browser/ui/color:color_headers",
       "//chrome/browser/ui/omnibox",
+      "//chrome/browser/ui/webui/cr_components/searchbox",
       "//chrome/test:test_support",
       "//chrome/test/base:testing_browser_process",
       "//chrome/test/views",
@@ -243,6 +242,7 @@ if (is_mac || is_win) {
     ]
     if (is_win) {
       deps += [
+        "//chrome/browser/status_icons:test_support",
         "//chrome/install_static:install_static_util",
         "//chrome/install_static/test:test_support",
       ]
@@ -270,7 +270,8 @@ if (is_mac || is_win) {
       "//chrome/browser/ui/webui/cr_components/searchbox",
       "//chrome/browser/ui/webui/omnibox_everywhere",
       "//chrome/test:test_support",
-      "//chrome/test:test_support_ui",
+      "//chrome/test/base:ui_test_utils",
+      "//chrome/test/interaction",
       "//components/keyed_service/core",
       "//components/policy:generated",
       "//components/policy/core/browser",

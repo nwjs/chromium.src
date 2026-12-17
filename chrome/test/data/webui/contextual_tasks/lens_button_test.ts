@@ -42,6 +42,40 @@ suite('LensButtonTest', () => {
     assertEquals('Search with Google Lens', button.getAttribute('title'));
   });
 
+  test('Host omits hover background layer', () => {
+    assertEquals('rgba(0, 0, 0, 0)', getComputedStyle(app).backgroundColor);
+    assertEquals('0px', getComputedStyle(app).borderRadius);
+    assertEquals('50%', getComputedStyle(app.$.lensButton).borderRadius);
+
+    const checkRules = (rules: CSSRuleList) => {
+      for (const rule of Array.from(rules)) {
+        if (rule instanceof CSSStyleRule) {
+          for (const selector of rule.selectorText.split(',')) {
+            const trimmed = selector.trim();
+            if (trimmed.startsWith(':host') && !/[\s>~+]/.test(trimmed)) {
+              assertFalse(
+                  trimmed.includes(':hover'),
+                  `Unexpected host hover rule: ${trimmed}`);
+              assertEquals(
+                  '', rule.style.backgroundColor,
+                  `Unexpected host background-color in rule: ${trimmed}`);
+              assertEquals(
+                  '', rule.style.background,
+                  `Unexpected host background in rule: ${trimmed}`);
+            }
+          }
+        } else if (rule instanceof CSSGroupingRule) {
+          checkRules(rule.cssRules);
+        }
+      }
+    };
+
+    assertTrue(app.shadowRoot.adoptedStyleSheets.length > 0);
+    for (const sheet of app.shadowRoot.adoptedStyleSheets) {
+      checkRules(sheet.cssRules);
+    }
+  });
+
   test('Supports active and disabled states', async () => {
     const button = app.$.lensButton;
     assertFalse(app.active);
@@ -59,6 +93,7 @@ suite('LensButtonTest', () => {
     await microtasksFinished();
     assertTrue(app.hasAttribute('disabled'));
     assertTrue(button.disabled);
+    assertEquals('1', getComputedStyle(app).opacity);
   });
 
   test('Handles missing label gracefully', async () => {
@@ -171,6 +206,20 @@ suite('LensButtonTest', () => {
     await microtasksFinished();
     assertFalse(app.hasAttribute('dark-mode'));
     assertEquals('light', getComputedStyle(app).colorScheme);
+  });
+
+  test('Focus outline color uses #336ef3 in light and dark modes', async () => {
+    const probe = document.createElement('div');
+    probe.style.outlineColor = 'var(--cr-icon-button-focus-outline-color)';
+    app.$.lensButton.shadowRoot.appendChild(probe);
+
+    assertFalse(app.darkMode);
+    assertEquals('rgb(51, 110, 243)', getComputedStyle(probe).outlineColor);
+
+    app.darkMode = true;
+    await microtasksFinished();
+    assertTrue(app.hasAttribute('dark-mode'));
+    assertEquals('rgb(51, 110, 243)', getComputedStyle(probe).outlineColor);
   });
 
   test('Initializes darkMode from cs=1 URL query param', async () => {

@@ -87,10 +87,10 @@ BASE_FEATURE(kAutofillPasswordSurvey, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kAndroidKeepProfilePartitionDirsInCacheDir,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// When enabled, Android profile startup supports more than one profile: only
-// the profile that StartupData was built for takes over its pre-created
-// objects, and other profiles load their own prefs.
-BASE_FEATURE(kAndroidMultiprofileStartupData,
+// When enabled, renderers for Top Chrome WebUIs (e.g. the tab strip new tab
+// button) do not create URL loader throttles for their resource requests.
+// Android counterpart of kWebUIReloadButtonBypassLoaderThrottles.
+BASE_FEATURE(kAndroidTopChromeWebUIBypassLoaderThrottles,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Blocks navigations to content:// URIs served by Chrome's own
@@ -180,8 +180,16 @@ BASE_FEATURE(kPreinstalledWebAppAlwaysMigrateForTesting,
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif
 
-// Controls the enablement of structured metrics on Windows, Linux, and Mac.
-BASE_FEATURE(kChromeStructuredMetrics, base::FEATURE_ENABLED_BY_DEFAULT);
+// Controls the enablement of structured metrics on Windows, Linux, Mac, and
+// Android. Disabled by default on Android while it is being rolled out there;
+// enabled everywhere else.
+BASE_FEATURE(kChromeStructuredMetrics,
+#if BUILDFLAG(IS_ANDROID)
+             base::FEATURE_DISABLED_BY_DEFAULT
+#else
+             base::FEATURE_ENABLED_BY_DEFAULT
+#endif
+);
 
 #if !BUILDFLAG(IS_ANDROID)
 // Enables the chrome://craft page.
@@ -239,13 +247,6 @@ BASE_FEATURE(kDisplayEdgeToEdgeFullscreen, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kEnableFullscreenToAnyScreenAndroid,
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif
-
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
-// Controls whether Chrome Apps are supported. See https://crbug.com/40186761.
-// If the feature is disabled, Chrome Apps continue to work. If enabled, Chrome
-// Apps will not launch and will be marked in the UI as deprecated.
-BASE_FEATURE(kChromeAppsDeprecation, base::FEATURE_ENABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 #if BUILDFLAG(IS_CHROMEOS)
 
@@ -306,11 +307,6 @@ const base::FeatureParam<std::string>
 // Controls whether the Actor UI components are enabled.
 BASE_FEATURE(kGlicActorUi, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kGlicConfirmTabClose, base::FEATURE_ENABLED_BY_DEFAULT);
-// Controls whether we ignore users preference of reduced motion enabled and
-// still show the tab indicator spinner. No-op if kGlicActorUiTabIndicator is
-// disabled.
-BASE_FEATURE(kGlicActorUiTabIndicatorSpinnerIgnoreReducedMotion,
-             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Controls theming updates for Actor UI, including the tab indicator spinner
 // and other elements.
@@ -413,7 +409,7 @@ BASE_FEATURE(kGlicActorObservationDelayExcludeAdFrameLoading,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Controls whether typing happens incrementally.
-BASE_FEATURE(kGlicActorIncrementalTyping, base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kGlicActorIncrementalTyping, base::FEATURE_DISABLED_BY_DEFAULT);
 
 const base::FeatureParam<base::TimeDelta> kGlicActorKeyDownDuration{
     &kGlicActorIncrementalTyping,
@@ -519,8 +515,6 @@ const base::FeatureParam<base::TimeDelta> kGlicActorMoveBeforeClickDelay{
 // Controls country and locale filtering for Glic.
 // See chrome/browser/glic/public/glic_enabling.cc for more details.
 BASE_FEATURE(kGlicCountryFiltering, base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE(kGlicUseSessionCountryForFiltering,
-             base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kGlicLocaleFiltering, base::FEATURE_ENABLED_BY_DEFAULT);
 // Controls country filtering for Glic for users who cannot use adult features
 // (e.g. minors). When disabled, such users are blocked in all countries.
@@ -547,7 +541,13 @@ BASE_FEATURE(kGlic,
 #endif
 );
 
-BASE_FEATURE(kGlicBackgroundActuation, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kGlicBackgroundActuation,
+#if BUILDFLAG(IS_ANDROID)
+             base::FEATURE_ENABLED_BY_DEFAULT
+#else
+             base::FEATURE_DISABLED_BY_DEFAULT
+#endif
+);
 
 BASE_FEATURE(kGlicSupportLinks, base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -919,6 +919,16 @@ BASE_FEATURE(kGlicRecordMemoryFootprintMetrics,
 
 BASE_FEATURE(kGlicRegionSelectionLine, base::FEATURE_DISABLED_BY_DEFAULT);
 
+// Enables non-rectangular (polyline) region selection for touch and pen
+// gestures in the Glic selection overlay.
+BASE_FEATURE(kGlicRegionSelectionLineForTouch,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+bool IsGlicRegionSelectionLineAllowed() {
+  return base::FeatureList::IsEnabled(kGlicRegionSelectionLine) ||
+         base::FeatureList::IsEnabled(kGlicRegionSelectionLineForTouch);
+}
+
 BASE_FEATURE(kGlicWebClientUnresponsiveMetrics,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -1000,8 +1010,6 @@ const base::FeatureParam<int> kGlicWebContinuityMaxTurnIdLength{
 
 BASE_FEATURE(kGlicUseToolbarHeightSidePanel, base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kGlicShareImage, base::FEATURE_DISABLED_BY_DEFAULT);
-
 BASE_FEATURE(kGlicWebActuationSetting, base::FEATURE_ENABLED_BY_DEFAULT);
 
 const base::FeatureParam<std::string> kGlicWebActuationAllowedTiers{
@@ -1069,10 +1077,6 @@ BASE_FEATURE(kGoogleSearchAiModeWorkspace, base::FEATURE_ENABLED_BY_DEFAULT);
 // Force Privacy Guide to be available even if it would be unavailable
 // otherwise. This is meant for development and test purposes only.
 BASE_FEATURE(kPrivacyGuideForceAvailable, base::FEATURE_DISABLED_BY_DEFAULT);
-
-#if BUILDFLAG(ENABLE_PDF)
-BASE_FEATURE(kPdfGlicSummarizeFre, base::FEATURE_DISABLED_BY_DEFAULT);
-#endif
 
 #if !BUILDFLAG(IS_ANDROID)
 // Enables or disables the Happiness Tracking System demo mode for Desktop
@@ -1212,6 +1216,10 @@ const base::FeatureParam<bool>
 // Enables or disables HaTS for Scheduled Restarts on Desktop.
 BASE_FEATURE(kHappinessTrackingSurveysForDesktopScheduledRestart,
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Enables or disables HaTS for Default Browser prompts on Desktop.
+BASE_FEATURE(kHappinessTrackingSurveysForDesktopDefaultBrowser,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 // Enables HTTPS-First Mode in a balanced configuration that doesn't warn on
@@ -1297,9 +1305,33 @@ const base::FeatureParam<std::string> kIndigoOnboardingUrl{
     &kIndigo, "indigo_onboarding_url", ""};
 const base::FeatureParam<std::string> kIndigoSavedUrl{
     &kIndigo, "indigo_saved_url", "about:blank"};
+const base::FeatureParam<std::string> kIndigoWebAndAppActivityUrl{
+    &kIndigo, "indigo_web_and_app_activity_url",
+    "https://myactivity.google.com/personalization/settings/waa"};
 const base::FeatureParam<std::string> kIndigoScopes{
     &kIndigo, "indigo_scopes",
     "https://www.googleapis.com/auth/userinfo.email"};
+// Enforces the region lists below. Until this is enabled, availability is
+// restricted to supported regions by Finch filters instead.
+// TODO(b/585609452): Enable by default once Finch configs that enable Indigo
+// for other regions specify region params, then remove this feature.
+BASE_FEATURE(kIndigoRegionFiltering, base::FEATURE_DISABLED_BY_DEFAULT);
+const base::FeatureParam<std::string> kIndigoEnabledCountries{
+    &kIndigo, "indigo_enabled_countries", "us"};
+const base::FeatureParam<std::string> kIndigoDisabledCountries{
+    &kIndigo, "indigo_disabled_countries", ""};
+const base::FeatureParam<std::string> kIndigoEnabledLocales{
+    &kIndigo, "indigo_enabled_locales", "en-US"};
+const base::FeatureParam<std::string> kIndigoDisabledLocales{
+    &kIndigo, "indigo_disabled_locales", ""};
+constexpr base::FeatureParam<IndigoCountryMatch>::Option
+    kIndigoCountryMatchOptions[] = {
+        {IndigoCountryMatch::kSession, "session"},
+        {IndigoCountryMatch::kSessionOrPermanent, "session_or_permanent"},
+};
+const base::FeatureParam<IndigoCountryMatch> kIndigoCountryMatch{
+    &kIndigo, "indigo_country_match", IndigoCountryMatch::kSessionOrPermanent,
+    &kIndigoCountryMatchOptions};
 
 const base::FeatureParam<bool> kIndigoContextualCueingV2OverrideUcbScoring{
     &kIndigoContextualCueingV2,
@@ -1329,6 +1361,11 @@ const base::FeatureParam<base::TimeDelta> kIndigoGeneratedImageCacheLifetime{
 // images.
 BASE_FEATURE(kIndigoContextMenuCopy, base::FEATURE_DISABLED_BY_DEFAULT);
 
+// Lets the Indigo toolbar follow a visible copy of the replaced image when the
+// primary isn't painted, was removed, or a much larger copy overlaps it.
+BASE_FEATURE(kIndigoToolbarFollowsReplacedImage,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 // A feature that controls whether Instant uses a spare renderer.
 BASE_FEATURE(kInstantUsesSpareRenderer, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -1354,17 +1391,6 @@ BASE_FEATURE(kIsolatedWebAppUnmanagedInstall,
 // session.
 BASE_FEATURE(kIsolatedWebAppBundleCache, base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_CHROMEOS)
-
-#if BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
-BASE_FEATURE(kLinuxLowMemoryMonitor, base::FEATURE_DISABLED_BY_DEFAULT);
-// Values taken from the low-memory-monitor documentation and also apply to the
-// portal API:
-// https://hadess.pages.freedesktop.org/low-memory-monitor/gdbus-org.freedesktop.LowMemoryMonitor.html
-constexpr base::FeatureParam<int> kLinuxLowMemoryMonitorModerateLevel{
-    &kLinuxLowMemoryMonitor, "moderate_level", 50};
-constexpr base::FeatureParam<int> kLinuxLowMemoryMonitorCriticalLevel{
-    &kLinuxLowMemoryMonitor, "critical_level", 255};
-#endif  // BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 BASE_FEATURE(kListWebAppsSwitch, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -1502,6 +1528,19 @@ BASE_FEATURE(kIndigoComponent, base::FEATURE_DISABLED_BY_DEFAULT);
 const base::FeatureParam<std::string> kIndigoComponentAttribute{
     &kIndigoComponent, "indigo_component_attribute", ""};
 
+// Umbrella feature for startup optimizations in //chrome enabled together with
+// InitialWebUI. Individual optimizations are controlled via default-true
+// boolean parameters on this feature.
+BASE_FEATURE(kInitialWebUIChromeOptimizations,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Defers creating `PageActionView` children inside `PageActionContainerView`
+// until an action becomes visible or is explicitly requested.
+BASE_FEATURE_PARAM(bool,
+                   kPageActionsLazyViewCreation,
+                   &kInitialWebUIChromeOptimizations,
+                   true);
+
 // If enabled, the initial WebUI skips spell check initialization on startup for
 // NTP.
 BASE_FEATURE(kInitialWebUIWithoutSpellCheckForNtp,
@@ -1539,11 +1578,6 @@ BASE_FEATURE(kOverridePrefetchOnSingleton, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Allows Chrome to do preconnect when prerender fails.
 BASE_FEATURE(kPrerenderFallbackToPreconnect, base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kUserValueDefaultBrowserStrings, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Shows a confirmation dialog when updates to a PWAs icon has been detected.
-BASE_FEATURE(kPwaUpdateDialogForIcon, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enables using quiet prompts for notification permission requests.
 BASE_FEATURE(kQuietNotificationPrompts, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -1689,6 +1723,26 @@ const base::FeatureParam<base::TimeDelta> kSCTLogMaxIngestionRandomDelay{
     base::Hours(1),
 };
 
+#if BUILDFLAG(ENABLE_SEPARATE_RENDERER_BINARY) && \
+    (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX))
+// Controls whether renderer processes load `chrome_renderer.dll` on Windows or
+// launch the separate `chrome_renderer` executable on Linux (which currently
+// requires `--no-zygote`; see crbug.com/552312254) instead of the main browser
+// binary.
+//
+// On Windows, default enrollment is controlled by `PrereadExperimentGroup`
+// (assigned in `chrome.exe` before `FeatureList` initialization) rather than
+// this feature: clients in the baseline arms (`kParallel`, `kSynchronous`,
+// `kUnknown`) do not use `chrome_renderer.dll` unless this feature is
+// force-enabled on the command line, while clients in the separate-renderer
+// arms (`kSeparateParallel`, `kSeparateSyncBrowser`) use `chrome_renderer.dll`
+// unless this feature is disabled via the variations framework (kill-switch) or
+// the command line. Do not query this feature directly; use
+// `ShouldUseSeparateRendererBinary()` in `chrome_content_browser_client.cc`
+// instead.
+BASE_FEATURE(kSeparateRendererBinary, base::FEATURE_ENABLED_BY_DEFAULT);
+#endif
+
 // When enabled, an extension service worker's render process is given
 // foreground priority while the worker is STARTING. Extension service workers
 // are often started headlessly (e.g. to register webRequest listeners) with no
@@ -1749,6 +1803,14 @@ BASE_FEATURE(kProcessPerSiteForDSE,
              base::FEATURE_ENABLED_BY_DEFAULT
 #endif
 );
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+// Uses native resolution for system proxy baselines on Windows, macOS, and
+// Linux (on Linux builds with D-Bus support, via the XDG ProxyResolver portal;
+// Flatpak sandboxes enable the portal resolver by default via
+// kPortalProxyResolverWhenSandboxed).
+BASE_FEATURE(kSystemProxyResolver, base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 // Disable downloads of unsafe file types over insecure transports if initiated
 // from a secure page. As of M89, mixed downloads are blocked on all platforms.
@@ -1948,8 +2010,11 @@ BASE_FEATURE(kWebAppInstallDialog, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kWebAppInstallDialogWinPin, base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // !BUILDFLAG(IS_ANDROID)
 
-BASE_FEATURE(kWebAppUpgradeToDatabaseVersion6,
-             base::FEATURE_ENABLED_BY_DEFAULT);
+// Controls whether the WebUI toolbar WebContents opts out of frame eviction.
+BASE_FEATURE(kWebUIToolbarFrameEvictionOptOut,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kTopChromeWebUISharedRenderer, base::FEATURE_DISABLED_BY_DEFAULT);
 
 #if !BUILDFLAG(IS_ANDROID)
 BASE_FEATURE(kWebium, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -1957,7 +2022,6 @@ BASE_FEATURE(kWebium, base::FEATURE_DISABLED_BY_DEFAULT);
 // chrome://webui-toolbar.top-chrome will be loaded as the content.
 // crbug.com/444358999
 BASE_FEATURE(kWebUIReloadButton, base::FEATURE_DISABLED_BY_DEFAULT);
-BASE_FEATURE(kTopChromeWebUISharedRenderer, base::FEATURE_DISABLED_BY_DEFAULT);
 // Keeps one prewarmed WebUI toolbar ready for each profile's next window, and
 // builds a new one shortly after each window takes it, so later windows can
 // also adopt one, not only the first. It only takes effect when the WebUI
@@ -2003,6 +2067,26 @@ BASE_FEATURE_ENUM_PARAM(TopChromeWebUIPrerenderingMemoryPressureLevel,
                         &kTopChromeWebUIPrerendering,
                         TopChromeWebUIPrerenderingMemoryPressureLevel::kNever,
                         &kTopChromeWebUIPrerenderingEvictMemoryPressureOptions);
+// Whether to prerender a single unbound toolbar in `TopChromeWebUIProfile`
+// that binds its user profile when a window of any profile adopts it, instead
+// of one spare per regular profile. Requires `IsPrerenderingEnabled()` (the
+// WebUI toolbar, `kWebUIReloadButton`, `WebUIReloadButtonPrewarmWebUI`,
+// `WebUIReloadButtonProfilePrewarming`, and `kTopChromeWebUIPrerendering`),
+// `ShouldUseTopChromeWebUIProfile()` (the shared renderer), and
+// `WebUIReloadButtonPrewarmWebUIPreNavigate`. Without the shared renderer or
+// `WebUIReloadButtonPrewarmWebUIPreNavigate`, this param falls back to
+// per-profile spares.
+BASE_FEATURE_PARAM(bool,
+                   kTopChromeWebUIPrerenderingUnbound,
+                   &kTopChromeWebUIPrerendering,
+                   false);
+// Whether to build a spare toolbar before the first window opens, so that the
+// startup window adopts it instead of building its own. Refills after a take
+// do not read this param.
+BASE_FEATURE_PARAM(bool,
+                   kTopChromeWebUIPrerenderingAtStartup,
+                   &kTopChromeWebUIPrerendering,
+                   false);
 // Switches location bar over to a WebUI implementation.
 // See crbug.com/470042732
 BASE_FEATURE(kWebUILocationBar, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -2011,8 +2095,9 @@ BASE_FEATURE(kWebUILocationBar, base::FEATURE_DISABLED_BY_DEFAULT);
 // controls in chrome/browser/ui/ui_features.h will return true.
 BASE_FEATURE(kWebUIToolbar, base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Controls whether the WebUI toolbar WebContents opts out of frame eviction.
-BASE_FEATURE(kWebUIToolbarFrameEvictionOptOut,
+// Enables build-time bundled V8 code caching for the WebUI New Tab Page.
+// Requires `kWebUIBundledCodeCache`.
+BASE_FEATURE(kWebUIBundledCodeCacheForNewTabPage,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // The following feature params control the crash recovery behavior of the Web

@@ -5,7 +5,6 @@
 """An interactive console for looking analyzing .size files."""
 
 import argparse
-import bisect
 import code
 import collections
 import contextlib
@@ -101,7 +100,6 @@ class _Session:
       'SaveSizeInfo': self._SaveSizeInfo,
       'SaveDeltaSizeInfo': self._SaveDeltaSizeInfo,
       'ReadStringLiterals': self._ReadStringLiterals,
-      'ReplaceWithRelocations': self._ReplaceWithRelocations,
       'Disassemble': self._DisassembleFunc,
       'ExpandRegex': match_util.ExpandRegexIdentifierPlaceholder,
       'SizeStats': self._SizeStats,
@@ -196,7 +194,7 @@ class _Session:
       )
     )
 
-  def _SaveSizeInfo(self, size_info=None, to_file=None, use_v2=False):
+  def _SaveSizeInfo(self, size_info=None, to_file=None):
     """Writes a .size file.
 
     Args:
@@ -207,10 +205,10 @@ class _Session:
     to_file = to_file or 'default.size'
     assert to_file.endswith('.size'), 'to_file should end with .size'
 
-    file_format.SaveSizeInfo(size_info, to_file, use_v2=use_v2)
+    file_format.SaveSizeInfo(size_info, to_file)
     self._PrintUploadCommand(to_file, size_info)
 
-  def _SaveDeltaSizeInfo(self, size_info, to_file=None, use_v2=False):
+  def _SaveDeltaSizeInfo(self, size_info, to_file=None):
     """Writes a .sizediff file.
 
     Args:
@@ -220,7 +218,7 @@ class _Session:
     to_file = to_file or 'default.sizediff'
     assert to_file.endswith('.sizediff'), 'to_file should end with .sizediff'
 
-    file_format.SaveDeltaSizeInfo(size_info, to_file, use_v2=use_v2)
+    file_format.SaveDeltaSizeInfo(size_info, to_file)
     self._PrintUploadCommand(to_file, size_info)
 
   def _SizeStats(self, size_info=None):
@@ -314,14 +312,13 @@ class _Session:
           paths_to_try.append(
             os.path.normpath(os.path.join(output_dir, filename))
           )
-        # Downloaded build: File is located beside .size file.
-        paths_to_try.append(
-          os.path.normpath(
-            os.path.join(
-              os.path.dirname(size_info.size_path), os.path.basename(filename)
-            )
-          )
-        )
+      # Downloaded build: File is located beside .size file (either under its
+      # output-relative subpath or directly by basename).
+      size_dir = os.path.dirname(size_info.size_path)
+      paths_to_try.append(os.path.normpath(os.path.join(size_dir, filename)))
+      paths_to_try.append(
+        os.path.normpath(os.path.join(size_dir, os.path.basename(filename)))
+      )
 
     paths_to_try = [p for p in paths_to_try if os.path.exists(p)]
 
@@ -331,7 +328,7 @@ class _Session:
 
       # Show an error only once all paths are tried.
       if i + 1 == len(paths_to_try):
-        assert False, 'Build ID does not match for %s' % elf_path
+        assert False, 'Build ID does not match for %s' % path
 
     assert False, (
       'Could not locate ELF file. If binary was built locally, ensure '
@@ -371,11 +368,9 @@ class _Session:
   def _DisassembleDex(
     self, symbol, output_directory, use_pager=None, to_file=None
   ):
-
-    def path_resolver(path):
-      return os.path.join(output_directory, path)
-
     size_info = self._SizeInfoForSymbol(symbol)
+    base_dir = output_directory or os.path.dirname(size_info.size_path) or '.'
+    path_resolver = path_util.PathResolver(base_dir)
     cache = self._dex_disassembly_cache_by_size_info[size_info]
     lines = dex_disassembly.Disassemble(symbol, path_resolver, cache)
     _WriteToStream(
@@ -420,69 +415,6 @@ class _Session:
       )
     else:
       raise Exception('Symbol type is not supported: ' + symbol.section_name)
-
-  def _ReplaceWithRelocations(self, size_info=None):
-    """Replace all symbol sizes with counts of native relocations.
-
-    Removes all symbols that do not contain relocations.
-
-    Args:
-      size_info: The size_info to filter. Defaults to size_infos[0].
-
-    Returns:
-      A new SizeInfo.
-    """
-    size_info = size_info or self._size_infos[0]
-
-    new_syms = []
-    new_containers = []
-
-    for container, group in itertools.groupby(
-      size_info.raw_symbols, lambda s: s.container
-    ):
-      if models.METADATA_ELF_FILENAME not in container.metadata:
-        continue
-
-      raw_symbols = [s for s in group if s.IsNative()]
-      if not raw_symbols:
-        continue
-
-      new_containers.append(container)
-
-      elf_path = self._ElfPathForSymbol(size_info, container)
-      relro_addresses = readelf.CollectRelocationAddresses(elf_path)
-
-      # More likely for there to be a bug in supersize than an ELF to have any
-      # relative relocations.
-      assert relro_addresses
-
-      # Last symbol address is the end of the last symbol, so we don't
-      # misattribute all relros after the last symbol to that symbol.
-      symbol_addresses = [s.address for s in raw_symbols]
-      symbol_addresses.append(raw_symbols[-1].end_address)
-
-      for symbol in raw_symbols:
-        symbol.address = 0
-        symbol.size = 0
-        symbol.padding = 0
-
-      logging.info('Adding %d relocations', len(relro_addresses))
-      for addr in relro_addresses:
-        # Attribute relros to largest symbol start address that precede them.
-        idx = bisect.bisect_right(symbol_addresses, addr) - 1
-        if 0 <= idx < len(raw_symbols):
-          symbol = raw_symbols[idx]
-          for alias in symbol.aliases or [symbol]:
-            alias.size += 1
-
-      new_syms.extend(s for s in raw_symbols if s.size)
-
-    return models.SizeInfo(
-      size_info.build_config,
-      new_containers,
-      models.SymbolGroup(new_syms),
-      size_path=size_info.size_path,
-    )
 
   def _ShowExamplesFunc(self):
     print(self._CreateBanner())

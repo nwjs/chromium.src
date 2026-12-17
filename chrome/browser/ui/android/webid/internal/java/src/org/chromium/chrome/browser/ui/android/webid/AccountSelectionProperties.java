@@ -40,6 +40,8 @@ class AccountSelectionProperties {
     public static final int ITEM_TYPE_ACCOUNT = 1;
     public static final int ITEM_TYPE_LOGIN = 2;
     public static final int ITEM_TYPE_SEPARATOR = 3;
+    public static final int ITEM_TYPE_IDP = 4;
+    public static final int ITEM_TYPE_SHOW_IDP_PICKER = 5;
 
     /**
      * The data needed for a button in the AccountSelection sheet. It may be a continue button for
@@ -95,7 +97,8 @@ class AccountSelectionProperties {
             HeaderType.SIGN_IN_TO_IDP_STATIC,
             HeaderType.SIGN_IN_ERROR,
             HeaderType.LOADING,
-            HeaderType.REQUEST_PERMISSION_MODAL
+            HeaderType.REQUEST_PERMISSION_MODAL,
+            HeaderType.IDP_PICKER
         })
         @Target(ElementType.TYPE_USE)
         @Retention(RetentionPolicy.SOURCE)
@@ -110,6 +113,7 @@ class AccountSelectionProperties {
             int SIGN_IN_ERROR = 5;
             int LOADING = 6;
             int REQUEST_PERMISSION_MODAL = 7;
+            int IDP_PICKER = 8;
         }
 
         static final ReadableObjectPropertyKey<@Nullable Runnable> CLOSE_ON_CLICK_LISTENER =
@@ -132,8 +136,15 @@ class AccountSelectionProperties {
                 new ReadableBooleanPropertyKey("is_multiple_account_chooser");
         static final ReadableObjectPropertyKey<@Nullable Callback<View>> SET_FOCUS_VIEW_CALLBACK =
                 new ReadableObjectPropertyKey<>("set_focus_view_callback");
-        static final ReadableBooleanPropertyKey IS_MULTIPLE_IDPS =
-                new ReadableBooleanPropertyKey("is_multiple_idps");
+        // Whether the current state of the dialog involves multiple IDPs, as
+        // AccountSelectionMediator#mIsShowingMultipleIdps. False once narrowed to a single
+        // account's IDP.
+        static final ReadableBooleanPropertyKey IS_SHOWING_MULTIPLE_IDPS =
+                new ReadableBooleanPropertyKey("is_showing_multiple_idps");
+        // Whether this is a multi-IDP request. Unlike IS_SHOWING_MULTIPLE_IDPS, it stays set
+        // after the dialog narrows to a single account's IDP.
+        static final ReadableBooleanPropertyKey IS_MULTI_IDP_REQUEST =
+                new ReadableBooleanPropertyKey("is_multi_idp_request");
 
         static final PropertyKey[] ALL_KEYS = {
             CLOSE_ON_CLICK_LISTENER,
@@ -147,7 +158,8 @@ class AccountSelectionProperties {
             RP_MODE,
             IS_MULTIPLE_ACCOUNT_CHOOSER,
             SET_FOCUS_VIEW_CALLBACK,
-            IS_MULTIPLE_IDPS
+            IS_SHOWING_MULTIPLE_IDPS,
+            IS_MULTI_IDP_REQUEST
         };
 
         private HeaderProperties() {}
@@ -164,6 +176,17 @@ class AccountSelectionProperties {
             public final GURL mPrivacyPolicyUrl;
             public final Consumer<Context> mTermsOfServiceClickCallback;
             public final Consumer<Context> mPrivacyPolicyClickCallback;
+            // The identity provider's account management page, privacy policy and terms of
+            // service, shown as links below the disclosure text in the active mode container UI.
+            // Each is empty if it isn't shown.
+            public final GURL mIdpAccountManagementUrl;
+            public final GURL mIdpPrivacyPolicyUrl;
+            public final GURL mIdpTermsOfServiceUrl;
+            // Called when the user clicks each of the identity provider's links, or null if the
+            // identity provider's links aren't shown.
+            public final @Nullable Consumer<Context> mIdpAccountManagementClickCallback;
+            public final @Nullable Consumer<Context> mIdpPrivacyPolicyClickCallback;
+            public final @Nullable Consumer<Context> mIdpTermsOfServiceClickCallback;
             public final @Nullable Callback<View> mSetFocusViewCallback;
             public final @IdentityRequestDialogDisclosureField int[] mDisclosureFields;
 
@@ -173,6 +196,12 @@ class AccountSelectionProperties {
                     GURL privacyPolicyUrl,
                     Consumer<Context> termsOfServiceClickCallback,
                     Consumer<Context> privacyPolicyClickCallback,
+                    GURL idpAccountManagementUrl,
+                    GURL idpPrivacyPolicyUrl,
+                    GURL idpTermsOfServiceUrl,
+                    @Nullable Consumer<Context> idpAccountManagementClickCallback,
+                    @Nullable Consumer<Context> idpPrivacyPolicyClickCallback,
+                    @Nullable Consumer<Context> idpTermsOfServiceClickCallback,
                     @Nullable Callback<View> setFocusViewCallback,
                     @IdentityRequestDialogDisclosureField int[] disclosureFields) {
                 mIdpForDisplay = idpForDisplay;
@@ -180,6 +209,12 @@ class AccountSelectionProperties {
                 mPrivacyPolicyUrl = privacyPolicyUrl;
                 mTermsOfServiceClickCallback = termsOfServiceClickCallback;
                 mPrivacyPolicyClickCallback = privacyPolicyClickCallback;
+                mIdpAccountManagementUrl = idpAccountManagementUrl;
+                mIdpPrivacyPolicyUrl = idpPrivacyPolicyUrl;
+                mIdpTermsOfServiceUrl = idpTermsOfServiceUrl;
+                mIdpAccountManagementClickCallback = idpAccountManagementClickCallback;
+                mIdpPrivacyPolicyClickCallback = idpPrivacyPolicyClickCallback;
+                mIdpTermsOfServiceClickCallback = idpTermsOfServiceClickCallback;
                 mSetFocusViewCallback = setFocusViewCallback;
                 mDisclosureFields = disclosureFields;
             }
@@ -255,6 +290,37 @@ class AccountSelectionProperties {
         static final PropertyKey[] ALL_KEYS = {PROPERTIES};
 
         private LoginButtonProperties() {}
+    }
+
+    /** Properties for an identity provider entry in the active-mode IDP picker. */
+    static class IdpProperties {
+        static class Properties {
+            public final IdentityProviderData mIdentityProvider;
+            public final Callback<ButtonData> mOnClickListener;
+
+            Properties(
+                    IdentityProviderData identityProvider, Callback<ButtonData> onClickListener) {
+                mIdentityProvider = identityProvider;
+                mOnClickListener = onClickListener;
+            }
+        }
+
+        static final ReadableObjectPropertyKey<IdpProperties.Properties> PROPERTIES =
+                new ReadableObjectPropertyKey<>("properties");
+
+        static final PropertyKey[] ALL_KEYS = {PROPERTIES};
+
+        private IdpProperties() {}
+    }
+
+    /** Properties for the "Use a different account" row that opens the active-mode IDP picker. */
+    static class ShowIdpPickerProperties {
+        static final ReadableObjectPropertyKey<Runnable> ON_CLICK_LISTENER =
+                new ReadableObjectPropertyKey<>("on_click_listener");
+
+        static final PropertyKey[] ALL_KEYS = {ON_CLICK_LISTENER};
+
+        private ShowIdpPickerProperties() {}
     }
 
     /**

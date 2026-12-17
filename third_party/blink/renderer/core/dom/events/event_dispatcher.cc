@@ -29,14 +29,17 @@
 
 #include <optional>
 
+#include "base/check.h"
 #include "base/feature_list.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/no_destructor.h"
 #include "build/build_config.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
 #include "third_party/blink/public/web/web_local_frame_client.h"
 #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
 #include "third_party/blink/renderer/core/ad_tracker/ad_tracker.h"
+#include "third_party/blink/renderer/core/dom/active_template_mutation_scope.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/events/event_dispatch_forbidden_scope.h"
 #include "third_party/blink/renderer/core/dom/events/event_dispatch_result.h"
@@ -45,6 +48,7 @@
 #include "third_party/blink/renderer/core/dom/events/simulated_click_options.h"
 #include "third_party/blink/renderer/core/dom/events/window_event_context.h"
 #include "third_party/blink/renderer/core/dom/node.h"
+#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_in_progress_scope.h"
 #include "third_party/blink/renderer/core/editing/editor.h"
 #include "third_party/blink/renderer/core/event_type_names.h"
 #include "third_party/blink/renderer/core/events/keyboard_event.h"
@@ -52,6 +56,8 @@
 #include "third_party/blink/renderer/core/events/pointer_event_context.h"
 #include "third_party/blink/renderer/core/events/simulated_event_util.h"
 #include "third_party/blink/renderer/core/events/text_event.h"
+#include "third_party/blink/renderer/core/events/touch_event.h"
+#include "third_party/blink/renderer/core/events/touch_event_context.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -59,6 +65,7 @@
 #include "third_party/blink/renderer/core/html/forms/html_input_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
+#include "third_party/blink/renderer/core/input/touch_list.h"
 #include "third_party/blink/renderer/core/inspector/inspector_trace_events.h"
 #include "third_party/blink/renderer/core/keywords.h"
 #include "third_party/blink/renderer/core/layout/layout_shift_tracker.h"
@@ -68,6 +75,7 @@
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/keyboard_codes.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/wtf/wtf.h"
 #include "ui/events/keycodes/dom/keycode_converter.h"
 namespace blink {
 
@@ -114,6 +122,9 @@ DispatchEventResult EventDispatcher::DispatchEvent(Node& node, Event& event) {
 #if DCHECK_IS_ON()
   DCHECK(!EventDispatchForbiddenScope::IsEventDispatchForbidden());
 #endif
+  SlotAssignmentRecalcInProgressScope::CheckNotActive(
+      SlotAssignmentInvariant::kNoScriptOrEventDispatch);
+  ActiveTemplateMutationScope::SuspendScope suspend_active_template;
   EventDispatcher dispatcher(node, event);
   return event.DispatchEvent(dispatcher);
 }
@@ -139,17 +150,19 @@ void EventDispatcher::DispatchSimulatedClick(
   // before dispatchSimulatedClick() returns. This vector is here just to
   // prevent the code from running into an infinite recursion of
   // dispatchSimulatedClick().
-  DEFINE_STATIC_LOCAL(Persistent<GCedHeapHashSet<Member<Node>>>,
-                      nodes_dispatching_simulated_clicks,
-                      (MakeGarbageCollected<GCedHeapHashSet<Member<Node>>>()));
+  DCHECK(IsMainThread());
+  static base::NoDestructor<Persistent<GCedHeapHashSet<Member<Node>>>>
+      nodes_dispatching_simulated_clicks(
+          MakeGarbageCollected<GCedHeapHashSet<Member<Node>>>());
 
   if (IsDisabledFormControl(&node))
     return;
 
-  if (nodes_dispatching_simulated_clicks->Contains(&node))
+  if ((*nodes_dispatching_simulated_clicks)->Contains(&node)) {
     return;
+  }
 
-  nodes_dispatching_simulated_clicks->insert(&node);
+  (*nodes_dispatching_simulated_clicks)->insert(&node);
 
   Element* element = DynamicTo<Element>(node);
   bool prevent_mouse_events = false;
@@ -192,7 +205,7 @@ void EventDispatcher::DispatchSimulatedClick(
                                              underlying_event, creation_scope))
       .Dispatch();
 
-  nodes_dispatching_simulated_clicks->erase(&node);
+  (*nodes_dispatching_simulated_clicks)->erase(&node);
 }
 
 void EventDispatcher::DispatchSimulatedEnterEvent(
@@ -402,6 +415,7 @@ inline void EventDispatcher::DispatchEventPostProcess(
 
   // 8. Set event's currentTarget attribute to null.
   event_->SetCurrentTarget(nullptr);
+  event_->ClearPseudoElementTarget();
 
   // 10. Unset event's dispatch flag, stop propagation flag, and stop immediate
   // propagation flag.
@@ -580,7 +594,21 @@ inline void EventDispatcher::DispatchEventPostProcess(
   // 16. If target's root is a shadow root, then set event's target attribute
   // and event's relatedTarget to null.
   event_->SetTarget(event_->GetEventPath().GetWindowEventContext().Target());
-  if (RuntimeEnabledFeatures::RetargetEventsInPointerEventListsEnabled()) {
+  if (event_->IsTouchEvent() &&
+      RuntimeEnabledFeatures::RetargetTouchEventListsEnabled()) {
+    if (TouchEventContext* touch_event_context = event_->GetEventPath()
+                                                     .GetWindowEventContext()
+                                                     .GetTouchEventContext()) {
+      touch_event_context->HandleLocalEvents(*event_);
+    } else if (!event_->RawTarget() && event_->isTrusted()) {
+      auto* touch_event = To<TouchEvent>(event_);
+      touch_event->SetTouches(TouchList::Create());
+      touch_event->SetTargetTouches(TouchList::Create());
+      touch_event->SetChangedTouches(TouchList::Create());
+    }
+  } else if (event_->IsPointerEvent() &&
+             RuntimeEnabledFeatures::
+                 RetargetEventsInPointerEventListsEnabled()) {
     if (PointerEventContext* pointer_event_context =
             event_->GetEventPath()
                 .GetWindowEventContext()

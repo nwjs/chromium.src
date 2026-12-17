@@ -39,7 +39,6 @@ import org.chromium.components.prefs.PrefChangeRegistrar;
 import org.chromium.components.prefs.PrefChangeRegistrar.PrefObserver;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.components.web_distiller.core.DistilledPagePrefs;
-import org.chromium.components.web_distiller.core.WebDistillerFeatures;
 import org.chromium.content_public.browser.ContentFeatureList;
 import org.chromium.content_public.browser.ContentFeatureMap;
 import org.chromium.ui.base.UiAndroidFeatureList;
@@ -143,7 +142,7 @@ public class AccessibilitySettings extends PreferenceFragmentCompat
                 mDelegate.getReaderAccessibilityDelegate().getValue());
         readerForAccessibilityPref.setOnPreferenceChangeListener(this);
 
-        boolean toggleLinksEnabled = shouldShowReadingModeToggleLinks();
+        boolean toggleLinksEnabled = mDelegate.shouldShowReaderModeToggleLinksSetting();
         ChromeSwitchPreference readerEnableLinks = findPreference(PREF_READER_ENABLE_LINKS);
         readerEnableLinks.setVisible(toggleLinksEnabled);
         if (toggleLinksEnabled) {
@@ -190,6 +189,7 @@ public class AccessibilitySettings extends PreferenceFragmentCompat
         // When Accessibility Page Zoom v2 is enabled, show additional controls.
         if (shouldShowPageZoomV2()) {
             mPageZoomIncludeOSAdjustment.setVisible(true);
+            mPageZoomIncludeOSAdjustment.setChecked(PageZoomUtils.shouldIncludeOSAdjustment());
             mPageZoomIncludeOSAdjustment.setOnPreferenceChangeListener(this);
         } else {
             mPageZoomIncludeOSAdjustment.setVisible(false);
@@ -258,6 +258,9 @@ public class AccessibilitySettings extends PreferenceFragmentCompat
             PageZoomUma.logSettingsDefaultZoomLevelChangedHistogram();
             PageZoomUma.logSettingsDefaultZoomLevelValueHistogram(
                     mPageZoomLatestDefaultZoomPrefValue);
+            if (mDelegate != null) {
+                mDelegate.notifyPageZoomUsed();
+            }
         }
 
         super.onStop();
@@ -289,8 +292,10 @@ public class AccessibilitySettings extends PreferenceFragmentCompat
                     mDelegate.getBrowserContextHandle(), (Integer) newValue);
         } else if (PREF_PAGE_ZOOM_ALWAYS_SHOW.equals(preference.getKey())) {
             PageZoomUtils.setShouldAlwaysShowZoomMenuItem((Boolean) newValue);
+            mDelegate.notifyPageZoomUsed();
         } else if (PREF_PAGE_ZOOM_INCLUDE_OS_ADJUSTMENT.equals(preference.getKey())) {
             // TODO(mschillaci): Implement the override behavior for OS level.
+            PageZoomUtils.setShouldIncludeOSAdjustment((Boolean) newValue);
         } else if (PREF_CARET_BROWSING.equals(preference.getKey())) {
             mDelegate.setCaretBrowsingEnabled((Boolean) newValue);
         } else if (PREF_TOUCHPAD_OVERSCROLL_HISTORY_NAVIGATION.equals(preference.getKey())) {
@@ -330,10 +335,6 @@ public class AccessibilitySettings extends PreferenceFragmentCompat
 
     private static boolean shouldShowImageDescriptionsPref(AccessibilitySettingsDelegate delegate) {
         return delegate.shouldShowImageDescriptionsSetting();
-    }
-
-    private static boolean shouldShowReadingModeToggleLinks() {
-        return WebDistillerFeatures.sReaderModeToggleLinks.isEnabled();
     }
 
     public static final BaseSearchIndexProvider SEARCH_INDEX_DATA_PROVIDER =
@@ -391,7 +392,7 @@ public class AccessibilitySettings extends PreferenceFragmentCompat
         if (!shouldShowTouchpadOverscrollHistoryNavigationPref()) {
             indexData.removeEntryForKey(prefFragment, PREF_TOUCHPAD_OVERSCROLL_HISTORY_NAVIGATION);
         }
-        if (!shouldShowReadingModeToggleLinks()) {
+        if (!delegate.shouldShowReaderModeToggleLinksSetting()) {
             indexData.removeEntryForKey(prefFragment, PREF_READER_ENABLE_LINKS);
         }
     }

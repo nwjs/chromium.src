@@ -164,6 +164,7 @@ namespace autofillPrivate {
     ORDER_DATE,
     ORDER_MERCHANT_NAME,
     SHIPMENT_TRACKING_NUMBER,
+    ADDRESS_HOME_DEPENDENT_SUB_LOCALITY,
     MAX_VALID_FIELD_TYPE
   };
 
@@ -442,6 +443,9 @@ namespace autofillPrivate {
     boolean? isReadOnly;
     // The context token for upserting a pass to Google Wallet.
     DOMString? contextToken;
+    // The i18n string names of the Wallet notice shown to the user when saving
+    // a private pass to Google Wallet.
+    DOMString[]? consentStringNames;
   };
 
   // Contains the minimum amount of information needed to display an entity
@@ -486,6 +490,43 @@ namespace autofillPrivate {
     DOMString? imageSrcDark;
   };
 
+  // A Google Wallet loyalty card which can be displayed in the autofill
+  // section of the settings UI.
+  dictionary LoyaltyCardEntry {
+    // Unique identifier for the loyalty card.
+    DOMString id;
+
+    // The name of the merchant that issued the loyalty card.
+    DOMString merchantName;
+
+    // The loyalty card number.
+    DOMString loyaltyCardNumber;
+
+    // URL of the page managing the loyalty card on the Google Wallet website.
+    DOMString walletUrl;
+  };
+
+  // A Google Wallet direct offer which can be displayed in the settings UI.
+  dictionary WalletDirectOfferEntry {
+    // The unique server ID of the offer.
+    DOMString offerId;
+
+    // The name of the merchant that issued the offer.
+    DOMString? issuerName;
+
+    // The short title of the offer, like "5% off on shoes".
+    DOMString? shortTitle;
+
+    // The promo code to be autofilled for the offer.
+    DOMString? promoCode;
+
+    // The localized expiration date of the offer.
+    DOMString? expirationDate;
+
+    // The link to the offer in Google Wallet.
+    DOMString? offerDetailsUrl;
+  };
+
   // A link inside a legal message line.
   dictionary LegalMessageLink {
     long start;
@@ -524,6 +565,8 @@ namespace autofillPrivate {
   callback GetWalletablePassDetectionOptInStatusCallback = void(boolean optedIn);
   callback SetWalletablePassDetectionOptInStatusCallback = void(boolean success);
   callback GetPayOverTimeIssuerListCallback = void(PayOverTimeIssuerEntry[] entries);
+  callback GetLoyaltyCardListCallback = void(LoyaltyCardEntry[] entries);
+  callback GetWalletDirectOfferListCallback = void(WalletDirectOfferEntry[] entries);
   callback AuthenticateUserBeforeViewingEntityDataCallback = void(boolean success);
   callback UserDataProcessingConsentCallback = void(UserDataProcessingConsentStates states);
   callback GetDetailsForUpsertPassCallback = void(optional UpsertPassDetails details);
@@ -618,6 +661,15 @@ namespace autofillPrivate {
     //             Pay Over Time Issuers.
     static void getPayOverTimeIssuerList(
         GetPayOverTimeIssuerListCallback callback);
+
+    // Gets the list of Google Wallet loyalty cards.
+    // |callback|: Callback which will be called with the list of loyalty
+    //             cards.
+    static void getLoyaltyCardList(GetLoyaltyCardListCallback callback);
+    // Gets the list of active Google Wallet direct offers.
+    // |callback|: Callback which will be called with the list of offers.
+    static void getWalletDirectOfferList(
+        GetWalletDirectOfferListCallback callback);
 
     // Authenticates the user via device authentication and if successful, it
     // will then flip the mandatory auth toggle.
@@ -735,5 +787,9 @@ namespace autofillPrivate {
     // removals).
     static void onEntityInstancesChanged(
         EntityInstanceWithLabels[] entityInstancesWithLabels);
+
+    // Fired when the user's Google Wallet loyalty cards have changed.
+    // `loyaltyCards`: the updated list of loyalty cards.
+    static void onLoyaltyCardsChanged(LoyaltyCardEntry[] loyaltyCards);
   };
 };

@@ -59,6 +59,9 @@ std::optional<int> QuicSessionPool::EndpointConnector::TryAdvance() {
     AsyncDnsJob::AttemptParams params = job_->GetAttemptParams();
     attempt_start_time_ = base::TimeTicks::Now();
     ++attempts_started_;
+    started_with_stale_dns_ = is_stale();
+    was_promoted_to_fresh_dns_ = false;
+    recorded_ip_match_metrics_ = false;
     attempt_id_ =
         job_->WillStartAttempt(*this, *candidate, attempt_start_time_);
     // Passing a null `crypto_client_config_handle` is safe because the owning
@@ -73,6 +76,7 @@ std::optional<int> QuicSessionPool::EndpointConnector::TryAdvance() {
         /*crypto_client_config_handle=*/nullptr,
         params.session_creation_initiator, params.quic_connection_reuse_details,
         params.connection_management_config, is_stale());
+    MaybeUpdateFallbackIpv4Address();
 
     int rv = attempt_->Start(base::BindOnce(
         &EndpointConnector::OnAttemptComplete, weak_factory_.GetWeakPtr()));
@@ -85,8 +89,12 @@ std::optional<int> QuicSessionPool::EndpointConnector::TryAdvance() {
       RecordAttemptTime("Success");
       return OK;
     }
-    // The attempt failed while starting. Continue with the next candidate.
+    // The attempt failed while starting. Stop if the error invalidates the
+    // job's remaining candidates; otherwise continue with the next candidate.
     RecordAttemptFailure(rv);
+    if (AsyncDnsJob::ShouldAbortOnNetworkError(rv)) {
+      return rv;
+    }
   }
 }
 
@@ -128,6 +136,16 @@ void QuicSessionPool::EndpointConnector::CancelForPooling() {
   RecordAttemptTime("IpPooled");
   attempt_in_flight_ = false;
   attempt_->CancelForProactiveIpPooling();
+}
+
+void QuicSessionPool::EndpointConnector::MaybeUpdateFallbackIpv4Address() {
+  if (!is_attempting_ipv6()) {
+    return;
+  }
+  if (std::optional<IPEndPoint> fallback_ipv4 =
+          job_->GetFallbackIpv4Address(attempt_->ip_endpoint())) {
+    attempt_->SetFallbackIpv4PeerAddress(*fallback_ipv4);
+  }
 }
 
 QuicSessionPool* QuicSessionPool::EndpointConnector::GetQuicSessionPool() {
@@ -209,7 +227,7 @@ void QuicSessionPool::EndpointConnector::OnAttemptComplete(int rv) {
   attempt_in_flight_ = false;
   if (rv != OK) {
     RecordAttemptFailure(rv);
-    if (rv != ERR_ABORTED) {
+    if (rv != ERR_ABORTED && !AsyncDnsJob::ShouldAbortOnNetworkError(rv)) {
       std::optional<int> result = TryAdvance();
       if (result == ERR_IO_PENDING) {
         return;

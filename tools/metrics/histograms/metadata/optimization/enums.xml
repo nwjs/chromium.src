@@ -127,10 +127,10 @@ chromium-metrics-reviews@google.com.
 
 <enum name="InstalledModel">
   <int value="0" label="Unknown"/>
-  <int value="1" label="XXS"/>
-  <int value="2" label="XS"/>
-  <int value="3" label="v2Nano"/>
-  <int value="4" label="v3Nano"/>
+  <int value="1" label="(Obsolete) XXS"/>
+  <int value="2" label="(Obsolete) XS"/>
+  <int value="3" label="(Obsolete) v2Nano"/>
+  <int value="4" label="(Obsolete) v3Nano"/>
   <int value="5" label="v3NanoCpu"/>
   <int value="6" label="v3NanoGpu"/>
   <int value="7" label="Gemma4"/>
@@ -158,6 +158,16 @@ chromium-metrics-reviews@google.com.
   <int value="9" label="Failed to load library"/>
 </enum>
 
+<!-- LINT.IfChange(OnDeviceModelRegistrationMode) -->
+
+<enum name="OnDeviceModelRegistrationMode">
+  <int value="0" label="ForegroundOnDemand"/>
+  <int value="1" label="DeferredMeteredConnection"/>
+  <int value="2" label="PassiveBackground"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/optimization_guide/core/model_execution/manifest_broker/manifest_asset_manager.h:OnDeviceModelRegistrationMode) -->
+
 <!-- LINT.IfChange(OnDeviceModelUninstallReason) -->
 
 <enum name="OnDeviceModelUninstallReason">
@@ -173,6 +183,24 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(//components/optimization_guide/core/model_execution/manifest_broker/manifest.h:UninstallReason) -->
+
+<!-- LINT.IfChange(OnDeviceModelUpdateAttemptOutcome) -->
+
+<enum name="OnDeviceModelUpdateAttemptOutcome">
+  <int value="0" label="Succeeded"/>
+  <int value="1" label="UpToDate"/>
+  <int value="2" label="DiskFull"/>
+  <int value="3" label="Cancelled"/>
+  <int value="4" label="PolicyOrMeteredSkipped"/>
+  <int value="5" label="CleanInstallDirFailed"/>
+  <int value="6" label="DownloadError"/>
+  <int value="7" label="UnpackError"/>
+  <int value="8" label="InstallError"/>
+  <int value="9" label="UpdateCheckError"/>
+  <int value="10" label="ServiceError"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/optimization_guide/core/model_execution/manifest_broker/manifest_asset_manager.h:OnDeviceModelUpdateAttemptOutcome) -->
 
 <enum name="OnDeviceModelValidationResult">
   <int value="0" label="Unknown"/>
@@ -190,6 +218,18 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="Failed with transient error"/>
   <int value="4" label="Failed with persistent error"/>
 </enum>
+
+<!-- LINT.IfChange(OptimizationGuideAndroidManifestLoadResult) -->
+
+<enum name="OptimizationGuideAndroidManifestLoadResult">
+  <int value="0" label="Success"/>
+  <int value="1" label="File read failed"/>
+  <int value="2" label="Config parse failed"/>
+  <int value="3" label="Missing model execution feature"/>
+  <int value="4" label="Unexpected model execution feature"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/optimization_guide/core/model_execution/android/android_manifest.h:LoadResult) -->
 
 <enum name="OptimizationGuideExecutionStatus">
   <int value="0" label="Unknown"/>
@@ -358,6 +398,8 @@ chromium-metrics-reviews@google.com.
   </int>
 </enum>
 
+<!-- LINT.IfChange(OptimizationGuideOnDeviceExecuteModelResult) -->
+
 <enum name="OptimizationGuideOnDeviceExecuteModelResult">
   <int value="0" label="On-device not used">
     Session was not eligible for on-device and the on-device model was not used.
@@ -423,6 +465,8 @@ chromium-metrics-reviews@google.com.
     Used on-device, but a request safety check failed.
   </int>
 </enum>
+
+<!-- LINT.ThenChange(//components/optimization_guide/core/model_execution/on_device_telemetry_logger.h:OptimizationGuideOnDeviceExecuteModelResult) -->
 
 <!-- LINT.IfChange(OptimizationGuideOnDeviceModelEligibilityReason) -->
 
@@ -870,6 +914,7 @@ chromium-metrics-reviews@google.com.
   <int value="134" label="PAYMENT_QR_CODE_MERCHANT_URL_REGEX_ALLOWLIST"/>
   <int value="135" label="QUICK_ANSWERS"/>
   <int value="136" label="DICTATION_ELIGIBLE"/>
+  <int value="137" label="WEB_PAYMENTS_TELEMETRY_ALLOWLIST"/>
 </enum>
 
 <enum name="PageContentAnnotationsStorageStatus">

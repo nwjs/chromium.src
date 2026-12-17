@@ -24,8 +24,6 @@
 
 #include "third_party/blink/renderer/core/layout/svg/svg_layout_support.h"
 
-#include <algorithm>
-
 #include "third_party/blink/renderer/core/layout/geometry/transform_state.h"
 #include "third_party/blink/renderer/core/layout/hit_test_location.h"
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_inline_text.h"
@@ -42,6 +40,7 @@
 #include "third_party/blink/renderer/platform/geometry/infinite_int_rect.h"
 #include "third_party/blink/renderer/platform/geometry/stroke_data.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/clear_collection_scope.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/stable_sort.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
 #include "ui/gfx/geometry/rect_conversions.h"
@@ -219,9 +218,17 @@ bool SVGLayoutSupport::IsOverflowHidden(const LayoutObject& object) {
 }
 
 bool SVGLayoutSupport::IsOverflowHidden(const ComputedStyle& style) {
+  // There is nothing to scroll within an SVG viewport, so all non-'visible'
+  // overflow values ('auto', 'scroll', 'hidden', and 'clip') clip the content
+  // to the viewport, just like on the outermost <svg> and in Gecko. Only
+  // 'visible' disables the viewport clip. ('overlay' is canonicalized to
+  // 'auto' by StyleAdjuster, and for legacy reasons we only check overflow-x.)
+  // See https://github.com/w3c/svgwg/issues/1072.
   return style.OverflowX() == EOverflow::kHidden ||
          style.OverflowX() == EOverflow::kClip ||
-         style.OverflowX() == EOverflow::kScroll;
+         style.OverflowX() == EOverflow::kScroll ||
+         (style.OverflowX() == EOverflow::kAuto &&
+          RuntimeEnabledFeatures::SvgOverflowAutoClipsViewportEnabled());
 }
 
 void SVGLayoutSupport::AdjustWithClipPathAndMask(
@@ -419,7 +426,7 @@ static SearchCandidate SearchTreeForFindClosestLayoutSVGText(
   if (closest_text.layout_object && candidates.empty())
     return closest_text;
 
-  std::ranges::stable_sort(candidates, CompareCandidateDistance);
+  StableSort(candidates, CompareCandidateDistance);
 
   // Find the closest LayoutSVGText in the sub-trees in |candidates|.
   // If a LayoutSVGText is found that is strictly closer than any previous

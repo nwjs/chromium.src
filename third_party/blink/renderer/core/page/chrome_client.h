@@ -187,6 +187,7 @@ class CORE_EXPORT ChromeClient : public GarbageCollected<ChromeClient> {
   virtual void DidChangeThemeColor(std::optional<SkColor> theme_color) = 0;
   virtual void DidChangeBackgroundColor(SkColor4f background_color,
                                         bool color_adjust) = 0;
+  virtual void UpdateEncoding(const String& encoding_name) = 0;
 
   // This gives the rect of the top level window that the given LocalFrame is a
   // part of.
@@ -325,10 +326,6 @@ class CORE_EXPORT ChromeClient : public GarbageCollected<ChromeClient> {
   virtual void SetOverscrollBehavior(LocalFrame& main_frame,
                                      const cc::OverscrollBehavior&) = 0;
 
-  virtual bool ShouldReportDetailedMessageForSourceAndSeverity(
-      LocalFrame&,
-      mojom::blink::ConsoleMessageLevel log_level,
-      const String& source) = 0;
   virtual void AddMessageToConsole(LocalFrame*,
                                    mojom::ConsoleMessageSource,
                                    mojom::ConsoleMessageLevel,
@@ -528,10 +525,8 @@ class CORE_EXPORT ChromeClient : public GarbageCollected<ChromeClient> {
   virtual void DidClearValueInTextField(HTMLFormControlElement&) {}
   virtual void DidUserChangeContentEditableContent(Element&) {}
   virtual void DidEndEditingOnTextField(HTMLInputElement&) {}
-  virtual bool HandleKeyboardEventOnEditableElement(HTMLElement&,
-                                                    KeyboardEvent&) {
-    return false;
-  }
+  virtual void HandleKeyboardEventOnTextField(HTMLInputElement&,
+                                              KeyboardEvent&) {}
   virtual void TextFieldDataListChanged(HTMLInputElement&) {}
 
   // Called when the selected option of a <select> control is changed as a

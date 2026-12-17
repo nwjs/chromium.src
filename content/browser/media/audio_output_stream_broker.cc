@@ -16,6 +16,7 @@
 #include "content/browser/renderer_host/media/preferred_audio_output_device_manager.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/media_observer.h"
+#include "content/public/common/child_process_id.h"
 #include "content/public/common/content_client.h"
 #include "media/audio/audio_device_description.h"
 #include "media/audio/audio_logging.h"
@@ -70,7 +71,7 @@ perfetto::NamedTrack GetTracingTrack(const AudioOutputStreamBroker* broker) {
 }  // namespace
 
 AudioOutputStreamBroker::AudioOutputStreamBroker(
-    int render_process_id,
+    ChildProcessId render_process_id,
     int render_frame_id,
     const GlobalRenderFrameHostToken& main_frame_token,
     int stream_id,

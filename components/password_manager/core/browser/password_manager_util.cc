@@ -6,11 +6,15 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
 
+#include "base/check.h"
+#include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
@@ -28,16 +32,20 @@
 #include "components/autofill/core/browser/suggestions/suggestion_type.h"
 #include "components/autofill/core/common/password_generation_util.h"
 #include "components/device_reauth/device_auth_availability_checker.h"
+#include "components/google/core/common/google_util.h"
 #include "components/password_manager/core/browser/browser_save_password_progress_logger.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_bubble_experiment.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_form_digest.h"
+#include "components/password_manager/core/browser/password_form_manager_for_ui.h"
 #include "components/password_manager/core/browser/password_generation_frame_helper.h"
 #include "components/password_manager/core/browser/password_manager.h"
 #include "components/password_manager/core/browser/password_manager_client.h"
 #include "components/password_manager/core/browser/password_manager_driver.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
+#include "components/password_manager/core/browser/password_save_manager_impl.h"
+#include "components/password_manager/core/browser/password_store/actionable_error.h"
 #include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/password_store_util.h"
@@ -48,7 +56,9 @@
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
+#include "components/sync/service/sync_service.h"
 #include "crypto/process_bound_string.h"
+#include "url/gurl.h"
 #include "url/url_util.h"
 
 #if BUILDFLAG(IS_ANDROID)
@@ -166,7 +176,9 @@ bool IsAbleToSavePasswords(password_manager::PasswordManagerClient* client) {
 namespace {
 
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
-bool IsBlockingOnMobile(const password_manager::PasswordManagerClient* client) {
+std::optional<password_manager::ActionableError>
+GetRecoverableErrorBlockingPasswordSavingOnMobile(
+    const password_manager::PasswordManagerClient* client) {
   const password_manager::PasswordStoreInterface* account_store =
       client->GetAccountPasswordStore();
   if (!account_store ||
@@ -174,27 +186,35 @@ bool IsBlockingOnMobile(const password_manager::PasswordManagerClient* client) {
           password_manager::ActionableError::kTrustedVaultKeyNeeded ||
       !base::FeatureList::IsEnabled(
           password_manager::features::kPasswordSaveInContextErrorResolution)) {
-    return false;
+    return std::nullopt;
   }
 
 #if BUILDFLAG(IS_ANDROID)
   int gms_version = 0;
-  return base::StringToInt(base::android::device_info::gms_version_code(),
-                           &gms_version) &&
-         gms_version >=
-             password_manager::features::
-                 kPasswordSaveInContextErrorResolutionMinGmsVersion.Get();
+  if (!base::StringToInt(base::android::device_info::gms_version_code(),
+                         &gms_version) ||
+      gms_version <
+          password_manager::features::
+              kPasswordSaveInContextErrorResolutionMinGmsVersion.Get()) {
+    return std::nullopt;
+  }
+  return password_manager::ActionableError::kTrustedVaultKeyNeeded;
 #elif BUILDFLAG(IS_IOS)
-  return true;
+  return password_manager::ActionableError::kTrustedVaultKeyNeeded;
 #else
   NOTREACHED();
 #endif
 }
 #else   // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-bool IsBlockingOnDesktop(
+std::optional<password_manager::ActionableError>
+GetRecoverableErrorBlockingPasswordSavingOnDesktop(
     const password_manager::PasswordManagerClient* client,
     const password_manager::PasswordFormManagerForUI* form_manager) {
-  bool has_trusted_vault_error = false;
+  if (!form_manager) {
+    return std::nullopt;
+  }
+  bool has_recoverable_passphrase_error = false;
+  bool has_recoverable_trusted_vault_error = false;
   bool has_other_blocking_errors = false;
   // It might be that the credential is updated in both stores. In this case
   // `store_for_saving` will be the enum value with both bits set (the account
@@ -216,42 +236,104 @@ bool IsBlockingOnDesktop(
       continue;
     }
     password_manager::ActionableError error = store->GetError();
-    if (error == password_manager::ActionableError::kTrustedVaultKeyNeeded) {
-      has_trusted_vault_error = true;
+    if (error == password_manager::ActionableError::kNeedsPassphrase &&
+        base::FeatureList::IsEnabled(
+            password_manager::features::
+                kPasswordSaveInContextPassphraseErrorResolution)) {
+      has_recoverable_passphrase_error = true;
+    } else if (error ==
+                   password_manager::ActionableError::kTrustedVaultKeyNeeded &&
+               base::FeatureList::IsEnabled(
+                   password_manager::features::
+                       kPasswordSaveInContextErrorResolution)) {
+      has_recoverable_trusted_vault_error = true;
     } else if (!IsAbleToSavePasswords(error)) {
       has_other_blocking_errors = true;
     }
   }
-  return has_trusted_vault_error && !has_other_blocking_errors &&
-         base::FeatureList::IsEnabled(
-             password_manager::features::kPasswordSaveInContextErrorResolution);
+  if (has_other_blocking_errors) {
+    return std::nullopt;
+  }
+  // In practice, `has_recoverable_passphrase_error` and
+  // `has_recoverable_trusted_vault_error` cannot both be true: on desktop, both
+  // `kProfileStore` and `kAccountStore` use `PasswordStoreBuiltInBackend`,
+  // observe the same `SyncService`, and map
+  // `SyncService::GetUserActionableError()` (which returns a single error, and
+  // Sync's Nigori encryption has a single mutually exclusive `PassphraseType`).
+  DCHECK(!(has_recoverable_passphrase_error &&
+           has_recoverable_trusted_vault_error));
+  if (has_recoverable_passphrase_error) {
+    return password_manager::ActionableError::kNeedsPassphrase;
+  }
+  if (has_recoverable_trusted_vault_error) {
+    return password_manager::ActionableError::kTrustedVaultKeyNeeded;
+  }
+  return std::nullopt;
 }
 #endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 
 }  // namespace
 
-bool IsSavingBlockedByTrustedVaultError(
+bool IsLocalPasswordUpdate(
+    const password_manager::PasswordFormManagerForUI* form_manager) {
+  if (!form_manager) {
+    return false;
+  }
+  if (form_manager->IsPasswordUpdate()) {
+    return !form_manager->IsUpdateAffectingPasswordsStoredInTheGoogleAccount();
+  }
+  const base::span<const StoredCredential> best_matches =
+      form_manager->GetBestMatches();
+  if (best_matches.empty()) {
+    return false;
+  }
+  const PasswordForm& pending_credentials =
+      form_manager->GetPendingCredentials();
+  if (pending_credentials.type == PasswordForm::Type::kGenerated) {
+    return false;
+  }
+  if (GetMatchForUpdating(pending_credentials,
+                          password_manager::AccountStoreMatches(best_matches),
+                          /*username_updated_in_bubble=*/true)) {
+    return false;
+  }
+  const StoredCredential* profile_match = GetMatchForUpdating(
+      pending_credentials, password_manager::ProfileStoreMatches(best_matches),
+      /*username_updated_in_bubble=*/true);
+  return profile_match != nullptr &&
+         profile_match->password_value == pending_credentials.password_value;
+}
+
+std::optional<password_manager::ActionableError>
+GetRecoverableErrorBlockingPasswordSaving(
     const password_manager::PasswordManagerClient* client,
     const password_manager::PasswordFormManagerForUI* form_manager) {
   // If the user disabled password syncing the passwords will be saved locally,
-  // and saving should not be blocked by trusted vault errors in this case.
+  // and saving should not be blocked by password store errors in this case.
   if (!password_manager::sync_util::HasChosenToSyncPasswords(
           client->GetSyncService())) {
-    return false;
+    return std::nullopt;
   }
 
   // The updates of the locally stored passwords should not be blocked by
-  // trusted vault errors.
-  if (form_manager && form_manager->IsPasswordUpdate() &&
-      !form_manager->IsUpdateAffectingPasswordsStoredInTheGoogleAccount()) {
-    return false;
+  // password store errors.
+  if (IsLocalPasswordUpdate(form_manager)) {
+    return std::nullopt;
   }
 
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
-  return IsBlockingOnMobile(client);
+  return GetRecoverableErrorBlockingPasswordSavingOnMobile(client);
 #else
-  return IsBlockingOnDesktop(client, form_manager);
+  return GetRecoverableErrorBlockingPasswordSavingOnDesktop(client,
+                                                            form_manager);
 #endif
+}
+
+bool IsSavingBlockedByTrustedVaultError(
+    const password_manager::PasswordManagerClient* client,
+    const password_manager::PasswordFormManagerForUI* form_manager) {
+  return GetRecoverableErrorBlockingPasswordSaving(client, form_manager) ==
+         password_manager::ActionableError::kTrustedVaultKeyNeeded;
 }
 
 bool IsSavingBlockedByRecoverableError(
@@ -264,8 +346,7 @@ bool IsSavingBlockedByRecoverableError(
   }
   // The updates of the locally stored passwords should not be blocked by
   // recoverable errors.
-  if (form_manager && form_manager->IsPasswordUpdate() &&
-      !form_manager->IsUpdateAffectingPasswordsStoredInTheGoogleAccount()) {
+  if (IsLocalPasswordUpdate(form_manager)) {
     return false;
   }
   const password_manager::PasswordStoreInterface* account_store =
@@ -282,6 +363,68 @@ bool IsSavingBlockedByRecoverableError(
 #else  // !BUILDFLAG(IS_IOS)
   return false;
 #endif
+}
+
+bool ShouldShowTrustedVaultErrorInAutofill(
+    const password_manager::PasswordManagerClient* client,
+    const password_manager::PasswordManagerDriver* driver) {
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+    BUILDFLAG(IS_CHROMEOS)
+  if (!base::FeatureList::IsEnabled(
+          password_manager::features::
+              kPasswordSignInInContextErrorResolution)) {
+    return false;
+  }
+
+  if (!client || client->IsOffTheRecord()) {
+    return false;
+  }
+
+  if (!password_manager::sync_util::HasChosenToSyncPasswords(
+          client->GetSyncService())) {
+    return false;
+  }
+
+  auto is_eligible_url = [](const GURL& url) {
+    return url.is_valid() && url.SchemeIsHTTPOrHTTPS() &&
+           !google_util::IsGoogleDomainUrl(
+               url, google_util::ALLOW_SUBDOMAIN,
+               google_util::ALLOW_NON_STANDARD_PORTS);
+  };
+  if (!is_eligible_url(client->GetLastCommittedURL())) {
+    return false;
+  }
+  if (driver && !is_eligible_url(driver->GetLastCommittedOrigin().GetURL())) {
+    return false;
+  }
+
+  const password_manager::PasswordStoreInterface* account_store =
+      client->GetAccountPasswordStore();
+  if (account_store &&
+      account_store->GetError() ==
+          password_manager::ActionableError::kTrustedVaultKeyNeeded) {
+    return true;
+  }
+  const password_manager::PasswordStoreInterface* profile_store =
+      client->GetProfilePasswordStore();
+  if (profile_store &&
+      profile_store->GetError() ==
+          password_manager::ActionableError::kTrustedVaultKeyNeeded) {
+    return true;
+  }
+  const syncer::SyncService* sync_service = client->GetSyncService();
+  if (sync_service) {
+    const syncer::SyncService::UserActionableError sync_error =
+        sync_service->GetUserActionableError();
+    if (sync_error == syncer::SyncService::UserActionableError::
+                          kNeedsTrustedVaultKeyForPasswords ||
+        sync_error == syncer::SyncService::UserActionableError::
+                          kNeedsTrustedVaultKeyForEverything) {
+      return true;
+    }
+  }
+#endif
+  return false;
 }
 
 std::string_view GetSignonRealmWithProtocolExcluded(const PasswordForm& form) {
@@ -410,7 +553,7 @@ const PasswordForm* FindFormByUsername(base::span<const PasswordForm> forms,
 }
 
 const PasswordForm* FindFormByUsername(
-    const std::vector<raw_ptr<const PasswordForm, VectorExperimental>>& forms,
+    const std::vector<raw_ptr<const PasswordForm>>& forms,
     const std::u16string& username_value) {
   for (const PasswordForm* form : forms) {
     if (form->username_value == username_value) {
@@ -432,8 +575,7 @@ const StoredCredential* FindCredentialByUsername(
 }
 
 const StoredCredential* FindCredentialByUsername(
-    const std::vector<raw_ptr<const StoredCredential, VectorExperimental>>&
-        forms,
+    const std::vector<raw_ptr<const StoredCredential>>& forms,
     const std::u16string& username_value) {
   for (const StoredCredential* form : forms) {
     if (form->username_value == username_value) {
@@ -458,8 +600,7 @@ const password_manager::StoredCredential* FindChangedPasswordLoginWithBackup(
 
 const StoredCredential* GetMatchForUpdating(
     const PasswordForm& submitted_form,
-    const std::vector<raw_ptr<const StoredCredential, VectorExperimental>>&
-        credentials,
+    const std::vector<raw_ptr<const StoredCredential>>& credentials,
     bool username_updated_in_bubble) {
   // This is the case for the credential management API. It should not depend on
   // form managers. Once that's the case, this should be turned into a DCHECK.

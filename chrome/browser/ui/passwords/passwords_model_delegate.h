@@ -6,6 +6,7 @@
 #define CHROME_BROWSER_UI_PASSWORDS_PASSWORDS_MODEL_DELEGATE_H_
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "base/functional/callback.h"
@@ -223,14 +224,16 @@ class PasswordsModelDelegate {
       const std::u16string& username,
       const password_manager::PasswordString& password) = 0;
 
-  // Starts the UI flow for resolving `error`.
+  // Starts the UI flow for resolving `error`. No-op if `error` has no
+  // resolution flow (including `password_manager::ActionableError::kNoError`).
   virtual void StartErrorResolutionFlow(
       password_manager::ActionableError error) = 0;
 
   // Returns the recoverable password store error that currently blocks saving
-  // the password, or `ActionableError::kNoError` if saving is not blocked by a
-  // recoverable error.
-  virtual password_manager::ActionableError GetErrorBlockingSaving() const = 0;
+  // the password, or `std::nullopt` if saving is not blocked by a recoverable
+  // error.
+  virtual std::optional<password_manager::ActionableError>
+  GetRecoverableErrorBlockingSaving() const = 0;
 
  protected:
   virtual ~PasswordsModelDelegate() = default;

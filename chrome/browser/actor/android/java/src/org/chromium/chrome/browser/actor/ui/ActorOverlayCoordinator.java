@@ -10,6 +10,7 @@ import android.content.Context;
 import android.transition.ChangeBounds;
 import android.transition.Transition;
 import android.transition.TransitionSet;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewStub;
 import android.widget.FrameLayout;
@@ -22,20 +23,20 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.actor.ActorKeyedService;
 import org.chromium.chrome.browser.actor.ActorKeyedServiceFactory;
 import org.chromium.chrome.browser.actor.ActorTask;
-import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsVisibilityManager;
 import org.chromium.chrome.browser.layouts.LayoutManager;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabObscuringHandler;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.chrome.browser.ui.floating_pill.FloatingPillLayer;
+import org.chromium.chrome.browser.ui.floating_pill.FloatingPillLayer.PillType;
 import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.side_ui.SideUiCoordinator;
 import org.chromium.chrome.browser.ui.side_ui.SideUiCoordinator.AnchorSide;
 import org.chromium.chrome.browser.ui.side_ui.SideUiObserver;
 import org.chromium.chrome.browser.ui.side_ui.SideUiStateProvider;
-import org.chromium.components.browser_ui.widget.floating_pill.FloatingPillContainer;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandlerRegistry;
 import org.chromium.ui.base.ViewUtils;
@@ -60,15 +61,17 @@ public class ActorOverlayCoordinator {
     private final MonotonicObservableSupplier<Profile> mProfileSupplier;
     private final Callback<Profile> mProfileObserver;
     private final TabModelSelector mTabModelSelector;
+    private final FloatingPillLayer mFloatingPillLayer;
     private final @Nullable SideUiStateProvider mSideUiStateProvider;
     private final PropertyObservable.PropertyObserver<PropertyKey> mModelObserver;
 
     private @Nullable FrameLayout mContainer;
     private @Nullable ActorOverlayView mView;
     private @Nullable PropertyModelChangeProcessor mChangeProcessor;
-    private @Nullable ViewStub mHandoffButtonStub;
-    private @Nullable FloatingPillContainer mHandoffButtonView;
+    private @Nullable View mHandoffButtonView;
     private @Nullable PropertyModelChangeProcessor mHandoffButtonChangeProcessor;
+    private boolean mHandoffButtonInLayer;
+
     private @Nullable SideUiObserver mSideUiObserver;
     private @Nullable ActorKeyedService mActorKeyedService;
     private ActorKeyedService.@Nullable Observer mActorObserver;
@@ -79,6 +82,7 @@ public class ActorOverlayCoordinator {
      * @param viewStub The ViewStub to inflate the overlay into.
      * @param tabModelSelector The TabModelSelector to observe.
      * @param browserControlsVisibilityManager The BrowserControlsVisibilityManager to observe.
+     * @param floatingPillLayer Places the "Take over task" button against the browser controls.
      * @param tabObscuringHandler The TabObscuringHandler to obscure the web content.
      * @param snackbarManager The SnackbarManager to show the snackbar.
      * @param backPressHandlerRegistry The BackPressHandlerRegistry to handle back press.
@@ -91,6 +95,7 @@ public class ActorOverlayCoordinator {
             ViewStub viewStub,
             TabModelSelector tabModelSelector,
             BrowserControlsVisibilityManager browserControlsVisibilityManager,
+            FloatingPillLayer floatingPillLayer,
             TabObscuringHandler tabObscuringHandler,
             SnackbarManager snackbarManager,
             BackPressHandlerRegistry backPressHandlerRegistry,
@@ -104,6 +109,7 @@ public class ActorOverlayCoordinator {
         mBackPressHandlerRegistry = backPressHandlerRegistry;
         mProfileSupplier = profileSupplier;
         mTabModelSelector = tabModelSelector;
+        mFloatingPillLayer = floatingPillLayer;
 
         mModel =
                 new PropertyModel.Builder(ActorOverlayProperties.ALL_KEYS)
@@ -112,8 +118,6 @@ public class ActorOverlayCoordinator {
                         .with(ActorOverlayProperties.TOP_MARGIN, 0)
                         .with(ActorOverlayProperties.RIGHT_MARGIN, 0)
                         .with(ActorOverlayProperties.BOTTOM_MARGIN, 0)
-                        .with(ActorOverlayProperties.CONTROLS_POSITION, ControlsPosition.TOP)
-                        .with(ActorOverlayProperties.HANDOFF_BUTTON_TOP_MARGIN, 0)
                         .with(ActorOverlayProperties.ON_CLICK_LISTENER, v -> handleOnClick())
                         .with(
                                 ActorOverlayProperties.ON_TAKE_OVER_CLICK_LISTENER,
@@ -124,8 +128,8 @@ public class ActorOverlayCoordinator {
         mModelObserver =
                 (source, key) -> {
                     if (key == ActorOverlayProperties.TAKE_OVER_TASK_BUTTON_VISIBLE
-                            && mModel.get(ActorOverlayProperties.TAKE_OVER_TASK_BUTTON_VISIBLE)) {
-                        inflateHandoffButtonView();
+                            || key == ActorOverlayProperties.VISIBLE) {
+                        updateHandoffButton();
                     }
                 };
         mModel.addObserver(mModelObserver);
@@ -141,7 +145,6 @@ public class ActorOverlayCoordinator {
 
         mMediator =
                 new ActorOverlayMediator(
-                        mContext,
                         mModel,
                         tabModelSelector,
                         browserControlsVisibilityManager,
@@ -161,21 +164,38 @@ public class ActorOverlayCoordinator {
         if (mContainer != null) return;
         mContainer = (FrameLayout) mViewStub.inflate();
         mView = mContainer.findViewById(R.id.actor_overlay_scrim);
-        mHandoffButtonStub = mContainer.findViewById(R.id.actor_handoff_button_stub);
         mChangeProcessor =
                 PropertyModelChangeProcessor.create(
                         mModel,
                         new ActorOverlayViewBinder.ViewHolder(mContainer, mView),
                         ActorOverlayViewBinder::bind);
-        if (mModel.get(ActorOverlayProperties.TAKE_OVER_TASK_BUTTON_VISIBLE)) {
-            inflateHandoffButtonView();
+        updateHandoffButton();
+    }
+
+    /**
+     * Inflates the handoff button the first time it's needed, and keeps it in the floating pill
+     * layer only while it shows, i.e. with the overlay, so the layer only counts as a visible top
+     * control then.
+     */
+    private void updateHandoffButton() {
+        boolean active = mModel.get(ActorOverlayProperties.TAKE_OVER_TASK_BUTTON_VISIBLE);
+        if (active) inflateHandoffButtonView();
+        boolean show = active && mModel.get(ActorOverlayProperties.VISIBLE);
+        if (mHandoffButtonView == null || show == mHandoffButtonInLayer) return;
+        mHandoffButtonInLayer = show;
+        if (show) {
+            mFloatingPillLayer.addPill(mHandoffButtonView, PillType.ACTOR_TAKE_OVER);
+        } else {
+            mFloatingPillLayer.removePill(mHandoffButtonView);
         }
     }
 
     private void inflateHandoffButtonView() {
-        if (mHandoffButtonView != null || mContainer == null || mHandoffButtonStub == null) return;
-        mHandoffButtonView = (FloatingPillContainer) mHandoffButtonStub.inflate();
-        mHandoffButtonStub = null;
+        // Only once the overlay is inflated, since the button only shows with it.
+        if (mHandoffButtonView != null || mContainer == null) return;
+        mHandoffButtonView =
+                LayoutInflater.from(mContext)
+                        .inflate(R.layout.actor_handoff_button, mContainer, false);
         mHandoffButtonChangeProcessor =
                 PropertyModelChangeProcessor.create(
                         mModel, mHandoffButtonView, ActorHandoffButtonViewBinder::bind);
@@ -288,12 +308,8 @@ public class ActorOverlayCoordinator {
         return mView;
     }
 
-    @Nullable FloatingPillContainer getHandoffButtonViewForTesting() {
+    @Nullable View getHandoffButtonViewForTesting() {
         return mHandoffButtonView;
-    }
-
-    @Nullable ViewStub getHandoffButtonStubForTesting() {
-        return mHandoffButtonStub;
     }
 
     PropertyModel getModelForTesting() {
@@ -327,10 +343,13 @@ public class ActorOverlayCoordinator {
             mHandoffButtonChangeProcessor.destroy();
             mHandoffButtonChangeProcessor = null;
         }
+        if (mHandoffButtonView != null && mHandoffButtonInLayer) {
+            mFloatingPillLayer.removePill(mHandoffButtonView);
+            mHandoffButtonInLayer = false;
+        }
         mContainer = null;
         mView = null;
         mHandoffButtonView = null;
-        mHandoffButtonStub = null;
         dismissInteractionLimitedSnackbar();
     }
 }

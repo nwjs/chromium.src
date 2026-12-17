@@ -18,7 +18,6 @@
 #include "chrome/browser/ui/webui/new_tab_page/action_chips/tab_id_generator.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
 #include "components/omnibox/browser/searchbox.mojom.h"
-#include "components/prefs/pref_change_registrar.h"
 #include "content/public/browser/web_contents.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/receiver.h"
@@ -63,7 +62,6 @@ class ActionChipsHandler : public action_chips::mojom::ActionChipsHandler
   // action_chips::mojom::ActionChipsHandler:
   void StartActionChipsRetrieval() override;
   void ActivateMetricsFunnel(const std::string& funnel_name) override;
-  void SetActionChipsVisibility(bool is_visible) override;
   void NavigateToAim(const std::string& query_text,
                      uint8_t mouse_button,
                      searchbox::mojom::ActionModifiersPtr modifiers) override;
@@ -76,16 +74,15 @@ class ActionChipsHandler : public action_chips::mojom::ActionChipsHandler
 #endif
 
  private:
+  // Starts retrieving action chips if eligible. When `should_throttle` is true
+  // (used for C++ tab-strip refreshes), skips retrieval if the most recent
+  // tab's URL matches `last_processed_url_`. Mojo mount/remount calls and
+  // browser-window changes pass `false` to always retrieve fresh chips.
+  void RetrieveActionChips(bool should_throttle);
+
   void SendActionChipsToUi(
       base::TimeTicks start_time,
       std::vector<action_chips::mojom::ActionChipPtr> chips);
-
-  // Returns true if chips retrieval should not occur in the current call.
-  // This method was introduced to address the issue of jittering experience
-  // when the user switches among multiple NTPs without a change in the most
-  // recent tab.
-  bool ShouldThrottleRetrieval(const GURL& current_url);
-  void OnVisibilityChanged();
 
 #if !BUILDFLAG(IS_ANDROID)
   bool UpdateTabStripModelObservation();
@@ -98,12 +95,13 @@ class ActionChipsHandler : public action_chips::mojom::ActionChipsHandler
   raw_ptr<content::WebContents> web_contents_;
   std::unique_ptr<ActionChipsGenerator> action_chips_generator_;
   GetSessionHandleCallback get_session_handle_callback_;
-  PrefChangeRegistrar pref_change_registrar_;
 
 #if !BUILDFLAG(IS_ANDROID)
   base::CallbackListSubscription browser_window_interface_subscription_;
 #endif
 
+  // Tracks the most recent tab URL used for retrieval to avoid chip jitter when
+  // switching among multiple NTPs without a change in the most recent tab.
   std::optional<GURL> last_processed_url_;
   bool has_recorded_any_shown_ = false;
 

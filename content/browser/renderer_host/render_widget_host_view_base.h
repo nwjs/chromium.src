@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/functional/callback_forward.h"
 #include "base/gtest_prod_util.h"
 #include "base/i18n/rtl.h"
@@ -23,6 +24,7 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/input/event_with_latency_info.h"
+#include "components/input/input_router_client.h"
 #include "components/input/render_input_router.h"
 #include "components/input/render_widget_host_view_input.h"
 #include "components/viz/common/hit_test/hit_test_query.h"
@@ -53,7 +55,6 @@
 #include "ui/events/blink/did_overscroll_params.h"
 #include "ui/events/event_constants.h"
 #include "ui/gfx/geometry/rect.h"
-#include "ui/gfx/geometry/vector2d_f.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/gfx/range/range.h"
 #include "url/origin.h"
@@ -175,6 +176,9 @@ class CONTENT_EXPORT RenderWidgetHostViewBase
   void ProcessGestureEvent(const blink::WebGestureEvent& event,
                            const ui::LatencyInfo& latency) override;
   RenderWidgetHostViewBase* GetRootView() override;
+  input::RenderWidgetHostViewInput* GetUnboundedSurfaceTargetAtPoint(
+      const gfx::PointF& point_in_root,
+      gfx::PointF* transformed_point) override;
   void OnAutoscrollStart() override;
   void OnAutoscrollTargetResolved(bool success) override;
   const viz::DisplayHitTestQueryMap& GetDisplayHitTestQuery() const override;
@@ -233,6 +237,8 @@ class CONTENT_EXPORT RenderWidgetHostViewBase
   // This only needs to be overridden by RenderWidgetHostViewBase subclasses
   // that handle content embedded within other RenderWidgetHostViews.
   gfx::PointF TransformRootPointToViewCoordSpace(
+      const gfx::PointF& point) override;
+  std::optional<gfx::PointF> TryTransformRootPointToViewCoordSpace(
       const gfx::PointF& point) override;
 
   // Returns the value for whether the auto-resize has been enabled or not.
@@ -319,7 +325,6 @@ class CONTENT_EXPORT RenderWidgetHostViewBase
   bool ShouldInitiateStylusWriting() override;
   // Notify whether the hovered element action is stylus writable or not.
   void NotifyHoverActionStylusWritable(bool stylus_writable) override {}
-  std::optional<gfx::Vector2dF> GetStylusHandwritingPixelsPerInch() override;
 
   // Invalidates the `viz::SurfaceAllocationGroup` of this View. Also
   // invalidates `viz::SurfaceId` of it. This should be used when no previous
@@ -462,6 +467,14 @@ class CONTENT_EXPORT RenderWidgetHostViewBase
   // Dismisses any active unbounded surface associated with this view or its
   // root view.
   void DismissUnboundedSurface();
+  // Dismisses any active unbounded surface on the root view if none of
+  // `points_in_view` (in this view's DIP coordinates) fall inside the surface's
+  // bounds. When `is_touch` is true, also skips dismissal if the surface window
+  // already has an active touch point (e.g. a secondary finger landing on the
+  // parent view while finger 0 is active on the surface window).
+  void MaybeDismissUnboundedSurfaceForPoints(
+      base::span<const gfx::PointF> points_in_view,
+      bool is_touch);
   bool TakeDismissUnboundedSurfaceCalledForTesting();
   // Destroys the active unbounded surface if `this` is either the root view
   // hosting it or the subframe view (`GetTargetView()`) that owns it.
@@ -578,6 +591,11 @@ class CONTENT_EXPORT RenderWidgetHostViewBase
   // Returns the associated RenderWidgetHostImpl.
   RenderWidgetHostImpl* host() const { return host_; }
 
+  // If the frame or page associated with this view is in the back-forward
+  // cache, evicts the cached page with `reason` (a DisallowActivationReasonId)
+  // and returns true. Otherwise returns false.
+  virtual bool EvictIfInBackForwardCache(uint64_t reason);
+
   // Process swap messages sent before |frame_token| in RenderWidgetHostImpl.
   void OnFrameTokenChangedForView(uint32_t frame_token,
                                   base::TimeTicks activation_time);
@@ -647,7 +665,8 @@ class CONTENT_EXPORT RenderWidgetHostViewBase
   // view on its behalf. Only implemented by the root (Aura) view.
   virtual void StartStylusWritingFromChildHostView(
       RenderWidgetHostViewBase* view,
-      OnFocusHandwritingTargetCallback callback) {}
+      OnFocusHandwritingTargetCallback callback,
+      const std::optional<input::StylusWritingProperties>& properties) {}
 #endif  // BUILDFLAG(IS_WIN)
 
  protected:
@@ -799,6 +818,10 @@ class CONTENT_EXPORT RenderWidgetHostViewBase
   // Helper function to return whether the current background color is fully
   // opaque.
   bool IsBackgroundColorOpaque();
+
+  // Returns true if the root view hosts an active unbounded surface containing
+  // `point_in_view` (in this view's DIP coordinates).
+  bool IsPointInUnboundedSurface(const gfx::PointF& point_in_view);
 
   // This is only ever assigned in the constructor and cleared in
   // `DestroyOrDefer()`. RenderWidgetHostImpl::Destroy() always routes through

@@ -30,6 +30,7 @@
 #include "base/feature_list.h"
 #include "base/functional/callback.h"
 #include "base/i18n/case_conversion.h"
+#include "base/i18n/language_tag.h"
 #include "base/memory/raw_ref.h"
 #include "base/notimplemented.h"
 #include "base/notreached.h"
@@ -278,7 +279,7 @@ std::vector<std::u16string> GetLabelsForSuggestions(
     base::span<const EntityInstance> entities_to_suggest,
     base::span<const EntityInstance*> other_entities_that_can_fill_section,
     DenseSet<AttributeType> trigger_field_attributes,
-    std::string_view app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   std::vector<const EntityInstance*> entities =
       base::ToVector(entities_to_suggest,
                      [](const EntityInstance& entity) { return &entity; });
@@ -339,7 +340,7 @@ absl::flat_hash_map<AttributeType, size_t> GetAttributeMaskLengths(
 std::vector<const EntityInstance*> DedupedEntitiesForSuggestions(
     const std::vector<const EntityInstance*>& entities,
     const AttributeTypeAssignment& type_assignment,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   // If any of the attributes are masked, only compare the suffixes or the
   // minimum length of the attributes.
   const absl::flat_hash_map<AttributeType, size_t> mask_lengths =
@@ -478,7 +479,7 @@ AutofillAiUiSection GetAutofillAiUiSection(EntityType trigger_entity_type) {
 bool EntityShouldProduceSuggestion(
     const EntityInstance& entity,
     const AutofillFieldWithAttributeType& trigger_field,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   DCHECK_EQ(entity.type(), trigger_field.type.entity_type());
   base::optional_ref<const AttributeInstance> trigger_attribute =
       entity.attribute(trigger_field.type);
@@ -513,7 +514,7 @@ bool EntityShouldProduceSuggestion(
 // The AttributeTypes of `fields` must all belong to `entity`.
 bool CanFillSomeField(const EntityInstance& entity,
                       base::span<const AutofillFieldWithAttributeType> fields,
-                      const std::string& app_locale) {
+                      const base::i18n::LanguageTag& app_locale) {
   return std::ranges::any_of(
       fields, [&](const AutofillFieldWithAttributeType& f) {
         DCHECK_EQ(entity.type(), f.type.entity_type());
@@ -752,7 +753,7 @@ Suggestion GetSuggestionForEntity(
     base::span<const AutofillFieldWithAttributeType> fields,
     const AutofillFieldWithAttributeType& trigger_field,
     std::u16string label,
-    std::string_view app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   // The dereference is guaranteed by EntityShouldProduceSuggestion().
   const AttributeInstance& trigger_attribute =
       *entity.attribute(trigger_field.type);
@@ -1008,7 +1009,7 @@ std::vector<Suggestion> CreateSuggestionsForEntities(
   for (const EntityInstance& entity : all_entities) {
     if (!entities_to_suggest_ids.contains(entity.guid()) &&
         CanFillSomeField(entity, assignment.Find(entity.type()),
-                         std::string(client.GetAppLocale()))) {
+                         client.GetAppLocale())) {
       other_entities_that_can_fill_section.push_back(&entity);
     }
   }
@@ -1171,8 +1172,7 @@ std::optional<Suggestion> CreateDomainFallbackSuggestion(
 
     std::u16string trigger_value = trigger_attribute->GetInfo(
         trigger_field_with_type->field->Type().GetAutofillAiType(entity.type()),
-        std::string(client.GetAppLocale()),
-        trigger_field_with_type->field->format_string());
+        client.GetAppLocale(), trigger_field_with_type->field->format_string());
     if (!trigger_value.empty()) {
       fallback_entities.push_back(&entity);
     }
@@ -1180,7 +1180,7 @@ std::optional<Suggestion> CreateDomainFallbackSuggestion(
 
   fallback_entities = DedupedEntitiesForSuggestions(
       OrderedEntitiesForSuggestion(std::move(fallback_entities)), assignment,
-      std::string(client.GetAppLocale()));
+      client.GetAppLocale());
 
   if (fallback_entities.empty()) {
     return std::nullopt;

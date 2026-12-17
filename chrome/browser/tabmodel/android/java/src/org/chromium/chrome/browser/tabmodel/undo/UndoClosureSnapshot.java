@@ -26,14 +26,20 @@ import java.util.Map;
 @NullMarked
 public final class UndoClosureSnapshot {
     /** The kind of closure event a snapshot was captured from. */
-    @IntDef({ClosureKind.TAB_MODEL, ClosureKind.SAVED_GROUPS})
+    @IntDef({ClosureKind.TAB_MODEL, ClosureKind.ARCHIVED})
     @Retention(RetentionPolicy.SOURCE)
     public @interface ClosureKind {
-        /** Tabs and tab groups closed in a tab model. */
+        /**
+         * Tabs and tab groups (including hidden synced tab groups) closed from a regular or
+         * incognito {@code TabModel}.
+         */
         int TAB_MODEL = 0;
 
-        /** Tabs and saved tab groups closed via an explicit trigger. */
-        int SAVED_GROUPS = 1;
+        /**
+         * Archived tabs and archived tab groups closed from the Archived Tabs dialog ({@code
+         * SavedTabGroupUndoBarController}).
+         */
+        int ARCHIVED = 1;
     }
 
     /** Represents a closed tab captured at close time. */
@@ -117,6 +123,12 @@ public final class UndoClosureSnapshot {
         public final boolean survivesInModel;
 
         /**
+         * The sync identifier of the group in {@code TabGroupSyncService} if synced, or {@code
+         * null} for local-only groups.
+         */
+        public final @Nullable String savedTabGroupSyncId;
+
+        /**
          * Constructs a closed tab group representation.
          *
          * @param title The title of the closed tab group.
@@ -124,18 +136,30 @@ public final class UndoClosureSnapshot {
          * @param collapsed Whether the closed tab group was collapsed.
          * @param isHiding Whether the closed tab group was hiding.
          * @param survivesInModel Whether the closed tab group survives in the comprehensive model.
+         * @param savedTabGroupSyncId The sync identifier of the group if synced, or {@code null}
+         *     for local-only groups.
          */
         public GroupData(
                 @Nullable String title,
                 int color,
                 boolean collapsed,
                 boolean isHiding,
-                boolean survivesInModel) {
+                boolean survivesInModel,
+                @Nullable String savedTabGroupSyncId) {
             this.title = title;
             this.color = color;
             this.collapsed = collapsed;
             this.isHiding = isHiding;
             this.survivesInModel = survivesInModel;
+            this.savedTabGroupSyncId = savedTabGroupSyncId;
+        }
+
+        /**
+         * Returns whether this group represents a whole hiding synced tab group that can be
+         * reopened from {@code TabGroupSyncService} on undo.
+         */
+        public boolean isReopenableHiddenGroup() {
+            return isHiding && !survivesInModel && savedTabGroupSyncId != null;
         }
     }
 
@@ -159,8 +183,9 @@ public final class UndoClosureSnapshot {
 
     /**
      * The saved group's title (empty if it has none), or null if the sync service is unavailable or
-     * the group was not found. Only set for SAVED_GROUPS snapshots capturing a single saved group.
-     * When null, the snackbar shows the generic group count instead of the group's name.
+     * the group was not found. Only set for {@link ClosureKind#ARCHIVED} snapshots capturing a
+     * single saved group. When null, the snackbar shows the generic group count instead of the
+     * group's name.
      */
     public final @Nullable String savedGroupTitle;
 
@@ -172,7 +197,7 @@ public final class UndoClosureSnapshot {
 
     /**
      * The TabRestoreService entry id, or {@link TabRestoreEntryId#INVALID_TAB_RESTORE_ENTRY_ID}
-     * when not populated by a pre-removal capture.
+     * when no TabRestoreService entry was saved or when not populated by a pre-removal capture.
      */
     public final @TabRestoreEntryId int entryId;
 
@@ -224,8 +249,9 @@ public final class UndoClosureSnapshot {
     }
 
     /**
-     * Creates a {@link ClosureKind#TAB_MODEL} snapshot. The saved-group-only fields are left empty,
-     * null or 0.
+     * Creates a {@link ClosureKind#TAB_MODEL} snapshot for tabs and tab groups (including hidden
+     * synced tab groups) closed from a regular or incognito {@code TabModel}. The archived-only
+     * fields are left empty, null or 0.
      *
      * @param tabs The list of closed tabs.
      * @param groups The mapping from group identifiers to their state.
@@ -259,22 +285,25 @@ public final class UndoClosureSnapshot {
     }
 
     /**
-     * Creates a {@link ClosureKind#SAVED_GROUPS} snapshot. The tab-model-only fields are left empty
-     * or false.
+     * Creates a {@link ClosureKind#ARCHIVED} snapshot for archived tabs and archived tab groups
+     * closed from the Archived Tabs dialog ({@code SavedTabGroupUndoBarController}). The
+     * tab-model-only fields are left empty or false.
      *
-     * @param tabs The list of closed tabs.
-     * @param savedTabGroupSyncIds The list of closed saved tab group sync identifiers.
-     * @param savedGroupTitle The title of the saved group, if applicable.
-     * @param savedGroupTabCount The tab count of the saved group, if applicable.
+     * @param tabs The list of closed archived tabs.
+     * @param savedTabGroupSyncIds The list of closed archived saved tab group sync identifiers.
+     * @param savedGroupTitle The title of the archived saved group, if applicable.
+     * @param savedGroupTabCount The tab count of the archived saved group, if applicable.
+     * @param entryId The TabRestoreService entry id.
      * @return The immutable snapshot.
      */
-    public static UndoClosureSnapshot forSavedGroups(
+    public static UndoClosureSnapshot forArchived(
             List<ClosedTab> tabs,
             List<String> savedTabGroupSyncIds,
             @Nullable String savedGroupTitle,
-            int savedGroupTabCount) {
+            int savedGroupTabCount,
+            @TabRestoreEntryId int entryId) {
         return new UndoClosureSnapshot(
-                ClosureKind.SAVED_GROUPS,
+                ClosureKind.ARCHIVED,
                 tabs,
                 /* groups= */ Collections.emptyMap(),
                 /* isTabGroupSyncEnabled= */ false,
@@ -282,8 +311,21 @@ public final class UndoClosureSnapshot {
                 savedTabGroupSyncIds,
                 savedGroupTitle,
                 savedGroupTabCount,
-                /* entryId= */ TabRestoreEntryId.INVALID_TAB_RESTORE_ENTRY_ID,
+                entryId,
                 /* closingSource= */ TabClosingSource.UNKNOWN,
                 /* undoRunnable= */ null);
+    }
+
+    /**
+     * Returns whether this snapshot contains at least one whole hiding synced tab group that can be
+     * reopened on undo.
+     */
+    public boolean hasReopenableHiddenGroups() {
+        for (GroupData groupData : groups.values()) {
+            if (groupData.isReopenableHiddenGroup()) {
+                return true;
+            }
+        }
+        return false;
     }
 }

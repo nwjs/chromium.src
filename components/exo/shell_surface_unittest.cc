@@ -12,8 +12,10 @@
 #include "ash/frame/frame_view_ash.h"
 #include "ash/frame_throttler/frame_throttling_controller.h"
 #include "ash/frame_throttler/mock_frame_throttling_observer.h"
+#include "ash/public/cpp/shell_window_ids.h"
 #include "ash/public/cpp/test/shell_test_api.h"
 #include "ash/public/cpp/window_properties.h"
+#include "ash/session/test_session_controller_client.h"
 #include "ash/shell.h"
 #include "ash/wm/overview/overview_controller.h"
 #include "ash/wm/overview/overview_test_util.h"
@@ -48,6 +50,8 @@
 #include "components/exo/window_properties.h"
 #include "components/exo/wm_helper.h"
 #include "components/viz/common/resources/shared_image_format.h"
+#include "components/viz/service/surfaces/surface.h"
+#include "components/viz/service/surfaces/surface_manager.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/accessibility/ax_node_data.h"
@@ -3496,6 +3500,11 @@ TEST_F(ShellSurfaceTest, ResizeShadowIndependentBounds) {
       ash::Shell::Get()->resize_shadow_controller()->GetShadowForWindowForTest(
           widget->GetNativeWindow());
   ASSERT_TRUE(resize_shadow);
+  ui::Decoration* resize_shadow_decoration =
+      ash::Shell::Get()
+          ->resize_shadow_controller()
+          ->GetDecorationForWindowForTest(widget->GetNativeWindow());
+  ASSERT_TRUE(resize_shadow_decoration);
   shell_surface->root_surface()->SetFrame(SurfaceFrameType::SHADOW);
   shell_surface->root_surface()->Commit();
   EXPECT_FALSE(widget->GetNativeWindow()->GetProperty(
@@ -3510,7 +3519,7 @@ TEST_F(ShellSurfaceTest, ResizeShadowIndependentBounds) {
   constexpr int kResizeShadowThickness = 8;
 
   EXPECT_EQ(gfx::Size(size.width() + kResizeShadowThickness, size.height()),
-            resize_shadow->GetLayerForTest()->bounds().size());
+            resize_shadow_decoration->layer()->bounds().size());
   EXPECT_EQ(size, normal_decoration->content_bounds().size());
 
   constexpr gfx::Rect kNewBounds(kOrigin, {100, 100});
@@ -3535,14 +3544,14 @@ TEST_F(ShellSurfaceTest, ResizeShadowIndependentBounds) {
   // updated yet until commit.
   shell_surface->AcknowledgeConfigure(serial);
   EXPECT_EQ(gfx::Size(size.width() + kResizeShadowThickness, size.height()),
-            resize_shadow->GetLayerForTest()->bounds().size());
+            resize_shadow_decoration->layer()->bounds().size());
   EXPECT_EQ(size, normal_decoration->content_bounds().size());
 
   // Normal and resize shadow sizes are updated after commit.
   shell_surface->root_surface()->Commit();
   EXPECT_EQ(gfx::Size(kNewBounds.width() + kResizeShadowThickness,
                       kNewBounds.height()),
-            resize_shadow->GetLayerForTest()->bounds().size());
+            resize_shadow_decoration->layer()->bounds().size());
   EXPECT_EQ(kNewBounds.size(), normal_decoration->content_bounds().size());
 
   // Explicitly ends the drag here.
@@ -3581,7 +3590,7 @@ TEST_F(ShellSurfaceTest, ResizeShadowIndependentBounds) {
       bounds.width() + kResizeShadowThickness,
       bounds.height() + kResizeShadowThickness);
   EXPECT_EQ(expected_shadow_on_secondary,
-            resize_shadow->GetLayerForTest()->bounds());
+            resize_shadow_decoration->layer()->bounds());
 
   aura::Env::GetInstance()->set_mouse_button_flags(ui::EF_LEFT_MOUSE_BUTTON);
   constexpr gfx::Rect kResizedBoundsOn2nd{950, 50, 150, 150};
@@ -3591,7 +3600,7 @@ TEST_F(ShellSurfaceTest, ResizeShadowIndependentBounds) {
   shell_surface->AcknowledgeConfigure(serial);
 
   EXPECT_EQ(expected_shadow_on_secondary,
-            resize_shadow->GetLayerForTest()->bounds());
+            resize_shadow_decoration->layer()->bounds());
 
   shell_surface->root_surface()->Commit();
   constexpr gfx::Rect kExpectedShadowBoundsOn2nd(
@@ -3600,7 +3609,7 @@ TEST_F(ShellSurfaceTest, ResizeShadowIndependentBounds) {
       kResizedBoundsOn2nd.height() + kResizeShadowThickness);
 
   EXPECT_EQ(kExpectedShadowBoundsOn2nd,
-            resize_shadow->GetLayerForTest()->bounds());
+            resize_shadow_decoration->layer()->bounds());
 }
 
 // Make sure that resize shadow updates as soon as widget bounds change when
@@ -3622,10 +3631,11 @@ TEST_F(ShellSurfaceTest, ResizeShadowDependentBounds) {
   event_generator->MoveMouseTo(size.width() + 2, size.height() / 2);
 
   // Creates resize shadow and normal shadow for resizable exo window.
-  ash::ResizeShadow* resize_shadow =
-      ash::Shell::Get()->resize_shadow_controller()->GetShadowForWindowForTest(
-          widget->GetNativeWindow());
-  ASSERT_TRUE(resize_shadow);
+  ui::Decoration* resize_shadow_decoration =
+      ash::Shell::Get()
+          ->resize_shadow_controller()
+          ->GetDecorationForWindowForTest(widget->GetNativeWindow());
+  ASSERT_TRUE(resize_shadow_decoration);
   shell_surface->root_surface()->SetFrame(SurfaceFrameType::SHADOW);
   shell_surface->root_surface()->Commit();
   EXPECT_FALSE(widget->GetNativeWindow()->GetProperty(
@@ -3643,7 +3653,7 @@ TEST_F(ShellSurfaceTest, ResizeShadowDependentBounds) {
   const int kResizeShadowThickness = 8;
 
   EXPECT_EQ(gfx::Size(size.width() + kResizeShadowThickness, size.height()),
-            resize_shadow->GetLayerForTest()->bounds().size());
+            resize_shadow_decoration->layer()->bounds().size());
   EXPECT_EQ(size, normal_decoration->content_bounds().size());
 
   gfx::Size new_size(100, 100);
@@ -3656,7 +3666,7 @@ TEST_F(ShellSurfaceTest, ResizeShadowDependentBounds) {
   // Shadow bounds are updated as soon as the widget bounds change.
   EXPECT_EQ(
       gfx::Size(new_size.width() + kResizeShadowThickness, new_size.height()),
-      resize_shadow->GetLayerForTest()->bounds().size());
+      resize_shadow_decoration->layer()->bounds().size());
   EXPECT_EQ(new_size, normal_decoration->content_bounds().size());
 }
 
@@ -4021,13 +4031,13 @@ class TestWindowObserver : public WMHelper::ExoWindowObserver {
     windows_.push_back(window);
   }
 
-  const std::vector<raw_ptr<aura::Window, VectorExperimental>>&
+  const std::vector<raw_ptr<aura::Window, DanglingUntriaged>>&
   observed_windows() {
     return windows_;
   }
 
  private:
-  std::vector<raw_ptr<aura::Window, VectorExperimental>> windows_;
+  std::vector<raw_ptr<aura::Window, DanglingUntriaged>> windows_;
 };
 
 TEST_F(ShellSurfaceTest, NotifyOnWindowCreation) {
@@ -4418,6 +4428,134 @@ TEST_F(ShellSurfaceTest, SetSystemModalNotAllowed) {
 
   EXPECT_NE(ui::mojom::ModalType::kSystem, shell_surface->GetModalType());
   EXPECT_FALSE(ash::Shell::IsSystemModalWindowOpen());
+}
+
+// A toplevel surface cannot have a menu as its parent.
+TEST_F(ShellSurfaceTest, ToplevelWithMenuParentDisallowed) {
+  std::unique_ptr<ShellSurface> parent_surface =
+      test::ShellSurfaceBuilder({256, 256}).BuildShellSurface();
+  std::unique_ptr<ShellSurface> menu_surface =
+      test::ShellSurfaceBuilder({100, 100})
+          .SetAsMenu()
+          .SetParent(parent_surface.get())
+          .BuildShellSurface();
+  ASSERT_EQ(ash::kShellWindowId_MenuContainer,
+            menu_surface->GetWidget()->GetNativeWindow()->parent()->GetId());
+
+  // The application id keeps a surface with a parent from being treated as an
+  // X11 override-redirect window.
+  std::unique_ptr<ShellSurface> toplevel =
+      test::ShellSurfaceBuilder({256, 256}).SetNoCommit().BuildShellSurface();
+  toplevel->SetApplicationId("toplevel");
+  toplevel->SetParent(menu_surface.get());
+  toplevel->root_surface()->Commit();
+  aura::Window* window = toplevel->GetWidget()->GetNativeWindow();
+  EXPECT_EQ(nullptr, wm::GetTransientParent(window));
+  EXPECT_NE(ash::kShellWindowId_MenuContainer, window->parent()->GetId());
+
+  // A toplevel surface can still have another toplevel as its parent.
+  toplevel->SetParent(parent_surface.get());
+  EXPECT_EQ(parent_surface->GetWidget()->GetNativeWindow(),
+            wm::GetTransientParent(window));
+}
+
+// The menu parent is also dropped if the application id is set after it.
+TEST_F(ShellSurfaceTest, MenuParentDroppedWhenApplicationIdSetLater) {
+  std::unique_ptr<ShellSurface> parent_surface =
+      test::ShellSurfaceBuilder({256, 256}).BuildShellSurface();
+  std::unique_ptr<ShellSurface> menu_surface =
+      test::ShellSurfaceBuilder({100, 100})
+          .SetAsMenu()
+          .SetParent(parent_surface.get())
+          .BuildShellSurface();
+
+  std::unique_ptr<ShellSurface> toplevel =
+      test::ShellSurfaceBuilder({256, 256}).SetNoCommit().BuildShellSurface();
+  toplevel->SetParent(menu_surface.get());
+  toplevel->SetApplicationId("toplevel");
+  toplevel->root_surface()->Commit();
+  aura::Window* window = toplevel->GetWidget()->GetNativeWindow();
+  EXPECT_EQ(nullptr, wm::GetTransientParent(window));
+  EXPECT_NE(ash::kShellWindowId_MenuContainer, window->parent()->GetId());
+}
+
+// A surface without an application id, such as an X11 tooltip, can still have
+// a menu as its parent, as it becomes an override-redirect window.
+TEST_F(ShellSurfaceTest, OverrideRedirectWithMenuParentAllowed) {
+  std::unique_ptr<ShellSurface> parent_surface =
+      test::ShellSurfaceBuilder({256, 256}).BuildShellSurface();
+  std::unique_ptr<ShellSurface> menu_surface =
+      test::ShellSurfaceBuilder({100, 100})
+          .SetAsMenu()
+          .SetParent(parent_surface.get())
+          .BuildShellSurface();
+
+  auto buffer = test::ExoTestHelper::CreateBuffer(gfx::Size(64, 64));
+  auto tooltip_surface = std::make_unique<Surface>();
+  auto tooltip = std::make_unique<ShellSurface>(tooltip_surface.get());
+  tooltip_surface->SetParent(menu_surface->root_surface(), gfx::Point());
+  tooltip_surface->Attach(buffer.get());
+  tooltip_surface->Commit();
+  aura::Window* window = tooltip->GetWidget()->GetNativeWindow();
+  EXPECT_EQ(ash::kShellWindowId_ShelfBubbleContainer,
+            window->parent()->GetId());
+  EXPECT_EQ(menu_surface->GetWidget()->GetNativeWindow(),
+            wm::GetTransientParent(window));
+}
+
+// A system modal surface cannot be placed above the lock screen by using a
+// menu as its parent.
+TEST_F(ShellSurfaceTest, SystemModalWithMenuParentNotAboveLockScreen) {
+  std::unique_ptr<ShellSurface> parent_surface =
+      test::ShellSurfaceBuilder({256, 256}).BuildShellSurface();
+  std::unique_ptr<ShellSurface> menu_surface =
+      test::ShellSurfaceBuilder({100, 100})
+          .SetAsMenu()
+          .SetParent(parent_surface.get())
+          .BuildShellSurface();
+
+  // While the session is blocked, Ash places a system modal window whose
+  // transient parent is in MenuContainer into LockSystemModalContainer.
+  GetSessionControllerClient()->LockScreen();
+  ASSERT_TRUE(menu_surface->GetWidget());
+  ASSERT_EQ(ash::kShellWindowId_MenuContainer,
+            menu_surface->GetWidget()->GetNativeWindow()->parent()->GetId());
+
+  // The application id keeps a surface with a parent from being treated as an
+  // X11 override-redirect window.
+  std::unique_ptr<ShellSurface> modal_surface =
+      test::ShellSurfaceBuilder({256, 256}).SetNoCommit().BuildShellSurface();
+  modal_surface->SetApplicationId("modal");
+  modal_surface->SetSystemModal(true);
+  modal_surface->SetParent(menu_surface.get());
+  modal_surface->root_surface()->Commit();
+  aura::Window* modal_window = modal_surface->GetWidget()->GetNativeWindow();
+  EXPECT_EQ(ui::mojom::ModalType::kSystem, modal_surface->GetModalType());
+  EXPECT_EQ(nullptr, wm::GetTransientParent(modal_window));
+  EXPECT_EQ(ash::kShellWindowId_SystemModalContainer,
+            modal_window->parent()->GetId());
+}
+
+TEST_F(ShellSurfaceTest, SetSystemModalAndSetMenuMutuallyExclusive) {
+  std::unique_ptr<ShellSurface> menu_surface =
+      test::ShellSurfaceBuilder({100, 100}).SetNoCommit().BuildShellSurface();
+  menu_surface->SetPopup();
+  menu_surface->SetMenu();
+  menu_surface->SetSystemModal(true);
+  menu_surface->root_surface()->Commit();
+  EXPECT_NE(ui::mojom::ModalType::kSystem, menu_surface->GetModalType());
+
+  std::unique_ptr<ShellSurface> modal_surface =
+      test::ShellSurfaceBuilder({100, 100})
+          .SetUseSystemModalContainer()
+          .SetNoCommit()
+          .BuildShellSurface();
+  modal_surface->SetSystemModal(true);
+  modal_surface->SetMenu();
+  modal_surface->root_surface()->Commit();
+  EXPECT_EQ(ui::mojom::ModalType::kSystem, modal_surface->GetModalType());
+  EXPECT_NE(aura::client::WINDOW_TYPE_MENU,
+            modal_surface->GetWidget()->GetNativeWindow()->GetType());
 }
 
 TEST_F(ShellSurfaceTest, PipInitialPosition) {
@@ -5292,6 +5430,38 @@ TEST_F(ShellSurfaceTest, TinyOpaqueMaximizedSurfaceFalselyOccludesUnderlying) {
   EXPECT_EQ(kTinyBuffer, attacker->host_window()->bounds().size());
   EXPECT_TRUE(attacker->host_window()->GetTransparent());
   EXPECT_EQ(gfx::SizeF(kTinyBuffer), attacker->root_surface()->content_size());
+}
+
+// A frameless opaque ShellSurface with a small alpha shape exposes underlying
+// windows outside that shape and must not mark them as OCCLUDED.
+TEST_F(ShellSurfaceTest, ShapedOpaqueSurfaceDoesNotOccludeUnderlying) {
+  const gfx::Rect work_area =
+      display::Screen::Get()->GetPrimaryDisplay().work_area();
+
+  std::unique_ptr<aura::Window> victim = CreateToplevelTestWindow(work_area);
+  victim->TrackOcclusionState();
+  ASSERT_EQ(aura::Window::OcclusionState::VISIBLE, victim->GetOcclusionState());
+
+  std::unique_ptr<ShellSurface> attacker =
+      test::ShellSurfaceBuilder(work_area.size())
+          .SetRootFormat(kOpaqueFormat)
+          .BuildShellSurface();
+  ASSERT_TRUE(attacker->root_surface()->FillsBoundsOpaquely());
+
+  attacker->Maximize();
+  EXPECT_EQ(aura::Window::OcclusionState::OCCLUDED,
+            victim->GetOcclusionState());
+
+  // Applying a small shape exposes the underlying window outside the shape.
+  attacker->SetShape(cc::Region(gfx::Rect(0, 0, 4, 4)));
+  attacker->root_surface()->Commit();
+  EXPECT_EQ(aura::Window::OcclusionState::VISIBLE, victim->GetOcclusionState());
+
+  // Clearing the shape restores full-window opaque occlusion.
+  attacker->SetShape(std::nullopt);
+  attacker->root_surface()->Commit();
+  EXPECT_EQ(aura::Window::OcclusionState::OCCLUDED,
+            victim->GetOcclusionState());
 }
 
 TEST_F(ShellSurfaceTest, GetWidgetHitTestMask) {

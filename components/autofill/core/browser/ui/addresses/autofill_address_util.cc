@@ -10,12 +10,12 @@
 #include <array>
 #include <iterator>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/check.h"
 #include "base/containers/to_vector.h"
 #include "base/i18n/language_tag.h"
-#include "base/i18n/tag_converters.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
@@ -205,19 +205,18 @@ std::vector<AutofillAddressUIComponent> GetAddressComponents(
   NOTREACHED();
 }
 
-std::u16string GetEnvelopeStyleAddress(const AutofillProfile& profile,
-                                       const std::string& ui_language_code,
-                                       bool include_recipient,
-                                       bool include_country) {
+std::u16string GetEnvelopeStyleAddress(
+    const AutofillProfile& profile,
+    const base::i18n::LanguageTag& ui_language_code,
+    bool include_recipient,
+    bool include_country) {
   const std::u16string country_code = profile.GetRawInfo(ADDRESS_HOME_COUNTRY);
 
   std::string not_used;
-  std::vector<AutofillAddressUIComponent> components = GetAddressComponents(
-      base::UTF16ToUTF8(country_code),
-      base::i18n::GetLanguageTagFromString(ui_language_code)
-          .value_or(base::i18n::GetKnownLanguageTag("und")),
-      /*enable_field_labels_localization=*/true,
-      /*include_literals=*/true, not_used);
+  std::vector<AutofillAddressUIComponent> components =
+      GetAddressComponents(base::UTF16ToUTF8(country_code), ui_language_code,
+                           /*enable_field_labels_localization=*/true,
+                           /*include_literals=*/true, not_used);
 
   DCHECK(!components.empty());
   // Remove components that evaluate to an empty string.
@@ -277,9 +276,10 @@ std::u16string GetEnvelopeStyleAddress(const AutofillProfile& profile,
   return base::UTF8ToUTF16(address_utf8);
 }
 
-std::u16string GetProfileDescription(const AutofillProfile& profile,
-                                     const std::string& ui_language_code,
-                                     bool include_address_and_contacts) {
+std::u16string GetProfileDescription(
+    const AutofillProfile& profile,
+    const base::i18n::LanguageTag& ui_language_code,
+    bool include_address_and_contacts) {
   // All user-visible fields.
   static constexpr FieldType kDetailsFields[] = {
       NAME_FULL,
@@ -298,14 +298,15 @@ std::u16string GetProfileDescription(const AutofillProfile& profile,
     return profile.GetInfo(NAME_FULL, ui_language_code);
   }
 
-  return profile.ConstructInferredLabel(
-      kDetailsFields, /*num_fields_to_include=*/2, ui_language_code);
+  return profile.ConstructInferredLabel(kDetailsFields,
+                                        /*num_fields_to_include=*/2,
+                                        ui_language_code);
 }
 
 std::vector<ProfileValueDifference> GetProfileDifferenceForUi(
     const AutofillProfile& first_profile,
     const AutofillProfile& second_profile,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   std::vector<ProfileValueDifference> differences_for_ui =
       AutofillProfileComparator::GetProfileDifference(
           first_profile, second_profile,
@@ -348,7 +349,7 @@ std::vector<ProfileValueDifference> GetProfileDifferenceForUi(
 
 std::u16string GetProfileSummaryForMigrationPrompt(
     const AutofillProfile& profile,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   std::vector<FieldType> fields = {
       FieldType::NAME_FULL, FieldType::ADDRESS_HOME_LINE1,
       FieldType::EMAIL_ADDRESS, FieldType::PHONE_HOME_WHOLE_NUMBER};
@@ -494,6 +495,7 @@ AddressUIComponentIconType GetAddressUIComponentIconTypeForFieldType(
     case ADDRESS_HOME_STREET_LOCATION_AND_LOCALITY:
     case ADDRESS_HOME_STREET_LOCATION_AND_LANDMARK:
     case ADDRESS_HOME_DEPENDENT_LOCALITY_AND_LANDMARK:
+    case ADDRESS_HOME_DEPENDENT_SUB_LOCALITY:
     case EMAIL_OR_LOYALTY_MEMBERSHIP_ID:
     case FLIGHT_RESERVATION_FLIGHT_NUMBER:
     case FLIGHT_RESERVATION_TICKET_NUMBER:

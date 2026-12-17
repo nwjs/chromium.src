@@ -314,7 +314,7 @@ class LocationBarView
       security_state::SecurityLevel security_level) const override;
   ui::ImageModel GetLocationIcon(
       LocationIconView::Delegate::IconFetchedCallback on_icon_fetched) override;
-  std::vector<raw_ptr<ContentSettingImageView, VectorExperimental>>&
+  std::vector<raw_ptr<ContentSettingImageView>>&
   GetContentSettingViewsForTest() {
     return content_setting_views_;
   }
@@ -341,8 +341,7 @@ class LocationBarView
                            PrefChangesAddContextButtonVisibility);
   FRIEND_TEST_ALL_PREFIXES(FullWebUIOmniboxInteractiveTest,
                            NativeFocusHandoffKeepsDraftAndSelection);
-  using ContentSettingViews =
-      std::vector<raw_ptr<ContentSettingImageView, VectorExperimental>>;
+  using ContentSettingViews = std::vector<raw_ptr<ContentSettingImageView>>;
 
   void SetRunOmniboxContextMenuForTesting(
       base::RepeatingCallback<void(OmniboxContextMenu*, gfx::Point)> callback) {
@@ -661,6 +660,10 @@ class LocationBarView
   bool in_update_ = false;
 
   SkColor background_color_ = gfx::kPlaceholderColor;
+
+  // This view's bounds in its widget's coordinates when observers were last
+  // notified of a bounds change. See `OnVisibleBoundsChanged()`.
+  gfx::Rect bounds_in_widget_;
 
   // The focus manager associated with this view. The focus manager is expected
   // to outlive this view.

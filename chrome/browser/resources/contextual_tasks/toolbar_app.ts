@@ -43,8 +43,10 @@ export class ContextualTasksToolbarAppElement extends CrLitElement {
         type: Boolean,
         reflect: true,
       },
-      isUserSignedIn_: {type: Boolean},
       onboardingTooltipShowing_: {type: Boolean},
+      // <if expr="not is_android">
+      layoutConstantsVersion_: {type: Number},
+      // </if>
     };
   }
 
@@ -52,16 +54,26 @@ export class ContextualTasksToolbarAppElement extends CrLitElement {
   protected accessor isAiPage_: boolean = loadTimeData.getBoolean('isAiPage');
   protected accessor isAimEligible_: boolean =
       loadTimeData.getBoolean('isAimEligible');
-  protected accessor isUserSignedIn_: boolean =
+  protected readonly isUserSignedIn_: boolean =
       loadTimeData.getBoolean('isSignedIn');
   protected accessor onboardingTooltipShowing_: boolean = false;
+  // <if expr="not is_android">
+  protected accessor layoutConstantsVersion_: number = 0;
+  // </if>
 
   private toolbarBrowserProxy_: ToolbarBrowserProxy =
       ToolbarBrowserProxyImpl.getInstance();
   private toolbarListenerIds_: number[] = [];
+  private onContextMenu_ = (e: Event) => {
+    e.preventDefault();
+  };
 
   override connectedCallback() {
     super.connectedCallback();
+
+    if (loadTimeData.getBoolean('suppressContextMenu')) {
+      this.addEventListener('contextmenu', this.onContextMenu_);
+    }
 
     // <if expr="not is_android">
     ColorChangeUpdater.forDocument().start();
@@ -78,10 +90,18 @@ export class ContextualTasksToolbarAppElement extends CrLitElement {
             this.isAiPage_ = isAiPage;
           }),
     ];
+    // <if expr="not is_android">
+    this.toolbarListenerIds_.push(
+        toolbarCallbackRouter.onLayoutConstantsVersionChanged.addListener(
+            (version: number) => {
+              this.layoutConstantsVersion_ = version;
+            }));
+    // </if>
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.removeEventListener('contextmenu', this.onContextMenu_);
     this.toolbarListenerIds_.forEach(
         id => this.toolbarBrowserProxy_.callbackRouter.removeListener(id));
     this.toolbarListenerIds_ = [];

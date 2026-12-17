@@ -25,6 +25,7 @@
 #include "base/logging.h"
 #include "base/memory/discardable_memory_allocator.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/shared_memory_switch.h"
 #include "base/memory/structured_shared_memory.h"
 #include "base/message_loop/message_pump.h"
 #include "base/message_loop/message_pump_type.h"
@@ -74,7 +75,6 @@
 #include "content/common/content_constants_internal.h"
 #include "content/common/content_switches_internal.h"
 #include "content/common/features.h"
-#include "content/common/main_frame_counter.h"
 #include "content/common/process_priority_tracker.h"
 #include "content/common/pseudonymization_salt.h"
 #include "content/public/common/buildflags.h"
@@ -183,6 +183,7 @@
 
 #if BUILDFLAG(IS_MAC)
 #include "base/mac/mac_util.h"
+#include "base/mac/workgroup.h"
 #include "content/renderer/theme_helper_mac.h"
 #include "third_party/blink/public/platform/mac/web_scrollbar_theme.h"
 #endif
@@ -433,7 +434,8 @@ RenderThreadImpl::DeprecatedGetMainTaskRunner() {
 RenderThreadImpl::RenderThreadImpl(
     const InProcessChildThreadParams& params,
     int32_t client_id,
-    std::unique_ptr<blink::scheduler::WebThreadScheduler> scheduler)
+    std::unique_ptr<blink::scheduler::WebThreadScheduler> scheduler,
+    base::ReadOnlySharedMemoryRegion renderer_process_security_state)
     : ChildThreadImpl(
           base::DoNothing(),
           Options::Builder()
@@ -445,7 +447,7 @@ RenderThreadImpl::RenderThreadImpl(
       main_thread_scheduler_(std::move(scheduler)),
       client_id_(client_id) {
   TRACE_EVENT0("startup", "RenderThreadImpl::Create");
-  Init();
+  Init(std::move(renderer_process_security_state));
 }
 
 namespace {
@@ -478,7 +480,8 @@ RenderThreadImpl::RenderThreadImpl(
   Init();
 }
 
-void RenderThreadImpl::Init() {
+void RenderThreadImpl::Init(
+    base::ReadOnlySharedMemoryRegion renderer_process_security_state) {
   TRACE_EVENT0("startup", "RenderThreadImpl::Init");
 
   SCOPED_UMA_HISTOGRAM_TIMER("Renderer.RenderThreadImpl.Init");
@@ -560,11 +563,12 @@ void RenderThreadImpl::Init() {
   // modify the definition of |ExposeRendererInterfacesToBrowser()| to ensure
   // security review coverage.
   mojo::BinderMap binders;
-  InitializeWebKit(&binders);
+  InitializeWebKit(&binders, std::move(renderer_process_security_state));
 
   vc_manager_ = std::make_unique<blink::WebVideoCaptureImplManager>();
 
   GetContentClient()->renderer()->RenderThreadStarted();
+  WebSecurityPolicy::LockSchemeRegistries();
   ExposeRendererInterfacesToBrowser(weak_factory_.GetWeakPtr(), &binders);
   ExposeInterfacesToBrowser(std::move(binders));
 
@@ -612,8 +616,9 @@ void RenderThreadImpl::Init() {
 #endif
   }
 
-  if (command_line.HasSwitch(switches::kDisableGpuCompositing))
+  if (command_line.HasSwitch(switches::kDisableGpu)) {
     is_gpu_compositing_disabled_ = true;
+  }
 
   // Note that under Linux, the media library will normally already have
   // been initialized by the Zygote before this instance became a Renderer.
@@ -811,11 +816,26 @@ void RenderThreadImpl::InitializeCompositorThread() {
       compositor_task_runner_.get());
 }
 
-void RenderThreadImpl::InitializeWebKit(mojo::BinderMap* binders) {
+void RenderThreadImpl::InitializeWebKit(
+    mojo::BinderMap* binders,
+    base::ReadOnlySharedMemoryRegion renderer_process_security_state) {
   DCHECK(!blink_platform_impl_);
 
   const base::CommandLine& command_line =
       *base::CommandLine::ForCurrentProcess();
+
+  if (!renderer_process_security_state.IsValid()) {
+    CHECK(
+        command_line.HasSwitch(switches::kRendererProcessSecurityStateHandle));
+    auto region_from_switch =
+        base::shared_memory::ReadOnlySharedMemoryRegionFrom(
+            command_line.GetSwitchValueASCII(
+                switches::kRendererProcessSecurityStateHandle));
+    CHECK(region_from_switch);
+    renderer_process_security_state = std::move(*region_from_switch);
+  }
+  blink::WebRuntimeFeatures::InitializeRendererProcessSecurityState(
+      std::move(renderer_process_security_state));
 
 #ifdef ENABLE_VTUNE_JIT_INTERFACE
   if (command_line.HasSwitch(switches::kEnableVtune))
@@ -903,6 +923,7 @@ void RenderThreadImpl::RegisterSchemes() {
       chrome_untrusted_scheme);
   WebSecurityPolicy::RegisterURLSchemeAsAllowingWasmEvalCSP(
       chrome_untrusted_scheme);
+  WebSecurityPolicy::RegisterURLSchemeAsWebUIUntrusted(chrome_untrusted_scheme);
 
   const base::CommandLine& command_line =
       *base::CommandLine::ForCurrentProcess();
@@ -1354,11 +1375,6 @@ void RenderThreadImpl::SetIsIsolatedContext(bool value) {
   blink::SetIsIsolatedContext(value);
 }
 
-void RenderThreadImpl::SetWebUIResourceUrlToCodeCacheMap(
-    const base::flat_map<GURL, int>& resource_map) {
-  blink_platform_impl_->set_webui_resource_to_code_cache_id_map(resource_map);
-}
-
 void RenderThreadImpl::CompositingModeFallbackToSoftware() {
   gpu_->LoseChannel();
   is_gpu_compositing_disabled_ = true;
@@ -1571,6 +1587,13 @@ RenderThreadImpl::GetMediaSequencedTaskRunner() {
   return media_thread_->task_runner();
 }
 
+// static
+gpu::SchedulingPriority RenderThreadImpl::GetGpuWorkerStreamPriority() {
+  return base::FeatureList::IsEnabled(features::kLowPriorityGpuWorkerStream)
+             ? gpu::SchedulingPriority::kLow
+             : kGpuStreamPriorityWorker;
+}
+
 scoped_refptr<viz::RasterContextProvider>
 RenderThreadImpl::SharedCompositorWorkerContextProvider(
     cc::RasterDarkModeFilter* dark_mode_filter) {
@@ -1605,7 +1628,7 @@ RenderThreadImpl::SharedCompositorWorkerContextProvider(
   shared_worker_context_provider_ =
       viz::ContextProviderCommandBuffer::CreateForRaster(
           std::move(gpu_channel_host), kGpuStreamIdWorker,
-          kGpuStreamPriorityWorker,
+          GetGpuWorkerStreamPriority(),
           GURL("chrome://gpu/RenderThreadImpl::CreateOffscreenContext/"
                "RenderWorker"),
           /*automatic_flushes=*/false, /*support_locking=*/true,
@@ -1652,7 +1675,8 @@ void RenderThreadImpl::SharedMediaContextProvider(
   auto shared_memory_limits = gpu::SharedMemoryLimits::ForGPURasterContext();
 
   auto context_provider = viz::ContextProviderCommandBuffer::CreateForRaster(
-      std::move(gpu_channel_host), kGpuStreamIdWorker, kGpuStreamPriorityWorker,
+      std::move(gpu_channel_host), kGpuStreamIdWorker,
+      GetGpuWorkerStreamPriority(),
       GURL("chrome://gpu/RenderThreadImpl::CreateOffscreenContext/"
            "MediaWorker"),
       /*automatic_flushes=*/false, /*support_locking=*/true,
@@ -1695,6 +1719,12 @@ void RenderThreadImpl::OnRendererHidden() {
         base::Process::Priority::kBestEffort);
   }
 
+#if BUILDFLAG(IS_MAC)
+  if (!IsInBrowserProcess()) {
+    base::mac::SetProcessForegroundWorkgroupEnabled(false);
+  }
+#endif
+
   blink_isolates_pressure_listener_.OnRendererHidden();
 #if BUILDFLAG(IS_ANDROID)
   blink::WebMemoryFeatures::SetRendererVisible(false);
@@ -1707,6 +1737,13 @@ void RenderThreadImpl::OnRendererVisible() {
     blink::WebV8Features::SetIsolatePriority(
         base::Process::Priority::kUserBlocking);
   }
+
+#if BUILDFLAG(IS_MAC)
+  if (!IsInBrowserProcess()) {
+    base::mac::SetProcessForegroundWorkgroupEnabled(true);
+  }
+#endif
+
   blink_isolates_pressure_listener_.OnRendererVisible();
 #if BUILDFLAG(IS_ANDROID)
   blink::WebMemoryFeatures::SetRendererVisible(true);
@@ -1720,7 +1757,6 @@ bool RenderThreadImpl::RendererIsBackgrounded() const {
 void RenderThreadImpl::OnRendererBackgrounded() {
   UpdateForegroundCrashKey(/*foreground=*/false);
   main_thread_scheduler_->SetRendererBackgrounded(true);
-  discardable_memory_allocator_->OnBackgrounded();
   base::allocator::PartitionAllocSupport::Get()->OnBackgrounded();
   blink::OnProcessBackgrounded();
 }
@@ -1728,9 +1764,7 @@ void RenderThreadImpl::OnRendererBackgrounded() {
 void RenderThreadImpl::OnRendererForegrounded() {
   UpdateForegroundCrashKey(/*foreground=*/true);
   main_thread_scheduler_->SetRendererBackgrounded(false);
-  discardable_memory_allocator_->OnForegrounded();
-  base::allocator::PartitionAllocSupport::Get()->OnForegrounded(
-      MainFrameCounter::has_main_frame());
+  base::allocator::PartitionAllocSupport::Get()->OnForegrounded();
   blink::OnProcessForegrounded();
   process_foregrounded_count_++;
 }

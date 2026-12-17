@@ -42,6 +42,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -70,6 +71,12 @@ struct SchedulerLoopQuarantineStats;
 enum class QuarantineTaskType {
   kNormal,
   kMojoIPC,
+};
+
+// The entries a branch holds: their number and their total slot size.
+struct SchedulerLoopQuarantineBranchUsage {
+  size_t count = 0;
+  size_t size_in_bytes = 0;
 };
 
 namespace internal {
@@ -245,7 +252,11 @@ class SchedulerLoopQuarantineBranch {
       QuarantineTaskType task_type = QuarantineTaskType::kNormal)
     requires kThreadBound
   {
+    // TODO(crbug.com/586707590): Correct this PA_DCHECK for tests that fork and
+    // change tid.
+#if !PA_BUILDFLAG(IS_POSIX)
     PA_DCHECK(thread_id_ == base::PlatformThread::CurrentId());
+#endif  // !PA_BUILDFLAG(IS_POSIX)
     task_nesting_depth_++;
     // We only un-pause quarantine on entering the outermost task to avoid
     // decrementing `pause_quarantine_` multiple times in nested tasks.
@@ -273,7 +284,11 @@ class SchedulerLoopQuarantineBranch {
       QuarantineTaskType task_type = QuarantineTaskType::kNormal)
     requires kThreadBound
   {
+    // TODO(crbug.com/586707590): Correct this PA_DCHECK for tests that fork and
+    // change tid.
+#if !PA_BUILDFLAG(IS_POSIX)
     PA_DCHECK(thread_id_ == base::PlatformThread::CurrentId());
+#endif  // !PA_BUILDFLAG(IS_POSIX)
     // Both features require allowing scanless purge (and potentially purging)
     // after task execution.
     if (enable_task_controlled_purge_ || pause_in_between_tasks_ ||
@@ -294,6 +309,28 @@ class SchedulerLoopQuarantineBranch {
         --pause_quarantine_;  // Un-pause
       }
     }
+  }
+
+  // Returns whether the next `OnTaskFinish()` call will purge this branch.
+  PA_EXCLUDE_FROM_EXPLICIT_INSTANTIATION
+  PA_ALWAYS_INLINE bool WillPurgeOnTaskFinish()
+    requires kThreadBound
+  {
+    // Always thread-bound; no need to lock.
+    FakeScopedGuard guard(lock_);
+    return (enable_task_controlled_purge_ || pause_in_between_tasks_ ||
+            exclude_non_ipc_tasks_) &&
+           disallow_scanless_purge_ == 1;
+  }
+
+  // Returns the entries held by this branch.
+  PA_EXCLUDE_FROM_EXPLICIT_INSTANTIATION
+  PA_ALWAYS_INLINE SchedulerLoopQuarantineBranchUsage GetUsage()
+    requires kThreadBound
+  {
+    // Always thread-bound; no need to lock.
+    FakeScopedGuard guard(lock_);
+    return {.count = slots_.size(), .size_in_bytes = branch_size_in_bytes_};
   }
 
   // Once called, all the branches stop purging. This means every branch grows

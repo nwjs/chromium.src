@@ -66,6 +66,8 @@ class GlicSidePanelUi
   void SwitchConversation(
       glic::mojom::ConversationInfoPtr info,
       mojom::WebClientHandler::SwitchConversationCallback callback) override;
+  bool ShouldRestoreFocusAfterReload() override;
+  void RestoreFocusAfterReload() override;
 
   // GlicUiEmbedder and Host::Delegate:
   bool IsShowing() const override;
@@ -85,6 +87,8 @@ class GlicSidePanelUi
   bool HasFocus() override;
   bool ActivateBrowser() override;
   void Zoom(mojom::ZoomAction zoom_action, ZoomSource source) override;
+  bool Print() override;
+  bool Find() override;
   bool HasSelectionOverlay() override;
   void CloseSelectionOverlay() override;
   base::WeakPtr<views::View> GetView() override;
@@ -103,6 +107,9 @@ class GlicSidePanelUi
 
   base::CallbackListSubscription panel_visibility_subscription_;
   mojom::PanelState panel_state_;
+  // Set by Close() when the user closed the panel, and read when the side
+  // panel reports that it hid.
+  bool pending_user_close_ = false;
   raw_ptr<Profile> profile_;
   base::WeakPtr<tabs::TabInterface> tab_;
   raw_ref<GlicUiEmbedder::Delegate> delegate_;

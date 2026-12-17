@@ -7,6 +7,7 @@
 
 #include <ole2.h>
 
+#include <stddef.h>
 #include <stdint.h>
 #include <wrl/client.h>
 #include <wrl/implements.h>
@@ -20,7 +21,9 @@
 #include "base/memory/raw_ptr.h"
 #include "base/process/process_handle.h"
 #include "base/run_loop.h"
+#include "base/synchronization/lock.h"
 #include "base/synchronization/waitable_event.h"
+#include "base/thread_annotations.h"
 #include "base/threading/platform_thread.h"
 #include "ui/accessibility/platform/inspect/ax_event_recorder.h"
 #include "ui/accessibility/platform/inspect/ax_inspect.h"
@@ -97,7 +100,7 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXEventRecorderWinUia
 
       ~EventHandler() override;
 
-      void CleanUp();
+      void CleanUp() LOCKS_EXCLUDED(lock_);
 
       // IUIAutomationFocusChangedEventHandler interface.
       IFACEMETHODIMP HandleFocusChangedEvent(
@@ -123,18 +126,46 @@ class COMPONENT_EXPORT(AX_PLATFORM) AXEventRecorderWinUia
                                         UiaChangeInfo* uia_changes,
                                         int changes_count) override;
 
-      // Points to the event recorder to receive notifications.
-      raw_ptr<AXEventRecorderWinUia::Thread> owner_ = nullptr;
-
      private:
-      std::pair<uintptr_t, uintptr_t> allowed_module_address_range_;
+      // Tracks an in-flight non-sentinel event callback while `lock_` is
+      // released for UIA COM queries so `EndCallbackLocked()` runs on all exit
+      // paths.
+      class ScopedActiveCallback {
+       public:
+        explicit ScopedActiveCallback(EventHandler* handler);
+        ScopedActiveCallback(const ScopedActiveCallback&) = delete;
+        ScopedActiveCallback& operator=(const ScopedActiveCallback&) = delete;
+        ~ScopedActiveCallback();
+
+        void Disarm() { handler_ = nullptr; }
+
+       private:
+        raw_ptr<EventHandler> handler_;
+      };
+
+      bool TryBeginCallbackLocked() EXCLUSIVE_LOCKS_REQUIRED(lock_);
+      void EndCallbackLocked() EXCLUSIVE_LOCKS_REQUIRED(lock_);
+
       bool IsCallerFromAllowedModule(void* return_address);
+      std::string GetSenderInfo(IUIAutomationElement* sender)
+          LOCKS_EXCLUDED(lock_);
 
-      std::string GetSenderInfo(IUIAutomationElement* sender);
+      std::pair<uintptr_t, uintptr_t> allowed_module_address_range_;
 
-      Microsoft::WRL::ComPtr<IUIAutomationElement> root_;
+      // Synchronizes COM MTA event callbacks with `CleanUp()` and tracks
+      // in-flight callbacks so `shutdown_sentinel_` does not trigger teardown
+      // before pre-sentinel events finish logging.
+      base::Lock lock_;
 
-      std::vector<int32_t> last_focused_runtime_id_;
+      // Points to the event recorder to receive notifications.
+      raw_ptr<AXEventRecorderWinUia::Thread> owner_ GUARDED_BY(lock_) = nullptr;
+
+      Microsoft::WRL::ComPtr<IUIAutomationElement> root_ GUARDED_BY(lock_);
+
+      std::vector<int32_t> last_focused_runtime_id_ GUARDED_BY(lock_);
+
+      size_t active_callbacks_ GUARDED_BY(lock_) = 0;
+      bool shutdown_sentinel_received_ GUARDED_BY(lock_) = false;
     };
     Microsoft::WRL::ComPtr<EventHandler> uia_event_handler_;
   };

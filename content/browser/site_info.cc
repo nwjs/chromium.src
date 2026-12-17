@@ -7,13 +7,13 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <string_view>
 
 #include "base/command_line.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/memory/safe_ref.h"
 #include "base/no_destructor.h"
 #include "base/strings/strcat.h"
-#include "base/strings/string_split.h"
 #include "base/strings/stringprintf.h"
 #include "content/browser/browser_context_impl.h"
 #include "content/browser/isolated_origin_util.h"
@@ -30,6 +30,7 @@
 #include "content/public/browser/site_isolation_policy.h"
 #include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/web_exposed_isolation_level.h"
+#include "content/public/browser/webui_config_map.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
@@ -44,46 +45,8 @@ namespace content {
 
 namespace {
 
-using WebUIDomains = std::vector<std::string>;
-
 // Holdback flag for the OAC redundant lookup optimization.
 BASE_FEATURE(kOacRedundantLookupHoldback, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Parses the TLD and any lower level domains for WebUI URLs of the form
-// chrome://foo.bar/. Domains are returned in the same order they appear in the
-// host.
-WebUIDomains GetWebUIDomains(const GURL& url) {
-  return base::SplitString(url.host(), ".", base::TRIM_WHITESPACE,
-                           base::SPLIT_WANT_ALL);
-}
-
-// Checks if the `url` is a special case WebUI URL of the form
-// chrome://foo.bar/. Such URLs will employ LockURLs based on their TLD (ie
-// chome://bar/). This will allow WebUI URLs of the above form with common TLDs
-// to share a process whilst maintaining independent SiteURLs to allow for
-// WebUIType differentiation.
-bool IsWebUIAndUsesTLDForProcessLockURL(const GURL& url) {
-  if (!std::ranges::contains(URLDataManagerBackend::GetWebUISchemes(),
-                             url.scheme())) {
-    return false;
-  }
-
-#if !BUILDFLAG(IS_ANDROID)
-  if (features::kInitialWebUIUseSeparateProcess.Get() &&
-      GetContentClient()->browser()->IsInitialWebUIURL(url)) {
-    // If initial WebUIs need to use a different process separate from other
-    // WebUIs, use the full URL for process lock instead of just the TLD.
-    return false;
-  }
-#endif
-
-  WebUIDomains domains = GetWebUIDomains(url);
-  // This only applies to WebUI urls with two or more non-empty domains.
-  return domains.size() >= 2 &&
-         std::ranges::all_of(domains, [](const std::string& domain) {
-           return !domain.empty();
-         });
-}
 
 // URL used for the site URL and lock URL in error page SiteInfo objects.
 GURL GetErrorPageSiteAndLockURL() {
@@ -92,6 +55,26 @@ GURL GetErrorPageSiteAndLockURL() {
 
 GURL SchemeAndHostToSite(std::string_view scheme, std::string_view host) {
   return GURL(base::StrCat({scheme, url::kStandardSchemeSeparator, host}));
+}
+
+// Returns the shared process lock URL for `url` if it is a trusted `chrome://`
+// WebUI whose registered WebUIConfig specifies a `process_lock_host()`. This
+// allows WebUIs that share a process lock host to share a RenderProcessHost
+// while keeping their own site URL (`chrome://<host>/`) for WebUIType
+// differentiation.
+std::optional<GURL> GetWebUIProcessLockURL(const GURL& url) {
+  // Only `chrome://` WebUIs can use a shared process lock host. Other URLs,
+  // including `chrome-untrusted://` WebUIs, use the normal process lock.
+  if (!url.SchemeIs(kChromeUIScheme)) {
+    return std::nullopt;
+  }
+
+  std::optional<std::string_view> lock_host =
+      WebUIConfigMap::GetInstance().GetProcessLockHost(url);
+  if (!lock_host.has_value()) {
+    return std::nullopt;
+  }
+  return SchemeAndHostToSite(kChromeUIScheme, *lock_host);
 }
 
 // Figure out which origin to use for computing site and process lock URLs for
@@ -309,24 +292,22 @@ SiteInfo SiteInfo::Create(const IsolationContext& isolation_context,
       GetContentClient()->browser()->GetEffectiveURL(
           isolation_context.browser_context(), url_info.url);
 
-  // In the case of WebUIs, pass the real URL as an effective URL. It will be
-  // used to compute a SiteInfo's site URL which is the complete WebUI URL,
-  // while the agent_cluster_key_ has a site URL which is the WebUI TLD. This
-  // allows WebUI to continue to differentiate WebUIType via site URL while
-  // allowing WebUI with a shared TLD to share a RenderProcessHost.
-  // TODO(crbug.com/579199089): Remove this and replace it with
-  // WebUIConfig-based process lock configuration.
-  if (IsWebUIAndUsesTLDForProcessLockURL(url_info.url)) {
-    CHECK(!effective_url.has_value());
-    effective_url = url_info.url;
-  }
-
   // If there is an effective URL, compute the effective site URL and override
   // the site_url computed from the AgentClusterKey.
   if (effective_url.has_value()) {
     site_url =
         GetAgentClusterKeyForURL(isolation_context, url_info, effective_url)
             .GetURL();
+  }
+
+  // Allow WebUIs whose WebUIConfig specifies a shared process lock host to
+  // share a RenderProcessHost while keeping their own site URL
+  // (`chrome://<host>/`) as `site_url` to differentiate WebUIType.
+  if (std::optional<GURL> webui_lock_url =
+          GetWebUIProcessLockURL(url_info.url)) {
+    CHECK(!effective_url.has_value());
+    agent_cluster_key = AgentClusterKey::CreateSiteKeyed(
+        *webui_lock_url, AgentClusterKey::OACStatus::kSiteKeyedByDefault);
   }
 
   BrowserContext* browser_context = isolation_context.browser_context();
@@ -354,12 +335,16 @@ SiteInfo SiteInfo::Create(const IsolationContext& isolation_context,
   // same-origin window.open popups could mismatch the opener process if the
   // policy changes mid-session. Consider unifying JIT and V8 optimization
   // state caching.
-  is_jitless =
-      is_jitless || GetContentClient()->browser()->IsJitDisabledForSite(
-                        browser_context, agent_cluster_url_or_default);
-  are_v8_optimizations_disabled = CheckShouldDisableV8Optimization(
-      browser_context, isolation_context.browsing_instance_id(),
-      url_info.process_selection_user_data, agent_cluster_url_or_default);
+  // Privileged WebContents (e.g. Glic side panel) should not derive JIT or V8
+  // optimization policies from user site settings.
+  if (!url_info.embedder_isolation_info.is_privileged()) {
+    is_jitless =
+        is_jitless || GetContentClient()->browser()->IsJitDisabledForSite(
+                          browser_context, agent_cluster_url_or_default);
+    are_v8_optimizations_disabled = CheckShouldDisableV8Optimization(
+        browser_context, isolation_context.browsing_instance_id(),
+        url_info.process_selection_user_data, agent_cluster_url_or_default);
+  }
 
   if (!storage_partition_config.has_value()) {
     storage_partition_config =
@@ -478,8 +463,10 @@ SiteInfo::SiteInfo(const AgentClusterKey& agent_cluster_key,
       browser_context_id_(browser_context_id),
       embedder_isolation_info_(embedder_isolation_info),
       shard_(shard) {
-  CHECK(is_sandboxed_ || unique_sandbox_id_ == UrlInfo::kInvalidUniqueSandboxId,
-        base::NotFatalUntil::M160);
+  // TODO(crbug.com/582849944): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(is_sandboxed_ ||
+         unique_sandbox_id_ == UrlInfo::kInvalidUniqueSandboxId);
   CHECK((oac_status() != AgentClusterKey::OACStatus::kOriginKeyedByHeader &&
          oac_status() != AgentClusterKey::OACStatus::kOriginKeyedByDefault) ||
             agent_cluster_key_.IsOriginKeyed(),
@@ -612,6 +599,10 @@ bool SiteInfo::IsSandboxed() const {
 
 bool SiteInfo::IsGuest() const {
   return is_guest_;
+}
+
+bool SiteInfo::IsErrorPage() const {
+  return site_url_ == GetErrorPageSiteAndLockURL();
 }
 
 bool SiteInfo::IsWebUI() const {
@@ -862,7 +853,8 @@ bool SiteInfo::ShouldUseProcessPerSite(BrowserContext* browser_context) const {
   // Returns true if we should use the process-per-site model.  This will be
   // the case if the --process-per-site switch is specified, or in
   // process-per-site-instance for particular sites (e.g., NTP). Note that
-  // --single-process is handled in ShouldTryToUseExistingProcessHost.
+  // --single-process is handled in
+  // `RenderProcessHost::IsProcessLimitReached()`.
   const base::CommandLine& command_line =
       *base::CommandLine::ForCurrentProcess();
   if (command_line.HasSwitch(switches::kProcessPerSite)) {
@@ -872,7 +864,7 @@ bool SiteInfo::ShouldUseProcessPerSite(BrowserContext* browser_context) const {
   // Error pages should use process-per-site model, as it is useful to
   // consolidate them to minimize resource usage and there is no security
   // drawback to combining them all in the same process.
-  if (is_error_page()) {
+  if (IsErrorPage()) {
     return true;
   }
 
@@ -918,10 +910,6 @@ void SiteInfo::WriteIntoTrace(perfetto::TracedValue context) const {
   dict.Add("shard", SiteShardToString(shard_));
 }
 
-bool SiteInfo::is_error_page() const {
-  return site_url_ == GetErrorPageSiteAndLockURL();
-}
-
 // static
 AgentClusterKey SiteInfo::GetAgentClusterKeyForURL(
     const IsolationContext& isolation_context,
@@ -938,24 +926,6 @@ AgentClusterKey SiteInfo::GetAgentClusterKeyForURL(
   if (url.SchemeIs(kChromeErrorScheme)) {
     return AgentClusterKey::CreateSiteKeyed(
         GetErrorPageSiteAndLockURL(),
-        AgentClusterKey::OACStatus::kSiteKeyedByDefault);
-  }
-
-  // For WebUI URLs of the form chrome://foo.bar/, return a site-keyed
-  // AgentClusterKey with a URL based on the TLD (ie chrome://bar/) when
-  // there is no effective URL passed. When an effective URL is passed, which
-  // will be the case when computing the site URL for the WebUI's SiteInfo,
-  // proceed with regular computations. This allows WebUI to continue to
-  // differentiate WebUIType via SiteURL while allowing WebUI with a shared TLD
-  // to share a RenderProcessHost.
-  // TODO(crbug.com/579199089): Remove this and replace it with
-  // WebUIConfig-based process lock configuration.
-  if (IsWebUIAndUsesTLDForProcessLockURL(url_info.url) &&
-      !effective_url.has_value()) {
-    WebUIDomains host_domains = GetWebUIDomains(url_info.url);
-    return AgentClusterKey::CreateSiteKeyed(
-        GURL(base::StrCat({url_info.url.scheme(), url::kStandardSchemeSeparator,
-                           host_domains.back()})),
         AgentClusterKey::OACStatus::kSiteKeyedByDefault);
   }
 
@@ -1024,12 +994,18 @@ AgentClusterKey SiteInfo::GetAgentClusterKeyForURL(
       url_info.oac_header_request.value_or(
           isolation_context.default_isolation_state());
 
-  // We want to skip process-isolation if this is an ad URL without an explicit
-  // header.
+  // Skip process isolation for an ad URL without an explicit OAC header.
+  // `is_ad_tagged_for_site_keying` is only set after checking
+  // AreAdsExcludedFromOriginKeyedProcesses(), or from an existing site-keyed by
+  // default lock when PerformJailAndCitadelChecks() recomputes the expected
+  // ProcessLock. We explicitly do not re-evaluate
+  // AreAdsExcludedFromOriginKeyedProcesses() here, since its policy inputs can
+  // change mid-session after the decision or lock was established. Check the
+  // feature last, since it activates the field trial.
   if (url_info.is_ad_tagged_for_site_keying &&
-      base::FeatureList::IsEnabled(features::kExcludeAdsFromOriginIsolation) &&
       !url_info.oac_header_request.has_value() &&
-      oac_isolation_state.is_origin_agent_cluster()) {
+      oac_isolation_state.is_origin_agent_cluster() &&
+      base::FeatureList::IsEnabled(features::kExcludeAdsFromOriginIsolation)) {
     oac_isolation_state =
         OriginAgentClusterIsolationState::CreateForOriginAgentCluster(
             /*had_oac_request=*/false,
@@ -1431,7 +1407,15 @@ SiteShard SiteInfo::GetShardForUrlInfo(BrowserContext* browser_context,
     return SiteShard::kDefault;
   }
 
-  return browser_context_impl->GetShardForSite(net::SchemefulSite(url));
+  // A trailing dot shouldn't be able to move a site out of its shard: if
+  // https://foo.com is in a shard, https://foo.com. should be in the same
+  // shard. net::SchemefulSite preserves the trailing dot, so strip it before
+  // the lookup. Configured sites never have a trailing dot (see
+  // BrowserContextImpl::SetSitesForEmbedderShard()).
+  const std::optional<GURL> url_without_trailing_dot =
+      IsolatedOriginUtil::RemoveTrailingDotFromUrlIfNecessary(url);
+  return browser_context_impl->GetShardForSite(
+      net::SchemefulSite(url_without_trailing_dot.value_or(url)));
 }
 
 // static

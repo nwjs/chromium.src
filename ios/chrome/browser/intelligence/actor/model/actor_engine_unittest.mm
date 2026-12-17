@@ -5,7 +5,6 @@
 #import "ios/chrome/browser/intelligence/actor/model/actor_engine.h"
 
 #import "base/functional/callback_helpers.h"
-#import "base/memory/raw_ref.h"
 #import "base/memory/weak_ptr.h"
 #import "base/run_loop.h"
 #import "base/test/bind.h"
@@ -32,14 +31,16 @@
 #import "ios/chrome/browser/intelligence/actor/model/actor_task.h"
 #import "ios/chrome/browser/intelligence/actor/model/actor_web_state_policy_decider.h"
 #import "ios/chrome/browser/intelligence/actor/public/actor_types.h"
+#import "ios/chrome/browser/intelligence/actor/test/controllable_actor_tool.h"
 #import "ios/chrome/browser/intelligence/actor/test/fake_actor_task_intervention_delegate.h"
 #import "ios/chrome/browser/intelligence/actor/tools/model/actor_task_form_filling_handler.h"
-#import "ios/chrome/browser/intelligence/actor/tools/model/actor_tool.h"
 #import "ios/chrome/browser/intelligence/actor/tools/model/actor_tool_factory.h"
 #import "ios/chrome/browser/intelligence/actor/tools/model/actor_tool_request.h"
 #import "ios/chrome/browser/intelligence/actor/tools/model/tool_controller.h"
 #import "ios/chrome/browser/intelligence/actor/tools/model/tool_delegate.h"
+#import "ios/chrome/browser/intelligence/actor/tools/public/actor_tool_types.h"
 #import "ios/chrome/browser/intelligence/actor/tools/public/metrics.h"
+#import "ios/chrome/browser/intelligence/actor/tools/utils/profile_context_resolver.h"
 #import "ios/chrome/browser/intelligence/actor/util/actor_test_utils.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/origin_gating/model/origin_gating_service_factory.h"
@@ -67,66 +68,6 @@ constexpr char kSourceUrl[] = "https://safe.com";
 TaskSourceInfo TestSource() {
   return TaskSourceInfo(TaskSourceInfo::Client::kTest, /*id=*/std::nullopt);
 }
-
-// State shared between a test and the `ControllableActorTool`s it creates,
-// letting the test complete validation and execution by hand.
-struct ControllableToolHooks {
-  // Completes the pending `Validate()` call when run.
-  ToolExecutionCallback validate_callback;
-  // Completes the pending `Execute()` call when run.
-  ToolExecutionCallback execute_callback;
-  // If set, run synchronously from within `Execute()`.
-  base::OnceClosure on_execute;
-  // Whether the most recently created tool has been destroyed.
-  bool tool_destroyed = false;
-};
-
-// A tool that only completes validation and execution when the test runs the
-// callbacks stored in its `ControllableToolHooks`.
-class ControllableActorTool : public ActorTool {
- public:
-  explicit ControllableActorTool(ControllableToolHooks& hooks) : hooks_(hooks) {
-    hooks_->tool_destroyed = false;
-  }
-  ~ControllableActorTool() override { hooks_->tool_destroyed = true; }
-
-  void Validate(ToolExecutionCallback callback) override {
-    hooks_->validate_callback = std::move(callback);
-  }
-
-  void Execute(ToolExecutionCallback callback) override {
-    hooks_->execute_callback = std::move(callback);
-    if (hooks_->on_execute) {
-      std::move(hooks_->on_execute).Run();
-    }
-  }
-
-  base::WeakPtr<web::WebState> GetTargetWebState() const override {
-    return nullptr;
-  }
-  ToolType GetToolType() const override { return ToolType::kWait; }
-  std::string DebugString() const override { return "ControllableActorTool"; }
-
- private:
-  const raw_ref<ControllableToolHooks> hooks_;
-};
-
-// Creates `ControllableActorTool`s bound to `hooks`.
-class ControllableActorToolFactory : public ActorToolFactory {
- public:
-  ControllableActorToolFactory(ProfileIOS* profile,
-                               ControllableToolHooks& hooks)
-      : ActorToolFactory(profile), hooks_(hooks) {}
-
-  base::expected<std::unique_ptr<ActorTool>, ToolExecutionResult> CreateTool(
-      const ActorToolRequest& request,
-      ToolDelegate* tool_delegate) override {
-    return std::make_unique<ControllableActorTool>(*hooks_);
-  }
-
- private:
-  const raw_ref<ControllableToolHooks> hooks_;
-};
 
 struct DelegateCall {
   ToolType tool_type;
@@ -173,10 +114,13 @@ class ActorEngineTest : public PlatformTest {
     profile_ = TestProfileIOS::Builder().Build();
     journal_ = std::make_unique<AggregatedJournal>();
     tool_factory_ = CreateToolFactory();
+    profile_context_resolver_ =
+        std::make_unique<ProfileContextResolver>(profile_.get());
     task_ = std::make_unique<ActorTask>(
         ActorTaskId(1), "Test Task", TestSource(),
         /*allow_incognito_web_states=*/false, journal_.get(),
-        tool_factory_.get(), BrowserListFactory::GetForProfile(profile_.get()),
+        tool_factory_.get(), profile_context_resolver_.get(),
+        BrowserListFactory::GetForProfile(profile_.get()),
         /*policy_checker=*/nullptr, base::DoNothing());
     engine_ = std::make_unique<ActorEngine>(&execution_updates_delegate_,
                                             task_.get());
@@ -185,6 +129,7 @@ class ActorEngineTest : public PlatformTest {
   void TearDown() override {
     engine_.reset();
     task_.reset();
+    profile_context_resolver_.reset();
     tool_factory_.reset();
     journal_.reset();
     profile_.reset();
@@ -207,6 +152,10 @@ class ActorEngineTest : public PlatformTest {
     engine_->action_results_.push_back(std::move(result));
   }
 
+  void PushActionToSequence(std::unique_ptr<ActorToolRequest> action) {
+    engine_->action_sequence_.push_back(std::move(action));
+  }
+
   const std::vector<ActionResult>& GetActionResults() const {
     return engine_->action_results_;
   }
@@ -215,6 +164,10 @@ class ActorEngineTest : public PlatformTest {
 
   ToolController* GetToolController() const {
     return engine_->tool_controller_.get();
+  }
+
+  bool HasTaskDeferredFinishToolInvoke() const {
+    return !task_->engine().deferred_finish_tool_invoke_.is_null();
   }
 
   // Runs tasks until the current tool is executing. Returns false on timeout.
@@ -238,6 +191,7 @@ class ActorEngineTest : public PlatformTest {
   std::unique_ptr<TestProfileIOS> profile_;
   std::unique_ptr<AggregatedJournal> journal_;
   std::unique_ptr<ActorToolFactory> tool_factory_;
+  std::unique_ptr<ProfileContextResolver> profile_context_resolver_;
   std::unique_ptr<ActorTask> task_;
   MockActorEngineExecutionUpdatesDelegate execution_updates_delegate_;
   std::unique_ptr<ActorEngine> engine_;
@@ -271,22 +225,6 @@ TEST_F(ActorEngineTest, SetInterventionDelegateForwarding) {
   EXPECT_TRUE(delegate.cancelSuggestionSelectionCalled);
 
   task_->SetInterventionDelegate(nil);
-}
-
-// Tests that ToolDelegate InterruptFromTool and UninterruptFromTool change
-// task state properly.
-TEST_F(ActorEngineTest, ToolDelegateInterruptAndUninterrupt) {
-  ToolDelegate* tool_delegate = engine_.get();
-  base::test::TestFuture<std::vector<ActionResult>> future;
-  task_->Act({}, "test update", future.GetCallback());
-  EXPECT_TRUE(future.Wait());
-  ASSERT_EQ(task_->GetState(), ActorTaskState::kReflecting);
-
-  tool_delegate->InterruptFromTool();
-  EXPECT_EQ(task_->GetState(), ActorTaskState::kWaitingOnUser);
-
-  tool_delegate->UninterruptFromTool();
-  EXPECT_EQ(task_->GetState(), ActorTaskState::kActing);
 }
 
 // Tests that a single action executing successfully completes the engine
@@ -495,6 +433,7 @@ TEST_F(ActorEngineTest, InProgressActionIndex) {
 // overwrites a previously recorded success for the same action (e.g., if a
 // post-invoke step fails).
 TEST_F(ActorEngineTest, CompleteActionsOverwrite) {
+  PushActionToSequence(MakeSuccessfulActorToolRequest());
   PushActionResult(ActionResult(ToolExecutionResult::Ok()));
   SetNextActionIndex(1);
 
@@ -685,8 +624,8 @@ TEST_F(ActorEngineTest,
   EXPECT_EQ(decision.attribution, origin_gating::DecisionSource::kNoVerdict);
 }
 
-// Test fixture for `FailCurrentTool()`, driving a tool whose validation and
-// execution are completed by hand.
+// Test fixture for `FailCurrentTool()` and tool interrupts, driving a tool
+// whose validation and execution are completed by hand.
 class ActorEngineFailCurrentToolTest : public ActorEngineTest {
  protected:
   std::unique_ptr<ActorToolFactory> CreateToolFactory() override {
@@ -708,6 +647,20 @@ class ActorEngineFailCurrentToolTest : public ActorEngineTest {
     ASSERT_NO_FATAL_FAILURE(StartAction(std::move(callback)));
     CompleteValidation(ToolExecutionResult::Ok());
     ASSERT_TRUE(WaitForToolInvoking());
+  }
+
+  // Starts a single-action sequence through `task_`, so that the task is
+  // acting. Returns once the tool is executing.
+  void StartTaskActionAndWaitForExecuting() {
+    std::vector<std::unique_ptr<ActorToolRequest>> actions;
+    actions.push_back(MakeSuccessfulActorToolRequest());
+    task_->Act(std::move(actions), "test update", base::DoNothing());
+    ASSERT_TRUE(base::test::RunUntil(
+        [this]() { return !hooks_.validate_callback.is_null(); }));
+    CompleteValidation(ToolExecutionResult::Ok());
+    ASSERT_TRUE(base::test::RunUntil(
+        [this]() { return !hooks_.execute_callback.is_null(); }));
+    ASSERT_EQ(task_->GetState(), ActorTaskState::kActing);
   }
 
   void CompleteValidation(ToolExecutionResult result) {
@@ -843,6 +796,202 @@ TEST_F(ActorEngineFailCurrentToolTest, FailCurrentToolDoesNotLeakIntoNextTool) {
   std::vector<ActionResult> results = future.Take();
   ASSERT_EQ(results.size(), 1U);
   EXPECT_TRUE(results[0].tool_result.IsOk());
+}
+
+// Tests that a tool interrupt posted after the tool is failed is dropped once
+// the tool completes.
+TEST_F(ActorEngineFailCurrentToolTest, InterruptFromToolDroppedAfterFailure) {
+  base::test::TestFuture<std::vector<ActionResult>> future;
+  ASSERT_NO_FATAL_FAILURE(StartActionAndWaitForInvoking(future.GetCallback()));
+  ASSERT_EQ(task_->GetState(), ActorTaskState::kInit);
+
+  engine_->FailCurrentTool(
+      mojom::ActionResultCode::kTriggeredNavigationBlocked);
+  engine_->InterruptFromTool();
+
+  ASSERT_TRUE(future.Wait());
+  EXPECT_EQ(task_->GetState(), ActorTaskState::kInit);
+}
+
+// Tests that tool interrupts move an acting task to `kWaitingOnUser` and back
+// only once the posted tasks run.
+TEST_F(ActorEngineFailCurrentToolTest, ToolDelegateInterruptAndUninterrupt) {
+  ASSERT_NO_FATAL_FAILURE(StartTaskActionAndWaitForExecuting());
+  ToolDelegate& tool_delegate = task_->engine();
+
+  tool_delegate.InterruptFromTool();
+  EXPECT_EQ(task_->GetState(), ActorTaskState::kActing);
+  ASSERT_TRUE(base::test::RunUntil([this]() {
+    return task_->GetState() == ActorTaskState::kWaitingOnUser;
+  }));
+
+  tool_delegate.UninterruptFromTool();
+  EXPECT_EQ(task_->GetState(), ActorTaskState::kWaitingOnUser);
+  EXPECT_TRUE(base::test::RunUntil(
+      [this]() { return task_->GetState() == ActorTaskState::kActing; }));
+}
+
+// Tests that a tool interrupt posted before the engine is cancelled is dropped.
+TEST_F(ActorEngineFailCurrentToolTest,
+       ToolDelegateInterruptDroppedAfterCancel) {
+  ASSERT_NO_FATAL_FAILURE(StartActionAndWaitForInvoking(base::DoNothing()));
+  ASSERT_EQ(task_->GetState(), ActorTaskState::kInit);
+
+  engine_->InterruptFromTool();
+  engine_->CancelOngoingAndPendingActions(
+      ActorEngine::EngineResult::kCancelled);
+  // Drain the sequence, since dropped work has no observable signal.
+  FlushCurrentSequence();
+
+  EXPECT_EQ(task_->GetState(), ActorTaskState::kInit);
+}
+
+// Tests that a tool uninterrupt posted before the engine is cancelled is
+// dropped.
+TEST_F(ActorEngineFailCurrentToolTest,
+       ToolDelegateUninterruptDroppedAfterCancel) {
+  ASSERT_NO_FATAL_FAILURE(StartActionAndWaitForInvoking(base::DoNothing()));
+  engine_->InterruptFromTool();
+  ASSERT_TRUE(base::test::RunUntil([this]() {
+    return task_->GetState() == ActorTaskState::kWaitingOnUser;
+  }));
+
+  engine_->UninterruptFromTool();
+  engine_->CancelOngoingAndPendingActions(
+      ActorEngine::EngineResult::kCancelled);
+  // Drain the sequence, since dropped work has no observable signal.
+  FlushCurrentSequence();
+
+  EXPECT_EQ(task_->GetState(), ActorTaskState::kWaitingOnUser);
+}
+
+// Tests that a tool interrupt and uninterrupt posted back-to-back run in order.
+TEST_F(ActorEngineFailCurrentToolTest,
+       ToolDelegateInterruptAndUninterruptRunInOrder) {
+  ASSERT_NO_FATAL_FAILURE(StartActionAndWaitForInvoking(base::DoNothing()));
+  ASSERT_EQ(task_->GetState(), ActorTaskState::kInit);
+
+  engine_->InterruptFromTool();
+  engine_->UninterruptFromTool();
+
+  // If run in reverse, the uninterrupt is ignored and the task never acts.
+  EXPECT_TRUE(base::test::RunUntil(
+      [this]() { return task_->GetState() == ActorTaskState::kActing; }));
+}
+
+// Tests that if a tool finishes while the owning task is in `kWaitingOnUser`,
+// `FinishedToolInvoke` is deferred until the task exits `kWaitingOnUser`.
+TEST_F(ActorEngineFailCurrentToolTest,
+       ToolCompletionWhileWaitingOnUserIsDeferredUntilUninterrupted) {
+  FakeActorTaskInterventionDelegate* intervention_delegate =
+      [[FakeActorTaskInterventionDelegate alloc] init];
+  task_->SetInterventionDelegate(intervention_delegate);
+
+  std::vector<std::unique_ptr<ActorToolRequest>> actions;
+  actions.push_back(MakeSuccessfulActorToolRequest());
+  base::test::TestFuture<std::vector<ActionResult>> act_future;
+  task_->Act(std::move(actions), "Acting", act_future.GetCallback());
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [this]() { return !hooks_.validate_callback.is_null(); }));
+  CompleteValidation(ToolExecutionResult::Ok());
+  ASSERT_TRUE(base::test::RunUntil(
+      [this]() { return !hooks_.execute_callback.is_null(); }));
+
+  // Enter `kWaitingOnUser` via navigation confirmation request.
+  base::test::TestFuture<bool> confirm_future;
+  task_->RequestUserConfirmationForNavigation(
+      url::Origin::Create(GURL("https://example.com")),
+      confirm_future.GetCallback());
+  ASSERT_EQ(ActorTaskState::kWaitingOnUser, task_->GetState());
+
+  // Complete the tool while the task is still waiting on the user.
+  CompleteExecution(ToolExecutionResult::Ok());
+  ASSERT_TRUE(base::test::RunUntil(
+      [this]() { return HasTaskDeferredFinishToolInvoke(); }));
+  EXPECT_FALSE(act_future.IsReady());
+
+  // Once the user confirms, the deferred tool completion runs and finishes
+  // `Act()`.
+  [intervention_delegate runNavigationConfirmationCompletion:YES];
+  EXPECT_TRUE(confirm_future.Get());
+  const std::vector<ActionResult>& results = act_future.Get();
+  ASSERT_EQ(1u, results.size());
+  EXPECT_TRUE(results[0].tool_result.IsOk());
+}
+
+// Tests that if the task re-enters `kWaitingOnUser` before
+// `FlushDeferredFinishToolInvoke` runs, the next action remains deferred until
+// the second confirmation resolves.
+TEST_F(ActorEngineFailCurrentToolTest,
+       ToolCompletionDeferredAcrossReenteredWaitingOnUser) {
+  FakeActorTaskInterventionDelegate* intervention_delegate =
+      [[FakeActorTaskInterventionDelegate alloc] init];
+  task_->SetInterventionDelegate(intervention_delegate);
+
+  std::vector<std::unique_ptr<ActorToolRequest>> actions;
+  actions.push_back(MakeSuccessfulActorToolRequest());
+  actions.push_back(MakeSuccessfulActorToolRequest());
+  base::test::TestFuture<std::vector<ActionResult>> act_future;
+  task_->Act(std::move(actions), "Acting", act_future.GetCallback());
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [this]() { return !hooks_.validate_callback.is_null(); }));
+  CompleteValidation(ToolExecutionResult::Ok());
+  ASSERT_TRUE(base::test::RunUntil(
+      [this]() { return !hooks_.execute_callback.is_null(); }));
+
+  // Enter `kWaitingOnUser` via the first navigation confirmation request.
+  base::test::TestFuture<bool> first_confirm_future;
+  task_->RequestUserConfirmationForNavigation(
+      url::Origin::Create(GURL("https://example.com")),
+      first_confirm_future.GetCallback());
+  ASSERT_EQ(ActorTaskState::kWaitingOnUser, task_->GetState());
+
+  // Complete the first tool while the task is waiting on the user.
+  CompleteExecution(ToolExecutionResult::Ok());
+  ASSERT_TRUE(base::test::RunUntil(
+      [this]() { return HasTaskDeferredFinishToolInvoke(); }));
+  EXPECT_FALSE(act_future.IsReady());
+
+  // Resolve the first confirmation, which transitions back to `kActing` and
+  // posts `FlushDeferredFinishToolInvoke()`.
+  [intervention_delegate runNavigationConfirmationCompletion:YES];
+  EXPECT_TRUE(first_confirm_future.Get());
+  ASSERT_EQ(ActorTaskState::kActing, task_->GetState());
+  ASSERT_TRUE(HasTaskDeferredFinishToolInvoke());
+
+  // Re-enter `kWaitingOnUser` before `FlushDeferredFinishToolInvoke()` runs.
+  base::test::TestFuture<bool> second_confirm_future;
+  task_->RequestUserConfirmationForNavigation(
+      url::Origin::Create(GURL("https://other.example")),
+      second_confirm_future.GetCallback());
+  ASSERT_EQ(ActorTaskState::kWaitingOnUser, task_->GetState());
+
+  // Allow the queued `FlushDeferredFinishToolInvoke()` task to run; it must
+  // keep the completion (and therefore the next action) deferred.
+  RunAlreadyPostedTasks();
+  EXPECT_TRUE(HasTaskDeferredFinishToolInvoke());
+  EXPECT_TRUE(hooks_.validate_callback.is_null());
+  EXPECT_FALSE(act_future.IsReady());
+
+  // Once the second confirmation resolves, the deferred completion runs and
+  // starts the next action.
+  [intervention_delegate runNavigationConfirmationCompletion:YES];
+  EXPECT_TRUE(second_confirm_future.Get());
+
+  ASSERT_TRUE(base::test::RunUntil(
+      [this]() { return !hooks_.validate_callback.is_null(); }));
+  EXPECT_FALSE(HasTaskDeferredFinishToolInvoke());
+  CompleteValidation(ToolExecutionResult::Ok());
+  ASSERT_TRUE(base::test::RunUntil(
+      [this]() { return !hooks_.execute_callback.is_null(); }));
+  CompleteExecution(ToolExecutionResult::Ok());
+
+  const std::vector<ActionResult>& results = act_future.Get();
+  ASSERT_EQ(2u, results.size());
+  EXPECT_TRUE(results[0].tool_result.IsOk());
+  EXPECT_TRUE(results[1].tool_result.IsOk());
 }
 
 class ActorEngineOriginGatingTest : public ActorEngineTest {
@@ -1431,7 +1580,7 @@ TEST_F(ActorEngineOriginGatingTest, BlocksUrlBlockedByEnterprisePolicy) {
 
   ActorTask task(ActorTaskId(2), "Policy Task", TestSource(),
                  /*allow_incognito_web_states=*/false, journal_.get(),
-                 tool_factory_.get(),
+                 tool_factory_.get(), profile_context_resolver_.get(),
                  BrowserListFactory::GetForProfile(profile_.get()),
                  &policy_checker, base::DoNothing());
   origin_gating::OriginGatingChecker* checker =
@@ -1477,7 +1626,7 @@ TEST_F(ActorEngineOriginGatingTest,
 
   ActorTask task(ActorTaskId(2), "Policy Task", TestSource(),
                  /*allow_incognito_web_states=*/false, journal_.get(),
-                 tool_factory_.get(),
+                 tool_factory_.get(), profile_context_resolver_.get(),
                  BrowserListFactory::GetForProfile(profile_.get()),
                  &policy_checker, base::DoNothing());
   origin_gating::OriginGatingChecker* checker =
@@ -1640,4 +1789,623 @@ TEST_F(ActorEngineOriginGatingTest,
             origin_gating::DecisionSource::kCacheWithoutUserConfirmation);
 }
 
+// Tests that when the navigation confirmation callback approves an ungranted
+// cross-origin redirect, the navigation succeeds and the approved origin is
+// cached in `OriginGatingCache` so subsequent navigations to that origin do not
+// re-query the callback.
+TEST_F(ActorEngineOriginGatingTest,
+       Act_NavigationConfirmationApprovedCachesOrigin) {
+  int confirmation_call_count = 0;
+  task_->SetNavigationConfirmationCallback(base::BindLambdaForTesting(
+      [&](const url::Origin& origin,
+          NavigationConfirmationDecisionCallback callback) {
+        ++confirmation_call_count;
+        EXPECT_EQ(origin,
+                  url::Origin::Create(GURL("https://critic-approved.com")));
+        std::move(callback).Run(/*permission_granted=*/true);
+      }));
+
+  ControlledTab tab = AddControlledTab(GURL("https://safe.com"));
+  tab.navigation_manager->set_simulated_response_url(
+      GURL("https://critic-approved.com/landing"));
+
+  optimization_guide::proto::Action action;
+  action.mutable_navigate()->set_url("https://new-destination.com/welcome");
+  action.mutable_navigate()->set_tab_id(tab.tab_id);
+
+  std::vector<std::unique_ptr<ActorToolRequest>> actions;
+  actions.push_back(std::make_unique<ActorToolRequest>(action));
+  base::test::TestFuture<std::vector<ActionResult>> future;
+  task_->Act(std::move(actions), "Navigating", future.GetCallback());
+  const std::vector<ActionResult>& results = future.Get();
+
+  ASSERT_EQ(1u, results.size());
+  EXPECT_TRUE(results[0].tool_result.IsOk());
+  EXPECT_EQ(1, confirmation_call_count);
+
+  origin_gating::OriginGatingChecker* task_checker =
+      task_->engine().GetOriginGatingChecker();
+  ASSERT_NE(task_checker, nullptr);
+
+  // A subsequent navigation response to the same origin should be resolved by
+  // `kCacheWithoutUserConfirmation` without invoking the callback again.
+  base::test::TestFuture<std::unique_ptr<origin_gating::GatingDecisionContext>,
+                         origin_gating::GatingDecision>
+      cached_future;
+  task_checker->ComputeGatingDecision(
+      std::make_unique<origin_gating::GatingDecisionContext>(),
+      origin_gating::GateableEvent(origin_gating::NavigationResponseEvent{
+          .source = GURL("https://safe.com"),
+          .destination = GURL("https://critic-approved.com/checkout")}),
+      cached_future.GetCallback());
+
+  const origin_gating::GatingDecision& cached_decision = cached_future.Get<1>();
+  EXPECT_TRUE(cached_decision.is_allowed);
+  EXPECT_EQ(cached_decision.attribution,
+            origin_gating::DecisionSource::kCacheWithoutUserConfirmation);
+  EXPECT_EQ(1, confirmation_call_count);
+}
+
+// Tests that origins pre-approved via `AddWritableMainframeOrigins` resolve via
+// `kCacheWithoutUserConfirmation` without invoking the navigation confirmation
+// callback.
+TEST_F(ActorEngineOriginGatingTest,
+       AddWritableMainframeOrigins_SkipsNavigationConfirmationCallback) {
+  task_->SetNavigationConfirmationCallback(base::BindLambdaForTesting(
+      [](const url::Origin& origin,
+         NavigationConfirmationDecisionCallback callback) { FAIL(); }));
+
+  engine_->AddWritableMainframeOrigins(
+      {url::Origin::Create(GURL("https://granted.com"))});
+
+  base::test::TestFuture<std::unique_ptr<origin_gating::GatingDecisionContext>,
+                         origin_gating::GatingDecision>
+      future;
+
+  checker_->ComputeGatingDecision(
+      std::make_unique<origin_gating::GatingDecisionContext>(),
+      origin_gating::GateableEvent(origin_gating::NavigationResponseEvent{
+          .source = GURL("https://safe.com"),
+          .destination = GURL("https://granted.com/checkout")}),
+      future.GetCallback());
+
+  const origin_gating::GatingDecision& decision = future.Get<1>();
+  EXPECT_TRUE(decision.is_allowed);
+  EXPECT_EQ(decision.attribution,
+            origin_gating::DecisionSource::kCacheWithoutUserConfirmation);
+}
+
+// Tests that when `kActorOriginGatingPromptUserForNavigationToNewOriginsParam`
+// is enabled and the user confirms the prompt, the navigation succeeds and
+// caches the origin under `DecisionSource::kCacheWithUserConfirmation`.
+TEST_F(ActorEngineOriginGatingTest,
+       Act_UserConfirmationApprovedCachesOriginWithUserConfirmation) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kActorOriginGating,
+      {{kActorOriginGatingPromptUserForNavigationToNewOriginsParam, "true"}});
+
+  FakeActorTaskInterventionDelegate* intervention_delegate =
+      [[FakeActorTaskInterventionDelegate alloc] init];
+  intervention_delegate.autoConfirmInterventions = YES;
+  task_->SetInterventionDelegate(intervention_delegate);
+
+  ControlledTab tab = AddControlledTab(GURL("https://safe.com"));
+  tab.navigation_manager->set_simulated_response_url(
+      GURL("https://user-approved.com/landing"));
+
+  optimization_guide::proto::Action action;
+  action.mutable_navigate()->set_url("https://new-destination.com/welcome");
+  action.mutable_navigate()->set_tab_id(tab.tab_id);
+
+  std::vector<std::unique_ptr<ActorToolRequest>> actions;
+  actions.push_back(std::make_unique<ActorToolRequest>(action));
+  base::test::TestFuture<std::vector<ActionResult>> future;
+  task_->Act(std::move(actions), "Navigating", future.GetCallback());
+  const std::vector<ActionResult>& results = future.Get();
+
+  ASSERT_EQ(1u, results.size());
+  EXPECT_TRUE(results[0].tool_result.IsOk());
+  EXPECT_TRUE(intervention_delegate.requestNavigationConfirmationCalled);
+
+  origin_gating::OriginGatingChecker* task_checker =
+      task_->engine().GetOriginGatingChecker();
+  ASSERT_NE(task_checker, nullptr);
+
+  base::test::TestFuture<std::unique_ptr<origin_gating::GatingDecisionContext>,
+                         origin_gating::GatingDecision>
+      cached_future;
+  task_checker->ComputeGatingDecision(
+      std::make_unique<origin_gating::GatingDecisionContext>(),
+      origin_gating::GateableEvent(origin_gating::NavigationResponseEvent{
+          .source = GURL("https://safe.com"),
+          .destination = GURL("https://user-approved.com/checkout")}),
+      cached_future.GetCallback());
+
+  const origin_gating::GatingDecision& cached_decision = cached_future.Get<1>();
+  EXPECT_TRUE(cached_decision.is_allowed);
+  EXPECT_EQ(cached_decision.attribution,
+            origin_gating::DecisionSource::kCacheWithUserConfirmation);
+}
+
+// Tests that when `kActorOriginGatingPromptUserForNavigationToNewOriginsParam`
+// is enabled and the user declines the prompt, the navigation is cancelled, the
+// action fails with `kTriggeredNavigationBlocked`, and the origin is not
+// cached.
+TEST_F(ActorEngineOriginGatingTest,
+       Act_UserConfirmationDeclinedCancelsNavigationAndDoesNotCacheOrigin) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kActorOriginGating,
+      {{kActorOriginGatingPromptUserForNavigationToNewOriginsParam, "true"}});
+
+  FakeActorTaskInterventionDelegate* intervention_delegate =
+      [[FakeActorTaskInterventionDelegate alloc] init];
+  task_->SetInterventionDelegate(intervention_delegate);
+
+  ControlledTab tab = AddControlledTab(GURL("https://safe.com"));
+  tab.navigation_manager->set_simulated_response_url(
+      GURL("https://user-declined.com/landing"));
+
+  optimization_guide::proto::Action action;
+  action.mutable_navigate()->set_url("https://new-destination.com/welcome");
+  action.mutable_navigate()->set_tab_id(tab.tab_id);
+
+  std::vector<std::unique_ptr<ActorToolRequest>> actions;
+  actions.push_back(std::make_unique<ActorToolRequest>(action));
+  base::test::TestFuture<std::vector<ActionResult>> future;
+  task_->Act(std::move(actions), "Navigating", future.GetCallback());
+
+  ASSERT_TRUE(base::test::RunUntil([intervention_delegate]() {
+    return intervention_delegate.hasPendingNavigationConfirmation;
+  }));
+  EXPECT_TRUE(intervention_delegate.requestNavigationConfirmationCalled);
+  EXPECT_EQ(ActorTaskState::kWaitingOnUser, task_->GetState());
+  EXPECT_FALSE(future.IsReady());
+
+  [intervention_delegate runNavigationConfirmationCompletion:NO];
+
+  const std::vector<ActionResult>& results = future.Get();
+  ASSERT_EQ(1u, results.size());
+  EXPECT_FALSE(results[0].tool_result.IsOk());
+  EXPECT_EQ(mojom::ActionResultCode::kTriggeredNavigationBlocked,
+            results[0].tool_result.code());
+  ASSERT_TRUE(tab.navigation_manager->last_response_decision().has_value());
+  EXPECT_TRUE(tab.navigation_manager->last_response_decision()
+                  ->ShouldCancelNavigation());
+
+  origin_gating::OriginGatingChecker* task_checker =
+      task_->engine().GetOriginGatingChecker();
+  ASSERT_NE(task_checker, nullptr);
+
+  base::test::TestFuture<std::unique_ptr<origin_gating::GatingDecisionContext>,
+                         origin_gating::GatingDecision>
+      uncached_future;
+  task_checker->ComputeGatingDecision(
+      std::make_unique<origin_gating::GatingDecisionContext>(),
+      origin_gating::GateableEvent(origin_gating::NavigationResponseEvent{
+          .source = GURL("https://safe.com"),
+          .destination = GURL("https://user-declined.com/checkout")}),
+      uncached_future.GetCallback());
+
+  const origin_gating::GatingDecision& decision = uncached_future.Get<1>();
+  EXPECT_FALSE(decision.is_allowed);
+  EXPECT_EQ(decision.attribution, origin_gating::DecisionSource::kNoVerdict);
+}
+
+// Test fixture for `EnqueueFollowupAction()` using `ControllableActorTool`.
+class ActorEngineFollowupTest : public ActorEngineTest {
+ protected:
+  void TearDown() override {
+    actor::SetSafetyListsForTesting(actor::SafetyListManager::GetInstance(),
+                                    "{}");
+    ActorEngineTest::TearDown();
+  }
+
+  std::unique_ptr<ActorToolFactory> CreateToolFactory() override {
+    return std::make_unique<ControllableActorToolFactory>(profile_.get(),
+                                                          hooks_);
+  }
+
+  [[nodiscard]] bool WaitForToolValidating() {
+    return base::test::RunUntil(
+        [this]() { return !hooks_.validate_callback.is_null(); });
+  }
+
+  // Executes the next tool in the engine that returns `result`, optionally
+  // running a callback during the execution.
+  void ExecuteNextTool(
+      ToolExecutionResult result,
+      base::OnceClosure during_execute = base::NullCallback()) {
+    ASSERT_TRUE(WaitForToolValidating());
+    std::move(hooks_.validate_callback).Run(ToolExecutionResult::Ok());
+    ASSERT_TRUE(WaitForToolInvoking());
+    if (during_execute) {
+      ASSERT_NO_FATAL_FAILURE(std::move(during_execute).Run());
+    }
+    ASSERT_NE(hooks_.tool_delegate, nullptr);
+    ASSERT_FALSE(hooks_.execute_callback.is_null());
+    std::move(hooks_.execute_callback).Run(std::move(result));
+  }
+
+  ControllableToolHooks hooks_;
+};
+
+// Tests that a follow-up action enqueued during an action executes before the
+// next top-level action and merges into the enqueuing action's result.
+TEST_F(ActorEngineFollowupTest, RunsBeforeNextTopLevelAction) {
+  const web::WebStateID action_0 = web::WebStateID::NewUnique();
+  const web::WebStateID action_1 = web::WebStateID::NewUnique();
+  const web::WebStateID followup_1 = web::WebStateID::NewUnique();
+
+  std::vector<std::unique_ptr<ActorToolRequest>> actions;
+  actions.push_back(MakeSuccessfulActorToolRequest(action_0));
+  actions.push_back(MakeSuccessfulActorToolRequest(action_1));
+
+  base::test::TestFuture<std::vector<ActionResult>> future;
+  engine_->Act(std::move(actions), future.GetCallback());
+
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(
+      ToolExecutionResult::Ok(), base::BindLambdaForTesting([&]() {
+        hooks_.tool_delegate->EnqueueFollowupAction(
+            MakeSuccessfulActorToolRequest(followup_1));
+      })));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(ToolExecutionResult::Ok()));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(ToolExecutionResult::Ok()));
+
+  std::vector<ActionResult> results = future.Take();
+
+  EXPECT_EQ(hooks_.executed_action_ids,
+            (std::vector<web::WebStateID>{action_0, followup_1, action_1}));
+  ASSERT_EQ(results.size(), 2U);
+  EXPECT_TRUE(results[0].tool_result.IsOk());
+  EXPECT_TRUE(results[1].tool_result.IsOk());
+  EXPECT_EQ(GetState(), ActorEngine::State::kCompleted);
+}
+
+// Tests that multiple follow-up actions enqueued during a single tool are
+// inserted before subsequent top-level actions in LIFO order (matching
+// Desktop's insertion at `next_action_index_`).
+TEST_F(ActorEngineFollowupTest, MultipleFollowupsRunLifo) {
+  const web::WebStateID action_0 = web::WebStateID::NewUnique();
+  const web::WebStateID followup_1 = web::WebStateID::NewUnique();
+  const web::WebStateID followup_2 = web::WebStateID::NewUnique();
+  const web::WebStateID action_1 = web::WebStateID::NewUnique();
+
+  std::vector<std::unique_ptr<ActorToolRequest>> actions;
+  actions.push_back(MakeSuccessfulActorToolRequest(action_0));
+  actions.push_back(MakeSuccessfulActorToolRequest(action_1));
+
+  base::test::TestFuture<std::vector<ActionResult>> future;
+  engine_->Act(std::move(actions), future.GetCallback());
+
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(
+      ToolExecutionResult::Ok(), base::BindLambdaForTesting([&]() {
+        hooks_.tool_delegate->EnqueueFollowupAction(
+            MakeSuccessfulActorToolRequest(followup_1));
+        hooks_.tool_delegate->EnqueueFollowupAction(
+            MakeSuccessfulActorToolRequest(followup_2));
+      })));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(ToolExecutionResult::Ok()));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(ToolExecutionResult::Ok()));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(ToolExecutionResult::Ok()));
+
+  std::vector<ActionResult> results = future.Take();
+
+  EXPECT_EQ(hooks_.executed_action_ids,
+            (std::vector<web::WebStateID>{action_0, followup_2, followup_1,
+                                          action_1}));
+  ASSERT_EQ(results.size(), 2U);
+  EXPECT_TRUE(results[0].tool_result.IsOk());
+  EXPECT_TRUE(results[1].tool_result.IsOk());
+  EXPECT_EQ(GetState(), ActorEngine::State::kCompleted);
+}
+
+// Tests that chained follow-up actions (`A0` -> `F1` -> `F2`) all merge into
+// the single top-level result.
+TEST_F(ActorEngineFollowupTest, ChainedFollowupsMergeIntoSingleResult) {
+  const web::WebStateID action_0 = web::WebStateID::NewUnique();
+  const web::WebStateID followup_1 = web::WebStateID::NewUnique();
+  const web::WebStateID followup_2 = web::WebStateID::NewUnique();
+
+  std::vector<std::unique_ptr<ActorToolRequest>> actions;
+  actions.push_back(MakeSuccessfulActorToolRequest(action_0));
+
+  base::test::TestFuture<std::vector<ActionResult>> future;
+  engine_->Act(std::move(actions), future.GetCallback());
+
+  ASSERT_NO_FATAL_FAILURE(
+      ExecuteNextTool(ToolExecutionResult(mojom::ActionResultCode::kOk,
+                                          /*requires_page_stabilization=*/false,
+                                          "initial message"),
+                      base::BindLambdaForTesting([&]() {
+                        hooks_.tool_delegate->EnqueueFollowupAction(
+                            MakeSuccessfulActorToolRequest(followup_1));
+                      })));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(
+      ToolExecutionResult(mojom::ActionResultCode::kOk,
+                          /*requires_page_stabilization=*/true, std::nullopt),
+      base::BindLambdaForTesting([&]() {
+        hooks_.tool_delegate->EnqueueFollowupAction(
+            MakeSuccessfulActorToolRequest(followup_2));
+      })));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(ToolExecutionResult::Ok()));
+
+  std::vector<ActionResult> results = future.Take();
+
+  EXPECT_EQ(hooks_.executed_action_ids,
+            (std::vector<web::WebStateID>{action_0, followup_1, followup_2}));
+  ASSERT_EQ(results.size(), 1U);
+  EXPECT_TRUE(results[0].tool_result.IsOk());
+  EXPECT_TRUE(results[0].tool_result.requires_page_stabilization());
+  EXPECT_EQ(results[0].tool_result.message(), "initial message");
+  EXPECT_EQ(GetState(), ActorEngine::State::kCompleted);
+}
+
+// Tests that a parent's message is preserved when a follow-up succeeds with
+// `std::nullopt` or an empty message.
+TEST_F(ActorEngineFollowupTest,
+       SuccessWithNullOrEmptyMessagePreservesParentMessage) {
+  std::vector<std::unique_ptr<ActorToolRequest>> actions;
+  actions.push_back(MakeSuccessfulActorToolRequest());
+
+  base::test::TestFuture<std::vector<ActionResult>> future;
+  engine_->Act(std::move(actions), future.GetCallback());
+
+  ASSERT_NO_FATAL_FAILURE(
+      ExecuteNextTool(ToolExecutionResult(mojom::ActionResultCode::kOk,
+                                          /*requires_page_stabilization=*/false,
+                                          "parent message"),
+                      base::BindLambdaForTesting([&]() {
+                        hooks_.tool_delegate->EnqueueFollowupAction(
+                            MakeSuccessfulActorToolRequest());
+                        hooks_.tool_delegate->EnqueueFollowupAction(
+                            MakeSuccessfulActorToolRequest());
+                      })));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(ToolExecutionResult(
+      mojom::ActionResultCode::kOk,
+      /*requires_page_stabilization=*/false, std::nullopt)));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(
+      ToolExecutionResult(mojom::ActionResultCode::kOk,
+                          /*requires_page_stabilization=*/false, "")));
+
+  std::vector<ActionResult> results = future.Take();
+
+  ASSERT_EQ(results.size(), 1U);
+  EXPECT_TRUE(results[0].tool_result.IsOk());
+  EXPECT_EQ(results[0].tool_result.message(), "parent message");
+}
+
+// Tests that a follow-up's non-empty message is used when the parent has no
+// message, and overwrites a parent's message on success.
+TEST_F(ActorEngineFollowupTest, SuccessWithMessageUpdatesParentMessage) {
+  std::vector<std::unique_ptr<ActorToolRequest>> actions;
+  actions.push_back(MakeSuccessfulActorToolRequest());
+  actions.push_back(MakeSuccessfulActorToolRequest());
+
+  base::test::TestFuture<std::vector<ActionResult>> future;
+  engine_->Act(std::move(actions), future.GetCallback());
+
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(
+      ToolExecutionResult::Ok(), base::BindLambdaForTesting([&]() {
+        hooks_.tool_delegate->EnqueueFollowupAction(
+            MakeSuccessfulActorToolRequest());
+      })));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(ToolExecutionResult(
+      mojom::ActionResultCode::kOk,
+      /*requires_page_stabilization=*/false, "followup only")));
+  ASSERT_NO_FATAL_FAILURE(
+      ExecuteNextTool(ToolExecutionResult(mojom::ActionResultCode::kOk,
+                                          /*requires_page_stabilization=*/false,
+                                          "parent message"),
+                      base::BindLambdaForTesting([&]() {
+                        hooks_.tool_delegate->EnqueueFollowupAction(
+                            MakeSuccessfulActorToolRequest());
+                      })));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(ToolExecutionResult(
+      mojom::ActionResultCode::kOk,
+      /*requires_page_stabilization=*/false, "followup override")));
+
+  std::vector<ActionResult> results = future.Take();
+
+  ASSERT_EQ(results.size(), 2U);
+  EXPECT_EQ(results[0].tool_result.message(), "followup only");
+  EXPECT_EQ(results[1].tool_result.message(), "followup override");
+}
+
+// Tests that `requires_page_stabilization` is OR-ed across parent and follow-up
+// actions in both orders (`true || false` and `false || true`).
+TEST_F(ActorEngineFollowupTest, MergesRequiresPageStabilization) {
+  std::vector<std::unique_ptr<ActorToolRequest>> actions;
+  actions.push_back(MakeSuccessfulActorToolRequest());
+  actions.push_back(MakeSuccessfulActorToolRequest());
+
+  base::test::TestFuture<std::vector<ActionResult>> future;
+  engine_->Act(std::move(actions), future.GetCallback());
+
+  ASSERT_NO_FATAL_FAILURE(
+      ExecuteNextTool(ToolExecutionResult(mojom::ActionResultCode::kOk,
+                                          /*requires_page_stabilization=*/true),
+                      base::BindLambdaForTesting([&]() {
+                        hooks_.tool_delegate->EnqueueFollowupAction(
+                            MakeSuccessfulActorToolRequest());
+                      })));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(ToolExecutionResult(
+      mojom::ActionResultCode::kOk, /*requires_page_stabilization=*/false)));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(
+      ToolExecutionResult(mojom::ActionResultCode::kOk,
+                          /*requires_page_stabilization=*/false),
+      base::BindLambdaForTesting([&]() {
+        hooks_.tool_delegate->EnqueueFollowupAction(
+            MakeSuccessfulActorToolRequest());
+      })));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(ToolExecutionResult(
+      mojom::ActionResultCode::kOk, /*requires_page_stabilization=*/true)));
+
+  std::vector<ActionResult> results = future.Take();
+
+  ASSERT_EQ(results.size(), 2U);
+  EXPECT_TRUE(results[0].tool_result.requires_page_stabilization());
+  EXPECT_TRUE(results[1].tool_result.requires_page_stabilization());
+}
+
+// Tests that a follow-up failure overwrites the parent result's codes and
+// message, preserves `requires_page_stabilization`, fails the engine, and
+// aborts remaining top-level actions.
+TEST_F(ActorEngineFollowupTest,
+       FailureOverwritesResultPreservesStabilizationAndAbortsSequence) {
+  const web::WebStateID action_0 = web::WebStateID::NewUnique();
+  const web::WebStateID followup_1 = web::WebStateID::NewUnique();
+  const web::WebStateID action_1 = web::WebStateID::NewUnique();
+
+  std::vector<std::unique_ptr<ActorToolRequest>> actions;
+  actions.push_back(MakeSuccessfulActorToolRequest(action_0));
+  actions.push_back(MakeSuccessfulActorToolRequest(action_1));
+
+  base::test::TestFuture<std::vector<ActionResult>> future;
+  engine_->Act(std::move(actions), future.GetCallback());
+
+  ASSERT_NO_FATAL_FAILURE(
+      ExecuteNextTool(ToolExecutionResult(mojom::ActionResultCode::kOk,
+                                          /*requires_page_stabilization=*/true,
+                                          "parent message"),
+                      base::BindLambdaForTesting([&]() {
+                        hooks_.tool_delegate->EnqueueFollowupAction(
+                            MakeSuccessfulActorToolRequest(followup_1));
+                      })));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(ToolExecutionResult(
+      mojom::ActionResultCode::kArgumentsInvalid,
+      InternalToolErrorCode::kCreationMissingRequiredFields,
+      /*requires_page_stabilization=*/false, "followup error")));
+
+  std::vector<ActionResult> results = future.Take();
+
+  EXPECT_EQ(hooks_.executed_action_ids,
+            (std::vector<web::WebStateID>{action_0, followup_1}));
+  ASSERT_EQ(results.size(), 1U);
+  EXPECT_EQ(results[0].tool_result.code(),
+            mojom::ActionResultCode::kArgumentsInvalid);
+  EXPECT_EQ(results[0].tool_result.internal_code(),
+            InternalToolErrorCode::kCreationMissingRequiredFields);
+  EXPECT_EQ(results[0].tool_result.message(), "followup error");
+  EXPECT_TRUE(results[0].tool_result.requires_page_stabilization());
+  EXPECT_EQ(GetState(), ActorEngine::State::kFailed);
+}
+
+// Tests that a follow-up failure with `std::nullopt` message clears any
+// message recorded by the parent action.
+TEST_F(ActorEngineFollowupTest, FailureWithNullMessageClearsParentMessage) {
+  std::vector<std::unique_ptr<ActorToolRequest>> actions;
+  actions.push_back(MakeSuccessfulActorToolRequest());
+
+  base::test::TestFuture<std::vector<ActionResult>> future;
+  engine_->Act(std::move(actions), future.GetCallback());
+
+  ASSERT_NO_FATAL_FAILURE(
+      ExecuteNextTool(ToolExecutionResult(mojom::ActionResultCode::kOk,
+                                          /*requires_page_stabilization=*/false,
+                                          "parent message"),
+                      base::BindLambdaForTesting([&]() {
+                        hooks_.tool_delegate->EnqueueFollowupAction(
+                            MakeSuccessfulActorToolRequest());
+                      })));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(
+      ToolExecutionResult(mojom::ActionResultCode::kElementDisabled,
+                          /*requires_page_stabilization=*/false,
+                          /*message=*/std::nullopt)));
+
+  std::vector<ActionResult> results = future.Take();
+
+  ASSERT_EQ(results.size(), 1U);
+  EXPECT_EQ(results[0].tool_result.code(),
+            mojom::ActionResultCode::kElementDisabled);
+  EXPECT_EQ(results[0].tool_result.message(), std::nullopt);
+  EXPECT_EQ(GetState(), ActorEngine::State::kFailed);
+}
+
+// Tests that when a subsequent top-level action `A1` fails after `A0` + `F1`
+// succeeded, `GetResultIndexForAction` maps `A1` to `results[1]`.
+TEST_F(ActorEngineFollowupTest,
+       SubsequentTopLevelFailureMapsToCorrectResultIndex) {
+  const web::WebStateID action_0 = web::WebStateID::NewUnique();
+  const web::WebStateID followup_1 = web::WebStateID::NewUnique();
+  const web::WebStateID action_1 = web::WebStateID::NewUnique();
+
+  std::vector<std::unique_ptr<ActorToolRequest>> actions;
+  actions.push_back(MakeSuccessfulActorToolRequest(action_0));
+  actions.push_back(MakeSuccessfulActorToolRequest(action_1));
+
+  base::test::TestFuture<std::vector<ActionResult>> future;
+  engine_->Act(std::move(actions), future.GetCallback());
+
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(
+      ToolExecutionResult::Ok(), base::BindLambdaForTesting([&]() {
+        hooks_.tool_delegate->EnqueueFollowupAction(
+            MakeSuccessfulActorToolRequest(followup_1));
+      })));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(ToolExecutionResult::Ok()));
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(
+      ToolExecutionResult(mojom::ActionResultCode::kTabWentAway)));
+
+  std::vector<ActionResult> results = future.Take();
+
+  EXPECT_EQ(hooks_.executed_action_ids,
+            (std::vector<web::WebStateID>{action_0, followup_1, action_1}));
+  ASSERT_EQ(results.size(), 2U);
+  EXPECT_TRUE(results[0].tool_result.IsOk());
+  EXPECT_EQ(results[1].tool_result.code(),
+            mojom::ActionResultCode::kTabWentAway);
+  EXPECT_EQ(GetState(), ActorEngine::State::kFailed);
+}
+
+// Tests that a follow-up page action targeting a tab on a blocked URL fails in
+// `kPreExecutionChecks` with `kUrlBlocked` and merges into the parent result.
+TEST_F(ActorEngineFollowupTest, FollowupPageActionBlockedByOriginGating) {
+  base::test::ScopedFeatureList origin_gating_feature(kActorOriginGating);
+  const std::string mock_rules_json = R"json({
+    "navigation_blocked": [
+      {"from": "https://malicious.com", "to": "https://malicious.com"}
+    ]
+  })json";
+  actor::SetSafetyListsForTesting(actor::SafetyListManager::GetInstance(),
+                                  mock_rules_json);
+
+  BrowserList* browser_list = BrowserListFactory::GetForProfile(profile_.get());
+  auto test_browser = std::make_unique<TestBrowser>(profile_.get());
+  browser_list->AddBrowser(test_browser.get());
+
+  auto fake_web_state = std::make_unique<web::FakeWebState>();
+  fake_web_state->SetBrowserState(profile_.get());
+  fake_web_state->SetCurrentURL(GURL("https://malicious.com"));
+  int blocked_tab_id = fake_web_state->GetUniqueIdentifier().identifier();
+  test_browser->GetWebStateList()->InsertWebState(
+      std::move(fake_web_state),
+      WebStateList::InsertionParams::AtIndex(0).Activate());
+
+  std::vector<std::unique_ptr<ActorToolRequest>> actions;
+  actions.push_back(MakeSuccessfulActorToolRequest());
+
+  base::test::TestFuture<std::vector<ActionResult>> future;
+  engine_->Act(std::move(actions), future.GetCallback());
+
+  ASSERT_NO_FATAL_FAILURE(ExecuteNextTool(
+      ToolExecutionResult(mojom::ActionResultCode::kOk,
+                          /*requires_page_stabilization=*/true),
+      base::BindLambdaForTesting([&]() {
+        optimization_guide::proto::Action followup;
+        followup.mutable_activate_tab()->set_tab_id(blocked_tab_id);
+        hooks_.tool_delegate->EnqueueFollowupAction(
+            std::make_unique<ActorToolRequest>(std::move(followup)));
+      })));
+
+  std::vector<ActionResult> results = future.Take();
+
+  EXPECT_EQ(hooks_.executed_action_ids.size(), 1U);
+  ASSERT_EQ(results.size(), 1U);
+  EXPECT_FALSE(results[0].tool_result.IsOk());
+  EXPECT_EQ(results[0].tool_result.code(),
+            mojom::ActionResultCode::kUrlBlocked);
+  EXPECT_TRUE(results[0].tool_result.requires_page_stabilization());
+  EXPECT_EQ(GetState(), ActorEngine::State::kFailed);
+}
 }  // namespace actor

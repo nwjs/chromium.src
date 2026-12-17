@@ -166,6 +166,9 @@ void AppMenuFooterButton::SetText(std::u16string_view text) {
   const std::u16string display_text(label_->GetText());
   if (!display_text.empty()) {
     GetViewAccessibility().SetName(display_text);
+    SetProperty(views::kMenuPrefixTextKey, display_text);
+  } else {
+    ClearProperty(views::kMenuPrefixTextKey);
   }
 
   const char16_t mnemonic = ui::GetMnemonic(std::u16string(text));
@@ -230,12 +233,8 @@ void AppMenuFooterButton::SetUseRowStyle(bool use_row_style) {
   } else {
     label_->SetTextStyle(views::style::STYLE_BODY_4_EMPHASIS);
 
-    const int corner_radius =
-        provider->GetCornerRadiusMetric(kActionAppMenuFooterButtonCornerRadius);
-    views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
-                                                  corner_radius);
-    SetBackground(views::CreateRoundedRectBackground(ui::kColorMenuBackground,
-                                                     corner_radius));
+    views::InstallPillHighlightPathGenerator(this);
+    SetBackground(views::CreatePillBackground(ui::kColorMenuBackground));
 
     gfx::Insets button_insets =
         provider->GetInsetsMetric(INSETS_ACTION_APP_MENU_FOOTER_BUTTON);

@@ -9,10 +9,12 @@
 #include <memory>
 #include <optional>
 
+#include "base/containers/flat_map.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "components/keyed_service/core/keyed_service.h"
+#include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/mojom/menu_source_type.mojom-forward.h"
 #include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 #include "ui/base/page_transition_types.h"
@@ -22,7 +24,6 @@
 class BrowserWindowInterface;
 class Profile;
 class ScopedProfileKeepAlive;
-class SkBitmap;
 
 namespace user_education {
 class FeaturePromoController;
@@ -52,6 +53,25 @@ class OmniboxEverywhereService : public KeyedService {
     static RegionCaptureSource ForDisplay(int64_t id) {
       return {.type = Type::kSpecificDisplay, .display_id = id};
     }
+  };
+
+  // The parameters of `ShowRegionSelectOverlayForDisplays()`.
+  struct RegionSelectDisplaysParams {
+    // Maps a display's `display::Display::id()` to a screenshot of that
+    // display.
+    base::flat_map<int64_t, SkBitmap> screenshots;
+  };
+
+  // Outcome of `ShowRegionSelectOverlayForDisplays()`.
+  struct RegionSelectDisplaysResult {
+    enum class Outcome {
+      kSelected,
+      kCancelled,
+      kShareDisplayRequested,
+    };
+    Outcome outcome = Outcome::kCancelled;
+    // Non-empty when `outcome == Outcome::kSelected`; empty otherwise.
+    SkBitmap bitmap;
   };
 
   explicit OmniboxEverywhereService(Profile* profile);
@@ -86,6 +106,16 @@ class OmniboxEverywhereService : public KeyedService {
   virtual void ShowRegionSelectOverlay(const SkBitmap& screenshot,
                                        const RegionCaptureSource& source,
                                        RegionSelectedCallback callback);
+  using RegionSelectDisplaysCallback =
+      base::OnceCallback<void(const RegionSelectDisplaysResult& result)>;
+  // Like `ShowRegionSelectOverlay()`, but takes one screenshot per display
+  // rather than one screenshot that spans the displays, and shows a
+  // share-screen bubble on connected displays without a screenshot (when at
+  // least one display has a screenshot). `callback` must be non-null and is
+  // always invoked once (synchronously or asynchronously).
+  virtual void ShowRegionSelectOverlayForDisplays(
+      const RegionSelectDisplaysParams& params,
+      RegionSelectDisplaysCallback callback);
   virtual void OnFileChooserOpened();
   virtual void OnFileChooserClosed();
   virtual void OnHotkeyDropdownOpened();
@@ -106,11 +136,27 @@ class OmniboxEverywhereService : public KeyedService {
                        base::OnceCallback<void(content::NavigationHandle&)>
                            navigation_handle_callback);
   // Opens `url` in a new browser window aligned with the popup widget.
-  virtual void OpenUrlWithInPlaceWindow(
+  virtual void OpenUrlInNewWindow(
       const GURL& url,
       ui::PageTransition transition,
       base::OnceCallback<void(content::NavigationHandle&)>
           navigation_handle_callback);
+  // Opens the result of a submitted query, in a new window if
+  // `ShouldOpenQueryInNewWindow()` is true.
+  void OpenQueryUrl(const GURL& url,
+                    ui::mojom::WindowOpenDisposition disposition,
+                    ui::PageTransition transition,
+                    base::OnceCallback<void(content::NavigationHandle&)>
+                        navigation_handle_callback = {});
+
+  // Returns false if `disposition` explicitly asks for a tab (e.g. Ctrl+Enter),
+  // which always wins over opening a new window.
+  static bool CanOpenInNewWindow(ui::mojom::WindowOpenDisposition disposition);
+
+  // Returns true if a query submitted with `disposition` should open in a new
+  // window.
+  static bool ShouldOpenQueryInNewWindow(
+      ui::mojom::WindowOpenDisposition disposition);
 
   static gfx::Rect CalculateInPlaceWindowBounds(const gfx::Rect& popup_bounds,
                                                 const gfx::Rect& work_area);

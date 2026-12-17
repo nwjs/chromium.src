@@ -37,7 +37,6 @@
 #include "chrome/browser/autofill/mock_manual_filling_view.h"
 #include "chrome/browser/keyboard_accessory/android/manual_filling_controller_impl.h"
 #include "chrome/browser/keyboard_accessory/test_utils/android/mock_address_accessory_controller.h"
-#include "chrome/browser/keyboard_accessory/test_utils/android/mock_at_memory_accessory_controller.h"
 #include "chrome/browser/keyboard_accessory/test_utils/android/mock_password_accessory_controller.h"
 #include "chrome/browser/keyboard_accessory/test_utils/android/mock_payment_method_accessory_controller.h"
 #include "chrome/browser/ui/android/autofill/autofill_keyboard_accessory_controller_impl.h"
@@ -127,8 +126,7 @@ class AutofillSuggestionControllerTestBase
     ManualFillingControllerImpl::CreateForWebContentsForTesting(
         web_contents(), mock_pwd_controller_.AsWeakPtr(),
         mock_address_controller_.AsWeakPtr(),
-        mock_payment_method_controller_.AsWeakPtr(),
-        mock_at_memory_controller_.AsWeakPtr(), std::move(mock_view));
+        mock_payment_method_controller_.AsWeakPtr(), std::move(mock_view));
 #endif  // BUILDFLAG(IS_ANDROID)
   }
 
@@ -193,8 +191,7 @@ class AutofillSuggestionControllerTestBase
     client().suggestion_controller(manager).Show(
         AutofillSuggestionController::GenerateSuggestionUiSessionId(),
         std::move(suggestions), trigger_source,
-        AutoselectFirstSuggestion(false), ignore_focus_loss,
-        /*search_bar_initial_value=*/{});
+        AutoselectFirstSuggestion(false), ignore_focus_loss);
   }
 
   input::NativeWebKeyboardEvent CreateKeyPressEvent(
@@ -259,8 +256,6 @@ class AutofillSuggestionControllerTestBase
   ::testing::NiceMock<MockAddressAccessoryController> mock_address_controller_;
   ::testing::NiceMock<MockPaymentMethodAccessoryController>
       mock_payment_method_controller_;
-  ::testing::NiceMock<MockAtMemoryAccessoryController>
-      mock_at_memory_controller_;
   raw_ptr<MockManualFillingView> raw_mock_manual_filling_view_ = nullptr;
 #endif  // BUILDFLAG(IS_ANDROID)
 };

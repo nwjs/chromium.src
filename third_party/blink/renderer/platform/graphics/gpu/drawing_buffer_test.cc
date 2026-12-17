@@ -48,8 +48,10 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/platform/platform.h"
+#include "third_party/blink/renderer/platform/graphics/exported_canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/canvas_utils.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/drawing_buffer_test_helpers.h"
+#include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
 #include "third_party/blink/renderer/platform/graphics/test/gpu_compositing_test_platform.h"
 #include "third_party/blink/renderer/platform/graphics/test/gpu_test_utils.h"
 #include "third_party/blink/renderer/platform/graphics/test/test_webgraphics_shared_image_interface_provider.h"
@@ -70,6 +72,8 @@ MATCHER_P(SyncTokenEq, token, "") {
 class DrawingBufferTest : public Test {
  protected:
   void SetUp() override { Init(kDisableMultisampling); }
+
+  void TearDown() override { SharedGpuContext::Reset(); }
 
   void Init(UseMultisampling use_multisampling) {
     test_context_provider_ = viz::TestContextProvider::CreateRaster();
@@ -161,6 +165,60 @@ TEST_F(DrawingBufferTestMultisample, verifyMultisampleResolve) {
   EXPECT_TRUE(drawing_buffer_->MarkContentsChanged());
   // No new content
   EXPECT_FALSE(drawing_buffer_->MarkContentsChanged());
+
+  drawing_buffer_->BeginDestruction();
+}
+
+TEST_F(DrawingBufferTestMultisample,
+       ClearFramebuffersPreservesResolveDrawBuffer) {
+  constexpr GLenum kNone = GL_NONE;
+  constexpr GLenum kColorAttachment0 = GL_COLOR_ATTACHMENT0;
+  GLES2InterfaceForTests* gl = drawing_buffer_->ContextGLForTests();
+  ASSERT_TRUE(drawing_buffer_->ExplicitResolveOfMultisampleData());
+
+  drawing_buffer_->Bind(GL_FRAMEBUFFER);
+  const GLuint default_fbo = gl->BoundDrawFramebuffer();
+  ASSERT_TRUE(drawing_buffer_->ResolveAndBindForReadAndDraw());
+  const GLuint resolve_fbo = gl->BoundDrawFramebuffer();
+  ASSERT_NE(0u, default_fbo);
+  ASSERT_NE(0u, resolve_fbo);
+  ASSERT_NE(default_fbo, resolve_fbo);
+
+  drawing_buffer_->Bind(GL_FRAMEBUFFER);
+  gl->DrawBuffersEXT(1, &kNone);
+  drawing_buffer_->SetDrawBuffer(kNone);
+
+  gl->ClearRecordedColorClears();
+  EXPECT_TRUE(drawing_buffer_->ClearFramebuffers(GL_COLOR_BUFFER_BIT));
+  EXPECT_THAT(gl->ColorClearDrawBuffers(),
+              testing::UnorderedElementsAre(
+                  testing::Pair(resolve_fbo, kColorAttachment0),
+                  testing::Pair(default_fbo, kColorAttachment0)));
+  EXPECT_EQ(kNone, gl->DrawBufferForFramebuffer(default_fbo));
+  EXPECT_EQ(kColorAttachment0, gl->DrawBufferForFramebuffer(resolve_fbo));
+
+  drawing_buffer_->BeginDestruction();
+}
+
+TEST_F(DrawingBufferTest,
+       ClearFramebuffersRestoresDrawBufferWhenNotMultisampled) {
+  constexpr GLenum kNone = GL_NONE;
+  constexpr GLenum kColorAttachment0 = GL_COLOR_ATTACHMENT0;
+  GLES2InterfaceForTests* gl = drawing_buffer_->ContextGLForTests();
+  ASSERT_FALSE(drawing_buffer_->ExplicitResolveOfMultisampleData());
+
+  drawing_buffer_->Bind(GL_FRAMEBUFFER);
+  const GLuint default_fbo = gl->BoundDrawFramebuffer();
+  ASSERT_NE(0u, default_fbo);
+  gl->DrawBuffersEXT(1, &kNone);
+  drawing_buffer_->SetDrawBuffer(kNone);
+
+  gl->ClearRecordedColorClears();
+  EXPECT_TRUE(drawing_buffer_->ClearFramebuffers(GL_COLOR_BUFFER_BIT));
+  EXPECT_THAT(
+      gl->ColorClearDrawBuffers(),
+      testing::ElementsAre(testing::Pair(default_fbo, kColorAttachment0)));
+  EXPECT_EQ(kNone, gl->DrawBufferForFramebuffer(default_fbo));
 
   drawing_buffer_->BeginDestruction();
 }
@@ -1368,6 +1426,69 @@ TEST_F(DrawingBufferTest, SoftwareCompositorResourceRecycling) {
   // Returning the resource from the current provider should recycle cleanly.
   std::move(release_callback3).Run(gpu::SyncToken(), false /* lost_resource */);
   EXPECT_EQ(1, drawing_buffer_->RecycledSoftwareResourceCount());
+
+  drawing_buffer_->BeginDestruction();
+}
+
+TEST_F(DrawingBufferTest, SoftwareCompositorExportCanvasResource) {
+  auto sw_sii = base::MakeRefCounted<gpu::TestSharedImageInterface>();
+  auto sw_sii_provider =
+      std::make_unique<TestWebGraphicsSharedImageInterfaceProvider>(sw_sii);
+
+  drawing_buffer_->BeginDestruction();
+
+  Platform::WebGLContextInfo context_info;
+  context_info.using_gpu_compositing = false;
+
+  auto gl = std::make_unique<GLES2InterfaceForTests>();
+  auto provider =
+      std::make_unique<WebGraphicsContext3DProviderForTests>(std::move(gl));
+  GLES2InterfaceForTests* gl_ptr =
+      static_cast<GLES2InterfaceForTests*>(provider->ContextGL());
+
+  gfx::Size initial_size(kInitialWidth, kInitialHeight);
+  drawing_buffer_ = DrawingBufferForTests::Create(
+      std::move(provider), std::move(sw_sii_provider), context_info, gl_ptr,
+      initial_size, DrawingBuffer::kPreserve, kDisableMultisampling);
+  ASSERT_NE(drawing_buffer_, nullptr);
+
+  EXPECT_FALSE(drawing_buffer_->MarkContentsChanged());
+  scoped_refptr<ExportedCanvasResource> exported1 =
+      drawing_buffer_->ExportCanvasResource();
+  ASSERT_NE(exported1, nullptr);
+  EXPECT_EQ(1u, sw_sii->shared_image_count());
+  EXPECT_EQ(0, drawing_buffer_->RecycledSoftwareResourceCount());
+
+  // Software DrawingBuffer SharedImages have bottom-left origin; Bitmap() must
+  // preserve that orientation.
+  scoped_refptr<StaticBitmapImage> bitmap = exported1->Bitmap();
+  ASSERT_NE(bitmap, nullptr);
+  EXPECT_EQ(ImageOrientationEnum::kOriginBottomLeft,
+            bitmap->Orientation().Orientation());
+  bitmap.reset();
+
+  // Without a new draw, ExportCanvasResource() returns nullptr.
+  EXPECT_EQ(nullptr, drawing_buffer_->ExportCanvasResource());
+
+  // Dropping the ExportedCanvasResource recycles the software resource for the
+  // next frame without overwriting its creation SyncToken with an empty token.
+  const gpu::Mailbox first_mailbox =
+      exported1->GetSharedImageForTesting()->mailbox();
+  const gpu::SyncToken first_sync_token =
+      exported1->PrepareTransferableResource().sync_token();
+  ASSERT_TRUE(first_sync_token.HasData());
+  exported1.reset();
+  EXPECT_EQ(1, drawing_buffer_->RecycledSoftwareResourceCount());
+
+  EXPECT_TRUE(drawing_buffer_->MarkContentsChanged());
+  scoped_refptr<ExportedCanvasResource> exported2 =
+      drawing_buffer_->ExportCanvasResource();
+  ASSERT_NE(exported2, nullptr);
+  EXPECT_EQ(1u, sw_sii->shared_image_count());
+  EXPECT_EQ(first_mailbox, exported2->GetSharedImageForTesting()->mailbox());
+  EXPECT_EQ(first_sync_token,
+            exported2->PrepareTransferableResource().sync_token());
+  exported2.reset();
 
   drawing_buffer_->BeginDestruction();
 }

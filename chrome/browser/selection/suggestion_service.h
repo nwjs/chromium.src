@@ -18,6 +18,8 @@
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "chrome/browser/selection/feedback_zip_builder.h"
+#include "chrome/browser/selection/mojom/action.mojom-shared.h"
+#include "chrome/browser/selection/page_context.h"
 #include "chrome/browser/selection/suggestion.h"
 #include "chrome/browser/selection/suggestion_tool.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
@@ -87,9 +89,12 @@ class SuggestionService {
       const optimization_guide::proto::AnnotatedPageContent& apc);
 
   // Requests zero-state or context-aware suggestions from registered tools
-  // for the active selection context in the tab's WebContents.
-  virtual void RequestSuggestions(AreaOfInterest processed_area,
-                                  SuggestionsCallback callback);
+  // for the selection and page snapshot in `context`. `active_endpoint_id`
+  // indicates which prompt endpoint is currently selected in the UI, if any.
+  virtual void RequestSuggestions(
+      PageContextWithSelection context,
+      std::optional<mojom::PromptEndpointId> active_endpoint_id,
+      SuggestionsCallback callback);
 
   // Prewarms the remote model executor (e.g. OAuth token) if server suggestions
   // and prewarming are enabled and the cooldown has passed.
@@ -100,9 +105,14 @@ class SuggestionService {
   // `base::FeatureList::IsEnabled` if `google_groups_manager_` is null.
   bool IsFeatureGroupEnabled(const base::Feature& feature) const;
 
+  // Returns whether `tab_` is currently eligible for page context sharing.
+  // Fails closed if `PageContextEligibilityHelper` is missing or its status is
+  // not `kEligible`.
+  bool IsPageContextEligible() const;
+
   // Attaches `image` (if any) to `request` and sends it to MES.
   void SendServerSuggestionsRequest(
-      AreaOfInterest processed_area,
+      PageContextWithSelection context,
       SuggestionsCallback callback,
       base::TimeTicks request_start_time,
       optimization_guide::proto::SmartSelectionSuggestionsRequest request,
@@ -111,7 +121,7 @@ class SuggestionService {
   // Processes the server response by calling tools to convert the response into
   // `Suggestion`s and calling the initial `callback` with them.
   void OnServerSuggestions(
-      AreaOfInterest processed_area,
+      PageContextWithSelection context,
       SuggestionsCallback callback,
       FeedbackZipBuilder feedback_zip_builder,
       base::TimeTicks request_start_time,

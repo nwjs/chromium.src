@@ -58,6 +58,9 @@
 #include "services/viz/public/mojom/compositing/video_detector_observer.mojom.h"
 
 #if BUILDFLAG(IS_MAC)
+#include "base/mac/workgroup.h"
+#include "mojo/public/cpp/platform/platform_handle.h"
+
 namespace ui {
 class WindowServerEventPumpThread;
 }
@@ -183,9 +186,9 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
       const FrameSinkId& parent_frame_sink_id,
       const FrameSinkId& child_frame_sink_id) override;
   // Returns true if `unbounded_frame_sink_id` is a valid target for an
-  // unbounded surface under `parent_frame_sink_id`. This checks that the ID is
-  // registered in Viz by the Browser process or is a registered descendant
-  // in the frame sink hierarchy of `parent_frame_sink_id`.
+  // unbounded surface under `parent_frame_sink_id`. The ID must be one the
+  // browser process allocated, and be a registered descendant of
+  // `parent_frame_sink_id` or of its display root in the frame sink hierarchy.
   bool IsValidUnboundedFrameSinkId(
       const FrameSinkId& parent_frame_sink_id,
       const FrameSinkId& unbounded_frame_sink_id) const;
@@ -463,6 +466,8 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
   // WindowServerEventPumpThread fails and all frame sinks must fall back to a
   // timer. In the latter case `display_id` is ignored.
   void UpdateVSyncDisplays(int64_t display_id);
+
+  mojo::PlatformHandle DuplicateWorkgroupPort() const;
 #endif
 
  private:
@@ -638,9 +643,7 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
 
   // CompositorFrameSinkSupports get added to this map on creation and removed
   // on destruction.
-  base::flat_map<FrameSinkId,
-                 raw_ptr<CompositorFrameSinkSupport, CtnExperimental>>
-      support_map_;
+  base::flat_map<FrameSinkId, raw_ptr<CompositorFrameSinkSupport>> support_map_;
 
   // [Root]CompositorFrameSinkImpls are owned in these maps.
   base::flat_map<FrameSinkId, std::unique_ptr<RootCompositorFrameSinkImpl>>
@@ -720,6 +723,8 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
   std::unique_ptr<ExternalBeginFrameSourceMojoMac> external_begin_frame_source_;
 
   std::unique_ptr<ui::WindowServerEventPumpThread> window_server_event_thread_;
+
+  std::unique_ptr<base::mac::WorkgroupInterval> workgroup_interval_;
 #endif
 
   // Counts frames for test.

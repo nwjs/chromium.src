@@ -2,25 +2,21 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#import <optional>
-
 #import "base/strings/sys_string_conversions.h"
-#import "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 #import "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
-#import "components/autofill/core/browser/field_types.h"
 #import "components/autofill/core/common/autofill_debug_features.h"
 #import "components/autofill/core/common/autofill_features.h"
 #import "components/personal_context/core/personal_context_debug_features.h"
 #import "components/signin/internal/identity_manager/account_capabilities_constants.h"
 #import "components/strings/grit/components_strings.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
-#import "ios/chrome/browser/autofill/ui_bundled/autofill_app_interface.h"
+#import "ios/chrome/browser/autofill/test/autofill_app_interface.h"
 #import "ios/chrome/browser/device_reauth/test/reauthentication_app_interface.h"
 #import "ios/chrome/browser/settings/autofill/autofill_ai/public/autofill_ai_settings_constants.h"
 #import "ios/chrome/browser/settings/autofill/autofill_ai/test/autofill_ai_settings_test_util.h"
+#import "ios/chrome/browser/settings/autofill/autofill_and_passwords/public/autofill_and_passwords_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_settings_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_root_table_constants.h"
-#import "ios/chrome/browser/settings/ui_bundled/settings_table_view_controller_constants.h"
 #import "ios/chrome/browser/shared/ui/elements/activity_overlay_egtest_util.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/grit/ios_strings.h"
@@ -33,6 +29,7 @@
 #import "ui/base/l10n/l10n_util.h"
 
 using chrome_test_util::ButtonWithAccessibilityLabel;
+using chrome_test_util::NavigationBarCloseButton;
 using chrome_test_util::NavigationBarEditButton;
 using chrome_test_util::SettingsDoneButton;
 using chrome_test_util::SettingsMenuBackButton;
@@ -94,9 +91,17 @@ id<GREYMatcher> SettingsToolbarDoneButton() {
       autofill::features::kAutofillAiReauthRequired);
 
   if ([self isRunningTest:@selector(testAddAndDeleteEntityUsingMenu)] ||
-      [self isRunningTest:@selector(testSimultaneousRowAndSectionDeletion)]) {
+      [self isRunningTest:@selector(testSimultaneousRowAndSectionDeletion)] ||
+      [self isRunningTest:@selector(
+                              testPrivatePassCreateSymmetricButtonsInGDPR)]) {
     config.features_enabled.push_back(
         autofill::features::debug::kAutofillAiForceOptIn);
+  }
+
+  if ([self isRunningTest:@selector(
+                              testPrivatePassCreateSymmetricButtonsInGDPR)]) {
+    config.features_enabled.push_back(
+        autofill::features::kAutofillRegionalizedPrivatePassesUxRefine);
   }
 
   if ([self isRunningTest:@selector(testToggleSuggestionsFromGeminiSwitch)]) {
@@ -118,7 +123,16 @@ id<GREYMatcher> SettingsToolbarDoneButton() {
   [AutofillAppInterface
       removeEntityModifiedSince:[NSDate dateWithTimeIntervalSince1970:0]];
   FakeSystemIdentity* fakeIdentity = [FakeSystemIdentity fakeIdentity1];
-  if ([self isRunningTest:@selector(testToggleSuggestionsFromGeminiSwitch)]) {
+  if ([self isRunningTest:@selector(
+                              testPrivatePassCreateSymmetricButtonsInGDPR)]) {
+    [SigninEarlGrey
+         addFakeIdentity:fakeIdentity
+        withCapabilities:@{
+          @(kMustShowEquallyWeightedButtonsForPrivatePassesInAutofillCapabilityName) :
+              @YES,
+        }];
+  } else if ([self isRunningTest:@selector(
+                                     testToggleSuggestionsFromGeminiSwitch)]) {
     [SigninEarlGrey addFakeIdentity:fakeIdentity
                    withCapabilities:@{
                      @(kCanUseModelExecutionFeaturesName) : @YES,
@@ -551,12 +565,13 @@ id<GREYMatcher> SettingsToolbarDoneButton() {
   // verify persistence.
   [[EarlGrey selectElementWithMatcher:SettingsMenuBackButton(0)]
       performAction:grey_tap()];
-  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
-                      grey_accessibilityID(kSettingsPasswordsCellId)];
-  [[[EarlGrey
-      selectElementWithMatcher:grey_allOf(grey_accessibilityID(
-                                              kSettingsAutofillSettingsCellId),
-                                          grey_interactable(), nil)]
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:
+          grey_accessibilityID(kAutofillAndPasswordsPasswordsCellId)];
+  [[[EarlGrey selectElementWithMatcher:
+                  grey_allOf(grey_accessibilityID(
+                                 kAutofillAndPasswordsAutofillSettingsCellId),
+                             grey_interactable(), nil)]
          usingSearchAction:grey_scrollInDirection(kGREYDirectionDown, 150)
       onElementWithMatcher:VisibleTableView()] performAction:grey_tap()];
 
@@ -574,12 +589,13 @@ id<GREYMatcher> SettingsToolbarDoneButton() {
   // Go back and re-open to verify it persisted OFF.
   [[EarlGrey selectElementWithMatcher:SettingsMenuBackButton(0)]
       performAction:grey_tap()];
-  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
-                      grey_accessibilityID(kSettingsPasswordsCellId)];
-  [[[EarlGrey
-      selectElementWithMatcher:grey_allOf(grey_accessibilityID(
-                                              kSettingsAutofillSettingsCellId),
-                                          grey_interactable(), nil)]
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:
+          grey_accessibilityID(kAutofillAndPasswordsPasswordsCellId)];
+  [[[EarlGrey selectElementWithMatcher:
+                  grey_allOf(grey_accessibilityID(
+                                 kAutofillAndPasswordsAutofillSettingsCellId),
+                             grey_interactable(), nil)]
          usingSearchAction:grey_scrollInDirection(kGREYDirectionDown, 150)
       onElementWithMatcher:VisibleTableView()] performAction:grey_tap()];
 
@@ -662,6 +678,56 @@ id<GREYMatcher> SettingsToolbarDoneButton() {
                      labelMatcher, valueOnMatcher, nil)];
 
   [self exitSettingsMenu];
+}
+
+// Tests that adding a private pass (passport) in GDPR shows symmetric Save and
+// Cancel action buttons and omits the top close button.
+- (void)testPrivatePassCreateSymmetricButtonsInGDPR {
+  [AutofillAISettingsTestUtil openIdentityDocsSettings];
+
+  // Verify and tap the "Add" button.
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:SettingsToolbarAddButton()];
+  [[EarlGrey selectElementWithMatcher:SettingsToolbarAddButton()]
+      performAction:grey_tap()];
+
+  // Tap the "Passport" menu item.
+  id<GREYMatcher> passportMenuItem =
+      grey_allOf(grey_accessibilityLabel(base::SysUTF16ToNSString(
+                     autofill::EntityType(autofill::EntityTypeName::kPassport)
+                         .GetNameForI18n())),
+                 grey_accessibilityTrait(UIAccessibilityTraitButton),
+                 grey_sufficientlyVisible(), nil);
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:passportMenuItem];
+  [[EarlGrey selectElementWithMatcher:passportMenuItem]
+      performAction:grey_tap()];
+
+  [AutofillAISettingsTestUtil entityEditViewIsVisible:YES];
+
+  // Verify that the top close button is not present. The search is limited to
+  // navigation bars because on iPad the tab strip's "Close" button stays
+  // visible behind the form sheet.
+  [[[EarlGrey selectElementWithMatcher:NavigationBarCloseButton()]
+      inRoot:grey_kindOfClassName(@"UINavigationBar")]
+      assertWithMatcher:grey_nil()];
+
+  // Verify that the symmetric "Save" and "Cancel" buttons are visible.
+  id<GREYMatcher> saveButton =
+      grey_accessibilityID(kAutofillAIEntityEditSaveButtonId);
+  id<GREYMatcher> cancelButton = grey_allOf(
+      grey_accessibilityID(kAutofillAIEntityEditCancelButtonId),
+      grey_accessibilityLabel(l10n_util::GetNSString(IDS_CANCEL)), nil);
+  [[EarlGrey selectElementWithMatcher:saveButton]
+      assertWithMatcher:grey_sufficientlyVisible()];
+  [[EarlGrey selectElementWithMatcher:cancelButton]
+      assertWithMatcher:grey_sufficientlyVisible()];
+
+  // Tap the bottom "Cancel" button to dismiss the view.
+  [[EarlGrey selectElementWithMatcher:cancelButton] performAction:grey_tap()];
+
+  // Verify that the entity edit view is dismissed.
+  [AutofillAISettingsTestUtil entityEditViewIsVisible:NO];
 }
 
 @end

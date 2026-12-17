@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
 
+#include "base/functional/function_ref.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
@@ -15,17 +16,23 @@
 #include "third_party/blink/public/common/security_context/insecure_request_policy.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
 #include "third_party/blink/public/mojom/security_context/insecure_request_policy.mojom-blink.h"
+#include "third_party/blink/public/web/web_script_source.h"
+#include "third_party/blink/renderer/bindings/core/v8/script_evaluation_result.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/document_init.h"
 #include "third_party/blink/renderer/core/frame/csp/csp_directive_list.h"
 #include "third_party/blink/renderer/core/frame/csp/csp_hash_report_body.h"
+#include "third_party/blink/renderer/core/frame/csp/csp_violation_report_body.h"
 #include "third_party/blink/renderer/core/frame/csp/test_util.h"
+#include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/report.h"
 #include "third_party/blink/renderer/core/frame/reporting_context.h"
 #include "third_party/blink/renderer/core/html/html_script_element.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
+#include "third_party/blink/renderer/core/script/classic_script.h"
 #include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
 #include "third_party/blink/renderer/core/testing/null_execution_context.h"
 #include "third_party/blink/renderer/platform/crypto.h"
@@ -34,6 +41,7 @@
 #include "third_party/blink/renderer/platform/loader/fetch/resource_request.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_response.h"
 #include "third_party/blink/renderer/platform/network/content_security_policy_parsers.h"
+#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/weborigin/scheme_registry.h"
@@ -66,6 +74,83 @@ class MockReportingContext : public ReportingContext {
  private:
   HeapVector<Member<Report>> reports_;
 };
+
+class ReentrancyCSPDelegate final : public TestCSPDelegate {
+ public:
+  enum class Trigger { kNone, kBlockedScript, kInspectorIssue };
+
+  void ArmReallocation(ContentSecurityPolicy* csp,
+                       Trigger trigger,
+                       const String& header) {
+    csp_ = csp;
+    trigger_ = trigger;
+    header_to_add_ = header;
+  }
+
+  const Vector<String>& blocked_directives() const {
+    return blocked_directives_;
+  }
+  wtf_size_t inspector_issue_count() const { return inspector_issue_count_; }
+
+  void AddInspectorIssue(AuditsIssue) override {
+    ++inspector_issue_count_;
+    MaybeReallocate(Trigger::kInspectorIssue);
+  }
+
+  void ReportBlockedScriptExecutionToInspector(
+      const String& directive_text) override {
+    blocked_directives_.push_back(directive_text);
+    MaybeReallocate(Trigger::kBlockedScript);
+  }
+
+  void Trace(Visitor* visitor) const override {
+    visitor->Trace(csp_);
+    TestCSPDelegate::Trace(visitor);
+  }
+
+ private:
+  void MaybeReallocate(Trigger trigger) {
+    if (trigger_ != trigger) {
+      return;
+    }
+    trigger_ = Trigger::kNone;
+    const auto* initial_data = csp_->GetParsedPolicies().data();
+    for (int i = 0; i < 64 && csp_->GetParsedPolicies().data() == initial_data;
+         ++i) {
+      csp_->AddPolicies(ParseContentSecurityPolicies(
+          header_to_add_, ContentSecurityPolicyType::kEnforce,
+          ContentSecurityPolicySource::kMeta, *GetSecurityOrigin()));
+    }
+    EXPECT_NE(csp_->GetParsedPolicies().data(), initial_data);
+  }
+
+  Member<ContentSecurityPolicy> csp_;
+  Trigger trigger_ = Trigger::kNone;
+  String header_to_add_;
+  Vector<String> blocked_directives_;
+  wtf_size_t inspector_issue_count_ = 0;
+};
+
+template <typename Fn>
+void RunWithReentrantAddPolicies(const SecurityOrigin& origin,
+                                 const char* first_header,
+                                 ContentSecurityPolicyType first_type,
+                                 const char* second_header,
+                                 ReentrancyCSPDelegate::Trigger trigger,
+                                 Fn&& check) {
+  auto* policy = MakeGarbageCollected<ContentSecurityPolicy>();
+  auto* delegate = MakeGarbageCollected<ReentrancyCSPDelegate>();
+  policy->BindToDelegate(*delegate);
+  policy->AddPolicies(ParseContentSecurityPolicies(
+      first_header, first_type, ContentSecurityPolicySource::kHTTP, origin));
+  policy->AddPolicies(ParseContentSecurityPolicies(
+      second_header, ContentSecurityPolicyType::kEnforce,
+      ContentSecurityPolicySource::kHTTP, origin));
+  delegate->ArmReallocation(policy, trigger, second_header);
+  check(policy, delegate);
+  EXPECT_EQ(delegate->inspector_issue_count(), 2u);
+  EXPECT_GT(policy->GetParsedPolicies().size(), 2u);
+}
 
 }  // namespace
 
@@ -2053,6 +2138,222 @@ TEST_F(ContentSecurityPolicyTest, HashesToReport) {
       *secure_origin));
   EXPECT_EQ(HashAlgorithmSet({HashAlgorithm::kSha256, HashAlgorithm::kSha512}),
             csp->HashesToReport());
+}
+
+TEST_F(ContentSecurityPolicyTest, ReentrantAddPoliciesDuringScriptBlocking) {
+  auto verify = [&](const char* label, auto fn) {
+    SCOPED_TRACE(label);
+    RunWithReentrantAddPolicies(
+        *secure_origin, "script-src 'self'",
+        ContentSecurityPolicyType::kEnforce, "script-src 'none'",
+        ReentrancyCSPDelegate::Trigger::kBlockedScript,
+        [&](ContentSecurityPolicy* policy, ReentrancyCSPDelegate* delegate) {
+          EXPECT_FALSE(fn(policy));
+          EXPECT_EQ(delegate->blocked_directives(),
+                    (Vector<String>{"script-src 'self'", "script-src 'none'"}));
+        });
+  };
+
+  verify("AllowEval", [](ContentSecurityPolicy* policy) {
+    return policy->AllowEval(ReportingDisposition::kReport,
+                             ContentSecurityPolicy::kWillThrowException,
+                             "1 + 1");
+  });
+
+  auto* document = Document::CreateForTest(*execution_context);
+  auto* element =
+      MakeGarbageCollected<HTMLScriptElement>(*document, CreateElementFlags());
+  verify("AllowInline", [&](ContentSecurityPolicy* policy) {
+    return policy->AllowInline(
+        ContentSecurityPolicy::InlineType::kScript, element, "alert(1)",
+        /*nonce=*/String(), secure_url.GetString(),
+        TextPosition::MinimumPosition(), ReportingDisposition::kReport);
+  });
+
+  verify("AllowWasmCodeGeneration", [](ContentSecurityPolicy* policy) {
+    return policy->AllowWasmCodeGeneration(
+        ReportingDisposition::kReport,
+        ContentSecurityPolicy::kWillThrowException, "wasm");
+  });
+}
+
+TEST_F(ContentSecurityPolicyTest,
+       ReentrantAddPoliciesDuringViolationReporting) {
+  const KURL disallowed_url("https://not-example.test/resource");
+  auto verify = [&](const char* label, const char* first_header,
+                    ContentSecurityPolicyType first_type,
+                    const char* second_header, auto fn) {
+    SCOPED_TRACE(label);
+    RunWithReentrantAddPolicies(*secure_origin, first_header, first_type,
+                                second_header,
+                                ReentrancyCSPDelegate::Trigger::kInspectorIssue,
+                                [&](ContentSecurityPolicy* policy,
+                                    ReentrancyCSPDelegate*) { fn(policy); });
+  };
+
+  verify("AllowFromSource", "img-src 'self'",
+         ContentSecurityPolicyType::kEnforce, "img-src 'none'",
+         [&](ContentSecurityPolicy* policy) {
+           EXPECT_FALSE(policy->AllowImageFromSource(
+               disallowed_url, disallowed_url,
+               ResourceRequest::RedirectStatus::kNoRedirect));
+         });
+
+  // Report-only first policy ensures AllowRequest(PREFETCH)'s all_of advances
+  // past the re-entrant callback to the second policy.
+  verify("AllowRequest", "default-src 'self'",
+         ContentSecurityPolicyType::kReport, "default-src 'none'",
+         [&](ContentSecurityPolicy* policy) {
+           EXPECT_FALSE(policy->AllowRequest(
+               mojom::blink::RequestContextType::PREFETCH,
+               network::mojom::RequestDestination::kEmpty,
+               network::mojom::RequestMode::kCors, disallowed_url, String(),
+               IntegrityMetadataSet(), kParserInserted, disallowed_url,
+               ResourceRequest::RedirectStatus::kNoRedirect));
+         });
+
+  verify("AllowTrustedTypePolicy", "trusted-types allowed",
+         ContentSecurityPolicyType::kEnforce, "trusted-types other",
+         [](ContentSecurityPolicy* policy) {
+           ContentSecurityPolicy::AllowTrustedTypePolicyDetails details;
+           EXPECT_FALSE(policy->AllowTrustedTypePolicy(
+               "blocked", /*is_duplicate=*/false, details));
+         });
+
+  verify(
+      "AllowTrustedTypeAssignmentFailure", "require-trusted-types-for 'script'",
+      ContentSecurityPolicyType::kEnforce, "require-trusted-types-for 'script'",
+      [](ContentSecurityPolicy* policy) {
+        EXPECT_FALSE(
+            policy->AllowTrustedTypeAssignmentFailure("sink violation"));
+      });
+
+  verify("ReportMixedContent", "block-all-mixed-content",
+         ContentSecurityPolicyType::kEnforce, "block-all-mixed-content",
+         [](ContentSecurityPolicy* policy) {
+           policy->ReportMixedContent(
+               KURL("http://example.test/insecure.png"),
+               ResourceRequest::RedirectStatus::kNoRedirect);
+         });
+}
+
+TEST_F(ContentSecurityPolicyTest,
+       ReportViolationDoesNotLeakCrossOriginStackLocation) {
+  V8TestingScope same_origin_scope(KURL("https://example.test/script.js"));
+  V8TestingScope child_scope(KURL("https://child.example.test/secret/path"));
+
+  auto* mock_reporting_context =
+      MakeGarbageCollected<MockReportingContext>(*execution_context);
+  Supplement<ExecutionContext>::ProvideTo(*execution_context,
+                                          mock_reporting_context);
+
+  auto* policy = MakeGarbageCollected<ContentSecurityPolicy>();
+  execution_context->SetURL(secure_url);
+  policy->BindToDelegate(execution_context->GetContentSecurityPolicyDelegate());
+  policy->AddPolicies(ParseContentSecurityPolicies(
+      "img-src 'none'", ContentSecurityPolicyType::kReport,
+      ContentSecurityPolicySource::kHTTP, *secure_origin));
+
+  // 1. Positive control: a same-origin stack frame is captured.
+  frame_test_helpers::RunInScriptStack(
+      same_origin_scope.GetScriptState(),
+      KURL("https://example.test/script.js"), [&]() {
+        policy->ReportViolation(
+            CSPDirectiveName::ImgSrc, KURL("https://example.test/blocked1.png"),
+            /*report_endpoints=*/Vector<String>{"endpoint"},
+            /*use_reporting_api=*/true,
+            /*header=*/"img-src 'none'", ContentSecurityPolicyType::kReport,
+            ContentSecurityPolicyViolationType::kURLViolation,
+            /*source_location=*/nullptr);
+      });
+
+  ASSERT_EQ(1u, mock_reporting_context->reports().size());
+  const auto* same_origin_body = static_cast<const CSPViolationReportBody*>(
+      mock_reporting_context->reports()[0]->body());
+  EXPECT_EQ("https://example.test/script.js", same_origin_body->sourceFile());
+  EXPECT_EQ(2u, same_origin_body->lineNumber());
+  EXPECT_EQ(9u, same_origin_body->columnNumber());
+
+  // 2. Cross-origin stack frame is dropped.
+  frame_test_helpers::RunInScriptStack(
+      child_scope.GetScriptState(),
+      KURL("https://child.example.test/secret/path"), [&]() {
+        policy->ReportViolation(
+            CSPDirectiveName::ImgSrc, KURL("https://example.test/blocked2.png"),
+            /*report_endpoints=*/Vector<String>{"endpoint"},
+            /*use_reporting_api=*/true,
+            /*header=*/"img-src 'none'", ContentSecurityPolicyType::kReport,
+            ContentSecurityPolicyViolationType::kURLViolation,
+            /*source_location=*/nullptr);
+      });
+
+  ASSERT_EQ(2u, mock_reporting_context->reports().size());
+  const auto* cross_origin_body = static_cast<const CSPViolationReportBody*>(
+      mock_reporting_context->reports()[1]->body());
+  EXPECT_TRUE(cross_origin_body->sourceFile().IsNull());
+  EXPECT_EQ(std::nullopt, cross_origin_body->lineNumber());
+  EXPECT_EQ(std::nullopt, cross_origin_body->columnNumber());
+
+  // 3. Disabling the kill switch restores legacy stack capture.
+  {
+    ScopedCaptureSourceLocationSameOriginCheckForTest disable_check(false);
+    frame_test_helpers::RunInScriptStack(
+        child_scope.GetScriptState(),
+        KURL("https://child.example.test/secret/path"), [&]() {
+          policy->ReportViolation(
+              CSPDirectiveName::ImgSrc,
+              KURL("https://example.test/blocked3.png"),
+              /*report_endpoints=*/Vector<String>{"endpoint"},
+              /*use_reporting_api=*/true,
+              /*header=*/"img-src 'none'", ContentSecurityPolicyType::kReport,
+              ContentSecurityPolicyViolationType::kURLViolation,
+              /*source_location=*/nullptr);
+        });
+  }
+
+  ASSERT_EQ(3u, mock_reporting_context->reports().size());
+  const auto* kill_switch_body = static_cast<const CSPViolationReportBody*>(
+      mock_reporting_context->reports()[2]->body());
+  EXPECT_EQ("https://child.example.test/secret/path",
+            kill_switch_body->sourceFile());
+  EXPECT_EQ(2u, kill_switch_body->lineNumber());
+  EXPECT_EQ(9u, kill_switch_body->columnNumber());
+}
+
+TEST_F(ContentSecurityPolicyTest,
+       AllowInlineDoesNotLeakCrossOriginStackLocation) {
+  V8TestingScope child_scope(KURL("https://child.example.test/secret/path"));
+
+  auto* mock_reporting_context =
+      MakeGarbageCollected<MockReportingContext>(*execution_context);
+  Supplement<ExecutionContext>::ProvideTo(*execution_context,
+                                          mock_reporting_context);
+
+  auto* policy = MakeGarbageCollected<ContentSecurityPolicy>();
+  execution_context->SetURL(secure_url);
+  policy->BindToDelegate(execution_context->GetContentSecurityPolicyDelegate());
+  policy->AddPolicies(ParseContentSecurityPolicies(
+      "script-src 'none'; report-to endpoint",
+      ContentSecurityPolicyType::kEnforce, ContentSecurityPolicySource::kHTTP,
+      *secure_origin));
+
+  frame_test_helpers::RunInScriptStack(
+      child_scope.GetScriptState(),
+      KURL("https://child.example.test/secret/path"), [&]() {
+        EXPECT_FALSE(policy->AllowInline(
+            ContentSecurityPolicy::InlineType::kScriptAttribute,
+            /*element=*/nullptr, "1", /*nonce=*/String(),
+            secure_url.GetString(),
+            TextPosition(OrdinalNumber::FromOneBasedInt(10),
+                         OrdinalNumber::FromOneBasedInt(5))));
+      });
+
+  ASSERT_EQ(1u, mock_reporting_context->reports().size());
+  const auto* body = static_cast<const CSPViolationReportBody*>(
+      mock_reporting_context->reports()[0]->body());
+  EXPECT_EQ(secure_url.GetString(), body->sourceFile());
+  EXPECT_EQ(10u, body->lineNumber());
+  EXPECT_EQ(5u, body->columnNumber());
 }
 
 }  // namespace blink

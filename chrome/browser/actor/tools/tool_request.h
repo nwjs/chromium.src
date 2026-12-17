@@ -23,9 +23,11 @@
 
 namespace actor {
 
+class ExecutionEngine;
+class ExecutionEngineDispatcher;
+class PageToolRequest;
 class Tool;
 class ToolDelegate;
-class ExecutionEngine;
 class ToolRequestVisitorFunctor;
 
 // Base class for all tool requests. For tools scoped to a tab (e.g. History
@@ -49,9 +51,6 @@ class ToolRequest {
 
   bool IsTabScoped() const;
 
-  // Returns true if this action will add a tab to the set of observed tasks.
-  virtual bool AddsTabToObservationSet() const;
-
   // Returns the URL to record in the journal when recording entries for this
   // request. This may be empty for requests that aren't tied to a frame/tab or
   // if the scoped object no longer exists.
@@ -60,6 +59,13 @@ class ToolRequest {
   // Returns a handle to the actor surface targeted by this request. Defaults to
   // a null handle.
   virtual ActorSurfaceHandle GetActorSurfaceHandle() const;
+
+  // Returns true if this tool interacts with a WebContents.
+  //
+  // Defaults to true. Override to return false if the tool does not use a
+  // WebContents, or can run on a crashed tab (such as navigation or reload
+  // tools).
+  virtual bool ActsOnWebContents() const;
 
   // Returns true if this tool takes action within the page of the current tab
   // and thus requires checking the current tab's URL for safety checks.
@@ -85,6 +91,8 @@ class ToolRequest {
   // the proper ToolRequestVariant type.
   virtual void Apply(ToolRequestVisitorFunctor&) const = 0;
 
+  virtual const PageToolRequest* AsPageToolRequest() const;
+
   // Returns true if this request was created as a follow-up action.
   bool IsFollowup() const;
   void SetAsFollowup(base::PassKey<ExecutionEngine>);
@@ -99,6 +107,12 @@ class ToolRequest {
   // Instantiates the tool requested by this object.
   virtual CreateToolResult CreateTool(TaskId task_id,
                                       ToolDelegate& tool_delegate) const = 0;
+
+  // Returns a dispatcher if this request is a composite tool implemented in
+  // terms of other ToolRequests, or nullptr for tool instantiating requests.
+  // Dispatcher and Tool are mutually exclusive in a ToolRequest: if a request
+  // generates a dispatcher, ExecutionEngine will not call CreateTool().
+  virtual std::unique_ptr<ExecutionEngineDispatcher> CreateDispatcher() const;
 
   // Gets origin associated with the tool request, if one exists. Right now only
   // navigate requests have this origin. When origin gating is enabled, these

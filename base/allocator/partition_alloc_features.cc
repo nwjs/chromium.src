@@ -11,8 +11,8 @@
 #include "build/build_config.h"
 #include "build/chromecast_buildflags.h"
 #include "partition_alloc/buildflags.h"
+#include "partition_alloc/partition_alloc_base/time/time.h"
 #include "partition_alloc/partition_alloc_constants.h"
-#include "partition_alloc/partition_root.h"
 #include "partition_alloc/shim/allocator_shim_dispatch_to_noop_on_free.h"
 
 namespace base::features {
@@ -132,41 +132,38 @@ constinit const FeatureParam<PartitionAllocWithAdvancedChecksEnabledProcesses>
 // remains effectively disabled.
 BASE_FEATURE(kPartitionAllocSchedulerLoopQuarantine,
              FEATURE_ENABLED_BY_DEFAULT);
+// Strip excess whitespace from multiline JSON strings.
+#define PA_JSON_STRING(...) #__VA_ARGS__
+
 // Scheduler Loop Quarantine's config.
 // Note: Do not use the prepared macro as of no need for a local cache.
 constinit const FeatureParam<std::string>
     kPartitionAllocSchedulerLoopQuarantineConfig{
         &kPartitionAllocSchedulerLoopQuarantine,
         "PartitionAllocSchedulerLoopQuarantineConfig",
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
-        R"({
-          "browser":{
-            "main":{
-              "branch-capacity-in-bytes":524288,
-              "enable-quarantine":true,
-              "leak-on-destruction":false
+        // clang-format off
+        PA_JSON_STRING({
+          "*": {
+            "amsc": {
+              "branch-capacity-in-bytes": 524288,
+              "enable-quarantine": true,
+              "enable-zapping": true,
+              "leak-on-destruction": false
             }
           },
-          "*":{
-            "amsc":{
-              "branch-capacity-in-bytes":524288,
-              "enable-quarantine":true,
-              "leak-on-destruction":false
+          "browser": {
+            "main": {
+              "branch-capacity-in-bytes": 2147483647,
+              "enable-quarantine": true,
+              "enable-task-controlled-purge": true,
+              "enable-zapping": true,
+              "leak-on-destruction": false,
+              "pause-in-between-tasks": true
             }
           }
-        })"
-#else
-        R"({
-          "*":{
-            "amsc":{
-              "branch-capacity-in-bytes":524288,
-              "enable-quarantine":true,
-              "leak-on-destruction":false
-            }
-          }
-        })"
-#endif
-};
+        })
+        // clang-format on
+    };
 
 BASE_FEATURE(kPartitionAllocEventuallyZeroFreedMemory,
              FEATURE_DISABLED_BY_DEFAULT);
@@ -343,38 +340,6 @@ BASE_FEATURE_PARAM(int,
                    &kPartitionAllocAdaptiveMemoryReclaimInterval,
                    100 * 1024);
 
-// Configures whether we set a lower limit for renderers that do not have a main
-// frame, similar to the limit that is already done for backgrounded renderers.
-BASE_FEATURE(kLowerPAMemoryLimitForNonMainRenderers,
-             FEATURE_DISABLED_BY_DEFAULT);
-
-// Whether to straighten free lists for larger slot spans in PurgeMemory() ->
-// ... -> PartitionPurgeSlotSpan().
-BASE_FEATURE(kPartitionAllocStraightenLargerSlotSpanFreeLists,
-             FEATURE_ENABLED_BY_DEFAULT);
-const FeatureParam<partition_alloc::StraightenLargerSlotSpanFreeListsMode>::
-    Option kPartitionAllocStraightenLargerSlotSpanFreeListsModeOption[] = {
-        {partition_alloc::StraightenLargerSlotSpanFreeListsMode::
-             kOnlyWhenUnprovisioning,
-         "only-when-unprovisioning"},
-        {partition_alloc::StraightenLargerSlotSpanFreeListsMode::kAlways,
-         "always"},
-};
-// Note: Do not use the prepared macro as of no need for a local cache.
-constinit const FeatureParam<
-    partition_alloc::StraightenLargerSlotSpanFreeListsMode>
-    kPartitionAllocStraightenLargerSlotSpanFreeListsMode = {
-        &kPartitionAllocStraightenLargerSlotSpanFreeLists,
-        "mode",
-        partition_alloc::StraightenLargerSlotSpanFreeListsMode::
-            kOnlyWhenUnprovisioning,
-        &kPartitionAllocStraightenLargerSlotSpanFreeListsModeOption,
-};
-
-// Whether to sort free lists for smaller slot spans in PurgeMemory().
-BASE_FEATURE(kPartitionAllocSortSmallerSlotSpanFreeLists,
-             FEATURE_ENABLED_BY_DEFAULT);
-
 // Whether to sort the active slot spans in PurgeMemory().
 BASE_FEATURE(kPartitionAllocSortActiveSlotSpans, FEATURE_DISABLED_BY_DEFAULT);
 
@@ -425,9 +390,6 @@ BASE_FEATURE_PARAM(int,
 BASE_FEATURE(kPartitionAllocUsePriorityInheritanceLocks,
              FEATURE_DISABLED_BY_DEFAULT);
 #endif  // PA_BUILDFLAG(ENABLE_PARTITION_LOCK_PRIORITY_INHERITANCE)
-
-BASE_FEATURE(kPartitionAllocTighterAlignedAllocBound,
-             FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kPartitionAllocMemoryPressureMonitor, FEATURE_ENABLED_BY_DEFAULT);
 

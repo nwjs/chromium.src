@@ -46,12 +46,12 @@ import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.components.browser_ui.widget.scrim.ScrimManager;
 import org.chromium.components.browser_ui.widget.scrim.ScrimManager.ScrimClient;
-import org.chromium.components.metrics.OmniboxEventProtosIntDef.PageClassification;
 import org.chromium.components.omnibox.AutocompleteInput;
 import org.chromium.components.omnibox.AutocompleteInput.AutocompleteState;
 import org.chromium.components.omnibox.AutocompleteInput.DisplayState;
 import org.chromium.components.omnibox.OmniboxCapabilities;
 import org.chromium.components.omnibox.OmniboxFeatures;
+import org.chromium.components.omnibox.PageClassificationUtils;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.search_engines.TemplateUrlService.TemplateUrlServiceObserver;
 import org.chromium.ui.AsyncLayoutInflater;
@@ -63,6 +63,7 @@ import org.chromium.ui.widget.AnchoredPopupWindow.HorizontalOrientation;
 import org.chromium.ui.widget.RectProvider;
 import org.chromium.ui.widget.ViewRectProvider;
 
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /** Coordinator for the Fusebox component. */
@@ -103,6 +104,7 @@ public class FuseboxCoordinator implements TemplateUrlServiceObserver {
     // Mediator is scoped to a particular profile. Can reuse as long as the profile does not change.
     private @Nullable FuseboxMediator mMediator;
     private @Nullable NonNullObservableSupplier<Boolean> mUrlTextWrappingSupplier;
+    private @Nullable BooleanSupplier mIsFuseboxGuidedTourModeActiveSupplier;
     private @Nullable @BrandedColorScheme Integer mLastBrandedColorScheme;
     private boolean mDestroyed;
     private @Nullable Callback<Boolean> mOnInteractionCompletedCallback;
@@ -278,7 +280,8 @@ public class FuseboxCoordinator implements TemplateUrlServiceObserver {
                         mBackPressManager,
                         assertNonNull(mOnInteractionCompletedCallback),
                         mHasAttachmentsSupplier,
-                        assertNonNull(mUrlTextWrappingSupplier));
+                        assertNonNull(mUrlTextWrappingSupplier),
+                        assertNonNull(mIsFuseboxGuidedTourModeActiveSupplier));
         if (mLastBrandedColorScheme != null) {
             mMediator.updateVisualsForState(mLastBrandedColorScheme);
         }
@@ -365,18 +368,11 @@ public class FuseboxCoordinator implements TemplateUrlServiceObserver {
         // Additionally these values may change at runtime, e.g. if the user starts Chrome on phone
         // and moves to Android Auto.
         boolean isSupportedDeviceType = OmniboxCapabilities.isFuseboxSupportedDeviceType();
+        boolean isOneStepAimAccessEnabled = ChromeFeatureList.sOneStepAimAccess.isEnabled();
         boolean isSupportedPageClass =
-                switch (session.getAutocompleteInput().getRawPageClassification()) {
-                    // LINT.IfChange(FuseboxSupportedPageClassifications)
-                    case PageClassification.INSTANT_NTP_WITH_OMNIBOX_AS_STARTING_FOCUS,
-                            PageClassification.SEARCH_RESULT_PAGE_NO_SEARCH_TERM_REPLACEMENT,
-                            PageClassification.OTHER ->
-                            true;
-                    case PageClassification.ANDROID_SHORTCUTS_WIDGET ->
-                            ChromeFeatureList.sOneStepAimAccess.isEnabled();
-                    // LINT.ThenChange(/components/omnibox/browser/android/java/src/org/chromium/components/omnibox/AutocompleteInput.java:FuseboxSupportedPageClassifications)
-                    default -> false;
-                };
+                PageClassificationUtils.isFuseboxSupportedPageClassification(
+                        session.getAutocompleteInput().getRawPageClassification(),
+                        isOneStepAimAccessEnabled);
 
         // Terminate any current input to re-set session and re-install observers.
         // This should ideally be an assert ensuring that we don't begin a new input while the old
@@ -502,6 +498,20 @@ public class FuseboxCoordinator implements TemplateUrlServiceObserver {
         mUrlTextWrappingSupplier = supplier;
     }
 
+    /**
+     * Sets the supplier indicating whether fusebox guided tour mode is active.
+     *
+     * <p>Set post-construction because the guided tour controller depends on {@link
+     * #getPopupStateSupplier()} and is constructed after {@link FuseboxCoordinator}. {@link
+     * FuseboxMediator} is created lazily after this setter has been called, allowing the supplier
+     * to be passed directly into the mediator's constructor.
+     *
+     * @param supplier Supplies whether fusebox guided tour mode is active.
+     */
+    public void setIsFuseboxGuidedTourModeActiveSupplier(BooleanSupplier supplier) {
+        mIsFuseboxGuidedTourModeActiveSupplier = supplier;
+    }
+
     public void notifyOmniboxSessionEnded(boolean userDidNavigate) {
         // Skip cases where session should not be recorded (e.g. unsupported page class).
         if (mInput == null || mMetrics == null) return;
@@ -511,6 +521,9 @@ public class FuseboxCoordinator implements TemplateUrlServiceObserver {
                 mInput.getRequestType(),
                 mInput.getModelMode(),
                 mModelList);
+        if (userDidNavigate && mMediator != null) {
+            mMediator.onUserNavigated();
+        }
     }
 
     /** Resets the current input session back to search mode. */

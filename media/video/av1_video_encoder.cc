@@ -28,13 +28,28 @@ namespace media {
 
 namespace {
 
-// Map externally visible buffer ids [0, 1, 2] to ids used by libaom.
-constexpr std::array<size_t, 3> kExternalToLibAomBufMap = {
-    0,  // LAST
-    3,  // GOLDEN
-    6,  // ALTREF
+constexpr int kMaxQIndex = 255;
+constexpr int kMaxQuantizer = 63;
+// Offset in [0, 63] quantizer units (16 q_index steps) around the target
+// quantizer in CQP mode, giving cyclic refresh and dynamic loop-filter/CDEF
+// logic room to operate while keeping `worst_quality` close to the target QP.
+constexpr int kCqpMaxQuantizerOffset = 4;
+constexpr int kDefaultCqpQIndex = 120;
+
+struct QuantizerBounds {
+  unsigned int min_q;
+  unsigned int max_q;
 };
-constexpr size_t kNumberOfReferenceBuffers = kExternalToLibAomBufMap.size();
+
+QuantizerBounds GetCqpQuantizerBounds(int qp) {
+  DCHECK_GE(qp, 1);
+  return {
+      .min_q =
+          static_cast<unsigned int>(std::max(1, qp - kCqpMaxQuantizerOffset)),
+      .max_q = static_cast<unsigned int>(
+          std::min(kMaxQuantizer, qp + kCqpMaxQuantizerOffset)),
+  };
+}
 
 void FreeCodecCtx(aom_codec_ctx_t* codec_ctx) {
   if (codec_ctx->name) {
@@ -155,9 +170,11 @@ EncoderStatus SetUpAomConfig(VideoCodecProfile profile,
   config.g_lag_in_frames = 0;
   config.rc_max_quantizer = 56;
   config.rc_min_quantizer = 10;
-  // Only if latency_mode is real time, a frame might be dropped.
+  // Only if latency_mode is real time (and reference buffers are not manually
+  // controlled), a frame might be dropped.
   config.rc_dropframe_thresh =
-      opts.latency_mode == VideoEncoder::LatencyMode::Realtime
+      (opts.latency_mode == VideoEncoder::LatencyMode::Realtime &&
+       !opts.manual_reference_buffer_control)
           ? GetDefaultVideoEncoderDropFrameThreshold()
           : 0;
 
@@ -174,8 +191,10 @@ EncoderStatus SetUpAomConfig(VideoCodecProfile profile,
   // Set the number of threads based on the image width and num of cores.
   config.g_threads = GetNumberOfThreadsForSoftwareEncoding(opts.frame_size);
 
-  // Insert keyframes at will with a given max interval
-  if (opts.keyframe_interval.has_value()) {
+  if (opts.manual_reference_buffer_control) {
+    config.kf_mode = AOM_KF_DISABLED;
+  } else if (opts.keyframe_interval.has_value()) {
+    // Insert keyframes at will with a given max interval
     config.kf_mode = AOM_KF_AUTO;
     config.kf_min_dist = 0;
     config.kf_max_dist = opts.keyframe_interval.value();
@@ -184,6 +203,10 @@ EncoderStatus SetUpAomConfig(VideoCodecProfile profile,
   uint32_t default_bitrate = GetDefaultVideoEncodeBitrate(
       opts.frame_size, opts.framerate.value_or(30));
   config.rc_end_usage = AOM_VBR;
+  // 0 lets libaom adaptively choose QP offsets across pyramid levels (only used
+  // in AOM_Q mode); reset here so ChangeOptions() clears the value set by
+  // kExternal below.
+  config.use_fixed_qp_offsets = 0;
   // The unit of rc_target_bitrate is kilobits per second.
   config.rc_target_bitrate = default_bitrate / 1000;
   if (opts.bitrate.has_value()) {
@@ -196,16 +219,25 @@ EncoderStatus SetUpAomConfig(VideoCodecProfile profile,
         config.rc_end_usage = AOM_CBR;
         break;
       case Bitrate::Mode::kExternal:
-        // libaom doesn't have a special rate control mode for per-frame
-        // quantizer. Instead we just set CBR and set
-        // AV1E_SET_QUANTIZER_ONE_PASS before each frame.
-        config.rc_end_usage = AOM_CBR;
-        // Allow the whole AV1 quantizer range to be used.
-        config.rc_max_quantizer = 63;
-        config.rc_min_quantizer = 1;
+        // Configure CQP using AOM_Q with a bounded quantizer window so cyclic
+        // refresh AQ and dynamic loop-filter/CDEF logic can operate instead of
+        // disabling AQ via AV1E_SET_QUANTIZER_ONE_PASS. Keep the default
+        // `rc_target_bitrate` so cyclic refresh thresholds and SVC layer
+        // bitrates remain valid.
+        config.rc_end_usage = AOM_Q;
+        config.rc_dropframe_thresh = 0;
+        // A value of 2 uses the same QP for all frames at different levels of
+        // the pyramid (i.e. no QP offsets are applied), taking `base_qindex`
+        // directly from AOME_SET_CQ_LEVEL.
+        config.use_fixed_qp_offsets = 2;
+        QuantizerBounds bounds = GetCqpQuantizerBounds(
+            QIndexToQuantizer(VideoCodec::kAV1, kDefaultCqpQIndex));
+        config.rc_min_quantizer = bounds.min_q;
+        config.rc_max_quantizer = bounds.max_q;
         break;
     }
-    if (bitrate.target_bps() != 0) {
+    if (bitrate.mode() != Bitrate::Mode::kExternal &&
+        bitrate.target_bps() != 0) {
       config.rc_target_bitrate =
           base::saturated_cast<int32_t>(bitrate.target_bps()) / 1000;
     }
@@ -313,6 +345,10 @@ void Av1VideoEncoder::Initialize(VideoCodecProfile profile,
   }
 
   profile_ = profile;
+  cq_level_.reset();
+  aq_mode_ = AqMode::kDisabled;
+  buffer_last_updated_seq_ = {};
+  encode_seq_ = 0;
 
   // Initialize an encoder instance.
   aom_codec_unique_ptr codec(new aom_codec_ctx_t, FreeCodecCtx);
@@ -347,6 +383,7 @@ void Av1VideoEncoder::Initialize(VideoCodecProfile profile,
   CALL_AOM_CONTROL(AV1E_SET_MODE_COST_UPD_FREQ, 3);
   CALL_AOM_CONTROL(AV1E_SET_MV_COST_UPD_FREQ, 3);
 
+  CALL_AOM_CONTROL(AV1E_SET_ENABLE_CDEF, 1);
   CALL_AOM_CONTROL(AV1E_SET_ENABLE_TPL_MODEL, 0);
   CALL_AOM_CONTROL(AV1E_SET_DELTAQ_MODE, 0);
   CALL_AOM_CONTROL(AV1E_SET_ENABLE_ORDER_HINT, 0);
@@ -360,11 +397,15 @@ void Av1VideoEncoder::Initialize(VideoCodecProfile profile,
   CALL_AOM_CONTROL(AV1E_SET_ENABLE_ANGLE_DELTA, 0);
   CALL_AOM_CONTROL(AV1E_SET_ENABLE_FILTER_INTRA, 0);
   CALL_AOM_CONTROL(AV1E_SET_INTRA_DEFAULT_TX_ONLY, 1);
+  if (options.manual_reference_buffer_control) {
+    CALL_AOM_CONTROL(AV1E_SET_MAX_REFERENCE_FRAMES, kNumberOfReferenceBuffers);
+  }
   CALL_AOM_CONTROL(AV1E_SET_SVC_PARAMS, &svc_params_);
 
-  if (config_.rc_end_usage == AOM_CBR) {
-    CALL_AOM_CONTROL(AV1E_SET_AQ_MODE, 3);
-  }
+  // Enable cyclic refresh AQ across all non-lossless rate control modes.
+  CALL_AOM_CONTROL(AV1E_SET_AQ_MODE,
+                   static_cast<unsigned int>(AqMode::kCyclicRefresh));
+  aq_mode_ = AqMode::kCyclicRefresh;
 
   if (options.content_hint == ContentHint::Screen) {
     CALL_AOM_CONTROL(AV1E_SET_TUNE_CONTENT, AOM_CONTENT_SCREEN);
@@ -417,6 +458,18 @@ void Av1VideoEncoder::Initialize(VideoCodecProfile profile,
   originally_configured_size_ = options.frame_size;
   output_cb_ = BindCallbackToCurrentLoopIfNeeded(std::move(output_cb));
   codec_ = std::move(codec);
+
+  if (config_.rc_end_usage == AOM_Q) {
+    if (EncoderStatus status = ConfigureQuantizer(kDefaultCqpQIndex);
+        !status.is_ok()) {
+      codec_.reset();
+      std::move(done_cb).Run(
+          EncoderStatus(EncoderStatus::Codes::kEncoderInitializationError,
+                        "Setting initial CQP quantizer failed.")
+              .AddCause(std::move(status)));
+      return;
+    }
+  }
 
   if (info_cb) {
     VideoEncoderInfo info;
@@ -558,47 +611,18 @@ void Av1VideoEncoder::Encode(scoped_refptr<VideoFrame> frame,
   }
 
   if (encode_options.quantizer.has_value()) {
-    DCHECK_EQ(options_.bitrate->mode(), Bitrate::Mode::kExternal);
-    // Convert double quantizer to an integer within codec's supported range.
-    int qp = static_cast<int>(std::lround(encode_options.quantizer.value()));
-    qp = QIndexToQuantizer(VideoCodec::kAV1, qp);
-    qp = std::clamp(qp, static_cast<int>(config_.rc_min_quantizer),
-                    static_cast<int>(config_.rc_max_quantizer));
-    aom_codec_control(codec_.get(), AV1E_SET_QUANTIZER_ONE_PASS, qp);
+    EncoderStatus status = ConfigureQuantizer(encode_options.quantizer.value());
+    if (!status.is_ok()) {
+      std::move(done_cb).Run(std::move(status));
+      return;
+    }
   }
 
   if (options_.manual_reference_buffer_control) {
-    aom_svc_ref_frame_config_t ref_frame_config = {};
-    for (size_t i = 0; i < kNumberOfReferenceBuffers; i++) {
-      base::span(ref_frame_config.ref_idx)[kExternalToLibAomBufMap[i]] = i;
-    }
-
-    if (encode_options.update_buffer.has_value()) {
-      uint8_t update_buffer_idx = encode_options.update_buffer.value();
-      if (update_buffer_idx >= kNumberOfReferenceBuffers) {
-        std::move(done_cb).Run(
-            EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode,
-                          "update_buffer is out of bounds"));
-        return;
-      }
-      base::span(ref_frame_config.refresh)[update_buffer_idx] = 1;
-    }
-    for (uint8_t ref : encode_options.reference_buffers) {
-      if (ref >= kNumberOfReferenceBuffers) {
-        std::move(done_cb).Run(
-            EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode,
-                          "reference_buffer is out of bounds"));
-        return;
-      }
-      base::span(ref_frame_config.reference)[kExternalToLibAomBufMap[ref]] = 1;
-    }
-
-    auto error = aom_codec_control(codec_.get(), AV1E_SET_SVC_REF_FRAME_CONFIG,
-                                   &ref_frame_config);
-    if (error != AOM_CODEC_OK) {
-      auto msg = LogAomErrorMessage(codec_.get(), "AOM encoding error", error);
-      std::move(done_cb).Run(
-          EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode, msg));
+    EncoderStatus status =
+        ConfigureManualReferenceBuffers(encode_options, key_frame);
+    if (!status.is_ok()) {
+      std::move(done_cb).Run(std::move(status));
       return;
     }
   }
@@ -624,6 +648,16 @@ void Av1VideoEncoder::Encode(scoped_refptr<VideoFrame> frame,
   }
   auto output = GetEncoderOutput(std::move(temporal_id_status).value(),
                                  frame->timestamp(), frame->ColorSpace());
+  if (options_.manual_reference_buffer_control && !output.data.empty()) {
+    ++encode_seq_;
+    if (output.key_frame) {
+      buffer_last_updated_seq_.fill(encode_seq_);
+    }
+    if (encode_options.update_buffer.has_value()) {
+      buffer_last_updated_seq_[encode_options.update_buffer.value()] =
+          encode_seq_;
+    }
+  }
   if (svc_params_.number_temporal_layers > 1) {
     // If we got an unexpected key frame, temporal_svc_frame_index needs to
     // be adjusted, because the next frame should have index 1.
@@ -667,7 +701,37 @@ void Av1VideoEncoder::ChangeOptions(const Options& options,
     return;
   }
 
-  auto error = aom_codec_enc_config_set(codec_.get(), &new_config);
+  // Exit lossless and restore cyclic refresh AQ before applying `new_config`
+  // so libaom updates cyclic refresh state for any dimension changes.
+  if (cq_level_ == 0) {
+    aom_codec_err_t error =
+        aom_codec_control(codec_.get(), AV1E_SET_LOSSLESS, 0u);
+    if (error != AOM_CODEC_OK) {
+      std::move(done_cb).Run(
+          EncoderStatus(EncoderStatus::Codes::kEncoderUnsupportedConfig,
+                        "Resetting AV1E_SET_LOSSLESS failed.")
+              .WithData("error_code", error)
+              .WithData("error_message", aom_codec_err_to_string(error)));
+      return;
+    }
+    cq_level_.reset();
+  }
+  if (aq_mode_ != AqMode::kCyclicRefresh) {
+    aom_codec_err_t error =
+        aom_codec_control(codec_.get(), AV1E_SET_AQ_MODE,
+                          static_cast<unsigned int>(AqMode::kCyclicRefresh));
+    if (error != AOM_CODEC_OK) {
+      std::move(done_cb).Run(
+          EncoderStatus(EncoderStatus::Codes::kEncoderUnsupportedConfig,
+                        "Setting AV1E_SET_AQ_MODE failed.")
+              .WithData("error_code", error)
+              .WithData("error_message", aom_codec_err_to_string(error)));
+      return;
+    }
+    aq_mode_ = AqMode::kCyclicRefresh;
+  }
+
+  aom_codec_err_t error = aom_codec_enc_config_set(codec_.get(), &new_config);
   if (error != AOM_CODEC_OK) {
     std::move(done_cb).Run(
         EncoderStatus(EncoderStatus::Codes::kEncoderUnsupportedConfig,
@@ -687,9 +751,17 @@ void Av1VideoEncoder::ChangeOptions(const Options& options,
     return;
   }
 
+  cq_level_.reset();
   config_ = new_config;
   svc_params_ = new_svc_params;
   options_ = options;
+  if (config_.rc_end_usage == AOM_Q) {
+    if (EncoderStatus status = ConfigureQuantizer(kDefaultCqpQIndex);
+        !status.is_ok()) {
+      std::move(done_cb).Run(std::move(status));
+      return;
+    }
+  }
   if (!output_cb.is_null())
     output_cb_ = BindCallbackToCurrentLoopIfNeeded(std::move(output_cb));
   std::move(done_cb).Run(EncoderStatus::Codes::kOk);
@@ -786,6 +858,206 @@ base::expected<int, EncoderStatus> Av1VideoEncoder::AssignNextTemporalId(
         EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode, msg));
   }
   return temporal_id;
+}
+
+EncoderStatus Av1VideoEncoder::ConfigureQuantizer(int q_index) {
+  if (config_.rc_end_usage != AOM_Q) {
+    return EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode,
+                         "Per-frame quantizer requires external rate control");
+  }
+  // Clamp to AV1's valid [0, 255] QIndex range and convert to libaom's
+  // [0, 63] quantizer range.
+  q_index = std::clamp(q_index, 0, kMaxQIndex);
+  int qp = QIndexToQuantizer(VideoCodec::kAV1, static_cast<uint8_t>(q_index));
+
+  if (qp == 0) {
+    if (cq_level_ == 0) {
+      // Already in lossless mode.
+      return EncoderStatus::Codes::kOk;
+    }
+
+    // Explicitly configure lossless coding. libaom requires AQ to be disabled
+    // when lossless is enabled and sets best/worst_allowed_q to 0 internally.
+    if (aq_mode_ != AqMode::kDisabled) {
+      aom_codec_err_t error =
+          aom_codec_control(codec_.get(), AV1E_SET_AQ_MODE,
+                            static_cast<unsigned int>(AqMode::kDisabled));
+      if (error != AOM_CODEC_OK) {
+        std::string msg =
+            LogAomErrorMessage(codec_.get(), "AOM encoding error", error);
+        return EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode, msg);
+      }
+      aq_mode_ = AqMode::kDisabled;
+    }
+    aom_codec_err_t error =
+        aom_codec_control(codec_.get(), AOME_SET_CQ_LEVEL, 0);
+    if (error != AOM_CODEC_OK) {
+      std::string msg =
+          LogAomErrorMessage(codec_.get(), "AOM encoding error", error);
+      return EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode, msg);
+    }
+    cq_level_.reset();
+    error = aom_codec_control(codec_.get(), AV1E_SET_LOSSLESS, 1u);
+    if (error != AOM_CODEC_OK) {
+      std::string msg =
+          LogAomErrorMessage(codec_.get(), "AOM encoding error", error);
+      return EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode, msg);
+    }
+    cq_level_ = 0;
+
+    return EncoderStatus::Codes::kOk;
+  }
+
+  if (cq_level_ == 0) {
+    // Disable lossless mode before setting quality level.
+    aom_codec_err_t error =
+        aom_codec_control(codec_.get(), AV1E_SET_LOSSLESS, 0u);
+    if (error != AOM_CODEC_OK) {
+      std::string msg =
+          LogAomErrorMessage(codec_.get(), "AOM encoding error", error);
+      return EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode, msg);
+    }
+    cq_level_.reset();
+  }
+  if (aq_mode_ != AqMode::kCyclicRefresh) {
+    aom_codec_err_t error =
+        aom_codec_control(codec_.get(), AV1E_SET_AQ_MODE,
+                          static_cast<unsigned int>(AqMode::kCyclicRefresh));
+    if (error != AOM_CODEC_OK) {
+      std::string msg =
+          LogAomErrorMessage(codec_.get(), "AOM encoding error", error);
+      return EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode, msg);
+    }
+    aq_mode_ = AqMode::kCyclicRefresh;
+  }
+
+  QuantizerBounds bounds = GetCqpQuantizerBounds(qp);
+  if (config_.rc_min_quantizer != bounds.min_q ||
+      config_.rc_max_quantizer != bounds.max_q) {
+    aom_codec_enc_cfg_t new_config = config_;
+    new_config.rc_min_quantizer = bounds.min_q;
+    new_config.rc_max_quantizer = bounds.max_q;
+    aom_codec_err_t error = aom_codec_enc_config_set(codec_.get(), &new_config);
+    if (error != AOM_CODEC_OK) {
+      std::string msg =
+          LogAomErrorMessage(codec_.get(), "AOM encoding error", error);
+      return EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode, msg);
+    }
+    config_ = new_config;
+    if (svc_params_.number_temporal_layers > 1) {
+      aom_svc_params_t new_svc_params = svc_params_;
+      base::span<int> max_quantizers(new_svc_params.max_quantizers);
+      base::span<int> min_quantizers(new_svc_params.min_quantizers);
+      for (size_t i = 0;
+           i < static_cast<size_t>(new_svc_params.number_temporal_layers);
+           ++i) {
+        min_quantizers[i] = bounds.min_q;
+        max_quantizers[i] = bounds.max_q;
+      }
+      error =
+          aom_codec_control(codec_.get(), AV1E_SET_SVC_PARAMS, &new_svc_params);
+      if (error != AOM_CODEC_OK) {
+        std::string msg =
+            LogAomErrorMessage(codec_.get(), "AOM encoding error", error);
+        return EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode, msg);
+      }
+      svc_params_ = new_svc_params;
+    }
+  }
+  if (cq_level_ != qp) {
+    aom_codec_err_t error =
+        aom_codec_control(codec_.get(), AOME_SET_CQ_LEVEL, qp);
+    if (error != AOM_CODEC_OK) {
+      std::string msg =
+          LogAomErrorMessage(codec_.get(), "AOM encoding error", error);
+      return EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode, msg);
+    }
+    cq_level_ = qp;
+  }
+  return EncoderStatus::Codes::kOk;
+}
+
+EncoderStatus Av1VideoEncoder::ConfigureManualReferenceBuffers(
+    const EncodeOptions& encode_options,
+    bool key_frame) {
+  // Preferred libaom reference alias order in RTC mode: LAST (0), GOLDEN (3),
+  // ALTREF (6). Libaom favors LAST the most and GOLDEN second most.
+  constexpr std::array<size_t, kNumberOfReferenceBuffers> kPreferredAlias = {
+      0,  // LAST
+      3,  // GOLDEN
+      6,  // ALTREF
+  };
+
+  if (encode_options.update_buffer.has_value() &&
+      encode_options.update_buffer.value() >= kNumberOfReferenceBuffers) {
+    return EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode,
+                         "update_buffer is out of bounds");
+  }
+  for (uint8_t ref : encode_options.reference_buffers) {
+    if (ref >= kNumberOfReferenceBuffers) {
+      return EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode,
+                           "reference_buffer is out of bounds");
+    }
+  }
+
+  // Order unique referenced buffers from most recently updated to oldest so the
+  // best temporal predictor is aliased as LAST, followed by GOLDEN and ALTREF.
+  // Keyframes (including the initial frame) must not reference any buffers.
+  std::vector<uint8_t> sorted_refs;
+  if (!key_frame && encode_seq_ > 0) {
+    for (uint8_t ref : encode_options.reference_buffers) {
+      if (!std::ranges::contains(sorted_refs, ref)) {
+        sorted_refs.push_back(ref);
+      }
+    }
+    std::ranges::stable_sort(sorted_refs, [this](uint8_t a, uint8_t b) {
+      return buffer_last_updated_seq_[a] > buffer_last_updated_seq_[b];
+    });
+  }
+
+  aom_svc_ref_frame_config_t ref_frame_config = {};
+  auto ref_idx_view = base::span(ref_frame_config.ref_idx);
+  auto reference_view = base::span(ref_frame_config.reference);
+  auto refresh_view = base::span(ref_frame_config.refresh);
+
+  if (!sorted_refs.empty()) {
+    // Point all 7 reference aliases to a known-valid referenced buffer by
+    // default rather than buffer 0, then assign active references in preferred
+    // alias order.
+    std::ranges::fill(ref_idx_view, sorted_refs.back());
+    for (size_t i = 0; i < sorted_refs.size(); ++i) {
+      ref_idx_view[kPreferredAlias[i]] = sorted_refs[i];
+      reference_view[kPreferredAlias[i]] = 1;
+    }
+  }
+
+  if (encode_options.update_buffer.has_value()) {
+    refresh_view[encode_options.update_buffer.value()] = 1;
+  }
+
+  auto error = aom_codec_control(codec_.get(), AV1E_SET_SVC_REF_FRAME_CONFIG,
+                                 &ref_frame_config);
+  if (error != AOM_CODEC_OK) {
+    auto msg = LogAomErrorMessage(codec_.get(), "AOM encoding error", error);
+    return EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode, msg);
+  }
+
+  // Enable compound prediction (GOLDEN_LAST and ALTREF_LAST) only when two or
+  // more references are active; libaom otherwise enables `use_comp_ref_nonrd`
+  // even on single-reference frames.
+  aom_svc_ref_frame_comp_pred_t comp_pred = {};
+  if (sorted_refs.size() >= 2) {
+    comp_pred.use_comp_pred[0] = 1;
+    comp_pred.use_comp_pred[2] = 1;
+  }
+  error = aom_codec_control(codec_.get(), AV1E_SET_SVC_REF_FRAME_COMP_PRED,
+                            &comp_pred);
+  if (error != AOM_CODEC_OK) {
+    auto msg = LogAomErrorMessage(codec_.get(), "AOM encoding error", error);
+    return EncoderStatus(EncoderStatus::Codes::kEncoderFailedEncode, msg);
+  }
+
+  return EncoderStatus::Codes::kOk;
 }
 
 Av1VideoEncoder::~Av1VideoEncoder() = default;

@@ -11,11 +11,11 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atMostOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -73,8 +73,6 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.components.content_settings.ContentSetting;
 import org.chromium.components.content_settings.ContentSettingsType;
-import org.chromium.components.content_settings.CookieControlsBridge;
-import org.chromium.components.content_settings.CookieControlsBridgeJni;
 import org.chromium.components.favicon.LargeIconBridge;
 import org.chromium.components.favicon.LargeIconBridgeJni;
 import org.chromium.components.feature_engagement.Tracker;
@@ -105,8 +103,6 @@ import org.chromium.url.JUnitTestGURLs;
 @RunWith(BaseRobolectricTestRunner.class)
 public final class StatusMediatorUnitTest {
     private static final String TAG = "StatusMediatorUnitTest";
-    private static final int CURRENT_TAB_ID = 5;
-    private static final int NEW_TAB_ID = 1;
 
     @Rule
     public final MockitoRule mMockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
@@ -119,8 +115,6 @@ public final class StatusMediatorUnitTest {
     @Mock private TemplateUrlService mTemplateUrlService;
     @Mock private PermissionDialogController mPermissionDialogController;
     @Mock private PageInfoIphController mPageInfoIphController;
-    @Mock private CookieControlsBridge mCookieControlsBridge;
-    @Mock private CookieControlsBridge.Natives mCookieControlsBridgeJniMock;
     @Mock private Tab mTab;
     @Mock private WebContents mWebContents;
     @Mock private NavigationController mNavigationController;
@@ -160,7 +154,6 @@ public final class StatusMediatorUnitTest {
     public void setUp() {
         SearchEngineService.setInstanceForTesting(mSearchEngineService);
         TrackerFactory.setTrackerForTests(mTracker);
-        CookieControlsBridgeJni.setInstanceForTesting(mCookieControlsBridgeJniMock);
         LargeIconBridgeJni.setInstanceForTesting(mLargeIconBridgeNatives);
         lenient().doReturn(1L).when(mLargeIconBridgeNatives).init();
         UserPrefsJni.setInstanceForTesting(mMockUserPrefsJni);
@@ -213,6 +206,7 @@ public final class StatusMediatorUnitTest {
 
     @After
     public void tearDown() {
+        mMediator.destroy();
         mWindowAndroid.destroy();
     }
 
@@ -409,22 +403,18 @@ public final class StatusMediatorUnitTest {
     }
 
     @Test
-    public void testIncognitoStateChange() {
-        assertFalse(mModel.get(StatusProperties.INCOGNITO_BADGE_VISIBLE));
-
+    public void searchEngineLogo_shownOnIncognitoNtp() {
         doReturn(true).when(mNewTabPageDelegate).isIncognitoNewTabPageCurrentlyVisible();
         mMediator.updateLocationBarIcon(IconTransitionType.CROSSFADE);
 
         assertEquals(
                 R.drawable.ic_logo_googleg_20dp,
                 mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconRes());
-        assertFalse(mModel.get(StatusProperties.INCOGNITO_BADGE_VISIBLE));
 
         mMediator.beginInput(mFuseboxSessionState);
         assertEquals(
                 R.drawable.ic_logo_googleg_20dp,
                 mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconRes());
-        assertFalse(mModel.get(StatusProperties.INCOGNITO_BADGE_VISIBLE));
     }
 
     @Test
@@ -672,88 +662,6 @@ public final class StatusMediatorUnitTest {
 
         mMediator.setBackground();
         assertNull(mModel.get(StatusProperties.STATUS_VIEW_BACKGROUND));
-    }
-
-    @Test
-    public void onUrlChanged_whenTabChanges_shouldUpdateWebContents() {
-        mMediator.setCookieControlsBridgeForTesting(mCookieControlsBridge);
-        doReturn(mWebContents).when(mTab).getWebContents();
-        doReturn(mTab).when(mLocationBarDataProvider).getTab();
-
-        verify(mCookieControlsBridge, never()).updateWebContents(any(), any(), anyBoolean());
-
-        doReturn(CURRENT_TAB_ID).when(mTab).getId();
-
-        mMediator.onUrlChanged();
-        verify(mCookieControlsBridge).updateWebContents(any(), any(), anyBoolean());
-
-        mMediator.onUrlChanged();
-        verify(mCookieControlsBridge).updateWebContents(any(), any(), anyBoolean());
-
-        doReturn(NEW_TAB_ID).when(mTab).getId();
-        mMediator.onUrlChanged();
-        verify(mCookieControlsBridge, times(2)).updateWebContents(any(), any(), anyBoolean());
-    }
-
-    @Test
-    public void onUrlChanged_whenTabNotChanging_shouldNotUpdateWebContents() {
-        mMediator.setCookieControlsBridgeForTesting(mCookieControlsBridge);
-        doReturn(mWebContents).when(mTab).getWebContents();
-        doReturn(mTab).when(mLocationBarDataProvider).getTab();
-
-        doReturn(CURRENT_TAB_ID).when(mTab).getId();
-
-        mMediator.onUrlChanged();
-        verify(mCookieControlsBridge).updateWebContents(any(), any(), anyBoolean());
-
-        mMediator.onUrlChanged();
-        verify(mCookieControlsBridge).updateWebContents(any(), any(), anyBoolean());
-    }
-
-    @Test
-    public void onUrlChanged_whenTabCrashing_shouldUpdateWebContents() {
-        mMediator.setCookieControlsBridgeForTesting(mCookieControlsBridge);
-        doReturn(mWebContents).when(mTab).getWebContents();
-        doReturn(mTab).when(mLocationBarDataProvider).getTab();
-
-        doReturn(CURRENT_TAB_ID).when(mTab).getId();
-
-        mMediator.onUrlChanged();
-        verify(mCookieControlsBridge).updateWebContents(any(), any(), anyBoolean());
-
-        // Tab crashed, need to update the web contents at next url change.
-        mMediator.onTabCrashed();
-        mMediator.onUrlChanged();
-        verify(mCookieControlsBridge, times(2)).updateWebContents(any(), any(), anyBoolean());
-
-        // Subsequent url changes on the same tab should not trigger any web contents update.
-        mMediator.onUrlChanged();
-        verify(mCookieControlsBridge, times(2)).updateWebContents(any(), any(), anyBoolean());
-    }
-
-    @Test
-    public void onUrlChanged_whenNotExistingCookieControlsBridge_shouldCreateNewBridge() {
-        doReturn(mWebContents).when(mTab).getWebContents();
-        doReturn(mTab).when(mLocationBarDataProvider).getTab();
-
-        assertNull(mMediator.getCookieControlsBridgeForTesting());
-
-        mMediator.onUrlChanged();
-
-        assertNotEquals(null, mMediator.getCookieControlsBridgeForTesting());
-    }
-
-    @Test
-    public void onUrlChanged_whenInIncognito_shouldUpdateWebContentsWithUpdatedIncognitoState() {
-        mMediator.setCookieControlsBridgeForTesting(mCookieControlsBridge);
-        doReturn(mWebContents).when(mTab).getWebContents();
-        doReturn(mTab).when(mLocationBarDataProvider).getTab();
-        doReturn(true).when(mProfile).isIncognitoBranded();
-        doReturn(CURRENT_TAB_ID).when(mTab).getId();
-
-        mMediator.onUrlChanged();
-        verify(mCookieControlsBridge)
-                .updateWebContents(any(), any(), /* isIncognitoBranded= */ eq(true));
     }
 
     @Test
@@ -1183,7 +1091,7 @@ public final class StatusMediatorUnitTest {
         doReturn(true).when(mNewTabPageDelegate).isCurrentlyVisible();
         ComposeplateUtils.setIsEnabledForTesting(true);
 
-        // Focus the search box (sets mUrlHasFocus = true).
+        // Focus the search box (begins input session).
         mMediator.beginInput(mFuseboxSessionState);
 
         mMediator.updateLocationBarIcon(IconTransitionType.CROSSFADE);
@@ -1382,6 +1290,25 @@ public final class StatusMediatorUnitTest {
     }
 
     @Test
+    public void testDestroy_duringActiveSession_unregistersInputObservers() {
+        mMediator.beginInput(mFuseboxSessionState);
+
+        assertTrue(mAutocompleteInput.getSiteSearchDataSupplier().hasObservers());
+        assertTrue(mAutocompleteInput.getRequestTypeSupplier().hasObservers());
+        assertTrue(mAutocompleteInput.getPreviewMatchUrlSupplier().hasObservers());
+        assertTrue(mAutocompleteInput.getDisplayStateSupplier().hasObservers());
+        assertTrue(mAutocompleteInput.getAutocompleteStateSupplier().hasObservers());
+
+        mMediator.destroy();
+
+        assertFalse(mAutocompleteInput.getSiteSearchDataSupplier().hasObservers());
+        assertFalse(mAutocompleteInput.getRequestTypeSupplier().hasObservers());
+        assertFalse(mAutocompleteInput.getPreviewMatchUrlSupplier().hasObservers());
+        assertFalse(mAutocompleteInput.getDisplayStateSupplier().hasObservers());
+        assertFalse(mAutocompleteInput.getAutocompleteStateSupplier().hasObservers());
+    }
+
+    @Test
     public void searchEngineLogo_hidden_whenPendingNavigationToWebPage() {
         // 1. Setup: NTP is visible initially
         doReturn(true).when(mNewTabPageDelegate).isCurrentlyVisible();
@@ -1500,6 +1427,22 @@ public final class StatusMediatorUnitTest {
         assertEquals(
                 R.dimen.omnibox_search_engine_logo_composed_half_size_desktop,
                 mModel.get(StatusProperties.STATUS_ICON_CORNER_RADIUS));
+    }
+
+    @Test
+    public void updateLocationBarIcon_queriesPageClassificationAndPendingEntryAtMostOnce() {
+        doReturn(true).when(mNewTabPageDelegate).isCurrentlyVisible();
+        mFuseboxLayoutModeSupplier.set(FuseboxLayoutMode.TOOLBAR);
+        clearInvocations(mLocationBarDataProvider, mNavigationController);
+
+        mMediator.updateLocationBarIcon(IconTransitionType.CROSSFADE);
+        verify(mLocationBarDataProvider).getPageClassification(false);
+        verify(mNavigationController, atMostOnce()).getPendingEntry();
+
+        clearInvocations(mLocationBarDataProvider, mNavigationController);
+        mMediator.onUrlChanged();
+        verify(mLocationBarDataProvider, times(2)).getPageClassification(false);
+        verify(mNavigationController, atMostOnce()).getPendingEntry();
     }
 
     private void setDisplayState(@DisplayState int state) {

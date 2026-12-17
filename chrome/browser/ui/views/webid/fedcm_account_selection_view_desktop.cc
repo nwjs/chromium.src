@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
@@ -24,11 +25,12 @@
 #include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/page_action/page_action_controller.h"
 #include "chrome/browser/ui/tabs/inactive_window_mouse_event_controller.h"
 #include "chrome/browser/ui/tabs/public/tab_dialog_manager.h"
-#include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/extensions/security_dialog_tracker.h"
 #include "chrome/browser/ui/views/interaction/browser_elements_views.h"
 #include "chrome/browser/ui/views/webid/account_selection_bubble_view.h"
@@ -57,6 +59,8 @@
 #include "third_party/blink/public/mojom/webid/federated_request.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/image_model.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_operations.h"
 #include "ui/gfx/native_ui_types.h"
@@ -64,6 +68,7 @@
 #include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/window/dialog_delegate.h"
+#include "url/gurl.h"
 #include "url/origin.h"
 
 namespace {
@@ -86,6 +91,17 @@ tabs::TabInterface* InitiatingTaskTab(tabs::TabInterface* source_tab) {
     return tabs::TabInterface::GetFromContents(opener);
   }
   return nullptr;
+}
+
+// Returns whether the modal dialog can show its account chooser for
+// `idp_count` identity providers. Back on the modal dialog shows it, also in
+// passive mode, where the modal dialog shows the disclosure text after the
+// bubble or the ambient bubble. With multiple identity providers, the chooser
+// is only shown with `kFedCmActiveModeMultipleIdentityProviders`.
+bool CanShowModalAccountChooser(size_t idp_count) {
+  return idp_count == 1u ||
+         base::FeatureList::IsEnabled(
+             features::kFedCmActiveModeMultipleIdentityProviders);
 }
 
 }  // namespace
@@ -235,9 +251,16 @@ void FedCmAccountSelectionView::ShowDialogWidget() {
           inactive_event_controller->AcceptMouseEventsWhileWindowInactive();
     }
   }
-  ShowDialog(GetDialogWidget(), std::move(params));
+  // Showing the dialog is not known to destroy `this`, but check as a
+  // preventative measure.
+  if (!RunAndCheckAlive(
+          [&]() { ShowDialog(GetDialogWidget(), std::move(params)); })) {
+    return;
+  }
 
   if (accounts_widget_shown_callback_) {
+    // `OnAccountsDisplayed()` is not known to destroy `this`, but as a
+    // preventative measure, do not access members afterwards.
     std::move(accounts_widget_shown_callback_).Run();
   }
 }
@@ -269,7 +292,10 @@ bool FedCmAccountSelectionView::Show(
     return true;
   }
 
-  ResetDialogWidgetStateOnAnyShow();
+  // Preventative check; not known to destroy `this`.
+  if (!RunAndCheckAlive([&]() { ResetDialogWidgetStateOnAnyShow(); })) {
+    return false;
+  }
   accounts_widget_shown_callback_ =
       base::BindOnce(&FedCmAccountSelectionView::OnAccountsDisplayed,
                      weak_ptr_factory_.GetWeakPtr());
@@ -300,10 +326,18 @@ bool FedCmAccountSelectionView::Show(
 
   // The ambient bubble takes precedence over the page action (omnibox chip)
   // ambient UI, which is controlled by a separate flag.
-  if (IsAmbientBubbleEnabled() && rp_mode == blink::mojom::RpMode::kPassive &&
-      ShowAmbientBubble(idp_list, accounts, new_accounts)) {
-    // `this` may have been deleted.
-    return true;
+  if (IsAmbientBubbleEnabled() && rp_mode == blink::mojom::RpMode::kPassive) {
+    bool ambient_bubble_shown = false;
+    // Preventative check; not known to destroy `this`.
+    if (!RunAndCheckAlive([&]() {
+          ambient_bubble_shown =
+              ShowAmbientBubble(idp_list, accounts, new_accounts);
+        })) {
+      return false;
+    }
+    if (ambient_bubble_shown) {
+      return true;
+    }
   }
 
   if (IsAmbientEnabled()) {
@@ -326,14 +360,7 @@ bool FedCmAccountSelectionView::Show(
                 base::UTF8ToUTF16(idp_list_[0]->idp_for_display))
           : std::nullopt;
 
-  // If a modal dialog was created previously but there is no modal support for
-  // this type of dialog, reset account_selection_view_ to create a bubble
-  // dialog instead. We also reset for widget multi IDP to recalculate the title
-  // and other parts of the header.
-  if ((rp_mode == blink::mojom::RpMode::kPassive && idp_list_.size() > 1) ||
-      (rp_mode == blink::mojom::RpMode::kActive && !has_modal_support)) {
-    Close(/*notify_delegate=*/false, /*hide_widget=*/false);
-  }
+  MaybeResetViewAndWidget(has_modal_support);
 
   CreateOrUpdateViewAndWidget(rp_data, idp_title, rp_context, rp_mode,
                               has_modal_support);
@@ -447,7 +474,10 @@ bool FedCmAccountSelectionView::Show(
     ShowMultiAccountPicker(accounts_, idp_list_, rp_data_->rp_icon,
                            /*show_back_button=*/false);
   }
-  UpdateDialogVisibilityAndPosition();
+  // Preventative check; not known to destroy `this`.
+  if (!RunAndCheckAlive([&]() { UpdateDialogVisibilityAndPosition(); })) {
+    return false;
+  }
 
   if (!idp_close_popup_time_.is_null()) {
     popup_window_state_ =
@@ -466,6 +496,8 @@ bool FedCmAccountSelectionView::Show(
     // account row, cancel button or use other account button. If we do not
     // receive any of these actions by time the dialog is closed, it means our
     // placeholder assumption is true i.e. the user has closed the tab.
+    // TODO(crbug.com/581372729): Record the modal dialog metrics for passive
+    // mode flows separately from the active mode flow.
     modal_account_chooser_state_ = webid::AccountChooserResult::kTabClosed;
   }
 
@@ -490,30 +522,27 @@ bool FedCmAccountSelectionView::ShowFailureDialog(
   }
 
   state_ = State::IDP_SIGNIN_STATUS_MISMATCH;
-  ResetDialogWidgetStateOnAnyShow();
+  // Preventative check; not known to destroy `this`.
+  if (!RunAndCheckAlive([&]() { ResetDialogWidgetStateOnAnyShow(); })) {
+    return false;
+  }
 
   // TODO(crbug.com/41491333): Support modal dialogs for all types of FedCM
   // dialogs. This boolean is used to fall back to the bubble dialog where
   // modal is not yet implemented.
   bool has_modal_support = false;
 
-  // If a modal dialog was created previously but there is no modal support for
-  // this type of dialog, reset account_selection_view_ to create a bubble
-  // dialog instead.  We also reset for widget multi IDP to recalculate the
-  // title and other parts of the header. Check the dialog type rather than the
-  // mode, since the modal dialog is also used in passive mode after the user
-  // accepts the ambient bubble.
-  if ((rp_mode == blink::mojom::RpMode::kPassive && idp_list_.size() > 1) ||
-      (dialog_type_ == DialogType::MODAL && !has_modal_support)) {
-    Close(/*notify_delegate=*/false, /*hide_widget=*/false);
-  }
+  MaybeResetViewAndWidget(has_modal_support);
 
   CreateOrUpdateViewAndWidget(rp_data, base::UTF8ToUTF16(idp_etld_plus_one),
                               rp_context, rp_mode, has_modal_support);
 
   account_selection_view_->ShowFailureDialog(
       base::UTF8ToUTF16(idp_etld_plus_one), idp_metadata);
-  UpdateDialogVisibilityAndPosition();
+  // Preventative check; not known to destroy `this`.
+  if (!RunAndCheckAlive([&]() { UpdateDialogVisibilityAndPosition(); })) {
+    return false;
+  }
   return true;
 }
 
@@ -530,25 +559,24 @@ bool FedCmAccountSelectionView::ShowErrorDialog(
   }
 
   state_ = State::SIGN_IN_ERROR;
-  ResetDialogWidgetStateOnAnyShow();
+  // Preventative check; not known to destroy `this`.
+  if (!RunAndCheckAlive([&]() { ResetDialogWidgetStateOnAnyShow(); })) {
+    return false;
+  }
 
   bool has_modal_support = true;
 
-  // If a modal dialog was created previously but there is no modal support for
-  // this type of dialog, reset account_selection_view_ to create a bubble
-  // dialog instead. We also reset for widget multi IDP to recalculate the title
-  // and other parts of the header.
-  if ((rp_mode == blink::mojom::RpMode::kPassive && idp_list_.size() > 1) ||
-      (rp_mode == blink::mojom::RpMode::kActive && !has_modal_support)) {
-    Close(/*notify_delegate=*/false, /*hide_widget=*/false);
-  }
+  MaybeResetViewAndWidget(has_modal_support);
 
   CreateOrUpdateViewAndWidget(rp_data, base::UTF8ToUTF16(idp_etld_plus_one),
                               rp_context, rp_mode, has_modal_support);
 
   account_selection_view_->ShowErrorDialog(base::UTF8ToUTF16(idp_etld_plus_one),
                                            idp_metadata, error);
-  UpdateDialogVisibilityAndPosition();
+  // Preventative check; not known to destroy `this`.
+  if (!RunAndCheckAlive([&]() { UpdateDialogVisibilityAndPosition(); })) {
+    return false;
+  }
   return true;
 }
 
@@ -565,7 +593,10 @@ bool FedCmAccountSelectionView::ShowLoadingDialog(
   CHECK(rp_mode == blink::mojom::RpMode::kActive);
 
   state_ = State::LOADING;
-  ResetDialogWidgetStateOnAnyShow();
+  // Preventative check; not known to destroy `this`.
+  if (!RunAndCheckAlive([&]() { ResetDialogWidgetStateOnAnyShow(); })) {
+    return false;
+  }
 
   std::optional<std::u16string> idp_title =
       idp_etld_plus_one.empty()
@@ -575,7 +606,10 @@ bool FedCmAccountSelectionView::ShowLoadingDialog(
   CreateOrUpdateViewAndWidget(rp_data, idp_title, rp_context, rp_mode,
                               /*has_modal_support=*/true);
 
-  UpdateDialogVisibilityAndPosition();
+  // Preventative check; not known to destroy `this`.
+  if (!RunAndCheckAlive([&]() { UpdateDialogVisibilityAndPosition(); })) {
+    return false;
+  }
   modal_loading_dialog_state_ = webid::LoadingDialogResult::kDestroy;
   return true;
 }
@@ -587,12 +621,17 @@ void FedCmAccountSelectionView::SetCanShowUi(bool can_show_ui) {
   can_show_ui_ = can_show_ui;
   if (!can_show_ui_ && ambient_bubble_request_pending_) {
     // The ambient bubble cannot be hidden temporarily. Replace it with the
-    // regular UI, which stays hidden until FedCM UI can be shown again; Show()
-    // does not use the ambient bubble while FedCM UI can't be shown. The
-    // delegate was already notified when the bubble was shown, so do not notify
-    // it again when the regular UI is shown.
-    Show(*rp_data_, idp_list_, accounts_, blink::mojom::RpMode::kPassive,
-         new_accounts_);
+    // regular UI, which stays hidden until FedCM UI can be shown again;
+    // `Show()` does not use the ambient bubble while FedCM UI can't be shown.
+    // The delegate was already notified when the bubble was shown, so do not
+    // notify it again when the regular UI is shown.
+    // Preventative check; not known to destroy `this`.
+    if (!RunAndCheckAlive([&]() {
+          Show(*rp_data_, idp_list_, accounts_, blink::mojom::RpMode::kPassive,
+               new_accounts_);
+        })) {
+      return;
+    }
     accounts_widget_shown_callback_.Reset();
     return;
   }
@@ -626,7 +665,10 @@ bool FedCmAccountSelectionView::ShowVerifyingDialog(
     return true;
   }
 
-  ResetDialogWidgetStateOnAnyShow();
+  // Preventative check; not known to destroy `this`.
+  if (!RunAndCheckAlive([&]() { ResetDialogWidgetStateOnAnyShow(); })) {
+    return false;
+  }
   accounts_widget_shown_callback_ =
       base::BindOnce(&FedCmAccountSelectionView::OnAccountsDisplayed,
                      weak_ptr_factory_.GetWeakPtr());
@@ -650,7 +692,10 @@ bool FedCmAccountSelectionView::ShowVerifyingDialog(
   }
 
   ShowVerifyingSheet(account);
-  UpdateDialogVisibilityAndPosition();
+  // Preventative check; not known to destroy `this`.
+  if (!RunAndCheckAlive([&]() { UpdateDialogVisibilityAndPosition(); })) {
+    return false;
+  }
 
   return true;
 }
@@ -661,14 +706,31 @@ bool FedCmAccountSelectionView::ShowNativeAppUi(
 }
 
 void FedCmAccountSelectionView::ShowUrl(LinkType link_type, const GURL& url) {
+  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
+    return;
+  }
+
   BrowserWindowInterface* browser =
       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
           delegate_->GetWebContents());
-  TabStripModel* tab_strip_model = browser->GetTabStripModel();
+  if (!browser) {
+    return;
+  }
 
-  CHECK(tab_strip_model, base::NotFatalUntil::M162);
   // Add a tab for the URL at the end of the tab strip, in the foreground.
-  tab_strip_model->delegate()->AddTabAt(url, -1, true);
+  NavigateParams params(browser, url, ui::PAGE_TRANSITION_TYPED);
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  // The URL comes from the identity provider (including the relying party's
+  // privacy policy and terms of service URLs, which can be on any site), so
+  // the navigation must not look as if the user typed it (`SameSite=Strict`
+  // cookies, `Sec-Fetch-Site: none`). An opaque initiator matches Android's
+  // Custom Tabs.
+  if (base::FeatureList::IsEnabled(features::kFedCmOpaqueInitiatorOrigin)) {
+    params.initiator_origin = url::Origin();
+  }
+  params.web_app_navigation_data.emplace();
+  params.web_app_navigation_data->SetNavigationCapturingForceOff(true);
+  Navigate(&params);
 
   switch (link_type) {
     case LinkType::TERMS_OF_SERVICE:
@@ -679,10 +741,18 @@ void FedCmAccountSelectionView::ShowUrl(LinkType link_type, const GURL& url) {
       UMA_HISTOGRAM_BOOLEAN("Blink.FedCm.SignUp.PrivacyPolicyClicked", true);
       break;
 
-    case LinkType::IDP_LINK:
-      // Not recorded, so that the histograms above only count the RP's links.
-      // TODO(crbug.com/581372729): Record clicks on each of the identity
-      // provider's links, and how often the links are shown.
+    case LinkType::IDP_ACCOUNT_MANAGEMENT:
+      UMA_HISTOGRAM_BOOLEAN("Blink.FedCm.SignUp.IdpAccountManagementClicked",
+                            true);
+      break;
+
+    case LinkType::IDP_PRIVACY_POLICY:
+      UMA_HISTOGRAM_BOOLEAN("Blink.FedCm.SignUp.IdpPrivacyPolicyClicked", true);
+      break;
+
+    case LinkType::IDP_TERMS_OF_SERVICE:
+      UMA_HISTOGRAM_BOOLEAN("Blink.FedCm.SignUp.IdpTermsOfServiceClicked",
+                            true);
       break;
   }
 }
@@ -709,6 +779,10 @@ std::optional<std::string> FedCmAccountSelectionView::GetSubtitle() const {
   return account_selection_view_->GetDialogSubtitle();
 }
 
+bool FedCmAccountSelectionView::IsAmbientBubbleUsed() const {
+  return ambient_bubble_used_;
+}
+
 void FedCmAccountSelectionView::PrimaryPageChanged(content::Page& page) {
   // Close the dialog when the user navigates within the same tab.
   Close(/*notify_delegate=*/true, /*hide_widget=*/false);
@@ -717,6 +791,21 @@ void FedCmAccountSelectionView::PrimaryPageChanged(content::Page& page) {
 void FedCmAccountSelectionView::SetInputEventActivationProtectorForTesting(
     std::unique_ptr<views::InputEventActivationProtector> input_protector) {
   input_protector_ = std::move(input_protector);
+}
+
+void FedCmAccountSelectionView::MaybeResetViewAndWidget(
+    bool has_modal_support) {
+  // If a modal dialog was created previously but there is no modal support for
+  // this type of dialog, reset `account_selection_view_` to create a bubble
+  // dialog instead. We also reset a multi-IDP bubble to recalculate the title
+  // and other parts of the header. Check the dialog type rather than the mode,
+  // since the modal dialog is also used in passive mode after the user accepts
+  // the ambient bubble, or selects an account in the bubble when
+  // `ShouldSwitchToModalForPermission()` is true.
+  if ((dialog_type_ == DialogType::BUBBLE && idp_list_.size() > 1) ||
+      (dialog_type_ == DialogType::MODAL && !has_modal_support)) {
+    Close(/*notify_delegate=*/false, /*hide_widget=*/false);
+  }
 }
 
 void FedCmAccountSelectionView::CreateOrUpdateViewAndWidget(
@@ -770,12 +859,13 @@ bool FedCmAccountSelectionView::OnAccountSelected(
   }
 
   const content::IdentityProviderData& idp_data = *account->identity_provider;
+  const bool switch_to_modal = ShouldSwitchToModalForPermission(*account);
   // If the account dialog doesn't need to ask for the user's permission to
   // share their id/email/name/picture or if the account is selected from UI
   // which shows the disclosure text, show the verifying sheet.
   if (account->fields.empty() || state_ == State::REQUEST_PERMISSION ||
       (state_ == State::SINGLE_ACCOUNT_PICKER &&
-       dialog_type_ == DialogType::BUBBLE)) {
+       dialog_type_ == DialogType::BUBBLE && !switch_to_modal)) {
     state_ = State::VERIFYING;
     if (!RunAndCheckAlive([&]() {
           delegate_->OnAccountSelected(
@@ -793,8 +883,17 @@ bool FedCmAccountSelectionView::OnAccountSelected(
     return true;
   }
 
-  // At this point, the account is a non-returning user. If the dialog is modal,
-  // we'd request permission through the request permission dialog.
+  // At this point, the account is a non-returning user. If
+  // `ShouldSwitchToModalForPermission()` is true, replace the bubble with the
+  // modal dialog's request permission sheet.
+  if (switch_to_modal) {
+    // The flow continues in the modal dialog, so don't notify the delegate.
+    Close(/*notify_delegate=*/false, /*hide_widget=*/false);
+    ShowRequestPermissionModal(account);
+    return true;
+  }
+
+  // If the dialog is modal, show the request permission dialog.
   if (dialog_type_ == DialogType::MODAL) {
     state_ = State::REQUEST_PERMISSION;
     account_selection_view_->ShowRequestPermissionDialog(account);
@@ -810,12 +909,22 @@ bool FedCmAccountSelectionView::OnAccountSelected(
 
   // At this point, the account is a non-returning user, the dialog is a bubble
   // and it is a multi account picker, there is no disclosure text on the dialog
-  // so we'd request permission through a single account dialog.
+  // so we'd request permission through a single account dialog. This is only
+  // reached when `ShouldSwitchToModalForPermission()` is false.
   state_ = State::SINGLE_ACCOUNT_PICKER;
   account_selection_view_->ShowSingleAccountConfirmDialog(
       account, /*show_back_button=*/true);
   UpdateDialogPosition();
   return true;
+}
+
+bool FedCmAccountSelectionView::ShouldSwitchToModalForPermission(
+    const content::IdentityRequestAccount& account) const {
+  // Back on the modal dialog shows its account chooser, see
+  // `CanShowModalAccountChooser()`.
+  return base::FeatureList::IsEnabled(features::kFedCmIdpLinks) &&
+         dialog_type_ == DialogType::BUBBLE && !account.fields.empty() &&
+         CanShowModalAccountChooser(idp_list_.size());
 }
 
 void FedCmAccountSelectionView::OnLinkClicked(LinkType link_type,
@@ -1015,6 +1124,11 @@ content::WebContents* FedCmAccountSelectionView::ShowModalDialog(
             [&]() { popup_window_->ResizeAndFocusPopupWindow(); })) {
       return nullptr;
     }
+    // `ResizeAndFocusPopupWindow()` is not known to close the pop-up, but as a
+    // preventative measure, check for null/UAF.
+    if (!popup_window_) {
+      return nullptr;
+    }
   } else {
     popup_window_ = CreatePopupWindow();
   }
@@ -1033,7 +1147,10 @@ content::WebContents* FedCmAccountSelectionView::ShowModalDialog(
 
   // The modal should not be hidden when the pop-up window is displayed for
   // better UX.
-  UpdateDialogVisibilityAndPosition();
+  // Preventative check; not known to destroy `this`.
+  if (!RunAndCheckAlive([&]() { UpdateDialogVisibilityAndPosition(); })) {
+    return nullptr;
+  }
 
   if (tabs::TabInterface* initiating_task_tab = InitiatingTaskTab(tab_)) {
     content::WebContents* initiating_contents =
@@ -1092,7 +1209,10 @@ void FedCmAccountSelectionView::CloseModalDialog() {
     }
     popup_window_.reset();
 
-    UpdateDialogVisibilityAndPosition();
+    // Preventative check; not known to destroy `this`.
+    if (!RunAndCheckAlive([&]() { UpdateDialogVisibilityAndPosition(); })) {
+      return;
+    }
   }
 
   if (state_ == State::LOADING) {
@@ -1248,7 +1368,10 @@ SheetType FedCmAccountSelectionView::GetSheetType() {
 
 void FedCmAccountSelectionView::Close(bool notify_delegate, bool hide_widget) {
   scoped_user_data_.reset();
-  CancelAmbientBubble();
+  // Preventative check; not known to destroy `this`.
+  if (!RunAndCheckAlive([&]() { CancelAmbientBubble(); })) {
+    return;
+  }
   if (IsAmbientEnabled() && tab_) {
     if (auto* controller = page_actions::PageActionController::From(tab_)) {
       controller->Hide(kActionFederation);
@@ -1460,6 +1583,14 @@ void FedCmAccountSelectionView::OnOcclusionStateChanged(bool occluded) {
   if (GetDialogWidget()) {
     GetDialogWidget()->GetContentsView()->SetEnabled(!occluded);
   }
+  // Restart the input protection when the dialog is no longer occluded, as
+  // other dialogs that observe picture-in-picture occlusion do. Otherwise, the
+  // protection still counts from when the dialog was shown, so a click that
+  // lands right after the picture-in-picture window goes away is accepted.
+  // `input_protector_` is null until the dialog widget is first shown.
+  if (is_occluded_by_pip_ && !occluded && input_protector_) {
+    input_protector_->MaybeUpdateViewProtectedTimeStamp();
+  }
   // SetEnabled does not always seem sufficient for unknown reasons, so we
   // also set this boolean to ignore input. But we still call SetEnabled
   // to visually indicate that input is disabled where possible.
@@ -1557,6 +1688,7 @@ void FedCmAccountSelectionView::CloseWidget(bool notify_delegate,
     parked_dialog_view_.reset();
   }
   scoped_ignore_input_events_.reset();
+  tab_accept_mouse_events_.reset();
   dialog_widget_observation_.Reset();
   dialog_widget_.reset();
   widget_delegate_.reset();
@@ -1598,7 +1730,10 @@ void FedCmAccountSelectionView::UpdateDialogVisibilityAndPosition() {
     UpdateDialogPosition();
     if (!dialog_widget_->IsVisible() &&
         !IsDialogManaged(dialog_widget_.get())) {
-      ShowDialogWidget();
+      // Preventative check; not known to destroy `this`.
+      if (!RunAndCheckAlive([&]() { ShowDialogWidget(); })) {
+        return;
+      }
     }
     UpdateDialogVisibility(true);
     return;
@@ -1608,13 +1743,14 @@ void FedCmAccountSelectionView::UpdateDialogVisibilityAndPosition() {
 }
 
 void FedCmAccountSelectionView::ResetDialogWidgetStateOnAnyShow() {
-  // Any new UI replaces the ambient bubble.
-  CancelAmbientBubble();
   accounts_widget_shown_callback_.Reset();
   hide_dialog_widget_after_idp_login_popup_ = false;
   chip_impression_recorded_ = false;
   icon_impression_recorded_ = false;
   chip_requested_for_flow_ = false;
+  // Any new UI replaces the ambient bubble. `CancelAmbientBubble()` is not
+  // known to destroy `this`, but as a preventative measure, call it last.
+  CancelAmbientBubble();
 }
 
 gfx::Rect FedCmAccountSelectionView::GetDialogBounds() {
@@ -1742,16 +1878,28 @@ bool FedCmAccountSelectionView::ShowAmbientBubble(
     const std::vector<IdentityProviderDataPtr>& idp_list,
     const std::vector<IdentityRequestAccountPtr>& accounts,
     const std::vector<IdentityRequestAccountPtr>& new_accounts) {
-  // Only accounts from a single IdP are supported for now. If the selected
-  // account requires disclosure text (e.g. a new account), the user reviews it
-  // in the modal dialog after accepting the bubble. See
+  // If the selected account requires disclosure text (e.g. a new account), the
+  // user reviews it in the modal dialog after accepting the bubble. See
   // HandleAmbientBubbleDecision().
-  // TODO(crbug.com/567563304): Support multiple IdPs, IdP login status mismatch
-  // and the "use other account" flow, which the regular UI offers when accounts
-  // are filtered out.
-  if (idp_list.size() != 1u || accounts.empty() || !new_accounts.empty() ||
-      idp_list[0]->has_login_status_mismatch ||
+  // TODO(crbug.com/567563304): Support IdP login status mismatch and the "use
+  // other account" flow, which the regular UI offers when accounts are filtered
+  // out.
+  if (accounts.empty() || !new_accounts.empty() ||
+      std::ranges::any_of(
+          idp_list,
+          &content::IdentityProviderData::has_login_status_mismatch) ||
       std::ranges::any_of(accounts, &Account::is_filtered_out)) {
+    return false;
+  }
+  // An account that needs the disclosure text shows it in the modal dialog,
+  // whose Back button shows its account chooser. So if the chooser can't be
+  // shown for these identity providers, use the regular UI if any account would
+  // show the disclosure text in the modal dialog.
+  if (!CanShowModalAccountChooser(idp_list.size()) &&
+      std::ranges::any_of(accounts,
+                          [](const IdentityRequestAccountPtr& account) {
+                            return !account->fields.empty();
+                          })) {
     return false;
   }
 
@@ -1829,7 +1977,9 @@ bool FedCmAccountSelectionView::ShowAmbientBubble(
   // FedCM is invoked from an iframe.
   const GURL origin = main_frame->GetLastCommittedOrigin().GetURL();
   // If all accounts would sign up rather than sign in, only the chip is shown,
-  // and the bubble opens when the user clicks it.
+  // and the bubble opens when the user clicks it. Its button then says
+  // "Continue" rather than "Sign in". Otherwise, the collapsed bubble shows an
+  // account that signs in, since those are sorted first.
   const bool bubble_starts_open = std::ranges::any_of(
       accounts, [](const IdentityRequestAccountPtr& account) {
         return account->idp_claimed_login_state.value_or(
@@ -1848,13 +1998,31 @@ bool FedCmAccountSelectionView::ShowAmbientBubble(
               .permission_decided_callback = base::BindRepeating(
                   &FedCmAccountSelectionView::OnAmbientBubbleDecided,
                   ambient_bubble_weak_ptr_factory_.GetWeakPtr()),
-              .bubble_starts_open = bubble_starts_open});
+              .bubble_starts_open = bubble_starts_open,
+              // Like the regular FedCM UI, the bubble shows the iframe's origin
+              // only if an identity provider asks for it.
+              .title_origin_for_display =
+                  rp_data_->iframe_for_display.empty()
+                      ? std::nullopt
+                      : std::make_optional(rp_data_->iframe_for_display),
+              .button_label =
+                  bubble_starts_open
+                      ? ambient_signin::AmbientLoginPermissionRequest::
+                            ButtonLabel::kSignIn
+                      : ambient_signin::AmbientLoginPermissionRequest::
+                            ButtonLabel::kContinue});
 
   // Set before adding the request, since the decided callback runs
   // synchronously if the request is rejected right away.
   ambient_bubble_request_pending_ = true;
   ambient_login_permission_controller_ = controller->GetWeakPtr();
-  controller->RequestPermission(main_frame, std::move(request));
+  // `RequestPermission()` is not known to destroy `this`, but check as a
+  // preventative measure.
+  if (!RunAndCheckAlive([&]() {
+        controller->RequestPermission(main_frame, std::move(request));
+      })) {
+    return false;
+  }
   if (!ambient_bubble_request_pending_) {
     // The request was rejected right away, e.g. because permission prompts are
     // disabled. Drop the decision posted for it and fall back to the regular
@@ -1865,11 +2033,13 @@ bool FedCmAccountSelectionView::ShowAmbientBubble(
   dialog_type_ = DialogType::AMBIENT_BUBBLE;
   state_ = accounts.size() == 1u ? State::SINGLE_ACCOUNT_PICKER
                                  : State::MULTI_ACCOUNT_PICKER;
+  ambient_bubble_used_ = true;
 
   // TODO(crbug.com/567563304): Notify the delegate when the bubble is actually
   // shown, since PermissionRequestManager may defer showing it.
   if (accounts_widget_shown_callback_) {
-    // This may delete `this`.
+    // `OnAccountsDisplayed()` is not known to destroy `this`, but as a
+    // preventative measure, do not access members afterwards.
     std::move(accounts_widget_shown_callback_).Run();
   }
   return true;
@@ -1935,7 +2105,9 @@ void FedCmAccountSelectionView::HandleAmbientBubbleDecision(
     // the tab navigated away. Closing the bubble keeps the chip, and the
     // request pending.
     // TODO(crbug.com/567563304): Tell apart requests whose bubble the user
-    // closed so that the appropriate DismissReason (and cooldown) can be used.
+    // closed so that the appropriate `DismissReason` can be recorded. The
+    // backend doesn't embargo after the ambient bubble either way, see
+    // `IsAmbientBubbleUsed()`.
     // `this` may be deleted after this call.
     std::ignore = RunAndCheckAlive(
         [&]() { delegate_->OnDismiss(DismissReason::kOther); });
@@ -1948,7 +2120,7 @@ void FedCmAccountSelectionView::HandleAmbientBubbleDecision(
   if (!account->fields.empty()) {
     // The ambient bubble does not show the disclosure text, so let the user
     // review it in the modal dialog before continuing.
-    ShowAmbientRequestPermissionModal(account);
+    ShowRequestPermissionModal(account);
     return;
   }
 
@@ -1962,10 +2134,9 @@ void FedCmAccountSelectionView::HandleAmbientBubbleDecision(
   });
 }
 
-void FedCmAccountSelectionView::ShowAmbientRequestPermissionModal(
+void FedCmAccountSelectionView::ShowRequestPermissionModal(
     const IdentityRequestAccountPtr& account) {
   CHECK(rp_data_);
-  CHECK_EQ(idp_list_.size(), 1u);
   CHECK(!GetDialogWidget());
   if (!tab_) {
     // `this` may be deleted after this call.
@@ -1974,16 +2145,21 @@ void FedCmAccountSelectionView::ShowAmbientRequestPermissionModal(
     return;
   }
 
-  // Reset the state like other methods that show UI. Unlike Show(), the
+  // Reset the state like other methods that show UI. Unlike `Show()`, the
   // delegate is not notified that the accounts were displayed, since it was
-  // notified when the ambient bubble was shown.
-  ResetDialogWidgetStateOnAnyShow();
+  // notified when the ambient bubble or the bubble was shown.
+  // Preventative check; not known to destroy `this`.
+  if (!RunAndCheckAlive([&]() { ResetDialogWidgetStateOnAnyShow(); })) {
+    return;
+  }
 
   // Pass kActive so that the modal dialog is used even though the request is
-  // in passive mode.
+  // in passive mode. Title the dialog with the identity provider of `account`,
+  // since the request may have several.
+  const content::IdentityProviderData& idp_data = *account->identity_provider;
   CreateOrUpdateViewAndWidget(
-      *rp_data_, base::UTF8ToUTF16(idp_list_[0]->idp_for_display),
-      idp_list_[0]->rp_context, blink::mojom::RpMode::kActive,
+      *rp_data_, base::UTF8ToUTF16(idp_data.idp_for_display),
+      idp_data.rp_context, blink::mojom::RpMode::kActive,
       /*has_modal_support=*/true);
   CHECK(dialog_type_ == DialogType::MODAL);
 
@@ -1992,8 +2168,8 @@ void FedCmAccountSelectionView::ShowAmbientRequestPermissionModal(
   // This is a placeholder assuming the tab containing the disclosure dialog
   // will be closed. This will be updated upon clicking the continue, back or
   // cancel button.
-  // TODO(crbug.com/567563304): Record the modal dialog metrics for the ambient
-  // bubble flow separately from the active mode flow.
+  // TODO(crbug.com/581372729): Record the modal dialog metrics for passive mode
+  // flows separately from the active mode flow.
   modal_disclosure_dialog_state_ = webid::DisclosureDialogResult::kDestroy;
   UpdateDialogVisibilityAndPosition();
 }
@@ -2007,12 +2183,18 @@ void FedCmAccountSelectionView::CancelAmbientBubble() {
     return;
   }
   ambient_bubble_request_pending_ = false;
-  if (ambient_login_permission_controller_) {
-    // This cancels the request whether PermissionRequestManager is showing it
-    // or has queued it.
-    ambient_login_permission_controller_->Reset();
-  }
+  // The user didn't accept the bubble. The UI that replaces it, if any, works
+  // as without the bubble, e.g. closing it can embargo the RP.
+  ambient_bubble_used_ = false;
+  base::WeakPtr<ambient_signin::AmbientLoginPermissionController> controller =
+      ambient_login_permission_controller_;
   ambient_login_permission_controller_.reset();
+  if (controller) {
+    // This cancels the request whether `PermissionRequestManager` is showing it
+    // or has queued it. `Reset()` is not known to destroy `this`, but as a
+    // preventative measure, do not access members afterwards.
+    controller->Reset();
+  }
 }
 
 void FedCmAccountSelectionView::RecordPageActionImpression(

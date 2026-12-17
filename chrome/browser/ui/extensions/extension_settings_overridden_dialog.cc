@@ -14,7 +14,9 @@
 #include "base/supports_user_data.h"
 #include "base/time/time.h"
 #include "base/types/to_address.h"
+#include "chrome/browser/image_fetcher/image_fetcher_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_key.h"  // IWYU pragma: keep
 #include "chrome/browser/ui/extensions/extensions_overrides/simple_overrides.h"
 #include "chrome/browser/ui/extensions/search_override_stack.h"
 #include "chrome/browser/ui/hats/hats_service.h"
@@ -22,6 +24,7 @@
 #include "chrome/browser/ui/hats/survey_config.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_features.h"
+#include "components/image_fetcher/core/image_fetcher_service.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/version_info/channel.h"
 #include "components/version_info/version_info.h"
@@ -209,13 +212,20 @@ ExtensionSettingsOverriddenDialog::GetShowParams() {
   return params_.content;
 }
 
+image_fetcher::ImageFetcher*
+ExtensionSettingsOverriddenDialog::GetImageFetcher() {
+  image_fetcher::ImageFetcherService* service =
+      ImageFetcherServiceFactory::GetForKey(profile_->GetProfileKey());
+  return service ? service->GetImageFetcher(
+                       image_fetcher::ImageFetcherConfig::kNetworkOnly)
+                 : nullptr;
+}
+
 void ExtensionSettingsOverriddenDialog::OnDialogWillBeShown() {
   CHECK(ShouldShow(), base::NotFatalUntil::M162);
   show_time_ = base::TimeTicks::Now();
 
-  if (!params_.unlimited_shows) {
-    MarkShownFor(*profile_, params_.controlling_extension_id);
-  }
+  MarkShownFor(*profile_, params_.controlling_extension_id);
   // Extension state lives on the original profile; so does the dedupe.
   if (params_.search_override_stack) {
     extensions::RecordSearchOverrideStackMetricsOnce(
@@ -227,12 +237,12 @@ void ExtensionSettingsOverriddenDialog::OnDialogWillBeShown() {
 void ExtensionSettingsOverriddenDialog::HandleDialogResult(
     DialogResult result) {
   CHECK(!params_.controlling_extension_id.empty(), base::NotFatalUntil::M162);
-  CHECK(
-      !HasAcknowledgedExtension(*profile_, params_.controlling_extension_id,
-                                params_.extension_acknowledged_preference_name),
-      base::NotFatalUntil::M162);
-  CHECK(params_.unlimited_shows ||
-            HasShownFor(*profile_, params_.controlling_extension_id),
+  // TODO(crbug.com/590057712): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!HasAcknowledgedExtension(
+      *profile_, params_.controlling_extension_id,
+      params_.extension_acknowledged_preference_name));
+  CHECK(HasShownFor(*profile_, params_.controlling_extension_id),
         base::NotFatalUntil::M162);
 
   // It's possible the extension was removed or disabled while the dialog was

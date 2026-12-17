@@ -8,6 +8,7 @@
 
 #include <string>
 
+#include "base/i18n/language_tag.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -1201,7 +1202,8 @@ TEST(CreditCardTest, UpdateFromImportedCard_UpdatedWithNameAndExpirationDate) {
   b.SetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, kYearInFuture);
 
   // |a| should be updated with the information from |b|.
-  EXPECT_TRUE(a.UpdateFromImportedCard(b, "en-US"));
+  EXPECT_TRUE(
+      a.UpdateFromImportedCard(b, base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_FALSE(a.is_user_confirmed());
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_NAME_FULL), u"J. Dillinger");
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"08");
@@ -1227,7 +1229,8 @@ TEST(CreditCardTest,
   b.SetRawInfo(CREDIT_CARD_EXP_MONTH, u"0");
   b.SetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, kYearInFuture);
 
-  EXPECT_TRUE(a.UpdateFromImportedCard(b, "en-US"));
+  EXPECT_TRUE(
+      a.UpdateFromImportedCard(b, base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_FALSE(a.is_user_confirmed());
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_NAME_FULL), u"J. Dillinger");
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"09");
@@ -1253,7 +1256,8 @@ TEST(CreditCardTest,
   b.SetRawInfo(CREDIT_CARD_EXP_MONTH, u"09");
   b.SetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, u"");
 
-  EXPECT_TRUE(a.UpdateFromImportedCard(b, "en-US"));
+  EXPECT_TRUE(
+      a.UpdateFromImportedCard(b, base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_FALSE(a.is_user_confirmed());
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_NAME_FULL), u"J. Dillinger");
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"09");
@@ -1278,7 +1282,8 @@ TEST(CreditCardTest,
   b.SetRawInfo(CREDIT_CARD_EXP_MONTH, u"08");
   b.SetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, kYearInFuture);
 
-  EXPECT_TRUE(a.UpdateFromImportedCard(b, "en-US"));
+  EXPECT_TRUE(
+      a.UpdateFromImportedCard(b, base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_FALSE(a.is_user_confirmed());
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_NAME_FULL), u"John Dillinger");
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"08");
@@ -1306,7 +1311,8 @@ TEST(
   b.SetRawInfo(CREDIT_CARD_EXP_MONTH, u"0");
   b.SetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, kYearInFuture);
 
-  EXPECT_TRUE(a.UpdateFromImportedCard(b, "en-US"));
+  EXPECT_TRUE(
+      a.UpdateFromImportedCard(b, base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_TRUE(a.is_user_confirmed());
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_NAME_FULL), u"John Dillinger");
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"09");
@@ -1330,7 +1336,8 @@ TEST(CreditCardTest,
   b.SetRawInfo(CREDIT_CARD_EXP_MONTH, u"09");
   b.SetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, u"0");
 
-  EXPECT_TRUE(a.UpdateFromImportedCard(b, "en-US"));
+  EXPECT_TRUE(
+      a.UpdateFromImportedCard(b, base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_TRUE(a.is_user_confirmed());
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_NAME_FULL), u"John Dillinger");
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"09");
@@ -1354,7 +1361,8 @@ TEST(CreditCardTest,
   b.SetRawInfo(CREDIT_CARD_EXP_MONTH, u"08");
   b.SetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, u"2017");
 
-  EXPECT_TRUE(a.UpdateFromImportedCard(b, "en-US"));
+  EXPECT_TRUE(
+      a.UpdateFromImportedCard(b, base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_TRUE(a.is_user_confirmed());
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_NAME_FULL), u"John Dillinger");
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"09");
@@ -1382,7 +1390,8 @@ TEST(CreditCardTest,
   b.SetRawInfo(CREDIT_CARD_EXP_MONTH, u"08");
   b.SetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, kYearInFuture);
 
-  EXPECT_TRUE(a.UpdateFromImportedCard(b, "en-US"));
+  EXPECT_TRUE(
+      a.UpdateFromImportedCard(b, base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_TRUE(a.is_user_confirmed());
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_NAME_FULL), u"John Dillinger");
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"09");
@@ -1409,7 +1418,8 @@ TEST(CreditCardTest,
   b.SetRawInfo(CREDIT_CARD_EXP_MONTH, u"08");
   b.SetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, kYearInFuture);
 
-  EXPECT_TRUE(a.UpdateFromImportedCard(b, "en-US"));
+  EXPECT_TRUE(
+      a.UpdateFromImportedCard(b, base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_TRUE(a.is_user_confirmed());
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_NAME_FULL), u"John Dillinger");
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"08");
@@ -1434,7 +1444,8 @@ TEST(CreditCardTest,
   b.SetRawInfo(CREDIT_CARD_EXP_MONTH, u"08");
   b.SetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, u"2009");
 
-  EXPECT_TRUE(a.UpdateFromImportedCard(b, "en-US"));
+  EXPECT_TRUE(
+      a.UpdateFromImportedCard(b, base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_TRUE(a.is_user_confirmed());
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_NAME_FULL), u"John Dillinger");
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"09");
@@ -1460,7 +1471,8 @@ TEST(CreditCardTest,
   b.SetRawInfo(CREDIT_CARD_EXP_MONTH, u"08");
   b.SetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, kYearInFuture);
 
-  EXPECT_TRUE(a.UpdateFromImportedCard(b, "en-US"));
+  EXPECT_TRUE(
+      a.UpdateFromImportedCard(b, base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_TRUE(a.is_user_confirmed());
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_NAME_FULL), u"John Dillinger");
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"08");
@@ -1487,7 +1499,8 @@ TEST(CreditCardTest,
   b.SetRawInfo(CREDIT_CARD_EXP_MONTH, u"08");
   b.SetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, kYearInFuture);
 
-  EXPECT_FALSE(a.UpdateFromImportedCard(b, "en-US"));
+  EXPECT_FALSE(
+      a.UpdateFromImportedCard(b, base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_TRUE(a.is_user_confirmed());
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_NAME_FULL), u"John Dillinger");
   EXPECT_EQ(a.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"09");
@@ -1508,7 +1521,8 @@ TEST(CreditCardTest, UpdateFromImportedCard_UpdateEmptyCvc) {
   b.set_cvc(u"123");
 
   // |a| should be updated with the information from |b|.
-  EXPECT_TRUE(a.UpdateFromImportedCard(b, "en-US"));
+  EXPECT_TRUE(
+      a.UpdateFromImportedCard(b, base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(u"John Dillinger", a.GetRawInfo(CREDIT_CARD_NAME_FULL));
   EXPECT_EQ(u"09", a.GetRawInfo(CREDIT_CARD_EXP_MONTH));
   EXPECT_EQ(u"2017", a.GetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR));
@@ -1529,7 +1543,8 @@ TEST(CreditCardTest, UpdateFromImportedCard_UpdateExistingCvc) {
   b.set_cvc(u"456");
 
   // |a| should be updated with the information from |b|.
-  EXPECT_TRUE(a.UpdateFromImportedCard(b, "en-US"));
+  EXPECT_TRUE(
+      a.UpdateFromImportedCard(b, base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(u"John Dillinger", a.GetRawInfo(CREDIT_CARD_NAME_FULL));
   EXPECT_EQ(u"09", a.GetRawInfo(CREDIT_CARD_EXP_MONTH));
   EXPECT_EQ(u"2017", a.GetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR));
@@ -1550,7 +1565,8 @@ TEST(CreditCardTest, UpdateFromImportedCard_VerifiedCardNotUpdatedWithCvc) {
   b.set_guid(base::Uuid::GenerateRandomV4().AsLowercaseString());
   b.set_cvc(u"789");
 
-  EXPECT_TRUE(a.UpdateFromImportedCard(b, "en-US"));
+  EXPECT_TRUE(
+      a.UpdateFromImportedCard(b, base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_TRUE(a.is_user_confirmed());
   EXPECT_EQ(u"John Dillinger", a.GetRawInfo(CREDIT_CARD_NAME_FULL));
   EXPECT_EQ(u"09", a.GetRawInfo(CREDIT_CARD_EXP_MONTH));
@@ -1663,15 +1679,29 @@ TEST(CreditCardTest, SetExpirationMonth) {
   EXPECT_EQ(card.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"07");
   EXPECT_EQ(card.expiration_month(), 7);
 
-  card.SetInfo(CREDIT_CARD_EXP_MONTH, u"January", "en-US");
+  card.SetInfo(CREDIT_CARD_EXP_MONTH, u"January",
+               base::i18n::GetKnownLanguageTag("en-US"));
   EXPECT_EQ(card.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"01");
   EXPECT_EQ(card.expiration_month(), 1);
 
-  card.SetInfo(CREDIT_CARD_EXP_MONTH, u"Apr", "en-US");
+  card.SetInfo(CREDIT_CARD_EXP_MONTH, u"Apr",
+               base::i18n::GetKnownLanguageTag("en-US"));
   EXPECT_EQ(card.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"04");
   EXPECT_EQ(card.expiration_month(), 4);
 
-  card.SetInfo(CREDIT_CARD_EXP_MONTH, u"FÉVRIER", "fr-FR");
+  card.SetInfo(CREDIT_CARD_EXP_MONTH, u"FÉVRIER",
+               base::i18n::GetKnownLanguageTag("fr-FR"));
+  EXPECT_EQ(card.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"02");
+  EXPECT_EQ(card.expiration_month(), 2);
+
+  // Substring matches inside words should fail and preserve the previous value.
+  card.SetInfo(CREDIT_CARD_EXP_MONTH, u"MayTheForceBeWithYou",
+               base::i18n::GetKnownLanguageTag("en-US"));
+  EXPECT_EQ(card.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"02");
+  EXPECT_EQ(card.expiration_month(), 2);
+
+  card.SetInfo(CREDIT_CARD_EXP_MONTH, u"SecretMay2026!",
+               base::i18n::GetKnownLanguageTag("en-US"));
   EXPECT_EQ(card.GetRawInfo(CREDIT_CARD_EXP_MONTH), u"02");
   EXPECT_EQ(card.expiration_month(), 2);
 }
@@ -1798,12 +1828,13 @@ TEST(CreditCardTest, LabelPieces_WithoutNickname) {
 }
 
 struct CreditCardMatchingTypesCase {
-  CreditCardMatchingTypesCase(const char* value,
-                              const char* card_exp_month,
-                              const char* card_exp_year,
-                              CreditCard::RecordType record_type,
-                              FieldTypeSet expected_matched_types,
-                              const char* locale = "US")
+  CreditCardMatchingTypesCase(
+      const char* value,
+      const char* card_exp_month,
+      const char* card_exp_year,
+      CreditCard::RecordType record_type,
+      FieldTypeSet expected_matched_types,
+      base::i18n::LanguageTag locale = base::i18n::GetKnownLanguageTag("en-US"))
       : value(value),
         card_exp_month(card_exp_month),
         card_exp_year(card_exp_year),
@@ -1821,7 +1852,7 @@ struct CreditCardMatchingTypesCase {
   // The types that are expected to match.
   const FieldTypeSet expected_matched_types;
 
-  const char* locale = "US";
+  base::i18n::LanguageTag locale = base::i18n::GetKnownLanguageTag("en-US");
 };
 
 class CreditCardMatchingTypesTest
@@ -1882,13 +1913,80 @@ const CreditCardMatchingTypesCase kCreditCardMatchingTypesTestCases[] = {
     // Matching the expiration month.
     {"01", "01", "2020", LOCAL_CARD, {CREDIT_CARD_EXP_MONTH}},
     {"1", "01", "2020", LOCAL_CARD, {CREDIT_CARD_EXP_MONTH}},
-    {"jan", "01", "2020", LOCAL_CARD, {CREDIT_CARD_EXP_MONTH}, "US"},
+    {"January",
+     "01",
+     "2020",
+     LOCAL_CARD,
+     {CREDIT_CARD_EXP_MONTH},
+     base::i18n::GetKnownLanguageTag("en-US")},
+    {"jan",
+     "01",
+     "2020",
+     LOCAL_CARD,
+     {CREDIT_CARD_EXP_MONTH},
+     base::i18n::GetKnownLanguageTag("en-US")},
+    {"May",
+     "05",
+     "2020",
+     LOCAL_CARD,
+     {CREDIT_CARD_EXP_MONTH},
+     base::i18n::GetKnownLanguageTag("en-US")},
+    {"may",
+     "05",
+     "2020",
+     LOCAL_CARD,
+     {CREDIT_CARD_EXP_MONTH},
+     base::i18n::GetKnownLanguageTag("en-US")},
+    // Substring collisions inside words must not match the expiration month.
+    {"MayTheForceBeWithYou", "05", "2020", LOCAL_CARD, FieldTypeSet(),
+     base::i18n::GetKnownLanguageTag("en-US")},
+    {"SecretMay2026!", "05", "2020", LOCAL_CARD, FieldTypeSet(),
+     base::i18n::GetKnownLanguageTag("en-US")},
+    {"SmartCookie!", "03", "2020", LOCAL_CARD, FieldTypeSet(),
+     base::i18n::GetKnownLanguageTag("en-US")},
+    {"Janice", "01", "2020", LOCAL_CARD, FieldTypeSet(),
+     base::i18n::GetKnownLanguageTag("en-US")},
+    {"Augment", "08", "2020", LOCAL_CARD, FieldTypeSet(),
+     base::i18n::GetKnownLanguageTag("en-US")},
     // Locale-specific interpretations.
-    {"janv", "01", "2020", LOCAL_CARD, {CREDIT_CARD_EXP_MONTH}, "FR"},
-    {"janv.", "01", "2020", LOCAL_CARD, {CREDIT_CARD_EXP_MONTH}, "FR"},
-    {"janvier", "01", "2020", LOCAL_CARD, {CREDIT_CARD_EXP_MONTH}, "FR"},
-    {"février", "02", "2020", LOCAL_CARD, {CREDIT_CARD_EXP_MONTH}, "FR"},
-    {"mars", "01", "2020", LOCAL_CARD, FieldTypeSet(), "FR"},
+    {"janv",
+     "01",
+     "2020",
+     LOCAL_CARD,
+     {CREDIT_CARD_EXP_MONTH},
+     base::i18n::GetKnownLanguageTag("fr-FR")},
+    {"janv.",
+     "01",
+     "2020",
+     LOCAL_CARD,
+     {CREDIT_CARD_EXP_MONTH},
+     base::i18n::GetKnownLanguageTag("fr-FR")},
+    {"janvier",
+     "01",
+     "2020",
+     LOCAL_CARD,
+     {CREDIT_CARD_EXP_MONTH},
+     base::i18n::GetKnownLanguageTag("fr-FR")},
+    {"FÉVRIER",
+     "02",
+     "2020",
+     LOCAL_CARD,
+     {CREDIT_CARD_EXP_MONTH},
+     base::i18n::GetKnownLanguageTag("fr-FR")},
+    {"février",
+     "02",
+     "2020",
+     LOCAL_CARD,
+     {CREDIT_CARD_EXP_MONTH},
+     base::i18n::GetKnownLanguageTag("fr-FR")},
+    {"fevrier",
+     "02",
+     "2020",
+     LOCAL_CARD,
+     {CREDIT_CARD_EXP_MONTH},
+     base::i18n::GetKnownLanguageTag("fr-FR")},
+    {"mars", "01", "2020", LOCAL_CARD, FieldTypeSet(),
+     base::i18n::GetKnownLanguageTag("fr-FR")},
 
     // Matching the expiration year.
     {"2019", "01", "2019", LOCAL_CARD, {CREDIT_CARD_EXP_4_DIGIT_YEAR}},

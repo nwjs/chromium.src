@@ -7,6 +7,7 @@
 #import "base/memory/raw_ptr.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
+#import "base/test/metrics/histogram_tester.h"
 #import "components/feature_engagement/test/mock_tracker.h"
 #import "components/infobars/core/infobar.h"
 #import "components/sync/test/test_sync_service.h"
@@ -15,9 +16,11 @@
 #import "ios/chrome/browser/infobars/model/infobar_manager_impl.h"
 #import "ios/chrome/browser/infobars/model/infobar_type.h"
 #import "ios/chrome/browser/infobars/ui_bundled/banners/test/fake_infobar_banner_consumer.h"
+#import "ios/chrome/browser/intelligence/bwg/metrics/gemini_metrics.h"
 #import "ios/chrome/browser/intelligence/bwg/model/fake_gemini_service.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_service_factory.h"
 #import "ios/chrome/browser/intelligence/contextual_cueing/contextual_cue_infobar_delegate.h"
+#import "ios/chrome/browser/intelligence/contextual_cueing/contextual_cueing_tab_helper.h"
 #import "ios/chrome/browser/overlays/model/public/default/default_infobar_overlay_request_config.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_request.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
@@ -34,13 +37,13 @@
 
 namespace {
 
-std::unique_ptr<KeyedService> BuildFakeGeminiService(ProfileIOS* profile) {
+std::unique_ptr<KeyedService> BuildFakeGeminiService(ProfileIOS& profile) {
   auto fake_service = std::make_unique<FakeGeminiService>();
   fake_service->SetIsEligible(true);
   return fake_service;
 }
 
-std::unique_ptr<KeyedService> CreateTestTracker(ProfileIOS* context) {
+std::unique_ptr<KeyedService> CreateTestTracker(ProfileIOS& context) {
   auto tracker = std::make_unique<feature_engagement::test::MockTracker>();
   ON_CALL(*tracker, ShouldTriggerHelpUI(testing::_))
       .WillByDefault(testing::Return(true));
@@ -57,11 +60,11 @@ class ContextualCueInfobarBannerOverlayMediatorTest : public PlatformTest {
 
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(GeminiServiceFactory::GetInstance(),
-                              base::BindRepeating(&BuildFakeGeminiService));
+                              base::BindOnce(&BuildFakeGeminiService));
     builder.AddTestingFactory(feature_engagement::TrackerFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestTracker));
+                              base::BindOnce(&CreateTestTracker));
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestSyncService));
+                              base::BindOnce(&CreateTestSyncService));
     profile_ = std::move(builder).Build();
 
     auto* sync_service = static_cast<syncer::TestSyncService*>(
@@ -152,12 +155,41 @@ TEST_F(ContextualCueInfobarBannerOverlayMediatorTest, ActionButtonAccepted) {
   EXPECT_OCMOCK_VERIFY(mock_gemini_handler_);
 }
 
+// Tests that a user-initiated banner dismissal is recorded as a dismissal
+// interaction, while a dismissal that is not user-initiated is not.
+TEST_F(ContextualCueInfobarBannerOverlayMediatorTest,
+       UserInitiatedDismissalRecordsDismissInteraction) {
+  contextual_cueing::ContextualCueingTabHelper::CreateForWebState(
+      web_state_.get());
+  auto* tab_helper = contextual_cueing::ContextualCueingTabHelper::FromWebState(
+      web_state_.get());
+  tab_helper->SetContextualCueForTesting(
+      optimization_guide::proto::ContextualCue());
+  ASSERT_TRUE(tab_helper->RecordCueShown());
+
+  base::HistogramTester histogram_tester;
+  [mediator_ dismissInfobarBannerForUserInteraction:NO];
+  histogram_tester.ExpectTotalCount(kContextualCueInteractionHistogram, 0);
+
+  [mediator_ dismissInfobarBannerForUserInteraction:YES];
+  histogram_tester.ExpectTotalCount(kContextualCueInteractionHistogram, 1);
+}
+
 // Tests that presenting modal from banner triggers Gemini contextual cue
-// settings modal.
+// settings modal and ends the cue presentation.
 TEST_F(ContextualCueInfobarBannerOverlayMediatorTest, PresentsSettings) {
+  contextual_cueing::ContextualCueingTabHelper::CreateForWebState(
+      web_state_.get());
+  auto* tab_helper = contextual_cueing::ContextualCueingTabHelper::FromWebState(
+      web_state_.get());
+  tab_helper->SetContextualCueForTesting({});
+  ASSERT_TRUE(tab_helper->RecordCueShown());
+  ASSERT_TRUE(tab_helper->HasActiveCuePresentationForTesting());
+
   OCMExpect([mock_gemini_handler_ showGeminiContextualCueSettingsModal]);
 
   [mediator_ presentInfobarModalFromBanner];
 
+  EXPECT_FALSE(tab_helper->HasActiveCuePresentationForTesting());
   EXPECT_OCMOCK_VERIFY(mock_gemini_handler_);
 }

@@ -8,6 +8,7 @@ import '/strings.m.js';
 // <if expr="not is_android">
 import {ColorChangeUpdater} from 'chrome://resources/cr_components/color_change_listener/colors_css_updater.js';
 // </if>
+import {assertNotReachedCase} from 'chrome://resources/js/assert.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {OpenWindowProxyImpl} from 'chrome://resources/js/open_window_proxy.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
@@ -46,7 +47,6 @@ export class AimEligibilityAppElement extends CrLitElement {
     return {
       eligibilityState_: {type: Object},
       inputState_: {type: String},
-      showFooter_: {type: Boolean},
     };
   }
 
@@ -66,7 +66,7 @@ export class AimEligibilityAppElement extends CrLitElement {
     driveStatus: null,
   };
   protected accessor inputState_: InputState = InputState.NONE;
-  protected accessor showFooter_: boolean =
+  protected readonly showFooter_: boolean =
       loadTimeData.getBoolean('showAimEligibilityFooter');
 
   private proxy_: BrowserProxy = browserProxyFactory.getInstance();
@@ -213,15 +213,6 @@ export class AimEligibilityAppElement extends CrLitElement {
         '✗ Disabled';
   }
 
-  protected getForceDisclaimerText_(): string {
-    if (!this.eligibilityState_.driveStatus) {
-      return '';
-    }
-    return this.eligibilityState_.driveStatus.isForceDriveDisclaimerAccepted ?
-        '✓ Enabled' :
-        '✗ Disabled';
-  }
-
   protected getSearchSharingText_(): string {
     if (!this.eligibilityState_.driveStatus) {
       return '';
@@ -245,7 +236,7 @@ export class AimEligibilityAppElement extends CrLitElement {
       case DisclaimerState.kRestricted:
         return '✗ Restricted';
       default:
-        return 'Unknown';
+        assertNotReachedCase(status.disclaimerState);
     }
   }
 
@@ -261,7 +252,7 @@ export class AimEligibilityAppElement extends CrLitElement {
       case DisclaimerState.kRestricted:
         return CheckClass.FAIL;
       default:
-        return CheckClass.FAIL;
+        assertNotReachedCase(status.disclaimerState);
     }
   }
 

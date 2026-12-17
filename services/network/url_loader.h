@@ -46,6 +46,7 @@
 #include "services/network/partial_decoder.h"
 #include "services/network/public/cpp/cors/cors_error_status.h"
 #include "services/network/public/cpp/initiator_lock_compatibility.h"
+#include "services/network/public/cpp/net_adapters.h"
 #include "services/network/public/cpp/orb/orb_api.h"
 #include "services/network/public/cpp/permissions_policy/permissions_policy.h"
 #include "services/network/public/mojom/accept_ch_frame_observer.mojom.h"
@@ -101,7 +102,6 @@ enum class FetchKeepAliveRequestNetworkMetricType {
 class AcceptCHFrameInterceptor;
 class FileOpenerForUpload;
 class KeepaliveStatisticsRecorder;
-class NetToMojoPendingBuffer;
 class ScopedThrottlingToken;
 class SharedDictionaryManager;
 class SharedResourceChecker;
@@ -307,6 +307,10 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) URLLoader
     return permissions_policy_;
   }
 
+  bool is_storage_access_potentially_allowed() const {
+    return is_storage_access_potentially_allowed_;
+  }
+
  private:
   // This class is used to set the URLLoader as user data on a URLRequest. This
   // is used instead of URLLoader directly because SetUserData requires a
@@ -419,7 +423,12 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) URLLoader
       const std::optional<std::string>& headers,
       const std::optional<GURL>& preserve_fragment_on_redirect_url);
 
+  void ResetResponseBodyStream();
   void CompleteBlockedResponse(
+      int error_code,
+      bool should_report_orb_blocking,
+      std::optional<mojom::BlockedByResponseReason> reason = std::nullopt);
+  void FinishBlockedResponse(
       int error_code,
       bool should_report_orb_blocking,
       std::optional<mojom::BlockedByResponseReason> reason = std::nullopt);
@@ -517,7 +526,9 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) URLLoader
   base::ByteSize total_written_bytes_;
 
   mojo::ScopedDataPipeProducerHandle response_body_stream_;
+  const bool has_provided_response_body_stream_ = false;
   scoped_refptr<NetToMojoPendingBuffer> pending_write_;
+  NetToMojoPendingBuffer::StagingBufferPool staging_buffer_pool_;
   uint32_t pending_write_buffer_size_ = 0;
   uint32_t pending_write_buffer_offset_ = 0;
   mojo::SimpleWatcher writable_handle_watcher_;
@@ -546,6 +557,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) URLLoader
   // finished.
   mojom::URLResponseHeadPtr response_;
   mojo::ScopedDataPipeConsumerHandle consumer_handle_;
+  bool should_send_response_to_client_ = false;
+  bool has_sent_response_to_client_ = false;
 
   // Sniffing state and ORB state.
   bool is_more_orb_sniffing_needed_ = false;
@@ -623,7 +636,6 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) URLLoader
   // This is used to determine whether it is allowed to use a dictionary when
   // there is a matching shared dictionary for the request.
   std::unique_ptr<SharedDictionaryAccessChecker> shared_dictionary_checker_;
-
 
   // Outlives `this`.
   const raw_ref<const cors::OriginAccessList> origin_access_list_;
@@ -712,6 +724,11 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) URLLoader
   // Permissions policy of the request.
   const std::optional<network::PermissionsPolicy> permissions_policy_;
 
+  // Whether the requesting context could potentially be allowed to receive
+  // access to unpartitioned storage, according to the factory params and
+  // resource request.
+  const bool is_storage_access_potentially_allowed_;
+
   const scoped_refptr<net::HttpResponseHeaders>
       expected_response_headers_for_synthetic_response;
 
@@ -721,6 +738,14 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) URLLoader
   // Whether Sec-Private-Verification-Token was removed from this request
   // because cookies were included.
   bool pvt_token_removed_due_to_cookies_ = false;
+
+  // True if an earlier redirect hop hit a cached credentialed response while
+  // credentials were disallowed, so subsequent hops and the final response stay
+  // marked credentialed.
+  //
+  // TODO(crbug.com/40186884): Remove once `kSplitCacheByIncludeCredentials`
+  // ships.
+  bool has_credentialed_cached_redirect_ = false;
 
   base::WeakPtrFactory<URLLoader> weak_ptr_factory_{this};
 };

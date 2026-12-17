@@ -27,9 +27,6 @@ void AddDataSources(Profile* profile);
 // chrome-untrusted://new-tab-page. No-op on ChromeOS (b/314326552).
 void AddThirdPartyCookieGrants(Profile* profile);
 
-// Returns whether the action chips are shown on the NTP.
-bool AreActionChipsEnabled(Profile* profile);
-
 // Builds the static New Tab Page `loadTimeData` dictionary for `profile`
 // (localized strings, feature flags, and searchbox/composebox parameters).
 // Navigation-dependent and theme-dependent entries are built separately by
@@ -38,11 +35,9 @@ bool AreActionChipsEnabled(Profile* profile);
 base::DictValue BuildLoadTimeData(Profile* profile,
                                   bool session_allows_drag_and_drop);
 
-// Builds the per-navigation `loadTimeData` entries (`"modulesEnabled"` and
-// `"browserPromoType"`).
+// Builds the per-navigation `loadTimeData` entries (`"modulesEnabled"`).
 base::DictValue BuildNavigationLoadTimeData(
     Profile* profile,
-    content::WebContents* web_contents,
     const std::vector<ModuleIdDetail>& module_id_details);
 
 // Builds the `"backgroundColor"` `loadTimeData` entry for `web_contents`'s

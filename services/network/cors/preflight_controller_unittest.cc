@@ -5,6 +5,7 @@
 #include "services/network/cors/preflight_controller.h"
 
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -15,6 +16,7 @@
 #include "base/test/test_future.h"
 #include "base/unguessable_token.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "net/base/features.h"
 #include "net/base/isolation_info.h"
 #include "net/base/load_flags.h"
 #include "net/base/net_errors.h"
@@ -33,7 +35,6 @@
 #include "services/network/cors/cors_url_loader_factory.h"
 #include "services/network/network_service.h"
 #include "services/network/public/cpp/cors/cors.h"
-#include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/url_loader_completion_status.h"
 #include "services/network/public/mojom/device_bound_sessions.mojom.h"
 #include "services/network/public/mojom/devtools_observer.mojom.h"
@@ -57,6 +58,98 @@ namespace {
 
 using ::testing::Optional;
 using WithTrustedHeaderClient = PreflightController::WithTrustedHeaderClient;
+
+class PreflightControllerUserAgentTest : public testing::TestWithParam<bool> {
+ protected:
+  PreflightControllerUserAgentTest() {
+    feature_list_.InitWithFeatureState(
+        net::features::kAllowUserAgentHeaderFromScript, GetParam());
+    request_.url = GURL("https://example.com/");
+    request_.mode = mojom::RequestMode::kCors;
+    request_.request_initiator =
+        url::Origin::Create(GURL("https://other.test/"));
+    request_.headers.SetHeader("X-Custom-Header", "value");
+  }
+
+  ResourceRequest request_;
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+TEST_P(PreflightControllerUserAgentTest, PreservesContextOverride) {
+  if (GetParam()) {
+    request_.content_user_agent = "ContextAgent/1.0";
+  } else {
+    request_.headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
+                               "ContextAgent/1.0");
+  }
+  std::unique_ptr<ResourceRequest> preflight =
+      PreflightController::CreatePreflightRequestForTesting(request_);
+  EXPECT_THAT(preflight->headers.GetHeader(net::HttpRequestHeaders::kUserAgent),
+              Optional(testing::Eq("ContextAgent/1.0")));
+  EXPECT_THAT(
+      preflight->headers.GetHeader(header_names::kAccessControlRequestHeaders),
+      Optional(testing::Eq("x-custom-header")));
+}
+
+TEST_P(PreflightControllerUserAgentTest, DoesNotCopyAuthorUserAgentInNewMode) {
+  request_.headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
+                             "HeaderAgent/1.0");
+  if (GetParam()) {
+    request_.content_user_agent = "ContextAgent/1.0";
+  }
+  std::unique_ptr<ResourceRequest> preflight =
+      PreflightController::CreatePreflightRequestForTesting(request_);
+  EXPECT_THAT(preflight->headers.GetHeader(net::HttpRequestHeaders::kUserAgent),
+              Optional(GetParam() ? "ContextAgent/1.0" : "HeaderAgent/1.0"));
+  // TODO(crbug.com/40450316): With the feature enabled, expect
+  // "user-agent,x-custom-header" once User-Agent is no longer a forbidden
+  // header.
+  EXPECT_THAT(
+      preflight->headers.GetHeader(header_names::kAccessControlRequestHeaders),
+      Optional(testing::Eq("x-custom-header")));
+}
+
+TEST_P(PreflightControllerUserAgentTest,
+       MissingContextDoesNotPromoteAuthorHeader) {
+  request_.headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
+                             "HeaderAgent/1.0");
+  std::unique_ptr<ResourceRequest> preflight =
+      PreflightController::CreatePreflightRequestForTesting(request_);
+  if (GetParam()) {
+    EXPECT_EQ(std::nullopt, preflight->headers.GetHeader(
+                                net::HttpRequestHeaders::kUserAgent));
+  } else {
+    EXPECT_THAT(
+        preflight->headers.GetHeader(net::HttpRequestHeaders::kUserAgent),
+        Optional(testing::Eq("HeaderAgent/1.0")));
+  }
+}
+
+TEST_P(PreflightControllerUserAgentTest, PreservesEmptyContextOverride) {
+  if (GetParam()) {
+    request_.content_user_agent = "";
+  } else {
+    request_.headers.SetHeader(net::HttpRequestHeaders::kUserAgent, "");
+  }
+  std::unique_ptr<ResourceRequest> preflight =
+      PreflightController::CreatePreflightRequestForTesting(request_);
+  EXPECT_THAT(preflight->headers.GetHeader(net::HttpRequestHeaders::kUserAgent),
+              Optional(testing::Eq("")));
+}
+
+TEST_P(PreflightControllerUserAgentTest,
+       LeavesDefaultUserAgentToNetworkContext) {
+  std::unique_ptr<ResourceRequest> preflight =
+      PreflightController::CreatePreflightRequestForTesting(request_);
+  EXPECT_EQ(std::nullopt,
+            preflight->headers.GetHeader(net::HttpRequestHeaders::kUserAgent));
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         PreflightControllerUserAgentTest,
+                         testing::Bool());
 
 TEST(PreflightControllerCreatePreflightRequestTest, LexicographicalOrder) {
   ResourceRequest request;
@@ -812,32 +905,6 @@ TEST_F(PreflightControllerTest,
   EXPECT_EQ(mojom::CorsError::kPreflightAllowOriginMismatch,
             status()->cors_error);
   EXPECT_EQ(2u, access_count());
-}
-
-TEST_F(PreflightControllerTest,
-       TaintedPreflightDoesNotSatisfyUntaintedRequest_FeatureDisabled) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(
-      features::kCorsPreflightCacheKeyTaintedOrigin);
-
-  ResourceRequest request;
-  request.mode = mojom::RequestMode::kCors;
-  request.credentials_mode = mojom::CredentialsMode::kOmit;
-  request.url = GetURL("/tainted");
-  request.request_initiator = test_initiator_origin();
-
-  // Tainted preflight check succeeds.
-  PerformPreflightCheck(request, /*tainted=*/true);
-  EXPECT_EQ(net::OK, net_error());
-  ASSERT_FALSE(status());
-  EXPECT_EQ(1u, access_count());
-
-  // With the feature disabled, the tainted preflight is incorrectly cached
-  // under request_initiator, allowing the untainted request to skip preflight.
-  PerformPreflightCheck(request, /*tainted=*/false);
-  EXPECT_EQ(net::OK, net_error());
-  ASSERT_FALSE(status());
-  EXPECT_EQ(1u, access_count());
 }
 
 TEST_F(PreflightControllerTest,

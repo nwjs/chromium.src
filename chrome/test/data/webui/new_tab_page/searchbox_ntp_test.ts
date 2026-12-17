@@ -52,7 +52,6 @@ async function setupRealboxTest(): Promise<{
   testMetricsReporterProxy: TestMock<BrowserProxyImpl>,
 }> {
   loadTimeData.overrideValues({
-    contextualMenuUsePecApi: false,
     isLensSearchbox: false,
     searchboxCyclingPlaceholders: false,
     searchboxDefaultIcon: 'search.svg',
@@ -397,6 +396,62 @@ suite('SearchboxTest', () => {
     // Dropdown should be hidden (only mirror query match in multi-line mode).
     assertFalse(await areMatchesShowing());
   });
+
+  test(
+      'lazily measures initialInputScrollHeight without mutating input',
+      async () => {
+        realbox = await createAndAppendRealbox({
+          multiLineEnabled: true,
+          ntpRealboxNextEnabled: true,
+        });
+        assertEquals(0, realbox.initialInputScrollHeight);
+
+        const matches = [createSearchMatch(), createUrlMatch()];
+        // Open zero-prefix suggestions first so `.dropdownContainer` is
+        // expanded when lazy measurement runs.
+        testProxy.callbackRouterRemote.autocompleteResultChanged(
+            createAutocompleteResult({
+              queryId: realbox.activeQueryId,
+              input: '',
+              matches: matches,
+            }));
+        assertTrue(await areMatchesShowing());
+        assertEquals(0, realbox.initialInputScrollHeight);
+
+        const inputEl = realbox.$.input.inputElement;
+        const multiLineText = 'hello\nworld';
+        inputEl.value = multiLineText;
+        inputEl.setSelectionRange(2, 7, 'backward');
+        inputEl.dispatchEvent(new InputEvent('input'));
+
+        testProxy.callbackRouterRemote.autocompleteResultChanged(
+            createAutocompleteResult({
+              queryId: realbox.activeQueryId,
+              input: multiLineText,
+              matches: matches,
+            }));
+
+        assertFalse(await areMatchesShowing());
+        assertEquals(multiLineText, inputEl.value);
+        assertEquals(2, inputEl.selectionStart);
+        assertEquals(7, inputEl.selectionEnd);
+        assertEquals('backward', inputEl.selectionDirection);
+        assertTrue(realbox.initialInputScrollHeight > 0);
+        assertTrue(
+            realbox.initialInputScrollHeight < realbox.$.input.scrollHeight);
+
+        // Starting from the now-closed dropdown, a single-line 2-match result
+        // must still open.
+        inputEl.value = 'hello';
+        inputEl.dispatchEvent(new InputEvent('input'));
+        testProxy.callbackRouterRemote.autocompleteResultChanged(
+            createAutocompleteResult({
+              queryId: realbox.activeQueryId,
+              input: 'hello',
+              matches: matches,
+            }));
+        assertTrue(await areMatchesShowing());
+      });
 
   //============================================================================
   // Test Responsiveness Metrics
@@ -1136,6 +1191,8 @@ suite('SearchboxTest', () => {
       });
 
   test('onOpenDriveUpload_ handles accepted disclaimer', async () => {
+    const iconUrl =
+        'https://drive-thirdparty.googleusercontent.com/16/type/image/png';
     testProxy.handler.setResultFor('getDriveDisclaimerStatus', Promise.resolve({
       status: DriveDisclaimerStatus.kAccepted,
     }));
@@ -1145,8 +1202,7 @@ suite('SearchboxTest', () => {
           token: {high: 1n, low: 1n},
           mimeType: 'image/png',
           fileName: 'file.png',
-          thumbnailUrl: 'thumb',
-          iconUrl: {url: 'icon'},
+          iconUrl,
         }],
         error: null,
       },
@@ -1165,8 +1221,7 @@ suite('SearchboxTest', () => {
     assertEquals(1n, event.detail.files[0].token.low);
     assertEquals('image/png', event.detail.files[0].mimeType);
     assertEquals('file.png', event.detail.files[0].fileName);
-    assertEquals('thumb', event.detail.files[0].thumbnailUrl);
-    assertEquals('icon', event.detail.files[0].iconUrl.url);
+    assertEquals(iconUrl, event.detail.files[0].iconUrl);
     assertEquals(1, testProxy.handler.getCallCount('onDriveUploadClicked'));
   });
 

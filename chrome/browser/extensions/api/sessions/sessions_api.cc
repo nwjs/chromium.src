@@ -100,6 +100,7 @@ const char kRestoreInIncognitoError[] =
     "Can not restore sessions in incognito mode.";
 const char kNoLiveTabContextError[] = "Unable to determine live tab context.";
 const char kNoActiveTabError[] = "No active tab.";
+const char kRestoreForeignTabError[] = "Unable to restore the synced tab.";
 
 #if BUILDFLAG(IS_ANDROID)
 // Must match Java TabWindowManager.WINDOW_INVALID_ID.
@@ -230,12 +231,14 @@ sessions::LiveTabContext* GetLiveTabContextForBrowser(
 #endif
 }
 
-// Returns the `BrowserWindowInterface` for a `Profile` or null if none is
-// found.
+// Returns the normal `BrowserWindowInterface` for a `Profile` or null if none
+// is found.
 BrowserWindowInterface* FindBrowserWindowInterfaceWithProfile(
     Profile* profile) {
   for (BrowserWindowInterface* bwi : GetAllBrowserWindowInterfaces()) {
-    if (bwi->GetProfile() == profile) {
+    if (bwi->GetProfile() == profile &&
+        bwi->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
+        !bwi->IsDeleteScheduled() && TabListInterface::From(bwi)) {
       return bwi;
     }
   }
@@ -663,10 +666,12 @@ ExtensionFunction::ResponseAction SessionsGetDevicesFunction::Run() {
 
   sync_sessions::OpenTabsUIDelegate* open_tabs =
       service->GetOpenTabsUIDelegate();
-  std::vector<raw_ptr<const sync_sessions::SyncedSession, VectorExperimental>>
+  std::vector<raw_ptr<const sync_sessions::SyncedSession, DanglingUntriaged>>
       sessions;
   // If the user has disabled tab sync, GetOpenTabsUIDelegate() returns null.
-  if (!(open_tabs && open_tabs->GetAllForeignSessions(&sessions))) {
+  if (!(open_tabs && open_tabs->GetAllForeignSessions(
+                         &sessions, sync_sessions::OpenTabsUIDelegate::
+                                        ForeignSessionFilter::kPresentable))) {
     return RespondNow(ArgumentList(
         GetDevices::Results::Create(std::vector<api::sessions::Device>())));
   }
@@ -985,6 +990,9 @@ SessionsRestoreFunction::RestoreForeignSession(
         SessionRestore::RestoreForeignSessionTab(
             contents, *tab,
             ui::mojom::WindowOpenDisposition::kNewForegroundTab);
+    if (!tab_contents) {
+      return RespondNow(Error(kRestoreForeignTabError));
+    }
     return RespondNow(GetRestoredTabResult(tab_contents));
   }
 

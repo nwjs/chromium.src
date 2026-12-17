@@ -22,12 +22,12 @@
 #include "chrome/browser/ash/lobster/lobster_service_provider.h"
 #include "chrome/browser/ash/lobster/mock_lobster_system_state_provider.h"
 #include "chrome/browser/ui/webui/ash/settings/search/search_tag_registry.h"
-#include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/chrome_ash_test_base.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
 #include "chromeos/ash/components/specialized_features/feature_access_checker.h"
+#include "chromeos/ash/experiences/settings_ui/resources/grit/ash_settings_strings.h"
 #include "chromeos/components/magic_boost/test/fake_magic_boost_state.h"
 #include "chromeos/components/quick_answers/public/cpp/quick_answers_state.h"
 #include "chromeos/components/quick_answers/test/fake_quick_answers_state.h"
@@ -164,8 +164,7 @@ class SearchSectionTestWithLobsterEnabled : public SearchSectionTest {
     SearchSectionTest::SetUp();
     magic_boost_state_.SetAvailability(true);
     feature_list_.InitWithFeatures(
-        /*enable_features=*/{ash::features::kLobster,
-                             ash::features::kFeatureManagementLobster},
+        /*enable_features=*/{ash::features::kFeatureManagementLobster},
         /*disable_features=*/{});
     AnnotateAccount();
 

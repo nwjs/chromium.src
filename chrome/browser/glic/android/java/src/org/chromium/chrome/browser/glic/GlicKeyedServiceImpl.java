@@ -23,7 +23,7 @@ import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarFeatures;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarPrefs;
 import org.chromium.chrome.browser.ui.bottombar.BottomBarConfigUtils;
-import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask.NativeBrowserWindowInterface;
+import org.chromium.chrome.browser.ui.browser_window.NativeBrowserWindowInterface;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.content_public.browser.RenderFrameHost;
@@ -71,15 +71,6 @@ public class GlicKeyedServiceImpl implements GlicKeyedService {
 
         GlicKeyedServiceImplJni.get()
                 .toggleUI(mNativePtr, browserWindow, preventClose, profile, invocationSource);
-    }
-
-    @Override
-    public boolean invokeWithAutoSubmit(
-            Tab tab, String text, @GlicInvocationSource int invocationSource) {
-        if (mNativePtr == 0) return false;
-
-        return GlicKeyedServiceImplJni.get()
-                .invokeWithAutoSubmit(mNativePtr, tab, text, invocationSource);
     }
 
     @Override
@@ -198,7 +189,6 @@ public class GlicKeyedServiceImpl implements GlicKeyedService {
         GlicKeyedServiceImplJni.get().setExperimentalTriggeringEnabled(mNativePtr, enabled);
     }
 
-    @Override
     @CalledByNative
     public boolean isGlicShortcutActive(Profile profile) {
         if (BottomBarConfigUtils.isBottomBarEnabled(ContextUtils.getApplicationContext())) {
@@ -216,9 +206,8 @@ public class GlicKeyedServiceImpl implements GlicKeyedService {
         return false;
     }
 
-    @Override
     @CalledByNative
-    public boolean isBottomBarEnabled() {
+    boolean isBottomBarEnabled() {
         return BottomBarConfigUtils.isBottomBarEnabled(ContextUtils.getApplicationContext());
     }
 
@@ -304,12 +293,6 @@ public class GlicKeyedServiceImpl implements GlicKeyedService {
                 JniPtr<NativeBrowserWindowInterface> browserWindow,
                 boolean preventClose,
                 @JniType("Profile*") Profile profile,
-                @GlicInvocationSource int source);
-
-        boolean invokeWithAutoSubmit(
-                long nativeGlicKeyedServiceAndroid,
-                @JniType("TabAndroid*") Tab tab,
-                @JniType("std::string") String text,
                 @GlicInvocationSource int source);
 
         boolean invokeWithPrompt(

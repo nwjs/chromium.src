@@ -7,9 +7,9 @@
 #import <memory>
 #import <utility>
 
-#import "base/check_deref.h"
 #import "base/feature_list.h"
 #import "components/password_manager/core/browser/features/password_features.h"
+#import "components/password_manager/core/browser/ode/caching_security_domain_checker.h"
 #import "components/password_manager/core/browser/ode/on_device_encryption_metrics_reporter.h"
 #import "components/password_manager/core/browser/ode/on_device_encryption_state_tracker.h"
 #import "components/password_manager/core/browser/ode/passkey_trusted_vault_on_device_encryption_state_tracker.h"
@@ -20,6 +20,7 @@
 #import "components/trusted_vault/trusted_vault_service.h"
 #import "ios/chrome/browser/passwords/model/features.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
+#import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
 #import "ios/chrome/browser/trusted_vault/model/ios_trusted_vault_service_factory.h"
 
@@ -31,6 +32,7 @@ IOSChromeOnDeviceEncryptionMetricsReporterFactory::
           ProfileSelection::kNoInstanceInIncognito,
           ServiceCreation::kCreateWithProfile,
           TestingCreation::kNoServiceForTests) {
+  DependsOn(IdentityManagerFactory::GetInstance());
   DependsOn(SyncServiceFactory::GetInstance());
   DependsOn(IOSTrustedVaultServiceFactory::GetInstance());
 }
@@ -38,6 +40,8 @@ IOSChromeOnDeviceEncryptionMetricsReporterFactory::
 void IOSChromeOnDeviceEncryptionMetricsReporterFactory::RegisterProfilePrefs(
     user_prefs::PrefRegistrySyncable* registry) {
   password_manager::OnDeviceEncryptionMetricsReporter::RegisterProfilePrefs(
+      registry);
+  password_manager::CachingSecurityDomainChecker::RegisterProfilePrefs(
       registry);
 }
 
@@ -61,11 +65,15 @@ IOSChromeOnDeviceEncryptionMetricsReporterFactory::BuildServiceInstanceFor(
         trusted_vault_service ? trusted_vault_service->GetTrustedVaultClient(
                                     trusted_vault::SecurityDomainId::kPasskeys)
                               : nullptr;
-    passkey_tracker = std::make_unique<
-        password_manager::PasskeyTrustedVaultOnDeviceEncryptionStateTracker>(
-        sync_service, passkey_trusted_vault_client);
-  } else {
-    // Use a no-op tracker when the kill switch is disabled.
+    if (sync_service && passkey_trusted_vault_client) {
+      passkey_tracker = std::make_unique<
+          password_manager::PasskeyTrustedVaultOnDeviceEncryptionStateTracker>(
+          sync_service, passkey_trusted_vault_client, profile.GetPrefs());
+    }
+  }
+  if (!passkey_tracker) {
+    // Use a no-op tracker when the kill switch is disabled or underlying
+    // services are unavailable.
     passkey_tracker =
         std::make_unique<password_manager::OnDeviceEncryptionStateTracker>();
   }
@@ -75,5 +83,5 @@ IOSChromeOnDeviceEncryptionMetricsReporterFactory::BuildServiceInstanceFor(
 
   return std::make_unique<password_manager::OnDeviceEncryptionMetricsReporter>(
       std::move(passkey_tracker), std::move(password_tracker),
-      CHECK_DEREF(profile.GetPrefs()));
+      profile.GetPrefs(), IdentityManagerFactory::GetForProfile(profile));
 }

@@ -47,6 +47,7 @@
 #include "ui/strings/grit/ui_strings.h"
 #include "ui/views/accessibility/ax_virtual_view.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/background.h"
 #include "ui/views/controls/focus_ring.h"
 #include "ui/views/controls/highlight_path_generator.h"
 #include "ui/views/controls/scroll_view.h"
@@ -231,8 +232,7 @@ TableView::TableView(ui::TableModel* model,
                      TableType table_type,
                      bool single_selection)
     : TableView() {
-  GetViewAccessibility().SetRole(ax::mojom::Role::kListGrid);
-  Init(model, std::move(columns), table_type, single_selection);
+  Init(model, columns, table_type, single_selection);
 }
 
 TableView::~TableView() {
@@ -449,10 +449,10 @@ void TableView::SetColumnVisibility(int id, bool is_visible) {
                 : std::make_optional(visible_columns_.size() - 1));
       }
     }
-
-    GetViewAccessibility().SetTableColumnCount(
-        static_cast<int32_t>(visible_columns_.size()));
   }
+
+  GetViewAccessibility().SetTableColumnCount(
+      static_cast<int32_t>(visible_columns_.size()));
 
   UpdateVisibleColumnSizes();
   PreferredSizeChanged();
@@ -987,7 +987,7 @@ void TableView::UpdateHoverLayer() {
   const size_t end = start + range.length - 1;
 
   // Otherwise, if the hovered rows are within bounds, set the hover transform.
-  if (end <= GetRowCount()) {
+  if (end < GetRowCount()) {
     gfx::Rect row_start_bounds = GetRowBounds(start);
 
     hover_view_->layer()->SetTransform(
@@ -1089,7 +1089,10 @@ bool TableView::HandleAccessibleAction(const ui::AXActionData& action_data) {
   bool focus_on_row =
       ax_view ? ax_view->GetData().role == ax::mojom::Role::kRow : false;
 
-  size_t active_row = selection_model_.active().value_or(ModelToView(0));
+  const size_t active_view_row =
+      selection_model_.active().has_value()
+          ? ModelToView(selection_model_.active().value())
+          : 0;
 
   switch (action_data.action) {
     case ax::mojom::Action::kDoDefault:
@@ -1108,7 +1111,7 @@ bool TableView::HandleAccessibleAction(const ui::AXActionData& action_data) {
       } else {
         // If the ax focus is on the full table, select the row as indicated by
         // the model.
-        SelectByViewIndex(ModelToView(active_row));
+        SelectByViewIndex(active_view_row);
         if (observer_) {
           observer_->OnDoubleClick();
         }
@@ -1140,13 +1143,13 @@ bool TableView::HandleAccessibleAction(const ui::AXActionData& action_data) {
     }
 
     case ax::mojom::Action::kScrollToMakeVisible:
-      ScrollRectToVisible(GetRowBounds(ModelToView(active_row)));
+      ScrollRectToVisible(GetRowBounds(active_view_row));
       break;
 
     case ax::mojom::Action::kSetSelection:
       // TODO(nektar): Retrieve the anchor and focus nodes once AXVirtualView is
       // implemented in this class.
-      SelectByViewIndex(active_row);
+      SelectByViewIndex(active_view_row);
       break;
 
     case ax::mojom::Action::kShowContextMenu:
@@ -1291,7 +1294,7 @@ gfx::Point TableView::GetKeyboardContextMenuLocation() {
   gfx::Rect vis_bounds(GetVisibleBounds());
   int y = vis_bounds.height() / 2;
   if (first_selected.has_value()) {
-    gfx::Rect cell_bounds(GetRowBounds(first_selected.value()));
+    gfx::Rect cell_bounds(GetRowBounds(ModelToView(first_selected.value())));
     if (cell_bounds.bottom() >= vis_bounds.y() &&
         cell_bounds.bottom() < vis_bounds.bottom()) {
       y = cell_bounds.bottom();
@@ -1319,91 +1322,6 @@ void TableView::OnBlur() {
 }
 
 void TableView::OnPaint(gfx::Canvas* canvas) {
-  OnPaintImpl(canvas);
-}
-
-void TableView::DrawString(gfx::Canvas* canvas,
-                           const std::u16string& text,
-                           SkColor color,
-                           const gfx::Rect& text_bounds,
-                           int flags,
-                           size_t row,
-                           size_t col) {
-  if (!canvas->IntersectsClipRect(RectToSkRect(text_bounds))) {
-    return;
-  }
-
-  gfx::ScopedCanvas scoped(canvas);
-
-  canvas->AdjustClipRectForTextBounds(text_bounds);
-
-  // Resize the vector to accommodate the desired index
-  if (row >= render_text_cache_.size()) {
-    render_text_cache_.resize(row + 1);
-  }
-  if (col >= render_text_cache_[row].size()) {
-    render_text_cache_[row].resize(col + 1);
-  }
-  // Get or create the Render Text if it doesn't already exist.
-  std::unique_ptr<gfx::RenderText>& render_text = render_text_cache_[row][col];
-  if (!render_text) {
-    render_text = gfx::RenderText::CreateRenderText();
-    render_text->set_clip_to_display_rect(false);
-    render_text->SetFontList(font_list_);
-  }
-
-  gfx::ElideBehavior elide_behavior =
-      visible_columns_[col].column.elide_behavior;
-  UpdateRenderText(gfx::Rect(text_bounds), text, flags, color, elide_behavior,
-                   render_text.get());
-  render_text->Draw(canvas);
-}
-
-// Updates |render_text| from the specified parameters.
-void TableView::UpdateRenderText(const gfx::Rect& rect,
-                                 const std::u16string& text,
-                                 int flags,
-                                 SkColor color,
-                                 gfx::ElideBehavior elide_behavior,
-                                 gfx::RenderText* render_text) {
-  render_text->SetText(text);
-  render_text->SetCursorEnabled(false);
-  render_text->SetDisplayRect(rect);
-  render_text->SetElideBehavior(elide_behavior);
-
-  // Set the text alignment explicitly based on the directionality of the UI,
-  // if not specified.
-  if (!(flags &
-        (gfx::Canvas::TEXT_ALIGN_LEFT | gfx::Canvas::TEXT_ALIGN_CENTER |
-         gfx::Canvas::TEXT_ALIGN_RIGHT | gfx::Canvas::TEXT_ALIGN_TO_HEAD))) {
-    flags |= gfx::Canvas::DefaultCanvasTextAlignment();
-  }
-
-  if (flags & gfx::Canvas::TEXT_ALIGN_LEFT) {
-    render_text->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  } else if (flags & gfx::Canvas::TEXT_ALIGN_CENTER) {
-    render_text->SetHorizontalAlignment(gfx::ALIGN_CENTER);
-  } else if (flags & gfx::Canvas::TEXT_ALIGN_RIGHT) {
-    render_text->SetHorizontalAlignment(gfx::ALIGN_RIGHT);
-  } else {
-    render_text->SetHorizontalAlignment(gfx::ALIGN_TO_HEAD);
-  }
-
-  render_text->set_subpixel_rendering_suppressed(
-      (flags & gfx::Canvas::NO_SUBPIXEL_RENDERING) != 0);
-
-  render_text->SetColor(color);
-  const int font_style = font_list_.GetFontStyle();
-  render_text->SetStyle(gfx::TEXT_STYLE_ITALIC,
-                        (font_style & gfx::Font::ITALIC) != 0);
-  render_text->SetStyle(gfx::TEXT_STYLE_UNDERLINE,
-                        (font_style & gfx::Font::UNDERLINE) != 0);
-  render_text->SetStyle(gfx::TEXT_STYLE_STRIKE,
-                        (font_style & gfx::Font::STRIKE_THROUGH) != 0);
-  render_text->SetWeight(font_list_.GetFontWeight());
-}
-
-void TableView::OnPaintImpl(gfx::Canvas* canvas) {
   // Don't invoke View::OnPaint so that we can render our own focus border.
   if (sort_on_paint_) {
     SortItemsAndUpdateMapping(/*schedule_paint=*/false);
@@ -1546,6 +1464,87 @@ void TableView::OnPaintImpl(gfx::Canvas* canvas) {
   }
 }
 
+void TableView::DrawString(gfx::Canvas* canvas,
+                           const std::u16string& text,
+                           SkColor color,
+                           const gfx::Rect& text_bounds,
+                           int flags,
+                           size_t row,
+                           size_t col) {
+  if (!canvas->IntersectsClipRect(RectToSkRect(text_bounds))) {
+    return;
+  }
+
+  gfx::ScopedCanvas scoped(canvas);
+
+  canvas->AdjustClipRectForTextBounds(text_bounds);
+
+  // Resize the vector to accommodate the desired index
+  if (row >= render_text_cache_.size()) {
+    render_text_cache_.resize(row + 1);
+  }
+  if (col >= render_text_cache_[row].size()) {
+    render_text_cache_[row].resize(col + 1);
+  }
+  // Get or create the Render Text if it doesn't already exist.
+  std::unique_ptr<gfx::RenderText>& render_text = render_text_cache_[row][col];
+  if (!render_text) {
+    render_text = gfx::RenderText::CreateRenderText();
+    render_text->set_clip_to_display_rect(false);
+    render_text->SetFontList(font_list_);
+  }
+
+  gfx::ElideBehavior elide_behavior =
+      visible_columns_[col].column.elide_behavior;
+  UpdateRenderText(gfx::Rect(text_bounds), text, flags, color, elide_behavior,
+                   render_text.get());
+  render_text->Draw(canvas);
+}
+
+// Updates |render_text| from the specified parameters.
+void TableView::UpdateRenderText(const gfx::Rect& rect,
+                                 const std::u16string& text,
+                                 int flags,
+                                 SkColor color,
+                                 gfx::ElideBehavior elide_behavior,
+                                 gfx::RenderText* render_text) {
+  render_text->SetText(text);
+  render_text->SetCursorEnabled(false);
+  render_text->SetDisplayRect(rect);
+  render_text->SetElideBehavior(elide_behavior);
+
+  // Set the text alignment explicitly based on the directionality of the UI,
+  // if not specified.
+  if (!(flags &
+        (gfx::Canvas::TEXT_ALIGN_LEFT | gfx::Canvas::TEXT_ALIGN_CENTER |
+         gfx::Canvas::TEXT_ALIGN_RIGHT | gfx::Canvas::TEXT_ALIGN_TO_HEAD))) {
+    flags |= gfx::Canvas::DefaultCanvasTextAlignment();
+  }
+
+  if (flags & gfx::Canvas::TEXT_ALIGN_LEFT) {
+    render_text->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  } else if (flags & gfx::Canvas::TEXT_ALIGN_CENTER) {
+    render_text->SetHorizontalAlignment(gfx::ALIGN_CENTER);
+  } else if (flags & gfx::Canvas::TEXT_ALIGN_RIGHT) {
+    render_text->SetHorizontalAlignment(gfx::ALIGN_RIGHT);
+  } else {
+    render_text->SetHorizontalAlignment(gfx::ALIGN_TO_HEAD);
+  }
+
+  render_text->set_subpixel_rendering_suppressed(
+      (flags & gfx::Canvas::NO_SUBPIXEL_RENDERING) != 0);
+
+  render_text->SetColor(color);
+  const int font_style = font_list_.GetFontStyle();
+  render_text->SetStyle(gfx::TEXT_STYLE_ITALIC,
+                        (font_style & gfx::Font::ITALIC) != 0);
+  render_text->SetStyle(gfx::TEXT_STYLE_UNDERLINE,
+                        (font_style & gfx::Font::UNDERLINE) != 0);
+  render_text->SetStyle(gfx::TEXT_STYLE_STRIKE,
+                        (font_style & gfx::Font::STRIKE_THROUGH) != 0);
+  render_text->SetWeight(font_list_.GetFontWeight());
+}
+
 int TableView::GetCellMargin() const {
   return LayoutProvider::Get()->GetDistanceMetric(
       DISTANCE_TABLE_CELL_HORIZONTAL_MARGIN);
@@ -1653,23 +1652,6 @@ gfx::Rect TableView::GetActiveCellBounds() const {
   }
   return GetCellBounds(ModelToView(selection_model_.active().value()),
                        active_visible_column_index_.value());
-}
-
-void TableView::AdjustCellBoundsForText(size_t visible_column_index,
-                                        gfx::Rect* bounds) const {
-  const int cell_margin = GetCellMargin();
-  const int cell_element_spacing = GetCellElementSpacing();
-  int text_x = cell_margin + bounds->x();
-  if (visible_column_index == 0) {
-    if (grouper_) {
-      text_x += kGroupingIndicatorSize + cell_element_spacing;
-    }
-    if (table_type_ == TableType::kIconAndText) {
-      text_x += ui::TableModel::kIconSize + cell_element_spacing;
-    }
-  }
-  bounds->set_x(text_x);
-  bounds->set_width(std::max(0, bounds->right() - cell_margin - text_x));
 }
 
 void TableView::CreateHeaderIfNecessary(ScrollView* scroll_view) {
@@ -1905,7 +1887,7 @@ void TableView::SetActiveVisibleColumnIndex(std::optional<size_t> index) {
 void TableView::SelectByViewIndex(std::optional<size_t> view_index) {
   ui::ListSelectionModel new_selection;
   if (view_index.has_value()) {
-    CHECK_LE(view_index.value(), GetRowCount());
+    CHECK_LT(view_index.value(), GetRowCount());
     SelectRowsInRangeFrom(view_index.value(), true, &new_selection);
     new_selection.set_anchor(ViewToModel(view_index.value()));
     new_selection.set_active(ViewToModel(view_index.value()));
@@ -2142,9 +2124,8 @@ void TableView::UpdateVirtualAccessibilityChildrenVisibilityState() {
 
     auto ax_index = GetViewAccessibility().GetIndexOf(ax_row);
     size_t row_index = ax_index.value() - (header_ ? 1 : 0);
-    size_t model_index = ViewToModel(row_index);
 
-    gfx::Rect row_bounds = GetRowBounds(model_index);
+    gfx::Rect row_bounds = GetRowBounds(row_index);
     // TODO(crbug.com/325137417): This should be undone, its incorrect to set
     // the invisible state when view is offscreen. Once ViewsAX is finished we
     // should remove this and compute the IsOffscreen property from the bounds
@@ -2463,26 +2444,6 @@ std::unique_ptr<AXVirtualView> TableView::CreateHeaderAccessibilityView() {
   return ax_header;
 }
 
-bool TableView::UpdateVirtualAccessibilityRowData(AXVirtualView* ax_row,
-                                                  int view_index,
-                                                  int model_index) {
-  CHECK_GE(view_index, 0, base::NotFatalUntil::M163);
-
-  int previous_view_index = ax_row->GetTableRowIndex();
-  if (previous_view_index == view_index) {
-    return false;
-  }
-
-  ax_row->SetTableRowIndex(static_cast<int32_t>(view_index));
-
-  // Update the cell's in the current row to have the new data.
-  for (const auto& ax_cell : ax_row->children()) {
-    ax_cell->SetTableCellRowIndex(static_cast<int32_t>(view_index));
-  }
-
-  return true;
-}
-
 void TableView::UpdateVirtualAccessibilityChildrenBounds() {
   // The virtual children may be empty if the |model_| is in the process of
   // updating (e.g. showing or hiding a column) but the virtual accessibility
@@ -2527,8 +2488,7 @@ void TableView::UpdateVirtualAccessibilityChildrenBounds() {
     auto& ax_row = virtual_children[ax_row_index];
     CHECK_EQ(ax_row->GetCachedRole(), ax::mojom::Role::kRow,
              base::NotFatalUntil::M163);
-    ax_row->SetBounds(
-        gfx::RectF(CalculateTableRowAccessibilityBounds(row_index)));
+    ax_row->SetBounds(gfx::RectF(GetRowBounds(row_index)));
 
     // Update the bounds for every child cell in this row.
     for (size_t visible_column_index = 0;
@@ -2539,8 +2499,8 @@ void TableView::UpdateVirtualAccessibilityChildrenBounds() {
                base::NotFatalUntil::M163);
 
       if (visible_column_index < visible_columns_.size()) {
-        ax_cell->SetBounds(gfx::RectF(CalculateTableCellAccessibilityBounds(
-            row_index, visible_column_index)));
+        ax_cell->SetBounds(
+            gfx::RectF(GetCellBounds(row_index, visible_column_index)));
       } else {
         ax_cell->SetBounds(gfx::RectF());
       }
@@ -2563,19 +2523,6 @@ gfx::Rect TableView::CalculateHeaderCellAccessibilityBounds(
   gfx::Rect header_cell_bounds(visible_column.x, header_bounds.y(),
                                visible_column.width, header_bounds.height());
   return header_cell_bounds;
-}
-
-gfx::Rect TableView::CalculateTableRowAccessibilityBounds(
-    const size_t row_index) const {
-  gfx::Rect row_bounds = GetRowBounds(row_index);
-  return row_bounds;
-}
-
-gfx::Rect TableView::CalculateTableCellAccessibilityBounds(
-    const size_t row_index,
-    const size_t visible_column_index) const {
-  gfx::Rect cell_bounds = GetCellBounds(row_index, visible_column_index);
-  return cell_bounds;
 }
 
 void TableView::ScheduleUpdateAccessibilityFocusIfNeeded() {
@@ -2674,6 +2621,8 @@ AXVirtualView* TableView::GetVirtualAccessibilityCell(
 void TableView::SetHeaderStyle(const TableHeaderStyle& style) {
   header_style_ = style;
   if (header_) {
+    header_->SetBackground(
+        views::CreateSolidBackground(header_->GetBackgroundColorId()));
     UpdateVisibleColumnSizes();
     PreferredSizeChanged();
     SchedulePaint();

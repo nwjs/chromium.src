@@ -18,7 +18,7 @@
 #include "components/enterprise/connectors/core/cloud_content_scanning/multipart_uploader.h"
 #include "components/enterprise/connectors/core/cloud_content_scanning/resumable_uploader.h"
 #include "components/enterprise/connectors/core/features.h"
-#include "components/enterprise/connectors/core/reporting_utils.h"
+#include "components/enterprise/connectors/core/net_utils.h"
 #include "net/http/http_status_code.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "url/gurl.h"
@@ -58,6 +58,7 @@ net::NetworkTrafficAnnotationTag GetTrafficAnnotationTag(bool is_app) {
             "The downloaded file and metadata about how the user came to "
             "download that file (including URLs)."
           destination: GOOGLE_OWNED_SERVICE
+          legacy_api_url: "https://safebrowsing.google.com/safebrowsing/uploads/"
           internal {
             contacts {
               owners: "//chrome/browser/safe_browsing/cloud_content_scanning/OWNERS"
@@ -105,6 +106,7 @@ net::NetworkTrafficAnnotationTag GetTrafficAnnotationTag(bool is_app) {
             "data or printed data. Also includes an access token (enterprise "
             "only)."
           destination: GOOGLE_OWNED_SERVICE
+          legacy_api_url: "https://safebrowsing.google.com/safebrowsing/uploads/"
           internal {
             contacts {
               owners: "//chrome/browser/safe_browsing/cloud_content_scanning/OWNERS"
@@ -885,8 +887,7 @@ void CloudBinaryUploadServiceBase::QueueForDeepScanning(
   if (!action_id.empty() && !user_action_data_.contains(action_id)) {
     user_action_data_[action_id] = {
         request->cloud_or_local_settings().is_cloud_analysis(),
-        AccessPointFromRequest(request->analysis_connector(),
-                               request->reason())};
+        AccessPointFromRequest(request->content_analysis_request())};
   }
   if (active_requests_.size() >= kDefaultMaxParallelActiveRequests) {
     request_queue_.push_back(std::move(request));
@@ -1038,11 +1039,9 @@ void CloudBinaryUploadServiceBase::OnGetRequestData(
   std::string histogram_suffix =
       IsConsumerScanRequest(*request) ? "ConsumerUpload" : "EnterpriseUpload";
 
-  // The downloaded file will not be available for deep scan upload due to the
-  // newly introduced download obfuscation step. We must wait for deobfuscation
-  // to complete before uploading, which is guaranteed under the pre-async
-  // upload behaviour.
-  bool force_sync_upload = request->analysis_connector() == FILE_DOWNLOADED;
+  // An obfuscated download must finish uploading before its verdict is used,
+  // because the file is deobfuscated in place once the verdict allows it.
+  bool force_sync_upload = ShouldForceSyncUpload(*request, data.is_obfuscated);
 
   std::unique_ptr<ConnectorUploadRequest> upload_request = CreateUploadRequest(
       request, request_id, url, metadata, histogram_suffix, force_sync_upload,

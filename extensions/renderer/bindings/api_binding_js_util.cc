@@ -147,8 +147,8 @@ void APIBindingJSUtil::SendRequestHelper(
   request_handler_->StartRequest(
       context, name, std::move(*parse_result.arguments_list),
       parse_result.async_type, parse_result.callback, custom_callback,
-      binding::ResultModifierFunction(),
-      sync, success, response, error);
+      binding::ResultModifierFunction(), /*blobs=*/{}, sync, success, response,
+      error);
 }
 
 void APIBindingJSUtil::RegisterEventArgumentMassager(

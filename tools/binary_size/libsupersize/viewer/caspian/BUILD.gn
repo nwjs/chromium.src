@@ -33,7 +33,6 @@ source_set("caspian-lib") {
     "//third_party/zlib",
     "//third_party/zlib/google:compression_utils_portable",
     "//third_party/zstd:decompress",
-    "//third_party/zstd:headers",
   ]
   public_deps = [
     "//third_party/abseil-cpp:absl",
@@ -91,7 +90,7 @@ if (enable_caspian) {
         "-s",
         "PTHREAD_POOL_SIZE=8",
         "-s",
-        "EXPORTED_FUNCTIONS=['_BuildTree','_GetMetadata','_LoadBeforeSizeFile','_LoadSizeFile','_Open','_QueryAncestryById','_QueryProperty','_free','_malloc']",
+        "EXPORTED_FUNCTIONS=['_BuildTree','_DumpCsv','_GetMetadata','_LoadBeforeSizeFile','_LoadSizeFile','_Open','_QueryAncestryById','_QueryProperty','_free','_malloc']",
         "-s",
         "EXPORTED_RUNTIME_METHODS=['HEAPU8','ccall','cwrap','UTF8ToString']",
         "-s",

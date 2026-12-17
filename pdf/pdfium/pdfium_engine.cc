@@ -9,16 +9,19 @@
 #include <stdint.h>
 
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "base/auto_reset.h"
 #include "base/check_op.h"
 #include "base/compiler_specific.h"
+#include "base/containers/extend.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
@@ -118,6 +121,7 @@
 #include "pdf/pdfium/pdfium_ink_reader.h"
 #include "pdf/pdfium/pdfium_ink_transform.h"
 #include "pdf/pdfium/pdfium_ink_writer.h"
+#include "pdf/pdfium/pdfium_transform.h"
 #include "skia/ext/font_utils.h"
 #include "third_party/ink/src/ink/strokes/stroke.h"
 #include "third_party/skia/include/core/SkFontMgr.h"
@@ -202,13 +206,13 @@ void AddMetadataToTextObject(FPDF_DOCUMENT doc,
                                     attributes.orientation));
 
   CHECK(FPDFPageObjMark_SetIntParam(doc, text_object, mark, "IsBold",
-                                    attributes.is_bold));
+                                    attributes.styles.is_bold));
   CHECK(FPDFPageObjMark_SetIntParam(doc, text_object, mark, "IsItalic",
-                                    attributes.is_italic));
+                                    attributes.styles.is_italic));
   CHECK(FPDFPageObjMark_SetIntParam(doc, text_object, mark, "IsStrikethrough",
-                                    attributes.is_strikethrough));
+                                    attributes.styles.is_strikethrough));
   CHECK(FPDFPageObjMark_SetIntParam(doc, text_object, mark, "IsUnderline",
-                                    attributes.is_underline));
+                                    attributes.styles.is_underline));
 
   CHECK(FPDFPageObjMark_SetStringParam(doc, text_object, mark, "Text",
                                        attributes.text.c_str()));
@@ -447,8 +451,6 @@ constexpr bool kViewerImplementedPanning = false;
 #else
 constexpr bool kViewerImplementedPanning = true;
 #endif
-
-constexpr int32_t kLoadingTextVerticalOffset = 50;
 
 // The maximum amount of time we'll spend doing a paint before we give back
 // control of the thread.
@@ -793,19 +795,6 @@ AdjustedPageTextData GetAdjustedPageTextData(PDFiumPage* page,
   return {std::move(adjusted_page_text), std::move(removed_indices)};
 }
 
-FocusObjectType GetAnnotationFocusType(FPDF_ANNOTATION_SUBTYPE annot_type) {
-  switch (annot_type) {
-    case FPDF_ANNOT_LINK:
-      return FocusObjectType::kLink;
-    case FPDF_ANNOT_HIGHLIGHT:
-      return FocusObjectType::kHighlight;
-    case FPDF_ANNOT_WIDGET:
-      return FocusObjectType::kTextField;
-    default:
-      return FocusObjectType::kNone;
-  }
-}
-
 std::u16string GetAttachmentAttribute(FPDF_ATTACHMENT attachment,
                                       FPDF_BYTESTRING field) {
   return CallPDFiumWideStringBufferApi(
@@ -980,6 +969,70 @@ void CheckBitmapProperties(const SkBitmap& sk_bitmap, FPDF_BITMAP fpdf_bitmap) {
   }
 }
 
+// Sorts `page_results` by character index and merges overlapping ranges on the
+// same page.
+std::vector<PDFiumRange> MergePageRanges(
+    std::vector<PDFiumRange> page_results) {
+  std::ranges::sort(page_results, {}, &PDFiumRange::char_index);
+
+  std::vector<PDFiumRange> merged;
+  for (PDFiumRange& range : page_results) {
+    if (merged.empty() ||
+        range.char_index() >=
+            merged.back().char_index() + merged.back().char_count()) {
+      merged.push_back(std::move(range));
+    } else {
+      const int start = merged.back().char_index();
+      const int end = std::max(start + merged.back().char_count(),
+                               range.char_index() + range.char_count());
+      merged.back().SetCharCount(end - start);
+    }
+  }
+  return merged;
+}
+
+void InitLibraryWithConfig(bool use_skia,
+                           const char** user_font_paths,
+                           void* isolate,
+                           unsigned int v8_embedder_slot,
+                           void* platform) {
+  FPDF_LIBRARY_CONFIG config;
+  config.version = 6;
+  config.m_pUserFontPaths = user_font_paths;
+  config.m_pIsolate = isolate;
+  config.m_pPlatform = platform;
+  config.m_v8EmbedderSlot = v8_embedder_slot;
+
+#if defined(PDF_USE_AGG) && defined(PDF_USE_SKIA)
+  config.m_RendererType =
+      use_skia ? FPDF_RENDERERTYPE_SKIA : FPDF_RENDERERTYPE_AGG;
+#elif defined(PDF_USE_SKIA)
+  config.m_RendererType = FPDF_RENDERERTYPE_SKIA;
+#elif defined(PDF_USE_AGG)
+  config.m_RendererType = FPDF_RENDERERTYPE_AGG;
+#else
+#error "Neither AGG nor Skia enabled"
+#endif
+
+#if defined(PDF_ENABLE_FONTATIONS) && defined(PDF_ENABLE_FREETYPE)
+  config.m_FontLibraryType =
+      base::FeatureList::IsEnabled(features::kPdfEnableFontations)
+          ? FPDF_FONTBACKENDTYPE_FONTATIONS
+          : FPDF_FONTBACKENDTYPE_FREETYPE;
+#elif defined(PDF_ENABLE_FONTATIONS)
+  config.m_FontLibraryType = FPDF_FONTBACKENDTYPE_FONTATIONS;
+#elif defined(PDF_ENABLE_FREETYPE)
+  config.m_FontLibraryType = FPDF_FONTBACKENDTYPE_FREETYPE;
+#else
+#error "Neither FreeType nor Fontations enabled"
+#endif
+
+  config.m_BrotliEnabled =
+      base::FeatureList::IsEnabled(features::kPdfBrotliDecode);
+
+  FPDF_InitLibraryWithConfig(&config);
+}
+
 }  // namespace
 
 void InitializeSDK(bool enable_v8,
@@ -988,30 +1041,21 @@ void InitializeSDK(bool enable_v8,
                    FontMappingMode font_mapping_mode) {
   CHECK(enable_v8 || !enable_xfa);
 
-  FPDF_LIBRARY_CONFIG config;
-  config.version = 6;
-  config.m_pUserFontPaths = nullptr;
-  config.m_pIsolate = nullptr;
-  config.m_pPlatform = nullptr;
-  config.m_v8EmbedderSlot = gin::kEmbedderPDFium;
-  config.m_RendererType =
-      use_skia ? FPDF_RENDERERTYPE_SKIA : FPDF_RENDERERTYPE_AGG;
-  config.m_FontLibraryType = FPDF_FONTBACKENDTYPE_FREETYPE;
-  config.m_BrotliEnabled =
-      base::FeatureList::IsEnabled(features::kPdfBrotliDecode);
-
+  void* isolate = nullptr;
+  void* platform = nullptr;
 #if defined(PDF_ENABLE_V8)
   if (enable_v8) {
     SetUpV8();
-    config.m_pIsolate = g_isolate_holder->isolate();
+    isolate = g_isolate_holder->isolate();
     // NOTE: static_cast<> prior to assigning to (void*) is safer since it
     // will manipulate the pointer value should gin::V8Platform someday have
     // multiple base classes.
-    config.m_pPlatform = static_cast<v8::Platform*>(gin::V8Platform::Get());
+    platform = static_cast<v8::Platform*>(gin::V8Platform::Get());
   }
 #endif  // defined(PDF_ENABLE_V8)
 
-  FPDF_InitLibraryWithConfig(&config);
+  InitLibraryWithConfig(use_skia, /*user_font_paths=*/nullptr, isolate,
+                        gin::kEmbedderPDFium, platform);
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
   g_font_mapping_mode = font_mapping_mode;
@@ -1026,6 +1070,11 @@ void InitializeSDK(bool enable_v8,
 #endif
 
   InitializeUnsupportedFeaturesHandler();
+}
+
+void InitializeSDKForTesting(bool use_skia, const char** user_font_paths) {
+  InitLibraryWithConfig(use_skia, user_font_paths, /*isolate=*/nullptr,
+                        /*v8_embedder_slot=*/0, /*platform=*/nullptr);
 }
 
 void ShutdownSDK() {
@@ -1079,6 +1128,7 @@ PDFiumEngine::~PDFiumEngine() {
   // Clear all the containers that can prevent unloading.
   find_results_.clear();
   selection_.clear();
+  text_fragment_highlights_.clear();
 #if BUILDFLAG(ENABLE_PDF_INK2)
   ink_stroke_data_.clear();
   ink_text_data_.clear();
@@ -1167,7 +1217,7 @@ void PDFiumEngine::ScrolledToYPosition(int position) {
 }
 
 void PDFiumEngine::PrePaint() {
-  for (auto& paint : progressive_paints_) {
+  for (ProgressivePaint& paint : progressive_paints_) {
     paint.set_painted(false);
   }
 }
@@ -1315,8 +1365,7 @@ void PDFiumEngine::AppendPage(PDFiumEngine* engine, int index) {
   pages_[index]->set_calculated_links(false);
   gfx::Size curr_page_size = GetPageSize(index);
   FPDFPage_Delete(doc(), index);
-  FPDF_ImportPages(doc(), static_cast<PDFiumEngine*>(engine)->doc(), "1",
-                   index);
+  FPDF_ImportPages(doc(), engine->doc(), "1", index);
   gfx::Size new_page_size = GetPageSize(index);
   if (curr_page_size != new_page_size) {
     DCHECK(document_loaded_);
@@ -1667,6 +1716,66 @@ void PDFiumEngine::SearchForFragment(
                  std::move(add_result_callback));
 }
 
+bool PDFiumEngine::FindAndHighlightSearchTerms(
+    base::span<const std::string_view> search_terms) {
+  CHECK(!search_terms.empty());
+
+  HighlightChangeInvalidator invalidator(this);
+  client_->OnNewTextFragmentsSearchStarted();
+  text_fragment_highlights_.clear();
+
+  if (pages_.empty()) {
+    return false;
+  }
+
+  std::vector<std::u16string> utf16_terms;
+  utf16_terms.reserve(search_terms.size());
+  for (std::string_view term : search_terms) {
+    CHECK(!term.empty());
+    utf16_terms.push_back(base::UTF8ToUTF16(term));
+  }
+
+  // Search each available page for all terms, then sort and merge overlapping
+  // matches into `text_fragment_highlights_` so scrolling visits them in order.
+  ForEachPage([&](PDFiumPage* page) {
+    if (!page->available()) {
+      return;
+    }
+
+    std::vector<PDFiumRange> page_results;
+    AddSearchResultCallback add_result = base::BindRepeating(
+        [](std::vector<PDFiumRange>& results, PDFiumRange result) {
+          results.push_back(std::move(result));
+        },
+        std::ref(page_results));
+    for (const std::u16string& term : utf16_terms) {
+      SearchForFragment(term, /*char_to_start_searching_from=*/0, page->index(),
+                        add_result);
+    }
+
+    base::Extend(text_fragment_highlights_,
+                 MergePageRanges(std::move(page_results)));
+
+    // Unload non-visible pages to avoid holding parsed resources in memory.
+    if (!IsPageVisible(page->index())) {
+      page->Unload();
+    }
+  });
+
+  return !text_fragment_highlights_.empty();
+}
+
+void PDFiumEngine::ScrollToFirstSearchResult(uint32_t start_page_index) {
+  CHECK(!text_fragment_highlights_.empty());
+  auto it =
+      std::ranges::lower_bound(text_fragment_highlights_, start_page_index, {},
+                               &PDFiumRange::page_index);
+  const PDFiumRange& target = it != text_fragment_highlights_.end()
+                                  ? *it
+                                  : text_fragment_highlights_[0];
+  ScrollToBoundingRects(target, /*force_smooth_scroll=*/false);
+}
+
 void PDFiumEngine::SetCaretBrowsingEnabled(bool enabled) {
   CHECK(!client_->IsPrintPreview());
 
@@ -1687,7 +1796,7 @@ void PDFiumEngine::SetCaretBrowsingEnabled(bool enabled) {
   if (enabled) {
     // Move the caret to the first visible text run. If there is no visible
     // text, leave the caret at its original position.
-    for (auto page_index : visible_pages_) {
+    for (uint32_t page_index : visible_pages_) {
       std::optional<AccessibilityTextRunInfo> text_run =
           GetFirstVisibleTextRun(page_index);
       if (text_run.has_value()) {
@@ -1868,41 +1977,6 @@ void PDFiumEngine::UpdateFocus(bool has_focus) {
   }
 }
 
-AccessibilityFocusInfo PDFiumEngine::GetFocusInfo() {
-  AccessibilityFocusInfo focus_info = {FocusObjectType::kNone, 0, 0};
-
-  switch (focus_element_type_) {
-    case FocusElementType::kNone: {
-      break;
-    }
-    case FocusElementType::kPage: {
-      int page_index = -1;
-      FPDF_ANNOTATION focused_annot = nullptr;
-      FPDF_BOOL ret = FORM_GetFocusedAnnot(form(), &page_index, &focused_annot);
-      DCHECK(ret);
-
-      if (PageIndexInBounds(page_index) && focused_annot) {
-        FocusObjectType type =
-            GetAnnotationFocusType(FPDFAnnot_GetSubtype(focused_annot));
-        int annot_index = FPDFPage_GetAnnotIndex(pages_[page_index]->GetPage(),
-                                                 focused_annot);
-        if (type != FocusObjectType::kNone && annot_index >= 0) {
-          focus_info.focused_object_type = type;
-          focus_info.focused_object_page_index = page_index;
-          focus_info.focused_annotation_index_in_page = annot_index;
-        }
-      }
-      FPDFPage_CloseAnnot(focused_annot);
-      break;
-    }
-    case FocusElementType::kDocument: {
-      focus_info.focused_object_type = FocusObjectType::kDocument;
-      break;
-    }
-  }
-  return focus_info;
-}
-
 bool PDFiumEngine::IsPDFDocTagged() const {
   return FPDFCatalog_IsTagged(doc());
 }
@@ -1914,8 +1988,9 @@ PDFiumEngine::GetStructureTree() {
   structure_tree_root->children.reserve(pages_.size());
   structure_tree_root->language = GetDocumentLanguage(doc());
 
-  ForEachPage([&](PDFiumPage* page) {
-    auto page_structure = page->GetStructureTree();
+  ForEachPage([&structure_tree_root](PDFiumPage* page) {
+    std::unique_ptr<AccessibilityStructureElement> page_structure =
+        page->GetStructureTree();
     if (page_structure) {
       page_structure->parent = structure_tree_root.get();
     }
@@ -1975,10 +2050,8 @@ PDFiumEngine::PointData PDFiumEngine::GetPointData(const gfx::PointF& point) {
 
   // If the page hasn't finished rendering, calling into the page sometimes
   // leads to hangs.
-  for (const auto& paint : progressive_paints_) {
-    if (paint.page_index() == page.value()) {
-      return point_data;
-    }
+  if (GetProgressiveIndex(page.value()).has_value()) {
+    return point_data;
   }
 
   point_data.page_index = page.value();
@@ -2105,7 +2178,7 @@ bool PDFiumEngine::OnLeftMouseDown(const blink::WebMouseEvent& event) {
   selection_.clear();
 
   const gfx::PointF& point = event.PositionInWidget();
-  auto point_data = GetPointData(point);
+  PointData point_data = GetPointData(point);
   DCHECK_GE(point_data.form_type, FPDF_FORMFIELD_UNKNOWN);
   mouse_down_state_.Set(point_data.area, point_data.target);
 
@@ -2175,7 +2248,8 @@ bool PDFiumEngine::OnMiddleMouseDown(const blink::WebMouseEvent& event) {
 
   ClearTextSelection();
 
-  auto point_data = GetPointData(mouse_middle_button_last_position_.value());
+  PointData point_data =
+      GetPointData(mouse_middle_button_last_position_.value());
   mouse_down_state_.Set(point_data.area, point_data.target);
 
   // Decide whether to open link or not based on user action in mouse up and
@@ -2197,7 +2271,7 @@ bool PDFiumEngine::OnRightMouseDown(const blink::WebMouseEvent& event) {
   DCHECK_EQ(blink::WebPointerProperties::Button::kRight, event.button);
 
   const gfx::PointF& point = event.PositionInWidget();
-  auto point_data = GetPointData(point);
+  PointData point_data = GetPointData(point);
   DCHECK_GE(point_data.form_type, FPDF_FORMFIELD_UNKNOWN);
 
   bool is_form_text_area =
@@ -2243,7 +2317,7 @@ bool PDFiumEngine::OnRightMouseDown(const blink::WebMouseEvent& event) {
   std::vector<gfx::Rect> selection_rect_vector =
       GetAllScreenRectsUnion(selection_, GetVisibleRect().origin());
   const gfx::Point rounded_point = gfx::ToRoundedPoint(point);
-  for (const auto& rect : selection_rect_vector) {
+  for (const gfx::Rect& rect : selection_rect_vector) {
     if (rect.Contains(rounded_point)) {
       return false;
     }
@@ -2300,7 +2374,7 @@ bool PDFiumEngine::OnMouseUp(const blink::WebMouseEvent& event) {
   }
 
   const gfx::PointF& point = event.PositionInWidget();
-  auto point_data = GetPointData(point);
+  PointData point_data = GetPointData(point);
 
   // Open link on mouse up for same link for which mouse down happened earlier.
   if (mouse_down_state_.Matches(point_data.area, point_data.target)) {
@@ -2349,7 +2423,7 @@ bool PDFiumEngine::OnMouseUp(const blink::WebMouseEvent& event) {
 
 bool PDFiumEngine::OnMouseMove(const blink::WebMouseEvent& event) {
   const gfx::PointF& point = event.PositionInWidget();
-  auto point_data = GetPointData(point);
+  PointData point_data = GetPointData(point);
 
   // Clear `mouse_down_state_` if mouse moves away from where the mouse down
   // happened.
@@ -2769,7 +2843,7 @@ void PDFiumEngine::SearchUsingICU(const std::u16string& term,
   std::vector<PDFiumEngineClient::SearchStringResult> results =
       client_->SearchString(adjusted_term, adjusted_page_text_data.page_text,
                             case_sensitive);
-  for (const auto& result : results) {
+  for (const PDFiumEngineClient::SearchStringResult& result : results) {
     // Need to convert from adjusted page text start to page text start, by
     // incrementing for all the characters adjusted before it in the string.
     auto removed_indices_begin = std::upper_bound(
@@ -2908,7 +2982,7 @@ std::vector<gfx::Rect> PDFiumEngine::GetAllScreenRectsUnion(
     const gfx::Point& point) const {
   std::vector<gfx::Rect> rect_vector;
   rect_vector.reserve(rect_range.size());
-  for (const auto& range : rect_range) {
+  for (const PDFiumRange& range : rect_range) {
     const std::vector<gfx::Rect>& rects =
         range.GetScreenRects(point, current_zoom_, GetCurrentOrientation());
     rect_vector.push_back(gfx::UnionRects(rects));
@@ -2970,8 +3044,16 @@ void PDFiumEngine::DisplayAnnotations(bool display) {
 
 std::u16string PDFiumEngine::GetPageText(int page_index) {
   CHECK(PageIndexInBounds(page_index));
-  auto range = PDFiumRange::AllTextOnPage(pages_[page_index].get());
+  PDFiumRange range = PDFiumRange::AllTextOnPage(pages_[page_index].get());
   return range.GetText();
+}
+
+SkBitmap PDFiumEngine::GetImageBitmap(uint32_t page_index,
+                                      int page_object_index,
+                                      uint32_t max_image_dimension) {
+  PDFiumPage* page = GetPage(page_index);
+  return page ? page->GetImageBitmap(page_object_index, max_image_dimension)
+              : SkBitmap();
 }
 
 void PDFiumEngine::InvalidateAllPages() {
@@ -3131,7 +3213,7 @@ void PDFiumEngine::HandleAccessibilityAction(
 }
 
 std::string PDFiumEngine::GetLinkAtPosition(const gfx::PointF& point) {
-  auto point_data = GetPointData(point);
+  PointData point_data = GetPointData(point);
   return point_data.area == PDFiumPage::WEBLINK_AREA ? point_data.target.url
                                                      : std::string();
 }
@@ -3545,7 +3627,7 @@ bool PDFiumEngine::ForEachPageUntilTrue(
 
   std::vector<base::WeakPtr<PDFiumPage>> snapshot;
   snapshot.reserve(pages_.size());
-  for (const auto& page : pages_) {
+  for (const std::unique_ptr<PDFiumPage>& page : pages_) {
     CHECK(page);
     snapshot.push_back(page->GetWeakPtr());
   }
@@ -3818,8 +3900,9 @@ void PDFiumEngine::CleanUpDeferredPages() {
   }
 
   // Destroy pages that were deleted.
-  std::erase_if(deferred_page_deletions_,
-                [](const auto& page) { return page->Unload(); });
+  std::erase_if(
+      deferred_page_deletions_,
+      [](const std::unique_ptr<PDFiumPage>& page) { return page->Unload(); });
 }
 
 base::ScopedClosureRunner PDFiumEngine::CreateScopedDeferredPageUnload() {
@@ -4070,7 +4153,7 @@ size_t PDFiumEngine::StartPaint(uint32_t page_index, const gfx::Rect& dirty) {
 bool PDFiumEngine::ContinuePaint(size_t progressive_index,
                                  SkBitmap& image_data) {
   CHECK_LT(progressive_index, progressive_paints_.size());
-  auto& paint = progressive_paints_[progressive_index];
+  ProgressivePaint& paint = progressive_paints_[progressive_index];
 
   last_progressive_start_time_ = base::Time::Now();
 
@@ -4148,7 +4231,7 @@ void PDFiumEngine::FinishPaint(size_t progressive_index, SkBitmap& image_data) {
 std::vector<gfx::Rect> PDFiumEngine::CancelPaints() {
   std::vector<gfx::Rect> canceled_rects;
   canceled_rects.reserve(progressive_paints_.size());
-  for (const auto& paint : progressive_paints_) {
+  for (const ProgressivePaint& paint : progressive_paints_) {
     FPDF_RenderPage_Close(pages_[paint.page_index()]->GetPage());
     canceled_rects.push_back(paint.rect());
   }
@@ -4290,7 +4373,7 @@ void PDFiumEngine::DrawSelections(size_t progressive_index,
 #endif  // BUILDFLAG(ENABLE_PDF_INK2)
 
   // Draw text selections next.
-  for (const auto& range : selection_) {
+  for (const PDFiumRange& range : selection_) {
     if (range.page_index() != page_index) {
       continue;
     }
@@ -4301,7 +4384,7 @@ void PDFiumEngine::DrawSelections(size_t progressive_index,
 
   // Draw text fragment and form highlights last. This ensures that the previous
   // selection highlights are drawn on top.
-  for (const auto& range : text_fragment_highlights_) {
+  for (const PDFiumRange& range : text_fragment_highlights_) {
     if (range.page_index() != page_index) {
       continue;
     }
@@ -4311,7 +4394,7 @@ void PDFiumEngine::DrawSelections(size_t progressive_index,
                         highlighted_rects);
   }
 
-  for (const auto& highlight : form_highlights_) {
+  for (const gfx::Rect& highlight : form_highlights_) {
     gfx::Rect visible_selection =
         gfx::IntersectRects(highlight, dirty_in_screen);
     if (visible_selection.IsEmpty()) {
@@ -4332,11 +4415,6 @@ void PDFiumEngine::PaintUnavailablePage(int page_index,
   FPDFBitmap_FillRect(bitmap.get(), pdfium_rect.x(), pdfium_rect.y(),
                       pdfium_rect.width(), pdfium_rect.height(),
                       kPendingPageColor);
-
-  gfx::Rect loading_text_in_screen(
-      pages_[page_index]->rect().width() / 2,
-      pages_[page_index]->rect().y() + kLoadingTextVerticalOffset, 0, 0);
-  loading_text_in_screen = GetScreenRect(loading_text_in_screen);
 }
 
 std::optional<size_t> PDFiumEngine::GetProgressiveIndex(
@@ -4460,7 +4538,7 @@ void PDFiumEngine::Highlight(const RegionData& region,
   new_rect.Intersect(
       gfx::Rect(region.stride / 4, region.buffer.size() / region.stride));
 
-  for (const auto& highlighted : highlighted_rects) {
+  for (const gfx::Rect& highlighted : highlighted_rects) {
     new_rect.Subtract(highlighted);
   }
   if (new_rect.IsEmpty()) {
@@ -4486,7 +4564,7 @@ void PDFiumEngine::Highlight(const RegionData& region,
     for (int x = l; x < l + w; ++x) {
       bool overlaps = false;
       for (size_t i : overlapping_rect_indices) {
-        const auto& highlighted = (highlighted_rects)[i];
+        const gfx::Rect& highlighted = (highlighted_rects)[i];
         if (highlighted.Contains(x, y)) {
           overlaps = true;
           break;
@@ -4517,16 +4595,15 @@ PDFiumEngine::ChangeInvalidator::GetVisibleScreenRectsFromRanges(
     base::span<const PDFiumRange> ranges) const {
   std::vector<gfx::Rect> rects;
   gfx::Point visible_point = engine_->GetVisibleRect().origin();
-  for (const auto& range : ranges) {
+  for (const PDFiumRange& range : ranges) {
     // Exclude selections on pages that's not currently visible.
     if (!engine_->IsPageVisible(range.page_index())) {
       continue;
     }
 
-    const std::vector<gfx::Rect>& screen_rects =
-        range.GetScreenRects(visible_point, engine_->current_zoom_,
-                             engine_->GetCurrentOrientation());
-    rects.insert(rects.end(), screen_rects.begin(), screen_rects.end());
+    base::Extend(rects,
+                 range.GetScreenRects(visible_point, engine_->current_zoom_,
+                                      engine_->GetCurrentOrientation()));
   }
   return rects;
 }
@@ -4534,7 +4611,7 @@ PDFiumEngine::ChangeInvalidator::GetVisibleScreenRectsFromRanges(
 bool PDFiumEngine::ChangeInvalidator::Invalidate(
     base::span<const gfx::Rect> screen_rects) {
   bool invalidated = false;
-  for (const auto& rect : screen_rects) {
+  for (const gfx::Rect& rect : screen_rects) {
     if (rect.IsEmpty()) {
       continue;
     }
@@ -4550,13 +4627,13 @@ bool PDFiumEngine::ChangeInvalidator::Invalidate(
 bool PDFiumEngine::ChangeInvalidator::InvalidateChangesOnDestruct() {
   // Offset the old selections if the document scrolled since we recorded them.
   gfx::Vector2d offset = previous_origin_ - engine_->GetVisibleRect().origin();
-  for (auto& previous_rect : previous_rects_) {
+  for (gfx::Rect& previous_rect : previous_rects_) {
     previous_rect.Offset(offset);
   }
 
   std::vector<gfx::Rect> new_rects = GetVisibleChangeRects();
-  for (auto& new_rect : new_rects) {
-    for (auto& previous_rect : previous_rects_) {
+  for (gfx::Rect& new_rect : new_rects) {
+    for (gfx::Rect& previous_rect : previous_rects_) {
       if (!previous_rect.IsEmpty() && new_rect == previous_rect) {
         // Rectangle was selected before and after, so no need to invalidate it.
         // Mark the rectangles by setting them to empty.
@@ -4751,7 +4828,7 @@ void PDFiumEngine::DrawHighlightOnPage(
     std::vector<gfx::Rect>& highlighted_rects) const {
   const std::vector<gfx::Rect>& rects = range.GetScreenRects(
       visible_rect.origin(), current_zoom_, GetCurrentOrientation());
-  for (const auto& rect : rects) {
+  for (const gfx::Rect& rect : rects) {
     gfx::Rect visible_selection = gfx::IntersectRects(rect, dirty_in_screen);
     if (visible_selection.IsEmpty()) {
       continue;
@@ -4804,10 +4881,10 @@ void PDFiumEngine::OnSelectionPositionChanged() {
                  std::numeric_limits<int32_t>::max(), 0, 0);
   gfx::Rect right;
   gfx::Rect bounding_box;
-  for (const auto& sel : selection_) {
+  for (const PDFiumRange& sel : selection_) {
     const std::vector<gfx::Rect>& screen_rects = sel.GetScreenRects(
         GetVisibleRect().origin(), current_zoom_, GetCurrentOrientation());
-    for (const auto& rect : screen_rects) {
+    for (const gfx::Rect& rect : screen_rects) {
       if (IsAboveOrDirectlyLeftOf(rect, left)) {
         left = rect;
       }
@@ -5005,7 +5082,7 @@ void PDFiumEngine::SaveSelection() {
   // The PDFiumRange in the `selection_` has stored some previously cached
   // information. The `saved_selection_` needs a fresh PDFiumRange for future
   // use.
-  for (const auto& item : selection_) {
+  for (const PDFiumRange& item : selection_) {
     saved_selection_.push_back(PDFiumRange(
         pages_[item.page_index()].get(), item.char_index(), item.char_count()));
   }
@@ -5141,7 +5218,7 @@ void PDFiumEngine::MoveRangeSelectionExtent(const gfx::Point& extent) {
     return;
   }
 
-  auto point_data = GetPointData(gfx::PointF(extent));
+  PointData point_data = GetPointData(gfx::PointF(extent));
   if (!PageIndexInBounds(point_data.page_index) || point_data.char_index < 0) {
     return;
   }
@@ -5158,7 +5235,7 @@ void PDFiumEngine::MoveRangeSelectionExtent(const gfx::Point& extent) {
 }
 
 void PDFiumEngine::SetSelectionBase(const gfx::Point& base) {
-  auto base_point_data = GetPointData(gfx::PointF(base));
+  PointData base_point_data = GetPointData(gfx::PointF(base));
   if (!PageIndexInBounds(base_point_data.page_index) ||
       base_point_data.char_index < 0) {
     range_selection_base_.reset();
@@ -5450,12 +5527,7 @@ void PDFiumEngine::OnHasSearchifyText() {
 }
 
 bool PDFiumEngine::IsPageScheduledForPaint(uint32_t page_index) const {
-  for (const auto& progressive_paint : progressive_paints_) {
-    if (progressive_paint.page_index() == page_index) {
-      return true;
-    }
-  }
-  return false;
+  return GetProgressiveIndex(page_index).has_value();
 }
 
 void PDFiumEngine::MaybeUnloadPage(int page_index) {
@@ -5685,10 +5757,10 @@ void PDFiumEngine::DrawText(int page_index,
   }
   // Strikethrough and underline each generate one path page object per line in
   // addition to the text objects.
-  if (attributes.is_strikethrough) {
+  if (attributes.styles.is_strikethrough) {
     num_page_objects += text_lines.size();
   }
-  if (attributes.is_underline) {
+  if (attributes.styles.is_underline) {
     num_page_objects += text_lines.size();
   }
 
@@ -5749,7 +5821,7 @@ void PDFiumEngine::DrawText(int page_index,
   }
 
   // 2. Create line decorations (strikethrough and underline).
-  if ((attributes.is_strikethrough || attributes.is_underline) &&
+  if ((attributes.styles.is_strikethrough || attributes.styles.is_underline) &&
       !page_objects.empty()) {
     for (const InkTextLine& line : text_lines) {
       if (line.text_info.empty()) {
@@ -5758,7 +5830,7 @@ void PDFiumEngine::DrawText(int page_index,
 
       FS_MATRIX line_origin_matrix = CalculateTextObjectOriginTransform(
           line.location, pdf_zoom, attributes, ascent);
-      if (attributes.is_strikethrough) {
+      if (attributes.styles.is_strikethrough) {
         ScopedFPDFPageObject strikethrough_path = CreateStrikethroughPath(
             line.location, pdf_zoom, attributes, ascent);
         TransformAndMarkLineDecoration(
@@ -5766,7 +5838,7 @@ void PDFiumEngine::DrawText(int page_index,
         page_objects.push_back(strikethrough_path.get());
         CHECK(FPDFPage_InsertObject(page, strikethrough_path.release()));
       }
-      if (attributes.is_underline) {
+      if (attributes.styles.is_underline) {
         ScopedFPDFPageObject underline_path =
             CreateUnderlinePath(line.location, pdf_zoom, attributes);
         TransformAndMarkLineDecoration(underline_path.get(), line_origin_matrix,
@@ -5778,7 +5850,7 @@ void PDFiumEngine::DrawText(int page_index,
   }
 
   ink_edited_pages_needing_regeneration_.insert(page_index);
-  GetPage(page_index)->ReloadTextPage();
+  pdfium_page->ReloadTextPage();
   client_->Invalidate(GetPageScreenRect(page_index));
 
   bool inserted =
@@ -5943,7 +6015,7 @@ PDFiumEngine::LoadV2InkPathsForPage(int page_index) {
   PDFiumPage* page = pages_[page_index].get();
   std::vector<ReadV2InkPathResult> read_results =
       ReadV2InkPathsFromPageAsModeledShapes(page->GetPage());
-  for (auto& read_result : read_results) {
+  for (ReadV2InkPathResult& read_result : read_results) {
     InkModeledShapeId id(next_ink_modeled_shape_id_++);
     page_shape_map[id] = std::move(read_result.shape);
     ink_modeled_shape_map_[id] = read_result.page_object;
@@ -5983,7 +6055,7 @@ DocumentInkTextBoxesMap PDFiumEngine::LoadTextAnnotationsFromPdf() {
     page_textboxes.reserve(page_results.size());
 
     uint32_t i = page->index();
-    for (auto& result : page_results) {
+    for (ReadInkTextResult& result : page_results) {
       InkLoadedTextId loaded_text_id(next_ink_loaded_text_id_++);
       result.textbox.ink_loaded_text_id = loaded_text_id;
       loaded_ink_text_data_.insert(
@@ -6029,7 +6101,7 @@ void PDFiumEngine::RegenerateContents() {
 }
 
 bool PDFiumEngine::ExtendSelectionByPoint(const gfx::PointF& point) {
-  auto point_data = GetPointData(point);
+  PointData point_data = GetPointData(point);
   if (!PageIndexInBounds(point_data.page_index) || point_data.char_index < 0) {
     return false;
   }
@@ -6047,20 +6119,18 @@ gfx::Transform PDFiumEngine::GetCanonicalToPdfTransform(int page_index) {
 
 std::map<int, std::vector<PdfRect>> PDFiumEngine::GetSelectionRectMap() {
   std::map<int, std::vector<PdfRect>> results;
-  for (auto& selection : selection_) {
+  for (PDFiumRange& selection : selection_) {
     std::vector<PdfRect> pdf_rects = selection.GetRectsWithTightness(
         PDFiumRange::PdfBoundsTightness::kTightVertical);
     if (!pdf_rects.empty()) {
-      auto& page_results = results[selection.page_index()];
-      page_results.insert(page_results.end(), pdf_rects.begin(),
-                          pdf_rects.end());
+      base::Extend(results[selection.page_index()], std::move(pdf_rects));
     }
   }
   return results;
 }
 
 bool PDFiumEngine::IsSelectableTextOrLinkArea(const gfx::PointF& point) {
-  auto point_data = GetPointData(point);
+  PointData point_data = GetPointData(point);
   // Excludes form fields as callers may not necessarily consider them
   // selectable.
   return IsSelectableArea(point_data.area);
@@ -6137,7 +6207,7 @@ void PDFiumEngine::UpdateTextActiveAndInvalidateHelper(InkTextData& data,
   }
 
   ink_edited_pages_needing_regeneration_.insert(page_index);
-  GetPage(page_index)->ReloadTextPage();
+  pdfium_page->ReloadTextPage();
 }
 
 PDFiumEngine::InkStrokeData::InkStrokeData(int page_index,

@@ -73,16 +73,19 @@ source_set("eg2_tests") {
     ":constants",
     ":features",
     ":test_util",
+    "//base:i18n",
     "//components/enterprise/connectors/core:cloud_content_scanning_test_support",
     "//components/policy/core/common:common_constants",
     "//components/safe_browsing/core/common",
     "//components/strings",
+    "//components/url_formatter",
     "//ios/chrome/app/strings",
     "//ios/chrome/browser/download/model:eg_test_support+eg2",
     "//ios/chrome/browser/download/model:mime_types",
     "//ios/chrome/browser/download/model:test_support",
     "//ios/chrome/browser/enterprise/connectors/analysis/test:eg_test_support+eg2",
     "//ios/chrome/browser/infobars/ui_bundled/banners:public",
+    "//ios/chrome/browser/metrics/model:eg_test_support+eg2",
     "//ios/chrome/browser/shared/model/url:constants",
     "//ios/chrome/browser/shared/model/utils",
     "//ios/chrome/browser/shared/public/features",
@@ -97,6 +100,7 @@ source_set("eg2_tests") {
     "//ios/web/public/test:element_selector",
     "//net:test_support",
     "//ui/base",
+    "//url",
   ]
 
   frameworks = [ "UIKit.framework" ]
@@ -111,6 +115,8 @@ source_set("test_util") {
   ]
 
   deps = [
+    "//ios/chrome/browser/account_picker/ui_bundled/account_picker_confirmation:constants",
+    "//ios/chrome/browser/account_picker/ui_bundled/account_picker_screen",
     "//ios/chrome/browser/download/ui:constants",
     "//ios/chrome/test/earl_grey:eg_test_support+eg2",
     "//ios/testing/earl_grey:eg_test_support+eg2",

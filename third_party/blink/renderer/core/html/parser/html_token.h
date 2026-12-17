@@ -88,6 +88,7 @@ class HTMLToken {
     AtomicString GetValue() const { return value_.AsAtomicString(); }
 
     const UCharLiteralBuffer<32>& NameBuffer() const { return name_; }
+    const UCharLiteralBuffer<32>& ValueBuffer() const { return value_; }
 
     String NameAttemptStaticStringCreation() const {
       return AttemptStaticStringCreation(name_);
@@ -99,6 +100,12 @@ class HTMLToken {
     String Value() const { return value_.AsString(); }
 
     void AppendToValue(UChar c) { value_.AddChar(c); }
+    void AppendToValue(base::span<const LChar> span) {
+      value_.AppendSpan(span);
+    }
+    void AppendToValue(base::span<const UChar> span, UChar bitwise_or_chars) {
+      value_.AppendSpan(span, bitwise_or_chars);
+    }
 
    private:
     // TODO(chromium:1204030): Do a more rigorous study and select a
@@ -306,6 +313,23 @@ class HTMLToken {
     current_attribute_->AppendToValue(character);
   }
 
+  ALWAYS_INLINE void AppendToAttributeValue(
+      base::span<const LChar> characters) {
+    DCHECK(type_ == kStartTag || type_ == kEndTag);
+    current_attribute_->AppendToValue(characters);
+  }
+
+  ALWAYS_INLINE void AppendToAttributeValue(base::span<const UChar> characters,
+                                            UChar bitwise_or_chars) {
+    DCHECK(type_ == kStartTag || type_ == kEndTag);
+    current_attribute_->AppendToValue(characters, bitwise_or_chars);
+  }
+
+  ALWAYS_INLINE wtf_size_t CurrentAttributeValueSize() const {
+    DCHECK(type_ == kStartTag || type_ == kEndTag);
+    return current_attribute_->ValueBuffer().size();
+  }
+
   const AttributeList& Attributes() const {
     DCHECK(type_ == kStartTag || type_ == kEndTag);
     return attributes_;
@@ -328,6 +352,10 @@ class HTMLToken {
     type_ = kCharacter;
   }
 
+  ALWAYS_INLINE wtf_size_t BufferedCharacterSize() const {
+    return type_ == kCharacter ? data_.size() : 0;
+  }
+
   const DataVector& Characters() const {
     DCHECK_EQ(type_, kCharacter);
     return data_;
@@ -347,6 +375,17 @@ class HTMLToken {
       const LCharLiteralBuffer<32>& characters) {
     DCHECK_EQ(type_, kCharacter);
     data_.AppendLiteral(characters);
+  }
+
+  ALWAYS_INLINE void AppendToCharacter(base::span<const LChar> characters) {
+    DCHECK_EQ(type_, kCharacter);
+    data_.AppendSpan(characters);
+  }
+
+  ALWAYS_INLINE void AppendToCharacter(base::span<const UChar> characters,
+                                       UChar bitwise_or_chars) {
+    DCHECK_EQ(type_, kCharacter);
+    data_.AppendSpan(characters, bitwise_or_chars);
   }
 
   ALWAYS_INLINE void AppendToProcessingInstructionTarget(UChar character) {

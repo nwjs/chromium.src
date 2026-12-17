@@ -31,6 +31,7 @@
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/format_macros.h"
+#include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
@@ -46,6 +47,7 @@
 #include "base/strings/to_string.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/synchronization/waitable_event.h"
+#include "base/task/single_thread_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/test/bind.h"
@@ -546,6 +548,12 @@ bool BuildTestAppInstaller(const base::FilePath& installer_script,
   return RunVPythonCommand(command) == 0;
 }
 
+// Runs an offline install of a test app for `platform`, and expects it to exit
+// with `expected_exit_code`. The app's installer reports `installer_result` and
+// `installer_error`. If `expected_exit_code` is `kErrorOk`, expects the app to
+// be registered. Otherwise, expects it not to be registered and, for an
+// interactive install, closes the error dialog that shows
+// `string_resource_id_to_find` in `language`.
 void RunOfflineInstallWithManifest(UpdaterScope scope,
                                    bool is_legacy_install,
                                    bool is_silent_install,
@@ -555,10 +563,11 @@ void RunOfflineInstallWithManifest(UpdaterScope scope,
                                    base::cstring_view platform,
                                    int string_resource_id_to_find,
                                    const std::string& language,
-                                   bool expect_success) {
+                                   int expected_exit_code) {
   static constexpr wchar_t kTestAppID[] =
       L"{CDABE316-39CD-43BA-8440-6D1E0547AEE6}";
   static constexpr char kAppInstallerName[] = "TestAppSetup.exe";
+  const bool expect_success = expected_exit_code == kErrorOk;
   const base::Version kTestPV("1.2.3.4");
   const std::wstring manifest_filename(L"OfflineManifest.gup");
   const std::wstring offline_dir_guid(
@@ -676,10 +685,10 @@ void RunOfflineInstallWithManifest(UpdaterScope scope,
   EXPECT_TRUE(base::WriteFile(manifest_path, manifest));
 
   // Trigger offline install.
-  ASSERT_TRUE(LaunchOfflineInstallProcess(
-                  is_legacy_install, updater_exe.value(), scope, kTestAppID,
-                  offline_dir_guid, is_silent_install, language, install_source)
-                  .IsValid());
+  const base::Process install_process = LaunchOfflineInstallProcess(
+      is_legacy_install, updater_exe.value(), scope, kTestAppID,
+      offline_dir_guid, is_silent_install, language, install_source);
+  ASSERT_TRUE(install_process.IsValid());
 
   // * Silent installs do not show any UI.
   // * Successful interactive installs show a progress UI, but once the install
@@ -693,6 +702,15 @@ void RunOfflineInstallWithManifest(UpdaterScope scope,
     CloseInstallCompleteDialog({}, base::UTF8ToWide(language),
                                GetLocalizedString(string_resource_id_to_find,
                                                   base::UTF8ToWide(language)));
+  }
+
+  // If the test already failed, for example because the install didn't finish,
+  // don't wait another timeout for the install to exit.
+  if (!::testing::Test::HasFailure()) {
+    int exit_code = -1;
+    ASSERT_TRUE(install_process.WaitForExitWithTimeout(
+        TestTimeouts::action_max_timeout(), &exit_code));
+    EXPECT_EQ(exit_code, expected_exit_code);
   }
 
   scoped_refptr<GlobalPrefs> global_prefs = CreateGlobalPrefs(scope);
@@ -2208,20 +2226,35 @@ void RunOfflineInstall(UpdaterScope scope,
                        int installer_result,
                        int installer_error,
                        const std::string& install_source) {
-  RunOfflineInstallWithManifest(
-      scope, is_legacy_install, is_silent_install, installer_result,
-      installer_error, install_source, "win",
-      IDS_BUNDLE_INSTALLED_SUCCESSFULLY_BASE, "en", !installer_result);
+  // `InstallerApiResult::kExitCode` would make the install succeed, since the
+  // test installer exits with 0.
+  ASSERT_GE(installer_result, std::to_underlying(InstallerApiResult::kSuccess));
+  ASSERT_LT(installer_result,
+            std::to_underlying(InstallerApiResult::kExitCode));
+  // An interactive install looks for the success text, which a failed install
+  // doesn't show.
+  ASSERT_TRUE(!installer_result || is_silent_install);
+  int expected_exit_code = kErrorOk;
+  if (installer_result) {
+    expected_exit_code =
+        installer_error ? installer_error : kErrorApplicationInstallerFailed;
+  }
+  RunOfflineInstallWithManifest(scope, is_legacy_install, is_silent_install,
+                                installer_result, installer_error,
+                                install_source, /*platform=*/"win",
+                                IDS_BUNDLE_INSTALLED_SUCCESSFULLY_BASE,
+                                /*language=*/"en", expected_exit_code);
 }
 
 void RunOfflineInstallOsNotSupported(UpdaterScope scope,
                                      bool is_legacy_install,
                                      bool is_silent_install,
                                      const std::string& language) {
-  RunOfflineInstallWithManifest(
-      scope, is_legacy_install, is_silent_install,
-      /*installer_result=*/0, /*installer_error=*/0, /*install_source=*/"",
-      "minix", IDS_UPDATER_OS_NOT_SUPPORTED_BASE, language, false);
+  RunOfflineInstallWithManifest(scope, is_legacy_install, is_silent_install,
+                                /*installer_result=*/0, /*installer_error=*/0,
+                                /*install_source=*/"", /*platform=*/"minix",
+                                IDS_UPDATER_OS_NOT_SUPPORTED_BASE, language,
+                                GOOPDATE_E_OS_NOT_SUPPORTED);
 }
 
 void RunMockOfflineMetaInstall(UpdaterScope scope,
@@ -2234,8 +2267,7 @@ void RunMockOfflineMetaInstall(UpdaterScope scope,
                                const std::string& platform,
                                const std::string& installer_text,
                                const bool always_launch_cmd,
-                               const int expected_exit_code,
-                               bool expect_success) {
+                               const int expected_exit_code) {
   if (installer_path.MatchesExtension(L".msi")) {
     ASSERT_EQ(scope, UpdaterScope::kSystem);
   }
@@ -2277,7 +2309,7 @@ void RunMockOfflineMetaInstall(UpdaterScope scope,
   ASSERT_NO_FATAL_FAILURE(
       InstallUpdaterAndApp(scope, app_id, is_silent_install,
                            /*tag=*/tag, installer_text, always_launch_cmd,
-                           /*verify_app_logo_loaded=*/false, expect_success,
+                           /*verify_app_logo_loaded=*/false,
                            /*wait_for_the_installer=*/true, expected_exit_code,
                            /*additional_switches=*/{}, output_metainstaller));
   ASSERT_TRUE(WaitForUpdaterExit());

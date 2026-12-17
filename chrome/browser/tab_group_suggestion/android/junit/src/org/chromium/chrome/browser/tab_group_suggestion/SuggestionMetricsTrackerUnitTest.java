@@ -21,7 +21,6 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.shadows.ShadowSystemClock;
 
-import org.chromium.base.Token;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableNullableObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
@@ -30,6 +29,7 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab_group_suggestion.SuggestionMetricsService.GroupCreationSource;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.concurrent.TimeUnit;
 
@@ -47,9 +47,9 @@ public class SuggestionMetricsTrackerUnitTest {
 
     private final SettableNullableObservableSupplier<Tab> mCurrentTabSupplier =
             ObservableSuppliers.createNullable();
-    private final Token mGtsGroupId = new Token(1, 1);
-    private final Token mCpaGroupId = new Token(2, 2);
-    private final Token mUnknownGroupId = new Token(3, 3);
+    private final TabGroupId mGtsGroupId = TabGroupId.generateNew();
+    private final TabGroupId mCpaGroupId = TabGroupId.generateNew();
+    private final TabGroupId mUnknownGroupId = TabGroupId.generateNew();
 
     private SuggestionMetricsTracker mSuggestionMetricsTracker;
 

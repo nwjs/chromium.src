@@ -77,6 +77,7 @@ import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler.BackPressResult;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.modelutil.PropertyModel;
 
 import java.util.List;
@@ -158,11 +159,12 @@ public class TabSwitcherPaneMediatorUnitTest {
         mUngroupedTab = mTabModel.getTabAt(0);
         mGroupedTab1 = mTabModel.getTabAt(1);
         mGroupedTab2 = mTabModel.getTabAt(2);
-        mGroupedTab1.setTabGroupId(GROUP_ID);
-        mGroupedTab2.setTabGroupId(GROUP_ID);
+        mGroupedTab1.setTabGroupId(TabGroupId.fromRawToken(GROUP_ID));
+        mGroupedTab2.setTabGroupId(TabGroupId.fromRawToken(GROUP_ID));
         mTabList = List.of(mUngroupedTab, mGroupedTab1);
         when(mTabModel.getRepresentativeTabList()).thenReturn(mTabList);
-        when(mTabModel.getTabsInGroup(GROUP_ID)).thenReturn(List.of(mGroupedTab1, mGroupedTab2));
+        when(mTabModel.getTabsInGroup(TabGroupId.fromRawToken(GROUP_ID)))
+                .thenReturn(List.of(mGroupedTab1, mGroupedTab2));
         when(mTabModel.isTabInTabGroup(mUngroupedTab)).thenReturn(false);
         when(mTabModel.isTabInTabGroup(mGroupedTab1)).thenReturn(true);
         when(mTabModel.isTabInTabGroup(mGroupedTab2)).thenReturn(true);
@@ -399,7 +401,7 @@ public class TabSwitcherPaneMediatorUnitTest {
 
     @Test
     public void testOnTabGroupClicked_SingleTabGroup() {
-        Token singleTabGroupId = new Token(3L, 4L);
+        TabGroupId singleTabGroupId = TabGroupId.generateNew();
         mUngroupedTab.setTabGroupId(singleTabGroupId);
         when(mTabModel.isTabInTabGroup(mUngroupedTab)).thenReturn(true);
         when(mTabModel.getTabsInGroup(singleTabGroupId)).thenReturn(List.of(mUngroupedTab));

@@ -28,6 +28,7 @@
 
 #include "base/feature_list.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/renderer/core/css/style_engine.h"
 #include "third_party/blink/renderer/core/dom/attr.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/node.h"
@@ -35,6 +36,7 @@
 #include "third_party/blink/renderer/core/dom/node_rare_data.h"
 #include "third_party/blink/renderer/core/dom/node_traversal.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
+#include "third_party/blink/renderer/core/dom/slot_assignment_engine.h"
 #include "third_party/blink/renderer/core/html/custom/custom_element.h"
 #include "third_party/blink/renderer/core/html/custom/custom_element_registry.h"
 #include "third_party/blink/renderer/core/html/custom/custom_element_registry_assignment.h"
@@ -168,6 +170,7 @@ void TreeScopeAdopter::MoveShadowTreeToNewDocument(
     Document& new_document,
     bool is_document_unmodified_and_uninteracted) const {
   DCHECK_NE(old_document, new_document);
+  old_document.GetStyleEngine().ShadowRootRemovedFromDocument(&shadow_root);
   if (old_document.TemplateDocumentHost() != &new_document &&
       new_document.TemplateDocumentHost() != &old_document) {
     // If this is not a move from a document to a <template> within it or vice
@@ -175,11 +178,17 @@ void TreeScopeAdopter::MoveShadowTreeToNewDocument(
     shadow_root.ClearAdoptedStyleSheets();
   }
 
-  if (!shadow_root.IsUserAgent()) {
-    new_document.SetContainsShadowRoot();
-  }
+  new_document.SetContainsShadowRoot();
 
   shadow_root.SetDocument(new_document);
+
+  // Disconnected shadow roots with dirty slot assignment are tracked by their
+  // document's SlotAssignmentEngine, for the recalc list. The old
+  // document's entry is weak and filtered out when stale.
+  if (!shadow_root.isConnected() && shadow_root.NeedsSlotAssignmentRecalc()) {
+    new_document.GetSlotAssignmentEngine().AddShadowRootNeedingRecalc(
+        shadow_root);
+  }
 
   // 2. If inclusiveDescendant is a shadow root and inclusiveDescendant's custom
   // element registry is a global custom element registry, then set

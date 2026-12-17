@@ -106,9 +106,7 @@
 #include "third_party/blink/renderer/platform/geometry/path_builder.h"
 #include "third_party/blink/renderer/platform/geometry/physical_offset.h"
 #include "third_party/blink/renderer/platform/geometry/stroke_data.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_2d_resource_provider.h"
 #include "third_party/blink/renderer/platform/graphics/canvas_hibernation_handler.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/canvas_utils.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_context_rate_limiter.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
@@ -145,9 +143,6 @@
 namespace base {
 struct PendingTask;
 }  // namespace base
-namespace cc {
-class PaintFlags;
-}  // namespace cc
 
 namespace blink {
 class ExecutionContext;
@@ -166,10 +161,6 @@ static mojom::blink::ColorScheme GetColorSchemeFromCanvas(
   }
   return mojom::blink::ColorScheme::kLight;
 }
-
-namespace {
-
-}  // namespace
 
 CanvasRenderingContext* CanvasRenderingContext2D::Factory::Create(
     ExecutionContext* execution_context,
@@ -213,8 +204,6 @@ CanvasRenderingContext2D::CanvasRenderingContext2D(
   if (canvas->GetDocument().GetSettings() &&
       canvas->GetDocument().GetSettings()->GetAntialiasedClips2dCanvasEnabled())
     clip_antialiasing_ = kAntiAliased;
-  SetShouldAntialias(true);
-  FlushForImageListener::Get()->AddObserver(this);
 }
 
 V8RenderingContext* CanvasRenderingContext2D::AsV8RenderingContext() {
@@ -244,7 +233,7 @@ bool CanvasRenderingContext2D::IsComposited() const {
     return false;
   }
 
-  if (!HasSharedImageBacking()) {
+  if (!HasSharedImagePool()) {
     return false;
   }
 
@@ -253,13 +242,6 @@ bool CanvasRenderingContext2D::IsComposited() const {
   }
 
   return true;
-}
-
-bool CanvasRenderingContext2D::Is2DCanvasAccelerated() const {
-  if (IsHibernating() || !canvas()) {
-    return false;
-  }
-  return BaseRenderingContext2D::Is2DCanvasAccelerated();
 }
 
 void CanvasRenderingContext2D::Stop() {
@@ -287,23 +269,12 @@ void CanvasRenderingContext2D::SendContextLostEventIfNeeded() {
   dispatch_context_lost_event_timer_.StartOneShot(base::TimeDelta(), FROM_HERE);
 }
 
-void CanvasRenderingContext2D::LoseContext(LostContextMode lost_mode) {
-  if (context_lost_mode_ != kNotLostContext)
+void CanvasRenderingContext2D::ScheduleContextLostEvent() {
+  if (HTMLCanvasElement* element = canvas();
+      element && element->IsPageVisible()) {
+    dispatch_context_lost_event_timer_.StartOneShot(base::TimeDelta(),
+                                                    FROM_HERE);
     return;
-  context_lost_mode_ = lost_mode;
-  ResetInternal();
-  ResetRecorder();
-  HTMLCanvasElement* const element = canvas();
-  if (element != nullptr) [[likely]] {
-    ResetBacking();
-    element->DiscardResources();
-    element->DiscardResourceDispatcher();
-
-    if (element->IsPageVisible()) {
-      dispatch_context_lost_event_timer_.StartOneShot(base::TimeDelta(),
-                                                      FROM_HERE);
-      return;
-    }
   }
   needs_context_lost_event_ = true;
 }
@@ -381,14 +352,6 @@ bool CanvasRenderingContext2D::WritePixels(const SkImageInfo& orig_info,
     set_clear_frame(false);
   }
   return result;
-}
-
-bool CanvasRenderingContext2D::ShouldAntialias() const {
-  return GetState().ShouldAntialias();
-}
-
-void CanvasRenderingContext2D::SetShouldAntialias(bool do_aa) {
-  GetState().SetShouldAntialias(do_aa);
 }
 
 void CanvasRenderingContext2D::ScrollPathIntoViewInternal(const Path& path) {
@@ -492,37 +455,6 @@ MemoryManagedPaintCanvas* CanvasRenderingContext2D::GetOrCreatePaintCanvas() {
   }
 
   return &Recorder()->getRecordingCanvas();
-}
-
-void CanvasRenderingContext2D::WillDraw(
-    const gfx::Rect& dirty_rect,
-    CanvasPerformanceMonitor::DrawType draw_type) {
-  CHECK(HasBacking());
-  if (ShouldAntialias()) {
-    gfx::Rect inflated_dirty_rect = dirty_rect;
-    inflated_dirty_rect.Outset(1);
-    CanvasRenderingContext::DidDraw(inflated_dirty_rect, draw_type);
-  } else {
-    CanvasRenderingContext::DidDraw(dirty_rect, draw_type);
-  }
-
-  if (!canvas()) {
-    return;
-  }
-
-  // Always draw everything during printing.
-  if (layer_count_ == 0) [[likely]] {
-    // TODO(crbug.com/1246486): Make auto-flushing layer friendly.
-    FlushIfRecordingLimitExceeded();
-  }
-}
-
-std::optional<cc::PaintRecord> CanvasRenderingContext2D::FlushCanvas(
-    FlushReason reason) {
-  if (!canvas()) {
-    return std::nullopt;
-  }
-  return FlushCanvasInternal(reason);
 }
 
 void CanvasRenderingContext2D::DidFlushRecording(
@@ -711,14 +643,6 @@ void CanvasRenderingContext2D::ResourceContentChanged(SVGResource*) {
   GetState().ClearResolvedFilter();
 }
 
-int CanvasRenderingContext2D::Width() const {
-  return Host()->Size().width();
-}
-
-int CanvasRenderingContext2D::Height() const {
-  return Host()->Size().height();
-}
-
 const std::optional<cc::PaintRecord>&
 CanvasRenderingContext2D::GetLastRecording() {
   return last_recording_;
@@ -800,19 +724,6 @@ void CanvasRenderingContext2D::FinalizeFrame(FlushReason reason) {
   }
 }
 
-CanvasRenderingContextHost*
-CanvasRenderingContext2D::GetCanvasRenderingContextHost() const {
-  return Host();
-}
-
-ExecutionContext* CanvasRenderingContext2D::GetTopExecutionContext() const {
-  return Host()->GetTopExecutionContext();
-}
-
-bool CanvasRenderingContext2D::IsPaintable() const {
-  return canvas() && BaseRenderingContext2D::IsPaintable();
-}
-
 bool CanvasRenderingContext2D::IsHibernating() const {
   auto* hibernation_handler = GetHibernationHandler();
   return hibernation_handler && hibernation_handler->IsHibernating();
@@ -834,8 +745,8 @@ void CanvasRenderingContext2D::PageVisibilityChanged() {
 
   bool page_is_visible = element->IsPageVisible();
 
-  // If the canvas is backed by a SharedImage resource provider, toggle
-  // whether resource recycling is enabled based on page visibility.
+  // If the canvas is backed by a SharedImage pool, toggle whether resource
+  // recycling is enabled based on page visibility.
   SetResourceRecyclingEnabled(page_is_visible);
 
   // Conserve memory.
@@ -883,6 +794,17 @@ void CanvasRenderingContext2D::PageVisibilityChanged() {
 
   if (!element->IsPageVisible()) {
     PruneLocalFontCache(0);
+    ShrinkRecordingIfFlushed();
+  }
+}
+
+void CanvasRenderingContext2D::ShrinkRecordingIfFlushed() {
+  if (!RuntimeEnabledFeatures::Canvas2dShrinkRecordingWhenHiddenEnabled()) {
+    return;
+  }
+  MemoryManagedPaintRecorder* recorder = Recorder();
+  if (recorder && !recorder->HasReleasableDrawOps()) {
+    recorder->ReleaseExcessCapacity();
   }
 }
 
@@ -995,7 +917,7 @@ void CanvasRenderingContext2D::UpdateElementAccessibility(const Path& path,
 void CanvasRenderingContext2D::DisableAcceleration() {
   canvas()->OnAccelerationDisabled();
 
-  // Create and configure an unaccelerated CanvasResourceProvider.
+  // Switch to CPU raster and recreate the backing.
   canvas()->SetPreferred2DRasterMode(RasterModeHint::kPreferCPU);
 
   DropAndRecreateExistingBacking();
@@ -1027,12 +949,13 @@ HTMLCanvasElement* CanvasRenderingContext2D::HostAsHTMLCanvasElement() const {
   return canvas();
 }
 
-UniqueFontSelector* CanvasRenderingContext2D::GetFontSelector() const {
-  return canvas()->GetFontSelector();
-}
-
 void CanvasRenderingContext2D::Reshape(gfx::Size old_size, gfx::Size new_size) {
-  if (old_size == new_size) {
+  // Only reuse the backing when the canvas is already origin-clean. When
+  // resetting a tainted canvas (which restores `origin_clean_ = true` in
+  // HTMLCanvasElement::OnWidthOrHeightAssigned()), fall through to
+  // ResetBacking() so cross-origin pixel data cannot survive in a reused
+  // SharedImage backing.
+  if (old_size == new_size && OriginClean()) {
     ResetInternal();
     return;
   }
@@ -1065,11 +988,8 @@ CanvasHibernationHandler* CanvasRenderingContext2D::GetHibernationHandler()
 }
 
 void CanvasRenderingContext2D::Dispose() {
-  FlushForImageListener::Get()->RemoveObserver(this);
   hibernation_handler_ = nullptr;
-  ResetBacking();
-  ResetRecorder();
-  CanvasRenderingContext::Dispose();
+  BaseRenderingContext2D::Dispose();
 }
 
 void CanvasRenderingContext2D::CreateBacking() {
@@ -1082,7 +1002,7 @@ void CanvasRenderingContext2D::CreateBacking() {
   const bool use_gpu_raster = canvas()->ShouldTryToUseGpuRaster() &&
                               canvas()->ShouldAccelerate2dContext();
 
-  // If using GPU compositing, try to create a SharedImage-backed provider if
+  // If using GPU compositing, try to create a SharedImage pool if
   // either (a) using GPU raster or (b) using CPU raster and want to use
   // mappable SharedImage for Canvas2D.
   // The content=drawable check is so that html-in-canvas uses the shared image
@@ -1110,12 +1030,11 @@ void CanvasRenderingContext2D::CreateBacking() {
       }
     }
 
-    CreateSharedImageProvider(raster_mode, shared_image_usage_flags);
+    CreateSharedImagePool(raster_mode, shared_image_usage_flags);
   } else if (!is_gpu_compositing_enabled) {
-    // Create a CanvasResourceProvider that uses a SharedImage backed by a
-    // shared-memory buffer that can be written by canvas SW raster and read by
-    // the SW compositor.
-    CreateSharedImageProviderForSoftwareCompositor();
+    // Create a SharedImage pool backed by a shared-memory buffer that can be
+    // written by canvas SW raster and read by the SW compositor.
+    CreateSharedImagePoolForSoftwareCompositor();
   }
   if (!HasBacking()) {
     // The final fallback is to raster into a bitmap that will then either be
@@ -1133,22 +1052,6 @@ base::ByteSize CanvasRenderingContext2D::AllocatedBufferSize() const {
     return base::ByteSize(hibernation_handler_->memory_size());
   }
   return BaseRenderingContext2D::AllocatedBufferSize();
-}
-
-bool CanvasRenderingContext2D::IsBackingValid() const {
-  return canvas() && BaseRenderingContext2D::IsBackingValid();
-}
-
-bool CanvasRenderingContext2D::IsBackingAccelerated() const {
-  return BaseRenderingContext2D::IsBackingAccelerated();
-}
-
-bool CanvasRenderingContext2D::HasBacking() const {
-  return BaseRenderingContext2D::HasBacking();
-}
-
-scoped_refptr<StaticBitmapImage> CanvasRenderingContext2D::Snapshot() {
-  return BaseRenderingContext2D::Snapshot();
 }
 
 bool CanvasRenderingContext2D::InitializeBacking() {
@@ -1208,10 +1111,14 @@ bool CanvasRenderingContext2D::InitializeBacking() {
 void CanvasRenderingContext2D::ResetBacking() {
   BaseRenderingContext2D::ResetBacking();
   last_recording_ = std::nullopt;
+  // Hibernation has just flushed the recording.
+  if (IsHibernating()) {
+    ShrinkRecordingIfFlushed();
+  }
 }
 
 void CanvasRenderingContext2D::DropAndRecreateExistingBacking() {
-  if (!canvas() || !HasBacking()) {
+  if (!HasBacking()) {
     return;
   }
 
@@ -1260,8 +1167,6 @@ void CanvasRenderingContext2D::RecreateBacking() {
     ResetRecorder();
     return;
   }
-
-  RecordBackingHistograms();
 
   if (GetHibernationHandler()->IsHibernating()) {
     WakeUpFromHibernation();

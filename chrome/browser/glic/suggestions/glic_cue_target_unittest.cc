@@ -5,7 +5,10 @@
 #include "chrome/browser/glic/suggestions/glic_cue_target.h"
 
 #include <memory>
+#include <utility>
+#include <vector>
 
+#include "base/callback_list.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
@@ -439,34 +442,31 @@ TEST_F(GlicCueTargetDoNotDiscardShoppingPdfsTest,
 class FakePageCategoryClassifierBridge
     : public page_content_annotations::PageCategoryClassifierBridge {
  public:
-  void SetDemandActive(bool active) override { demand_active_ = active; }
-  bool demand_active() const { return demand_active_; }
+  base::CallbackListSubscription Subscribe(
+      ClassificationCallback callback) override {
+    return callbacks_.Add(std::move(callback));
+  }
+  bool demand_active() const { return !callbacks_.empty(); }
 
  private:
-  bool demand_active_ = false;
+  base::RepeatingCallbackList<void(
+      const GURL&,
+      ukm::SourceId,
+      const std::vector<page_content_annotations::Category>&)>
+      callbacks_;
 };
 
 class GlicCueTargetAsyncTest : public ChromeRenderViewHostTestHarness {
  public:
-  explicit GlicCueTargetAsyncTest(bool enable_v2_multi_source = true)
+  GlicCueTargetAsyncTest()
       : ChromeRenderViewHostTestHarness(
             base::test::TaskEnvironment::TimeSource::MOCK_TIME) {
-    std::vector<base::test::FeatureRefAndParams> enabled_features = {
-        {contextual_cueing::kContextualCueingV2,
-         {{"ContextualCueingV2EduClassifierThreshold", "0.7"},
-          {"ContextualCueingV2ShoppingClassifierThreshold", "0.6"}}},
-    };
-    std::vector<base::test::FeatureRef> disabled_features;
-    if (enable_v2_multi_source) {
-      enabled_features.push_back(
-          {contextual_cueing::kContextualCueingV2MultiSource,
-           {{"ContextualCueingV2MultiSourceAnnotationTimeout", "3s"}}});
-    } else {
-      disabled_features.push_back(
-          contextual_cueing::kContextualCueingV2MultiSource);
-    }
-    feature_list_.InitWithFeaturesAndParameters(enabled_features,
-                                                disabled_features);
+    feature_list_.InitWithFeaturesAndParameters(
+        {{contextual_cueing::kContextualCueingV2,
+          {{"ContextualCueingV2EduClassifierThreshold", "0.7"},
+           {"ContextualCueingV2ShoppingClassifierThreshold", "0.6"},
+           {"ContextualCueingV2MultiSourceAnnotationTimeout", "3s"}}}},
+        {});
   }
 
   TestingProfile::TestingFactories GetTestingFactories() const override {
@@ -912,24 +912,6 @@ TEST_F(GlicCueTargetAsyncTest,
   const auto& [trailing_eligible, unused_trailing_generator] =
       trailing_future.Get();
   EXPECT_FALSE(trailing_eligible);
-}
-
-class GlicCueTargetV1AsyncTest : public GlicCueTargetAsyncTest {
- public:
-  GlicCueTargetV1AsyncTest()
-      : GlicCueTargetAsyncTest(/*enable_v2_multi_source=*/false) {}
-};
-
-TEST_F(GlicCueTargetV1AsyncTest,
-       CategoryClassifierObservation_DisabledWhenV2MultiSourceOff) {
-  EXPECT_FALSE(classifier_bridge_->demand_active());
-  EXPECT_FALSE(GetTestSyncService()->HasObserver(cue_tab_state_.get()));
-
-  SetHistorySyncEnabled(false);
-  EXPECT_FALSE(classifier_bridge_->demand_active());
-
-  SetHistorySyncEnabled(true);
-  EXPECT_FALSE(classifier_bridge_->demand_active());
 }
 
 TEST_F(GlicCueTargetTest, RequiresModelExecutionAndSupportsIntrusiveness) {

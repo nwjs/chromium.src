@@ -38,7 +38,6 @@
 #include "base/memory/scoped_refptr.h"
 #include "cc/paint/paint_record.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_context_creation_attributes_core.h"
-#include "third_party/blink/renderer/core/html/canvas/canvas_performance_monitor.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context_factory.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context_host.h"
@@ -52,7 +51,6 @@
 #include "third_party/blink/renderer/platform/geometry/path.h"
 #include "third_party/blink/renderer/platform/graphics/canvas_hibernation_handler.h"
 #include "third_party/blink/renderer/platform/graphics/color.h"
-#include "third_party/blink/renderer/platform/graphics/flush_for_image_listener.h"
 #include "third_party/blink/renderer/platform/graphics/image_orientation.h"
 #include "third_party/blink/renderer/platform/graphics/paint/paint_filter.h"
 #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
@@ -128,15 +126,10 @@ class MODULES_EXPORT CanvasRenderingContext2D final
 
   V8RenderingContext* AsV8RenderingContext() final;
 
-  bool ShouldAntialias() const;
-  void SetShouldAntialias(bool);
-
   void setFontForTesting(const String& new_font) override;
 
   void drawFocusIfNeeded(Element*);
   void drawFocusIfNeeded(Path2D*, Element*);
-
-  void LoseContext(LostContextMode) override;
 
   // TaskObserver implementation
   void DidProcessTask(const base::PendingTask&) final;
@@ -156,9 +149,15 @@ class MODULES_EXPORT CanvasRenderingContext2D final
   bool ShouldDisableAccelerationBecauseOfReadback() const override;
 
   // CanvasHibernationHandler::Delegate implementation
-  bool HasBacking() const override;
-  bool IsBackingValid() const override;
-  bool IsBackingAccelerated() const override;
+  bool HasBacking() const override {
+    return BaseRenderingContext2D::HasBacking();
+  }
+  bool IsBackingValid() const override {
+    return BaseRenderingContext2D::IsBackingValid();
+  }
+  bool IsBackingAccelerated() const override {
+    return BaseRenderingContext2D::IsBackingAccelerated();
+  }
   bool IsContextLost() const override { return isContextLost(); }
   bool IsPageVisible() const override {
     return canvas() && canvas()->IsPageVisible();
@@ -174,15 +173,16 @@ class MODULES_EXPORT CanvasRenderingContext2D final
       canvas()->ClearCanvas2DLayerTexture();
     }
   }
-  scoped_refptr<StaticBitmapImage> Snapshot() override;
+  std::optional<cc::PaintRecord> FlushCanvas(FlushReason reason) override {
+    return BaseRenderingContext2D::FlushCanvas(reason);
+  }
+  scoped_refptr<StaticBitmapImage> Snapshot() override {
+    return BaseRenderingContext2D::Snapshot();
+  }
 
   // CanvasRenderingContext implementation
   bool IsComposited() const override;
-  bool Is2DCanvasAccelerated() const override;
   const std::optional<cc::PaintRecord>& GetLastRecording() override;
-
-  int Width() const final;
-  int Height() const final;
 
   bool CanCreateBacking() final;
 
@@ -192,9 +192,6 @@ class MODULES_EXPORT CanvasRenderingContext2D final
 
   MemoryManagedPaintCanvas* GetOrCreatePaintCanvas() final;
 
-  void WillDraw(const gfx::Rect& dirty_rect,
-                CanvasPerformanceMonitor::DrawType) final;
-
   scoped_refptr<StaticBitmapImage> GetImage() final;
 
   void UpdateStyleForFilterIfNeeded() final;
@@ -202,15 +199,9 @@ class MODULES_EXPORT CanvasRenderingContext2D final
 
   void FinalizeFrame(FlushReason) override;
 
-  CanvasRenderingContextHost* GetCanvasRenderingContextHost() const override;
-  ExecutionContext* GetTopExecutionContext() const override;
-
-  bool IsPaintable() const final;
   bool IsHibernating() const final;
 
   void WillDrawImage(CanvasImageSource*, bool image_is_texture_backed) final;
-
-  std::optional<cc::PaintRecord> FlushCanvas(FlushReason) override;
 
  protected:
   void DidFlushRecording(const cc::PaintRecord& recording,
@@ -232,16 +223,11 @@ class MODULES_EXPORT CanvasRenderingContext2D final
   bool InitializeBacking() override;
   void CreateSoftwareSurfaceForTesting();
 
-  // TODO(crbug.com/352263194): Migrate canvas_rendering_context_2d_test.cc
-  // callsites and make this method private.
-  CanvasHibernationHandler* GetHibernationHandler() const;
-
   void EnableAccelerationIfPossible() override;
   base::ByteSize AllocatedBufferSize() const override;
 
  protected:
   HTMLCanvasElement* HostAsHTMLCanvasElement() const final;
-  UniqueFontSelector* GetFontSelector() const final;
 
   bool WritePixels(const SkImageInfo& orig_info,
                    const void* pixels,
@@ -258,14 +244,21 @@ class MODULES_EXPORT CanvasRenderingContext2D final
   FRIEND_TEST_ALL_PREFIXES(CanvasRenderingContext2DTestAccelerated,
                            PrepareMailboxWhenContextIsLostWithFailedRestore);
 
+  CanvasHibernationHandler* GetHibernationHandler() const;
+
   void ResetInternal() override;
   void Reshape(gfx::Size old_size, gfx::Size new_size) override;
+  void ScheduleContextLostEvent() final;
 
   void Dispose() override;
 
   void CreateBacking();
 
   void PruneLocalFontCache(size_t target_size);
+
+  // Frees the unused capacity of the main recording buffer. Skipped while draw
+  // ops are pending, as they would be copied only to be flushed soon after.
+  void ShrinkRecordingIfFlushed();
 
   void ScrollPathIntoViewInternal(const Path&);
 
@@ -274,10 +267,6 @@ class MODULES_EXPORT CanvasRenderingContext2D final
   void DrawFocusRing(const Path&, Element*);
   void UpdateElementAccessibility(const Path&, Element*);
 
-  bool HasAlpha() const override { return CreationAttributes().alpha; }
-  bool IsDesynchronized() const override {
-    return CreationAttributes().desynchronized;
-  }
   void PageVisibilityChanged() override;
   void Stop() final;
 

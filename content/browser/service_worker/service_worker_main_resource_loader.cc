@@ -540,7 +540,7 @@ bool ServiceWorkerMainResourceLoader::MaybeStartAutoPreload(
   // <webview> initiated requests have a dedicated storage partition.
   if (base::FeatureList::IsEnabled(
           features::kOptimizeWebRequestProxyForServiceWorkerAutoPreload) &&
-      context->storage_partition()->is_guest()) {
+      context->storage_partition()->IsGuest()) {
     RecordAutoPreloadDispatchResult(
         ServiceWorkerAutoPreloadDispatchResult::kGuestStoragePartition,
         /*is_outermost_main_frame=*/true);
@@ -1205,9 +1205,20 @@ bool ServiceWorkerMainResourceLoader::MaybeStartSyntheticNetworkRequest(
         service_worker_client_.get(),
         blink::mojom::ServiceWorkerFetchHandlerBypassOption::
             kSyntheticResponse);
+    mojo::PendingRemote<network::mojom::URLLoaderClient> client_to_pass =
+        url_loader_client_.Unbind();
+    if (blink::features::
+            kServiceWorkerSyntheticResponseCaptureInterceptedHeaders.Get() &&
+        !service_worker_loader_helpers::
+            IsSyntheticResponseDryRunModeEnabled()) {
+      // Observe `OnReceiveResponse` on the client pipe only; `receiver_` stays
+      // bound to the preload loader so the body is never buffered here.
+      client_to_pass = ServiceWorkerSyntheticResponseManager::
+          MaybeWrapClientToStoreResponseHeaders(version,
+                                                std::move(client_to_pass));
+    }
     std::move(handler.value())
-        .Run(resource_request_, receiver_.Unbind(),
-             url_loader_client_.Unbind());
+        .Run(resource_request_, receiver_.Unbind(), std::move(client_to_pass));
     return true;
   }
 
@@ -1400,10 +1411,8 @@ void ServiceWorkerMainResourceLoader::StartResponse(
              network::mojom::FetchResponseType::kBasic ||
          response_head_->response_type ==
              network::mojom::FetchResponseType::kDefault)) ||
-       (response_head_->parsed_headers &&
-        network::TimingAllowOriginCheck(
-            response_head_->parsed_headers->timing_allow_origin,
-            *resource_request_.request_initiator)))) {
+       PassesTimingAllowOriginCheck(*response,
+                                    *resource_request_.request_initiator))) {
     response_head_->timing_allow_passed = true;
   }
 

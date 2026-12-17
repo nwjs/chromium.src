@@ -109,10 +109,12 @@ bool CanIncludeWindowInCycleList(aura::Window* window) {
 // of single-activity PIP, the PIP window is the same as the original window.)
 // For multi-activity PIP, the non-PIP activity is included in the list.
 // See the comment for |kPipOriginalWindowKey| for more detail.
+// An activatable PIP window (e.g. Document PIP) is also included in the list.
 bool CanIncludeWindowInCycleWithPipList(aura::Window* window) {
   return CanIncludeWindowInCycleList(window) ||
          (window_util::IsArcPipWindow(window) &&
-          window->GetProperty(ash::kPipOriginalWindowKey));
+          window->GetProperty(ash::kPipOriginalWindowKey)) ||
+         (WindowState::Get(window)->IsPip() && wm::CanActivateWindow(window));
 }
 
 // Returns a list of windows ordered by their usage recency such that the most
@@ -123,11 +125,14 @@ bool CanIncludeWindowInCycleWithPipList(aura::Window* window) {
 // considered.
 // It uses the given |can_include_window_predicate| to determine whether to
 // include a window in the returned list or not.
+// |can_include_excluded_windows| is true for lists that may include windows
+// with `kExcludeInMruKey` set, e.g. PIP windows.
 template <class CanIncludeWindowPredicate>
 MruWindowTracker::WindowList BuildWindowListInternal(
-    const std::vector<raw_ptr<aura::Window, VectorExperimental>>* mru_windows,
+    const std::vector<raw_ptr<aura::Window, DanglingUntriaged>>* mru_windows,
     DesksMruType desks_mru_type,
-    CanIncludeWindowPredicate can_include_window_predicate) {
+    CanIncludeWindowPredicate can_include_window_predicate,
+    bool can_include_excluded_windows = false) {
   MruWindowTracker::WindowList windows;
 
   const Desk* active_desk = DesksController::Get()->active_desk();
@@ -165,7 +170,8 @@ MruWindowTracker::WindowList BuildWindowListInternal(
         if (!can_include_window_predicate(window))
           continue;
 
-        DCHECK(!window->GetProperty(kExcludeInMruKey));
+        DCHECK(can_include_excluded_windows ||
+               !window->GetProperty(kExcludeInMruKey));
         windows.emplace_back(window);
       }
     }
@@ -251,7 +257,8 @@ MruWindowTracker::~MruWindowTracker() {
 WindowList MruWindowTracker::BuildAppWindowList(
     DesksMruType desks_mru_type) const {
   return BuildWindowListInternal(&mru_windows_, desks_mru_type,
-                                 CanIncludeWindowInAppMruList);
+                                 CanIncludeWindowInAppMruList,
+                                 /*can_include_excluded_windows=*/true);
 }
 
 WindowList MruWindowTracker::BuildMruWindowList(
@@ -275,7 +282,8 @@ WindowList MruWindowTracker::BuildWindowForCycleList(
 WindowList MruWindowTracker::BuildWindowForCycleWithPipList(
     DesksMruType desks_mru_type) const {
   return BuildWindowListInternal(&mru_windows_, desks_mru_type,
-                                 CanIncludeWindowInCycleWithPipList);
+                                 CanIncludeWindowInCycleWithPipList,
+                                 /*can_include_excluded_windows=*/true);
 }
 
 void MruWindowTracker::SetIgnoreActivations(bool ignore) {

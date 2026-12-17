@@ -8,7 +8,10 @@ import subprocess
 import unittest
 from unittest import mock
 
-from selenium.common.exceptions import WebDriverException
+from selenium.common.exceptions import (
+    SessionNotCreatedException,
+    WebDriverException,
+)
 import urllib3
 
 import perf_test_fakes as fakes
@@ -16,6 +19,7 @@ from perf_test_fakes import NO_ROUTE, completed, make_args
 import common
 import cros_setup
 import media_metrics
+import perf_config
 
 
 class ReexportTest(unittest.TestCase):
@@ -28,6 +32,7 @@ class ReexportTest(unittest.TestCase):
             'REMOTE_URL',
             'LOCAL_HOST_IP',
             'WIN_REMOTE_TMP_DIR',
+            'CHROME_DISABLED_FEATURES',
             'FAIL_CODE',
             'METRICS',
             'VIDEOS',
@@ -169,20 +174,41 @@ class CleanupBinariesTest(fakes.SenderTestCase):
 class DumpRemoteLogsTest(fakes.SenderTestCase):
     def test_uses_per_os_log_command(self):
         cases = {
-            'mac': 'cat /tmp/chromedriver_console*.log 2>/dev/null || true',
-            'cros': 'cat /usr/local/tmp/chromedriver_console*.log 2>/dev/null || true',
+            'mac': 'tail -n 200 /tmp/chromedriver_*.log 2>/dev/null || true',
+            'cros': (
+                'tail -n 200 /usr/local/tmp/chromedriver_*.log '
+                '2>/dev/null || true'
+            ),
             'win': 'powershell -Command "Get-Content -Path '
-            'C:/cft_temp/chromedriver-win*/chromedriver_console*.log '
-            '-ErrorAction SilentlyContinue"',
+            'C:/cft_temp/chromedriver-win*/chromedriver_*.log '
+            '-Tail 200 -ErrorAction SilentlyContinue"',
         }
         for sender_os, command in cases.items():
             with self.subTest(sender_os=sender_os):
                 self.ssh.responses[command] = completed(stdout='log line')
                 with self.assertLogs(level='ERROR') as logs:
-                    common.dump_remote_logs(
-                        make_args(sender_os=sender_os), '120', 'vp8'
-                    )
+                    common.dump_remote_logs(make_args(sender_os=sender_os))
                 self.assertTrue(any('log line' in l for l in logs.output))  # noqa: E741
+
+    def test_ssh_errors_are_logged_not_raised(self):
+        self.run.side_effect = subprocess.TimeoutExpired('ssh', 30)
+        with self.assertLogs(level='WARNING') as logs:
+            common.dump_remote_logs(make_args())
+        self.assertTrue(
+            any(
+                'Could not dump remote console logs' in line
+                for line in logs.output
+            ),
+            logs.output,
+        )
+
+    def test_unexpected_errors_are_logged_not_raised(self):
+        self.run.side_effect = TypeError('bug')
+        with self.assertLogs(level='WARNING') as logs:
+            common.dump_remote_logs(make_args())
+        self.assertTrue(
+            any('TypeError: bug' in line for line in logs.output), logs.output
+        )
 
 
 class ConnectToRemoteDriverTest(unittest.TestCase):
@@ -208,6 +234,17 @@ class ConnectToRemoteDriverTest(unittest.TestCase):
             with self.assertLogs(level='INFO'):
                 with self.assertRaises(RuntimeError) as ctx:
                     common.connect_to_remote_driver('opts')
+        self.assertIs(ctx.exception.__cause__, error)
+
+    def test_stops_early_on_session_not_created(self):
+        error = SessionNotCreatedException('DevToolsActivePort missing')
+        with mock.patch(
+            'selenium.webdriver.Remote', side_effect=error
+        ) as remote:
+            with self.assertLogs(level='INFO'):
+                with self.assertRaises(RuntimeError) as ctx:
+                    common.connect_to_remote_driver('opts')
+        self.assertEqual(remote.call_count, common._SESSION_CREATE_ATTEMPTS)
         self.assertIs(ctx.exception.__cause__, error)
 
     def test_does_not_retry_unexpected_errors(self):
@@ -255,6 +292,102 @@ class CrosSetupTest(unittest.TestCase):
         cb_platform.app_version.return_value = 'Google Chrome dev'
         with self.assertRaisesRegex(RuntimeError, 'Google Chrome dev'):
             cros_setup.detect_milestone(cb_platform)
+
+    def test_prepare_crossbench_imports_adds_crossbench_to_path_once(self):
+        with mock.patch.object(cros_setup.sys, 'path', ['/other']):
+            cros_setup._prepare_crossbench_imports()
+            cros_setup._prepare_crossbench_imports()
+            self.assertEqual(
+                cros_setup.sys.path,
+                [perf_config.CROSSBENCH_ROOT, '/other'],
+            )
+
+    def test_crossbench_flags_uses_shared_tmp_log_and_respects_override(self):
+        default_flags = cros_setup._crossbench_flags(['--v=1'])
+        self.assertIn(
+            ('--log-file', '/var/log/chrome/chrome_debug.log'), default_flags
+        )
+        custom_flags = cros_setup._crossbench_flags(
+            ['--v=1', '--log-file=/var/log/chrome/chrome_debug_H264.log']
+        )
+        log_flags = [f for f in custom_flags if f[0] == '--log-file']
+        self.assertEqual(
+            log_flags, [('--log-file', '/var/log/chrome/chrome_debug_H264.log')]
+        )
+
+
+class ReexecWithCrossbenchPythonTest(unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        env = {
+            k: v
+            for k, v in perf_config.os.environ.items()
+            if k != perf_config._REEXEC_ENV
+        }
+        patcher = mock.patch.dict(perf_config.os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.execve = self.enterContext(
+            mock.patch.object(perf_config.os, 'execve')
+        )
+        # A ChromeOS run, which is the only kind that re-executes.
+        self.enterContext(
+            mock.patch.object(
+                perf_config.sys, 'argv', ['test.py', '--sender-os=cros']
+            )
+        )
+
+    def test_execs_script_under_crossbench_spec(self):
+        with (
+            mock.patch.object(
+                perf_config.shutil, 'which', return_value='/bin/vpython3'
+            ),
+            mock.patch.object(
+                perf_config.sys, 'argv', ['test.py', '--sender-os', 'cros']
+            ),
+        ):
+            perf_config.reexec_with_crossbench_python('test.py')
+
+        path, argv, env = self.execve.call_args.args
+        self.assertEqual(path, '/bin/vpython3')
+        self.assertEqual(
+            argv,
+            [
+                '/bin/vpython3',
+                '-vpython-spec',
+                perf_config.CROSSBENCH_VPYTHON_SPEC,
+                perf_config.os.path.abspath('test.py'),
+                '--sender-os',
+                'cros',
+            ],
+        )
+        self.assertEqual(env[perf_config._REEXEC_ENV], '1')
+
+    def test_does_nothing_once_reexecuted(self):
+        perf_config.os.environ[perf_config._REEXEC_ENV] = '1'
+        perf_config.reexec_with_crossbench_python('test.py')
+        self.execve.assert_not_called()
+
+    def test_other_senders_stay_on_root_python(self):
+        for argv in (
+            ['test.py', '--sender-os', 'mac'],
+            ['test.py', '--sender-os=linux'],
+            ['test.py'],
+        ):
+            with (
+                self.subTest(argv=argv),
+                mock.patch.object(perf_config.sys, 'argv', argv),
+            ):
+                perf_config.reexec_with_crossbench_python('test.py')
+        self.execve.assert_not_called()
+
+    def test_missing_vpython_raises(self):
+        with (
+            mock.patch.object(perf_config.shutil, 'which', return_value=None),
+            self.assertRaisesRegex(RuntimeError, 'vpython3 is not on PATH'),
+        ):
+            perf_config.reexec_with_crossbench_python('test.py')
+        self.execve.assert_not_called()
 
 
 class MediaMetricsTest(unittest.TestCase):
@@ -304,6 +437,56 @@ class MediaMetricsTest(unittest.TestCase):
                 media_metrics.parse_glances_csv_and_record(
                     'v', '/out/g.csv', 'mac'
                 )
+
+    def test_glances_csv_parses_underscored_headers_and_ignores_battery_pct(
+        self,
+    ):
+        csv_data = (
+            'cpu_total,sensors_Battery_value,sensors_Battery_unit\n'
+            '40.0,100,%\n'
+            '60.0,100,%\n'
+        )
+        with (
+            mock.patch('os.path.exists', return_value=True),
+            mock.patch('builtins.open', mock.mock_open(read_data=csv_data)),
+            mock.patch('media_metrics.measures') as mock_measures,
+        ):
+            with self.assertLogs(level='INFO'):
+                media_metrics.parse_glances_csv_and_record(
+                    'v', '/out/g.csv', 'win'
+                )
+        mock_measures.average.assert_called_once_with(
+            'v', 'video_perf', 'cpu_utilization'
+        )
+        mock_measures.average.return_value.record.assert_called_once_with(50.0)
+
+    def test_glances_csv_parses_dotted_headers_and_wattage(self):
+        csv_data = (
+            'cpu.total,sensors.Battery.value,sensors.Battery.unit\n'
+            '20.0,12.5,W\n'
+            '30.0,17.5,W\n'
+        )
+        with (
+            mock.patch('os.path.exists', return_value=True),
+            mock.patch('builtins.open', mock.mock_open(read_data=csv_data)),
+            mock.patch('media_metrics.measures') as mock_measures,
+        ):
+            with self.assertLogs(level='INFO'):
+                media_metrics.parse_glances_csv_and_record(
+                    'v', '/out/g.csv', 'mac'
+                )
+        self.assertEqual(
+            [c.args for c in mock_measures.average.call_args_list],
+            [
+                ('v', 'video_perf', 'cpu_utilization'),
+                ('v', 'video_perf', 'power_consumption_watts'),
+            ],
+        )
+        record = mock_measures.average.return_value.record
+        self.assertEqual(
+            [c.args[0] for c in record.call_args_list],
+            [25.0, 15.0],
+        )
 
 
 if __name__ == '__main__':

@@ -28,8 +28,8 @@ class EnvironmentRecorder {
   ~EnvironmentRecorder();
 
   // Serializes the system profile and records it in prefs for the next
-  // session.  Returns the uncompressed serialized proto for passing to crash
-  // reports, or the empty string if the proto can't be serialized.
+  // session. Returns the uncompressed serialized proto, or the empty string if
+  // the proto can't be serialized.
   std::string SerializeAndRecordEnvironmentToPrefs(
       const SystemProfileProto& system_profile);
 
@@ -37,9 +37,6 @@ class EnvironmentRecorder {
   // stores it in the |system_profile| object.
   // Returns true iff a system profile was successfully read.
   bool LoadEnvironmentFromPrefs(SystemProfileProto* system_profile);
-
-  // Deletes system profile data from prefs.
-  void ClearEnvironmentFromPrefs();
 
   // Stores the buildtime of the current binary and version in prefs.
   void SetBuildtimeAndVersion(int64_t buildtime, const std::string& version);

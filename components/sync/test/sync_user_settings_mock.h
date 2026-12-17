@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "base/functional/callback.h"
 #include "components/signin/public/base/gaia_id_hash.h"
 #include "components/sync/model/crypto/nigori.h"
 #include "components/sync/service/sync_user_settings.h"
@@ -76,6 +77,7 @@ class SyncUserSettingsMock : public SyncUserSettings {
 #endif
 
   MOCK_METHOD(bool, IsCustomPassphraseAllowed, (), (const override));
+  MOCK_METHOD(bool, IsTrustedVaultPassphraseAllowed, (), (const override));
   MOCK_METHOD(bool, IsEncryptEverythingEnabled, (), (const override));
   MOCK_METHOD(DataTypeSet, GetAllEncryptedDataTypes, (), (const override));
   MOCK_METHOD(bool, IsPassphraseRequired, (), (const override));
@@ -90,6 +92,14 @@ class SyncUserSettingsMock : public SyncUserSettings {
   MOCK_METHOD(void,
               MarkPassphrasePromptMutedForCurrentProductVersion,
               (),
+              (override));
+  MOCK_METHOD(void,
+              IsTrustedVaultEnrollmentPossible,
+              (base::OnceCallback<void(bool)>),
+              (override));
+  MOCK_METHOD(void,
+              EnrollInTrustedVault,
+              (base::OnceCallback<void(bool)>),
               (override));
   MOCK_METHOD(bool, IsTrustedVaultKeyRequired, (), (const override));
   MOCK_METHOD(bool, IsKeystoreKeyRequiredForTesting, (), (const override));

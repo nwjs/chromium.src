@@ -36,6 +36,10 @@
 #include "base/android/scoped_java_ref.h"
 #endif
 
+namespace base::i18n {
+class LanguageTag;
+}  // namespace base::i18n
+
 namespace autofill {
 
 class AutofillProfileComparator;
@@ -177,22 +181,23 @@ class AutofillProfile : public FormGroup {
   static AutofillProfile CreateFromJavaObject(
       const base::android::JavaRef<jobject>& jprofile,
       const AutofillProfile* existing_profile,
-      std::string_view app_locale);
+      const base::i18n::LanguageTag& app_locale);
 #endif  // BUILDFLAG(IS_ANDROID)
 
   // FormGroup:
   void GetMatchingTypes(std::u16string_view text,
-                        std::string_view app_locale,
+                        const base::i18n::LanguageTag& app_locale,
                         FieldTypeSet* matching_types) const override;
-  std::u16string GetInfo(FieldType type,
-                         std::string_view app_locale) const override;
+  std::u16string GetInfo(
+      FieldType type,
+      const base::i18n::LanguageTag& app_locale) const override;
   std::u16string GetRawInfo(FieldType type) const override;
   void SetRawInfoWithVerificationStatus(FieldType type,
                                         std::u16string_view value,
                                         VerificationStatus status) override;
   bool SetInfoWithVerificationStatus(FieldType type,
                                      std::u16string_view value,
-                                     std::string_view app_locale,
+                                     const base::i18n::LanguageTag& app_locale,
                                      VerificationStatus status) override;
   VerificationStatus GetVerificationStatus(const FieldType type) const override;
   FieldTypeSet GetSupportedTypes() const override;
@@ -218,7 +223,7 @@ class AutofillProfile : public FormGroup {
   FieldTypeSet GetUserVisibleTypes() const;
 
   // Returns true if there are no values (field types) set.
-  bool IsEmpty(std::string_view app_locale) const;
+  bool IsEmpty(const base::i18n::LanguageTag& app_locale) const;
 
   // Comparison for Sync.  Returns 0 if the profile is the same as `this`,
   // or < 0, or > 0 if it is different.  The implied ordering can be used for
@@ -270,8 +275,9 @@ class AutofillProfile : public FormGroup {
   // whether `this` was modified. If mergeable, modifies `this` in-place.
   // Merging two `kAccountNameEmail` profiles will never happen, since there can
   // be at most one of them at any given time.
-  [[nodiscard]] ProfileMergeResult MergeDataFrom(const AutofillProfile& profile,
-                                                 std::string_view app_locale);
+  [[nodiscard]] ProfileMergeResult MergeDataFrom(
+      const AutofillProfile& profile,
+      const base::i18n::LanguageTag& app_locale);
 
   // Creates a differentiating label for each of the `profiles`.
   // Labels consist of the minimal differentiating combination of:
@@ -282,7 +288,7 @@ class AutofillProfile : public FormGroup {
   // 5. Company name.
   static std::vector<std::u16string> CreateDifferentiatingLabels(
       base::span<const AutofillProfile* const> profiles,
-      std::string_view app_locale);
+      const base::i18n::LanguageTag& app_locale);
 
   // Creates inferred labels for `profiles`, according to the rules above and
   // stores them in `labels`. The inferred labels both provide a way to
@@ -303,7 +309,7 @@ class AutofillProfile : public FormGroup {
       const std::optional<FieldTypeSet> suggested_fields,
       FieldTypeSet excluded_fields,
       size_t minimal_fields_shown,
-      std::string_view app_locale);
+      const base::i18n::LanguageTag& app_locale);
 
   // Builds inferred label from the first `num_fields_to_include` non-empty
   // fields in `label_fields`. Uses as many fields as possible if there are not
@@ -311,7 +317,7 @@ class AutofillProfile : public FormGroup {
   std::u16string ConstructInferredLabel(
       base::span<const FieldType> label_fields,
       size_t num_fields_to_include,
-      std::string_view app_locale) const;
+      const base::i18n::LanguageTag& app_locale) const;
 
   const std::string& language_code() const { return language_code_; }
   void set_language_code(std::string language_code) {
@@ -412,7 +418,7 @@ class AutofillProfile : public FormGroup {
       const std::list<size_t>& indices,
       const std::vector<FieldType>& field_types,
       size_t num_fields_to_include,
-      std::string_view app_locale,
+      const base::i18n::LanguageTag& app_locale,
       std::vector<std::u16string>& labels);
 
   // Utilities for listing and lookup of the data members that constitute

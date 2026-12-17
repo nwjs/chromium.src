@@ -4,6 +4,9 @@
 
 #include "components/history/core/browser/browsing_history_service.h"
 
+#include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -31,6 +34,7 @@
 #include "components/critical_actions/core/browser/features.h"
 #include "components/history/core/browser/browsing_history_driver.h"
 #include "components/history/core/browser/features.h"
+#include "components/history/core/browser/history_backend.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/history/core/test/fake_web_history_service.h"
@@ -262,9 +266,10 @@ class ReversedWebHistoryService : public TestWebHistoryService {
       base::Time end,
       size_t count,
       const std::vector<std::string>& client_ids,
+      const std::string& hostname_suffix,
       bool* more_results_left) override {
     auto result = FakeWebHistoryService::GetVisitsBetween(
-        begin, end, count, client_ids, more_results_left);
+        begin, end, count, client_ids, hostname_suffix, more_results_left);
     std::ranges::reverse(result);
     return result;
   }
@@ -309,7 +314,13 @@ class BrowsingHistoryServiceTest : public ::testing::Test {
   // before Time::UnixEpoch() that cannot be represented. By adding 1 day we
   // ensure all test data is after Time::UnixEpoch().
   BrowsingHistoryServiceTest()
-      : baseline_time_(Time::UnixEpoch().LocalMidnight() + base::Days(1)) {
+      : BrowsingHistoryServiceTest(
+            base::test::TaskEnvironment::TimeSource::DEFAULT) {}
+
+  explicit BrowsingHistoryServiceTest(
+      base::test::TaskEnvironment::TimeSource time_source)
+      : baseline_time_(Time::UnixEpoch().LocalMidnight() + base::Days(1)),
+        task_environment_(time_source) {
     EXPECT_TRUE(history_dir_.CreateUniqueTempDir());
     local_history_ = CreateHistoryService(history_dir_.GetPath(), true);
     ResetService(driver(), local_history(), web_history(), sync(),
@@ -415,6 +426,7 @@ class BrowsingHistoryServiceTest : public ::testing::Test {
   TestBrowsingHistoryService* service() {
     return browsing_history_service_.get();
   }
+  base::test::TaskEnvironment& task_environment() { return task_environment_; }
 
  protected:
   // Duplicates on the same day in the local timezone are removed, so set a
@@ -496,9 +508,6 @@ TEST_F(BrowsingHistoryServiceTest, QueryHistoryWithAppIdFilter) {
 }
 
 TEST_F(BrowsingHistoryServiceTest, QueryHistoryWithClientIdFilter) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(kWebHistoryUseNewApi);
-
   AddHistory(
       {{kUrl1, 1, kRemote, "", VisitSource::SOURCE_BROWSED, false, "client_1"},
        {kUrl2, 2, kRemote, "", VisitSource::SOURCE_BROWSED, false, "client_2"},
@@ -528,6 +537,30 @@ TEST_F(BrowsingHistoryServiceTest, QueryHistoryWithClientIdFilter) {
                        false, "client_1"},
                       {kUrl1, 1, kRemote, "", VisitSource::SOURCE_BROWSED,
                        false, "client_1"}}));
+}
+
+TEST_F(BrowsingHistoryServiceTest, QueryHistoryWithHostnameSuffixFilter) {
+  AddHistory({{kUrl1, 1, kRemote},
+              {kUrl2, 2, kRemote},
+              {"http://sub.domain.one.com", 3, kRemote},
+              {"http://notone.com", 4, kRemote}});
+
+  QueryOptions options;
+  options.hostname_suffix = "one.com";
+
+  EXPECT_THAT(QueryHistory(options),
+              MatchesQueryResult(baseline_time_, /*reached_beginning*/ true,
+                                 std::vector<TestResult>{
+                                     {"http://sub.domain.one.com", 3, kRemote},
+                                     {kUrl1, 1, kRemote}}));
+
+  // Case-insensitivity check: "ONE.COM" should match "one.com".
+  options.hostname_suffix = "ONE.COM";
+  EXPECT_THAT(QueryHistory(options),
+              MatchesQueryResult(baseline_time_, /*reached_beginning*/ true,
+                                 std::vector<TestResult>{
+                                     {"http://sub.domain.one.com", 3, kRemote},
+                                     {kUrl1, 1, kRemote}}));
 }
 
 TEST_F(BrowsingHistoryServiceTest, EmptyQueryHistoryJustWeb) {
@@ -677,46 +710,20 @@ TEST_F(BrowsingHistoryServiceTest, QueryHistoryHostOnlyRemoteSuffixMatching) {
   options.max_count = 0;
   options.hostname_suffix = "eight.com";
 
-  {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitAndEnableFeature(
-        kBrowsingHistoryImprovedHostnameSuffixMatching);
-
-    // With feature enabled, both sub.eight.com and eight.com match, and
-    // matching is case-insensitive.
-    EXPECT_THAT(QueryHistory(u"", options),
-                MatchesQueryResult(baseline_time_, /*reached_beginning*/ true,
-                                   std::vector<TestResult>{
-                                       {kSubdomainUrl, 2, kRemote},
-                                       {kUrl8, 1, kRemote},
-                                   }));
-    options.hostname_suffix = "EiGhT.cOm";
-    EXPECT_THAT(QueryHistory(u"", options),
-                MatchesQueryResult(baseline_time_, /*reached_beginning*/ true,
-                                   std::vector<TestResult>{
-                                       {kSubdomainUrl, 2, kRemote},
-                                       {kUrl8, 1, kRemote},
-                                   }));
-  }
-
-  {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitAndDisableFeature(
-        kBrowsingHistoryImprovedHostnameSuffixMatching);
-
-    // With feature disabled, only exact host eight.com matches, and matching
-    // is case-sensitive.
-    options.hostname_suffix = "eight.com";
-    EXPECT_THAT(QueryHistory(u"", options),
-                MatchesQueryResult(baseline_time_, /*reached_beginning*/ true,
-                                   std::vector<TestResult>{
-                                       {kUrl8, 1, kRemote},
-                                   }));
-    options.hostname_suffix = "EiGhT.cOm";
-    EXPECT_THAT(QueryHistory(u"", options),
-                MatchesQueryResult(baseline_time_, /*reached_beginning*/ true,
-                                   std::vector<TestResult>{}));
-  }
+  // Both sub.eight.com and eight.com match, and matching is case-insensitive.
+  EXPECT_THAT(QueryHistory(u"", options),
+              MatchesQueryResult(baseline_time_, /*reached_beginning*/ true,
+                                 std::vector<TestResult>{
+                                     {kSubdomainUrl, 2, kRemote},
+                                     {kUrl8, 1, kRemote},
+                                 }));
+  options.hostname_suffix = "EiGhT.cOm";
+  EXPECT_THAT(QueryHistory(u"", options),
+              MatchesQueryResult(baseline_time_, /*reached_beginning*/ true,
+                                 std::vector<TestResult>{
+                                     {kSubdomainUrl, 2, kRemote},
+                                     {kUrl8, 1, kRemote},
+                                 }));
 }
 
 TEST_F(BrowsingHistoryServiceTest, QueryHistoryLocalPagingPartial) {
@@ -912,7 +919,255 @@ TEST_F(BrowsingHistoryServiceTest, RetryOnRemoteFailureEmpty) {
                                                   std::vector<TestResult>{}));
 }
 
-TEST_F(BrowsingHistoryServiceTest, RetryOnRemoteFailurePagingRemote) {
+// Uses mock time, so that tests can fast-forward through Web History retry
+// delays.
+class BrowsingHistoryServiceRetryTest : public BrowsingHistoryServiceTest {
+ protected:
+  BrowsingHistoryServiceRetryTest()
+      : BrowsingHistoryServiceTest(
+            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {
+    // Mock `base::Time::Now()` starts at the Unix epoch plus the system uptime,
+    // which can be less than `HistoryBackend::kExpireDaysThreshold` after
+    // `baseline_time_`. Web History is only queried for visits older than that
+    // threshold, so the test visits would never be returned. Move the clock
+    // past it, as tests with real time are.
+    const base::Time min_now =
+        baseline_time_ + base::Days(HistoryBackend::kExpireDaysThreshold + 1);
+    if (base::Time::Now() < min_now) {
+      task_environment().AdvanceClock(min_now - base::Time::Now());
+    }
+  }
+
+  // Runs the continuation and expects the service to hold the page back, i.e.
+  // not to send new results to the driver.
+  void ContinueQueryExpectingNoResult() {
+    size_t previous_results_count = driver()->GetQueryResults().size();
+    driver()->RunContinuation();
+    BlockUntilHistoryProcessesPendingRequests();
+    EXPECT_EQ(previous_results_count, driver()->GetQueryResults().size());
+  }
+
+  void FastForwardBy(base::TimeDelta delta) {
+    task_environment().FastForwardBy(delta);
+    BlockUntilHistoryProcessesPendingRequests();
+  }
+};
+
+// A continuation that makes no progress because Web History failed isn't
+// returned to the driver. The service retries it by itself instead.
+TEST_F(BrowsingHistoryServiceRetryTest, RetryOnRemoteFailurePagingRemote) {
+  AddHistory({{kUrl1, 1, kRemote}, {kUrl2, 2, kRemote}, {kUrl3, 3, kRemote}});
+  EXPECT_THAT(QueryHistory(2), MatchesQueryResult(baseline_time_,
+                                                  /*reached_beginning*/ false,
+                                                  std::vector<TestResult>{
+                                                      {kUrl3, 3, kRemote},
+                                                      {kUrl2, 2, kRemote},
+                                                  }));
+
+  web_history()->SetupFakeResponse(false, 0);
+  ContinueQueryExpectingNoResult();
+
+  web_history()->SetupFakeResponse(true, net::HTTP_OK);
+  FastForwardBy(base::Seconds(2));
+  ASSERT_EQ(2U, driver()->GetQueryResults().size());
+  EXPECT_THAT(driver()->GetQueryResults().back(),
+              MatchesQueryResult(baseline_time_,
+                                 /*reached_beginning*/ true,
+                                 std::vector<TestResult>{
+                                     {kUrl1, 1, kRemote},
+                                 }));
+}
+
+// Retry delays start at 2s and double each time, each shortened by up to 20%.
+TEST_F(BrowsingHistoryServiceRetryTest, RetryBacksOffWhileWebHistoryFails) {
+  AddHistory({{kUrl1, 1, kRemote}, {kUrl2, 2, kRemote}, {kUrl3, 3, kRemote}});
+  QueryHistory(2);
+  web_history()->SetupFakeResponse(false, 0);
+  ContinueQueryExpectingNoResult();
+
+  // The first retry runs within 1.6s-2s and fails again.
+  FastForwardBy(base::Seconds(2));
+  EXPECT_EQ(1U, driver()->GetQueryResults().size());
+
+  // The second retry runs 3.2s-4s after the first one, i.e. between 4.8s and
+  // 6s after the failed continuation.
+  web_history()->SetupFakeResponse(true, net::HTTP_OK);
+  FastForwardBy(base::Milliseconds(2700));
+  EXPECT_EQ(1U, driver()->GetQueryResults().size());
+  FastForwardBy(base::Milliseconds(1300));
+  ASSERT_EQ(2U, driver()->GetQueryResults().size());
+  EXPECT_TRUE(driver()->GetQueryResults().back().second.reached_beginning);
+}
+
+// While Web History keeps failing, the service keeps retrying and never
+// reports the failure to the driver, in particular not as `reached_beginning`.
+TEST_F(BrowsingHistoryServiceRetryTest, RetryNeverEndsPagingOnFailure) {
+  AddHistory({{kUrl1, 1, kRemote}, {kUrl2, 2, kRemote}, {kUrl3, 3, kRemote}});
+  QueryHistory(2);
+  web_history()->SetupFakeResponse(false, 0);
+  ContinueQueryExpectingNoResult();
+
+  FastForwardBy(base::Hours(10));
+  EXPECT_EQ(1U, driver()->GetQueryResults().size());
+
+  // Once Web History recovers, the next retry (at most 4h later) succeeds.
+  web_history()->SetupFakeResponse(true, net::HTTP_OK);
+  FastForwardBy(base::Hours(4));
+  ASSERT_EQ(2U, driver()->GetQueryResults().size());
+  EXPECT_TRUE(driver()->GetQueryResults().back().second.reached_beginning);
+}
+
+// After a retry makes progress, the backoff starts over at the initial delay.
+TEST_F(BrowsingHistoryServiceRetryTest, RetryBackoffResetsAfterProgress) {
+  AddHistory({{kUrl1, 1, kRemote},
+              {kUrl2, 2, kRemote},
+              {kUrl3, 3, kRemote},
+              {kUrl4, 4, kRemote},
+              {kUrl5, 5, kRemote}});
+  QueryHistory(2);
+  web_history()->SetupFakeResponse(false, 0);
+  ContinueQueryExpectingNoResult();
+  // Two failed retries, so the next delay would be 6.4s-8s without a reset.
+  FastForwardBy(base::Seconds(6));
+  EXPECT_EQ(1U, driver()->GetQueryResults().size());
+
+  // The third retry returns the next page (`kUrl3`, `kUrl2`); `kUrl1` is left.
+  web_history()->SetupFakeResponse(true, net::HTTP_OK);
+  FastForwardBy(base::Seconds(8));
+  ASSERT_EQ(2U, driver()->GetQueryResults().size());
+  EXPECT_FALSE(driver()->GetQueryResults().back().second.reached_beginning);
+
+  // The next failed continuation is retried after the initial delay again.
+  web_history()->SetupFakeResponse(false, 0);
+  ContinueQueryExpectingNoResult();
+  web_history()->SetupFakeResponse(true, net::HTTP_OK);
+  FastForwardBy(base::Seconds(2));
+  ASSERT_EQ(3U, driver()->GetQueryResults().size());
+  EXPECT_TRUE(driver()->GetQueryResults().back().second.reached_beginning);
+}
+
+// A continuation whose Web History request times out without making progress
+// is also retried.
+TEST_F(BrowsingHistoryServiceRetryTest, RetryOnRemoteTimeout) {
+  TimeoutWebHistoryService timeout;
+  ResetService(driver(), local_history(), /*web_history=*/&timeout, sync(),
+               device_info_tracker(), /*critical_action_provider=*/nullptr);
+  AddHistory({{kUrl1, 1, kLocal}, {kUrl2, 2, kLocal}, {kUrl3, 3, kLocal}});
+
+  // First page: local results only.
+  QueryHistory(2);
+  // Second page: the last local result; Web History times out.
+  driver()->RunContinuation();
+  BlockUntilHistoryProcessesPendingRequests();
+  ASSERT_TRUE(timer()->IsRunning());
+  timer()->Fire();
+  ASSERT_EQ(2U, driver()->GetQueryResults().size());
+  EXPECT_TRUE(driver()->GetQueryResults().back().second.sync_timed_out);
+
+  // Third page: no local results left, and Web History times out again. No
+  // end time moves, so the page is held back.
+  driver()->RunContinuation();
+  BlockUntilHistoryProcessesPendingRequests();
+  ASSERT_TRUE(timer()->IsRunning());
+  timer()->Fire();
+  EXPECT_EQ(2U, driver()->GetQueryResults().size());
+
+  // Web History is queried again after the initial delay.
+  EXPECT_FALSE(timer()->IsRunning());
+  FastForwardBy(base::Seconds(2));
+  EXPECT_TRUE(timer()->IsRunning());
+  EXPECT_EQ(2U, driver()->GetQueryResults().size());
+
+  // `WebHistoryService` will DCHECK if we destroy it before the observer in
+  // `BrowsingHistoryService` is removed, so reset our `BrowsingHistoryService`
+  // before `timeout` goes out of scope.
+  ResetService(driver(), /*local_history=*/nullptr, /*web_history=*/nullptr,
+               /*sync_service=*/nullptr, device_info_tracker(),
+               /*critical_action_provider=*/nullptr);
+}
+
+// A new query cancels a pending retry of the previous query.
+TEST_F(BrowsingHistoryServiceRetryTest, NewQueryCancelsPendingRetry) {
+  AddHistory({{kUrl1, 1, kRemote}, {kUrl2, 2, kRemote}, {kUrl3, 3, kRemote}});
+  QueryHistory(2);
+  web_history()->SetupFakeResponse(false, 0);
+  ContinueQueryExpectingNoResult();
+
+  web_history()->SetupFakeResponse(true, net::HTTP_OK);
+  QueryHistory(2);
+  ASSERT_EQ(2U, driver()->GetQueryResults().size());
+
+  FastForwardBy(base::Hours(5));
+  EXPECT_EQ(2U, driver()->GetQueryResults().size());
+}
+
+// `RetryPendingWebHistoryNow()` runs a waiting retry right away, without
+// waiting out the backoff delay.
+TEST_F(BrowsingHistoryServiceRetryTest,
+       RetryPendingWebHistoryNowRetriesImmediately) {
+  AddHistory({{kUrl1, 1, kRemote}, {kUrl2, 2, kRemote}, {kUrl3, 3, kRemote}});
+  QueryHistory(2);
+  web_history()->SetupFakeResponse(false, 0);
+  ContinueQueryExpectingNoResult();
+
+  web_history()->SetupFakeResponse(true, net::HTTP_OK);
+  service()->RetryPendingWebHistoryNow();
+  BlockUntilHistoryProcessesPendingRequests();
+  ASSERT_EQ(2U, driver()->GetQueryResults().size());
+  EXPECT_THAT(driver()->GetQueryResults().back(),
+              MatchesQueryResult(baseline_time_,
+                                 /*reached_beginning*/ true,
+                                 std::vector<TestResult>{
+                                     {kUrl1, 1, kRemote},
+                                 }));
+}
+
+// `RetryPendingWebHistoryNow()` resets the backoff, so if the immediate retry
+// fails too, the next one runs after the initial delay again.
+TEST_F(BrowsingHistoryServiceRetryTest,
+       RetryPendingWebHistoryNowResetsBackoff) {
+  AddHistory({{kUrl1, 1, kRemote}, {kUrl2, 2, kRemote}, {kUrl3, 3, kRemote}});
+  QueryHistory(2);
+  web_history()->SetupFakeResponse(false, 0);
+  ContinueQueryExpectingNoResult();
+  // Two failed retries, so the next delay would be 6.4s-8s without a reset.
+  FastForwardBy(base::Seconds(6));
+
+  // The immediate retry fails as well.
+  service()->RetryPendingWebHistoryNow();
+  BlockUntilHistoryProcessesPendingRequests();
+  EXPECT_EQ(1U, driver()->GetQueryResults().size());
+
+  web_history()->SetupFakeResponse(true, net::HTTP_OK);
+  FastForwardBy(base::Seconds(2));
+  ASSERT_EQ(2U, driver()->GetQueryResults().size());
+  EXPECT_TRUE(driver()->GetQueryResults().back().second.reached_beginning);
+}
+
+// `RetryPendingWebHistoryNow()` does nothing if no retry is waiting.
+TEST_F(BrowsingHistoryServiceRetryTest,
+       RetryPendingWebHistoryNowDoesNothingWithoutPendingRetry) {
+  AddHistory({{kUrl1, 1, kRemote}, {kUrl2, 2, kRemote}, {kUrl3, 3, kRemote}});
+  QueryHistory(2);
+
+  service()->RetryPendingWebHistoryNow();
+  BlockUntilHistoryProcessesPendingRequests();
+  EXPECT_EQ(1U, driver()->GetQueryResults().size());
+
+  // The query state is untouched, so the continuation returns the next page.
+  EXPECT_THAT(ContinueQuery(), MatchesQueryResult(baseline_time_,
+                                                  /*reached_beginning*/ true,
+                                                  std::vector<TestResult>{
+                                                      {kUrl1, 1, kRemote},
+                                                  }));
+}
+
+// With the kill switch off, a failed continuation returns an empty, unfinished
+// page, and the consumer has to retry.
+TEST_F(BrowsingHistoryServiceTest,
+       RetryOnRemoteFailurePagingRemoteFeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(kBrowsingHistoryRetryWebHistory);
   AddHistory({{kUrl1, 1, kRemote}, {kUrl2, 2, kRemote}, {kUrl3, 3, kRemote}});
   EXPECT_THAT(QueryHistory(2), MatchesQueryResult(baseline_time_,
                                                   /*reached_beginning*/ false,
@@ -1127,7 +1382,6 @@ TEST_F(BrowsingHistoryServiceTest, RemoveVisitsDeduplicatedEntries) {
                                baseline_time_ + base::Days(1)))));
 }
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 TEST_F(BrowsingHistoryServiceTest, IncludeActorVisits) {
   AddHistory({
       {kUrl1, 1, kRemote},
@@ -1303,8 +1557,6 @@ TEST_F(BrowsingHistoryServiceTest, ActorVisitsOnlyPagingReachesBeginning) {
                          }));
 }
 
-#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-
 TEST_F(BrowsingHistoryServiceTest, QueryDurationHistogram) {
   base::HistogramTester histogram_tester;
 
@@ -1324,8 +1576,7 @@ TEST_F(BrowsingHistoryServiceTest, QueryDurationHistogram) {
 
 TEST_F(BrowsingHistoryServiceTest, NoSyncedDevicesWhenFeatureDisabled) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({kWebHistoryUseNewApi},
-                                {kBrowsingHistoryFilterByDevice});
+  feature_list.InitAndDisableFeature(kBrowsingHistoryFilterByDevice);
 
   EXPECT_CALL(*sync()->GetMockUserSettings(), GetSelectedTypes())
       .WillRepeatedly(testing::Return(
@@ -1343,28 +1594,9 @@ TEST_F(BrowsingHistoryServiceTest, NoSyncedDevicesWhenFeatureDisabled) {
   EXPECT_THAT(service()->GetSyncedDevicesForFiltering(), IsEmpty());
 }
 
-TEST_F(BrowsingHistoryServiceTest,
-       NoSyncedDevicesWhenWebHistoryNewApiDisabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({kBrowsingHistoryFilterByDevice},
-                                {kWebHistoryUseNewApi});
-
-  EXPECT_CALL(*sync()->GetMockUserSettings(), GetSelectedTypes())
-      .WillRepeatedly(testing::Return(
-          syncer::UserSelectableTypeSet{syncer::UserSelectableType::kHistory}));
-
-  device_info_tracker()->Add(syncer::TestDeviceInfoBuilder()
-                                 .WithGuid("guid1")
-                                 .WithClientName("Device A")
-                                 .Build());
-
-  EXPECT_THAT(service()->GetSyncedDevicesForFiltering(), IsEmpty());
-}
-
 TEST_F(BrowsingHistoryServiceTest, NoSyncedDevicesWhenHistorySyncIsOff) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {kWebHistoryUseNewApi, kBrowsingHistoryFilterByDevice}, {});
+  feature_list.InitAndEnableFeature(kBrowsingHistoryFilterByDevice);
 
   EXPECT_CALL(*sync()->GetMockUserSettings(), GetSelectedTypes())
       .WillRepeatedly(testing::Return(syncer::UserSelectableTypeSet{}));
@@ -1383,8 +1615,7 @@ TEST_F(BrowsingHistoryServiceTest, NoSyncedDevicesWhenHistorySyncIsOff) {
 
 TEST_F(BrowsingHistoryServiceTest, NoSyncedDevicesWhenTrackerIsNull) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {kWebHistoryUseNewApi, kBrowsingHistoryFilterByDevice}, {});
+  feature_list.InitAndEnableFeature(kBrowsingHistoryFilterByDevice);
 
   EXPECT_CALL(*sync()->GetMockUserSettings(), GetSelectedTypes())
       .WillRepeatedly(testing::Return(
@@ -1400,8 +1631,7 @@ TEST_F(BrowsingHistoryServiceTest, NoSyncedDevicesWhenTrackerIsNull) {
 TEST_F(BrowsingHistoryServiceTest,
        SyncedDevicesAreDeduplicatedByNameAndIsLocalStatus) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {kWebHistoryUseNewApi, kBrowsingHistoryFilterByDevice}, {});
+  feature_list.InitAndEnableFeature(kBrowsingHistoryFilterByDevice);
 
   EXPECT_CALL(*sync()->GetMockUserSettings(), GetSelectedTypes())
       .WillRepeatedly(testing::Return(
@@ -1630,7 +1860,7 @@ TEST_F(BrowsingHistoryServiceTest,
        SyncedDevicesDisambiguatedByChannelWhenFeatureEnabled) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitWithFeatures(
-      {kWebHistoryUseNewApi, kBrowsingHistoryFilterByDevice,
+      {kBrowsingHistoryFilterByDevice,
        syncer::kSyncDisambiguateDeviceNamesWithChannel},
       {});
 
@@ -1787,6 +2017,13 @@ class BrowsingHistoryServiceCriticalActionsTest
 
   critical_actions::CriticalActionService* critical_action_service() {
     return critical_action_service_.get();
+  }
+
+  bool HasCriticalAction(std::string_view id) {
+    base::test::TestFuture<std::optional<critical_actions::CriticalActionEntry>>
+        future;
+    critical_action_service()->GetCriticalAction(id, future.GetCallback());
+    return future.Get().has_value();
   }
 
  private:
@@ -2065,6 +2302,126 @@ TEST_F(BrowsingHistoryServiceCriticalActionsTest,
   TestBrowsingHistoryDriver::QueryResult result = QueryHistoryAndWait();
   ASSERT_EQ(1u, result.first.size());
   EXPECT_TRUE(result.first[0].critical_actions.empty());
+}
+
+TEST_F(BrowsingHistoryServiceCriticalActionsTest,
+       RemoveVisitsDeletesAssociatedCriticalActions) {
+  base::test::ScopedFeatureList disable_grouping;
+  disable_grouping.InitAndDisableFeature(kBrowsingHistorySimilarVisitsGrouping);
+
+  const Time day1_t1 = baseline_time_ + base::Hours(1);
+  const Time day1_t2 = baseline_time_ + base::Hours(2);
+  const Time day1_other_url_time = baseline_time_ + base::Hours(3);
+  const Time day2_t1 = baseline_time_ + base::Hours(26);
+  const VisitID day1_visit1 = AddVisitAndGetId(GURL(kUrl1), day1_t1);
+  const VisitID day1_visit2 = AddVisitAndGetId(GURL(kUrl1), day1_t2);
+  const VisitID day1_other_url_visit =
+      AddVisitAndGetId(GURL(kUrl2), day1_other_url_time);
+  const VisitID day2_visit = AddVisitAndGetId(GURL(kUrl1), day2_t1);
+
+  critical_action_service()->AddCriticalAction(CreateCriticalActionEntry(
+      "action-day1-visit1", day1_t1 + base::Seconds(5), day1_visit1));
+  critical_action_service()->AddCriticalAction(CreateCriticalActionEntry(
+      "action-day1-visit2", day1_t2 + base::Seconds(5), day1_visit2));
+  critical_action_service()->AddCriticalAction(CreateCriticalActionEntry(
+      "action-day1-other-url", day1_other_url_time + base::Seconds(5),
+      day1_other_url_visit));
+  critical_action_service()->AddCriticalAction(CreateCriticalActionEntry(
+      "action-day2-visit", day2_t1 + base::Seconds(5), day2_visit));
+
+  QueryOptions options = ActorAndUserOptions();
+  options.duplicate_policy = QueryOptions::KEEP_ALL_DUPLICATES;
+  TestBrowsingHistoryDriver::QueryResult initial_result =
+      QueryHistoryAndWait(options);
+  ASSERT_EQ(3u, initial_result.first.size());
+  ASSERT_EQ(GURL(kUrl1), initial_result.first[0].url);  // Day 2 kUrl1
+  ASSERT_EQ(GURL(kUrl2), initial_result.first[1].url);  // Day 1 kUrl2
+  ASSERT_EQ(GURL(kUrl1), initial_result.first[2].url);  // Day 1 kUrl1 (merged)
+
+  // Remove the Day 1 `kUrl1` entry; its critical actions must be deleted while
+  // same-day `kUrl2` and Day 2 `kUrl1` critical actions are preserved.
+  service()->RemoveVisits({initial_result.first[2]});
+  BlockUntilHistoryProcessesPendingRequests();
+
+  EXPECT_FALSE(HasCriticalAction("action-day1-visit1"));
+  EXPECT_FALSE(HasCriticalAction("action-day1-visit2"));
+  EXPECT_TRUE(HasCriticalAction("action-day1-other-url"));
+  EXPECT_TRUE(HasCriticalAction("action-day2-visit"));
+
+  TestBrowsingHistoryDriver::QueryResult after_removal =
+      QueryHistoryAndWait(options);
+  ASSERT_EQ(2u, after_removal.first.size());
+  EXPECT_THAT(GetCriticalActionIds(after_removal.first[0]),
+              ElementsAre("action-day2-visit"));
+  EXPECT_THAT(GetCriticalActionIds(after_removal.first[1]),
+              ElementsAre("action-day1-other-url"));
+}
+
+TEST_F(BrowsingHistoryServiceCriticalActionsTest,
+       RemoveVisitsDeletesCriticalActionsForGroupedSimilarVisits) {
+  base::test::ScopedFeatureList enable_grouping;
+  enable_grouping.InitAndEnableFeature(kBrowsingHistorySimilarVisitsGrouping);
+
+  const GURL kGroupedUrl1("http://www.a.com/1");
+  const GURL kGroupedUrl2("http://www.a.com/2");
+  const GURL kUngroupedSameHostUrl("http://www.a.com/3");
+
+  const Time day1_t1 = baseline_time_ + base::Hours(1);
+  const Time day1_t2 = baseline_time_ + base::Hours(2);
+  const Time day1_t3 = baseline_time_ + base::Hours(3);
+  const Time day2_t1 = baseline_time_ + base::Hours(26);
+
+  const VisitID day1_grouped_visit1 = AddVisitAndGetId(
+      kGroupedUrl1, day1_t1, /*is_actor_visit=*/true, u"Shared Title");
+  const VisitID day1_grouped_visit2 = AddVisitAndGetId(
+      kGroupedUrl2, day1_t2, /*is_actor_visit=*/true, u"Shared Title");
+  const VisitID day1_ungrouped_visit =
+      AddVisitAndGetId(kUngroupedSameHostUrl, day1_t3, /*is_actor_visit=*/true,
+                       u"Distinct Title");
+  const VisitID day2_visit = AddVisitAndGetId(
+      kGroupedUrl1, day2_t1, /*is_actor_visit=*/true, u"Shared Title");
+
+  critical_action_service()->AddCriticalAction(CreateCriticalActionEntry(
+      "action-day1-grouped-1", day1_t1 + base::Seconds(5),
+      day1_grouped_visit1));
+  critical_action_service()->AddCriticalAction(CreateCriticalActionEntry(
+      "action-day1-grouped-2", day1_t2 + base::Seconds(5),
+      day1_grouped_visit2));
+  critical_action_service()->AddCriticalAction(CreateCriticalActionEntry(
+      "action-day1-ungrouped", day1_t3 + base::Seconds(5),
+      day1_ungrouped_visit));
+  critical_action_service()->AddCriticalAction(CreateCriticalActionEntry(
+      "action-day2-visit", day2_t1 + base::Seconds(5), day2_visit));
+
+  QueryOptions options = ActorAndUserOptions();
+  options.duplicate_policy = QueryOptions::KEEP_ALL_DUPLICATES;
+  TestBrowsingHistoryDriver::QueryResult initial_result =
+      QueryHistoryAndWait(options);
+  ASSERT_EQ(3u, initial_result.first.size());
+  ASSERT_EQ(kGroupedUrl1, initial_result.first[0].url);           // Day 2
+  ASSERT_EQ(kUngroupedSameHostUrl, initial_result.first[1].url);  // Day 1 (/3)
+  ASSERT_EQ(kGroupedUrl2, initial_result.first[2].url);  // Day 1 (/2 + /1)
+  ASSERT_THAT(GetCriticalActionIds(initial_result.first[2]),
+              ElementsAre("action-day1-grouped-2", "action-day1-grouped-1"));
+
+  // Remove the grouped Day 1 entry; critical actions across all grouped URLs in
+  // `entry.all_timestamps` must be deleted while same-day ungrouped and Day 2
+  // critical actions are preserved.
+  service()->RemoveVisits({initial_result.first[2]});
+  BlockUntilHistoryProcessesPendingRequests();
+
+  EXPECT_FALSE(HasCriticalAction("action-day1-grouped-1"));
+  EXPECT_FALSE(HasCriticalAction("action-day1-grouped-2"));
+  EXPECT_TRUE(HasCriticalAction("action-day1-ungrouped"));
+  EXPECT_TRUE(HasCriticalAction("action-day2-visit"));
+
+  TestBrowsingHistoryDriver::QueryResult after_removal =
+      QueryHistoryAndWait(options);
+  ASSERT_EQ(2u, after_removal.first.size());
+  EXPECT_THAT(GetCriticalActionIds(after_removal.first[0]),
+              ElementsAre("action-day2-visit"));
+  EXPECT_THAT(GetCriticalActionIds(after_removal.first[1]),
+              ElementsAre("action-day1-ungrouped"));
 }
 
 }  // namespace

@@ -99,8 +99,6 @@
 # tags: [ unsafe-webgpu-disabled unsafe-webgpu-enabled ]
 # Clang coverage
 # tags: [ clang-coverage no-clang-coverage ]
-# Skia Graphite
-# tags: [ graphite-enabled graphite-disabled ]
 # Memory capacity
 # tags: [ memory_lt_16gb memory_ge_16gb ]
 # results: [ Failure RetryOnFailure Skip Slow ]
@@ -373,7 +371,6 @@ crbug.com/486121429 [ linux intel ] Pixel_SVGHuge [ Slow ]
 crbug.com/486121429 [ linux amd ] Pixel_SVGHuge [ Slow ]
 
 # Mac Asan timeouts
-crbug.com/338200323 crbug.com/479387364 [ mac angle-metal asan passthrough ] Pixel_WebGLSadCanvas [ Failure ]
 crbug.com/338200323 [ sonoma angle-metal asan passthrough ] Pixel_OffscreenCanvasWebGLSoftwareCompositing [ Slow ]
 crbug.com/338200323 [ sonoma angle-metal asan passthrough ] Pixel_OffscreenCanvasWebGLSoftwareCompositingWorker [ Slow ]
 crbug.com/338200323 [ mac angle-metal asan passthrough ] Pixel_OffscreenCanvasTransferToImageBitmapSoftwareCompositing [ Slow ]
@@ -455,8 +452,6 @@ crbug.com/40935289 crbug.com/581012244 [ angle-vulkan arm fuchsia web-engine-she
 crbug.com/40935289 [ fuchsia web-engine-shell ] Pixel_Video_HEVC [ Failure ]
 crbug.com/519220175 [ angle-swiftshader fuchsia web-engine-shell ] Pixel_ReflectedDiv [ Failure ]
 
-# Flaky on Mac ASAN
-crbug.com/372055518 [ angle-metal asan mac ] Pixel_WebGLReadPixelsTabSwitch_SoftwareCompositing [ Failure ]
 
 
 # Win/AMD RX 7600 failures
@@ -476,9 +471,6 @@ crbug.com/402171652 [ win11 amd-0x7480 ] Pixel_DirectComposition_Video_VP9_BGRA 
 # crbug.com/402171652 [ win11 amd-0x150e ] Pixel_DirectComposition_Video_VP9_BGRA [ Failure ]
 # crbug.com/402429382 [ win11 amd-0x150e ] Pixel_ReflectedDiv [ Failure ]
 
-# Win11/GTX 1660 experimental flaky failures when going to 610.74
-crbug.com/543955581 [ win11 nvidia-0x2184 nvidia_ge_32.0.16.1074 ] Pixel_Video_Context_Loss_MP4 [ RetryOnFailure ]
-crbug.com/543955581 [ win11 nvidia-0x2184 nvidia_ge_32.0.16.1074 ] Pixel_Video_Context_Loss_VP9 [ RetryOnFailure ]
 
 
 # Failures on all Mac and Windows bots running these tests
@@ -545,22 +537,22 @@ crbug.com/558993697 [ android android-pixel-11-pro-xl android-webview-instrument
 crbug.com/558993697 [ android android-pixel-11-pro-xl android-webview-instrumentation ] Pixel_WebGLWebCodecsBreakoutBoxDisplaysFrame [ Failure ]
 
 # MeetEffects failures
+crbug.com/286989320 [ win nvidia ] Pixel_MeetEffects_ar_effect_rainbow_wig_and_eyelashes [ Failure Slow ]
+crbug.com/286989320 [ win intel target-cpu-64 ] Pixel_MeetEffects_ar_effect_rainbow_wig_and_eyelashes [ Failure Slow ]
 crbug.com/286989320 [ linux nvidia ] Pixel_MeetEffects_ar_effect_rainbow_wig_and_eyelashes [ Failure Slow ]
 crbug.com/286989320 [ linux amd-0x7340 ] Pixel_MeetEffects_ar_effect_rainbow_wig_and_eyelashes [ Failure Slow ]
 crbug.com/286989320 [ mac no-clang-coverage no-asan  ] Pixel_MeetEffects_ar_effect_rainbow_wig_and_eyelashes [ Failure Slow ]
 crbug.com/466128059 [ mac apple-angle-metal-renderer:-apple-m2 no-clang-coverage no-asan release ] Pixel_MeetEffects_background_replace_modern_indian_living_room [ RetryOnFailure Slow ]
 crbug.com/466128059 [ mac apple-angle-metal-renderer:-apple-m3 no-clang-coverage no-asan release ] Pixel_MeetEffects_background_replace_modern_indian_living_room [ RetryOnFailure Slow ]
 crbug.com/466128059 [ mac apple-angle-metal-renderer:-apple-m3 no-clang-coverage no-asan release ] Pixel_MeetEffects_web_gpu_background_blur_gpu_mid [ RetryOnFailure Slow ]
-crbug.com/545524954 [ win target-cpu-32 ] Pixel_MeetEffects_ar_effect_rainbow_wig_and_eyelashes [ Failure ]
 crbug.com/579078928 [ win target-cpu-32 ] Pixel_MeetEffects_web_gpu_background_blur_gpu_mid [ Failure ]
+crbug.com/579078928 [ win target-cpu-32 ] Pixel_MeetEffects_center_me [ RetryOnFailure ]
+crbug.com/579078928 [ win target-cpu-32 ] Pixel_MeetEffects_background_replace_modern_indian_living_room [ RetryOnFailure ]
 
 # Mac AMD flaky directory failures
 crbug.com/444653106 [ mac amd-0x7340 renderer-graphite-dawn-metal ] Pixel_CSSFilterEffects [ Slow ]
 crbug.com/444653106 [ mac amd-0x7340 renderer-graphite-dawn-metal ] Pixel_CSSFilterEffects_NoOverlays [ Slow ]
 
-# Flaky all white image on multiple platforms
-crbug.com/510186413 [ linux ] Pixel_PaintWorkletTransform [ RetryOnFailure ]
-crbug.com/510186413 [ win ] Pixel_PaintWorkletTransform [ RetryOnFailure ]
 
 # Flakily loses DevTools websocket connection during browser startup.
 crbug.com/536089774 [ android android-pixel-10 android-webview-instrumentation ] Pixel_Video_MP4_FourColors_Aspect_4x3 [ RetryOnFailure ]
@@ -581,10 +573,8 @@ crbug.com/563391402 [ linux nvidia-0x2783 display-server-wayland ] Pixel_Offscre
 crbug.com/563391402 [ linux nvidia-0x2783 display-server-wayland ] Pixel_OffscreenCanvasUnaccelerated2DGPUCompositingWorker [ Failure ]
 
 # Flaky ServiceFontManager NOTREACHED crash on Mac Release builds
-crbug.com/579448963 [ mac no-asan release ] Pixel_WebGLGreenTriangle_NotInOverlay_AA_Alpha [ RetryOnFailure ]
+crbug.com/579448963 [ amd-0x67ef arch-x86_64 memory_ge_16gb no-asan no-clang-coverage release sonoma ] Pixel_WebGLGreenTriangle_NotInOverlay_AA_Alpha [ RetryOnFailure ]
 crbug.com/579448963 [ mac apple-angle-metal-renderer:-apple-m2 asan ] Pixel_WebGLGreenTriangle_NotInOverlay_AA_Alpha [ Failure ]
-crbug.com/579448963 [ mac amd-0x7340 no-asan release ] Pixel_WebGLGreenTriangle_NotInOverlay_NoAA_Alpha [ RetryOnFailure ]
-crbug.com/579448963 [ mac amd-0x7340 no-asan release ] Pixel_WebGLGreenTriangle_NotInOverlay_NoAA_NoAlpha [ RetryOnFailure ]
 
 crbug.com/582552066 [ android android-pixel-4 ] Pixel_Video_HEVC [ RetryOnFailure ]
 

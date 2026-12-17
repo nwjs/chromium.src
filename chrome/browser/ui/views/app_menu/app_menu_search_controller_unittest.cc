@@ -4,43 +4,64 @@
 
 #include "chrome/browser/ui/views/app_menu/app_menu_search_controller.h"
 
+#include <array>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/memory/weak_ptr.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/gtest_util.h"
+#include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_command_line.h"
+#include "base/test/scoped_feature_list.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/app/vector_icons/vector_icons.h"
+#include "chrome/browser/bookmarks/bookmark_merged_surface_service.h"
+#include "chrome/browser/bookmarks/bookmark_merged_surface_service_factory.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
+#include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
+#include "chrome/browser/ui/tabs/recent_tabs_builder.h"
+#include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/views/app_menu/action_app_menu_test_base.h"
 #include "chrome/browser/ui/views/app_menu/app_menu_action_item.h"
 #include "chrome/browser/ui/views/app_menu/app_menu_search_bar_view.h"
 #include "chrome/browser/ui/views/app_menu/app_menu_search_item.h"
+#include "chrome/browser/ui/views/app_menu/bookmarks_dynamic_menu.h"
+#include "chrome/browser/ui/views/app_menu/recent_tabs_dynamic_menu.h"
+#include "chrome/common/chrome_switches.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/testing_browser_process_death_test_mixin.h"
+#include "chrome/test/base/testing_profile.h"
 #include "chrome/test/views/chrome_views_test_base.h"
+#include "components/bookmarks/browser/bookmark_model.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/actions/actions.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/image_model.h"
+#include "ui/gfx/range/range.h"
 #include "ui/views/controls/button/button.h"
 #include "ui/views/test/button_test_api.h"
+#include "url/gurl.h"
 
 namespace {
 
+// Every search results tree ends with a divider and the "Search in settings"
+// row.
+constexpr size_t kSettingsSearchRowCount = 2;
+
 class MockDelegate : public AppMenuSearchController::Delegate {
  public:
-  MOCK_METHOD(void,
-              ShowSearchResults,
-              (actions::ActionItem*, std::unique_ptr<actions::ActionItem>),
-              (override));
-  MOCK_METHOD(void,
-              RestoreMenu,
-              (std::unique_ptr<actions::ActionItem>),
-              (override));
+  MOCK_METHOD(void, ShowSearchResults, (actions::ActionItem*), (override));
+  MOCK_METHOD(void, RestoreMenu, (), (override));
+  MOCK_METHOD(void, OpenSettingsSearch, (std::u16string_view), (override));
 };
 
 class AppMenuSearchControllerTest
@@ -63,21 +84,130 @@ class AppMenuSearchControllerTest
   }
 
  protected:
-  bool IsBackButtonVisible() {
-    return search_bar_
-        ->GetViewByElementId(AppMenuSearchBarView::kBackButtonElementId)
-        ->GetVisible();
+  void AddAction(actions::ActionId id, std::u16string_view text) {
+    menu_root_->AddChild(
+        actions::ActionItem::Builder().SetActionId(id).SetText(text).Build());
   }
 
-  // `scope_` must be declared before `menu_root_` so that underlying delegate
-  // ActionItems outlive any IndirectActionItems stored in `menu_root_`.
+  void PopulateSections(std::u16string_view prefix,
+                        int actions,
+                        int bookmarks,
+                        int tab_groups,
+                        int recent_tabs) {
+    for (int i = 0; i < actions; ++i) {
+      AddAction(kActionNewTab,
+                base::StrCat({prefix, u" Action ", base::NumberToString16(i)}));
+    }
+    auto add_submenu = [&](actions::ActionId id, std::u16string_view title,
+                           std::u16string_view label, int count) {
+      if (!count) {
+        return;
+      }
+      auto submenu =
+          actions::ActionItem::Builder().SetActionId(id).SetText(title).Build();
+      for (int i = 0; i < count; ++i) {
+        submenu->AddChild(
+            actions::ActionItem::Builder()
+                .SetText(base::StrCat(
+                    {prefix, u" ", label, u" ", base::NumberToString16(i)}))
+                .Build());
+      }
+      menu_root_->AddChild(std::move(submenu));
+    };
+    add_submenu(kActionBookmarksSubmenu, u"Bookmarks", u"Bookmark", bookmarks);
+    add_submenu(kActionSavedTabGroupsSubmenu, u"Tab Groups", u"Group",
+                tab_groups);
+    if (recent_tabs > 0) {
+      auto submenu = actions::ActionItem::Builder()
+                         .SetActionId(kActionRecentTabsSubmenu)
+                         .SetText(u"History")
+                         .Build();
+      std::vector<RecentTabItem> tabs;
+      for (int i = 0; i < recent_tabs; ++i) {
+        RecentTabItem tab(
+            RecentTabItem::Type::kTab,
+            base::StrCat({prefix, u" Tab ", base::NumberToString16(i)}));
+        tab.set_url(GURL("https://example.com/" + base::NumberToString(i)));
+        tabs.push_back(std::move(tab));
+      }
+      recent_tabs_menu_.CreateRecentTabsActionForTesting(submenu.get(), tabs);
+      menu_root_->AddChild(std::move(submenu));
+    }
+  }
+  // `scope_` and `recent_tabs_menu_` must be declared before `menu_root_` so
+  // that underlying delegate ActionItems and the recent tab actions bound to
+  // `recent_tabs_menu_` outlive the actions stored in `menu_root_`.
   std::unique_ptr<actions::ActionItem> scope_;
+  testing::NiceMock<MockBrowserWindowInterface> mock_window_;
+  testing::NiceMock<MockAppMenuDragAndDropHost> mock_host_;
+  RecentTabsDynamicMenu recent_tabs_menu_{&mock_window_, &mock_host_};
   std::unique_ptr<actions::ActionItem> menu_root_;
   std::unique_ptr<AppMenuSearchBarView> search_bar_;
   // A StrictMock, so tests fail on any delegate call they don't expect.
   testing::StrictMock<MockDelegate> delegate_;
   std::unique_ptr<AppMenuSearchController> controller_;
 };
+
+RecentTabItem MakeRecentTab(std::u16string title, std::string_view url) {
+  RecentTabItem tab(RecentTabItem::Type::kTab, std::move(title));
+  tab.set_url(GURL(url));
+  return tab;
+}
+
+struct SettledMetricsExpectation {
+  std::optional<bool> has_results;
+  int result_count = 0;
+  std::array<bool, 4> cap_hits = {false, false, false, false};
+  std::optional<int> selected_chars;
+  std::optional<int> selected_words;
+  std::optional<int> no_results_chars;
+  std::optional<int> no_results_words;
+};
+
+void ExpectSettledMetrics(const base::HistogramTester& tester,
+                          const SettledMetricsExpectation& expected) {
+  constexpr std::array<const char*, 4> kCapHistograms = {
+      "WrenchMenu.Search.SectionCapHit.Actions",
+      "WrenchMenu.Search.SectionCapHit.Bookmarks",
+      "WrenchMenu.Search.SectionCapHit.TabGroups",
+      "WrenchMenu.Search.SectionCapHit.RecentTabs",
+  };
+  auto expect_optional = [&](const char* name, std::optional<int> value) {
+    if (value.has_value()) {
+      tester.ExpectUniqueSample(name, *value, 1);
+    } else {
+      tester.ExpectTotalCount(name, 0);
+    }
+  };
+
+  if (!expected.has_results.has_value()) {
+    tester.ExpectTotalCount("WrenchMenu.Search.HasResults", 0);
+    tester.ExpectTotalCount("WrenchMenu.Search.ResultCount", 0);
+    for (const char* name : kCapHistograms) {
+      tester.ExpectTotalCount(name, 0);
+    }
+  } else {
+    tester.ExpectUniqueSample("WrenchMenu.Search.HasResults",
+                              *expected.has_results, 1);
+    tester.ExpectUniqueSample("WrenchMenu.Search.ResultCount",
+                              expected.result_count, 1);
+    for (size_t i = 0; i < kCapHistograms.size(); ++i) {
+      if (*expected.has_results) {
+        tester.ExpectUniqueSample(kCapHistograms[i], expected.cap_hits[i], 1);
+      } else {
+        tester.ExpectTotalCount(kCapHistograms[i], 0);
+      }
+    }
+  }
+  expect_optional("WrenchMenu.Search.QueryLength.Chars.Selected",
+                  expected.selected_chars);
+  expect_optional("WrenchMenu.Search.QueryLength.Words.Selected",
+                  expected.selected_words);
+  expect_optional("WrenchMenu.Search.QueryLength.Chars.NoResults",
+                  expected.no_results_chars);
+  expect_optional("WrenchMenu.Search.QueryLength.Words.NoResults",
+                  expected.no_results_words);
+}
 
 TEST_F(AppMenuSearchControllerTest, InitializeSearchIndexOnlyOnce) {
   menu_root_->AddChild(actions::ActionItem::Builder()
@@ -97,6 +227,277 @@ TEST_F(AppMenuSearchControllerTest, InitializeSearchIndexOnlyOnce) {
 #if !BUILDFLAG(IS_CHROMEOS)
   EXPECT_CHECK_DEATH(controller_->InitializeSearchIndex());
 #endif
+}
+
+TEST_F(AppMenuSearchControllerTest, InitializeSearchIndexRecordsMetrics) {
+  menu_root_->AddChild(actions::ActionItem::Builder()
+                           .SetActionId(kActionNewTab)
+                           .SetText(u"New Tab")
+                           .Build());
+  menu_root_->AddChild(actions::ActionItem::Builder()
+                           .SetActionId(kActionPrint)
+                           .SetText(u"Print")
+                           .Build());
+  // Disabled items are excluded from the corpus.
+  menu_root_->AddChild(actions::ActionItem::Builder()
+                           .SetActionId(kActionRestoreTab)
+                           .SetText(u"Restore Tab")
+                           .SetEnabled(false)
+                           .Build());
+
+  base::HistogramTester histogram_tester;
+  controller_->InitializeSearchIndex();
+
+  histogram_tester.ExpectUniqueSample("WrenchMenu.Search.CorpusSize", 2, 1);
+  histogram_tester.ExpectTotalCount(
+      "WrenchMenu.Search.IndexInitializationTime",
+      base::TimeTicks::IsHighResolution() ? 1 : 0);
+}
+
+TEST_F(AppMenuSearchControllerTest,
+       InitializeSearchIndexRecordsZeroCorpusSizeWhenEmpty) {
+  base::HistogramTester histogram_tester;
+  controller_->InitializeSearchIndex();
+
+  histogram_tester.ExpectUniqueSample("WrenchMenu.Search.CorpusSize", 0, 1);
+  histogram_tester.ExpectTotalCount(
+      "WrenchMenu.Search.IndexInitializationTime",
+      base::TimeTicks::IsHighResolution() ? 1 : 0);
+}
+
+TEST_F(AppMenuSearchControllerTest, SearchRecordsQueryLatencyForValidQueries) {
+  menu_root_->AddChild(actions::ActionItem::Builder()
+                           .SetActionId(kActionNewTab)
+                           .SetText(u"New Tab")
+                           .Build());
+  controller_->InitializeSearchIndex();
+
+  base::HistogramTester histogram_tester;
+  EXPECT_NE(controller_->Search(u"New"), nullptr);
+  EXPECT_NE(controller_->Search(u"zzzzz"), nullptr);
+
+  histogram_tester.ExpectTotalCount(
+      "WrenchMenu.Search.QueryLatency",
+      base::TimeTicks::IsHighResolution() ? 2 : 0);
+}
+
+TEST_F(AppMenuSearchControllerTest,
+       SearchDoesNotRecordQueryLatencyBelowMinQueryLength) {
+  menu_root_->AddChild(actions::ActionItem::Builder()
+                           .SetActionId(kActionNewTab)
+                           .SetText(u"New Tab")
+                           .Build());
+  controller_->InitializeSearchIndex();
+
+  base::HistogramTester histogram_tester;
+  EXPECT_EQ(controller_->Search(u""), nullptr);
+  EXPECT_EQ(controller_->Search(u"N"), nullptr);
+  EXPECT_EQ(controller_->Search(u"  N  "), nullptr);
+
+  histogram_tester.ExpectTotalCount("WrenchMenu.Search.QueryLatency", 0);
+}
+
+TEST_F(AppMenuSearchControllerTest, SearchTruncatesQueryAtMaxLength) {
+  constexpr size_t kMax = AppMenuSearchBarView::kMaxQueryLength;
+  const std::u16string title(kMax, u'a');
+  menu_root_->AddChild(actions::ActionItem::Builder()
+                           .SetActionId(kActionNewTab)
+                           .SetText(title)
+                           .Build());
+  controller_->InitializeSearchIndex();
+
+  // A query longer than kMaxQueryLength is truncated to kMaxQueryLength before
+  // matching and passing to the settings search fallback.
+  const std::unique_ptr<actions::ActionItem> results =
+      controller_->Search(title + u"extra");
+  ASSERT_NE(results, nullptr);
+  const auto& children = results->GetChildren().children();
+  ASSERT_EQ(children.size(), 1u + kSettingsSearchRowCount);
+  EXPECT_EQ(children[0]->GetActionItem()->GetText(), title);
+
+  EXPECT_CALL(delegate_, OpenSettingsSearch(std::u16string_view(title)));
+  children.back()->GetActionItem()->InvokeAction();
+
+  // Truncation does not split a UTF-16 surrogate pair at the boundary.
+  const std::u16string prefix(kMax - 1, u'b');
+  const std::unique_ptr<actions::ActionItem> emoji_results =
+      controller_->Search(prefix + u"\U0001F600");
+  ASSERT_NE(emoji_results, nullptr);
+  EXPECT_CALL(delegate_, OpenSettingsSearch(std::u16string_view(prefix)));
+  emoji_results->GetChildren()
+      .children()
+      .back()
+      ->GetActionItem()
+      ->InvokeAction();
+
+  // Trailing whitespace exposed by truncation is trimmed before checking the
+  // minimum query length.
+  EXPECT_EQ(controller_->Search(u"a" + std::u16string(kMax, u' ') + u"z"),
+            nullptr);
+}
+
+TEST_F(AppMenuSearchControllerTest,
+       SettledQueryMetricsEmittedOnceOnSelectionWithoutPrefixSpam) {
+  AddAction(kActionNewTab, u"New Tab");
+  AddAction(kActionNewWindow, u"New Window");
+  AddAction(kActionPrint, u"Print");
+  controller_->InitializeSearchIndex();
+
+  base::HistogramTester histogram_tester;
+  EXPECT_CALL(delegate_, ShowSearchResults(testing::NotNull()))
+      .Times(testing::AnyNumber());
+
+  // Typing prefix by prefix must not emit settled query metrics.
+  for (std::u16string_view prefix :
+       {u"N", u"Ne", u"New", u"New ", u"New T", u"  New   Tab  "}) {
+    search_bar_->SetText(prefix);
+  }
+  ExpectSettledMetrics(histogram_tester, {});
+
+  controller_->OnSearchResultSelected(WrenchMenuSearchResultCategory::kAction);
+  // "New   Tab" (trimmed) has 9 UTF-16 chars and 2 words.
+  ExpectSettledMetrics(histogram_tester, {.has_results = true,
+                                          .result_count = 1,
+                                          .selected_chars = 9,
+                                          .selected_words = 2});
+
+  // Repeated selection (e.g. repeatable zoom action) and closing the menu do
+  // not double-log the already settled query.
+  controller_->OnSearchResultSelected(WrenchMenuSearchResultCategory::kAction);
+  controller_.reset();
+  histogram_tester.ExpectTotalCount("WrenchMenu.Search.HasResults", 1);
+  histogram_tester.ExpectTotalCount(
+      "WrenchMenu.Search.QueryLength.Chars.Selected", 1);
+}
+
+TEST_F(AppMenuSearchControllerTest, SettledQueryMetricsEmittedOnClear) {
+  AddAction(kActionNewTab, u"New Tab");
+  AddAction(kActionNewWindow, u"New Window");
+  controller_->InitializeSearchIndex();
+
+  base::HistogramTester histogram_tester;
+  EXPECT_CALL(delegate_, ShowSearchResults(testing::NotNull()));
+  EXPECT_CALL(delegate_, RestoreMenu());
+
+  search_bar_->SetText(u"New");
+  search_bar_->SetText(std::u16string());
+  ExpectSettledMetrics(histogram_tester,
+                       {.has_results = true, .result_count = 2});
+
+  // Closing after clear does not double-log.
+  controller_.reset();
+  histogram_tester.ExpectTotalCount("WrenchMenu.Search.HasResults", 1);
+}
+
+TEST_F(AppMenuSearchControllerTest,
+       SettledQueryMetricsEmittedOnCloseWithResults) {
+  AddAction(kActionPrint, u"Print");
+  controller_->InitializeSearchIndex();
+
+  base::HistogramTester histogram_tester;
+  EXPECT_CALL(delegate_, ShowSearchResults(testing::NotNull()));
+
+  search_bar_->SetText(u"Print");
+  controller_.reset();
+  ExpectSettledMetrics(histogram_tester,
+                       {.has_results = true, .result_count = 1});
+}
+
+TEST_F(AppMenuSearchControllerTest,
+       SettledQueryMetricsEmittedOnNoResultsClearAndClose) {
+  AddAction(kActionNewTab, u"New Tab");
+  controller_->InitializeSearchIndex();
+
+  base::HistogramTester histogram_tester;
+  EXPECT_CALL(delegate_, ShowSearchResults(testing::NotNull())).Times(2);
+  EXPECT_CALL(delegate_, RestoreMenu());
+
+  // Cleared zero-result query ("no   such   item": 16 UTF-16 chars, 3 words).
+  search_bar_->SetText(u"  no   such   item  ");
+  search_bar_->SetText(std::u16string());
+  ExpectSettledMetrics(histogram_tester, {.has_results = false,
+                                          .result_count = 0,
+                                          .no_results_chars = 16,
+                                          .no_results_words = 3});
+
+  // Closed zero-result query ("zzzzz": 5 UTF-16 chars, 1 word).
+  search_bar_->SetText(u"zzzzz");
+  controller_.reset();
+
+  histogram_tester.ExpectUniqueSample("WrenchMenu.Search.HasResults", false, 2);
+  histogram_tester.ExpectUniqueSample("WrenchMenu.Search.ResultCount", 0, 2);
+  histogram_tester.ExpectTotalCount("WrenchMenu.Search.SectionCapHit.Actions",
+                                    0);
+  EXPECT_THAT(histogram_tester.GetAllSamples(
+                  "WrenchMenu.Search.QueryLength.Chars.NoResults"),
+              testing::ElementsAre(base::Bucket(5, 1), base::Bucket(16, 1)));
+  EXPECT_THAT(histogram_tester.GetAllSamples(
+                  "WrenchMenu.Search.QueryLength.Words.NoResults"),
+              testing::ElementsAre(base::Bucket(1, 1), base::Bucket(3, 1)));
+}
+
+TEST_F(AppMenuSearchControllerTest, SettledQueryMetricsAllSectionCapsHit) {
+  PopulateSections(u"Item", /*actions=*/7, /*bookmarks=*/4, /*tab_groups=*/4,
+                   /*recent_tabs=*/4);
+  controller_->InitializeSearchIndex();
+
+  base::HistogramTester histogram_tester;
+  EXPECT_CALL(delegate_, ShowSearchResults(testing::NotNull()));
+
+  search_bar_->SetText(u"Item");
+  controller_->OnSearchResultSelected(WrenchMenuSearchResultCategory::kAction);
+  ExpectSettledMetrics(histogram_tester, {.has_results = true,
+                                          .result_count = 15,
+                                          .cap_hits = {true, true, true, true},
+                                          .selected_chars = 4,
+                                          .selected_words = 1});
+}
+
+TEST_F(AppMenuSearchControllerTest, SettledQueryMetricsPartialSectionCapsHit) {
+  // Exactly at Actions cap (6) and TabGroups cap (3); below Bookmarks (2) and
+  // RecentTabs (0).
+  PopulateSections(u"Alpha", /*actions=*/6, /*bookmarks=*/2, /*tab_groups=*/3,
+                   /*recent_tabs=*/0);
+  controller_->InitializeSearchIndex();
+
+  base::HistogramTester histogram_tester;
+  EXPECT_CALL(delegate_, ShowSearchResults(testing::NotNull()));
+
+  search_bar_->SetText(u"Alpha");
+  controller_.reset();
+  ExpectSettledMetrics(histogram_tester,
+                       {.has_results = true,
+                        .result_count = 11,
+                        .cap_hits = {true, false, true, false}});
+}
+
+TEST_F(AppMenuSearchControllerTest, SettledQueryMetricsShortQueryDoesNotLog) {
+  AddAction(kActionNewTab, u"New Tab");
+  controller_->InitializeSearchIndex();
+
+  base::HistogramTester histogram_tester;
+  search_bar_->SetText(u"N");
+  search_bar_->SetText(std::u16string());
+  search_bar_->SetText(u" N ");
+  controller_.reset();
+  ExpectSettledMetrics(histogram_tester, {});
+}
+
+TEST_F(AppMenuSearchControllerTest,
+       SettledQueryMetricsShorteningBelowMinLengthKeepsPreviousQuery) {
+  AddAction(kActionNewTab, u"New Tab");
+  controller_->InitializeSearchIndex();
+
+  base::HistogramTester histogram_tester;
+  EXPECT_CALL(delegate_, ShowSearchResults(testing::NotNull()));
+
+  search_bar_->SetText(u"New Tab");
+  search_bar_->SetText(u"N");
+  controller_->OnSearchResultSelected(WrenchMenuSearchResultCategory::kAction);
+  ExpectSettledMetrics(histogram_tester, {.has_results = true,
+                                          .result_count = 1,
+                                          .selected_chars = 7,
+                                          .selected_words = 2});
 }
 
 TEST_F(AppMenuSearchControllerTest, FlattenHierarchyFiltering) {
@@ -264,6 +665,85 @@ TEST_F(AppMenuSearchControllerTest, SubmenusAndBreadcrumbs) {
   EXPECT_EQ(items[1]->GetSecondaryText(), u"Work");
 }
 
+TEST_F(AppMenuSearchControllerTest,
+       SearchContextKeyOverridesSubmenuBreadcrumb) {
+  auto profile_submenu = actions::ActionItem::Builder()
+                             .SetActionId(kActionProfileSubmenu)
+                             .SetText(u"Person 1")
+                             .Build();
+
+  profile_submenu->AddChild(actions::ActionItem::Builder()
+                                .SetActionId(kActionManageGoogleAccount)
+                                .SetText(u"Manage your Google Account")
+                                .Build());
+
+  auto other_profile =
+      actions::ActionItem::Builder().SetText(u"Person 2").Build();
+  other_profile->SetProperty(AppMenuActionItem::kSearchContextKey,
+                             u"Other Chrome profiles");
+  profile_submenu->AddChild(std::move(other_profile));
+
+  menu_root_->AddChild(std::move(profile_submenu));
+
+  controller_->InitializeSearchIndex();
+
+  const auto& items = controller_->search_items_for_testing();
+  ASSERT_EQ(items.size(), 2u);
+
+  EXPECT_EQ(items[0]->GetTitle(), u"Manage your Google Account");
+  EXPECT_EQ(items[0]->GetSecondaryText(), u"Person 1");
+
+  EXPECT_EQ(items[1]->GetTitle(), u"Person 2");
+  EXPECT_EQ(items[1]->GetSecondaryText(), u"Other Chrome profiles");
+}
+
+TEST_F(AppMenuSearchControllerTest,
+       ExtractsDomainFromBookmarkUrlAsSecondaryText) {
+  TestingProfile profile;
+  BookmarkModelFactory::GetInstance()->SetTestingFactory(
+      &profile, BookmarkModelFactory::GetDefaultFactory());
+  BookmarkMergedSurfaceServiceFactory::GetInstance()->SetTestingFactory(
+      &profile, BookmarkMergedSurfaceServiceFactory::GetDefaultFactory());
+
+  bookmarks::BookmarkModel* model =
+      BookmarkModelFactory::GetForBrowserContext(&profile);
+  ASSERT_TRUE(model);
+  model->LoadEmptyForTest();
+
+  BookmarkMergedSurfaceService* service =
+      BookmarkMergedSurfaceServiceFactory::GetForProfile(&profile);
+  ASSERT_TRUE(service);
+  service->LoadForTesting({});
+
+  const bookmarks::BookmarkNode* work_folder =
+      model->AddFolder(model->bookmark_bar_node(), 0, u"Work");
+  model->AddURL(work_folder, 0, u"Google Doc",
+                GURL("https://www.google.com/docs/document/d/123"));
+  model->AddFolder(model->bookmark_bar_node(), 1, u"Empty Folder");
+
+  testing::NiceMock<MockBrowserWindowInterface> mock_window;
+  ON_CALL(mock_window, GetProfile()).WillByDefault(testing::Return(&profile));
+  testing::NiceMock<MockAppMenuDragAndDropHost> mock_host;
+
+  BookmarksDynamicMenu bookmarks_menu(&mock_window, &mock_host);
+  auto bookmarks_submenu = actions::ActionItem::Builder()
+                               .SetActionId(kActionBookmarksSubmenu)
+                               .SetText(u"Bookmarks and lists")
+                               .Build();
+  bookmarks_menu.BuildBookmarksActions(bookmarks_submenu.get());
+  menu_root_->AddChild(std::move(bookmarks_submenu));
+
+  controller_->InitializeSearchIndex();
+
+  const auto& items = controller_->search_items_for_testing();
+  ASSERT_EQ(items.size(), 1u);
+  EXPECT_EQ(items[0]->GetTitle(), u"Google Doc");
+  EXPECT_EQ(items[0]->GetType(), AppMenuSearchItem::Type::kBookmark);
+  EXPECT_EQ(items[0]->GetSecondaryText(), u"google.com");
+
+  menu_root_->ResetActionList();
+}
+
 TEST_F(AppMenuSearchControllerTest, ZoomSubmenuAndTooltips) {
   auto zoom_submenu = actions::ActionItem::Builder()
                           .SetActionId(kActionZoomSubmenu)
@@ -314,8 +794,7 @@ TEST_F(AppMenuSearchControllerTest, ZoomSubmenuAndTooltips) {
   EXPECT_EQ(items[2]->GetActionItem()->GetActionId(), kActionFullscreen);
 }
 
-TEST_F(AppMenuSearchControllerTest,
-       GetSearchItemTypeForBookmarksAndRecentTabs) {
+TEST_F(AppMenuSearchControllerTest, GetSearchItemTypeForBookmarksAndTabGroups) {
   auto bookmarks_menu = actions::ActionItem::Builder()
                             .SetActionId(kActionBookmarksSubmenu)
                             .SetText(u"Bookmarks")
@@ -331,22 +810,6 @@ TEST_F(AppMenuSearchControllerTest,
 
   menu_root_->AddChild(std::move(bookmarks_menu));
 
-  auto recent_tabs_menu = actions::ActionItem::Builder()
-                              .SetActionId(kActionRecentTabsSubmenu)
-                              .SetText(u"History")
-                              .Build();
-
-  recent_tabs_menu->AddChild(
-      actions::ActionItem::Builder().SetText(u"Recently Closed Tab").Build());
-
-  auto remote_device =
-      actions::ActionItem::Builder().SetText(u"Edward's Android").Build();
-  remote_device->AddChild(
-      actions::ActionItem::Builder().SetText(u"Remote Article").Build());
-  recent_tabs_menu->AddChild(std::move(remote_device));
-
-  menu_root_->AddChild(std::move(recent_tabs_menu));
-
   auto tab_groups_menu = actions::ActionItem::Builder()
                              .SetActionId(kActionSavedTabGroupsSubmenu)
                              .SetText(u"Tab Groups")
@@ -360,7 +823,7 @@ TEST_F(AppMenuSearchControllerTest,
   controller_->InitializeSearchIndex();
 
   const auto& items = controller_->search_items_for_testing();
-  ASSERT_EQ(items.size(), 5u);
+  ASSERT_EQ(items.size(), 3u);
 
   EXPECT_EQ(items[0]->GetTitle(), u"Bookmark Manager");
   EXPECT_EQ(items[0]->GetType(), AppMenuSearchItem::Type::kBookmark);
@@ -370,17 +833,9 @@ TEST_F(AppMenuSearchControllerTest,
   EXPECT_EQ(items[1]->GetType(), AppMenuSearchItem::Type::kBookmark);
   EXPECT_EQ(items[1]->GetSecondaryText(), u"Work");
 
-  EXPECT_EQ(items[2]->GetTitle(), u"Recently Closed Tab");
-  EXPECT_EQ(items[2]->GetType(), AppMenuSearchItem::Type::kRecentTabs);
-  EXPECT_EQ(items[2]->GetSecondaryText(), u"History");
-
-  EXPECT_EQ(items[3]->GetTitle(), u"Remote Article");
-  EXPECT_EQ(items[3]->GetType(), AppMenuSearchItem::Type::kRecentTabs);
-  EXPECT_EQ(items[3]->GetSecondaryText(), u"Edward's Android");
-
-  EXPECT_EQ(items[4]->GetTitle(), u"Research Group");
-  EXPECT_EQ(items[4]->GetType(), AppMenuSearchItem::Type::kTabGroup);
-  EXPECT_TRUE(items[4]->GetSecondaryText().empty());
+  EXPECT_EQ(items[2]->GetTitle(), u"Research Group");
+  EXPECT_EQ(items[2]->GetType(), AppMenuSearchItem::Type::kTabGroup);
+  EXPECT_TRUE(items[2]->GetSecondaryText().empty());
 }
 
 TEST_F(AppMenuSearchControllerTest, StaticActionsAndTabGroups) {
@@ -481,12 +936,14 @@ TEST_F(AppMenuSearchControllerTest, SearchResultsCategorizationAndCapping) {
                               .SetActionId(kActionRecentTabsSubmenu)
                               .SetText(u"History")
                               .Build();
+  std::vector<RecentTabItem> recent_tabs;
   for (int i = 0; i < 4; ++i) {
-    recent_tabs_menu->AddChild(
-        actions::ActionItem::Builder()
-            .SetText(u"Recent Tab Item " + base::NumberToString16(i))
-            .Build());
+    recent_tabs.push_back(
+        MakeRecentTab(u"Recent Tab Item " + base::NumberToString16(i),
+                      "https://example.com/" + base::NumberToString(i)));
   }
+  recent_tabs_menu_.CreateRecentTabsActionForTesting(recent_tabs_menu.get(),
+                                                     recent_tabs);
   menu_root_->AddChild(std::move(recent_tabs_menu));
 
   controller_->InitializeSearchIndex();
@@ -495,7 +952,7 @@ TEST_F(AppMenuSearchControllerTest, SearchResultsCategorizationAndCapping) {
   ASSERT_NE(results_root, nullptr);
 
   const auto& sections = results_root->GetChildren().children();
-  ASSERT_EQ(sections.size(), 8u);
+  ASSERT_EQ(sections.size(), 8u + kSettingsSearchRowCount);
 
   auto* bookmarks_section = sections[6]->GetActionItem();
   EXPECT_EQ(bookmarks_section->GetChildren().children().size(), 4u);
@@ -530,8 +987,9 @@ TEST_F(AppMenuSearchControllerTest, SearchResultsTreeCategoryHeaders) {
                               .SetActionId(kActionRecentTabsSubmenu)
                               .SetText(u"History")
                               .Build();
-  recent_tabs_menu->AddChild(
-      actions::ActionItem::Builder().SetText(u"New Recent Tab").Build());
+  recent_tabs_menu_.CreateRecentTabsActionForTesting(
+      recent_tabs_menu.get(),
+      {MakeRecentTab(u"New Recent Tab", "https://example.com/")});
   menu_root_->AddChild(std::move(recent_tabs_menu));
 
   controller_->InitializeSearchIndex();
@@ -540,7 +998,7 @@ TEST_F(AppMenuSearchControllerTest, SearchResultsTreeCategoryHeaders) {
   ASSERT_NE(results_root, nullptr);
 
   const auto& children = results_root->GetChildren().children();
-  ASSERT_EQ(children.size(), 4u);
+  ASSERT_EQ(children.size(), 4u + kSettingsSearchRowCount);
 
   EXPECT_EQ(children[0]->GetActionItem()->GetText(), u"New Tab");
 
@@ -570,6 +1028,224 @@ TEST_F(AppMenuSearchControllerTest, SearchResultsTreeCategoryHeaders) {
                  IDS_APP_MENU_SEARCH_TAB_GROUPS_HEADER, u"New Tab Group");
   verify_section(children[3]->GetActionItem(),
                  IDS_APP_MENU_SEARCH_RECENT_TABS_HEADER, u"New Recent Tab");
+}
+
+TEST_F(AppMenuSearchControllerTest,
+       SearchResultsTreeEndsWithSettingsSearchRow) {
+  menu_root_->AddChild(actions::ActionItem::Builder()
+                           .SetActionId(kActionNewTab)
+                           .SetText(u"New Tab")
+                           .Build());
+  controller_->InitializeSearchIndex();
+
+  const std::unique_ptr<actions::ActionItem> results_root =
+      controller_->Search(u"  New  ");
+  ASSERT_NE(results_root, nullptr);
+  const auto& rows = results_root->GetChildren().children();
+  ASSERT_EQ(rows.size(), 1u + kSettingsSearchRowCount);
+  EXPECT_EQ(rows[0]->GetActionItem()->GetText(), u"New Tab");
+
+  EXPECT_EQ(rows[1]->GetProperty(AppMenuActionItem::kDisplayTypeKey),
+            AppMenuActionItem::DisplayType::kDivider);
+
+  actions::ActionItem* const settings_row = rows[2]->GetActionItem();
+  const std::u16string expected_text =
+      l10n_util::GetStringFUTF16(IDS_APP_MENU_SEARCH_IN_SETTINGS, u"New");
+  EXPECT_EQ(settings_row->GetText(), expected_text);
+  ASSERT_NE(settings_row->GetProperty(AppMenuActionItem::kTextOverrideKey),
+            nullptr);
+  EXPECT_EQ(*settings_row->GetProperty(AppMenuActionItem::kTextOverrideKey),
+            expected_text);
+  EXPECT_FALSE(settings_row->GetImage().IsEmpty());
+  EXPECT_TRUE(settings_row->GetEnabled());
+
+  EXPECT_CALL(delegate_, OpenSettingsSearch(std::u16string_view(u"New")));
+  settings_row->InvokeAction();
+}
+
+TEST_F(AppMenuSearchControllerTest, NoResultsShowsSettingsSearchRow) {
+  menu_root_->AddChild(actions::ActionItem::Builder()
+                           .SetActionId(kActionNewTab)
+                           .SetText(u"New Tab")
+                           .Build());
+  controller_->InitializeSearchIndex();
+
+  const std::unique_ptr<actions::ActionItem> results_root =
+      controller_->Search(u"zzzzzz");
+  ASSERT_NE(results_root, nullptr);
+  const auto& rows = results_root->GetChildren().children();
+  ASSERT_EQ(rows.size(), 1u + kSettingsSearchRowCount);
+  EXPECT_EQ(rows[0]->GetActionItem()->GetText(),
+            l10n_util::GetStringUTF16(IDS_SEARCH_NO_RESULTS));
+  EXPECT_FALSE(rows[0]->GetActionItem()->GetEnabled());
+  EXPECT_EQ(rows[1]->GetProperty(AppMenuActionItem::kDisplayTypeKey),
+            AppMenuActionItem::DisplayType::kDivider);
+
+  actions::ActionItem* const settings_row = rows[2]->GetActionItem();
+  EXPECT_EQ(
+      settings_row->GetText(),
+      l10n_util::GetStringFUTF16(IDS_APP_MENU_SEARCH_IN_SETTINGS, u"zzzzzz"));
+  EXPECT_TRUE(settings_row->GetEnabled());
+
+  EXPECT_CALL(delegate_, OpenSettingsSearch(std::u16string_view(u"zzzzzz")));
+  settings_row->InvokeAction();
+}
+
+TEST_F(AppMenuSearchControllerTest, SettingsSearchRowEscapesAmpersands) {
+  controller_->InitializeSearchIndex();
+
+  const std::unique_ptr<actions::ActionItem> results_root =
+      controller_->Search(u"R&D");
+  ASSERT_NE(results_root, nullptr);
+  const auto& rows = results_root->GetChildren().children();
+  ASSERT_FALSE(rows.empty());
+  actions::ActionItem* const settings_row = rows.back()->GetActionItem();
+
+  // The label is shown with mnemonics enabled, so the literal '&' is escaped,
+  // while the query passed to the delegate is unescaped.
+  ASSERT_NE(settings_row->GetProperty(AppMenuActionItem::kTextOverrideKey),
+            nullptr);
+  EXPECT_EQ(
+      *settings_row->GetProperty(AppMenuActionItem::kTextOverrideKey),
+      l10n_util::GetStringFUTF16(IDS_APP_MENU_SEARCH_IN_SETTINGS, u"R&&D"));
+  EXPECT_CALL(delegate_, OpenSettingsSearch(std::u16string_view(u"R&D")));
+  settings_row->InvokeAction();
+}
+
+TEST_F(AppMenuSearchControllerTest,
+       BuildSearchResultsTreeAttachesSearchResultMetadata) {
+  PopulateSections(u"Target", /*actions=*/2, /*bookmarks=*/1, /*tab_groups=*/1,
+                   /*recent_tabs=*/2);
+  controller_->InitializeSearchIndex();
+  const std::unique_ptr<actions::ActionItem> results_root =
+      controller_->Search(u"Target");
+  ASSERT_NE(results_root, nullptr);
+
+  // Actions sit directly under root (positions 0, 1); each categorized section
+  // has a header (no metadata) followed by its clickable results.
+  const auto& root_children = results_root->GetChildren().children();
+  ASSERT_EQ(root_children.size(), 5u + kSettingsSearchRowCount);
+
+  const auto expect_metadata =
+      [](const actions::BaseAction* item,
+         WrenchMenuSearchResultCategory expected_category,
+         int expected_position) {
+        const AppMenuSearchController::SearchResultMetadata* metadata =
+            item->GetProperty(
+                AppMenuSearchController::kSearchResultMetadataKey);
+        ASSERT_NE(metadata, nullptr);
+        EXPECT_EQ(metadata->category, expected_category);
+        EXPECT_EQ(metadata->position, expected_position);
+      };
+  const auto expect_section_metadata =
+      [&](const actions::BaseAction* section,
+          WrenchMenuSearchResultCategory category, int first_position,
+          size_t count) {
+        EXPECT_EQ(section->GetProperty(
+                      AppMenuSearchController::kSearchResultMetadataKey),
+                  nullptr);
+        const auto& children = section->GetChildren().children();
+        ASSERT_EQ(children.size(), count + 1);
+        EXPECT_EQ(children[0]->GetProperty(
+                      AppMenuSearchController::kSearchResultMetadataKey),
+                  nullptr);
+        for (size_t i = 0; i < count; ++i) {
+          expect_metadata(children[i + 1].get(), category,
+                          first_position + static_cast<int>(i));
+        }
+      };
+
+  expect_metadata(root_children[0].get(),
+                  WrenchMenuSearchResultCategory::kAction, 0);
+  expect_metadata(root_children[1].get(),
+                  WrenchMenuSearchResultCategory::kAction, 1);
+  expect_section_metadata(root_children[2].get(),
+                          WrenchMenuSearchResultCategory::kBookmark, 2, 1);
+  expect_section_metadata(root_children[3].get(),
+                          WrenchMenuSearchResultCategory::kTabGroup, 3, 1);
+  expect_section_metadata(root_children[4].get(),
+                          WrenchMenuSearchResultCategory::kRecentTab, 4, 2);
+
+  // The disabled "No results" row carries no search result metadata.
+  const std::unique_ptr<actions::ActionItem> empty_results =
+      controller_->Search(u"zzzzz");
+  ASSERT_NE(empty_results, nullptr);
+  ASSERT_EQ(empty_results->GetChildren().children().size(),
+            1u + kSettingsSearchRowCount);
+  EXPECT_EQ(empty_results->GetChildren().children()[0]->GetProperty(
+                AppMenuSearchController::kSearchResultMetadataKey),
+            nullptr);
+}
+
+TEST_F(AppMenuSearchControllerTest,
+       BuildSearchResultsTreeSkipsEmptySectionsWhenNumberingPositions) {
+  PopulateSections(u"Only", /*actions=*/0, /*bookmarks=*/1, /*tab_groups=*/0,
+                   /*recent_tabs=*/1);
+  controller_->InitializeSearchIndex();
+  const std::unique_ptr<actions::ActionItem> results_root =
+      controller_->Search(u"Only");
+  ASSERT_NE(results_root, nullptr);
+
+  const auto& sections = results_root->GetChildren().children();
+  ASSERT_EQ(sections.size(), 2u + kSettingsSearchRowCount);
+
+  const auto* bookmark_metadata =
+      sections[0]->GetChildren().children()[1]->GetProperty(
+          AppMenuSearchController::kSearchResultMetadataKey);
+  ASSERT_NE(bookmark_metadata, nullptr);
+  EXPECT_EQ(bookmark_metadata->category,
+            WrenchMenuSearchResultCategory::kBookmark);
+  EXPECT_EQ(bookmark_metadata->position, 0);
+
+  const auto* recent_tab_metadata =
+      sections[1]->GetChildren().children()[1]->GetProperty(
+          AppMenuSearchController::kSearchResultMetadataKey);
+  ASSERT_NE(recent_tab_metadata, nullptr);
+  EXPECT_EQ(recent_tab_metadata->category,
+            WrenchMenuSearchResultCategory::kRecentTab);
+  EXPECT_EQ(recent_tab_metadata->position, 1);
+}
+
+TEST_F(AppMenuSearchControllerTest,
+       BuildSearchResultsTreeAttachesMatchSourceMetadata) {
+  auto privacy_submenu =
+      actions::ActionItem::Builder().SetText(u"Privacy and security").Build();
+  privacy_submenu->AddChild(actions::ActionItem::Builder()
+                                .SetActionId(kActionClearBrowsingData)
+                                .SetText(u"Clear browsing data")
+                                .AddSynonyms({u"incognito"})
+                                .Build());
+  menu_root_->AddChild(std::move(privacy_submenu));
+
+  controller_->InitializeSearchIndex();
+
+  const struct {
+    const char* label;
+    std::u16string_view query;
+    WrenchMenuSearchResultMatchSource expected_source;
+  } kCases[] = {
+      {"ExactTitle", u"browsing",
+       WrenchMenuSearchResultMatchSource::kExactTitle},
+      {"FuzzyTitle", u"brwsng", WrenchMenuSearchResultMatchSource::kFuzzyTitle},
+      {"SecondaryText", u"Privacy",
+       WrenchMenuSearchResultMatchSource::kSecondaryText},
+      {"Synonym", u"incognito", WrenchMenuSearchResultMatchSource::kSynonym},
+      {"MultiToken", u"data clear",
+       WrenchMenuSearchResultMatchSource::kMultiToken},
+  };
+
+  for (const auto& test_case : kCases) {
+    SCOPED_TRACE(test_case.label);
+    const std::unique_ptr<actions::ActionItem> results_root =
+        controller_->Search(test_case.query);
+    ASSERT_NE(results_root, nullptr);
+    const auto& rows = results_root->GetChildren().children();
+    ASSERT_EQ(rows.size(), 1u + kSettingsSearchRowCount);
+    const AppMenuSearchController::SearchResultMetadata* metadata =
+        rows[0]->GetProperty(AppMenuSearchController::kSearchResultMetadataKey);
+    ASSERT_NE(metadata, nullptr);
+    EXPECT_EQ(metadata->match_source, test_case.expected_source);
+  }
 }
 
 TEST_F(AppMenuSearchControllerTest,
@@ -622,7 +1298,7 @@ TEST_F(AppMenuSearchControllerTest,
       controller_->Search(u"horizontal");
   ASSERT_NE(results_root, nullptr);
   const auto& rows = results_root->GetChildren().children();
-  ASSERT_EQ(rows.size(), 1u);
+  ASSERT_EQ(rows.size(), 1u + kSettingsSearchRowCount);
   const actions::BaseAction* const row = rows[0].get();
 
   ASSERT_NE(row->GetProperty(AppMenuActionItem::kTextOverrideKey), nullptr);
@@ -658,7 +1334,7 @@ TEST_F(AppMenuSearchControllerTest, BuildSearchResultsTreePreservesCheckable) {
       controller_->Search(u"Always show");
   ASSERT_NE(results_root, nullptr);
   const auto& rows = results_root->GetChildren().children();
-  ASSERT_EQ(rows.size(), 2u);
+  ASSERT_EQ(rows.size(), 2u + kSettingsSearchRowCount);
 
   for (const auto& row : rows) {
     const bool is_checkable_row = row->GetActionItem()->GetActionId() ==
@@ -666,6 +1342,38 @@ TEST_F(AppMenuSearchControllerTest, BuildSearchResultsTreePreservesCheckable) {
     EXPECT_EQ(row->GetProperty(AppMenuActionItem::kIsCheckableKey),
               is_checkable_row);
     EXPECT_EQ(row->GetActionItem()->GetChecked(), is_checkable_row);
+  }
+}
+
+TEST_F(AppMenuSearchControllerTest,
+       BuildSearchResultsTreePreservesSupportsMiddleClick) {
+  menu_root_->AddChild(
+      actions::ActionItem::Builder()
+          .SetText(u"Middle Clickable Item")
+          .SetProperty(AppMenuActionItem::kSupportsMiddleClickKey, true)
+          .Build());
+  menu_root_->AddChild(actions::ActionItem::Builder()
+                           .SetText(u"Standard Clickable Item")
+                           .Build());
+
+  controller_->InitializeSearchIndex();
+  const auto& items = controller_->search_items_for_testing();
+  ASSERT_EQ(items.size(), 2u);
+  EXPECT_TRUE(items[0]->SupportsMiddleClick());
+  EXPECT_FALSE(items[1]->SupportsMiddleClick());
+
+  const std::unique_ptr<actions::ActionItem> results_root =
+      controller_->Search(u"Clickable Item");
+  ASSERT_NE(results_root, nullptr);
+  const auto& rows = results_root->GetChildren().children();
+  ASSERT_EQ(rows.size(), 2u + kSettingsSearchRowCount);
+
+  for (size_t i = 0; i < 2u; ++i) {
+    const std::u16string* title =
+        rows[i]->GetProperty(AppMenuActionItem::kTextOverrideKey);
+    ASSERT_NE(title, nullptr);
+    EXPECT_EQ(rows[i]->GetProperty(AppMenuActionItem::kSupportsMiddleClickKey),
+              *title == u"Middle Clickable Item");
   }
 }
 
@@ -694,82 +1402,65 @@ TEST_F(AppMenuSearchControllerTest, FlattenHierarchyRecentTabsSubmenu) {
                               .SetText(u"History")
                               .Build();
 
-  // 1. System action:
+  // Built-in command:
   recent_tabs_menu->AddChild(actions::ActionItem::Builder()
                                  .SetActionId(kActionShowHistory)
                                  .SetText(u"Open history page")
                                  .Build());
 
-  // 2. Section header (should be pruned):
-  recent_tabs_menu->AddChild(
-      AppMenuActionItem::CreateHeader(u"Recently closed"));
+  // Dynamic entries, as built by RecentTabsDynamicMenu: a section header, a
+  // single closed tab, a closed window (restore command, divider and its tabs)
+  // and a remote device with its tabs.
+  RecentTabItem window(RecentTabItem::Type::kWindow, u"3 tabs");
+  window.add_child(
+      RecentTabItem(RecentTabItem::Type::kCommand, u"Restore window"));
+  window.add_child(RecentTabItem(RecentTabItem::Type::kDivider, u""));
+  window.add_child(MakeRecentTab(u"Window Tab 1", "https://www.example.com/a"));
+  window.add_child(MakeRecentTab(u"Window Tab 2", "https://docs.google.com/b"));
 
-  // 3. Local single closed tab:
-  recent_tabs_menu->AddChild(
-      actions::ActionItem::Builder().SetText(u"GitHub").Build());
+  RecentTabItem device(RecentTabItem::Type::kDevice, u"Edward's Android");
+  device.add_child(MakeRecentTab(u"Phone Tab 1", "https://en.wikipedia.org/x"));
+  device.add_child(MakeRecentTab(u"Phone Tab 2", "https://youtube.com/y"));
 
-  // 4. Local multi-tab window container ("3 tabs"):
-  auto window_container =
-      actions::ActionItem::Builder().SetText(u"3 tabs").Build();
-  window_container->AddChild(
-      actions::ActionItem::Builder().SetText(u"Restore window").Build());
-  auto window_divider = actions::ActionItem::Builder().Build();
-  window_divider->SetProperty(AppMenuActionItem::kDisplayTypeKey,
-                              AppMenuActionItem::DisplayType::kDivider);
-  window_container->AddChild(std::move(window_divider));
-  window_container->AddChild(
-      actions::ActionItem::Builder().SetText(u"Window Tab 1").Build());
-  window_container->AddChild(
-      actions::ActionItem::Builder().SetText(u"Window Tab 2").Build());
-  recent_tabs_menu->AddChild(std::move(window_container));
-
-  // 5. Remote synced device container ("Edward's Android"):
-  auto device_container =
-      actions::ActionItem::Builder().SetText(u"Edward's Android").Build();
-  device_container->AddChild(
-      actions::ActionItem::Builder().SetText(u"Phone Tab 1").Build());
-  device_container->AddChild(
-      actions::ActionItem::Builder().SetText(u"Phone Tab 2").Build());
-  recent_tabs_menu->AddChild(std::move(device_container));
+  recent_tabs_menu_.CreateRecentTabsActionForTesting(
+      recent_tabs_menu.get(),
+      {RecentTabItem(RecentTabItem::Type::kHeader, u"Recently closed"),
+       MakeRecentTab(u"GitHub", "https://github.com/foo"), std::move(window),
+       std::move(device)});
 
   menu_root_->AddChild(std::move(recent_tabs_menu));
 
   controller_->InitializeSearchIndex();
 
   const auto& items = controller_->search_items_for_testing();
-  ASSERT_EQ(items.size(), 7u);
+  ASSERT_EQ(items.size(), 6u);
 
-  // System action:
+  // Built-in command:
   EXPECT_EQ(items[0]->GetTitle(), u"Open history page");
   EXPECT_EQ(items[0]->GetType(), AppMenuSearchItem::Type::kAction);
   EXPECT_EQ(items[0]->GetSecondaryText(), u"History");
 
-  // Local single tab:
+  // Tabs show their domain. "Restore window", the header and the divider are
+  // not indexed.
   EXPECT_EQ(items[1]->GetTitle(), u"GitHub");
   EXPECT_EQ(items[1]->GetType(), AppMenuSearchItem::Type::kRecentTabs);
-  EXPECT_EQ(items[1]->GetSecondaryText(), u"History");
+  EXPECT_EQ(items[1]->GetSecondaryText(), u"github.com");
 
-  // Local window tabs (divider skipped):
-  EXPECT_EQ(items[2]->GetTitle(), u"Restore window");
+  EXPECT_EQ(items[2]->GetTitle(), u"Window Tab 1");
   EXPECT_EQ(items[2]->GetType(), AppMenuSearchItem::Type::kRecentTabs);
-  EXPECT_EQ(items[2]->GetSecondaryText(), u"3 tabs");
+  EXPECT_EQ(items[2]->GetSecondaryText(), u"example.com");
 
-  EXPECT_EQ(items[3]->GetTitle(), u"Window Tab 1");
+  EXPECT_EQ(items[3]->GetTitle(), u"Window Tab 2");
   EXPECT_EQ(items[3]->GetType(), AppMenuSearchItem::Type::kRecentTabs);
-  EXPECT_EQ(items[3]->GetSecondaryText(), u"3 tabs");
+  EXPECT_EQ(items[3]->GetSecondaryText(), u"docs.google.com");
 
-  EXPECT_EQ(items[4]->GetTitle(), u"Window Tab 2");
+  EXPECT_EQ(items[4]->GetTitle(), u"Phone Tab 1");
   EXPECT_EQ(items[4]->GetType(), AppMenuSearchItem::Type::kRecentTabs);
-  EXPECT_EQ(items[4]->GetSecondaryText(), u"3 tabs");
+  EXPECT_EQ(items[4]->GetSecondaryText(), u"en.wikipedia.org");
 
-  // Remote device tabs (device name as secondary text):
-  EXPECT_EQ(items[5]->GetTitle(), u"Phone Tab 1");
+  EXPECT_EQ(items[5]->GetTitle(), u"Phone Tab 2");
   EXPECT_EQ(items[5]->GetType(), AppMenuSearchItem::Type::kRecentTabs);
-  EXPECT_EQ(items[5]->GetSecondaryText(), u"Edward's Android");
-
-  EXPECT_EQ(items[6]->GetTitle(), u"Phone Tab 2");
-  EXPECT_EQ(items[6]->GetType(), AppMenuSearchItem::Type::kRecentTabs);
-  EXPECT_EQ(items[6]->GetSecondaryText(), u"Edward's Android");
+  EXPECT_EQ(items[5]->GetSecondaryText(), u"youtube.com");
 }
 
 TEST_F(AppMenuSearchControllerTest, EmptySubmenusAreNotIndexed) {
@@ -793,6 +1484,15 @@ TEST_F(AppMenuSearchControllerTest, EmptySubmenusAreNotIndexed) {
                            .SetText(u"Dynamic Folder")
                            .SetPopulateChildrenCallback(base::BindRepeating(
                                [](actions::BaseAction* parent) {}))
+                           .Build());
+
+  // Empty folder explicitly marked with `kIsSubmenuKey` (matching empty
+  // bookmark folders created by
+  // `BookmarksDynamicMenu::AddBookmarkFolderAction`) should not be indexed as a
+  // leaf.
+  menu_root_->AddChild(actions::ActionItem::Builder()
+                           .SetText(u"Empty Bookmark Folder")
+                           .SetProperty(AppMenuActionItem::kIsSubmenuKey, true)
                            .Build());
 
   controller_->InitializeSearchIndex();
@@ -868,26 +1568,20 @@ TEST_F(AppMenuSearchControllerTest, ChangingQueryReplacesResults) {
   controller_->InitializeSearchIndex();
 
   base::WeakPtr<actions::ActionItem> first_results;
-  EXPECT_CALL(delegate_, ShowSearchResults(testing::NotNull(), testing::_))
-      .WillOnce(
-          [&first_results](actions::ActionItem* results,
-                           std::unique_ptr<actions::ActionItem> old_results) {
-            first_results = results->GetAsWeakPtr();
-          })
-      .WillOnce(
-          [&first_results](actions::ActionItem* results,
-                           std::unique_ptr<actions::ActionItem> old_results) {
-            // The previous results must outlive the call that replaces them, so
-            // the menu can remove the rows pointing into them first.
-            EXPECT_TRUE(first_results);
-            EXPECT_EQ(first_results.get(), old_results.get());
-            EXPECT_NE(results, first_results.get());
-          });
+  EXPECT_CALL(delegate_, ShowSearchResults(testing::NotNull()))
+      .WillOnce([&first_results](actions::ActionItem* results) {
+        first_results = results->GetAsWeakPtr();
+      })
+      .WillOnce([&first_results](actions::ActionItem* results) {
+        // The previous results must outlive the call that replaces them, so
+        // the menu can remove the rows pointing into them first.
+        EXPECT_TRUE(first_results);
+        EXPECT_NE(results, first_results.get());
+      });
   search_bar_->SetText(u"New");
   search_bar_->SetText(u"Print");
   // The previous results are freed once the menu shows the new ones.
   EXPECT_FALSE(first_results);
-  EXPECT_TRUE(IsBackButtonVisible());
 }
 
 TEST_F(AppMenuSearchControllerTest, ShortQueryKeepsResults) {
@@ -897,37 +1591,47 @@ TEST_F(AppMenuSearchControllerTest, ShortQueryKeepsResults) {
                            .Build());
   controller_->InitializeSearchIndex();
 
+  // A query below the minimum length shows no results.
   search_bar_->SetText(u"N");
-  EXPECT_FALSE(IsBackButtonVisible());
 
   base::WeakPtr<actions::ActionItem> results;
-  EXPECT_CALL(delegate_, ShowSearchResults(testing::NotNull(), testing::_))
-      .WillOnce([&results](actions::ActionItem* shown,
-                           std::unique_ptr<actions::ActionItem> old_results) {
+  EXPECT_CALL(delegate_, ShowSearchResults(testing::NotNull()))
+      .WillOnce([&results](actions::ActionItem* shown) {
         results = shown->GetAsWeakPtr();
       });
   search_bar_->SetText(u"New");
   EXPECT_TRUE(results);
-  EXPECT_TRUE(IsBackButtonVisible());
 
+  // Shortening the query below the minimum length keeps the results.
   search_bar_->SetText(u"N");
   EXPECT_TRUE(results);
-  EXPECT_TRUE(IsBackButtonVisible());
-
-  search_bar_->SetText(std::u16string());
-  EXPECT_TRUE(results);
-  EXPECT_TRUE(IsBackButtonVisible());
-
-  EXPECT_CALL(delegate_, RestoreMenu(testing::_));
-  views::test::ButtonTestApi(
-      views::Button::AsButton(search_bar_->GetViewByElementId(
-          AppMenuSearchBarView::kBackButtonElementId)))
-      .NotifyDefaultMouseClick();
-  EXPECT_FALSE(results);
-  EXPECT_FALSE(IsBackButtonVisible());
 }
 
-TEST_F(AppMenuSearchControllerTest, BackPressShowsNormalMenu) {
+TEST_F(AppMenuSearchControllerTest, EmptyQueryRestoresMenu) {
+  menu_root_->AddChild(actions::ActionItem::Builder()
+                           .SetActionId(kActionNewTab)
+                           .SetText(u"New Tab")
+                           .Build());
+  controller_->InitializeSearchIndex();
+
+  base::WeakPtr<actions::ActionItem> results;
+  testing::InSequence sequence;
+  EXPECT_CALL(delegate_, ShowSearchResults(testing::NotNull()))
+      .WillOnce([&results](actions::ActionItem* shown) {
+        results = shown->GetAsWeakPtr();
+      });
+  EXPECT_CALL(delegate_, RestoreMenu()).WillOnce([&results] {
+    // The results must outlive the call so the menu can remove the rows
+    // pointing into them first.
+    EXPECT_TRUE(results);
+  });
+  search_bar_->SetText(u"New");
+  search_bar_->SetText(std::u16string());
+  // The results are freed once the menu is restored.
+  EXPECT_FALSE(results);
+}
+
+TEST_F(AppMenuSearchControllerTest, WhitespaceQueryRestoresMenu) {
   menu_root_->AddChild(actions::ActionItem::Builder()
                            .SetActionId(kActionNewTab)
                            .SetText(u"New Tab")
@@ -935,15 +1639,44 @@ TEST_F(AppMenuSearchControllerTest, BackPressShowsNormalMenu) {
   controller_->InitializeSearchIndex();
 
   testing::InSequence sequence;
-  EXPECT_CALL(delegate_, ShowSearchResults(testing::NotNull(), testing::_));
-  EXPECT_CALL(delegate_, RestoreMenu(testing::_));
+  EXPECT_CALL(delegate_, ShowSearchResults(testing::NotNull()));
+  EXPECT_CALL(delegate_, RestoreMenu());
+  search_bar_->SetText(u"New");
+  search_bar_->SetText(u"   ");
+}
+
+TEST_F(AppMenuSearchControllerTest, ClearButtonRestoresMenu) {
+  menu_root_->AddChild(actions::ActionItem::Builder()
+                           .SetActionId(kActionNewTab)
+                           .SetText(u"New Tab")
+                           .Build());
+  controller_->InitializeSearchIndex();
+
+  testing::InSequence sequence;
+  EXPECT_CALL(delegate_, ShowSearchResults(testing::NotNull()));
+  EXPECT_CALL(delegate_, RestoreMenu());
   search_bar_->SetText(u"New");
   views::test::ButtonTestApi(
       views::Button::AsButton(search_bar_->GetViewByElementId(
-          AppMenuSearchBarView::kBackButtonElementId)))
+          AppMenuSearchBarView::kClearButtonElementId)))
       .NotifyDefaultMouseClick();
   EXPECT_TRUE(search_bar_->GetText().empty());
-  EXPECT_FALSE(IsBackButtonVisible());
+  EXPECT_TRUE(
+      search_bar_
+          ->GetViewByElementId(AppMenuSearchBarView::kSearchIconElementId)
+          ->GetVisible());
+}
+
+TEST_F(AppMenuSearchControllerTest, EmptyQueryWithoutResultsDoesNothing) {
+  menu_root_->AddChild(actions::ActionItem::Builder()
+                           .SetActionId(kActionNewTab)
+                           .SetText(u"New Tab")
+                           .Build());
+  controller_->InitializeSearchIndex();
+
+  // `delegate_` is a StrictMock, so any delegate call fails the test.
+  search_bar_->SetText(u"N");
+  search_bar_->SetText(std::u16string());
 }
 
 TEST_F(AppMenuSearchControllerTest, OtherDeviceTabsSubmenuIndexed) {
@@ -952,9 +1685,10 @@ TEST_F(AppMenuSearchControllerTest, OtherDeviceTabsSubmenuIndexed) {
                                     .SetText(u"Other device tabs")
                                     .Build();
 
-  other_device_tabs_menu->AddChild(AppMenuActionItem::CreateHeader(u"Pixel 9"));
-  other_device_tabs_menu->AddChild(
-      actions::ActionItem::Builder().SetText(u"Synced Page").Build());
+  recent_tabs_menu_.CreateRecentTabsActionForTesting(
+      other_device_tabs_menu.get(),
+      {RecentTabItem(RecentTabItem::Type::kHeader, u"Pixel 9"),
+       MakeRecentTab(u"Synced Page", "https://example.org/page")});
 
   menu_root_->AddChild(std::move(other_device_tabs_menu));
 
@@ -964,7 +1698,274 @@ TEST_F(AppMenuSearchControllerTest, OtherDeviceTabsSubmenuIndexed) {
   ASSERT_EQ(items.size(), 1u);
   EXPECT_EQ(items[0]->GetTitle(), u"Synced Page");
   EXPECT_EQ(items[0]->GetType(), AppMenuSearchItem::Type::kRecentTabs);
-  EXPECT_EQ(items[0]->GetSecondaryText(), u"Other device tabs");
+  EXPECT_EQ(items[0]->GetSecondaryText(), u"example.org");
+}
+
+TEST_F(AppMenuSearchControllerTest, BuildSearchResultsTreeHighlightRanges) {
+  menu_root_->AddChild(actions::ActionItem::Builder()
+                           .SetActionId(kActionNewTab)
+                           .SetText(u"New Tab")
+                           .Build());
+  menu_root_->AddChild(actions::ActionItem::Builder()
+                           .SetActionId(kActionNewIncognitoWindow)
+                           .SetText(u"New Incognito Window")
+                           .AddSynonyms({u"private"})
+                           .Build());
+  scope_->AddChild(actions::ActionItem::Builder()
+                       .SetActionId(kActionToggleVerticalTabs)
+                       .SetText(u"Show tabs vertically")
+                       .Build());
+  menu_root_->AddChild(AppMenuActionItem::CreateIndirect(
+      kActionToggleVerticalTabs, scope_.get(),
+      {.text_override = u"Show tabs &horizontally"}));
+  auto rd_submenu = actions::ActionItem::Builder().SetText(u"R&&D").Build();
+  rd_submenu->AddChild(actions::ActionItem::Builder()
+                           .SetActionId(kActionShowChromeLabs)
+                           .SetText(u"Q&&A Portal")
+                           .AddSynonyms({u"faq"})
+                           .Build());
+  menu_root_->AddChild(std::move(rd_submenu));
+
+  controller_->InitializeSearchIndex();
+
+  // Case-insensitive word-prefix match sets highlight ranges.
+  {
+    const std::unique_ptr<actions::ActionItem> results =
+        controller_->Search(u"  tab  ");
+    ASSERT_NE(results, nullptr);
+    const auto& rows = results->GetChildren().children();
+    ASSERT_FALSE(rows.empty());
+    const std::vector<gfx::Range>* ranges =
+        rows[0]->GetProperty(AppMenuActionItem::kHighlightRangesKey);
+    ASSERT_NE(ranges, nullptr);
+    EXPECT_THAT(*ranges, testing::ElementsAre(gfx::Range(4, 7)));
+  }
+
+  // Case-insensitive inner-word substring match sets highlight ranges.
+  {
+    const std::unique_ptr<actions::ActionItem> results =
+        controller_->Search(u"cognito");
+    ASSERT_NE(results, nullptr);
+    const auto& rows = results->GetChildren().children();
+    ASSERT_EQ(rows.size(), 1u + kSettingsSearchRowCount);
+    const std::vector<gfx::Range>* ranges =
+        rows[0]->GetProperty(AppMenuActionItem::kHighlightRangesKey);
+    ASSERT_NE(ranges, nullptr);
+    EXPECT_THAT(*ranges, testing::ElementsAre(gfx::Range(6, 13)));
+  }
+
+  // Reordered multi-word query highlights each matching word.
+  {
+    const std::unique_ptr<actions::ActionItem> results =
+        controller_->Search(u"tab new");
+    ASSERT_NE(results, nullptr);
+    const auto& rows = results->GetChildren().children();
+    ASSERT_FALSE(rows.empty());
+    const std::vector<gfx::Range>* ranges =
+        rows[0]->GetProperty(AppMenuActionItem::kHighlightRangesKey);
+    ASSERT_NE(ranges, nullptr);
+    EXPECT_THAT(*ranges,
+                testing::ElementsAre(gfx::Range(0, 3), gfx::Range(4, 7)));
+  }
+
+  // Text override strips mnemonic '&' and computes accurate highlight ranges.
+  {
+    const std::unique_ptr<actions::ActionItem> results =
+        controller_->Search(u"horizontal");
+    ASSERT_NE(results, nullptr);
+    const auto& rows = results->GetChildren().children();
+    ASSERT_EQ(rows.size(), 1u + kSettingsSearchRowCount);
+    const std::u16string* text_override =
+        rows[0]->GetProperty(AppMenuActionItem::kTextOverrideKey);
+    ASSERT_NE(text_override, nullptr);
+    EXPECT_EQ(*text_override, u"Show tabs horizontally");
+    const std::vector<gfx::Range>* ranges =
+        rows[0]->GetProperty(AppMenuActionItem::kHighlightRangesKey);
+    ASSERT_NE(ranges, nullptr);
+    EXPECT_THAT(*ranges, testing::ElementsAre(gfx::Range(10, 20)));
+  }
+
+  // Fuzzy transposition match ("atb" -> "New Tab") does not set highlight
+  // ranges.
+  {
+    const std::unique_ptr<actions::ActionItem> results =
+        controller_->Search(u"atb");
+    ASSERT_NE(results, nullptr);
+    const auto& rows = results->GetChildren().children();
+    ASSERT_FALSE(rows.empty());
+    EXPECT_EQ(rows[0]->GetProperty(AppMenuActionItem::kHighlightRangesKey),
+              nullptr);
+  }
+
+  // Synonym-only match ("private" -> "New Incognito Window") does not set
+  // highlight ranges.
+  {
+    const std::unique_ptr<actions::ActionItem> results =
+        controller_->Search(u"private");
+    ASSERT_NE(results, nullptr);
+    const auto& rows = results->GetChildren().children();
+    ASSERT_EQ(rows.size(), 1u + kSettingsSearchRowCount);
+    EXPECT_EQ(rows[0]->GetProperty(AppMenuActionItem::kHighlightRangesKey),
+              nullptr);
+  }
+
+  // Literal '&' (escaped as "&&" on the ActionItem) in both title and
+  // breadcrumb is unescaped when highlighted (where mnemonics are disabled) and
+  // re-escaped when unhighlighted so MenuItemView does not strip '&'.
+  {
+    const std::unique_ptr<actions::ActionItem> highlighted_results =
+        controller_->Search(u"portal");
+    ASSERT_NE(highlighted_results, nullptr);
+    const auto& highlighted_rows =
+        highlighted_results->GetChildren().children();
+    ASSERT_EQ(highlighted_rows.size(), 1u + kSettingsSearchRowCount);
+    ASSERT_NE(
+        highlighted_rows[0]->GetProperty(AppMenuActionItem::kTextOverrideKey),
+        nullptr);
+    EXPECT_EQ(
+        *highlighted_rows[0]->GetProperty(AppMenuActionItem::kTextOverrideKey),
+        u"Q&A Portal");
+    ASSERT_NE(
+        highlighted_rows[0]->GetProperty(AppMenuActionItem::kSecondaryTextKey),
+        nullptr);
+    EXPECT_EQ(
+        *highlighted_rows[0]->GetProperty(AppMenuActionItem::kSecondaryTextKey),
+        u"R&D");
+    const std::vector<gfx::Range>* ranges = highlighted_rows[0]->GetProperty(
+        AppMenuActionItem::kHighlightRangesKey);
+    ASSERT_NE(ranges, nullptr);
+    EXPECT_THAT(*ranges, testing::ElementsAre(gfx::Range(4, 10)));
+
+    const std::unique_ptr<actions::ActionItem> unhighlighted_results =
+        controller_->Search(u"faq");
+    ASSERT_NE(unhighlighted_results, nullptr);
+    const auto& unhighlighted_rows =
+        unhighlighted_results->GetChildren().children();
+    ASSERT_EQ(unhighlighted_rows.size(), 1u + kSettingsSearchRowCount);
+    ASSERT_NE(
+        unhighlighted_rows[0]->GetProperty(AppMenuActionItem::kTextOverrideKey),
+        nullptr);
+    EXPECT_EQ(*unhighlighted_rows[0]->GetProperty(
+                  AppMenuActionItem::kTextOverrideKey),
+              u"Q&&A Portal");
+    ASSERT_NE(unhighlighted_rows[0]->GetProperty(
+                  AppMenuActionItem::kSecondaryTextKey),
+              nullptr);
+    EXPECT_EQ(*unhighlighted_rows[0]->GetProperty(
+                  AppMenuActionItem::kSecondaryTextKey),
+              u"R&&D");
+    EXPECT_EQ(unhighlighted_rows[0]->GetProperty(
+                  AppMenuActionItem::kHighlightRangesKey),
+              nullptr);
+  }
+}
+
+// Fixture for verifying that the fuzzy search scoring params, configured via
+// the kChroMenuSearch feature params or the --chro-menu-search-scoring switch
+// (chrome://flags), change the ranking of search results.
+class AppMenuSearchControllerScoringTest : public AppMenuSearchControllerTest {
+ protected:
+  // Adds two actions that both match "passkey": one via its title and one via
+  // a synonym, so their relative order is decided by the field weights.
+  void AddTitleAndSynonymActions() {
+    menu_root_->AddChild(actions::ActionItem::Builder()
+                             .SetActionId(kActionNewTab)
+                             .SetText(u"Google Password Manager")
+                             .AddSynonyms({u"passkey"})
+                             .Build());
+    menu_root_->AddChild(actions::ActionItem::Builder()
+                             .SetActionId(kActionPrint)
+                             .SetText(u"Passkey Settings")
+                             .Build());
+  }
+
+  // Builds the search index, searches for "passkey" and returns the titles of
+  // the action results in ranked order.
+  std::vector<std::u16string> SearchPasskeyTitles() {
+    controller_->InitializeSearchIndex();
+    const std::unique_ptr<actions::ActionItem> results_root =
+        controller_->Search(u"passkey");
+    std::vector<std::u16string> titles;
+    if (!results_root) {
+      return titles;
+    }
+    const auto& children = results_root->GetChildren().children();
+    for (size_t i = 0; i + kSettingsSearchRowCount < children.size(); ++i) {
+      titles.emplace_back(children[i]->GetActionItem()->GetText());
+    }
+    return titles;
+  }
+
+  base::test::ScopedCommandLine scoped_command_line_;
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_F(AppMenuSearchControllerScoringTest, DefaultWeightsRankTitleFirst) {
+  AddTitleAndSynonymActions();
+  EXPECT_THAT(
+      SearchPasskeyTitles(),
+      testing::ElementsAre(u"Passkey Settings", u"Google Password Manager"));
+}
+
+TEST_F(AppMenuSearchControllerScoringTest, FeatureParamsChangeRanking) {
+  scoped_feature_list_.InitAndEnableFeatureWithParameters(
+      features::kChroMenuSearch,
+      {{"title_weight", "0.8"}, {"synonym_weight", "1.0"}});
+  AddTitleAndSynonymActions();
+  EXPECT_THAT(
+      SearchPasskeyTitles(),
+      testing::ElementsAre(u"Google Password Manager", u"Passkey Settings"));
+}
+
+TEST_F(AppMenuSearchControllerScoringTest, FlagSwitchChangesRanking) {
+  scoped_command_line_.GetProcessCommandLine()->AppendSwitchASCII(
+      switches::kChroMenuSearchScoring, "0.8,0.8,1.0");
+  AddTitleAndSynonymActions();
+  EXPECT_THAT(
+      SearchPasskeyTitles(),
+      testing::ElementsAre(u"Google Password Manager", u"Passkey Settings"));
+}
+
+TEST_F(AppMenuSearchControllerScoringTest, FlagSwitchOverridesFeatureParams) {
+  // Feature params favor synonyms, but the switch restores title priority.
+  scoped_feature_list_.InitAndEnableFeatureWithParameters(
+      features::kChroMenuSearch,
+      {{"title_weight", "0.8"}, {"synonym_weight", "1.0"}});
+  scoped_command_line_.GetProcessCommandLine()->AppendSwitchASCII(
+      switches::kChroMenuSearchScoring, "1.0,0.8,0.85");
+  AddTitleAndSynonymActions();
+  EXPECT_THAT(
+      SearchPasskeyTitles(),
+      testing::ElementsAre(u"Passkey Settings", u"Google Password Manager"));
+}
+
+TEST_F(AppMenuSearchControllerScoringTest,
+       FlagSwitchEmptyOrInvalidEntriesKeepDefaults) {
+  // Only the synonym weight is overridden; the empty and invalid title and
+  // secondary entries keep their defaults (title 1.0). Synonym 0.5 drops the
+  // synonym match below the minimum score.
+  scoped_command_line_.GetProcessCommandLine()->AppendSwitchASCII(
+      switches::kChroMenuSearchScoring, ",abc,0.5");
+  AddTitleAndSynonymActions();
+  EXPECT_THAT(SearchPasskeyTitles(), testing::ElementsAre(u"Passkey Settings"));
+}
+
+TEST_F(AppMenuSearchControllerScoringTest, MinScoreFeatureParamFiltersResults) {
+  // The synonym match scores ~0.95 * 0.85 = ~0.81, below a 0.9 cutoff, while
+  // the title match (~0.95) stays above it.
+  scoped_feature_list_.InitAndEnableFeatureWithParameters(
+      features::kChroMenuSearch, {{"min_score", "0.9"}});
+  AddTitleAndSynonymActions();
+  EXPECT_THAT(SearchPasskeyTitles(), testing::ElementsAre(u"Passkey Settings"));
+}
+
+TEST_F(AppMenuSearchControllerScoringTest, MinScoreFlagSwitchFiltersResults) {
+  // Only the fourth (min_score) entry is set; the weights keep their
+  // defaults.
+  scoped_command_line_.GetProcessCommandLine()->AppendSwitchASCII(
+      switches::kChroMenuSearchScoring, ",,,0.9");
+  AddTitleAndSynonymActions();
+  EXPECT_THAT(SearchPasskeyTitles(), testing::ElementsAre(u"Passkey Settings"));
 }
 
 }  // namespace

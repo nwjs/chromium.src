@@ -19,6 +19,7 @@
 #include "cc/paint/paint_image_builder.h"
 #include "cc/paint/paint_op_writer.h"
 #include "cc/paint/paint_record.h"
+#include "cc/paint/raster_inducing_values.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkPictureRecorder.h"
@@ -40,7 +41,9 @@ sk_sp<SkPicture> ToSkPicture(const PaintRecord& record,
   canvas->translate(-bounds.fLeft, -bounds.fTop);
   if (raster_scale)
     canvas->scale(raster_scale->width(), raster_scale->height());
-  record.Playback(canvas, PlaybackParams(image_provider));
+  PlaybackParams params(image_provider);
+  params.raster_inducing_values = &RasterInducingValues::Empty();
+  record.Playback(canvas, params);
   return recorder.finishRecordingAsPicture();
 }
 
@@ -454,13 +457,12 @@ sk_sp<PaintShader> PaintShader::CreatePaintWorkletRecord(
   DCHECK_EQ(shader_type_, Type::kImage);
   DCHECK(image_ && image_.IsPaintWorklet());
 
-  ImageProvider::ScopedResult result =
-      image_provider->GetRasterContent(DrawImage(image_));
-  if (!result || !result.has_paint_record()) {
+  std::optional<PaintRecord> record = image_provider->GetPaintRecord(image_);
+  if (!record) {
     return nullptr;
   }
   SkMatrix local_matrix = GetLocalMatrix();
-  return PaintShader::MakePaintRecord(result.ReleaseAsRecord(), tile_, tx_, ty_,
+  return PaintShader::MakePaintRecord(std::move(*record), tile_, tx_, ty_,
                                       &local_matrix);
 }
 

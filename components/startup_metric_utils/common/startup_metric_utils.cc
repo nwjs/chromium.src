@@ -35,12 +35,9 @@ void CommonStartupMetricRecorder::RecordStartupProcessCreationTime(
     base::Time time) {
   // In certain cases, getting the process creation can fail, and no metrics
   // should be emitted in that case.
-  bool time_is_valid = time != base::Time();
-  if (time_is_valid) {
+  if (time != base::Time()) {
     RecordStartupProcessCreationTime(StartupTimeToTimeTicks(time));
   }
-  base::UmaHistogramBoolean("Startup.LoadTime.RecordedProcessCreation",
-                            time_is_valid);
 }
 
 void CommonStartupMetricRecorder::RecordStartupProcessCreationTime(
@@ -64,10 +61,13 @@ void CommonStartupMetricRecorder::RecordChromeMainEntryTime(
   DCHECK(!chrome_main_entry_ticks_.is_null());
 }
 
-void CommonStartupMetricRecorder::RecordPreReadTime(base::TimeTicks start_ticks,
-                                                    base::TimeTicks end_ticks) {
+void CommonStartupMetricRecorder::RecordPreReadTime(
+    base::TimeTicks start_ticks,
+    base::TimeTicks end_ticks,
+    PrereadExperimentGroup group) {
   preread_begin_ticks_ = start_ticks;
   preread_end_ticks_ = end_ticks;
+  preread_group_ = group;
   // These aren't necessarily non-null after setting, because if the process in
   // question did not PreRead (if `--no-pre-read-main-dll` was passed, for
   // example), they will be null.
@@ -83,8 +83,10 @@ base::TimeTicks CommonStartupMetricRecorder::MainEntryPointTicks() const {
   return chrome_main_entry_ticks_;
 }
 
-bool CommonStartupMetricRecorder::DidRecordPreRead() const {
-  return !preread_begin_ticks_.is_null();
+base::AutoReset<base::TimeTicks>
+CommonStartupMetricRecorder::SetChromeMainEntryTimeForTesting(
+    base::TimeTicks ticks) {
+  return base::AutoReset<base::TimeTicks>(&chrome_main_entry_ticks_, ticks);
 }
 
 base::TimeTicks CommonStartupMetricRecorder::StartupTimeToTimeTicks(

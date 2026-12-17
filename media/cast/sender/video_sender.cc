@@ -97,6 +97,22 @@ constexpr char kHistogramPercentFramesEncoderOverutilizedSoftware[] =
 // Encoder utilization is clamped to [0.0, 2.0], i.e. [0, 200] percent.
 constexpr int kMaxEncoderUtilizationPercent = 200;
 
+// UMA histogram for the session-average lossiness of encoded frames, multiplied
+// by 100. Lossiness is clamped to [0.0, 5.0], so the recorded value is in
+// [0, 500].
+constexpr char kHistogramAverageLossiness[] =
+    "CastStreaming.Sender.Video.AverageLossiness";
+constexpr int kMaxScaledLossiness = 500;
+
+// UMA histogram for the time-weighted average target bitrate over a session.
+constexpr char kHistogramAverageTargetBitrate[] =
+    "CastStreaming.Sender.Video.AverageTargetBitrate";
+
+// UMA histogram for the percentage of a session's time spent at the maximum
+// target bitrate.
+constexpr char kHistogramPercentTimeAtMaxBitrate[] =
+    "CastStreaming.Sender.Video.PercentTimeAtMaxBitrate";
+
 // Extract capture begin/end timestamps from |video_frame|'s metadata and log
 // it.
 void LogVideoCaptureTimestamps(CastEnvironment* cast_environment,
@@ -158,10 +174,14 @@ VideoSender::VideoSender(
 }
 
 VideoSender::~VideoSender() {
+  RecordSessionMetrics();
+}
+
+void VideoSender::RecordSessionMetrics() {
   // Record the number of frames dropped during this session.
-  base::UmaHistogramPercentage(kHistogramDroppedFrames,
-                               (number_of_frames_dropped_ * 100) /
-                                   std::max(1, number_of_frames_inserted_));
+  base::UmaHistogramPercentage(
+      kHistogramDroppedFrames,
+      (GetFramesDropped() * 100) / std::max(1, number_of_frames_inserted_));
 
   // Record the encoder utilization during this session. Only frames that were
   // actually encoded have a utilization value, so frames dropped before
@@ -181,6 +201,48 @@ VideoSender::~VideoSender() {
             : kHistogramPercentFramesEncoderOverutilizedSoftware,
         (encoder_overutilized_frames_ * 100) / encoder_utilization_samples_);
   }
+
+  if (lossiness_samples_ > 0) {
+    const int average_lossiness =
+        base::ClampRound(lossiness_sum_ * 100 / lossiness_samples_);
+    base::UmaHistogramCustomCounts(
+        kHistogramAverageLossiness,
+        std::min(average_lossiness, kMaxScaledLossiness), 1,
+        kMaxScaledLossiness, 50);
+  }
+
+  // The bitrate is first set when a frame is sent to the encoder, so this is
+  // null if no frame was ever sent to the encoder.
+  if (!last_bitrate_change_time_.is_null()) {
+    AccumulateBitrateTime();
+    if (time_with_bitrate_.is_positive()) {
+      const double seconds = time_with_bitrate_.InSecondsF();
+      base::UmaHistogramCounts100000(
+          kHistogramAverageTargetBitrate,
+          base::ClampRound(bitrate_seconds_sum_ / seconds / 1000));
+      base::UmaHistogramPercentage(
+          kHistogramPercentTimeAtMaxBitrate,
+          base::ClampRound(time_at_max_bitrate_ / time_with_bitrate_ * 100));
+    }
+  }
+}
+
+void VideoSender::AccumulateBitrateTime() {
+  // The target bitrate is only updated when it changes by more than 5% (see
+  // `InsertRawVideoFrame()`), so a bitrate within 5% of the maximum counts as
+  // being at the maximum.
+  constexpr double kAtMaxBitrateThreshold = 0.95;
+
+  const base::TimeTicks now = cast_environment_->NowTicks();
+  if (!last_bitrate_change_time_.is_null()) {
+    const base::TimeDelta elapsed = now - last_bitrate_change_time_;
+    bitrate_seconds_sum_ += last_bitrate_ * elapsed.InSecondsF();
+    time_with_bitrate_ += elapsed;
+    if (last_bitrate_ >= max_bitrate_ * kAtMaxBitrateThreshold) {
+      time_at_max_bitrate_ += elapsed;
+    }
+  }
+  last_bitrate_change_time_ = now;
 }
 
 void VideoSender::InsertRawVideoFrame(
@@ -193,11 +255,6 @@ void VideoSender::InsertRawVideoFrame(
       ToRtpTimeTicks(video_frame->timestamp(), kVideoFrequency);
   LogVideoCaptureTimestamps(cast_environment_.get(), *video_frame,
                             rtp_timestamp);
-
-  // Used by chrome/browser/media/cast_mirroring_performance_browsertest.cc
-  TRACE_EVENT_INSTANT("cast_perf_test", "InsertRawVideoFrame", "timestamp",
-                      (reference_time - base::TimeTicks()).InMicroseconds(),
-                      "rtp_timestamp", rtp_timestamp.lower_32_bits());
 
   {
     const bool new_low_latency_mode =
@@ -257,7 +314,8 @@ void VideoSender::InsertRawVideoFrame(
 
   number_of_frames_inserted_++;
   const CastStreamingFrameDropReason reason =
-      frame_sender_->ShouldDropNextFrame(duration_added_by_next_frame);
+      frame_sender_->ShouldDropNextFrame(duration_added_by_next_frame,
+                                         rtp_timestamp);
   const bool should_drop_frame =
       reason != CastStreamingFrameDropReason::kNotDropped;
   if (should_drop_frame) {
@@ -283,7 +341,7 @@ void VideoSender::InsertRawVideoFrame(
       playout_delay_change_cb_.Run(new_target_delay);
     }
 
-    number_of_frames_dropped_++;
+    number_of_frames_dropped_before_encoding_++;
     base::UmaHistogramEnumeration(kHistogramFrameDropped, reason);
     TRACE_EVENT_INSTANT("cast.stream", "Video Frame Drop (raw frame)",
                         "duration", duration_added_by_next_frame, "reason",
@@ -310,6 +368,7 @@ void VideoSender::InsertRawVideoFrame(
 
   if (should_update_bitrate) {
     video_encoder_->SetBitRate(suggested_bitrate);
+    AccumulateBitrateTime();
     last_bitrate_ = suggested_bitrate;
   }
 
@@ -328,8 +387,8 @@ void VideoSender::InsertRawVideoFrame(
     video_frame = RenderPerformanceMetricsOverlay(
         frame_sender_->GetTargetPlayoutDelay(), low_latency_mode_,
         suggested_bitrate, frames_in_encoder_ + 1,
-        last_reported_encoder_utilization_, last_reported_lossiness_,
-        std::move(video_frame));
+        last_reported_encoder_utilization_,
+        last_reported_lossiness_.value_or(-1.0), std::move(video_frame));
   }
 
   if (video_encoder_->EncodeVideoFrame(
@@ -359,6 +418,17 @@ base::TimeDelta VideoSender::GetTargetPlayoutDelay() const {
   return frame_sender_->GetTargetPlayoutDelay();
 }
 
+void VideoSender::SetMaxFrameRate(double max_frame_rate) {
+  CHECK(cast_environment_->CurrentlyOn(CastEnvironment::ThreadId::kMain));
+  CHECK_GT(max_frame_rate, 0.0);
+  frame_sender_->SetMaxFrameRate(max_frame_rate);
+  video_encoder_->SetMaxFrameRate(max_frame_rate);
+}
+
+double VideoSender::GetMaxFrameRate() const {
+  return frame_sender_->MaxFrameRate();
+}
+
 uint32_t VideoSender::GetEncoderBitrate() const {
   return last_bitrate_;
 }
@@ -368,7 +438,7 @@ double VideoSender::GetEncoderUtilization() const {
 }
 
 double VideoSender::GetLossiness() const {
-  return last_reported_lossiness_;
+  return last_reported_lossiness_.value_or(-1.0);
 }
 
 int VideoSender::GetFramesInserted() const {
@@ -376,7 +446,15 @@ int VideoSender::GetFramesInserted() const {
 }
 
 int VideoSender::GetFramesDropped() const {
-  return number_of_frames_dropped_;
+  return GetFramesDroppedBeforeEncoding() + GetFramesDroppedAfterEncoding();
+}
+
+int VideoSender::GetFramesDroppedBeforeEncoding() const {
+  return number_of_frames_dropped_before_encoding_;
+}
+
+int VideoSender::GetFramesDroppedAfterEncoding() const {
+  return number_of_frames_dropped_after_encoding_;
 }
 
 int VideoSender::GetFramesDroppedByEncoder() const {
@@ -415,9 +493,15 @@ void VideoSender::OnEncodedVideoFrame(
       std::min(last_enqueued_frame_reference_time_ - reference_time,
                max_backlog_duration);
 
+  if (encoded_frame) {
+    last_reported_encoder_utilization_ = encoded_frame->encoder_utilization;
+    if (!encoded_frame->data.empty()) {
+      last_reported_lossiness_ = encoded_frame->lossiness;
+    }
+  }
   TRACE_EVENT_END("cast.stream", GetTracingTrack(video_frame.get()),
                   "encoder_utilization", last_reported_encoder_utilization_,
-                  "lossiness", last_reported_lossiness_);
+                  "lossiness", last_reported_lossiness_.value_or(-1.0));
   // The encode failed.
   if (!encoded_frame) {
     DVLOG(3) << "Encode failed";
@@ -430,9 +514,6 @@ void VideoSender::OnEncodedVideoFrame(
     return;
   }
 
-  last_reported_encoder_utilization_ = encoded_frame->encoder_utilization;
-  last_reported_lossiness_ = encoded_frame->lossiness;
-
   if (last_reported_encoder_utilization_ >= 0.0) {
     encoder_utilization_sum_ += last_reported_encoder_utilization_;
     ++encoder_utilization_samples_;
@@ -441,16 +522,21 @@ void VideoSender::OnEncodedVideoFrame(
     }
   }
 
+  if (last_reported_lossiness_.has_value()) {
+    lossiness_sum_ += *last_reported_lossiness_;
+    ++lossiness_samples_;
+  }
+
   // Report the resource utilization for processing this frame.
-  ReportResourceUtilization(
-      std::max(last_reported_encoder_utilization_, last_reported_lossiness_),
-      encoded_frame->is_key_frame);
+  ReportResourceUtilization(std::max(last_reported_encoder_utilization_,
+                                     last_reported_lossiness_.value_or(-1.0)),
+                            encoded_frame->is_key_frame);
 
   const RtpTimeTicks rtp_timestamp = encoded_frame->rtp_timestamp;
   const CastStreamingFrameDropReason reason =
       frame_sender_->EnqueueFrame(std::move(encoded_frame));
   if (reason != CastStreamingFrameDropReason::kNotDropped) {
-    number_of_frames_dropped_++;
+    number_of_frames_dropped_after_encoding_++;
     video_encoder_->GenerateKeyFrame();
 
     base::UmaHistogramEnumeration(kHistogramFrameDropped, reason);
@@ -463,9 +549,9 @@ void VideoSender::OnEncodedVideoFrame(
 void VideoSender::OnFrameDroppedByEncoder(
     const SenderEncodedFrame& encoded_frame) {
   DVLOG(3) << "Frame dropped by encoder";
-  // Counted separately from `number_of_frames_dropped_`, which tracks
-  // sender-side (network or receiver) drops and is used to gate bandwidth
-  // reductions in the session.
+  // Counted separately from GetFramesDropped(), which tracks sender-side
+  // (network or receiver) drops and is used to gate bandwidth reductions in
+  // the session.
   number_of_frames_dropped_by_encoder_++;
   frame_sender_->ReportFrameDroppedByEncoder(encoded_frame.rtp_timestamp);
   base::UmaHistogramEnumeration(
@@ -477,10 +563,10 @@ void VideoSender::OnFrameDroppedByEncoder(
   // The encoder utilization is still measured for dropped frames, but
   // lossiness is not meaningful for an empty output.
   last_reported_encoder_utilization_ = encoded_frame.encoder_utilization;
-  ReportResourceUtilization(
-      std::max({last_reported_encoder_utilization_, last_reported_lossiness_,
-                kEncoderDroppedFrameUtilization}),
-      /*is_key_frame=*/false);
+  ReportResourceUtilization(std::max({last_reported_encoder_utilization_,
+                                      last_reported_lossiness_.value_or(-1.0),
+                                      kEncoderDroppedFrameUtilization}),
+                            /*is_key_frame=*/false);
 }
 
 void VideoSender::ReportResourceUtilization(double utilization,

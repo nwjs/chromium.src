@@ -2,8 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import './lhs_expanded_header.js';
+
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
+import type {LhsExpandedHeaderElement} from './lhs_expanded_header.js';
 import {getCss} from './lhs_ghost_loader.css.js';
 import {getHtml} from './lhs_ghost_loader.html.js';
 
@@ -81,6 +84,12 @@ const GHOST_SHIMMER_DELAYS: GhostShimmerDelays = {
   settings: getLayerDelaysMs(SETTINGS_ROW_INDEX),
 };
 
+export interface LhsGhostLoaderElement {
+  $: {
+    header: LhsExpandedHeaderElement,
+  };
+}
+
 export class LhsGhostLoaderElement extends CrLitElement {
   static get is() {
     return 'ntp-lhs-ghost-loader';
@@ -96,6 +105,7 @@ export class LhsGhostLoaderElement extends CrLitElement {
 
   static override get properties() {
     return {
+      hideLogo: {type: Boolean},
       isDark: {
         type: Boolean,
         reflect: true,
@@ -103,11 +113,16 @@ export class LhsGhostLoaderElement extends CrLitElement {
     };
   }
 
+  accessor hideLogo: boolean = false;
   // Selects the dark fallback colors in lhs_ghost_loader.css.
   accessor isDark: boolean = false;
   protected readonly ghostLoadingBars_: GhostLoadingBar[] = GHOST_LOADING_BARS;
   protected readonly shimmerDelaysMs_: GhostShimmerDelays =
       GHOST_SHIMMER_DELAYS;
+
+  override focus(options?: FocusOptions) {
+    this.$.header.focus(options);
+  }
 }
 
 declare global {

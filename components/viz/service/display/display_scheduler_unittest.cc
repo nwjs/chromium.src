@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/auto_reset.h"
 #include "base/check.h"
 #include "base/memory/raw_ptr.h"
 #include "base/task/single_thread_task_runner.h"
@@ -16,6 +17,7 @@
 #include "base/test/simple_test_tick_clock.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
+#include "build/build_config.h"
 #include "cc/test/scheduler_test_common.h"
 #include "components/viz/common/display/display_scheduler_draw_result.h"
 #include "components/viz/common/features.h"
@@ -97,11 +99,22 @@ class FakeDisplaySchedulerClient : public DisplaySchedulerClient {
     draw_and_swap_count_++;
     last_params_ = params;
 
-    bool success = !next_draw_and_swap_fails_;
+    const bool success = !next_draw_and_swap_fails_;
+    const bool skips_swap = next_draw_skips_swap_;
     next_draw_and_swap_fails_ = false;
+    next_draw_skips_swap_ = false;
 
     if (success) {
       damage_tracker_->ClearUndrawnSurfaces();
+      if (swap_scheduler_) {
+        swap_scheduler_->DidSwapBuffers();
+        // Matches Display::DrawAndSwap(), which pairs DidSwapBuffers() with an
+        // immediate DidReceiveSwapBuffersAck() when !should_swap so
+        // pending_swaps_ remains unchanged.
+        if (skips_swap) {
+          swap_scheduler_->DidReceiveSwapBuffersAck();
+        }
+      }
     }
     return success;
   }
@@ -129,6 +142,12 @@ class FakeDisplaySchedulerClient : public DisplaySchedulerClient {
   int draw_and_swap_count() const { return draw_and_swap_count_; }
 
   void SetNextDrawAndSwapFails() { next_draw_and_swap_fails_ = true; }
+  void SetNextDrawSkipsSwap() { next_draw_skips_swap_ = true; }
+  base::AutoReset<raw_ptr<DisplayScheduler>> NotifySwapsTo(
+      DisplayScheduler* scheduler) {
+    return base::AutoReset<raw_ptr<DisplayScheduler>>(&swap_scheduler_,
+                                                      scheduler);
+  }
 
   const BeginFrameAck& last_begin_frame_ack() { return last_begin_frame_ack_; }
   const DrawAndSwapParams& last_params() const { return last_params_; }
@@ -146,6 +165,8 @@ class FakeDisplaySchedulerClient : public DisplaySchedulerClient {
   raw_ptr<TestDisplayDamageTracker> damage_tracker_ = nullptr;
   int draw_and_swap_count_;
   bool next_draw_and_swap_fails_;
+  bool next_draw_skips_swap_ = false;
+  raw_ptr<DisplayScheduler> swap_scheduler_ = nullptr;
   BeginFrameAck last_begin_frame_ack_;
   DisplaySchedulerDrawResult last_result_;
   std::vector<DidFinishFrameCall> did_finish_frame_calls_;
@@ -231,7 +252,7 @@ class DisplaySchedulerTest : public testing::Test {
         surface_manager_(nullptr,
                          /*activation_deadline_in_frames=*/4u,
                          /*max_uncommitted_frames=*/0),
-        resource_provider_(&shared_image_manager_, &gpu_scheduler_),
+        resource_provider_(&shared_image_manager_, gpu_scheduler_.get()),
         aggregator_(&surface_manager_, &resource_provider_, false),
         damage_tracker_(
             std::make_unique<TestDisplayDamageTracker>(&surface_manager_,
@@ -249,10 +270,9 @@ class DisplaySchedulerTest : public testing::Test {
   }
 
   PossibleDeadlines CreatePossibleDeadlines() {
-    PossibleDeadlines possible_deadlines(0);
-    possible_deadlines.deadlines.emplace_back(1, base::Milliseconds(8),
-                                              base::Milliseconds(16));
-    return possible_deadlines;
+    return PossibleDeadlines(
+        /*os_preferred_index=*/0,
+        {PossibleDeadline(1, base::Milliseconds(8), base::Milliseconds(16))});
   }
 
   void AdvanceTimeAndBeginFrameForTest(
@@ -286,6 +306,18 @@ class DisplaySchedulerTest : public testing::Test {
     DCHECK(last_begin_frame_args_.IsValid());
     return BeginFrameAck(last_begin_frame_args_, true);
   }
+  std::unique_ptr<TestDisplayScheduler> CreateCustomDeadlineScheduler() {
+    PendingSwapParams params(2);
+    params.max_pending_swaps_120hz = 4;
+    auto custom_scheduler = std::make_unique<TestDisplayScheduler>(
+        damage_tracker_.get(), &fake_begin_frame_source_, &surface_manager_,
+        task_runner_.get(), params, wait_for_all_surfaces_before_draw_);
+    custom_scheduler->SetClient(&client_);
+    custom_scheduler->SetTickClockForTesting(&now_src_);
+    custom_scheduler->SetVisible(true);
+    custom_scheduler->OnRootFrameMissing(false);
+    return custom_scheduler;
+  }
 
   bool wait_for_all_surfaces_before_draw_;
   FakeExternalBeginFrameSource fake_begin_frame_source_;
@@ -296,7 +328,8 @@ class DisplaySchedulerTest : public testing::Test {
   SurfaceManager surface_manager_;
   gpu::SharedImageManager shared_image_manager_;
   gpu::SyncPointManager sync_point_manager_;
-  gpu::Scheduler gpu_scheduler_{&sync_point_manager_};
+  std::unique_ptr<gpu::Scheduler> gpu_scheduler_ =
+      gpu::Scheduler::Create(&sync_point_manager_);
   DisplayResourceProviderSoftware resource_provider_;
   SurfaceAggregator aggregator_;
   std::unique_ptr<TestDisplayDamageTracker> damage_tracker_;
@@ -587,6 +620,7 @@ TEST_F(DisplaySchedulerTest, SelectFutureFrameDeadline) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitAndEnableFeature(
       features::kSelectFutureFrameDeadline);
+  auto swap_notifier = client_.NotifySwapsTo(scheduler_.get());
 
   SurfaceId root_surface_id(
       kArbitraryFrameSinkId,
@@ -602,14 +636,13 @@ TEST_F(DisplaySchedulerTest, SelectFutureFrameDeadline) {
   // frame_time = 20ms.
 
   // Create possible deadlines.
-  args.possible_deadlines = PossibleDeadlines(0);  // Preferred is 0.
   // Deadline 0 is in the past relative to "now".
   base::TimeDelta latch_delta0 = base::Milliseconds(5);
   base::TimeDelta latch_delta1 = base::Milliseconds(50);
-  args.possible_deadlines.deadlines.emplace_back(100, latch_delta0,
-                                                 base::Milliseconds(15));
-  args.possible_deadlines.deadlines.emplace_back(101, latch_delta1,
-                                                 base::Milliseconds(60));
+  args.possible_deadlines = PossibleDeadlines(
+      /*os_preferred_index=*/0,
+      {PossibleDeadline(100, latch_delta0, base::Milliseconds(15)),
+       PossibleDeadline(101, latch_delta1, base::Milliseconds(60))});
 
   // Advance time so that now > frame_time + latch_delta0.
   now_src().Advance(latch_delta0 + base::Milliseconds(1));
@@ -622,6 +655,7 @@ TEST_F(DisplaySchedulerTest, SelectFutureFrameDeadline) {
 
   // Should have picked vsync_id 101 because 100 was in the past.
   EXPECT_EQ(101, client().last_params().choreographer_vsync_id);
+  scheduler_->DidReceiveSwapBuffersAck();
   // last_targeted_latch_time_ = 20 + 50 = 70ms.
 
   // 2. Preferred deadline before last_targeted_latch_time_.
@@ -631,13 +665,12 @@ TEST_F(DisplaySchedulerTest, SelectFutureFrameDeadline) {
       BEGINFRAME_FROM_HERE, &now_src());
   args = last_begin_frame_args_;
   // frame_time = 46ms.
-  args.possible_deadlines = PossibleDeadlines(0);
   // Deadline 200 latch time: 46 + 10 = 56ms (< 70ms).
   // Deadline 201 latch time: 46 + 40 = 86ms (> 70ms).
-  args.possible_deadlines.deadlines.emplace_back(200, base::Milliseconds(10),
-                                                 base::Milliseconds(15));
-  args.possible_deadlines.deadlines.emplace_back(201, base::Milliseconds(40),
-                                                 base::Milliseconds(45));
+  args.possible_deadlines = PossibleDeadlines(
+      /*os_preferred_index=*/0,
+      {PossibleDeadline(200, base::Milliseconds(10), base::Milliseconds(15)),
+       PossibleDeadline(201, base::Milliseconds(40), base::Milliseconds(45))});
 
   scheduler_->OnBeginFrameForScheduling(args);
   SurfaceDamaged(root_surface_id);
@@ -1401,8 +1434,9 @@ TEST_F(DisplaySchedulerMultipleSwapsperVsyncTest,
   const base::TimeDelta latch_delta = interval + draw_time + epsilon;
   const base::TimeDelta present_delta = latch_delta + interval;
 
-  PossibleDeadlines bf2_deadlines(0);
-  bf2_deadlines.deadlines.emplace_back(1, latch_delta, present_delta);
+  PossibleDeadlines bf2_deadlines(
+      /*os_preferred_index=*/0,
+      {PossibleDeadline(1, latch_delta, present_delta)});
   AdvanceTimeAndBeginFrameForTest({root_surface_id}, bf2_deadlines);
   EXPECT_TRUE(scheduler_->inside_begin_frame_deadline_interval());
   EXPECT_EQ(1, client_.draw_and_swap_count());
@@ -1610,9 +1644,9 @@ TEST_F(DisplaySchedulerMultipleSwapsperVsyncTest,
   const base::TimeDelta interval = last_begin_frame_args_.interval;
   const base::TimeDelta latch_delta = interval - base::Milliseconds(8);
   const base::TimeDelta present_delta = latch_delta + interval;
-  PossibleDeadlines possible_deadlines(0);
-  possible_deadlines.deadlines = {
-      PossibleDeadline(1, latch_delta, present_delta)};
+  PossibleDeadlines possible_deadlines(
+      /*os_preferred_index=*/0,
+      {PossibleDeadline(1, latch_delta, present_delta)});
 
   // --- VSYNC 2 ---
   // Send BF2.
@@ -1660,8 +1694,9 @@ TEST_F(DisplaySchedulerMultipleSwapsperVsyncTest,
   const base::TimeDelta latch_delta = interval + draw_time + epsilon;
   const base::TimeDelta present_delta = latch_delta + interval;
 
-  PossibleDeadlines bf2_deadlines(0);
-  bf2_deadlines.deadlines.emplace_back(1, latch_delta, present_delta);
+  PossibleDeadlines bf2_deadlines(
+      /*os_preferred_index=*/0,
+      {PossibleDeadline(1, latch_delta, present_delta)});
   AdvanceTimeAndBeginFrameForTest({root_surface_id}, bf2_deadlines);
   EXPECT_TRUE(scheduler_->inside_begin_frame_deadline_interval());
   EXPECT_EQ(1, client_.draw_and_swap_count());
@@ -1796,13 +1831,12 @@ TEST_F(DisplaySchedulerTest, MaxPendingSwapsWithAndroidCustomDeadlines) {
         fake_begin_frame_source_.CreateBeginFrameArgsWithGenerator(
             now, now + interval, interval);
 
-    PossibleDeadlines possible_deadlines(0);
     int multiplier = large_deadline ? 5 : 3;
-    possible_deadlines.deadlines = {
-        PossibleDeadline(1, interval / 2, interval),
-        PossibleDeadline(2, interval * (multiplier - 1),
-                         interval * multiplier)};
-    args.possible_deadlines = possible_deadlines;
+    args.possible_deadlines = PossibleDeadlines(
+        /*os_preferred_index=*/0,
+        {PossibleDeadline(1, interval / 2, interval),
+         PossibleDeadline(2, interval * (multiplier - 1),
+                          interval * multiplier)});
 
     damage_tracker_->ClearUndrawnSurfaces();
     custom_scheduler->OnDisplayDamaged(root_surface_id, BeginFrameId());
@@ -1884,12 +1918,11 @@ TEST_F(DisplaySchedulerTest, MaxPendingSwapsTransition) {
         fake_begin_frame_source_.CreateBeginFrameArgsWithGenerator(
             now, now + interval, interval);
 
-    PossibleDeadlines possible_deadlines(0);
-    possible_deadlines.deadlines = {
-        PossibleDeadline(1, interval / 2, interval),
-        PossibleDeadline(2, interval * target_swaps - interval / 2,
-                         interval * target_swaps)};
-    args.possible_deadlines = possible_deadlines;
+    args.possible_deadlines = PossibleDeadlines(
+        /*os_preferred_index=*/0,
+        {PossibleDeadline(1, interval / 2, interval),
+         PossibleDeadline(2, interval * target_swaps - interval / 2,
+                          interval * target_swaps)});
 
     damage_tracker_->ClearUndrawnSurfaces();
     custom_scheduler->OnDisplayDamaged(root_surface_id, BeginFrameId());
@@ -1933,6 +1966,73 @@ TEST_F(DisplaySchedulerTest, MaxPendingSwapsTransition) {
   trigger_frame(5, base::Milliseconds(16.666), 4);
   EXPECT_EQ(client_.last_params().max_pending_swaps, 4);
 }
+
+class DisplaySchedulerNonSwappingDrawTest
+    : public DisplaySchedulerTest,
+      public testing::WithParamInterface<bool> {};
+
+TEST_P(DisplaySchedulerNonSwappingDrawTest,
+       NonSwappingDrawDoesNotCommitCustomDeadline) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      features::kUseAndroidCustomFrameDeadlines,
+      {{"presentation_offset", "-2"},
+       {"sequence_strategy", "presentation_delta_locking"}});
+  auto custom_scheduler = CreateCustomDeadlineScheduler();
+  auto swap_notifier = client_.NotifySwapsTo(custom_scheduler.get());
+  SurfaceId root_surface_id(
+      kArbitraryFrameSinkId,
+      LocalSurfaceId(1, base::UnguessableToken::Create()));
+  constexpr base::TimeDelta k120HzInterval = base::Microseconds(8333);
+  client_.SetCurrentAllocatedBuffers(5);
+  if (GetParam()) {
+    client_.SetNextDrawSkipsSwap();
+  } else {
+    client_.SetNextDrawAndSwapFails();
+  }
+  const base::TimeTicks t0 = now_src().NowTicks();
+  BeginFrameArgs bf1 =
+      fake_begin_frame_source_.CreateBeginFrameArgsWithGenerator(
+          t0, t0 + k120HzInterval, k120HzInterval);
+  bf1.possible_deadlines = PossibleDeadlines(
+      /*os_preferred_index=*/0,
+      {PossibleDeadline(10, base::Milliseconds(28), base::Milliseconds(36))});
+  custom_scheduler->OnDisplayDamaged(root_surface_id, BeginFrameId());
+  custom_scheduler->OnBeginFrameForScheduling(bf1);
+  custom_scheduler->BeginFrameDeadlineForTest();
+  ASSERT_EQ(client_.draw_and_swap_count(), 1);
+  ASSERT_EQ(client_.last_params().choreographer_vsync_id, 10);
+  now_src().Advance(k120HzInterval);
+  BeginFrameArgs bf2 =
+      fake_begin_frame_source_.CreateBeginFrameArgsWithGenerator(
+          now_src().NowTicks(), now_src().NowTicks() + k120HzInterval,
+          k120HzInterval);
+  bf2.possible_deadlines = PossibleDeadlines(
+      /*os_preferred_index=*/0,
+      {PossibleDeadline(20, base::Milliseconds(8), base::Milliseconds(16)),
+       PossibleDeadline(21, base::Milliseconds(16), base::Milliseconds(24)),
+       PossibleDeadline(22, base::Milliseconds(32), base::Milliseconds(40))});
+  custom_scheduler->OnDisplayDamaged(root_surface_id, BeginFrameId());
+  custom_scheduler->OnBeginFrameForScheduling(bf2);
+
+  custom_scheduler->BeginFrameDeadlineForTest();
+
+  EXPECT_EQ(client_.draw_and_swap_count(), 2);
+  // Because bf1 did not swap, its 36ms deadline was not committed; bf2 starts a
+  // new sequence and picks an earlier deadline (vsync_id 21, 24ms) instead of
+  // holding bf1's 36ms presentation delta (vsync_id 22, 40ms).
+  EXPECT_EQ(client_.last_params().choreographer_vsync_id, 21);
+  EXPECT_LT(client_.last_params().selected_deadline->present_delta,
+            bf1.possible_deadlines.GetDeadlineByIndex(0).present_delta);
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         DisplaySchedulerNonSwappingDrawTest,
+                         testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "SkipsSwap" : "DrawFails";
+                         });
+
 #endif  // BUILDFLAG(IS_ANDROID)
 
 }  // namespace

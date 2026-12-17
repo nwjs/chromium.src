@@ -20,8 +20,10 @@
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_service.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_ui_manager.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere_service_factory.h"
@@ -31,6 +33,7 @@
 #include "components/keep_alive_registry/keep_alive_types.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
 #include "components/prefs/pref_service.h"
+#include "components/search_engines/template_url_service.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/events/event_constants.h"
@@ -44,9 +47,16 @@
 
 namespace omnibox_everywhere {
 
-#if BUILDFLAG(IS_WIN)
 namespace {
 
+void MarkNtpPromoCompleted(Profile* profile) {
+  if (profile && profile->GetPrefs() &&
+      profile->GetPrefs()->FindPreference(prefs::kNtpPromoCompleted)) {
+    profile->GetPrefs()->SetBoolean(prefs::kNtpPromoCompleted, true);
+  }
+}
+
+#if BUILDFLAG(IS_WIN)
 void PinToTaskbarIfShortcutExists(base::OnceCallback<void(bool)> callback,
                                   bool shortcut_exists) {
   // The shell only allows pinning an AUMI that has a Start Menu shortcut.
@@ -59,9 +69,9 @@ void PinToTaskbarIfShortcutExists(base::OnceCallback<void(bool)> callback,
       browser_util::PinAppToTaskbarChannel::kOmniboxEverywhere,
       std::move(callback));
 }
+#endif  // BUILDFLAG(IS_WIN)
 
 }  // namespace
-#endif  // BUILDFLAG(IS_WIN)
 
 OmniboxEverywhereController::OmniboxEverywhereController(
     OmniboxEverywhereUIManager::ContentsWrapperFactory contents_wrapper_factory,
@@ -78,6 +88,9 @@ OmniboxEverywhereController::OmniboxEverywhereController(
       listener_(listener ? listener
                          : ui::GlobalAcceleratorListener::GetInstance()) {
   CHECK(base::FeatureList::IsEnabled(omnibox::kOmniboxEverywhere));
+  if (base::FeatureList::IsEnabled(omnibox::kOmniboxEverywhereSmartChips)) {
+    desktop_window_service_ = std::make_unique<DesktopWindowService>();
+  }
   if (g_browser_process && g_browser_process->local_state()) {
     enabled_pref_member_.Init(
         prefs::kOmniboxEverywhereEnabled, g_browser_process->local_state(),
@@ -147,6 +160,13 @@ void OmniboxEverywhereController::SetTargetProfile(Profile* profile) {
   }
 
   target_profile_ = profile;
+  template_url_service_observation_.Reset();
+  if (target_profile_) {
+    if (TemplateURLService* template_url_service =
+            TemplateURLServiceFactory::GetForProfile(target_profile_)) {
+      template_url_service_observation_.Observe(template_url_service);
+    }
+  }
   background_mode_manager_->SetProfile(target_profile_);
 
   if (target_profile_) {
@@ -170,6 +190,14 @@ void OmniboxEverywhereController::OnProfileAdded(Profile* profile) {
 
 void OmniboxEverywhereController::OnProfileManagerDestroying() {
   profile_manager_observation_.Reset();
+}
+
+void OmniboxEverywhereController::OnTemplateURLServiceChanged() {
+  background_mode_manager_->OnDefaultSearchEngineChanged();
+}
+
+void OmniboxEverywhereController::OnTemplateURLServiceShuttingDown() {
+  template_url_service_observation_.Reset();
 }
 
 bool OmniboxEverywhereController::IsProfileEligible(Profile* profile) const {
@@ -345,9 +373,8 @@ void OmniboxEverywhereController::MaybeLoadPersistedTargetProfile() {
     return;
   }
 
-  if (!g_browser_process || !g_browser_process->local_state() ||
-      !g_browser_process->local_state()->GetBoolean(
-          prefs::kOmniboxEverywhereBackgroundMode)) {
+  if (!g_browser_process ||
+      !prefs::IsBackgroundModeEnabled(g_browser_process->local_state())) {
     return;
   }
 
@@ -453,8 +480,13 @@ void OmniboxEverywhereController::OnInvoke(InvocationSource source,
 
   SetTargetProfile(profile);
   switch (source) {
+    // Mark the NTP promo completed when the user invokes Omnibox Everywhere
+    // directly via hotkey, status tray, or command line. Invocations from
+    // `kNtpPromo` leave this unset until the user actually navigates in
+    // `OmniboxEverywhereService::NavigateInBrowserWindow()`.
     case InvocationSource::kGlobalHotkey:
     case InvocationSource::kStatusTrayIcon:
+      MarkNtpPromoCompleted(profile);
       if (ui_manager_->profile() == profile) {
         const bool should_dismiss = prefs::IsEphemeralModelEnabled()
                                         ? ui_manager_->IsVisible()
@@ -465,8 +497,11 @@ void OmniboxEverywhereController::OnInvoke(InvocationSource source,
         }
       }
       break;
-    case InvocationSource::kProfilePicker:
     case InvocationSource::kCommandLine:
+      MarkNtpPromoCompleted(profile);
+      break;
+    case InvocationSource::kProfilePicker:
+    case InvocationSource::kNtpPromo:
       break;
   }
 

@@ -80,7 +80,6 @@
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
-#include "third_party/blink/renderer/platform/wtf/shared_buffer.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 
 namespace blink {
@@ -275,10 +274,8 @@ FontFace::FontFace(ExecutionContext* context,
                         AtRuleDescriptorID::FontVariant);
   SetPropertyFromString(context, descriptors->featureSettings(),
                         AtRuleDescriptorID::FontFeatureSettings);
-  if (RuntimeEnabledFeatures::FontVariationSettingsDescriptorEnabled()) {
-    SetPropertyFromString(context, descriptors->variationSettings(),
-                          AtRuleDescriptorID::FontVariationSettings);
-  }
+  SetPropertyFromString(context, descriptors->variationSettings(),
+                        AtRuleDescriptorID::FontVariationSettings);
   SetPropertyFromString(context, descriptors->display(),
                         AtRuleDescriptorID::FontDisplay);
   SetPropertyFromString(context, descriptors->ascentOverride(),
@@ -1066,9 +1063,8 @@ void FontFace::InitCSSFontFace(ExecutionContext* context,
     return;
   }
 
-  scoped_refptr<SharedBuffer> buffer = SharedBuffer::Create(data);
   auto* source = MakeGarbageCollected<BinaryDataFontFaceSource>(
-      css_font_face_, buffer.get(), ots_parse_message_);
+      css_font_face_, data, ots_parse_message_);
   if (source->IsValid()) {
     SetLoadStatus(kLoaded);
   } else {
@@ -1184,7 +1180,6 @@ float FontFace::GetSizeAdjust() const {
 }
 
 scoped_refptr<FontFeatureSettings> FontFace::GetFontFeatureSettings() const {
-  DCHECK(RuntimeEnabledFeatures::FontFeatureSettingsDescriptorEnabled());
   if (!feature_settings_) {
     return FontFeatureSettings::Create();
   }
@@ -1194,7 +1189,6 @@ scoped_refptr<FontFeatureSettings> FontFace::GetFontFeatureSettings() const {
 
 scoped_refptr<FontVariationSettings> FontFace::GetFontVariationSettings()
     const {
-  DCHECK(RuntimeEnabledFeatures::FontVariationSettingsDescriptorEnabled());
   scoped_refptr<FontVariationSettings> settings =
       FontVariationSettings::Create();
   if (!variation_settings_) {

@@ -9,6 +9,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.clearInvocations;
@@ -23,6 +24,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InOrder;
 
+import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
@@ -30,6 +32,7 @@ import org.chromium.chrome.browser.tabmodel.TabGroupObserver.DidRemoveTabGroupRe
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tasks.tab_management.data_provider.TabListDataObserver.PayloadType;
 import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.List;
 
@@ -593,6 +596,29 @@ public class GroupedTabListDataProviderUnitTest extends TabListDataProviderTestB
     }
 
     @Test
+    public void testTabClosureUndone_NestedMode_CollapsedWhilePending_UpdatesHeaderOnly() {
+        groupTabs(TAB_GROUP_ID, mTab1, mTab2);
+        mCollapsed.put(TAB_GROUP_ID, /* value= */ false);
+        setUpProviderWithTabs(/* supportsGroupExpansion= */ true, mTab1, mTab2);
+        closeTab(mTab2);
+        // The group is collapsed while the closure of TAB2 is pending.
+        mCollapsed.put(TAB_GROUP_ID, /* value= */ true);
+        mTabGroupObserver.didChangeTabGroupCollapsed(
+                TAB_GROUP_ID, /* isCollapsed= */ true, /* animate= */ false);
+        clearInvocations(mObserver);
+
+        undoCloseTab(mTab2, /* modelIndex= */ 1);
+
+        // The collapsed group hides TAB2, so only the header is refreshed.
+        verify(mObserver, never()).onItemsInserted(any(), any());
+        verify(mObserver)
+                .onItemUpdated(
+                        group(TAB_GROUP_ID, /* isSelected= */ false, /* isCollapsed= */ true),
+                        PayloadType.GROUP_MEMBERSHIP);
+        assertItems(group(TAB_GROUP_ID, /* isSelected= */ false, /* isCollapsed= */ true));
+    }
+
+    @Test
     public void testTabClosureCommitted_ForwardsWithoutItemChanges() {
         setUpProviderWithTabs(/* supportsGroupExpansion= */ false, mTab1, mTab2);
         closeTab(mTab2);
@@ -805,7 +831,7 @@ public class GroupedTabListDataProviderUnitTest extends TabListDataProviderTestB
 
         // Moving mTab2 directly into TAB_GROUP_ID_2 fires didMoveTabOutOfGroup with non-null
         // tabGroupId before didMergeTabToGroup.
-        mTab2.setTabGroupId(TAB_GROUP_ID_2);
+        mTab2.setTabGroupId(TabGroupId.fromRawToken(TAB_GROUP_ID_2));
         mTabGroupObserver.didMoveTabOutOfGroup(mTab2, TAB_GROUP_ID);
 
         verify(mObserver)
@@ -822,7 +848,7 @@ public class GroupedTabListDataProviderUnitTest extends TabListDataProviderTestB
         setUpProviderWithTabs(/* supportsGroupExpansion= */ false, mTab1, mTab2);
 
         removingTabGroup(TAB_GROUP_ID);
-        mTab1.setTabGroupId(TAB_GROUP_ID_2);
+        mTab1.setTabGroupId(TabGroupId.fromRawToken(TAB_GROUP_ID_2));
         moveTab(mTab1, /* newIndex= */ 1);
         mTabGroupObserver.didMoveTabOutOfGroup(mTab1, TAB_GROUP_ID);
         mTabGroupObserver.didMergeTabToGroup(mTab1, /* isDestinationTab= */ false);
@@ -842,7 +868,7 @@ public class GroupedTabListDataProviderUnitTest extends TabListDataProviderTestB
         // Mirrors TabCollectionTabModelImpl merging mTab1 into TAB_GROUP_ID_2: TAB_GROUP_ID's
         // header stays in the list with no tabs until didRemoveTabGroup fires after the merge.
         removingTabGroup(TAB_GROUP_ID);
-        mTab1.setTabGroupId(TAB_GROUP_ID_2);
+        mTab1.setTabGroupId(TabGroupId.fromRawToken(TAB_GROUP_ID_2));
         moveTab(mTab1, /* newIndex= */ 1);
         mTabGroupObserver.didMoveTabOutOfGroup(mTab1, TAB_GROUP_ID);
         mTabGroupObserver.didMergeTabToGroup(mTab1, /* isDestinationTab= */ false);
@@ -1417,6 +1443,26 @@ public class GroupedTabListDataProviderUnitTest extends TabListDataProviderTestB
         assertItems(item(TAB1_ID), item(TAB2_ID));
     }
 
+    @Test
+    public void testDidChangePinState_LastTabInGroup_DissolvesGroupAndInsertsPinnedTab() {
+        groupTabs(TAB_GROUP_ID, mTab1);
+        setUpProviderWithTabs(/* supportsGroupExpansion= */ false, mTab2, mTab1);
+        assertItems(
+                item(TAB2_ID),
+                group(TAB_GROUP_ID, /* isSelected= */ false, /* isCollapsed= */ true));
+
+        // Pinning the only grouped tab moves it to the pinned region and clears its group, then
+        // removes the group and fires didChangePinState. TAB1 isn't listed when didMoveTab fires.
+        mTab1.setTabGroupId(null);
+        mTab1.setIsPinned(true);
+        moveTab(mTab1, /* newIndex= */ 0);
+        mTabGroupObserver.didMoveTabOutOfGroup(mTab1, TAB_GROUP_ID);
+        removeTabGroup(TAB_GROUP_ID, DidRemoveTabGroupReason.PIN);
+        mTabModelObserver.didChangePinState(mTab1);
+
+        assertItems(pinned(TAB1_ID), item(TAB2_ID));
+    }
+
     // ============================================================================================
     // Section M: Multi-Selection
     // ============================================================================================
@@ -1524,17 +1570,32 @@ public class GroupedTabListDataProviderUnitTest extends TabListDataProviderTestB
         assertItems();
     }
 
+    @Test
+    public void testMultipleModels_Asserts() {
+        assertThrows(
+                AssertionError.class,
+                () ->
+                        new GroupedTabListDataProvider(
+                                ObservableSuppliers.createNonNull(
+                                        List.of(mTabModel, mOtherTabModel)),
+                                /* supportsGroupExpansion= */ false));
+    }
+
     // ============================================================================================
     // Test Helpers
     // ============================================================================================
 
     private void createProvider(boolean supportsGroupExpansion) {
-        initProvider(new GroupedTabListDataProvider(mTabModelSupplier, supportsGroupExpansion));
+        initProvider(
+                new GroupedTabListDataProvider(
+                        createTabModelListSupplier(), supportsGroupExpansion));
     }
 
     private void setUpProviderWithTabs(boolean supportsGroupExpansion, Tab... tabs) {
         initProviderWithTabs(
-                new GroupedTabListDataProvider(mTabModelSupplier, supportsGroupExpansion), tabs);
+                new GroupedTabListDataProvider(
+                        createTabModelListSupplier(), supportsGroupExpansion),
+                tabs);
     }
 
     /**

@@ -227,12 +227,10 @@ int GetOrderForActionType(scoped_refptr<OmniboxAction> action) {
 template <typename... Args>
 size_t ACMatchKeyHash<Args...>::operator()(
     const ACMatchKey<Args...>& key) const {
-  size_t seed = 0;
   // Compute a hash by applying `HashCombine` to each element of the "key"
   // tuple.
-  std::apply(
-      [&seed](auto&&... args) { ((base::HashCombine(seed, args)), ...); }, key);
-  return seed;
+  return std::apply(
+      [](const auto&... args) { return base::HashCombine(0u, args...); }, key);
 }
 
 // This trick allows implementing `ACMatchKeyHash` in the implementation file.
@@ -553,12 +551,15 @@ const gfx::VectorIcon& AutocompleteMatch::GetVectorIcon(
   if (suggest_template.has_value() && suggest_template->has_type_icon()) {
     // Update this assertion and the switch below whenever values are added.
     static_assert(omnibox::SuggestTemplateInfo::IconType_MAX ==
-                  omnibox::SuggestTemplateInfo::PROMPT_SUGGESTION);
+                  omnibox::SuggestTemplateInfo::SCHEDULE_AUTO);
     switch (suggest_template->type_icon()) {
       case omnibox::SuggestTemplateInfo::ICON_TYPE_UNSPECIFIED:
         // When not specified, fall back on regular match icon logic below.
         break;
       case omnibox::SuggestTemplateInfo::HISTORY:
+      // `SCHEDULE_AUTO` (a history clock with a spark) is only shown on
+      // mobile, so desktop uses the history icon.
+      case omnibox::SuggestTemplateInfo::SCHEDULE_AUTO:
         return features::IsRoundedIconsEnabled()
                    ? vector_icons::kHistoryIcon
                    : vector_icons::kHistoryChromeRefreshOldIcon;
@@ -1893,7 +1894,8 @@ bool AutocompleteMatch::IsSearchAimSuggestion() const {
   return GetSuggestTemplateUdm(suggest_template) == "50";
 }
 
-std::string AutocompleteMatch::GetSuggestTemplateBehaviorKey() const {
+std::string AutocompleteMatch::GetSuggestTemplateBehaviorKey(
+    bool ignore_aim_udm) const {
   if (!suggest_template) {
     return std::string();
   }
@@ -1901,8 +1903,8 @@ std::string AutocompleteMatch::GetSuggestTemplateBehaviorKey() const {
   // The search mode, e.g. AI Mode for udm=50. Other search parameters, e.g.
   // an entity's, don't change what the click does, so they're left out and an
   // entity still dedupes with a plain search for the same query.
-  if (std::string_view udm = GetSuggestTemplateUdm(suggest_template);
-      !udm.empty()) {
+  std::string_view udm = GetSuggestTemplateUdm(suggest_template);
+  if (!udm.empty() && (!ignore_aim_udm || udm != "50")) {
     base::StrAppend(&key, {"udm=", udm, ";"});
   }
   if (!suggest_template->has_fusebox_action()) {

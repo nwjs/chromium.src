@@ -37,6 +37,7 @@
 #include "chrome/browser/glic/service/glic_instance_limit_calculator.h"
 #include "chrome/browser/glic/service/glic_invoke_handler.h"
 #include "chrome/browser/glic/service/glic_onboarding_tracker.h"
+#include "chrome/browser/glic/service/glic_wayfinding_controller.h"
 #include "chrome/browser/glic/service/metrics/glic_instance_coordinator_metrics.h"
 #include "chrome/browser/glic/service/metrics/glic_invoke_metrics.h"
 #include "chrome/browser/profiles/profile.h"
@@ -52,10 +53,6 @@ class BrowserWindowInterface;
 namespace tabs {
 class TabInterface;
 }
-
-namespace gfx {
-class Point;
-}  // namespace gfx
 
 namespace glic {
 
@@ -124,6 +121,7 @@ class GlicInstanceCoordinatorImpl
                  ukm::SourceId source_id) override;
   void OnUserInputSubmitted(ukm::SourceId source_id) override;
   void OnFreOptInShown(ukm::SourceId source_id) override;
+  void OnUserLeftPanel(BrowserWindowInterface& window) override;
   std::unique_ptr<GlicWebContentsManager> CreateWebContentsManager() override;
 
   // signin::IdentityManager::Observer implementation
@@ -132,9 +130,14 @@ class GlicInstanceCoordinatorImpl
 
   // GlicInstanceCoordinatorMetrics::DataProvider implementation
   int GetVisibleInstanceCount() const override;
+  std::vector<GlicInstanceImpl*> GetInstances() override;
 
   bool IsAnyPanelShowing() const override;
   bool IsConversationPresent(const std::string& conversation_id) const override;
+  bool HasActiveActuationTab(const std::string& conversation_id) const override;
+  bool IsConversationPanelShowingForTab(
+      const std::string& conversation_id,
+      const tabs::TabInterface* tab) const override;
   GlicInstanceCoordinator::ActivateTabResult ActivateTabWithConversation(
       const std::string& conversation_id) override;
   // GlicInstanceCoordinator implementation
@@ -142,8 +145,6 @@ class GlicInstanceCoordinatorImpl
       const std::string& conversation_id) const override;
   GlicInstance* GetInstanceForTaskId(int task_id) const override;
   GlicInstance* GetInstanceForTab(const tabs::TabInterface* tab) const override;
-  GlicInstance* GetInstanceForTabGroup(
-      tab_groups::TabGroupId group_id) const override;
   GlicInstance* ShowInstanceForTabGroup(
       tab_groups::TabGroupId group_id) override;
   GlicInstance* GetInstanceWithGlicWebContents(
@@ -177,30 +178,37 @@ class GlicInstanceCoordinatorImpl
   // Shuts down all hosts. Only call it before destruction of the instance
   // coordinator.
   void Shutdown() override;
-  void Close(const CloseOptions& options) override;
-  base::WeakPtr<GlicInstance> Invoke(GlicInvokeOptions options) override;
-  base::WeakPtr<GlicInstance> InvokeWithAutoSubmit(
+  void CloseFloatingPanel() override;
+  // Cancels in-flight invocations and active actor tasks, closes all Glic UI
+  // embedders (side panels across all windows/tabs and floating panels), and
+  // hibernates all instances when entering locked fullscreen mode.
+  void CloseAllForLockedFullscreen();
+  GlicInvocationHandle Invoke(GlicInvokeOptions options) override;
+  GlicInvocationHandle InvokeWithAutoSubmit(
       InvokeWithAutoSubmitPasskey auto_submit_passkey,
       GlicInvokeOptions options);
-  base::WeakPtr<GlicInstance> InvokeWithAutoSubmit(
+  GlicInvocationHandle InvokeWithAutoSubmit(
       InvokeWithAutoSubmitPasskey auto_submit_passkey,
       GlicInvokeOptions options,
       GlicInvokeWithAutoSubmitOptions auto_submit_options);
 
-  void CloseInstanceWithFrame(
-      content::RenderFrameHost* render_frame_host) override;
   void CloseAndShutdownInstanceWithFrame(
       content::RenderFrameHost* render_frame_host) override;
   void ArchiveInstanceWithFrame(
       content::RenderFrameHost* render_frame_host) override;
 
-  bool IsDetached() const override;
   bool IsPanelShowingForBrowser(
       const BrowserWindowInterface& bwi) const override;
   bool WouldToggleClose(BrowserWindowInterface* browser) const override;
 
   base::CallbackListSubscription AddGlobalShowHideCallback(
       base::RepeatingClosure callback) override;
+  base::CallbackListSubscription AddInvokeFinishedCallback(
+      base::RepeatingClosure callback) override;
+  using InstanceCreatedCallback =
+      base::RepeatingCallback<void(GlicInstanceImpl*)>;
+  base::CallbackListSubscription AddInstanceCreatedCallback(
+      InstanceCreatedCallback callback);
   void Reload(content::RenderFrameHost* render_frame_host) override;
   base::WeakPtr<GlicInstanceCoordinatorImpl> GetWeakPtr();
 
@@ -214,15 +222,8 @@ class GlicInstanceCoordinatorImpl
   GlicInstanceImpl* GetInstanceWithFloaty() const;
 
   // Testing support.
-  // Returns the Android native FRE routing outcome for an invocation.
-  static NativeFreSelectionOutcome GetNativeFreSelectionOutcomeForTesting(
-      const GlicInvokeOptions& options,
-      Profile* profile);
   void SetWarmingEnabledForTesting(bool warming_enabled);
   GlicWebContentsWarmingPool& GetWebContentsWarmingPoolForTesting();
-  std::string DescribeForTesting();
-  std::vector<GlicInstanceImpl*> GetInstances() override;
-  GlicInstanceCoordinatorMetrics& GetMetricsForTesting() { return metrics_; }
   InstanceIndependentHotkeyManager* GetHotkeyManagerForTesting() {
     return hotkey_manager_.get();
   }
@@ -236,6 +237,9 @@ class GlicInstanceCoordinatorImpl
   void RemoveInstance(InstanceId id, InstanceRemovalReason reason) override;
 
  private:
+  // Tells the Wayfinding controller the user left Glic, unless Glic is showing
+  // on `window`'s active tab or the window has closed.
+  void MaybeReportUserLeftPanel(base::WeakPtr<BrowserWindowInterface> window);
   void RemoveAllInstances(InstanceRemovalReason reason);
   void TransferTabGroupBinding(GlicInstanceImpl& source_instance,
                                GlicInstanceImpl& target_instance);
@@ -243,7 +247,7 @@ class GlicInstanceCoordinatorImpl
   // recorded on the invocation's structured metrics, and the toggle path
   // skips the check for a conflicting in-progress client invoke.
   // `cui_tracker`, if any, is resolved with the invocation's outcome.
-  base::WeakPtr<GlicInstanceImpl> InvokeInternal(
+  GlicInvocationHandle InvokeInternal(
       std::optional<InvokeWithAutoSubmitPasskey> auto_submit_passkey,
       GlicInvokeOptions options,
       GlicInvokeWithAutoSubmitOptions auto_submit_options,
@@ -285,8 +289,6 @@ class GlicInstanceCoordinatorImpl
       const EmbedderKey& key,
       std::unique_ptr<GlicWindowInvocationTracker> invocation_tracker);
 
-  void CloseFloaty(const CloseOptions& options = {});
-
   // base::MemoryConsumer:
   void OnUpdateMemoryLimit() override;
   void OnReleaseMemory() override;
@@ -314,7 +316,8 @@ class GlicInstanceCoordinatorImpl
   size_t ComputeTargetMaxAwakeInstancesLimit() const;
 
   // Returns the currently enforced maximum number of awake instances allowed.
-  // When `base::kStatefulMemoryPressure` is enabled, this limit is dynamically
+  // When stateful memory pressure is used (see
+  // `base::ShouldUseStatefulMemoryPressure()`), this limit is dynamically
   // scaled down based on the current system memory pressure level.
   size_t GetCurrentMaxAwakeInstancesLimit() const;
 
@@ -396,8 +399,11 @@ class GlicInstanceCoordinatorImpl
   base::RepeatingCallbackList<void(GlicInstance*)>
       active_instance_changed_callback_list_;
   base::RepeatingClosureList global_show_hide_callback_list_;
+  base::RepeatingClosureList invoke_finished_callback_list_;
+  base::RepeatingCallbackList<void(GlicInstanceImpl*)>
+      instance_created_callback_list_;
 
-  base::MemoryConsumerRegistration memory_consumer_registration_;
+  std::optional<base::MemoryConsumerRegistration> memory_consumer_registration_;
 
   // The effective awake limit applied during OnUpdateMemoryLimit() and
   // OnReleaseMemory().
@@ -406,6 +412,7 @@ class GlicInstanceCoordinatorImpl
   bool warming_enabled_ = true;
 
   std::unique_ptr<GlicOnboardingTracker> onboarding_tracker_;
+  std::unique_ptr<GlicWayfindingController> wayfinding_controller_;
 
   GlicInstanceCoordinatorMetrics metrics_;
 

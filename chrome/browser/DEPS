@@ -64,6 +64,7 @@ include_rules = [
   "+components/background_sync",
   "+components/background_task_scheduler",
   "+components/base32",
+  "+components/bidi_mapper",
   "+components/blocked_content",
   "+components/bookmarks/browser",
   "+components/bookmarks/common",
@@ -206,6 +207,7 @@ include_rules = [
   "+components/location/android",
   "+components/lookalikes/core",
   "+components/login",
+  "+components/login_detection",
   "+components/media_device_salt",
   "+components/media_gallery_util",
   "+components/media_message_center",
@@ -354,6 +356,7 @@ include_rules = [
   "+components/startup_metric_utils/browser",
   "+components/startup_metric_utils/common",
   "+components/storage_monitor",
+  "+components/stream_transport/public",
   "+components/strike_database",
   "+components/strings/grit",
   "+components/subresource_filter/android",
@@ -493,7 +496,6 @@ include_rules = [
   "+services/shape_detection/public/mojom",
   "+services/strings",
   "+services/webnn/public/mojom/features.mojom-features.h",
-  "+services/webnn/public/cpp/webnn_buildflags.h",
   "+services/tracing/public/cpp",
   "+services/video_capture/public",
   "+services/viz/public",
@@ -622,6 +624,9 @@ specific_include_rules = {
     # For GetVirtualKeyboardController.
     "+ash/keyboard/ui/keyboard_ui_controller.h",
   ],
+  r"chrome_browser_field_trials_unittest\.cc": [
+    "+chrome/chrome_elf/nt_registry/nt_registry.h",
+  ],
   "chrome_browsing_data_remover_delegate_unittest.cc": [
     "+services/network/network_context.h",
     "+services/network/network_service.h",
@@ -641,9 +646,6 @@ specific_include_rules = {
   r"about_flags\.cc" : [
     "+components/stylus_handwriting/win/features.h",
     "+sandbox/policy/features.h",
-  ],
-  r"dbus_memory_pressure_evaluator_linux(_unittest)?\.(cc|h)" : [
-    "+dbus",
   ],
   "permission_element_browsertest.cc": [
     "+chrome/browser/ui/views/permissions/embedded_permission_prompt_content_scrim_view.h",

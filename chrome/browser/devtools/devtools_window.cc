@@ -64,9 +64,7 @@
 #include "chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.h"
 #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
 #include "chrome/browser/ui/webui/devtools/devtools_ui.h"
-#if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
-#endif  // !BUILDFLAG(IS_ANDROID)
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
@@ -126,6 +124,8 @@
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
+#include "base/android/jni_android.h"
+#include "base/android/jni_array.h"
 #include "chrome/android/chrome_jni_headers/DevToolsActivity_jni.h"
 #else
 #include "chrome/browser/devtools/devtools_policy_dialog.h"
@@ -915,7 +915,6 @@ Profile* DevToolsWindow::GetProfileForDevToolsWindow(
     content::WebContents* web_contents) {
   Profile* profile =
       Profile::FromBrowserContext(web_contents->GetBrowserContext());
-#if !BUILDFLAG(IS_ANDROID)
   // TopChromeWebUIProfile has no services or prefs for the DevTools frontend,
   // e.g. ThemeService. When debugging a Top Chrome WebUI in it, open DevTools
   // in the user profile of the WebUI instead. Without kDebugTopChromeWebUI,
@@ -926,7 +925,6 @@ Profile* DevToolsWindow::GetProfileForDevToolsWindow(
       profile = user_profile;
     }
   }
-#endif  // !BUILDFLAG(IS_ANDROID)
   if (profile->IsPrimaryOTRProfile() || profile->IsDevToolsOTRProfile()) {
     return profile;
   }
@@ -981,7 +979,7 @@ void DevToolsWindow::ToggleDevToolsWindow(
       // for this tab, so repeated attempts are not counted twice. Non-policy UI
       // restrictions (e.g. kiosk mode) still show the dialog, but are excluded
       // from `AllowedByPolicy` so they are not misattributed to policy.
-      if (DevToolsPolicyDialog::Show(inspected_web_contents) &&
+      if (DevToolsPolicyDialog::Show(inspected_web_contents, block_reason) &&
           IsPolicyBlockReason(block_reason)) {
         RecordDevToolsOpenAttemptAllowedByPolicy(profile, /*allowed=*/false);
       }
@@ -1448,11 +1446,28 @@ DevToolsBlockReason GetProfileBlockReason(Profile* profile) {
 
   return DevToolsBlockReason::kNotBlocked;
 }
+
+#if BUILDFLAG(IS_ANDROID)
+// Only the primary OTR profile is supported among OTR profiles. Non-primary OTR
+// profiles (e.g. Incognito or Ephemeral Custom Tabs) are owned by and destroyed
+// with their hosting activity, which the DevTools activity could outlive.
+bool IsNonPrimaryOtrProfile(Profile* profile) {
+  return profile && profile->IsOffTheRecord() &&
+         !profile->IsPrimaryOTRProfile();
+}
+#endif  // BUILDFLAG(IS_ANDROID)
 }  // namespace
 
 // static
 bool DevToolsWindow::AllowDevToolsFor(Profile* profile,
                                       content::WebContents* web_contents) {
+#if BUILDFLAG(IS_ANDROID)
+  if (IsNonPrimaryOtrProfile(profile) ||
+      (web_contents &&
+       IsNonPrimaryOtrProfile(webui::GetUserProfile(web_contents)))) {
+    return false;
+  }
+#endif  // BUILDFLAG(IS_ANDROID)
   return GetBlockReasonFor(profile, web_contents) ==
          DevToolsBlockReason::kNotBlocked;
 }
@@ -1460,6 +1475,23 @@ bool DevToolsWindow::AllowDevToolsFor(Profile* profile,
 // static
 bool DevToolsWindow::AllowDevToolsFor(Profile* profile,
                                       content::DevToolsAgentHost* agent_host) {
+#if BUILDFLAG(IS_ANDROID)
+  if (IsNonPrimaryOtrProfile(profile)) {
+    return false;
+  }
+  if (agent_host) {
+    Profile* agent_profile = nullptr;
+    if (content::WebContents* web_contents = agent_host->GetWebContents()) {
+      agent_profile = webui::GetUserProfile(web_contents);
+    } else if (content::BrowserContext* browser_context =
+                   agent_host->GetBrowserContext()) {
+      agent_profile = Profile::FromBrowserContext(browser_context);
+    }
+    if (IsNonPrimaryOtrProfile(agent_profile)) {
+      return false;
+    }
+  }
+#endif  // BUILDFLAG(IS_ANDROID)
   return GetProfileBlockReason(profile) == DevToolsBlockReason::kNotBlocked &&
          IsInspectionAllowed(profile, agent_host);
 }
@@ -2222,14 +2254,24 @@ void DevToolsWindow::ShowCertificateViewer(const std::string& cert_chain) {
       net::X509Certificate::CreateFromDERCertChain(cert_string_piece);
   CHECK(cert);
 
+#if BUILDFLAG(IS_ANDROID)
+  if (is_docked_) {
+    NOTIMPLEMENTED();
+    return;
+  }
+  if (!main_web_contents_) {
+    return;
+  }
+  JNIEnv* env = base::android::AttachCurrentThread();
+  Java_DevToolsActivity_showCertificateViewer(
+      env, main_web_contents_->GetJavaWebContents(),
+      base::android::ToJavaArrayOfByteArray(env, decoded));
+#else
   WebContents* inspected_contents =
       is_docked_ ? GetInspectedWebContents() : main_web_contents_.get();
   if (!inspected_contents) {
     return;
   }
-#if BUILDFLAG(IS_ANDROID)
-  NOTIMPLEMENTED();
-#else
   BrowserWindowInterface* browser =
       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
           inspected_contents);

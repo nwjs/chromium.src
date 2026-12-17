@@ -260,6 +260,7 @@ suite('SettingsMain', function() {
         '.active[slot=view]');
     assertTrue(!!active);
     assertEquals('home', active.id);
+    assertTrue(!!active.querySelector('settings-home-page-index'));
     assertFalse(!!active.querySelector('settings-people-page-index'));
 
     Router.getInstance().navigateTo(routes.GENERAL);
@@ -276,6 +277,7 @@ suite('SettingsMain', function() {
         '.active[slot=view]');
     assertTrue(!!active);
     assertEquals('home', active.id);
+    assertTrue(!!active.querySelector('settings-home-page-index'));
   });
 
   test('SettingsRefresh2026GuestViews', async function() {
@@ -295,6 +297,16 @@ suite('SettingsMain', function() {
     createSettingsMain({showResetProfileBanner: true});
     assertTrue(!!settingsMain.shadowRoot.querySelector(
         'settings-reset-profile-banner'));
+  });
+
+  test('ManagedFootnoteVisibility', async function() {
+    createSettingsMain({settingsRefresh2026: ''});
+    await microtasksFinished();
+    assertTrue(!!settingsMain.shadowRoot.querySelector('managed-footnote'));
+
+    createSettingsMain({settingsRefresh2026: 'settings-refresh-2026'});
+    await microtasksFinished();
+    assertFalse(!!settingsMain.shadowRoot.querySelector('managed-footnote'));
   });
 
   test('KeepsVisitedPluginsConnectedInDom', async function() {

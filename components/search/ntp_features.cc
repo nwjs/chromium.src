@@ -16,6 +16,11 @@
 
 namespace ntp_features {
 
+// If enabled, applies the Customize Chrome side panel UI refresh on Desktop
+// and Android desktop. Exposed to WebUI as the `customize-chrome-refresh`
+// attribute on <html> in customize_chrome.html.
+BASE_FEATURE(kCustomizeChromeRefresh, base::FEATURE_DISABLED_BY_DEFAULT);
+
 // If enabled, shows an extension card within the Customize Chrome Side
 // Panel for access to the Chrome Web Store extensions.
 BASE_FEATURE(kCustomizeChromeSidePanelExtensionsCard,
@@ -107,12 +112,6 @@ BASE_FEATURE(kNtpCustomizeChromeAutoOpen, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // If enabled, shows Customize Chrome button on Android.
 BASE_FEATURE(kNtpCustomizeWebUiAndroid, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// When enabled, ChromeContentBrowserClient::OverrideNavigationParams no
-// longer treats NTP-sourced renderer-initiated link clicks as browser-
-// initiated.
-BASE_FEATURE(kNtpDisableBrowserInitiatedLinks,
-             base::FEATURE_ENABLED_BY_DEFAULT);
 
 #if !defined(OFFICIAL_BUILD)
 // If enabled, dummy modules will be shown.
@@ -344,6 +343,11 @@ BASE_FEATURE(kBookmarkBarUpdatesForTesting, base::FEATURE_DISABLED_BY_DEFAULT);
 // when the Composebox dialog is open.
 BASE_FEATURE(kNtpThreadsRail, base::FEATURE_DISABLED_BY_DEFAULT);
 
+// If enabled, the NTP Threads Rail renders the persistent animated brandmark
+// overlay above the folded rail and expanded iframe.
+BASE_FEATURE(kNtpThreadsRailBrandmarkOverlay,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 // If enabled, will enable Instant API for Android devices.
 BASE_FEATURE(kNtpEnableInstantApiAndroid, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -353,6 +357,17 @@ BASE_FEATURE(kNtpShortcutsReorder, base::FEATURE_DISABLED_BY_DEFAULT);
 // If enabled, the NTP composebox will be lazy-loaded after initial page
 // render instead of on the critical loading path.
 BASE_FEATURE(kNtpLazyLoadComposebox, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// If enabled, the customizable widget platform will be rendered on the NTP.
+BASE_FEATURE(kNtpWidgetPlatform, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// If enabled, the Launchpad widget will be shown on the NTP.
+BASE_FEATURE(kNtpLaunchpadWidget, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// If enabled, lazily pins the most recently committed desktop
+// `chrome://new-tab-page/` renderer process per profile for warm reuse,
+// releasing it under moderate or critical memory pressure.
+BASE_FEATURE(kKeepNtpRendererAlive, base::FEATURE_DISABLED_BY_DEFAULT);
 
 const char kNtpModuleIgnoredCriteriaThreshold[] =
     "NtpModuleIgnoredCriteriaThreshold";
@@ -420,18 +435,6 @@ const base::FeatureParam<bool> kNtpNextClientSensitivityCheckParam(
 const base::FeatureParam<bool> kNtpNextShowStaticRecentTabChipParam(
     &ntp_features::kNtpNextFeatures,
     "NtpNextShowStaticRecentTabChipParam",
-    false);
-const base::FeatureParam<bool> kNtpNextShowDismissalUIParam(
-    &ntp_features::kNtpNextFeatures,
-    "NtpNextShowDismissalUIParam",
-    false);
-const base::FeatureParam<bool> kNtpNextDisablementContextMenuParam(
-    &ntp_features::kNtpNextFeatures,
-    "NtpNextDisablementContextMenuParam",
-    false);
-const base::FeatureParam<bool> kNtpNextDisablementParam(
-    &ntp_features::kNtpNextFeatures,
-    "NtpNextDisablementParam",
     false);
 const base::FeatureParam<bool> kAddTabUploadDelayOnActionChipClick(
     &ntp_features::kNtpNextFeatures,

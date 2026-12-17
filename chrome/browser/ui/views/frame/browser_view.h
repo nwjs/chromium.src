@@ -5,6 +5,7 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_FRAME_BROWSER_VIEW_H_
 #define CHROME_BROWSER_UI_VIEWS_FRAME_BROWSER_VIEW_H_
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -17,8 +18,8 @@
 #include "base/containers/enum_set.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
-#include "base/task/cancelable_task_tracker.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "build/build_config.h"
@@ -85,8 +86,6 @@ class ContentsContainerView;
 class ContentsWebView;
 class CustomFloatingCorner;
 struct DropData;
-class ExclusiveAccessBubbleViews;
-class ExclusiveAccessBubbleViewsContext;
 class GlobalErrorService;
 class InfoBarContainerView;
 class LocationBarView;
@@ -334,13 +333,6 @@ class BrowserView : public BrowserWindow,
   // Setter for the BrowserView's TabSearchBubbleHost instance.
   void UpdateTabSearchBubbleHost();
 
-  // Accessor for the ExclusiveAccessBubble.
-  ExclusiveAccessBubbleViews* GetExclusiveAccessBubble();
-
-  // Test-specific accessor for the bubble view context.
-  ExclusiveAccessBubbleViewsContext*
-  GetExclusiveAccessBubbleViewsContextForTesting();
-
   // Returns true if the top UI are visible on screen.
   bool GetTabStripVisible() const;
 
@@ -440,6 +432,12 @@ class BrowserView : public BrowserWindow,
   // Called after the widget's fullscreen state is changed without going through
   // FullscreenController. This method does any processing which was skipped.
   void FullscreenStateChanged();
+
+  // Moves the top container into the overlay view if immersive fullscreen is
+  // enabled and the immersive mode controller wants it there, and back into
+  // the browser view otherwise. See
+  // ImmersiveModeController::ShouldMoveTopContainerToOverlayView().
+  void UpdateTopContainerParentForImmersive();
 
   // TODO(tluk): Replace this accessor with `ToolbarButtonProvider::From()`.
   ToolbarButtonProvider* toolbar_button_provider();
@@ -648,7 +646,6 @@ class BrowserView : public BrowserWindow,
       base::OnceClosure failure_callback,
       const SurveyBitsData& product_specific_bits_data,
       const SurveyStringData& product_specific_string_data) override;
-  ExclusiveAccessContext* GetExclusiveAccessContext() override;
   std::string GetWorkspace() const override;
   bool IsVisibleOnAllWorkspaces() const override;
 
@@ -671,9 +668,7 @@ class BrowserView : public BrowserWindow,
       TabStripModel* tab_strip_model,
       const TabStripModelChange& change,
       const TabStripSelectionChange& selection) override;
-  void OnTabChangedAt(tabs::TabInterface* tab,
-                      TabChangeType change_type) override;
-  void OnTabBlockedStateChanged(tabs::TabInterface* tab) override;
+  void OnTabBlockedStateChanged(tabs::TabHandle tab) override;
   void OnSplitTabChanged(const SplitTabChange& change) override;
   void TabStripEmpty() override;
   void WillCloseAllTabs(TabStripModel* tab_strip_model) override;
@@ -739,6 +734,7 @@ class BrowserView : public BrowserWindow,
   void TitleWasSet(content::NavigationEntry* entry) override;
   void DidFinishNavigation(
       content::NavigationHandle* navigation_handle) override;
+  void DidStopLoading() override;
 
   // views::ClientView:
   views::CloseRequestResult OnWindowCloseRequested() override;
@@ -861,6 +857,8 @@ class BrowserView : public BrowserWindow,
   void DeleteBrowserWindow() final;
 
  private:
+  friend class BrowserViewExclusiveAccessContext;
+
   // Do not friend BrowserViewLayout. Use the BrowserViewLayoutDelegate
   // interface to keep these two classes decoupled and testable.
   friend class BrowserViewLayoutDelegateImpl;
@@ -1030,11 +1028,13 @@ private:
       version_info::Channel,
       Profile* profile) const;
 
-  // Reparents |top_container_| to |overlay_view_|.
-  void ReparentTopContainerForStartOfImmersive();
+  // Reparents |top_container_| to |overlay_view_|, unless the immersive mode
+  // controller keeps it in the browser view. See
+  // ImmersiveModeController::ShouldMoveTopContainerToOverlayView().
+  void ReparentTopContainerToOverlayViewIfNeeded();
 
-  // Reparents |top_container_| to |main_container_|.
-  void ReparentTopContainerForEndOfImmersive();
+  // Reparents |top_container_| back to the browser view.
+  void ReparentTopContainerToBrowserView();
 
   // In certain situations, such as immersive mode and touch ui mode on
   // ChromeOS, the tab strip and PWA views must be parented to the top container
@@ -1120,12 +1120,6 @@ private:
   // `frame_timing_details` contains the paint timing information of the frame.
   void OnFirstPresentation(const viz::FrameTimingDetails& frame_timing_details);
 
-  // TODO(crbug.com/461955649): Move ExclusiveAccessContextImpl out of
-  // BrowserView and make it shared so BrowserWindowFeatures can own it
-  // directly.
-  class ExclusiveAccessContextImpl;
-  std::unique_ptr<ExclusiveAccessContextImpl> exclusive_access_context_;
-
   // The BrowserWidget that owns this view.
   std::unique_ptr<BrowserWidget> browser_widget_;
 
@@ -1182,7 +1176,7 @@ private:
   raw_ptr<TopContainerView> top_container_ = nullptr;
   // The insertion index of the top container in the BrowserView view tree.
   // This is used to correctly reparent the top container when exiting
-  // fullscreen mode. See BrowserView::ReparentTopContainerForEndOfImmersive.
+  // fullscreen mode. See BrowserView::ReparentTopContainerToBrowserView.
   std::optional<size_t> top_container_insertion_index_;
 
   // Optional offset applied to background painted by ThemedBackground w.r.t to
@@ -1204,7 +1198,7 @@ private:
 
   // The insertion index of the HorizontalTabStripRegionView in the BrowserView
   // view tree. This is used to correctly reparent the tabstrip when exiting
-  // fullscreen mode. See BrowserView::ReparentTopContainerForEndOfImmersive.
+  // fullscreen mode. See BrowserView::ReparentTopContainerToBrowserView.
   std::optional<size_t> horizontal_tab_strip_region_insertion_index_;
   // The Toolbar containing the navigation buttons, menus and the address bar.
   raw_ptr<ToolbarView> toolbar_ = nullptr;
@@ -1376,10 +1370,19 @@ private:
           base::BindRepeating(&BrowserView::TouchModeChanged,
                               base::Unretained(this)));
 
-  // If the Window Placement experiment is enabled and fullscreen is requested
-  // on a particular display, this closure will be called after fullscreen is
-  // exited to restore the original pre-fullscreen bounds of the window.
-  base::OnceClosure restore_pre_fullscreen_bounds_callback_;
+#if BUILDFLAG(IS_LINUX)
+  // Captures the browser window's pre-fullscreen placement and origin display
+  // so cross-screen fullscreen transitions can restore the window onto its
+  // original display even if display origins shift while in fullscreen.
+  struct PreFullscreenState {
+    gfx::Rect bounds;
+    int64_t display_id;
+    gfx::Rect display_bounds;
+    bool was_maximized = false;
+    bool restore_on_exit = false;
+  };
+  std::optional<PreFullscreenState> pre_fullscreen_state_;
+#endif
 
   base::ScopedObservation<views::FocusManager, views::FocusChangeListener>
       focus_manager_observation_{this};
@@ -1414,6 +1417,8 @@ private:
 
   // True if the browser window has been shown at least once.
   bool window_has_shown_ = false;
+
+  bool document_pip_create_result_recorded_ = false;
 
 #if BUILDFLAG(IS_WIN)
   class PipExclusionObserverImpl;

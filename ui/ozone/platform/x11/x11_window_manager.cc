@@ -6,6 +6,10 @@
 
 #include <algorithm>
 
+#include "base/functional/bind.h"
+#include "base/location.h"
+#include "base/memory/weak_ptr.h"
+#include "base/task/sequenced_task_runner.h"
 #include "ui/base/x/x11_pointer_grab.h"
 #include "ui/events/event.h"
 #include "ui/events/types/event_type.h"
@@ -65,6 +69,35 @@ void X11WindowManager::UngrabEvents(X11Window* window) {
   auto* old_grabber = located_events_grabber_.get();
   located_events_grabber_ = nullptr;
   old_grabber->OnXWindowLostCapture();
+
+  // Let windows apply pointer focus changes that were deferred while capture
+  // was held.  This is asynchronous because UngrabEvents() may be called while
+  // a window is being destroyed, and activation changes may destroy windows.
+  for (const auto& pair : windows_) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&X11Window::OnCaptureReleased,
+                                  pair.second->GetWeakPtr()));
+  }
+}
+
+void X11WindowManager::OnWindowFocused(X11Window* window) {
+  // Snapshot the other windows first. OnLostFocusToOtherWindow() notifies the
+  // delegate that the window was deactivated, which can synchronously close
+  // windows (e.g. bubbles that close on deactivation) and remove them from
+  // `windows_` while it is being iterated. The WeakPtrs skip windows that were
+  // destroyed by an earlier notification.
+  std::vector<base::WeakPtr<X11Window>> other_windows;
+  other_windows.reserve(windows_.size());
+  for (const auto& [widget, candidate] : windows_) {
+    if (candidate != window) {
+      other_windows.push_back(candidate->GetWeakPtr());
+    }
+  }
+  for (const auto& other : other_windows) {
+    if (other) {
+      other->OnLostFocusToOtherWindow();
+    }
+  }
 }
 
 void X11WindowManager::AddWindow(X11Window* window) {
@@ -96,6 +129,15 @@ void X11WindowManager::RemoveWindow(X11Window* window) {
 X11Window* X11WindowManager::GetWindow(gfx::AcceleratedWidget widget) const {
   auto it = windows_.find(widget);
   return it != windows_.end() ? it->second : nullptr;
+}
+
+X11Window* X11WindowManager::GetCurrentActiveWindow() const {
+  for (const auto& [_, window] : windows_) {
+    if (window->IsActive()) {
+      return window;
+    }
+  }
+  return nullptr;
 }
 
 bool X11WindowManager::IsTrackingPointer() const {

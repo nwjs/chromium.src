@@ -86,7 +86,7 @@ public interface AccountManagerFacade {
      * Asynchronously gets OAuth2 access token for the given account and scope. May return a cached
      * version, use {@link #invalidateAccessToken} to invalidate a token in the cache.
      *
-     * @param account the account to get the access token for.
+     * @param coreAccountInfo the account to get the access token for.
      * @param scope The scope to get an auth token for.
      * @param callback called on successful and unsuccessful fetching of auth token.
      */
@@ -144,6 +144,13 @@ public interface AccountManagerFacade {
     @AnyThread
     void createAddAccountIntent(
             @Nullable String prefilledEmail, Callback<@Nullable Intent> callback);
+
+    /**
+     * Returns whether the current Android user profile allows adding accounts to the device.
+     * Returns false if the DISALLOW_MODIFY_ACCOUNTS user restriction is set.
+     */
+    @AnyThread
+    boolean isAddingAccountsAllowed();
 
     /**
      * Asks the user to enter a new password for an account, updating the saved credentials for the

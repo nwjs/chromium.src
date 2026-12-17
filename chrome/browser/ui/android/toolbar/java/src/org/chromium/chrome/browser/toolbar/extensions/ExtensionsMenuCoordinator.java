@@ -191,7 +191,7 @@ public class ExtensionsMenuCoordinator
                         return MenuBuilderHelper.getRectProvider(mExtensionsMenuButton);
                     }
                 },
-                /* overrideOnClickListener= */ true);
+                /* overrideOnClickListener= */ false);
 
         // Menu mediator is created when menu is triggered.
         mExtensionsMenuButton.setOnClickListener(
@@ -228,6 +228,13 @@ public class ExtensionsMenuCoordinator
 
         mThemeColorProvider = themeColorProvider;
         mThemeColorProvider.addTintObserver(mTintObserver);
+        if (mThemeColorProvider.getActivityFocusTint() != null) {
+            onTintChanged(
+                    mThemeColorProvider.getTint(),
+                    mThemeColorProvider.getActivityFocusTint(),
+                    mThemeColorProvider.getUnfocusedAlpha(),
+                    mThemeColorProvider.getBrandedColorScheme());
+        }
         mExtensionsToolbarBridge.addObserver(this);
 
         // Create the main page property model and bind it to its view.
@@ -305,6 +312,7 @@ public class ExtensionsMenuCoordinator
     public void onTintChanged(
             @Nullable ColorStateList tintList,
             @Nullable ColorStateList activityFocusTintList,
+            float unfocusedAlpha,
             @BrandedColorScheme int brandedColorScheme) {
         ImageViewCompat.setImageTintList(mExtensionsMenuButton, activityFocusTintList);
     }
@@ -540,6 +548,7 @@ public class ExtensionsMenuCoordinator
 
     @Override
     public void destroy() {
+        mExtensionsToolbarBridge.removeObserver(this);
         mIsMenuOpen = false;
         mCurrentTabSupplier.removeObserver(mTabSupplierObserver);
         destroyMediator();

@@ -13,11 +13,13 @@
 #include "base/auto_reset.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/scoped_observation.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/simple_test_clock.h"
@@ -1974,6 +1976,104 @@ TEST_F(HostContentSettingsMapTest, AddContentSettingsObserver) {
       host, GURL(), ContentSettingsType::COOKIES, CONTENT_SETTING_BLOCK);
 }
 
+TEST_F(HostContentSettingsMapTest,
+       ObserverSelfDestroysOnContentSettingChanged) {
+  class TypeSetCallbackObserver : public content_settings::Observer {
+   public:
+    TypeSetCallbackObserver(HostContentSettingsMap* map,
+                            base::OnceClosure callback)
+        : callback_(std::move(callback)) {
+      observation_.Observe(map);
+    }
+
+    void OnContentSettingChanged(
+        const ContentSettingsPattern& primary_pattern,
+        const ContentSettingsPattern& secondary_pattern,
+        ContentSettingsTypeSet content_type_set) override {
+      if (callback_) {
+        std::move(callback_).Run();
+      }
+    }
+
+   private:
+    base::OnceClosure callback_;
+    base::ScopedObservation<HostContentSettingsMap, content_settings::Observer>
+        observation_{this};
+  };
+
+  class DeprecatedCallbackObserver : public content_settings::Observer {
+   public:
+    DeprecatedCallbackObserver(HostContentSettingsMap* map,
+                               base::OnceClosure callback)
+        : callback_(std::move(callback)) {
+      observation_.Observe(map);
+    }
+
+    void OnContentSettingChanged(
+        const ContentSettingsPattern& primary_pattern,
+        const ContentSettingsPattern& secondary_pattern,
+        ContentSettingsType content_type) override {
+      if (callback_) {
+        std::move(callback_).Run();
+      }
+    }
+
+   private:
+    base::OnceClosure callback_;
+    base::ScopedObservation<HostContentSettingsMap, content_settings::Observer>
+        observation_{this};
+  };
+
+  TestingProfile profile;
+  HostContentSettingsMap* host_content_settings_map =
+      HostContentSettingsMapFactory::GetForProfile(&profile);
+
+  int modern_calls = 0;
+  std::unique_ptr<TypeSetCallbackObserver> modern_observer;
+  modern_observer = std::make_unique<TypeSetCallbackObserver>(
+      host_content_settings_map,
+      base::BindOnce(
+          [](std::unique_ptr<TypeSetCallbackObserver>* observer,
+             int* call_count) {
+            ++(*call_count);
+            observer->reset();
+          },
+          &modern_observer, &modern_calls));
+
+  int deprecated_calls = 0;
+  std::unique_ptr<DeprecatedCallbackObserver> deprecated_observer;
+  deprecated_observer = std::make_unique<DeprecatedCallbackObserver>(
+      host_content_settings_map,
+      base::BindOnce(
+          [](std::unique_ptr<DeprecatedCallbackObserver>* observer,
+             int* call_count) {
+            ++(*call_count);
+            observer->reset();
+          },
+          &deprecated_observer, &deprecated_calls));
+
+  content_settings::MockObserver trailing_observer;
+  base::ScopedObservation<HostContentSettingsMap, content_settings::Observer>
+      trailing_observation(&trailing_observer);
+  trailing_observation.Observe(host_content_settings_map);
+
+  GURL host("http://example.com/");
+  ContentSettingsPattern pattern =
+      ContentSettingsPattern::FromString("[*.]example.com");
+  EXPECT_CALL(
+      trailing_observer,
+      OnContentSettingChanged(pattern, ContentSettingsPattern::Wildcard(),
+                              ContentSettingsType::COOKIES));
+
+  host_content_settings_map->SetContentSettingDefaultScope(
+      host, GURL(), ContentSettingsType::COOKIES, CONTENT_SETTING_BLOCK);
+
+  EXPECT_EQ(modern_calls, 1);
+  EXPECT_EQ(deprecated_calls, 1);
+  EXPECT_EQ(modern_observer, nullptr);
+  EXPECT_EQ(deprecated_observer, nullptr);
+}
+
 // Guest profiles do not exist on Android, so don't run these tests there.
 #if !BUILDFLAG(IS_ANDROID)
 TEST_F(HostContentSettingsMapTest, GuestProfile) {
@@ -3223,46 +3323,52 @@ TEST_F(HostContentSettingsMapTest, RecordDefaultSensorsSetting) {
   }
 }
 
-TEST_F(HostContentSettingsMapTest, DeleteStorageAccessRwsGrantsOnStartup) {
+TEST_F(HostContentSettingsMapTest, SensorsDefaultSettingIsAllow) {
   TestingProfile profile;
+  HostContentSettingsMap* map =
+      HostContentSettingsMapFactory::GetForProfile(&profile);
 
-  // Create map and inject grant.
-  scoped_refptr<HostContentSettingsMap> initial_map =
-      base::MakeRefCounted<HostContentSettingsMap>(
-          profile.GetPrefs(), /*is_off_the_record=*/false,
-          /*store_last_modified=*/false, /*restore_session=*/false,
-          /*should_record_metrics=*/false);
+  EXPECT_EQ(CONTENT_SETTING_ALLOW,
+            map->GetDefaultContentSetting(ContentSettingsType::SENSORS));
+}
 
-  GURL requesting_url("https://requester.com");
-  GURL embedding_url("https://embedder.com");
+TEST_F(HostContentSettingsMapTest, SensorsAskByDefault) {
+  {
+    base::test::ScopedFeatureList ask_by_default(
+        ::features::kSensorsAskByDefault);
+    // The initial default is computed when the registry is initialized.
+    content_settings::ContentSettingsRegistry::GetInstance()->ResetForTest();
 
-  content_settings::ContentSettingConstraints constraints;
-  constraints.set_decided_by_related_website_sets(true);
+    TestingProfile profile;
+    HostContentSettingsMap* map =
+        HostContentSettingsMapFactory::GetForProfile(&profile);
+    EXPECT_EQ(CONTENT_SETTING_ASK,
+              map->GetDefaultContentSetting(ContentSettingsType::SENSORS));
 
-  initial_map->SetContentSettingDefaultScope(
-      requesting_url, embedding_url, ContentSettingsType::STORAGE_ACCESS,
-      CONTENT_SETTING_ALLOW, constraints);
+    // An explicitly chosen default still takes precedence.
+    map->SetDefaultContentSetting(ContentSettingsType::SENSORS,
+                                  CONTENT_SETTING_ALLOW);
+    EXPECT_EQ(CONTENT_SETTING_ALLOW,
+              map->GetDefaultContentSetting(ContentSettingsType::SENSORS));
+  }
+  content_settings::ContentSettingsRegistry::GetInstance()->ResetForTest();
+}
 
-  // Verify it is there.
-  EXPECT_EQ(CONTENT_SETTING_ALLOW, initial_map->GetContentSetting(
-                                       requesting_url, embedding_url,
-                                       ContentSettingsType::STORAGE_ACCESS));
+TEST_F(HostContentSettingsMapTest,
+       SensorsAskByDefaultRequiresAllowAskBlockPermissionModel) {
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitWithFeatures(
+        /*enabled_features=*/{::features::kSensorsAskByDefault},
+        /*disabled_features=*/{
+            ::features::kSensorsAllowAskBlockPermissionModel});
+    content_settings::ContentSettingsRegistry::GetInstance()->ResetForTest();
 
-  // Shutdown initial_map to make sure it is not used anymore.
-  initial_map->ShutdownOnUIThread();
-  initial_map.reset();
-
-  // Create a new map with the same prefs.
-  scoped_refptr<HostContentSettingsMap> map_on_startup =
-      base::MakeRefCounted<HostContentSettingsMap>(
-          profile.GetPrefs(), /*is_off_the_record=*/false,
-          /*store_last_modified=*/false, /*restore_session=*/false,
-          /*should_record_metrics=*/false);
-
-  // Verify the grant is gone (deleted on startup).
-  EXPECT_EQ(CONTENT_SETTING_ASK, map_on_startup->GetContentSetting(
-                                     requesting_url, embedding_url,
-                                     ContentSettingsType::STORAGE_ACCESS));
-
-  map_on_startup->ShutdownOnUIThread();
+    TestingProfile profile;
+    HostContentSettingsMap* map =
+        HostContentSettingsMapFactory::GetForProfile(&profile);
+    EXPECT_EQ(CONTENT_SETTING_ALLOW,
+              map->GetDefaultContentSetting(ContentSettingsType::SENSORS));
+  }
+  content_settings::ContentSettingsRegistry::GetInstance()->ResetForTest();
 }

@@ -9,7 +9,8 @@
 #include <string>
 #include <vector>
 
-#include "base/memory/weak_ptr.h"
+#include "base/containers/span.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/metrics/user_action_tester.h"
@@ -29,11 +30,17 @@
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/test/test_browser_dialog.h"
+#include "chrome/browser/ui/toasts/api/toast_id.h"
+#include "chrome/browser/ui/toasts/toast_controller.h"
+#include "chrome/browser/ui/toasts/toast_view.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/bookmarks/bookmark_editor_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/frame/browser_widget.h"
-#include "chrome/browser/ui/views/tabs/groups/color_picker_view.h"
+#include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
+#include "chrome/browser/ui/views/tabs/common/tab_group_view.h"
+#include "chrome/browser/ui/views/tabs/common/tab_view.h"
+#include "chrome/browser/ui/views/tabs/groups/ephemeral_tab_group_promotion_bubble_view.h"
+#include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
 #include "chrome/browser/ui/views/tabs/tab_group_header.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
 #include "chrome/grit/generated_resources.h"
@@ -48,7 +55,13 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
+#include "net/test/embedded_test_server/embedded_test_server.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/clipboard/clipboard.h"
+#include "ui/base/clipboard/clipboard_buffer.h"
+#include "ui/base/clipboard/clipboard_url_info.h"
+#include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/display/screen.h"
 #include "ui/events/event.h"
@@ -92,16 +105,31 @@ class TabGroupEditorBubbleViewDialogBrowserTest : public DialogBrowserTest {
     browser()->GetTabStripModel()->OpenTabGroupEditor(group_.value());
   }
 
+  // Returns the widget for the bubble opened by OpenTabGroupEditor(): the
+  // editor bubble for regular groups, or the promotion bubble for ephemeral
+  // groups.
   static views::Widget* WaitForAndGetEditorBubbleWidget() {
-    auto bubble_view =
-        views::ElementTrackerViews::GetInstance()
-            ->GetAllMatchingViewsInAnyContext(
-                TabGroupEditorBubbleView::kTabGroupEditorBubbleViewId);
-    if (bubble_view.empty()) {
+    auto find_open_widget = [](ui::ElementIdentifier id) -> views::Widget* {
+      for (views::View* view : views::ElementTrackerViews::GetInstance()
+                                   ->GetAllMatchingViewsInAnyContext(id)) {
+        if (views::Widget* widget = view->GetWidget();
+            widget && !widget->IsClosed()) {
+          return widget;
+        }
+      }
+      return nullptr;
+    };
+
+    views::Widget* widget =
+        find_open_widget(TabGroupEditorBubbleView::kTabGroupEditorBubbleViewId);
+    if (!widget) {
+      widget = find_open_widget(EphemeralTabGroupPromotionBubbleView::
+                                    kEphemeralTabGroupPromotionBubbleViewId);
+    }
+    if (!widget) {
       return nullptr;
     }
 
-    views::Widget* const widget = bubble_view[0]->GetWidget();
     views::test::WidgetVisibleWaiter(widget).Wait();
     return widget;
   }
@@ -118,7 +146,15 @@ class TabGroupEditorBubbleViewPixelBrowserTest
     : public TabGroupEditorBubbleViewDialogBrowserTest {
  protected:
   void ShowUi(const std::string& name) override {
-    TabGroupEditorBubbleViewDialogBrowserTest::ShowUi(name);
+    if (name == "ephemeral_group") {
+      // An ephemeral (non-group focus) group gets the promotion prompt rather
+      // than the full editor. Open it through the same public entry point as
+      // the default case so this test keeps exercising whatever UI backs it.
+      group_ = browser()->GetTabStripModel()->EnterFocusMode({0});
+      browser()->GetTabStripModel()->OpenTabGroupEditor(group_.value());
+    } else {
+      TabGroupEditorBubbleViewDialogBrowserTest::ShowUi(name);
+    }
     views::Widget* widget = WaitForAndGetEditorBubbleWidget();
     if (widget) {
       auto* test_info = testing::UnitTest::GetInstance()->current_test_info();
@@ -133,6 +169,13 @@ class TabGroupEditorBubbleViewPixelBrowserTest
 
 IN_PROC_BROWSER_TEST_F(TabGroupEditorBubbleViewPixelBrowserTest,
                        InvokeUi_default) {
+  ShowAndVerifyUi();
+}
+
+// Pixel baseline for the ephemeral group promotion prompt (title, color picker
+// and Create / Cancel buttons).
+IN_PROC_BROWSER_TEST_F(TabGroupEditorBubbleViewPixelBrowserTest,
+                       InvokeUi_ephemeral_group) {
   ShowAndVerifyUi();
 }
 
@@ -439,26 +482,37 @@ IN_PROC_BROWSER_TEST_F(TabGroupEditorBubbleViewDialogBrowserTest,
   ASSERT_EQ(3, tsm->count());
   std::optional<tab_groups::TabGroupId> group = tsm->AddToNewGroup({0, 1});
 
-  ASSERT_FALSE(browser_view->horizontal_tab_strip_for_testing()
-                   ->tab_at(0)
-                   ->HasFreezingVote(FreezingVoteReason::kCollapsedGroup));
-  ASSERT_FALSE(browser_view->horizontal_tab_strip_for_testing()
-                   ->tab_at(1)
-                   ->HasFreezingVote(FreezingVoteReason::kCollapsedGroup));
-  ASSERT_FALSE(browser_view->horizontal_tab_strip_for_testing()
-                   ->tab_at(2)
-                   ->HasFreezingVote(FreezingVoteReason::kCollapsedGroup));
-  browser_view->horizontal_tab_strip_for_testing()
-      ->ToggleTabGroupCollapsedState(group.value());
-  EXPECT_TRUE(browser_view->horizontal_tab_strip_for_testing()
-                  ->tab_at(0)
-                  ->HasFreezingVote(FreezingVoteReason::kCollapsedGroup));
-  EXPECT_TRUE(browser_view->horizontal_tab_strip_for_testing()
-                  ->tab_at(1)
-                  ->HasFreezingVote(FreezingVoteReason::kCollapsedGroup));
-  EXPECT_FALSE(browser_view->horizontal_tab_strip_for_testing()
-                   ->tab_at(2)
-                   ->HasFreezingVote(FreezingVoteReason::kCollapsedGroup));
+  auto tab_has_freezing_vote = [&](int tab_index, FreezingVoteReason reason) {
+    views::View* tab_anchor = browser_view->tab_strip_view()->GetTabAnchorView(
+        tsm->GetTabAtIndex(tab_index)->GetHandle());
+    if (auto* tab = views::AsViewClass<Tab>(tab_anchor)) {
+      return tab->HasFreezingVote(reason);
+    }
+    if (auto* tab_view = views::AsViewClass<TabView>(tab_anchor)) {
+      return tab_view->HasFreezingVote(reason);
+    }
+    return false;
+  };
+
+  ASSERT_FALSE(tab_has_freezing_vote(0, FreezingVoteReason::kCollapsedGroup));
+  ASSERT_FALSE(tab_has_freezing_vote(1, FreezingVoteReason::kCollapsedGroup));
+  ASSERT_FALSE(tab_has_freezing_vote(2, FreezingVoteReason::kCollapsedGroup));
+  if (auto* tab_strip = browser_view->horizontal_tab_strip_for_testing()) {
+    tab_strip->ToggleTabGroupCollapsedState(group.value());
+  } else {
+    views::View* anchor =
+        browser_view->tab_strip_view()->GetTabGroupAnchorView(group.value());
+    auto* tab_group_view = views::AsViewClass<TabGroupView>(anchor);
+    if (!tab_group_view && anchor && anchor->parent()) {
+      tab_group_view = views::AsViewClass<TabGroupView>(anchor->parent());
+    }
+    ASSERT_TRUE(tab_group_view);
+    tab_group_view->ToggleCollapsedState(
+        ToggleTabGroupCollapsedStateOrigin::kMenuAction);
+  }
+  EXPECT_TRUE(tab_has_freezing_vote(0, FreezingVoteReason::kCollapsedGroup));
+  EXPECT_TRUE(tab_has_freezing_vote(1, FreezingVoteReason::kCollapsedGroup));
+  EXPECT_FALSE(tab_has_freezing_vote(2, FreezingVoteReason::kCollapsedGroup));
 }
 
 class TabGroupEditorBubbleViewDialogBrowserTestWithSavedGroup
@@ -800,191 +854,6 @@ IN_PROC_BROWSER_TEST_F(TabGroupEditorBubbleViewDialogBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TabGroupEditorBubbleViewDialogBrowserTest,
-                       EphemeralGroup_ShowsOnlyNameColorAndButtons) {
-  tab_groups::TabGroupId ephemeral_group =
-      browser()->GetTabStripModel()->EnterFocusMode({0});
-  browser()->GetTabStripModel()->OpenTabGroupEditor(ephemeral_group);
-
-  views::Widget* editor_bubble = WaitForAndGetEditorBubbleWidget();
-  ASSERT_NE(nullptr, editor_bubble);
-
-  auto* bubble_delegate =
-      editor_bubble->widget_delegate()->AsBubbleDialogDelegate();
-  EXPECT_EQ(bubble_delegate->buttons(),
-            static_cast<int>(ui::mojom::DialogButton::kNone));
-
-  views::View* contents_view = bubble_delegate->GetContentsView();
-  ASSERT_EQ(contents_view->children().size(), 4u);
-
-  auto* title_label =
-      views::AsViewClass<views::Label>(contents_view->children()[0]);
-  ASSERT_NE(nullptr, title_label);
-  EXPECT_EQ(
-      title_label->GetText(),
-      l10n_util::GetStringUTF16(IDS_TAB_GROUP_HEADER_CXMENU_CONVERT_TO_GROUP));
-
-  views::View* button_row = contents_view->children()[3];
-  ASSERT_EQ(button_row->children().size(), 2u);
-  auto* cancel_button =
-      views::AsViewClass<views::LabelButton>(button_row->children()[0]);
-  auto* create_button =
-      views::AsViewClass<views::LabelButton>(button_row->children()[1]);
-  ASSERT_NE(nullptr, cancel_button);
-  ASSERT_NE(nullptr, create_button);
-  EXPECT_EQ(cancel_button->GetText(), l10n_util::GetStringUTF16(IDS_CANCEL));
-  EXPECT_EQ(
-      create_button->GetText(),
-      l10n_util::GetStringUTF16(IDS_TAB_GROUP_HEADER_CXMENU_CREATE_GROUP));
-
-  EXPECT_EQ(
-      contents_view->GetViewByID(
-          TabGroupEditorBubbleView::TAB_GROUP_HEADER_CXMENU_NEW_TAB_IN_GROUP),
-      nullptr);
-  EXPECT_EQ(contents_view->GetViewByID(
-                TabGroupEditorBubbleView::TAB_GROUP_HEADER_CXMENU_UNGROUP),
-            nullptr);
-  EXPECT_EQ(contents_view->GetViewByID(
-                TabGroupEditorBubbleView::TAB_GROUP_HEADER_CXMENU_CLOSE_GROUP),
-            nullptr);
-}
-
-IN_PROC_BROWSER_TEST_F(TabGroupEditorBubbleViewDialogBrowserTest,
-                       EphemeralGroup_CancelDiscardsChanges) {
-  tab_groups::TabGroupId ephemeral_group =
-      browser()->GetTabStripModel()->EnterFocusMode({0});
-  browser()->GetTabStripModel()->OpenTabGroupEditor(ephemeral_group);
-
-  views::Widget* editor_bubble = WaitForAndGetEditorBubbleWidget();
-  ASSERT_NE(nullptr, editor_bubble);
-
-  auto* title_field = views::AsViewClass<views::Textfield>(
-      views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
-          kTabGroupEditorBubbleId,
-          views::ElementTrackerViews::GetContextForWidget(editor_bubble)));
-  ASSERT_NE(nullptr, title_field);
-
-  title_field->InsertOrReplaceText(u"Ephemeral Title");
-  // Changes should be deferred until Create is clicked.
-  EXPECT_EQ(group_model()->GetTabGroup(ephemeral_group)->visual_data()->title(),
-            u"");
-
-  views::View* contents_view = editor_bubble->widget_delegate()
-                                   ->AsBubbleDialogDelegate()
-                                   ->GetContentsView();
-  ASSERT_EQ(contents_view->children().size(), 4u);
-  views::View* button_row = contents_view->children()[3];
-  ASSERT_EQ(button_row->children().size(), 2u);
-  views::Button* cancel_button =
-      views::Button::AsButton(button_row->children()[0]);
-  ASSERT_NE(nullptr, cancel_button);
-
-  ui::MouseEvent released_event(ui::EventType::kMouseReleased, gfx::PointF(),
-                                gfx::PointF(), base::TimeTicks(), 0, 0);
-  views::test::ButtonTestApi(cancel_button).NotifyClick(released_event);
-
-  EXPECT_TRUE(
-      browser()->GetTabStripModel()->IsEphemeralTabGroup(ephemeral_group));
-  EXPECT_EQ(group_model()->GetTabGroup(ephemeral_group)->visual_data()->title(),
-            u"");
-}
-
-IN_PROC_BROWSER_TEST_F(TabGroupEditorBubbleViewDialogBrowserTest,
-                       EphemeralGroup_CreatePromotesGroupAndAppliesChanges) {
-  tab_groups::TabGroupId ephemeral_group =
-      browser()->GetTabStripModel()->EnterFocusMode({0});
-  browser()->GetTabStripModel()->OpenTabGroupEditor(ephemeral_group);
-
-  views::Widget* editor_bubble = WaitForAndGetEditorBubbleWidget();
-  ASSERT_NE(nullptr, editor_bubble);
-
-  auto* title_field = views::AsViewClass<views::Textfield>(
-      views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
-          kTabGroupEditorBubbleId,
-          views::ElementTrackerViews::GetContextForWidget(editor_bubble)));
-  ASSERT_NE(nullptr, title_field);
-
-  title_field->InsertOrReplaceText(u"Promoted Title");
-
-  class PromotionTitleObserver : public TabStripModelObserver {
-   public:
-    explicit PromotionTitleObserver(TabGroupModel* model) : model_(model) {}
-    void OnTabGroupPromoted(const tab_groups::TabGroupId& group_id) override {
-      title_at_promotion =
-          model_->GetTabGroup(group_id)->visual_data()->title();
-    }
-    raw_ptr<TabGroupModel> model_;
-    std::optional<std::u16string> title_at_promotion;
-  } observer(group_model());
-  browser()->GetTabStripModel()->AddObserver(&observer);
-
-  views::View* contents_view = editor_bubble->widget_delegate()
-                                   ->AsBubbleDialogDelegate()
-                                   ->GetContentsView();
-  ASSERT_EQ(contents_view->children().size(), 4u);
-  views::View* button_row = contents_view->children()[3];
-  ASSERT_EQ(button_row->children().size(), 2u);
-  views::Button* create_button =
-      views::Button::AsButton(button_row->children()[1]);
-  ASSERT_NE(nullptr, create_button);
-
-  ui::MouseEvent released_event(ui::EventType::kMouseReleased, gfx::PointF(),
-                                gfx::PointF(), base::TimeTicks(), 0, 0);
-  views::test::ButtonTestApi(create_button).NotifyClick(released_event);
-
-  browser()->GetTabStripModel()->RemoveObserver(&observer);
-
-  EXPECT_FALSE(
-      browser()->GetTabStripModel()->IsEphemeralTabGroup(ephemeral_group));
-  EXPECT_EQ(observer.title_at_promotion, u"Promoted Title");
-  EXPECT_EQ(group_model()->GetTabGroup(ephemeral_group)->visual_data()->title(),
-            u"Promoted Title");
-}
-
-// Ephemeral groups do not theme the browser, regular focused groups do.
-// Promotion keeps the group focused, so the browser must take on the group's
-// focus theme as soon as the group is promoted.
-IN_PROC_BROWSER_TEST_F(TabGroupEditorBubbleViewDialogBrowserTest,
-                       EphemeralGroup_CreateAppliesFocusThemeToBrowser) {
-  BrowserWidget* const browser_widget =
-      BrowserView::GetBrowserViewForBrowser(browser())->browser_widget();
-  TabStripModel* const tab_strip_model = browser()->GetTabStripModel();
-  const tab_groups::TabGroupId ephemeral_group =
-      tab_strip_model->EnterFocusMode({0});
-  tab_strip_model->OpenTabGroupEditor(ephemeral_group);
-
-  views::Widget* const editor_bubble = WaitForAndGetEditorBubbleWidget();
-  ASSERT_NE(nullptr, editor_bubble);
-  base::WeakPtr<views::Widget> weak_widget = editor_bubble->GetWeakPtr();
-  EXPECT_EQ(browser_widget->user_color_override(), std::nullopt);
-
-  views::View* const contents_view = editor_bubble->widget_delegate()
-                                         ->AsBubbleDialogDelegate()
-                                         ->GetContentsView();
-  ASSERT_EQ(contents_view->children().size(), 4u);
-
-  ColorPickerView* const color_picker =
-      views::AsViewClass<ColorPickerView>(contents_view->children()[2]);
-  ASSERT_NE(nullptr, color_picker);
-  const int new_color_index = color_picker->GetSelectedElement() == 0 ? 1 : 0;
-  views::Button* const color_button =
-      color_picker->GetElementAtIndexForTesting(new_color_index);
-  ASSERT_NE(nullptr, color_button);
-  views::test::ButtonTestApi(color_button).NotifyDefaultMouseClick();
-
-  views::View* const button_row = contents_view->children()[3];
-  ASSERT_EQ(button_row->children().size(), 2u);
-  views::Button* const create_button =
-      views::Button::AsButton(button_row->children()[1]);
-  ASSERT_NE(nullptr, create_button);
-  views::test::ButtonTestApi(create_button).NotifyDefaultMouseClick();
-  EXPECT_TRUE(base::test::RunUntil([&]() { return !weak_widget; }));
-
-  ASSERT_FALSE(tab_strip_model->IsEphemeralTabGroup(ephemeral_group));
-  ASSERT_EQ(ephemeral_group, tab_strip_model->GetFocusedGroup());
-  EXPECT_NE(browser_widget->user_color_override(), std::nullopt);
-}
-
-IN_PROC_BROWSER_TEST_F(TabGroupEditorBubbleViewDialogBrowserTest,
                        EditorBubbleNameChangeAndCloseGroupMetrics) {
   base::HistogramTester histogram_tester;
   InProcessBrowserTest::AddBlankTabAndShow(browser());
@@ -1032,4 +901,167 @@ IN_PROC_BROWSER_TEST_F(TabGroupEditorBubbleViewDialogBrowserTest,
       tab_groups::saved_tab_groups::metrics::TabGroupEditorBubbleAction::
           kCloseGroup,
       1);
+}
+
+class TabGroupEditorBubbleViewCopyLinksDisabledBrowserTest
+    : public TabGroupEditorBubbleViewDialogBrowserTest {
+ public:
+  TabGroupEditorBubbleViewCopyLinksDisabledBrowserTest() {
+    feature_list_.InitAndDisableFeature(features::kTabCopyLinks);
+  }
+  TabGroupEditorBubbleViewCopyLinksDisabledBrowserTest(
+      const TabGroupEditorBubbleViewCopyLinksDisabledBrowserTest&) = delete;
+  TabGroupEditorBubbleViewCopyLinksDisabledBrowserTest& operator=(
+      const TabGroupEditorBubbleViewCopyLinksDisabledBrowserTest&) = delete;
+  ~TabGroupEditorBubbleViewCopyLinksDisabledBrowserTest() override = default;
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(TabGroupEditorBubbleViewCopyLinksDisabledBrowserTest,
+                       CopyLinks_FeatureDisabled_MenuItemNotPresent) {
+  ShowUi("SetUp");
+
+  views::Widget* editor_bubble = WaitForAndGetEditorBubbleWidget();
+  ASSERT_NE(nullptr, editor_bubble);
+
+  views::Button* const copy_links_button =
+      views::Button::AsButton(editor_bubble->GetContentsView()->GetViewByID(
+          TabGroupEditorBubbleView::TAB_GROUP_HEADER_CXMENU_COPY_LINKS));
+  EXPECT_EQ(nullptr, copy_links_button);
+}
+
+class TabGroupEditorBubbleViewCopyLinksBrowserTest
+    : public TabGroupEditorBubbleViewDialogBrowserTest {
+ public:
+  TabGroupEditorBubbleViewCopyLinksBrowserTest() {
+    feature_list_.InitAndEnableFeature(features::kTabCopyLinks);
+  }
+
+ protected:
+  void CreateTabGroupWithUrlsAndOpenBubble(base::span<const GURL> urls) {
+    ASSERT_FALSE(urls.empty());
+    ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), urls[0]));
+
+    for (size_t i = 1; i < urls.size(); ++i) {
+      InProcessBrowserTest::AddBlankTabAndShow(browser());
+      ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), urls[i]));
+    }
+
+    TabStripModel* const tsm = browser()->GetTabStripModel();
+    ASSERT_EQ(base::checked_cast<int>(urls.size()), tsm->count());
+
+    std::vector<int> tab_indices;
+    tab_indices.reserve(urls.size());
+    for (size_t i = 0; i < urls.size(); ++i) {
+      tab_indices.push_back(base::checked_cast<int>(i));
+    }
+
+    const tab_groups::TabGroupId group = tsm->AddToNewGroup(tab_indices);
+    tsm->OpenTabGroupEditor(group);
+  }
+
+  void ClickCopyLinksAndWaitForBubbleClose() {
+    views::Widget* const editor_bubble = WaitForAndGetEditorBubbleWidget();
+    ASSERT_NE(nullptr, editor_bubble);
+
+    views::Button* const copy_links_button =
+        views::Button::AsButton(editor_bubble->GetContentsView()->GetViewByID(
+            TabGroupEditorBubbleView::TAB_GROUP_HEADER_CXMENU_COPY_LINKS));
+    ASSERT_NE(nullptr, copy_links_button);
+
+    views::test::WidgetDestroyedWaiter destroyed_waiter(editor_bubble);
+
+    const ui::MouseEvent released_event(ui::EventType::kMouseReleased,
+                                        gfx::PointF(), gfx::PointF(),
+                                        base::TimeTicks(), 0, 0);
+    views::test::ButtonTestApi(copy_links_button).NotifyClick(released_event);
+
+    destroyed_waiter.Wait();
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(TabGroupEditorBubbleViewCopyLinksBrowserTest,
+                       CopyLinks_FeatureEnabled_CopiesValidUrls) {
+  content::BrowserTestClipboardScope test_clipboard_scope;
+  base::UserActionTester user_action_tester;
+  base::HistogramTester histogram_tester;
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL url1 = embedded_test_server()->GetURL("a.com", "/title1.html");
+  const GURL url2 = embedded_test_server()->GetURL("b.com", "/title2.html");
+
+  // The third tab has an internal URL (`chrome://version`), which should be
+  // filtered out.
+  ASSERT_NO_FATAL_FAILURE(CreateTabGroupWithUrlsAndOpenBubble(
+      {url1, url2, GURL("chrome://version")}));
+
+  ASSERT_NO_FATAL_FAILURE(ClickCopyLinksAndWaitForBubbleClose());
+
+  EXPECT_EQ(1, user_action_tester.GetActionCount(
+                   "TabGroups_TabGroupBubble_CopyLinks"));
+  histogram_tester.ExpectBucketCount(
+      "TabGroups.ContextMenu.EditorBubble.Action",
+      tab_groups::saved_tab_groups::metrics::TabGroupEditorBubbleAction::
+          kCopyLinks,
+      1);
+  histogram_tester.ExpectUniqueSample("TabGroups.CopyLinks.Count", 2, 1);
+
+  const std::vector<ui::ClipboardUrlInfo> url_infos =
+      ui::clipboard_test_util::ReadURLs(ui::Clipboard::GetForCurrentThread(),
+                                        /*data_dst=*/nullptr);
+  ASSERT_EQ(2u, url_infos.size());
+  EXPECT_EQ(url1, url_infos[0].url);
+  EXPECT_EQ(url2, url_infos[1].url);
+
+  ToastController* const toast_controller = ToastController::From(browser());
+  ASSERT_TRUE(toast_controller);
+  EXPECT_TRUE(toast_controller->IsShowingToast());
+  EXPECT_EQ(toast_controller->GetCurrentToastId(), ToastId::kLinkCopied);
+  EXPECT_EQ(toast_controller->GetToastViewForTesting()
+                ->label_for_testing()
+                ->GetDisplayTextForTesting(),
+            u"Links copied");
+  histogram_tester.ExpectBucketCount("Toast.TriggeredToShow",
+                                     ToastId::kLinkCopied, 1);
+}
+
+IN_PROC_BROWSER_TEST_F(TabGroupEditorBubbleViewCopyLinksBrowserTest,
+                       CopyLinks_FeatureEnabled_ZeroValidUrls) {
+  content::BrowserTestClipboardScope test_clipboard_scope;
+  base::UserActionTester user_action_tester;
+  base::HistogramTester histogram_tester;
+
+  ASSERT_NO_FATAL_FAILURE(CreateTabGroupWithUrlsAndOpenBubble(
+      {GURL("chrome://version"), GURL("chrome://settings")}));
+
+  ASSERT_NO_FATAL_FAILURE(ClickCopyLinksAndWaitForBubbleClose());
+
+  EXPECT_EQ(1, user_action_tester.GetActionCount(
+                   "TabGroups_TabGroupBubble_CopyLinks"));
+  histogram_tester.ExpectBucketCount(
+      "TabGroups.ContextMenu.EditorBubble.Action",
+      tab_groups::saved_tab_groups::metrics::TabGroupEditorBubbleAction::
+          kCopyLinks,
+      1);
+  histogram_tester.ExpectTotalCount("TabGroups.CopyLinks.Count", 0);
+
+  const std::vector<ui::ClipboardUrlInfo> url_infos =
+      ui::clipboard_test_util::ReadURLs(ui::Clipboard::GetForCurrentThread(),
+                                        /*data_dst=*/nullptr);
+  EXPECT_TRUE(url_infos.empty());
+  EXPECT_TRUE(ui::clipboard_test_util::ReadText(
+                  ui::Clipboard::GetForCurrentThread(),
+                  ui::ClipboardBuffer::kCopyPaste, /*data_dst=*/nullptr)
+                  .empty());
+
+  ToastController* const toast_controller = ToastController::From(browser());
+  ASSERT_TRUE(toast_controller);
+  EXPECT_FALSE(toast_controller->IsShowingToast());
+  histogram_tester.ExpectBucketCount("Toast.TriggeredToShow",
+                                     ToastId::kLinkCopied, 0);
 }

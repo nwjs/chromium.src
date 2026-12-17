@@ -42,6 +42,7 @@
 #include "media/mojo/mojom/renderer_extensions.mojom.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/remote_set.h"
+#include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom.h"
 
 #if BUILDFLAG(ENABLE_CDM_PROVISION_FETCHER)
 #include "content/browser/media/provision_fetcher_impl.h"
@@ -414,8 +415,14 @@ void MediaInterfaceProxy::CreateVideoDecoder(
     mojo::PendingRemote<media::mojom::VideoDecoder> dst_video_decoder) {
   CHECK(thread_checker_.CalledOnValidThread(), base::NotFatalUntil::M160);
   // The browser process cannot act as a proxy for video decoding and clients
-  // should not attempt to use it that way.
-  CHECK(!dst_video_decoder, base::NotFatalUntil::M160);
+  // should not attempt to use it that way. Since `InterfaceFactory` is exposed
+  // to untrusted renderers, reject a non-null `dst_video_decoder` as a bad
+  // Mojo message.
+  if (dst_video_decoder) {
+    receivers_.ReportBadMessage(
+        "CreateVideoDecoder() called with unexpected dst_video_decoder.");
+    return;
+  }
 
   InterfaceFactory* factory = media_interface_factory_ptr_->Get();
   if (!factory)
@@ -492,8 +499,10 @@ void MediaInterfaceProxy::CreateFlingingRenderer(
   if (!flinging_renderer)
     return;
 
-  media::MojoRendererService::Create(nullptr, std::move(flinging_renderer),
-                                     std::move(receiver));
+  flinging_renderers_.Add(
+      std::make_unique<media::MojoRendererService>(
+          /*mojo_cdm_service_context=*/nullptr, std::move(flinging_renderer)),
+      std::move(receiver));
 }
 
 #endif
@@ -545,6 +554,18 @@ void MediaInterfaceProxy::CreateCdm(const media::CdmConfig& cdm_config,
                                     CreateCdmCallback create_cdm_cb) {
   CHECK(thread_checker_.CalledOnValidThread(), base::NotFatalUntil::M160);
   DVLOG(1) << __func__ << ": cdm_config=" << cdm_config;
+
+  // Enforce the `encrypted-media` Permissions Policy browser-side. All
+  // legitimate renderer paths to `CreateCdm()` are already gated on this
+  // feature in Blink (`requestMediaKeySystemAccess()` and
+  // `MediaCapabilities.decodingInfo()`).
+  if (!render_frame_host().IsFeatureEnabled(
+          network::mojom::PermissionsPolicyFeature::kEncryptedMedia)) {
+    receivers_.ReportBadMessage(
+        "CreateCdm() called from a frame where the encrypted-media "
+        "Permissions Policy is disabled.");
+    return;
+  }
 
   // Handle `use_hw_secure_codecs` cases first.
 #if BUILDFLAG(USE_CHROMEOS_PROTECTED_MEDIA)

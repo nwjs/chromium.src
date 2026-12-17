@@ -37,7 +37,7 @@
 #include "chrome/browser/ui/sad_tab_helper.h"
 #include "chrome/browser/ui/tab_sharing/tab_sharing_infobar_delegate.h"
 #include "chrome/browser/ui/tab_sharing/tab_sharing_ui.h"
-#include "chrome/browser/ui/tabs/tab_change_type.h"
+#include "chrome/browser/ui/tab_ui_helper.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/tab_sharing/tab_capture_contents_border_helper.h"
@@ -189,10 +189,11 @@ std::unique_ptr<TabSharingUI> TabSharingUI::Create(
     const std::u16string& capturer_name,
     bool app_preferred_current_tab,
     TabSharingInfoBarDelegate::TabShareType capture_type,
-    bool captured_surface_control_active) {
+    bool captured_surface_control_active,
+    const std::optional<url::Origin>& request_origin) {
   return std::make_unique<TabSharingUIViews>(
       capturer, media_id, capturer_name, app_preferred_current_tab,
-      capture_type, captured_surface_control_active);
+      capture_type, captured_surface_control_active, request_origin);
 }
 
 TabSharingUIViews::TabSharingUIViews(
@@ -201,15 +202,18 @@ TabSharingUIViews::TabSharingUIViews(
     const std::u16string& capturer_name,
     bool app_preferred_current_tab,
     TabSharingInfoBarDelegate::TabShareType capture_type,
-    bool captured_surface_control_active)
+    bool captured_surface_control_active,
+    const std::optional<url::Origin>& request_origin)
     : capture_session_id_(next_capture_session_id_++),
       profile_(ProfileManager::GetLastUsedProfileAllowedByPolicy()),
       capturer_(capturer),
-      capturer_origin_(GetOriginFromId(capturer)),
+      capturer_origin_(request_origin ? *request_origin
+                                      : GetOriginFromId(capturer)),
       can_focus_capturer_(GetOriginFromId(capturer).scheme() !=
                           extensions::kExtensionScheme),
       capturer_restricted_to_same_origin_(
           capture_policy::CapturerRestrictedToSameOrigin(
+              capturer_origin_,
               WebContentsFromId(capturer))),
       shared_tab_media_id_(media_id),
       capturer_name_(std::move(capturer_name)),
@@ -298,6 +302,15 @@ void TabSharingUIViews::StartSharing(infobars::InfoBar* infobar) {
 
   RenderFrameHost* main_frame = shared_tab->GetPrimaryMainFrame();
   CHECK(main_frame, base::NotFatalUntil::M162);
+
+  // The button is disabled for tabs that the same-origin policy does not allow
+  // sharing, but do not rely on the state of the infobar to enforce the policy.
+  if (capturer_restricted_to_same_origin_ &&
+      !capturer_origin_.IsSameOriginWith(
+          main_frame->GetLastCommittedOrigin())) {
+    return;
+  }
+
   source_callback_.Run(
       content::DesktopMediaID(content::DesktopMediaID::TYPE_WEB_CONTENTS,
                               content::DesktopMediaID::kNullId,
@@ -340,7 +353,11 @@ void TabSharingUIViews::OnBrowserCreated(BrowserWindowInterface* browser) {
   if (IsCapturableByCapturer(browser->GetProfile())) {
     // TODO(crbug.com/452120900): Observer is auto-unregistered by the
     // TabStripModel destructor.
-    browser->GetTabStripModel()->AddObserver(this);
+    TabStripModel* const tab_strip_model = browser->GetTabStripModel();
+    tab_strip_model->AddObserver(this);
+    for (tabs::TabInterface* tab : *tab_strip_model) {
+      StartObservingTab(tab);
+    }
   }
 }
 
@@ -350,19 +367,42 @@ void TabSharingUIViews::OnTabStripModelChanged(
     const TabStripSelectionChange& selection) {
   if (change.type() == TabStripModelChange::kInserted) {
     for (const auto& contents : change.GetInsert()->contents) {
-      if (infobars_.find(contents.contents) == infobars_.end()) {
-        CreateInfobarForWebContents(contents.contents);
-      }
+      StartObservingTab(contents.tab);
+      MaybeCreateInfobarForTab(contents.tab);
     }
   }
 
   if (change.type() == TabStripModelChange::kRemoved) {
     for (const auto& contents : change.GetRemove()->contents) {
+      StopObservingTab(contents.tab);
       same_origin_observers_.erase(contents.contents);
 #if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
       screenshot_allowed_subscriptions_.erase(contents.contents);
 #endif
     }
+  }
+
+  if (change.type() == TabStripModelChange::kReplaced) {
+    const TabStripModelChange::Replace* replace = change.GetReplace();
+    if (replace->old_contents == shared_tab_) {
+      // `replace->old_contents` is already detached from `replace->tab`, so
+      // clear the capture border via `replace->new_contents` before stopping.
+      UpdateTabCaptureData(replace->new_contents,
+                           TabCaptureUpdate::kCaptureRemoved);
+      StopSharing("Shared tab replaced");
+      return;
+    }
+    same_origin_observers_.erase(replace->old_contents);
+#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+    screenshot_allowed_subscriptions_.erase(replace->old_contents);
+#endif
+    if (auto it = infobars_.find(replace->old_contents);
+        it != infobars_.end()) {
+      infobars::InfoBar* const old_infobar = it->second;
+      infobars_.erase(it);
+      RemoveInfobar(old_infobar);
+    }
+    MaybeCreateInfobarForTab(replace->tab);
   }
 
   if (selection.active_tab_changed()) {
@@ -373,12 +413,32 @@ void TabSharingUIViews::OnTabStripModelChanged(
   }
 }
 
-void TabSharingUIViews::OnTabChangedAt(tabs::TabInterface* tab,
-                                       TabChangeType change_type) {
-  content::WebContents* contents = tab->GetContents();
+void TabSharingUIViews::StartObservingTab(tabs::TabInterface* tab) {
+  if (!tab) {
+    return;
+  }
+  if (TabUIHelper* const tab_ui_helper = TabUIHelper::From(tab)) {
+    // base::Unretained(this) is safe here because `this` owns
+    // `tab_ui_change_subscriptions_`, and `tab` will outlive `TabUIHelper`.
+    tab_ui_change_subscriptions_[tab] = tab_ui_helper->AddTabUIChangeCallback(
+        base::BindRepeating(&TabSharingUIViews::MaybeCreateInfobarForTab,
+                            base::Unretained(this), tab));
+  }
+}
+
+void TabSharingUIViews::StopObservingTab(tabs::TabInterface* tab) {
+  tab_ui_change_subscriptions_.erase(tab);
+}
+
+void TabSharingUIViews::MaybeCreateInfobarForTab(tabs::TabInterface* tab) {
+  if (!tab->GetTabFeatures()) {
+    return;
+  }
+
+  content::WebContents* const contents = tab->GetContents();
   // Sad tab cannot be shared so don't create an infobar for it.
   auto* sad_tab_helper = SadTabHelper::From(tab);
-  if (sad_tab_helper && sad_tab_helper->sad_tab()) {
+  if (contents->IsCrashed() || (sad_tab_helper && sad_tab_helper->sad_tab())) {
     return;
   }
 
@@ -748,28 +808,36 @@ void TabSharingUIViews::RefreshAllTabSharingInfoBars(bool recreate_shared_tab) {
   }
 }
 
-void TabSharingUIViews::RemoveInfobarsForAllTabs() {
-  browser_collection_observer_.Reset();
-  TabStripModelObserver::StopObservingAll(this);
-
+void TabSharingUIViews::RemoveInfobar(infobars::InfoBar* infobar) {
+  CHECK(infobar);
+  if (infobar->owner()) {
+    infobar->owner()->RemoveObserver(this);
+  }
   auto* browser_infobar_manager =
-      (!infobars_.empty() && g_browser_process &&
+      (g_browser_process &&
        infobars::IsInfoBarMigrated(
            infobars::InfoBarDelegate::TAB_SHARING_INFOBAR_DELEGATE))
           ? infobars::BrowserInfoBarManager::From(g_browser_process)
           : nullptr;
+  if (browser_infobar_manager) {
+    browser_infobar_manager->Hide(infobar);
+  } else {
+    infobar->RemoveSelf();
+  }
+}
 
-  for (const auto& infobars_entry : infobars_) {
-    CHECK(infobars_entry.second);
-    infobars_entry.second->owner()->RemoveObserver(this);
-    if (browser_infobar_manager) {
-      browser_infobar_manager->Hide(infobars_entry.second);
-    } else {
-      infobars_entry.second->RemoveSelf();
-    }
+void TabSharingUIViews::RemoveInfobarsForAllTabs() {
+  browser_collection_observer_.Reset();
+  TabStripModelObserver::StopObservingAll(this);
+
+  while (!infobars_.empty()) {
+    auto it = infobars_.begin();
+    infobars::InfoBar* const infobar = it->second;
+    infobars_.erase(it);
+    RemoveInfobar(infobar);
   }
 
-  infobars_.clear();
+  tab_ui_change_subscriptions_.clear();
   same_origin_observers_.clear();
 #if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
   screenshot_allowed_subscriptions_.clear();

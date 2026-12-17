@@ -30,7 +30,6 @@
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
 #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
 #include "third_party/blink/renderer/platform/graphics/canvas_non_2d_resource_provider.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/canvas_utils.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/webgpu_mailbox_texture.h"
@@ -250,7 +249,6 @@ GPUCanvasContext::GetOrCreateCanvasNon2DResourceProvider() {
         resource_provider_ = CanvasNon2DResourceProvider::Create(
             Host()->Size(), GetSharedImageFormat(), GetAlphaType(),
             GetColorSpace(), swap_buffers_->GetHDRMetadata(),
-            SharedGpuContext::ContextProviderWrapper(),
             swap_buffers_->GetSharedImageUsagesForDisplay() |
                 gpu::SHARED_IMAGE_USAGE_WEBGPU_READ |
                 gpu::SHARED_IMAGE_USAGE_WEBGPU_WRITE,
@@ -262,11 +260,6 @@ GPUCanvasContext::GetOrCreateCanvasNon2DResourceProvider() {
     }
     if (!provider) {
       did_fail_to_create_resource_provider_ = true;
-    } else {
-      base::UmaHistogramBoolean("Blink.Canvas.ResourceProviderIsAccelerated",
-                                true);
-      base::UmaHistogramEnumeration("Blink.Canvas.ResourceProviderType",
-                                    CanvasResourceProviderType::kSharedImage);
     }
   }
   return provider;
@@ -371,8 +364,10 @@ scoped_refptr<ExportedCanvasResource> GPUCanvasContext::GetResourceForPushFrame(
   return base::MakeRefCounted<ExportedCanvasResource>(
       std::move(client_si), sync_token,
       viz::TransferableResource::ResourceSource::kWebGPUSwapBuffer,
-      swap_buffers_->GetHDRMetadata(), std::move(release_callback),
-      context_provider_wrapper);
+      swap_buffers_->GetHDRMetadata(), context_provider_wrapper,
+      /*accelerated_raster=*/true, /*wait_sync_token=*/base::NullCallback(),
+      std::move(release_callback),
+      /*use_legacy_external_canvas_resource_bitmap_path=*/true);
 }
 
 ImageBitmap* GPUCanvasContext::TransferToImageBitmap(
@@ -1076,7 +1071,6 @@ scoped_refptr<StaticBitmapImage> GPUCanvasContext::SnapshotInternal(
   base::WeakPtr<WebGraphicsContext3DProviderWrapper> shared_context_wrapper =
       SharedGpuContext::ContextProviderWrapper();
   if (!shared_context_wrapper ||
-      !shared_context_wrapper->ContextProvider().RasterInterface() ||
       shared_context_wrapper->ContextProvider().IsContextLost()) {
     return nullptr;
   }

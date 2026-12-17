@@ -8,11 +8,11 @@
 #include "ui/base/ime/linux/linux_input_method_context.h"
 #include "ui/base/ime/text_edit_commands.h"
 #include "ui/base/ui_base_switches.h"
-#include "ui/events/keycodes/dom/dom_keyboard_layout_map.h"
 #include "ui/gfx/font_render_params.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/platform_font.h"
+#include "ui/linux/linux_key_bindings_handler.h"
 #include "ui/linux/nav_button_provider.h"
 #include "ui/native_theme/native_theme.h"
 #include "ui/shell_dialogs/select_file_policy.h"
@@ -38,7 +38,7 @@ gfx::FontRenderParams FallbackLinuxUi::GetDefaultFontRenderParams() {
 }
 
 ui::SelectFileDialog* FallbackLinuxUi::CreateSelectFileDialog(
-    void* listener,
+    SelectFileDialogListener* listener,
     std::unique_ptr<ui::SelectFilePolicy> policy) const {
   // The toolkit select file dialog is a last choice used only when
   // the freedesktop portal interface isn't available and the desktop
@@ -160,11 +160,6 @@ int FallbackLinuxUi::GetWindowDragThresholdPx() const {
   return kDefaultWindowDragThreshold;
 }
 
-base::flat_map<std::string, std::string>
-FallbackLinuxUi::GetKeyboardLayoutMap() {
-  return ui::GenerateDomKeyboardLayoutMap();
-}
-
 std::string FallbackLinuxUi::GetCursorThemeName() {
   // This is only used on X11 where QT obtains the cursor theme from XSettings.
   // However, ui/base/x/x11_cursor_loader.cc already handles this.
@@ -184,7 +179,10 @@ ui::NativeTheme* FallbackLinuxUi::GetNativeTheme() const {
 ui::TextEditCommand FallbackLinuxUi::GetTextEditCommandForEvent(
     const ui::Event& event,
     int text_flags) {
-  return ui::TextEditCommand::INVALID_COMMAND;
+  if (!key_bindings_handler_) {
+    key_bindings_handler_ = std::make_unique<LinuxKeyBindingsHandler>();
+  }
+  return key_bindings_handler_->MatchEvent(event);
 }
 
 #if BUILDFLAG(ENABLE_PRINTING)

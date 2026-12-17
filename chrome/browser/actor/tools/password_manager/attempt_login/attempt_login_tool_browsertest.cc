@@ -4,13 +4,18 @@
 
 #include "chrome/browser/actor/tools/password_manager/attempt_login/attempt_login_tool.h"
 
+#include <array>
+
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
+#include "chrome/browser/actor/actor_surface.h"
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/execution_engine.h"
+#include "chrome/browser/actor/tools/password_manager/attempt_login/attempt_login_tool_request.h"
+#include "chrome/browser/actor/tools/sensitive_data_taint.h"
 #include "chrome/browser/actor/tools/tool_request.h"
 #include "chrome/browser/actor/tools/tools_test_util.h"
 #include "chrome/browser/actor/tools/wait_tool.h"
@@ -260,7 +265,8 @@ IN_PROC_BROWSER_TEST_F(ActorAttemptLoginToolTest, Basic) {
   ActResultFuture result;
   actor_task().Act(ToRequestList(action), result.GetCallback());
   ExpectOkResult(result);
-  EXPECT_TRUE(RequiresPageStabilization(*result.Get().back().result));
+  EXPECT_TRUE(RequiresPageStabilization(
+      *result.Get().back().tool_result.deprecated_action_result()));
 
   const auto& last_credential_used =
       mock_login_service().last_credential_used();
@@ -297,8 +303,10 @@ IN_PROC_BROWSER_TEST_F(ActorAttemptLoginToolTest,
   ASSERT_TRUE(frame_filling_started_cb);
   content::FrameTreeNodeId main_frame_id =
       web_contents()->GetPrimaryMainFrame()->GetFrameTreeNodeId();
+  const url::Origin login_form_origin =
+      url::Origin::Create(GURL("https://login.example.com"));
   std::move(frame_filling_started_cb)
-      .Run(/*global_frame_ids=*/{main_frame_id.value()});
+      .Run(login_form_origin, /*global_frame_ids=*/{main_frame_id.value()});
 
   std::optional<autofill::ActorLoginContext> login_context =
       actor_task()
@@ -307,8 +315,186 @@ IN_PROC_BROWSER_TEST_F(ActorAttemptLoginToolTest,
           .ConsumeLoginContext();
   ASSERT_TRUE(login_context.has_value());
   EXPECT_EQ(login_context->origin, url::Origin::Create(url));
+  EXPECT_EQ(login_context->login_form_origin, login_form_origin);
   EXPECT_TRUE(login_context->should_use_strong_matching);
   EXPECT_TRUE(login_context->navigations_per_frame.contains(main_frame_id));
+}
+
+// All documents in the page are tainted proactively before `AttemptLogin()`
+// runs.
+IN_PROC_BROWSER_TEST_F(ActorAttemptLoginToolTest,
+                       TaintsPageBeforeAttemptLogin) {
+  const GURL url =
+      embedded_https_test_server().GetURL("example.com", "/iframe.html");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+  content::RenderFrameHost* child_frame =
+      content::ChildFrameAt(main_frame(), 0);
+  ASSERT_TRUE(child_frame);
+
+  mock_login_service().SetCredential(MakeTestCredential(
+      u"username", url, /*immediately_available_to_login=*/true));
+  mock_login_service().SetLoginStatus(
+      actor_login::LoginStatusResult::kSuccessUsernameAndPasswordFilled);
+  mock_login_service().SetFramesReportedAsFilled(
+      {child_frame->GetFrameTreeNodeId()});
+
+  std::unique_ptr<ToolRequest> action = MakeAttemptLoginRequest(*active_tab());
+  ActResultFuture result;
+  actor_task().Act(ToRequestList(action), result.GetCallback());
+  ExpectOkResult(result);
+
+  EXPECT_TRUE(IsDocumentTainted(*main_frame()));
+  EXPECT_TRUE(IsDocumentTainted(*child_frame));
+}
+
+// Even if `AttemptLoginTool` is destroyed while a login attempt is in flight,
+// the page is already tainted proactively before `AttemptLogin()` starts.
+IN_PROC_BROWSER_TEST_F(ActorAttemptLoginToolTest,
+                       TaintsPageWhenDestroyedWhileLoginInFlight) {
+  const GURL idp_url = embedded_https_test_server().GetURL("idp.example", "/");
+  const GURL url =
+      embedded_https_test_server().GetURL("example.com", "/actor/simple.html");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  mock_login_service().SetCredential(
+      MakeTestCredentialFederated(u"username", idp_url));
+  mock_login_service().SetLoginStatus(
+      actor_login::LoginStatusResult::kRequiresButtonClick);
+
+  base::test::TestFuture<void> login_in_flight;
+  bool tainted_when_attempt_started = false;
+  mock_login_service().SetFederatedLoginDelay(base::BindOnce(
+      [](content::WebContents* web_contents, bool* tainted_out,
+         base::OnceClosure on_in_flight,
+         MockActorLoginService::FederatedLoginResumeCallback) {
+        *tainted_out = IsDocumentTainted(*web_contents->GetPrimaryMainFrame());
+        std::move(on_in_flight).Run();
+      },
+      web_contents(), &tainted_when_attempt_started,
+      login_in_flight.GetCallback()));
+
+  std::unique_ptr<ToolRequest> action = MakeAttemptLoginRequest(*active_tab());
+  ActResultFuture result;
+  actor_task().Act(ToRequestList(action), result.GetCallback());
+  ASSERT_TRUE(login_in_flight.Wait());
+  EXPECT_TRUE(tainted_when_attempt_started);
+
+  // Stop the task while the login attempt is still in flight, destroying
+  // `AttemptLoginTool`.
+  actor_keyed_service().StopTask(task_id_,
+                                 ActorTask::StoppedReason::kStoppedByUser);
+  ExpectErrorResult(result, mojom::ActionResultCode::kTaskWentAway);
+  EXPECT_TRUE(IsDocumentTainted(*main_frame()));
+}
+
+// If `FrameFillingStartedCallback` is invoked with an empty frame list or an
+// unresolvable frame ID, it falls back to tainting all documents in the page.
+IN_PROC_BROWSER_TEST_F(
+    ActorAttemptLoginToolTest,
+    TaintsPageWhenFrameFillingStartedCallbackHasEmptyOrInvalidFrames) {
+  const GURL url =
+      embedded_https_test_server().GetURL("example.com", "/iframe.html");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  mock_login_service().SetCredential(MakeTestCredential(
+      u"username", url, /*immediately_available_to_login=*/true));
+  mock_login_service().SetLoginStatus(
+      actor_login::LoginStatusResult::kSuccessPasswordFilled);
+
+  // Run once with empty frame list fallback.
+  {
+    std::unique_ptr<ToolRequest> action =
+        MakeAttemptLoginRequest(*active_tab());
+    ActResultFuture result;
+    actor_task().Act(ToRequestList(action), result.GetCallback());
+    ExpectOkResult(result);
+    actor_login::FrameFillingStartedCallback cb =
+        mock_login_service().last_frame_filling_started_cb();
+    ASSERT_TRUE(cb);
+
+    // Navigate to a fresh document to clear the proactive taint before
+    // exercising the callback's fallback path.
+    ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+    content::RenderFrameHost* child_frame =
+        content::ChildFrameAt(main_frame(), 0);
+    ASSERT_TRUE(child_frame);
+    ASSERT_FALSE(IsDocumentTainted(*main_frame()));
+    ASSERT_FALSE(IsDocumentTainted(*child_frame));
+
+    std::move(cb).Run(url::Origin::Create(url), {});
+    EXPECT_TRUE(IsDocumentTainted(*main_frame()));
+    EXPECT_TRUE(IsDocumentTainted(*child_frame));
+  }
+
+  // Run again with an invalid frame ID fallback.
+  {
+    std::unique_ptr<ToolRequest> action =
+        MakeAttemptLoginRequest(*active_tab());
+    ActResultFuture result;
+    actor_task().Act(ToRequestList(action), result.GetCallback());
+    ExpectOkResult(result);
+    actor_login::FrameFillingStartedCallback cb =
+        mock_login_service().last_frame_filling_started_cb();
+    ASSERT_TRUE(cb);
+
+    ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+    content::RenderFrameHost* child_frame =
+        content::ChildFrameAt(main_frame(), 0);
+    ASSERT_TRUE(child_frame);
+    ASSERT_FALSE(IsDocumentTainted(*main_frame()));
+    ASSERT_FALSE(IsDocumentTainted(*child_frame));
+
+    const std::array<int, 1> invalid_frame_ids = {-1};
+    std::move(cb).Run(url::Origin::Create(url), invalid_frame_ids);
+    EXPECT_TRUE(IsDocumentTainted(*main_frame()));
+    EXPECT_TRUE(IsDocumentTainted(*child_frame));
+  }
+}
+
+// If the login service fills without reporting which frames it fills, the
+// whole page is tainted.
+IN_PROC_BROWSER_TEST_F(ActorAttemptLoginToolTest,
+                       TaintsPageIfFilledDocumentsUnreported) {
+  const GURL url =
+      embedded_https_test_server().GetURL("example.com", "/iframe.html");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+  content::RenderFrameHost* child_frame =
+      content::ChildFrameAt(main_frame(), 0);
+  ASSERT_TRUE(child_frame);
+
+  mock_login_service().SetCredential(MakeTestCredential(
+      u"username", url, /*immediately_available_to_login=*/true));
+  mock_login_service().SetLoginStatus(
+      actor_login::LoginStatusResult::kSuccessPasswordFilled);
+
+  std::unique_ptr<ToolRequest> action = MakeAttemptLoginRequest(*active_tab());
+  ActResultFuture result;
+  actor_task().Act(ToRequestList(action), result.GetCallback());
+  ExpectOkResult(result);
+
+  EXPECT_TRUE(IsDocumentTainted(*main_frame()));
+  EXPECT_TRUE(IsDocumentTainted(*child_frame));
+}
+
+// If a login attempt fails without reporting which frames it touched, the whole
+// page is tainted to fail closed against partial fills.
+IN_PROC_BROWSER_TEST_F(ActorAttemptLoginToolTest,
+                       TaintsPageOnFailedLoginIfFramesUnreported) {
+  const GURL url =
+      embedded_https_test_server().GetURL("example.com", "/actor/blank.html");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  mock_login_service().SetCredential(MakeTestCredential(
+      u"username", url, /*immediately_available_to_login=*/true));
+  mock_login_service().SetLoginStatus(
+      actor_login::LoginStatusResult::kErrorNoSigninForm);
+
+  std::unique_ptr<ToolRequest> action = MakeAttemptLoginRequest(*active_tab());
+  ActResultFuture result;
+  actor_task().Act(ToRequestList(action), result.GetCallback());
+  ExpectErrorResult(result, mojom::ActionResultCode::kLoginNotLoginPage);
+
+  EXPECT_TRUE(IsDocumentTainted(*main_frame()));
 }
 
 #if BUILDFLAG(IS_ANDROID)
@@ -487,7 +673,8 @@ IN_PROC_BROWSER_TEST_F(ActorAttemptLoginToolTest, OnlyUsernameFilled) {
   ActResultFuture result;
   actor_task().Act(ToRequestList(action), result.GetCallback());
   ExpectOkResult(result);
-  EXPECT_TRUE(RequiresPageStabilization(*result.Get().back().result));
+  EXPECT_TRUE(RequiresPageStabilization(
+      *result.Get().back().tool_result.deprecated_action_result()));
 }
 
 IN_PROC_BROWSER_TEST_F(ActorAttemptLoginToolTest, OnlyPasswordFilled) {
@@ -505,7 +692,8 @@ IN_PROC_BROWSER_TEST_F(ActorAttemptLoginToolTest, OnlyPasswordFilled) {
   ActResultFuture result;
   actor_task().Act(ToRequestList(action), result.GetCallback());
   ExpectOkResult(result);
-  EXPECT_TRUE(RequiresPageStabilization(*result.Get().back().result));
+  EXPECT_TRUE(RequiresPageStabilization(
+      *result.Get().back().tool_result.deprecated_action_result()));
 }
 
 IN_PROC_BROWSER_TEST_F(ActorAttemptLoginToolTest,
@@ -858,6 +1046,36 @@ IN_PROC_BROWSER_TEST_F(ActorAttemptLoginToolTest,
   select_creds.Take().Run();
   ExpectErrorResult(result,
                     mojom::ActionResultCode::kLoginPageChangedDuringSelection);
+}
+
+// Verifies that when AttemptLogin requires device reauth on a headless page,
+// which the user can't focus, the tool fails instead of waiting for focus.
+IN_PROC_BROWSER_TEST_F(ActorAttemptLoginToolTest,
+                       DeviceReauthRequiredOnHeadlessPageFails) {
+  ScopedHeadlessActorSurface headless =
+      actor_keyed_service().CreateHeadlessActorSurface();
+  ActorSurface* headless_surface = headless.actor_surface_handle().Get();
+  ASSERT_TRUE(headless_surface);
+
+  const GURL url =
+      embedded_https_test_server().GetURL("example.com", "/actor/blank.html");
+  ASSERT_TRUE(content::NavigateToURL(headless_surface->GetWebContents(), url));
+
+  actor_login::Credential persisted_cred = MakeTestCredential(
+      u"username", url, /*immediately_available_to_login=*/true);
+  persisted_cred.has_persistent_permission = true;
+  mock_login_service().SetCredentials(std::vector{persisted_cred});
+  mock_login_service().SetLoginStatus(
+      actor_login::LoginStatusResult::kErrorDeviceReauthRequired);
+
+  std::unique_ptr<ToolRequest> action =
+      std::make_unique<AttemptLoginToolRequest>(
+          headless_surface->GetHandle(), /*password_button=*/std::nullopt,
+          /*sign_in_with_google_button=*/std::nullopt);
+  ActResultFuture result;
+  actor_task().Act(ToRequestList(action), result.GetCallback());
+  ExpectErrorResult(result,
+                    mojom::ActionResultCode::kLoginDeviceReauthRequired);
 }
 
 #if BUILDFLAG(IS_ANDROID)

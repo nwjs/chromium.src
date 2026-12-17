@@ -4,10 +4,16 @@
 
 #include "services/network/url_loader_util.h"
 
+#include <optional>
+#include <string>
+#include <vector>
+
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "net/base/isolation_info.h"
 #include "net/cookies/site_for_cookies.h"
+#include "net/filter/source_stream_type.h"
+#include "net/http/http_request_headers.h"
 #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
 #include "net/url_request/url_request.h"
 #include "net/url_request/url_request_context.h"
@@ -315,6 +321,44 @@ TEST_F(ConfigureUrlRequestTest,
   EXPECT_TRUE(url_request->send_client_certs());
 }
 
+TEST_F(ConfigureUrlRequestTest, DevToolsAcceptedStreamTypes) {
+  const GURL request_url("https://example.com/resource.js");
+
+  ResourceRequest request;
+  request.url = request_url;
+  request.method = "GET";
+
+  auto factory_params = mojom::URLLoaderFactoryParams::New();
+  factory_params->process_id = OriginatingProcessId::browser();
+
+  cors::OriginAccessList origin_access_list;
+  CookieSettings cookie_settings;
+  SharedResourceChecker shared_resource_checker(cookie_settings);
+
+  auto url_request = CreateURLRequest(request_url);
+  ConfigureUrlRequest(request, *factory_params, origin_access_list,
+                      *url_request, shared_resource_checker);
+  EXPECT_EQ(std::nullopt, url_request->accepted_stream_types());
+
+  request.devtools_accepted_stream_types = std::vector<net::SourceStreamType>{};
+  ConfigureUrlRequest(request, *factory_params, origin_access_list,
+                      *url_request, shared_resource_checker);
+  EXPECT_EQ(net::SourceStreamTypeSet(), url_request->accepted_stream_types());
+
+  request.devtools_accepted_stream_types = {net::SourceStreamType::kBrotli,
+                                            net::SourceStreamType::kGzip};
+  ConfigureUrlRequest(request, *factory_params, origin_access_list,
+                      *url_request, shared_resource_checker);
+  EXPECT_EQ(net::SourceStreamTypeSet(
+                {net::SourceStreamType::kBrotli, net::SourceStreamType::kGzip}),
+            url_request->accepted_stream_types());
+
+  request.devtools_accepted_stream_types = std::nullopt;
+  ConfigureUrlRequest(request, *factory_params, origin_access_list,
+                      *url_request, shared_resource_checker);
+  EXPECT_EQ(std::nullopt, url_request->accepted_stream_types());
+}
+
 class SetRequestCredentialsTest : public testing::Test {
  protected:
   void SetUp() override {
@@ -537,6 +581,86 @@ TEST_F(SetRequestCredentialsTest,
       mojom::CredentialsMode::kSameOrigin, cross_initiator, *request,
       /*origin_access_list=*/nullptr, /*disable_web_security=*/true);
   EXPECT_FALSE(request->allow_credentials());
+}
+
+TEST(MergeHeadersAndSetUserAgentIfMissingTest, MergesHeaders) {
+  net::HttpRequestHeaders original;
+  original.SetHeader("X-Original", "original");
+  net::HttpRequestHeaders merged;
+  merged.SetHeader("X-Merged", "merged");
+
+  net::HttpRequestHeaders result =
+      MergeHeadersAndSetUserAgentIfMissing(original, merged, std::nullopt);
+  EXPECT_EQ("original", result.GetHeaderView("X-Original"));
+  EXPECT_EQ("merged", result.GetHeaderView("X-Merged"));
+  EXPECT_EQ(std::nullopt,
+            result.GetHeaderView(net::HttpRequestHeaders::kUserAgent));
+}
+
+TEST(MergeHeadersAndSetUserAgentIfMissingTest, SetsUserAgentIfMissing) {
+  const std::string user_agent = "MyAgent/1.0";
+
+  net::HttpRequestHeaders result = MergeHeadersAndSetUserAgentIfMissing(
+      net::HttpRequestHeaders(), net::HttpRequestHeaders(), user_agent);
+  EXPECT_EQ("MyAgent/1.0",
+            result.GetHeaderView(net::HttpRequestHeaders::kUserAgent));
+}
+
+TEST(MergeHeadersAndSetUserAgentIfMissingTest, PreservesEmptyUserAgent) {
+  const std::string user_agent;
+
+  net::HttpRequestHeaders result = MergeHeadersAndSetUserAgentIfMissing(
+      net::HttpRequestHeaders(), net::HttpRequestHeaders(), user_agent);
+  EXPECT_EQ("", result.GetHeaderView(net::HttpRequestHeaders::kUserAgent));
+}
+
+TEST(MergeHeadersAndSetUserAgentIfMissingTest, DoesNotOverwriteExisting) {
+  net::HttpRequestHeaders original;
+  original.SetHeader(net::HttpRequestHeaders::kUserAgent, "OriginalAgent/1.0");
+  const std::string user_agent = "MyAgent/1.0";
+
+  net::HttpRequestHeaders result = MergeHeadersAndSetUserAgentIfMissing(
+      original, net::HttpRequestHeaders(), user_agent);
+  EXPECT_EQ("OriginalAgent/1.0",
+            result.GetHeaderView(net::HttpRequestHeaders::kUserAgent));
+}
+
+TEST(MergeHeadersAndSetUserAgentIfMissingTest,
+     FindsExistingUserAgentCaseInsensitively) {
+  net::HttpRequestHeaders original;
+  original.SetHeader("uSeR-aGeNt", "OriginalAgent/1.0");
+  const std::string user_agent = "MyAgent/1.0";
+
+  net::HttpRequestHeaders result = MergeHeadersAndSetUserAgentIfMissing(
+      original, net::HttpRequestHeaders(), user_agent);
+  EXPECT_EQ("OriginalAgent/1.0",
+            result.GetHeaderView(net::HttpRequestHeaders::kUserAgent));
+}
+
+TEST(MergeHeadersAndSetUserAgentIfMissingTest, MergedUserAgentWins) {
+  net::HttpRequestHeaders original;
+  original.SetHeader(net::HttpRequestHeaders::kUserAgent, "OriginalAgent/1.0");
+  net::HttpRequestHeaders merged;
+  merged.SetHeader("USER-AGENT", "MergedAgent/1.0");
+  const std::string user_agent = "MyAgent/1.0";
+
+  net::HttpRequestHeaders result =
+      MergeHeadersAndSetUserAgentIfMissing(original, merged, user_agent);
+  EXPECT_EQ("MergedAgent/1.0",
+            result.GetHeaderView(net::HttpRequestHeaders::kUserAgent));
+}
+
+// A lowercase User-Agent that only `merged` sets still counts as present, so
+// `user_agent` is not added.
+TEST(MergeHeadersAndSetUserAgentIfMissingTest, MergedOnlyUserAgentWins) {
+  net::HttpRequestHeaders merged;
+  merged.SetHeader("user-agent", "MergedAgent/1.0");
+  const std::string user_agent = "MyAgent/1.0";
+
+  net::HttpRequestHeaders result = MergeHeadersAndSetUserAgentIfMissing(
+      net::HttpRequestHeaders(), merged, user_agent);
+  EXPECT_EQ("MergedAgent/1.0",
+            result.GetHeaderView(net::HttpRequestHeaders::kUserAgent));
 }
 
 }  // namespace

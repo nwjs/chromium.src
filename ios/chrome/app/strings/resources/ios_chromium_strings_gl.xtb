@@ -58,6 +58,7 @@ Non poderás gardar máis ata que elimines uns cantos. Se pechas a sesión agora
 <translation id="2027881372245801507">Ao desactivar as suxestións, non se controla o procesamento que fai Chromium dos títulos das páxinas e dos URL para outras funcións. Podes xestionar o acceso a estes datos na <ph name="BEGIN_LINK" />configuración de sincronización<ph name="END_LINK" />.</translation>
 <translation id="2036929290919363111">Inicia sesión neste sitio e en Chromium para acceder aos teus contrasinais e a máis contido en todos os teus dispositivos</translation>
 <translation id="2042889939382983733">Consulta o teu historial de Chromium</translation>
+<translation id="2054352566231434723">Abre as ligazóns externas en Chromium de forma predeterminada.</translation>
 <translation id="2059365270911640413">Termina de configurar Chromium</translation>
 <translation id="2168108852149185974">Algúns complementos fan que Chromium falle. Desinstala:</translation>
 <translation id="2168593389981132306">Mellorar Chromium</translation>
@@ -85,6 +86,7 @@ Non poderás gardar máis ata que elimines uns cantos. Se pechas a sesión agora
 <translation id="2485774047568879945">Define Chromium como o navegador predeterminado para compartir e abrir ligazóns facilmente</translation>
 <translation id="2512597191798760956">Mantén premida a icona de Chromium e fai clic en na opción Edit Home Screen (Editar pantalla de inicio)</translation>
 <translation id="2517624234762908348">Sincroniza os teus datos de Chromium</translation>
+<translation id="2519012503779379646">Define Chromium como navegador predeterminado para que as transicións entre aplicacións sexan máis rápidas e sinxelas.</translation>
 <translation id="2592940277904433508">Seguir usando Chromium</translation>
 <translation id="2601766165676560303">Tema de Chromium para iPhone e iPad</translation>
 <translation id="2607609479243848905">Se esqueciches a frase de acceso ou queres cambiar esta opción de configuración, <ph name="BEGIN_LINK" />elimina os datos de Chromium da túa conta<ph name="END_LINK" />.</translation>
@@ -189,6 +191,7 @@ Para cambiar esta opción de configuración, <ph name="BEGIN_LINK" />elimina os 
 <translation id="4985291216379576555">Non tes conexión. Chromium non puido buscar actualizacións</translation>
 <translation id="4996471330284142407">Realiza máis tarefas cunha versión de Chromium sinxela, segura e máis rápida que nunca.</translation>
 <translation id="4999538639245140991">Dado que estás pechando sesión nunha conta xestionada por <ph name="SIGNOUT_MANAGED_DOMAIN" />, eliminaranse os teus datos de Chromium deste dispositivo, pero conservaranse na túa Conta de Google.</translation>
+<translation id="5004986813285860899">Ir directamente a Chromium</translation>
 <translation id="5042011327527167688">Toca Ver con Google Maps en Chromium.</translation>
 <translation id="5044871537677053278">Chromium detecta enderezos e usa Google Maps para darche indicacións e información local.</translation>
 <translation id="5048140766121299007">Na configuración de <ph name="TEXT_OF_THE_SETTINGS_MENU_ITEM" />, activa Chromium</translation>
@@ -202,6 +205,7 @@ Para cambiar esta opción de configuración, <ph name="BEGIN_LINK" />elimina os 
 <translation id="5224391634244552924">Non hai contrasinais gardados. Chromium pode comprobar os teus contrasinais cando os gardes.</translation>
 <translation id="5259423875997548710">Busca elementos visuais en Chromium.</translation>
 <translation id="5284913972719948193">Importa os teus datos para usar os teus contrasinais, o historial, os marcadores e as tarxetas de crédito en Chromium</translation>
+<translation id="5299421317003704533">Abre as ligazóns directamente en Chromium.</translation>
 <translation id="5308226104666789935">Chromium non puido buscar actualizacións</translation>
 <translation id="5311557153294205270">Engade os URL introducidos aos teus marcadores de Chromium.</translation>
 <translation id="5383251701169024761">Escolle Chromium para autocompletar facilmente noutras aplicacións os teus contrasinais gardados.</translation>
@@ -268,6 +272,7 @@ Cuestións que debes ter en conta:
 <translation id="6387994184698195448">Recibe consellos útiles relacionados con Chromium e moito máis.</translation>
 <translation id="6424492062988593837">Chromium introduciu melloras. Está dispoñible unha nova versión.</translation>
 <translation id="6433172051771630690">Consellos para tirar o máximo proveito de Chromium.</translation>
+<translation id="6458110851735461646">Os teus servizos favoritos de Google funcionan mellor con Chromium</translation>
 <translation id="65045991564554105">Abre os marcadores de Chromium</translation>
 <translation id="6519797228806907665">Accede a Chromium máis rápido desde a pantalla de inicio do teu iPhone.</translation>
 <translation id="6538713818758208754">Abre a páxina de configuración de métodos de pago en Chromium.</translation>
@@ -357,6 +362,7 @@ Só poderán ler os teus datos encriptados as persoas que coñezan a túa frase 
 <translation id="8602103377623855616">Páxina de Chromium</translation>
 <translation id="865600487977764604">Protéxete en Chromium e pode utilizarse para mellorar a túa seguranza noutras aplicacións de Google cando teñas a sesión iniciada.</translation>
 <translation id="8663480472502753423">Mantén Chromium actualizado</translation>
+<translation id="8671588626059602995">Asegúrate de que todas as ligazóns se abran sempre en Chromium.</translation>
 <translation id="8685813584220679697">Inicia sesión neste sitio e en Chromium.</translation>
 <translation id="8697693743327341604">Se seleccionas ou ignoras unha suxestión, Chromium adaptarase para axudar a mostrarche suxestións máis relevantes no futuro.</translation>
 <translation id="869832267508702259">Define Chrome como navegador predeterminado para obter ideas de Gemini alí onde navegues</translation>

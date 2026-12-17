@@ -11,6 +11,7 @@ source_set("autofill_ai_ui_utils") {
   public_deps = [
     "//components/autofill/core/browser",
     "//ui/base",
+    "//ui/gfx/range",
   ]
 }
 
@@ -21,6 +22,33 @@ source_set("autofill_ai_ui_utils_impl") {
     "//components/autofill/core/browser",
     "//components/strings:components_strings_grit",
     "//ui/base",
+  ]
+}
+
+source_set("verification") {
+  sources = [
+    "autofill_ai_source_split_view.h",
+    "autofill_ai_verification_view.h",
+  ]
+  public_deps = [
+    "//base",
+    "//url",
+  ]
+}
+
+source_set("test_support") {
+  testonly = true
+  sources = [
+    "test/mock_autofill_ai_source_split_view.cc",
+    "test/mock_autofill_ai_source_split_view.h",
+    "test/mock_autofill_ai_verification_view.cc",
+    "test/mock_autofill_ai_verification_view.h",
+  ]
+  public_deps = [
+    ":verification",
+    "//base",
+    "//testing/gmock",
+    "//url",
   ]
 }
 
@@ -40,7 +68,10 @@ if (!is_android) {
       "autofill_ai_import_data_controller_impl.cc",
       "autofill_ai_import_data_controller_impl.h",
     ]
-    public_deps = [ ":autofill_ai" ]
+    public_deps = [
+      ":autofill_ai",
+      "//base/i18n:language_tag",
+    ]
     deps = [
       ":autofill_ai_ui_utils_impl",
       "//chrome/app/theme:chrome_unscaled_resources",
@@ -54,9 +85,27 @@ if (!is_android) {
       "//chrome/common:constants",
       "//components/autofill/core/browser",
       "//components/autofill/core/common",
+      "//components/signin/public/base",
       "//components/signin/public/identity_manager",
       "//components/strings:components_strings_grit",
       "//ui/base",
     ]
   }
+}
+
+source_set("unit_tests") {
+  testonly = true
+  sources = [ "autofill_ai_import_string_utils_unittest.cc" ]
+  deps = [
+    ":autofill_ai_ui_utils",
+    ":autofill_ai_ui_utils_impl",
+    "//base",
+    "//base/test:test_support",
+    "//components/autofill/core/browser",
+    "//components/autofill/core/common",
+    "//components/strings:components_strings_grit",
+    "//testing/gmock",
+    "//testing/gtest",
+    "//ui/base",
+  ]
 }

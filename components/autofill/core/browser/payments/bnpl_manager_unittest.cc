@@ -10,6 +10,7 @@
 
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/i18n/language_tag.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/gmock_callback_support.h"
@@ -188,7 +189,7 @@ class TestPaymentsAutofillClientMock : public TestPaymentsAutofillClient {
       (base::span<const BnplIssuerContext> bnpl_issuer_contexts,
        std::optional<int64_t> extracted_amount,
        bool is_amount_supported_by_any_issuer,
-       const std::optional<std::string>& app_locale,
+       const std::optional<base::i18n::LanguageTag>& app_locale,
        base::OnceCallback<void(autofill::BnplIssuer)> selected_issuer_callback,
        base::OnceClosure cancel_callback),
       (override));
@@ -203,7 +204,7 @@ class MockBnplUiDelegate : public BnplUiDelegate {
       void,
       ShowSelectBnplIssuerUi,
       (std::vector<BnplIssuerContext> bnpl_issuer_context,
-       std::string app_locale,
+       const base::i18n::LanguageTag& app_locale,
        base::RepeatingCallback<void(BnplIssuer)> selected_issuer_callback,
        base::OnceClosure cancel_callback,
        bool has_seen_ai_terms),
@@ -214,7 +215,7 @@ class MockBnplUiDelegate : public BnplUiDelegate {
       (std::vector<BnplIssuerContext> bnpl_issuer_context,
        std::optional<int64_t> extracted_amount,
        bool is_amount_supported_by_any_issuer,
-       const std::optional<std::string>& app_locale,
+       const std::optional<base::i18n::LanguageTag>& app_locale,
        base::OnceCallback<void(autofill::BnplIssuer)> selected_issuer_callback,
        base::OnceClosure cancel_callback),
       (override));
@@ -260,7 +261,8 @@ class BnplManagerTest : public Test,
   const std::string kContextToken = "CONTEXT_TOKEN";
   const GURL kRedirectUrl = GURL("REDIRECT_URL");
   const GURL kPopupUrl = GURL("https://test.url/sometestpath/");
-  const std::string kAppLocale = "en-US";
+  const base::i18n::LanguageTag kAppLocale =
+      base::i18n::GetKnownLanguageTag("en-US");
   const std::u16string kLegalMessage = u"LEGAL_MESSAGE";
   const std::string kCurrency = "USD";
   const GURL kDomain = GURL("https://dummytest.com/somepathforurl");
@@ -315,7 +317,7 @@ class BnplManagerTest : public Test,
     payments_autofill_client().set_bnpl_ui_delegate(
         std::make_unique<NiceMock<MockBnplUiDelegate>>());
 
-    CreateAutofillDriver();
+    CreateAndActivateAutofillDriver();
 
     credit_card_form_event_logger_ =
         std::make_unique<NiceMock<MockCreditCardFormEventLogger>>(
@@ -455,7 +457,7 @@ TEST_F(BnplManagerTest, OnUserDecisionToUseBnpl_SetsInitialState) {
 TEST_F(BnplManagerTest,
        OnUserDecisionToUseBnpl_SetsInitialStateWithDifferentAppLocale) {
   int64_t final_checkout_amount = 1000000;
-  autofill_client().set_app_locale("en_GB");
+  autofill_client().set_app_locale(base::i18n::GetKnownLanguageTag("en-GB"));
   bnpl_manager_->OnUserDecisionToUseBnpl(final_checkout_amount,
                                          base::DoNothing());
 
@@ -1861,7 +1863,7 @@ TEST_F(BnplManagerTest, GetSortedBnplIssuerContext_OrdersEligibleFirst) {
           // Unlinked eligible issuers.
           EqualsBnplIssuerContext(IssuerId::kBnplZip,
                                   BnplIssuerEligibilityForPage::kIsEligible),
-          // Linked uneligible issuers.
+          // Linked ineligible issuers.
           EqualsBnplIssuerContext(
               IssuerId::kBnplAfterpay,
               BnplIssuerEligibilityForPage::
@@ -1880,7 +1882,7 @@ TEST_F(BnplManagerTest, GetSortedBnplIssuerContext_OrdersEligibleFirst) {
 // ineligible.
 // - Test 2(current test): Checks the order of unlinked eligible, linked
 // ineligible, and unlinked ineligible.
-TEST_F(BnplManagerTest, GetSortedBnplIssuerContext_OrdersUneligibleLast) {
+TEST_F(BnplManagerTest, GetSortedBnplIssuerContext_OrdersIneligibleLast) {
   // Unlinked issuer + eligibility: kIsEligible.
   SetUpUnlinkedBnplIssuer(/*price_lower_bound_in_micros=*/10'000'000,
                           /*price_higher_bound_in_micros=*/1'000'000'000,
@@ -1920,11 +1922,11 @@ TEST_F(BnplManagerTest, GetSortedBnplIssuerContext_OrdersUneligibleLast) {
           // Unlinked eligible issuers.
           EqualsBnplIssuerContext(IssuerId::kBnplZip,
                                   BnplIssuerEligibilityForPage::kIsEligible),
-          // Linked uneligible issuers.
+          // Linked ineligible issuers.
           EqualsBnplIssuerContext(IssuerId::kBnplAfterpay,
                                   BnplIssuerEligibilityForPage::
                                       kNotEligibleIssuerDoesNotSupportMerchant),
-          // Unlinked uneligible issuers.
+          // Unlinked ineligible issuers.
           EqualsBnplIssuerContext(
               IssuerId::kBnplAffirm,
               BnplIssuerEligibilityForPage::

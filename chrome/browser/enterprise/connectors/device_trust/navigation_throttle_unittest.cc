@@ -43,6 +43,10 @@
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/device_info.h"
+#include "base/test/bind.h"
+#include "chrome/browser/enterprise/connectors/device_trust/device_trust_connector_service_factory.h"
+#include "chrome/browser/profiles/profile.h"
+#include "components/keyed_service/core/keyed_service.h"
 #else
 #include "chrome/browser/ui/views/device_signals_consent/consent_dialog_coordinator.h"
 #endif  // BUILDFLAG(IS_ANDROID)
@@ -71,6 +75,8 @@ constexpr char kHandshakeResultHistogram[] =
     "Enterprise.DeviceTrust.Handshake.Result";
 constexpr char kPolicyLevelsHistogramName[] =
     "Enterprise.DeviceTrust.Attestation.PolicyLevel";
+constexpr char kResponseHeaderSizeHistogram[] =
+    "Enterprise.DeviceTrust.Attestation.ResponseHeaderSize";
 
 const std::set<DTCPolicyLevel> kUserPolicyLevel = {DTCPolicyLevel::kUser};
 
@@ -156,6 +162,17 @@ class DeviceTrustNavigationThrottleTest : public testing::Test {
     // non-desktop form factor so that these tests behave the same on all
     // Android devices.
     base::android::device_info::set_is_desktop_for_testing(false);
+
+    // `CountCreatedThrottles()` goes through the real
+    // `UserPermissionServiceFactory`, which needs a
+    // `DeviceTrustConnectorService`, and `TestingProfile` doesn't create one.
+    DeviceTrustConnectorServiceFactory::GetInstance()->SetTestingFactory(
+        &profile_,
+        base::BindLambdaForTesting([](content::BrowserContext* context)
+                                       -> std::unique_ptr<KeyedService> {
+          return std::make_unique<DeviceTrustConnectorService>(
+              Profile::FromBrowserContext(context)->GetPrefs());
+        }));
   }
 
   void TearDown() override {
@@ -252,6 +269,13 @@ class DeviceTrustNavigationThrottleTest : public testing::Test {
         1);
     histogram_tester_.ExpectUniqueSample(kHandshakeResultHistogram,
                                          expected_result, 1);
+    // Recorded only on success.
+    if (response.error || response.challenge_response.empty()) {
+      histogram_tester_.ExpectTotalCount(kResponseHeaderSizeHistogram, 0);
+    } else {
+      histogram_tester_.ExpectUniqueSample(
+          kResponseHeaderSizeHistogram, response.challenge_response.size(), 1);
+    }
   }
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -581,6 +605,8 @@ TEST_F(DeviceTrustNavigationThrottleTest, TestTimeout) {
 
   histogram_tester_.ExpectUniqueSample(kHandshakeResultHistogram,
                                        DTHandshakeResult::kTimeout, 1);
+  // Neither the timeout error nor the late successful response is recorded.
+  histogram_tester_.ExpectTotalCount(kResponseHeaderSizeHistogram, 0);
 }
 
 #if !BUILDFLAG(IS_ANDROID)

@@ -56,6 +56,19 @@ bool IsPresentable(SyncSessionsClient* sessions_client,
   return false;
 }
 
+bool ShouldIncludeSession(SyncSessionsClient* sessions_client,
+                          const SyncedSession& session,
+                          SyncedSessionTracker::SessionLookup lookup) {
+  switch (lookup) {
+    case SyncedSessionTracker::RAW:
+      return true;
+    case SyncedSessionTracker::NAMED:
+      return !session.GetSessionName().empty();
+    case SyncedSessionTracker::PRESENTABLE:
+      return IsPresentable(sessions_client, session);
+  }
+}
+
 // Verify that tab and window IDs appear only once within a session. Intended to
 // prevent http://crbug.com/360822 and crbug.com/803205.
 bool IsValidSessionHeader(const sync_pb::SessionHeader& header) {
@@ -208,12 +221,12 @@ const std::string& SyncedSessionTracker::GetLocalSessionTag() const {
   return local_session_tag_;
 }
 
-std::vector<raw_ptr<const SyncedSession, VectorExperimental>>
+std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>>
 SyncedSessionTracker::LookupAllSessions(SessionLookup lookup) const {
   return LookupSessions(lookup, /*exclude_local_session=*/false);
 }
 
-std::vector<raw_ptr<const SyncedSession, VectorExperimental>>
+std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>>
 SyncedSessionTracker::LookupAllForeignSessions(SessionLookup lookup) const {
   return LookupSessions(lookup, /*exclude_local_session=*/true);
 }
@@ -364,13 +377,13 @@ SyncedSessionTracker::TrackedSession* SyncedSessionTracker::GetTrackedSession(
   return session;
 }
 
-std::vector<raw_ptr<const SyncedSession, VectorExperimental>>
+std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>>
 SyncedSessionTracker::LookupSessions(SessionLookup lookup,
                                      bool exclude_local_session) const {
-  std::vector<raw_ptr<const SyncedSession, VectorExperimental>> sessions;
+  std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>> sessions;
   for (const auto& [session_tag, tracked_session] : session_map_) {
     const SyncedSession& session = tracked_session.synced_session;
-    if (lookup == PRESENTABLE && !IsPresentable(sessions_client_, session)) {
+    if (!ShouldIncludeSession(sessions_client_, session, lookup)) {
       continue;
     }
     // The comparison against |local_session_tag_| deals with the currently

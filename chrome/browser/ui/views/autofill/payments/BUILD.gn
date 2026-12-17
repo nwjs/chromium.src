@@ -392,8 +392,12 @@ source_set("offer_notification_bubble_views") {
   ]
   deps = [
     ":payments_view_util",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/ui:chrome_pages",
     "//chrome/browser/ui/views:layout_provider",
+    "//chrome/common",
     "//components/autofill/core/browser",
+    "//components/autofill/core/common",
     "//components/strings:components_strings",
     "//net",
     "//ui/base/mojom:ui_base_types",
@@ -760,6 +764,7 @@ source_set("browser_tests") {
     ":save_card_bubble_views",
     ":save_card_manage_cards_bubble_views",
     ":select_bnpl_issuer_dialog",
+    ":test_support_ui",
     ":wallet_reminder_notice_bubble_view",
     ":webauthn_dialog_view",
     "//base",
@@ -859,6 +864,7 @@ source_set("interactive_ui_tests") {
     ":save_iban_bubble_view",
     ":save_payment_method_and_virtual_card_enroll_confirmation_bubble_views",
     ":select_bnpl_issuer_dialog",
+    ":test_support_ui",
     ":virtual_card_enroll_bubble_views",
     "//base",
     "//base/test:test_support",

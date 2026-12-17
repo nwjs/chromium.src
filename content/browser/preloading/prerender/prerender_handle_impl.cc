@@ -127,6 +127,7 @@ bool ShouldFireErrorCallback(PrerenderFinalStatus status) {
       return false;
 
     case PrerenderFinalStatus::kPrerenderFailedDuringPrefetch:
+    case PrerenderFinalStatus::kUnexpectedMainFrameNavigation:
       return true;
 
     // Prerendering is intentionally canceled by the Delete Browsing Data
@@ -140,6 +141,9 @@ bool ShouldFireErrorCallback(PrerenderFinalStatus status) {
     case PrerenderFinalStatus::kCrossDocumentRestart:
     case PrerenderFinalStatus::kPrefetchFailedCrossOriginSubframe:
       return false;
+    // The prerendered page requested audio output before activation.
+    case PrerenderFinalStatus::kAudioOutput:
+      return true;
   }
 }
 

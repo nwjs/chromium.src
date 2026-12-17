@@ -47,7 +47,6 @@
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/common/composebox_features.h"
 #include "components/omnibox/common/omnibox_metrics_utils.h"
-#include "components/prefs/testing_pref_service.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
@@ -322,7 +321,6 @@ IN_PROC_BROWSER_TEST_F(OmniboxContextMenuControllerBrowserTest,
 #endif
 IN_PROC_BROWSER_TEST_F(OmniboxContextMenuControllerBrowserTest,
                        MAYBE_ExecuteCommand) {
-  TestingPrefServiceSimple pref_service;
   auto owning_window = gfx::NativeWindow();
   TestOmniboxPopupFileSelector file_selector(owning_window);
   OmniboxContextMenuController controller(&file_selector, GetWebContents());
@@ -1414,7 +1412,8 @@ IN_PROC_BROWSER_TEST_F(OmniboxContextMenuControllerBrowserTest,
 
   // Add tab 2 context directly to tab 1's local underlines (since tab 1 is
   // active).
-  active_task_context_provider->AddLocalTabUnderline(tab2->GetHandle());
+  active_task_context_provider->AddLocalTabUnderline(tab2->GetHandle(),
+                                                     tab1->GetContents());
   EXPECT_TRUE(base::test::RunUntil([&]() {
     return observer.last_context_tabs().contains(tab2->GetHandle());
   }));
@@ -1428,7 +1427,8 @@ IN_PROC_BROWSER_TEST_F(OmniboxContextMenuControllerBrowserTest,
 
   // Ensure tab 1 is active, then add tab 3 to tab 1's local underlines list.
   browser()->GetTabStripModel()->ActivateTabAt(0);
-  active_task_context_provider->AddLocalTabUnderline(tab3->GetHandle());
+  active_task_context_provider->AddLocalTabUnderline(tab3->GetHandle(),
+                                                     tab1->GetContents());
   EXPECT_TRUE(base::test::RunUntil([&]() {
     return observer.last_context_tabs().contains(tab2->GetHandle()) &&
            observer.last_context_tabs().contains(tab3->GetHandle());

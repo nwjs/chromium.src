@@ -432,6 +432,7 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_TRUE(NavigateToURL(shell(), observer_url));
   WaitForReportCount(2u);
 
+  const GURL expected_origin_url = url::Origin::Create(fail_url_1).GetURL();
   std::vector<std::string> early_reports = GetReceivedReports();
   ASSERT_EQ(early_reports.size(), 2u);
   for (const std::string& raw_post : early_reports) {
@@ -439,8 +440,18 @@ IN_PROC_BROWSER_TEST_F(
         base::JSONReader::Read(raw_post, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
     ASSERT_TRUE(parsed.has_value());
     ASSERT_TRUE(parsed->is_list());
-    EXPECT_EQ(parsed->GetList().size(), 1u);
-    EXPECT_TRUE(raw_post.contains("ERR_EMPTY_RESPONSE"));
+    ASSERT_EQ(parsed->GetList().size(), 1u);
+    const base::DictValue* report = parsed->GetList()[0].GetIfDict();
+    ASSERT_TRUE(report);
+    const base::ListValue* entries =
+        report->FindListByDottedPath("body.entries");
+    ASSERT_TRUE(entries);
+    ASSERT_EQ(entries->size(), 1u);
+    const base::DictValue* entry = (*entries)[0].GetIfDict();
+    ASSERT_TRUE(entry);
+    EXPECT_EQ(*(entry->FindString("entryType")), "navigation");
+    EXPECT_EQ(*(entry->FindString("name")), expected_origin_url.spec());
+    EXPECT_EQ(entry->Find("error"), nullptr);
     EXPECT_FALSE(raw_post.contains("session-end"));
   }
 
@@ -457,7 +468,63 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_TRUE(session_post->is_list());
   EXPECT_EQ(session_post->GetList().size(), 1u);
   EXPECT_TRUE(all_reports[2].contains("session-end"));
-  EXPECT_FALSE(all_reports[2].contains("ERR_EMPTY_RESPONSE"));
+  EXPECT_FALSE(all_reports[2].contains("\"error\""));
+}
+
+// Verifies end-to-end that hiding an active WebContents dispatches the session
+// report over HTTP without waiting for navigation or frame destruction, and
+// that subsequent foreground return and teardown do not emit a second report.
+IN_PROC_BROWSER_TEST_F(DeclarativePerformanceObserverBrowserTest,
+                       SendsReportImmediatelyOnVisibilityHidden) {
+  GURL observer_url = https_server()->GetURL(
+      "origin1.com", "/declarative-performance-observer-page");
+  GURL cross_site_url =
+      https_server()->GetURL("origin2.com", "/clear-site-data");
+
+  EXPECT_TRUE(NavigateToURL(shell(), observer_url));
+  shell()->web_contents()->WasHidden();
+  WaitForReportCount(1u);
+
+  std::vector<std::string> reports = GetReceivedReports();
+  ASSERT_EQ(reports.size(), 1u);
+  EXPECT_TRUE(reports[0].contains("\"hidden\""));
+  EXPECT_TRUE(reports[0].contains("session-end"));
+
+  shell()->web_contents()->WasShown();
+  DisableBackForwardCacheForTesting(shell()->web_contents(),
+                                    BackForwardCache::TEST_REQUIRES_NO_CACHING);
+  RenderFrameHostWrapper old_rfh(
+      shell()->web_contents()->GetPrimaryMainFrame());
+  EXPECT_TRUE(NavigateToURL(shell(), cross_site_url));
+  ASSERT_TRUE(old_rfh.WaitUntilRenderFrameDeleted());
+  storage_partition()->FlushNetworkInterfaceForTesting();
+
+  EXPECT_EQ(GetReceivedReports().size(), 1u);
+}
+
+// Verifies end-to-end that a navigation aborted after receiving response
+// headers (`WaitForResponse()`) and before commit (`shell()->Stop()`)
+// immediately dispatches its session report without `capture-early-failures`.
+IN_PROC_BROWSER_TEST_F(
+    DeclarativePerformanceObserverBrowserTest,
+    FlushesSessionReportWhenAbortedAfterHeadersBeforeCommit) {
+  GURL expected_sanitized_url = https_server()->GetURL(
+      "origin1.com", "/declarative-performance-observer-page");
+  GURL aborted_url(expected_sanitized_url.spec() + "#frag");
+
+  TestNavigationManager aborted_nav(shell()->web_contents(), aborted_url);
+  shell()->LoadURL(aborted_url);
+  ASSERT_TRUE(aborted_nav.WaitForResponse());
+  shell()->Stop();
+  ASSERT_TRUE(aborted_nav.WaitForNavigationFinished());
+  EXPECT_FALSE(aborted_nav.was_committed());
+
+  WaitForReportCount(1u);
+  std::vector<std::string> reports = GetReceivedReports();
+  ASSERT_EQ(reports.size(), 1u);
+  EXPECT_TRUE(reports[0].contains(expected_sanitized_url.spec()));
+  EXPECT_FALSE(reports[0].contains("#frag"));
+  EXPECT_TRUE(reports[0].contains("session-end"));
 }
 
 }  // namespace content

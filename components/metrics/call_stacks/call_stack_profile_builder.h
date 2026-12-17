@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/byte_size.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/profiler/metadata_recorder.h"
@@ -70,11 +71,12 @@ class CallStackProfileBuilder : public base::ProfileBuilder {
   // Both weight and count are used by the heap profiler only.
   // |resident_bytes| indicates how many bytes of the heap allocation are
   // resident in physical memory.
-  void OnSampleCompleted(std::vector<base::Frame> frames,
-                         base::TimeTicks sample_timestamp,
-                         size_t weight,
-                         size_t count,
-                         std::optional<size_t> resident_bytes = std::nullopt);
+  void OnSampleCompleted(
+      std::vector<base::Frame> frames,
+      base::TimeTicks sample_timestamp,
+      size_t weight,
+      size_t count,
+      std::optional<base::ByteSize> resident_bytes = std::nullopt);
 
   // base::ProfileBuilder:
   base::ModuleCache* GetModuleCache() override;
@@ -142,8 +144,7 @@ class CallStackProfileBuilder : public base::ProfileBuilder {
   std::unordered_map<const base::ModuleCache::Module*, size_t> module_index_;
 
   // The distinct modules in the current profile.
-  std::vector<raw_ptr<const base::ModuleCache::Module, VectorExperimental>>
-      modules_;
+  std::vector<raw_ptr<const base::ModuleCache::Module>> modules_;
 
   // Timestamps recording when each sample was taken.
   std::vector<base::TimeTicks> sample_timestamps_;

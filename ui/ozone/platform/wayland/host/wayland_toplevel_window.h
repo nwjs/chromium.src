@@ -59,9 +59,15 @@ class WaylandToplevelWindow : public WaylandWindow,
   // Notify that this window's active state may change.
   void UpdateActivationState();
 
+  WaylandBubble* active_bubble() const { return active_bubble_; }
+  void SetActiveBubble(WaylandBubble* bubble);
+  bool IsInBubbleAncestry(const WaylandWindow* window) const;
+
   // WaylandWindow overrides:
+  void SetBoundsInDIP(const gfx::Rect& bounds_dip) override;
   void UpdateWindowScale(bool update_bounds) override;
   WaylandToplevelWindow* AsWaylandToplevelWindow() override;
+  const WaylandToplevelWindow* AsWaylandToplevelWindow() const override;
 
   // Configure related:
   void HandleToplevelConfigure(int32_t width,
@@ -74,6 +80,8 @@ class WaylandToplevelWindow : public WaylandWindow,
       int32_t height,
       const WindowStates& window_states) override;
   void HandleSurfaceConfigure(uint32_t serial) override;
+  void OnCloseRequest() override;
+  uint32_t DispatchEvent(const PlatformEvent& event) override;
   void OnSequencePoint(int64_t seq) override;
   void OnFrameCommitted(int64_t seq) override;
   bool IsSurfaceConfigured() override;
@@ -83,6 +91,7 @@ class WaylandToplevelWindow : public WaylandWindow,
                     PlatformWindowDelegate::State* state) override;
   bool IsActive() const override;
   bool IsSuspended() const override;
+  void OnFrameCallbackOcclusionChanged() override;
   void SetWindowGeometry(const PlatformWindowDelegate::State& state) override;
   base::WeakPtr<WaylandWindow> AsWeakPtr() override;
 
@@ -157,6 +166,8 @@ class WaylandToplevelWindow : public WaylandWindow,
   void OnSessionDestroying() override;
 
  private:
+  enum class FullscreenState { kNone, kCompositor, kClient };
+
   // XdgToplevelSession instances are owned by toplevel windows, given their
   // close lifecycle, though ownership might be transferred to the associated
   // XdgSession, during removals, for example. To make this relationship more
@@ -181,7 +192,6 @@ class WaylandToplevelWindow : public WaylandWindow,
                              const PlatformWindowDelegate::State& new_state,
                              int64_t viz_seq,
                              bool from_client) override;
-  bool CanActivateBubble() const override;
 
   void UpdateSystemModal();
 
@@ -208,6 +218,19 @@ class WaylandToplevelWindow : public WaylandWindow,
   // Sends set_fullscreen and a wl_display.sync to track when the compositor has
   // processed it.
   void SendSetFullscreen(int64_t fullscreen_display_id);
+  void SendUnsetFullscreen();
+
+  // Computes the platform window state for an xdg_toplevel configure and
+  // updates `fullscreen_state_`, `previously_maximized_` and
+  // `last_configured_window_state_`.
+  PlatformWindowState UpdateConfiguredWindowState(
+      int32_t width_dip,
+      int32_t height_dip,
+      const WindowStates& window_states);
+
+  // applied_state().window_state, except that compositor-initiated fullscreen
+  // mapped to kMaximized is kFullScreen.
+  PlatformWindowState GetRawAppliedWindowState() const;
 
   // wl_callback_listener callback for `fullscreen_sync_callback_`.
   static void OnFullscreenSyncDone(void* data,
@@ -233,6 +256,16 @@ class WaylandToplevelWindow : public WaylandWindow,
 
   // Activates the surface using XDG activation given an activation token.
   void ActivateWithToken(std::string token);
+
+  // Destroys the xdg_toplevel right away, see Hide().
+  void HideNow();
+
+  // Runs a Hide() that was deferred until an activation token request
+  // completed.
+  void OnDeferredHide();
+
+  // Whether this toplevel restores a toplevel of a session.
+  bool IsRestoredFromSession() const;
 
   WaylandOutput* GetWaylandOutputForDisplayId(int64_t display_id);
 
@@ -260,6 +293,8 @@ class WaylandToplevelWindow : public WaylandWindow,
   // Try to announce the appmenu associated with this toplevel, if there's any.
   void TryAnnounceAppmenu();
 
+  void MaybeUpdateOcclusionState();
+
   std::unique_ptr<XdgToplevel> xdg_toplevel_;
 
   // True if it's maximized before requesting the window state change from the
@@ -267,9 +302,13 @@ class WaylandToplevelWindow : public WaylandWindow,
   bool previously_maximized_ = false;
 
   // The window state carried by the last xdg_toplevel configure, independent of
-  // states the client applied without waiting for the compositor.
+  // states the client applied without waiting for the compositor. Any
+  // xdg_toplevel fullscreen is kFullScreen here, even when it maps to
+  // kMaximized.
   PlatformWindowState last_configured_window_state_ =
       PlatformWindowState::kUnknown;
+
+  FullscreenState fullscreen_state_ = FullscreenState::kNone;
 
   bool pending_minimize_ = false;
 
@@ -298,9 +337,13 @@ class WaylandToplevelWindow : public WaylandWindow,
   bool is_active_ = false;
   bool is_xdg_active_ = false;
   bool is_suspended_ = false;
+  PlatformWindowOcclusionState occlusion_state_ =
+      PlatformWindowOcclusionState::kUnknown;
 
-  // Set while Hide() hides children; rejects bubble activation meanwhile.
-  bool hiding_ = false;
+  // Authoritative active subsurface bubble in this toplevel's window tree.
+  // Cleared when the toplevel loses OS activation.
+  raw_ptr<WaylandBubble> active_bubble_ = nullptr;
+  uint64_t bubble_activation_epoch_ = 0;
 
   // Id of the chromium app passed through
   // PlatformWindowInitProperties::wm_class_name. This is used by Wayland
@@ -314,6 +357,11 @@ class WaylandToplevelWindow : public WaylandWindow,
   // When use_native_frame is false, client-side decoration is set.
   // When use_native_frame is true, server-side decoration is set.
   bool use_native_frame_ = false;
+  // Set when the frame type changes, until the next configure. The frame
+  // insets change with the frame type, so the next configure derives the
+  // bounds from the window geometry size if the compositor leaves the size to
+  // the client.
+  bool frame_type_changed_ = false;
 
   std::optional<std::vector<gfx::Rect>> opaque_region_px_;
   std::optional<std::vector<gfx::Rect>> input_region_px_;
@@ -331,6 +379,15 @@ class WaylandToplevelWindow : public WaylandWindow,
   // Activation will only be done if the surface is configured.
   // If it is requested before, it is stored and executed in ack configure.
   std::optional<std::string> pending_configure_activation_token_ = std::nullopt;
+
+  // Set while Hide() is deferred until an activation token requested on behalf
+  // of this window has been used. See Hide(). Configure, close and input
+  // events are ignored meanwhile, as the delegate considers the window hidden
+  // and may already be tearing down.
+  bool hide_deferred_ = false;
+
+  // Set while HideNow() hides children; rejects bubble activation meanwhile.
+  bool hiding_ = false;
 
   raw_ptr<WorkspaceExtensionDelegate> workspace_extension_delegate_ = nullptr;
 

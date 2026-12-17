@@ -2,20 +2,16 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// clang-format off
-import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 import type {SettingsSiteDataElement} from 'chrome://settings/lazy_load.js';
 import {ContentSetting, ContentSettingsTypes, SiteSettingsBrowserProxyImpl} from 'chrome://settings/lazy_load.js';
-import {PrefService, PrefsBrowserProxy} from 'chrome://settings/settings.js';
-import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
-import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
+import type {CrDialogElement} from 'chrome://settings/settings.js';
+import {PrefsBrowserProxy, PrefService} from 'chrome://settings/settings.js';
+import {assertEquals, assertFalse, assertNull, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {eventToPromise, isChildVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
 import {TestPrefsBrowserProxy} from './test_prefs_browser_proxy.js';
 import {TestSiteSettingsBrowserProxy} from './test_site_settings_browser_proxy.js';
 import {createContentSettingTypeToValuePair, createRawSiteException, createSiteSettingsPrefs} from './test_util.js';
-
-// clang-format on
 
 // Name of the cookie default content setting pref.
 const PREF_NAME = 'generated.cookie_default_content_setting';
@@ -56,8 +52,9 @@ suite('SiteDataTest', function() {
     page.remove();
   });
 
-  function getDefaultBlockDialog() {
-    return page.shadowRoot!.querySelector('#defaultBlockDialog');
+  function getDefaultBlockDialog(): CrDialogElement|null {
+    return page.shadowRoot.querySelector<CrDialogElement>(
+        '#defaultBlockDialog');
   }
 
   test('DefaultSettingAllowUpdatesPref', async function() {
@@ -88,13 +85,14 @@ suite('SiteDataTest', function() {
 
     page.$.defaultBlock.click();
     await eventToPromise('change', page.$.defaultGroup);
+    await microtasksFinished();
     // Changing to block requires confirmation in the dialog to take effect.
     assertTrue(!!getDefaultBlockDialog());
-    page.shadowRoot!.querySelector<HTMLElement>(
-                        '#defaultBlockDialogConfirm')!.click();
-    await flushTasks();
+    page.shadowRoot.querySelector<HTMLElement>(
+                       '#defaultBlockDialogConfirm')!.click();
+    await microtasksFinished();
 
-    assertFalse(!!getDefaultBlockDialog());
+    assertNull(getDefaultBlockDialog());
     assertEquals(prefService.getPref(PREF_NAME).value, ContentSetting.BLOCK);
   });
 
@@ -104,12 +102,13 @@ suite('SiteDataTest', function() {
 
     page.$.defaultBlock.click();
     await eventToPromise('change', page.$.defaultGroup);
+    await microtasksFinished();
     assertTrue(!!getDefaultBlockDialog());
-    page.shadowRoot!.querySelector<HTMLElement>(
-                        '#defaultBlockDialogCancel')!.click();
-    await flushTasks();
+    page.shadowRoot.querySelector<HTMLElement>(
+                       '#defaultBlockDialogCancel')!.click();
+    await microtasksFinished();
 
-    assertFalse(!!getDefaultBlockDialog());
+    assertNull(getDefaultBlockDialog());
     assertEquals(prefService.getPref(PREF_NAME).value, ContentSetting.ALLOW);
     assertEquals(page.$.defaultGroup.selected, ContentSetting.ALLOW);
   });
@@ -122,12 +121,13 @@ suite('SiteDataTest', function() {
 
     page.$.defaultBlock.click();
     await eventToPromise('change', page.$.defaultGroup);
+    await microtasksFinished();
     assertTrue(!!getDefaultBlockDialog());
-    page.shadowRoot!.querySelector<HTMLElement>(
-                        '#defaultBlockDialogCancel')!.click();
-    await flushTasks();
+    page.shadowRoot.querySelector<HTMLElement>(
+                       '#defaultBlockDialogCancel')!.click();
+    await microtasksFinished();
 
-    assertFalse(!!getDefaultBlockDialog());
+    assertNull(getDefaultBlockDialog());
     assertEquals(
         prefService.getPref(PREF_NAME).value, ContentSetting.SESSION_ONLY);
     assertEquals(page.$.defaultGroup.selected, ContentSetting.SESSION_ONLY);
@@ -159,7 +159,7 @@ suite('SiteDataTest', function() {
       enforcement: chrome.settingsPrivate.Enforcement.ENFORCED,
     }]);
     await microtasksFinished();
-    let exceptionLists = page.shadowRoot!.querySelectorAll('site-list');
+    let exceptionLists = page.shadowRoot.querySelectorAll('site-list');
     assertEquals(exceptionLists.length, 3);
     for (const list of exceptionLists) {
       assertTrue(list.readOnlyList);
@@ -173,7 +173,7 @@ suite('SiteDataTest', function() {
       enforcement: undefined,
     }]);
     await microtasksFinished();
-    exceptionLists = page.shadowRoot!.querySelectorAll('site-list');
+    exceptionLists = page.shadowRoot.querySelectorAll('site-list');
     assertEquals(exceptionLists.length, 3);
     for (const list of exceptionLists) {
       assertFalse(list.readOnlyList);
@@ -182,7 +182,7 @@ suite('SiteDataTest', function() {
 
   test('ExceptionsSearch', async function() {
     while (siteSettingsBrowserProxy.getCallCount('getExceptionList') < 3) {
-      await flushTasks();
+      await microtasksFinished();
     }
     siteSettingsBrowserProxy.resetResolver('getExceptionList');
 
@@ -203,22 +203,21 @@ suite('SiteDataTest', function() {
             }),
           ]),
     ]);
-    page.searchTerm = 'foo';
+    const subpage = page.shadowRoot.querySelector('settings-subpage');
+    assertTrue(!!subpage);
+    subpage.searchTerm = 'foo';
     siteSettingsBrowserProxy.setPrefs(exceptionPrefs);
-    while (siteSettingsBrowserProxy.getCallCount('getExceptionList') < 3) {
-      await flushTasks();
-    }
-    flush();
+    await microtasksFinished();
 
-    const exceptionLists = page.shadowRoot!.querySelectorAll('site-list');
+    const exceptionLists = page.shadowRoot.querySelectorAll('site-list');
     assertEquals(exceptionLists.length, 3);
 
     for (const list of exceptionLists) {
       assertTrue(isChildVisible(list, 'site-list-entry'));
     }
 
-    page.searchTerm = 'unrelated.com';
-    flush();
+    subpage.searchTerm = 'unrelated.com';
+    await microtasksFinished();
 
     for (const list of exceptionLists) {
       assertFalse(isChildVisible(list, 'site-list-entry'));
@@ -227,23 +226,50 @@ suite('SiteDataTest', function() {
 
   test('ExceptionListsHaveCorrectCookieExceptionType', function() {
     const allowExceptionsList =
-        page.shadowRoot!.querySelector('#allowExceptionsList');
+        page.shadowRoot.querySelector('#allowExceptionsList');
     assertTrue(!!allowExceptionsList);
     assertEquals(
         'site-data',
         allowExceptionsList.getAttribute('cookies-exception-type'));
 
     const sessionOnlyExceptionsList =
-        page.shadowRoot!.querySelector('#sessionOnlyExceptionsList');
+        page.shadowRoot.querySelector('#sessionOnlyExceptionsList');
     assertTrue(!!sessionOnlyExceptionsList);
     assertEquals(
         'site-data',
         sessionOnlyExceptionsList.getAttribute('cookies-exception-type'));
 
     const blockExceptionsList =
-        page.shadowRoot!.querySelector('#blockExceptionsList');
+        page.shadowRoot.querySelector('#blockExceptionsList');
     assertTrue(!!blockExceptionsList);
     assertEquals(
         'combined', blockExceptionsList.getAttribute('cookies-exception-type'));
+  });
+
+  test('BlockSiteDataEscapeCancelsDialogAndAllowsReopen', async function() {
+    // Default is 'allow' and confirmation dialog is not shown.
+    assertEquals(prefService.getPref(PREF_NAME).value, ContentSetting.ALLOW);
+    assertEquals(page.$.defaultGroup.selected, ContentSetting.ALLOW);
+    assertNull(getDefaultBlockDialog());
+
+    page.$.defaultBlock.click();
+    await eventToPromise('change', page.$.defaultGroup);
+    await microtasksFinished();
+    const dialog = getDefaultBlockDialog();
+    assertTrue(!!dialog);
+
+    // Dismissing the dialog via Escape fires 'cancel' on cr-dialog.
+    dialog.cancel();
+    await microtasksFinished();
+
+    assertNull(getDefaultBlockDialog());
+    assertEquals(prefService.getPref(PREF_NAME).value, ContentSetting.ALLOW);
+    assertEquals(page.$.defaultGroup.selected, ContentSetting.ALLOW);
+
+    // Re-selecting block must be able to open the confirmation dialog again.
+    page.$.defaultBlock.click();
+    await eventToPromise('change', page.$.defaultGroup);
+    await microtasksFinished();
+    assertTrue(!!getDefaultBlockDialog());
   });
 });

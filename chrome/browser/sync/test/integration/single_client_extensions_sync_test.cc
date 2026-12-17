@@ -5,20 +5,21 @@
 #include <string>
 #include <vector>
 
+#include "base/check_deref.h"
 #include "base/containers/flat_set.h"
-#include "base/functional/bind.h"
+#include "base/memory/raw_ref.h"
 #include "chrome/browser/extensions/scoped_test_mv2_enabler.h"
 #include "chrome/browser/extensions/sync/account_extension_tracker.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/sync/test/integration/await_match_status_change_checker.h"
 #include "chrome/browser/sync/test/integration/extensions_helper.h"
 #include "chrome/browser/sync/test/integration/fake_server_match_status_checker.h"
+#include "chrome/browser/sync/test/integration/single_client_status_change_checker.h"
 #include "chrome/browser/sync/test/integration/sync_service_impl_harness.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
-#include "chrome/browser/sync/test/integration/updated_progress_marker_checker.h"
 #include "components/browser_sync/browser_sync_switches.h"
 #include "components/signin/public/base/signin_buildflags.h"
 #include "components/signin/public/base/signin_prefs.h"
+#include "components/sync/protocol/sync_enums.pb.h"
 #include "components/sync/service/sync_service_impl.h"
 #include "components/sync/test/fake_server.h"
 #include "content/public/test/browser_test.h"
@@ -57,8 +58,10 @@ base::flat_set<std::string> GetRemoteExtensionIds(
 class TestServerExtensionIds
     : public fake_server::FakeServerMatchStatusChecker {
  public:
-  explicit TestServerExtensionIds(base::flat_set<std::string> extension_ids)
-      : expected_extension_ids_(extension_ids) {}
+  TestServerExtensionIds(fake_server::FakeServer* fake_server,
+                         base::flat_set<std::string> extension_ids)
+      : FakeServerMatchStatusChecker(fake_server),
+        expected_extension_ids_(extension_ids) {}
 
   // FakeServerMatchStatusChecker:
   bool IsExitConditionSatisfied(std::ostream* os) override {
@@ -97,7 +100,7 @@ INSTANTIATE_TEST_SUITE_P(,
 
 IN_PROC_BROWSER_TEST_P(SingleClientExtensionsSyncTest, StartWithNoExtensions) {
   ASSERT_TRUE(SetupSync());
-  ASSERT_TRUE(TestServerExtensionIds({}).Wait());
+  ASSERT_TRUE(TestServerExtensionIds(GetFakeServer(), {}).Wait());
 }
 
 IN_PROC_BROWSER_TEST_P(SingleClientExtensionsSyncTest,
@@ -116,9 +119,10 @@ IN_PROC_BROWSER_TEST_P(SingleClientExtensionsSyncTest,
   if (GetSetupSyncMode() == SyncTest::SetupSyncMode::kSyncTransportOnly) {
     // Only the extension that was added after syncing was turned on should
     // arrive on the server.
-    EXPECT_TRUE(TestServerExtensionIds({id2}).Wait());
+    EXPECT_TRUE(TestServerExtensionIds(GetFakeServer(), {id2}).Wait());
   } else {
-    EXPECT_TRUE(TestServerExtensionIds({id0, id1, id2}).Wait());
+    EXPECT_TRUE(
+        TestServerExtensionIds(GetFakeServer(), {id0, id1, id2}).Wait());
   }
 }
 
@@ -129,44 +133,63 @@ IN_PROC_BROWSER_TEST_P(SingleClientExtensionsSyncTest, InstallSomeExtensions) {
   std::string id1 = InstallExtension(GetProfile(0), 1);
   std::string id2 = InstallExtension(GetProfile(0), 2);
 
-  ASSERT_TRUE(TestServerExtensionIds({id0, id1, id2}).Wait());
+  ASSERT_TRUE(TestServerExtensionIds(GetFakeServer(), {id0, id1, id2}).Wait());
 }
 
-// Helper function for waiting to see the extension count in a profile
-// become a specific number.
-static bool ExtensionCountCheck(Profile* profile,
-                                size_t expected_count,
-                                std::ostream* os) {
-  const size_t actual_count = GetInstalledExtensions(profile).size();
-  *os << "Waiting for profile to have " << expected_count
-      << " extensions; actual count " << actual_count;
-  return actual_count == expected_count;
-}
+// Waits until the number of installed extensions in `profile` equals
+// `expected_count`. `profile` must be non-null and must outlive `this`.
+class InstalledExtensionCountChecker : public SingleClientStatusChangeChecker {
+ public:
+  InstalledExtensionCountChecker(syncer::SyncServiceImpl* service,
+                                 Profile* profile,
+                                 size_t expected_count)
+      : SingleClientStatusChangeChecker(service),
+        profile_(CHECK_DEREF(profile)),
+        expected_count_(expected_count) {}
+
+  // SingleClientStatusChangeChecker:
+  bool IsExitConditionSatisfied(std::ostream* os) override {
+    const size_t actual_count = GetInstalledExtensions(&profile_.get()).size();
+    *os << "Waiting for profile to have " << expected_count_
+        << " extensions; actual count " << actual_count;
+    return actual_count == expected_count_;
+  }
+
+ private:
+  const raw_ref<Profile> profile_;
+  const size_t expected_count_;
+};
 
 // Tests the case of an uninstall from the server conflicting with a local
 // modification, which we expect to be resolved in favor of the uninstall.
 IN_PROC_BROWSER_TEST_P(SingleClientExtensionsSyncTest, UninstallWinsConflicts) {
   ASSERT_TRUE(SetupSync());
   std::string id0 = InstallExtension(GetProfile(0), 0);
-  ASSERT_TRUE(TestServerExtensionIds({id0}).Wait());
+  ASSERT_TRUE(TestServerExtensionIds(GetFakeServer(), {id0}).Wait());
 
-  // Simulate a delete at the server.
   std::vector<sync_pb::SyncEntity> server_extensions =
       GetFakeServer()->GetSyncEntitiesByDataType(syncer::EXTENSIONS);
   ASSERT_EQ(1ul, server_extensions.size());
-  std::unique_ptr<syncer::LoopbackServerEntity> tombstone(
-      syncer::PersistentTombstoneEntity::CreateFromEntity(
-          server_extensions[0]));
-  GetFakeServer()->InjectEntity(std::move(tombstone));
+
+  // Reject commits temporarily so the local modification cannot overwrite the
+  // server tombstone before the remote deletion is downloaded.
+  GetFakeServer()->TriggerCommitError(sync_pb::SyncEnums::TRANSIENT_ERROR);
 
   // Modify the extension in the local profile to cause a conflict.
   DisableExtension(GetProfile(0), 0);
   ASSERT_EQ(1u, GetInstalledExtensions(GetProfile(0)).size());
 
+  // Simulate a concurrent delete at the server.
+  std::unique_ptr<syncer::LoopbackServerEntity> tombstone(
+      syncer::PersistentTombstoneEntity::CreateFromEntity(
+          server_extensions[0]));
+  GetFakeServer()->InjectEntity(std::move(tombstone));
+
   // Expect the extension to get uninstalled locally.
-  AwaitMatchStatusChangeChecker checker(base::BindRepeating(
-      &ExtensionCountCheck, GetProfile(0), /*expected_count=*/0u));
-  EXPECT_TRUE(checker.Wait());
+  EXPECT_TRUE(InstalledExtensionCountChecker(GetSyncService(0), GetProfile(0),
+                                             /*expected_count=*/0u)
+                  .Wait());
+  GetFakeServer()->TriggerCommitError(sync_pb::SyncEnums::SUCCESS);
   EXPECT_TRUE(GetInstalledExtensions(GetProfile(0)).empty());
 
   // Expect the extension to remain uninstalled at the server.

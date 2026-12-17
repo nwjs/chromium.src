@@ -18,6 +18,7 @@
 #include "chrome/browser/history/top_sites_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/favicon/core/history_ui_favicon_request_handler.h"
@@ -43,7 +44,6 @@
 #endif  // BUILDFLAG(ENABLE_WEBUI_NTP)
 
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/browser/ui/webui/util/webui_util_desktop.h"
 #endif  // !BUILDFLAG(IS_ANDROID)
 
@@ -122,6 +122,10 @@ void FaviconSource::StartDataRequest(
   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   const std::string path = content::URLDataSource::URLToRequestPath(url);
   Profile* profile = GetProfileForRequest(wc_getter);
+  if (!profile) {
+    std::move(callback).Run(nullptr);
+    return;
+  }
   favicon::FaviconService* favicon_service =
       FaviconServiceFactory::GetForProfile(profile,
                                            ServiceAccessType::EXPLICIT_ACCESS);
@@ -280,18 +284,12 @@ Profile* FaviconSource::GetProfileForRequest(
   if (profile_) {
     return profile_;
   }
-#if BUILDFLAG(IS_ANDROID)
-  NOTREACHED();
-#else
   // A source created for TopChromeWebUIProfile, see the constructor.
   content::WebContents* web_contents = wc_getter.Run();
   CHECK(web_contents);
-  // The user profile is set when the WebContents is created in
-  // TopChromeWebUIProfile, and outlives it.
+  // The user profile is null until it is set, see webui::SetUserProfile().
   Profile* user_profile = webui::GetUserProfile(web_contents);
-  CHECK(user_profile);
-  return user_profile->GetOriginalProfile();
-#endif  // BUILDFLAG(IS_ANDROID)
+  return user_profile ? user_profile->GetOriginalProfile() : nullptr;
 }
 
 void FaviconSource::OnFaviconDataAvailable(

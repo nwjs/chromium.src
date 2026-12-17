@@ -45,6 +45,7 @@ import org.chromium.chrome.browser.tasks.tab_management.TabListMediator.TabListL
 import org.chromium.chrome.browser.tasks.tab_management.TabProperties.TabActionState;
 import org.chromium.chrome.browser.tasks.tab_management.TabProperties.UiType;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiMetricsHelper.TabListEditorExitMetricGroups;
+import org.chromium.chrome.browser.tasks.tab_management.data_provider.TabListDataProvider;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeControllerFactory;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
@@ -149,9 +150,7 @@ public class TabListEditorCoordinator {
         /** Hides the TabListEditor, notifying that the exit was due to a specific action. */
         void hideByAction();
 
-        /**
-         * @return Whether or not the TabListEditor consumed the event.
-         */
+        /** Returns whether or not the TabListEditor consumed the event. */
         boolean handleBackPressed();
 
         /**
@@ -161,14 +160,10 @@ public class TabListEditorCoordinator {
          */
         void configureToolbarWithMenuItems(List<TabListEditorAction> actions);
 
-        /**
-         * @return Whether the TabListEditor is visible.
-         */
+        /** Returns whether the TabListEditor is visible. */
         boolean isVisible();
 
-        /**
-         * @return Whether the TabListEditor needs to be cleaned up.
-         */
+        /** Returns whether the TabListEditor needs to be cleaned up. */
         boolean needsCleanUp();
 
         /** Sets the toolbar title when no items are selected. */
@@ -348,6 +343,7 @@ public class TabListEditorCoordinator {
     private final @TabComponentId int mComponentId;
     private final int mAllowedSelectionCount;
     private final SnackbarManager mSnackbarManager;
+    private final @Nullable TabListDataProvider mDataProvider;
 
     private @Nullable MultiThumbnailCardProvider mMultiThumbnailCardProvider;
     private @Nullable TabListCoordinator mTabListCoordinator;
@@ -385,6 +381,8 @@ public class TabListEditorCoordinator {
      *     this tab list.
      * @param allowedSelectionCount The maximum number of tabs that can be selected at once. If
      *     equal to UNLIMITED_SELECTION, then unlimited.
+     * @param dataProvider Supplies the items shown in the list. The caller owns and destroys it. If
+     *     null, the list reads the {@link TabModel} directly.
      */
     public TabListEditorCoordinator(
             Activity activity,
@@ -406,7 +404,8 @@ public class TabListEditorCoordinator {
             @Nullable ItemPickerSelectionHandler itemPickerSelectionHandler,
             @Nullable UndoBarExplicitTrigger undoBarExplicitTrigger,
             @TabComponentId @Nullable Integer componentId,
-            int allowedSelectionCount) {
+            int allowedSelectionCount,
+            @Nullable TabListDataProvider dataProvider) {
         try (TraceEvent e = TraceEvent.scoped("TabListEditorCoordinator.constructor")) {
             mActivity = activity;
             mRootView = rootView;
@@ -424,6 +423,7 @@ public class TabListEditorCoordinator {
             mUndoBarExplicitTrigger = undoBarExplicitTrigger;
             mComponentId = componentId == null ? TabComponentId.TAB_LIST_EDITOR : componentId;
             mAllowedSelectionCount = allowedSelectionCount;
+            mDataProvider = dataProvider;
 
             // The change processor isn't created until TabListCoordinator is created (lazily).
             mTabListEditorLayout =
@@ -453,9 +453,7 @@ public class TabListEditorCoordinator {
         }
     }
 
-    /**
-     * @return The {@link SelectionDelegate} that is used in this component.
-     */
+    /** Returns the {@link SelectionDelegate} that is used in this component. */
     public SelectionDelegate<TabListEditorItemSelectionId> getSelectionDelegate() {
         return mSelectionDelegate;
     }
@@ -470,12 +468,15 @@ public class TabListEditorCoordinator {
     public void resetWithListOfTabs(
             @Nullable List<Tab> tabs, @Nullable List<String> tabGroupSyncIds, boolean quickMode) {
         assumeNonNull(mTabListCoordinator);
-        mTabListCoordinator.resetWithListOfTabs(tabs, tabGroupSyncIds, quickMode);
+        // The data provider path in TabListMediator requires tabGroupSyncIds to be null, so
+        // normalize an empty list to null.
+        mTabListCoordinator.resetWithListOfTabs(
+                tabs,
+                tabGroupSyncIds == null || tabGroupSyncIds.isEmpty() ? null : tabGroupSyncIds,
+                quickMode);
     }
 
-    /**
-     * @return {@link TabListEditorController} that can control the TabListEditor.
-     */
+    /** Returns the {@link TabListEditorController} that can control the TabListEditor. */
     public TabListEditorController getController() {
         return mTabListEditorController;
     }
@@ -684,7 +685,8 @@ public class TabListEditorCoordinator {
                         /* tabSwitcherDragHandler= */ null,
                         mUndoBarExplicitTrigger,
                         mSnackbarManager,
-                        mAllowedSelectionCount);
+                        mAllowedSelectionCount,
+                        /* dataProvider= */ mDataProvider);
 
         // Note: The TabListEditorCoordinator is always created after native is initialized.
         mTabListCoordinator.initWithNative(regularProfile);

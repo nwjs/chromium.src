@@ -112,10 +112,12 @@ enum class AutofillAiOptInStatus {
 //   prefs.)
 // - Account state (sign-in status).
 // - Whether the `action` can be performed for the `entity_type`.
-//   `entity_type` is only considered to kFilling, kImport,
-//   kImportToWallet, kTypeSupportsAmbientAutofillData and must be non-empty in
-//   these cases.
+//   `entity_type` is only considered to `kFilling`, `kImport`,
+//   `kImportToWallet`, `kTypeSupportsAmbientAutofillData` and must be non-empty
+//   in these cases.
 // - Miscellaneous state (OTR, locale, GeoIP).
+//
+// This function records metrics for some checks.
 //
 // See go/forms-ai:permissions for more detail.
 bool MayPerformAutofillAiAction(
@@ -210,6 +212,17 @@ bool IsAutofillAiEntityTypeBlockedByPolicy(const AutofillClient& client,
 // Returns the set of supported entity types configured by feature flags and
 // parameters for Ambient Autofill.
 DenseSet<EntityType> GetAutofillAmbientAutofillSupportedEntityTypes();
+
+// Returns whether equally weighted buttons must be shown. Returns `false` if
+// `identity_manager` is `nullptr`.
+[[nodiscard]] bool MustShowEquallyWeightedButtons(
+    const signin::IdentityManager* identity_manager,
+    EntityType entity_type);
+
+// Same as `MustShowEquallyWeightedButtons()`, but assumes the entity is a
+// private pass.
+[[nodiscard]] bool MustShowEquallyWeightedButtonsForPrivatePasses(
+    const signin::IdentityManager* identity_manager);
 
 }  // namespace autofill
 

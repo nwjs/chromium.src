@@ -4,12 +4,16 @@
 
 #include "chrome/browser/glic/widget/glic_side_panel_ui.h"
 
+#include "base/feature_list.h"
 #include "base/memory/weak_ptr.h"
+#include "base/metrics/user_metrics.h"
+#include "base/metrics/user_metrics_action.h"
 #include "base/notimplemented.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "chrome/browser/glic/common/panel_focus_dependent_hotkey_manager.h"
 #include "chrome/browser/glic/common/panel_visibility_dependent_hotkey_manager.h"
+#include "chrome/browser/glic/public/features.h"
 #include "chrome/browser/glic/public/glic_instance.h"
 #include "chrome/browser/glic/selection/selection_overlay_controller.h"
 #include "chrome/browser/glic/service/glic_ui_embedder.h"
@@ -26,6 +30,7 @@
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
+#include "printing/buildflags/buildflags.h"
 #include "ui/base/base_window.h"
 #include "ui/views/view.h"
 
@@ -180,6 +185,17 @@ void GlicSidePanelUi::SidePanelStateChanged(
     instance_metrics_->OnSidePanelClosed(tab_.get(), reason);
     panel_state_.kind = mojom::PanelStateKind::kHidden;
     delegate_->UpdatePanelState();
+    // A user close (close button, Esc) arrives as kClosed with
+    // `pending_user_close_` set. Other kClosed events are closes Chrome makes,
+    // e.g. on a conversation switch, when another side panel replaces Glic, or
+    // when the Ask Gemini button toggles Glic off, and aren't reported.
+    if (state == GlicSidePanelCoordinator::State::kBackgrounded ||
+        pending_user_close_) {
+      if (BrowserWindowInterface* window = tab_->GetBrowserWindowInterface()) {
+        delegate_->OnUserLeftPanel(*window);
+      }
+    }
+    pending_user_close_ = false;
     EmbedderCloseReason close_reason =
         state == GlicSidePanelCoordinator::State::kBackgrounded
             ? EmbedderCloseReason::kBackgrounded
@@ -198,6 +214,8 @@ void GlicSidePanelUi::SwitchConversation(
 }
 
 void GlicSidePanelUi::Show(const ShowOptions& options) {
+  // A show cancels any close still in flight.
+  pending_user_close_ = false;
   instance_metrics_->OnShowInSidePanel(tab_.get());
   auto* glic_side_panel_coordinator = GetGlicSidePanelCoordinator();
   if (!glic_side_panel_coordinator) {
@@ -221,12 +239,25 @@ void GlicSidePanelUi::Close(const CloseOptions& options) {
   if (!glic_side_panel_coordinator) {
     return;
   }
+  pending_user_close_ = options.user_initiated;
   // NOTE: `this` will be destroyed after this call.
   glic_side_panel_coordinator->Close(options);
 }
 
 void GlicSidePanelUi::ClosePanel() {
-  Close(CloseOptions());
+  // Only reached from the user closing the panel, e.g. its close button.
+  Close({.user_initiated = true});
+}
+
+bool GlicSidePanelUi::ShouldRestoreFocusAfterReload() {
+  return HasFocus();
+}
+
+void GlicSidePanelUi::RestoreFocusAfterReload() {
+  if (glic_view_) {
+    // Focus synchronously rather than posting Focus()'s 50ms delayed task.
+    glic_view_->RequestFocus();
+  }
 }
 
 void GlicSidePanelUi::ContentsCreated() {
@@ -280,6 +311,21 @@ bool GlicSidePanelUi::ActivateBrowser() {
 
 void GlicSidePanelUi::Zoom(mojom::ZoomAction zoom_action, ZoomSource source) {
   delegate_->host().Zoom(zoom_action, source);
+}
+
+bool GlicSidePanelUi::Print() {
+  base::RecordAction(base::UserMetricsAction("Glic.PrintHotKey.SidePanel"));
+#if BUILDFLAG(ENABLE_PRINTING)
+  return base::FeatureList::IsEnabled(features::kGlicKeyboardPrint) &&
+         delegate_->host().Print();
+#else
+  return false;
+#endif  // BUILDFLAG(ENABLE_PRINTING)
+}
+
+bool GlicSidePanelUi::Find() {
+  base::RecordAction(base::UserMetricsAction("Glic.FindHotKey.SidePanel"));
+  return false;
 }
 
 bool GlicSidePanelUi::HasSelectionOverlay() {

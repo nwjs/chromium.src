@@ -52,6 +52,7 @@
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/gesture_event_details.h"
+#include "ui/events/keycodes/dom/dom_key.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/insets.h"
@@ -1265,6 +1266,19 @@ void Textfield::OnBlur() {
         GetNativeView()->GetToplevelWindow());
 #endif  // BUILDFLAG(IS_CHROMEOS)
   }
+  // Some input methods (e.g. Linux, Mac) end the IME session on blur without
+  // committing the composition, which would leave it stale until the next
+  // edit. Others commit it during the detach above, making this a no-op. A
+  // blur during a user action comes from that action's own callbacks, so the
+  // composition is left for the action to finish.
+  if (!performing_user_action_ && HasCompositionText()) {
+    // Confirming runs controller callbacks, which may destroy `this`.
+    base::WeakPtr<Textfield> weak_this = weak_ptr_factory_.GetWeakPtr();
+    ConfirmCompositionText(/*keep_selection=*/false);
+    if (!weak_this) {
+      return;
+    }
+  }
   StopBlinkingCursor();
   cursor_view_->SetVisible(false);
 
@@ -2021,19 +2035,20 @@ bool Textfield::ChangeTextDirectionAndLayoutAlignment(
 }
 
 void Textfield::ExtendSelectionAndDelete(size_t before, size_t after) {
-  gfx::Range range = GetRenderText()->selection();
+  // The selection may be reversed, so extend from its lower and upper bounds.
+  const gfx::Range selection = GetRenderText()->selection();
   // Discard out-of-bound operations.
   // TODO(crbug.com/40852753): this is a temporary fix to prevent the
   // checked_cast failure in gfx::Range. There does not seem to be any
   // observable bad behaviors before checked_cast was added. However, range
   // clipping or dropping should be the last resort because a checkfail
   // indicates that we run into bad states somewhere earlier on the stack.
-  if (range.start() < before) {
+  if (selection.GetMin() < before) {
     return;
   }
 
-  range.set_start(range.start() - before);
-  range.set_end(range.end() + after);
+  const gfx::Range range(selection.GetMin() - before,
+                         selection.GetMax() + after);
   gfx::Range text_range;
   if (GetTextRange(&text_range) && text_range.Contains(range)) {
     DeleteRange(range);
@@ -2595,6 +2610,20 @@ ui::TextEditCommand Textfield::GetCommandForKeyEvent(
 #endif
   const bool control = event.IsControlDown() || event.IsCommandDown();
   const bool alt = event.IsAltDown() || event.IsAltGrDown();
+
+  // Dedicated Cut, Copy and Paste keys (e.g. XF86Cut, XF86Copy and XF86Paste
+  // on Linux) have no KeyboardCode, so match them by DomKey.
+  switch (event.GetDomKey()) {
+    case ui::DomKey::CUT:
+      return ui::TextEditCommand::CUT;
+    case ui::DomKey::COPY:
+      return ui::TextEditCommand::COPY;
+    case ui::DomKey::PASTE:
+      return ui::TextEditCommand::PASTE;
+    default:
+      break;
+  }
+
   switch (event.key_code()) {
     case ui::VKEY_Z:
       if (control && !shift && !alt) {

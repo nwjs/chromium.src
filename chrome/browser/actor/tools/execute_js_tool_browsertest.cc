@@ -14,14 +14,20 @@
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
+#include "base/unguessable_token.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/browser/actor/actor_test_util.h"
+#include "chrome/browser/actor/execution_engine.h"
 #include "chrome/browser/actor/tab_observation_strategy.h"
+#include "chrome/browser/actor/tools/execute_js_tool_host.h"
 #include "chrome/browser/actor/tools/execute_js_tool_request.h"
+#include "chrome/browser/actor/tools/sensitive_data_taint.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/actor/tools/tools_test_util.h"
 #include "chrome/common/actor.mojom.h"
 #include "chrome/common/actor/action_result.h"
@@ -33,6 +39,9 @@
 #include "components/javascript_dialogs/tab_modal_dialog_manager.h"
 #include "components/optimization_guide/content/browser/page_content_proto_provider.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/site_instance.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_navigation_observer.h"
@@ -151,18 +160,36 @@ class ActorToolsExecuteJsTest : public ActorToolsTest {
         script_code, timeout_ms);
   }
 
+  // Returns a request to run `script_code` in the current document of the main
+  // frame of `tab`, which needn't be the active tab.
+  std::unique_ptr<ToolRequest> MakeRequestForTab(
+      tabs::TabInterface& tab,
+      const std::string& script_code) {
+    base::UnguessableToken document_id =
+        optimization_guide::DocumentIdentifierUserData::
+            GetOrCreateForCurrentDocument(
+                tab.GetContents()->GetPrimaryMainFrame())
+                ->token();
+    return std::make_unique<ExecuteJsToolRequest>(
+        ActorSurfaceHandle::From(tab.GetHandle()), document_id, script_code);
+  }
+
   // Runs `request` and returns its result, or null if there isn't exactly one.
   mojom::ActionResultPtr Run(std::unique_ptr<ToolRequest> request) {
     auto action_result = RunWithLatencyInfo(std::move(request));
-    return action_result ? std::move(action_result->result) : nullptr;
+    return action_result
+               ? std::move(
+                     action_result->tool_result.deprecated_action_result())
+               : nullptr;
   }
 
-  std::optional<ActionResultWithLatencyInfo> RunWithLatencyInfo(
+  std::optional<ToolResultWithLatencyInfo> RunWithLatencyInfo(
       std::unique_ptr<ToolRequest> request) {
     ActResultFuture result;
     actor_task().Act(ToRequestList(std::move(request)), result.GetCallback());
     const auto& action_results = result.Get();
-    if (action_results.size() != 1u || !action_results[0].result) {
+    if (action_results.size() != 1u ||
+        !action_results[0].tool_result.deprecated_action_result()) {
       ADD_FAILURE() << "Expected exactly one action result, got "
                     << action_results.size();
       return std::nullopt;
@@ -175,7 +202,7 @@ class ActorToolsExecuteJsTest : public ActorToolsTest {
     return Run(MakeRequest(script_code, timeout_ms));
   }
 
-  std::optional<ActionResultWithLatencyInfo> RunExecuteJsToolWithLatencyInfo(
+  std::optional<ToolResultWithLatencyInfo> RunExecuteJsToolWithLatencyInfo(
       const std::string& script_code,
       uint32_t timeout_ms = 5000) {
     return RunWithLatencyInfo(MakeRequest(script_code, timeout_ms));
@@ -503,8 +530,12 @@ IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsTest, MultipleScriptsInOneAct) {
                    result.GetCallback());
   const auto& action_results = result.Get();
   ASSERT_EQ(action_results.size(), 2u);
-  EXPECT_EQ(GetResponse(*action_results[0].result), "1");
-  EXPECT_EQ(GetResponse(*action_results[1].result), "\"two\"");
+  EXPECT_EQ(
+      GetResponse(*action_results[0].tool_result.deprecated_action_result()),
+      "1");
+  EXPECT_EQ(
+      GetResponse(*action_results[1].tool_result.deprecated_action_result()),
+      "\"two\"");
 }
 
 IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsTest, ScriptNavigatesPage) {
@@ -804,6 +835,176 @@ IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsTest, SubframeDocumentRejected) {
   ASSERT_TRUE(result);
   EXPECT_EQ(result->code,
             mojom::ActionResultCode::kExecuteJsTargetNotMainFrame);
+}
+
+// Scripts don't run at all in a document that an actor tool filled sensitive
+// data into.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsTest, TaintedDocumentBlocksScript) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+  TaintDocument(*main_frame());
+
+  mojom::ActionResultPtr result = RunExecuteJsTool("window.scriptRan = true;");
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, mojom::ActionResultCode::kExecuteJsDocumentTainted);
+  EXPECT_EQ(false, content::EvalJs(web_contents(), "!!window.scriptRan",
+                                   content::EXECUTE_SCRIPT_DEFAULT_OPTIONS,
+                                   ISOLATED_WORLD_ID_ACTOR));
+}
+
+// Even if `TimeOfUseValidation()` passed before a taint occurred, `Invoke()`
+// re-checks and refuses to run the script.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsTest,
+                       TaintedAfterTimeOfUseValidationBlocksInvoke) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+  base::UnguessableToken document_id =
+      optimization_guide::DocumentIdentifierUserData::
+          GetOrCreateForCurrentDocument(main_frame())
+              ->token();
+  ExecuteJsToolHost host(actor_task().id(), actor_task().GetExecutionEngine(),
+                         ActorSurfaceHandle::From(active_tab()->GetHandle()),
+                         document_id, "window.scriptRan = true;",
+                         /*timeout_ms=*/5000);
+  mojom::ActionResultPtr validation_result =
+      host.TimeOfUseValidation(/*last_observation=*/nullptr);
+  ASSERT_TRUE(validation_result);
+  ASSERT_EQ(validation_result->code, mojom::ActionResultCode::kOk);
+
+  TaintDocument(*main_frame());
+
+  base::test::TestFuture<mojom::ActionResultPtr> invoke_result;
+  host.Invoke(invoke_result.GetCallback());
+  ASSERT_TRUE(invoke_result.Get());
+  EXPECT_EQ(invoke_result.Get()->code,
+            mojom::ActionResultCode::kExecuteJsDocumentTainted);
+  EXPECT_EQ(false, content::EvalJs(web_contents(), "!!window.scriptRan",
+                                   content::EXECUTE_SCRIPT_DEFAULT_OPTIONS,
+                                   ISOLATED_WORLD_ID_ACTOR));
+}
+
+// If a reachable document becomes tainted while an async script is pending,
+// `ExecuteJsToolHost` actively cancels the script in the renderer and returns
+// `kExecuteJsDocumentTainted` without waiting for the promise to resolve.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsTest,
+                       TaintedWhileAsyncScriptRunningCancelsScript) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+  SaveActorConsoleMethods(web_contents());
+  base::UnguessableToken document_id =
+      optimization_guide::DocumentIdentifierUserData::
+          GetOrCreateForCurrentDocument(main_frame())
+              ->token();
+  ExecuteJsToolHost host(actor_task().id(), actor_task().GetExecutionEngine(),
+                         ActorSurfaceHandle::From(active_tab()->GetHandle()),
+                         document_id,
+                         "document.title = 'running'; new Promise(() => {})",
+                         /*timeout_ms=*/kMaxTimeoutMs);
+  mojom::ActionResultPtr validation_result =
+      host.TimeOfUseValidation(/*last_observation=*/nullptr);
+  ASSERT_TRUE(validation_result);
+  ASSERT_EQ(validation_result->code, mojom::ActionResultCode::kOk);
+
+  content::TitleWatcher title_watcher(web_contents(), u"running");
+  base::test::TestFuture<mojom::ActionResultPtr> invoke_result;
+  host.Invoke(invoke_result.GetCallback());
+  ASSERT_EQ(title_watcher.WaitAndGetTitle(), u"running");
+
+  TaintDocument(*main_frame());
+
+  ASSERT_TRUE(invoke_result.Get());
+  EXPECT_EQ(invoke_result.Get()->code,
+            mojom::ActionResultCode::kExecuteJsDocumentTainted);
+  EXPECT_TRUE(AreActorConsoleMethodsRestored(web_contents()));
+  EXPECT_EQ(2, content::EvalJs(web_contents(), "1 + 1"));
+}
+
+// The taint lasts as long as the document: same-document navigations keep it,
+// while cross-document navigations clear it.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsTest,
+                       TaintLastsUntilCrossDocumentNavigation) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+  TaintDocument(*main_frame());
+
+  ASSERT_TRUE(content::ExecJs(web_contents(),
+                              "history.pushState({}, '', 'pushed.html');"));
+  mojom::ActionResultPtr same_document_result = RunExecuteJsTool("2 + 2");
+  ASSERT_TRUE(same_document_result);
+  EXPECT_EQ(same_document_result->code,
+            mojom::ActionResultCode::kExecuteJsDocumentTainted);
+
+  ASSERT_TRUE(
+      content::NavigateToURL(web_contents(), GetTestPageUrl("/title2.html")));
+  mojom::ActionResultPtr cross_document_result = RunExecuteJsTool("2 + 2");
+  ASSERT_TRUE(cross_document_result);
+  EXPECT_EQ(GetResponse(*cross_document_result), "4");
+}
+
+// Scripts can reach frames throughout their page, so a tainted subframe blocks
+// them until it navigates to another document.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsTest, TaintedSubframeBlocksScript) {
+  ASSERT_TRUE(
+      content::NavigateToURL(web_contents(), GetTestPageUrl("/iframe.html")));
+  content::RenderFrameHost* child_frame =
+      content::ChildFrameAt(main_frame(), 0);
+  ASSERT_TRUE(child_frame);
+  TaintDocument(*child_frame);
+
+  mojom::ActionResultPtr blocked_result = RunExecuteJsTool("2 + 2");
+  ASSERT_TRUE(blocked_result);
+  EXPECT_EQ(blocked_result->code,
+            mojom::ActionResultCode::kExecuteJsDocumentTainted);
+
+  ASSERT_TRUE(content::NavigateIframeToURL(web_contents(), "test",
+                                           GetTestPageUrl("/title2.html")));
+  mojom::ActionResultPtr result = RunExecuteJsTool("2 + 2");
+  ASSERT_TRUE(result);
+  EXPECT_EQ(GetResponse(*result), "4");
+}
+
+// Scripts can reach same-origin windows of their browsing context group, so a
+// tainted popup blocks them in its opener.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsTest,
+                       TaintedPopupBlocksScriptInOpener) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+  tabs::TabInterface* opener_tab = active_tab();
+
+  content::WebContentsAddedObserver popup_observer;
+  ASSERT_TRUE(content::ExecJs(
+      web_contents(), content::JsReplace("void window.open($1);",
+                                         GetTestPageUrl("/title2.html"))));
+  content::WebContents* popup = popup_observer.GetWebContents();
+  ASSERT_TRUE(content::WaitForLoadStop(popup));
+  ASSERT_TRUE(
+      popup->GetPrimaryMainFrame()->GetSiteInstance()->IsRelatedSiteInstance(
+          opener_tab->GetContents()->GetPrimaryMainFrame()->GetSiteInstance()));
+  TaintDocument(*popup->GetPrimaryMainFrame());
+
+  mojom::ActionResultPtr blocked_result =
+      Run(MakeRequestForTab(*opener_tab, "2 + 2"));
+  ASSERT_TRUE(blocked_result);
+  EXPECT_EQ(blocked_result->code,
+            mojom::ActionResultCode::kExecuteJsDocumentTainted);
+
+  ASSERT_TRUE(content::NavigateToURL(popup, GetTestPageUrl("/title3.html")));
+  mojom::ActionResultPtr result = Run(MakeRequestForTab(*opener_tab, "2 + 2"));
+  ASSERT_TRUE(result);
+  EXPECT_EQ(GetResponse(*result), "4");
+}
+
+// Windows in different browsing context groups can't script each other, so a
+// tainted document in an unrelated tab doesn't block scripts.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsTest,
+                       TaintedUnrelatedTabDoesNotBlockScript) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+  tabs::TabInterface* tab = active_tab();
+
+  ASSERT_NO_FATAL_FAILURE(OpenForegroundTab(GetTestPageUrl("/title2.html")));
+  ASSERT_NE(active_tab(), tab);
+  ASSERT_FALSE(main_frame()->GetSiteInstance()->IsRelatedSiteInstance(
+      tab->GetContents()->GetPrimaryMainFrame()->GetSiteInstance()));
+  TaintDocument(*main_frame());
+
+  mojom::ActionResultPtr result = Run(MakeRequestForTab(*tab, "2 + 2"));
+  ASSERT_TRUE(result);
+  EXPECT_EQ(GetResponse(*result), "4");
 }
 
 // Pages can't stop the script with their Content Security Policy.
@@ -2299,8 +2500,9 @@ IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsDialogInterceptionTest,
       "  return {confirmed, prompted};"
       "})()");
   ASSERT_TRUE(action_result);
-  EXPECT_EQ(action_result->result->code, mojom::ActionResultCode::kOk);
-  EXPECT_EQ(GetResponse(*action_result->result),
+  EXPECT_EQ(action_result->tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kOk);
+  EXPECT_EQ(GetResponse(*action_result->tool_result.deprecated_action_result()),
             R"({"confirmed":false,"prompted":null})");
 
   auto* tab_modal_manager =
@@ -2323,7 +2525,8 @@ IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsDialogInterceptionTest,
   // Dialog buffer was drained by the previous action.
   auto follow_up = RunExecuteJsToolWithLatencyInfo("2 + 2");
   ASSERT_TRUE(follow_up);
-  EXPECT_EQ(follow_up->result->code, mojom::ActionResultCode::kOk);
+  EXPECT_EQ(follow_up->tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kOk);
   EXPECT_TRUE(follow_up->javascript_dialogs.empty());
 }
 
@@ -2339,8 +2542,10 @@ IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsDialogInterceptionTest,
       "  }, 30);"
       "})");
   ASSERT_TRUE(action_result);
-  EXPECT_EQ(action_result->result->code, mojom::ActionResultCode::kOk);
-  EXPECT_EQ(GetResponse(*action_result->result), "\"ok\"");
+  EXPECT_EQ(action_result->tool_result.deprecated_action_result()->code,
+            mojom::ActionResultCode::kOk);
+  EXPECT_EQ(GetResponse(*action_result->tool_result.deprecated_action_result()),
+            "\"ok\"");
   ASSERT_EQ(action_result->javascript_dialogs.size(), 1u);
   EXPECT_EQ(action_result->javascript_dialogs[0].type,
             JavaScriptDialogType::kAlert);
@@ -2358,13 +2563,484 @@ IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsDialogInterceptionTest,
       "  throw new Error('boom');"
       "})()");
   ASSERT_TRUE(action_result);
-  EXPECT_EQ(action_result->result->code,
+  EXPECT_EQ(action_result->tool_result.deprecated_action_result()->code,
             mojom::ActionResultCode::kExecuteJsScriptFailed);
   ASSERT_EQ(action_result->javascript_dialogs.size(), 1u);
   EXPECT_EQ(action_result->javascript_dialogs[0].type,
             JavaScriptDialogType::kAlert);
   EXPECT_EQ(action_result->javascript_dialogs[0].dialog_message,
             "Before crash");
+}
+
+// With `kActorExecuteJsIsolatedWorldCsp` disabled, the actor's world has no
+// policy of its own, so its scripts can still evaluate strings and make network
+// requests.
+class ActorToolsExecuteJsCspDisabledTest : public ActorToolsExecuteJsTest {
+ public:
+  ActorToolsExecuteJsCspDisabledTest() {
+    csp_feature_.InitAndDisableFeature(kActorExecuteJsIsolatedWorldCsp);
+  }
+
+ private:
+  base::test::ScopedFeatureList csp_feature_;
+};
+
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspDisabledTest,
+                       EvalAndFetchAllowed) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+
+  mojom::ActionResultPtr result = RunExecuteJsTool("eval('1 + 1')");
+  ASSERT_TRUE(result);
+  EXPECT_EQ(GetResponse(*result), "2");
+
+  result = RunExecuteJsTool(
+      "fetch('/title2.html').then(() => 'allowed', e => e.name)");
+  ASSERT_TRUE(result);
+  EXPECT_EQ(GetResponse(*result), "\"allowed\"");
+}
+
+class ActorToolsExecuteJsCspTest : public ActorToolsExecuteJsTest {
+ public:
+  ActorToolsExecuteJsCspTest() {
+    csp_feature_.InitAndEnableFeature(kActorExecuteJsIsolatedWorldCsp);
+  }
+
+ private:
+  base::test::ScopedFeatureList csp_feature_;
+};
+
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspTest, EvalBlocked) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+
+  mojom::ActionResultPtr result = RunExecuteJsTool(
+      "[() => eval('1'), () => new Function('return 1')()].map(f => {"
+      "  try {"
+      "    f();"
+      "    return 'allowed';"
+      "  } catch (e) {"
+      "    return e.name;"
+      "  }"
+      "})");
+  ASSERT_TRUE(result);
+  EXPECT_EQ(GetResponse(*result), "[\"EvalError\",\"EvalError\"]");
+}
+
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspTest, FetchBlocked) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+  constexpr char kFetchScript[] =
+      "fetch('/title2.html').then(() => 'allowed', e => e.name)";
+  ASSERT_EQ("allowed", content::EvalJs(web_contents(), kFetchScript));
+
+  // fetch() rejects with a TypeError when the request fails, which includes
+  // being blocked by CSP. The same request succeeds from the main world.
+  mojom::ActionResultPtr result = RunExecuteJsTool(kFetchScript);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(GetResponse(*result), "\"TypeError\"");
+}
+
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspTest, ImageBlocked) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+  // Each world uses its own URL, so that the image isn't served from a cache.
+  constexpr char kLoadImageScript[] =
+      "new Promise(resolve => {"
+      "  const img = new Image();"
+      "  img.onload = () => resolve('loaded');"
+      "  img.onerror = () => resolve('blocked');"
+      "  img.src = $1;"
+      "})";
+  ASSERT_EQ("loaded",
+            content::EvalJs(web_contents(),
+                            content::JsReplace(kLoadImageScript,
+                                               "/load_image/image.png?main")));
+
+  mojom::ActionResultPtr result = RunExecuteJsTool(
+      content::JsReplace(kLoadImageScript, "/load_image/image.png?actor"));
+  ASSERT_TRUE(result);
+  EXPECT_EQ(GetResponse(*result), "\"blocked\"");
+}
+
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspTest, InjectedScriptDoesNotRun) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+
+  mojom::ActionResultPtr result = RunExecuteJsTool(
+      "const script = document.createElement('script');"
+      "script.id = 'injected-script';"
+      "script.textContent = 'window.injected = true;';"
+      "document.body.append(script);");
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, mojom::ActionResultCode::kOk);
+  EXPECT_EQ(false, content::EvalJs(web_contents(), "!!window.injected"));
+  // The policy only stops the script from running. The element is still
+  // added to the DOM, where the page can see it and its content.
+  EXPECT_EQ("window.injected = true;",
+            content::EvalJs(
+                web_contents(),
+                "document.getElementById('injected-script').textContent"));
+}
+
+// The actor's world is also restricted, so its script can't add inline event
+// handlers, which would run in the main world.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspTest, InlineEventHandlerBlocked) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+  constexpr char kAddButtonScript[] =
+      "{"
+      "  const button = document.createElement('button');"
+      "  button.id = $1;"
+      "  button.setAttribute('onclick', 'window.handlersRan.push(this.id);');"
+      "  document.body.append(button);"
+      "}";
+  ASSERT_TRUE(content::ExecJs(web_contents(), "window.handlersRan = [];"));
+  ASSERT_TRUE(content::ExecJs(web_contents(),
+                              content::JsReplace(kAddButtonScript, "main")));
+
+  mojom::ActionResultPtr result =
+      RunExecuteJsTool(content::JsReplace(kAddButtonScript, "actor"));
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, mojom::ActionResultCode::kOk);
+
+  // Only the handler that the page added runs when the page clicks both
+  // buttons.
+  EXPECT_EQ("main", content::EvalJs(web_contents(),
+                                    "document.getElementById('main').click();"
+                                    "document.getElementById('actor').click();"
+                                    "window.handlersRan.join()"));
+}
+
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspTest, MainWorldUnaffected) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+  // Run a script in the actor's world first, so that the world and its policy
+  // are set up before checking that the main world can still use eval().
+  mojom::ActionResultPtr result = RunExecuteJsTool("1 + 1");
+  ASSERT_TRUE(result);
+  ASSERT_EQ(GetResponse(*result), "2");
+
+  EXPECT_EQ(2, content::EvalJs(web_contents(), "eval('1 + 1')"));
+}
+
+// The result normalizer runs in the actor's isolated world too.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspTest, ResultNormalized) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+
+  mojom::ActionResultPtr result = RunExecuteJsTool("document.body");
+  ASSERT_TRUE(result);
+  ASSERT_EQ(result->code, mojom::ActionResultCode::kOk);
+  std::optional<base::Value> parsed = ParseJsonResponse(*result);
+  ASSERT_TRUE(parsed && parsed->is_dict());
+  EXPECT_THAT(parsed->GetDict().FindStr("tag"), Optional(Eq("body")));
+}
+
+// Scripts can't read or write the page's cookies with document.cookie, e.g. to
+// return them in the result.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspTest, DocumentCookieBlocked) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+  ASSERT_TRUE(content::ExecJs(web_contents(), "document.cookie = 'secret=1'"));
+  // Evaluates to the outcome of reading and of writing document.cookie.
+  static constexpr char kAccessCookies[] = R"(
+      (() => {
+        const outcomes = [];
+        try {
+          outcomes.push(document.cookie);
+        } catch (e) {
+          outcomes.push(e.name);
+        }
+        try {
+          document.cookie = 'written=1';
+          outcomes.push('written');
+        } catch (e) {
+          outcomes.push(e.name);
+        }
+        return outcomes.join();
+      })())";
+
+  auto result = RunExecuteJsTool(kAccessCookies);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(GetResponse(*result), "\"SecurityError,SecurityError\"");
+
+  // The page itself can still access its cookies, and the script didn't write
+  // any.
+  EXPECT_EQ("secret=1", content::EvalJs(web_contents(), "document.cookie"));
+}
+
+// Nor can scripts use the Cookie Store API.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspTest, CookieStoreBlocked) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+
+  auto result = RunExecuteJsTool("window.cookieStore === null");
+  ASSERT_TRUE(result);
+  EXPECT_EQ(GetResponse(*result), "true");
+
+  // The page itself can use the API.
+  EXPECT_EQ(true, content::EvalJs(web_contents(),
+                                  "window.cookieStore instanceof CookieStore"));
+}
+
+// Scripts access a same-origin frame's cookies through the frame's own instance
+// of the isolated world, which can't access cookies either.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspTest,
+                       SameOriginFrameCookiesBlocked) {
+  ASSERT_TRUE(
+      content::NavigateToURL(web_contents(), GetTestPageUrl("/iframe.html")));
+  // Evaluates to the outcome of reading the frame's document.cookie, and
+  // whether the frame's cookieStore is null.
+  static constexpr char kAccessFrameCookies[] = R"(
+      (() => {
+        const frame = document.getElementById('test').contentWindow;
+        const outcomes = [];
+        try {
+          outcomes.push(frame.document.cookie);
+        } catch (e) {
+          outcomes.push(e.name);
+        }
+        outcomes.push(frame.cookieStore === null);
+        return outcomes.join();
+      })())";
+
+  auto result = RunExecuteJsTool(kAccessFrameCookies);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(GetResponse(*result), "\"SecurityError,true\"");
+}
+
+// When kActorExecuteJsIsolatedWorldCsp is disabled, the actor's isolated world
+// is not marked restricted and retains access to storage APIs and workers.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspDisabledTest,
+                       StorageAndWorkersAllowedWhenUnrestricted) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+  ASSERT_TRUE(content::ExecJs(web_contents(),
+                              "localStorage.setItem('k', 'v');"
+                              "sessionStorage.setItem('sk', 'sv');"));
+
+  mojom::ActionResultPtr result = RunExecuteJsTool(R"(
+    (async () => {
+      const idbOk = await new Promise((resolve, reject) => {
+        const req = indexedDB.open('allowed-db', 1);
+        req.onsuccess = () => { req.result.close(); resolve(true); };
+        req.onerror = () => reject(req.error);
+      });
+      const cacheOk = !!(await caches.open('allowed-cache'));
+      const dir = await navigator.storage.getDirectory();
+      const workerUrl = URL.createObjectURL(
+          new Blob(['self.postMessage("pong");'],
+                   {type: 'application/javascript'}));
+      const workerMsg = await new Promise(resolve => {
+        const w = new Worker(workerUrl);
+        w.onmessage = e => { w.terminate(); resolve(e.data); };
+      });
+      URL.revokeObjectURL(workerUrl);
+      return [
+        localStorage.getItem('k'),
+        sessionStorage.getItem('sk'),
+        idbOk,
+        cacheOk,
+        dir.kind,
+        workerMsg,
+      ];
+    })()
+  )");
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, mojom::ActionResultCode::kOk);
+  EXPECT_EQ(GetResponse(*result),
+            "[\"v\",\"sv\",true,true,\"directory\",\"pong\"]");
+}
+
+// DOM Storage (including via a same-origin iframe) and cross-document `storage`
+// events are blocked in the actor's isolated world without affecting the main
+// world or other isolated worlds. Detailed semantics are covered by Blink unit
+// tests.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspTest, DomStorageBlocked) {
+  ASSERT_TRUE(
+      content::NavigateToURL(web_contents(), GetTestPageUrl("/iframe.html")));
+  ASSERT_TRUE(content::ExecJs(web_contents(),
+                              "localStorage.setItem('secret', 'local-val');"
+                              "sessionStorage.setItem('secret', 'sess-val');"));
+
+  mojom::ActionResultPtr result = RunExecuteJsTool(R"(
+    (() => {
+      window._actorStorageEvents = [];
+      window.addEventListener('storage', e => {
+        window._actorStorageEvents.push(e.key);
+      });
+      const frame = document.getElementById('test').contentWindow;
+      return [
+        () => window.localStorage,
+        () => window.sessionStorage,
+        () => frame.localStorage,
+      ].map(fn => {
+        try { fn(); return 'allowed'; } catch (e) { return e.name; }
+      });
+    })()
+  )");
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, mojom::ActionResultCode::kOk);
+  EXPECT_EQ(GetResponse(*result),
+            "[\"SecurityError\",\"SecurityError\",\"SecurityError\"]");
+
+  // A cross-document `storage` event from a same-origin frame reaches the main
+  // world, but not the actor's isolated world.
+  EXPECT_EQ("evt=1", content::EvalJs(web_contents(), R"(
+              new Promise(resolve => {
+                window.addEventListener('storage', e => {
+                  resolve(e.key + '=' + e.newValue);
+                }, {once: true});
+                document.getElementById('test').contentWindow.localStorage
+                    .setItem('evt', '1');
+              })
+            )"));
+  mojom::ActionResultPtr events =
+      RunExecuteJsTool("window._actorStorageEvents");
+  ASSERT_TRUE(events);
+  EXPECT_EQ(events->code, mojom::ActionResultCode::kOk);
+  EXPECT_EQ(GetResponse(*events), "[]");
+
+  EXPECT_EQ("local-val",
+            content::EvalJs(web_contents(), "localStorage.getItem('secret')"));
+  EXPECT_EQ("sess-val", content::EvalJs(web_contents(),
+                                        "sessionStorage.getItem('secret')"));
+  EXPECT_EQ("local-val",
+            content::EvalJs(web_contents(), "localStorage.getItem('secret')",
+                            content::EXECUTE_SCRIPT_DEFAULT_OPTIONS,
+                            ISOLATED_WORLD_ID_EXTENSIONS));
+}
+
+// Smoke-checks one entry point per sibling origin-scoped storage API category.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspTest,
+                       OriginScopedStorageApisBlocked) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+
+  mojom::ActionResultPtr result = RunExecuteJsTool(R"(
+    (async () => {
+      const trySync = fn => {
+        try { fn(); return 'allowed'; } catch (e) { return e.name; }
+      };
+      const tryAsync = async fn => {
+        try { await fn(); return 'allowed'; } catch (e) { return e.name; }
+      };
+      // window.indexedDB itself never throws; its operations are gated.
+      const idb = window.indexedDB;
+      return [
+        trySync(() => idb.open('actor-test-db', 1)),
+        trySync(() => window.caches),
+        await tryAsync(() => navigator.storage.getDirectory()),
+        await tryAsync(() => navigator.storage.estimate()),
+        await tryAsync(() => navigator.storageBuckets.open('actor-bucket')),
+        await new Promise(resolve => {
+          navigator.webkitTemporaryStorage.queryUsageAndQuota(
+              () => resolve('allowed'), e => resolve(e.name));
+        }),
+        await new Promise(resolve => {
+          window.webkitRequestFileSystem(
+              window.TEMPORARY, 1024,
+              () => resolve('allowed'), e => resolve(e.name));
+        }),
+      ];
+    })()
+  )");
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, mojom::ActionResultCode::kOk);
+  EXPECT_EQ(GetResponse(*result),
+            "[\"SecurityError\",\"SecurityError\",\"SecurityError\","
+            "\"SecurityError\",\"SecurityError\",\"SecurityError\","
+            "\"SecurityError\"]");
+
+  // Main world storage remains usable.
+  EXPECT_EQ(true, content::EvalJs(web_contents(),
+                                  "caches.open('main-cache').then(c => !!c)"));
+}
+
+// A real `StorageAccessHandle` obtained in a same-origin subframe still blocks
+// gated storage and SharedWorker accessors in the actor's isolated world.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspTest, StorageAccessHandleBlocked) {
+  ASSERT_TRUE(
+      content::NavigateToURL(web_contents(), GetTestPageUrl("/iframe.html")));
+
+  // Run ExecuteJsTool once to configure ISOLATED_WORLD_ID_ACTOR as restricted,
+  // then stop the task so PermissionContextBase's active-actor guard doesn't
+  // reject requestStorageAccess() before returning a handle.
+  mojom::ActionResultPtr init = RunExecuteJsTool("'ready'");
+  ASSERT_TRUE(init);
+  EXPECT_EQ(init->code, mojom::ActionResultCode::kOk);
+  actor_keyed_service().StopTask(task_id_,
+                                 ActorTask::StoppedReason::kStoppedByUser);
+
+  content::RenderFrameHost* child_frame =
+      content::ChildFrameAt(web_contents()->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(child_frame);
+  EXPECT_EQ(true, content::EvalJs(child_frame, R"(
+              document.requestStorageAccess({all: true})
+                  .then(h => h.caches.keys())
+                  .then(keys => Array.isArray(keys))
+            )"));
+
+  EXPECT_EQ(
+      "SecurityError,SecurityError,SecurityError,SecurityError,SecurityError",
+      content::EvalJs(child_frame, R"(
+              (async () => {
+                const handle = await document.requestStorageAccess({all: true});
+                const trySync = fn => {
+                  try { fn(); return 'allowed'; } catch (e) { return e.name; }
+                };
+                const tryAsync = async fn => {
+                  try { await fn(); return 'allowed'; }
+                  catch (e) { return e.name; }
+                };
+                const workerUrl = URL.createObjectURL(
+                    new Blob([''], {type: 'application/javascript'}));
+                const sharedWorkerRes =
+                    trySync(() => handle.SharedWorker(workerUrl));
+                URL.revokeObjectURL(workerUrl);
+                return [
+                  trySync(() => handle.localStorage),
+                  trySync(() => handle.caches),
+                  // Unlike window.indexedDB, StorageAccessHandle.indexedDB
+                  // throws directly in the getter.
+                  trySync(() => handle.indexedDB),
+                  await tryAsync(() => handle.getDirectory()),
+                  sharedWorkerRes,
+                ].join(',');
+              })()
+            )",
+                      content::EXECUTE_SCRIPT_DEFAULT_OPTIONS,
+                      ISOLATED_WORLD_ID_ACTOR));
+}
+
+// Spawning `Worker` or `SharedWorker` is blocked in the actor's isolated world
+// so scripts cannot escape into an unrestricted worker world.
+IN_PROC_BROWSER_TEST_F(ActorToolsExecuteJsCspTest,
+                       WorkerAndSharedWorkerCreationBlocked) {
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), GetTestPageUrl()));
+
+  mojom::ActionResultPtr result = RunExecuteJsTool(R"(
+    (() => {
+      const url = URL.createObjectURL(
+          new Blob(['self.postMessage("escaped");'],
+                   {type: 'application/javascript'}));
+      const trySync = fn => {
+        try { fn(); return 'allowed'; } catch (e) { return e.name; }
+      };
+      const outcomes = [
+        trySync(() => new Worker(url)),
+        trySync(() => new SharedWorker(url)),
+      ];
+      URL.revokeObjectURL(url);
+      return outcomes;
+    })()
+  )");
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, mojom::ActionResultCode::kOk);
+  EXPECT_EQ(GetResponse(*result), "[\"SecurityError\",\"SecurityError\"]");
+
+  EXPECT_EQ("ok", content::EvalJs(web_contents(), R"(
+              new Promise(resolve => {
+                const url = URL.createObjectURL(
+                    new Blob(['self.postMessage("ok");'],
+                             {type: 'application/javascript'}));
+                const w = new Worker(url);
+                w.onmessage = e => {
+                  w.terminate();
+                  URL.revokeObjectURL(url);
+                  resolve(e.data);
+                };
+              })
+            )"));
 }
 
 }  // namespace actor

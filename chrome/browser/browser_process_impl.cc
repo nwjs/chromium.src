@@ -75,7 +75,6 @@
 #include "chrome/browser/media/webrtc/webrtc_log_uploader.h"
 #include "chrome/browser/metrics/chrome_feature_list_creator.h"
 #include "chrome/browser/metrics/chrome_metrics_service_accessor.h"
-#include "chrome/browser/metrics/chrome_metrics_services_manager_client.h"
 #include "chrome/browser/metrics/metrics_reporting_state.h"
 #include "chrome/browser/net/system_network_context_manager.h"
 #include "chrome/browser/notifications/notification_platform_bridge.h"
@@ -202,10 +201,6 @@
 #include "chrome/browser/webauthn/android/chrome_webauthn_client_android.h"
 #include "components/supervised_user/core/browser/android/android_parental_controls.h"
 #include "components/webauthn/android/webauthn_client_android.h"
-
-namespace chrome_browser_prefs {
-void OnLocalStatePrefsLoaded();
-}  // namespace chrome_browser_prefs
 #else
 #include "chrome/browser/devtools/devtools_auto_opener.h"
 #include "chrome/browser/error_reporting/chrome_js_error_report_processor.h"
@@ -252,7 +247,11 @@ void OnLocalStatePrefsLoaded();
 #endif
 
 #if BUILDFLAG(ENABLE_SESSION_SERVICE)
+#include "chrome/browser/sessions/app_session_service.h"
+#include "chrome/browser/sessions/app_session_service_factory.h"
 #include "chrome/browser/sessions/exit_type_service.h"
+#include "chrome/browser/sessions/session_service.h"
+#include "chrome/browser/sessions/session_service_factory.h"
 #endif
 
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -363,10 +362,6 @@ BrowserProcessImpl::BrowserProcessImpl(StartupData* startup_data)
               *local_state_)),
       metrics_services_manager_(startup_data->chrome_feature_list_creator()
                                     ->TakeMetricsServicesManager()),
-      metrics_services_manager_client_(
-          static_cast<ChromeMetricsServicesManagerClient*>(
-              startup_data->chrome_feature_list_creator()
-                  ->GetMetricsServicesManagerClient())),
 #if BUILDFLAG(IS_ANDROID)
       device_parental_controls_(
           std::make_unique<supervised_user::AndroidParentalControls>()),
@@ -382,7 +377,6 @@ BrowserProcessImpl::BrowserProcessImpl(StartupData* startup_data)
   g_browser_process = this;
 
   CHECK(metrics_services_manager_);
-  CHECK(metrics_services_manager_client_);
 
   features_->Init();
 
@@ -409,11 +403,6 @@ const ui::UnownedUserDataHost& BrowserProcessImpl::GetUnownedUserDataHost()
 void BrowserProcessImpl::Init() {
 #if BUILDFLAG(IS_ANDROID)
   device_parental_controls_->Init();
-#endif
-
-#if BUILDFLAG(IS_CHROMEOS)
-  CHECK(metrics_services_manager_client_);
-  metrics_services_manager_client_->OnCrosSettingsCreated();
 #endif
 
   download_status_updater_ = std::make_unique<DownloadStatusUpdater>();
@@ -525,10 +514,6 @@ void BrowserProcessImpl::Init() {
 
   MigrateObsoleteLocalStatePrefs(local_state());
   pref_change_registrar_.Init(local_state());
-
-#if BUILDFLAG(IS_ANDROID)
-  chrome_browser_prefs::OnLocalStatePrefsLoaded();
-#endif
 
   // Initialize the notification for the default browser setting policy.
   pref_change_registrar_.Add(
@@ -648,7 +633,6 @@ void BrowserProcessImpl::StartTearDown() {
   CHECK(IsShuttingDown(), base::NotFatalUntil::M162);
 
   features_->PostMainMessageLoopRun();
-  metrics_services_manager_client_ = nullptr;
   metrics_services_manager_.reset();
   intranet_redirect_detector_.reset();
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
@@ -900,21 +884,37 @@ void RequestProxyResolvingSocketFactory(
 }  // namespace
 
 void BrowserProcessImpl::EndSession() {
-  // Mark all the profiles as clean.
-  ProfileManager* pm = profile_manager();
   scoped_refptr<RundownTaskCounter> rundown_counter =
       base::MakeRefCounted<RundownTaskCounter>();
-  for (Profile* profile : pm->GetLoadedProfiles()) {
+
+  // `pm` is null if the session ends once StartTearDown() has started
+  // destroying the ProfileManager (e.g., a non-queued WM_ENDSESSION is
+  // dispatched within StartTearDown()). Destroyed profiles schedule their own
+  // pref writes, which are not waited for here.
+  if (ProfileManager* pm = profile_manager(); pm) {
+    // Mark all the profiles as clean.
+    for (Profile* profile : pm->GetLoadedProfiles()) {
 #if BUILDFLAG(ENABLE_SESSION_SERVICE)
-    ExitTypeService* exit_type_service =
-        ExitTypeService::GetInstanceForProfile(profile);
-    if (exit_type_service) {
-      exit_type_service->SetCurrentSessionExitType(ExitType::kForcedShutdown);
-    }
+      ExitTypeService* exit_type_service =
+          ExitTypeService::GetInstanceForProfile(profile);
+      if (exit_type_service) {
+        exit_type_service->SetCurrentSessionExitType(ExitType::kForcedShutdown);
+      }
+      // Session commands are normally written on a timer, which won't fire
+      // before the process is terminated.
+      if (SessionService* session_service =
+              SessionServiceFactory::GetForProfileIfExisting(profile)) {
+        session_service->SaveNow(rundown_counter->GetRundownClosure());
+      }
+      if (AppSessionService* app_session_service =
+              AppSessionServiceFactory::GetForProfileIfExisting(profile)) {
+        app_session_service->SaveNow(rundown_counter->GetRundownClosure());
+      }
 #endif
-    if (profile->GetPrefs()) {
-      profile->GetPrefs()->CommitPendingWrite(
-          base::OnceClosure(), rundown_counter->GetRundownClosure());
+      if (profile->GetPrefs()) {
+        profile->GetPrefs()->CommitPendingWrite(
+            base::OnceClosure(), rundown_counter->GetRundownClosure());
+      }
     }
   }
 
@@ -922,17 +922,20 @@ void BrowserProcessImpl::EndSession() {
   metrics::MetricsService* metrics = g_browser_process->metrics_service();
   if (metrics) {
     metrics->LogCleanShutdown();
-#if !BUILDFLAG(IS_CHROMEOS)
-    // The MetricsService may update Local State prefs in memory without
-    // writing the updated prefs to disk, so schedule a Local State write now.
-    //
-    // Do not schedule a write on ChromeOS because writing to disk multiple
-    // times during shutdown was causing shutdown problems. See
-    // crbug.com/41062061.
-    local_state_->CommitPendingWrite(base::OnceClosure(),
-                                     rundown_counter->GetRundownClosure());
-#endif
   }
+#if !BUILDFLAG(IS_CHROMEOS)
+  // The MetricsService may update Local State prefs in memory without
+  // writing the updated prefs to disk, so schedule a Local State write now.
+  // Also needed if the session ends within StartTearDown() (e.g., a non-queued
+  // WM_ENDSESSION is dispatched there): earlier Local State commits are not
+  // waited for, and the process is terminated right after this.
+  //
+  // Do not schedule a write on ChromeOS because writing to disk multiple
+  // times during shutdown was causing shutdown problems. See
+  // crbug.com/41062061.
+  local_state_->CommitPendingWrite(base::OnceClosure(),
+                                   rundown_counter->GetRundownClosure());
+#endif
 
   // This wait is legitimate and necessary on Windows, since the process will
   // be terminated soon.
@@ -1553,8 +1556,9 @@ void BrowserProcessImpl::CreateNetworkQualityObserver() {
 void BrowserProcessImpl::OnKeepAliveRestartStateChanged(bool can_restart) {}
 
 void BrowserProcessImpl::CreateProfileManager() {
-  CHECK(!created_profile_manager_ && !profile_manager_,
-        base::NotFatalUntil::M162);
+  // TODO(crbug.com/592176425): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!created_profile_manager_ && !profile_manager_);
   created_profile_manager_ = true;
 
   base::FilePath user_data_dir;

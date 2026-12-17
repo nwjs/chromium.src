@@ -23,6 +23,7 @@
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/mojo/heap_mojo_remote.h"
 #include "third_party/blink/renderer/platform/mojo/heap_mojo_wrapper_mode.h"
+#include "third_party/blink/renderer/platform/timer.h"
 #include "third_party/blink/renderer/platform/wtf/forward.h"
 
 namespace blink {
@@ -95,6 +96,14 @@ class XRFrameProvider final : public GarbageCollected<XRFrameProvider> {
     return layer_manager_.get();
   }
 
+  // Only bound if the device lets the page control its frame rate.
+  device::mojom::blink::XRFrameRateController* frame_rate_controller() {
+    if (!frame_rate_controller_.is_bound()) {
+      return nullptr;
+    }
+    return frame_rate_controller_.get();
+  }
+
   // Adds an ImmersiveSessionObserver. Observers will be automatically removed
   // by Oilpan when they are destroyed, and their WeakMember becomes null.
   void AddImmersiveSessionObserver(ImmersiveSessionObserver*);
@@ -131,7 +140,7 @@ class XRFrameProvider final : public GarbageCollected<XRFrameProvider> {
 
   // Sends the frame data to the requesting sessions for calculating
   // diagnostics.
-  void SendFrameData();
+  void SendFrameData(TimerBase*);
   void OnTransferComplete(bool succeeded,
                           const Vector<device::LayerId>& layer_ids);
   void OnRenderComplete();
@@ -195,6 +204,8 @@ class XRFrameProvider final : public GarbageCollected<XRFrameProvider> {
   Vector<XRSharedImageData> shared_images_;
 
   HeapMojoRemote<device::mojom::blink::XRLayerManager> layer_manager_;
+  HeapMojoRemote<device::mojom::blink::XRFrameRateController>
+      frame_rate_controller_;
 
   bool last_has_focus_ = false;
 
@@ -204,7 +215,7 @@ class XRFrameProvider final : public GarbageCollected<XRFrameProvider> {
   AverageTimer submit_frame_time_;
 
   base::TimeTicks last_frame_statistics_sent_time_;
-  base::RepeatingTimer repeating_timer_;
+  HeapTaskRunnerTimer<XRFrameProvider> repeating_timer_;
 
   // Any layer has been changed since last frame.
   bool any_layer_changed_ = false;

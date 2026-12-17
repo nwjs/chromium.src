@@ -42,11 +42,9 @@ COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
 BASE_DECLARE_FEATURE_PARAM(std::string, kMaskedDomainListExperimentalVersion);
 COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
 BASE_DECLARE_FEATURE_PARAM(bool, kSplitMaskedDomainList);
-COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
-BASE_DECLARE_FEATURE(kMdnsResponderGeneratedNameListing);
 
 COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
-BASE_DECLARE_FEATURE(kOpaqueResponseBlockingErrorsForAllFetches);
+BASE_DECLARE_FEATURE(kOrbSniffersInRust);
 
 COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
 BASE_DECLARE_FEATURE(kAcceptCHFrame);
@@ -64,9 +62,6 @@ BASE_DECLARE_FEATURE_PARAM(bool, kAcceptCHOffloadForSubframe);
 COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
 BASE_DECLARE_FEATURE(kCorsNonWildcardRequestHeadersSupport);
 
-COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
-BASE_DECLARE_FEATURE(kCorsPreflightCacheKeyTaintedOrigin);
-
 // When enabled, disallows treating 'Intervention' as a CORS-safelisted header
 // in network/CORS checks (aligning with WHATWG Fetch) and stops attaching the
 // outgoing 'Intervention' HTTP request header to document.write intervention
@@ -76,13 +71,6 @@ BASE_DECLARE_FEATURE(kDisallowInterventionInCorsSafelistedHeaders);
 
 COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
 BASE_DECLARE_FEATURE(kOmitCorsClientCert);
-
-COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
-BASE_DECLARE_FEATURE(kReduceAcceptLanguage);
-COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
-BASE_DECLARE_FEATURE(kReduceAcceptLanguageHTTP);
-COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
-BASE_DECLARE_FEATURE_PARAM(base::TimeDelta, kReduceAcceptLanguageCacheDuration);
 
 COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
 BASE_DECLARE_FEATURE(kLocalNetworkAccessChecks);
@@ -385,9 +373,6 @@ BASE_DECLARE_FEATURE(kDirectSocketsUdpSendRequireMulticastPermissionPolicy);
 COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
 BASE_DECLARE_FEATURE(kBrowserInitiatedFileUploadValidation);
 
-COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
-BASE_DECLARE_FEATURE(kSafeRevalidation);
-
 // When enabled, binds URLLoaderFactory Mojo receiver to a high priority task
 // runner.
 COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
@@ -417,7 +402,7 @@ BASE_DECLARE_FEATURE(kPrewarmCryptbase);
 
 // Rate-limits cross-process `ProxyConfigPollerClient::OnLazyProxyConfigPoll()`
 // IPCs sent from `ProxyConfigServiceMojo::OnLazyPoll()` during network activity
-// on polling platforms (Windows and iOS), avoiding redundant Browser IO and UI
+// on polling platforms (just Windows), avoiding redundant Browser IO and UI
 // thread wakeups during page-load request bursts that
 // `PollingProxyConfigService` would discard within its 10-second polling
 // interval.
@@ -435,6 +420,36 @@ COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
 BASE_DECLARE_FEATURE(kDnsHostMappingExperiment);
 COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
 BASE_DECLARE_FEATURE_PARAM(std::string, kDnsHostMappingExperimentRules);
+
+// When enabled, the latency and throughputs of network conditions (e.g. those
+// that DevTools emulates) are applied at the socket layer, so that TCP and TLS
+// handshakes, HTTP/2 prioritization and congestion control experience them,
+// instead of to requests' responses. Their offline emulation still applies at
+// the request level.
+//
+// This feature must not be enabled by default before URL pattern support lands
+// for socket-layer throttling: until then, rules with a URL pattern can only
+// emulate offline, and DevTools clients that throttle requests by URL pattern
+// would break.
+COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
+BASE_DECLARE_FEATURE(kSocketLayerNetworkThrottling);
+
+// When enabled, clearing session-only cookies (e.g. on exit) also deletes
+// partitioned cookies whose partition's top-level site is session-only, even
+// if the cookie's own domain is allowed to persist. See crbug.com/502262216.
+COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
+BASE_DECLARE_FEATURE(kClearPartitionedCookiesOnExitByTopLevelSite);
+
+// When enabled, enforces Storage Access API context restrictions (such as
+// `is_storage_access_potentially_allowed` checks in the Network Service and the
+// `storage-access` Permissions Policy on navigations).
+COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
+BASE_DECLARE_FEATURE(kEnforceStorageAccessApiRestrictions);
+
+// Stages `NetToMojoPendingBuffer` writes in a heap buffer before copying
+// committed bytes into the Mojo data pipe buffer on completion.
+COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
+BASE_DECLARE_FEATURE(kStageNetToMojoBuffer);
 
 }  // namespace network::features
 

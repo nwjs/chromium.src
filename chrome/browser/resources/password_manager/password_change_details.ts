@@ -4,9 +4,9 @@
 
 import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
-import './checkup_list_item.js';
 import './prefs/pref_toggle_button.js';
 
+import type {CrIconButtonElement} from 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
@@ -14,16 +14,17 @@ import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import {getCss} from './password_change_details.css.js';
 import {getHtml} from './password_change_details.html.js';
 import type {Route} from './router.js';
-import {Page, RouteObserverMixinLit, Router} from './router.js';
+import {Page, RouteObserverMixin, Router} from './router.js';
 
 export interface PasswordChangeDetailsElement {
   $: {
-    back: HTMLElement,
+    back: CrIconButtonElement,
+    descriptionHeader: HTMLElement,
   };
 }
 
 const PasswordChangeDetailsElementBase =
-    I18nMixinLit(RouteObserverMixinLit(CrLitElement));
+    I18nMixinLit(RouteObserverMixin(CrLitElement));
 
 export class PasswordChangeDetailsElement extends
     PasswordChangeDetailsElementBase {
@@ -39,15 +40,7 @@ export class PasswordChangeDetailsElement extends
     return getHtml.bind(this)();
   }
 
-  static override get properties() {
-    return {
-      isPasswordChangeWithPrivateInferenceLoginCheckEnabled_: {
-        type: Boolean,
-      },
-    };
-  }
-
-  protected accessor isPasswordChangeWithPrivateInferenceLoginCheckEnabled_:
+  protected readonly isPasswordChangeWithPrivateInferenceLoginCheckEnabled_:
       boolean = loadTimeData.getBoolean(
           'isPasswordChangeWithPrivateInferenceLoginCheckEnabled');
 

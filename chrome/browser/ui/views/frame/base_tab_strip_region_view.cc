@@ -32,6 +32,7 @@
 #include "chrome/browser/ui/views/tabs/common/tab_strip_view.h"
 #include "chrome/browser/ui/views/tabs/common/tab_view.h"
 #include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h"
+#include "chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h"
 #include "chrome/browser/ui/views/tabs/shared/tab_strip_observer.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tabs/public/tab_group.h"
@@ -41,6 +42,7 @@
 #include "ui/base/dragdrop/os_exchange_data.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/display/screen.h"
+#include "ui/gfx/geometry/outsets.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_utils.h"
@@ -117,7 +119,8 @@ BaseTabStripRegionView::~BaseTabStripRegionView() {
   on_active_tab_changed_subscription_.reset();
 
   if (root_node_) {
-    root_node_->Deinitialize();
+    // Reset() (rather than just Deinitialize()) also destroys the TabStripView.
+    root_node_->Reset();
     root_node_->SetController(nullptr);
   }
   tab_strip_controller_.reset();
@@ -332,6 +335,34 @@ TabDragContext* BaseTabStripRegionView::GetDragContext() {
   return drag_handler_ ? drag_handler_->GetDragContext() : nullptr;
 }
 
+TabDragTarget* BaseTabStripRegionView::GetTabDragTarget(
+    const gfx::Point& point_in_screen) {
+  if (!drag_handler_) {
+    return nullptr;
+  }
+  gfx::Rect tab_strip_draggable_bounds = GetTabStripDraggableBounds();
+  if (tab_strip_draggable_bounds.IsEmpty()) {
+    return nullptr;
+  }
+  if (orientation_ == TabStripOrientation::kHorizontal) {
+    // Apply vertical detach magnetism in the horizontal orientation so dragging
+    // slightly above or below the strip doesn't immediately detach.
+    tab_strip_draggable_bounds.Outset(
+        gfx::Outsets::VH(TabDragController::kVerticalDetachMagnetism, 0));
+  }
+  if (!tab_strip_draggable_bounds.Contains(point_in_screen)) {
+    return nullptr;
+  }
+
+  // Note: if the drag has not attached to this tab strip yet, it doesn't matter
+  // which container is used because the first drag loop iteration just attaches
+  // it.
+  if (drag_handler_->IsDraggingPinnedTabs()) {
+    return &GetPinnedTabsContainer()->GetTabDragTarget(point_in_screen);
+  }
+  return &GetUnpinnedTabsContainer()->GetTabDragTarget(point_in_screen);
+}
+
 std::optional<BrowserRootView::DropIndex> BaseTabStripRegionView::GetDropIndex(
     const ui::DropTargetEvent& event) {
   // Check pinned tabs.
@@ -340,17 +371,20 @@ std::optional<BrowserRootView::DropIndex> BaseTabStripRegionView::GetDropIndex(
     gfx::Point loc_in_pinned = views::View::ConvertPointToTarget(
         this, pinned_container, event.location());
     if (orientation_ == TabStripOrientation::kHorizontal) {
-      if (loc_in_pinned.x() < 0) {
-        return pinned_container->GetLinkDropIndex(gfx::Point(0, 0));
-      } else if (loc_in_pinned.x() >= 0 &&
-                 loc_in_pinned.x() < pinned_container->width()) {
+      const int logical_x =
+          pinned_container->GetMirroredXInView(loc_in_pinned.x());
+      if (logical_x < 0) {
+        return pinned_container->GetLinkDropIndex(
+            gfx::Point(pinned_container->GetMirroredXInView(0), 0));
+      } else if (logical_x < pinned_container->width()) {
         return pinned_container->GetLinkDropIndex(loc_in_pinned);
       }
     } else {
       // If the point is above the pinned container, return the beginning of the
       // container.
       if (loc_in_pinned.y() < 0) {
-        return pinned_container->GetLinkDropIndex(gfx::Point(0, 0));
+        return pinned_container->GetLinkDropIndex(
+            gfx::Point(pinned_container->GetMirroredXInView(0), 0));
       } else if (loc_in_pinned.y() >= 0 &&
                  loc_in_pinned.y() < pinned_container->height()) {
         return pinned_container->GetLinkDropIndex(loc_in_pinned);
@@ -364,10 +398,12 @@ std::optional<BrowserRootView::DropIndex> BaseTabStripRegionView::GetDropIndex(
     gfx::Point loc_in_unpinned = views::View::ConvertPointToTarget(
         this, unpinned_container, event.location());
     if (orientation_ == TabStripOrientation::kHorizontal) {
-      if (loc_in_unpinned.x() < 0) {
-        return unpinned_container->GetLinkDropIndex(gfx::Point(0, 0));
-      } else if (loc_in_unpinned.x() >= 0 &&
-                 loc_in_unpinned.x() < unpinned_container->width()) {
+      const int logical_x =
+          unpinned_container->GetMirroredXInView(loc_in_unpinned.x());
+      if (logical_x < 0) {
+        return unpinned_container->GetLinkDropIndex(
+            gfx::Point(unpinned_container->GetMirroredXInView(0), 0));
+      } else if (logical_x < unpinned_container->width()) {
         return unpinned_container->GetLinkDropIndex(loc_in_unpinned);
       }
     } else {
@@ -385,8 +421,9 @@ std::optional<BrowserRootView::DropIndex> BaseTabStripRegionView::GetDropIndex(
   // If it's at the end, return the end of the unpinned container.
   if (unpinned_container) {
     if (orientation_ == TabStripOrientation::kHorizontal) {
-      return unpinned_container->GetLinkDropIndex(
-          gfx::Point(unpinned_container->width(), 0));
+      return unpinned_container->GetLinkDropIndex(gfx::Point(
+          unpinned_container->GetMirroredXInView(unpinned_container->width()),
+          0));
     } else {
       return unpinned_container->GetLinkDropIndex(
           gfx::Point(0, unpinned_container->height()));
@@ -493,25 +530,6 @@ gfx::Rect BaseTabStripRegionView::GetLinkDropBoundsForTesting(
   return GetLinkDropBounds(drop_index, direction);  // IN-TEST
 }
 
-TabDragTarget* BaseTabStripRegionView::GetTabDragTarget(
-    const gfx::Point& point_in_screen) {
-  if (!drag_handler_) {
-    return nullptr;
-  }
-  gfx::Rect tab_strip_draggable_bounds = GetTabStripDraggableBounds();
-  if (!tab_strip_draggable_bounds.Contains(point_in_screen)) {
-    return nullptr;
-  }
-
-  // Note: if the drag has not attached to this tab strip yet, it doesn't matter
-  // which container is used because the first drag loop iteration just attaches
-  // it.
-  if (drag_handler_->IsDraggingPinnedTabs()) {
-    return &GetPinnedTabsContainer()->GetTabDragTarget(point_in_screen);
-  }
-  return &GetUnpinnedTabsContainer()->GetTabDragTarget(point_in_screen);
-}
-
 views::View* BaseTabStripRegionView::SetTabStripView(
     std::unique_ptr<views::View> view) {
   tab_strip_view_ = views::AsViewClass<TabStripView>(view.get());
@@ -609,7 +627,9 @@ void BaseTabStripRegionView::OnChildrenRemoved() {
   tab_strip_view_->OnChildrenRemoved();
 }
 
-void BaseTabStripRegionView::OnChildMoved(TabCollectionNode* moved_node) {
+void BaseTabStripRegionView::OnChildMoved(
+    TabCollectionNode* moved_node,
+    const TabCollectionNode* src_parent_node) {
   hover_tab_selector_->CancelTabTransition();
   tab_strip_view_->OnChildMoved(moved_node);
 }

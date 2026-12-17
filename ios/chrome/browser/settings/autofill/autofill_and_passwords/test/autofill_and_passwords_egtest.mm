@@ -10,11 +10,12 @@
 #import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
 #import "ios/chrome/browser/authentication/ui_bundled/cells/signin_promo_view_constants.h"
-#import "ios/chrome/browser/autofill/ui_bundled/autofill_app_interface.h"
+#import "ios/chrome/browser/autofill/test/autofill_app_interface.h"
 #import "ios/chrome/browser/device_reauth/test/reauthentication_app_interface.h"
 #import "ios/chrome/browser/settings/autofill/autofill_ai/public/autofill_ai_settings_constants.h"
+#import "ios/chrome/browser/settings/autofill/autofill_and_passwords/public/autofill_and_passwords_constants.h"
+#import "ios/chrome/browser/settings/password/public/passwords_table_view_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/autofill/autofill_settings_constants.h"
-#import "ios/chrome/browser/settings/ui_bundled/password/passwords_table_view_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_root_table_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_table_view_controller_constants.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
@@ -109,8 +110,8 @@
       grey_allOf(grey_accessibilityID(cellID), grey_interactable(), nil);
   [[[EarlGrey selectElementWithMatcher:interactableCellMatcher]
          usingSearchAction:grey_scrollInDirection(kGREYDirectionDown, 150)
-      onElementWithMatcher:grey_allOf(grey_kindOfClass([UITableView class]),
-                                      grey_sufficientlyVisible(), nil)]
+      onElementWithMatcher:chrome_test_util::
+                               AutofillAndPasswordsTableViewMatcher()]
       performAction:grey_tap()];
   for (id<GREYMatcher> matcher in matchers) {
     [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:matcher];
@@ -119,8 +120,9 @@
       selectElementWithMatcher:chrome_test_util::SettingsMenuBackButton()]
       performAction:grey_tap()];
 
-  [ChromeEarlGrey
-      waitForUIElementToAppearWithMatcher:grey_accessibilityID(cellID)];
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      chrome_test_util::AutofillAndPasswordsTableViewMatcher()];
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:interactableCellMatcher];
 }
 
 // Tests that the sign-in promo is visible on the Autofill and Passwords page
@@ -226,7 +228,7 @@
 }
 
 // Tests navigating to each subpage from "Autofill and passwords" and verifies
-// that each correct target page opens with the expected title and elements.
+// that each correct target page opens with the expected elements.
 - (void)testNavigateToAllSubpages {
   [ReauthenticationAppInterface mockReauthenticationModuleCanAttempt:YES];
   [ReauthenticationAppInterface mockReauthenticationModuleExpectedResult:
@@ -235,57 +237,56 @@
   [self openAutofillAndPasswordsSettings];
 
   // 1. Password Manager.
-  [self openAndCloseSubpageWithCellID:kSettingsPasswordsCellId
+  [self openAndCloseSubpageWithCellID:kAutofillAndPasswordsPasswordsCellId
                   subpageViewMatchers:@[ grey_accessibilityID(
                                           kPasswordsTableViewID) ]];
 
   // 2. Payments.
-  [self openAndCloseSubpageWithCellID:kSettingsPaymentMethodsCellId
+  [self openAndCloseSubpageWithCellID:kAutofillAndPasswordsPaymentMethodsCellId
                   subpageViewMatchers:@[
                     grey_accessibilityID(kAutofillCreditCardTableViewId),
-                    grey_text(
-                        l10n_util::GetNSString(IDS_AUTOFILL_PAYMENTS_TITLE)),
                   ]];
 
   // 3. Contact info.
-  [self openAndCloseSubpageWithCellID:kSettingsAddressesAndMoreCellId
+  [self openAndCloseSubpageWithCellID:kAutofillAndPasswordsContactInfoCellId
                   subpageViewMatchers:@[
                     grey_accessibilityID(kAutofillProfileTableViewID),
-                    grey_text(l10n_util::GetNSString(
-                        IDS_AUTOFILL_CONTACT_INFO_TITLE)),
                   ]];
 
   // 4. Identity docs.
-  [self openAndCloseSubpageWithCellID:kSettingsIdentityDocsCellId
+  [self openAndCloseSubpageWithCellID:kAutofillAndPasswordsIdentityDocsCellId
                   subpageViewMatchers:@[
-                    grey_text(l10n_util::GetNSString(
-                        IDS_AUTOFILL_IDENTITY_DOCS_TITLE)),
+                    grey_allOf(
+                        grey_text(l10n_util::GetNSString(
+                            IDS_AUTOFILL_IDENTITY_DOCS_OPT_IN_TOGGLE_LABEL)),
+                        grey_kindOfClass([UILabel class]), nil),
                   ]];
 
   // 5. Travel.
-  [self
-      openAndCloseSubpageWithCellID:kSettingsTravelInfoCellId
-                subpageViewMatchers:@[
-                  grey_text(l10n_util::GetNSString(IDS_AUTOFILL_TRAVEL_TITLE)),
-                ]];
+  [self openAndCloseSubpageWithCellID:kAutofillAndPasswordsTravelInfoCellId
+                  subpageViewMatchers:@[
+                    grey_allOf(grey_text(l10n_util::GetNSString(
+                                   IDS_AUTOFILL_TRAVEL_OPT_IN_TOGGLE_LABEL)),
+                               grey_kindOfClass([UILabel class]), nil),
+                  ]];
 
   // 6. Shopping.
-  [self openAndCloseSubpageWithCellID:kSettingsShoppingInfoCellId
+  [self openAndCloseSubpageWithCellID:kAutofillAndPasswordsShoppingInfoCellId
                   subpageViewMatchers:@[
-                    grey_text(
-                        l10n_util::GetNSString(IDS_AUTOFILL_SHOPPING_TITLE)),
+                    grey_allOf(grey_text(l10n_util::GetNSString(
+                                   IDS_AUTOFILL_SHOPPING_OPT_IN_TOGGLE_LABEL)),
+                               grey_kindOfClass([UILabel class]), nil),
                   ]];
 
   // 7. Autofill Settings.
-  [self openAndCloseSubpageWithCellID:kSettingsAutofillSettingsCellId
-                  subpageViewMatchers:@[
-                    chrome_test_util::TableViewSwitchCell(
-                        kEnhancedAutofillSwitchViewId,
-                        /*is_toggled_on=*/NO,
-                        /*is_enabled=*/YES),
-                    grey_text(l10n_util::GetNSString(
-                        IDS_IOS_SETTINGS_AUTOFILL_SETTINGS)),
-                  ]];
+  [self
+      openAndCloseSubpageWithCellID:kAutofillAndPasswordsAutofillSettingsCellId
+                subpageViewMatchers:@[
+                  chrome_test_util::TableViewSwitchCell(
+                      kEnhancedAutofillSwitchViewId,
+                      /*is_toggled_on=*/NO,
+                      /*is_enabled=*/YES),
+                ]];
 }
 
 // Tests that viewing and editing sensitive Autofill AI data (e.g. Redress
@@ -307,14 +308,22 @@
   [self openAutofillAndPasswordsSettings];
 
   // Tap Travel row.
-  [[EarlGrey
-      selectElementWithMatcher:grey_accessibilityID(kSettingsTravelInfoCellId)]
+  id<GREYMatcher> travelCellMatcher =
+      grey_allOf(grey_accessibilityID(kAutofillAndPasswordsTravelInfoCellId),
+                 grey_interactable(), nil);
+  [[[EarlGrey selectElementWithMatcher:travelCellMatcher]
+         usingSearchAction:grey_scrollInDirection(kGREYDirectionDown, 150)
+      onElementWithMatcher:chrome_test_util::
+                               AutofillAndPasswordsTableViewMatcher()]
       performAction:grey_tap()];
 
   // Wait for saved entity item to appear in Travel view.
-  id<GREYMatcher> entityCellMatcher = grey_allOf(
-      grey_accessibilityLabel(ownerName), grey_sufficientlyVisible(), nil);
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:entityCellMatcher];
+  id<GREYMatcher> entityCellMatcher =
+      grey_allOf(grey_accessibilityLabel(ownerName),
+                 grey_ancestor(grey_kindOfClass([UITableView class])),
+                 grey_interactable(), nil);
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:entityCellMatcher];
 
   // Tap the saved sensitive entity item.
   [[EarlGrey selectElementWithMatcher:entityCellMatcher]
@@ -323,12 +332,14 @@
   // Wait for entity edit view transition to complete.
   id<GREYMatcher> editTableViewMatcher =
       grey_accessibilityID(kAutofillAIEntityEditTableViewId);
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:editTableViewMatcher];
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:editTableViewMatcher];
 
   // Wait for the Edit toolbar button to appear and become interactable.
   id<GREYMatcher> editButtonMatcher =
       chrome_test_util::SettingsToolbarEditButton();
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:editButtonMatcher];
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:editButtonMatcher];
   [[EarlGrey selectElementWithMatcher:editButtonMatcher]
       performAction:grey_tap()];
 
@@ -337,9 +348,8 @@
   // Verify that reauthentication succeeded and the Done button is shown.
   id<GREYMatcher> doneButtonMatcher =
       grey_accessibilityID(kSettingsToolbarEditDoneButtonId);
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:doneButtonMatcher];
-  [[EarlGrey selectElementWithMatcher:doneButtonMatcher]
-      assertWithMatcher:grey_sufficientlyVisible()];
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:doneButtonMatcher];
 
   // Tap Done button to finish editing.
   [[EarlGrey selectElementWithMatcher:doneButtonMatcher]
@@ -351,14 +361,19 @@
       performAction:grey_tap()];
 
   // Wait for Travel screen to finish rendering before tapping back again.
-  id<GREYMatcher> travelTitleMatcher =
-      grey_text(l10n_util::GetNSString(IDS_AUTOFILL_TRAVEL_TITLE));
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:travelTitleMatcher];
+  id<GREYMatcher> travelToggleMatcher = grey_allOf(
+      grey_text(
+          l10n_util::GetNSString(IDS_AUTOFILL_TRAVEL_OPT_IN_TOGGLE_LABEL)),
+      grey_kindOfClass([UILabel class]), nil);
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:travelToggleMatcher];
 
   // Pop back to Autofill and Passwords screen.
   [[EarlGrey
       selectElementWithMatcher:chrome_test_util::SettingsMenuBackButton()]
       performAction:grey_tap()];
+  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                      chrome_test_util::AutofillAndPasswordsTableViewMatcher()];
 }
 
 // Tests that failing local authentication when opening Password Manager from
@@ -374,10 +389,11 @@
   [self openAutofillAndPasswordsSettings];
 
   // Tap on Password Manager row.
-  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
-                      grey_accessibilityID(kSettingsPasswordsCellId)];
-  [[EarlGrey
-      selectElementWithMatcher:grey_accessibilityID(kSettingsPasswordsCellId)]
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:
+          grey_accessibilityID(kAutofillAndPasswordsPasswordsCellId)];
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                          kAutofillAndPasswordsPasswordsCellId)]
       performAction:grey_tap()];
 
   // Password Manager should be covered until successful reauthentication.
@@ -402,10 +418,11 @@
                                     ReauthenticationResult::kSuccess];
   [ReauthenticationAppInterface mockReauthenticationModuleShouldSkipReAuth:YES];
 
-  [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
-                      grey_accessibilityID(kSettingsPasswordsCellId)];
-  [[EarlGrey
-      selectElementWithMatcher:grey_accessibilityID(kSettingsPasswordsCellId)]
+  [ChromeEarlGrey
+      waitForSufficientlyVisibleElementWithMatcher:
+          grey_accessibilityID(kAutofillAndPasswordsPasswordsCellId)];
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(
+                                          kAutofillAndPasswordsPasswordsCellId)]
       performAction:grey_tap()];
   [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
                       chrome_test_util::PasswordsTableViewMatcher()];

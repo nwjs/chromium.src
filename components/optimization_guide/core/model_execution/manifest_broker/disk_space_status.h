@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "base/byte_size.h"
+#include "base/feature_list.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
@@ -16,6 +17,37 @@
 #include "components/optimization_guide/core/model_execution/manifest_broker/manifest_asset_manager_delegate.h"
 
 namespace optimization_guide {
+
+// Whether on-device model session creation is gated on sufficient disk space to
+// build execution caches.
+BASE_DECLARE_FEATURE(kOnDeviceModelCachesDiskSpaceCheck);
+
+// The disk space required for on-device model install.
+inline constexpr base::ByteSize kDiskSpaceRequiredForOnDeviceModelInstall =
+    base::GiB(20);
+
+// The disk space required to retain the on-device model.
+inline constexpr base::ByteSize kDiskSpaceRequiredForOnDeviceModelRetain =
+    base::GiB(5);
+
+// Whether there is enough free disk space to allow on-device model
+// installation.
+inline constexpr bool IsFreeDiskSpaceSufficientForOnDeviceModelInstall(
+    base::ByteSize free_disk_space_bytes) {
+  return kDiskSpaceRequiredForOnDeviceModelInstall <= free_disk_space_bytes;
+}
+
+// Whether there is too little disk space to retain the on-device model
+// installation.
+inline constexpr bool IsFreeDiskSpaceTooLowForOnDeviceModelInstall(
+    base::ByteSize free_disk_space_bytes) {
+  return kDiskSpaceRequiredForOnDeviceModelRetain >= free_disk_space_bytes;
+}
+
+// Whether there is too little disk space to build caches for the
+// on-device model installed.
+bool IsFreeDiskSpaceTooLowForOnDeviceModelCachesBuild(
+    base::ByteSize free_disk_space_bytes);
 
 // Tracks the available free disk space, its freshness TTL, and pending
 // evaluation callbacks.
@@ -36,7 +68,6 @@ class DiskSpaceStatus {
   bool IsFresh() const;
   bool IsEvaluationPending() const { return evaluation_pending_; }
   bool IsSufficientForOnDemandInstall() const;
-  bool IsSufficientForBackgroundInstall() const;
   std::optional<base::ByteSize> free_space() const { return free_space_; }
 
  private:

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/check_is_test.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
@@ -80,7 +81,7 @@ class BookmarksPageHandler::BookmarkContextMenu
   explicit BookmarkContextMenu(
       BrowserWindowInterface* browser_window,
       base::WeakPtr<TopChromeWebUIController::Embedder> embedder,
-      std::vector<raw_ptr<const bookmarks::BookmarkNode, VectorExperimental>>
+      std::vector<raw_ptr<const bookmarks::BookmarkNode, DanglingUntriaged>>
           bookmarks,
       const side_panel::mojom::ActionSource& source,
       commerce::ShoppingListContextMenuController* shopping_list_controller,
@@ -192,16 +193,16 @@ class BookmarksPageHandler::BookmarkContextMenu
   std::unique_ptr<BookmarkContextMenuController> controller_;
   raw_ptr<commerce::ShoppingListContextMenuController>
       shopping_list_controller_;
-  std::vector<raw_ptr<const bookmarks::BookmarkNode, VectorExperimental>>
+  std::vector<raw_ptr<const bookmarks::BookmarkNode, DanglingUntriaged>>
       bookmarks_;
 };
 
 namespace {
 
-std::vector<raw_ptr<const bookmarks::BookmarkNode, VectorExperimental>>
+std::vector<raw_ptr<const bookmarks::BookmarkNode, DanglingUntriaged>>
 BookmarksFromNodeIds(const std::vector<int64_t> node_ids,
                      bookmarks::BookmarkModel* bookmark_model) {
-  std::vector<raw_ptr<const bookmarks::BookmarkNode, VectorExperimental>>
+  std::vector<raw_ptr<const bookmarks::BookmarkNode, DanglingUntriaged>>
       bookmarks = {};
   for (const int64_t id : node_ids) {
     const bookmarks::BookmarkNode* bookmark =
@@ -309,23 +310,19 @@ std::vector<int64_t> GetBookmarkIDsFromSidePanelIDs(
   return node_ids;
 }
 
-// Will return `std::nullopt` if `side_panel_id` does not correspond to a
-// permanent node special ID or is not an actual int64 id. Invalid inputs should
-// result in no-ops.
+// Returns `std::nullopt` when `side_panel_id` is neither a permanent folder
+// special ID nor a valid int64 node ID, when `bookmark_merged_surface` is not
+// loaded, when the managed permanent folder has no `managed_node()`, or when
+// the resolved node is missing, not a folder, or the root node. Invalid inputs
+// should result in no-ops.
 std::optional<BookmarkParentFolder> GetBookmarkParentFolderFromSidePanel(
     const BookmarkMergedSurfaceService& bookmark_merged_surface,
     const std::string& side_panel_id) {
-  // Permanent folders have a special string ID.
   std::optional<BookmarkParentFolder> side_panel_permanent_parent_folder =
       GetBookmarkSidePanelPermanentParentFolder(side_panel_id);
-  if (side_panel_permanent_parent_folder.has_value()) {
-    return side_panel_permanent_parent_folder.value();
-  }
-
-  // A regular folder should have a valid int64 node ID.
   int64_t folder_id = 0;
-  // Conversion check validity.
-  if (!base::StringToInt64(side_panel_id, &folder_id)) {
+  if (!side_panel_permanent_parent_folder.has_value() &&
+      !base::StringToInt64(side_panel_id, &folder_id)) {
     if (mojo::IsInMessageDispatch()) {
       mojo::ReportBadMessage(
           "Unsupported conversion: side_panel_id should either be a permanent "
@@ -334,8 +331,26 @@ std::optional<BookmarkParentFolder> GetBookmarkParentFolderFromSidePanel(
     return std::nullopt;
   }
 
-  return BookmarkParentFolder::FromFolderNode(bookmarks::GetBookmarkNodeByID(
-      bookmark_merged_surface.bookmark_model(), folder_id));
+  if (!bookmark_merged_surface.loaded()) {
+    return std::nullopt;
+  }
+
+  if (side_panel_permanent_parent_folder.has_value()) {
+    if (side_panel_permanent_parent_folder ==
+            BookmarkParentFolder::ManagedFolder() &&
+        (!bookmark_merged_surface.managed_bookmark_service() ||
+         !bookmark_merged_surface.managed_bookmark_service()->managed_node())) {
+      return std::nullopt;
+    }
+    return side_panel_permanent_parent_folder.value();
+  }
+
+  const bookmarks::BookmarkNode* node = bookmarks::GetBookmarkNodeByID(
+      bookmark_merged_surface.bookmark_model(), folder_id);
+  if (!node || !node->is_folder() || node->is_root()) {
+    return std::nullopt;
+  }
+  return BookmarkParentFolder::FromFolderNode(node);
 }
 
 std::vector<side_panel::mojom::BookmarksTreeNodePtr> ConstructMojoChildNodes(
@@ -356,8 +371,7 @@ side_panel::mojom::BookmarksTreeNodePtr ConstructMojoNode(
   mojo_node->index = bookmark_merged_surface.GetIndexOf(node);
   mojo_node->date_added = node->date_added().InSecondsFSinceUnixEpoch();
   mojo_node->date_last_used = node->date_last_used().InSecondsFSinceUnixEpoch();
-  mojo_node->unmodifiable = bookmarks::IsDescendantOf(
-      node, bookmark_merged_surface.managed_bookmark_service()->managed_node());
+  mojo_node->unmodifiable = bookmark_merged_surface.IsNodeManaged(node);
   if (node->is_folder()) {
     if (with_children) {
       const BookmarkParentFolder& sub_parent =
@@ -412,7 +426,7 @@ void BookmarksPageHandler::BookmarkCurrentTabInFolder(
   std::optional<BookmarkParentFolder> parent =
       GetBookmarkParentFolderFromSidePanel(*bookmark_merged_surface_,
                                            folder_id);
-  if (!parent) {
+  if (!parent || bookmark_merged_surface_->IsParentFolderManaged(*parent)) {
     return;
   }
   chrome::BookmarkCurrentTabInFolder(
@@ -426,7 +440,7 @@ void BookmarksPageHandler::CreateFolder(const std::string& folder_id,
   std::optional<BookmarkParentFolder> parent =
       GetBookmarkParentFolderFromSidePanel(*bookmark_merged_surface_,
                                            folder_id);
-  if (!parent) {
+  if (!parent || bookmark_merged_surface_->IsParentFolderManaged(*parent)) {
     std::move(callback).Run("");
     return;
   }
@@ -463,40 +477,49 @@ void BookmarksPageHandler::DropBookmarks(const std::string& folder_id,
   }
 
   // Do not allow a drop in a managed folder.
-  if (bookmark_merged_surface_->IsParentFolderManaged(parent.value())) {
+  if (bookmark_merged_surface_->IsParentFolderManaged(*parent)) {
     return;
   }
-
-  const bookmarks::BookmarkNode* parent_node =
-      bookmark_merged_surface_->GetDefaultParentForNewNodes(parent.value());
 
   const base::FilePath destination_profile_path =
       browser_window_interface_->GetProfile()->GetPath();
   content::WebContents* side_panel_web_contents = web_ui_->GetWebContents();
   CHECK(side_panel_web_contents);
 
-  const bookmarks::BookmarkNodeData* drag_data =
+  auto* drag_event_router =
       extensions::BookmarkManagerPrivateDragEventRouter::FromWebContents(
-          side_panel_web_contents)
-          ->GetBookmarkNodeData();
-  CHECK(drag_data);
-  CHECK(drag_data->is_valid());
+          side_panel_web_contents);
+  if (!drag_event_router) {
+    return;
+  }
+
+  const bookmarks::BookmarkNodeData* router_drag_data =
+      drag_event_router->GetBookmarkNodeData();
+  if (!router_drag_data) {
+    return;
+  }
+  const bookmarks::BookmarkNodeData drag_data = *router_drag_data;
+  drag_event_router->ClearBookmarkNodeData();
 
   // The following checks are only necessary when moving data within the same
   // profile.
-  if (drag_data->IsFromProfilePath(destination_profile_path)) {
+  if (drag_data.IsFromProfilePath(destination_profile_path)) {
+    bookmarks::BookmarkModel* bookmark_model =
+        bookmark_merged_surface_->bookmark_model();
     for (const auto& node :
-         drag_data->GetNodes(bookmark_merged_surface_->bookmark_model(),
-                             destination_profile_path)) {
-      // Abort if we are trying to move a node into one of its descendants.
-      // This can also happen from other surfaces, e.g. when dragging a folder
-      // from the bookmark manager into one of its children in the side panel.
+         drag_data.GetNodes(bookmark_model, destination_profile_path)) {
+      // Abort when trying to move a permanent node or move a node into one of
+      // its descendants. This can also happen from other surfaces, e.g. when
+      // dragging a folder from the bookmark manager into one of its children
+      // in the side panel.
       // Also do not continue if any of the dropped nodes are managed.
       // TODO(crbug.com/409283807): Dropping into descendants should be blocked
       // by the UI instead.
       // TODO(crbug.com/409284055): Instead of doing a no-op, perform a copy
       // when dropping managed nodes.
-      if (parent_node->HasAncestor(node) ||
+      if (bookmark_model->is_permanent_node(node) ||
+          (parent->HoldsNonPermanentFolder() &&
+           parent->as_non_permanent_folder()->HasAncestor(node)) ||
           bookmark_merged_surface_->IsNodeManaged(node)) {
         return;
       }
@@ -505,11 +528,11 @@ void BookmarksPageHandler::DropBookmarks(const std::string& folder_id,
 
   BookmarkUIOperationsHelperMergedSurfaces(bookmark_merged_surface_,
                                            &parent.value())
-      .DropBookmarks(browser_window_interface_->GetProfile(), *drag_data,
-                     /*index=*/parent_node->children().size(),
-                     /*copy=*/false,
-                     chrome::BookmarkReorderDropTarget::kBookmarkSidePanel,
-                     browser_window_interface_);
+      .DropBookmarks(
+          browser_window_interface_->GetProfile(), drag_data,
+          /*index=*/bookmark_merged_surface_->GetChildrenCount(*parent),
+          /*copy=*/false, chrome::BookmarkReorderDropTarget::kBookmarkSidePanel,
+          browser_window_interface_);
 }
 
 void BookmarksPageHandler::ExecuteOpenInNewTabCommand(
@@ -698,7 +721,8 @@ void BookmarksPageHandler::RenameBookmark(int64_t node_id,
   bookmarks::BookmarkModel* model = bookmark_merged_surface_->bookmark_model();
   const bookmarks::BookmarkNode* node_to_rename =
       bookmarks::GetBookmarkNodeByID(model, node_id);
-  if (!node_to_rename) {
+  if (!node_to_rename ||
+      bookmark_merged_surface_->IsNodeManaged(node_to_rename)) {
     return;
   }
 
@@ -719,7 +743,8 @@ void BookmarksPageHandler::RemoveBookmarks(const std::vector<int64_t>& node_ids,
     // This fixes the issue when `node_ids` contain both parent and children at
     // the same time. This is possible when using the compact view with tree
     // view. Undo may not be working as expected.
-    if (!node_to_remove) {
+    if (!node_to_remove ||
+        bookmark_merged_surface_->IsNodeManaged(node_to_remove)) {
       continue;
     }
     // Using extensions metrics recording as this action was previously done
@@ -812,23 +837,17 @@ void BookmarksPageHandler::SendAllBookmarks(GetAllBookmarksCallback callback) {
 
   std::vector<side_panel::mojom::BookmarksTreeNodePtr> mojo_nodes;
   int permanent_folder_side_panel_index = 0;
-  // Prepare all non empty permanent nodes using a merged view.
   for (const BookmarkParentFolder& folder : permanent_folders) {
     const auto& underlying_nodes =
         bookmark_merged_surface_->GetUnderlyingNodes(folder);
     CHECK(!underlying_nodes.empty());
 
-    // TODO(crbug.com/401176689): This causes the Mobile/ManagedBookmark folders
-    // not to be pushed if empty. Upon sign in/sync event, if the Mobile
-    // Bookmarks gets populated while the SidePanel is showing, the added node
-    // would not find its parent in the displayed nodes.
-    // This would apply to all folders that are not showing visible if empty.
-    bool any_visible = std::ranges::any_of(
-        underlying_nodes,
-        [](const bookmarks::BookmarkNode* node) { return node->IsVisible(); });
-    if (!any_visible) {
-      continue;
-    }
+    // Always send all permanent folders even when empty: permanent folders do
+    // not emit `OnBookmarkNodeAdded` notifications, so `PowerBookmarksService`
+    // needs every permanent folder in the initial tree if bookmarks are later
+    // synced, added, or loaded via enterprise policy while the side panel is
+    // open. Empty Mobile/Other children flatten to nothing, and the WebUI hides
+    // an empty Managed Bookmarks folder row.
 
     side_panel::mojom::BookmarksTreeNodePtr mojo_node =
         side_panel::mojom::BookmarksTreeNode::New();
@@ -911,6 +930,9 @@ void BookmarksPageHandler::OnCanPasteFromClipboard(
 
 void BookmarksPageHandler::BookmarkNodeAdded(const BookmarkParentFolder& parent,
                                              size_t index) {
+  if (!bookmark_merged_surface_->loaded() || get_all_bookmarks_callback_) {
+    return;
+  }
   const bookmarks::BookmarkNode* added_node =
       bookmark_merged_surface_->GetNodeAtIndex(parent, index);
   // `with_children` false here because `BookmarkNodeAdded` will be called for
@@ -922,6 +944,9 @@ void BookmarksPageHandler::BookmarkNodeAdded(const BookmarkParentFolder& parent,
 void BookmarksPageHandler::BookmarkNodesRemoved(
     const BookmarkParentFolder& parent,
     const base::flat_set<const bookmarks::BookmarkNode*>& nodes) {
+  if (!bookmark_merged_surface_->loaded() || get_all_bookmarks_callback_) {
+    return;
+  }
   std::vector<std::string> mojo_node_ids;
   std::ranges::transform(nodes, std::back_inserter(mojo_node_ids),
                          [](const bookmarks::BookmarkNode* node) {
@@ -932,6 +957,9 @@ void BookmarksPageHandler::BookmarkNodesRemoved(
 
 void BookmarksPageHandler::BookmarkParentFolderChildrenReordered(
     const BookmarkParentFolder& folder) {
+  if (!bookmark_merged_surface_->loaded() || get_all_bookmarks_callback_) {
+    return;
+  }
   std::vector<std::string> mojo_children_ordered_ids;
   for (const bookmarks::BookmarkNode* child :
        bookmark_merged_surface_->GetChildren(folder)) {
@@ -946,18 +974,27 @@ void BookmarksPageHandler::BookmarkNodeMoved(
     size_t old_index,
     const BookmarkParentFolder& new_parent,
     size_t new_index) {
+  if (!bookmark_merged_surface_->loaded() || get_all_bookmarks_callback_) {
+    return;
+  }
   page_->OnBookmarkNodeMoved(GetFolderSidePanelID(old_parent), old_index,
                              GetFolderSidePanelID(new_parent), new_index);
 }
 
 void BookmarksPageHandler::BookmarkNodeChanged(
     const bookmarks::BookmarkNode* node) {
-  page_->OnBookmarkNodeChanged(base::ToString(node->id()),
-                               base::UTF16ToUTF8(node->GetTitle()),
+  if (!bookmark_merged_surface_->loaded() || get_all_bookmarks_callback_ ||
+      node->is_root()) {
+    return;
+  }
+  const std::string node_id =
+      node->is_folder()
+          ? GetFolderSidePanelID(BookmarkParentFolder::FromFolderNode(node))
+          : base::ToString(node->id());
+  page_->OnBookmarkNodeChanged(node_id, base::UTF16ToUTF8(node->GetTitle()),
                                node->is_url() ? node->url().spec() : "");
 }
 
-std::string GetFolderSidePanelIDForTesting(
-    const BookmarkParentFolder& folder) {
+std::string GetFolderSidePanelIDForTesting(const BookmarkParentFolder& folder) {
   return GetFolderSidePanelID(folder);
 }

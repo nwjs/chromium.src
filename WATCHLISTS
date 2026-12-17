@@ -7,11 +7,13 @@
 
 # Important: The regular expression filepath is tested against each path using
 # re.search, so it is not usually necessary to add .* at the end of the pattern.
+# Because this file is parsed as a Python literal, escape regex backslashes
+# (e.g. '\\.') or use raw strings (e.g. r'\.').
 
 {
   'WATCHLIST_DEFINITIONS': {
     'about_flags': {
-      'filepath': 'chrome/browser/about_flags\.cc'
+      'filepath': 'chrome/browser/about_flags\\.cc'
     },
     'accelerators': {
       'filepath': 'ash/accelerators/|'\
@@ -43,11 +45,11 @@
                   '|ash/color_enhancement/',
     },
     'accessibility_minimal_core': {
-      'filepath': 'ui/accessibility/(ax_enums|ax_event_generator|ax_node\.|ax_node_data\.|ax_tree\.|ax_tree_serializer)' \
+      'filepath': 'ui/accessibility/(ax_enums|ax_event_generator|ax_node\\.|ax_node_data\\.|ax_tree\\.|ax_tree_serializer)' \
                   '|ui/accessibility/platform/ax_platform_node_(base|mac|win)' \
                   '|third_party/(WebKit|blink)/.*(accessibility|ax_object|web_ax|ax_node|ax_layout)' \
                   '|content/renderer/accessibility/render_accessibility_impl' \
-                  '|ui/accessibility/platform/browser_accessibility(\.|_manager|_win|_com|_cocoa)'
+                  '|ui/accessibility/platform/browser_accessibility(\\.|_manager|_win|_com|_cocoa)'
     },
     'accessibility_reading': {
       'filepath': 'read_anything/|'\
@@ -186,8 +188,79 @@
     'android_side_panel': {
       'filepath': 'chrome/browser/ui/side_panel/'\
                   '|chrome/browser/ui/side_ui/'\
-                  '|.*SidePanel.*\.java'\
-                  '|.*SideUi.*\.java'
+                  '|.*SidePanel.*\\.java'\
+                  '|.*SideUi.*\\.java'
+    },
+    'android_split_view': {
+      'filepath': 'chrome/browser/ui/android/split_view/' \
+                  '|chrome/browser/ui/web_content_hairline/' \
+                  '|chrome/android/features/tab_ui/' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/app/tabmodel/ModelTrackingOrchestrator\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/app/tabmodel/TabRestorer\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/CompositorViewHolder\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/layouts/LayoutManagerImpl\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/layouts/StaticLayout\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/layouts/components/LayoutTab\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutHelper\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutTab\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutTabDelegate\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/StripLayoutUtils\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/TabContextMenuCoordinator\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/TabStripContextMenuCoordinator\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/reorder/ExternalViewDragDropReorderStrategy\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/reorder/GroupReorderStrategy\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/reorder/MultiTabReorderStrategy\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/reorder/ReorderDelegate\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/reorder/ReorderStrategyBase\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/reorder/SourceViewDragDropReorderStrategy\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/overlays/strip/reorder/TabReorderStrategy\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/compositor/scene_layer/StaticTabSceneLayer\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/tab/TabContextMenuItemDelegate\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/tab/TabImpl\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/tabmodel/NextTabSelectionUtil\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabCollectionTabModelImpl\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelJniBridge\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelSelectorBase\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelSelectorImpl\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistentStoreImpl\\.java$' \
+                  '|chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabUngrouperImpl\\.java$' \
+                  '|chrome/browser/android/compositor/scene_layer/static_tab_scene_layer\\.cc$' \
+                  '|chrome/browser/android/compositor/scene_layer/static_tab_scene_layer\\.h$' \
+                  '|chrome/browser/android/compositor/tab_content_manager\\.cc$' \
+                  '|chrome/browser/android/storage_loaded_data_android\\.cc$' \
+                  '|chrome/browser/android/storage_loaded_data_android\\.h$' \
+                  '|chrome/browser/android/tab_android\\.cc$' \
+                  '|chrome/browser/android/tab_android\\.h$' \
+                  '|chrome/browser/android/tab_storage_packager_android\\.cc$' \
+                  '|chrome/browser/tab/java/src/org/chromium/chrome/browser/tab/StorageLoadedData\\.java$' \
+                  '|chrome/browser/tab/java/src/org/chromium/chrome/browser/tab/Tab\\.java$' \
+                  '|chrome/browser/tab/java/src/org/chromium/chrome/browser/tab/TabObserver\\.java$' \
+                  '|chrome/browser/tab/java/src/org/chromium/chrome/browser/tab/TabState\\.java$' \
+                  '|chrome/browser/tab/java/src/org/chromium/chrome/browser/tab/TabStateAttributes\\.java$' \
+                  '|chrome/browser/tab/java/src/org/chromium/chrome/browser/tab/TabStateExtractor\\.java$' \
+                  '|chrome/browser/tab/protocol/split_collection_state\\.proto$' \
+                  '|chrome/browser/tab/protocol/tab_state\\.proto$' \
+                  '|chrome/browser/tab/storage_loaded_data\\.cc$' \
+                  '|chrome/browser/tab/storage_loaded_data\\.h$' \
+                  '|chrome/browser/tab/tab_storage_packager\\.cc$' \
+                  '|chrome/browser/tabmodel/android/java/src/org/chromium/chrome/browser/tabmodel/IncognitoTabModelImpl\\.java$' \
+                  '|chrome/browser/tabmodel/android/java/src/org/chromium/chrome/browser/tabmodel/TabModel\\.java$' \
+                  '|chrome/browser/tabmodel/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelObserver\\.java$' \
+                  '|chrome/browser/tabmodel/android/java/src/org/chromium/chrome/browser/tabmodel/TabModelSelector\\.java$' \
+                  '|chrome/browser/tabmodel/android/java/src/org/chromium/chrome/browser/tabmodel/TabPersistenceUtils\\.java$' \
+                  '|chrome/browser/tabpersistence/android/java/src/org/chromium/chrome/browser/tabpersistence/FlatBufferTabStateSerializer\\.java$' \
+                  '|chrome/browser/tabpersistence/android/java/src/org/chromium/chrome/browser/tabpersistence/TabStateFileManager\\.java$' \
+                  '|chrome/browser/tabpersistence/android/java/src/org/chromium/chrome/browser/tabpersistence/flatbuffer/tab_state_v1\\.fbs$' \
+                  '|chrome/browser/tabwindow/internal/android/java/src/org/chromium/chrome/browser/tabwindow/TabWindowManagerImpl\\.java$' \
+                  '|chrome/browser/ui/android/layouts/scene_layer\\.cc$' \
+                  '|chrome/browser/ui/android/tab_model/tab_collection_tab_model_impl\\.cc$' \
+                  '|chrome/browser/ui/android/tab_model/tab_collection_tab_model_impl\\.h$' \
+                  '|chrome/browser/ui/android/tab_model/tab_model_jni_bridge\\.cc$' \
+                  '|chrome/browser/ui/tabs/tab_model\\.cc$' \
+                  '|chrome/browser/ui/tabs/tab_model\\.h$' \
+                  '|components/split_tabs/split_tab_visual_data\\.cc$' \
+                  '|components/split_tabs/split_tab_visual_data\\.h$' \
+                  '|components/tabs/public/tab_interface\\.h$',
     },
     'android_startup_metrics': {
       'filepath': 'chrome/android/java/src/org/chromium/chrome/browser/metrics/.*StartupMetricsTracker.java' \
@@ -574,7 +647,7 @@
     },
     'blink_out_of_process_frames': {
       'filepath': 'third_party/blink/renderer/core/frame/frame_owner' \
-                  '|third_party/blink/renderer/core/frame/frame\.' \
+                  '|third_party/blink/renderer/core/frame/frame\\.' \
                   '|third_party/blink/renderer/core/frame/web_frame' \
                   '|third_party/blink/renderer/core/exported/web_remote_frame_impl'
     },
@@ -732,7 +805,9 @@
     },
     'browser_actuator': {
       'filepath': 'components/browser_actuator/' \
+                  '|components/stream_transport/' \
                   '|chrome/browser/browser_actuator/' \
+                  '|chrome/browser/stream_transport/' \
                   '|chrome/browser/sharing/browser_actuator/'
     },
     'browser_components': {
@@ -816,7 +891,7 @@
     },
     'chrome_camera_app': {
       'filepath': # Exclude string translation .xtb files.
-                  'ash/webui/camera_app_ui/.*$(?<!\.xtb)'\
+                  'ash/webui/camera_app_ui/.*$(?<!\\.xtb)'\
                   '|chrome/browser/ash/system_web_apps/apps/camera_app'\
                   '|components/arc/intent_helper/control_camera_app_delegate.h'\
                   '|components/arc/mojom/camera_intent.mojom'\
@@ -912,11 +987,11 @@
     'chromeos_diagnostics': {
       'filepath': 'ash/webui/diagnostics_ui/|'\
                   'ash/system/diagnostics/|'\
-                  'chrome/common/chromeos/extensions/|'\
                   'chrome/browser/ash/diagnostics/|'\
                   'chrome/browser/chromeos/extensions/telemetry/|'\
                   'chrome/browser/resources/chromeos/healthd_internals/|'\
                   'chrome/browser/ui/webui/ash/healthd_internals/|'\
+                  'chromeos/ash/experiences/extensions/common/telemetry/|'\
                   'chromeos/ash/services/cros_healthd/|'\
                   'chromeos/ash/components/telemetry_extension/|'\
                   'chromeos/ash/services/cros_healthd/public/mojom/|'\
@@ -1143,12 +1218,22 @@
     'dbus': {
       'filepath': 'dbus/',
     },
+    'default_browser': {
+      'filepath': 'chrome/browser/default_browser/'\
+                  '|chrome/browser/resources/default_browser/'\
+                  '|chrome/browser/ui/startup/default_browser_prompt/'\
+                  '|chrome/browser/ui/webui/default_browser/'\
+                  '|chrome/test/data/webui/default_browser/'
+    },
     'desktop_composebox': {
       'filepath': '^chrome/browser/resources/new_tab_page/composebox/|'\
+                  '^chrome/browser/ui/webui/cr_components/composebox/|'\
                   '^chrome/browser/ui/webui/searchbox/composebox_handler.cc|'\
                   '^chrome/browser/ui/webui/searchbox/composebox_handler.h|'\
+                  '^chrome/test/data/webui/cr_components/composebox/|'\
                   '^chrome/test/data/webui/new_tab_page/composebox/|'\
-                  '^components/omnibox/composebox/',
+                  '^components/omnibox/composebox/|'\
+                  '^ui/webui/resources/cr_components/composebox/',
     },
     'desktop_in_product_help': {
       'filepath': 'components/feature_engagement/|'\
@@ -1160,6 +1245,14 @@
                   'chrome/browser/ui/views/user_education/|'\
                   'chrome/browser/ui/webui/user_education_internals/|'\
                   'chrome/browser/ui/webui/whats_new/',
+    },
+    'desktop_infobars': {
+      'filepath': 'chrome/browser/infobars/'\
+                  '|chrome/browser/resources/infobar_internals/'\
+                  '|chrome/browser/ui/infobars/'\
+                  '|chrome/browser/ui/views/infobars/'\
+                  '|chrome/browser/ui/webui/infobar_internals/'\
+                  '|components/infobars/'
     },
     'desktop_omnibox': {
       'filepath': '^chrome/browser/ash/app_list/search/omnibox/|'\
@@ -1174,7 +1267,8 @@
                   '^components/search_engines/'
     },
     'desktop_searchbox': {
-      'filepath': '^chrome/browser/ui/webui/searchbox/|'\
+      'filepath': '^chrome/browser/ui/webui/cr_components/searchbox/|'\
+                  '^chrome/browser/ui/webui/searchbox/|'\
                   '^chrome/test/data/webui/cr_components/searchbox/|'\
                   '^ui/webui/resources/cr_components/searchbox/',
     },
@@ -1280,7 +1374,7 @@
     },
     'fet_policy': {
       'filepath': 'components/feature_engagement/.*/' \
-                  'EnterprisePolicyBypassAllowlist\\.java',
+                  '(EnterprisePolicy|Cooldown)BypassAllowlist\\.java',
     },
     'fileapi': {
       'filepath': 'file_system/|' \
@@ -1394,11 +1488,18 @@
     'gpu_passthrough_cmd_decoder': {
       'filepath': 'gpu/command_buffer/service/.*passthrough',
     },
+    'gpu_shared_image': {
+      'filepath': 'components/viz/common/resources/shared_image_format|'\
+                  'components/viz/service/.*shared_image|'\
+                  'gpu/command_buffer/(client|common|service)/.*shared_image|'\
+                  'gpu/command_buffer/service/shared_image/|'\
+                  'gpu/ipc/(client|common|service)/.*shared_image',
+    },
     'guest_view': {
       'filepath': 'chrome/browser/apps/guest_view|'\
                   'chrome/browser/extensions/api/web_view|'\
                   'chrome/browser/guest_view|'\
-                  'chrome/common/extensions/api/(app|web)view_tag\.(json|idl)|'\
+                  'chrome/common/extensions/api/(app|web)view_tag\\.(json|idl)|'\
                   'chrome/common/extensions/docs/.*(app|web)view|'\
                   'chrome/renderer/resources/extensions/web_view|'\
                   'chrome/test/data/extensions/platform_apps/(app|web)_view|'\
@@ -1406,11 +1507,11 @@
                   'content/browser/browser_plugin|'\
                   'extensions/browser/api/guest_view|'\
                   'extensions/browser/guest_view|'\
-                  'extensions/common/api/(app|guest|web)_view.*\.(json|idl)|'\
-                  'extensions/common/api/extension_options.*\.(json|idl)|'\
-                  'extensions/common/api/mime_handler.*\.(json|idl|mojom)|'\
+                  'extensions/common/api/(app|guest|web)_view.*\\.(json|idl)|'\
+                  'extensions/common/api/extension_options.*\\.(json|idl)|'\
+                  'extensions/common/api/mime_handler.*\\.(json|idl|mojom)|'\
                   'extensions/common/guest_view|'\
-                  'extensions/common/mojom/guest_view\.mojom|'\
+                  'extensions/common/mojom/guest_view\\.mojom|'\
                   'extensions/renderer/guest_view|'\
                   'extensions/renderer/resources/guest_view|'\
                   'extensions/test/data/(app|web)_view',
@@ -1420,7 +1521,7 @@
                   'components/memory_system',
     },
     'hashprefix_realtime': {
-      'filepath': 'components/safe_browsing/core/browser/hashprefix_realtime/'
+      'filepath': 'safe_browsing/(.*/)?hashprefix_realtime/',
     },
     'headless': {
       'filepath': 'headless/'
@@ -1483,6 +1584,9 @@
       '|chrome/browser/webapps/installable/'
                   '|components/webapps/browser/installable/',
     },
+    'installer_downloader': {
+      'filepath': 'chrome/browser/win/installer_downloader/',
+    },
     'installer_linux': {
       'filepath': 'chrome/installer/linux/',
     },
@@ -1512,9 +1616,9 @@
                   'ios/chrome/browser/webui/ui_bundled/management/',
     },
     'ios_flags': {
-      'filepath': 'ios/chrome/browser/about_flags\.(h|mm)|'\
-                  'ios/chrome/browser/experimental_flags\.(h|mm)|'\
-                  'ios/chrome/browser/resources/Settings.bundle/Experimental\.plist',
+      'filepath': 'ios/chrome/browser/about_flags\\.(h|mm)|'\
+                  'ios/chrome/browser/experimental_flags\\.(h|mm)|'\
+                  'ios/chrome/browser/resources/Settings.bundle/Experimental\\.plist',
     },
     'ios_intelligence': {
       'filepath': 'ios/chrome/browser/intelligence/'
@@ -1524,6 +1628,9 @@
     },
     'ios_intelligence_actor_tools': {
       'filepath': 'ios/chrome/browser/intelligence/actor/tools'
+    },
+    'ios_location_bar_badge': {
+      'filepath': '^ios/chrome/browser/location_bar/badge/',
     },
     'ios_ntp': {
       'filepath': 'ios/chrome/browser/ntp/',
@@ -1635,7 +1742,7 @@
                   '|components/url_formatter/',
     },
     'mac': {
-      'filepath': '(_|/)(cocoa|mac)(_|\.)|/(cocoa|mac)/|^((?!ios\/).)*\.mm?$',
+      'filepath': '(_|/)(cocoa|mac)(_|\\.)|/(cocoa|mac)/|^((?!ios/).)*\\.mm?$',
     },
     'manifest': {
       'filepath': 'content/(browser|renderer)/manifest/'\
@@ -1667,7 +1774,7 @@
       'filepath': 'media/gpu/chromeos'\
                   '|media/gpu/vaapi'\
                   '|media/gpu/v4l2'\
-                  '|media/gpu/.*\.(cc|h)$'\
+                  '|media/gpu/.*\\.(cc|h)$'\
                   '|media/mojo/(clients|mojom|test|services)/.*accelerator'
     },
     'media_gpu_vaapi': {
@@ -1722,7 +1829,7 @@
     'metrics_metadata_files': {
       # Subscribe to this to watch for changes to {actions, histograms, ukm}.xml
       # and to the field trial testing config.
-      'filepath': 'tools/metrics/.*\.xml$'\
+      'filepath': 'tools/metrics/.*\\.xml$'\
                   '|testing/variations/fieldtrial_testing_config.json',
     },
     'metrics_perf': {
@@ -1816,7 +1923,7 @@
       'filepath': '/netinfo/',
     },
     'network_context': {
-      'filepath': 'services/network/network_context\.(cc|h)$',
+      'filepath': 'services/network/network_context\\.(cc|h)$',
     },
     'network_service': {
       'filepath': 'services/network/',
@@ -1869,6 +1976,9 @@
                   '|chrome/browser/android/offline_pages/'\
                   '|chrome/android/java/src/org/chromium/chrome/browser/offlinepages/'
     },
+    'omnibox_everywhere': {
+      'filepath': 'omnibox_everywhere',
+    },
     'omnibox_ios': {
       'filepath': '^components/omnibox/|'\
                   '^components/search_engines/|'\
@@ -1898,9 +2008,13 @@
     'ozone_fuchsia': {
       'filepath': 'ui/ozone/platform/flatland/',
     },
+    'page_actions': {
+      'filepath': 'chrome/browser/ui/page_action/'\
+                  '|chrome/browser/ui/views/page_action/'
+    },
     'page_content_extraction': {
       'filepath': 'components/optimization_guide/content/browser/page_content_|' \
-                  'components/optimization_guide/proto/features/common_quality_data\.proto|' \
+                  'components/optimization_guide/proto/features/common_quality_data\\.proto|' \
                   'ios/chrome/browser/intelligence/proto_wrappers/|' \
                   'ios/chrome/browser/intelligence/persist_tab_context/'
     },
@@ -1976,6 +2090,9 @@
       'filepath': 'third_party/blink/renderer/core/permissions_policy/|' \
                   'third_party/blink/public/(common|mojom)/permissions_policy/'
     },
+    'pgo_generate_profile': {
+      'filepath': '^tools/pgo/generate_profile\\.py$'
+    },
     'phonehub': {
       'filepath': 'ash/system/phonehub/'\
                   '|chrome/browser/ash/phonehub/'\
@@ -1998,7 +2115,7 @@
     },
     'prerender': {
       'filepath': 'chrome/browser/chrome_content_browser_client_binder_policies' \
-                  '|chrome/browser/predictors/autocomplete_action_predictor\.(cc|h)$' \
+                  '|chrome/browser/predictors/autocomplete_action_predictor\\.(cc|h)$' \
                   '|chrome/browser/preloading/' \
                   '|content/browser/mojo_binder_policy' \
                   '|content/browser/preloading/' \
@@ -2045,11 +2162,6 @@
                   '|chrome/browser/renderer_context_menu/quick_answers'\
                   '|chromeos/components/quick_answers/'
     },
-    'related_website_sets': {
-      'filepath': 'first_party_sets|' \
-                  'storage_access_api|' \
-                  'storage-access-api'
-    },
     'relaunch_notification': {
       'filepath': 'chrome/browser/ui/views/relaunch_notification'
     },
@@ -2087,6 +2199,27 @@
     'safe_browsing': {
       'filepath': 'chrome/(browser|common|renderer)/safe_browsing/|'\
                   'components/safe_browsing/',
+    },
+    'safe_browsing_android': {
+      'filepath': 'components/safe_browsing/android/',
+    },
+    'safe_browsing_db': {
+      'filepath': 'safe_browsing/(.*/)?db/',
+    },
+    'safe_browsing_ping_manager': {
+      'filepath': 'safe_browsing/(.*/)?ping_manager/',
+    },
+    'safe_browsing_realtime': {
+      'filepath': 'safe_browsing/(.*/)?realtime/',
+    },
+    'safe_browsing_realtime_allowlist': {
+      'filepath': 'safe_browsing/(.*/)?real_time_url_checks_allowlist',
+    },
+    'safe_browsing_url_checker': {
+      'filepath': 'safe_browsing/(.*/)?url_checker/',
+    },
+    'safe_browsing_utils': {
+      'filepath': 'safe_browsing/(.*/)?utils/',
     },
     'sampling_profiler': {
       'filepath': 'base/profiler/'\
@@ -2191,7 +2324,7 @@
                   '|chromeos/ash/components/dbus/smbprovider',
     },
     'source_idls': {
-      'filepath': 'third_party/blink/renderer/(core|modules|platform)/.*\.idl',
+      'filepath': 'third_party/blink/renderer/(core|modules|platform)/.*\\.idl',
     },
     'speed_metrics_changelog': {
       'filepath': 'docs/speed/metrics_changelog/.*.md',
@@ -2268,7 +2401,7 @@
       'filepath': 'content/browser/media/audio_stream_monitor'\
         '|chrome/browser/ui/tabs/tab_utils'\
         '|chrome/browser/ui/views/tabs/alert_indicator_button'\
-        '|chrome/browser/ui/views/tabs/tab\.cc'\
+        '|chrome/browser/ui/views/tabs/tab\\.cc'\
         '|media/audio/audio_(output_controller|power_monitor)',
     },
     'tab_alerts': {
@@ -2285,7 +2418,7 @@
             '|video_capture/)'\
         '|content/browser/media/capture/'\
         '|content/browser/renderer_host/media/'\
-        '|media/base/video_frame\.h'\
+        '|media/base/video_frame\\.h'\
         '|media/capture/'\
         '|services/viz/privileged/mojom/compositing/frame_sink'\
         '|third_party/blink/public/mojom/mediastream/'
@@ -2302,7 +2435,7 @@
         '|components/saved_tab_groups/'
     },
     'tab_switcher_button': {
-      'filepath': 'chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToggleTabStackButton.*\.java' \
+      'filepath': 'chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/top/ToggleTabStackButton.*\\.java' \
                   '|chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/TabSwitcherDrawable.java'
     },
     'tab_ui_and_start_surface': {
@@ -2394,7 +2527,7 @@
                   'ios/web_view/internal/translate'
     },
     'ui_compositor': {
-      'filepath': 'ui/compositor/layer\.|'\
+      'filepath': 'ui/compositor/layer\\.|'\
                   'ui/compositor/layer_unittest|'\
                   'ui/compositor/compositor',
     },
@@ -2483,6 +2616,9 @@
                   '|chrome/browser/web_applications'\
                   '|chrome/browser/ui/web_applications',
     },
+    'web_dialogs': {
+      'filepath': 'chrome/browser/ui/views/web_dialogs/',
+    },
     'web_package': {
       'filepath': 'components/web_package/'\
                   '|content/browser/loader/prefetch_url_loader'\
@@ -2536,7 +2672,7 @@
                     '|services/webnn/',
     },
     'webotp': {
-        'filepath': 'third_party/blink/renderer/modules/credentialmanager/credentials_container\.cc'\
+        'filepath': 'third_party/blink/renderer/modules/credentialmanager/credentials_container\\.cc'\
                     '|third_party/blink/renderer/modules/credentialmanager/.*otp'\
                     '|third_party/blink/public/mojom/sms/'\
                     '|content/browser/.*sms/'\
@@ -2643,7 +2779,10 @@
     'android_side_panel': ['clhager@google.com',
                            'linyuh+watch@google.com',
                            'nemco+watch@google.com',
-                           'shuyng@google.com'],
+                           'shuyng+watch-android-side-panel@google.com'],
+    'android_split_view': ['aishwaryarj+watch-android-split-view@google.com',
+                           'linyuh+watch-android-split-view@google.com',
+                           'shuyng+watch-android-split-view@google.com'],
     'android_startup_metrics': ['pasko+watch@chromium.org'],
     'android_studio': ['wnwen+watch@chromium.org',
                        'nyquist+watch@chromium.org'],
@@ -3033,18 +3172,23 @@
                    'pnevase@microsoft.com'],
     'data_decoder': ['mbarowsky+watch-data-decoder@chromium.org'],
     'dbus': ['hashimoto+watch@chromium.org'],
+    'default_browser': ['alsan+watch@chromium.org',
+                        'koretadaniel+watch@chromium.org'],
     'desktop_composebox': ['ananyaseelam+watch@google.com',
+                           'mfacey+watch@google.com',
                            'niharm+watch@google.com',
                            'omnibox-dev+watch@chromium.org',
                            'orinj+watch@chromium.org',
                            'pauladedeji+watch@google.com'],
     'desktop_in_product_help': ['dfried+watch@chromium.org',
                                 'estalin+watch@chromium.org'],
+    'desktop_infobars': ['koretadaniel+watch@chromium.org'],
     'desktop_omnibox': ['jdonnelly+watch@chromium.org',
                         'omnibox-dev+watch@chromium.org',
                         'orinj+watch@chromium.org',
                         'pauladedeji+watch@google.com'],
-    'desktop_searchbox': ['niharm+watch@google.com',
+    'desktop_searchbox': ['mfacey+watch@google.com',
+                          'niharm+watch@google.com',
                           'omnibox-dev+watch@chromium.org',
                           'orinj+watch@chromium.org',
                           'pauladedeji+watch@google.com'],
@@ -3122,6 +3266,7 @@
            'dpranke@chromium.org'],
     'google_bottom_bar': ['gbb-cct-eng+cls@google.com'],
     'gpu_passthrough_cmd_decoder': ['geofflang+watch@chromium.org'],
+    'gpu_shared_image': ['hitawala+watch@chromium.org'],
     'guest_view': ['mcnee@chromium.org',
                    'wjmaclean@chromium.org'],
     'gwp_asan': ['mpdenton+watch@chromium.org',
@@ -3143,6 +3288,8 @@
     'input_devices': ['spang+watch@chromium.org'],
     'installable': ['dmurph+watching-installable@chromium.org',
                     'webappwatch@microsoft.com'],
+    'installer_downloader': ['alsan+watch@chromium.org',
+                             'koretadaniel+watch@chromium.org'],
     'installer_linux': ['kubo@igalia.com'],
     'installer_win': ['grt+watch@chromium.org',
                       'wfh+watch@chromium.org'],
@@ -3157,6 +3304,7 @@
     'ios_intelligence': ['adamta+watch@google.com'],
     'ios_intelligence_actor': ['ios-actor-watchlist@google.com'],
     'ios_intelligence_actor_tools': ['bling-ai-foundations-reviews-external@google.com'],
+    'ios_location_bar_badge': ['joemerramos+watch@google.com'],
     'ios_ntp': ['thegreenfrog+watch@chromium.org'],
     'ios_payments_autofill': ['slobodan+watch@chromium.org'],
     'ios_transactions': ['tmartino+transactions-watch@chromium.org'],
@@ -3267,6 +3415,7 @@
     'ntp_tiles': ['ntp-dev+reviews@chromium.org'],
     'offline_pages': ['chili+watch@chromium.org',
                       'fgorski+watch@chromium.org'],
+    'omnibox_everywhere': ['alsan+watch@chromium.org'],
     'omnibox_ios': ['christianxu+watch@chromium.org'],
     'origin_trials': ['chasej+watch@chromium.org',
                       'iclelland+watch@chromium.org'],
@@ -3282,6 +3431,8 @@
                       'fuchsia-reviews@chromium.org',
                       'rjkroege@chromium.org',
                       'spang+watch@chromium.org'],
+    'page_actions': ['alsan+watch@chromium.org',
+                     'koretadaniel+watch@chromium.org'],
     'page_content_extraction': ['liu+watch-apc@chromium.org'],
     'page_info' : ['permissions-reviews@chromium.org'],
     'page_load_metrics' : ['bmcquade+watch@chromium.org',
@@ -3302,6 +3453,7 @@
     'permissions_policy': ['loonybear@chromium.org',
                            'iclelland+watch@chromium.org',
                            'jmedley+watch@chromium.org'],
+    'pgo_generate_profile': ['victorvianna+watchlists@google.com'],
     'phonehub': ['ajayramamurthy+watch-phonehub@google.com',
                  'crisrael+watch-phonehub@google.com',
                  'hansberry+watch-phonehub@chromium.org',
@@ -3328,7 +3480,6 @@
     'psm_libs': ['amraboelkher+watch@chromium.org'],
     'push_messaging': ['peter@chromium.org', 'dibyapal+watch-webapps@chromium.org'],
     'quick_answers': ['croissant-eng+reviews@chromium.org'],
-    'related_website_sets': ['cfredric+watch@chromium.org'],
     'relaunch_notification': ['grt+watch@chromium.org'],
     'remoteplayback': ['mfoltz+watch-media@chromium.org'],
     'remoting': ['chromoting-reviews@chromium.org'],
@@ -3340,6 +3491,13 @@
       'safe_browsing': ['nwokedi+watch@chromium.org',
                       'xinghuilu+watch@chromium.org',
                       'zackhan+watch@chromium.org'],
+    'safe_browsing_android': ['thefrog+watch@chromium.org'],
+    'safe_browsing_db': ['thefrog+watch@chromium.org'],
+    'safe_browsing_ping_manager': ['thefrog+watch@chromium.org'],
+    'safe_browsing_realtime': ['thefrog+watch@chromium.org'],
+    'safe_browsing_realtime_allowlist': ['thefrog+watch@chromium.org'],
+    'safe_browsing_url_checker': ['thefrog+watch@chromium.org'],
+    'safe_browsing_utils': ['thefrog+watch@chromium.org'],
     'sampling_profiler': ['thiabaud@google.com', 'spvm@chromium.org'],
     'screen_ai': ['rhalavati+watch@chromium.org'],
     'search_engine_choice_screen': ['chrome-regionalcapabilities+watch@google.com'],
@@ -3499,6 +3657,7 @@
                          'phillis+watch@chromium.org',
                          'webappwatch@microsoft.com',
                          'zelin+watch-web_applications@chromium.org'],
+    'web_dialogs': ['koretadaniel+watch@chromium.org'],
     'web_package': ['hayato+watch@chromium.org',
                     'twifkak+watch@chromium.org'],
     'web_share': ['mgiuca+watch@chromium.org'],

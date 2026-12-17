@@ -7,7 +7,11 @@
 #include <memory>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 
+#include "base/check.h"
+#include "base/functional/bind.h"
+#include "base/i18n/language_tag.h"
 #include "base/json/json_reader.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
@@ -46,7 +50,7 @@ TestPaymentsNetworkInterface::~TestPaymentsNetworkInterface() = default;
 
 void TestPaymentsNetworkInterface::GetUnmaskDetails(
     base::OnceCallback<void(PaymentsRpcResult, UnmaskDetails&)> callback,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   if (should_return_unmask_details_)
     std::move(callback).Run(PaymentsRpcResult::kSuccess, unmask_details_);
 }
@@ -58,11 +62,19 @@ void TestPaymentsNetworkInterface::UnmaskCard(
   unmask_request_ = unmask_request;
 }
 
+void TestPaymentsNetworkInterface::OptChange(
+    const OptChangeRequestDetails request_details,
+    base::OnceCallback<void(PaymentsRpcResult, OptChangeResponseDetails&)>
+        callback) {
+  opt_change_request_.emplace(request_details);
+  opt_change_callback_ = std::move(callback);
+}
+
 void TestPaymentsNetworkInterface::GetCardUploadDetails(
     const std::vector<AutofillProfile>& addresses,
     const int detected_values,
     const std::vector<ClientBehaviorConstants>& client_behavior_signals,
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     base::OnceCallback<void(PaymentsRpcResult,
                             const std::u16string&,
                             std::unique_ptr<base::DictValue>,
@@ -76,11 +88,18 @@ void TestPaymentsNetworkInterface::GetCardUploadDetails(
   billable_service_number_ = billable_service_number;
   billing_customer_number_ = billing_customer_number;
   upload_card_source_ = upload_card_source;
-  std::move(callback).Run(
-      app_locale == "en-US" ? PaymentsRpcResult::kSuccess
-                            : PaymentsRpcResult::kPermanentFailure,
+  base::OnceClosure response = base::BindOnce(
+      std::move(callback),
+      app_locale == base::i18n::GetKnownLanguageTag("en-US")
+          ? PaymentsRpcResult::kSuccess
+          : PaymentsRpcResult::kPermanentFailure,
       u"this is a context token", TestPaymentsNetworkInterface::LegalMessage(),
       supported_card_bin_ranges_);
+  if (!should_return_card_upload_details_) {
+    get_card_upload_details_callback_ = std::move(response);
+    return;
+  }
+  std::move(response).Run();
 }
 
 void TestPaymentsNetworkInterface::UploadCard(
@@ -129,6 +148,11 @@ void TestPaymentsNetworkInterface::ShouldReturnUnmaskDetailsImmediately(
   should_return_unmask_details_ = should_return_unmask_details;
 }
 
+void TestPaymentsNetworkInterface::ShouldReturnCardUploadDetailsImmediately(
+    bool should_return_card_upload_details) {
+  should_return_card_upload_details_ = should_return_card_upload_details;
+}
+
 void TestPaymentsNetworkInterface::AllowFidoRegistration(
     bool server_denotes_fido_eligible_but_not_opted_in) {
   should_return_unmask_details_ = true;
@@ -173,6 +197,13 @@ void TestPaymentsNetworkInterface::SetFidoRequestOptionsInUnmaskDetails(
           .Set("timeout_millis", base::Value(kTestTimeoutSeconds))
           .Set("relying_party_id", base::Value(relying_party_id))
           .Set("key_info", base::ListValue().Append(std::move(key_info)));
+}
+
+void TestPaymentsNetworkInterface::RespondToOptChange(
+    PaymentsRpcResult result,
+    OptChangeResponseDetails response) {
+  CHECK(opt_change_callback_);
+  std::move(opt_change_callback_).Run(result, response);
 }
 
 void TestPaymentsNetworkInterface::SetUploadCardResponseDetailsForUploadCard(

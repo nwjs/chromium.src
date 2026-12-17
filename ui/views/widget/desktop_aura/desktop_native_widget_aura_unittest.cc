@@ -188,6 +188,117 @@ TEST_F(DesktopNativeWidgetAuraTest, HostDeactivationDoesNotActivateChild) {
   top_level.CloseNow();
 }
 
+// Verifies that a child widget (e.g. a bubble) that was active when the window
+// tree host lost activation becomes active again when the host regains
+// activation, e.g. after a native file chooser opened from the bubble closes.
+// See crbug.com/40700105.
+TEST_F(DesktopNativeWidgetAuraTest, HostReactivationRestoresActiveChild) {
+  MockActivationController activation_controller;
+
+  Widget top_level;
+  top_level.Init(CreateParams(Widget::InitParams::CLIENT_OWNS_WIDGET,
+                              Widget::InitParams::TYPE_WINDOW));
+  top_level.Show();
+  top_level.Activate();
+  ASSERT_TRUE(top_level.IsActive());
+
+  Widget child;
+  Widget::InitParams child_params =
+      CreateParams(Widget::InitParams::CLIENT_OWNS_WIDGET,
+                   Widget::InitParams::TYPE_WINDOW_FRAMELESS);
+  child_params.parent = top_level.GetNativeView();
+  child_params.context = top_level.GetNativeWindow();
+  child_params.native_widget = new NativeWidgetAura(&child);
+  child.Init(std::move(child_params));
+  child.Show();
+  ASSERT_TRUE(child.IsActive());
+
+  // Another top-level window, e.g. a native file chooser, takes activation.
+  auto dialog = std::make_unique<Widget>();
+  dialog->Init(CreateParams(Widget::InitParams::CLIENT_OWNS_WIDGET,
+                            Widget::InitParams::TYPE_WINDOW));
+  dialog->Show();
+  dialog->Activate();
+  ASSERT_TRUE(dialog->IsActive());
+  ASSERT_FALSE(child.IsActive());
+
+  // Closing it returns activation to `top_level`'s host.
+  dialog.reset();
+  EXPECT_TRUE(child.IsActive());
+  EXPECT_FALSE(wm::IsActiveWindow(top_level.GetNativeView()));
+
+  child.CloseNow();
+  top_level.CloseNow();
+}
+
+// Verifies that synchronously destroying a CLIENT_OWNS_WIDGET Widget during
+// HandleActivationChanged() (leaving `weak_this` alive while clearing
+// `native_widget_delegate_`) does not dereference a null Widget, and that
+// Activate() moves activation from an active non-modal sibling to the widget.
+// `MockActivationController` activates the host synchronously, so this covers
+// the synchronous branch of `DesktopNativeWidgetAura::Activate()`.
+TEST_F(DesktopNativeWidgetAuraTest,
+       HandleActivationChangedClientOwnsWidgetAndSiblingActivate) {
+  MockActivationController activation_controller;
+
+  auto top_level = std::make_unique<Widget>();
+  top_level->Init(CreateParams(Widget::InitParams::CLIENT_OWNS_WIDGET,
+                               Widget::InitParams::TYPE_WINDOW));
+  top_level->ShowInactive();
+
+  Widget child;
+  Widget::InitParams child_params =
+      CreateParams(Widget::InitParams::CLIENT_OWNS_WIDGET,
+                   Widget::InitParams::TYPE_WINDOW_FRAMELESS);
+  child_params.parent = top_level->GetNativeView();
+  child_params.context = top_level->GetNativeWindow();
+  child_params.native_widget = new NativeWidgetAura(&child);
+  child.Init(std::move(child_params));
+  child.Show();
+  ASSERT_TRUE(wm::IsActiveWindow(child.GetNativeView()));
+
+  // Activating `top_level` moves Aura activation back to `content_window_` and
+  // activates the widget.
+  top_level->Activate();
+  EXPECT_TRUE(top_level->IsActive());
+  EXPECT_FALSE(child.IsActive());
+  child.CloseNow();
+
+  // Synchronously resetting `top_level` when `content_window_` loses Aura
+  // activation inside `HandleActivationChanged(false)` must return cleanly.
+  class ResetOnDeactivateObserver : public wm::ActivationChangeObserver {
+   public:
+    ResetOnDeactivateObserver(aura::Window* content,
+                              std::unique_ptr<Widget>* target)
+        : content_(content), target_(target) {
+      wm::GetActivationClient(content->GetRootWindow())->AddObserver(this);
+    }
+    ~ResetOnDeactivateObserver() override {
+      if (root_) {
+        wm::GetActivationClient(root_)->RemoveObserver(this);
+      }
+    }
+    void OnWindowActivated(ActivationReason reason,
+                           aura::Window* gained_active,
+                           aura::Window* lost_active) override {
+      if (lost_active == content_) {
+        wm::GetActivationClient(root_)->RemoveObserver(this);
+        root_ = nullptr;
+        content_ = nullptr;
+        target_->reset();
+      }
+    }
+
+   private:
+    raw_ptr<aura::Window> content_;
+    raw_ptr<aura::Window> root_ = content_->GetRootWindow();
+    raw_ptr<std::unique_ptr<Widget>> target_;
+  } observer(top_level->GetNativeView(), &top_level);
+
+  top_level->Deactivate();
+  EXPECT_FALSE(top_level);
+}
+
 #if BUILDFLAG(IS_WIN)
 // Verifies that if the DesktopWindowTreeHost is already shown, the native view
 // still reports not visible as we haven't shown the content window.
@@ -423,6 +534,55 @@ TEST_F(DesktopNativeWidgetAuraTest, WidgetCanBeDestroyedFromNestedLoop) {
 // DesktopNativeWidgetAura::CloseNow is protected.
 // Create a new object to override CloseNow so we can test deleting
 // the native widget.
+// Verifies that an unhandled scroll event dispatched to a desktop widget is
+// converted into exactly one mouse wheel event. Converting it more than once
+// multiplies the scroll distance, which, e.g., makes tiny touchpad scrolls over
+// the tab strip switch tabs on Linux. See crbug.com/40650182.
+TEST_F(DesktopNativeWidgetAuraTest, UnhandledScrollConvertedToOneWheelEvent) {
+  // Counts wheel events and, optionally, consumes them. Scroll events are
+  // never consumed, so they get converted into wheel events.
+  class WheelCountView : public View {
+   public:
+    void OnMouseEvent(ui::MouseEvent* event) override {
+      if (event->type() == ui::EventType::kMousewheel) {
+        ++wheel_count;
+        if (consume_wheel) {
+          event->SetHandled();
+        }
+      }
+    }
+
+    int wheel_count = 0;
+    bool consume_wheel = false;
+  };
+
+  std::unique_ptr<Widget> widget =
+      CreateTestWidget(Widget::InitParams::CLIENT_OWNS_WIDGET,
+                       Widget::InitParams::TYPE_WINDOW_FRAMELESS);
+  widget->SetBounds(gfx::Rect(0, 0, 100, 100));
+  auto* view = widget->SetContentsView(std::make_unique<WheelCountView>());
+  widget->Show();
+
+  auto dispatch_scroll = [&widget]() {
+    ui::ScrollEvent scroll(ui::EventType::kScroll, gfx::Point(50, 50),
+                           ui::EventTimeForNow(), 0, 0, 20, 0, 20, 2);
+    ui::EventDispatchDetails details =
+        widget->GetNativeWindow()->GetHost()->GetEventSink()->OnEventFromSource(
+            &scroll);
+    EXPECT_FALSE(details.dispatcher_destroyed);
+    return scroll.handled();
+  };
+
+  EXPECT_FALSE(dispatch_scroll());
+  EXPECT_EQ(1, view->wheel_count);
+
+  // A handled wheel event marks the original scroll event as handled.
+  view->wheel_count = 0;
+  view->consume_wheel = true;
+  EXPECT_TRUE(dispatch_scroll());
+  EXPECT_EQ(1, view->wheel_count);
+}
+
 class TestDesktopNativeWidgetAura : public DesktopNativeWidgetAura {
  public:
   explicit TestDesktopNativeWidgetAura(internal::NativeWidgetDelegate* delegate)
@@ -933,6 +1093,8 @@ TEST_F(DesktopNativeWidgetAuraTest, TopLevelOwnedPopupRealignedOnGrowUpward) {
 // step; propagating that size back to the popup would make the two windows
 // chase each other and grow by a pixel per round trip.
 TEST_F(DesktopNativeWidgetAuraTest, TopLevelOwnedPopupKeepsSizeOnHostResize) {
+  base::test::ScopedFeatureList feature_list(
+      ::features::kChildWindowRealignedOnWidgetMove);
   DesktopAuraTopLevelWindowTest popup_window;
 
   popup_window.set_use_async_mode(false);
@@ -943,13 +1105,64 @@ TEST_F(DesktopNativeWidgetAuraTest, TopLevelOwnedPopupKeepsSizeOnHostResize) {
   const gfx::Size popup_size(339, 75);
   popup_window.owned_window()->SetBounds(gfx::Rect(popup_size));
 
-  aura::Window* top_level_window =
-      popup_window.top_level_widget()->GetNativeView();
-  top_level_window->SetBounds(
-      gfx::Rect(top_level_window->bounds().origin(),
+  views::Widget* top_level_widget = popup_window.top_level_widget();
+  top_level_widget->SetBounds(
+      gfx::Rect(top_level_widget->GetWindowBoundsInScreen().origin(),
                 gfx::Size(popup_size.width() + 1, popup_size.height() + 1)));
 
   EXPECT_EQ(gfx::Rect(popup_size), popup_window.owned_window()->bounds());
+
+  ASSERT_NO_FATAL_FAILURE(popup_window.DestroyOwnedWindow());
+}
+
+TEST_F(DesktopNativeWidgetAuraTest,
+       TopLevelOwnedPopupKeepsSizeOnHostResizeWhenMoveRealignDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      ::features::kChildWindowRealignedOnWidgetMove);
+  DesktopAuraTopLevelWindowTest popup_window;
+
+  popup_window.set_use_async_mode(false);
+
+  ASSERT_NO_FATAL_FAILURE(
+      popup_window.CreateTopLevelWindow(gfx::Rect(0, 0, 200, 200), false));
+
+  const gfx::Size popup_size(339, 75);
+  popup_window.owned_window()->SetBounds(gfx::Rect(popup_size));
+
+  views::Widget* top_level_widget = popup_window.top_level_widget();
+  top_level_widget->SetBounds(
+      gfx::Rect(top_level_widget->GetWindowBoundsInScreen().origin(),
+                gfx::Size(popup_size.width() + 1, popup_size.height() + 1)));
+
+  EXPECT_EQ(gfx::Rect(popup_size), popup_window.owned_window()->bounds());
+
+  ASSERT_NO_FATAL_FAILURE(popup_window.DestroyOwnedWindow());
+}
+
+// This test validates that moving an owned popup without changing its size
+// moves the hosting widget to the new screen origin and realigns the child
+// window back to (0, 0) inside the hosting widget instead of leaving it offset.
+TEST_F(DesktopNativeWidgetAuraTest, TopLevelOwnedPopupRealignedOnPureMove) {
+  base::test::ScopedFeatureList feature_list(
+      ::features::kChildWindowRealignedOnWidgetMove);
+  DesktopAuraTopLevelWindowTest popup_window;
+
+  popup_window.set_use_async_mode(false);
+
+  ASSERT_NO_FATAL_FAILURE(
+      popup_window.CreateTopLevelWindow(gfx::Rect(0, 0, 200, 200), false));
+
+  const gfx::Size popup_size = popup_window.owned_window()->bounds().size();
+  const gfx::Rect moved_bounds(gfx::Point(40, 60), popup_size);
+  popup_window.owned_window()->SetBoundsInScreen(
+      moved_bounds,
+      display::Screen::Get()->GetDisplayNearestPoint(gfx::Point()));
+
+  EXPECT_EQ(moved_bounds,
+            popup_window.top_level_widget()->GetWindowBoundsInScreen());
+  EXPECT_EQ(gfx::Rect(popup_size), popup_window.owned_window()->bounds());
+  EXPECT_EQ(moved_bounds, popup_window.owned_window()->GetBoundsInScreen());
 
   ASSERT_NO_FATAL_FAILURE(popup_window.DestroyOwnedWindow());
 }

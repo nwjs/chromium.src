@@ -2,7 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-
 #include "third_party/blink/renderer/core/display_lock/display_lock_context.h"
 
 #include <memory>
@@ -23,6 +22,9 @@
 #include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/range.h"
+#include "third_party/blink/renderer/core/dom/shadow_root.h"
+#include "third_party/blink/renderer/core/dom/slot_assignment_engine.h"
+#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
 #include "third_party/blink/renderer/core/editing/ephemeral_range.h"
 #include "third_party/blink/renderer/core/editing/finder/text_finder.h"
 #include "third_party/blink/renderer/core/editing/markers/document_marker_controller.h"
@@ -35,6 +37,8 @@
 #include "third_party/blink/renderer/core/geometry/dom_rect.h"
 #include "third_party/blink/renderer/core/highlight/highlight.h"
 #include "third_party/blink/renderer/core/highlight/highlight_registry.h"
+#include "third_party/blink/renderer/core/html/html_dialog_element.h"
+#include "third_party/blink/renderer/core/html/html_element.h"
 #include "third_party/blink/renderer/core/html/html_plugin_element.h"
 #include "third_party/blink/renderer/core/html/html_template_element.h"
 #include "third_party/blink/renderer/core/layout/layout_object_inlines.h"
@@ -194,6 +198,9 @@ class DisplayLockContextTest : public testing::Test {
   bool HasSelection(DisplayLockContext* context) {
     return context->render_affecting_state_[static_cast<int>(
         DisplayLockContext::RenderAffectingState::kSubtreeHasSelection)];
+  }
+  bool SubtreeHasTopLayerElement(DisplayLockContext* context) {
+    return context->SubtreeHasTopLayerElement();
   }
   DisplayLockUtilities::ScopedForcedUpdate GetScopedForcedUpdate(
       const Node* node,
@@ -2297,6 +2304,64 @@ TEST_F(DisplayLockContextTest, DescendantNeedsPaintPropertyUpdateBlocked) {
   EXPECT_FALSE(descendant_object->DescendantNeedsPaintPropertyUpdate());
   EXPECT_FALSE(locked_object->DescendantNeedsPaintPropertyUpdate());
   EXPECT_FALSE(handler_object->DescendantNeedsPaintPropertyUpdate());
+}
+
+TEST_F(DisplayLockContextTest, PrePaintDirtyStatePropagatedAcrossOuterLock) {
+  SetHtmlInnerHTML(R"HTML(
+    <style>
+      #outer, #inner { contain: strict; width: 100px; height: 100px; }
+    </style>
+    <div id="outer">
+      <div id="inner"></div>
+    </div>
+  )HTML");
+
+  auto* outer = GetDocument().getElementById(AtomicString("outer"));
+  auto* inner = GetDocument().getElementById(AtomicString("inner"));
+
+  // Lock #inner (activatable) and clear its compositing-flag re-arm, then
+  // trigger a piercing subtree paint property update that stops at #inner.
+  LockElement(*inner, true);
+  {
+    auto forced_scope = GetDocument()
+                            .GetDisplayLockDocumentState()
+                            .GetScopedForceActivatableLocks();
+    UpdateAllLifecyclePhasesForTest();
+  }
+  GetDocument().body()->setAttribute(
+      html_names::kStyleAttr, AtomicString("transform-style: preserve-3d"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(inner->GetLayoutObject()->SubtreePaintPropertyUpdateReasons(),
+            static_cast<unsigned>(
+                SubtreePaintPropertyUpdateReason::kPreviouslySkipped));
+
+  // Lock #outer (non-activatable) and clear its compositing-flag re-arm, then
+  // force activatable locks so #inner propagates its pre-paint dirty state
+  // while #outer remains blocked.
+  LockElement(*outer, false);
+  {
+    auto force_outer = GetScopedForcedUpdate(
+        outer, DisplayLockContext::ForcedPhase::kPrePaint, true);
+    UpdateAllLifecyclePhasesForTest();
+  }
+  {
+    auto forced_scope = GetDocument()
+                            .GetDisplayLockDocumentState()
+                            .GetScopedForceActivatableLocks();
+    UpdateAllLifecyclePhasesForTest();
+  }
+
+  // #outer must retain DescendantShouldCheckLayoutForPaintInvalidation() across
+  // the blocked walk so that forcing #outer open during a context-less PrePaint
+  // walk does not trip CheckTreeBuilderContextState DCHECKs on #inner.
+  EXPECT_TRUE(outer->GetLayoutObject()
+                  ->DescendantShouldCheckLayoutForPaintInvalidation());
+  {
+    auto force_outer = GetScopedForcedUpdate(
+        outer, DisplayLockContext::ForcedPhase::kPrePaint, true);
+    GetDocument().GetLayoutView()->MarkBlockingWheelEventHandlerChanged();
+    UpdateAllLifecyclePhasesForTest();
+  }
 }
 
 class DisplayLockContextRenderingTest : public RenderingTest {
@@ -4445,9 +4510,11 @@ TEST_F(ContainerTimingDisplayLockContextTest, NestedRootsAcrossLockBoundary) {
     </div>
   )HTML");
 
-  auto* outer_element = GetDocument().getElementById(AtomicString("outer"));
+  auto* outer_element =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("outer")));
   auto* locked_element = GetDocument().getElementById(AtomicString("locked"));
-  auto* inner_element = GetDocument().getElementById(AtomicString("inner"));
+  auto* inner_element =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("inner")));
   auto* content_element = GetDocument().getElementById(AtomicString("content"));
 
   LockElement(*locked_element, false);
@@ -4559,6 +4626,59 @@ TEST_F(DisplayLockContextRenderingTest, VisualOverflowUpdateAfterUnlock) {
             PhysicalRect(0, 0, 120, 120));
 }
 
+TEST_F(DisplayLockContextRenderingTest,
+       NoSpuriousScheduleAnimationOnUnrelatedMove) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #lock { contain: strict; width: 100px; height: 100px; content-visibility: auto; }
+      #hidden { display: none; }
+    </style>
+    <div id="lock"><div id="pop" popover="manual">pop</div></div>
+    <div id="hidden"><div id="a"><div id="x"></div></div><div id="b"></div></div>
+  )HTML");
+  auto* pop = To<HTMLElement>(GetElementById("pop"));
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* b = GetElementById("b");
+  auto* x = GetElementById("x");
+  b->moveBefore(x, nullptr, ASSERT_NO_EXCEPTION);
+  GetChromeClient().UnsetAnimationScheduled();
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+
+  EXPECT_FALSE(GetChromeClient().AnimationScheduled());
+}
+
+TEST_F(DisplayLockContextRenderingTest,
+       NoRedundantScheduleAnimationWhenClearHasTopLayerAlreadyPending) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #lock { contain: strict; width: 100px; height: 100px; content-visibility: auto; }
+    </style>
+    <div id="lock"><div id="pop" popover="manual">pop</div></div>
+  )HTML");
+  auto* pop = To<HTMLElement>(GetElementById("pop"));
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+
+  // Removing the popover from the DOM immediately removes it from the top
+  // layer, marking has_pending_clear_has_top_layer_ on #lock and scheduling an
+  // animation.
+  GetChromeClient().UnsetAnimationScheduled();
+  pop->remove();
+  EXPECT_TRUE(GetDocument().TopLayerElements().empty());
+  EXPECT_TRUE(GetChromeClient().AnimationScheduled());
+
+  // Calling UpdateTopLayerElementAncestorLocks() again before the next frame
+  // should see has_pending_clear_has_top_layer_ and avoid scheduling another
+  // animation.
+  GetChromeClient().UnsetAnimationScheduled();
+  GetDocument()
+      .GetDisplayLockDocumentState()
+      .UpdateTopLayerElementAncestorLocks();
+  EXPECT_FALSE(GetChromeClient().AnimationScheduled());
+}
+
 namespace {
 
 // Creates the states in a separate stack frame so no raw pointer to them
@@ -4666,6 +4786,1199 @@ TEST_F(DisplayLockContextTest,
       ThreadState::StackState::kNoHeapPointers);
   EXPECT_FALSE(weak_state1);
   EXPECT_FALSE(weak_state2);
+}
+
+TEST_F(DisplayLockContextTest,
+       TopLayerPendingSlotAssignmentRecalcDoesNotInvalidateIterator) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <div id="host">
+      <template shadowrootmode="open">
+        <slot name="s">fallback</slot>
+        <div style="height: 10000px;"></div>
+        <div id="locked" style="content-visibility: auto">
+          <slot name="locked-slot"></slot>
+        </div>
+      </template>
+      <dialog id="dlg1" slot="s">top layer 1</dialog>
+      <dialog id="dlg2" slot="s">top layer 2</dialog>
+    </div>
+    <div id="ticker"
+         style="content-visibility: hidden; contain: layout style; width: 10px; height: 10px;"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* host = GetDocument().getElementById(AtomicString("host"));
+  auto* locked = host->GetShadowRoot()->getElementById(AtomicString("locked"));
+  auto* dlg1 =
+      To<HTMLDialogElement>(GetDocument().getElementById(AtomicString("dlg1")));
+  auto* dlg2 =
+      To<HTMLDialogElement>(GetDocument().getElementById(AtomicString("dlg2")));
+  auto* ticker = GetDocument().getElementById(AtomicString("ticker"));
+  ASSERT_TRUE(locked->GetDisplayLockContext());
+  ASSERT_TRUE(ticker->GetDisplayLockContext());
+
+  dlg1->showModal(ASSERT_NO_EXCEPTION);
+  dlg2->showModal(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(GetDocument().TopLayerElements().size(), 4u);
+
+  // Change both dialogs' `slot` attributes so the shadow root has a pending
+  // slot assignment recalc that will remove two ::backdrop elements from
+  // `Document::TopLayerElements()`.
+  dlg1->setAttribute(html_names::kSlotAttr, AtomicString("does-not-exist"));
+  dlg2->setAttribute(html_names::kSlotAttr, AtomicString("does-not-exist"));
+
+  // Disconnect and reconnect `ticker` so it runs
+  // `DetermineIfSubtreeHasTopLayerElement()` at the start of the next lifecycle
+  // update while slot assignment is dirty.
+  ticker->remove();
+  GetDocument().body()->AppendChild(ticker);
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_EQ(GetDocument().TopLayerElements().size(), 2u);
+  EXPECT_EQ(GetDocument().TopLayerElements()[0], dlg1);
+  EXPECT_EQ(GetDocument().TopLayerElements()[1], dlg2);
+  EXPECT_FALSE(SubtreeHasTopLayerElement(ticker->GetDisplayLockContext()));
+
+  // Now slot `dlg1` into `s` and `dlg2` into `locked-slot` inside `#locked`
+  // and show both as modal.
+  dlg1->close();
+  dlg2->close();
+  dlg1->setAttribute(html_names::kSlotAttr, AtomicString("s"));
+  dlg2->setAttribute(html_names::kSlotAttr, AtomicString("locked-slot"));
+  dlg1->showModal(ASSERT_NO_EXCEPTION);
+  dlg2->showModal(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(SubtreeHasTopLayerElement(locked->GetDisplayLockContext()));
+  EXPECT_EQ(GetDocument().TopLayerElements().size(), 4u);
+
+  // Unslot `dlg1` while keeping `dlg2` inside `#locked`, and reconnect `ticker`
+  // to trigger the top-layer check while slot assignment is dirty.
+  dlg1->setAttribute(html_names::kSlotAttr, AtomicString("does-not-exist"));
+  ticker->remove();
+  GetDocument().body()->AppendChild(ticker);
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_EQ(GetDocument().TopLayerElements().size(), 3u);
+  EXPECT_TRUE(SubtreeHasTopLayerElement(locked->GetDisplayLockContext()));
+
+  // Finally unslot `dlg2` as well and verify `#locked` clears its top-layer
+  // state without iterator invalidation.
+  dlg2->setAttribute(html_names::kSlotAttr, AtomicString("does-not-exist"));
+  ticker->remove();
+  GetDocument().body()->AppendChild(ticker);
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_EQ(GetDocument().TopLayerElements().size(), 2u);
+  EXPECT_FALSE(SubtreeHasTopLayerElement(locked->GetDisplayLockContext()));
+}
+
+TEST_F(DisplayLockContextTest,
+       TopLayerAddedWithPendingSlotAssignmentDetachedWhenAncestorLocks) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #lock { contain: strict; width: 200px; height: 200px; content-visibility: hidden; }
+      #pop { position: fixed; width: 100px; height: 100px; }
+      ::backdrop { display: none; }
+    </style>
+    <div id="slot_host">
+      <template shadowrootmode="open" shadowrootslotassignment="manual">
+        <slot></slot>
+      </template>
+    </div>
+    <div id="lock">
+      <div id="pop" popover="manual">popover</div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* slot_host = GetDocument().getElementById(AtomicString("slot_host"));
+  auto* lock = GetDocument().getElementById(AtomicString("lock"));
+  auto* pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+  ASSERT_TRUE(lock->GetDisplayLockContext());
+
+  // Unlock #lock so its DisplayLockContext remains registered while visible.
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "visible");
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_FALSE(lock->GetDisplayLockContext()->IsLocked());
+
+  // Dirty slot assignment in an unrelated shadow root, then open the popover.
+  // ElementAddedToTopLayer() must still update display-lock membership
+  // synchronously since slot assignment recalc is allowed here.
+  slot_host->GetShadowRoot()->AppendChild(
+      GetDocument().CreateRawElement(html_names::kSlotTag));
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+
+  // Flush style and layout synchronously (without running
+  // WillStartLifecycleUpdate()), then hide #lock in the same turn.
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  ASSERT_TRUE(pop->GetLayoutObject());
+
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+
+  // #lock must have detached #pop even though slot assignment was pending when
+  // #pop entered the top layer.
+  EXPECT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+  EXPECT_TRUE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
+  EXPECT_FALSE(pop->GetLayoutObject());
+
+  // Running full lifecycle updates (including pre-paint / compositing inputs)
+  // must not hit any DCHECKs or leave #pop attached.
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(pop->GetLayoutObject());
+
+  // Unlocking #lock should reattach #pop.
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "visible");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(pop->GetLayoutObject());
+}
+
+TEST_F(
+    DisplayLockContextTest,
+    TopLayerAddedWithPendingSlotAssignmentDetachedUnderAlreadyLockedAncestor) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #lock { contain: strict; width: 200px; height: 200px; }
+      #pop { display: block; width: 100px; height: 100px; }
+      ::backdrop { display: none; }
+    </style>
+    <div id="slot_host">
+      <template shadowrootmode="open" shadowrootslotassignment="manual">
+        <slot></slot>
+      </template>
+    </div>
+    <div id="lock">
+      <div id="pop" popover="manual">popover</div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* slot_host = GetDocument().getElementById(AtomicString("slot_host"));
+  auto* lock = GetDocument().getElementById(AtomicString("lock"));
+  auto* pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+  ASSERT_TRUE(pop->GetLayoutObject());
+
+  // Lock #lock while #pop is closed (and still has a LayoutObject due to
+  // explicit `display: block`).
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+  ASSERT_TRUE(pop->GetLayoutObject());
+
+  // Dirty slot assignment and open the popover while #lock is already locked.
+  slot_host->GetShadowRoot()->AppendChild(
+      GetDocument().CreateRawElement(html_names::kSlotTag));
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+  EXPECT_TRUE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
+  EXPECT_FALSE(pop->GetLayoutObject());
+}
+
+TEST_F(DisplayLockContextTest,
+       TopLayerAddedWithPendingSlotAssignmentKeepsAutoLockUnlocked) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #spacer { height: 10000px; }
+      #lock { contain: strict; width: 200px; height: 200px; content-visibility: auto; }
+      #pop { position: fixed; width: 100px; height: 100px; }
+      ::backdrop { display: none; }
+    </style>
+    <div id="slot_host">
+      <template shadowrootmode="open" shadowrootslotassignment="manual">
+        <slot></slot>
+      </template>
+    </div>
+    <div id="spacer"></div>
+    <div id="lock">
+      <div id="pop" popover="manual">popover</div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* slot_host = GetDocument().getElementById(AtomicString("slot_host"));
+  auto* lock = GetDocument().getElementById(AtomicString("lock"));
+  auto* pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+  ASSERT_TRUE(lock->GetDisplayLockContext());
+  ASSERT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+
+  // Dirty slot assignment, then open #pop inside the off-screen auto lock.
+  slot_host->GetShadowRoot()->AppendChild(
+      GetDocument().CreateRawElement(html_names::kSlotTag));
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+
+  // Opening #pop while slot assignment is pending must update top-layer
+  // membership immediately so #lock unlocks and #pop renders on forced
+  // synchronous style & layout.
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  EXPECT_FALSE(lock->GetDisplayLockContext()->IsLocked());
+  EXPECT_TRUE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
+  EXPECT_TRUE(pop->GetLayoutObject());
+}
+
+TEST_F(DisplayLockContextTest,
+       TopLayerMovedViaMoveBeforeDetachedWhenAncestorLocks) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #lock { contain: strict; width: 200px; height: 200px; content-visibility: hidden; }
+      #pop { position: fixed; width: 100px; height: 100px; }
+      ::backdrop { display: none; }
+    </style>
+    <div id="lock"></div>
+    <div id="source">
+      <div id="pop" popover="manual">popover</div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* lock = GetDocument().getElementById(AtomicString("lock"));
+  auto* pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+  ASSERT_TRUE(lock->GetDisplayLockContext());
+
+  // Unlock #lock so its DisplayLockContext exists while visible.
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "visible");
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_FALSE(lock->GetDisplayLockContext()->IsLocked());
+
+  // Open #pop outside #lock, then move it inside #lock via moveBefore().
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(pop->GetLayoutObject());
+
+  lock->moveBefore(pop, nullptr, ASSERT_NO_EXCEPTION);
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  ASSERT_TRUE(pop->GetLayoutObject());
+
+  // Locking #lock must detach #pop even though #pop entered via moveBefore().
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  EXPECT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+  EXPECT_TRUE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
+  EXPECT_FALSE(pop->GetLayoutObject());
+
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(pop->GetLayoutObject());
+
+  // Unlocking #lock must reattach #pop.
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "visible");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(pop->GetLayoutObject());
+}
+
+TEST_F(DisplayLockContextTest,
+       TopLayerSlottedWithoutBackdropDetachedWhenAncestorLocks) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #pop { position: fixed; width: 100px; height: 100px; }
+      ::backdrop { display: none; }
+    </style>
+    <div id="host">
+      <template shadowrootmode="open">
+        <style>
+          #lock { contain: strict; width: 200px; height: 200px; content-visibility: hidden; }
+        </style>
+        <slot name="open"></slot>
+        <div id="lock"><slot name="locked"></slot></div>
+      </template>
+      <div id="pop" popover="manual" slot="open">popover</div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* host = GetDocument().getElementById(AtomicString("host"));
+  auto* lock = host->GetShadowRoot()->getElementById(AtomicString("lock"));
+  auto* pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+  ASSERT_TRUE(lock->GetDisplayLockContext());
+
+  // Unlock #lock so its DisplayLockContext exists while visible.
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "visible");
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_FALSE(lock->GetDisplayLockContext()->IsLocked());
+
+  // Open #pop in the open slot, then reassign it to the slot under #lock.
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(pop->GetLayoutObject());
+
+  pop->setAttribute(html_names::kSlotAttr, AtomicString("locked"));
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  ASSERT_TRUE(pop->GetLayoutObject());
+
+  // Locking #lock must detach #pop even though it had no ::backdrop.
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  EXPECT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+  EXPECT_TRUE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
+  EXPECT_FALSE(pop->GetLayoutObject());
+
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(pop->GetLayoutObject());
+
+  // Unlocking #lock must reattach #pop.
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "visible");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(pop->GetLayoutObject());
+}
+
+TEST_F(DisplayLockContextTest,
+       TopLayerMovedViaMoveBeforeKeepsAutoLockUnlocked) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #spacer { height: 10000px; }
+      #lock { contain: strict; width: 200px; height: 200px; }
+      #pop { position: fixed; width: 100px; height: 100px; }
+      ::backdrop { display: none; }
+    </style>
+    <div id="source">
+      <div id="pop" popover="manual">popover</div>
+    </div>
+    <div id="spacer"></div>
+    <div id="lock"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* lock = GetDocument().getElementById(AtomicString("lock"));
+  auto* pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+
+  // Create a DisplayLockContext on #lock, then keep it visible.
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "auto");
+  UpdateAllLifecyclePhasesForTest();
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "visible");
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(lock->GetDisplayLockContext());
+  ASSERT_FALSE(lock->GetDisplayLockContext()->IsLocked());
+
+  // Open #pop outside #lock, move it into #lock via moveBefore(), and switch
+  // the off-screen #lock back to content-visibility: auto.
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  lock->moveBefore(pop, nullptr, ASSERT_NO_EXCEPTION);
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "auto");
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+
+  // #lock must detect the top-layer descendant and remain unlocked.
+  EXPECT_FALSE(lock->GetDisplayLockContext()->IsLocked());
+  EXPECT_TRUE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
+  EXPECT_TRUE(pop->GetLayoutObject());
+}
+
+TEST_F(DisplayLockContextTest,
+       NestedDisplayLocksWithPendingSlotAssignmentAndTopLayer) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #spacer { height: 10000px; }
+      #outer { contain: strict; width: 200px; height: 200px; content-visibility: auto; }
+      #inner { contain: strict; width: 150px; height: 150px; content-visibility: hidden; }
+      #pop { position: fixed; width: 100px; height: 100px; }
+      ::backdrop { display: none; }
+    </style>
+    <div id="slot_host">
+      <template shadowrootmode="open" shadowrootslotassignment="manual">
+        <slot></slot>
+      </template>
+    </div>
+    <div id="spacer"></div>
+    <div id="outer">
+      <div id="inner">
+        <div id="pop" popover="manual">popover</div>
+      </div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* slot_host = GetDocument().getElementById(AtomicString("slot_host"));
+  auto* outer = GetDocument().getElementById(AtomicString("outer"));
+  auto* inner = GetDocument().getElementById(AtomicString("inner"));
+  auto* pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+  ASSERT_TRUE(outer->GetDisplayLockContext());
+  ASSERT_TRUE(outer->GetDisplayLockContext()->IsLocked());
+
+  // Open #pop once so #outer unlocks and #inner creates its DisplayLockContext,
+  // then make #inner visible and close #pop so #outer re-locks off-screen while
+  // #inner retains its DisplayLockContext.
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(inner->GetDisplayLockContext());
+  inner->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "visible");
+  pop->hidePopover(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(outer->GetDisplayLockContext()->IsLocked());
+  EXPECT_FALSE(inner->GetDisplayLockContext()->IsLocked());
+
+  // Dirty slot assignment, reopen #pop, and flush layout synchronously: #outer
+  // (auto) must unlock immediately so #pop attaches, and locking #inner
+  // (hidden) in the same turn must detach #pop while #outer stays unlocked.
+  slot_host->GetShadowRoot()->AppendChild(
+      GetDocument().CreateRawElement(html_names::kSlotTag));
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  EXPECT_FALSE(outer->GetDisplayLockContext()->IsLocked());
+  EXPECT_FALSE(inner->GetDisplayLockContext()->IsLocked());
+  ASSERT_TRUE(pop->GetLayoutObject());
+
+  inner->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+
+  // #outer (auto) stays unlocked because of #pop, while #inner (hidden) locks
+  // and detaches #pop.
+  EXPECT_FALSE(outer->GetDisplayLockContext()->IsLocked());
+  EXPECT_TRUE(inner->GetDisplayLockContext()->IsLocked());
+  EXPECT_FALSE(pop->GetLayoutObject());
+
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(pop->GetLayoutObject());
+
+  // Unlocking #inner reattaches #pop.
+  inner->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "visible");
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(pop->GetLayoutObject());
+}
+
+TEST_F(
+    DisplayLockContextTest,
+    MultipleTopLayerElementsAndBackdropsDetachedWhenAncestorLocksWithDirtySlots) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #lock { contain: strict; width: 200px; height: 200px; content-visibility: hidden; }
+      #pop, #dlg { width: 80px; height: 80px; }
+      #pop::backdrop { display: none; }
+    </style>
+    <div id="host">
+      <template shadowrootmode="open">
+        <slot name="s"></slot>
+      </template>
+      <dialog id="unslotted_dlg" slot="s">other</dialog>
+    </div>
+    <div id="lock">
+      <div id="pop" popover="manual">popover</div>
+      <dialog id="dlg">dialog</dialog>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* unslotted_dlg = To<HTMLDialogElement>(
+      GetDocument().getElementById(AtomicString("unslotted_dlg")));
+  auto* lock = GetDocument().getElementById(AtomicString("lock"));
+  auto* pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+  auto* dlg =
+      To<HTMLDialogElement>(GetDocument().getElementById(AtomicString("dlg")));
+
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "visible");
+  unslotted_dlg->showModal(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+
+  // Dirty slot assignment so recalculating slots will unslot `unslotted_dlg`
+  // and remove its ::backdrop from TopLayerElements(), then open both `#pop`
+  // and `#dlg` inside `#lock`.
+  unslotted_dlg->setAttribute(html_names::kSlotAttr,
+                              AtomicString("does-not-exist"));
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+  dlg->showModal(ASSERT_NO_EXCEPTION);
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  ASSERT_TRUE(pop->GetLayoutObject());
+  ASSERT_TRUE(dlg->GetLayoutObject());
+  ASSERT_TRUE(dlg->GetPseudoElement(kPseudoIdBackdrop));
+
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+
+  EXPECT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+  EXPECT_FALSE(pop->GetLayoutObject());
+  EXPECT_FALSE(dlg->GetLayoutObject());
+  EXPECT_FALSE(dlg->GetPseudoElement(kPseudoIdBackdrop));
+
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(pop->GetLayoutObject());
+  EXPECT_FALSE(dlg->GetLayoutObject());
+}
+
+TEST_F(
+    DisplayLockContextTest,
+    TopLayerElementWithOwnHiddenLockKeepsSelfAndBackdropWhileDetachingNestedTopLayer) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #lock { contain: strict; width: 200px; height: 200px; }
+      #nested_pop { width: 80px; height: 80px; }
+      #nested_pop::backdrop { display: none; }
+    </style>
+    <div id="slot_host">
+      <template shadowrootmode="open" shadowrootslotassignment="manual">
+        <slot></slot>
+      </template>
+    </div>
+    <dialog id="lock">
+      <div id="nested_pop" popover="manual">nested</div>
+    </dialog>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* slot_host = GetDocument().getElementById(AtomicString("slot_host"));
+  auto* lock =
+      To<HTMLDialogElement>(GetDocument().getElementById(AtomicString("lock")));
+  auto* nested_pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("nested_pop")));
+
+  // Prime a DisplayLockContext on #lock, then keep it visible.
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
+  UpdateAllLifecyclePhasesForTest();
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "visible");
+  UpdateAllLifecyclePhasesForTest();
+
+  slot_host->GetShadowRoot()->AppendChild(
+      GetDocument().CreateRawElement(html_names::kSlotTag));
+  lock->showModal(ASSERT_NO_EXCEPTION);
+  nested_pop->showPopover(ASSERT_NO_EXCEPTION);
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  ASSERT_TRUE(lock->GetLayoutObject());
+  ASSERT_TRUE(lock->GetPseudoElement(kPseudoIdBackdrop));
+  ASSERT_TRUE(nested_pop->GetLayoutObject());
+
+  // Locking #lock must keep #lock and #lock::backdrop rendered while detaching
+  // #nested_pop.
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  EXPECT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+  EXPECT_TRUE(lock->GetLayoutObject());
+  EXPECT_TRUE(lock->GetPseudoElement(kPseudoIdBackdrop));
+  EXPECT_FALSE(nested_pop->GetLayoutObject());
+
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(lock->GetLayoutObject());
+  EXPECT_TRUE(lock->GetPseudoElement(kPseudoIdBackdrop));
+  EXPECT_FALSE(nested_pop->GetLayoutObject());
+}
+
+TEST_F(DisplayLockContextTest,
+       TopLayerRemovedDuringPendingSlotAssignmentRecalcUpdatesAutoLock) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #spacer { height: 10000px; }
+      #lock { contain: strict; width: 200px; height: 200px; content-visibility: auto; }
+      .pop { position: fixed; width: 80px; height: 80px; }
+    </style>
+    <div id="slot_host">
+      <template shadowrootmode="open" shadowrootslotassignment="manual">
+        <slot></slot>
+      </template>
+    </div>
+    <div id="spacer"></div>
+    <div id="lock">
+      <div id="pop1" class="pop" popover="manual">1</div>
+      <div id="pop2" class="pop" popover="manual">2</div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* slot_host = GetDocument().getElementById(AtomicString("slot_host"));
+  auto* lock = GetDocument().getElementById(AtomicString("lock"));
+  auto* pop1 =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop1")));
+  auto* pop2 =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop2")));
+  ASSERT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+
+  pop1->showPopover(ASSERT_NO_EXCEPTION);
+  pop2->showPopover(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(lock->GetDisplayLockContext()->IsLocked());
+
+  // Dirty slot assignment, then remove #pop1 from DOM. Removal runs inside
+  // SlotAssignmentRecalcForbiddenScope while slot assignment is dirty, so
+  // ElementRemovedFromTopLayer() must defer safely without violating R5.
+  slot_host->GetShadowRoot()->AppendChild(
+      GetDocument().CreateRawElement(html_names::kSlotTag));
+  pop1->remove();
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
+  EXPECT_FALSE(lock->GetDisplayLockContext()->IsLocked());
+
+  // Removing #pop2 as well while slot assignment is dirty must eventually
+  // clear SubtreeHasTopLayerElement and allow #lock to re-lock.
+  slot_host->GetShadowRoot()->AppendChild(
+      GetDocument().CreateRawElement(html_names::kSlotTag));
+  pop2->remove();
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
+  EXPECT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+}
+
+TEST_F(DisplayLockContextTest,
+       TopLayerContainerQueryAndMoveBeforeAfterPendingSlotAssignmentLock) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #lock { contain: strict; width: 200px; height: 200px; content-visibility: hidden; }
+      #pop { position: fixed; left: 0; top: 0; width: 100px; height: 100px; }
+      ::backdrop { display: none; }
+      #cq { width: 100%; height: 100px; container: cq / inline-size; }
+      #y { display: block; width: 50px; height: 50px; }
+      @container cq (min-width: 150px) {
+        #y { display: none; }
+      }
+      #hidden { display: none; }
+    </style>
+    <div id="slot_host">
+      <template shadowrootmode="open" shadowrootslotassignment="manual">
+        <slot></slot>
+      </template>
+    </div>
+    <div id="hidden"></div>
+    <div id="lock">
+      <div id="pop" popover="manual">
+        <div id="cq"><div id="y">content</div></div>
+      </div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* slot_host = GetDocument().getElementById(AtomicString("slot_host"));
+  auto* hidden = GetDocument().getElementById(AtomicString("hidden"));
+  auto* lock = GetDocument().getElementById(AtomicString("lock"));
+  auto* pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+  auto* y = GetDocument().getElementById(AtomicString("y"));
+
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "visible");
+  UpdateAllLifecyclePhasesForTest();
+
+  slot_host->GetShadowRoot()->AppendChild(
+      GetDocument().CreateRawElement(html_names::kSlotTag));
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  ASSERT_TRUE(y->GetLayoutObject());
+
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  EXPECT_FALSE(pop->GetLayoutObject());
+  EXPECT_FALSE(y->GetLayoutObject());
+
+  // Widen #pop so `@container cq (min-width: 150px)` would match if #pop were
+  // still attached, then move #y into a display:none element and remove it.
+  pop->SetInlineStyleProperty(CSSPropertyID::kWidth, "200px");
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  hidden->EnsureComputedStyle();
+  hidden->moveBefore(y, nullptr, ASSERT_NO_EXCEPTION);
+  hidden->SetInlineStyleProperty(CSSPropertyID::kColor, "red");
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+  hidden->remove();
+
+  EXPECT_FALSE(y->GetLayoutObject());
+}
+
+TEST_F(DisplayLockContextTest,
+       TopLayerMovedDirectlyIntoAndOutOfLockedAutoSubtree) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #spacer { height: 10000px; }
+      #lock { contain: strict; width: 200px; height: 200px; content-visibility: auto; }
+      #pop { position: fixed; width: 100px; height: 100px; }
+      ::backdrop { display: none; }
+    </style>
+    <div id="source">
+      <div id="pop" popover="manual">popover</div>
+    </div>
+    <div id="spacer"></div>
+    <div id="lock"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* source = GetDocument().getElementById(AtomicString("source"));
+  auto* lock = GetDocument().getElementById(AtomicString("lock"));
+  auto* pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+  ASSERT_TRUE(lock->GetDisplayLockContext());
+  ASSERT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+
+  // Open #pop outside #lock, then move it directly into the already-locked
+  // off-screen #lock via moveBefore(). #lock must unlock and keep #pop
+  // attached.
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  lock->moveBefore(pop, nullptr, ASSERT_NO_EXCEPTION);
+  GetDocument().UpdateStyleAndLayout(DocumentUpdateReason::kTest);
+
+  EXPECT_FALSE(lock->GetDisplayLockContext()->IsLocked());
+  EXPECT_TRUE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
+  EXPECT_TRUE(pop->GetLayoutObject());
+
+  // Moving #pop back out of #lock must clear SubtreeHasTopLayerElement and
+  // allow #lock to re-lock on the next lifecycle update.
+  source->moveBefore(pop, nullptr, ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_FALSE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
+  EXPECT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+  EXPECT_TRUE(pop->GetLayoutObject());
+}
+
+TEST_F(DisplayLockContextTest,
+       TopLayerUnslottedOrMovedIntoDisplayNoneUpdatesAutoLock) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #spacer { height: 10000px; }
+      #pop_move { position: fixed; width: 100px; height: 100px; }
+      #none_outer { display: none; }
+      #auto_move { contain: strict; width: 200px; height: 200px; content-visibility: auto; }
+      ::backdrop { display: none; }
+    </style>
+    <div id="none_outer"><div id="none_inner"></div></div>
+    <div id="spacer"></div>
+    <div id="auto_move">
+      <div id="pop_move" popover="manual">move</div>
+    </div>
+    <div id="host">
+      <template shadowrootmode="open">
+        <style>
+          #auto_slot { contain: strict; width: 200px; height: 200px; content-visibility: auto; }
+        </style>
+        <div id="auto_slot"><slot name="s"></slot></div>
+      </template>
+      <div id="pop_slot" popover="manual" slot="s">slot</div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* none_inner = GetDocument().getElementById(AtomicString("none_inner"));
+  auto* auto_move = GetDocument().getElementById(AtomicString("auto_move"));
+  auto* pop_move =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop_move")));
+  auto* host = GetDocument().getElementById(AtomicString("host"));
+  auto* auto_slot =
+      host->GetShadowRoot()->getElementById(AtomicString("auto_slot"));
+  auto* pop_slot =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop_slot")));
+
+  ASSERT_TRUE(auto_move->GetDisplayLockContext()->IsLocked());
+  ASSERT_TRUE(auto_slot->GetDisplayLockContext()->IsLocked());
+
+  pop_move->showPopover(ASSERT_NO_EXCEPTION);
+  pop_slot->showPopover(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(auto_move->GetDisplayLockContext()->IsLocked());
+  EXPECT_FALSE(auto_slot->GetDisplayLockContext()->IsLocked());
+
+  // Moving #pop_move into an unstyled display:none subtree
+  // (ShouldSkipMarkingStyleDirty() == true) and unslotting #pop_slot
+  // (RemovedFromFlatTree()) must both clear SubtreeHasTopLayerElement and allow
+  // the off-screen auto locks to re-lock.
+  none_inner->moveBefore(pop_move, nullptr, ASSERT_NO_EXCEPTION);
+  pop_slot->setAttribute(html_names::kSlotAttr, AtomicString("unassigned"));
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_FALSE(SubtreeHasTopLayerElement(auto_move->GetDisplayLockContext()));
+  EXPECT_TRUE(auto_move->GetDisplayLockContext()->IsLocked());
+  EXPECT_FALSE(SubtreeHasTopLayerElement(auto_slot->GetDisplayLockContext()));
+  EXPECT_TRUE(auto_slot->GetDisplayLockContext()->IsLocked());
+}
+
+TEST_F(DisplayLockContextTest,
+       DeferredTopLayerAdditionDetachedInWillStartLifecycleUpdate) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #lock { contain: strict; width: 200px; height: 200px; }
+      #pop { display: block; width: 100px; height: 100px; }
+    </style>
+    <div id="slot_host">
+      <template shadowrootmode="open" shadowrootslotassignment="manual">
+        <slot></slot>
+      </template>
+    </div>
+    <div id="lock"><div id="pop" popover="manual">pop</div></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* slot_host = GetDocument().getElementById(AtomicString("slot_host"));
+  auto* lock = GetDocument().getElementById(AtomicString("lock"));
+  auto* pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+  ASSERT_TRUE(pop->GetLayoutObject());
+
+  slot_host->GetShadowRoot()->AppendChild(
+      GetDocument().CreateRawElement(html_names::kSlotTag));
+  {
+    SlotAssignmentRecalcForbiddenScope forbid(GetDocument());
+    GetDocument().AddToTopLayer(pop);
+  }
+  ASSERT_FALSE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
+  ASSERT_TRUE(pop->GetLayoutObject());
+
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
+  EXPECT_FALSE(pop->GetLayoutObject());
+}
+
+TEST_F(DisplayLockContextTest,
+       UpdateTopLayerAncestorLocksDefersWhenSlotRecalcForbidden) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <div id="lock" style="content-visibility: hidden"></div>
+    <div id="host">
+      <template shadowrootmode="open"><slot name="s"></slot></template>
+      <div id="pop" popover="manual" slot="s">pop</div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+
+  pop->setAttribute(html_names::kSlotAttr, AtomicString("other"));
+  SlotAssignmentRecalcForbiddenScope forbid(GetDocument());
+  GetDocument()
+      .GetDisplayLockDocumentState()
+      .UpdateTopLayerElementAncestorLocks();
+  EXPECT_TRUE(GetDocument().IsSlotAssignmentDirty());
+}
+
+TEST_F(DisplayLockContextTest,
+       DeferredTopLayerDetachInWillStartLifecycleUpdateRepairsStyleRecalcRoot) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <div id="host">
+      <template shadowrootmode="open">
+        <style>#lock { contain: strict; width: 200px; height: 200px; }</style>
+        <slot name="open"></slot>
+        <div id="lock"><slot name="locked"></slot></div>
+      </template>
+      <div id="pop" popover="manual" slot="open" style="display: block">
+        <span id="child">hello</span>
+      </div>
+    </div>
+    <div id="other">other</div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* host = GetDocument().getElementById(AtomicString("host"));
+  auto* lock = host->GetShadowRoot()->getElementById(AtomicString("lock"));
+  auto* pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+  auto* child = GetDocument().getElementById(AtomicString("child"));
+  auto* other = GetDocument().getElementById(AtomicString("other"));
+
+  lock->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+  ASSERT_TRUE(pop->GetLayoutObject());
+
+  // Make #child the style_recalc_root_, then dirty slot assignment to move
+  // #pop into #lock while deferring AddToTopLayer().
+  child->SetInlineStyleProperty(CSSPropertyID::kColor, "green");
+  pop->setAttribute(html_names::kSlotAttr, AtomicString("locked"));
+  {
+    SlotAssignmentRecalcForbiddenScope forbid(GetDocument());
+    GetDocument().AddToTopLayer(pop);
+  }
+  ASSERT_FALSE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
+  ASSERT_TRUE(pop->GetLayoutObject());
+
+  // Recalc slot assignments without running style recalc, then let
+  // WillStartLifecycleUpdate() run DetachDescendantTopLayerElements() directly.
+  GetDocument().GetSlotAssignmentEngine().RecalcSlotAssignments();
+  lock->GetDisplayLockContext()->WillStartLifecycleUpdate(
+      *GetDocument().View());
+  EXPECT_TRUE(SubtreeHasTopLayerElement(lock->GetDisplayLockContext()));
+  EXPECT_FALSE(pop->GetLayoutObject());
+
+  // Dirty another element and run full lifecycle to verify style_recalc_root_
+  // invariants and that stale ChildNeedsStyleRecalc() bits are cleaned up.
+  other->SetInlineStyleProperty(CSSPropertyID::kColor, "blue");
+  UpdateAllLifecyclePhasesForTest();
+}
+
+TEST_F(DisplayLockContextTest, NoFlatTreeMovedQueueingWithoutDisplayLocks) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <div id="pop" popover="manual">pop</div>
+    <div id="host">
+      <template shadowrootmode="open"><slot name="s"></slot></template>
+      <div id="unassigned"></div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_EQ(GetDocument().GetDisplayLockDocumentState().DisplayLockCount(), 0);
+
+  auto* pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+  auto* host = GetDocument().getElementById(AtomicString("host"));
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+
+  host->GetShadowRoot()->AppendChild(
+      GetDocument().CreateRawElement(html_names::kSlotTag));
+  GetDocument().GetSlotAssignmentEngine().RecalcSlotAssignments();
+
+  EXPECT_FALSE(GetDocument().GetStyleEngine().HasFlatTreeMovedNodes());
+}
+
+TEST_F(DisplayLockContextTest, NoFlatTreeMovedQueueingForSlottedTextNode) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <div id="lock" style="content-visibility: hidden"></div>
+    <div id="pop" popover="manual">pop</div>
+    <div id="host">
+      <template shadowrootmode="open"><slot name="s"></slot></template>
+      unassigned text
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* pop =
+      To<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+  auto* host = GetDocument().getElementById(AtomicString("host"));
+  pop->showPopover(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+
+  // Slotting a previously unassigned text node (no prior style/layout) via
+  // FlatTreeParentChanged() should not queue it in flat_tree_moved_nodes_
+  // solely because a top-layer element exists.
+  auto* default_slot = GetDocument().CreateRawElement(html_names::kSlotTag);
+  host->GetShadowRoot()->AppendChild(default_slot);
+  GetDocument().GetSlotAssignmentEngine().RecalcSlotAssignments();
+  EXPECT_FALSE(GetDocument().GetStyleEngine().HasFlatTreeMovedNodes());
+
+  // Unslotting the text node via RemovedFromFlatTree() should also not queue
+  // it in flat_tree_moved_nodes_.
+  UpdateAllLifecyclePhasesForTest();
+  default_slot->remove();
+  GetDocument().GetSlotAssignmentEngine().RecalcSlotAssignments();
+  EXPECT_FALSE(GetDocument().GetStyleEngine().HasFlatTreeMovedNodes());
+}
+
+TEST_F(DisplayLockContextTest,
+       UpdateTopLayerAncestorLocksKeepsLockedDialogBackdrop) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      #dlg { contain: strict; width: 200px; height: 200px; }
+    </style>
+    <dialog id="dlg">dialog</dialog>
+    <div id="a"><div id="x"></div></div>
+    <div id="b"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* dlg =
+      To<HTMLDialogElement>(GetDocument().getElementById(AtomicString("dlg")));
+  auto* b = GetDocument().getElementById(AtomicString("b"));
+  auto* x = GetDocument().getElementById(AtomicString("x"));
+
+  dlg->showModal(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(dlg->GetLayoutObject());
+  ASSERT_TRUE(dlg->GetPseudoElement(kPseudoIdBackdrop));
+
+  dlg->SetInlineStyleProperty(CSSPropertyID::kContentVisibility, "hidden");
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(dlg->GetDisplayLockContext()->IsLocked());
+  ASSERT_TRUE(dlg->GetLayoutObject());
+  ASSERT_TRUE(dlg->GetPseudoElement(kPseudoIdBackdrop));
+  ASSERT_TRUE(dlg->GetPseudoElement(kPseudoIdBackdrop)->GetLayoutObject());
+
+  // Trigger UpdateTopLayerElementAncestorLocks() via an unrelated flat-tree
+  // move. #dlg and its own ::backdrop must stay attached.
+  b->moveBefore(x, nullptr, ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(dlg->GetDisplayLockContext()->IsLocked());
+  EXPECT_TRUE(dlg->GetLayoutObject());
+  ASSERT_TRUE(dlg->GetPseudoElement(kPseudoIdBackdrop));
+  EXPECT_TRUE(dlg->GetPseudoElement(kPseudoIdBackdrop)->GetLayoutObject());
+}
+
+TEST_F(DisplayLockContextTest, MoveBeforePreservesLockedElement) {
+  ResizeAndFocus();
+  SetHtmlInnerHTML(R"HTML(
+    <div id="parent1">
+      <div id="lock" style="content-visibility: hidden">a</div>
+    </div>
+    <div id="parent2"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* parent2 = GetDocument().getElementById(AtomicString("parent2"));
+  auto* lock = GetDocument().getElementById(AtomicString("lock"));
+  ASSERT_TRUE(parent2 && lock);
+  ASSERT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+
+  parent2->moveBefore(lock, nullptr, ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+}
+
+// Regression test for crbug.com/591883275.
+TEST_F(DisplayLockContextTest,
+       BackdropTopLayerChangeDuringStyleRecalcDoesNotUnlockUnrelatedLock) {
+  ResizeAndFocus();
+  GetDocument().body()->SetHTMLUnsafeWithoutTrustedTypes(R"HTML(
+    <style>
+      .spacer { height: 5000px; }
+      #lock { content-visibility: auto; }
+      #dlg::backdrop { background: red; }
+      .hide-backdrop #dlg::backdrop { display: none; }
+    </style>
+    <dialog id="dlg">dialog</dialog>
+    <div id="host"><template shadowrootmode="open"><slot name="a"></slot></template></div>
+    <div class="spacer"></div>
+    <div id="lock"><div id="pop" popover>popover</div></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* dlg = DynamicTo<HTMLDialogElement>(
+      GetDocument().getElementById(AtomicString("dlg")));
+  auto* host = GetDocument().getElementById(AtomicString("host"));
+  auto* lock = GetDocument().getElementById(AtomicString("lock"));
+  auto* pop =
+      DynamicTo<HTMLElement>(GetDocument().getElementById(AtomicString("pop")));
+  ASSERT_TRUE(dlg && host && lock && pop);
+  auto* context = lock->GetDisplayLockContext();
+  ASSERT_TRUE(context);
+  EXPECT_TRUE(context->IsLocked());
+
+  // Open #dlg so its ::backdrop is in the top layer.
+  dlg->showModal(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  auto* backdrop = dlg->GetPseudoElement(kPseudoIdBackdrop);
+  ASSERT_TRUE(backdrop);
+  EXPECT_TRUE(backdrop->IsInTopLayer());
+
+  // Dirty slot assignment with a new text node (so node-move tracking does not
+  // run `UpdateTopLayerElementAncestorLocks()` before style recalc) and add
+  // #pop to the top layer while slot recalc is forbidden, deferring #lock's
+  // top-layer check while keeping #lock locked.
+  host->appendChild(GetDocument().createTextNode("x"));
+  EXPECT_TRUE(GetDocument().IsSlotAssignmentDirty());
+  {
+    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
+    GetDocument().AddToTopLayer(pop);
+  }
+  EXPECT_TRUE(context->IsLocked());
+
+  // Disposing #dlg's ::backdrop during style recalc must not call `Unlock()`
+  // on #lock mid-recalc.
+  GetDocument().body()->classList().Add(AtomicString("hide-backdrop"));
+  GetDocument().UpdateStyleAndLayoutTree();
+  EXPECT_FALSE(dlg->GetPseudoElement(kPseudoIdBackdrop));
+  EXPECT_TRUE(context->IsLocked());
+
+  // The next lifecycle update runs the deferred top-layer check and cleanly
+  // unlocks #lock.
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(context->IsLocked());
+}
+
+// Regression test for crbug.com/591883275.
+TEST_F(DisplayLockContextTest,
+       ClosingModalDialogWithBackdropRelocksAutoAncestor) {
+  ResizeAndFocus();
+  SetHtmlInnerHTML(R"HTML(
+    <style>
+      .spacer { height: 5000px; }
+      #lock { content-visibility: auto; }
+      #dlg::backdrop { background: red; }
+    </style>
+    <div class="spacer"></div>
+    <div id="lock"><dialog id="dlg">dialog</dialog></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* lock = GetDocument().getElementById(AtomicString("lock"));
+  auto* dlg = DynamicTo<HTMLDialogElement>(
+      GetDocument().getElementById(AtomicString("dlg")));
+  ASSERT_TRUE(lock && dlg);
+  auto* context = lock->GetDisplayLockContext();
+  ASSERT_TRUE(context);
+  EXPECT_TRUE(context->IsLocked());
+
+  // Opening #dlg creates a ::backdrop in the top layer and unlocks #lock.
+  dlg->showModal(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  auto* backdrop = dlg->GetPseudoElement(kPseudoIdBackdrop);
+  ASSERT_TRUE(backdrop);
+  EXPECT_TRUE(backdrop->IsInTopLayer());
+  EXPECT_TRUE(SubtreeHasTopLayerElement(context));
+  EXPECT_FALSE(context->IsLocked());
+
+  // Closing #dlg removes both ::backdrop and #dlg from the top layer so #lock
+  // clears its top-layer flag and re-locks on the next lifecycle update.
+  dlg->close();
+  EXPECT_TRUE(GetDocument().TopLayerElements().empty());
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(SubtreeHasTopLayerElement(context));
+  EXPECT_TRUE(context->IsLocked());
+}
+
+// Regression test for crbug.com/591883275.
+TEST_F(DisplayLockContextTest,
+       BackdropWithContentVisibilityAutoDoesNotUnlockMidStyleRecalc) {
+  ResizeAndFocus();
+  SetHtmlInnerHTML(R"HTML(
+    <style>
+      #dlg::backdrop {
+        content-visibility: auto;
+        background: red;
+      }
+    </style>
+    <dialog id="dlg">dialog</dialog>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* dlg = DynamicTo<HTMLDialogElement>(
+      GetDocument().getElementById(AtomicString("dlg")));
+  ASSERT_TRUE(dlg);
+
+  // Creating ::backdrop with content-visibility: auto during style recalc must
+  // not trigger an out-of-band Unlock() via AddToTopLayer().
+  dlg->showModal(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+  auto* backdrop = dlg->GetPseudoElement(kPseudoIdBackdrop);
+  ASSERT_TRUE(backdrop);
+  EXPECT_TRUE(backdrop->IsInTopLayer());
+  auto* backdrop_context = backdrop->GetDisplayLockContext();
+  ASSERT_TRUE(backdrop_context);
+  EXPECT_FALSE(SubtreeHasTopLayerElement(backdrop_context));
+
+  dlg->close();
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(dlg->GetPseudoElement(kPseudoIdBackdrop));
 }
 
 }  // namespace blink

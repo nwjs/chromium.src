@@ -29,6 +29,7 @@ export const longWaitTimeMs = 120000;
 export interface TestInitData {
   embeddedTestServerUrl: string;
   embeddedHttpsTestServerUrl?: string;
+  pinOnBindEnabled?: boolean;
 }
 
 export function getTestName(): string|null {
@@ -221,6 +222,7 @@ export class WebClient implements GlicWebClient {
             request.onComplete(this.mockConfirmationApplied);
           }
         });
+    performance.mark('gemini.submittable');
     this.initializedPromise.resolve();
   }
 

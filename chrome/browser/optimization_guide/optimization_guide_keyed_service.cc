@@ -394,9 +394,8 @@ void OptimizationGuideKeyedService::OnNavigationStartOrRedirect(
     OptimizationGuideNavigationData* navigation_data) {
   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
-  base::flat_set<optimization_guide::proto::OptimizationType>
-      registered_optimization_types =
-          hints_manager_->registered_optimization_types();
+  optimization_guide::OptimizationTypeSet registered_optimization_types =
+      hints_manager_->registered_optimization_types();
   if (!registered_optimization_types.empty()) {
     hints_manager_->OnNavigationStartOrRedirect(navigation_data,
                                                 base::DoNothing());
@@ -432,8 +431,7 @@ void OptimizationGuideKeyedService::RemoveObserverForOptimizationTargetModel(
 }
 
 void OptimizationGuideKeyedService::RegisterOptimizationTypes(
-    const std::vector<optimization_guide::proto::OptimizationType>&
-        optimization_types) {
+    optimization_guide::OptimizationTypeSet optimization_types) {
   hints_manager_->RegisterOptimizationTypes(optimization_types);
 }
 
@@ -467,8 +465,7 @@ void OptimizationGuideKeyedService::CanApplyOptimization(
 
 void OptimizationGuideKeyedService::CanApplyOptimizationOnDemand(
     const std::vector<GURL>& urls,
-    const base::flat_set<optimization_guide::proto::OptimizationType>&
-        optimization_types,
+    optimization_guide::OptimizationTypeSet optimization_types,
     optimization_guide::proto::RequestContext request_context,
     optimization_guide::OnDemandOptimizationGuideDecisionRepeatingCallback
         callback,
@@ -583,8 +580,7 @@ void OptimizationGuideKeyedService::AddHintForTesting(
 
 void OptimizationGuideKeyedService::AddHintWithMultipleOptimizationsForTesting(
     const GURL& url,
-    const std::vector<optimization_guide::proto::OptimizationType>&
-        optimization_types) {
+    optimization_guide::OptimizationTypeSet optimization_types) {
   hints_manager_->AddHintWithMultipleOptimizationsForTesting(  // IN-TEST
       url, optimization_types);
 }
@@ -628,7 +624,7 @@ void OptimizationGuideKeyedService::Shutdown() {
 void OptimizationGuideKeyedService::OverrideTargetModelForTesting(
     optimization_guide::proto::OptimizationTarget optimization_target,
     std::optional<optimization_guide::ModelInfo> model_info) {
-  GetPredictionManager()->OverrideTargetModelForTesting(  // IN-TEST
+  GetGlobalState().model_provider().OverrideTargetModelForTesting(  // IN-TEST
       optimization_target, std::move(model_info));
 }
 

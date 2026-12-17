@@ -479,4 +479,22 @@ std::u16string GetAccountPreviewPasswordManagerPromoTitle(
                    IDS_PASSWORD_MANAGER_UI_SIGNIN_PROMO_CARD_TITLE);
 }
 
+std::optional<std::u16string> GetAccountPreviewAccountSwitchingDeviceLabel(
+    const AccountPreviewDataService::AccountPreviewPreference& preference) {
+  std::optional<int> device_string_id =
+      GetDeviceStringId(preference.other_device_info.form_factor);
+  if (!device_string_id.has_value()) {
+    return std::nullopt;
+  }
+  return l10n_util::GetStringFUTF16(
+      IDS_ACCOUNT_SWITCHING_BUBBLE_ON_DEVICE,
+      l10n_util::GetStringUTF16(*device_string_id));
+}
+
+std::u16string GetAccountSwitchingProfileMenuButtonLabel(
+    std::string_view email) {
+  return l10n_util::GetStringFUTF16(
+      IDS_PROFILE_MENU_SWITCH_ACCOUNT_BUTTON_LABEL, base::UTF8ToUTF16(email));
+}
+
 }  // namespace signin

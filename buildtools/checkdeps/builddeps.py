@@ -9,13 +9,16 @@ a dependency rule table to be used by subclasses.
 See README.md for the format of the deps file.
 """
 
-import copy
 import functools
 import os.path
 import posixpath
 import subprocess
+import warnings
 
 import rules
+
+# Sentinel telling "not cached yet" apart from a cached None.
+_UNSET = object()
 
 
 # Variable name used in the DEPS file to add or subtract include files from
@@ -56,14 +59,17 @@ def _GitSourceDirectories(base_directory):
   git_source_directories = set([base_dir_norm])
 
   git_cmd = 'git.bat' if os.name == 'nt' else 'git'
-  git_ls_files_cmd = [git_cmd, 'ls-files']
+  # -z: NUL-terminated paths, which git does not C-quote when non-ASCII.
+  git_ls_files_cmd = [git_cmd, 'ls-files', '-z']
   # FIXME: Use a context manager in Python 3.2+
   popen = subprocess.Popen(
     git_ls_files_cmd, stdout=subprocess.PIPE, cwd=base_directory
   )
   try:
     try:
-      for line in popen.stdout.read().decode('utf-8').splitlines():
+      for line in popen.stdout.read().decode('utf-8').split('\0'):
+        if not line:
+          continue
         dir_path = os.path.join(base_directory, os.path.dirname(line))
         dir_path_norm = NormalizePath(dir_path)
         # Add the directory as well as all the parent directories,
@@ -119,8 +125,36 @@ def _ParseDepsMemoize(dir_path, under_test, verbose):
     under_test and os.path.basename(dir_path) == 'checkdeps'
   ):
     try:
-      with open(deps_file_path) as file:
-        code = compile(file.read(), os.path.normcase(deps_file_path), 'exec')
+      with open(deps_file_path, encoding='utf-8') as file:
+        try:
+          # An invalid escape sequence such as "\." in a non-raw string
+          # is *not* a SyntaxError: Python still compiles the file and
+          # keeps the backslash, so the regex silently works by accident.
+          # The only signal is a warning (DeprecationWarning before
+          # Python 3.12, SyntaxWarning since), which is easy to miss in
+          # bot output. Escalate those warnings to errors so that the
+          # DEPS file fails to parse with an actionable message. Future
+          # Python versions will turn this into a real SyntaxError, which
+          # the same handler below also covers.
+          with warnings.catch_warnings():
+            warnings.simplefilter('error', SyntaxWarning)
+            # Python < 3.12 reports invalid escape sequences as a
+            # DeprecationWarning instead of a SyntaxWarning.
+            warnings.filterwarnings(
+              'error',
+              message='invalid escape sequence',
+              category=DeprecationWarning,
+            )
+            code = compile(
+              file.read(), os.path.normcase(deps_file_path), 'exec'
+            )
+        except (SyntaxError, SyntaxWarning, DeprecationWarning) as e:
+          msg = getattr(e, 'msg', str(e))
+          if 'invalid escape sequence' in msg:
+            msg += ' (use \\\\. or a raw string)'
+          raise DepsBuilderError(
+            '%s:%s: %s' % (deps_file_path, getattr(e, 'lineno', '?'), msg)
+          ) from e
       exec(code, global_scope, local_scope)
     except Exception as e:
       print(' Error reading %s: %s' % (deps_file_path, str(e)))
@@ -162,12 +196,7 @@ class DepsBuilder(object):
     self._ignore_temp_rules = ignore_temp_rules
     self._ignore_specific_rules = ignore_specific_rules
     self._git_source_directories = None
-
-    # Rules instances need a back reference in order to evaluate
-    # new_usages_require_review, but cannot hold a direct one because we
-    # deepcopy them.
-    self._instance_index = len(rules.deps_builders)
-    rules.deps_builders.append(self)
+    self._review_ancestor_cache = {}
 
     if os.getcwd().startswith('/google/cog/cloud'):
       self.is_git = False
@@ -183,7 +212,7 @@ class DepsBuilder(object):
     # Normalized is: absolute, lowercase, / for separator.
     self.directory_rules = {}
     self._ApplyDirectoryRulesAndSkipSubdirs(
-      rules.Rules(self._instance_index), self.base_directory
+      rules.Rules(self), self.base_directory
     )
 
   def _ApplyRules(
@@ -202,7 +231,7 @@ class DepsBuilder(object):
     Returns: A new set of rules combining the existing_rules with the other
              arguments.
     """
-    new_rules = copy.deepcopy(existing_rules)
+    new_rules = existing_rules.CreateChild()
 
     # First apply the implicit "allow" rule for the current directory.
     base_dir_norm = NormalizePath(self.base_directory)
@@ -292,7 +321,7 @@ class DepsBuilder(object):
     skip_subdirs = deps_dict.get(SKIP_SUBDIRS_VAR_NAME, [])
     noparent = deps_dict.get(NOPARENT_VAR_NAME, False)
     if noparent:
-      parent_rules = rules.Rules(self._instance_index)
+      parent_rules = rules.Rules(self)
     else:
       parent_rules = existing_rules
 
@@ -320,6 +349,43 @@ class DepsBuilder(object):
       subdir_path_norm = posixpath.join(dir_path_norm, subdir)
       self.directory_rules[subdir_path_norm] = None
 
+  def _ScanDir(self, current_dir):
+    """Returns the sorted paths of the files and of the subdirectories of
+    |current_dir|, as a (files, subdirectories) tuple.
+
+    os.scandir() already reports whether an entry is a directory, which avoids
+    a stat() call per entry.
+    """
+    file_names = []
+    sub_dirs = []
+    with os.scandir(current_dir) as it:
+      for entry in it:
+        if entry.is_dir():
+          sub_dirs.append(entry.path)
+        else:
+          file_names.append(entry.path)
+    file_names.sort()
+    sub_dirs.sort()
+    return file_names, sub_dirs
+
+  def _EnsureGitSourceDirectories(self):
+    """Lists the git-tracked directories of the checkout on first use."""
+    if self.is_git and self._git_source_directories is None:
+      self._git_source_directories = _GitSourceDirectories(self.base_directory)
+      base_prefix = NormalizePath(self.base_directory).rstrip('/') + '/'
+      for repo in self.extra_repos:
+        repo_path = os.path.normpath(os.path.join(self.base_directory, repo))
+        self._git_source_directories.update(_GitSourceDirectories(repo_path))
+        # Also list the directories between base_directory and the repo, so
+        # that a walk from base_directory reaches it.
+        parent_norm = posixpath.dirname(NormalizePath(repo_path))
+        while (
+          parent_norm.startswith(base_prefix)
+          and parent_norm not in self._git_source_directories
+        ):
+          self._git_source_directories.add(parent_norm)
+          parent_norm = posixpath.dirname(parent_norm)
+
   def GetAllRulesAndFiles(self, dir_name=None):
     """Yields (rules, filenames) for each repository directory with DEPS rules.
 
@@ -332,16 +398,14 @@ class DepsBuilder(object):
       for a directory, and |filenames| is a list of the absolute local paths
       of all files in that directory.
     """
-    if self.is_git and self._git_source_directories is None:
-      self._git_source_directories = _GitSourceDirectories(self.base_directory)
-      for repo in self.extra_repos:
-        repo_path = os.path.join(self.base_directory, repo)
-        self._git_source_directories.update(_GitSourceDirectories(repo_path))
+    self._EnsureGitSourceDirectories()
 
     # Collect a list of all files and directories to check.
     if dir_name and not os.path.isabs(dir_name):
       dir_name = os.path.join(self.base_directory, dir_name)
-    dirs_to_check = [dir_name or self.base_directory]
+    # normpath() drops a trailing separator, which would keep the directory
+    # from being found among the git directories.
+    dirs_to_check = [os.path.normpath(dir_name or self.base_directory)]
     while dirs_to_check:
       current_dir = dirs_to_check.pop()
 
@@ -361,15 +425,7 @@ class DepsBuilder(object):
       if not current_dir_rules:
         continue  # Handle the 'skip_child_includes' case.
 
-      current_dir_contents = sorted(os.listdir(current_dir))
-      file_names = []
-      sub_dirs = []
-      for file_name in current_dir_contents:
-        full_name = os.path.join(current_dir, file_name)
-        if os.path.isdir(full_name):
-          sub_dirs.append(full_name)
-        else:
-          file_names.append(full_name)
+      file_names, sub_dirs = self._ScanDir(current_dir)
       dirs_to_check.extend(reversed(sub_dirs))
 
       yield (current_dir_rules, file_names)
@@ -391,6 +447,33 @@ class DepsBuilder(object):
     return deps_dict.get('new_usages_require_review')
 
   def FindFirstAncestorThatRequiresReview(self, include_path):
+    # The result depends only on the directory containing |include_path|, so
+    # cache it per directory instead of reading the ancestors' DEPS files for
+    # every include. The text before the last '/' identifies that directory
+    # only for canonical relative paths such as 'base/strings/string_util.h';
+    # non-canonical or non-relative paths (trailing '/', '.' or '..' segments,
+    # '//', backslashes, leading '/' or drive prefixes) are resolved by
+    # _ComputeFirstAncestorThatRequiresReview() and are not cached.
+    slash = include_path.rfind('/')
+    if (
+      0 < slash < len(include_path) - 1
+      and not include_path.startswith(('/', './'))
+      and '/.' not in include_path
+      and '..' not in include_path
+      and '//' not in include_path
+      and '\\' not in include_path
+      and (os.name != 'nt' or not os.path.splitdrive(include_path)[0])
+    ):
+      rel_dir = include_path[:slash]
+      cached = self._review_ancestor_cache.get(rel_dir, _UNSET)
+      if cached is not _UNSET:
+        return cached
+      res = self._ComputeFirstAncestorThatRequiresReview(include_path)
+      self._review_ancestor_cache[rel_dir] = res
+      return res
+    return self._ComputeFirstAncestorThatRequiresReview(include_path)
+
+  def _ComputeFirstAncestorThatRequiresReview(self, include_path):
     if not os.path.isabs(include_path):
       include_path = os.path.join(self.base_directory, include_path)
     include_path = os.path.normpath(include_path)

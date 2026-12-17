@@ -5,6 +5,8 @@
 #include "chrome/browser/ui/navigator/browser_navigator_params_utils.h"
 
 #include <algorithm>
+#include <memory>
+#include <utility>
 
 #include "content/nw/src/nw_content.h"
 
@@ -21,6 +23,7 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_url_handler.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/url_constants.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
@@ -73,6 +76,45 @@ content::NavigationController::LoadURLParams LoadURLParamsFromNavigateParams(
   return load_url_params;
 }
 
+namespace {
+
+// Constructs the upfront `ChromeNavigationUIData` for a main-frame navigation,
+// starting from a copy of the unbound `params.navigation_ui_data` (if any)
+// and overlaying the legacy standalone `NavigateParams` flags with OR-only
+// semantics.
+//
+// TODO(https://crbug.com/517725655): Migrate callers of
+// `is_using_https_as_default_scheme`, `url_typed_with_http_scheme`, and
+// `navigation_initiated_from_sync` onto `NavigateParams::navigation_ui_data`
+// and remove the duplicate standalone fields from `NavigateParams`.
+std::unique_ptr<ChromeNavigationUIData> CreateMainFrameNavigationUIData(
+    const NavigateParams& params) {
+  auto navigation_ui_data = ChromeNavigationUIData::CloneUnboundOrNew(
+      params.navigation_ui_data.get());
+  if (params.is_using_https_as_default_scheme) {
+    navigation_ui_data->set_is_using_https_as_default_scheme(true);
+  }
+
+  const bool force_no_https_upgrade =
+      params.url_typed_with_http_scheme ||
+      params.captive_portal_window_type !=
+          captive_portal::CaptivePortalWindowType::kNone;
+  if (force_no_https_upgrade) {
+    navigation_ui_data->set_force_no_https_upgrade(true);
+  }
+
+#if !BUILDFLAG(IS_ANDROID)
+  // This field is not available on Android.
+  if (params.navigation_initiated_from_sync) {
+    navigation_ui_data->set_navigation_initiated_from_sync(true);
+  }
+#endif
+
+  return navigation_ui_data;
+}
+
+}  // namespace
+
 content::NavigationController::LoadURLParams LoadURLParamsFromNavigateParams(
     content::WebContents* target_contents,
     NavigateParams* params) {
@@ -83,28 +125,34 @@ content::NavigationController::LoadURLParams LoadURLParamsFromNavigateParams(
     load_url_params.block_parser = true;
   }
 
-  // |frame_tree_node_id| is invalid for main frame navigations.
-  if (params->frame_tree_node_id.is_null() && target_contents) {
-    bool force_no_https_upgrade =
-        params->url_typed_with_http_scheme ||
-        params->captive_portal_window_type !=
-            captive_portal::CaptivePortalWindowType::kNone;
-    std::unique_ptr<ChromeNavigationUIData> navigation_ui_data =
-        ChromeNavigationUIData::CreateForMainFrameNavigation(
-            target_contents, params->is_using_https_as_default_scheme,
-            force_no_https_upgrade);
-#if !BUILDFLAG(IS_ANDROID)
-    // This field is not available on Android.
-    navigation_ui_data->set_navigation_initiated_from_sync(
-        params->navigation_initiated_from_sync);
-#endif
-    load_url_params.navigation_ui_data = std::move(navigation_ui_data);
+  if (target_contents) {
+    // `frame_tree_node_id` designates the frame to navigate in
+    // `target_contents`: null denotes the primary main frame, and a non-null ID
+    // denotes a specific frame, which can itself be the primary main frame
+    // (e.g. `OpenURLParams::FromNavigationHandle()` copies the ID of the source
+    // navigation). Both forms target the primary main frame.
+    //
+    // TODO(https://crbug.com/517725655): Move this check into a
+    // `NavigateParams` method (e.g. `TargetsPrimaryMainFrameOf(const
+    // content::WebContents&)`) so that the frame-targeting rule lives next to
+    // `frame_tree_node_id`, and decide whether it should also account for
+    // `frame_name`.
+    const bool is_main_frame =
+        params->frame_tree_node_id.is_null() ||
+        params->frame_tree_node_id ==
+            target_contents->GetPrimaryMainFrame()->GetFrameTreeNodeId();
+    if (is_main_frame) {
+      load_url_params.navigation_ui_data =
+          CreateMainFrameNavigationUIData(*params);
+    }
 
 #if BUILDFLAG(IS_ANDROID)
-    TabAndroid* tab_android = TabAndroid::FromWebContents(target_contents);
-    if (tab_android) {
-      load_url_params.override_user_agent =
-          tab_android->CalculateUserAgentOverrideOption(params->url);
+    if (params->frame_tree_node_id.is_null()) {
+      TabAndroid* tab_android = TabAndroid::FromWebContents(target_contents);
+      if (tab_android) {
+        load_url_params.override_user_agent =
+            tab_android->CalculateUserAgentOverrideOption(params->url);
+      }
     }
 #endif
   }

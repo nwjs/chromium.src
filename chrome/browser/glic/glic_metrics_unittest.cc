@@ -374,119 +374,6 @@ TEST_F(GlicMetricsTest, WindowOpenUkm) {
   EXPECT_FALSE(source);
 }
 
-TEST_F(GlicMetricsTest, ClosedCaptionsResponse_PrefLogsFalse) {
-  metrics()->LogClosedCaptionsShown();
-
-  histogram_tester().ExpectUniqueSample("Glic.Response.ClosedCaptionsShown",
-                                        false, 1);
-}
-
-TEST_F(GlicMetricsTest, ClosedCaptionsResponse_PrefLogsTrue) {
-  profile()->GetPrefs()->SetBoolean(prefs::kGlicClosedCaptioningEnabled, true);
-  metrics()->LogClosedCaptionsShown();
-
-  histogram_tester().ExpectUniqueSample("Glic.Response.ClosedCaptionsShown",
-                                        true, 1);
-}
-
-TEST_F(GlicMetricsTest, OnTabPinSharedSuccessful) {
-  metrics()->OnTabPinnedForSharing(
-      GlicTabPinnedForSharingResult::kPinTabForSharingSucceeded);
-
-  histogram_tester().ExpectUniqueSample(
-      "Glic.Sharing.TabPinnedForSharing",
-      GlicTabPinnedForSharingResult::kPinTabForSharingSucceeded, 1);
-}
-
-TEST_F(GlicMetricsTest, OnTabPinSharedUnsuccessfulTooMany) {
-  metrics()->OnTabPinnedForSharing(
-      GlicTabPinnedForSharingResult::kPinTabForSharingFailedTooManyTabs);
-
-  histogram_tester().ExpectUniqueSample(
-      "Glic.Sharing.TabPinnedForSharing",
-      GlicTabPinnedForSharingResult::kPinTabForSharingFailedTooManyTabs, 1);
-}
-
-TEST_F(GlicMetricsTest, OnTabPinSharedUnsuccessfulNotValid) {
-  metrics()->OnTabPinnedForSharing(
-      GlicTabPinnedForSharingResult::kPinTabForSharingFailedNotValidForSharing);
-
-  histogram_tester().ExpectUniqueSample(
-      "Glic.Sharing.TabPinnedForSharing",
-      GlicTabPinnedForSharingResult::kPinTabForSharingFailedNotValidForSharing,
-      1);
-}
-
-TEST_F(GlicMetricsTest, LogGetContextFromFocusedTabError_UnknownMode) {
-  // Unknown is the default mode.
-  metrics()->LogGetContextFromFocusedTabError(
-      GlicGetContextFromTabError::kTabNotFound);
-
-  histogram_tester().ExpectTotalCount(
-      "Glic.Api.GetContextFromFocusedTab.Error.Text", 0);
-  histogram_tester().ExpectTotalCount(
-      "Glic.Api.GetContextFromFocusedTab.Error.Audio", 0);
-  histogram_tester().ExpectUniqueSample(
-      "Glic.Api.GetContextFromFocusedTab.Error.Unknown",
-      GlicGetContextFromTabError::kTabNotFound, 1);
-}
-
-TEST_F(GlicMetricsTest, LogGetContextFromTabError_UnknownMode) {
-  // Unknown is the default mode.
-  metrics()->LogGetContextFromTabError(
-      GlicGetContextFromTabError::kTabNotFound);
-
-  histogram_tester().ExpectTotalCount("Glic.Api.GetContextFromTab.Error.Text",
-                                      0);
-  histogram_tester().ExpectTotalCount("Glic.Api.GetContextFromTab.Error.Audio",
-                                      0);
-  histogram_tester().ExpectUniqueSample(
-      "Glic.Api.GetContextFromTab.Error.Unknown",
-      GlicGetContextFromTabError::kTabNotFound, 1);
-}
-
-TEST_F(GlicMetricsTest, LogGetContextForActorFromTabError_UnknownMode) {
-  // Unknown is the default mode.
-  metrics()->LogGetContextForActorFromTabError(
-      GlicGetContextFromTabError::kTabNotFound);
-
-  histogram_tester().ExpectTotalCount(
-      "Glic.Api.GetContextForActorFromTab.Error.Text", 0);
-  histogram_tester().ExpectTotalCount(
-      "Glic.Api.GetContextForActorFromTab.Error.Audio", 0);
-  histogram_tester().ExpectUniqueSample(
-      "Glic.Api.GetContextForActorFromTab.Error.Unknown",
-      GlicGetContextFromTabError::kTabNotFound, 1);
-}
-
-TEST_F(GlicMetricsTest, LogGetContextFromFocusedTabError_ChangingModes) {
-  // Simulates the client starting in text mode and later switching to audio.
-  metrics()->SetWebClientMode(mojom::WebClientMode::kText);
-  metrics()->LogGetContextFromFocusedTabError(
-      GlicGetContextFromTabError::kWebContentsChanged);
-  metrics()->SetWebClientMode(mojom::WebClientMode::kAudio);
-  metrics()->LogGetContextFromFocusedTabError(
-      GlicGetContextFromTabError::kPermissionDenied);
-
-  histogram_tester().ExpectUniqueSample(
-      "Glic.Api.GetContextFromFocusedTab.Error.Text",
-      GlicGetContextFromTabError::kWebContentsChanged, 1);
-  histogram_tester().ExpectUniqueSample(
-      "Glic.Api.GetContextFromFocusedTab.Error.Audio",
-      GlicGetContextFromTabError::kPermissionDenied, 1);
-  histogram_tester().ExpectTotalCount(
-      "Glic.Api.GetContextFromFocusedTab.Error.Unknown", 0);
-}
-
-TEST_F(GlicMetricsTest, LogGetImageBytesFromTabError) {
-  metrics()->LogGetImageBytesFromTabError(
-      GlicGetContextFromTabError::kTabNotFound);
-
-  histogram_tester().ExpectUniqueSample(
-      "Glic.Api.GetImageBytesFromTab.Error",
-      GlicGetContextFromTabError::kTabNotFound, 1);
-}
-
 TEST_F(GlicMetricsTest, ImpressionBeforeFreNotPermittedByPolicy) {
   enabling()->SetCompletedFre(prefs::FreStatus::kNotStarted);
 
@@ -689,6 +576,52 @@ TEST_F(GlicMetricsTest, FreToFirstQueryElapsedTimeReportedOnce) {
   histogram_tester().ExpectUniqueSample("Glic.FreToFirstQueryTime", 100, 1);
   histogram_tester().ExpectUniqueSample("Glic.FreToFirstQueryTimeMax24H", 100,
                                         1);
+}
+
+TEST_F(GlicMetricsTest, FreFirstResponseReportedOnceAfterFirstQuery) {
+  metrics()->OnFreAccepted();
+  metrics()->OnUserInputSubmitted();
+  task_environment().FastForwardBy(base::Milliseconds(250));
+  metrics()->OnResponseStopped(mojom::ResponseStopCause::kUnknown);
+  // Later responses are not the first one.
+  metrics()->OnUserInputSubmitted();
+  metrics()->OnResponseStopped(mojom::ResponseStopCause::kOther);
+
+  histogram_tester().ExpectUniqueSample("Glic.Fre.FirstResponse.StopCause",
+                                        mojom::ResponseStopCause::kUnknown, 1);
+  histogram_tester().ExpectUniqueTimeSample("Glic.Fre.FirstResponseTime",
+                                            base::Milliseconds(250), 1);
+  EXPECT_EQ(user_action_tester().GetActionCount("Glic.Fre.FirstResponse"), 1);
+}
+
+TEST_F(GlicMetricsTest, FreFirstResponseNotReportedWithoutFreAcceptance) {
+  metrics()->OnUserInputSubmitted();
+  metrics()->OnResponseStopped(mojom::ResponseStopCause::kUnknown);
+
+  histogram_tester().ExpectTotalCount("Glic.Fre.FirstResponse.StopCause", 0);
+  histogram_tester().ExpectTotalCount("Glic.Fre.FirstResponseTime", 0);
+}
+
+// A first post-FRE query that is superseded before any response is reported
+// has no first response; the next turn's stop must not be counted as one.
+TEST_F(GlicMetricsTest, FreFirstResponseNotReportedWhenFirstQuerySuperseded) {
+  metrics()->OnFreAccepted();
+  metrics()->OnUserInputSubmitted();
+  metrics()->OnUserInputSubmitted();
+  metrics()->OnResponseStopped(mojom::ResponseStopCause::kUnknown);
+
+  histogram_tester().ExpectTotalCount("Glic.Fre.FirstResponse.StopCause", 0);
+  histogram_tester().ExpectTotalCount("Glic.Fre.FirstResponseTime", 0);
+  EXPECT_EQ(user_action_tester().GetActionCount("Glic.Fre.FirstResponse"), 0);
+}
+
+TEST_F(GlicMetricsTest, FreFirstResponseRecordsStopCause) {
+  metrics()->OnFreAccepted();
+  metrics()->OnUserInputSubmitted();
+  metrics()->OnResponseStopped(mojom::ResponseStopCause::kUser);
+
+  histogram_tester().ExpectUniqueSample("Glic.Fre.FirstResponse.StopCause",
+                                        mojom::ResponseStopCause::kUser, 1);
 }
 
 TEST_F(GlicMetricsTest, FreToFirstQueryElapsedTimeReportedOnlyOnce) {

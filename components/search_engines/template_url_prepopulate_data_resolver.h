@@ -9,11 +9,13 @@
 #include <string_view>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/regional_capabilities/regional_capabilities_country_id.h"
 #include "components/search_engines/keyword_web_data_service.h"
+#include "components/search_engines/search_engine_type.h"
 
 struct TemplateURLData;
 class PrefService;
@@ -25,6 +27,10 @@ class RegionalCapabilitiesService;
 namespace TemplateURLPrepopulateData {
 
 struct PrepopulatedEngine;
+
+using PrepopulatedEngineVector = std::vector<raw_ptr<const PrepopulatedEngine>>;
+using PrepopulatedEngineSpan =
+    base::span<const raw_ptr<const PrepopulatedEngine>>;
 
 // Provides context on TemplateURLPrepopulateData's data set.
 struct BuiltinKeywordsMetadata {
@@ -50,8 +56,8 @@ class Resolver : public KeyedService {
            regional_capabilities::RegionalCapabilitiesService&
                regional_capabilities);
 
-  // Returns the prepopulated URLs for the profile country.
-  std::vector<std::unique_ptr<TemplateURLData>> GetPrepopulatedEngines() const;
+  // Returns the prepopulated engines for the profile country.
+  PrepopulatedEngineVector GetPrepopulatedEngines() const;
 
   // Returns the prepopulated search engine with the given `prepopulated_id`
   // from the profile country's known prepopulated search engines, or `nullptr`
@@ -71,12 +77,19 @@ class Resolver : public KeyedService {
   std::unique_ptr<TemplateURLData> GetEngineFromFullList(
       std::u16string_view keyword) const;
 
+  // Returns the prepopulated search engine with the given `engine_type` from
+  // the full list of known prepopulated search engines, or `nullptr` if it's
+  // not known there.
+  // TODO(crbug.com/531675190): Refactor the other `GetEngineFromFullList`
+  // overloads to also return `const PrepopulatedEngine*`.
+  const PrepopulatedEngine* GetEngineFromFullList(
+      SearchEngineType engine_type) const;
+
   // Returns the prepopulated engines from the profile country's list and from
   // all the other regional lists, deduplicated by ID. When several definitions
   // share an ID, the profile country's one is used, matching
   // `GetEngineFromFullList(id)`.
-  std::vector<raw_ptr<const PrepopulatedEngine>> GetAllPrepopulatedEngines()
-      const;
+  PrepopulatedEngineVector GetAllPrepopulatedEngines() const;
 
   // Returns the fallback default search provider, currently hardcoded to be
   // Google, or whichever one is the first of the list if Google is not in the

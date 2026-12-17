@@ -11,9 +11,9 @@
 #include "base/functional/bind.h"
 #include "chrome/browser/chromeos/extensions/telemetry/api/events/event_manager.h"
 #include "chrome/browser/chromeos/extensions/telemetry/api/events/events_api_converters.h"
-#include "chrome/common/chromeos/extensions/api/events.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/browser_delegate/browser_controller.h"
+#include "chromeos/ash/experiences/extensions/common/telemetry/api/events.h"
 #include "components/user_manager/user.h"
 #include "content/public/browser/browser_context.h"
 #include "extensions/common/features/feature_provider.h"
@@ -107,11 +107,10 @@ void OsEventsIsEventSupportedFunction::RunIfAllowed() {
   std::string feature_name = GetFeatureName(params->category);
   const auto* feature =
       extensions::FeatureProvider::GetAPIFeatures()->GetFeature(feature_name);
-  // Healthd team uses feature flag "TelemetryExtensionPendingApprovalApi" for
-  // pending APIs. "os.events" API has been released, and we keep adding API
-  // under it like "os.events.abc" and use the feature flag for pending
-  // approval. Once it's approved, we remove it from the "_api_features.json"
-  // file.
+  // The "os.events" API has been released, but newly added sub-APIs (like
+  // "os.events.abc") are gated behind a feature flag in "_api_features.json"
+  // while pending approval. Once approved, their entry is removed from
+  // "_api_features.json".
   //
   // Hence, for the API under "os.events", as long as we can find it in the
   // "_api_features.json" file, it means it's behind a feature flag and then we

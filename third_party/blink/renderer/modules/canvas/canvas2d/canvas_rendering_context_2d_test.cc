@@ -18,18 +18,18 @@
 #include "base/check_op.h"
 #include "base/feature_list.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
-#include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_base.h"
 #include "base/notreached.h"
-#include "base/pending_task.h"
 #include "base/run_loop.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
+#include "build/buildflag.h"
 #include "cc/base/features.h"
 #include "cc/layers/texture_layer.h"
 #include "cc/paint/display_item_list.h"
@@ -47,22 +47,30 @@
 #include "components/viz/test/test_context_support.h"
 #include "components/viz/test/test_raster_interface.h"
 #include "gpu/GLES2/gl2extchromium.h"
+#include "gpu/command_buffer/client/client_shared_image.h"
 #include "gpu/command_buffer/common/capabilities.h"
+#include "gpu/command_buffer/common/mailbox.h"
 #include "gpu/command_buffer/common/shared_image_capabilities.h"
 #include "gpu/command_buffer/common/shared_image_usage.h"
 #include "media/base/video_frame.h"
 #include "media/base/video_types.h"
+#include "net/base/net_errors.h"
+#include "services/network/public/cpp/resource_request.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/metrics/document_update_reason.h"
 #include "third_party/blink/public/mojom/page/page_visibility_state.mojom-blink.h"
 #include "third_party/blink/public/platform/scheduler/test/renderer_scheduler_test_support.h"
+#include "third_party/blink/public/platform/web_url.h"
+#include "third_party/blink/public/platform/web_url_error.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_testing.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_font_face_descriptors.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_image_bitmap_options.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_image_data_settings.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_typedefs.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_union_arraybuffer_arraybufferview_string.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_float16array_float32array_uint8clampedarray.h"  // IWYU pragma: keep (https://github.com/clangd/clangd/issues/2043)
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_object_objectarray_string.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_begin_layer_options.h"
@@ -74,6 +82,8 @@
 #include "third_party/blink/renderer/core/accessibility/ax_context.h"
 #include "third_party/blink/renderer/core/accessibility/ax_object_cache_base.h"
 #include "third_party/blink/renderer/core/annotation/annotation_agent_container_impl.h"
+#include "third_party/blink/renderer/core/css/font_face.h"
+#include "third_party/blink/renderer/core/css/font_face_set_document.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/events/native_event_listener.h"
@@ -86,12 +96,14 @@
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_context_creation_attributes_core.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_image_source.h"
+#include "third_party/blink/renderer/core/html/canvas/html_canvas_accessibility_manager.h"
 #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
 #include "third_party/blink/renderer/core/html/canvas/image_data.h"
 #include "third_party/blink/renderer/core/html/canvas/predefined_color_space.h"
 #include "third_party/blink/renderer/core/html/canvas/recording_test_utils.h"
 #include "third_party/blink/renderer/core/html/forms/html_button_element.h"
 #include "third_party/blink/renderer/core/html/html_image_element.h"
+#include "third_party/blink/renderer/core/html/media/html_video_element.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/imagebitmap/image_bitmap.h"
 #include "third_party/blink/renderer/core/layout/layout_box_model_object.h"
@@ -113,9 +125,7 @@
 #include "third_party/blink/renderer/modules/webcodecs/video_frame_handle.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_2d_resource_provider.h"
 #include "third_party/blink/renderer/platform/graphics/canvas_hibernation_handler.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/canvas_utils.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/graphics_types_3d.h"
@@ -134,13 +144,17 @@
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
 #include "third_party/blink/renderer/platform/loader/fetch/memory_cache.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_status.h"
+#include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.h"
+#include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader_client.h"
 #include "third_party/blink/renderer/platform/scheduler/public/main_thread_scheduler.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
+#include "third_party/blink/renderer/platform/testing/empty_web_media_player.h"
 #include "third_party/blink/renderer/platform/testing/paint_test_configurations.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
 #include "third_party/blink/renderer/platform/testing/testing_platform_support.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+#include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "third_party/blink/renderer/platform/wtf/forward.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
@@ -164,6 +178,7 @@
 #include "third_party/skia/include/core/SkSurface.h"
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/ax_enums.mojom-blink.h"
+#include "ui/accessibility/ax_mode.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
@@ -197,12 +212,14 @@ using ::cc::DrawColorOp;
 using ::cc::DrawImageRectOp;
 using ::cc::DrawPathOp;
 using ::cc::DrawRectOp;
+using ::cc::DrawTextBlobOp;
 using ::cc::PaintOpEq;
 using ::cc::PaintOpIs;
 using ::cc::RestoreOp;
 using ::cc::SaveLayerAlphaOp;
 using ::cc::SaveLayerOp;
 using ::cc::SaveOp;
+using ::cc::ScaleOp;
 using ::cc::SetMatrixOp;
 using ::cc::TranslateOp;
 using PageVisibilityState = ::blink::mojom::blink::PageVisibilityState;
@@ -329,6 +346,9 @@ class CanvasRenderingContext2DTestBase : public ::testing::Test,
   void SetUp() override;
   virtual bool AllowsAcceleration() { return false; }
 
+  virtual frame_test_helpers::TestWebFrameClient* GetWebFrameClient() {
+    return nullptr;
+  }
   virtual void CreateContextProvider(SetIsContextLost set_context_lost) = 0;
   virtual void ConfigureContextProvider(
       viz::TestContextProvider& context_provider) {}
@@ -347,6 +367,10 @@ class CanvasRenderingContext2DTestBase : public ::testing::Test,
     return Context2D()->GetState();
   }
 
+  CanvasHibernationHandler* GetHibernationHandler() const {
+    return Context2D()->GetHibernationHandler();
+  }
+
   void DrawSomething() {
     Context2D()->InitializeBacking();
     CanvasElement().DidDraw();
@@ -359,7 +383,6 @@ class CanvasRenderingContext2DTestBase : public ::testing::Test,
   enum LatencyMode { kNormalLatency, kLowLatency };
 
   static constexpr size_t kMaxPinnedImageKB = 1;
-  static constexpr size_t kMaxRecordedOpKB = 10;
 
   void CreateContext(
       LatencyMode = kNormalLatency,
@@ -421,7 +444,6 @@ class CanvasRenderingContext2DTestBase : public ::testing::Test,
   }
 
  protected:
-  base::test::ScopedFeatureList feature_list_;
   test::TaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   std::unique_ptr<frame_test_helpers::WebViewHelper> web_view_helper_;
@@ -488,7 +510,6 @@ class MockRasterInterface : public viz::TestRasterInterface {
               (const gpu::Mailbox& dest_mailbox,
                int dst_x_offset,
                int dst_y_offset,
-               GLenum texture_target,
                const SkPixmap& src_sk_pixmap),
               (override));
 };
@@ -569,21 +590,13 @@ void CanvasRenderingContext2DTestBase::CreateContext(
 }
 
 void CanvasRenderingContext2DTestBase::SetUp() {
-  base::FieldTrialParams auto_flush_params;
-  auto_flush_params["max_pinned_image_kb"] =
-      base::NumberToString(kMaxPinnedImageKB);
-  auto_flush_params["max_recorded_op_kb"] =
-      base::NumberToString(kMaxRecordedOpKB);
-  feature_list_.InitAndEnableFeatureWithParameters(
-      features::kCanvas2DAutoFlushParams, auto_flush_params);
-
   // Create a `TestContextProvider` that automatically restores itself after a
   // GPU context loss.
   CreateContextProvider(SetIsContextLost::kSetToFalse);
   allow_accelerated_ =
       std::make_unique<ScopedAccelerated2dCanvasForTest>(AllowsAcceleration());
   web_view_helper_ = std::make_unique<frame_test_helpers::WebViewHelper>();
-  web_view_helper_->Initialize();
+  web_view_helper_->Initialize(GetWebFrameClient());
 
   // Default canvas size is 300x150, per the spec:
   // https://www.w3.org/TR/2012/WD-html5-author-20120329/the-canvas-element.html#the-canvas-element
@@ -624,7 +637,6 @@ void CanvasRenderingContext2DTestBase::SetUp() {
 }
 
 void CanvasRenderingContext2DTestBase::TearDown() {
-  feature_list_.Reset();
   ThreadState::Current()->CollectAllGarbageForTesting(
       ThreadState::StackState::kNoHeapPointers);
 
@@ -1311,6 +1323,127 @@ TEST_P(CanvasRenderingContext2DTest, DrawImage_Clipped) {
                                       PaintOpIs<DrawImageRectOp>())));
 }
 
+// Tests that an `{alpha: false}` canvas source returns `IsOpaque() == false`
+// while it has open layers, and returns `true` again once the layer is closed.
+TEST_P(CanvasRenderingContext2DTest, OpenLayerOpaqueCanvasIsNotOpaque) {
+  ScopedCanvas2dLayersForTest layer_feature(/*enabled=*/true);
+  static constexpr int kCanvasSize = 10;
+
+  auto* src_canvas = MakeGarbageCollected<HTMLCanvasElement>(GetDocument());
+  src_canvas->SetSize(gfx::Size(kCanvasSize, kCanvasSize));
+  CanvasContextCreationAttributesCore opaque_attrs;
+  opaque_attrs.alpha = false;
+  src_canvas->GetCanvasRenderingContext(GetExecutionContext(), String("2d"),
+                                        opaque_attrs);
+  auto* src_context =
+      static_cast<CanvasRenderingContext2D*>(src_canvas->RenderingContext());
+  ASSERT_NE(src_context, nullptr);
+  ASSERT_TRUE(src_context->InitializeBacking());
+  EXPECT_TRUE(src_canvas->IsOpaque());
+
+  NonThrowableExceptionState no_exception;
+  src_context->beginLayer(GetScriptState(), BeginLayerOptions::Create(),
+                          no_exception);
+  EXPECT_FALSE(src_canvas->IsOpaque());
+  src_context->endLayer(no_exception);
+  EXPECT_TRUE(src_canvas->IsOpaque());
+}
+
+// Tests that an `{alpha: false}` canvas source without a backing or hibernated
+// snapshot returns `IsOpaque() == false`, preventing `drawImage` from
+// discarding prior draw ops via the overdraw optimization, and returns `true`
+// once its backing is initialized.
+TEST_P(CanvasRenderingContext2DTest,
+       DrawImage_UnbackedOpaqueCanvasDoesNotOverdraw) {
+  static constexpr int kCanvasSize = 10;
+  static constexpr int kFillRectCoord = 3;
+  static constexpr int kFillRectSize = 1;
+  CreateContext();
+  CanvasElement().SetSize(gfx::Size(kCanvasSize, kCanvasSize));
+
+  auto* src_canvas = MakeGarbageCollected<HTMLCanvasElement>(GetDocument());
+  src_canvas->SetSize(gfx::Size(kCanvasSize, kCanvasSize));
+  CanvasContextCreationAttributesCore opaque_attrs;
+  opaque_attrs.alpha = false;
+  src_canvas->GetCanvasRenderingContext(GetExecutionContext(), String("2d"),
+                                        opaque_attrs);
+  auto* src_context =
+      static_cast<CanvasRenderingContext2D*>(src_canvas->RenderingContext());
+  ASSERT_NE(src_context, nullptr);
+  ASSERT_FALSE(src_context->HasBacking());
+  EXPECT_FALSE(src_canvas->IsOpaque());
+
+  Context2D()->fillRect(kFillRectCoord, kFillRectCoord, kFillRectSize,
+                        kFillRectSize);
+  Context2D()->drawImage(src_canvas, 0, 0, kCanvasSize, kCanvasSize, 0, 0,
+                         kCanvasSize, kCanvasSize, ASSERT_NO_EXCEPTION);
+  EXPECT_THAT(Context2D()->FlushCanvas(FlushReason::kOther),
+              Optional(RecordedOpsAre(PaintOpIs<DrawRectOp>(),
+                                      PaintOpIs<DrawImageRectOp>())));
+
+  ASSERT_TRUE(src_context->InitializeBacking());
+  EXPECT_TRUE(src_canvas->IsOpaque());
+}
+
+// Tests that an `{alpha: false}` canvas source returns `IsOpaque() == false`
+// when its context is lost, preventing `drawImage` from discarding prior draw
+// ops via the overdraw optimization.
+TEST_P(CanvasRenderingContext2DTest,
+       DrawImage_LostOpaqueCanvasDoesNotOverdraw) {
+  static constexpr int kCanvasSize = 10;
+  CreateContext();
+  CanvasElement().SetSize(gfx::Size(kCanvasSize, kCanvasSize));
+
+  auto* src_canvas = MakeGarbageCollected<HTMLCanvasElement>(GetDocument());
+  src_canvas->SetSize(gfx::Size(kCanvasSize, kCanvasSize));
+  CanvasContextCreationAttributesCore opaque_attrs;
+  opaque_attrs.alpha = false;
+  src_canvas->GetCanvasRenderingContext(GetExecutionContext(), String("2d"),
+                                        opaque_attrs);
+  auto* src_context =
+      static_cast<CanvasRenderingContext2D*>(src_canvas->RenderingContext());
+  ASSERT_NE(src_context, nullptr);
+  ASSERT_TRUE(src_context->InitializeBacking());
+  EXPECT_TRUE(src_canvas->IsOpaque());
+
+  src_context->LoseContext(CanvasRenderingContext::kSyntheticLostContext);
+  EXPECT_FALSE(src_canvas->IsOpaque());
+
+  Context2D()->fillRect(3, 3, 1, 1);
+  Context2D()->drawImage(src_canvas, 0, 0, kCanvasSize, kCanvasSize, 0, 0,
+                         kCanvasSize, kCanvasSize, ASSERT_NO_EXCEPTION);
+  EXPECT_THAT(Context2D()->FlushCanvas(FlushReason::kOther),
+              Optional(RecordedOpsAre(PaintOpIs<DrawRectOp>(),
+                                      PaintOpIs<DrawImageRectOp>())));
+}
+
+// Tests that the `cc::TextureLayer` created for an `{alpha: false}` accelerated
+// 2D canvas marks `contents_opaque()` as `true` even when the backing is
+// initialized after context creation (for example, after resizing from empty).
+TEST_P(CanvasRenderingContext2DTestAccelerated,
+       OpaqueCanvasCcLayerIsOpaqueAfterDeferredBackingInit) {
+  static constexpr int kCanvasWidth = 300;
+  static constexpr int kCanvasHeight = 150;
+  CanvasElement().SetSize(gfx::Size());
+  CanvasContextCreationAttributesCore opaque_attrs;
+  opaque_attrs.alpha = false;
+  CanvasElement().GetCanvasRenderingContext(GetExecutionContext(), String("2d"),
+                                            opaque_attrs);
+  auto* context = static_cast<CanvasRenderingContext2D*>(
+      CanvasElement().RenderingContext());
+  ASSERT_NE(context, nullptr);
+  ASSERT_FALSE(context->IsOpaque());
+
+  CanvasElement().SetSize(gfx::Size(kCanvasWidth, kCanvasHeight));
+  ASSERT_TRUE(context->InitializeBacking());
+  ASSERT_TRUE(context->IsComposited());
+
+  cc::TextureLayer* layer =
+      CanvasElement().GetOrCreateCcLayerForCanvas2DIfNeeded();
+  ASSERT_NE(layer, nullptr);
+  EXPECT_TRUE(layer->contents_opaque());
+}
+
 TEST_P(CanvasRenderingContext2DTestAccelerated, PutImageData_FullCoverage) {
   CreateContext();
   CanvasElement().SetSize(gfx::Size(10, 10));
@@ -1478,14 +1611,12 @@ TEST_P(CanvasRenderingContext2DTest, CanvasDisposedBeforeContext) {
   CreateContext();
   Context2D()->fillRect(0, 0, 1, 1);  // results in task observer registration
 
-  Context2D()->DetachHost();
-
-  // This is the only method that is callable after DetachHost
-  // Test passes by not crashing.
-  base::PendingTask dummy_pending_task(FROM_HERE, base::OnceClosure());
-  Context2D()->DidProcessTask(dummy_pending_task);
-
-  // Test passes by not crashing during teardown
+  // Dispose the canvas element before the context, matching the case where
+  // HTMLCanvasElement::Dispose() runs before
+  // CanvasRenderingContext2D::Dispose() within the same Oilpan GC pause.
+  CanvasRenderingContext2D* context = Context2D();
+  CanvasElement().DisposeForTesting();
+  context->DisposeForTesting();
 }
 
 TEST_P(CanvasRenderingContext2DTest, ContextDisposedBeforeCanvas) {
@@ -1562,7 +1693,7 @@ TEST_P(CanvasRenderingContext2DTest, AutoFlush) {
   const size_t initial_op_count = Context2D()->Recorder()->TotalOpCount();
 
   while (Context2D()->Recorder()->TotalOpBytesUsed() <=
-         kMaxRecordedOpKB * 1024) {
+         BaseRenderingContext2D::kMaxRecordedOpBytes) {
     Context2D()->fillRect(0, 0, 1, 1);
     // Verify that auto-flush did not happen
     ASSERT_GT(Context2D()->Recorder()->TotalOpCount(), initial_op_count);
@@ -1579,6 +1710,7 @@ TEST_P(CanvasRenderingContext2DTest, AutoFlushPinnedImages) {
   CanvasElement().SetSize(size);
 
   Context2D()->fillRect(0, 0, 1, 1);  // Ensure resource provider is created.
+  Context2D()->SetMaxPinnedImageBytesForTesting(kMaxPinnedImageKB * 1024);
 
   constexpr unsigned int kImageSize = 10;
   constexpr unsigned int kBytesPerImage = 400;
@@ -1635,6 +1767,7 @@ TEST_P(CanvasRenderingContext2DTest, AutoFlushSameImage) {
   CanvasElement().SetSize(size);
 
   Context2D()->fillRect(0, 0, 1, 1);  // Ensure resource provider is created.
+  Context2D()->SetMaxPinnedImageBytesForTesting(kMaxPinnedImageKB * 1024);
   size_t expected_op_count = Context2D()->Recorder()->TotalOpCount();
 
   constexpr unsigned int kImageSize = 10;
@@ -1664,7 +1797,7 @@ TEST_P(CanvasRenderingContext2DTest, AutoFlushDelayedByLayer) {
                           BeginLayerOptions::Create(), exception_state);
   const size_t initial_op_count = Context2D()->Recorder()->TotalOpCount();
   while (Context2D()->Recorder()->TotalOpBytesUsed() <=
-         kMaxRecordedOpKB * 1024 * 2) {
+         BaseRenderingContext2D::kMaxRecordedOpBytes + 1024) {
     Context2D()->fillRect(0, 0, 1, 1);
     ASSERT_GT(Context2D()->Recorder()->TotalOpCount(), initial_op_count);
   }
@@ -1722,7 +1855,7 @@ TEST_P(CanvasRenderingContext2DTest, TextRenderingTest) {
   CreateContext(kLowLatency);
   Context2D()->setFont("10px sans-serif");
   EXPECT_EQ(GetContext2DState().GetFontDescription().TextRendering(),
-            TextRenderingMode::kAutoTextRendering);
+            TextRenderingMode::kAuto);
   // Update the textRendering to "geometricPrecision"
   std::optional<V8CanvasTextRendering> textRendering =
       V8CanvasTextRendering::Create("geometricPrecision");
@@ -2030,7 +2163,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   CreateContext();
   Context2D()->InitializeBacking();
 
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
   ASSERT_FALSE(handler.IsHibernating());
 
   GetDocument().GetPage()->SetVisibilityState(
@@ -2054,7 +2187,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   CreateContext();
   Context2D()->InitializeBacking();
 
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
   ASSERT_FALSE(handler.IsHibernating());
   base::ByteSize active_size = Context2D()->AllocatedBufferSize();
   EXPECT_GT(active_size, base::ByteSize(0));
@@ -2142,7 +2275,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   CanvasRenderingContext::GetCanvasPerformanceMonitor().ResetForTesting();
   WaitForHibernation();
 
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
   EXPECT_TRUE(handler.IsHibernating());
   EXPECT_FALSE(Context2D()->clear_frame());
 
@@ -2177,7 +2310,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   CanvasRenderingContext::GetCanvasPerformanceMonitor().ResetForTesting();
   WaitForHibernation();
 
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
   EXPECT_TRUE(handler.IsHibernating());
   EXPECT_FALSE(Context2D()->clear_frame());
 
@@ -2196,7 +2329,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated, NoHibernationForSmallCanvas) {
   canvas_element_->SetSize(gfx::Size(64, 64));
   Context2D()->InitializeBacking();
   ASSERT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
 
   {
     base::test::ScopedFeatureList scoped_feature_list;
@@ -2229,7 +2362,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated, AlwaysHibernateLargeCanvas) {
   canvas_element_->SetSize(gfx::Size(200, 200));
   Context2D()->InitializeBacking();
   ASSERT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
 
   SetDocumentVisibility(GetDocument(), PageVisibilityState::kHidden);
   WaitForHibernation();
@@ -2245,7 +2378,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   Context2D()->InitializeBacking();
   EXPECT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
 
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
   EXPECT_FALSE(handler.IsHibernating());
 
   // Verify that going to the background triggers hibernation asynchronously.
@@ -2286,7 +2419,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   scoped_feature_list.InitWithFeatures({features::kCanvas2DHibernation}, {});
   CreateContext();
   Context2D()->InitializeBacking();
-  CanvasHibernationHandler* handler = Context2D()->GetHibernationHandler();
+  CanvasHibernationHandler* handler = GetHibernationHandler();
   viz::TestContextSupport* context_support = test_context_provider_->support();
 
   EXPECT_FALSE(handler->IsHibernating());
@@ -2314,7 +2447,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   scoped_feature_list.InitWithFeatures({features::kCanvas2DHibernation}, {});
   CreateContext();
   Context2D()->InitializeBacking();
-  CanvasHibernationHandler* handler = Context2D()->GetHibernationHandler();
+  CanvasHibernationHandler* handler = GetHibernationHandler();
   viz::TestContextSupport* context_support = test_context_provider_->support();
 
   EXPECT_FALSE(handler->IsHibernating());
@@ -2361,7 +2494,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   Context2D()->InitializeBacking();
   EXPECT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
 
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
   EXPECT_FALSE(handler.IsHibernating());
 
   // Verify that going to the background triggers hibernation asynchronously.
@@ -2429,7 +2562,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated, TeardownEndsHibernation) {
   Context2D()->InitializeBacking();
   EXPECT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
 
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
   EXPECT_FALSE(handler.IsHibernating());
 
   // Verify that going to the background triggers hibernation asynchronously.
@@ -2472,7 +2605,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   Context2D()->InitializeBacking();
   EXPECT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
 
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
   EXPECT_FALSE(handler.IsHibernating());
 
   // Verify that going to the background triggers hibernation asynchronously.
@@ -2553,7 +2686,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   CreateContext();
   Context2D()->InitializeBacking();
   EXPECT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
 
   // Hide the page and run hibernation task.
   SetDocumentVisibility(GetDocument(), PageVisibilityState::kHidden);
@@ -2620,7 +2753,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   Context2D()->InitializeBacking();
   EXPECT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
 
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
   EXPECT_FALSE(handler.IsHibernating());
 
   // Verify that going to the background triggers hibernation asynchronously.
@@ -2668,7 +2801,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated, ContextLossAbortsHibernation) {
 
   EXPECT_TRUE(Context2D()->IsBackingValid());
 
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
   EXPECT_FALSE(handler.IsHibernating());
 
   // Simulate GPU context loss.
@@ -2711,7 +2844,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   CreateContext();
   Context2D()->InitializeBacking();
   EXPECT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
 
   // Hide the page and run hibernation task.
   SetDocumentVisibility(GetDocument(), PageVisibilityState::kHidden);
@@ -2752,7 +2885,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   CreateContext();
   Context2D()->InitializeBacking();
   EXPECT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
 
   // Hide the page and run hibernation task.
   SetDocumentVisibility(GetDocument(), PageVisibilityState::kHidden);
@@ -2794,7 +2927,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   CreateContext();
   Context2D()->InitializeBacking();
   EXPECT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
 
   // Hide the page and run hibernation task.
   SetDocumentVisibility(GetDocument(), PageVisibilityState::kHidden);
@@ -2837,7 +2970,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   CreateContext();
   Context2D()->InitializeBacking();
   EXPECT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
 
   // Hide the page and run hibernation task.
   SetDocumentVisibility(GetDocument(), PageVisibilityState::kHidden);
@@ -2875,7 +3008,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   CreateContext();
   Context2D()->InitializeBacking();
   EXPECT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
 
   // Hide the page and run hibernation task.
   SetDocumentVisibility(GetDocument(), PageVisibilityState::kHidden);
@@ -2904,7 +3037,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated, ResizeEndsHibernation) {
   CreateContext();
   Context2D()->InitializeBacking();
   EXPECT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
 
   // Hide the page and run hibernation task.
   SetDocumentVisibility(GetDocument(), PageVisibilityState::kHidden);
@@ -2933,7 +3066,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated, ResetEndsHibernation) {
   const MemoryManagedPaintRecorder* initial_recorder = Context2D()->Recorder();
   ASSERT_NE(initial_recorder, nullptr);
   EXPECT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
 
   // Hide the page and run hibernation task.
   SetDocumentVisibility(GetDocument(), PageVisibilityState::kHidden);
@@ -2961,7 +3094,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated, ResizeAbortsHibernation) {
   CreateContext();
   Context2D()->InitializeBacking();
   EXPECT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
 
   // Hide the page and run hibernation task.
   SetDocumentVisibility(GetDocument(), PageVisibilityState::kHidden);
@@ -2993,7 +3126,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated, ResetDoesntAbortHibernation) {
   CreateContext();
   Context2D()->InitializeBacking();
   EXPECT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
 
   // Hide the page and run hibernation task.
   SetDocumentVisibility(GetDocument(), PageVisibilityState::kHidden);
@@ -3051,7 +3184,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   Context2D()->fillRect(3, 3, 1, 1);
 
   ASSERT_TRUE(Context2D()->HasBacking());
-  EXPECT_EQ(Context2D()->NumInflightResourcesForTesting(), 1);
+  EXPECT_FALSE(Context2D()->HasUnusedResourcesForTesting());
 
   // Invoking PrepareTransferableResource() has a precondition that a CC layer
   // be present.
@@ -3069,7 +3202,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
 
   // Note that the write did not in of itself trigger copy-on-write since
   // rasterization has not occurred yet.
-  EXPECT_EQ(Context2D()->NumInflightResourcesForTesting(), 1);
+  EXPECT_FALSE(Context2D()->HasUnusedResourcesForTesting());
 
   // Emulate sending the canvas' resource to the display compositor, which
   // forces copy-on-write before rasterization as the display compositor has a
@@ -3077,24 +3210,25 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   ASSERT_TRUE(CanvasElement().PrepareTransferableResource(&resources[1],
                                                           &callbacks[1]));
   EXPECT_NE(resources[0].mailbox(), resources[1].mailbox());
-  EXPECT_EQ(Context2D()->NumInflightResourcesForTesting(), 2);
+  EXPECT_FALSE(Context2D()->HasUnusedResourcesForTesting());
 
   // Emulate the display compositor releasing the first resource. The released
   // resource should be saved for recycling (i.e., it should not be dropped).
   std::move(callbacks[0]).Run(gpu::SyncToken(), false);
-  EXPECT_EQ(Context2D()->NumInflightResourcesForTesting(), 2);
+  EXPECT_TRUE(Context2D()->HasUnusedResourcesForTesting());
 
   // Move the page to the background. This should cause resource recycling to be
   // disabled and the previously-released resource to now be dropped.
   SetDocumentVisibility(GetDocument(), PageVisibilityState::kHidden);
-  EXPECT_EQ(Context2D()->NumInflightResourcesForTesting(), 1);
+  EXPECT_FALSE(Context2D()->HasUnusedResourcesForTesting());
 
   // Emulate the display compositor releasing the second resource. The resource
   // should not be dropped because it's the current render target for the canvas
   // and so the canvas itself still has a reference on this resource. This
   // resource should be dropped only if the canvas is hibernated.
   std::move(callbacks[1]).Run(gpu::SyncToken(), false);
-  EXPECT_EQ(Context2D()->NumInflightResourcesForTesting(), 1);
+  EXPECT_TRUE(Context2D()->HasBacking());
+  EXPECT_FALSE(Context2D()->HasUnusedResourcesForTesting());
 }
 
 TEST_P(CanvasRenderingContext2DTestAccelerated,
@@ -3129,7 +3263,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   // is present, while GPU compositing is necessary for hibernation to succeed.
   ASSERT_TRUE(SetUpFullAccelerationAndCcLayer(CanvasElement(), Context2D()));
 
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
   EXPECT_FALSE(handler.IsHibernating());
 
   // Verify that going to the background triggers hibernation asynchronously.
@@ -3163,7 +3297,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   CreateContext();
   Context2D()->InitializeBacking();
 
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
 
   EXPECT_FALSE(handler.is_encoded());
   EXPECT_FALSE(handler.IsHibernating());
@@ -3202,7 +3336,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
   ASSERT_TRUE(Context2D()->InitializeBacking());
   ASSERT_EQ(CanvasElement().GetRasterModeForCanvas2D(), RasterMode::kGPU);
 
-  auto& handler = CHECK_DEREF(Context2D()->GetHibernationHandler());
+  auto& handler = CHECK_DEREF(GetHibernationHandler());
   ASSERT_FALSE(handler.is_encoded());
   ASSERT_FALSE(handler.IsHibernating());
 
@@ -3312,7 +3446,7 @@ TEST_P(CanvasRenderingContext2DTestAccelerated, HibernationWithUnclosedLayer) {
   SetDocumentVisibility(GetDocument(), PageVisibilityState::kHidden);
   WaitForHibernation();
   Mock::VerifyAndClearExpectations(test_raster_interface());
-  EXPECT_TRUE(Context2D()->GetHibernationHandler()->IsHibernating());
+  EXPECT_TRUE(GetHibernationHandler()->IsHibernating());
   EXPECT_EQ(Context2D()->Recorder(), initial_recorder);
 
   // Hibernating should have rastered paint ops preceding `beginLayer`.
@@ -3564,6 +3698,59 @@ TEST_P(CanvasRenderingContext2DTestAccelerated,
           PaintOpEq<RestoreOp>())));
 }
 
+TEST_P(CanvasRenderingContext2DTestAccelerated,
+       TaintedCanvasReshapeSameSizeDoesNotReuseSharedImage) {
+  CreateContext();
+  HTMLCanvasElement& canvas = CanvasElement();
+  CanvasRenderingContext2D* context = Context2D();
+  ASSERT_TRUE(SetUpFullAccelerationAndCcLayer(canvas, context));
+  ASSERT_TRUE(context->Is2DCanvasAccelerated());
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(canvas.GetLayoutObject());
+  ASSERT_FALSE(canvas.GetLayoutObject()->ShouldDoFullPaintInvalidation());
+
+  // Taint the canvas by drawing a cross-origin image and flush to populate the
+  // backing SharedImage. Drop the snapshot ref afterward so the context holds
+  // the sole reference to the backing resource.
+  FakeImageSource cross_origin_source({
+      .size = gfx::Size(10, 10),
+      .would_taint_origin = true,
+  });
+  context->drawImage(&cross_origin_source, 0, 0, 10, 10, 0, 0, 10, 10,
+                     ASSERT_NO_EXCEPTION);
+  ASSERT_FALSE(canvas.OriginClean());
+
+  gpu::Mailbox tainted_mailbox;
+  {
+    scoped_refptr<StaticBitmapImage> tainted_snapshot = context->GetImage();
+    ASSERT_TRUE(tainted_snapshot);
+    ASSERT_TRUE(tainted_snapshot->IsTextureBacked());
+    ASSERT_FALSE(tainted_snapshot->OriginClean());
+    tainted_mailbox = tainted_snapshot->GetSharedImage()->mailbox();
+  }
+  ASSERT_FALSE(tainted_mailbox.IsZero());
+
+  // Resizing the tainted canvas to the same dimensions must restore OriginClean
+  // and drop the backing and CcLayer (triggering paint invalidation) rather
+  // than clearing the tainted SharedImage in place.
+  canvas.setWidth(canvas.width(), ASSERT_NO_EXCEPTION);
+  EXPECT_TRUE(canvas.OriginClean());
+  EXPECT_TRUE(context->OriginClean());
+  EXPECT_FALSE(context->HasBacking());
+  EXPECT_EQ(canvas.GetCanvas2DCcLayerForTesting(), nullptr);
+  EXPECT_TRUE(canvas.GetLayoutObject()->ShouldDoFullPaintInvalidation());
+  EXPECT_EQ(context->GetImage(), nullptr);
+
+  // Drawing again after the reset must allocate a fresh SharedImage rather than
+  // reusing the tainted one.
+  DrawSomething();
+  scoped_refptr<StaticBitmapImage> clean_snapshot = context->GetImage();
+  ASSERT_TRUE(clean_snapshot);
+  ASSERT_TRUE(clean_snapshot->IsTextureBacked());
+  EXPECT_TRUE(clean_snapshot->OriginClean());
+  EXPECT_NE(clean_snapshot->GetSharedImage()->mailbox(), tainted_mailbox);
+}
+
 class CanvasRenderingContext2DTestAcceleratedMultipleDisables
     : public CanvasRenderingContext2DTestAccelerated {
  protected:
@@ -3665,6 +3852,49 @@ TEST_P(CanvasRenderingContext2DTestLowLatency, LowLatencyIsSingleBuffered) {
   EXPECT_TRUE(frame2_resource);
   EXPECT_EQ(frame1_resource->GetSharedImageForTesting(),
             frame2_resource->GetSharedImageForTesting());
+}
+
+TEST_P(CanvasRenderingContext2DTestLowLatency, TaintedCanvasSnapshot) {
+  NonThrowableExceptionState exception_state;
+  CreateContext(CanvasRenderingContext2DTestBase::kLowLatency);
+  Context2D()->InitializeBacking();
+  Context2D()->fillRect(0, 0, 10, 10);
+
+  scoped_refptr<ExportedCanvasResource> pre_taint_resource =
+      Context2D()->PaintRenderingResultsToResource(kBackBuffer,
+                                                   FlushReason::kOther);
+  ASSERT_TRUE(pre_taint_resource);
+
+  // Snapshot returns a copy of the resource.
+  scoped_refptr<StaticBitmapImage> pre_taint_snapshot =
+      CanvasElement().Snapshot(kBackBuffer);
+  ASSERT_TRUE(pre_taint_snapshot);
+  EXPECT_NE(pre_taint_snapshot->GetSharedImage(),
+            pre_taint_resource->GetSharedImageForTesting());
+
+  // Taint the single-buffered canvas by drawing a cross-origin image.
+  FakeImageSource cross_origin_source(
+      {.size = gfx::Size(10, 10), .would_taint_origin = true});
+  Context2D()->drawImage(&cross_origin_source, 0, 0, 10, 10, 0, 0, 10, 10,
+                         exception_state);
+
+  // The single-buffered resource is the same as before, but it's now tainted.
+  scoped_refptr<ExportedCanvasResource> post_taint_resource =
+      Context2D()->PaintRenderingResultsToResource(kBackBuffer,
+                                                   FlushReason::kOther);
+  ASSERT_TRUE(post_taint_resource);
+  ASSERT_EQ(post_taint_resource->GetSharedImageForTesting(),
+            pre_taint_resource->GetSharedImageForTesting());
+  ASSERT_FALSE(CanvasElement().OriginClean());
+
+  // A new snapshot must be tainted.
+  scoped_refptr<StaticBitmapImage> post_taint_snapshot =
+      CanvasElement().Snapshot(kBackBuffer);
+  ASSERT_TRUE(post_taint_snapshot);
+  EXPECT_FALSE(post_taint_snapshot->OriginClean());
+
+  // The snapshot acquired before tainting must remain origin-clean.
+  EXPECT_TRUE(pre_taint_snapshot->OriginClean());
 }
 
 #if BUILDFLAG(IS_WIN)
@@ -4129,10 +4359,9 @@ TEST_P(CanvasRenderingContext2DTest, ContextCreationErrorEventReentrancy) {
   }
 }
 
-// Tests that resizing a tainted canvas to the same dimensions immediately
-// flushes the clear canvas to the backing store instead of dropping the
-// backing (crbug.com/581364640).
-TEST_P(CanvasRenderingContext2DTest, TaintedCanvasReshapeSameSizeFlushesClear) {
+// Tests that resizing a tainted canvas to the same dimensions drops the
+// backing store rather than reusing it (crbug.com/581364640).
+TEST_P(CanvasRenderingContext2DTest, TaintedCanvasReshapeSameSizeDropsBacking) {
   CreateContext();
   HTMLCanvasElement& canvas = CanvasElement();
   CanvasRenderingContext2D* context = Context2D();
@@ -4163,15 +4392,14 @@ TEST_P(CanvasRenderingContext2DTest, TaintedCanvasReshapeSameSizeFlushesClear) {
   EXPECT_TRUE(context->clear_frame());
 
   // Resizing the tainted canvas to the same dimensions restores OriginClean
-  // on the element and retains the backing store, but must immediately flush
-  // the clear canvas so clear_frame() transitions to false as the backing is
-  // erased.
+  // on the element and drops the backing store so cross-origin data cannot
+  // survive in a reused backing.
   canvas.setWidth(canvas.width(), ASSERT_NO_EXCEPTION);
 
   EXPECT_TRUE(canvas.OriginClean());
   EXPECT_TRUE(context->OriginClean());
-  EXPECT_TRUE(context->HasBacking());
-  EXPECT_FALSE(context->clear_frame());
+  EXPECT_FALSE(context->HasBacking());
+  EXPECT_TRUE(context->clear_frame());
 }
 
 // Tests that calling reset() on a tainted canvas immediately flushes the
@@ -4480,4 +4708,282 @@ TEST_P(CanvasRenderingContext2DFilterReentrancyTest,
   EXPECT_TRUE(CanvasElement().OriginClean());
 }
 
+namespace {
+
+class FakeTaintingWebMediaPlayer : public EmptyWebMediaPlayer {
+ public:
+  explicit FakeTaintingWebMediaPlayer(bool would_taint_origin)
+      : would_taint_origin_(would_taint_origin) {}
+
+  bool HasAvailableVideoFrame() const override { return true; }
+  gfx::Size NaturalSize() const override { return gfx::Size(10, 10); }
+  bool WouldTaintOrigin() const override { return would_taint_origin_; }
+
+ private:
+  bool would_taint_origin_;
+};
+
+class VideoTaintTestWebFrameClient
+    : public frame_test_helpers::TestWebFrameClient {
+ public:
+  void SetWouldTaintOrigin(bool would_taint_origin) {
+    would_taint_origin_ = would_taint_origin;
+  }
+
+  std::unique_ptr<WebMediaPlayer> CreateMediaPlayer(
+      const WebMediaPlayerSource&,
+      WebMediaPlayerClient*,
+      MediaInspectorContext*,
+      WebMediaPlayerEncryptedMediaClient*,
+      WebContentDecryptionModule*,
+      const WebString& sink_id,
+      const cc::LayerTreeSettings* settings,
+      scoped_refptr<base::TaskRunner> compositor_worker_task_runner) override {
+    return std::make_unique<FakeTaintingWebMediaPlayer>(would_taint_origin_);
+  }
+
+ private:
+  bool would_taint_origin_ = false;
+};
+
+}  // namespace
+
+class CanvasRenderingContext2DVideoTaintTest
+    : public CanvasRenderingContext2DTest {
+ protected:
+  frame_test_helpers::TestWebFrameClient* GetWebFrameClient() override {
+    return &frame_client_;
+  }
+
+  HTMLVideoElement* CreateDataUrlVideo(bool would_taint_origin) {
+    frame_client_.SetWouldTaintOrigin(would_taint_origin);
+    auto* video = MakeGarbageCollected<HTMLVideoElement>(GetDocument());
+    GetDocument().body()->appendChild(video);
+    video->SetSrc(AtomicString("data:video/webm,"));
+    test::RunPendingTasks();
+    return video;
+  }
+
+ private:
+  VideoTaintTestWebFrameClient frame_client_;
+};
+
+INSTANTIATE_PAINT_TEST_SUITE_P(CanvasRenderingContext2DVideoTaintTest);
+
+// Regression test for crbug.com/590196194: a data: URL in video.currentSrc
+// must not bypass the WebMediaPlayer's origin taint check when drawing or
+// creating a pattern from an HTMLVideoElement.
+TEST_P(CanvasRenderingContext2DVideoTaintTest,
+       DataUrlCurrentSrcDoesNotBypassTaintedVideoPlayer) {
+  CreateContext();
+  HTMLVideoElement* video = CreateDataUrlVideo(/*would_taint_origin=*/true);
+  ASSERT_TRUE(video->currentSrc().ProtocolIsData());
+  ASSERT_TRUE(video->WouldTaintOrigin());
+
+  CanvasPattern* pattern =
+      Context2D()->createPattern(video, "repeat", ASSERT_NO_EXCEPTION);
+  ASSERT_NE(pattern, nullptr);
+  EXPECT_FALSE(pattern->OriginClean());
+
+  ASSERT_TRUE(CanvasElement().OriginClean());
+  Context2D()->drawImage(video, 0, 0, 10, 10, 0, 0, 10, 10,
+                         ASSERT_NO_EXCEPTION);
+  EXPECT_FALSE(CanvasElement().OriginClean());
+}
+
+TEST_P(CanvasRenderingContext2DVideoTaintTest,
+       UntaintedDataUrlVideoRemainsOriginClean) {
+  CreateContext();
+  HTMLVideoElement* video = CreateDataUrlVideo(/*would_taint_origin=*/false);
+  ASSERT_TRUE(video->currentSrc().ProtocolIsData());
+  ASSERT_FALSE(video->WouldTaintOrigin());
+
+  CanvasPattern* pattern =
+      Context2D()->createPattern(video, "repeat", ASSERT_NO_EXCEPTION);
+  ASSERT_NE(pattern, nullptr);
+  EXPECT_TRUE(pattern->OriginClean());
+
+  Context2D()->drawImage(video, 0, 0, 10, 10, 0, 0, 10, 10,
+                         ASSERT_NO_EXCEPTION);
+  EXPECT_TRUE(CanvasElement().OriginClean());
+}
+
+namespace {
+
+// A `URLLoader` that synchronously fails asynchronous requests and invokes a
+// test-provided callback to exercise re-entrant canvas mutation during font
+// loading.
+class SyncFailingURLLoader final : public URLLoader {
+ public:
+  explicit SyncFailingURLLoader(base::RepeatingClosure on_load)
+      : on_load_(std::move(on_load)) {}
+
+  void LoadAsynchronously(
+      std::unique_ptr<network::ResourceRequest> request,
+      scoped_refptr<const SecurityOrigin> /*top_frame_origin*/,
+      bool /*no_mime_sniffing*/,
+      std::unique_ptr<ResourceLoadInfoNotifierWrapper>
+      /*resource_load_info_notifier_wrapper*/,
+      CodeCacheHost* /*code_cache_host*/,
+      bool /*should_fetch_code_cache*/,
+      URLLoaderClient* client) override {
+    const WebURL url(KURL(request->url));
+    // `ResourceLoader::HandleError()` destroys `this` synchronously inside
+    // `DidFail()`, so move the callback to a local before calling `DidFail()`.
+    base::RepeatingClosure on_load = std::move(on_load_);
+    client->DidFail(WebURLError(net::ERR_ABORTED, url), base::TimeTicks::Now(),
+                    0, 0, 0);
+    if (on_load) {
+      on_load.Run();
+    }
+  }
+
+ private:
+  base::RepeatingClosure on_load_;
+};
+
+class FontReentrancyWebFrameClient final
+    : public frame_test_helpers::TestWebFrameClient {
+ public:
+  void SetOnLoad(base::RepeatingClosure on_load) {
+    on_load_ = std::move(on_load);
+  }
+
+  std::unique_ptr<URLLoader> CreateURLLoaderForTesting() override {
+    return std::make_unique<SyncFailingURLLoader>(on_load_);
+  }
+
+ private:
+  base::RepeatingClosure on_load_;
+};
+
+// Tests for re-entrant canvas mutations during font loads triggered by
+// `fillText()`. Uses `SyncFailingURLLoader` to run a callback when a remote
+// font load starts during text shaping.
+class CanvasRenderingContext2DFontReentrancyTest
+    : public CanvasRenderingContext2DTest {
+ protected:
+  frame_test_helpers::TestWebFrameClient* GetWebFrameClient() override {
+    return &web_frame_client_;
+  }
+
+  void SetUp() override {
+    CanvasRenderingContext2DTest::SetUp();
+    CreateContext();
+    // Register a remote 'TestFont' face that only loads when shaping 'a'.
+    AddRemoteFontFace();
+    Context2D()->setFont("10px TestFont, sans-serif");
+    UpdateAllLifecyclePhasesForTest();
+  }
+
+  void TearDown() override {
+    web_frame_client_.SetOnLoad(base::NullCallback());
+    CanvasRenderingContext2DTest::TearDown();
+  }
+
+  // Adds a remote 'TestFont' face restricted to 'a' (U+0061) so `PrimaryFont()`
+  // resolves to the fallback font and loading starts during text shaping.
+  void AddRemoteFontFace() {
+    ScriptState* script_state = GetScriptState();
+    ScriptState::Scope scope(script_state);
+    auto* source =
+        MakeGarbageCollected<V8UnionArrayBufferOrArrayBufferViewOrString>(
+            String("url('https://example.test/font1.woff2')"));
+    auto* descriptors = FontFaceDescriptors::Create();
+    descriptors->setUnicodeRange("U+0061");
+    FontFace* face = FontFace::Create(
+        GetExecutionContext(), AtomicString("TestFont"), source, descriptors);
+    FontFaceSetDocument::From(GetDocument())
+        ->addForBinding(script_state, face, ASSERT_NO_EXCEPTION);
+  }
+
+  void SetOnFontLoad(base::RepeatingClosure action) {
+    font_load_count_ = 0;
+    web_frame_client_.SetOnLoad(
+        base::BindLambdaForTesting([this, action = std::move(action)] {
+          ++font_load_count_;
+          if (action) {
+            action.Run();
+          }
+        }));
+  }
+
+  wtf_size_t FontLoadCount() const { return font_load_count_; }
+
+ private:
+  FontReentrancyWebFrameClient web_frame_client_;
+  wtf_size_t font_load_count_ = 0;
+};
+
+INSTANTIATE_PAINT_TEST_SUITE_P(CanvasRenderingContext2DFontReentrancyTest);
+
+TEST_P(CanvasRenderingContext2DFontReentrancyTest,
+       ResizeToZeroDuringMeasurement) {
+  // No recorder exists before `fillText()`, so seeing one in the callback
+  // proves the font load ran after `GetOrCreatePaintCanvas()` (during
+  // measurement).
+  ASSERT_EQ(Context2D()->Recorder(), nullptr);
+  SetOnFontLoad(base::BindLambdaForTesting([this] {
+    EXPECT_NE(Context2D()->Recorder(), nullptr);
+    CanvasElement().setWidth(0, ASSERT_NO_EXCEPTION);
+  }));
+
+  Context2D()->fillText("aaaa", 0, 20, /*max_width=*/4);
+
+  EXPECT_EQ(FontLoadCount(), 1u);
+  EXPECT_EQ(Context2D()->Recorder(), nullptr);
+}
+
+TEST_P(CanvasRenderingContext2DFontReentrancyTest,
+       ResizeToNonZeroDuringMeasurement) {
+  // Confirm the load runs after `GetOrCreatePaintCanvas()` so `setWidth()`
+  // resets a live recorder during measurement.
+  ASSERT_EQ(Context2D()->Recorder(), nullptr);
+  SetOnFontLoad(base::BindLambdaForTesting([this] {
+    EXPECT_NE(Context2D()->Recorder(), nullptr);
+    CanvasElement().setWidth(64, ASSERT_NO_EXCEPTION);
+  }));
+
+  Context2D()->fillText("aaaa", 0, 20, /*max_width=*/4);
+
+  EXPECT_EQ(FontLoadCount(), 1u);
+  EXPECT_EQ(CanvasElement().width(), 64u);
+  EXPECT_THAT(Context2D()->FlushCanvas(FlushReason::kOther),
+              Optional(RecordedOpsAre(PaintOpIs<SaveOp>(), PaintOpIs<ScaleOp>(),
+                                      PaintOpIs<DrawTextBlobOp>(),
+                                      PaintOpIs<RestoreOp>())));
+}
+
+TEST_P(CanvasRenderingContext2DFontReentrancyTest,
+       StateRestoreDuringMeasurementCapturesUpdatedTransform) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(::features::kAccessibilityCanvas);
+  AXContext ax_context(GetDocument(), ui::kAXModeComplete);
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(CanvasElement().ShouldCaptureRenderedText());
+
+  // Push a translated state before `fillText()` and pop it during measurement
+  // so `GetState()` returns a different state object than before measurement.
+  Context2D()->save();
+  Context2D()->translate(150, 0);
+  SetOnFontLoad(base::BindLambdaForTesting(
+      [this] { Context2D()->restore(ASSERT_NO_EXCEPTION); }));
+
+  Context2D()->fillText("aaaa", 0, 20);
+  EXPECT_EQ(FontLoadCount(), 1u);
+
+  HTMLCanvasAccessibilityManager* manager =
+      CanvasElement().GetAccessibilityManagerForTesting();
+  ASSERT_NE(manager, nullptr);
+  manager->UpdateAnnotation();
+  EXPECT_EQ(manager->CanvasAnnotation(), "aaaa");
+
+  // Verify the recorded text bounds used the post-`restore()` identity
+  // transform (near x = 0) rather than the pre-measurement `translate(150, 0)`.
+  Context2D()->clearRect(0, 0, 100, 50);
+  manager->UpdateAnnotation();
+  EXPECT_TRUE(manager->CanvasAnnotation().empty());
+}
+
+}  // namespace
 }  // namespace blink

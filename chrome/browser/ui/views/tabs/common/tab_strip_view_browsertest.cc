@@ -15,6 +15,7 @@
 #include "chrome/browser/ui/tabs/tab_style.h"
 #include "chrome/browser/ui/views/frame/base_tab_strip_region_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h"
 #include "chrome/browser/ui/views/tabs/common/split_tab_view.h"
 #include "chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.h"
 #include "chrome/browser/ui/views/tabs/common/tab_view.h"
@@ -214,6 +215,94 @@ IN_PROC_BROWSER_TEST_P(TabStripViewBrowserTest,
                                     is_horizontal() ? 1 : 0);
 }
 
+IN_PROC_BROWSER_TEST_P(TabStripViewBrowserTest,
+                       ClosingLastPinnedTabAnimatesOut) {
+  AppendPinnedTab();
+  RunScheduledLayouts();
+
+  EnableRichAnimations();
+
+  ASSERT_NE(tab_strip_view(), nullptr);
+  ASSERT_NE(pinned_tabs_scroll_view(), nullptr);
+  PinnedTabContainerView* const pinned_container =
+      tab_strip_view()->GetPinnedTabsContainer();
+  ASSERT_NE(pinned_container, nullptr);
+  ASSERT_EQ(pinned_container->children().size(), 1u);
+
+  const int initial_pinned_size = GetMainAxisSize(pinned_tabs_scroll_view());
+  EXPECT_GT(initial_pinned_size, 0);
+
+  // Close the last (and only) pinned tab.
+  tab_strip_model()->CloseWebContentsAt(0, TabCloseTypes::CLOSE_USER_GESTURE);
+  RunScheduledLayouts();
+
+  // The pinned container should animate out the closing tab rather than
+  // snapping to 0 immediately and clipping or destroying the tab view.
+  EXPECT_TRUE(
+      TabCollectionAnimatingLayoutManager::IsViewAnimating(pinned_container));
+  EXPECT_EQ(pinned_container->children().size(), 1u);
+  EXPECT_EQ(GetMainAxisSize(pinned_tabs_scroll_view()), initial_pinned_size);
+
+  // Once the animation completes, the pending-delete tab view should be removed
+  // and the pinned scroll view should collapse to 0 along the main axis.
+  vertical_tab_strip_controller()
+      ->animation_coordinator()
+      .StopAllAnimationsForTesting();
+  RunScheduledLayouts();
+
+  EXPECT_FALSE(
+      TabCollectionAnimatingLayoutManager::IsViewAnimating(pinned_container));
+  EXPECT_TRUE(pinned_container->children().empty());
+  EXPECT_EQ(GetMainAxisSize(pinned_tabs_scroll_view()), 0);
+}
+
+IN_PROC_BROWSER_TEST_P(TabStripViewBrowserTest,
+                       ClosingLastPinnedSplitTabAnimatesOut) {
+  AppendPinnedTab();
+  AppendPinnedTab();
+  tab_strip_model()->ActivateTabAt(
+      0, TabStripUserGestureDetails(
+             TabStripUserGestureDetails::GestureType::kOther));
+  tab_strip_model()->AddToNewSplit(
+      {1}, {}, split_tabs::SplitTabCreatedSource::kTabContextMenu);
+  RunScheduledLayouts();
+
+  EnableRichAnimations();
+
+  ASSERT_NE(tab_strip_view(), nullptr);
+  ASSERT_NE(pinned_tabs_scroll_view(), nullptr);
+  PinnedTabContainerView* const pinned_container =
+      tab_strip_view()->GetPinnedTabsContainer();
+  ASSERT_NE(pinned_container, nullptr);
+  ASSERT_EQ(pinned_container->children().size(), 1u);
+
+  const int initial_pinned_size = GetMainAxisSize(pinned_tabs_scroll_view());
+  EXPECT_GT(initial_pinned_size, 0);
+
+  // Close both tabs in the pinned split view together.
+  tab_strip_model()->CloseSelectedTabs();
+  RunScheduledLayouts();
+
+  // The pinned container should animate out the closing split view rather than
+  // snapping to 0 immediately.
+  EXPECT_TRUE(
+      TabCollectionAnimatingLayoutManager::IsViewAnimating(pinned_container));
+  EXPECT_FALSE(pinned_container->children().empty());
+  EXPECT_EQ(GetMainAxisSize(pinned_tabs_scroll_view()), initial_pinned_size);
+
+  // Once the animation completes, the pending-delete views should be removed
+  // and the pinned scroll view should collapse to 0 along the main axis.
+  vertical_tab_strip_controller()
+      ->animation_coordinator()
+      .StopAllAnimationsForTesting();
+  RunScheduledLayouts();
+
+  EXPECT_FALSE(
+      TabCollectionAnimatingLayoutManager::IsViewAnimating(pinned_container));
+  EXPECT_TRUE(pinned_container->children().empty());
+  EXPECT_EQ(GetMainAxisSize(pinned_tabs_scroll_view()), 0);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     All,
     TabStripViewBrowserTest,
@@ -259,25 +348,13 @@ class HorizontalTabStripViewPinnedSeamBrowserTest
           .Hide(TabStyle::HideHoverStyle::kImmediate);
     }
   }
-  static void StopContainerAnimations(views::View* view) {
-    if (!view) {
-      return;
-    }
-    if (view->GetProperty(kHasAnimatingLayoutManagerKey)) {
-      auto* manager = static_cast<TabCollectionAnimatingLayoutManager*>(
-          view->GetLayoutManager());
-      manager->animation_coordinator().StopAnimation(manager);
-    }
-    for (views::View* child : views::View::Views(view->children())) {
-      StopContainerAnimations(child);
-    }
-  }
   void SettleLayout() {
     ResetTabHoverStates();
     pinned_collection_node()->view()->InvalidateLayout();
     unpinned_collection_node()->view()->InvalidateLayout();
-    StopContainerAnimations(pinned_collection_node()->view());
-    StopContainerAnimations(unpinned_collection_node()->view());
+    vertical_tab_strip_controller()
+        ->animation_coordinator()
+        .StopAllAnimationsForTesting();
     RunScheduledLayouts();
     pinned_collection_node()->view()->layer()->SendDamagedRects();
   }

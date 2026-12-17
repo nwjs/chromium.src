@@ -297,7 +297,10 @@ WebAppFrameToolbarView::GetPageActionViewInterface(
   if (!provider.Contains(action_id)) {
     return nullptr;
   }
-  return right_container_->page_action_container()->GetPageActionView(
+  // TODO(crbug.com/584076024): Rename `GetPageActionViewInterface` (e.g. to
+  // `GetOrCreatePageActionViewInterface`) to reflect on-demand view creation
+  // and migrate visibility-only callers to a non-materializing query.
+  return right_container_->page_action_container()->EnsurePageActionView(
       action_id);
 }
 
@@ -381,10 +384,6 @@ ReloadControl* WebAppFrameToolbarView::GetReloadButton() {
   return left_container_ ? left_container_->reload_button() : nullptr;
 }
 
-
-ToolbarButton* WebAppFrameToolbarView::GetDownloadButton() {
-  return right_container_ ? right_container_->GetDownloadButton() : nullptr;
-}
 
 WebUIToolbarWebView* WebAppFrameToolbarView::GetWebUIToolbarViewForTesting() {
   return nullptr;
@@ -479,7 +478,7 @@ views::View* WebAppFrameToolbarView::GetContentSettingContainerForTesting() {
   return right_container_->content_settings_container();
 }
 
-const std::vector<raw_ptr<ContentSettingImageView, VectorExperimental>>&
+const std::vector<raw_ptr<ContentSettingImageView>>&
 WebAppFrameToolbarView::GetContentSettingViewsForTesting() const {
   return right_container_->content_settings_container()
       ->get_content_setting_views();

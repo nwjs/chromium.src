@@ -85,7 +85,6 @@ const base::Feature* const kAllFeatures[] = {
     &kIPHGenericAlwaysTriggerHelpUiFeature,
     &kIPHGestureUserEducation,
     &kIPHGlicPromoAndroidFeature,
-    &kIPHIdentityDiscFeature,
     &kIPHIncognitoIndicatorCloseAllWindows,
     &kIPHInstanceSwitcherFeature,
     &kIPHKeyboardAccessoryPaymentOfferFeature,
@@ -95,6 +94,8 @@ const base::Feature* const kAllFeatures[] = {
     &kIPHMostVisitedTilesCustomizationPinFeature,
     &kIPHNewTabPageThemeCustomizationFeature,
     &kIPHNewTabPageThemeCustomizationMagicStackFeature,
+    &kIPHNtpFuseboxAnimationFeature,
+    &kIPHOnStartupSettingsNewLabel,
     &kIPHPageInfoFeature,
     &kIPHPageInfoStoreInfoFeature,
     &kIPHPageSummaryPdfMenuFeature,
@@ -149,6 +150,7 @@ const base::Feature* const kAllFeatures[] = {
     &kIPHiOSPasswordPromoDesktopFeature,
     &kIPHiOSPaymentPromoDesktopFeature,
     &kIPHiOSPriceTrackingDesktopFeature,
+    &kIPHiOSSafetyPromoDesktopFeature,
     &kIPHiOSTabGroupsDesktopFeature,
 // keep-sorted end
 #endif  // BUILDFLAG(IS_ANDROID)
@@ -160,6 +162,7 @@ const base::Feature* const kAllFeatures[] = {
 
 #if BUILDFLAG(IS_IOS)
     // keep-sorted start case=no
+    &kIPHAccountSwitchingPromoFeature,
     &kIPHBadgedReaderModeFeature,
     &kIPHBadgedReadingListFeature,
     &kIPHBadgedTranslateManualTriggerFeature,
@@ -197,13 +200,11 @@ const base::Feature* const kAllFeatures[] = {
     &kIPHiOSLensOverlayEntrypointTipFeature,
     &kIPHiOSLensOverlayEscapeHatchTipFeature,
     &kIPHiOSNewIAPromoFeature,
-    &kIPHiOSOneTimeDefaultBrowserNotificationFeature,
     &kIPHiOSOverflowMenuCustomizationFeature,
     &kIPHIOSPageActionMenu,
     &kIPHiOSPageInfoRevampFeature,
     &kIPHiOSPinMostVisitedSiteFeature,
     &kIPHiOSPostDefaultAbandonmentPromoFeature,
-    &kIPHiOSPromoAccountSwitchingFeature,
     &kIPHiOSPromoAllTabsFeature,
     &kIPHiOSPromoAppStoreFeature,
     &kIPHiOSPromoBackgroundCustomizationFeature,
@@ -274,6 +275,7 @@ const base::Feature* const kAllFeatures[] = {
     &kIPHContextualTasksPinnedIconChangedFeature,
     &kIPHCriticalActionAppMenuFeature,
     &kIPHCriticalActionFilterChipFeature,
+    &kIPHDelightDinoBookmarkFeature,
     &kIPHDesktopCustomizeChromeAutoOpenFeature,
     &kIPHDesktopCustomizeChromeExperimentFeature,
     &kIPHDesktopPwaInstallFeature,
@@ -365,7 +367,6 @@ const base::Feature* const kAllFeatures[] = {
     &kIPH_AutofillAmbientAutofillSpiiDisclaimer,
     &kIPHAutofillAccountNameEmailSuggestionFeature,
     &kIPHAutofillAiValuablesFeature,
-    &kIPHAutofillAtMemoryFeature,
     &kIPHAutofillBnplAffirmOrZipSuggestionFeature,
     &kIPHAutofillBnplAffirmZipOrKlarnaSuggestionFeature,
     &kIPHAutofillCardInfoRetrievalSuggestionFeature,
@@ -402,6 +403,7 @@ const base::Feature* const kAllFeatures[] = {
         // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+    &kIPHExtensionsManageSiteAccessTutorial,
     &kIPHExtensionsPinnedByDefaultFeature,
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 

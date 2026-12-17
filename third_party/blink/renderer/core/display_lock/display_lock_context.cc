@@ -7,8 +7,10 @@
 #include <string>
 
 #include "base/auto_reset.h"
+#include "base/check.h"
 #include "base/memory/ptr_util.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/not_fatal_until.h"
 #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
 #include "third_party/blink/renderer/core/css/style_change_reason.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
@@ -18,7 +20,6 @@
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
 #include "third_party/blink/renderer/core/dom/element.h"
-#include "third_party/blink/renderer/core/dom/slot_assignment_engine.h"
 #include "third_party/blink/renderer/core/editing/frame_selection.h"
 #include "third_party/blink/renderer/core/editing/selection_template.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
@@ -273,6 +274,9 @@ void DisplayLockContext::Lock() {
     return;
   }
 
+  CHECK(CanDirtyStyle() || CanTransitionLockDuringStyleRecalc(),
+        base::NotFatalUntil::M165);
+
   // If there are any pending updates, we cancel them, as the fast updates
   // can't detect a locked display. See:
   // ../paint/README.md#Property-tree-update-optimization
@@ -345,6 +349,7 @@ void DisplayLockContext::Lock() {
 // lifecycle for self or for children.
 // =============================================================================
 void DisplayLockContext::DidStyleSelf() {
+  base::AutoReset<bool> scope(&is_in_did_style_self_, true);
   // If we don't have a style after styling self, it means that we should revert
   // to the default state of being visible. This will get updated when we gain
   // new style.
@@ -580,6 +585,9 @@ void DisplayLockContext::Unlock() {
   if (!ConnectedToView())
     return;
 
+  CHECK(CanDirtyStyle() || CanTransitionLockDuringStyleRecalc(),
+        base::NotFatalUntil::M165);
+
   // There are a few ways we can get unlocked:
   // 1. A new content-visibility property needs us to be ulocked.
   // 2. We're in 'auto' mode and we are intersecting the viewport.
@@ -747,8 +755,7 @@ bool DisplayLockContext::MarkForPrePaintIfNeeded() {
 
   if (IsElementDirtyForPrePaint()) {
     auto* layout_object = element_->GetLayoutObject();
-    if (auto* parent = layout_object->Parent())
-      parent->SetSubtreeShouldCheckForPaintInvalidation();
+    layout_object->SetSubtreeShouldCheckForPaintInvalidation();
 
     // Note that if either we or our descendants are marked as needing this
     // update, then ensure to mark self as needing the update. This sets up the
@@ -940,8 +947,17 @@ void DisplayLockContext::WillStartLifecycleUpdate(const LocalFrameView& view) {
   }
 
   if (has_pending_subtree_checks_ || has_pending_top_layer_check_) {
-    DetermineIfSubtreeHasTopLayerElement();
     has_pending_top_layer_check_ = false;
+    DetermineIfSubtreeHasTopLayerElement();
+    // If a top-layer check or detachment was deferred while a
+    // content-visibility: hidden lock was locked, detach any descendant
+    // top-layer layout objects now. Note that DetachLayoutTree() only detaches
+    // layout objects without removing popovers/dialogs from the top layer, so
+    // SubtreeHasTopLayerElement() intentionally stays true so Unlock() will
+    // reattach them later.
+    if (IsLocked() && !has_pending_clear_has_top_layer_) {
+      DetachDescendantTopLayerElements();
+    }
     update_registration = true;
   }
 
@@ -1170,42 +1186,45 @@ void DisplayLockContext::DetermineIfSubtreeHasTopLayerElement() {
   if (!ConnectedToView())
     return;
 
-  if (document_->IsFlatTreeTraversalForbidden() ||
-      document_->IsInSlotAssignmentRecalc()) {
+  if (document_->GetDisplayLockDocumentState().ShouldDeferTopLayerCheck()) {
     ScheduleTopLayerCheck();
     return;
   }
 
-  // FlatTreeTraversal::ParentElement() below can trigger a pending slot
-  // assignment recalc, which may mutate Document::TopLayerElements() (for
-  // example by detaching a newly unslotted top-layer element's layout tree and
-  // removing its ::backdrop, or by forcing a style recalc that inserts pending
-  // ::backdrop pseudo-elements and reallocates the vector backing). Resolve
-  // pending slot assignments up front before iterating over TopLayerElements().
-  document_->GetSlotAssignmentEngine().RecalcSlotAssignments();
-  // RecalcSlotAssignments() can synchronously dispatch blur/focusout events
-  // when clearing an input's suggested value in a canvas subtree
-  // (crbug.com/574469802), which may disconnect |element_|.
-  if (!ConnectedToView()) {
-    return;
-  }
-
-  ClearHasTopLayerElement();
-
-  // Iterate up the ancestor chain from each top layer element.
+  // Iterate up the ancestor chain from each top layer element. Make a copy of
+  // TopLayerElements() since FlatTreeTraversal::ParentElement() can trigger a
+  // pending slot assignment recalc, which may mutate
+  // Document::TopLayerElements() during iteration.
   // Note that this walk is searching for just the |element_| associated with
   // this lock. The walk in DisplayLockDocumentState walks from top layer
   // elements all the way to the ancestors searching for display locks, so if we
   // have nested display locks that walk is more optimal.
-  for (auto top_layer_element : document_->TopLayerElements()) {
+  HeapVector<Member<Element>> top_layer_elements =
+      document_->TopLayerElements();
+  for (auto& top_layer_element : top_layer_elements) {
+    // ::backdrop's originating element is already in `TopLayerElements()` and
+    // owns top-layer display-lock state.
+    if (top_layer_element->IsBackdropPseudoElement()) {
+      continue;
+    }
     auto* ancestor = top_layer_element.Get();
     do {
       if (ancestor == element_) {
-        NotifyHasTopLayerElement();
-        return;
+        // FlatTreeTraversal::ParentElement() may change the top layer elements,
+        // and since we're iterating a copy we need to check that the element is
+        // still in the top layer.
+        if (top_layer_element->IsInTopLayer()) {
+          NotifyHasTopLayerElement();
+          return;
+        }
+        break;
       }
     } while ((ancestor = FlatTreeTraversal::ParentElement(*ancestor)));
   }
+
+  // If we didn't return above, then we didn't find a top layer element in our
+  // subtree, so clear the flag.
+  ClearHasTopLayerElement();
 }
 
 void DisplayLockContext::DetermineIfDescendantIsViewTransitionElement() {
@@ -1227,6 +1246,9 @@ void DisplayLockContext::SetDescendantIsViewTransitionElement() {
 }
 
 void DisplayLockContext::ClearHasTopLayerElement() {
+  if (!SubtreeHasTopLayerElement() || has_pending_clear_has_top_layer_) {
+    return;
+  }
   // Note that this is asynchronous because it can happen during a layout detach
   // which is a bad time to relock a content-visibility auto element (since it
   // causes us to potentially access layout objects which are in a state of
@@ -1253,9 +1275,17 @@ void DisplayLockContext::DetachDescendantTopLayerElements() {
     return;
   }
 
+  if (document_->GetDisplayLockDocumentState().ShouldDeferTopLayerCheck()) {
+    ScheduleTopLayerCheck();
+    return;
+  }
+
+  auto detaching_scope = document_->GetDisplayLockDocumentState()
+                             .ScopedDetachingTopLayerElements();
+  StyleEngine& style_engine = document_->GetStyleEngine();
   std::optional<StyleEngine::DetachLayoutTreeScope> detach_scope;
-  if (!document_->InStyleRecalc()) {
-    detach_scope.emplace(document_->GetStyleEngine());
+  if (!document_->InStyleRecalc() && !style_engine.InDetachLayoutTree()) {
+    detach_scope.emplace(style_engine);
   }
 
   // Detach all top layer elements contained by the element inducing this
@@ -1274,15 +1304,16 @@ void DisplayLockContext::DetachDescendantTopLayerElements() {
     if (!top_layer_element->IsInTopLayer()) {
       continue;
     }
-    if (top_layer_element->IsBackdropPseudoElement() &&
-        top_layer_element->parentElement() == element_) {
-      // Keep rendering the ::backdrop for a content-visibility:hidden element.
+    // Skipping ::backdrop keeps a locked element's own ::backdrop rendered,
+    // while detaching a descendant top-layer element disposes its ::backdrop.
+    if (top_layer_element->IsBackdropPseudoElement()) {
       continue;
     }
     Element* ancestor = top_layer_element.Get();
     while ((ancestor = FlatTreeTraversal::ParentElement(*ancestor))) {
       if (ancestor == element_) {
         top_layer_element->DetachLayoutTree();
+        style_engine.UpdateStyleRecalcRootAfterDetach();
         break;
       }
     }

@@ -284,9 +284,7 @@ class MockDriveFilePickerImageFetcher : public DriveFilePickerImageFetcher {
 class DriveFilePickerMediatorTest : public PlatformTest {
  public:
   DriveFilePickerMediatorTest()
-      : shared_factory_(
-            base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
-                &test_url_loader_factory_)) {}
+      : shared_factory_(test_url_loader_factory_.GetSafeWeakWrapper()) {}
 
  protected:
   void SetUp() final {
@@ -296,11 +294,11 @@ class DriveFilePickerMediatorTest : public PlatformTest {
         AuthenticationServiceFactory::GetInstance(),
         AuthenticationServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestSyncService));
+                              base::BindOnce(&CreateTestSyncService));
     builder.AddTestingFactory(
         IdentityManagerFactory::GetInstance(),
-        base::BindRepeating(IdentityTestEnvironmentBrowserStateAdaptor::
-                                BuildIdentityManagerForTests));
+        base::BindOnce(&IdentityTestEnvironmentBrowserStateAdaptor::
+                           BuildIdentityManagerForTests));
     profile_ = std::move(builder).Build();
     browser_ = std::make_unique<TestBrowser>(profile_.get());
     auth_service_ = AuthenticationServiceFactory::GetForProfile(profile_.get());

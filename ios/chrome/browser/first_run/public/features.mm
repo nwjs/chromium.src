@@ -4,6 +4,7 @@
 
 #import "ios/chrome/browser/first_run/public/features.h"
 
+#import "base/check.h"
 #import "base/metrics/field_trial_params.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 
@@ -16,8 +17,6 @@ BASE_FEATURE(kBestFeaturesScreenInFirstRun,
              "BestFeaturesScreenInFirstRunExperience",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kUpdatedFirstRunSequence, base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kPostFREIphInProfileAgent, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kAndroidSwitcherDefaultBrowserPromoInFRE,
@@ -26,13 +25,13 @@ BASE_FEATURE(kAndroidSwitcherDefaultBrowserPromoInFRE,
 BASE_FEATURE(kRecordSwitcherInfoDefaultBrowserMetrics,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
+BASE_FEATURE(kFREAblation, base::FEATURE_DISABLED_BY_DEFAULT);
+
 const char kAnimatedDefaultBrowserPromoInFREExperimentType[] =
     "AnimatedDefaultBrowserPromoInFREExperimentType";
 
 const char kBestFeaturesScreenInFirstRunParam[] =
     "BestFeaturesScreenInFirstRunParam";
-
-const char kUpdatedFirstRunSequenceParam[] = "updated-first-run-sequence-param";
 
 const char kAndroidSwitcherDefaultBrowserPromoInFREParam[] =
     "android-switcher-default-browser-promo-in-fre-param";
@@ -45,17 +44,26 @@ const char kAndroidSwitcherDefaultBrowserPromoInFREParamSegmentationSignal[] =
 const char kAndroidSwitcherDefaultBrowserPromoInFREParamSwitcherInfoSignal[] =
     "switcher-info-signal";
 
+const char kAndroidSwitcherDefaultBrowserPromoInFREArmParam[] =
+    "android-switcher-default-browser-promo-in-fre-arm";
+
+const char kAndroidSwitcherDefaultBrowserPromoInFREArmGoogleEcosystem[] =
+    "google-ecosystem";
+
+const char kAndroidSwitcherDefaultBrowserPromoInFREArmHybrid[] = "hybrid";
+
+const char kFREAblationParam[] = "fre-ablation-param";
+
+const char kFREAblationParamSkipHistorySync[] = "skip-history-sync";
+
+const char kFREAblationParamSkipAllExceptSignInAndChoice[] =
+    "skip-all-except-sign-in-and-choice";
+
 BASE_FEATURE_PARAM(int,
                    kBestFeaturesScreenInFirstRunParamFeature,
                    &kBestFeaturesScreenInFirstRun,
                    kBestFeaturesScreenInFirstRunParam,
                    1);
-
-BASE_FEATURE_PARAM(int,
-                   kUpdatedFirstRunSequenceParamFeature,
-                   &kUpdatedFirstRunSequence,
-                   kUpdatedFirstRunSequenceParam,
-                   2);
 
 BASE_FEATURE_PARAM(
     int,
@@ -86,6 +94,37 @@ BASE_FEATURE_ENUM_PARAM(
     AndroidSwitcherDefaultBrowserPromoInFREVariationType::kSegmentationSignal,
     &kAndroidSwitcherDefaultBrowserPromoInFREOptions);
 
+constexpr base::FeatureParam<AndroidSwitcherDefaultBrowserPromoInFREArm>::Option
+    kAndroidSwitcherDefaultBrowserPromoInFREArmOptions[] = {
+        {AndroidSwitcherDefaultBrowserPromoInFREArm::kGoogleEcosystem,
+         kAndroidSwitcherDefaultBrowserPromoInFREArmGoogleEcosystem},
+        {AndroidSwitcherDefaultBrowserPromoInFREArm::kHybrid,
+         kAndroidSwitcherDefaultBrowserPromoInFREArmHybrid},
+};
+
+BASE_FEATURE_ENUM_PARAM(
+    AndroidSwitcherDefaultBrowserPromoInFREArm,
+    kAndroidSwitcherDefaultBrowserPromoInFREArmFeature,
+    &kAndroidSwitcherDefaultBrowserPromoInFRE,
+    kAndroidSwitcherDefaultBrowserPromoInFREArmParam,
+    AndroidSwitcherDefaultBrowserPromoInFREArm::kGoogleEcosystem,
+    &kAndroidSwitcherDefaultBrowserPromoInFREArmOptions);
+
+constexpr base::FeatureParam<FREAblationVariationType>::Option
+    kFREAblationOptions[] = {
+        {FREAblationVariationType::kSkipHistorySync,
+         kFREAblationParamSkipHistorySync},
+        {FREAblationVariationType::kSkipAllExceptSignInAndChoice,
+         kFREAblationParamSkipAllExceptSignInAndChoice},
+};
+
+BASE_FEATURE_ENUM_PARAM(FREAblationVariationType,
+                        kFREAblationParamFeature,
+                        &kFREAblation,
+                        kFREAblationParam,
+                        FREAblationVariationType::kSkipHistorySync,
+                        &kFREAblationOptions);
+
 BestFeaturesScreenVariationType GetBestFeaturesScreenVariationType() {
   if (IsBestOfAppBestFeaturesEnabled()) {
     return BestFeaturesScreenVariationType::kBestOfApp;
@@ -93,21 +132,17 @@ BestFeaturesScreenVariationType GetBestFeaturesScreenVariationType() {
   if (!base::FeatureList::IsEnabled(kBestFeaturesScreenInFirstRun)) {
     return BestFeaturesScreenVariationType::kDisabled;
   }
-  return static_cast<BestFeaturesScreenVariationType>(
-      kBestFeaturesScreenInFirstRunParamFeature.Get());
-}
-
-UpdatedFRESequenceVariationType GetUpdatedFRESequenceVariation() {
-  if (!base::FeatureList::IsEnabled(kUpdatedFirstRunSequence)) {
-    return UpdatedFRESequenceVariationType::kDisabled;
+  int param = kBestFeaturesScreenInFirstRunParamFeature.Get();
+  if (param == 4) {
+    // 4 was `kShoppingUsersWithFallbackAfterDBPromo` (the Price Tracking
+    // promo), which is now obsolete.
+    return BestFeaturesScreenVariationType::kDisabled;
   }
-  return static_cast<UpdatedFRESequenceVariationType>(
-      kUpdatedFirstRunSequenceParamFeature.Get());
+  return static_cast<BestFeaturesScreenVariationType>(param);
 }
 
 bool IsAnimatedDefaultBrowserPromoInFREEnabled() {
-  return base::FeatureList::IsEnabled(kAnimatedDefaultBrowserPromoInFRE) &&
-         !base::FeatureList::IsEnabled(first_run::kUpdatedFirstRunSequence);
+  return base::FeatureList::IsEnabled(kAnimatedDefaultBrowserPromoInFRE);
 }
 
 AnimatedDefaultBrowserPromoInFREExperimentType
@@ -126,6 +161,20 @@ GetAndroidSwitcherDefaultBrowserPromoInFREVariationType() {
     return AndroidSwitcherDefaultBrowserPromoInFREVariationType::kDisabled;
   }
   return kAndroidSwitcherDefaultBrowserPromoInFREParamFeature.Get();
+}
+
+AndroidSwitcherDefaultBrowserPromoInFREArm
+GetAndroidSwitcherDefaultBrowserPromoInFREArm() {
+  return kAndroidSwitcherDefaultBrowserPromoInFREArmFeature.Get();
+}
+
+bool IsFREAblationEnabled() {
+  return base::FeatureList::IsEnabled(kFREAblation);
+}
+
+FREAblationVariationType GetFREAblationVariationType() {
+  CHECK(IsFREAblationEnabled());
+  return static_cast<FREAblationVariationType>(kFREAblationParamFeature.Get());
 }
 
 }  // namespace first_run

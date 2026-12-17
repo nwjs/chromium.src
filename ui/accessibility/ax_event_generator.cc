@@ -943,9 +943,13 @@ void AXEventGenerator::OnTreeDataChanged(AXTree* tree,
           old_tree_data.sel_anchor_object_id ||
       new_tree_data.sel_anchor_offset != old_tree_data.sel_anchor_offset ||
       new_tree_data.sel_anchor_affinity != old_tree_data.sel_anchor_affinity ||
+      new_tree_data.sel_anchor_offset_type !=
+          old_tree_data.sel_anchor_offset_type ||
       new_tree_data.sel_focus_object_id != old_tree_data.sel_focus_object_id ||
       new_tree_data.sel_focus_offset != old_tree_data.sel_focus_offset ||
-      new_tree_data.sel_focus_affinity != old_tree_data.sel_focus_affinity) {
+      new_tree_data.sel_focus_affinity != old_tree_data.sel_focus_affinity ||
+      new_tree_data.sel_focus_offset_type !=
+          old_tree_data.sel_focus_offset_type) {
     AddEvent(tree->root(), Event::DOCUMENT_SELECTION_CHANGED);
 
     // A special event is also fired internally for selection changes in text
@@ -1062,12 +1066,10 @@ void AXEventGenerator::OnAtomicUpdateFinished(
       continue;
     }
 
-    // This catches menus inserted already visible; menus shown later are
-    // handled when their ignored state changes.
-    if (!root_changed && change.node->GetRole() == ax::mojom::Role::kMenu &&
-        !change.node->IsIgnored()) {
-      AddEvent(change.node, Event::MENU_POPUP_START);
-    }
+    // Do not fire MENU_POPUP_START merely because a menu is created. Repeated
+    // attempts have caused screen readers to enter menu mode while focus
+    // remains elsewhere, breaking web app navigation. See crbug.com/1305443,
+    // crbug.com/1327427, crbug.com/1327443, and crbug.com/549903216.
 
     if (change.node->GetBoolAttribute(ax::mojom::BoolAttribute::kSelected) &&
         (change.type == SUBTREE_CREATED || change.type == NODE_CREATED)) {

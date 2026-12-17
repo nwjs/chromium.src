@@ -14,6 +14,8 @@ source_set("selection") {
     "explain_suggestion.h",
     "explain_suggestion_fre.cc",
     "explain_suggestion_fre.h",
+    "gemini_prompt_endpoint.cc",
+    "gemini_prompt_endpoint.h",
     "inline_cue_blocklist_utils.cc",
     "inline_cue_blocklist_utils.h",
     "quick_answers_tool.cc",
@@ -28,6 +30,8 @@ source_set("selection") {
     "selection_suggestion.h",
     "selection_suggestion_tool.cc",
     "selection_suggestion_tool.h",
+    "selection_toolbar_controller.cc",
+    "selection_toolbar_controller.h",
     "shake_trigger.cc",
   ]
 
@@ -38,10 +42,14 @@ source_set("selection") {
     "//chrome/browser/glic:selection_context",
     "//chrome/browser/selection",
     "//chrome/browser/ui/lens",
+    "//ui/base/unowned_user_data",
   ]
 
   deps = [
+    ":wiggle_detector",
+    ":wiggle_detector_factory",
     "//base",
+    "//build:branding_buildflags",
     "//chrome/browser:browser_process",
     "//chrome/browser/actor",
     "//chrome/browser/content_settings:content_settings_factory",
@@ -56,11 +64,16 @@ source_set("selection") {
     "//chrome/browser/resources/glic/selection_overlay:resources",
     "//chrome/browser/resources/lens/overlay:resources_grit",
     "//chrome/browser/search_engines",
+    "//chrome/browser/signin",
+    "//chrome/browser/ui:browser_actions",
     "//chrome/browser/ui:browser_element_identifiers",
+    "//chrome/browser/ui:browser_window_header",
     "//chrome/browser/ui:chrome_pages",
+    "//chrome/browser/ui/actions",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:page_context_eligibility_helper",
     "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/views/toolbar",
     "//chrome/browser/ui/webui:webui_util",
     "//chrome/browser/ui/webui/top_chrome",
     "//components/actor/public/mojom:mojo_bindings",
@@ -73,21 +86,45 @@ source_set("selection") {
     "//components/optimization_guide/proto:optimization_guide_proto",
     "//components/prefs",
     "//components/search_engines",
+    "//mojo/public/cpp/base",
     "//mojo/public/mojom/base",
     "//third_party/blink/public/common:headers",
+    "//ui/actions",
     "//ui/base",
     "//ui/base/mojom:ui_base_types",
     "//ui/gfx/geometry",
     "//ui/views",
+    "//ui/webui/resources:resources_grit",
   ]
 }
 
 source_set("shake_trigger") {
   sources = [ "shake_trigger.h" ]
   public_deps = [
+    ":wiggle_detector",
+    "//base",
+    "//chrome/browser/glic/public:provider_metrics",
+  ]
+}
+
+source_set("wiggle_detector") {
+  sources = [
+    "legacy_shake_detector.cc",
+    "legacy_shake_detector.h",
+    "wiggle_detector.h",
+    "wiggle_detector_factory.h",
+  ]
+  public_deps = [
     "//base",
     "//ui/gfx/geometry",
   ]
+}
+
+# Kept apart from `wiggle_detector` so that other builds can provide their own
+# detectors.
+source_set("wiggle_detector_factory") {
+  sources = [ "wiggle_detector_factory_default.cc" ]
+  deps = [ ":wiggle_detector" ]
 }
 
 mojom("mojo_bindings") {
@@ -110,26 +147,31 @@ source_set("interactive_ui_tests") {
   deps = [
     ":selection",
     "//chrome/app:generated_resources",
+    "//chrome/browser:global_features",
     "//chrome/browser/actor:test_support",
     "//chrome/browser/background/glic",
     "//chrome/browser/glic",
     "//chrome/browser/glic/browser_ui",
+    "//chrome/browser/glic/public:provider_features",
     "//chrome/browser/glic/test_support",
+    "//chrome/browser/lens:google_search_prompt_endpoint",
     "//chrome/browser/optimization_guide",
+    "//chrome/browser/ui:browser_actions",
     "//chrome/browser/ui:browser_element_identifiers",
     "//chrome/browser/ui:browser_tabstrip",
     "//chrome/browser/ui/toasts",
     "//chrome/browser/ui/toasts/api:toasts",
     "//chrome/browser/ui/views/frame:browser_view_header",
     "//chrome/browser/ui/views/frame:multi_contents_view",
+    "//chrome/browser/ui/views/test:test_support",
     "//chrome/common:constants",
-    "//chrome/test:test_support",
     "//components/optimization_guide/content/browser:test_support",
     "//components/optimization_guide/core",
     "//components/optimization_guide/proto:optimization_guide_proto",
     "//components/prefs",
     "//content/test:test_support",
     "//testing/gtest",
+    "//ui/actions",
     "//ui/base",
     "//ui/base:ozone_buildflags",
     "//ui/base/interaction",
@@ -147,27 +189,46 @@ source_set("browser_tests") {
   deps = [
     ":selection",
     "//base",
+    "//chrome/browser/actor",
+    "//chrome/browser/actor:test_support",
+    "//chrome/browser/contextual_tasks",
+    "//chrome/browser/contextual_tasks:ui",
     "//chrome/browser/download",
     "//chrome/browser/glic",
+    "//chrome/browser/glic/public:provider_features",
     "//chrome/browser/glic/test_support",
+    "//chrome/browser/lens:google_search_prompt_endpoint",
     "//chrome/browser/optimization_guide",
     "//chrome/browser/optimization_guide:test_support",
     "//chrome/browser/search_engines",
+    "//chrome/browser/signin",
+    "//chrome/browser/ui:browser_actions",
     "//chrome/browser/ui:browser_element_identifiers",
+    "//chrome/browser/ui:browser_window_header",
+    "//chrome/browser/ui/actions",
+    "//chrome/browser/ui/tabs",
     "//chrome/browser/ui/tabs:page_context_eligibility_helper",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/views/toolbar",
     "//chrome/common:constants",
     "//chrome/test:test_interfaces",
-    "//chrome/test:test_support",
+    "//chrome/test/base:browser_test_waiters",
+    "//components/contextual_tasks/public",
     "//components/input",
+    "//components/lens:features",
     "//components/optimization_guide/content/browser:page_context_eligibility",
     "//components/optimization_guide/content/browser:test_support",
     "//components/optimization_guide/core",
     "//components/optimization_guide/proto:optimization_guide_proto",
     "//components/search_engines",
+    "//components/signin/public/identity_manager:test_support",
+    "//components/split_tabs",
     "//content/test:test_support",
     "//net:test_support",
+    "//services/network/public/mojom",
     "//testing/gtest",
     "//third_party/blink/public/common:headers",
+    "//ui/actions",
     "//ui/base",
     "//ui/base/mojom:ui_base_types",
     "//ui/gfx/geometry",
@@ -178,7 +239,9 @@ source_set("browser_tests") {
 source_set("unit_tests") {
   testonly = true
   sources = [
+    "gemini_prompt_endpoint_unittest.cc",
     "inline_cue_blocklist_utils_unittest.cc",
+    "legacy_shake_detector_unittest.cc",
     "quick_answers_tool_unittest.cc",
     "selection_overlay_prewarmer_unittest.cc",
     "selection_suggestion_tool_unittest.cc",
@@ -186,14 +249,24 @@ source_set("unit_tests") {
   ]
   deps = [
     ":selection",
+    ":wiggle_detector",
     "//base",
     "//base/test:test_support",
+    "//chrome/browser/actor",
     "//chrome/browser/content_settings:content_settings_factory",
+    "//chrome/browser/glic",
+    "//chrome/browser/glic:mojo_bindings",
+    "//chrome/browser/glic:public_types",
     "//chrome/browser/glic/public:features",
+    "//chrome/browser/glic/public:provider_features",
     "//chrome/browser/glic/suggestions",
+    "//chrome/browser/glic/test_support",
     "//chrome/browser/optimization_guide:test_support",
-    "//chrome/test:test_support",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/signin",
+    "//chrome/common:chrome_features",
     "//chrome/test/base:chrome_render_view_host_test_harness",
+    "//chrome/test/base:testing_browser_process",
     "//components/content_settings/core/browser",
     "//components/content_settings/core/common",
     "//components/optimization_guide/core:test_support",
@@ -204,9 +277,11 @@ source_set("unit_tests") {
     "//net",
     "//services/network:test_support",
     "//services/network/public/cpp",
+    "//skia",
     "//testing/gmock",
     "//testing/gtest",
     "//third_party/blink/public/common:headers",
+    "//ui/gfx/geometry",
     "//url",
   ]
 }

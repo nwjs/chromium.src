@@ -10,8 +10,10 @@
 
 #include "base/functional/callback_helpers.h"
 #include "base/test/task_environment.h"
+#include "base/types/pass_key.h"
 #include "components/autofill/core/browser/foundations/test_autofill_client.h"
 #include "components/autofill/core/browser/foundations/test_autofill_driver.h"
+#include "components/autofill/core/browser/foundations/test_autofill_driver_factory.h"
 #include "components/autofill/core/browser/foundations/test_browser_autofill_manager.h"
 #include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -30,23 +32,26 @@ class FakeAutofillDriver : public TestAutofillDriver {
  public:
   enum class AutofillPermissionPolicy { kDefault, kEnabled, kDisabled };
 
-  static std::unique_ptr<FakeAutofillDriver> CreateChildFrame(
-      TestAutofillClient* client,
+  // Creates and activates a driver that is owned by `factory`.
+  static FakeAutofillDriver& CreateChildFrame(
+      TestAutofillDriverFactory& factory,
       const url::Origin& origin,
       FakeAutofillDriver* parent,
       AutofillPermissionPolicy autofill_policy) {
-    auto driver = base::WrapUnique(new FakeAutofillDriver(client, origin));
-    driver->set_autofill_manager(
-        std::make_unique<TestBrowserAutofillManager>(driver.get()));
-    driver->SetParent(parent);
-    driver->SetLocalFrameToken(test::MakeLocalFrameToken());
-    if (parent && driver->origin() != parent->origin()) {
+    FakeAutofillDriver& driver = factory.CreateAndActivate<FakeAutofillDriver>(
+        {.parent = parent}, origin);
+    if (parent && driver.origin() != parent->origin()) {
       parent->SetRemoteFrameToken(test::MakeRemoteFrameToken(),
-                                  driver->GetFrameToken());
+                                  driver.GetFrameToken());
     }
-    driver->SetAutofillPermissionPolicy(autofill_policy);
+    driver.SetAutofillPermissionPolicy(autofill_policy);
     return driver;
   }
+
+  FakeAutofillDriver(TestAutofillClient* client,
+                     base::PassKey<TestAutofillDriverFactory> pass_key,
+                     const url::Origin& origin)
+      : TestAutofillDriver(client, pass_key), origin_(origin) {}
 
   const url::Origin& main_origin() {
     auto* driver = this;
@@ -92,10 +97,6 @@ class FakeAutofillDriver : public TestAutofillDriver {
   }
 
  private:
-  explicit FakeAutofillDriver(TestAutofillClient* client,
-                              const url::Origin& origin)
-      : TestAutofillDriver(client), origin_(origin) {}
-
   const url::Origin origin_;
 };
 
@@ -110,10 +111,8 @@ class AutofillDriverRouterTest : public testing::Test {
       FakeAutofillDriver* parent = nullptr,
       FakeAutofillDriver::AutofillPermissionPolicy policy =
           FakeAutofillDriver::AutofillPermissionPolicy::kDefault) {
-    return static_cast<FakeAutofillDriver&>(
-        client_.GetAutofillDriverFactory().TakeOwnership(
-            FakeAutofillDriver::CreateChildFrame(&client_, origin, parent,
-                                                 policy)));
+    return FakeAutofillDriver::CreateChildFrame(
+        client_.GetAutofillDriverFactory(), origin, parent, policy);
   }
 
   void RegisterDriver(FakeAutofillDriver& driver) {

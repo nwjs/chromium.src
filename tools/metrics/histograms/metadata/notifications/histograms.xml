@@ -93,8 +93,13 @@ chromium-metrics-reviews@google.com.
                of a tray notification"/>
 </variants>
 
+<variants name="PushSubscriptionAppIdType">
+  <variant name="InstanceID" summary="-V2 app_id (InstanceID)"/>
+  <variant name="Legacy" summary="non-V2 app_id (legacy)"/>
+</variants>
+
 <histogram name="Notifications.Actions" enum="NotificationActionType"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>dewittj@chromium.org</owner>
   <owner>newcomer@chromium.org</owner>
   <owner>cros-status-area-eng@google.com</owner>
@@ -189,18 +194,6 @@ chromium-metrics-reviews@google.com.
     <variant name="NativeUninitialized"
         summary="Native was not initialized when receiving the intent."/>
   </token>
-</histogram>
-
-<histogram name="Notifications.Android.IntentStartToNativeInitializedDuration"
-    units="ms" expires_after="2025-04-13">
-  <owner>peter@chromium.org</owner>
-  <owner>qinmin@chromium.org</owner>
-  <summary>
-    Records how long it takes from receiving a notification in the
-    TrampolineActivity to finish initializing the native library. A sample is
-    recorded the first time native library is initialized upon receiving a
-    notification intent. Measured on Android.
-  </summary>
 </histogram>
 
 <histogram name="Notifications.Android.JobIsAlreadyPending{IntentAction}"
@@ -310,17 +303,6 @@ chromium-metrics-reviews@google.com.
     <variant name=".PreUnsubscribe"
         summary="Counts only intents with action PRE_UNSUBSCRIBE."/>
   </token>
-</histogram>
-
-<histogram name="Notifications.Android.NotificationEvent"
-    enum="NotificationEvent" expires_after="2025-10-31">
-  <owner>qinmin@chromium.org</owner>
-  <summary>
-    Records various events on calling Android NotificationManager. One record is
-    emitted both before and after the call. This metric captures whether a call
-    is made, and whether it successfully returns the desired result. Only
-    measured on Android.
-  </summary>
 </histogram>
 
 <histogram name="Notifications.Android.SitesChannel" enum="BooleanUsage"
@@ -475,30 +457,6 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="Notifications.Blocker.ScreenCapture.SnoozedCount"
-    units="notifications" expires_after="2027-02-13">
-  <owner>knollr@chromium.org</owner>
-  <owner>peter@chromium.org</owner>
-  <summary>
-    The number of snoozed notifications that got prevented from showing up on
-    screen during a screen capture session. This means that the user clicked on
-    the &quot;Snooze&quot; action of a muted notification and continued to
-    receive notifications but we queued them without notifying the user at all.
-    Logged once after each screen capture session ends.
-
-    This metric was expired between August 2022 and January 2023, and may be
-    missing data until M111.
-
-    This metric may be logged at possibly inappropriate times, such as when
-    system profiles are being used. We expect that the number of &quot;0&quot;
-    samples is likely an overestimate because of this. This issue is tracked in
-    crbug.com/1385455.
-
-    This histogram was previously unused from 2023-07-09 to 2026-02-13, so data
-    might be missing.
-  </summary>
-</histogram>
-
 <histogram name="Notifications.Chime.Android.Events" enum="ChimeEvent"
     expires_after="never">
   <owner>dtrainor@chromium.org</owner>
@@ -593,16 +551,6 @@ chromium-metrics-reviews@google.com.
     expired from March 10 to mid-July 2025.
   </summary>
   <token key="NotificationAction" variants="NotificationAction"/>
-</histogram>
-
-<histogram name="Notifications.Database.DeleteAllForOriginsResult"
-    enum="NotificationDatabaseStatus" expires_after="M98">
-  <owner>knollr@chromium.org</owner>
-  <owner>peter@chromium.org</owner>
-  <summary>
-    Records the result status codes of deleting all notification data for given
-    origins. This happens when notification permissions are revoked for a site.
-  </summary>
 </histogram>
 
 <histogram name="Notifications.Database.DeleteBeforeWriteResult"
@@ -898,7 +846,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.macOS.DisplayNotificationResult.{Style}"
-    enum="MacNotificationDisplayResult" expires_after="2027-03-01">
+    enum="MacNotificationDisplayResult" expires_after="2027-05-23">
   <owner>mek@chromium.org</owner>
   <owner>pwa-team@google.com</owner>
   <summary>
@@ -948,7 +896,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.macOS.{ProcessType}.TimeToFirstResponse"
-    units="ms" expires_after="2027-03-01">
+    units="ms" expires_after="2027-05-23">
   <owner>mek@chromium.org</owner>
   <owner>pwa-team@google.com</owner>
   <summary>
@@ -1235,7 +1183,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Notifications.PersistentNotificationDisplayResult"
-    enum="PersistentNotificationDisplayResult" expires_after="2027-03-21">
+    enum="PersistentNotificationDisplayResult" expires_after="2027-05-23">
   <owner>knollr@chromium.org</owner>
   <owner>peter@chromium.org</owner>
   <summary>
@@ -1284,6 +1232,46 @@ chromium-metrics-reviews@google.com.
     This histogram was previously unused from 2022-09-11 to 2026-02-13, so data
     might be missing.
   </summary>
+</histogram>
+
+<histogram name="Notifications.PushMessaging.DeliveryStatus.{SubscriptionType}"
+    enum="PushEventStatus" expires_after="2027-05-06">
+  <owner>dibyapal@chromium.org</owner>
+  <owner>peter@chromium.org</owner>
+  <owner>src/chrome/browser/push_messaging/OWNERS</owner>
+  <summary>
+    Records the PushEventStatus outcome for a push message to a
+    {SubscriptionType} subscription. Recorded in
+    PushMessagingServiceImpl::DeliverMessageCallback when push message handling
+    finishes.
+
+    The type depends only on the app_id suffix (AppIdentifier::UseInstanceID).
+    If a non-V2 subscription subscribes again, Chrome keeps the app_id and gets
+    an InstanceID token for it. So Legacy can include InstanceID-backed
+    subscriptions.
+  </summary>
+  <token key="SubscriptionType" variants="PushSubscriptionAppIdType"/>
+</histogram>
+
+<histogram
+    name="Notifications.PushMessaging.StoredSubscriptionCount.{SubscriptionType}"
+    units="subscriptions" expires_after="2027-05-06">
+  <owner>dibyapal@chromium.org</owner>
+  <owner>peter@chromium.org</owner>
+  <owner>src/chrome/browser/push_messaging/OWNERS</owner>
+  <summary>
+    Records the number of stored {SubscriptionType} push subscriptions in a
+    profile. Recorded once per loaded regular user profile (not Off-The-Record,
+    Guest, System, or ChromeOS internal profiles) in
+    PushMessagingServiceImpl::InitializeForProfile during profile
+    initialization.
+
+    The type depends only on the app_id suffix (AppIdentifier::UseInstanceID).
+    If a non-V2 subscription subscribes again, Chrome keeps the app_id and gets
+    an InstanceID token for it. So Legacy can include InstanceID-backed
+    subscriptions.
+  </summary>
+  <token key="SubscriptionType" variants="PushSubscriptionAppIdType"/>
 </histogram>
 
 <histogram name="Notifications.Scheduler.BackgroundTask.NotificationShown"
@@ -1386,17 +1374,47 @@ chromium-metrics-reviews@google.com.
   </token>
 </histogram>
 
-<histogram name="Notifications.Tips.OptInPromo.EventType2"
+<histogram name="Notifications.Tips.OptInPromo.EventType3"
     enum="TipsNotificationsOptInPromoEventType" expires_after="2027-03-21">
   <owner>wylieb@google.com</owner>
   <owner>bjfong@google.com</owner>
   <summary>
-    Records the event type for user actions on the Tips Opt In Promo. This is
-    recorded on show, on promo acceptance, on promo decline, and on promo
-    ignore. Declining the promo includes clicking the negative button. Ignoring
-    the promo includes dismissal by scrim touch, backpress, and swipe away. This
-    is for Android only.
+    Records the event type for user actions on the Tips Opt In Promo. Shown is
+    recorded once, when the sheet opens. After that, exactly one of the other
+    events is recorded: acceptance, decline (the negative button), ignore
+    (dismissal by scrim touch, back press, or swipe away), or closed by system
+    (closed without a user choice, e.g. by navigation, omnibox focus, another
+    sheet, or the activity being destroyed). This is for Android only.
   </summary>
+</histogram>
+
+<histogram name="Notifications.Tips.OptInPromo.TriggerOutcome.{StartType}"
+    enum="TipsNotificationsOptInPromoTriggerOutcome" expires_after="2027-11-30">
+  <owner>bjfong@google.com</owner>
+  <owner>wylieb@google.com</owner>
+  <summary>
+    Records why each foreground evaluation of the Tips opt-in promo did or did
+    not request the bottom sheet. Recorded once per evaluation of the tabbed
+    activity's foreground promos, either when the Glic promo wins or Chrome was
+    launched from an external intent (both checked before Tips eligibility, so
+    recorded even when the Tips feature is disabled or the device is
+    unsupported), or, when the bottom sheet controller and snackbar manager are
+    available, at the first failing Tips eligibility check or with the result of
+    requesting the sheet. Shown means the bottom sheet accepted the request
+    without immediate suppression (the sheet can still be dropped before
+    opening; see Notifications.Tips.OptInPromo.EventType3 for actual opens).
+    {StartType} This is for Android only.
+  </summary>
+  <token key="StartType">
+    <variant name="ColdStart"
+        summary="The first foreground after the activity was created
+                 (including activity recreation). May be recorded twice on a
+                 single cold start when the Feature Engagement tracker
+                 initializes before the first foreground callback (first with
+                 unknown background time, then again on foreground)."/>
+    <variant name="WarmStart"
+        summary="A later foreground of the same activity."/>
+  </token>
 </histogram>
 
 <histogram name="Notifications.UsingSystemNotificationCenter"
@@ -1423,36 +1441,6 @@ chromium-metrics-reviews@google.com.
     from default priority to high priority, from high priority to default
     priority, or whether no migration was needed.
   </summary>
-</histogram>
-
-<histogram name="Notifications.WebPlatformV2.{Action}.TimeToActivity"
-    units="ms" expires_after="M112">
-  <owner>peconn@chromium.org</owner>
-  <owner>peter@chromium.org</owner>
-  <summary>
-    Records the delay between the user clicking on the {Action} of a web
-    platform notification, and an Activity being launched. Only records if the
-    duration is less than 10 seconds.
-  </summary>
-  <token key="Action">
-    <variant name="ActionButton" summary="action button"/>
-    <variant name="Body" summary="body"/>
-  </token>
-</histogram>
-
-<histogram name="Notifications.WebPlatformV2.{Action}.TimeToClose" units="ms"
-    expires_after="M112">
-  <owner>peconn@chromium.org</owner>
-  <owner>peter@chromium.org</owner>
-  <summary>
-    Records the delay between the user clicking on the {Action} of a web
-    platform notification, and the notification being closed. Only records if
-    the duration is less than 10 seconds.
-  </summary>
-  <token key="Action">
-    <variant name="ActionButton" summary="action button"/>
-    <variant name="Body" summary="body"/>
-  </token>
 </histogram>
 
 <histogram name="Notifications.Windows.ActivationStatus"

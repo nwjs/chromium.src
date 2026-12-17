@@ -23,6 +23,8 @@
 #include "base/run_loop.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
+#include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "build/chromeos_buildflags.h"
@@ -34,6 +36,7 @@
 #include "chrome/browser/extensions/updater/extension_updater.h"
 #include "chrome/browser/gcm/gcm_product_util.h"
 #include "chrome/browser/gcm/gcm_profile_service_factory.h"
+#include "chrome/browser/gcm/instance_id/instance_id_profile_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_paths.h"
@@ -45,6 +48,9 @@
 #include "components/gcm_driver/gcm_client_factory.h"
 #include "components/gcm_driver/gcm_driver.h"
 #include "components/gcm_driver/gcm_profile_service.h"
+#include "components/gcm_driver/instance_id/instance_id.h"
+#include "components/gcm_driver/instance_id/instance_id_driver.h"
+#include "components/gcm_driver/instance_id/instance_id_profile_service.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/os_crypt/async/browser/test_utils.h"
 #include "content/public/browser/browser_context.h"
@@ -490,6 +496,27 @@ TEST_F(ExtensionGCMAppHandlerTest, AddAndRemoveAppHandler) {
 }
 
 TEST_F(ExtensionGCMAppHandlerTest, UnregisterOnExtensionUninstall) {
+#if !BUILDFLAG(IS_ANDROID)
+  base::test::ScopedFeatureList feature_list{kExtensionGcmMakeRegisterNoOp};
+#endif  // !BUILDFLAG(IS_ANDROID)
+  scoped_refptr<const Extension> extension(CreateExtension());
+  LoadExtension(extension);
+
+  // Token deletion should be triggered when the extension is uninstalled, while
+  // legacy GCM unregistration is skipped.
+  UninstallExtension(extension.get());
+  waiter()->WaitUntilCompleted();
+  EXPECT_EQ(instance_id::InstanceID::SUCCESS,
+            gcm_app_handler()->delete_id_result());
+  EXPECT_EQ(gcm::GCMClient::UNKNOWN_ERROR,
+            gcm_app_handler()->unregistration_result());
+}
+
+#if !BUILDFLAG(IS_ANDROID)
+TEST_F(ExtensionGCMAppHandlerTest, DeprecatedUnregisterOnExtensionUninstall) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(kExtensionGcmMakeRegisterNoOp);
+
   scoped_refptr<const Extension> extension(CreateExtension());
   LoadExtension(extension);
 
@@ -506,16 +533,10 @@ TEST_F(ExtensionGCMAppHandlerTest, UnregisterOnExtensionUninstall) {
   waiter()->WaitUntilCompleted();
   EXPECT_EQ(instance_id::InstanceID::SUCCESS,
             gcm_app_handler()->delete_id_result());
-#if BUILDFLAG(IS_ANDROID)
-  // Unregistration is not supported on Android.
-  // TODO(crbug.com/421235963): Consider dropping support on other platforms.
-  EXPECT_EQ(gcm::GCMClient::UNKNOWN_ERROR,
-            gcm_app_handler()->unregistration_result());
-#else
   EXPECT_EQ(gcm::GCMClient::SUCCESS,
             gcm_app_handler()->unregistration_result());
-#endif
 }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 TEST_F(ExtensionGCMAppHandlerTest, UpdateExtensionWithGcmPermissionKept) {
   scoped_refptr<const Extension> extension(CreateExtension());
@@ -546,6 +567,46 @@ TEST_F(ExtensionGCMAppHandlerTest, UpdateExtensionWithGcmPermissionRemoved) {
   waiter()->PumpUILoop();
   EXPECT_TRUE(gcm_app_handler()->app_handler_count_drop_to_zero());
   EXPECT_FALSE(HasAppHandlers(extension->id()));
+}
+
+TEST_F(ExtensionGCMAppHandlerTest, RemoveInstanceIDOnExtensionUnload) {
+  scoped_refptr<const Extension> extension(CreateExtension());
+  LoadExtension(extension);
+
+  instance_id::InstanceIDDriver* instance_id_driver =
+      instance_id::InstanceIDProfileServiceFactory::GetForProfile(profile())
+          ->driver();
+  ASSERT_TRUE(instance_id_driver);
+  EXPECT_FALSE(instance_id_driver->ExistsInstanceID(extension->id()));
+
+  instance_id::InstanceID* instance_id =
+      instance_id_driver->GetInstanceID(extension->id());
+  ASSERT_TRUE(instance_id);
+  EXPECT_TRUE(instance_id_driver->ExistsInstanceID(extension->id()));
+
+  base::test::TestFuture<const std::string&> get_id_future;
+  instance_id->GetID(get_id_future.GetCallback());
+  const std::string initial_id = get_id_future.Get();
+  EXPECT_FALSE(initial_id.empty());
+
+  // Unloading the extension removes the in-memory InstanceID instance.
+  DisableExtension(extension.get());
+  EXPECT_FALSE(HasAppHandlers(extension->id()));
+  EXPECT_FALSE(instance_id_driver->ExistsInstanceID(extension->id()));
+
+  // Re-enabling the extension allows a fresh InstanceID instance to be created
+  // that reloads the persisted ID.
+  EnableExtension(extension.get());
+  EXPECT_TRUE(HasAppHandlers(extension->id()));
+
+  instance_id::InstanceID* reloaded_instance_id =
+      instance_id_driver->GetInstanceID(extension->id());
+  ASSERT_TRUE(reloaded_instance_id);
+  EXPECT_TRUE(instance_id_driver->ExistsInstanceID(extension->id()));
+
+  base::test::TestFuture<const std::string&> reloaded_get_id_future;
+  reloaded_instance_id->GetID(reloaded_get_id_future.GetCallback());
+  EXPECT_EQ(initial_id, reloaded_get_id_future.Get());
 }
 
 }  // namespace extensions

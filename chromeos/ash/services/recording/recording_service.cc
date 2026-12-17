@@ -11,12 +11,12 @@
 #include <optional>
 
 #include "base/check.h"
-#include "base/containers/auto_spanification_helper.h"
 #include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
+#include "base/logging.h"
 #include "base/notreached.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
@@ -33,10 +33,12 @@
 #include "chromeos/ash/services/recording/webm_encoder_muxer.h"
 #include "media/audio/audio_device_description.h"
 #include "media/base/video_frame.h"
+#include "media/base/video_types.h"
 #include "media/base/video_util.h"
 #include "media/capture/mojom/video_capture_buffer.mojom.h"
 #include "media/gfx/paint_canvas_video_renderer.h"
 #include "services/audio/public/cpp/device_factory.h"
+#include "skia/ext/skia_utils_base.h"
 #include "ui/gfx/image/image_skia_operations.h"
 
 namespace recording {
@@ -101,7 +103,8 @@ gfx::ImageSkia ExtractImageFromVideoFrame(const media::VideoFrame& frame) {
   media::PaintCanvasVideoRenderer renderer;
   SkBitmap bitmap;
   bitmap.allocN32Pixels(visible_size.width(), visible_size.height());
-  base::span<uint8_t> pixmap_span = UNSAFE_SKBITMAP_TO_BYTES_SPAN(bitmap);
+  base::span<uint8_t> pixmap_span =
+      skia::as_writable_byte_span(bitmap.pixmap());
   renderer.ConvertVideoFrameToRGBPixels(&frame, pixmap_span, bitmap.rowBytes());
 
   // Since this image will be used as a thumbnail, we can scale it down to save
@@ -373,6 +376,17 @@ void RecordingService::OnFrameCaptured(
   // We ignore any subsequent frames after a failure.
   if (did_failure_occur_)
     return;
+
+  DCHECK(encoder_capabilities_);
+  const media::VideoPixelFormat supported_pixel_format =
+      encoder_capabilities_->GetSupportedPixelFormat();
+  if (info->pixel_format != supported_pixel_format) {
+    DLOG(ERROR) << "Dropping video frame with unexpected pixel format: "
+                << media::VideoPixelFormatToString(info->pixel_format)
+                << ", expected: "
+                << media::VideoPixelFormatToString(supported_pixel_format);
+    return;
+  }
 
   base::ReadOnlySharedMemoryMapping mapping = shmem_region.Map();
   if (!mapping.IsValid()) {

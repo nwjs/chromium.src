@@ -20,6 +20,11 @@ import type {BrowserProxy as CustomizeColorSchemeModeBrowserProxy} from 'chrome:
 import {HelpBubbleMixinLit} from 'chrome://resources/cr_components/help_bubble/help_bubble_mixin_lit.js';
 import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
 import {assert, assertNotReached} from 'chrome://resources/js/assert.js';
+// clang-format off
+// <if expr="is_linux">
+import {assertNotReachedCase} from 'chrome://resources/js/assert.js';
+// </if>
+// clang-format on
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
@@ -165,24 +170,13 @@ export class SettingsAppearancePageElement extends
       themeUrl_: {type: String},
       systemTheme_: {type: Number},
 
-      // <if expr="is_linux">
-      showCustomChromeFrame_: {type: Boolean},
-      // </if>
-
-      showHoverCardImagesOption_: {type: Boolean},
       showManagedThemeDialog_: {type: Boolean},
       // <if expr="is_macosx">
       glassEffectOptions_: {type: Array},
-      showGlassEffectEnabled_: {type: Boolean},
       // </if>
       tabStripOptions_: {type: Array},
-      ntpSimplificationBookmarksBarEnabled_: {type: Boolean},
       bookmarksBarOptions_: {type: Array},
-      showOrganizerPanelEnabled_: {type: Boolean},
-      showEverythingMenuEnabled_: {type: Boolean},
       showResetPinnedActionsButton_: {type: Boolean},
-      showCtrlTabMru_: {type: Boolean},
-      tabStripUnificationEnabled_: {type: Boolean},
       sidePanelAlignmentOptions_: {type: Array},
       configurableSidePanels_: {type: Array},
     };
@@ -301,27 +295,27 @@ export class SettingsAppearancePageElement extends
   /**
    * Whether to show the "Custom Chrome Frame" setting.
    */
-  protected accessor showCustomChromeFrame_: boolean =
+  protected readonly showCustomChromeFrame_: boolean =
       loadTimeData.getBoolean('showCustomChromeFrame');
   // </if>
 
-  protected accessor showHoverCardImagesOption_: boolean =
+  protected readonly showHoverCardImagesOption_: boolean =
       loadTimeData.getBoolean('showHoverCardImagesOption');
   protected accessor showManagedThemeDialog_: boolean = false;
   // <if expr="is_macosx">
-  protected accessor showGlassEffectEnabled_: boolean =
+  protected readonly showGlassEffectEnabled_: boolean =
       loadTimeData.getBoolean('showGlassEffectEnabled');
   // </if>
-  protected accessor ntpSimplificationBookmarksBarEnabled_: boolean =
+  protected readonly ntpSimplificationBookmarksBarEnabled_: boolean =
       loadTimeData.getBoolean('ntpSimplificationBookmarksBarEnabled');
-  protected accessor showOrganizerPanelEnabled_: boolean =
+  protected readonly showOrganizerPanelEnabled_: boolean =
       loadTimeData.getBoolean('showOrganizerPanelEnabled');
-  private accessor showEverythingMenuEnabled_: boolean =
+  private readonly showEverythingMenuEnabled_: boolean =
       loadTimeData.getBoolean('showEverythingMenuEnabled');
   protected accessor showResetPinnedActionsButton_: boolean = false;
-  protected accessor showCtrlTabMru_: boolean =
+  protected readonly showCtrlTabMru_: boolean =
       loadTimeData.getBoolean('showCtrlTabMru');
-  protected accessor tabStripUnificationEnabled_: boolean =
+  protected readonly tabStripUnificationEnabled_: boolean =
       loadTimeData.getBoolean('tabStripUnificationEnabled');
 
   protected accessor configurableSidePanels_:
@@ -431,7 +425,7 @@ export class SettingsAppearancePageElement extends
   }
   // </if>
 
-  protected get isForcedTheme_(): boolean {
+  private get isForcedTheme_(): boolean {
     if (this.themePolicyColorPref_ === undefined) {
       return false;
     }
@@ -517,7 +511,8 @@ export class SettingsAppearancePageElement extends
   /** @return Whether to show the "USE QT" button. */
   protected showUseQt_(): boolean {
     const themeId = this.themeIdPref_?.value;
-    return (!!themeId || this.systemTheme_ !== SystemTheme.QT) &&
+    return loadTimeData.getBoolean('showQtThemeButton') &&
+        (!!themeId || this.systemTheme_ !== SystemTheme.QT) &&
         !this.appearanceBrowserProxy_.isChildAccount();
   }
 
@@ -596,9 +591,11 @@ export class SettingsAppearancePageElement extends
       case SystemTheme.QT:
         i18nId = 'qtTheme';
         break;
-      default:
+      case SystemTheme.DEFAULT:
         i18nId = 'classicTheme';
         break;
+      default:
+        assertNotReachedCase(this.systemTheme_);
     }
     this.themeSublabel_ = this.i18n(i18nId);
     // </if>
@@ -701,11 +698,13 @@ export class SettingsAppearancePageElement extends
     }
   }
 
+  // <if expr="is_macosx">
   protected onGlassFrameSettingsControlChange_(event: Event) {
     const dropdown = event.target as SettingsDropdownMenuElement;
     const enabled = dropdown.getSelectedValue() === 'true';
     this.appearanceBrowserProxy_.recordGlassFrameEnabledChanged(enabled);
   }
+  // </if>
 
   protected onHoverCardImagesSettingsBooleanControlChange_(event: Event) {
     const enabled = (event.target as SettingsToggleButtonElement).checked;
@@ -724,7 +723,6 @@ export class SettingsAppearancePageElement extends
 
     return this.verticalTabsEnabledPref_.value;
   }
-
 
   protected onManagedDialogClose_() {
     this.showManagedThemeDialog_ = false;

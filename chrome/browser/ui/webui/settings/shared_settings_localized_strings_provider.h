@@ -13,19 +13,11 @@ class WebUIDataSource;
 
 namespace settings {
 
-// Adds strings used by the <settings-ax-annotations-section> element.
-void AddAxAnnotationsSectionStrings(content::WebUIDataSource* html_source);
-
 // Adds strings used by the <settings-captions> element.
 void AddCaptionSubpageStrings(content::WebUIDataSource* html_source);
 
 // Adds strings used by the <settings-live-caption> element.
 void AddLiveCaptionSectionStrings(content::WebUIDataSource* html_source);
-
-#if BUILDFLAG(IS_CHROMEOS)
-// Adds strings used by the <settings-password-prompt-dialog> element.
-void AddPasswordPromptDialogStrings(content::WebUIDataSource* html_source);
-#endif
 
 // Adds strings used by both <settings-sync-page> and <os-settings-sync-subpage>
 // elements.

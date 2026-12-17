@@ -30,6 +30,7 @@ import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tasks.tab_management.TabListMediator.TabGridAccessibilityHelper;
 import org.chromium.chrome.browser.tasks.tab_management.TabListModel.CardProperties.ModelType;
 import org.chromium.components.embedder_support.util.UrlUtilities;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.components.tabs.TabAlert;
 import org.chromium.content_public.browser.NavigationHandle;
 import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
@@ -141,7 +142,10 @@ abstract class TabListLayoutDelegate implements TabGroupObserver, TabObserver {
         int headerIndex = mModelList.indexFromTabGroupId(tabGroupId);
         if (headerIndex == TabModel.INVALID_TAB_INDEX) return null;
 
-        List<Tab> tabs = mMediator.getCurrentTabModelChecked().getTabsInGroup(tabGroupId);
+        List<Tab> tabs =
+                mMediator
+                        .getCurrentTabModelChecked()
+                        .getTabsInGroup(TabGroupId.fromOptionalToken(tabGroupId));
         if (tabs.isEmpty()) return null;
 
         return Pair.create(headerIndex, tabs.get(0));
@@ -243,7 +247,7 @@ abstract class TabListLayoutDelegate implements TabGroupObserver, TabObserver {
      * @param tabId The ID of the tab that was selected.
      */
     void recordTabSelection(int tabId) {
-        Tab tab = mMediator.getCurrentTabModelChecked().getTabById(tabId);
+        Tab tab = mMediator.getTabById(tabId);
         if (tab != null
                 && tab.getIsPinned()
                 && mMediator.getComponentId() == TabComponentId.VERTICAL_TABS) {
@@ -303,13 +307,10 @@ abstract class TabListLayoutDelegate implements TabGroupObserver, TabObserver {
         PropertyModel model = getModelFromTabId(updatedTab.getId());
         // TODO(crbug.com/40136874) The null check for tab here should be redundant once
         // we have resolved the bug.
-        if (model == null
-                || mMediator.getCurrentTabModelChecked().getTabById(updatedTab.getId()) == null) {
+        if (model == null || mMediator.getTabById(updatedTab.getId()) == null) {
             return;
         }
-        model.set(
-                TabProperties.TITLE,
-                mMediator.getLatestTitleForTabOrGroup(updatedTab, model, /* useDefault= */ true));
+        updateTabTitleAndDescriptions(updatedTab, model);
     }
 
     @Override
@@ -360,7 +361,8 @@ abstract class TabListLayoutDelegate implements TabGroupObserver, TabObserver {
     }
 
     /**
-     * Updates the thumbnail and favicon for a tab or its representing card when its URL changes.
+     * Updates the title, accessibility descriptions, thumbnail, and favicon for a tab or its
+     * representing card when its URL changes.
      *
      * @param updatedTab The {@link Tab} whose URL changed.
      */
@@ -375,8 +377,17 @@ abstract class TabListLayoutDelegate implements TabGroupObserver, TabObserver {
         PropertyModel model = getModelFromTabId(updatedTab.getId());
         if (model == null) return;
 
+        updateTabTitleAndDescriptions(updatedTab, model);
         mMediator.updateThumbnailFetcher(model, updatedTab.getId());
         mMediator.updateFaviconForTab(model, updatedTab, null, null);
+    }
+
+    private void updateTabTitleAndDescriptions(Tab updatedTab, PropertyModel model) {
+        model.set(
+                TabProperties.TITLE,
+                mMediator.getLatestTitleForTabOrGroup(updatedTab, model, /* useDefault= */ true));
+        mMediator.updateDescriptionString(model);
+        mMediator.updateActionButtonDescriptionString(updatedTab, model);
     }
 
     /**
@@ -406,6 +417,8 @@ abstract class TabListLayoutDelegate implements TabGroupObserver, TabObserver {
     @Override
     public void onTabPinnedStateChanged(Tab tab, boolean isPinned) {
         if (!mMediator.isTrackingTabs()) return;
+        // The data provider sends PIN_STATE for this; see TabListMediator.updatePinState.
+        if (mMediator.hasDataProvider()) return;
 
         int index = getIndexFromTabId(tab.getId());
         if (index == TabModel.INVALID_TAB_INDEX) return;

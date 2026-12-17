@@ -53,6 +53,7 @@ source_set("picture_in_picture") {
     "//chrome/browser/ui/color:color_headers",
     "//chrome/browser/ui/content_settings",
     "//chrome/browser/ui/exclusive_access",
+    "//chrome/browser/ui/profiles",
     "//chrome/browser/ui/toolbar",
     "//chrome/browser/ui/views:layout_provider",
     "//chrome/browser/ui/views:title_origin_label",
@@ -103,6 +104,12 @@ source_set("picture_in_picture") {
     ]
   }
 
+  if (is_win) {
+    public += [ "document_pip_native_widget_win.h" ]
+    sources += [ "document_pip_native_widget_win.cc" ]
+    deps += [ "//chrome/browser/ui:ui_features" ]
+  }
+
   if (is_mac) {
     public += [ "document_pip_native_widget_mac.h" ]
     sources += [ "document_pip_native_widget_mac.mm" ]
@@ -128,6 +135,19 @@ source_set("picture_in_picture") {
       "//ui/linux:linux_ui",
       "//ui/ozone",
       "//ui/platform_window",
+    ]
+  }
+
+  if (is_chromeos) {
+    public += [ "picture_in_picture_pin_button.h" ]
+    sources += [ "picture_in_picture_pin_button.cc" ]
+    public_deps += [ "//ui/aura" ]
+    deps += [
+      "//ash/constants",
+      "//ash/public/cpp",
+      "//ash/strings",
+      "//chrome/app/vector_icons",
+      "//chrome/browser/chromeos/policy/dlp",
     ]
   }
 }
@@ -164,6 +184,8 @@ source_set("unit_tests") {
     "//components/omnibox/browser:pref_names",
     "//components/permissions",
     "//components/prefs",
+    "//components/strings:components_strings",
+    "//components/viz/common",
     "//components/web_modal",
     "//content/public/browser",
     "//content/test:test_support",
@@ -200,6 +222,17 @@ source_set("unit_tests") {
       "//components/zoom",
       "//extensions/browser",
       "//extensions/common",
+    ]
+  }
+
+  if (is_chromeos) {
+    deps += [
+      "//ash/constants",
+      "//ash/public/cpp",
+      "//chrome/browser/chromeos/policy/dlp",
+      "//chromeos/ui/base",
+      "//ui/aura",
+      "//ui/events:test_support",
     ]
   }
 }

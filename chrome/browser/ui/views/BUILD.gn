@@ -804,6 +804,7 @@ if (use_aura) {
       "//chrome/browser/ui/views/frame:browser_view_header",
       "//ui/aura",
       "//ui/events",
+      "//ui/views",
       "//ui/wm",
     ]
   }
@@ -1168,8 +1169,8 @@ if (is_chromeos) {
       "//ui/views",
     ]
     deps = [
+      "//ash/strings",
       "//base",
-      "//chrome/app:generated_resources",
       "//ui/base",
       "//ui/gfx",
     ]
@@ -1252,6 +1253,7 @@ source_set("chrome_views_delegate") {
     deps += [
       "//build:branding_buildflags",
       "//chrome/app/theme:chrome_unscaled_resources",
+      "//chrome/browser:shell_integration_linux",
       "//chrome/browser/ui/views:native_widget_factory",
       "//chrome/common:channel_info",
       "//ui/base",
@@ -1280,6 +1282,7 @@ source_set("chrome_views_delegate") {
       "//chromeos/ash/experiences/arc/touch_selection_menu",
       "//chromeos/ui/base",
       "//chromeos/ui/frame",
+      "//components/live_caption",
     ]
   }
   if (use_aura) {
@@ -1453,6 +1456,7 @@ source_set("incognito_clear_browsing_data_dialog") {
     "//chrome/browser/profiles:profile",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/views/accessibility",
+    "//chrome/browser/ui/views/toolbar",
     "//ui/base",
     "//ui/gfx",
     "//ui/strings:ui_strings",
@@ -1771,18 +1775,26 @@ source_set("browser_tests") {
     "//chrome/browser/ui/login",
     "//chrome/browser/ui/tabs/organizer",
     "//chrome/browser/ui/test:dialog",
+    "//chrome/browser/ui/views/accessibility",
     "//chrome/browser/ui/views/extensions:extensions_views_utils",
     "//chrome/browser/ui/views/frame:browser_view_header",
     "//chrome/browser/ui/views/frame:contents_container_outline",
     "//chrome/browser/ui/views/frame:multi_contents_view",
     "//chrome/browser/ui/views/location_bar:browser_tests",
+    "//chrome/browser/ui/views/toolbar:test_support",
+    "//chrome/browser/ui/views/web_apps:test_support",
     "//chrome/browser/ui/webui/tab_search",
+    "//chrome/browser/ui/webui/top_chrome",
     "//chrome/browser/ui/webui/top_chrome:test_support",
     "//chrome/browser/web_applications:features",
     "//chrome/test:test_support",
+    "//chrome/test/base:chrome_test_path_utils",
+    "//chrome/test/base:chrome_test_scoped_utils",
     "//chrome/test/base:in_process_browser_test",
     "//chrome/test/base:ui_test_utils",
+    "//components/enterprise/isolated_mode:test_support",
     "//components/permissions:test_support",
+    "//components/site_engagement/content",
     "//components/ui_devtools",
     "//components/ui_devtools/views",
     "//content/test:browsertest_support",
@@ -1802,8 +1814,14 @@ source_set("browser_tests") {
   }
 
   if (is_linux) {
-    sources += [ "eula_dialog_linux_browsertest.cc" ]
-    deps += [ ":eula_dialog_linux" ]
+    sources += [
+      "chrome_views_delegate_linux_browsertest.cc",
+      "eula_dialog_linux_browsertest.cc",
+    ]
+    deps += [
+      ":eula_dialog_linux",
+      "//chrome/browser:shell_integration_linux",
+    ]
   }
 
   if (is_mac) {
@@ -1853,6 +1871,7 @@ source_set("browser_tests") {
       "//chrome/browser/ui/webui/signin:test_support_ui",
       "//chrome/credential_provider/common:common_constants",
       "//chrome/test/base:testing_browser_process",
+      "//chrome/test/base:web_ui_test_support",
     ]
   }
 
@@ -1882,10 +1901,13 @@ source_set("browser_tests") {
     deps += [
       ":external_protocol_dialog",
       ":external_protocol_dialog_test_support",
+      "//chrome/browser/apps/app_service",
       "//chrome/browser/apps/app_service:app_registry_cache_waiter",
       "//chrome/browser/external_protocol",
       "//chrome/browser/infobars",
+      "//chrome/browser/ui/views/page_action:page_action_test_support",
       "//chrome/browser/ui/web_applications/test:test_support_ui",
+      "//chrome/browser/web_applications:web_applications_test_support",
       "//components/infobars/content",
     ]
   }
@@ -2006,6 +2028,8 @@ if (!is_chromeos_device) {
       "//chrome/browser/ui/views/toolbar:interactive_ui_tests",
       "//chrome/browser/ui/webui:chrome_web_contents_handler",
       "//chrome/test:test_support",
+      "//chrome/test/base:browser_test_waiters",
+      "//chrome/test/base:chrome_test_path_utils",
       "//components/enterprise/data_controls/content/browser",
       "//components/enterprise/data_controls/core/browser:test_support",
       "//content/test:browsertest_support",
@@ -2038,6 +2062,14 @@ if (!is_chromeos_device) {
       deps += [
         "//chrome/browser/ui/views/accessibility:uia_test_support",
         "//ui/aura:test_support",
+      ]
+    }
+
+    if (!is_chromeos) {
+      deps += [
+        "//chrome/browser/ui/views/web_apps:test_support",
+        "//chrome/browser/ui/web_applications/test:test_support_ui",
+        "//chrome/browser/web_applications:web_applications_test_support",
       ]
     }
   }

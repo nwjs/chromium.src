@@ -4,17 +4,24 @@
 
 #include "ui/ozone/platform/wayland/host/wayland_data_drag_controller.h"
 
+#include <poll.h>
+#include <unistd.h>
 #include <viewporter-client-protocol.h>
 
+#include <algorithm>
+#include <array>
 #include <bitset>
 #include <cstdint>
 #include <memory>
+#include <utility>
 
 #include "base/check.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/posix/eintr_wrapper.h"
 #include "base/task/task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
@@ -68,6 +75,62 @@ using mojom::DragOperation;
 // https://developer.mozilla.org/en-US/docs/Web/API/HTML_Drag_and_Drop_API and
 // https://wayland.app/protocols/wayland#wl_data_offer:request:accept.
 constexpr char kMimeTypeEmptyDragData[] = "chromium/x-empty-drag-data";
+
+using FetchingInfo = std::vector<std::pair<std::string, base::ScopedFD>>;
+
+// Reads all `offered_data` pipes concurrently until each reaches EOF, so that
+// a source which writes to a pipe before closing an earlier one does not
+// deadlock. Returns an empty map as soon as `cancel_fd` becomes readable or
+// hung up, i.e: when the controller closes the write end to cancel fetching.
+std::map<std::string, std::vector<uint8_t>> FetchOfferedData(
+    FetchingInfo offered_data,
+    base::ScopedFD cancel_fd) {
+  base::ScopedBlockingCall blocking_call(FROM_HERE,
+                                         base::BlockingType::MAY_BLOCK);
+  VLOG(1) << "Starting data fetching for " << offered_data.size()
+          << " mime types.";
+
+  // poll() ignores negative fds, so finished pipes are disabled by setting
+  // their fd to -1.
+  std::vector<pollfd> poll_fds;
+  poll_fds.push_back({cancel_fd.get(), POLLIN, 0});
+  for (const auto& [mime_type, fd] : offered_data) {
+    poll_fds.push_back({fd.get(), POLLIN, 0});
+  }
+
+  std::map<std::string, std::vector<uint8_t>> result;
+  std::array<uint8_t, 4096> buffer;
+  size_t pending = offered_data.size();
+  while (pending > 0) {
+    if (HANDLE_EINTR(poll(poll_fds.data(), poll_fds.size(), -1)) < 0) {
+      PLOG(ERROR) << "poll() failed while fetching drag data.";
+      return {};
+    }
+    if (poll_fds[0].revents) {
+      VLOG(1) << "cancelled data fetching.";
+      return {};
+    }
+    for (size_t i = 1; i < poll_fds.size(); ++i) {
+      if (poll_fds[i].fd < 0 || !poll_fds[i].revents) {
+        continue;
+      }
+      auto& [mime_type, fd] = offered_data[i - 1];
+      const ssize_t length =
+          HANDLE_EINTR(read(fd.get(), buffer.data(), buffer.size()));
+      if (length > 0) {
+        auto& contents = result[mime_type];
+        contents.insert(contents.end(), buffer.begin(),
+                        buffer.begin() + length);
+        continue;
+      }
+      VLOG(1) << "did fetch data for " << mime_type;
+      poll_fds[i].fd = -1;
+      fd.reset();
+      --pending;
+    }
+  }
+  return result;
+}
 
 bool IsPortalMimeType(const std::string& mime_type) {
 #if BUILDFLAG(IS_LINUX)
@@ -156,7 +219,7 @@ bool WaylandDataDragController::StartSession(
     DragEventSource source,
     WaylandWindow* drag_handler_window) {
   CHECK(drag_handler_window);
-  if (IsDragInProgress()) {
+  if (pending_drop_state_ == PendingDropState::kNone && IsDragInProgress()) {
     LOG(WARNING) << "Cannot start a new drag session while an active drag "
                     "is in progress.";
     return false;
@@ -179,6 +242,17 @@ bool WaylandDataDragController::StartSession(
   if (!serial.has_value()) {
     LOG(ERROR) << "Invalid state when trying to start drag. source=" << source;
     return false;
+  }
+
+  if (pending_drop_state_ != PendingDropState::kNone) {
+    // Per wl_data_device.drop, the compositor's drag grab has already ended
+    // once drop arrives (even if leave has not arrived yet), so abort any
+    // stuck incoming drop fetch after serial validation succeeds.
+    auto weak_this = weak_factory_.GetWeakPtr();
+    AbortPendingDrop();
+    if (!weak_this || IsDragInProgress()) {
+      return false;
+    }
   }
 
   VLOG(1) << "Starting Drag-and-Drop session. tracker_id=" << serial->value
@@ -235,6 +309,7 @@ void WaylandDataDragController::StartSessionInternal(
     // can be used here (as well as in UpdateDragImage) instead. Original
     // reasoning: latched state is what is currently displayed to the user.
     icon_surface_buffer_scale_ = origin_window_->applied_state().window_scale;
+    icon_surface_ui_scale_ = origin_window_->applied_state().ui_scale;
     icon_surface_->set_surface_buffer_scale(icon_surface_buffer_scale_);
     // Icon surface do not need input.
     const std::vector<gfx::Rect> kEmptyRegionPx{{}};
@@ -242,15 +317,15 @@ void WaylandDataDragController::StartSessionInternal(
     icon_surface_->ApplyPendingState();
 
     if (!icon_image_.isNull()) {
-      auto icon_offset =
-          -GetOfferedExchangeDataProvider()->GetDragImageOffset();
-      pending_icon_offset_ = {icon_offset.x(), icon_offset.y()};
+      pending_icon_offset_ = GetIconSurfaceOffset(
+          GetOfferedExchangeDataProvider()->GetDragImageOffset());
       current_icon_offset_ = {0, 0};
     }
   } else {
     LOG(ERROR) << "Failed to create drag icon surface.";
     icon_surface_.reset();
     icon_surface_buffer_scale_ = 1.0f;
+    icon_surface_ui_scale_ = 1.0f;
   }
 
   // Starts the wayland drag session setting |this| object as delegate.
@@ -303,11 +378,12 @@ void WaylandDataDragController::UpdateDragImage(const gfx::ImageSkia& image,
 
   if (icon_surface_ && window_) {
     icon_surface_buffer_scale_ = window_->applied_state().window_scale;
+    icon_surface_ui_scale_ = window_->applied_state().ui_scale;
     icon_surface_->set_surface_buffer_scale(icon_surface_buffer_scale_);
     icon_surface_->ApplyPendingState();
   }
 
-  pending_icon_offset_ = {-offset.x(), -offset.y()};
+  pending_icon_offset_ = GetIconSurfaceOffset(offset);
 
   DrawIconInternal();
 }
@@ -379,6 +455,14 @@ void WaylandDataDragController::OnDragSurfaceFrame(void* data,
   self->connection_->Flush();
 }
 
+gfx::Point WaylandDataDragController::GetIconSurfaceOffset(
+    const gfx::Vector2d& offset) const {
+  // `offset` is in UI DIP, ie: scaled by `ui_scale`, whereas the icon surface
+  // offset must be in surface-local coordinates, ie: Wayland DIP.
+  return gfx::ToRoundedPoint(gfx::ScalePoint(
+      gfx::PointF(-offset.x(), -offset.y()), icon_surface_ui_scale_));
+}
+
 SkBitmap WaylandDataDragController::GetIconBitmap() {
   return icon_image_.GetRepresentation(icon_surface_buffer_scale_).GetBitmap();
 }
@@ -444,7 +528,19 @@ void WaylandDataDragController::DrawIconInternal() {
 
 void WaylandDataDragController::OnDragOffer(
     std::unique_ptr<WaylandDataOffer> offer) {
-  CHECK(!data_offer_, base::NotFatalUntil::M163);
+  AbortPendingDropIfNeeded();
+  // If the previously entered `window_` was destroyed without a preceding
+  // `wl_data_device.leave`, drop the stale offer before accepting the new one.
+  // `OnWindowRemoved()` intentionally defers destroying `data_offer_` because
+  // it runs before `~WaylandSurface()` sends `wl_surface.destroy`, and some
+  // compositors (e.g. wlroots, Weston) treat destroying an active offer as
+  // cancelling the drag source.
+  if (!window_) {
+    data_offer_.reset();
+  }
+  // TODO(crbug.com/584191899): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!data_offer_);
   VLOG(1) << __FUNCTION__;
   data_offer_ = std::move(offer);
 }
@@ -460,6 +556,7 @@ void WaylandDataDragController::OnDragEnter(WaylandWindow* window,
   // Store the entered |window|. Its lifetime is monitored through
   // OnWindowRemoved, so that memory corruption issues are avoided.
   window_ = window;
+  pending_drop_state_ = PendingDropState::kNone;
 
   for (auto mime : data_offer_->mime_types()) {
     data_offer_->Accept(serial, mime);
@@ -520,10 +617,12 @@ void WaylandDataDragController::OnDragMotion(const gfx::PointF& location,
   }
 
   // The session might have been cancelled in response to OnDragEnter() or
-  // OnDragDataAvailable().
-  if (!data_offer_) {
+  // OnDragDataAvailable(), or a drop may already be pending.
+  if (!data_offer_ || pending_drop_state_ != PendingDropState::kNone) {
     return;
   }
+
+  last_drag_location_ = location;
 
   // TODO(crbug.com/41492749): we should update the cursor position when some
   // data is dragged from another client. Currently `drag_source_` may be
@@ -547,34 +646,59 @@ void WaylandDataDragController::OnDragMotion(const gfx::PointF& location,
 void WaylandDataDragController::OnDragLeave(base::TimeTicks timestamp) {
   VLOG(1) << __FUNCTION__ << " window=" << !!window_
           << " fetching=" << (state_ == State::kFetching)
+          << " pending_drop=" << static_cast<int>(pending_drop_state_)
           << " is_source=" << IsDragSource();
+
+  if (state_ == State::kFetching &&
+      pending_drop_state_ != PendingDropState::kNone) {
+    // Compositors emit wl_data_device.leave right after wl_data_device.drop
+    // when ending the drag grab. Keep fetching and defer leave cleanup until
+    // OnDataFetchingFinished() delivers the drop.
+    pending_drop_state_ = PendingDropState::kDropAndLeave;
+    return;
+  }
 
   // For incoming drag sessions, i.e: originated in an external application,
   // reset state kIdle now. Otherwise, it'll be reset in OnDataSourceFinish.
   if (!IsDragSource()) {
     state_ = State::kIdle;
+    pending_drop_state_ = PendingDropState::kNone;
     CancelDataFetchingIfNeeded();
   }
 
-  if (!window_) {
-    return;
-  }
-
-  window_->OnDragLeave();
-  window_ = nullptr;
+  WaylandWindow* window = std::exchange(window_, nullptr);
   data_offer_.reset();
+  if (window) {
+    window->OnDragLeave();
+  }
 }
 
 void WaylandDataDragController::OnDragDrop(base::TimeTicks timestamp) {
-  VLOG(1) << __FUNCTION__ << " window=" << !!window_;
+  VLOG(1) << __FUNCTION__ << " window=" << !!window_
+          << " fetching=" << (state_ == State::kFetching);
   if (!window_) {
+    data_offer_.reset();
     return;
   }
 
+  if (state_ == State::kFetching) {
+    pending_drop_state_ = PendingDropState::kDrop;
+    return;
+  }
+
+  auto weak_this = weak_factory_.GetWeakPtr();
   window_->OnDragDrop();
+  if (!weak_this) {
+    return;
+  }
 
   // Might have already been reset if the drag was cancelled in response to the
   // OnDragDrop() above.
+  // TODO(crbug.com/40238823): Plumb drop acceptance from
+  // WmDropHandler::OnDragDrop() so deferred drops over targets that reject the
+  // data (after DesktopDragDropClientOzone::OnDragMotion() optimistically
+  // advertised DRAG_COPY | DRAG_MOVE while fetching) destroy the offer without
+  // calling FinishOffer().
   if (data_offer_) {
     // Offer must be finished and destroyed here as some compositors may delay
     // to send wl_data_source::finished|cancelled until owning client destroys
@@ -639,10 +763,10 @@ void WaylandDataDragController::OnDataSourceSend(
   }
 #endif
 
-  // We don't actually have any data to send. Nothing except Chrome itself
-  // should accept this MIME type, and Chrome won't request the non-existent
-  // data; but the KDE desktop seems to accept and request the data. To prevent
-  // hitting a CHECK in ExtractData() due to the MIME type, we exit early here.
+  // There is no actual data to send. Nothing except Chrome itself should
+  // accept this MIME type, and Chrome won't request the non-existent data; but
+  // the KDE desktop seems to accept and request the data. Exit early so that
+  // the warning below is not logged for every such drag.
   if (mime_type == ui::kMimeTypeWindowDrag) {
     std::move(callback).Run("");
     return;
@@ -659,6 +783,7 @@ void WaylandDataDragController::OnDataSourceSend(
 void WaylandDataDragController::OnWindowRemoved(WaylandWindow* window) {
   if (window == window_) {
     window_ = nullptr;
+    AbortPendingDrop();
   }
 
   if (window == origin_window_) {
@@ -682,8 +807,6 @@ void WaylandDataDragController::PostDataFetchingTask(
     const gfx::PointF& location,
     base::TimeTicks start_time,
     const scoped_refptr<CancelFlag>& cancel_flag) {
-  using FetchingInfo = std::vector<std::pair<std::string, int>>;
-
   CHECK_EQ(state_, State::kFetching, base::NotFatalUntil::M163);
   CHECK(!cancel_flag->data.IsSet(), base::NotFatalUntil::M163);
 
@@ -698,6 +821,11 @@ void WaylandDataDragController::PostDataFetchingTask(
       LOG(WARNING) << "Skipping unsupported mime type " << mime_type;
       continue;
     }
+    // Some compositors forward duplicate mime types; fetch each only once.
+    if (std::ranges::contains(offered_data, mime_type,
+                              &FetchingInfo::value_type::first)) {
+      continue;
+    }
 
     VLOG(1) << __func__ << " requesting to receive data for " << mime_type;
     base::ScopedFD fd = data_offer_->Receive(mime_type);
@@ -705,56 +833,39 @@ void WaylandDataDragController::PostDataFetchingTask(
       PLOG(ERROR) << "Failed to open file descriptor for " << mime_type;
       continue;
     }
-    offered_data.emplace_back(mime_type, fd.release());
+    offered_data.emplace_back(mime_type, std::move(fd));
   }
   connection_->Flush();
 
-  auto fetch_data_closure = [](FetchingInfo offered_data,
-                               const scoped_refptr<CancelFlag>& cancel_flag)
-      -> std::map<std::string, std::vector<uint8_t>> {
-    base::ScopedBlockingCall blocking_call(FROM_HERE,
-                                           base::BlockingType::MAY_BLOCK);
-
-    VLOG(1) << "Starting data fetching for " << offered_data.size()
-            << " mime types.";
-
-    std::map<std::string, std::vector<uint8_t>> result;
-    for (const auto& [mime_type, fd_handle] : offered_data) {
-      if (cancel_flag->data.IsSet()) {
-        VLOG(1) << "cancelled data fetching.";
-        return {};
-      }
-
-      VLOG(1) << "will fetch data for " << mime_type;
-      std::vector<uint8_t> contents;
-      wl::ReadDataFromFD(base::ScopedFD(fd_handle), &contents);
-      result[mime_type] = std::move(contents);
-      VLOG(1) << "did fetch " << result[mime_type].size() << " bytes.";
-    }
-
-    return result;
-  };
+  // Closing `data_fetch_cancel_fd_` wakes up and aborts the fetching task,
+  // which may otherwise block indefinitely if the source never closes a pipe.
+  base::ScopedFD cancel_read_fd;
+  if (!base::CreatePipe(&cancel_read_fd, &data_fetch_cancel_fd_)) {
+    PLOG(ERROR) << "Failed to create data fetching cancellation pipe.";
+  }
 
   last_drag_location_ = location;
   data_fetch_cancel_flag_ = cancel_flag;
 
   GetDataFetchTaskRunner().PostTaskAndReplyWithResult(
       FROM_HERE,
-      base::BindOnce(fetch_data_closure, std::move(offered_data), cancel_flag),
+      base::BindOnce(&FetchOfferedData, std::move(offered_data),
+                     std::move(cancel_read_fd)),
       base::BindOnce(&WaylandDataDragController::OnDataFetched,
-                     weak_factory_.GetWeakPtr(), start_time));
+                     weak_factory_.GetWeakPtr(), start_time, cancel_flag));
 }
 
 void WaylandDataDragController::OnDataFetched(
     base::TimeTicks start_time,
+    scoped_refptr<CancelFlag> cancel_flag,
     std::map<std::string, std::vector<uint8_t>> fetched_data) {
-  if (state_ != State::kFetching) {
+  if (cancel_flag->data.IsSet() || state_ != State::kFetching) {
     return;
   }
 
 #if BUILDFLAG(IS_LINUX)
-  // Check for portal data. We read the raw portal key from the FD on the
-  // background thread, and now we resolve it to actual paths on the UI thread.
+  // Check for portal data. The raw portal key is read from the FD on the
+  // background thread and resolved to actual paths on the UI thread.
   for (const char* mime : {kMimeTypePortalFileTransfer, kMimeTypePortalFiles}) {
     auto it = fetched_data.find(mime);
     if (it != fetched_data.end() && !it->second.empty()) {
@@ -763,20 +874,22 @@ void WaylandDataDragController::OnDataFetched(
           key_data,
           base::BindOnce(&WaylandDataDragController::OnPortalPathsExtracted,
                          weak_factory_.GetWeakPtr(), start_time,
-                         std::move(fetched_data)));
+                         std::move(cancel_flag), std::move(fetched_data)));
       return;
     }
   }
 #endif
 
-  OnPortalPathsExtracted(start_time, std::move(fetched_data), {});
+  OnPortalPathsExtracted(start_time, std::move(cancel_flag),
+                         std::move(fetched_data), {});
 }
 
 void WaylandDataDragController::OnPortalPathsExtracted(
     base::TimeTicks start_time,
+    scoped_refptr<CancelFlag> cancel_flag,
     std::map<std::string, std::vector<uint8_t>> fetched_data,
     std::vector<std::string> paths) {
-  if (state_ != State::kFetching) {
+  if (cancel_flag->data.IsSet() || state_ != State::kFetching) {
     return;
   }
 
@@ -800,35 +913,59 @@ void WaylandDataDragController::OnPortalPathsExtracted(
         mime_type);
   }
 
-  OnDataFetchingFinished(start_time,
+  OnDataFetchingFinished(start_time, std::move(cancel_flag),
                          std::make_unique<OSExchangeData>(std::move(provider)));
 }
 
 void WaylandDataDragController::OnDataFetchingFinished(
     base::TimeTicks timestamp,
+    scoped_refptr<CancelFlag> cancel_flag,
     std::unique_ptr<OSExchangeData> received_data) {
   // This is expected to be called only in incoming drag sessions.
   CHECK(!IsDragSource(), base::NotFatalUntil::M163);
+  CHECK(received_data);
   VLOG(1) << __func__ << " fetching=" << (state_ == State::kFetching)
+          << " pending_drop=" << static_cast<int>(pending_drop_state_)
           << " window=" << !!window_;
 
-  // Null `received_data` means the fetching task was cancelled. ie: drag leave
-  // arrived before data was fetched, in which case the `window_` was already
-  // notified and state already reset in OnDragLeave(), so just early out here.
-  if (!received_data) {
-    VLOG(1) << "fetching cancelled.";
-    return;
-  }
-
-  // Move to `kStarted` state, regardless it is possible or not to deliver it.
   state_ = State::kStarted;
+  const bool had_pending_drop = pending_drop_state_ != PendingDropState::kNone;
+  auto weak_this = weak_factory_.GetWeakPtr();
 
   // |window_| may have already been unset here if, eg: programmatically
   // destroyed by the application. See https://crbug.com/1487387.
-  if (!window_) {
-    return;
+  if (window_) {
+    window_->OnDragDataAvailable(std::move(received_data));
+    if (!weak_this) {
+      return;
+    }
+    if (!cancel_flag->data.IsSet()) {
+      const PendingDropState pending_drop_state =
+          std::exchange(pending_drop_state_, PendingDropState::kNone);
+      if (pending_drop_state != PendingDropState::kNone) {
+        OnDragDrop(timestamp);
+        if (!weak_this) {
+          return;
+        }
+        if (!cancel_flag->data.IsSet() &&
+            pending_drop_state == PendingDropState::kDropAndLeave) {
+          OnDragLeave(timestamp);
+          if (!weak_this) {
+            return;
+          }
+        }
+      }
+    }
   }
-  window_->OnDragDataAvailable(std::move(received_data));
+
+  if (data_fetch_cancel_flag_ == cancel_flag) {
+    data_fetch_cancel_flag_.reset();
+    data_fetch_cancel_fd_.reset();
+  }
+
+  if (had_pending_drop) {
+    connection_->Flush();
+  }
 }
 
 void WaylandDataDragController::CancelDataFetchingIfNeeded() {
@@ -837,6 +974,33 @@ void WaylandDataDragController::CancelDataFetchingIfNeeded() {
         << "Cancelling data fetching.";
     data_fetch_cancel_flag_->data.Set();
     data_fetch_cancel_flag_ = nullptr;
+    data_fetch_cancel_fd_.reset();
+  }
+}
+
+bool WaylandDataDragController::AbortPendingDrop() {
+  if (pending_drop_state_ == PendingDropState::kNone) {
+    return false;
+  }
+  auto weak_this = weak_factory_.GetWeakPtr();
+  data_device_->ResetDragDelegateIfNotDragSource();
+  AbortPendingDropIfNeeded();
+  if (weak_this) {
+    connection_->Flush();
+  }
+  return true;
+}
+
+void WaylandDataDragController::AbortPendingDropIfNeeded() {
+  if (pending_drop_state_ == PendingDropState::kNone) {
+    return;
+  }
+  CancelDataFetchingIfNeeded();
+  data_offer_.reset();
+  pending_drop_state_ = PendingDropState::kNone;
+  state_ = State::kIdle;
+  if (WaylandWindow* window = std::exchange(window_, nullptr)) {
+    window->OnDragLeave();
   }
 }
 
@@ -844,6 +1008,9 @@ void WaylandDataDragController::Reset() {
   if (state_ == State::kIdle) {
     return;
   }
+
+  CancelDataFetchingIfNeeded();
+  pending_drop_state_ = PendingDropState::kNone;
 
   data_source_.reset();
   data_offer_.reset();
@@ -853,6 +1020,7 @@ void WaylandDataDragController::Reset() {
   icon_buffer_.reset();
   icon_surface_.reset();
   icon_surface_buffer_scale_ = 1.0f;
+  icon_surface_ui_scale_ = 1.0f;
   icon_image_ = gfx::ImageSkia();
   pending_icon_offset_.SetPoint(0, 0);
   current_icon_offset_.SetPoint(0, 0);

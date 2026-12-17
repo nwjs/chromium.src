@@ -12,8 +12,14 @@ source_set("on_device_translation") {
     "../component_updater/translate_kit_component_installer.h",
     "../component_updater/translate_kit_language_pack_component_installer.cc",
     "../component_updater/translate_kit_language_pack_component_installer.h",
+    "component_update_util.cc",
+    "component_update_util.h",
+    "component_updater_library_source.cc",
+    "component_updater_library_source.h",
     "installer_impl.cc",
     "installer_impl.h",
+    "library_source.cc",
+    "library_source.h",
     "service_controller_manager_factory.cc",
     "service_controller_manager_factory.h",
     "translation_manager_impl.cc",
@@ -28,6 +34,7 @@ source_set("on_device_translation") {
     "//chrome/browser:browser_process",
     "//chrome/browser/content_settings",
     "//chrome/browser/content_settings:content_settings_factory",
+    "//chrome/browser/data_saver",
     "//components/component_updater",
     "//components/content_settings/core/browser",
     "//components/keyed_service/content",
@@ -39,6 +46,8 @@ source_set("on_device_translation") {
     "//components/prefs",
     "//components/update_client",
     "//content/public/browser",
+    "//net",
+    "//services/network/public/cpp",
   ]
   if (is_chromeos) {
     deps += [ "//chromeos/ash/components/dbus/image_loader" ]
@@ -51,11 +60,14 @@ source_set("unit_tests") {
     "../component_updater/translate_kit_component_installer_unittest.cc",
     "../component_updater/translate_kit_language_pack_component_installer_unittest.cc",
     "installer_impl_unittest.cc",
+    "library_source_unittest.cc",
+    "translation_manager_impl_unittest.cc",
   ]
   deps = [
     ":on_device_translation",
     "//base",
     "//base/test:test_support",
+    "//chrome/browser/data_saver",
     "//chrome/test:test_support",
     "//chrome/test/base:testing_browser_process",
     "//components/component_updater:test_support",
@@ -63,6 +75,7 @@ source_set("unit_tests") {
     "//components/language/core/browser",
     "//components/on_device_translation",
     "//components/on_device_translation:public",
+    "//components/on_device_translation:test_support",
     "//components/on_device_translation/public/mojom",
     "//components/on_device_translation/service/:test_support",
     "//components/prefs",
@@ -70,6 +83,14 @@ source_set("unit_tests") {
     "//components/sync_preferences:test_support",
     "//components/update_client",
     "//content/test:test_support",
+    "//mojo/public/cpp/bindings",
+    "//net",
+    "//net:test_support",
+    "//services/network:test_support",
+    "//testing/gmock",
+    "//testing/gtest",
+    "//third_party/blink/public/common:headers",
+    "//url",
   ]
   if (is_chromeos) {
     deps += [ "//chromeos/ash/components/dbus/image_loader" ]

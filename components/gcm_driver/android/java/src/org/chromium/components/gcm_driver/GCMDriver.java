@@ -51,6 +51,11 @@ public class GCMDriver {
         ResettersForTesting.register(() -> sInstance = previous);
     }
 
+    public static boolean hasInstanceForTesting() {
+        ThreadUtils.assertOnUiThread();
+        return sInstance != null;
+    }
+
     /**
      * Create a GCMDriver object, which is owned by GCMDriverAndroid on the C++ side.
      *
@@ -151,7 +156,9 @@ public class GCMDriver {
         ThreadUtils.assertOnUiThread();
 
         if (sInstance == null) {
-            throw new RuntimeException("Failed to instantiate GCMDriver.");
+            // sInstance can be null when multi-profile is enabled and a secondary profile has been
+            // loaded.
+            return;
         }
 
         GCMDriverJni.get()

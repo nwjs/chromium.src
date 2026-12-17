@@ -37,6 +37,7 @@ clang_toolchain("host") {
 
 clang_toolchain("v8_snapshot") {
   toolchain_args = {
+    toolchain_for_v8_snapshot = true
     if (target_cpu == "x86" || target_cpu == "arm" || target_cpu == "mipsel") {
       current_cpu = "x86"
     } else {
@@ -45,7 +46,26 @@ clang_toolchain("v8_snapshot") {
     v8_current_cpu = v8_target_cpu
     current_os = "linux"
     sysroot = cros_v8_snapshot_sysroot
+
+    # This toolchain builds Linux tools for the build host, not device code.
+    # Clear is_chromeos_device along with board display and Linux host
+    # library args so Blink builds cleanly for the host.
+    is_chromeos_device = false
     use_dbus = false
+    use_glib = false
+    use_system_libdrm = false
+    use_cups = false
+    ozone_auto_platforms = false
+    ozone_platform = "headless"
+    ozone_platform_headless = true
+    ozone_platform_gbm = false
+    ozone_platform_drm = false
+
+    # current_os = "linux" turns on V8 builtins PGO for official builds. The
+    # ChromeOS target leaves it off (see pgo.gni), and the ChromeOS ebuild
+    # does not download the profiles. Keep it off so code_cache_generator's
+    # builtins match the target's snapshot_blob.bin.
+    v8_enable_builtins_optimization = false
   }
 
   extra_cflags = cros_v8_snapshot_extra_cflags

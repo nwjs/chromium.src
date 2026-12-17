@@ -248,6 +248,7 @@ ContextualTasksComposeboxHandler::ContextualTasksComposeboxHandler(
               profile)),
       desktop_delegate_(std::make_unique<
                         contextual_tasks::DesktopQueryContextualizerDelegate>(
+          profile,
           base::BindRepeating(
               &ContextualTasksComposeboxHandler::GetContextualSessionHandle,
               base::Unretained(this)),
@@ -385,9 +386,9 @@ void ContextualTasksComposeboxHandler::StartPlatformVoiceRecognition() {
 void ContextualTasksComposeboxHandler::SetActiveToolMode(
     omnibox::ToolMode tool,
     bool is_set_by_server) {
-  omnibox::ToolMode previous_tool =
+  omnibox::ToolKey previous_tool =
       input_state_model_ ? input_state_model_->GetInputState().active_tool
-                         : omnibox::ToolMode::TOOL_MODE_UNSPECIFIED;
+                         : omnibox::kUnspecifiedToolKey;
 
   ContextualSearchboxHandler::SetActiveToolMode(tool, is_set_by_server);
   if (!is_set_by_server) {
@@ -455,13 +456,11 @@ void ContextualTasksComposeboxHandler::CreateAndSendQueryMessage(
   bool has_visual_selection = false;
 #endif
   std::optional<base::Uuid> task_id = web_ui_interface_->GetTaskId();
-  auto* contextual_tasks_service = GetContextualTasksService();
 
   bool is_only_visual_selection =
       has_visual_selection && !IsAnyContextUploading() && session_handle &&
       session_handle->GetUploadedContextTokens().empty();
-  if (!task_id.has_value() || !contextual_tasks_service ||
-      is_only_visual_selection) {
+  if (is_only_visual_selection) {
     ContinueCreateAndSendQueryMessage(query, task_id, overlay_token,
                                       is_voice_search, additional_cgi_params);
     return;
@@ -538,7 +537,7 @@ void ContextualTasksComposeboxHandler::CreateAndSendQueryMessage(
       is_voice_search, additional_cgi_params);
 
   contextual_tasks::QueryContextualizer::ContextualizeParams params;
-  params.task_id = task_id;
+  params.task_id = GetContextualTasksService() ? task_id : std::nullopt;
   params.query_text = query;
   params.tabs_to_recontextualize = tabs_to_recontextualize;
   params.auto_suggested_chip_tabs = tabs_to_force_contextualize;
@@ -1026,12 +1025,13 @@ void ContextualTasksComposeboxHandler::HandleFileUpload(bool is_image) {
   }
   file_types.include_all_files = true;
 
+  const GURL upload_destination(lens::features::GetLensComposeboxEndpointUrl());
   file_dialog_->SelectFile(ui::SelectFileDialog::SELECT_OPEN_MULTI_FILE,
                            /*title=*/std::u16string(),
                            /*default_path=*/base::FilePath(), &file_types,
                            /*file_type_index=*/0,
                            /*default_extension=*/base::FilePath::StringType(),
-                           parent_window);
+                           parent_window, &upload_destination);
 }
 
 void ContextualTasksComposeboxHandler::FileSelected(
@@ -1199,6 +1199,11 @@ void ContextualTasksComposeboxHandler::AddTabContext(
 
   const tabs::TabHandle handle = tabs::TabHandle(tab_id);
   tabs::TabInterface* const tab = handle.Get();
+  if (!tab || tab->GetProfile() != profile_) {
+    std::move(callback).Run(base::unexpected(
+        contextual_search::ContextUploadErrorType::kBrowserProcessingError));
+    return;
+  }
 
   // The delay_upload flag is used to indicate that the tab was auto-added
   // via the composebox. In the contextual-tasks case, added tabs should be
@@ -1209,9 +1214,7 @@ void ContextualTasksComposeboxHandler::AddTabContext(
   if (delay_upload) {
     // Because the superclass method is not called if delay_upload is true,
     // RecordTabAddedMetric() needs to be called here explicitly.
-    if (tab) {
-      RecordTabAddedMetric(tab, /*is_tab_suggestion_chip=*/true);
-    }
+    RecordTabAddedMetric(tab, /*is_tab_suggestion_chip=*/true);
 
     // Create a new token for the tab and add it to the `delayed_tabs_` map.
     // Do not use session handle's CreateContextToken() since the tab context
@@ -1225,10 +1228,8 @@ void ContextualTasksComposeboxHandler::AddTabContext(
 
   // The tab was explicitly added by the user. Hence remove the URL from the
   // blocklist.
-  if (tab) {
-    web_ui_interface_->GetAutoSuggestionManager()->OnTabContextAdded(
-        tab->GetContents()->GetLastCommittedURL(), tab->IsActivated());
-  }
+  web_ui_interface_->GetAutoSuggestionManager()->OnTabContextAdded(
+      tab->GetContents()->GetLastCommittedURL(), tab->IsActivated());
 
   auto* contextual_session_handle = GetContextualSessionHandle();
   if (!contextual_session_handle) {
@@ -1237,14 +1238,12 @@ void ContextualTasksComposeboxHandler::AddTabContext(
     return;
   }
 
-  if (tab) {
-    // Associate the tab with the task as soon as it is attached as context.
-    auto task_id = web_ui_interface_->GetTaskId();
-    if (task_id.has_value() && contextual_tasks_service_) {
-      contextual_tasks_service_->AssociateTabWithTask(
-          task_id.value(),
-          sessions::SessionTabHelper::IdForTab(tab->GetContents()));
-    }
+  // Associate the tab with the task as soon as it is attached as context.
+  auto task_id = web_ui_interface_->GetTaskId();
+  if (task_id.has_value() && contextual_tasks_service_) {
+    contextual_tasks_service_->AssociateTabWithTask(
+        task_id.value(),
+        sessions::SessionTabHelper::IdForTab(tab->GetContents()));
   }
   auto token = contextual_session_handle->CreateContextToken();
 

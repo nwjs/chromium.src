@@ -5,8 +5,10 @@
 #include "chrome/browser/devtools/protocol/browser_handler.h"
 
 #include <set>
+#include <string_view>
 #include <vector>
 
+#include "base/containers/fixed_flat_map.h"
 #include "base/functional/bind.h"
 #include "base/memory/ref_counted_memory.h"
 #include "chrome/app/chrome_command_ids.h"
@@ -19,8 +21,8 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_context.h"
+#include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "components/privacy_sandbox/privacy_sandbox_attestations/privacy_sandbox_attestations.h"
 #include "components/sessions/core/session_id.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -35,12 +37,12 @@ using protocol::Response;
 
 namespace {
 
-BrowserWindow* GetBrowserWindow(int window_id) {
-  BrowserWindow* result = nullptr;
+BrowserWindowInterface* GetBrowserWindowInterface(int window_id) {
+  BrowserWindowInterface* result = nullptr;
   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
       [window_id, &result](BrowserWindowInterface* browser_window_interface) {
         if (browser_window_interface->GetSessionID().id() == window_id) {
-          result = BrowserWindow::FromBrowser(browser_window_interface);
+          result = browser_window_interface;
           return false;
         }
         return true;
@@ -129,7 +131,8 @@ Response BrowserHandler::GetWindowForTarget(
 Response BrowserHandler::GetWindowBounds(
     int window_id,
     std::unique_ptr<protocol::Browser::Bounds>* out_bounds) {
-  BrowserWindow* window = GetBrowserWindow(window_id);
+  BrowserWindowInterface* browser = GetBrowserWindowInterface(window_id);
+  BrowserWindow* window = BrowserWindow::FromBrowser(browser);
   if (!window) {
     return Response::ServerError("Browser window not found");
   }
@@ -146,7 +149,8 @@ Response BrowserHandler::Close() {
 Response BrowserHandler::SetWindowBounds(
     int window_id,
     std::unique_ptr<protocol::Browser::Bounds> window_bounds) {
-  BrowserWindow* window = GetBrowserWindow(window_id);
+  BrowserWindowInterface* browser = GetBrowserWindowInterface(window_id);
+  BrowserWindow* window = BrowserWindow::FromBrowser(browser);
   if (!window) {
     return Response::ServerError("Browser window not found");
   }
@@ -174,7 +178,7 @@ Response BrowserHandler::SetWindowBounds(
           "To make minimized window fullscreen, "
           "restore it to normal state first.");
     }
-    window->GetExclusiveAccessContext()->EnterFullscreen(
+    ExclusiveAccessManager::From(browser)->context()->EnterFullscreen(
         url::Origin(), EXCLUSIVE_ACCESS_BUBBLE_TYPE_NONE,
         FullscreenTabParams());
   } else if (window_state == "maximized") {
@@ -193,7 +197,7 @@ Response BrowserHandler::SetWindowBounds(
     window->Minimize();
   } else if (window_state == "normal") {
     if (window->IsFullscreen()) {
-      window->GetExclusiveAccessContext()->ExitFullscreen();
+      ExclusiveAccessManager::From(browser)->context()->ExitFullscreen();
     } else if (window->IsMinimized() || window->IsMaximized()) {
       window->Restore();
     } else if (set_bounds) {
@@ -209,7 +213,8 @@ Response BrowserHandler::SetWindowBounds(
 protocol::Response BrowserHandler::SetContentsSize(int window_id,
                                                    std::optional<int> width,
                                                    std::optional<int> height) {
-  BrowserWindow* window = GetBrowserWindow(window_id);
+  BrowserWindowInterface* browser = GetBrowserWindowInterface(window_id);
+  BrowserWindow* window = BrowserWindow::FromBrowser(browser);
   if (!window) {
     return Response::ServerError("Browser window not found");
   }
@@ -268,40 +273,22 @@ protocol::Response BrowserHandler::SetDockTile(
 
 protocol::Response BrowserHandler::ExecuteBrowserCommand(
     const protocol::Browser::BrowserCommandId& command_id) {
-  static auto& command_id_map =
-      *new std::map<protocol::Browser::BrowserCommandId, int>{
+  static constexpr auto kCommandIdMap =
+      base::MakeFixedFlatMap<std::string_view, int>({
           {protocol::Browser::BrowserCommandIdEnum::OpenTabSearch,
            IDC_TAB_SEARCH},
           {protocol::Browser::BrowserCommandIdEnum::CloseTabSearch,
            IDC_TAB_SEARCH_CLOSE},
           {protocol::Browser::BrowserCommandIdEnum::OpenGlic, IDC_OPEN_GLIC},
-      };
-  if (command_id_map.count(command_id) == 0) {
+      });
+  auto it = kCommandIdMap.find(command_id);
+  if (it == kCommandIdMap.end()) {
     return Response::InvalidParams("Invalid BrowserCommandId: " + command_id);
   }
   if (!chrome::ExecuteCommand(
-          GetLastActiveBrowserWindowInterfaceWithAnyProfile(),
-          command_id_map[command_id])) {
+          GetLastActiveBrowserWindowInterfaceWithAnyProfile(), it->second)) {
     return Response::InvalidRequest(
         "Browser command not supported. BrowserCommandId: " + command_id);
   }
-  return Response::Success();
-}
-
-protocol::Response BrowserHandler::AddPrivacySandboxEnrollmentOverride(
-    const std::string& in_url) {
-  auto host = content::DevToolsAgentHost::GetForId(target_id_);
-  if (!host) {
-    return Response::ServerError("No host found");
-  }
-
-  GURL url_to_add = GURL(in_url);
-
-  if (!url_to_add.is_valid()) {
-    return Response::InvalidParams("Invalid URL");
-  }
-
-  privacy_sandbox::PrivacySandboxAttestations::GetInstance()->AddOverride(
-      net::SchemefulSite(url_to_add));
   return Response::Success();
 }

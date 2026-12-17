@@ -323,11 +323,6 @@ void EnclaveAuthenticator::OnHaveReencodedLargeBlob(
     return;
   }
 
-  std::string large_blob_b64;
-  base::Base64UrlEncode(base::span<const uint8_t>(*maybe_deflated),
-                        base::Base64UrlEncodePolicy::OMIT_PADDING,
-                        &large_blob_b64);
-
   auto* root = pending_get_assertion_request_->options.json->value.get();
   auto* exts = root->GetDict().FindDict(kExtensionsKey);
   CHECK(exts);
@@ -336,7 +331,10 @@ void EnclaveAuthenticator::OnHaveReencodedLargeBlob(
     large_blob = exts->Set(kLargeBlobKey, base::DictValue())->GetIfDict();
   }
 
-  large_blob->Set(kLargeBlobWriteKey, large_blob_b64);
+  large_blob->Set(
+      kLargeBlobWriteKey,
+      base::Base64UrlEncode(*maybe_deflated,
+                            base::Base64UrlEncodePolicy::OMIT_PADDING));
   large_blob->Set(kLargeBlobSizeKey, static_cast<int>(original_size));
 
   DispatchGetAssertion();
@@ -428,7 +426,6 @@ void EnclaveAuthenticator::ProcessMakeCredentialResponse(
   cbor::Value& response = maybe_response.value();
   std::optional<AuthenticatorMakeCredentialResponse> opt_response;
   std::optional<sync_pb::WebauthnCredentialSpecifics> opt_entity;
-  std::string error_description;
   auto parse_result = ParseMakeCredentialResponse(
       std::move(response), pending_make_credential_request_->request,
       *ui_request_->key_version, ui_request_->up_and_uv_bits);

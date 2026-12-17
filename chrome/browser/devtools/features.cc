@@ -239,6 +239,11 @@ BASE_FEATURE(kDevToolsGeminiRebranding, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kDevToolsAiOriginTrialsApis, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kDevToolsUseGcaApi, base::FEATURE_DISABLED_BY_DEFAULT);
+// Routes GCA API requests to the staging endpoint instead of production for
+// pre-release testing when kDevToolsUseGcaApi is enabled. Applies only on
+// non-Beta/Stable channels (UNKNOWN, CANARY, DEV).
+const base::FeatureParam<bool> kDevToolsUseGcaApiStaging{
+    &kDevToolsUseGcaApi, "use_staging", /*default_value=*/false};
 
 // Whether the Plus Button is shown in main DevTools panel/drawer tabbed
 // locations, replacing the "More tools" overflow menu.
@@ -268,4 +273,20 @@ BASE_FEATURE(kDevToolsNetworkBackendLinking, base::FEATURE_DISABLED_BY_DEFAULT);
 // Whether the Natural Language Interface feature enabled.
 BASE_FEATURE(kDevToolsAiNaturalLanguageInterface,
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Kill-switch for checking DevTools availability policy before allowing access
+// to extension storage via CDP.
+BASE_FEATURE(kDevToolsExtensionStorageInspectionCheck,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Whether the inline first-prompt consent dialog for DevTools AI Assistance is
+// enabled.
+BASE_FEATURE(kDevToolsAiAssistanceFirstPromptConsent,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+#if BUILDFLAG(IS_ANDROID)
+// Enables chrome://inspect and its DevTools target discovery/debugging
+// backends on Android.
+BASE_FEATURE(kAndroidDevToolsInspect, base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_ANDROID)
 }  // namespace features

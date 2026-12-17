@@ -17,6 +17,7 @@
 #include "base/strings/stringprintf.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/task_environment.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/display/display_features.h"
@@ -97,8 +98,6 @@ constexpr unsigned char kNoSerialNumberDisplay[] =
     "\x30\x20\x36\x00\x81\x90\x21\x00\x00\x1a\x00\x00\x00\xfc\x00\x48"
     "\x50\x20\x5a\x52\x33\x30\x77\x0a\x20\x20\x20\x20\x00\x00\x00\x10"
     "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x71";
-constexpr size_t kNoSerialNumberDisplayLength =
-    std::size(kNoSerialNumberDisplay);
 
 constexpr unsigned char kTiledDisplay[] =
     "\x00\xff\xff\xff\xff\xff\xff\x00\x10\xac\x47\x41\x4c\x34\x37\x41"
@@ -281,6 +280,7 @@ class DrmGpuDisplayManagerTest : public testing::Test {
     return drm_gpu_display_manager_->FindDisplayByConnectorId(connector);
   }
 
+  base::test::SingleThreadTaskEnvironment task_environment_;
   size_t next_drm_device_number_ = 0u;
 
   std::unique_ptr<DrmDeviceManager> device_manager_;
@@ -521,80 +521,79 @@ TEST_F(DrmGpuDisplayManagerTest,
                                  display::ModesetFlag::kCommitModeset}));
 }
 
-TEST_F(DrmGpuDisplayManagerTest, TestEdidIdConflictResolution) {
-  // One DRM device.
-  auto fake_drm = AddDrmDevice();
-  fake_drm->ResetStateWithAllProperties();
+class DrmGpuDisplayManagerSerialNumberIdentifierTest
+    : public DrmGpuDisplayManagerTest {
+ protected:
+  static constexpr char kMetric[] =
+      "Display.MultipleDisplays.GenerateId.SerialNumberIdentifierCollision";
+  static constexpr char kEdidDisplayIdMetric[] =
+      "Display.MultipleDisplays.GenerateId.CollisionDetection";
 
-  // First, add the internal display.
-  {
-    fake_drm->AddCrtcWithPrimaryAndCursorPlanes();
-
-    auto& encoder = fake_drm->AddEncoder();
-    encoder.possible_crtcs = 0b1;
-
-    auto& connector = fake_drm->AddConnector();
-    connector.connection = true;
-    connector.modes = std::vector<ResolutionAndRefreshRate>{kStandardModes[3]};
-    connector.encoders = std::vector<uint32_t>{encoder.id};
-    connector.edid_blob = std::vector<uint8_t>(
-        kInternalDisplay,
-        UNSAFE_TODO(kInternalDisplay + kInternalDisplayLength));
+  // `kHPz32x` has a placeholder block zero serial number (0x01010101) and a
+  // valid serial number descriptor ("CNC7270MW0").
+  static std::vector<uint8_t> HpZ32x() {
+    return std::vector<uint8_t>(std::begin(kHPz32x), std::end(kHPz32x));
   }
 
-  // Next, add two external displays that will produce an EDID-based ID
-  // collision, since their EDIDs do not include viable serial numbers.
-  {
-    fake_drm->AddCrtcWithPrimaryAndCursorPlanes();
-
-    auto& encoder = fake_drm->AddEncoder();
-    encoder.possible_crtcs = 0b10;
-
-    auto& connector = fake_drm->AddConnector();
-    connector.connection = true;
-    connector.modes = base::ToVector(kStandardModes);
-    connector.encoders = std::vector<uint32_t>{encoder.id};
-    connector.edid_blob = std::vector<uint8_t>(
-        kNoSerialNumberDisplay,
-        UNSAFE_TODO(kNoSerialNumberDisplay + kNoSerialNumberDisplayLength));
+  // `kHPz32x` with a different serial number descriptor ("DNC7270MW0").
+  static std::vector<uint8_t> HpZ32xWithOtherSerialNumber() {
+    constexpr size_t kSerialNumberDescriptorTextOffset = 113u;
+    std::vector<uint8_t> edid = HpZ32x();
+    CHECK_EQ(edid[kSerialNumberDescriptorTextOffset], 'C');
+    edid[kSerialNumberDescriptorTextOffset] = 'D';
+    return edid;
   }
 
-  {
-    fake_drm->AddCrtcWithPrimaryAndCursorPlanes();
-
-    auto& encoder = fake_drm->AddEncoder();
-    encoder.possible_crtcs = 0b100;
-
-    auto& connector = fake_drm->AddConnector();
-    connector.connection = true;
-    connector.modes = base::ToVector(kStandardModes);
-    connector.encoders = std::vector<uint32_t>{encoder.id};
-    connector.edid_blob = std::vector<uint8_t>(
-        kNoSerialNumberDisplay,
-        UNSAFE_TODO(kNoSerialNumberDisplay + kNoSerialNumberDisplayLength));
+  static std::vector<uint8_t> NoSerialNumber() {
+    return std::vector<uint8_t>(std::begin(kNoSerialNumberDisplay),
+                                std::end(kNoSerialNumberDisplay));
   }
 
-  fake_drm->InitializeState(/* use_atomic */ true);
+  // Connects displays with `edids` to a new DRM device and gets the displays.
+  void ConnectDisplays(const std::vector<std::vector<uint8_t>>& edids) {
+    auto fake_drm = AddDrmDevice();
+    fake_drm->ResetStateWithAllProperties();
+    uint32_t possible_crtcs = 0b1;
+    for (const auto& edid : edids) {
+      fake_drm->AddCrtcWithPrimaryAndCursorPlanes();
+      auto& encoder = fake_drm->AddEncoder();
+      encoder.possible_crtcs = possible_crtcs;
+      possible_crtcs <<= 1;
+      auto& connector = fake_drm->AddConnector();
+      connector.connection = true;
+      connector.modes = base::ToVector(kStandardModes);
+      connector.encoders = std::vector<uint32_t>{encoder.id};
+      connector.edid_blob = edid;
+    }
+    fake_drm->InitializeState(/*use_atomic=*/true);
+    ASSERT_EQ(drm_gpu_display_manager_->GetDisplays().size(), edids.size());
+  }
+};
 
-  auto display_snapshots = drm_gpu_display_manager_->GetDisplays();
-  ASSERT_EQ(display_snapshots.size(), 3u);
+TEST_F(DrmGpuDisplayManagerSerialNumberIdentifierTest, SameSerialNumber) {
+  ConnectDisplays({HpZ32x(), HpZ32x()});
+  histogram_tester_.ExpectUniqueSample(kMetric, true, 1);
+  histogram_tester_.ExpectUniqueSample(kEdidDisplayIdMetric, true, 1);
+}
 
-  // First, ensure all display IDs are unique.
-  ASSERT_NE(display_snapshots[0]->edid_display_id(),
-            display_snapshots[1]->edid_display_id());
-  ASSERT_NE(display_snapshots[0]->edid_display_id(),
-            display_snapshots[2]->edid_display_id());
-  ASSERT_NE(display_snapshots[1]->edid_display_id(),
-            display_snapshots[2]->edid_display_id());
+TEST_F(DrmGpuDisplayManagerSerialNumberIdentifierTest, DifferentSerialNumbers) {
+  ConnectDisplays({HpZ32x(), HpZ32xWithOtherSerialNumber()});
+  histogram_tester_.ExpectUniqueSample(kMetric, false, 1);
+  histogram_tester_.ExpectUniqueSample(kEdidDisplayIdMetric, false, 1);
+}
 
-  // The EDID-based display IDs occupy the first 32 bits of the id field.
-  // Extract unresolved EDID IDs from the snapshots and show that they are
-  // equal, and thus have been successfully resolved.
-  const int64_t unresolved_display_id1 =
-      display_snapshots[1]->edid_display_id() & 0xffffffff;
-  const int64_t unresolved_display_id2 =
-      display_snapshots[2]->edid_display_id() & 0xffffffff;
-  ASSERT_EQ(unresolved_display_id1, unresolved_display_id2);
+// Not recorded when only one display has a serial number based identifier.
+TEST_F(DrmGpuDisplayManagerSerialNumberIdentifierTest, OneIdentifier) {
+  ConnectDisplays({HpZ32x(), NoSerialNumber()});
+  histogram_tester_.ExpectTotalCount(kMetric, 0);
+  histogram_tester_.ExpectUniqueSample(kEdidDisplayIdMetric, false, 1);
+}
+
+// Displays without valid serial numbers are excluded.
+TEST_F(DrmGpuDisplayManagerSerialNumberIdentifierTest, NoIdentifier) {
+  ConnectDisplays({NoSerialNumber(), NoSerialNumber()});
+  histogram_tester_.ExpectTotalCount(kMetric, 0);
+  histogram_tester_.ExpectUniqueSample(kEdidDisplayIdMetric, false, 1);
 }
 
 class DrmGpuDisplayManagerMockedDeviceTest : public DrmGpuDisplayManagerTest {

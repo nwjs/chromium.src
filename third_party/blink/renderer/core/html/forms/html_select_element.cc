@@ -29,6 +29,7 @@
 
 #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
 
+#include "base/no_destructor.h"
 #include "build/build_config.h"
 #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
 #include "third_party/blink/public/platform/task_type.h"
@@ -113,11 +114,11 @@ FormControlType HTMLSelectElement::FormControlType() const {
 }
 
 const AtomicString& HTMLSelectElement::FormControlTypeAsString() const {
-  DEFINE_STATIC_LOCAL(const AtomicString, select_multiple,
-                      (AtomicString::FromLiteral<"select-multiple">()));
-  DEFINE_STATIC_LOCAL(const AtomicString, select_one,
-                      (AtomicString::FromLiteral<"select-one">()));
-  return is_multiple_ ? select_multiple : select_one;
+  static const base::NoDestructor<AtomicString> select_multiple(
+      AtomicString::FromLiteral<"select-multiple">());
+  static const base::NoDestructor<AtomicString> select_one(
+      AtomicString::FromLiteral<"select-one">());
+  return is_multiple_ ? *select_multiple : *select_one;
 }
 
 bool HTMLSelectElement::HasPlaceholderLabelOption() const {
@@ -938,11 +939,21 @@ void HTMLSelectElement::DidChangeIsInCanvasSubtree(
     CanvasSubtreePropagation propagation_behavior) {
   HTMLFormControlElementWithState::DidChangeIsInCanvasSubtree(
       propagation_behavior);
-  if (IsInCanvasSubtree()) {
+  if (IsInCanvasSubtree() && suggested_option_) {
     // Hide suggested values when under canvas, to prevent leaking this
-    // information to javascript.
-    SetSuggestedOption(nullptr);
+    // information to javascript. SetSuggestedOption() updates the user-agent
+    // shadow tree, which is not allowed during slot assignment recalc, so it
+    // runs later in the document lifecycle, before paint.
+    ScheduleClearSuggestedValueForCanvas();
   }
+}
+
+bool HTMLSelectElement::ClearSuggestedValueForCanvas() {
+  if (!suggested_option_) {
+    return false;
+  }
+  SetSuggestedOption(nullptr);
+  return true;
 }
 
 void HTMLSelectElement::OptionSelectionStateChanged(HTMLOptionElement* option,
@@ -975,6 +986,7 @@ void HTMLSelectElement::OptionInserted(HTMLOptionElement& option,
                                        bool option_is_selected) {
   DCHECK_EQ(option.OwnerSelectElement(), this);
   SetRecalcListItems();
+  bool did_change = false;
   if (option_is_selected) {
     SelectOption(&option, kDontUpdateSelectedcontentFlag |
                               (IsMultiple() ? 0 : kDeselectOtherOptionsFlag));
@@ -991,8 +1003,12 @@ void HTMLSelectElement::OptionInserted(HTMLOptionElement& option,
     //
     // https://html.spec.whatwg.org/multipage/form-elements.html#selectedness-setting-algorithm
     if (size_ <= 1 && !option.IsDisabledFormControl()) {
-      ResetToDefaultSelection(kResetReasonOptionInsertedOrRemoved);
+      did_change = ResetToDefaultSelection(kResetReasonOptionInsertedOrRemoved);
     }
+  }
+  if (RuntimeEnabledFeatures::SelectedcontentSpec3Enabled() &&
+      option.isConnected() && (option_is_selected || did_change)) {
+    QueueSelectedcontentUpdate();
   }
   SetNeedsValidityCheck();
   select_type_->ClearLastOnChangeSelection();
@@ -1013,7 +1029,28 @@ void HTMLSelectElement::OptionInserted(HTMLOptionElement& option,
       .SelectFieldOptionsChanged(*this);
 }
 
+void HTMLSelectElement::QueueSelectedcontentUpdate() {
+  DCHECK(RuntimeEnabledFeatures::SelectedcontentSpec3Enabled());
+  if (has_pending_selectedcontent_update_ ||
+      !HasDescendantSelectedcontentElements()) {
+    return;
+  }
+  has_pending_selectedcontent_update_ = true;
+  GetDocument().GetAgent().event_loop()->EnqueueMicrotask(
+      BindOnce(&HTMLSelectElement::UpdateAllSelectedcontentsIfPending,
+               WrapWeakPersistent(this)));
+}
+
+void HTMLSelectElement::UpdateAllSelectedcontentsIfPending() {
+  DCHECK(RuntimeEnabledFeatures::SelectedcontentSpec3Enabled());
+  if (!has_pending_selectedcontent_update_) {
+    return;
+  }
+  UpdateAllSelectedcontents();
+}
+
 void HTMLSelectElement::UpdateAllSelectedcontents() {
+  has_pending_selectedcontent_update_ = false;
   if (IsMultiple()) {
     UpdateAllSelectedcontentsMultiple();
   } else if (HasDescendantSelectedcontentElements()) {
@@ -1045,9 +1082,13 @@ void HTMLSelectElement::OptionRemoved(HTMLOptionElement& option,
     }
   }
 
-  if (RuntimeEnabledFeatures::SelectedcontentSpec2Enabled() &&
-      (option.Selected() || did_change) &&
-      HasDescendantSelectedcontentElements()) {
+  if (RuntimeEnabledFeatures::SelectedcontentSpec3Enabled()) {
+    if (option.Selected() || did_change) {
+      QueueSelectedcontentUpdate();
+    }
+  } else if (RuntimeEnabledFeatures::SelectedcontentSpec2Enabled() &&
+             (option.Selected() || did_change) &&
+             HasDescendantSelectedcontentElements()) {
     GetDocument().GetAgent().event_loop()->EnqueueMicrotask(
         BindOnce(&HTMLSelectElement::UpdateAllSelectedcontents,
                  WrapWeakPersistent(this)));
@@ -1393,10 +1434,21 @@ void HTMLSelectElement::AppendToFormData(FormData& form_data) {
 
 void HTMLSelectElement::ResetImpl() {
   for (auto& option : GetOptionList()) {
-    option.SetSelectedState(option.FastHasAttribute(html_names::kSelectedAttr));
+    // skip_mutation_observer_update is set to true here because
+    // last_on_change_option_ isn't updated until ResetToDefaultSelection()
+    // below, and updating the MutationObserver of a newly selected option
+    // copies its text into the InnerElement, which hits a DCHECK in
+    // MenuListSelectType::OptionToBeShown because SelectedOption() doesn't
+    // match last_on_change_option_ yet. Instead, UpdateMutationObserver is
+    // explicitly called for each option after ResetToDefaultSelection().
+    option.SetSelectedState(option.FastHasAttribute(html_names::kSelectedAttr),
+                            /*skip_mutation_observer_update=*/true);
     option.SetDirty(false);
   }
   ResetToDefaultSelection();
+  for (auto& option : GetOptionList()) {
+    option.UpdateMutationObserver(/*in_style_recalc=*/false);
+  }
   if (RuntimeEnabledFeatures::SelectedcontentSpec2Enabled()) {
     UpdateAllSelectedcontents();
   }
@@ -2155,6 +2207,7 @@ void HTMLSelectElement::setSelectedContentElement(
 
 void HTMLSelectElement::UpdateAllSelectedcontentsSingle(
     HTMLOptionElement* selected_option) {
+  has_pending_selectedcontent_update_ = false;
   CHECK(!IsMultiple());
   // SelectedOption() can be slow, so callers are required to pass it in, and
   // we have a DCHECK() that they did so correctly.
@@ -2186,6 +2239,7 @@ void HTMLSelectElement::UpdateAllSelectedcontentsSingle(
 }
 
 void HTMLSelectElement::UpdateAllSelectedcontentsMultiple() {
+  has_pending_selectedcontent_update_ = false;
   CHECK(IsMultiple());
   if (!RuntimeEnabledFeatures::SelectedcontentMultipleEnabled()) {
     return;

@@ -47,7 +47,6 @@
 #include "chrome/browser/ui/views/autofill/popup/popup_base_view.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_bnpl_footnote_view.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_centered_text_view.h"
-#include "chrome/browser/ui/views/autofill/popup/popup_footer_with_link_view.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_interactive_row_view.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_loading_view.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_notice_view.h"
@@ -590,10 +589,6 @@ bool PopupViewViews::HandleKeyPressEvent(
     return HandleKeyPressEventForCompose(event);
   }
 
-  if (controller_->GetMainFillingProduct() == FillingProduct::kAtMemory) {
-    return HandleKeyPressEventForAtMemory(event);
-  }
-
   const bool kHasShiftModifier =
       (event.GetModifiers() & blink::WebInputEvent::kShiftKey);
   const bool kHasNonShiftModifier =
@@ -759,46 +754,6 @@ bool PopupViewViews::HandleKeyPressEventForCompose(
   }
 }
 
-bool PopupViewViews::HandleKeyPressEventForAtMemory(
-    const input::NativeWebKeyboardEvent& event) {
-  CHECK_EQ(controller_->GetMainFillingProduct(), FillingProduct::kAtMemory);
-
-  switch (event.windows_key_code) {
-    case ui::VKEY_ESCAPE:
-      controller_->Hide(SuggestionHidingReason::kUserAborted);
-      return true;
-    case ui::VKEY_RETURN: {
-      if (GetSelectedCell()) {
-        return AcceptSelectedContentOrCreditCardCell(
-            AutofillMetrics::SuggestionAcceptedMethod::kKeyboard);
-      }
-      if (search_bar_) {
-        controller_->SetFilter(
-            AutofillPopupController::StringFilter(search_bar_->GetText()),
-            AutofillPopupController::FilterSource::kSearchSubmitted);
-        return true;
-      }
-      return false;
-    }
-    case ui::VKEY_UP:
-      if (GetSelectedCell()) {
-        SelectPreviousRow();
-        return true;
-      }
-      return false;
-    case ui::VKEY_DOWN:
-      if (!rows_.empty()) {
-        SelectNextRow(PopupCellSelectionSource::kKeyboard);
-      }
-      return GetSelectedCell().has_value();
-    case ui::VKEY_LEFT:
-    case ui::VKEY_RIGHT:
-      return HandlePopupHorizontalNavigation(event);
-    default:
-      return false;
-  }
-}
-
 bool PopupViewViews::HandlePopupHorizontalNavigation(
     const input::NativeWebKeyboardEvent& event) {
   if (event.windows_key_code == ui::VKEY_LEFT) {
@@ -856,7 +811,9 @@ void PopupViewViews::SelectPreviousRow() {
 }
 
 void PopupViewViews::SelectNextRow(PopupCellSelectionSource source) {
-  CHECK(!rows_.empty(), base::NotFatalUntil::M162);
+  // TODO(crbug.com/591317335): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!rows_.empty());
   std::optional<CellIndex> old_index = GetSelectedCell();
 
   size_t new_row = old_index ? old_index->first + 1u : 0u;
@@ -970,10 +927,6 @@ void PopupViewViews::OnSuggestionsChanged(bool prefer_prev_arrow_side) {
   SetRowWithOpenSubPopup(std::nullopt);
 
   CreateSuggestionViews();
-
-  if (search_bar_) {
-    search_bar_->SetLoading(controller_ && controller_->IsSearching());
-  }
 
   // Updating bounds and redrawing popup can cause the popup to hide.
   if (!DoUpdateBoundsAndRedrawPopup(prefer_prev_arrow_side)) {
@@ -1313,23 +1266,10 @@ void PopupViewViews::InitViews() {
       views::BoxLayout::Orientation::kVertical));
 
   if (search_bar_config_) {
-    const bool is_at_memory =
-        controller_ &&
-        controller_->GetMainFillingProduct() == FillingProduct::kAtMemory;
-    base::span<const std::u16string> placeholders =
-        search_bar_config_->placeholders;
-    CHECK(!placeholders.empty());
     search_bar_ = AddChildView(std::make_unique<PopupSearchBarView>(
-        placeholders.front(), search_bar_config_->initial_value,
-        /*rotating_placeholders=*/base::ToVector(placeholders.subspan(1u)),
-        *this,
-        /*show_search_icon_sparkle=*/is_at_memory,
-        /*debounce_delay=*/
-        is_at_memory ? base::TimeDelta()
-                     : PopupSearchBarView::kInputChangeCallbackDelay));
+        search_bar_config_->placeholder, *this));
     search_bar_->SetProperty(views::kMarginsKey,
                              gfx::Insets::VH(GetContentsVerticalPadding(), 0));
-    search_bar_->SetLoading(controller_ && controller_->IsSearching());
     AddChildView(std::make_unique<PopupSeparatorView>(/*vertical_padding=*/0));
   }
 
@@ -1413,11 +1353,6 @@ void PopupViewViews::CreateSuggestionViews() {
           body_builder.AddRow(std::make_unique<PopupLoadingView>(
               suggestions[current_line_number]
                   .expected_number_of_suggestions.value_or(1)));
-          break;
-        }
-        case SuggestionType::kAtMemoryFetching: {
-          body_builder.AddRow(std::make_unique<PopupCenteredTextView>(
-              suggestions[current_line_number].main_text.value));
           break;
         }
         case SuggestionType::kAutofillAiPrivateInferenceNotice: {
@@ -1514,14 +1449,6 @@ void PopupViewViews::CreateSuggestionViews() {
       footer_builder.AddRow(std::make_unique<PopupBnplFootnoteView>(
           controller(), /*a11y_selection_delegate=*/*this,
           base::BindRepeating(&DefaultA11yAnnouncer)));
-    } else if (suggestions[current_line_number].type ==
-               SuggestionType::kAtMemoryAiDisclosure) {
-      footer_builder.AddRow(CreateAtMemoryAiDisclosureView(
-          controller(), /*a11y_selection_delegate=*/*this));
-    } else if (suggestions[current_line_number].type ==
-               SuggestionType::kAtMemoryShortcutSettingsPromo) {
-      footer_builder.AddRow(CreateAtMemoryShortcutSettingsPromoView(
-          controller(), /*a11y_selection_delegate=*/*this));
     } else if (suggestions[current_line_number].type ==
                SuggestionType::kPersonalContextNotice) {
       footer_builder.AddRow(CreatePersonalContextNoticeView(
@@ -1652,31 +1579,25 @@ bool PopupViewViews::DoUpdateBoundsAndRedrawPopup(bool prefer_prev_arrow_side) {
 
   gfx::Rect popup_bounds;
 
-  const gfx::Rect content_area_bounds = GetContentAreaBounds();
-  // TODO(crbug.com/40799454) Once popups can render outside the main window on
-  // Linux, use the screen bounds.
-  const gfx::Rect top_window_bounds = GetTopWindowBounds();
-  const gfx::Rect& max_bounds_for_popup =
-      PopupMayExceedContentAreaBounds(controller_->GetWebContents())
-          ? top_window_bounds
-          : content_area_bounds;
-
-  // Intersect with the current monitor's work area to avoid showing popups
-  // outside the screen.
-  gfx::Rect visible_content_area_bounds = IntersectWithDisplayBounds(
-      controller_->GetWebContents(), max_bounds_for_popup);
+  const gfx::Rect max_bounds_for_popup = GetMaxPopupBounds();
+  // For root popups, the anchor element is in the `WebContents` and must
+  // overlap the visible content area. For sub-popups, the anchor is a row in
+  // the parent popup, which may extend into `max_bounds_for_popup` (e.g. in an
+  // extension popup).
+  const gfx::Rect max_bounds_for_element =
+      parent_ ? max_bounds_for_popup : GetVisibleContentAreaBounds();
 
   gfx::Rect element_bounds =
       gfx::ToEnclosingRect(controller_->element_bounds());
 
-  // An element that is contained by the `content_area_bounds` (even if empty,
+  // An element that is contained by `max_bounds_for_element` (even if empty,
   // which means either the height or the width is 0) is never outside the
-  // content area. An empty element case can happen with caret bounds, which
+  // allowed area. An empty element case can happen with caret bounds, which
   // sometimes has 0 width.
-  if (!visible_content_area_bounds.Contains(element_bounds)) {
-    // If the element exceeds the content area, ensure that the popup is still
-    // visually attached to the input element.
-    element_bounds.Intersect(content_area_bounds);
+  if (!max_bounds_for_element.Contains(element_bounds)) {
+    // If the element exceeds the allowed area, ensure that the popup is still
+    // visually attached to the anchor element.
+    element_bounds.Intersect(max_bounds_for_element);
     if (element_bounds.IsEmpty()) {
       controller_->Hide(SuggestionHidingReason::kElementOutsideOfContentArea);
       return false;
@@ -1696,12 +1617,12 @@ bool PopupViewViews::DoUpdateBoundsAndRedrawPopup(bool prefer_prev_arrow_side) {
     return false;
   }
 
-  if (!CanShowDropdownInBounds(visible_content_area_bounds)) {
+  if (!CanShowDropdownInBounds(max_bounds_for_popup)) {
     controller_->Hide(SuggestionHidingReason::kInsufficientSpace);
     return false;
   }
 
-  CalculatePopupYAndHeight(preferred_size.height(), visible_content_area_bounds,
+  CalculatePopupYAndHeight(preferred_size.height(), max_bounds_for_popup,
                            element_bounds, &popup_bounds);
 
   // Adjust the width to compensate for a scroll bar, if necessary, and for
@@ -1737,25 +1658,21 @@ bool PopupViewViews::DoUpdateBoundsAndRedrawPopup(bool prefer_prev_arrow_side) {
           /*is_root_popup=*/!parent_, prefer_prev_arrow_side,
           /*prev_arrow=*/border ? border->arrow() : BubbleBorder::Arrow::NONE);
   popup_bounds = GetOptimalPositionAndPlaceArrowOnPopup(
-      element_bounds, visible_content_area_bounds, preferred_size,
+      element_bounds, max_bounds_for_popup, preferred_size,
       preferred_popup_sides);
 
-  if (OverlapsWithAnotherPrompt(popup_bounds)) {
-    controller_->Hide(SuggestionHidingReason::kOverlappingWithAnotherPrompt);
+  if (std::optional<SuggestionHidingReason> hiding_reason =
+          GetOverlappingPromptHidingReason(popup_bounds)) {
+    controller_->Hide(*hiding_reason);
     return false;
   }
 
-  // The pip surface is given the most preference while rendering. So, the
-  // autofill popup should not be shown when the picture in picture window
-  // hides the autofill form behind it.
-  // For more details on how this can happen, see crbug.com/40060742.
-  if (BoundsOverlapWithPictureInPictureWindow(popup_bounds)) {
-    controller_->Hide(
-        SuggestionHidingReason::kOverlappingWithPictureInPictureWindow);
-    return false;
-  }
-
-  SetSize(preferred_size);
+  // `popup_bounds` may differ from `preferred_size` (e.g. it may be shrunk to
+  // the space available on the chosen side and widened for a scroll bar). Size
+  // the view to the final bounds: the root view only lays it out again when
+  // the widget bounds change, which is not the case when the suggestions are
+  // updated in place.
+  SetSize(popup_bounds.size());
 
   popup_bounds.Inset(-GetWidget()->GetRootView()->GetInsets());
   GetWidget()->SetBounds(popup_bounds);
@@ -1835,19 +1752,12 @@ bool PopupViewViews::IsFooterScrollable() const {
 }
 
 int PopupViewViews::GetPopupMinWidth() const {
-  if (controller_ &&
-      controller_->GetMainFillingProduct() == FillingProduct::kAtMemory) {
-    return kAtMemoryPopupWidth;
-  }
   return kAutofillPopupMinWidth;
 }
 
 int PopupViewViews::GetPopupMaxWidth() const {
   if (!controller_) {
     return kAutofillPopupMaxWidth;
-  }
-  if (controller_->GetMainFillingProduct() == FillingProduct::kAtMemory) {
-    return kAtMemoryPopupWidth;
   }
   if (parent_ &&
       controller_->GetMainFillingProduct() == FillingProduct::kAutofillAi) {
@@ -1857,13 +1767,13 @@ int PopupViewViews::GetPopupMaxWidth() const {
 }
 
 bool PopupViewViews::CanShowDropdownInBounds(
-    const gfx::Rect& visible_content_area_bounds) const {
+    const gfx::Rect& max_bounds_for_popup) const {
   gfx::Rect element_bounds =
       gfx::ToEnclosingRect(controller_->element_bounds());
 
-  // At least one suggestion and the sticky footer should be shown in the
-  // visible_content_area_bounds of the content area so that the user notices
-  // the presence of the popup.
+  // At least one suggestion and the sticky footer should be shown in
+  // `max_bounds_for_popup` so that the user notices the presence of the
+  // popup.
   int min_height = 0;
   if (body_container_ && !body_container_->children().empty()) {
     min_height += body_container_->children()[0]->GetPreferredSize().height();
@@ -1877,8 +1787,7 @@ bool PopupViewViews::CanShowDropdownInBounds(
     min_height += footer_container_->GetPreferredSize().height();
   }
 
-  return CanShowDropdownHere(min_height, visible_content_area_bounds,
-                             element_bounds);
+  return CanShowDropdownHere(min_height, max_bounds_for_popup, element_bounds);
 }
 
 PopupRowView* PopupViewViews::MaybeGetPopupRowViewAt(size_t index) {

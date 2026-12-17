@@ -226,16 +226,9 @@ void BoxFragmentBuilder::AddResult(
   // No margins should pierce outside formatting-context roots.
   DCHECK(!fragment.IsFormattingContextRoot() || end_margin_strut.IsEmpty());
 
-  AddChild(fragment, offset, &end_margin_strut,
+  AddChild(fragment, offset, margins, &end_margin_strut,
            child_layout_result.IsSelfCollapsing(), relative_insets,
            inline_container);
-  if (margins) {
-    const auto& box_fragment = To<PhysicalBoxFragment>(fragment);
-    if (!margins->IsEmpty() || !box_fragment.Margins().IsZero()) {
-      box_fragment.GetMutableForContainerLayout().SetMargins(
-          margins->ConvertToPhysical(GetWritingDirection()));
-    }
-  }
 
   if (GetConstraintSpace().HasBlockFragmentation()) {
     PropagateBreakInfo(*result_for_propagation, offset);
@@ -247,14 +240,10 @@ void BoxFragmentBuilder::AddResult(
   PropagateFromLayoutResult(*result_for_propagation);
 }
 
-void BoxFragmentBuilder::AddResult(const LayoutResult& child_layout_result,
-                                   const LogicalOffset offset) {
-  AddResult(child_layout_result, offset, std::nullopt, std::nullopt, nullptr);
-}
-
 void BoxFragmentBuilder::AddChild(
     const PhysicalFragment& child,
     const LogicalOffset& child_offset,
+    std::optional<BoxStrut> child_margins,
     const MarginStrut* margin_strut,
     bool is_self_collapsing,
     std::optional<PhysicalBoxStrut> relative_insets,
@@ -383,10 +372,18 @@ void BoxFragmentBuilder::AddChild(
   }
 
   DCHECK(relative_insets);
-  if (child.IsCSSBox() && child.Style().GetPosition() == EPosition::kRelative) {
-    To<PhysicalBoxFragment>(child)
-        .GetMutableForPositioned()
-        .SetUsedPositionInsets(*relative_insets);
+  if (child.IsCSSBox()) {
+    const auto& box_child = To<PhysicalBoxFragment>(child);
+    if (child_margins) {
+      box_child.GetMutableForContainerLayout().SetMargins(
+          child_margins->ConvertToPhysical(GetWritingDirection()));
+    }
+    if (box_child.Style().GetPosition() == EPosition::kRelative) {
+      box_child.GetMutableForPositioned().SetUsedPositionInsets(
+          *relative_insets);
+    }
+  } else {
+    DCHECK(!child_margins || child_margins->IsEmpty());
   }
   const LogicalOffset relative_offset =
       relative_insets->ConvertToLogical(GetWritingDirection()).StartOffset();
@@ -700,15 +697,8 @@ LayoutResult::EStatus BoxFragmentBuilder::HandleOofsAndSpecialDescendants() {
   PropagateSizeDependentData();
 
   LayoutResult::EStatus status = OutOfFlowLayoutPart::Run(this);
-  if (status != LayoutResult::kSuccess) {
-    DCHECK(RuntimeEnabledFeatures::FragmentedOofInCbEnabled());
-    return status;
-  }
-
-  if (!Style().ScrollMarkerGroupNone() && !GetConstraintSpace().IsAnonymous()) {
-    Node().HandleScrollMarkerGroup();
-  }
-
+  DCHECK(status == LayoutResult::kSuccess ||
+         RuntimeEnabledFeatures::FragmentedOofInCbEnabled());
   return status;
 }
 
@@ -771,7 +761,8 @@ const LayoutResult* BoxFragmentBuilder::ToBoxFragment(
       if (!IsBreakInside(previous_break_token)) {
         DisableLayoutSideEffectsScope nothing_happened_here;
         ConstraintSpace measure_space = space.CloneWithoutFragmentation();
-        const LayoutResult* measure_result = Node().Layout(measure_space);
+        const LayoutResult* measure_result =
+            Node().LayoutReentrant(measure_space);
         if (measure_result->Status() == LayoutResult::kSuccess) {
           LogicalFragment fragment(measure_space.GetWritingDirection(),
                                    measure_result->GetPhysicalFragment());

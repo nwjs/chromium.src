@@ -20,6 +20,7 @@ source_set("certificate_provider") {
     "//components/account_id",
     "//components/keyed_service/core",
     "//net",
+    "//ui/views",
   ]
 }
 
@@ -58,7 +59,6 @@ source_set("test_support") {
   public_deps = [
     "//base",
     "//chrome/browser/policy:extension_force_install_mixin",
-    "//chrome/test:test_support_ui",
     "//crypto",
     "//extensions:test_support",
     "//extensions/common",

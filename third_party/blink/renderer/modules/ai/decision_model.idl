@@ -45,7 +45,6 @@ dictionary DecisionModelCreateCoreOptions {
   // side by side; not slated for the final API shape.
   // TODO(crbug.com/565849508): Remove after DevTrial backend evaluation.
   DecisionModelBackend devTrialBackend;
-  DOMString context;
   sequence<LanguageModelExpected> expectedInputs;
   sequence<DecisionModelQuestion> questions;
   PerformancePreference preference = "auto";
@@ -67,7 +66,7 @@ dictionary DecisionModelDecideOptions {
 dictionary DecisionModelDecision {
   DOMString id;
   DOMString label;
-  float expectedScore;
+  float score;
   float confidence;
   // Per-option probabilities in [0.0, 1.0], keyed by option label.
   record<DOMString, float> probabilities;

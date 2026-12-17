@@ -19,6 +19,7 @@ import org.mockito.junit.MockitoRule;
 import org.chromium.base.Token;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.components.tab_groups.TabGroupsFeatureMap;
 
 import java.util.Set;
@@ -27,16 +28,16 @@ import java.util.Set;
 @RunWith(BaseRobolectricTestRunner.class)
 @DisableFeatures({TabGroupsFeatureMap.UPDATE_TAB_GROUP_COLORS})
 public class TabGroupColorUtilsUnitTest {
-    private static final Token TAB_GROUP_ID_1 = new Token(123L, 1L);
-    private static final Token TAB_GROUP_ID_2 = new Token(456L, 1L);
-    private static final Token TAB_GROUP_ID_3 = new Token(789L, 1L);
-    private static final Token TAB_GROUP_ID_4 = new Token(147L, 1L);
-    private static final Token TAB_GROUP_ID_5 = new Token(258L, 1L);
-    private static final Token TAB_GROUP_ID_6 = new Token(369L, 1L);
-    private static final Token TAB_GROUP_ID_7 = new Token(159L, 1L);
-    private static final Token TAB_GROUP_ID_8 = new Token(160L, 1L);
-    private static final Token TAB_GROUP_ID_9 = new Token(161L, 1L);
-    private static final Token TAB_GROUP_ID_10 = new Token(162L, 1L);
+    private static final TabGroupId TAB_GROUP_ID_1 = TabGroupId.fromRawToken(new Token(123L, 1L));
+    private static final TabGroupId TAB_GROUP_ID_2 = TabGroupId.fromRawToken(new Token(456L, 1L));
+    private static final TabGroupId TAB_GROUP_ID_3 = TabGroupId.fromRawToken(new Token(789L, 1L));
+    private static final TabGroupId TAB_GROUP_ID_4 = TabGroupId.fromRawToken(new Token(147L, 1L));
+    private static final TabGroupId TAB_GROUP_ID_5 = TabGroupId.fromRawToken(new Token(258L, 1L));
+    private static final TabGroupId TAB_GROUP_ID_6 = TabGroupId.fromRawToken(new Token(369L, 1L));
+    private static final TabGroupId TAB_GROUP_ID_7 = TabGroupId.fromRawToken(new Token(159L, 1L));
+    private static final TabGroupId TAB_GROUP_ID_8 = TabGroupId.fromRawToken(new Token(160L, 1L));
+    private static final TabGroupId TAB_GROUP_ID_9 = TabGroupId.fromRawToken(new Token(161L, 1L));
+    private static final TabGroupId TAB_GROUP_ID_10 = TabGroupId.fromRawToken(new Token(162L, 1L));
 
     private static final int COLOR_1 = 0;
     private static final int COLOR_2 = 1;
@@ -54,7 +55,7 @@ public class TabGroupColorUtilsUnitTest {
 
     @Test
     public void testNextSuggestedColorFirstAndThird() {
-        Set<Token> tabGroupIdsSet = new ArraySet<>();
+        Set<TabGroupId> tabGroupIdsSet = new ArraySet<>();
         tabGroupIdsSet.add(TAB_GROUP_ID_1);
         tabGroupIdsSet.add(TAB_GROUP_ID_2);
 
@@ -68,7 +69,7 @@ public class TabGroupColorUtilsUnitTest {
 
     @Test
     public void testNextSuggestedColorDoubleFirstAndSecond() {
-        Set<Token> tabGroupIdsSet = new ArraySet<>();
+        Set<TabGroupId> tabGroupIdsSet = new ArraySet<>();
         tabGroupIdsSet.add(TAB_GROUP_ID_1);
         tabGroupIdsSet.add(TAB_GROUP_ID_2);
         tabGroupIdsSet.add(TAB_GROUP_ID_3);
@@ -84,7 +85,7 @@ public class TabGroupColorUtilsUnitTest {
 
     @Test
     public void testNextSuggestedColorSecondColor() {
-        Set<Token> tabGroupIdsSet = new ArraySet<>();
+        Set<TabGroupId> tabGroupIdsSet = new ArraySet<>();
         tabGroupIdsSet.add(TAB_GROUP_ID_1);
 
         when(mTabModel.getAllTabGroupIds()).thenReturn(tabGroupIdsSet);
@@ -96,7 +97,7 @@ public class TabGroupColorUtilsUnitTest {
 
     @Test
     public void testNextSuggestedColorAllColorsUsed() {
-        Set<Token> tabGroupIdsSet = new ArraySet<>();
+        Set<TabGroupId> tabGroupIdsSet = new ArraySet<>();
         tabGroupIdsSet.add(TAB_GROUP_ID_1);
         tabGroupIdsSet.add(TAB_GROUP_ID_2);
         tabGroupIdsSet.add(TAB_GROUP_ID_3);
@@ -124,7 +125,7 @@ public class TabGroupColorUtilsUnitTest {
 
     @Test
     public void testNextSuggestedColorContinuousSuggestion() {
-        Set<Token> tabGroupIdsSet = new ArraySet<>();
+        Set<TabGroupId> tabGroupIdsSet = new ArraySet<>();
         tabGroupIdsSet.add(TAB_GROUP_ID_1);
         tabGroupIdsSet.add(TAB_GROUP_ID_2);
         tabGroupIdsSet.add(TAB_GROUP_ID_3);

@@ -9,6 +9,7 @@
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/chrome_content_browser_client.h"
@@ -19,6 +20,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/tabs/alert/tab_alert_controller.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/views/bubble_anchor_util_views.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
@@ -51,6 +53,7 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
@@ -58,6 +61,7 @@
 #include "media/base/media_switches.h"
 #include "net/test/cert_test_util.h"
 #include "net/test/test_data_directory.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -75,6 +79,7 @@
 #include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 namespace payments {
 
@@ -177,6 +182,44 @@ class ChipAnimationWaiter : public PermissionChipInterface::Observer {
 class PaymentHandlerWebFlowViewTest : public PaymentRequestBrowserTestBase {
  public:
   PaymentHandlerWebFlowViewTest() = default;
+
+ protected:
+  // Launches a payment handler and waits for it to load. Returns the payment
+  // handler's WebContents.
+  content::WebContents* LaunchPaymentHandler() {
+    NavigateTo("/payment_handler.html");
+    std::string method_name;
+    InstallPaymentApp("a.com", "/payment_handler_sw.js", &method_name);
+
+    ResetEventWaiterForSequence({DialogEvent::PROCESSING_SPINNER_SHOWN,
+                                 DialogEvent::PROCESSING_SPINNER_HIDDEN,
+                                 DialogEvent::DIALOG_OPENED,
+                                 DialogEvent::LOADING_VIEW_SHOWN,
+                                 DialogEvent::PAYMENT_HANDLER_WINDOW_OPENED,
+                                 DialogEvent::LOADING_VIEW_HIDDEN,
+                                 DialogEvent::PAYMENT_HANDLER_TITLE_SET});
+    EXPECT_EQ("success", content::EvalJs(GetActiveWebContents(),
+                                         content::JsReplace(
+                                             "launchWithoutWaitForResponse($1)",
+                                             method_name)));
+    EXPECT_TRUE(WaitForObservedEvent());
+
+    views::View* top_view = test_api(dialog_view()).view_stack()->top();
+    auto* web_flow_controller =
+        static_cast<PaymentHandlerWebFlowViewController*>(
+            test_api(dialog_view()).controller_map()->at(top_view).get());
+    return web_flow_controller->web_contents();
+  }
+
+  // Shows a web-modal dialog on `web_contents`.
+  views::Widget* ShowWebModalDialog(content::WebContents* web_contents) {
+    auto dialog_model = ui::DialogModel::Builder()
+                            .SetTitle(u"Test Modal")
+                            .AddOkButton(base::DoNothing())
+                            .Build();
+    return constrained_window::ShowWebModal(std::move(dialog_model),
+                                            web_contents);
+  }
 
  private:
   base::test::ScopedFeatureList feature_list_{
@@ -335,6 +378,65 @@ IN_PROC_BROWSER_TEST_F(PaymentHandlerWebFlowViewTest,
   waiter.Wait();
 }
 
+// Closing a web-modal dialog shown by the payment handler restores focus to the
+// payment handler's WebContents while the payment handler dialog is visible.
+IN_PROC_BROWSER_TEST_F(PaymentHandlerWebFlowViewTest,
+                       WebModalDialogCloseFocusesVisiblePaymentHandler) {
+  content::WebContents* payment_handler_contents = LaunchPaymentHandler();
+  ASSERT_NE(nullptr, payment_handler_contents);
+  views::Widget* payment_dialog_widget = dialog_view()->GetWidget();
+  ASSERT_NE(nullptr, payment_dialog_widget);
+
+  views::Widget* modal_widget = ShowWebModalDialog(payment_handler_contents);
+  ASSERT_NE(nullptr, modal_widget);
+  EXPECT_TRUE(payment_dialog_widget->IsVisible());
+
+  // Closing the web-modal dialog unblocks the payment handler's WebContents
+  // and gives it focus, since its dialog is visible. Focus changes can be
+  // asynchronous on some platforms, so wait for it.
+  views::test::WidgetDestroyedWaiter modal_waiter(modal_widget);
+  modal_widget->Close();
+  modal_waiter.Wait();
+  content::RenderWidgetHostView* rwhv =
+      payment_handler_contents->GetRenderWidgetHostView();
+  ASSERT_NE(nullptr, rwhv);
+  EXPECT_TRUE(base::test::RunUntil([&]() { return rwhv->HasFocus(); }));
+
+  views::test::WidgetDestroyedWaiter dialog_waiter(payment_dialog_widget);
+  dialog_view()->CloseDialog();
+  dialog_waiter.Wait();
+}
+
+// Closing a web-modal dialog shown by the payment handler must not move focus
+// into the payment handler's WebContents while the payment handler dialog is
+// hidden (e.g. because its tab is no longer the active tab).
+IN_PROC_BROWSER_TEST_F(PaymentHandlerWebFlowViewTest,
+                       WebModalDialogCloseDoesNotFocusHiddenPaymentHandler) {
+  content::WebContents* payment_handler_contents = LaunchPaymentHandler();
+  ASSERT_NE(nullptr, payment_handler_contents);
+  views::Widget* payment_dialog_widget = dialog_view()->GetWidget();
+  ASSERT_NE(nullptr, payment_dialog_widget);
+
+  views::Widget* modal_widget = ShowWebModalDialog(payment_handler_contents);
+  ASSERT_NE(nullptr, modal_widget);
+
+  // Switch to a new foreground tab, which hides the payment handler dialog.
+  chrome::NewTab(browser(), NewTabTypes::kNoUserAction);
+  EXPECT_FALSE(payment_dialog_widget->IsVisible());
+
+  // Closing the web-modal dialog unblocks the payment handler's WebContents,
+  // but must not give it focus while its dialog is hidden.
+  views::test::WidgetDestroyedWaiter modal_waiter(modal_widget);
+  modal_widget->Close();
+  modal_waiter.Wait();
+  ASSERT_NE(nullptr, payment_handler_contents->GetRenderWidgetHostView());
+  EXPECT_FALSE(payment_handler_contents->GetRenderWidgetHostView()->HasFocus());
+
+  views::test::WidgetDestroyedWaiter dialog_waiter(payment_dialog_widget);
+  dialog_view()->CloseDialog();
+  dialog_waiter.Wait();
+}
+
 IN_PROC_BROWSER_TEST_F(PaymentHandlerWebFlowViewTest,
                        WebModalDialogPositionClampedAtTop) {
   NavigateTo("/payment_handler.html");
@@ -408,6 +510,7 @@ class PaymentHandlerWebFlowViewUseInitiatorInUrlLoadEnabledTest
   PaymentHandlerWebFlowViewUseInitiatorInUrlLoadEnabledTest() {
     feature_list_.InitWithFeatures(
         {payments::features::kPaymentHandlerDialogUseInitiatorInUrlLoad,
+         payments::features::kPaymentHandlerDialogUseFrameOriginAsInitiator,
          payments::features::kPaymentRequestMandatoryPaymentAppUi},
         {});
   }
@@ -448,6 +551,54 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_TRUE(test_client.initiator_origin_.has_value());
   EXPECT_EQ(url::Origin::Create(GetActiveWebContents()->GetLastCommittedURL()),
             test_client.initiator_origin_.value());
+}
+
+IN_PROC_BROWSER_TEST_F(
+    PaymentHandlerWebFlowViewUseInitiatorInUrlLoadEnabledTest,
+    CrossOriginIframeInitiatorOriginSet) {
+  const std::string kPaymentAppHost = "a.com";
+  const std::string kTopLevelHost = "b.com";
+
+  NavigateTo(kTopLevelHost, "/payment_request_main.html");
+  ASSERT_TRUE(
+      content::ExecJs(GetActiveWebContents(),
+                      "document.getElementById('test').allow = 'payment';"));
+  GURL iframe_url =
+      https_server()->GetURL(kPaymentAppHost, "/payment_handler.html");
+  ASSERT_TRUE(
+      content::NavigateIframeToURL(GetActiveWebContents(), "test", iframe_url));
+  content::RenderFrameHost* iframe =
+      content::ChildFrameAt(GetActiveWebContents()->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(iframe);
+
+  std::string method_name;
+  InstallPaymentApp(kPaymentAppHost, "/payment_handler_sw.js", &method_name);
+
+  TestClient test_client;
+  test_client.url_to_intercept = kPaymentAppHost;
+  content::ScopedContentBrowserClientSetting scoped_setting(&test_client);
+
+  ResetEventWaiterForSequence({DialogEvent::PROCESSING_SPINNER_SHOWN,
+                               DialogEvent::PROCESSING_SPINNER_HIDDEN,
+                               DialogEvent::DIALOG_OPENED,
+                               DialogEvent::LOADING_VIEW_SHOWN,
+                               DialogEvent::PAYMENT_HANDLER_WINDOW_OPENED,
+                               DialogEvent::LOADING_VIEW_HIDDEN,
+                               DialogEvent::PAYMENT_HANDLER_TITLE_SET});
+
+  ASSERT_EQ("success",
+            content::EvalJs(
+                iframe, content::JsReplace("launchWithoutWaitForResponse($1)",
+                                           method_name)));
+  ASSERT_TRUE(WaitForObservedEvent());
+
+  EXPECT_TRUE(test_client.saw_navigation_);
+  ASSERT_TRUE(test_client.initiator_origin_.has_value());
+  EXPECT_EQ(iframe->GetLastCommittedOrigin(),
+            test_client.initiator_origin_.value());
+  EXPECT_NE(
+      GetActiveWebContents()->GetPrimaryMainFrame()->GetLastCommittedOrigin(),
+      test_client.initiator_origin_.value());
 }
 
 IN_PROC_BROWSER_TEST_F(PaymentHandlerWebFlowViewTest, UserInteractionRecorded) {
@@ -792,6 +943,42 @@ IN_PROC_BROWSER_TEST_F(PaymentHandlerWebFlowViewMandatoryUiEnabledTest,
           GetActiveWebContents(),
           content::JsReplace("launchWithoutWaitForResponse($1)", method_name)));
   ASSERT_TRUE(WaitForObservedEvent());
+}
+
+// Test that cancelling from the payment app sheet closes the dialog and rejects
+// the payment request with AbortError.
+IN_PROC_BROWSER_TEST_F(PaymentHandlerWebFlowViewMandatoryUiEnabledTest,
+                       CancelFromPaymentApp) {
+  NavigateTo("/payment_handler.html");
+  std::string method_name;
+  InstallPaymentApp("a.com", "/payment_handler_sw.js", &method_name);
+
+  ResetEventWaiterForSequence({DialogEvent::PROCESSING_SPINNER_SHOWN,
+                               DialogEvent::PROCESSING_SPINNER_HIDDEN,
+                               DialogEvent::DIALOG_OPENED,
+                               DialogEvent::LOADING_VIEW_SHOWN,
+                               DialogEvent::PAYMENT_HANDLER_WINDOW_OPENED,
+                               DialogEvent::LOADING_VIEW_HIDDEN,
+                               DialogEvent::PAYMENT_HANDLER_TITLE_SET});
+  ASSERT_EQ(
+      "success",
+      content::EvalJs(
+          GetActiveWebContents(),
+          content::JsReplace("launchWithoutWaitForResponse($1)", method_name)));
+  ASSERT_TRUE(WaitForObservedEvent());
+
+  views::View* top_view = test_api(dialog_view()).view_stack()->top();
+  ResetEventWaiter(DialogEvent::DIALOG_CLOSED);
+  // Look up CANCEL_BUTTON on the top view because the hidden initial payment
+  // sheet below it on the stack also defines a CANCEL_BUTTON.
+  views::View* cancel_button =
+      GetChildByDialogViewID(top_view, DialogViewID::CANCEL_BUTTON);
+  ASSERT_NE(nullptr, cancel_button);
+  ClickOnDialogViewAndWait(cancel_button, /*wait_for_animation=*/false);
+
+  EXPECT_THAT(
+      content::EvalJs(GetActiveWebContents(), "responsePromise").ExtractError(),
+      ::testing::HasSubstr("AbortError: User closed the Payment Request UI."));
 }
 
 class PaymentHandlerWebFlowViewMandatoryUiDisabledTest
@@ -2151,14 +2338,14 @@ IN_PROC_BROWSER_TEST_F(
   // Start active video capture.
   VideoCaptureWaiter video_waiter(payment_handler_contents);
   ChipAnimationWaiter in_use_expand_waiter(indicator_chip);
-  ASSERT_EQ("success", content::EvalJs(payment_handler_contents, R"(
-              navigator.mediaDevices.getUserMedia({video: true})
-                .then(stream => {
-                  window.activeStream = stream;
-                  return 'success';
-                })
-                .catch(err => err.name);
-            )"));
+  content::ExecuteScriptAsync(payment_handler_contents, R"(
+    window.captureResult = navigator.mediaDevices.getUserMedia({video: true})
+      .then(stream => {
+        window.activeStream = stream;
+        return 'success';
+      })
+      .catch(err => err.name);
+  )");
   video_waiter.WaitForCaptureState(true);
 
   // Blocked timers should be stopped, and theme/icon reset to in-use.
@@ -2180,6 +2367,9 @@ IN_PROC_BROWSER_TEST_F(
       test_api(web_flow_controller).is_indicator_chip_collapse_timer_running());
   EXPECT_EQ(PaymentHandlerWebFlowViewController::IndicatorType::kInUse,
             test_api(web_flow_controller).indicator_type());
+
+  ASSERT_EQ("success",
+            content::EvalJs(payment_handler_contents, "window.captureResult;"));
 
   // Stop video capture and verify clean state restoration.
   ASSERT_EQ("stopped", content::EvalJs(payment_handler_contents, R"(

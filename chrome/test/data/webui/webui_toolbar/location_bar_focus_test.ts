@@ -2,13 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'chrome://webui-toolbar.top-chrome/lazy_load.js';
+import 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 import {assertEquals} from 'chrome://webui-test/chai_assert.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
-import type {LocationBarElement} from 'chrome://webui-toolbar.top-chrome/lazy_load.js';
 import {BrowserProxyImpl} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
-import type {LocationBarState} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+import type {LocationBarElement, LocationBarState} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 import {TestToolbarBrowserProxy} from './test_toolbar_browser_proxy.js';
 import type {TestToolbarUiHandler} from './test_toolbar_browser_proxy.js';
@@ -108,13 +107,16 @@ suite('LocationBarFocus', function() {
     // Default invisible outline
     assertEquals('solid', style.get('outline-style')?.toString());
     assertEquals('1px', style.get('outline-width')?.toString());
+    assertEquals('-1px', style.get('outline-offset')?.toString());
     assertEquals('rgba(0, 0, 0, 0)', style.get('outline-color')?.toString());
 
-    // Focus upgrades the outline to a 2px boundary.
+    // Focus upgrades the outline to a 2px boundary, 1px outside and 1px inside
+    // the location bar's bounds like Native.
     focusLocationBar();
     await microtasksFinished();
     assertEquals('solid', style.get('outline-style')?.toString());
     assertEquals('2px', style.get('outline-width')?.toString());
+    assertEquals('-1px', style.get('outline-offset')?.toString());
     assertEquals(crFocusOutlineColor, style.get('outline-color')?.toString());
 
     // If popup is open, the outline reverts.
@@ -150,6 +152,7 @@ suite('LocationBarFocus', function() {
     await microtasksFinished();
     assertEquals('solid', style.get('outline-style')?.toString());
     assertEquals('2px', style.get('outline-width')?.toString());
+    assertEquals('-1px', style.get('outline-offset')?.toString());
     assertEquals(crFocusOutlineColor, style.get('outline-color')?.toString());
   });
 
@@ -171,5 +174,72 @@ suite('LocationBarFocus', function() {
     assertEquals(2, uiHandler.getCallCount('onLocationBarFocusWithinChanged'));
     lastFocused = uiHandler.getArgs('onLocationBarFocusWithinChanged').at(-1);
     assertEquals(false, lastFocused);
+  });
+
+  async function focusAndResetHandler(): Promise<void> {
+    locationBar.locationBarState = initialState;
+    blurLocationBar();
+    await microtasksFinished();
+    focusLocationBar();
+    await microtasksFinished();
+    uiHandler.reset();
+  }
+
+  test('Document blur keeps DOM focus until DOM blur', async () => {
+    await focusAndResetHandler();
+
+    // Real page blur (`SetPageFocus(/*focused=*/false)`) dispatches `focusout`
+    // while keeping `shadowRoot.activeElement` set and making
+    // `document.hasFocus()` false (unlike focusing an `<iframe>`, which clears
+    // `activeElement`). Override `document.hasFocus` to catch regressions back
+    // to gating on it.
+    const originalHasFocus = document.hasFocus;
+    document.hasFocus = () => false;
+    try {
+      locationBar.$.omnibox.dispatchEvent(
+          new FocusEvent('focusout', {bubbles: true, composed: true}));
+      await microtasksFinished();
+    } finally {
+      document.hasFocus = originalHasFocus;
+    }
+
+    assertEquals(0, uiHandler.getCallCount('onLocationBarFocusWithinChanged'));
+
+    // Losing DOM focus afterward still reports false because DOM focus state
+    // stayed true across document blur.
+    blurLocationBar();
+    await microtasksFinished();
+    assertEquals(1, uiHandler.getCallCount('onLocationBarFocusWithinChanged'));
+    assertEquals(
+        false, uiHandler.getArgs('onLocationBarFocusWithinChanged').at(-1));
+  });
+
+  test('Window focus reports DOM focus lost while unfocused', async () => {
+    await focusAndResetHandler();
+
+    // Simulate Blink suppressing focusout when DOM focus moves out while the
+    // document is unfocused.
+    locationBar.addEventListener('focusout', e => {
+      e.stopImmediatePropagation();
+    }, {capture: true, once: true});
+    blurLocationBar();
+    await microtasksFinished();
+    assertEquals(0, uiHandler.getCallCount('onLocationBarFocusWithinChanged'));
+
+    window.dispatchEvent(new FocusEvent('focus'));
+    await microtasksFinished();
+    assertEquals(1, uiHandler.getCallCount('onLocationBarFocusWithinChanged'));
+    assertEquals(
+        false, uiHandler.getArgs('onLocationBarFocusWithinChanged').at(-1));
+  });
+
+  test('Window focus re-reports retained DOM focus', async () => {
+    await focusAndResetHandler();
+
+    window.dispatchEvent(new FocusEvent('focus'));
+    await microtasksFinished();
+    assertEquals(1, uiHandler.getCallCount('onLocationBarFocusWithinChanged'));
+    assertEquals(
+        true, uiHandler.getArgs('onLocationBarFocusWithinChanged').at(-1));
   });
 });

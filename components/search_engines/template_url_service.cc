@@ -715,9 +715,7 @@ bool TemplateURLService::ShowInDsePickerList(const TemplateURL* t_url) const {
   if (t_url->CreatedByRegulatoryProgram()) {
     return true;
   }
-  return t_url->prepopulate_id() > 0 &&
-         prepopulate_data_resolver_->GetPrepopulatedEngine(
-             t_url->prepopulate_id()) != nullptr;
+  return IsRegionalPrepopulatedEngine(*t_url);
 }
 
 bool TemplateURLService::ShowInActivesList(const TemplateURL* t_url) const {
@@ -1536,11 +1534,11 @@ void TemplateURLService::RepairPrepopulatedSearchEngines() {
     default_search_provider_ = nullptr;
   }
 
-  std::vector<std::unique_ptr<TemplateURLData>> prepopulated_urls =
+  TemplateURLPrepopulateData::PrepopulatedEngineVector prepopulated_engines =
       prepopulate_data_resolver_->GetPrepopulatedEngines();
-  DCHECK(!prepopulated_urls.empty());
+  CHECK(!prepopulated_engines.empty());
   ActionsFromCurrentData actions(CreateActionsFromCurrentPrepopulateData(
-      &prepopulated_urls, template_urls_, default_search_provider_,
+      prepopulated_engines, template_urls_, default_search_provider_,
       prepopulate_data_resolver_.get()));
 
   // Remove items.
@@ -1641,14 +1639,20 @@ void TemplateURLService::RemoveUserAddedTemplateURLs() {
     if (turl.get() == default_provider) {
       continue;
     }
-    if (turl->prepopulate_id() == 0 &&
-        turl->starter_pack_id() ==
-            template_url_starter_pack_data::StarterPackId::kNone &&
-        turl->policy_origin() == TemplateURLData::PolicyOrigin::kNoPolicy &&
-        turl->type() != TemplateURL::Type::OMNIBOX_API_EXTENSION &&
-        turl->type() != TemplateURL::Type::NORMAL_CONTROLLED_BY_EXTENSION) {
-      to_remove.push_back(turl.get());
+    // Keep built-in engines. Prepopulated engines from other regions (e.g.
+    // selected from the "More search engines" dialog in settings) are not
+    // built in: they were added by the user, and
+    // `RepairPrepopulatedSearchEngines()` keeps them once edited.
+    if (IsRegionalPrepopulatedEngine(*turl) ||
+        turl->starter_pack_id() !=
+            template_url_starter_pack_data::StarterPackId::kNone) {
+      continue;
     }
+    // Keep engines managed by enterprise policies or extensions.
+    if (turl->CreatedByPolicy() || IsCreatedByExtension(*turl)) {
+      continue;
+    }
+    to_remove.push_back(turl.get());
   }
 
   for (const auto* turl : to_remove) {
@@ -2371,9 +2375,8 @@ std::string TemplateURLService::GetSessionToken() {
   if (current_time > token_expiration_time_) {
     std::array<uint8_t, 12> raw_data;
     base::RandBytes(raw_data);
-    base::Base64UrlEncode(raw_data,
-                          base::Base64UrlEncodePolicy::INCLUDE_PADDING,
-                          &current_token_);
+    current_token_ = base::Base64UrlEncode(
+        raw_data, base::Base64UrlEncodePolicy::INCLUDE_PADDING);
   }
 
   // Extend expiration time another 60 seconds.
@@ -3559,6 +3562,13 @@ void TemplateURLService::MaybeSetIsActiveSearchEngines(
       }
     }
   }
+}
+
+bool TemplateURLService::IsRegionalPrepopulatedEngine(
+    const TemplateURL& template_url) const {
+  return template_url.prepopulate_id() > 0 &&
+         prepopulate_data_resolver_->GetPrepopulatedEngine(
+             template_url.prepopulate_id()) != nullptr;
 }
 
 TemplateURL* TemplateURLService::FindPrepopulatedTemplateURL(

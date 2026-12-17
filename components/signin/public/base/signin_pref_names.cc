@@ -21,10 +21,20 @@ const char kAccountInfo[] = "account_info";
 
 // Dictionary pref that contains the `AccountPreviewPreference` result when
 // offering signed-out users to sign in.
+// It contains the account selected by `ComputePreferredAccountForSignin()`
+// (see its documentation for the selection rules).
+// A value being set does not mean that a sign-in promo should be shown. It
+// only means that, if a sign-in promo is shown, this is the account to promote.
 const char kAccountPreviewPreference[] = "signin.account_preview_preference";
 
 // Dictionary pref that contains the `AccountPreviewPreference` result when
 // offering signed-in users to switch accounts.
+// It contains the secondary account selected by
+// `ComputeAccountSwitchingSelection()` (see its documentation for the
+// selection rules).
+// A value being set does not mean that an account switching promo should be
+// shown. It only means that, if an account switching promo is shown, this is
+// the account to promote.
 const char kAccountPreviewSwitchingPreference[] =
     "signin.account_preview_switching_preference";
 
@@ -70,8 +80,8 @@ const char kGaiaCookieHash[] = "gaia_cookie.hash";
 // should be converted into base::Time.
 const char kGaiaCookieChangedTime[] = "gaia_cookie.changed_time";
 
-// The last time that periodic reporting occured, to allow us to report as close
-// to once per intended interval as possible, through restarts.
+// The last time that periodic reporting occurred, to allow us to report as
+// close to once per intended interval as possible, through restarts.
 const char kGaiaCookiePeriodicReportTime[] =
     "gaia_cookie.periodic_report_time_2";
 
@@ -228,13 +238,6 @@ const char kUserCloudSigninPolicyResponseFromPolicyTestPage[] =
 // Note: this pref is only recorded when explicit signin is enabled.
 const char kExplicitBrowserSignin[] =
     "signin.signin_with_explicit_browser_signin_on";
-
-// Whether the account storage for preferences, themes and search engines is
-// enabled by default. Only set on new signins and for sync users.
-// Note: this pref is only recorded when the feature
-// `syncer::kEnablePreferencesAccountStorage` is enabled.
-const char kPrefsThemesSearchEnginesAccountStorageEnabled[] =
-    "signin.prefs_themes_search_engines_account_storage_enabled";
 
 // Boolean indicating whether the Device Bound Session Credentials should be
 // enabled. Takes precedence over the "EnableBoundSessionCredentials" feature

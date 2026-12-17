@@ -56,6 +56,11 @@
   --cr-composebox-max-height: 800px;
   --cr-composebox-text-container-padding-block-start: 0;
   --cr-composebox-voice-icon-fill-color: var(--color-sys-on-surface);
+  /* The suggestion icon is 16px and is centered under the input row's 20px
+   * icon, so it ends 2px before that icon does. Use a 14px gap, not the
+   * shared style's 12px, so that suggestion text starts where the input text
+   * does: 20px + 16px + 14px == 18px + 20px + 12px. */
+  --cr-searchbox-match-text-padding-inline-start: 14px;
   --search-animated-glif-rotation-duration: 2000ms;
 
   --color-composebox-aim-chip-hover-background: var(--color-omnibox-action-icon-hover);
@@ -166,14 +171,19 @@
   --cr-composebox-icon-container-height: 40px;
   --cr-composebox-input-padding-block: 8px;
   --text-input-inline-end-spacing: 15px;
-  --text-input-inline-start-spacing: 16px;
 }
 
 cr-composebox-aim-button {
+  --color-composebox-aim-chip-hover-background:
+      var(--color-sys-state-hover-dim-blend-protection);
   --cr-button-height: 24px;
   --cr-composebox-aim-button-icon-gap: 4px;
   --cr-composebox-aim-button-icon-inset: 6px;
   --cr-composebox-aim-button-icon-size: 16px;
+  --cr-composebox-aim-button-inactive-background:
+      var(--color-omnibox-composebox-context-entrypoint-background);
+  --cr-composebox-aim-button-inactive-color:
+      var(--color-omnibox-context-entrypoint-text);
   --cr-composebox-aim-button-leading-glyph-size: 16px;
   font-size: 12px;
   margin-block-start: 10px;
@@ -424,6 +434,37 @@ cr-composebox-tool-chip {
 
 :host(:not([is-aim-button-shown_])) #composeboxInput::part(input) {
   min-height: 44px;
+}
+
+:host(:not([is-google-chrome-branded_]):not([will-fulfill-in-aim]))
+    #composeboxInput::part(aim-icon) {
+  -webkit-mask-image: url(chrome://resources/cr_components/searchbox/icons/search_cr23_old.svg);
+}
+
+:host-context([webui-rounded-icons]):host(
+    :not([is-google-chrome-branded_]):not([will-fulfill-in-aim]))
+    #composeboxInput::part(aim-icon) {
+  -webkit-mask-image: url(chrome://resources/cr_components/searchbox/icons/search_cr23.svg);
+}
+
+:host([is-google-chrome-branded_]:not([will-fulfill-in-aim]))
+    #composeboxInput::part(aim-icon) {
+  -webkit-mask-image: none;
+  background-color: transparent;
+  background-image: url(chrome://resources/cr_components/searchbox/icons/google_g_gradient.svg);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 16px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :host([is-google-chrome-branded_]:not([will-fulfill-in-aim]))
+      #composeboxInput::part(aim-icon) {
+    -webkit-mask-image: url(chrome://resources/cr_components/searchbox/icons/google_g_cr23.svg);
+    -webkit-mask-size: 16px;
+    background-color: var(--color-searchbox-google-g-background, #fff);
+    background-image: none;
+  }
 }
 
 #voiceSearch::part(voice-stop-button) {

@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <string_view>
+
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
@@ -14,7 +16,6 @@
 #include "chrome/browser/sync/test/integration/sync_service_impl_harness.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
 #include "chrome/browser/sync/test/integration/themes_helper.h"
-#include "chrome/browser/sync/test/integration/updated_progress_marker_checker.h"
 #include "chrome/browser/themes/theme_local_data_batch_uploader.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
@@ -123,13 +124,15 @@ class ServerThemeMatchChecker
  public:
   using Matcher = testing::Matcher<sync_pb::ThemeSpecifics>;
 
-  explicit ServerThemeMatchChecker(const Matcher& matcher);
+  ServerThemeMatchChecker(fake_server::FakeServer* fake_server,
+                          const Matcher& matcher);
   ~ServerThemeMatchChecker() override;
   ServerThemeMatchChecker(const ServerThemeMatchChecker&) = delete;
   ServerThemeMatchChecker& operator=(const ServerThemeMatchChecker&) = delete;
 
   // FakeServer::Observer overrides.
-  void OnCommit(syncer::DataTypeSet committed_data_types) override;
+  void OnCommit(std::string_view committer_cache_guid,
+                syncer::DataTypeSet committed_data_types) override;
 
   // StatusChangeChecker overrides.
   bool IsExitConditionSatisfied(std::ostream* os) override;
@@ -138,12 +141,15 @@ class ServerThemeMatchChecker
   const Matcher matcher_;
 };
 
-ServerThemeMatchChecker::ServerThemeMatchChecker(const Matcher& matcher)
-    : matcher_(matcher) {}
+ServerThemeMatchChecker::ServerThemeMatchChecker(
+    fake_server::FakeServer* fake_server,
+    const Matcher& matcher)
+    : FakeServerMatchStatusChecker(fake_server), matcher_(matcher) {}
 
 ServerThemeMatchChecker::~ServerThemeMatchChecker() = default;
 
 void ServerThemeMatchChecker::OnCommit(
+    std::string_view committer_cache_guid,
     syncer::DataTypeSet committed_data_types) {
   if (committed_data_types.Has(syncer::THEMES)) {
     CheckExitCondition();
@@ -173,14 +179,7 @@ class SingleClientThemesSyncTest
     : public SyncTest,
       public testing::WithParamInterface<SyncTest::SetupSyncMode> {
  public:
-  SingleClientThemesSyncTest() : SyncTest(SINGLE_CLIENT) {
-    if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
-      // `kEnablePreferencesAccountStorage` is used to enable themes in
-      // transport mode alongside some other data types.
-      scoped_feature_list_.InitAndEnableFeature(
-          switches::kEnablePreferencesAccountStorage);
-    }
-  }
+  SingleClientThemesSyncTest() : SyncTest(SINGLE_CLIENT) {}
   ~SingleClientThemesSyncTest() override = default;
 
   bool TestUsesSelfNotifications() override { return false; }
@@ -191,9 +190,6 @@ class SingleClientThemesSyncTest
 
  protected:
   base::HistogramTester histogram_tester_;
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 INSTANTIATE_TEST_SUITE_P(,
@@ -206,18 +202,21 @@ IN_PROC_BROWSER_TEST_P(SingleClientThemesSyncTest, UploadsThemesOnInstall) {
 
   ASSERT_FALSE(UsingCustomTheme(GetProfile(0)));
   UseCustomTheme(GetProfile(0), 0);
-  EXPECT_TRUE(
-      ServerThemeMatchChecker(HasCustomThemeWithId(GetCustomTheme(0))).Wait());
+  EXPECT_TRUE(ServerThemeMatchChecker(GetFakeServer(),
+                                      HasCustomThemeWithId(GetCustomTheme(0)))
+                  .Wait());
 
   if (IsSystemThemeDistinctFromDefaultTheme(GetProfile(0))) {
     ASSERT_FALSE(UsingSystemTheme(GetProfile(0)));
     UseSystemTheme(GetProfile(0));
-    EXPECT_TRUE(ServerThemeMatchChecker(HasSystemTheme()).Wait());
+    EXPECT_TRUE(
+        ServerThemeMatchChecker(GetFakeServer(), HasSystemTheme()).Wait());
   }
 
   ASSERT_FALSE(UsingDefaultTheme(GetProfile(0)));
   UseDefaultTheme(GetProfile(0));
-  EXPECT_TRUE(ServerThemeMatchChecker(HasDefaultTheme()).Wait());
+  EXPECT_TRUE(
+      ServerThemeMatchChecker(GetFakeServer(), HasDefaultTheme()).Wait());
 }
 
 IN_PROC_BROWSER_TEST_P(SingleClientThemesSyncTest, DownloadsCustomTheme) {
@@ -241,8 +240,9 @@ IN_PROC_BROWSER_TEST_P(SingleClientThemesSyncTest, DownloadsSystemTheme) {
 
   // Set up a custom theme first, so we can then switch back to system.
   UseCustomTheme(GetProfile(0), 0);
-  ASSERT_TRUE(
-      ServerThemeMatchChecker(HasCustomThemeWithId(GetCustomTheme(0))).Wait());
+  ASSERT_TRUE(ServerThemeMatchChecker(GetFakeServer(),
+                                      HasCustomThemeWithId(GetCustomTheme(0)))
+                  .Wait());
   ASSERT_TRUE(UsingCustomTheme(GetProfile(0)));
 
   ASSERT_FALSE(UsingSystemTheme(GetProfile(0)));
@@ -255,8 +255,9 @@ IN_PROC_BROWSER_TEST_P(SingleClientThemesSyncTest, DownloadsDefaultTheme) {
 
   // Set up a custom theme first, so we can then switch back to default.
   UseCustomTheme(GetProfile(0), 0);
-  ASSERT_TRUE(
-      ServerThemeMatchChecker(HasCustomThemeWithId(GetCustomTheme(0))).Wait());
+  ASSERT_TRUE(ServerThemeMatchChecker(GetFakeServer(),
+                                      HasCustomThemeWithId(GetCustomTheme(0)))
+                  .Wait());
   ASSERT_TRUE(UsingCustomTheme(GetProfile(0)));
 
   ASSERT_FALSE(UsingDefaultTheme(GetProfile(0)));
@@ -281,7 +282,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientThemesSyncTest,
   ASSERT_TRUE(GetSyncService(0)->GetActiveDataTypes().Has(syncer::THEMES));
 
   // Local custom theme is not uploaded to the account.
-  EXPECT_TRUE(ServerThemeMatchChecker(HasDefaultTheme()).Wait());
+  EXPECT_TRUE(
+      ServerThemeMatchChecker(GetFakeServer(), HasDefaultTheme()).Wait());
   EXPECT_TRUE(UsingCustomTheme(GetProfile(0)));
 }
 
@@ -356,8 +358,9 @@ IN_PROC_BROWSER_TEST_P(SingleClientThemesSyncTest,
   // Change to a custom theme.
   UseCustomTheme(GetProfile(0), 0);
   // Custom theme is uploaded to account.
-  EXPECT_TRUE(
-      ServerThemeMatchChecker(HasCustomThemeWithId(GetCustomTheme(0))).Wait());
+  EXPECT_TRUE(ServerThemeMatchChecker(GetFakeServer(),
+                                      HasCustomThemeWithId(GetCustomTheme(0)))
+                  .Wait());
 
   // Disable syncing of themes.
   ASSERT_TRUE(
@@ -436,7 +439,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientThemesSyncTest,
 
   ASSERT_TRUE(GrayscaleThemeChecker(GetProfile(0)).Wait());
   // Local custom theme is not uploaded to the account.
-  ASSERT_TRUE(ServerThemeMatchChecker(HasGrayscaleTheme()).Wait());
+  ASSERT_TRUE(
+      ServerThemeMatchChecker(GetFakeServer(), HasGrayscaleTheme()).Wait());
   ASSERT_THAT(GetClient(0)->GetLocalDataDescriptionAndWait(syncer::THEMES),
               MatchesLocalDataDescription(
                   syncer::THEMES,
@@ -454,8 +458,9 @@ IN_PROC_BROWSER_TEST_P(SingleClientThemesSyncTest,
 
   EXPECT_TRUE(CustomThemeChecker(GetProfile(0)).Wait());
   // Local custom theme is now uploaded to the account.
-  EXPECT_TRUE(
-      ServerThemeMatchChecker(HasCustomThemeWithId(GetCustomTheme(0))).Wait());
+  EXPECT_TRUE(ServerThemeMatchChecker(GetFakeServer(),
+                                      HasCustomThemeWithId(GetCustomTheme(0)))
+                  .Wait());
 
   // Sign out.
   GetClient(0)->SignOutPrimaryAccount();
@@ -479,7 +484,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientThemesSyncTest,
 
   ASSERT_TRUE(GrayscaleThemeChecker(GetProfile(0)).Wait());
   // Local custom theme is not uploaded to the account.
-  ASSERT_TRUE(ServerThemeMatchChecker(HasGrayscaleTheme()).Wait());
+  ASSERT_TRUE(
+      ServerThemeMatchChecker(GetFakeServer(), HasGrayscaleTheme()).Wait());
   ASSERT_THAT(GetClient(0)->GetLocalDataDescriptionAndWait(syncer::THEMES),
               MatchesLocalDataDescription(
                   syncer::THEMES,
@@ -498,7 +504,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientThemesSyncTest,
 
   EXPECT_TRUE(GrayscaleThemeChecker(GetProfile(0)).Wait());
   // Local custom theme is not uploaded to the account.
-  EXPECT_TRUE(ServerThemeMatchChecker(HasGrayscaleTheme()).Wait());
+  EXPECT_TRUE(
+      ServerThemeMatchChecker(GetFakeServer(), HasGrayscaleTheme()).Wait());
   EXPECT_THAT(GetClient(0)->GetLocalDataDescriptionAndWait(syncer::THEMES),
               MatchesLocalDataDescription(
                   syncer::THEMES,
@@ -518,8 +525,9 @@ IN_PROC_BROWSER_TEST_P(SingleClientThemesSyncTest,
 
   EXPECT_TRUE(CustomThemeChecker(GetProfile(0)).Wait());
   // Local custom theme is now uploaded to the account.
-  EXPECT_TRUE(
-      ServerThemeMatchChecker(HasCustomThemeWithId(GetCustomTheme(0))).Wait());
+  EXPECT_TRUE(ServerThemeMatchChecker(GetFakeServer(),
+                                      HasCustomThemeWithId(GetCustomTheme(0)))
+                  .Wait());
 
   // Sign out.
   GetClient(0)->SignOutPrimaryAccount();
@@ -702,13 +710,15 @@ IN_PROC_BROWSER_TEST_P(SingleClientThemesSyncInSigninPendingStateTest,
   // Themes has unsynced data.
   EXPECT_TRUE(HasUnsyncedThemeData());
   // Server still has the old theme.
-  ASSERT_TRUE(ServerThemeMatchChecker(HasGrayscaleTheme()).Wait());
+  ASSERT_TRUE(
+      ServerThemeMatchChecker(GetFakeServer(), HasGrayscaleTheme()).Wait());
 
   // Resolve sign-in pending state.
   ASSERT_TRUE(GetClient(0)->ExitSignInPendingStateForPrimaryAccount());
   ASSERT_TRUE(UsingCustomTheme(GetProfile(0)));
-  ASSERT_TRUE(
-      ServerThemeMatchChecker(HasCustomThemeWithId(GetCustomTheme(0))).Wait());
+  ASSERT_TRUE(ServerThemeMatchChecker(GetFakeServer(),
+                                      HasCustomThemeWithId(GetCustomTheme(0)))
+                  .Wait());
 }
 
 IN_PROC_BROWSER_TEST_P(SingleClientThemesSyncInSigninPendingStateTest,
@@ -748,13 +758,15 @@ IN_PROC_BROWSER_TEST_P(SingleClientThemesSyncInSigninPendingStateTest,
   // Themes has unsynced data.
   EXPECT_TRUE(HasUnsyncedThemeData());
   // Server still has the old theme.
-  ASSERT_TRUE(ServerThemeMatchChecker(HasGrayscaleTheme()).Wait());
+  ASSERT_TRUE(
+      ServerThemeMatchChecker(GetFakeServer(), HasGrayscaleTheme()).Wait());
 
   // Resolve sign-in pending state.
   ASSERT_TRUE(GetClient(0)->ExitSignInPendingStateForPrimaryAccount());
   ASSERT_TRUE(UsingCustomTheme(GetProfile(0)));
-  ASSERT_TRUE(
-      ServerThemeMatchChecker(HasCustomThemeWithId(GetCustomTheme(0))).Wait());
+  ASSERT_TRUE(ServerThemeMatchChecker(GetFakeServer(),
+                                      HasCustomThemeWithId(GetCustomTheme(0)))
+                  .Wait());
 
   // Sign out.
   GetClient(0)->SignOutPrimaryAccount();

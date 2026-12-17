@@ -656,15 +656,18 @@ void FileSelectHelper::RunFileChooser(
     content::RenderFrameHost* render_frame_host,
     scoped_refptr<content::FileSelectListener> listener,
     const FileChooserParams& params) {
-  // An actor task acting on this tab may have staged files for upload, in
-  // which case the request is answered with those files and no file picker is
-  // shown.
+  // An actor task acting on this tab may handle the chooser request (either
+  // answering it with staged files or suppressing it while controlling the
+  // tab), in which case no file picker is shown.
   if (actor::MaybeInterceptFileChooser(*render_frame_host, listener, params)) {
     return;
   }
 
   Profile* profile = Profile::FromBrowserContext(
       render_frame_host->GetProcess()->GetBrowserContext());
+  // Top Chrome WebUIs can share TopChromeWebUIProfile across users and must
+  // not open a renderer file chooser directly.
+  CHECK(!profile->IsTopChromeWebUIProfile());
 
   // FileSelectHelper will keep itself alive until it sends the result
   // message.
@@ -681,6 +684,7 @@ void FileSelectHelper::EnumerateDirectory(
     scoped_refptr<content::FileSelectListener> listener,
     const base::FilePath& path) {
   Profile* profile = Profile::FromBrowserContext(tab->GetBrowserContext());
+  CHECK(!profile->IsTopChromeWebUIProfile());
   // FileSelectHelper will keep itself alive until it sends the result
   // message.
   scoped_refptr<FileSelectHelper> file_select_helper(

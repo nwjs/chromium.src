@@ -28,6 +28,7 @@ import android.graphics.Bitmap;
 
 import androidx.annotation.DrawableRes;
 
+import org.jni_zero.JniUniquePtr;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -43,29 +44,28 @@ import org.robolectric.shadow.api.Shadow;
 import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.chrome.browser.locale.LocaleManager;
 import org.chromium.chrome.browser.locale.LocaleManagerDelegate;
+import org.chromium.chrome.browser.omnibox.SearchEngineService.NativeSearchEngineServiceAndroid;
 import org.chromium.chrome.browser.omnibox.SearchEngineService.SearchEngineIconObserver;
 import org.chromium.chrome.browser.omnibox.SearchEngineService.SearchEngineNameObserver;
 import org.chromium.chrome.browser.omnibox.status.StatusProperties.StatusIconResource;
-import org.chromium.chrome.browser.omnibox.suggestions.CachedZeroSuggestionsManager;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.search_engines.SearchEngineType;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
 import org.chromium.chrome.browser.ui.favicon.FaviconHelper;
 import org.chromium.chrome.browser.ui.favicon.FaviconHelper.FaviconImageCallback;
 import org.chromium.components.image_fetcher.ImageFetcher;
-import org.chromium.components.metrics.OmniboxEventProtosIntDef.PageClassification;
-import org.chromium.components.omnibox.AutocompleteResult;
 import org.chromium.components.omnibox.OmniboxCapabilities;
-import org.chromium.components.omnibox.OmniboxFeatureList;
 import org.chromium.components.omnibox.OmniboxFeatures;
 import org.chromium.components.search_engines.AiModeButtonUiConfig;
 import org.chromium.components.search_engines.StarterPackId;
 import org.chromium.components.search_engines.TemplateUrl;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.url.GURL;
+
+import java.io.ByteArrayOutputStream;
 
 /** Unit tests for {@link SearchEngineService}. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -89,6 +89,8 @@ public class SearchEngineServiceUnitTest {
     @Mock private SearchEngineNameObserver mHintTextObserver;
     @Mock private SearchEngineIconObserver mEngineIconObserver;
     @Mock private SearchEngineService.Natives mSearchEngineServiceNatives;
+    @Mock private JniUniquePtr<NativeSearchEngineServiceAndroid> mNativeSearchEngineServiceAndroid;
+
     private Context mContext;
     private Bitmap mBitmap;
 
@@ -100,7 +102,10 @@ public class SearchEngineServiceUnitTest {
 
         lenient().doReturn(true).when(mProfile).isNativeInitialized();
         SearchEngineServiceJni.setInstanceForTesting(mSearchEngineServiceNatives);
-        lenient().doReturn(1L).when(mSearchEngineServiceNatives).init(any(), any());
+        lenient()
+                .doReturn(mNativeSearchEngineServiceAndroid)
+                .when(mSearchEngineServiceNatives)
+                .init(any(), any());
         TemplateUrlServiceFactory.setInstanceForTesting(mTemplateUrlService);
         lenient().doReturn("keyword").when(mTemplateUrl).getKeyword();
         lenient().doReturn(TEMPLATE_URL).when(mTemplateUrl).getURL();
@@ -201,88 +206,7 @@ public class SearchEngineServiceUnitTest {
         doReturn(shortName).when(mTemplateUrl).getShortName();
     }
 
-    private void verifyPersistedSearchEngine(String keyword) {
-        var dseMetadata = CachedZeroSuggestionsManager.readSearchEngineMetadata();
-        assertEquals(keyword, dseMetadata.keyword);
-    }
-
-    private void saveSearchEngineSpecificDataToCache() {
-        CachedZeroSuggestionsManager.saveToCache(
-                PageClassification.ANDROID_SEARCH_WIDGET, AutocompleteResult.fromCache(null, null));
-    }
-
-    private void verifyNoSearchEngineSpecificDataInCache() {
-        assertFalse(
-                ContextUtils.getAppSharedPreferences()
-                        .contains(
-                                "omnibox:cached_suggestions:"
-                                        + PageClassification.ANDROID_SEARCH_WIDGET));
-    }
-
-    private void verifySearchEngineSpecificDataRetainedInCache() {
-        assertTrue(
-                ContextUtils.getAppSharedPreferences()
-                        .contains(
-                                "omnibox:cached_suggestions:"
-                                        + PageClassification.ANDROID_SEARCH_WIDGET));
-    }
-
     @Test
-    @EnableFeatures(OmniboxFeatureList.SERVE_JAVA_CACHED_ZERO_SUGGEST)
-    public void onTemplateUrlServiceChanged_newTemplateUrl_noPreviousEngine() {
-        {
-            // To Google
-            saveSearchEngineSpecificDataToCache();
-            configureSearchEngine("google", "Google");
-            new SearchEngineService(mProfile, mFaviconHelper, mImageFetcher);
-            verifyPersistedSearchEngine("google");
-            verifyNoSearchEngineSpecificDataInCache();
-        }
-
-        {
-            // To Non-Google
-            saveSearchEngineSpecificDataToCache();
-            configureSearchEngine("engine", "Some Engine");
-            new SearchEngineService(mProfile, mFaviconHelper, mImageFetcher);
-            verifyPersistedSearchEngine("engine");
-            verifyNoSearchEngineSpecificDataInCache();
-        }
-    }
-
-    @Test
-    @EnableFeatures(OmniboxFeatureList.SERVE_JAVA_CACHED_ZERO_SUGGEST)
-    public void onTemplateUrlServiceChanged_newTemplateUrl_withDifferentPreviousEngine() {
-        {
-            // To Google
-            configureSearchEngine("engine", "Some Engine");
-            var searchEngineService =
-                    new SearchEngineService(mProfile, mFaviconHelper, mImageFetcher);
-
-            // Make an update
-            saveSearchEngineSpecificDataToCache();
-            configureSearchEngine("google", "Google");
-            searchEngineService.onTemplateURLServiceChanged();
-            verifyPersistedSearchEngine("google");
-            verifyNoSearchEngineSpecificDataInCache();
-        }
-
-        {
-            // To Non-Google
-            configureSearchEngine("google", "Google");
-            var searchEngineService =
-                    new SearchEngineService(mProfile, mFaviconHelper, mImageFetcher);
-
-            // Make an update
-            saveSearchEngineSpecificDataToCache();
-            configureSearchEngine("engine", "Some Engine");
-            searchEngineService.onTemplateURLServiceChanged();
-            verifyPersistedSearchEngine("engine");
-            verifyNoSearchEngineSpecificDataInCache();
-        }
-    }
-
-    @Test
-    @EnableFeatures(OmniboxFeatureList.SERVE_JAVA_CACHED_ZERO_SUGGEST)
     public void onTemplateUrlServiceChanged_newTemplateUrl_withSamePreviousEngine() {
         {
             // Google to Google
@@ -296,11 +220,8 @@ public class SearchEngineServiceUnitTest {
             clearInvocations(mHintTextObserver);
 
             // Make an update
-            saveSearchEngineSpecificDataToCache();
             configureSearchEngine("google", "Google");
             searchEngineService.onTemplateURLServiceChanged();
-            verifyPersistedSearchEngine("google");
-            verifySearchEngineSpecificDataRetainedInCache();
 
             // Verify observer not notified if engine name didn't change.
             verify(mHintTextObserver, never()).onSearchEngineNameChanged();
@@ -317,11 +238,8 @@ public class SearchEngineServiceUnitTest {
             clearInvocations(mHintTextObserver);
 
             // Make an update
-            saveSearchEngineSpecificDataToCache();
             configureSearchEngine("engine", "Another Engine");
             searchEngineService.onTemplateURLServiceChanged();
-            verifyPersistedSearchEngine("engine");
-            verifySearchEngineSpecificDataRetainedInCache();
 
             // Verify observer notified of name change.
             verify(mHintTextObserver).onSearchEngineNameChanged();
@@ -338,11 +256,8 @@ public class SearchEngineServiceUnitTest {
             clearInvocations(mHintTextObserver);
 
             // Make an update
-            saveSearchEngineSpecificDataToCache();
             configureSearchEngine("engine", null);
             searchEngineService.onTemplateURLServiceChanged();
-            verifyPersistedSearchEngine("engine");
-            verifySearchEngineSpecificDataRetainedInCache();
 
             // Verify observer notified.
             verify(mHintTextObserver).onSearchEngineNameChanged();
@@ -665,7 +580,11 @@ public class SearchEngineServiceUnitTest {
                         .getDimensionPixelSize(R.dimen.omnibox_search_engine_logo_composed_size);
         var expectedParams =
                 ImageFetcher.Params.create(
-                        faviconUrl, ImageFetcher.OMNIBOX_UMA_CLIENT_NAME, iconSizePx, iconSizePx);
+                        faviconUrl,
+                        ImageFetcher.OMNIBOX_UMA_CLIENT_NAME,
+                        SearchEngineService.TRAFFIC_ANNOTATION,
+                        iconSizePx,
+                        iconSizePx);
         verify(mImageFetcher).fetchImage(eq(expectedParams), mImageFetcherCallbackCaptor.capture());
         mImageFetcherCallbackCaptor.getValue().onResult(mBitmap);
         assertEquals(
@@ -727,7 +646,7 @@ public class SearchEngineServiceUnitTest {
         var searchEngineService = new SearchEngineService(mProfile, mFaviconHelper, mImageFetcher);
         searchEngineService.destroy();
 
-        verify(mSearchEngineServiceNatives).destroy(1L);
+        verify(mNativeSearchEngineServiceAndroid).destroy();
         verify(mImageFetcher).destroy();
     }
 
@@ -757,5 +676,86 @@ public class SearchEngineServiceUnitTest {
         assertEquals(
                 new StatusIconResource(expectedIconRes, 0),
                 searchEngineService.getAiModeButtonIconSupplier().get());
+    }
+
+    @Test
+    public void onTemplateUrlServiceChanged_unchangedDseSkipsFaviconRetrieval() {
+        SearchEngineService.setIsChromeBrandedForTesting(true);
+        doReturn(createTestPngBytes()).when(mTemplateUrl).getBuiltInSearchEngineIconPngBytes();
+        var searchEngineService = new SearchEngineService(mProfile, mFaviconHelper, mImageFetcher);
+        RobolectricUtil.runAllBackgroundAndUi();
+        searchEngineService.addIconObserver(mEngineIconObserver);
+        clearInvocations(mTemplateUrl, mFaviconHelper, mEngineIconObserver);
+
+        searchEngineService.onTemplateURLServiceChanged();
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        verify(mTemplateUrl, never()).getBuiltInSearchEngineIconPngBytes();
+        verify(mFaviconHelper, never())
+                .getLocalFaviconImageForURL(any(), any(), anyInt(), anyBoolean(), any());
+        verify(mEngineIconObserver, never()).onSearchEngineIconChanged(any());
+    }
+
+    @Test
+    public void retrieveFavicon_brandedBuiltInIconDecodedOffUiThreadAndCached() {
+        SearchEngineService.setIsChromeBrandedForTesting(true);
+        doReturn(createTestPngBytes()).when(mTemplateUrl).getBuiltInSearchEngineIconPngBytes();
+        var searchEngineService = new SearchEngineService(mProfile, mFaviconHelper, mImageFetcher);
+        searchEngineService.addIconObserver(mEngineIconObserver);
+        verify(mEngineIconObserver).onSearchEngineIconChanged(null);
+
+        RobolectricUtil.runAllBackgroundAndUi();
+        verify(mEngineIconObserver).onSearchEngineIconChanged(isNotNull());
+
+        clearInvocations(mTemplateUrl);
+        searchEngineService.retrieveFavicon(mTemplateUrl, mStarterPackCallback);
+        verify(mTemplateUrl, never()).getBuiltInSearchEngineIconPngBytes();
+        verify(mStarterPackCallback).onResult(isNotNull());
+    }
+
+    @Test
+    public void onTemplateUrlServiceChanged_discardsStaleAsyncBrandedIcon() {
+        SearchEngineService.setIsChromeBrandedForTesting(true);
+        doReturn(createTestPngBytes()).when(mTemplateUrl).getBuiltInSearchEngineIconPngBytes();
+        var searchEngineService = new SearchEngineService(mProfile, mFaviconHelper, mImageFetcher);
+        searchEngineService.addIconObserver(mEngineIconObserver);
+        clearInvocations(mEngineIconObserver);
+
+        configureSearchEngine("google", "Google");
+        doReturn(null).when(mTemplateUrl).getBuiltInSearchEngineIconPngBytes();
+        searchEngineService.onTemplateURLServiceChanged();
+        verify(mEngineIconObserver)
+                .onSearchEngineIconChanged(
+                        new StatusIconResource(R.drawable.ic_logo_googleg_20dp, 0));
+
+        clearInvocations(mEngineIconObserver);
+        RobolectricUtil.runAllBackgroundAndUi();
+        verify(mEngineIconObserver, never()).onSearchEngineIconChanged(any());
+    }
+
+    @Test
+    public void onTemplateUrlServiceChanged_retriesWhenFaviconMissing() {
+        var searchEngineService = new SearchEngineService(mProfile, mFaviconHelper, mImageFetcher);
+        verify(mFaviconHelper)
+                .getLocalFaviconImageForURL(any(), any(), anyInt(), anyBoolean(), any());
+        mCallbackCaptor.getValue().onFaviconAvailable(null, new GURL(LOGO_URL));
+
+        clearInvocations(mFaviconHelper);
+        searchEngineService.onTemplateURLServiceChanged();
+        verify(mFaviconHelper)
+                .getLocalFaviconImageForURL(any(), any(), anyInt(), anyBoolean(), any());
+        mCallbackCaptor.getValue().onFaviconAvailable(mBitmap, new GURL(LOGO_URL));
+
+        clearInvocations(mFaviconHelper);
+        searchEngineService.onTemplateURLServiceChanged();
+        verify(mFaviconHelper, never())
+                .getLocalFaviconImageForURL(any(), any(), anyInt(), anyBoolean(), any());
+    }
+
+    private static byte[] createTestPngBytes() {
+        Bitmap bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+        return out.toByteArray();
     }
 }

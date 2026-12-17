@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/command_line.h"
 #include "base/containers/flat_set.h"
 #include "base/files/file_util.h"
@@ -54,6 +55,7 @@
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/common/pref_names.h"
 #include "components/enterprise/buildflags/buildflags.h"
+#include "components/enterprise/isolated_mode/isolated_mode_features.h"
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/policy/core/common/management/management_service.h"
 #include "components/prefs/pref_service.h"
@@ -163,6 +165,24 @@ base::TimeDelta kOffstoreFileDataCollectionDurationLimitSeconds =
 // Interval for generating and send extension telemetry for enterprise
 base::TimeDelta kExtensionTelemetryEnterpriseReportingIntervalSeconds =
     base::Seconds(300);
+
+// Shorter interval for enterprise extension telemetry. See
+// `GetEnterpriseReportingInterval()`.
+base::TimeDelta kExtensionTelemetryEnterpriseShortReportingIntervalSeconds =
+    base::Seconds(30);
+
+// Returns how often enterprise extension telemetry reports are sent for
+// `profile`. Enterprise Isolated Mode sessions are often short, and enterprise
+// signals aren't persisted, so use the short interval to send them before the
+// profile is destroyed.
+base::TimeDelta GetEnterpriseReportingInterval(const Profile& profile) {
+  if (profile.IsEnterpriseIsolatedModeProfile() ||
+      base::FeatureList::IsEnabled(
+          kExtensionTelemetryEnterpriseShortReportingInterval)) {
+    return kExtensionTelemetryEnterpriseShortReportingIntervalSeconds;
+  }
+  return kExtensionTelemetryEnterpriseReportingIntervalSeconds;
+}
 #endif
 
 void RecordWhenFileWasPersisted(bool persisted_at_write_interval) {
@@ -229,15 +249,29 @@ void RecordCollectionDuration(base::TimeDelta duration) {
       "SafeBrowsing.ExtensionTelemetry.FileData.CollectionDuration", duration);
 }
 
-void RecordSignalTypeForEnterprise(ExtensionSignalType signal_type) {
-  base::UmaHistogramEnumeration(
-      "SafeBrowsing.ExtensionTelemetry.Enterprise.Signals.SignalType",
-      signal_type);
+// Enterprise Isolated Mode is recorded separately from regular profiles.
+constexpr char kEnterpriseSignalTypeHistogram[] =
+    "SafeBrowsing.ExtensionTelemetry.Enterprise.Signals.SignalType";
+constexpr char kEnterpriseSignalTypeIsolatedHistogram[] =
+    "SafeBrowsing.ExtensionTelemetry.Enterprise.Signals.SignalType.Isolated";
+constexpr char kEnterpriseReportSizeHistogram[] =
+    "SafeBrowsing.ExtensionTelemetry.Enterprise.ReportSize";
+constexpr char kEnterpriseReportSizeIsolatedHistogram[] =
+    "SafeBrowsing.ExtensionTelemetry.Enterprise.ReportSize.Isolated";
+
+void RecordSignalTypeForEnterprise(ExtensionSignalType signal_type,
+                                   const Profile& profile) {
+  base::UmaHistogramEnumeration(profile.IsEnterpriseIsolatedModeProfile()
+                                    ? kEnterpriseSignalTypeIsolatedHistogram
+                                    : kEnterpriseSignalTypeHistogram,
+                                signal_type);
 }
 
-void RecordEnterpriseReportSize(size_t size) {
-  base::UmaHistogramCounts1M(
-      "SafeBrowsing.ExtensionTelemetry.Enterprise.ReportSize", size);
+void RecordEnterpriseReportSize(size_t size, const Profile& profile) {
+  base::UmaHistogramCounts1M(profile.IsEnterpriseIsolatedModeProfile()
+                                 ? kEnterpriseReportSizeIsolatedHistogram
+                                 : kEnterpriseReportSizeHistogram,
+                             size);
 }
 
 static_assert(std::to_underlying(extensions::Manifest::Type::kNumLoadTypes) ==
@@ -459,6 +493,25 @@ ExtensionTelemetryService* ExtensionTelemetryService::Get(Profile* profile) {
       profile);
 }
 
+// static
+ExtensionTelemetryService* ExtensionTelemetryService::GetForSignal(
+    content::BrowserContext* caller,
+    content::BrowserContext* target) {
+  CHECK(caller);
+  // Signals acting on an Isolated Mode target go only to that profile's
+  // service. Never fall back to the caller's service.
+  if (target &&
+      enterprise_isolated_mode::IsExtensionTelemetryEnabledInIsolatedMode()) {
+    Profile* target_profile = Profile::FromBrowserContext(target);
+    if (target_profile->IsEnterpriseIsolatedModeProfile()) {
+      return Get(target_profile);
+    }
+  }
+  // Everything else is attributed to the caller, as before. This includes
+  // Isolated Mode callers without a target (e.g. split mode extensions).
+  return Get(Profile::FromBrowserContext(caller));
+}
+
 ExtensionTelemetryService::ExtensionTelemetryService(
     Profile* profile,
     scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory)
@@ -651,13 +704,8 @@ void ExtensionTelemetryService::SetEnabledForEnterprise(bool enable) {
       SetUpOffstoreFileDataCollection();
 
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
-      base::TimeDelta interval =
-          base::FeatureList::IsEnabled(
-              kExtensionTelemetryEnterpriseShortReportingInterval)
-              ? base::Seconds(30)
-              : kExtensionTelemetryEnterpriseReportingIntervalSeconds;
       enterprise_timer_.Start(
-          FROM_HERE, interval, this,
+          FROM_HERE, GetEnterpriseReportingInterval(*profile_), this,
           &ExtensionTelemetryService::CreateAndSendEnterpriseReport);
 #endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
     } else {
@@ -723,7 +771,7 @@ void ExtensionTelemetryService::AddSignal(
 
   if (enterprise_enabled_ &&
       enterprise_signal_subscribers_.contains(signal_type)) {
-    RecordSignalTypeForEnterprise(signal_type);
+    RecordSignalTypeForEnterprise(signal_type, *profile_);
     AddSignalHelper(*signal, enterprise_extension_store_,
                     enterprise_signal_subscribers_);
   }
@@ -837,7 +885,7 @@ void ExtensionTelemetryService::CreateAndSendEnterpriseReport() {
   std::unique_ptr<ExtensionTelemetryReportRequest> enterprise_report =
       CreateReportForEnterprise();
   if (enterprise_report) {
-    RecordEnterpriseReportSize(enterprise_report->ByteSizeLong());
+    RecordEnterpriseReportSize(enterprise_report->ByteSizeLong(), *profile_);
 #if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
     GetExtensionTelemetryEventRouter(profile_)->UploadTelemetryReport(
         std::move(enterprise_report));
@@ -1557,34 +1605,32 @@ void ExtensionTelemetryService::SetUpSignalProcessorsAndSubscribersForESB() {
 
   // Create subscriber lists for each telemetry signal type.
   // Map the signal processors to the signals that they consume.
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
-      subscribers_for_cookies_get = {
-          signal_processors_[ExtensionSignalType::kCookiesGet].get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>> subscribers_for_cookies_get = {
+      signal_processors_[ExtensionSignalType::kCookiesGet].get()};
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       subscribers_for_cookies_get_all = {
           signal_processors_[ExtensionSignalType::kCookiesGetAll].get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       subscribers_for_declarative_net_request_action = {
           signal_processors_[ExtensionSignalType::kDeclarativeNetRequestAction]
               .get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       subscribers_for_declarative_net_request = {
           signal_processors_[ExtensionSignalType::kDeclarativeNetRequest]
               .get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       subscribers_for_password_reuse = {
           signal_processors_[ExtensionSignalType::kPotentialPasswordTheft]
               .get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       subscribers_for_remote_host_contacted = {
           signal_processors_[ExtensionSignalType::kRemoteHostContacted].get(),
           signal_processors_[ExtensionSignalType::kPotentialPasswordTheft]
               .get()};
 
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
-      subscribers_for_tabs_api = {
-          signal_processors_[ExtensionSignalType::kTabsApi].get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>> subscribers_for_tabs_api = {
+      signal_processors_[ExtensionSignalType::kTabsApi].get()};
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       subscribers_for_tabs_execute_script = {
           signal_processors_[ExtensionSignalType::kTabsExecuteScript].get()};
 
@@ -1633,26 +1679,26 @@ void ExtensionTelemetryService::
 
   // Create subscriber lists for each telemetry signal type.
   // Map the signal processors to the signals that they consume.
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       enterprise_subscribers_for_cookies_get = {
           enterprise_signal_processors_[ExtensionSignalType::kCookiesGet]
               .get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       enterprise_subscribers_for_cookies_get_all = {
           enterprise_signal_processors_[ExtensionSignalType::kCookiesGetAll]
               .get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       enterprise_subscribers_for_remote_host_contacted = {
           enterprise_signal_processors_
               [ExtensionSignalType::kRemoteHostContacted]
                   .get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       enterprise_subscribers_for_tabs_api = {
           enterprise_signal_processors_[ExtensionSignalType::kTabsApi].get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       enterprise_subscribers_for_dom_access = {
           enterprise_signal_processors_[ExtensionSignalType::kDOMAccess].get()};
-  std::vector<raw_ptr<ExtensionSignalProcessor, VectorExperimental>>
+  std::vector<raw_ptr<ExtensionSignalProcessor>>
       enterprise_subscribers_for_script_injection = {
           enterprise_signal_processors_[ExtensionSignalType::kScriptInjection]
               .get()};
@@ -1881,6 +1927,12 @@ void ExtensionTelemetryService::UpdateDOMActivityLoggingState() {
         std::make_unique<ActivityLogIngester>(profile_, this);
   } else if (!dom_telemetry_enabled && activity_log_ingester_) {
     activity_log_ingester_.reset();
+  }
+
+  // Only the regular profile's service registers the synthetic trial, so an
+  // Off-The-Record service can't overwrite its group.
+  if (profile_->IsOffTheRecord()) {
+    return;
   }
 
   auto* management_service =

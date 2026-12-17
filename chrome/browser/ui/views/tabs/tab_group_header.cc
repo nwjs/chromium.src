@@ -5,6 +5,7 @@
 #include "chrome/browser/ui/views/tabs/tab_group_header.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -29,21 +30,24 @@
 #include "chrome/browser/ui/tabs/tab_group_attention_indicator.h"
 #include "chrome/browser/ui/tabs/tab_group_data.h"
 #include "chrome/browser/ui/tabs/tab_group_features.h"
+#include "chrome/browser/ui/tabs/tab_group_strings.h"
 #include "chrome/browser/ui/tabs/tab_style.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.h"
 #include "chrome/browser/ui/views/tabs/common/tab_group_style.h"
 #include "chrome/browser/ui/views/tabs/common/tab_group_unfocus_button.h"
-#include "chrome/browser/ui/views/tabs/groups/tab_group_accessibility.h"
 #include "chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_tracker.h"
 #include "chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.h"
 #include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
+#include "chrome/browser/ui/views/tabs/tab.h"
 #include "chrome/browser/ui/views/tabs/tab_group_style_views.h"
 #include "chrome/browser/ui/views/tabs/tab_group_underline.h"
 #include "chrome/browser/ui/views/tabs/tab_slot_controller.h"
 #include "chrome/browser/ui/views/tabs/tab_slot_view.h"
 #include "chrome/browser/ui/views/tabs/tab_strip.h"
 #include "chrome/browser/ui/views/tabs/tab_strip_controller.h"
+#include "chrome/browser/ui/views/tabs/tab_style_views.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/data_sharing/public/features.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
@@ -61,8 +65,10 @@
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/geometry/insets.h"
+#include "ui/gfx/geometry/rrect_f.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/geometry/skia_conversions.h"
+#include "ui/gfx/range/range.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/background.h"
 #include "ui/views/border.h"
@@ -157,11 +163,9 @@ class TabGroupHighlightPathGenerator : public views::HighlightPathGenerator {
       const TabGroupHighlightPathGenerator&) = delete;
 
   // views::HighlightPathGenerator:
-  SkPath GetHighlightPath(const views::View* view) override {
-    return SkPath::RRect(SkRRect::MakeRectXY(
-        gfx::RectToSkRect(view->GetLocalBounds()),
-        style_->GetHighlightPathGeneratorCornerRadius(title_),
-        style_->GetHighlightPathGeneratorCornerRadius(title_)));
+  std::optional<gfx::RRectF> GetRoundRect(const gfx::RectF& rect) override {
+    return gfx::RRectF(rect,
+                       style_->GetHighlightPathGeneratorCornerRadii(title_));
   }
 
  private:
@@ -265,6 +269,16 @@ void TabGroupHeader::Init(const tab_groups::TabGroupId& group) {
   GetViewAccessibility().SetIsEditable(true);
   title_chip_->GetViewAccessibility().SetRole(ax::mojom::Role::kTabList);
   title_chip_->GetViewAccessibility().SetIsEditable(true);
+}
+
+void TabGroupHeader::OnPaint(gfx::Canvas* canvas) {
+  TabSlotView::OnPaint(canvas);
+  // Like a tab, and unlike the unified TabGroupHeaderView, the header's bounds
+  // cover its whole slot including the overlap with its neighbors (see
+  // GetDesiredWidth()), so they can be used to place the separators directly.
+  HorizontalTabStyleViews::PaintSeparators(canvas, this, bounds(),
+                                           GetSeparatorOpacities(),
+                                           /*stroke_thickness=*/0);
 }
 
 bool TabGroupHeader::OnKeyPressed(const ui::KeyEvent& event) {
@@ -593,13 +607,13 @@ void TabGroupHeader::VisualsChanged() {
         tab_slot_controller_->GetGroupColorId(tab_group_id), is_ephemeral_);
     unfocus_chip_->UpdateAccessibleName();
     if (is_focused) {
-      const gfx::Point origin = TabGroupStyle::GetTitleChipOffset(std::nullopt);
-      const int chip_height = GetChipHeight();
+      const gfx::Point origin = TabGroupStyle::GetHeaderOffset(std::nullopt);
+      const int unfocus_height = TabGroupStyle::GetUnfocusButtonHeight();
       const int unfocus_width =
-          unfocus_chip_->GetPreferredSize(views::SizeBounds({}, chip_height))
+          unfocus_chip_->GetPreferredSize(views::SizeBounds({}, unfocus_height))
               .width();
       unfocus_chip_->SetBounds(origin.x(), GetChipY(), unfocus_width,
-                               chip_height);
+                               unfocus_height);
     }
   }
 
@@ -644,6 +658,56 @@ bool TabGroupHeader::ShouldShowAttentionIndicator() const {
                               ->GetHasAttention();
 }
 
+TabStyle::SeparatorOpacities TabGroupHeader::GetSeparatorOpacitiesForTesting()
+    const {
+  return GetSeparatorOpacities();
+}
+
+TabStyle::SeparatorOpacities TabGroupHeader::GetSeparatorOpacities() const {
+  if (!group().has_value()) {
+    return {};
+  }
+  const tab_groups::TabGroupId group_id = group().value();
+  // A group in focus mode is always shown expanded.
+  const bool is_focused =
+      is_ephemeral_ || tab_slot_controller_->GetFocusedGroup() == group_id;
+  bool is_collapsed =
+      !is_focused && tab_slot_controller_->IsGroupCollapsed(group_id);
+  const bool is_dragging = !GetVisible() || dragging();
+
+  // Find the tab following this group in the model. It only affects the
+  // separator of a collapsed group, so skip the lookup otherwise.
+  const TabStyleViewDelegate* adjacent_tab = nullptr;
+  if (const TabGroup* tab_group =
+          is_collapsed ? tab_slot_controller_->GetTabGroup(group_id)
+                       : nullptr) {
+    const gfx::Range tabs = tab_group->ListTabs();
+    // While the collapse animation runs, the group's tabs shrink and stay
+    // visible until TabContainer::SetTabSlotVisibility() hides each of them
+    // once it reaches its minimum width. Tabs can reach it at different times
+    // so treat the group as expanded while any of its tabs is visible.
+    for (size_t i = tabs.start(); i < tabs.end(); ++i) {
+      if (const Tab* tab = tab_slot_controller_->tab_at(static_cast<int>(i));
+          tab && tab->GetVisible()) {
+        is_collapsed = false;
+        break;
+      }
+    }
+    const int next_index = static_cast<int>(tabs.end());
+    if (is_collapsed && !tabs.is_empty() &&
+        next_index < tab_slot_controller_->GetTabCount()) {
+      if (const Tab* next_tab = tab_slot_controller_->tab_at(next_index);
+          next_tab && next_tab->tab_style_views()) {
+        adjacent_tab = next_tab->tab_style_views()->delegate();
+      }
+    }
+  }
+
+  return TabGroupStyle::GetSeparatorOpacities(
+      is_collapsed, is_dragging, tab_slot_controller_->GetTabCount(),
+      adjacent_tab);
+}
+
 std::u16string_view TabGroupHeader::GetTitleTextForTesting() const {
   CHECK(title_);
   return title_->GetText();
@@ -658,12 +722,11 @@ int TabGroupHeader::GetChipHeight() const {
   const bool is_focused =
       is_ephemeral_ ||
       tab_slot_controller_->GetFocusedGroup() == group().value();
-  return is_focused ? TabGroupStyle::GetFocusedChipHeight()
-                    : TabGroupStyle::GetEmptyChipSize();
+  return TabGroupStyle::GetHeaderHeight(is_focused);
 }
 
 int TabGroupHeader::GetChipY() const {
-  return TabGroupStyle::GetTitleChipOffset(GetChipHeight()).y();
+  return TabGroupStyle::GetHeaderOffset(GetChipHeight()).y();
 }
 
 bool TabGroupHeader::ShouldShowHeaderIcon() const {
@@ -765,22 +828,19 @@ void TabGroupHeader::CreateHeaderWithoutTitle() {
   const int chip_height = GetChipHeight();
   const int chip_y = GetChipY();
   const int empty_width = chip_height;
-  const gfx::Point empty_origin =
-      TabGroupStyle::GetTitleChipOffset(std::nullopt);
+  const gfx::Point empty_origin = TabGroupStyle::GetHeaderOffset(std::nullopt);
 
   const bool is_focused =
       is_ephemeral_ ||
       tab_slot_controller_->GetFocusedGroup() == group().value();
-  const float radius = is_focused ? TabGroupStyle::GetFocusedChipCornerRadius()
-                                  : TabGroupStyle::GetChipCornerRadius();
-  const gfx::RoundedCornersF radii =
-      is_focused ? gfx::RoundedCornersF(2.0f, radius, radius, 2.0f)
-                 : gfx::RoundedCornersF(radius);
 
   title_chip_->SetBounds(empty_origin.x() + GetUnfocusChipWidthWithGap(),
                          chip_y, empty_width, chip_height);
   title_chip_->SetBackground(
-      is_focused ? views::CreateRoundedRectBackground(color_, radii)
+      is_focused ? views::CreateRoundedRectBackground(
+                       color_, TabGroupStyle::GetHeaderCornerRadii(
+                                   TabStripOrientation::kHorizontal,
+                                   /*focus_progress=*/1.0f))
                  : group_style_->GetEmptyTitleChipBackground(color_));
 
   const int sync_icon_width = group_style_->GetSyncIconWidth();
@@ -788,9 +848,8 @@ void TabGroupHeader::CreateHeaderWithoutTitle() {
   if (should_show_header_icon_) {
     const bool should_show_attention_indicator = ShouldShowAttentionIndicator();
     if (should_show_attention_indicator) {
-      const gfx::Insets title_chip_insets =
-          is_focused ? TabGroupStyle::GetInsetsForFocusedHeaderChip()
-                     : TabGroupStyle::GetInsetsForHeaderChip();
+      const gfx::Insets title_chip_insets = TabGroupStyle::GetHeaderInsets(
+          TabStripOrientation::kHorizontal, is_focused);
       const int title_chip_vertical_inset = 0;
       gfx::Rect title_chip_bounds = title_chip_->GetLocalBounds();
       const int attention_indicator_width =
@@ -862,24 +921,17 @@ void TabGroupHeader::CreateHeaderWithTitle() {
   const bool is_focused =
       is_ephemeral_ ||
       tab_slot_controller_->GetFocusedGroup() == group().value();
-  const gfx::Insets title_chip_insets =
-      is_focused ? TabGroupStyle::GetInsetsForFocusedHeaderChip()
-                 : TabGroupStyle::GetInsetsForHeaderChip();
+  const gfx::Insets title_chip_insets = TabGroupStyle::GetHeaderInsets(
+      TabStripOrientation::kHorizontal, is_focused);
   const int chip_height = GetChipHeight();
   const int title_chip_width =
       std::max(chip_height, total_content_width + title_chip_insets.width());
 
   const int chip_y = GetChipY();
-  const gfx::Point named_origin =
-      TabGroupStyle::GetTitleChipOffset(std::nullopt);
+  const gfx::Point named_origin = TabGroupStyle::GetHeaderOffset(std::nullopt);
 
-  const int corner_radius = is_focused
-                                ? TabGroupStyle::GetFocusedChipCornerRadius()
-                                : TabGroupStyle::GetChipCornerRadius();
-  const gfx::RoundedCornersF radii =
-      is_focused
-          ? gfx::RoundedCornersF(2.0f, corner_radius, corner_radius, 2.0f)
-          : gfx::RoundedCornersF(corner_radius);
+  const gfx::RoundedCornersF radii = TabGroupStyle::GetHeaderCornerRadii(
+      TabStripOrientation::kHorizontal, is_focused ? 1.0f : 0.0f);
   title_chip_->SetBounds(named_origin.x() + GetUnfocusChipWidthWithGap(),
                          chip_y, title_chip_width, chip_height);
   title_chip_->SetBackground(views::CreateRoundedRectBackground(color_, radii));

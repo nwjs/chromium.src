@@ -277,9 +277,6 @@ class ChromePasswordProtectionService
   // account and is accessible only when the user is signed in and non syncing.
   password_manager::PasswordStoreInterface* GetAccountPasswordStore() const;
 
-  safe_browsing::LoginReputationClientRequest::UrlDisplayExperiment
-  GetUrlDisplayExperiment() const override;
-
   // Stores |verdict| in the cache based on its |trigger_type|, |url|,
   // reused |password_type|, |verdict| and |receive_time|.
   void CacheVerdict(const GURL& url,
@@ -480,6 +477,8 @@ class ChromePasswordProtectionService
   FRIEND_TEST_ALL_PREFIXES(ChromePasswordProtectionServiceTest,
                            VerifyAlertModeForEnterprisePasswordEntryPing);
   FRIEND_TEST_ALL_PREFIXES(ChromePasswordProtectionServiceTest,
+                           VerifyUserPopulationForEnterprisePasswordEntryPing);
+  FRIEND_TEST_ALL_PREFIXES(ChromePasswordProtectionServiceTest,
                            VerifyUserPopulationForOtpPing);
 
  private:
@@ -619,7 +618,7 @@ class ChromePasswordProtectionService
   std::string sync_password_hash_;
   base::ObserverList<Observer>::Unchecked observer_list_;
   std::unique_ptr<PrefChangeRegistrar> pref_change_registrar_;
-  std::set<raw_ptr<content::WebContents, SetExperimental>>
+  std::set<raw_ptr<content::WebContents, DanglingUntriaged>>
       web_contents_with_unhandled_enterprise_reuses_;
 
   base::ScopedObservation<password_manager::PasswordReuseManager,

@@ -9,22 +9,25 @@
 #include <set>
 #include <vector>
 
+#include "base/functional/function_ref.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
+#include "base/memory_coordinator/memory_consumer.h"
 #include "base/no_destructor.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/timer/timer.h"
 #include "base/types/expected.h"
 #include "base/types/pass_key.h"
 #include "components/on_device_translation/installer.h"
 #include "components/on_device_translation/public/mojom/on_device_translation_service.mojom.h"
 #include "components/on_device_translation/public/mojom/translator.mojom.h"
+#include "components/on_device_translation/service/service_launcher.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/remote.h"
 
 namespace on_device_translation {
 
-class OnDeviceTranslationServiceLauncher;
 enum class LanguagePackKey;
 
 class OnDeviceTranslationController {
@@ -41,6 +44,14 @@ class OnDeviceTranslationController {
     kNotSupportedLanguage,
     kExceedsServiceCountLimitation,
     kExceedsPendingTaskCountLimitation,
+    kLibraryInstallFailed,
+    kLanguagePackDownloadFailed,
+    kNotEnoughDiskSpace,
+    kOffline,
+    kDataSaverEnabled,
+    kExceedsLanguagePackCountLimitation,
+    kMeteredConnectionBlocked,
+    kUnsupportedDevice,
   };
 
   enum class CanTranslateResult {
@@ -51,6 +62,10 @@ class OnDeviceTranslationController {
     kNoNotSupportedLanguage,
     kNoExceedsServiceCountLimitation,
     kNoServiceCrashed,
+    kNoUnsupportedDevice,
+    kNoNotEnoughDiskSpace,
+    kNoDataSaverEnabled,
+    kNoMeteredConnectionBlocked,
   };
 
   using CreateTranslatorCallback = base::OnceCallback<void(
@@ -59,6 +74,12 @@ class OnDeviceTranslationController {
   using CanTranslateCallback = base::OnceCallback<void(CanTranslateResult)>;
 
   virtual bool IsServiceRunning() const = 0;
+
+  // Returns whether destroying this controller loses nothing: no
+  // `CreateTranslator()` request waits for a download, and the service is not
+  // running or has no live translator.
+  virtual bool IsIdle() const = 0;
+
   // Creates a translator class that implements `mojom::Translator` for the
   // given language pair.
   virtual void CreateTranslator(const std::string& source_lang,
@@ -74,12 +95,12 @@ class OnDeviceTranslationController {
 
 // This class is the controller that launches the on-device translation service
 // and delegates the functionalities. It is designed to be shared by multiple
-// `TranslationManagerImpl` instances.  A single instance of this class is
+// `TranslationManagerImpl` instances. A single instance of this class is
 // created for each pair of browser context and origin.
-// TODO(crbug.com/364795294): This class does not support Android yet.
 class OnDeviceTranslationServiceController
     : public OnDeviceTranslationController,
-      public OnDeviceTranslationInstaller::Observer {
+      public OnDeviceTranslationInstaller::Observer,
+      public base::MemoryConsumer {
  public:
   OnDeviceTranslationServiceController(
       std::unique_ptr<OnDeviceTranslationServiceLauncher> launcher,
@@ -93,6 +114,7 @@ class OnDeviceTranslationServiceController
       const OnDeviceTranslationServiceController&) = delete;
 
   bool IsServiceRunning() const override;
+  bool IsIdle() const override;
   // Creates a translator class that implements `mojom::Translator` for the
   // given language pair.
   void CreateTranslator(const std::string& source_lang,
@@ -114,6 +136,13 @@ class OnDeviceTranslationServiceController
   void OnLanguagePackInstallationChanged(
       const LanguagePackKey lang_pack) override;
   void OnInstallationChanged() override;
+  void OnLibraryInstallFailed(InstallError error) override;
+  void OnLanguagePackInstallFailed(LanguagePackKey language_pack,
+                                   InstallError error) override;
+
+  // base::MemoryConsumer:
+  void OnReleaseMemory() override;
+  void OnUpdateMemoryLimit() override;
 
  private:
   friend base::RefCounted<OnDeviceTranslationServiceController>;
@@ -123,7 +152,8 @@ class OnDeviceTranslationServiceController
   class PendingTask {
    public:
     PendingTask(std::set<LanguagePackKey> required_packs,
-                base::OnceClosure once_closure);
+                base::OnceClosure once_closure,
+                base::OnceCallback<void(CreateTranslatorError)> on_failure);
     ~PendingTask();
     PendingTask(const PendingTask&) = delete;
     PendingTask& operator=(const PendingTask&) = delete;
@@ -133,16 +163,9 @@ class OnDeviceTranslationServiceController
 
     std::set<LanguagePackKey> required_packs;
     base::OnceClosure once_closure;
+    // Rejects the task with an error when it can't complete.
+    base::OnceCallback<void(CreateTranslatorError)> on_failure;
   };
-
-  // Checks if the translate service can do translation from `source_lang` to
-  // `target_lang`.
-  CanTranslateResult CanTranslateImpl(const std::string& source_lang,
-                                      const std::string& target_lang);
-
-  LanguagePackRequirements GetLanguagePackRequirements(
-      const std::string& source_lang,
-      const std::string& target_lang);
 
   // Send the CreateTranslator IPC call to the OnDeviceTranslationService.
   void CreateTranslatorImpl(const std::string& source_lang,
@@ -153,10 +176,22 @@ class OnDeviceTranslationServiceController
   // the service is running or is started successfully.
   bool MaybeStartService();
 
+  // Updates or resets the running service after a language pack changes.
+  void UpdateRunningServiceLanguagePack(LanguagePackKey lang_pack);
+
   void MaybeRunPendingTasks();
 
-  // Called when the service is idle and the idle timeout is reached.
+  // Rejects and removes the pending tasks for which `predicate` returns true.
+  void RejectPendingTasks(base::FunctionRef<bool(const PendingTask&)> predicate,
+                          CreateTranslatorError error);
+
+  // Registers or unregisters the memory consumer based on
+  // `service_idle_timeout_`.
+  void UpdateMemoryConsumerRegistration();
+  // Called when the service reports that it has no live translator.
   void OnServiceIdle();
+  // Ends the running service, if any, and stops its idle timer.
+  void ResetService();
 
   base::RepeatingCallback<bool()> can_start_service_check_;
   base::OnceClosure on_deleted_callback_;
@@ -168,6 +203,16 @@ class OnDeviceTranslationServiceController
   // this amount of time, the service will be terminated.
   base::TimeDelta service_idle_timeout_;
   mojo::Remote<mojom::OnDeviceTranslationService> service_remote_;
+  // Runs while the service is bound and has no live translators; shuts down
+  // the service after `service_idle_timeout_`.
+  base::OneShotTimer service_idle_timer_;
+  // Set when idle services shut down under memory pressure.
+  std::optional<base::MemoryConsumerRegistration> memory_consumer_registration_;
+
+  // The language packs that the running service has, in the order it got
+  // them.
+  std::vector<LanguagePackPath> service_language_packs_;
+
   // The pending tasks that are waiting for the language packs to be installed.
   std::vector<PendingTask> pending_tasks_;
 

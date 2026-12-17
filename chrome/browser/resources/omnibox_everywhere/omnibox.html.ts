@@ -24,7 +24,7 @@ export function getHtml(this: OmniboxEverywhereOmniboxElement) {
       .singleLineOnInlineAutocomplete="${this.singleLineOnInlineAutocomplete}"
       placeholder-text="${this.computePlaceholderText_()}"
       searchbox-aria-description="${this.searchboxAriaDescription}"
-      searchbox-icon="${this.searchboxIcon_}"
+      searchbox-icon="${this.searchboxIcon_()}"
       .selectedMatch="${this.selectedMatch}"
       .inputKeywordModel="${this.inputKeywordModel}"
       ?input-has-matches="${this.hasMatches()}"
@@ -69,16 +69,53 @@ export function getHtml(this: OmniboxEverywhereOmniboxElement) {
         <cr-composebox-file-inputs id="fileInputs"
             @file-change="${this.onFileChange_}">
           <div class="context-menu-container" id="contextMenuContainer">
-            <cr-composebox-contextual-entrypoint-button id="context"
-                exportparts="context-menu-entrypoint-icon,
+            ${this.omniboxEverywhereUnboundedEnabled ? html`
+              <cr-composebox-contextual-entrypoint-and-menu id="context"
+                  exportparts="context-menu-entrypoint-icon,
                                entrypoint-button"
-                class="upload-button" .inputState="${this.inputState_}"
-                .energyEffectAnimationEnabled="${
-                    this.energyEffectAnimationEnabled_}"
-                .hasVirtualFocus="${this.isContextEntrypointVirtualFocused()}"
-                @context-menu-entrypoint-click="${
-                    this.onContextMenuEntrypointClick_}">
-            </cr-composebox-contextual-entrypoint-button>
+                  class="upload-button"
+                  .tabSuggestions="${this.tabSuggestions_}"
+                  .tabSuggestionsState="${this.tabSuggestionsState_}"
+                  .inputState="${this.inputState_}"
+                  .energyEffectAnimationEnabled="${
+                      this.energyEffectAnimationEnabled_}"
+                  .hasVirtualFocus="${
+                      this.isContextEntrypointVirtualFocused()}"
+                  .contextManagementInComposeboxEnabled="${
+                      this.contextManagementInComposeboxEnabled}"
+                  .shareTabsFlyoutOpen="${this.shareTabsFlyoutOpen}"
+                  .unboundedMenuEnabled="${true}"
+                  @add-tab-context="${this.onAddTabContext_}"
+                  @tool-click="${this.onToolClick_}"
+                  @model-click="${this.onModelClick_}"
+                  @get-tab-preview="${this.onGetTabPreview_}"
+                  @open-image-upload="${this.onOpenImageUpload_}"
+                  @open-file-upload="${this.onOpenFileUpload_}"
+                  @open-drive-upload="${this.onOpenDriveUpload_}"
+                  @share-tabs-flyout-open-changed="${
+                      this.onShareTabsFlyoutOpenChanged_}"
+                  @request-tab-suggestions-load="${
+                      this.onRequestTabSuggestionsLoad_}"
+                  @context-menu-entrypoint-click="${
+                      this.onContextMenuEntrypointClick_}"
+                  @context-menu-entrypoint-hover="${
+                      this.onContextMenuEntrypointHover_}"
+                  @context-menu-opened="${this.onContextMenuOpened_}"
+                  @context-menu-closed="${this.onContextMenuClosed_}">
+              </cr-composebox-contextual-entrypoint-and-menu>
+            ` : html`
+              <cr-composebox-contextual-entrypoint-button id="context"
+                  exportparts="context-menu-entrypoint-icon,
+                               entrypoint-button"
+                  class="upload-button" .inputState="${this.inputState_}"
+                  .energyEffectAnimationEnabled="${
+                      this.energyEffectAnimationEnabled_}"
+                  .hasVirtualFocus="${
+                      this.isContextEntrypointVirtualFocused()}"
+                  @context-menu-entrypoint-click="${
+                      this.onContextMenuEntrypointClick_}">
+              </cr-composebox-contextual-entrypoint-button>
+            `}
           </div>
         </cr-composebox-file-inputs>
       </div>
@@ -106,9 +143,40 @@ export function getHtml(this: OmniboxEverywhereOmniboxElement) {
                   this.virtualFocusEnabled && this.dropdownIsVisible ? -1 : 0}"
               @pointerdown="${this.onLensSearchPointerdown_}"
               @pointercancel="${this.onLensSearchPointercancel_}"
-              @click="${this.onLensSearchClick_}"
+              @click="${this.onLensSearchClick_}" aria-haspopup="menu"
+              aria-expanded="${this.isScreenshotMenuOpen}"
               title="${this.i18n('lensSearchButtonLabel')}">
           </button>
+          ${this.omniboxEverywhereUnboundedEnabled ? html`
+            <cr-action-menu id="screenshotMenu" role-description="menu"
+                accessibility-label="${this.i18n('shareScreenshotLabel')}"
+                @close="${this.onScreenshotMenuClose_}">
+              <div class="menu-title">
+                ${this.i18n('shareScreenshotLabel')}
+              </div>
+              <button id="screenshotFullscreen" class="dropdown-item"
+                  role="menuitem"
+                  ?disabled="${!this.isScreenshotCommandEnabled_()}"
+                  @click="${this.onScreenshotEntireScreenClick_}">
+                <span class="icon entire-screen"></span>
+                <span>${this.i18n('screenshotEntireScreenLabel')}</span>
+              </button>
+              <button id="screenshotWindow" class="dropdown-item"
+                  role="menuitem"
+                  ?disabled="${!this.isScreenshotCommandEnabled_()}"
+                  @click="${this.onScreenshotWindowClick_}">
+                <span class="icon window"></span>
+                <span>${this.i18n('screenshotWindowLabel')}</span>
+              </button>
+              <button id="screenshotRegion" class="dropdown-item"
+                  role="menuitem"
+                  ?disabled="${!this.isScreenshotCommandEnabled_()}"
+                  @click="${this.onScreenshotRegionClick_}">
+                <span class="icon region"></span>
+                <span>${this.i18n('screenshotRegionLabel')}</span>
+              </button>
+            </cr-action-menu>
+          ` : ''}
         </div>
       ` : ''}
       <div

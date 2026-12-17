@@ -203,8 +203,8 @@ inspector_protocol_generate("protocol_sources") {
 }
 
 static_library("backend_cdp_bindings") {
+  public_deps = [ ":protocol_sources" ]
   deps = [
-    ":protocol_sources",
     "//base",
     "//third_party/inspector_protocol:crdtp",
   ]
@@ -407,6 +407,7 @@ source_set("headless_browser") {
     "//ui/display",
     "//ui/display/util",
     "//ui/events/devices",
+    "//ui/events/platform",
     "//ui/gfx",
     "//url",
   ]
@@ -560,6 +561,7 @@ test("headless_unittests") {
     "lib/browser/headless_bluetooth_delegate_unittest.cc",
     "lib/browser/headless_browser_impl_unittest.cc",
     "lib/browser/headless_client_hints_controller_delegate_unittest.cc",
+    "lib/browser/headless_permission_manager_unittest.cc",
     "lib/renderer/allowlist_unittest.cc",
   ]
 
@@ -573,6 +575,7 @@ test("headless_unittests") {
     "//components/embedder_support:user_agent",
     "//components/security_state/content",
     "//content/public/app",
+    "//content/public/browser",
     "//content/public/child",
     "//content/public/common",
     "//device/bluetooth/public/cpp",
@@ -814,6 +817,8 @@ component("headless_shell_lib") {
   }
 
   public_deps = [
+    ":embedded_resource_pack_data",
+    ":embedded_resource_pack_strings",
     ":headless_browser",
     ":headless_renderer",
     ":headless_utility",
@@ -843,7 +848,7 @@ component("headless_shell_lib") {
 
   if (headless_use_embedded_resources) {
     defines += [ "HEADLESS_USE_EMBEDDED_RESOURCES" ]
-    deps += [
+    public_deps += [
       ":embedded_resource_pack_data",
       ":embedded_resource_pack_strings",
     ]

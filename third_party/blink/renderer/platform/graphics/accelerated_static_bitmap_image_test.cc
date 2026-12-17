@@ -22,7 +22,6 @@
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
 #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
-#include "third_party/blink/renderer/platform/graphics/test/fake_gles2_interface.h"
 #include "third_party/blink/renderer/platform/graphics/test/fake_web_graphics_context_3d_provider.h"
 #include "third_party/blink/renderer/platform/graphics/test/gpu_test_utils.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
@@ -51,15 +50,13 @@ class SilentReadbackFailureRasterInterface : public viz::TestRasterInterface {
  public:
   bool ReadbackImagePixels(const gpu::Mailbox& source_mailbox,
                            const gfx::Size& source_size,
-                           const SkImageInfo& dst_info,
-                           GLuint dst_row_bytes,
                            int src_x,
                            int src_y,
                            int plane_index,
-                           void* dst_pixels) override {
+                           const SkPixmap& dst_pixmap) override {
     // Simulates `RasterImplementation::ReadbackImagePixels()` returning true
     // when `kDisableErrorHandlingForReadback` is enabled and GPU readback fails
-    // without writing to `dst_pixels`.
+    // without writing to `dst_pixmap`.
     return true;
   }
 };

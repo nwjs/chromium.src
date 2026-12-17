@@ -5,7 +5,10 @@
 #ifndef IOS_CHROME_BROWSER_AUTOFILL_MODEL_BOTTOM_SHEET_AUTOFILL_BOTTOM_SHEET_TAB_HELPER_H_
 #define IOS_CHROME_BROWSER_AUTOFILL_MODEL_BOTTOM_SHEET_AUTOFILL_BOTTOM_SHEET_TAB_HELPER_H_
 
+#import <map>
 #import <memory>
+#import <set>
+#import <string>
 
 #import "base/gtest_prod_util.h"
 #import "base/memory/raw_ptr.h"
@@ -21,6 +24,9 @@
 #import "ios/web/public/web_state_observer.h"
 #import "ios/web/public/web_state_user_data.h"
 #import "url/origin.h"
+
+class AutofillAiSaveEntityPromptModel;
+class AutofillPendingPromptManager;
 
 namespace autofill {
 class AutofillBottomSheetObserver;
@@ -90,6 +96,9 @@ class AutofillBottomSheetTabHelper
   void AddObserver(autofill::AutofillBottomSheetObserver* observer);
   void RemoveObserver(autofill::AutofillBottomSheetObserver* observer);
 
+  // Returns a weak pointer to this tab helper.
+  base::WeakPtr<AutofillBottomSheetTabHelper> GetWeakPtr();
+
   // Shows the card unmask authentication selection bottom sheet. The
   // `model_controller` are stored and retrieved later by the appropriate
   // coordinator.
@@ -98,6 +107,23 @@ class AutofillBottomSheetTabHelper
           autofill::CardUnmaskAuthenticationSelectionDialogControllerImpl>
           model_controller);
 
+  // Shows the Autofill AI Save Entity bottom sheet prompt.
+  void ShowAutofillAiSaveEntityBottomSheet(
+      std::unique_ptr<AutofillAiSaveEntityPromptModel> model);
+
+  // Returns a non-owning pointer to the pending Autofill AI Save Entity prompt
+  // model, if one exists on this tab. Used by the coordinator and mediator to
+  // inspect parameters and bind to the active prompt without consuming it.
+  const AutofillAiSaveEntityPromptModel* GetAutofillAiSaveEntityPromptModel()
+      const;
+  AutofillAiSaveEntityPromptModel* GetAutofillAiSaveEntityPromptModel();
+
+  // Takes and transfers ownership of the pending Autofill AI Save Entity
+  // prompt model from the tab helper. Used by the mediator when the user
+  // makes a terminal decision (accept, cancel, dismiss) to report the outcome
+  // and clear the pending state.
+  std::unique_ptr<AutofillAiSaveEntityPromptModel>
+  TakeAutofillAiSaveEntityPromptModel();
   // Send a command to show save card bottomsheet.
   void ShowSaveCardBottomSheet(
       std::unique_ptr<autofill::SaveCardBottomSheetModel> model);
@@ -151,12 +177,8 @@ class AutofillBottomSheetTabHelper
   void DetachPasswordGenerationListenersForAllFrames();
 
   // Detach the payments listeners, which will deactivate the payments bottom
-  // sheet on the provided frame.
-  void DetachPaymentsListeners(const std::string& frame_id, bool refocus);
-
-  // Detach the payments listeners, which will deactivate the payments bottom
   // sheet on all frames.
-  void DetachPaymentsListenersForAllFrames(bool refocus);
+  void DetachPaymentsListenersForAllFrames();
 
   // Detach the Ambient Autofill notice listeners, which will deactivate the
   // Ambient Autofill notice bottom sheet on all frames.
@@ -168,6 +190,7 @@ class AutofillBottomSheetTabHelper
   void RefocusElementIfNeeded(const std::string& frame_id);
 
   // WebStateObserver:
+  void WasShown(web::WebState* web_state) override;
   void DidStartNavigation(web::WebState* web_state,
                           web::NavigationContext* navigation_context) override;
   void DidFinishNavigation(web::WebState* web_state,
@@ -178,6 +201,8 @@ class AutofillBottomSheetTabHelper
   // web::WebFramesManager::Observer:
   void WebFrameBecameAvailable(web::WebFramesManager* web_frames_manager,
                                web::WebFrame* web_frame) override;
+  void WebFrameBecameUnavailable(web::WebFramesManager* web_frames_manager,
+                                 const std::string& frame_id) override;
 
   // autofill::AutofillManager::Observer:
   void OnAutofillManagerStateChanged(
@@ -197,11 +222,14 @@ class AutofillBottomSheetTabHelper
       autofill::CardUnmaskAuthenticationSelectionDialogControllerImpl>
   GetCardUnmaskAuthenticationSelectionDialogController();
 
-  // Returns the model for save card bottomsheet. The caller takes ownership and
-  // subsequent calls will return nullptr until another instance of the
-  // bottomsheet is shown again by calling ShowSaveCardBottomSheet().
+  // Returns a non-owning pointer to the model for save card bottomsheet.
+  const autofill::SaveCardBottomSheetModel* GetSaveCardBottomSheetModel() const;
+  autofill::SaveCardBottomSheetModel* GetSaveCardBottomSheetModel();
+
+  // Takes and transfers ownership of the pending Save Card bottom sheet model.
+  // Used by the coordinator on `didAccept` to manage in-flight upload.
   std::unique_ptr<autofill::SaveCardBottomSheetModel>
-  GetSaveCardBottomSheetModel();
+  TakeSaveCardBottomSheetModel();
 
   // Used to get the callbacks to be run on completion of the VCN enrollment UI.
   // This value is moved and should only be retrieved once per bottom sheet.
@@ -210,8 +238,9 @@ class AutofillBottomSheetTabHelper
   // Updates the listeners for the payments form corresponding to `form_id`.
   // Only attaches the listeners on newly discovered payment fields when
   // `only_new` is true, or attaches the listeners on all payment fields
-  // otherwise. In V3, it also detaches the listeners for the fields that are no
-  // longer related to payments (from later discovery).
+  // otherwise. When listeners invalidation is enabled, it also detaches the
+  // listeners for the fields that are no longer related to payments (from later
+  // discovery).
   void UpdateListenersForPaymentsForm(autofill::AutofillManager& manager,
                                       autofill::FormGlobalId form_id,
                                       bool only_new);
@@ -231,6 +260,9 @@ class AutofillBottomSheetTabHelper
                            DidStartNavigationCancelsPendingCallbacks);
   FRIEND_TEST_ALL_PREFIXES(AutofillBottomSheetTabHelperTest,
                            RenderProcessGoneClearsState);
+  FRIEND_TEST_ALL_PREFIXES(
+      AutofillBottomSheetTabHelperTest,
+      UpdateListenersForPaymentsForm_ListenersInvalidation_SkipsEmptyDetaches);
 
   explicit AutofillBottomSheetTabHelper(web::WebState* web_state);
 
@@ -242,15 +274,19 @@ class AutofillBottomSheetTabHelper
   // too many times by the user.
   bool HasReachedPasswordGenerationDismissLimit();
 
-  // Prepare bottom sheet using data from the form prediction.
+  // Prepares the bottom sheet using data from the form prediction. Does nothing
+  // if `renderer_ids` is empty or `frame_id` does not resolve to a live frame.
   void AttachListeners(
       const std::vector<autofill::FieldRendererId>& renderer_ids,
-      std::set<autofill::FieldRendererId>& registered_renderer_ids,
+      std::map<std::string, std::set<autofill::FieldRendererId>>&
+          registered_renderer_ids_by_frame,
       const std::string& frame_id,
       bool allow_autofocus,
       bool only_new);
 
-  // Detach listeners, which will deactivate the associated bottom sheet.
+  // Detaches focus listeners for `renderer_ids` in `frame_id`, deactivating the
+  // associated bottom sheet. Does nothing if `frame_id` does not resolve to a
+  // live frame, or if `renderer_ids` is empty and `refocus` is false.
   void DetachListenersForFrame(
       const std::string& frame_id,
       const std::set<autofill::FieldRendererId>& renderer_ids,
@@ -265,12 +301,10 @@ class AutofillBottomSheetTabHelper
   // Conditionally show the payments bottom sheet based on the Autofill
   // suggestions that can be retrieved for the form that corresponds to
   // `params`.
-  void MaybeShowPaymentsBottomSheet(const autofill::FormActivityParams params);
+  void MaybeShowPaymentsBottomSheet(const autofill::FormActivityParams& params);
 
-  // Send command to show the Payments Bottom Sheet. Detach all listeners if
-  // `detach`.
-  void ShowPaymentsBottomSheet(const autofill::FormActivityParams& params,
-                               bool detach);
+  // Send command to show the Payments Bottom Sheet.
+  void ShowPaymentsBottomSheet(const autofill::FormActivityParams& params);
 
   // Send command to show the scan save and fill Bottom Sheet.
   void ShowScanCardSaveAndFillBottomSheet(
@@ -300,7 +334,7 @@ class AutofillBottomSheetTabHelper
   // The WebState with which this object is associated.
   raw_ptr<web::WebState> web_state_;
 
-  // TODO(crbug.com/40266699): Remove once this class uses FormGlobalIds.
+  // TODO(crbug.com/585077444): Remove once this class uses FormGlobalIds.
   base::ScopedObservation<web::WebFramesManager,
                           web::WebFramesManager::Observer>
       frames_manager_observation_{this};
@@ -310,12 +344,12 @@ class AutofillBottomSheetTabHelper
       autofill_manager_observations_{this};
 
   // List of credential bottom sheet related renderer ids, mapped to a frame id.
-  // TODO(crbug.com/40266699): Maybe migrate to FieldGlobalIds.
+  // TODO(crbug.com/585077444): Maybe migrate to FieldGlobalIds.
   std::map<std::string, std::set<autofill::FieldRendererId>>
       registered_password_renderer_ids_;
 
   // List of payments bottom sheet related renderer ids, mapped to a frame id.
-  // TODO(crbug.com/40266699): Migrate to FieldGlobalIds.
+  // TODO(crbug.com/585077444): Migrate to FieldGlobalIds.
   std::map<std::string, std::set<autofill::FieldRendererId>>
       registered_payments_renderer_ids_;
 
@@ -326,7 +360,7 @@ class AutofillBottomSheetTabHelper
 
   // Set of proactive password generation bottom sheet related renderer ids,
   // mapped to their frame id.
-  // TODO(crbug.com/40266699): Migrate to FieldGlobalIds.
+  // TODO(crbug.com/585077444): Migrate to FieldGlobalIds.
   std::map<std::string, std::set<autofill::FieldRendererId>>
       registered_password_generation_renderer_ids_;
 
@@ -339,14 +373,12 @@ class AutofillBottomSheetTabHelper
       autofill::CardUnmaskAuthenticationSelectionDialogControllerImpl>
       card_unmask_authentication_selection_controller_;
 
-  // Model providing resources and callbacks for save card bottomsheet. This
-  // will be reset once GetSaveCardBottomSheetModel() is called.
-  std::unique_ptr<autofill::SaveCardBottomSheetModel>
-      save_card_bottom_sheet_model_;
-
   // Callbacks to be run when the virtual card enrollment bottom sheet UI has
   // completed.
   autofill::VirtualCardEnrollmentCallbacks virtual_card_enrollment_callbacks_;
+
+  // Coordinates lifecycle of staged pending prompts across tab switches.
+  std::unique_ptr<AutofillPendingPromptManager> pending_prompt_manager_;
 
   // Weak pointers handed out to pending suggestion retrieval callbacks. Kept
   // separate from `weak_factory_` because `CancelPendingSuggestionRequests()`
@@ -355,6 +387,8 @@ class AutofillBottomSheetTabHelper
   base::WeakPtrFactory<AutofillBottomSheetTabHelper>
       suggestion_request_weak_factory_{this};
 
+  // Must remain the last member so weak pointers are invalidated before
+  // `pending_prompt_manager_` and other members are destroyed.
   base::WeakPtrFactory<AutofillBottomSheetTabHelper> weak_factory_{this};
 };
 

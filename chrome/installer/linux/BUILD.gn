@@ -4,6 +4,7 @@
 
 import("//build/config/c++/c++.gni")
 import("//build/config/chrome_build.gni")
+import("//build/config/gclient_args.gni")
 import("//build/config/sanitizers/sanitizers.gni")
 import("//build/config/sysroot.gni")
 import("//build/linux/strip_binary.gni")
@@ -31,8 +32,12 @@ declare_args() {
   # Enables building Flatpak package bundles (.flatpak).
   enable_flatpak = false
 
-  # Enable building snap packages
-  enable_snap_package = false
+  # Enable building snap packages. Defaults to true when the snap runtime
+  # libraries are checked out ("checkout_snap_runtime" in .gclient
+  # custom_vars), which are available for x64 and arm64. arm64 also needs
+  # "arm64" in the target_cpu list of .gclient.
+  enable_snap_package =
+      checkout_snap_runtime && (target_cpu == "x64" || target_cpu == "arm64")
 }
 
 assert(is_linux)
@@ -98,6 +103,10 @@ if (angle_shared_libvulkan && !is_chromeos) {
 
 if (enable_swiftshader) {
   packaging_files_shlibs += [ "$root_out_dir/lib/libvk_swiftshader.so" ]
+}
+
+if (is_chrome_branded) {
+  packaging_files_shlibs += [ "$root_out_dir/libchromecompaneros.so" ]
 }
 
 if (build_with_internal_optimization_guide) {
@@ -264,6 +273,14 @@ strip_binary("strip_libvk_swiftshader.shlib") {
   deps = [ "//third_party/swiftshader/src/Vulkan:swiftshader_libvulkan" ]
 }
 
+if (is_chrome_branded) {
+  strip_binary("strip_chromecompaneros") {
+    binary_input = "$root_out_dir/libchromecompaneros.so"
+    deps =
+        [ "//chrome/common/request_header_integrity/internal:chromecompaneros" ]
+  }
+}
+
 if (build_with_internal_optimization_guide) {
   strip_binary("strip_optimization_guide") {
     binary_input = "$root_out_dir/liboptimization_guide_internal.so"
@@ -358,18 +375,20 @@ copy("common_packaging_files") {
   sources = [
     "//chrome/app/resources/manpage.1.in",
     "common/apparmor.template",
-    "common/appdata.xml.template",
     "common/apt.include",
     "common/default-app-block.template",
     "common/default-app.template",
     "common/desktop.template",
     "common/key.include",
+    "common/metainfo.xml.template",
     "common/postinst.include",
     "common/prerm.include",
     "common/repo.cron",
     "common/repo_variables.include",
     "common/rpm.include",
     "common/rpmrepo.cron",
+    "common/rpmrepo.service",
+    "common/rpmrepo.timer",
     "common/symlinks.include",
     "common/variables.include",
     "common/wrapper",
@@ -535,6 +554,12 @@ group("installer_deps") {
       public_deps += [ ":flatpak_packaging_files" ]
     }
   }
+  if (is_chrome_branded) {
+    public_deps += [
+      ":strip_chromecompaneros",
+      "//chrome/common/request_header_integrity/internal:chromecompaneros",
+    ]
+  }
   if (build_with_internal_optimization_guide) {
     public_deps += [
       ":strip_optimization_guide",
@@ -562,6 +587,9 @@ group("installer_deps") {
 }
 
 # Creates .deb and .rpm (RPM for non-ChromeOS only) installer packages.
+# Non-official builds omit $chrome_version_full from the output filename so
+# incremental builds overwrite packages in place instead of leaking old
+# version-stamped archives across //chrome/VERSION bumps.
 #
 # channel:
 #   Name of the channel.
@@ -582,7 +610,11 @@ template("linux_package") {
     script = "debian/build.py"
 
     inputs = packaging_files
-    outputs = [ "$root_out_dir/${package}-${channel}_${chrome_version_full}-1_${deb_arch}.deb" ]
+    if (is_official_build) {
+      outputs = [ "$root_out_dir/${package}-${channel}_${chrome_version_full}-1_${deb_arch}.deb" ]
+    } else {
+      outputs = [ "$root_out_dir/${package}-${channel}_${deb_arch}.deb" ]
+    }
 
     args = [
       "-a",
@@ -620,7 +652,11 @@ template("linux_package") {
       script = "rpm/build.py"
 
       inputs = packaging_files
-      outputs = [ "$root_out_dir/${package}-${channel}-${chrome_version_full}-1.${rpm_arch}.rpm" ]
+      if (is_official_build) {
+        outputs = [ "$root_out_dir/${package}-${channel}-${chrome_version_full}-1.${rpm_arch}.rpm" ]
+      } else {
+        outputs = [ "$root_out_dir/${package}-${channel}.${rpm_arch}.rpm" ]
+      }
 
       args = [
         "-a",
@@ -654,7 +690,12 @@ template("linux_package") {
         script = "flatpak/build.py"
 
         inputs = packaging_files
-        outputs = [ "$root_out_dir/${package}-${channel}_${chrome_version_full}-1_${flatpak_arch}.flatpak" ]
+        if (is_official_build) {
+          outputs = [ "$root_out_dir/${package}-${channel}_${chrome_version_full}-1_${flatpak_arch}.flatpak" ]
+        } else {
+          outputs =
+              [ "$root_out_dir/${package}-${channel}_${flatpak_arch}.flatpak" ]
+        }
 
         args = [
           "-a",
@@ -700,11 +741,23 @@ template("linux_package") {
           assert(false, "Snap package not configured for this architecture.")
         }
 
+        snap_runtime_dir = "snap/runtime/linux-${snap_arch}"
+        assert(path_exists("$snap_runtime_dir/manifest.json"),
+               "Missing snap runtime ($snap_runtime_dir). Set " +
+                   "\"checkout_snap_runtime\": True in .gclient custom_vars " +
+                   "and re-run \"gclient sync\".")
+
         inputs = packaging_files + [
+                   "$snap_runtime_dir/manifest.json",
+                   "snap/build.py",
                    "snap/chrome.launcher.in",
-                   "snap/snapcraft.yaml.in",
+                   "snap/snap.yaml.in",
                  ]
-        outputs = [ "$root_out_dir/${package}-${channel}_${chrome_version_full}_${snap_arch}.snap" ]
+        if (is_official_build) {
+          outputs = [ "$root_out_dir/${package}-${channel}_${chrome_version_full}_${snap_arch}.snap" ]
+        } else {
+          outputs = [ "$root_out_dir/${package}-${channel}_${snap_arch}.snap" ]
+        }
 
         args = [
           "-a",
@@ -719,6 +772,8 @@ template("linux_package") {
           rebase_path(root_out_dir, root_build_dir),
           "-t",
           target_os,
+          "--runtime-dir",
+          rebase_path(snap_runtime_dir, root_build_dir),
           "--use-static-angle=$use_static_angle",
         ]
         if (is_official_build) {

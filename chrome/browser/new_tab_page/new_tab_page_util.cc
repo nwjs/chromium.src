@@ -4,6 +4,8 @@
 
 #include "chrome/browser/new_tab_page/new_tab_page_util.h"
 
+#include <string>
+
 #include "base/command_line.h"
 #include "base/hash/hash.h"
 #include "base/metrics/histogram_functions.h"
@@ -11,6 +13,8 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/global_features.h"
+#include "chrome/browser/launchpad/launchpad_service_factory.h"
 #include "chrome/browser/new_tab_page/modules/modules_constants.h"
 #include "chrome/browser/new_tab_page/modules/modules_switches.h"
 #include "chrome/browser/new_tab_page/prefs/ntp_pref_names.h"
@@ -18,6 +22,7 @@
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/common/pref_names.h"
+#include "components/application_locale_storage/application_locale_storage.h"
 #include "components/ntp_tiles/features.h"
 #include "components/ntp_tiles/most_visited_sites.h"
 #include "components/optimization_guide/core/optimization_guide_logger.h"
@@ -25,8 +30,11 @@
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/search/ntp_features.h"
+#include "components/signin/public/base/consent_level.h"
+#include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/accounts_in_cookie_jar_info.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
+#include "components/signin/public/identity_manager/tribool.h"
 #include "components/sync/base/user_selectable_type.h"
 #include "components/sync/service/sync_service.h"
 #include "components/sync/service/sync_user_settings.h"
@@ -63,7 +71,10 @@ bool IsOsSupportedForDrive() {
 }
 
 bool IsInUS() {
-  return g_browser_process->GetApplicationLocale() == "en-US" &&
+  return g_browser_process->GetFeatures()
+                 ->application_locale_storage()
+                 ->GetTag()
+                 .tag_string() == "en-US" &&
          GetVariationsServiceCountryCode(
              g_browser_process->variations_service()) == "us";
 }
@@ -187,6 +198,32 @@ bool IsGoogleCalendarModuleEnabled(bool is_managed_profile, Profile* profile) {
   return IsFeatureEnabled(ntp_features::kNtpCalendarModule);
 }
 
+bool IsLaunchpadWidgetEnabled(bool is_managed_profile, Profile* profile) {
+  if (!IsProfileSignedIn(profile)) {
+    LogModuleEnablement(ntp_features::kNtpLaunchpadWidget, false,
+                        "not signed in");
+    return false;
+  }
+
+  if (is_managed_profile) {
+    LogModuleEnablement(ntp_features::kNtpLaunchpadWidget, false,
+                        "managed account");
+    return false;
+  }
+
+  if (!IsFeatureEnabled(ntp_features::kNtpLaunchpadWidget)) {
+    return false;
+  }
+
+  if (!LaunchpadServiceFactory::GetForProfile(profile)) {
+    LogModuleEnablement(ntp_features::kNtpLaunchpadWidget, false,
+                        "launchpad service unavailable");
+    return false;
+  }
+
+  return true;
+}
+
 bool IsMostRelevantTabResumeModuleEnabled(Profile* profile) {
   if (!IsProfileSignedIn(profile)) {
     LogModuleEnablement(ntp_features::kNtpMostRelevantTabResumptionModule,
@@ -197,7 +234,10 @@ bool IsMostRelevantTabResumeModuleEnabled(Profile* profile) {
   return g_browser_process &&
          page_content_annotations::features::
              ShouldExecutePageVisibilityModelOnPageContent(
-                 g_browser_process->GetApplicationLocale()) &&
+                 std::string(g_browser_process->GetFeatures()
+                                 ->application_locale_storage()
+                                 ->GetTag()
+                                 .tag_string())) &&
          base::FeatureList::IsEnabled(
              ntp_features::kNtpMostRelevantTabResumptionModule);
 }
@@ -241,6 +281,37 @@ bool IsProfileSignedIn(Profile* profile) {
                                       .GetPotentiallyInvalidSignedInAccounts()
                                       .size() > 0);
 }
+
+// Grants `ntp::IsManagedProfile()` access to the private
+// `signin::IdentityManager::FindExtendedPrimaryAccountInfo()`, which, unlike
+// the public `FindExtendedAccountInfo()` when
+// `switches::kSkipRefreshTokenCheckInIdentityManager` is disabled, doesn't
+// require refresh tokens to be loaded.
+// TODO(crbug.com/40183609): Remove once the private call is gone.
+class NewTabPageIdentityManagerAccess {
+ private:
+  friend bool ntp::IsManagedProfile(Profile* profile);
+
+  static AccountInfo FindExtendedPrimaryAccountInfo(
+      signin::IdentityManager& identity_manager) {
+    return identity_manager.FindExtendedPrimaryAccountInfo(
+        signin::ConsentLevel::kSignin);
+  }
+};
+
+namespace ntp {
+
+bool IsManagedProfile(Profile* profile) {
+  auto* identity_manager = IdentityManagerFactory::GetForProfile(profile);
+  // `identity_manager` can be null (e.g. for OTR profiles or if signin is
+  // disabled).
+  return identity_manager &&
+         NewTabPageIdentityManagerAccess::FindExtendedPrimaryAccountInfo(
+             *identity_manager)
+                 .IsManaged() == signin::Tribool::kTrue;
+}
+
+}  // namespace ntp
 
 std::string GetVariationsServiceCountryCode(
     variations::VariationsService* variations_service) {
@@ -541,4 +612,24 @@ void RecordModuleAutoRemovalMetrics(
     base::UmaHistogramSparse(kModulesAutoRemovalReasonStaleDaysCount,
                              base::PersistentHash(module_id));
   }
+}
+
+void RecordNewTabPageNavigationMetrics(Profile* profile, base::Time now) {
+  PrefService* prefs = profile->GetPrefs();
+  const base::Time prev_navigation_time =
+      prefs->GetTime(ntp_prefs::kNtpPrevNavigationTime);
+  if (!prev_navigation_time.is_null()) {
+    base::UmaHistogramCustomTimes("NewTabPage.TimeSinceLastNTP",
+                                  now - prev_navigation_time, base::Seconds(1),
+                                  base::Days(1), 100);
+  }
+  prefs->SetTime(ntp_prefs::kNtpPrevNavigationTime, now);
+  auto* identity_manager = IdentityManagerFactory::GetForProfile(profile);
+  // `identity_manager` can be null (e.g. for OTR profiles or if signin is
+  // disabled).
+  const bool has_credentials =
+      identity_manager && !identity_manager->GetAccountsInCookieJar()
+                               .GetPotentiallyInvalidSignedInAccounts()
+                               .empty();
+  base::UmaHistogramBoolean("NewTabPage.HasCredentials", has_credentials);
 }

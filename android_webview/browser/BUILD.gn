@@ -3,6 +3,7 @@
 # found in the LICENSE file.
 
 import("//build/config/android/rules.gni")
+import("//components/safe_browsing/buildflags.gni")
 import("//components/spellcheck/spellcheck_build_features.gni")
 import("//printing/buildflags/buildflags.gni")
 
@@ -11,6 +12,7 @@ java_cpp_enum("browser_enums") {
     "aw_backforward_cache_not_restored_reason.h",
     "aw_renderer_priority.h",
     "aw_settings.h",
+    "aw_web_download.h",
     "content_restriction/aw_content_restriction_manager_client.h",
     "lifecycle/webview_app_state_observer.h",
     "metrics/aw_metrics_service_client.h",
@@ -88,6 +90,7 @@ source_set("browser") {
     "aw_crashy_class_utils.cc",
     "aw_dark_mode.cc",
     "aw_dark_mode.h",
+    "aw_dawn_loader.cc",
     "aw_devtools_manager_delegate.cc",
     "aw_devtools_manager_delegate.h",
     "aw_devtools_server.cc",
@@ -127,6 +130,7 @@ source_set("browser") {
     "aw_quota_manager_bridge.h",
     "aw_render_process_gone_delegate.h",
     "aw_renderer_priority.h",
+    "aw_runtime_mutable_features.cc",
     "aw_settings.cc",
     "aw_settings.h",
     "aw_speech_recognition_manager_delegate.cc",
@@ -139,6 +143,8 @@ source_set("browser") {
     "aw_web_contents_delegate.h",
     "aw_web_contents_view_delegate.cc",
     "aw_web_contents_view_delegate.h",
+    "aw_web_download.cc",
+    "aw_web_download.h",
     "aw_web_surface.cc",
     "aw_web_surface.h",
     "aw_web_ui_controller_factory.cc",
@@ -276,7 +282,6 @@ source_set("browser") {
     "tracing/aw_background_tracing_metrics_provider.cc",
     "tracing/aw_background_tracing_metrics_provider.h",
     "tracing/aw_tracing_controller.cc",
-    "tracing/aw_tracing_controller.h",
     "tracing/aw_tracing_delegate.cc",
     "tracing/aw_tracing_delegate.h",
   ]
@@ -303,6 +308,7 @@ source_set("browser") {
     "//components/content_settings/core/browser",
     "//components/crash/content/browser",
     "//components/crash/core/app",
+    "//components/download/public/common:public",
     "//components/embedder_support",
     "//components/embedder_support:user_agent",
     "//components/embedder_support/android:context_menu",
@@ -334,6 +340,7 @@ source_set("browser") {
     "//components/os_crypt/browser:posix_key_provider",
     "//components/page_load_metrics/browser",
     "//components/page_load_metrics/google/browser",
+    "//components/payments/content",
     "//components/payments/content/android",
     "//components/payments/core",
     "//components/performance_manager",
@@ -345,6 +352,7 @@ source_set("browser") {
     "//components/pref_registry",
     "//components/prefs",
     "//components/profile_metrics",
+    "//components/safe_browsing:buildflags",
     "//components/safe_browsing/android:remote_database_manager",
     "//components/safe_browsing/content/browser",
     "//components/safe_browsing/content/browser/triggers",
@@ -405,6 +413,8 @@ source_set("browser") {
     "//third_party/blink/public/mojom:mojom_core",
     "//third_party/blink/public/mojom:mojom_platform",
     "//third_party/crashpad/crashpad/client",
+    "//third_party/dawn/include/dawn:headers",
+    "//third_party/dawn/src/dawn/native",
     "//third_party/zlib/google:compression_utils",
     "//ui/android",
     "//ui/base/mojom",
@@ -430,6 +440,12 @@ source_set("browser") {
 
   if (enable_spellcheck) {
     deps += [ "//components/spellcheck/browser" ]
+  }
+
+  # Cast builds have no Safe Browsing (safe_browsing_mode == 0), so the file
+  # type policies target doesn't exist there.
+  if (safe_browsing_mode != 0) {
+    deps += [ "//components/safe_browsing/content/common/file_type_policies" ]
   }
 
   configs += [ "//v8:external_startup_data" ]

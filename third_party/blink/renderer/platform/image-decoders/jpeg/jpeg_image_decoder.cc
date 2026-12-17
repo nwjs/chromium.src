@@ -37,12 +37,15 @@
 
 #include "third_party/blink/renderer/platform/image-decoders/jpeg/jpeg_image_decoder.h"
 
+#include <array>
 #include <limits>
 #include <memory>
 
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/no_destructor.h"
 #include "base/numerics/checked_math.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
@@ -833,9 +836,9 @@ String JPEGImageDecoder::FilenameExtension() const {
 }
 
 const AtomicString& JPEGImageDecoder::MimeType() const {
-  DEFINE_STATIC_LOCAL(const AtomicString, jpeg_mime_type,
-                      (AtomicString::FromLiteral<"image/jpeg">()));
-  return jpeg_mime_type;
+  static const base::NoDestructor<AtomicString> jpeg_mime_type(
+      AtomicString::FromLiteral<"image/jpeg">());
+  return *jpeg_mime_type;
 }
 
 bool JPEGImageDecoder::SetSize(unsigned width, unsigned height) {
@@ -975,7 +978,7 @@ void JPEGImageDecoder::DecodeToYUV() {
   DCHECK(CanDecodeToYUV());
 
   // Only 8-bit YUV decode is currently supported.
-  DCHECK_EQ(image_planes_->color_type(), kGray_8_SkColorType);
+  DCHECK_EQ(image_planes_->color_type(), kR8_unorm_SkColorType);
 
   {
     TRACE_EVENT1(TRACE_DISABLED_BY_DEFAULT("devtools.timeline"), "Decode Image",
@@ -1061,13 +1064,10 @@ C2PAManifestStatus JPEGImageDecoder::GetC2PAManifestStatus() const {
   if (jumbf_data->size() < kC2PAOffset + sizeof(kC2PASig)) {
     return C2PAManifestStatus::kNotDetected;
   }
-  const uint8_t* jumbf_bytes = jumbf_data->bytes();
-  if (UNSAFE_TODO(memcmp(jumbf_bytes + kSBOffset, kSBSig, sizeof(kSBSig))) !=
-          0 ||
-      UNSAFE_TODO(memcmp(jumbf_bytes + kDBOffset, kDBSig, sizeof(kDBSig))) !=
-          0 ||
-      UNSAFE_TODO(
-          memcmp(jumbf_bytes + kC2PAOffset, kC2PASig, sizeof(kC2PASig))) != 0) {
+  const auto jumbf_bytes = skia::as_byte_span(*jumbf_data);
+  if (jumbf_bytes.subspan<kSBOffset, sizeof(kSBSig)>() != kSBSig ||
+      jumbf_bytes.subspan<kDBOffset, sizeof(kDBSig)>() != kDBSig ||
+      jumbf_bytes.subspan<kC2PAOffset, sizeof(kC2PASig)>() != kC2PASig) {
     return C2PAManifestStatus::kNotDetected;
   }
 
@@ -1184,8 +1184,8 @@ static bool OutputRawData(JPEGImageReader* reader, ImagePlanes* image_planes) {
 
   DCHECK_EQ(info->out_color_space, JCS_YCbCr);
 
-  JSAMPARRAY bufferraw[3];
-  JSAMPROW bufferraw2[32];
+  std::array<JSAMPARRAY, 3> bufferraw;
+  std::array<JSAMPROW, 32> bufferraw2;
   bufferraw[0] = &bufferraw2[0];   // Y channel rows (8 or 16)
   bufferraw[1] = &bufferraw2[16];  // U channel rows (8)
   bufferraw[2] = &bufferraw2[24];  // V channel rows (8)
@@ -1211,10 +1211,9 @@ static bool OutputRawData(JPEGImageReader* reader, ImagePlanes* image_planes) {
     for (int i = 0; i < y_scanlines_to_read; ++i) {
       int scanline = info->output_scanline + i;
       if (scanline < y_height) {
-        UNSAFE_TODO(bufferraw2[i]) =
-            &UNSAFE_TODO(output_y[scanline * row_bytes_y]);
+        bufferraw2[i] = &UNSAFE_TODO(output_y[scanline * row_bytes_y]);
       } else {
-        UNSAFE_TODO(bufferraw2[i]) = dummy_row;
+        bufferraw2[i] = dummy_row;
       }
     }
 
@@ -1223,18 +1222,16 @@ static bool OutputRawData(JPEGImageReader* reader, ImagePlanes* image_planes) {
     for (int i = 0; i < 8; ++i) {
       int scanline = scaled_scanline + i;
       if (scanline < uv_height) {
-        UNSAFE_TODO(bufferraw2[16 + i]) =
-            &UNSAFE_TODO(output_u[scanline * row_bytes_u]);
-        UNSAFE_TODO(bufferraw2[24 + i]) =
-            &UNSAFE_TODO(output_v[scanline * row_bytes_v]);
+        bufferraw2[16 + i] = &UNSAFE_TODO(output_u[scanline * row_bytes_u]);
+        bufferraw2[24 + i] = &UNSAFE_TODO(output_v[scanline * row_bytes_v]);
       } else {
-        UNSAFE_TODO(bufferraw2[16 + i]) = dummy_row;
-        UNSAFE_TODO(bufferraw2[24 + i]) = dummy_row;
+        bufferraw2[16 + i] = dummy_row;
+        bufferraw2[24 + i] = dummy_row;
       }
     }
 
     JDIMENSION scanlines_read =
-        jpeg_read_raw_data(info, bufferraw, y_scanlines_to_read);
+        jpeg_read_raw_data(info, bufferraw.data(), y_scanlines_to_read);
     if (!scanlines_read) {
       return false;
     }

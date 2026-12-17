@@ -151,6 +151,7 @@ class FedCmAccountSelectionView : public AccountSelectionView,
   void ShowUrl(LinkType link_type, const GURL& url) override;
   std::string GetTitle() const override;
   std::optional<std::string> GetSubtitle() const override;
+  bool IsAmbientBubbleUsed() const override;
   content::WebContents* GetRpWebContents() override;
 
   // FedCmModalDialogView::Observer
@@ -205,8 +206,18 @@ class FedCmAccountSelectionView : public AccountSelectionView,
   bool OnAccountSelected(const IdentityRequestAccountPtr& account,
                          const ui::Event& event);
 
+  // Returns whether selecting `account` in the bubble replaces the bubble with
+  // the modal dialog's request permission sheet, which also shows the identity
+  // provider's links, instead of asking for permission in the bubble. If so,
+  // the bubble doesn't show disclosure text for `account`. True only with
+  // `kFedCmIdpLinks`, and if `account` needs permission to share its `fields`.
+  // With multiple identity providers, it also requires
+  // `kFedCmActiveModeMultipleIdentityProviders` to be enabled.
+  bool ShouldSwitchToModalForPermission(
+      const content::IdentityRequestAccount& account) const;
+
   // Called when the user clicks the RP's "privacy policy" or "terms of service"
-  // link, or one of the identity provider's links (`LinkType::IDP_LINK`).
+  // link, or one of the identity provider's links.
   void OnLinkClicked(
       content::IdentityRequestDialogController::LinkType link_type,
       const GURL& url,
@@ -464,8 +475,8 @@ class FedCmAccountSelectionView : public AccountSelectionView,
 
   // Attempts to show the accounts in the ambient bubble. Returns false if the
   // ambient bubble cannot be used for this request, in which case the caller
-  // should fall back to the regular UI. If this returns true, `this` may have
-  // been deleted.
+  // should fall back to the regular UI. This isn't known to destroy `this`,
+  // but callers must check either way, e.g. with `RunAndCheckAlive()`.
   bool ShowAmbientBubble(
       const std::vector<IdentityProviderDataPtr>& idp_list,
       const std::vector<IdentityRequestAccountPtr>& accounts,
@@ -490,15 +501,17 @@ class FedCmAccountSelectionView : public AccountSelectionView,
       std::optional<size_t> selected_account_index);
 
   // Shows the request permission dialog with the disclosure text for `account`
-  // in the modal dialog, after the user accepted the ambient bubble. Used for
-  // accounts that require disclosure text, e.g. new accounts. The rest of the
-  // flow is handled by the regular modal dialog logic.
-  void ShowAmbientRequestPermissionModal(
-      const IdentityRequestAccountPtr& account);
+  // in the modal dialog, in passive mode: after the user accepted the ambient
+  // bubble, or selected `account` in the bubble when
+  // `ShouldSwitchToModalForPermission()` is true. Used for accounts that
+  // require disclosure text, e.g. new accounts. The rest of the flow is handled
+  // by the regular modal dialog logic.
+  void ShowRequestPermissionModal(const IdentityRequestAccountPtr& account);
 
   // Cancels the outstanding ambient bubble request, if any, e.g. because the
   // FedCM UI is closed or replaced. A decision on the bubble that has not been
-  // handled yet is dropped as well. The delegate is not notified.
+  // handled yet is dropped as well. The delegate is not notified. If a request
+  // was outstanding, `IsAmbientBubbleUsed()` becomes false.
   void CancelAmbientBubble();
 
   // Shows the multi account picker and updates the internal state.
@@ -514,6 +527,11 @@ class FedCmAccountSelectionView : public AccountSelectionView,
   // This should be called exactly once when the dialog is dismissed.
   using DismissReason = content::IdentityRequestDialogController::DismissReason;
   void LogDialogDismissal(DismissReason dismiss_reason);
+
+  // Closes the existing dialog widget and resets `account_selection_view_`
+  // without notifying `delegate_` when `CreateOrUpdateViewAndWidget()` cannot
+  // reuse them, e.g. for a multi-IDP bubble or a dialog without modal support.
+  void MaybeResetViewAndWidget(bool has_modal_support);
 
   // Creates account_selection_view_ (different subclasses for
   // bubble/modal) and dialog_widget_ if it hasn't been created yet.
@@ -550,7 +568,7 @@ class FedCmAccountSelectionView : public AccountSelectionView,
   // This ensures the complex logic to determine visibility is centralized.
   void UpdateDialogVisibilityAndPosition();
 
-  // Called when any of the Show*() methods is called.
+  // Called when any of the `Show*()` methods is called.
   void ResetDialogWidgetStateOnAnyShow();
 
   // Returns the intended bounds and position of the dialog. Rather than
@@ -753,6 +771,14 @@ class FedCmAccountSelectionView : public AccountSelectionView,
   // Whether an ambient bubble request added by this class is outstanding, i.e.
   // has not been decided or cancelled yet.
   bool ambient_bubble_request_pending_{false};
+
+  // Whether the accounts were shown in the ambient bubble. Set once the
+  // bubble's request is added, although `PermissionRequestManager` may show the
+  // bubble later. Stays true for the rest of the request, e.g. after the bubble
+  // shows the modal dialog, so that closing any UI of the request doesn't
+  // embargo the RP. Reset if the bubble is cancelled before the user accepts
+  // it, e.g. when the regular UI replaces it.
+  bool ambient_bubble_used_ = false;
 
   // The controller that the outstanding ambient bubble request was added to.
   base::WeakPtr<ambient_signin::AmbientLoginPermissionController>

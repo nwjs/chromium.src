@@ -4,6 +4,8 @@
 
 #include "chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.h"
 
+#include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -25,9 +27,11 @@
 #include "chrome/browser/feedback/show_feedback_page.h"
 #include "chrome/browser/language/language_model_manager_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/readaloud/read_aloud_service.h"
+#include "chrome/browser/readaloud/read_aloud_service_factory.h"
 #include "chrome/browser/reader_mode/reader_mode_service_factory.h"
-#include "chrome/browser/screen_ai/screen_ai_service_router.h"
-#include "chrome/browser/screen_ai/screen_ai_service_router_factory.h"
+#include "chrome/browser/screen_ai/main_content_extraction_service_handler.h"
+#include "chrome/browser/screen_ai/main_content_extraction_service_handler_factory.h"
 #include "chrome/browser/speech/extension_api/tts_engine_extension_api.h"
 #include "chrome/browser/translate/chrome_translate_client.h"
 #include "chrome/browser/ui/read_anything/read_anything_controller.h"
@@ -92,6 +96,7 @@
 #include "url/url_constants.h"
 
 #if BUILDFLAG(ENABLE_PDF)
+#include "components/pdf/browser/pdf_document_helper.h"
 #include "components/pdf/common/pdf_util.h"
 #include "components/translate/content/browser/content_translate_driver.h"
 #include "extensions/browser/mime_handler/mime_handler_stream_manager.h"
@@ -542,12 +547,11 @@ ReadAnythingUntrustedPageHandler::ReadAnythingUntrustedPageHandler(
   SetDefaultLanguageCode(prefs_lang);
 
   if (use_screen_ai_service_) {
-    screen_ai::ScreenAIServiceRouterFactory::GetForBrowserContext(profile_)
-        ->GetServiceStateAsync(
-            screen_ai::ScreenAIServiceRouter::Service::kMainContentExtraction,
-            base::BindOnce(
-                &ReadAnythingUntrustedPageHandler::OnScreenAIServiceInitialized,
-                weak_factory_.GetWeakPtr()));
+    screen_ai::MainContentExtractionServiceHandlerFactory::GetForBrowserContext(
+        profile_)
+        ->GetServiceStateAsync(base::BindOnce(
+            &ReadAnythingUntrustedPageHandler::OnScreenAIServiceInitialized,
+            weak_factory_.GetWeakPtr()));
   }
 
   if (features::IsReadAnythingWithReadabilityEnabled()) {
@@ -1275,6 +1279,69 @@ void ReadAnythingUntrustedPageHandler::OnAiPlaybackStateChanged(bool enabled) {
   iph_controller_->OnAiPlaybackStateChanged(enabled);
 }
 
+void ReadAnythingUntrustedPageHandler::OnAiPlaybackFeedback(
+    read_anything::mojom::AiPlaybackFeedbackPtr feedback) {
+  using Service = readaloud::ReadAloudService;
+  Service::FeedbackType feedback_type = Service::FeedbackType::kPositive;
+  std::vector<Service::NegativeFeedbackReason> service_reasons;
+  switch (feedback->which()) {
+    case read_anything::mojom::AiPlaybackFeedback::Tag::kPositive:
+      feedback_type = Service::FeedbackType::kPositive;
+      break;
+    case read_anything::mojom::AiPlaybackFeedback::Tag::kNegative: {
+      feedback_type = Service::FeedbackType::kNegative;
+      const auto& reasons = feedback->get_negative();
+      // LINT.IfChange(AiPlaybackNegativeFeedbackReasons)
+      if (reasons->not_factually_correct) {
+        service_reasons.push_back(
+            Service::NegativeFeedbackReason::kNotFactuallyCorrect);
+      }
+      if (reasons->bad_voice) {
+        service_reasons.push_back(Service::NegativeFeedbackReason::kBadVoice);
+      }
+      if (reasons->not_engaging) {
+        service_reasons.push_back(
+            Service::NegativeFeedbackReason::kNotEngaging);
+      }
+      if (reasons->offensive_content) {
+        service_reasons.push_back(
+            Service::NegativeFeedbackReason::kOffensiveContent);
+      }
+      if (reasons->technical_issue) {
+        service_reasons.push_back(
+            Service::NegativeFeedbackReason::kTechnicalIssue);
+      }
+      // LINT.ThenChange(//chrome/common/read_anything/read_anything.mojom:AiPlaybackNegativeFeedbackReasons)
+      if (service_reasons.empty()) {
+        receiver_.ReportBadMessage("AI Playback feedback has no reasons");
+        return;
+      }
+      break;
+    }
+  }
+
+  content::WebContents* contents =
+      main_observer_ ? main_observer_->web_contents() : nullptr;
+  if (!contents || !chrome::CanSubmitFeedback(profile_)) {
+    return;
+  }
+  // TODO(b/584339399): No-op until ReadAloudService playback is wired on
+  // desktop.
+  Service* service =
+      readaloud::ReadAloudServiceFactory::GetForProfileIfExists(profile_);
+  if (!service) {
+    return;
+  }
+  // Feedback uploads without a confirmation dialog; consume activation so a
+  // compromised renderer cannot send multiple IPCs from one click's window.
+  if (!ConsumeTransientUserActivation()) {
+    return;
+  }
+  service->SendAiPlaybackFeedback(
+      contents, Service::AiPlaybackFeedbackSurface::kDesktopReadingMode,
+      feedback_type, service_reasons);
+}
+
 void ReadAnythingUntrustedPageHandler::UpdateForListenToThisPage(
     bool& playing) {
   if (playing) {
@@ -1355,6 +1422,22 @@ void ReadAnythingUntrustedPageHandler::OnImageDataRequested(
     return;
   }
 
+#if BUILDFLAG(ENABLE_PDF)
+  if (features::IsPdfAccessibilityHeuristicEnhancementsEnabled()) {
+    if (auto* rfh = content::RenderFrameHost::FromAXTreeID(target_tree_id)) {
+      if (auto* pdf_helper =
+              pdf::PDFDocumentHelper::GetForCurrentDocument(rfh)) {
+        pdf_helper->GetImageForNode(
+            target_node_id,
+            base::BindOnce(
+                &ReadAnythingUntrustedPageHandler::OnPdfImageDataReceived,
+                weak_factory_.GetWeakPtr(), target_tree_id, target_node_id));
+        return;
+      }
+    }
+  }
+#endif  // BUILDFLAG(ENABLE_PDF)
+
   main_observer_->web_contents()->DownloadImageFromAxNode(
       target_tree_id, target_node_id,
       /*preferred_size=*/gfx::Size(),
@@ -1398,6 +1481,22 @@ void ReadAnythingUntrustedPageHandler::OnImageDataDownloaded(
   }
   page_->OnImageDataDownloaded(target_tree_id, node_id, bitmap);
 }
+
+#if BUILDFLAG(ENABLE_PDF)
+void ReadAnythingUntrustedPageHandler::OnPdfImageDataReceived(
+    const ui::AXTreeID& target_tree_id,
+    ui::AXNodeID node_id,
+    const SkBitmap& bitmap) {
+  CHECK(features::IsPdfAccessibilityHeuristicEnhancementsEnabled());
+  // The target frame may have been removed or navigated while the image was
+  // being fetched.
+  if (!IsObservingTree(target_tree_id) ||
+      !ui::IsValidAXNodeIDFromRenderer(node_id) || bitmap.drawsNothing()) {
+    return;
+  }
+  page_->OnImageDataDownloaded(target_tree_id, node_id, bitmap);
+}
+#endif  // BUILDFLAG(ENABLE_PDF)
 
 void ReadAnythingUntrustedPageHandler::ScrollToTargetNode(
     const ui::AXTreeID& target_tree_id,
@@ -1649,21 +1748,7 @@ void ReadAnythingUntrustedPageHandler::Activate(
     std::optional<base::TimeDelta> completed_session_duration) {
   if (active) {
     last_open_trigger_ = open_trigger;
-    if (features::IsReadAnythingImprovedUiEnabled() &&
-        open_trigger == ReadAnythingOpenTrigger::kListenToThisPageContextMenu) {
-      if (listen_to_this_page_playback_state_ !=
-          ListenToThisPagePlaybackMetricState::kInactive) {
-        RecordListenToThisPagePlaybackMetric(/*successful_playback=*/false);
-      }
-      listen_to_this_page_playback_state_ =
-          ListenToThisPagePlaybackMetricState::kWaitingForAudioStart;
-      listen_to_this_page_playback_timer_.Start(
-          FROM_HERE, kListenToThisPagePlaybackStartupTimeout,
-          base::BindOnce(&ReadAnythingUntrustedPageHandler::
-                             RecordListenToThisPagePlaybackMetric,
-                         base::Unretained(this),
-                         /*successful_playback=*/false));
-    }
+    MaybeStartListenToThisPagePlaybackTimer(open_trigger);
     page_->OnReadingModeShown(
         static_cast<read_anything::mojom::ReadAnythingOpenTrigger>(
             open_trigger),
@@ -1709,6 +1794,40 @@ void ReadAnythingUntrustedPageHandler::OnReadingModeHiddenAckTimeout() {
   ack_timed_out_for_testing_ = true;
   CHECK(read_anything_controller_);
   read_anything_controller_->RecreateWebUIWrapper();
+}
+
+void ReadAnythingUntrustedPageHandler::OnPresentationTransitioned(
+    ReadAnythingOpenTrigger open_trigger) {
+  MaybeStartListenToThisPagePlaybackTimer(open_trigger);
+  page_->OnPresentationTransitioned(
+      open_trigger, read_anything_controller_->GetPresentationState());
+  // Sent after the page applied `open_trigger`, so that a PDF translation
+  // requested from the new presentation stays behind the loading screen.
+  if (distillation_state_ ==
+      read_anything::mojom::ReadAnythingDistillationState::
+          kDistillationWithContent) {
+    MaybeTriggerPendingPdfTranslation();
+  }
+}
+
+void ReadAnythingUntrustedPageHandler::MaybeStartListenToThisPagePlaybackTimer(
+    ReadAnythingOpenTrigger open_trigger) {
+  if (!features::IsReadAnythingImprovedUiEnabled() ||
+      open_trigger != ReadAnythingOpenTrigger::kListenToThisPageContextMenu) {
+    return;
+  }
+  if (listen_to_this_page_playback_state_ !=
+      ListenToThisPagePlaybackMetricState::kInactive) {
+    RecordListenToThisPagePlaybackMetric(/*successful_playback=*/false);
+  }
+  listen_to_this_page_playback_state_ =
+      ListenToThisPagePlaybackMetricState::kWaitingForAudioStart;
+  listen_to_this_page_playback_timer_.Start(
+      FROM_HERE, kListenToThisPagePlaybackStartupTimeout,
+      base::BindOnce(&ReadAnythingUntrustedPageHandler::
+                         RecordListenToThisPagePlaybackMetric,
+                     base::Unretained(this),
+                     /*successful_playback=*/false));
 }
 
 // This is used for same-document navigations (such as fragment navigations) in
@@ -1820,10 +1939,13 @@ void ReadAnythingUntrustedPageHandler::SetUpPdfObserver() {
   }
 
   // Constructing the observer resets accessibility on the contents, which
-  // generates another round of accessibility events. Because this runs on every
-  // accessibility event until a PDF content frame is found, only recreate the
-  // observer when the contents to observe actually changes.
-  if (pdf_observer_ && pdf_observer_->web_contents() == pdf_contents) {
+  // generates another round of accessibility events. CheckForPdfContentFrame()
+  // can run several times before a PDF content frame is found, so only recreate
+  // the observer when the contents to observe changes. Without PDF contents,
+  // still reset the observer: a destroyed guest's observer has null contents
+  // too, and keeping it would hide the tab's contents.
+  if (pdf_contents && pdf_observer_ &&
+      pdf_observer_->web_contents() == pdf_contents) {
     return;
   }
 
@@ -2398,4 +2520,9 @@ void ReadAnythingUntrustedPageHandler::OnLockStateChanged(bool locked) {
 bool ReadAnythingUntrustedPageHandler::HasTransientUserActivation() const {
   return web_ui_ && web_ui_->GetRenderFrameHost() &&
          web_ui_->GetRenderFrameHost()->HasTransientUserActivation();
+}
+
+bool ReadAnythingUntrustedPageHandler::ConsumeTransientUserActivation() {
+  return web_ui_ && web_ui_->GetRenderFrameHost() &&
+         web_ui_->GetRenderFrameHost()->ConsumeTransientUserActivation();
 }

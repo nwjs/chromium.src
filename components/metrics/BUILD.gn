@@ -150,6 +150,7 @@ if (!is_cronet_build || is_ios) {
 
   source_set("metrics") {
     sources = [
+      "cached_metrics_provider.cc",
       "call_stacks/call_stack_profile_metrics_provider.cc",
       "child_histogram_fetcher_impl.cc",
       "clean_exit_beacon.cc",
@@ -211,6 +212,7 @@ if (!is_cronet_build || is_ios) {
     # Headers that are exposed to other targets. Headers used by tests should
     # also be included here.
     public = [
+      "cached_metrics_provider.h",
       "call_stacks/call_stack_profile_metrics_provider.h",
       "call_stacks/stack_sampling_recorder.h",
       "child_histogram_fetcher_impl.h",
@@ -583,6 +585,7 @@ if (!is_cronet_build) {
     testonly = true
     sources = [
       "android_metrics_helper_unittest.cc",
+      "cached_metrics_provider_unittest.cc",
       "call_stacks/call_stack_profile_builder_unittest.cc",
       "call_stacks/call_stack_profile_metadata_unittest.cc",
       "call_stacks/call_stack_profile_metrics_provider_unittest.cc",
@@ -602,6 +605,7 @@ if (!is_cronet_build) {
       "field_trials_provider_unittest.cc",
       "file_metrics_provider_unittest.cc",
       "histogram_encoder_unittest.cc",
+      "install_date_provider_unittest.cc",
       "library_support/histogram_manager_unittest.cc",
       "log_decoder_unittest.cc",
       "metrics_data_validation_unittest.cc",
@@ -705,6 +709,8 @@ if (!is_cronet_build) {
     if (use_blink) {
       deps += [
         ":content",
+        "//components/metrics/mapping",
+        "//components/metrics/mapping:metrics_name_mapping_proto",
         "//content/test:test_support",
       ]
     }
@@ -718,6 +724,7 @@ if (!is_cronet_build) {
     } else {
       sources += [
         "content/content_stability_metrics_provider_unittest.cc",
+        "content/gpu_metrics_provider_unittest.cc",
         "content/subprocess_metrics_provider_unittest.cc",
       ]
       deps += [ "//extensions/buildflags" ]

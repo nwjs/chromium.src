@@ -26,6 +26,7 @@ ci.defaults.set(
     pool = ci_constants.DEFAULT_POOL,
     cores = 8,
     os = os.LINUX_DEFAULT,
+    ssd = None,
     gardener_rotations = gardener_rotations.CHROMIUM,
     tree_closing = True,
     tree_closing_notifiers = ci_constants.DEFAULT_TREE_CLOSING_NOTIFIERS,
@@ -92,7 +93,6 @@ ci.builder(
             "chromium_linux_cast_receiver",
         ],
     ),
-    ssd = None,
     tree_closing = True,
     console_view_entry = consoles.console_view_entry(
         category = "cast",
@@ -137,7 +137,6 @@ ci.builder(
             "chromium_linux_cast_receiver",
         ],
     ),
-    ssd = None,
     tree_closing = True,
     console_view_entry = consoles.console_view_entry(
         category = "cast",
@@ -181,7 +180,6 @@ ci.builder(
             "chromium_linux_cast_receiver_gtests",
         ],
     ),
-    ssd = None,
     tree_closing = True,
     console_view_entry = consoles.console_view_entry(
         category = "cast",
@@ -225,7 +223,6 @@ ci.builder(
             "chromium_linux_cast_receiver_gtests",
         ],
     ),
-    ssd = None,
     tree_closing = True,
     console_view_entry = consoles.console_view_entry(
         category = "cast",
@@ -279,7 +276,6 @@ ci.builder(
         ),
     },
     cores = 32,
-    ssd = None,
     # This builder uses almost as much disk space as is available on a standard
     # VM, which causes issues if there are any caches from other builders. So,
     # target higher disk space instances.
@@ -325,7 +321,6 @@ ci.builder(
             "linux-jammy",
         ],
     ),
-    ssd = None,
     gardener_rotations = args.ignore_default(None),
     tree_closing = False,
     console_view_entry = consoles.console_view_entry(
@@ -350,6 +345,10 @@ ci.builder(
                 # This is necessary due to child builders running the
                 # telemetry_perf_unittests suite.
                 "chromium_with_telemetry_dependencies",
+                # Checks out the snap runtime libraries, which also turns on
+                # building the snap package (the `enable_snap_package` GN arg
+                # defaults to `checkout_snap_runtime`).
+                "checkout_snap_runtime",
             ],
         ),
         chromium_config = builder_config.chromium_config(
@@ -361,6 +360,9 @@ ci.builder(
             target_bits = 64,
             target_platform = builder_config.target_platform.LINUX,
         ),
+        # Also enables the check on linux-rel, which mirrors this builder.
+        # "ci/GPU Linux Builder" sets the same value for mirroring.
+        gn_check_generated = True,
     ),
     gn_args = gn_args.config(
         configs = [
@@ -382,7 +384,6 @@ ci.builder(
             "isolate_profile_data",
         ],
     ),
-    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "release",
         short_name = "bld",
@@ -426,7 +427,6 @@ ci.builder(
             "all",
         ],
     ),
-    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "debug|builder",
         short_name = "64",
@@ -434,6 +434,85 @@ ci.builder(
     cq_mirrors_console_view = "mirrors",
     contact_team_email = "chrome-linux-engprod@google.com",
     siso_remote_jobs = siso.remote_jobs.HIGH_JOBS_FOR_CI,
+)
+
+ci.builder(
+    name = "linux-arm64-rel",
+    branch_selector = branches.selector.LINUX_BRANCHES,
+    description_html = "Linux ARM64 Release builder.",
+    builder_spec = builder_config.builder_spec(
+        gclient_config = builder_config.gclient_config(
+            config = "chromium",
+            apply_configs = [
+                "arm64",
+            ],
+        ),
+        chromium_config = builder_config.chromium_config(
+            config = "chromium",
+            apply_configs = ["mb"],
+            build_config = builder_config.build_config.RELEASE,
+            target_arch = builder_config.target_arch.ARM,
+            target_bits = 64,
+            target_platform = builder_config.target_platform.LINUX,
+        ),
+    ),
+    gn_args = gn_args.config(
+        configs = [
+            "release_builder",
+            "remoteexec",
+            "minimal_symbols",
+            "linux",
+            "arm64",
+        ],
+    ),
+    targets = targets.bundle(
+        targets = [
+            "chromium_linux_gtests",
+        ],
+        mixins = [
+            "linux-jammy",
+            "arm64",
+            "gce",  # So as not to take up baremetal arm bots for VM testing.
+        ],
+        per_test_modifications = {
+            "browser_tests": targets.mixin(
+                args = [
+                    "--test-launcher-filter-file=../../testing/buildbot/filters/linux-arm64-rel.browser_tests.filter",
+                ],
+            ),
+            "content_browsertests": targets.mixin(
+                args = [
+                    "--test-launcher-filter-file=../../testing/buildbot/filters/linux-arm64-rel.content_browsertests.filter",
+                ],
+            ),
+            "interactive_ui_tests": targets.mixin(
+                args = [
+                    "--test-launcher-filter-file=../../testing/buildbot/filters/linux-arm64-rel.interactive_ui_tests.filter",
+                ],
+                swarming = targets.swarming(
+                    shards = 5,
+                ),
+            ),
+            "sync_integration_tests": targets.mixin(
+                args = [
+                    "--test-launcher-filter-file=../../testing/buildbot/filters/linux-arm64-rel.sync_integration_tests.filter",
+                ],
+            ),
+        },
+    ),
+    targets_settings = targets.settings(
+        browser_config = targets.browser_config.RELEASE,
+        os_type = targets.os_type.LINUX,
+    ),
+    os = os.LINUX_DEFAULT,
+    # TODO(crbug.com/536928103): Enable gardening after verifying stability on CI.
+    gardener_rotations = args.ignore_default(None),
+    console_view_entry = consoles.console_view_entry(
+        category = "arm64",
+        short_name = "rel",
+    ),
+    contact_team_email = "chrome-linux-engprod@google.com",
+    execution_timeout = 4 * time.hour,
 )
 
 ci.builder(
@@ -536,7 +615,6 @@ ci.thin_tester(
         browser_config = targets.browser_config.DEBUG,
         os_type = targets.os_type.LINUX,
     ),
-    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "arm64",
         short_name = "dbg",
@@ -580,7 +658,6 @@ ci.builder(
     targets = targets.bundle(
         additional_compile_targets = "chrome",
     ),
-    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "release",
         short_name = "bld-wl",
@@ -643,7 +720,6 @@ ci.thin_tester(
             ),
         },
     ),
-    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "linux",
         short_name = "no-webui",
@@ -721,6 +797,9 @@ ci.thin_tester(
                     },
                     shards = 20,
                 ),
+            ),
+            "chrome_wpt_tests": targets.mixin(
+                enable_rts_filtering = True,
             ),
             "components_unittests": targets.mixin(
                 enable_rts_filtering = True,
@@ -805,6 +884,18 @@ ci.thin_tester(
             "webdriver_bidi_e2e_tests": [
                 targets.mixin(
                     experiment_percentage = 10,
+                    # The test depends on //chrome, so gn analyze selects it
+                    # for almost any browser change. Only run it on try
+                    # builders when WebDriver BiDi, ChromeDriver or the common
+                    # CDP backend is touched. CI builders always run it.
+                    location_filters = [
+                        "third_party/chromium-bidi/.+",
+                        "chrome/test/chromedriver/.+",
+                        "content/browser/devtools/.+",
+                        "chrome/browser/devtools/.+",
+                        "third_party/blink/public/devtools_protocol/.+",
+                        "third_party/blink/renderer/core/inspector/.+",
+                    ],
                     swarming = targets.swarming(
                         shards = 8,
                     ),
@@ -817,7 +908,6 @@ ci.thin_tester(
             ),
         },
     ),
-    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "release",
         short_name = "tst",
@@ -957,7 +1047,6 @@ ci.thin_tester(
             ),
         },
     ),
-    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "debug|tester",
         short_name = "64",
@@ -1066,7 +1155,6 @@ ci.thin_tester(
             ),
         },
     ),
-    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "release",
         short_name = "tst-wl",
@@ -1154,7 +1242,6 @@ ci.thin_tester(
             ),
         },
     ),
-    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "release",
         short_name = "tst-mt",
@@ -1199,7 +1286,6 @@ ci.builder(
             "linux-jammy",
         ],
     ),
-    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "release",
         short_name = "nsl",
@@ -1297,7 +1383,6 @@ ci.builder(
             ),
         },
     ),
-    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "OriginIsolation",
         short_name = "oi",
@@ -1350,7 +1435,6 @@ ci.builder(
             ),
         },
     ),
-    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "bfcache",
         short_name = "bfc",
@@ -1392,7 +1476,6 @@ ci.builder(
             "all",
         ],
     ),
-    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "release",
         short_name = "trc",
@@ -1434,7 +1517,6 @@ ci.builder(
             "empty_main",
         ],
     ),
-    ssd = None,
     console_view_entry = consoles.console_view_entry(
         category = "release",
         short_name = "gcc",
@@ -1467,7 +1549,6 @@ ci.builder(
             "all",
         ],
     ),
-    ssd = None,
     gardener_rotations = args.ignore_default(None),
     tree_closing = False,
     console_view_entry = consoles.console_view_entry(
@@ -1523,7 +1604,6 @@ ci.builder(
             "v4l2_unittest",
         ],
     ),
-    ssd = None,
     tree_closing = False,
     console_view_entry = consoles.console_view_entry(
         category = "linux",

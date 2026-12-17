@@ -187,9 +187,9 @@ void MouseEventManager::MouseEventBoundaryEventDispatcher::Dispatch(
                                            check_for_listener);
 }
 
-void MouseEventManager::SendBoundaryEvents(EventTarget* exited_target,
+void MouseEventManager::SendBoundaryEvents(Element* exited_target,
                                            bool original_exited_target_removed,
-                                           EventTarget* entered_target,
+                                           Element* entered_target,
                                            const WebMouseEvent& mouse_event) {
   MouseEventBoundaryEventDispatcher boundary_event_dispatcher(this,
                                                               &mouse_event);
@@ -1129,18 +1129,19 @@ WebInputEventResult MouseEventManager::DispatchDragEvent(
       related_target->GetDocument() != drag_target->GetDocument())
     related_target = nullptr;
 
+  LocalDOMWindow* dom_window = drag_target->GetDocument().domWindow();
+
   DragEventInit* initializer = DragEventInit::Create();
   initializer->setBubbles(true);
   initializer->setCancelable(event_type != event_type_names::kDragleave &&
                              event_type != event_type_names::kDragend);
-  MouseEvent::SetCoordinatesFromWebPointerProperties(
-      event.FlattenTransform(), frame_->GetDocument()->domWindow(),
-      initializer);
+  MouseEvent::SetCoordinatesFromWebPointerProperties(event.FlattenTransform(),
+                                                     dom_window, initializer);
   initializer->setButton(0);
   initializer->setButtons(
       MouseEvent::WebInputEventModifiersToButtons(event.GetModifiers()));
   initializer->setRelatedTarget(related_target);
-  initializer->setView(frame_->GetDocument()->domWindow());
+  initializer->setView(dom_window);
   initializer->setComposed(true);
   // Per the DnD spec, these events have a default `dropEffect`.
   if (event_type == event_type_names::kDragenter ||
@@ -1152,12 +1153,9 @@ WebInputEventResult MouseEventManager::DispatchDragEvent(
   }
   initializer->setDataTransfer(data_transfer);
   initializer->setSourceCapabilities(
-      frame_->GetDocument()->domWindow()
-          ? frame_->GetDocument()
-                ->domWindow()
-                ->GetInputDeviceCapabilities()
-                ->FiresTouchEvents(event.FromTouch())
-          : nullptr);
+      dom_window ? dom_window->GetInputDeviceCapabilities()->FiresTouchEvents(
+                       event.FromTouch())
+                 : nullptr);
   UIEventWithKeyState::SetFromWebInputEventModifiers(
       initializer, static_cast<WebInputEvent::Modifiers>(event.GetModifiers()));
 
@@ -1189,12 +1187,40 @@ void MouseEventManager::ClearDragDataTransfer() {
 }
 
 void MouseEventManager::DragSourceEndedAt(
-    const WebMouseEvent& event,
+    const std::optional<WebMouseEvent>& event,
     ui::mojom::blink::DragOperation operation) {
   if (GetDragState().drag_src_) {
     GetDragState().drag_data_transfer_->SetDestinationOperation(operation);
+    WebMouseEvent drag_end_event = [&]() {
+      if (event) {
+        return *event;
+      }
+      gfx::PointF position_in_root_frame = mouse_down_.PositionInRootFrame();
+      gfx::PointF screen_position = mouse_down_.PositionInScreen();
+      if (!is_mouse_position_unknown_ &&
+          drag_initiator_ != DragAndDropToolType::kFinger &&
+          drag_initiator_ != DragAndDropToolType::kStylusViaGesture &&
+          frame_->GetPage()) {
+        position_in_root_frame =
+            frame_->GetEventHandler().LastKnownMousePositionInRootFrame();
+        screen_position = last_known_mouse_screen_position_;
+      }
+      PointerId pointer_id = WebMouseEvent::kMousePointerId;
+      if (frame_->GetPage()) {
+        pointer_id =
+            frame_->GetPage()->GetDragController().drag_pointer_id().value_or(
+                WebMouseEvent::kMousePointerId);
+      }
+      WebMouseEvent fallback_event(
+          WebInputEvent::Type::kMouseMove, position_in_root_frame,
+          screen_position, WebPointerProperties::Button::kLeft, 0,
+          WebInputEvent::kNoModifiers, base::TimeTicks::Now(),
+          ui::mojom::blink::MenuSourceType::kNone, pointer_id);
+      fallback_event.SetFrameScale(1);
+      return fallback_event;
+    }();
     // The return value is ignored because dragend is not cancelable.
-    DispatchDragSrcEvent(event_type_names::kDragend, event);
+    DispatchDragSrcEvent(event_type_names::kDragend, drag_end_event);
   }
   ReportDragEnd();
   ClearDragDataTransfer();

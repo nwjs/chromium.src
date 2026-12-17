@@ -6,8 +6,9 @@
 
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
 #include "base/json/values_util.h"
-#include "base/test/metrics/histogram_tester.h"
+#include "base/scoped_environment_variable_override.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "chrome/browser/download/download_prompt_status.h"
@@ -34,6 +35,7 @@
 #include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/test/base/testing_browser_process.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
 #include "chromeos/ash/components/dbus/cros_disks/cros_disks_client.h"
 #include "chromeos/ash/components/disks/disk_mount_manager.h"
 #include "chromeos/ash/components/disks/fake_disk_mount_manager.h"
@@ -52,6 +54,19 @@ using safe_browsing::FileTypePolicies;
 
 namespace {
 
+// Returns the directory that invalid download paths, e.g. relative paths, fall
+// back to for `profile`.
+base::FilePath GetFallbackDownloadDirectory(Profile* profile) {
+#if BUILDFLAG(IS_CHROMEOS)
+  // On ChromeOS, it is the MyFiles folder. For Profiles not associated with
+  // any user, such as TestingProfile in the tests below, it is under the
+  // Profile directory.
+  return file_manager::util::GetMyFilesFolderForProfile(profile);
+#else
+  return DownloadPrefs::GetDefaultDownloadDirectory();
+#endif
+}
+
 TEST(DownloadPrefsTest, Prerequisites) {
   // Most of the tests below are based on the assumption that .swf files are not
   // allowed to open automatically, and that .txt files are allowed. If this
@@ -65,7 +80,6 @@ TEST(DownloadPrefsTest, Prerequisites) {
 // Verifies prefs are registered correctly.
 TEST(DownloadPrefsTest, RegisterPrefs) {
   content::BrowserTaskEnvironment task_environment_;
-  base::HistogramTester histogram_tester;
 
   // Download prefs are registered when creating the profile.
   TestingProfile profile;
@@ -73,8 +87,6 @@ TEST(DownloadPrefsTest, RegisterPrefs) {
 
 #if BUILDFLAG(IS_ANDROID)
   // Download prompt prefs should be registered correctly.
-  histogram_tester.ExpectBucketCount("MobileDownload.DownloadPromptStatus",
-                                     DownloadPromptStatus::SHOW_INITIAL, 1);
   int prompt_status = profile.GetTestingPrefService()->GetInteger(
       prefs::kPromptForDownloadAndroid);
   EXPECT_EQ(prompt_status,
@@ -436,7 +448,7 @@ TEST(DownloadPrefsTest, RelativeDefaultPathCorrected) {
       base::ValueToFilePath(*(profile.GetTestingPrefService()->GetUserPref(
                                 prefs::kDownloadDefaultDirectory)))
           .value(),
-      download_prefs.GetDefaultDownloadDirectory());
+      download_prefs.GetDefaultDownloadDirectoryForProfile());
 }
 
 TEST(DownloadPrefsTest, ManagedRelativePathDoesNotChangeUserPref) {
@@ -467,7 +479,7 @@ TEST(DownloadPrefsTest, RecommendedRelativePathDoesNotChangeUserPref) {
   content::BrowserTaskEnvironment task_environment;
   TestingProfile profile;
 
-  base::FilePath save_dir = DownloadPrefs::GetDefaultDownloadDirectory().Append(
+  base::FilePath save_dir = GetFallbackDownloadDirectory(&profile).Append(
       base::FilePath::FromUTF8Unsafe("tmp"));
   profile.GetTestingPrefService()->SetRecommendedPref(
       prefs::kDownloadDefaultDirectory,
@@ -492,7 +504,7 @@ TEST(DownloadPrefsTest, RecommendedRelativePathDoesNotChangeUserPref) {
             save_dir);
 
   EXPECT_EQ(download_prefs.DownloadPath(),
-            DownloadPrefs::GetDefaultDownloadDirectory());
+            GetFallbackDownloadDirectory(&profile));
   EXPECT_EQ(download_prefs.SaveFilePath(), save_dir);
 }
 
@@ -510,7 +522,7 @@ TEST(DownloadPrefsTest, DefaultPathChangedToInvalidValue) {
 
   download_prefs.SetDownloadPath(base::FilePath::FromUTF8Unsafe(".."));
   EXPECT_EQ(download_prefs.DownloadPath(),
-            download_prefs.GetDefaultDownloadDirectory());
+            GetFallbackDownloadDirectory(&profile));
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -525,6 +537,18 @@ void ExpectValidDownloadDir(Profile* profile,
 
 TEST(DownloadPrefsTest, DownloadDirSanitization) {
   content::BrowserTaskEnvironment task_environment;
+
+  // Away from a device the removable media mount point lives under /tmp, and
+  // SanitizeDownloadTargetPath() accepts anything under the temp directory,
+  // which would make the removable media root below look like a valid
+  // download directory. Point the temp directory somewhere else so the two
+  // cannot overlap. base::GetTempDir() reads TMPDIR and otherwise answers
+  // /tmp, so this has to go through the environment rather than DIR_TEMP;
+  // bots already set TMPDIR, which is why this only failed locally.
+  base::ScopedTempDir scoped_temp_dir;
+  ASSERT_TRUE(scoped_temp_dir.CreateUniqueTempDir());
+  base::ScopedEnvironmentVariableOverride temp_dir_override(
+      "TMPDIR", scoped_temp_dir.GetPath().value());
 
   TestingProfile profile(base::FilePath("/home/chronos/u-0123456789abcdef"));
   DownloadPrefs prefs(&profile);
@@ -549,11 +573,13 @@ TEST(DownloadPrefsTest, DownloadDirSanitization) {
                                 "/home/chronos");
   EXPECT_EQ(prefs.DownloadPath(), default_dir);
 
-  // Test with an invalid path containing parent references.
+  // Test with an invalid path containing parent references. It falls back to
+  // the MyFiles folder.
   base::FilePath parent_reference = default_dir.AppendASCII("..");
   profile.GetPrefs()->SetString(prefs::kDownloadDefaultDirectory,
                                 parent_reference.value());
-  EXPECT_EQ(prefs.DownloadPath(), default_dir);
+  EXPECT_EQ(prefs.DownloadPath(),
+            file_manager::util::GetMyFilesFolderForProfile(&profile));
 
   // Test a valid path for Android files.
   ExpectValidDownloadDir(&profile, &prefs,
@@ -664,6 +690,38 @@ TEST(DownloadPrefsTest, DefaultDownloadPathPrefMigrationFromOldFormat) {
       profile.GetTestingPrefService()->GetFilePath(
           prefs::kDownloadDefaultDirectory),
       base::FilePath("/home/chronos/u-0123456789abcdef/MyFiles/Downloads"));
+}
+
+// Ash internal Profiles, such as the sign-in Profile, are not associated with
+// any user. DownloadPrefs always uses the legacy default download directory
+// under the Profile directory for them, for backward compatibility.
+TEST(DownloadPrefsTest, AshInternalProfile) {
+  content::BrowserTaskEnvironment task_environment;
+  const base::FilePath profile_path =
+      base::FilePath("/home/chronos")
+          .Append(ash::kSigninBrowserContextBaseName);
+  TestingProfile profile(profile_path);
+  ASSERT_FALSE(ash::IsUserBrowserContext(&profile));
+  base::test::ScopedRunningOnChromeOS running_on_chromeos;
+
+  DownloadPrefs prefs(&profile);
+  const base::FilePath default_dir =
+      profile_path.Append("MyFiles").Append("Downloads");
+  EXPECT_EQ(default_dir, prefs.GetDefaultDownloadDirectoryForProfile());
+  EXPECT_EQ(default_dir, prefs.DownloadPath());
+  EXPECT_EQ(default_dir, prefs.SaveFilePath());
+
+  // Any other paths fall back to the default directory.
+  for (const base::FilePath& path :
+       {default_dir.Append("testdir"), base::FilePath("testdir"),
+        base::FilePath("/home/chronos"),
+        ash::CrosDisksClient::GetRemovableDiskMountPoint().Append(
+            "MY_USB_KEY")}) {
+    SCOPED_TRACE(path);
+    prefs.SetDownloadPath(path);
+    EXPECT_EQ(default_dir, prefs.DownloadPath());
+    EXPECT_EQ(default_dir, prefs.SaveFilePath());
+  }
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 

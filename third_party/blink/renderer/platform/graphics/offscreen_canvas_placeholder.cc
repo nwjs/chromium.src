@@ -4,9 +4,10 @@
 
 #include "third_party/blink/renderer/platform/graphics/offscreen_canvas_placeholder.h"
 
+#include "base/check.h"
+#include "base/no_destructor.h"
 #include "base/task/single_thread_task_runner.h"
 #include "third_party/blink/public/common/features.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/exported_canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/resource_id_traits.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
@@ -20,8 +21,9 @@ namespace {
 typedef HashMap<int, OffscreenCanvasPlaceholder*> PlaceholderIdMap;
 
 PlaceholderIdMap& placeholderRegistry() {
-  DEFINE_STATIC_LOCAL(PlaceholderIdMap, s_placeholder_registry, ());
-  return s_placeholder_registry;
+  DCHECK(IsMainThread());
+  static base::NoDestructor<PlaceholderIdMap> s_placeholder_registry;
+  return *s_placeholder_registry;
 }
 
 void UpdatePlaceholderClient(
@@ -44,7 +46,7 @@ void OffscreenCanvasPlaceholder::Client::UpdatePlaceholderImage(
     base::WeakPtr<OffscreenCanvasPlaceholder::Client> client,
     scoped_refptr<base::SingleThreadTaskRunner> task_runner,
     DOMNodeId placeholder_canvas_id,
-    scoped_refptr<blink::ExportedCanvasResource>&& canvas_resource) {
+    scoped_refptr<blink::ExportedCanvasResource> canvas_resource) {
   DCHECK(IsMainThread());
 
   OffscreenCanvasPlaceholder* placeholder_canvas =
@@ -73,7 +75,7 @@ void OffscreenCanvasPlaceholder::Client::DispatchFrame(
 }
 
 void OffscreenCanvasPlaceholder::Client::PostImageToPlaceholder(
-    scoped_refptr<ExportedCanvasResource>&& canvas_resource) {
+    scoped_refptr<ExportedCanvasResource> canvas_resource) {
   CHECK(placeholder_task_runner_);
   PostCrossThreadTask(
       *placeholder_task_runner_, FROM_HERE,
@@ -131,6 +133,7 @@ OffscreenCanvasPlaceholder::Client::Client(
   CHECK(canvas_task_runner_);
   CHECK(placeholder_task_runner_);
   CHECK_NE(placeholder_canvas_id_, kInvalidDOMNodeId);
+  CHECK(PlaceholderIdMap::IsValidKey(placeholder_canvas_id_));
 
   RegisterWithPlaceholder();
 }
@@ -144,7 +147,7 @@ OffscreenCanvasPlaceholder::~OffscreenCanvasPlaceholder() {
 }
 
 void OffscreenCanvasPlaceholder::SetOffscreenCanvasResource(
-    scoped_refptr<ExportedCanvasResource>&& new_frame) {
+    scoped_refptr<ExportedCanvasResource> new_frame) {
   DCHECK(IsOffscreenCanvasRegistered());
   DCHECK(new_frame);
 
@@ -203,6 +206,7 @@ void OffscreenCanvasPlaceholder::SetSuspendOffscreenCanvasAnimation(
 OffscreenCanvasPlaceholder*
 OffscreenCanvasPlaceholder::GetPlaceholderCanvasById(DOMNodeId placeholder_id) {
   CHECK_NE(placeholder_id, kInvalidDOMNodeId);
+  CHECK(PlaceholderIdMap::IsValidKey(placeholder_id));
 
   PlaceholderIdMap::iterator it = placeholderRegistry().find(placeholder_id);
   if (it == placeholderRegistry().end())
@@ -213,6 +217,7 @@ OffscreenCanvasPlaceholder::GetPlaceholderCanvasById(DOMNodeId placeholder_id) {
 void OffscreenCanvasPlaceholder::RegisterPlaceholderCanvas(
     DOMNodeId placeholder_id) {
   CHECK_NE(placeholder_id, kInvalidDOMNodeId);
+  CHECK(PlaceholderIdMap::IsValidKey(placeholder_id));
 
   DCHECK(!placeholderRegistry().Contains(placeholder_id));
   DCHECK(!IsOffscreenCanvasRegistered());

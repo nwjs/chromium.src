@@ -25,8 +25,9 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_PEERCONNECTION_RTC_DATA_CHANNEL_H_
 #define THIRD_PARTY_BLINK_RENDERER_MODULES_PEERCONNECTION_RTC_DATA_CHANNEL_H_
 
+#include <stdint.h>
+
 #include <cstddef>
-#include <cstdint>
 #include <optional>
 
 #include "base/containers/span.h"
@@ -53,7 +54,6 @@
 #include "third_party/blink/renderer/platform/heap/member.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/heap/prefinalizer.h"
-#include "third_party/blink/renderer/platform/heap/self_keep_alive.h"
 #include "third_party/blink/renderer/platform/scheduler/public/frame_scheduler.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
@@ -212,6 +212,7 @@ class MODULES_EXPORT RTCDataChannel final
   void OnSendFailed(webrtc::RTCErrorType type);
 
   void Dispose();
+  void CancelPendingMessages();
 
   const webrtc::scoped_refptr<webrtc::DataChannelInterface>& channel() const;
   bool ValidateSendLength(uint64_t length, ExceptionState& exception_state);
@@ -268,6 +269,7 @@ class MODULES_EXPORT RTCDataChannel final
     ~BlobReader() override;
 
     void Start(Blob* blob);
+    void Cancel();
     bool HasFinishedLoading() const;
 
     // FileReaderAccumulator
@@ -281,13 +283,10 @@ class MODULES_EXPORT RTCDataChannel final
     void Trace(Visitor*) const override;
 
    private:
-    void Dispose();
-
     Member<FileReaderLoader> loader_;
     Member<RTCDataChannel> data_channel_;
     Member<PendingMessage> message_;
 
-    SelfKeepAlive<BlobReader> keep_alive_;
     SEQUENCE_CHECKER(sequence_checker_);
   };
 

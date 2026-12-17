@@ -42,7 +42,6 @@ import org.chromium.base.Callback;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.Token;
 import org.chromium.base.supplier.ObservableSuppliers;
-import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.params.ParameterAnnotations.ClassParameter;
 import org.chromium.base.test.params.ParameterAnnotations.UseRunnerDelegate;
 import org.chromium.base.test.params.ParameterSet;
@@ -96,7 +95,9 @@ import org.chromium.components.collaboration.CollaborationService;
 import org.chromium.components.collaboration.ServiceStatus;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.components.tabs.TabAlert;
+import org.chromium.ui.base.DeviceInput;
 import org.chromium.ui.base.LocalizationUtils;
 import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.base.WindowAndroid;
@@ -104,8 +105,7 @@ import org.chromium.ui.modelutil.MVCListAdapter;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 import org.chromium.ui.modelutil.SimpleRecyclerViewAdapter;
-import org.chromium.ui.test.util.BlankUiTestActivity;
-import org.chromium.ui.test.util.NightModeTestUtils;
+import org.chromium.ui.test.util.AutoResetBlankUiTestActivityRule;
 import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
 
@@ -139,8 +139,8 @@ public class VerticalTabListRenderTest {
                     new ParameterSet().value(true, true).name("NightModeEnabled_IncognitoEnabled"));
 
     @Rule
-    public BaseActivityTestRule<BlankUiTestActivity> mActivityTestRule =
-            new BaseActivityTestRule<>(BlankUiTestActivity.class);
+    public AutoResetBlankUiTestActivityRule mActivityTestRule =
+            new AutoResetBlankUiTestActivityRule();
 
     @Rule
     public ChromeRenderTestRule mRenderTestRule =
@@ -158,7 +158,7 @@ public class VerticalTabListRenderTest {
 
     public VerticalTabListRenderTest(boolean isNightModeEnabled, boolean isIncognito) {
         mIsIncognito = isIncognito;
-        NightModeTestUtils.setUpNightModeForBlankUiTestActivity(isNightModeEnabled);
+        mActivityTestRule.setNightModeEnabled(isNightModeEnabled);
         mRenderTestRule.setNightModeEnabled(isNightModeEnabled);
     }
 
@@ -169,6 +169,9 @@ public class VerticalTabListRenderTest {
         // mock Profiles without a native counterpart do not call into JNI, which would crash the
         // test process.
         GlicEnabling.setEnabledForTesting(false);
+        // BlankUiTestActivity does not initialize native ui::ResourceBundle, which
+        // KeyboardShortcuts queries when physical keyboard shortcut hints are enabled.
+        DeviceInput.setSupportsAlphabeticKeyboardForTesting(false);
         mActivityTestRule.launchActivity(null);
         mActivity = mActivityTestRule.getActivity();
         mActivity.setTheme(
@@ -805,7 +808,7 @@ public class VerticalTabListRenderTest {
 
                     // Tab Group Header and Nesting Tabs
                     Token groupId = Token.createRandom();
-                    when(tabModel.getTabGroupColorWithFallback(groupId))
+                    when(tabModel.getTabGroupColorWithFallback(TabGroupId.fromRawToken(groupId)))
                             .thenReturn(TabGroupColorId.BLUE);
 
                     addGroupHeaderListItem(
@@ -1321,7 +1324,7 @@ public class VerticalTabListRenderTest {
                         when(tabModel.getAllTabGroupIds()).thenReturn(Collections.emptySet());
 
                         List<Tab> tabs = new ArrayList<>();
-                        Token groupId = isGrouped ? Token.createRandom() : null;
+                        TabGroupId groupId = isGrouped ? TabGroupId.generateNew() : null;
                         for (int i = 0; i < tabCount; i++) {
                             Tab tab =
                                     createMockTab(
@@ -1455,7 +1458,7 @@ public class VerticalTabListRenderTest {
                             createGroupHeaderItemModelBuilder(
                                             "Group", groupId, TabGroupColorId.BLUE, isCollapsed)
                                     .build());
-                    when(tabModel.getTabGroupColorWithFallback(groupId))
+                    when(tabModel.getTabGroupColorWithFallback(TabGroupId.fromRawToken(groupId)))
                             .thenReturn(TabGroupColorId.BLUE);
                     if (!isCollapsed) {
                         addTabListItem(

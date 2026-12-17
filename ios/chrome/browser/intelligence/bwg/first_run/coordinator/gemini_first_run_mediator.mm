@@ -31,10 +31,8 @@
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
-#import "ios/chrome/grit/ios_strings.h"
 #import "ios/public/provider/chrome/browser/bwg/gemini_api.h"
 #import "ios/web/public/web_state.h"
-#import "ui/base/l10n/l10n_util.h"
 #import "url/gurl.h"
 
 namespace {
@@ -225,24 +223,9 @@ const CGFloat kPromoMaxImpressionCount = 3;
                                     _identityManager);
 }
 
-- (NSString*)lightweightPromoTitle {
-  int titleStringID;
-  switch (GetGeminiLightweightFREVariant()) {
-    case GeminiLightweightFREVariant::kPageSharing:
-      titleStringID = IDS_IOS_BWG_LIGHTWEIGHT_PROMO_PAGE_SHARING_TITLE;
-      break;
-    case GeminiLightweightFREVariant::kDiverse:
-      titleStringID = IDS_IOS_BWG_LIGHTWEIGHT_PROMO_DIVERSE_TITLE;
-      break;
-    case GeminiLightweightFREVariant::kConvenience:
-      titleStringID = IDS_IOS_BWG_LIGHTWEIGHT_PROMO_CONVENIENCE_TITLE;
-      break;
-  }
-  return l10n_util::GetNSString(titleStringID);
-}
-
 // Did consent to Gemini.
 - (void)didConsentGemini {
+  RecordFirstRunConsentAction(IOSGeminiFirstRunAction::kAccept, _entryPoint);
   gemini::UpdateUserConsentPrefs(YES, _prefService);
   [self handleFRECompletion:YES];
 }
@@ -258,6 +241,7 @@ const CGFloat kPromoMaxImpressionCount = 3;
 
 // Did refuse Gemini consent.
 - (void)didRefuseGeminiConsent {
+  RecordFirstRunConsentAction(IOSGeminiFirstRunAction::kDismiss, _entryPoint);
   gemini::UpdateUserConsentPrefs(NO, _prefService);
   [self handleFRECompletion:NO];
 }
@@ -294,7 +278,8 @@ const CGFloat kPromoMaxImpressionCount = 3;
   if (_firstRunType == GeminiFirstRunType::kLive) {
     RecordLiveFREConsentLinkClick();
   } else {
-    RecordFirstRunConsentAction(IOSGeminiFirstRunAction::kLinkClick);
+    RecordFirstRunConsentAction(IOSGeminiFirstRunAction::kLinkClick,
+                                _entryPoint);
   }
   if ([actionString isEqualToString:kGeminiFirstFootnoteLinkAction]) {
     [self openNewTabWithURL:GURL(kFirstFootnoteLinkURL)];

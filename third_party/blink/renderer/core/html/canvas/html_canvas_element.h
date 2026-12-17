@@ -181,7 +181,7 @@ class CORE_EXPORT HTMLCanvasElement final
   }
 
   bool OriginClean() const override;
-  void SetOriginTainted() override { origin_clean_ = false; }
+  void SetOriginTainted() override;
 
   unsigned IncrementFramesSinceLastCommit() {
     return ++frames_since_last_commit_;
@@ -283,7 +283,7 @@ class CORE_EXPORT HTMLCanvasElement final
 
   // OffscreenCanvasPlaceholder implementation.
   void SetOffscreenCanvasResource(
-      scoped_refptr<ExportedCanvasResource>&&) override;
+      scoped_refptr<ExportedCanvasResource>) override;
 
   // Accessibility support related functions.
   void OnAxObjectIgnoredStateChanged(bool is_ignored);
@@ -407,6 +407,8 @@ class CORE_EXPORT HTMLCanvasElement final
     return hit_testable_descendants_;
   }
 
+  void DisposeForTesting() { Dispose(); }
+
  protected:
   void DidMoveToNewDocument(Document& old_document) override;
   void DidRecalcStyle(const StyleRecalcChange change) override;
@@ -481,7 +483,6 @@ class CORE_EXPORT HTMLCanvasElement final
 
   scoped_refptr<cc::TextureLayer> cc_layer_;
 
-  bool is_opaque_ = false;
   bool is_displayed_ = false;
   unsigned frames_since_last_commit_ = 0;
   std::unique_ptr<SharedContextRateLimiter> rate_limiter_;

@@ -128,6 +128,7 @@ source_set("sync") {
     "//chrome/browser/profiles:profile_manager",
     "//chrome/browser/reading_list",
     "//chrome/browser/search_engines",
+    "//chrome/browser/security_events",
     "//chrome/browser/tab_group_sync",
     "//chrome/browser/tab_group_sync:utils",
     "//chrome/browser/themes",
@@ -213,8 +214,7 @@ source_set("sync") {
       "//chrome/browser/ntp_customization:jni_headers",
       "//chrome/browser/sync/android:jni_headers",
       "//chrome/browser/tab",
-      "//ui/color:color_provider_key",
-      "//ui/color/dynamic_color",
+      "//components/feed/core/shared_prefs:feed_shared_prefs",
     ]
   } else {
     sources += [
@@ -226,7 +226,6 @@ source_set("sync") {
       "//chrome/browser/ui/tabs:tab_strip_model_observer",
     ]
     deps += [
-      "//chrome/browser/accessibility/tree_fixing:prefs",
       "//chrome/browser/ui:singleton_tabs",
       "//chrome/browser/ui/read_anything:prefs",
       "//chrome/browser/ui/tabs:tab_strip",
@@ -323,10 +322,12 @@ source_set("unit_tests") {
     "//chrome/browser/favicon",
     "//chrome/browser/history",
     "//chrome/browser/search_engines",
+    "//chrome/browser/skills",
     "//chrome/browser/spellchecker",
     "//chrome/browser/trusted_vault",
     "//chrome/browser/ui:ui_features",
     "//chrome/browser/ui/sync",
+    "//chrome/browser/webauthn",
     "//chrome/browser/webdata_services",
     "//chrome/common:constants",
     "//chrome/test:test_support",

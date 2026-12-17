@@ -22,6 +22,7 @@ import org.chromium.components.omnibox.ToolConfigProto.ToolConfig;
 import org.chromium.components.omnibox.ToolModeProtoIntDef.ToolMode;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +52,12 @@ public class InputState {
     public final @ModelMode int defaultModel;
     public final List<@ModelMode Integer> allowedModels;
     public final List<@ModelMode Integer> disabledModels;
+
+    /**
+     * Whether the query will go to AI Mode rather than the Search results page. Always true unless
+     * the surface opted in to dynamic AIM fulfillment.
+     */
+    public final boolean willFulfillInAim;
 
     // Raw buffers and parsed lazy fields must be kept mutually exclusive.
     private byte @Nullable [][] mRawInputTypeConfigs;
@@ -85,7 +92,8 @@ public class InputState {
             @JniType("std::vector<omnibox::ModelMode>") @ModelMode int[] allowedModels,
             @JniType("std::vector<omnibox::ModelMode>") @ModelMode int[] disabledModels,
             byte @Nullable [][] modelConfigs,
-            @JniType("std::vector<uint8_t>") byte @Nullable [] modelSectionConfig) {
+            @JniType("std::vector<uint8_t>") byte @Nullable [] modelSectionConfig,
+            boolean willFulfillInAim) {
         this.hintText = hintText;
 
         this.allowedInputTypes = toList(allowedInputTypes);
@@ -107,6 +115,8 @@ public class InputState {
         this.disabledModels = toList(disabledModels);
         this.mRawModelConfigs = modelConfigs;
         this.mRawModelSectionConfig = modelSectionConfig;
+
+        this.willFulfillInAim = willFulfillInAim;
     }
 
     public List<InputTypeConfig> getInputTypeConfigs() {
@@ -119,7 +129,10 @@ public class InputState {
 
     /** Returns the {@link InputTypeConfig} matching {@code inputSource}, or null if absent. */
     public @Nullable InputTypeConfig getInputTypeConfig(@InputSource int inputSource) {
-        for (InputTypeConfig config : getInputTypeConfigs()) {
+        // Index directly to avoid UnmodifiableList iterator allocations on each lookup.
+        List<InputTypeConfig> configs = getInputTypeConfigs();
+        for (int i = 0, size = configs.size(); i < size; i++) {
+            InputTypeConfig config = configs.get(i);
             if (config.getInputSourceValue() == inputSource) {
                 return config;
             }
@@ -137,7 +150,9 @@ public class InputState {
 
     /** Returns the {@link ToolConfig} matching {@code toolMode}, or null if absent. */
     public @Nullable ToolConfig getToolConfig(@ToolMode int toolMode) {
-        for (ToolConfig config : getToolConfigs()) {
+        List<ToolConfig> configs = getToolConfigs();
+        for (int i = 0, size = configs.size(); i < size; i++) {
+            ToolConfig config = configs.get(i);
             if (config.getToolValue() == toolMode) {
                 return config;
             }
@@ -163,7 +178,9 @@ public class InputState {
 
     /** Returns the {@link ModelConfig} matching {@code modelMode}, or null if absent. */
     public @Nullable ModelConfig getModelConfig(@ModelMode int modelMode) {
-        for (ModelConfig config : getModelConfigs()) {
+        List<ModelConfig> configs = getModelConfigs();
+        for (int i = 0, size = configs.size(); i < size; i++) {
+            ModelConfig config = configs.get(i);
             if (config.getModelValue() == modelMode) {
                 return config;
             }
@@ -184,24 +201,72 @@ public class InputState {
         if (this == o) return true;
         if (!(o instanceof InputState)) return false;
         InputState that = (InputState) o;
-        return Objects.equals(hintText, that.hintText)
-                && maxTotalInputs == that.maxTotalInputs
+        return maxTotalInputs == that.maxTotalInputs
+                && activeTool == that.activeTool
+                && imageGenUploadActive == that.imageGenUploadActive
+                && activeModel == that.activeModel
+                && defaultModel == that.defaultModel
+                && willFulfillInAim == that.willFulfillInAim
+                && Objects.equals(hintText, that.hintText)
                 && Objects.equals(allowedInputTypes, that.allowedInputTypes)
                 && Objects.equals(disabledInputTypes, that.disabledInputTypes)
                 && Objects.equals(maxInputsByType, that.maxInputsByType)
-                && Objects.equals(getInputTypeConfigs(), that.getInputTypeConfigs())
-                && activeTool == that.activeTool
                 && Objects.equals(allowedTools, that.allowedTools)
                 && Objects.equals(disabledTools, that.disabledTools)
-                && imageGenUploadActive == that.imageGenUploadActive
-                && Objects.equals(getToolConfigs(), that.getToolConfigs())
-                && Objects.equals(getToolsSectionConfig(), that.getToolsSectionConfig())
-                && activeModel == that.activeModel
-                && defaultModel == that.defaultModel
                 && Objects.equals(allowedModels, that.allowedModels)
                 && Objects.equals(disabledModels, that.disabledModels)
-                && Objects.equals(getModelConfigs(), that.getModelConfigs())
-                && Objects.equals(getModelSectionConfig(), that.getModelSectionConfig());
+                && inputTypeConfigsEqual(that)
+                && toolConfigsEqual(that)
+                && toolsSectionConfigEqual(that)
+                && modelConfigsEqual(that)
+                && modelSectionConfigEqual(that);
+    }
+
+    // Compare raw byte buffers when both snapshots are unparsed to avoid eager proto parsing.
+    // Parsed configs clear their raw buffers to null, so both lazy fields must still be null.
+    private boolean inputTypeConfigsEqual(InputState that) {
+        if (mLazyInputTypeConfigs == null
+                && that.mLazyInputTypeConfigs == null
+                && Arrays.deepEquals(mRawInputTypeConfigs, that.mRawInputTypeConfigs)) {
+            return true;
+        }
+        return Objects.equals(getInputTypeConfigs(), that.getInputTypeConfigs());
+    }
+
+    private boolean toolConfigsEqual(InputState that) {
+        if (mLazyToolConfigs == null
+                && that.mLazyToolConfigs == null
+                && Arrays.deepEquals(mRawToolConfigs, that.mRawToolConfigs)) {
+            return true;
+        }
+        return Objects.equals(getToolConfigs(), that.getToolConfigs());
+    }
+
+    private boolean toolsSectionConfigEqual(InputState that) {
+        if (mLazyToolsSectionConfig == null
+                && that.mLazyToolsSectionConfig == null
+                && Arrays.equals(mRawToolsSectionConfig, that.mRawToolsSectionConfig)) {
+            return true;
+        }
+        return Objects.equals(getToolsSectionConfig(), that.getToolsSectionConfig());
+    }
+
+    private boolean modelConfigsEqual(InputState that) {
+        if (mLazyModelConfigs == null
+                && that.mLazyModelConfigs == null
+                && Arrays.deepEquals(mRawModelConfigs, that.mRawModelConfigs)) {
+            return true;
+        }
+        return Objects.equals(getModelConfigs(), that.getModelConfigs());
+    }
+
+    private boolean modelSectionConfigEqual(InputState that) {
+        if (mLazyModelSectionConfig == null
+                && that.mLazyModelSectionConfig == null
+                && Arrays.equals(mRawModelSectionConfig, that.mRawModelSectionConfig)) {
+            return true;
+        }
+        return Objects.equals(getModelSectionConfig(), that.getModelSectionConfig());
     }
 
     @Override
@@ -224,7 +289,8 @@ public class InputState {
                 allowedModels,
                 disabledModels,
                 getModelConfigs(),
-                getModelSectionConfig());
+                getModelSectionConfig(),
+                willFulfillInAim);
     }
 
     /**

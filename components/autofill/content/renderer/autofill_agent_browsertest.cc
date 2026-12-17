@@ -43,7 +43,6 @@
 #include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 #include "components/autofill/core/common/test_utils/autofill_form_test_util.h"
 #include "components/autofill/core/common/unique_ids.h"
-#include "content/public/common/isolated_world_ids.h"
 #include "content/public/renderer/render_frame.h"
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/test_utils.h"
@@ -293,22 +292,69 @@ TEST_F(AutofillAgentTest, TriggerFormExtractionWithResponse) {
 TEST_F(AutofillAgentTest, EnableCustomFormControlScripts) {
   base::test::ScopedFeatureList feature_list{
       features::kAutofillCustomFormControlScripts};
-  EXPECT_FALSE(
-      test_api(autofill_agent()).custom_form_control_script_executor());
+  EXPECT_FALSE(autofill_agent().custom_form_control_script_executor());
   blink::AssociatedInterfaceRegistry registry;
-  autofill_agent().EnableCustomFormControlScripts(
-      /*world_id=*/content::ISOLATED_WORLD_ID_CONTENT_END + 1, registry);
+  autofill_agent().EnableCustomFormControlScripts(registry);
   mojo::AssociatedRemote<mojom::CustomFormControlAgent> remote;
   mojo::ScopedInterfaceEndpointHandle handle =
       remote.BindNewEndpointAndPassDedicatedReceiver().PassHandle();
   EXPECT_TRUE(
       registry.TryBindInterface(mojom::CustomFormControlAgent::Name_, &handle));
   CustomFormControlScriptExecutor* executor =
-      test_api(autofill_agent()).custom_form_control_script_executor();
+      autofill_agent().custom_form_control_script_executor();
   ASSERT_TRUE(executor);
   EXPECT_TRUE(executor->LoadScript(
       "function createCustomFormControlManager() { return {}; }"));
   EXPECT_TRUE(executor->has_manager());
+}
+
+// Tests that the agent's executor runs scripts in the page's main world: the
+// script sees the page's globals, and the page sees what the script sets.
+TEST_F(AutofillAgentTest, CustomFormControlScriptsRunInMainWorld) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillCustomFormControlScripts};
+  blink::AssociatedInterfaceRegistry registry;
+  autofill_agent().EnableCustomFormControlScripts(registry);
+  LoadHTML("<script>var pageValue = 1;</script>");
+  ASSERT_TRUE(
+      autofill_agent().custom_form_control_script_executor()->LoadScript(R"(
+        function createCustomFormControlManager() {
+          document.body.scriptValue = pageValue + 1;
+          return {};
+        }
+      )"));
+  int value = 0;
+  ASSERT_TRUE(
+      ExecuteJavaScriptAndReturnIntValue(u"document.body.scriptValue", &value));
+  EXPECT_EQ(value, 2);
+}
+
+// Tests that `ExtractFormData()` extracts standard and custom form controls.
+TEST_F(AutofillAgentTest, ExtractFormData_CustomFormControls) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {features::kAutofillCustomFormControlScripts,
+       features::kAutofillCustomFormControlExtraction},
+      {});
+  blink::AssociatedInterfaceRegistry registry;
+  autofill_agent().EnableCustomFormControlScripts(registry);
+  LoadHTML(R"(<form id="f"><div id="custom"></div><input id="input"></form>)");
+  ASSERT_TRUE(
+      autofill_agent().custom_form_control_script_executor()->LoadScript(R"(
+        function createCustomFormControlManager() {
+          return {
+            detectCustomFormControls: () => [{
+              canonicalDomNode: document.getElementById("custom"),
+              fieldType: "ADDRESS_HOME_COUNTRY",
+              isActive: true,
+            }],
+          };
+        }
+      )"));
+  std::optional<FormData> form = autofill_agent().ExtractFormData(
+      GetDocument(), GetFormRendererIdById("f"),
+      CallTimerState::CallSite::kExtractForm);
+  EXPECT_THAT(form, Optional(HasFieldsWithIdAttributes(u"custom", u"input")));
 }
 
 TEST_F(AutofillAgentTest, TriggerFormExtractionWithResponse_Force) {
@@ -358,6 +404,24 @@ TEST_F(AutofillAgentTest, ButtonTitlesNotExtractedForFormlessFields) {
          <input type="submit" id="b1">
          </body>)");
   WaitForFormsSeen();
+}
+
+// Tests that cached button titles from a previous document are cleared on
+// navigation.
+TEST_F(AutofillAgentTest, ButtonTitlesCacheClearedOnNavigation) {
+  EXPECT_CALL(autofill_driver(), FormsSeen);
+  LoadHTML(
+      R"(<body>
+         <form id="f1">
+           <input type="text" id="t1">
+           <input type="submit" value="Submit" id="b1">
+         </form>
+         </body>)");
+  WaitForFormsSeen();
+  ASSERT_THAT(*autofill_agent().button_titles_cache(), SizeIs(1));
+
+  LoadHTML(R"(<body></body>)");
+  EXPECT_THAT(*autofill_agent().button_titles_cache(), IsEmpty());
 }
 
 using AutofillAgentShadowDomTest = AutofillAgentTest;

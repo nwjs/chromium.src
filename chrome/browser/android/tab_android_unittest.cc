@@ -5,14 +5,18 @@
 #include "chrome/browser/android/tab_android.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "base/android/callback_android.h"
 #include "base/android/jni_android.h"
 #include "base/android/scoped_java_ref.h"
+#include "base/check.h"
 #include "base/files/file_path.h"
 #include "base/memory/raw_ptr.h"
+#include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
@@ -24,9 +28,12 @@
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/actor_util.h"
 #include "chrome/browser/actor/ui/test_support/mock_actor_ui_tab_controller.h"
+#include "chrome/browser/android/media/media_capture_devices_dispatcher_android.h"
 #include "chrome/browser/android/tab_features.h"
 #include "chrome/browser/android/tab_group_android.h"
 #include "chrome/browser/android/tab_web_contents_delegate_android.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+#include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/android/tab_model/tab_model.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
@@ -35,27 +42,42 @@
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "components/actor/core/actor_features.h"
+#include "components/split_tabs/split_tab_id.h"
+#include "components/split_tabs/split_tab_visual_data.h"
 #include "components/sync_sessions/synced_tab_delegate.h"
 #include "components/tab_groups/tab_group_id.h"
+#include "components/tabs/public/async_web_contents_destroyer_data.h"
 #include "components/tabs/public/pinned_tab_collection.h"
+#include "components/tabs/public/split_tab_collection.h"
 #include "components/tabs/public/tab_collection.h"
 #include "components/tabs/public/tab_group_tab_collection.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/tabs/public/tab_strip_collection.h"
 #include "content/public/browser/download_manager_delegate.h"
 #include "content/public/browser/file_select_listener.h"
+#include "content/public/browser/media_stream_request.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/permission_result.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/window_container_type.mojom.h"
 #include "content/public/test/browser_task_environment.h"
+#include "content/public/test/mock_permission_controller.h"
 #include "content/public/test/mock_render_process_host.h"
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/test_renderer_host.h"
+#include "content/public/test/test_utils.h"
 #include "net/http/http_response_headers.h"
 #include "services/network/public/mojom/web_sandbox_flags.mojom.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/mediastream/media_stream_request.h"
 #include "third_party/blink/public/mojom/choosers/file_chooser.mojom.h"
+#include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
 #include "ui/android/view_android.h"
+#include "ui/android/window_android.h"
 
 namespace {
 constexpr int kTabId = 1;
@@ -76,40 +98,51 @@ class TabAndroidTest : public testing::Test {
     TestingProfile::Builder builder;
     profile_ = builder.Build();
 
-    java_tab_ = Java_TabAndroidTestHelper_createAndInitializeTabImpl(
-        env_, kTabId, profile_->GetJavaObject(),
-        static_cast<int32_t>(TabModel::TabLaunchType::FROM_LINK));
-    ASSERT_FALSE(java_tab_.is_null()) << "Java tab creation failed.";
-
-    tab_android_ = TabAndroid::GetNativeTab(env_, java_tab_);
-    ASSERT_NE(nullptr, tab_android_)
-        << "Failed to get native TabAndroid from Java TabImpl";
+    tab_android_ = CreateTab();
   }
 
   void TearDown() override {
-    if (!java_tab_.is_null()) {
-      // Call the destroy() method on the Java TabImpl object.
-      // This will trigger TabAndroid::Destroy() via JNI.
-      auto tab_impl_class =
-          jni_zero::AdoptRef(env_, env_->GetObjectClass(java_tab_.obj()));
-      ASSERT_FALSE(tab_impl_class.is_null());
+    // DestroyTab() calls TabAndroid::Destroy(), which deletes the TabAndroid
+    // object, so here we need to clear the `tab_android_` raw_ptr first to
+    // avoid a dangling pointer.
+    DestroyTab(tab_android_.ExtractAsDangling());
 
-      jmethodID destroy_method =
-          env_->GetMethodID(tab_impl_class.obj(), "destroy", "()I");
-      ASSERT_NE(nullptr, destroy_method)
-          << "Failed to find TabImpl.destroy() method";
-
-      env_->CallIntMethod(java_tab_.obj(), destroy_method);
-      // TabAndroid::Destroy calls 'delete this', so tab_android_ is now
-      // dangling.
-      tab_android_ = nullptr;
-    }
-
-    java_tab_.Reset();
-    profile_.reset();  // Destroys TestingProfile.
+    profile_.reset();
   }
 
  protected:
+  TabAndroid* CreateTab() {
+    base::android::ScopedJavaLocalRef<jobject> java_tab =
+        Java_TabAndroidTestHelper_createAndInitializeTabImpl(
+            env_, next_tab_id_++, profile_->GetJavaObject(),
+            static_cast<int32_t>(TabModel::TabLaunchType::FROM_LINK));
+    CHECK(!java_tab.is_null()) << "Java tab creation failed.";
+
+    TabAndroid* tab_android = TabAndroid::GetNativeTab(env_, java_tab);
+    CHECK(tab_android) << "Failed to get native TabAndroid from Java TabImpl";
+    return tab_android;
+  }
+
+  void DestroyTab(TabAndroid* tab_android) {
+    CHECK(tab_android);
+
+    base::android::ScopedJavaLocalRef<jobject> java_tab =
+        tab_android->GetJavaObject();
+    CHECK(!java_tab.is_null()) << "Java tab is null";
+
+    // Call the destroy() method on the Java TabImpl object.
+    // This will trigger TabAndroid::Destroy() via JNI.
+    auto tab_impl_class =
+        jni_zero::AdoptRef(env_, env_->GetObjectClass(java_tab.obj()));
+    CHECK(!tab_impl_class.is_null()) << "Failed to get TabImpl class";
+
+    jmethodID destroy_method =
+        env_->GetMethodID(tab_impl_class.obj(), "destroy", "()I");
+    CHECK(destroy_method) << "Failed to find TabImpl.destroy() method";
+
+    env_->CallIntMethod(java_tab.obj(), destroy_method);
+  }
+
   content::BrowserTaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   content::RenderViewHostTestEnabler rvh_test_enabler_;
@@ -117,7 +150,7 @@ class TabAndroidTest : public testing::Test {
   raw_ptr<JNIEnv> env_ = nullptr;
   std::unique_ptr<TestingProfileManager> testing_profile_manager_;
   std::unique_ptr<TestingProfile> profile_;
-  base::android::ScopedJavaGlobalRef<jobject> java_tab_;
+  int next_tab_id_ = kTabId;
 
   // TabAndroid is owned by its Java counterpart via the native pointer.
   // It's deleted when the Java TabImpl.destroy() calls TabAndroid::Destroy().
@@ -181,31 +214,127 @@ TEST_F(TabAndroidTest, FromTabHandle) {
 TEST_F(TabAndroidTest, PinnedCollectionParent) {
   EXPECT_FALSE(tab_android_->IsPinned());
 
-  std::unique_ptr<tabs::PinnedTabCollection> pinned_collection =
-      std::make_unique<tabs::PinnedTabCollection>();
-  pinned_collection->AddTab(tabs::ScopedTab(tab_android_), 0);
+  // Arrange:
+  tabs::TabStripCollection tab_strip_collection;
 
+  // Act: Pin the tab.
+  tab_strip_collection.AddTabRecursive(tabs::ScopedTab(tab_android_),
+                                       /*index=*/0,
+                                       /*new_group_id=*/std::nullopt,
+                                       /*new_pinned_state=*/true);
+
+  // Assert:
   EXPECT_TRUE(tab_android_->IsPinned());
-  tabs::ScopedTab removed_pinned_tab =
-      pinned_collection->MaybeRemoveTab(tab_android_);
-  EXPECT_EQ(removed_pinned_tab.get(), tab_android_);
+
+  // Act: Remove the pinned tab.
+  tabs::ScopedTab removed_tab = tab_strip_collection.RemoveTab(tab_android_);
+
+  // Assert:
+  // Cached pinned state is retained after removal for undoable closures.
+  EXPECT_EQ(removed_tab.get(), tab_android_);
+  EXPECT_TRUE(tab_android_->IsPinned());
 }
 
 TEST_F(TabAndroidTest, TabGroupTabCollectionParent) {
   EXPECT_FALSE(tab_android_->GetGroup());
 
+  // Arrange:
+  tabs::TabStripCollection tab_strip_collection;
   tab_groups::TabGroupId tab_group_id = tab_groups::TabGroupId::GenerateNew();
   tab_groups::TabGroupVisualData visual_data;
   TabGroupAndroid::Factory factory(profile_.get());
-  std::unique_ptr<tabs::TabGroupTabCollection> tab_group_collection =
-      std::make_unique<tabs::TabGroupTabCollection>(factory, tab_group_id,
-                                                    visual_data);
-  tab_group_collection->AddTab(tabs::ScopedTab(tab_android_), 0);
 
-  EXPECT_EQ(tab_group_id, *(tab_android_->GetGroup()));
-  tabs::ScopedTab removed_group_tab =
-      tab_group_collection->MaybeRemoveTab(tab_android_);
-  EXPECT_EQ(removed_group_tab.get(), tab_android_);
+  // Act: Create a tab group.
+  tab_strip_collection.CreateTabGroup(
+      std::make_unique<tabs::TabGroupTabCollection>(factory, tab_group_id,
+                                                    visual_data));
+  tab_strip_collection.AddTabRecursive(tabs::ScopedTab(tab_android_),
+                                       /*index=*/0,
+                                       /*new_group_id=*/std::nullopt,
+                                       /*new_pinned_state=*/false);
+  tab_strip_collection.MoveTabRecursive(/*initial_index=*/0, /*final_index=*/0,
+                                        tab_group_id,
+                                        /*new_pinned_state=*/false);
+
+  // Assert:
+  EXPECT_EQ(tab_group_id, tab_android_->GetGroup());
+
+  // Act: Remove the tab from the tab group.
+  tabs::ScopedTab removed_tab = tab_strip_collection.RemoveTab(tab_android_);
+
+  // Assert:
+  // Cached group ID is retained after removal for undoable closures.
+  EXPECT_EQ(removed_tab.get(), tab_android_);
+  EXPECT_EQ(tab_group_id, tab_android_->GetGroup());
+}
+
+TEST_F(TabAndroidTest, SplitTabCollectionParent) {
+  EXPECT_FALSE(tab_android_->GetSplit());
+  EXPECT_FALSE(tab_android_->IsSplit());
+
+  // Arrange:
+  tabs::TabStripCollection tab_strip_collection;
+  TabAndroid* second_tab_android = CreateTab();
+  tab_strip_collection.AddTabRecursive(tabs::ScopedTab(tab_android_),
+                                       /*index=*/0,
+                                       /*new_group_id=*/std::nullopt,
+                                       /*new_pinned_state=*/true);
+  tab_strip_collection.AddTabRecursive(tabs::ScopedTab(second_tab_android),
+                                       /*index=*/1,
+                                       /*new_group_id=*/std::nullopt,
+                                       /*new_pinned_state=*/true);
+
+  // Act: Create SplitTabCollection.
+  split_tabs::SplitTabId split_id = split_tabs::SplitTabId::GenerateNew();
+  tab_strip_collection.CreateSplit(split_id, {tab_android_, second_tab_android},
+                                   split_tabs::SplitTabVisualData());
+
+  // Assert:
+  EXPECT_TRUE(tab_android_->IsSplit());
+  EXPECT_EQ(split_id, tab_android_->GetSplit());
+  EXPECT_TRUE(second_tab_android->IsSplit());
+  EXPECT_EQ(split_id, second_tab_android->GetSplit());
+
+  // Act: Detaching the SplitTabCollection from the root (TabStripCollection).
+  // This must not wipe cached pinned or split properties on the child tabs.
+  tabs::SplitTabCollection* split_collection =
+      tab_strip_collection.GetSplitTabCollection(split_id);
+  ASSERT_NE(nullptr, split_collection);
+  std::unique_ptr<tabs::TabCollection> detached_split_collection =
+      tab_strip_collection.RemoveTabCollection(split_collection);
+  ASSERT_NE(nullptr, detached_split_collection);
+
+  // Assert:
+  EXPECT_TRUE(tab_android_->IsPinned());
+  EXPECT_TRUE(tab_android_->IsSplit());
+  EXPECT_EQ(split_id, tab_android_->GetSplit());
+  EXPECT_TRUE(second_tab_android->IsPinned());
+  EXPECT_TRUE(second_tab_android->IsSplit());
+  EXPECT_EQ(split_id, second_tab_android->GetSplit());
+
+  // Cleanup:
+  // After removing the tabs, we only need to destroy second_tab_android,
+  // since the first tab (tab_android_) will be destroyed by TearDown().
+  EXPECT_EQ(tab_android_,
+            detached_split_collection->MaybeRemoveTab(tab_android_).get());
+  EXPECT_EQ(
+      second_tab_android,
+      detached_split_collection->MaybeRemoveTab(second_tab_android).get());
+  DestroyTab(second_tab_android);
+}
+
+TEST_F(TabAndroidTest, UnrootedSubCollectionDoesNotOverwriteProperties) {
+  // Arrange & Act:
+  std::unique_ptr<tabs::PinnedTabCollection> unrooted_pinned_collection =
+      std::make_unique<tabs::PinnedTabCollection>();
+  unrooted_pinned_collection->AddTab(tabs::ScopedTab(tab_android_),
+                                     /*index=*/0);
+
+  // Assert:
+  // Without a TabStripCollection root, cached properties must remain unchanged.
+  EXPECT_FALSE(tab_android_->IsPinned());
+  EXPECT_EQ(tab_android_,
+            unrooted_pinned_collection->MaybeRemoveTab(tab_android_).get());
 }
 
 TEST_F(TabAndroidTest, WebUIEmbeddingContext) {
@@ -844,6 +973,267 @@ TEST_F(TabAndroidOpenFileTest, IgnoresNonFileAndNonContentPaths) {
   EXPECT_EQ(GURL(), OpenFileAndGetLoadedUrl(
                         &pdf_profile,
                         base::FilePath("content:/media/external/file/123")));
+}
+
+class TabAndroidMediaAccessTest : public TabAndroidTest {
+ protected:
+  using Result = blink::mojom::MediaStreamRequestResult;
+  using PermCallback =
+      base::OnceCallback<void(const std::vector<content::PermissionResult>&)>;
+
+  void SetUp() override {
+    TabAndroidTest::SetUp();
+    auto perms = std::make_unique<
+        testing::NiceMock<content::MockPermissionController>>();
+    ON_CALL(*perms, GetPermissionStatusForCurrentDocument)
+        .WillByDefault(
+            testing::Return(blink::mojom::PermissionStatus::GRANTED));
+    ON_CALL(*perms, GetPermissionResultForCurrentDocument)
+        .WillByDefault(testing::Return(content::PermissionResult(
+            blink::mojom::PermissionStatus::GRANTED,
+            content::PermissionStatusSource::UNSPECIFIED)));
+    ON_CALL(*perms, RequestPermissionsFromCurrentDocument)
+        .WillByDefault(
+            [this](content::RenderFrameHost*,
+                   content::PermissionRequestDescription,
+                   PermCallback cb) { pending_perm_cb_ = std::move(cb); });
+    profile_->SetPermissionControllerForTesting(std::move(perms));
+    MediaCaptureDevicesDispatcher::GetInstance()->SetTestAudioCaptureDevices(
+        {blink::MediaStreamDevice(
+            blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE, "mic",
+            "Mic")});
+
+    window_ = ui::WindowAndroid::CreateForTesting();
+    Java_TabAndroidTestHelper_grantAndroidPermissionsForTesting(
+        env_, window_->get()->GetJavaObject());
+    web_contents_ = content::WebContents::Create(
+        content::WebContents::CreateParams(profile_.get()));
+    delegate_ = std::make_unique<android::TabWebContentsDelegateAndroid>(
+        env_, base::android::ScopedJavaLocalRef<jobject>(),
+        web_contents_.get());
+    AttachWebContents(web_contents_.get(), tab_android_);
+  }
+
+  void TearDown() override {
+    pending_perm_cb_.Reset();
+    active_ui_.reset();
+    web_contents_->SetDelegate(nullptr);
+    delegate_.reset();
+    web_contents_.reset();
+    window_.reset();
+    MediaCaptureDevicesDispatcher::GetInstance()->SetTestAudioCaptureDevices(
+        {});
+    TabAndroidTest::TearDown();
+  }
+
+  void AttachWebContents(content::WebContents* wc, TabAndroid* tab) {
+    window_->get()->AddChild(wc->GetNativeView());
+    wc->WasShown();
+    tabs::TabLookupFromWebContents::CreateForWebContents(wc, tab);
+    wc->SetDelegate(delegate_.get());
+    content::NavigationSimulator::NavigateAndCommitFromBrowser(
+        wc, GURL("https://example.com"));
+  }
+
+  void SetClosing(bool closing) {
+    Java_TabAndroidTestHelper_setClosingForTesting(
+        env_, tab_android_->GetJavaObject(), closing);
+  }
+
+  bool IsCapturingAudio(content::WebContents* wc) {
+    return MediaCaptureDevicesDispatcher::GetInstance()
+        ->GetMediaStreamCaptureIndicator()
+        ->IsCapturingAudio(wc);
+  }
+
+  bool CheckAudio(content::WebContents* wc) {
+    content::RenderFrameHost* rfh = wc->GetPrimaryMainFrame();
+    return delegate_->CheckMediaAccessPermission(
+        rfh, rfh->GetLastCommittedOrigin(),
+        blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE);
+  }
+
+  void RequestAudio(content::WebContents* wc) {
+    last_result_.reset();
+    content::RenderFrameHost* rfh = wc->GetPrimaryMainFrame();
+    content::GlobalRenderFrameHostId id = rfh->GetGlobalId();
+    delegate_->RequestMediaAccessPermission(
+        wc,
+        content::MediaStreamRequest(
+            id.child_id.GetUnsafeValue(), id.frame_routing_id, 0,
+            rfh->GetLastCommittedOrigin(), true, blink::MEDIA_GENERATE_STREAM,
+            {}, {}, blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE,
+            blink::mojom::MediaStreamType::NO_SERVICE, false, false, false),
+        base::BindLambdaForTesting(
+            [this](const blink::mojom::StreamDevicesSet& devices, Result result,
+                   std::unique_ptr<content::MediaStreamUI> ui) {
+              if (result != Result::OK) {
+                EXPECT_TRUE(devices.stream_devices.empty());
+                EXPECT_EQ(ui, nullptr);
+              }
+              last_result_ = result;
+            }));
+  }
+
+  void GrantPendingPermission() {
+    ASSERT_TRUE(pending_perm_cb_);
+    std::move(pending_perm_cb_)
+        .Run({content::PermissionResult(
+            blink::mojom::PermissionStatus::GRANTED,
+            content::PermissionStatusSource::UNSPECIFIED)});
+  }
+
+  void StartAudioCapture(content::WebContents* wc) {
+    capture_stopped_ = false;
+    blink::mojom::StreamDevices devices;
+    devices.audio_device = blink::MediaStreamDevice(
+        blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE, "mic", "Mic");
+    active_ui_ = MediaCaptureDevicesDispatcher::GetInstance()
+                     ->GetMediaStreamCaptureIndicator()
+                     ->RegisterMediaStream(wc, devices);
+    active_ui_->OnStarted(base::BindLambdaForTesting([this]() {
+                            capture_stopped_ = true;
+                            active_ui_.reset();
+                          }),
+                          {}, {}, {}, {});
+  }
+
+  PermCallback pending_perm_cb_;
+  std::optional<Result> last_result_;
+  std::unique_ptr<content::MediaStreamUI> active_ui_;
+  bool capture_stopped_ = false;
+  std::unique_ptr<ui::WindowAndroid::ScopedWindowAndroidForTesting> window_;
+  std::unique_ptr<content::WebContents> web_contents_;
+  std::unique_ptr<android::TabWebContentsDelegateAndroid> delegate_;
+};
+
+TEST_F(TabAndroidMediaAccessTest, AllowsMediaAccessWhenNotClosing) {
+  EXPECT_TRUE(CheckAudio(web_contents_.get()));
+  RequestAudio(web_contents_.get());
+  GrantPendingPermission();
+  EXPECT_EQ(last_result_, Result::OK);
+}
+
+TEST_F(TabAndroidMediaAccessTest, RejectsInFlightRequestWhenTabCloses) {
+  RequestAudio(web_contents_.get());
+  EXPECT_FALSE(last_result_.has_value());
+  SetClosing(true);
+  EXPECT_TRUE(tab_android_->IsClosing());
+  GrantPendingPermission();
+  EXPECT_EQ(last_result_, Result::FAILED_DUE_TO_SHUTDOWN_OTHER);
+}
+
+TEST_F(TabAndroidMediaAccessTest, RejectsMediaAccessWhileClosing) {
+  SetClosing(true);
+  EXPECT_FALSE(CheckAudio(web_contents_.get()));
+  RequestAudio(web_contents_.get());
+  EXPECT_EQ(last_result_, Result::FAILED_DUE_TO_SHUTDOWN_OTHER);
+  EXPECT_FALSE(pending_perm_cb_);
+}
+
+TEST_F(TabAndroidMediaAccessTest, UndoneClosureDoesNotStopCapture) {
+  SetClosing(true);
+  StartAudioCapture(web_contents_.get());
+  SetClosing(false);
+  task_environment_.RunUntilIdle();
+  EXPECT_FALSE(capture_stopped_);
+  EXPECT_TRUE(IsCapturingAudio(web_contents_.get()));
+}
+
+TEST_F(TabAndroidMediaAccessTest, ClosingTabStopsActiveCapture) {
+  SetClosing(true);
+  StartAudioCapture(web_contents_.get());
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(capture_stopped_);
+  EXPECT_FALSE(IsCapturingAudio(web_contents_.get()));
+}
+
+TEST_F(TabAndroidMediaAccessTest, DestroyedTabRejectsMediaChecks) {
+  TabAndroid* extra_tab = CreateTab();
+  web_contents_->RemoveUserData(tabs::TabLookupFromWebContents::UserDataKey());
+  tabs::TabLookupFromWebContents::CreateForWebContents(web_contents_.get(),
+                                                       extra_tab);
+  bool destroyed_cb_ran = false;
+  Java_TabAndroidTestHelper_destroyTabWithCallbackOnDestroyedForTesting(
+      env_, extra_tab->GetJavaObject(),
+      base::android::ToJniCallback(
+          env_, base::OnceClosure(base::BindLambdaForTesting([&]() {
+            destroyed_cb_ran = true;
+            EXPECT_FALSE(extra_tab->IsClosing());
+            EXPECT_TRUE(extra_tab->IsDestroyed());
+            EXPECT_TRUE(TabAndroid::IsWebContentsClosing(web_contents_.get()));
+            EXPECT_FALSE(CheckAudio(web_contents_.get()));
+            // Re-point TabLookupFromWebContents before TabImpl.destroy()
+            // deletes `extra_tab` natively.
+            web_contents_->RemoveUserData(
+                tabs::TabLookupFromWebContents::UserDataKey());
+            tabs::TabLookupFromWebContents::CreateForWebContents(
+                web_contents_.get(), tab_android_);
+          }))));
+  EXPECT_TRUE(destroyed_cb_ran);
+}
+
+TEST_F(TabAndroidMediaAccessTest, FastShutdownStopsActiveCapture) {
+  auto fast_wc = content::WebContents::Create(
+      content::WebContents::CreateParams(profile_.get()));
+  StartAudioCapture(fast_wc.get());
+  ASSERT_TRUE(IsCapturingAudio(fast_wc.get()));
+  auto fast_tab = TabAndroid::CreateForTesting(profile_.get(), next_tab_id_++,
+                                               std::move(fast_wc));
+  EXPECT_EQ(tabs::TabDestroyStatus::FAST_SHUTDOWN,
+            fast_tab->DestroyWebContents());
+  EXPECT_TRUE(capture_stopped_);
+}
+
+TEST_F(TabAndroidMediaAccessTest,
+       SlowShutdownStopsCaptureAndRejectsInFlightRequests) {
+  auto site_instance = content::SiteInstance::CreateForURL(
+      profile_.get(), GURL("https://example.com"));
+  auto wc1 = content::WebContents::Create(
+      content::WebContents::CreateParams(profile_.get(), site_instance));
+  auto wc2 = content::WebContents::Create(
+      content::WebContents::CreateParams(profile_.get(), site_instance));
+  content::WebContents* raw_wc1 = wc1.get();
+  auto slow_tab = TabAndroid::CreateForTesting(profile_.get(), next_tab_id_++,
+                                               std::move(wc1));
+  AttachWebContents(raw_wc1, slow_tab.get());
+  RequestAudio(raw_wc1);
+  StartAudioCapture(raw_wc1);
+  ASSERT_TRUE(IsCapturingAudio(raw_wc1));
+
+  content::WebContentsDestroyedWatcher watcher(raw_wc1);
+  EXPECT_EQ(tabs::TabDestroyStatus::SLOW_SHUTDOWN,
+            slow_tab->DestroyWebContents());
+  EXPECT_TRUE(tabs::AsyncWebContentsDestroyerData::WillBeDestroyed(raw_wc1));
+  EXPECT_TRUE(capture_stopped_);
+  EXPECT_FALSE(IsCapturingAudio(raw_wc1));
+
+  GrantPendingPermission();
+  EXPECT_EQ(last_result_, Result::FAILED_DUE_TO_SHUTDOWN_OTHER);
+  task_environment_.FastForwardBy(base::Seconds(2));
+  EXPECT_TRUE(watcher.IsDestroyed());
+}
+
+TEST_F(TabAndroidMediaAccessTest, SetMediaCaptureBlockedRejectsMediaAccess) {
+  EXPECT_FALSE(media_capture_devices_dispatcher_android::IsMediaCaptureBlocked(
+      web_contents_.get()));
+  EXPECT_TRUE(CheckAudio(web_contents_.get()));
+
+  media_capture_devices_dispatcher_android::SetMediaCaptureBlocked(
+      web_contents_.get(), true);
+  EXPECT_TRUE(media_capture_devices_dispatcher_android::IsMediaCaptureBlocked(
+      web_contents_.get()));
+  EXPECT_FALSE(TabAndroid::IsWebContentsClosing(web_contents_.get()));
+  EXPECT_FALSE(CheckAudio(web_contents_.get()));
+  RequestAudio(web_contents_.get());
+  EXPECT_EQ(last_result_, Result::FAILED_DUE_TO_SHUTDOWN_OTHER);
+
+  media_capture_devices_dispatcher_android::SetMediaCaptureBlocked(
+      web_contents_.get(), false);
+  EXPECT_FALSE(media_capture_devices_dispatcher_android::IsMediaCaptureBlocked(
+      web_contents_.get()));
+  EXPECT_FALSE(TabAndroid::IsWebContentsClosing(web_contents_.get()));
+  EXPECT_TRUE(CheckAudio(web_contents_.get()));
 }
 
 DEFINE_JNI(TabAndroidTestHelper)

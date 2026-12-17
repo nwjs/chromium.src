@@ -4,17 +4,12 @@
 
 #include "chrome/browser/glic/glic_metrics.h"
 
-#include <string>
-#include <string_view>
-
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/user_metrics.h"
 #include "base/numerics/safe_conversions.h"
-#include "base/strings/strcat.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
-#include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/background/glic/glic_launcher_configuration.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -41,17 +36,6 @@ namespace {
 
 bool CheckFreStatus(GlicEnabling* enabling, prefs::FreStatus status) {
   return enabling->GetCompletedFre() == status;
-}
-
-std::string_view GetInputModeString(mojom::WebClientMode input_mode) {
-  switch (input_mode) {
-    case mojom::WebClientMode::kText:
-      return "Text";
-    case mojom::WebClientMode::kAudio:
-      return "Audio";
-    case mojom::WebClientMode::kUnknown:
-      return "Unknown";
-  }
 }
 
 }  // namespace
@@ -233,6 +217,9 @@ void GlicMetrics::OnOptInRejected(OptInFlow flow) {
 }
 
 void GlicMetrics::OnUserInputSubmitted() {
+  // A new input before the first post-FRE query reported a response
+  // supersedes it: whatever answers now is not the first response.
+  first_query_after_fre_time_ = base::TimeTicks();
   if (!fre_accepted_time_.is_null()) {
     base::TimeDelta delta = base::TimeTicks::Now() - fre_accepted_time_;
     base::RecordAction(base::UserMetricsAction("Glic.Fre.InputSubmitted"));
@@ -242,30 +229,23 @@ void GlicMetrics::OnUserInputSubmitted() {
     base::UmaHistogramEnumeration("Glic.Fre.UserInput.InvocationSource",
                                   onboarding_invocation_source_);
     fre_accepted_time_ = base::TimeTicks();
+    first_query_after_fre_time_ = base::TimeTicks::Now();
   }
 }
 
-void GlicMetrics::OnContextUploadStarted() {
-  last_upload_start_time_ = base::TimeTicks::Now();
-  base::RecordAction(base::UserMetricsAction("GlicContextUploadStarted"));
-}
-
-void GlicMetrics::OnContextUploadCompleted() {
-  if (last_upload_start_time_) {
-    base::UmaHistogramMediumTimes(
-        "Glic.TabContext.UploadTime",
-        base::TimeTicks::Now() - *last_upload_start_time_);
-    last_upload_start_time_ = std::nullopt;
+void GlicMetrics::OnResponseStopped(mojom::ResponseStopCause cause) {
+  if (first_query_after_fre_time_.is_null()) {
+    return;
   }
-  base::RecordAction(base::UserMetricsAction("GlicContextUploadCompleted"));
-}
-
-void GlicMetrics::OnSessionTerminated() {
-  base::RecordAction(base::UserMetricsAction("GlicWebClientSessionEnd"));
-}
-
-void GlicMetrics::OnResponseRated(bool positive) {
-  base::UmaHistogramBoolean("Glic.Response.Rated", positive);
+  base::RecordAction(base::UserMetricsAction("Glic.Fre.FirstResponse"));
+  // Justification: Consumer FRE funnel metric matching Glic.Fre.UserInput.*.
+  base::UmaHistogramEnumeration("Glic.Fre.FirstResponse.StopCause", cause);
+  // Justification: Consumer FRE funnel metric matching
+  // Glic.FreToFirstQueryTime.
+  base::UmaHistogramMediumTimes(
+      "Glic.Fre.FirstResponseTime",
+      base::TimeTicks::Now() - first_query_after_fre_time_);
+  first_query_after_fre_time_ = base::TimeTicks();
 }
 
 void GlicMetrics::OnGlicWindowStartedOpening(bool attached,
@@ -302,68 +282,6 @@ void GlicMetrics::OnGlicWindowStartedOpening(bool attached,
   // timestamp, instead of the previously dismissal timestamp.
   profile_->GetPrefs()->SetTime(prefs::kGlicWindowLastDismissedTime,
                                 base::Time::Now());
-}
-
-void GlicMetrics::LogClosedCaptionsShown() {
-  bool pref_enabled =
-      profile_->GetPrefs()->GetBoolean(prefs::kGlicClosedCaptioningEnabled);
-  base::UmaHistogramBoolean("Glic.Response.ClosedCaptionsShown", pref_enabled);
-}
-
-void GlicMetrics::OnShareImageStarted() {
-  share_image_start_time_ = base::TimeTicks::Now();
-}
-
-void GlicMetrics::OnShareImageComplete(ShareImageResult result) {
-  if (!share_image_start_time_.is_null() &&
-      result == ShareImageResult::kSentImageToClient) {
-    base::UmaHistogramMediumTimes(
-        "Glic.TabContext.ShareImageDuration",
-        base::TimeTicks::Now() - share_image_start_time_);
-    share_image_start_time_ = base::TimeTicks();
-  }
-  base::UmaHistogramEnumeration("Glic.TabContext.ShareImageResult", result);
-}
-
-void GlicMetrics::LogGetContextFromFocusedTabError(
-    GlicGetContextFromTabError error) {
-  std::string_view mode_string = GetInputModeString(input_mode_);
-  base::UmaHistogramEnumeration(
-      base::StrCat({"Glic.Api.GetContextFromFocusedTab.Error.", mode_string}),
-      error);
-}
-
-void GlicMetrics::LogGetContextFromTabError(GlicGetContextFromTabError error) {
-  std::string_view mode_string = GetInputModeString(input_mode_);
-  base::UmaHistogramEnumeration(
-      base::StrCat({"Glic.Api.GetContextFromTab.Error.", mode_string}), error);
-}
-
-void GlicMetrics::LogGetContextForActorFromTabError(
-    GlicGetContextFromTabError error) {
-  std::string_view mode_string = GetInputModeString(input_mode_);
-  base::UmaHistogramEnumeration(
-      base::StrCat({"Glic.Api.GetContextForActorFromTab.Error.", mode_string}),
-      error);
-}
-
-void GlicMetrics::LogGetImageBytesFromTabError(
-    GlicGetContextFromTabError error) {
-  base::UmaHistogramEnumeration("Glic.Api.GetImageBytesFromTab.Error", error);
-}
-
-void GlicMetrics::OnActivateTabFromInstance(tabs::TabInterface* tab) {
-  const actor::ActorTask* task =
-      actor::ActorKeyedService::Get(profile_)->GetTaskFromTab(*tab);
-  // Record user action if the tab is associated with an ActorTask.
-  if (task) {
-    base::RecordAction(
-        base::UserMetricsAction("Glic.Instance.TaskTabForegrounded"));
-  }
-}
-
-void GlicMetrics::SetWebClientMode(mojom::WebClientMode mode) {
-  input_mode_ = mode;
 }
 
 void GlicMetrics::OnImpressionTimerFired() {
@@ -474,10 +392,6 @@ void GlicMetrics::OnPinningPrefChanged() {
   } else {
     base::RecordAction(base::UserMetricsAction("Glic.Unpinned"));
   }
-}
-
-void GlicMetrics::OnTabPinnedForSharing(GlicTabPinnedForSharingResult result) {
-  base::UmaHistogramEnumeration("Glic.Sharing.TabPinnedForSharing", result);
 }
 
 void GlicMetrics::RecordStartupEnablement() {

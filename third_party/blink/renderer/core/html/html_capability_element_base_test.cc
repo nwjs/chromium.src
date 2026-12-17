@@ -22,9 +22,12 @@
 #include "third_party/blink/renderer/core/css/properties/css_property.h"
 #include "third_party/blink/renderer/core/css/properties/longhand.h"
 #include "third_party/blink/renderer/core/css/properties/longhands.h"
+#include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
+#include "third_party/blink/renderer/core/css/style_recalc_context.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/document_init.h"
 #include "third_party/blink/renderer/core/dom/focus_params.h"
+#include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/geometry/dom_rect.h"
@@ -469,18 +472,20 @@ TEST_F(HTMLCapabilityElementBaseTest, DisplayModeIconOnly) {
     EXPECT_EQ(expected_label, permission_element->AccessibleLabel());
     EXPECT_EQ(expected_label, permission_element->computedName());
 
-    permission_element->setAttribute(html_names::kDisplaymodeAttr,
-                                     AtomicString("icon-only"));
-    EXPECT_TRUE(permission_element->IsIconOnly());
-    CheckInnerText(permission_element, g_empty_string);
-    EXPECT_EQ(expected_label, permission_element->AccessibleLabel());
-    EXPECT_EQ(expected_label, permission_element->computedName());
+    for (const QualifiedName& attr :
+         {html_names::kDisplayhintAttr, html_names::kDisplaymodeAttr}) {
+      permission_element->setAttribute(attr, AtomicString("icon-only"));
+      EXPECT_TRUE(permission_element->IsIconOnly());
+      CheckInnerText(permission_element, g_empty_string);
+      EXPECT_EQ(expected_label, permission_element->AccessibleLabel());
+      EXPECT_EQ(expected_label, permission_element->computedName());
 
-    permission_element->removeAttribute(html_names::kDisplaymodeAttr);
-    EXPECT_FALSE(permission_element->IsIconOnly());
-    CheckInnerText(permission_element, expected_label);
-    EXPECT_EQ(expected_label, permission_element->AccessibleLabel());
-    EXPECT_EQ(expected_label, permission_element->computedName());
+      permission_element->removeAttribute(attr);
+      EXPECT_FALSE(permission_element->IsIconOnly());
+      CheckInnerText(permission_element, expected_label);
+      EXPECT_EQ(expected_label, permission_element->AccessibleLabel());
+      EXPECT_EQ(expected_label, permission_element->computedName());
+    }
   }
 }
 
@@ -491,10 +496,13 @@ TEST_F(HTMLCapabilityElementBaseTest, DisplayModeIconOnlyCaseInsensitive) {
   GetDocument().body()->AppendChild(permission_element);
   GetDocument().View()->UpdateAllLifecyclePhasesForTest();
   WaitForPermissionElementRegistration(permission_element);
-  permission_element->setAttribute(html_names::kDisplaymodeAttr,
-                                   AtomicString("iCoN-oNlY"));
-  EXPECT_TRUE(permission_element->IsIconOnly());
-  CheckInnerText(permission_element, g_empty_string);
+  for (const QualifiedName& attr :
+       {html_names::kDisplayhintAttr, html_names::kDisplaymodeAttr}) {
+    permission_element->setAttribute(attr, AtomicString("iCoN-oNlY"));
+    EXPECT_TRUE(permission_element->IsIconOnly());
+    CheckInnerText(permission_element, g_empty_string);
+    permission_element->removeAttribute(attr);
+  }
 }
 
 TEST_F(HTMLCapabilityElementBaseTest, DisplayModeIconOnlyDisabled) {
@@ -509,14 +517,17 @@ TEST_F(HTMLCapabilityElementBaseTest, DisplayModeIconOnlyDisabled) {
                    ->innerText()
                    .empty());
 
-  permission_element->setAttribute(html_names::kDisplaymodeAttr,
-                                   AtomicString("icon-only"));
-  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
-  EXPECT_FALSE(permission_element->IsIconOnly());
-  CheckInnerText(permission_element, kCameraString);
-  EXPECT_NE(nullptr, permission_element->permission_text_span_for_testing()
-                         ->GetComputedStyle());
-  EXPECT_EQ(kCameraString, permission_element->computedName());
+  for (const QualifiedName& attr :
+       {html_names::kDisplayhintAttr, html_names::kDisplaymodeAttr}) {
+    permission_element->setAttribute(attr, AtomicString("icon-only"));
+    GetDocument().View()->UpdateAllLifecyclePhasesForTest();
+    EXPECT_FALSE(permission_element->IsIconOnly());
+    CheckInnerText(permission_element, kCameraString);
+    EXPECT_NE(nullptr, permission_element->permission_text_span_for_testing()
+                           ->GetComputedStyle());
+    EXPECT_EQ(kCameraString, permission_element->computedName());
+    permission_element->removeAttribute(attr);
+  }
 }
 
 TEST_F(HTMLCapabilityElementBaseTest,
@@ -786,6 +797,41 @@ TEST_F(HTMLCapabilityElementBaseTest,
   dialog->showModal(ASSERT_NO_EXCEPTION);
   EXPECT_TRUE(dialog->IsOpenAndActive());
   EXPECT_NE(permission_element, GetDocument().FocusedElement());
+}
+
+TEST_F(HTMLCapabilityElementBaseTest,
+       PermissionTextSpanUsesGenericFontFamilyAndIgnoresAuthorFontFace) {
+  ScopedInstallElementForTest scoped_install_feature(true);
+  ScopedUserMediaElementLegacyForTest scoped_legacy_feature(false);
+  String ahem_path = test::CoreTestDataPath("Ahem.ttf");
+  for (const char* family : {"Arial", "Helvetica", "sans-serif"}) {
+    LoadFontFromFile(GetFrame(), ahem_path, AtomicString(family));
+  }
+
+  HeapVector<Member<HTMLCapabilityElementBase>> elements = {
+      MakeGarbageCollected<HTMLCameraElement>(GetDocument()),
+      MakeGarbageCollected<HTMLMicrophoneElement>(GetDocument()),
+      MakeGarbageCollected<HTMLGeolocationElement>(GetDocument()),
+      MakeGarbageCollected<HTMLInstallElement>(GetDocument()),
+      MakeGarbageCollected<HTMLUserMediaElement>(GetDocument()),
+  };
+
+  for (const auto& element : elements) {
+    GetDocument().body()->AppendChild(element);
+  }
+  UpdateAllLifecyclePhasesForTest();
+
+  for (const auto& element : elements) {
+    SCOPED_TRACE(element->TagQName().ToString());
+    auto* text_span = element->permission_text_span_for_testing().Get();
+    ASSERT_TRUE(text_span);
+    const ComputedStyle* style = text_span->GetComputedStyle();
+    ASSERT_TRUE(style);
+    const FontFamily& family = style->GetFontDescription().Family();
+    EXPECT_TRUE(family.FamilyIsGeneric());
+    EXPECT_EQ(nullptr, family.Next());
+    EXPECT_FALSE(style->GetFont()->HasCustomFont());
+  }
 }
 
 class HTMLCapabilityElementBaseClickingEnabledTest
@@ -1955,6 +2001,33 @@ TEST_F(HTMLCapabilityElementBaseSimTest, DISABLED_MovePEPCToAnotherDocument) {
                                          /*expected_enabled*/ true);
 }
 
+TEST_F(HTMLCapabilityElementBaseSimTest,
+       RemovedFromAfterExecutionContextDestroyed) {
+  SimRequest main_resource("https://example.test/", "text/html");
+  SimRequest iframe_resource("https://example.test/foo.html", "text/html");
+  LoadURL("https://example.test/");
+  main_resource.Complete(R"HTML(
+  <body>
+    <iframe id="iframe" src="https://example.test/foo.html" allow="camera *">
+    </iframe>
+  </body>
+  )HTML");
+  iframe_resource.Finish();
+
+  Compositor().BeginFrame();
+  auto* child_frame = To<WebLocalFrameImpl>(MainFrame().FirstChild());
+  Document* child_document = child_frame->GetFrame()->GetDocument();
+  auto* permission_element = CreatePermissionElement(*child_document, "camera");
+
+  // Detach the iframe so the child document's ExecutionContext is destroyed.
+  GetDocument().getElementById(AtomicString("iframe"))->remove();
+  ASSERT_EQ(permission_element->GetExecutionContext(), nullptr);
+
+  // Removing the capability element after its ExecutionContext is destroyed
+  // should not crash.
+  permission_element->remove();
+}
+
 class HTMLCapabilityElementBaseIntersectionTest
     : public HTMLCapabilityElementBaseSimTest {
  public:
@@ -2612,6 +2685,81 @@ TEST_F(HTMLCapabilityElementBaseLayoutChangeTest,
   DeferredChecker checker(permission_element);
   checker.CheckClickingEnabledAfterDelay(kDefaultTimeout,
                                          /*expected_enabled*/ true);
+}
+
+TEST_F(HTMLCapabilityElementBaseTest, PseudoElementStyleIsCascadeFiltered) {
+  SetHtmlInnerHTML(R"HTML(
+    <style>
+      .target::before {
+        content: "spoof";
+        contain: layout;
+      }
+      usermedia::scroll-button(inline-end) {
+        content: "";
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+      }
+    </style>
+    <div id="regular" class="target"></div>
+    <usermedia id="camera" class="target" type="camera"></usermedia>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  // Warm the MatchedPropertiesCache with an unfiltered ::before style that has
+  // the same matched properties.
+  Element* regular = GetElementById("regular");
+  ASSERT_TRUE(regular);
+  PseudoElement* regular_before = regular->GetPseudoElement(kPseudoIdBefore);
+  ASSERT_TRUE(regular_before);
+  ASSERT_TRUE(regular_before->GetComputedStyle());
+  EXPECT_NE(nullptr, regular_before->GetComputedStyle()->GetContentData());
+  EXPECT_TRUE(regular_before->GetComputedStyle()->ContainsLayout());
+
+  auto* permission_element =
+      To<HTMLCapabilityElementBase>(GetElementById("camera"));
+  ASSERT_TRUE(permission_element);
+
+  // Resolving style for a PseudoElement whose originating element is a
+  // capability element must apply the originating element's CascadeFilter, and
+  // must not reuse the unfiltered MatchedPropertiesCache entry.
+  auto* pseudo =
+      MakeGarbageCollected<PseudoElement>(permission_element, kPseudoIdBefore);
+  const ComputedStyle* filtered_style =
+      GetDocument().GetStyleResolver().ResolveStyle(
+          pseudo, StyleRecalcContext::FromAncestors(*permission_element));
+  ASSERT_TRUE(filtered_style);
+  EXPECT_EQ(nullptr, filtered_style->GetContentData());
+  EXPECT_FALSE(filtered_style->ContainsLayout());
+
+  // ::scroll-button needs no scroll container, but `content` is filtered out,
+  // so author CSS must not be able to create a box for it.
+  PseudoElement* scroll_button =
+      permission_element->GetPseudoElement(kPseudoIdScrollButtonInlineEnd);
+  EXPECT_TRUE(!scroll_button || !scroll_button->GetLayoutObject());
+}
+
+TEST_F(HTMLCapabilityElementBaseTest,
+       OverscrollAreaNotAllowedOnCapabilityElement) {
+  ScopedCSSScrollSnapTypePairForTest scroll_snap_type_pair(true);
+  ScopedOverscrollAreasForTest overscroll_areas(true);
+  SetHtmlInnerHTML(R"HTML(
+    <div id="container" overscrollcontainer style="width: 400px; height: 400px;">
+      <usermedia id="camera" type="camera" overscrollarea></usermedia>
+    </div>
+    <button command="toggle-overscroll" commandfor="camera">toggle</button>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* permission_element =
+      To<HTMLCapabilityElementBase>(GetElementById("camera"));
+  ASSERT_TRUE(permission_element);
+  EXPECT_FALSE(permission_element->IsValidOverscrollArea());
+  EXPECT_EQ(nullptr, permission_element->GetPseudoElement(
+                         kPseudoIdOverscrollAreaParent));
+  EXPECT_EQ(nullptr,
+            permission_element->GetPseudoElement(kPseudoIdBackdrop));
 }
 
 }  // namespace blink

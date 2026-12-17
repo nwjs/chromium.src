@@ -13,12 +13,14 @@
 #include <variant>
 #include <vector>
 
+#include "base/containers/flat_set.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/run_loop.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_callback_support.h"
+#include "base/test/gmock_move_support.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/scoped_feature_list.h"
@@ -42,6 +44,7 @@
 #include "components/trusted_vault/trusted_vault_connection.h"
 #include "components/trusted_vault/trusted_vault_crypto.h"
 #include "components/trusted_vault/trusted_vault_histograms.h"
+#include "components/trusted_vault/trusted_vault_key_and_version.h"
 #include "components/trusted_vault/trusted_vault_server_constants.h"
 #include "components/trusted_vault/trusted_vault_throttling_connection.h"
 #include "components/trusted_vault/trusted_vault_throttling_connection_impl.h"
@@ -165,7 +168,7 @@ class FakeLocalRecoveryFactor : public LocalRecoveryFactor {
       SecurityDomainId security_domain_id,
       RegisterCallback callback) override {
     CHECK(connection_);
-    maybe_register_was_called_ = true;
+    maybe_register_called_domains_.insert(security_domain_id);
 
     auto it = register_callbacks_.find(security_domain_id);
     if (it != register_callbacks_.end()) {
@@ -229,7 +232,13 @@ class FakeLocalRecoveryFactor : public LocalRecoveryFactor {
 
   bool AttemptRecoveryWasCalled() const { return attempt_recovery_was_called_; }
 
-  bool MaybeRegisterWasCalled() const { return maybe_register_was_called_; }
+  bool MaybeRegisterWasCalled() const {
+    return !maybe_register_called_domains_.empty();
+  }
+
+  bool MaybeRegisterWasCalled(SecurityDomainId security_domain_id) const {
+    return maybe_register_called_domains_.contains(security_domain_id);
+  }
 
   void ExpectAttemptRecoveryAndRunCallback(
       RecoveryStatus status,
@@ -268,7 +277,7 @@ class FakeLocalRecoveryFactor : public LocalRecoveryFactor {
     recovery_callbacks_.clear();
     register_callbacks_.clear();
     attempt_recovery_was_called_ = false;
-    maybe_register_was_called_ = false;
+    maybe_register_called_domains_.clear();
   }
 
  private:
@@ -279,7 +288,7 @@ class FakeLocalRecoveryFactor : public LocalRecoveryFactor {
   base::flat_map<SecurityDomainId, bool> is_registered_;
   base::flat_map<SecurityDomainId, bool> key_pair_exists_;
   bool attempt_recovery_was_called_ = false;
-  bool maybe_register_was_called_ = false;
+  base::flat_set<SecurityDomainId> maybe_register_called_domains_;
   base::flat_map<SecurityDomainId, AttemptRecoveryCallback> recovery_callbacks_;
   base::flat_map<SecurityDomainId, RegisterCallback> register_callbacks_;
 };
@@ -729,10 +738,12 @@ TEST_F(StandaloneTrustedVaultBackendTest, ShouldReadAndFetchNonEmptyKeys) {
   trusted_vault_pb::DomainData* domain_data1 = user_data1->add_domain_data();
   domain_data1->set_domain_id(static_cast<int32_t>(security_domain_id()));
   domain_data1->add_vault_key()->set_key_material(kKey1.data(), kKey1.size());
+  domain_data1->set_last_vault_key_version(1);
   trusted_vault_pb::DomainData* domain_data2 = user_data2->add_domain_data();
   domain_data2->set_domain_id(static_cast<int32_t>(security_domain_id()));
   domain_data2->add_vault_key()->set_key_material(kKey2.data(), kKey2.size());
   domain_data2->add_vault_key()->set_key_material(kKey3.data(), kKey3.size());
+  domain_data2->set_last_vault_key_version(5);
 
   file_access()->SetStoredLocalDomainsData(initial_data);
   backend()->ReadDataFromDisk();
@@ -740,10 +751,13 @@ TEST_F(StandaloneTrustedVaultBackendTest, ShouldReadAndFetchNonEmptyKeys) {
   // Keys should be fetched immediately for both accounts.
   base::MockCallback<StandaloneTrustedVaultBackend::FetchKeysCallback>
       fetch_keys_callback;
-  EXPECT_CALL(fetch_keys_callback, Run(/*keys=*/ElementsAre(kKey1)));
+  EXPECT_CALL(fetch_keys_callback,
+              Run(/*keys=*/ElementsAre(TrustedVaultKeyAndVersion(kKey1, 1))));
   backend()->FetchKeys(kAccountInfo1, security_domain_id(),
                        fetch_keys_callback.Get());
-  EXPECT_CALL(fetch_keys_callback, Run(/*keys=*/ElementsAre(kKey2, kKey3)));
+  EXPECT_CALL(fetch_keys_callback,
+              Run(/*keys=*/ElementsAre(TrustedVaultKeyAndVersion(kKey2, 4),
+                                       TrustedVaultKeyAndVersion(kKey3, 5))));
   backend()->FetchKeys(kAccountInfo2, security_domain_id(),
                        fetch_keys_callback.Get());
 }
@@ -760,6 +774,7 @@ TEST_F(StandaloneTrustedVaultBackendTest, ShouldFilterOutConstantKey) {
   domain_data->add_vault_key()->set_key_material(
       GetConstantTrustedVaultKey().data(), GetConstantTrustedVaultKey().size());
   domain_data->add_vault_key()->set_key_material(kKey.data(), kKey.size());
+  domain_data->set_last_vault_key_version(101);
 
   file_access()->SetStoredLocalDomainsData(initial_data);
   backend()->ReadDataFromDisk();
@@ -767,7 +782,8 @@ TEST_F(StandaloneTrustedVaultBackendTest, ShouldFilterOutConstantKey) {
   // Keys should be fetched immediately, constant key must be filtered out.
   base::MockCallback<StandaloneTrustedVaultBackend::FetchKeysCallback>
       fetch_keys_callback;
-  EXPECT_CALL(fetch_keys_callback, Run(/*keys=*/ElementsAre(kKey)));
+  EXPECT_CALL(fetch_keys_callback,
+              Run(/*keys=*/ElementsAre(TrustedVaultKeyAndVersion(kKey, 101))));
   backend()->FetchKeys(kAccountInfo, security_domain_id(),
                        fetch_keys_callback.Get());
 }
@@ -785,6 +801,7 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   domain_data->add_vault_key()->set_key_material(kKey.data(), kKey.size());
   domain_data->add_vault_key()->set_key_material(
       GetConstantTrustedVaultKey().data(), GetConstantTrustedVaultKey().size());
+  domain_data->set_last_vault_key_version(6);
 
   file_access()->SetStoredLocalDomainsData(initial_data);
   backend()->ReadDataFromDisk();
@@ -795,7 +812,9 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   base::MockCallback<StandaloneTrustedVaultBackend::FetchKeysCallback>
       fetch_keys_callback;
   EXPECT_CALL(fetch_keys_callback,
-              Run(/*keys=*/ElementsAre(kKey, GetConstantTrustedVaultKey())));
+              Run(/*keys=*/ElementsAre(
+                  TrustedVaultKeyAndVersion(kKey, 5),
+                  TrustedVaultKeyAndVersion(GetConstantTrustedVaultKey(), 6))));
   backend()->FetchKeys(kAccountInfo, security_domain_id(),
                        fetch_keys_callback.Get());
 }
@@ -860,9 +879,9 @@ TEST_F(StandaloneTrustedVaultBackendTest, ShouldFetchPreviouslyStoredKeys) {
   const std::vector<uint8_t> kKey3 = {2, 3, 4};
 
   backend()->StoreKeys(kAccountInfo1.gaia, security_domain_id(), {kKey1},
-                       /*last_key_version=*/0);
-  backend()->StoreKeys(kAccountInfo2.gaia, security_domain_id(), {kKey2, kKey3},
                        /*last_key_version=*/1);
+  backend()->StoreKeys(kAccountInfo2.gaia, security_domain_id(), {kKey2, kKey3},
+                       /*last_key_version=*/3);
 
   // Reset the backend, which makes it re-read the data stored above.
   ResetBackend();
@@ -870,10 +889,13 @@ TEST_F(StandaloneTrustedVaultBackendTest, ShouldFetchPreviouslyStoredKeys) {
   // Keys should be fetched immediately for both accounts.
   base::MockCallback<StandaloneTrustedVaultBackend::FetchKeysCallback>
       fetch_keys_callback;
-  EXPECT_CALL(fetch_keys_callback, Run(/*keys=*/ElementsAre(kKey1)));
+  EXPECT_CALL(fetch_keys_callback,
+              Run(/*keys=*/ElementsAre(TrustedVaultKeyAndVersion(kKey1, 1))));
   backend()->FetchKeys(kAccountInfo1, security_domain_id(),
                        fetch_keys_callback.Get());
-  EXPECT_CALL(fetch_keys_callback, Run(/*keys=*/ElementsAre(kKey2, kKey3)));
+  EXPECT_CALL(fetch_keys_callback,
+              Run(/*keys=*/ElementsAre(TrustedVaultKeyAndVersion(kKey2, 2),
+                                       TrustedVaultKeyAndVersion(kKey3, 3))));
   backend()->FetchKeys(kAccountInfo2, security_domain_id(),
                        fetch_keys_callback.Get());
 }
@@ -885,7 +907,7 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   const std::vector<uint8_t> kKey = {0, 1, 2, 3, 4};
 
   backend()->StoreKeys(kAccountInfo.gaia, security_domain_id(), {kKey},
-                       /*last_key_version=*/0);
+                       /*last_key_version=*/1);
 
   // Reset the backend without a connection, which makes it re-read the data
   // stored above.
@@ -894,7 +916,8 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   // Keys should be fetched immediately.
   base::MockCallback<StandaloneTrustedVaultBackend::FetchKeysCallback>
       fetch_keys_callback;
-  EXPECT_CALL(fetch_keys_callback, Run(/*keys=*/ElementsAre(kKey)));
+  EXPECT_CALL(fetch_keys_callback,
+              Run(/*keys=*/ElementsAre(TrustedVaultKeyAndVersion(kKey, 1))));
   backend()->FetchKeys(kAccountInfo, security_domain_id(),
                        fetch_keys_callback.Get());
 }
@@ -943,14 +966,15 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   const CoreAccountInfo kAccountInfo = MakeAccountInfoWithGaiaId("user1");
   const std::vector<uint8_t> kKey = {0, 1, 2, 3, 4};
   backend()->StoreKeys(kAccountInfo.gaia, security_domain_id(), {kKey},
-                       /*last_key_version=*/0);
+                       /*last_key_version=*/1);
   SetPrimaryAccountWithUnknownAuthError(kAccountInfo);
 
   // Keys should not be removed immediately.
   backend()->UpdateAccountsInCookieJarInfo(signin::AccountsInCookieJarInfo());
   base::MockCallback<StandaloneTrustedVaultBackend::FetchKeysCallback>
       fetch_keys_callback;
-  EXPECT_CALL(fetch_keys_callback, Run(/*keys=*/ElementsAre(kKey)));
+  EXPECT_CALL(fetch_keys_callback,
+              Run(/*keys=*/ElementsAre(TrustedVaultKeyAndVersion(kKey, 1))));
   backend()->FetchKeys(kAccountInfo, security_domain_id(),
                        fetch_keys_callback.Get());
 
@@ -972,14 +996,15 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   const CoreAccountInfo kAccountInfo = MakeAccountInfoWithGaiaId("user1");
   const std::vector<uint8_t> kKey = {0, 1, 2, 3, 4};
   backend()->StoreKeys(kAccountInfo.gaia, security_domain_id(), {kKey},
-                       /*last_key_version=*/0);
+                       /*last_key_version=*/1);
   SetPrimaryAccountWithUnknownAuthError(kAccountInfo);
 
   // Keys should not be removed immediately.
   backend()->UpdateAccountsInCookieJarInfo(signin::AccountsInCookieJarInfo());
   base::MockCallback<StandaloneTrustedVaultBackend::FetchKeysCallback>
       fetch_keys_callback;
-  EXPECT_CALL(fetch_keys_callback, Run(/*keys=*/ElementsAre(kKey)));
+  EXPECT_CALL(fetch_keys_callback,
+              Run(/*keys=*/ElementsAre(TrustedVaultKeyAndVersion(kKey, 1))));
   backend()->FetchKeys(kAccountInfo, security_domain_id(),
                        fetch_keys_callback.Get());
 
@@ -1120,7 +1145,7 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   // shared storage. Thus, it's reset explicitly here.
   GetOrCreateRecoveryFactor(kAccountInfo)
       ->MarkAsNotRegistered(security_domain_id());
-  backend()->ClearLocalDataForAccount(kAccountInfo);
+  backend()->ClearLocalDataForAccount(kAccountInfo, security_domain_id());
   // Let the registration attempt fail, so the recovery attempt triggered below
   // returns with "not registered" immediately.
   GetOrCreateRecoveryFactor(kAccountInfo)
@@ -1141,6 +1166,105 @@ TEST_F(StandaloneTrustedVaultBackendTest,
       GetOrCreateRecoveryFactor(kAccountInfo)->AttemptRecoveryWasCalled());
   EXPECT_FALSE(
       GetOrCreateRecoveryFactor(kAccountInfo)->MaybeRegisterWasCalled());
+}
+
+TEST_F(StandaloneTrustedVaultBackendTest,
+       ShouldClearLocalDataForDomainPreservingOtherDomainsAndRegisterFactor) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      kTrustedVaultSharedRecoveryFactorsAndEncryption);
+
+  const CoreAccountInfo kPrimaryAccount = MakeAccountInfoWithGaiaId("user1");
+  const CoreAccountInfo kOtherAccount = MakeAccountInfoWithGaiaId("user2");
+  const std::vector<uint8_t> kSyncKey = {1, 2, 3};
+  const std::vector<uint8_t> kPasskeysKey = {4, 5, 6};
+  const std::vector<uint8_t> kOtherSyncKey = {7, 8, 9};
+  constexpr int kSyncKeyVersion = 2;
+  constexpr int kPasskeysKeyVersion = 5;
+  constexpr int kServerConstantKeyVersion = 10;
+
+  storage()->MutatePhysicalDeviceRecoveryFactorData(
+      kPrimaryAccount.gaia, [](PhysicalDeviceRecoveryFactorData& data) {
+        data.set_private_key_material("shared_device_private_key");
+      });
+  storage()->SetRecoveryFactorRegistered(
+      kPrimaryAccount.gaia, SecurityDomainId::kChromeSync,
+      LocalRecoveryFactorType::kPhysicalDevice, true);
+  storage()->SetRecoveryFactorRegistered(
+      kPrimaryAccount.gaia, SecurityDomainId::kPasskeys,
+      LocalRecoveryFactorType::kPhysicalDevice, true);
+  backend()->StoreKeys(kPrimaryAccount.gaia, SecurityDomainId::kChromeSync,
+                       {kSyncKey}, kSyncKeyVersion);
+  backend()->StoreKeys(kPrimaryAccount.gaia, SecurityDomainId::kPasskeys,
+                       {kPasskeysKey}, kPasskeysKeyVersion);
+  backend()->StoreKeys(kOtherAccount.gaia, SecurityDomainId::kChromeSync,
+                       {kOtherSyncKey}, /*last_key_version=*/1);
+  backend()->StoreKeys(kOtherAccount.gaia, SecurityDomainId::kPasskeys,
+                       {kPasskeysKey}, kPasskeysKeyVersion);
+
+  SetPrimaryAccountWithUnknownAuthError(kPrimaryAccount);
+  FakeLocalRecoveryFactor* recovery_factor =
+      GetOrCreateRecoveryFactor(kPrimaryAccount);
+  recovery_factor->ExpectMaybeRegisterAndRunCallback(
+      TrustedVaultRegistrationStatus::kSuccess, kSyncKeyVersion,
+      /*had_local_keys=*/true, SecurityDomainId::kChromeSync);
+  recovery_factor->ExpectMaybeRegisterAndRunCallback(
+      TrustedVaultRegistrationStatus::kSuccess, kPasskeysKeyVersion,
+      /*had_local_keys=*/true, SecurityDomainId::kPasskeys);
+  recovery_factor->ResetCallInfo();
+
+  EXPECT_CALL(*delegate(), NotifyVaultKeysChanged).Times(0);
+
+  // Clearing a non-primary account's security domain clears only that domain
+  // without triggering recovery factor registration for `kPrimaryAccount`.
+  backend()->ClearLocalDataForAccount(kOtherAccount,
+                                      SecurityDomainId::kChromeSync);
+  EXPECT_THAT(storage()->GetVaultKeys(kOtherAccount.gaia,
+                                      SecurityDomainId::kChromeSync),
+              IsEmpty());
+  EXPECT_THAT(
+      storage()->GetVaultKeys(kOtherAccount.gaia, SecurityDomainId::kPasskeys),
+      ElementsAre(kPasskeysKey));
+  EXPECT_FALSE(recovery_factor->MaybeRegisterWasCalled());
+
+  // Clearing `kChromeSync` for `kPrimaryAccount` preserves `kPasskeys` keys and
+  // shared device key material while immediately triggering `MaybeRegister` for
+  // `kChromeSync` only.
+  recovery_factor->MarkAsNotRegistered(SecurityDomainId::kChromeSync);
+  backend()->ClearLocalDataForAccount(kPrimaryAccount,
+                                      SecurityDomainId::kChromeSync);
+
+  EXPECT_TRUE(
+      recovery_factor->MaybeRegisterWasCalled(SecurityDomainId::kChromeSync));
+  EXPECT_FALSE(
+      recovery_factor->MaybeRegisterWasCalled(SecurityDomainId::kPasskeys));
+  EXPECT_THAT(storage()->GetVaultKeys(kPrimaryAccount.gaia,
+                                      SecurityDomainId::kChromeSync),
+              IsEmpty());
+  EXPECT_THAT(storage()->GetVaultKeys(kPrimaryAccount.gaia,
+                                      SecurityDomainId::kPasskeys),
+              ElementsAre(kPasskeysKey));
+  EXPECT_EQ(storage()
+                ->GetPhysicalDeviceRecoveryFactorData(kPrimaryAccount.gaia)
+                .private_key_material(),
+            "shared_device_private_key");
+  EXPECT_FALSE(storage()->IsRecoveryFactorRegistered(
+      kPrimaryAccount.gaia, SecurityDomainId::kChromeSync,
+      LocalRecoveryFactorType::kPhysicalDevice));
+  EXPECT_TRUE(storage()->IsRecoveryFactorRegistered(
+      kPrimaryAccount.gaia, SecurityDomainId::kPasskeys,
+      LocalRecoveryFactorType::kPhysicalDevice));
+
+  // Completing pre-enrollment registration stores the constant key in
+  // `kChromeSync` without touching `kPasskeys`.
+  recovery_factor->ExpectMaybeRegisterAndRunCallback(
+      TrustedVaultRegistrationStatus::kSuccess, kServerConstantKeyVersion,
+      /*had_local_keys=*/false, SecurityDomainId::kChromeSync);
+  EXPECT_THAT(storage()->GetVaultKeys(kPrimaryAccount.gaia,
+                                      SecurityDomainId::kChromeSync),
+              ElementsAre(GetConstantTrustedVaultKey()));
+  EXPECT_THAT(storage()->GetVaultKeys(kPrimaryAccount.gaia,
+                                      SecurityDomainId::kPasskeys),
+              ElementsAre(kPasskeysKey));
 }
 
 TEST_F(StandaloneTrustedVaultBackendTest,
@@ -1411,7 +1535,9 @@ TEST_F(StandaloneTrustedVaultBackendTest, ShouldFetchKeysImmediately) {
   // Callback should be called immediately.
   base::MockCallback<StandaloneTrustedVaultBackend::FetchKeysCallback>
       fetch_keys_callback;
-  EXPECT_CALL(fetch_keys_callback, Run(/*keys=*/Eq(kVaultKeys)));
+  EXPECT_CALL(fetch_keys_callback,
+              Run(/*keys=*/ElementsAre(
+                  TrustedVaultKeyAndVersion(kVaultKeys[0], kLastKeyVersion))));
   backend()->FetchKeys(kAccountInfo, security_domain_id(),
                        fetch_keys_callback.Get());
 }
@@ -1443,7 +1569,9 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   // Note that |fetch_keys_callback| should not receive kInitialVaultKey.
   EXPECT_CALL(*delegate(),
               NotifyVaultKeysChanged(security_domain_id(), Eq(std::nullopt)));
-  EXPECT_CALL(fetch_keys_callback, Run(ElementsAre(kNewVaultKey)));
+  EXPECT_CALL(fetch_keys_callback,
+              Run(ElementsAre(TrustedVaultKeyAndVersion(
+                  kNewVaultKey, kInitialLastKeyVersion + 1))));
 
   GetOrCreateRecoveryFactor(kAccountInfo)
       ->ExpectAttemptRecoveryAndRunCallback(
@@ -1469,7 +1597,9 @@ TEST_F(StandaloneTrustedVaultBackendTest,
                        fetch_keys_callback.Get());
 
   EXPECT_CALL(*delegate(), NotifyVaultKeysChanged).Times(0);
-  EXPECT_CALL(fetch_keys_callback, Run(ElementsAre(kInitialVaultKey)));
+  EXPECT_CALL(fetch_keys_callback,
+              Run(ElementsAre(TrustedVaultKeyAndVersion(
+                  kInitialVaultKey, kInitialLastKeyVersion))));
 
   GetOrCreateRecoveryFactor(kAccountInfo)
       ->ExpectAttemptRecoveryAndRunCallback(
@@ -1509,9 +1639,15 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   EXPECT_CALL(*delegate(),
               NotifyVaultKeysChanged(security_domain_id(), Eq(std::nullopt)));
   EXPECT_CALL(fetch_keys_callback1,
-              Run(ElementsAre(kInitialVaultKey, kNewVaultKey)));
+              Run(ElementsAre(TrustedVaultKeyAndVersion(kInitialVaultKey,
+                                                        kInitialLastKeyVersion),
+                              TrustedVaultKeyAndVersion(
+                                  kNewVaultKey, kInitialLastKeyVersion + 1))));
   EXPECT_CALL(fetch_keys_callback2,
-              Run(ElementsAre(kInitialVaultKey, kNewVaultKey)));
+              Run(ElementsAre(TrustedVaultKeyAndVersion(kInitialVaultKey,
+                                                        kInitialLastKeyVersion),
+                              TrustedVaultKeyAndVersion(
+                                  kNewVaultKey, kInitialLastKeyVersion + 1))));
 
   base::HistogramTester histogram_tester;
   GetOrCreateRecoveryFactor(kAccountInfo)
@@ -1527,6 +1663,46 @@ TEST_F(StandaloneTrustedVaultBackendTest,
 }
 
 TEST_F(StandaloneTrustedVaultBackendTest,
+       ShouldNotMarkLocalKeysAsStaleWhenOnlyConstantKeyExists) {
+  const CoreAccountInfo kAccountInfo = MakeAccountInfoWithGaiaId("user");
+  constexpr int kServerConstantKeyVersion = 100;
+  const std::vector<uint8_t> kVaultKey = {1, 2, 3};
+
+  // Empty storage cannot be marked as stale.
+  EXPECT_FALSE(
+      backend()->MarkLocalKeysAsStale(kAccountInfo, security_domain_id()));
+  EXPECT_FALSE(storage()->GetKeysMarkedAsStaleByConsumer(kAccountInfo.gaia,
+                                                         security_domain_id()));
+
+  // Silent recovery factor registration stores `GetConstantTrustedVaultKey()`.
+  SetPrimaryAccountWithUnknownAuthError(kAccountInfo);
+  GetOrCreateRecoveryFactor(kAccountInfo)
+      ->ExpectMaybeRegisterAndRunCallback(
+          TrustedVaultRegistrationStatus::kSuccess, kServerConstantKeyVersion,
+          /*had_local_keys=*/false);
+  ASSERT_THAT(storage()->GetVaultKeys(kAccountInfo.gaia, security_domain_id()),
+              ElementsAre(GetConstantTrustedVaultKey()));
+
+  // Constant-key-only storage must not be marked as stale.
+  EXPECT_FALSE(
+      backend()->MarkLocalKeysAsStale(kAccountInfo, security_domain_id()));
+  EXPECT_FALSE(storage()->GetKeysMarkedAsStaleByConsumer(kAccountInfo.gaia,
+                                                         security_domain_id()));
+
+  // Once a non-constant key is stored, `MarkLocalKeysAsStale()` marks keys
+  // stale once and returns false if called again while already stale.
+  backend()->StoreKeys(kAccountInfo.gaia, security_domain_id(),
+                       {GetConstantTrustedVaultKey(), kVaultKey},
+                       kServerConstantKeyVersion + 1);
+  EXPECT_TRUE(
+      backend()->MarkLocalKeysAsStale(kAccountInfo, security_domain_id()));
+  EXPECT_TRUE(storage()->GetKeysMarkedAsStaleByConsumer(kAccountInfo.gaia,
+                                                        security_domain_id()));
+  EXPECT_FALSE(
+      backend()->MarkLocalKeysAsStale(kAccountInfo, security_domain_id()));
+}
+
+TEST_F(StandaloneTrustedVaultBackendTest,
        ShouldDownloadKeysFromFirstRecoveryFactorFirst) {
   const CoreAccountInfo kAccountInfo = MakeAccountInfoWithGaiaId("user");
   const std::vector<uint8_t> kVaultKey = {1, 2, 3};
@@ -1536,7 +1712,7 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   ResetBackend();
 
   StoreKeysAndMimicRecoveryFactorRegistration(
-      {GetConstantTrustedVaultKey()}, kInitialLastKeyVersion, kAccountInfo);
+      {kVaultKey}, kInitialLastKeyVersion, kAccountInfo);
   ASSERT_TRUE(
       backend()->MarkLocalKeysAsStale(kAccountInfo, security_domain_id()));
   SetPrimaryAccountWithUnknownAuthError(kAccountInfo);
@@ -1551,7 +1727,11 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   const std::vector<uint8_t> kNewVaultKey = {2, 3, 5};
   EXPECT_CALL(*delegate(),
               NotifyVaultKeysChanged(security_domain_id(), Eq(std::nullopt)));
-  EXPECT_CALL(fetch_keys_callback, Run(ElementsAre(kVaultKey, kNewVaultKey)));
+  EXPECT_CALL(fetch_keys_callback,
+              Run(ElementsAre(
+                  TrustedVaultKeyAndVersion(kVaultKey, kInitialLastKeyVersion),
+                  TrustedVaultKeyAndVersion(kNewVaultKey,
+                                            kInitialLastKeyVersion + 1))));
 
   std::vector<FakeLocalRecoveryFactor*> recovery_factors =
       GetOrCreateRecoveryFactors(kAccountInfo);
@@ -1574,7 +1754,7 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   ResetBackend();
 
   StoreKeysAndMimicRecoveryFactorRegistration(
-      {GetConstantTrustedVaultKey()}, kInitialLastKeyVersion, kAccountInfo);
+      {kVaultKey}, kInitialLastKeyVersion, kAccountInfo);
   ASSERT_TRUE(
       backend()->MarkLocalKeysAsStale(kAccountInfo, security_domain_id()));
   SetPrimaryAccountWithUnknownAuthError(kAccountInfo);
@@ -1589,7 +1769,11 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   const std::vector<uint8_t> kNewVaultKey = {2, 3, 5};
   EXPECT_CALL(*delegate(),
               NotifyVaultKeysChanged(security_domain_id(), Eq(std::nullopt)));
-  EXPECT_CALL(fetch_keys_callback, Run(ElementsAre(kVaultKey, kNewVaultKey)));
+  EXPECT_CALL(fetch_keys_callback,
+              Run(ElementsAre(
+                  TrustedVaultKeyAndVersion(kVaultKey, kInitialLastKeyVersion),
+                  TrustedVaultKeyAndVersion(kNewVaultKey,
+                                            kInitialLastKeyVersion + 1))));
 
   std::vector<FakeLocalRecoveryFactor*> recovery_factors =
       GetOrCreateRecoveryFactors(kAccountInfo);
@@ -1615,8 +1799,6 @@ TEST_F(StandaloneTrustedVaultBackendTest,
 
   StoreKeysAndMimicRecoveryFactorRegistration(
       {GetConstantTrustedVaultKey()}, kInitialLastKeyVersion, kAccountInfo);
-  ASSERT_TRUE(
-      backend()->MarkLocalKeysAsStale(kAccountInfo, security_domain_id()));
   SetPrimaryAccountWithUnknownAuthError(kAccountInfo);
 
   // FetchKeys() should trigger keys downloading.
@@ -1682,7 +1864,9 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   const std::vector<std::vector<uint8_t>> kNewVaultKeys = {{1, 2, 3}};
   EXPECT_CALL(*delegate(),
               NotifyVaultKeysChanged(security_domain_id(), Eq(std::nullopt)));
-  EXPECT_CALL(fetch_keys_callback, Run(/*keys=*/kNewVaultKeys));
+  EXPECT_CALL(fetch_keys_callback,
+              Run(/*keys=*/ElementsAre(TrustedVaultKeyAndVersion(
+                  kNewVaultKeys[0], kServerConstantKeyVersion + 1))));
   GetOrCreateRecoveryFactor(kAccountInfo)
       ->ExpectAttemptRecoveryAndRunCallback(
           LocalRecoveryFactor::RecoveryStatus::kSuccess, kNewVaultKeys,
@@ -2008,7 +2192,8 @@ TEST_F(StandaloneTrustedVaultBackendTest,
                         kNoPersistentAuthErrors);
 
   base::MockCallback<StandaloneTrustedVaultBackend::FetchKeysCallback> cb;
-  EXPECT_CALL(cb, Run(testing::ElementsAre(kVaultKey)));
+  EXPECT_CALL(cb, Run(testing::ElementsAre(
+                      TrustedVaultKeyAndVersion(kVaultKey, kLastKeyVersion))));
   backend()->FetchKeys(kAccountInfo, SecurityDomainId::kPasskeys, cb.Get());
 }
 
@@ -2020,17 +2205,29 @@ TEST_F(StandaloneTrustedVaultBackendTest,
       GetEnrollmentHandler(SecurityDomainId::kChromeSync);
   ASSERT_THAT(handler, NotNull());
 
+  base::HistogramTester histogram_tester;
   EXPECT_CALL(*handler, CanEnroll)
-      .WillOnce(base::test::RunOnceCallback<0>(true));
+      .WillOnce(base::test::RunOnceCallback<0>(
+          true, TrustedVaultCanEnrollOutcomeForUMA::kEligible));
   base::MockCallback<base::OnceCallback<void(bool)>> cb1;
   EXPECT_CALL(cb1, Run(true));
   backend()->CanEnroll(kAccountInfo, SecurityDomainId::kChromeSync, cb1.Get());
 
   EXPECT_CALL(*handler, CanEnroll)
-      .WillOnce(base::test::RunOnceCallback<0>(false));
+      .WillOnce(base::test::RunOnceCallback<0>(
+          false, TrustedVaultCanEnrollOutcomeForUMA::kNoEligibleGaiaPassword));
   base::MockCallback<base::OnceCallback<void(bool)>> cb2;
   EXPECT_CALL(cb2, Run(false));
   backend()->CanEnroll(kAccountInfo, SecurityDomainId::kChromeSync, cb2.Get());
+
+  histogram_tester.ExpectTotalCount("TrustedVault.CanEnrollOutcome.ChromeSync",
+                                    2);
+  histogram_tester.ExpectBucketCount(
+      "TrustedVault.CanEnrollOutcome.ChromeSync",
+      TrustedVaultCanEnrollOutcomeForUMA::kEligible, 1);
+  histogram_tester.ExpectBucketCount(
+      "TrustedVault.CanEnrollOutcome.ChromeSync",
+      TrustedVaultCanEnrollOutcomeForUMA::kNoEligibleGaiaPassword, 1);
 }
 
 TEST_F(StandaloneTrustedVaultBackendTest,
@@ -2044,28 +2241,43 @@ TEST_F(StandaloneTrustedVaultBackendTest,
 
   // No primary account set yet.
   {
+    base::HistogramTester histogram_tester;
     base::test::TestFuture<bool> future;
     backend()->CanEnroll(kPrimaryAccount, SecurityDomainId::kChromeSync,
                          future.GetCallback());
     EXPECT_FALSE(future.Get());
+    histogram_tester.ExpectUniqueSample(
+        "TrustedVault.CanEnrollOutcome.ChromeSync",
+        TrustedVaultCanEnrollOutcomeForUMA::kNoPrimaryAccount,
+        /*expected_bucket_count=*/1);
   }
 
   SetPrimaryAccountWithUnknownAuthError(kPrimaryAccount);
 
   // Called for non-primary account.
   {
+    base::HistogramTester histogram_tester;
     base::test::TestFuture<bool> future;
     backend()->CanEnroll(kOtherAccount, SecurityDomainId::kChromeSync,
                          future.GetCallback());
     EXPECT_FALSE(future.Get());
+    histogram_tester.ExpectUniqueSample(
+        "TrustedVault.CanEnrollOutcome.ChromeSync",
+        TrustedVaultCanEnrollOutcomeForUMA::kNoPrimaryAccount,
+        /*expected_bucket_count=*/1);
   }
 
   // Called for unsupported security domain (`kPasskeys`).
   {
+    base::HistogramTester histogram_tester;
     base::test::TestFuture<bool> future;
     backend()->CanEnroll(kPrimaryAccount, SecurityDomainId::kPasskeys,
                          future.GetCallback());
     EXPECT_FALSE(future.Get());
+    histogram_tester.ExpectUniqueSample(
+        "TrustedVault.CanEnrollOutcome.HwProtected",
+        TrustedVaultCanEnrollOutcomeForUMA::kUnsupportedSecurityDomain,
+        /*expected_bucket_count=*/1);
   }
 
   // Persistent auth error present.
@@ -2073,20 +2285,28 @@ TEST_F(StandaloneTrustedVaultBackendTest,
       kPrimaryAccount, StandaloneTrustedVaultBackend::RefreshTokenErrorState::
                            kPersistentAuthError);
   {
+    base::HistogramTester histogram_tester;
     base::test::TestFuture<bool> future;
     backend()->CanEnroll(kPrimaryAccount, SecurityDomainId::kChromeSync,
                          future.GetCallback());
     EXPECT_FALSE(future.Get());
+    histogram_tester.ExpectUniqueSample(
+        "TrustedVault.CanEnrollOutcome.ChromeSync",
+        TrustedVaultCanEnrollOutcomeForUMA::kPersistentAuthError,
+        /*expected_bucket_count=*/1);
   }
 
   // Connection disabled.
   ResetBackend(/*connection=*/nullptr);
   SetPrimaryAccountWithUnknownAuthError(kPrimaryAccount);
   {
+    base::HistogramTester histogram_tester;
     base::test::TestFuture<bool> future;
     backend()->CanEnroll(kPrimaryAccount, SecurityDomainId::kChromeSync,
                          future.GetCallback());
     EXPECT_FALSE(future.Get());
+    histogram_tester.ExpectTotalCount(
+        "TrustedVault.CanEnrollOutcome.ChromeSync", 0);
   }
 }
 
@@ -2100,13 +2320,21 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   base::WeakPtr<MockEnrollmentHandler> handler1 =
       GetEnrollmentHandler(SecurityDomainId::kChromeSync)->GetWeakPtr();
 
-  EXPECT_CALL(*handler1, CanEnroll);
+  base::HistogramTester histogram_tester;
+  EnrollmentHandler::CanEnrollCallback handler_cb;
+  EXPECT_CALL(*handler1, CanEnroll).WillOnce(MoveArg<0>(&handler_cb));
   base::MockCallback<base::OnceCallback<void(bool)>> cb;
   EXPECT_CALL(cb, Run).Times(0);
   backend()->CanEnroll(kAccountInfo1, SecurityDomainId::kChromeSync, cb.Get());
 
   SetPrimaryAccountWithUnknownAuthError(kAccountInfo2);
   EXPECT_THAT(handler1, IsNull());
+  // Even if a callback already posted before the primary account change runs
+  // afterwards, it must be dropped.
+  std::move(handler_cb)
+      .Run(true, TrustedVaultCanEnrollOutcomeForUMA::kEligible);
+  histogram_tester.ExpectTotalCount("TrustedVault.CanEnrollOutcome.ChromeSync",
+                                    0);
 }
 
 TEST_F(StandaloneTrustedVaultBackendTest, ShouldCallEnrollmentHandlerInEnroll) {
@@ -2142,7 +2370,9 @@ TEST_F(StandaloneTrustedVaultBackendTest, ShouldCallEnrollmentHandlerInEnroll) {
   base::HistogramTester histogram_tester;
 
   EXPECT_CALL(*handler, Enroll)
-      .WillOnce(base::test::RunOnceCallback<0>(kRotatedKey, kNewKeyVersion));
+      .WillOnce(base::test::RunOnceCallback<0>(
+          kRotatedKey, kNewKeyVersion,
+          TrustedVaultEnrollOutcomeForUMA::kSuccess));
   EXPECT_CALL(*connection(),
               DownloadIsRecoverabilityDegraded(Eq(kAccountInfo), _, _))
       .WillOnce(
@@ -2162,6 +2392,9 @@ TEST_F(StandaloneTrustedVaultBackendTest, ShouldCallEnrollmentHandlerInEnroll) {
                     enroll_cb.Get());
   environment.FastForwardBy(base::Milliseconds(1));
 
+  histogram_tester.ExpectUniqueSample("TrustedVault.EnrollOutcome.ChromeSync",
+                                      TrustedVaultEnrollOutcomeForUMA::kSuccess,
+                                      /*expected_bucket_count=*/1);
   histogram_tester.ExpectUniqueSample(
       "TrustedVault.TrustedVaultHintDegradedRecoverabilityChangedReason."
       "ChromeSync",
@@ -2169,14 +2402,16 @@ TEST_F(StandaloneTrustedVaultBackendTest, ShouldCallEnrollmentHandlerInEnroll) {
       /*expected_bucket_count=*/1);
 
   base::MockCallback<StandaloneTrustedVaultBackend::FetchKeysCallback> fetch_cb;
-  EXPECT_CALL(fetch_cb, Run(ElementsAre(kRotatedKey)));
+  EXPECT_CALL(
+      fetch_cb,
+      Run(ElementsAre(TrustedVaultKeyAndVersion(kRotatedKey, kNewKeyVersion))));
   backend()->FetchKeys(kAccountInfo, SecurityDomainId::kChromeSync,
                        fetch_cb.Get());
   EXPECT_THAT(
       storage()->GetVaultKeys(kAccountInfo.gaia, SecurityDomainId::kChromeSync),
       ElementsAre(GetConstantTrustedVaultKey(), kRotatedKey));
-  EXPECT_EQ(backend()->GetLastKeyVersionForTesting(
-                kAccountInfo.gaia, SecurityDomainId::kChromeSync),
+  EXPECT_EQ(storage()->GetLastKeyVersion(kAccountInfo.gaia,
+                                         SecurityDomainId::kChromeSync),
             kNewKeyVersion);
 }
 
@@ -2192,9 +2427,14 @@ TEST_F(StandaloneTrustedVaultBackendTest,
 
   // No primary account set yet.
   {
+    base::HistogramTester histogram_tester;
     base::MockCallback<StandaloneTrustedVaultBackend::EnrollCallback> cb;
     EXPECT_CALL(cb, Run(IsEmpty(), -1));
     backend()->Enroll(kPrimaryAccount, SecurityDomainId::kChromeSync, cb.Get());
+    histogram_tester.ExpectUniqueSample(
+        "TrustedVault.EnrollOutcome.ChromeSync",
+        TrustedVaultEnrollOutcomeForUMA::kNoPrimaryAccount,
+        /*expected_bucket_count=*/1);
   }
 
   StoreKeysAndMimicRecoveryFactorRegistration(
@@ -2204,16 +2444,26 @@ TEST_F(StandaloneTrustedVaultBackendTest,
 
   // Non-primary account.
   {
+    base::HistogramTester histogram_tester;
     base::MockCallback<StandaloneTrustedVaultBackend::EnrollCallback> cb;
     EXPECT_CALL(cb, Run(IsEmpty(), -1));
     backend()->Enroll(kOtherAccount, SecurityDomainId::kChromeSync, cb.Get());
+    histogram_tester.ExpectUniqueSample(
+        "TrustedVault.EnrollOutcome.ChromeSync",
+        TrustedVaultEnrollOutcomeForUMA::kNoPrimaryAccount,
+        /*expected_bucket_count=*/1);
   }
 
   // Unsupported security domain (`kPasskeys`).
   {
+    base::HistogramTester histogram_tester;
     base::MockCallback<StandaloneTrustedVaultBackend::EnrollCallback> cb;
     EXPECT_CALL(cb, Run(IsEmpty(), -1));
     backend()->Enroll(kPrimaryAccount, SecurityDomainId::kPasskeys, cb.Get());
+    histogram_tester.ExpectUniqueSample(
+        "TrustedVault.EnrollOutcome.HwProtected",
+        TrustedVaultEnrollOutcomeForUMA::kUnsupportedSecurityDomain,
+        /*expected_bucket_count=*/1);
   }
 
   // Persistent auth error present.
@@ -2221,35 +2471,50 @@ TEST_F(StandaloneTrustedVaultBackendTest,
       kPrimaryAccount, StandaloneTrustedVaultBackend::RefreshTokenErrorState::
                            kPersistentAuthError);
   {
+    base::HistogramTester histogram_tester;
     base::MockCallback<StandaloneTrustedVaultBackend::EnrollCallback> cb;
     EXPECT_CALL(cb, Run(IsEmpty(), -1));
     backend()->Enroll(kPrimaryAccount, SecurityDomainId::kChromeSync, cb.Get());
+    histogram_tester.ExpectUniqueSample(
+        "TrustedVault.EnrollOutcome.ChromeSync",
+        TrustedVaultEnrollOutcomeForUMA::kPersistentAuthError,
+        /*expected_bucket_count=*/1);
   }
 
   // Enrollment handler reports failure.
   SetPrimaryAccountWithUnknownAuthError(kPrimaryAccount);
   ASSERT_THAT(GetEnrollmentHandler(SecurityDomainId::kChromeSync), NotNull());
   EXPECT_CALL(*GetEnrollmentHandler(SecurityDomainId::kChromeSync), Enroll)
-      .WillOnce(base::test::RunOnceCallback<0>(std::vector<uint8_t>(), -1));
+      .WillOnce(base::test::RunOnceCallback<0>(
+          std::vector<uint8_t>(), -1,
+          TrustedVaultEnrollOutcomeForUMA::kKeyRotationFailed));
   {
+    base::HistogramTester histogram_tester;
     base::MockCallback<StandaloneTrustedVaultBackend::EnrollCallback> cb;
     EXPECT_CALL(cb, Run(IsEmpty(), -1));
     backend()->Enroll(kPrimaryAccount, SecurityDomainId::kChromeSync, cb.Get());
+    histogram_tester.ExpectUniqueSample(
+        "TrustedVault.EnrollOutcome.ChromeSync",
+        TrustedVaultEnrollOutcomeForUMA::kKeyRotationFailed,
+        /*expected_bucket_count=*/1);
   }
   EXPECT_THAT(storage()->GetVaultKeys(kPrimaryAccount.gaia,
                                       SecurityDomainId::kChromeSync),
               ElementsAre(GetConstantTrustedVaultKey()));
-  EXPECT_EQ(backend()->GetLastKeyVersionForTesting(
-                kPrimaryAccount.gaia, SecurityDomainId::kChromeSync),
+  EXPECT_EQ(storage()->GetLastKeyVersion(kPrimaryAccount.gaia,
+                                         SecurityDomainId::kChromeSync),
             kConstantKeyVersion);
 
   // Connection disabled.
   ResetBackend(/*connection=*/nullptr);
   SetPrimaryAccountWithUnknownAuthError(kPrimaryAccount);
   {
+    base::HistogramTester histogram_tester;
     base::MockCallback<StandaloneTrustedVaultBackend::EnrollCallback> cb;
     EXPECT_CALL(cb, Run(IsEmpty(), -1));
     backend()->Enroll(kPrimaryAccount, SecurityDomainId::kChromeSync, cb.Get());
+    histogram_tester.ExpectTotalCount("TrustedVault.EnrollOutcome.ChromeSync",
+                                      0);
   }
 }
 
@@ -2263,7 +2528,9 @@ TEST_F(StandaloneTrustedVaultBackendTest,
   base::WeakPtr<MockEnrollmentHandler> handler1 =
       GetEnrollmentHandler(SecurityDomainId::kChromeSync)->GetWeakPtr();
 
-  EXPECT_CALL(*handler1, Enroll);
+  base::HistogramTester histogram_tester;
+  EnrollmentHandler::EnrollCallback handler_cb;
+  EXPECT_CALL(*handler1, Enroll).WillOnce(MoveArg<0>(&handler_cb));
   base::MockCallback<StandaloneTrustedVaultBackend::EnrollCallback> enroll_cb;
   EXPECT_CALL(enroll_cb, Run).Times(0);
   backend()->Enroll(kAccountInfo1, SecurityDomainId::kChromeSync,
@@ -2271,6 +2538,15 @@ TEST_F(StandaloneTrustedVaultBackendTest,
 
   SetPrimaryAccountWithUnknownAuthError(kAccountInfo2);
   EXPECT_THAT(handler1, IsNull());
+  // Even if a callback already posted before the primary account change runs
+  // afterwards, it must be dropped.
+  std::move(handler_cb)
+      .Run(/*new_shared_key=*/{1, 2, 3, 4},
+           /*new_key_version=*/1, TrustedVaultEnrollOutcomeForUMA::kSuccess);
+  EXPECT_THAT(storage()->GetVaultKeys(kAccountInfo2.gaia,
+                                      SecurityDomainId::kChromeSync),
+              IsEmpty());
+  histogram_tester.ExpectTotalCount("TrustedVault.EnrollOutcome.ChromeSync", 0);
 }
 
 }  // namespace

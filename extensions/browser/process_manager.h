@@ -13,9 +13,8 @@
 #include <utility>
 #include <vector>
 
-#include "base/functional/callback.h"
+#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/scoped_multi_source_observation.h"
@@ -24,8 +23,6 @@
 #include "components/keyed_service/core/keyed_service.h"
 #include "content/public/browser/devtools_agent_host_observer.h"
 #include "content/public/browser/render_process_host_observer.h"
-#include "content/public/browser/service_worker_external_request_result.h"
-#include "content/public/browser/service_worker_external_request_timeout_type.h"
 #include "content/public/common/child_process_id.h"
 #include "extensions/browser/activity.h"
 #include "extensions/browser/extension_host_observer.h"
@@ -41,6 +38,7 @@ class BrowserContext;
 class DevToolsAgentHost;
 class RenderFrameHost;
 class WebContents;
+enum class ServiceWorkerExternalRequestTimeoutType;
 }  // namespace content
 
 namespace extensions {
@@ -60,7 +58,7 @@ class ProcessManager : public KeyedService,
                        public ExtensionHostObserver {
  public:
   using ExtensionHostSet =
-      std::set<raw_ptr<extensions::ExtensionHost, SetExperimental>>;
+      std::set<raw_ptr<extensions::ExtensionHost, DanglingUntriaged>>;
 
   // A struct representing an active service worker keepalive.
   struct ServiceWorkerKeepaliveData {
@@ -258,6 +256,16 @@ class ProcessManager : public KeyedService,
   // `worker_id`.
   bool HasServiceWorker(const WorkerId& worker_id) const;
 
+  // Returns true if this ProcessManager has any active Service Worker for
+  // `extension_id`.
+  bool HasServiceWorkerForExtension(const ExtensionId& extension_id) const;
+
+  // Returns true if this ProcessManager has an active Service Worker for
+  // `extension_id` matching `worker_version_id` and `worker_thread_id`.
+  bool HasServiceWorkerForExtension(const ExtensionId& extension_id,
+                                    int64_t worker_version_id,
+                                    int worker_thread_id) const;
+
   // Returns all the Service Worker infos that is active for the extension with
   // `extension_id`.
   std::vector<WorkerId> GetServiceWorkersForExtension(
@@ -424,7 +432,7 @@ class ProcessManager : public KeyedService,
   // extension URLRequest is constructed and then destroyed without ever
   // starting, we can receive a completion notification without a corresponding
   // start notification. In that case we want to avoid decrementing keepalive.
-  std::map<int, raw_ptr<ExtensionHost, CtnExperimental>>
+  std::map<int, raw_ptr<ExtensionHost, DanglingUntriaged>>
       pending_network_requests_;
 
   base::ScopedObservation<ExtensionRegistry, ExtensionRegistryObserver>

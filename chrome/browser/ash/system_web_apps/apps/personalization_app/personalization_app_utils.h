@@ -34,6 +34,10 @@ namespace network {
 class SharedURLLoaderFactory;
 }  // namespace network
 
+namespace variations {
+class VariationsService;
+}  // namespace variations
+
 namespace ash::personalization_app {
 
 // This enum is used to store the managed Sea Pen policy states for GenAI
@@ -51,12 +55,15 @@ enum class ManagedSeaPenSettings {
 // PersonalizationAppUIConfig.
 // `local_state` and `application_locale_storage` must not be null and must
 // outlive the returned `WebUIController`.
+// `variations_service` is used only during this call and is not retained by
+// the returned `WebUIController`.
 // `shared_url_loader_factory` must not be null.
 // `manta_service` is the profile's MantaService, resolved by the caller and
 // injected into the SeaPen fetcher; it may be null.
 std::unique_ptr<content::WebUIController> CreatePersonalizationAppUI(
     PrefService* local_state,
     const ApplicationLocaleStorage* application_locale_storage,
+    const variations::VariationsService& variations_service,
     scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
     content::WebUI* web_ui,
     const GURL& url,
@@ -85,7 +92,9 @@ bool IsSystemInSupportedLanguage(
 // age restrictions that underage users (<18) are not allowed to view and access
 // SeaPen features. The age check should be verified after network connection
 // is established.
-bool IsEligibleForSeaPen(Profile* profile);
+bool IsEligibleForSeaPen(
+    const variations::VariationsService& variations_service,
+    Profile* profile);
 
 // Preliminary check whether the profile is allowed to install Sea Pen apps (VC
 // Background).
@@ -102,8 +111,10 @@ bool IsManagedSeaPenVcBackgroundEnabled(Profile* profile);
 
 // Controls whether users are eligible for SeaPen text input. The age
 // requirements are stricter than for SeaPen.
-bool IsEligibleForSeaPenTextInput(Profile* profile,
-                                  std::string_view application_locale);
+bool IsEligibleForSeaPenTextInput(
+    const base::i18n::LanguageTag& application_locale,
+    const variations::VariationsService& variations_service,
+    Profile* profile);
 
 // Controls whether SeaPen Wallpaper Feedback is shown for managed profiles.
 bool IsManagedSeaPenWallpaperFeedbackEnabled(Profile* profile);

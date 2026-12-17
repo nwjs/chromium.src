@@ -350,6 +350,7 @@ void V4GetHashProtocolManager::GetFullHashes(
              "The 32-bit hash prefix of any potentially bad URLs. The URLs "
              "themselves are not sent."
           destination: GOOGLE_OWNED_SERVICE
+          api_service_name: "safebrowsing.googleapis.com"
         }
         policy {
           cookies_allowed: YES
@@ -541,11 +542,10 @@ std::string V4GetHashProtocolManager::GetHashRequest(
   }
 
   // Serialize and Base64 encode.
-  std::string req_data, req_base64;
+  std::string req_data;
   req.SerializeToString(&req_data);
-  base::Base64UrlEncode(req_data, base::Base64UrlEncodePolicy::INCLUDE_PADDING,
-                        &req_base64);
-  return req_base64;
+  return base::Base64UrlEncode(req_data,
+                               base::Base64UrlEncodePolicy::INCLUDE_PADDING);
 }
 
 void V4GetHashProtocolManager::GetHashUrlAndHeaders(

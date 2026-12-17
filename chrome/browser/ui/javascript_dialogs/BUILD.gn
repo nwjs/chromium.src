@@ -35,7 +35,6 @@ source_set("impl") {
   deps = [
     ":javascript_dialogs",
     "//chrome/browser/profiles:profile",
-    "//chrome/browser/safe_browsing",
     "//chrome/browser/ui:url_identity",
     "//components/navigation_metrics",
     "//components/strings:components_strings",
@@ -56,6 +55,7 @@ source_set("impl") {
     sources += [ "javascript_tab_modal_dialog_manager_delegate_desktop.cc" ]
     deps += [
       "//chrome/browser/ui:tab_modal_confirm_dialog",
+      "//chrome/browser/ui:tab_ui_helper",
       "//chrome/browser/ui/tabs:tab_strip",
     ]
   }

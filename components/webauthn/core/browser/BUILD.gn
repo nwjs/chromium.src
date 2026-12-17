@@ -100,7 +100,6 @@ source_set("client_data") {
     "client_data_json.h",
   ]
   deps = [
-    ":common_utils",
     "//base",
     "//url",
   ]
@@ -108,8 +107,6 @@ source_set("client_data") {
 
 source_set("common_utils") {
   sources = [
-    "common_utils.cc",
-    "common_utils.h",
     "remote_validation.cc",
     "remote_validation.h",
     "webauthn_security_utils.cc",
@@ -152,6 +149,7 @@ source_set("unit_tests") {
 
   if (!is_android) {
     sources += [
+      "gpm_user_verification_policy_unittest.cc",
       "passkey_model_utils_unittest.cc",
       "signal_api_utils_unittest.cc",
     ]
@@ -172,6 +170,7 @@ source_set("unit_tests") {
       "//components/sync/protocol",
       "//components/webauthn/core/browser/device_authorization:features",
       "//crypto",
+      "//device/fido/public",
       "//testing/gmock",
       "//testing/gtest",
     ]

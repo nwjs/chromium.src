@@ -23,7 +23,10 @@ import time
 from contextlib import AbstractContextManager
 
 from selenium import webdriver
-from selenium.common.exceptions import WebDriverException
+from selenium.common.exceptions import (
+    SessionNotCreatedException,
+    WebDriverException,
+)
 import urllib3
 
 # Imported first: puts build/util, fuchsia_web/av_testing, and
@@ -96,6 +99,7 @@ __all__ = [
     'verify_receiver_connectivity',
     'video_analyzer',
     # Defined here.
+    'CHROME_DISABLED_FEATURES',
     'FAIL_CODE',
     'METRICS',
     'VIDEOS',
@@ -109,6 +113,14 @@ __all__ = [
     'teardown_recording_process',
     'teardown_test_environment',
 ]
+
+# TODO(crbug.com/541310282): Remove once fresh-profile Chrome startup on
+# Windows no longer calls LogonUser with a blank password, which locks out
+# chrome-bot after 10 launches in 10 minutes on workgroup lab rigs.
+CHROME_DISABLED_FEATURES = (
+    'AutofillAiWalletPrivatePasses',
+    'AutofillAmbientAutofill',
+)
 
 # This code is used as the default failure value for recordings in the case that
 # `results.get()` throws an unexpected error. -128 is chosen as a clear fail
@@ -128,13 +140,14 @@ METRICS = [
 WEBDRIVER_ERRORS = (WebDriverException, urllib3.exceptions.HTTPError, OSError)
 
 _CONNECT_ATTEMPTS = 20
+_SESSION_CREATE_ATTEMPTS = 2
 
 # Framerate is now legacy data, but until our results are standardized we'll
 # maintain the data in case it's necessary to pass later.
 VIDEOS = [
     {'name': '1080p30fpsAV1_foodmarket_sync.mp4', 'fps': 30},
     {'name': '1080p30fpsH264_foodmarket_yt_sync.mp4', 'fps': 30},
-    {'name': '1080p60fpsHEVC_boat_yt_sync.mp4', 'fps': 60},
+    {'name': '1080p60fpsHEVC_boat_sync.mp4', 'fps': 60},
     {'name': '1080p60fpsVP9_boat_yt_sync.webm', 'fps': 60},
 ]
 
@@ -160,18 +173,34 @@ class StartProcess(AbstractContextManager):
 def connect_to_remote_driver(chrome_options):
     """Starts a WebDriver session through the tunnel.
 
-    Retries while chromedriver and the tunnel come up.
+    Retries while chromedriver and the tunnel come up. Stops early if
+    chromedriver is already reachable and Chrome itself fails to launch.
 
     Raises:
         RuntimeError: No session could be started.
     """
     logging.info("Attempting connection to %s.", REMOTE_URL)
     last_error = None
+    session_failures = 0
     for _ in range(_CONNECT_ATTEMPTS):
         try:
             driver = webdriver.Remote(
                 command_executor=REMOTE_URL, options=chrome_options
             )
+        except SessionNotCreatedException as e:
+            last_error = e
+            session_failures += 1
+            logging.warning(
+                "Chromedriver reachable, but Chrome failed to start session "
+                "(%d/%d): %s",
+                session_failures,
+                _SESSION_CREATE_ATTEMPTS,
+                e,
+            )
+            if session_failures >= _SESSION_CREATE_ATTEMPTS:
+                break
+            time.sleep(2)
+            continue
         except WEBDRIVER_ERRORS as e:
             last_error = e
             logging.info("Tunnel not yet up. Sleeping ... Error: %s", e)
@@ -193,14 +222,23 @@ def _sender_for_cleanup(args):
         return None
 
 
-def dump_remote_logs(args, chrome_version=None, codec_name=None):
-    """Logs the sender's chromedriver console output.
+def dump_remote_logs(args):
+    """Logs the sender's chromedriver console output. Never raises.
 
-    `chrome_version` and `codec_name` are unused and kept for existing callers;
-    every console log in the sender's temp directory is dumped.
+    Called while handling a test failure, so its own errors are logged
+    rather than raised: they must not replace the failure being reported.
+    Every console log in the sender's temp directory is dumped.
     """
-    del chrome_version, codec_name
-    make_sender(args).dump_console_logs()
+    try:
+        sender = _sender_for_cleanup(args)
+        if sender:
+            sender.dump_console_logs()
+    # Broad on purpose: any error here, even a bug, would replace the failure
+    # being reported.
+    except Exception as e:
+        logging.warning(
+            'Could not dump remote console logs: %s', e, exc_info=True
+        )
 
 
 def teardown_recording_process(rec_proc):
@@ -266,6 +304,13 @@ def teardown_test_environment(driver, tunnel_proc, args):
             # must not raise.
             except Exception as e:
                 logging.warning("Failed to stop Crossbench forwarding: %s", e)
+            if hasattr(tunnel_proc, 'sh'):
+                try:
+                    # Send SIGTERM so Chrome's StartupTracingController flushes
+                    # and renames its temporary startup trace file on exit.
+                    tunnel_proc.sh('pkill', '-TERM', 'chrome', check=False)
+                except Exception as e:
+                    logging.warning("Failed to stop Chrome on ChromeOS: %s", e)
 
     sender = _sender_for_cleanup(args)
     if sender:

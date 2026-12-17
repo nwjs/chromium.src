@@ -11,7 +11,6 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-import static org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper.enterTabSwitcher;
 import static org.chromium.chrome.test.util.ChromeTabUtils.getTabCountOnUiThread;
 
 import android.os.Build.VERSION_CODES;
@@ -42,6 +41,8 @@ import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.ChromeTabbedActivity2;
 import org.chromium.chrome.browser.app.tabmodel.TabModelOrchestrator;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
+import org.chromium.chrome.browser.layouts.LayoutTestUtils;
+import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.multiwindow.MultiWindowTestHelper;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
@@ -49,6 +50,7 @@ import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.hub.RegularTabSwitcherStation;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.ui.base.DeviceFormFactor;
@@ -72,30 +74,13 @@ public class UndoTabModelTest {
 
     @Before
     public void setUp() throws InterruptedException {
-        mActivityTestRule.startOnBlankPage();
-        CriteriaHelper.pollUiThread(
-                () ->
-                        mActivityTestRule
-                                .getActivity()
-                                .getTabModelSelector()
-                                .isTabStateInitialized());
         // When closing the last tab we enter the tab switcher. Just start there to ensure
         // determinism.
-        enterTabSwitcher(mActivityTestRule.getActivity());
-
-        // Ensure the 0th tab in the regular tab model is selected.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    TabModelSelector selector =
-                            mActivityTestRule.getActivity().getTabModelSelector();
-                    selector.selectModel(false);
-                    selector.getModel(false).setIndex(0, TabSelectionType.FROM_USER);
-                    assertEquals(1, selector.getModel(false).getCount());
-                    assertTrue(selector.getModel(false).isActiveModel());
-                });
+        RegularTabSwitcherStation tabSwitcher =
+                mActivityTestRule.startOnBlankPage().openRegularTabSwitcher();
 
         // Disable snackbars from the {@link UndoBarController} which can break this test.
-        mActivityTestRule.getActivity().getSnackbarManager().disableForTesting();
+        tabSwitcher.getActivity().getSnackbarManager().disableForTesting();
     }
 
     @After
@@ -380,8 +365,8 @@ public class UndoTabModelTest {
     }
 
     /**
-     * Test opening recently closed tab when we have multiple windows. | Action | Result 1. Create
-     * second window. | 2. Open tab in window 1. | 3. Open tab in window 2. | 4. Close tab in window
+     * Test opening recently closed tab when we have multiple windows. | Action | Result 1. Open tab
+     * in window 1. | 2. Create second window. | 3. Open tab in window 2. | 4. Close tab in window
      * 1. | 5. Close tab in window 2. | 6. Restore tab. | Tab restored in window 2. 7. Restore tab.
      * | Tab restored in window 1.
      */
@@ -391,13 +376,18 @@ public class UndoTabModelTest {
     @DisableIf.Build(sdk_is_greater_than = VERSION_CODES.R) // https://crbug.com/40215137
     @CommandLineFlags.Add(ChromeSwitches.DISABLE_TAB_MERGING_FOR_TESTING)
     public void testOpenRecentlyClosedTabMultiWindow() throws TimeoutException {
+        // Open the first window's tab while it is in front. Once the second window covers it, the
+        // first window stops drawing and its page would never get hit test data.
+        ChromeTabUtils.fullyLoadUrlInNewTab(
+                InstrumentationRegistry.getInstrumentation(),
+                mActivityTestRule.getActivity(),
+                TEST_URL_0,
+                false);
+
         final ChromeTabbedActivity2 secondActivity =
                 MultiWindowTestHelper.createSecondChromeTabbedActivity(
                         mActivityTestRule.getActivity());
 
-        // Wait for the second window to be fully initialized.
-        CriteriaHelper.pollUiThread(
-                () -> secondActivity.getTabModelSelector().isTabStateInitialized());
         // First window context.
         final TabModelSelector firstSelector =
                 mActivityTestRule.getActivity().getTabModelSelector();
@@ -407,12 +397,6 @@ public class UndoTabModelTest {
         final TabModelSelector secondSelector = secondActivity.getTabModelSelector();
         final TabModel secondModel = secondSelector.getModel(false);
 
-        // Create tabs.
-        ChromeTabUtils.fullyLoadUrlInNewTab(
-                InstrumentationRegistry.getInstrumentation(),
-                mActivityTestRule.getActivity(),
-                TEST_URL_0,
-                false);
         ChromeTabUtils.fullyLoadUrlInNewTab(
                 InstrumentationRegistry.getInstrumentation(), secondActivity, TEST_URL_1, false);
 
@@ -498,9 +482,6 @@ public class UndoTabModelTest {
         final ChromeTabbedActivity2 secondActivity =
                 MultiWindowTestHelper.createSecondChromeTabbedActivity(
                         mActivityTestRule.getActivity());
-        // Wait for the second window to be fully initialized.
-        CriteriaHelper.pollUiThread(
-                () -> secondActivity.getTabModelSelector().isTabStateInitialized());
 
         // First window context.
         final TabModelSelector firstSelector =
@@ -553,23 +534,27 @@ public class UndoTabModelTest {
     }
 
     private Tab createTab(boolean isIncognito) {
-        return ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    Tab tab =
-                            mActivityTestRule
-                                    .getActivity()
-                                    .getTabCreator(isIncognito)
-                                    .createNewTab(
-                                            new LoadUrlParams("about:blank"),
-                                            TabLaunchType.FROM_CHROME_UI,
-                                            null);
-                    TabModelSelector selector =
-                            mActivityTestRule.getActivity().getTabModelSelector();
-                    selector.selectModel(isIncognito);
-                    TabModel model = selector.getModel(isIncognito);
-                    model.setIndex(model.indexOf(tab), TabSelectionType.FROM_USER);
-                    return tab;
-                });
+        Tab tab =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            Tab createdTab =
+                                    mActivityTestRule
+                                            .getActivity()
+                                            .getTabCreator(isIncognito)
+                                            .createNewTab(
+                                                    new LoadUrlParams("about:blank"),
+                                                    TabLaunchType.FROM_CHROME_UI,
+                                                    null);
+                            TabModelSelector selector =
+                                    mActivityTestRule.getActivity().getTabModelSelector();
+                            selector.selectModel(isIncognito);
+                            TabModel model = selector.getModel(isIncognito);
+                            model.setIndex(model.indexOf(createdTab), TabSelectionType.FROM_USER);
+                            return createdTab;
+                        });
+        LayoutTestUtils.waitForLayout(
+                mActivityTestRule.getActivity().getLayoutManager(), LayoutType.BROWSING);
+        return tab;
     }
 
     private void selectTab(final TabModel model, final Tab tab) {

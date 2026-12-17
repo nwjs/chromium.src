@@ -66,7 +66,7 @@ typedef (HTMLScriptElement or SVGScriptElement) HTMLOrSVGScriptElement;
 
     [NewObject, RaisesException, CallWith=ScriptState] Event createEvent(DOMString eventType);
 
-    [NewObject] Range createRange();
+    [Affects=Nothing, NewObject] Range createRange();
 
     // NodeFilter.SHOW_ALL = 0xFFFFFFFF
     [NewObject] NodeIterator createNodeIterator(Node root, optional unsigned long whatToShow = 0xFFFFFFFF, optional NodeFilter? filter = null);
@@ -94,7 +94,7 @@ typedef (HTMLScriptElement or SVGScriptElement) HTMLOrSVGScriptElement;
     [PutForwards=href, LegacyUnforgeable] readonly attribute Location? location;
     [RaisesException=Setter] attribute USVString domain;
     readonly attribute USVString referrer;
-    [LogActivity=GetterOnly, RaisesException, RuntimeCallStatsCounter=DocumentCookie] attribute DOMString cookie;
+    [CallWith=ScriptState, LogActivity=GetterOnly, RaisesException, RuntimeCallStatsCounter=DocumentCookie] attribute DOMString cookie;
     readonly attribute DOMString lastModified;
     readonly attribute DocumentReadyState readyState;
 

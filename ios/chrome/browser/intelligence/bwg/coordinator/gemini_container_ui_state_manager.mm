@@ -64,7 +64,8 @@ GeminiContainerUIState::WorklogDisplayMode() const {
     return std::nullopt;
   }
   // The minimized detent only shows the header, the medium detent shows the
-  // compact worklog and the large detent shows the full timeline.
+  // compact worklog and the large detent shows the header above the
+  // conversation.
   switch (detent) {
     case AssistantContainerDetent::kMinimized:
       return ActuationWorklogDisplayModeMinimized;
@@ -120,6 +121,7 @@ GeminiContainerUIState::WorklogDisplayMode() const {
   if (self) {
     _viewMode = GeminiViewMode::kUnknown;
     _processingStatus = GeminiClientMode::kUnknown;
+    _lastProcessingStatusUpdateViewMode = GeminiViewMode::kUnknown;
   }
   return self;
 }
@@ -209,11 +211,15 @@ GeminiContainerUIState::WorklogDisplayMode() const {
 
 - (void)transitionToProcessingStatus:(GeminiClientMode)processingStatus
                                error:(NSError*)error {
-  if (_processingStatus == processingStatus) {
+  // Only deduplicate when the view mode hasn't changed since the last status
+  // update so mode-switch status updates are still processed.
+  if (_processingStatus == processingStatus &&
+      _lastProcessingStatusUpdateViewMode == _viewMode) {
     return;
   }
 
   _processingStatus = processingStatus;
+  _lastProcessingStatusUpdateViewMode = _viewMode;
 
   // Keep track of `_processingStatus` for all cases, but skip the remaining
   // state updates that are specific to the container UI.
@@ -286,6 +292,26 @@ GeminiContainerUIState::WorklogDisplayMode() const {
          _currentUIState.zeroStateVisible && IsChromeNextIaEnabled();
 }
 
+- (BOOL)shouldFocusInputPlateOnInitialInvocation {
+  // Minimized initial invocations (e.g. auto-submit) and states with a hidden
+  // input plate (e.g. actuation) must not focus the input plate.
+  if (_currentUIState.detent == AssistantContainerDetent::kMinimized ||
+      _currentUIState.actuating) {
+    return NO;
+  }
+  switch (GetIOSGeminiBottomSheetInitialInputPlateFocus()) {
+    case GeminiBottomSheetInitialInputPlateFocus::kNever:
+      return NO;
+    case GeminiBottomSheetInitialInputPlateFocus::kAlways:
+      return YES;
+    case GeminiBottomSheetInitialInputPlateFocus::kWithConversation:
+      return _hasConversation;
+    case GeminiBottomSheetInitialInputPlateFocus::kZeroStateOnly:
+      return !_hasConversation;
+  }
+  NOTREACHED();
+}
+
 - (BOOL)isInGeminiLiveMode {
   return _viewMode == GeminiViewMode::kLive;
 }
@@ -295,6 +321,7 @@ GeminiContainerUIState::WorklogDisplayMode() const {
   _hasConversation = NO;
   _viewMode = GeminiViewMode::kUnknown;
   _processingStatus = GeminiClientMode::kUnknown;
+  _lastProcessingStatusUpdateViewMode = GeminiViewMode::kUnknown;
   _personalizationNoticeVisible = NO;
   _entryPointSuppressesSuggestionChips = NO;
   _currentUIState = {};

@@ -67,9 +67,11 @@ source_set("core") {
     "//components/enterprise/common/proto:browser_events_proto",
     "//components/enterprise/common/proto:connectors_proto",
     "//components/safe_browsing/core/common/proto:csd_proto",
+    "//ui/base/clipboard:clipboard_types",
   ]
 
   deps = [
+    ":net_utils",
     "//base",
     "//base:i18n",
     "//build:blink_buildflags",
@@ -97,7 +99,6 @@ source_set("core") {
     "//components/url_matcher",
     "//crypto",
     "//ui/base",
-    "//ui/base/clipboard:clipboard_types",
     "//ui/gfx/range",
   ]
 
@@ -162,6 +163,7 @@ if (enterprise_cloud_content_analysis || is_android) {
       "cloud_content_scanning/resumable_uploader.h",
     ]
     deps = [
+      ":net_utils",
       "//base",
       "//components/crash/core/common:crash_key",
       "//components/enterprise/common:strings",
@@ -216,6 +218,17 @@ source_set("constants") {
   ]
 }
 
+source_set("net_utils") {
+  sources = [
+    "net_utils.cc",
+    "net_utils.h",
+  ]
+  deps = [
+    "//base",
+    "//net",
+  ]
+}
+
 source_set("test_support") {
   testonly = true
 
@@ -224,12 +237,15 @@ source_set("test_support") {
     "analysis_test_utils.h",
     "realtime_reporting_test_environment.cc",
     "realtime_reporting_test_environment.h",
-    "realtime_reporting_test_server.cc",
-    "realtime_reporting_test_server.h",
     "reporting_test_utils.cc",
     "reporting_test_utils.h",
     "test_connectors_service.cc",
     "test_connectors_service.h",
+  ]
+
+  public_deps = [
+    "//components/enterprise/common/proto:upload_request_response",
+    "//components/policy/test_support",
   ]
 
   deps = [
@@ -239,15 +255,12 @@ source_set("test_support") {
     "//components/enterprise/buildflags",
     "//components/enterprise/common/proto:browser_events_proto",
     "//components/enterprise/common/proto:chrome_reporting_entity",
-    "//components/enterprise/common/proto:upload_request_response",
     "//components/policy/core/common:common_constants",
     "//components/policy/core/common:test_support",
     "//components/policy/proto",
-    "//components/policy/test_support",
     "//components/prefs",
     "//components/prefs:test_support",
     "//net",
-    "//net:test_support",
     "//testing/gmock",
     "//url",
   ]
@@ -294,6 +307,7 @@ source_set("unit_tests") {
     "connectors_internals_utils_unittest.cc",
     "connectors_manager_base_unittest.cc",
     "connectors_service_base_unittest.cc",
+    "content_analysis_data_unittest.cc",
     "enterprise_connectors_policy_handler_unittest.cc",
     "network_request_service_settings_unittest.cc",
     "provisioning_domain_refresh_helper_unittest.cc",
@@ -310,6 +324,7 @@ source_set("unit_tests") {
   public_deps = [ ":core" ]
 
   deps = [
+    ":net_utils",
     "//base",
     "//base/test:test_support",
     "//components/enterprise",
@@ -329,6 +344,7 @@ source_set("unit_tests") {
     "//net",
     "//testing/gmock",
     "//testing/gtest",
+    "//ui/base/clipboard:clipboard_types",
     "//url",
   ]
 
@@ -374,6 +390,7 @@ if (enterprise_cloud_content_analysis || is_android) {
       "//components/file_access:test_support",
       "//components/prefs",
       "//components/prefs:test_support",
+      "//crypto",
       "//net",
       "//net/traffic_annotation:test_support",
       "//services/network:test_support",

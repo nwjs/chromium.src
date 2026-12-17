@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <unordered_set>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -88,7 +90,7 @@ void GetBookmarkNodeDataFromClipboard(
 // selected nodes.
 bool HasAncestorInSelectedNodes(
     BookmarkModel* model,
-    const std::vector<raw_ptr<const BookmarkNode, VectorExperimental>>&
+    const std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>>&
         selected_nodes,
     const BookmarkNode* node) {
   std::unordered_set selected_nodes_set(selected_nodes.begin(),
@@ -124,6 +126,7 @@ ui::mojom::DragOperation BookmarkUIOperationsHelper::DropBookmarks(
     BrowserWindowInterface* browser) {
   CHECK(target_parent());
   CHECK(!target_parent()->IsManaged());
+  CHECK_LE(index, target_parent()->GetChildrenCount());
   if (!data.IsFromProfilePath(profile->GetPath())) {
     RecordBookmarksAdded(profile);
     RecordBookmarkDropped(data, target_parent()->IsPermanentNode(), false);
@@ -132,7 +135,7 @@ ui::mojom::DragOperation BookmarkUIOperationsHelper::DropBookmarks(
     return DragOperation::kCopy;
   }
 
-  const std::vector<raw_ptr<const BookmarkNode, VectorExperimental>>
+  const std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>>
       dragged_nodes = data.GetNodes(model(), profile->GetPath());
   if (dragged_nodes.empty()) {
     return DragOperation::kNone;
@@ -177,7 +180,7 @@ ui::mojom::DragOperation BookmarkUIOperationsHelper::DropBookmarks(
 void BookmarkUIOperationsHelper::CopyToClipboard(
     bookmarks::BookmarkModel* model,
     const std::vector<
-        raw_ptr<const bookmarks::BookmarkNode, VectorExperimental>>& nodes,
+        raw_ptr<const bookmarks::BookmarkNode, DanglingUntriaged>>& nodes,
     bookmarks::metrics::BookmarkEditSource source,
     bool is_off_the_record) {
   CopyOrCutToClipboard(model, nodes, /*remove_nodes=*/false, source,
@@ -188,7 +191,7 @@ void BookmarkUIOperationsHelper::CopyToClipboard(
 void BookmarkUIOperationsHelper::CutToClipboard(
     bookmarks::BookmarkModel* model,
     const std::vector<
-        raw_ptr<const bookmarks::BookmarkNode, VectorExperimental>>& nodes,
+        raw_ptr<const bookmarks::BookmarkNode, DanglingUntriaged>>& nodes,
     bookmarks::metrics::BookmarkEditSource source,
     bool is_off_the_record) {
   CopyOrCutToClipboard(model, nodes, /*remove_nodes=*/true, source,
@@ -199,7 +202,7 @@ void BookmarkUIOperationsHelper::CutToClipboard(
 void BookmarkUIOperationsHelper::CopyOrCutToClipboard(
     bookmarks::BookmarkModel* model,
     const std::vector<
-        raw_ptr<const bookmarks::BookmarkNode, VectorExperimental>>& nodes,
+        raw_ptr<const bookmarks::BookmarkNode, DanglingUntriaged>>& nodes,
     bool remove_nodes,
     bookmarks::metrics::BookmarkEditSource source,
     bool is_off_the_record) {
@@ -208,7 +211,7 @@ void BookmarkUIOperationsHelper::CopyOrCutToClipboard(
   }
 
   // Create array of selected nodes with descendants filtered out.
-  std::vector<raw_ptr<const BookmarkNode, VectorExperimental>> filtered_nodes;
+  std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> filtered_nodes;
   for (const BookmarkNode* node : nodes) {
     if (!HasAncestorInSelectedNodes(model, nodes, node->parent())) {
       filtered_nodes.push_back(node);
@@ -468,7 +471,7 @@ void BookmarkUIOperationsHelperNonMergedSurfaces::MoveBookmarkNodeData(
   if (!parent) {
     return;
   }
-  const std::vector<raw_ptr<const BookmarkNode, VectorExperimental>>
+  const std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>>
       moved_nodes = data.GetNodes(model_, profile_path);
   CHECK(!moved_nodes.empty());
   for (const auto& moved_node : moved_nodes) {
@@ -647,7 +650,7 @@ void BookmarkUIOperationsHelperMergedSurfaces::MoveBookmarkNodeData(
     return;
   }
   CHECK_GE(data.size(), 1u);
-  const std::vector<raw_ptr<const BookmarkNode, VectorExperimental>>
+  const std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>>
       moved_nodes = data.GetNodes(model(), profile_path);
   CHECK(!moved_nodes.empty());
 
@@ -655,7 +658,11 @@ void BookmarkUIOperationsHelperMergedSurfaces::MoveBookmarkNodeData(
     CHECK(!model()->client()->IsNodeManaged(moved_node));
     merged_surface_service_->Move(moved_node, *folder, index_to_add_at,
                                   browser);
-    index_to_add_at++;
+    // Moving a node already in `folder` shifts indices without increasing the
+    // child count, while cross-storage moves may be deferred to a dialog.
+    if (folder->HasDirectChildNode(moved_node)) {
+      index_to_add_at = merged_surface_service_->GetIndexOf(moved_node) + 1;
+    }
   }
 }
 

@@ -13,10 +13,12 @@
 
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/metrics/field_trial.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/path_service.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/sequenced_task_runner.h"
@@ -26,6 +28,7 @@
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/enterprise/signin/enterprise_signin_prefs.h"
 #include "chrome/browser/policy/chrome_browser_policy_connector.h"
 #include "chrome/browser/prefs/chrome_command_line_pref_store.h"
@@ -58,7 +61,6 @@
 #include "components/search_engines/default_search_manager.h"
 #include "components/search_engines/search_engines_pref_names.h"
 #include "components/signin/public/base/signin_pref_names.h"
-#include "components/signin/public/base/signin_switches.h"
 #include "components/supervised_user/core/browser/device_parental_controls.h"
 #include "components/supervised_user/core/browser/supervised_user_pref_store.h"
 #include "components/sync/base/data_type.h"
@@ -115,6 +117,14 @@ bool g_disable_domain_check_for_testing = false;
 // histogram enum. Each tracked preference must be given a unique reporting ID.
 // See CleanupDeprecatedTrackedPreferences() in pref_hash_filter.cc to remove a
 // deprecated tracked preference.
+//
+// WARNING: Adding an existing (untracked or NO_ENFORCEMENT) preference here as
+// ENFORCE_ON_LOAD, or switching an existing entry to ENFORCE_ON_LOAD, will
+// RESET its value for existing users on their next startup. Values are not
+// migrated from Preferences to Secure Preferences outside of first run (see
+// https://crbug.com/574078135 for context). To protect an existing pref without
+// losing data, register a new protected pref and migrate the value through the
+// PrefService. See services/preferences/tracked/README.md.
 const auto kTrackedPrefs = std::to_array<prefs::TrackedPreferenceMetadata>({
     {0, prefs::kShowHomeButton, EnforcementLevel::ENFORCE_ON_LOAD,
      PrefTrackingStrategy::ATOMIC, ValueType::IMPERSONAL},
@@ -242,13 +252,14 @@ enum SettingsEnforcementGroup {
 
 SettingsEnforcementGroup GetSettingsEnforcementGroup() {
 #if BUILDFLAG(IS_WIN)
-  if (!g_disable_domain_check_for_testing) {
-    static const bool is_domain_joined = base::IsEnterpriseDevice();
-    if (is_domain_joined &&
-        !base::FeatureList::IsEnabled(
-            tracked::kEnableEncryptedTrackedPrefOnEnterprise)) {
-      return GROUP_NO_ENFORCEMENT;
-    }
+  // Check the default-enabled feature before `base::IsEnterpriseDevice()`
+  // (already cached internally) so default startups short-circuit loading
+  // netapi32.dll and querying Azure AD on the main thread.
+  if (!g_disable_domain_check_for_testing &&
+      !base::FeatureList::IsEnabled(
+          tracked::kEnableEncryptedTrackedPrefOnEnterprise) &&
+      base::IsEnterpriseDevice()) {
+    return GROUP_NO_ENFORCEMENT;
   }
 #endif
 
@@ -295,9 +306,7 @@ GetTrackingConfiguration() {
 #endif
     // Add the account value equivalent for syncable prefs for tracking, by
     // prefixing the pref name with `kAccountPreferencesPrefix`.
-    if (base::FeatureList::IsEnabled(
-            switches::kEnablePreferencesAccountStorage) &&
-        syncable_prefs_db.IsPreferenceSyncable(data->name)) {
+    if (syncable_prefs_db.IsPreferenceSyncable(data->name)) {
       auto account_data = data->Clone();
       account_data->name = base::StringPrintf(
           "%s.%s", chrome_prefs::kAccountPreferencesPrefix, data->name.c_str());
@@ -414,12 +423,35 @@ const char kAccountPreferencesPrefix[] = "account_values";
 
 std::unique_ptr<PrefService> CreateLocalState(
     const base::FilePath& pref_filename,
-    scoped_refptr<PersistentPrefStore> pref_store,
-    policy::PolicyService* policy_service,
     scoped_refptr<PrefRegistry> pref_registry,
     policy::BrowserPolicyConnector* policy_connector) {
+  // ManagementService needs Local State but creating local state needs
+  // ManagementService, instantiate the underlying PrefStore early and share it
+  // between both.
+  auto pref_store = base::MakeRefCounted<JsonPrefStore>(pref_filename);
+
+  // Try and read the local state prefs, if it succeeds, use it as the
+  // ManagementService's cache.
+  const auto read_error = pref_store->ReadPrefs();
+
+  // Record whether `ReadPrefs()` found the Local State file.
+  // Use `read_error` to avoid a separate `PathExists()` call at startup.
+  base::UmaHistogramBoolean(
+      "UMA.Startup.LocalStateFileExistence",
+      read_error != JsonPrefStore::PREF_READ_ERROR_NO_FILE);
+
+  if (read_error == JsonPrefStore::PREF_READ_ERROR_NONE) {
+    policy::ManagementServiceFactory::GetForPlatform()->UsePrefStoreAsCache(
+        pref_store);
+  }
+
+  // Get the policy service only after the management cache is set. The first
+  // `GetPolicyService()` call creates the platform policy provider, which loads
+  // policies synchronously and reads the management trustworthiness.
+  policy::PolicyService* policy_service = policy_connector->GetPolicyService();
+
   sync_preferences::PrefServiceSyncableFactory factory;
-  PrepareFactory(&factory, pref_filename, policy_service, pref_store,
+  PrepareFactory(&factory, pref_filename, policy_service, std::move(pref_store),
                  /*extension_prefs=*/nullptr,
                  /*async=*/false, policy_connector);
   return factory.Create(std::move(pref_registry));
@@ -488,68 +520,65 @@ std::unique_ptr<sync_preferences::PrefServiceSyncable> CreateProfilePrefs(
   }
 #endif  // !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
 
-  if (base::FeatureList::IsEnabled(
-          switches::kEnablePreferencesAccountStorage)) {
 #if BUILDFLAG(IS_ANDROID)
-    // Delete account preference file on Mobile platforms.
-    // TODO(crbug.com/346508597): Remove this after a year, consistent with
-    // the pref migration process.
-    io_task_runner->PostTask(
-        FROM_HERE, base::BindOnce(IgnoreResult(&base::DeleteFile),
-                                  profile_path.Append(
-                                      chrome::kAccountPreferencesFilename)));
+  // Delete account preference file on Mobile platforms.
+  // TODO(crbug.com/346508597): Remove this after a year, consistent with
+  // the pref migration process.
+  io_task_runner->PostTask(
+      FROM_HERE, base::BindOnce(IgnoreResult(&base::DeleteFile),
+                                profile_path.Append(
+                                    chrome::kAccountPreferencesFilename)));
 #endif  // BUILDFLAG(IS_ANDROID)
-    /**
-     * Account values will live under `kAccountPreferencesPrefix` as a
-     * dictionary in the main preference file and will be operated upon by a
-     * WrapWithPrefixPrefStore.
-     * {
-     *   "A": ...
-     *   "B": ...
-     *   "C": ...
-     *   "account_values": {
-     *     "A": ...
-     *     "B": ...
-     *     "D": ...
-     *   }
-     * }
-     *
-     * To achieve the above, a WrapWithPrefixPrefStore is used to prefix the
-     * prefs with `kAccountPreferencesPrefix` to allow easy access to the
-     * account values. A DualLayerUserPrefStore then wraps this pref store
-     * along with the main pref store. The callers of the
-     * DualLayerUserPrefStore will be unaware of where a preference value is
-     * coming from, the local store or the account store.
-     *
-     * +---------------------+   +------------------+   +-------------+
-     * | DualLayerUserPref   |   | SegregatedPref   |   | Secure      |
-     * | Store               |   | Store            |   | Preferences |
-     * | +------------+      |   | +--------------+ |   | .json       |
-     * | | Local Pref |      |   | |Protected Pref|-|-->|             |
-     * | | Store      |---- -|-->| |Store         | |   |             |
-     * | +------------+      |   | +--------------+ |   |             |
-     * |                     |   |                  |   +-------------+
-     * | +-----------------+ |   |                  |   +-------------+
-     * | | WrapWithPrefix  | |   |                  |   | Preferences |
-     * | | PrefStore       | |   | +-------------+  |   | .json       |
-     * | | +-------------+ | |   | |Unprotected  |--|-->|             |
-     * | | | Local Pref  | | |   | |Pref Store   |  |   |             |
-     * | | | Store (same | | |
-     * | | | as above)   | | |   | +-------------+  |   |             |
-     * | | +-------------+ | |   +------------------+   +-------------+
-     * | +-----------------+ |
-     * +---------------------+
-     *
-     * NOTE: Mobile platforms do not require preference protection and hence,
-     * the SegregatedPrefStore layer above does not actually get created,
-     * thus keeping only a single preference file on Mobile platforms.
-     */
-    factory.SetAccountPrefStore(base::MakeRefCounted<WrapWithPrefixPrefStore>(
-        std::move(user_pref_store), kAccountPreferencesPrefix));
-    // Register `kAccountPreferencesPrefix` as dictionary pref. This prevents
-    // others from using the prefix as a preference.
-    pref_registry->RegisterDictionaryPref(kAccountPreferencesPrefix);
-  }
+  /**
+   * Account values will live under `kAccountPreferencesPrefix` as a
+   * dictionary in the main preference file and will be operated upon by a
+   * WrapWithPrefixPrefStore.
+   * {
+   *   "A": ...
+   *   "B": ...
+   *   "C": ...
+   *   "account_values": {
+   *     "A": ...
+   *     "B": ...
+   *     "D": ...
+   *   }
+   * }
+   *
+   * To achieve the above, a WrapWithPrefixPrefStore is used to prefix the
+   * prefs with `kAccountPreferencesPrefix` to allow easy access to the
+   * account values. A DualLayerUserPrefStore then wraps this pref store
+   * along with the main pref store. The callers of the
+   * DualLayerUserPrefStore will be unaware of where a preference value is
+   * coming from, the local store or the account store.
+   *
+   * +---------------------+   +------------------+   +-------------+
+   * | DualLayerUserPref   |   | SegregatedPref   |   | Secure      |
+   * | Store               |   | Store            |   | Preferences |
+   * | +------------+      |   | +--------------+ |   | .json       |
+   * | | Local Pref |      |   | |Protected Pref|-|-->|             |
+   * | | Store      |---- -|-->| |Store         | |   |             |
+   * | +------------+      |   | +--------------+ |   |             |
+   * |                     |   |                  |   +-------------+
+   * | +-----------------+ |   |                  |   +-------------+
+   * | | WrapWithPrefix  | |   |                  |   | Preferences |
+   * | | PrefStore       | |   | +-------------+  |   | .json       |
+   * | | +-------------+ | |   | |Unprotected  |--|-->|             |
+   * | | | Local Pref  | | |   | |Pref Store   |  |   |             |
+   * | | | Store (same | | |
+   * | | | as above)   | | |   | +-------------+  |   |             |
+   * | | +-------------+ | |   +------------------+   +-------------+
+   * | +-----------------+ |
+   * +---------------------+
+   *
+   * NOTE: Mobile platforms do not require preference protection and hence,
+   * the SegregatedPrefStore layer above does not actually get created,
+   * thus keeping only a single preference file on Mobile platforms.
+   */
+  factory.SetAccountPrefStore(base::MakeRefCounted<WrapWithPrefixPrefStore>(
+      std::move(user_pref_store), kAccountPreferencesPrefix));
+  // Register `kAccountPreferencesPrefix` as dictionary pref. This prevents
+  // others from using the prefix as a preference.
+  pref_registry->RegisterDictionaryPref(kAccountPreferencesPrefix);
 
   std::unique_ptr<sync_preferences::PrefServiceSyncable> pref_service =
       factory.CreateSyncable(std::move(pref_registry));

@@ -13,6 +13,7 @@ import androidx.annotation.Nullable;
 import androidx.test.annotation.UiThreadTest;
 import androidx.test.filters.SmallTest;
 
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
@@ -34,7 +35,6 @@ import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.price_tracking.PriceTrackingFeatures;
 import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.tab.MockTab;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.state.PriceDropMetricsLogger.MetricsResult;
@@ -46,9 +46,12 @@ import org.chromium.ui.base.PageTransition;
 import org.chromium.url.GURL;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Test relating to {@link ShoppingPersistedTabData} */
 @RunWith(BaseJUnit4ClassRunner.class)
@@ -65,6 +68,8 @@ public class ShoppingPersistedTabDataTest {
 
     @Mock ShoppingService mShoppingService;
 
+    private final List<Tab> mTabsToDestroy = new ArrayList<>();
+
     @Before
     public void setUp() {
         NativeLibraryTestUtils.loadNativeLibraryAndInitBrowserProcess();
@@ -76,11 +81,24 @@ public class ShoppingPersistedTabDataTest {
         doReturn(ShoppingPersistedTabDataTestUtils.IS_INCOGNITO)
                 .when(mProfileMock)
                 .isOffTheRecord();
-        ProfileManager.setLastUsedProfileForTesting(mProfileMock);
         PriceTrackingFeatures.setPriceAnnotationsEnabledForTesting(false);
         doReturn(true).when(mNavigationHandle).isInPrimaryMainFrame();
         ShoppingServiceFactory.setShoppingServiceForTesting(mShoppingService);
         ShoppingPersistedTabDataService.setServiceForTesting(mShoppingPersistedTabDataService);
+    }
+
+    @After
+    public void tearDown() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    for (Tab tab : mTabsToDestroy) {
+                        tab.getUserDataHost().destroy();
+                        if (!tab.isDestroyed()) {
+                            tab.destroy();
+                        }
+                    }
+                    mTabsToDestroy.clear();
+                });
     }
 
     @UiThreadTest
@@ -457,24 +475,24 @@ public class ShoppingPersistedTabDataTest {
 
     @SmallTest
     @Test
-    public void testSPTDSavingEnabledUponSuccessfulProductUpdateResponse() {
-        final Semaphore semaphore = new Semaphore(0);
-        Tab tab =
-                ShoppingPersistedTabDataTestUtils.createTabOnUiThread(
-                        ShoppingPersistedTabDataTestUtils.TAB_ID, mProfileMock);
+    public void testSPTDSavingEnabledUponSuccessfulProductUpdateResponse() throws TimeoutException {
+        MockTab tab = getDefaultTab();
         ShoppingPersistedTabDataTestUtils.mockShoppingServiceResponse(
                 mShoppingService, tab.getUrl(), ShoppingServiceResponse.PRICE_DROP_1);
+        AtomicReference<ShoppingPersistedTabData> res = new AtomicReference<>();
+        CallbackHelper helper = new CallbackHelper();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     ShoppingPersistedTabData.from(
                             tab,
                             (shoppingPersistedTabData) -> {
-                                Assert.assertTrue(
-                                        shoppingPersistedTabData.mIsTabSaveEnabledSupplier.get());
-                                semaphore.release();
+                                res.set(shoppingPersistedTabData);
+                                helper.notifyCalled();
                             });
                 });
-        ShoppingPersistedTabDataTestUtils.acquireSemaphore(semaphore);
+        helper.waitForCallback(0);
+        Assert.assertNotNull(res.get());
+        Assert.assertTrue(res.get().mIsTabSaveEnabledSupplier.get());
     }
 
     @SmallTest
@@ -533,7 +551,8 @@ public class ShoppingPersistedTabDataTest {
                 PersistedTabDataConfiguration.get(
                         ShoppingPersistedTabData.class, tab.isIncognito());
         ShoppingPersistedTabData deserialized =
-                new ShoppingPersistedTabData(tab, config.getStorage(), config.getId());
+                new ShoppingPersistedTabData(
+                        tab, config.getStorage(tab.getProfile()), config.getId());
         deserialized.deserializeAndLog(serialized);
         Assert.assertEquals(42_000_000L, deserialized.getPriceMicros());
     }
@@ -877,8 +896,11 @@ public class ShoppingPersistedTabDataTest {
     }
 
     private MockTab getDefaultTab() {
-        return ShoppingPersistedTabDataTestUtils.createTabOnUiThread(
-                ShoppingPersistedTabDataTestUtils.TAB_ID, mProfileMock);
+        MockTab tab =
+                ShoppingPersistedTabDataTestUtils.createTabOnUiThread(
+                        ShoppingPersistedTabDataTestUtils.TAB_ID, mProfileMock);
+        mTabsToDestroy.add(tab);
+        return tab;
     }
 
     private void mockShoppingServiceDefaults(GURL url) {

@@ -18,6 +18,7 @@
 
 #include "base/check.h"
 #include "base/check_op.h"
+#include "base/i18n/language_tag.h"
 #include "base/i18n/rtl.h"
 #include "base/i18n/time_formatting.h"
 #include "base/metrics/histogram_macros.h"
@@ -28,6 +29,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_ostream_operators.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/types/optional_ref.h"
 #include "base/uuid.h"
 #include "build/build_config.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component.h"
@@ -571,7 +573,7 @@ void CreditCard::SetRawInfoWithVerificationStatus(FieldType type,
       break;
 
     case CREDIT_CARD_EXP_MONTH:
-      SetExpirationMonthFromString(value, {});
+      SetExpirationMonthFromString(value, std::nullopt);
       break;
 
     case CREDIT_CARD_EXP_2_DIGIT_YEAR:
@@ -613,7 +615,7 @@ void CreditCard::SetRawInfoWithVerificationStatus(FieldType type,
 }
 
 void CreditCard::GetMatchingTypes(std::u16string_view text,
-                                  std::string_view app_locale,
+                                  const base::i18n::LanguageTag& app_locale,
                                   FieldTypeSet* matching_types) const {
   FormGroup::GetMatchingTypes(text, app_locale, matching_types);
 
@@ -680,8 +682,9 @@ void CreditCard::SetNickname(const std::u16string& nickname) {
   base::TrimString(nickname_, u" ", &nickname_);
 }
 
-bool CreditCard::UpdateFromImportedCard(const CreditCard& imported_card,
-                                        const std::string& app_locale) {
+bool CreditCard::UpdateFromImportedCard(
+    const CreditCard& imported_card,
+    const base::i18n::LanguageTag& app_locale) {
   if (this->GetInfo(CREDIT_CARD_NUMBER, app_locale) !=
       imported_card.GetInfo(CREDIT_CARD_NUMBER, app_locale)) {
     return false;
@@ -912,7 +915,7 @@ bool CreditCard::operator==(const CreditCard& credit_card) const {
          Compare(credit_card) == 0;
 }
 
-bool CreditCard::IsEmpty(const std::string& app_locale) const {
+bool CreditCard::IsEmpty(const base::i18n::LanguageTag& app_locale) const {
   FieldTypeSet types;
   GetNonEmptyTypes(app_locale, &types);
   return types.empty();
@@ -942,8 +945,9 @@ bool CreditCard::HasValidExpirationDate() const {
                                          AutofillClock::Now());
 }
 
-bool CreditCard::SetExpirationMonthFromString(std::u16string_view text,
-                                              std::string_view app_locale) {
+bool CreditCard::SetExpirationMonthFromString(
+    std::u16string_view text,
+    base::optional_ref<const base::i18n::LanguageTag> app_locale) {
   if (std::optional<int> parsed_month =
           data_util::ParseMonthFromString(text, app_locale)) {
     expiration_month_ = *parsed_month;
@@ -1087,7 +1091,7 @@ std::u16string CreditCard::CardIdentifierStringForManualFilling() const {
 #endif  // BUILDFLAG(IS_ANDROID)
 
 std::u16string CreditCard::CardIdentifierStringAndDescriptiveExpiration(
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     std::u16string customized_nickname) const {
   return l10n_util::GetStringFUTF16(
       IDS_AUTOFILL_CREDIT_CARD_TWO_LINE_LABEL_FROM_NAME,
@@ -1110,7 +1114,7 @@ std::optional<std::u16string> CreditCard::CardIdentifierForAutofillDisplay(
 }
 
 std::u16string CreditCard::DescriptiveExpiration(
-    const std::string& app_locale) const {
+    const base::i18n::LanguageTag& app_locale) const {
   return l10n_util::GetStringFUTF16(
       IDS_AUTOFILL_CREDIT_CARD_TWO_LINE_LABEL_FROM_CARD_NUMBER,
       GetInfo(CREDIT_CARD_EXP_DATE_2_DIGIT_YEAR, app_locale));
@@ -1187,8 +1191,9 @@ FieldTypeSet CreditCard::GetSupportedTypes() const {
   return supported_types;
 }
 
-std::u16string CreditCard::GetInfo(FieldType type,
-                                   std::string_view app_locale) const {
+std::u16string CreditCard::GetInfo(
+    FieldType type,
+    const base::i18n::LanguageTag& app_locale) const {
   if (type == CREDIT_CARD_NUMBER) {
     // Web pages should never actually be filled by a masked server card,
     // but this function is used at the preview stage.
@@ -1200,10 +1205,11 @@ std::u16string CreditCard::GetInfo(FieldType type,
   return GetRawInfo(type);
 }
 
-bool CreditCard::SetInfoWithVerificationStatus(FieldType type,
-                                               std::u16string_view value,
-                                               std::string_view app_locale,
-                                               VerificationStatus status) {
+bool CreditCard::SetInfoWithVerificationStatus(
+    FieldType type,
+    std::u16string_view value,
+    const base::i18n::LanguageTag& app_locale,
+    VerificationStatus status) {
   if (type == CREDIT_CARD_EXP_MONTH) {
     return SetExpirationMonthFromString(value, app_locale);
   }

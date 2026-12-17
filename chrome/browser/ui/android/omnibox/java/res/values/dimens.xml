@@ -84,8 +84,6 @@ found in the LICENSE file.
     <dimen name="fusebox_url_bar_translation_y">4dp</dimen>
     <dimen name="fusebox_vertical_space_above_popup">32dp</dimen>
     <dimen name="hub_search_tab_group_image_span_edge_size">12sp</dimen>
-    <dimen name="incognito_badge_lateral_padding_end">4dp</dimen>
-    <dimen name="incognito_badge_lateral_padding_start">4dp</dimen>
     <dimen name="incognito_indicator_lateral_end_padding">12dp</dimen>
     <dimen name="incognito_indicator_lateral_margin">8dp</dimen>
     <dimen name="incognito_indicator_lateral_start_padding">8dp</dimen>
@@ -114,6 +112,8 @@ found in the LICENSE file.
     <dimen name="location_bar_min_url_width">20dp</dimen>
     <dimen name="location_bar_min_verbose_status_text_width">48dp</dimen>
     <dimen name="location_bar_minimalistic_ui_threshold">160dp</dimen>
+    <!-- Gap kept between URL text and the optional button's expanded chip. -->
+    <dimen name="location_bar_optional_button_url_gap">4dp</dimen>
     <dimen name="location_bar_start_padding">0dp</dimen>
     <dimen name="location_bar_status_extra_padding">4dp</dimen>
     <dimen name="location_bar_status_icon_holding_space_size">8dp</dimen>
@@ -240,6 +240,7 @@ found in the LICENSE file.
     <!-- go/keep-sorted end -->
 
     <!-- go/keep-sorted start group_start_regex=<item -->
+    <item name="activation_chip_activated_hover_alpha" format="float" type="dimen">0.10</item>
     <item name="fusebox_popover_navigate_button_focused_alpha" format="float" type="dimen">0.24</item>
     <item name="fusebox_popover_navigate_button_hovered_alpha" format="float" type="dimen">0.20</item>
     <item name="fusebox_popover_navigate_button_pressed_alpha" format="float" type="dimen">0.32</item>

@@ -72,6 +72,25 @@ PopulateSelectionInlineCueFeatureParams(const base::Feature& feature) {
   return params;
 }
 
+BASE_FEATURE(kGlicTextSelectionContextMenu,
+#if BUILDFLAG(IS_ANDROID)
+             base::FEATURE_DISABLED_BY_DEFAULT
+#else
+             base::FEATURE_ENABLED_BY_DEFAULT
+#endif
+);
+glic::GlicTextSelectionContextMenuFeatureParams
+PopulateTextSelectionContextMenuFeatureParams(const base::Feature& feature) {
+  glic::GlicTextSelectionContextMenuFeatureParams params;
+  params.message_first_fre = base::GetFieldTrialParamByFeatureAsBool(
+      feature, kGlicTextSelectionContextMenuMessageFirstFreParam,
+      params.message_first_fre);
+  params.auto_submit = base::GetFieldTrialParamByFeatureAsBool(
+      feature, kGlicTextSelectionContextMenuAutoSubmitParam,
+      params.auto_submit);
+  return params;
+}
+
 BASE_FEATURE(kGlicCaptureRegion,
 #if BUILDFLAG(IS_ANDROID)
              base::FEATURE_DISABLED_BY_DEFAULT
@@ -120,6 +139,21 @@ glic::GlicIndigoFeatureParams PopulateIndigoFeatureParams(
   return params;
 }
 
-BASE_FEATURE(kGlicDynamicChromeTools, base::FEATURE_DISABLED_BY_DEFAULT);
+// TODO(crbug.com/588592255): Enable on Android once CreateAiOverlayTools is
+// supported.
+BASE_FEATURE(kGlicDynamicChromeTools,
+#if BUILDFLAG(IS_ANDROID)
+             base::FEATURE_DISABLED_BY_DEFAULT
+#else
+             base::FEATURE_ENABLED_BY_DEFAULT
+#endif
+);
 
+BASE_FEATURE(kGeicPinOnBind, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Default-enabled platforms: all (kill switch for the modal Drive picker; only
+// desktop advertises the capability, so this has no effect on Android).
+BASE_FEATURE(kGlicDrivePicker, base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kGlicShareImage, base::FEATURE_DISABLED_BY_DEFAULT);
 }  // namespace features

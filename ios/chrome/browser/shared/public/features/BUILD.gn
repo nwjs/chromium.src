@@ -21,6 +21,7 @@ source_set("features") {
     "//ios/chrome/browser/safety_check_notifications/utils:constants",
     "//ios/chrome/browser/shared/model/application_context",
     "//ios/chrome/common",
+    "//ios/web/common:features",
     "//ui/base",
   ]
   public_deps = [ "//base" ]
@@ -35,7 +36,6 @@ source_set("system_flags") {
     "//build:branding_buildflags",
     "//components/autofill/core/common",
     "//components/password_manager/core/common:features",
-    "//components/segmentation_platform/public",
     "//components/variations",
     "//components/version_info:channel",
     "//ios/chrome/browser/flags:system_flags",

@@ -40,9 +40,6 @@ class CalendarDateCellView : public CalendarViewController::Observer,
   CalendarDateCellView& operator=(const CalendarDateCellView& other) = delete;
   ~CalendarDateCellView() override;
 
-  // views::View:
-  void OnThemeChanged() override;
-
   // Draws the background for 'today'. If today is a grayed out date, which is
   // shown in its previous/next month, this background won't be drawn.
   void OnPaintBackground(gfx::Canvas* canvas) override;
@@ -163,8 +160,7 @@ class ASH_EXPORT CalendarMonthView : public views::View,
   void UpdateIsFetchedAndRepaint(bool updated_is_fetched);
 
   // Gets the cells of each row that should be first focused on.
-  std::vector<raw_ptr<CalendarDateCellView, VectorExperimental>>
-  focused_cells() {
+  std::vector<raw_ptr<CalendarDateCellView>> focused_cells() {
     return focused_cells_;
   }
 
@@ -205,7 +201,7 @@ class ASH_EXPORT CalendarMonthView : public views::View,
 
   // The cells of each row that should be first focused on. These
   // `CalendarDateCellView`s are the children of this view.
-  std::vector<raw_ptr<CalendarDateCellView, VectorExperimental>> focused_cells_;
+  std::vector<raw_ptr<CalendarDateCellView>> focused_cells_;
 
   // UTC midnight to designate the month whose events will be fetched.
   base::Time fetch_month_;

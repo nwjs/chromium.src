@@ -202,6 +202,12 @@ TEST(HeaderUtilTest, ParseReferrerPolicy) {
       {"unknown-value", mojom::ReferrerPolicy::kDefault},
       // Multiple values.
       {"no-referrer,unsafe-url", mojom::ReferrerPolicy::kAlways},
+      // Whitespace handling: only HTTP tab or space (0x09, 0x20) is stripped.
+      {" \tno-referrer\t ", mojom::ReferrerPolicy::kNever},
+      {"\vno-referrer", mojom::ReferrerPolicy::kDefault},
+      {"no-referrer\f", mojom::ReferrerPolicy::kDefault},
+      {"origin, \vno-referrer", mojom::ReferrerPolicy::kOrigin},
+      {"origin, no-referrer\f", mojom::ReferrerPolicy::kOrigin},
   };
 
   for (const auto& test : kTests) {
@@ -411,6 +417,14 @@ TEST(HeaderUtilTest, ValidateRemovedHeaders) {
   EXPECT_FALSE(ValidateRemovedHeaders({"Sec-CH-UA", "Sec-Fetch-Dest"},
                                       &forbidden_header));
   EXPECT_EQ(forbidden_header, "Sec-Fetch-Dest");
+}
+
+TEST(HeaderUtilTest, ContainsUserAgentHeaderName) {
+  EXPECT_FALSE(ContainsUserAgentHeaderName({}));
+  EXPECT_FALSE(ContainsUserAgentHeaderName({"Accept", "User-Agentx", ""}));
+  EXPECT_TRUE(ContainsUserAgentHeaderName({"User-Agent"}));
+  EXPECT_TRUE(ContainsUserAgentHeaderName({"Accept", "user-agent"}));
+  EXPECT_TRUE(ContainsUserAgentHeaderName({"uSeR-aGeNt"}));
 }
 
 }  // namespace network

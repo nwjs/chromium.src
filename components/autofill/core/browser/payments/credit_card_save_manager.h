@@ -242,12 +242,14 @@ class CreditCardSaveManager {
       std::unique_ptr<base::DictValue> legal_message,
       std::vector<std::pair<int, int>> supported_card_bin_ranges);
 
-  // Called when the GetDetailsForUpdateCard preflight request for `card`
-  // completes. On success, stores `card` and `context_token` for the UpdateCard
-  // request and shows the cardholder name update offer prompt for `card`. On
-  // failure, ends the flow without showing any UI.
+  // Called when the GetDetailsForUpdateCard preflight request for `card`, sent
+  // at `request_timestamp`, completes. On success, stores `card` and
+  // `context_token` for the UpdateCard request and shows the cardholder name
+  // update offer prompt for `card`. On failure, ends the flow without showing
+  // any UI.
   void OnDidGetDetailsForUpdateCard(
       const CreditCard& card,
+      base::TimeTicks request_timestamp,
       payments::PaymentsAutofillClient::PaymentsRpcResult result,
       const std::string& context_token);
 
@@ -338,6 +340,7 @@ class CreditCardSaveManager {
   // completes.
   void OnDidUpdateCard(
       int64_t instrument_id,
+      base::TimeTicks request_timestamp,
       payments::PaymentsAutofillClient::PaymentsRpcResult result);
 
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
@@ -498,6 +501,13 @@ class CreditCardSaveManager {
 
   // May be null.
   raw_ptr<ObserverForTest> observer_for_testing_ = nullptr;
+
+  // Used only for the `GetCardUploadDetails()` response callback. Its weak
+  // pointers are invalidated at the start of each upload save attempt, so a
+  // pending response for an older form is never run on the state of a newer
+  // one.
+  base::WeakPtrFactory<CreditCardSaveManager> upload_details_weak_ptr_factory_{
+      this};
 
   base::WeakPtrFactory<CreditCardSaveManager> weak_ptr_factory_{this};
 };

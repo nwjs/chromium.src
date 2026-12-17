@@ -84,7 +84,7 @@ class OpaqueBrowserFrameViewLayout : public views::LayoutManager {
   // Returns the height of the entire nonclient top border, from the edge of the
   // window to the top of the tabs. If |restored| is true, this is calculated as
   // if the window was restored, regardless of its current state.
-  int NonClientTopHeight(bool restored) const;
+  virtual int NonClientTopHeight(bool restored) const;
 
   // Returns the y-coordinate of the caption button when native frame buttons
   // are disabled.  If |restored| is true, acts as if the window is restored
@@ -94,6 +94,11 @@ class OpaqueBrowserFrameViewLayout : public views::LayoutManager {
   // Returns the y-coordinate of button |button_id|.  If |restored| is true,
   // acts as if the window is restored regardless of the real mode.
   virtual int CaptionButtonY(views::FrameButton button_id, bool restored) const;
+
+  // Returns the y coordinate, in the frame view's coordinate space, of the
+  // bottom edge of the row that kMdButton caption buttons are vertically
+  // centered in. The buttons themselves only cover their hover circle.
+  int GetCaptionButtonAreaBottom() const;
 
   // Returns the insets from the native window edge to the flat portion of the
   // window border.  That is, this function returns the "3D portion" of the
@@ -168,6 +173,14 @@ class OpaqueBrowserFrameViewLayout : public views::LayoutManager {
   // when the window is restored.
   virtual int NonClientExtraTopThickness() const;
 
+  virtual void LayoutTitleBar(views::View* host);
+
+  views::View* window_icon() const { return window_icon_; }
+  views::Label* window_title() const { return window_title_; }
+  void set_window_icon_bounds(const gfx::Rect& bounds) {
+    window_icon_bounds_ = bounds;
+  }
+
   raw_ptr<OpaqueBrowserFrameViewLayoutDelegate> delegate_ = nullptr;
 
   // The leading and trailing x positions of the empty space available for
@@ -184,12 +197,15 @@ class OpaqueBrowserFrameViewLayout : public views::LayoutManager {
 
   // Layout various sub-components of this view.
   void LayoutWindowControls();
-  void LayoutTitleBar();
 
   void ConfigureButton(views::FrameButton button_id, ButtonAlignment align);
 
   // Sets the visibility of all buttons associated with |button_id| to false.
   void HideButton(views::FrameButton button_id);
+
+  // Returns the height of the row that kMdButton caption buttons are centered
+  // in.
+  int GetCaptionButtonRowHeight() const;
 
   // Adds a window caption button to either the leading or trailing side.
   void SetBoundsForButton(views::FrameButton button_id,

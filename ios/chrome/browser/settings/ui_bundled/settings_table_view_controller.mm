@@ -53,6 +53,7 @@
 #import "ios/chrome/browser/bubble/ui_bundled/bubble_constants.h"
 #import "ios/chrome/browser/bubble/ui_bundled/bubble_view_controller_presenter.h"
 #import "ios/chrome/browser/catalogs/ui/button_catalog_view_controller.h"
+#import "ios/chrome/browser/catalogs/ui/lottie_catalog_view_controller.h"
 #import "ios/chrome/browser/catalogs/ui/table_cell_catalog_view_controller.h"
 #import "ios/chrome/browser/catalogs/ui/view_catalog_view_controller.h"
 #import "ios/chrome/browser/catalogs/ui/view_controller_catalog_view_controller.h"
@@ -60,7 +61,6 @@
 #import "ios/chrome/browser/content_notification/model/content_notification_util.h"
 #import "ios/chrome/browser/default_browser/model/features.h"
 #import "ios/chrome/browser/default_browser/model/utils.h"
-#import "ios/chrome/browser/default_browser/promo/public/features.h"
 #import "ios/chrome/browser/default_browser/promo/ui/default_browser_passive_promo_card_item.h"
 #import "ios/chrome/browser/discover_feed/model/discover_feed_visibility_browser_agent.h"
 #import "ios/chrome/browser/discover_feed/model/discover_feed_visibility_observer.h"
@@ -456,10 +456,12 @@ enum class IOSDefaultBrowserSettingsPassivePromoAction {
     _syncObserverBridge.reset(new SyncObserverBridge(self, syncService));
 
     PrefService* localState = GetApplicationContext()->GetLocalState();
-    _showMemoryDebugToolsEnabled = [[PrefBackedBoolean alloc]
-        initWithPrefService:localState
-                   prefName:prefs::kShowMemoryDebuggingTools];
-    [_showMemoryDebugToolsEnabled setObserver:self];
+    if (experimental_flags::IsMemoryDebuggingEnabled()) {
+      _showMemoryDebugToolsEnabled = [[PrefBackedBoolean alloc]
+          initWithPrefService:localState
+                     prefName:prefs::kShowMemoryDebuggingTools];
+      [_showMemoryDebugToolsEnabled setObserver:self];
+    }
 
     _authService = AuthenticationServiceFactory::GetForProfile(_profile);
     _identity = _authService->GetPrimaryIdentity();
@@ -499,10 +501,12 @@ enum class IOSDefaultBrowserSettingsPassivePromoAction {
                                                              self);
       }
     }
-    _bottomOmniboxEnabled = [[PrefBackedBoolean alloc]
-        initWithPrefService:localState
-                   prefName:omnibox::kIsOmniboxInBottomPosition];
-    [_bottomOmniboxEnabled setObserver:self];
+    if (IsBottomOmniboxAvailable()) {
+      _bottomOmniboxEnabled = [[PrefBackedBoolean alloc]
+          initWithPrefService:localState
+                     prefName:omnibox::kIsOmniboxInBottomPosition];
+      [_bottomOmniboxEnabled setObserver:self];
+    }
 
     _discoverFeedVisibilityBrowserAgent =
         DiscoverFeedVisibilityBrowserAgent::FromBrowser(browser);
@@ -724,6 +728,8 @@ enum class IOSDefaultBrowserSettingsPassivePromoAction {
     [model addItem:[self viewControllerCatalogDetailItem]
         toSectionWithIdentifier:SettingsSectionIdentifierDebug];
     [model addItem:[self viewCatalogDetailItem]
+        toSectionWithIdentifier:SettingsSectionIdentifierDebug];
+    [model addItem:[self lottieCatalogDetailItem]
         toSectionWithIdentifier:SettingsSectionIdentifierDebug];
   }
 
@@ -1337,6 +1343,15 @@ enum class IOSDefaultBrowserSettingsPassivePromoAction {
           accessibilityIdentifier:nil];
 }
 
+- (TableViewDetailIconItem*)lottieCatalogDetailItem {
+  return [self detailItemWithType:SettingsItemTypeLottieCatalog
+                             text:@"Lottie Catalog"
+                       detailText:nil
+                           symbol:SettingsRootSymbol(SymbolCart)
+            symbolBackgroundColor:[UIColor colorNamed:kGrey400Color]
+          accessibilityIdentifier:nil];
+}
+
 #pragma mark Item Constructors
 
 - (TableViewDetailIconItem*)detailItemWithType:(NSInteger)type
@@ -1595,6 +1610,11 @@ enum class IOSDefaultBrowserSettingsPassivePromoAction {
                                  initWithBrowser:_browser]
                     animated:YES];
       break;
+    case SettingsItemTypeLottieCatalog:
+      [self.navigationController
+          pushViewController:[[LottieCatalogViewController alloc] init]
+                    animated:YES];
+      break;
     case SettingsItemTypeBWGSettings:
       base::RecordAction(base::UserMetricsAction("Settings.BWGSettings"));
       [self showGeminiSettings];
@@ -1686,16 +1706,11 @@ enum class IOSDefaultBrowserSettingsPassivePromoAction {
   id<PictureInPictureCommands> pipHandler = HandlerForProtocol(
       _browser->GetCommandDispatcher(), PictureInPictureCommands);
 
-  if (IsDefaultBrowserPictureInPictureEnabled()) {
+  if (IsDefaultAppsDestinationAvailable()) {
     [self.sceneHandler closePresentedViews];
   }
 
-  BOOL useDefaultAppsDestination =
-      IsDefaultBrowserPictureInPictureEnabled()
-          ? IsDefaultAppsPictureInPictureVariant()
-          : (IsDefaultAppsDestinationAvailable() &&
-             IsUseDefaultAppsDestinationForPromosEnabled());
-  OpenIOSDefaultBrowserSettingsPage(useDefaultAppsDestination,
+  OpenIOSDefaultBrowserSettingsPage(/*force_default_apps_if_available=*/true,
                                     /*ui_application_to_use=*/nil, pipHandler);
 }
 
@@ -2884,7 +2899,17 @@ enum class IOSDefaultBrowserSettingsPassivePromoAction {
 #pragma mark - BooleanObserver
 
 - (void)booleanDidChange:(id<ObservableBoolean>)observableBoolean {
+  // If the model hasn't been created yet, no need to update anything.
+  if (!self.tableViewModel) {
+    return;
+  }
+
   if (observableBoolean == _showMemoryDebugToolsEnabled) {
+    // `_showMemoryDebugToolsItem` can be nil if `EnableMemoryDebugging` in
+    // `NSUserDefaults` changed between initialization and `-loadModel`.
+    if (!_showMemoryDebugToolsItem) {
+      return;
+    }
     // Update the Item.
     _showMemoryDebugToolsItem.on = [_showMemoryDebugToolsEnabled value];
     // Update the Cell.
@@ -2895,6 +2920,7 @@ enum class IOSDefaultBrowserSettingsPassivePromoAction {
     // allowed. Reload all sections in the model to account for the change.
     [self.tableView reloadData];
   } else if (observableBoolean == _bottomOmniboxEnabled) {
+    CHECK(_addressBarPreferenceItem);
     _addressBarPreferenceItem.detailText =
         [_bottomOmniboxEnabled value]
             ? l10n_util::GetNSString(IDS_IOS_BOTTOM_ADDRESS_BAR_OPTION)

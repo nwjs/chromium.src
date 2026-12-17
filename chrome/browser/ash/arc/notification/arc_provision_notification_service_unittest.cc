@@ -7,8 +7,10 @@
 #include <memory>
 #include <utility>
 
+#include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/values.h"
 #include "chrome/browser/ash/arc/arc_optin_uma.h"
@@ -31,6 +33,7 @@
 #include "chromeos/ash/experiences/arc/session/arc_service_manager.h"
 #include "chromeos/ash/experiences/arc/test/arc_util_test_support.h"
 #include "chromeos/ash/experiences/arc/test/fake_arc_session.h"
+#include "components/account_id/account_id.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/services/app_service/public/cpp/app_service_registry.h"
@@ -67,12 +70,14 @@ class ArcProvisionNotificationServiceTest : public BrowserWithTestWindowTest {
     arc_session_manager_ = CreateTestArcSessionManager(
         std::make_unique<ArcSessionRunner>(
             base::BindRepeating(FakeArcSession::Create)),
-        arc_dlc_installer_.get());
+        arc_dlc_installer_.get(),
+        /*android_management_checker_factory=*/base::NullCallback());
 
     // This creates |profile()|, so it has to come after the arc managers.
     BrowserWithTestWindowTest::SetUp();
 
     arc_service_manager_->set_browser_context(profile());
+    arc_service_manager_->set_account_id(GetPrimaryAccountId());
     // Create the service (normally handled by ArcServiceLauncher).
     ArcProvisionNotificationService::GetForBrowserContext(profile());
 
@@ -99,12 +104,13 @@ class ArcProvisionNotificationServiceTest : public BrowserWithTestWindowTest {
     return session_manager::SessionManager::Get();
   }
 
+  static const AccountId& GetPrimaryAccountId() {
+    return session_manager()->GetPrimarySession()->account_id();
+  }
+
   TestingProfile* CreateProfile(const std::string& profile_name) override {
     ash::ScopedAccountIdAnnotator annotator(
-        profile_manager()->profile_manager(),
-        session_manager::SessionManager::Get()
-            ->GetPrimarySession()
-            ->account_id());
+        profile_manager()->profile_manager(), GetPrimaryAccountId());
     return BrowserWithTestWindowTest::CreateProfile(profile_name);
   }
 
@@ -143,8 +149,14 @@ TEST_F(ArcProvisionNotificationServiceTest,
           kArcManagedProvisionNotificationId));
 
   session_manager()->SetSessionState(session_manager::SessionState::ACTIVE);
-  EXPECT_TRUE(message_center::MessageCenter::Get()->FindVisibleNotificationById(
-      kArcManagedProvisionNotificationId));
+  {
+    const message_center::Notification* notification =
+        message_center::MessageCenter::Get()->FindVisibleNotificationById(
+            kArcManagedProvisionNotificationId);
+    ASSERT_TRUE(notification);
+    EXPECT_EQ(GetPrimaryAccountId().GetUserEmail(),
+              notification->notifier_id().profile_id);
+  }
   EXPECT_EQ(ArcSessionManager::State::CHECKING_REQUIREMENTS,
             arc_session_manager_->state());
   arc_session_manager_->StartArcForTesting();
@@ -371,7 +383,8 @@ TEST_F(ArcProvisionNotificationServiceOobeTest,
        ManagedProvisionNotification_NotSilent) {
   // No notifications are expected to be shown in this test.
 
-  EXPECT_TRUE(IsArcOobeOptInActive());
+  EXPECT_TRUE(IsArcOobeOptInActive(
+      CHECK_DEREF(TestingBrowserProcess::GetGlobal()->local_state())));
   // Set ARC to be managed.
   profile()->GetTestingPrefService()->SetManagedPref(
       prefs::kArcEnabled, std::make_unique<base::Value>(true));

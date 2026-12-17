@@ -25,6 +25,7 @@
 #include "build/build_config.h"
 #include "components/autofill/core/browser/form_structure_test_api.h"
 #include "components/autofill/core/browser/foundations/test_autofill_client.h"
+#include "components/autofill/core/browser/heuristic_source.h"
 #include "components/autofill/core/browser/metrics/autofill_metrics.h"
 #include "components/autofill/core/browser/test_utils/autofill_form_test_util.h"
 #include "components/autofill/core/browser/test_utils/autofill_test_util.h"
@@ -33,16 +34,11 @@
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_table_label_sensitive.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
 #include "components/autofill/core/browser/webdata/mock_autofill_webdata_service.h"
-#include "components/autofill/core/common/autofill_debug_features.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_prefs.h"
 #include "components/autofill/core/common/autofill_test_util.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/html_field_types.h"
-#include "components/optimization_guide/core/feature_registry/enterprise_policy_registry.h"
-#include "components/optimization_guide/core/feature_registry/feature_registration.h"
-#include "components/personal_context/core/mock_personal_context_eligibility_service.h"
-#include "components/personal_context/core/personal_context_prefs.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/version_info/version_info.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -59,7 +55,6 @@ using ::autofill::test::CreateTestFormField;
 using ::base::test::RunOnceCallback;
 using ::testing::_;
 using ::testing::AllOf;
-using ::testing::Contains;
 using ::testing::ElementsAre;
 using ::testing::Eq;
 using ::testing::Field;
@@ -67,7 +62,6 @@ using ::testing::InSequence;
 using ::testing::IsEmpty;
 using ::testing::IsTrue;
 using ::testing::MockFunction;
-using ::testing::Not;
 using ::testing::Property;
 using ::testing::Return;
 using ::testing::SizeIs;
@@ -390,8 +384,8 @@ TEST_F(
                                                     &form_structure);
 }
 
-// Tests that unparsed form submissions (where form is null) are saved even
-// when contact_info is blocked via wildcard.
+// Tests that uncategorized unparsed form submissions (where `form` is null)
+// are saved even when `contact_info` is blocked via wildcard.
 TEST_F(AutocompleteHistoryManagerTest,
        OnWillSubmitFormWithFields_AllowedWhenFormIsNull) {
   base::test::ScopedFeatureList feature_list{
@@ -459,6 +453,191 @@ TEST_F(AutocompleteHistoryManagerTest,
 
   EXPECT_CALL(*web_data_service_, AddFormFields).Times(0);
   autocomplete_manager_->OnWillSubmitFormWithFields(form_data.fields(),
+                                                    &form_structure);
+}
+
+// Tests that enterprise policy blocks categorized HTML autocomplete types even
+// when the submitted form is not cached (`form` is null), using `field.origin`
+// for domain matching while still allowing uncategorized fields and unblocked
+// origins.
+TEST_F(AutocompleteHistoryManagerTest,
+       OnWillSubmitFormWithFields_BlockedByPolicy_WithoutFormStructure) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillEnableAutofillSettingsEnterprisePolicy};
+  const url::Origin blocked_origin =
+      url::Origin::Create(GURL("https://blocked.com"));
+  const url::Origin allowed_origin =
+      url::Origin::Create(GURL("https://allowed.com"));
+
+  FormData form_data = test::GetFormData({
+      .fields = {{.name = u"first_name",
+                  .value = u"John",
+                  .autocomplete_attribute = "given-name",
+                  .origin = blocked_origin},
+                 {.name = u"card_name",
+                  .value = u"John Doe",
+                  .autocomplete_attribute = "cc-name",
+                  .origin = blocked_origin},
+                 {.name = u"search",
+                  .value = u"my query",
+                  .origin = blocked_origin},
+                 {.name = u"allowed_first_name",
+                  .value = u"Jane",
+                  .autocomplete_attribute = "given-name",
+                  .origin = allowed_origin}},
+  });
+
+  SetBlockedPolicy("blocked.com", {"contact_info", "payments"});
+
+  EXPECT_CALL(*web_data_service_,
+              AddFormFields(ElementsAre(
+                  Property(&FormFieldData::name, u"search"),
+                  Property(&FormFieldData::name, u"allowed_first_name"))));
+  autocomplete_manager_->OnWillSubmitFormWithFields(form_data.fields(),
+                                                    /*form=*/nullptr);
+}
+
+// Tests that enterprise policy blocks categorized fields when either the
+// form's `main_frame_origin` or the field's own `origin` is blocked (e.g. a
+// cross-origin iframe inside an allowed top-level page, or vice versa).
+TEST_F(AutocompleteHistoryManagerTest,
+       OnWillSubmitFormWithFields_BlockedByPolicy_CrossOriginIframe) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillEnableAutofillSettingsEnterprisePolicy};
+  const url::Origin blocked_origin =
+      url::Origin::Create(GURL("https://blocked.com"));
+  const url::Origin allowed_origin =
+      url::Origin::Create(GURL("https://allowed.com"));
+
+  SetBlockedPolicy("blocked.com", {"contact_info", "payments"});
+
+  // Case 1: Allowed main frame containing a field from a blocked iframe.
+  FormData allowed_main_form = test::GetFormData({
+      .fields = {{.role = NAME_FIRST,
+                  .name = u"main_first_name",
+                  .value = u"John",
+                  .origin = allowed_origin},
+                 {.role = CREDIT_CARD_NAME_FULL,
+                  .name = u"iframe_card_name",
+                  .value = u"John Doe",
+                  .origin = blocked_origin}},
+      .url = "https://allowed.com/form.html",
+      .main_frame_origin = allowed_origin,
+  });
+  FormStructure allowed_main_structure(allowed_main_form);
+  test_api(allowed_main_structure)
+      .SetFieldTypes({NAME_FIRST, CREDIT_CARD_NAME_FULL});
+
+  EXPECT_CALL(*web_data_service_,
+              AddFormFields(ElementsAre(
+                  Property(&FormFieldData::name, u"main_first_name"))));
+  autocomplete_manager_->OnWillSubmitFormWithFields(allowed_main_form.fields(),
+                                                    &allowed_main_structure);
+
+  // Case 2: Blocked main frame containing a field from an allowed iframe.
+  FormData blocked_main_form = test::GetFormData({
+      .fields = {{.role = NAME_FIRST,
+                  .name = u"iframe_first_name",
+                  .value = u"Jane",
+                  .origin = allowed_origin}},
+      .url = "https://blocked.com/form.html",
+      .main_frame_origin = blocked_origin,
+  });
+  FormStructure blocked_main_structure(blocked_main_form);
+  test_api(blocked_main_structure).SetFieldTypes({NAME_FIRST});
+
+  EXPECT_CALL(*web_data_service_, AddFormFields).Times(0);
+  autocomplete_manager_->OnWillSubmitFormWithFields(blocked_main_form.fields(),
+                                                    &blocked_main_structure);
+}
+
+// Tests that enterprise policy blocks categorized HTML autocomplete types when
+// a cached form contains a field rationalized to `UNKNOWN_TYPE` or a
+// dynamically injected field (`autofill_field` is null).
+TEST_F(
+    AutocompleteHistoryManagerTest,
+    OnWillSubmitFormWithFields_BlockedByPolicy_RationalizedAndUnmatchedFields) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillEnableAutofillSettingsEnterprisePolicy};
+  FormData form_data = test::GetFormData({
+      .fields = {{.name = u"card_name",
+                  .value = u"John Doe",
+                  .autocomplete_attribute = "cc-name"},
+                 {.name = u"search", .value = u"my query"}},
+      .url = "https://blocked.com/form.html",
+      .main_frame_origin = url::Origin::Create(GURL("https://blocked.com")),
+  });
+  FormStructure form_structure(form_data);
+  // Simulate standalone `cc-name` being rationalized to `UNKNOWN_TYPE`.
+  form_structure.field(0)->SetTypeTo(
+      AutofillType(UNKNOWN_TYPE), AutofillPredictionSource::kRationalization);
+  form_structure.field(1)->SetTypeTo(
+      AutofillType(UNKNOWN_TYPE), AutofillPredictionSource::kRationalization);
+
+  // Dynamically inject an unmatched `given-name` field right before submit.
+  std::vector<FormFieldData> submitted_fields = form_data.fields();
+  submitted_fields.push_back(test::GetFormFieldData({
+      .name = u"injected_first_name",
+      .value = u"John",
+      .autocomplete_attribute = "given-name",
+  }));
+
+  SetBlockedPolicy("blocked.com", {"contact_info", "payments"});
+
+  EXPECT_CALL(
+      *web_data_service_,
+      AddFormFields(ElementsAre(Property(&FormFieldData::name, u"search"))));
+  autocomplete_manager_->OnWillSubmitFormWithFields(submitted_fields,
+                                                    &form_structure);
+}
+
+// Tests that disabling payment method Autofill prevents saving fields with
+// payment HTML autocomplete attributes (e.g. `cc-name`, `cc-exp`), even when
+// `form` is null, `Type()` was rationalized to `UNKNOWN_TYPE`, or JavaScript
+// stripped the `autocomplete` attribute before submission.
+TEST_F(
+    AutocompleteHistoryManagerTest,
+    OnWillSubmitFormWithFields_PaymentMethodsDisabled_BlocksHtmlPaymentTypes) {
+  prefs::SetAutofillPaymentMethodsEnabled(prefs_.get(), false);
+
+  // Case 1: Uncached submission (`form` is null).
+  FormData uncached_form = test::GetFormData({
+      .fields = {{.name = u"card_name",
+                  .value = u"Jane Doe",
+                  .autocomplete_attribute = "cc-name"},
+                 {.name = u"card_expiry",
+                  .value = u"12/29",
+                  .autocomplete_attribute = "cc-exp"},
+                 {.name = u"first_name",
+                  .value = u"Jane",
+                  .autocomplete_attribute = "given-name"}},
+  });
+
+  EXPECT_CALL(
+      *web_data_service_,
+      AddFormFields(ElementsAre(Property(&FormFieldData::value, u"Jane"))));
+  autocomplete_manager_->OnWillSubmitFormWithFields(uncached_form.fields(),
+                                                    /*form=*/nullptr);
+
+  // Case 2: Cached submission where `cc-name` was rationalized to
+  // `UNKNOWN_TYPE` and its `autocomplete` attribute was later cleared by JS.
+  FormData cached_form = test::GetFormData({
+      .fields = {{.name = u"card_name",
+                  .value = u"Jane Doe",
+                  .autocomplete_attribute = "cc-name"}},
+  });
+  FormStructure form_structure(cached_form);
+  form_structure.field(0)->SetTypeTo(
+      AutofillType(UNKNOWN_TYPE), AutofillPredictionSource::kRationalization);
+
+  std::vector<FormFieldData> updated_fields = cached_form.ExtractFields();
+  updated_fields[0].set_autocomplete_attribute("");
+  updated_fields[0].set_parsed_autocomplete(std::nullopt);
+  cached_form.set_fields(std::move(updated_fields));
+  test_api(form_structure).UpdateFormData(cached_form);
+
+  EXPECT_CALL(*web_data_service_, AddFormFields).Times(0);
+  autocomplete_manager_->OnWillSubmitFormWithFields(cached_form.fields(),
                                                     &form_structure);
 }
 
@@ -697,7 +876,7 @@ TEST_F(AutocompleteHistoryManagerTest,
   MockSuggestionsReturnedCallback mock_callback;
   base::RunLoop run_loop;
   EXPECT_CALL(mock_callback, Run(test_field_.global_id(), IsEmpty()))
-        .WillOnce(base::test::RunClosure(run_loop.QuitClosure()));
+      .WillOnce(base::test::RunClosure(run_loop.QuitClosure()));
   // Simulate request for suggestions.
   autocomplete_manager_->OnGetSingleFieldSuggestions(
       test_form_data_, /*form=*/nullptr, test_field_,
@@ -1237,8 +1416,8 @@ TEST_F(AutocompleteHistoryManagerTest,
 
   EXPECT_CALL(*web_data_service_, CancelRequest(kTestDbQueryId_first)).Times(1);
   EXPECT_CALL(mock_callback,
-              Run(test_field_.global_id(), HasSingleSuggestionWithMainText(
-                                               u"SomePrefixTwo")))
+              Run(test_field_.global_id(),
+                  HasSingleSuggestionWithMainText(u"SomePrefixTwo")))
       .WillOnce(base::test::RunClosure(run_loop.QuitClosure()));
   autocomplete_manager_->OnGetSingleFieldSuggestions(
       test_form_data_, /*form=*/nullptr, test_field_,
@@ -1504,7 +1683,8 @@ TEST_F(AutocompleteHistoryManagerTest, ClassificationBasedFiltering) {
 }
 
 // Tests that CVC fields tagged through autocomplete attribute are not saved in
-// history even when the type wasn't predicted.
+// history even when the type wasn't predicted or when JavaScript dynamically
+// removes the `autocomplete` attribute before submission.
 TEST_F(AutocompleteHistoryManagerTest,
        AutocompleteAttributeBasedFiltering_CvcWithoutTypePrediction) {
   FormData form =
@@ -1514,13 +1694,25 @@ TEST_F(AutocompleteHistoryManagerTest,
                                      .autocomplete_attribute = "cc-csc"},
                                     {.role = CREDIT_CARD_VERIFICATION_CODE,
                                      .name = u"Name not matching CC regex",
-                                     .value = u"111"}}});
+                                     .value = u"111"},
+                                    {.role = CREDIT_CARD_VERIFICATION_CODE,
+                                     .name = u"Name not matching CC regex",
+                                     .value = u"222",
+                                     .autocomplete_attribute = "cc-csc"}}});
   FormStructure form_structure{form};
   // Simulate rationalizing the types to UNKNOWN_TYPE.
-  form_structure.field(0)->SetTypeTo(
-      AutofillType(UNKNOWN_TYPE), AutofillPredictionSource::kRationalization);
-  form_structure.field(1)->SetTypeTo(
-      AutofillType(UNKNOWN_TYPE), AutofillPredictionSource::kRationalization);
+  for (size_t i = 0; i < form_structure.field_count(); ++i) {
+    form_structure.field(i)->SetTypeTo(
+        AutofillType(UNKNOWN_TYPE), AutofillPredictionSource::kRationalization);
+  }
+  // Simulate JavaScript removing `autocomplete="cc-csc"` from field(2) before
+  // submission; `FormStructure::UpdateFormData` preserves its cached
+  // `html_type()`.
+  std::vector<FormFieldData> updated_fields = form.ExtractFields();
+  updated_fields[2].set_autocomplete_attribute("");
+  updated_fields[2].set_parsed_autocomplete(std::nullopt);
+  form.set_fields(std::move(updated_fields));
+  test_api(form_structure).UpdateFormData(form);
 
   EXPECT_CALL(
       *(web_data_service_.get()),
@@ -1530,8 +1722,9 @@ TEST_F(AutocompleteHistoryManagerTest,
                                                     &form_structure);
 }
 
-// Tests that fields with ineligible HTML autocomplete attributes are not saved
-// in history even when the submitted form is not cached (i.e. `form` is null).
+// Tests that fields with ineligible HTML autocomplete attributes (including
+// multi-token attributes) are not saved in history even when the submitted form
+// is not cached (i.e. `form` is null).
 TEST_F(AutocompleteHistoryManagerTest,
        AutocompleteAttributeBasedFiltering_WithoutFormStructure) {
   FormData form = test::GetFormData(
@@ -1548,17 +1741,224 @@ TEST_F(AutocompleteHistoryManagerTest,
                    .value = u"333",
                    .autocomplete_attribute = "promo-code"},
                   {.name = u"Name not matching CC regex",
+                   .value = u"pass123",
+                   .autocomplete_attribute = "current-password"},
+                  {.name = u"Name not matching CC regex",
+                   .value = u"newpass123",
+                   .autocomplete_attribute = "new-password"},
+                  {.name = u"Name not matching CC regex",
+                   .value = u"webauthnpass123",
+                   .autocomplete_attribute =
+                       "section-login current-password webauthn"},
+                  {.name = u"Name not matching CC regex",
+                   .value = u"mixedcasepass123",
+                   .autocomplete_attribute = "Current-Password"},
+                  {.name = u"Name not matching CC regex",
+                   .value = u"uppercasepass123",
+                   .autocomplete_attribute = "section-login NEW-PASSWORD"},
+                  {.name = u"Name not matching CC regex",
+                   .value = u"123456",
+                   .autocomplete_attribute = "one-time-code"},
+                  {.name = u"Name not matching CC regex",
+                   .value = u"350",
+                   .autocomplete_attribute = "section-pay billing cc-csc"},
+                  {.name = u"Name not matching CC regex",
                    .value = u"444",
                    .autocomplete_attribute = "given-name"},
+                  {.name = u"Name not matching CC regex",
+                   .value = u"450",
+                   .autocomplete_attribute = "unrecognized"},
                   {.name = u"Name not matching CC regex", .value = u"555"}}});
 
   EXPECT_CALL(
       *(web_data_service_.get()),
       AddFormFields(ElementsAre(Property(&FormFieldData::value, u"444"),
+                                Property(&FormFieldData::value, u"450"),
                                 Property(&FormFieldData::value, u"555"))));
 
   autocomplete_manager_->OnWillSubmitFormWithFields(form.fields(),
                                                     /*form=*/nullptr);
+}
+
+// Tests that fields with sensitive HTML autocomplete attributes (passwords,
+// one-time codes, payment tokens) are not saved in autocomplete history even
+// when their predicted type is UNKNOWN_TYPE.
+TEST_F(AutocompleteHistoryManagerTest,
+       AutocompleteAttributeBasedFiltering_PasswordAndSensitiveFields) {
+  FormData form = test::GetFormData(
+      {.fields = {
+           {.name = u"f0",
+            .value = u"pass123",
+            .autocomplete_attribute = "current-password"},
+           {.name = u"f1",
+            .value = u"newpass123",
+            .autocomplete_attribute = "new-password"},
+           {.name = u"f1b",
+            .value = u"mixedpass123",
+            .autocomplete_attribute = "Current-Password"},
+           {.name = u"f1c",
+            .value = u"uppernewpass123",
+            .autocomplete_attribute = "NEW-PASSWORD"},
+           {.name = u"f2",
+            .value = u"123456",
+            .autocomplete_attribute = "one-time-code"},
+           {.name = u"f3", .value = u"999", .autocomplete_attribute = "cc-csc"},
+           {.name = u"f4",
+            .value = u"1234123412341234",
+            .autocomplete_attribute = "cc-number"},
+           {.name = u"f5",
+            .value = u"DE89370400440532013000",
+            .autocomplete_attribute = "iban"},
+           {.name = u"f6",
+            .value = u"PROMO2026",
+            .autocomplete_attribute = "promo-code"},
+           {.name = u"f7",
+            .value = u"John",
+            .autocomplete_attribute = "given-name"}}});
+  FormStructure form_structure{form};
+  for (size_t i = 0; i < form_structure.field_count(); ++i) {
+    form_structure.field(i)->SetTypeTo(
+        AutofillType(UNKNOWN_TYPE), AutofillPredictionSource::kRationalization);
+  }
+
+  EXPECT_CALL(
+      *(web_data_service_.get()),
+      AddFormFields(ElementsAre(Property(&FormFieldData::value, u"John"))));
+
+  autocomplete_manager_->OnWillSubmitFormWithFields(form.fields(),
+                                                    &form_structure);
+}
+
+// Tests that fields with predicted password or sensitive types are not saved
+// in autocomplete history even when submitted with text form control types.
+TEST_F(AutocompleteHistoryManagerTest,
+       PredictedTypeBasedFiltering_PasswordAndSensitiveFields) {
+  FormData form = test::GetFormData(
+      {.fields = {{.name = u"f0", .value = u"secret_pwd"},
+                  {.name = u"f1", .value = u"new_secret_pwd"},
+                  {.name = u"f2", .value = u"probably_new_pwd"},
+                  {.name = u"f3", .value = u"account_creation_pwd"},
+                  {.name = u"f4", .value = u"confirm_pwd"},
+                  {.name = u"f5", .value = u"654321"},
+                  {.name = u"f6", .value = u"Jane Doe"}}});
+  FormStructure form_structure{form};
+  ASSERT_EQ(7u, form_structure.field_count());
+  test_api(form_structure)
+      .SetFieldTypes({PASSWORD, NEW_PASSWORD, PROBABLY_NEW_PASSWORD,
+                      ACCOUNT_CREATION_PASSWORD, CONFIRMATION_PASSWORD,
+                      ONE_TIME_CODE, NAME_FULL});
+
+  EXPECT_CALL(
+      *(web_data_service_.get()),
+      AddFormFields(ElementsAre(Property(&FormFieldData::value, u"Jane Doe"))));
+
+  autocomplete_manager_->OnWillSubmitFormWithFields(form.fields(),
+                                                    &form_structure);
+}
+
+// Tests that fields with a password type in a secondary `server_predictions()`
+// slot (beyond index 0, which Password Manager still inspects) are not saved in
+// autocomplete history even when the primary server prediction is saveable.
+TEST_F(AutocompleteHistoryManagerTest,
+       PredictedTypeBasedFiltering_SecondaryServerPasswordPrediction) {
+  FormData form = test::GetFormData(
+      {.fields = {{.name = u"f0", .value = u"secret_pwd"},
+                  {.name = u"f1", .value = u"account_creation_pwd"},
+                  {.name = u"f2", .value = u"confirm_pwd"},
+                  {.name = u"f3", .value = u"Jane Doe"}}});
+  FormStructure form_structure{form};
+  ASSERT_EQ(4u, form_structure.field_count());
+
+  auto make_prediction = [](FieldType type) {
+    FieldPrediction prediction;
+    prediction.set_type(type);
+    prediction.set_source(FieldPrediction::SOURCE_AUTOFILL_DEFAULT);
+    return prediction;
+  };
+  form_structure.field(0)->set_server_predictions(
+      {make_prediction(UNKNOWN_TYPE), make_prediction(PASSWORD)});
+  form_structure.field(1)->set_server_predictions(
+      {make_prediction(USERNAME), make_prediction(ACCOUNT_CREATION_PASSWORD)});
+  form_structure.field(2)->set_server_predictions(
+      {make_prediction(NAME_FIRST), make_prediction(CONFIRMATION_PASSWORD)});
+  form_structure.field(3)->set_server_predictions(
+      {make_prediction(NAME_FULL), make_prediction(USERNAME)});
+
+  EXPECT_CALL(
+      *(web_data_service_.get()),
+      AddFormFields(ElementsAre(Property(&FormFieldData::value, u"Jane Doe"))));
+
+  autocomplete_manager_->OnWillSubmitFormWithFields(form.fields(),
+                                                    &form_structure);
+}
+
+// Tests that fields classified as passwords by the on-device Password Manager
+// ML model are not saved in autocomplete history even when
+// `AutofillField::Type()` remains `UNKNOWN_TYPE`.
+TEST_F(AutocompleteHistoryManagerTest,
+       PredictedTypeBasedFiltering_PasswordManagerMlPrediction) {
+  FormData form = test::GetFormData(
+      {.fields = {{.name = u"f0", .value = u"ml_pwd"},
+                  {.name = u"f1", .value = u"ml_account_creation_pwd"},
+                  {.name = u"f2", .value = u"ml_new_pwd"},
+                  {.name = u"f3", .value = u"ml_probably_new_pwd"},
+                  {.name = u"f4", .value = u"ml_confirm_pwd"},
+                  {.name = u"f5", .value = u"ml_otp"},
+                  {.name = u"f6", .value = u"alice"}}});
+  FormStructure form_structure{form};
+  ASSERT_EQ(7u, form_structure.field_count());
+
+  form_structure.field(0)->set_heuristic_type(
+      HeuristicSource::kPasswordManagerMachineLearning, PASSWORD);
+  form_structure.field(1)->set_heuristic_type(
+      HeuristicSource::kPasswordManagerMachineLearning,
+      ACCOUNT_CREATION_PASSWORD);
+  form_structure.field(2)->set_heuristic_type(
+      HeuristicSource::kPasswordManagerMachineLearning, NEW_PASSWORD);
+  form_structure.field(3)->set_heuristic_type(
+      HeuristicSource::kPasswordManagerMachineLearning, PROBABLY_NEW_PASSWORD);
+  form_structure.field(4)->set_heuristic_type(
+      HeuristicSource::kPasswordManagerMachineLearning, CONFIRMATION_PASSWORD);
+  form_structure.field(5)->set_heuristic_type(
+      HeuristicSource::kPasswordManagerMachineLearning, ONE_TIME_CODE);
+  form_structure.field(6)->set_heuristic_type(
+      HeuristicSource::kPasswordManagerMachineLearning, USERNAME);
+
+  EXPECT_CALL(
+      *(web_data_service_.get()),
+      AddFormFields(ElementsAre(Property(&FormFieldData::value, u"alice"))));
+
+  autocomplete_manager_->OnWillSubmitFormWithFields(form.fields(),
+                                                    &form_structure);
+}
+
+// Tests that fields dynamically injected into an already cached form right
+// before submission (`form` is non-null, `autofill_field` is null) still have
+// their HTML `autocomplete` attribute validated.
+TEST_F(AutocompleteHistoryManagerTest,
+       AutocompleteAttributeBasedFiltering_UnmatchedFieldInCachedForm) {
+  FormData form =
+      test::GetFormData({.fields = {{.role = NAME_FIRST, .value = u"John"}}});
+  FormStructure form_structure{form};
+  test_api(form_structure).SetFieldTypes({NAME_FIRST});
+
+  std::vector<FormFieldData> submitted_fields = form.fields();
+  submitted_fields.push_back(
+      test::GetFormFieldData({.name = u"Name not matching CC regex",
+                              .value = u"999",
+                              .autocomplete_attribute = "cc-csc"}));
+  submitted_fields.push_back(
+      test::GetFormFieldData({.name = u"Name not matching CC regex",
+                              .value = u"Doe",
+                              .autocomplete_attribute = "family-name"}));
+
+  EXPECT_CALL(
+      *web_data_service_,
+      AddFormFields(ElementsAre(Property(&FormFieldData::value, u"John"),
+                                Property(&FormFieldData::value, u"Doe"))));
+
+  autocomplete_manager_->OnWillSubmitFormWithFields(submitted_fields,
+                                                    &form_structure);
 }
 
 // Tests that loyalty card fields are saved in autocomplete history if they
@@ -1657,147 +2057,53 @@ TEST_F(AutocompleteHistoryManagerTest,
                                                     &form_structure);
 }
 
-class AutocompleteHistoryManagerAtMemoryTest
-    : public AutocompleteHistoryManagerTest {
- public:
-  void SetUp() override {
-    AutocompleteHistoryManagerTest::SetUp();
+// Tests that fields marked as autofilled by the renderer
+// (`is_autofilled_according_to_renderer`) are not saved to Autocomplete
+// history even when `form` is null, `autofill_field` is null, or
+// `FormStructure` lost its `FieldModifier::kAutofill` history.
+TEST_F(AutocompleteHistoryManagerTest,
+       PreventSavingAutofilledFields_RendererAutofilledFallback) {
+  // Case 1: Uncached submission (`form` is null) where Autofill filled a value
+  // (e.g. CVC into a field named "verification") before re-rooting/eviction.
+  FormData uncached_form = test::GetFormData({
+      .fields = {{.name = u"verification",
+                  .value = u"123",
+                  .is_autofilled_according_to_renderer = true},
+                 {.name = u"search",
+                  .value = u"manual query",
+                  .is_autofilled_according_to_renderer = false}},
+  });
 
-    feature_list_.InitWithFeatures(
-        /*enabled_features=*/{features::kAutofillAtMemory,
-                              features::kShowAutocompleteAtMemoryButton},
-        /*disabled_features=*/{});
+  EXPECT_CALL(*web_data_service_,
+              AddFormFields(ElementsAre(
+                  Property(&FormFieldData::value, u"manual query"))));
+  autocomplete_manager_->OnWillSubmitFormWithFields(uncached_form.fields(),
+                                                    /*form=*/nullptr);
 
-    // Enable personal context toggle.
-    autofill_client_.GetPrefs()->registry()->RegisterIntegerPref(
-        optimization_guide::prefs::kFindAndFillWithGeminiSettings,
-        std::to_underlying(optimization_guide::EnterprisePolicyValue::kAllow));
-    autofill_client_.GetPrefs()->SetBoolean(
-        personal_context::prefs::kPersonalContextInAutofillSettingsToggleStatus,
-        true);
+  // Case 2: Cached submission where field(0) was re-parsed without
+  // `FieldModifier::kAutofill` and an unmatched autofilled field was injected.
+  FormData cached_form = test::GetFormData({
+      .fields = {{.name = u"verification",
+                  .value = u"456",
+                  .is_autofilled_according_to_renderer = true},
+                 {.name = u"city",
+                  .value = u"Munich",
+                  .is_autofilled_according_to_renderer = false}},
+  });
+  FormStructure form_structure{cached_form};
 
-    // Set mock enablement service state to enabled.
-    ON_CALL(personal_context_service_, GetEligibilityState)
-        .WillByDefault(Return(
-            personal_context::PersonalContextEligibilityState::kEligible));
-    autofill_client_.set_personal_context_eligibility_service(
-        &personal_context_service_);
+  std::vector<FormFieldData> submitted_fields = cached_form.fields();
+  submitted_fields.push_back(test::GetFormFieldData({
+      .name = u"security",
+      .value = u"789",
+      .is_autofilled_according_to_renderer = true,
+  }));
 
-    // Mock database query response.
-    ON_CALL(*web_data_service_,
-            GetFormValuesForElementName(test_field_.name(), test_field_.value(),
-                                        _, _))
-        .WillByDefault([&](auto, auto, int, DbCallback callback) {
-          base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-              FROM_HERE,
-              base::BindOnce(std::move(callback), kTestDbQueryId,
-                             GetMockedDbResults({GetAutocompleteEntry(
-                                 test_field_.name(), u"Some Value")})));
-          return kTestDbQueryId;
-        });
-  }
-
- protected:
-  base::test::ScopedFeatureList feature_list_;
-  personal_context::MockPersonalContextEligibilityService
-      personal_context_service_;
-};
-
-// Tests that if both URLs allowed, AtMemory suggestion is returned.
-TEST_F(AutocompleteHistoryManagerAtMemoryTest,
-       AtMemorySuggestions_BothUrlsAllowed) {
-  GURL allowed_main("https://allowed-main.com");
-  GURL allowed_field("https://allowed-field.com");
-
-  autofill_client_.set_last_committed_primary_main_frame_url(allowed_main);
-  test_field_.set_origin(url::Origin::Create(allowed_field));
-
-  MockAutofillOptimizationGuideDecider* decider =
-      autofill_client_.GetAutofillOptimizationGuideDecider();
-  ON_CALL(*decider, ShouldBlockAtMemory(allowed_main))
-      .WillByDefault(Return(false));
-  ON_CALL(*decider, ShouldBlockAtMemory(allowed_field))
-      .WillByDefault(Return(false));
-
-  base::RunLoop run_loop;
-  MockSuggestionsReturnedCallback mock_callback;
-  EXPECT_CALL(mock_callback,
-              Run(test_field_.global_id(),
-                  Contains(Field(&Suggestion::type,
-                                 SuggestionType::kAutocompleteAtMemoryButton))))
-      .WillOnce(base::test::RunClosure(run_loop.QuitClosure()));
-
-  autocomplete_manager_->OnGetSingleFieldSuggestions(
-      test_form_data_, /*form_structure=*/nullptr, test_field_,
-      /*trigger_autofill_field=*/nullptr, autofill_client_,
-      mock_callback.Get());
-  run_loop.Run();
-}
-
-// Tests that if the main frame URL is blocked, the AtMemory suggestion is not
-// returned.
-TEST_F(AutocompleteHistoryManagerAtMemoryTest,
-       AtMemorySuggestions_MainFrameUrlBlocked) {
-  GURL allowed_field("https://allowed-field.com");
-  GURL blocked_main("https://blocked-main.com");
-
-  autofill_client_.set_last_committed_primary_main_frame_url(blocked_main);
-  test_field_.set_origin(url::Origin::Create(allowed_field));
-
-  MockAutofillOptimizationGuideDecider* decider =
-      autofill_client_.GetAutofillOptimizationGuideDecider();
-  ON_CALL(*decider, ShouldBlockAtMemory(blocked_main))
-      .WillByDefault(Return(true));
-  ON_CALL(*decider, ShouldBlockAtMemory(allowed_field))
-      .WillByDefault(Return(false));
-
-  base::RunLoop run_loop;
-  MockSuggestionsReturnedCallback mock_callback;
   EXPECT_CALL(
-      mock_callback,
-      Run(test_field_.global_id(),
-          Not(Contains(Field(&Suggestion::type,
-                             SuggestionType::kAutocompleteAtMemoryButton)))))
-      .WillOnce(base::test::RunClosure(run_loop.QuitClosure()));
-
-  autocomplete_manager_->OnGetSingleFieldSuggestions(
-      test_form_data_, /*form_structure=*/nullptr, test_field_,
-      /*trigger_autofill_field=*/nullptr, autofill_client_,
-      mock_callback.Get());
-  run_loop.Run();
-}
-
-// Tests that if the field frame URL is blocked, the AtMemory suggestion is not
-// returned.
-TEST_F(AutocompleteHistoryManagerAtMemoryTest,
-       AtMemorySuggestions_FieldOriginUrlBlocked) {
-  GURL allowed_main("https://allowed-main.com");
-  GURL blocked_field("https://blocked-field.com");
-
-  autofill_client_.set_last_committed_primary_main_frame_url(allowed_main);
-  test_field_.set_origin(url::Origin::Create(blocked_field));
-
-  MockAutofillOptimizationGuideDecider* decider =
-      autofill_client_.GetAutofillOptimizationGuideDecider();
-  ON_CALL(*decider, ShouldBlockAtMemory(allowed_main))
-      .WillByDefault(Return(false));
-  ON_CALL(*decider, ShouldBlockAtMemory(blocked_field))
-      .WillByDefault(Return(true));
-
-  base::RunLoop run_loop;
-  MockSuggestionsReturnedCallback mock_callback;
-  EXPECT_CALL(
-      mock_callback,
-      Run(test_field_.global_id(),
-          Not(Contains(Field(&Suggestion::type,
-                             SuggestionType::kAutocompleteAtMemoryButton)))))
-      .WillOnce(base::test::RunClosure(run_loop.QuitClosure()));
-
-  autocomplete_manager_->OnGetSingleFieldSuggestions(
-      test_form_data_, /*form_structure=*/nullptr, test_field_,
-      /*trigger_autofill_field=*/nullptr, autofill_client_,
-      mock_callback.Get());
-  run_loop.Run();
+      *web_data_service_,
+      AddFormFields(ElementsAre(Property(&FormFieldData::value, u"Munich"))));
+  autocomplete_manager_->OnWillSubmitFormWithFields(submitted_fields,
+                                                    &form_structure);
 }
 
 }  // namespace autofill

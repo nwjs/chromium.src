@@ -37,9 +37,9 @@ source_set("inttests") {
   ]
 
   deps = [
+    ":run_all_inttests",
     ":test_support",
     "//base",
-    "//base/test:run_all_unittests",
     "//base/test:test_support",
     "//components/autofill/core/common",
     "//components/autofill/ios/form_util",
@@ -65,6 +65,7 @@ source_set("unittests") {
     "../internal/autofill/cwv_autofill_form_unittest.mm",
     "../internal/autofill/cwv_autofill_profile_unittest.mm",
     "../internal/autofill/cwv_autofill_suggestion_unittest.mm",
+    "../internal/autofill/cwv_autofill_util_unittest.mm",
     "../internal/autofill/cwv_credit_card_otp_verifier_unittest.mm",
     "../internal/autofill/cwv_credit_card_saver_unittest.mm",
     "../internal/autofill/cwv_credit_card_unittest.mm",
@@ -103,6 +104,7 @@ source_set("unittests") {
     "../internal/signin/web_view_gaia_auth_fetcher_unittest.mm",
     "../internal/sync/cwv_sync_controller_unittest.mm",
     "../internal/sync/cwv_trusted_vault_observer_unittest.mm",
+    "../internal/sync/web_view_trusted_vault_client_unittest.mm",
     "../internal/translate/cwv_translation_controller_unittest.mm",
     "../internal/translate/cwv_translation_language_unittest.mm",
     "../internal/translate/cwv_translation_policy_unittest.mm",
@@ -113,6 +115,7 @@ source_set("unittests") {
 
   deps = [
     ":test_support",
+    "//base/i18n:language_tag",
     "//base/test:test_support",
     "//components/affiliations/core/browser:test_support",
     "//components/autofill/core/browser:test_support",
@@ -138,6 +141,7 @@ source_set("unittests") {
     "//ios/web/public/test:test_fixture",
     "//ios/web_view/framework:web_view_sources",
     "//net:test_support",
+    "//testing/gmock",
     "//testing/gtest",
     "//third_party/ocmock",
     "//ui/gfx:test_support",
@@ -174,10 +178,31 @@ source_set("test_support") {
   ]
 }
 
+source_set("test_suite") {
+  testonly = true
+  sources = [
+    "web_view_test_suite.cc",
+    "web_view_test_suite.h",
+  ]
+  deps = [ "//ios/testing:screen_time_util" ]
+  public_deps = [ "//base/test:test_support" ]
+}
+
+source_set("run_all_inttests") {
+  testonly = true
+  sources = [ "run_all_inttests.cc" ]
+  deps = [
+    ":test_suite",
+    "//base",
+    "//base/test:test_support",
+  ]
+}
+
 source_set("run_all_unittests") {
   testonly = true
   sources = [ "run_all_unittests.cc" ]
   deps = [
+    ":test_suite",
     "//base",
     "//base/test:test_support",
     "//mojo/core/embedder",

@@ -5,11 +5,15 @@
 #include "chrome/browser/contextual_search/contextual_search_cue_tab_state.h"
 
 #include <memory>
+#include <utility>
+#include <vector>
 
+#include "base/callback_list.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/contextual_cueing/cue_target.h"
 #include "chrome/browser/contextual_cueing/features.h"
+#include "chrome/browser/contextual_search/contextual_search_cue_target.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/page_content_annotations/page_content_annotations_service_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
@@ -26,7 +30,6 @@
 #include "content/public/test/web_contents_tester.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "ui/base/models/image_model.h"
 #include "ui/base/unowned_user_data/unowned_user_data_host.h"
 
 namespace contextual_search {
@@ -38,23 +41,25 @@ using ::page_content_annotations::PageContentAnnotationsResult;
 class FakePageCategoryClassifierBridge
     : public page_content_annotations::PageCategoryClassifierBridge {
  public:
-  void SetDemandActive(bool active) override { demand_active_ = active; }
-  bool demand_active() const { return demand_active_; }
+  base::CallbackListSubscription Subscribe(
+      ClassificationCallback callback) override {
+    return callbacks_.Add(std::move(callback));
+  }
+  bool demand_active() const { return !callbacks_.empty(); }
 
  private:
-  bool demand_active_ = false;
+  base::RepeatingCallbackList<void(
+      const GURL&,
+      ukm::SourceId,
+      const std::vector<page_content_annotations::Category>&)>
+      callbacks_;
 };
 
-class FakeCueTarget : public contextual_cueing::CueTarget {
+class FakeCueTarget : public ContextualSearchCueTarget {
  public:
-  contextual_cueing::CueTargetType GetType() const override {
-    return contextual_cueing::CueTargetType::kContextualSearch;
-  }
-  bool RequiresModelExecution() const override { return true; }
-  bool IsEligible() const override { return true; }
-  void CheckEligibility(base::WeakPtr<content::WebContents> web_contents,
-                        contextual_cueing::CueIntrusiveness intrusiveness,
-                        EligibilityCallback callback) override {}
+  explicit FakeCueTarget(tabs::TabInterface& tab)
+      : ContextualSearchCueTarget(/*optimization_guide_keyed_service=*/nullptr,
+                                  tab) {}
   bool IsPageEligible(
       const page_content_annotations::PageContentAnnotationsResult& result,
       content::WebContents* active_web_contents) const override {
@@ -71,53 +76,18 @@ class FakeCueTarget : public contextual_cueing::CueTarget {
     }
     return false;
   }
-  void OnAnchoredMessageClicked(contextual_cueing::CueActionData) override {}
-  void OnEditPrompt(contextual_cueing::CueActionData) override {}
-  ui::ImageModel GetAnchoredMessageIcon() const override {
-    return ui::ImageModel();
-  }
-  ui::ImageModel GetOmniboxChipIcon() const override {
-    return ui::ImageModel();
-  }
-  contextual_cueing::CueActionData CueActionDataFromResponse(
-      const optimization_guide::proto::ContextualCue&,
-      std::vector<tabs::TabHandle>) const override {
-    return std::monostate{};
-  }
-  optimization_guide::proto::ContextualCueingSurface GetSurface()
-      const override {
-    return optimization_guide::proto::
-        CONTEXTUAL_CUEING_SURFACE_CONTEXTUAL_SEARCH;
-  }
-
-  base::WeakPtr<contextual_cueing::CueTarget> GetWeakPtr() {
-    return weak_ptr_factory_.GetWeakPtr();
-  }
-
- private:
-  base::WeakPtrFactory<FakeCueTarget> weak_ptr_factory_{this};
 };
 
 class ContextualSearchCueTabStateTest
     : public ChromeRenderViewHostTestHarness {
  public:
-  explicit ContextualSearchCueTabStateTest(bool enable_v2_multi_source = true)
+  ContextualSearchCueTabStateTest()
       : ChromeRenderViewHostTestHarness(
             base::test::TaskEnvironment::TimeSource::MOCK_TIME) {
-    std::vector<base::test::FeatureRefAndParams> enabled_features = {
-        {contextual_cueing::kContextualCueingV2, {}},
-    };
-    std::vector<base::test::FeatureRef> disabled_features;
-    if (enable_v2_multi_source) {
-      enabled_features.push_back(
-          {contextual_cueing::kContextualCueingV2MultiSource,
-           {{"ContextualCueingV2MultiSourceAnnotationTimeout", "3s"}}});
-    } else {
-      disabled_features.push_back(
-          contextual_cueing::kContextualCueingV2MultiSource);
-    }
-    feature_list_.InitWithFeaturesAndParameters(enabled_features,
-                                                disabled_features);
+    feature_list_.InitWithFeaturesAndParameters(
+        {{contextual_cueing::kContextualCueingV2,
+          {{"ContextualCueingV2MultiSourceAnnotationTimeout", "3s"}}}},
+        {});
   }
 
   TestingProfile::TestingFactories GetTestingFactories() const override {
@@ -159,7 +129,7 @@ class ContextualSearchCueTabStateTest
     EXPECT_CALL(*mock_tab_, GetUnownedUserDataHost())
         .WillRepeatedly(testing::ReturnRef(user_data_host_));
 
-    target_ = std::make_unique<FakeCueTarget>();
+    target_ = std::make_unique<FakeCueTarget>(*mock_tab_);
     cue_tab_state_ = std::make_unique<ContextualSearchCueTabState>(*mock_tab_);
   }
 
@@ -361,25 +331,6 @@ TEST_F(ContextualSearchCueTabStateTest,
   GetTestSyncService()->Shutdown();
   EXPECT_FALSE(classifier_bridge_->demand_active());
   EXPECT_FALSE(GetTestSyncService()->HasObserver(cue_tab_state_.get()));
-
-  SetHistorySyncEnabled(true);
-  EXPECT_FALSE(classifier_bridge_->demand_active());
-}
-
-class ContextualSearchCueTabStateV1Test
-    : public ContextualSearchCueTabStateTest {
- public:
-  ContextualSearchCueTabStateV1Test()
-      : ContextualSearchCueTabStateTest(/*enable_v2_multi_source=*/false) {}
-};
-
-TEST_F(ContextualSearchCueTabStateV1Test,
-       CategoryClassifierObservation_DisabledWhenV2MultiSourceOff) {
-  EXPECT_FALSE(classifier_bridge_->demand_active());
-  EXPECT_FALSE(GetTestSyncService()->HasObserver(cue_tab_state_.get()));
-
-  SetHistorySyncEnabled(false);
-  EXPECT_FALSE(classifier_bridge_->demand_active());
 
   SetHistorySyncEnabled(true);
   EXPECT_FALSE(classifier_bridge_->demand_active());

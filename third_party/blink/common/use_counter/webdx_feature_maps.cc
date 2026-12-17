@@ -284,9 +284,7 @@ std::optional<WebDXFeature> MapWebFeatureToWebDXFeature(WebFeature feature) {
       {WebFeature::kCSSAtRuleViewTransition,
        WebDXFeature::kCrossDocumentViewTransitions},
       {WebFeature::kCSSCalcSizeFunction, WebDXFeature::kCalcSize},
-      {WebFeature::kLongAnimationFrameObserver,
-       WebDXFeature::kLongAnimationFrames},
-      {WebFeature::kLongAnimationFrameRequested,
+      {WebFeature::kLongAnimationFrameExplicitlyRequested,
        WebDXFeature::kLongAnimationFrames},
       {WebFeature::kVisibilityStateObserver,
        WebDXFeature::kPageVisibilityState},
@@ -330,6 +328,8 @@ std::optional<WebDXFeature> MapWebFeatureToWebDXFeature(WebFeature feature) {
       {WebFeature::kLargestContentfulPaintExplicitlyRequested,
        WebDXFeature::kLargestContentfulPaint},
       {WebFeature::kEventTimingExplicitlyRequested, WebDXFeature::kEventTiming},
+      {WebFeature::kEventTimingFirstInputExplicitlyRequested,
+       WebDXFeature::kEventTiming},
       {WebFeature::kSoftNavigationExplicitlyRequested,
        WebDXFeature::kSoftNavigations},
       {WebFeature::kInteractionContentfulPaintExplicitlyRequested,
@@ -475,6 +475,7 @@ std::optional<WebDXFeature> MapWebFeatureToWebDXFeature(WebFeature feature) {
        WebDXFeature::kContainerTiming},
       {WebFeature::kGeolocationAccuracyModeApproximate,
        WebDXFeature::kDRAFT_GeolocationAccuracyModeApproximate},
+      {WebFeature::kAudioVideoTracks, WebDXFeature::kAudioVideoTracks},
       // Add new features above this line.
   });
 

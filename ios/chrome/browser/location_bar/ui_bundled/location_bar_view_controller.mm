@@ -4,6 +4,7 @@
 
 #import "ios/chrome/browser/location_bar/ui_bundled/location_bar_view_controller.h"
 
+#import "base/check.h"
 #import "base/functional/bind.h"
 #import "base/ios/ios_util.h"
 #import "base/metrics/histogram_functions.h"
@@ -55,6 +56,7 @@
 #import "ios/chrome/browser/shared/public/commands/page_action_menu_commands.h"
 #import "ios/chrome/browser/shared/public/commands/page_action_menu_entry_point_commands.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
+#import "ios/chrome/browser/shared/public/commands/voice_search_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
 #import "ios/chrome/browser/shared/ui/util/layout_guide_names.h"
@@ -137,6 +139,9 @@ const CGFloat kGeminiLiveCircleSize = 20.0;
 
 // The injected Contextual Panel entrypoint view;
 @property(nonatomic, strong) UIView* contextualPanelEntrypointView;
+
+// The injected Location Bar Badge view.
+@property(nonatomic, strong) UIView* locationBarBadgeView;
 
 // The injected reader mode chip view.
 @property(nonatomic, strong) UIView* readerModeChipView;
@@ -255,7 +260,15 @@ const CGFloat kGeminiLiveCircleSize = 20.0;
 - (void)setContextualPanelEntrypointView:
     (UIView*)contextualPanelEntrypointView {
   DCHECK(!self.contextualPanelEntrypointView);
+  CHECK(!self.locationBarBadgeView);
   _contextualPanelEntrypointView = contextualPanelEntrypointView;
+}
+
+- (void)setLocationBarBadgeView:(UIView*)locationBarBadgeView {
+  CHECK(locationBarBadgeView);
+  CHECK(!self.locationBarBadgeView);
+  CHECK(!self.contextualPanelEntrypointView);
+  _locationBarBadgeView = locationBarBadgeView;
 }
 
 - (void)setReaderModeChipView:(UIView*)readerModeChipView {
@@ -362,6 +375,11 @@ const CGFloat kGeminiLiveCircleSize = 20.0;
   if (self.contextualPanelEntrypointView) {
     [self.locationBarSteadyView
         setContextualPanelEntrypointView:self.contextualPanelEntrypointView];
+  }
+
+  if (self.locationBarBadgeView) {
+    [self.locationBarSteadyView
+        setLocationBarBadgeView:self.locationBarBadgeView];
   }
 
   if (self.incognitoBadgeView) {
@@ -493,7 +511,7 @@ const CGFloat kGeminiLiveCircleSize = 20.0;
       _defaultSearchEngineIconView,
       CGSizeMake(kOmniboxLeadingImageSize + 12.0f, kOmniboxLeadingImageSize));
 
-  if (IsProactiveSuggestionsFrameworkEnabled()) {
+  if (IsPageActionMenuEnabled()) {
     _locationBarSteadyView.pageActionMenuHandler = self.pageActionMenuHandler;
   }
 
@@ -516,7 +534,7 @@ const CGFloat kGeminiLiveCircleSize = 20.0;
   self.locationBarSteadyView.trailingButton.alpha = alphaValue;
   self.locationBarSteadyView.badgesContainerView.placeholderView.alpha =
       alphaValue;
-  if (IsProactiveSuggestionsFrameworkEnabled()) {
+  if (IsPageActionMenuEnabled()) {
     [self.locationBarSteadyView.badgesContainerView
         updateForFullscreenAlpha:alphaValue];
   }

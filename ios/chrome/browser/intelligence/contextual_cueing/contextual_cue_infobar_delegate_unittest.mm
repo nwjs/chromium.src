@@ -7,6 +7,8 @@
 #import <memory>
 
 #import "base/strings/utf_string_conversions.h"
+#import "base/test/metrics/histogram_tester.h"
+#import "components/contextual_cueing/contextual_cueing_enums.h"
 #import "components/feature_engagement/public/event_constants.h"
 #import "components/feature_engagement/public/feature_constants.h"
 #import "components/feature_engagement/test/mock_tracker.h"
@@ -18,6 +20,7 @@
 #import "ios/chrome/browser/infobars/model/infobar_ios.h"
 #import "ios/chrome/browser/infobars/model/infobar_manager_impl.h"
 #import "ios/chrome/browser/infobars/model/infobar_type.h"
+#import "ios/chrome/browser/intelligence/bwg/metrics/gemini_metrics.h"
 #import "ios/chrome/browser/intelligence/bwg/model/fake_gemini_service.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_service_factory.h"
 #import "ios/chrome/browser/intelligence/bwg/utils/gemini_constants.h"
@@ -39,13 +42,13 @@ namespace contextual_cueing {
 
 namespace {
 
-std::unique_ptr<KeyedService> BuildFakeGeminiService(ProfileIOS* profile) {
+std::unique_ptr<KeyedService> BuildFakeGeminiService(ProfileIOS& profile) {
   auto fake_service = std::make_unique<FakeGeminiService>();
   fake_service->SetIsEligible(true);
   return fake_service;
 }
 
-std::unique_ptr<KeyedService> CreateTestTracker(ProfileIOS* context) {
+std::unique_ptr<KeyedService> CreateTestTracker(ProfileIOS& context) {
   auto tracker = std::make_unique<feature_engagement::test::MockTracker>();
   ON_CALL(*tracker, ShouldTriggerHelpUI(testing::_))
       .WillByDefault(testing::Return(true));
@@ -60,11 +63,11 @@ class ContextualCueInfobarDelegateTest : public PlatformTest {
     PlatformTest::SetUp();
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(GeminiServiceFactory::GetInstance(),
-                              base::BindRepeating(&BuildFakeGeminiService));
+                              base::BindOnce(&BuildFakeGeminiService));
     builder.AddTestingFactory(feature_engagement::TrackerFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestTracker));
+                              base::BindOnce(&CreateTestTracker));
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
-                              base::BindRepeating(&CreateTestSyncService));
+                              base::BindOnce(&CreateTestSyncService));
     profile_ = std::move(builder).Build();
 
     auto* sync_service = static_cast<syncer::TestSyncService*>(
@@ -251,6 +254,43 @@ TEST_F(ContextualCueInfobarDelegateTest, TestDismissRecordsMetric) {
   delegate->InfoBarDismissed();
 }
 
+// Tests that a banner hidden without user interaction (e.g. a timeout) is not
+// recorded as a dismissal interaction.
+TEST_F(ContextualCueInfobarDelegateTest,
+       TestHiddenBannerDoesNotRecordDismissInteraction) {
+  base::HistogramTester histogram_tester;
+  SetUpCue("Summarize Page", "Summarize", "Summarize this page");
+
+  EXPECT_TRUE(ContextualCueInfobarDelegate::Create(web_state_.get(),
+                                                   mock_gemini_handler_));
+  ContextualCueInfobarDelegate* delegate = GetDelegate();
+  ASSERT_NE(delegate, nullptr);
+
+  delegate->InfoBarDismissed();
+
+  histogram_tester.ExpectTotalCount(kContextualCueInteractionHistogram, 0);
+}
+
+// Tests that a banner dismissed by the user is recorded as a dismissal
+// interaction exactly once, even though the banner is then hidden.
+TEST_F(ContextualCueInfobarDelegateTest,
+       TestUserDismissRecordsDismissInteraction) {
+  base::HistogramTester histogram_tester;
+  SetUpCue("Summarize Page", "Summarize", "Summarize this page");
+
+  EXPECT_TRUE(ContextualCueInfobarDelegate::Create(web_state_.get(),
+                                                   mock_gemini_handler_));
+  ContextualCueInfobarDelegate* delegate = GetDelegate();
+  ASSERT_NE(delegate, nullptr);
+
+  delegate->OnBannerDismissedByUser();
+  delegate->InfoBarDismissed();
+
+  histogram_tester.ExpectUniqueSample(
+      kContextualCueInteractionHistogram,
+      ContextualCueingInteraction::kCueDismissed, 1);
+}
+
 // Test that accepting before dismissal prevents double dismissing tracker.
 TEST_F(ContextualCueInfobarDelegateTest, TestAcceptDoesNotRecordDismiss) {
   SetUpCue("Summarize Page", "Summarize", "Summarize this page");
@@ -272,6 +312,35 @@ TEST_F(ContextualCueInfobarDelegateTest, TestAcceptDoesNotRecordDismiss) {
   EXPECT_TRUE(delegate->Accept());
   // Subsequent dismissal should be ignored because user already interacted.
   delegate->InfoBarDismissed();
+}
+
+// Tests that opening the settings sheet ends the cue presentation once,
+// without recording an interaction, and that the later `InfoBarDismissed()` is
+// ignored.
+TEST_F(ContextualCueInfobarDelegateTest,
+       TestSettingsSheetOpenedEndsCuePresentation) {
+  base::HistogramTester histogram_tester;
+  SetUpCue("Summarize Page", "Summarize", "Summarize this page");
+
+  EXPECT_TRUE(ContextualCueInfobarDelegate::Create(web_state_.get(),
+                                                   mock_gemini_handler_));
+  ContextualCueInfobarDelegate* delegate = GetDelegate();
+  ASSERT_NE(delegate, nullptr);
+  ContextualCueingTabHelper* tab_helper =
+      ContextualCueingTabHelper::FromWebState(web_state_.get());
+  ASSERT_TRUE(tab_helper->HasActiveCuePresentationForTesting());
+
+  EXPECT_CALL(*mock_tracker_,
+              Dismissed(testing::Ref(
+                  feature_engagement::kIPHiOSGeminiContextualCueChip)))
+      .Times(1);
+
+  delegate->OnSettingsSheetOpened();
+  delegate->InfoBarDismissed();
+
+  EXPECT_FALSE(tab_helper->HasActiveCuePresentationForTesting());
+  histogram_tester.ExpectTotalCount(kContextualCueInteractionHistogram, 0);
+  testing::Mock::VerifyAndClearExpectations(mock_tracker_);
 }
 
 // Test that ShowContextualCueInfobar on ContextualCueingTabHelper displays the

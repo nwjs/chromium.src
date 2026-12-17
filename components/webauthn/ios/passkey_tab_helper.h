@@ -15,6 +15,7 @@
 #import "base/time/time.h"
 #import "components/password_manager/core/browser/password_store/password_store_consumer.h"
 #import "components/password_manager/core/browser/password_store/password_store_interface.h"
+#import "components/trusted_vault/trusted_vault_key_and_version.h"
 #import "components/webauthn/core/browser/device_authorization/device_authorization_types.h"
 #import "components/webauthn/core/browser/passkey_model.h"
 #import "components/webauthn/core/browser/remote_validation.h"
@@ -77,10 +78,16 @@ class PasskeyTabHelper : public web::WebStateObserver,
 
   ~PasskeyTabHelper() override;
 
-  // Logs metric indicating that an event of the given type occurred.
-  void LogEvent(WebAuthenticationIOSContentAreaEvent event_type);
+  // Logs metric indicating that an event of the given type occurred. When
+  // `mediation` is provided, also logs to the corresponding `.Modal` or
+  // `.Conditional` variant histogram.
+  void LogEvent(
+      WebAuthenticationIOSContentAreaEvent event_type,
+      std::optional<PasskeyRequestMediation> mediation = std::nullopt);
 
-  // Handles passkey cancellation requests triggered by an AbortSignal.
+  // Handles passkey request cancellation triggered by an `AbortSignal` and
+  // internal cleanup (e.g., when a concurrent WebKit conditional passthrough
+  // request wins).
   void HandleCancelRequestEvent(
       webauthn::IOSPasskeyClient::RequestInfo request_info);
 
@@ -125,13 +132,11 @@ class PasskeyTabHelper : public web::WebStateObserver,
 
   // Requests a passkey to be created given the provided request ID. Fetches the
   // shared keys list and calls the CompletePasskeyCreation callback.
-  // TODO(crbug.com/460485333): Test passkey creation flow.
   void StartPasskeyCreation(std::string request_id, bool did_complete_uv);
 
   // Requests that the passkey matching the provided credential ID be used for
   // passkey assertion given the provided request ID. Fetches the shared keys
   // list and calls the CompletePasskeyAssertion callback.
-  // TODO(crbug.com/460485333): Test passkey assertion flow.
   void StartPasskeyAssertion(std::string request_id,
                              std::string credential_id,
                              bool did_complete_uv);
@@ -212,19 +217,40 @@ class PasskeyTabHelper : public web::WebStateObserver,
   std::vector<sync_pb::WebauthnCredentialSpecifics> GetFilteredPasskeys(
       const AssertionRequestParams& params) const;
 
-  // Callback which creates a passkey given the provided shared keys list and
-  // params. The newly created passkey is added to the passkey model and the
-  // parameters required to resolve the PublicKeyCredential request are sent to
-  // PasskeyJavaScriptFeature.
-  void CompletePasskeyCreation(RegistrationRequestParams params,
-                               std::string client_data_json,
-                               SharedKeyList shared_key_list,
-                               bool did_complete_uv);
+  // Callback which continues `StartPasskeyCreation()` with the fetched device
+  // authorization keys. Defers the request to the renderer if they couldn't be
+  // fetched, and fetches the trusted vault keys otherwise.
+  void OnDeviceAuthorizationKeysFetchedForCreation(
+      RegistrationRequestParams params,
+      std::string client_data_json,
+      bool did_complete_uv,
+      DeviceAuthFetchResult result);
+
+  // Fetches the trusted vault keys and continues with
+  // `CompletePasskeyCreation()`. `device_authorization_keys` is empty when
+  // `kDeviceAuthorizationPasskeyEncryption` is disabled.
+  void FetchTrustedVaultKeysForCreation(
+      RegistrationRequestParams params,
+      std::string client_data_json,
+      DeviceAuthorizationKeys device_authorization_keys,
+      bool did_complete_uv);
+
+  // Callback which creates a passkey given `params`, `client_data_json`,
+  // `device_authorization_keys`, and `trusted_vault_keys`. The newly created
+  // passkey is added to the passkey model and the parameters required to
+  // resolve the `PublicKeyCredential` request are sent to
+  // `PasskeyJavaScriptFeature`.
+  void CompletePasskeyCreation(
+      RegistrationRequestParams params,
+      std::string client_data_json,
+      DeviceAuthorizationKeys device_authorization_keys,
+      std::vector<trusted_vault::TrustedVaultKeyAndVersion> trusted_vault_keys,
+      bool did_complete_uv);
 
   // Callback which continues `StartPasskeyAssertion()` with the fetched
   // device authorization keys. Defers the request to the renderer if they
   // couldn't be fetched, and fetches the trusted vault keys otherwise.
-  void OnDeviceAuthorizationKeysFetched(
+  void OnDeviceAuthorizationKeysFetchedForAssertion(
       AssertionRequestParams params,
       sync_pb::WebauthnCredentialSpecifics passkey,
       std::string client_data_json,
@@ -242,15 +268,15 @@ class PasskeyTabHelper : public web::WebStateObserver,
       bool did_complete_uv);
 
   // Callback which uses the provided passkey for assertion given the provided
-  // shared keys list, device authorization keys and params. The parameters
-  // required to resolve the PublicKeyCredential request are sent to
-  // PasskeyJavaScriptFeature.
+  // `trusted_vault_keys`, `device_authorization_keys` and `params`. The
+  // parameters required to resolve the `PublicKeyCredential` request are sent
+  // to `PasskeyJavaScriptFeature`.
   void CompletePasskeyAssertion(
       AssertionRequestParams params,
       sync_pb::WebauthnCredentialSpecifics passkey,
       std::string client_data_json,
       DeviceAuthorizationKeys device_authorization_keys,
-      SharedKeyList shared_key_list,
+      std::vector<trusted_vault::TrustedVaultKeyAndVersion> trusted_vault_keys,
       bool did_complete_uv);
 
   // Starts remote validation for the given origin and RP ID. If validation
@@ -307,8 +333,8 @@ class PasskeyTabHelper : public web::WebStateObserver,
   // Callback handling the user's decision from the interstitial.
   void OnInterstitialDecision(RegistrationRequestParams params, bool proceed);
 
-  // Adds a passkey to the passkey model while enabling the passkey creation
-  // infobar to be displayed if possible.
+  // Adds `passkey` to the passkey model and displays the passkey creation
+  // infobar via `client_`.
   void AddNewPasskey(sync_pb::WebauthnCredentialSpecifics& passkey);
 
   PasskeyUserVerificationStatus DetermineUserVerificationStatus(
@@ -342,6 +368,10 @@ class PasskeyTabHelper : public web::WebStateObserver,
   // them. Returns std::nullopt otherwise.
   std::optional<RegistrationRequestParams>
   ExtractParamsFromRegistrationRequestsMap(std::string request_id);
+
+  // Clears passkey credentials on the delegate associated with `request_id` if
+  // that delegate is still alive and still holds credentials for `request_id`.
+  void ClearAssertionDelegateCredentials(const std::string& request_id);
 
   // Determines the frame hierarchy for the given `web_frame`. Returns the top
   // origin and whether the frame is a cross-origin iframe relative to the main
@@ -388,6 +418,13 @@ class PasskeyTabHelper : public web::WebStateObserver,
 
   // A map of request IDs (as std::string) to assertion request parameters.
   absl::flat_hash_map<std::string, AssertionRequestParams> assertion_requests_;
+
+  // A map of assertion request IDs to the WebAuthn credentials delegate that
+  // received their passkey suggestions, used to clear stale credentials when a
+  // request is deferred or cancelled.
+  absl::flat_hash_map<std::string,
+                      base::WeakPtr<IOSWebAuthnCredentialsDelegate>>
+      assertion_request_delegates_;
 
   // A map of request IDs (as std::string) to registration request parameters.
   absl::flat_hash_map<std::string, RegistrationRequestParams>

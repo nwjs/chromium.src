@@ -146,6 +146,7 @@ UseCounterMetricsRecorder::GetAllowedUkmFeatures() {
           WebFeature::kThirdPartyCacheStorage,
           WebFeature::kOverlayPopup,
           WebFeature::kOverlayPopupAd,
+          WebFeature::kOverlayPrestitialAd,
           WebFeature::kTrustTokenXhr,
           WebFeature::kTrustTokenFetch,
           WebFeature::kTrustTokenIframe,
@@ -489,6 +490,7 @@ UseCounterMetricsRecorder::GetAllowedUkmFeatures() {
           WebFeature::kWebSpeechTtsSuccess,
           WebFeature::kWebSpeechTtsError,
           WebFeature::kViewportFitCover,
+          WebFeature::kViewportFitCoverAndSafeAreaInsetTop,
           WebFeature::kModelContextRegisterTool,
           WebFeature::kModelContextRegisterDeclarativeTool,
           WebFeature::kModelContextExecuteTool,
@@ -498,6 +500,7 @@ UseCounterMetricsRecorder::GetAllowedUkmFeatures() {
           WebFeature::kXmlCAPAlert,
           WebFeature::kXmlCAPAlertWithXSLT,
           WebFeature::kGeolocationAccuracyModeApproximate,
+          WebFeature::kBeforeInstallPromptEventPrompt,
           // NOTE: before adding new use counters here, verify in UMA that
           // their emissions are very rare, e.g. <1% of page loads.
       }));

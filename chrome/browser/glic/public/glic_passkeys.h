@@ -7,7 +7,6 @@
 
 #include "base/types/pass_key.h"
 #include "build/build_config.h"
-#include "chrome/browser/glic/host/glic.mojom-shared.h"
 #include "chrome/browser/glic/public/glic_context_menu_invocation_helper.h"
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -27,8 +26,11 @@ namespace indigo {
 class IndigoPageActionController;
 }
 
-class ContextHubPageHandler;
 class GlicPasswordChangeActuator;
+
+namespace launchpad {
+class LaunchpadService;
+}
 
 namespace actor {
 class ActorGeminiPanelToolBrowserTest;
@@ -50,9 +52,6 @@ class GlicExperimentalTriggeringCoordinator;
 class GlicInternalsPageHandler;
 class SelectionOverlayController;
 class SelectionSuggestion;
-
-template <mojom::InvocationSource Source>
-class AndroidAutoSubmitPasskeyHelper;
 
 // Passkey for invoking glic with auto submit. Reach out to OWNERS before
 // adding new callers.
@@ -78,8 +77,8 @@ class InvokeWithAutoSubmitPasskeyProvider {
 #endif
   friend class extensions::GlicPrivateInvokeFunction;
   friend class extensions::PdfViewerPrivateGlicSummarizeFunction;
-  friend class ::ContextHubPageHandler;
   friend class ::GlicPasswordChangeActuator;
+  friend class ::launchpad::LaunchpadService;
   friend class GlicInternalsPageHandler;
   friend class GlicInstanceCoordinatorBrowserTest;
   friend class GlicInvokeBrowserTest;
@@ -96,8 +95,6 @@ class InvokeWithAutoSubmitPasskeyProvider {
   friend class ::ttc::ToolController;
   friend class ::skills::SkillsUiTabController;
   friend class ::skills::SkillsInvocationInteractiveUiTest;
-  friend class AndroidAutoSubmitPasskeyHelper<
-      mojom::InvocationSource::kUniversalCart>;
 };
 
 using InvokeWithAutoSubmitPasskey =

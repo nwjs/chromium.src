@@ -4,55 +4,190 @@
 
 #include "chrome/browser/glic/selection/shake_trigger.h"
 
+#include <algorithm>
+#include <memory>
+#include <string_view>
 #include <utility>
+#include <vector>
 
+#include "base/containers/span.h"
 #include "base/feature_list.h"
+#include "base/location.h"
+#include "base/metrics/field_trial_params.h"
+#include "base/strings/strcat.h"
+#include "base/supports_user_data.h"
+#include "base/time/time.h"
 #include "chrome/browser/glic/glic_pref_names.h"
 #include "chrome/browser/glic/public/features.h"
-#include "chrome/browser/glic/public/glic_invoke_options.h"
-#include "chrome/browser/glic/public/glic_keyed_service.h"
+#include "chrome/browser/glic/public/glic_provider_metrics.h"
+#include "chrome/browser/glic/selection/selection_overlay_invocation_helper.h"
+#include "chrome/browser/glic/selection/wiggle_detector.h"
+#include "chrome/browser/glic/selection/wiggle_detector_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/common/glic_enums.mojom-shared.h"
+#include "chrome/browser/selection/metrics_logger.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
+#include "ui/gfx/geometry/point_f.h"
 
 namespace glic {
 
 namespace {
 
-// Minimum distance in pixels required for a mouse move step to establish or
-// change movement direction.
-constexpr float kMinShakeDistance = 10.0f;
-// Required number of direction changes to trigger region capture.
-constexpr int kRequiredDirectionChanges = 4;
-// Maximum time allowed between direction changes before the shake detector
-// resets.
-constexpr base::TimeDelta kShakeTimeout = base::Milliseconds(1000);
+// How long after a count-only detection using glic counts as a follow-up.
+constexpr base::TimeDelta kFollowUpWindow = base::Seconds(10);
+
+constexpr base::FeatureParam<WiggleDetectorType>::Option kDetectorTypes[] = {
+    {WiggleDetectorType::kLegacyShake, "legacy_shake"},
+    {WiggleDetectorType::kLevel0, "level0"},
+    {WiggleDetectorType::kLevel1, "level1"},
+    {WiggleDetectorType::kLevel2, "level2"},
+    {WiggleDetectorType::kLevel3, "level3"},
+};
+
+// The detector that triggers region capture.
+const base::FeatureParam<WiggleDetectorType> kGlicShakeTriggerDetector{
+    &features::kGlicShakeTrigger, "detector", WiggleDetectorType::kLegacyShake,
+    &kDetectorTypes};
+
+// Finch can override each value of the build's timing.
+WiggleTiming GetWiggleTiming() {
+  WiggleTiming timing = GetDefaultWiggleTiming();
+  const base::Feature& feature = features::kGlicShakeTrigger;
+  timing.cooldown = base::GetFieldTrialParamByFeatureAsTimeDelta(
+      feature, "cooldown", timing.cooldown);
+  timing.ignore_after_click = base::GetFieldTrialParamByFeatureAsTimeDelta(
+      feature, "ignore_after_click", timing.ignore_after_click);
+  timing.pause_threshold = base::GetFieldTrialParamByFeatureAsTimeDelta(
+      feature, "pause_threshold", timing.pause_threshold);
+  timing.ignore_after_pause = base::GetFieldTrialParamByFeatureAsTimeDelta(
+      feature, "ignore_after_pause", timing.ignore_after_pause);
+  return timing;
+}
+
+bool IsDragging(const blink::WebMouseEvent& mouse_event) {
+  constexpr int kMouseButtonsDown = blink::WebInputEvent::kLeftButtonDown |
+                                    blink::WebInputEvent::kMiddleButtonDown |
+                                    blink::WebInputEvent::kRightButtonDown |
+                                    blink::WebInputEvent::kBackButtonDown |
+                                    blink::WebInputEvent::kForwardButtonDown;
+  return mouse_event.GetModifiers() & kMouseButtonsDown;
+}
+
+WiggleDetectorType GetTriggerDetectorType() {
+  WiggleDetectorType type = kGlicShakeTriggerDetector.Get();
+  // Finch can pick a detector this build doesn't have, e.g. a non-branded
+  // build signed in to a Google account.
+  if (!std::ranges::contains(GetAvailableWiggleDetectorTypes(), type)) {
+    return WiggleDetectorType::kLegacyShake;
+  }
+  return type;
+}
+
+base::span<const WiggleDetectorType> GetCountOnlyDetectorTypes() {
+  if (!base::FeatureList::IsEnabled(features::kGlicShakeTrigger) ||
+      !features::kGlicShakeTriggerShouldCount.Get()) {
+    return {};
+  }
+  return GetAvailableWiggleDetectorTypes();
+}
+
+std::string_view GetDetectorTypeName(WiggleDetectorType type) {
+  switch (type) {
+    case WiggleDetectorType::kLegacyShake:
+      return "LegacyShake";
+    case WiggleDetectorType::kLevel0:
+      return "Level0";
+    case WiggleDetectorType::kLevel1:
+      return "Level1";
+    case WiggleDetectorType::kLevel2:
+      return "Level2";
+    case WiggleDetectorType::kLevel3:
+      return "Level3";
+  }
+}
+
+const void* const kActiveMouseMinuteTrackerKey = &kActiveMouseMinuteTrackerKey;
+
+// Tracks the last counted active mouse minute across all tabs in a profile.
+class ActiveMouseMinuteTracker : public base::SupportsUserData::Data {
+ public:
+  static void Record(Profile* profile,
+                     base::TimeTicks timestamp,
+                     const GlicMetricReporter& metric_reporter) {
+    if (!profile) {
+      return;
+    }
+    auto* tracker = static_cast<ActiveMouseMinuteTracker*>(
+        profile->GetUserData(kActiveMouseMinuteTrackerKey));
+    if (!tracker) {
+      auto new_tracker = std::make_unique<ActiveMouseMinuteTracker>();
+      tracker = new_tracker.get();
+      profile->SetUserData(kActiveMouseMinuteTrackerKey,
+                           std::move(new_tracker));
+    }
+    if (!tracker->minute_start_.is_null() &&
+        timestamp - tracker->minute_start_ < base::Minutes(1)) {
+      return;
+    }
+    tracker->minute_start_ = timestamp;
+    metric_reporter.RecordBoolean("Wiggle.ActiveMouseMinutes", true);
+  }
+
+ private:
+  base::TimeTicks minute_start_;
+};
 
 }  // namespace
+
+ShakeTrigger::Detector::Detector(WiggleDetectorType type)
+    : type(type), detector(CreateWiggleDetector(type)) {}
+ShakeTrigger::Detector::Detector(Detector&&) noexcept = default;
+ShakeTrigger::Detector& ShakeTrigger::Detector::operator=(Detector&&) noexcept =
+    default;
+ShakeTrigger::Detector::~Detector() = default;
+
+ShakeTrigger::PendingFollowUp::PendingFollowUp(WiggleDetectorType type)
+    : type(type) {}
+ShakeTrigger::PendingFollowUp::~PendingFollowUp() = default;
 
 ShakeTrigger::ShakeTrigger(content::WebContents* web_contents,
                            ShakeTriggerClient& client)
     : web_contents_(web_contents->GetWeakPtr()),
       client_(client),
-      glic_keyed_service_(GlicKeyedService::Get(
-          Profile::FromBrowserContext(web_contents->GetBrowserContext()))) {}
+      metric_reporter_(
+          Profile::FromBrowserContext(web_contents->GetBrowserContext())),
+      timing_(GetWiggleTiming()),
+      trigger_detector_(GetTriggerDetectorType()) {
+  for (WiggleDetectorType type : GetCountOnlyDetectorTypes()) {
+    count_only_detectors_.emplace_back(type);
+  }
+}
 
-ShakeTrigger::~ShakeTrigger() = default;
+ShakeTrigger::~ShakeTrigger() {
+  for (const PendingFollowUp& pending : pending_follow_ups_) {
+    RecordFollowedUp(pending.type, false);
+  }
+}
 
 void ShakeTrigger::OnInputEvent(const blink::WebInputEvent& event) {
   switch (event.GetType()) {
     case blink::WebInputEvent::Type::kMouseMove:
       ProcessMouseMove(static_cast<const blink::WebMouseEvent&>(event));
       break;
+    case blink::WebInputEvent::Type::kMouseUp:
+      ResetDetectors();
+      // Updates the click deadline. However mouse move could have already
+      // bumped the deadline, hence std::max.
+      ignore_until_ = std::max(
+          ignore_until_, base::TimeTicks::Now() + timing_.ignore_after_click);
+      break;
     case blink::WebInputEvent::Type::kMouseDown:
     case blink::WebInputEvent::Type::kPointerDown:
     case blink::WebInputEvent::Type::kGestureTapDown:
     case blink::WebInputEvent::Type::kTouchStart:
-    case blink::WebInputEvent::Type::kMouseUp:
     case blink::WebInputEvent::Type::kPointerUp:
     case blink::WebInputEvent::Type::kPointerCancel:
     case blink::WebInputEvent::Type::kTouchEnd:
@@ -62,7 +197,7 @@ void ShakeTrigger::OnInputEvent(const blink::WebInputEvent& event) {
     case blink::WebInputEvent::Type::kKeyDown:
     case blink::WebInputEvent::Type::kGestureScrollBegin:
     case blink::WebInputEvent::Type::kMouseWheel:
-      Reset();
+      ResetDetectors();
       break;
     default:
       break;
@@ -70,7 +205,8 @@ void ShakeTrigger::OnInputEvent(const blink::WebInputEvent& event) {
 }
 
 bool ShakeTrigger::IsEnabled() const {
-  if (!base::FeatureList::IsEnabled(features::kGlicShakeTrigger)) {
+  if (!base::FeatureList::IsEnabled(features::kGlicShakeTrigger) ||
+      !features::kGlicShakeTriggerShouldTrigger.Get()) {
     return false;
   }
   if (!web_contents_) {
@@ -91,11 +227,23 @@ bool ShakeTrigger::IsEnabled() const {
   return true;
 }
 
+bool ShakeTrigger::ShouldObserveMouseMoves() const {
+  return IsCounting() || IsEnabled();
+}
+
+bool ShakeTrigger::IsCounting() const {
+  return !count_only_detectors_.empty();
+}
+
+void ShakeTrigger::OnFollowUpAction() {
+  for (const PendingFollowUp& pending : pending_follow_ups_) {
+    RecordFollowedUp(pending.type, true);
+  }
+  pending_follow_ups_.clear();
+}
+
 void ShakeTrigger::TriggerRegionCapture() {
   if (!client_->IsTextSelectionSharingEnabled() || !IsEnabled()) {
-    return;
-  }
-  if (!glic_keyed_service_) {
     return;
   }
   auto* tab_interface =
@@ -103,66 +251,90 @@ void ShakeTrigger::TriggerRegionCapture() {
   if (!tab_interface) {
     return;
   }
-  GlicInvokeOptions options(
-      Target(*tab_interface),
-      glic::mojom::InvocationSource::kCaptureRegionHotkey);
-  options.wait_for_panel_open = true;
-  glic_keyed_service_->Invoke(std::move(options));
+  InvokeSelectionOverlay(*tab_interface,
+                         ::selection::EntryPoint::kCursorWiggle);
 }
 
 void ShakeTrigger::ProcessMouseMove(const blink::WebMouseEvent& mouse_event) {
-  if (!IsEnabled()) {
-    return;
-  }
-  if (direction_change_count_ > 0 &&
-      (base::TimeTicks::Now() - last_direction_change_time_) > kShakeTimeout) {
-    Reset();
-  }
-
-  gfx::PointF current_pos = mouse_event.PositionInWidget();
-
-  if (!last_shake_point_.has_value()) {
-    last_shake_point_ = current_pos;
+  bool trigger_enabled = IsEnabled();
+  if (!trigger_enabled && count_only_detectors_.empty()) {
     return;
   }
 
-  gfx::Vector2dF delta = current_pos - *last_shake_point_;
-  float dist = delta.Length();
-  if (dist < kMinShakeDistance) {
+  base::TimeTicks now = base::TimeTicks::Now();
+  if (!count_only_detectors_.empty() && web_contents_) {
+    ActiveMouseMinuteTracker::Record(
+        Profile::FromBrowserContext(web_contents_->GetBrowserContext()), now,
+        metric_reporter_);
+  }
+  bool moved_after_pause = !last_move_time_.is_null() &&
+                           now - last_move_time_ >= timing_.pause_threshold;
+  last_move_time_ = now;
+
+  if (IsDragging(mouse_event)) {
+    ResetDetectors();
+    return;
+  }
+  if (moved_after_pause) {
+    ResetDetectors();
+    // Updates the mouse move deadline. However the mouse click might have
+    // already bumped the deadline, hence std::max.
+    ignore_until_ = std::max(ignore_until_, now + timing_.ignore_after_pause);
+  }
+  if (now < ignore_until_) {
     return;
   }
 
-  gfx::Vector2dF current_dir(delta.x() / dist, delta.y() / dist);
-
-  if (!last_shake_dir_.has_value()) {
-    last_shake_dir_ = current_dir;
-    last_shake_point_ = current_pos;
-    last_direction_change_time_ = base::TimeTicks::Now();
-    return;
-  }
-
-  float dot = last_shake_dir_->x() * current_dir.x() +
-              last_shake_dir_->y() * current_dir.y();
-  if (dot < -0.5f) {
-    direction_change_count_++;
-    last_shake_dir_ = current_dir;
-    last_shake_point_ = current_pos;
-    last_direction_change_time_ = base::TimeTicks::Now();
-
-    if (direction_change_count_ >= kRequiredDirectionChanges) {
-      Reset();
-      TriggerRegionCapture();
+  gfx::PointF position = mouse_event.PositionInWidget();
+  for (Detector& detector : count_only_detectors_) {
+    if (AddSample(detector, position, now)) {
+      RecordDetection(detector.type);
     }
-  } else {
-    last_shake_point_ = current_pos;
+  }
+  if (trigger_enabled && AddSample(trigger_detector_, position, now)) {
+    TriggerRegionCapture();
   }
 }
 
-void ShakeTrigger::Reset() {
-  last_shake_point_.reset();
-  last_shake_dir_.reset();
-  direction_change_count_ = 0;
-  last_direction_change_time_ = base::TimeTicks();
+bool ShakeTrigger::AddSample(Detector& detector,
+                             gfx::PointF position,
+                             base::TimeTicks timestamp) {
+  if (timestamp < detector.cooldown_end) {
+    return false;
+  }
+  if (!detector.detector->AddSample(position, timestamp)) {
+    return false;
+  }
+  detector.cooldown_end = timestamp + timing_.cooldown;
+  return true;
+}
+
+void ShakeTrigger::ResetDetectors() {
+  trigger_detector_.detector->Reset();
+  for (Detector& detector : count_only_detectors_) {
+    detector.detector->Reset();
+  }
+}
+
+void ShakeTrigger::RecordDetection(WiggleDetectorType type) {
+  metric_reporter_.RecordEnumeration("Wiggle.Detected", type);
+  // The trigger's own region capture would count as a follow-up.
+  if (IsEnabled()) {
+    return;
+  }
+  pending_follow_ups_.emplace_back(type).timer.Start(
+      FROM_HERE, kFollowUpWindow, this, &ShakeTrigger::OnFollowUpWindowExpired);
+}
+
+void ShakeTrigger::OnFollowUpWindowExpired() {
+  RecordFollowedUp(pending_follow_ups_.front().type, false);
+  pending_follow_ups_.pop_front();
+}
+
+void ShakeTrigger::RecordFollowedUp(WiggleDetectorType type, bool followed) {
+  metric_reporter_.RecordBoolean(
+      base::StrCat({"Wiggle.FollowedUp.", GetDetectorTypeName(type)}),
+      followed);
 }
 
 }  // namespace glic

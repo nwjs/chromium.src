@@ -5,6 +5,7 @@
 #include "google_apis/gaia/oauth2_access_token_manager.h"
 
 #include <memory>
+#include <optional>
 
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
@@ -16,6 +17,7 @@
 #include "base/rand_util.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "base/timer/elapsed_timer.h"
 #include "base/timer/timer.h"
 #include "base/types/expected.h"
 #include "google_apis/gaia/core_account_id.h"
@@ -182,6 +184,12 @@ class OAuth2AccessTokenManager::Fetcher : public OAuth2AccessTokenConsumer {
   std::string GetConsumerName() const override;
 
  private:
+  struct Latencies {
+    std::optional<base::TimeDelta> network;
+    std::optional<base::TimeDelta> backoff;
+    std::optional<base::TimeDelta> challenge_signing;
+  };
+
   Fetcher(OAuth2AccessTokenManager* oauth2_access_token_manager,
           const CoreAccountId& account_id,
           scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
@@ -201,10 +209,15 @@ class OAuth2AccessTokenManager::Fetcher : public OAuth2AccessTokenConsumer {
   // and false otherwise.
   bool RetryIfPossible(const GoogleServiceAuthError& error);
 
-  // Records the latency of the current fetch attempt, measured from the last
-  // call to `Start()`. Must only be called while `fetcher_` is set, which
-  // guarantees that `Start()` was called.
+  // Records the latency of the current fetch attempt (measured from the last
+  // call to `Start()`) and accumulates the attempt's sub-stage latencies. Must
+  // only be called while `fetcher_` is set, which guarantees that `Start()` was
+  // called.
   void RecordAttemptLatency(bool success);
+
+  // Records cumulative sub-stage latencies across all attempts when this
+  // `Fetcher` finishes.
+  void RecordCumulativeLatencies(bool success);
 
   const raw_ptr<OAuth2AccessTokenManager> oauth2_access_token_manager_;
   scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_;
@@ -220,6 +233,13 @@ class OAuth2AccessTokenManager::Fetcher : public OAuth2AccessTokenConsumer {
   // Time at which the current fetch attempt was started. Used to record the
   // latency of each individual attempt (retries are recorded separately).
   base::TimeTicks attempt_start_time_;
+
+  // Measures the current exponential backoff wait between attempts.
+  std::optional<base::ElapsedTimer> backoff_timer_;
+
+  // Cumulative sub-stage latencies across all attempts of this fetch. Each
+  // field is populated only if at least one corresponding sub-stage completed.
+  Latencies cumulative_latencies_;
 
   // Token binding challenge from the last server response or an empty string if
   // the response didn't contain any challenge.
@@ -281,6 +301,12 @@ OAuth2AccessTokenManager::Fetcher::~Fetcher() {
 }
 
 void OAuth2AccessTokenManager::Fetcher::Start() {
+  if (backoff_timer_.has_value()) {
+    cumulative_latencies_.backoff =
+        cumulative_latencies_.backoff.value_or(base::TimeDelta()) +
+        backoff_timer_->Elapsed();
+    backoff_timer_.reset();
+  }
   attempt_start_time_ = base::TimeTicks::Now();
   fetcher_ = oauth2_access_token_manager_->CreateAccessTokenFetcher(
       account_id_, url_loader_factory_, this, token_binding_challenge_);
@@ -326,6 +352,19 @@ void OAuth2AccessTokenManager::Fetcher::OnGetTokenFailure(
 }
 
 void OAuth2AccessTokenManager::Fetcher::RecordAttemptLatency(bool success) {
+  const OAuth2AccessTokenFetcher::Latencies attempt_latencies =
+      fetcher_->GetLatencies();
+  if (attempt_latencies.network.has_value()) {
+    cumulative_latencies_.network =
+        cumulative_latencies_.network.value_or(base::TimeDelta()) +
+        *attempt_latencies.network;
+  }
+  if (attempt_latencies.challenge_signing.has_value()) {
+    cumulative_latencies_.challenge_signing =
+        cumulative_latencies_.challenge_signing.value_or(base::TimeDelta()) +
+        *attempt_latencies.challenge_signing;
+  }
+
   // `fetcher_` is only set by `Start()`, right after `attempt_start_time_`, so
   // the start time is always set here.
   CHECK(!attempt_start_time_.is_null(), base::NotFatalUntil::M161);
@@ -341,6 +380,29 @@ void OAuth2AccessTokenManager::Fetcher::RecordAttemptLatency(bool success) {
   // Guard against recording the same attempt twice. `Start()` sets it again
   // for the next attempt.
   attempt_start_time_ = base::TimeTicks();
+}
+
+void OAuth2AccessTokenManager::Fetcher::RecordCumulativeLatencies(
+    bool success) {
+  if (cumulative_latencies_.network.has_value()) {
+    base::UmaHistogramMediumTimes(
+        success ? "Signin.AccessTokenFetch.Latency.Network.Success"
+                : "Signin.AccessTokenFetch.Latency.Network.Failure",
+        *cumulative_latencies_.network);
+  }
+  if (cumulative_latencies_.backoff.has_value()) {
+    base::UmaHistogramMediumTimes(
+        success ? "Signin.AccessTokenFetch.Latency.Backoff.Success"
+                : "Signin.AccessTokenFetch.Latency.Backoff.Failure",
+        *cumulative_latencies_.backoff);
+  }
+  if (cumulative_latencies_.challenge_signing.has_value()) {
+    base::UmaHistogramMediumTimes(
+        success ? "Signin.AccessTokenFetch.Latency.ChallengeSigning.Success"
+                : "Signin.AccessTokenFetch.Latency.ChallengeSigning.Failure",
+        *cumulative_latencies_.challenge_signing);
+  }
+  cumulative_latencies_ = {};
 }
 
 std::string OAuth2AccessTokenManager::Fetcher::GetConsumerName() const {
@@ -380,6 +442,7 @@ bool OAuth2AccessTokenManager::Fetcher::RetryIfPossible(
     UMA_HISTOGRAM_ENUMERATION("Signin.OAuth2TokenGetRetry", error.state(),
                               GoogleServiceAuthError::NUM_STATES);
     retry_timer_.Stop();
+    backoff_timer_.emplace();
     retry_timer_.Start(FROM_HERE, backoff, this,
                        &OAuth2AccessTokenManager::Fetcher::Start);
     return true;
@@ -391,6 +454,7 @@ bool OAuth2AccessTokenManager::Fetcher::RetryIfPossible(
 void OAuth2AccessTokenManager::Fetcher::InformFetchCompleted(
     base::expected<OAuth2AccessTokenConsumer::TokenResponse,
                    GoogleServiceAuthError> response) {
+  RecordCumulativeLatencies(/*success=*/response.has_value());
   oauth2_access_token_manager_->OnFetchComplete(client_id_, account_id_,
                                                 scopes_, response);
   // `this` might be deleted.

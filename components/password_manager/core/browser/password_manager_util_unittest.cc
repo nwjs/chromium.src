@@ -6,14 +6,18 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/containers/to_vector.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/gtest_util.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
@@ -38,10 +42,13 @@
 #include "components/password_manager/core/browser/mock_password_form_manager_for_ui.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_test_utils.h"
+#include "components/password_manager/core/browser/password_store/actionable_error.h"
 #include "components/password_manager/core/browser/password_store/mock_password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/password_form_converters.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
 #include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/stub_password_manager_client.h"
+#include "components/password_manager/core/browser/stub_password_manager_driver.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/testing_pref_service.h"
@@ -50,6 +57,9 @@
 #include "components/sync/test/test_sync_service.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "url/gurl.h"
+#include "url/origin.h"
+#include "url/scheme_host_port.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/device_info.h"
@@ -109,7 +119,26 @@ class MockPasswordManagerClient
               (),
               (const, override));
   MOCK_METHOD(syncer::SyncService*, GetSyncService, (), (const, override));
+  MOCK_METHOD(const GURL&, GetLastCommittedURL, (), (const, override));
+  MOCK_METHOD(bool, IsOffTheRecord, (), (const, override));
 };
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+    BUILDFLAG(IS_CHROMEOS)
+class TestPasswordManagerDriver
+    : public password_manager::StubPasswordManagerDriver {
+ public:
+  TestPasswordManagerDriver(const GURL& url, const url::Origin& origin)
+      : url_(url), origin_(origin) {}
+
+  const GURL& GetLastCommittedURL() const override { return url_; }
+  const url::Origin& GetLastCommittedOrigin() const override { return origin_; }
+
+ private:
+  GURL url_;
+  url::Origin origin_;
+};
+#endif
 
 PasswordForm GetTestAndroidCredential() {
   PasswordForm form;
@@ -140,6 +169,27 @@ PasswordForm GetTestProxyCredential() {
   form.username_value = kTestUsername;
   form.password_value = PasswordString(kTestPassword);
   return form;
+}
+
+StoredCredential MakeStoredCredential(
+    std::u16string username,
+    std::u16string password,
+    PasswordForm::Store store,
+    affiliations::MatchType match_type = affiliations::MatchType::kExact) {
+  StoredCredential credential;
+  credential.username_value = std::move(username);
+  credential.password_value = PasswordString(std::move(password));
+  credential.in_store = store;
+  credential.match_type = match_type;
+  return credential;
+}
+
+template <typename... Args>
+std::vector<StoredCredential> MakeMatches(Args&&... args) {
+  std::vector<StoredCredential> matches;
+  matches.reserve(sizeof...(args));
+  (matches.push_back(std::forward<Args>(args)), ...);
+  return matches;
 }
 
 }  // namespace
@@ -854,30 +904,41 @@ TEST_F(PasswordManagerUtilTest, IsAbleToSavePasswords_NotSyncing) {
 }
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-struct TrustedVaultErrorPreventsFromSavingTestCase {
+struct RecoverableErrorPreventsFromSavingTestCase {
   std::string name;
   // It might be that the credential is updated in both stores. In this case
   // `password_store_for_saving` will be the enum value with both bits set (the
   // account and the profile store bits). This approach replicates the
-  // behavior of `GetPasswordStoreForSaving`.
+  // behavior of `GetPasswordStoreForSaving()`.
   PasswordForm::Store password_store_for_saving;
   password_manager::ActionableError profile_store_error;
   password_manager::ActionableError account_store_error;
-  bool expected_result;
+  std::optional<password_manager::ActionableError> expected_error;
 };
 
-class PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest
-    : public testing::TestWithParam<
-          TrustedVaultErrorPreventsFromSavingTestCase> {
+class PasswordManagerUtilRecoverableErrorPreventsFromSavingTestBase
+    : public testing::Test {
  protected:
-  PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest() {
-    feature_list_.InitAndEnableFeature(
-        password_manager::features::kPasswordSaveInContextErrorResolution);
+  PasswordManagerUtilRecoverableErrorPreventsFromSavingTestBase() {
+    feature_list_.InitWithFeatures(
+        /*enabled_features=*/
+        {password_manager::features::kPasswordSaveInContextErrorResolution,
+         password_manager::features::
+             kPasswordSaveInContextPassphraseErrorResolution},
+        /*disabled_features=*/{});
     ON_CALL(client_, GetSyncService())
         .WillByDefault(testing::Return(&sync_service_));
+    mock_profile_store_ =
+        base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
+    mock_account_store_ =
+        base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
+    EXPECT_CALL(client_, GetProfilePasswordStore())
+        .WillRepeatedly(Return(mock_profile_store_.get()));
+    EXPECT_CALL(client_, GetAccountPasswordStore())
+        .WillRepeatedly(Return(mock_account_store_.get()));
     EnableSyncForTestAccount();
   }
-  ~PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest() override =
+  ~PasswordManagerUtilRecoverableErrorPreventsFromSavingTestBase() override =
       default;
 
   void EnableSyncForTestAccount() {
@@ -886,104 +947,141 @@ class PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest
         /*types=*/{syncer::UserSelectableType::kPasswords});
   }
 
+  std::unique_ptr<
+      testing::NiceMock<password_manager::MockPasswordFormManagerForUI>>
+  CreateFormManagerForStore(PasswordForm::Store store_for_saving) {
+    auto form_manager = std::make_unique<
+        testing::NiceMock<password_manager::MockPasswordFormManagerForUI>>();
+    EXPECT_CALL(*form_manager, GetPasswordStoreForSaving)
+        .WillRepeatedly(Return(store_for_saving));
+    EXPECT_CALL(*form_manager, GetPendingCredentials())
+        .WillRepeatedly(testing::ReturnRef(dummy_form_));
+    return form_manager;
+  }
+
   base::test::ScopedFeatureList feature_list_;
   syncer::TestSyncService sync_service_;
   MockPasswordManagerClient client_;
+  scoped_refptr<password_manager::MockPasswordStoreInterface>
+      mock_profile_store_;
+  scoped_refptr<password_manager::MockPasswordStoreInterface>
+      mock_account_store_;
+  PasswordForm dummy_form_;
 };
 
-TEST_P(PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest,
-       IsSavingBlockedByTrustedVaultError) {
-  const auto& test_case = GetParam();
+class PasswordManagerUtilRecoverableErrorPreventsFromSavingTest
+    : public PasswordManagerUtilRecoverableErrorPreventsFromSavingTestBase,
+      public testing::WithParamInterface<
+          RecoverableErrorPreventsFromSavingTestCase> {};
 
-  auto mock_profile_store =
-      base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
-  auto mock_account_store =
-      base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
+TEST_P(PasswordManagerUtilRecoverableErrorPreventsFromSavingTest,
+       GetRecoverableErrorBlockingPasswordSaving) {
+  const RecoverableErrorPreventsFromSavingTestCase& test_case = GetParam();
+  std::unique_ptr<
+      testing::NiceMock<password_manager::MockPasswordFormManagerForUI>>
+      form_manager =
+          CreateFormManagerForStore(test_case.password_store_for_saving);
 
-  EXPECT_CALL(client_, GetProfilePasswordStore())
-      .WillRepeatedly(Return(mock_profile_store.get()));
-  EXPECT_CALL(client_, GetAccountPasswordStore())
-      .WillRepeatedly(Return(mock_account_store.get()));
-
-  testing::NiceMock<password_manager::MockPasswordFormManagerForUI>
-      form_manager;
-  EXPECT_CALL(form_manager, GetPasswordStoreForSaving)
-      .WillRepeatedly(Return(test_case.password_store_for_saving));
-
-  PasswordForm dummy_form;
-  EXPECT_CALL(form_manager, GetPendingCredentials())
-      .WillRepeatedly(testing::ReturnRef(dummy_form));
-
-  EXPECT_CALL(*mock_profile_store, GetError())
+  EXPECT_CALL(*mock_profile_store_, GetError())
       .WillRepeatedly(Return(test_case.profile_store_error));
-  EXPECT_CALL(*mock_account_store, GetError())
+  EXPECT_CALL(*mock_account_store_, GetError())
       .WillRepeatedly(Return(test_case.account_store_error));
 
-  EXPECT_EQ(IsSavingBlockedByTrustedVaultError(&client_, &form_manager),
-            test_case.expected_result);
+  EXPECT_EQ(
+      GetRecoverableErrorBlockingPasswordSaving(&client_, form_manager.get()),
+      test_case.expected_error);
+  EXPECT_EQ(IsSavingBlockedByTrustedVaultError(&client_, form_manager.get()),
+            test_case.expected_error ==
+                password_manager::ActionableError::kTrustedVaultKeyNeeded);
 }
 
-const TrustedVaultErrorPreventsFromSavingTestCase
-    kTrustedVaultErrorPreventsFromSavingTestCases[] = {
+const RecoverableErrorPreventsFromSavingTestCase
+    kRecoverableErrorPreventsFromSavingTestCases[] = {
         {"NoError", PasswordForm::Store::kProfileStore,
          password_manager::ActionableError::kNoError,
-         password_manager::ActionableError::kNoError, false},
-        {"ProfileStoreBlocked", PasswordForm::Store::kProfileStore,
+         password_manager::ActionableError::kNoError, std::nullopt},
+        {"InactionableError", PasswordForm::Store::kProfileStore,
+         password_manager::ActionableError::kInactionable,
+         password_manager::ActionableError::kNoError, std::nullopt},
+        {"ProfileStoreBlockedByTrustedVault",
+         PasswordForm::Store::kProfileStore,
          password_manager::ActionableError::kTrustedVaultKeyNeeded,
-         password_manager::ActionableError::kNoError, true},
-        {"AccountStoreBlocked", PasswordForm::Store::kAccountStore,
          password_manager::ActionableError::kNoError,
-         password_manager::ActionableError::kTrustedVaultKeyNeeded, true},
-        {"BothStoresBlocked",
+         password_manager::ActionableError::kTrustedVaultKeyNeeded},
+        {"AccountStoreBlockedByTrustedVault",
+         PasswordForm::Store::kAccountStore,
+         password_manager::ActionableError::kNoError,
+         password_manager::ActionableError::kTrustedVaultKeyNeeded,
+         password_manager::ActionableError::kTrustedVaultKeyNeeded},
+        {"BothStoresBlockedByTrustedVault",
          PasswordForm::Store::kProfileStore |
              PasswordForm::Store::kAccountStore,
          password_manager::ActionableError::kTrustedVaultKeyNeeded,
-         password_manager::ActionableError::kTrustedVaultKeyNeeded, true},
-        {"OneStoreBlockedOtherStoreHasInactionableError",
+         password_manager::ActionableError::kTrustedVaultKeyNeeded,
+         password_manager::ActionableError::kTrustedVaultKeyNeeded},
+        {"TrustedVaultAndInactionableError",
          PasswordForm::Store::kProfileStore |
              PasswordForm::Store::kAccountStore,
          password_manager::ActionableError::kTrustedVaultKeyNeeded,
-         password_manager::ActionableError::kInactionable, false},
-    };
+         password_manager::ActionableError::kInactionable, std::nullopt},
+        {"ProfileStoreBlockedByPassphrase", PasswordForm::Store::kProfileStore,
+         password_manager::ActionableError::kNeedsPassphrase,
+         password_manager::ActionableError::kNoError,
+         password_manager::ActionableError::kNeedsPassphrase},
+        {"AccountStoreBlockedByPassphrase", PasswordForm::Store::kAccountStore,
+         password_manager::ActionableError::kNoError,
+         password_manager::ActionableError::kNeedsPassphrase,
+         password_manager::ActionableError::kNeedsPassphrase},
+        {"BothStoresBlockedByPassphrase",
+         PasswordForm::Store::kProfileStore |
+             PasswordForm::Store::kAccountStore,
+         password_manager::ActionableError::kNeedsPassphrase,
+         password_manager::ActionableError::kNeedsPassphrase,
+         password_manager::ActionableError::kNeedsPassphrase},
+        {"PassphraseAndInactionableError",
+         PasswordForm::Store::kProfileStore |
+             PasswordForm::Store::kAccountStore,
+         password_manager::ActionableError::kNeedsPassphrase,
+         password_manager::ActionableError::kInactionable, std::nullopt},
+};
 
 INSTANTIATE_TEST_SUITE_P(
     All,
-    PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest,
-    testing::ValuesIn(kTrustedVaultErrorPreventsFromSavingTestCases),
-    [](const testing::TestParamInfo<
-        TrustedVaultErrorPreventsFromSavingTestCase>& info) {
-      return info.param.name;
-    });
+    PasswordManagerUtilRecoverableErrorPreventsFromSavingTest,
+    testing::ValuesIn(kRecoverableErrorPreventsFromSavingTestCases),
+    [](const testing::TestParamInfo<RecoverableErrorPreventsFromSavingTestCase>&
+           info) { return info.param.name; });
 
-TEST_F(PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest,
-       IsSavingBlockedByTrustedVaultError_PasswordSyncDisabled) {
-  // Disable password sync.
+TEST_F(PasswordManagerUtilRecoverableErrorPreventsFromSavingTestBase,
+       PasswordSyncDisabled) {
   sync_service_.GetUserSettings()->SetSelectedTypes(
       /*sync_everything=*/false, /*types=*/{});
+  std::unique_ptr<
+      testing::NiceMock<password_manager::MockPasswordFormManagerForUI>>
+      form_manager =
+          CreateFormManagerForStore(PasswordForm::Store::kProfileStore);
 
-  auto mock_profile_store =
-      base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
-  EXPECT_CALL(client_, GetProfilePasswordStore())
-      .WillRepeatedly(Return(mock_profile_store.get()));
-
-  testing::NiceMock<password_manager::MockPasswordFormManagerForUI>
-      form_manager;
-  EXPECT_CALL(form_manager, GetPasswordStoreForSaving)
-      .WillRepeatedly(Return(PasswordForm::Store::kProfileStore));
-
-  PasswordForm dummy_form;
-  EXPECT_CALL(form_manager, GetPendingCredentials())
-      .WillRepeatedly(testing::ReturnRef(dummy_form));
-
-  EXPECT_CALL(*mock_profile_store, GetError())
+  EXPECT_CALL(*mock_profile_store_, GetError())
       .WillRepeatedly(
           Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_FALSE(
+      IsSavingBlockedByTrustedVaultError(&client_, form_manager.get()));
+  EXPECT_EQ(
+      GetRecoverableErrorBlockingPasswordSaving(&client_, form_manager.get()),
+      std::nullopt);
 
-  EXPECT_FALSE(IsSavingBlockedByTrustedVaultError(&client_, &form_manager));
+  EXPECT_CALL(*mock_profile_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kNeedsPassphrase));
+  EXPECT_FALSE(
+      IsSavingBlockedByTrustedVaultError(&client_, form_manager.get()));
+  EXPECT_EQ(
+      GetRecoverableErrorBlockingPasswordSaving(&client_, form_manager.get()),
+      std::nullopt);
 }
 
-TEST_F(PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest,
-       IsSavingBlockedByTrustedVaultError_LocalPasswordUpdate) {
+TEST_F(PasswordManagerUtilRecoverableErrorPreventsFromSavingTestBase,
+       LocalPasswordUpdate) {
   testing::NiceMock<password_manager::MockPasswordFormManagerForUI>
       form_manager;
   EXPECT_CALL(form_manager, IsPasswordUpdate()).WillRepeatedly(Return(true));
@@ -992,8 +1090,282 @@ TEST_F(PasswordManagerUtilTrustedVaultErrorPreventsFromSavingTest,
       .WillRepeatedly(Return(false));
 
   EXPECT_FALSE(IsSavingBlockedByTrustedVaultError(&client_, &form_manager));
+  EXPECT_EQ(GetRecoverableErrorBlockingPasswordSaving(&client_, &form_manager),
+            std::nullopt);
+}
+
+TEST_F(PasswordManagerUtilRecoverableErrorPreventsFromSavingTestBase,
+       NullFormManager) {
+  EXPECT_FALSE(
+      IsSavingBlockedByTrustedVaultError(&client_, /*form_manager=*/nullptr));
+  EXPECT_EQ(GetRecoverableErrorBlockingPasswordSaving(&client_,
+                                                      /*form_manager=*/nullptr),
+            std::nullopt);
+}
+
+TEST_F(PasswordManagerUtilRecoverableErrorPreventsFromSavingTestBase,
+       TrustedVaultFeatureDisabled) {
+  base::test::ScopedFeatureList disabled_feature_list;
+  disabled_feature_list.InitAndDisableFeature(
+      password_manager::features::kPasswordSaveInContextErrorResolution);
+
+  std::unique_ptr<
+      testing::NiceMock<password_manager::MockPasswordFormManagerForUI>>
+      single_store_form_manager =
+          CreateFormManagerForStore(PasswordForm::Store::kProfileStore);
+  EXPECT_CALL(*mock_profile_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_FALSE(IsSavingBlockedByTrustedVaultError(
+      &client_, single_store_form_manager.get()));
+  EXPECT_EQ(GetRecoverableErrorBlockingPasswordSaving(
+                &client_, single_store_form_manager.get()),
+            std::nullopt);
+
+  EXPECT_CALL(*mock_profile_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kNeedsPassphrase));
+  EXPECT_EQ(GetRecoverableErrorBlockingPasswordSaving(
+                &client_, single_store_form_manager.get()),
+            password_manager::ActionableError::kNeedsPassphrase);
+
+  std::unique_ptr<
+      testing::NiceMock<password_manager::MockPasswordFormManagerForUI>>
+      both_stores_form_manager =
+          CreateFormManagerForStore(PasswordForm::Store::kProfileStore |
+                                    PasswordForm::Store::kAccountStore);
+  EXPECT_CALL(*mock_profile_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_CALL(*mock_account_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kNeedsPassphrase));
+  EXPECT_EQ(GetRecoverableErrorBlockingPasswordSaving(
+                &client_, both_stores_form_manager.get()),
+            std::nullopt);
+}
+
+TEST_F(PasswordManagerUtilRecoverableErrorPreventsFromSavingTestBase,
+       PassphraseFeatureDisabled) {
+  base::test::ScopedFeatureList disabled_feature_list;
+  disabled_feature_list.InitAndDisableFeature(
+      password_manager::features::
+          kPasswordSaveInContextPassphraseErrorResolution);
+
+  std::unique_ptr<
+      testing::NiceMock<password_manager::MockPasswordFormManagerForUI>>
+      single_store_form_manager =
+          CreateFormManagerForStore(PasswordForm::Store::kProfileStore);
+  EXPECT_CALL(*mock_profile_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kNeedsPassphrase));
+  EXPECT_EQ(GetRecoverableErrorBlockingPasswordSaving(
+                &client_, single_store_form_manager.get()),
+            std::nullopt);
+
+  EXPECT_CALL(*mock_profile_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_TRUE(IsSavingBlockedByTrustedVaultError(
+      &client_, single_store_form_manager.get()));
+  EXPECT_EQ(GetRecoverableErrorBlockingPasswordSaving(
+                &client_, single_store_form_manager.get()),
+            password_manager::ActionableError::kTrustedVaultKeyNeeded);
+
+  std::unique_ptr<
+      testing::NiceMock<password_manager::MockPasswordFormManagerForUI>>
+      both_stores_form_manager =
+          CreateFormManagerForStore(PasswordForm::Store::kProfileStore |
+                                    PasswordForm::Store::kAccountStore);
+  EXPECT_CALL(*mock_profile_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kNeedsPassphrase));
+  EXPECT_CALL(*mock_account_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_FALSE(IsSavingBlockedByTrustedVaultError(
+      &client_, both_stores_form_manager.get()));
+  EXPECT_EQ(GetRecoverableErrorBlockingPasswordSaving(
+                &client_, both_stores_form_manager.get()),
+            std::nullopt);
+}
+
+TEST_F(PasswordManagerUtilRecoverableErrorPreventsFromSavingTestBase,
+       MixedTrustedVaultAndPassphraseErrorsTriggersDcheck) {
+  std::unique_ptr<
+      testing::NiceMock<password_manager::MockPasswordFormManagerForUI>>
+      form_manager =
+          CreateFormManagerForStore(PasswordForm::Store::kProfileStore |
+                                    PasswordForm::Store::kAccountStore);
+  EXPECT_CALL(*mock_profile_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_CALL(*mock_account_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kNeedsPassphrase));
+
+  EXPECT_DCHECK_DEATH(
+      GetRecoverableErrorBlockingPasswordSaving(&client_, form_manager.get()));
 }
 #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+    BUILDFLAG(IS_CHROMEOS)
+class ShouldShowTrustedVaultErrorInAutofillTest : public testing::Test {
+ protected:
+  ShouldShowTrustedVaultErrorInAutofillTest() {
+    feature_list_.InitAndEnableFeature(
+        password_manager::features::kPasswordSignInInContextErrorResolution);
+    ON_CALL(client_, GetLastCommittedURL)
+        .WillByDefault(testing::ReturnRef(test_url_));
+    ON_CALL(client_, IsOffTheRecord).WillByDefault(Return(false));
+    ON_CALL(client_, GetSyncService())
+        .WillByDefault(testing::Return(&sync_service_));
+    mock_profile_store_ =
+        base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
+    mock_account_store_ =
+        base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
+    ON_CALL(client_, GetProfilePasswordStore())
+        .WillByDefault(Return(mock_profile_store_.get()));
+    ON_CALL(client_, GetAccountPasswordStore())
+        .WillByDefault(Return(mock_account_store_.get()));
+  }
+
+  base::test::ScopedFeatureList feature_list_;
+  GURL test_url_{"https://example.com/login"};
+  syncer::TestSyncService sync_service_;
+  MockPasswordManagerClient client_;
+  scoped_refptr<password_manager::MockPasswordStoreInterface>
+      mock_profile_store_;
+  scoped_refptr<password_manager::MockPasswordStoreInterface>
+      mock_account_store_;
+};
+
+TEST_F(ShouldShowTrustedVaultErrorInAutofillTest, FeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      password_manager::features::kPasswordSignInInContextErrorResolution);
+
+  EXPECT_CALL(*mock_account_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_FALSE(ShouldShowTrustedVaultErrorInAutofill(&client_));
+}
+
+TEST_F(ShouldShowTrustedVaultErrorInAutofillTest, NullClient) {
+  EXPECT_FALSE(ShouldShowTrustedVaultErrorInAutofill(nullptr));
+}
+
+TEST_F(ShouldShowTrustedVaultErrorInAutofillTest, OffTheRecord) {
+  EXPECT_CALL(client_, IsOffTheRecord).WillRepeatedly(Return(true));
+  EXPECT_CALL(*mock_account_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_FALSE(ShouldShowTrustedVaultErrorInAutofill(&client_));
+}
+
+TEST_F(ShouldShowTrustedVaultErrorInAutofillTest, ExcludedUrls) {
+  EXPECT_CALL(*mock_account_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+
+  for (const char* url_str :
+       {"https://accounts.google.com/signin", "https://passwords.google.com/",
+        "https://www.google.com/", "chrome://password-manager"}) {
+    test_url_ = GURL(url_str);
+    EXPECT_FALSE(ShouldShowTrustedVaultErrorInAutofill(&client_))
+        << "Failed for URL: " << url_str;
+  }
+}
+
+TEST_F(ShouldShowTrustedVaultErrorInAutofillTest,
+       SuppressedOnEmbeddedGoogleSubframe) {
+  EXPECT_CALL(*mock_account_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+
+  TestPasswordManagerDriver driver(
+      GURL("https://accounts.google.com/signin"),
+      url::Origin::Create(GURL("https://accounts.google.com")));
+  EXPECT_FALSE(ShouldShowTrustedVaultErrorInAutofill(&client_, &driver));
+}
+
+TEST_F(ShouldShowTrustedVaultErrorInAutofillTest,
+       SuppressedOnOpaqueSubframeOrigin) {
+  EXPECT_CALL(*mock_account_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+
+  TestPasswordManagerDriver driver(GURL("about:blank"), url::Origin());
+  EXPECT_FALSE(ShouldShowTrustedVaultErrorInAutofill(&client_, &driver));
+}
+
+TEST_F(ShouldShowTrustedVaultErrorInAutofillTest,
+       AllowedOnSameOriginAboutBlankSubframe) {
+  EXPECT_CALL(*mock_account_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+
+  TestPasswordManagerDriver driver(
+      GURL("about:blank"), url::Origin::Create(GURL("https://example.com")));
+  EXPECT_TRUE(ShouldShowTrustedVaultErrorInAutofill(&client_, &driver));
+}
+
+TEST_F(ShouldShowTrustedVaultErrorInAutofillTest, AccountStoreError) {
+  EXPECT_CALL(*mock_account_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_CALL(*mock_profile_store_, GetError())
+      .WillRepeatedly(Return(password_manager::ActionableError::kNoError));
+  EXPECT_TRUE(ShouldShowTrustedVaultErrorInAutofill(&client_));
+}
+
+TEST_F(ShouldShowTrustedVaultErrorInAutofillTest, ProfileStoreError) {
+  EXPECT_CALL(*mock_account_store_, GetError())
+      .WillRepeatedly(Return(password_manager::ActionableError::kNoError));
+  EXPECT_CALL(*mock_profile_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_TRUE(ShouldShowTrustedVaultErrorInAutofill(&client_));
+}
+
+TEST_F(ShouldShowTrustedVaultErrorInAutofillTest, SyncServiceError) {
+  EXPECT_CALL(*mock_account_store_, GetError())
+      .WillRepeatedly(Return(password_manager::ActionableError::kNoError));
+  EXPECT_CALL(*mock_profile_store_, GetError())
+      .WillRepeatedly(Return(password_manager::ActionableError::kNoError));
+  sync_service_.GetUserSettings()->SetTrustedVaultKeyRequired(true);
+  EXPECT_TRUE(ShouldShowTrustedVaultErrorInAutofill(&client_));
+}
+
+TEST_F(ShouldShowTrustedVaultErrorInAutofillTest, NoError) {
+  EXPECT_CALL(*mock_account_store_, GetError())
+      .WillRepeatedly(Return(password_manager::ActionableError::kNoError));
+  EXPECT_CALL(*mock_profile_store_, GetError())
+      .WillRepeatedly(Return(password_manager::ActionableError::kNoError));
+  EXPECT_FALSE(ShouldShowTrustedVaultErrorInAutofill(&client_));
+}
+
+TEST_F(ShouldShowTrustedVaultErrorInAutofillTest, PasswordSyncDisabled) {
+  // Disable password sync.
+  sync_service_.GetUserSettings()->SetSelectedTypes(
+      /*sync_everything=*/false, /*types=*/{});
+
+  EXPECT_CALL(*mock_account_store_, GetError())
+      .WillRepeatedly(
+          Return(password_manager::ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_FALSE(ShouldShowTrustedVaultErrorInAutofill(&client_));
+}
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+        // BUILDFLAG(IS_CHROMEOS)
+
+#if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_LINUX) && \
+    !BUILDFLAG(IS_CHROMEOS)
+TEST(ShouldShowTrustedVaultErrorInAutofillTest, DisabledOnNonDesktopPlatforms) {
+  MockPasswordManagerClient client;
+  EXPECT_FALSE(ShouldShowTrustedVaultErrorInAutofill(&client));
+}
+#endif
 
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 class PasswordManagerUtilTrustedVaultErrorTest
@@ -1039,6 +1411,8 @@ TEST_F(PasswordManagerUtilTrustedVaultErrorTest,
           password_manager::features::
               kPasswordSaveInContextErrorResolutionMinGmsVersion.Get()));
   EXPECT_TRUE(IsSavingBlockedByTrustedVaultError(&mock_client_, nullptr));
+  EXPECT_EQ(GetRecoverableErrorBlockingPasswordSaving(&mock_client_, nullptr),
+            ActionableError::kTrustedVaultKeyNeeded);
 
   // Higher version should succeed.
   base::android::device_info::set_gms_version_code_for_test(
@@ -1047,6 +1421,8 @@ TEST_F(PasswordManagerUtilTrustedVaultErrorTest,
               kPasswordSaveInContextErrorResolutionMinGmsVersion.Get() +
           1000));
   EXPECT_TRUE(IsSavingBlockedByTrustedVaultError(&mock_client_, nullptr));
+  EXPECT_EQ(GetRecoverableErrorBlockingPasswordSaving(&mock_client_, nullptr),
+            ActionableError::kTrustedVaultKeyNeeded);
 
   // Lower version should fail.
   base::android::device_info::set_gms_version_code_for_test(
@@ -1055,10 +1431,14 @@ TEST_F(PasswordManagerUtilTrustedVaultErrorTest,
               kPasswordSaveInContextErrorResolutionMinGmsVersion.Get() -
           1));
   EXPECT_FALSE(IsSavingBlockedByTrustedVaultError(&mock_client_, nullptr));
+  EXPECT_EQ(GetRecoverableErrorBlockingPasswordSaving(&mock_client_, nullptr),
+            std::nullopt);
 
   // Invalid / non-integer version should fail.
   base::android::device_info::set_gms_version_code_for_test("invalid");
   EXPECT_FALSE(IsSavingBlockedByTrustedVaultError(&mock_client_, nullptr));
+  EXPECT_EQ(GetRecoverableErrorBlockingPasswordSaving(&mock_client_, nullptr),
+            std::nullopt);
 }
 #endif  // BUILDFLAG(IS_ANDROID)
 
@@ -1081,15 +1461,90 @@ TEST_F(PasswordManagerUtilTrustedVaultErrorTest,
 }
 
 TEST_F(PasswordManagerUtilTrustedVaultErrorTest,
+       GetRecoverableErrorBlockingPasswordSaving) {
+  EnableSyncForTestAccount();
+
+  auto account_store =
+      base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
+  EXPECT_CALL(mock_client_, GetAccountPasswordStore)
+      .WillRepeatedly(Return(account_store.get()));
+
+  EXPECT_CALL(*account_store, GetError)
+      .WillOnce(Return(ActionableError::kTrustedVaultKeyNeeded));
+  EXPECT_EQ(GetRecoverableErrorBlockingPasswordSaving(&mock_client_, nullptr),
+            ActionableError::kTrustedVaultKeyNeeded);
+
+  EXPECT_CALL(*account_store, GetError)
+      .WillOnce(Return(ActionableError::kSignInNeeded));
+  EXPECT_EQ(GetRecoverableErrorBlockingPasswordSaving(&mock_client_, nullptr),
+            std::nullopt);
+
+  EXPECT_CALL(*account_store, GetError)
+      .WillOnce(Return(ActionableError::kInactionable));
+  EXPECT_EQ(GetRecoverableErrorBlockingPasswordSaving(&mock_client_, nullptr),
+            std::nullopt);
+}
+
+TEST_F(PasswordManagerUtilTrustedVaultErrorTest,
        IsSavingBlockedByTrustedVaultErrorForLocalPasswordUpdate) {
   password_manager::MockPasswordFormManagerForUI form_manager;
-  EXPECT_CALL(form_manager, IsPasswordUpdate()).WillOnce(Return(true));
+  EXPECT_CALL(form_manager, IsPasswordUpdate()).WillRepeatedly(Return(true));
   EXPECT_CALL(form_manager,
               IsUpdateAffectingPasswordsStoredInTheGoogleAccount())
-      .WillOnce(Return(false));
+      .WillRepeatedly(Return(false));
 
   EXPECT_FALSE(
       IsSavingBlockedByTrustedVaultError(&mock_client_, &form_manager));
+  EXPECT_EQ(
+      GetRecoverableErrorBlockingPasswordSaving(&mock_client_, &form_manager),
+      std::nullopt);
+}
+
+TEST_F(PasswordManagerUtilTrustedVaultErrorTest,
+       IsSavingBlockedByTrustedVaultErrorForMatchingPasswordLocalEdit) {
+  EnableSyncForTestAccount();
+  auto account_store =
+      base::MakeRefCounted<password_manager::MockPasswordStoreInterface>();
+  EXPECT_CALL(mock_client_, GetAccountPasswordStore)
+      .WillRepeatedly(Return(account_store.get()));
+  EXPECT_CALL(*account_store, GetError)
+      .WillRepeatedly(Return(ActionableError::kTrustedVaultKeyNeeded));
+
+  PasswordForm pending;
+  pending.username_value = kTestUsername;
+  pending.password_value = PasswordString(kTestPassword);
+  pending.match_type = affiliations::MatchType::kExact;
+
+  std::vector<StoredCredential> matches = MakeMatches(MakeStoredCredential(
+      kTestUsername, kTestPassword, PasswordForm::Store::kProfileStore));
+
+  testing::NiceMock<password_manager::MockPasswordFormManagerForUI>
+      form_manager;
+  ON_CALL(form_manager, GetPendingCredentials())
+      .WillByDefault(testing::ReturnRef(pending));
+  ON_CALL(form_manager, GetBestMatches()).WillByDefault([&matches]() {
+    return base::span<const StoredCredential>(matches);
+  });
+
+  EXPECT_FALSE(
+      IsSavingBlockedByTrustedVaultError(&mock_client_, &form_manager));
+  EXPECT_EQ(
+      GetRecoverableErrorBlockingPasswordSaving(&mock_client_, &form_manager),
+      std::nullopt);
+
+  // Adding an account-store credential with the same password blocks saving
+  // even when the username is cleared.
+  pending.username_value.clear();
+  matches =
+      MakeMatches(MakeStoredCredential(u"", kTestPassword,
+                                       PasswordForm::Store::kProfileStore),
+                  MakeStoredCredential(kTestUsername, kTestPassword,
+                                       PasswordForm::Store::kAccountStore));
+
+  EXPECT_TRUE(IsSavingBlockedByTrustedVaultError(&mock_client_, &form_manager));
+  EXPECT_EQ(
+      GetRecoverableErrorBlockingPasswordSaving(&mock_client_, &form_manager),
+      ActionableError::kTrustedVaultKeyNeeded);
 }
 #endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 
@@ -1184,5 +1639,127 @@ TEST(PasswordManagerUtilBiometricPromoTest,
   EXPECT_TRUE(ShouldShowBiometricAuthenticationBeforeFillingPromo(&client));
 }
 #endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
+
+class IsLocalPasswordUpdateTest : public testing::Test {
+ protected:
+  IsLocalPasswordUpdateTest() {
+    pending_.username_value = kTestUsername;
+    pending_.password_value = PasswordString(kTestPassword);
+    ON_CALL(form_manager_, GetPendingCredentials())
+        .WillByDefault(testing::ReturnRef(pending_));
+    ON_CALL(form_manager_, GetBestMatches()).WillByDefault([this]() {
+      return base::span<const StoredCredential>(matches_);
+    });
+  }
+
+  PasswordForm pending_;
+  std::vector<StoredCredential> matches_;
+  testing::NiceMock<password_manager::MockPasswordFormManagerForUI>
+      form_manager_;
+};
+
+TEST_F(IsLocalPasswordUpdateTest, ReturnsFalseForNullFormManager) {
+  EXPECT_FALSE(IsLocalPasswordUpdate(nullptr));
+}
+
+TEST_F(IsLocalPasswordUpdateTest, ReturnsTrueForLocalPasswordUpdate) {
+  EXPECT_CALL(form_manager_, IsPasswordUpdate()).WillOnce(Return(true));
+  EXPECT_CALL(form_manager_,
+              IsUpdateAffectingPasswordsStoredInTheGoogleAccount())
+      .WillOnce(Return(false));
+
+  EXPECT_TRUE(IsLocalPasswordUpdate(&form_manager_));
+}
+
+TEST_F(IsLocalPasswordUpdateTest, ReturnsFalseForAccountPasswordUpdate) {
+  EXPECT_CALL(form_manager_, IsPasswordUpdate()).WillOnce(Return(true));
+  EXPECT_CALL(form_manager_,
+              IsUpdateAffectingPasswordsStoredInTheGoogleAccount())
+      .WillOnce(Return(true));
+
+  EXPECT_FALSE(IsLocalPasswordUpdate(&form_manager_));
+}
+
+TEST_F(IsLocalPasswordUpdateTest, ReturnsFalseWhenNoBestMatches) {
+  EXPECT_FALSE(IsLocalPasswordUpdate(&form_manager_));
+}
+
+TEST_F(IsLocalPasswordUpdateTest,
+       ReturnsTrueForExactLocalMatchWithSamePassword) {
+  matches_ = MakeMatches(MakeStoredCredential(
+      kTestUsername, kTestPassword, PasswordForm::Store::kProfileStore));
+
+  EXPECT_TRUE(IsLocalPasswordUpdate(&form_manager_));
+}
+
+TEST_F(IsLocalPasswordUpdateTest,
+       ReturnsFalseForDualStoreMatchWithSamePassword) {
+  matches_ = MakeMatches(MakeStoredCredential(
+      kTestUsername, kTestPassword,
+      PasswordForm::Store::kProfileStore | PasswordForm::Store::kAccountStore));
+
+  EXPECT_FALSE(IsLocalPasswordUpdate(&form_manager_));
+}
+
+TEST_F(IsLocalPasswordUpdateTest,
+       ReturnsFalseWhenExactAccountMatchHasDifferentPassword) {
+  matches_ =
+      MakeMatches(MakeStoredCredential(kTestUsername, kTestPassword,
+                                       PasswordForm::Store::kProfileStore),
+                  MakeStoredCredential(kTestUsername, u"old_password",
+                                       PasswordForm::Store::kAccountStore));
+
+  EXPECT_FALSE(IsLocalPasswordUpdate(&form_manager_));
+}
+
+TEST_F(IsLocalPasswordUpdateTest,
+       ReturnsFalseForLocalPslMatchWithDifferentPassword) {
+  matches_ = MakeMatches(MakeStoredCredential(
+      kTestUsername, u"old_password", PasswordForm::Store::kProfileStore,
+      affiliations::MatchType::kPSL));
+
+  EXPECT_FALSE(IsLocalPasswordUpdate(&form_manager_));
+}
+
+TEST_F(IsLocalPasswordUpdateTest,
+       ReturnsFalseWhenEmptyUsernameMatchesAccountCredentialByPassword) {
+  pending_.username_value.clear();
+  matches_ =
+      MakeMatches(MakeStoredCredential(u"", kTestPassword,
+                                       PasswordForm::Store::kProfileStore),
+                  MakeStoredCredential(kTestUsername, kTestPassword,
+                                       PasswordForm::Store::kAccountStore));
+
+  EXPECT_FALSE(IsLocalPasswordUpdate(&form_manager_));
+}
+
+TEST_F(IsLocalPasswordUpdateTest,
+       ReturnsFalseForChangeSubmissionWithPslAccountMatch) {
+  pending_.type = PasswordForm::Type::kChangeSubmission;
+  matches_ =
+      MakeMatches(MakeStoredCredential(kTestUsername, kTestPassword,
+                                       PasswordForm::Store::kProfileStore),
+                  MakeStoredCredential(kTestUsername, u"old_password",
+                                       PasswordForm::Store::kAccountStore,
+                                       affiliations::MatchType::kPSL));
+
+  EXPECT_FALSE(IsLocalPasswordUpdate(&form_manager_));
+}
+
+TEST_F(IsLocalPasswordUpdateTest, ReturnsFalseForFederatedCredential) {
+  pending_.federation_origin = url::SchemeHostPort(GURL(kTestFederationURL));
+  matches_ = MakeMatches(MakeStoredCredential(
+      kTestUsername, kTestPassword, PasswordForm::Store::kProfileStore));
+
+  EXPECT_FALSE(IsLocalPasswordUpdate(&form_manager_));
+}
+
+TEST_F(IsLocalPasswordUpdateTest, ReturnsFalseForGeneratedPassword) {
+  pending_.type = PasswordForm::Type::kGenerated;
+  matches_ = MakeMatches(MakeStoredCredential(
+      kTestUsername, kTestPassword, PasswordForm::Store::kProfileStore));
+
+  EXPECT_FALSE(IsLocalPasswordUpdate(&form_manager_));
+}
 
 }  // namespace password_manager_util

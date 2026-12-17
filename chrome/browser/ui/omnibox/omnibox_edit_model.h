@@ -95,6 +95,10 @@ class OmniboxEditModel {
     // Invoked when the icon used for the given match has been updated.
     virtual void OnMatchIconUpdated(size_t index) = 0;
 
+    // Invoked when the rich suggestion image for the given match has changed.
+    // Observers that do not support row-scoped updates refresh all contents.
+    virtual void OnMatchRichImageUpdated(size_t index);
+
     // Called when the results changed and the entire popup needs to be redrawn,
     // opened, or closed.
     virtual void OnContentsChanged() = 0;
@@ -381,6 +385,14 @@ class OmniboxEditModel {
   // Accepts the current temporary text as the user text.
   void AcceptTemporaryTextAsUserText();
 
+  // Appends the current inline autocompletion, if any, to the user text, so
+  // that it's kept as part of the draft. Used by the Full WebUI omnibox on
+  // blur, whose text lives in the edit model rather than in a native textfield
+  // that keeps showing the autocompletion like `OmniboxViewViews` does.
+  // TODO(b/529782249): Remove this if the Full WebUI omnibox no longer relies
+  // on the edit model.
+  void AcceptInlineAutocompletionAsUserText();
+
   // Clears the current keyword.
   void ClearKeyword();
 
@@ -393,6 +405,20 @@ class OmniboxEditModel {
 
   // Clears additional text.
   void ClearAdditionalText();
+
+  // When the omnibox shows user text without inline autocompletion or
+  // temporary text, moving the caret beyond the text end will accept additional
+  // text if available. E.g. '123| - abc.com/123' would replace the omnibox text
+  // with the match's `fill_into_edit` as user text and return true. Doesn't
+  // rerun autocomplete, so the popup and its selection don't change. Otherwise,
+  // returns false and does nothing.
+  bool AcceptAdditionalText();
+
+  // Sets `text` as the user text, stopping autocomplete so that the matches,
+  // and the popup's selection, don't change. Unlike `SetUserText()`, keeps the
+  // keyword mode and the current match. Used to accept additional text. Doesn't
+  // update the view's text.
+  void SetUserTextKeepingMatches(const std::u16string& text);
 
   // Called when the view is gaining focus.  |control_down| is whether the
   // control key is down (at the time we're gaining focus).
@@ -543,6 +569,15 @@ class OmniboxEditModel {
                          bool reset_to_default = false,
                          bool force_update_ui = false,
                          bool native_update = true);
+
+  // Selects no match, e.g. when the Full WebUI omnibox moves its selection off
+  // the matches to a button like "+", which also shows the typed text without
+  // the temporary text or inline autocompletion. Unlike selecting
+  // `OmniboxPopupSelection::kNoMatch` with `SetPopupSelection()`, this keeps
+  // keyword mode, and works without results.
+  // TODO(b/529782249): Remove this if the Full WebUI omnibox no longer relies
+  // on the edit model.
+  void ClearPopupSelection();
 
   // Returns true if popup selection is on the initial line, which is usually
   // the default match (except in the no-default-match case).
@@ -772,8 +807,8 @@ class OmniboxEditModel {
 
   // If focus_state_ does not match |state|, we update it and notify the
   // InstantController about the change (passing along the |reason| for the
-  // change). If the caret visibility changes, we call ApplyCaretVisibility() on
-  // the view.
+  // change). If the focus state or caret visibility changes, we call
+  // OnFocusChanged() or ApplyCaretVisibility() on the view.
   void SetFocusState(OmniboxFocusState state, OmniboxFocusChangeReason reason);
 
   // This is an event handler that notifies the popup view of match icon

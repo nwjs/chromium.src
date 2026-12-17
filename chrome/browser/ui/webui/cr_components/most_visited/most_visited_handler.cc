@@ -123,7 +123,8 @@ base::DictValue MostVisitedHandler::GetWebUIDataSourceDict() {
       {"linkDone", IDS_NTP_CUSTOM_LINKS_DONE},
       {"linkEditedMsg", IDS_NTP_CONFIRM_MSG_SHORTCUT_EDITED},
       {"linkRemove", IDS_NTP_CUSTOM_LINKS_REMOVE},
-      {"shortcutReorder", IDS_NTP_CUSTOM_LINKS_REORDER},
+      {"shortcutReorder", IDS_NTP_CUSTOM_LINKS_REARRANGE},
+      {"shortcutReorderTooltip", IDS_NTP_CUSTOM_LINKS_REARRANGE_TOOLTIP},
       {"shortcutReorderA11y", IDS_NTP_SHORTCUT_REORDER_A11Y},
       {"shortcutMovedA11y", IDS_NTP_SHORTCUT_MOVED_A11Y},
       {"linkRemoveA11y", IDS_NTP_MOST_VISITED_SITES_REMOVE},
@@ -247,11 +248,14 @@ void MostVisitedHandler::ReorderMostVisitedTile(
 }
 
 void MostVisitedHandler::UndoMostVisitedAutoRemoval() {
-  DisableShortcutsAutoRemoval(profile_);
-  // Set the pref to true to show the shortcuts.
-  profile_->GetPrefs()->SetBoolean(ntp_prefs::kNtpShortcutsVisible, true);
+  // Log before mutating preferences and avoid touching `this` afterwards in
+  // case a synchronous pref observer destroys this handler's WebContents.
   logger_->LogEvent(NTP_SHORTCUTS_AUTO_REMOVE_UNDO,
                     base::TimeDelta() /* unused */);
+  PrefService* prefs = profile_->GetPrefs();
+  DisableShortcutsAutoRemoval(profile_);
+  // Set the pref to true to show the shortcuts.
+  prefs->SetBoolean(ntp_prefs::kNtpShortcutsVisible, true);
 }
 
 void MostVisitedHandler::UndoMostVisitedTileAction(
@@ -552,6 +556,9 @@ bool MostVisitedHandler::MaybeRemoveStaleShortcuts() {
             prefs->SetBoolean(ntp_prefs::kNtpShortcutsVisible, false);
             prefs->SetBoolean(ntp_prefs::kNtpShortcutsAutoRemovalDisabled,
                               true);
+            if (!handler) {
+              return;
+            }
             handler->page_->OnMostVisitedTilesAutoRemoval();
             handler->logger_->LogEvent(NTP_SHORTCUTS_AUTO_REMOVE,
                                        base::TimeDelta());

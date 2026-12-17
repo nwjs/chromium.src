@@ -117,8 +117,7 @@ class OptimizationGuideKeyedService
 
   // optimization_guide::OptimizationGuideDecider implementation:
   void RegisterOptimizationTypes(
-      const std::vector<optimization_guide::proto::OptimizationType>&
-          optimization_types) override;
+      optimization_guide::OptimizationTypeSet optimization_types) override;
   void CanApplyOptimization(
       const GURL& url,
       optimization_guide::proto::OptimizationType optimization_type,
@@ -229,8 +228,7 @@ class OptimizationGuideKeyedService
   // were registered, this will just add the hint for later use.
   void AddHintWithMultipleOptimizationsForTesting(
       const GURL& url,
-      const std::vector<optimization_guide::proto::OptimizationType>&
-          optimization_types);
+      optimization_guide::OptimizationTypeSet optimization_types);
 
   // Adds hints for a URL with provided optimization types and metadata to the
   // optimization guide. For testing purposes only. This will flush any
@@ -264,7 +262,7 @@ class OptimizationGuideKeyedService
   // testing purposes only.
   void OverrideTargetModelForTesting(
       optimization_guide::proto::OptimizationTarget optimization_target,
-      std::optional<optimization_guide::ModelInfo> model_info);
+      std::optional<optimization_guide::ModelInfo> model_info) override;
 
   void SetModelQualityLogsUploaderServiceForTesting(
       std::unique_ptr<optimization_guide::ModelQualityLogsUploaderService>
@@ -366,8 +364,7 @@ class OptimizationGuideKeyedService
   // optimization_guide::NewOptimizationGuideDecider implementation:
   void CanApplyOptimizationOnDemand(
       const std::vector<GURL>& urls,
-      const base::flat_set<optimization_guide::proto::OptimizationType>&
-          optimization_types,
+      optimization_guide::OptimizationTypeSet optimization_types,
       optimization_guide::proto::RequestContext request_context,
       optimization_guide::OnDemandOptimizationGuideDecisionRepeatingCallback
           callback,

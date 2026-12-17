@@ -6,7 +6,9 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 
+#include "base/i18n/language_tag.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/autofill/ui/ui_util.h"
@@ -86,10 +88,10 @@ class SaveAddressBubbleControllerTest : public ::testing::Test {
  protected:
   content::WebContents* web_contents() { return web_contents_.get(); }
 
-  const std::string& app_locale() const {
+  const base::i18n::LanguageTag& app_locale() const {
     return g_browser_process->GetFeatures()
         ->application_locale_storage()
-        ->Get();
+        ->GetTag();
   }
 
  private:

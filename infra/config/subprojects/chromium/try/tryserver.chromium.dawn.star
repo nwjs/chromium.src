@@ -28,6 +28,8 @@ try_.defaults.set(
     execution_timeout = try_constants.DEFAULT_EXECUTION_TIMEOUT,
     experiments = {
         "chromium_tests.resultdb_module": 100,
+        "luci.buildbucket.run_in_turboci": 10,
+        "luci.buildbucket.run_in_turboci.grpc_client": 100,
     },
     service_account = gpu.try_.SERVICE_ACCOUNT,
     siso_keep_going = siso.KEEP_GOING,
@@ -122,6 +124,7 @@ shared_gpu.try_.linux_optional_builder(
         "ci/Dawn Linux x64 DEPS Builder",
         "ci/Dawn Linux x64 DEPS Release (Intel UHD 630)",
         "ci/Dawn Linux x64 DEPS Release (NVIDIA)",
+        "ci/Dawn Linux x64 DEPS Release (Software)",
     ],
     gn_args = "ci/Dawn Linux x64 DEPS Builder",
     cq_settings = try_.cq_settings(
@@ -178,6 +181,7 @@ shared_gpu.try_.win_optional_builder(
         "ci/Dawn Win10 x64 DEPS Builder",
         "ci/Dawn Win10 x64 DEPS Release (Intel)",
         "ci/Dawn Win10 x64 DEPS Release (NVIDIA)",
+        "ci/Dawn Win x64 DEPS Release (Software)",
     ],
     gn_args = "ci/Dawn Win10 x64 DEPS Builder",
     cq_settings = try_.cq_settings(
@@ -195,8 +199,8 @@ shared_gpu.try_.win_optional_builder(
     branch_selector = branches.selector.WINDOWS_BRANCHES,
     mirrors = [
         "ci/Dawn Win10 x86 DEPS Builder",
-        "ci/Dawn Win10 x86 DEPS Release (Intel)",
         "ci/Dawn Win10 x86 DEPS Release (NVIDIA)",
+        "ci/Dawn Win x86 DEPS Release (Software)",
     ],
     gn_args = "ci/Dawn Win10 x86 DEPS Builder",
     check_for_flakiness = False,
@@ -205,6 +209,23 @@ shared_gpu.try_.win_optional_builder(
     ),
     main_list_view = "try",
     max_concurrent_builds = 5,
+    test_presentation = resultdb.test_presentation(
+        grouping_keys = ["status", "v.test_suite", "v.gpu"],
+    ),
+)
+
+# Not part of dawn-try-win10-x86-rel due to capacity issues and relatively
+# low value provided by this configuration. See crbug.com/590504070.
+shared_gpu.try_.win_manual_builder(
+    name = "dawn-win-x86-intel-deps-rel",
+    branch_selector = branches.selector.WINDOWS_BRANCHES,
+    mirrors = [
+        "ci/Dawn Win10 x86 DEPS Builder",
+        "ci/Dawn Win10 x86 DEPS Release (Intel)",
+    ],
+    gn_args = "ci/Dawn Win10 x86 DEPS Builder",
+    check_for_flakiness = False,
+    main_list_view = "try",
     test_presentation = resultdb.test_presentation(
         grouping_keys = ["status", "v.test_suite", "v.gpu"],
     ),
@@ -328,6 +349,7 @@ shared_gpu.try_.linux_rate_limited_builder(
         "ci/Dawn Linux x64 Builder",
         "ci/Dawn Linux x64 Release (Intel UHD 630)",
         "ci/Dawn Linux x64 Release (NVIDIA)",
+        "ci/Dawn Linux x64 Release (Software)",
     ],
     gn_args = "ci/Dawn Linux x64 Builder",
     # Occasionally receives bursty CQ traffic from the Dawn repo, so increase
@@ -551,6 +573,7 @@ shared_gpu.try_.win_rate_limited_builder(
         "ci/Dawn Win10 x64 Builder",
         "ci/Dawn Win10 x64 Release (Intel)",
         "ci/Dawn Win10 x64 Release (NVIDIA)",
+        "ci/Dawn Win x64 Release (Software)",
     ],
     gn_args = "ci/Dawn Win10 x64 Builder",
     # Occasionally receives bursty CQ traffic from the Dawn repo, so increase
@@ -584,6 +607,7 @@ shared_gpu.try_.win_manual_builder(
         "ci/Dawn Win10 x86 Builder",
         "ci/Dawn Win10 x86 Release (Intel)",
         "ci/Dawn Win10 x86 Release (NVIDIA)",
+        "ci/Dawn Win x86 Release (Software)",
     ],
     gn_args = "ci/Dawn Win10 x86 Builder",
     test_presentation = resultdb.test_presentation(

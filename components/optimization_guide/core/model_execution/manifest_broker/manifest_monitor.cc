@@ -17,6 +17,7 @@
 #include "base/task/updateable_sequenced_task_runner.h"
 #include "base/trace_event/trace_event.h"
 #include "build/branding_buildflags.h"
+#include "components/optimization_guide/core/model_execution/manifest_broker/disk_space_status.h"
 #include "components/optimization_guide/core/model_execution/manifest_broker/manifest.h"
 #include "components/optimization_guide/core/model_execution/on_device_prefs.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
@@ -101,6 +102,9 @@ ManifestMonitor::ManifestMonitor(PrefService& local_state,
 
   delegate.GetFreeDiskSpace(base::BindOnce(
       &ManifestMonitor::OnDiskSpaceEvaluated, weak_ptr_factory_.GetWeakPtr()));
+  delegate.GetStagingFreeDiskSpace(
+      base::BindOnce(&ManifestMonitor::OnStagingDiskSpaceEvaluated,
+                     weak_ptr_factory_.GetWeakPtr()));
 }
 ManifestMonitor::~ManifestMonitor() {
   TRACE_EVENT("optimization_guide", "ManifestMonitor::~ManifestMonitor",
@@ -128,6 +132,18 @@ void ManifestMonitor::OnDiskSpaceEvaluated(
   OnInputsChanged();
 }
 
+void ManifestMonitor::OnStagingDiskSpaceEvaluated(
+    std::optional<base::ByteSize> free_space) {
+  TRACE_EVENT("optimization_guide",
+              "ManifestMonitor::OnStagingDiskSpaceEvaluated",
+              perfetto::Flow::FromPointer(this));
+  if (free_space.has_value()) {
+    base::UmaHistogramCounts10M(
+        "OptimizationGuide.OnDeviceModel.StagingFreeDiskSpace",
+        free_space->InMiB());
+  }
+}
+
 void ManifestMonitor::OnManifestReady(base::FilePath manifest_dir) {
   TRACE_EVENT("optimization_guide", "ManifestMonitor::OnManifestReady",
               perfetto::Flow::FromPointer(this));
@@ -138,7 +154,9 @@ void ManifestMonitor::OnManifestReady(base::FilePath manifest_dir) {
 void ManifestMonitor::OnInputsChanged() {
   TRACE_EVENT("optimization_guide", "ManifestMonitor::OnInputsChanged",
               perfetto::Flow::FromPointer(this));
-  if (!on_manifest_changed_) {
+  // Don't select a manifest (or complete `BrokerInit`) before perf class.
+  if (!on_manifest_changed_ ||
+      !performance_classifier_->IsPerformanceClassAvailable()) {
     return;
   }
   if (!IsAllowedByPolicy(*local_state_)) {
@@ -149,19 +167,16 @@ void ManifestMonitor::OnInputsChanged() {
     UseUninstallManifest(Manifest::UninstallReason::kDisallowedByUser);
     return;
   }
-  if (performance_classifier_->IsPerformanceClassAvailable() &&
-      !performance_classifier_->IsDeviceCapable()) {
+  if (!performance_classifier_->IsDeviceCapable()) {
     UseUninstallManifest(Manifest::UninstallReason::kDeviceNotCapable);
     return;
   }
   if (free_space_.has_value() &&
-      features::IsFreeDiskSpaceTooLowForOnDeviceModelInstall(*free_space_)) {
+      IsFreeDiskSpaceTooLowForOnDeviceModelInstall(*free_space_)) {
     UseUninstallManifest(Manifest::UninstallReason::kInsufficientDisk);
     return;
   }
-  if (!manifest_dir_ ||
-      !performance_classifier_->IsPerformanceClassAvailable() ||
-      !free_space_.has_value()) {
+  if (!manifest_dir_ || !free_space_.has_value()) {
     // We are not ready to load the manifest yet.
     return;
   }
@@ -219,16 +234,15 @@ std::vector<mojom::BrokerPropertyInfoPtr> ManifestMonitor::GetBrokerProperties()
   std::string disk_space_retain_string = "N/A";
   if (free_space_.has_value()) {
     base::ByteSize disk_space_install_required =
-        features::GetDiskSpaceRequiredForOnDeviceModelInstall();
+        kDiskSpaceRequiredForOnDeviceModelInstall;
     base::ByteSize disk_space_retain_required =
-        features::GetDiskSpaceRequiredForOnDeviceModelRetain();
+        kDiskSpaceRequiredForOnDeviceModelRetain;
     base::ByteSize disk_space_available = *free_space_;
 
     bool is_install_available =
-        features::IsFreeDiskSpaceSufficientForOnDeviceModelInstall(
-            *free_space_);
+        IsFreeDiskSpaceSufficientForOnDeviceModelInstall(*free_space_);
     bool is_retain_available =
-        !features::IsFreeDiskSpaceTooLowForOnDeviceModelInstall(*free_space_);
+        !IsFreeDiskSpaceTooLowForOnDeviceModelInstall(*free_space_);
 
     disk_space_install_string = base::StrCat(
         {is_install_available ? "true" : "false", " (",

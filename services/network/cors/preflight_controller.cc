@@ -7,10 +7,12 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/check.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
@@ -18,6 +20,7 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/string_util.h"
 #include "base/unguessable_token.h"
+#include "net/base/features.h"
 #include "net/base/isolation_info.h"
 #include "net/base/load_flags.h"
 #include "net/base/net_errors.h"
@@ -35,7 +38,6 @@
 #include "services/network/public/cpp/cors/cors.h"
 #include "services/network/public/cpp/cors/cors_error_status.h"
 #include "services/network/public/cpp/devtools_observer_util.h"
-#include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/header_util.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -69,13 +71,6 @@ std::optional<std::string> GetHeaderString(
   return headers->GetNormalizedHeader(header_name);
 }
 
-bool IsRevalidatingForHeadersCheck(const ResourceRequest& request) {
-  if (base::FeatureList::IsEnabled(features::kSafeRevalidation)) {
-    return false;
-  }
-  return request.is_revalidating;
-}
-
 // Algorithm step 3 of the CORS-preflight fetch,
 // https://fetch.spec.whatwg.org/#cors-preflight-fetch-0, that requires
 //  - CORS-safelisted request-headers excluded
@@ -83,14 +78,12 @@ bool IsRevalidatingForHeadersCheck(const ResourceRequest& request) {
 //  - sorted lexicographically
 //  - byte-lowercased
 std::string CreateAccessControlRequestHeadersHeader(
-    const net::HttpRequestHeaders& headers,
-    bool is_revalidating) {
+    const net::HttpRequestHeaders& headers) {
   // Exclude the forbidden headers because they may be added by the user
   // agent. They must be checked separately and rejected for
   // JavaScript-initiated requests.
   std::vector<std::string> filtered_headers =
-      CorsUnsafeNotForbiddenRequestHeaderNames(headers.GetHeaderVector(),
-                                               is_revalidating);
+      CorsUnsafeNotForbiddenRequestHeaderNames(headers.GetHeaderVector());
   if (filtered_headers.empty())
     return std::string();
 
@@ -132,8 +125,8 @@ std::unique_ptr<ResourceRequest> CreatePreflightRequest(
   preflight_request->headers.SetHeader(
       header_names::kAccessControlRequestMethod, request.method);
 
-  std::string request_headers = CreateAccessControlRequestHeadersHeader(
-      request.headers, IsRevalidatingForHeadersCheck(request));
+  std::string request_headers =
+      CreateAccessControlRequestHeadersHeader(request.headers);
   if (!request_headers.empty()) {
     preflight_request->headers.SetHeader(
         header_names::kAccessControlRequestHeaders, request_headers);
@@ -181,12 +174,20 @@ std::unique_ptr<ResourceRequest> CreatePreflightRequest(
       net::HttpRequestHeaders::kOrigin,
       (tainted ? url::Origin() : *request.request_initiator).Serialize());
 
-  // We normally set User-Agent down in the network stack, but the DevTools
-  // emulation override is applied on a higher level (renderer or browser),
-  // so copy User-Agent from the original request, if present.
+  // DevTools and embedder User-Agent overrides are applied above the network
+  // stack, so the preflight carries them explicitly. With
+  // AllowUserAgentHeaderFromScript enabled, a User-Agent in `request.headers`
+  // may come from script and must not reach the preflight, so the override is
+  // taken from `request.content_user_agent` instead.
   // TODO(caseq, morlovich): do the same for client hints.
-  std::optional<std::string> user_agent =
-      request.headers.GetHeader(net::HttpRequestHeaders::kUserAgent);
+  std::optional<std::string_view> user_agent;
+  if (base::FeatureList::IsEnabled(
+          net::features::kAllowUserAgentHeaderFromScript)) {
+    user_agent = request.content_user_agent;
+  } else {
+    user_agent =
+        request.headers.GetHeaderView(net::HttpRequestHeaders::kUserAgent);
+  }
   if (user_agent) {
     preflight_request->headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
                                          *user_agent);
@@ -321,8 +322,7 @@ std::optional<CorsErrorStatus> CheckPreflightResult(
     return status;
 
   return result.EnsureAllowedCrossOriginHeaders(
-      original_request.headers, IsRevalidatingForHeadersCheck(original_request),
-      non_wildcard_request_headers_support);
+      original_request.headers, non_wildcard_request_headers_support);
 }
 
 }  // namespace
@@ -484,13 +484,11 @@ class PreflightController::PreflightLoader final {
         result->HasAuthorizationCoveredByWildcard(original_request_.headers);
 
     if (!(original_request_.load_flags & net::LOAD_DISABLE_CACHE) &&
-        net_error == net::OK && !net::IsCertStatusError(head.cert_status)) {
-      if (!tainted_ || !base::FeatureList::IsEnabled(
-                           features::kCorsPreflightCacheKeyTaintedOrigin)) {
-        controller_->AppendToCache(*original_request_.request_initiator,
-                                   original_request_.url,
-                                   network_isolation_key_, std::move(result));
-      }
+        net_error == net::OK && !net::IsCertStatusError(head.cert_status) &&
+        !tainted_) {
+      controller_->AppendToCache(*original_request_.request_initiator,
+                                 original_request_.url, network_isolation_key_,
+                                 std::move(result));
     }
 
     weak_factory_.InvalidateWeakPtrs();
@@ -631,13 +629,10 @@ PreflightController::PerformPreflightCheck(
                 ? request.trusted_params->isolation_info.network_isolation_key()
                 : net::NetworkIsolationKey();
 
-  if (!RetrieveCacheFlags(request.load_flags) &&
-      (!tainted || !base::FeatureList::IsEnabled(
-                       features::kCorsPreflightCacheKeyTaintedOrigin)) &&
+  if (!RetrieveCacheFlags(request.load_flags) && !tainted &&
       cache_.CheckIfRequestCanSkipPreflight(
           request.request_initiator.value(), request.url, network_isolation_key,
-          request.credentials_mode, request.method, request.headers,
-          IsRevalidatingForHeadersCheck(request), net_log,
+          request.credentials_mode, request.method, request.headers, net_log,
           acam_preflight_spec_conformant)) {
     std::move(callback).Run(net::OK, std::nullopt, false);
     return nullptr;

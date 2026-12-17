@@ -10,9 +10,9 @@
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
 #include "base/metrics/histogram_functions.h"
+#include "build/build_config.h"
 #include "chrome/browser/glic/host/glic_theme_util.h"
 #include "chrome/browser/glic/host/guest_util.h"
-#include "chrome/browser/glic/public/features.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/guest_view/browser/guest_view_base.h"
@@ -33,17 +33,13 @@ namespace glic {
 
 namespace {
 
-// LINT.IfChange(WebViewAutoPlayProgress)
-enum class WebViewAutoPlayProgress {
-  kWebContentsObserverRegistered = 0,
-  kAutoPlayGrantedForPrimaryRFH = 1,
-  kAutoPlayGrantedForOtherRFH = 2,
-  kMaxValue = kAutoPlayGrantedForOtherRFH,
-};
-// LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:WebViewAutoPlayProgress)
-
 BASE_FEATURE(kGlicUpdateHiddenScreenInfo,
-             FEATURE_ENABLED_BY_DEFAULT_NON_ANDROID);
+#if BUILDFLAG(IS_ANDROID)
+             base::FEATURE_DISABLED_BY_DEFAULT
+#else
+             base::FEATURE_ENABLED_BY_DEFAULT
+#endif
+);
 
 bool HasEmptyScreenInfo(content::WebContents* contents) {
   if (!contents) {
@@ -111,9 +107,6 @@ void GrantAutoplayPermissions(content::NavigationHandle* navigation_handle) {
   DVLOG(1) << "Granted Glic AutoPlay for origin=\"" << origin
            << "\" at primary main RFH with url=\""
            << navigation_handle->GetURL() << "\"";
-  base::UmaHistogramEnumeration(
-      "Glic.Host.WebView.AutoPlay",
-      WebViewAutoPlayProgress::kAutoPlayGrantedForPrimaryRFH);
 }
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(GlicGuestObserver);
@@ -142,11 +135,19 @@ GlicGuestObserver::~GlicGuestObserver() = default;
 
 void GlicGuestObserver::RenderFrameCreated(
     content::RenderFrameHost* render_frame_host) {
+  if (!render_frame_host->GetParentOrOuterDocument() &&
+      !render_frame_host->IsInLifecycleState(
+          content::RenderFrameHost::LifecycleState::kPrerendering)) {
+    MarkProcessAsGlic(render_frame_host->GetProcess());
+  }
   MaybeSetBackgroundColor(render_frame_host);
 }
 
 void GlicGuestObserver::ReadyToCommitNavigation(
     content::NavigationHandle* navigation_handle) {
+  if (navigation_handle->IsInPrimaryMainFrame()) {
+    MarkProcessAsGlic(navigation_handle->GetRenderFrameHost()->GetProcess());
+  }
   GrantAutoplayPermissions(navigation_handle);
   MaybeEnableMojoJsBindings(navigation_handle);
   if (navigation_handle->IsInPrimaryMainFrame() &&

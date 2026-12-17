@@ -52,6 +52,7 @@ source_set("glic") {
     "host/context/glic_sharing_manager_provider.h",
     "host/context/glic_sharing_utils.h",
     "host/glic_annotation_manager.h",
+    "host/glic_cic_proxy_loader.h",
     "host/glic_cookie_synchronizer.h",
     "host/glic_drag_and_drop_util.cc",
     "host/glic_drag_and_drop_util.h",
@@ -91,8 +92,7 @@ source_set("glic") {
     "public/glic_passkeys.h",
     "public/glic_perf_traits_tracker.h",
     "public/glic_provider_latch_factory.h",
-    "public/glic_provider_metrics.cc",
-    "public/glic_provider_metrics.h",
+    "public/glic_provider_switch_notice.h",
     "public/glic_response_completion_cui_tracker.cc",
     "public/glic_response_completion_cui_tracker.h",
     "public/glic_side_panel_coordinator.cc",
@@ -108,6 +108,7 @@ source_set("glic") {
     "service/glic_instance_helper.h",
     "service/metrics/metrics_types.cc",
     "service/metrics/metrics_types.h",
+    "widget/browser_conditions.h",
   ]
   public_deps = [
     ":enum",
@@ -116,10 +117,12 @@ source_set("glic") {
     "//base",
     "//chrome/browser:shell_integration",
     "//chrome/browser/actor",
+    "//chrome/browser/actor:types",
     "//chrome/browser/actor/ui:states",
     "//chrome/browser/enterprise",
     "//chrome/browser/glic/public:features",
     "//chrome/browser/glic/public:provider",
+    "//chrome/browser/glic/public:provider_metrics",
     "//chrome/browser/glic/public:request_headers",
     "//chrome/browser/glic/resources:browser_resources",
     "//chrome/browser/glic/suggestions",
@@ -131,7 +134,6 @@ source_set("glic") {
     "//chrome/browser/ui/browser_window",
     "//components/actor/core:task_id",
     "//components/autofill/core/browser/integrators/actor:actor_form_filling_types",
-    "//components/browser_actuator/public/transport",
     "//components/content_extraction/content/browser",
     "//components/enterprise",
     "//components/favicon/core",
@@ -147,6 +149,7 @@ source_set("glic") {
     "//components/sharing_message/proto",
     "//components/signin/public/identity_manager",
     "//components/skills/public",
+    "//components/stream_transport/public",
     "//components/tabs:public",
     "//components/variations",
     "//content/public/browser",
@@ -176,6 +179,8 @@ source_set("glic") {
       "host/context/glic_focused_tab_manager.h",
       "public/glic_whats_new_invoke.h",
       "public/widget/glic_side_panel_coordinator_impl.h",
+      "selection/selection_context_sender.h",
+      "selection/selection_overlay_invocation_helper.h",
       "widget/glic_loading_placeholder_controller.h",
       "widget/glic_loading_placeholder_view.h",
       "widget/glic_view.h",
@@ -183,11 +188,13 @@ source_set("glic") {
     ]
 
     public_deps += [
+      ":selection_context",
       "//chrome/browser/glic/browser_ui:selection_widget_controller_delegate",
       "//chrome/browser/glic/resources:browser_resources",
       "//chrome/browser/glic/selection:shake_trigger",
       "//chrome/browser/optimization_guide",
       "//chrome/browser/pwc",
+      "//chrome/browser/selection",
       "//chrome/browser/themes",
       "//chrome/browser/ui/tabs:tab_strip_model_observer",
       "//chrome/browser/ui/tabs:tabs_public",
@@ -197,7 +204,6 @@ source_set("glic") {
 
     deps += [
       "//chrome/browser:primitives",
-      "//chrome/browser/actor:types",
       "//chrome/browser/ui/tabs",
     ]
   } else {  # is_android
@@ -209,7 +215,6 @@ source_set("glic") {
     ]
 
     deps += [
-      ":actor_types_for_migration",
       "//chrome/browser/android:tabs_public",
       "//chrome/browser/context_sharing/tab_bottom_sheet/android",
       "//chrome/browser/glic/android:jni_headers",
@@ -257,6 +262,7 @@ if (is_android) {
       "//chrome/browser/profiles/android:java",
       "//chrome/browser/tab:java",
       "//chrome/browser/tabmodel:java",
+      "//chrome/browser/ui/browser_window/public/android:browser_window_interface_java",
       "//chrome/browser/ui/browser_window/public/android:java",
       "//components/cached_flags:java",
       "//content/public/android:content_full_java",
@@ -299,6 +305,13 @@ if (is_android) {
       "//third_party/jni_zero:jni_zero_java",
     ]
   }
+}
+
+source_set("drive_picker_types") {
+  sources = [
+    "host/glic_drive_picker_types.cc",
+    "host/glic_drive_picker_types.h",
+  ]
 }
 
 source_set("enum") {
@@ -348,12 +361,19 @@ source_set("selection_context") {
 
 # Definitions used broadly internal to glic, but shouldn't be used externally.
 source_set("private_types") {
-  sources = [ "service/glic_ui_types.h" ]
-  public_deps = [ ":public_types" ]
+  visibility = [ ":*" ]
+  sources = [
+    "common/glic_instance_observer.h",
+    "service/glic_ui_types.h",
+  ]
+  public_deps = [
+    ":mojo_bindings",
+    ":public_types",
+    "//base",
+    "//components/actor/core:task_id",
+  ]
   deps = [
     ":enum",
-    ":mojo_bindings",
-    "//base",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/side_panel",
     "//chrome/browser/ui/tabs:tabs_public",
@@ -370,6 +390,8 @@ source_set("glic_metrics") {
     "service/metrics/glic_instance_metrics.h",
     "service/metrics/glic_metrics_session_manager.cc",
     "service/metrics/glic_metrics_session_manager.h",
+    "service/metrics/glic_structured_metrics_conversions.cc",
+    "service/metrics/glic_structured_metrics_conversions.h",
   ]
   public_deps = [ "//components/metrics/structured/buildflags" ]
   deps = [
@@ -403,6 +425,10 @@ source_set("provider_spec_impl") {
     ":glic",
     "//base",
     "//chrome/app:generated_resources",
+    "//chrome/browser/glic/gemini_enterprise",
+    "//chrome/browser/glic/gemini_enterprise:geic_enabling",
+    "//chrome/browser/glic/gemini_enterprise:guest_url",
+    "//chrome/browser/glic/gemini_enterprise:url_allowlist",
     "//chrome/browser/glic/public:features",
     "//chrome/browser/glic/public:provider",
     "//chrome/browser/glic/public:provider_features",
@@ -417,6 +443,11 @@ source_set("provider_spec_impl") {
     "//pdf:buildflags",
     "//url",
   ]
+  if (is_android) {
+    deps += [ "//components/guest_view/common" ]
+  } else {
+    deps += [ "//components/omnibox/common" ]
+  }
 }
 
 # TODO(b/430371855): This is the better target for resources only needed
@@ -485,6 +516,8 @@ source_set("impl") {
     "host/context/glic_empty_pinned_tab_manager.h",
     "host/context/glic_page_context_fetcher.cc",
     "host/context/glic_page_features_manager.cc",
+    "host/context/glic_pdf_content_analysis.cc",
+    "host/context/glic_pdf_content_analysis.h",
     "host/context/glic_pin_candidate_comparator.cc",
     "host/context/glic_pin_candidate_comparator.h",
     "host/context/glic_pinned_tab_manager_impl.cc",
@@ -502,15 +535,18 @@ source_set("impl") {
     "host/context/glic_tab_favicon_observer.cc",
     "host/context/glic_tab_favicon_observer.h",
     "host/glic_annotation_manager.cc",
+    "host/glic_assistant_switcher.cc",
+    "host/glic_assistant_switcher.h",
+    "host/glic_cic_proxy_loader.cc",
     "host/glic_client_data_storage.cc",
     "host/glic_client_data_storage.h",
     "host/glic_cookie_synchronizer.cc",
     "host/glic_cookie_synchronizer.h",
-    "host/glic_guest_actionable_mark_observer.cc",
-    "host/glic_guest_actionable_mark_observer.h",
     "host/glic_guest_navigation_throttle.cc",
     "host/glic_guest_observer.cc",
     "host/glic_guest_observer.h",
+    "host/glic_guest_page_load_metrics_observer.cc",
+    "host/glic_guest_page_load_metrics_observer.h",
     "host/glic_internals_page_handler.cc",
     "host/glic_internals_ui.cc",
     "host/glic_local_storage_migration.cc",
@@ -519,8 +555,6 @@ source_set("impl") {
     "host/glic_no_webview_contents_manager.h",
     "host/glic_overlay_ui.cc",
     "host/glic_page_handler.cc",
-    "host/glic_provider_change_relaunch.cc",
-    "host/glic_provider_change_relaunch.h",
     "host/glic_pwc_permission_delegate.cc",
     "host/glic_pwc_permission_delegate.h",
     "host/glic_pwc_policy_delegate.cc",
@@ -560,8 +594,12 @@ source_set("impl") {
     "public/glic_keyed_service_factory.cc",
     "public/glic_perf_traits_tracker.cc",
     "public/glic_provider_latch_factory.cc",
-    "service/glic_activity_manager.cc",
+    "public/glic_provider_switch_notice.cc",
+    "service/glic_activity_manager_impl.cc",
+    "service/glic_activity_manager_impl.h",
     "service/glic_activity_types.cc",
+    "service/glic_actuation_locality_tracker.cc",
+    "service/glic_actuation_locality_tracker.h",
     "service/glic_instance_coordinator_impl.cc",
     "service/glic_instance_coordinator_impl.h",
     "service/glic_instance_helper.cc",
@@ -571,6 +609,8 @@ source_set("impl") {
     "service/glic_instance_limit_calculator.h",
     "service/glic_invoke_handler.cc",
     "service/glic_invoke_handler.h",
+    "service/glic_invoke_preparation.cc",
+    "service/glic_invoke_preparation.h",
     "service/glic_invoke_task.cc",
     "service/glic_invoke_task.h",
     "service/glic_offscreen_rendering_controller.cc",
@@ -583,6 +623,8 @@ source_set("impl") {
     "service/glic_tab_group_utils.h",
     "service/glic_ui_embedder.h",
     "service/glic_ui_types.cc",
+    "service/glic_wayfinding_controller.cc",
+    "service/glic_wayfinding_controller.h",
     "service/legacy_glic_activity_manager.cc",
     "service/metrics/glic_instance_coordinator_metrics.cc",
     "service/metrics/glic_instance_coordinator_metrics.h",
@@ -591,7 +633,6 @@ source_set("impl") {
     "suggestions/caching_zero_state_suggestions_manager.cc",
     "suggestions/caching_zero_state_suggestions_manager.h",
     "widget/browser_conditions.cc",
-    "widget/browser_conditions.h",
     "widget/conversions.cc",
     "widget/conversions.h",
     "widget/web_contents_delegate_util.h",
@@ -602,31 +643,34 @@ source_set("impl") {
     "//chrome/browser/actor",
   ]
   deps = [
+    ":drive_picker_types",
     ":glic",
     ":glic_metrics",
     ":provider_spec_impl",
     ":selection_context",
+    "//base/i18n:language_tag",
     "//chrome/app:generated_resources",
-    "//chrome/app/vector_icons",
     "//chrome/browser:browser_process",
     "//chrome/browser:file_select_helper",
     "//chrome/browser:global_features",
     "//chrome/browser:primitives",
     "//chrome/browser:startup_data",
     "//chrome/browser/actor",
-    "//chrome/browser/actor/resources:grit",
     "//chrome/browser/actor/ui",
     "//chrome/browser/background/glic",
-    "//chrome/browser/browser_actuator/transport",
     "//chrome/browser/content_settings:content_settings_factory",
+    "//chrome/browser/enterprise",
     "//chrome/browser/feedback",
     "//chrome/browser/glic/actor",
     "//chrome/browser/glic/browser_ui",
+    "//chrome/browser/glic/browser_ui:modal",
     "//chrome/browser/glic/common",
     "//chrome/browser/glic/gemini_enterprise",
     "//chrome/browser/glic/gemini_enterprise:geic_enabling",
     "//chrome/browser/glic/gemini_enterprise:geic_fre",
     "//chrome/browser/glic/gemini_enterprise:geic_pref_names",
+    "//chrome/browser/glic/gemini_enterprise:guest_url",
+    "//chrome/browser/glic/gemini_enterprise:url_allowlist",
     "//chrome/browser/glic/media",
     "//chrome/browser/glic/public:request_headers",
     "//chrome/browser/glic/suggestions",
@@ -650,6 +694,7 @@ source_set("impl") {
     "//chrome/browser/skills",
     "//chrome/browser/skills:public",
     "//chrome/browser/skills:ui",
+    "//chrome/browser/stream_transport",
     "//chrome/browser/subscription_eligibility",
     "//chrome/browser/sync",
     "//chrome/browser/tab_list",
@@ -672,11 +717,11 @@ source_set("impl") {
     "//components/application_locale_storage",
     "//components/autofill/core/browser/integrators/actor:actor_form_filling_types",
     "//components/browser_actuator/public:feature_list",
-    "//components/browser_actuator/public/transport",
-    "//components/browser_actuator/public/transport:service",
     "//components/content_settings/core/browser",
     "//components/content_settings/core/common",
+    "//components/critical_actions/core/browser",
     "//components/enterprise",
+    "//components/enterprise/buildflags",
     "//components/favicon/content",
     "//components/feature_engagement/public:feature_constants",
     "//components/feedback",
@@ -693,6 +738,7 @@ source_set("impl") {
     "//components/optimization_guide/proto:optimization_guide_proto",
     "//components/origin_matcher",
     "//components/page_load_metrics/browser",
+    "//components/page_load_metrics/common:page_load_metrics_mojom",
     "//components/pdf/common:constants",
     "//components/pref_registry",
     "//components/prefs",
@@ -704,14 +750,16 @@ source_set("impl") {
     "//components/skills:features",
     "//components/skills/public",
     "//components/skills/public:mojo_bindings",
+    "//components/split_tabs",
     "//components/startup_metric_utils",
+    "//components/stream_transport/public",
+    "//components/stream_transport/public:service",
     "//components/subscription_eligibility:tier_names",
     "//components/sync_device_info",
     "//components/url_formatter",
     "//components/user_education/common",
     "//components/user_education/common:features",
     "//components/variations/service",
-    "//components/vector_icons",
     "//components/webui/chrome_urls",
     "//extensions/buildflags",
     "//net",
@@ -734,8 +782,6 @@ source_set("impl") {
     public_deps += [ "//chrome/browser/glic/selection" ]
     sources += [
       "common/view_scoped_registration_delegate_impl.cc",
-      "experimental_opt_in/glic_experimental_opt_in_dialog_view.cc",
-      "experimental_opt_in/glic_experimental_opt_in_dialog_view.h",
       "experimental_opt_in/glic_experimental_opt_in_ui_host_desktop.cc",
       "glic_selection_observer.cc",
       "glic_settings_util_desktop.cc",
@@ -745,8 +791,14 @@ source_set("impl") {
       "host/context/glic_focused_browser_manager_impl.h",
       "host/context/glic_focused_tab_manager.cc",
       "host/context/glic_focused_tab_manager.h",
+      "host/glic_drive_picker_account_util.cc",
+      "host/glic_drive_picker_account_util.h",
+      "host/glic_drive_picker_manager.cc",
+      "host/glic_drive_picker_manager.h",
       "host/glic_tools_desktop.cc",
       "public/glic_whats_new_invoke.cc",
+      "selection/selection_context_sender.cc",
+      "selection/selection_overlay_invocation_helper.cc",
       "widget/glic_floating_ui.cc",
       "widget/glic_floating_ui.h",
       "widget/glic_inactive_side_panel_ui.cc",
@@ -779,6 +831,7 @@ source_set("impl") {
       "//chrome/browser/ui:chrome_pages",
       "//chrome/browser/ui:scoped_tabbed_browser_displayer",
       "//chrome/browser/ui/browser_window",
+      "//chrome/browser/ui/interaction",
       "//chrome/browser/ui/side_panel",
       "//chrome/browser/ui/side_panel:side_panel_views_dependent",
       "//chrome/browser/ui/tabs:tab_strip",
@@ -786,6 +839,8 @@ source_set("impl") {
       "//chrome/browser/ui/toasts",
       "//chrome/browser/ui/user_education",
       "//chrome/browser/ui/views",
+      "//chrome/browser/ui/views/drive_picker_host",
+      "//chrome/browser/ui/views/drive_picker_host:mojo_bindings",
       "//chrome/browser/ui/views/frame:browser_view_header",
       "//chrome/browser/ui/views/frame:opaque_browser_frame_view_layout",
       "//chrome/browser/ui/views/frame/",
@@ -793,21 +848,30 @@ source_set("impl") {
       "//chrome/browser/ui/views/interaction",
       "//chrome/browser/ui/views/side_panel",
       "//chrome/browser/ui/views/tabs/glic",
+      "//chrome/browser/ui/waap:waap_utils",
+      "//chrome/browser/ui/waap:window_creation",
+      "//chrome/browser/ui/waap:window_metrics_manager",
       "//chrome/browser/ui/webui/ai_overlay_dialog",
+      "//chrome/browser/ui/webui/drive_picker_host:drive_picker_host_request",
       "//components/password_manager/core/browser/actor_login:common",
       "//components/strings",
       "//components/vector_icons",
       "//components/web_modal",
       "//extensions/browser",
+      "//ui/base/accelerators/global_accelerator_listener",
     ]
   } else {  # is_android
     sources += [
       "common/view_scoped_registration_delegate_android.cc",
       "experimental_opt_in/glic_experimental_opt_in_ui_host_android.cc",
       "experimental_opt_in/glic_experimental_opt_in_ui_host_android.h",
+      "experimental_triggering/glic_background_opt_in_notifier_android.cc",
+      "experimental_triggering/glic_background_opt_in_notifier_android.h",
       "glic_settings_util_android.cc",
       "host/context/favicon_impl/glic_tab_favicon_adapter_android.cc",
       "host/context/favicon_impl/glic_tab_favicon_adapter_android.h",
+      "widget/glic_co_browse_views.cc",
+      "widget/glic_co_browse_views.h",
       "widget/glic_floating_ui_android.cc",
       "widget/glic_floating_ui_android.h",
       "widget/glic_inactive_side_panel_ui_android.cc",
@@ -819,11 +883,11 @@ source_set("impl") {
     ]
 
     deps += [
-      ":actor_types_for_migration",
       "//chrome/browser/actor/android",
       "//chrome/browser/context_sharing/tab_bottom_sheet/android",
       "//chrome/browser/glic/android",
       "//chrome/browser/glic/browser_ui:impl",
+      "//chrome/browser/ui/android/tab_model",
       "//chrome/browser/ui/side_panel",
       "//chrome/browser/ui/side_panel/android",
       "//components/embedder_support/android:web_contents_delegate",
@@ -925,13 +989,25 @@ mojom("mojo_bindings") {
           mojom = "glic.mojom.ScreenshotCompressionQuality"
           cpp = "::page_content_annotations::ScreenshotOptions::ScreenshotCompressionQuality"
         },
+        {
+          mojom = "glic.mojom.DriveFileSelection"
+          cpp = "::glic::GlicDriveFileSelection"
+        },
+        {
+          mojom = "glic.mojom.DrivePickerErrorReason"
+          cpp = "::glic::GlicDrivePickerError"
+        },
       ]
       traits_headers = [
         "//components/page_content_annotations/content/page_context_fetcher.h",
+        "host/glic_drive_picker_types.h",
         "host/glic_mojom_traits.h",
       ]
       traits_sources = [ "host/glic_mojom_traits.cc" ]
-      traits_public_deps = [ "//components/page_content_annotations/content" ]
+      traits_public_deps = [
+        ":drive_picker_types",
+        "//components/page_content_annotations/content",
+      ]
     },
   ]
 }
@@ -947,13 +1023,18 @@ source_set("unit_tests") {
     "glic_settings_util_unittest.cc",
     "host/auth_controller_unittest.cc",
     "host/context/glic_sharing_utils_unittest.cc",
+    "host/glic_assistant_switcher_unittest.cc",
+    "host/glic_cic_proxy_loader_unittest.cc",
     "host/glic_client_data_storage_unittest.cc",
     "host/glic_guest_observer_unittest.cc",
+    "host/glic_guest_page_load_metrics_observer_unittest.cc",
     "host/glic_local_storage_migration_unittest.cc",
+    "host/glic_mojom_traits_unittest.cc",
     "host/glic_pwc_permission_delegate_unittest.cc",
     "host/glic_pwc_policy_delegate_unittest.cc",
     "host/glic_url_loader_throttle_unittest.cc",
     "host/glic_warming_scheduler_unittest.cc",
+    "host/glic_web_client_manager_unittest.cc",
     "host/glic_web_client_responsiveness_monitor_unittest.cc",
     "host/glic_web_contents_warming_pool_unittest.cc",
     "host/glic_zoom_controller_unittest.cc",
@@ -964,14 +1045,19 @@ source_set("unit_tests") {
     "public/glic_provider_change_unittest.cc",
     "public/glic_provider_latch_unittest.cc",
     "public/glic_provider_metrics_unittest.cc",
+    "public/glic_provider_switch_notice_unittest.cc",
     "selection/selection_context_unittest.cc",
+    "service/glic_actuation_locality_tracker_unittest.cc",
+    "service/glic_instance_coordinator_impl_unittest.cc",
     "service/glic_instance_impl_unittest.cc",
     "service/glic_invoke_handler_unittest.cc",
+    "service/glic_invoke_preparation_unittest.cc",
     "service/glic_invoke_task_unittest.cc",
     "service/metrics/glic_instance_metrics_unittest.cc",
     "suggestions/caching_zero_state_suggestions_manager_unittest.cc",
   ]
   deps = [
+    ":drive_picker_types",
     ":glic",
     ":glic_metrics",
     ":impl",
@@ -983,11 +1069,12 @@ source_set("unit_tests") {
     "//chrome/browser/actor/ui",
     "//chrome/browser/actor/ui:test_support",
     "//chrome/browser/background/glic",
-    "//chrome/browser/browser_actuator/transport",
     "//chrome/browser/content_settings:content_settings_factory",
     "//chrome/browser/glic/actor",
     "//chrome/browser/glic/browser_ui:unit_tests",
+    "//chrome/browser/glic/common",
     "//chrome/browser/glic/gemini_enterprise:geic_fre",
+    "//chrome/browser/glic/gemini_enterprise:guest_url",
     "//chrome/browser/glic/gemini_enterprise:unit_tests",
     "//chrome/browser/glic/suggestions:test_support",
     "//chrome/browser/glic/suggestions:unit_tests",
@@ -996,23 +1083,28 @@ source_set("unit_tests") {
     "//chrome/browser/prefs",
     "//chrome/browser/profiles:test_support",
     "//chrome/browser/pwc",
+    "//chrome/browser/stream_transport",
     "//chrome/browser/sync",
+    "//chrome/browser/tab_list:test_support",
     "//chrome/browser/ui:ui_features",
+    "//chrome/browser/ui/browser_window/test:test_support",
     "//chrome/test/base:chrome_render_view_host_test_harness",
     "//chrome/test/base:chrome_test_scoped_utils",
     "//chrome/test/base:testing_browser_process",
     "//components/actor/core:features",
     "//components/browser_actuator/public:feature_list",
-    "//components/browser_actuator/public/transport:payload_type_mapping",
-    "//components/browser_actuator/public/transport:service",
     "//components/content_settings/core/browser",
     "//components/content_settings/core/common",
+    "//components/enterprise/buildflags",
     "//components/keyed_service/content",
     "//components/metrics/structured:structured_events",
     "//components/metrics/structured/buildflags",
     "//components/optimization_guide/core",
     "//components/optimization_guide/proto:optimization_guide_proto",
     "//components/page_content_annotations/content",
+    "//components/page_load_metrics/browser",
+    "//components/page_load_metrics/common",
+    "//components/page_load_metrics/common:page_load_metrics_mojom",
     "//components/performance_manager/scenario_api:test_support",
     "//components/policy:generated",
     "//components/policy/core/common",
@@ -1024,11 +1116,20 @@ source_set("unit_tests") {
     "//components/signin/public/base",
     "//components/skills:features",
     "//components/skills/public",
+    "//components/split_tabs",
+    "//components/stream_transport/public:payload_type_mapping",
+    "//components/stream_transport/public:service",
+    "//components/sync_preferences:test_support",
     "//components/tabs:test_support",
     "//components/ukm:test_support",
+    "//content/test:test_support",
+    "//mojo/public/cpp/bindings",
+    "//mojo/public/cpp/test_support:test_utils",
     "//pdf:buildflags",
+    "//services/network:test_support",
     "//testing/gmock",
     "//testing/gtest",
+    "//third_party/blink/public/common:headers",
     "//url",
   ]
   if (!is_android) {
@@ -1042,13 +1143,17 @@ source_set("unit_tests") {
       "host/context/glic_share_image_handler_unittest.cc",
       "host/context/glic_tab_data_unittest.cc",
       "host/glic_cookie_synchronizer_unittest.cc",
+      "host/glic_drive_picker_account_util_unittest.cc",
+      "host/glic_drive_picker_manager_unittest.cc",
       "public/glic_context_menu_invocation_helper_unittest.cc",
       "public/glic_enabling_metrics_unittest.cc",
       "public/glic_whats_new_invoke_unittest.cc",
+      "selection/selection_context_sender_unittest.cc",
       "service/glic_activity_manager_unittest.cc",
       "service/glic_instance_helper_unittest.cc",
       "service/glic_instance_limit_calculator_unittest.cc",
       "service/glic_onboarding_tracker_unittest.cc",
+      "service/glic_wayfinding_controller_unittest.cc",
       "service/legacy_glic_activity_manager_unittest.cc",
       "service/metrics/glic_instance_coordinator_metrics_unittest.cc",
       "service/metrics/glic_invoke_metrics_unittest.cc",
@@ -1065,20 +1170,26 @@ source_set("unit_tests") {
       "//chrome/browser/notifications",
       "//chrome/browser/status_icons",
       "//chrome/browser/ui:browser_manager_service",
-      "//chrome/browser/ui/browser_window/test:test_support",
+      "//chrome/browser/ui/tabs:test_support",
+      "//chrome/browser/ui/views/drive_picker_host",
+      "//chrome/browser/ui/views/drive_picker_host:mojo_bindings",
       "//chrome/browser/ui/webui/browser_command",
+      "//chrome/browser/ui/webui/drive_picker_host:drive_picker_host_request",
       "//chrome/common:chrome_features",
       "//chrome/test/base:scoped_metrics_service",
       "//components/live_caption",
       "//components/live_caption:constants",
       "//components/metrics",
+      "//components/omnibox/common",
+      "//components/signin/public/base:test_support",
+      "//components/signin/public/identity_manager:test_support",
       "//components/skills:features",
       "//components/skills/public",
       "//components/skills/public:metrics",
       "//components/viz/common",
       "//components/web_modal:test_support",
-      "//content/test:test_support",
       "//ui/base",
+      "//ui/base:test_support",
       "//ui/compositor",
       "//ui/compositor:test_support",
     ]
@@ -1086,21 +1197,18 @@ source_set("unit_tests") {
     sources += [
       "android/background_actuation_capability_unittest.cc",
       "common/glic_tab_observer_android_unittest.cc",
+      "experimental_triggering/glic_background_opt_in_notifier_android_unittest.cc",
       "public/glic_enabling_native_fre_unittest.cc",
       "widget/glic_side_panel_ui_android_unittest.cc",
     ]
 
     deps += [
       "//chrome/browser/glic/android",
-      "//chrome/browser/glic/common",
       "//chrome/browser/ui/android/tab_model",
       "//chrome/browser/ui/android/tab_model:test_support",
-      "//chrome/browser/ui/browser_window/test:test_support",
       "//chrome/common:chrome_features",
-      "//chrome/test:test_support",
       "//components/prefs:test_support",
       "//components/signin/public/identity_manager:test_support",
-      "//content/test:test_support",
     ]
   }
   if (is_chromeos) {
@@ -1110,6 +1218,10 @@ source_set("unit_tests") {
       "//components/user_manager",
       "//components/user_manager:test_support",
     ]
+  }
+  if (enterprise_data_controls) {
+    deps +=
+        [ "//components/enterprise/data_controls/core/browser:test_support" ]
   }
 }
 
@@ -1130,9 +1242,11 @@ source_set("browser_tests") {
     "host/context/glic_delegating_sharing_manager_browsertest.cc",
     "host/context/glic_pinned_tab_manager_browsertest.cc",
     "host/glic_api_browsertest.cc",
+    "host/glic_api_bundle_resource_browsertest.cc",
     "host/glic_api_skills_browsertest.cc",
     "host/glic_api_zss_browsertest.cc",
     "host/glic_chrome_tools_browsertest.cc",
+    "host/glic_cic_proxy_browsertest.cc",
     "host/glic_drag_and_drop_browsertest.cc",
     "host/glic_file_picker_browsertest.cc",
     "host/glic_internals_browsertest.cc",
@@ -1140,9 +1254,12 @@ source_set("browser_tests") {
     "host/glic_overlay_browsertest.cc",
     "host/glic_paste_eligibility_browsertest.cc",
     "host/glic_permission_enforcement_browsertest.cc",
+    "host/glic_site_settings_browsertest.cc",
     "host/glic_start_benchmark_browsertest.cc",
     "host/glic_web_client_manager_browsertest.cc",
     "host/glic_web_contents_warming_pool_browsertest.cc",
+    "host/glic_web_drag_and_drop_browsertest.cc",
+    "service/glic_activity_manager_browsertest.cc",
     "service/glic_instance_coordinator_browsertest.cc",
     "service/glic_instance_helper_browsertest.cc",
     "service/glic_invoke_browsertest.cc",
@@ -1162,6 +1279,7 @@ source_set("browser_tests") {
     "//chrome/browser/actor:test_support",
     "//chrome/browser/actor/ui",
     "//chrome/browser/background/glic",
+    "//chrome/browser/content_settings:content_settings_factory",
     "//chrome/browser/contextual_tasks:ui",
     "//chrome/browser/glic/actor",
     "//chrome/browser/glic/actor:test_support",
@@ -1170,11 +1288,17 @@ source_set("browser_tests") {
     "//chrome/browser/glic/gemini_enterprise:browser_tests",
     "//chrome/browser/glic/gemini_enterprise:geic_enabling",
     "//chrome/browser/glic/gemini_enterprise:geic_pref_names",
+    "//chrome/browser/glic/public:provider_features",
     "//chrome/browser/glic/test_support",
+    "//chrome/browser/interstitials:test_support",
     "//chrome/browser/performance_manager",
     "//chrome/browser/permissions:test_support",
     "//chrome/browser/preloading",
     "//chrome/browser/profiles:profile",
+    "//chrome/browser/profiles:profile_test_util",
+    "//chrome/browser/sessions",
+    "//chrome/browser/signin:identity_test_support",
+    "//chrome/browser/signin:test_support",
     "//chrome/browser/skills",
     "//chrome/browser/skills:public",
     "//chrome/browser/sync",
@@ -1183,7 +1307,6 @@ source_set("browser_tests") {
     "//chrome/browser/ui/browser_window:create_browser_window",
     "//chrome/browser/ui/navigator",
     "//chrome/common:chrome_features",
-    "//chrome/test:test_support",
     "//chrome/test/base:browser_test_waiters",
     "//chrome/test/base:chrome_test_utils",
     "//chrome/test/base:drag_and_drop_test_utils",
@@ -1192,6 +1315,8 @@ source_set("browser_tests") {
     "//components/actor/core",
     "//components/actor/core:features",
     "//components/actor/public/mojom:mojo_bindings",
+    "//components/content_settings/core/browser",
+    "//components/content_settings/core/common",
     "//components/contextual_tasks/public:feature_list",
     "//components/critical_actions/core/browser",
     "//components/enterprise/buildflags",
@@ -1203,17 +1328,21 @@ source_set("browser_tests") {
     "//components/optimization_guide/content/browser:test_support",
     "//components/page_content_annotations/content",
     "//components/page_content_annotations/content:metrics",
+    "//components/policy/core/common:test_support",
     "//components/prefs",
     "//components/security_interstitials/content:security_interstitial_page",
     "//components/security_interstitials/core",
     "//components/send_tab_to_self",
     "//components/send_tab_to_self:test_support",
+    "//components/signin/public/identity_manager:test_support",
     "//components/skills:features",
     "//components/skills/public",
     "//components/sync_device_info:test_support",
     "//components/ukm:test_support",
+    "//components/zoom",
     "//content/test:test_support",
     "//pdf:buildflags",
+    "//services/device/public/cpp:test_support",
     "//third_party/blink/public/common:headers",
     "//ui/base/clipboard:clipboard_test_support",
     "//ui/gfx/geometry",
@@ -1232,6 +1361,7 @@ source_set("browser_tests") {
       "glic_settings_page_browsertest.cc",
       "glic_user_status_browsertest.cc",
       "host/context/glic_tab_data_browsertest.cc",
+      "host/glic_api_drive_picker_browsertest.cc",
       "host/glic_focus_browsertest.cc",
       "host/glic_guest_navigation_throttle_browsertest.cc",
       "host/glic_paste_policy_browsertest.cc",
@@ -1242,6 +1372,7 @@ source_set("browser_tests") {
       "public/glic_enabling_browsertest.cc",
       "public/glic_provider_change_browsertest.cc",
       "public/glic_provider_latch_browsertest.cc",
+      "public/glic_provider_switch_notice_browsertest.cc",
       "suggestions/contextual_cueing_service_browsertest.cc",
       "suggestions/glic_cue_target_browsertest.cc",
       "suggestions/recent_pages_collector_browsertest.cc",
@@ -1253,7 +1384,7 @@ source_set("browser_tests") {
     if (enterprise_cloud_content_analysis) {
       sources += [
         "host/glic_drag_and_drop_policy_browsertest.cc",
-        "host/glic_web_drag_and_drop_browsertest.cc",
+        "host/glic_pdf_content_analysis_browsertest.cc",
       ]
     }
     deps += [
@@ -1276,6 +1407,7 @@ source_set("browser_tests") {
       "//chrome/browser/glic/common",
       "//chrome/browser/glic/common:browser_tests",
       "//chrome/browser/glic/navigation_capture:browser_tests",
+      "//chrome/browser/glic/public:features",
       "//chrome/browser/glic/selection",
       "//chrome/browser/glic/selection:browser_tests",
       "//chrome/browser/glic/suggestions:impl",
@@ -1297,12 +1429,14 @@ source_set("browser_tests") {
       "//chrome/browser/ui/side_panel",
       "//chrome/browser/ui/side_panel:side_panel_views_dependent",
       "//chrome/browser/ui/toasts",
+      "//chrome/browser/ui/views/drive_picker_host",
+      "//chrome/browser/ui/views/drive_picker_host:mojo_bindings",
       "//chrome/browser/ui/views/frame:browser_view_header",
       "//chrome/browser/ui/views/glic",
       "//chrome/browser/ui/views/tabs:tab_strip",
       "//chrome/browser/ui/views/tabs/glic",
+      "//chrome/browser/ui/webui/drive_picker_host:drive_picker_host_request",
       "//chrome/common:constants",
-      "//chrome/test:test_support",
       "//components/enterprise/common/proto:dlp_policy_event_proto",
       "//components/enterprise/data_controls/content/browser",
       "//components/enterprise/data_controls/core/browser:test_support",
@@ -1317,6 +1451,7 @@ source_set("browser_tests") {
       "//extensions/browser",
       "//extensions/browser/api:extensions_api_client",
       "//net:test_support",
+      "//printing/buildflags",
       "//ui/base:ozone_buildflags",
       "//ui/events:test_support",
     ]
@@ -1336,15 +1471,22 @@ source_set("browser_tests") {
       "browser_ui/glic_nudge_controller_android_browsertest.cc",
     ]
     deps += [
+      "//chrome/app:generated_resources",
+      "//chrome/browser/android:tabs_public",
+      "//chrome/browser/enterprise/connectors/test:test_support",
       "//chrome/browser/glic/android",
       "//chrome/browser/glic/browser_ui",
       "//chrome/browser/glic/browser_ui:impl",
+      "//chrome/browser/policy:test_support",
       "//chrome/browser/ui/side_panel",
       "//chrome/browser/ui/side_panel/android",
       "//chrome/test:test_support_ui_android",
       "//chrome/test/data/webui/glic:generate_test_files",
       "//components/messages/android:test_support",
       "//components/page_content_annotations/content:metrics",
+      "//components/policy/core/common",
+      "//ui/android",
+      "//ui/base",
     ]
   }
 
@@ -1359,6 +1501,7 @@ source_set("browser_tests") {
   if (is_desktop_android) {
     sources +=
         [ "widget/glic_side_panel_coordinator_desktop_android_browsertest.cc" ]
+    deps += [ "//chrome/browser/ui/side_panel:side_panel_views_dependent" ]
   }
 
   if (use_ozone) {
@@ -1373,8 +1516,16 @@ source_set("browser_tests") {
   if (enable_pdf) {
     deps += [ "//chrome/browser/pdf:pdf_extension_test_utils" ]
   }
+  if (enterprise_data_controls) {
+    deps +=
+        [ "//components/enterprise/data_controls/core/browser:test_support" ]
+  }
 
   data_deps = [ "//chrome/test/data/webui/glic:generate_test_files" ]
+
+  if (!is_chromeos && !is_android) {
+    deps += [ "//chrome/test/base:fake_gaia_mixin" ]
+  }
 }
 
 if (!is_android) {
@@ -1453,7 +1604,6 @@ if (!is_android) {
       "//chrome/browser/ui/views/tabs/glic",
       "//chrome/browser/ui/zoom",
       "//chrome/common",
-      "//chrome/test:test_support",
       "//chrome/test/user_education:impl",
       "//components/autofill/core/browser/actor:test_support",
       "//components/optimization_guide/core",
@@ -1461,11 +1611,7 @@ if (!is_android) {
       "//ui/display:test_support",
     ]
     if (enable_pdf) {
-      deps += [
-        "//chrome/browser/pdf:pdf_extension_test_utils",
-        "//components/pdf/browser",
-        "//pdf:features",
-      ]
+      deps += [ "//chrome/browser/pdf:pdf_extension_test_utils" ]
     }
     if (use_ozone) {
       deps += [ "//ui/ozone" ]
@@ -1477,23 +1623,5 @@ if (!is_android) {
   group("internal_tests") {
     testonly = true
     deps = [ "e2e_test:glic_internal_e2e_interactive_ui_tests" ]
-  }
-}
-
-if (is_android) {
-  source_set("actor_types_for_migration") {
-    sources = [
-      "//chrome/browser/actor/actor_task_delegate.h",
-      "//components/actor/core/task_id.h",
-    ]
-    deps = [
-      "//base",
-      "//chrome/common:actor_webui_mojom",
-      "//components/autofill/core/browser/integrators/actor:actor_form_filling_types",
-      "//components/password_manager/core/browser/actor_login:common",
-      "//components/tabs:public",
-      "//ui/gfx",
-      "//url",
-    ]
   }
 }

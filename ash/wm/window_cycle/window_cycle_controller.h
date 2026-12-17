@@ -13,6 +13,7 @@
 #include "ash/wm/desks/desks_controller.h"
 #include "ash/wm/mru_window_tracker.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_registry_simple.h"
@@ -24,6 +25,10 @@ class Window;
 namespace ui {
 class LocatedEvent;
 }  // namespace ui
+
+namespace views {
+class Widget;
+}  // namespace views
 
 namespace ash {
 
@@ -40,7 +45,7 @@ class WindowCycleList;
 class ASH_EXPORT WindowCycleController : public SessionObserver,
                                          public DesksController::Observer {
  public:
-  using WindowList = std::vector<raw_ptr<aura::Window, VectorExperimental>>;
+  using WindowList = std::vector<raw_ptr<aura::Window, DanglingUntriaged>>;
 
   enum class WindowCyclingDirection { kForward, kBackward };
   enum class KeyboardNavDirection { kUp, kDown, kLeft, kRight, kInvalid };
@@ -184,6 +189,13 @@ class ASH_EXPORT WindowCycleController : public SessionObserver,
 
   void StopCycling();
 
+  // Takes the alt-tab `widget`, which the window cycle list has just closed,
+  // and deletes it in a later task.
+  void TakeClosedCycleUiWidget(std::unique_ptr<views::Widget> widget);
+
+  // Deletes `closed_cycle_ui_widget_`.
+  void DeleteClosedCycleUiWidget();
+
   void InitFromUserPrefs();
 
   // Triggers alt-tab UI updates when the alt-tab mode is updated in the active
@@ -197,14 +209,13 @@ class ASH_EXPORT WindowCycleController : public SessionObserver,
 
   std::unique_ptr<WindowCycleList> window_cycle_list_;
 
+  // The alt-tab widget after the window cycle list closed it, kept until it
+  // can be deleted outside of its own event handling.
+  std::unique_ptr<views::Widget> closed_cycle_ui_widget_;
+
   // Tracks the ID of the active desk container before window cycling starts. It
   // is used to determine whether a desk switch occurred when cycling ends.
   int active_desk_container_id_before_cycle_ = kShellWindowId_Invalid;
-
-  // Tracks what Window was active when starting to cycle and used to determine
-  // if the active Window changed in when ending cycling.
-  raw_ptr<aura::Window, DanglingUntriaged> active_window_before_window_cycle_ =
-      nullptr;
 
   // Non-null while actively cycling.
   std::unique_ptr<WindowCycleEventFilter> event_filter_;
@@ -221,6 +232,8 @@ class ASH_EXPORT WindowCycleController : public SessionObserver,
 
   base::ScopedObservation<DesksController, DesksController::Observer>
       desks_observation_{this};
+
+  base::WeakPtrFactory<WindowCycleController> weak_ptr_factory_{this};
 };
 
 }  // namespace ash

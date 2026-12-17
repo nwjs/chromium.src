@@ -5,6 +5,7 @@
 #ifndef COMPONENTS_CRASH_CORE_APP_CRASHPAD_H_
 #define COMPONENTS_CRASH_CORE_APP_CRASHPAD_H_
 
+#include <stddef.h>
 #include <stdint.h>
 #include <time.h>
 
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "build/build_config.h"
 #include "build/chromeos_buildflags.h"
@@ -279,9 +281,15 @@ void ProcessIntermediateDump(
 
 // Requests that the handler begin in-process uploading of any pending reports.
 void StartProcessingPendingReports();
+
+// Returns the number of crash reports pending upload without scanning
+// completed reports.
+size_t GetPendingReportCount();
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
+BASE_DECLARE_FEATURE(kAlwaysUse64BitCrashHandlerIfAvailable);
+
 // If a CrashReporterClient has enabled sanitization, this function specifies
 // regions of memory which are allowed to be collected by Crashpad.
 void AllowMemoryRange(void* begin, size_t size);
@@ -320,7 +328,7 @@ bool StartHandlerForClient(int fd, bool write_minidump_to_database);
 
 bool GetHandlerTrampoline(std::string* handler_trampoline,
                           std::string* handler_library);
-bool BuildEnvironmentWithApk(bool use_64_bit, std::vector<std::string>* result);
+std::vector<std::string> BuildEnvironmentWithApk(bool use_64_bit);
 #endif  // BUILDFLAG(IS_ANDROID)
 
 // The platform-specific portion of InitializeCrashpad(). On Windows, if

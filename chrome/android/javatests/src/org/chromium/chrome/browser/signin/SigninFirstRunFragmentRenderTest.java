@@ -5,11 +5,9 @@ package org.chromium.chrome.browser.signin;
 
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
-import static androidx.test.espresso.matcher.ViewMatchers.isCompletelyDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 
-import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
@@ -18,6 +16,7 @@ import static org.chromium.base.test.transit.ViewElement.displayingAtLeastOption
 import static org.chromium.base.test.transit.ViewFinder.waitForView;
 
 import android.content.res.Configuration;
+import android.os.Build.VERSION_CODES;
 
 import androidx.appcompat.app.AppCompatDelegate;
 import androidx.test.filters.MediumTest;
@@ -47,7 +46,6 @@ import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.base.test.util.RequiresRestart;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.firstrun.FirstRunPageDelegate;
@@ -76,7 +74,6 @@ import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.test.util.BlankUiTestActivity;
 import org.chromium.ui.test.util.DeviceRestriction;
 import org.chromium.ui.test.util.RenderTestRule;
-import org.chromium.ui.test.util.ViewUtils;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -209,7 +206,7 @@ public class SigninFirstRunFragmentRenderTest {
     @Test
     @MediumTest
     @Feature("RenderTest")
-    @RequiresRestart("https://crbug.com/583912406")
+    @DisableIf.Build(sdk_equals = VERSION_CODES.BAKLAVA, message = "https://crbug.com/583912406")
     public void testFragmentRotationToLandscapeWithAccount() throws IOException {
         mSigninTestRule.addAccount(TestAccounts.ACCOUNT1);
         launchActivityWithFragment(Configuration.ORIENTATION_PORTRAIT);
@@ -226,15 +223,14 @@ public class SigninFirstRunFragmentRenderTest {
     @Test
     @MediumTest
     @Feature("RenderTest")
-    @RequiresRestart("https://crbug.com/583912406")
+    @DisableIf.Build(sdk_equals = VERSION_CODES.BAKLAVA, message = "https://crbug.com/583912406")
     public void testFragmentRotationToPortraitWithAccount() throws IOException {
         mSigninTestRule.addAccount(TestAccounts.ACCOUNT1);
         launchActivityWithFragment(Configuration.ORIENTATION_LANDSCAPE);
 
         ActivityTestUtils.rotateActivityToOrientation(
                 mActivityTestRule.getActivity(), Configuration.ORIENTATION_PORTRAIT);
-        ViewUtils.onViewWaiting(
-                allOf(withId(R.id.account_text_secondary), isCompletelyDisplayed()));
+        waitForView(withId(R.id.account_text_secondary), displayingAtLeastOption(100));
         mRenderTestRule.render(
                 mActivityTestRule.getActivity().findViewById(android.R.id.content),
                 "signin_first_run_fragment_with_account_portrait");

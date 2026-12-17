@@ -72,11 +72,7 @@ build_webui_tests("build") {
     files += [ "system_dialog_test.ts" ]
   }
 
-  ts_definitions = [
-    "//tools/typescript/definitions/chrome_event.d.ts",
-    "//tools/typescript/definitions/mime_handler_private.d.ts",
-    "//tools/typescript/definitions/pending.d.ts",
-  ]
+  ts_definitions = [ "//tools/typescript/definitions/pending.d.ts" ]
 
   ts_path_mappings = [
     "chrome://print/pdf/*|" +
@@ -91,7 +87,6 @@ build_webui_tests("build") {
     "//chrome/browser/resources/pdf:build_ts",
     "//chrome/browser/resources/print_preview:build_ts",
     "//third_party/lit/v3_0:build_ts",
-    "//third_party/polymer/v3_0:library",
     "//ui/webui/resources/cr_elements:build_ts",
     "//ui/webui/resources/js:build_ts",
   ]

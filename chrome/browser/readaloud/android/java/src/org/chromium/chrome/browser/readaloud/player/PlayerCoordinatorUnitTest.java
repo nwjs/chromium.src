@@ -7,6 +7,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyBoolean;
+import static org.mockito.Mockito.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.never;
@@ -19,17 +21,20 @@ import android.widget.FrameLayout;
 
 import androidx.appcompat.app.AppCompatActivity;
 
+import org.jni_zero.JniRawPtr;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 
+import org.chromium.base.Callback;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
@@ -37,6 +42,8 @@ import org.chromium.chrome.browser.browser_controls.BottomControlsStacker;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.layouts.LayoutManager;
+import org.chromium.chrome.browser.layouts.scene_layer.SceneLayer;
+import org.chromium.chrome.browser.layouts.scene_layer.SceneLayerJni;
 import org.chromium.chrome.browser.readaloud.ReadAloudMiniPlayerSceneLayer;
 import org.chromium.chrome.browser.readaloud.ReadAloudMiniPlayerSceneLayerJni;
 import org.chromium.chrome.browser.readaloud.ReadAloudPrefs;
@@ -52,12 +59,17 @@ import org.chromium.chrome.modules.readaloud.PlaybackListener;
 import org.chromium.chrome.modules.readaloud.Player;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.prefs.PrefService;
+import org.chromium.ui.modaldialog.DialogDismissalCause;
+import org.chromium.ui.modaldialog.ModalDialogManager;
+import org.chromium.ui.modaldialog.ModalDialogProperties;
+import org.chromium.ui.modelutil.PropertyModel;
 
 /** Unit tests for {@link PlayerCoordinator}. */
 @DisableFeatures({ChromeFeatureList.FEED_AUDIO_OVERVIEWS})
 @RunWith(BaseRobolectricTestRunner.class)
 public class PlayerCoordinatorUnitTest {
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
+    @Mock private SceneLayer.Natives mBaseSceneLayerJni;
     @Mock ReadAloudMiniPlayerSceneLayer.Natives mSceneLayerNativeMock;
 
     @Mock private BottomSheetController mBottomSheetController;
@@ -79,7 +91,6 @@ public class PlayerCoordinatorUnitTest {
     @Before
     public void setUp() {
         ReadAloudMiniPlayerSceneLayerJni.setInstanceForTesting(mSceneLayerNativeMock);
-        doReturn(123456789L).when(mSceneLayerNativeMock).init(any());
         doReturn(mBottomControlsStacker).when(mDelegate).getBottomControlsStacker();
         doReturn(mBrowserControlsStateProvider).when(mBottomControlsStacker).getBrowserControls();
         mPlayerCoordinator =
@@ -124,6 +135,23 @@ public class PlayerCoordinatorUnitTest {
                 .getFeedbackTypeSupplier();
         doReturn(mActivity).when(mDelegate).getActivity();
 
+        SceneLayer[] createdLayer = new SceneLayer[1];
+        SceneLayerJni.setInstanceForTesting(mBaseSceneLayerJni);
+        doAnswer(
+                        invocation -> {
+                            createdLayer[0] = invocation.getArgument(0);
+                            createdLayer[0].setNativePtr(123456789L);
+                            return JniRawPtr.createForTesting(123456789L);
+                        })
+                .when(mSceneLayerNativeMock)
+                .init(any());
+        doAnswer(
+                        invocation -> {
+                            createdLayer[0].setNativePtr(0L);
+                            return null;
+                        })
+                .when(mBaseSceneLayerJni)
+                .destroy(anyLong());
         mPlayerCoordinator = new PlayerCoordinator(mDelegate);
 
         // Mini player should be inflated and attached.
@@ -131,6 +159,7 @@ public class PlayerCoordinatorUnitTest {
         assertTrue(container.getChildAt(0) instanceof MiniPlayerLayout);
         // User prefs should be read into the model.
         verify(prefs).getDouble(eq("readaloud.speed"));
+        mPlayerCoordinator.destroy();
     }
 
     @Test
@@ -375,5 +404,36 @@ public class PlayerCoordinatorUnitTest {
 
         verify(mExpandedPlayer).dismiss(true);
         verify(mMiniPlayer, never()).dismiss(anyBoolean());
+    }
+
+    @Test
+    public void testShowOptInDialog_declineDismissesPlayers() {
+        mActivity = Robolectric.buildActivity(AppCompatActivity.class).setup().get();
+        mActivity.setTheme(R.style.Theme_BrowserUI_DayNight);
+        doReturn(mActivity).when(mDelegate).getActivity();
+
+        ModalDialogManager modalDialogManager = Mockito.mock(ModalDialogManager.class);
+        @SuppressWarnings("unchecked")
+        Callback<Boolean> callback = Mockito.mock(Callback.class);
+
+        mPlayerCoordinator.showOptInDialog(modalDialogManager, callback);
+
+        verify(mMediator).setPlayback(eq(null));
+        verify(mMediator).setPlaybackState(eq(PlaybackListener.State.STOPPED));
+        verify(mExpandedPlayer).show();
+
+        ArgumentCaptor<PropertyModel> dialogModelCaptor =
+                ArgumentCaptor.forClass(PropertyModel.class);
+        verify(modalDialogManager)
+                .showDialog(
+                        dialogModelCaptor.capture(), eq(ModalDialogManager.ModalDialogType.APP));
+
+        PropertyModel dialogModel = dialogModelCaptor.getValue();
+        dialogModel
+                .get(ModalDialogProperties.CONTROLLER)
+                .onDismiss(dialogModel, DialogDismissalCause.NEGATIVE_BUTTON_CLICKED);
+
+        verify(mExpandedPlayer).dismiss();
+        verify(callback).onResult(eq(false));
     }
 }

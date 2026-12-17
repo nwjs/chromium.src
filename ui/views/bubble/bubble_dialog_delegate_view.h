@@ -48,7 +48,6 @@
 
 class AccountChooserDialogView;
 class AppDialogView;
-class AnnouncementView;
 class BruschettaUninstallerView;
 class ChromeLabsBubbleView;
 class ColorPickerViewTest;
@@ -377,7 +376,10 @@ class VIEWS_EXPORT BubbleDialogDelegate
   // clamped if needed to fit the bubble within the available screen bounds
   // (work area).
   bool adjust_if_offscreen() const { return adjust_if_offscreen_; }
-  void set_adjust_if_offscreen(bool adjust) { adjust_if_offscreen_ = adjust; }
+  void set_adjust_if_offscreen(bool adjust) {
+    adjust_if_offscreen_ = adjust;
+    adjust_if_offscreen_explicitly_set_ = true;
+  }
 
   //////////////////////////////////////////////////////////////////////////////
   // Shadows:
@@ -400,12 +402,6 @@ class VIEWS_EXPORT BubbleDialogDelegate
   const ShadowConfiguration& shadow_config() const { return shadow_config_; }
   void set_shadow_config(const ShadowConfiguration& shadow_config) {
     shadow_config_ = shadow_config;
-  }
-  // DEPRECATED: Use set_shadow_config() instead. Existing callers will be
-  // migrated and this method removed. Only updates the shadow type; other
-  // ShadowConfiguration fields are left unchanged.
-  void set_shadow(BubbleBorder::Shadow shadow) {
-    shadow_config_.shadow_type = shadow;
   }
 
   //////////////////////////////////////////////////////////////////////////////
@@ -430,8 +426,8 @@ class VIEWS_EXPORT BubbleDialogDelegate
 
   // Call this method to inform BubbleDialogDelegate that the return value of
   // GetAnchorRect() has changed. You only need to do this if you have
-  // overridden GetAnchorRect() - if you are using an anchor view or anchor rect
-  // normally, do not call this.
+  // overridden GetAnchorRect(); if you are using an anchor view, tracked
+  // element, or anchor rect normally, do not call this.
   virtual void OnAnchorBoundsChanged();
 
   // Call this method to update view shown time stamp of underneath input
@@ -558,7 +554,7 @@ class VIEWS_EXPORT BubbleDialogDelegate
   // look and feel does not work for your use case, BubbleDialogDelegate may not
   // be a good fit for the UI you are building.
 
-  ui::ColorVariant background_color() const { return color_; }
+  ui::ColorVariant background_color() const { return background_color_; }
   void SetBackgroundColor(ui::ColorVariant color);
 
   // TODO(crbug.com/431219296): Deprecate after API migration.
@@ -745,6 +741,9 @@ class VIEWS_EXPORT BubbleDialogDelegate
   void SetAnchoredDialogKey();
   void ClearAnchoredDialogKey();
 
+  // Updates bubble placement when `anchor_tracked_element_` reports new bounds.
+  void OnTrackedElementAnchorBoundsChanged(ui::TrackedElement* element);
+
   // Keeps `anchored_dialog_registration_` in sync: a bubble that is anchored to
   // a non-Views TrackedElement is inserted into that element's focus order
   // while it is visible and focus-traversable from its anchor. Called whenever
@@ -759,9 +758,12 @@ class VIEWS_EXPORT BubbleDialogDelegate
   BubbleBorder::Arrow arrow_ = BubbleBorder::NONE;
   ShadowConfiguration shadow_config_;
   BorderStyle border_style_;
-  ui::ColorVariant color_ = ui::kColorBubbleBackground;
+  ui::ColorVariant background_color_ = ui::kColorBubbleBackground;
   raw_ptr<Widget> anchor_widget_ = nullptr;
   ui::SafeElementReference anchor_tracked_element_;
+  // Subscription for bounds updates on `anchor_tracked_element_`.
+  std::optional<ui::ElementTracker::Subscription>
+      anchor_tracked_element_bounds_subscription_;
   // Set while this bubble is in the focus order of `anchor_tracked_element_`.
   std::unique_ptr<ui::AnchoredDialogRegistry::Registration>
       anchored_dialog_registration_;
@@ -769,6 +771,7 @@ class VIEWS_EXPORT BubbleDialogDelegate
   std::unique_ptr<AnchorWidgetObserver> anchor_widget_observer_;
   std::unique_ptr<BubbleWidgetObserver> bubble_widget_observer_;
   bool adjust_if_offscreen_ = true;
+  bool adjust_if_offscreen_explicitly_set_ = false;
   bool focus_traversable_from_anchor_view_ = true;
   bool use_anchor_window_bounds_ = true;
   std::optional<ui::ElementTracker::Subscription>
@@ -910,7 +913,6 @@ class VIEWS_EXPORT BubbleDialogDelegateView : public View,
   // These existing cases are "grandfathered in", but there shouldn't be more.
   // See comments atop class.
   friend class ::AccountChooserDialogView;
-  friend class ::AnnouncementView;
   friend class ::AppDialogView;
   friend class ::BruschettaUninstallerView;
   friend class ::ChromeLabsBubbleView;

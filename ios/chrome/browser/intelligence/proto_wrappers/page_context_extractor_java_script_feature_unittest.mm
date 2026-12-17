@@ -5,10 +5,12 @@
 #import "ios/chrome/browser/intelligence/proto_wrappers/page_context_extractor_java_script_feature.h"
 
 #import <algorithm>
+#import <limits>
 
 #import "base/functional/bind.h"
 #import "base/run_loop.h"
 #import "base/strings/strcat.h"
+#import "base/strings/string_number_conversions.h"
 #import "base/strings/string_util.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
@@ -1522,9 +1524,9 @@ TEST_F(PageContextExtractorJavaScriptFeatureTest,
 
   std::optional<double> label_attribute_type =
       label_node->FindDoubleByDottedPath("contentAttributes.attributeType");
-  ASSERT_EQ(label_attribute_type,
-            static_cast<double>(
-                optimization_guide::proto::CONTENT_ATTRIBUTE_CONTAINER));
+  ASSERT_EQ(
+      label_attribute_type,
+      static_cast<double>(optimization_guide::proto::CONTENT_ATTRIBUTE_LABEL));
 
   std::optional<double> input_attribute_type =
       input_node->FindDoubleByDottedPath("contentAttributes.attributeType");
@@ -2723,6 +2725,469 @@ TEST_F(PageContextExtractorJavaScriptFeatureTest,
       offscreen_interaction_info->FindBool("isFocusable").value_or(false));
 }
 
+namespace {
+
+// Verifies that an off-screen interactive element's positive interaction
+// signals (`clickabilityReasons`, `isFocusable`, `documentScopedZOrder`,
+// `scrollerInfo`) were pruned and
+// `INTERACTION_DISABLED_REASON_VISUALLY_UNREACHABLE` was recorded on
+// `nodeInteractionInfo`.
+void ExpectNodeInteractionPrunedAsUnreachable(const base::DictValue& node) {
+  const base::DictValue* interaction_info =
+      node.FindDictByDottedPath("contentAttributes.nodeInteractionInfo");
+  ASSERT_TRUE(interaction_info);
+  const base::ListValue* clickability_reasons =
+      interaction_info->FindList("clickabilityReasons");
+  if (clickability_reasons) {
+    EXPECT_TRUE(clickability_reasons->empty());
+  }
+  EXPECT_FALSE(interaction_info->FindBool("isFocusable").value_or(false));
+  EXPECT_FALSE(interaction_info->FindDouble("documentScopedZOrder"));
+  EXPECT_FALSE(interaction_info->FindDict("scrollerInfo"));
+  const base::ListValue* disabled_reasons =
+      interaction_info->FindList("interactionDisabledReasons");
+  ASSERT_TRUE(disabled_reasons);
+  bool has_visually_unreachable = false;
+  for (const base::Value& reason : *disabled_reasons) {
+    if (reason.is_int() &&
+        reason.GetInt() ==
+            static_cast<int>(
+                optimization_guide::proto::
+                    INTERACTION_DISABLED_REASON_VISUALLY_UNREACHABLE)) {
+      has_visually_unreachable = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(has_visually_unreachable);
+}
+
+// Verifies that a reachable interactive element retains its positive
+// interaction signals (`clickabilityReasons` or `isFocusable`) and is not
+// marked `INTERACTION_DISABLED_REASON_VISUALLY_UNREACHABLE`.
+void ExpectNodeInteractionActionable(const base::DictValue& node) {
+  const base::DictValue* interaction_info =
+      node.FindDictByDottedPath("contentAttributes.nodeInteractionInfo");
+  ASSERT_TRUE(interaction_info);
+  const base::ListValue* clickability_reasons =
+      interaction_info->FindList("clickabilityReasons");
+  ASSERT_TRUE(clickability_reasons);
+  EXPECT_FALSE(clickability_reasons->empty());
+  EXPECT_TRUE(interaction_info->FindBool("isFocusable").value_or(false));
+  const base::ListValue* disabled_reasons =
+      interaction_info->FindList("interactionDisabledReasons");
+  if (disabled_reasons) {
+    for (const base::Value& reason : *disabled_reasons) {
+      EXPECT_NE(reason.GetIfInt(),
+                static_cast<int>(
+                    optimization_guide::proto::
+                        INTERACTION_DISABLED_REASON_VISUALLY_UNREACHABLE));
+    }
+  }
+}
+
+}  // namespace
+
+// Tests that document-level elements anchored outside the scrollable document
+// bounds (negative coordinates via absolute, relative, or transform) have
+// positive interaction info pruned as `VISUALLY_UNREACHABLE`, whereas offscreen
+// elements within the scrollable document bounds and zero-sized wrappers retain
+// actionable `nodeInteractionInfo`.
+TEST_F(PageContextExtractorJavaScriptFeatureTest,
+       ExtractPageContext_AnchoredOffscreen_DocumentBounds) {
+  const std::string html = R"(
+    <html>
+      <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      </head>
+      <body style="margin: 0; padding: 0;">
+        <button style="position: absolute; left: -9999px; top: 0; width: 100px; height: 40px;">
+          Absolute Negative
+        </button>
+        <button style="position: relative; left: -9999px; top: 0; width: 100px; height: 40px;">
+          Relative Negative
+        </button>
+        <button style="transform: translate(-9999px, -9999px); width: 100px; height: 40px;">
+          Transform Negative
+        </button>
+        <button style="position: absolute; left: 10px; top: 2000px; width: 100px; height: 40px;">
+          Scrollable Below Fold
+        </button>
+        <button style="position: absolute; left: -9999px; top: 0; width: 0; height: 0; padding: 0; border: 0;">
+          Zero Sized Wrapper
+        </button>
+      </body>
+    </html>
+  )";
+  web::test::LoadHtml(base::SysUTF8ToNSString(html),
+                      test_server_.GetURL(kMainPagePath), web_state());
+
+  std::optional<base::Value> result_value = RunExtraction(
+      web_state()->GetPageWorldWebFramesManager()->GetMainWebFrame(),
+      /*include_cross_origin_frame_content=*/false,
+      /*use_rich_extraction=*/true,
+      /*use_rich_extraction_with_actionable=*/true,
+      /*extract_paid_content=*/false,
+      /*attempt_paid_content_json_fixing=*/false, "nonce", base::Seconds(1));
+
+  ASSERT_TRUE(result_value.has_value());
+  ASSERT_TRUE(result_value->is_dict());
+
+  const base::DictValue* root_node =
+      result_value->GetDict().FindDict("rootNode");
+  ASSERT_TRUE(root_node);
+  const base::ListValue* root_children = root_node->FindList("childrenNodes");
+  ASSERT_TRUE(root_children);
+  ASSERT_EQ(root_children->size(), 5u);
+
+  // 0: `position: absolute; left: -9999px` -> unreachable, pruned.
+  ExpectNodeInteractionPrunedAsUnreachable((*root_children)[0].GetDict());
+
+  // 1: `position: relative; left: -9999px` -> unreachable, pruned.
+  ExpectNodeInteractionPrunedAsUnreachable((*root_children)[1].GetDict());
+
+  // 2: `transform: translate(-9999px, -9999px)` -> unreachable, pruned.
+  ExpectNodeInteractionPrunedAsUnreachable((*root_children)[2].GetDict());
+
+  // 3: `top: 2000px` -> offscreen (no Z-order) but within scrollable document
+  // bounds, so actionable interaction info is retained.
+  ExpectNodeInteractionActionable((*root_children)[3].GetDict());
+  const base::DictValue* scrollable_interaction =
+      (*root_children)[3].GetDict().FindDictByDottedPath(
+          "contentAttributes.nodeInteractionInfo");
+  ASSERT_TRUE(scrollable_interaction);
+  EXPECT_FALSE(scrollable_interaction->FindDouble("documentScopedZOrder"));
+
+  // 4: Zero-sized element -> not pruned by geometry alone.
+  ExpectNodeInteractionActionable((*root_children)[4].GetDict());
+}
+
+// Tests that scrolling a document preserves actionable `nodeInteractionInfo`
+// for elements scrolled above the current viewport (reachable by scrolling back
+// up) while pruning elements at negative document coordinates.
+TEST_F(PageContextExtractorJavaScriptFeatureTest,
+       ExtractPageContext_AnchoredOffscreen_ScrolledDocument) {
+  const std::string html = R"(
+    <html>
+      <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      </head>
+      <body style="margin: 0; padding: 0;">
+        <iframe id="scrolled_frame" style="border: 0; width: 200px; height: 200px;"
+          srcdoc="
+            <body style='margin: 0; padding: 0; height: 5000px;'>
+              <button style='position: absolute; left: 10px; top: 100px; width: 100px; height: 40px;'>
+                Scrolled Past Top
+              </button>
+              <button style='position: absolute; left: 10px; top: -500px; width: 100px; height: 40px;'>
+                Above Document Origin
+              </button>
+            </body>
+          ">
+        </iframe>
+      </body>
+    </html>
+  )";
+  web::test::LoadHtml(base::SysUTF8ToNSString(html),
+                      test_server_.GetURL(kMainPagePath), web_state());
+
+  ASSERT_TRUE(web::test::ExecuteJavaScriptForFeatureAndReturnResult(
+      web_state(),
+      @"document.getElementById('scrolled_frame').contentWindow.scrollTo(0, "
+      @"1500); true;",
+      feature()));
+
+  std::optional<base::Value> result_value = RunExtraction(
+      web_state()->GetPageWorldWebFramesManager()->GetMainWebFrame(),
+      /*include_cross_origin_frame_content=*/false,
+      /*use_rich_extraction=*/true,
+      /*use_rich_extraction_with_actionable=*/true,
+      /*extract_paid_content=*/false,
+      /*attempt_paid_content_json_fixing=*/false, "nonce", base::Seconds(1));
+
+  ASSERT_TRUE(result_value.has_value());
+  ASSERT_TRUE(result_value->is_dict());
+
+  const base::DictValue* root_node =
+      result_value->GetDict().FindDict("rootNode");
+  ASSERT_TRUE(root_node);
+  const base::ListValue* root_children = root_node->FindList("childrenNodes");
+  ASSERT_TRUE(root_children);
+  ASSERT_EQ(root_children->size(), 1u);
+
+  const base::ListValue* iframe_children =
+      (*root_children)[0].GetDict().FindList("childrenNodes");
+  ASSERT_TRUE(iframe_children);
+  ASSERT_EQ(iframe_children->size(), 1u);
+
+  const base::ListValue* doc_children =
+      (*iframe_children)[0].GetDict().FindList("childrenNodes");
+  ASSERT_TRUE(doc_children);
+  ASSERT_EQ(doc_children->size(), 2u);
+
+  // 0: `top: 100px` scrolled above viewport (`scrollTop = 1500`) -> reachable
+  // by scrolling back up.
+  ExpectNodeInteractionActionable((*doc_children)[0].GetDict());
+
+  // 1: `top: -500px` above document origin -> unreachable even at scrollTop 0.
+  ExpectNodeInteractionPrunedAsUnreachable((*doc_children)[1].GetDict());
+}
+
+// Tests `isAnchoredOffscreen` handling for `position: fixed` elements and
+// subtrees, including offscreen fixed elements, fixed sheets translated
+// offscreen, fixed elements inside transformed ancestors, and fixed elements
+// interacting with overflow containers.
+TEST_F(PageContextExtractorJavaScriptFeatureTest,
+       ExtractPageContext_AnchoredOffscreen_FixedPosition) {
+  const std::string html = R"(
+    <html>
+      <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      </head>
+      <body style="margin: 0; padding: 0;">
+        <button style="position: fixed; top: 2000px; left: 10px; width: 100px; height: 40px;">
+          Fixed Offscreen
+        </button>
+        <div style="position: fixed; left: 0; right: 0; bottom: 0; height: 100px; transform: translateY(100%);">
+          <button style="width: 100px; height: 40px;">
+            Child In Offscreen Fixed Sheet
+          </button>
+        </div>
+        <div style="position: absolute; top: 2000px; left: 10px; width: 200px; height: 100px; transform: translateZ(0);">
+          <button style="position: fixed; top: 0; left: 0; width: 100px; height: 40px;">
+            Fixed Inside Transformed Ancestor Below Fold
+          </button>
+        </div>
+        <div style="overflow: auto; width: 200px; height: 200px; position: relative;">
+          <div style="height: 2000px;">
+            <button style="position: fixed; left: 0; top: 2000px; width: 100px; height: 40px;">
+              Fixed Child Of Scroller Offscreen
+            </button>
+          </div>
+        </div>
+        <div style="overflow: auto; width: 200px; height: 200px; position: absolute; left: -9999px; top: 0;">
+          <div style="position: fixed; overflow: auto; width: 100px; height: 100px; left: 10px; top: 10px;">
+            <div style="height: 500px; position: relative;">
+              <button style="position: absolute; left: 5px; top: 300px; width: 80px; height: 30px;">
+                Scrollable Child Inside Fixed Scroller Escaping Offscreen Ancestor
+              </button>
+            </div>
+          </div>
+        </div>
+        <div style="overflow: hidden; width: 100px; height: 100px; position: relative;">
+          <div style="transform: translateZ(0); width: 100px; height: 100px;">
+            <button style="position: fixed; left: 200px; top: 10px; width: 80px; height: 30px;">
+              Fixed Clipped By Overflow Hidden Via Unemitted Transform
+            </button>
+          </div>
+        </div>
+        <div style="transform: translateZ(0); width: 300px; height: 100px;">
+          <div style="overflow: hidden; width: 50px; height: 50px;">
+            <button style="position: fixed; left: 100px; top: 10px; width: 80px; height: 30px;">
+              Fixed Escaping Inner Overflow Hidden Inside Unemitted Transform
+            </button>
+          </div>
+        </div>
+      </body>
+    </html>
+  )";
+  web::test::LoadHtml(base::SysUTF8ToNSString(html),
+                      test_server_.GetURL(kMainPagePath), web_state());
+
+  std::optional<base::Value> result_value = RunExtraction(
+      web_state()->GetPageWorldWebFramesManager()->GetMainWebFrame(),
+      /*include_cross_origin_frame_content=*/false,
+      /*use_rich_extraction=*/true,
+      /*use_rich_extraction_with_actionable=*/true,
+      /*extract_paid_content=*/false,
+      /*attempt_paid_content_json_fixing=*/false, "nonce", base::Seconds(1));
+
+  ASSERT_TRUE(result_value.has_value());
+  ASSERT_TRUE(result_value->is_dict());
+
+  const base::DictValue* root_node =
+      result_value->GetDict().FindDict("rootNode");
+  ASSERT_TRUE(root_node);
+  const base::ListValue* root_children = root_node->FindList("childrenNodes");
+  ASSERT_TRUE(root_children);
+  ASSERT_EQ(root_children->size(), 7u);
+
+  // 0: `position: fixed; top: 2000px` -> fixed to viewport and outside viewport
+  // -> pruned.
+  ExpectNodeInteractionPrunedAsUnreachable((*root_children)[0].GetDict());
+
+  // 1: Child `<button>` inside `position: fixed; transform: translateY(100%)`
+  // sheet -> inside `isInFixedPosSubtree` and outside viewport -> pruned.
+  const base::ListValue* sheet_children =
+      (*root_children)[1].GetDict().FindList("childrenNodes");
+  ASSERT_TRUE(sheet_children);
+  ASSERT_EQ(sheet_children->size(), 1u);
+  ExpectNodeInteractionPrunedAsUnreachable((*sheet_children)[0].GetDict());
+
+  // 2: `position: fixed` button inside a non-generic `transform: translateZ(0)`
+  // container at `top: 2000px` (hoisted directly to `root_children[2]`) ->
+  // anchored to the transformed container rather than the viewport, so
+  // reachable by scrolling the document.
+  ExpectNodeInteractionActionable((*root_children)[2].GetDict());
+
+  // 3: `position: fixed; top: 2000px` inside a `200px` scroller -> fixed to
+  // viewport (scrolling the scroller cannot move it into view) -> pruned.
+  const base::ListValue* scroller_children =
+      (*root_children)[3].GetDict().FindList("childrenNodes");
+  ASSERT_TRUE(scroller_children);
+  ASSERT_EQ(scroller_children->size(), 1u);
+  ExpectNodeInteractionPrunedAsUnreachable((*scroller_children)[0].GetDict());
+
+  // 4: `position: fixed` scroller at `(10, 10)` inside an unreachable
+  // `left: -9999px` outer scroller escapes the outer scroller, so its
+  // scrollable child at `top: 300px` retains actionable `nodeInteractionInfo`.
+  const base::ListValue* outer_scroller_children =
+      (*root_children)[4].GetDict().FindList("childrenNodes");
+  ASSERT_TRUE(outer_scroller_children);
+  ASSERT_EQ(outer_scroller_children->size(), 1u);
+  const base::ListValue* fixed_scroller_children =
+      (*outer_scroller_children)[0].GetDict().FindList("childrenNodes");
+  ASSERT_TRUE(fixed_scroller_children);
+  ASSERT_EQ(fixed_scroller_children->size(), 1u);
+  ExpectNodeInteractionActionable((*fixed_scroller_children)[0].GetDict());
+
+  // 5: `position: fixed; left: 200px` button inside an unemitted
+  // `transform: translateZ(0)` ancestor inside a `100x100` `overflow: hidden`
+  // container -> clipped by `overflow: hidden` and unreachable -> pruned.
+  const base::ListValue* overflow_hidden_children =
+      (*root_children)[5].GetDict().FindList("childrenNodes");
+  ASSERT_TRUE(overflow_hidden_children);
+  ASSERT_EQ(overflow_hidden_children->size(), 1u);
+  ExpectNodeInteractionPrunedAsUnreachable(
+      (*overflow_hidden_children)[0].GetDict());
+
+  // 6: `position: fixed; left: 100px` button inside a `50x50`
+  // `overflow: hidden` container whose parent is an unemitted `300x100`
+  // `transform: translateZ(0)` container -> anchored to the outer transformed
+  // container rather than clipped by the inner `overflow: hidden` box, so
+  // visible and actionable.
+  const base::ListValue* inner_overflow_hidden_children =
+      (*root_children)[6].GetDict().FindList("childrenNodes");
+  ASSERT_TRUE(inner_overflow_hidden_children);
+  ASSERT_EQ(inner_overflow_hidden_children->size(), 1u);
+  EXPECT_TRUE(
+      (*inner_overflow_hidden_children)[0].GetDict().FindDictByDottedPath(
+          "contentAttributes.geometry.visibleBoundingBox"));
+  ExpectNodeInteractionActionable(
+      (*inner_overflow_hidden_children)[0].GetDict());
+}
+
+// Tests `isAnchoredOffscreen` inside user-scrollable (`overflow: auto`) and
+// unreachable overflow containers, verifying that scrollable children below or
+// above the scrollport retain actionable `nodeInteractionInfo` while negatively
+// offset children and children of unreachable scrollers are pruned as
+// `VISUALLY_UNREACHABLE`.
+TEST_F(PageContextExtractorJavaScriptFeatureTest,
+       ExtractPageContext_AnchoredOffscreen_OverflowContainers) {
+  const std::string html = R"(
+    <html>
+      <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      </head>
+      <body style="margin: 0; padding: 0;">
+        <div id="scroller" style="overflow: auto; width: 200px; height: 200px; position: relative;">
+          <div style="height: 2000px; position: relative;">
+            <button style="position: absolute; left: 10px; top: 200px; width: 100px; height: 40px;">
+              Reachable Above Scrollport
+            </button>
+            <button style="position: absolute; left: 10px; top: 1500px; width: 100px; height: 40px;">
+              Reachable Below Scrollport
+            </button>
+            <button style="position: absolute; left: -9999px; top: 100px; width: 100px; height: 40px;">
+              Unreachable Negative In Scroller
+            </button>
+          </div>
+        </div>
+        <div style="cursor: pointer; overflow: auto; width: 200px; height: 200px; position: absolute; left: -9999px; top: 0;">
+          <div style="height: 2000px; position: relative;">
+            <button style="position: absolute; left: 10px; top: 50px; width: 100px; height: 40px;">
+              Child Of Unreachable Scroller
+            </button>
+            <iframe id="unreachable_iframe" src="about:blank" style="border: 0; width: 150px; height: 150px;"></iframe>
+          </div>
+        </div>
+      </body>
+    </html>
+  )";
+  web::test::LoadHtml(base::SysUTF8ToNSString(html),
+                      test_server_.GetURL(kMainPagePath), web_state());
+
+  // Scroll `#scroller` to 800px so `top: 200px` is above its scrollport and
+  // `top: 1500px` is below its scrollport; both remain reachable by scrolling.
+  // Also populate the same-origin `<iframe>` inside the unreachable scroller.
+  ASSERT_TRUE(web::test::ExecuteJavaScriptForFeatureAndReturnResult(
+      web_state(),
+      @"document.getElementById('scroller').scrollTop = 800; "
+      @"const iframeDoc = "
+      @"document.getElementById('unreachable_iframe').contentDocument; "
+      @"iframeDoc.body.innerHTML = '<button style=\"width: 80px; height: "
+      @"30px;\">Iframe Child In Unreachable Scroller</button>'; true;",
+      feature()));
+
+  std::optional<base::Value> result_value = RunExtraction(
+      web_state()->GetPageWorldWebFramesManager()->GetMainWebFrame(),
+      /*include_cross_origin_frame_content=*/false,
+      /*use_rich_extraction=*/true,
+      /*use_rich_extraction_with_actionable=*/true,
+      /*extract_paid_content=*/false,
+      /*attempt_paid_content_json_fixing=*/false, "nonce", base::Seconds(1));
+
+  ASSERT_TRUE(result_value.has_value());
+  ASSERT_TRUE(result_value->is_dict());
+
+  const base::DictValue* root_node =
+      result_value->GetDict().FindDict("rootNode");
+  ASSERT_TRUE(root_node);
+  const base::ListValue* root_children = root_node->FindList("childrenNodes");
+  ASSERT_TRUE(root_children);
+  ASSERT_EQ(root_children->size(), 2u);
+
+  // First container: reachable `#scroller` (the non-generic spacer `<div>` is
+  // flattened, so `#scroller`'s children are the 3 `<button>` elements).
+  const base::ListValue* scroller_children =
+      (*root_children)[0].GetDict().FindList("childrenNodes");
+  ASSERT_TRUE(scroller_children);
+  ASSERT_EQ(scroller_children->size(), 3u);
+
+  // 0: `top: 200px` (above scrollTop=800) -> reachable by scrolling up.
+  ExpectNodeInteractionActionable((*scroller_children)[0].GetDict());
+  // 1: `top: 1500px` (below scrollTop=800..1000) -> reachable by scrolling
+  // down.
+  ExpectNodeInteractionActionable((*scroller_children)[1].GetDict());
+  // 2: `left: -9999px` -> outside scroller's reachable rect, pruned.
+  ExpectNodeInteractionPrunedAsUnreachable((*scroller_children)[2].GetDict());
+
+  // Second container: unreachable scroller at `left: -9999px`.
+  const base::DictValue& unreachable_scroller = (*root_children)[1].GetDict();
+  // The unreachable scroller itself (`cursor: pointer`) must have its
+  // positive interaction info pruned.
+  ExpectNodeInteractionPrunedAsUnreachable(unreachable_scroller);
+  const base::ListValue* unreachable_scroller_children =
+      unreachable_scroller.FindList("childrenNodes");
+  ASSERT_TRUE(unreachable_scroller_children);
+  ASSERT_EQ(unreachable_scroller_children->size(), 2u);
+  // 0: Direct child `<button>` inside unreachable scroller must be pruned.
+  ExpectNodeInteractionPrunedAsUnreachable(
+      (*unreachable_scroller_children)[0].GetDict());
+  // 1: Child `<button>` inside same-origin `<iframe>` inside unreachable
+  // scroller must also be pruned (`isInsideUnreachableOverflowContainer`
+  // propagates across same-origin iframes).
+  const base::ListValue* iframe_children =
+      (*unreachable_scroller_children)[1].GetDict().FindList("childrenNodes");
+  ASSERT_TRUE(iframe_children);
+  ASSERT_EQ(iframe_children->size(), 1u);
+  const base::ListValue* iframe_root_children =
+      (*iframe_children)[0].GetDict().FindList("childrenNodes");
+  ASSERT_TRUE(iframe_root_children);
+  ASSERT_EQ(iframe_root_children->size(), 1u);
+  ExpectNodeInteractionPrunedAsUnreachable(
+      (*iframe_root_children)[0].GetDict());
+}
+
 // Test fieldset extraction logic.
 TEST_F(PageContextExtractorJavaScriptFeatureTest,
        ExtractPageContext_FieldsetControl) {
@@ -3246,4 +3711,440 @@ TEST_F(PageContextExtractorJavaScriptFeatureTest,
       (*select_options)[1].GetDict().FindBool("isSelected").value_or(true));
   EXPECT_FALSE(
       (*select_options)[2].GetDict().FindBool("isSelected").value_or(true));
+}
+
+// Tests that button, submit, and reset input elements synthesize a child TEXT
+// node matching Blink, while skipping explicit empty values, collapsible
+// whitespace, and password-redacted inputs.
+TEST_F(PageContextExtractorJavaScriptFeatureTest,
+       ExtractPageContext_ButtonChildTextNode) {
+  NSString* html =
+      @"<html>"
+       "  <head>"
+       "    <meta name=\"viewport\""
+       "          content=\"width=device-width, initial-scale=1.0\">"
+       "  </head>"
+       "  <body style=\"margin: 0; padding: 20px;\">"
+       "    <form role=\"search\">"
+       "      <button value=\"Ignored\""
+       "              style=\"width: 150px; height: 40px; display: block;\">"
+       "Convert Now</button>"
+       "      <input type=\"button\" value=\"Click Me\""
+       "             style=\"width: 150px; height: 40px; display: block;"
+       "                    font-weight: bold; color: rgb(255, 0, 0);\">"
+       "      <input type=\"submit\" value=\"Submit Form\""
+       "             style=\"width: 150px; height: 40px; display: block;"
+       "                    text-transform: uppercase;\">"
+       "      <input type=\"submit\""
+       "             style=\"width: 150px; height: 40px; display: block;\">"
+       "      <input type=\"reset\""
+       "             style=\"width: 150px; height: 40px; display: block;\">"
+       "      <input type=\"button\""
+       "             style=\"width: 150px; height: 40px; display: block;\">"
+       "      <input type=\"submit\" value=\"\""
+       "             style=\"width: 150px; height: 40px; display: block;\">"
+       "      <input type=\"button\" value=\"   \""
+       "             style=\"width: 150px; height: 40px; display: block;"
+       "                    white-space: nowrap;\">"
+       "      <input type=\"submit\" value=\"secret\""
+       "             style=\"width: 150px; height: 40px; display: block;"
+       "                    -webkit-text-security: disc;\">"
+       "      <input type=\"checkbox\" value=\"checkbox_value\">"
+       "    </form>"
+       "  </body>"
+       "</html>";
+  web::test::LoadHtml(html, test_server_.GetURL(kMainPagePath), web_state());
+
+  std::optional<base::Value> result_value = RunExtraction(
+      web_state()->GetPageWorldWebFramesManager()->GetMainWebFrame(),
+      /*include_cross_origin_frame_content=*/false,
+      /*use_rich_extraction=*/true,
+      /*use_rich_extraction_with_actionable=*/true,
+      /*extract_paid_content=*/false,
+      /*attempt_paid_content_json_fixing=*/false, "nonce", base::Seconds(1));
+
+  ASSERT_TRUE(result_value.has_value());
+  ASSERT_TRUE(result_value->is_dict());
+
+  const base::ListValue* root_children =
+      result_value->GetDict().FindListByDottedPath("rootNode.childrenNodes");
+  ASSERT_TRUE(root_children);
+  ASSERT_EQ(root_children->size(), 1u);
+
+  const base::DictValue& form_node = (*root_children)[0].GetDict();
+  const base::ListValue* form_children = form_node.FindList("childrenNodes");
+  ASSERT_TRUE(form_children);
+  ASSERT_EQ(form_children->size(), 10u);
+
+  auto expect_single_text_child =
+      [](const base::DictValue& control_node,
+         std::string_view expected_text) -> const base::DictValue* {
+    const base::ListValue* children = control_node.FindList("childrenNodes");
+    if (!children || children->size() != 1u) {
+      ADD_FAILURE() << "Expected 1 child text node for '" << expected_text
+                    << "', got " << (children ? children->size() : 0u);
+      return nullptr;
+    }
+    const base::DictValue& text_node = (*children)[0].GetDict();
+    const std::string* text_content = text_node.FindStringByDottedPath(
+        "contentAttributes.textInfo.textContent");
+    EXPECT_TRUE(text_content);
+    if (text_content) {
+      EXPECT_EQ(*text_content, expected_text);
+    }
+    const base::ListValue* roles =
+        text_node.FindListByDottedPath("contentAttributes.annotatedRoles");
+    EXPECT_TRUE(roles && roles->empty());
+    EXPECT_TRUE(
+        text_node.FindDictByDottedPath("contentAttributes.textInfo.textStyle"));
+    EXPECT_TRUE(text_node.FindDictByDottedPath(
+        "contentAttributes.geometry.visibleBoundingBox"));
+    return &text_node;
+  };
+
+  // Check <button> node and its DOM child text node.
+  ASSERT_TRUE(
+      expect_single_text_child((*form_children)[0].GetDict(), "Convert Now"));
+
+  // Check styled <input type="button"> node and its synthesized child text
+  // node, including computed emphasis and color.
+  const base::DictValue* button_input_text_node =
+      expect_single_text_child((*form_children)[1].GetDict(), "Click Me");
+  ASSERT_TRUE(button_input_text_node);
+  EXPECT_EQ(button_input_text_node->FindBoolByDottedPath(
+                "contentAttributes.textInfo.textStyle.hasEmphasis"),
+            true);
+  // Red: (255, 0, 0) -> (255 << 24) | (255 << 16) = 4294901760.
+  const std::string* button_input_color =
+      button_input_text_node->FindStringByDottedPath(
+          "contentAttributes.textInfo.textStyle.color");
+  ASSERT_TRUE(button_input_color);
+  EXPECT_EQ(*button_input_color, "4294901760");
+
+  // Check <input type="submit"> with explicit value and CSS text-transform.
+  ASSERT_TRUE(
+      expect_single_text_child((*form_children)[2].GetDict(), "SUBMIT FORM"));
+
+  // Check <input type="submit"> without value uses default "Submit" text.
+  ASSERT_TRUE(
+      expect_single_text_child((*form_children)[3].GetDict(), "Submit"));
+
+  // Check <input type="reset"> without value uses default "Reset" text.
+  ASSERT_TRUE(expect_single_text_child((*form_children)[4].GetDict(), "Reset"));
+
+  // Check empty, whitespace-only, and redacted button inputs, and a non-button
+  // input with a value, emit no child text node.
+  for (size_t index : {5u, 6u, 7u, 8u, 9u}) {
+    const base::ListValue* children =
+        (*form_children)[index].GetDict().FindList("childrenNodes");
+    ASSERT_TRUE(children) << "index " << index;
+    EXPECT_TRUE(children->empty()) << "index " << index;
+  }
+}
+
+// Tests that a button input one level above `maxDepth` synthesizes a child
+// TEXT node while a button input sitting at `maxDepth` does not exceed the
+// recursion budget.
+TEST_F(PageContextExtractorJavaScriptFeatureTest,
+       ExtractPageContext_ButtonChildTextNodeRespectsMaxDepth) {
+  // Each <section> becomes a CONTAINER node costing APC_NODE_DEPTH_COST (2).
+  // After 93 <section> ancestors (depth 186), `Shallow` is at depth 188 so its
+  // child TEXT node at depth 190 (`maxDepth`) is emitted. Inside the 94th
+  // <section> (depth 188), `Deep` is at depth 190 (`maxDepth`), so its child
+  // TEXT node at depth 192 must be skipped.
+  constexpr int kSectionAncestorCount = 93;
+  std::string html = "<html><body>";
+  for (int i = 0; i < kSectionAncestorCount; ++i) {
+    html += "<section>";
+  }
+  html += "<input type=\"submit\" value=\"Shallow\""
+          "       style=\"width: 100px; height: 30px; display: block;\">"
+          "<section>"
+          "  <input type=\"submit\" value=\"Deep\""
+          "         style=\"width: 100px; height: 30px; display: block;\">"
+          "</section>";
+  for (int i = 0; i < kSectionAncestorCount; ++i) {
+    html += "</section>";
+  }
+  html += "</body></html>";
+
+  web::test::LoadHtml(base::SysUTF8ToNSString(html),
+                      test_server_.GetURL(kMainPagePath), web_state());
+
+  std::optional<base::Value> result_value = RunExtraction(
+      web_state()->GetPageWorldWebFramesManager()->GetMainWebFrame(),
+      /*include_cross_origin_frame_content=*/false,
+      /*use_rich_extraction=*/true,
+      /*use_rich_extraction_with_actionable=*/false,
+      /*extract_paid_content=*/false,
+      /*attempt_paid_content_json_fixing=*/false, "nonce", base::Seconds(1));
+
+  ASSERT_TRUE(result_value.has_value());
+  const base::DictValue* current = result_value->GetDict().FindDict("rootNode");
+  ASSERT_TRUE(current);
+  for (int i = 0; i < kSectionAncestorCount; ++i) {
+    const base::ListValue* children = current->FindList("childrenNodes");
+    ASSERT_TRUE(children) << "depth step " << i;
+    ASSERT_EQ(children->size(), 1u) << "depth step " << i;
+    current = &(*children)[0].GetDict();
+  }
+
+  const base::ListValue* level_93_children = current->FindList("childrenNodes");
+  ASSERT_TRUE(level_93_children);
+  ASSERT_EQ(level_93_children->size(), 2u);
+
+  const base::DictValue& shallow_input = (*level_93_children)[0].GetDict();
+  const base::ListValue* shallow_children =
+      shallow_input.FindList("childrenNodes");
+  ASSERT_TRUE(shallow_children);
+  ASSERT_EQ(shallow_children->size(), 1u);
+  const base::DictValue& shallow_text_node = (*shallow_children)[0].GetDict();
+  const std::string* shallow_text = shallow_text_node.FindStringByDottedPath(
+      "contentAttributes.textInfo.textContent");
+  ASSERT_TRUE(shallow_text);
+  EXPECT_EQ(*shallow_text, "Shallow");
+  EXPECT_FALSE(
+      shallow_text_node.FindDictByDottedPath("contentAttributes.geometry"));
+
+  const base::ListValue* level_94_children =
+      (*level_93_children)[1].GetDict().FindList("childrenNodes");
+  ASSERT_TRUE(level_94_children);
+  ASSERT_EQ(level_94_children->size(), 1u);
+  const base::DictValue& deep_input = (*level_94_children)[0].GetDict();
+  const std::string* field_value = deep_input.FindStringByDottedPath(
+      "contentAttributes.formControlData.fieldValue");
+  ASSERT_TRUE(field_value);
+  EXPECT_EQ(*field_value, "Deep");
+
+  const base::ListValue* deep_children = deep_input.FindList("childrenNodes");
+  ASSERT_TRUE(deep_children);
+  EXPECT_TRUE(deep_children->empty());
+}
+
+namespace {
+
+constexpr int kShortOverflowBodyHeight = 50;
+constexpr int kOverflowedChildPaddingTop = 200;
+constexpr int kBodyScrollProbeOffset = 10;
+constexpr char kBelowTheFoldId[] = "below-the-fold";
+constexpr char kBelowTheFoldText[] = "BelowTheFold";
+
+// Returns a standards-mode HTML document whose `body` is a short
+// `overflow: auto` box (`kShortOverflowBodyHeight` tall) while `extra_css`
+// applies. Unless `extra_css` blocks propagation (e.g. non-visible `html`
+// `overflow-x` or containment), `body`'s overflow propagates to the viewport so
+// `body`'s own box clips nothing. The
+// paragraph uses wrapper `padding-top` rather than `margin-top` because a
+// child margin would collapse through a non-scroll-container `body`.
+std::string BuildShortOverflowAutoBodyHtml(std::string_view extra_css) {
+  return base::StrCat({
+      "<!DOCTYPE html><html><head>"
+      "<meta name=\"viewport\" content=\"width=device-width, "
+      "initial-scale=1.0\">"
+      "<style>body { height: ",
+      base::NumberToString(kShortOverflowBodyHeight),
+      "px; overflow: auto; margin: 0; }",
+      extra_css,
+      "</style></head><body>"
+      "<div style=\"padding-top: ",
+      base::NumberToString(kOverflowedChildPaddingTop),
+      "px;\">"
+      "<p id=\"",
+      kBelowTheFoldId,
+      "\" style=\"margin: 0;\">",
+      kBelowTheFoldText,
+      "</p></div></body></html>",
+  });
+}
+
+// Evaluates a numeric JavaScript expression in `feature`'s world.
+double EvaluateNumberInFeatureWorld(
+    web::WebState* web_state,
+    PageContextExtractorJavaScriptFeature* feature,
+    NSString* script) {
+  id result = web::test::ExecuteJavaScriptForFeatureAndReturnResult(
+      web_state, script, feature);
+  return [result isKindOfClass:[NSNumber class]]
+             ? [result doubleValue]
+             : std::numeric_limits<double>::quiet_NaN();
+}
+
+// Scrolls `document.body` by `kBodyScrollProbeOffset`, restores `scrollTop` to
+// `0`, and returns the offset `body` reached (`0` when `body`'s overflow
+// propagated to the viewport; `kBodyScrollProbeOffset` when `body` is its own
+// scroll container).
+double ProbeBodyScrollOffset(web::WebState* web_state,
+                             PageContextExtractorJavaScriptFeature* feature) {
+  return EvaluateNumberInFeatureWorld(
+      web_state, feature,
+      [NSString stringWithFormat:
+                    @"(() => { const body = document.body; body.scrollTop = %d;"
+                    @" const offset = body.scrollTop; body.scrollTop = 0; "
+                    @"return offset; })()",
+                    kBodyScrollProbeOffset]);
+}
+
+// Recursively searches `node` for a text node whose `textContent` equals
+// `expected_text`.
+const base::DictValue* FindTextNodeByContent(const base::DictValue& node,
+                                             std::string_view expected_text) {
+  const std::string* text_content =
+      node.FindStringByDottedPath("contentAttributes.textInfo.textContent");
+  if (text_content && *text_content == expected_text) {
+    return &node;
+  }
+  const base::ListValue* children = node.FindList("childrenNodes");
+  if (!children) {
+    return nullptr;
+  }
+  for (const base::Value& child : *children) {
+    if (!child.is_dict()) {
+      continue;
+    }
+    if (const base::DictValue* match =
+            FindTextNodeByContent(child.GetDict(), expected_text)) {
+      return match;
+    }
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+// Tests that when `body`'s non-visible `overflow` propagates to the viewport,
+// content that overflows `body`'s box while remaining inside the viewport keeps
+// an unclipped `visibleBoundingBox`. This covers the cases where WebKit still
+// propagates although Blink would not: `content-visibility` on `body`, and
+// `overflow-y: clip` alone on `html`.
+TEST_F(PageContextExtractorJavaScriptFeatureTest,
+       ExtractPageContext_PropagatedOverflowBodyDoesNotClipDescendants) {
+  web_state()->GetView().frame = CGRectMake(0, 0, 400, 800);
+  struct PropagationCase {
+    const char* rule;
+    const char* nonce;
+  };
+  for (const PropagationCase& test_case : {
+           PropagationCase{"", "nonce_default"},
+           PropagationCase{"body { content-visibility: auto; }",
+                           "nonce_body_content_visibility"},
+           PropagationCase{"html { overflow-y: clip; }",
+                           "nonce_html_overflow_y_clip"},
+       }) {
+    SCOPED_TRACE(test_case.rule);
+    const std::string html = BuildShortOverflowAutoBodyHtml(test_case.rule);
+    web::test::LoadHtml(base::SysUTF8ToNSString(html),
+                        test_server_.GetURL(kMainPagePath), web_state());
+
+    // Computed styles still report `overflow-y: auto` on `body` even though
+    // WebKit propagated it to the viewport.
+    ASSERT_EQ(
+        EvaluateNumberInFeatureWorld(
+            web_state(), feature(),
+            @"getComputedStyle(document.body).overflowY === 'auto' ? 1 : 0"),
+        1.0);
+    ASSERT_EQ(ProbeBodyScrollOffset(web_state(), feature()), 0.0);
+    const double overflowed_top =
+        EvaluateNumberInFeatureWorld(web_state(), feature(),
+                                     @"document.getElementById('below-the-fold'"
+                                     @").getBoundingClientRect().top");
+    ASSERT_EQ(overflowed_top, kOverflowedChildPaddingTop);
+    ASSERT_LT(overflowed_top,
+              EvaluateNumberInFeatureWorld(
+                  web_state(), feature(),
+                  @"window.visualViewport ? window.visualViewport.height : "
+                  @"document.documentElement.clientHeight"));
+
+    std::optional<base::Value> result_value = RunExtraction(
+        web_state()->GetPageWorldWebFramesManager()->GetMainWebFrame(),
+        /*include_cross_origin_frame_content=*/false,
+        /*use_rich_extraction=*/true,
+        /*use_rich_extraction_with_actionable=*/true,
+        /*extract_paid_content=*/false,
+        /*attempt_paid_content_json_fixing=*/false, test_case.nonce,
+        base::Seconds(1));
+
+    ASSERT_TRUE(result_value.has_value());
+    ASSERT_TRUE(result_value->is_dict());
+    const base::DictValue* root_node =
+        result_value->GetDict().FindDict("rootNode");
+    ASSERT_TRUE(root_node);
+    const base::DictValue* overflowed_child =
+        FindTextNodeByContent(*root_node, kBelowTheFoldText);
+    ASSERT_TRUE(overflowed_child);
+    const base::DictValue* visible_box = overflowed_child->FindDictByDottedPath(
+        "contentAttributes.geometry.visibleBoundingBox");
+    ASSERT_TRUE(visible_box);
+    const base::DictValue* outer_box = overflowed_child->FindDictByDottedPath(
+        "contentAttributes.geometry.outerBoundingBox");
+    ASSERT_TRUE(outer_box);
+    EXPECT_EQ(*visible_box, *outer_box);
+  }
+}
+
+// Tests that when `html` sets non-visible `overflow-x` or `content-visibility`,
+// or either `html` or `body` applies CSS containment (`contain` or a size
+// `container-type`), `body`'s `overflow` remains on its own box rather than
+// propagating to the viewport, so `body` still clips descendants outside its
+// box.
+TEST_F(PageContextExtractorJavaScriptFeatureTest,
+       ExtractPageContext_NonPropagatingOverflowBodyClipsDescendants) {
+  web_state()->GetView().frame = CGRectMake(0, 0, 400, 800);
+  struct NonPropagationCase {
+    const char* rule;
+    const char* nonce;
+  };
+  for (const NonPropagationCase& test_case : {
+           NonPropagationCase{"html { overflow: hidden; }",
+                              "nonce_html_overflow"},
+           NonPropagationCase{"html { overflow-x: clip; }",
+                              "nonce_html_overflow_x_clip"},
+           NonPropagationCase{"html { content-visibility: auto; }",
+                              "nonce_html_content_visibility"},
+           NonPropagationCase{"html { contain: layout; }", "nonce_html"},
+           NonPropagationCase{"body { contain: layout; }", "nonce_body"},
+           NonPropagationCase{"body { container-type: inline-size; }",
+                              "nonce_body_container_type"},
+           NonPropagationCase{"html { container-type: size; }",
+                              "nonce_html_container_type"},
+       }) {
+    SCOPED_TRACE(test_case.rule);
+    const std::string html = BuildShortOverflowAutoBodyHtml(test_case.rule);
+    web::test::LoadHtml(base::SysUTF8ToNSString(html),
+                        test_server_.GetURL(kMainPagePath), web_state());
+
+    ASSERT_EQ(ProbeBodyScrollOffset(web_state(), feature()),
+              kBodyScrollProbeOffset);
+    const double overflowed_top =
+        EvaluateNumberInFeatureWorld(web_state(), feature(),
+                                     @"document.getElementById('below-the-fold'"
+                                     @").getBoundingClientRect().top");
+    ASSERT_GT(overflowed_top, kShortOverflowBodyHeight);
+    ASSERT_LT(overflowed_top,
+              EvaluateNumberInFeatureWorld(
+                  web_state(), feature(),
+                  @"window.visualViewport ? window.visualViewport.height : "
+                  @"document.documentElement.clientHeight"));
+
+    std::optional<base::Value> result_value = RunExtraction(
+        web_state()->GetPageWorldWebFramesManager()->GetMainWebFrame(),
+        /*include_cross_origin_frame_content=*/false,
+        /*use_rich_extraction=*/true,
+        /*use_rich_extraction_with_actionable=*/true,
+        /*extract_paid_content=*/false,
+        /*attempt_paid_content_json_fixing=*/false, test_case.nonce,
+        base::Seconds(1));
+
+    ASSERT_TRUE(result_value.has_value());
+    ASSERT_TRUE(result_value->is_dict());
+    const base::DictValue* root_node =
+        result_value->GetDict().FindDict("rootNode");
+    ASSERT_TRUE(root_node);
+    const base::DictValue* clipped_child =
+        FindTextNodeByContent(*root_node, kBelowTheFoldText);
+    ASSERT_TRUE(clipped_child);
+    EXPECT_TRUE(clipped_child->FindDictByDottedPath(
+        "contentAttributes.geometry.outerBoundingBox"));
+    EXPECT_FALSE(clipped_child->FindDictByDottedPath(
+        "contentAttributes.geometry.visibleBoundingBox"));
+  }
 }

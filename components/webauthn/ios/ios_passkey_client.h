@@ -5,15 +5,20 @@
 #ifndef COMPONENTS_WEBAUTHN_IOS_IOS_PASSKEY_CLIENT_H_
 #define COMPONENTS_WEBAUTHN_IOS_IOS_PASSKEY_CLIENT_H_
 
-#include <cstdint>
+#import <cstdint>
 #import <optional>
-#include <string>
+#import <string>
 
+#import "base/functional/callback_forward.h"
 #import "components/autofill/core/common/unique_ids.h"
 #import "components/webauthn/core/browser/device_authorization/device_authorization_types.h"
 #import "components/webauthn/ios/passkey_types.h"
 
 @protocol IOSPasskeyClientCommands;
+
+namespace sync_pb {
+class WebauthnCredentialSpecifics;
+}  // namespace sync_pb
 
 namespace webauthn {
 
@@ -44,6 +49,9 @@ class IOSPasskeyClient {
   };
 
   using InterstitialCallback = base::OnceCallback<void(bool)>;
+  // Invoked with the ReAuth proof token on success, or an empty string on
+  // failure or cancellation.
+  using EmbeddedReAuthCallback = base::OnceCallback<void(std::string)>;
 
   virtual ~IOSPasskeyClient() = default;
 
@@ -52,16 +60,22 @@ class IOSPasskeyClient {
       id<IOSPasskeyClientCommands> handler) = 0;
 
   // Fetches the trusted vault keys for the provided `purpose` and calls
-  // `callback` with the fetched keys as input.
+  // `callback` with the fetched keys as input. When `allow_ui` is `false`, no
+  // UI is presented (nor should `user_verification_status` be `kRequired`),
+  // and `callback` is invoked with an empty list if keys cannot be retrieved
+  // silently.
   virtual void FetchTrustedVaultKeys(
       ReauthenticatePurpose purpose,
       PasskeyUserVerificationStatus user_verification_status,
+      bool allow_ui,
       FetchTrustedVaultKeysCallback callback) = 0;
 
-  // Fetches the device authorization keys, which are needed to decrypt
-  // passkeys stored in the `security_domain_encrypted` format, and calls
-  // `callback` with the result.
+  // Fetches the device authorization keys, which are needed to encrypt and
+  // decrypt passkeys stored in the `security_domain_encrypted` format, and
+  // calls `callback` with the result. When `allow_reauth` is `true`, embedded
+  // ReAuth UI may be presented if required to fetch the keys.
   virtual void FetchDeviceAuthorizationKeys(
+      bool allow_reauth,
       FetchDeviceAuthKeysCallback callback) = 0;
 
   // Shows the bottom sheet with passkey suggestions.
@@ -74,10 +88,9 @@ class IOSPasskeyClient {
   // the session. Executes the callback with the user's decision.
   virtual void ShowInterstitial(InterstitialCallback callback) = 0;
 
-  // Sets whether showing the passkey creation infobar is allowed. Should be
-  // enabled before passkey creation happens within the passkey model and
-  // disabled after passkey creation is completed.
-  virtual void AllowPasskeyCreationInfobar(bool allowed) = 0;
+  // Displays a confirmation infobar for the newly created `passkey`.
+  virtual void ShowPasskeyCreationInfobar(
+      const sync_pb::WebauthnCredentialSpecifics& passkey) = 0;
 
   // Cancels the passkey request matching the given `request_info`.
   virtual void CancelPasskeyRequest(RequestInfo request_info) = 0;

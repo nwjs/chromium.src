@@ -10,16 +10,19 @@
 #import "base/memory/raw_ptr.h"
 #import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_feature_list.h"
+#import "base/values.h"
 #import "components/feature_engagement/public/event_constants.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "components/feature_engagement/test/mock_tracker.h"
 #import "components/feed/core/v2/public/common_enums.h"
 #import "components/image_fetcher/core/mock_image_fetcher.h"
 #import "components/omnibox/browser/mock_aim_eligibility_service.h"
+#import "components/policy/core/common/policy_pref_names.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "components/subscription_eligibility/subscription_eligibility_service.h"
 #import "components/sync/protocol/theme_types.pb.h"
 #import "components/sync/test/test_sync_service.h"
+#import "components/sync_preferences/testing_pref_service_syncable.h"
 #import "ios/chrome/browser/aim/model/ai_mode_button_service_ios.h"
 #import "ios/chrome/browser/aim/model/ai_mode_button_service_ios_factory.h"
 #import "ios/chrome/browser/aim/model/ios_chrome_aim_eligibility_service_factory.h"
@@ -46,6 +49,7 @@
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_consumer.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_content_delegate.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_header_consumer.h"
+#import "ios/chrome/browser/policy/model/policy_util.h"
 #import "ios/chrome/browser/regional_capabilities/model/regional_capabilities_service_factory.h"
 #import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
@@ -118,30 +122,33 @@ class NewTabPageMediatorTest : public PlatformTest {
         AuthenticationServiceFactory::GetDefaultFactory());
     test_profile_builder.AddTestingFactory(
         SyncServiceFactory::GetInstance(),
-        base::BindRepeating(&CreateTestSyncService));
+        base::BindOnce(&CreateTestSyncService));
     test_profile_builder.AddTestingFactory(
         HomeBackgroundCustomizationServiceFactory::GetInstance(),
-        base::BindRepeating(
-            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
-              return std::make_unique<HomeBackgroundCustomizationService>(
-                  profile->GetPrefs(),
-                  UserUploadedImageManagerFactory::GetForProfile(profile),
-                  HomeBackgroundImageServiceFactory::GetForProfile(profile),
-                  /*url_loader_factory=*/nullptr, profile->GetStatePath());
-            }));
+        base::BindOnce([](ProfileIOS& profile) {
+          return std::make_unique<HomeBackgroundCustomizationService>(
+              profile.GetPrefs(),
+              UserUploadedImageManagerFactory::GetForProfile(profile),
+              HomeBackgroundImageServiceFactory::GetForProfile(profile),
+              /*url_loader_factory=*/nullptr, profile.GetStatePath());
+        }));
     test_profile_builder.AddTestingFactory(
         ImageFetcherServiceFactory::GetInstance(),
-        base::BindRepeating(
-            [](ProfileIOS* profile) -> std::unique_ptr<KeyedService> {
-              return std::make_unique<MockImageFetcherService>();
-            }));
+        base::BindOnce(&std::make_unique<MockImageFetcherService>));
     test_profile_builder.AddTestingFactory(
         IOSChromeAimEligibilityServiceFactory::GetInstance(),
-        base::BindRepeating(
-            &NewTabPageMediatorTest::CreateMockAimEligibilityService,
-            base::Unretained(this)));
+        base::BindOnce([](ProfileIOS& profile) {
+          return std::make_unique<
+              testing::StrictMock<MockAimEligibilityService>>(
+              *profile.GetPrefs(),
+              ios::TemplateURLServiceFactory::GetForProfile(profile), nullptr,
+              IdentityManagerFactory::GetForProfile(profile));
+        }));
     profile_ = std::move(test_profile_builder).Build();
-    IOSChromeAimEligibilityServiceFactory::GetForProfile(profile_.get());
+    aim_eligibility_service_ =
+        static_cast<testing::StrictMock<MockAimEligibilityService>*>(
+            IOSChromeAimEligibilityServiceFactory::GetForProfile(
+                profile_.get()));
     browser_ = std::make_unique<TestBrowser>(profile_.get());
 
     initial_web_state_ = CreateWebStateWithURL(GURL("chrome://newtab"), 0.0);
@@ -171,17 +178,6 @@ class NewTabPageMediatorTest : public PlatformTest {
         DiscoverFeedServiceFactory::GetForProfile(profile_.get()));
     prefs_ = profile_->GetPrefs();
     histogram_tester_ = std::make_unique<base::HistogramTester>();
-  }
-
-  std::unique_ptr<KeyedService> CreateMockAimEligibilityService(
-      ProfileIOS* profile) {
-    auto service =
-        std::make_unique<testing::StrictMock<MockAimEligibilityService>>(
-            *profile->GetPrefs(),
-            ios::TemplateURLServiceFactory::GetForProfile(profile), nullptr,
-            IdentityManagerFactory::GetForProfile(profile));
-    aim_eligibility_service_ = service.get();
-    return service;
   }
 
   /// Creates mediator with optional `aim_eligibility_service` and
@@ -677,4 +673,40 @@ TEST_F(NewTabPageMediatorTest, TestRestoreNTPScrollPosition) {
   [mediator_ restoreNTPScrollPositionForWebState:web_state.get()];
 
   EXPECT_OCMOCK_VERIFY(scroll_consumer);
+}
+
+// Tests that the consumer receives incognito availability updates when set and
+// when `kIncognitoModeAvailability` changes.
+TEST_F(NewTabPageMediatorTest, TestIncognitoAvailabilityPrefUpdates) {
+  CreateMediator(/*with_aim_eligibility_service=*/false);
+
+  id ntp_consumer = OCMProtocolMock(@protocol(NewTabPageConsumer));
+  OCMExpect([ntp_consumer setIncognitoAllowed:YES]);
+  mediator_.consumer = ntp_consumer;
+  EXPECT_OCMOCK_VERIFY(ntp_consumer);
+
+  [mediator_ setUp];
+
+  OCMExpect([ntp_consumer setIncognitoAllowed:NO]);
+  profile_->GetTestingPrefService()->SetSupervisedUserPref(
+      policy::policy_prefs::kIncognitoModeAvailability,
+      base::Value(static_cast<int>(IncognitoModePrefs::kDisabled)));
+  EXPECT_OCMOCK_VERIFY(ntp_consumer);
+
+  OCMExpect([ntp_consumer setIncognitoAllowed:YES]);
+  profile_->GetTestingPrefService()->RemoveSupervisedUserPref(
+      policy::policy_prefs::kIncognitoModeAvailability);
+  EXPECT_OCMOCK_VERIFY(ntp_consumer);
+
+  OCMExpect([ntp_consumer setIncognitoAllowed:YES]);
+  profile_->GetTestingPrefService()->SetManagedPref(
+      policy::policy_prefs::kIncognitoModeAvailability,
+      base::Value(static_cast<int>(IncognitoModePrefs::kForced)));
+  EXPECT_OCMOCK_VERIFY(ntp_consumer);
+
+  OCMExpect([ntp_consumer setIncognitoAllowed:NO]);
+  profile_->GetTestingPrefService()->SetManagedPref(
+      policy::policy_prefs::kIncognitoModeAvailability,
+      base::Value(static_cast<int>(IncognitoModePrefs::kDisabled)));
+  EXPECT_OCMOCK_VERIFY(ntp_consumer);
 }

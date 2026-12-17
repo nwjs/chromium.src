@@ -188,7 +188,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Launch.HomeScreen" enum="LaunchFromHomeScreen"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>dominickn@chromium.org</owner>
   <owner>hartmanng@chromium.org</owner>
   <owner>peconn@chromium.org</owner>
@@ -920,6 +920,11 @@ chromium-metrics-reviews@google.com.
 
     Records the number of web apps that have missing icon bitmap data. This gets
     recorded at browser profile start up in both the Lacros and Ash processes.
+
+    Not recorded on Windows, Mac, and Linux when WebAppSkipDiskIconHealthChecks
+    is enabled. On Stable M153+ from 2026-11-01 to 2026-11-07, the share of
+    profile startups with a non-zero count was 0.42% on Windows, 0.50% on Mac,
+    and 0.42% on Linux.
   </summary>
 </histogram>
 
@@ -930,6 +935,11 @@ chromium-metrics-reviews@google.com.
   <summary>
     Records the number of web apps that have empty icon files. This gets
     recorded at browser profile start up in both the Lacros and Ash processes.
+
+    Not recorded on Windows, Mac, and Linux when WebAppSkipDiskIconHealthChecks
+    is enabled. On Stable M153+ from 2026-11-01 to 2026-11-07, the share of
+    profile startups with a non-zero count was 0.00% on Windows, 0.00% on Mac,
+    and 0.05% on Linux.
   </summary>
 </histogram>
 
@@ -944,6 +954,11 @@ chromium-metrics-reviews@google.com.
     Records the number of web apps that have a generated letter icon bitmap
     (distinct from the is_generated_icon flag). This gets recorded at browser
     profile start up in both the Lacros and Ash processes.
+
+    Not recorded on Windows, Mac, and Linux when WebAppSkipDiskIconHealthChecks
+    is enabled (use WebApp.Icon.AppsWithGeneratedIconFlag instead). On Stable
+    M153+ from 2026-11-01 to 2026-11-07, the share of profile startups with a
+    non-zero count was 4.39% on Windows, 3.59% on Mac, and 10.80% on Linux.
   </summary>
 </histogram>
 
@@ -973,6 +988,11 @@ chromium-metrics-reviews@google.com.
     icon and a manifest update clobbered the correct value of is_generated_icon
     (https://crbug.com/1317922). This gets recorded at browser profile start up
     in both the Lacros and Ash processes.
+
+    Not recorded on Windows, Mac, and Linux when WebAppSkipDiskIconHealthChecks
+    is enabled. On Stable M153+ from 2026-11-01 to 2026-11-07, the share of
+    profile startups with a non-zero count was 0.04% on Windows, 0.02% on Mac,
+    and 0.08% on Linux.
   </summary>
 </histogram>
 
@@ -983,6 +1003,11 @@ chromium-metrics-reviews@google.com.
   <summary>
     Records the number of web apps that have missing icon files. This gets
     recorded at browser profile start up in both the Lacros and Ash processes.
+
+    Not recorded on Windows, Mac, and Linux when WebAppSkipDiskIconHealthChecks
+    is enabled. On Stable M153+ from 2026-11-01 to 2026-11-07, the share of
+    profile startups with a non-zero count was 0.27% on Windows, 0.05% on Mac,
+    and 0.42% on Linux.
   </summary>
 </histogram>
 
@@ -1403,7 +1428,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebApp.InstallFromMigrateFromField.Result"
-    enum="WebAppInstallFromMigrateFromFieldResult" expires_after="2027-03-06">
+    enum="WebAppInstallFromMigrateFromFieldResult" expires_after="2027-05-09">
   <owner>mek@chromium.org</owner>
   <owner>pwa-team@google.com</owner>
   <summary>
@@ -1670,7 +1695,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="WebApp.Isolated.KeyDistributionComponent.KeyRotationInfoSource"
-    enum="KeyDistributionComponentSource" expires_after="2027-03-21">
+    enum="KeyDistributionComponentSource" expires_after="2027-05-23">
   <owner>greengrape@google.com</owner>
   <owner>iwa-team@google.com</owner>
   <summary>
@@ -1769,7 +1794,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebApp.Isolated.KeyDistributionComponent.UpdateSource"
-    enum="IwaComponentUpdateSource" expires_after="2027-03-21">
+    enum="IwaComponentUpdateSource" expires_after="2027-05-23">
   <owner>greengrape@google.com</owner>
   <owner>iwa-team@google.com</owner>
   <summary>
@@ -2380,7 +2405,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Webapp.NavigationCapturing.FinalDisplay.Result"
-    enum="NavigationCapturingDisplayMode" expires_after="2027-03-21">
+    enum="NavigationCapturingDisplayMode" expires_after="2027-05-23">
   <owner>dibyapal@chromium.org</owner>
   <owner>desktop-pwas-team@google.com</owner>
   <summary>
@@ -2431,7 +2456,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Webapp.NavigationCapturing.Redirection.FinalResult"
-    enum="NavigationCapturingRedirectionResult" expires_after="2027-03-07">
+    enum="NavigationCapturingRedirectionResult" expires_after="2027-05-09">
   <owner>dibyapal@chromium.org</owner>
   <owner>desktop-pwas-team@google.com</owner>
   <summary>
@@ -3114,7 +3139,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Webapp.SystemApps.FreshInstallDuration" units="ms"
-    expires_after="2027-03-21">
+    expires_after="2027-05-23">
   <owner>renkens@google.com</owner>
   <owner>lt-web-apps-team@google.com</owner>
   <summary>
@@ -3218,7 +3243,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebApp.Update.ApplyPendingManifestUpdateResult"
-    enum="WebAppApplyPendingManifestUpdateResult" expires_after="2027-01-17">
+    enum="WebAppApplyPendingManifestUpdateResult" expires_after="2027-05-23">
   <owner>msiem@chromium.org</owner>
   <owner>pwa-team@google.com</owner>
   <summary>
@@ -3232,7 +3257,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Webapp.Update.ManifestSilentUpdateCheckResult"
-    enum="WebAppManifestSilentUpdateCheckResult" expires_after="2027-03-21">
+    enum="WebAppManifestSilentUpdateCheckResult" expires_after="2027-05-23">
   <owner>msiem@chromium.org</owner>
   <owner>pwa-team@google.com</owner>
   <summary>
@@ -3247,7 +3272,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebApp.UpdateDialog.MigrateForced.UserAction"
-    enum="WebAppIdentityUpdateResult" expires_after="2027-03-11">
+    enum="WebAppIdentityUpdateResult" expires_after="2027-05-23">
   <owner>mek@chromium.org</owner>
   <owner>pwa-team@google.com</owner>
   <summary>
@@ -3307,7 +3332,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Webapp.WebAppOriginAssociationParseResult"
-    enum="WebAppOriginAssociationParseResult" expires_after="2027-03-05">
+    enum="WebAppOriginAssociationParseResult" expires_after="2027-05-23">
   <owner>mek@chromium.org</owner>
   <owner>pwa-team@google.com</owner>
   <summary>
@@ -3317,7 +3342,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Webapp.WebAppUrlLoaderPrepareForLoadResult"
-    enum="WebAppUrlLoaderResult" expires_after="2027-03-01">
+    enum="WebAppUrlLoaderResult" expires_after="2027-05-23">
   <owner>dmurph@chromium.org</owner>
   <owner>pwa-team@google.com</owner>
   <summary>
@@ -3359,7 +3384,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebApp.WebInstallApi.Result" enum="WebInstallServiceResult"
-    expires_after="2027-03-07">
+    expires_after="2027-05-09">
   <owner>dmurph@chromium.org</owner>
   <owner>pwa-team@google.com</owner>
   <owner>liahiscock@microsoft.com</owner>

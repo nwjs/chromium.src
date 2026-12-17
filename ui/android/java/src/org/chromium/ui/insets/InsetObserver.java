@@ -62,6 +62,8 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
     protected final ObserverList<WindowInsetObserver> mObservers;
     private final SettableNonNullObservableSupplier<Integer> mKeyboardInsetSupplier =
             ObservableSuppliers.createNonNull(0);
+    private final SettableNonNullObservableSupplier<Boolean> mImeVisibilitySupplier =
+            ObservableSuppliers.createNonNull(false);
     private final WindowInsetsAnimationCompat.Callback mWindowInsetsAnimationProxyCallback;
     private final ObserverList<WindowInsetsAnimationListener> mWindowInsetsAnimationListeners =
             new ObserverList<>();
@@ -70,9 +72,8 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
 
     private final ImmutableWeakReference<View> mRootViewReference;
     private final ImmutableWeakReference<Context> mContextReference;
-    // Insets to be added to the current safe area.
-    private int mTopInsetsForEdgeToEdge;
-    private int mBottomInsetsForEdgeToEdge;
+    // Total unpadded edge-to-edge safe area insets from each window edge.
+    private Insets mSafeAreaInsetsForEdgeToEdge = Insets.NONE;
     private final Rect mDisplayCutoutRect;
 
     private final boolean mEnableKeyboardOverlayMode;
@@ -330,6 +331,11 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
             mLastSeenRawWindowInset = sInitialRawWindowInsetsForTesting;
         }
         mLastAdjustedWindowInsets = mLastSeenRawWindowInset;
+        WindowInsetsCompat initialRawInsets = mLastSeenRawWindowInset;
+        if (initialRawInsets != null) {
+            updateKeyboardInset();
+            mImeVisibilitySupplier.set(initialRawInsets.isVisible(WindowInsetsCompat.Type.ime()));
+        }
         ViewCompat.setWindowInsetsAnimationCallback(rootView, mWindowInsetsAnimationProxyCallback);
         ViewCompat.setOnApplyWindowInsetsListener(rootView, this);
     }
@@ -340,6 +346,11 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
      */
     public NonNullObservableSupplier<Integer> getSupplierForKeyboardInset() {
         return mKeyboardInsetSupplier;
+    }
+
+    /** Returns a supplier providing changes to whether the raw IME is visible on screen. */
+    public NonNullObservableSupplier<Boolean> getSupplierForImeVisibility() {
+        return mImeVisibilitySupplier;
     }
 
     /**
@@ -598,8 +609,8 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
         mLastAdjustedWindowInsets = insets;
 
         updateDisplayCutoutRect(insets);
+        boolean isImeVisible = insets.isVisible(WindowInsetsCompat.Type.ime());
         insets = forwardToInsetConsumers(insets);
-        updateKeyboardInset();
 
         Insets systemInsets = insets.getInsets(WindowInsetsCompat.Type.systemBars());
         onInsetChanged(
@@ -613,6 +624,17 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
         insets =
                 WindowInsetsCompat.toWindowInsetsCompat(
                         view.onApplyWindowInsets(insets.toWindowInsets()));
+        // Clear IME visibility before updating the keyboard inset so observers notified when
+        // the inset drops to 0 already see the IME as hidden (avoiding an intermediate
+        // obscuring=false, visible=true transition). When showing, update the inset first so
+        // obscuring and visibility changes fire together.
+        if (!isImeVisible) {
+            mImeVisibilitySupplier.set(false);
+        }
+        updateKeyboardInset();
+        if (isImeVisible) {
+            mImeVisibilitySupplier.set(true);
+        }
         return insets;
     }
 
@@ -691,18 +713,32 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
         if (insets != null && context != null) {
             boolean shouldPadDisplayCutout =
                     WindowInsetsUtils.shouldPadDisplayCutout(insets, context);
+            // When display cutout is not padded, only the unconsumed portion of systemBars()
+            // pads the content view away from the cutout; subtract mSafeAreaInsetsForEdgeToEdge
+            // so cutouts deeper than the consumed system bar are not under-reported.
             extraInsets =
-                    insets.getInsets(
-                            shouldPadDisplayCutout ? systemBars() + displayCutout() : systemBars());
+                    shouldPadDisplayCutout
+                            ? insets.getInsets(systemBars() + displayCutout())
+                            : Insets.max(
+                                    Insets.subtract(
+                                            insets.getInsets(systemBars()),
+                                            mSafeAreaInsetsForEdgeToEdge),
+                                    Insets.NONE);
         }
         Rect newSafeArea =
                 new Rect(
-                        Math.max(0, mDisplayCutoutRect.left - extraInsets.left),
-                        Math.max(0, mDisplayCutoutRect.top - extraInsets.top),
-                        Math.max(0, mDisplayCutoutRect.right - extraInsets.right),
-                        Math.max(0, mDisplayCutoutRect.bottom - extraInsets.bottom));
-        newSafeArea.top += mTopInsetsForEdgeToEdge;
-        newSafeArea.bottom += mBottomInsetsForEdgeToEdge;
+                        Math.max(
+                                mDisplayCutoutRect.left - extraInsets.left,
+                                mSafeAreaInsetsForEdgeToEdge.left),
+                        Math.max(
+                                mDisplayCutoutRect.top - extraInsets.top,
+                                mSafeAreaInsetsForEdgeToEdge.top),
+                        Math.max(
+                                mDisplayCutoutRect.right - extraInsets.right,
+                                mSafeAreaInsetsForEdgeToEdge.right),
+                        Math.max(
+                                mDisplayCutoutRect.bottom - extraInsets.bottom,
+                                mSafeAreaInsetsForEdgeToEdge.bottom));
         // If the safe area has not changed then we should stop now.
         if (newSafeArea.equals(mCurrentSafeArea)) {
             return;
@@ -751,24 +787,16 @@ public class InsetObserver implements OnApplyWindowInsetsListener {
     }
 
     /**
-     * @param topInset The top system insets tracked in edge to edge.
+     * Updates the safe area insets tracked in edge-to-edge (the total unpadded obstruction from
+     * each window edge).
+     *
+     * @param insets Non-negative safe area insets from each window edge.
      */
-    public void updateTopInsetForEdgeToEdge(int topInset) {
-        if (mTopInsetsForEdgeToEdge == topInset) return;
+    public void updateSafeAreaInsetsForEdgeToEdge(Insets insets) {
+        assert insets.left >= 0 && insets.top >= 0 && insets.right >= 0 && insets.bottom >= 0;
+        if (mSafeAreaInsetsForEdgeToEdge.equals(insets)) return;
 
-        mTopInsetsForEdgeToEdge = topInset;
-        updateCurrentSafeArea();
-    }
-
-    /**
-     * @param bottomInset The bottom system insets tracked in edge to edge.
-     */
-    public void updateBottomInsetForEdgeToEdge(int bottomInset) {
-        // When updating toEdge with bottom insets, meaning we should update the safe area
-        // accordingly.
-        if (mBottomInsetsForEdgeToEdge == bottomInset) return;
-
-        mBottomInsetsForEdgeToEdge = bottomInset;
+        mSafeAreaInsetsForEdgeToEdge = insets;
         updateCurrentSafeArea();
     }
 

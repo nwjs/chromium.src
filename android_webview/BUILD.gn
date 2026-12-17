@@ -298,10 +298,12 @@ if (_is_default_toolchain) {
       "java/src/org/chromium/android_webview/AwCrashyClassUtils.java",
       "java/src/org/chromium/android_webview/AwDarkMode.java",
       "java/src/org/chromium/android_webview/AwDataDirLock.java",
+      "java/src/org/chromium/android_webview/AwDawnLoader.java",
       "java/src/org/chromium/android_webview/AwDebug.java",
       "java/src/org/chromium/android_webview/AwDevToolsServer.java",
       "java/src/org/chromium/android_webview/AwDisplayCutoutController.java",
       "java/src/org/chromium/android_webview/AwDisplayModeController.java",
+      "java/src/org/chromium/android_webview/AwDownloadHandler.java",
       "java/src/org/chromium/android_webview/AwGeolocationPermissions.java",
       "java/src/org/chromium/android_webview/AwHistogramRecorder.java",
       "java/src/org/chromium/android_webview/AwHttpAuthHandler.java",
@@ -351,6 +353,7 @@ if (_is_default_toolchain) {
       "java/src/org/chromium/android_webview/AwWebContentsDelegate.java",
       "java/src/org/chromium/android_webview/AwWebContentsDelegateAdapter.java",
       "java/src/org/chromium/android_webview/AwWebContentsObserver.java",
+      "java/src/org/chromium/android_webview/AwWebDownload.java",
       "java/src/org/chromium/android_webview/AwWebResourceError.java",
       "java/src/org/chromium/android_webview/AwWebResourceInterceptResponse.java",
       "java/src/org/chromium/android_webview/AwWebResourceRequest.java",
@@ -420,14 +423,12 @@ if (_is_default_toolchain) {
       "java/src/org/chromium/android_webview/media_integrity/AwMediaIntegrityServiceImpl.java",
       "java/src/org/chromium/android_webview/metrics/AndroidMetricsLogConsumer.java",
       "java/src/org/chromium/android_webview/metrics/AndroidMetricsLogUploader.java",
+      "java/src/org/chromium/android_webview/metrics/AwCacheQuotaMetrics.java",
       "java/src/org/chromium/android_webview/metrics/AwMetricsLogUploader.java",
       "java/src/org/chromium/android_webview/metrics/AwMetricsServiceClient.java",
-      "java/src/org/chromium/android_webview/metrics/AwMetricsUtils.java",
       "java/src/org/chromium/android_webview/metrics/AwNonembeddedUmaReplayer.java",
       "java/src/org/chromium/android_webview/metrics/AwOriginVisitLogger.java",
       "java/src/org/chromium/android_webview/metrics/AwSiteVisitLogger.java",
-      "java/src/org/chromium/android_webview/metrics/HistogramsAllowlist.java",
-      "java/src/org/chromium/android_webview/metrics/MetricsFilteringDecorator.java",
       "java/src/org/chromium/android_webview/metrics/NonembeddedMetricsCollector.java",
       "java/src/org/chromium/android_webview/metrics/TrackExitReasons.java",
       "java/src/org/chromium/android_webview/payments/AwPaymentRequestFactory.java",
@@ -525,7 +526,6 @@ if (_is_default_toolchain) {
       "//third_party/blink/public/mojom:android_mojo_bindings_java",
       "//third_party/blink/public/mojom:authenticator_mojo_bindings_java",
       "//third_party/jni_zero:jni_zero_java",
-      "//third_party/metrics_proto:metrics_proto_java",
       "//ui/accessibility:ax_base_java",
       "//ui/android:ui_no_recycler_view_java",
       "//url:gurl_java",
@@ -719,18 +719,9 @@ if (_is_default_toolchain) {
     }
   }
 
-  android_assets("locale_pak_assets") {
-    disable_compression = true
-    renaming_sources = []
-    renaming_destinations = []
-    foreach(_locale, platform_pak_locales) {
-      foreach(_gender_suffix, gender_suffixes) {
-        renaming_sources += [ "$root_out_dir/android_webview/locales/${_locale}${_gender_suffix}.pak" ]
-        renaming_destinations +=
-            [ "stored-locales/${_locale}${_gender_suffix}.pak" ]
-      }
-    }
-    treat_as_locale_paks = true
+  android_locale_pak_assets("locale_pak_assets") {
+    locales = platform_pak_locales
+    paks_dir = "$root_out_dir/android_webview/locales"
     deps = [ ":repack_locales" ]
   }
 
@@ -792,6 +783,20 @@ if (_is_default_toolchain) {
     }
   }
 
+  if (use_webview_pinlist) {
+    # gclient reads this txt file to pick the pinlist version to download. It
+    # has no effect on the build. It is listed so that GN analyze treats a
+    # version roll, which only changes this file, as affecting WebView.
+    group("pinlist_version_dep") {
+      data = [ "//android_webview/build/android-webview-arm64.pinlist.txt" ]
+    }
+
+    android_assets("pinlist_assets") {
+      sources = [ "//android_webview/pinlist/arm64/pinlist.meta" ]
+      deps = [ ":pinlist_version_dep" ]
+    }
+  }
+
   android_assets("pak_file_assets") {
     sources = [
       "$target_gen_dir/chrome_100_percent.pak",
@@ -846,6 +851,7 @@ if (_is_default_toolchain) {
       "java/res/layout/aw_context_menu_fullscreen_container.xml",
       "java/res/layout/aw_context_menu_header.xml",
       "java/res/layout/aw_context_menu_row.xml",
+      "java/res/values/dimens.xml",
     ]
     deps = [ ":strings_grd" ]
   }
@@ -1021,6 +1027,7 @@ generate_jni("browser_jni_headers") {
     "java/src/org/chromium/android_webview/AwCookieManager.java",
     "java/src/org/chromium/android_webview/AwCrashyClassUtils.java",
     "java/src/org/chromium/android_webview/AwDarkMode.java",
+    "java/src/org/chromium/android_webview/AwDawnLoader.java",
     "java/src/org/chromium/android_webview/AwDevToolsServer.java",
     "java/src/org/chromium/android_webview/AwHttpAuthHandler.java",
     "java/src/org/chromium/android_webview/AwHttpCacheManager.java",
@@ -1042,6 +1049,7 @@ generate_jni("browser_jni_headers") {
     "java/src/org/chromium/android_webview/AwSettings.java",
     "java/src/org/chromium/android_webview/AwTracingController.java",
     "java/src/org/chromium/android_webview/AwWebContentsDelegate.java",
+    "java/src/org/chromium/android_webview/AwWebDownload.java",
     "java/src/org/chromium/android_webview/AwWebResourceInterceptResponse.java",
     "java/src/org/chromium/android_webview/AwWebResourceRequest.java",
     "java/src/org/chromium/android_webview/AwWebSurface.java",
@@ -1114,10 +1122,10 @@ declare_args() {
         webview_orderfile_path = ""
       } else if (current_cpu == "arm64" || current_cpu == "x64") {
         webview_orderfile_path =
-            "//android_webview/tools/orderfiles/arm64/orderfile.arm64.out"
+            "//android_webview/orderfiles/arm64/orderfile.arm64.out"
       } else if (current_cpu == "arm" || current_cpu == "x86") {
         webview_orderfile_path =
-            "//android_webview/tools/orderfiles/arm/orderfile.arm.out"
+            "//android_webview/orderfiles/arm/orderfile.arm.out"
       }
     }
   }
@@ -1139,9 +1147,9 @@ config("webview_orderfile_config") {
     # GN-analyze recognizes them as dependencies when the version gets rolled.
     if (current_cpu == "arm64" || current_cpu == "x64") {
       inputs +=
-          [ "//android_webview/tools/android-webview-arm64.orderfile.txt" ]
+          [ "//android_webview/build/android-webview-arm64.orderfile.txt" ]
     } else if (current_cpu == "arm" || current_cpu == "x86") {
-      inputs += [ "//android_webview/tools/android-webview-arm.orderfile.txt" ]
+      inputs += [ "//android_webview/build/android-webview-arm.orderfile.txt" ]
     }
   }
 }

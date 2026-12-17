@@ -12,7 +12,6 @@ import android.util.ArrayMap;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.Callback;
-import org.chromium.base.Token;
 import org.chromium.base.supplier.LazyOneshotSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
@@ -32,6 +31,7 @@ import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -120,29 +120,44 @@ public class HistoricalTabModelObserver implements TabModelObserver {
 
         @TabRestoreEntryId int entryId = saveToTabRestoreService(tabs);
         if (!isUndoable
-                || entryId == HistoricalTabSaver.INVALID_TAB_RESTORE_ENTRY_ID
                 || mUndoClosureCallback == null
                 || !ChromeFeatureList.sUndoableTabClosureRework.isEnabled()
                 || mTabModel.isIncognitoBranded()) {
+            return;
+        }
+        if (entryId == HistoricalTabSaver.INVALID_TAB_RESTORE_ENTRY_ID
+                && !hasHidingTabGroup(tabs)) {
             return;
         }
 
         // For closures finalized at close time (isUndoable == true),
         // TabCollectionTabModelImpl#closeTabsInternal invokes onFinishingMultipleTabClosure
         // before removeTabsAndSelectNext removes the closing tabs or closes detached tab groups,
-        // so the tabs, selection state, and group metadata are still live in mTabModel.
+        // so the tabs, selection state, and group metadata are still live in mTabModel. Capturing
+        // savedTabGroupSyncId via TabGroupSyncService#getGroup(LocalTabGroupId) also relies on
+        // HistoricalTabModelObserver running before
+        // TabGroupSyncLocalObserver#onFinishingMultipleTabClosure() calls
+        // removeLocalTabGroupMapping() in the same observer pass.
         Profile profile = mTabModel.getProfile();
-        boolean isTabGroupSyncEnabled =
-                profile != null && TabGroupSyncFeatures.isTabGroupSyncEnabled(profile);
+        assert profile != null;
+        boolean isTabGroupSyncEnabled = TabGroupSyncFeatures.isTabGroupSyncEnabled(profile);
+        @Nullable TabGroupSyncService tabGroupSyncService =
+                isTabGroupSyncEnabled ? TabGroupSyncServiceFactory.getForProfile(profile) : null;
+
         UndoClosureSnapshot snapshot =
                 UndoClosureSnapshotFactory.captureFromTabModel(
                         mTabModel,
                         tabs,
                         isAllTabs,
                         isTabGroupSyncEnabled,
+                        tabGroupSyncService,
                         closingSource,
                         entryId,
                         undoRunnable);
+        if (entryId == HistoricalTabSaver.INVALID_TAB_RESTORE_ENTRY_ID
+                && !snapshot.hasReopenableHiddenGroups()) {
+            return;
+        }
         mUndoClosureCallback.onResult(snapshot);
     }
 
@@ -158,17 +173,17 @@ public class HistoricalTabModelObserver implements TabModelObserver {
     }
 
     private @TabRestoreEntryId int buildGroupsAndCreateClosure(List<Tab> tabs) {
-        Map<Token, HistoricalEntry> tabGroupIdToGroup = new ArrayMap<>();
+        Map<TabGroupId, HistoricalEntry> tabGroupIdToGroup = new ArrayMap<>();
         List<HistoricalEntry> entries = new ArrayList<>();
 
         Profile profile = assumeNonNull(mTabModel.getProfile());
         @Nullable TabGroupSyncService tabGroupSyncService =
                 TabGroupSyncServiceFactory.getForProfile(profile);
 
-        LazyOneshotSupplier<Set<Token>> tabGroupIdsInComprehensiveModel =
+        LazyOneshotSupplier<Set<TabGroupId>> tabGroupIdsInComprehensiveModel =
                 mTabModel.getLazyAllTabGroupIds(tabs, /* includePendingClosures= */ true);
         for (Tab tab : tabs) {
-            @Nullable Token tabGroupId = tab.getTabGroupId();
+            @Nullable TabGroupId tabGroupId = tab.getTabGroupId();
             if (tabGroupId == null) {
                 entries.add(new HistoricalEntry(tab));
                 continue;
@@ -209,7 +224,11 @@ public class HistoricalTabModelObserver implements TabModelObserver {
             groupTabs.add(tab);
             HistoricalEntry historicalGroup =
                     new HistoricalEntry(
-                            tabGroupId, title, color, groupTabs, /* savedTabGroupSyncId= */ null);
+                            tabGroupId.getToken(),
+                            title,
+                            color,
+                            groupTabs,
+                            /* savedTabGroupSyncId= */ null);
             entries.add(historicalGroup);
             tabGroupIdToGroup.put(tabGroupId, historicalGroup);
         }
@@ -233,7 +252,7 @@ public class HistoricalTabModelObserver implements TabModelObserver {
     }
 
     private boolean shouldSaveSeparateTabs(HistoricalEntry entry) {
-        @Nullable Token tabGroupId = entry.getTabGroupId();
+        @Nullable TabGroupId tabGroupId = TabGroupId.fromOptionalToken(entry.getTabGroupId());
         if (tabGroupId == null) return false;
 
         boolean groupExists = mTabModel.containsTabGroup(tabGroupId);
@@ -257,7 +276,7 @@ public class HistoricalTabModelObserver implements TabModelObserver {
     }
 
     private boolean isTabGroupWithOneTab(Tab tab) {
-        @Nullable Token tabGroupId = tab.getTabGroupId();
+        @Nullable TabGroupId tabGroupId = tab.getTabGroupId();
         if (tabGroupId == null) return false;
 
         if (mTabModel.containsTabGroup(tabGroupId)) {
@@ -272,7 +291,7 @@ public class HistoricalTabModelObserver implements TabModelObserver {
         }
     }
 
-    private boolean isTabGroupIdInComprehensiveModel(Token tabGroupId) {
+    private boolean isTabGroupIdInComprehensiveModel(TabGroupId tabGroupId) {
         TabList comprehensiveModel = mTabModel.getComprehensiveModel();
         for (Tab tabInComprehensiveModel : comprehensiveModel) {
             if (tabGroupId.equals(tabInComprehensiveModel.getTabGroupId())) {
@@ -283,12 +302,22 @@ public class HistoricalTabModelObserver implements TabModelObserver {
     }
 
     private boolean isCollaborationTabGroup(
-            @Nullable TabGroupSyncService tabGroupSyncService, Token tabGroupId) {
+            @Nullable TabGroupSyncService tabGroupSyncService, TabGroupId tabGroupId) {
         if (tabGroupSyncService == null) return false;
 
         SavedTabGroup savedTabGroup = tabGroupSyncService.getGroup(new LocalTabGroupId(tabGroupId));
         if (savedTabGroup == null) return false;
 
         return !TextUtils.isEmpty(savedTabGroup.collaborationId);
+    }
+
+    private boolean hasHidingTabGroup(List<Tab> tabs) {
+        for (Tab tab : tabs) {
+            @Nullable TabGroupId groupId = tab.getTabGroupId();
+            if (groupId != null && mTabModel.isTabGroupHiding(groupId)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

@@ -813,6 +813,55 @@ TEST_P(ImagePaintTimingDetectorTest,
   EXPECT_FALSE(HasPersistentImageState());
 }
 
+TEST_P(ImagePaintTimingDetectorTest,
+       VideoImage_DefaultPosterIgnoredAfterCrossPageAdoption) {
+  auto other_page = std::make_unique<DummyPageHolder>(gfx::Size(800, 600));
+  other_page->GetDocument().GetSettings()->SetDefaultVideoPosterURL(
+      AtomicString(LARGE_IMAGE));
+  other_page->GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <video id="target" width="300" height="200"></video>
+  )HTML");
+  other_page->GetFrameView().UpdateAllLifecyclePhasesForTest();
+  test::RunPendingTasks();
+  other_page->GetFrameView().UpdateAllLifecyclePhasesForTest();
+
+  // Configure a different default video poster on the destination Page and
+  // adopt the video element across pages.
+  GetDocument().GetSettings()->SetDefaultVideoPosterURL(
+      AtomicString(SIMPLE_IMAGE));
+  Element* video_element =
+      other_page->GetDocument().getElementById(AtomicString("target"));
+  ASSERT_TRUE(video_element);
+  GetDocument().body()->appendChild(video_element);
+  test::RunPendingTasks();
+  SimulateRenderingAndPresentationTime();
+
+  EXPECT_EQ(LcpCandidateCount(), 0u);
+  EXPECT_EQ(LcpDetailsForReporting().image_paint_size, 0u);
+  EXPECT_EQ(main_frame_client_->PaintedImageRecordCount(), 0u);
+  EXPECT_FALSE(HasPersistentImageState());
+}
+
+TEST_P(ImagePaintTimingDetectorTest,
+       VideoImage_DefaultPosterIgnoredWhenSettingsChangedAfterCreation) {
+  GetDocument().GetSettings()->SetDefaultVideoPosterURL(
+      AtomicString(LARGE_IMAGE));
+  SetMainFrameBodyContent(R"HTML(
+    <video id="target" width="300" height="200"></video>
+  )HTML");
+  // Mutate the live Page setting after the <video> element captured its
+  // constructor default poster URL.
+  GetDocument().GetSettings()->SetDefaultVideoPosterURL(
+      AtomicString(SIMPLE_IMAGE));
+  test::RunPendingTasks();
+  SimulateRenderingAndPresentationTime();
+
+  EXPECT_EQ(LcpCandidateCount(), 0u);
+  EXPECT_EQ(LcpDetailsForReporting().image_paint_size, 0u);
+  EXPECT_EQ(main_frame_client_->PaintedImageRecordCount(), 0u);
+  EXPECT_FALSE(HasPersistentImageState());
+}
+
 TEST_P(ImagePaintTimingDetectorTest, SVGImage) {
   SetMainFrameBodyContent(R"HTML(
     <svg>
@@ -1548,9 +1597,10 @@ TEST_P(ImagePaintTimingDetectorTest,
 }
 
 // Ensure that when changing a <video>'s src between notifying paint timing and
-// the subsequent frame, and GCing the corresponding `VideoTiming`, that the
-// first video frame is ignored and doesn't cause a CHECK failure. Regression
-// test for crbug.com/562498378.
+// the subsequent frame that the first video frame is not ignored and doesn't
+// cause a CHECK failure. Regression test for crbug.com/562498378 (previously
+// the `video_timing` would be GCed since it was not held strongly by the
+// ImageRecord).
 TEST_P(ImagePaintTimingDetectorTest,
        VideoSourceChangedBetweenFirstFrameAndMainFrame) {
   SetMainFrameBodyContent(R"HTML(
@@ -1567,17 +1617,13 @@ TEST_P(ImagePaintTimingDetectorTest,
   video_timing->SetContentSizeForEntropy(1024 * 1024);
   SimulateFirstVideoFrame(GetElementById("target"), video_timing, 300, 100);
 
-  // In production, the `video_timing` is kept alive by the <video> element.
-  // Since `ImageRecord` holds `video_timing` weakly, changing the video src and
-  // rendering the new first frame between the initial first video frame
-  // notification and subsequent main frame makes the `video_timing` eligible
-  // for GC, leaving the `ImageRecord` with a null `MediaTiming` at the end of
-  // paint. Simulate this by GCing the `video_timing` before the next paint.
+  // `video_timing` is kept alive by the ImageRecord until paint, so it
+  // shouldn't be GCed.
   ThreadState::Current()->CollectAllGarbageForTesting();
-  EXPECT_FALSE(video_timing);
+  EXPECT_TRUE(video_timing);
   SimulateRenderingAndPresentationTime();
-  EXPECT_EQ(LcpCandidateCount(), 0u);
-  EXPECT_EQ(LcpDetailsForReporting().image_paint_size, 0u);
+  EXPECT_EQ(LcpCandidateCount(), 1u);
+  EXPECT_GT(LcpDetailsForReporting().image_paint_size, 0u);
 }
 
 class ImagePaintTimingDetectorTransparentPlaceholderImageTest

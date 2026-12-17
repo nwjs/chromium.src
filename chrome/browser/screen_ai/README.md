@@ -3,6 +3,10 @@
 ## Purpose
 ScreenAI service provides accessibility helpers, is downloaded and initialized
 on demand, and stays on disk for 30 days after the last use.\
+The use by off-the-record profiles (incognito and guest) is not recorded, so it
+does not count for these 30 days. There is one exception: when a request of
+such a profile has to download the library, the time of that request is
+recorded.\
 The service is created per profile and will stay alive as long as the profile
 lives.\
 See `services/screen_ai/README.md` for more.
@@ -27,7 +31,7 @@ approaches.
    Then use `OpticalCharacterRecognizer:PerformOCR` as above.\
    Creation of the object can only be done in the UI thread.
 1. If neither of the above work, in the browser process call
-   `screen_ai:ScreenAIServiceRouterFactory:GetForBrowserContext:GetServiceStateAsync`
+   `screen_ai:OcrServiceHandlerFactory:GetForBrowserContext:GetServiceStateAsync`
    to trigger library download and service initialization and receive the result
    in a callback.\
    Once you know the service is ready, trigger connection to it in your process
@@ -40,7 +44,7 @@ approaches.
 If you are adding a new client for MCE, add a new enum value to
 `screen_ai::mojom::MceClientType`.
 In the browser process call
-`screen_ai:ScreenAIServiceRouterFactory:GetForBrowserContext:GetServiceStateAsync`
+`screen_ai:MainContentExtractionServiceHandlerFactory:GetForBrowserContext:GetServiceStateAsync`
 to trigger library download and service initialization and receive the result in
 a callback.\
 Once you know the service is ready, trigger connection to it in your process by

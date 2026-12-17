@@ -5,10 +5,10 @@
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 
 #include "base/command_line.h"
+#include "base/no_destructor.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/single_thread_task_runner.h"
 #include "build/build_config.h"
-#include "gpu/command_buffer/client/gles2_interface.h"
 #include "gpu/command_buffer/client/raster_interface.h"
 #include "gpu/command_buffer/client/shared_image_interface.h"
 #include "gpu/config/gpu_driver_bug_workaround_type.h"
@@ -30,9 +30,9 @@ namespace {
 }  // namespace
 
 SharedGpuContext* SharedGpuContext::GetInstanceForCurrentThread() {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(ThreadSpecific<SharedGpuContext>,
-                                  thread_specific_instance, ());
-  return thread_specific_instance;
+  static base::NoDestructor<ThreadSpecific<SharedGpuContext>>
+      thread_specific_instance;
+  return *thread_specific_instance;
 }
 
 SharedGpuContext::SharedGpuContext() = default;
@@ -177,6 +177,10 @@ void SharedGpuContext::CreateContextProviderIfNeeded(
       context_provider_wrapper_ = nullptr;
     }
   }
+  if (context_provider_wrapper_) {
+    CHECK(context_provider_wrapper_->ContextProvider().RasterInterface());
+    CHECK(context_provider_wrapper_->ContextProvider().SharedImageInterface());
+  }
 }
 
 static void CreateGpuChannelOnMainThread(
@@ -229,6 +233,16 @@ void SharedGpuContext::SetContextProviderFactoryForTesting(
 }
 
 // static
+void SharedGpuContext::SetSharedImageInterfaceProviderForTesting(
+    std::unique_ptr<WebGraphicsSharedImageInterfaceProvider> provider) {
+  SharedGpuContext* this_ptr = GetInstanceForCurrentThread();
+  DCHECK(!this_ptr->shared_image_interface_provider_)
+      << this_ptr->shared_image_interface_provider_.get();
+
+  this_ptr->shared_image_interface_provider_ = std::move(provider);
+}
+
+// static
 void SharedGpuContext::Reset() {
   SharedGpuContext* this_ptr = GetInstanceForCurrentThread();
   this_ptr->is_gpu_compositing_disabled_ = false;
@@ -241,13 +255,6 @@ bool SharedGpuContext::IsValidWithoutRestoringForTesting() {
   SharedGpuContext* this_ptr = GetInstanceForCurrentThread();
   if (!this_ptr->context_provider_wrapper_)
     return false;
-  auto* gl_context =
-      this_ptr->context_provider_wrapper_->ContextProvider().ContextGL();
-
-  if (gl_context) {
-    return gl_context->GetGraphicsResetStatusKHR() == GL_NO_ERROR;
-  }
-
   auto* raster_interface =
       this_ptr->context_provider_wrapper_->ContextProvider().RasterInterface();
   CHECK(raster_interface);

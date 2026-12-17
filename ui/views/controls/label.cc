@@ -1006,7 +1006,9 @@ void Label::PaintText(gfx::Canvas* canvas) {
     if (view->layer()) {
       // If we aren't painted to an opaque background, we must paint to an
       // opaque layer.
-      CHECK(view->layer()->fills_bounds_opaquely(), base::NotFatalUntil::M163);
+      // TODO(crbug.com/583905992): CHECK-exclusion: Convert to a CHECK once we
+      // are confident it won't be triggered.
+      DCHECK(view->layer()->fills_bounds_opaquely());
       break;
     }
   }
@@ -1014,7 +1016,18 @@ void Label::PaintText(gfx::Canvas* canvas) {
 }
 
 void Label::OnBoundsChanged(const gfx::Rect& previous_bounds) {
-  ClearDisplayText();
+  if (display_text_) {
+    gfx::Rect rect = GetContentsBounds();
+    if (rect.IsEmpty()) {
+      ClearDisplayText();
+    } else {
+      rect.Inset(-gfx::ShadowValue::GetMargin(GetShadows()));
+      if (rect != display_text_->display_rect()) {
+        display_text_->SetDisplayRect(rect);
+        SchedulePaint();
+      }
+    }
+  }
 
   UpdateTooltipText();
 #if BUILDFLAG(SUPPORTS_AX_TEXT_OFFSETS)

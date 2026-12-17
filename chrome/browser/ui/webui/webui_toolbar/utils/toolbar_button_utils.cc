@@ -21,6 +21,10 @@
 #include "ui/actions/actions.h"
 #include "ui/base/ui_base_features.h"
 
+#if BUILDFLAG(IS_MAC)
+#include "ui/base/cocoa/appkit_utils.h"
+#endif
+
 namespace webui_toolbar {
 
 DECLARE_ELEMENT_IDENTIFIER_VALUE(kToolbarClearBrowsingDataElementId);
@@ -369,9 +373,16 @@ ActionItemToPinnedToolbarAction(actions::ActionItem* item) {
                            : vector_icons::kChatOldIcon));
       return toolbar_ui_api::mojom::PinnedToolbarAction::kSidePanelShowComments;
     case kActionShowAiOverlayDialog:
-      CHECK_EQ(icon, &(features::IsRoundedIconsEnabled()
-                           ? vector_icons::kMicFilledIcon
-                           : vector_icons::kMicOldIcon));
+      // The icon is swapped at runtime: a pause icon while the overlay is
+      // showing, and a generated (non-vector) image that animates with the
+      // audio energy while the overlay is listening or speaking.
+      CHECK(!icon ||
+            icon == &(features::IsRoundedIconsEnabled()
+                          ? vector_icons::kMicFilledIcon
+                          : vector_icons::kMicOldIcon) ||
+            icon == &(features::IsRoundedIconsEnabled()
+                          ? vector_icons::kPauseFilledIcon
+                          : vector_icons::kPauseOldIcon));
       return toolbar_ui_api::mojom::PinnedToolbarAction::kShowAiOverlayDialog;
     case kActionTtcToolbar:
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
@@ -382,6 +393,10 @@ ActionItemToPinnedToolbarAction(actions::ActionItem* item) {
                            : vector_icons::kMicChromeRefreshOldIcon));
 #endif
       return toolbar_ui_api::mojom::PinnedToolbarAction::kTtcToolbar;
+    case kActionGlicSmartSelectionToolbar:
+      CHECK_EQ(icon, &vector_icons::kCropAutoIcon);
+      return toolbar_ui_api::mojom::PinnedToolbarAction::
+          kGlicSmartSelectionToolbar;
     case kActionSidePanelShowHistory:
       CHECK_EQ(icon, &(features::IsRoundedIconsEnabled()
                            ? vector_icons::kHistoryIcon
@@ -473,6 +488,8 @@ std::optional<actions::ActionId> PinnedToolbarActionToActionId(
       return kActionShowAiOverlayDialog;
     case toolbar_ui_api::mojom::PinnedToolbarAction::kTtcToolbar:
       return kActionTtcToolbar;
+    case toolbar_ui_api::mojom::PinnedToolbarAction::kGlicSmartSelectionToolbar:
+      return kActionGlicSmartSelectionToolbar;
     case toolbar_ui_api::mojom::PinnedToolbarAction::kSidePanelShowHistory:
       return kActionSidePanelShowHistory;
     case toolbar_ui_api::mojom::PinnedToolbarAction::kShowChromeLabs:
@@ -562,6 +579,8 @@ actions::ActionId MojomPageActionIdToActionId(
       return kActionWalletReminderNotice;
     case MojomPageActionId::kActionGmailOtpOptIn:
       return kActionGmailOtpOptIn;
+    case MojomPageActionId::kActionOnDeviceAi:
+      return kActionOnDeviceAi;
   }
   NOTREACHED();
 }
@@ -640,8 +659,21 @@ MojomPageActionId ActionIdToMojomPageActionId(actions::ActionId action_id) {
       return MojomPageActionId::kActionWalletReminderNotice;
     case kActionGmailOtpOptIn:
       return MojomPageActionId::kActionGmailOtpOptIn;
+    case kActionOnDeviceAi:
+      return MojomPageActionId::kActionOnDeviceAi;
   }
   NOTREACHED();
+}
+
+bool IsKeyboardNavigableByDefault() {
+#if BUILDFLAG(IS_MAC)
+  return ui::IsFullKeyboardAccessEnabled();
+#else
+  // On non-Mac platforms, keyboard navigability for toolbar is always off
+  // initially, and toggled on when a shortcut like IDC_FOCUS_TOOLBAR is used
+  // to get into it (but not IDC_FOCUS_LOCATION).
+  return false;
+#endif
 }
 
 }  // namespace webui_toolbar

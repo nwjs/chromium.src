@@ -30,7 +30,7 @@ gfx::FontRenderParams FakeLinuxUi::GetDefaultFontRenderParams() {
 }
 
 ui::SelectFileDialog* FakeLinuxUi::CreateSelectFileDialog(
-    void* listener,
+    SelectFileDialogListener* listener,
     std::unique_ptr<ui::SelectFilePolicy> policy) const {
   return nullptr;
 }
@@ -126,10 +126,6 @@ ui::WindowFrameProvider* FakeLinuxUi::GetWindowFrameProvider(FrameType type,
                                                              bool tiled,
                                                              bool maximized) {
   return nullptr;
-}
-
-base::flat_map<std::string, std::string> FakeLinuxUi::GetKeyboardLayoutMap() {
-  return base::flat_map<std::string, std::string>();
 }
 
 std::string FakeLinuxUi::GetCursorThemeName() {

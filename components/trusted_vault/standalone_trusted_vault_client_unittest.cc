@@ -4,13 +4,17 @@
 
 #include "components/trusted_vault/standalone_trusted_vault_client.h"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/command_line.h"
+#include "base/containers/span.h"
+#include "base/containers/to_vector.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
@@ -39,6 +43,7 @@
 #include "components/trusted_vault/test/fake_security_domains_server.h"
 #include "components/trusted_vault/test/fake_security_domains_url_loader_factory.h"
 #include "components/trusted_vault/trusted_vault_client.h"
+#include "components/trusted_vault/trusted_vault_key_and_version.h"
 #include "components/trusted_vault/trusted_vault_server_constants.h"
 #include "components/trusted_vault/trusted_vault_throttling_connection_impl.h"
 #if BUILDFLAG(IS_MAC)
@@ -55,8 +60,10 @@ namespace {
 using testing::_;
 using testing::ElementsAre;
 using testing::Eq;
+using testing::Field;
 using testing::IsEmpty;
-using testing::SizeIs;
+using testing::Not;
+using testing::UnorderedElementsAreArray;
 
 constexpr char kTestEmail[] = "test@gmail.com";
 constexpr char kTestServerUrl[] = "http://trusted-vault.test";
@@ -65,12 +72,27 @@ constexpr char kTestServerUrl[] = "http://trusted-vault.test";
 constexpr char kKeychainAccessGroupPrefix[] = "test-access-group-prefix";
 constexpr char kKeychainAccessGroup[] =
     "test-access-group-prefix.com.google.common.folsom";
-// On Mac, both the physical device recovery factor and the iCloud Keychain
-// recovery factor are registered by default.
-constexpr int kDefaultExpectedMemberCount = 2;
-#else
-constexpr int kDefaultExpectedMemberCount = 1;
 #endif
+
+testing::Matcher<FakeSecurityDomainsServer::Member> MemberType(
+    trusted_vault_pb::SecurityDomainMember::MemberType expected_member_type) {
+  return Field(&FakeSecurityDomainsServer::Member::member_type,
+               expected_member_type);
+}
+
+// On Mac, both the physical device recovery factor and the iCloud Keychain
+// recovery factor are registered by default once non-constant keys exist.
+std::vector<testing::Matcher<FakeSecurityDomainsServer::Member>>
+DefaultLocalRecoveryFactorMatchers() {
+  return {
+      MemberType(
+          trusted_vault_pb::SecurityDomainMember::MEMBER_TYPE_PHYSICAL_DEVICE),
+#if BUILDFLAG(IS_MAC)
+      MemberType(
+          trusted_vault_pb::SecurityDomainMember::MEMBER_TYPE_ICLOUD_KEYCHAIN),
+#endif
+  };
+}
 
 class MockTrustedVaultClientObserver : public TrustedVaultClient::Observer {
  public:
@@ -139,13 +161,17 @@ class StandaloneTrustedVaultClientTest : public testing::Test {
   }
 
   scoped_refptr<StandaloneTrustedVaultFrontend> CreateFrontend() {
+    return CreateFrontendForBaseDir(temp_dir_.GetPath());
+  }
+
+  scoped_refptr<StandaloneTrustedVaultFrontend> CreateFrontendForBaseDir(
+      const base::FilePath& base_dir) {
     return base::MakeRefCounted<StandaloneTrustedVaultFrontend>(
         os_crypt_async_.get(),
 #if BUILDFLAG(IS_MAC)
         kKeychainAccessGroupPrefix,
 #endif
-        /*base_dir=*/temp_dir_.GetPath(), identity_test_env_.identity_manager(),
-        url_loader_factory_);
+        base_dir, identity_test_env_.identity_manager(), url_loader_factory_);
   }
 
   std::unique_ptr<StandaloneTrustedVaultClient> CreateClient(
@@ -170,20 +196,22 @@ class StandaloneTrustedVaultClientTest : public testing::Test {
     ASSERT_TRUE(future.Wait());
   }
 
-  std::vector<std::vector<uint8_t>> FetchKeys(
+  std::vector<TrustedVaultKeyAndVersion> FetchKeys(
       StandaloneTrustedVaultClient* client,
       const CoreAccountInfo& account) {
-    base::test::TestFuture<const std::vector<std::vector<uint8_t>>&> future;
+    base::test::TestFuture<const std::vector<TrustedVaultKeyAndVersion>&>
+        future;
     client->FetchKeys(account, future.GetCallback());
     return future.Get();
   }
 
   void StoreKeys(StandaloneTrustedVaultClient* client,
                  const GaiaId& gaia_id,
-                 const std::vector<std::vector<uint8_t>>& keys,
-                 int last_key_version) {
-    client->StoreKeys(gaia_id, keys, last_key_version,
-                      /*trigger=*/std::nullopt);
+                 base::span<const TrustedVaultKeyAndVersion> keys) {
+    CHECK(!keys.empty());
+    client->StoreKeys(gaia_id,
+                      base::ToVector(keys, &TrustedVaultKeyAndVersion::key),
+                      keys.back().version, /*trigger=*/std::nullopt);
   }
 
   bool MarkLocalKeysAsStale(StandaloneTrustedVaultClient* client,
@@ -203,11 +231,19 @@ class StandaloneTrustedVaultClientTest : public testing::Test {
     ASSERT_TRUE(future.Wait());
   }
 
-  int GetLastKeyVersion(StandaloneTrustedVaultClient* client,
-                        const GaiaId& gaia_id) {
-    base::test::TestFuture<int> future;
-    client->GetLastKeyVersionForTesting(gaia_id, future.GetCallback());
+  bool CanEnroll(StandaloneTrustedVaultClient* client,
+                 const CoreAccountInfo& account) {
+    base::test::TestFuture<bool> future;
+    client->CanEnroll(account, future.GetCallback());
     return future.Get();
+  }
+
+  std::pair<std::vector<uint8_t>, int> Enroll(
+      StandaloneTrustedVaultClient* client,
+      const CoreAccountInfo& account) {
+    base::test::TestFuture<const std::vector<uint8_t>&, int> future;
+    client->Enroll(account, future.GetCallback());
+    return {future.Get<0>(), future.Get<1>()};
   }
 
  protected:
@@ -233,7 +269,9 @@ TEST_F(StandaloneTrustedVaultClientTest, ShouldPreEnrollOnStartup) {
   // recovery factor registration is not supported, so only physical device
   // recovery factor is registered.
   WaitForIdle(client.get());
-  EXPECT_EQ(fake_security_domains_server_->GetMemberCount(), 1);
+  EXPECT_THAT(fake_security_domains_server_->GetMembers(),
+              ElementsAre(MemberType(trusted_vault_pb::SecurityDomainMember::
+                                         MEMBER_TYPE_PHYSICAL_DEVICE)));
   EXPECT_TRUE(fake_security_domains_server_->AllMembersHaveKey(
       GetConstantTrustedVaultKey()));
 
@@ -245,9 +283,9 @@ TEST_F(StandaloneTrustedVaultClientTest, ShouldPreEnrollOnStartup) {
 
 TEST_F(StandaloneTrustedVaultClientTest,
        ShouldFallbackToKeyRetrievalWhenPreEnrollmentRejected) {
-  const std::vector<uint8_t> kServerKey = {1, 2, 3, 4};
-  const int kServerEpoch = 10;
-  fake_security_domains_server_->ResetDataToState({kServerKey}, kServerEpoch);
+  const TrustedVaultKeyAndVersion kServerKey({1, 2, 3, 4}, /*version=*/10);
+  fake_security_domains_server_->ResetDataToState({kServerKey.key},
+                                                  kServerKey.version);
 
   std::unique_ptr<StandaloneTrustedVaultClient> client = CreateClient();
   CoreAccountInfo account_info = MakeAccountAvailable(kTestEmail);
@@ -255,19 +293,20 @@ TEST_F(StandaloneTrustedVaultClientTest,
 
   // Background pre-enrollment registration was rejected with
   // kLocalDataObsolete.
-  EXPECT_EQ(fake_security_domains_server_->GetMemberCount(), 0);
+  EXPECT_THAT(fake_security_domains_server_->GetMembers(), IsEmpty());
   EXPECT_THAT(FetchKeys(client.get(), account_info), IsEmpty());
 
   // Fallback key retrieval via StoreKeys resolves error and registers factors.
   MockTrustedVaultClientObserver observer;
   client->AddObserver(&observer);
 
-  EXPECT_CALL(observer, OnTrustedVaultKeysChanged);
-  StoreKeys(client.get(), account_info.gaia, {kServerKey}, kServerEpoch);
+  EXPECT_CALL(observer,
+              OnTrustedVaultKeysChanged(/*trigger=*/Eq(std::nullopt)));
+  StoreKeys(client.get(), account_info.gaia, {kServerKey});
   WaitForIdle(client.get());
-  EXPECT_EQ(fake_security_domains_server_->GetMemberCount(),
-            kDefaultExpectedMemberCount);
-  EXPECT_TRUE(fake_security_domains_server_->AllMembersHaveKey(kServerKey));
+  EXPECT_THAT(fake_security_domains_server_->GetMembers(),
+              UnorderedElementsAreArray(DefaultLocalRecoveryFactorMatchers()));
+  EXPECT_TRUE(fake_security_domains_server_->AllMembersHaveKey(kServerKey.key));
 
   EXPECT_THAT(FetchKeys(client.get(), account_info), ElementsAre(kServerKey));
 }
@@ -277,7 +316,9 @@ TEST_F(StandaloneTrustedVaultClientTest,
   std::unique_ptr<StandaloneTrustedVaultClient> client = CreateClient();
   CoreAccountInfo account_info = MakeAccountAvailable(kTestEmail);
   WaitForIdle(client.get());
-  EXPECT_EQ(fake_security_domains_server_->GetMemberCount(), 1);
+  EXPECT_THAT(fake_security_domains_server_->GetMembers(),
+              ElementsAre(MemberType(trusted_vault_pb::SecurityDomainMember::
+                                         MEMBER_TYPE_PHYSICAL_DEVICE)));
   EXPECT_TRUE(fake_security_domains_server_->AllMembersHaveKey(
       GetConstantTrustedVaultKey()));
 
@@ -297,33 +338,35 @@ TEST_F(StandaloneTrustedVaultClientTest,
       TrustedVaultThrottlingConnectionImpl::kThrottlingDuration +
       base::Seconds(1));
 
-  // Mimic user enrolment by rotating the server side key and marking local keys
-  // as stale.
+  // Mimic user enrolment by rotating the server side key. Only the
+  // pre-enrollment constant key is stored locally, so `MarkLocalKeysAsStale()`
+  // returns false and `FetchKeys()` still contacts the server.
   std::vector<uint8_t> new_epoch_key =
       fake_security_domains_server_->RotateTrustedVaultKey(
           GetConstantTrustedVaultKey());
-  EXPECT_TRUE(MarkLocalKeysAsStale(client.get(), account_info));
+  EXPECT_FALSE(MarkLocalKeysAsStale(client.get(), account_info));
 
   // `FetchKeys()` should follow the server side key rotation, notify observers,
   // and register local factors if applicable.
-  EXPECT_CALL(observer, OnTrustedVaultKeysChanged(testing::Eq(std::nullopt)));
-  EXPECT_THAT(FetchKeys(client.get(), account_info),
-              ElementsAre(new_epoch_key));
+  EXPECT_CALL(observer,
+              OnTrustedVaultKeysChanged(/*trigger=*/Eq(std::nullopt)));
+  EXPECT_THAT(
+      FetchKeys(client.get(), account_info),
+      ElementsAre(TrustedVaultKeyAndVersion(
+          new_epoch_key, fake_security_domains_server_->GetCurrentEpoch())));
   WaitForIdle(client.get());
-  EXPECT_EQ(fake_security_domains_server_->GetMemberCount(),
-            kDefaultExpectedMemberCount);
+  EXPECT_THAT(fake_security_domains_server_->GetMembers(),
+              UnorderedElementsAreArray(DefaultLocalRecoveryFactorMatchers()));
   EXPECT_TRUE(fake_security_domains_server_->AllMembersHaveKey(new_epoch_key));
 }
 
 TEST_F(StandaloneTrustedVaultClientTest,
        ShouldResolveErrorAndRegisterFactorsAfterFollowingKeyRotation) {
-  const std::vector<uint8_t> kLocalKeyV1 = {1, 1, 1, 1};
-  const std::vector<uint8_t> kRemoteKeyV2 = {2, 2, 2, 2};
-  const int kLocalEpochV1 = 1;
-  const int kRemoteEpochV2 = 2;
+  const TrustedVaultKeyAndVersion kLocalKeyV1({1, 1, 1, 1}, /*version=*/1);
+  const TrustedVaultKeyAndVersion kRemoteKeyV2({2, 2, 2, 2}, /*version=*/2);
 
-  fake_security_domains_server_->ResetDataToState({kLocalKeyV1, kRemoteKeyV2},
-                                                  kRemoteEpochV2);
+  fake_security_domains_server_->ResetDataToState(
+      {kLocalKeyV1.key, kRemoteKeyV2.key}, kRemoteKeyV2.version);
 
   std::unique_ptr<StandaloneTrustedVaultClient> client = CreateClient();
   CoreAccountInfo account_info = MakeAccountAvailable(kTestEmail);
@@ -332,8 +375,9 @@ TEST_F(StandaloneTrustedVaultClientTest,
   MockTrustedVaultClientObserver observer;
   client->AddObserver(&observer);
 
-  EXPECT_CALL(observer, OnTrustedVaultKeysChanged);
-  StoreKeys(client.get(), account_info.gaia, {kLocalKeyV1}, kLocalEpochV1);
+  EXPECT_CALL(observer,
+              OnTrustedVaultKeysChanged(/*trigger=*/Eq(std::nullopt)));
+  StoreKeys(client.get(), account_info.gaia, {kLocalKeyV1});
   WaitForIdle(client.get());
   ASSERT_THAT(FetchKeys(client.get(), account_info), ElementsAre(kLocalKeyV1));
 
@@ -344,17 +388,18 @@ TEST_F(StandaloneTrustedVaultClientTest,
   AddTrustedRecoveryMethod(client.get(), account_info.gaia,
                            key_pair->public_key().ExportToBytes(),
                            /*method_type_hint=*/3);
-  EXPECT_EQ(fake_security_domains_server_->GetMemberCount(), 0);
+  EXPECT_THAT(fake_security_domains_server_->GetMembers(), IsEmpty());
 
   // Storing retrieved remote keys resolves kLocalDataObsolete and
   // auto-registers the default recovery factors.
-  EXPECT_CALL(observer, OnTrustedVaultKeysChanged);
-  StoreKeys(client.get(), account_info.gaia, {kLocalKeyV1, kRemoteKeyV2},
-            kRemoteEpochV2);
+  EXPECT_CALL(observer,
+              OnTrustedVaultKeysChanged(/*trigger=*/Eq(std::nullopt)));
+  StoreKeys(client.get(), account_info.gaia, {kLocalKeyV1, kRemoteKeyV2});
   WaitForIdle(client.get());
-  EXPECT_EQ(fake_security_domains_server_->GetMemberCount(),
-            kDefaultExpectedMemberCount);
-  EXPECT_TRUE(fake_security_domains_server_->AllMembersHaveKey(kRemoteKeyV2));
+  EXPECT_THAT(fake_security_domains_server_->GetMembers(),
+              UnorderedElementsAreArray(DefaultLocalRecoveryFactorMatchers()));
+  EXPECT_TRUE(
+      fake_security_domains_server_->AllMembersHaveKey(kRemoteKeyV2.key));
 
   EXPECT_THAT(FetchKeys(client.get(), account_info),
               ElementsAre(kLocalKeyV1, kRemoteKeyV2));
@@ -362,29 +407,26 @@ TEST_F(StandaloneTrustedVaultClientTest,
 
 TEST_F(StandaloneTrustedVaultClientTest,
        ShouldReadKeysAndStateFromDiskOnClientRestart) {
-  const std::vector<uint8_t> kKey = {5, 6, 7, 8};
-  const int kServerEpoch = 10;
+  const TrustedVaultKeyAndVersion kKey({5, 6, 7, 8}, /*version=*/10);
   CoreAccountInfo account_info = MakeAccountAvailable(kTestEmail);
 
   {
     std::unique_ptr<StandaloneTrustedVaultClient> client_a = CreateClient();
-    StoreKeys(client_a.get(), account_info.gaia, {kKey}, kServerEpoch);
+    StoreKeys(client_a.get(), account_info.gaia, {kKey});
     WaitForIdle(client_a.get());
   }
 
   {
     std::unique_ptr<StandaloneTrustedVaultClient> client_b = CreateClient();
     EXPECT_THAT(FetchKeys(client_b.get(), account_info), ElementsAre(kKey));
-    EXPECT_EQ(GetLastKeyVersion(client_b.get(), account_info.gaia),
-              kServerEpoch);
   }
 }
 
 TEST_F(StandaloneTrustedVaultClientTest,
        ShouldShareFrontendAndRouteDomainNotifications) {
-  const std::vector<uint8_t> kSyncKey = {1, 2, 3, 4};
-  constexpr int kServerEpoch = 10;
-  fake_security_domains_server_->ResetDataToState({kSyncKey}, kServerEpoch);
+  const TrustedVaultKeyAndVersion kSyncKey({1, 2, 3, 4}, /*version=*/10);
+  fake_security_domains_server_->ResetDataToState({kSyncKey.key},
+                                                  kSyncKey.version);
   CoreAccountInfo account_info = MakeAccountAvailable(kTestEmail);
 
   scoped_refptr<StandaloneTrustedVaultFrontend> frontend = CreateFrontend();
@@ -401,11 +443,12 @@ TEST_F(StandaloneTrustedVaultClientTest,
 
   // Storing keys in `kChromeSync` should notify only `sync_observer` and
   // propagate the user action trigger.
-  EXPECT_CALL(sync_observer,
-              OnTrustedVaultKeysChanged(
-                  Eq(TrustedVaultUserActionTriggerForUMA::kSettings)));
+  EXPECT_CALL(
+      sync_observer,
+      OnTrustedVaultKeysChanged(
+          /*trigger=*/Eq(TrustedVaultUserActionTriggerForUMA::kSettings)));
   EXPECT_CALL(passkeys_observer, OnTrustedVaultKeysChanged).Times(0);
-  sync_client->StoreKeys(account_info.gaia, {kSyncKey}, kServerEpoch,
+  sync_client->StoreKeys(account_info.gaia, {kSyncKey.key}, kSyncKey.version,
                          TrustedVaultUserActionTriggerForUMA::kSettings);
   WaitForIdle(sync_client.get());
   testing::Mock::VerifyAndClearExpectations(&sync_observer);
@@ -417,20 +460,26 @@ TEST_F(StandaloneTrustedVaultClientTest,
   // Downloading rotated keys via `FetchKeys()` in `kChromeSync` should notify
   // only `sync_observer`.
   const std::vector<uint8_t> rotated_sync_key =
-      fake_security_domains_server_->RotateTrustedVaultKey(kSyncKey);
+      fake_security_domains_server_->RotateTrustedVaultKey(kSyncKey.key);
   EXPECT_TRUE(MarkLocalKeysAsStale(sync_client.get(), account_info));
   EXPECT_CALL(sync_observer,
-              OnTrustedVaultKeysChanged(testing::Eq(std::nullopt)));
+              OnTrustedVaultKeysChanged(/*trigger=*/Eq(std::nullopt)));
   EXPECT_CALL(passkeys_observer, OnTrustedVaultKeysChanged).Times(0);
-  EXPECT_THAT(FetchKeys(sync_client.get(), account_info),
-              ElementsAre(kSyncKey, rotated_sync_key));
+  EXPECT_THAT(
+      FetchKeys(sync_client.get(), account_info),
+      ElementsAre(kSyncKey, TrustedVaultKeyAndVersion(rotated_sync_key,
+                                                      kSyncKey.version + 1)));
   testing::Mock::VerifyAndClearExpectations(&sync_observer);
   testing::Mock::VerifyAndClearExpectations(&passkeys_observer);
 
   // Recoverability degraded notifications from the backend should be routed to
   // the respective domain client only.
-  fake_security_domains_server_->RequirePublicKeyToAvoidRecoverabilityDegraded(
-      /*public_key=*/{9, 9, 9, 9});
+  fake_security_domains_server_->SetIsRecoverabilityDegradedCallback(
+      base::BindRepeating(
+          [](FakeSecurityDomainsServer::DomainStatus,
+             base::span<const FakeSecurityDomainsServer::Member>) {
+            return true;
+          }));
   base::RunLoop recoverability_run_loop;
   EXPECT_CALL(sync_observer, OnTrustedVaultRecoverabilityChanged)
       .WillOnce(
@@ -442,8 +491,10 @@ TEST_F(StandaloneTrustedVaultClientTest,
   testing::Mock::VerifyAndClearExpectations(&passkeys_observer);
 
   // Cookie jar changes in IdentityManager should notify all registered clients.
-  EXPECT_CALL(sync_observer, OnTrustedVaultKeysChanged);
-  EXPECT_CALL(passkeys_observer, OnTrustedVaultKeysChanged);
+  EXPECT_CALL(sync_observer,
+              OnTrustedVaultKeysChanged(/*trigger=*/Eq(std::nullopt)));
+  EXPECT_CALL(passkeys_observer,
+              OnTrustedVaultKeysChanged(/*trigger=*/Eq(std::nullopt)));
   identity_test_env_.SetCookieAccounts({});
   testing::Mock::VerifyAndClearExpectations(&sync_observer);
   testing::Mock::VerifyAndClearExpectations(&passkeys_observer);
@@ -453,8 +504,8 @@ TEST_F(StandaloneTrustedVaultClientTest,
 }
 
 TEST_F(StandaloneTrustedVaultClientTest, ShouldStoreAndFetchKeysAcrossDomains) {
-  const std::vector<uint8_t> kSyncKey = {1, 2, 3, 4};
-  const std::vector<uint8_t> kPasskeysKey = {5, 6, 7, 8};
+  const TrustedVaultKeyAndVersion kSyncKey({1, 2, 3, 4}, /*version=*/1);
+  const TrustedVaultKeyAndVersion kPasskeysKey({5, 6, 7, 8}, /*version=*/2);
   CoreAccountInfo account_info = MakeAccountAvailable(kTestEmail);
 
   {
@@ -465,10 +516,8 @@ TEST_F(StandaloneTrustedVaultClientTest, ShouldStoreAndFetchKeysAcrossDomains) {
         CreateClient(SecurityDomainId::kPasskeys, frontend);
     WaitForIdle(sync_client.get());
 
-    StoreKeys(sync_client.get(), account_info.gaia, {kSyncKey},
-              /*last_key_version=*/1);
-    StoreKeys(passkeys_client.get(), account_info.gaia, {kPasskeysKey},
-              /*last_key_version=*/2);
+    StoreKeys(sync_client.get(), account_info.gaia, {kSyncKey});
+    StoreKeys(passkeys_client.get(), account_info.gaia, {kPasskeysKey});
     WaitForIdle(sync_client.get());
 
     EXPECT_THAT(FetchKeys(sync_client.get(), account_info),
@@ -494,9 +543,8 @@ TEST_F(StandaloneTrustedVaultClientTest, ShouldStoreAndFetchKeysAcrossDomains) {
 
 TEST_F(StandaloneTrustedVaultClientTest,
        ShouldMigrateFromLegacyStorageOnRestart) {
-  const std::vector<uint8_t> kKey1 = {1, 2, 3, 4};
-  const int kServerEpoch = 10;
-  fake_security_domains_server_->ResetDataToState({kKey1}, kServerEpoch);
+  const TrustedVaultKeyAndVersion kKey1({1, 2, 3, 4}, /*version=*/10);
+  fake_security_domains_server_->ResetDataToState({kKey1.key}, kKey1.version);
 
   const base::FilePath legacy_file_path =
       temp_dir_.GetPath().Append(FILE_PATH_LITERAL("trusted_vault.pb"));
@@ -507,19 +555,21 @@ TEST_F(StandaloneTrustedVaultClientTest,
 
   // First run with legacy storage enabled
   // (`kTrustedVaultSharedRecoveryFactorsAndEncryption` disabled).
+  std::vector<FakeSecurityDomainsServer::Member> initial_members;
   {
     base::test::ScopedFeatureList disable_new_storage;
     disable_new_storage.InitAndDisableFeature(
         kTrustedVaultSharedRecoveryFactorsAndEncryption);
 
     std::unique_ptr<StandaloneTrustedVaultClient> client = CreateClient();
-    StoreKeys(client.get(), account_info.gaia, {kKey1}, kServerEpoch);
+    StoreKeys(client.get(), account_info.gaia, {kKey1});
     WaitForIdle(client.get());
 
     EXPECT_TRUE(base::PathExists(legacy_file_path));
     EXPECT_FALSE(base::PathExists(new_file_path));
-    EXPECT_EQ(fake_security_domains_server_->GetMemberCount(),
-              kDefaultExpectedMemberCount);
+    initial_members = fake_security_domains_server_->GetMembers();
+    EXPECT_THAT(initial_members, UnorderedElementsAreArray(
+                                     DefaultLocalRecoveryFactorMatchers()));
   }
   task_environment_.RunUntilIdle();
 
@@ -533,16 +583,122 @@ TEST_F(StandaloneTrustedVaultClientTest,
   // re-registering recovery factors.
   EXPECT_THAT(FetchKeys(migrated_client.get(), account_info),
               ElementsAre(kKey1));
-  EXPECT_EQ(fake_security_domains_server_->GetMemberCount(),
-            kDefaultExpectedMemberCount);
+  EXPECT_THAT(fake_security_domains_server_->GetMembers(), Eq(initial_members));
 
   // Verify that the migrated physical device private key can decrypt newly
   // rotated server keys.
   const std::vector<uint8_t> new_epoch_key =
-      fake_security_domains_server_->RotateTrustedVaultKey(kKey1);
+      fake_security_domains_server_->RotateTrustedVaultKey(kKey1.key);
   EXPECT_TRUE(MarkLocalKeysAsStale(migrated_client.get(), account_info));
   EXPECT_THAT(FetchKeys(migrated_client.get(), account_info),
-              ElementsAre(kKey1, new_epoch_key));
+              ElementsAre(kKey1, TrustedVaultKeyAndVersion(new_epoch_key,
+                                                           kKey1.version + 1)));
+}
+
+TEST_F(StandaloneTrustedVaultClientTest, ShouldCheckCanEnrollEligibility) {
+  scoped_refptr<StandaloneTrustedVaultFrontend> frontend = CreateFrontend();
+  std::unique_ptr<StandaloneTrustedVaultClient> sync_client =
+      CreateClient(SecurityDomainId::kChromeSync, frontend);
+  std::unique_ptr<StandaloneTrustedVaultClient> passkeys_client =
+      CreateClient(SecurityDomainId::kPasskeys, frontend);
+  CoreAccountInfo account_info = MakeAccountAvailable(kTestEmail);
+  WaitForIdle(sync_client.get());
+  WaitForIdle(passkeys_client.get());
+
+  // Not eligible before a Gaia password public key is available on the server.
+  EXPECT_FALSE(CanEnroll(sync_client.get(), account_info));
+  EXPECT_FALSE(CanEnroll(passkeys_client.get(), account_info));
+
+  // Eligible for `kChromeSync` once a Gaia password key is available, while
+  // `kPasskeys` does not support enrollment yet.
+  fake_security_domains_server_->SetGaiaPasswordKeyPair(
+      SecureBoxKeyPair::GenerateRandom());
+  EXPECT_TRUE(CanEnroll(sync_client.get(), account_info));
+  EXPECT_FALSE(CanEnroll(passkeys_client.get(), account_info));
+}
+
+TEST_F(StandaloneTrustedVaultClientTest, ShouldEnroll) {
+  std::unique_ptr<SecureBoxKeyPair> gaia_password_key_pair =
+      SecureBoxKeyPair::GenerateRandom();
+  const std::vector<uint8_t> gaia_password_public_key =
+      gaia_password_key_pair->public_key().ExportToBytes();
+  fake_security_domains_server_->SetGaiaPasswordKeyPair(
+      std::move(gaia_password_key_pair));
+  CoreAccountInfo account_info = MakeAccountAvailable(kTestEmail);
+
+  std::unique_ptr<StandaloneTrustedVaultClient> client = CreateClient();
+  WaitForIdle(client.get());
+  ASSERT_TRUE(CanEnroll(client.get(), account_info));
+
+  MockTrustedVaultClientObserver observer;
+  base::ScopedObservation<TrustedVaultClient, TrustedVaultClient::Observer>
+      observation(&observer);
+  observation.Observe(client.get());
+  EXPECT_CALL(observer,
+              OnTrustedVaultKeysChanged(/*trigger=*/Eq(std::nullopt)));
+
+  const auto [rotated_key, rotated_key_version] =
+      Enroll(client.get(), account_info);
+  EXPECT_THAT(rotated_key, Not(IsEmpty()));
+  EXPECT_EQ(rotated_key_version,
+            fake_security_domains_server_->GetCurrentEpoch());
+  WaitForIdle(client.get());
+
+  // Default local recovery factors plus the newly registered Gaia password
+  // member should all hold `rotated_key`.
+  std::vector<testing::Matcher<FakeSecurityDomainsServer::Member>>
+      expected_members = DefaultLocalRecoveryFactorMatchers();
+  expected_members.push_back(Eq(FakeSecurityDomainsServer::Member{
+      gaia_password_public_key,
+      trusted_vault_pb::SecurityDomainMember::MEMBER_TYPE_GAIA_PASSWORD}));
+  EXPECT_THAT(fake_security_domains_server_->GetMembers(),
+              UnorderedElementsAreArray(expected_members));
+  EXPECT_TRUE(fake_security_domains_server_->AllMembersHaveKey(rotated_key));
+  EXPECT_FALSE(fake_security_domains_server_->ReceivedInvalidRequest());
+
+  EXPECT_FALSE(CanEnroll(client.get(), account_info));
+  EXPECT_THAT(
+      FetchKeys(client.get(), account_info),
+      ElementsAre(TrustedVaultKeyAndVersion(rotated_key, rotated_key_version)));
+}
+
+TEST_F(StandaloneTrustedVaultClientTest,
+       ShouldFollowKeyRotationOnSecondClientAfterEnroll) {
+  const base::FilePath second_client_dir =
+      temp_dir_.GetPath().AppendASCII("second_client");
+  ASSERT_TRUE(base::CreateDirectory(second_client_dir));
+  fake_security_domains_server_->SetGaiaPasswordKeyPair(
+      SecureBoxKeyPair::GenerateRandom());
+  CoreAccountInfo account_info = MakeAccountAvailable(kTestEmail);
+
+  std::unique_ptr<StandaloneTrustedVaultClient> first_client = CreateClient();
+  std::unique_ptr<StandaloneTrustedVaultClient> second_client =
+      CreateClient(SecurityDomainId::kChromeSync,
+                   CreateFrontendForBaseDir(second_client_dir));
+  WaitForIdle(first_client.get());
+  WaitForIdle(second_client.get());
+
+  const auto [rotated_key, rotated_key_version] =
+      Enroll(first_client.get(), account_info);
+  ASSERT_THAT(rotated_key, Not(IsEmpty()));
+  WaitForIdle(first_client.get());
+
+  // `second_client` only holds the pre-enrollment constant key locally, so
+  // `MarkLocalKeysAsStale()` returns false and `FetchKeys()` still downloads
+  // and unwraps `rotated_key`.
+  MockTrustedVaultClientObserver second_observer;
+  base::ScopedObservation<TrustedVaultClient, TrustedVaultClient::Observer>
+      observation(&second_observer);
+  observation.Observe(second_client.get());
+  EXPECT_CALL(second_observer,
+              OnTrustedVaultKeysChanged(/*trigger=*/Eq(std::nullopt)));
+
+  EXPECT_FALSE(MarkLocalKeysAsStale(second_client.get(), account_info));
+  EXPECT_THAT(
+      FetchKeys(second_client.get(), account_info),
+      ElementsAre(TrustedVaultKeyAndVersion(rotated_key, rotated_key_version)));
+  WaitForIdle(second_client.get());
+  EXPECT_FALSE(CanEnroll(second_client.get(), account_info));
 }
 
 }  // namespace

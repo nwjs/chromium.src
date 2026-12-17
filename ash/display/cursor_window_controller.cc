@@ -21,6 +21,8 @@
 #include "ash/root_window_controller.h"
 #include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
+#include "ash/wm/native_cursor_manager_ash.h"
+#include "base/check.h"
 #include "base/command_line.h"
 #include "components/prefs/pref_service.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -59,6 +61,7 @@ constexpr SkColor kFillColorForInvert = SK_ColorMAGENTA;
 std::vector<gfx::ImageSkia> GetCursorImages(
     ui::mojom::CursorType type,
     std::optional<int> custom_cursor_size,
+    float scale,
     float dsf,
     SkColor cursor_color,
     std::optional<SkColor> outline_color,
@@ -68,7 +71,7 @@ std::vector<gfx::ImageSkia> GetCursorImages(
   // or fast ink canvas (for fast ink based cursor), so don't do any
   // rotation here.
   std::optional<ui::CursorData> cursor_data = wm::GetCursorData(
-      type, dsf,
+      type, scale,
       custom_cursor_size ? std::make_optional(*custom_cursor_size * dsf)
                          : std::nullopt,
       display::Display::ROTATE_0, cursor_color, outline_color);
@@ -504,17 +507,14 @@ bool CursorWindowController::ShouldEnableCursorCompositing() {
     }
   }
 
-  if (prefs->GetBoolean(prefs::kAccessibilityLargeCursorEnabled) &&
-      custom_cursor_size_) {
-    // If current display's cursor plane size (i.e. maximum cursor size) is
-    // larger than the large cursor size, then large cursor can be drawn
-    // using hardware plane. Otherwise, software compositing is needed
-    // for cursor.
-    if (gfx::ConvertSizeToDips(display_.maximum_cursor_size(),
-                               display_.device_scale_factor())
-            .height() < *custom_cursor_size_) {
-      return true;
-    }
+  // If the current display's cursor plane size (i.e. maximum cursor size) is
+  // larger than the custom cursor size, then the cursor can be drawn using the
+  // hardware plane. Otherwise, software compositing is needed.
+  if (custom_cursor_size_ &&
+      gfx::ConvertSizeToDips(display_.maximum_cursor_size(),
+                             display_.device_scale_factor())
+              .height() < *custom_cursor_size_) {
+    return true;
   }
 
   return prefs->GetBoolean(prefs::kAccessibilityHighContrastEnabled) ||
@@ -526,27 +526,29 @@ void CursorWindowController::SetCursorCompositingEnabled(bool enabled) {
     return;
 
   is_cursor_compositing_enabled_ = enabled;
-  if (display_.is_valid())
-    UpdateCursorImage();
 
-  UpdateContainer();
+  // `display_` is updated before the cursor location when crossing displays.
+  if (!enabled) {
+    SetContainer(nullptr);
+  } else if (!UpdateContainerForDisplay()) {
+    UpdateContainerFromCursorLocation();
+  }
   for (auto& obs : observers_)
     obs.OnCursorCompositingStateChanged(is_cursor_compositing_enabled_);
 }
 
-void CursorWindowController::UpdateContainer() {
+void CursorWindowController::UpdateContainerFromCursorLocation() {
   if (is_cursor_compositing_enabled_) {
     display::Screen* screen = display::Screen::Get();
     display::Display display =
         screen->GetDisplayNearestPoint(screen->GetCursorScreenPoint());
     DCHECK(display.is_valid());
-    if (display.is_valid())
+    if (display.is_valid()) {
       SetDisplay(display);
+    }
   } else {
     SetContainer(nullptr);
   }
-  // Updates the hot point based on the current display.
-  UpdateCursorImage();
 }
 
 void CursorWindowController::SetDisplay(const display::Display& display) {
@@ -568,19 +570,9 @@ void CursorWindowController::SetDisplay(const display::Display& display) {
   // Make sure next mouse event will update the cursor.
   last_updated_.reset();
 
-  aura::Window* root_window = Shell::GetRootWindowForDisplayId(display.id());
-  if (!root_window)
-    return;
-
-  if (!is_cursor_compositing_enabled_) {
-    return;
+  if (is_cursor_compositing_enabled_) {
+    UpdateContainerForDisplay();
   }
-
-  SetContainer(RootWindowController::ForWindow(root_window)
-                   ->GetContainer(kShellWindowId_MouseCursorContainer));
-  SetBoundsInScreenAndRotation(display.bounds(), display.rotation());
-  // Updates the hot point based on the current display.
-  UpdateCursorImage();
 }
 
 void CursorWindowController::OnDockedMagnifierResizingStateChanged(
@@ -722,6 +714,31 @@ void CursorWindowController::SetContainer(aura::Window* container) {
   UpdateLocation();
 }
 
+bool CursorWindowController::UpdateContainerForDisplay() {
+  if (!Shell::Get()->display_manager()->IsActiveDisplayId(display_.id())) {
+    return false;
+  }
+
+  aura::Window* root_window = Shell::GetRootWindowForDisplayId(display_.id());
+  RootWindowController* root_window_controller =
+      root_window ? RootWindowController::ForWindow(root_window) : nullptr;
+  if (!root_window_controller) {
+    return false;
+  }
+
+  aura::Window* container =
+      root_window_controller->GetContainer(kShellWindowId_MouseCursorContainer);
+  CHECK(container);
+  if (container_.get() == container) {
+    SetBoundsInScreenAndRotation(display_.bounds(), display_.rotation());
+    // Updates the hot point based on the current display.
+    UpdateCursorImage();
+  } else {
+    SetContainer(container);
+  }
+  return true;
+}
+
 void CursorWindowController::SetBoundsInScreenAndRotation(
     const gfx::Rect& bounds,
     display::Display::Rotation rotation) {
@@ -798,9 +815,13 @@ void CursorWindowController::UpdateCursorImage() {
       outline_color = SK_ColorWHITE;
     }
 
-    images =
-        GetCursorImages(cursor_.type(), custom_cursor_size_, dsf, fill_color,
-                        outline_color, &hot_point_in_physical_pixels);
+    const float scale =
+        custom_cursor_size_
+            ? dsf
+            : NativeCursorManagerAsh::GetDefaultCursorScale(display_);
+    images = GetCursorImages(cursor_.type(), custom_cursor_size_, scale, dsf,
+                             fill_color, outline_color,
+                             &hot_point_in_physical_pixels);
     if (images.empty()) {
       return;
     }

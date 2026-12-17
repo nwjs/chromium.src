@@ -30,7 +30,6 @@ source_set("omnibox") {
     "omnibox_popup_presenter_base.h",
     "omnibox_popup_presenter_delegate.h",
     "omnibox_popup_tab_selection_listener.h",
-    "omnibox_popup_view_browser_view.h",
     "omnibox_popup_view_full_webui.h",
     "omnibox_popup_view_views.h",
     "omnibox_popup_view_webui.h",
@@ -39,6 +38,7 @@ source_set("omnibox") {
     "omnibox_popup_webui_pool.h",
     "omnibox_popup_webui_pool_client.h",
     "omnibox_popup_webui_pool_factory.h",
+    "omnibox_popup_webui_pool_host.h",
     "omnibox_result_view.h",
     "omnibox_row_grouped_view.h",
     "omnibox_row_view.h",
@@ -114,7 +114,6 @@ source_set("impl") {
     "omnibox_popup_presenter.cc",
     "omnibox_popup_presenter_base.cc",
     "omnibox_popup_tab_selection_listener.cc",
-    "omnibox_popup_view_browser_view.cc",
     "omnibox_popup_view_full_webui.cc",
     "omnibox_popup_view_views.cc",
     "omnibox_popup_view_webui.cc",
@@ -150,6 +149,7 @@ source_set("impl") {
     "//chrome/browser/send_tab_to_self",
     "//chrome/browser/ui:accelerator_table",
     "//chrome/browser/ui:browser_actions",
+    "//chrome/browser/ui:browser_element_identifiers",
     "//chrome/browser/ui:layout_constants",
     "//chrome/browser/ui:ui_features",
     "//chrome/browser/ui/contextual_search",
@@ -256,15 +256,18 @@ source_set("unit_tests") {
   deps = [
     ":omnibox",
     ":test_support",
+    "//base/test:test_support",
     "//chrome/app:command_ids",
     "//chrome/browser/autocomplete",
     "//chrome/browser/signin:test_support",
+    "//chrome/browser/ui:browser_element_identifiers",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/browser_window/test:test_support",
     "//chrome/browser/ui/omnibox",
     "//chrome/browser/ui/omnibox:test_support",
     "//chrome/browser/ui/views:bubble_anchor_util_views",
     "//chrome/browser/ui/views:layout_provider",
+    "//chrome/browser/ui/views/toolbar:test_support",
     "//chrome/browser/ui/webui/omnibox_popup",
     "//chrome/test:test_support",
     "//chrome/test/base:chrome_render_view_host_test_harness",
@@ -272,6 +275,7 @@ source_set("unit_tests") {
     "//components/omnibox/browser",
     "//components/omnibox/browser:test_support",
     "//components/startup_metric_utils",
+    "//components/tabs:test_support",
     "//content/public/browser",
     "//content/test:test_support",
     "//testing/gmock",
@@ -345,7 +349,6 @@ source_set("browser_tests") {
     "omnibox_popup_resource_budget_browsertest.cc",
     "omnibox_popup_share_across_windows_browsertest.cc",
     "omnibox_popup_ui_move_browsertest.cc",
-    "omnibox_popup_view_browser_view_browsertest.cc",
     "omnibox_popup_view_views_browsertest.cc",
     "omnibox_row_grouped_view_browsertest.cc",
     "omnibox_suggestion_button_row_browsertest.cc",
@@ -368,18 +371,24 @@ source_set("browser_tests") {
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/omnibox",
     "//chrome/browser/ui/permission_bubble",
+    "//chrome/browser/ui/tabs:tab_enums",
+    "//chrome/browser/ui/tabs:tab_model",
+    "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui/test:test_support",
     "//chrome/browser/ui/views/frame",
     "//chrome/browser/ui/views/frame:browser_view_header",
     "//chrome/browser/ui/views/location_bar",
     "//chrome/browser/ui/views/toolbar",
     "//chrome/browser/ui/webui:webui_util",
+    "//chrome/browser/ui/webui/cr_components/composebox",
     "//chrome/browser/ui/webui/omnibox_popup",
     "//chrome/common",
     "//chrome/common:chrome_features",
     "//chrome/test:test_support",
+    "//chrome/test/base:chrome_test_path_utils",
     "//chrome/test/base:test_switches",
     "//chrome/test/interaction",
+    "//chrome/test/permissions",
     "//components/content_settings/core/browser",
     "//components/content_settings/core/common",
     "//components/contextual_search:public",
@@ -417,6 +426,7 @@ if (!is_chromeos_device) {
     sources = [
       "inline_location_signaling_interactive_uitest.cc",
       "omnibox_aim_popup_interactive_uitest.cc",
+      "omnibox_latency_tracker_interactive_uitest.cc",
       "omnibox_popup_location_bar_host_interactive_uitest.cc",
       "omnibox_popup_view_views_interactive_uitest.cc",
       "omnibox_popup_view_webui_interactive_uitest.cc",
@@ -439,13 +449,15 @@ if (!is_chromeos_device) {
       "//chrome/browser/sync",
       "//chrome/browser/themes:test_support",
       "//chrome/browser/ui:browser_commands",
+      "//chrome/browser/ui:browser_tabstrip",
       "//chrome/browser/ui:browser_window_header",
+      "//chrome/browser/ui:status_bubble",
       "//chrome/browser/ui:ui_features",
+      "//chrome/browser/ui/browser_window:create_browser_window",
       "//chrome/browser/ui/hats:test_support",
       "//chrome/browser/ui/location_bar",
       "//chrome/browser/ui/omnibox",
       "//chrome/browser/ui/permission_bubble",
-      "//chrome/browser/ui/tabs/organizer",
       "//chrome/browser/ui/views/accessibility:dump_accessibility_events_views_browsertest_base",
       "//chrome/browser/ui/views/frame",
       "//chrome/browser/ui/views/frame:browser_view_header",
@@ -458,6 +470,7 @@ if (!is_chromeos_device) {
       "//chrome/test:test_support",
       "//chrome/test/base:browser_test_waiters",
       "//chrome/test/interaction",
+      "//chrome/test/permissions",
       "//components/content_settings/core/browser",
       "//components/content_settings/core/common",
       "//components/keyed_service/content",
@@ -473,7 +486,10 @@ if (!is_chromeos_device) {
       "//services/network/public/cpp",
       "//testing/gmock",
       "//testing/gtest",
+      "//ui/base/clipboard",
+      "//ui/base/clipboard:clipboard_test_support",
       "//ui/events:test_support",
+      "//url",
     ]
 
     if (use_ozone) {
@@ -482,6 +498,14 @@ if (!is_chromeos_device) {
 
     if (is_win) {
       deps += [ "//chrome/browser/ui/views/accessibility:uia_test_support" ]
+    }
+
+    if (is_mac) {
+      sources += [
+        "omnibox_popup_location_bar_host_interactive_uitest_mac.h",
+        "omnibox_popup_location_bar_host_interactive_uitest_mac.mm",
+      ]
+      deps += [ "//chrome/browser/ui/immersive:immersive_mode_controller" ]
     }
   }
 }

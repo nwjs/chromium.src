@@ -9,12 +9,15 @@ import static org.junit.Assert.assertEquals;
 import android.view.View;
 
 import androidx.test.filters.LargeTest;
+import androidx.test.filters.MediumTest;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.transit.Element;
 import org.chromium.base.test.transit.TripBuilder;
 import org.chromium.base.test.util.Batch;
@@ -25,13 +28,17 @@ import org.chromium.base.test.util.Restriction;
 import org.chromium.base.test.util.UserActionTester;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.ViewportTestUtils;
+import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
+import org.chromium.chrome.browser.toolbar.ToolbarPositionController.ToolbarPositionAndSource;
+import org.chromium.chrome.browser.toolbar.settings.AddressBarPreference;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.browser_controls.BrowserControlsFacility;
 import org.chromium.chrome.test.transit.browser_controls.BrowserControlsOffsetCondition;
+import org.chromium.chrome.test.transit.browser_controls.BrowserControlsPositionCondition;
 import org.chromium.chrome.test.transit.page.BasePageStation;
 import org.chromium.chrome.test.transit.page.FrameInfoUpdatedCondition;
 import org.chromium.chrome.test.transit.page.PageLoadCallbackCondition;
@@ -108,9 +115,40 @@ public class BrowserControlsPTTest {
 
         var blankPage = mActivityTestRule.startOnBlankPage();
         mPage =
-                TopBottomLinksPageStation.loadPageNoFacility(
+                TopBottomLinksPageStation.loadPage(
                         mActivityTestRule.getActivityTestRule(), blankPage);
         mActivity = mActivityTestRule.getActivity();
+    }
+
+    @After
+    public void tearDown() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        AddressBarPreference.setToolbarPositionAndSource(
+                                ToolbarPositionAndSource.TOP_SETTINGS));
+    }
+
+    @Test
+    @MediumTest
+    @Restriction(DeviceFormFactor.PHONE)
+    public void bottomControlsShown() {
+        mPage.runOnUiThreadTo(
+                        () ->
+                                AddressBarPreference.setToolbarPositionAndSource(
+                                        ToolbarPositionAndSource.BOTTOM_SETTINGS))
+                .waitFor(
+                        BrowserControlsPositionCondition.at(
+                                mPage.getActivityElement(), ControlsPosition.BOTTOM),
+                        BrowserControlsOffsetCondition.shown(mPage.getActivityElement()));
+
+        mPage.runOnUiThreadTo(
+                        () ->
+                                AddressBarPreference.setToolbarPositionAndSource(
+                                        ToolbarPositionAndSource.TOP_SETTINGS))
+                .waitFor(
+                        BrowserControlsPositionCondition.at(
+                                mPage.getActivityElement(), ControlsPosition.TOP),
+                        BrowserControlsOffsetCondition.shown(mPage.getActivityElement()));
     }
 
     @Test
@@ -120,25 +158,22 @@ public class BrowserControlsPTTest {
     public void topControlsScroll() {
         BrowserControlsFacility.waitForBrowserControlsToBeMoveable(mPage);
 
-        mPage.scrollToBottom(BrowserControlsFacility.scrolledOff(mPage));
-        mPage.scrollToTop(BrowserControlsFacility.shown(mPage));
+        var bottomFacility =
+                mPage.topFacility.scrollToBottom(BrowserControlsFacility.scrolledOff());
+        bottomFacility.scrollToTop(BrowserControlsFacility.shown());
     }
 
     @Test
     @LargeTest
     @Restriction(DeviceFormFactor.DESKTOP)
     @EnableFeatures(ChromeFeatureList.LOCK_TOP_CONTROLS_ON_LARGE_TABLETS_V2)
-    @DisabledTest(message = "https://crbug.com/471837396")
     public void topControlsScrollingDisabled() {
+        var lockedControls =
+                mPage.noopTo().enterFacility(BrowserControlsFacility.shownAndHeightSynced());
+        mPage.topFacility.scrollToBottom();
         mPage.noopTo()
-                .waitFor(
-                        BrowserControlsOffsetCondition.showAndHeightSynced(
-                                mPage.getActivityElement()));
-        mPage.scrollToBottom(null);
-        mPage.noopTo()
-                .waitFor(
-                        BrowserControlsOffsetCondition.showAndHeightSynced(
-                                mPage.getActivityElement()));
+                .exitFacilityAnd(lockedControls)
+                .enterFacility(BrowserControlsFacility.shownAndHeightSynced());
     }
 
     @Test
@@ -149,10 +184,8 @@ public class BrowserControlsPTTest {
     public void twoStepPullToRefreshWhenTopControlsHiddenAcrossSameOriginNav() {
         BrowserControlsFacility.waitForBrowserControlsToBeMoveable(mPage);
 
-        var bottomFacility = new TopBottomLinksPageStation.BottomFacility();
-        mPage.scrollPageDownWithGestureTo()
-                .withRetry()
-                .enterFacilities(BrowserControlsFacility.scrolledOff(mPage), bottomFacility);
+        var bottomFacility =
+                mPage.topFacility.scrollToBottom(BrowserControlsFacility.scrolledOff());
 
         // Same-origin link navigation keeps top controls scrolled off on the new page (scrollY==0).
         String destinationUrl =
@@ -170,7 +203,7 @@ public class BrowserControlsPTTest {
                     WebPageStation.newBuilder().initFrom(destination).build();
             destination
                     .dragDownFromPageTopTo()
-                    .arriveAt(revealedStation, BrowserControlsFacility.shown(revealedStation));
+                    .arriveAt(revealedStation, BrowserControlsFacility.shown());
             assertEquals(0, userActionTester.getActionCount("MobilePullGestureReload"));
 
             // Pull 2 with the Omnibox fully visible triggers pull-to-refresh and reloads the page.
@@ -179,7 +212,7 @@ public class BrowserControlsPTTest {
             revealedStation
                     .scrollPageUpWithGestureTo()
                     .waitForAnd(new PageLoadCallbackCondition(revealedStation.getTab()))
-                    .arriveAt(reloadedStation, BrowserControlsFacility.shown(reloadedStation));
+                    .arriveAt(reloadedStation, BrowserControlsFacility.shown());
             assertEquals(1, userActionTester.getActionCount("MobilePullGestureReload"));
         } finally {
             userActionTester.tearDown();

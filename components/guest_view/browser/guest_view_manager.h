@@ -240,15 +240,17 @@ class GuestViewManager : public content::BrowserPluginGuestManager,
 
   // Contains guests, mapping from their instance ids.
 public:
-  using GuestInstanceMap =
-      std::map<int, raw_ptr<GuestViewBase, CtnExperimental>>;
-  const GuestInstanceMap& guests_by_instance_id() { return guests_by_instance_id_; }
+  using GuestInstanceMap = std::map<int, raw_ptr<GuestViewBase>>;
+
+  const GuestInstanceMap& guests_by_instance_id() const {
+    return guests_by_instance_id_;
+  }
+
  protected:
   GuestInstanceMap guests_by_instance_id_;
 
   using WebContentsGuestViewMap =
-      std::map<const content::WebContents*,
-               raw_ptr<GuestViewBase, CtnExperimental>>;
+      std::map<const content::WebContents*, raw_ptr<GuestViewBase>>;
   WebContentsGuestViewMap webcontents_guestview_map_;
 
   // Maps the FTN ID of a guest's main frame to the associated `GuestViewBase`.

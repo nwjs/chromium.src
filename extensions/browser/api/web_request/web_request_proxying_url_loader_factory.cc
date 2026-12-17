@@ -288,8 +288,10 @@ void WebRequestProxyingURLLoaderFactory::InProgressRequest::
       profile_request_id_,
       content::GlobalRenderFrameHostId(factory_->render_process_id_,
                                        frame_routing_id_),
-      factory_->navigation_ui_data_ ? factory_->navigation_ui_data_->DeepCopy()
-                                    : nullptr,
+      factory_->navigation_ui_data_
+          ? std::make_unique<ExtensionNavigationUIData>(
+                *factory_->navigation_ui_data_)
+          : nullptr,
       request_for_info, factory_->IsForDownload(),
       !(options_ & network::mojom::kURLLoadOptionSynchronous),
       factory_->IsForServiceWorkerScript(), factory_->navigation_id_));
@@ -711,7 +713,8 @@ void WebRequestProxyingURLLoaderFactory::InProgressRequest::OnHeadersReceived(
 
   auto parsed_headers = base::MakeRefCounted<net::HttpResponseHeaders>(headers);
 
-  if (WebRequestEventRouter::Get(factory_->browser_context_)
+  if (has_any_security_info_listeners_ &&
+      WebRequestEventRouter::Get(factory_->browser_context_)
           ->HasSecurityInfoListenerForRequest(factory_->browser_context_,
                                               &info_.value())) {
     info_->AddSslInfo(ssl_info);

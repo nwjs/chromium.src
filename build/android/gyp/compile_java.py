@@ -12,7 +12,6 @@ import logging
 import argparse
 import os
 import pathlib
-import platform
 import re
 import shlex
 import shutil
@@ -37,14 +36,6 @@ _JAVAC_EXTRACTOR = os.path.join(
     'framework',
     'javac_extractor.jar',
 )
-
-# A GraalVM native-image of javac. Exists only for linux-x64 hosts.
-_JAVAC_GRAALVM_PATH = os.path.join(
-    build_utils.JAVA_HOME, 'bin', 'javac-graalvm'
-)
-
-# GraalVM native-images (e.g. javac-graalvm) exist only for linux-x64 hosts.
-IS_LINUX_X64 = sys.platform == 'linux' and platform.machine() == 'x86_64'
 
 # Large compiles are split across multiple javac processes. Each process has
 # a fixed cost (mostly loading the classpath), so this is a balance between
@@ -101,19 +92,6 @@ def ProcessJavacOutput(output, target_name):
     return javac_output_processor.Process(target_name, output)
 
 
-@functools.cache
-def _GetFileSize(path):
-    return os.path.getsize(path)
-
-
-def _GetUsableCpuCount():
-    """Returns the number of CPUs this process may use (e.g. with taskset)."""
-    try:
-        return len(os.sched_getaffinity(0))
-    except (AttributeError, OSError):  # Not available on macOS, or sandboxed.
-        return os.cpu_count() or 1
-
-
 def _ComputeNumShards(java_files, use_errorprone):
     """Returns how many processes to split |java_files| across.
 
@@ -124,38 +102,20 @@ def _ComputeNumShards(java_files, use_errorprone):
     For Error Prone, the number also depends on the number of CPUs (see
     _MAX_ERRORPRONE_SHARDS).
     """
+    if use_errorprone:
+        return build_utils.ComputeNumShardsForCpus(
+            java_files,
+            _MIN_FILES_TO_SHARD,
+            _ERRORPRONE_MIN_SHARD_SIZE,
+            _MAX_ERRORPRONE_SHARDS,
+        )
     if len(java_files) < _MIN_FILES_TO_SHARD:
         return 1
-    total_size = sum(_GetFileSize(p) for p in java_files)
-    if use_errorprone:
-        num_shards = min(
-            _MAX_ERRORPRONE_SHARDS,
-            total_size // _ERRORPRONE_MIN_SHARD_SIZE,
-            _GetUsableCpuCount() // 2,
-        )
-    else:
-        num_shards = min(
-            _MAX_JAVAC_SHARDS, round(total_size / _JAVAC_SHARD_TARGET_SIZE)
-        )
+    total_size = sum(build_utils.GetFileSizeCached(p) for p in java_files)
+    num_shards = min(
+        _MAX_JAVAC_SHARDS, round(total_size / _JAVAC_SHARD_TARGET_SIZE)
+    )
     return max(1, num_shards)
-
-
-def _ShardJavaFiles(java_files, num_shards):
-    """Splits |java_files| into |num_shards| lists of similar total size.
-
-    Files are kept in sorted order so that files within the same package
-    (which are most likely to reference one another) end up in the same shard.
-    """
-    sizes = [(p, _GetFileSize(p)) for p in sorted(java_files)]
-    total_size = sum(s for _, s in sizes) or 1
-    shards = [[] for _ in range(num_shards)]
-    cumulative_size = 0
-    for path, size in sizes:
-        # Assign each file to the shard that contains its midpoint.
-        idx = (cumulative_size + size // 2) * num_shards // total_size
-        shards[min(idx, num_shards - 1)].append(path)
-        cumulative_size += size
-    return [s for s in shards if s]
 
 
 def _AllowSharding(options, javac_cmd, use_errorprone):
@@ -172,7 +132,30 @@ def _AllowSharding(options, javac_cmd, use_errorprone):
         return True
     # Sharding with the JVM javac is not worthwhile since each process needs to
     # warm up its JIT. Annotation processors might need to see all sources.
-    return javac_cmd[0] == _JAVAC_GRAALVM_PATH and not options.processorpath
+    return (
+        javac_cmd[0] == build_utils.JDK_TOOLS_GRAALVM_PATH
+        and not options.processorpath
+    )
+
+
+def _ExtractUsedClasspathJarsFromUsageFiles(usage_paths, classpath):
+    """Returns the subset of |classpath| jars listed in |usage_paths|.
+
+    Pruning the depfile to used jars is safe because we continue to pass the
+    full classpath to javac. If a used symbol moves to another jar on the
+    classpath, the jar it moved from changes and triggers a rebuild with the
+    full classpath. Note that LazyJavacFileManager records IndexedJars when
+    class bytes are opened, not on package listing, so an unused wildcard import
+    referencing a package unique to an otherwise-unused jar is not recorded.
+    """
+    used_jars = set()
+    for usage_path in usage_paths:
+        with open(usage_path, encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    used_jars.add(os.path.normpath(line))
+    return [jar for jar in classpath if os.path.normpath(jar) in used_jars]
 
 
 def _RunShardedJavac(
@@ -189,14 +172,25 @@ def _RunShardedJavac(
     Each process compiles a subset of |java_files|, and finds classes from the
     other subsets via the target's header jar (which is on the classpath). All
     processes write to the same output directory.
+
+    Returns the list of per-shard classpath usage file paths passed via
+    -XDcrClassPathUsageOut.
     """
     assert cmd[-1] == '@' + java_files_rsp_path
     shard_cmds = []
-    for i, shard in enumerate(_ShardJavaFiles(java_files, num_shards)):
+    usage_paths = []
+    for i, shard in enumerate(
+        build_utils.ShardFilesBySize(java_files, num_shards)
+    ):
         shard_rsp_path = f'{java_files_rsp_path}.shard{i}'
         with open(shard_rsp_path, 'w', encoding='utf-8') as f:
             f.write(' '.join(shard))
-        shard_cmds.append(cmd[:-1] + ['@' + shard_rsp_path])
+        usage_path = f'{shard_rsp_path}.usage.txt'
+        usage_paths.append(usage_path)
+        shard_cmds.append(
+            cmd[:-1]
+            + [f'-XDcrClassPathUsageOut={usage_path}', '@' + shard_rsp_path]
+        )
 
     # Concurrency does not affect the output, so can depend on the machine.
     max_workers = min(len(shard_cmds), os.cpu_count() or 1)
@@ -238,6 +232,7 @@ def _RunShardedJavac(
         print_stdout=options.chromium_code,
         fail_on_output=options.warnings_as_errors,
     )
+    return usage_paths
 
 
 def CreateJarFile(
@@ -529,7 +524,7 @@ def _Compile(
     # Compiles with Error Prone take twice as long to run as pure javac. Thus GN
     # rules run both in parallel, with Error Prone only used for checks.
     try:
-        _RunCompiler(
+        used_classpath_jars = _RunCompiler(
             options,
             javac_cmd + javac_args,
             java_files,
@@ -548,6 +543,7 @@ def _Compile(
         sys.exit(1)
 
     logging.info('Completed all steps in _Compile')
+    return used_classpath_jars
 
 
 def _RunCompiler(
@@ -589,6 +585,7 @@ def _RunCompiler(
         options.jar_exclude_globs, options.jar_include_globs
     )
     metadata_parser = _MetadataParser(options.chromium_code, filter_func)
+    used_classpath_jars = None
     try:
         classes_dir = os.path.join(temp_dir, 'classes')
 
@@ -647,13 +644,13 @@ def _RunCompiler(
 
             if options.print_javac_command_line:
                 print(shlex.join(cmd))
-                return
+                return None
 
             num_shards = 1
             if allow_sharding:
                 num_shards = _ComputeNumShards(java_files, use_errorprone)
             if num_shards > 1:
-                _RunShardedJavac(
+                usage_paths = _RunShardedJavac(
                     cmd,
                     java_files,
                     num_shards,
@@ -663,6 +660,12 @@ def _RunCompiler(
                     before_join_callback,
                 )
             else:
+                usage_path = os.path.join(temp_dir, 'usage.txt')
+                usage_paths = [usage_path]
+                cmd = cmd[:-1] + [
+                    f'-XDcrClassPathUsageOut={usage_path}',
+                    cmd[-1],
+                ]
                 build_utils.CheckOutput(
                     cmd,
                     print_stdout=options.chromium_code,
@@ -670,6 +673,10 @@ def _RunCompiler(
                     stderr_filter=process_javac_output_partial,
                     fail_on_output=options.warnings_as_errors,
                     before_join_callback=before_join_callback,
+                )
+            if all(os.path.exists(p) for p in usage_paths):
+                used_classpath_jars = _ExtractUsedClasspathJarsFromUsageFiles(
+                    usage_paths, options.classpath
                 )
             end = time.time() - start
             logging.info('Java compilation took %ss', end)
@@ -713,6 +720,7 @@ def _RunCompiler(
                     os.unlink(p)
 
         logging.info('Completed all steps in _RunCompiler')
+        return used_classpath_jars
     finally:
         # preserve temp_dir for rsp fie when --print-javac-command-line
         if not options.print_javac_command_line:
@@ -865,11 +873,11 @@ def main(
         # The native-image javac does not support plugins (Error Prone), and
         # --print-javac-command-line is used by tools that expect a JVM javac.
         if (
-            IS_LINUX_X64
+            build_utils.IS_LINUX_X64
             and not use_errorprone
             and not options.print_javac_command_line
         ):
-            javac_cmd = [_JAVAC_GRAALVM_PATH]
+            javac_cmd = build_utils.JdkToolCmd('javac')
         else:
             javac_cmd = [
                 build_utils.JAVAC_PATH,
@@ -908,6 +916,11 @@ def main(
         '-Xlint:-removal',
         # Disable all annotation processors (we run them via Turbine).
         '-proc:none',
+        # Enable Chromium's fast classpath handling (skip manifest Class-Path
+        # expansion, cache directory canonicalization, and lazily index JARs
+        # from raw ZIP central directories). Honored by Chromium's native-image
+        # javac/error_prone launchers and ignored by standard javac.
+        '-XDcrFastClassPath',
     ]
 
     # Apply -Xlint:unchecked to Chromium-owned code only. Third-party code
@@ -918,8 +931,13 @@ def main(
     if extra_javac_args:
         javac_args.extend(extra_javac_args)
 
-    if options.processorpath:
-        javac_args.extend(['-processorpath', ':'.join(options.processorpath)])
+    # Even with -proc:none, javac scans for auto-start plugins via
+    # ServiceLoader, falling back to -classpath when -processorpath is unset.
+    # Pass an empty path when none is given to avoid opening every classpath
+    # jar an extra time.
+    javac_args.extend(
+        ['-processorpath', ':'.join(options.processorpath) or ':']
+    )
     if options.processor_args:
         for arg in options.processor_args:
             javac_args.extend(['-A%s' % arg])
@@ -953,10 +971,14 @@ def main(
         sys.stderr.write('\n'.join(missing_jars) + '\n')
         sys.exit(1)
 
+    used_classpath_jars = None
     if not write_depfile_only:
-        do_it()
+        used_classpath_jars = do_it()
+    depfile_jars = classpath_jars
+    if used_classpath_jars is not None:
+        depfile_jars = used_classpath_jars + options.processorpath
     action_helpers.write_depfile(
-        options.depfile, options.jar_path, classpath_jars
+        options.depfile, options.jar_path, depfile_jars
     )
     return 0
 

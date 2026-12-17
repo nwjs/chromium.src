@@ -7,9 +7,11 @@
 #include <algorithm>
 
 #include "base/logging.h"
+#include "base/numerics/safe_conversions.h"
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/tabs/tab_style.h"
 #include "chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h"
+#include "chrome/browser/ui/views/tabs/common/root_tab_collection_node.h"
 #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
 #include "chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.h"
 #include "chrome/browser/ui/views/tabs/common/tab_strip_view.h"
@@ -138,8 +140,15 @@ views::ProposedLayout TabStripViewLayout::CalculateHorizontalLayout(
       pinned_bounds, views::SizeBounds(pinned_width, container_height));
 
   if (pinned_width > 0) {
-    const int container_overlap =
+    int container_overlap =
         is_pinned_overflowing ? tab_overlap / 2 : tab_overlap;
+    const int single_pinned_width =
+        TabStyle::Get()->GetPinnedWidth(/*is_split=*/false);
+    if (single_pinned_width > 0 && pinned_width < single_pinned_width) {
+      container_overlap = base::ClampRound(
+          static_cast<double>(container_overlap * pinned_width) /
+          single_pinned_width);
+    }
     x += has_unpinned ? std::max(0, pinned_width - container_overlap)
                       : pinned_width;
   }
@@ -167,12 +176,8 @@ views::ProposedLayout TabStripViewLayout::CalculateHorizontalLayout(
         unpinned_container && available_unpinned_width < min_unpinned_width;
     const bool is_scroll_buttons_pinned =
         tab_strip_view->IsTabScrollButtonsPinned();
-    // Do not show scroll buttons when the tab strip is not drawn (e.g., hidden
-    // in app/popup windows or fullscreen). Updating child visibility to true
-    // while an ancestor is hidden can leave descendants focusable despite
-    // invisible ancestors.
-    if (tab_strip_view->IsDrawn() && has_unpinned &&
-        will_overflow_without_scroll_buttons && is_scroll_buttons_pinned) {
+    if (has_unpinned && will_overflow_without_scroll_buttons &&
+        is_scroll_buttons_pinned) {
       available_unpinned_width = std::max(
           available_unpinned_width - scroll_button_container_preferred_width,
           0);
@@ -357,9 +362,8 @@ std::optional<int>
 TabStripViewLayout::GetClosingModeUnpinnedContainerOverrideWidth(
     const TabStripView* tab_strip_view) const {
   const TabStripCollectionController* controller =
-      tab_strip_view && tab_strip_view->collection_node_
-          ? tab_strip_view->collection_node_->GetController()
-          : nullptr;
+      tab_strip_view ? tab_strip_view->collection_node_->GetController()
+                     : nullptr;
   if (controller && controller->tab_closing_helper()) {
     return controller->tab_closing_helper()
         ->override_available_width_for_tabs();

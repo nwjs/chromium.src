@@ -23,27 +23,15 @@ Note that performance data can be sensitive to CI environment fluctuations, espe
 
 ## BiDi+
 
-**"BiDi+"** is an extension of the WebDriver BiDi protocol. In addition to [WebDriver BiDi](https://w3c.github.io/webdriver-bidi/) it has:
+**"BiDi+"** is an extension of the WebDriver BiDi protocol. The `goog:` commands
+and events are described in [`src/protocol/goog.cddl`](src/protocol/goog.cddl),
+which is the source of truth for their types. To add or change a `goog:` command
+or event, edit the CDDL and regenerate the TypeScript and Zod definitions as
+described in [Update CDDL types](#update-cddl-types).
+
+In addition to [WebDriver BiDi](https://w3c.github.io/webdriver-bidi/) it has:
 
 ### Command `goog:cdp.sendCommand`
-
-```cddl
-CdpSendCommandCommand = {
-  method: "goog:cdp.sendCommand",
-  params: CdpSendCommandParameters,
-}
-
-CdpSendCommandParameters = {
-   method: text,
-   params: any,
-   session?: text,
-}
-
-CdpSendCommandResult = {
-   result: any,
-   session: text,
-}
-```
 
 The command runs the
 described [CDP command](https://chromedevtools.github.io/devtools-protocol)
@@ -51,58 +39,112 @@ and returns the result.
 
 ### Command `goog:cdp.getSession`
 
-```cddl
-CdpGetSessionCommand = {
-   method: "goog:cdp.getSession",
-   params: CdpGetSessionParameters,
-}
-
-CdpGetSessionParameters = {
-   context: BrowsingContext,
-}
-
-CdpGetSessionResult = {
-   session: text,
-}
-```
-
 The command returns the default CDP session for the selected browsing context.
 
 ### Command `goog:cdp.resolveRealm`
 
-```cddl
-CdpResolveRealmCommand = {
-   method: "goog:cdp.resolveRealm",
-   params: CdpResolveRealmParameters,
-}
+The command resolves a BiDi realm to its CDP execution context ID.
 
-CdpResolveRealmParameters = {
-   realm: Script.Realm,
-}
+### Command `goog:browsingContext.getAccessibilityTree`
 
-CdpResolveRealmResult = {
-   executionContextId: text,
-}
-```
+The command returns the accessibility tree of the active document of a
+top-level browsing context. The command implements the specification draft
+[w3c/webdriver-bidi#1216](https://github.com/w3c/webdriver-bidi/pull/1216).
 
-The command returns resolves a BiDi realm to its CDP execution context ID.
+- The command supports only top-level browsing contexts. A non-top-level
+  `context` causes an `invalid argument` error.
+- The tree contains only the document of the top-level browsing context. The
+  tree contains the accessibility node of an `iframe` element, but not the
+  document in the iframe.
+- The tree does not contain the ignored accessibility nodes. The children of an
+  ignored node replace the ignored node.
+- `sharedId` refers to the DOM node of the accessibility node.
+- `role` can be a Chrome-internal role, for example `RootWebArea`.
+- Each value in `properties` is a text. The properties include `description`
+  and `value`.
+- The value of a relation property in `properties`, for example `labelledby`, is
+  the space-separated list of the shared IDs of the related DOM nodes.
 
 ### Events `goog:cdp`
 
-```cddl
-CdpEventReceivedEvent = {
-   method: "goog:cdp.<CDP Event Name>",
-   params: CdpEventReceivedParameters,
-}
+The event `goog:cdp.<CDP Event Name>` contains a CDP event.
 
-CdpEventReceivedParameters = {
-   event: text,
-   params: any,
-   session: text,
-}
-```
+### Capability `goog:sessionType`
 
-The event contains a CDP event.
+`"goog:sessionType": "restricted"` in `session.new` starts a restricted session,
+per the proposal
+[WICG/agentic-webdriver-bidi](https://github.com/WICG/agentic-webdriver-bidi).
+
+- A restricted session starts with an empty ACL (unless updated by the embedder
+  via `aclHandler.setOnAclChanged`). Only `goog:session.setAcl` and
+  browser-initiated updates via `aclHandler.setOnAclChanged` change the ACL.
+- A restricted session cannot use `acceptInsecureCerts: true`,
+  `unhandledPromptBehavior`, `'goog:prerenderingDisabled': true`, or
+  `'goog:disableNetworkDurableMessages': true`. Requesting them in
+  `session.new` fails with `session not created`.
+- The Mapper's `session.new` result contains
+  `"goog:sessionType": "restricted"`.
+- Other values of `goog:sessionType` are ignored: the session is not restricted,
+  and the result does not contain `goog:sessionType`.
+- If the Mapper is started in restricted mode (`restrictedMode` is `true` in
+  `runMapperInstance`), `session.new` without
+  `"goog:sessionType": "restricted"` causes a `session not created` error.
+- Before `session.new`, all commands except `session.new` and `session.status`
+  fail with `invalid session id`.
+
+### Command `goog:session.setAcl`
+
+The command requests or retracts access for a restricted session. It takes
+the full desired access control list (ACL) in `acl` and an optional `reason`,
+and returns the ACL now in effect. In a standard (non-restricted) session, the
+command fails with `unsupported operation`. The command implements the proposal
+[WICG/agentic-webdriver-bidi](https://github.com/WICG/agentic-webdriver-bidi).
+
+- The client sends the full desired ACL, not a diff, so the call is idempotent.
+- `reason` tells the user why the access is needed. It is untrusted
+  client text.
+- Unsupported commands and events, and unknown or non-top-level navigables,
+  are dropped. The rest becomes the session ACL and is returned.
+- `events` lists the events the session gets. Supported events are
+  `browsingContext.contextCreated`, `browsingContext.contextDestroyed`,
+  `browsingContext.fragmentNavigated`, `browsingContext.historyUpdated`,
+  `browsingContext.navigationCommitted`, `browsingContext.userPromptClosed`,
+  `browsingContext.userPromptOpened` and `log.entryAdded`. Events without a
+  navigable need a `default` grant.
+- `session.subscribe` and `session.unsubscribe` need no grant. Clients can
+  subscribe to any event, but get only the events the ACL allows when the event
+  is sent. Events are not buffered in restricted sessions (buffer size is 0).
+- If the browser refuses part of the request, the result lists the refused
+  entries in `denied`, with an optional `reason`. The embedder can provide an
+  `aclHandler` (`{setAcl, setOnAclChanged?}`) to `runMapperInstance` to decide
+  on requests and push browser-initiated updates; if omitted, every request is
+  allowed as is.
+- `goog:session.setAcl` commands are processed one at a time, in order. Other
+  commands don't wait for them and are checked against the ACL in effect.
+- If the embedder invokes the `aclHandler.setOnAclChanged` listener while a
+  `goog:session.setAcl` call is pending, the pending `aclHandler.setAcl` call
+  must resolve with the latest effective ACL (accounting for those updates) or
+  reject; do not invoke the listener in the same turn (synchronously or in a
+  microtask) after resolving `aclHandler.setAcl`.
+
+### Event `goog:session.changed`
+
+Emitted to a restricted session whenever the embedder invokes the listener
+registered via `aclHandler.setOnAclChanged` (for example when the user revokes
+permissions). The event implements the proposal
+[WICG/agentic-webdriver-bidi](https://github.com/WICG/agentic-webdriver-bidi).
+
+- `aclHandler.setOnAclChanged` is called when ACL enforcement is enabled (at
+  startup in `restrictedMode`, or during `session.new` for a restricted
+  session). Because browsing contexts are populated during `session.new`, any
+  `perNavigable` entries pushed during `setOnAclChanged` or before
+  `session.new` completes are dropped by normalization.
+- Parameters contain the normalized effective `acl` and an optional `reason`
+  string from the browser (omitted when not provided).
+- Always delivered to restricted sessions without `session.subscribe` and
+  regardless of the ACL. Subscribing to `goog:session.changed` via
+  `session.subscribe` fails with `invalid argument`.
+- Applied immediately without waiting on pending `goog:session.setAcl` calls.
 
 ### Field `goog:channel`
 
@@ -235,11 +277,11 @@ Run the server:
 ./tools/run_bidi_server.py --gen-dir ../../out/Default/gen/third_party/chromium-bidi
 ```
 
-By default, the server runs on port `8080`. Use the `PORT=` environment variable or `--port=` argument to run it on another port:
+By default, the server runs on port `8290`. Blink web tests do not use this port. Use the `PORT=` environment variable or `--port=` argument to run it on another port:
 
 ```sh
-PORT=8081 ./tools/run_bidi_server.py --gen-dir ../../out/Default/gen/third_party/chromium-bidi
-./tools/run_bidi_server.py --gen-dir ../../out/Default/gen/third_party/chromium-bidi --port=8081
+PORT=8291 ./tools/run_bidi_server.py --gen-dir ../../out/Default/gen/third_party/chromium-bidi
+./tools/run_bidi_server.py --gen-dir ../../out/Default/gen/third_party/chromium-bidi --port=8291
 ```
 
 ## Running
@@ -371,10 +413,10 @@ Run a specific test using the `-k` filter:
 ../../out/Default/bin/run_webdriver_bidi_e2e_tests -- -k <TestName>
 ```
 
-Use the `PORT` environment variable to connect to another port:
+By default, the tests start the server on port `8290`. Use the `PORT` environment variable to use another port:
 
 ```sh
-PORT=8081 ../../out/Default/bin/run_webdriver_bidi_e2e_tests
+PORT=8291 ../../out/Default/bin/run_webdriver_bidi_e2e_tests
 ```
 
 Use `HEADLESS` to run the tests in headless (new or old) or headful modes.
@@ -443,6 +485,10 @@ There are 2 main components:
 
 1. ChromeDriver (C++ server), which hosts the WebDriver BiDi WebSocket and HTTP endpoints and manages browser instances.
 2. Front-end BiDi Mapper in `src/bidiMapper` (bundled into `mapperTab.js`). It runs inside the browser, receives BiDi commands from ChromeDriver, and translates them to CDP commands.
+
+### Embedding Mapper
+
+Mapper can also be embedded directly in JavaScript/TypeScript hosts (such as Puppeteer or Playwright) via `BidiMapper.BidiServer`. See [docs/embedding.md](docs/embedding.md) for the required transports and setup details.
 
 ## Contributing
 
@@ -534,7 +580,14 @@ Only needed if the automated sync is paused or broken.
 Run the following steps from the `third_party/chromium-bidi` directory:
 
 1. (Optional) If you want to add a new specification, add it to the `tools/update_bidi_types.py` script.
-2. Run the `tools/update_bidi_types.py` script.
+2. Run the `tools/update_bidi_types.py` script. To only regenerate the `goog:` types from [`src/protocol/goog.cddl`](src/protocol/goog.cddl), run:
+   ```sh
+   tools/update_bidi_types.py --cddl-file src/protocol/goog.cddl \
+     --ts-file src/protocol/generated/goog.ts \
+     --zod-file src/protocol-parser/generated/goog.ts
+   ./tools/node.py node_modules/prettier/bin/prettier.cjs --write \
+     src/protocol/generated/goog.ts src/protocol-parser/generated/goog.ts
+   ```
 3. Build the project (`autoninja -C ../../out/Default third_party/chromium-bidi:default`). If a new WebDriver BiDi command was added, compilation will fail with `Switch is not exhaustive. Cases not matched ...`.
 4. Add the new BiDi command to `CommandProcessor.#processCommand` in `src/bidiMapper/CommandProcessor.ts`. For now, just have it throw an UnknownErrorException.
 

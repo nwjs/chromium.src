@@ -13,7 +13,6 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "chrome/browser/sync/test/integration/multi_client_status_change_checker.h"
-#include "chrome/browser/sync/test/integration/sync_datatype_helper.h"
 #include "chrome/browser/sync/test/integration/sync_integration_test_util.h"
 #include "chrome/browser/sync/test/integration/sync_service_impl_harness.h"
 #include "chrome/browser/sync/test/integration/sync_test.h"
@@ -192,8 +191,9 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   ASSERT_TRUE(SetupSync());
 
   const std::string sync_id = GetModel().AddNewPasskeyForTesting(NewPasskey());
-  EXPECT_TRUE(
-      ServerPasskeysMatchChecker(ElementsAre(EntityHasSyncId(sync_id))).Wait());
+  EXPECT_TRUE(ServerPasskeysMatchChecker(GetFakeServer(),
+                                         ElementsAre(EntityHasSyncId(sync_id)))
+                  .Wait());
 
   // The client tag hash used should follow sync's usual rules. (Android's
   // implementation of passkeys uses a different client tag hash format.)
@@ -218,8 +218,9 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   const std::string sync_id = GetModel().AddNewPasskeyForTesting(NewPasskey());
   ASSERT_TRUE(SetupSync());
 
-  EXPECT_TRUE(
-      ServerPasskeysMatchChecker(ElementsAre(EntityHasSyncId(sync_id))).Wait());
+  EXPECT_TRUE(ServerPasskeysMatchChecker(GetFakeServer(),
+                                         ElementsAre(EntityHasSyncId(sync_id)))
+                  .Wait());
 }
 
 // Tests CreatePasskey from a pre-constructed WebAuthnCredentialSpecifics.
@@ -230,9 +231,10 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   sync_pb::WebauthnCredentialSpecifics passkey = NewPasskey();
   GetModel().CreatePasskey(passkey);
 
-  EXPECT_TRUE(ServerPasskeysMatchChecker(
-                  ElementsAre(EntityHasSyncId(passkey.sync_id())))
-                  .Wait());
+  EXPECT_TRUE(
+      ServerPasskeysMatchChecker(
+          GetFakeServer(), ElementsAre(EntityHasSyncId(passkey.sync_id())))
+          .Wait());
   EXPECT_THAT(GetModel().GetPasskeys(AnyRp(), ShadowedCredentials::kInclude),
               ElementsAre(PasskeySpecificsEq(passkey)));
   EXPECT_THAT(passkey, PasskeyHasRpId(kTestRpId));
@@ -387,14 +389,15 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
 
   sync_pb::WebauthnCredentialSpecifics passkey = NewPasskey();
   const std::string sync_id = GetModel().AddNewPasskeyForTesting(passkey);
-  ASSERT_TRUE(
-      ServerPasskeysMatchChecker(ElementsAre(EntityHasSyncId(sync_id))).Wait());
+  ASSERT_TRUE(ServerPasskeysMatchChecker(GetFakeServer(),
+                                         ElementsAre(EntityHasSyncId(sync_id)))
+                  .Wait());
 
   PasskeyChangeObservationChecker change_checker(
       kSingleProfile,
       {{webauthn::PasskeyModelChange::ChangeType::REMOVE, sync_id}});
   GetModel().DeletePasskey(passkey.credential_id(), kLocation);
-  EXPECT_TRUE(ServerPasskeysMatchChecker(IsEmpty()).Wait());
+  EXPECT_TRUE(ServerPasskeysMatchChecker(GetFakeServer(), IsEmpty()).Wait());
   EXPECT_TRUE(change_checker.Wait());
 
   EXPECT_THAT(GetFakeServer()->GetCommittedDeletionOrigins(
@@ -424,8 +427,9 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   ASSERT_TRUE(SetupSync());
 
   const std::string sync_id = GetModel().AddNewPasskeyForTesting(NewPasskey());
-  ASSERT_TRUE(
-      ServerPasskeysMatchChecker(ElementsAre(EntityHasSyncId(sync_id))).Wait());
+  ASSERT_TRUE(ServerPasskeysMatchChecker(GetFakeServer(),
+                                         ElementsAre(EntityHasSyncId(sync_id)))
+                  .Wait());
 
   DeletePasskeyFromFakeServer(sync_id);
   PasskeyChangeObservationChecker change_checker(
@@ -440,14 +444,16 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   ASSERT_TRUE(SetupSync());
 
   const std::string sync_id = GetModel().AddNewPasskeyForTesting(NewPasskey());
-  ASSERT_TRUE(
-      ServerPasskeysMatchChecker(ElementsAre(EntityHasSyncId(sync_id))).Wait());
+  ASSERT_TRUE(ServerPasskeysMatchChecker(GetFakeServer(),
+                                         ElementsAre(EntityHasSyncId(sync_id)))
+                  .Wait());
 
   MockPasskeyModelObserver observer(&GetModel());
   EXPECT_CALL(observer, OnPasskeysChanged).Times(0);
   EXPECT_FALSE(GetModel().DeletePasskey("non existing id", FROM_HERE));
-  EXPECT_TRUE(
-      ServerPasskeysMatchChecker(ElementsAre(EntityHasSyncId(sync_id))).Wait());
+  EXPECT_TRUE(ServerPasskeysMatchChecker(GetFakeServer(),
+                                         ElementsAre(EntityHasSyncId(sync_id)))
+                  .Wait());
 }
 
 // Deleting a passkey should also delete its shadowed credentials.
@@ -479,12 +485,14 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   GetModel().AddNewPasskeyForTesting(passkey5);
   GetModel().AddNewPasskeyForTesting(passkey6);
 
-  ASSERT_TRUE(
-      ServerPasskeysMatchChecker(testing::BeginEndDistanceIs(6)).Wait());
+  ASSERT_TRUE(ServerPasskeysMatchChecker(GetFakeServer(),
+                                         testing::BeginEndDistanceIs(6))
+                  .Wait());
 
   // Delete passkey 4. This should result in only passkey 4 being deleted.
   ASSERT_TRUE(GetModel().DeletePasskey(passkey4.credential_id(), FROM_HERE));
   EXPECT_TRUE(ServerPasskeysMatchChecker(
+                  GetFakeServer(),
                   UnorderedElementsAre(EntityHasSyncId(passkey1.sync_id()),
                                        EntityHasSyncId(passkey2.sync_id()),
                                        EntityHasSyncId(passkey3.sync_id()),
@@ -495,6 +503,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   // Delete passkey 5. This should also result in only passkey 5 being deleted.
   ASSERT_TRUE(GetModel().DeletePasskey(passkey5.credential_id(), FROM_HERE));
   EXPECT_TRUE(ServerPasskeysMatchChecker(
+                  GetFakeServer(),
                   UnorderedElementsAre(EntityHasSyncId(passkey1.sync_id()),
                                        EntityHasSyncId(passkey2.sync_id()),
                                        EntityHasSyncId(passkey3.sync_id()),
@@ -503,7 +512,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
 
   // Delete passkey 6. All credentials should be deleted.
   ASSERT_TRUE(GetModel().DeletePasskey(passkey6.credential_id(), FROM_HERE));
-  EXPECT_TRUE(ServerPasskeysMatchChecker(IsEmpty()).Wait());
+  EXPECT_TRUE(ServerPasskeysMatchChecker(GetFakeServer(), IsEmpty()).Wait());
 }
 
 // Deleting a passkey should not delete passkeys for a different rp id or user
@@ -526,6 +535,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   GetModel().AddNewPasskeyForTesting(different_user_id_passkey);
 
   ASSERT_TRUE(ServerPasskeysMatchChecker(
+                  GetFakeServer(),
                   UnorderedElementsAre(
                       EntityHasSyncId(passkey.sync_id()),
                       EntityHasSyncId(different_rp_id_passkey.sync_id()),
@@ -534,6 +544,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
 
   ASSERT_TRUE(GetModel().DeletePasskey(passkey.credential_id(), FROM_HERE));
   EXPECT_TRUE(ServerPasskeysMatchChecker(
+                  GetFakeServer(),
                   UnorderedElementsAre(
                       EntityHasSyncId(different_rp_id_passkey.sync_id()),
                       EntityHasSyncId(different_user_id_passkey.sync_id())))
@@ -554,6 +565,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   GetModel().AddNewPasskeyForTesting(passkey1);
   GetModel().AddNewPasskeyForTesting(passkey2);
   EXPECT_TRUE(ServerPasskeysMatchChecker(
+                  GetFakeServer(),
                   UnorderedElementsAre(EntityHasSyncId(passkey1.sync_id()),
                                        EntityHasSyncId(passkey2.sync_id())))
                   .Wait());
@@ -562,6 +574,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   ASSERT_FALSE(GetModel().DeletePasskey(passkey1.credential_id(), FROM_HERE));
   ASSERT_FALSE(GetModel().DeletePasskey(passkey2.credential_id(), FROM_HERE));
   EXPECT_TRUE(ServerPasskeysMatchChecker(
+                  GetFakeServer(),
                   UnorderedElementsAre(EntityHasSyncId(passkey1.sync_id()),
                                        EntityHasSyncId(passkey2.sync_id())))
                   .Wait());
@@ -577,6 +590,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   GetModel().AddNewPasskeyForTesting(passkey1);
   GetModel().AddNewPasskeyForTesting(passkey2);
   EXPECT_TRUE(ServerPasskeysMatchChecker(
+                  GetFakeServer(),
                   UnorderedElementsAre(EntityHasSyncId(passkey1.sync_id()),
                                        EntityHasSyncId(passkey2.sync_id())))
                   .Wait());
@@ -584,7 +598,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   GetModel().DeleteAllPasskeys();
   EXPECT_TRUE(
       GetModel().GetPasskeys(AnyRp(), ShadowedCredentials::kInclude).empty());
-  EXPECT_TRUE(ServerPasskeysMatchChecker(IsEmpty()).Wait());
+  EXPECT_TRUE(ServerPasskeysMatchChecker(GetFakeServer(), IsEmpty()).Wait());
 }
 
 IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
@@ -593,13 +607,13 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
 
   EXPECT_TRUE(
       GetModel().GetPasskeys(AnyRp(), ShadowedCredentials::kInclude).empty());
-  EXPECT_TRUE(ServerPasskeysMatchChecker(IsEmpty()).Wait());
+  EXPECT_TRUE(ServerPasskeysMatchChecker(GetFakeServer(), IsEmpty()).Wait());
 
   GetModel().DeleteAllPasskeys();
 
   EXPECT_TRUE(
       GetModel().GetPasskeys(AnyRp(), ShadowedCredentials::kInclude).empty());
-  EXPECT_TRUE(ServerPasskeysMatchChecker(IsEmpty()).Wait());
+  EXPECT_TRUE(ServerPasskeysMatchChecker(GetFakeServer(), IsEmpty()).Wait());
 }
 
 // Tests that deleting a passkey is persisted across browser restarts.
@@ -609,15 +623,16 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
 
   sync_pb::WebauthnCredentialSpecifics passkey = NewPasskey();
   GetModel().AddNewPasskeyForTesting(passkey);
-  EXPECT_TRUE(ServerPasskeysMatchChecker(
-                  ElementsAre(EntityHasSyncId(passkey.sync_id())))
-                  .Wait());
+  EXPECT_TRUE(
+      ServerPasskeysMatchChecker(
+          GetFakeServer(), ElementsAre(EntityHasSyncId(passkey.sync_id())))
+          .Wait());
   EXPECT_THAT(GetModel().GetPasskeys(AnyRp(), ShadowedCredentials::kInclude),
               ElementsAre(PasskeyHasSyncId(passkey.sync_id())));
   GetModel().DeletePasskey(passkey.credential_id(), FROM_HERE);
   EXPECT_TRUE(
       GetModel().GetPasskeys(AnyRp(), ShadowedCredentials::kInclude).empty());
-  EXPECT_TRUE(ServerPasskeysMatchChecker(IsEmpty()).Wait());
+  EXPECT_TRUE(ServerPasskeysMatchChecker(GetFakeServer(), IsEmpty()).Wait());
 }
 
 IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
@@ -635,9 +650,10 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   // Add a passkey. It should not be hidden.
   sync_pb::WebauthnCredentialSpecifics passkey = NewPasskey();
   GetModel().AddNewPasskeyForTesting(passkey);
-  EXPECT_TRUE(ServerPasskeysMatchChecker(
-                  UnorderedElementsAre(AllOf(EntityHasHidden(false))))
-                  .Wait());
+  EXPECT_TRUE(
+      ServerPasskeysMatchChecker(
+          GetFakeServer(), UnorderedElementsAre(AllOf(EntityHasHidden(false))))
+          .Wait());
 
   // Hide the passkey.
   {
@@ -647,6 +663,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
     EXPECT_TRUE(GetModel().HidePasskey(passkey.credential_id(),
                                        /*hidden_time=*/base::Time::Now()));
     EXPECT_TRUE(ServerPasskeysMatchChecker(
+                    GetFakeServer(),
                     UnorderedElementsAre(AllOf(EntityHasHidden(true),
                                                EntityHasCurrentHiddenTime())))
                     .Wait());
@@ -668,7 +685,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
                           passkey.sync_id()}});
     EXPECT_TRUE(GetModel().UnhidePasskey(passkey.credential_id()));
     EXPECT_TRUE(
-        ServerPasskeysMatchChecker(UnorderedElementsAre(EntityHasHidden(false)))
+        ServerPasskeysMatchChecker(GetFakeServer(),
+                                   UnorderedElementsAre(EntityHasHidden(false)))
             .Wait());
     const std::vector<sync_pb::WebauthnCredentialSpecifics> passkeys =
         GetModel().GetPasskeys(AnyRp(), ShadowedCredentials::kInclude);
@@ -689,12 +707,12 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest, UpdatePasskey) {
   passkey.set_user_display_name(kDisplayName1);
   passkey.set_last_used_time_windows_epoch_micros(kLastUsedTime1);
   GetModel().AddNewPasskeyForTesting(passkey);
-  EXPECT_TRUE(
-      ServerPasskeysMatchChecker(
-          UnorderedElementsAre(AllOf(EntityHasUsername(kUsername1),
-                                     EntityHasDisplayName(kDisplayName1),
-                                     EntityHasLastUsedTime(kLastUsedTime1))))
-          .Wait());
+  EXPECT_TRUE(ServerPasskeysMatchChecker(
+                  GetFakeServer(), UnorderedElementsAre(AllOf(
+                                       EntityHasUsername(kUsername1),
+                                       EntityHasDisplayName(kDisplayName1),
+                                       EntityHasLastUsedTime(kLastUsedTime1))))
+                  .Wait());
 
   PasskeyChangeObservationChecker change_checker(
       kSingleProfile,
@@ -709,12 +727,12 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest, UpdatePasskey) {
       base::Microseconds(kLastUsedTime2));
   EXPECT_TRUE(GetModel().UpdatePasskeyTimestamp(passkey.credential_id(),
                                                 last_used_time2));
-  EXPECT_TRUE(
-      ServerPasskeysMatchChecker(
-          UnorderedElementsAre(AllOf(EntityHasUsername(kUsername2),
-                                     EntityHasDisplayName(kDisplayName2),
-                                     EntityHasLastUsedTime(kLastUsedTime2))))
-          .Wait());
+  EXPECT_TRUE(ServerPasskeysMatchChecker(
+                  GetFakeServer(), UnorderedElementsAre(AllOf(
+                                       EntityHasUsername(kUsername2),
+                                       EntityHasDisplayName(kDisplayName2),
+                                       EntityHasLastUsedTime(kLastUsedTime2))))
+                  .Wait());
   EXPECT_TRUE(change_checker.Wait());
   const std::vector<sync_pb::WebauthnCredentialSpecifics> passkeys =
       GetModel().GetPasskeys(AnyRp(), ShadowedCredentials::kInclude);
@@ -733,9 +751,10 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   // Add an initial passkey.
   sync_pb::WebauthnCredentialSpecifics passkey = NewPasskey();
   GetModel().AddNewPasskeyForTesting(passkey);
-  ASSERT_TRUE(ServerPasskeysMatchChecker(
-                  ElementsAre(EntityHasSyncId(passkey.sync_id())))
-                  .Wait());
+  ASSERT_TRUE(
+      ServerPasskeysMatchChecker(
+          GetFakeServer(), ElementsAre(EntityHasSyncId(passkey.sync_id())))
+          .Wait());
 
   // Create a new “encrypted” blob with 32 random bytes.
   std::string new_encrypted_blob(32, '\0');
@@ -756,6 +775,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   EXPECT_EQ(passkeys[0].encrypted(), new_encrypted_blob);
 
   EXPECT_TRUE(ServerPasskeysMatchChecker(
+                  GetFakeServer(),
                   UnorderedElementsAre(AllOf(
                       EntityHasSyncId(passkey.sync_id()),
                       syncer::EntityHasEncryptedBlob(new_encrypted_blob))))
@@ -771,11 +791,11 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
   passkey.set_user_name(kUsername1);
   passkey.set_user_display_name(kDisplayName1);
   GetModel().AddNewPasskeyForTesting(passkey);
-  EXPECT_TRUE(
-      ServerPasskeysMatchChecker(
-          UnorderedElementsAre(AllOf(EntityHasUsername(kUsername1),
-                                     EntityHasDisplayName(kDisplayName1))))
-          .Wait());
+  EXPECT_TRUE(ServerPasskeysMatchChecker(
+                  GetFakeServer(), UnorderedElementsAre(AllOf(
+                                       EntityHasUsername(kUsername1),
+                                       EntityHasDisplayName(kDisplayName1))))
+                  .Wait());
   // Simulate the user explicitly requesting a passkey update.
   PasskeyChangeObservationChecker change_checker(
       kSingleProfile,
@@ -786,11 +806,11 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
                                            .user_display_name = kDisplayName2,
                                        },
                                        /*updated_by_user=*/true));
-  EXPECT_TRUE(
-      ServerPasskeysMatchChecker(
-          UnorderedElementsAre(AllOf(EntityHasUsername(kUsername2),
-                                     EntityHasDisplayName(kDisplayName2))))
-          .Wait());
+  EXPECT_TRUE(ServerPasskeysMatchChecker(
+                  GetFakeServer(), UnorderedElementsAre(AllOf(
+                                       EntityHasUsername(kUsername2),
+                                       EntityHasDisplayName(kDisplayName2))))
+                  .Wait());
   EXPECT_TRUE(change_checker.Wait());
   const std::vector<sync_pb::WebauthnCredentialSpecifics> passkeys =
       GetModel().GetPasskeys(AnyRp(), ShadowedCredentials::kInclude);
@@ -807,11 +827,11 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
                                         },
                                         /*updated_by_user=*/false));
   // Make sure no changes were done.
-  EXPECT_TRUE(
-      ServerPasskeysMatchChecker(
-          UnorderedElementsAre(AllOf(EntityHasUsername(kUsername2),
-                                     EntityHasDisplayName(kDisplayName2))))
-          .Wait());
+  EXPECT_TRUE(ServerPasskeysMatchChecker(
+                  GetFakeServer(), UnorderedElementsAre(AllOf(
+                                       EntityHasUsername(kUsername2),
+                                       EntityHasDisplayName(kDisplayName2))))
+                  .Wait());
   const std::vector<sync_pb::WebauthnCredentialSpecifics> updated_passkeys =
       GetModel().GetPasskeys(AnyRp(), ShadowedCredentials::kInclude);
   ASSERT_EQ(updated_passkeys.size(), 1u);
@@ -843,9 +863,10 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
 
   sync_pb::WebauthnCredentialSpecifics passkey = NewPasskey();
   GetModel().AddNewPasskeyForTesting(passkey);
-  EXPECT_TRUE(ServerPasskeysMatchChecker(
-                  ElementsAre(EntityHasSyncId(passkey.sync_id())))
-                  .Wait());
+  EXPECT_TRUE(
+      ServerPasskeysMatchChecker(
+          GetFakeServer(), ElementsAre(EntityHasSyncId(passkey.sync_id())))
+          .Wait());
   EXPECT_THAT(GetModel().GetPasskeys(AnyRp(), ShadowedCredentials::kInclude),
               ElementsAre(PasskeyHasSyncId(passkey.sync_id())));
   EXPECT_TRUE(GetModel().UpdatePasskey(passkey.credential_id(),
@@ -855,6 +876,7 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
                                        },
                                        /*updated_by_user=*/false));
   EXPECT_TRUE(ServerPasskeysMatchChecker(
+                  GetFakeServer(),
                   ElementsAre(AllOf(EntityHasSyncId(passkey.sync_id()),
                                     EntityHasUsername(kUsername1),
                                     EntityHasDisplayName(kDisplayName1))))
@@ -1044,9 +1066,10 @@ IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,
 
   sync_pb::WebauthnCredentialSpecifics passkey = NewPasskey();
   GetModel().AddNewPasskeyForTesting(passkey);
-  EXPECT_TRUE(ServerPasskeysMatchChecker(
-                  ElementsAre(EntityHasSyncId(passkey.sync_id())))
-                  .Wait());
+  EXPECT_TRUE(
+      ServerPasskeysMatchChecker(
+          GetFakeServer(), ElementsAre(EntityHasSyncId(passkey.sync_id())))
+          .Wait());
 }
 
 IN_PROC_BROWSER_TEST_P(SingleClientWebAuthnCredentialsSyncTest,

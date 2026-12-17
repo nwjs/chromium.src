@@ -43,7 +43,6 @@
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
-#import "ios/chrome/browser/shared/public/commands/browser_commands.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/help_commands.h"
@@ -319,14 +318,16 @@ typedef NS_ENUM(NSUInteger, AccountMenuReauthAction) {
   // Manage Accounts allows to add an account, so we must be certain that the
   // Account Menu’s Add Account and reauth account coordinator are stopped.
   [self stopChildrenCoordinators];
-  _manageAccountsNavigationController = [SettingsNavigationController
-             accountsControllerForBrowser:self.browser
-                       baseViewController:_navigationController
-                                 delegate:self
-                closeSettingsOnAddAccount:NO
-                        showSignoutButton:NO
-                           showDoneButton:YES
-      signoutDismissalByParentCoordinator:YES];
+  _manageAccountsNavigationController =
+      [SettingsNavigationController accountsControllerForBrowser:self.browser
+                                                        delegate:self
+                                       closeSettingsOnAddAccount:NO
+                                               showSignoutButton:NO
+                                                  showDoneButton:YES];
+  [_navigationController
+      presentViewController:_manageAccountsNavigationController
+                   animated:YES
+                 completion:nil];
 }
 
 - (void)signOutFromTargetRect:(CGRect)targetRect
@@ -616,7 +617,6 @@ typedef NS_ENUM(NSUInteger, AccountMenuReauthAction) {
     (id<SettingsRootViewControlling>)controller {
   CommandDispatcher* dispatcher = self.browser->GetCommandDispatcher();
   controller.sceneHandler = HandlerForProtocol(dispatcher, SceneCommands);
-  controller.browserHandler = HandlerForProtocol(dispatcher, BrowserCommands);
   controller.settingsHandler = HandlerForProtocol(dispatcher, SettingsCommands);
   controller.snackbarHandler = HandlerForProtocol(dispatcher, SnackbarCommands);
 }

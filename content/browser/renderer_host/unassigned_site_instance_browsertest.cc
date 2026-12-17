@@ -17,6 +17,7 @@
 #include "content/common/content_navigation_policy.h"
 #include "content/common/features.h"
 #include "content/public/browser/back_forward_cache.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_isolation_policy.h"
 #include "content/public/browser/web_exposed_isolation_level.h"
@@ -316,6 +317,13 @@ IN_PROC_BROWSER_TEST_P(UnassignedSiteInstanceBrowserTest,
   } else {
     EXPECT_TRUE(unassigned_si->IsRelatedSiteInstance(initial_si.get()));
   }
+
+  // Since the SiteInstance is left unassigned, the committed origin must not
+  // inherit a precursor from the initiator.
+  const url::Origin& committed_origin =
+      web_contents()->GetPrimaryMainFrame()->GetLastCommittedOrigin();
+  EXPECT_TRUE(committed_origin.opaque());
+  EXPECT_FALSE(committed_origin.GetTupleOrPrecursorTupleIfOpaque().IsValid());
 }
 
 IN_PROC_BROWSER_TEST_P(UnassignedSiteInstanceBrowserTest,
@@ -338,6 +346,57 @@ IN_PROC_BROWSER_TEST_P(UnassignedSiteInstanceBrowserTest,
       web_contents()->GetPrimaryMainFrame()->GetSiteInstance();
   EXPECT_FALSE(unassigned_si->HasSite());
   EXPECT_FALSE(unassigned_si->IsRelatedSiteInstance(initial_si.get()));
+}
+
+// Verify that a browser-initiated navigation to an embedder-defined empty
+// document scheme ignores the initiator when computing its own origin. Such
+// navigations leave the SiteInstance unassigned and the process unlocked, so
+// the committed origin must be opaque with no precursor. Otherwise, adding it
+// to the process's committed origins would let an unlocked process claim to
+// host opaque origins derived from the initiator's site. This mimics
+// chrome://newtab being rewritten to chrome-native://newtab on Android, where
+// the initiator origin may be set.
+IN_PROC_BROWSER_TEST_P(UnassignedSiteInstanceBrowserTest,
+                       BrowserInitiatedNavigationTo_CustomUrl_WithInitiator) {
+  // Get a base page with a site.
+  EXPECT_TRUE(NavigateToURL(web_contents(), regular_url()));
+  RenderFrameHostImpl* initial_rfh = web_contents()->GetPrimaryMainFrame();
+  EXPECT_TRUE(initial_rfh->GetSiteInstance()->HasSite());
+  url::Origin initiator_origin = initial_rfh->GetLastCommittedOrigin();
+  ChildProcessId initial_process_id = initial_rfh->GetProcess()->GetID();
+
+  // Do a browser-initiated navigation to an embedder-defined unassigned url,
+  // with an initiator origin. NavigateToURL() does not set an initiator, so use
+  // LoadURLParams directly.
+  TestNavigationObserver observer(web_contents());
+  NavigationController::LoadURLParams params(embedder_defined_unassigned_url());
+  params.initiator_origin = initiator_origin;
+  web_contents()->GetController().LoadURLWithParams(params);
+  observer.Wait();
+  EXPECT_TRUE(observer.last_navigation_succeeded());
+  EXPECT_EQ(initiator_origin, observer.last_initiator_origin());
+
+  RenderFrameHostImpl* rfh = web_contents()->GetPrimaryMainFrame();
+  EXPECT_EQ(embedder_defined_unassigned_url(), rfh->GetLastCommittedURL());
+  EXPECT_FALSE(rfh->GetSiteInstance()->HasSite());
+  EXPECT_TRUE(rfh->GetProcess()->GetProcessLock().AllowsAnySite());
+
+  // The committed origin should be opaque, with no precursor from the
+  // initiator.
+  const url::Origin& committed_origin = rfh->GetLastCommittedOrigin();
+  EXPECT_TRUE(committed_origin.opaque());
+  EXPECT_FALSE(committed_origin.GetTupleOrPrecursorTupleIfOpaque().IsValid());
+
+  // The unlocked process should not be able to claim it hosts opaque origins
+  // derived from the initiator's origin. Only check this when all sites are
+  // isolated, since otherwise the unassigned SiteInstance may share a process
+  // with the initiator, which legitimately hosts the initiator's origin.
+  if (AreAllSitesIsolatedForTesting()) {
+    EXPECT_NE(initial_process_id, rfh->GetProcess()->GetID());
+    EXPECT_FALSE(ChildProcessSecurityPolicyImpl::GetInstance()->CanAccessOrigin(
+        rfh->GetProcess()->GetID(), initiator_origin.DeriveNewOpaqueOrigin(),
+        ChildProcessSecurityPolicyImpl::AccessType::kHostsOrigin));
+  }
 }
 
 IN_PROC_BROWSER_TEST_P(UnassignedSiteInstanceBrowserTest,
@@ -993,5 +1052,130 @@ INSTANTIATE_TEST_SUITE_P(All,
                          UnassignedSiteInstanceBrowserTest,
                          kTestParams,
                          UnassignedSiteInstanceBrowserTest::DescribeParams);
+
+class UnassignedSiteInstanceBfCacheBrowserTest
+    : public UnassignedSiteInstanceBrowserTest {
+ public:
+  UnassignedSiteInstanceBfCacheBrowserTest() {
+    // UnassignedSiteInstanceBrowserTest enables this feature, which skips
+    // replacing the previous siteless entry's FrameNavigationEntry when the
+    // new navigation uses a different SiteInstance (such as a BFCache restore).
+    // Disable it so SelectFrameHostForOnResponseStarted takes the replacement
+    // path.
+    feature_list_.InitAndDisableFeature(
+        features::kKeepUnassignedSiteInstanceInOriginalBrowsingInstance);
+  }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    UnassignedSiteInstanceBrowserTest::SetUpCommandLine(command_line);
+    IsolateAllSitesForTesting(command_line);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Regression test for https://crbug.com/590077502:
+// Exercises NavigationRequest::SelectFrameHostForOnResponseStarted replacing
+// a previous siteless NavigationEntry's root FrameNavigationEntry while
+// restoring a BackForwardCached page. Clearing root_node()->children drops the
+// last SiteInstance reference in a SiteInstanceGroup, triggering
+// RenderProcessHostImpl::Cleanup() -> FastShutdown() -> RenderProcessExited(),
+// which evicts the BFCached page and synchronously destroys the in-flight
+// NavigationRequest (`this`).
+IN_PROC_BROWSER_TEST_P(
+    UnassignedSiteInstanceBfCacheBrowserTest,
+    SelectFrameHostForOnResponseStarted_BfCacheEvictionOnChildEntryClear) {
+  if (!BackForwardCache::IsBackForwardCacheFeatureEnabled()) {
+    GTEST_SKIP();
+  }
+
+  GURL a_url = embedded_test_server()->GetURL(
+      "a.com", "/cross_site_iframe_factory.html?a(b)");
+
+  // 1. Navigate to a.com with a cross-site b.com subframe and name it so
+  // `window.open('', 'k')` can target it after its process exits.
+  EXPECT_TRUE(NavigateToURL(shell(), a_url));
+  RenderFrameHostImpl* rfh_a = web_contents()->GetPrimaryMainFrame();
+  RenderFrameHostWrapper rfh_a_wrapper(rfh_a);
+  EXPECT_EQ(1u, rfh_a->child_count());
+  RenderFrameHostImpl* rfh_b = rfh_a->child_at(0)->current_frame_host();
+  GURL b_url = rfh_b->GetLastCommittedURL();
+  RenderProcessHost* process_b = rfh_b->GetProcess();
+  EXPECT_NE(rfh_a->GetProcess(), process_b);
+  EXPECT_TRUE(ExecJs(rfh_b, "window.name = 'k';"));
+  EXPECT_EQ("k", rfh_b->frame_tree_node()->frame_name());
+
+  // 2. Create a second SiteInstanceGroup sharing `process_b`.
+  scoped_refptr<SiteInstanceImpl> si_b2 = SiteInstanceImpl::CreateForTesting(
+      web_contents()->GetBrowserContext(), b_url);
+  si_b2->ReuseExistingProcessIfPossible(process_b);
+  EXPECT_EQ(process_b, si_b2->GetProcess());
+
+  // 3. Terminate `process_b` (simulating a renderer crash) so `rfh_b` becomes
+  // non-live, then target the crashed subframe with `window.open('', 'k')`,
+  // which restarts `process_b` by creating a proxy/RenderView in that process
+  // without creating a live RenderFrameHost.
+  {
+    RenderProcessHostWatcher exit_observer(
+        process_b, RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+    process_b->Shutdown(0);
+    exit_observer.Wait();
+  }
+  EXPECT_FALSE(rfh_b->IsRenderFrameLive());
+  EXPECT_FALSE(process_b->IsInitializedAndNotDead());
+
+  EXPECT_TRUE(ExecJs(rfh_a, "window.open('', 'k');"));
+  EXPECT_TRUE(process_b->IsInitializedAndNotDead());
+  EXPECT_FALSE(rfh_b->IsRenderFrameLive());
+
+  // 4. Navigate to a siteless URL so a.com (with non-live `rfh_b` and
+  // initialized `process_b`) enters BackForwardCache.
+  EXPECT_TRUE(NavigateToURL(shell(), embedder_defined_unassigned_url()));
+  EXPECT_TRUE(rfh_a->IsInBackForwardCache());
+  EXPECT_TRUE(rfh_b->IsInBackForwardCache());
+
+  // 5. Attach a child FrameNavigationEntry holding the sole reference to
+  // `si_b2` directly onto the siteless NavigationEntry to set up the state
+  // described in https://crbug.com/590077502.
+  NavigationEntryImpl* nav_entry =
+      web_contents()->GetController().GetLastCommittedEntry();
+  EXPECT_TRUE(nav_entry);
+  scoped_refptr<FrameNavigationEntry> root_fne =
+      nav_entry->root_node()->frame_entry;
+  nav_entry->AddOrUpdateFrameEntry(
+      rfh_b->frame_tree_node(), NavigationEntryImpl::UpdatePolicy::kUpdate,
+      /*item_sequence_number=*/1, /*document_sequence_number=*/1,
+      /*navigation_api_key=*/"", si_b2.get(),
+      /*source_site_instance=*/nullptr, b_url, url::Origin::Create(b_url),
+      Referrer(), /*initiator_origin=*/std::nullopt,
+      /*initiator_base_url=*/std::nullopt, /*redirect_chain=*/{},
+      root_fne->page_state(), "GET", /*post_id=*/-1,
+      /*blob_url_loader_factory=*/nullptr,
+      /*policy_container_policies=*/nullptr);
+  EXPECT_EQ(1u, nav_entry->root_node()->children.size());
+  si_b2.reset();
+
+  // 6. Navigate back to restore `rfh_a` from BackForwardCache. Replacing the
+  // siteless entry's root FrameNavigationEntry clears its child entries,
+  // dropping the last reference to `si_b2` and synchronously evicting `rfh_a`.
+  // Eviction cancels the BFCache restore and restarts it as a regular load, so
+  // wait for both navigations.
+  EXPECT_TRUE(process_b->IsInitializedAndNotDead());
+  EXPECT_TRUE(rfh_a->IsInBackForwardCache());
+  TestNavigationObserver back_observer(web_contents(),
+                                       /*expected_number_of_navigations=*/2);
+  web_contents()->GetController().GoBack();
+  back_observer.Wait();
+  EXPECT_TRUE(rfh_a_wrapper.WaitUntilRenderFrameDeleted());
+  EXPECT_EQ(a_url, web_contents()->GetLastCommittedURL());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    UnassignedSiteInstanceBfCacheBrowserTest,
+    testing::Combine(testing::ValuesIn(RenderDocumentFeatureLevelValues()),
+                     testing::Values(true)),
+    UnassignedSiteInstanceBrowserTest::DescribeParams);
 
 }  // namespace content

@@ -16,8 +16,6 @@
 #include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
-#include "base/memory/memory_pressure_listener.h"
-#include "base/memory/memory_pressure_listener_registry.h"
 #include "base/memory/ptr_util.h"
 #include "base/numerics/angle_conversions.h"
 #include "base/run_loop.h"
@@ -86,6 +84,8 @@
 #include "cc/trees/layer_tree_host_impl_test_base.h"
 #include "cc/trees/layer_tree_impl.h"
 #include "cc/trees/mutator_host.h"
+#include "cc/trees/property_ids.h"
+#include "cc/trees/property_tree.h"
 #include "cc/trees/render_frame_metadata.h"
 #include "cc/trees/render_frame_metadata_observer.h"
 #include "cc/trees/scroll_node.h"
@@ -115,12 +115,15 @@
 #include "media/base/media.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/skia/include/core/SkBlendMode.h"
 #include "third_party/skia/include/core/SkMallocPixelRef.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/events/types/scroll_input_type.h"
 #include "ui/gfx/animation/keyframe/keyframed_animation_curve.h"
 #include "ui/gfx/animation/keyframe/timing_function.h"
+#include "ui/gfx/geometry/mask_filter_info.h"
 #include "ui/gfx/geometry/point_conversions.h"
+#include "ui/gfx/geometry/rrect_f.h"
 #include "ui/gfx/geometry/size_conversions.h"
 #include "ui/gfx/geometry/test/geometry_util.h"
 #include "ui/gfx/geometry/transform_operations.h"
@@ -141,6 +144,7 @@ using ::testing::ElementsAre;
 using ::testing::Field;
 using ::testing::IsEmpty;
 using ::testing::Mock;
+using ::testing::Optional;
 using ::testing::Pointee;
 using ::testing::Pointer;
 using ::testing::Pointwise;
@@ -148,6 +152,7 @@ using ::testing::Property;
 using ::testing::Range;
 using ::testing::Return;
 using ::testing::StrictMock;
+using ::testing::UnorderedElementsAre;
 
 namespace cc {
 
@@ -9225,7 +9230,7 @@ TEST_P(LayerTreeHostImplTest, RootLayerDoesntCreateExtraSurface) {
   TestFrameData frame;
 
   EXPECT_EQ(DrawResult::kSuccess, host_impl_->PrepareToDraw(&frame));
-  EXPECT_EQ(1u, frame.render_surface_list->size());
+  EXPECT_EQ(1u, host_impl_->active_tree()->GetRenderSurfaceList().size());
   EXPECT_EQ(1u, frame.render_passes.size());
   host_impl_->DidDrawAllLayers(frame);
 }
@@ -14500,19 +14505,120 @@ TEST_P(UnifiedScrollingTest, UnreliableHitTestOnNonOpaqueToHitTestScroller) {
   }
 }
 
+TEST_P(UnifiedScrollingTest, ScrollbarLayerClippedByMask) {
+  CreateScroller({}, HitTestOpaqueness::kOpaque);
+  auto* scrollbar_layer = AddLayer<PaintedScrollbarLayerImpl>(
+      host_impl_->active_tree(), ScrollbarOrientation::kVertical, false, true);
+  const int isolation_id = CreateEffectNode(ScrollerLayer()).id;
+  SetupScrollbarLayer(ScrollerLayer(), scrollbar_layer);
+  scrollbar_layer->SetHitTestOpaqueness(HitTestOpaqueness::kOpaque);
+  scrollbar_layer->SetBounds(gfx::Size(10, 50));
+  scrollbar_layer->SetOffsetToTransformParent(gfx::Vector2dF(40, 0));
+  UpdateDrawProperties(host_impl_->active_tree());
+
+  EXPECT_TRUE(ScrollerLayer()->OpaqueToHitTest());
+  EXPECT_TRUE(scrollbar_layer->OpaqueToHitTest());
+
+  // A `kDstIn` child effect without a layer, as Blink emits for a synthesized
+  // clip when nothing under it draws.
+  EffectTree& effect_tree = GetPropertyTrees()->effect_tree_mutable();
+  int mask_effect_id = effect_tree.Insert(EffectNode(), isolation_id);
+  effect_tree.MutableNode(mask_effect_id).blend_mode = SkBlendMode::kDstIn;
+  effect_tree.set_needs_update(true);
+  host_impl_->active_tree()->set_needs_update_draw_properties();
+  UpdateDrawProperties(host_impl_->active_tree());
+
+  EXPECT_FALSE(ScrollerLayer()->OpaqueToHitTest());
+  EXPECT_FALSE(scrollbar_layer->OpaqueToHitTest());
+
+  ScrollStatus status = GetInputHandler().ScrollBegin(
+      BeginState(gfx::Point(45, 20), gfx::Vector2d(0, 10),
+                 ui::ScrollInputType::kWheel)
+          .get(),
+      ui::ScrollInputType::kWheel);
+  EXPECT_EQ(ScrollThread::kScrollOnImplThread, status.thread);
+  EXPECT_EQ(MainThreadHitTestReasons{MainThreadHitTestReason::kFailedHitTest},
+            status.main_thread_hit_test_reasons);
+
+  // Without the mask, the hit on the scrollbar is reliable again.
+  effect_tree.MutableNode(mask_effect_id).blend_mode = SkBlendMode::kSrcOver;
+  effect_tree.set_needs_update(true);
+  host_impl_->active_tree()->set_needs_update_draw_properties();
+  UpdateDrawProperties(host_impl_->active_tree());
+
+  EXPECT_TRUE(ScrollerLayer()->OpaqueToHitTest());
+  EXPECT_TRUE(scrollbar_layer->OpaqueToHitTest());
+
+  status = GetInputHandler().ScrollBegin(
+      BeginState(gfx::Point(45, 20), gfx::Vector2d(0, 10),
+                 ui::ScrollInputType::kWheel)
+          .get(),
+      ui::ScrollInputType::kWheel);
+  EXPECT_EQ(ScrollThread::kScrollOnImplThread, status.thread);
+  EXPECT_TRUE(status.main_thread_hit_test_reasons.empty());
+  EXPECT_EQ(ScrollerNode(), CurrentlyScrollingNode());
+}
+
+TEST_P(UnifiedScrollingTest,
+       EmittedClipMaskOnEscapingLayerForcesMainThreadHitTest) {
+  CreateScroller({}, HitTestOpaqueness::kOpaque);
+
+  // An opaque masked layer over the scroller that does not scroll with it. A
+  // hit inside its bounds can be outside the mask shape.
+  LayerImpl* overlay_layer = AddLayerInActiveTree();
+  overlay_layer->SetBounds(gfx::Size(100, 100));
+  overlay_layer->SetDrawsContent(true);
+  overlay_layer->SetHitTestOpaqueness(HitTestOpaqueness::kOpaque);
+  CopyProperties(OuterViewportScrollLayer(), overlay_layer);
+  EffectNode& isolation = CreateEffectNode(overlay_layer);
+  isolation.render_surface_reason = RenderSurfaceReason::kClipPath;
+  const int isolation_id = isolation.id;
+
+  LayerImpl* mask_layer = AddLayerInActiveTree();
+  mask_layer->SetBounds(gfx::Size(100, 100));
+  mask_layer->SetDrawsContent(true);
+  mask_layer->SetHitTestOpaqueness(HitTestOpaqueness::kMixed);
+  CopyProperties(OuterViewportScrollLayer(), mask_layer);
+  mask_layer->SetEffectTreeIndex(isolation_id);
+  CreateEffectNode(mask_layer).blend_mode = SkBlendMode::kDstIn;
+  UpdateDrawProperties(host_impl_->active_tree());
+
+  EXPECT_FALSE(overlay_layer->OpaqueToHitTest());
+
+  ScrollStatus status = ScrollBegin(gfx::Vector2d(0, 10));
+  EXPECT_EQ(ScrollThread::kScrollOnImplThread, status.thread);
+  EXPECT_EQ(MainThreadHitTestReasons{MainThreadHitTestReason::kFailedHitTest},
+            status.main_thread_hit_test_reasons);
+}
+
+TEST_P(UnifiedScrollingTest,
+       RootFastRoundedCornerMakesLayerNonOpaqueToHitTest) {
+  CreateScroller({}, HitTestOpaqueness::kOpaque);
+  EffectNode& root_effect =
+      GetPropertyTrees()->effect_tree_mutable().MutableNode(
+          kContentsRootPropertyNodeId);
+  root_effect.is_fast_rounded_corner = true;
+  root_effect.mask_filter_info =
+      gfx::MaskFilterInfo(gfx::RRectF(0, 0, 100, 100, 10));
+
+  EXPECT_FALSE(ScrollerLayer()->OpaqueToHitTest());
+}
+
 TEST_P(UnifiedScrollingTest, ScrollbarLayerClippedByRoundedCorner) {
   CreateScroller({}, HitTestOpaqueness::kMixed);
   auto* scrollbar_layer = AddLayer<PaintedScrollbarLayerImpl>(
       host_impl_->active_tree(), ScrollbarOrientation::kVertical, false, true);
-  CreateEffectNode(ScrollerLayer()).node_or_ancestor_has_fast_rounded_corner =
-      true;
+  EffectNode& effect = CreateEffectNode(ScrollerLayer());
+  effect.is_fast_rounded_corner = true;
+  effect.mask_filter_info = gfx::MaskFilterInfo(gfx::RRectF(0, 0, 100, 100, 5));
   SetupScrollbarLayer(ScrollerLayer(), scrollbar_layer);
+  scrollbar_layer->SetHitTestOpaqueness(HitTestOpaqueness::kOpaque);
   scrollbar_layer->SetBounds(gfx::Size(10, 50));
   scrollbar_layer->SetOffsetToTransformParent(gfx::Vector2dF(40, 0));
 
   // Hit test on the scrollbar layer is not reliable because of the rounded
   // corner.
-  auto status = GetInputHandler().ScrollBegin(
+  ScrollStatus status = GetInputHandler().ScrollBegin(
       BeginState(gfx::Point(45, 20), gfx::Vector2d(0, 10),
                  ui::ScrollInputType::kWheel)
           .get(),
@@ -15766,6 +15872,40 @@ ScrollUpdateAndGetObservations(LayerTreeHostImpl* host_impl,
 
 }  // namespace
 
+class AnimatedScrollTimingTest : public LayerTreeHostImplTest {
+ public:
+  LayerTreeSettings DefaultSettings() override {
+    LayerTreeSettings settings = LayerTreeHostImplTest::DefaultSettings();
+    settings.enable_scroll_performance_timing = true;
+    return settings;
+  }
+
+ protected:
+  // Returns the drawn frame's animated scroll element IDs, or nullopt if no
+  // frame was drawn.
+  std::optional<std::vector<ElementId>> AnimateAndDrawFrame() {
+    const viz::BeginFrameArgs args = viz::CreateBeginFrameArgsForTesting(
+        BEGINFRAME_FROM_HERE, viz::BeginFrameArgs::kManualSourceId,
+        viz::BeginFrameArgs::kStartingFrameNumber, base::TimeTicks::Now());
+    host_impl_->WillBeginImplFrame(args);
+    host_impl_->Animate();
+    TestFrameData frame;
+    frame.begin_frame_ack = viz::BeginFrameAck(args, /*has_damage=*/true);
+    EXPECT_EQ(DrawResult::kSuccess, host_impl_->PrepareToDraw(&frame));
+    std::optional<SubmitInfo> submit_info = host_impl_->DrawLayers(&frame);
+    host_impl_->DidDrawAllLayers(frame);
+    host_impl_->DidFinishImplFrame(args);
+    if (!submit_info) {
+      return std::nullopt;
+    }
+    return std::move(submit_info->animated_scroll_element_ids);
+  }
+};
+
+INSTANTIATE_COMMIT_TO_TREE_BASE_TEST_P(AnimatedScrollTimingTest,
+                                       CommitToActiveTree,
+                                       CommitToPendingTree);
+
 // An update that moves content records an observation naming the scroller that
 // moved.
 TEST_P(LayerTreeHostImplTest,
@@ -15863,14 +16003,10 @@ TEST_P(LayerTreeHostImplTest,
   GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
 }
 
-// An animated scroll applies its movement on later animation ticks, so the
-// update that creates the animation records nothing.
-TEST_P(LayerTreeHostImplTest,
-       ScrollPerformanceTimingRecordsNothingForAnimatedScroll) {
-  LayerTreeSettings settings = DefaultSettings();
-  settings.enable_scroll_performance_timing = true;
-  ASSERT_TRUE(settings.enable_smooth_scroll);
-  CreateHostImpl(settings, CreateLayerTreeFrameSink());
+// An animated update records the latched scroller before content moves; see
+// `LayerTreeHostImpl::DidScrollContent()`.
+TEST_P(AnimatedScrollTimingTest, ScrollPerformanceTimingRecordsAnimatedScroll) {
+  ASSERT_TRUE(host_impl_->settings().enable_smooth_scroll);
   SetupViewportLayersOuterScrolls(gfx::Size(100, 100), gfx::Size(1000, 1000));
   DrawFrame();
 
@@ -15879,15 +16015,116 @@ TEST_P(LayerTreeHostImplTest,
                                     .get(),
                                 ui::ScrollInputType::kWheel);
 
-  EXPECT_THAT(ScrollUpdateAndGetObservations(
-                  host_impl_.get(),
-                  AnimatedUpdateState(gfx::Point(), gfx::Vector2dF(0, 10)),
-                  ui::ScrollInputType::kWheel),
-              IsEmpty());
+  EXPECT_THAT(
+      ScrollUpdateAndGetObservations(
+          host_impl_.get(),
+          AnimatedUpdateState(gfx::Point(), gfx::Vector2dF(0, 10)),
+          ui::ScrollInputType::kWheel),
+      ElementsAre(
+          Field(&ScrollUpdateEventMetrics::AppliedScrollObservation::element_id,
+                OuterViewportScrollLayer()->element_id())));
   EXPECT_POINTF_EQ(gfx::PointF(0, 0),
                    CurrentScrollOffset(OuterViewportScrollLayer()));
 
   GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
+}
+
+TEST_P(AnimatedScrollTimingTest,
+       ScrollPerformanceTimingRecordsImplOnlyScrollAnimationMovement) {
+  SetupViewportLayersOuterScrolls(gfx::Size(100, 100), gfx::Size(1000, 1000));
+  LayerImpl* scroller = AddScrollableLayer(
+      OuterViewportScrollLayer(), gfx::Size(100, 100), gfx::Size(100, 200));
+  DrawFrame();
+
+  ASSERT_TRUE(host_impl_->ScrollAnimationCreate(
+      *GetScrollNode(scroller), gfx::Vector2dF(0, 20),
+      /*delayed_by=*/base::TimeDelta()));
+  EXPECT_THAT(AnimateAndDrawFrame(),
+              Optional(ElementsAre(scroller->element_id())));
+}
+
+TEST_P(AnimatedScrollTimingTest,
+       ScrollPerformanceTimingIgnoresClampedScrollAnimationTick) {
+  SetupViewportLayersOuterScrolls(gfx::Size(100, 100), gfx::Size(1000, 1000));
+  LayerImpl* scroller = AddScrollableLayer(
+      OuterViewportScrollLayer(), gfx::Size(100, 100), gfx::Size(100, 200));
+  SetScrollOffset(scroller, gfx::PointF(0, 100));
+  DrawFrame();
+
+  ASSERT_TRUE(host_impl_->ScrollAnimationCreate(
+      *GetScrollNode(scroller), gfx::Vector2dF(0, 20),
+      /*delayed_by=*/base::TimeDelta()));
+  host_impl_->SetFullViewportDamage();
+  EXPECT_THAT(AnimateAndDrawFrame(), Optional(IsEmpty()));
+}
+
+TEST_P(AnimatedScrollTimingTest,
+       ScrollPerformanceTimingIgnoresMutationWithoutImplOnlyScrollAnimation) {
+  SetupViewportLayersOuterScrolls(gfx::Size(100, 100), gfx::Size(1000, 1000));
+  LayerImpl* scroller = AddScrollableLayer(
+      OuterViewportScrollLayer(), gfx::Size(100, 100), gfx::Size(100, 200));
+  DrawFrame();
+
+  host_impl_->SetElementScrollOffsetMutated(
+      scroller->element_id(), ElementListType::ACTIVE, gfx::PointF(0, 10));
+  ASSERT_EQ(CurrentScrollOffset(scroller), gfx::PointF(0, 10));
+  EXPECT_THAT(AnimateAndDrawFrame(), Optional(IsEmpty()));
+}
+
+// Viewport scrolls normally latch the outer viewport, but some latch the inner
+// one, so an inner viewport tick names both.
+TEST_P(AnimatedScrollTimingTest,
+       ScrollPerformanceTimingRecordsBothViewportsForInnerViewportAnimation) {
+  SetupViewportLayersOuterScrolls(gfx::Size(100, 100), gfx::Size(1000, 1000));
+  host_impl_->active_tree()->PushPageScaleFromMainThread(2, 1, 2);
+  DrawFrame();
+
+  ASSERT_TRUE(host_impl_->ScrollAnimationCreate(
+      *host_impl_->InnerViewportScrollNode(), gfx::Vector2dF(0, 20),
+      /*delayed_by=*/base::TimeDelta()));
+  EXPECT_THAT(
+      AnimateAndDrawFrame(),
+      Optional(UnorderedElementsAre(InnerViewportScrollLayer()->element_id(),
+                                    OuterViewportScrollLayer()->element_id())));
+}
+
+TEST_P(AnimatedScrollTimingTest,
+       ScrollPerformanceTimingDropsAnimationTicksWhenHidden) {
+  SetupViewportLayersOuterScrolls(gfx::Size(100, 100), gfx::Size(1000, 1000));
+  LayerImpl* scroller = AddScrollableLayer(
+      OuterViewportScrollLayer(), gfx::Size(100, 100), gfx::Size(100, 200));
+  DrawFrame();
+
+  ASSERT_TRUE(host_impl_->ScrollAnimationCreate(
+      *GetScrollNode(scroller), gfx::Vector2dF(0, 20),
+      /*delayed_by=*/base::TimeDelta()));
+  host_impl_->Animate();
+  ASSERT_NE(CurrentScrollOffset(scroller), gfx::PointF());
+
+  host_impl_->ScrollAnimationAbort(scroller->element_id());
+  host_impl_->SetVisible(false);
+  host_impl_->SetVisible(true);
+  EXPECT_THAT(AnimateAndDrawFrame(), Optional(IsEmpty()));
+}
+
+// Ticks of a frame without damage are not handed to a later frame.
+TEST_P(AnimatedScrollTimingTest,
+       ScrollPerformanceTimingDropsAnimationTicksWithoutDamage) {
+  SetupViewportLayersNoScrolls(gfx::Size(100, 100));
+  LayerImpl* scroller = AddScrollableLayer(
+      OuterViewportScrollLayer(), gfx::Size(100, 100), gfx::Size(100, 200));
+  scroller->SetDrawsContent(false);
+  DrawFrame();
+
+  ASSERT_TRUE(host_impl_->ScrollAnimationCreate(
+      *GetScrollNode(scroller), gfx::Vector2dF(0, 20),
+      /*delayed_by=*/base::TimeDelta()));
+  EXPECT_EQ(AnimateAndDrawFrame(), std::nullopt);
+  ASSERT_NE(CurrentScrollOffset(scroller), gfx::PointF());
+
+  host_impl_->ScrollAnimationAbort(scroller->element_id());
+  host_impl_->SetFullViewportDamage();
+  EXPECT_THAT(AnimateAndDrawFrame(), Optional(IsEmpty()));
 }
 
 TEST_P(
@@ -16185,6 +16422,61 @@ class ConcurrentSnapAnimationsTest : public LayerTreeHostImplTest {
     }
   }
 
+  // Starts a wheel smooth scroll on `scroll_node1_`, advances it partway, then
+  // latches `scroll_node2_` via an animated scrollbar scroll so both containers
+  // have concurrent impl-only smooth scroll animations.
+  void StartConcurrentSmoothScrolls(base::TimeTicks& now,
+                                    MutatorEvents* events,
+                                    float delta1_y = 150.f,
+                                    float delta2_y = 500.f) {
+    auto& handler = GetInputHandler();
+    AnimationHost* animation_host = GetImplAnimationHost();
+    gfx::Point position(50, 50);
+
+    auto begin1 = BeginState(position, gfx::Vector2dF(0, delta1_y),
+                             ui::ScrollInputType::kWheel);
+    begin1->data()->delta_granularity = ui::ScrollGranularity::kScrollByPixel;
+    begin1->data()->set_current_native_scrolling_element(container1_id_);
+    handler.ScrollBegin(begin1.get(), ui::ScrollInputType::kWheel);
+    ASSERT_EQ(host_impl_->GetScrollTree().CurrentlyScrollingNode(),
+              scroll_node1_);
+    ASSERT_TRUE(handler
+                    .ScrollUpdate(AnimatedUpdateState(
+                        position, gfx::Vector2dF(0, delta1_y)))
+                    .did_scroll);
+
+    animation_host->TickAnimations(now, host_impl_->GetScrollTree(), true,
+                                   events);
+    animation_host->UpdateAnimationState(true, events);
+
+    now += base::Milliseconds(100);
+    animation_host->TickAnimations(now, host_impl_->GetScrollTree(), true,
+                                   events);
+    animation_host->UpdateAnimationState(true, events);
+    ASSERT_TRUE(
+        animation_host->ElementHasImplOnlyScrollAnimation(container1_id_));
+
+    auto begin2 = BeginState(position, gfx::Vector2dF(0, delta2_y),
+                             ui::ScrollInputType::kScrollbar);
+    begin2->data()->delta_granularity = ui::ScrollGranularity::kScrollByPixel;
+    begin2->data()->set_current_native_scrolling_element(container2_id_);
+    handler.ScrollBegin(begin2.get(), ui::ScrollInputType::kScrollbar);
+    ASSERT_EQ(host_impl_->GetScrollTree().CurrentlyScrollingNode(),
+              scroll_node2_);
+    ASSERT_TRUE(
+        animation_host->ElementHasImplOnlyScrollAnimation(container1_id_));
+    ASSERT_TRUE(handler
+                    .ScrollUpdate(AnimatedUpdateState(
+                        position, gfx::Vector2dF(0, delta2_y)))
+                    .did_scroll);
+
+    animation_host->TickAnimations(now, host_impl_->GetScrollTree(), true,
+                                   events);
+    animation_host->UpdateAnimationState(true, events);
+    ASSERT_TRUE(
+        animation_host->ElementHasImplOnlyScrollAnimation(container2_id_));
+  }
+
   raw_ptr<LayerImpl> snapping_layer1_ = nullptr;
   raw_ptr<LayerImpl> snapping_layer2_ = nullptr;
   raw_ptr<ScrollNode> scroll_node1_ = nullptr;
@@ -16379,6 +16671,163 @@ TEST_P(ConcurrentSnapAnimationsTest, GestureScrollEndSnapClearsLatchedNode) {
   TickScrollAnimationsUntilIdle();
   handler.ScrollOffsetAnimationFinished(container1_id_);
   EXPECT_FALSE(snap_state_map.contains(container1_id_));
+}
+
+// When an unlatched plain scroller's impl-only smooth scroll finishes while a
+// different snap container is latched and actively animating, it must not snap
+// or disrupt the latched container, and must still deliver its own scrollend.
+TEST_P(ConcurrentSnapAnimationsTest,
+       NonLatchedPlainSmoothScrollDoesNotSnapLatchedContainer) {
+  auto& handler = GetInputHandler();
+  AnimationHost* animation_host = GetImplAnimationHost();
+  base::flat_map<ElementId, InputHandler::SnapAnimationData>& snap_state_map =
+      handler.get_snap_animation_data_map_for_testing();
+
+  // Make container 1 a plain (non-snap) scroller while container 2 remains a
+  // mandatory snap container.
+  scroll_node1_->snap_container_data.reset();
+
+  auto events = animation_host->CreateEvents();
+  base::TimeTicks now = base::TimeTicks() + base::Milliseconds(100);
+  StartConcurrentSmoothScrolls(now, events.get());
+
+  // Tick forward until container 1's smooth scroll completes while container 2
+  // is still animating.
+  while (animation_host->ElementHasImplOnlyScrollAnimation(container1_id_)) {
+    now += base::Milliseconds(16);
+    animation_host->TickAnimations(now, host_impl_->GetScrollTree(), true,
+                                   events.get());
+    animation_host->UpdateAnimationState(true, events.get());
+    ASSERT_LT(now - base::TimeTicks(), base::Seconds(5));
+  }
+
+  EXPECT_EQ(host_impl_->GetScrollTree().CurrentlyScrollingNode(),
+            scroll_node2_);
+  EXPECT_TRUE(
+      animation_host->ElementHasImplOnlyScrollAnimation(container2_id_));
+  EXPECT_FALSE(snap_state_map.contains(container2_id_));
+
+  auto commit_data = host_impl_->ProcessCompositorDeltas(nullptr);
+  EXPECT_TRUE(
+      commit_data->scroll_end_data.done_containers.contains(container1_id_));
+  EXPECT_FALSE(
+      commit_data->scroll_end_data.done_containers.contains(container2_id_));
+
+  animation_host->ScrollAnimationAbort(container2_id_);
+  handler.ScrollEnd(/*should_snap=*/false, std::nullopt);
+}
+
+// When an unlatched mandatory snap container's impl-only smooth scroll finishes
+// while a second snap container is latched and animating, the finished
+// container must snap itself (using its resting offset) and defer its scrollend
+// until snapping completes, without disturbing the latched container.
+TEST_P(ConcurrentSnapAnimationsTest,
+       NonLatchedSnapSmoothScrollSnapsItselfNotLatchedContainer) {
+  auto& handler = GetInputHandler();
+  AnimationHost* animation_host = GetImplAnimationHost();
+  base::flat_map<ElementId, InputHandler::SnapAnimationData>& snap_state_map =
+      handler.get_snap_animation_data_map_for_testing();
+
+  auto events = animation_host->CreateEvents();
+  base::TimeTicks now = base::TimeTicks() + base::Milliseconds(100);
+  StartConcurrentSmoothScrolls(now, events.get());
+
+  // Advance until container 1's smooth scroll finishes and transitions to its
+  // own snap animation.
+  while (!snap_state_map.contains(container1_id_)) {
+    now += base::Milliseconds(16);
+    animation_host->TickAnimations(now, host_impl_->GetScrollTree(), true,
+                                   events.get());
+    animation_host->UpdateAnimationState(true, events.get());
+    ASSERT_LT(now - base::TimeTicks(), base::Seconds(5));
+  }
+
+  // Container 1 snapped toward snap_area_1 (y=0, ElementId(10)) from its
+  // resting offset y=150; container 2 remains latched and untouched.
+  EXPECT_EQ(snap_state_map.at(container1_id_).animating_snap_target_ids_.y,
+            ElementId(10));
+  EXPECT_FALSE(snap_state_map.contains(container2_id_));
+  EXPECT_EQ(host_impl_->GetScrollTree().CurrentlyScrollingNode(),
+            scroll_node2_);
+  EXPECT_TRUE(
+      animation_host->ElementHasImplOnlyScrollAnimation(container1_id_));
+  EXPECT_TRUE(
+      animation_host->ElementHasImplOnlyScrollAnimation(container2_id_));
+
+  // Scrollend for container 1 must not fire while its snap animation is
+  // running.
+  auto mid_commit_data = host_impl_->ProcessCompositorDeltas(nullptr);
+  EXPECT_FALSE(mid_commit_data->scroll_end_data.done_containers.contains(
+      container1_id_));
+  host_impl_->active_tree()->ApplySentScrollAndScaleDeltasFromAbortedCommit(
+      /*next_bmf=*/false, /*main_frame_applied_deltas=*/true);
+
+  // Finish container 1's snap animation.
+  while (snap_state_map.contains(container1_id_)) {
+    now += base::Milliseconds(16);
+    animation_host->TickAnimations(now, host_impl_->GetScrollTree(), true,
+                                   events.get());
+    animation_host->UpdateAnimationState(true, events.get());
+    ASSERT_LT(now - base::TimeTicks(), base::Seconds(10));
+  }
+
+  EXPECT_EQ(host_impl_->GetScrollTree().current_scroll_offset(container1_id_),
+            gfx::PointF(0, 0));
+  EXPECT_EQ(scroll_node1_->snap_container_data->GetTargetSnapAreaElementIds().y,
+            ElementId(10));
+  EXPECT_EQ(host_impl_->GetScrollTree().CurrentlyScrollingNode(),
+            scroll_node2_);
+  auto end_commit_data = host_impl_->ProcessCompositorDeltas(nullptr);
+  EXPECT_TRUE(end_commit_data->scroll_end_data.done_containers.contains(
+      container1_id_));
+
+  animation_host->ScrollAnimationAbort(container2_id_);
+  handler.ScrollEnd(/*should_snap=*/false, std::nullopt);
+}
+
+// When an unlatched proximity snap container's smooth scroll ends out of snap
+// range (SnapPositionData::Type::kNone), its target snap areas must be updated
+// immediately rather than stashed as animating snap targets.
+TEST_P(ConcurrentSnapAnimationsTest,
+       NonLatchedProximitySnapContainerClearsTargetsOnNone) {
+  auto& handler = GetInputHandler();
+  AnimationHost* animation_host = GetImplAnimationHost();
+  base::flat_map<ElementId, InputHandler::SnapAnimationData>& snap_state_map =
+      handler.get_snap_animation_data_map_for_testing();
+
+  scroll_node1_->snap_container_data->set_scroll_snap_type(
+      ScrollSnapType(false, SnapAxis::kY, SnapStrictness::kProximity));
+  scroll_node1_->snap_container_data->set_proximity_range(gfx::PointF(50, 50));
+  scroll_node1_->snap_container_data->SetTargetSnapAreaElementIds(
+      TargetSnapAreaElementIds(ElementId(), ElementId(10)));
+
+  auto events = animation_host->CreateEvents();
+  base::TimeTicks now = base::TimeTicks() + base::Milliseconds(100);
+  // Scroll container 1 to y=150 (outside proximity range of y=0 and y=1200).
+  StartConcurrentSmoothScrolls(now, events.get(), /*delta1_y=*/150.f,
+                               /*delta2_y=*/500.f);
+
+  while (animation_host->ElementHasImplOnlyScrollAnimation(container1_id_)) {
+    now += base::Milliseconds(16);
+    animation_host->TickAnimations(now, host_impl_->GetScrollTree(), true,
+                                   events.get());
+    animation_host->UpdateAnimationState(true, events.get());
+    ASSERT_LT(now - base::TimeTicks(), base::Seconds(5));
+  }
+
+  EXPECT_EQ(scroll_node1_->snap_container_data->GetTargetSnapAreaElementIds(),
+            TargetSnapAreaElementIds());
+  EXPECT_FALSE(snap_state_map.contains(container1_id_));
+  EXPECT_FALSE(snap_state_map.contains(container2_id_));
+  EXPECT_EQ(host_impl_->GetScrollTree().CurrentlyScrollingNode(),
+            scroll_node2_);
+
+  auto commit_data = host_impl_->ProcessCompositorDeltas(nullptr);
+  EXPECT_TRUE(
+      commit_data->scroll_end_data.done_containers.contains(container1_id_));
+
+  animation_host->ScrollAnimationAbort(container2_id_);
+  handler.ScrollEnd(/*should_snap=*/false, std::nullopt);
 }
 
 class ElasticOverscrollTest : public LayerTreeHostImplTest {

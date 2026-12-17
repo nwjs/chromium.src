@@ -13,8 +13,6 @@ import android.os.Build.VERSION_CODES;
 
 import androidx.annotation.RequiresApi;
 import androidx.test.filters.LargeTest;
-import androidx.test.platform.app.InstrumentationRegistry;
-import androidx.test.runner.lifecycle.Stage;
 
 import org.junit.After;
 import org.junit.Assert;
@@ -25,7 +23,6 @@ import org.junit.runner.RunWith;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
@@ -54,7 +51,7 @@ import org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
-import org.chromium.chrome.test.transit.page.WebPageStation;
+import org.chromium.chrome.test.transit.page.CtaPageStation;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.ui.dragdrop.DragDropMetricUtils.DragDropType;
 import org.chromium.ui.dragdrop.DragDropMetricUtils.UrlIntentSource;
@@ -82,7 +79,7 @@ public class DragAndDropLauncherActivityTest {
     private String mLinkUrl;
     private final CallbackHelper mTabAddedCallback = new CallbackHelper();
     private UserActionTester mActionTester;
-    private WebPageStation mPage;
+    private CtaPageStation mPage;
     private TabModelSelectorTabModelObserver mTabModelObserver;
 
     @Before
@@ -116,25 +113,18 @@ public class DragAndDropLauncherActivityTest {
                 HistogramWatcher.newSingleRecordWatcher(
                         "Android.DragDrop.Tab.Type", DragDropType.LINK_TO_NEW_INSTANCE);
         ChromeTabbedActivity lastAccessedActivity =
-                ApplicationTestUtils.waitForActivityWithClass(
-                        ChromeTabbedActivity.class,
-                        Stage.CREATED,
-                        () -> mContext.startActivity(intent));
+                mPage.startActivityTo(intent)
+                        .reach(
+                                CtaPageStation.newGenericBuilder()
+                                        .withIncognito(/* incognito= */ false)
+                                        .inNewWindow())
+                        .getActivity();
 
         // Verify that a new Chrome instance is created.
         Assert.assertEquals(
                 "Number of Chrome instances should be correct.",
                 2,
                 MultiWindowUtils.getInstanceCount(PersistedInstanceType.ANY));
-
-        CriteriaHelper.pollUiThread(
-                () -> {
-                    Tab activityTab = lastAccessedActivity.getActivityTab();
-                    Criteria.checkThat(
-                            "Activity tab should be non-null.",
-                            activityTab,
-                            Matchers.notNullValue());
-                });
 
         // Verify that the link is opened in the activity tab of the new Chrome instance.
         Tab activityTab = ThreadUtils.runOnUiThreadBlocking(lastAccessedActivity::getActivityTab);
@@ -169,10 +159,12 @@ public class DragAndDropLauncherActivityTest {
         // existing instance.
         Intent intent = createLinkDragDropIntent(mLinkUrl, TabWindowManager.INVALID_WINDOW_ID);
         ChromeTabbedActivity lastAccessedActivity =
-                ApplicationTestUtils.waitForActivityWithClass(
-                        ChromeTabbedActivity.class,
-                        Stage.CREATED,
-                        () -> mContext.startActivity(intent));
+                mPage.startActivityTo(intent)
+                        .reach(
+                                CtaPageStation.newGenericBuilder()
+                                        .withIncognito(/* incognito= */ false)
+                                        .inNewWindow())
+                        .getActivity();
         MultiWindowUtils.setMaxInstancesForTesting(2);
         int lastAccessedInstanceId =
                 ThreadUtils.runOnUiThreadBlocking(
@@ -241,9 +233,9 @@ public class DragAndDropLauncherActivityTest {
         var sourceActivity = mActivityTestRule.getActivity();
 
         // Open a new tab in the current activity, that will be used as the dragged tab.
-        ChromeTabUtils.newTabFromMenu(InstrumentationRegistry.getInstrumentation(), sourceActivity);
+        mPage = mPage.openNewTabFast();
 
-        var draggedTab = ThreadUtils.runOnUiThreadBlocking(sourceActivity::getActivityTab);
+        var draggedTab = mPage.getTab();
         var initialTabCountInSourceActivity =
                 ThreadUtils.runOnUiThreadBlocking(
                         () -> sourceActivity.getTabModelSelector().getTotalTabCount());
@@ -251,10 +243,12 @@ public class DragAndDropLauncherActivityTest {
         // Simulate a tab drag/drop event to launch an intent in a new Chrome instance.
         Intent intent = createTabDragDropIntent(draggedTab, sourceActivity);
         ChromeTabbedActivity newActivity =
-                ApplicationTestUtils.waitForActivityWithClass(
-                        ChromeTabbedActivity.class,
-                        Stage.CREATED,
-                        () -> mContext.startActivity(intent));
+                mPage.startActivityTo(intent)
+                        .reach(
+                                CtaPageStation.newGenericBuilder()
+                                        .withIncognito(/* incognito= */ false)
+                                        .inNewWindow())
+                        .getActivity();
 
         // Verify that a new Chrome instance is created.
         Assert.assertEquals(
@@ -317,10 +311,12 @@ public class DragAndDropLauncherActivityTest {
         // Simulate a tab drag/drop event to launch an intent in a new Chrome instance.
         Intent intent = createTabGroupDragDropIntent(draggedTabGroup, sourceActivity);
         ChromeTabbedActivity newActivity =
-                ApplicationTestUtils.waitForActivityWithClass(
-                        ChromeTabbedActivity.class,
-                        Stage.CREATED,
-                        () -> mContext.startActivity(intent));
+                mPage.startActivityTo(intent)
+                        .reach(
+                                CtaPageStation.newGenericBuilder()
+                                        .withIncognito(/* incognito= */ false)
+                                        .inNewWindow())
+                        .getActivity();
 
         // Verify that a new Chrome instance is created.
         Assert.assertEquals(
@@ -374,8 +370,8 @@ public class DragAndDropLauncherActivityTest {
     public void testDraggedMultipleTabs_newWindow() throws Exception {
         var sourceActivity = mActivityTestRule.getActivity();
         // Open new tabs in the current activity, that will be used as the dragged tabs.
-        ChromeTabUtils.newTabFromMenu(InstrumentationRegistry.getInstrumentation(), sourceActivity);
-        ChromeTabUtils.newTabFromMenu(InstrumentationRegistry.getInstrumentation(), sourceActivity);
+        mPage = mPage.openNewTabFast();
+        mPage = mPage.openNewTabFast();
         var initialTabCountInSourceActivity =
                 ThreadUtils.runOnUiThreadBlocking(
                         () -> sourceActivity.getTabModelSelector().getTotalTabCount());
@@ -389,10 +385,12 @@ public class DragAndDropLauncherActivityTest {
         // Simulate a tab drag/drop event to launch an intent in a new Chrome instance.
         Intent intent = createMultiTabDragDropIntent(draggedTabs, sourceActivity);
         ChromeTabbedActivity newActivity =
-                ApplicationTestUtils.waitForActivityWithClass(
-                        ChromeTabbedActivity.class,
-                        Stage.CREATED,
-                        () -> mContext.startActivity(intent));
+                mPage.startActivityTo(intent)
+                        .reach(
+                                CtaPageStation.newGenericBuilder()
+                                        .withIncognito(/* incognito= */ false)
+                                        .inNewWindow())
+                        .getActivity();
 
         // Verify that a new Chrome instance is created.
         Assert.assertEquals(
@@ -511,10 +509,8 @@ public class DragAndDropLauncherActivityTest {
 
     private List<Tab> prepareTabGroup() {
         // 1. Create two new tabs.
-        ChromeTabUtils.newTabFromMenu(
-                InstrumentationRegistry.getInstrumentation(), mActivityTestRule.getActivity());
-        ChromeTabUtils.newTabFromMenu(
-                InstrumentationRegistry.getInstrumentation(), mActivityTestRule.getActivity());
+        mPage = mPage.openNewTabFast();
+        mPage = mPage.openNewTabFast();
 
         // 2. Assert the normal tab strip is selected and there are 3 normal tabs in total.
         Assert.assertFalse(

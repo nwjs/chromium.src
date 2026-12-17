@@ -142,12 +142,6 @@ IN_PROC_BROWSER_TEST_F(SettingsTest, WebUiListenerMixin) {
   RunTest("settings/web_ui_listener_mixin_test.js", "mocha.run()");
 }
 
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
-IN_PROC_BROWSER_TEST_F(SettingsTest, AxAnnotationsSection) {
-  RunTest("settings/ax_annotations_section_test.js", "mocha.run()");
-}
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
-
 IN_PROC_BROWSER_TEST_F(SettingsTest, BatteryPage) {
   RunTest("settings/battery_page_test.js", "mocha.run()");
 }
@@ -298,6 +292,10 @@ IN_PROC_BROWSER_TEST_F(SettingsTest, GeneralPageIndex) {
 
 IN_PROC_BROWSER_TEST_F(SettingsTest, HelpPage) {
   RunTest("settings/help_page_test.js", "mocha.run()");
+}
+
+IN_PROC_BROWSER_TEST_F(SettingsTest, HomePageIndex) {
+  RunTest("settings/home_page_index_test.js", "mocha.run()");
 }
 
 IN_PROC_BROWSER_TEST_F(SettingsTest, HomeUrlInput) {
@@ -458,6 +456,10 @@ IN_PROC_BROWSER_TEST_F(SettingsTest, MAYBE_PrivacyPageIndexSiteSettings) {
           "runMochaSuite('PrivacyPageIndex SiteSettings')");
 }
 
+IN_PROC_BROWSER_TEST_F(SettingsTest, PrefKeyObserverMixinLit) {
+  RunTest("settings/pref_key_observer_mixin_lit_test.js", "mocha.run()");
+}
+
 IN_PROC_BROWSER_TEST_F(SettingsTest, PrefService) {
   RunTest("settings/pref_service_test.js", "mocha.run()");
 }
@@ -551,6 +553,11 @@ IN_PROC_BROWSER_TEST_F(SettingsTest, GlicSubpageHotkeyLocalScopeDisabled) {
           "runMochaSuite('GlicSubpage HotkeyLocalScopeDisabled')");
 }
 
+IN_PROC_BROWSER_TEST_F(SettingsTest, GlicSubpageDevicePolicyToggle) {
+  RunTest("settings/glic_subpage_test.js",
+          "runMochaSuite('GlicSubpage DevicePolicyToggle')");
+}
+
 IN_PROC_BROWSER_TEST_F(SettingsTest, GlicLoginPermissionsPage) {
   RunTest("settings/glic_login_permissions_page_test.js", "mocha.run()");
 }
@@ -596,6 +603,10 @@ IN_PROC_BROWSER_TEST_F(SettingsGlicSubpageLearnMoreTest,
                        GlicSettingsLearnMoreEnabled) {
   RunTest("settings/glic_subpage_test.js",
           "runMochaSuite('GlicSubpage LearnMoreEnabled')");
+}
+
+IN_PROC_BROWSER_TEST_F(SettingsTest, GeicAssistantSwitcher) {
+  RunTest("settings/geic_assistant_switcher_test.js", "mocha.run()");
 }
 
 IN_PROC_BROWSER_TEST_F(SettingsTest, GeicSubpage) {
@@ -1122,12 +1133,6 @@ IN_PROC_BROWSER_TEST_F(SettingsTest, SyncSettings) {
 }
 #endif
 
-IN_PROC_BROWSER_TEST_F(SettingsTest,
-                       SyncSettingsWithReplaceSyncPromosWithSignInPromos) {
-  RunTest("settings/people_page_sync_page_test.js",
-          "runMochaSuite('SyncSettingsWithReplaceSyncPromosWithSignInPromos')");
-}
-
 IN_PROC_BROWSER_TEST_F(SettingsTest, EEAChoiceCountry) {
   RunTest("settings/people_page_sync_page_test.js",
           "runMochaSuite('EEAChoiceCountry')");
@@ -1226,6 +1231,7 @@ IN_PROC_BROWSER_TEST_F(SettingsTest, Section) {
   RunTest("settings/settings_section_test.js", "mocha.run()");
 }
 
+#if !BUILDFLAG(IS_CHROMEOS)
 IN_PROC_BROWSER_TEST_F(SettingsTest, SecureDnsInput) {
   RunTest("settings/security/secure_dns_test.js",
           "runMochaSuite('SettingsSecureDnsInput')");
@@ -1235,6 +1241,7 @@ IN_PROC_BROWSER_TEST_F(SettingsTest, SecureDns) {
   RunTest("settings/security/secure_dns_test.js",
           "runMochaSuite('SettingsSecureDns')");
 }
+#endif
 
 IN_PROC_BROWSER_TEST_F(SettingsTest, SecurityKeysBioEnrollment) {
   RunTest("settings/security/security_keys_bio_enrollment_test.js",
@@ -1443,6 +1450,10 @@ IN_PROC_BROWSER_TEST_F(SettingsAiPageOfficialTest, AiPageOfficial) {
 IN_PROC_BROWSER_TEST_F(SettingsAiPageOfficialTest, OnDeviceAiPage) {
   RunTest("settings/on_device_ai_page_test.js", "mocha.run()");
 }
+
+IN_PROC_BROWSER_TEST_F(SettingsAiPageOfficialTest, OnDeviceAiPageEntry) {
+  RunTest("settings/on_device_ai_page_entry_test.js", "mocha.run()");
+}
 #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
 
 using SettingsAboutPageTest = SettingsBrowserTest;
@@ -1459,14 +1470,8 @@ IN_PROC_BROWSER_TEST_F(SettingsAboutPageTest, OfficialBuild) {
 
 using SettingsAllSitesTest = SettingsBrowserTest;
 
-IN_PROC_BROWSER_TEST_F(SettingsAllSitesTest, EnableRelatedWebsiteSets) {
-  RunTest("settings/all_sites_test.js",
-          "runMochaSuite('EnableRelatedWebsiteSets')");
-}
-
-IN_PROC_BROWSER_TEST_F(SettingsAllSitesTest, WithoutRelatedWebsiteSetsData) {
-  RunTest("settings/all_sites_test.js",
-          "runMochaSuite('WithoutRelatedWebsiteSetsData')");
+IN_PROC_BROWSER_TEST_F(SettingsAllSitesTest, AllSites) {
+  RunTest("settings/all_sites_test.js", "runMochaSuite('AllSites')");
 }
 
 IN_PROC_BROWSER_TEST_F(SettingsTest, PrivacyGuidePromoVisibility) {
@@ -1512,12 +1517,6 @@ IN_PROC_BROWSER_TEST_F(SettingsCookiesPageTest, ExceptionsList) {
 
 IN_PROC_BROWSER_TEST_F(SettingsCookiesPageTest, UniversalOptOut) {
   RunTest("settings/cookies_page_test.js", "runMochaSuite('UniversalOptOut')");
-}
-
-IN_PROC_BROWSER_TEST_F(SettingsCookiesPageTest,
-                       CookiesPageSettingsRefresh2026Test) {
-  RunTest("settings/cookies_page_test.js",
-          "runMochaSuite('CookiesPageSettingsRefresh2026Test')");
 }
 
 // Test with --enable-pixel-output-in-tests enabled, required by fingerprint
@@ -2065,6 +2064,10 @@ IN_PROC_BROWSER_TEST_F(YourSavedInfoTest, MAYBE_AutofillPageIndex) {
 
 IN_PROC_BROWSER_TEST_F(YourSavedInfoTest, IdentityDocsPageTest) {
   RunTest("settings/identity_docs_page_test.js", "mocha.run()");
+}
+
+IN_PROC_BROWSER_TEST_F(YourSavedInfoTest, OffersAndLoyaltyCardsPage) {
+  RunTest("settings/offers_and_loyalty_cards_page_test.js", "mocha.run()");
 }
 
 IN_PROC_BROWSER_TEST_F(YourSavedInfoTest, ShoppingPageTest) {

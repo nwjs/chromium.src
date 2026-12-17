@@ -4,6 +4,8 @@
 
 #include "remoting/base/errors.h"
 
+#include <string_view>
+
 #include "remoting/base/name_value_map.h"
 #include "remoting/proto/error_code.pb.h"
 
@@ -45,6 +47,8 @@ const NameMapElement<ErrorCode> kErrorCodeNames[] = {
     {ErrorCode::NETWORK_FAILURE, "NETWORK_FAILURE"},
     {ErrorCode::OPERATION_TIMEOUT, "OPERATION_TIMEOUT"},
     {ErrorCode::SOFTWARE_UPGRADED, "SOFTWARE_UPGRADED"},
+    {ErrorCode::LOCAL_SESSION_RUNNING, "LOCAL_SESSION_RUNNING"},
+    {ErrorCode::UNCURTAINED_SESSION, "UNCURTAINED_SESSION"},
 };
 
 }  // namespace
@@ -53,7 +57,7 @@ const char* ErrorCodeToString(ErrorCode error) {
   return ValueToName(kErrorCodeNames, error);
 }
 
-bool ParseErrorCode(const std::string& name, ErrorCode* result) {
+bool ParseErrorCode(std::string_view name, ErrorCode* result) {
   return NameToValue(kErrorCodeNames, name, result);
 }
 
@@ -121,6 +125,10 @@ proto::ErrorCode ErrorCodeToProtoEnum(ErrorCode error) {
       return proto::ErrorCode::OPERATION_TIMEOUT;
     case ErrorCode::SOFTWARE_UPGRADED:
       return proto::ErrorCode::SOFTWARE_UPGRADED;
+    case ErrorCode::LOCAL_SESSION_RUNNING:
+      return proto::ErrorCode::LOCAL_SESSION_RUNNING;
+    case ErrorCode::UNCURTAINED_SESSION:
+      return proto::ErrorCode::UNCURTAINED_SESSION;
   }
 }
 

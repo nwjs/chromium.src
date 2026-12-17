@@ -6,13 +6,23 @@
 
 #include <utility>
 
+#include "base/check.h"
 #include "cc/paint/image_provider.h"
 #include "cc/paint/image_transfer_cache_entry.h"
 #include "cc/paint/paint_filter.h"
 #include "cc/paint/paint_image_builder.h"
+#include "cc/paint/raster_inducing_values.h"
 
 namespace cc {
 ScopedRasterFlags::~ScopedRasterFlags() = default;
+
+absl::InlinedVector<ImageProvider::ScopedResult, 1>
+ScopedRasterFlags::ReleaseDecodedImages() {
+  if (!decode_stashing_image_provider_) {
+    return {};
+  }
+  return decode_stashing_image_provider_->TakeDecodedImages();
+}
 
 void ScopedRasterFlags::DecodeImageShader(const SkMatrix& ctm) {
   if (!flags()->HasShader() ||
@@ -21,13 +31,13 @@ void ScopedRasterFlags::DecodeImageShader(const SkMatrix& ctm) {
 
   PaintImage image = flags()->getShader()->paint_image();
   if (image.IsPaintWorklet()) {
-    ImageProvider::ScopedResult result =
-        decode_stashing_image_provider_->GetRasterContent(DrawImage(image));
-    if (result && result.has_paint_record()) {
+    std::optional<PaintRecord> record =
+        decode_stashing_image_provider_->GetPaintRecord(image);
+    if (record) {
       const PaintShader* shader = flags()->getShader();
       SkMatrix local_matrix = shader->GetLocalMatrix();
       auto decoded_shader = PaintShader::MakePaintRecord(
-          result.ReleaseAsRecord(), shader->tile(), shader->tx(), shader->tx(),
+          std::move(*record), shader->tile(), shader->tx(), shader->tx(),
           &local_matrix);
       MutableFlags()->setShader(decoded_shader);
     } else {
@@ -114,7 +124,8 @@ void ScopedRasterFlags::AdjustStrokeIfNeeded(const SkMatrix& ctm) {
 
   const auto can_substitute_hairline =
       flags()->getStrokeCap() == PaintFlags::kDefault_Cap &&
-      flags()->getStrokeJoin() == PaintFlags::kDefault_Join;
+      flags()->getStrokeJoin() == PaintFlags::kDefault_Join &&
+      !flags()->getPaintColor().has_deferred_color();
   if (can_substitute_hairline && stroke_vec.x() < 1.f && stroke_vec.y() < 1.f) {
     // Use modulated hairline when possible, as it is faster and produces
     // results closer to the original intent.
@@ -126,6 +137,25 @@ void ScopedRasterFlags::AdjustStrokeIfNeeded(const SkMatrix& ctm) {
 
   // Fall back to anti-aliasing.
   MutableFlags()->setAntiAlias(true);
+}
+
+void ScopedRasterFlags::ResolveDeferredColor(
+    const RasterInducingValues* raster_inducing_values) {
+  const PaintColor& paint_color = flags()->getPaintColor();
+  if (!paint_color.has_deferred_color()) {
+    return;
+  }
+
+  CHECK(raster_inducing_values);
+  const auto& colors =
+      raster_inducing_values->compositor_animated_values.colors;
+  if (auto it = colors.find(paint_color.deferred_key()); it != colors.end()) {
+    MutableFlags()->setColor(it->second);
+    return;
+  }
+
+  // Fall back to the painted color and clear the deferred key.
+  MutableFlags()->setColor(paint_color.color);
 }
 
 }  // namespace cc

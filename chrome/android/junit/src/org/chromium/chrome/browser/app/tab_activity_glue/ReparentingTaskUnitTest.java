@@ -44,7 +44,6 @@ import org.chromium.base.IntentUtils;
 import org.chromium.base.Token;
 import org.chromium.base.UserDataHost;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.app.tabmodel.AsyncTabParamsManagerSingleton;
@@ -52,6 +51,7 @@ import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
 import org.chromium.chrome.browser.customtabs.PopupCreatorFactory;
 import org.chromium.chrome.browser.document.ChromeLauncherActivity;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabDelegateFactory;
 import org.chromium.chrome.browser.tabmodel.AsyncTabParams;
@@ -59,6 +59,7 @@ import org.chromium.chrome.browser.tabmodel.AsyncTabParamsManager;
 import org.chromium.chrome.browser.tabmodel.TabGroupMetadata;
 import org.chromium.chrome.browser.tabmodel.TabReparentingParams;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.url.GURL;
@@ -105,16 +106,6 @@ public class ReparentingTaskUnitTest {
         AsyncTabParamsManagerSingleton.getInstance().remove(TAB_ID);
         AsyncTabParamsManagerSingleton.getInstance().remove(TAB_ID_2);
         ReparentingTaskJni.setInstanceForTesting(null);
-    }
-
-    @Test
-    public void testGet_returnsReparentingTaskFromTab() {
-        mUserDataHost.setUserData(USER_DATA_KEY, mTabReparentingTask);
-
-        assertEquals(
-                "#get(...) should return the ReparentingTask from Tab's UserDataHost",
-                mTabReparentingTask,
-                ReparentingTask.get(mTab));
     }
 
     @Test
@@ -235,6 +226,25 @@ public class ReparentingTaskUnitTest {
                 "#begin(...) should not set EXTRA_OPEN_NEW_INCOGNITO_TAB extra for"
                         + " non-incognito-branded OTR Tab",
                 sentIntent.hasExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_TAB));
+    }
+
+    @Test
+    public void testBegin_setsIntentParameters_primaryOtrNonIncognito() {
+        Profile primaryOtrProfile = mock(Profile.class);
+        when(primaryOtrProfile.isPrimaryOtrProfile()).thenReturn(true);
+        when(mTab.getProfile()).thenReturn(primaryOtrProfile);
+        when(mTab.isOffTheRecord()).thenReturn(true);
+        when(mTab.isIncognitoBranded()).thenReturn(false);
+        ReparentingTask task = ReparentingTask.from(mTab);
+        Intent intent = new Intent();
+
+        task.begin(mContext, intent, null, null);
+
+        ArgumentCaptor<Intent> captor = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext).startActivity(captor.capture(), any());
+        Intent sentIntent = captor.getValue();
+
+        assertTrue(sentIntent.getBooleanExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_TAB, false));
     }
 
     @Test
@@ -388,7 +398,8 @@ public class ReparentingTaskUnitTest {
         final Token tabGroupId = new Token(123L, 456L);
         final TabWindowManager tabWindowManager = mock(TabWindowManager.class);
         TabWindowManagerSingleton.setTabWindowManagerForTesting(tabWindowManager);
-        when(tabWindowManager.getGroupedTabsByWindow(sourceWindowId, tabGroupId, false))
+        when(tabWindowManager.getGroupedTabsByWindow(
+                        sourceWindowId, TabGroupId.fromRawToken(tabGroupId), false))
                 .thenReturn(List.of(mTab, tab2));
 
         final TabGroupMetadata metadata =
@@ -445,7 +456,8 @@ public class ReparentingTaskUnitTest {
         final Token tabGroupId = new Token(123L, 456L);
         final TabWindowManager tabWindowManager = mock(TabWindowManager.class);
         TabWindowManagerSingleton.setTabWindowManagerForTesting(tabWindowManager);
-        when(tabWindowManager.getGroupedTabsByWindow(sourceWindowId, tabGroupId, false))
+        when(tabWindowManager.getGroupedTabsByWindow(
+                        sourceWindowId, TabGroupId.fromRawToken(tabGroupId), false))
                 .thenReturn(List.of(mTab, tab2));
 
         final TabGroupMetadata metadata =
@@ -499,27 +511,9 @@ public class ReparentingTaskUnitTest {
         final View compositorView = compositorViewHolder.getCompositorView();
         // The view may already be white, so start from red to observe finish() changing it.
         compositorView.setBackgroundColor(Color.RED);
-        final ReparentingTask.Delegate delegate =
-                new ReparentingTask.Delegate() {
-                    @Override
-                    public @Nullable CompositorViewHolder getCompositorViewHolder() {
-                        return compositorViewHolder;
-                    }
-
-                    @Override
-                    public WindowAndroid getWindowAndroid() {
-                        return targetWindow;
-                    }
-
-                    @Override
-                    public @Nullable TabDelegateFactory getTabDelegateFactory() {
-                        return targetTabDelegateFactory;
-                    }
-                };
-
         task.begin(mContext, intent, null, null);
         assertEquals(Color.RED, getBackgroundColor(compositorView));
-        task.finish(delegate, finalizeCallback);
+        task.finish(compositorViewHolder, targetWindow, targetTabDelegateFactory, finalizeCallback);
 
         final InOrder inOrder = inOrder(mTab);
         inOrder.verify(mTab).updateAttachment(null, null);

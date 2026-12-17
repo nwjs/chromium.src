@@ -29,6 +29,7 @@
 #include "components/password_manager/core/browser/origin_credential_store.h"
 #include "components/password_manager/core/browser/passkey_credential.h"
 #include "components/password_manager/core/browser/password_manager_util.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/stub_password_manager_client.h"
 #include "components/webauthn/android/cred_man_support.h"
 #include "components/webauthn/android/webauthn_cred_man_delegate.h"
@@ -107,8 +108,9 @@ UiCredential CreatePasswordCredential(
     std::u16string password = kPassword,
     std::string origin = kExampleCom,
     std::optional<base::Time> last_used = std::nullopt) {
-  return UiCredential(username, password, url::Origin::Create(GURL(origin)),
-                      std::string(origin),
+  return UiCredential(username,
+                      password_manager::PasswordString(std::move(password)),
+                      url::Origin::Create(GURL(origin)), std::string(origin),
                       password_manager_util::GetLoginMatchType::kExact,
                       last_used.value_or(base::Time::Now() - base::Minutes(2)),
                       UiCredential::IsBackupCredential(false));
@@ -149,7 +151,11 @@ class MockCredentialReceiver
 struct MockTouchToFillView : public TouchToFillPasswordManagerView {
   MOCK_METHOD(bool,
               Show,
-              (const GURL&, IsOriginSecure, base::span<const Credential>, int),
+              (const GURL&,
+               const std::u16string&,
+               IsOriginSecure,
+               base::span<const Credential>,
+               int),
               (override));
   MOCK_METHOD(void, OnCredentialSelected, (const UiCredential&));
   MOCK_METHOD(void, OnDismiss, ());
@@ -275,7 +281,7 @@ TEST_F(TouchToFillPasswordManagerWebAuthnDelegateTest,
   auto passkey_credential = CreatePasskey();
   std::vector<Credential> credentials{passkey_credential};
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials, MakeTouchToFillPasswordManagerControllerDelegate(
@@ -292,7 +298,7 @@ TEST_F(TouchToFillPasswordManagerWebAuthnDelegateTest,
   std::vector<Credential> credentials(
       {CreatePasskey(kCredentialId1), passkey_credential2});
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials, MakeTouchToFillPasswordManagerControllerDelegate(
@@ -306,7 +312,7 @@ TEST_F(TouchToFillPasswordManagerWebAuthnDelegateTest,
 TEST_F(TouchToFillPasswordManagerWebAuthnDelegateTest, ShowAndCancel) {
   std::vector<Credential> credentials({CreatePasskey()});
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials, MakeTouchToFillPasswordManagerControllerDelegate(
@@ -320,7 +326,7 @@ TEST_F(TouchToFillPasswordManagerWebAuthnDelegateTest, ShowAndCancel) {
 TEST_F(TouchToFillPasswordManagerWebAuthnDelegateTest, ShowAndCancelImmediate) {
   std::vector<Credential> credentials({CreatePasskey()});
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials, MakeTouchToFillPasswordManagerControllerDelegate(
@@ -335,7 +341,7 @@ TEST_F(TouchToFillPasswordManagerWebAuthnDelegateTest, ShowAndSelectHybrid) {
   std::vector<Credential> credentials({CreatePasskey()});
 
   EXPECT_CALL(view(),
-              Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+              Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                    ElementsAreArray(credentials),
                    TouchToFillPasswordManagerView::kShouldShowHybridOption));
   Show(credentials, MakeTouchToFillPasswordManagerControllerDelegate(
@@ -374,14 +380,15 @@ TEST_F(TouchToFillPasswordManagerWebAuthnDelegateTest,
   auto password_credential = CreatePasswordCredential();
   std::vector<Credential> credentials({CreatePasskey(), password_credential});
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials, MakeTouchToFillPasswordManagerControllerDelegate(
                         /*should_show_hybrid_option=*/false,
                         /*is_immediate=*/true, SortingCallback()));
 
-  PasswordCredentialPair expected = {kUserName2, kPassword};
+  PasswordCredentialPair expected = {
+      kUserName2, password_manager::PasswordString(std::u16string(kPassword))};
   EXPECT_CALL(request_delegate(), OnPasswordCredentialSelected(expected));
   touch_to_fill_controller().OnCredentialSelected(password_credential);
 }
@@ -402,7 +409,7 @@ TEST_P(TouchToFillPasswordManagerWebAuthnDelegateReauthTest,
   auto password_credential = CreatePasswordCredential();
   std::vector<Credential> credentials({CreatePasskey(), password_credential});
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials, MakeTouchToFillPasswordManagerControllerDelegate(
@@ -421,7 +428,8 @@ TEST_P(TouchToFillPasswordManagerWebAuthnDelegateReauthTest,
   EXPECT_CALL(*authenticator(), AuthenticateWithMessage)
       .WillOnce(RunOnceCallback<1>(true));
 
-  PasswordCredentialPair expected = {kUserName2, kPassword};
+  PasswordCredentialPair expected = {
+      kUserName2, password_manager::PasswordString(std::u16string(kPassword))};
   EXPECT_CALL(request_delegate(), OnPasswordCredentialSelected(expected));
   touch_to_fill_controller().OnCredentialSelected(password_credential);
 }
@@ -431,7 +439,7 @@ TEST_P(TouchToFillPasswordManagerWebAuthnDelegateReauthTest,
   auto password_credential = CreatePasswordCredential();
   std::vector<Credential> credentials({CreatePasskey(), password_credential});
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials, MakeTouchToFillPasswordManagerControllerDelegate(
@@ -460,7 +468,7 @@ TEST_P(TouchToFillPasswordManagerWebAuthnDelegateReauthTest,
   auto password_credential = CreatePasswordCredential();
   std::vector<Credential> credentials({CreatePasskey(), password_credential});
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials, MakeTouchToFillPasswordManagerControllerDelegate(
@@ -479,7 +487,8 @@ TEST_P(TouchToFillPasswordManagerWebAuthnDelegateReauthTest,
   EXPECT_CALL(*authenticator(), AuthenticateWithMessage).Times(0);
   EXPECT_CALL(*authenticator(), Cancel).Times(0);
 
-  PasswordCredentialPair expected = {kUserName2, kPassword};
+  PasswordCredentialPair expected = {
+      kUserName2, password_manager::PasswordString(std::u16string(kPassword))};
   EXPECT_CALL(request_delegate(), OnPasswordCredentialSelected(expected));
   touch_to_fill_controller().OnCredentialSelected(password_credential);
 }
@@ -489,7 +498,7 @@ TEST_P(TouchToFillPasswordManagerWebAuthnDelegateReauthTest,
   auto password_credential = CreatePasswordCredential();
   std::vector<Credential> credentials({CreatePasskey(), password_credential});
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials, MakeTouchToFillPasswordManagerControllerDelegate(
@@ -507,7 +516,8 @@ TEST_P(TouchToFillPasswordManagerWebAuthnDelegateReauthTest,
       .WillRepeatedly(Return(ByMove(nullptr)));
   EXPECT_CALL(client(), IsReauthBeforeFillingRequiredLegacy).Times(0);
 
-  PasswordCredentialPair expected = {kUserName2, kPassword};
+  PasswordCredentialPair expected = {
+      kUserName2, password_manager::PasswordString(std::u16string(kPassword))};
   EXPECT_CALL(request_delegate(), OnPasswordCredentialSelected(expected));
   touch_to_fill_controller().OnCredentialSelected(password_credential);
 }
@@ -577,7 +587,7 @@ TEST_F(TouchToFillPasswordManagerWebAuthnDelegateTest,
   std::vector<Credential> sorted_credentials(
       {bob_password, charlie_passkey, alice_passkey});
 
-  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), IsOriginSecure(true),
+  EXPECT_CALL(view(), Show(Eq(GURL(kExampleCom)), _, IsOriginSecure(true),
                            ElementsAreArray(sorted_credentials),
                            TouchToFillPasswordManagerView::kNone));
   Show(credentials,

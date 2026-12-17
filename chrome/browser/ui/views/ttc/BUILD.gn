@@ -8,45 +8,93 @@ assert(toolkit_views)
 
 source_set("ttc") {
   public = [
+    "pointer_mark.h",
+    "ttc_confirmation_view.h",
+    "ttc_fre_dialog.h",
     "ttc_view.h",
     "ttc_view_delegate.h",
     "ttc_voice_plate.h",
   ]
-  sources = [ "ttc_voice_plate.cc" ]
+  sources = [
+    "pointer_mark.cc",
+    "ttc_confirmation_view.cc",
+    "ttc_fre_dialog.cc",
+    "ttc_voice_plate.cc",
+  ]
 
   public_deps = [
     "//base",
     "//chrome/browser/ttc/core:states",
     "//chrome/browser/ui/views/voice",
     "//ui/base",
+    "//ui/base/interaction",
+    "//ui/gfx",
+    "//ui/gfx/geometry",
     "//ui/views",
   ]
 
   deps = [
+    "//build:branding_buildflags",
     "//chrome/app:generated_resources",
+    "//chrome/app/theme:theme_resources",
+    "//chrome/app/vector_icons",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/tabs:tabs_public",
     "//chrome/browser/ui/views:layout_provider",
     "//components/strings",
+    "//components/tabs:public",
     "//components/vector_icons",
     "//ui/color",
-    "//ui/gfx",
+    "//ui/compositor",
   ]
 }
 
 source_set("unit_tests") {
   testonly = true
-  sources = [ "ttc_voice_plate_unittest.cc" ]
+  sources = [
+    "pointer_mark_unittest.cc",
+    "ttc_confirmation_view_unittest.cc",
+    "ttc_voice_plate_unittest.cc",
+  ]
   deps = [
     ":ttc",
     "//base",
+    "//base/test:test_support",
     "//chrome/app:generated_resources",
     "//chrome/browser/ui/views/voice",
     "//chrome/test:test_support",
+    "//testing/gmock",
     "//testing/gtest",
     "//ui/accessibility",
     "//ui/base",
+    "//ui/base/interaction",
     "//ui/events",
     "//ui/gfx",
     "//ui/views",
     "//ui/views:test_support",
+  ]
+}
+
+source_set("browser_tests") {
+  testonly = true
+  defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+  sources = [ "ttc_fre_dialog_browsertest.cc" ]
+  deps = [
+    ":ttc",
+    "//base",
+    "//base/test:test_support",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/test:test_support",
+    "//components/tabs:public",
+    "//content/test:test_support",
+    "//net:test_support",
+    "//testing/gmock",
+    "//testing/gtest",
+    "//ui/base",
+    "//ui/base/interaction",
+    "//ui/events",
+    "//ui/views",
+    "//ui/views:test_support",
+    "//url",
   ]
 }

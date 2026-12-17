@@ -46,6 +46,7 @@
 #include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/messaging/blink_transferable_message.h"
 #include "third_party/blink/renderer/core/workers/custom_event_message.h"
+#include "third_party/blink/renderer/core/workers/dedicated_worker_global_scope.h"
 #include "third_party/blink/renderer/core/workers/dedicated_worker_messaging_proxy.h"
 #include "third_party/blink/renderer/core/workers/parent_execution_context_task_runners.h"
 #include "third_party/blink/renderer/core/workers/worker_global_scope.h"
@@ -89,17 +90,25 @@ void DedicatedWorkerObjectProxy::ProcessCustomEventFromWorkerObject(
 }
 
 void DedicatedWorkerObjectProxy::ProcessUnhandledException(
-    int exception_id,
+    uint64_t exception_id,
     WorkerThread* worker_thread) {
-  WorkerGlobalScope* global_scope =
-      To<WorkerGlobalScope>(worker_thread->GlobalScope());
+  DedicatedWorkerGlobalScope* global_scope =
+      To<DedicatedWorkerGlobalScope>(worker_thread->GlobalScope());
   global_scope->ExceptionUnhandled(exception_id);
 }
 
-void DedicatedWorkerObjectProxy::ReportException(
+void DedicatedWorkerObjectProxy::ProcessHandledException(
+    uint64_t exception_id,
+    WorkerThread* worker_thread) {
+  DedicatedWorkerGlobalScope* global_scope =
+      To<DedicatedWorkerGlobalScope>(worker_thread->GlobalScope());
+  global_scope->ExceptionHandled(exception_id);
+}
+
+void DedicatedWorkerObjectProxy::ReportExceptionToWorkerObject(
     const String& error_message,
     const SourceLocation* location,
-    int exception_id,
+    uint64_t exception_id,
     SanitizeScriptErrors sanitize_script_errors) {
   CrossThreadSourceLocation cross_thread_location =
       CrossThreadSourceLocation::From(location);
@@ -142,8 +151,7 @@ DedicatedWorkerObjectProxy::DedicatedWorkerObjectProxy(
     DedicatedWorkerMessagingProxy* messaging_proxy_weak_ptr,
     ParentExecutionContextTaskRunners* parent_execution_context_task_runners,
     const DedicatedWorkerToken& token)
-    : ThreadedObjectProxyBase(parent_execution_context_task_runners,
-                              /*parent_agent_group_task_runner=*/nullptr),
+    : ThreadedObjectProxyBase(parent_execution_context_task_runners),
       token_(token),
       messaging_proxy_weak_ptr_(messaging_proxy_weak_ptr) {}
 

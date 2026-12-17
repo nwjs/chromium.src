@@ -46,6 +46,8 @@ enum class EntryPoint {
   ContextualCueChip = 15,
   // Gemini was opened from the contextual cue infobar banner.
   ContextualCueInfobar = 16,
+  // Gemini was opened via "Edit prompt" in the contextual cue settings sheet.
+  ContextualCueEditPrompt = 17,
   // The entry point is unknown.
   Unknown = 100,
   kMaxValue = Unknown,
@@ -225,7 +227,10 @@ enum class InputType {
   kAppSwitcherSummarize = 27,
   // Live voice prompt input type.
   kLivePrompt = 28,
-  kMaxValue = kLivePrompt,
+  // Prompt suggested by a contextual cue (infobar banner or omnibox chip),
+  // submitted without being edited.
+  kContextualCue = 29,
+  kMaxValue = kContextualCue,
 };
 // LINT.ThenChange(
 //   /ios/chrome/browser/intelligence/bwg/metrics/gemini_metrics.h:IOSGeminiFirstPromptSubmissionMethod,
@@ -369,5 +374,9 @@ extern NSString* const kGeminiFirstRunWrapperStackAccessibilityIdentifier;
 
 // The accessibility ID of the close button in the Gemini modal.
 extern NSString* const kGeminiModalContentCloseButtonAccessibilityIdentifier;
+
+// The accessibility ID of the card Gemini shows before it starts a browsing
+// task.
+extern NSString* const kGeminiConfirmationCardAccessibilityIdentifier;
 
 #endif  // IOS_CHROME_BROWSER_INTELLIGENCE_BWG_UTILS_GEMINI_CONSTANTS_H_

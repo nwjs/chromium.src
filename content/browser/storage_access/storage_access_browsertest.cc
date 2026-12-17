@@ -80,7 +80,7 @@ class StorageAccessBrowserTest : public ContentBrowserTest,
   BindStorageAccessHandleInFrame(RenderFrameHostImpl* target_host) {
     // Setup message interceptor.
     std::optional<std::string> received_error;
-    mojo::SetDefaultProcessErrorHandler(
+    mojo::ScopedDefaultProcessErrorHandlerForTesting error_handler(
         base::BindLambdaForTesting([&](const std::string& error) {
           ASSERT_EQ(received_error, std::nullopt);
           received_error = error;
@@ -96,9 +96,6 @@ class StorageAccessBrowserTest : public ContentBrowserTest,
     mojo::Remote<blink::mojom::StorageAccessHandle> storage_remote;
     broker_remote->GetInterface(storage_remote.BindNewPipeAndPassReceiver());
     broker_remote.FlushForTesting();
-
-    // Cleanup message interceptor.
-    mojo::SetDefaultProcessErrorHandler(base::NullCallback());
 
     if (received_error) {
       return base::unexpected(received_error.value());
@@ -136,7 +133,7 @@ class StorageAccessBrowserTest : public ContentBrowserTest,
             child->current_frame_host()->GetFrameToken(),
             first_party_remote.BindNewPipeAndPassReceiver(),
             ChildProcessSecurityPolicyImpl::GetInstance()->CreateHandle(
-                child->current_frame_host()->GetProcess()->GetDeprecatedID()),
+                child->current_frame_host()->GetProcess()->GetID()),
             base::DoNothing());
     first_party_remote.FlushForTesting();
     return first_party_remote.is_connected();
@@ -165,7 +162,7 @@ class StorageAccessBrowserTest : public ContentBrowserTest,
             child->current_frame_host()->GetFrameToken(),
             third_party_remote.BindNewPipeAndPassReceiver(),
             ChildProcessSecurityPolicyImpl::GetInstance()->CreateHandle(
-                child->current_frame_host()->GetProcess()->GetDeprecatedID()),
+                child->current_frame_host()->GetProcess()->GetID()),
             base::DoNothing());
     third_party_remote.FlushForTesting();
     EXPECT_TRUE(third_party_remote.is_connected());

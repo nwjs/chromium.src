@@ -31,6 +31,7 @@
 
 /// BEGIN_GENERATED - DO NOT MODIFY BELOW
 import * as generated from './glic_api_generated.js';
+export import ActionFirstSuggestions = generated.ActionFirstSuggestions;
 export import ActivateTabOptions = generated.ActivateTabOptions;
 export import AdditionalContext = generated.AdditionalContext;
 export import AnnotatedPageData = generated.AnnotatedPageData;
@@ -48,7 +49,12 @@ export import CreateActorTabOptions = generated.CreateActorTabOptions;
 export import CreateSkillRequest = generated.CreateSkillRequest;
 export import CreateTabOptions = generated.CreateTabOptions;
 export import Credential = generated.Credential;
+export import DataTransferActionsBlockedNotice =
+    generated.DataTransferActionsBlockedNotice;
 export import DocumentData = generated.DocumentData;
+export import DriveFileSelection = generated.DriveFileSelection;
+export import DrivePickerOptions = generated.DrivePickerOptions;
+export import DrivePickerResult = generated.DrivePickerResult;
 export import ExperimentalTriggeringPayload =
     generated.ExperimentalTriggeringPayload;
 export import ExperimentalTriggeringUpdate =
@@ -56,6 +62,8 @@ export import ExperimentalTriggeringUpdate =
 export import FormFillingRequest = generated.FormFillingRequest;
 export import FormFillingResponse = generated.FormFillingResponse;
 export import FrameMetadata = generated.FrameMetadata;
+export import GeicRolloutStage = generated.GeicRolloutStage;
+export import GeicRolloutStagesInfo = generated.GeicRolloutStagesInfo;
 export import GeminiEnterpriseSettings = generated.GeminiEnterpriseSettings;
 export import GetPinCandidatesOptions = generated.GetPinCandidatesOptions;
 export import GmailOtpConfirmationRequest =
@@ -80,12 +88,16 @@ export import PanelState = generated.PanelState;
 export import ParentConversationMetadata = generated.ParentConversationMetadata;
 export import PdfDocumentData = generated.PdfDocumentData;
 export import PendingCapturedRegion = generated.PendingCapturedRegion;
+export import PerformActionsOptions = generated.PerformActionsOptions;
 export import PinCandidate = generated.PinCandidate;
 export import PinTabsOptions = generated.PinTabsOptions;
 export import SafeBrowsingVerdict = generated.SafeBrowsingVerdict;
 export import Screenshot = generated.Screenshot;
 export import ScreenshotCollectionOptions =
     generated.ScreenshotCollectionOptions;
+export import ScriptToolRejection = generated.ScriptToolRejection;
+export import ScriptToolRejectionDocument =
+    generated.ScriptToolRejectionDocument;
 export import ScrollToNodeSelector = generated.ScrollToNodeSelector;
 export import ScrollToParams = generated.ScrollToParams;
 export import ScrollToSelector = generated.ScrollToSelector;
@@ -98,11 +110,15 @@ export import SelectCredentialDialogRequest =
     generated.SelectCredentialDialogRequest;
 export import SelectCredentialDialogResponse =
     generated.SelectCredentialDialogResponse;
+export import SelectRolloutStageOptions = generated.SelectRolloutStageOptions;
+export import SelectRolloutStageResponse = generated.SelectRolloutStageResponse;
 export import SendTabToSelfDevice = generated.SendTabToSelfDevice;
 export import Skill = generated.Skill;
 export import SkillPreview = generated.SkillPreview;
 export import SkillsPayload = generated.SkillsPayload;
 export import SuggestionContent = generated.SuggestionContent;
+export import SwitchAssistantOptions = generated.SwitchAssistantOptions;
+export import SwitchAssistantResponse = generated.SwitchAssistantResponse;
 export import TabContextOptions = generated.TabContextOptions;
 export import TabContextResult = generated.TabContextResult;
 export import TabData = generated.TabData;
@@ -123,6 +139,7 @@ export import ActorTaskState = generated.ActorTaskState;
 export import ActorTaskStopReason = generated.ActorTaskStopReason;
 export import ActuationTarget = generated.ActuationTarget;
 export import AdditionalContextSource = generated.AdditionalContextSource;
+export import AssistantTarget = generated.AssistantTarget;
 export import AuthTabPurpose = generated.AuthTabPurpose;
 export import CancelActionsResult = generated.CancelActionsResult;
 export import CaptureRegionErrorReason = generated.CaptureRegionErrorReason;
@@ -132,6 +149,10 @@ export import CloseAuthTabResult = generated.CloseAuthTabResult;
 export import CloseSignInTabResult = generated.CloseSignInTabResult;
 export import CreateTaskErrorReason = generated.CreateTaskErrorReason;
 export import CredentialType = generated.CredentialType;
+export import DataTransferAction = generated.DataTransferAction;
+export import DataTransferActionsBlockedReason =
+    generated.DataTransferActionsBlockedReason;
+export import DrivePickerErrorReason = generated.DrivePickerErrorReason;
 export import ExperimentalTriggeringUpdateType =
     generated.ExperimentalTriggeringUpdateType;
 export import FeatureMode = generated.FeatureMode;
@@ -158,10 +179,13 @@ export import ScreenshotCompressionQuality =
     generated.ScreenshotCompressionQuality;
 export import ScreenshotEncryptionScheme = generated.ScreenshotEncryptionScheme;
 export import ScreenshotImageFormat = generated.ScreenshotImageFormat;
+export import ScriptToolRejectionReason = generated.ScriptToolRejectionReason;
 export import ScrollToErrorReason = generated.ScrollToErrorReason;
+export import SelectRolloutStageResult = generated.SelectRolloutStageResult;
 export import SettingsPageField = generated.SettingsPageField;
 export import SkillSource = generated.SkillSource;
 export import SkillsWebClientEvent = generated.SkillsWebClientEvent;
+export import SwitchAssistantResult = generated.SwitchAssistantResult;
 export import SwitchConversationErrorReason =
     generated.SwitchConversationErrorReason;
 export import TaskDuration = generated.TaskDuration;
@@ -574,11 +598,16 @@ export declare interface GlicBrowserHost {
    *
    * The input corresponds to the Actions proto in
    * components/optimization_guide/proto/features/actions_data.proto.
+   * `options` optionally provides metadata such as the originating turn ID.
+   * New in Nov 2026: `options`. Older hosts ignore it.
+   * See `PerformActionsOptions` for the `turnId` contract; in particular it
+   * must be passed on every call.
    *
    * The output corresponds to the ActionsResult proto.
    *
    */
-  performActions?(actions: ArrayBuffer): Promise<ArrayBuffer>;
+  performActions?(actions: ArrayBuffer, options?: PerformActionsOptions):
+      Promise<ArrayBuffer>;
 
   /**
    * Cancel the actions for the specified actor task. It does not revert actions
@@ -822,9 +851,35 @@ export declare interface GlicBrowserHost {
   showProfilePicker?(): void;
 
   /**
+   * Shows a modal Google Drive file picker dialog.
+   *
+   * Resolves with a {@link DrivePickerResult}: either `files` (empty if the
+   * user cancelled or the panel closed before a selection was made) or
+   * `errorReason` if the picker could not be shown or failed.
+   *
+   * Only one Drive picker dialog may be open at a time per profile. Calling
+   * this while a picker is already open immediately resolves with
+   * `{errorReason: DrivePickerErrorReason.ALREADY_ACTIVE}` without affecting
+   * the active picker.
+   */
+  showDrivePicker?(options: DrivePickerOptions): Promise<DrivePickerResult>;
+
+  /**
    * Returns the state of the panel.
    */
   getPanelState?(): ObservableValue<PanelState>;
+
+  /**
+   * Returns the observable actuation locality state for this Glic panel
+   * instance's registered conversation.
+   *
+   * Emits the current locality state immediately on subscribe (`NOT_LOCAL` when
+   * no conversation is registered or no matching local actuation tab is
+   * active), and updates whenever a matching actuation task starts, switches or
+   * closes its tab, stops, or when this Glic instance changes panel/tab
+   * adjacency.
+   */
+  getActuationLocalityState?(): ObservableValue<ActuationLocalityState>;
 
   /**
    * Whether the glic panel is in the active state. In the inactive state,
@@ -1342,6 +1397,13 @@ export declare interface GlicBrowserHost {
   getAdditionalContext?(): Observable<AdditionalContext>;
 
   /**
+   * Returns an observable that emits when a paste or drop into Glic is blocked
+   * by product or context eligibility checks.
+   */
+  getDataTransferActionsBlockedNotices?
+      (): Observable<DataTransferActionsBlockedNotice>;
+
+  /**
    * Returns the host's capability to act on web pages. This reflects enterprise
    * policy for whether actuation is allowed.
    */
@@ -1411,10 +1473,59 @@ export declare interface GlicBrowserHost {
       (tabId: string, verdict: CounterAbuseVerdict): void;
 
   /**
+   * Notifies the host that one or more WebMCP script tool sets declared by page
+   * documents were withheld for a query, along with the coarse rejection
+   * reason.
+   */
+  reportScriptToolRejections?(rejections: ScriptToolRejection[]): void;
+
+  /**
    * Returns an object providing synchronous persistent key-value storage for
    * the web client, backed by Chrome preferences.
    */
   getClientStorage?(): GlicClientStorage;
+
+  /**
+   * Sets or clears (when `value` is null) a query parameter to append to
+   * subsequent Glic/GEiC guest URL loads for the active provider on this
+   * profile. Reserved keys (`hl`, `authuser`, `configId`, `location`),
+   * keys/values exceeding 256 bytes, or writes exceeding 32 parameters are
+   * silently ignored as a no-op.
+   */
+  setGuestUrlQueryParam?(key: string, value: string|null): Promise<void>;
+
+  /**
+   * Switches the active assistant selection preference for the current profile
+   * to `options.target` and triggers a browser relaunch if switching is
+   * allowed.
+   *
+   * Callers should check
+   * `getHostCapabilities()?.has(HostCapability.SWITCH_ASSISTANT)` before
+   * presenting switching UI. Note that `HostCapability.SWITCH_ASSISTANT` is
+   * snapshotted when the web client initializes and `switchAssistant()`
+   * re-checks live eligibility on the browser side, so callers should still
+   * handle `SwitchAssistantResult.ERROR_NOT_ALLOWED` if policy changes
+   * mid-session.
+   *
+   * Not available in older Chrome versions.
+   *
+   * @param options The assistant target to switch to.
+   * @returns The response, whose `result` is the outcome of the switch attempt.
+   */
+  switchAssistant?
+      (options: SwitchAssistantOptions): Promise<SwitchAssistantResponse>;
+
+  /**
+   * Returns an observable of pre-consent Action First FRE suggestions for the
+   * tab the panel targets. Chrome only evaluates tabs while this has
+   * subscribers. An undefined value means there are no suggestions for the
+   * current tab, because it is not evaluated yet or not eligible. Empty
+   * `chipIds` means the client should show generic chips.
+   *
+   * This method is undefined if the browser does not support it.
+   */
+  getActionFirstSuggestions?
+      (): ObservableValue<ActionFirstSuggestions|undefined>;
 }
 
 /**
@@ -1635,6 +1746,12 @@ export declare interface GlicBrowserHostMetrics {
   onOptinImpression?(): void;
 
   /**
+   * Called when the user explicitly declines the opt-in CTA ("No thanks"),
+   * before the web client closes the panel.
+   */
+  onOptinRejected?(): void;
+
+  /**
    * Called when the web client's main prompt input field receives focus
    * after opening or warm-reopening the panel.
    */
@@ -1642,6 +1759,13 @@ export declare interface GlicBrowserHostMetrics {
 
   /** Called when the user has submitted input via the web client. */
   onUserInputSubmitted?(mode: WebClientMode, promptType?: PromptType): void;
+
+  /**
+   * Called when the web client holds a submitted prompt until the user
+   * completes the FRE (message-first onboarding), at the time it is held. The
+   * prompt is still reported through onUserInputSubmitted() once released.
+   */
+  onUserInputHeldForOnboarding?(): void;
 
   /**
    * Called when the web client sends a browser actuation result over the
@@ -1871,6 +1995,38 @@ export declare interface FocusedTabDataHasNoFocus {
   tabFocusCandidateData?: TabData;
   /** A human-readable message explaining why there is no focused tab. */
   noFocusReason: string;
+}
+
+/**
+ * Locality of an active browser actuation task relative to the current Glic
+ * panel instance.
+ */
+export enum ActuationLocality {
+  /**
+   * No active non-completed actuation task with a live tab exists for this
+   * instance's registered conversation in this profile.
+   */
+  NOT_LOCAL = 0,
+  /**
+   * The active actuation tab is adjacent to this Glic side panel instance.
+   */
+  ADJACENT_TAB = 1,
+  /**
+   * An active actuation tab exists in this profile, but this Glic instance is
+   * showing on another tab, in another window, or in floating mode.
+   */
+  OTHER_LOCAL_TAB = 2,
+}
+
+/**
+ * Current locality state for this instance's registered conversation's
+ * actuation task.
+ */
+export declare interface ActuationLocalityState {
+  /** Locality relative to this Glic instance. */
+  locality: ActuationLocality;
+  /** Unset when `locality` is NOT_LOCAL. */
+  actuationTabId?: string;
 }
 
 /**

@@ -134,6 +134,12 @@ extern const base::FeatureParam<bool> kRenderedOutOfViewIsNotVisible;
 
 extern const base::FeatureParam<bool> kRendererHighInitialPriority;
 
+// When true, audible frames vote for kUserVisible process priority instead
+// of kUserBlocking. Unless UserVisibleProcessPriority is enabled, kUserVisible
+// is mapped to kUserBlocking at the OS level, so this only affects
+// renderer-side consumers of the process priority (e.g. isolate priority).
+extern const base::FeatureParam<bool> kAudibleFrameUserVisiblePriority;
+
 // When enabled, a subframe is not visible if its parent frame is not visible.
 // This covers frames whose viewport intersection is never reported, e.g. frames
 // inside a `display:none` frame.
@@ -337,9 +343,9 @@ BASE_DECLARE_FEATURE(kGlicActuationPriorityVoter);
 // shown (crbug.com/549552319).
 BASE_DECLARE_FEATURE(kPMWithheldFromViewVoter);
 
-// When enabled, registers SidePanelLoadingVoter, which ensures side panel
-// contents load at high priority even when not visible. Expected to be
-// superseded by kPMWithheldFromViewVoter (crbug.com/549552319).
+// When enabled, boosts the priority of side panel contents while loading even
+// when not visible (see performance_manager::priority::MarkAsSidePanel).
+// Expected to be superseded by kPMWithheldFromViewVoter (crbug.com/549552319).
 BASE_DECLARE_FEATURE(kPMSidePanelLoadingVoter);
 
 // When enabled, ignores kMediaQueryChange favicon updates (e.g.

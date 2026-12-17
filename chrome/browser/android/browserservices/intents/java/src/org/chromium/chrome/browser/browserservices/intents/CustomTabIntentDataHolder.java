@@ -12,16 +12,21 @@ import android.net.Network;
 import android.os.Bundle;
 import android.os.Parcel;
 import android.os.Parcelable;
+import android.util.Pair;
 import android.widget.RemoteViews;
 
 import androidx.annotation.ColorInt;
 import androidx.annotation.Px;
 import androidx.browser.auth.AuthTabColorSchemeParams;
+import androidx.browser.customtabs.CustomContentAction;
 import androidx.browser.customtabs.CustomTabColorSchemeParams;
 import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.browser.customtabs.CustomTabsIntent.ActivitySideSheetDecorationType;
+import androidx.browser.customtabs.CustomTabsIntent.ActivitySideSheetPosition;
 import androidx.browser.customtabs.CustomTabsIntent.ActivitySideSheetRoundedCornersPosition;
+import androidx.browser.customtabs.CustomTabsIntent.CloseButtonPosition;
 import androidx.browser.customtabs.CustomTabsIntent.OpenInBrowserState;
+import androidx.browser.customtabs.CustomTabsIntent.ShareState;
 import androidx.browser.trusted.TrustedWebActivityDisplayMode;
 import androidx.core.os.ParcelCompat;
 
@@ -29,10 +34,13 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.CustomTabsUiType;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.TitleVisibility;
+import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.TwaDisclosureUi;
 import org.chromium.chrome.browser.flags.ActivityType;
 import org.chromium.chrome.browser.flags.CustomTabProfileType;
+import org.chromium.chrome.browser.util.WindowFeatures;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -84,6 +92,9 @@ public class CustomTabIntentDataHolder implements Parcelable {
     public final boolean mInteractWithBackground;
     public final boolean mTabbedCctAllowedByEmbedder;
     public final boolean mTabbedCctEnabledByEmbedder;
+    public final @Nullable String mTabbedCctAccountId;
+    public final boolean mTabbedCctOpenTabSwitcher;
+    public final boolean mDisableAppTabRetention;
     public final @Nullable String mAuthRedirectScheme;
     public final @Nullable String mAuthRedirectHost;
     public final @Nullable String mAuthRedirectPath;
@@ -93,6 +104,30 @@ public class CustomTabIntentDataHolder implements Parcelable {
     public final AuthTabColorSchemeParams mDarkAuthTabColorSchemeParams;
     public final @ColorInt int mInitialBackgroundColor;
     public final List<CustomButtonParams> mCustomButtonParams;
+    public final @ShareState int mShareState;
+    public final boolean mDefaultShareMenuItem;
+    public final boolean mOpenInBrowserButtonAllowed;
+    public final List<Pair<String, PendingIntent>> mMenuEntries;
+    public final @Nullable String mUrlToLoad;
+    public final @Nullable Integer mTranslucentBackgroundColor;
+    public final @Nullable String mClientPackageNameIdentitySharing;
+    public final @TwaDisclosureUi int mTwaDisclosureUi;
+    public final @CloseButtonPosition int mCloseButtonPosition;
+    public final boolean mShowSideSheetMaximizeButton;
+    public final @ActivitySideSheetPosition int mSideSheetPosition;
+    public final List<CustomContentAction> mCustomContentActions;
+    public final int mAndroidBrowserHelperVersion;
+    public final @Nullable WindowFeatures mRequestedWindowFeatures;
+    public final @Nullable Integer mIncognitoCctCallerId;
+    public final int mColorScheme;
+    public final @Nullable Integer mTimeoutMinutes;
+    public final @Nullable PendingIntent mTimeoutPendingIntent;
+    public @Nullable String mEmbedderTabId;
+    public boolean mRestoreTab;
+    public final @Nullable Integer mMaxResumptionTabs;
+    public final @Nullable Long mResumptionTabTtlMs;
+    public final @Nullable Integer mFedCmId;
+    public final @Nullable Bundle mInternalExtras;
 
     private CustomTabIntentDataHolder(Builder builder) {
         mSessionHolder = builder.mSessionHolder;
@@ -137,6 +172,9 @@ public class CustomTabIntentDataHolder implements Parcelable {
         mInteractWithBackground = builder.mInteractWithBackground;
         mTabbedCctAllowedByEmbedder = builder.mTabbedCctAllowedByEmbedder;
         mTabbedCctEnabledByEmbedder = builder.mTabbedCctEnabledByEmbedder;
+        mTabbedCctAccountId = builder.mTabbedCctAccountId;
+        mTabbedCctOpenTabSwitcher = builder.mTabbedCctOpenTabSwitcher;
+        mDisableAppTabRetention = builder.mDisableAppTabRetention;
         mAuthRedirectScheme = builder.mAuthRedirectScheme;
         mAuthRedirectHost = builder.mAuthRedirectHost;
         mAuthRedirectPath = builder.mAuthRedirectPath;
@@ -146,6 +184,30 @@ public class CustomTabIntentDataHolder implements Parcelable {
         mDarkAuthTabColorSchemeParams = builder.mDarkAuthTabColorSchemeParams;
         mInitialBackgroundColor = builder.mInitialBackgroundColor;
         mCustomButtonParams = builder.mCustomButtonParams;
+        mShareState = builder.mShareState;
+        mDefaultShareMenuItem = builder.mDefaultShareMenuItem;
+        mOpenInBrowserButtonAllowed = builder.mOpenInBrowserButtonAllowed;
+        mMenuEntries = builder.mMenuEntries;
+        mUrlToLoad = builder.mUrlToLoad;
+        mTranslucentBackgroundColor = builder.mTranslucentBackgroundColor;
+        mClientPackageNameIdentitySharing = builder.mClientPackageNameIdentitySharing;
+        mTwaDisclosureUi = builder.mTwaDisclosureUi;
+        mCloseButtonPosition = builder.mCloseButtonPosition;
+        mShowSideSheetMaximizeButton = builder.mShowSideSheetMaximizeButton;
+        mSideSheetPosition = builder.mSideSheetPosition;
+        mCustomContentActions = builder.mCustomContentActions;
+        mAndroidBrowserHelperVersion = builder.mAndroidBrowserHelperVersion;
+        mRequestedWindowFeatures = builder.mRequestedWindowFeatures;
+        mIncognitoCctCallerId = builder.mIncognitoCctCallerId;
+        mColorScheme = builder.mColorScheme;
+        mTimeoutMinutes = builder.mTimeoutMinutes;
+        mTimeoutPendingIntent = builder.mTimeoutPendingIntent;
+        mEmbedderTabId = builder.mEmbedderTabId;
+        mRestoreTab = builder.mRestoreTab;
+        mMaxResumptionTabs = builder.mMaxResumptionTabs;
+        mResumptionTabTtlMs = builder.mResumptionTabTtlMs;
+        mFedCmId = builder.mFedCmId;
+        mInternalExtras = builder.mInternalExtras;
     }
 
     private CustomTabIntentDataHolder(Parcel in) {
@@ -192,6 +254,9 @@ public class CustomTabIntentDataHolder implements Parcelable {
         mInteractWithBackground = in.readBoolean();
         mTabbedCctAllowedByEmbedder = in.readBoolean();
         mTabbedCctEnabledByEmbedder = in.readBoolean();
+        mTabbedCctAccountId = in.readString();
+        mTabbedCctOpenTabSwitcher = in.readBoolean();
+        mDisableAppTabRetention = in.readBoolean();
         mAuthRedirectScheme = in.readString();
         mAuthRedirectHost = in.readString();
         mAuthRedirectPath = in.readString();
@@ -203,6 +268,32 @@ public class CustomTabIntentDataHolder implements Parcelable {
         mCustomButtonParams =
                 ParcelCompat.readParcelableList(
                         in, new ArrayList<>(), classLoader, CustomButtonParams.class);
+        mShareState = in.readInt();
+        mDefaultShareMenuItem = in.readBoolean();
+        mOpenInBrowserButtonAllowed = in.readBoolean();
+        mMenuEntries = readMenuEntries(in);
+        mUrlToLoad = in.readString();
+        mTranslucentBackgroundColor = (Integer) in.readValue(classLoader);
+        mClientPackageNameIdentitySharing = in.readString();
+        mTwaDisclosureUi = in.readInt();
+        mCloseButtonPosition = in.readInt();
+        mShowSideSheetMaximizeButton = in.readBoolean();
+        mSideSheetPosition = in.readInt();
+        mCustomContentActions = readCustomContentActions(in);
+        mAndroidBrowserHelperVersion = in.readInt();
+        Bundle windowFeaturesBundle = in.readBundle(classLoader);
+        mRequestedWindowFeatures =
+                windowFeaturesBundle != null ? new WindowFeatures(windowFeaturesBundle) : null;
+        mIncognitoCctCallerId = (Integer) in.readValue(classLoader);
+        mColorScheme = in.readInt();
+        mTimeoutMinutes = readNullableInt(in);
+        mTimeoutPendingIntent = in.readTypedObject(PendingIntent.CREATOR);
+        mEmbedderTabId = in.readString();
+        mRestoreTab = in.readBoolean();
+        mMaxResumptionTabs = readNullableInt(in);
+        mResumptionTabTtlMs = readNullableLong(in);
+        mFedCmId = readNullableInt(in);
+        mInternalExtras = in.readBundle(classLoader);
     }
 
     @Override
@@ -253,6 +344,9 @@ public class CustomTabIntentDataHolder implements Parcelable {
         dest.writeBoolean(mInteractWithBackground);
         dest.writeBoolean(mTabbedCctAllowedByEmbedder);
         dest.writeBoolean(mTabbedCctEnabledByEmbedder);
+        dest.writeString(mTabbedCctAccountId);
+        dest.writeBoolean(mTabbedCctOpenTabSwitcher);
+        dest.writeBoolean(mDisableAppTabRetention);
         dest.writeString(mAuthRedirectScheme);
         dest.writeString(mAuthRedirectHost);
         dest.writeString(mAuthRedirectPath);
@@ -262,6 +356,31 @@ public class CustomTabIntentDataHolder implements Parcelable {
         writeAuthTabColorSchemeParams(dest, mDarkAuthTabColorSchemeParams);
         dest.writeInt(mInitialBackgroundColor);
         dest.writeParcelableList(mCustomButtonParams, flags);
+        dest.writeInt(mShareState);
+        dest.writeBoolean(mDefaultShareMenuItem);
+        dest.writeBoolean(mOpenInBrowserButtonAllowed);
+        writeMenuEntries(dest, mMenuEntries, flags);
+        dest.writeString(mUrlToLoad);
+        dest.writeValue(mTranslucentBackgroundColor);
+        dest.writeString(mClientPackageNameIdentitySharing);
+        dest.writeInt(mTwaDisclosureUi);
+        dest.writeInt(mCloseButtonPosition);
+        dest.writeBoolean(mShowSideSheetMaximizeButton);
+        dest.writeInt(mSideSheetPosition);
+        writeCustomContentActions(dest, mCustomContentActions, flags);
+        dest.writeInt(mAndroidBrowserHelperVersion);
+        dest.writeBundle(
+                mRequestedWindowFeatures != null ? mRequestedWindowFeatures.toBundle() : null);
+        dest.writeValue(mIncognitoCctCallerId);
+        dest.writeInt(mColorScheme);
+        writeNullableInt(dest, mTimeoutMinutes);
+        dest.writeTypedObject(mTimeoutPendingIntent, flags);
+        dest.writeString(mEmbedderTabId);
+        dest.writeBoolean(mRestoreTab);
+        writeNullableInt(dest, mMaxResumptionTabs);
+        writeNullableLong(dest, mResumptionTabTtlMs);
+        writeNullableInt(dest, mFedCmId);
+        dest.writeBundle(mInternalExtras);
     }
 
     @Override
@@ -335,6 +454,12 @@ public class CustomTabIntentDataHolder implements Parcelable {
         mSecondaryToolbarSwipeUpPendingIntent = pendingIntent;
     }
 
+    /** Clears resumption state so a reparented tab neither restores nor overwrites saved state. */
+    public void clearResumptionExtras() {
+        mEmbedderTabId = null;
+        mRestoreTab = false;
+    }
+
     private static @Nullable TrustedWebActivityDisplayMode readTwaDisplayMode(
             Parcel in, @Nullable ClassLoader classLoader) {
         Bundle bundle = in.readBundle(classLoader);
@@ -404,6 +529,88 @@ public class CustomTabIntentDataHolder implements Parcelable {
         return builder.build();
     }
 
+    private static void writeMenuEntries(
+            Parcel dest, List<Pair<String, PendingIntent>> entries, int flags) {
+        dest.writeInt(entries.size());
+        for (Pair<String, PendingIntent> entry : entries) {
+            dest.writeString(entry.first);
+            dest.writeTypedObject(entry.second, flags);
+        }
+    }
+
+    private static List<Pair<String, PendingIntent>> readMenuEntries(Parcel in) {
+        int size = in.readInt();
+        if (size <= 0) return List.of();
+        List<Pair<String, PendingIntent>> entries = new ArrayList<>(size);
+        for (int i = 0; i < size; i++) {
+            String title = in.readString();
+            PendingIntent pendingIntent = in.readTypedObject(PendingIntent.CREATOR);
+            if (title == null || pendingIntent == null) continue;
+            entries.add(new Pair<>(title, pendingIntent));
+        }
+        return Collections.unmodifiableList(entries);
+    }
+
+    private static void writeCustomContentActions(
+            Parcel dest, List<CustomContentAction> actions, int flags) {
+        dest.writeInt(actions.size());
+        for (CustomContentAction action : actions) {
+            dest.writeInt(action.getId());
+            dest.writeString(action.getLabel());
+            dest.writeTypedObject(action.getPendingIntent(), flags);
+            dest.writeInt(action.getTargetType());
+        }
+    }
+
+    private static List<CustomContentAction> readCustomContentActions(Parcel in) {
+        int size = in.readInt();
+        if (size <= 0) return List.of();
+        List<CustomContentAction> actions = new ArrayList<>(size);
+        for (int i = 0; i < size; i++) {
+            int id = in.readInt();
+            String label = in.readString();
+            PendingIntent pendingIntent = in.readTypedObject(PendingIntent.CREATOR);
+            int targetType = in.readInt();
+            if (label == null || pendingIntent == null) continue;
+            try {
+                actions.add(
+                        new CustomContentAction.Builder(id, label, pendingIntent, targetType)
+                                .build());
+            } catch (IllegalArgumentException e) {
+                // Skip invalid custom content actions.
+            }
+        }
+        return Collections.unmodifiableList(actions);
+    }
+
+    private static void writeNullableInt(Parcel dest, @Nullable Integer value) {
+        if (value == null) {
+            dest.writeBoolean(false);
+        } else {
+            dest.writeBoolean(true);
+            dest.writeInt(value);
+        }
+    }
+
+    private static @Nullable Integer readNullableInt(Parcel in) {
+        if (!in.readBoolean()) return null;
+        return in.readInt();
+    }
+
+    private static void writeNullableLong(Parcel dest, @Nullable Long value) {
+        if (value == null) {
+            dest.writeBoolean(false);
+        } else {
+            dest.writeBoolean(true);
+            dest.writeLong(value);
+        }
+    }
+
+    private static @Nullable Long readNullableLong(Parcel in) {
+        if (!in.readBoolean()) return null;
+        return in.readLong();
+    }
+
     public static final class Builder {
         private @Nullable SessionHolder mSessionHolder;
         private @Nullable String mClientPackageName;
@@ -447,6 +654,9 @@ public class CustomTabIntentDataHolder implements Parcelable {
         private boolean mInteractWithBackground;
         private boolean mTabbedCctAllowedByEmbedder;
         private boolean mTabbedCctEnabledByEmbedder;
+        private @Nullable String mTabbedCctAccountId;
+        private boolean mTabbedCctOpenTabSwitcher;
+        private boolean mDisableAppTabRetention;
         private @Nullable String mAuthRedirectScheme;
         private @Nullable String mAuthRedirectHost;
         private @Nullable String mAuthRedirectPath;
@@ -460,6 +670,32 @@ public class CustomTabIntentDataHolder implements Parcelable {
                 new AuthTabColorSchemeParams.Builder().build();
         private @ColorInt int mInitialBackgroundColor = Color.TRANSPARENT;
         private List<CustomButtonParams> mCustomButtonParams = List.of();
+        private @ShareState int mShareState = CustomTabsIntent.SHARE_STATE_DEFAULT;
+        private boolean mDefaultShareMenuItem;
+        private boolean mOpenInBrowserButtonAllowed;
+        private List<Pair<String, PendingIntent>> mMenuEntries = List.of();
+        private @Nullable String mUrlToLoad;
+        private @Nullable Integer mTranslucentBackgroundColor;
+        private @Nullable String mClientPackageNameIdentitySharing;
+        private @TwaDisclosureUi int mTwaDisclosureUi = TwaDisclosureUi.DEFAULT;
+        private @CloseButtonPosition int mCloseButtonPosition =
+                CustomTabsIntent.CLOSE_BUTTON_POSITION_DEFAULT;
+        private boolean mShowSideSheetMaximizeButton;
+        private @ActivitySideSheetPosition int mSideSheetPosition =
+                CustomTabsIntent.ACTIVITY_SIDE_SHEET_POSITION_END;
+        private List<CustomContentAction> mCustomContentActions = List.of();
+        private int mAndroidBrowserHelperVersion;
+        private @Nullable WindowFeatures mRequestedWindowFeatures;
+        private @Nullable Integer mIncognitoCctCallerId;
+        private int mColorScheme = CustomTabsIntent.COLOR_SCHEME_SYSTEM;
+        private @Nullable Integer mTimeoutMinutes;
+        private @Nullable PendingIntent mTimeoutPendingIntent;
+        private @Nullable String mEmbedderTabId;
+        private boolean mRestoreTab;
+        private @Nullable Integer mMaxResumptionTabs;
+        private @Nullable Long mResumptionTabTtlMs;
+        private @Nullable Integer mFedCmId;
+        private @Nullable Bundle mInternalExtras;
 
         public Builder setSessionHolder(@Nullable SessionHolder sessionHolder) {
             mSessionHolder = sessionHolder;
@@ -676,6 +912,21 @@ public class CustomTabIntentDataHolder implements Parcelable {
             return this;
         }
 
+        public Builder setTabbedCctAccountId(@Nullable String tabbedCctAccountId) {
+            mTabbedCctAccountId = tabbedCctAccountId;
+            return this;
+        }
+
+        public Builder setTabbedCctOpenTabSwitcher(boolean tabbedCctOpenTabSwitcher) {
+            mTabbedCctOpenTabSwitcher = tabbedCctOpenTabSwitcher;
+            return this;
+        }
+
+        public Builder setDisableAppTabRetention(boolean disableAppTabRetention) {
+            mDisableAppTabRetention = disableAppTabRetention;
+            return this;
+        }
+
         public Builder setAuthRedirectScheme(@Nullable String authRedirectScheme) {
             mAuthRedirectScheme = authRedirectScheme;
             return this;
@@ -721,6 +972,128 @@ public class CustomTabIntentDataHolder implements Parcelable {
 
         public Builder setCustomButtonParams(List<CustomButtonParams> customButtonParams) {
             mCustomButtonParams = customButtonParams;
+            return this;
+        }
+
+        public Builder setShareState(@ShareState int shareState) {
+            mShareState = shareState;
+            return this;
+        }
+
+        public Builder setDefaultShareMenuItem(boolean defaultShareMenuItem) {
+            mDefaultShareMenuItem = defaultShareMenuItem;
+            return this;
+        }
+
+        public Builder setOpenInBrowserButtonAllowed(boolean openInBrowserButtonAllowed) {
+            mOpenInBrowserButtonAllowed = openInBrowserButtonAllowed;
+            return this;
+        }
+
+        public Builder setMenuEntries(List<Pair<String, PendingIntent>> menuEntries) {
+            mMenuEntries = List.copyOf(menuEntries);
+            return this;
+        }
+
+        public Builder setUrlToLoad(@Nullable String urlToLoad) {
+            mUrlToLoad = urlToLoad;
+            return this;
+        }
+
+        public Builder setTranslucentBackgroundColor(@Nullable Integer translucentBackgroundColor) {
+            mTranslucentBackgroundColor = translucentBackgroundColor;
+            return this;
+        }
+
+        public Builder setClientPackageNameIdentitySharing(
+                @Nullable String clientPackageNameIdentitySharing) {
+            mClientPackageNameIdentitySharing = clientPackageNameIdentitySharing;
+            return this;
+        }
+
+        public Builder setTwaDisclosureUi(@TwaDisclosureUi int twaDisclosureUi) {
+            mTwaDisclosureUi = twaDisclosureUi;
+            return this;
+        }
+
+        public Builder setCloseButtonPosition(@CloseButtonPosition int closeButtonPosition) {
+            mCloseButtonPosition = closeButtonPosition;
+            return this;
+        }
+
+        public Builder setShowSideSheetMaximizeButton(boolean showSideSheetMaximizeButton) {
+            mShowSideSheetMaximizeButton = showSideSheetMaximizeButton;
+            return this;
+        }
+
+        public Builder setSideSheetPosition(@ActivitySideSheetPosition int sideSheetPosition) {
+            mSideSheetPosition = sideSheetPosition;
+            return this;
+        }
+
+        public Builder setCustomContentActions(List<CustomContentAction> customContentActions) {
+            mCustomContentActions = List.copyOf(customContentActions);
+            return this;
+        }
+
+        public Builder setAndroidBrowserHelperVersion(int androidBrowserHelperVersion) {
+            mAndroidBrowserHelperVersion = androidBrowserHelperVersion;
+            return this;
+        }
+
+        public Builder setRequestedWindowFeatures(
+                @Nullable WindowFeatures requestedWindowFeatures) {
+            mRequestedWindowFeatures = requestedWindowFeatures;
+            return this;
+        }
+
+        public Builder setIncognitoCctCallerId(@Nullable Integer incognitoCctCallerId) {
+            mIncognitoCctCallerId = incognitoCctCallerId;
+            return this;
+        }
+
+        public Builder setColorScheme(int colorScheme) {
+            mColorScheme = colorScheme;
+            return this;
+        }
+
+        public Builder setTimeoutMinutes(@Nullable Integer timeoutMinutes) {
+            mTimeoutMinutes = timeoutMinutes;
+            return this;
+        }
+
+        public Builder setTimeoutPendingIntent(@Nullable PendingIntent timeoutPendingIntent) {
+            mTimeoutPendingIntent = timeoutPendingIntent;
+            return this;
+        }
+
+        public Builder setEmbedderTabId(@Nullable String embedderTabId) {
+            mEmbedderTabId = embedderTabId;
+            return this;
+        }
+
+        public Builder setRestoreTab(boolean restoreTab) {
+            mRestoreTab = restoreTab;
+            return this;
+        }
+
+        public Builder setMaxResumptionTabs(@Nullable Integer maxResumptionTabs) {
+            mMaxResumptionTabs = maxResumptionTabs;
+            return this;
+        }
+
+        public Builder setResumptionTabTtlMs(@Nullable Long resumptionTabTtlMs) {
+            mResumptionTabTtlMs = resumptionTabTtlMs;
+            return this;
+        }
+
+        public Builder setFedCmId(@Nullable Integer fedCmId) {
+            mFedCmId = fedCmId;
+            return this;
+        }
+
+        public Builder setInternalExtras(@Nullable Bundle internalExtras) {
+            mInternalExtras = internalExtras;
             return this;
         }
 

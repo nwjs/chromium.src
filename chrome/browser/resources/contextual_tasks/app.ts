@@ -28,8 +28,6 @@ import type {ContextualTasksOnboardingTooltipElement} from './onboarding_tooltip
 // </if>
 // clang-format on
 
-
-
 import '//resources/cr_elements/cr_button/cr_button.js';
 import './error_dialog.js';
 import './error_page.js';
@@ -59,7 +57,6 @@ import {getNonOccludedClipPath} from './utils/clip_path.js';
 import {isFullWebView} from './web_view_type.js';
 import type {WebViewType} from './web_view_type.js';
 import {WindowManager} from './window_manager.js';
-
 
 // <if expr="is_android and not enable_webui_contextual_tasks_composebox">
 // ContextualTasksComposeboxElement and ContextualTasksOnboardingTooltipElement
@@ -226,7 +223,6 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
         reflect: true,
       },
       isAiPage_: {type: Boolean, reflect: true},
-      isUserSignedIn_: {type: Boolean},
       // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
       isLensOverlayShowing_: {type: Boolean},
       isOverlayOpenForAimVisualSearch_: {type: Boolean},
@@ -261,9 +257,6 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
       friendlyZeroStateTitle: {type: String},
       friendlyZeroStateSubtitle: {type: String},
       occluders_: {type: Array},
-      // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
-      showOnboardingTooltip_: {type: Boolean},
-      // </if>
       // <if expr="not is_android">
       askGTooltipTarget_: {type: Object},
       composeboxElement_: {type: Object},
@@ -301,7 +294,7 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
   protected accessor energyEffectEnabled_: boolean =
       loadTimeData.getBoolean('energyEffectEnabled');
   // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
-  protected accessor showOnboardingTooltip_: boolean =
+  protected readonly showOnboardingTooltip_: boolean =
       loadTimeData.getBoolean('showOnboardingTooltip');
   // </if>
   // <if expr="not is_android">
@@ -344,7 +337,7 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
   // though top-level navigation could fail for numerous reasons.
   protected accessor isLoadError_: boolean = !window.navigator.onLine;
   protected accessor isAiPage_: boolean = loadTimeData.getBoolean('isAiPage');
-  protected accessor isUserSignedIn_: boolean =
+  protected readonly isUserSignedIn_: boolean =
       loadTimeData.getBoolean('isSignedIn');
   protected accessor isAimEligible_: boolean =
       loadTimeData.getBoolean('isAimEligible');
@@ -468,7 +461,7 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
     this.updateBackgroundColor_();
     this.updateCommonSearchParams();
   }
-  protected get composebox_(): ContextualTasksComposeboxElement|null {
+  private get composebox_(): ContextualTasksComposeboxElement|null {
     // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
     return this.$.composebox || null;
     // </if>
@@ -809,7 +802,8 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
     this.eventTracker_.removeAll();
   }
 
-  override firstUpdated() {
+  override firstUpdated(changedProperties: PropertyValues<this>) {
+    super.firstUpdated(changedProperties);
     // <if expr="not is_android">
     this.composeboxElement_ = this.composebox_;
     // </if>
@@ -951,7 +945,7 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
     const composeboxContainer = this.composebox_;
     const crComposebox = composeboxContainer?.getComposebox() || null;
 
-    const isComposeboxHidden = this.isComposeboxHidden_() ||
+    const isComposeboxHidden = this.checkComposeboxHidden_() ||
         (this.enableBasicMode_ && this.isInBasicMode_);
 
     const isComposeboxAvailable =
@@ -998,10 +992,12 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
   }
   // LINT.ThenChange(//chrome/browser/contextual_tasks/contextual_tasks_onboarding_tooltip_controller.cc:ContextualTasksTooltipLogic)
 
+  // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
   protected onOnboardingTooltipDismissed_() {
     this.onboardingTooltipShowing_ = false;
     this.updateTooltipVisibility_();
   }
+  // </if>
 
   // <if expr="not is_android">
   private updateInfoTooltip_(
@@ -1022,7 +1018,6 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
   }
   // </if>
 
-
   private playZeroStateAnimations_() {
     this.clearZeroStateAnimations_();
     this.classList.add('play-zero-state');
@@ -1035,7 +1030,7 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
     this.composebox_?.classList.remove('play-zero-state');
   }
 
-  protected onComposeboxContextMenuOpened_() {
+  private onComposeboxContextMenuOpened_() {
     // <if expr="not is_android">
     setTimeout(() => {
       const menu = this.getContextualActionMenu();
@@ -1201,7 +1196,6 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
     const wasAiPage = this.isAiPage_;
     const wasZeroState = this.isZeroState_;
 
-
     const {isAiPage} = await this.browserProxy_.handler.isAiPage(ev.url);
     const {isZeroState} = await this.browserProxy_.handler.isZeroState(ev.url);
 
@@ -1328,7 +1322,7 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
       // Since the height is controlled client side and the composebox grows
       // updwards, set the top of the rect to match the current height to avoid
       // miscalculations in the clip path.
-      const wasHidden = this.isComposeboxHidden_();
+      const wasHidden = this.checkComposeboxHidden_();
       if (this.shouldSetForceComposeboxBounds_()) {
         this.forcedComposeboxBounds_ = {
           ...inputRect,
@@ -1338,7 +1332,7 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
         // Only focus the input if the composebox transitions from hidden to
         // visible. This prevents focus-stealing on subsequent bounds updates
         // (e.g., when the composebox changes height).
-        if (wasHidden && !this.isComposeboxHidden_()) {
+        if (wasHidden && !this.checkComposeboxHidden_()) {
           this.updateComplete.then(() => {
             this.composebox_?.tryFocus();
           });
@@ -1370,7 +1364,15 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
         });
   }
 
+  // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
+  // Template wrapper only compiled when `<contextual-tasks-composebox>` is in
+  // the template; TS callers on all platforms use `checkComposeboxHidden_()`.
   protected isComposeboxHidden_(): boolean {
+    return this.checkComposeboxHidden_();
+  }
+  // </if>
+
+  private checkComposeboxHidden_(): boolean {
     if (!this.isAimEligible_) {
       return true;
     }
@@ -1426,7 +1428,7 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
   }
 
   protected isComposeboxHeaderWrapperHidden_(): boolean {
-    if (this.isComposeboxHidden_()) {
+    if (this.checkComposeboxHidden_()) {
       return true;
     }
     return (this.enableBasicMode_ && this.isInBasicMode_ &&
@@ -1490,6 +1492,7 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
     return style.join(' ');
   }
 
+  // <if expr="not is_android">
   protected getBannerPromoBoundsStyles_() {
     if ((this.isZeroState_ && !this.inNlm_) || !this.forcedComposeboxBounds_) {
       return '';
@@ -1510,6 +1513,7 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
       `min-width: 0;`,
     ].join(' ');
   }
+  // </if>
 
   getThreadFrameStyles(): string {
     if (this.occluders_ == null) {
@@ -1569,7 +1573,7 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
     return result;
   }
 
-  protected getComposeboxBoundsRelativeToThreadFrame_() {
+  private getComposeboxBoundsRelativeToThreadFrame_() {
     const composebox = this.composebox_;
     if (!composebox) {
       return null;
@@ -1632,7 +1636,6 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
   get isLoadErrorForTesting() {
     return this.isLoadError_;
   }
-
 
   getEnableNativeZeroStateSuggestionsForTesting() {
     return this.enableNativeZeroStateSuggestions_;
@@ -1822,10 +1825,6 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
 
   getThreadUrlForTesting() {
     return this.$.threadFrame.src;
-  }
-
-  protected onErrorDialogClose_() {
-    this.isErrorDialogVisible_ = false;
   }
 
   updateTooltipVisibilityForTesting() {

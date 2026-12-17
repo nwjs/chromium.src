@@ -7,6 +7,7 @@
 #include "base/time/time.h"
 #include "extensions/browser/extension_pref_names.h"
 #include "extensions/browser/extension_prefs.h"
+#include "extensions/browser/pref_types.h"
 
 namespace extensions {
 
@@ -40,6 +41,12 @@ constexpr PrefMap kFirstInstallTime = {kPrefFirstInstallTime, PrefType::kTime,
 // A preference that indicates when an extension was last installed/updated.
 constexpr PrefMap kLastUpdateTime = {kPrefLastUpdateTime, PrefType::kTime,
                                      PrefScope::kExtensionSpecific};
+
+// A preference that indicates whether requested host permissions were withheld
+// when the extension was first installed.
+constexpr PrefMap kPermissionsWithheldOnInstall = {
+    kPrefPermissionsWithheldOnInstall, PrefType::kBool,
+    PrefScope::kExtensionSpecific};
 
 bool ReadPrefAsBooleanOrFalse(const ExtensionPrefs* prefs,
                               const ExtensionId& extension_id,
@@ -91,6 +98,12 @@ base::Time GetFirstInstallTime(const ExtensionPrefs* prefs,
 base::Time GetLastUpdateTime(const ExtensionPrefs* prefs,
                              const ExtensionId& extension_id) {
   return prefs->ReadPrefAsTime(extension_id, kLastUpdateTime);
+}
+
+bool WerePermissionsWithheldOnInstall(const ExtensionPrefs* prefs,
+                                      const ExtensionId& extension_id) {
+  return ReadPrefAsBooleanOrFalse(prefs, extension_id,
+                                  kPermissionsWithheldOnInstall);
 }
 
 }  // namespace extensions

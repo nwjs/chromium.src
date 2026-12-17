@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "base/i18n/language_tag.h"
 #include "base/run_loop.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
@@ -282,14 +283,14 @@ TEST_F(AutofillVotesUploaderTest, DistinctFormsUploadedSeparately) {
 
 // Test that only the most recent vote for the same form is uploaded.
 TEST_F(AutofillVotesUploaderTest, MostRecentVoteForSameFormWins) {
-  CreateAutofillDriver();
+  CreateAndActivateAutofillDriver();
   FormData form_data = test::CreateTestAddressFormData();
   form_data.set_host_frame(autofill_driver().GetFrameToken());
 
   auto form1 = std::make_unique<FormStructure>(form_data);
   auto form2 = std::make_unique<FormStructure>(form_data);
-  form2->fields()[0]->set_value(
-      test::GetFullProfile().GetInfo(NAME_FULL, "en"));
+  form2->fields()[0]->set_value(test::GetFullProfile().GetInfo(
+      NAME_FULL, base::i18n::GetKnownLanguageTag("en")));
 
   ASSERT_EQ(form1->form_signature(), form2->form_signature());
   ASSERT_TRUE(form1->fields()[0]->value().empty());
@@ -352,7 +353,7 @@ TEST_F(AutofillVotesUploaderTest, PendingVotesFlushedOnSubmission) {
 
 // Test that pending votes are flushed when frame becomes inactive.
 TEST_F(AutofillVotesUploaderTest, PendingVotesFlushedOnFrameInactive) {
-  CreateAutofillDriver();
+  CreateAndActivateAutofillDriver();
   // Store a pending vote for a specific frame token that matches our test
   // driver.
   EXPECT_CALL(GetCrowdsourcingManager(), StartUploadRequest).Times(0);
@@ -372,7 +373,7 @@ TEST_F(AutofillVotesUploaderTest, PendingVotesFlushedOnFrameInactive) {
 
 // Test that pending votes are flushed when frame is reset.
 TEST_F(AutofillVotesUploaderTest, PendingVotesFlushedOnFrameReset) {
-  CreateAutofillDriver();
+  CreateAndActivateAutofillDriver();
   // Store a pending vote.
   EXPECT_CALL(GetCrowdsourcingManager(), StartUploadRequest).Times(0);
   EXPECT_TRUE(
@@ -395,7 +396,7 @@ TEST_F(AutofillVotesUploaderTest, PendingVotesFlushedOnFrameReset) {
 
 // Test that pending votes are flushed when frame is deleted.
 TEST_F(AutofillVotesUploaderTest, PendingVotesFlushedOnFrameDeletion) {
-  CreateAutofillDriver();
+  CreateAndActivateAutofillDriver();
   // Store a pending vote.
   EXPECT_CALL(GetCrowdsourcingManager(), StartUploadRequest).Times(0);
   EXPECT_TRUE(

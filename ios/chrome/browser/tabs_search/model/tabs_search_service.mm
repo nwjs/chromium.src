@@ -6,10 +6,12 @@
 
 #import <Foundation/Foundation.h>
 
+#import "base/check.h"
 #import "base/i18n/break_iterator.h"
 #import "base/i18n/string_search.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
+#import "components/prefs/pref_service.h"
 #import "components/sessions/core/tab_restore_service.h"
 #import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
@@ -30,6 +32,7 @@ using base::i18n::FixedPatternStringSearchIgnoringCaseAndAccents;
 
 TabsSearchService::TabsSearchService(
     bool is_off_the_record,
+    PrefService* pref_service,
     BrowserList* browser_list,
     signin::IdentityManager* identity_manager,
     syncer::SyncService* sync_service,
@@ -39,6 +42,7 @@ TabsSearchService::TabsSearchService(
     history::WebHistoryService* web_history_service,
     syncer::DeviceInfoTracker* device_info_tracker)
     : is_off_the_record_(is_off_the_record),
+      pref_service_(pref_service),
       browser_list_(browser_list),
       identity_manager_(identity_manager),
       sync_service_(sync_service),
@@ -47,6 +51,7 @@ TabsSearchService::TabsSearchService(
       history_service_(history_service),
       web_history_service_(web_history_service),
       device_info_tracker_(device_info_tracker) {
+  CHECK(pref_service_);
   DCHECK(browser_list_);
 
   // Those services are only used if not off-the-record, so allow them to
@@ -63,9 +68,11 @@ TabsSearchService::TabsSearchService(
 
 TabsSearchService::TabsSearchBrowserResults::TabsSearchBrowserResults(
     Browser* browser,
-    const std::vector<web::WebState*> web_states,
-    const std::vector<const TabGroup*> tab_groups)
-    : browser(browser), web_states(web_states), tab_groups(tab_groups) {}
+    std::vector<raw_ptr<web::WebState>> web_states,
+    std::vector<raw_ptr<const TabGroup>> tab_groups)
+    : browser(browser),
+      web_states(std::move(web_states)),
+      tab_groups(std::move(tab_groups)) {}
 
 TabsSearchService::TabsSearchBrowserResults::~TabsSearchBrowserResults() =
     default;
@@ -169,7 +176,8 @@ void TabsSearchService::SearchHistory(
   DCHECK(completion);
 
   if (!browsing_history_service_) {
-    history_driver_ = std::make_unique<IOSBrowsingHistoryDriver>(this);
+    history_driver_ =
+        std::make_unique<IOSBrowsingHistoryDriver>(pref_service_, this);
 
     browsing_history_service_ =
         std::make_unique<history::BrowsingHistoryService>(
@@ -212,7 +220,7 @@ void TabsSearchService::SearchWithinBrowsers(
   std::vector<TabsSearchBrowserResults> results;
 
   for (Browser* browser : browsers) {
-    std::vector<web::WebState*> matching_web_states;
+    std::vector<raw_ptr<web::WebState>> matching_web_states;
     WebStateList* webStateList = browser->GetWebStateList();
     for (int index = 0; index < webStateList->count(); ++index) {
       web::WebState* web_state = webStateList->GetWebStateAt(index);
@@ -226,7 +234,7 @@ void TabsSearchService::SearchWithinBrowsers(
       }
     }
 
-    std::vector<const TabGroup*> matching_tab_groups;
+    std::vector<raw_ptr<const TabGroup>> matching_tab_groups;
     for (const TabGroup* group : webStateList->GetGroups()) {
       std::u16string group_title = group->visual_data().title();
       if (query_search.Search(group_title, /*match_index=*/nullptr,
@@ -236,8 +244,9 @@ void TabsSearchService::SearchWithinBrowsers(
     }
 
     if (!matching_web_states.empty() || !matching_tab_groups.empty()) {
-      TabsSearchBrowserResults browser_results(browser, matching_web_states,
-                                               matching_tab_groups);
+      TabsSearchBrowserResults browser_results(browser,
+                                               std::move(matching_web_states),
+                                               std::move(matching_tab_groups));
       results.push_back(browser_results);
     }
   }

@@ -188,8 +188,10 @@ source_set("impl") {
     ":extension_post_install_dialog",
     ":extensions",
     "//chrome/app:generated_resources",
+    "//chrome/browser:resources_util",
     "//chrome/browser/extensions",
     "//chrome/browser/favicon",
+    "//chrome/browser/feature_engagement",
     "//chrome/browser/image_fetcher",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/profiles:profile_util",
@@ -211,9 +213,9 @@ source_set("impl") {
     "//chrome/common:channel_info",
     "//chrome/common:chrome_features",
     "//chrome/common/extensions",
+    "//components/feature_engagement/public",
     "//components/google/core/common",
     "//components/image_fetcher/core",
-    "//components/regional_capabilities",
     "//components/search_engines",
     "//components/sessions",
     "//components/strings:components_strings",
@@ -261,6 +263,7 @@ source_set("impl") {
       "//chrome/browser/ui/android/tab_model",
       "//extensions/common",
       "//ui/android",
+      "//ui/base",
     ]
   }
   if (toolkit_views) {
@@ -321,7 +324,10 @@ source_set("impl") {
   }
 
   if (!is_android) {
-    deps += [ "//chrome/browser/ui/views/frame:browser_view_header" ]
+    deps += [
+      "//chrome/browser/ui/views/frame:browser_view_header",
+      "//chrome/browser/ui/waap:window_creation",
+    ]
   }
 }
 
@@ -359,6 +365,7 @@ source_set("unit_tests") {
       ":extensions",
       "//base",
       "//base/test:test_support",
+      "//chrome/browser:resources_util",
       "//chrome/browser/extensions",
       "//chrome/browser/extensions:test_support",
       "//chrome/browser/profiles:profile",
@@ -370,16 +377,36 @@ source_set("unit_tests") {
       "//chrome/test/base:browser_test_waiters",
       "//components/crx_file",
       "//components/custom_handlers:test_support",
+      "//components/enterprise/isolated_mode:test_support",
+      "//components/image_fetcher/core",
+      "//components/image_fetcher/core:test_support",
+      "//components/keyed_service/core",
+      "//components/policy:generated",
+      "//components/policy/core/common",
+      "//components/policy/core/common:test_support",
+      "//components/prefs",
       "//components/proxy_config",
+      "//components/regional_capabilities",
       "//components/search_engines",
+      "//components/search_engines:test_support",
       "//components/signin/public/base",
+      "//components/sync/model",
+      "//components/vector_icons",
       "//content/public/browser",
       "//content/test:test_support",
       "//extensions:test_support",
       "//extensions/browser",
       "//extensions/common",
+      "//extensions/common:extension_features",
+      "//skia",
+      "//testing/gmock",
       "//testing/gtest",
       "//ui/base",
+      "//ui/base:features",
+      "//ui/color:color_headers",
+      "//ui/gfx",
+      "//ui/gfx:test_support",
+      "//url",
     ]
   }
 
@@ -388,8 +415,10 @@ source_set("unit_tests") {
     deps += [
       ":extensions",
       "//chrome/browser/ui/views:chrome_views_delegate",
+      "//chrome/browser/ui/views/extensions:settings_overridden_dialog_view_utils",
       "//chrome/test/views",
       "//components/constrained_window",
+      "//ui/resources",
       "//ui/views:test_support",
     ]
   }
@@ -410,10 +439,15 @@ source_set("browser_tests") {
     ":extensions",
     "//base/test:test_support",
     "//chrome/browser/extensions",
+    "//chrome/browser/feature_engagement",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/dialogs:browser_dialogs",
     "//chrome/test:test_support",
     "//chrome/test/base:browser_test_waiters",
+    "//chrome/test/base:chrome_test_utils",
+    "//components/feature_engagement/public",
+    "//components/feature_engagement/test:test_support",
+    "//components/keyed_service/content",
     "//content/test:test_support",
     "//extensions:test_support",
     "//net:test_support",
@@ -434,7 +468,6 @@ source_set("browser_tests") {
       "hosted_app_browsertest.cc",
       "notifications_custom_bindings_browsertest.cc",
       "reload_page_dialog_controller_browsertest.cc",
-      "settings_overridden_params_providers_browsertest.cc",
     ]
 
     public_deps = [
@@ -447,10 +480,8 @@ source_set("browser_tests") {
       "//chrome/browser:chrome_content_browser_client",
       "//chrome/browser/apps/app_service:test_support",
       "//chrome/browser/extensions:test_support",
-      "//chrome/browser/image_fetcher",
       "//chrome/browser/preloading/prerender",
       "//chrome/browser/profiles:profile",
-      "//chrome/browser/search_engines",
       "//chrome/browser/themes",
       "//chrome/browser/ui:browser_commands",
       "//chrome/browser/ui:browser_window_header",
@@ -460,6 +491,7 @@ source_set("browser_tests") {
       "//chrome/browser/ui/views/toolbar",
       "//chrome/browser/ui/web_applications",
       "//chrome/browser/ui/web_applications:launch_utils",
+      "//chrome/browser/ui/web_applications/test:test_support_ui",
       "//chrome/browser/web_applications",
       "//chrome/browser/web_applications:features",
       "//chrome/browser/web_applications:web_applications_test_support",
@@ -469,19 +501,8 @@ source_set("browser_tests") {
       "//chrome/common:non_code_constants",
       "//chrome/common/extensions",
       "//chrome/common/extensions/api",
-      "//components/enterprise/isolated_mode",
-      "//components/image_fetcher/core",
-      "//components/image_fetcher/core:test_support",
-      "//components/policy:generated",
-      "//components/policy/core/browser",
-      "//components/policy/core/common",
-      "//components/policy/core/common:test_support",
-      "//components/prefs",
       "//components/proxy_config",
-      "//components/search_engines",
-      "//components/search_engines:test_support",
       "//components/sessions",
-      "//components/vector_icons",
       "//components/webapps/browser",
       "//components/webapps/common",
       "//content/public/browser",
@@ -494,7 +515,6 @@ source_set("browser_tests") {
       "//extensions/common:mojom_shared_cpp_sources",
       "//net",
       "//pdf:buildflags",
-      "//pdf:features",
       "//testing/gmock",
       "//third_party/blink/public/common",
       "//third_party/blink/public/common:headers",
@@ -524,7 +544,10 @@ if (is_android) {
   source_set("android_browser_tests") {
     testonly = true
     defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
-    sources = [ "reload_page_dialog_controller_android_browsertest.cc" ]
+    sources = [
+      "extension_side_panel_coordinator_android_browsertest.cc",
+      "reload_page_dialog_controller_android_browsertest.cc",
+    ]
     deps = [
       ":extensions",
       "//base",
@@ -532,14 +555,26 @@ if (is_android) {
       "//chrome/app:generated_resources",
       "//chrome/browser/extensions",
       "//chrome/browser/extensions:test_support",
+      "//chrome/browser/flags:flags_android",
       "//chrome/browser/profiles:profile",
+      "//chrome/browser/ui/browser_window",
+      "//chrome/browser/ui/side_panel",
+      "//chrome/browser/ui/side_panel:side_panel_views_dependent",
+      "//chrome/browser/ui/side_panel/android",
+      "//chrome/common/extensions",
       "//chrome/test/base:chrome_test_utils",
       "//components/messages/android",
       "//components/messages/android:test_support",
       "//content/test:test_support",
       "//extensions:test_support",
+      "//extensions/browser",
+      "//extensions/common",
+      "//skia",
       "//testing/gmock",
+      "//testing/gtest",
       "//ui/base",
+      "//ui/gfx",
+      "//ui/gfx:test_support",
       "//url",
     ]
   }
@@ -586,6 +621,7 @@ if (!is_android) {
         "//chrome/browser/ui/hats:test_support",
         "//chrome/browser/ui/views/extensions:settings_overridden_dialog_view_utils",
         "//chrome/common",
+        "//chrome/test/base:browser_test_waiters",
         "//components/image_fetcher/core",
         "//components/image_fetcher/core:test_support",
         "//components/regional_capabilities",

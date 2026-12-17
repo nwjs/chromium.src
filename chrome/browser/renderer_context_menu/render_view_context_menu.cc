@@ -60,6 +60,7 @@
 #include "chrome/browser/contextual_tasks/search_journey_tracker.h"
 #include "chrome/browser/contextual_tasks/search_journey_tracker_factory.h"
 #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
+#include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/dictation/features.h"
 #include "chrome/browser/download/download_prefs.h"
@@ -71,11 +72,13 @@
 #include "chrome/browser/glic/host/guest_util.h"
 #include "chrome/browser/glic/public/features.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
+#include "chrome/browser/glic/public/glic_feature.h"
 #include "chrome/browser/glic/public/glic_invoke_options.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
 #include "chrome/browser/glic/public/glic_passkeys.h"
 #include "chrome/browser/glic/public/glic_provider_metrics.h"
+#include "chrome/browser/glic/public/glic_provider_spec.h"
 #include "chrome/browser/glic/resources/grit/glic_browser_resources.h"
 #include "chrome/browser/indigo/indigo_image_replacement.h"
 #include "chrome/browser/indigo/indigo_image_replacement_manager.h"
@@ -83,6 +86,7 @@
 #include "chrome/browser/indigo/indigo_page_action_controller.h"
 #include "chrome/browser/indigo/resources/grit/indigo_strings.h"
 #include "chrome/browser/language/language_model_manager_factory.h"
+#include "chrome/browser/lens/region_search/lens_region_search_helper.h"
 #include "chrome/browser/media/router/media_router_feature.h"
 #include "chrome/browser/navigation_predictor/navigation_predictor_features.h"
 #include "chrome/browser/navigation_predictor/navigation_predictor_keyed_service.h"
@@ -112,12 +116,14 @@
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/send_tab_to_self/send_tab_to_self_util.h"
 #include "chrome/browser/sharing_hub/sharing_hub_features.h"
+#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/spellchecker/spellcheck_service.h"
 #include "chrome/browser/supervised_user/supervised_user_url_filtering_service_factory.h"
 #include "chrome/browser/sync/send_tab_to_self_sync_service_factory.h"
 #include "chrome/browser/translate/chrome_translate_client.h"
 #include "chrome/browser/translate/translate_service.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -183,7 +189,6 @@
 #include "components/autofill/core/common/password_generation_util.h"
 #include "components/autofill/core/common/unique_ids.h"
 #include "components/compose/buildflags.h"
-#include "components/compose/core/browser/compose_features.h"
 #include "components/contextual_tasks/public/features.h"
 #include "components/custom_handlers/protocol_handler.h"
 #include "components/download/public/common/download_url_parameters.h"
@@ -223,6 +228,8 @@
 #include "components/services/app_service/public/cpp/app_launch_util.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/sharing_message/features.h"
+#include "components/signin/public/base/consent_level.h"
+#include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/spellcheck/browser/pref_names.h"
 #include "components/spellcheck/browser/spellcheck_host_metrics.h"
 #include "components/spellcheck/common/spellcheck_common.h"
@@ -396,9 +403,9 @@
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/devtools/devtools_policy_dialog.h"
+#include "chrome/browser/enterprise/data_protection/clipboard_toast_tracker.h"
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
-#include "chrome/browser/ui/toasts/toast_features.h"
 #include "chrome/browser/ui/views/context_hub/memory_banks_palette_bubble_controller.h"
 #include "chrome/browser/ui/views/context_hub/save_to_memory_bank_bubble_controller.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
@@ -696,7 +703,7 @@ int UmaEnumForCommand(int key, UmaEnumIdLookupType type) {
        {IDC_CONTENT_CONTEXT_ARCHIVE_GLIC, 158},
        // Removed: {IDC_CONTENT_CONTEXT_INSPECTELEMENT_WITH_GEMINI, 159},
        {IDC_CONTENT_CONTEXT_INSPECTELEMENT_WITH_DEVTOOLS, 160},
-       {IDC_CONTENT_CONTEXT_AUTOFILL_FALLBACK_AT_MEMORY, 161},
+       // Removed: {IDC_CONTENT_CONTEXT_AUTOFILL_FALLBACK_AT_MEMORY, 161},
        {IDC_CONTENT_CONTEXT_GLIC, 162},
        {IDC_CONTENT_CONTEXT_VIDEO_FRAME, 163},
        {IDC_CONTENT_CONTEXT_LISTEN_TO_THIS_PAGE, 164},
@@ -1284,11 +1291,12 @@ void RenderViewContextMenu::WriteURLToClipboard(const GURL& url, int id) {
   scw.WriteText(FormatURLForClipboard(url));
 
 #if !BUILDFLAG(IS_ANDROID)
-  if (id == IDC_CONTENT_CONTEXT_COPYLINKLOCATION &&
-      toast_features::IsEnabled(toast_features::kLinkCopiedToast)) {
+  if (id == IDC_CONTENT_CONTEXT_COPYLINKLOCATION) {
     auto* const toast_controller = GetToastController();
     if (toast_controller) {
-      toast_controller->MaybeShowToast(ToastParams(ToastId::kLinkCopied));
+      ToastParams params(ToastId::kLinkCopied);
+      params.body_string_cardinality_param = 1;
+      toast_controller->MaybeShowToast(std::move(params));
     }
   }
 #endif
@@ -1691,20 +1699,20 @@ Profile* RenderViewContextMenu::GetProfile() const {
 
 int RenderViewContextMenu::GetSearchForImageIdc() const {
   if (base::FeatureList::IsEnabled(lens::features::kLensStandalone) &&
-      search::DefaultSearchProviderIsGoogle(GetProfile())) {
+      lens::IsDefaultSearchProviderGoogleForLens(GetProfile())) {
     return IDC_CONTENT_CONTEXT_SEARCHLENSFORIMAGE;
   }
   return IDC_CONTENT_CONTEXT_SEARCHWEBFORIMAGE;
 }
 
 int RenderViewContextMenu::GetRegionSearchIdc() const {
-  return search::DefaultSearchProviderIsGoogle(GetProfile())
+  return lens::IsDefaultSearchProviderGoogleForLens(GetProfile())
              ? IDC_CONTENT_CONTEXT_LENS_REGION_SEARCH
              : IDC_CONTENT_CONTEXT_WEB_REGION_SEARCH;
 }
 
 int RenderViewContextMenu::GetSearchForVideoFrameIdc() const {
-  return search::DefaultSearchProviderIsGoogle(GetProfile())
+  return lens::IsDefaultSearchProviderGoogleForLens(GetProfile())
              ? IDC_CONTENT_CONTEXT_SEARCHLENSFORVIDEOFRAME
              : IDC_CONTENT_CONTEXT_SEARCHWEBFORVIDEOFRAME;
 }
@@ -1739,7 +1747,7 @@ const TemplateURL* RenderViewContextMenu::GetImageSearchProvider() const {
 
 std::u16string RenderViewContextMenu::GetImageSearchProviderName(
     const TemplateURL* provider) const {
-  if (search::DefaultSearchProviderIsGoogle(GetProfile())) {
+  if (lens::IsDefaultSearchProviderGoogleForLens(GetProfile())) {
     // The image search branding label should always be 'Google'.
     return provider->short_name();
   }
@@ -2443,11 +2451,6 @@ void RenderViewContextMenu::AppendSearchWebForImageItems() {
     return;
   }
 
-  const auto* provider = GetImageSearchProvider();
-  if (!provider) {
-    return;
-  }
-
   const int search_for_image_idc = GetSearchForImageIdc();
   auto* entry_point_controller =
       GetBrowser() ? lens::LensOverlayEntryPointController::From(GetBrowser())
@@ -2463,6 +2466,10 @@ void RenderViewContextMenu::AppendSearchWebForImageItems() {
         search_for_image_idc, IDS_LENS_OVERLAY_IMAGE_ENTRYPOINT_LABEL_ALT3,
         icon);
   } else {
+    const auto* provider = GetImageSearchProvider();
+    if (!provider) {
+      return;
+    }
     menu_model_.AddItemWithIcon(
         search_for_image_idc,
         l10n_util::GetStringFUTF16(IDS_CONTENT_CONTEXT_SEARCHLENSFORIMAGE,
@@ -3036,6 +3043,9 @@ void RenderViewContextMenu::AppendReadAnythingItem() {
           GetBrowser())) {
     menu_model_.AddItemWithStringId(IDC_CONTENT_CONTEXT_OPEN_IN_READING_MODE,
                                     IDS_CONTENT_CONTEXT_READING_MODE);
+    menu_model_.SetElementIdentifierAt(
+        menu_model_.GetItemCount() - 1,
+        kReadAnythingEntryPointContextMenuElementId);
 
     if (is_menu_simplification_enabled) {
       menu_model_.SetIconForCommandId(
@@ -3248,12 +3258,6 @@ void RenderViewContextMenu::AppendSpellingAndSearchSuggestionItems() {
       menu_model_.SetElementIdentifierAt(
           menu_model_.GetIndexOfCommandId(IDC_CONTEXT_COMPOSE).value(),
           kComposeMenuItem);
-
-      // TODO(b/303646344): Remove new feature tag when no longer new.
-      menu_model_.SetIsNewFeatureAt(
-          menu_model_.GetItemCount() - 1,
-          UserEducationService::MaybeShowNewBadge(
-              GetBrowserContext(), compose::features::kEnableCompose));
       render_separator = true;
     }
 
@@ -3553,7 +3557,7 @@ void RenderViewContextMenu::AppendRegionSearchItem() {
     const int resource_id = IDS_CONTENT_CONTEXT_LENS_REGION_SEARCH;
 
     ui::ImageModel fallback_icon = icon;
-    if (!search::DefaultSearchProviderIsGoogle(GetProfile())) {
+    if (!lens::IsDefaultSearchProviderGoogleForLens(GetProfile())) {
       fallback_icon = ui::ImageModel();
     }
 
@@ -3793,8 +3797,9 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
     case IDC_CONTENT_CONTEXT_OPENAVNEWTAB:
       // Currently, a media element can be opened in a new tab iff it can
       // be saved. So rather than duplicating the MediaCanSave flag, we rely
-      // on that here.
-      return navigation_allowed &&
+      // on that here. `src_url` may be empty, e.g. for a data: URL too long to
+      // be sent over Mojo.
+      return navigation_allowed && params_.src_url.is_valid() &&
              !!(params_.media_flags & ContextMenuData::kMediaCanSave);
 
     case IDC_SAVE_PAGE:
@@ -4381,14 +4386,15 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
       break;
 
     case IDC_VIEW_SOURCE:
-    case IDC_CONTENT_CONTEXT_VIEWFRAMESOURCE:
+    case IDC_CONTENT_CONTEXT_VIEWFRAMESOURCE: {
       // The policy on the source_web_contents_ applies; when performing the
       // action, do it on the appropriate target (the embedder_web_contents_ or
       // the RenderFrameHost, respectively).
-      if (!DevToolsWindow::AllowDevToolsFor(GetProfile(),
-                                            source_web_contents_)) {
+      const DevToolsBlockReason block_reason =
+          DevToolsWindow::GetBlockReasonFor(GetProfile(), source_web_contents_);
+      if (block_reason != DevToolsBlockReason::kNotBlocked) {
 #if !BUILDFLAG(IS_ANDROID)
-        DevToolsPolicyDialog::Show(source_web_contents_);
+        DevToolsPolicyDialog::Show(source_web_contents_, block_reason);
 #endif
       } else {
         if (id == IDC_VIEW_SOURCE) {
@@ -4398,6 +4404,7 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
         }
       }
       break;
+    }
 
     case IDC_CONTENT_CONTEXT_INSPECTELEMENT:
       ExecInspectElement();
@@ -5233,8 +5240,6 @@ void RenderViewContextMenu::ExecOpenCompose() {
             frame_token,
             autofill::FieldRendererId(params_.field_renderer_id.value())),
         compose::ComposeManagerImpl::UiEntryPoint::kContextMenu);
-    BrowserUserEducationInterface::From(GetBrowser())
-        ->NotifyNewBadgeFeatureUsed(compose::features::kEnableCompose);
   } else {
     compose::LogOpenComposeDialogResult(
         compose::OpenComposeDialogResult::kNoContentAutofillDriver);
@@ -5594,8 +5599,7 @@ void RenderViewContextMenu::ExecCopyImageAt() {
 
 #if !BUILDFLAG(IS_ANDROID)
   if (enterprise_data_protection::IsClipboardCopyAllowedByPolicyForUI(
-          GetWebContentsForDataControls()) &&
-      toast_features::IsEnabled(toast_features::kImageCopiedToast)) {
+          GetWebContentsForDataControls())) {
     auto* const toast_controller = GetToastController();
     if (toast_controller) {
       toast_controller->MaybeShowToast(ToastParams(ToastId::kImageCopied));
@@ -5792,13 +5796,20 @@ void RenderViewContextMenu::ExecCopyVideoFrame() {
       blink::mojom::MediaPlayerActionType::kCopyVideoFrame,
       /*enable=*/true));
 #if !BUILDFLAG(IS_ANDROID)
-  if (enterprise_data_protection::IsClipboardCopyAllowedByPolicyForUI(
-          GetWebContentsForDataControls()) &&
-      toast_features::IsEnabled(toast_features::kVideoFrameCopiedToast)) {
+  bool copy_allowed_by_policy =
+      enterprise_data_protection::IsClipboardCopyAllowedByPolicyForUI(
+          GetWebContentsForDataControls());
+  if (copy_allowed_by_policy) {
     auto* const toast_controller = GetToastController();
     if (toast_controller) {
       toast_controller->MaybeShowToast(ToastParams(ToastId::kVideoFrameCopied));
     }
+  }
+  if (RenderFrameHost* frame_host = GetRenderFrameHost();
+      !copy_allowed_by_policy && frame_host) {
+    enterprise_data_protection::ClipboardToastTracker::GetForProfile(
+        GetProfile())
+        ->MarkVideoFrameCopy(frame_host->GetGlobalId());
   }
 #endif
 }
@@ -5983,7 +5994,7 @@ void RenderViewContextMenu::MaybeAppendOpenGlicItem(bool add_separator) {
                          &params_.selection_text);
     const bool is_page_eligible = IsPageContextEligible(source_web_contents_);
     const bool show_text_selection_menu_item =
-        base::FeatureList::IsEnabled(features::kGlicTextSelectionContextMenu) &&
+        glic::GlicEnabling::IsTextSelectionContextMenuEnabled(GetProfile()) &&
         !params_.selection_text.empty() && is_page_eligible;
 
     const std::string arm = features::kGlicContextMenuArm.Get();
@@ -5996,7 +6007,9 @@ void RenderViewContextMenu::MaybeAppendOpenGlicItem(bool add_separator) {
       // The auto-submit arm sends the page along with the selection, so the
       // label mentions both.
       const int label_id =
-          features::kGlicTextSelectionContextMenuAutoSubmit.Get()
+          glic::GetGlicProviderSpec(GetProfile())
+                  .GetTextSelectionContextMenuFeatureParams()
+                  .auto_submit
               ? IDS_GLIC_CONTEXT_MENU_ASK_GEMINI_ABOUT_PAGE_AND_SELECTION
               : IDS_GLIC_CONTEXT_MENU_ASK_GEMINI_ABOUT;
       label = l10n_util::GetStringFUTF16(label_id, printable_selection_text);
@@ -6025,9 +6038,13 @@ void RenderViewContextMenu::MaybeAppendOpenGlicItem(bool add_separator) {
 }
 
 bool RenderViewContextMenu::CanAppendGlicSmartSuggestionItem() const {
-  return base::FeatureList::IsEnabled(features::kGlicSuggestionContextMenu) &&
-         IsNormalBrowser() && !IsAnyGlicWebContents(this) &&
+  auto* identity_manager = IdentityManagerFactory::GetForProfile(GetProfile());
+  return IsNormalBrowser() && !IsAnyGlicWebContents(this) &&
          glic::GlicEnabling::IsEnabledForProfile(GetProfile()) &&
+         identity_manager &&
+         identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin) &&
+         glic::GetGlicProviderSpec(GetProfile())
+             .SupportsFeature(glic::GlicFeature::kSmartSuggestionContextMenu) &&
          IsPageContextEligible(embedder_web_contents_);
 }
 
@@ -6289,7 +6306,7 @@ bool RenderViewContextMenu::CanPartiallyTranslate() {
 }
 
 void RenderViewContextMenu::MaybePrepareForLensQuery() {
-  if (!search::DefaultSearchProviderIsGoogle(GetProfile())) {
+  if (!lens::IsDefaultSearchProviderGoogleForLens(GetProfile())) {
     return;
   }
 
@@ -6429,6 +6446,22 @@ bool RenderViewContextMenu::CanAppendRegionSearchItem() const {
   return GetImageSearchProvider() != nullptr;
 }
 
+bool RenderViewContextMenu::CanAppendSearchWebForImageItem() const {
+  if (!params_.has_image_contents || !IsSearchAllowedByPolicy()) {
+    return false;
+  }
+
+  auto* entry_point_controller =
+      GetBrowser() ? lens::LensOverlayEntryPointController::From(GetBrowser())
+                   : nullptr;
+  if (entry_point_controller && entry_point_controller->IsEnabled() &&
+      lens::features::UseLensOverlayForImageSearch()) {
+    return entry_point_controller->AreVisible();
+  }
+
+  return GetImageSearchProvider() != nullptr;
+}
+
 bool RenderViewContextMenu::CanAppendGlicShareImageItem() const {
   if (!IsNormalBrowser() || glic_item_shown_ ||
       !params_.selection_text.empty()) {
@@ -6485,8 +6518,7 @@ void RenderViewContextMenu::AppendLensGeminiSection() {
   bool can_image_search =
       content_type_->SupportsGroup(
           ContextMenuContentType::ITEM_GROUP_SEARCHWEBFORIMAGE) &&
-      params_.has_image_contents && IsSearchAllowedByPolicy() &&
-      GetImageSearchProvider() != nullptr;
+      CanAppendSearchWebForImageItem();
 
   if (!can_region && !can_glic && !can_indigo && !can_image_search) {
     return;

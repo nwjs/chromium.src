@@ -13,12 +13,11 @@
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
-#include "base/notimplemented.h"
 #include "components/actor/core/task_id.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/actor/transport/proto/actuation_transport.pb.h"
-#include "components/browser_actuator/public/transport/common.h"
-#include "components/browser_actuator/public/transport/transport_session.h"
+#include "components/stream_transport/public/common.h"
+#include "components/stream_transport/public/transport_session.h"
 
 namespace actor {
 namespace {
@@ -38,9 +37,9 @@ bool IsTaskStoppedResultCode(int32_t action_status_code) {
 }  // namespace
 
 ActuationTransportHandler::ActuationTransportHandler(
-    browser_actuator::transport::TransportSession* session,
+    stream_transport::TransportSession* session,
     std::unique_ptr<ActuationDelegate> delegate)
-    : browser_actuator::transport::TransportHandler(session),
+    : stream_transport::TransportHandler(session),
       delegate_(std::move(delegate)) {
   CHECK(session);
   CHECK(delegate_);
@@ -58,9 +57,9 @@ ActuationTransportHandler::~ActuationTransportHandler() {
 }
 
 void ActuationTransportHandler::OnMessage(
-    browser_actuator::transport::PayloadType payload_type,
+    stream_transport::PayloadType payload_type,
     std::string_view serialized_payload) {
-  if (payload_type != browser_actuator::transport::PayloadType::kActuation) {
+  if (payload_type != stream_transport::PayloadType::kActuation) {
     return;
   }
 
@@ -83,9 +82,12 @@ void ActuationTransportHandler::OnMessage(
                      message.stop_task());
       break;
     case proto::ServerToBrowserPayload::kPauseTask:
+      HandlePauseTask(message.request_id(), message.task_id(),
+                      message.pause_task());
+      break;
     case proto::ServerToBrowserPayload::kResumeTask:
-      // TODO(crbug.com/574548405): Route pause and resume task payloads.
-      NOTIMPLEMENTED();
+      HandleResumeTask(message.request_id(), message.task_id(),
+                       message.resume_task());
       break;
     case proto::ServerToBrowserPayload::PAYLOAD_NOT_SET:
       break;
@@ -171,8 +173,8 @@ void ActuationTransportHandler::SendStartTaskResponse(
   upstream.set_task_id(external_task_id);
   upstream.set_request_id(request_id);
   *upstream.mutable_start_task() = std::move(response);
-  std::ignore = SendUpstreamMessage(
-      browser_actuator::transport::PayloadType::kActuation, upstream);
+  std::ignore =
+      SendUpstreamMessage(stream_transport::PayloadType::kActuation, upstream);
 }
 
 void ActuationTransportHandler::HandleStopTask(
@@ -215,8 +217,66 @@ void ActuationTransportHandler::OnStopTaskComplete(
   upstream.mutable_stop_task()->set_status(
       success ? proto::StopTaskResponse::STATUS_OK
               : proto::StopTaskResponse::STATUS_FAILED);
-  std::ignore = SendUpstreamMessage(
-      browser_actuator::transport::PayloadType::kActuation, upstream);
+  std::ignore =
+      SendUpstreamMessage(stream_transport::PayloadType::kActuation, upstream);
+}
+
+void ActuationTransportHandler::HandlePauseTask(
+    const std::string& request_id,
+    const std::string& task_id_str,
+    const proto::PauseTaskRequest& request) {
+  auto it = active_tasks_.find(task_id_str);
+  if (it == active_tasks_.end()) {
+    OnPauseTaskComplete(request_id, task_id_str, false);
+    return;
+  }
+  delegate_->PauseTask(
+      it->second, request,
+      base::BindOnce(&ActuationTransportHandler::OnPauseTaskComplete,
+                     weak_ptr_factory_.GetWeakPtr(), request_id, task_id_str));
+}
+
+void ActuationTransportHandler::OnPauseTaskComplete(
+    const std::string& request_id,
+    const std::string& task_id_str,
+    bool success) {
+  proto::BrowserToServerPayload upstream;
+  upstream.set_task_id(task_id_str);
+  upstream.set_request_id(request_id);
+  upstream.mutable_pause_task()->set_status(
+      success ? proto::PauseTaskResponse::STATUS_OK
+              : proto::PauseTaskResponse::STATUS_FAILED);
+  std::ignore =
+      SendUpstreamMessage(stream_transport::PayloadType::kActuation, upstream);
+}
+
+void ActuationTransportHandler::HandleResumeTask(
+    const std::string& request_id,
+    const std::string& task_id_str,
+    const proto::ResumeTaskRequest& request) {
+  auto it = active_tasks_.find(task_id_str);
+  if (it == active_tasks_.end()) {
+    proto::ResumeTaskResponse response;
+    response.set_status(proto::ResumeTaskResponse::STATUS_FAILED);
+    OnResumeTaskComplete(request_id, task_id_str, std::move(response));
+    return;
+  }
+  delegate_->ResumeTask(
+      it->second, request,
+      base::BindOnce(&ActuationTransportHandler::OnResumeTaskComplete,
+                     weak_ptr_factory_.GetWeakPtr(), request_id, task_id_str));
+}
+
+void ActuationTransportHandler::OnResumeTaskComplete(
+    const std::string& request_id,
+    const std::string& task_id_str,
+    proto::ResumeTaskResponse response) {
+  proto::BrowserToServerPayload upstream;
+  upstream.set_task_id(task_id_str);
+  upstream.set_request_id(request_id);
+  *upstream.mutable_resume_task() = std::move(response);
+  std::ignore =
+      SendUpstreamMessage(stream_transport::PayloadType::kActuation, upstream);
 }
 
 void ActuationTransportHandler::HandlePerformActions(
@@ -260,8 +320,8 @@ void ActuationTransportHandler::OnActComplete(
   upstream.set_task_id(task_id_str);
   upstream.set_request_id(request_id);
   *upstream.mutable_perform_actions() = std::move(response);
-  std::ignore = SendUpstreamMessage(
-      browser_actuator::transport::PayloadType::kActuation, upstream);
+  std::ignore =
+      SendUpstreamMessage(stream_transport::PayloadType::kActuation, upstream);
 }
 
 }  // namespace actor

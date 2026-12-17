@@ -5,7 +5,7 @@
 import type {ComposeboxFile} from 'chrome://resources/cr_components/composebox/common.js';
 import type {ComposeboxInputElement} from 'chrome://resources/cr_components/composebox/composebox_input.js';
 import type {ComposeboxVoiceSearchElement, VoiceSearchError, VoiceSearchMetricType} from 'chrome://resources/cr_components/composebox/composebox_voice_search.js';
-import type {InputState} from 'chrome://resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
+import type {InputState, ToolConfig} from 'chrome://resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
 import {ContextUploadStatus, InputType, ModelMode, ToolMode} from 'chrome://resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
 import type {UnguessableToken} from 'chrome://resources/mojo/mojo/public/mojom/base/unguessable_token.mojom-webui.js';
 import {assertEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
@@ -13,6 +13,24 @@ import {TestMock} from 'chrome://webui-test/test_mock.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
 
 import type {TestComposeboxMixinElement} from './test_composebox_mixin.js';
+
+export function createToolConfig(
+    tool: ToolMode,
+    override: Partial<Omit<ToolConfig, 'tool'>> = {}): ToolConfig {
+  return Object.assign(
+      {
+        tool,
+        disableActiveModelSelection: false,
+        menuLabel: '',
+        chipLabel: '',
+        hintText: '',
+        aimUrlParams: [],
+        menuTooltip: '',
+        chipA11yLabel: '',
+        icon: 0,
+      },
+      override);
+}
 
 // TODO(crbug.com/452983498): This is a copy of MockInputState from
 // searchbox_test_utils.ts to decouple composebox test builds from searchbox
@@ -28,6 +46,7 @@ export class MockInputState implements InputState {
       hintText: 'Research anything',
       menuLabel: '',
       chipLabel: '',
+      chipA11yLabel: '',
       disableActiveModelSelection: false,
       aimUrlParams: [],
       menuTooltip: '',
@@ -38,6 +57,7 @@ export class MockInputState implements InputState {
       hintText: 'Describe your image',
       menuLabel: '',
       chipLabel: '',
+      chipA11yLabel: '',
       disableActiveModelSelection: false,
       aimUrlParams: [],
       menuTooltip: '',
@@ -48,6 +68,7 @@ export class MockInputState implements InputState {
       hintText: 'Create anything',
       menuLabel: '',
       chipLabel: '',
+      chipA11yLabel: '',
       disableActiveModelSelection: false,
       aimUrlParams: [],
       menuTooltip: '',
@@ -170,6 +191,7 @@ export function createValidInputState(): InputState {
         tool: ToolMode.kDeepSearch,
         menuLabel: 'Deep Search',
         chipLabel: 'Deep Search',
+        chipA11yLabel: '',
         hintText: 'Deep Search hint',
         disableActiveModelSelection: false,
         aimUrlParams: [],

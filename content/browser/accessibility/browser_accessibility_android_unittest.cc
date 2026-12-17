@@ -5,6 +5,8 @@
 #include "content/browser/accessibility/browser_accessibility_android.h"
 
 #include <memory>
+#include <optional>
+#include <string>
 
 #include "base/android/device_info.h"
 #include "base/test/scoped_feature_list.h"
@@ -18,6 +20,7 @@
 #include "content/public/test/test_content_client.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/android/accessibility_state.h"
 #include "ui/accessibility/ax_enums.mojom-shared.h"
 #include "ui/accessibility/platform/ax_android_constants.h"
@@ -2305,6 +2308,29 @@ TEST_F(BrowserAccessibilityAndroidTest, TestIsNodeLikelyKnownFilter) {
                                       b_unknown_node->node());
 }
 
+TEST_F(BrowserAccessibilityAndroidTest, TestBusyAndDuplicateEventsNotFired) {
+  ui::AXNodeData root;
+  root.id = 1;
+  root.role = ax::mojom::Role::kRootWebArea;
+
+  std::unique_ptr<ui::BrowserAccessibilityManager> manager(
+      BrowserAccessibilityManagerAndroid::Create(
+          MakeAXTreeUpdateForTesting(root), node_id_delegate_,
+          test_browser_accessibility_delegate_.get()));
+
+  // Busy flag events, and events always generated together with another
+  // event on the same node.
+  for (ui::AXEventGenerator::Event event :
+       {ui::AXEventGenerator::Event::ATK_TEXT_OBJECT_ATTRIBUTE_CHANGED,
+        ui::AXEventGenerator::Event::WIN_IACCESSIBLE_STATE_CHANGED,
+        ui::AXEventGenerator::Event::BUSY_CHANGED,
+        ui::AXEventGenerator::Event::LAYOUT_INVALIDATED}) {
+    EXPECT_FALSE(manager->ShouldFireGeneratedEvent(event));
+  }
+  EXPECT_TRUE(manager->ShouldFireGeneratedEvent(
+      ui::AXEventGenerator::Event::CHILDREN_CHANGED));
+}
+
 TEST_F(BrowserAccessibilityAndroidTest, TestSwitchStateDescription) {
   ui::AXNodeData switch_a;
   switch_a.id = 2;
@@ -3136,6 +3162,167 @@ TEST_F(BrowserAccessibilityAndroidTest,
   wcax.MoveAccessibilityFocus(nullptr, ui::kAXAndroidInvalidViewId, inside_uid);
 }
 
+// Regression test for crbug.com/493881306. Opening a dialog and moving
+// accessibility focus inside it must not fire duplicate `HandlePaneOpened()`
+// events, while still preserving pane-closed events on exit and avoiding
+// spurious pane-closed events when focus moves outside a non-modal dialog.
+TEST_F(BrowserAccessibilityAndroidTest, TestDialogPaneOpenedDeduplication) {
+  ui::AXNodeData button_outside_1;
+  button_outside_1.id = 2;
+  button_outside_1.role = ax::mojom::Role::kButton;
+  button_outside_1.SetName("Outside Button 1");
+
+  ui::AXNodeData button_outside_2;
+  button_outside_2.id = 5;
+  button_outside_2.role = ax::mojom::Role::kButton;
+  button_outside_2.SetName("Outside Button 2");
+
+  ui::AXNodeData button_inside;
+  button_inside.id = 4;
+  button_inside.role = ax::mojom::Role::kButton;
+  button_inside.SetName("Inside Button");
+
+  ui::AXNodeData dialog_container;
+  dialog_container.id = 3;
+  dialog_container.role = ax::mojom::Role::kDialog;
+  dialog_container.SetName("Dialog Title");
+  dialog_container.child_ids = {button_inside.id};
+
+  ui::AXNodeData root;
+  root.id = 1;
+  root.role = ax::mojom::Role::kRootWebArea;
+  root.child_ids = {button_outside_1.id, button_outside_2.id,
+                    dialog_container.id};
+
+  auto* update = new ui::AXTreeUpdate(
+      MakeAXTreeUpdateForTesting(root, button_outside_1, button_outside_2,
+                                 dialog_container, button_inside));
+  MockWebContentsAccessibilityBase wcax(reinterpret_cast<intptr_t>(update));
+
+  BrowserAccessibilityAndroid* root_node =
+      wcax.GetAXFromUniqueIDForTesting(wcax.GetRootId(nullptr));
+  ASSERT_NE(nullptr, root_node);
+  ASSERT_EQ(3U, root_node->PlatformChildCount());
+
+  auto* outside_1_node =
+      static_cast<BrowserAccessibilityAndroid*>(root_node->PlatformGetChild(0));
+  auto* outside_2_node =
+      static_cast<BrowserAccessibilityAndroid*>(root_node->PlatformGetChild(1));
+  auto* dialog_node =
+      static_cast<BrowserAccessibilityAndroid*>(root_node->PlatformGetChild(2));
+  ASSERT_NE(nullptr, outside_1_node);
+  ASSERT_NE(nullptr, outside_2_node);
+  ASSERT_NE(nullptr, dialog_node);
+  auto* inside_node = static_cast<BrowserAccessibilityAndroid*>(
+      dialog_node->PlatformGetChild(0));
+  ASSERT_NE(nullptr, inside_node);
+
+  int32_t outside_1_uid = outside_1_node->GetUniqueId();
+  int32_t outside_2_uid = outside_2_node->GetUniqueId();
+  int32_t dialog_uid = dialog_node->GetUniqueId();
+  int32_t inside_uid = inside_node->GetUniqueId();
+
+  // Case 1: SUBTREE_CREATED/ALERT announces dialog, then focus moves inside.
+  {
+    testing::InSequence seq;
+    EXPECT_CALL(wcax, HandlePaneOpened(dialog_uid)).Times(1);
+    EXPECT_CALL(wcax, HandlePaneClosed(dialog_uid)).Times(1);
+  }
+  wcax.HandleDialogPaneOpened(dialog_uid);
+  wcax.MoveAccessibilityFocus(nullptr, outside_1_uid, inside_uid);
+  wcax.MoveAccessibilityFocus(nullptr, inside_uid, outside_1_uid);
+  testing::Mock::VerifyAndClearExpectations(&wcax);
+
+  // Case 2: Focus moves inside first, then SUBTREE_CREATED/ALERT fires.
+  {
+    testing::InSequence seq;
+    EXPECT_CALL(wcax, HandlePaneOpened(dialog_uid)).Times(1);
+    EXPECT_CALL(wcax, HandlePaneClosed(dialog_uid)).Times(1);
+  }
+  wcax.MoveAccessibilityFocus(nullptr, outside_1_uid, inside_uid);
+  wcax.HandleDialogPaneOpened(dialog_uid);
+  wcax.MoveAccessibilityFocus(nullptr, inside_uid, outside_1_uid);
+  testing::Mock::VerifyAndClearExpectations(&wcax);
+
+  // Case 3: Non-modal dialog opens, focus moves between outside buttons (no
+  // spurious close), then later enters the dialog (announces open).
+  {
+    testing::InSequence seq;
+    EXPECT_CALL(wcax, HandlePaneOpened(dialog_uid)).Times(1);
+    EXPECT_CALL(wcax, HandlePaneOpened(dialog_uid)).Times(1);
+  }
+  EXPECT_CALL(wcax, HandlePaneClosed(testing::_)).Times(0);
+  wcax.HandleDialogPaneOpened(dialog_uid);
+  wcax.MoveAccessibilityFocus(nullptr, outside_1_uid, outside_2_uid);
+  wcax.MoveAccessibilityFocus(nullptr, outside_2_uid, inside_uid);
+  testing::Mock::VerifyAndClearExpectations(&wcax);
+
+  // Case 4: A dialog opens, becomes ignored or loses its dialog role while
+  // keeping the same unique ID, and then reopens with no focus move in
+  // between. Each reopen must still fire `HandlePaneOpened()` once.
+  {
+    testing::NiceMock<MockWebContentsAccessibilityBase> live_wcax;
+    test_browser_accessibility_delegate_->SetWebContentsAccessibility(
+        &live_wcax);
+
+    std::unique_ptr<ui::BrowserAccessibilityManager> manager(CreateManager(
+        MakeAXTreeUpdateForTesting(root, button_outside_1, button_outside_2,
+                                   dialog_container, button_inside)));
+    ASSERT_NE(nullptr, manager.get());
+    auto* live_dialog = static_cast<BrowserAccessibilityAndroid*>(
+        manager->GetFromID(dialog_container.id));
+    ASSERT_NE(nullptr, live_dialog);
+    int32_t live_dialog_uid = live_dialog->GetUniqueId();
+
+    EXPECT_CALL(live_wcax, HandlePaneOpened(live_dialog_uid)).Times(1);
+    live_wcax.HandleDialogPaneOpened(live_dialog_uid);
+    testing::Mock::VerifyAndClearExpectations(&live_wcax);
+
+    // Hide the dialog as ignored, then unignore it with the same unique ID.
+    {
+      EXPECT_CALL(live_wcax, HandlePaneOpened(testing::_)).Times(0);
+      ui::AXNodeData ignored_dialog = dialog_container;
+      ignored_dialog.AddState(ax::mojom::State::kIgnored);
+      ui::AXUpdatesAndEvents hide_update;
+      hide_update.updates.resize(1);
+      hide_update.updates[0].nodes = {ignored_dialog};
+      manager->OnAccessibilityEvents(hide_update);
+      testing::Mock::VerifyAndClearExpectations(&live_wcax);
+    }
+    {
+      EXPECT_CALL(live_wcax, HandlePaneOpened(live_dialog_uid)).Times(1);
+      ui::AXUpdatesAndEvents show_update;
+      show_update.updates.resize(1);
+      show_update.updates[0].nodes = {dialog_container};
+      manager->OnAccessibilityEvents(show_update);
+      testing::Mock::VerifyAndClearExpectations(&live_wcax);
+    }
+
+    // Remove the dialog role, then restore it as an alertdialog with the same
+    // unique ID.
+    {
+      EXPECT_CALL(live_wcax, HandlePaneOpened(testing::_)).Times(0);
+      ui::AXNodeData generic_container = dialog_container;
+      generic_container.role = ax::mojom::Role::kGenericContainer;
+      ui::AXUpdatesAndEvents clear_role_update;
+      clear_role_update.updates.resize(1);
+      clear_role_update.updates[0].nodes = {generic_container};
+      manager->OnAccessibilityEvents(clear_role_update);
+      testing::Mock::VerifyAndClearExpectations(&live_wcax);
+    }
+    {
+      EXPECT_CALL(live_wcax, HandlePaneOpened(live_dialog_uid)).Times(1);
+      ui::AXNodeData alert_dialog = dialog_container;
+      alert_dialog.role = ax::mojom::Role::kAlertDialog;
+      ui::AXUpdatesAndEvents restore_role_update;
+      restore_role_update.updates.resize(1);
+      restore_role_update.updates[0].nodes = {alert_dialog};
+      manager->OnAccessibilityEvents(restore_role_update);
+      testing::Mock::VerifyAndClearExpectations(&live_wcax);
+    }
+  }
+}
+
 // Regression test for crbug.com/433149078. A multiselectable listbox
 // can end up with extra non-selectable children (e.g. <span id="...">)
 // in its platform children. Those extra children must not inflate
@@ -3451,6 +3638,462 @@ TEST_F(BrowserAccessibilityAndroidTest,
   // connects the two trees through ParentConnectionChanged, which is what
   // fires the event expected above.
   child_manager->OnAccessibilityEvents(updates_and_events);
+}
+
+// Regression test for crbug.com/535319660. When an editable combobox updates
+// its text value and selection in the same atomic update as an
+// `aria-activedescendant` change to a valid option, suppress the redundant
+// `HandleEditableTextChanged()` and `HandleTextSelectionChanged()` calls so
+// TalkBack announces the option cleanly without text-diff or "End of field"
+// noise. Editing without an active-descendant change must still emit both.
+TEST_F(BrowserAccessibilityAndroidTest,
+       TestComboboxActiveDescendantSuppressesRedundantTextEvents) {
+  class MockComboBoxWebContentsAccessibility
+      : public MockWebContentsAccessibilityBase {
+   public:
+    MOCK_METHOD(void,
+                HandleActiveDescendantChanged,
+                (int32_t unique_id),
+                (override));
+    MOCK_METHOD(void,
+                HandleTextSelectionChanged,
+                (int32_t unique_id),
+                (override));
+    MOCK_METHOD(void,
+                HandleEditableTextChanged,
+                (int32_t unique_id, int32_t subType),
+                (override));
+  };
+
+  testing::NiceMock<MockComboBoxWebContentsAccessibility> combobox_wcax;
+  ui::TestAXPlatformTreeManagerDelegate delegate;
+  delegate.SetWebContentsAccessibility(&combobox_wcax);
+
+  ui::AXNodeData option1;
+  option1.id = 4;
+  option1.role = ax::mojom::Role::kListBoxOption;
+  option1.SetName("Alabama");
+
+  ui::AXNodeData option2;
+  option2.id = 5;
+  option2.role = ax::mojom::Role::kListBoxOption;
+  option2.SetName("Alaska");
+
+  ui::AXNodeData listbox;
+  listbox.id = 3;
+  listbox.role = ax::mojom::Role::kListBox;
+  listbox.child_ids = {option1.id, option2.id};
+
+  ui::AXNodeData combobox;
+  combobox.id = 2;
+  combobox.role = ax::mojom::Role::kTextFieldWithComboBox;
+  combobox.AddState(ax::mojom::State::kEditable);
+  combobox.AddState(ax::mojom::State::kFocusable);
+  combobox.AddState(ax::mojom::State::kExpanded);
+  combobox.SetValue("Alabama");
+  combobox.AddIntAttribute(ax::mojom::IntAttribute::kActivedescendantId,
+                           option1.id);
+
+  ui::AXNodeData root;
+  root.id = 1;
+  root.role = ax::mojom::Role::kRootWebArea;
+  root.child_ids = {combobox.id, listbox.id};
+
+  ui::AXTreeUpdate initial_update =
+      MakeAXTreeUpdateForTesting(root, combobox, listbox, option1, option2);
+  initial_update.has_tree_data = true;
+  initial_update.tree_data.focus_id = combobox.id;
+  initial_update.tree_data.sel_anchor_object_id = combobox.id;
+  initial_update.tree_data.sel_anchor_offset = 7;
+  initial_update.tree_data.sel_focus_object_id = combobox.id;
+  initial_update.tree_data.sel_focus_offset = 7;
+
+  std::unique_ptr<ui::BrowserAccessibilityManager> manager(
+      BrowserAccessibilityManagerAndroid::Create(initial_update,
+                                                 node_id_delegate_, &delegate));
+  ASSERT_NE(nullptr, manager.get());
+  auto* combobox_node = static_cast<BrowserAccessibilityAndroid*>(
+      manager->GetFromID(combobox.id));
+  ASSERT_NE(nullptr, combobox_node);
+  int32_t combobox_uid = combobox_node->GetUniqueId();
+
+  // Case 1: Active descendant changes to `option2` while value and selection
+  // also update in the same atomic update -> fire only
+  // `HandleActiveDescendantChanged()`.
+  {
+    EXPECT_CALL(combobox_wcax, HandleActiveDescendantChanged(combobox_uid))
+        .Times(1);
+    EXPECT_CALL(combobox_wcax,
+                HandleEditableTextChanged(combobox_uid, testing::_))
+        .Times(0);
+    EXPECT_CALL(combobox_wcax, HandleTextSelectionChanged(combobox_uid))
+        .Times(0);
+
+    ui::AXNodeData updated_combobox = combobox;
+    updated_combobox.SetValue("Alaska");
+    updated_combobox.AddIntAttribute(
+        ax::mojom::IntAttribute::kActivedescendantId, option2.id);
+
+    ui::AXUpdatesAndEvents updates_and_events;
+    updates_and_events.updates.resize(1);
+    updates_and_events.updates[0].has_tree_data = true;
+    updates_and_events.updates[0].tree_data = manager->GetTreeData();
+    updates_and_events.updates[0].tree_data.sel_anchor_offset = 6;
+    updates_and_events.updates[0].tree_data.sel_focus_offset = 6;
+    updates_and_events.updates[0].nodes = {updated_combobox};
+    manager->OnAccessibilityEvents(updates_and_events);
+    testing::Mock::VerifyAndClearExpectations(&combobox_wcax);
+  }
+
+  // Case 2: Value and selection change while active descendant stays unchanged
+  // (e.g., user typing/deleting) -> both text and selection events still fire.
+  {
+    EXPECT_CALL(combobox_wcax, HandleActiveDescendantChanged(testing::_))
+        .Times(0);
+    EXPECT_CALL(combobox_wcax,
+                HandleEditableTextChanged(combobox_uid, testing::_))
+        .Times(1);
+    EXPECT_CALL(combobox_wcax, HandleTextSelectionChanged(combobox_uid))
+        .Times(1);
+
+    ui::AXNodeData updated_combobox = combobox;
+    updated_combobox.SetValue("Alask");
+    updated_combobox.AddIntAttribute(
+        ax::mojom::IntAttribute::kActivedescendantId, option2.id);
+
+    ui::AXUpdatesAndEvents updates_and_events;
+    updates_and_events.updates.resize(1);
+    updates_and_events.updates[0].has_tree_data = true;
+    updates_and_events.updates[0].tree_data = manager->GetTreeData();
+    updates_and_events.updates[0].tree_data.sel_anchor_offset = 5;
+    updates_and_events.updates[0].tree_data.sel_focus_offset = 5;
+    updates_and_events.updates[0].nodes = {updated_combobox};
+    manager->OnAccessibilityEvents(updates_and_events);
+    testing::Mock::VerifyAndClearExpectations(&combobox_wcax);
+  }
+
+  // Case 3: Active descendant is cleared (`kInvalidAXNodeID`) while value and
+  // selection change -> both text and selection events still fire, with text
+  // emitted before selection.
+  {
+    testing::InSequence seq;
+    EXPECT_CALL(combobox_wcax, HandleActiveDescendantChanged(combobox_uid))
+        .Times(1);
+    EXPECT_CALL(combobox_wcax,
+                HandleEditableTextChanged(combobox_uid, testing::_))
+        .Times(1);
+    EXPECT_CALL(combobox_wcax, HandleTextSelectionChanged(combobox_uid))
+        .Times(1);
+
+    ui::AXNodeData updated_combobox = combobox;
+    updated_combobox.SetValue("Alas");
+    updated_combobox.RemoveIntAttribute(
+        ax::mojom::IntAttribute::kActivedescendantId);
+
+    ui::AXUpdatesAndEvents updates_and_events;
+    updates_and_events.updates.resize(1);
+    updates_and_events.updates[0].has_tree_data = true;
+    updates_and_events.updates[0].tree_data = manager->GetTreeData();
+    updates_and_events.updates[0].tree_data.sel_anchor_offset = 4;
+    updates_and_events.updates[0].tree_data.sel_focus_offset = 4;
+    updates_and_events.updates[0].nodes = {updated_combobox};
+    manager->OnAccessibilityEvents(updates_and_events);
+    testing::Mock::VerifyAndClearExpectations(&combobox_wcax);
+  }
+}
+
+namespace {
+
+class MockEventOrderWebContentsAccessibility
+    : public MockWebContentsAccessibilityBase {
+ public:
+  MOCK_METHOD(void,
+              HandleActiveDescendantChanged,
+              (int32_t unique_id),
+              (override));
+  MOCK_METHOD(void,
+              HandleEditableTextChanged,
+              (int32_t unique_id, int32_t subType),
+              (override));
+  MOCK_METHOD(void,
+              HandleFocusChanged,
+              (int32_t unique_id, bool is_root_or_frame_root),
+              (override));
+  MOCK_METHOD(void,
+              HandleTextSelectionChanged,
+              (int32_t unique_id),
+              (override));
+  MOCK_METHOD(void, HandleEndOfTestSignal, (), (override));
+};
+
+ui::AXTreeUpdate MakeTextFieldInitialUpdate(ui::AXNodeData& text_field,
+                                            bool initially_focused) {
+  text_field = ui::AXNodeData();
+  text_field.id = 2;
+  text_field.role = ax::mojom::Role::kTextField;
+  text_field.AddState(ax::mojom::State::kEditable);
+  text_field.AddState(ax::mojom::State::kFocusable);
+  text_field.SetValue("a");
+
+  ui::AXNodeData root;
+  root.id = 1;
+  root.role = ax::mojom::Role::kRootWebArea;
+  root.child_ids = {text_field.id};
+
+  ui::AXTreeUpdate update = MakeAXTreeUpdateForTesting(root, text_field);
+  update.has_tree_data = true;
+  if (initially_focused) {
+    update.tree_data.focus_id = text_field.id;
+    update.tree_data.sel_anchor_object_id = text_field.id;
+    update.tree_data.sel_anchor_offset = 1;
+    update.tree_data.sel_focus_object_id = text_field.id;
+    update.tree_data.sel_focus_offset = 1;
+  } else {
+    update.tree_data.focus_id = root.id;
+  }
+  return update;
+}
+
+ui::AXUpdatesAndEvents MakeTextAndSelectionUpdates(
+    const ui::AXTreeData& base_tree_data,
+    const ui::AXNodeData& text_field,
+    std::optional<std::string> new_value,
+    int sel_offset,
+    bool include_end_of_test) {
+  ui::AXUpdatesAndEvents updates_and_events;
+  updates_and_events.updates.resize(1);
+  updates_and_events.updates[0].has_tree_data = true;
+  updates_and_events.updates[0].tree_data = base_tree_data;
+  updates_and_events.updates[0].tree_data.sel_anchor_object_id = text_field.id;
+  updates_and_events.updates[0].tree_data.sel_anchor_offset = sel_offset;
+  updates_and_events.updates[0].tree_data.sel_focus_object_id = text_field.id;
+  updates_and_events.updates[0].tree_data.sel_focus_offset = sel_offset;
+  if (new_value.has_value()) {
+    ui::AXNodeData updated_text_field = text_field;
+    updated_text_field.SetValue(*new_value);
+    updates_and_events.updates[0].nodes = {updated_text_field};
+  }
+  if (include_end_of_test) {
+    updates_and_events.events.emplace_back(1, ax::mojom::Event::kEndOfTest);
+  }
+  return updates_and_events;
+}
+
+}  // namespace
+
+// Verifies that when `kAccessibilityDeferDocumentSelectionChanged` is enabled
+// (default), `HandleEditableTextChanged()` fires before
+// `HandleTextSelectionChanged()`, and both fire before
+// `HandleEndOfTestSignal()` when present in the same batch.
+TEST_F(BrowserAccessibilityAndroidTest,
+       TestTextChangedFiresBeforeSelectionChangedAndEndOfTest) {
+  testing::NiceMock<MockEventOrderWebContentsAccessibility> text_wcax;
+  ui::TestAXPlatformTreeManagerDelegate delegate;
+  delegate.SetWebContentsAccessibility(&text_wcax);
+
+  ui::AXNodeData text_field;
+  std::unique_ptr<ui::BrowserAccessibilityManager> manager(
+      BrowserAccessibilityManagerAndroid::Create(
+          MakeTextFieldInitialUpdate(text_field, /*initially_focused=*/true),
+          node_id_delegate_, &delegate));
+  ASSERT_NE(nullptr, manager.get());
+
+  auto* text_node = static_cast<BrowserAccessibilityAndroid*>(
+      manager->GetFromID(text_field.id));
+  ASSERT_NE(nullptr, text_node);
+  int32_t text_uid = text_node->GetUniqueId();
+
+  // Batch 1: Text + selection + `kEndOfTest` in the same update ->
+  // `HandleEditableTextChanged`, then `HandleTextSelectionChanged`, then
+  // `HandleEndOfTestSignal`.
+  {
+    testing::InSequence seq;
+    EXPECT_CALL(text_wcax, HandleEditableTextChanged(text_uid, testing::_))
+        .Times(1);
+    EXPECT_CALL(text_wcax, HandleTextSelectionChanged(text_uid)).Times(1);
+    EXPECT_CALL(text_wcax, HandleEndOfTestSignal()).Times(1);
+
+    ui::AXUpdatesAndEvents updates_and_events = MakeTextAndSelectionUpdates(
+        manager->GetTreeData(), text_field, "ab", /*sel_offset=*/2,
+        /*include_end_of_test=*/true);
+    manager->OnAccessibilityEvents(updates_and_events);
+    testing::Mock::VerifyAndClearExpectations(&text_wcax);
+  }
+
+  // Batch 2: Selection-only update without `kEndOfTest` ->
+  // `FinalizeAccessibilityEvents()` flushes `HandleTextSelectionChanged()`.
+  {
+    EXPECT_CALL(text_wcax, HandleEditableTextChanged(testing::_, testing::_))
+        .Times(0);
+    EXPECT_CALL(text_wcax, HandleTextSelectionChanged(text_uid)).Times(1);
+
+    ui::AXUpdatesAndEvents updates_and_events = MakeTextAndSelectionUpdates(
+        manager->GetTreeData(), text_field, std::nullopt, /*sel_offset=*/1,
+        /*include_end_of_test=*/false);
+    manager->OnAccessibilityEvents(updates_and_events);
+    testing::Mock::VerifyAndClearExpectations(&text_wcax);
+  }
+}
+
+// Verifies that disabling `kAccessibilityDeferDocumentSelectionChanged`
+// preserves the legacy `HandleTextSelectionChanged()`-before-
+// `HandleEditableTextChanged()` ordering.
+TEST_F(BrowserAccessibilityAndroidTest,
+       TestTextChangedBeforeSelectionChangedKillSwitchDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kAccessibilityDeferDocumentSelectionChanged);
+
+  testing::NiceMock<MockEventOrderWebContentsAccessibility> text_wcax;
+  ui::TestAXPlatformTreeManagerDelegate delegate;
+  delegate.SetWebContentsAccessibility(&text_wcax);
+
+  ui::AXNodeData text_field;
+  std::unique_ptr<ui::BrowserAccessibilityManager> manager(
+      BrowserAccessibilityManagerAndroid::Create(
+          MakeTextFieldInitialUpdate(text_field, /*initially_focused=*/true),
+          node_id_delegate_, &delegate));
+  ASSERT_NE(nullptr, manager.get());
+
+  auto* text_node = static_cast<BrowserAccessibilityAndroid*>(
+      manager->GetFromID(text_field.id));
+  ASSERT_NE(nullptr, text_node);
+  int32_t text_uid = text_node->GetUniqueId();
+
+  testing::InSequence seq;
+  EXPECT_CALL(text_wcax, HandleTextSelectionChanged(text_uid)).Times(1);
+  EXPECT_CALL(text_wcax, HandleEditableTextChanged(text_uid, testing::_))
+      .Times(1);
+  EXPECT_CALL(text_wcax, HandleEndOfTestSignal()).Times(1);
+
+  ui::AXUpdatesAndEvents updates_and_events = MakeTextAndSelectionUpdates(
+      manager->GetTreeData(), text_field, "ab", /*sel_offset=*/2,
+      /*include_end_of_test=*/true);
+  manager->OnAccessibilityEvents(updates_and_events);
+  testing::Mock::VerifyAndClearExpectations(&text_wcax);
+}
+
+// Verifies that when `kAccessibilityDeferDocumentSelectionChanged` is enabled,
+// a focus change and selection change in the same update batch emit
+// `HandleFocusChanged()` before `HandleTextSelectionChanged()`.
+TEST_F(BrowserAccessibilityAndroidTest,
+       TestFocusChangedFiresBeforeSelectionChanged) {
+  class FocusedTestDelegate : public ui::TestAXPlatformTreeManagerDelegate {
+   public:
+    bool AccessibilityViewHasFocus() override { return true; }
+  };
+
+  testing::NiceMock<MockEventOrderWebContentsAccessibility> text_wcax;
+  FocusedTestDelegate focused_delegate;
+  focused_delegate.SetWebContentsAccessibility(&text_wcax);
+
+  ui::AXNodeData text_field;
+  std::unique_ptr<ui::BrowserAccessibilityManager> manager(
+      BrowserAccessibilityManagerAndroid::Create(
+          MakeTextFieldInitialUpdate(text_field, /*initially_focused=*/false),
+          node_id_delegate_, &focused_delegate));
+  ASSERT_NE(nullptr, manager.get());
+
+  auto* text_node = static_cast<BrowserAccessibilityAndroid*>(
+      manager->GetFromID(text_field.id));
+  ASSERT_NE(nullptr, text_node);
+  int32_t text_uid = text_node->GetUniqueId();
+
+  testing::InSequence seq;
+  EXPECT_CALL(text_wcax, HandleFocusChanged(text_uid, false)).Times(1);
+  EXPECT_CALL(text_wcax, HandleTextSelectionChanged(text_uid)).Times(1);
+
+  ui::AXUpdatesAndEvents updates_and_events = MakeTextAndSelectionUpdates(
+      manager->GetTreeData(), text_field, std::nullopt, /*sel_offset=*/1,
+      /*include_end_of_test=*/false);
+  updates_and_events.updates[0].tree_data.focus_id = text_field.id;
+  manager->OnAccessibilityEvents(updates_and_events);
+  testing::Mock::VerifyAndClearExpectations(&text_wcax);
+}
+
+// Verifies that combobox active-descendant suppression still suppresses text
+// and selection events when `kAccessibilityDeferDocumentSelectionChanged` is
+// disabled, exercising the `event_generator()` fallback loop in
+// `IsComboBoxWithActiveDescendantChange()`.
+TEST_F(BrowserAccessibilityAndroidTest,
+       TestComboBoxActiveDescendantSuppressesSelectionWhenDeferDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kAccessibilityDeferDocumentSelectionChanged);
+
+  testing::NiceMock<MockEventOrderWebContentsAccessibility> combobox_wcax;
+  ui::TestAXPlatformTreeManagerDelegate delegate;
+  delegate.SetWebContentsAccessibility(&combobox_wcax);
+
+  ui::AXNodeData option1;
+  option1.id = 4;
+  option1.role = ax::mojom::Role::kListBoxOption;
+  option1.SetName("Alabama");
+
+  ui::AXNodeData option2;
+  option2.id = 5;
+  option2.role = ax::mojom::Role::kListBoxOption;
+  option2.SetName("Alaska");
+
+  ui::AXNodeData listbox;
+  listbox.id = 3;
+  listbox.role = ax::mojom::Role::kListBox;
+  listbox.child_ids = {option1.id, option2.id};
+
+  ui::AXNodeData combobox;
+  combobox.id = 2;
+  combobox.role = ax::mojom::Role::kTextFieldWithComboBox;
+  combobox.AddState(ax::mojom::State::kEditable);
+  combobox.AddState(ax::mojom::State::kFocusable);
+  combobox.AddState(ax::mojom::State::kExpanded);
+  combobox.SetValue("Alabama");
+  combobox.AddIntAttribute(ax::mojom::IntAttribute::kActivedescendantId,
+                           option1.id);
+
+  ui::AXNodeData root;
+  root.id = 1;
+  root.role = ax::mojom::Role::kRootWebArea;
+  root.child_ids = {combobox.id, listbox.id};
+
+  ui::AXTreeUpdate initial_update =
+      MakeAXTreeUpdateForTesting(root, combobox, listbox, option1, option2);
+  initial_update.has_tree_data = true;
+  initial_update.tree_data.focus_id = combobox.id;
+  initial_update.tree_data.sel_anchor_object_id = combobox.id;
+  initial_update.tree_data.sel_anchor_offset = 7;
+  initial_update.tree_data.sel_focus_object_id = combobox.id;
+  initial_update.tree_data.sel_focus_offset = 7;
+
+  std::unique_ptr<ui::BrowserAccessibilityManager> manager(
+      BrowserAccessibilityManagerAndroid::Create(initial_update,
+                                                 node_id_delegate_, &delegate));
+  ASSERT_NE(nullptr, manager.get());
+  auto* combobox_node = static_cast<BrowserAccessibilityAndroid*>(
+      manager->GetFromID(combobox.id));
+  ASSERT_NE(nullptr, combobox_node);
+  int32_t combobox_uid = combobox_node->GetUniqueId();
+
+  EXPECT_CALL(combobox_wcax, HandleActiveDescendantChanged(combobox_uid))
+      .Times(1);
+  EXPECT_CALL(combobox_wcax,
+              HandleEditableTextChanged(combobox_uid, testing::_))
+      .Times(0);
+  EXPECT_CALL(combobox_wcax, HandleTextSelectionChanged(combobox_uid)).Times(0);
+
+  ui::AXNodeData updated_combobox = combobox;
+  updated_combobox.SetValue("Alaska");
+  updated_combobox.AddIntAttribute(ax::mojom::IntAttribute::kActivedescendantId,
+                                   option2.id);
+
+  ui::AXUpdatesAndEvents updates_and_events;
+  updates_and_events.updates.resize(1);
+  updates_and_events.updates[0].has_tree_data = true;
+  updates_and_events.updates[0].tree_data = manager->GetTreeData();
+  updates_and_events.updates[0].tree_data.sel_anchor_offset = 6;
+  updates_and_events.updates[0].tree_data.sel_focus_offset = 6;
+  updates_and_events.updates[0].nodes = {updated_combobox};
+  manager->OnAccessibilityEvents(updates_and_events);
+  testing::Mock::VerifyAndClearExpectations(&combobox_wcax);
 }
 
 }  // namespace content

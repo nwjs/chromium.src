@@ -16,11 +16,12 @@
 #import "base/memory/raw_ptr.h"
 #import "base/memory/weak_ptr.h"
 #import "base/sequence_checker.h"
+#import "base/time/time.h"
 #import "components/ttc/app/public/error_codes.h"
+#import "components/ttc/app/public/page_context_types.h"
 #import "components/ttc/app/public/tool_types.h"
 #import "components/ttc/app/ttc_backend.h"
 #import "ios/public/provider/chrome/browser/intelligence/ttc_api.h"
-#import "url/gurl.h"
 
 // Backend implementation managing bidirectional streaming with a live model
 // over WebSockets using Apple's native `NSURLSessionWebSocketTask`.
@@ -46,11 +47,10 @@ class TtcWebSocketBackend : public ttc::TtcBackend {
       const std::vector<ttc::ToolDefinition>& tools) override;
   void SendAudioChunk(base::span<const int16_t> audio_data) override;
   void SendTextInput(const std::string& text) override;
-  void SendContextUpdate(
-      const GURL& url,
-      const std::string& title,
-      const optimization_guide::proto::AnnotatedPageContent& apc) override;
-  void ReportPlaybackStatus(int64_t last_played_sequence_number) override;
+  void SendContextUpdate(ttc::PageContextUpdate update) override;
+  void ReportPlaybackStatus(base::TimeDelta playback_progress,
+                            bool playback_complete,
+                            int64_t generation_id) override;
   void Close() override;
   bool is_transport_connected() const override;
 

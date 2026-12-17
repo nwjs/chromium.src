@@ -13,10 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import(
-    "//third_party/devtools-frontend/src/scripts/build/typescript/typescript.gni")
+import("//build/config/devtools.gni")
 import("../tools/build/bidi_module.gni")
 
+# Must be imported after //build/config/devtools.gni.
+import("//$devtools_root_location/scripts/build/typescript/typescript.gni")
 if (build_with_chromium) {
   devtools_protocol_declare_dts =
       "$target_gen_dir/devtools_protocol_declare.d.ts"
@@ -113,6 +114,7 @@ ts_library("protocol") {
     "protocol/ErrorResponse.ts",
     "protocol/cdp.ts",
     "protocol/chromium-bidi.ts",
+    "protocol/generated/goog.ts",
     "protocol/generated/webdriver-bidi-autofill.ts",
     "protocol/generated/webdriver-bidi-bluetooth.ts",
     "protocol/generated/webdriver-bidi-digital-credentials.ts",
@@ -129,6 +131,7 @@ ts_library("protocol") {
 ts_library("protocol_parser") {
   runs_in = "node"
   sources = [
+    "protocol-parser/generated/goog.ts",
     "protocol-parser/generated/webdriver-bidi-autofill.ts",
     "protocol-parser/generated/webdriver-bidi-bluetooth.ts",
     "protocol-parser/generated/webdriver-bidi-digital-credentials.ts",
@@ -291,6 +294,7 @@ ts_library("bidi_mapper") {
     "bidiMapper/modules/script/SharedId.ts",
     "bidiMapper/modules/script/WindowRealm.ts",
     "bidiMapper/modules/script/WorkerRealm.ts",
+    "bidiMapper/modules/session/AclManager.ts",
     "bidiMapper/modules/session/EventManager.ts",
     "bidiMapper/modules/session/SessionProcessor.ts",
     "bidiMapper/modules/session/SubscriptionManager.ts",
@@ -320,7 +324,7 @@ ts_library("bidi_tab") {
     "bidiTab/BidiParser.ts",
     "bidiTab/Transport.ts",
     "bidiTab/bidiTab.ts",
-    "bidiTab/mapperTabPage.ts",
+    "bidiTab/logger.ts",
   ]
   deps = [ ":bidi_mapper_sources" ]
   ts_deps = [ ":bidi_mapper" ]
@@ -343,6 +347,7 @@ ts_library("unit_tests") {
   testonly = true
   runs_in = "node"
   sources = [
+    "bidiMapper/BidiServer.test.ts",
     "bidiMapper/modules/autofill/AutofillProcessor.test.ts",
     "bidiMapper/modules/browser/BrowserProcessot.test.ts",
     "bidiMapper/modules/browser/ContextConfigStorage.test.ts",
@@ -358,13 +363,17 @@ ts_library("unit_tests") {
     "bidiMapper/modules/network/NetworkRequest.test.ts",
     "bidiMapper/modules/network/NetworkStorage.test.ts",
     "bidiMapper/modules/network/NetworkUtils.test.ts",
+    "bidiMapper/modules/script/PreloadScript.test.ts",
     "bidiMapper/modules/script/PreloadScriptStorage.test.ts",
     "bidiMapper/modules/script/SharedId.test.ts",
+    "bidiMapper/modules/session/AclManager.test.ts",
     "bidiMapper/modules/session/EventManager.test.ts",
+    "bidiMapper/modules/session/SessionProcessor.test.ts",
     "bidiMapper/modules/session/SubscriptionManager.test.ts",
     "bidiMapper/modules/session/events.test.ts",
     "bidiMapper/modules/storage/StorageProcessor.test.ts",
     "bidiMapper/modules/webExtension/WebExtensionProcessor.test.ts",
+    "bidiTab/logger.test.ts",
     "cdp/CdpClient.test.ts",
     "cdp/CdpConnection.test.ts",
     "protocol-parser/protocol-parser.test.ts",

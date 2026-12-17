@@ -230,6 +230,8 @@ ResourceRequest::TrustedParams& ResourceRequest::TrustedParams::operator=(
   response_body_stream = other.response_body_stream;
   expected_response_headers_for_synthetic_response =
       other.expected_response_headers_for_synthetic_response;
+  is_storage_access_potentially_allowed =
+      other.is_storage_access_potentially_allowed;
   return *this;
 }
 
@@ -253,7 +255,9 @@ bool ResourceRequest::TrustedParams::EqualsForTesting(
          // comparison of the refptrs themselves.
          (!!response_body_stream == !!other.response_body_stream) &&
          expected_response_headers_for_synthetic_response ==
-             other.expected_response_headers_for_synthetic_response;
+             other.expected_response_headers_for_synthetic_response &&
+         is_storage_access_potentially_allowed ==
+             other.is_storage_access_potentially_allowed;
 }
 
 ResourceRequest::WebBundleTokenParams::WebBundleTokenParams() = default;
@@ -333,6 +337,7 @@ bool ResourceRequest::EqualsForTesting(const ResourceRequest& request) const {
          headers.ToString() == request.headers.ToString() &&
          cors_exempt_headers.ToString() ==
              request.cors_exempt_headers.ToString() &&
+         content_user_agent == request.content_user_agent &&
          load_flags == request.load_flags &&
          resource_type == request.resource_type &&
          priority == request.priority &&
@@ -360,7 +365,6 @@ bool ResourceRequest::EqualsForTesting(const ResourceRequest& request) const {
          is_reload_navigation == request.is_reload_navigation &&
          previews_state == request.previews_state &&
          upgrade_if_insecure == request.upgrade_if_insecure &&
-         is_revalidating == request.is_revalidating &&
          revalidation_etag == request.revalidation_etag &&
          revalidation_last_modified == request.revalidation_last_modified &&
          throttling_profile_id == request.throttling_profile_id &&
@@ -398,6 +402,11 @@ bool ResourceRequest::SavesCookies() const {
          !(load_flags & net::LOAD_DO_NOT_SAVE_COOKIES);
 }
 
+bool ResourceRequest::IsRevalidating() const {
+  return revalidation_etag.has_value() ||
+         revalidation_last_modified.has_value();
+}
+
 void ResourceRequest::UpdateOnRedirect(const net::RedirectInfo& redirect_info) {
   url = redirect_info.new_url;
   method = redirect_info.new_method;
@@ -408,7 +417,7 @@ void ResourceRequest::UpdateOnRedirect(const net::RedirectInfo& redirect_info) {
   if (trusted_params) {
     trusted_params->isolation_info =
         trusted_params->isolation_info.CreateForRedirect(
-            url::Origin::Create(url));
+            url::Origin::Create(url), update_first_party_url_on_redirect);
   }
 }
 

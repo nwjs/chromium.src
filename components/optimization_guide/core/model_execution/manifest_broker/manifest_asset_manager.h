@@ -5,28 +5,28 @@
 #ifndef COMPONENTS_OPTIMIZATION_GUIDE_CORE_MODEL_EXECUTION_MANIFEST_BROKER_MANIFEST_ASSET_MANAGER_H_
 #define COMPONENTS_OPTIMIZATION_GUIDE_CORE_MODEL_EXECUTION_MANIFEST_BROKER_MANIFEST_ASSET_MANAGER_H_
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
-#include "base/byte_size.h"
-#include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/files/file_path.h"
-#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
+#include "base/observer_list.h"
 #include "base/scoped_observation.h"
 #include "base/sequence_checker.h"
 #include "base/thread_annotations.h"
 #include "base/time/time.h"
-#include "base/values.h"
 #include "base/version.h"
 #include "components/component_updater/component_updater_service.h"
 #include "components/optimization_guide/core/model_execution/component_download_observer.h"
+#include "components/optimization_guide/core/model_execution/manifest_broker/asset_ledger.h"
 #include "components/optimization_guide/core/model_execution/manifest_broker/asset_priorities.h"
 #include "components/optimization_guide/core/model_execution/manifest_broker/disk_space_status.h"
 #include "components/optimization_guide/core/model_execution/manifest_broker/manifest.h"
@@ -35,10 +35,12 @@
 #include "components/optimization_guide/core/model_execution/manifest_broker/manifest_solution_factory.h"
 #include "components/optimization_guide/core/model_execution/on_device_capability.h"
 #include "components/optimization_guide/core/model_execution/on_device_model_download_progress_manager.h"
+#include "components/optimization_guide/core/model_execution/on_device_model_names.h"
 #include "components/optimization_guide/core/model_execution/usage_tracker.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/proto/manifest.pb.h"
 #include "components/prefs/pref_change_registrar.h"
+#include "components/update_client/update_client_errors.h"
 
 class PrefService;
 
@@ -60,13 +62,48 @@ class UsageTracker;
 class ManifestAssetManager : public UsageTracker::Observer,
                              public ManifestAssetManagerDelegate::AssetManager {
  public:
+  // Mode in which a newly registered on-device model component initiates or
+  // awaits downloading in `UpdateRegistrations()`.
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  // LINT.IfChange(OnDeviceModelRegistrationMode)
+  enum class RegistrationMode {
+    kForegroundOnDemand = 0,
+    kDeferredMeteredConnection = 1,
+    kPassiveBackground = 2,
+    kMaxValue = kPassiveBackground,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/optimization/enums.xml:OnDeviceModelRegistrationMode)
+
+  // Outcome of a component update attempt for an on-device model asset.
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  // LINT.IfChange(OnDeviceModelUpdateAttemptOutcome)
+  enum class UpdateAttemptOutcome {
+    kSucceeded = 0,
+    kUpToDate = 1,
+    kDiskFull = 2,
+    kCancelled = 3,
+    kPolicyOrMeteredSkipped = 4,
+    kCleanInstallDirFailed = 5,
+    kDownloadError = 6,
+    kUnpackError = 7,
+    kInstallError = 8,
+    kUpdateCheckError = 9,
+    kServiceError = 10,
+    kMaxValue = kServiceError,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/optimization/enums.xml:OnDeviceModelUpdateAttemptOutcome)
+
   // Constructs a ManifestAssetManager, and begins provide assets to the given
-  // `factory`.
-  explicit ManifestAssetManager(
+  // `factory`. `model_observers` (and other referenced objects) are retained
+  // and must outlive `ManifestAssetManager`.
+  ManifestAssetManager(
       PrefService& local_state,
       UsageTracker& usage_tracker,
       ManifestAssetManagerDelegate& delegate,
       component_updater::ComponentUpdateService* component_update_service,
+      base::ObserverList<OnDeviceModelControl::Observer>& model_observers,
       std::unique_ptr<ManifestSolutionFactory> factory);
   ~ManifestAssetManager() override;
 
@@ -103,9 +140,15 @@ class ManifestAssetManager : public UsageTracker::Observer,
   std::vector<std::pair<mojom::BrokerModelInfoPtr, base::FilePath>>
   GetBrokerModels() const;
 
-  // Returns installed base models and their install directories.
-  std::vector<std::pair<OnDeviceBaseModel, base::FilePath>>
-  GetInstalledBaseModels() const;
+  // Returns base models in the manifest and their install directories (empty
+  // if not `kReady`).
+  std::vector<std::pair<OnDeviceModelControl::ModelInfo, base::FilePath>>
+  GetBaseModels() const;
+
+  // Returns the ledger-tracked installation status for `base_model`.
+  static OnDeviceModelControl::ModelInstallState GetModelInstallState(
+      const PrefService& local_state,
+      OnDeviceBaseModel base_model);
 
   // ManifestAssetManagerDelegate::AssetManager:
   void OnAssetReady(const std::string& public_key,
@@ -115,6 +158,13 @@ class ManifestAssetManager : public UsageTracker::Observer,
   void InstallerRegistered(const std::string& public_key,
                            const std::string& version,
                            bool is_already_installed) override;
+  void OnUpdateRequestComplete(const std::string& public_key,
+                               update_client::Error error) override;
+  void OnMeteredConnectionChanged() override;
+  void OnAssetUpdateEvent(const std::string& public_key,
+                          update_client::ComponentState state,
+                          update_client::ErrorCategory error_category,
+                          int error_code) override;
 
   // Recomputes asset priorities from the current manifest and usage tracker,
   // then updates component registrations.
@@ -124,115 +174,19 @@ class ManifestAssetManager : public UsageTracker::Observer,
   // registrations.
   void UninstallAllAssets();
 
+  // Requests installation for all use cases requiring the base model asset
+  // identified by `base_model` and recomputes asset priorities. No-op unless
+  // the model is currently in `kDownloadable` status.
+  void InstallCapability(OnDeviceBaseModel base_model);
+
   // Requests uninstall for all use cases requiring the base model asset
-  // identified by `model_asset_id` and recomputes asset priorities.
-  void UninstallCapability(const Manifest::AssetId& model_asset_id);
+  // identified by `base_model` and recomputes asset priorities. No-op unless
+  // the model is currently in `kReady` status.
+  void UninstallCapability(OnDeviceBaseModel base_model);
 
  private:
-  enum class ComponentState {
-    // Asset is not registered with the component updater.
-    kNotRegistered,
-    // Delegate->RegisterOnDemandComponent called, waiting for callback.
-    kRegistering,
-    // Component registered, sitting idle.
-    kRegistered,
-    // Delegate->RequestUpdate called, actively downloading.
-    kOnDemandDownloading,
-    // Component is fully downloaded and verified.
-    kReady,
-    // Delegate->Uninstall called, waiting for completion.
-    kUninstalling,
-  };
-
-  // Current state of a component.
-  struct ComponentContext {
-    ComponentContext();
-    ~ComponentContext();
-    ComponentContext(const ComponentContext&);
-    ComponentContext& operator=(const ComponentContext&);
-
-    // Prefs deserialization
-    static ComponentContext FromValue(const base::DictValue& value);
-    base::DictValue ToValue() const;
-
-    // Whether there is data on disk to uninstall.
-    bool NeedsCleanup() const;
-    // Returns an AssetState for whether we have the target_version.
-    ManifestSolutionFactory::AssetState AsAssetState(
-        const std::string& target_version) const;
-
-    std::string asset_id() const { return asset_id_; }
-    std::string requested_version() const { return requested_version_; }
-    ComponentState state() const { return state_; }
-    std::optional<base::FilePath> install_dir() const { return install_dir_; }
-
-    mojom::BrokerAssetState ToBrokerAssetState() const;
-    mojom::BrokerAssetInfoPtr ToBrokerAssetInfo(
-        const proto::OnDemandComponent* target) const;
-
-    // Sets the ID used in the current manifest for this asset.
-    void SetAssetId(const std::string& asset_id);
-
-    // ComponentState transitions methods:
-    // Resets the context after the component was uninstalled, whether by this
-    // manager or by something else (e.g. the component updater unregistered
-    // it). A registration in flight is left to complete.
-    void SetUninstallComplete();
-    void SetRegistering(const std::string& target_version);
-    void SetRegistered();
-    void SetOnDemandDownloading();
-    void SetReadySoon();
-    void SetReady(const base::FilePath& install_dir,
-                  const base::Version& version);
-    void SetUninstalling();
-    void SetOrphaned(const std::optional<base::Version>& version);
-
-   private:
-    // Persistent state (saved to prefs)
-    std::string asset_id_;  // Associated asset ID from manifest.
-    std::string requested_version_;
-
-    // Transient state (in memory)
-    ComponentState state_ = ComponentState::kNotRegistered;
-    std::optional<base::FilePath> install_dir_;
-    std::optional<base::Version> version_;
-  };
-
-  // A ledger that handles saving and loading persistent component contexts to
-  // prefs.
-  class AssetLedger {
-   public:
-    explicit AssetLedger(PrefService& local_state);
-    ~AssetLedger();
-
-    // Loads all persistent contexts from prefs, used in initialization.
-    void Load();
-
-    const base::flat_map<std::string, ComponentContext>& contexts() const {
-      return component_contexts_;
-    }
-
-    base::flat_map<std::string, ComponentContext>& GetMutableContexts() {
-      return component_contexts_;
-    }
-
-    const ComponentContext* GetContext(const std::string& public_key) const;
-    ComponentContext* GetContext(const std::string& public_key);
-    ComponentContext* GetOrCreateContext(const std::string& public_key);
-
-    // Flush the contexts for the given public keys to prefs.
-    void SaveContexts(const std::vector<std::string>& public_keys);
-    // Removes the context for the given public key from the in memory map and
-    // prefs.
-    void RemoveContext(const std::string& public_key);
-
-   private:
-    ComponentContext* GetContextImpl(const std::string& public_key,
-                                     bool create_if_missing);
-
-    raw_ref<PrefService> local_state_;
-    base::flat_map<std::string, ComponentContext> component_contexts_;
-  };
+  using ComponentState = AssetLedger::ComponentState;
+  using ComponentContext = AssetLedger::ComponentContext;
 
   struct UseCaseProgressManager {
     base::flat_set<std::string> component_ids;
@@ -262,9 +216,16 @@ class ManifestAssetManager : public UsageTracker::Observer,
   // `UpdateRegistrations()`.
   void OnDiskSpaceEvaluated();
 
+  // Records staging directory free disk space for a to-be-installed
+  // foundational base model when registration completes.
+  void MaybeRecordDemandedInstallStagingFreeDiskSpace(
+      const ComponentContext& context,
+      const proto::OnDemandComponent* component,
+      const std::string& version,
+      bool is_already_installed) const;
+
   // Policy predicates governing component installation, retention, and
   // foreground updates.
-  bool CanSupportProactiveDownload() const;
   // Assuming the component is already registered for (or has installed) the
   // target version, returns whether it should be retained rather than evicted.
   bool ShouldRetain(const ComponentContext& context) const;
@@ -272,12 +233,16 @@ class ManifestAssetManager : public UsageTracker::Observer,
   bool ShouldInstallOrRetain(const ComponentContext& context,
                              const proto::OnDemandComponent* component) const;
   bool ShouldRequestForegroundDownload(const ComponentContext& context) const;
+  bool AnyAssetIsUserBlockingAndNotReady() const;
 
   bool IsEvictionEnabled() const;
 
+  void RecordRegistrationMode(const std::string& asset_id,
+                              RegistrationMode mode) const;
   void RecordEvictableAssetsCount() const;
-  void RecordUninstallReason(const ComponentContext& context,
-                             const proto::OnDemandComponent* component) const;
+  Manifest::UninstallReason RecordUninstallReason(
+      const ComponentContext& context,
+      const proto::OnDemandComponent* component) const;
 
   // Updates each component to move towards it's intended state.
   // May defer actions due to pending operations, like disk space evaluation
@@ -292,10 +257,16 @@ class ManifestAssetManager : public UsageTracker::Observer,
   void NotifyFactory(const std::string& public_key,
                      const ComponentContext& context);
 
+  OnDeviceModelControl::ModelStatus ComputeModelStatus(
+      const ComponentContext* context,
+      const proto::OnDemandComponent& component) const;
+
   const raw_ref<PrefService> local_state_;
   const raw_ref<UsageTracker> usage_tracker_;
   const raw_ref<ManifestAssetManagerDelegate> delegate_;
   raw_ptr<component_updater::ComponentUpdateService> component_update_service_;
+  const raw_ref<base::ObserverList<OnDeviceModelControl::Observer>>
+      model_observers_ GUARDED_BY_CONTEXT(sequence_checker_);
 
   // Tracks the state of all components known to the manager. Keyed by the
   // component public key hex and computed for the union of components in the

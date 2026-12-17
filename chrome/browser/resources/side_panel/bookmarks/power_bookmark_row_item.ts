@@ -76,7 +76,6 @@ export class PowerBookmarkRowItemElement extends CrLitElement {
         type: Boolean,
         notify: true,
       },
-      webuiRoundedIconsEnabled_: {type: Boolean},
     };
   }
 
@@ -108,7 +107,7 @@ export class PowerBookmarkRowItemElement extends CrLitElement {
   accessor isExpandable: boolean = false;
   accessor expanded: boolean = false;
 
-  protected accessor webuiRoundedIconsEnabled_: boolean =
+  protected readonly webuiRoundedIconsEnabled_: boolean =
       loadTimeData.getBoolean('webuiRoundedIconsEnabled');
   private bookmarksService_: PowerBookmarksService =
       PowerBookmarksService.getInstance();
@@ -163,7 +162,7 @@ export class PowerBookmarkRowItemElement extends CrLitElement {
     this.onRowClicked_(event);
   }
 
-  protected onRowClicked_(event: MouseEvent) {
+  private onRowClicked_(event: MouseEvent) {
     if (this.isRenamingItem_() || !this.bookmark || event.button === 2 ||
         this.hasActiveDrag) {
       return;

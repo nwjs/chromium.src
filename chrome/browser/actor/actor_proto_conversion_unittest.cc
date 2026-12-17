@@ -21,6 +21,7 @@
 #include "chrome/browser/actor/tools/password_manager/change_password/change_password_tool_request.h"
 #include "chrome/browser/actor/tools/script_tool_request.h"
 #include "chrome/browser/actor/tools/tab_management_tool_request.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/actor/tools/type_tool_request.h"
 #include "chrome/browser/actor/tools/wait_tool_request.h"
 #include "chrome/common/actor/action_result.h"
@@ -783,8 +784,8 @@ TEST_F(ActorProtoConversionTest, GetClientToolForRequest_NoCapability) {
   ReloadPageToolRequest reload_req(ActorSurfaceHandle::CreateForTesting());
   EXPECT_EQ(GetClientToolForRequest(reload_req),
             ClientTool(RuleMetadata::CAPABILITY_UNKNOWN));
-  EXPECT_FALSE(std::ranges::contains(
-      GetAllActorTools(), ClientTool(RuleMetadata::CAPABILITY_UNKNOWN)));
+  EXPECT_FALSE(GetAllActorTools().contains(
+      ClientTool(RuleMetadata::CAPABILITY_UNKNOWN)));
 }
 
 TEST_F(
@@ -1021,6 +1022,9 @@ TEST_F(ActorProtoConversionTest, ToScreenshotResult) {
             TabObservation::SCREENSHOT_ERROR);
   EXPECT_EQ(ToScreenshotResult(ScreenshotCaptureStatus::kEncodingError),
             TabObservation::SCREENSHOT_ERROR);
+  EXPECT_EQ(
+      ToScreenshotResult(ScreenshotCaptureStatus::kBlockedByEnterprisePolicy),
+      TabObservation::SCREENSHOT_ERROR);
 }
 
 TEST_F(ActorProtoConversionTest, BuildToolRequest_Navigate_WithTabId) {
@@ -1089,7 +1093,7 @@ TEST_F(ActorProtoConversionTest, BuildToolRequest_Navigate_MissingUrlFails) {
 }
 
 TEST_F(ActorProtoConversionTest, CopyExecuteJsResults_PopulatesProto) {
-  std::vector<ActionResultWithLatencyInfo> action_results;
+  std::vector<ToolResultWithLatencyInfo> action_results;
   base::TimeTicks now = base::TimeTicks::Now();
   mojom::ActionResultPtr result = MakeOkResult();
   result->execute_js_response =
@@ -1112,7 +1116,7 @@ TEST_F(ActorProtoConversionTest, CopyExecuteJsResults_PopulatesProto) {
 
 TEST_F(ActorProtoConversionTest,
        CopyExecuteJsResults_CopiesConsoleLogsOnSuccess) {
-  std::vector<ActionResultWithLatencyInfo> action_results;
+  std::vector<ToolResultWithLatencyInfo> action_results;
   base::TimeTicks now = base::TimeTicks::Now();
   mojom::ActionResultPtr result = MakeOkResult();
   result->execute_js_response = mojom::ExecuteJsResponse::New(
@@ -1135,7 +1139,7 @@ TEST_F(ActorProtoConversionTest,
 }
 
 TEST_F(ActorProtoConversionTest, CopyExecuteJsResults_KeepsJsErrorMessage) {
-  std::vector<ActionResultWithLatencyInfo> action_results;
+  std::vector<ToolResultWithLatencyInfo> action_results;
   base::TimeTicks now = base::TimeTicks::Now();
   mojom::ActionResultPtr result =
       MakeResult(mojom::ActionResultCode::kExecuteJsScriptFailed,
@@ -1160,7 +1164,7 @@ TEST_F(ActorProtoConversionTest, CopyExecuteJsResults_KeepsJsErrorMessage) {
 
 TEST_F(ActorProtoConversionTest,
        CopyExecuteJsResults_CopiesConsoleLogsWithJsError) {
-  std::vector<ActionResultWithLatencyInfo> action_results;
+  std::vector<ToolResultWithLatencyInfo> action_results;
   base::TimeTicks now = base::TimeTicks::Now();
   mojom::ActionResultPtr result =
       MakeResult(mojom::ActionResultCode::kExecuteJsScriptFailed,
@@ -1187,7 +1191,7 @@ TEST_F(ActorProtoConversionTest,
 
 TEST_F(ActorProtoConversionTest,
        CopyExecuteJsResults_CopiesConsoleLogsOnFailureWithoutJsError) {
-  std::vector<ActionResultWithLatencyInfo> action_results;
+  std::vector<ToolResultWithLatencyInfo> action_results;
   base::TimeTicks now = base::TimeTicks::Now();
   mojom::ActionResultPtr result =
       MakeResult(mojom::ActionResultCode::kExecuteJsTimeout,
@@ -1217,7 +1221,7 @@ TEST_F(ActorProtoConversionTest,
 // response.
 TEST_F(ActorProtoConversionTest,
        CopyExecuteJsResults_IgnoresFailuresWithoutJsErrorOrConsoleLogs) {
-  std::vector<ActionResultWithLatencyInfo> action_results;
+  std::vector<ToolResultWithLatencyInfo> action_results;
   base::TimeTicks now = base::TimeTicks::Now();
   mojom::ActionResultPtr result =
       MakeResult(mojom::ActionResultCode::kExecuteJsScriptFailed,
@@ -1242,7 +1246,7 @@ TEST_F(ActorProtoConversionTest,
 }
 
 TEST_F(ActorProtoConversionTest, CopyExecuteJsResults_IndexesByAction) {
-  std::vector<ActionResultWithLatencyInfo> action_results;
+  std::vector<ToolResultWithLatencyInfo> action_results;
   base::TimeTicks now = base::TimeTicks::Now();
   // An action that isn't ExecuteJs, followed by three ExecuteJs actions.
   action_results.emplace_back(now, now, MakeOkResult());
@@ -1294,7 +1298,7 @@ TEST_F(ActorProtoConversionTest,
        CopyExecuteJsResults_PopulatesJavaScriptDialogs) {
   using ProtoDialog =
       optimization_guide::proto::ExecuteJsResult::JavaScriptDialog;
-  std::vector<ActionResultWithLatencyInfo> action_results;
+  std::vector<ToolResultWithLatencyInfo> action_results;
   base::TimeTicks now = base::TimeTicks::Now();
   mojom::ActionResultPtr result = MakeOkResult();
   result->execute_js_response =
@@ -1335,7 +1339,7 @@ TEST_F(ActorProtoConversionTest,
        CopyExecuteJsResults_PopulatesJavaScriptDialogsOnJsError) {
   using ProtoDialog =
       optimization_guide::proto::ExecuteJsResult::JavaScriptDialog;
-  std::vector<ActionResultWithLatencyInfo> action_results;
+  std::vector<ToolResultWithLatencyInfo> action_results;
   base::TimeTicks now = base::TimeTicks::Now();
   mojom::ActionResultPtr result =
       MakeResult(mojom::ActionResultCode::kExecuteJsScriptFailed,
@@ -1366,7 +1370,7 @@ TEST_F(ActorProtoConversionTest,
        CopyExecuteJsResults_PopulatesJavaScriptDialogsOnExecuteJsNavigated) {
   using ProtoDialog =
       optimization_guide::proto::ExecuteJsResult::JavaScriptDialog;
-  std::vector<ActionResultWithLatencyInfo> action_results;
+  std::vector<ToolResultWithLatencyInfo> action_results;
   base::TimeTicks now = base::TimeTicks::Now();
   mojom::ActionResultPtr result =
       MakeResult(mojom::ActionResultCode::kExecuteJsNavigated,
@@ -1396,7 +1400,7 @@ TEST_F(ActorProtoConversionTest,
        CopyExecuteJsResults_PopulatesJavaScriptDialogsOnExecuteJsTimeout) {
   using ProtoDialog =
       optimization_guide::proto::ExecuteJsResult::JavaScriptDialog;
-  std::vector<ActionResultWithLatencyInfo> action_results;
+  std::vector<ToolResultWithLatencyInfo> action_results;
   base::TimeTicks now = base::TimeTicks::Now();
   mojom::ActionResultPtr result =
       MakeResult(mojom::ActionResultCode::kExecuteJsTimeout,
@@ -1426,7 +1430,7 @@ TEST_F(ActorProtoConversionTest,
        CopyExecuteJsResults_PopulatesJavaScriptDialogsOnOtherExecuteJsErrors) {
   using ProtoDialog =
       optimization_guide::proto::ExecuteJsResult::JavaScriptDialog;
-  std::vector<ActionResultWithLatencyInfo> action_results;
+  std::vector<ToolResultWithLatencyInfo> action_results;
   base::TimeTicks now = base::TimeTicks::Now();
 
   mojom::ActionResultPtr external_failure =
@@ -1493,7 +1497,7 @@ TEST_F(ActorProtoConversionTest,
 
 TEST_F(ActorProtoConversionTest,
        CopyExecuteJsResults_IgnoresNonExecuteJsDialogs) {
-  std::vector<ActionResultWithLatencyInfo> action_results;
+  std::vector<ToolResultWithLatencyInfo> action_results;
   base::TimeTicks now = base::TimeTicks::Now();
   mojom::ActionResultPtr click_result = MakeOkResult();
   action_results.emplace_back(now, now, std::move(click_result),

@@ -8,7 +8,9 @@
 #include <optional>
 #include <utility>
 
+#include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/weak_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/string_util.h"
 #include "base/strings/string_view_util.h"
@@ -19,19 +21,26 @@
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "build/build_config.h"
 #include "chrome/browser/media/router/chrome_media_router_factory.h"
 #include "chrome/browser/optimization_guide/mock_optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
 #include "chrome/browser/readaloud/audio_generation/speech_synthesis_broker.h"
 #include "chrome/browser/readaloud/fake_audio_stream_factory.h"
+#include "chrome/browser/readaloud/read_aloud_blocklist.h"
 #include "chrome/browser/readaloud/read_aloud_service_factory.h"
 #include "chrome/browser/readaloud/read_aloud_voice_catalog.h"
 #include "chrome/browser/reader_mode/reader_mode_service_factory.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/common/readaloud/read_aloud_constants.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
+#include "components/feedback/feedback_constants.h"
+#include "components/feedback/feedback_uploader.h"
+#include "components/feedback/proto/extension.pb.h"
 #include "components/media_router/browser/test/mock_media_router.h"
 #include "components/optimization_guide/core/optimization_guide_proto_util.h"
 #include "components/optimization_guide/proto/features/read_aloud_generate_text.pb.h"
+#include "components/prefs/pref_service.h"
 #include "components/web_distiller/core/distiller_page.h"
 #include "components/web_distiller/core/fake_distiller_page.h"
 #include "components/web_distiller/core/proto/distilled_article.pb.h"
@@ -50,6 +59,7 @@
 #include "media/mojo/mojom/audio_output_stream.mojom.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "mojo/public/cpp/test_support/test_utils.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/accessibility/accessibility_features.h"
@@ -216,6 +226,8 @@ class FakePlaybackController
   void SetPlaybackMode(read_aloud::mojom::PlaybackMode mode) override {
     playback_mode_ = mode;
   }
+
+  void SetLanguageDetectionModel(base::File model_file) override {}
 
   void SetTextContent(
       std::vector<read_aloud::mojom::TextSegmentPtr> segments) override {
@@ -463,10 +475,48 @@ class FakePagePlayer : public content::MediaSessionPlayerObserver {
   int resume_count_ = 0;
 };
 
+class FakeFeedbackUploader : public feedback::FeedbackUploader {
+ public:
+  FakeFeedbackUploader()
+      : feedback::FeedbackUploader(
+            /*is_off_the_record=*/false,
+            /*state_path=*/{},
+            base::BindOnce(
+                []() -> scoped_refptr<network::SharedURLLoaderFactory> {
+                  return nullptr;
+                })) {}
+
+  const std::vector<userfeedback::ExtensionSubmit>& reports() const {
+    return reports_;
+  }
+  const userfeedback::ExtensionSubmit* last_report() const {
+    return reports_.empty() ? nullptr : &reports_.back();
+  }
+
+  // feedback::FeedbackUploader:
+  void QueueReport(std::unique_ptr<std::string> data,
+                   bool has_email,
+                   int product_id) override {
+    ASSERT_NE(data, nullptr);
+    userfeedback::ExtensionSubmit report;
+    ASSERT_TRUE(report.ParseFromString(*data));
+    reports_.push_back(std::move(report));
+  }
+  base::WeakPtr<FeedbackUploader> AsWeakPtr() override {
+    return weak_ptr_factory_.GetWeakPtr();
+  }
+
+ private:
+  std::vector<userfeedback::ExtensionSubmit> reports_;
+  base::WeakPtrFactory<FakeFeedbackUploader> weak_ptr_factory_{this};
+};
+
 }  // namespace
 
 class ReadAloudServiceTest : public ChromeRenderViewHostTestHarness {
  public:
+  using ChromeRenderViewHostTestHarness::ChromeRenderViewHostTestHarness;
+
   void SetUp() override {
     ChromeRenderViewHostTestHarness::SetUp();
     scoped_feature_list_.InitAndEnableFeature(features::kReadAloudNative);
@@ -490,7 +540,15 @@ class ReadAloudServiceTest : public ChromeRenderViewHostTestHarness {
                       &ReadAloudServiceTest::BindAudioStreamFactory,
                       base::Unretained(test)),
                   base::BindRepeating(&ReadAloudServiceTest::GetMediaSession,
-                                      base::Unretained(test)));
+                                      base::Unretained(test)),
+                  base::BindRepeating(
+                      [](ReadAloudServiceTest* test)
+                          -> feedback::FeedbackUploader* {
+                        return test->return_null_uploader_
+                                   ? nullptr
+                                   : &test->fake_uploader_;
+                      },
+                      base::Unretained(test)));
             },
             this));
   }
@@ -626,12 +684,12 @@ class ReadAloudServiceTest : public ChromeRenderViewHostTestHarness {
     return response;
   }
 
-  // Starts a kOverview session whose mocked MES call returns `response`.
-  // Returns the distiller delegate used to deliver the article.
+  // Starts a kOverview session on `url` whose mocked MES call returns
+  // `response`. Returns the distiller delegate used to deliver the article.
   web_distiller::ViewRequestDelegate* StartOverviewSession(
       const optimization_guide::proto::ReadAloudGenerateTextResponse& response =
-          OneTurnOverviewResponse()) {
-    const GURL url("https://www.example.com/article");
+          OneTurnOverviewResponse(),
+      const GURL& url = GURL("https://www.example.com/article")) {
     NavigateAndCommit(url);
     SetFakeController(std::make_unique<FakePlaybackController>());
 
@@ -664,6 +722,32 @@ class ReadAloudServiceTest : public ChromeRenderViewHostTestHarness {
     return view_delegate;
   }
 
+  const userfeedback::ExtensionSubmit* last_report() const {
+    return fake_uploader_.last_report();
+  }
+  size_t report_count() const { return fake_uploader_.reports().size(); }
+
+  std::string GetLastReportAiMetadata(std::string_view key) const {
+    const userfeedback::ExtensionSubmit* report = last_report();
+    if (!report) {
+      return "";
+    }
+    for (const userfeedback::ProductSpecificData& entry :
+         report->web_data().product_specific_data()) {
+      if (entry.key() == key) {
+        return entry.value();
+      }
+    }
+    return "";
+  }
+
+  void RunOverviewSession(
+      const GURL& url = GURL("https://www.example.com/article")) {
+    web_distiller::ViewRequestDelegate* delegate =
+        StartOverviewSession(OneTurnOverviewResponse(), url);
+    DeliverDistilledArticle(delegate);
+  }
+
   // Delivers a single-page distilled article, which in kOverview mode
   // triggers overview generation.
   void DeliverDistilledArticle(web_distiller::ViewRequestDelegate* delegate) {
@@ -681,10 +765,14 @@ class ReadAloudServiceTest : public ChromeRenderViewHostTestHarness {
     fake_controller()->FlushForTesting();
   }
 
+  void set_return_null_uploader(bool value) { return_null_uploader_ = value; }
+
  private:
   std::unique_ptr<FakePlaybackController> fake_controller_;
   FakeAudioStreamFactory fake_audio_stream_factory_;
   std::unique_ptr<content::MockMediaSession> mock_media_session_;
+  FakeFeedbackUploader fake_uploader_;
+  bool return_null_uploader_ = false;
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
@@ -1591,12 +1679,20 @@ TEST_F(ReadAloudServiceTest, PauseForwardedToUtility) {
 
 class ReadAloudServiceMediaSessionTest : public ReadAloudServiceTest {
  public:
+  ReadAloudServiceMediaSessionTest()
+      : ReadAloudServiceTest(
+            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
+
+#if BUILDFLAG(IS_ANDROID)
   void SetUp() override {
     ReadAloudServiceTest::SetUp();
-    // Grants audio focus without calling into the Android AudioManager.
+    // Grants audio focus without calling into the Android AudioManager. The
+    // feature only exists on Android; desktop grants focus through the
+    // in-process media session service without any override.
     audio_focus_feature_list_.InitAndDisableFeature(
         media::kRequestSystemAudioFocus);
   }
+#endif
 
   content::MediaSession* media_session() {
     return content::MediaSession::Get(web_contents());
@@ -1632,8 +1728,15 @@ class ReadAloudServiceMediaSessionTest : public ReadAloudServiceTest {
     run_loop.Run();
   }
 
+  void ReportProgress(base::TimeDelta elapsed, base::TimeDelta duration) {
+    fake_controller()->client()->OnPlaybackProgressChanged(elapsed, duration);
+    fake_controller()->FlushForTesting();
+  }
+
+#if BUILDFLAG(IS_ANDROID)
  private:
   base::test::ScopedFeatureList audio_focus_feature_list_;
+#endif
 };
 
 class ReadAloudServiceMediaSessionSuspendTest
@@ -1779,6 +1882,136 @@ TEST_F(ReadAloudServiceMediaSessionTest,
   fake_controller()->FlushForTesting();
   EXPECT_EQ(page_player.suspend_count(), 2);
   EXPECT_EQ(fake_controller()->pause_count(), 2);
+}
+
+TEST_F(ReadAloudServiceMediaSessionTest,
+       AudibleFrameAudioStateChangedPausesReadAloud) {
+  StartReadAloud();
+  EXPECT_EQ(fake_controller()->pause_count(), 0);
+
+  base::RunLoop run_loop;
+  fake_controller()->set_pause_callback(run_loop.QuitClosure());
+  service()->OnFrameAudioStateChanged(web_contents()->GetPrimaryMainFrame(),
+                                      /*audible=*/true);
+  run_loop.Run();
+
+  EXPECT_EQ(fake_controller()->pause_count(), 1);
+}
+
+TEST_F(ReadAloudServiceMediaSessionTest,
+       InaudibleFrameAudioStateChangedDoesNotPauseReadAloud) {
+  StartReadAloud();
+  EXPECT_EQ(fake_controller()->pause_count(), 0);
+
+  service()->OnFrameAudioStateChanged(web_contents()->GetPrimaryMainFrame(),
+                                      /*audible=*/false);
+  fake_controller()->FlushForTesting();
+
+  EXPECT_EQ(fake_controller()->pause_count(), 0);
+}
+
+TEST_F(ReadAloudServiceMediaSessionTest,
+       ResumeReadAloudStopsActivePageMediaAndPreventsDualResume) {
+  StartReadAloud();
+  FakePagePlayer page_player(web_contents());
+  ASSERT_TRUE(page_player.StartPlaying());
+
+  // Page audio becoming audible pauses Read Aloud.
+  base::RunLoop pause_loop;
+  fake_controller()->set_pause_callback(pause_loop.QuitClosure());
+  service()->OnFrameAudioStateChanged(web_contents()->GetPrimaryMainFrame(),
+                                      /*audible=*/true);
+  pause_loop.Run();
+
+  // Simulate utility player acknowledging the pause.
+  fake_controller()->client()->OnPlaybackStateChanged(
+      read_aloud::mojom::PlaybackState::kPaused);
+  fake_controller()->FlushForTesting();
+
+  EXPECT_EQ(fake_controller()->pause_count(), 1);
+  EXPECT_EQ(page_player.suspend_count(), 0);
+
+  // Now user resumes Read Aloud while page audio is still active.
+  // Resuming Read Aloud must stop and evict active page players.
+  service()->Play(web_contents());
+
+  EXPECT_EQ(page_player.suspend_count(), 1);
+  fake_controller()->FlushForTesting();
+  EXPECT_EQ(fake_controller()->play_count(), 2);
+
+  // Simulate resuming the MediaSession via UI (e.g. Bluetooth headset).
+  // Page player must not be resumed because it was cleared from the session.
+  media_session()->Resume(content::MediaSession::SuspendType::kUI);
+
+  EXPECT_EQ(page_player.resume_count(), 0);
+}
+
+TEST_F(ReadAloudServiceMediaSessionTest,
+       StartReadAloudStopsAlreadyPlayingPageMedia) {
+  NavigateAndCommit(GURL("https://www.example.com/article"));
+  SetFakeController(std::make_unique<FakePlaybackController>());
+
+  // Page media starts playing before Read Aloud has ever been initialized.
+  FakePagePlayer page_player(web_contents());
+  ASSERT_TRUE(page_player.StartPlaying());
+  EXPECT_EQ(page_player.suspend_count(), 0);
+
+  // Starting Read Aloud from idle must initialize the session and stop
+  // active page media immediately.
+  service()->Play(web_contents());
+
+  EXPECT_EQ(page_player.suspend_count(), 1);
+  fake_controller()->FlushForTesting();
+  EXPECT_EQ(fake_controller()->play_count(), 1);
+}
+
+TEST_F(ReadAloudServiceMediaSessionTest,
+       AudibleFrameAudioWhileAlreadyPausedDoesNotPauseAgain) {
+  StartReadAloud();
+  service()->Pause();
+  fake_controller()->FlushForTesting();
+  EXPECT_EQ(fake_controller()->pause_count(), 1);
+
+  // Subsequent audible frame audio while Read Aloud is already paused returns
+  // early and does not trigger redundant Pause() calls.
+  service()->OnFrameAudioStateChanged(web_contents()->GetPrimaryMainFrame(),
+                                      /*audible=*/true);
+  fake_controller()->FlushForTesting();
+
+  EXPECT_EQ(fake_controller()->pause_count(), 1);
+}
+
+TEST_F(ReadAloudServiceMediaSessionTest,
+       OverviewModeDefersStoppingPageMediaUntilOverviewGenerated) {
+  FakePagePlayer page_player(web_contents());
+  ASSERT_TRUE(page_player.StartPlaying());
+  EXPECT_EQ(page_player.suspend_count(), 0);
+
+  web_distiller::ViewRequestDelegate* view_delegate = StartOverviewSession();
+  ASSERT_NE(view_delegate, nullptr);
+
+  // Calling Play in overview mode while waiting for overview generation does
+  // not stop page media yet.
+  service()->Play(web_contents());
+  EXPECT_EQ(page_player.suspend_count(), 0);
+
+  // Once the overview is generated and delivered, page media is stopped and
+  // playback begins.
+  DeliverDistilledArticle(view_delegate);
+  EXPECT_EQ(page_player.suspend_count(), 1);
+  EXPECT_EQ(fake_controller()->play_count(), 1);
+}
+
+TEST_F(ReadAloudServiceMediaSessionTest,
+       RedundantPlayWhilePlayingDoesNotSuspendPageMedia) {
+  StartReadAloud();
+  FakePagePlayer page_player(web_contents());
+  ASSERT_TRUE(page_player.StartPlaying());
+
+  // Calling Play() while Read Aloud is already playing should be a no-op
+  // and must not suspend page media.
+  service()->Play(web_contents());
+  EXPECT_EQ(page_player.suspend_count(), 0);
 }
 
 // `kEndOfStream` keeps Read Aloud in the MediaSession as a paused player (not
@@ -1930,6 +2163,177 @@ TEST_F(ReadAloudServiceMediaSessionTest,
   fake_controller()->client()->OnPlaybackStateChanged(
       read_aloud::mojom::PlaybackState::kPaused);
   fake_controller()->FlushForTesting();
+}
+
+// `MediaSession::GetMediaSessionPosition()` reflects elapsed time, duration,
+// playback rate across play/pause/resume, and `end_of_media` at `kEndOfStream`.
+TEST_F(ReadAloudServiceMediaSessionTest,
+       MediaSessionPositionReflectsProgressAndStateTransitions) {
+  StartReadAloud();
+  EXPECT_EQ(media_session()->GetMediaSessionPosition(), std::nullopt);
+
+  ReportProgress(/*elapsed=*/base::Seconds(12), /*duration=*/base::Seconds(60));
+  EXPECT_EQ(media_session()->GetMediaSessionPosition(),
+            media_session::MediaPosition(/*playback_rate=*/1.0,
+                                         /*duration=*/base::Seconds(60),
+                                         /*position=*/base::Seconds(12),
+                                         /*end_of_media=*/false));
+
+  // Pausing flips the MediaPosition playback rate to 0.0 and updates to the
+  // halt elapsed time reported by the utility.
+  fake_controller()->client()->OnPlaybackStateChanged(
+      read_aloud::mojom::PlaybackState::kPaused);
+  ReportProgress(/*elapsed=*/base::Seconds(15), /*duration=*/base::Seconds(60));
+  EXPECT_EQ(media_session()->GetMediaSessionPosition(),
+            media_session::MediaPosition(/*playback_rate=*/0.0,
+                                         /*duration=*/base::Seconds(60),
+                                         /*position=*/base::Seconds(15),
+                                         /*end_of_media=*/false));
+
+  // Resuming from the MediaSession restores the active playback rate once
+  // `kPlaying` is reported.
+  ResumeAndWaitForUtilityPlay(SuspendType::kUI);
+  fake_controller()->client()->OnPlaybackStateChanged(
+      read_aloud::mojom::PlaybackState::kPlaying);
+  fake_controller()->FlushForTesting();
+  EXPECT_EQ(media_session()->GetMediaSessionPosition(),
+            media_session::MediaPosition(/*playback_rate=*/1.0,
+                                         /*duration=*/base::Seconds(60),
+                                         /*position=*/base::Seconds(15),
+                                         /*end_of_media=*/false));
+
+  // Reaching `kEndOfStream` keeps Read Aloud in the session as a paused player
+  // with `end_of_media() == true`.
+  fake_controller()->client()->OnPlaybackStateChanged(
+      read_aloud::mojom::PlaybackState::kEndOfStream);
+  ReportProgress(/*elapsed=*/base::Seconds(60), /*duration=*/base::Seconds(60));
+  EXPECT_EQ(media_session()->GetMediaSessionPosition(),
+            media_session::MediaPosition(/*playback_rate=*/0.0,
+                                         /*duration=*/base::Seconds(60),
+                                         /*position=*/base::Seconds(60),
+                                         /*end_of_media=*/true));
+}
+
+// `SetPlaybackRate()` updates `MediaPosition::playback_rate()` while playing,
+// clamps to `[kMinPlaybackRate, kMaxPlaybackRate]`, reports 0.0 while paused,
+// and restores the configured rate when playback resumes.
+TEST_F(ReadAloudServiceMediaSessionTest,
+       MediaSessionPositionReflectsPlaybackRateChanges) {
+  StartReadAloud();
+  ReportProgress(/*elapsed=*/base::Seconds(10), /*duration=*/base::Seconds(60));
+
+  service()->SetPlaybackRate(1.5f);
+  EXPECT_EQ(media_session()->GetMediaSessionPosition(),
+            media_session::MediaPosition(/*playback_rate=*/1.5,
+                                         /*duration=*/base::Seconds(60),
+                                         /*position=*/base::Seconds(10),
+                                         /*end_of_media=*/false));
+
+  service()->SetPlaybackRate(10.0f);
+  EXPECT_EQ(media_session()->GetMediaSessionPosition(),
+            media_session::MediaPosition(/*playback_rate=*/kMaxPlaybackRate,
+                                         /*duration=*/base::Seconds(60),
+                                         /*position=*/base::Seconds(10),
+                                         /*end_of_media=*/false));
+
+  fake_controller()->client()->OnPlaybackStateChanged(
+      read_aloud::mojom::PlaybackState::kPaused);
+  fake_controller()->FlushForTesting();
+  EXPECT_EQ(media_session()->GetMediaSessionPosition(),
+            media_session::MediaPosition(/*playback_rate=*/0.0,
+                                         /*duration=*/base::Seconds(60),
+                                         /*position=*/base::Seconds(10),
+                                         /*end_of_media=*/false));
+
+  fake_controller()->client()->OnPlaybackStateChanged(
+      read_aloud::mojom::PlaybackState::kPlaying);
+  fake_controller()->FlushForTesting();
+  EXPECT_EQ(media_session()->GetMediaSessionPosition(),
+            media_session::MediaPosition(/*playback_rate=*/kMaxPlaybackRate,
+                                         /*duration=*/base::Seconds(60),
+                                         /*position=*/base::Seconds(10),
+                                         /*end_of_media=*/false));
+}
+
+// Media notification seek controls (`SeekTo`, `ScrubTo`, `Seek` forward and
+// backward) route to `ReadAloudService` and update `GetMediaSessionPosition()`
+// when the utility reports the post-seek progress.
+TEST_F(ReadAloudServiceMediaSessionTest,
+       MediaSessionSeekControlsRouteToUtilityAndUpdatePosition) {
+  StartReadAloud();
+  ReportProgress(/*elapsed=*/base::Seconds(10), /*duration=*/base::Seconds(60));
+
+  // `SeekTo` and `ScrubTo` route through `OnSeekTo` ->
+  // `ReadAloudService::Seek()`.
+  media_session()->SeekTo(base::Seconds(25));
+  fake_controller()->FlushForTesting();
+  EXPECT_EQ(fake_controller()->last_seek_time(), base::Seconds(25));
+
+  ReportProgress(/*elapsed=*/base::Seconds(25), /*duration=*/base::Seconds(60));
+  EXPECT_EQ(media_session()->GetMediaSessionPosition(),
+            media_session::MediaPosition(/*playback_rate=*/1.0,
+                                         /*duration=*/base::Seconds(60),
+                                         /*position=*/base::Seconds(25),
+                                         /*end_of_media=*/false));
+
+  media_session()->ScrubTo(base::Seconds(30));
+  fake_controller()->FlushForTesting();
+  EXPECT_EQ(fake_controller()->last_seek_time(), base::Seconds(30));
+
+  // Positive/negative `Seek` route through `OnSeekForward`/`OnSeekBackward` ->
+  // `SeekRelative(±offset)`.
+  media_session()->Seek(base::Seconds(10));
+  fake_controller()->FlushForTesting();
+  EXPECT_EQ(fake_controller()->last_seek_relative_offset(), base::Seconds(10));
+
+  media_session()->Seek(base::Seconds(-5));
+  fake_controller()->FlushForTesting();
+  EXPECT_EQ(fake_controller()->last_seek_relative_offset(), base::Seconds(-5));
+}
+
+// Incremental TTS chunk duration refinements within the 20s duration guard
+// window must not trip `MediaSessionImpl::MaybeGuardDurationUpdate()`'s
+// livestream heuristic (which replaces duration with `TimeDelta::Max()` and
+// strips seek actions). Once the 20s window elapses, the refined duration is
+// exposed to `MediaSession`.
+TEST_F(ReadAloudServiceMediaSessionTest,
+       MediaSessionDurationRefinementsDoNotTriggerLivestreamThrottle) {
+  StartReadAloud();
+  ReportProgress(/*elapsed=*/base::Seconds(0), /*duration=*/base::Seconds(60));
+
+  // Simulate 6 incremental chunk duration refinements arriving over 6 seconds,
+  // with position drift (`elapsed = i * 2s` vs `1s` mock time exceeding
+  // `kPositionDriftThreshold`) forcing `MediaSession` position rebuilds.
+  // Without duration throttling in `ReadAloudPlaybackSession`, >3 duration
+  // changes in <20s cause `MediaSessionImpl::MaybeGuardDurationUpdate()` to set
+  // duration to `TimeDelta::Max()` and remove seek actions.
+  for (int i = 1; i <= 6; ++i) {
+    task_environment()->FastForwardBy(base::Seconds(1));
+    ReportProgress(/*elapsed=*/base::Seconds(i * 2),
+                   /*duration=*/base::Seconds(60 + i));
+  }
+
+  EXPECT_EQ(media_session()->GetMediaSessionPosition(),
+            media_session::MediaPosition(/*playback_rate=*/1.0,
+                                         /*duration=*/base::Seconds(60),
+                                         /*position=*/base::Seconds(12),
+                                         /*end_of_media=*/false));
+  EXPECT_THAT(media_session()->GetMediaSessionActionsSync(),
+              testing::IsSupersetOf(
+                  {media_session::mojom::MediaSessionAction::kSeekTo,
+                   media_session::mojom::MediaSessionAction::kScrubTo,
+                   media_session::mojom::MediaSessionAction::kSeekForward,
+                   media_session::mojom::MediaSessionAction::kSeekBackward}));
+
+  // After the 20s guard interval elapses, the refined duration (66s) is
+  // propagated to `MediaSession`.
+  task_environment()->FastForwardBy(base::Seconds(20));
+  ReportProgress(/*elapsed=*/base::Seconds(32), /*duration=*/base::Seconds(66));
+  EXPECT_EQ(media_session()->GetMediaSessionPosition(),
+            media_session::MediaPosition(/*playback_rate=*/1.0,
+                                         /*duration=*/base::Seconds(66),
+                                         /*position=*/base::Seconds(32),
+                                         /*end_of_media=*/false));
 }
 
 TEST_F(ReadAloudServiceTest, SetPlaybackRateForwardedToUtility) {
@@ -2196,6 +2600,28 @@ TEST_F(ReadAloudServiceTest, OverviewModeGeneratedTitleUpdatesMetadata) {
               OnMetadataAvailable("Generated Overview Title", testing::_))
       .Times(1);
   DeliverDistilledArticle(view_delegate);
+}
+
+TEST_F(ReadAloudServiceTest, OverviewModeCustomTitlePopulatesMediaSession) {
+  optimization_guide::proto::ReadAloudGenerateTextResponse response =
+      OneTurnOverviewResponse();
+  response.set_title("Generated Overview Title");
+
+  web_distiller::ViewRequestDelegate* view_delegate =
+      StartOverviewSession(response);
+  ASSERT_NE(view_delegate, nullptr);
+
+  service()->Play(web_contents());
+  DeliverDistilledArticle(view_delegate);
+  fake_controller()->client()->OnPlaybackStateChanged(
+      read_aloud::mojom::PlaybackState::kPlaying);
+  fake_controller()->FlushForTesting();
+
+  auto* media_session = content::MediaSession::Get(web_contents());
+  EXPECT_EQ(media_session->GetMediaSessionMetadata().title,
+            u"Generated Overview Title");
+  EXPECT_EQ(media_session->GetMediaSessionMetadata().source_title,
+            u"example.com");
 }
 
 TEST_F(ReadAloudServiceTest,
@@ -2563,6 +2989,86 @@ TEST_F(ReadAloudServiceTest, CheckReadability) {
 
   EXPECT_CALL(*delegate_ptr, OnReadabilityResult(invalid_url, false)).Times(1);
   service()->CheckReadability(invalid_url);
+
+  EXPECT_CALL(*delegate_ptr, OnNativeDestroyed()).Times(1);
+}
+
+TEST_F(ReadAloudServiceTest, CheckReadabilityBlocksDefaultDomains) {
+  auto delegate = std::make_unique<testing::StrictMock<MockDelegate>>();
+  MockDelegate* delegate_ptr = delegate.get();
+  service()->SetDelegate(std::move(delegate));
+
+  const GURL drive_url(
+      "https://drive.google.com/corp/drive/mobile/my-drive?pli=1");
+  EXPECT_CALL(*delegate_ptr,
+              OnReadabilityResult(drive_url, /*is_readable=*/false))
+      .Times(1);
+  service()->CheckReadability(drive_url);
+
+  EXPECT_CALL(*delegate_ptr, OnNativeDestroyed()).Times(1);
+}
+
+TEST_F(ReadAloudServiceTest, CheckReadabilityAllowsArticleSubdomains) {
+  auto delegate = std::make_unique<testing::StrictMock<MockDelegate>>();
+  MockDelegate* delegate_ptr = delegate.get();
+  service()->SetDelegate(std::move(delegate));
+
+  // Non-blocked Google article sites (e.g. blog.google and other *.google.com
+  // hosts) should remain readable.
+  const GURL blog_url("https://blog.google/technology/ai/google-gemini-ai/");
+  EXPECT_CALL(*delegate_ptr,
+              OnReadabilityResult(blog_url, /*is_readable=*/true))
+      .Times(1);
+  service()->CheckReadability(blog_url);
+
+  const GURL developers_url("https://developers.google.com/web");
+  EXPECT_CALL(*delegate_ptr,
+              OnReadabilityResult(developers_url, /*is_readable=*/true))
+      .Times(1);
+  service()->CheckReadability(developers_url);
+
+  EXPECT_CALL(*delegate_ptr, OnNativeDestroyed()).Times(1);
+}
+
+TEST_F(ReadAloudServiceTest, CheckReadabilityWhenFeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(kReadAloudBlockedDomains);
+
+  auto delegate = std::make_unique<testing::StrictMock<MockDelegate>>();
+  MockDelegate* delegate_ptr = delegate.get();
+  service()->SetDelegate(std::move(delegate));
+
+  const GURL drive_url("https://drive.google.com/corp/drive/mobile/my-drive");
+
+  // When feature is disabled, default domain blocklist is bypassed.
+  EXPECT_CALL(*delegate_ptr,
+              OnReadabilityResult(drive_url, /*is_readable=*/true))
+      .Times(1);
+  service()->CheckReadability(drive_url);
+
+  EXPECT_CALL(*delegate_ptr, OnNativeDestroyed()).Times(1);
+}
+
+TEST_F(ReadAloudServiceTest, PlayAndInitializeRejectBlockedDomainsWithError) {
+  NavigateAndCommit(
+      GURL("https://drive.google.com/corp/drive/mobile/my-drive?pli=1"));
+
+  auto delegate = std::make_unique<testing::StrictMock<MockDelegate>>();
+  MockDelegate* delegate_ptr = delegate.get();
+  service()->SetDelegate(std::move(delegate));
+
+  EXPECT_CALL(*mock_distiller_service(),
+              ViewUrlIgnoreCache(testing::_, testing::_, testing::_))
+      .Times(0);
+  EXPECT_CALL(*delegate_ptr, OnPlaybackStateChanged(
+                                 read_aloud::mojom::PlaybackState::kStopped))
+      .Times(1);
+  EXPECT_CALL(*delegate_ptr,
+              OnPlaybackError("Domain is blocked from Read Aloud"))
+      .Times(1);
+
+  service()->Play(web_contents());
+  EXPECT_EQ(service()->web_contents(), nullptr);
 
   EXPECT_CALL(*delegate_ptr, OnNativeDestroyed()).Times(1);
 }
@@ -3105,6 +3611,246 @@ TEST_F(ReadAloudServiceTest, OnWordBoundaryReachedRejectsStartAfterEnd) {
 
   EXPECT_EQ(bad_message_observer.WaitForBadMessage(),
             "ReadAloudService: word boundary start exceeds end");
+}
+
+TEST_F(ReadAloudServiceTest, SendFeedbackPositiveFastPath) {
+  base::HistogramTester histograms;
+  RunOverviewSession();
+
+  EXPECT_TRUE(service()->SendAiPlaybackFeedback(
+      web_contents(),
+      ReadAloudService::AiPlaybackFeedbackSurface::kDesktopReadingMode,
+      ReadAloudService::FeedbackType::kPositive, /*reasons=*/{}));
+
+  histograms.ExpectUniqueSample(
+      "Accessibility.ReadAnything.AiPlayback.FeedbackSentiment",
+      ReadAloudService::FeedbackType::kPositive, 1);
+  histograms.ExpectTotalCount(
+      "Accessibility.ReadAnything.AiPlayback.NegativeFeedbackReason", 0);
+  ASSERT_NE(last_report(), nullptr);
+  EXPECT_EQ(last_report()->bucket(), "ReadingModeAiPlayback");
+  EXPECT_EQ(last_report()->web_data().url(), "");
+  EXPECT_EQ(last_report()->common_data().user_email(), "");
+  EXPECT_EQ(last_report()->common_data().description(), "");
+  EXPECT_EQ(last_report()->product_id(), feedback::kChromeBrowserProductId);
+  EXPECT_EQ(GetLastReportAiMetadata("surface"), "desktop-reading-mode");
+  EXPECT_EQ(GetLastReportAiMetadata("sentiment"), "positive");
+  EXPECT_EQ(GetLastReportAiMetadata("reasons"), "");
+}
+
+TEST_F(ReadAloudServiceTest, SendFeedbackNegativeWithReasons) {
+  base::HistogramTester histograms;
+  RunOverviewSession(
+      GURL("https://user:secret@www.example.com/article?utm=1#top"));
+
+  // Pausing or reaching end of stream keeps the overview active for rating.
+  service()->Pause();
+  service()->OnPlaybackStateChanged(
+      read_aloud::mojom::PlaybackState::kEndOfStream);
+  EXPECT_TRUE(service()->SendAiPlaybackFeedback(
+      web_contents(),
+      ReadAloudService::AiPlaybackFeedbackSurface::kAndroidReadAloud,
+      ReadAloudService::FeedbackType::kNegative,
+      {ReadAloudService::NegativeFeedbackReason::kNotFactuallyCorrect,
+       ReadAloudService::NegativeFeedbackReason::kBadVoice,
+       ReadAloudService::NegativeFeedbackReason::kOther}));
+
+  histograms.ExpectUniqueSample(
+      "Accessibility.ReadAnything.AiPlayback.FeedbackSentiment",
+      ReadAloudService::FeedbackType::kNegative, 1);
+  EXPECT_THAT(
+      histograms.GetAllSamples(
+          "Accessibility.ReadAnything.AiPlayback.NegativeFeedbackReason"),
+      base::BucketsAre(
+          base::Bucket(
+              ReadAloudService::NegativeFeedbackReason::kNotFactuallyCorrect,
+              1),
+          base::Bucket(ReadAloudService::NegativeFeedbackReason::kBadVoice, 1),
+          base::Bucket(ReadAloudService::NegativeFeedbackReason::kOther, 1)));
+  ASSERT_NE(last_report(), nullptr);
+  EXPECT_EQ(last_report()->bucket(), "ReadAloudAiPlayback");
+  EXPECT_EQ(last_report()->web_data().url(), "https://www.example.com/article");
+  EXPECT_EQ(last_report()->common_data().user_email(), "");
+  EXPECT_EQ(GetLastReportAiMetadata("surface"), "android-read-aloud");
+  EXPECT_EQ(GetLastReportAiMetadata("sentiment"), "negative");
+  EXPECT_EQ(GetLastReportAiMetadata("reasons"),
+            "not-factually-correct,bad-voice,other");
+}
+
+TEST_F(ReadAloudServiceTest, SendFeedbackDeduplicatesReasons) {
+  base::HistogramTester histograms;
+  RunOverviewSession();
+
+  std::vector<ReadAloudService::NegativeFeedbackReason> reasons(
+      10, ReadAloudService::NegativeFeedbackReason::kTechnicalIssue);
+  reasons.push_back(ReadAloudService::NegativeFeedbackReason::kBadVoice);
+  EXPECT_TRUE(service()->SendAiPlaybackFeedback(
+      web_contents(),
+      ReadAloudService::AiPlaybackFeedbackSurface::kDesktopReadingMode,
+      ReadAloudService::FeedbackType::kNegative, reasons));
+
+  EXPECT_THAT(
+      histograms.GetAllSamples(
+          "Accessibility.ReadAnything.AiPlayback.NegativeFeedbackReason"),
+      base::BucketsAre(
+          base::Bucket(ReadAloudService::NegativeFeedbackReason::kBadVoice, 1),
+          base::Bucket(
+              ReadAloudService::NegativeFeedbackReason::kTechnicalIssue, 1)));
+  ASSERT_EQ(report_count(), 1u);
+  EXPECT_EQ(GetLastReportAiMetadata("reasons"), "bad-voice,technical-issue");
+
+  EXPECT_TRUE(service()->SendAiPlaybackFeedback(
+      web_contents(),
+      ReadAloudService::AiPlaybackFeedbackSurface::kDesktopReadingMode,
+      ReadAloudService::FeedbackType::kPositive,
+      {ReadAloudService::NegativeFeedbackReason::kOther}));
+  EXPECT_EQ(report_count(), 2u);
+  histograms.ExpectTotalCount(
+      "Accessibility.ReadAnything.AiPlayback.NegativeFeedbackReason", 2);
+  EXPECT_EQ(GetLastReportAiMetadata("sentiment"), "positive");
+  EXPECT_EQ(GetLastReportAiMetadata("reasons"), "");
+}
+
+TEST_F(ReadAloudServiceTest, SendFeedbackCapsReportsPerPlayback) {
+  base::HistogramTester histograms;
+  RunOverviewSession();
+
+  // Null uploader drops without recording UMA or consuming cap.
+  set_return_null_uploader(true);
+  EXPECT_FALSE(service()->SendAiPlaybackFeedback(
+      web_contents(),
+      ReadAloudService::AiPlaybackFeedbackSurface::kDesktopReadingMode,
+      ReadAloudService::FeedbackType::kPositive, /*reasons=*/{}));
+  set_return_null_uploader(false);
+  histograms.ExpectTotalCount(
+      "Accessibility.ReadAnything.AiPlayback.FeedbackSentiment", 0);
+
+  for (int i = 0; i < ReadAloudService::kMaxFeedbackReportsPerPlayback + 5;
+       ++i) {
+    const bool accepted = service()->SendAiPlaybackFeedback(
+        web_contents(),
+        ReadAloudService::AiPlaybackFeedbackSurface::kDesktopReadingMode,
+        ReadAloudService::FeedbackType::kPositive, /*reasons=*/{});
+    EXPECT_EQ(accepted, i < ReadAloudService::kMaxFeedbackReportsPerPlayback);
+  }
+  const size_t kCap = ReadAloudService::kMaxFeedbackReportsPerPlayback;
+  EXPECT_EQ(report_count(), kCap);
+  histograms.ExpectUniqueSample(
+      "Accessibility.ReadAnything.AiPlayback.FeedbackSentiment",
+      ReadAloudService::FeedbackType::kPositive,
+      ReadAloudService::kMaxFeedbackReportsPerPlayback);
+
+  service()->Stop();
+  RunOverviewSession();
+  EXPECT_TRUE(service()->SendAiPlaybackFeedback(
+      web_contents(),
+      ReadAloudService::AiPlaybackFeedbackSurface::kDesktopReadingMode,
+      ReadAloudService::FeedbackType::kPositive, /*reasons=*/{}));
+  EXPECT_EQ(report_count(), kCap + 1);
+}
+
+TEST_F(ReadAloudServiceTest, SendFeedbackHonorsUserFeedbackAllowedPolicy) {
+  base::HistogramTester histograms;
+  RunOverviewSession();
+  profile()->GetPrefs()->SetBoolean(prefs::kUserFeedbackAllowed, false);
+
+  EXPECT_FALSE(service()->SendAiPlaybackFeedback(
+      web_contents(),
+      ReadAloudService::AiPlaybackFeedbackSurface::kAndroidReadAloud,
+      ReadAloudService::FeedbackType::kPositive, /*reasons=*/{}));
+
+  histograms.ExpectTotalCount(
+      "Accessibility.ReadAnything.AiPlayback.FeedbackSentiment", 0);
+  EXPECT_EQ(last_report(), nullptr);
+
+  profile()->GetPrefs()->SetBoolean(prefs::kUserFeedbackAllowed, true);
+  EXPECT_TRUE(service()->SendAiPlaybackFeedback(
+      web_contents(),
+      ReadAloudService::AiPlaybackFeedbackSurface::kAndroidReadAloud,
+      ReadAloudService::FeedbackType::kPositive, /*reasons=*/{}));
+  EXPECT_NE(last_report(), nullptr);
+}
+
+TEST_F(ReadAloudServiceTest, SendFeedbackDropsUngatedSubmissions) {
+  base::HistogramTester histograms;
+  constexpr ReadAloudService::AiPlaybackFeedbackSurface kSurface =
+      ReadAloudService::AiPlaybackFeedbackSurface::kDesktopReadingMode;
+
+  // Null WebContents or no active playback.
+  EXPECT_FALSE(service()->SendAiPlaybackFeedback(
+      nullptr, kSurface, ReadAloudService::FeedbackType::kPositive,
+      /*reasons=*/{}));
+  EXPECT_FALSE(service()->SendAiPlaybackFeedback(
+      web_contents(), kSurface, ReadAloudService::FeedbackType::kPositive,
+      /*reasons=*/{}));
+
+  // Overview initialized, but script not yet loaded.
+  web_distiller::ViewRequestDelegate* delegate = StartOverviewSession();
+  EXPECT_FALSE(service()->SendAiPlaybackFeedback(
+      web_contents(), kSurface, ReadAloudService::FeedbackType::kNegative,
+      {ReadAloudService::NegativeFeedbackReason::kTechnicalIssue}));
+
+  DeliverDistilledArticle(delegate);
+
+  // Missing or out-of-range sentiment.
+  EXPECT_FALSE(service()->SendAiPlaybackFeedback(
+      web_contents(), kSurface, ReadAloudService::FeedbackType::kNone,
+      /*reasons=*/{}));
+  EXPECT_FALSE(service()->SendAiPlaybackFeedback(
+      web_contents(), kSurface, static_cast<ReadAloudService::FeedbackType>(99),
+      /*reasons=*/{}));
+
+  // Different tab's WebContents.
+  std::unique_ptr<content::WebContents> other_contents =
+      CreateTestWebContents();
+  EXPECT_FALSE(service()->SendAiPlaybackFeedback(
+      other_contents.get(), kSurface, ReadAloudService::FeedbackType::kPositive,
+      /*reasons=*/{}));
+
+  // Classic playback mode.
+  service()->SetPlaybackMode(ReadAloudService::PlaybackMode::kClassic);
+  EXPECT_FALSE(service()->SendAiPlaybackFeedback(
+      web_contents(), kSurface, ReadAloudService::FeedbackType::kPositive,
+      /*reasons=*/{}));
+  service()->SetPlaybackMode(ReadAloudService::PlaybackMode::kOverview);
+
+  // Stopped playback.
+  service()->Stop();
+  EXPECT_FALSE(service()->SendAiPlaybackFeedback(
+      web_contents(), kSurface, ReadAloudService::FeedbackType::kPositive,
+      /*reasons=*/{}));
+
+  histograms.ExpectTotalCount(
+      "Accessibility.ReadAnything.AiPlayback.FeedbackSentiment", 0);
+  histograms.ExpectTotalCount(
+      "Accessibility.ReadAnything.AiPlayback.NegativeFeedbackReason", 0);
+  EXPECT_EQ(last_report(), nullptr);
+}
+TEST_F(ReadAloudServiceTest, OnLanguageDeterminedRejectsTooLongLanguageCode) {
+  NavigateAndCommit(GURL("https://www.example.com/article"));
+  SetFakeController(std::make_unique<FakePlaybackController>());
+  service()->Initialize(web_contents());
+
+  mojo::test::BadMessageObserver bad_message_observer;
+  fake_controller()->client()->OnLanguageDetermined(
+      std::string(kMaxLanguageCodeLength + 1, 'a'));
+
+  EXPECT_EQ(bad_message_observer.WaitForBadMessage(),
+            "ReadAloudService: invalid language_code received from utility");
+}
+
+TEST_F(ReadAloudServiceTest, OnLanguageDeterminedRejectsInvalidCharacters) {
+  for (const std::string& invalid_code : {"en us", "en_US", "en!"}) {
+    NavigateAndCommit(GURL("https://www.example.com/article"));
+    SetFakeController(std::make_unique<FakePlaybackController>());
+    service()->Initialize(web_contents());
+
+    mojo::test::BadMessageObserver bad_message_observer;
+    fake_controller()->client()->OnLanguageDetermined(invalid_code);
+
+    EXPECT_EQ(bad_message_observer.WaitForBadMessage(),
+              "ReadAloudService: invalid language_code received from utility");
+  }
 }
 
 }  // namespace readaloud

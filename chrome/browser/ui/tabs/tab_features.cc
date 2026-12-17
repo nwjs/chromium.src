@@ -10,6 +10,7 @@
 #include <optional>
 
 #include "base/feature_list.h"
+#include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/memory/ptr_util.h"
 #include "base/no_destructor.h"
@@ -17,7 +18,6 @@
 #include "base/time/default_tick_clock.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/actor/actor_surface_tab_helper.h"
-#include "chrome/browser/actor/actor_tab_data.h"
 #include "chrome/browser/actor/ui/actor_ui_tab_controller.h"
 #include "chrome/browser/banners/app_banner_manager_desktop.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
@@ -58,9 +58,9 @@
 #include "chrome/browser/image_fetcher/image_fetcher_service_factory.h"
 #include "chrome/browser/indigo/indigo_cue_target.h"
 #include "chrome/browser/indigo/indigo_page_action_controller.h"
+#include "chrome/browser/lens/google_search_prompt_endpoint.h"
 #include "chrome/browser/lens/lens_suggestion_tool.h"
 #include "chrome/browser/loader/from_gws_navigation_and_keep_alive_request_observer.h"
-#include "chrome/browser/login_detection/login_detection_tab_helper.h"
 #include "chrome/browser/lookalikes/safety_tip_web_contents_observer.h"
 #include "chrome/browser/media/media_engagement_service.h"
 #include "chrome/browser/metrics/variations/google_groups_manager_factory.h"
@@ -80,7 +80,6 @@
 #include "chrome/browser/page_info/page_info_features.h"
 #include "chrome/browser/page_load_metrics/page_load_metrics_initialize.h"
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
-#include "chrome/browser/payments/web_payments_observer.h"
 #include "chrome/browser/permissions/one_time_permissions_tracker_helper.h"
 #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
 #include "chrome/browser/predictors/loading_predictor_factory.h"
@@ -209,7 +208,9 @@
 #include "components/history/core/browser/top_sites.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/javascript_dialogs/tab_modal_dialog_manager.h"
+#include "components/login_detection/login_detection_tab_helper.h"
 #include "components/multistep_filter/core/features.h"
+#include "components/payments/content/web_payments_observer.h"
 #include "components/payments/core/features.h"
 #include "components/search/search.h"
 #include "components/site_engagement/content/site_engagement_helper.h"
@@ -247,6 +248,7 @@
 #include "chrome/browser/glic/public/glic_provider_spec.h"
 #include "chrome/browser/glic/public/widget/glic_side_panel_coordinator_impl.h"
 #include "chrome/browser/glic/selection/quick_answers_tool.h"
+#include "chrome/browser/glic/selection/selection_context_sender.h"
 #include "chrome/browser/glic/selection/selection_overlay_controller.h"
 #include "chrome/browser/glic/selection/selection_suggestion_tool.h"
 #include "chrome/browser/glic/service/glic_instance_helper.h"
@@ -684,6 +686,13 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
               .CreateInstance<commerce::InStockNotificationManager>(tab, &tab);
     }
 
+    // Before the various glic util classes below, which might look it up.
+    if (glic::GlicKeyedService::Get(profile)) {
+      glic_side_panel_coordinator_ =
+          GetUserDataFactory()
+              .CreateInstance<glic::GlicSidePanelCoordinatorImpl>(
+                  tab, &tab, side_panel_registry_.get());
+    }
     if (glic::GlicEnabling::IsProfileEligible(profile)) {
       glic_instance_helper_ =
           GetUserDataFactory().CreateInstance<glic::GlicInstanceHelper>(tab,
@@ -711,12 +720,21 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
       glic_selection_overlay_controller_ =
           GetUserDataFactory().CreateInstance<glic::SelectionOverlayController>(
               tab, &tab, profile->GetPrefs());
+      if (glic_selection_overlay_controller_ &&
+          base::FeatureList::IsEnabled(lens::kSmartSelectionGoogleSearch)) {
+        glic_selection_overlay_controller_->RegisterPromptEndpoint(
+            std::make_unique<lens::GoogleSearchPromptEndpoint>());
+      }
       if (base::FeatureList::IsEnabled(features::kGlicWarmOnGeminiWeb)) {
         glic_gemini_web_warming_observer_ =
             std::make_unique<glic::GlicGeminiWebWarmingObserver>(&tab);
       }
 
       if (glic::GlicEnabling::IsEnabledForProfile(profile)) {
+        // The observer looks up the sender in its constructor, so the sender
+        // goes first (and is destroyed after it).
+        glic_selection_context_sender_ =
+            std::make_unique<glic::SelectionContextSender>(tab);
         glic_selection_observer_ =
             std::make_unique<glic::GlicSelectionObserver>(tab.GetContents());
       }
@@ -726,12 +744,6 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
             GetUserDataFactory().CreateInstance<glic::GlicPageFeaturesManager>(
                 tab, &tab);
       }
-    }
-    if (glic::GlicKeyedService::Get(profile)) {
-      glic_side_panel_coordinator_ =
-          GetUserDataFactory()
-              .CreateInstance<glic::GlicSidePanelCoordinatorImpl>(
-                  tab, &tab, side_panel_registry_.get());
     }
     // TODO(crbug.com/433973411): Move this logic to a helper function.
     if (base::FeatureList::IsEnabled(features::kGlicActor) &&
@@ -752,8 +764,6 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
   }  // IsInNormalWindow() end.
 
   if (base::FeatureList::IsEnabled(features::kGlicActor)) {
-    actor_tab_data_ =
-        GetUserDataFactory().CreateInstance<actor::ActorTabData>(tab, &tab);
     actor_surface_tab_helper_ =
         GetUserDataFactory().CreateInstance<actor::ActorSurfaceTabHelper>(tab,
                                                                           tab);
@@ -867,7 +877,7 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
   zero_suggest_prefetch_tab_helper_ =
       std::make_unique<ZeroSuggestPrefetchTabHelper>(tab.GetContents());
 
-  prewarm_tab_helper_ = PrewarmTabHelper::MaybeCreate(tab.GetContents());
+  prewarm_tab_helper_ = PrewarmTabHelper::MaybeCreate(tab, tab.GetContents());
 
   if (SearchEngineChoiceTabHelper::IsHelperNeeded()) {
     search_engine_choice_tab_helper_ =
@@ -1459,7 +1469,9 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
   HttpsOnlyModeTabHelper::CreateForWebContents(tab.GetContents());
 
   login_detection::LoginDetectionTabHelper::MaybeCreateForWebContents(
-      tab.GetContents());
+      tab.GetContents(),
+      base::BindRepeating(
+          &ChromePasswordManagerClient::NotifyNonFedCmFederatedLogin));
 
   if (!profile->IsOffTheRecord()) {
     HistoryClustersTabHelper::CreateForWebContents(
@@ -1641,7 +1653,7 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
   zero_suggest_prefetch_tab_helper_ =
       std::make_unique<ZeroSuggestPrefetchTabHelper>(new_contents);
 
-  prewarm_tab_helper_ = PrewarmTabHelper::MaybeCreate(new_contents);
+  prewarm_tab_helper_ = PrewarmTabHelper::MaybeCreate(*tab, new_contents);
 
   security_state_event_observer_ =
       std::make_unique<SecurityStateEventObserver>(new_contents);
@@ -1727,30 +1739,6 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
     glic_selection_observer_.reset();
     glic_selection_observer_ =
         std::make_unique<glic::GlicSelectionObserver>(new_contents);
-  }
-
-  if (omnibox_autofill_bubble_controller_) {
-    omnibox_autofill_bubble_controller_.reset();
-    omnibox_autofill_bubble_controller_ =
-        GetUserDataFactory()
-            .CreateInstance<autofill::OmniboxAutofillBubbleController>(*tab,
-                                                                       tab);
-  }
-
-  if (payments_churned_users_bubble_controller_) {
-    payments_churned_users_bubble_controller_.reset();
-    payments_churned_users_bubble_controller_ =
-        GetUserDataFactory()
-            .CreateInstance<autofill::PaymentsChurnedUsersBubbleController>(
-                *tab, tab);
-  }
-
-  if (wallet_reminder_notice_bubble_controller_) {
-    wallet_reminder_notice_bubble_controller_.reset();
-    wallet_reminder_notice_bubble_controller_ =
-        GetUserDataFactory()
-            .CreateInstance<autofill::WalletReminderNoticeBubbleController>(
-                *tab, tab);
   }
 
   if (web_payments_observer_) {
@@ -2164,7 +2152,9 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
   HttpsOnlyModeTabHelper::CreateForWebContents(new_contents);
 
   login_detection::LoginDetectionTabHelper::MaybeCreateForWebContents(
-      new_contents);
+      new_contents,
+      base::BindRepeating(
+          &ChromePasswordManagerClient::NotifyNonFedCmFederatedLogin));
 
   if (!profile->IsOffTheRecord()) {
     HistoryClustersTabHelper::CreateForWebContents(

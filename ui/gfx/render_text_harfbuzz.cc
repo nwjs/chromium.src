@@ -5,11 +5,13 @@
 #include "ui/gfx/render_text_harfbuzz.h"
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
-#include <set>
+#include <optional>
 #include <string_view>
 
 #include "base/command_line.h"
+#include "base/containers/flat_set.h"
 #include "base/containers/hashing_lru_cache.h"
 #include "base/containers/span.h"
 #include "base/debug/alias.h"
@@ -34,6 +36,7 @@
 #include "base/task/current_thread.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
+#include "build/buildflag.h"
 #include "skia/ext/codec_utils.h"
 #include "skia/ext/font_utils.h"
 #include "third_party/abseil-cpp/absl/container/inlined_vector.h"
@@ -45,6 +48,7 @@
 #include "third_party/skia/include/core/SkString.h"
 #include "third_party/skia/include/core/SkTypeface.h"
 #include "ui/gfx/bidi_line_iterator.h"
+#include "ui/gfx/buildflags.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/decorated_text.h"
 #include "ui/gfx/font.h"
@@ -68,7 +72,11 @@
 #include "base/i18n/android_locale.h"
 #endif  // BUILDFLAG(IS_ANDROID)
 
+#if BUILDFLAG(USE_HARFRUST_GFX)
+#include <hr-hb.h>
+#else
 #include <hb.h>
+#endif
 
 namespace gfx {
 
@@ -187,6 +195,48 @@ bool RunRequestsTextPresentation(std::u16string_view text) {
   return text.find(kVariationSelector15) != std::u16string_view::npos;
 }
 
+constexpr char16_t kZeroWidthJoiner = 0x200D;
+constexpr char16_t kCombiningEnclosingCircleBackslash = 0x20E0;
+
+// Returns true if `text` contains a bare text-default emoji: a codepoint with
+// the Unicode `Emoji` property but not `Emoji_Presentation` (e.g. U+2764 HEAVY
+// BLACK HEART or U+2600 BLACK SUN WITH RAYS) in a run that nothing gives emoji
+// presentation. Per Unicode UTS #51 such codepoints default to text
+// presentation. To stay aligned with Blink's emoji segmentation (see
+// third_party/emoji-segmenter), the run doesn't qualify if it contains:
+//   * VS-15, VS-16 or an `Emoji_Presentation=Yes` codepoint, which the other
+//     passes in ShapeRuns handle (see RunRequestsTextPresentation and
+//     RunRequestsEmojiPresentation);
+//   * an `Emoji_Modifier_Base` codepoint (e.g. U+270C VICTORY HAND), which
+//     Blink presents as emoji even on its own;
+//   * U+200D ZERO WIDTH JOINER or U+20E0 COMBINING ENCLOSING CIRCLE BACKSLASH,
+//     because Blink presents emoji ZWJ sequences and emoji followed by U+20E0
+//     as emoji.
+// Keycap bases (0-9, '#' and '*') have the `Emoji` property only so that they
+// can form keycap sequences, so on their own they don't count.
+bool RunHasBareTextDefaultEmoji(std::u16string_view text) {
+  if (RunRequestsEmojiPresentation(text) || RunRequestsTextPresentation(text)) {
+    return false;
+  }
+  bool has_text_default_emoji = false;
+  for (base::i18n::UTF16CharIterator iter(text); !iter.end(); iter.Advance()) {
+    const UChar32 codepoint = iter.get();
+    if (codepoint == kZeroWidthJoiner ||
+        codepoint == kCombiningEnclosingCircleBackslash ||
+        u_hasBinaryProperty(codepoint, UCHAR_EMOJI_MODIFIER_BASE)) {
+      return false;
+    }
+    // Since RunRequestsEmojiPresentation() returned false, any `Emoji`
+    // codepoint here is text-default.
+    if (u_hasBinaryProperty(codepoint, UCHAR_EMOJI) &&
+        !base::IsAsciiDigit(codepoint) && codepoint != '#' &&
+        codepoint != '*') {
+      has_text_default_emoji = true;
+    }
+  }
+  return has_text_default_emoji;
+}
+
 // Returns true if `typeface` provides color emoji glyphs. Mirrors the table
 // set used by Blink's ColorTableLookup so native UI behavior stays aligned
 // with Web content.
@@ -223,6 +273,12 @@ const char* GetPlatformColorEmojiFontName() {
 // pre-pass mirrors that behavior. Other platforms currently find an
 // appropriate monochrome fallback after skipping their color emoji fonts, so
 // they do not need a hard-coded text-emoji family here.
+//
+// On Windows the same family is also tried, before DirectWrite fallback, for
+// bare text-default emoji that the primary fonts don't cover (see
+// RunHasBareTextDefaultEmoji): DirectWrite returns Segoe UI Emoji for many of
+// those, whereas Blink prefers Segoe UI Symbol. Other platforms still use the
+// OS fallback for them.
 const char* GetPlatformTextEmojiFontName() {
 #if BUILDFLAG(IS_WIN)
   return "Segoe UI Symbol";
@@ -261,8 +317,8 @@ bool IsBracket(UChar32 codepoint) {
 }
 
 // Returns a vector containing the script and the script extensions of the
-// Unicode |codepoint|.
-ScriptVector GetScriptExtensions(UChar32 codepoint) {
+// Unicode |codepoint|, as reported by ICU.
+ScriptVector GetScriptExtensionsFromIcu(UChar32 codepoint) {
   UErrorCode icu_error = U_ZERO_ERROR;
   ScriptVector result;
   result.resize(kMaxScripts);
@@ -274,6 +330,20 @@ ScriptVector GetScriptExtensions(UChar32 codepoint) {
   result.resize(count);
 
   return result;
+}
+
+// Returns a vector containing the script and the script extensions of the
+// Unicode |codepoint|.
+ScriptVector GetScriptExtensions(UChar32 codepoint) {
+  // Most UI text is ASCII, so avoid the ICU lookup for it. ASCII letters are
+  // Latin and all other ASCII code points are Common, without extensions.
+  if (codepoint >= 0 && codepoint < 0x80) {
+    ScriptVector result = {base::IsAsciiAlpha(codepoint) ? USCRIPT_LATIN
+                                                         : USCRIPT_COMMON};
+    DCHECK(result == GetScriptExtensionsFromIcu(codepoint));
+    return result;
+  }
+  return GetScriptExtensionsFromIcu(codepoint);
 }
 
 // Intersects the script extensions set of |codepoint| with |result| and writes
@@ -387,58 +457,101 @@ bool AreGraphemePropertiesCompatible(const GraphemeProperties& first,
          first.has_emoji == second.has_emoji && first.block == second.block;
 }
 
-// Returns the end of the current grapheme cluster. This function is finding the
-// breaking point where grapheme properties are no longer compatible
-// (see: UNICODE TEXT SEGMENTATION (http://unicode.org/reports/tr29/).
-// Breaks between |run_start| and |run_end| and force break after the grapheme
-// starting at |run_break|.
-size_t FindRunBreakingCharacter(std::u16string_view text,
-                                UScriptCode script,
-                                size_t run_start,
-                                size_t run_break,
-                                size_t run_end) {
-  const size_t run_length = run_end - run_start;
-  const std::u16string_view run_text(text.substr(run_start, run_length));
-  const bool is_common_script = (script == USCRIPT_COMMON);
-
-  DCHECK(!run_text.empty());
-
-  // Create an iterator to split the text in graphemes.
-  base::i18n::BreakIterator grapheme_iterator(
-      run_text, base::i18n::BreakIterator::BREAK_CHARACTER);
-  if (!grapheme_iterator.Init() || !grapheme_iterator.Advance()) {
-    NOTREACHED();
+// Splits a text into graphemes with one ICU break iterator that walks forward
+// over the text. The callers cut the graphemes at the end of the run they are
+// splitting. A grapheme break only depends on the text before it and the next
+// character, so a run that starts at a grapheme boundary has the same graphemes
+// as the text. After a grapheme was cut, the next run starts inside a grapheme,
+// so the iterator restarts there, as if the text started there.
+class RunGraphemeIterator {
+ public:
+  explicit RunGraphemeIterator(std::u16string_view text)
+      : text_(text),
+        icu_iterator_(text, base::i18n::BreakIterator::BREAK_CHARACTER) {
+    CHECK(icu_iterator_.Init());
   }
 
+  // Returns the start of the next grapheme.
+  size_t pos() const { return pos_; }
+
+  // Returns the next grapheme, cut at |end|. Does not move pos(); call Skip()
+  // to move past it.
+  std::u16string_view GetNextGrapheme(size_t end) {
+    DCHECK_LT(pos_, end);
+    DCHECK_LE(end, text_.size());
+    if (pos_ == grapheme_.end()) {
+      ReadGrapheme();
+    } else if (grapheme_.start() < pos_ && pos_ < grapheme_.end()) {
+      // The previous grapheme was cut, so |pos_| is inside |grapheme_|.
+      // Restart ICU at |pos_|, as if the text started there.
+      icu_iterator_.SetText(text_.substr(pos_));
+      offset_ = pos_;
+      ReadGrapheme();
+    }
+    return text_.substr(pos_, std::min<size_t>(grapheme_.end(), end) - pos_);
+  }
+
+  // Moves pos() past |grapheme|, which was returned by GetNextGrapheme().
+  void Skip(std::u16string_view grapheme) { pos_ += grapheme.size(); }
+
+ private:
+  // Reads the grapheme at |pos_| from ICU into |grapheme_|.
+  void ReadGrapheme() {
+    CHECK(icu_iterator_.Advance());
+    grapheme_ = Range(pos_, offset_ + icu_iterator_.pos());
+  }
+
+  const std::u16string_view text_;
+  base::i18n::BreakIterator icu_iterator_;
+  // Where the text of |icu_iterator_| starts in |text_|.
+  size_t offset_ = 0;
+  // The last grapheme read from |icu_iterator_|.
+  Range grapheme_;
+  // The start of the next grapheme.
+  size_t pos_ = 0;
+};
+
+// Returns the next run, which starts at the position of |grapheme_iterator|,
+// and moves |grapheme_iterator| to its end. This function is finding the
+// breaking point where grapheme properties are no longer compatible
+// (see: UNICODE TEXT SEGMENTATION (http://unicode.org/reports/tr29/).
+// Breaks before |run_end| and force break after the grapheme starting at
+// |run_break|.
+Range FindRunBreakingCharacter(UScriptCode script,
+                               size_t run_break,
+                               size_t run_end,
+                               RunGraphemeIterator& grapheme_iterator) {
+  const bool is_common_script = (script == USCRIPT_COMMON);
+  const size_t run_start = grapheme_iterator.pos();
+
   // Retrieve the first grapheme and its codepoint properties.
-  const std::u16string_view first_grapheme_text = grapheme_iterator.GetString();
+  const std::u16string_view first_grapheme_text =
+      grapheme_iterator.GetNextGrapheme(run_end);
   const GraphemeProperties first_grapheme_properties =
       RetrieveGraphemeProperties(first_grapheme_text, is_common_script);
+  grapheme_iterator.Skip(first_grapheme_text);
 
   // Append subsequent graphemes in this grapheme cluster if they are
   // compatible, otherwise break the current run.
-  while (grapheme_iterator.Advance()) {
+  while (grapheme_iterator.pos() < run_end) {
     const std::u16string_view current_grapheme_text =
-        grapheme_iterator.GetString();
+        grapheme_iterator.GetNextGrapheme(run_end);
     const GraphemeProperties current_grapheme_properties =
         RetrieveGraphemeProperties(current_grapheme_text, is_common_script);
 
-    const size_t current_breaking_position =
-        run_start + grapheme_iterator.prev();
     if (!AreGraphemePropertiesCompatible(first_grapheme_properties,
                                          current_grapheme_properties)) {
-      return current_breaking_position;
+      break;
     }
 
     // Break if the beginning of this grapheme is after |run_break|.
-    if (run_start + grapheme_iterator.prev() >= run_break) {
-      DCHECK_LE(current_breaking_position, run_end);
-      return current_breaking_position;
+    if (grapheme_iterator.pos() >= run_break) {
+      break;
     }
+    grapheme_iterator.Skip(current_grapheme_text);
   }
 
-  // Do not break this run, returns end of the text.
-  return run_end;
+  return Range(run_start, grapheme_iterator.pos());
 }
 
 // Find the longest sequence of characters from 0 and up to |length| that have
@@ -479,13 +592,13 @@ inline hb_script_t ICUScriptToHBScript(UScriptCode script) {
   return hb_script_from_string(uscript_getShortName(script), -1);
 }
 
-bool FontWasAlreadyTried(sk_sp<SkTypeface> typeface,
-                         std::set<SkTypefaceID>* fallback_fonts) {
-  return fallback_fonts->count(typeface->uniqueID()) != 0;
+bool FontWasAlreadyTried(const sk_sp<SkTypeface>& typeface,
+                         const base::flat_set<SkTypefaceID>& fallback_fonts) {
+  return fallback_fonts.contains(typeface->uniqueID());
 }
 
-void MarkFontAsTried(sk_sp<SkTypeface> typeface,
-                     std::set<SkTypefaceID>* fallback_fonts) {
+void MarkFontAsTried(const sk_sp<SkTypeface>& typeface,
+                     base::flat_set<SkTypefaceID>* fallback_fonts) {
   fallback_fonts->insert(typeface->uniqueID());
 }
 
@@ -1392,7 +1505,7 @@ struct ShapeRunWithFontInput {
     hash = base::HashInts(hash, skia_face->uniqueID());
     hash = base::HashInts(hash, script);
     hash = base::HashInts(hash, font_size);
-    hash = base::FastHash(base::as_byte_span(text));
+    hash = base::HashInts(hash, base::FastHash(base::as_byte_span(text)));
     hash = base::HashInts(hash, range.start());
     hash = base::HashInts(hash, range.length());
   }
@@ -2003,9 +2116,38 @@ void RenderTextHarfBuzz::DrawVisualText(internal::SkiaTextRenderer* renderer,
         base::debug::Alias(&pos_size);
 
         renderer->SetForegroundColor(it->second);
-        renderer->DrawPosText(
-            &positions[colored_glyphs.start() - glyphs_range.start()],
-            &run.shape.glyphs[colored_glyphs.start()], colored_glyphs.length());
+        const SkPoint* colored_positions =
+            &positions[colored_glyphs.start() - glyphs_range.start()];
+        const uint16_t* glyphs = &run.shape.glyphs[colored_glyphs.start()];
+
+        // A cluster of several graphemes (e.g. the "fi" ligature) may be split
+        // between two colors, e.g. when only part of it is selected. Such a
+        // cluster gets drawn once per color, so clip each drawing to the
+        // bounds of the graphemes in `intersection`.
+        Range first_cluster;
+        Range last_cluster;
+        Range unused_glyphs;
+        run.GetClusterAt(intersection.start(), &first_cluster, &unused_glyphs);
+        run.GetClusterAt(intersection.end() - 1, &last_cluster, &unused_glyphs);
+        bool clip_left = first_cluster.start() < intersection.start();
+        bool clip_right = last_cluster.end() > intersection.end();
+        if (run.font_params.is_rtl) {
+          std::swap(clip_left, clip_right);
+        }
+        const bool clip = clip_left || clip_right;
+        if (clip) {
+          const RangeF span =
+              run.GetGraphemeSpanForCharRange(this, intersection);
+          const SkScalar span_offset =
+              SkIntToScalar(origin.x()) + offset_x - run.preceding_run_widths;
+          renderer->SaveAndClipHorizontally(
+              clip_left ? std::make_optional(span_offset + span.start())
+                        : std::nullopt,
+              clip_right ? std::make_optional(span_offset + span.end())
+                         : std::nullopt);
+        }
+        renderer->DrawPosText(colored_positions, glyphs,
+                              colored_glyphs.length());
         int start_x = SkScalarRoundToInt(
             positions[colored_glyphs.start() - glyphs_range.start()].x());
         int end_x = SkScalarRoundToInt(
@@ -2020,6 +2162,9 @@ void RenderTextHarfBuzz::DrawVisualText(internal::SkiaTextRenderer* renderer,
         if (run.font_params.strike)
           renderer->DrawStrike(start_x, origin.y(), end_x - start_x,
                                strike_thickness_factor());
+        if (clip) {
+          renderer->Restore();
+        }
       }
       preceding_segment_widths += SkFloatToScalar(segment.width());
     }
@@ -2156,13 +2301,20 @@ void RenderTextHarfBuzz::ItemizeTextToRuns(
                text.length());
   DCHECK(!text.empty());
   const Font& primary_font = font_list().GetPrimaryFont();
+  const base::i18n::TextDirection text_direction =
+      GetTextDirectionForGivenText(text);
+
+  // ASCII text in a left-to-right paragraph is always a single left-to-right
+  // run, so ICU BiDi analysis can be skipped.
+  const bool is_ltr_ascii =
+      text_direction == base::i18n::LEFT_TO_RIGHT && base::IsStringASCII(text);
 
   // If ICU fails to itemize the text, we create a run that spans the entire
   // text. This is needed because leaving the runs set empty causes some clients
   // to misbehave since they expect non-zero text metrics from a non-empty text.
   ui::gfx::BiDiLineIterator bidi_iterator;
 
-  if (!bidi_iterator.Open(text, GetTextDirectionForGivenText(text))) {
+  if (!is_ltr_ascii && !bidi_iterator.Open(text, text_direction)) {
     auto run = std::make_unique<internal::TextRunHarfBuzz>(
         font_list().GetPrimaryFont());
     run->range = Range(0, text.length());
@@ -2176,17 +2328,23 @@ void RenderTextHarfBuzz::ItemizeTextToRuns(
   // break text runs to keep ligature between graphemes (e.g. Arabic word).
   internal::StyleIterator style = GetLayoutTextStyleIterator();
 
+  // Iterator to split runs in graphemes, shared by all the runs.
+  RunGraphemeIterator grapheme_iterator(text);
+
   // Split the original text by logical runs, then each logical run by common
   // script and each sequence at special characters and style boundaries. This
-  // invariant holds: bidi_run_start <= script_run_start <= breaking_run_start
-  // <= breaking_run_end <= script_run_end <= bidi_run_end
+  // invariant holds: bidi_run_start <= script_run_start <= run_range.start()
+  // < run_range.end() <= script_run_end <= bidi_run_end
   for (size_t bidi_run_start = 0; bidi_run_start < text.length();) {
     // Determine the longest logical run (e.g. same bidi direction) from this
     // point.
-    int32_t bidi_run_break = 0;
+    size_t bidi_run_end = text.length();
     UBiDiLevel bidi_level = 0;
-    bidi_iterator.GetLogicalRun(bidi_run_start, &bidi_run_break, &bidi_level);
-    size_t bidi_run_end = static_cast<size_t>(bidi_run_break);
+    if (!is_ltr_ascii) {
+      int32_t bidi_run_break = 0;
+      bidi_iterator.GetLogicalRun(bidi_run_start, &bidi_run_break, &bidi_level);
+      bidi_run_end = static_cast<size_t>(bidi_run_break);
+    }
     DCHECK_LT(bidi_run_start, bidi_run_end);
 
     ApplyForcedDirection(&bidi_level);
@@ -2202,38 +2360,35 @@ void RenderTextHarfBuzz::ItemizeTextToRuns(
           script_run_start;
       DCHECK_LT(script_run_start, script_run_end);
 
-      for (size_t breaking_run_start = script_run_start;
-           breaking_run_start < script_run_end;) {
+      DCHECK_EQ(grapheme_iterator.pos(), script_run_start);
+      while (grapheme_iterator.pos() < script_run_end) {
         // Find the break boundary for style. The style won't break a grapheme
         // since the style of the first character is applied to the whole
         // grapheme.
-        style.IncrementToPosition(breaking_run_start);
+        style.IncrementToPosition(grapheme_iterator.pos());
         size_t text_style_end = style.GetTextBreakingRange().end();
 
         // Break runs at certain characters that need to be rendered separately
         // to prevent an unusual character from forcing a fallback font on the
         // entire run. After script intersection, many codepoints end up in the
         // script COMMON but can't be rendered together.
-        size_t breaking_run_end = FindRunBreakingCharacter(
-            text, script, breaking_run_start, text_style_end, script_run_end);
+        const Range run_range = FindRunBreakingCharacter(
+            script, text_style_end, script_run_end, grapheme_iterator);
 
-        DCHECK_LT(breaking_run_start, breaking_run_end);
-        DCHECK(IsValidCodePointIndex(text, breaking_run_end));
+        DCHECK(!run_range.is_empty());
+        DCHECK(IsValidCodePointIndex(text, run_range.end()));
 
         // Set the font params for the current run for the current run break.
         internal::TextRunHarfBuzz::FontParams font_params =
             CreateFontParams(primary_font, bidi_level, script, style);
 
-        // Create the current run from [breaking_run_start, breaking_run_end[.
+        // Create the current run from |run_range|.
         auto run = std::make_unique<internal::TextRunHarfBuzz>(primary_font);
-        run->range = Range(breaking_run_start, breaking_run_end);
+        run->range = run_range;
 
         // Add the created run to the set of runs.
         (*out_commonized_run_map)[font_params].push_back(run.get());
         out_run_list->Add(std::move(run));
-
-        // Move to the next run.
-        breaking_run_start = breaking_run_end;
       }
 
       // Move to the next script sequence.
@@ -2284,8 +2439,52 @@ bool RenderTextHarfBuzz::ShapeRuns(
   }
 
   // Keep a set of fonts already tried for shaping runs.
-  std::set<SkTypefaceID> fallback_fonts_already_tried;
+  base::flat_set<SkTypefaceID> fallback_fonts_already_tried;
   std::vector<Font> fallback_font_candidates;
+
+  // Helper to run an emoji presentation pass on matching runs with a platform
+  // emoji font: the VS-15 text presentation and VS-16 color emoji presentation
+  // pre-passes before primary shaping, and the bare text-default emoji pass
+  // after it. Keeps run order stable and removes only fully shaped runs.
+  auto try_emoji_prepass = [&](const char* emoji_font_name,
+                               bool require_color_emoji, auto&& predicate) {
+    if (!emoji_font_name) {
+      return;
+    }
+    std::vector<internal::TextRunHarfBuzz*> matched_runs;
+    for (internal::TextRunHarfBuzz* run : runs) {
+      if (predicate(text.substr(run->range.start(), run->range.length()))) {
+        matched_runs.push_back(run);
+      }
+    }
+    if (matched_runs.empty()) {
+      return;
+    }
+    // Cache the matched runs before shaping to avoid re-evaluating
+    // |predicate| inside the std::erase_if below.
+    const base::flat_set<internal::TextRunHarfBuzz*> matched(
+        matched_runs.begin(), matched_runs.end());
+
+    Font emoji_font(emoji_font_name, font_params.font_size);
+    internal::TextRunHarfBuzz::FontParams emoji_font_params = font_params;
+    if (emoji_font_params.SetRenderParamsOverrideSkiaFaceFromFont(
+            emoji_font, emoji_font.GetFontRenderParams()) &&
+        (!require_color_emoji ||
+         TypefaceMayRenderColorEmoji(emoji_font_params.skia_face.get()))) {
+      // Shape only the matched runs with the emoji font. Shaping unrelated
+      // text with it is wasteful and would also be picked up by the cache.
+      ShapeRunsWithFont(text, emoji_font_params, &matched_runs);
+      fallback_font_candidates.push_back(emoji_font);
+    }
+
+    // Keep run order stable for index-to-glyph mapping. Only remove matched
+    // runs that were fully shaped in the pre-pass.
+    const base::flat_set<internal::TextRunHarfBuzz*> unresolved(
+        matched_runs.begin(), matched_runs.end());
+    std::erase_if(runs, [&](internal::TextRunHarfBuzz* run) {
+      return matched.contains(run) && !unresolved.contains(run);
+    });
+  };
 
   // Pre-pass for text-presentation emoji runs.
   //
@@ -2296,39 +2495,11 @@ bool RenderTextHarfBuzz::ShapeRuns(
   // render as tofu. This mirrors Blink's Windows text-emoji fallback order:
   // prefer Segoe UI Symbol, then let the normal pipeline handle anything the
   // symbol font does not cover.
-  if (const char* text_emoji_font_name = GetPlatformTextEmojiFontName()) {
-    std::vector<internal::TextRunHarfBuzz*> text_emoji_runs;
-    for (internal::TextRunHarfBuzz* run : runs) {
-      if (RunRequestsTextPresentation(
-              text.substr(run->range.start(), run->range.length()))) {
-        text_emoji_runs.push_back(run);
-      }
-    }
-    if (!text_emoji_runs.empty()) {
-      // Cache the matched runs before shaping to avoid re-evaluating
-      // RunRequestsTextPresentation inside the std::erase_if below.
-      const std::set<internal::TextRunHarfBuzz*> matched(
-          text_emoji_runs.begin(), text_emoji_runs.end());
-
-      Font text_emoji_font(text_emoji_font_name, font_params.font_size);
-      internal::TextRunHarfBuzz::FontParams text_emoji_font_params =
-          font_params;
-      if (text_emoji_font_params.SetRenderParamsOverrideSkiaFaceFromFont(
-              text_emoji_font, text_emoji_font.GetFontRenderParams())) {
-        ShapeRunsWithFont(text, text_emoji_font_params, &text_emoji_runs);
-        fallback_font_candidates.push_back(text_emoji_font);
-      }
-
-      const std::set<internal::TextRunHarfBuzz*> unresolved(
-          text_emoji_runs.begin(), text_emoji_runs.end());
-      std::erase_if(runs, [&](internal::TextRunHarfBuzz* run) {
-        return matched.contains(run) && !unresolved.contains(run);
-      });
-    }
-    if (runs.empty()) {
-      RecordShapeRunsFallback(internal::ShapeRunFallback::NO_FALLBACK);
-      return true;
-    }
+  try_emoji_prepass(GetPlatformTextEmojiFontName(),
+                    /*require_color_emoji=*/false, RunRequestsTextPresentation);
+  if (runs.empty()) {
+    RecordShapeRunsFallback(internal::ShapeRunFallback::NO_FALLBACK);
+    return true;
   }
 
   // Pre-pass for emoji-presentation runs.
@@ -2357,44 +2528,11 @@ bool RenderTextHarfBuzz::ShapeRuns(
   // or doesn't provide a glyph, the run falls through to the existing
   // pipeline and we end up with the monochrome text glyph — i.e. current
   // behavior, never worse than today.
-  if (const char* color_emoji_font_name = GetPlatformColorEmojiFontName()) {
-    std::vector<internal::TextRunHarfBuzz*> emoji_runs;
-    for (internal::TextRunHarfBuzz* run : runs) {
-      if (RunRequestsEmojiPresentation(
-              text.substr(run->range.start(), run->range.length()))) {
-        emoji_runs.push_back(run);
-      }
-    }
-    if (!emoji_runs.empty()) {
-      // Cache the matched runs before shaping to avoid re-evaluating
-      // RunRequestsEmojiPresentation inside the std::erase_if below.
-      const std::set<internal::TextRunHarfBuzz*> matched(emoji_runs.begin(),
-                                                        emoji_runs.end());
-
-      Font emoji_font(color_emoji_font_name, font_params.font_size);
-      internal::TextRunHarfBuzz::FontParams emoji_font_params = font_params;
-      if (emoji_font_params.SetRenderParamsOverrideSkiaFaceFromFont(
-              emoji_font, emoji_font.GetFontRenderParams()) &&
-          TypefaceMayRenderColorEmoji(emoji_font_params.skia_face.get())) {
-        // Shape only the emoji-presentation runs with the color emoji font.
-        // Shaping unrelated text with a color emoji font is wasteful and
-        // would also be picked up by the cache.
-        ShapeRunsWithFont(text, emoji_font_params, &emoji_runs);
-        fallback_font_candidates.push_back(emoji_font);
-      }
-
-      // Keep run order stable for index-to-glyph mapping. Only remove emoji
-      // runs that were fully shaped in the pre-pass.
-      const std::set<internal::TextRunHarfBuzz*> unresolved(emoji_runs.begin(),
-                                                           emoji_runs.end());
-      std::erase_if(runs, [&](internal::TextRunHarfBuzz* run) {
-        return matched.contains(run) && !unresolved.contains(run);
-      });
-    }
-    if (runs.empty()) {
-      RecordShapeRunsFallback(internal::ShapeRunFallback::NO_FALLBACK);
-      return true;
-    }
+  try_emoji_prepass(GetPlatformColorEmojiFontName(),
+                    /*require_color_emoji=*/true, RunRequestsEmojiPresentation);
+  if (runs.empty()) {
+    RecordShapeRunsFallback(internal::ShapeRunFallback::NO_FALLBACK);
+    return true;
   }
 
   // Shaping with primary configured fonts from font_list().
@@ -2403,7 +2541,7 @@ bool RenderTextHarfBuzz::ShapeRuns(
     if (test_font_params.SetRenderParamsRematchFont(
             font, font.GetFontRenderParams()) &&
         !FontWasAlreadyTried(test_font_params.skia_face,
-                             &fallback_fonts_already_tried)) {
+                             fallback_fonts_already_tried)) {
       ShapeRunsWithFont(text, test_font_params, &runs);
       MarkFontAsTried(test_font_params.skia_face,
                       &fallback_fonts_already_tried);
@@ -2414,6 +2552,27 @@ bool RenderTextHarfBuzz::ShapeRuns(
       return true;
     }
   }
+
+  // Pass for bare text-default emoji runs that the primary fonts couldn't
+  // shape.
+  //
+  // Codepoints with the Unicode `Emoji` property but not `Emoji_Presentation`
+  // (e.g. U+2764 HEAVY BLACK HEART) default to text presentation per Unicode
+  // UTS #51 when no variation selector follows. Blink honors that: it treats
+  // them as FontFallbackPriority::kEmojiText during system fallback (see
+  // FontCache::PlatformFallbackFontForCharacter) and prefers a monochrome
+  // font, Segoe UI Symbol on Windows. DirectWrite fallback (GetFallbackFont
+  // below) returns Segoe UI Emoji for many of them instead, so without this
+  // pass the same string renders in color in native UI but monochrome in Web
+  // content.
+  //
+  // Like Blink, this only runs after the primary fonts, so a primary font
+  // glyph still wins. Runs that the text-emoji font can't fully shape fall
+  // through to the regular fallback pipeline below. If this resolves every
+  // remaining run, the worklist below is a no-op and the shaping is recorded
+  // as ShapeRunFallback::FALLBACK.
+  try_emoji_prepass(GetPlatformTextEmojiFontName(),
+                    /*require_color_emoji=*/false, RunHasBareTextDefaultEmoji);
 
   const Font& primary_font = font_list().GetPrimaryFont();
 
@@ -2443,7 +2602,7 @@ bool RenderTextHarfBuzz::ShapeRuns(
       if (test_font_params.SetRenderParamsOverrideSkiaFaceFromFont(
               fallback_font, fallback_font.GetFontRenderParams()) &&
           !FontWasAlreadyTried(test_font_params.skia_face,
-                               &fallback_fonts_already_tried)) {
+                               fallback_fonts_already_tried)) {
         ShapeRunsWithFont(text, test_font_params, &runs);
         MarkFontAsTried(test_font_params.skia_face,
                         &fallback_fonts_already_tried);
@@ -2489,7 +2648,7 @@ bool RenderTextHarfBuzz::ShapeRuns(
       // reasonable fallback font list.
       Font segoe("Segoe UI", 13);
       if (!FontWasAlreadyTried(segoe.platform_font()->GetNativeSkTypeface(),
-                               &fallback_fonts_already_tried)) {
+                               fallback_fonts_already_tried)) {
         std::vector<Font> default_fallback_families = GetFallbackFonts(segoe);
         fallback_font_list.insert(fallback_font_list.end(),
                                   default_fallback_families.begin(),
@@ -2515,13 +2674,11 @@ bool RenderTextHarfBuzz::ShapeRuns(
       FontRenderParams fallback_render_params =
           GetFontRenderParams(query, nullptr);
       internal::TextRunHarfBuzz::FontParams test_font_params = font_params;
-      std::vector<internal::TextRunHarfBuzz*> fallback_fonts_shaped_runs;
       if (test_font_params.SetRenderParamsOverrideSkiaFaceFromFont(
               font, fallback_render_params) &&
           !FontWasAlreadyTried(test_font_params.skia_face,
-                               &fallback_fonts_already_tried)) {
-        ShapeRunsWithFont(text, test_font_params, &runs,
-                          &fallback_fonts_shaped_runs);
+                               fallback_fonts_already_tried)) {
+        ShapeRunsWithFont(text, test_font_params, &runs);
         MarkFontAsTried(test_font_params.skia_face,
                         &fallback_fonts_already_tried);
       }
@@ -2549,8 +2706,7 @@ bool RenderTextHarfBuzz::ShapeRuns(
 void RenderTextHarfBuzz::ShapeRunsWithFont(
     std::u16string_view text,
     const internal::TextRunHarfBuzz::FontParams& font_params,
-    std::vector<internal::TextRunHarfBuzz*>* in_out_runs,
-    std::vector<internal::TextRunHarfBuzz*>* successfully_shaped_runs) {
+    std::vector<internal::TextRunHarfBuzz*>* in_out_runs) {
   // ShapeRunWithFont can be extremely slow, so use cached results if
   // possible. Only do this on the UI thread, to avoid synchronization
   // overhead (and because almost all calls are on the UI thread). Also avoid
@@ -2564,19 +2720,29 @@ void RenderTextHarfBuzz::ShapeRunsWithFont(
   // other (non-color) fonts for them. This is the dual of the VS-16
   // pre-pass in ShapeRuns and is applied centrally here so every caller
   // (primary fonts, GetFallbackFont result, linked fallbacks) is covered.
+  //
+  // Inspecting the typeface is much more expensive than looking for U+FE0E,
+  // which is rare, so only do it when a run has one.
+  const auto requests_text_presentation =
+      [text](const internal::TextRunHarfBuzz* run) {
+        return RunRequestsTextPresentation(
+            text.substr(run->range.start(), run->range.length()));
+      };
   std::vector<internal::TextRunHarfBuzz*> deferred_text_presentation_runs;
-  if (TypefaceMayRenderColorEmoji(font_params.skia_face.get())) {
-    std::vector<internal::TextRunHarfBuzz*> remaining_runs;
-    remaining_runs.reserve(in_out_runs->size());
-    for (internal::TextRunHarfBuzz* run : *in_out_runs) {
-      if (RunRequestsTextPresentation(
-              text.substr(run->range.start(), run->range.length()))) {
-        deferred_text_presentation_runs.push_back(run);
+  if (auto first_vs15 =
+          std::ranges::find_if(*in_out_runs, requests_text_presentation);
+      first_vs15 != in_out_runs->end() &&
+      TypefaceMayRenderColorEmoji(font_params.skia_face.get())) {
+    deferred_text_presentation_runs.push_back(*first_vs15);
+    auto write = first_vs15;
+    for (auto it = std::next(first_vs15); it != in_out_runs->end(); ++it) {
+      if (requests_text_presentation(*it)) {
+        deferred_text_presentation_runs.push_back(*it);
       } else {
-        remaining_runs.push_back(run);
+        *write++ = *it;
       }
     }
-    in_out_runs->swap(remaining_runs);
+    in_out_runs->erase(write, in_out_runs->end());
   }
 
   std::vector<internal::TextRunHarfBuzz*> runs_with_missing_glyphs;
@@ -2610,8 +2776,6 @@ void RenderTextHarfBuzz::ShapeRunsWithFont(
     // Check to see if we still have missing glyphs.
     if (run->shape.missing_glyph_count) {
       runs_with_missing_glyphs.push_back(run);
-    } else if (successfully_shaped_runs) {
-      successfully_shaped_runs->push_back(run);
     }
   }
   in_out_runs->swap(runs_with_missing_glyphs);
@@ -2621,6 +2785,20 @@ void RenderTextHarfBuzz::ShapeRunsWithFont(
   in_out_runs->insert(in_out_runs->end(),
                       deferred_text_presentation_runs.begin(),
                       deferred_text_presentation_runs.end());
+}
+
+// static
+size_t RenderTextHarfBuzz::ComputeShapeRunHashForTesting(
+    std::u16string_view text,
+    const internal::TextRunHarfBuzz::FontParams& font_params,
+    Range range) {
+  return internal::ShapeRunWithFontInput(
+             text, font_params, range,
+             /*obscured=*/false,
+             /*glyph_width_for_test=*/0.0f,
+             /*obscured_glyph_spacing=*/0,
+             /*subpixel_rendering_suppressed=*/false)
+      .hash;
 }
 
 void RenderTextHarfBuzz::EnsureLayoutRunList() {

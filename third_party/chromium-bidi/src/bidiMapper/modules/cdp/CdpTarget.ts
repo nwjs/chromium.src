@@ -55,6 +55,7 @@ interface FetchStages {
 export class CdpTarget {
   readonly #id: Protocol.Target.TargetID;
   readonly #targetType: Protocol.Target.TargetInfo['type'];
+  readonly #parentFrameId?: Protocol.Page.FrameId;
   readonly userContext: Browser.UserContext;
   readonly #cdpClient: CdpClient;
   readonly #browserCdpClient: CdpClient;
@@ -68,6 +69,7 @@ export class CdpTarget {
   readonly contextConfigStorage: ContextConfigStorage;
 
   readonly #unblocked = new Deferred<Result<void>>();
+  readonly #resumed = new Deferred<void>();
   // Default user agent for the target. Required, as emulating client hints without user
   // agent is not possible. Cache it to avoid round trips to the browser for every target override.
   readonly #defaultUserAgent: string;
@@ -76,7 +78,7 @@ export class CdpTarget {
   /**
    * Target's window id. Is filled when the CDP target is created and do not reflect
    * moving targets from one window to another. The actual values
-   * will be set during `#unblock`.
+   * will be set during `unblock`.
    * */
   #windowId?: number;
 
@@ -104,6 +106,7 @@ export class CdpTarget {
     defaultUserAgent: string,
     targetType: Protocol.Target.TargetInfo['type'],
     logger?: LoggerFn,
+    parentFrameId?: Protocol.Page.FrameId,
   ): CdpTarget {
     const cdpTarget = new CdpTarget(
       targetId,
@@ -120,15 +123,12 @@ export class CdpTarget {
       defaultUserAgent,
       targetType,
       logger,
+      parentFrameId,
     );
 
     LogManager.create(cdpTarget, realmStorage, eventManager, logger);
 
     cdpTarget.#setEventListeners();
-
-    // No need to await.
-    // Deferred will be resolved when the target is unblocked.
-    void cdpTarget.#unblock();
 
     return cdpTarget;
   }
@@ -148,11 +148,13 @@ export class CdpTarget {
     defaultUserAgent: string,
     targetType: Protocol.Target.TargetInfo['type'],
     logger: LoggerFn | undefined,
+    parentFrameId?: Protocol.Page.FrameId,
   ) {
     this.#defaultUserAgent = defaultUserAgent;
     this.userContext = userContext;
     this.#id = targetId;
     this.#targetType = targetType;
+    this.#parentFrameId = parentFrameId;
     this.#cdpClient = cdpClient;
     this.#browserCdpClient = browserCdpClient;
     this.#parentCdpClient = parentCdpClient;
@@ -196,6 +198,11 @@ export class CdpTarget {
     return this.#unblocked;
   }
 
+  /** Resolves once browser-side configuration finishes and debugger resume is sent. */
+  get resumed(): Promise<void> {
+    return this.#resumed;
+  }
+
   get id(): Protocol.Target.TargetID {
     return this.#id;
   }
@@ -233,23 +240,51 @@ export class CdpTarget {
   /**
    * Enables all the required CDP domains and unblocks the target.
    */
-  async #unblock() {
+  async unblock(): Promise<void> {
     const config = this.contextConfigStorage.getActiveConfig(
       this.topLevelId,
       this.userContext,
     );
 
-    const promises: Promise<unknown>[] = [];
+    const logRejectedResults = (results: PromiseSettledResult<unknown>[]) => {
+      for (const result of results) {
+        if (
+          result.status === 'rejected' &&
+          !this.#isExpectedError(result.reason)
+        ) {
+          // Ignore errors during configuring targets, just log them.
+          this.#logger?.(LogType.debugError)?.(
+            'Error happened when configuring a new target',
+            result.reason,
+          );
+        }
+      }
+    };
+
+    const browserStageSettled = Promise.allSettled([
+      this.toggleFetchIfNeeded(),
+      this.#cdpClient.sendCommand('Target.setAutoAttach', {
+        autoAttach: true,
+        waitForDebuggerOnStart: true,
+        flatten: true,
+      }),
+      this.#updateWindowId(),
+    ]);
+
+    // Enqueue renderer-routed commands synchronously before resuming so browser-side
+    // handlers (such as Emulation.setUserAgentOverride and preload scripts) apply
+    // in FIFO order ahead of `Runtime.runIfWaitingForDebugger`.
+    const rendererStagePromises: Promise<unknown>[] = [];
 
     if (CdpTarget.isFrameTarget(this.#targetType)) {
       // Page domain is only supported on frame targets.
-      promises.push(
+      rendererStagePromises.push(
         this.#cdpClient.sendCommand('Page.enable', {
           enableFileChooserOpenedEvent: true,
         }),
       );
       if (!this.#ignoreFileDialog()) {
-        promises.push(
+        rendererStagePromises.push(
           this.#cdpClient.sendCommand('Page.setInterceptFileChooserDialog', {
             enabled: true,
             // The intercepted dialog should be canceled.
@@ -265,7 +300,7 @@ export class CdpTarget {
       // prepare the tree before the events (e.g. Runtime.executionContextCreated) start
       // coming.
       // https://github.com/GoogleChromeLabs/chromium-bidi/issues/2282
-      promises.push(
+      rendererStagePromises.push(
         this.#cdpClient
           .sendCommand('Page.getFrameTree')
           .then((frameTree) =>
@@ -277,7 +312,7 @@ export class CdpTarget {
       );
     }
 
-    promises.push(
+    rendererStagePromises.push(
       this.#cdpClient.sendCommand('Runtime.enable'),
       // Enabling CDP Network domain is required for navigation detection:
       // https://github.com/GoogleChromeLabs/chromium-bidi/issues/2856.
@@ -287,38 +322,69 @@ export class CdpTarget {
         enableDurableMessages: config.disableNetworkDurableMessages !== true,
         maxTotalBufferSize: MAX_TOTAL_COLLECTED_SIZE,
       }),
-      // Schedule network and Fetch configuration before unpausing the target so initial popup requests are intercepted.
-      this.toggleNetworkIfNeeded(),
-      this.#cdpClient.sendCommand('Target.setAutoAttach', {
-        autoAttach: true,
-        waitForDebuggerOnStart: true,
-        flatten: true,
-      }),
-      this.#updateWindowId(),
+      this.toggleSetCacheDisabled(),
       this.#setUserContextConfig(config),
       this.#initAndEvaluatePreloadScripts(),
       this.toggleDeviceAccessIfNeeded(),
       this.togglePreloadIfNeeded(),
-      this.#cdpClient.sendCommand('Runtime.runIfWaitingForDebugger'),
     );
 
-    if (this.#isPageTarget) {
-      // For top-level page targets, `#parentCdpClient` is the `tab` target session,
-      // which was left paused in `CdpTargetManager` to be resumed by the page target.
-      promises.push(
-        this.#parentCdpClient.sendCommand('Runtime.runIfWaitingForDebugger'),
-      );
-    }
+    // Attach settlement handlers in the same turn so a target detach while
+    // awaiting cross-session commands cannot trigger UnhandledPromiseRejection.
+    const rendererStageSettled = Promise.allSettled(rendererStagePromises);
 
-    const results = await Promise.allSettled(promises);
-    for (const result of results) {
-      if (result instanceof Error) {
-        // Ignore errors during configuring targets, just log them.
-        this.#logger?.(LogType.debugError)?.(
-          'Error happened when configuring a new target',
-          result,
+    let onPausedInFetch!: (
+      event:
+        Protocol.Fetch.RequestPausedEvent | Protocol.Fetch.AuthRequiredEvent,
+    ) => void;
+    const pausedInFetchPromise = new Promise<void>((resolve) => {
+      onPausedInFetch = (event) => {
+        if (
+          this.#networkStorage.getRequestByFetchId(event.requestId)
+            ?.interceptPhase !== undefined
+        ) {
+          resolve();
+        }
+      };
+      this.#cdpClient.on('Fetch.requestPaused', onPausedInFetch);
+      this.#cdpClient.on('Fetch.authRequired', onPausedInFetch);
+    });
+
+    try {
+      logRejectedResults(await browserStageSettled);
+
+      const pageResumeSettled = Promise.allSettled([
+        this.#cdpClient.sendCommand('Runtime.runIfWaitingForDebugger'),
+      ]);
+      if (this.#isPageTarget) {
+        // For top-level page targets, `#parentCdpClient` is the `tab` target session,
+        // which was left paused in `CdpTargetManager` to be resumed by the page target.
+        logRejectedResults(
+          await Promise.allSettled([
+            this.#parentCdpClient.sendCommand(
+              'Runtime.runIfWaitingForDebugger',
+            ),
+          ]),
         );
       }
+
+      this.#resumed.resolve();
+
+      const allRendererSettled = (async () => {
+        const [rendererResults, pageResumeResults] = await Promise.all([
+          rendererStageSettled,
+          pageResumeSettled,
+        ]);
+        logRejectedResults([...rendererResults, ...pageResumeResults]);
+      })();
+
+      // Under `noopener`, renderer-routed commands remain suspended until navigation
+      // commits; unblock once either renderer configuration finishes or Fetch pauses.
+      await Promise.race([allRendererSettled, pausedInFetchPromise]);
+    } finally {
+      this.#cdpClient.off('Fetch.requestPaused', onPausedInFetch);
+      this.#cdpClient.off('Fetch.authRequired', onPausedInFetch);
+      this.#resumed.resolve();
     }
 
     this.#unblocked.resolve({
@@ -327,31 +393,95 @@ export class CdpTarget {
     });
   }
 
-  #restoreFrameTreeState(frameTree: Protocol.Page.FrameTree) {
+  async #restoreFrameTreeState(frameTree: Protocol.Page.FrameTree) {
     const frame = frameTree.frame;
-    const maybeContext = this.#browsingContextStorage.findContext(frame.id);
-    if (maybeContext !== undefined) {
-      // Restoring parent of already known browsing context. This means the target is
-      // OOPiF and the BiDi session was connected to already existing browser instance.
+    // The root of a target's frame tree must be the target's own frame.
+    if (frame.id !== this.#id) {
+      this.#logger?.(LogType.debugError)?.(
+        `Ignoring getFrameTree root ${frame.id} for target ${this.#id}`,
+      );
+      return;
+    }
+    const rootContext = this.#browsingContextStorage.findContext(frame.id);
+    // Only restore state for a root context hosted by this target.
+    if (rootContext?.cdpTarget !== this) {
+      this.#logger?.(LogType.debugError)?.(
+        `Ignoring getFrameTree for ${frame.id}: context is not hosted by target ${this.#id}`,
+      );
+      return;
+    }
+    // Restoring parent of already known browsing context. This means the target is
+    // OOPiF and the BiDi session was connected to already existing browser instance.
+    const parentFrameId = this.#parentFrameId ?? frame.parentId;
+    if (
+      this.#targetType === 'iframe' &&
+      rootContext.parentId === null &&
+      parentFrameId !== null &&
+      parentFrameId !== undefined
+    ) {
+      let parentBrowsingContext =
+        this.#browsingContextStorage.findContext(parentFrameId);
       if (
-        maybeContext.parentId === null &&
-        frame.parentId !== null &&
-        frame.parentId !== undefined
+        parentBrowsingContext === undefined &&
+        this.#parentCdpClient.sessionId !== undefined
       ) {
-        maybeContext.parentId = frame.parentId;
+        // On reconnect, the browser can attach an existing OOPIF before the
+        // embedding target finishes `Page.getFrameTree` for nested frames.
+        await this.#browsingContextStorage.findContextBySession(
+          this.#parentCdpClient.sessionId,
+        )?.cdpTarget.unblocked;
+        if (
+          this.#browsingContextStorage.findContext(frame.id) !== rootContext ||
+          rootContext.cdpTarget !== this
+        ) {
+          return;
+        }
+        parentBrowsingContext =
+          this.#browsingContextStorage.findContext(parentFrameId);
+      }
+      // Only attach to an existing parent context hosted by the embedding session.
+      if (
+        rootContext.parentId === null &&
+        parentBrowsingContext !== undefined &&
+        parentBrowsingContext.cdpTarget !== this &&
+        parentBrowsingContext.cdpTarget.cdpClient === this.#parentCdpClient
+      ) {
+        rootContext.parentId = parentFrameId;
+      } else if (
+        rootContext.parentId === null &&
+        parentBrowsingContext !== undefined
+      ) {
+        this.#logger?.(LogType.debugError)?.(
+          `Ignoring getFrameTree parent ${parentFrameId} for ${frame.id}: parent session does not host ${parentFrameId}`,
+        );
       }
     }
-    if (maybeContext === undefined && frame.parentId !== undefined) {
+    frameTree.childFrames?.map((childFrameTree) =>
+      this.#restoreChildFrameTreeState(childFrameTree, rootContext),
+    );
+  }
+
+  #restoreChildFrameTreeState(
+    frameTree: Protocol.Page.FrameTree,
+    parentBrowsingContext: BrowsingContextImpl,
+  ) {
+    const frame = frameTree.frame;
+    // A child frame entry must reference the enclosing parent in the tree.
+    if (frame.parentId !== parentBrowsingContext.id) {
+      this.#logger?.(LogType.debugError)?.(
+        `Ignoring getFrameTree child ${frame.id}: parentId ${frame.parentId} does not match enclosing frame ${parentBrowsingContext.id}`,
+      );
+      return;
+    }
+    let context = this.#browsingContextStorage.findContext(frame.id);
+    if (context === undefined) {
       // Restore not yet known nested frames. The top-level frame is created when the
       // target is attached.
-      const parentBrowsingContext = this.#browsingContextStorage.getContext(
-        frame.parentId,
-      );
-      BrowsingContextImpl.create(
+      context = BrowsingContextImpl.create(
         frame.id,
-        frame.parentId,
+        parentBrowsingContext.id,
         this.userContext,
-        parentBrowsingContext.cdpTarget,
+        this,
         this.#eventManager,
         this.#browsingContextStorage,
         this.#realmStorage,
@@ -360,9 +490,19 @@ export class CdpTarget {
         undefined,
         this.#logger,
       );
+    } else if (
+      // Never re-parent or traverse into an existing context owned by another
+      // target or attached under a different parent.
+      context.cdpTarget !== this ||
+      context.parentId !== parentBrowsingContext.id
+    ) {
+      this.#logger?.(LogType.debugError)?.(
+        `Ignoring getFrameTree child ${frame.id}: context is already bound to target ${context.cdpTarget.id} and parent ${context.parentId}`,
+      );
+      return;
     }
-    frameTree.childFrames?.map((frameTree) =>
-      this.#restoreFrameTreeState(frameTree),
+    frameTree.childFrames?.map((childFrameTree) =>
+      this.#restoreChildFrameTreeState(childFrameTree, context),
     );
   }
 
@@ -599,7 +739,7 @@ export class CdpTarget {
     // const networkEnable = this.#networkStorage.getCollectorsForBrowsingContext(this.topLevelId).length > 0;
 
     if (!this.#isFetchSupported) {
-      // Currently `Network.enable` is called unconditionally in `#unblock`, and
+      // Currently `Network.enable` is called unconditionally in `unblock`, and
       // this method only toggles the `Fetch` domain.
       return;
     }

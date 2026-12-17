@@ -10,7 +10,10 @@
 #include "base/functional/bind.h"
 #include "base/i18n/language_tag.h"
 #include "base/memory/raw_ptr.h"
+#include "base/run_loop.h"
+#include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
@@ -38,7 +41,6 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
-#include "chrome/browser/ui/toasts/toast_features.h"
 #include "chrome/browser/ui/toasts/toast_view.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -50,6 +52,8 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/search_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/translate/content/browser/content_translate_driver.h"
+#include "components/translate/core/browser/language_state.h"
 #include "components/translate/core/browser/translate_browser_metrics.h"
 #include "components/translate/core/browser/translate_error_details.h"
 #include "components/translate/core/browser/translate_prefs.h"
@@ -85,7 +89,6 @@
 #include "chrome/browser/ui/browser_command_controller.h"
 #include "components/pdf/browser/pdf_document_helper.h"
 #include "components/translate/content/browser/pdf_translation_coordinator.h"
-#include "components/translate/core/browser/language_state.h"
 #include "components/translate/core/browser/translate_driver.h"
 #include "net/base/network_change_notifier.h"
 #endif  // BUILDFLAG(ENABLE_PDF)
@@ -266,11 +269,17 @@ class TranslateManagerBrowserTest : public InProcessBrowserTest {
 
   ~TranslateManagerBrowserTest() override = default;
 
+  // Waits until `chrome_translate_client` has a non-empty `source_language()`.
+  // Assumes the target page produces a non-empty source language (such as "und"
+  // or a valid ISO language code); do not call this for navigations where
+  // language detection is skipped (e.g., `about:blank` or `chrome://` URLs).
   void WaitUntilLanguageDetermined(
       ChromeTranslateClient* chrome_translate_client) {
-    if (chrome_translate_client->GetLanguageState().source_language().empty()) {
-      language_determined_waiter_->Wait();
-    }
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return !chrome_translate_client->GetLanguageState()
+                  .source_language()
+                  .empty();
+    }));
   }
 
   void WaitUntilPageTranslated() {
@@ -280,12 +289,6 @@ class TranslateManagerBrowserTest : public InProcessBrowserTest {
         ->Wait();
   }
 
-  void ResetObserver() {
-    language_determined_waiter_ = translate::CreateTranslateWaiter(
-        browser()->tab_strip_model()->GetActiveWebContents(),
-        TranslateWaiter::WaitEvent::kLanguageDetermined);
-  }
-
   // Opens a French page in a new foreground tab, waits for its language to be
   // determined, and returns the tab's ChromeTranslateClient.
   ChromeTranslateClient* OpenFrenchPage() {
@@ -293,7 +296,6 @@ class TranslateManagerBrowserTest : public InProcessBrowserTest {
     EXPECT_TRUE(AddTabAtIndex(
         0, GURL(embedded_test_server()->GetURL("/french_page.html")),
         ui::PAGE_TRANSITION_TYPED));
-    ResetObserver();
     ChromeTranslateClient* client = GetChromeTranslateClient();
     WaitUntilLanguageDetermined(client);
     EXPECT_EQ("fr", client->GetLanguageState().source_language());
@@ -375,7 +377,6 @@ class TranslateManagerBrowserTest : public InProcessBrowserTest {
                       GURL(embedded_test_server()->GetURL(
                           "www.google.com", "/href_translate_test.html")),
                       ui::PAGE_TRANSITION_TYPED));
-    ResetObserver();
     chrome_translate_client = GetChromeTranslateClient();
     WaitUntilLanguageDetermined(chrome_translate_client);
 
@@ -389,7 +390,6 @@ class TranslateManagerBrowserTest : public InProcessBrowserTest {
               chrome_translate_client->GetLanguageState().source_language());
 
     // Navigate to the French page by way of a link on the original page
-    ResetObserver();
     chrome_translate_client->GetTranslateManager()
         ->GetLanguageState()
         ->SetSourceLanguage("");
@@ -413,7 +413,6 @@ class TranslateManagerBrowserTest : public InProcessBrowserTest {
   // InProcessBrowserTest members.
   void SetUp() override { InProcessBrowserTest::SetUp(); }
   void SetUpOnMainThread() override {
-    ResetObserver();
     error_type_ = TranslateErrors::NONE;
 
     host_resolver()->AddRule("www.google.com", "127.0.0.1");
@@ -443,8 +442,6 @@ class TranslateManagerBrowserTest : public InProcessBrowserTest {
     command_line->AppendSwitch(::switches::kOverrideLanguageDetection);
   }
   void TearDownOnMainThread() override {
-    language_determined_waiter_.reset();
-
     EXPECT_TRUE(embedded_test_server()->ShutdownAndWaitUntilComplete());
 
     InProcessBrowserTest::TearDownOnMainThread();
@@ -453,9 +450,8 @@ class TranslateManagerBrowserTest : public InProcessBrowserTest {
   void SetTranslateScript(const std::string& script) { script_ = script; }
 
   virtual void InitFeatures() {
-    scoped_feature_list_.InitWithFeatures(
-        {toast_features::kTranslateToast, features::kReadAnythingImprovedUi},
-        {});
+    scoped_feature_list_.InitAndEnableFeature(
+        features::kReadAnythingImprovedUi);
   }
 
  protected:
@@ -465,8 +461,6 @@ class TranslateManagerBrowserTest : public InProcessBrowserTest {
   TranslateErrors error_type_;
 
   base::CallbackListSubscription error_subscription_;
-
-  std::unique_ptr<TranslateWaiter> language_determined_waiter_;
 
   std::string script_;
 };
@@ -482,7 +476,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest, PageLanguageDetection) {
   ASSERT_TRUE(AddTabAtIndex(
       0, GURL(embedded_test_server()->GetURL("/french_page.html")),
       ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   WaitUntilLanguageDetermined(chrome_translate_client);
 
@@ -508,7 +501,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
       0,
       GURL(embedded_test_server()->GetURL("/korean_page_lang_conflict.html")),
       ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   ChromeTranslateClient* chrome_translate_client = GetChromeTranslateClient();
   WaitUntilLanguageDetermined(chrome_translate_client);
 
@@ -529,7 +521,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
       0,
       GURL(embedded_test_server()->GetURL("/french_page_lang_conflict.html")),
       ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   ChromeTranslateClient* chrome_translate_client = GetChromeTranslateClient();
   WaitUntilLanguageDetermined(chrome_translate_client);
 
@@ -555,7 +546,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
   ASSERT_TRUE(AddTabAtIndex(
       0, GURL(embedded_test_server()->GetURL("/french_page.html")),
       ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   WaitUntilLanguageDetermined(chrome_translate_client);
 
@@ -585,7 +575,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
   histograms.ExpectTotalCount("Translate.LanguageDetection.ContentLength", 1);
   histograms.ExpectBucketCount("Translate.LanguageDetection.ContentLength", 149,
                                1);
-  histograms.ExpectTotalCount("Translate.LanguageDeterminedDuration", 1);
 }
 
 // Test that the translation was successful in an about:blank page.
@@ -596,7 +585,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
   ASSERT_TRUE(AddTabAtIndex(
       0, GURL(embedded_test_server()->GetURL("/french_page.html")),
       ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
 
   // Open a pop-up window and leave it at the initial about:blank URL.
   content::WebContentsAddedObserver popup_observer;
@@ -664,7 +652,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
   ASSERT_TRUE(AddTabAtIndex(
       0, GURL(embedded_test_server()->GetURL("/href_translate_test.html")),
       ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   WaitUntilLanguageDetermined(chrome_translate_client);
   // TODO(crbug.com/40200965): Migrate to better mechanism for testing around
@@ -673,7 +660,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
             chrome_translate_client->GetLanguageState().source_language());
 
   // Navigate to the French page by way of a link on the original page.
-  ResetObserver();
   content::WebContents* web_contents =
       browser()->tab_strip_model()->GetWebContentsAt(0);
 
@@ -708,7 +694,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest, HrefTranslateUnsupported) {
                             GURL(embedded_test_server()->GetURL(
                                 "www.google.com", "/href_translate_test.html")),
                             ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   WaitUntilLanguageDetermined(chrome_translate_client);
   EXPECT_EQ("fr",
@@ -717,7 +702,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest, HrefTranslateUnsupported) {
   // Navigate to the French page by way of a link on the original page. This
   // link has the hrefTranslate attribute set to "unsupported", so it shouldn't
   // trigger translate.
-  ResetObserver();
   chrome_translate_client->GetTranslateManager()
       ->GetLanguageState()
       ->SetSourceLanguage("");
@@ -761,7 +745,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest, HrefTranslateConflict) {
                             GURL(embedded_test_server()->GetURL(
                                 "www.google.com", "/href_translate_test.html")),
                             ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   // TODO(crbug.com/40200965): Migrate to better mechanism for testing around
   // language detection. All pages will return "fr" as the detected language.
@@ -771,7 +754,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest, HrefTranslateConflict) {
 
   // Navigate to the French page that thinks its in English by way of a link on
   // the original page.
-  ResetObserver();
   content::WebContents* web_contents =
       browser()->tab_strip_model()->GetWebContentsAt(0);
 
@@ -809,7 +791,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest, HrefTranslateNoHrefLang) {
                             GURL(embedded_test_server()->GetURL(
                                 "www.google.com", "/href_translate_test.html")),
                             ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   // TODO(crbug.com/40200965): Migrate to better mechanism for testing around
   // language detection. All pages will return "fr" as the detected language.
@@ -819,7 +800,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest, HrefTranslateNoHrefLang) {
             chrome_translate_client->GetLanguageState().source_language());
 
   // Use a link with no hrefLang to navigate to a French page.
-  ResetObserver();
   content::WebContents* web_contents =
       browser()->tab_strip_model()->GetWebContentsAt(0);
 
@@ -958,7 +938,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest, PageTranslationError) {
   ASSERT_TRUE(AddTabAtIndex(
       0, GURL(embedded_test_server()->GetURL("/french_page.html")),
       ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   WaitUntilLanguageDetermined(chrome_translate_client);
 
@@ -985,7 +964,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
   ASSERT_TRUE(AddTabAtIndex(
       0, GURL(embedded_test_server()->GetURL("/french_page.html")),
       ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   WaitUntilLanguageDetermined(chrome_translate_client);
 
@@ -1015,7 +993,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
   ASSERT_TRUE(AddTabAtIndex(
       0, GURL(embedded_test_server()->GetURL("/french_page.html")),
       ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   WaitUntilLanguageDetermined(chrome_translate_client);
 
@@ -1045,7 +1022,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
   ASSERT_TRUE(AddTabAtIndex(
       0, GURL(embedded_test_server()->GetURL("/french_page.html")),
       ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   WaitUntilLanguageDetermined(chrome_translate_client);
 
@@ -1073,7 +1049,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
   ASSERT_TRUE(AddTabAtIndex(
       0, GURL(embedded_test_server()->GetURL("/french_page.html")),
       ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   WaitUntilLanguageDetermined(chrome_translate_client);
 
@@ -1103,7 +1078,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
   ASSERT_TRUE(AddTabAtIndex(
       0, GURL(embedded_test_server()->GetURL("/french_page.html")),
       ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   WaitUntilLanguageDetermined(chrome_translate_client);
 
@@ -1133,7 +1107,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
   ASSERT_TRUE(AddTabAtIndex(
       0, GURL(embedded_test_server()->GetURL("/french_page.html")),
       ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   WaitUntilLanguageDetermined(chrome_translate_client);
 
@@ -1160,8 +1133,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
   SessionStartupPref::SetStartupPref(browser()->GetProfile(), pref);
 
   ChromeTranslateClient* chrome_translate_client = GetChromeTranslateClient();
-
-  ResetObserver();
 
   GURL french_url = chrome_test_utils::GetTestUrl(
       base::FilePath(), base::FilePath(FILE_PATH_LITERAL("french_page.html")));
@@ -1190,7 +1161,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
       browser()->tab_strip_model()->GetWebContentsAt(0);
   ChromeTranslateClient* restored_translate_client =
       ChromeTranslateClient::FromWebContents(restored_web_contents);
-  ResetObserver();
   WaitUntilLanguageDetermined(restored_translate_client);
   EXPECT_EQ("fr",
             restored_translate_client->GetLanguageState().current_language());
@@ -1215,7 +1185,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
                             GURL(embedded_test_server()->GetURL(
                                 "www.google.com", "/href_translate_test.html")),
                             ui::PAGE_TRANSITION_TYPED));
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   WaitUntilLanguageDetermined(chrome_translate_client);
 
@@ -1223,7 +1192,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest,
             chrome_translate_client->GetLanguageState().source_language());
 
   // Navigate to the French page by way of a link on the original page
-  ResetObserver();
   content::WebContents* web_contents =
       browser()->tab_strip_model()->GetWebContentsAt(0);
 
@@ -1250,9 +1218,7 @@ class TranslateManagerPrerenderBrowserTest
             &TranslateManagerPrerenderBrowserTest::web_contents,
             base::Unretained(this))) {}
 
-  void InitFeatures() override {
-    scoped_feature_list_.InitAndEnableFeature(toast_features::kTranslateToast);
-  }
+  void InitFeatures() override {}
 
   content::WebContents* web_contents() {
     return browser()->tab_strip_model()->GetActiveWebContents();
@@ -1260,7 +1226,6 @@ class TranslateManagerPrerenderBrowserTest
 
  protected:
   content::test::PrerenderTestHelper prerender_helper_;
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 // TODO(crbug.com/520628534): Flaky.
@@ -1279,7 +1244,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerPrerenderBrowserTest,
   // Load a French page.
   prerender_helper_.NavigatePrimaryPage(
       embedded_test_server()->GetURL("/french_page.html"));
-  ResetObserver();
 
   // Prerender a German page.
   prerender_helper_.AddPrerender(
@@ -1298,14 +1262,12 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerPrerenderBrowserTest,
   EXPECT_FALSE(chrome_translate_client->GetLanguageState().translation_error());
   EXPECT_EQ(TranslateErrors::NONE, GetPageTranslatedResult());
   histograms.ExpectTotalCount("Translate.LanguageDetection.ContentLength", 1);
-  histograms.ExpectTotalCount("Translate.LanguageDeterminedDuration", 1);
 
   // Activate the prerendered page.
   prerender_helper_.NavigatePrimaryPage(
       embedded_test_server()->GetURL("/german_page.html"));
 
   // Check that the translation service still works well.
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   // TODO(crbug.com/40200965): Migrate to better mechanism for testing around
   // language detection.
@@ -1319,9 +1281,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerPrerenderBrowserTest,
   EXPECT_FALSE(chrome_translate_client->GetLanguageState().translation_error());
   EXPECT_EQ(TranslateErrors::NONE, GetPageTranslatedResult());
   histograms.ExpectTotalCount("Translate.LanguageDetection.ContentLength", 2);
-
-  // Check noisy data was filtered out.
-  histograms.ExpectTotalCount("Translate.LanguageDeterminedDuration", 1);
 }
 
 class TranslateManagerBackForwardCacheBrowserTest
@@ -1352,8 +1311,7 @@ class TranslateManagerBackForwardCacheBrowserTest
 
   void SetupFeaturesAndParameters() {
     scoped_feature_list_.InitWithFeaturesAndParameters(
-        content::GetDefaultEnabledBackForwardCacheFeaturesForTesting(
-            {{toast_features::kTranslateToast, {}}}),
+        content::GetDefaultEnabledBackForwardCacheFeaturesForTesting(),
         content::GetDefaultDisabledBackForwardCacheFeaturesForTesting(
             {// Entry to the cache can be slow during testing and cause
              // flakiness.
@@ -1385,7 +1343,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBackForwardCacheBrowserTest,
 
   EXPECT_EQ("fr",
             GetChromeTranslateClient()->GetLanguageState().source_language());
-  ResetObserver();
   EXPECT_TRUE(content::NavigateToURL(web_contents(), GetURL("b.com")));
   content::RenderFrameHostWrapper rfh_b(current_frame_host());
   WaitUntilLanguageDetermined(GetChromeTranslateClient());
@@ -1393,12 +1350,10 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBackForwardCacheBrowserTest,
   // A is frozen in the BackForwardCache.
   EXPECT_EQ(rfh_a->GetLifecycleState(),
             content::RenderFrameHost::LifecycleState::kInBackForwardCache);
-  ResetObserver();
 
   // 3) Navigate back.
   ASSERT_TRUE(content::HistoryGoBack(web_contents()));
   WaitUntilLanguageDetermined(GetChromeTranslateClient());
-  ResetObserver();
 
   // A is restored, B is stored.
   EXPECT_EQ(rfh_b->GetLifecycleState(),
@@ -1429,7 +1384,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBackForwardCacheBrowserTest,
   EXPECT_TRUE(content::NavigateToURL(web_contents(), GetURL("a.com")));
   content::RenderFrameHostWrapper rfh_a(current_frame_host());
 
-  ResetObserver();
   chrome_translate_client = GetChromeTranslateClient();
   WaitUntilLanguageDetermined(chrome_translate_client);
 
@@ -1452,7 +1406,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBackForwardCacheBrowserTest,
                                  ISOLATED_WORLD_ID_TRANSLATE));
   }
 
-  ResetObserver();
   EXPECT_TRUE(content::NavigateToURL(web_contents(), GetURL("b.com")));
 
   // A is frozen in the BackForwardCache.
@@ -1461,7 +1414,6 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBackForwardCacheBrowserTest,
   WaitUntilLanguageDetermined(GetChromeTranslateClient());
 
   // Navigate back.
-  ResetObserver();
   ASSERT_TRUE(content::HistoryGoBack(web_contents()));
   WaitUntilLanguageDetermined(GetChromeTranslateClient());
 
@@ -1558,6 +1510,37 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerBrowserTest, NoAutoTranslateNoToast) {
 }
 
 #if !BUILDFLAG(IS_ANDROID)
+// A translate script whose translation is only finished when the test calls
+// `window.finishTranslation()` in the translate isolated world.
+static const char kTestScriptFinishesOnRequest[] =
+    "var google = {};"
+    "window.isTranslationRestored = false;"
+    "google.translate = (function() {"
+    "  return {"
+    "    TranslateService: function() {"
+    "      return {"
+    "        isAvailable : function() {"
+    "          return true;"
+    "        },"
+    "        restore : function() {"
+    "          isTranslationRestored = true;"
+    "          return;"
+    "        },"
+    "        getDetectedLanguage : function() {"
+    "          return \"fr\";"
+    "        },"
+    "        translatePage : function(sourceLang, targetLang,"
+    "                                 onTranslateProgress) {"
+    "          window.finishTranslation = function() {"
+    "            onTranslateProgress(100, true, false);"
+    "          };"
+    "        }"
+    "      };"
+    "    }"
+    "  };"
+    "})();"
+    "cr.googleTranslate.onTranslateElementLoad();";
+
 // Tests the integration between ChromeTranslateClient and Reading Mode. These
 // tests only check whether Reading Mode is open or closed, not its content, so
 // Reading Mode is frozen to ignore distillation results. Otherwise, an empty
@@ -1600,6 +1583,54 @@ class TranslateManagerReadingModeBrowserTest
     raw_ptr<ReadAnythingController> controller_;
     std::vector<ReadAnythingCloseReason> reasons_;
   };
+
+  // Counts the translated pages that the translate driver notifies its
+  // observers about.
+  class PageTranslatedRecorder
+      : public ContentTranslateDriver::TranslationObserver {
+   public:
+    explicit PageTranslatedRecorder(ContentTranslateDriver* driver)
+        : driver_(driver) {
+      driver_->AddTranslationObserver(this);
+    }
+    ~PageTranslatedRecorder() override {
+      driver_->RemoveTranslationObserver(this);
+    }
+
+    int count() const { return count_; }
+
+    // ContentTranslateDriver::TranslationObserver:
+    void OnPageTranslated(std::string_view source_lang,
+                          std::string_view translated_lang,
+                          TranslateErrors error_type) override {
+      ++count_;
+    }
+
+   private:
+    raw_ptr<ContentTranslateDriver> driver_;
+    int count_ = 0;
+  };
+
+  // Waits until `condition` is true in the translate isolated world of
+  // `frame`.
+  [[nodiscard]] bool WaitInTranslateWorld(content::RenderFrameHost* frame,
+                                          std::string_view condition) {
+    return content::EvalJs(frame,
+                           base::StrCat({R"(
+                               new Promise(resolve => {
+                                 const check = () => {
+                                   if ()",
+                                         condition, R"() {
+                                     resolve(true);
+                                   } else {
+                                     setTimeout(check, 50);
+                                   }
+                                 };
+                                 check();
+                               }))"}),
+                           content::EXECUTE_SCRIPT_DEFAULT_OPTIONS,
+                           ISOLATED_WORLD_ID_TRANSLATE) == true;
+  }
 
   ReadAnythingController* GetActiveReadAnythingController() {
     return ReadAnythingController::From(
@@ -1712,11 +1743,11 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
-                       TriggerPdfTranslationOpensSidePanel) {
+                       OnPdfTranslationRequestedOpensSidePanel) {
   ChromeTranslateClient* chrome_translate_client = GetChromeTranslateClient();
   EXPECT_FALSE(chrome_translate_client->IsReadingModeOpen());
 
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
 }
 
@@ -1726,7 +1757,7 @@ IN_PROC_BROWSER_TEST_F(
   ChromeTranslateClient* chrome_translate_client = GetChromeTranslateClient();
   EXPECT_FALSE(chrome_translate_client->IsReadingModeOpen());
 
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
 
   chrome_translate_client->RevertPdfTranslation();
@@ -1741,7 +1772,7 @@ IN_PROC_BROWSER_TEST_F(
   ReadAnythingController* controller = GetActiveReadAnythingController();
   ASSERT_TRUE(controller);
 
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
   TogglePresentationFromSidePanel();
   ASSERT_TRUE(base::test::RunUntil([&]() {
@@ -1770,7 +1801,7 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
   ASSERT_TRUE(WaitForReadingModeSidePanel());
 
   // Trigger PDF translation (should leave side panel open).
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   EXPECT_TRUE(chrome_translate_client->IsReadingModeOpen());
 
   // Revert PDF translation (should NOT close side panel since it was open before).
@@ -1790,7 +1821,7 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
   ChromeTranslateClient* chrome_translate_client = GetChromeTranslateClient();
   EXPECT_FALSE(chrome_translate_client->IsReadingModeOpen());
 
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
 
   // Navigating to a new page should close the side panel that was opened for
@@ -1810,7 +1841,7 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
   ShowReadingModeInSidePanel();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
 
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   EXPECT_TRUE(chrome_translate_client->IsReadingModeOpen());
 
   // The side panel was opened by the user, so navigating should keep it open.
@@ -1844,7 +1875,7 @@ IN_PROC_BROWSER_TEST_F(
   ChromeTranslateClient* chrome_translate_client = OpenFrenchPage();
   EXPECT_FALSE(chrome_translate_client->IsReadingModeOpen());
 
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
 
   // Actually translate the page so the renderer can handle the revert.
@@ -1873,7 +1904,7 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
   EXPECT_FALSE(chrome_translate_client->IsReadingModeOpen());
 
   // 1. Trigger PDF Translation (opens side panel and sets flag).
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
 
   // 2. Actually translate the page so the renderer can handle the revert.
@@ -1895,7 +1926,7 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
   ASSERT_TRUE(WaitForSidePanelClosed());
 
   // 4. Trigger PDF translation again, translate, then close the side panel.
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
   TranslateActivePageToEnglish(manager);
 
@@ -1922,7 +1953,7 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
   language_state->SetPendingTranslationLanguages(
       base::i18n::GetKnownLanguageTag("fr"),
       base::i18n::GetKnownLanguageTag("en"));
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
 
   // Closing the side panel before the translation started should cancel it.
@@ -1936,6 +1967,87 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
   EXPECT_FALSE(language_state->pending_source_language().has_value());
   EXPECT_FALSE(language_state->pending_target_language().has_value());
   EXPECT_FALSE(language_state->IsPageTranslated());
+}
+
+IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
+                       ClosingSidePanelCancelsInProgressPdfTranslation) {
+  ChromeTranslateClient* chrome_translate_client = OpenFrenchPage();
+  // Use a translate script that only finishes translating when asked to, so
+  // that the translation is still in progress when Reading Mode closes.
+  SetTranslateScript(kTestScriptFinishesOnRequest);
+  TranslateManager* manager = chrome_translate_client->GetTranslateManager();
+  ASSERT_TRUE(manager);
+  LanguageState* language_state = manager->GetLanguageState();
+
+  chrome_translate_client->OnPdfTranslationRequested();
+  ASSERT_TRUE(WaitForReadingModeSidePanel());
+
+  // Observes the driver, which notifies observers about translated pages
+  // when the renderer reports the translation as done.
+  PageTranslatedRecorder page_translated_recorder(
+      chrome_translate_client->translate_driver());
+  manager->TranslatePage("fr", "en", /*triggered_from_menu=*/true);
+  content::RenderFrameHost* main_frame = browser()
+                                             ->tab_strip_model()
+                                             ->GetActiveWebContents()
+                                             ->GetPrimaryMainFrame();
+  ASSERT_TRUE(WaitInTranslateWorld(
+      main_frame, "typeof window.finishTranslation === 'function'"));
+  ASSERT_TRUE(language_state->translation_pending());
+
+  // Closing the side panel while the translation is in progress should cancel
+  // it. Reading Mode's contents stay alive while it's closed, so the
+  // translation is stopped by reverting it in the renderer.
+  SidePanelUI* side_panel_ui = SidePanelUI::From(browser());
+  ASSERT_TRUE(side_panel_ui);
+  side_panel_ui->Close();
+  EXPECT_TRUE(base::test::RunUntil(
+      [&]() -> bool { return !chrome_translate_client->IsReadingModeOpen(); }));
+  EXPECT_FALSE(language_state->translation_pending());
+  ASSERT_TRUE(
+      WaitInTranslateWorld(main_frame, "window.isTranslationRestored"));
+
+  // Finishing the translation after it was cancelled shouldn't report it to
+  // the browser. Give the renderer time to check the translation's status,
+  // which it would do if the translation were still in progress.
+  ASSERT_TRUE(content::ExecJs(main_frame, "window.finishTranslation();",
+                              content::EXECUTE_SCRIPT_DEFAULT_OPTIONS,
+                              ISOLATED_WORLD_ID_TRANSLATE));
+  base::RunLoop run_loop;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, run_loop.QuitClosure(), base::Seconds(1));
+  run_loop.Run();
+
+  // The page isn't marked as translated, and observers aren't told that it
+  // was translated.
+  EXPECT_FALSE(language_state->IsPageTranslated());
+  EXPECT_EQ(0, page_translated_recorder.count());
+}
+
+IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
+                       ClosingSidePanelCancelsInProgressPdfRetranslation) {
+  ChromeTranslateClient* chrome_translate_client = GetChromeTranslateClient();
+  TranslateManager* manager = chrome_translate_client->GetTranslateManager();
+  ASSERT_TRUE(manager);
+  LanguageState* language_state = manager->GetLanguageState();
+  language_state->LanguageDetermined("fr", true);
+
+  chrome_translate_client->OnPdfTranslationRequested();
+  ASSERT_TRUE(WaitForReadingModeSidePanel());
+  // The PDF was translated to English, and is being re-translated to German.
+  language_state->SetCurrentLanguage("en");
+  language_state->set_translation_pending(true);
+  ASSERT_TRUE(language_state->IsPageTranslated());
+
+  // Closing the side panel should both revert the translation and cancel the
+  // re-translation.
+  SidePanelUI* side_panel_ui = SidePanelUI::From(browser());
+  ASSERT_TRUE(side_panel_ui);
+  side_panel_ui->Close();
+  EXPECT_TRUE(base::test::RunUntil(
+      [&]() -> bool { return !chrome_translate_client->IsReadingModeOpen(); }));
+  EXPECT_FALSE(language_state->IsPageTranslated());
+  EXPECT_FALSE(language_state->translation_pending());
 }
 
 IN_PROC_BROWSER_TEST_F(
@@ -1952,7 +2064,7 @@ IN_PROC_BROWSER_TEST_F(
   language_state->SetPendingTranslationLanguages(
       base::i18n::GetKnownLanguageTag("fr"),
       base::i18n::GetKnownLanguageTag("en"));
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
 
   // Switching tabs only hides Reading Mode, so the translation stays pending.
@@ -1991,7 +2103,7 @@ IN_PROC_BROWSER_TEST_F(
   TranslateManager* manager = chrome_translate_client->GetTranslateManager();
   ASSERT_TRUE(manager);
 
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
 
   // Switching away hides Reading Mode, and switching back shows it again.
@@ -2027,7 +2139,7 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
   language_state->SetPendingTranslationLanguages(
       base::i18n::GetKnownLanguageTag("fr"),
       base::i18n::GetKnownLanguageTag("en"));
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
 
   // Switching to the immersive overlay keeps Reading Mode open, so the
@@ -2053,21 +2165,13 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
   EXPECT_FALSE(language_state->pending_target_language().has_value());
 }
 
-// TODO(crbug.com/568700021): Fix test failure on Linux MSan.
-#if BUILDFLAG(IS_LINUX) && defined(MEMORY_SANITIZER)
-#define MAYBE_TogglePresentationKeepsPdfTranslation \
-  DISABLED_TogglePresentationKeepsPdfTranslation
-#else
-#define MAYBE_TogglePresentationKeepsPdfTranslation \
-  TogglePresentationKeepsPdfTranslation
-#endif
 IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
-                       MAYBE_TogglePresentationKeepsPdfTranslation) {
+                       TogglePresentationKeepsPdfTranslation) {
   ChromeTranslateClient* chrome_translate_client = OpenFrenchPage();
   TranslateManager* manager = chrome_translate_client->GetTranslateManager();
   ASSERT_TRUE(manager);
 
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
   TranslateActivePageToEnglish(manager);
 
@@ -2086,14 +2190,14 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
-                       TriggerPdfTranslationTwiceWhileOpen) {
+                       OnPdfTranslationRequestedTwiceWhileOpen) {
   ChromeTranslateClient* chrome_translate_client = GetChromeTranslateClient();
 
   // Requesting a translation again while Reading Mode is open must not add
   // the Reading Mode observer twice.
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   EXPECT_TRUE(chrome_translate_client->IsReadingModeOpen());
 
   SidePanelUI* side_panel_ui = SidePanelUI::From(browser());
@@ -2104,22 +2208,23 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
-                       TriggerPdfTranslationRecordsShowTriggered) {
+                       OnPdfTranslationRequestedRecordsShowTriggered) {
   base::HistogramTester histogram_tester;
-  GetChromeTranslateClient()->TriggerPdfTranslation();
+  GetChromeTranslateClient()->OnPdfTranslationRequested();
   histogram_tester.ExpectUniqueSample(
       "Accessibility.ReadAnything.ShowTriggered",
       ReadAnythingOpenTrigger::kPdfTranslation, 1);
 }
 
-IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
-                       TriggerPdfTranslationOpensSidePanelWhenPreferImmersive) {
+IN_PROC_BROWSER_TEST_F(
+    TranslateManagerReadingModeBrowserTest,
+    OnPdfTranslationRequestedOpensSidePanelWhenPreferImmersive) {
   ReadAnythingController* controller = GetActiveReadAnythingController();
   ASSERT_TRUE(controller);
 
   // Reading Mode opens in the immersive overlay by default, but PDF
   // translation opens it in the side panel, next to the PDF.
-  GetChromeTranslateClient()->TriggerPdfTranslation();
+  GetChromeTranslateClient()->OnPdfTranslationRequested();
   EXPECT_TRUE(base::test::RunUntil([&]() {
     return controller->GetPresentationState() ==
            ReadAnythingController::PresentationState::kInSidePanel;
@@ -2131,7 +2236,7 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
   ChromeTranslateClient* chrome_translate_client = GetChromeTranslateClient();
   CloseReasonRecorder recorder(GetActiveReadAnythingController());
 
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
 
   chrome_translate_client->RevertPdfTranslation();
@@ -2147,7 +2252,7 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerReadingModeBrowserTest,
   ChromeTranslateClient* chrome_translate_client = GetChromeTranslateClient();
   CloseReasonRecorder recorder(GetActiveReadAnythingController());
 
-  chrome_translate_client->TriggerPdfTranslation();
+  chrome_translate_client->OnPdfTranslationRequested();
   ASSERT_TRUE(WaitForReadingModeSidePanel());
 
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
@@ -2276,6 +2381,50 @@ IN_PROC_BROWSER_TEST_F(TranslateManagerPdfBrowserTest,
   EXPECT_FALSE(PDFTranslationCoordinator::GetForCurrentDocument(
       web_contents->GetPrimaryMainFrame()));
 }
+
+#if !BUILDFLAG(IS_ANDROID)
+// Test that closing Reading Mode reverts a PDF translation even if Reading Mode
+// was already open when the PDF was translated, rather than opened for it.
+IN_PROC_BROWSER_TEST_F(TranslateManagerPdfBrowserTest,
+                       ClosingReadingModeRevertsPdfTranslatedWhileOpen) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(),
+      embedded_test_server()->GetURL(
+          "/pdf/accessibility/paragraphs-and-heading-untagged.pdf")));
+  ChromeTranslateClient* client = GetChromeTranslateClient();
+  ASSERT_TRUE(client);
+  LanguageState* language_state =
+      client->GetTranslateManager()->GetLanguageState();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return !language_state->source_language().empty(); }));
+
+  // The user opens Reading Mode.
+  read_anything::ReadAnythingEntryPointController::ShowUI(
+      browser(), ReadAnythingOpenTrigger::kAppMenu,
+      read_anything::ReadAnythingEntryPointController::Presentation::
+          kSidePanel);
+  // Reading Mode can only be closed once its side panel shows.
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return SidePanelUI::From(browser())->IsSidePanelEntryShowing(
+        SidePanelEntryKey(SidePanelEntryId::kReadAnything));
+  }));
+  ASSERT_TRUE(client->IsReadingModeOpen());
+
+  // The PDF is translated while Reading Mode is open, which translates it
+  // directly and notifies the client. The translation itself isn't needed to
+  // test reverting it, so only update the page's language.
+  client->OnPdfTranslationRequested();
+  EXPECT_TRUE(client->IsReadingModeOpen());
+  language_state->SetCurrentLanguage(
+      language_state->source_language() == "fr" ? "en" : "fr");
+  ASSERT_TRUE(language_state->IsPageTranslated());
+
+  // Closing Reading Mode reverts the translation.
+  SidePanelUI::From(browser())->Close();
+  EXPECT_TRUE(base::test::RunUntil(
+      [&]() { return !language_state->IsPageTranslated(); }));
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
 #endif  // BUILDFLAG(ENABLE_PDF)
 
 }  // namespace

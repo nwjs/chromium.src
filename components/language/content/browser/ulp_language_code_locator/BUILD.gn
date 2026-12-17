@@ -6,8 +6,12 @@ import("//build/config/compiler/compiler.gni")
 import("//build/config/python.gni")
 import("//testing/test.gni")
 
-action_with_pydeps("ulp_serialized_to_static_c") {
+python_binary("ulp_serialized_to_static_c_py") {
   script = "ulp_serialized_to_static_c.py"
+}
+
+python_action("ulp_serialized_to_static_c") {
+  python_binary = ":ulp_serialized_to_static_c_py"
   inputs = [
     "geolanguage-data_rank0.bin",
     "geolanguage-data_rank1.bin",
@@ -44,9 +48,9 @@ source_set("ulp_language_code_locator") {
               "ulp_language_code_locator.cc",
               "ulp_language_code_locator.h",
             ] + get_target_outputs(":ulp_serialized_to_static_c")
+  public_deps = [ ":ulp_serialized_to_static_c" ]
   deps = [
     ":s2langquadtree",
-    ":ulp_serialized_to_static_c",
     "//base",
     "//components/language/content/browser:language_code_locator",
     "//components/prefs",

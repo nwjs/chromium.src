@@ -347,6 +347,10 @@ public class Features {
     // WebViewCompat.saveState
     public static final String SAVE_STATE = "SAVE_STATE";
 
+    // WebViewCompat.serializeState
+    // WebViewCompat.restoreState(WebView, byte[])
+    public static final String SERIALIZE_STATE = "SERIALIZE_STATE";
+
     // Navigation & navigation client set/getter and callbacks:
     //
     // WebView.getWebViewNavigation
@@ -567,4 +571,25 @@ public class Features {
     // WebViewCompat.setGoogleAccountsCallback
     // WebViewCompat.clearGoogleAccountsCallback
     public static final String GOOGLE_ACCOUNTS_CALLBACK = "GOOGLE_ACCOUNTS_CALLBACK_V1";
+
+    // WebSettingsCompat.setWebGraphicsEnabled
+    // WebSettingsCompat.isWebGraphicsEnabled
+    public static final String WEB_GRAPHICS_ENABLED = "WEB_GRAPHICS_ENABLED";
+
+    // WebGPU.getWGPUProcGetProcAddress
+    public static final String WEBGPU = "WEBGPU";
+
+    // WebViewCompat.setDownloadHandler
+    // WebViewCompat.clearDownloadHandler
+    // DownloadHandler.onDownloadRequested
+    // WebDownload.getUrl
+    // WebDownload.getMimeType
+    // WebDownload.getContentLength
+    // WebDownload.getSuggestedFilename
+    // WebDownload.isExplicitDownload
+    // WebDownload.isForMainFrame
+    // WebDownload.hasGesture
+    // WebDownload.saveTo
+    // WebDownload.cancel
+    public static final String DOWNLOAD_HANDLER = "DOWNLOAD_HANDLER";
 }

@@ -6,12 +6,14 @@
 #define COMPONENTS_TABS_PUBLIC_TAB_INTERFACE_H_
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "base/functional/callback_forward.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "base/types/pass_key.h"
+#include "components/split_tabs/split_tab_id.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tabs/public/tab_handle_factory.h"
 #include "content/public/browser/web_contents_user_data.h"
@@ -31,10 +33,6 @@ class WebContents;
 
 class BrowserWindowInterface;
 class Profile;
-
-namespace split_tabs {
-class SplitTabId;
-}  // namespace split_tabs
 
 namespace tabs {
 
@@ -256,6 +254,12 @@ class TabInterface : public SupportsTabHandles {
   virtual base::CallbackListSubscription RegisterGroupChanged(
       GroupChangedCallback callback) = 0;
 
+  // Register for this callback to detect when the split changes.
+  using SplitChangedCallback = base::RepeatingCallback<
+      void(TabInterface*, std::optional<split_tabs::SplitTabId> new_split)>;
+  virtual base::CallbackListSubscription RegisterSplitChanged(
+      SplitChangedCallback callback) = 0;
+
   // Register for this callback to detect when the blocked state changes.
   using BlockedStateChangedCallback =
       base::RepeatingCallback<void(TabInterface*, bool new_blocked_state)>;
@@ -274,8 +278,13 @@ class TabInterface : public SupportsTabHandles {
   virtual base::CallbackListSubscription RegisterModalUIChanged(
       TabInterfaceCallback callback) = 0;
 
-  // A normal browser window has a tab strip and an omnibox. The returned value
-  // never changes.
+  // A normal browser window has a tab strip and an omnibox. On desktop, the
+  // returned value never changes.
+  //
+  // Android specific notes:
+  // * The returned value can change across window attachment or reparenting
+  //   (e.g., when a detached spare tab is attached to a window, a Custom Tab is
+  //   reparented to Chrome, or a tab is moved to a popup).
   virtual bool IsInNormalWindow() const = 0;
 
   // Always valid in production code. Exceptions are:

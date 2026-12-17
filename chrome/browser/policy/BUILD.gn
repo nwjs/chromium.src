@@ -179,6 +179,7 @@ if (enable_extensions) {
       "//chrome/browser:browser_process",
       "//chrome/browser/profiles:profile",
       "//components/crx_file",
+      "//components/policy:cloud_policy_proto_generated_compile",
       "//components/policy/core/common",
       "//components/policy/core/common:common_constants",
       "//components/prefs",
@@ -339,6 +340,7 @@ source_set("policy_specific_browser_tests") {
     "test/autoplay_policy_browsertest.cc",
     "test/back_forward_cache_policy_browsertest.cc",
     "test/certificate_transparency_policy_browsertest.cc",
+    "test/disable_3d_apis_policy_browsertest.cc",
     "test/force_permission_policy_unload_default_enabled_policy_browsertest.cc",
     "test/hsts_policy_browsertest.cc",
     "test/network_prediction_policy_browsertest.cc",
@@ -421,7 +423,6 @@ source_set("policy_specific_browser_tests") {
       "test/ipv6_reachability_override_policy_browsertest.cc",
       "test/legacy_cookie_scope_browsertest.cc",
       "test/local_fonts_policy_browsertest.cc",
-      "test/media_stream_policy_browsertest.cc",
       "test/partitioned_blob_url_browsertest.cc",
       "test/quic_allowed_browsertest.cc",
       "test/shared_dictionary_policy_browsertest.cc",
@@ -444,6 +445,7 @@ source_set("policy_specific_browser_tests") {
       "//chrome/browser/task_manager",
       "//chrome/browser/ui:browser_commands",
       "//chrome/browser/ui/browser_window",
+      "//chrome/test/base:fake_gaia_mixin",
       "//components/autofill/content/browser:test_support",
       "//components/autofill/core/browser",
       "//components/bookmarks/common",
@@ -512,6 +514,7 @@ source_set("browser_tests") {
     "//chrome/browser:chrome_content_browser_client",
     "//chrome/browser:main_extra_parts",
     "//chrome/browser/background",
+    "//chrome/browser/history_clusters",
     "//chrome/browser/invalidation",
     "//chrome/browser/net",
     "//chrome/browser/policy:policy_util",
@@ -529,6 +532,7 @@ source_set("browser_tests") {
     "//components/invalidation:test_support",
     "//components/keyed_service/core",
     "//components/policy:chrome_settings_proto_generated_compile",
+    "//components/policy:cloud_policy_proto_generated_compile",
     "//components/policy/core/browser",
     "//components/policy/core/common",
     "//components/policy/core/common:common_constants",
@@ -614,8 +618,10 @@ source_set("browser_tests") {
       "//chrome/browser/ash/test:test_support",
       "//chrome/browser/manta",
       "//chrome/browser/ui/ash/keyboard",
+      "//chrome/browser/ui/web_applications/test:test_support_ui",
       "//chromeos/ash/components/audio",
       "//chromeos/ash/components/cryptohome",
+      "//chromeos/ash/components/dbus/cryptohome:cryptohome_proto",
       "//chromeos/ash/components/dbus/userdataauth",
       "//chromeos/ash/experiences/arc:arc_test_support",
       "//chromeos/ash/experiences/arc:prefs",
@@ -628,6 +634,20 @@ source_set("browser_tests") {
 
   if (is_linux || is_mac || is_win) {
     sources += [ "test/audio_sandbox_enabled_browsertest.cc" ]
+  }
+
+  if (is_linux) {
+    sources += [ "test/system_title_bar_enabled_browsertest.cc" ]
+    deps += [
+      "//chrome/browser/ui:browser_actions",
+      "//chrome/browser/ui:browser_commands",
+      "//chrome/browser/ui/actions:actions_headers",
+      "//chrome/browser/ui/views/frame:browser_native_widget_aura_linux",
+      "//chrome/browser/ui/views/frame:browser_view_header",
+      "//chrome/browser/ui/views/frame:system_menu_model_delegate",
+      "//ui/actions",
+      "//ui/ozone",
+    ]
   }
 
   if (is_mac) {
@@ -790,20 +810,52 @@ source_set("platform_browser_tests") {
   sources = [
     "policy_prefs_browsertest.cc",
     "test/browsing_history_policy_browsertest.cc",
+    "test/dinosaur_easter_egg_policy_browsertest.cc",
+    "test/media_stream_policy_browsertest.cc",
+    "test/policy_refresh_rate_browsertest.cc",
   ]
 
   deps = [
     ":test_support",
     "//base",
+    "//base/test:test_support",
+    "//chrome/browser:browser_process",
+    "//chrome/browser/autocomplete",
+    "//chrome/browser/media/webrtc",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/ui/omnibox",
+    "//chrome/common",
+    "//chrome/common:constants",
     "//chrome/test:test_support",
     "//chrome/test/base:chrome_test_utils",
+    "//components/content_settings/core/common",
     "//components/enterprise:test_support",
+    "//components/omnibox/browser",
+    "//components/permissions",
+    "//components/permissions:test_support",
+    "//components/policy:generated",
     "//components/policy/core/browser",
     "//components/policy/core/browser:pref_mapping_test_support",
     "//components/policy/core/common",
+    "//components/policy/core/common:common_constants",
+    "//components/policy/core/common:test_support",
+    "//components/prefs",
+    "//components/prefs:test_support",
     "//components/safe_browsing:buildflags",
+    "//components/strings:components_strings",
+    "//components/webrtc",
+    "//content/public/browser",
+    "//content/public/common",
     "//content/test:test_support",
+    "//net",
+    "//net:test_support",
     "//testing/gmock",
+    "//testing/gtest",
+    "//third_party/blink/public/common",
+    "//ui/base",
+    "//ui/events:dom_keycode_converter",
+    "//ui/events:events_base",
+    "//url",
   ]
 }
 
@@ -887,10 +939,6 @@ source_set("unit_tests") {
     ]
   }
 
-  if (is_win || is_mac || is_linux || is_chromeos) {
-    sources += [ "gemini_enterprise_url_policy_handler_unittest.cc" ]
-  }
-
   if (!is_android) {
     sources += [ "policy_path_parser_unittest.cc" ]
     deps += [
@@ -916,6 +964,7 @@ source_set("unit_tests") {
       "cbcm_invalidations_initializer_unittest.cc",
       "chrome_browser_cloud_management_register_watcher_unittest.cc",
       "client_data_delegate_desktop_unittest.cc",
+      "restrict_signin_to_pattern_policy_handler_unittest.cc",
     ]
   }
 
@@ -1117,10 +1166,6 @@ source_set("policy") {
     ]
   }
 
-  if (is_win || is_mac || is_linux || is_chromeos) {
-    public += [ "gemini_enterprise_url_policy_handler.h" ]
-  }
-
   if (!is_android) {
     public += [
       "device_account_initializer.h",
@@ -1134,6 +1179,7 @@ source_set("policy") {
         "chrome_browser_cloud_management_controller_desktop.h",
         "client_data_delegate_desktop.h",
         "cloud/user_policy_signin_service.h",
+        "restrict_signin_to_pattern_policy_handler.h",
       ]
     }
   }
@@ -1182,6 +1228,10 @@ source_set("policy") {
       "cloud/profile_token_policy_web_signin_service_factory.h",
       "local_sync_policy_handler.h",
     ]
+  }
+
+  if (is_linux) {
+    public += [ "system_title_bar_enabled_policy_handler.h" ]
   }
 
   if (is_linux || is_chromeos) {
@@ -1304,6 +1354,7 @@ source_set("impl") {
     "//components/collaboration/public:prefs",
     "//components/commerce/core:pref_names",
     "//components/content_settings/core/browser",
+    "//components/content_settings/core/common:pref_names",
     "//components/contextual_search:policy_handler",
     "//components/contextual_search:prefs",
     "//components/contextual_tasks/public",
@@ -1348,6 +1399,7 @@ source_set("impl") {
     "//components/user_manager",
     "//components/variations/service",
     "//services/device/public/cpp:device_features",
+    "//third_party/blink/public/common",
   ]
 
   if (enable_extensions_core) {
@@ -1418,8 +1470,7 @@ source_set("impl") {
   }
 
   if (is_win || is_mac || is_linux || is_chromeos) {
-    sources += [ "gemini_enterprise_url_policy_handler.cc" ]
-    deps += [ "//chrome/browser/glic/gemini_enterprise:url_allowlist" ]
+    deps += [ "//chrome/browser/glic/gemini_enterprise:policy_handler" ]
   }
 
   if (!is_android) {
@@ -1450,6 +1501,7 @@ source_set("impl") {
         "chrome_browser_cloud_management_register_watcher.h",
         "client_data_delegate_desktop.cc",
         "cloud/user_policy_signin_service.cc",
+        "restrict_signin_to_pattern_policy_handler.cc",
       ]
       deps += [
         "//chrome/browser/enterprise:browser_launch_reporting",
@@ -1498,11 +1550,11 @@ source_set("impl") {
       "//chrome/browser/ash/profiles",
       "//chrome/browser/ash/settings",
       "//chrome/browser/ash/wallpaper_handlers",
-      "//chrome/browser/chromeos/reporting",
       "//chrome/browser/nearby_sharing/common",
       "//chrome/browser/ui/webui/certificate_manager",
       "//chromeos/ash/components/demo_mode",
       "//chromeos/ash/components/install_attributes",
+      "//chromeos/ash/components/metrics_reporting",
       "//chromeos/ash/components/policy/policy_blocklist_service",
       "//chromeos/ash/components/quickoffice",
       "//chromeos/ash/components/system",
@@ -1572,6 +1624,10 @@ source_set("impl") {
       "//chrome/browser/browser_switcher",
       "//components/themes:policy",
     ]
+  }
+
+  if (is_linux) {
+    sources += [ "system_title_bar_enabled_policy_handler.cc" ]
   }
 
   if (is_linux || is_chromeos) {

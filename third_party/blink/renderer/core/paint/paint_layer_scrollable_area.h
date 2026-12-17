@@ -70,6 +70,7 @@ class Element;
 class HitTestResult;
 class LayoutBox;
 class LayoutCustomScrollbarPart;
+class LocalFrameView;
 struct PaintInvalidatorContext;
 class PaintLayer;
 class ScrollingCoordinator;
@@ -154,6 +155,7 @@ class CORE_EXPORT PaintLayerScrollableArea final
     : public GarbageCollected<PaintLayerScrollableArea>,
       public ScrollableArea {
   friend class Internals;
+  friend class PaintLayerScrollableAreaTest;
 
  private:
   class ScrollbarManager {
@@ -214,6 +216,11 @@ class CORE_EXPORT PaintLayerScrollableArea final
  public:
   // If a FreezeScrollbarScope object is alive, updateAfterLayout() will not
   // recompute the existence of overflow:auto scrollbars.
+  //
+  // TODO(crbug.com/589094220): This state is static, so it is shared by all
+  // frames in the process, but the lifecycle of another frame (e.g. an
+  // SVGImage's) can run inside this one's. Keep it per frame, as
+  // PaintLayerScrollableArea::DelayScrollOffsetClampScope does.
   class FreezeScrollbarsScope {
     STACK_ALLOCATED();
 
@@ -250,26 +257,31 @@ class CORE_EXPORT PaintLayerScrollableArea final
     std::optional<FreezeScrollbarsScope> freezer_;
   };
 
-  // If a DelayScrollOffsetClampScope object is alive, UpdateAfterLayout() will
-  // not clamp scroll offsets to ensure they are in the valid range.  When the
-  // last DelayScrollOffsetClampScope object is destructed, all
-  // PaintLayerScrollableArea's that delayed clamping their offsets will
+  // If a DelayScrollOffsetClampScope object is alive for a LocalFrameView,
+  // UpdateAfterLayout() will not clamp the scroll offsets of that frame's
+  // scrollable areas to ensure they are in the valid range. When the last
+  // DelayScrollOffsetClampScope object for the frame view is destructed, all
+  // of its PaintLayerScrollableAreas that delayed clamping their offsets will
   // immediately clamp them.
+  //
+  // The state is kept on LocalFrameView, not in statics, because the
+  // lifecycle of another frame view (e.g. an SVGImage's) can run inside this
+  // frame's lifecycle, e.g. from custom scrollbar or container query style
+  // resolution.
   class CORE_EXPORT DelayScrollOffsetClampScope {
     STACK_ALLOCATED();
 
    public:
-    DelayScrollOffsetClampScope();
+    explicit DelayScrollOffsetClampScope(LocalFrameView&);
     ~DelayScrollOffsetClampScope();
 
-    static bool ClampingIsDelayed() { return count_; }
+    static bool ClampingIsDelayed(const PaintLayerScrollableArea&);
     static void SetNeedsClamp(PaintLayerScrollableArea*);
 
    private:
-    static void ClampScrollableAreas();
-    static HeapVector<Member<PaintLayerScrollableArea>>& NeedsClampList();
+    static LocalFrameView* FrameViewOf(const PaintLayerScrollableArea&);
 
-    static int count_;
+    LocalFrameView* frame_view_;
   };
 
   // FIXME: We should pass in the LayoutBox but this opens a window
@@ -566,7 +578,7 @@ class CORE_EXPORT PaintLayerScrollableArea final
   bool SetTargetSnapAreaElementIds(cc::TargetSnapAreaElementIds) override;
   void UpdateFocusDataForSnapAreas() override;
 
-  std::optional<cc::SnapPositionData> GetSnapPosition(
+  [[nodiscard]] std::optional<cc::SnapPositionData> GetSnapPosition(
       const cc::SnapSelectionStrategy& strategy) const override;
   std::optional<gfx::PointF> GetSnapPositionAndSetTarget(
       const cc::SnapSelectionStrategy& strategy) override;
@@ -599,7 +611,7 @@ class CORE_EXPORT PaintLayerScrollableArea final
       mojom::blink::ScrollBehavior scroll_behavior) override {
     if (!should_restore_scroll)
       return;
-    pending_view_state_.emplace();
+    pending_view_state_ = std::make_unique<PendingViewState>();
     pending_view_state_->state = view_state;
     pending_view_state_->scroll_behavior = scroll_behavior;
   }
@@ -787,10 +799,10 @@ class CORE_EXPORT PaintLayerScrollableArea final
   bool UsedColorSchemeScrollbarsChanged(const ComputedStyle* old_style) const;
   bool IsGlobalRootNonOverlayScroller() const override;
 
-  // Helper function to map element ids to Node* pointers. Used by both event
+  // Helper function to map element ids to Element* pointers. Used by both event
   // dispatching and container queries.
-  Node* GetSnapTargetAlongAxis(cc::TargetSnapAreaElementIds,
-                               cc::SnapAxis) const;
+  Element* GetSnapTargetAlongAxis(cc::TargetSnapAreaElementIds,
+                                  cc::SnapAxis) const;
 
   // Get the current target for a snap event of |type| (either
   // "scrollsnapchange" or scrollsnapchanging) along axis |axis|.
@@ -948,7 +960,9 @@ class CORE_EXPORT PaintLayerScrollableArea final
     mojom::blink::ScrollBehavior scroll_behavior =
         mojom::blink::ScrollBehavior::kAuto;
   };
-  std::optional<PendingViewState> pending_view_state_;
+  // Only set on the layout viewport during a history restore, so keep it out
+  // of line.
+  std::unique_ptr<PendingViewState> pending_view_state_;
 
   // The set of scroll marker group data associated with this scrollable area
   // that should be notified of scroll updates.

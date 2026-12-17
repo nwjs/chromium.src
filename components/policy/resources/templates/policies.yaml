@@ -1079,7 +1079,7 @@ policies:
   1078: WebRtcTextLogCollectionAllowed
   1079: EnforceLocalAnchorConstraintsEnabled
   1080: ShowTouchpadScrollScreenEnabled
-  1081: DeviceSystemAecEnabled
+  1081: ''
   1082: HttpAllowlist
   1083: HttpsUpgradesEnabled
   1084: ''
@@ -1495,9 +1495,11 @@ policies:
   1494: ManagedClientCertificateForBrowserConfig
   1495: ManagedClientCertificateForUserConfig
   1496: GeminiEnterpriseUrl
-  1497: ""
-  1498: ""
+  1497: IsolatedModeUserInstalledExtensionsSettings
+  1498: SystemTitleBarEnabled
   1499: SearchFromDesktopEnabled
+  1500: IsolatedModeForceInstalledExtensionsSettings
+  1501: DeviceSystemNetworkRequestsAutoSelectCertificateForUrls
 
 atomic_groups:
   1: Homepage

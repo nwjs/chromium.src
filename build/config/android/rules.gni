@@ -6,6 +6,7 @@ import("//build/config/android/abi.gni")
 import("//build/config/android/copy_ex.gni")
 import("//build/config/chrome_build.gni")
 import("//build/config/clang/clang.gni")
+import("//build/config/locales.gni")
 import("//build/config/rts.gni")
 import("//build/config/sanitizers/sanitizers.gni")
 import("//build_overrides/build.gni")
@@ -62,11 +63,12 @@ template("create_native_executable_dist") {
   }
 
   generated_file("${target_name}__library_list") {
-    forward_variables_from(invoker, [ "deps" ])
-    if (!defined(deps)) {
-      deps = []
+    # Use walk_deps so collecting shared_libraries metadata does not wait for
+    # native libraries to finish linking.
+    walk_deps = [ ":${_sanitizer_runtimes_target_name}" ]
+    if (defined(invoker.deps)) {
+      walk_deps += invoker.deps
     }
-    deps += [ ":${_sanitizer_runtimes_target_name}" ]
     output_conversion = "json"
     outputs = [ _libraries_list ]
     data_keys = [ "shared_libraries" ]
@@ -164,7 +166,7 @@ if (!is_robolectric && enable_java_templates) {
   #     ]
   #   }
   template("java_cpp_template") {
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker,
                              [
                                "data_deps",
@@ -175,7 +177,7 @@ if (!is_robolectric && enable_java_templates) {
                                "testonly",
                                "visibility",
                              ])
-      script = "//build/android/gyp/gcc_preprocess.py"
+      python_binary = "//build/android:gcc_preprocess"
       outputs = [ "$target_gen_dir/$target_name.srcjar" ]
 
       _include_dirs = [
@@ -220,7 +222,7 @@ if (!is_robolectric && enable_java_templates) {
   #     ]
   #   }
   template("java_cpp_enum") {
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker,
                              TESTONLY_AND_VISIBILITY + [
                                    "sources",
@@ -229,7 +231,7 @@ if (!is_robolectric && enable_java_templates) {
 
       # The sources aren't compiled so don't check their dependencies.
       check_includes = false
-      script = "//build/android/gyp/java_cpp_enum.py"
+      python_binary = "//build/android:java_cpp_enum"
 
       _srcjar_path = "${target_gen_dir}/${target_name}.srcjar"
       _rebased_srcjar_path = rebase_path(_srcjar_path, root_build_dir)
@@ -289,12 +291,12 @@ if (!is_robolectric && enable_java_templates) {
   #   A FooSwitches.java file, defining a class named FooSwitches in the package
   #   my.java.package.
   template("java_cpp_strings") {
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker, TESTONLY_AND_VISIBILITY + [ "sources" ])
 
       # The sources aren't compiled so don't check their dependencies.
       check_includes = false
-      script = "//build/android/gyp/java_cpp_strings.py"
+      python_binary = "//build/android:java_cpp_strings"
       outputs = [ "${target_gen_dir}/${target_name}.srcjar" ]
 
       args = [
@@ -365,7 +367,7 @@ if (!is_robolectric && enable_java_templates) {
   #   A FooFeatures.java file, defining a class named FooFeatures in the package
   #   my.java.package.
   template("java_cpp_features") {
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker,
                              TESTONLY_AND_VISIBILITY + [
                                    "deps",
@@ -374,7 +376,7 @@ if (!is_robolectric && enable_java_templates) {
 
       # The sources aren't compiled so don't check their dependencies.
       check_includes = false
-      script = "//build/android/gyp/java_cpp_features.py"
+      python_binary = "//build/android:java_cpp_features"
       outputs = [ "${target_gen_dir}/${target_name}.srcjar" ]
 
       args = [
@@ -413,13 +415,13 @@ if (!is_robolectric && enable_java_templates) {
   #     output = "$target_gen_dir/AndroidManifest.xml"
   #   }
   template("jinja_template") {
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker, TESTONLY_AND_VISIBILITY + [ "deps" ])
       inputs = [ invoker.input ]
       if (defined(invoker.includes)) {
         inputs += invoker.includes
       }
-      script = "//build/android/gyp/jinja_template.py"
+      python_binary = "//build/android:jinja_template"
 
       outputs = [ invoker.output ]
 
@@ -436,9 +438,13 @@ if (!is_robolectric && enable_java_templates) {
         _rebased_includes = rebase_path(invoker.includes, root_build_dir)
         args += [ "--includes=$_rebased_includes" ]
       }
+      _variables = [
+        "sandboxed_gpu_service_extra_attr=$sandboxed_gpu_service_extra_attr",
+      ]
       if (defined(invoker.variables)) {
-        args += [ "--variables=${invoker.variables}" ]
+        _variables += invoker.variables
       }
+      args += [ "--variables=$_variables" ]
     }
   }
 
@@ -470,9 +476,9 @@ if (!is_robolectric && enable_java_templates) {
       assert(false, "Unsupported CPU family")
     }
 
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker, TESTONLY_AND_VISIBILITY + [ "deps" ])
-      script = "//build/android/gyp/write_native_libraries_java.py"
+      python_binary = "//build/android:write_native_libraries_java"
       outputs = [ _native_libraries_file ]
       args = [
         "--output",
@@ -481,16 +487,12 @@ if (!is_robolectric && enable_java_templates) {
         _cpu_family,
       ]
       if (invoker.use_final_fields) {
-        # Write native_libraries_list_file via depfile rather than specifyin it
-        # as a dep in order allow R8 to run in parallel with native compilation.
         args += [ "--final" ]
         if (defined(invoker.native_libraries_list_file)) {
-          depfile = "$target_gen_dir/$target_name.d"
+          inputs = [ invoker.native_libraries_list_file ]
           args += [
             "--native-libraries-list",
             rebase_path(invoker.native_libraries_list_file, root_build_dir),
-            "--depfile",
-            rebase_path(depfile, root_build_dir),
           ]
         }
         if (defined(invoker.enable_chromium_linker) &&
@@ -569,8 +571,22 @@ if (!is_robolectric && enable_java_templates) {
       rtxt_path = _rtxt_out_path
     }
 
-    action_with_pydeps(target_name) {
-      forward_variables_from(invoker, [ "visibility" ])
+    _assetres_deps = []
+    if (defined(invoker.deps)) {
+      foreach(_dep, invoker.deps) {
+        _dep_label = get_label_info(_dep, "label_no_toolchain")
+        if (filter_include([ _dep_label ], java_resource_patterns) != []) {
+          _assetres_deps += [ _dep ]
+        } else if (filter_include([ _dep_label ], java_library_patterns) !=
+                   []) {
+          _assetres_deps += [ "${_dep_label}__assetres" ]
+        }
+      }
+    }
+
+    _prepare_target_name = "${target_name}__prepare"
+
+    python_action(_prepare_target_name) {
       public_deps = [ invoker.generating_target ]
       inputs = [
         android_sdk_tools_bundle_aapt2,
@@ -580,7 +596,7 @@ if (!is_robolectric && enable_java_templates) {
         _rtxt_out_path,
         _compiled_resources_zip,
       ]
-      script = "//build/android/gyp/prepare_resources.py"
+      python_binary = "//build/android:prepare_resources"
       args = [
         "--aapt2-path",
         rebase_path(android_sdk_tools_bundle_aapt2, root_build_dir),
@@ -591,6 +607,27 @@ if (!is_robolectric && enable_java_templates) {
         "--r-text-out",
         rebase_path(_rtxt_out_path, root_build_dir),
       ]
+    }
+
+    group(target_name) {
+      forward_variables_from(invoker, [ "visibility" ])
+      public_deps = [ ":$_prepare_target_name" ]
+      deps = _assetres_deps
+      if (!disable_android_lint) {
+        deps += [ invoker.generating_target ]
+      }
+      metadata = {
+        # Consumed by generate_r_java() and resource, manifest, lint, asset,
+        # and size-info walks.
+        android_resources_rtxt = [ rebase_path(_rtxt_out_path, root_build_dir) ]
+        android_resources_rtxt_deps = [ ":$_prepare_target_name" ]
+        android_resources_walk_keys = _assetres_deps
+        android_assetres_walk_keys = _assetres_deps
+        android_java_walk_keys = []
+        if (!disable_android_lint) {
+          android_lint_resource_deps = [ invoker.generating_target ]
+        }
+      }
     }
   }
 
@@ -619,10 +656,14 @@ if (!is_robolectric && enable_java_templates) {
     _resources_zip = "$target_out_dir/${target_name}.resources.zip"
     _generating_target_name = "${target_name}__template"
 
-    action_with_pydeps(_generating_target_name) {
-      forward_variables_from(invoker, TESTONLY_AND_VISIBILITY + [ "deps" ])
+    python_action(_generating_target_name) {
+      forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
+      if (defined(invoker.deps)) {
+        # Only depend on non-java targets that may generate template inputs.
+        deps = filter_exclude(invoker.deps, java_target_patterns)
+      }
       inputs = invoker.resources
-      script = "//build/android/gyp/jinja_template.py"
+      python_binary = "//build/android:jinja_template"
 
       outputs = [ _resources_zip ]
 
@@ -670,13 +711,13 @@ if (!is_robolectric && enable_java_templates) {
   #     lib_name = "elements.so"
   #   }
   template("android_native_prebuilt") {
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker,
                              [
                                "deps",
                                "testonly",
                              ])
-      script = "//build/android/gyp/process_native_prebuilt.py"
+      python_binary = "//build/android:process_native_prebuilt"
       _lib_path = "${invoker.base_dir}/$android_app_abi/${invoker.lib_name}"
       _stripped_output_path = "$root_out_dir/${invoker.lib_name}"
       _unstripped_output_path =
@@ -833,6 +874,19 @@ if (!is_robolectric && enable_java_templates) {
       }
     }
 
+    _assetres_deps = []
+    _non_java_deps = []
+    foreach(_dep, _deps) {
+      _dep_label = get_label_info(_dep, "label_no_toolchain")
+      if (filter_include([ _dep_label ], java_resource_patterns) != []) {
+        _assetres_deps += [ _dep ]
+      } else if (filter_include([ _dep_label ], java_library_patterns) != []) {
+        _assetres_deps += [ "${_dep_label}__assetres" ]
+      } else {
+        _non_java_deps += [ _dep ]
+      }
+    }
+
     _prepare_target_name = "${target_name}__prepare"
 
     prepare_resources(_prepare_target_name) {
@@ -844,7 +898,7 @@ if (!is_robolectric && enable_java_templates) {
 
       # Only depend on non-java targets that might generate input resource
       # files.
-      deps = filter_exclude(_deps, java_target_patterns)
+      deps = _non_java_deps
 
       res_sources_path = _res_sources_path
       sources = _resource_files
@@ -863,8 +917,6 @@ if (!is_robolectric && enable_java_templates) {
                                "public_deps",
                                "visibility",
                              ])
-      _lib_deps = filter_exclude(filter_include(_deps, java_library_patterns),
-                                 java_resource_patterns)
       if (defined(public_deps)) {
         # Since java library targets depend directly on sub-targets rather than
         # top-level targets, public_deps are not properly propagated, at least
@@ -876,17 +928,47 @@ if (!is_robolectric && enable_java_templates) {
       }
 
       # Depend on non-library deps and on __assetres subtargets of library deps
-      # so that downstream generate_r_java and compile_resources steps wait for
-      # transitive resource targets without making prepare_resources.py wait for
-      # them.
+      # so that downstream compile_resources steps wait for transitive resource
+      # targets without making prepare_resources.py wait for them.
       deps = [
                ":$_prepare_target_name",
                _android_sdk_dep,
-             ] + filter_exclude(_deps, _lib_deps)
-      foreach(_lib_dep, _lib_deps) {
-        # Expand //foo/java -> //foo/java:java
-        _lib_dep = get_label_info(_lib_dep, "label_no_toolchain")
-        deps += [ "${_lib_dep}__assetres" ]
+             ] + _assetres_deps + _non_java_deps
+
+      _non_java_and_public_deps = _non_java_deps
+      if (defined(public_deps)) {
+        _non_java_and_public_deps += public_deps
+      }
+      metadata = {
+        # Consumed by generate_r_java() and resource, manifest, lint, asset,
+        # and size-info walks.
+        android_resources_rtxt = [ rebase_path(_rtxt_out_path, root_build_dir) ]
+        android_resources_rtxt_deps = [ ":$_prepare_target_name" ]
+        android_resources_walk_keys = _assetres_deps
+        android_assetres_walk_keys = _assetres_deps
+        android_java_walk_keys = []
+
+        # Emit lint resource deps only when a first-party resource file is
+        # generated (under root_build_dir, so rebasing does not start with
+        # "../").
+        if (!disable_android_lint && _chromium_code &&
+            _non_java_and_public_deps != [] && _resource_files != [] &&
+            filter_exclude(rebase_path(_resource_files, root_build_dir),
+                           [ "../*" ]) != []) {
+          android_lint_resource_deps = _non_java_and_public_deps
+        }
+
+        # Emit deps only if any mergeable manifest is generated (under
+        # root_build_dir).
+        if (_non_java_and_public_deps != [] &&
+            defined(invoker.mergeable_android_manifests) &&
+            filter_exclude(rebase_path(invoker.mergeable_android_manifests,
+                                       root_build_dir),
+                           [ "../*" ]) != []) {
+          # Consumed by merge_manifests() so it depends on targets generating
+          # mergeable_android_manifests.
+          mergeable_android_manifest_deps = _non_java_and_public_deps
+        }
       }
     }
   }
@@ -907,8 +989,6 @@ if (!is_robolectric && enable_java_templates) {
   #   renaming_destinations: List of asset paths for files in renaming_sources.
   #   disable_compression: Whether to disable compression for files that are
   #     known to be compressable (default: false).
-  #   treat_as_locale_paks: Causes base's BuildConfig.java to consider these
-  #     assets to be locale paks.
   #
   # Example:
   # android_assets("content_shell_assets") {
@@ -931,7 +1011,7 @@ if (!is_robolectric && enable_java_templates) {
   #   renaming_destinations = [ "renamed/asset2.png" ]
   # }
   template("android_assets") {
-    forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
+    forward_variables_from(invoker, [ "testonly" ])
 
     _build_config = "$target_gen_dir/$target_name.build_config.json"
 
@@ -967,11 +1047,7 @@ if (!is_robolectric && enable_java_templates) {
         possible_config_deps = invoker.deps
       }
       assets = {
-        forward_variables_from(invoker,
-                               [
-                                 "disable_compression",
-                                 "treat_as_locale_paks",
-                               ])
+        forward_variables_from(invoker, [ "disable_compression" ])
 
         sources = _renaming_sources + _sources
         if (_renaming_sources != []) {
@@ -983,22 +1059,113 @@ if (!is_robolectric && enable_java_templates) {
     # Use an action in order to mark sources as "inputs" to a GN target so that
     # GN will fail if the appropriate deps do not exist, and so that "gn refs"
     # will know about the sources.
+    _asset_walk_deps = []
+    _non_asset_deps = []
+    if (defined(invoker.deps)) {
+      foreach(_dep, invoker.deps) {
+        _dep_label = get_label_info(_dep, "label_no_toolchain")
+        if (filter_include([ _dep_label ], java_resource_patterns) != []) {
+          _asset_walk_deps += [ _dep ]
+        } else {
+          _non_asset_deps += [ _dep ]
+        }
+      }
+    }
     _all_sources = _sources + _renaming_sources
     if (_all_sources != []) {
-      action(target_name) {
-        forward_variables_from(invoker, [ "deps" ])
+      _validate_target_name = "${target_name}__validate"
+      _pak_check_paths = _all_sources
+      if (_renaming_sources != []) {
+        _pak_check_paths += invoker.renaming_destinations
+      }
+      _has_pak_assets = filter_include(_pak_check_paths, [ "*.pak*" ]) != []
 
+      action(_validate_target_name) {
+        deps = _non_asset_deps
         script = "//build/android/gyp/validate_inputs.py"
         inputs = _all_sources
-        outputs = [ "$target_gen_dir/$target_name.stamp" ]
+        outputs = [ "$target_gen_dir/${invoker.target_name}.stamp" ]
         args = [
                  "--stamp",
                  rebase_path(outputs[0], root_build_dir),
                ] + rebase_path(_all_sources, root_build_dir)
       }
-    } else {
-      group(target_name) {
-        forward_variables_from(invoker, [ "deps" ])
+    }
+
+    group(target_name) {
+      forward_variables_from(invoker, [ "visibility" ])
+      if (defined(_validate_target_name)) {
+        public_deps = [ ":$_validate_target_name" ]
+        deps = _asset_walk_deps
+      } else {
+        deps = _asset_walk_deps + _non_asset_deps
+      }
+      metadata = {
+        # Consumed by generate_r_java() and java walks to stop at
+        # android_assets().
+        android_resources_walk_keys = []
+        android_java_walk_keys = []
+
+        # Consumed by resource, manifest, lint, asset, and size-info walks.
+        android_assetres_walk_keys = _asset_walk_deps
+        if (defined(_validate_target_name)) {
+          android_assets_deps = [ ":$_validate_target_name" ]
+          if (_has_pak_assets) {
+            android_pak_assets_deps = [ ":$_validate_target_name" ]
+          }
+        }
+      }
+    }
+  }
+
+  # Packages locale .pak files as uncompressed assets. Each .pak is stored in a
+  # directory that bundletool recognizes as being language-targeted (except the
+  # non-gendered en-US.pak, which uses fallback-locales/ so it stays in the base
+  # module), so that bundles with language splitting enabled put them into
+  # language splits without needing to rewrite paths, while APKs and non-split
+  # bundles use the exact same asset paths.
+  #
+  # Variables:
+  #   locales: List of Chromium locales to package.
+  #   paks_dir: Directory containing ${locale}.pak files.
+  template("android_locale_pak_assets") {
+    android_assets(target_name) {
+      forward_variables_from(invoker, TESTONLY_AND_VISIBILITY + [ "deps" ])
+      disable_compression = true
+      renaming_sources = []
+      renaming_destinations = []
+
+      foreach(_locale, invoker.locales) {
+        _locale_parts = []
+        _locale_parts = string_split(_locale, "-")
+        _lang = _locale_parts[0]
+
+        # LINT.IfChange(SplitLanguageForAndroid)
+        if (_lang == "he") {
+          _lang = "iw"
+        } else if (_lang == "yi") {
+          _lang = "ji"
+        } else if (_lang == "id") {
+          _lang = "in"
+        } else if (_lang == "fil") {
+          _lang = "tl"
+        }
+
+        # LINT.ThenChange(//ui/android/java/src/org/chromium/ui/base/LocalizationUtils.java:SplitLanguageForAndroid)
+        foreach(_gender_suffix, gender_suffixes) {
+          _pak_name = "${_locale}${_gender_suffix}.pak"
+          if (_pak_name == "en-US.pak") {
+            # Not language-targeted so that it is always stored in the base
+            # split. This ensures there is a .pak file to use when installed on
+            # a device with an unsupported system locale. Gendered variants
+            # remain in the "en" split to keep the base split small.
+            _dest_dir = "fallback-locales"
+          } else {
+            _dest_dir = "locales#lang_${_lang}"
+          }
+          renaming_sources += [ "${invoker.paks_dir}/${_pak_name}" ]
+          renaming_destinations += [ "${_dest_dir}/${_pak_name}" ]
+        }
       }
     }
   }
@@ -1037,31 +1204,77 @@ if (!is_robolectric && enable_java_templates) {
       possible_config_deps = _invoker_deps
     }
 
-    _assetres_deps = filter_include(_invoker_deps, java_resource_patterns)
-    _invoker_deps_minus_assetres = filter_exclude(_invoker_deps, _assetres_deps)
-    _lib_deps =
-        filter_include(_invoker_deps_minus_assetres, java_library_patterns)
-    _other_deps = _invoker_deps_minus_assetres - _lib_deps
-
+    _assetres_deps = []
     _expanded_lib_deps = []
-    foreach(_lib_dep, _lib_deps) {
-      _expanded_lib_deps += [ get_label_info(_lib_dep, "label_no_toolchain") ]
+    _lib_walk_deps = []
+    _other_deps = []
+    foreach(_dep, _invoker_deps) {
+      _dep_label = get_label_info(_dep, "label_no_toolchain")
+      if (filter_include([ _dep_label ], java_resource_patterns) != []) {
+        _assetres_deps += [ _dep ]
+      } else if (filter_include([ _dep_label ], java_library_patterns) != []) {
+        _expanded_lib_deps += [ _dep_label ]
+        _lib_walk_deps += [ _dep ]
+      } else {
+        _other_deps += [ _dep ]
+      }
     }
-    foreach(_group_name,
-            [
-              "assetres",
-              "header",
-              "host",
-            ]) {
-      group("${target_name}__$_group_name") {
+    _group_names = [
+      "assetres",
+      "header",
+      "host",
+    ]
+    if (!disable_android_lint) {
+      _group_names += [
+        "lint_annotations",
+        "lint_partials",
+      ]
+    }
+
+    # Emit deps only if any mergeable manifest is generated (under
+    # root_build_dir).
+    _has_generated_manifest_deps =
+        _other_deps != [] && defined(invoker.mergeable_android_manifests) &&
+        filter_exclude(
+            rebase_path(invoker.mergeable_android_manifests, root_build_dir),
+            [ "../*" ]) != []
+    _main_target_name = target_name
+    _is_resource_group =
+        filter_include([ get_label_info(":$_main_target_name",
+                                        "label_no_toolchain") ],
+                       java_resource_patterns) != []
+    assert(
+        !_is_resource_group || _lib_walk_deps == [],
+        "Resource-named java_group(\"$target_name\") cannot wrap java_library deps: $_lib_walk_deps")
+
+    foreach(_group_name, _group_names) {
+      group("${_main_target_name}__$_group_name") {
         deps = []
         foreach(_lib_dep, _expanded_lib_deps) {
           deps += [ "${_lib_dep}__${_group_name}" ]
         }
         if (_group_name == "assetres") {
+          if (_is_resource_group) {
+            visibility = []
+            visibility = [ ":$_main_target_name" ]
+          }
+          deps += _assetres_deps
+          metadata = {
+            # Consumed by generate_r_java() and resource, manifest, lint,
+            # asset, and size-info walks. Must precede `deps += _other_deps` so
+            # non-Java targets without walk barriers are not walked.
+            android_resources_walk_keys = deps
+            android_assetres_walk_keys = deps
+            if (_has_generated_manifest_deps) {
+              # Consumed by merge_manifests() so it depends on targets
+              # generating mergeable_android_manifests.
+              mergeable_android_manifest_deps = _other_deps
+            }
+          }
+
           # _other_deps are necessary when generating
           # mergeable_android_manifests.
-          deps += _assetres_deps + _other_deps
+          deps += _other_deps
         } else if ((_group_name == "host" || _group_name == "header") &&
                    defined(invoker.jar_deps)) {
           deps += invoker.jar_deps
@@ -1069,12 +1282,43 @@ if (!is_robolectric && enable_java_templates) {
       }
     }
 
+    # Exclude checked-in paths ("../*") to detect generated proguard_configs
+    # under root_build_dir.
+    _has_generated_proguard_configs =
+        _other_deps != [] && defined(invoker.proguard_configs) &&
+        filter_exclude(rebase_path(invoker.proguard_configs, root_build_dir),
+                       [ "../*" ]) != []
+
     group(target_name) {
       forward_variables_from(invoker,
                              "*",
-                             _build_config_vars + TESTONLY_AND_VISIBILITY)
-      if (is_cronet_for_aosp_build) {
-        metadata = {
+                             _build_config_vars + TESTONLY_AND_VISIBILITY +
+                                 [ "aar_native_libs_dep" ])
+      if (_is_resource_group) {
+        if (!defined(deps)) {
+          deps = []
+        }
+        deps += [ ":${target_name}__assetres" ]
+      }
+      metadata = {
+        android_java_walk_keys = _lib_walk_deps
+
+        # Consumed by jni_zero to skip resource and non-Java deps.
+        java_walk_keys = _lib_walk_deps
+        if (_has_generated_proguard_configs) {
+          proguard_config_deps = _other_deps
+        }
+        if (defined(invoker.aar_native_libs_dep)) {
+          aar_native_libs_deps = [ invoker.aar_native_libs_dep ]
+        }
+        if (_is_resource_group) {
+          # Consumed by generate_r_java() and resource, manifest, lint,
+          # asset, and size-info walks when this resource-named java_group()
+          # is walked directly rather than via __assetres.
+          android_resources_walk_keys = [ ":${target_name}__assetres" ]
+          android_assetres_walk_keys = [ ":${target_name}__assetres" ]
+        }
+        if (is_cronet_for_aosp_build) {
           java_library_deps = []
           if (defined(invoker.deps)) {
             foreach(dep, invoker.deps) {
@@ -1192,7 +1436,6 @@ if (!is_robolectric && enable_java_templates) {
       _res_build_config = "$target_gen_dir/$target_name.res.build_config.json"
       _manifest_build_config =
           "$target_gen_dir/$target_name.manifest.build_config.json"
-      _non_java_deps = filter_exclude(_invoker_deps, java_target_patterns)
       _java_assetres_deps = [ ":${_java_binary_target_name}__assetres" ]
 
       # A package name or a manifest is required to have resources. This is
@@ -1222,19 +1465,21 @@ if (!is_robolectric && enable_java_templates) {
         manifest_build_config = _manifest_build_config
         min_sdk_version = default_min_sdk_version
         target_sdk_version = default_target_sdk_version
-        deps = _non_java_deps + _java_assetres_deps +
-               [ ":$_build_config_target_name" ]
+        deps = [ ":$_build_config_target_name" ]
         if (defined(invoker.android_manifest_dep)) {
           deps += [ invoker.android_manifest_dep ]
         }
+        manifest_walk_deps = _java_assetres_deps
       }
 
       _resource_arsc_output = "${target_out_dir}/${target_name}.ap_"
       _compile_resources_target_name = "${target_name}__compile_resources"
 
       compile_resources(_compile_resources_target_name) {
-        deps = _non_java_deps + _java_assetres_deps +
-               [ ":$_merge_manifest_target_name" ]
+        deps = [ ":$_merge_manifest_target_name" ]
+
+        # Walk __assetres to depend only on android_resources __prepare actions.
+        resources_walk_deps = _java_assetres_deps
         build_config_dep = ":$_build_config_target_name"
         build_config = _res_build_config
         if (defined(_package_name)) {
@@ -1254,10 +1499,13 @@ if (!is_robolectric && enable_java_templates) {
       package_apk("$_apkbuilder_target_name") {
         build_config = _build_config
         min_sdk_version = default_min_sdk_version
-        deps = _java_assetres_deps + [
-                 ":$_build_config_target_name",
-                 ":$_compile_resources_target_name",
-               ]
+        deps = [
+          ":$_build_config_target_name",
+          ":$_compile_resources_target_name",
+        ]
+
+        # Walk __assetres to depend only on android_assets() targets.
+        assets_walk_deps = _java_assetres_deps
 
         is_robolectric_apk = true
         packaged_resources_path = _resource_arsc_output
@@ -1283,12 +1531,14 @@ if (!is_robolectric && enable_java_templates) {
               [ "${_dep_no_toolchain}__jni_registration($default_toolchain)" ]
         }
 
-        # Write shared library output files of all dependencies to a file. Those
-        # will be the shared libraries packaged into the APK.
         _shared_library_list_file = "$target_gen_dir/$target_name.native_libs"
+        _shared_library_list_target = "${target_name}__shared_library_list"
 
-        generated_file("${target_name}__shared_library_list") {
-          deps = invoker.shared_libraries
+        # Lists the transitive shared libraries loaded by this Robolectric
+        # binary for write_native_libraries_java(). Uses walk_deps rather than
+        # deps so targets needing only library names do not wait for linking.
+        generated_file(_shared_library_list_target) {
+          walk_deps = invoker.shared_libraries
           outputs = [ _shared_library_list_file ]
           data_keys = [ "shared_libraries" ]
           walk_keys = [ "shared_libraries_barrier" ]
@@ -1314,6 +1564,7 @@ if (!is_robolectric && enable_java_templates) {
         use_final_fields = true
         if (defined(_shared_library_list_file)) {
           native_libraries_list_file = _shared_library_list_file
+          deps = [ ":$_shared_library_list_target" ]
         }
       }
     }
@@ -1631,9 +1882,9 @@ if (!is_robolectric && enable_java_templates) {
 
     _rebased_build_config = rebase_path(_build_config, root_build_dir)
 
-    action_with_pydeps(_zip_target_name) {
+    python_action(_zip_target_name) {
       forward_variables_from(invoker, [ "data" ])
-      script = "//build/android/gyp/zip.py"
+      python_binary = "//build:zip"
       depfile = "$target_gen_dir/$target_name.d"
       deps = [ _build_config_dep ]
 
@@ -1742,10 +1993,24 @@ if (!is_robolectric && enable_java_templates) {
                                    "repackage_classes",
                                    "version_code",
                                  ])
-      deps = [ ":$_build_config_target_name" ] + _deps
+      deps = [ ":$_build_config_target_name" ]
       build_config = _build_config
       output = invoker.output
       if (defined(proguard_enabled) && proguard_enabled) {
+        foreach(_dep, _deps) {
+          _dep_label = get_label_info(_dep, "label_no_toolchain")
+          if (filter_include([ _dep_label ], java_resource_patterns) == [] &&
+              filter_include([ _dep_label ], java_library_patterns) != []) {
+            deps += [ "${_dep_label}__host" ]
+          } else {
+            deps += [ _dep ]
+          }
+        }
+
+        # Walk deps to depend only on generated proguard configs and SDK API
+        # databases (avoiding library __dex and asset deps).
+        proguard_walk_deps = _deps
+
         # The individual dependencies would have caught real missing deps in
         # their respective dex steps. False positives that were suppressed at
         # per-target dex steps are emitted here since this is using jar files
@@ -1754,6 +2019,11 @@ if (!is_robolectric && enable_java_templates) {
       } else {
         _rebased_build_config = rebase_path(_build_config, root_build_dir)
         input_dex_filearg = "@FileArg(${_rebased_build_config}:all_dex_files)"
+        enable_desugar = false
+
+        # Walk deps to depend only on library __dex targets for pure dex
+        # merging.
+        dex_walk_deps = _deps
       }
     }
   }
@@ -1801,7 +2071,6 @@ if (!is_robolectric && enable_java_templates) {
 
     _build_config = "$target_gen_dir/$target_name.build_config.json"
     _res_build_config = "$target_gen_dir/$target_name.res.build_config.json"
-    _rtxt_build_config = "$target_gen_dir/$target_name.rtxt.build_config.json"
     _build_config_target_name = "$target_name$build_config_target_suffix"
 
     write_build_config(_build_config_target_name) {
@@ -1817,26 +2086,67 @@ if (!is_robolectric && enable_java_templates) {
       build_config = _build_config
     }
 
-    _deps += [ ":$_build_config_target_name" ]
+    _action_deps = [ ":$_build_config_target_name" ]
+    _lib_walk_deps = []
+    _res_walk_deps = []
+    foreach(_dep, _deps) {
+      _dep_label = get_label_info(_dep, "label_no_toolchain")
+      if (filter_include([ _dep_label ], java_resource_patterns) != []) {
+        _res_walk_deps += [ _dep ]
+        _lib_walk_deps += [ _dep ]
+      } else if (filter_include([ _dep_label ], java_library_patterns) != []) {
+        _action_deps += [ "${_dep_label}__host" ]
+        _lib_walk_deps += [ _dep ]
+        _res_walk_deps += [ "${_dep_label}__assetres" ]
+      } else {
+        _action_deps += [ _dep ]
+      }
+    }
+
+    if (_lib_walk_deps != []) {
+      # Walk resource deps without depending on full __assetres groups so
+      # dist_aar only waits on prepare_resources() actions.
+      _res_deps_target = "${target_name}__res_deps"
+
+      walk_deps_group(_res_deps_target) {
+        walk_deps = _res_walk_deps
+        dep_keys = [ "android_resources_rtxt_deps" ]
+        walk_keys = [ "android_assetres_walk_keys" ]
+      }
+
+      # Walk java targets without depending on them so dist_aar only waits on
+      # generated proguard config deps (e.g. unpacked AAR proguard.txt).
+      _proguard_deps_target = "${target_name}__proguard_deps"
+
+      walk_deps_group(_proguard_deps_target) {
+        walk_deps = _lib_walk_deps
+        dep_keys = [ "proguard_config_deps" ]
+        walk_keys = [ "android_java_walk_keys" ]
+      }
+      _action_deps += [
+        ":$_proguard_deps_target",
+        ":$_res_deps_target",
+      ]
+    } else {
+      not_needed([ "_res_walk_deps" ])
+    }
 
     _rebased_build_config = rebase_path(_build_config, root_build_dir)
     _rebased_res_build_config = rebase_path(_res_build_config, root_build_dir)
-    _rebased_rtxt_build_config = rebase_path(_rtxt_build_config, root_build_dir)
 
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker,
                              [
                                "data",
                                "assert_no_deps",
                              ])
       depfile = "$target_gen_dir/$target_name.d"
-      deps = _deps
-      script = "//build/android/gyp/dist_aar.py"
+      deps = _action_deps
+      python_binary = "//build/android:dist_aar"
 
       inputs = [
         _build_config,
         _res_build_config,
-        _rtxt_build_config,
       ]
 
       # Although these will be listed as deps in the depfile, they must also
@@ -1855,7 +2165,7 @@ if (!is_robolectric && enable_java_templates) {
         rebase_path(invoker.output, root_build_dir),
         "--dependencies-res-zips=@FileArg($_rebased_res_build_config:dependency_zips)",
         "--dependencies-res-zips=@FileArg($_rebased_res_build_config:dependency_zip_overlays)",
-        "--r-text-files=@FileArg($_rebased_rtxt_build_config:dependency_rtxt_files)",
+        "--r-text-files=@FileArg($_rebased_res_build_config:dependency_rtxt_files)",
         "--proguard-configs=@FileArg($_rebased_build_config:proguard_all_configs)",
         "--jars=@FileArg($_rebased_build_config:dist_classpath)",
       ]
@@ -1964,9 +2274,8 @@ if (!is_robolectric && enable_java_templates) {
 
       if ((defined(force_java_location_rewrite) &&
            force_java_location_rewrite) || enable_java_location_rewrite) {
-        assert(!defined(invoker.bytecode_rewriter_target))
-        bytecode_rewriter_target =
-            "//build/android/location_rewriter:location_rewriter"
+        assert(!defined(invoker.bytecode_rewriter))
+        bytecode_rewriter = "location_rewriter"
       }
     }
   }
@@ -2051,22 +2360,15 @@ if (!is_robolectric && enable_java_templates) {
   template("android_system_java_prebuilt") {
     _generate_api_database = defined(invoker.api_versions_xml_path)
 
-    _deps = []
-    if (defined(invoker.deps)) {
-      _deps += invoker.deps
-    }
-
     if (_generate_api_database) {
-      # String replace to prevent dep from being treated as a java library.
-      _api_database_target =
-          string_replace(target_name, "_java", "_J") + "__api_database"
+      _api_database_target = "${target_name}__api_database"
       _api_database_path = "$target_gen_dir/$target_name.api_database.ser"
       _r8_path = "//third_party/r8/cipd/lib/r8.jar"
 
-      action_with_pydeps(_api_database_target) {
+      python_action(_api_database_target) {
         forward_variables_from(invoker, [ "testonly" ])
         visibility = [ ":*" ]
-        script = "//build/android/gyp/generate_api_database.py"
+        python_binary = "//build/android:generate_api_database"
         inputs = java_paths_for_inputs + [
                    _r8_path,
                    invoker.jar_path,
@@ -2084,22 +2386,19 @@ if (!is_robolectric && enable_java_templates) {
           rebase_path(_api_database_path, root_build_dir),
         ]
       }
-      _deps += [ ":$_api_database_target" ]
     }
 
     java_library_impl(target_name) {
-      forward_variables_from(invoker,
-                             "*",
-                             TESTONLY_AND_VISIBILITY + [
-                                   "api_versions_xml_path",
-                                   "deps",
-                                 ])
+      forward_variables_from(
+          invoker,
+          "*",
+          TESTONLY_AND_VISIBILITY + [ "api_versions_xml_path" ])
       forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
-      deps = _deps
       supports_android = true
       type = "system_java_library"
       if (_generate_api_database) {
         api_database_path = _api_database_path
+        api_database_dep = ":$_api_database_target"
       }
     }
   }
@@ -2290,8 +2589,8 @@ if (!is_robolectric && enable_java_templates) {
   #   suffix_apk_assets_used_by: Prefixes android assets used by the given apk
   #     with $package_name. Adds the list of renamed packages to
   #     BuildConfig.java.
-  #   suffix_apk_assets_string: Optional string to use for suffixing assets
-  #     instead of $package_name.
+  #   suffix_apk_assets_string: Optional string to use for suffixing non-locale
+  #     assets instead of $package_name.
   template("android_apk_or_module") {
     forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
     _template_name = target_name
@@ -2343,10 +2642,11 @@ if (!is_robolectric && enable_java_templates) {
     if (_is_base_module) {
       _arsc_resources_path = "$target_out_dir/$target_name.ap_"
     }
-    if (_is_bundle_module || _optimize_resources) {
+    if (_is_bundle_module || _proguard_enabled) {
       # Path to the intermediate proto-format resources zip file.
       _proto_resources_path = "$target_out_dir/$target_name.proto.ap_"
-    } else {
+    }
+    if (!_is_bundle_module && !_optimize_resources) {
       # resource_sizes.py needs to be able to find the unpacked resources.arsc
       # file based on apk name to compute normatlized size.
       _resource_sizes_arsc_path =
@@ -2366,12 +2666,12 @@ if (!is_robolectric && enable_java_templates) {
       _version_name = android_default_version_name
     }
 
+    _non_java_deps = []
     if (defined(invoker.deps)) {
-      _invoker_deps = invoker.deps
-    } else {
-      _invoker_deps = []
+      # Exclude Java/resource targets to isolate non-Java deps (e.g. targets
+      # generating loadable_modules or resources configs).
+      _non_java_deps = filter_exclude(invoker.deps, java_target_patterns)
     }
-    _non_java_deps = filter_exclude(_invoker_deps, java_target_patterns)
     _java_assetres_deps = [ ":${_java_target_name}__assetres" ]
 
     _srcjar_deps = []
@@ -2395,6 +2695,7 @@ if (!is_robolectric && enable_java_templates) {
     }
 
     not_needed([
+                 "_non_java_deps",
                  "_rebased_build_config",
                  "_use_chromium_linker",
                ])
@@ -2407,21 +2708,19 @@ if (!is_robolectric && enable_java_templates) {
     if (_shared_libraries_is_valid) {
       _native_libs_deps += invoker.shared_libraries
 
-      # Write shared library output files of all dependencies to a file. Those
-      # will be the shared libraries packaged into the APK.
       _shared_library_list_file =
           "$target_gen_dir/${_template_name}.native_libs"
 
+      # Lists the transitive shared libraries packaged into the APK for
+      # write_native_libraries_java() and write_build_config(). Uses walk_deps
+      # rather than deps so targets needing only library names do not wait for
+      # them to be linked.
       generated_file("${_template_name}__shared_library_list") {
-        deps = _native_libs_deps
+        walk_deps = _native_libs_deps
         outputs = [ _shared_library_list_file ]
         data_keys = [ "shared_libraries" ]
         walk_keys = [ "shared_libraries_barrier" ]
         rebase = root_build_dir
-      }
-    } else {
-      # Must exist for instrumentation_test_apk() to depend on.
-      group("${_template_name}__shared_library_list") {
       }
     }
 
@@ -2431,21 +2730,19 @@ if (!is_robolectric && enable_java_templates) {
         invoker.secondary_abi_shared_libraries != []) {
       _secondary_abi_native_libs_deps = invoker.secondary_abi_shared_libraries
 
-      # Write shared library output files of all dependencies to a file. Those
-      # will be the shared libraries packaged into the APK.
       _secondary_abi_shared_library_list_file =
           "$target_gen_dir/${_template_name}.secondary_abi_native_libs"
 
+      # Lists the secondary-ABI transitive shared libraries packaged into the
+      # APK for write_native_libraries_java() and write_build_config(). Uses
+      # walk_deps rather than deps so targets needing only library names do not
+      # wait for them to be linked.
       generated_file("${_template_name}__secondary_abi_shared_library_list") {
-        deps = _secondary_abi_native_libs_deps
+        walk_deps = _secondary_abi_native_libs_deps
         outputs = [ _secondary_abi_shared_library_list_file ]
         data_keys = [ "shared_libraries" ]
         walk_keys = [ "shared_libraries_barrier" ]
         rebase = root_build_dir
-      }
-    } else {
-      # Must exist for instrumentation_test_apk() to depend on.
-      group("${_template_name}__secondary_abi_shared_library_list") {
       }
     }
 
@@ -2505,17 +2802,26 @@ if (!is_robolectric && enable_java_templates) {
       # Bundletool will add extractNativeLibraries for us.
       inject_extract_native_libs = _has_native_libs && !_is_bundle_module
 
-      # Depend on android_resources() targets that use generated files
-      # in mergeable_android_manifests (such as android_aar_prebuilt).
-      deps = _java_assetres_deps + [ ":$_build_config_target" ]
+      deps = [ ":$_build_config_target" ]
       if (defined(invoker.android_manifest_dep)) {
         deps += [ invoker.android_manifest_dep ]
       }
+      manifest_walk_deps = _java_assetres_deps
     }
 
-    _final_deps = [ ":$_java_target_name" ]
+    _java_host_deps = [ ":${_java_target_name}__host" ]
+    if (defined(invoker.apk_under_test)) {
+      _java_host_deps += [ "${invoker.apk_under_test}__java__host" ]
+    }
 
-    _generated_proguard_config = "$_base_path.resources.proguard.txt"
+    if (_proguard_enabled && !is_cronet_for_aosp_build) {
+      # _java_host_deps is already in group(target_name)'s deps below.
+      _final_deps = []
+    } else {
+      # Keep top-level __java for non-proguard builds and for gn2bp, which
+      # unwraps resource groups via __apk__java / __test_apk__java deps.
+      _final_deps = [ ":$_java_target_name" ]
+    }
 
     _compile_resources_target = "${_template_name}__compile_resources"
     _compile_resources_rtxt_out =
@@ -2568,11 +2874,13 @@ if (!is_robolectric && enable_java_templates) {
       rtxt_out_path = _compile_resources_rtxt_out
       emit_ids_out_path = _compile_resources_emit_ids_out
       size_info_path = _res_size_info_path
-      proguard_file = _generated_proguard_config
 
       build_config = _res_build_config
       build_config_dep = ":$_build_config_target"
-      deps = _java_assetres_deps + _non_java_deps
+      deps = []
+
+      # Walk __assetres to depend only on android_resources __prepare actions.
+      resources_walk_deps = _java_assetres_deps
 
       if (defined(invoker.apk_under_test)) {
         # Set the arsc package name to match the apk_under_test package name
@@ -2597,7 +2905,7 @@ if (!is_robolectric && enable_java_templates) {
             "__compile_resources_R.txt"
       }
 
-      if (_is_bundle_module || _optimize_resources) {
+      if (_is_bundle_module || _proguard_enabled) {
         is_bundle_module = _is_bundle_module
         proto_output = _proto_resources_path
 
@@ -2660,6 +2968,7 @@ if (!is_robolectric && enable_java_templates) {
       write_native_libraries_java("${_template_name}__native_libraries") {
         if (defined(_shared_library_list_file)) {
           native_libraries_list_file = _shared_library_list_file
+          deps = [ ":${_template_name}__shared_library_list" ]
           if (android_64bit_target_cpu) {
             native_lib_64_bit = true
           } else {
@@ -2667,15 +2976,12 @@ if (!is_robolectric && enable_java_templates) {
           }
         } else if (defined(_secondary_abi_shared_library_list_file)) {
           native_libraries_list_file = _secondary_abi_shared_library_list_file
+          deps = [ ":${_template_name}__secondary_abi_shared_library_list" ]
           native_lib_32_bit = true
         }
 
         enable_chromium_linker = _use_chromium_linker
         use_final_fields = true
-
-        # Do not add a dep on the generated_file target in order to avoid having
-        # to build the native libraries before this target. The dependency is
-        # instead captured via a depfile.
       }
       _srcjar_deps += [ ":${_template_name}__native_libraries" ]
     }
@@ -2724,6 +3030,17 @@ if (!is_robolectric && enable_java_templates) {
 
     _enable_lint = defined(invoker.enable_lint) && invoker.enable_lint &&
                    !disable_android_lint
+    _use_tiered_dex =
+        !_is_bundle_module && tiered_dex_assembly && !_proguard_enabled &&
+        _min_sdk_version >= default_min_sdk_version
+
+    # Library partial results come from the default lint jar and the default
+    # min and target SDK (ObsoleteSdkInt, NewApi and targetSdk checks bake
+    # them in), so other apks analyze everything in their own lint step.
+    _lint_reuse_library_analysis =
+        _enable_lint && !defined(invoker.lint_jar_path) &&
+        "$_min_sdk_version" == "$default_min_sdk_version" &&
+        "$_target_sdk_version" == "$default_target_sdk_version"
 
     java_library_impl(_java_target_name) {
       forward_variables_from(invoker,
@@ -2735,7 +3052,7 @@ if (!is_robolectric && enable_java_templates) {
                                "apk_under_test",
                                "asset_deps",
                                "base_module_target",
-                               "bytecode_rewriter_target",
+                               "bytecode_rewriter",
                                "chromium_code",
                                "deps",
                                "errorprone_args",
@@ -2748,7 +3065,6 @@ if (!is_robolectric && enable_java_templates) {
                                "native_lib_placeholders",
                                "parent_module_target",
                                "processor_args_javac",
-                               "skip_build_server",
                                "secondary_abi_loadable_modules",
                                "secondary_native_lib_placeholders",
                                "sources",
@@ -2762,6 +3078,7 @@ if (!is_robolectric && enable_java_templates) {
       version_code = _version_code
       version_name = _version_name
       enable_lint = _enable_lint
+      lint_reuse_library_analysis = _lint_reuse_library_analysis
       if (_is_bundle_module) {
         type = "android_app_bundle_module"
         res_size_info_path = _res_size_info_path
@@ -2781,6 +3098,7 @@ if (!is_robolectric && enable_java_templates) {
       srcjar_deps = _srcjar_deps
       merged_android_manifest = _android_manifest
       final_dex_path = _final_dex_path
+      omit_dex_path_from_build_config = _use_tiered_dex
       if (defined(invoker.assert_no_native_deps)) {
         assert_no_deps = invoker.assert_no_native_deps
       }
@@ -2797,24 +3115,22 @@ if (!is_robolectric && enable_java_templates) {
 
       proguard_enabled = _proguard_enabled
       if (_proguard_enabled) {
-        proguard_configs = [ _generated_proguard_config ]
-        if (defined(invoker.proguard_configs)) {
-          proguard_configs += invoker.proguard_configs
-        }
+        forward_variables_from(invoker, [ "proguard_configs" ])
         if (!_is_bundle_module) {
           proguard_mapping_path = _proguard_mapping_path
         }
       }
 
-      # Do not add a dep on the generated_file target in order to avoid having
-      # to build the native libraries before this target. The dependency is
-      # instead captured via a depfile.
       if (_native_libs_deps != []) {
         shared_libraries_runtime_deps_file = _shared_library_list_file
+        shared_libraries_runtime_deps_target =
+            ":${_template_name}__shared_library_list"
       }
       if (defined(_secondary_abi_shared_library_list_file)) {
         secondary_abi_shared_libraries_runtime_deps_file =
             _secondary_abi_shared_library_list_file
+        secondary_abi_shared_libraries_runtime_deps_target =
+            ":${_template_name}__secondary_abi_shared_library_list"
       }
 
       if (!defined(deps)) {
@@ -2822,11 +3138,6 @@ if (!is_robolectric && enable_java_templates) {
       }
       deps += _sanitizer_deps
       loadable_modules = _loadable_modules + _sanitizer_loadable_modules
-
-      if (defined(_allowlist_rtxt_path_path) && _is_bundle_module) {
-        # Used to write the file path to the target's .build_config.json only.
-        base_allowlist_rtxt_path = _allowlist_rtxt_path_path
-      }
     }
 
     if (_is_bundle_module) {
@@ -2835,12 +3146,10 @@ if (!is_robolectric && enable_java_templates) {
       not_needed(invoker, [ "custom_assertion_handler" ])
     } else {
       _final_dex_target_name = "${_template_name}__final_dex"
-      if (_optimize_resources) {
+      if (_proguard_enabled) {
         _shrunk_proto_resources_path =
             "$target_out_dir/${_template_name}.shrunk.proto.ap_"
       }
-      _use_tiered_dex = tiered_dex_assembly && !_proguard_enabled &&
-                        _min_sdk_version >= default_min_sdk_version
       if (_use_tiered_dex) {
         tiered_dex_assembly(_final_dex_target_name) {
           apk_template_name = _template_name
@@ -2859,6 +3168,9 @@ if (!is_robolectric && enable_java_templates) {
             "$target_out_dir/${_template_name}__${_partition.name}.dex.jar",
           ]
         }
+
+        # Include the APK's R.java dex as a separate tier.
+        _final_dex_paths += [ "$target_out_dir/$_template_name.dex.jar" ]
       } else {
         dex(_final_dex_target_name) {
           forward_variables_from(invoker,
@@ -2873,14 +3185,20 @@ if (!is_robolectric && enable_java_templates) {
           proguard_enabled = _proguard_enabled
           build_config = _build_config
           output = _final_dex_path
-          deps = [
-            ":$_build_config_target",
-            ":$_java_target_name",
-          ]
+          deps = [ ":$_build_config_target" ]
           if (_proguard_enabled) {
-            # Generates proguard configs
-            deps += [ ":$_compile_resources_target" ]
+            forward_variables_from(invoker, [ "app_as_shared_lib" ])
+            deps += [ ":$_compile_resources_target" ] + _java_host_deps
+
+            # Walk __java to depend only on generated proguard configs and SDK
+            # API databases.
+            proguard_walk_deps = [ ":$_java_target_name" ]
+            if (defined(invoker.apk_under_test)) {
+              proguard_walk_deps += [ "${invoker.apk_under_test}__java" ]
+            }
             proguard_mapping_path = _proguard_mapping_path
+            resources_input = _proto_resources_path
+            resources_output = _shrunk_proto_resources_path
 
             if (!defined(enable_proguard_checks) && defined(testonly) &&
                 testonly) {
@@ -2899,12 +3217,6 @@ if (!is_robolectric && enable_java_templates) {
                 "//third_party/jni_zero/checkdiscard_proguard.flags",
               ]
             }
-
-            if (_optimize_resources) {
-              resources_input = _proto_resources_path
-              resources_output = _shrunk_proto_resources_path
-              deps += [ ":${_compile_resources_target}" ]
-            }
           } else {
             if (_min_sdk_version >= default_min_sdk_version) {
               # Enable dex merging only when min_sdk_version is >= what the
@@ -2913,9 +3225,14 @@ if (!is_robolectric && enable_java_templates) {
                   "@FileArg(${_rebased_build_config}:all_dex_files)"
               include_global_synthetics = true
 
+              # Walk __java to depend only on library __dex targets for pure
+              # dex merging.
+              dex_walk_deps = [ ":$_java_target_name" ]
+
               # Pure dex-merge.
               enable_desugar = false
             } else {
+              deps += _java_host_deps
               input_classes_filearg =
                   "@FileArg($_rebased_build_config:processed_classpath)"
             }
@@ -2936,22 +3253,31 @@ if (!is_robolectric && enable_java_templates) {
     }
 
     if (_optimize_resources) {
-      _optimized_arsc_resources_path =
+      _packaged_arsc_resources_path =
           "$target_out_dir/$target_name.optimized.ap_"
       _resources_path_map_out_path =
           "${target_gen_dir}/${_template_name}_resources_path_map.txt"
-      _optimize_resources_target = "${_template_name}__optimize_resources"
+      _packaged_resources_target = "${_template_name}__optimize_resources"
 
-      optimize_resources(_optimize_resources_target) {
-        deps = _non_java_deps + [
-                 ":$_compile_resources_target",
-                 _final_dex_target_dep,
-               ]
+      optimize_resources(_packaged_resources_target) {
+        deps = [
+          ":$_compile_resources_target",
+          _final_dex_target_dep,
+        ]
+
+        # Exclude checked-in paths ("../*") so _non_java_deps are only included
+        # when a resources config file is generated under root_build_dir.
+        if (defined(invoker.resources_config_paths) &&
+            filter_exclude(
+                rebase_path(invoker.resources_config_paths, root_build_dir),
+                [ "../*" ]) != []) {
+          deps += _non_java_deps
+        }
         resources_path_map_out_path = _resources_path_map_out_path
         rtxt_path = _compile_resources_rtxt_out
 
         proto_input_path = _shrunk_proto_resources_path
-        optimized_arsc_output = _optimized_arsc_resources_path
+        optimized_arsc_output = _packaged_arsc_resources_path
         resources_config_paths = []
 
         if (defined(invoker.resources_config_paths)) {
@@ -2962,25 +3288,54 @@ if (!is_robolectric && enable_java_templates) {
       _copy_pathmap_target = "${_template_name}__copy_pathmap"
 
       copy(_copy_pathmap_target) {
-        deps = [ ":$_optimize_resources_target" ]
+        deps = [ ":$_packaged_resources_target" ]
         sources = [ _resources_path_map_out_path ]
         outputs = [ "${_final_apk_path}.pathmap.txt" ]
       }
       _final_deps += [ ":$_copy_pathmap_target" ]
+    } else if (!_is_bundle_module && _proguard_enabled) {
+      # Package R8's shrunk resources (converted back to binary .ap_ for APKs)
+      # so resources stay in sync with R8's dex output even when aapt2 optimize
+      # is disabled.
+      _packaged_arsc_resources_path = "$target_out_dir/$target_name.shrunk.ap_"
+      _packaged_resources_target = "${_template_name}__convert_resources"
+
+      optimize_resources(_packaged_resources_target) {
+        skip_optimize = true
+        deps = [ _final_dex_target_dep ]
+        proto_input_path = _shrunk_proto_resources_path
+        optimized_arsc_output = _packaged_arsc_resources_path
+      }
+    }
+
+    # asset_deps may contain both android_assets() targets and native
+    # loadable_modules; split them so asset walks do not wait on native linking.
+    _asset_only_deps = []
+    _non_asset_asset_deps = []
+    if (defined(invoker.asset_deps)) {
+      foreach(_dep, invoker.asset_deps) {
+        _dep_label = get_label_info(_dep, "label_no_toolchain")
+        if (filter_include([ _dep_label ], java_resource_patterns) != []) {
+          _asset_only_deps += [ _dep ]
+        } else {
+          _non_asset_asset_deps += [ _dep ]
+        }
+      }
+    }
+    _packaging_native_deps =
+        _all_native_libs_deps + _sanitizer_deps + _non_asset_asset_deps
+    if (_loadable_modules != [] ||
+        (defined(invoker.secondary_abi_loadable_modules) &&
+         invoker.secondary_abi_loadable_modules != [])) {
+      _packaging_native_deps += _non_java_deps
     }
 
     if (_is_bundle_module) {
-      _final_deps += [
+      _final_deps += _packaging_native_deps + [
                        ":$_build_config_target",
                        ":$_compile_resources_target",
                        ":$_merge_manifest_target",
-                     ] + _all_native_libs_deps
-      if (defined(invoker.asset_deps)) {
-        _final_deps += invoker.asset_deps
-      }
-      if (_optimize_resources) {
-        _final_deps += [ ":$_optimize_resources_target" ]
-      }
+                     ] + _asset_only_deps
       if (defined(_final_dex_target_dep)) {
         not_needed([ "_final_dex_target_dep" ])
       }
@@ -3000,14 +3355,14 @@ if (!is_robolectric && enable_java_templates) {
             res_size_info_path = _res_size_info_path
             unprocessed_jar_path = "$target_out_dir/$_template_name.javac.jar"
             deps = [
-              ":$_build_config_target",
-              ":$_compile_resources_target",
-              ":$_java_target_name",
-              ":${_template_name}__compile_java",
-            ]
-            if (defined(invoker.asset_deps)) {
-              deps += invoker.asset_deps
-            }
+                     ":$_build_config_target",
+                     ":$_compile_resources_target",
+                     ":${_template_name}__compile_java",
+                   ] + _java_host_deps
+
+            # Walk asset/resource graphs to depend only on .pak android_assets()
+            # targets (which produce .pak.info files).
+            pak_assets_walk_deps = _java_assetres_deps + _asset_only_deps
           }
           _final_deps += [ ":$_size_info_target" ]
         } else {
@@ -3041,26 +3396,29 @@ if (!is_robolectric && enable_java_templates) {
         build_config = _build_config
         min_sdk_version = _min_sdk_version
 
-        # Need full deps rather than _non_java_deps, because loadable_modules
-        # may include .so files extracted by __unpack_aar targets.
-        deps = _invoker_deps + _sanitizer_deps + [ ":$_build_config_target" ]
-        if (defined(invoker.asset_deps)) {
-          deps += invoker.asset_deps
-        }
+        deps = _packaging_native_deps + [
+                 ":$_build_config_target",
+                 ":$_compile_resources_target",
+                 ":$_merge_manifest_target",
+                 _final_dex_target_dep,
+               ]
+
+        # Walk asset and java graphs to depend only on android_assets(),
+        # java_resources, and extracted AAR native libraries.
+        assets_walk_deps = _java_assetres_deps + _asset_only_deps
+        java_walk_deps = [ ":$_java_target_name" ]
 
         loadable_modules = _loadable_modules + _sanitizer_loadable_modules
-        deps += _all_native_libs_deps + [
-                  ":$_compile_resources_target",
-                  ":$_merge_manifest_target",
-                  _final_dex_target_dep,
-                ]
+        if (_use_tiered_dex) {
+          deps += [ ":${_java_target_name}__dex" ]
+        }
         dex_paths = _final_dex_paths
 
         output_apk_path = _final_apk_path
 
-        if (_optimize_resources) {
-          packaged_resources_path = _optimized_arsc_resources_path
-          deps += [ ":$_optimize_resources_target" ]
+        if (_proguard_enabled) {
+          packaged_resources_path = _packaged_arsc_resources_path
+          deps += [ ":$_packaged_resources_target" ]
         } else {
           packaged_resources_path = _arsc_resources_path
         }
@@ -3078,9 +3436,9 @@ if (!is_robolectric && enable_java_templates) {
         (!defined(invoker.create_apk_script) || invoker.create_apk_script)) {
       _apk_operations_target_name = "${target_name}__apk_operations"
 
-      action_with_pydeps(_apk_operations_target_name) {
+      python_action(_apk_operations_target_name) {
         _generated_script = "$root_build_dir/bin/${invoker.target_name}"
-        script = "//build/android/gyp/create_apk_operations_script.py"
+        python_binary = "//build/android:create_apk_operations_script"
         outputs = [ _generated_script ]
         args = [
           "--script-output-path",
@@ -3117,7 +3475,7 @@ if (!is_robolectric && enable_java_templates) {
     }
 
     if (_enable_lint) {
-      android_lint("${target_name}__lint") {
+      android_lint_app_analysis("${target_name}__lint") {
         forward_variables_from(invoker,
                                [
                                  "lint_baseline_file",
@@ -3127,7 +3485,12 @@ if (!is_robolectric && enable_java_templates) {
                                ])
         build_config = _build_config
         build_config_dep = ":$_build_config_target"
-        manifest = _android_manifest
+        manifest = invoker.android_manifest
+        if (defined(invoker.android_manifest_dep)) {
+          manifest_dep = invoker.android_manifest_dep
+        }
+        merged_manifest = _android_manifest
+        reuse_library_analysis = _lint_reuse_library_analysis
 
         # This will use library subtargets under-the-hood
         deps = [
@@ -3136,9 +3499,6 @@ if (!is_robolectric && enable_java_templates) {
         ]
         if (defined(invoker.lint_suppressions_dep)) {
           deps += [ invoker.lint_suppressions_dep ]
-        }
-        if (defined(invoker.asset_deps)) {
-          deps += invoker.asset_deps
         }
       }
     } else {
@@ -3152,13 +3512,34 @@ if (!is_robolectric && enable_java_templates) {
                  ])
     }
 
+    if (_is_bundle_module) {
+      # Lightweight group carrying module data, data_deps, and validations so
+      # android_app_bundle can propagate runtime_deps without depending on
+      # _module_target's full public_deps.
+      group("${_template_name}__data_deps") {
+        forward_variables_from(invoker,
+                               [
+                                 "data",
+                                 "data_deps",
+                               ])
+
+        # Use deps (not data_deps) so shared_library/loadable_module runtime
+        # outputs propagate for stack symbolization without exporting action
+        # outputs (e.g. unpacked AAR files) into runtime_deps.
+        deps = _packaging_native_deps
+        if (_enable_lint) {
+          validations = [ ":${_template_name}__lint" ]
+        }
+        metadata = {
+          # Prevents native libraries in this module from leaking into targets
+          # that have a data_dep on the bundle or its .apks target.
+          shared_libraries_barrier = []
+        }
+      }
+    }
+
     group(target_name) {
-      forward_variables_from(invoker,
-                             [
-                               "assert_no_deps",
-                               "data",
-                               "data_deps",
-                             ])
+      forward_variables_from(invoker, [ "assert_no_deps" ])
       metadata = {
         if (defined(invoker.metadata)) {
           forward_variables_from(invoker.metadata, "*")
@@ -3170,20 +3551,39 @@ if (!is_robolectric && enable_java_templates) {
 
         # Allows metadata collection via apk targets that traverse only java
         # deps.
-        java_walk_keys = [ ":$_java_target_name" ]
+        java_walk_keys = _java_host_deps
+        if (_is_bundle_module) {
+          android_assetres_walk_keys = _asset_only_deps
+          android_java_walk_keys = []
+          if (_packaging_native_deps != []) {
+            bundle_module_native_deps = _packaging_native_deps
+          }
+        }
       }
 
       # Generate apk related operations at runtime.
       public_deps = _final_deps
 
-      if (!defined(data_deps)) {
-        data_deps = []
-      }
+      # GN requires targets listed in java_walk_keys to be direct deps.
+      deps = _java_host_deps
 
-      # Include unstripped native libraries so tests can symbolize stacks.
-      data_deps += _all_native_libs_deps
-      if (_enable_lint) {
-        validations = [ ":${target_name}__lint" ]
+      if (_is_bundle_module) {
+        data_deps = [ ":${_template_name}__data_deps" ]
+      } else {
+        forward_variables_from(invoker,
+                               [
+                                 "data",
+                                 "data_deps",
+                               ])
+        if (!defined(data_deps)) {
+          data_deps = []
+        }
+
+        # Include unstripped native libraries so tests can symbolize stacks.
+        data_deps += _all_native_libs_deps
+        if (_enable_lint) {
+          validations = [ ":${target_name}__lint" ]
+        }
       }
     }
   }
@@ -3232,7 +3632,7 @@ if (!is_robolectric && enable_java_templates) {
                                "assert_no_native_deps",
                                "asset_deps",
                                "bundles_supported",
-                               "bytecode_rewriter_target",
+                               "bytecode_rewriter",
                                "chromium_code",
                                "command_line_flags_file",
                                "create_apk_script",
@@ -3477,9 +3877,9 @@ if (!is_robolectric && enable_java_templates) {
       _install_artifacts_target_name = "${target_name}__install_artifacts"
     }
 
-    action_with_pydeps(_apk_operations_target_name) {
+    python_action(_apk_operations_target_name) {
       testonly = true
-      script = "//build/android/gyp/create_test_apk_wrapper_script.py"
+      python_binary = "//build/android:create_test_apk_wrapper_script"
       deps = []
       _generated_script = "$root_build_dir/bin/${invoker.target_name}"
       outputs = [ _generated_script ]
@@ -3524,7 +3924,6 @@ if (!is_robolectric && enable_java_templates) {
             "@FileArg($_rebased_build_config:apk_path)",
           ]
         }
-        deps += invoker.additional_apks
       }
     }
 
@@ -3609,24 +4008,12 @@ if (!is_robolectric && enable_java_templates) {
       if (defined(invoker.deps)) {
         deps += invoker.deps
       }
-      data_deps = [
-        # Ensure unstripped libraries are included in runtime deps so that
-        # symbolization can be done.
-        ":${target_name}__secondary_abi_shared_library_list",
-        ":${target_name}__shared_library_list",
-      ]
+      data_deps = []
       if (defined(invoker.data_deps)) {
         data_deps += invoker.data_deps
       }
       if (defined(invoker.apk_under_test)) {
         data_deps += [ invoker.apk_under_test ]
-
-        _under_test_label =
-            get_label_info(invoker.apk_under_test, "label_no_toolchain")
-        data_deps += [
-          "${_under_test_label}__secondary_abi_shared_library_list",
-          "${_under_test_label}__shared_library_list",
-        ]
       }
 
       if (defined(invoker.additional_apks)) {
@@ -3788,10 +4175,6 @@ if (!is_robolectric && enable_java_templates) {
         ]
       }
       shared_libraries = [ invoker.shared_library ]
-      deps += [
-        ":${target_name}__secondary_abi_shared_library_list",
-        ":${target_name}__shared_library_list",
-      ]
       if (_allow_cleartext_traffic) {
         deps += [ "//testing/android/native_test:cleartext_traffic_resources" ]
       }
@@ -3842,10 +4225,10 @@ if (!is_robolectric && enable_java_templates) {
                  ])
     }
 
-    action_with_pydeps(_aidl_target) {
+    python_action(_aidl_target) {
       forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
 
-      script = "//build/android/gyp/aidl.py"
+      python_binary = "//build/android:aidl"
       depfile = "$target_gen_dir/$target_name.d"
       sources = invoker.sources
 
@@ -3900,6 +4283,9 @@ if (!is_robolectric && enable_java_templates) {
         }
         args += [ "--includes=$_rebased_import_paths" ]
       }
+      if (defined(invoker.version)) {
+        args += [ "--version=${invoker.version}" ]
+      }
       args += rebase_path(sources, root_build_dir)
     }
     if (_do_cpp_gen) {
@@ -3911,7 +4297,8 @@ if (!is_robolectric && enable_java_templates) {
 
       source_set("${_aidl_target}_native") {
         sources = _cpp_outputs + _header_outputs
-        deps = [ ":$_aidl_target" ]
+        public_deps = [ ":$_aidl_target" ]
+        deps = []
         if (defined(invoker.deps)) {
           foreach(_dep, invoker.deps) {
             deps += [ "${_dep}_native" ]
@@ -3967,11 +4354,11 @@ if (!is_robolectric && enable_java_templates) {
 
     _template_name = target_name
 
-    action_with_pydeps("${_template_name}__protoc_java") {
+    python_action("${_template_name}__protoc_java") {
       # The suffix "__protoc_java.srcjar" is used by SuperSize to identify
       # protobuf symbols.
       _srcjar_path = "$target_gen_dir/$target_name.srcjar"
-      script = "//build/protoc_java.py"
+      python_binary = "//build:protoc_java"
 
       if (defined(invoker.deps)) {
         # Need to care only about targets that might generate .proto files.
@@ -4068,8 +4455,8 @@ if (!is_robolectric && enable_java_templates) {
   #       Root directory of .fbs files.
   #
   #   deps (optional)
-  #       Additional dependencies. Passed through to both the action and the
-  #       android_library targets.
+  #       Additional dependencies. Passed through to the android_library
+  #       target, and non-Java deps are passed to the flatc action.
   #
   #   flatc_include_dirs (optional)
   #       A list of extra import directories to be passed to flatc compiler.
@@ -4088,13 +4475,15 @@ if (!is_robolectric && enable_java_templates) {
     _flatc_out_dir = get_label_info(_flatc_dep, "root_out_dir")
     _flatc_bin = "$_flatc_out_dir/flatc"
 
-    action_with_pydeps("${_template_name}__flatc_java") {
+    python_action("${_template_name}__flatc_java") {
       _srcjar_path = "$target_gen_dir/$target_name.srcjar"
-      script = "//build/android/gyp/flatc_java.py"
+      python_binary = "//build/android:flatc_java"
 
       deps = [ _flatc_dep ]
       if (defined(invoker.deps)) {
-        deps += invoker.deps
+        # Only depend on non-Java targets that may generate .fbs inputs for
+        # flatc.
+        deps += filter_exclude(invoker.deps, java_target_patterns)
       }
       inputs = [ _flatc_bin ]
 
@@ -4260,8 +4649,8 @@ if (!is_robolectric && enable_java_templates) {
               "abspath")
     }
 
-    action_with_pydeps(_unpack_target_name) {
-      script = "//build/android/gyp/aar.py"  # Unzips the AAR
+    python_action(_unpack_target_name) {
+      python_binary = "//build/android:aar"  # Unzips the AAR
       args = [
                "extract",
                "--output-dir",
@@ -4375,8 +4764,8 @@ if (!is_robolectric && enable_java_templates) {
     if (_scanned_files.has_classes_jar) {
       _java_library_vars = [
         "alternative_android_sdk_dep",
+        "bytecode_rewriter",
         "bytecode_rewriter_args",
-        "bytecode_rewriter_target",
         "enable_bytecode_checks",
         "jar_excluded_patterns",
         "jar_included_patterns",
@@ -4483,6 +4872,9 @@ if (!is_robolectric && enable_java_templates) {
       if (_should_process_manifest) {
         mergeable_android_manifests = [ "${_output_path}/AndroidManifest.xml" ]
       }
+      if (_extract_native_libraries && _scanned_files.has_native_libraries) {
+        aar_native_libs_dep = ":$_unpack_target_name"
+      }
     }
   }
 
@@ -4550,6 +4942,11 @@ if (!is_robolectric && enable_java_templates) {
   #    is_multi_abi: If true will add a library placeholder for the missing ABI
   #      if either the primary or the secondary ABI has no native libraries set.
   #
+  #    add_64_bit_abi_placeholder: (optional): If true, adds a library
+  #      placeholder for the 64-bit counterpart of the 32-bit target_cpu to
+  #      each module that contains native libraries. Only valid when
+  #      target_cpu is 32-bit.
+  #
   #    default_modules_for_testing: (optional): A list of DFM that the wrapper
   #      script should install. This is for local testing only, and does not
   #      affect the actual DFM in production.
@@ -4573,6 +4970,10 @@ if (!is_robolectric && enable_java_templates) {
     _target_name = target_name
     _proguard_enabled =
         defined(invoker.proguard_enabled) && invoker.proguard_enabled
+    _optimize_resources = optimize_android_resources && _proguard_enabled
+    if (!_optimize_resources) {
+      not_needed(invoker, [ "resources_config_paths" ])
+    }
 
     _min_sdk_version = default_min_sdk_version
 
@@ -4647,10 +5048,14 @@ if (!is_robolectric && enable_java_templates) {
 
     # Make build config, which is required for synchronized proguarding.
     _module_java_targets = []
+    _module_java_host_targets = []
+    _module_data_deps_targets = []
     _module_targets = []
     foreach(_module, _modules) {
       _module_targets += [ _module.module_target ]
       _module_java_targets += [ "${_module.module_target}__java" ]
+      _module_java_host_targets += [ "${_module.module_target}__java__host" ]
+      _module_data_deps_targets += [ "${_module.module_target}__data_deps" ]
     }
 
     # Used to expose the module Java targets of the bundle.
@@ -4671,7 +5076,11 @@ if (!is_robolectric && enable_java_templates) {
           defined(invoker.add_view_trace_events) &&
           invoker.add_view_trace_events && enable_trace_event_bytecode_rewriting
     } else {
-      not_needed(invoker, [ "add_view_trace_events" ])
+      not_needed(invoker,
+                 [
+                   "add_view_trace_events",
+                   "app_as_shared_lib",
+                 ])
     }
 
     _enable_lint = defined(invoker.enable_lint) && invoker.enable_lint &&
@@ -4695,18 +5104,12 @@ if (!is_robolectric && enable_java_templates) {
 
     if (_proguard_enabled) {
       if (_add_view_trace_events) {
-        _trace_event_rewriter_target =
-            "//build/android/bytecode:trace_event_adder"
         _rewritten_jar_target_name = "${target_name}__trace_event_rewritten"
-        _rewriter_path = root_build_dir + "/bin/helper/trace_event_adder"
         _stamp = "${target_out_dir}/${target_name}.trace_event_rewrite.stamp"
 
-        action_with_pydeps(_rewritten_jar_target_name) {
-          script = "//build/android/gyp/trace_event_bytecode_rewriter.py"
-          inputs = java_paths_for_inputs + [
-                     _rewriter_path,
-                     _build_config,
-                   ]
+        python_action(_rewritten_jar_target_name) {
+          python_binary = "//build/android:trace_event_bytecode_rewriter"
+          inputs = bytecode_rewriter_inputs + [ _build_config ]
           outputs = [ _stamp ]
           depfile = "$target_gen_dir/$_rewritten_jar_target_name.d"
           args = [
@@ -4714,8 +5117,6 @@ if (!is_robolectric && enable_java_templates) {
             rebase_path(_stamp, root_build_dir),
             "--depfile",
             rebase_path(depfile, root_build_dir),
-            "--script",
-            rebase_path(_rewriter_path, root_build_dir),
             "--classpath",
             "@FileArg($_rebased_build_config:sdk_jars)",
             "--input-jars",
@@ -4723,16 +5124,14 @@ if (!is_robolectric && enable_java_templates) {
             "--output-jars",
             "@FileArg($_rebased_build_config:trace_event_rewritten_classpath)",
           ]
-          deps = [
-                   _build_config_target,
-                   _trace_event_rewriter_target,
-                 ] + _module_java_targets
+          deps = [ _build_config_target ] + _module_java_host_targets
         }
       }
 
       dex(_dex_target) {
         forward_variables_from(invoker,
                                [
+                                 "app_as_shared_lib",
                                  "custom_assertion_handler",
                                  "disallowed_library_classes",
                                  "expected_proguard_config",
@@ -4741,6 +5140,7 @@ if (!is_robolectric && enable_java_templates) {
                                  "repackage_classes",
                                ])
         if (defined(expected_proguard_config)) {
+          build_config_dep = _build_config_target
           top_target_name = _target_name
         }
         min_sdk_version = _min_sdk_version
@@ -4749,7 +5149,11 @@ if (!is_robolectric && enable_java_templates) {
         proguard_mapping_path = _proguard_mapping_path
         build_config = _build_config
 
-        deps = _module_java_targets + [ _build_config_target ]
+        deps = _module_java_host_targets + [ _build_config_target ]
+
+        # Walk module __java targets to depend only on generated proguard
+        # configs, embedded-config jars, and SDK API databases.
+        proguard_walk_deps = _module_java_targets
         if (_add_view_trace_events) {
           deps += [ ":${_rewritten_jar_target_name}" ]
         }
@@ -4773,6 +5177,7 @@ if (!is_robolectric && enable_java_templates) {
 
     _all_create_module_targets = []
     _all_module_zip_paths = []
+    _all_module_spec_paths = []
     _all_module_build_configs = []
     _all_module_unused_resources_deps = []
     foreach(_module, _modules) {
@@ -4780,8 +5185,8 @@ if (!is_robolectric && enable_java_templates) {
       _module_build_config = _module.build_config
       _module_build_config_target = _module.build_config_target
 
+      _module_target_name = get_label_info(_module_target, "name")
       if (!_proguard_enabled) {
-        _module_target_name = get_label_info(_module_target, "name")
         _dex_target = "${_module_target_name}__final_dex"
         _dex_path = "$target_out_dir/$_module_target_name/$_module_target_name.mergeddex.jar"
 
@@ -4796,17 +5201,21 @@ if (!is_robolectric && enable_java_templates) {
           enable_desugar = false
           include_global_synthetics = _module.name == "base"
 
-          deps = [
-            ":${_module_target_name}__java",
-            _build_config_target,
-          ]
+          deps = [ _build_config_target ]
+
+          # Walk module __java to depend only on library __dex targets for pure
+          # dex merging.
+          dex_walk_deps = [ "${_module_target}__java" ]
         }
+      } else {
+        _module_target_dir = get_label_info(_module_target, "target_out_dir")
+        _module_shrunk_proto_path =
+            "$_module_target_dir/${_module_target_name}.shrunk.proto.ap_"
       }
       _dex_target_for_module = ":$_dex_target"
 
       # Resources are only in the base module.
-      if (optimize_android_resources && _module.name == "base") {
-        _module_target_name = get_label_info(_module_target, "name")
+      if (_optimize_resources && _module.name == "base") {
         _optimize_module_resources_target =
             "${_target_name}__optimize_resources"
         _module_optimized_proto_path =
@@ -4818,8 +5227,7 @@ if (!is_robolectric && enable_java_templates) {
             ":${_target_name}__dex",
             "${_module.module_target}__compile_resources",
           ]
-          proto_input_path =
-              "$target_out_dir/${_module_target_name}.shrunk.proto.ap_"
+          proto_input_path = _module_shrunk_proto_path
           optimized_proto_output = _module_optimized_proto_path
           rtxt_path = "${_base_target_gen_dir}/${_base_target_name}__compile_resources_R.txt"
 
@@ -4829,51 +5237,58 @@ if (!is_robolectric && enable_java_templates) {
         }
       }
 
-      #
-      # Important: the bundle tool uses the module's zip filename as
-      # the internal module name inside the final bundle, in other words,
-      # this file *must* be named ${_module.name}.zip
       _create_module_target = "${_target_name}__${_module.name}__create"
-      _module_zip_path = "$target_out_dir/$target_name/${_module.name}.zip"
+      _module_zip_path =
+          "$target_out_dir/$target_name/${_module.name}.skeleton.zip"
+      _module_spec_path = "$target_out_dir/$target_name/${_module.name}.zipspec"
 
       create_android_app_bundle_module(_create_module_target) {
         forward_variables_from(invoker,
                                [
+                                 "add_64_bit_abi_placeholder",
                                  "is_multi_abi",
-                                 "uncompress_dex",
                                ])
         module_name = _module.name
         min_sdk_version = _min_sdk_version
         build_config = _module_build_config
         app_bundle_build_config = _build_config
         module_zip_path = _module_zip_path
+        module_spec_path = _module_spec_path
         if (!_proguard_enabled) {
           dex_path = _dex_path
           # dex_path is read from the build_config in the proguard case.
         }
 
         deps = [
+          "${_module_target}__compile_resources",
           _build_config_target,
           _dex_target_for_module,
           _module_build_config_target,
+        ]
+
+        # Walk module asset/resource graphs to depend only on android_assets()
+        # targets without waiting on native library linking.
+        assets_walk_deps = [
+          "${_module_target}__java__assetres",
           _module_target,
         ]
 
-        if (module_name == "base") {
-          if (optimize_android_resources) {
-            proto_resources_path = _module_optimized_proto_path
-            deps += [ ":${_optimize_module_resources_target}" ]
-          }
-          if (defined(invoker.expected_libs_and_assets)) {
-            forward_variables_from(invoker,
-                                   [
-                                     "expected_libs_and_assets",
-                                     "expected_libs_and_assets_base",
-                                   ])
-            top_target_name = _target_name
-            build_config_target = _module_build_config_target
-            app_bundle_build_config_target = _build_config_target
-          }
+        if (_optimize_resources && module_name == "base") {
+          proto_resources_path = _module_optimized_proto_path
+          deps += [ ":${_optimize_module_resources_target}" ]
+        } else if (_proguard_enabled) {
+          proto_resources_path = _module_shrunk_proto_path
+        }
+        if (module_name == "base" &&
+            defined(invoker.expected_libs_and_assets)) {
+          forward_variables_from(invoker,
+                                 [
+                                   "expected_libs_and_assets",
+                                   "expected_libs_and_assets_base",
+                                 ])
+          top_target_name = _target_name
+          build_config_target = _module_build_config_target
+          app_bundle_build_config_target = _build_config_target
         }
       }
 
@@ -4883,6 +5298,7 @@ if (!is_robolectric && enable_java_templates) {
         "${_module_target}__compile_resources",
       ]
       _all_module_zip_paths += [ _module_zip_path ]
+      _all_module_spec_paths += [ _module_spec_path ]
       _all_module_build_configs += [ _module_build_config ]
       _all_module_unused_resources_deps += [
         "${_module_target}__compile_resources",
@@ -4893,6 +5309,8 @@ if (!is_robolectric && enable_java_templates) {
 
     _all_rebased_module_zip_paths =
         rebase_path(_all_module_zip_paths, root_build_dir)
+    _all_rebased_module_spec_paths =
+        rebase_path(_all_module_spec_paths, root_build_dir)
 
     _enable_language_splits = defined(invoker.enable_language_splits) &&
                               invoker.enable_language_splits
@@ -4915,18 +5333,38 @@ if (!is_robolectric && enable_java_templates) {
     _rebased_keystore_path = rebase_path(_keystore_path, root_build_dir)
 
     _bundle_target_name = "${_target_name}__bundle"
+    _bundle_native_deps_target = "${_bundle_target_name}__native_deps"
 
-    action_with_pydeps(_bundle_target_name) {
-      script = "//build/android/gyp/create_app_bundle.py"
-      inputs = _all_module_zip_paths + _all_module_build_configs +
-               [ _BUNDLETOOL_JAR_PATH ] + java_paths_for_inputs
+    # Collects native library deps from bundle modules and AARs without making
+    # create_android_app_bundle_module() wait on native linking.
+    walk_deps_group(_bundle_native_deps_target) {
+      walk_deps = _module_targets + _module_java_targets
+      dep_keys = [
+        "aar_native_libs_deps",
+        "bundle_module_native_deps",
+      ]
+      walk_keys = [ "android_java_walk_keys" ]
+    }
+
+    python_action(_bundle_target_name) {
+      python_binary = "//build/android:create_app_bundle"
+      inputs = _all_module_zip_paths + _all_module_spec_paths +
+               _all_module_build_configs + [ _BUNDLETOOL_JAR_PATH ] +
+               signflinger_inputs
       outputs = [ _bundle_path ]
-      deps = _all_create_module_targets + [ _build_config_target ]
+      depfile = "$target_gen_dir/$_bundle_target_name.d"
+      deps = _all_create_module_targets + [
+               ":$_bundle_native_deps_target",
+               _build_config_target,
+             ]
       args = [
+        "--depfile",
+        rebase_path(depfile, root_build_dir),
         "--out-bundle=$_rebased_bundle_path",
         "--rtxt-out-path=$_rebased_bundle_path.R.txt",
         "--pathmap-out-path=$_rebased_bundle_path.pathmap.txt",
         "--module-zips=$_all_rebased_module_zip_paths",
+        "--module-specs=$_all_rebased_module_spec_paths",
       ]
       if (_split_dimensions != []) {
         args += [ "--split-dimensions=$_split_dimensions" ]
@@ -4944,6 +5382,7 @@ if (!is_robolectric && enable_java_templates) {
       }
 
       if (defined(invoker.rotation_config)) {
+        inputs += [ invoker.rotation_config ]
         args += [
           "--rotation-config",
           rebase_path(invoker.rotation_config, root_build_dir),
@@ -4954,10 +5393,6 @@ if (!is_robolectric && enable_java_templates) {
         args += [ "--warnings-as-errors" ]
       }
 
-      if (_enable_language_splits) {
-        args += [ "--base-allowlist-rtxt-path=@FileArg($_rebased_base_module_build_config:base_allowlist_rtxt_path)" ]
-        args += [ "--base-module-rtxt-path=@FileArg($_rebased_base_module_build_config:rtxt_path)" ]
-      }
       if (defined(invoker.validate_services) && invoker.validate_services) {
         args += [ "--validate-services" ]
       }
@@ -4971,7 +5406,7 @@ if (!is_robolectric && enable_java_templates) {
           "--rtxt-in-paths=@FileArg(" + "$_rebased_build_config:rtxt_path)",
           "--module-name=" + _module.name,
         ]
-        if (optimize_android_resources) {
+        if (_optimize_resources) {
           _module_pathmap =
               "$target_out_dir/$_target_name/${_module.name}.pathmap.txt"
           args += [ "--pathmap-in-paths=" +
@@ -4993,10 +5428,24 @@ if (!is_robolectric && enable_java_templates) {
     # (have proguard enabled).
     if (_proguard_enabled) {
       _size_info_target = "${_target_name}__size_info"
+      _size_info_deps = _module_java_host_targets + [ _build_config_target ]
+      _size_info_pak_walk_deps = _module_targets
+      foreach(_module, _modules) {
+        _size_info_deps += [
+          "${_module.module_target}__compile_resources",
+          _module.build_config_target,
+        ]
+        _size_info_pak_walk_deps +=
+            [ "${_module.module_target}__java__assetres" ]
+      }
 
       create_size_info_files(_size_info_target) {
         name = "$_bundle_name.aab"
-        deps = _module_targets + [ _build_config_target ]
+        deps = _size_info_deps
+
+        # Walk module asset/resource graphs to depend only on .pak
+        # android_assets() targets (which produce .pak.info files).
+        pak_assets_walk_deps = _size_info_pak_walk_deps
         modules = _modules
         build_config = _build_config
       }
@@ -5009,8 +5458,8 @@ if (!is_robolectric && enable_java_templates) {
     _bundle_wrapper_script_dir = "$root_build_dir/bin"
     _bundle_wrapper_script_path = "$_bundle_wrapper_script_dir/$_target_name"
 
-    action_with_pydeps("${_target_name}__wrapper_script") {
-      script = "//build/android/gyp/create_bundle_wrapper_script.py"
+    python_action("${_target_name}__wrapper_script") {
+      python_binary = "//build/android:create_bundle_wrapper_script"
       inputs = [ _base_module_build_config ]
       outputs = [ _bundle_wrapper_script_path ]
 
@@ -5082,18 +5531,27 @@ if (!is_robolectric && enable_java_templates) {
         ":$_bundle_target_name",
         ":${_target_name}__wrapper_script",
       ]
+      data_deps = _module_data_deps_targets
       if (defined(_size_info_target)) {
         public_deps += [ ":$_size_info_target" ]
       }
+
+      # GN requires targets listed in java_walk_keys to be direct deps.
+      deps = _module_java_host_targets
       if (_enable_lint) {
         validations = [ ":${target_name}__lint" ]
+      }
+      metadata = {
+        # Allows metadata collection (e.g. jni_zero) via bundle targets that
+        # traverses only java deps.
+        java_walk_keys = _module_java_host_targets
       }
     }
 
     _apks_path = "$root_build_dir/apks/$_bundle_name.apks"
 
-    action_with_pydeps("${_target_name}_apks") {
-      script = "//build/android/gyp/create_app_bundle_apks.py"
+    python_action("${_target_name}_apks") {
+      python_binary = "//build/android:create_app_bundle_apks"
       inputs = java_paths_for_inputs + [
                  _bundle_path,
                  _BUNDLETOOL_JAR_PATH,
@@ -5102,7 +5560,7 @@ if (!is_robolectric && enable_java_templates) {
       data = [ _apks_path ]
 
       # Devil installs .apks files via bundletool.
-      data_deps = [ "//third_party/jdk:java_data" ]
+      data_deps = [ "//third_party/jdk:java_data" ] + _module_data_deps_targets
       args = [
         "--bundle",
         _rebased_bundle_path,
@@ -5149,9 +5607,9 @@ if (!is_robolectric && enable_java_templates) {
   #     bundle_path = "$root_build_dir/apks/Bundle.aab"
   #   }
   template("create_app_bundle_minimal_apks") {
-    action_with_pydeps(target_name) {
+    python_action(target_name) {
       forward_variables_from(invoker, TESTONLY_AND_VISIBILITY + [ "deps" ])
-      script = "//build/android/gyp/create_app_bundle_apks.py"
+      python_binary = "//build/android:create_app_bundle_apks"
       _dir = get_path_info(invoker.bundle_path, "dir")
       _name = get_path_info(invoker.bundle_path, "name")
       _output_path = "$_dir/$_name.minimal.apks"
@@ -5203,8 +5661,8 @@ if (!is_robolectric && enable_java_templates) {
     _output_zip = "${root_out_dir}/resource_zips/${_rebased_output_zip_path}/" +
                   "${target_name}.zip"
 
-    action_with_pydeps(_generating_target_name) {
-      script = "//build/android/gyp/create_ui_locale_resources.py"
+    python_action(_generating_target_name) {
+      python_binary = "//build/android:create_ui_locale_resources"
       outputs = [ _output_zip ]
       args = [
         "--locale-list=${invoker.ui_locales}",

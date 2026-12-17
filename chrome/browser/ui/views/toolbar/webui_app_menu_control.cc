@@ -140,7 +140,10 @@ void WebUIAppMenuControl::CloseMenu() {
 }
 
 void WebUIAppMenuControl::ShowMenu() {
-  ShowMenuWithFlags(views::MenuRunner::NO_FLAGS);
+  // Like `AppMenuButton::ShowMenu()`, which activates the button as a key
+  // press, the menu is shown as opened from the keyboard.
+  ShowMenuWithFlags(views::MenuRunner::SHOULD_SHOW_MNEMONICS |
+                    views::MenuRunner::INVOKED_FROM_KEYBOARD);
 }
 
 void WebUIAppMenuControl::ShowMenuWithFlags(int run_types) {
@@ -198,9 +201,15 @@ void WebUIAppMenuControl::RemoveObserver(AppMenuButtonObserver* observer) {
 }
 
 void WebUIAppMenuControl::Focus(views::AccessiblePaneView* pane) {
-  pane->SetPaneFocus(GetFocusablePaneView());
-  delegate_->OnFocusRequested(
-      toolbar_ui_api::mojom::FocusRequestTarget::kAppMenu);
+  // Give the internal WebView focus directly rather than leaving it to
+  // `SetPaneFocus()` to find a focusable view in `pane`. The toolbar container
+  // returned by `GetFocusablePaneView()` is not focusable, so focus would
+  // advance into the WebView through tab traversal, which makes the renderer
+  // focus the page's first focusable element. That arrives on a different IPC
+  // channel than the focus request and can override it after the app menu
+  // button got focus.
+  delegate_->OnPaneFocusRequested(
+      pane, toolbar_ui_api::mojom::FocusRequestTarget::kAppMenu);
 }
 
 bool WebUIAppMenuControl::HasFocus() const {

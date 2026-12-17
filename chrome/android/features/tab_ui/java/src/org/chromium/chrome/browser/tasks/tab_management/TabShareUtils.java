@@ -17,6 +17,7 @@ import org.chromium.components.data_sharing.GroupMember;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 
 import java.util.List;
 
@@ -42,10 +43,7 @@ public class TabShareUtils {
         @Nullable Tab tab = tabModel.getTabById(tabId);
         if (tab == null) return null;
 
-        Token localGroupId = tab.getTabGroupId();
-        if (localGroupId == null) return null;
-
-        return getCollaborationIdOrNull(localGroupId, tabGroupSyncService);
+        return getCollaborationIdOrNull(tab.getTabGroupId(), tabGroupSyncService);
     }
 
     /**
@@ -57,6 +55,12 @@ public class TabShareUtils {
      */
     public static @Nullable String getCollaborationIdOrNull(
             @Nullable Token tabGroupId, @Nullable TabGroupSyncService tabGroupSyncService) {
+        return getCollaborationIdOrNull(
+                TabGroupId.fromOptionalToken(tabGroupId), tabGroupSyncService);
+    }
+
+    private static @Nullable String getCollaborationIdOrNull(
+            @Nullable TabGroupId tabGroupId, @Nullable TabGroupSyncService tabGroupSyncService) {
         if (tabGroupId == null || tabGroupSyncService == null) return null;
 
         LocalTabGroupId localTabGroupId = new LocalTabGroupId(tabGroupId);

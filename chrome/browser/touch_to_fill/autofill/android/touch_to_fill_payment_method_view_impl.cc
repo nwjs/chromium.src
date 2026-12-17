@@ -16,10 +16,10 @@
 #include "base/containers/span.h"
 #include "base/containers/to_vector.h"
 #include "base/strings/string_util.h"
-#include "chrome/browser/autofill/android/personal_data_manager_android.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/touch_to_fill/autofill/android/touch_to_fill_payment_method_view_controller.h"
 #include "chrome/browser/ui/autofill/payments/android_bnpl_ui_delegate.h"
+#include "components/autofill/android/payments/iban_android.h"
 #include "components/autofill/android/payments/legal_message_line_android.h"
 #include "components/autofill/core/browser/data_model/valuables/android/loyalty_card_android.h"
 #include "components/autofill/core/browser/data_model/valuables/loyalty_card.h"
@@ -62,7 +62,7 @@ base::android::ScopedJavaLocalRef<jobject>
 CreateJavaBnplIssuerContextFromNative(
     JNIEnv* env,
     const payments::BnplIssuerContext& bnpl_issuer_context,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   const std::u16string selection_text =
       payments::GetBnplIssuerSelectionOptionText(
           bnpl_issuer_context.issuer.issuer_id(), app_locale,
@@ -173,12 +173,8 @@ bool TouchToFillPaymentMethodViewImpl::ShowIbans(
     return false;
   }
 
-  std::vector<base::android::ScopedJavaLocalRef<jobject>> ibans_array =
-      base::ToVector(ibans_to_suggest, [&](const Iban& iban) {
-        return PersonalDataManagerAndroid::CreateJavaIbanFromNative(env, iban);
-      });
   Java_TouchToFillPaymentMethodViewBridge_showIbans(env, java_object_,
-                                                    std::move(ibans_array));
+                                                    ibans_to_suggest);
   return true;
 }
 
@@ -217,7 +213,7 @@ bool TouchToFillPaymentMethodViewImpl::OnPurchaseAmountExtracted(
     base::span<const payments::BnplIssuerContext> bnpl_issuer_contexts,
     std::optional<int64_t> extracted_amount,
     bool is_amount_supported_by_any_issuer,
-    const std::optional<std::string>& app_locale) {
+    const std::optional<base::i18n::LanguageTag>& app_locale) {
   if (!java_object_) {
     return false;
   }
@@ -257,7 +253,7 @@ bool TouchToFillPaymentMethodViewImpl::ShowProgressScreen(
 
 bool TouchToFillPaymentMethodViewImpl::ShowBnplIssuers(
     base::span<const payments::BnplIssuerContext> bnpl_issuer_contexts,
-    const std::string& app_locale) {
+    const base::i18n::LanguageTag& app_locale) {
   if (!java_object_) {
     return false;
   }

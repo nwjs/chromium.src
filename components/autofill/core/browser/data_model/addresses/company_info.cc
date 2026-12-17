@@ -38,7 +38,7 @@ FieldTypeSet CompanyInfo::GetSupportedTypes() const {
 }
 
 void CompanyInfo::GetMatchingTypes(std::u16string_view text,
-                                   std::string_view app_locale,
+                                   const base::i18n::LanguageTag& app_locale,
                                    FieldTypeSet* matching_types) const {
   if (IsValid()) {
     FormGroup::GetMatchingTypes(text, app_locale, matching_types);
@@ -47,8 +47,9 @@ void CompanyInfo::GetMatchingTypes(std::u16string_view text,
   }
 }
 
-std::u16string CompanyInfo::GetInfo(FieldType type,
-                                    std::string_view app_locale) const {
+std::u16string CompanyInfo::GetInfo(
+    FieldType type,
+    const base::i18n::LanguageTag& app_locale) const {
   return GetRawInfo(type);
 }
 
@@ -67,7 +68,7 @@ void CompanyInfo::SetRawInfoWithVerificationStatus(FieldType type,
 bool CompanyInfo::SetInfoWithVerificationStatus(
     FieldType type,
     std::u16string_view value,
-    std::string_view app_locale,
+    const base::i18n::LanguageTag& app_locale,
     const VerificationStatus status) {
   SetRawInfoWithVerificationStatus(type, value, status);
   return true;

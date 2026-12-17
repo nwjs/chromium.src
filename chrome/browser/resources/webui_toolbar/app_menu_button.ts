@@ -10,8 +10,9 @@ import '//resources/cr_elements/icons.html.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
+import {AnimationTracker} from '/shared/animation_tracker.js';
 import {TimerHelper} from '/shared/timer_helper.js';
-import {BUTTON_LEFT, getClickSourceType, getContextMenuPosition, HelpBubbleAnchorMixin} from '/shared/toolbar_button.js';
+import {getClickSourceType, getContextMenuPosition, HelpBubbleAnchorMixin, isPrimaryClick} from '/shared/toolbar_button.js';
 import {AppMenuIconType, AppMenuSeverity, ContextMenuType, FocusRequestTarget} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
 import type {AppMenuControlState} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
 
@@ -133,22 +134,24 @@ export class AppMenuButtonElement extends AppMenuButtonElementBase {
 
   private computeGlowUpActive_(changedProperties: PropertyValues<this>):
       boolean {
-    if (!this.glowUpEnabled) {
+    if (!this.glowUpEnabled || !AnimationTracker.showAnimations) {
       return false;
     }
 
     const oldState = changedProperties.get('state');
     const wasContextMenuVisible =
         oldState ? oldState.isContextMenuVisible : false;
-    const isContextMenuClosing =
-        wasContextMenuVisible && !this.state.isContextMenuVisible;
+    const isContextMenuClosing = wasContextMenuVisible &&
+        !this.state.isContextMenuVisible && this.glowUpActive;
 
     return this.state.isContextMenuVisible || this.isAnimating_ ||
         isContextMenuClosing;
   }
 
   private onContextMenuVisibleChanged_() {
-    if (!this.glowUpEnabled) {
+    if (!this.glowUpEnabled || !AnimationTracker.showAnimations ||
+        !this.glowUpActive) {
+      this.finishAnimation_();
       return;
     }
 
@@ -171,14 +174,17 @@ export class AppMenuButtonElement extends AppMenuButtonElementBase {
         'webui-toolbar:app_menu_glow_up_end';
   }
 
-  override focus() {
-    this.$.button.focus();
+  override focus(options?: FocusOptions) {
+    this.$.button.focus(options);
   }
 
   // Handles focus requests from the C++ side.
   private onFocusRequest_(target: FocusRequestTarget) {
     if (target === FocusRequestTarget.kAppMenu) {
-      this.focus();
+      // The internal WebView gets views focus directly rather than through tab
+      // traversal, so request a focus ring explicitly, as keyboard focus (e.g.
+      // F10 or Alt) should show one even after a mouse click in the toolbar.
+      this.focus({focusVisible: true});
     }
   }
 
@@ -196,7 +202,7 @@ export class AppMenuButtonElement extends AppMenuButtonElementBase {
     // Mouse events trigger the menu immediately on press.
     // Touch/Gesture events are ignored on press and instead trigger on tap
     // (release).
-    if (e.pointerType !== 'mouse' || e.button !== BUTTON_LEFT) {
+    if (e.pointerType !== 'mouse' || !isPrimaryClick(e)) {
       return;
     }
     this.handleMenuClick_(e);

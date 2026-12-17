@@ -129,26 +129,24 @@ ShoppingService::ShoppingService(
   // Register for the types of information we're allowed to receive from
   // optimization guide.
   if (opt_guide_) {
-    std::vector<optimization_guide::proto::OptimizationType> types;
+    optimization_guide::OptimizationTypeSet types;
 
-    types.push_back(
-        optimization_guide::proto::OptimizationType::PRICE_TRACKING);
+    types.Put(optimization_guide::proto::OptimizationType::PRICE_TRACKING);
 
     if (IsMerchantViewerEnabled(account_checker_.get())) {
-      types.push_back(optimization_guide::proto::OptimizationType::
-                          MERCHANT_TRUST_SIGNALS_V2);
+      types.Put(optimization_guide::proto::OptimizationType::
+                    MERCHANT_TRUST_SIGNALS_V2);
     }
     if (IsPriceInsightsApiEnabled(account_checker_.get())) {
-      types.push_back(
-          optimization_guide::proto::OptimizationType::PRICE_INSIGHTS);
+      types.Put(optimization_guide::proto::OptimizationType::PRICE_INSIGHTS);
     }
     if (IsDiscountInfoApiEnabled(account_checker_.get())) {
-      types.push_back(
+      types.Put(
           optimization_guide::proto::OptimizationType::SHOPPING_DISCOUNTS);
     }
 
     if (IsShoppingPageTypesApiEnabled(account_checker_.get())) {
-      types.push_back(
+      types.Put(
           optimization_guide::proto::OptimizationType::SHOPPING_PAGE_TYPES);
     }
 
@@ -1628,16 +1626,27 @@ void ShoppingService::OnGetOnDemandProductInfo(
     return;
   }
 
-  for (auto& callback : it->second) {
+  // Copy `url` and extract/erase the entry before running callbacks so
+  // re-entrant calls cannot invalidate iterators, append to this completed
+  // request, or clobber newly-registered requests, and `url_copy` stays valid
+  // even if `url` aliases `it->first`.
+  const GURL url_copy = url;
+  std::vector<ProductInfoCallback> callbacks = std::move(it->second);
+  on_demand_product_info_callbacks_.erase(it);
+
+  base::WeakPtr<ShoppingService> weak_this = weak_ptr_factory_.GetWeakPtr();
+
+  for (auto& callback : callbacks) {
+    if (!weak_this) {
+      return;
+    }
     // Make a copy based on the cached value.
     std::optional<ProductInfo> clone;
     if (info) {
       clone.emplace(info.value());
     }
-    std::move(callback).Run(url, clone);
+    std::move(callback).Run(url_copy, clone);
   }
-
-  on_demand_product_info_callbacks_.erase(url);
 }
 
 void ShoppingService::OnHistoryDeletions(

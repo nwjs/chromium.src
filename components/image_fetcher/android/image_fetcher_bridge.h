@@ -7,10 +7,9 @@
 
 #include <jni.h>
 
-#include <string>
-
 #include "base/android/scoped_java_ref.h"
 #include "base/files/file_path.h"
+#include "components/image_fetcher/core/image_fetcher_types.h"
 #include "components/image_fetcher/core/request_metadata.h"
 #include "ui/gfx/image/image.h"
 
@@ -38,6 +37,7 @@ class ImageFetcherBridge {
                              const int32_t j_image_fetcher_config,
                              const JavaRef<jstring>& j_url,
                              const JavaRef<jstring>& j_client_name,
+                             const int32_t j_traffic_annotation_hash,
                              const int32_t j_expiration_interval_mins,
                              const bool j_is_trusted_source,
                              const JavaRef<jobject>& j_callback);
@@ -47,6 +47,7 @@ class ImageFetcherBridge {
                          const int32_t j_image_fetcher_config,
                          const JavaRef<jstring>& j_url,
                          const JavaRef<jstring>& j_client_name,
+                         const int32_t j_traffic_annotation_hash,
                          const int32_t j_frame_width,
                          const int32_t j_frame_height,
                          const int32_t j_expiration_interval_mins,
@@ -84,7 +85,7 @@ class ImageFetcherBridge {
       const JavaRef<jobject>& j_request_metadata);
 
   static void OnImageDataFetched(ScopedJavaGlobalRef<jobject> callback,
-                                 const std::string& image_data,
+                                 ImageData image_data,
                                  const RequestMetadata& request_metadata);
 
   static void OnImageFetched(ScopedJavaGlobalRef<jobject> callback,

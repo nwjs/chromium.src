@@ -2,13 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'chrome://webui-toolbar.top-chrome/lazy_load.js';
+import 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
-import type {LocationBarElement} from 'chrome://webui-toolbar.top-chrome/lazy_load.js';
 import {OmniboxTextColor, SecurityChipRole} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
-import type {LocationBarState} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+import type {LocationBarElement, LocationBarState} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+
+import {simulatePointerPress} from './test_util.js';
 
 suite('LocationBar', function() {
   let locationBar: LocationBarElement;
@@ -21,6 +22,8 @@ suite('LocationBar', function() {
     document.body.appendChild(document.createElement('input'));
     locationBar = document.createElement('location-bar');
     locationBar.setAttribute('id', 'location-bar');
+    // Prevent a real OS cursor from firing pointerenter on chips.
+    locationBar.style.pointerEvents = 'none';
     initialState = locationBar.locationBarState;
 
     document.body.appendChild(locationBar);
@@ -222,23 +225,7 @@ suite('LocationBar', function() {
     const input = searchbox.inputElement;
 
     // Test 1: Pointer events (pointerdown + pointerup) should clear the input.
-    const rect = clearButton.getBoundingClientRect();
-    clearButton.dispatchEvent(new PointerEvent('pointerdown', {
-      button: 0,
-      pointerId: 1,
-      clientX: rect.left,
-      clientY: rect.top,
-      bubbles: true,
-      composed: true,
-    }));
-    clearButton.dispatchEvent(new PointerEvent('pointerup', {
-      button: 0,
-      pointerId: 1,
-      clientX: rect.left,
-      clientY: rect.top,
-      bubbles: true,
-      composed: true,
-    }));
+    simulatePointerPress(clearButton);
     await microtasksFinished();
 
     assertEquals('', input.value);

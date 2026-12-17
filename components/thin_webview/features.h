@@ -9,7 +9,7 @@
 
 namespace thin_webview::android {
 
-BASE_DECLARE_FEATURE(kUseSurfaceViewForThinWebView);
+BASE_DECLARE_FEATURE(kThinWebViewReleaseSurfaceTextureOnDestroy);
 
 }  // namespace thin_webview::android
 

@@ -37,10 +37,6 @@ BASE_DECLARE_FEATURE(kLensOverlayTranslateButton);
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensOverlayTranslateLanguages);
 
-// Enables the Lens overlay image context menu actions.
-COMPONENT_EXPORT(LENS_FEATURES)
-BASE_DECLARE_FEATURE(kLensOverlayImageContextMenuActions);
-
 // Enables the Lens overlay searchbox.
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensOverlayContextualSearchbox);
@@ -66,14 +62,6 @@ BASE_DECLARE_FEATURE(kLensOverlaySurvey);
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensOverlaySidePanelOpenInNewTab);
 
-// Enables the Lens overlay visual selection updates.
-COMPONENT_EXPORT(LENS_FEATURES)
-BASE_DECLARE_FEATURE(kLensOverlayVisualSelectionUpdates);
-
-// Enables the Lens overlay updated client context.
-COMPONENT_EXPORT(LENS_FEATURES)
-BASE_DECLARE_FEATURE(kLensOverlayUpdatedClientContext);
-
 // Enables the Lens Overlay omnibox entry point.
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensOverlayOmniboxEntryPoint);
@@ -85,6 +73,11 @@ BASE_DECLARE_FEATURE(kLensOverlayUploadChunking);
 // Enables bypassing image compression for C2PA uploads in the Composebox.
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensBypassCompressionForC2pa);
+
+// Enables the updated image downscaling and JPEG quality params for Desktop
+// image uploads, to align with the params used on web and mobile.
+COMPONENT_EXPORT(LENS_FEATURES)
+BASE_DECLARE_FEATURE(kLensDesktopImageUploadParams);
 
 // Enables a new feedback entrypoint in the Lens side panel.
 COMPONENT_EXPORT(LENS_FEATURES)
@@ -124,11 +117,6 @@ BASE_DECLARE_FEATURE(kLensSearchAimM3);
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensSearchAimM3EnUs);
 
-// Enables AIM follow ups with the Lens overlay results side panel if the AIM
-// Eligibility Service indicates the user is eligible.
-COMPONENT_EXPORT(LENS_FEATURES)
-BASE_DECLARE_FEATURE(kLensSearchAimM3UseAimEligibility);
-
 // Enables the Lens button in the AIM Searchbox for reinvocation of selection
 // overlay.
 COMPONENT_EXPORT(LENS_FEATURES)
@@ -163,11 +151,6 @@ BASE_DECLARE_FEATURE(kLensVideoCitations);
 // entrypoint, but updates the existing one.
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensUpdatedFeedbackEntrypoint);
-
-// Unifies the Lens and Contextual Tasks side panels into a single cohesive
-// panel and prepares for the removal of the old LensOverlay panel.
-COMPONENT_EXPORT(LENS_FEATURES)
-BASE_DECLARE_FEATURE(kLensSidePanelUnification);
 
 // Enables using the non-blocking privacy notice for the Lens overlay.
 COMPONENT_EXPORT(LENS_FEATURES)
@@ -226,9 +209,9 @@ BASE_DECLARE_FEATURE(
 
 // Enables temporarily marking a hidden tab as visible to its renderer while
 // extracting its annotated page content. Hidden pages may be frozen by the
-// renderer scheduler (e.g. after being backgrounded for a while on Android), in
+// renderer scheduler (e.g. after being backgrounded on Android or Desktop), in
 // which case extraction would otherwise stall until it times out. Enabled by
-// default only on Android, where background page freezing is on by default.
+// default on all platforms.
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensWakeHiddenTabForPageContentExtraction);
 
@@ -252,44 +235,6 @@ extern const base::FeatureParam<std::string> kHomepageURLForLens;
 // Enable Lens HTML redirect fix.
 COMPONENT_EXPORT(LENS_FEATURES)
 extern const base::FeatureParam<bool> kEnableLensHtmlRedirectFix;
-
-// Enable Lens loading state removal on
-// DocumentOnLoadCompletedInPrimaryMainFrame.
-// TODO(crbug.com/40916154): Clean up unused listeners and flags after
-// determining which ones we want to listen to for server-side rendering
-// backends.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern const base::FeatureParam<bool>
-    kDismissLoadingStateOnDocumentOnLoadCompletedInPrimaryMainFrame;
-
-// Enable Lens loading state removal on DomContentLoaded.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern const base::FeatureParam<bool> kDismissLoadingStateOnDomContentLoaded;
-
-// Enable Lens loading state removal on DidFinishNavigation.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern const base::FeatureParam<bool> kDismissLoadingStateOnDidFinishNavigation;
-
-// Enable Lens loading state removal on NavigationEntryCommitted.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern const base::FeatureParam<bool>
-    kDismissLoadingStateOnNavigationEntryCommitted;
-
-// Enable Lens loading state removal on DidFinishLoad.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern const base::FeatureParam<bool> kDismissLoadingStateOnDidFinishLoad;
-
-// Enable Lens loading state removal on PrimaryPageChanged.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern const base::FeatureParam<bool> kDismissLoadingStateOnPrimaryPageChanged;
-
-// Enables Lens fullscreen search on Desktop platforms.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern const base::FeatureParam<bool> kEnableFullscreenSearch;
-
-// Enable "open in new tab" option in side panel.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern const base::FeatureParam<bool> kLensOverlayEnableOpenInNewTab;
 
 // Whether the EDU action chip should be disabled by glic.
 COMPONENT_EXPORT(LENS_FEATURES)
@@ -316,19 +261,6 @@ extern std::string GetHomepageURLForLens();
 // Returns whether to apply fix for HTML redirects.
 COMPONENT_EXPORT(LENS_FEATURES)
 extern bool GetEnableLensHtmlRedirectFix();
-
-// Returns whether the Search Image button in the Chrome Screenshot Sharing
-// feature is enabled
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool IsLensInScreenshotSharingEnabled();
-
-// The URL for the Lens ping.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern std::string GetLensPingURL();
-
-// Returns whether or not the Lens ping should be done sequentially.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool GetLensPingIsSequential();
 
 // Returns whether to issue Lens preconnect requests when the
 // context menu item is shown.
@@ -370,6 +302,39 @@ extern std::string GetLensOverlayResultsSearchURL();
 // feature.
 COMPONENT_EXPORT(LENS_FEATURES)
 extern int GetLensOverlayImageCompressionQuality();
+
+// Returns whether the updated Desktop image upload params are enabled.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern bool IsLensDesktopImageUploadParamsEnabled();
+
+// Returns the finch configured JPEG quality (0-100) to use for Desktop image
+// uploads when `kLensDesktopImageUploadParams` is enabled.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern int GetLensDesktopImageUploadJpegQuality();
+
+// Returns the finch configured max image area, in pixels, to use for the NTP
+// Lens upload dialog when `kLensDesktopImageUploadParams` is enabled.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern int GetLensDesktopNtpImageUploadMaxArea();
+
+// Returns the finch configured max image area, in pixels, to use for Desktop
+// image uploads outside of the NTP Lens upload dialog when
+// `kLensDesktopImageUploadParams` is enabled. Images are only downscaled if
+// they exceed this area and one of the max width or max height.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern int GetLensDesktopImageUploadMaxArea();
+
+// Returns the finch configured max image height, in pixels, to use for Desktop
+// image uploads outside of the NTP Lens upload dialog when
+// `kLensDesktopImageUploadParams` is enabled.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern int GetLensDesktopImageUploadMaxHeight();
+
+// Returns the finch configured max image width, in pixels, to use for Desktop
+// image uploads outside of the NTP Lens upload dialog when
+// `kLensDesktopImageUploadParams` is enabled.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern int GetLensDesktopImageUploadMaxWidth();
 
 // Returns the finch configured image compression quality for the full
 // screenshot being used for the lens overlay feature. This is different than
@@ -484,16 +449,6 @@ extern bool UseOauthForLensOverlayRequests();
 COMPONENT_EXPORT(LENS_FEATURES)
 extern int GetLensOverlayClusterInfoLifetimeSeconds();
 
-// Returns whether to include the search context with text-only Lens Overlay
-// requests. This is sent in the video params urlparam.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool UseVideoContextForTextOnlyLensOverlayRequests();
-
-// Returns whether to include the search context with text-only Lens Overlay
-// requests. This is sent in the video params urlparam.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool UseVideoContextForMultimodalLensOverlayRequests();
-
 // Returns the finch configured endpoint URL for the cluster info request.
 COMPONENT_EXPORT(LENS_FEATURES)
 extern std::string GetLensOverlayClusterInfoEndpointUrl();
@@ -549,14 +504,6 @@ extern bool UseInnerTextAsContext();
 // UseUpdatedContextFields enabled when combined with other page content types.
 COMPONENT_EXPORT(LENS_FEATURES)
 extern bool UseApcAsContext();
-
-// Returns whether to include the page URL in the page content upload request.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool SendPageUrlForContextualization();
-
-// Returns whether to include the page title in the page content upload request.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool SendPageTitleForContextualization();
 
 // The timeout set for page content upload requests in milliseconds.
 COMPONENT_EXPORT(LENS_FEATURES)
@@ -706,30 +653,9 @@ extern int GetLensOverlaySegmentationMaskCornerRadius();
 COMPONENT_EXPORT(LENS_FEATURES)
 extern bool IsLensOverlayTranslateButtonEnabled();
 
-// Whether to show the copy as image context menu option.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool IsLensOverlayCopyAsImageEnabled();
-
-// Whether to show the save as image context menu option.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool IsLensOverlaySaveAsImageEnabled();
-
-// Time to wait for Lens text response before displaying the selected region
-// context menu, in milliseconds.
-COMPONENT_EXPORT(LENS_FEATURES)
-int GetLensOverlayImageContextMenuActionsTextReceivedTimeout();
-
 // Whether to enable the "open in new tab" option in the side panel.
 COMPONENT_EXPORT(LENS_FEATURES)
 extern bool IsLensOverlaySidePanelOpenInNewTabEnabled();
-
-// Whether to enable the unified side panel.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool IsLensSidePanelUnificationEnabled();
-
-// Whether to allow routing signed out users to the unified side panel.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool IsLensSidePanelUnificationAllowSignedOut();
 
 // Returns whether to use the new optimized request flow which makes a request
 // to get the cluster info prior to uploading any image or page content bytes.
@@ -833,57 +759,6 @@ extern double GetUploadProgressBarShowHeuristic();
 COMPONENT_EXPORT(LENS_FEATURES)
 extern bool ShouldAutoFocusSearchbox();
 
-// Whether the visual selection updates are enabled. This is true if the
-// visual selection updates feature flag is enabled or if the omnibox
-// suggestions feature flag is enabled.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool IsLensOverlayVisualSelectionUpdatesEnabled();
-
-// Whether to enable the border glow for the visual selection updates. Enabling
-// this will disable the shimmer animation.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool GetVisualSelectionUpdatesEnableBorderGlow();
-
-// Whether to enable the gradient region stroke for the visual selection
-// updates.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool GetVisualSelectionUpdatesEnableGradientRegionStroke();
-
-// Whether to enable the white region stroke for the visual selection updates.
-// Note: `GetVisualSelectionUpdatesEnableGradientRegionStroke` takes precedence
-// over this flag. This flag will have no effect if the gradient region stroke
-// is enabled.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool GetVisualSelectionUpdatesEnableWhiteRegionStroke();
-
-// Whether to enable the region selected glow for the visual selection updates.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool GetVisualSelectionUpdatesEnableRegionSelectedGlow();
-
-// Whether to enable the gradient super G in the Lens searchbox.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool GetVisualSelectionUpdatesEnableGradientSuperG();
-
-// Whether to enable the thumbnail in the contextual searchbox.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool GetVisualSelectionUpdatesEnableCsbThumbnail();
-
-// Whether to enable the motion tweaks in the contextual searchbox.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool GetVisualSelectionUpdatesEnableCsbMotionTweaks();
-
-// Whether to enable thumbnail sizing tweaks for the visual selection updates.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool GetVisualSelectionUpdatesEnableThumbnailSizingTweaks();
-
-// Whether to hide the csb ellipsis for the visual selection updates.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool GetVisualSelectionUpdatesHideCsbEllipsis();
-
-// Whether to enable close button tweaks for the visual selection updates.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool GetVisualSelectionUpdatesEnableCloseButtonTweaks();
-
 // Whether to update the viewport on each contextual query.
 COMPONENT_EXPORT(LENS_FEATURES)
 extern bool UpdateViewportEachQueryEnabled();
@@ -891,10 +766,6 @@ extern bool UpdateViewportEachQueryEnabled();
 // Whether to show zero prefix suggestions in the contextual searchbox.
 COMPONENT_EXPORT(LENS_FEATURES)
 extern bool ShowContextualSearchboxZeroPrefixSuggest();
-
-// Whether to use the updated client context.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool IsUpdatedClientContextEnabled();
 
 // Whether to show open AIM search pages in the side panel.
 COMPONENT_EXPORT(LENS_FEATURES)

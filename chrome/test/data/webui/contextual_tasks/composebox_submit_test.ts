@@ -38,16 +38,19 @@ function pressEnter(element: HTMLElement) {
   }));
 }
 
-suite('ContextualTasksComposeboxSubmitTest', () => {
-  let contextualTasksApp: ContextualTasksAppElement;
-  let composebox: any;
-  let testHandler: TestContextualTasksPageHandler;
-  let callbackRouterRemote: PageRemote;
-  let mockComposeboxPageHandler: TestMock<ComposeboxPageHandlerRemote>&
-      ComposeboxPageHandlerRemote;
-  let mockSearchboxPageHandler: TestMock<SearchboxPageHandlerRemote>&
-      SearchboxPageHandlerRemote;
-  let searchboxCallbackRouterRemote: SearchboxPageRemote;
+let contextualTasksApp: ContextualTasksAppElement;
+let composebox: any;
+let testHandler: TestContextualTasksPageHandler;
+let callbackRouterRemote: PageRemote;
+let mockComposeboxPageHandler: TestMock<ComposeboxPageHandlerRemote>&
+    ComposeboxPageHandlerRemote;
+let mockSearchboxPageHandler: TestMock<SearchboxPageHandlerRemote>&
+    SearchboxPageHandlerRemote;
+let searchboxCallbackRouterRemote: SearchboxPageRemote;
+
+// Registers the hooks shared by the suites below, which are separate so that
+// each one can run as its own browser test.
+function installComposeboxSubmitTestHooks() {
   let windowProxy: TestMock<WindowProxy>;
   let mockTimer: MockTimer;
 
@@ -71,7 +74,6 @@ suite('ContextualTasksComposeboxSubmitTest', () => {
     mockTimer = new MockTimer();
 
     loadTimeData.overrideValues({
-      contextualMenuUsePecApi: false,
       composeboxSmartTabSharingVisible: false,
       contextManagementInComposeboxEnabled: false,
       enableComposeboxJumpFix: false,
@@ -123,12 +125,18 @@ suite('ContextualTasksComposeboxSubmitTest', () => {
                                             }));
 
     searchboxCallbackRouterRemote.onInputStateChanged(new MockInputState());
+    await searchboxCallbackRouterRemote.$.flushForTesting();
     await microtasksFinished();
   });
 
   teardown(() => {
     mockTimer.uninstall();
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
   });
+}
+
+suite('ContextualTasksComposeboxSubmitTest BasicModeAndUploads', () => {
+  installComposeboxSubmitTestHooks();
 
   test('LensButtonTriggersOverlay', async () => {
     testHandler.setIsShownInTab(false);
@@ -269,6 +277,7 @@ suite('ContextualTasksComposeboxSubmitTest', () => {
         ContextUploadStatus.kProcessingSuggestSignalsReady,
         /*error_type=*/ null,
     );
+    await searchboxCallbackRouterRemote.$.flushForTesting();
     await microtasksFinished();
     await composebox.updateComplete;
 
@@ -282,6 +291,7 @@ suite('ContextualTasksComposeboxSubmitTest', () => {
         ContextUploadStatus.kUploadStarted,
         /*error_type=*/ null,
     );
+    await searchboxCallbackRouterRemote.$.flushForTesting();
     await microtasksFinished();
     await composebox.updateComplete;
 
@@ -466,6 +476,10 @@ suite('ContextualTasksComposeboxSubmitTest', () => {
     await composebox.updateComplete;
     await microtasksFinished();
   });
+});
+
+suite('ContextualTasksComposeboxSubmitTest KeyboardAndAnimations', () => {
+  installComposeboxSubmitTestHooks();
 
   test('Composebox submit button disabled when uploading files', async () => {
     await uploadFileAndVerify(
@@ -477,6 +491,7 @@ suite('ContextualTasksComposeboxSubmitTest', () => {
         /*error_type=*/ null,
     );
 
+    await searchboxCallbackRouterRemote.$.flushForTesting();
     await microtasksFinished();
     await composebox.updateComplete;
 
@@ -571,6 +586,7 @@ suite('ContextualTasksComposeboxSubmitTest', () => {
         /*error_type=*/ null,
     );
 
+    await searchboxCallbackRouterRemote.$.flushForTesting();
     await microtasksFinished();
     await composebox.updateComplete;
 
@@ -614,6 +630,7 @@ suite('ContextualTasksComposeboxSubmitTest', () => {
         ContextUploadStatus.kUploadSuccessful,
         /*error_type=*/ null,
     );
+    await searchboxCallbackRouterRemote.$.flushForTesting();
     await microtasksFinished();
     await composebox.updateComplete;
 
@@ -643,6 +660,7 @@ suite('ContextualTasksComposeboxSubmitTest', () => {
 
   test('Composebox submits by pressing enter, then clears input', async () => {
     callbackRouterRemote.onZeroStateChange(true);
+    await callbackRouterRemote.$.flushForTesting();
     await microtasksFinished();
 
     await uploadFileAndVerify(
@@ -701,6 +719,7 @@ suite('ContextualTasksComposeboxSubmitTest', () => {
 
   test('Composebox zero state open triggers animation', async () => {
     callbackRouterRemote.onZeroStateChange(true);
+    await callbackRouterRemote.$.flushForTesting();
     await microtasksFinished();
     await composebox.updateComplete;
 
@@ -711,6 +730,7 @@ suite('ContextualTasksComposeboxSubmitTest', () => {
 
   test('Composebox subsequent submit triggers animation', async () => {
     callbackRouterRemote.onZeroStateChange(true);
+    await callbackRouterRemote.$.flushForTesting();
     await microtasksFinished();
 
     await uploadFileAndVerify(
@@ -749,7 +769,9 @@ suite('ContextualTasksComposeboxSubmitTest', () => {
         ContextUploadStatus.kUploadSuccessful,
         /*error_type=*/ null,
     );
+    await searchboxCallbackRouterRemote.$.flushForTesting();
     callbackRouterRemote.onZeroStateChange(false);
+    await callbackRouterRemote.$.flushForTesting();
     await microtasksFinished();
     await composebox.updateComplete;
 
@@ -763,6 +785,10 @@ suite('ContextualTasksComposeboxSubmitTest', () => {
         composebox.animationState, GlowAnimationState.SUBMITTING,
         'Subsequent submit triggers animation');
   });
+});
+
+suite('ContextualTasksComposeboxSubmitTest DelayedTabsAndStatuses', () => {
+  installComposeboxSubmitTestHooks();
 
   test('delayed tabs do not delay submission', async () => {
     const callback = (file: any) => {
@@ -1039,7 +1065,6 @@ suite('ContextualTasksComposeboxForkSubmitTest', () => {
     mockTimer = new MockTimer();
 
     loadTimeData.overrideValues({
-      contextualMenuUsePecApi: false,
       composeboxSmartTabSharingVisible: false,
       enableComposeboxJumpFix: false,
       composeboxShowTypedSuggest: true,
@@ -1077,6 +1102,7 @@ suite('ContextualTasksComposeboxForkSubmitTest', () => {
 
   teardown(() => {
     mockTimer.uninstall();
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
   });
 
   test('ComposeboxSubmitSendsQueryBeforeAutocomplete', async () => {
@@ -1161,6 +1187,7 @@ suite('ContextualTasksComposeboxForkSubmitTest', () => {
 
     // Zero state with no tool: an empty query is not submittable.
     callbackRouterRemote.onZeroStateChange(true);
+    await callbackRouterRemote.$.flushForTesting();
     await microtasksFinished();
     await app.updateComplete;
     await innerComposebox.updateComplete;
@@ -1197,6 +1224,7 @@ suite('ContextualTasksComposeboxForkSubmitTest', () => {
 
     // Deep Search follow-up (not zero state): now submittable.
     callbackRouterRemote.onZeroStateChange(false);
+    await callbackRouterRemote.$.flushForTesting();
     await microtasksFinished();
     await app.updateComplete;
     await innerComposebox.updateComplete;
@@ -1231,6 +1259,7 @@ suite('ContextualTasksComposeboxForkSubmitTest', () => {
     searchboxCallbackRouterRemote.onInputStateChanged(noToolState);
     await searchboxCallbackRouterRemote.$.flushForTesting();
     callbackRouterRemote.onZeroStateChange(false);
+    await callbackRouterRemote.$.flushForTesting();
     await microtasksFinished();
     await app.updateComplete;
     await innerComposebox.updateComplete;
@@ -1292,15 +1321,12 @@ suite('ContextualTasksComposeboxForkSubmitTest', () => {
 // =============================================================================
 // Fork INJECT-INPUT SUITE
 // =============================================================================
-suite('ContextualTasksComposeboxForkInjectInputTest', () => {
-  const QUERY_AUTOCOMPLETE_FN = 'queryAutocomplete';
-  let mockComposeboxPageHandler: TestMock<ComposeboxPageHandlerRemote>&
-      ComposeboxPageHandlerRemote;
-  let mockSearchboxPageHandler: TestMock<SearchboxPageHandlerRemote>&
-      SearchboxPageHandlerRemote;
-  let searchboxCallbackRouterRemote: SearchboxPageRemote;
-  let parts: CtComposeboxAppParts;
+const QUERY_AUTOCOMPLETE_FN = 'queryAutocomplete';
+let parts: CtComposeboxAppParts;
 
+// Registers the hooks shared by the suites below, which are separate so that
+// each one can run as its own browser test.
+function installComposeboxForkInjectInputTestHooks() {
   setup(async () => {
     const win = window as unknown as {chrome: any, trustedTypes: any};
 
@@ -1319,7 +1345,6 @@ suite('ContextualTasksComposeboxForkInjectInputTest', () => {
     document.body.innerHTML = win.trustedTypes!.emptyHTML;
 
     loadTimeData.overrideValues({
-      contextualMenuUsePecApi: false,
       composeboxSmartTabSharingVisible: false,
       enableComposeboxJumpFix: false,
       composeboxShowTypedSuggest: true,
@@ -1355,44 +1380,52 @@ suite('ContextualTasksComposeboxForkInjectInputTest', () => {
     parts = await createCtComposeboxApp();
   });
 
-  // Flushes pending searchbox callbacks into the page, then settles the
-  // inner element and the wrapper so reactive state is current.
-  async function flushAndSettle() {
-    await searchboxCallbackRouterRemote.$.flushForTesting();
-    await microtasksFinished();
-    await parts.innerComposebox.updateComplete;
-    await parts.wrapper.updateComplete;
-  }
+  teardown(() => {
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+  });
+}
 
-  // Reads the wrapper's protected suggestions state (test-only cast).
-  function wrapperSuggestionsState() {
-    return parts.wrapper as unknown as {
-      zeroStateSuggestions_: AutocompleteResult,
-      isLoading_: boolean,
-    };
-  }
+// Flushes pending searchbox callbacks into the page, then settles the
+// inner element and the wrapper so reactive state is current.
+async function flushAndSettle() {
+  await searchboxCallbackRouterRemote.$.flushForTesting();
+  await microtasksFinished();
+  await parts.innerComposebox.updateComplete;
+  await parts.wrapper.updateComplete;
+}
 
-  // Creates a real pending upload: the file-add surface registers the
-  // file, and a non-terminal processing status for the same token moves
-  // it into `pendingUploads`.
-  async function createPendingUpload() {
-    const {innerComposebox} = parts;
-    await uploadFileAndVerify(
-        FAKE_TOKEN_STRING, new File(['foo'], 'foo.jpg', {type: 'image/jpeg'}),
-        innerComposebox, mockSearchboxPageHandler);
-    searchboxCallbackRouterRemote.onContextualInputStatusChanged(
-        FAKE_TOKEN_STRING, ContextUploadStatus.kProcessing, null);
-    await flushAndSettle();
-    assertTrue(
-        innerComposebox.attachedContext.get(FAKE_TOKEN_STRING) !== undefined,
-        'The pending file should be tracked in `attachedContext`');
-    assertFalse(
-        innerComposebox.fileUploadsComplete,
-        'The processing upload should be pending');
-    assertFalse(
-        innerComposebox.canSubmitFilesAndInput,
-        'A pending upload should block submission');
-  }
+// Reads the wrapper's protected suggestions state (test-only cast).
+function wrapperSuggestionsState() {
+  return parts.wrapper as unknown as {
+    zeroStateSuggestions_: AutocompleteResult,
+    isLoading_: boolean,
+  };
+}
+
+// Creates a real pending upload: the file-add surface registers the
+// file, and a non-terminal processing status for the same token moves
+// it into `pendingUploads`.
+async function createPendingUpload() {
+  const {innerComposebox} = parts;
+  await uploadFileAndVerify(
+      FAKE_TOKEN_STRING, new File(['foo'], 'foo.jpg', {type: 'image/jpeg'}),
+      innerComposebox, mockSearchboxPageHandler);
+  searchboxCallbackRouterRemote.onContextualInputStatusChanged(
+      FAKE_TOKEN_STRING, ContextUploadStatus.kProcessing, null);
+  await flushAndSettle();
+  assertTrue(
+      innerComposebox.attachedContext.get(FAKE_TOKEN_STRING) !== undefined,
+      'The pending file should be tracked in `attachedContext`');
+  assertFalse(
+      innerComposebox.fileUploadsComplete,
+      'The processing upload should be pending');
+  assertFalse(
+      innerComposebox.canSubmitFilesAndInput,
+      'A pending upload should block submission');
+}
+
+suite('ContextualTasksComposeboxForkInjectInputTest SubmitAndFields', () => {
+  installComposeboxForkInjectInputTestHooks();
 
   test('InjectInputSubmitAfterInjectionTrue', async () => {
     const {innerComposebox, wrapper} = parts;
@@ -1507,6 +1540,10 @@ suite('ContextualTasksComposeboxForkInjectInputTest', () => {
     assertEquals('quoteFilled', file.iconName);
     assertTrue(file.supportsUnimodal);
   });
+});
+
+suite('ContextualTasksComposeboxForkInjectInputTest DeferredAndLate', () => {
+  installComposeboxForkInjectInputTestHooks();
 
   test('LateAutocompleteResultsGatedByQueryId', async () => {
     const {innerComposebox, wrapper} = parts;
@@ -1764,7 +1801,20 @@ suite('ContextualTasksComposeboxForkInjectInputTest', () => {
         'Completing the upload should submit exactly once');
     const submitArgs = mockSearchboxPageHandler.getArgs('submitQuery');
     assertEquals(TEST_QUERY, submitArgs[submitArgs.length - 1][0]);
+    assertFalse(
+        innerComposebox.canSubmitFilesAndInput,
+        'canSubmitFilesAndInput should reset after the deferred submit');
+    assertFalse(
+        innerComposebox.submitEnabled,
+        'submitEnabled should reset after the deferred submit');
+    assertFalse(
+        innerComposebox.showFileCarousel,
+        'showFileCarousel should reset after the deferred submit');
   });
+});
+
+suite('ContextualTasksComposeboxForkInjectInputTest UnimodalAndDelete', () => {
+  installComposeboxForkInjectInputTestHooks();
 
   test('Submit button disabled if no input supports unimodal', async () => {
     const {innerComposebox} = parts;

@@ -35,6 +35,7 @@
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller.h"
 #import "ios/chrome/browser/intelligence/bwg/coordinator/gemini_container_mediator.h"
 #import "ios/chrome/browser/intelligence/bwg/metrics/gemini_metrics.h"
+#import "ios/chrome/browser/intelligence/bwg/model/gemini_capabilities_manager_factory.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_configuration.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_page_context.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_session_handler.h"
@@ -63,6 +64,7 @@
 #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/public/snackbar/snackbar_message.h"
+#import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/browser/signin/model/identity_test_environment_browser_state_adaptor.h"
@@ -105,11 +107,6 @@ NSString* const kAutoSubmitPrompt = @"Explain this page";
 // UMA histogram key for Gemini Live dormant reasons.
 constexpr char kLiveDormantReasonHistogram[] = "IOS.Gemini.Live.DormantReason";
 
-std::unique_ptr<KeyedService> BuildFeatureEngagementMockTracker(
-    ProfileIOS* profile) {
-  return std::make_unique<feature_engagement::test::MockTracker>();
-}
-
 // Test web state that allows intercepting TakeSnapshot calls.
 class TestWebState : public web::FakeWebState {
  public:
@@ -143,7 +140,6 @@ std::optional<gemini::EntryPoint> GetLastUpdatePromptActionEntryPoint();
 NSString* GetLastUpdatePromptActionPrompt();
 BOOL GetLastUpdatePromptActionShouldAutoSubmit();
 GeminiConfiguration* GetLastStartGeminiOverlayConfiguration();
-int GetUpdateActivePageContextCallCount();
 void ResetGemini();
 }  // namespace ios::provider
 
@@ -165,11 +161,12 @@ class GeminiBrowserAgentTest : public PlatformTest {
         OptimizationGuideServiceFactory::GetDefaultFactory());
     profile_builder.AddTestingFactory(
         feature_engagement::TrackerFactory::GetInstance(),
-        base::BindRepeating(&BuildFeatureEngagementMockTracker));
+        base::BindOnce(
+            &std::make_unique<feature_engagement::test::MockTracker>));
     profile_builder.AddTestingFactory(
         IdentityManagerFactory::GetInstance(),
-        base::BindRepeating(IdentityTestEnvironmentBrowserStateAdaptor::
-                                BuildIdentityManagerForTests));
+        base::BindOnce(&IdentityTestEnvironmentBrowserStateAdaptor::
+                           BuildIdentityManagerForTests));
     personal_profile_ =
         profile_manager_.AddProfileWithBuilder(std::move(profile_builder));
 
@@ -184,7 +181,14 @@ class GeminiBrowserAgentTest : public PlatformTest {
     browser_ = std::make_unique<TestBrowser>(personal_profile_, scene_state_);
     InitFullscreenCoordinatorIfNeeded();
     PersistTabContextBrowserAgent::CreateForBrowser(browser_.get());
-    GeminiBrowserAgent::CreateForBrowser(browser_.get());
+    GeminiBrowserAgent::CreateForBrowser(
+        browser_.get(),
+        IdentityManagerFactory::GetForProfile(personal_profile_.get()),
+        AuthenticationServiceFactory::GetForProfile(personal_profile_.get()),
+        feature_engagement::TrackerFactory::GetForProfile(
+            personal_profile_.get()),
+        GeminiCapabilitiesManagerFactory::GetForProfile(
+            personal_profile_.get()));
     gemini_browser_agent_ = GeminiBrowserAgent::FromBrowser(browser_.get());
 
     optimization_guide_service_ =
@@ -362,16 +366,12 @@ class GeminiBrowserAgentTest : public PlatformTest {
     web_state->SetLoading(true);
     GeminiTabHelper::CreateForWebState(web_state.get());
     WebViewProxyTabHelper::CreateForWebState(web_state.get());
+    if (activate) {
+      web_state->WasShown();
+    }
     return browser_->GetWebStateList()->InsertWebState(
         std::move(web_state),
         WebStateList::InsertionParams::Automatic().Activate(activate));
-  }
-
-  // Triggers `OnPersistTabContextLookupComplete()` in the browser agent.
-  void TriggerPersistTabContextLookupComplete(
-      PersistTabContextBrowserAgent::PageContextMap contexts_map) {
-    gemini_browser_agent_->OnPersistTabContextLookupComplete(
-        std::move(contexts_map));
   }
 
   // Setter for `processing_status_`.
@@ -382,43 +382,6 @@ class GeminiBrowserAgentTest : public PlatformTest {
   // Getter for `processing_status_`.
   ios::provider::GeminiClientMode GetProcessingStatus() {
     return gemini_browser_agent_->processing_status_;
-  }
-
-  // Getter for raw `shared_tabs_` member.
-  GeminiBrowserAgent::SharedTabsList GetRawSharedTabs() {
-    return gemini_browser_agent_->shared_tabs_;
-  }
-
-  // Getter for an attached tab context by ID.
-  GeminiPageContext* GetRawAttachedTabContext(web::WebStateID id) {
-    return gemini_browser_agent_->GetSharedPageContext(id);
-  }
-
-  // Setter for raw `shared_tabs_` member.
-  void SetRawAttachedTab(web::WebStateID id, GeminiPageContext* page_context) {
-    gemini_browser_agent_->SetSharedPageContext(id, page_context);
-  }
-
-  // Wrapper for `SharedTabsCount`.
-  NSUInteger SharedTabsCount() {
-    return gemini_browser_agent_->SharedTabsCount();
-  }
-
-  // Wrapper for `GetInactiveSharedTabs`.
-  NSUInteger GetInactiveSharedTabsCount() {
-    return gemini_browser_agent_->GetInactiveSharedTabs().count;
-  }
-
-  // Wrapper for `DetachTabWithID`.
-  void DetachTabWithID(NSString* tab_id) {
-    gemini_browser_agent_->DetachTabWithID(tab_id);
-  }
-
-  // Wrapper for `UpdateLocalTabAttachmentState`.
-  void UpdateLocalTabAttachmentState(
-      NSString* tab_id,
-      ios::provider::GeminiPageContextAttachmentState new_state) {
-    gemini_browser_agent_->UpdateLocalTabAttachmentState(tab_id, new_state);
   }
 
   // Wrapper for `HasGivenAllLivePermissions`.
@@ -593,7 +556,13 @@ TEST_F(GeminiBrowserAgentTest, TestActiveWebStateChanged) {
   if (IsFullscreenRefactoringEnabled()) {
     FullscreenBrowserAgent::CreateForBrowser(scoped_browser.get());
   }
-  GeminiBrowserAgent::CreateForBrowser(scoped_browser.get());
+  GeminiBrowserAgent::CreateForBrowser(
+      scoped_browser.get(),
+      IdentityManagerFactory::GetForProfile(personal_profile_.get()),
+      AuthenticationServiceFactory::GetForProfile(personal_profile_.get()),
+      feature_engagement::TrackerFactory::GetForProfile(
+          personal_profile_.get()),
+      GeminiCapabilitiesManagerFactory::GetForProfile(personal_profile_.get()));
   GeminiBrowserAgent* agent =
       GeminiBrowserAgent::FromBrowser(scoped_browser.get());
 
@@ -926,7 +895,7 @@ TEST_F(GeminiBrowserAgentTest, TestSwitchToTextModeOnBackgroundingIfLive) {
 // live but the page is ineligible.
 TEST_F(GeminiBrowserAgentTest, TestDismissOnBackgroundingIfLiveAndIneligible) {
   base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitWithFeatures({kGeminiLive}, {});
+  scoped_feature_list.InitWithFeatures({kGeminiLive}, {kChromeNextIa});
 
   SetIsFloatyInvoked(true);
   web_state_->SetCurrentURL(GURL("chrome://newtab/"));
@@ -971,6 +940,12 @@ TEST_F(GeminiBrowserAgentTest, TestNoSwitchOnBackgroundingIfNotLive) {
 // Tests that OnGeminiAvailabilityChanged is called when Gemini availability
 // changes.
 TEST_F(GeminiBrowserAgentTest, TestOnGeminiAvailabilityChanged) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(kChromeNextIa);
+  // Refresh cached availability for the initial NTP `web_state_` now that
+  // `kChromeNextIa` is disabled so activating an eligible page triggers a
+  // false -> true transition.
+  gemini_browser_agent_->OnPageContextUpdated(web_state_);
   TestGeminiObserver observer;
   gemini_browser_agent_->AddObserver(&observer);
 
@@ -1410,86 +1385,6 @@ TEST_F(GeminiBrowserAgentTest, TestFloatyReenablesFullscreenWhenUIAppears) {
   EXPECT_TRUE(IsFullscreenEnabled());
 }
 
-// Tests that when the floaty is un-minimized (expanded), we check if the
-// selected tabs should be persisted based on whether the active tab is in the
-// selection.
-TEST_F(GeminiBrowserAgentTest, TestPersistSelectedTabsOnUnMinimize) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(kGeminiMultiTabContext);
-  ios::provider::ResetGemini();
-  SetIsFloatyInvoked(true);
-
-  web::WebStateID active_id = web_state_->GetUniqueIdentifier();
-
-  std::unique_ptr<web::FakeWebState> other_web_state =
-      std::make_unique<web::FakeWebState>();
-  other_web_state->SetBrowserState(personal_profile_);
-  GeminiTabHelper::CreateForWebState(other_web_state.get());
-  WebViewProxyTabHelper::CreateForWebState(other_web_state.get());
-  web::WebStateID other_id = other_web_state->GetUniqueIdentifier();
-  browser_->GetWebStateList()->InsertWebState(
-      std::move(other_web_state),
-      WebStateList::InsertionParams::Automatic().Activate(false));
-
-  std::unique_ptr<web::FakeWebState> non_selected_web_state =
-      std::make_unique<web::FakeWebState>();
-  non_selected_web_state->SetBrowserState(personal_profile_);
-  GeminiTabHelper::CreateForWebState(non_selected_web_state.get());
-  WebViewProxyTabHelper::CreateForWebState(non_selected_web_state.get());
-  browser_->GetWebStateList()->InsertWebState(
-      std::move(non_selected_web_state),
-      WebStateList::InsertionParams::Automatic().Activate(false));
-
-  // Set the initial selection: active tab and another tab.
-  EXPECT_TRUE(active_id.valid());
-  EXPECT_TRUE(other_id.valid());
-  EXPECT_NE(active_id, other_id);
-
-  GeminiPageContext* active_context = [[GeminiPageContext alloc] init];
-  active_context.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(active_id, active_context);
-
-  gemini_browser_agent_->OnTabPickerSelectionChanged({active_id, other_id});
-  EXPECT_EQ(GetRawSharedTabs().size(), 2u);
-  // GetSelectedWebStateIDs() may return size 1 in downstream unit tests if
-  // GCRGemini provider is uninitialized/nil, so we assert on raw selected IDs.
-
-  // Verify that WebViewProxyTabHelper is attached to the non-selected web
-  // state.
-  web::WebState* raw_non_selected_web_state =
-      browser_->GetWebStateList()->GetWebStateAt(2);
-  ASSERT_NE(raw_non_selected_web_state, nullptr);
-  EXPECT_NE(WebViewProxyTabHelper::FromWebState(raw_non_selected_web_state),
-            nullptr);
-
-  // Simulate minimizing the floaty.
-  gemini_browser_agent_->OnViewStateChanged(
-      ios::provider::GeminiViewState::kCollapsed);
-  gemini_browser_agent_->SetLastShownViewState(
-      ios::provider::GeminiViewState::kCollapsed);
-
-  // Switch the active tab to the non-selected tab (index 2).
-  browser_->GetWebStateList()->ActivateWebStateAt(2);
-  web::WebStateID new_active_id =
-      raw_non_selected_web_state->GetUniqueIdentifier();
-
-  // Verify that attached tabs now contains only the new active tab.
-  auto raw_tabs = GetRawSharedTabs();
-  EXPECT_EQ(raw_tabs.size(), 1u);
-  EXPECT_NE(nil, GetRawAttachedTabContext(new_active_id));
-
-  // Simulate un-minimizing the floaty.
-  gemini_browser_agent_->OnViewStateChanged(
-      ios::provider::GeminiViewState::kExpanded);
-  gemini_browser_agent_->SetLastShownViewState(
-      ios::provider::GeminiViewState::kExpanded);
-
-  // Verify that attached tabs now remains only the new active tab.
-  EXPECT_EQ(raw_tabs.size(), 1u);
-  EXPECT_NE(nil, GetRawAttachedTabContext(new_active_id));
-}
-
 // Tests that switching from live to floaty mode on an eligible page keeps the
 // floaty.
 TEST_F(GeminiBrowserAgentTest, TestSwitchFromLiveToChatEligible) {
@@ -1536,7 +1431,7 @@ TEST_F(GeminiBrowserAgentTest, TestSwitchFromLiveToChatEligible) {
 TEST_F(GeminiBrowserAgentTest, TestSwitchFromLiveToChatIneligible) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeatures({kGeminiLive, kGeminiLiveDormantReasons},
-                                       {});
+                                       {kChromeNextIa});
 
   id mock_snackbar_handler = OCMProtocolMock(@protocol(SnackbarCommands));
   [browser_->GetCommandDispatcher()
@@ -1569,453 +1464,6 @@ TEST_F(GeminiBrowserAgentTest, TestSwitchFromLiveToChatIneligible) {
   // The floaty should be dismissed, meaning it is no longer invoked.
   EXPECT_FALSE(IsFloatyInvoked());
   EXPECT_OCMOCK_VERIFY(mock_snackbar_handler);
-}
-
-// Tests that DetachTabWithID gracefully handles an invalid tab ID string.
-TEST_F(GeminiBrowserAgentTest, TestDetachInvalidTabId) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({kGeminiMultiTabContext, kPageActionMenu}, {});
-
-  web::WebStateID active_id = web_state_->GetUniqueIdentifier();
-
-  GeminiPageContext* active_context = [[GeminiPageContext alloc] init];
-  active_context.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(active_id, active_context);
-
-  gemini_browser_agent_->OnTabPickerSelectionChanged({active_id});
-  size_t initial_size = GetRawSharedTabs().size();
-
-  DetachTabWithID(@"invalid_id");
-
-  // The map size should be unchanged.
-  EXPECT_EQ(initial_size, GetRawSharedTabs().size());
-}
-
-// Tests that UpdateLocalTabAttachmentState updates the attachment state of the
-// active tab without removing it.
-TEST_F(GeminiBrowserAgentTest,
-       TestUpdateLocalTabAttachmentStateDetachesActiveTab) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({kGeminiMultiTabContext, kPageActionMenu}, {});
-
-  web::WebStateID active_id = web_state_->GetUniqueIdentifier();
-
-  GeminiPageContext* mock_context = [[GeminiPageContext alloc] init];
-  mock_context.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(active_id, mock_context);
-
-  gemini_browser_agent_->OnTabPickerSelectionChanged({active_id});
-
-  // Verify it starts as attached.
-  auto tabs = GetRawSharedTabs();
-  ASSERT_EQ(1u, tabs.size());
-  ASSERT_EQ(
-      ios::provider::GeminiPageContextAttachmentState::kAttached,
-      GetRawAttachedTabContext(active_id).geminiPageContextAttachmentState);
-
-  NSString* tab_id_str =
-      [NSString stringWithFormat:@"%d", active_id.identifier()];
-  base::UserActionTester user_action_tester;
-  UpdateLocalTabAttachmentState(
-      tab_id_str, ios::provider::GeminiPageContextAttachmentState::kDetached);
-  EXPECT_EQ(1,
-            user_action_tester.GetActionCount("MobileGeminiActiveTabDetached"));
-
-  UpdateLocalTabAttachmentState(
-      tab_id_str, ios::provider::GeminiPageContextAttachmentState::kAttached);
-  EXPECT_EQ(1,
-            user_action_tester.GetActionCount("MobileGeminiActiveTabAttached"));
-
-  // Verify it is in the map as attached.
-  tabs = GetRawSharedTabs();
-  EXPECT_EQ(1u, tabs.size());
-  EXPECT_EQ(
-      ios::provider::GeminiPageContextAttachmentState::kAttached,
-      GetRawAttachedTabContext(active_id).geminiPageContextAttachmentState);
-}
-
-// Tests that DetachTabWithID completely removes a shared tab from the cache.
-TEST_F(GeminiBrowserAgentTest, TestDetachSharedTab) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({kGeminiMultiTabContext, kPageActionMenu}, {});
-
-  web::WebStateID active_id = web_state_->GetUniqueIdentifier();
-
-  std::unique_ptr<web::FakeWebState> other_web_state =
-      std::make_unique<web::FakeWebState>();
-  other_web_state->SetBrowserState(personal_profile_);
-  GeminiTabHelper::CreateForWebState(other_web_state.get());
-  WebViewProxyTabHelper::CreateForWebState(other_web_state.get());
-  web::WebStateID other_id = other_web_state->GetUniqueIdentifier();
-  browser_->GetWebStateList()->InsertWebState(
-      std::move(other_web_state),
-      WebStateList::InsertionParams::Automatic().Activate(false));
-
-  GeminiPageContext* active_context = [[GeminiPageContext alloc] init];
-  active_context.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(active_id, active_context);
-
-  gemini_browser_agent_->OnTabPickerSelectionChanged({active_id, other_id});
-
-  auto tabs = GetRawSharedTabs();
-  ASSERT_EQ(2u, tabs.size());
-
-  NSString* other_tab_id_str =
-      [NSString stringWithFormat:@"%d", other_id.identifier()];
-  base::UserActionTester user_action_tester;
-  DetachTabWithID(other_tab_id_str);
-  EXPECT_EQ(1, user_action_tester.GetActionCount("MobileGeminiTabDetached"));
-
-  // Verify the shared tab is completely removed.
-  tabs = GetRawSharedTabs();
-  EXPECT_EQ(1u, tabs.size());
-  EXPECT_EQ(nil, GetRawAttachedTabContext(other_id));
-}
-
-// Tests that disabling the page content sharing pref clears attached tabs.
-TEST_F(GeminiBrowserAgentTest, TestClearSharedTabsOnPageContentPrefDisabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({kGeminiMultiTabContext, kPageActionMenu}, {});
-
-  // Add the active tab.
-  web::WebStateID active_id = web_state_->GetUniqueIdentifier();
-  GeminiPageContext* active_context = [[GeminiPageContext alloc] init];
-  active_context.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(active_id, active_context);
-
-  // Add a shared tab.
-  web::WebStateID other_id = web::WebStateID::NewUnique();
-  GeminiPageContext* other_context = [[GeminiPageContext alloc] init];
-  other_context.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(other_id, other_context);
-
-  EXPECT_EQ(2u, GetRawSharedTabs().size());
-
-  // Toggle the preference to disabled.
-  personal_profile_->GetPrefs()->SetBoolean(prefs::kIOSBWGPageContentSetting,
-                                            false);
-
-  // Verify that `shared_tabs_` was cleared.
-  EXPECT_EQ(0u, GetRawSharedTabs().size());
-}
-
-// Tests that OnTabPickerSelectionChanged correctly assigns partial contexts to
-// newly selected tabs and triggers a fetch.
-TEST_F(GeminiBrowserAgentTest, TestOnTabPickerSelectionChangedNewlyAddedTab) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({kGeminiMultiTabContext, kPageActionMenu}, {});
-
-  // Add the active tab.
-  web::WebStateID active_id = web_state_->GetUniqueIdentifier();
-  GeminiPageContext* active_context = [[GeminiPageContext alloc] init];
-  active_context.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(active_id, active_context);
-
-  // Add a newly selected tab.
-  std::unique_ptr<web::FakeWebState> other_web_state =
-      std::make_unique<web::FakeWebState>();
-  other_web_state->SetBrowserState(personal_profile_);
-  GeminiTabHelper::CreateForWebState(other_web_state.get());
-  WebViewProxyTabHelper::CreateForWebState(other_web_state.get());
-  web::WebStateID other_id = other_web_state->GetUniqueIdentifier();
-  browser_->GetWebStateList()->InsertWebState(
-      std::move(other_web_state),
-      WebStateList::InsertionParams::Automatic().Activate(false));
-
-  gemini_browser_agent_->OnTabPickerSelectionChanged({active_id, other_id});
-
-  // Verify that `shared_tabs_` now contains a partial context for the new
-  // tab.
-  auto tabs = GetRawSharedTabs();
-  ASSERT_EQ(2u, tabs.size());
-
-  GeminiPageContext* other_context = GetRawAttachedTabContext(other_id);
-  ASSERT_TRUE(other_context);
-  EXPECT_EQ(ios::provider::GeminiPageContextAttachmentState::kAttached,
-            other_context.geminiPageContextAttachmentState);
-  // FakeWebState lacks a URL and MIME type, making it ineligible for Gemini
-  // context extraction. We leave it ineligible so that it falls back to
-  // kBlocked, avoiding actual native view snapshot logic which crashes tests.
-  EXPECT_EQ(ios::provider::GeminiPageContextComputationState::kBlocked,
-            other_context.geminiPageContextComputationState);
-}
-
-// Tests that OnPersistTabContextLookupComplete delegates to GeneratePageContext
-// when cached APC does not exist (empty optional).
-TEST_F(GeminiBrowserAgentTest,
-       TestOnPersistTabContextLookupCompleteCachedAPCDoesNotExist) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({kGeminiMultiTabContext, kPageActionMenu}, {});
-
-  web::WebStateID active_id = web_state_->GetUniqueIdentifier();
-  GeminiPageContext* active_context = [[GeminiPageContext alloc] init];
-  active_context.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(active_id, active_context);
-
-  std::unique_ptr<web::FakeWebState> other_web_state =
-      std::make_unique<web::FakeWebState>();
-  other_web_state->SetBrowserState(personal_profile_);
-  GeminiTabHelper::CreateForWebState(other_web_state.get());
-  WebViewProxyTabHelper::CreateForWebState(other_web_state.get());
-  web::WebStateID other_id = other_web_state->GetUniqueIdentifier();
-  browser_->GetWebStateList()->InsertWebState(
-      std::move(other_web_state),
-      WebStateList::InsertionParams::Automatic().Activate(false));
-
-  gemini_browser_agent_->OnTabPickerSelectionChanged({active_id, other_id});
-
-  // Fire callback indicating cached APC does not exist.
-  PersistTabContextBrowserAgent::PageContextMap cache_map;
-  cache_map[base::NumberToString(other_id.identifier())] = std::nullopt;
-  TriggerPersistTabContextLookupComplete(std::move(cache_map));
-
-  // Since cached APC does not exist, GeneratePageContext is triggered. However,
-  // because FakeWebState is naturally ineligible (no URL or MIME type), it
-  // falls back to kBlocked without attempting to take a native view snapshot
-  // (which would crash the test runner).
-  GeminiPageContext* other_context = GetRawAttachedTabContext(other_id);
-  EXPECT_EQ(ios::provider::GeminiPageContextComputationState::kBlocked,
-            other_context.geminiPageContextComputationState);
-}
-
-// Tests that OnPersistTabContextLookupComplete correctly upgrades the context
-// to kSuccess when cached APC exists.
-TEST_F(GeminiBrowserAgentTest,
-       TestOnPersistTabContextLookupCompleteCachedAPCExists) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({kGeminiMultiTabContext, kPageActionMenu}, {});
-
-  web::WebStateID active_id = web_state_->GetUniqueIdentifier();
-  GeminiPageContext* active_context = [[GeminiPageContext alloc] init];
-  active_context.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(active_id, active_context);
-
-  std::unique_ptr<web::FakeWebState> other_web_state =
-      std::make_unique<web::FakeWebState>();
-  other_web_state->SetBrowserState(personal_profile_);
-  GeminiTabHelper::CreateForWebState(other_web_state.get());
-  WebViewProxyTabHelper::CreateForWebState(other_web_state.get());
-  web::WebStateID other_id = other_web_state->GetUniqueIdentifier();
-  browser_->GetWebStateList()->InsertWebState(
-      std::move(other_web_state),
-      WebStateList::InsertionParams::Automatic().Activate(false));
-
-  gemini_browser_agent_->OnTabPickerSelectionChanged({active_id, other_id});
-
-  // Fire callback indicating cached APC exists.
-  PersistTabContextBrowserAgent::PageContextMap cache_map;
-  cache_map[base::NumberToString(other_id.identifier())] =
-      std::make_unique<optimization_guide::proto::PageContext>();
-  TriggerPersistTabContextLookupComplete(std::move(cache_map));
-
-  // Since cached APC exists, the page context should be updated to kSuccess.
-  GeminiPageContext* other_context = GetRawAttachedTabContext(other_id);
-  EXPECT_EQ(ios::provider::GeminiPageContextComputationState::kSuccess,
-            other_context.geminiPageContextComputationState);
-  EXPECT_TRUE(other_context.uniquePageContext != nullptr);
-}
-
-// Tests that a shared tab's page context fetched while the floaty is invoked is
-// sent to the provider.
-TEST_F(GeminiBrowserAgentTest,
-       TestSharedTabPageContextSentToProviderWhileFloatyInvoked) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({kGeminiMultiTabContext, kPageActionMenu}, {});
-
-  web::WebStateID active_id = web_state_->GetUniqueIdentifier();
-  GeminiPageContext* active_context = [[GeminiPageContext alloc] init];
-  active_context.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(active_id, active_context);
-
-  std::unique_ptr<web::FakeWebState> other_web_state =
-      std::make_unique<web::FakeWebState>();
-  other_web_state->SetBrowserState(personal_profile_);
-  GeminiTabHelper::CreateForWebState(other_web_state.get());
-  WebViewProxyTabHelper::CreateForWebState(other_web_state.get());
-  web::WebStateID other_id = other_web_state->GetUniqueIdentifier();
-  browser_->GetWebStateList()->InsertWebState(
-      std::move(other_web_state),
-      WebStateList::InsertionParams::Automatic().Activate(false));
-
-  SetIsFloatyInvoked(true);
-  gemini_browser_agent_->OnTabPickerSelectionChanged({active_id, other_id});
-  ios::provider::ResetGemini();
-
-  PersistTabContextBrowserAgent::PageContextMap cache_map;
-  cache_map[base::NumberToString(other_id.identifier())] =
-      std::make_unique<optimization_guide::proto::PageContext>();
-  TriggerPersistTabContextLookupComplete(std::move(cache_map));
-
-  EXPECT_EQ(1, ios::provider::GetUpdateActivePageContextCallCount());
-}
-
-// Tests that a shared tab's page context fetched after the floaty was dismissed
-// is kept for the next invocation without being sent to the provider.
-TEST_F(GeminiBrowserAgentTest,
-       TestSharedTabPageContextNotSentToProviderAfterFloatyDismissed) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({kGeminiMultiTabContext, kPageActionMenu}, {});
-
-  web::WebStateID active_id = web_state_->GetUniqueIdentifier();
-  GeminiPageContext* active_context = [[GeminiPageContext alloc] init];
-  active_context.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(active_id, active_context);
-
-  std::unique_ptr<web::FakeWebState> other_web_state =
-      std::make_unique<web::FakeWebState>();
-  other_web_state->SetBrowserState(personal_profile_);
-  GeminiTabHelper::CreateForWebState(other_web_state.get());
-  WebViewProxyTabHelper::CreateForWebState(other_web_state.get());
-  web::WebStateID other_id = other_web_state->GetUniqueIdentifier();
-  browser_->GetWebStateList()->InsertWebState(
-      std::move(other_web_state),
-      WebStateList::InsertionParams::Automatic().Activate(false));
-
-  SetIsFloatyInvoked(true);
-  gemini_browser_agent_->OnTabPickerSelectionChanged({active_id, other_id});
-  // Dismissing the floaty resets the provider, including its recorded calls.
-  gemini_browser_agent_->DismissFloaty();
-
-  PersistTabContextBrowserAgent::PageContextMap cache_map;
-  cache_map[base::NumberToString(other_id.identifier())] =
-      std::make_unique<optimization_guide::proto::PageContext>();
-  TriggerPersistTabContextLookupComplete(std::move(cache_map));
-
-  GeminiPageContext* other_context = GetRawAttachedTabContext(other_id);
-  ASSERT_TRUE(other_context);
-  EXPECT_EQ(ios::provider::GeminiPageContextComputationState::kSuccess,
-            other_context.geminiPageContextComputationState);
-  EXPECT_EQ(0, ios::provider::GetUpdateActivePageContextCallCount());
-}
-
-// Tests that switching away from a shared tab immediately triggers a page
-// context refetch for that tab.
-TEST_F(GeminiBrowserAgentTest, TestSwitchingTabRefetchesSharedTab) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({kGeminiMultiTabContext, kPageActionMenu}, {});
-
-  web::WebStateID active_id = web_state_->GetUniqueIdentifier();
-  GeminiPageContext* active_context = [[GeminiPageContext alloc] init];
-  active_context.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(active_id, active_context);
-
-  std::unique_ptr<web::FakeWebState> other_web_state =
-      std::make_unique<web::FakeWebState>();
-  other_web_state->SetBrowserState(personal_profile_);
-  GeminiTabHelper::CreateForWebState(other_web_state.get());
-  WebViewProxyTabHelper::CreateForWebState(other_web_state.get());
-  web::WebStateID other_id = other_web_state->GetUniqueIdentifier();
-  browser_->GetWebStateList()->InsertWebState(
-      std::move(other_web_state),
-      WebStateList::InsertionParams::Automatic().Activate(false));
-
-  gemini_browser_agent_->OnTabPickerSelectionChanged({active_id, other_id});
-
-  // Switch to `other_id` and manually set its computation state to kSuccess.
-  browser_->GetWebStateList()->ActivateWebStateAt(1);
-  GetRawAttachedTabContext(other_id).geminiPageContextComputationState =
-      ios::provider::GeminiPageContextComputationState::kSuccess;
-
-  // Switch back to `active_id` so that we switch away from `other_id`, which
-  // should immediately trigger a refetch for `other_id`.
-  browser_->GetWebStateList()->ActivateWebStateAt(0);
-
-  // Verify that a fresh partial context was generated for `other_id`. Since
-  // `FakeWebState` lacks a URL, it is ineligible and the refetch immediately
-  // sets its partial context state to `kBlocked`.
-  EXPECT_EQ(
-      ios::provider::GeminiPageContextComputationState::kBlocked,
-      GetRawAttachedTabContext(other_id).geminiPageContextComputationState);
-}
-
-// Tests the logic backing the metrics block providers.
-TEST_F(GeminiBrowserAgentTest, TestMetricsBlockProviders) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({kGeminiMultiTabContext, kPageActionMenu}, {});
-
-  // Add the active tab.
-  web::WebStateID active_id = web_state_->GetUniqueIdentifier();
-  GeminiPageContext* active_context = [[GeminiPageContext alloc] init];
-  active_context.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(active_id, active_context);
-
-  EXPECT_EQ(1u, SharedTabsCount());
-  EXPECT_FALSE(GetInactiveSharedTabsCount() > 0);
-
-  // Add a shared tab.
-  web::WebStateID other_id = web::WebStateID::NewUnique();
-  GeminiPageContext* other_context = [[GeminiPageContext alloc] init];
-  other_context.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(other_id, other_context);
-
-  EXPECT_EQ(2u, SharedTabsCount());
-  EXPECT_TRUE(GetInactiveSharedTabsCount() > 0);
-
-  // Set active tab to detached.
-  active_context.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kDetached;
-  EXPECT_EQ(1u, SharedTabsCount());
-  EXPECT_TRUE(GetInactiveSharedTabsCount() > 0);
-}
-
-// Test that attached inactive shared tabs preserve their insertion order
-// regardless of WebStateID values or subsequent context updates.
-TEST_F(GeminiBrowserAgentTest, TestInactiveSharedTabsPreserveInsertionOrder) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({kGeminiMultiTabContext, kPageActionMenu}, {});
-
-  // Create WebStateIDs out of numerical order to verify that sorting is by
-  // insertion order rather than by WebStateID value.
-  web::WebStateID id_first = web::WebStateID::FromSerializedValue(100);
-  web::WebStateID id_second = web::WebStateID::FromSerializedValue(50);
-  web::WebStateID id_third = web::WebStateID::FromSerializedValue(200);
-
-  GeminiPageContext* context_first = [[GeminiPageContext alloc] init];
-  context_first.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(id_first, context_first);
-
-  GeminiPageContext* context_second = [[GeminiPageContext alloc] init];
-  context_second.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(id_second, context_second);
-
-  GeminiPageContext* context_third = [[GeminiPageContext alloc] init];
-  context_third.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(id_third, context_third);
-
-  auto raw_tabs = GetRawSharedTabs();
-  ASSERT_EQ(3u, raw_tabs.size());
-  EXPECT_EQ(id_first, raw_tabs[0].first);
-  EXPECT_EQ(id_second, raw_tabs[1].first);
-  EXPECT_EQ(id_third, raw_tabs[2].first);
-
-  // Updating an existing tab's context should not alter insertion order.
-  GeminiPageContext* updated_context_first = [[GeminiPageContext alloc] init];
-  updated_context_first.geminiPageContextAttachmentState =
-      ios::provider::GeminiPageContextAttachmentState::kAttached;
-  SetRawAttachedTab(id_first, updated_context_first);
-
-  raw_tabs = GetRawSharedTabs();
-  ASSERT_EQ(3u, raw_tabs.size());
-  EXPECT_EQ(id_first, raw_tabs[0].first);
-  EXPECT_EQ(id_second, raw_tabs[1].first);
-  EXPECT_EQ(id_third, raw_tabs[2].first);
-  EXPECT_EQ(updated_context_first, raw_tabs[0].second);
 }
 
 // Tests that ShowGeminiLiveMicrophoneAlert presents the OS settings alert when
@@ -2469,6 +1917,7 @@ TEST_F(GeminiBrowserAgentTest,
   gemini_browser_agent_->StartGeminiFlow(base_view_controller,
                                          CreateAutoSubmitStartupState());
   browser_->GetWebStateList()->ActivateWebStateAt(other_index);
+  browser_->GetWebStateList()->GetActiveWebState()->WasShown();
   // The new tab is still loading, so its presentation waits for its own page
   // context.
   gemini_browser_agent_->StartGeminiFlow(base_view_controller,
@@ -2619,4 +2068,41 @@ TEST_F(GeminiBrowserAgentTest,
       ios::provider::GeminiViewState::kExpanded);
   EXPECT_OCMOCK_VERIFY(mediator);
   [mediator stopMocking];
+}
+
+// Tests that `SetLastShownViewState` only records view state transition user
+// actions when transitioning between `kExpanded` and `kCollapsed`, and that
+// `DismissFloaty` resets the last shown view state to `kUnknown`.
+TEST_F(GeminiBrowserAgentTest, TestSetLastShownViewStateMetrics) {
+  base::UserActionTester user_action_tester;
+
+  // Initial transition from `kUnknown` to `kExpanded` should not record
+  // `MobileGeminiFloatyCollapsedToExpanded`.
+  gemini_browser_agent_->SetLastShownViewState(
+      ios::provider::GeminiViewState::kExpanded);
+  EXPECT_EQ(0, user_action_tester.GetActionCount(
+                   "MobileGeminiFloatyCollapsedToExpanded"));
+  EXPECT_EQ(0, user_action_tester.GetActionCount(
+                   "MobileGeminiFloatyExpandedToCollapsed"));
+
+  // Transitioning from `kExpanded` to `kCollapsed` records the collapse action.
+  gemini_browser_agent_->SetLastShownViewState(
+      ios::provider::GeminiViewState::kCollapsed);
+  EXPECT_EQ(1, user_action_tester.GetActionCount(
+                   "MobileGeminiFloatyExpandedToCollapsed"));
+
+  // Transitioning from `kCollapsed` to `kExpanded` records the expand action.
+  gemini_browser_agent_->SetLastShownViewState(
+      ios::provider::GeminiViewState::kExpanded);
+  EXPECT_EQ(1, user_action_tester.GetActionCount(
+                   "MobileGeminiFloatyCollapsedToExpanded"));
+
+  // Dismissing the floaty resets `last_shown_view_state_` to `kUnknown`, so a
+  // subsequent initial `kCollapsed` state does not record a false collapse.
+  SetIsFloatyInvoked(true);
+  gemini_browser_agent_->DismissFloaty();
+  gemini_browser_agent_->SetLastShownViewState(
+      ios::provider::GeminiViewState::kCollapsed);
+  EXPECT_EQ(1, user_action_tester.GetActionCount(
+                   "MobileGeminiFloatyExpandedToCollapsed"));
 }

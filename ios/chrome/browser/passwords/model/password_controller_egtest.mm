@@ -26,7 +26,7 @@
 #import "components/sync/service/sync_prefs.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
 #import "ios/chrome/browser/authentication/test/signin_earl_grey_ui_test_util.h"
-#import "ios/chrome/browser/autofill/ui_bundled/autofill_app_interface.h"
+#import "ios/chrome/browser/autofill/test/autofill_app_interface.h"
 #import "ios/chrome/browser/badges/ui_bundled/badge_constants.h"
 #import "ios/chrome/browser/infobars/ui_bundled/banners/infobar_banner_constants.h"
 #import "ios/chrome/browser/metrics/model/metrics_app_interface.h"
@@ -221,6 +221,10 @@ void LoginOnUff() {
   // enabled by default.
   [CredentialSuggestionBottomSheetAppInterface setDismissCount:0];
 
+  // Disable the proactive password generation bottom sheet; it is tested in its
+  // own suite in password_suggestion_egtest.mm.
+  [PasswordManagerAppInterface disableProactivePasswordGenerationBottomSheet];
+
   // Clear credentials and autofill profile before starting the test in case
   // there are some left over from a previous test case.
   GREYAssertTrue([PasswordManagerAppInterface clearCredentials],
@@ -246,6 +250,8 @@ void LoginOnUff() {
                  @"Clearing credentials wasn't done.");
   [AutofillAppInterface clearProfilesStore];
   [CredentialSuggestionBottomSheetAppInterface setDismissCount:0];
+  [ChromeEarlGrey clearUserPrefWithName:
+                      prefs::kIosPasswordGenerationBottomSheetDismissCount];
   [super tearDownHelper];
 }
 
@@ -276,10 +282,6 @@ void LoginOnUff() {
         password_manager::features::kMarkAllCredentialsAsLeaked);
   }
 
-  // The proactive password generation bottom sheet isn't tested here, it
-  // is tested in its own suite in password_suggestion_egtest.mm.
-  config.features_disabled.push_back(
-      password_manager::features::kIOSProactivePasswordGenerationBottomSheet);
   return config;
 }
 
@@ -914,7 +916,7 @@ TAG_SMOKE_TEST(PasswordControllerEGTest, testSavePromptAppearsOnFormSubmission);
   [self waitForEnterpriseReports:1];
 
   std::vector<UploadEventsRequest> requests =
-      _reportingEnvironment->reporting_server()->GetUploadedReports();
+      _reportingEnvironment->GetUploadedReports();
   GREYAssertEqual(1U, requests.size(), @"Wrong number of reports.");
   GREYAssertEqual(std::string("iOS"), requests[0].device().os_platform(),
                   @"Wrong OS platform in report.");
@@ -950,7 +952,7 @@ TAG_SMOKE_TEST(PasswordControllerEGTest, testSavePromptAppearsOnFormSubmission);
   // expected because during `-setUp`, the browser fetches a policy from
   // `_reportingEnvironment` that only enables password breach event reporting.
   std::vector<UploadEventsRequest> requests =
-      _reportingEnvironment->reporting_server()->GetUploadedReports();
+      _reportingEnvironment->GetUploadedReports();
   GREYAssertEqual(1U, requests.size(), @"Wrong number of reports.");
   GREYAssertEqual(std::string("iOS"), requests[0].device().os_platform(),
                   @"Wrong OS platform in report.");

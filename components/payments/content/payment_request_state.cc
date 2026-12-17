@@ -12,6 +12,7 @@
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/i18n/language_tag.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
@@ -72,7 +73,7 @@ PaymentRequestState::PaymentRequestState(
     const url::Origin& frame_security_origin,
     base::WeakPtr<PaymentRequestSpec> spec,
     base::WeakPtr<Delegate> delegate,
-    const std::string& app_locale,
+    const base::i18n::LanguageTag& app_locale,
     autofill::PersonalDataManager* personal_data_manager,
     base::WeakPtr<ContentPaymentRequestDelegate> payment_request_delegate,
     base::WeakPtr<JourneyLogger> journey_logger,
@@ -517,7 +518,7 @@ void PaymentRequestState::SetSelectedApp(base::WeakPtr<PaymentApp> app) {
   UpdateIsReadyToPayAndNotifyObservers();
 }
 
-const std::string& PaymentRequestState::GetApplicationLocale() {
+const base::i18n::LanguageTag& PaymentRequestState::GetApplicationLocale() {
   return app_locale_;
 }
 
@@ -592,8 +593,7 @@ void PaymentRequestState::PopulateProfileCache() {
     return profile->IsHomeAndWorkProfile();
   });
 
-  std::vector<raw_ptr<autofill::AutofillProfile, VectorExperimental>>
-      raw_profiles_for_filtering;
+  std::vector<raw_ptr<autofill::AutofillProfile>> raw_profiles_for_filtering;
   raw_profiles_for_filtering.reserve(profiles.size());
 
   // PaymentRequest may outlive the Profiles returned by the Data Manager.

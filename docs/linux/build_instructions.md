@@ -320,7 +320,7 @@ load("@builtin//struct.star", "module")
 def __platform_properties(ctx):
     # fyi: this image is created by
     # https://chromium.googlesource.com/infra/infra/+/refs/heads/main/rbe/images/siso-chromium/linux/Dockerfile
-    container_image = "docker://gcr.io/chops-public-images-prod/rbe/siso-chromium/linux@sha256:2ab815965d0886100cec5495c53757698d7c73fa21b344b42ff182234391e47a"
+    container_image = "docker://gcr.io/chops-public-images-prod/rbe/siso-chromium/linux@sha256:e3fdb24ab387b93a720176815634382deabe5eddfdd1eaf6d4c90a24e099294d"
     return {
         "default": {
             # set platform properties for your worker.
@@ -619,11 +619,21 @@ other settings):
     command to set it in the current session from the shell, or add the
     `vm.max_map_count=262144` to /etc/sysctl.conf to save it permanently.
 
+### "No usable sandbox"
+
+Recent versions of Ubuntu have enabled a security feature that interferes with
+Chromium's sandbox in developer builds:
+
+```
+[...:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:145] No usable sandbox! ...
+```
+
+For more information and workarounds, refer to
+[AppArmor User Namespace Restrictions](../security/apparmor-userns-restrictions.md).
+
 ### More links
 
 * Information about [building with Clang](../clang.md).
-* You may want to [use a chroot](using_a_chroot.md) to
-    isolate yourself from versioning or packaging conflicts.
 * Cross-compiling for ARM? See [LinuxChromiumArm](chromium_arm.md).
 * Want to use Eclipse as your IDE? See
     [LinuxEclipseDev](eclipse_dev.md).
@@ -650,10 +660,10 @@ xorg-xdpyinfo
 
 ### Crostini (Debian based)
 
-First install the `file` and `lsb-release` commands for the script to run properly:
+First install the `file` command for the script to run properly:
 
 ```shell
-$ sudo apt-get install file lsb-release
+$ sudo apt-get install file
 ```
 
 Then invoke install-build-deps.sh with the `--no-arm` argument,
@@ -834,7 +844,6 @@ reason, you will need to make sure that the following tools are available:
 
 * `curl`
 * `git`
-* `lsb_release`
 * `python3`
 * `sudo`
 * `file`
@@ -857,7 +866,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # Install Mantatory tools (curl git python3) and optional tools (vim sudo)
 RUN apt-get update && \
-    apt-get install -y curl git lsb-release python3 git file vim sudo && \
+    apt-get install -y curl git python3 git file vim sudo && \
     rm -rf /var/lib/apt/lists/*
 
 # Export depot_tools path

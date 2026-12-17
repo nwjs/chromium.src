@@ -19,8 +19,9 @@
 #include "base/values.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
-#include "extensions/browser/guest_view/web_view/web_view_guest.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/browser/storage_partition.h"
+#include "extensions/browser/guest_view/web_view/web_view_guest.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/api/cookies/cookies_helpers.h"
 #include "extensions/browser/api/extensions_api_client.h"
@@ -104,11 +105,34 @@ bool ParseUrl(const Extension* extension,
   return true;
 }
 
-std::vector<std::string> Split(std::string str, const std::string delim) {
+content::BrowserContext* ParseStoreContext(
+    content::BrowserContext* function_context,
+    bool include_incognito,
+    std::string* store_id,
+    std::string* error) {
+  if (store_id->empty()) {
+    *store_id = cookies_helpers::GetStoreIdFromBrowserContext(function_context);
+    return function_context;
+  }
+  content::BrowserContext* store_browser_context =
+      cookies_helpers::ChooseBrowserContextFromStoreId(
+          *store_id, function_context, include_incognito);
+  if (!store_browser_context) {
+    *error = ErrorUtils::FormatErrorMessage(kInvalidStoreIdError, *store_id);
+  }
+  return store_browser_context;
+}
+
+network::mojom::CookieManager* GetCookieManager(
+    content::BrowserContext* store_browser_context) {
+  return store_browser_context->GetDefaultStoragePartition()
+      ->GetCookieManagerForBrowserProcess();
+}
+
+std::vector<std::string> Split(std::string str, const std::string& delim) {
   std::vector<std::string> result;
   size_t position = 0;
-  while ((position = str.find(delim)) != std::string::npos)
-  {
+  while ((position = str.find(delim)) != std::string::npos) {
     result.push_back(str.substr(0, position));
     str.erase(0, position + delim.length());
   }
@@ -117,30 +141,40 @@ std::vector<std::string> Split(std::string str, const std::string delim) {
   return result;
 }
 
-content::StoragePartition* GetStoragePartitionFromWebview(const std::string& store_id) {
-  if (store_id.find(",") == std::string::npos)
+// Resolves a `<webview>` store id of the form "<process_id>,<guest_id>" to the
+// storage partition of the corresponding WebViewGuest. Returns nullptr if
+// `store_id` does not refer to a live webview guest.
+content::StoragePartition* GetStoragePartitionFromWebview(
+    const std::string& store_id) {
+  if (store_id.find(',') == std::string::npos) {
     return nullptr;
+  }
 
-  std::vector<std::string> processGuestIds = Split(store_id, ",");
-  if (processGuestIds.size() != 2)
+  std::vector<std::string> process_guest_ids = Split(store_id, ",");
+  if (process_guest_ids.size() != 2) {
     return nullptr;
+  }
 
-  int processId, guessId;
-  if (!base::StringToInt(processGuestIds[0], &processId)
-    || !base::StringToInt(processGuestIds[1], &guessId))
+  int process_id = 0;
+  int guest_id = 0;
+  if (!base::StringToInt(process_guest_ids[0], &process_id) ||
+      !base::StringToInt(process_guest_ids[1], &guest_id)) {
     return nullptr;
+  }
 
-  extensions::WebViewGuest* guest = extensions::WebViewGuest::FromInstanceID(
-    processId, guessId);
-
-  if (!guest)
+  WebViewGuest* guest = WebViewGuest::FromInstanceID(process_id, guest_id);
+  if (!guest || !guest->web_contents()) {
     return nullptr;
+  }
 
-  content::StoragePartition* partition =
-    guest->web_contents()->GetBrowserContext()->GetStoragePartition(
-      guest->web_contents()->GetSiteInstance());
+  content::SiteInstance* site_instance =
+      guest->web_contents()->GetSiteInstance();
+  if (!site_instance) {
+    return nullptr;
+  }
 
-  return partition;
+  return guest->web_contents()->GetBrowserContext()->GetStoragePartition(
+      site_instance);
 }
 
 network::mojom::CookieManager* ParseStoreCookieManager(
@@ -148,27 +182,21 @@ network::mojom::CookieManager* ParseStoreCookieManager(
     bool include_incognito,
     std::string* store_id,
     std::string* error) {
-  content::BrowserContext* store_context = nullptr;
   if (!store_id->empty()) {
+    // Store ids coming from `<webview>`'s getCookieStoreId() encode the guest's
+    // process and instance ids, and resolve to the guest's storage partition
+    // rather than a browser context.
     content::StoragePartition* partition =
         GetStoragePartitionFromWebview(*store_id);
     if (partition) {
       return partition->GetCookieManagerForBrowserProcess();
     }
-
-    store_context = cookies_helpers::ChooseBrowserContextFromStoreId(
-        *store_id, function_context, include_incognito);
-    if (!store_context) {
-      *error = ErrorUtils::FormatErrorMessage(kInvalidStoreIdError, *store_id);
-      return nullptr;
-    }
-  } else {
-    store_context = function_context;
-    *store_id = cookies_helpers::GetStoreIdFromBrowserContext(store_context);
   }
 
-  return store_context->GetDefaultStoragePartition()
-      ->GetCookieManagerForBrowserProcess();
+  content::BrowserContext* store_browser_context =
+      ParseStoreContext(function_context, include_incognito, store_id, error);
+  return store_browser_context ? GetCookieManager(store_browser_context)
+                               : nullptr;
 }
 
 }  // namespace
@@ -360,11 +388,13 @@ ExtensionFunction::ResponseAction CookiesGetFunction::Run() {
   }
 
   std::string store_id = parsed_args_->details.store_id.value_or(std::string());
-  network::mojom::CookieManager* cookie_manager = ParseStoreCookieManager(
+  content::BrowserContext* store_browser_context = ParseStoreContext(
       browser_context(), include_incognito_information(), &store_id, &error);
-  if (!cookie_manager) {
+  if (!store_browser_context) {
     return RespondNow(Error(std::move(error)));
   }
+  network::mojom::CookieManager* cookie_manager =
+      GetCookieManager(store_browser_context);
 
   if (parsed_args_->details.partition_key.has_value() &&
       !parsed_args_->details.partition_key->has_cross_site_ancestor
@@ -398,7 +428,7 @@ ExtensionFunction::ResponseAction CookiesGetFunction::Run() {
       base::BindOnce(&CookiesGetFunction::GetCookieListCallback, this));
 
   // Extension telemetry signal intercept
-  NotifyExtensionTelemetry();
+  NotifyExtensionTelemetry(store_browser_context);
 
   // Will finish asynchronously.
   return RespondLater();
@@ -432,12 +462,14 @@ void CookiesGetFunction::GetCookieListCallback(
   Respond(WithArguments(base::Value()));
 }
 
-void CookiesGetFunction::NotifyExtensionTelemetry() {
+void CookiesGetFunction::NotifyExtensionTelemetry(
+    content::BrowserContext* store_browser_context) {
   // TODO(crbug.com/371423073): Support telemetry on Android.
   ExtensionsBrowserClient::Get()
       ->GetSafeBrowsingDelegate()
       ->NotifyExtensionApiCookiesGet(
-          browser_context(), extension_id(), parsed_args_->details.name,
+          browser_context(), store_browser_context, extension_id(),
+          parsed_args_->details.name,
           parsed_args_->details.store_id.value_or(std::string()),
           parsed_args_->details.url, js_callstack().value_or(StackTrace()));
 }
@@ -458,11 +490,13 @@ ExtensionFunction::ResponseAction CookiesGetAllFunction::Run() {
   }
 
   std::string store_id = parsed_args_->details.store_id.value_or(std::string());
-  network::mojom::CookieManager* cookie_manager = ParseStoreCookieManager(
+  content::BrowserContext* store_browser_context = ParseStoreContext(
       browser_context(), include_incognito_information(), &store_id, &error);
-  if (!cookie_manager) {
+  if (!store_browser_context) {
     return RespondNow(Error(std::move(error)));
   }
+  network::mojom::CookieManager* cookie_manager =
+      GetCookieManager(store_browser_context);
 
   // make sure user input is valid
   base::expected<std::optional<net::CookiePartitionKey>, std::string>
@@ -492,7 +526,7 @@ ExtensionFunction::ResponseAction CookiesGetAllFunction::Run() {
   }
 
   // Extension telemetry signal intercept
-  NotifyExtensionTelemetry();
+  NotifyExtensionTelemetry(store_browser_context);
 
   return RespondLater();
 }
@@ -532,11 +566,12 @@ void CookiesGetAllFunction::GetCookieListCallback(
   }
 }
 
-void CookiesGetAllFunction::NotifyExtensionTelemetry() {
+void CookiesGetAllFunction::NotifyExtensionTelemetry(
+    content::BrowserContext* store_browser_context) {
   ExtensionsBrowserClient::Get()
       ->GetSafeBrowsingDelegate()
       ->NotifyExtensionApiCookiesGetAll(
-          browser_context(), extension_id(),
+          browser_context(), store_browser_context, extension_id(),
           parsed_args_->details.domain.value_or(std::string()),
           parsed_args_->details.name.value_or(std::string()),
           parsed_args_->details.path.value_or(std::string()),

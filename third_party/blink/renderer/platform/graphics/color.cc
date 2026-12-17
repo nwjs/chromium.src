@@ -63,8 +63,13 @@ namespace {
 // For lch/oklch colors, the value of chroma underneath which the color is
 // considered to be "achromatic", relevant for color conversions.
 // https://www.w3.org/TR/css-color-4/#lab-to-lch
-// This is set to be slightly higher than white's chroma value of 0.0188.
-const float kAchromaticChromaThreshold = 0.02;
+//
+// For LCH this is set to be slightly higher than white's chroma value of
+// 0.0188. For OkLCH an epsilon based on a similar magnitude is used.
+//
+// The spec has these as 0.0015 and 0.000004 respectively.
+const float kAchromaticChromaThresholdLch = 0.02f;
+const float kAchromaticChromaThresholdOklch = 0.00005f;
 
 const int kCStartAlpha = 153;     // 60%
 const int kCEndAlpha = 204;       // 80%;
@@ -124,16 +129,17 @@ inline bool ParseHexColorInternal(base::span<const CharacterType> name,
   return true;
 }
 
-inline const NamedColor* FindNamedColor(const String& name) {
+inline std::optional<RGBA32> FindNamedColor(const String& name) {
   std::array<char, 64> buffer;  // easily big enough for the longest color name
   wtf_size_t length = name.length();
   if (length > buffer.size() - 1) {
-    return nullptr;
+    return std::nullopt;
   }
   for (wtf_size_t i = 0; i < length; ++i) {
     const UChar c = name[i];
-    if (!c || c > 0x7F)
-      return nullptr;
+    if (!c || c > 0x7F) {
+      return std::nullopt;
+    }
     buffer[i] = ToAsciiLower(static_cast<char>(c));
   }
   return FindColor(base::as_string_view(base::span(buffer).first(length)));
@@ -295,16 +301,48 @@ Color Color::FromHWBA(std::optional<float> h,
 // static
 Color Color::FromColorMix(Color::ColorSpace interpolation_space,
                           std::optional<HueInterpolationMethod> hue_method,
+                          base::span<const Color> colors,
+                          base::span<const double> percentages,
+                          float alpha_multiplier) {
+  CHECK(!colors.empty());
+  CHECK_EQ(colors.size(), percentages.size());
+  CHECK(alpha_multiplier >= 0.0f && alpha_multiplier <= 1.0f);
+
+  Color result = colors[0];
+  if (colors.size() == 1) {
+    // A sole color is still converted to the interpolation color space.
+    // https://github.com/w3c/csswg-drafts/issues/12234
+    result.ConvertToColorSpaceForInterpolation(interpolation_space);
+  } else {
+    double accumulated_percentage = percentages[0];
+    for (size_t i = 1; i < colors.size(); ++i) {
+      const double combined_percentage =
+          accumulated_percentage + percentages[i];
+      // https://github.com/w3c/csswg-drafts/issues/14013
+      const double progress = combined_percentage == 0.0
+                                  ? 0.5
+                                  : percentages[i] / combined_percentage;
+      result = InterpolateColors(interpolation_space, hue_method, result,
+                                 colors[i], progress);
+      accumulated_percentage = combined_percentage;
+    }
+  }
+
+  result.alpha_ *= alpha_multiplier;
+  return result;
+}
+
+// static
+Color Color::FromColorMix(Color::ColorSpace interpolation_space,
+                          std::optional<HueInterpolationMethod> hue_method,
                           Color color1,
                           Color color2,
                           float percentage,
                           float alpha_multiplier) {
-  DCHECK(alpha_multiplier >= 0.0f && alpha_multiplier <= 1.0f);
-  Color result = InterpolateColors(interpolation_space, hue_method, color1,
-                                   color2, percentage);
-
-  result.alpha_ *= alpha_multiplier;
-  return result;
+  const Color colors[] = {color1, color2};
+  const double percentages[] = {1.0 - percentage, percentage};
+  return FromColorMix(interpolation_space, hue_method, colors, percentages,
+                      alpha_multiplier);
 }
 
 // static
@@ -784,7 +822,7 @@ void Color::ConvertToColorSpace(ColorSpace destination_color_space,
       param2_ = AngleToUnitCircleDegrees(param2_);
 
       // Hue component is powerless for achromatic colors.
-      if (param1_ <= kAchromaticChromaThreshold) {
+      if (param1_ <= kAchromaticChromaThresholdLch) {
         param2_is_none_ = true;
       }
       break;
@@ -800,7 +838,7 @@ void Color::ConvertToColorSpace(ColorSpace destination_color_space,
       }
 
       // Hue component is powerless for archromatic colors.
-      if (param1_ <= kAchromaticChromaThreshold) {
+      if (param1_ <= kAchromaticChromaThresholdOklch) {
         param2_is_none_ = true;
       }
       break;
@@ -1213,10 +1251,9 @@ String Color::NameForLayoutTreeAsText() const {
 }
 
 bool Color::SetNamedColor(const String& name) {
-  const NamedColor* found_color = FindNamedColor(name);
-  *this =
-      found_color ? Color::FromRGBA32(found_color->argb_value) : kTransparent;
-  return found_color;
+  std::optional<RGBA32> found_color = FindNamedColor(name);
+  *this = found_color ? Color::FromRGBA32(*found_color) : kTransparent;
+  return found_color.has_value();
 }
 
 Color Color::Light() const {

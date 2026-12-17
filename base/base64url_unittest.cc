@@ -5,9 +5,11 @@
 #include "base/base64url.h"
 
 #include <algorithm>
+#include <string>
 #include <string_view>
 
 #include "base/check_op.h"
+#include "base/strings/string_view_util.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/fuzztest/src/fuzztest/fuzztest.h"
@@ -22,16 +24,14 @@ namespace {
 TEST(Base64UrlTest, BinaryIncludePaddingPolicy) {
   const uint8_t kData[] = {0x00, 0x01, 0xFE, 0xFF};
 
-  std::string binary_encoded_with_padding;
-  Base64UrlEncode(kData, Base64UrlEncodePolicy::INCLUDE_PADDING,
-                  &binary_encoded_with_padding);
+  const std::string binary_encoded_with_padding =
+      Base64UrlEncode(kData, Base64UrlEncodePolicy::INCLUDE_PADDING);
+  EXPECT_EQ("AAH-_w==", binary_encoded_with_padding);
 
   // Check that encoding the same binary data through the std::string_view
   // interface gives the same result.
-  std::string string_encoded_with_padding;
-  Base64UrlEncode(
-      std::string_view(reinterpret_cast<const char*>(kData), sizeof(kData)),
-      Base64UrlEncodePolicy::INCLUDE_PADDING, &string_encoded_with_padding);
+  const std::string string_encoded_with_padding = Base64UrlEncode(
+      as_string_view(kData), Base64UrlEncodePolicy::INCLUDE_PADDING);
   EXPECT_EQ(binary_encoded_with_padding, string_encoded_with_padding);
 
   // Check that decoding the result gives the same binary data.
@@ -51,16 +51,14 @@ TEST(Base64UrlTest, BinaryIncludePaddingPolicy) {
 TEST(Base64UrlTest, BinaryOmitPaddingPolicy) {
   const uint8_t kData[] = {0x00, 0x01, 0xFE, 0xFF};
 
-  std::string binary_encoded_without_padding;
-  Base64UrlEncode(kData, Base64UrlEncodePolicy::OMIT_PADDING,
-                  &binary_encoded_without_padding);
+  const std::string binary_encoded_without_padding =
+      Base64UrlEncode(kData, Base64UrlEncodePolicy::OMIT_PADDING);
+  EXPECT_EQ("AAH-_w", binary_encoded_without_padding);
 
   // Check that encoding the same binary data through the std::string_view
   // interface gives the same result.
-  std::string string_encoded_without_padding;
-  Base64UrlEncode(
-      std::string_view(reinterpret_cast<const char*>(kData), sizeof(kData)),
-      Base64UrlEncodePolicy::OMIT_PADDING, &string_encoded_without_padding);
+  const std::string string_encoded_without_padding = Base64UrlEncode(
+      as_string_view(kData), Base64UrlEncodePolicy::OMIT_PADDING);
   EXPECT_EQ(binary_encoded_without_padding, string_encoded_without_padding);
 
   // Check that decoding the result gives the same binary data.
@@ -78,46 +76,26 @@ TEST(Base64UrlTest, BinaryOmitPaddingPolicy) {
 }
 
 TEST(Base64UrlTest, EncodeIncludePaddingPolicy) {
-  std::string output;
-  Base64UrlEncode("hello?world", Base64UrlEncodePolicy::INCLUDE_PADDING,
-                  &output);
-
   // Base64 version: aGVsbG8/d29ybGQ=
-  EXPECT_EQ("aGVsbG8_d29ybGQ=", output);
+  EXPECT_EQ(
+      "aGVsbG8_d29ybGQ=",
+      Base64UrlEncode("hello?world", Base64UrlEncodePolicy::INCLUDE_PADDING));
 
   // Test for behavior for very short and empty strings.
-  Base64UrlEncode("??", Base64UrlEncodePolicy::INCLUDE_PADDING, &output);
-  EXPECT_EQ("Pz8=", output);
-
-  Base64UrlEncode("", Base64UrlEncodePolicy::INCLUDE_PADDING, &output);
-  EXPECT_EQ("", output);
+  EXPECT_EQ("Pz8=",
+            Base64UrlEncode("??", Base64UrlEncodePolicy::INCLUDE_PADDING));
+  EXPECT_EQ("", Base64UrlEncode("", Base64UrlEncodePolicy::INCLUDE_PADDING));
 }
 
 TEST(Base64UrlTest, EncodeOmitPaddingPolicy) {
-  std::string output;
-  Base64UrlEncode("hello?world", Base64UrlEncodePolicy::OMIT_PADDING, &output);
-
   // base64 version: aGVsbG8/d29ybGQ=
-  EXPECT_EQ("aGVsbG8_d29ybGQ", output);
+  EXPECT_EQ(
+      "aGVsbG8_d29ybGQ",
+      Base64UrlEncode("hello?world", Base64UrlEncodePolicy::OMIT_PADDING));
 
   // Test for behavior for very short and empty strings.
-  Base64UrlEncode("??", Base64UrlEncodePolicy::OMIT_PADDING, &output);
-  EXPECT_EQ("Pz8", output);
-
-  Base64UrlEncode("", Base64UrlEncodePolicy::OMIT_PADDING, &output);
-  EXPECT_EQ("", output);
-}
-
-TEST(Base64UrlTest, EncodeInPlaceOmitPaddingPolicy) {
-  std::string input = "hello?world";
-  Base64UrlEncode(input, Base64UrlEncodePolicy::OMIT_PADDING, &input);
-  EXPECT_EQ("aGVsbG8_d29ybGQ", input);
-}
-
-TEST(Base64UrlTest, EncodeInPlaceIncludePaddingPolicy) {
-  std::string input = "hello?world";
-  Base64UrlEncode(input, Base64UrlEncodePolicy::INCLUDE_PADDING, &input);
-  EXPECT_EQ("aGVsbG8_d29ybGQ=", input);
+  EXPECT_EQ("Pz8", Base64UrlEncode("??", Base64UrlEncodePolicy::OMIT_PADDING));
+  EXPECT_EQ("", Base64UrlEncode("", Base64UrlEncodePolicy::OMIT_PADDING));
 }
 
 TEST(Base64UrlTest, DecodeRequirePaddingPolicy) {
@@ -200,8 +178,13 @@ TEST(Base64UrlTest, DecodeDisallowsPaddingOnly) {
 
 void FuzzBase64UrlEncode(std::string_view input,
                          Base64UrlEncodePolicy encode_policy) {
-  std::string encoded;
-  Base64UrlEncode(input, encode_policy, &encoded);
+  const std::string encoded = Base64UrlEncode(input, encode_policy);
+  CHECK_EQ(encoded, Base64UrlEncode(as_byte_span(input), encode_policy));
+
+  std::string early_startup_encoded;
+  Base64UrlEncodeEarlyStartup(as_byte_span(input), encode_policy,
+                              &early_startup_encoded);
+  CHECK_EQ(encoded, early_startup_encoded);
 
   // Check decoding of the above gives the original text.
   std::string decoded;

@@ -24,12 +24,13 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabModel;
-import org.chromium.chrome.browser.tasks.tab_management.TabHoverCardView;
+import org.chromium.chrome.browser.tasks.tab_management.HoverCardView;
 import org.chromium.chrome.browser.tasks.tab_management.TabOverflowMenuCoordinator;
 import org.chromium.chrome.browser.tasks.tab_management.TabUiThemeUtil;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.LocalizationUtils;
 import org.chromium.ui.util.StyleUtils;
 import org.chromium.ui.widget.RectProvider;
@@ -103,7 +104,8 @@ public class StripLayoutUtils {
             @Nullable TabModel tabModel, StripLayoutGroupTitle stripLayoutGroupTitle) {
         return tabModel == null
                 ? 0
-                : tabModel.getTabCountForGroup(stripLayoutGroupTitle.getTabGroupId());
+                : tabModel.getTabCountForGroup(
+                        TabGroupId.fromOptionalToken(stripLayoutGroupTitle.getTabGroupId()));
     }
 
     /**
@@ -168,7 +170,9 @@ public class StripLayoutUtils {
             TabGroupSyncService tabGroupSyncService) {
         for (StripLayoutGroupTitle groupTitle : groupTitles) {
             SavedTabGroup savedTabGroup =
-                    tabGroupSyncService.getGroup(new LocalTabGroupId(groupTitle.getTabGroupId()));
+                    tabGroupSyncService.getGroup(
+                            new LocalTabGroupId(
+                                    TabGroupId.fromRawToken(groupTitle.getTabGroupId())));
             if (savedTabGroup != null
                     && savedTabGroup.collaborationId != null
                     && savedTabGroup.collaborationId.equals(collaborationId)) {
@@ -201,7 +205,8 @@ public class StripLayoutUtils {
         for (int i = 0; i < stripTabs.length; ++i) {
             final StripLayoutTab stripTab = stripTabs[i];
             final Tab tab = tabModel.getTabById(stripTab.getTabId());
-            if (tab != null && tabGroupId.equals(tab.getTabGroupId())) groupedTabs.add(stripTab);
+            if (tab != null && tabGroupId.equals(TabGroupId.toOptionalToken(tab.getTabGroupId())))
+                groupedTabs.add(stripTab);
         }
         return groupedTabs;
     }
@@ -491,7 +496,7 @@ public class StripLayoutUtils {
     /**
      * Get the x and y coordinates of the position of the hover card, in px.
      *
-     * @param hoverCardView The {@link TabHoverCardView} being positioned.
+     * @param hoverCardView The {@link HoverCardView} being positioned.
      * @param isActiveTab Whether the tab is the active tab, {@code true} if the hovered tab is also
      *     the active tab, {@code false} otherwise.
      * @param tabX The tab x-position to compute hover card positioning.
@@ -503,7 +508,7 @@ public class StripLayoutUtils {
      */
     @VisibleForTesting
     public static float[] getHoverCardPosition(
-            TabHoverCardView hoverCardView,
+            HoverCardView hoverCardView,
             boolean isActiveTab,
             float tabX,
             float tabWidth,
@@ -517,7 +522,14 @@ public class StripLayoutUtils {
         float windowWidthDp = windowWidthPx / displayDensity;
 
         // 2. Determine the hover card width.
-        float hoverCardWidthPx = TabHoverCardView.getHoverCardWidthPx(context);
+        int maxCardWidthPx = HoverCardView.getHoverCardWidthPx(context);
+        hoverCardView.measure(
+                View.MeasureSpec.makeMeasureSpec(maxCardWidthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        float hoverCardWidthPx =
+                hoverCardView.getMeasuredWidth() > 0
+                        ? hoverCardView.getMeasuredWidth()
+                        : maxCardWidthPx;
         float hoverCardWidthDp = hoverCardWidthPx / displayDensity;
 
         // 3. Determine the horizontal position of the hover card.

@@ -27,6 +27,7 @@ class FullscreenController;
 class GeminiContainerMediatorEventHandler;
 class GeminiSharedTabsManager;
 @class GeminiConfiguration;
+@class GeminiContainerSnackbarManager;
 @class GeminiGatewayManager;
 @class GeminiPageContext;
 @class GeminiSessionMetricsManager;
@@ -68,6 +69,9 @@ class GeminiSharedTabsManager;
 
 // Handler for displaying snackbars.
 @property(nonatomic, weak) id<SnackbarCommands> snackbarHandler;
+
+// Manager for Chrome-presented snackbars in the container flow.
+@property(nonatomic, weak) GeminiContainerSnackbarManager* snackbarManager;
 
 // Consumer interface for handling UI updates from the coordinator.
 @property(nonatomic, weak) id<GeminiContainerConsumer> consumer;
@@ -154,8 +158,7 @@ class GeminiSharedTabsManager;
 - (void)prepareForPresentation;
 
 // Configures the initial UI state, requests page context generation, and
-// connects observed services (e.g. actor service) once the container has been
-// presented.
+// connects observed services once the container has been presented.
 - (void)didPresentContainer;
 
 // Disconnects raw pointers owned by the mediator and dismisses handlers.

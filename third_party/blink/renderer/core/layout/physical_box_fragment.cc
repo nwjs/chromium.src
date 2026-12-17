@@ -6,6 +6,7 @@
 
 #include "build/build_config.h"
 #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+#include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/editing/editing_utilities.h"
 #include "third_party/blink/renderer/core/editing/position_with_affinity.h"
 #include "third_party/blink/renderer/core/editing/text_affinity.h"
@@ -16,6 +17,8 @@
 #include "third_party/blink/renderer/core/layout/geometry/box_strut.h"
 #include "third_party/blink/renderer/core/layout/geometry/physical_rect.h"
 #include "third_party/blink/renderer/core/layout/geometry/writing_mode_converter.h"
+#include "third_party/blink/renderer/core/layout/hit_test_location.h"
+#include "third_party/blink/renderer/core/layout/hit_test_result.h"
 #include "third_party/blink/renderer/core/layout/inline/fragment_item.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_cursor.h"
 #include "third_party/blink/renderer/core/layout/inline/inline_item.h"
@@ -149,27 +152,29 @@ int MaxGapDecorationsWidth(const GapDataList<int>& width_value) {
 // extension is bounded by thickness inflation.
 LayoutUnit MaxGapDecorationInsetOutset(const Length& cap_inset,
                                        const Length& junction_inset,
-                                       LayoutUnit cross_gap_width) {
+                                       LayoutUnit interior_cap_inset_width,
+                                       LayoutUnit junction_inset_width) {
   LayoutUnit max_outset;
 
   if (!cap_inset.IsOverlapJoin()) {
     // Cap insets are almost always only at the container's exterior edge,
     // where there is no crossing decoration. Caps can also be interior
     // "dangling" endpoints produced by rule visibility (see
-    // https://github.com/w3c/csswg-drafts/issues/13697); for those, the real
-    // percentage basis would be the cross gap width, so a negative percentage
-    // cap inset less than -100% would extend further than we compute here.
+    // https://github.com/w3c/csswg-drafts/issues/13697); for those, the
+    // percentage basis is the cross gap width.
     // We don't have per-intersection context at this layer to distinguish
-    // exterior from interior caps, so we conservatively resolve against 0 and
-    // accept a potential under-approximation of ink overflow in that narrow
-    // edge case.
-    LayoutUnit cap_resolved = ValueForLength(cap_inset, LayoutUnit());
-    max_outset = std::max(max_outset, -cap_resolved);
+    // exterior from interior caps, so we consider both zero and, where
+    // applicable, the cross gap width.
+    max_outset = std::max(max_outset, -ValueForLength(cap_inset, LayoutUnit()));
+    if (interior_cap_inset_width) {
+      max_outset = std::max(
+          max_outset, -ValueForLength(cap_inset, interior_cap_inset_width));
+    }
   }
 
   if (!junction_inset.IsOverlapJoin()) {
     LayoutUnit junction_resolved =
-        ValueForLength(junction_inset, cross_gap_width);
+        ValueForLength(junction_inset, junction_inset_width);
     max_outset = std::max(max_outset, -junction_resolved);
   }
 
@@ -775,11 +780,27 @@ bool PhysicalBoxFragment::MayIntersect(
     const HitTestResult& result,
     const HitTestLocation& hit_test_location,
     const PhysicalOffset& accumulated_offset) const {
-  if (const auto* box = DynamicTo<LayoutBox>(GetLayoutObject()))
+  const auto* box = DynamicTo<LayoutBox>(GetLayoutObject());
+  if (!box) {
+    // TODO(kojii): (!IsCSSBox() || IsInlineBox()) is not supported yet.
+    // Implement if needed. For now, just return |true| not to do early return.
+    return true;
+  }
+  if (IsOnlyForNode() ||
+      !RuntimeEnabledFeatures::FragmentedBoxVisualOverflowEnabled()) {
     return box->MayIntersect(result, hit_test_location, accumulated_offset);
-  // TODO(kojii): (!IsCSSBox() || IsInlineBox()) is not supported yet. Implement
-  // if needed. For now, just return |true| not to do early return.
-  return true;
+  }
+  PhysicalRect overflow_box;
+  if (result.GetHitTestRequest().IsHitTestVisualOverflow() ||
+      (HasInkOverflow() && (!ShouldClipOverflowAlongBothAxis() ||
+                            (ShouldApplyOverflowClipMargin() &&
+                             Style().OverflowClipMargin()->GetMargin() > 0)))) {
+    overflow_box = InkOverflowRect();
+  } else {
+    overflow_box = LocalRect();
+  }
+  overflow_box.Move(accumulated_offset);
+  return hit_test_location.Intersects(overflow_box);
 }
 
 PhysicalSize PhysicalBoxFragment::ScrollSize() const {
@@ -836,6 +857,9 @@ PhysicalBoxFragment::MutableForContainerLayout::MutableForContainerLayout(
 
 void PhysicalBoxFragment::MutableForContainerLayout::SetMargins(
     const PhysicalBoxStrut& margins) {
+  if (margins.IsZero() && !fragment_.GetRareField(FieldId::kMargins)) {
+    return;
+  }
   // This can be called even without rare_data_.
   fragment_.EnsureRareField(FieldId::kMargins).margins = margins;
 }
@@ -852,7 +876,6 @@ void PhysicalBoxFragment::MutableForContainerLayout::
 
 PhysicalBoxFragment::MutableForContainerLayout
 PhysicalBoxFragment::GetMutableForContainerLayout() const {
-  DCHECK(layout_object_->GetFrameView()->IsInPerformLayout());
   return MutableForContainerLayout(base::PassKey<PhysicalBoxFragment>(),
                                    const_cast<PhysicalBoxFragment&>(*this));
 }
@@ -1123,24 +1146,28 @@ PhysicalRect PhysicalBoxFragment::ComputeSelfInkOverflow() const {
     GapGeometry::GapDecorationInkOutsets outsets;
 
     // Column rule insets extend the block axis.
-    const LayoutUnit col_crossing_gap_size =
-        gap_geometry->GetCrossingGapSize(kForColumns);
+    const LayoutUnit col_cap_inset_width =
+        gap_geometry->MaxCapInsetWidthBound(kForColumns);
+    const LayoutUnit col_junction_inset_width_bound =
+        gap_geometry->MaxInsetWidthBound(kForColumns);
     outsets.block_start = MaxGapDecorationInsetOutset(
         style.ColumnRuleInsetCapStart(), style.ColumnRuleInsetJunctionStart(),
-        col_crossing_gap_size);
+        col_cap_inset_width, col_junction_inset_width_bound);
     outsets.block_end = MaxGapDecorationInsetOutset(
         style.ColumnRuleInsetCapEnd(), style.ColumnRuleInsetJunctionEnd(),
-        col_crossing_gap_size);
+        col_cap_inset_width, col_junction_inset_width_bound);
 
     // Row rule insets extend the inline axis.
-    const LayoutUnit row_crossing_gap_size =
-        gap_geometry->GetCrossingGapSize(kForRows);
+    const LayoutUnit row_cap_inset_width =
+        gap_geometry->MaxCapInsetWidthBound(kForRows);
+    const LayoutUnit row_junction_inset_width_bound =
+        gap_geometry->MaxInsetWidthBound(kForRows);
     outsets.inline_start = MaxGapDecorationInsetOutset(
         style.RowRuleInsetCapStart(), style.RowRuleInsetJunctionStart(),
-        row_crossing_gap_size);
+        row_cap_inset_width, row_junction_inset_width_bound);
     outsets.inline_end = MaxGapDecorationInsetOutset(
         style.RowRuleInsetCapEnd(), style.RowRuleInsetJunctionEnd(),
-        row_crossing_gap_size);
+        row_cap_inset_width, row_junction_inset_width_bound);
 
     PhysicalRect rect = gap_geometry->ComputeInkOverflowForGaps(
         Style().GetWritingDirection(), Size(), inline_thickness,
@@ -1496,6 +1523,20 @@ bool IsNextToNestedEditableAtomicInline(const Position& position) {
   return false;
 }
 
+PositionWithAffinity PositionForDisplayLockedBox(
+    const LayoutObject& layout_object) {
+  const Node* node = layout_object.GetNode();
+  if (RuntimeEnabledFeatures::PositionForPointSkipPseudoElementEnabled()) {
+    if (const auto* pseudo = DynamicTo<PseudoElement>(node)) {
+      node = &pseudo->UltimateOriginatingElement();
+    }
+    if (!node) {
+      return layout_object.FirstPositionInOrBeforeThis();
+    }
+  }
+  return AdjustForEditingBoundary(FirstPositionInOrBeforeNode(*node));
+}
+
 }  // namespace
 
 PositionWithAffinity PhysicalBoxFragment::PositionForPoint(
@@ -1547,8 +1588,7 @@ PositionWithAffinity PhysicalBoxFragment::PositionForPointByClosestChild(
   if (layout_object_->ChildPaintBlockedByDisplayLock()) {
     // If this node is DisplayLocked, then Children() will have invalid layout
     // information.
-    return AdjustForEditingBoundary(
-        FirstPositionInOrBeforeNode(*layout_object_->GetNode()));
+    return PositionForDisplayLockedBox(*layout_object_);
   }
 
   PhysicalFragmentLink closest_child = {nullptr};
@@ -1630,8 +1670,7 @@ PositionWithAffinity PhysicalBoxFragment::PositionForPointInBlockFlowDirection(
   if (layout_object_->ChildPaintBlockedByDisplayLock()) {
     // If this node is DisplayLocked, then Children() will have invalid layout
     // information.
-    return AdjustForEditingBoundary(
-        FirstPositionInOrBeforeNode(*layout_object_->GetNode()));
+    return PositionForDisplayLockedBox(*layout_object_);
   }
 
   const bool blocks_are_flipped = Style().IsFlippedBlocksWritingMode();

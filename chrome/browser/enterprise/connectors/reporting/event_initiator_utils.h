@@ -24,15 +24,43 @@ class DownloadItem;
 namespace enterprise_connectors {
 
 // Returns an `ExtensionInfo` describing the extension that initiated
-// `download`, as recorded by `extensions::DownloadedByExtension`.
+// `download`. The extension is identified by the first of:
 //
-// Returns `std::nullopt` if `download` is null or was not initiated via the
-// `chrome.downloads` API (downloads an extension triggers by other means, such
-// as navigation, are not attributed). For an installed extension,
-// `ExtensionInfo` is filled with its ID, name, version, install location and
-// whether it is from the Chrome Web Store. If `download` has no associated
-// `BrowserContext` or the extension is no longer installed, only the ID and
-// snapshotted name from `DownloadedByExtension` are set.
+// 1. `extensions::DownloadedByExtension`, which is attached to downloads
+//    started via the `chrome.downloads` API and restored from download history.
+// 2. The request initiator, when a `chrome-extension://` origin requested a
+//    navigation or renderer-initiated download, e.g. an extension page
+//    navigated to the file or the extension called `chrome.tabs.update()`.
+//    Downloads started from browser UI (e.g. "Save as", retry) or by a reload
+//    or back/forward navigation are excluded, because they reuse the initiator
+//    of an earlier request. So is the built-in PDF Viewer, which navigates the
+//    links a user clicks in a PDF. The initiator is not persisted, so a
+//    download restored from history is not attributed this way.
+// 3. The extension that was acting on the tab when a navigation or
+//    renderer-initiated download was checked, as saved by
+//    `ExtensionActorTracker`. A renderer-initiated download is checked when it
+//    starts, and a navigation when its response arrives. This identifies an
+//    extension that acts on a web page, e.g. by clicking a link through
+//    `chrome.debugger` or from a script that it runs in the page. It never
+//    identifies the built-in PDF Viewer, which the tracker ignores. The tab's
+//    current actor is not used, because it can change before the download is
+//    reported. The saved actor is not persisted either.
+//
+//    This signal is a heuristic. It names the last extension that acted on the
+//    tab, so it also attributes a download that the page itself starts before
+//    the user interacts with the tab again. It is only available where
+//    `ExtensionActorTracker` is built and enabled: not on Android, and only in
+//    a profile that reports security events or checks URLs in real time.
+//
+// Returns `std::nullopt` if `download` is null or none of these identifies an
+// extension. A download started by a content script that is declared in the
+// manifest is not attributed, because `ExtensionActorTracker` only tracks the
+// scripts that an extension runs with `chrome.scripting.executeScript()` or
+// `chrome.tabs.executeScript()`. For an installed extension, `ExtensionInfo` is
+// filled with its ID, name, version, install location and whether it is from
+// the Chrome Web Store. If `download` has no associated `BrowserContext` or the
+// extension is no longer installed, only the ID is set, plus the name
+// snapshotted by `DownloadedByExtension` if there is one.
 //
 // Must be called on the UI thread.
 std::optional<safe_browsing::ExtensionTelemetryReportRequest::ExtensionInfo>

@@ -13,6 +13,7 @@
 #include "content/browser/renderer_host/render_widget_host_view_base.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "ui/latency/latency_info.h"
 
 namespace content {
@@ -98,6 +99,25 @@ RenderWidgetHostViewBase* UnboundedSurfaceWindow::GetTargetView() const {
   return subframe_view_ ? subframe_view_.get() : parent_view_.get();
 }
 
+bool UnboundedSurfaceWindow::HasActiveTouch() const {
+  return false;
+}
+
+bool UnboundedSurfaceWindow::ContainsRootPoint(const gfx::PointF& root_point,
+                                               float tolerance) const {
+  if (!IsValid() || !parent_view_) {
+    return false;
+  }
+  gfx::RectF bounds(GetBounds());
+  if (tolerance > 0.0f) {
+    bounds.Outset(tolerance);
+  }
+  gfx::PointF bounds_point =
+      root_point +
+      gfx::Vector2dF(parent_view_->GetViewBounds().OffsetFromOrigin());
+  return bounds.Contains(bounds_point);
+}
+
 template <typename EventType>
 RenderWidgetHostViewBase* UnboundedSurfaceWindow::PrepareEventForTargetView(
     EventType& web_event) {
@@ -144,6 +164,12 @@ void UnboundedSurfaceWindow::Dismiss() {
     return;
   }
   ScheduleDeferredDestroy();
+}
+
+void UnboundedSurfaceWindow::NotifyTargetViewMoved() {
+  if (IsValid() && delegate_) {
+    delegate_->OnTargetViewMoved();
+  }
 }
 
 void UnboundedSurfaceWindow::ScheduleDeferredDestroy() {

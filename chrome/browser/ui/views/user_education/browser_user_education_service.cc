@@ -60,7 +60,6 @@
 #include "chrome/browser/ui/toolbar/reading_list_sub_menu_model.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/user_education/show_promo_in_page.h"
-#include "chrome/browser/ui/views/autofill/at_memory_promo_bubble_view.h"
 #include "chrome/browser/ui/views/autofill/popup/popup_view_views.h"
 #include "chrome/browser/ui/views/bookmarks/bookmark_bar_view.h"
 #include "chrome/browser/ui/views/dictation/dictation_iph.h"
@@ -159,6 +158,10 @@
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/vector_icons.h"
 #include "ui/views/view_utils.h"
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+#include "chrome/browser/dino/dino_features.h"
+#endif
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/user_education/views/help_bubble_factory_views_ash.h"
@@ -726,18 +729,6 @@ void MaybeRegisterChromeFeaturePromos(
           .SetMetadata(
               137, "vizcay@google.com",
               "Triggered after loyalty card autofill suggestions are shown.")));
-
-  // At-Memory Autofill Promo.
-  registry.RegisterFeature(std::move(
-      user_education::FeaturePromoSpecification::CreateForCustomUi(
-          feature_engagement::kIPHAutofillAtMemoryFeature, kOmniboxElementId,
-          user_education::CreateCustomHelpBubbleViewFactoryCallback(
-              base::BindRepeating(&autofill::AtMemoryPromoBubbleView::Create)))
-          .SetBubbleArrow(HelpBubbleArrow::kNone)
-          .SetMetadata(
-              149, "mmaryia@google.com",
-              "Triggered when the user copy-pasted info from another tab "
-              "within a specific time window.")));
 
   // kIPHAutofillOmniboxPaymentChipFeature:
   registry.RegisterFeature(std::move(
@@ -1397,6 +1388,25 @@ void MaybeRegisterChromeFeaturePromos(
   registry.RegisterFeature(FeaturePromoSpecification::CreateForSnoozePromo(
       feature_engagement::kIPHReadingListEntryPointFeature,
       kBookmarkStarViewElementId, IDS_READING_LIST_ENTRY_POINT_PROMO));
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+  // kIPHDelightDinoBookmarkFeature:
+  if (base::FeatureList::IsEnabled(dino::kDinoDelight)) {
+    registry.RegisterFeature(std::move(
+        FeaturePromoSpecification::CreateForToastPromo(
+            feature_engagement::kIPHDelightDinoBookmarkFeature,
+            kBookmarkStarViewElementId, IDS_DELIGHT_DINO_BOOKMARK_IPH_BODY,
+            IDS_DELIGHT_DINO_BOOKMARK_IPH_SCREENREADER,
+            FeaturePromoSpecification::AcceleratorInfo())
+            .SetBubbleTitleText(IDS_DELIGHT_DINO_BOOKMARK_IPH_TITLE)
+            .SetBubbleArrow(HelpBubbleArrow::kTopCenter)
+            .SetMetadata(
+                160, "musalmaan@chromium.org",
+                "Triggered when the user hits Game Over in the offline Chrome "
+                "Dino game and does not already have chrome://dino "
+                "bookmarked.")));
+  }
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
   // kIPHReadingListInSidePanelFeature:
   registry.RegisterFeature(std::move(
@@ -2913,11 +2923,6 @@ void MaybeRegisterChromeNewBadges(user_education::NewBadgeRegistry& registry) {
       user_education::Metadata(124, "Frizzle Team",
                                "Used to test \"New\" Badge logic.")));
 
-  registry.RegisterFeature(user_education::NewBadgeSpecification(
-      compose::features::kEnableCompose,
-      user_education::Metadata(124, "dewittj@chromium.org",
-                               "Shown in Help Me Write context menu item.", {},
-                               kComposePlatforms)));
   registry.RegisterFeature(user_education::NewBadgeSpecification(
       compose::features::kEnableComposeSavedStateNudge,
       user_education::Metadata(124, "dewittj@chromium.org",

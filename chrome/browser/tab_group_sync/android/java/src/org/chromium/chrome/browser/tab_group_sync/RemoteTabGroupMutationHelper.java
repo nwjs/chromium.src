@@ -9,7 +9,6 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.util.Pair;
 
-import org.chromium.base.Token;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.supplier.LazyOneshotSupplier;
 import org.chromium.base.task.PostTask;
@@ -25,6 +24,7 @@ import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.url.GURL;
 
 import java.util.HashMap;
@@ -134,7 +134,7 @@ public class RemoteTabGroupMutationHelper {
      * @param groupId The ID of the local tab group.
      */
     public void createRemoteTabGroup(LocalTabGroupId groupId) {
-        Token tabGroupId = groupId.tabGroupId;
+        TabGroupId tabGroupId = groupId.tabGroupId;
         LogUtils.log(TAG, "createRemoteTabGroup, groupId = " + tabGroupId);
         SavedTabGroup savedTabGroup = new SavedTabGroup();
         savedTabGroup.localId = groupId;
@@ -147,7 +147,7 @@ public class RemoteTabGroupMutationHelper {
             savedTabGroup.color = TabGroupColorId.GREY;
         }
 
-        List<Tab> tabs = mTabModel.getTabsInGroup(groupId.tabGroupId);
+        List<Tab> tabs = mTabModel.getTabsInGroup(tabGroupId);
         for (int position = 0; position < tabs.size(); position++) {
             Tab tab = tabs.get(position);
             SavedTabGroupTab savedTab = new SavedTabGroupTab();
@@ -172,7 +172,7 @@ public class RemoteTabGroupMutationHelper {
      * @param groupId The ID the local tab group.
      */
     public void updateVisualData(LocalTabGroupId groupId) {
-        Token tabGroupId = groupId.tabGroupId;
+        TabGroupId tabGroupId = groupId.tabGroupId;
         String title = new String();
         @TabGroupColorId int color = TabGroupColorId.GREY;
         if (mTabModel.containsTabGroup(tabGroupId)) {
@@ -287,7 +287,7 @@ public class RemoteTabGroupMutationHelper {
      * @param tabs The list of tabs that are starting to close.
      */
     public void handleWillCloseTabs(List<Tab> tabs) {
-        LazyOneshotSupplier<Set<Token>> tabGroupIds =
+        LazyOneshotSupplier<Set<TabGroupId>> tabGroupIds =
                 mTabModel.getLazyAllTabGroupIds(tabs, /* includePendingClosures= */ false);
         for (Tab tab : tabs) {
             LocalTabGroupId localTabGroupId = TabGroupSyncUtils.getLocalTabGroupId(tab);
@@ -317,8 +317,7 @@ public class RemoteTabGroupMutationHelper {
      */
     public void handleDidCloseTabs(List<Tab> tabs) {
         for (Tab tab : tabs) {
-            Token tabGroupId = tab.getTabGroupId();
-            if (tabGroupId == null) continue;
+            if (tab.getTabGroupId() == null) continue;
 
             tryUpdatePendingGroupClosure(tab, /* isUndone= */ false);
             // Case: subset of tabs in group closed, action committed.
@@ -361,8 +360,8 @@ public class RemoteTabGroupMutationHelper {
         LocalTabGroupId localTabGroupId = TabGroupSyncUtils.getLocalTabGroupId(tab);
         if (localTabGroupId == null) return false;
 
-        @Nullable
-        PendingTabGroupClosure pendingClosure = mPendingTabGroupClosures.get(localTabGroupId);
+        @Nullable PendingTabGroupClosure pendingClosure =
+                mPendingTabGroupClosures.get(localTabGroupId);
 
         // A subset of tabs in a tab group is either being committed or undone. Early out and let
         // the caller handle the change appropriately.

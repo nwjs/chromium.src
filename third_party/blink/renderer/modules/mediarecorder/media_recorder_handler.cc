@@ -406,12 +406,6 @@ bool MediaRecorderHandler::CanSupportMimeTypeForCodec(const String& type,
         match = false;
       }
 
-      if (match) {
-        base::UmaHistogramBoolean(
-            "Media.MediaRecorder.HasCorrectAV1CodecString",
-            codec_string.StartsWithIgnoringAsciiCase("av01"));
-      }
-
       // If the profile is not supported by either the HW or the SW encoder,
       // reject it.
       if (!media::IsEncoderSupportedVideoType(
@@ -897,7 +891,7 @@ String MediaRecorderHandler::ActualMimeType() {
         break;
     }
   }
-  return mime_type.ToString();
+  return mime_type.ReleaseString();
 }
 
 void MediaRecorderHandler::TrackAdded(const WebString& track_id) {

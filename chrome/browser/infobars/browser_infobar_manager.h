@@ -7,11 +7,13 @@
 
 #include <map>
 #include <memory>
-#include <set>
 #include <vector>
 
 #include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/ref_counted.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_multi_source_observation.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/infobars/infobar_spec.h"
@@ -137,12 +139,12 @@ class BrowserInfoBarManager : public BrowserCollectionObserver,
 
   // infobars::InfoBarManager::Observer:
   void OnInfoBarRemoved(infobars::InfoBar* infobar, bool animate) override;
-  void OnInfoBarReplaced(infobars::InfoBar* old_infobar,
-                         infobars::InfoBar* new_infobar) override;
   void OnManagerWillBeDestroyed(infobars::InfoBarManager* manager) override;
 
  private:
-  friend class RegistryInfoBarDelegate;
+  class TabInfoBarTracker;
+  struct GlobalInfoBarContext;
+  using SharedInfoBarSpec = base::RefCountedData<InfoBarSpec>;
 
   // Shared implementation for the `Show()` overloads, named `ShowInternal()`
   // to distinguish it from public `Show(content::WebContents*, ...)` with the
@@ -156,45 +158,36 @@ class BrowserInfoBarManager : public BrowserCollectionObserver,
       InfoBarShowParams params);
 
   void PopulateGlobalInfoBarsForActiveTab(BrowserWindowInterface* browser);
+  void HideGlobalInternal(
+      infobars::InfoBarDelegate::InfoBarIdentifier identifier,
+      bool suppress_outcome);
   void OnActiveTabChanged(BrowserWindowInterface* browser);
+  void StartObservingBrowsersIfNeeded();
+  void StopObservingBrowsersIfIdle();
 
   // Returns true if `spec` is suppressed by enterprise policy. Checked at show
   // time (`Show()`, `Replace()`, `ShowGlobally()`); already-visible infobars
   // are intentionally not auto-closed mid-session on dynamic policy updates to
   // avoid dismissing prompts the user may actively be reading.
   bool IsBlockedByPolicy(const InfoBarSpec& spec) const;
-  bool IsTrackedGlobalInstance(infobars::InfoBar* infobar) const;
-
-  // Records a tab-scoped `infobar` that was just added, so that
-  // Hide(identifier) can reach it, and observes its InfoBarManager to known
-  // when it goes away.
-  void TrackTabInstance(infobars::InfoBar* infobar);
 
   const raw_ptr<PrefService> local_state_;
   ui::ScopedUnownedUserData<BrowserInfoBarManager> scoped_unowned_user_data_;
 
-  std::map<infobars::InfoBarDelegate::InfoBarIdentifier, InfoBarSpec>
+  std::map<infobars::InfoBarDelegate::InfoBarIdentifier,
+           scoped_refptr<const SharedInfoBarSpec>>
       registered_specs_;
 
-  struct GlobalInfoBarContext {
-    InfoBarSpec spec;
-    InfoBarShowParams params;
-    std::optional<InfoBarResult> pending_result = InfoBarResult::kIgnored;
-    std::map<infobars::InfoBarManager*, infobars::InfoBar*> active_instances;
-  };
-
   // Tracking for active global infobars and their instances.
-  std::map<infobars::InfoBarDelegate::InfoBarIdentifier, GlobalInfoBarContext>
+  std::map<infobars::InfoBarDelegate::InfoBarIdentifier,
+           std::unique_ptr<GlobalInfoBarContext>>
       active_global_infobars_;
 
   // FIFO `ShowGlobally()` activation order for `active_global_infobars_`.
   std::vector<infobars::InfoBarDelegate::InfoBarIdentifier>
       active_global_order_;
 
-  // Tab-scoped instances added by Show() or Replace() that are still in their
-  // InfoBarManager. An instance leaves when it is removed or replaced, before
-  // it can be destroyed.
-  std::set<raw_ptr<infobars::InfoBar>> active_tab_infobars_;
+  const std::unique_ptr<TabInfoBarTracker> tab_infobars_;
 
   // Track the last active tab's InfoBarManager for each browser.
   std::map<BrowserWindowInterface*, infobars::InfoBarManager*>
@@ -210,6 +203,8 @@ class BrowserInfoBarManager : public BrowserCollectionObserver,
   base::ScopedMultiSourceObservation<infobars::InfoBarManager,
                                      infobars::InfoBarManager::Observer>
       infobar_manager_observations_{this};
+
+  base::WeakPtrFactory<BrowserInfoBarManager> weak_factory_{this};
 };
 
 }  // namespace infobars

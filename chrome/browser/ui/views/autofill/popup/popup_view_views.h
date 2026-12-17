@@ -109,9 +109,6 @@ class PopupViewViews : public PopupBaseView,
   // The maximum width of an Autofill AI sub-popup.
   static constexpr int kAutofillAiSubPopupMaxWidth = 320;
 
-  // The width of the AtMemory popup.
-  static constexpr int kAtMemoryPopupWidth = 320;
-
   // The maximum number of entries shown before making the popup scrollable. A
   // decimal number means the last element will appear "cut-off" to indicate
   // the scroll area.
@@ -307,11 +304,6 @@ class PopupViewViews : public PopupBaseView,
   bool HandleKeyPressEventForCompose(
       const input::NativeWebKeyboardEvent& event);
 
-  // Reacts to key events under the assumption that the currently shown popup
-  // contains AtMemory content.
-  bool HandleKeyPressEventForAtMemory(
-      const input::NativeWebKeyboardEvent& event);
-
   // Handles horizontal navigation (Left/Right arrows) for the popup, which
   // may result in opening or closing sub-popups.
   bool HandlePopupHorizontalNavigation(
@@ -340,7 +332,7 @@ class PopupViewViews : public PopupBaseView,
   int GetPopupMinWidth() const;
   int GetPopupMaxWidth() const;
 
-  bool CanShowDropdownInBounds(const gfx::Rect& bounds) const;
+  bool CanShowDropdownInBounds(const gfx::Rect& max_bounds_for_popup) const;
 
   // Opens a sub-popup on a new row (and closes the open one if any), or just
   // closes the existing if `std::nullopt` is passed.

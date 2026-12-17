@@ -30,12 +30,13 @@ import type {                                                                //
 } from '../../actor_webui.mojom-webui.js';
 import {enumFromClient, enumToClient} from '../../enum_conversions.js';
 import {ActorClientReceiver, ActorHandlerRemote} from '../../glic.mojom-webui.js';
-import type {                                      //
-             ActorClientInterface,                 //
-             ActorTaskState as ActorTaskStateMojo, //
-             TabContextResult as TabContextMojo,   //
-             WebClientHandlerRemote,               //
-             WebClientInitialState,                //
+import type {                                                    //
+             ActorClientInterface,                               //
+             ActorTaskState as ActorTaskStateMojo,               //
+             PerformActionsOptions as PerformActionsOptionsMojo, //
+             TabContextResult as TabContextMojo,                 //
+             WebClientHandlerRemote,                             //
+             WebClientInitialState,                              //
 } from '../../glic.mojom-webui.js';
 import type * as glicApi from '../../glic_api/glic_api.js';
 import type {                                        //
@@ -52,6 +53,7 @@ import type {                                        //
              NavigationConfirmationRequest,          //
              Observable,                             //
              ObservableValue,                        //
+             PerformActionsOptions,                  //
              ResumeActorTaskResult,                  //
              SelectAutofillSuggestionsDialogRequest, //
              SelectCredentialDialogRequest,          //
@@ -86,7 +88,7 @@ import {                        //
 import {assertNever, ErrorWithReasonImpl} from '../glic_client_common.js';
 import {rgbaImageToBlob} from '../image_utils.js';
 import type {CheckEnumCompatibility} from '../legacy_enum_check.js';
-import {maybeWrapWithLogging} from '../mojo_logging.js';
+import {wrapMojoRemote} from '../mojo_remote.js';
 
 // Implements actor-specific methods on GlicBrowserHost.
 export class GlicBrowserHostActor implements ActorClientInterface,
@@ -140,8 +142,9 @@ export class GlicBrowserHostActor implements ActorClientInterface,
       return;
     }
 
-    this.actorHandler = maybeWrapWithLogging(
-        new ActorHandlerRemote(), {prefix: 'ActorHandler'});
+    this.actorHandler = wrapMojoRemote(
+        new ActorHandlerRemote(),
+        {prefix: 'ActorHandler', hangOnDisconnect: true});
     this.actorClientReceiver = new ActorClientReceiver(this);
     handler.createActorHandler(
         this.actorHandler.$.bindNewPipeAndPassReceiver(),
@@ -157,17 +160,6 @@ export class GlicBrowserHostActor implements ActorClientInterface,
     if (!initialState.enableGetContextActor) {
       // MOJO_RUNTIME_FEATURE_GATED GetContextForActorFromTab
       this.getContextForActorFromTab = undefined;
-    }
-  }
-
-  destroyActor(): void {
-    if (this.actorHandler) {
-      this.actorHandler.$.close();
-      this.actorHandler = undefined;
-    }
-    if (this.actorClientReceiver) {
-      this.actorClientReceiver.$.close();
-      this.actorClientReceiver = undefined;
     }
   }
 
@@ -258,11 +250,12 @@ export class GlicBrowserHostActor implements ActorClientInterface,
     }
   }
 
-  async performActions?(actions: ArrayBuffer): Promise<ArrayBuffer> {
+  async performActions?(actions: ArrayBuffer, options?: PerformActionsOptions):
+      Promise<ArrayBuffer> {
     assert(this.actorHandler);
     try {
-      const resultProto =
-          await this.actorHandler.performActions(byteArrayFromClient(actions));
+      const resultProto = await this.actorHandler.performActions(
+          byteArrayFromClient(actions), performActionsOptionsToMojo(options));
       const buffer = getArrayBufferFromBigBuffer(resultProto.smuggled);
       if (!buffer) {
         throw PerformActionsErrorReason.UNKNOWN;
@@ -642,6 +635,7 @@ export class GlicBrowserHostActor implements ActorClientInterface,
       const requestWithCallback: GmailOtpConfirmationRequest = {
         taskId: request.taskId,
         verificationCode: request.verificationCode,
+        senderAddress: request.senderAddress,
         onDialogClosed: (response) => {
           resolve({
             result: {
@@ -714,6 +708,16 @@ function taskOptionsToMojo(taskOptions?: TaskOptions): TaskOptionsMojo|null {
       actuationTabId: taskOptions.actuationTabId ?
           idFromClient(taskOptions.actuationTabId) :
           null,
+    };
+  }
+  return null;
+}
+
+function performActionsOptionsToMojo(options?: PerformActionsOptions):
+    PerformActionsOptionsMojo|null {
+  if (options) {
+    return {
+      turnId: options.turnId ?? '',
     };
   }
   return null;

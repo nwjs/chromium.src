@@ -185,11 +185,6 @@ class ProfilePicker {
     static Params ForOmniboxEverywhere(
         base::OnceCallback<void(Profile*)> picked_profile_callback);
 
-    // Builds parameters for testing purposes, allowing any entry point and
-    // profile path to be specified.
-    static Params ForTesting(EntryPoint entry_point,
-                             const base::FilePath& profile_path);
-
     // Calls `first_run_exited_callback_`, forwarding `exit_status` and
     // `finish_reason`. See `ForFirstRun()` for more details.
     //
@@ -258,7 +253,8 @@ class ProfilePicker {
   // `profile_info` param. The profile is loaded then the sign-page will be
   // rendered with the profile.
   // `switch_finished_callback` gets informed whether the creation of the new
-  // profile succeeded and the sign-in page gets displayed.
+  // profile succeeded and the sign-in page gets displayed. Ignored without
+  // invoking `switch_finished_callback` if the main picker step is not active.
   static void SwitchToSignIn(
       ProfileInfo profile_info,
       base::OnceCallback<void(bool)> switch_finished_callback);
@@ -274,14 +270,16 @@ class ProfilePicker {
   // displayed through `on_error_callback`.
   // `switch_finished_callback` will be called once the step was switched (or
   // failed to switch to), the bool parameter indicating the success of the
-  // switch.
+  // switch. Ignored without invoking `switch_finished_callback` or
+  // `on_error_callback` if the picker is not currently on the main picker step.
   static void SwitchToReauth(
       Profile* profile,
       base::OnceCallback<void(bool)> switch_finished_callback,
       base::OnceCallback<void(const ForceSigninUIError&)> on_error_callback);
 
   // Switch to the flow that comes when the user decides to create a profile
-  // without signing in.
+  // without signing in. Ignored if the picker is not currently on the main
+  // picker step.
   // `profile_color` is the profile's color. It is undefined for the default
   // theme.
   static void SwitchToSignedOutPostIdentityFlow(
@@ -307,10 +305,17 @@ class ProfilePicker {
       base::OnceCallback<void(bool)> pick_profile_complete_callback);
 
   // Cancel the sign-in flow and returns back to the main picker screen (if
-  // the original EntryPoint was to open the picker). Must only be called from
-  // within the sign-in flow. This will delete the profile previously created
-  // for the signed-in flow.
+  // the original EntryPoint was to open the picker). Ignored if not currently
+  // in the sign-in flow. This will delete the profile previously created for
+  // the signed-in flow.
   static void CancelSignInFlow();
+
+  // Resets the sign-in flow from the profile-switch screen back to the main
+  // picker view, cleaning up the temporary sign-in profile, and runs the
+  // locked-profile launch flow (reauth, fresh sign-in, or error dialog) for
+  // `profile_path`.
+  static void ConfirmProfileSwitchToLockedProfile(
+      const base::FilePath& profile_path);
 
   // Returns the path of the default profile used for rendering the picker.
   static base::FilePath GetPickerProfilePath();

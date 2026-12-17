@@ -19,6 +19,11 @@
 #import "ios/chrome/browser/intelligence/actor/tools/public/actor_tool_types.h"
 #import "url/origin.h"
 
+@class ActorFormSuggestion;
+@class ActorFormSuggestionFaviconLoader;
+@protocol ActorTaskInterventionDelegate;
+class FaviconLoader;
+
 namespace actor_login {
 class ActorLoginService;
 }  // namespace actor_login
@@ -29,15 +34,12 @@ struct ActorFormFillingRequest;
 struct ActorSuggestion;
 }  // namespace autofill
 
-@class ActorFormSuggestion;
-@protocol ActorTaskInterventionDelegate;
-@class FormSuggestion;
-
 namespace actor {
 
 class ActorEngine;
 class ActorTask;
 class AggregatedJournal;
+struct SuggestionSelection;
 
 // Combines a `credential` and a user choice in the account picker, and
 // whether user has permitted Chrome to always actuate with this credential.
@@ -52,14 +54,16 @@ class ActorTaskFormFillingHandler {
   static std::unique_ptr<ActorTaskFormFillingHandler> Create(
       base::PassKey<ActorEngine> pass_key,
       AggregatedJournal& journal,
-      ActorTaskId task_id);
+      ActorTaskId task_id,
+      FaviconLoader* favicon_loader);
 
   // Static constructor for testing purposes; this allows tests to override the
   // services.
   static std::unique_ptr<ActorTaskFormFillingHandler> CreateForTesting(
       ActorTaskId task_id,
       std::unique_ptr<actor_login::ActorLoginService> login_service,
-      std::unique_ptr<autofill::ActorFormFillingService> form_filling_service);
+      std::unique_ptr<autofill::ActorFormFillingService> form_filling_service,
+      FaviconLoader* favicon_loader);
 
   ~ActorTaskFormFillingHandler();
 
@@ -132,7 +136,8 @@ class ActorTaskFormFillingHandler {
   ActorTaskFormFillingHandler(
       ActorTaskId task_id,
       std::unique_ptr<actor_login::ActorLoginService> login_service,
-      std::unique_ptr<autofill::ActorFormFillingService> form_filling_service);
+      std::unique_ptr<autofill::ActorFormFillingService> form_filling_service,
+      FaviconLoader* favicon_loader);
 
   // TODO(crbug.com/472291829): Implement affiliation service related logic to
   // fetch affiliated domains so we can reuse the permission.
@@ -141,18 +146,24 @@ class ActorTaskFormFillingHandler {
       std::optional<actor_login::Credential> credential,
       bool should_store_permission);
 
-  // Handles the user selection of a credential suggestion.
-  void OnCredentialSelectedByUser(ActorFormSuggestion* selected_suggestion,
-                                  bool always_allow);
+  // Handles the user selection of a credential suggestion, or the delegate
+  // failing to show the prompt.
+  void OnCredentialSelectedByUser(
+      InterventionDelegateResult<SuggestionSelection> result);
 
-  // Handles the user selection of an autofill suggestion.
+  // Handles the user selection of an autofill suggestion, or the delegate
+  // failing to show the prompt.
   void OnAutofillSuggestionSelectedByUser(
-      ActorFormSuggestion* selected_suggestion,
-      size_t form_index);
+      size_t form_index,
+      InterventionDelegateResult<SuggestionSelection> result);
 
   ActorTaskId task_id_;
   std::unique_ptr<actor_login::ActorLoginService> login_service_;
   std::unique_ptr<autofill::ActorFormFillingService> form_filling_service_;
+
+  // Data source for loading website favicons on prompted credential
+  // `ActorFormSuggestion`s.
+  ActorFormSuggestionFaviconLoader* favicon_loader_ = nil;
 
   // For multi-step login, these are the credentials that the user has chosen to
   // allow the actor to use in this task, as well as whether the user has given

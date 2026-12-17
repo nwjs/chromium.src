@@ -11,9 +11,11 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
@@ -26,6 +28,7 @@
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "services/image_annotation/image_annotation_metrics.h"
 #include "services/image_annotation/public/mojom/image_annotation.mojom.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
@@ -78,6 +81,12 @@ class Annotator : public mojom::Annotator {
   // can have a long aspect ratio.)
   static constexpr double kIconMaxAspectRatio = 5.0;
 
+  // The minimum side length needed to request OCR annotations.
+  static constexpr int32_t kOcrMinDimension = 16;
+
+  // The maximum aspect ratio permitted to request OCR annotations.
+  static constexpr double kOcrMaxAspectRatio = 200.0;
+
   // Constructs an annotator.
   //  |pixels_server_url| : the URL to use when the annotator sends image
   //                        pixel data to get back annotations. The
@@ -92,7 +101,7 @@ class Annotator : public mojom::Annotator {
   //                        new HTTP requests to the image annotation server.
   //  |batch_size|        : The maximum number of image annotation requests that
   //                        should be batched into a single request to the
-  //                        server.
+  //                        server. Must be >= 1.
   //  |min_ocr_confidence|: The minimum confidence value needed to return an OCR
   //                        result.
   Annotator(GURL pixels_server_url,
@@ -171,6 +180,7 @@ class Annotator : public mojom::Annotator {
                       bool desc_requested,
                       bool icon_requested,
                       const std::vector<uint8_t>& image_bytes);
+    ServerRequestInfo(ServerRequestInfo&& other);
     ServerRequestInfo(const ServerRequestInfo& other) = delete;
     ~ServerRequestInfo();
 
@@ -205,6 +215,10 @@ class Annotator : public mojom::Annotator {
   // backend (i.e. the image has size / shape on which it is acceptable to run
   // the icon model).
   static bool IsWithinIconPolicy(int32_t width, int32_t height);
+
+  // Returns true if the given dimensions fit the policy of the OCR backend
+  // (i.e. the image has a size / shape on which the server will run OCR).
+  static bool IsWithinOcrPolicy(int32_t width, int32_t height);
 
   // Constructs and returns a JSON object containing an request for the
   // given images.
@@ -241,11 +255,16 @@ class Annotator : public mojom::Annotator {
   void OnServerResponseReceived(const std::set<RequestKey>& request_keys,
                                 UrlLoaderList::iterator server_request_it,
                                 std::optional<std::string> json_response);
-  // Called once a response comes back from anchovy_provider_.
-  void OnMantaResponseReceived(const RequestKey& request_key,
-                               base::Time request_time,
-                               base::DictValue dict,
-                               manta::MantaStatus status);
+  // Selects and joins the highest-scoring icon, description, and OCR
+  // annotations from a single image's Manta response candidate list.
+  std::vector<mojom::AnnotationPtr> ExtractMantaAnnotations(
+      const base::ListValue& results_list) const;
+
+  // Called once a batched response comes back from `anchovy_provider_`.
+  void OnMantaBatchResponseReceived(std::vector<RequestKey> request_keys,
+                                    base::Time request_time,
+                                    base::DictValue dict,
+                                    manta::MantaStatus status);
 
   // Called when the data decoder service provides parsed JSON data for a server
   // response.
@@ -254,13 +273,18 @@ class Annotator : public mojom::Annotator {
                             const std::optional<std::string>& error);
 
   // Adds the given results to the cache (if successful) and notifies clients.
+  // When `manta_failure_result` is set, also reports `MantaImageResult`
+  // (`kSucceeded` for keys present in `results`, and `*manta_failure_result`
+  // otherwise).
   void ProcessResults(
       const std::set<RequestKey>& request_keys,
-      const std::map<std::string, mojom::AnnotateImageResultPtr>& results);
+      const std::map<std::string, mojom::AnnotateImageResultPtr>& results,
+      std::optional<MantaImageResult> manta_failure_result = std::nullopt);
 
   void ProcessResult(
       const RequestKey& request_key,
-      const std::map<std::string, mojom::AnnotateImageResultPtr>& results);
+      const std::map<std::string, mojom::AnnotateImageResultPtr>& results,
+      std::optional<MantaImageResult> manta_failure_result = std::nullopt);
 
   std::string ComputePreferredLanguage(const std::string& page_lang) const;
 
@@ -291,7 +315,7 @@ class Annotator : public mojom::Annotator {
   // share a source ID and origin ID but differ in language. This is suboptimal;
   // in future we could share local processing among all relevant requests.
   std::map<RequestKey,
-           raw_ptr<mojo::Remote<mojom::ImageProcessor>, CtnExperimental>>
+           raw_ptr<mojo::Remote<mojom::ImageProcessor>, DanglingUntriaged>>
       local_processors_;
 
   // A list of currently-ongoing HTTP requests to the image annotation server.

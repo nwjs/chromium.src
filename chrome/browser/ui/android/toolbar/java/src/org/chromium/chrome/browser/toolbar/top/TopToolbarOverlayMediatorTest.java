@@ -51,6 +51,7 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.theme.ToolbarThemeColorProvider;
 import org.chromium.chrome.browser.toolbar.ToolbarProgressBar;
+import org.chromium.components.browser_ui.widget.ClipDrawableProgressBar.DrawingInfo;
 import org.chromium.ui.modelutil.PropertyModel;
 
 /** Tests for the top toolbar overlay's mediator (composited version of the top toolbar). */
@@ -375,6 +376,50 @@ public class TopToolbarOverlayMediatorTest {
     }
 
     @Test
+    @EnableFeatures(ChromeFeatureList.CONTROLS_IN_BROWSER)
+    public void testUpdateVisibility_controlsInBrowser_hiddenOnValidLayout() {
+        // The browser positions the controls, so only the Android toolbar is drawn even though the
+        // overlay is on a valid layout.
+        assertFalse(
+                "View should be hidden when the browser positions the controls.",
+                mModel.get(TopToolbarOverlayProperties.VISIBLE));
+
+        mLayoutObserverCaptor.getValue().onStartedShowing(LayoutType.BROWSING);
+        assertFalse(
+                "View should stay hidden on layout change.",
+                mModel.get(TopToolbarOverlayProperties.VISIBLE));
+
+        mTabObserverCaptor.getValue().onContentChanged(mTab);
+        assertFalse(
+                "View should stay hidden on content change.",
+                mModel.get(TopToolbarOverlayProperties.VISIBLE));
+
+        mSuppressToolbarSceneLayerSupplier.set(true);
+        mSuppressToolbarSceneLayerSupplier.set(false);
+        assertFalse(
+                "View should stay hidden after unsuppressing.",
+                mModel.get(TopToolbarOverlayProperties.VISIBLE));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.CONTROLS_IN_BROWSER)
+    public void testManualVisibility_controlsInBrowser() {
+        mMediator.setVisibilityManuallyControlledForTesting(true);
+
+        // Manually controlled overlays (e.g. the toolbar swipe's toolbars) are still drawn.
+        mMediator.setManualVisibility(true);
+        assertTrue("View should be visible.", mModel.get(TopToolbarOverlayProperties.VISIBLE));
+
+        mMediator.setManualVisibility(false);
+        assertFalse("View should be invisible.", mModel.get(TopToolbarOverlayProperties.VISIBLE));
+
+        mMediator.setVisibilityManuallyControlledForTesting(false);
+        assertFalse(
+                "View should be hidden once no longer manually controlled.",
+                mModel.get(TopToolbarOverlayProperties.VISIBLE));
+    }
+
+    @Test
     @EnableFeatures(ChromeFeatureList.BROWSER_CONTROLS_HIDING_TOKEN)
     public void testUpdateVisibility_hasHidingTokens() {
         when(mTab.isTrustedWebActivity()).thenReturn(true);
@@ -479,6 +524,30 @@ public class TopToolbarOverlayMediatorTest {
         verify(mBrowserControlsVisibilityManager)
                 .removeObserver(mBrowserControlsObserverCaptor.getValue());
         assertFalse(mCaptureResourceIdSupplier.hasObservers());
+
+        mModel.set(TopToolbarOverlayProperties.PROGRESS_BAR_INFO, null);
+        mProgressBar.setAlpha(1.0f);
+        assertNull(mModel.get(TopToolbarOverlayProperties.PROGRESS_BAR_INFO));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_ANIMATED_PROGRESS_BAR_IN_BROWSER)
+    @DisableFeatures(ChromeFeatureList.APB144_PATCH6)
+    public void testDestroy_cancelsProgressBarAnimation() {
+        DrawingInfo drawingInfo = new DrawingInfo();
+        drawingInfo.visible = true;
+        mModel.set(TopToolbarOverlayProperties.PROGRESS_BAR_INFO, drawingInfo);
+
+        mTabObserverCaptor.getValue().onLoadProgressChanged(mTab, 0.25f);
+        assertTrue(mMediator.getProgressBarAnimationForTesting().isStarted());
+
+        mMediator.destroy();
+        assertFalse(mMediator.getProgressBarAnimationForTesting().isStarted());
+
+        mProgressBar.setAlpha(1.0f);
+        mProgressBar.start();
+        mProgressBar.setProgress(0.5f);
+        assertFalse(mMediator.getProgressBarAnimationForTesting().isStarted());
     }
 
     @Test
